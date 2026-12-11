@@ -1,26 +1,49 @@
-import { ExternalLink, Maximize2, Minimize2, Minus, Trash2, X } from 'lucide-react';
+import { CalendarPlus, ExternalLink, Maximize2, Minimize2, Minus, Smile, Trash2, X } from 'lucide-react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import { apiClient } from '../../api/client';
 import { preferencesQuery, useCapabilities } from '../../api/queries';
 import { requireData } from '../../api/result';
+import { calendarsQuery } from '../../calendar/calendars-query';
+import { getInvitationCalendars, resolveInvitationCalendarID } from '../../calendar/event-actions';
+import { EmojiPickerPopover } from '../../components/emoji';
+import { IconButton } from '../../components/ui/icon-button';
 import type { Item } from '../../drive/listing';
 import type { ShareLink } from '../../drive/shares';
 import { formatSize } from '../../drive/views';
 import { useMailAccounts } from '../accounts-query';
+import { useMailSignatures, type MailSignature } from '../api';
 import { undoAndReopen } from '../outbox/outbox';
 import { AttachButton, AttachmentChips, encodedSize, messageLimit, SizeWarning, useFileDrop, type PendingUpload } from './attachments';
-import { attachFromDrive, attachmentFromDraft, isBlank, isDiscardableNewDraft, sendDraft, uploadAttachment, type ComposeFields, type DraftRef, type DriveAttachOutcome } from './drafts';
+import { attachFromDrive, attachmentFromDraft, isBlank, isDiscardableNewDraft, sendDraft, uploadAttachment, type ComposeFields, type DraftRef, type DriveAttachOutcome, type MailDraftCalendarInvite } from './drafts';
 import { ComposeDriveActions } from './drive-attach';
 import { SaveConflict, SaveStatus, useAutosave, useDraft } from './autosave';
-import { ComposeEditor } from './editor';
+import { ComposeEditor, SignatureMenu } from './editor';
+import { resolveEmojiPickerFinalFocus } from './compose-emoji';
 import { chosenIdentity, defaultFromAccountID, FromPicker, type FromChoice } from './from-picker';
 import { cannotSendReason, useMailIdentities, useOwnName } from '../identities';
 import { pinCursor } from './inline-image';
-import { hasFormatting, htmlToPlainText, plainTextToHTML, PlainTextBody, PlainTextSwitch, PlainTextWarning } from './plain-text';
+import {
+  defaultCalendarInvite,
+  hasFilledInviteDetails,
+  InviteRemoveWarning,
+  InviteStrip,
+  validateCalendarInviteForSend,
+  type CalendarsLoadState,
+} from './invite-strip';
+import { hasFormatting, htmlToPlainText, plainTextToHTML, PlainTextBody, PlainTextSwitch, PlainTextWarning, type PlainTextBodyHandle } from './plain-text';
 import type { Editor } from '@tiptap/react';
 import { QuotedOriginal } from './quoted-original';
-import { signatureOf, swapSignatureHTML, swapSignatureText } from './signature';
+import {
+  applySignatureHTML,
+  applySignatureText,
+  matchingSignatureIDHTML,
+  matchingSignatureIDText,
+  signatureContent,
+  signatureOf,
+  swapSignatureHTML,
+  swapSignatureText,
+} from './signature';
 import { isValidRecipient, RecipientField } from './recipient-field';
 import { SendToast } from './send-toast';
 import { ScheduleMenu } from '../scheduled/schedule-menu';
@@ -42,6 +65,11 @@ export function openMailtoCompose(parsed: ParsedMailto): Promise<boolean> {
 
 function initialFields(session: ComposeSession): ComposeFields {
   const { seed } = session;
+  const initialInvite = seed.calendarInvite
+    ? { ...seed.calendarInvite }
+    : seed.startWithInvite
+      ? defaultCalendarInvite({ calendarID: '', timezone: userTimeZone(undefined) })
+      : null;
   return {
     accountID: seed.accountID ?? '',
     identityID: seed.identityID ?? '',
@@ -56,6 +84,7 @@ function initialFields(session: ComposeSession): ComposeFields {
     inlineImages: seed.inlineImages ?? [],
     plainText: seed.plainText ?? null,
     bodyText: seed.bodyText ?? '',
+    calendarInvite: initialInvite,
   };
 }
 
@@ -66,7 +95,7 @@ const inlineImageTypes = new Set(['image/png', 'image/jpeg', 'image/gif', 'image
 // conversation, so nothing typed is lost.
 function seedFromFields(fields: ComposeFields, session: ComposeSession): ComposeSeed {
   const { source: _source, ...rest } = fields;
-  return { ...session.seed, ...rest, draft: undefined };
+  return { ...session.seed, ...rest, startWithInvite: undefined, draft: undefined };
 }
 
 const replyTitles: Record<ReplyKind, string> = { reply: 'Reply', reply_all: 'Reply all', forward: 'Forward' };
@@ -123,6 +152,7 @@ export function ComposeSheet({
   const closingNow = useRef(false);
   const closeFailed = useRef(false);
   const editorRef = useRef<Editor | null>(null);
+  const plainBodyRef = useRef<PlainTextBodyHandle | null>(null);
   const [uploads, setUploads] = useState<PendingUpload[]>([]);
   const uploadsCountRef = useRef(0);
   uploadsCountRef.current = uploads.length;
@@ -145,15 +175,41 @@ export function ComposeSheet({
   const prefsQuery = useQuery(preferencesQuery(userID));
   const prefs = prefsQuery.data;
   const prefsSettled = prefsQuery.isSuccess || prefsQuery.isError;
+  const calendarsQueryResult = useQuery(calendarsQuery(userID));
+  const calendarsState: CalendarsLoadState = calendarsQueryResult.isSuccess
+    ? 'ready'
+    : calendarsQueryResult.isError
+      ? 'error'
+      : 'loading';
+  const localWritableCalendars = useMemo(
+    () => getInvitationCalendars(calendarsQueryResult.data ?? []),
+    [calendarsQueryResult.data],
+  );
+  const defaultInviteCalendarID = useMemo(
+    () => resolveInvitationCalendarID(calendarsQueryResult.data ?? [], { defaultID: prefs?.calendar_default_id }),
+    [calendarsQueryResult.data, prefs?.calendar_default_id],
+  );
   const zone = userTimeZone(prefs?.calendar_timezone);
+  const timeFormat = prefs?.calendar_time_format ?? '12h';
   const maxFileBytes = capabilities?.limits.max_simple_upload_bytes ?? 0;
   // Set while the User is asked to confirm that plain text drops formatting.
   const [plainWarning, setPlainWarning] = useState<{ images: boolean } | null>(null);
+  // Set while the User is asked to confirm removing an invite with filled details.
+  const [removeInviteWarning, setRemoveInviteWarning] = useState(false);
+  const inviteToggleRef = useRef<HTMLButtonElement>(null);
+  const inviteRemoveBtnRef = useRef<HTMLButtonElement>(null);
+  const inviteBaselineRef = useRef<MailDraftCalendarInvite | null>(
+    session.seed.startWithInvite && !session.seed.calendarInvite ? fields.calendarInvite : null,
+  );
+  const userEditedInviteRef = useRef(false);
+  const syncedStartWithInviteRef = useRef(!session.seed.startWithInvite || session.seed.calendarInvite !== undefined);
   // A reply or reopened draft keeps the account it started from. If that
   // account cannot send or is no longer connected, it stays chosen and the
   // User picks another one themselves, so a message never goes out from an
   // address they did not pick.
   const identities = useMailIdentities(userID).data;
+  const signatures = useMailSignatures(userID).data ?? [];
+  const [preferredSignatureID, setPreferredSignatureID] = useState<string | undefined>(session.seed.replySignatureID);
   const ownName = useOwnName();
   // A paused account (waiting to be reconnected) cannot send either.
   const cannotSend = (accounts ?? []).find((option) => option.id === fields.accountID && cannotSendReason(option) !== '');
@@ -181,7 +237,44 @@ export function ComposeSheet({
     : missingAccount
       ? 'The original account is no longer available. Choose the account to send from.'
       : '';
-  const current = useMemo(() => ({ ...fields, accountID }), [fields, accountID]);
+  const resolvedCalendarInvite = useMemo<MailDraftCalendarInvite | null>(() => {
+    if (!fields.calendarInvite) return null;
+    if (calendarsState !== 'ready') return fields.calendarInvite;
+    const currentID = fields.calendarInvite.calendar_id ?? '';
+    const valid = currentID !== '' && localWritableCalendars.some((cal) => cal.id === currentID);
+    if (valid) return fields.calendarInvite;
+    return { ...fields.calendarInvite, calendar_id: defaultInviteCalendarID };
+  }, [calendarsState, defaultInviteCalendarID, fields.calendarInvite, localWritableCalendars]);
+
+  useEffect(() => {
+    if (calendarsState !== 'ready' || !prefsSettled || !fields.calendarInvite) return;
+    if (!syncedStartWithInviteRef.current) {
+      syncedStartWithInviteRef.current = true;
+      if (!userEditedInviteRef.current) {
+        const next = defaultCalendarInvite({ calendarID: defaultInviteCalendarID, timezone: zone });
+        inviteBaselineRef.current = next;
+        setFields((prev) => (prev.calendarInvite ? { ...prev, calendarInvite: next } : prev));
+        return;
+      }
+    }
+    const currentID = fields.calendarInvite.calendar_id ?? '';
+    const valid = currentID !== '' && localWritableCalendars.some((cal) => cal.id === currentID);
+    if (!valid && currentID !== defaultInviteCalendarID) {
+      setFields((prev) => {
+        if (!prev.calendarInvite) return prev;
+        const nextInvite = { ...prev.calendarInvite, calendar_id: defaultInviteCalendarID };
+        if (!userEditedInviteRef.current && inviteBaselineRef.current) {
+          inviteBaselineRef.current = { ...inviteBaselineRef.current, calendar_id: defaultInviteCalendarID };
+        }
+        return { ...prev, calendarInvite: nextInvite };
+      });
+    }
+  }, [calendarsState, defaultInviteCalendarID, fields.calendarInvite, localWritableCalendars, prefsSettled, zone]);
+
+  const current = useMemo(
+    () => ({ ...fields, accountID, calendarInvite: resolvedCalendarInvite }),
+    [accountID, fields, resolvedCalendarInvite],
+  );
   // Handlers read the latest fields through this ref, so a save started by a
   // shortcut or by another sheet opening never stores a stale copy.
   const latest = useRef(current);
@@ -196,7 +289,19 @@ export function ComposeSheet({
     [mode, session.key, setActiveDraftID],
   );
   const draft = useDraft(session.key, session.seed.draft, fields, activeSignature, handleDraftRefChange);
-  useAutosave(current, draft.autosave);
+  const autosaveWithInviteGuard = useCallback((nextFields: ComposeFields) => {
+    if (
+      session.seed.startWithInvite &&
+      !session.seed.calendarInvite &&
+      !userEditedInviteRef.current &&
+      !draft.currentRef() &&
+      isBlank({ ...nextFields, calendarInvite: null }, activeSignatureRef.current)
+    ) {
+      return;
+    }
+    draft.autosave(nextFields);
+  }, [draft, session.seed.calendarInvite, session.seed.startWithInvite]);
+  useAutosave(current, autosaveWithInviteGuard);
   useEffect(() => {
     if (mode !== 'window') return undefined;
     return subscribeDiscardedDrafts(({ draftIDs, messageIDs }) => {
@@ -258,15 +363,19 @@ export function ComposeSheet({
     const hasUncommittedRecipients = Array.from(
       container?.querySelectorAll<HTMLInputElement>('.compose-chip-input input') ?? [],
     ).some((input) => input.value.trim().length > 0);
+    const untouchedStartWithInvite =
+      Boolean(session.seed.startWithInvite) &&
+      !session.seed.calendarInvite &&
+      !userEditedInviteRef.current;
     return isDiscardableNewDraft({
       isReopenedDraft,
       isReplyOrForward: session.seed.reply !== undefined || latest.current.source !== null,
-      fields: latest.current,
+      fields: untouchedStartWithInvite ? { ...latest.current, calendarInvite: null } : latest.current,
       signature: activeSignatureRef.current,
       hasUncommittedRecipients,
       hasUploads: uploadsCountRef.current > 0 || uploading.current > 0,
     });
-  }, [isReopenedDraft, mode, session.seed.reply]);
+  }, [isReopenedDraft, mode, session.seed.calendarInvite, session.seed.reply, session.seed.startWithInvite]);
 
   useEffect(() => {
     if (mode === 'window') return undefined;
@@ -387,7 +496,10 @@ export function ComposeSheet({
           : {}),
       };
     });
-    if (signature) setEditorKey((key) => key + 1);
+    if (signature) {
+      setPreferredSignatureID(signature.id);
+      setEditorKey((key) => key + 1);
+    }
   }, [identities, accounts, fields.accountID, fields.identityID, prefsSettled, prefs?.mail_startup_account_id]);
 
   // Changing From keeps everything typed and the plain/HTML mode, and swaps
@@ -399,14 +511,52 @@ export function ComposeSheet({
     const before = signatureOf(chosenIdentity(identities, value), reply);
     const after = signatureOf(chosenIdentity(identities, next), reply);
     const patch: Partial<ComposeFields> = { accountID: next.accountID, identityID: next.identityID, plainText: plainRef.current };
+    let swapped = false;
     if (plainRef.current) {
       patch.bodyText = swapSignatureText(value.bodyText, before, after);
+      swapped = patch.bodyText !== value.bodyText;
     } else {
       patch.bodyHTML = swapSignatureHTML(value.bodyHTML, before, after);
-      if (patch.bodyHTML !== value.bodyHTML) setEditorKey((key) => key + 1);
+      swapped = patch.bodyHTML !== value.bodyHTML;
+      if (swapped) setEditorKey((key) => key + 1);
     }
+    if (swapped) setPreferredSignatureID(after?.id);
     update(patch);
   }, [identities, update]);
+
+  // Explicit signature pick from the Insert signature menu: replaces any
+  // existing signature block in place (or inserts above the quote), or removes
+  // it when sig is null ("No signature").
+  const selectSignature = useCallback((sig: MailSignature | null) => {
+    const value = latest.current;
+    const next = sig && sig.body_html ? signatureContent(sig) : null;
+    setPreferredSignatureID(next?.id);
+    if (plainRef.current) {
+      const bodyText = applySignatureText(value.bodyText, next);
+      if (bodyText !== value.bodyText || (value.plainText === null && value.bodyHTML !== '')) {
+        update(value.plainText === null && value.bodyHTML !== ''
+          ? { bodyText, bodyHTML: '' }
+          : { bodyText });
+      }
+      return;
+    }
+    const bodyHTML = applySignatureHTML(value.bodyHTML, next);
+    if (bodyHTML !== value.bodyHTML || (value.plainText === null && value.bodyText !== '')) {
+      const editor = editorRef.current;
+      let storedHTML = bodyHTML;
+      if (bodyHTML !== value.bodyHTML) {
+        if (editor && !editor.isDestroyed) {
+          editor.commands.setContent(bodyHTML, { emitUpdate: false });
+          storedHTML = editor.isEmpty ? '' : editor.getHTML();
+        } else {
+          setEditorKey((key) => key + 1);
+        }
+      }
+      update(value.plainText === null && value.bodyText !== ''
+        ? { bodyHTML: storedHTML, bodyText: '' }
+        : { bodyHTML: storedHTML });
+    }
+  }, [update]);
 
   const send = useCallback(async (deliverAt?: Date) => {
     if (sendingNow.current || draft.state.kind === 'conflict') return;
@@ -419,9 +569,19 @@ export function ComposeSheet({
         error: true,
       });
     }
-    if (recipients.length === 0) return setStatus({ text: 'Add at least one recipient.', error: true });
     if (uploading.current > 0) return setStatus({ text: 'Wait for the files to finish attaching.', error: true });
     if (invalid) return setStatus({ text: `${invalid} is not an email address.`, error: true });
+    if (message.calendarInvite) {
+      const inviteError = validateCalendarInviteForSend(message.calendarInvite, {
+        to: message.to,
+        cc: message.cc,
+        localWritableCalendars,
+        calendarsState,
+      });
+      if (inviteError) return setStatus({ text: inviteError, error: true });
+    } else if (recipients.length === 0) {
+      return setStatus({ text: 'Add at least one recipient.', error: true });
+    }
     sendingNow.current = true;
     // Docked or inline, the sheet closes at once and the toast takes over; a
     // send the server never takes reopens the message from the toast.
@@ -482,6 +642,9 @@ export function ComposeSheet({
       }
     } catch (error) {
       takeUndoRequest(sendID);
+      if (error instanceof Error && /calendar not found/iu.test(error.message)) {
+        void queryClient.invalidateQueries({ queryKey: ['calendar', userID, 'calendars'] });
+      }
       if (docked) {
         setSending({
           kind: 'error',
@@ -496,7 +659,7 @@ export function ComposeSheet({
       sendingNow.current = false;
       if (!docked) setBusy(false);
     }
-  }, [account, accountNote, done, draft, mode, queryClient, session, setSending, userID]);
+  }, [account, accountNote, calendarsState, done, draft, localWritableCalendars, mode, queryClient, session, setSending, userID]);
 
   const schedule = useCallback((deliverAt: Date) => {
     void send(deliverAt);
@@ -573,6 +736,11 @@ export function ComposeSheet({
     if (root?.querySelector(':popover-open, dialog[open]')) return false;
     if (plainWarning) {
       setPlainWarning(null);
+      return true;
+    }
+    if (removeInviteWarning) {
+      setRemoveInviteWarning(false);
+      (inviteRemoveBtnRef.current ?? inviteToggleRef.current)?.focus();
       return true;
     }
     if (mode === 'window' || minimized) return false;
@@ -788,8 +956,71 @@ export function ComposeSheet({
     setEditorKey((value) => value + 1);
   }, [plain]);
 
+  const clearCalendarInvite = useCallback((restoreFocus = false) => {
+    setRemoveInviteWarning(false);
+    inviteBaselineRef.current = null;
+    userEditedInviteRef.current = false;
+    update({ calendarInvite: null });
+    if (restoreFocus) {
+      queueMicrotask(() => inviteToggleRef.current?.focus());
+    }
+  }, [update]);
+
+  const cancelRemoveInvite = useCallback(() => {
+    setRemoveInviteWarning(false);
+    queueMicrotask(() => (inviteRemoveBtnRef.current ?? inviteToggleRef.current)?.focus());
+  }, []);
+
+  const requestRemoveInvite = useCallback(() => {
+    const active = latest.current.calendarInvite;
+    if (!active) return;
+    if (hasFilledInviteDetails(active, inviteBaselineRef.current)) {
+      setRemoveInviteWarning(true);
+      return;
+    }
+    clearCalendarInvite();
+  }, [clearCalendarInvite]);
+
+  const toggleCalendarInvite = useCallback(() => {
+    if (latest.current.calendarInvite) {
+      requestRemoveInvite();
+      return;
+    }
+    const next = defaultCalendarInvite({ calendarID: defaultInviteCalendarID, timezone: zone });
+    inviteBaselineRef.current = next;
+    userEditedInviteRef.current = false;
+    setRemoveInviteWarning(false);
+    if (!metaShown) setShowMeta(true);
+    update({ calendarInvite: next });
+  }, [defaultInviteCalendarID, metaShown, requestRemoveInvite, update, zone]);
+
+  const updateCalendarInvite = useCallback((next: MailDraftCalendarInvite) => {
+    userEditedInviteRef.current = true;
+    setRemoveInviteWarning(false);
+    update({ calendarInvite: next });
+  }, [update]);
+
+  const matchedSignatureID = useMemo(() => {
+    const preferred = preferredSignatureID ?? activeSignature?.id;
+    return plain
+      ? matchingSignatureIDText(fields.bodyText, signatures, preferred)
+      : matchingSignatureIDHTML(fields.bodyHTML, signatures, preferred);
+  }, [activeSignature?.id, fields.bodyHTML, fields.bodyText, plain, preferredSignatureID, signatures]);
+
+  const signatureMenu = (
+    <SignatureMenu
+      signatures={signatures}
+      activeSignatureID={matchedSignatureID}
+      disabled={busy}
+      variant={plain ? 'footer' : 'toolbar'}
+      onSelect={selectSignature}
+    />
+  );
+
   const replyKind = session.seed.reply?.kind;
-  const title = mode === 'inline' && replyKind ? replyTitles[replyKind] : fields.subject.trim() || 'New message';
+  const title = mode === 'inline' && replyKind
+    ? replyTitles[replyKind]
+    : fields.subject.trim() || (current.calendarInvite ? 'New meeting invite' : 'New message');
   const minimized = view === 'minimized';
 
   const header = (
@@ -878,6 +1109,9 @@ export function ComposeSheet({
             setFields(theirs);
             setShowCc(theirs.cc.length > 0);
             setShowBcc(theirs.bcc.length > 0);
+            setRemoveInviteWarning(false);
+            inviteBaselineRef.current = null;
+            userEditedInviteRef.current = false;
             setEditorKey((k) => k + 1);
             closeFailed.current = false;
             setStatus(null);
@@ -887,8 +1121,26 @@ export function ComposeSheet({
         <PlainTextWarning images={plainWarning.images} onConfirm={() => setPlainText(true, true)}
           onCancel={() => setPlainWarning(null)} />
       )}
+      {removeInviteWarning && (
+        <InviteRemoveWarning onConfirm={() => clearCalendarInvite(true)} onCancel={cancelRemoveInvite} />
+      )}
+      {current.calendarInvite && (
+        <InviteStrip
+          invite={current.calendarInvite}
+          calendars={localWritableCalendars}
+          calendarsState={calendarsState}
+          defaultTimezone={zone}
+          timeFormat={timeFormat}
+          recurrenceKey={editorKey}
+          disabled={busy}
+          removeButtonRef={inviteRemoveBtnRef}
+          onRetryCalendars={() => void calendarsQueryResult.refetch()}
+          onChange={updateCalendarInvite}
+          onRemove={requestRemoveInvite}
+        />
+      )}
       {plain ? (
-        <PlainTextBody value={fields.bodyText} labelledBy={bodyLabelID}
+        <PlainTextBody ref={plainBodyRef} value={fields.bodyText} labelledBy={bodyLabelID}
           autoFocus={replyKind !== undefined && fields.to.length > 0}
           onChange={(bodyText) => update(latest.current.plainText === null && latest.current.bodyHTML !== ''
             ? { bodyText, bodyHTML: '' }
@@ -900,7 +1152,8 @@ export function ComposeSheet({
             ? { bodyHTML, bodyText: '' }
             : { bodyHTML })} onSubmit={() => void send()}
           onEscape={() => handleEscape(mode === 'inline' ? inlineRef.current : dialogRef.current)}
-          onImages={addImages} onReady={(editor) => { editorRef.current = editor; }} />
+          onImages={addImages} onReady={(editor) => { editorRef.current = editor; }}
+          toolbarTrailing={signatureMenu} />
       )}
       {fields.quoteHTML && (
         <QuotedOriginal html={fields.quoteHTML} forward={replyKind === 'forward'} onQuoteInline={quoteInline}
@@ -938,6 +1191,44 @@ export function ComposeSheet({
             onAttachDriveItem={attachDriveItem}
             onInsertShareLink={insertShareLink}
           />
+          <button
+            ref={inviteToggleRef}
+            type="button"
+            className="icon-button compose-invite-toggle"
+            aria-label="Add invite"
+            title="Add invite"
+            aria-pressed={current.calendarInvite !== null}
+            disabled={busy}
+            data-testid="compose-invite-toggle"
+            onClick={toggleCalendarInvite}
+          >
+            <CalendarPlus size={15} aria-hidden="true" />
+          </button>
+          {plain && (
+            <EmojiPickerPopover
+              label="Insert emoji"
+              side="top"
+              align="start"
+              finalFocus={() => resolveEmojiPickerFinalFocus(plainBodyRef.current?.getElement() ?? null)}
+              onOpenChange={(open) => {
+                if (open) plainBodyRef.current?.closeShortcodeMenu();
+              }}
+              onSelect={(emoji) => plainBodyRef.current?.insertText(emoji)}
+              trigger={
+                <IconButton
+                  icon={Smile}
+                  label="Insert emoji"
+                  size={15}
+                  disabled={busy}
+                  data-testid="compose-insert-emoji"
+                  onMouseDown={(event) => {
+                    if (event.button === 0) event.preventDefault();
+                  }}
+                />
+              }
+            />
+          )}
+          {plain && signatureMenu}
         </div>
         <PlainTextSwitch checked={plain} onChange={(next) => setPlainText(next)} disabled={busy} />
         <span className="compose-status" role="status" data-error={status?.error ? '' : undefined}>

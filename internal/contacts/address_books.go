@@ -392,5 +392,8 @@ func (s *Service) DetachSyncedAddressBookTx(ctx context.Context, q *sqlcgen.Quer
 	}); err != nil {
 		return err
 	}
+	if err := s.syncAddressBookBirthdaysDAVTx(ctx, q, workspaceID, bookID); err != nil {
+		return err
+	}
 	return s.RecordAddressBookChangeTx(ctx, q, workspaceID, bookID, wsync.OpUpsert)
 }

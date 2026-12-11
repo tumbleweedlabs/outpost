@@ -536,25 +536,93 @@ func resolveTaskLinkRowTx(ctx context.Context, q *sqlcgen.Queries, workspaceID s
 	}
 }
 
-func resolveEmailLinkTx(ctx context.Context, q *sqlcgen.Queries, workspaceID string, row sqlcgen.TaskLink) (TaskLinkResource, error) {
-	msg, err := q.GetTaskLinkMailMessageByID(ctx, sqlcgen.GetTaskLinkMailMessageByIDParams{
-		WorkspaceID: workspaceID,
-		ID:          row.TargetID,
-	})
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return TaskLinkResource{}, err
+type resolvedMailTarget struct {
+	Found      bool
+	InTrash    bool
+	ID         string
+	AccountID  string
+	FolderID   string
+	ThreadID   string
+	MessageID  string
+	Subject    string
+	FromName   string
+	FromAddr   string
+	SentAt     string
+	ReceivedAt string
+	FolderRole string
+}
+
+func mailTargetFromByIDRow(msg sqlcgen.GetTaskLinkMailMessageByIDRow, inTrash bool) resolvedMailTarget {
+	return resolvedMailTarget{
+		Found:      true,
+		InTrash:    inTrash,
+		ID:         msg.ID,
+		AccountID:  msg.MailAccountID,
+		FolderID:   msg.FolderID,
+		ThreadID:   msg.ThreadID,
+		MessageID:  msg.MessageIDHeader,
+		Subject:    msg.Subject,
+		FromName:   msg.FromName,
+		FromAddr:   msg.FromAddress,
+		SentAt:     msg.SentAt,
+		ReceivedAt: msg.ReceivedAt,
+		FolderRole: msg.FolderRole,
+	}
+}
+
+func mailTargetFromCandidateRow(cand sqlcgen.FindTaskLinkMailMessagesByMessageIDRow, inTrash bool) resolvedMailTarget {
+	return resolvedMailTarget{
+		Found:      true,
+		InTrash:    inTrash,
+		ID:         cand.ID,
+		AccountID:  cand.MailAccountID,
+		FolderID:   cand.FolderID,
+		ThreadID:   cand.ThreadID,
+		MessageID:  cand.MessageIDHeader,
+		Subject:    cand.Subject,
+		FromName:   cand.FromName,
+		FromAddr:   cand.FromAddress,
+		SentAt:     cand.SentAt,
+		ReceivedAt: cand.ReceivedAt,
+		FolderRole: cand.FolderRole,
+	}
+}
+
+// resolveMailTargetTx resolves an email target inside workspaceID by ID first
+// (unless skipDirectLookup is true, e.g. after a missing local draft) and then
+// falls back to Workspace-wide Message-ID matching via pickBestMailCopy.
+func resolveMailTargetTx(
+	ctx context.Context,
+	q *sqlcgen.Queries,
+	workspaceID, targetID, fallbackMsgID, preferredAccountID string,
+	skipDirectLookup bool,
+) (resolvedMailTarget, error) {
+	var (
+		stored             sqlcgen.GetTaskLinkMailMessageByIDRow
+		storedFoundInTrash bool
+	)
+	if !skipDirectLookup {
+		msg, err := q.GetTaskLinkMailMessageByID(ctx, sqlcgen.GetTaskLinkMailMessageByIDParams{
+			WorkspaceID: workspaceID,
+			ID:          targetID,
+		})
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return resolvedMailTarget{}, err
+		}
+		if err == nil && msg.FolderRole != "trash" {
+			return mailTargetFromByIDRow(msg, false), nil
+		}
+		if err == nil {
+			stored = msg
+			storedFoundInTrash = true
+		}
 	}
 
-	if err == nil && msg.FolderRole != "trash" {
-		return mailLinkFromMessage(msg.ID, msg.MailAccountID, msg.FolderID, msg.ThreadID, msg.MessageIDHeader, msg.Subject, msg.FromName, msg.FromAddress, msg.SentAt, msg.ReceivedAt, LinkStatusLive, row), nil
-	}
-
-	// Stored msg_ ID is either gone or currently in a Trash-role folder.
-	// Look across the whole Workspace by Message-ID (mail_account_id is tie-breaker only).
-	storedFoundInTrash := err == nil
-	msgID := normalizeMessageID(row.MessageIDHeader)
+	// Stored msg_ ID is either gone, skipped, or currently in a Trash-role folder.
+	// Look across the whole Workspace by Message-ID (preferredAccountID is tie-breaker only).
+	msgID := normalizeMessageID(fallbackMsgID)
 	if storedFoundInTrash && msgID == "" {
-		msgID = normalizeMessageID(msg.MessageIDHeader)
+		msgID = normalizeMessageID(stored.MessageIDHeader)
 	}
 	if msgID != "" {
 		candidates, fErr := q.FindTaskLinkMailMessagesByMessageID(ctx, sqlcgen.FindTaskLinkMailMessagesByMessageIDParams{
@@ -562,117 +630,270 @@ func resolveEmailLinkTx(ctx context.Context, q *sqlcgen.Queries, workspaceID str
 			MessageIDHeader: msgID,
 		})
 		if fErr != nil {
-			return TaskLinkResource{}, fErr
+			return resolvedMailTarget{}, fErr
 		}
 		if len(candidates) > 0 {
-			best := pickBestMailCopy(candidates, row.MailAccountID)
-			status := LinkStatusLive
+			best := pickBestMailCopy(candidates, preferredAccountID)
 			if best.FolderRole == "trash" {
 				// Non-Trash sorts strictly ahead of Trash, so every remaining copy sits in Trash.
-				status = LinkStatusInTrash
 				if storedFoundInTrash {
-					return mailLinkFromMessage(msg.ID, msg.MailAccountID, msg.FolderID, msg.ThreadID, msg.MessageIDHeader, msg.Subject, msg.FromName, msg.FromAddress, msg.SentAt, msg.ReceivedAt, LinkStatusInTrash, row), nil
+					return mailTargetFromByIDRow(stored, true), nil
 				}
+				return mailTargetFromCandidateRow(best, true), nil
 			}
-			return mailLinkFromMessage(best.ID, best.MailAccountID, best.FolderID, best.ThreadID, best.MessageIDHeader, best.Subject, best.FromName, best.FromAddress, best.SentAt, best.ReceivedAt, status, row), nil
+			return mailTargetFromCandidateRow(best, false), nil
 		}
 	}
 
 	if storedFoundInTrash {
-		return mailLinkFromMessage(msg.ID, msg.MailAccountID, msg.FolderID, msg.ThreadID, msg.MessageIDHeader, msg.Subject, msg.FromName, msg.FromAddress, msg.SentAt, msg.ReceivedAt, LinkStatusInTrash, row), nil
+		return mailTargetFromByIDRow(stored, true), nil
 	}
-
-	return TaskLinkResource{
-		Kind:      LinkKindEmail,
-		TargetID:  row.TargetID,
-		Status:    LinkStatusDeleted,
-		Title:     row.LastKnownTitle,
-		Sender:    strPtrOrNil(row.LastKnownSender),
-		Date:      strPtrOrNil(row.LastKnownDate),
-		MessageID: strPtrOrNil(row.MessageIDHeader),
-		AccountID: strPtrOrNil(row.MailAccountID),
-	}, nil
+	return resolvedMailTarget{}, nil
 }
 
-func mailLinkFromMessage(
-	id, accountID, folderID, threadID, msgIDHeader, subject, fromName, fromAddr, sentAt, receivedAt, status string,
-	stored sqlcgen.TaskLink,
-) TaskLinkResource {
-	title := firstNonEmpty(subject, stored.LastKnownTitle)
-	sender := firstNonEmpty(emailSenderDisplay(fromName, fromAddr), stored.LastKnownSender)
-	date := firstNonEmpty(sentAt, receivedAt, stored.LastKnownDate)
-	normMsgID := firstNonEmpty(normalizeMessageID(msgIDHeader), normalizeMessageID(stored.MessageIDHeader))
-	return TaskLinkResource{
-		Kind:      LinkKindEmail,
-		TargetID:  id,
-		Status:    status,
-		Title:     title,
-		Sender:    strPtrOrNil(sender),
-		Date:      strPtrOrNil(date),
-		MessageID: strPtrOrNil(normMsgID),
-		ThreadID:  strPtrOrNil(threadID),
-		AccountID: strPtrOrNil(accountID),
-		FolderID:  strPtrOrNil(folderID),
-	}
+type resolvedEventTarget struct {
+	Found      bool
+	ID         string
+	CalendarID string
+	UID        string
+	Summary    string
+	StartsAt   string
+	Recurring  bool
 }
 
-func resolveEventLinkTx(ctx context.Context, q *sqlcgen.Queries, workspaceID string, row sqlcgen.TaskLink) (TaskLinkResource, error) {
+func resolveEventTargetTx(
+	ctx context.Context,
+	q *sqlcgen.Queries,
+	workspaceID, targetID, fallbackUID string,
+) (resolvedEventTarget, error) {
 	evt, err := q.GetTaskLinkCalendarEventByID(ctx, sqlcgen.GetTaskLinkCalendarEventByIDParams{
 		WorkspaceID: workspaceID,
-		ID:          row.TargetID,
+		ID:          targetID,
 	})
 	if err == nil {
-		calID := evt.CalendarID
-		return TaskLinkResource{
-			Kind:       LinkKindEvent,
-			TargetID:   evt.ID,
-			Status:     LinkStatusLive,
-			Title:      firstNonEmpty(evt.Summary, row.LastKnownTitle),
-			CalendarID: &calID,
-			EventUID:   strPtrOrNil(firstNonEmpty(evt.Uid, row.CalendarEventUid)),
+		return resolvedEventTarget{
+			Found:      true,
+			ID:         evt.ID,
+			CalendarID: evt.CalendarID,
+			UID:        evt.Uid,
+			Summary:    evt.Summary,
+			StartsAt:   evt.StartsAt,
+			Recurring:  evt.Recurring,
 		}, nil
 	}
 	if !errors.Is(err, sql.ErrNoRows) {
-		return TaskLinkResource{}, err
+		return resolvedEventTarget{}, err
 	}
 
-	if uid := strings.TrimSpace(row.CalendarEventUid); uid != "" {
+	if uid := strings.TrimSpace(fallbackUID); uid != "" {
 		candidates, fErr := q.FindTaskLinkCalendarEventsByUID(ctx, sqlcgen.FindTaskLinkCalendarEventsByUIDParams{
 			WorkspaceID: workspaceID,
 			Uid:         uid,
 		})
 		if fErr != nil {
-			return TaskLinkResource{}, fErr
+			return resolvedEventTarget{}, fErr
 		}
 		if len(candidates) > 0 {
 			best := candidates[0]
-			calID := best.CalendarID
-			return TaskLinkResource{
-				Kind:       LinkKindEvent,
-				TargetID:   best.ID,
-				Status:     LinkStatusLive,
-				Title:      firstNonEmpty(best.Summary, row.LastKnownTitle),
-				CalendarID: &calID,
-				EventUID:   strPtrOrNil(firstNonEmpty(best.Uid, uid)),
+			return resolvedEventTarget{
+				Found:      true,
+				ID:         best.ID,
+				CalendarID: best.CalendarID,
+				UID:        best.Uid,
+				Summary:    best.Summary,
+				StartsAt:   best.StartsAt,
+				Recurring:  best.Recurring,
 			}, nil
 		}
 	}
+	return resolvedEventTarget{}, nil
+}
 
+type resolvedDriveTarget struct {
+	Found   bool
+	Trashed bool
+	Item    sqlcgen.GetTaskLinkDriveItemByIDRow
+}
+
+func resolveDriveTargetTx(
+	ctx context.Context,
+	q *sqlcgen.Queries,
+	workspaceID, targetID string,
+) (resolvedDriveTarget, error) {
+	item, err := q.GetTaskLinkDriveItemByID(ctx, sqlcgen.GetTaskLinkDriveItemByIDParams{
+		WorkspaceID: workspaceID,
+		ID:          targetID,
+	})
+	if errors.Is(err, sql.ErrNoRows) || (err == nil && item.MissingSince > 0) {
+		return resolvedDriveTarget{}, nil
+	}
+	if err != nil {
+		return resolvedDriveTarget{}, err
+	}
+	return resolvedDriveTarget{
+		Found:   true,
+		Trashed: isDriveItemTrashed(item.RelPath, item.InDriveTrash),
+		Item:    item,
+	}, nil
+}
+
+func trashedDriveItemBaseName(kind, trashOriginalPath string) string {
+	if trashOriginalPath == "" {
+		return ""
+	}
+	base := path.Base(trashOriginalPath)
+	if kind == LinkKindNote {
+		return stripMarkdownExt(base)
+	}
+	return base
+}
+
+type resolvedContactTarget struct {
+	Found bool
+	ID    string
+	Title string
+}
+
+func resolveContactTargetTx(
+	ctx context.Context,
+	q *sqlcgen.Queries,
+	workspaceID, targetID string,
+) (resolvedContactTarget, error) {
+	contact, err := q.GetTaskLinkContactByID(ctx, sqlcgen.GetTaskLinkContactByIDParams{
+		WorkspaceID: workspaceID,
+		ID:          targetID,
+	})
+	if errors.Is(err, sql.ErrNoRows) {
+		return resolvedContactTarget{}, nil
+	}
+	if err != nil {
+		return resolvedContactTarget{}, err
+	}
+	return resolvedContactTarget{
+		Found: true,
+		ID:    contact.ID,
+		Title: contactDisplayTitle(contact.FirstName, contact.LastName, contact.Organization, contact.Card),
+	}, nil
+}
+
+type resolvedTaskTarget struct {
+	Found     bool
+	Trashed   bool
+	Archived  bool
+	ID        string
+	Title     string
+	Ref       string
+	ParentRef string
+}
+
+func resolveTaskTargetTx(
+	ctx context.Context,
+	q *sqlcgen.Queries,
+	workspaceID, targetID string,
+	lookupParentRef bool,
+) (resolvedTaskTarget, error) {
+	target, err := resolveTaskTx(ctx, q, workspaceID, targetID)
+	if errors.Is(err, ErrNotFound) {
+		return resolvedTaskTarget{}, nil
+	}
+	if err != nil {
+		return resolvedTaskTarget{}, err
+	}
+
+	var parentRef string
+	if lookupParentRef && target.ParentID.Valid && target.ParentID.String != "" {
+		if parent, pErr := q.GetTaskByID(ctx, sqlcgen.GetTaskByIDParams{
+			WorkspaceID: workspaceID,
+			ID:          target.ParentID.String,
+		}); pErr == nil {
+			parentRef = FormatRef(parent.TaskNumber)
+		}
+	}
+	return resolvedTaskTarget{
+		Found:     true,
+		Trashed:   target.DeletedAt.Valid,
+		Archived:  target.ArchivedAt.Valid,
+		ID:        target.ID,
+		Title:     target.Title,
+		Ref:       FormatRef(target.TaskNumber),
+		ParentRef: parentRef,
+	}, nil
+}
+
+func resolveEmailLinkTx(ctx context.Context, q *sqlcgen.Queries, workspaceID string, row sqlcgen.TaskLink) (TaskLinkResource, error) {
+	resolved, err := resolveMailTargetTx(ctx, q, workspaceID, row.TargetID, row.MessageIDHeader, row.MailAccountID, false)
+	if err != nil {
+		return TaskLinkResource{}, err
+	}
+	if !resolved.Found {
+		return TaskLinkResource{
+			Kind:      LinkKindEmail,
+			TargetID:  row.TargetID,
+			Status:    LinkStatusDeleted,
+			Title:     row.LastKnownTitle,
+			Sender:    strPtrOrNil(row.LastKnownSender),
+			Date:      strPtrOrNil(row.LastKnownDate),
+			MessageID: strPtrOrNil(row.MessageIDHeader),
+			AccountID: strPtrOrNil(row.MailAccountID),
+		}, nil
+	}
+	status := LinkStatusLive
+	if resolved.InTrash {
+		status = LinkStatusInTrash
+	}
+	return mailLinkFromMessage(resolved, status, row), nil
+}
+
+func mailLinkFromMessage(msg resolvedMailTarget, status string, stored sqlcgen.TaskLink) TaskLinkResource {
+	title := firstNonEmpty(msg.Subject, stored.LastKnownTitle)
+	sender := firstNonEmpty(emailSenderDisplay(msg.FromName, msg.FromAddr), stored.LastKnownSender)
+	date := firstNonEmpty(msg.SentAt, msg.ReceivedAt, stored.LastKnownDate)
+	normMsgID := firstNonEmpty(normalizeMessageID(msg.MessageID), normalizeMessageID(stored.MessageIDHeader))
 	return TaskLinkResource{
-		Kind:     LinkKindEvent,
-		TargetID: row.TargetID,
-		Status:   LinkStatusDeleted,
-		Title:    row.LastKnownTitle,
-		EventUID: strPtrOrNil(row.CalendarEventUid),
+		Kind:      LinkKindEmail,
+		TargetID:  msg.ID,
+		Status:    status,
+		Title:     title,
+		Sender:    strPtrOrNil(sender),
+		Date:      strPtrOrNil(date),
+		MessageID: strPtrOrNil(normMsgID),
+		ThreadID:  strPtrOrNil(msg.ThreadID),
+		AccountID: strPtrOrNil(msg.AccountID),
+		FolderID:  strPtrOrNil(msg.FolderID),
+	}
+}
+
+func resolveEventLinkTx(ctx context.Context, q *sqlcgen.Queries, workspaceID string, row sqlcgen.TaskLink) (TaskLinkResource, error) {
+	resolved, err := resolveEventTargetTx(ctx, q, workspaceID, row.TargetID, row.CalendarEventUid)
+	if err != nil {
+		return TaskLinkResource{}, err
+	}
+	if !resolved.Found {
+		return TaskLinkResource{
+			Kind:     LinkKindEvent,
+			TargetID: row.TargetID,
+			Status:   LinkStatusDeleted,
+			Title:    row.LastKnownTitle,
+			EventUID: strPtrOrNil(row.CalendarEventUid),
+		}, nil
+	}
+	calID := resolved.CalendarID
+	return TaskLinkResource{
+		Kind:       LinkKindEvent,
+		TargetID:   resolved.ID,
+		Status:     LinkStatusLive,
+		Title:      firstNonEmpty(resolved.Summary, row.LastKnownTitle),
+		CalendarID: &calID,
+		EventUID:   strPtrOrNil(firstNonEmpty(resolved.UID, row.CalendarEventUid)),
 	}, nil
 }
 
 func resolveDriveLinkTx(ctx context.Context, q *sqlcgen.Queries, workspaceID string, row sqlcgen.TaskLink) (TaskLinkResource, error) {
-	item, err := q.GetTaskLinkDriveItemByID(ctx, sqlcgen.GetTaskLinkDriveItemByIDParams{
-		WorkspaceID: workspaceID,
-		ID:          row.TargetID,
-	})
-	if errors.Is(err, sql.ErrNoRows) || (err == nil && item.MissingSince > 0) {
+	resolved, err := resolveDriveTargetTx(ctx, q, workspaceID, row.TargetID)
+	if err != nil {
+		return TaskLinkResource{}, err
+	}
+	if !resolved.Found {
 		return TaskLinkResource{
 			Kind:     row.TargetKind,
 			TargetID: row.TargetID,
@@ -680,18 +901,9 @@ func resolveDriveLinkTx(ctx context.Context, q *sqlcgen.Queries, workspaceID str
 			Title:    row.LastKnownTitle,
 		}, nil
 	}
-	if err != nil {
-		return TaskLinkResource{}, err
-	}
-
-	if isDriveItemTrashed(item.RelPath, item.InDriveTrash) {
-		fallbackName := ""
-		if item.TrashOriginalPath != "" {
-			fallbackName = path.Base(item.TrashOriginalPath)
-			if row.TargetKind == LinkKindNote {
-				fallbackName = stripMarkdownExt(fallbackName)
-			}
-		}
+	item := resolved.Item
+	if resolved.Trashed {
+		fallbackName := trashedDriveItemBaseName(row.TargetKind, item.TrashOriginalPath)
 		return TaskLinkResource{
 			Kind:     row.TargetKind,
 			TargetID: item.ID,
@@ -717,11 +929,11 @@ func resolveDriveLinkTx(ctx context.Context, q *sqlcgen.Queries, workspaceID str
 }
 
 func resolveContactLinkTx(ctx context.Context, q *sqlcgen.Queries, workspaceID string, row sqlcgen.TaskLink) (TaskLinkResource, error) {
-	contact, err := q.GetTaskLinkContactByID(ctx, sqlcgen.GetTaskLinkContactByIDParams{
-		WorkspaceID: workspaceID,
-		ID:          row.TargetID,
-	})
-	if errors.Is(err, sql.ErrNoRows) {
+	resolved, err := resolveContactTargetTx(ctx, q, workspaceID, row.TargetID)
+	if err != nil {
+		return TaskLinkResource{}, err
+	}
+	if !resolved.Found {
 		return TaskLinkResource{
 			Kind:     LinkKindContact,
 			TargetID: row.TargetID,
@@ -729,23 +941,20 @@ func resolveContactLinkTx(ctx context.Context, q *sqlcgen.Queries, workspaceID s
 			Title:    row.LastKnownTitle,
 		}, nil
 	}
-	if err != nil {
-		return TaskLinkResource{}, err
-	}
 	return TaskLinkResource{
 		Kind:     LinkKindContact,
-		TargetID: contact.ID,
+		TargetID: resolved.ID,
 		Status:   LinkStatusLive,
-		Title:    firstNonEmpty(contactDisplayTitle(contact.FirstName, contact.LastName, contact.Organization, contact.Card), row.LastKnownTitle),
+		Title:    firstNonEmpty(resolved.Title, row.LastKnownTitle),
 	}, nil
 }
 
 func resolveTaskTargetLinkTx(ctx context.Context, q *sqlcgen.Queries, workspaceID string, row sqlcgen.TaskLink) (TaskLinkResource, error) {
-	target, err := q.GetTaskByID(ctx, sqlcgen.GetTaskByIDParams{
-		WorkspaceID: workspaceID,
-		ID:          row.TargetID,
-	})
-	if errors.Is(err, sql.ErrNoRows) {
+	resolved, err := resolveTaskTargetTx(ctx, q, workspaceID, row.TargetID, false)
+	if err != nil {
+		return TaskLinkResource{}, err
+	}
+	if !resolved.Found {
 		return TaskLinkResource{
 			Kind:     LinkKindTask,
 			TargetID: row.TargetID,
@@ -753,19 +962,16 @@ func resolveTaskTargetLinkTx(ctx context.Context, q *sqlcgen.Queries, workspaceI
 			Title:    row.LastKnownTitle,
 		}, nil
 	}
-	if err != nil {
-		return TaskLinkResource{}, err
-	}
 	status := LinkStatusLive
-	if target.DeletedAt.Valid {
+	if resolved.Trashed {
 		status = LinkStatusInTrash
 	}
-	ref := FormatRef(target.TaskNumber)
+	ref := resolved.Ref
 	return TaskLinkResource{
 		Kind:     LinkKindTask,
-		TargetID: target.ID,
+		TargetID: resolved.ID,
 		Status:   status,
-		Title:    firstNonEmpty(target.Title, row.LastKnownTitle),
+		Title:    firstNonEmpty(resolved.Title, row.LastKnownTitle),
 		TaskRef:  &ref,
 	}, nil
 }

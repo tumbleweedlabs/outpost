@@ -73,8 +73,9 @@ type InvitationSender struct {
 	ReplyTo    []Party
 }
 
-// OrganizerMessage is an organizer's iMIP REQUEST or CANCEL to queue in the
-// Mail Outbox inside the event write transaction.
+// OrganizerMessage is a Calendar iMIP REQUEST, CANCEL, COUNTER or
+// DECLINECOUNTER to queue in the Mail Outbox inside the event write
+// transaction.
 type OrganizerMessage struct {
 	WorkspaceID    string
 	Sender         InvitationSender
@@ -83,6 +84,8 @@ type OrganizerMessage struct {
 	Intro          string
 	Calendar       []byte
 	Method         string
+	InReplyTo      string
+	References     []string
 	IdempotencyKey string
 }
 

@@ -60,3 +60,24 @@ DELETE FROM drive_items WHERE id IN (
     SELECT old.id FROM drive_items AS old WHERE old.workspace_id = ? LIMIT 128
 )
 RETURNING id, parent_id;
+
+-- name: ListActiveInviteLocalStorageAssignments :many
+SELECT a.invite_id, a.local_root
+FROM invite_storage_assignments AS a
+JOIN invites AS i ON i.id = a.invite_id
+WHERE a.backend = 'local'
+  AND a.local_root <> ''
+  AND i.used_at IS NULL
+  AND i.revoked_at IS NULL
+  AND i.expires_at > sqlc.arg(now)
+ORDER BY a.invite_id;
+
+-- name: ListActiveInviteS3StorageAssignments :many
+SELECT a.invite_id, a.s3_endpoint, a.s3_region, a.s3_bucket, a.s3_prefix, a.s3_path_style, a.s3_permissions
+FROM invite_storage_assignments AS a
+JOIN invites AS i ON i.id = a.invite_id
+WHERE a.backend = 's3'
+  AND i.used_at IS NULL
+  AND i.revoked_at IS NULL
+  AND i.expires_at > sqlc.arg(now)
+ORDER BY a.invite_id;

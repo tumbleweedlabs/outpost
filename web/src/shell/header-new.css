@@ -10,7 +10,7 @@
 @layer components.shell {
   .header-new-split {
     @apply inline-flex shrink-0 items-stretch;
-    block-size: var(--control-size);
+    block-size: var(--workspace-header-control-size);
     border-radius: 0.375rem;
   }
 
@@ -18,7 +18,7 @@
   .header-new-chevron,
   .header-new-single {
     @apply inline-flex items-center justify-center whitespace-nowrap text-sm font-medium;
-    block-size: var(--control-size);
+    block-size: var(--workspace-header-control-size);
     background: var(--accent);
     color: var(--accent-fg);
     transition: background-color 0.12s, box-shadow 0.12s;
@@ -110,12 +110,12 @@
 
     .header-new-primary {
       padding-inline: 0.5rem;
-      min-inline-size: var(--control-size);
+      min-inline-size: var(--workspace-header-control-size);
     }
 
     .header-new-single {
       padding-inline: 0;
-      min-inline-size: var(--control-size);
+      min-inline-size: var(--workspace-header-control-size);
     }
 
     .header-new-single .header-new-chevron-icon {

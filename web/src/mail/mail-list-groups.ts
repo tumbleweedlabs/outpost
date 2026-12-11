@@ -1,7 +1,15 @@
+import {
+  formatMonthYear,
+  isValidTimeZone,
+  resolveDateTimePrefs,
+  toDayKey,
+  type DateTimePrefsInput,
+  type WeekStart,
+} from '../lib/date-time';
 import type { ListRow } from './mail-list-rows';
 import type { MailSelection } from './unified-nav';
 
-export type MailWeekStart = 'sunday' | 'monday';
+export type MailWeekStart = WeekStart;
 export type MailListSort = 'default' | 'newest';
 export type MailListSectionKind = 'pinned' | 'date';
 
@@ -14,8 +22,10 @@ export interface MailListSection<T extends Pick<ListRow, 'id' | 'isPinned' | 'so
 
 export interface GroupMailListOptions {
   pinnedFirst: boolean;
-  zone: string;
-  weekStart: MailWeekStart;
+  zone?: string;
+  weekStart?: MailWeekStart;
+  locale?: string;
+  prefs?: DateTimePrefsInput;
   now?: Date;
 }
 
@@ -30,56 +40,35 @@ interface CalendarDay {
 }
 
 const DAY_MS = 86_400_000;
-const WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'] as const;
 
-const dayFormatters = new Map<string, Intl.DateTimeFormat>();
-const monthYearFormatter = new Intl.DateTimeFormat('en-US', {
-  month: 'long',
-  year: 'numeric',
-  timeZone: 'UTC',
-});
-
-function dayFormatterForZone(zone: string): Intl.DateTimeFormat {
-  const cached = dayFormatters.get(zone);
-  if (cached) return cached;
-  let fmt: Intl.DateTimeFormat;
-  try {
-    fmt = new Intl.DateTimeFormat('en-US', {
-      timeZone: zone,
-      year: 'numeric',
-      month: 'numeric',
-      day: 'numeric',
-      weekday: 'short',
-    });
-  } catch {
-    fmt = new Intl.DateTimeFormat('en-US', {
-      timeZone: 'UTC',
-      year: 'numeric',
-      month: 'numeric',
-      day: 'numeric',
-      weekday: 'short',
-    });
-  }
-  dayFormatters.set(zone, fmt);
-  return fmt;
+function calendarDayInZone(date: Date, prefs: DateTimePrefsInput): CalendarDay | null {
+  const dayKey = toDayKey(date, prefs);
+  if (!dayKey) return null;
+  const [year, month, day] = dayKey.split('-').map(Number) as [number, number, number];
+  const utc = new Date(Date.UTC(year, month - 1, day));
+  const dayNum = Math.floor(utc.getTime() / DAY_MS);
+  return { year, month, day, weekday: utc.getUTCDay(), dayNum };
 }
 
-function calendarDayInZone(date: Date, fmt: Intl.DateTimeFormat): CalendarDay {
-  let year = 0;
-  let month = 0;
-  let day = 0;
-  let weekday = 0;
-  for (const part of fmt.formatToParts(date)) {
-    if (part.type === 'year') year = Number(part.value);
-    else if (part.type === 'month') month = Number(part.value);
-    else if (part.type === 'day') day = Number(part.value);
-    else if (part.type === 'weekday') {
-      const idx = WEEKDAYS.indexOf(part.value as (typeof WEEKDAYS)[number]);
-      weekday = idx >= 0 ? idx : 0;
-    }
-  }
-  const dayNum = Math.floor(Date.UTC(year, month - 1, day) / DAY_MS);
-  return { year, month, day, weekday, dayNum };
+function resolveBucketPrefs(options: {
+  zone?: string;
+  weekStart?: MailWeekStart;
+  locale?: string;
+  prefs?: DateTimePrefsInput;
+}): { prefs: DateTimePrefsInput; weekStart: MailWeekStart } {
+  const base = resolveDateTimePrefs(options.prefs);
+  const rawZone = options.zone ?? options.prefs?.timezone;
+  const timezone = rawZone === undefined || rawZone === ''
+    ? base.timezone
+    : isValidTimeZone(rawZone)
+      ? rawZone
+      : 'UTC';
+  const weekStart = options.weekStart ?? base.weekStart;
+  const locale = options.locale ?? options.prefs?.locale;
+  return {
+    prefs: { ...base, timezone, weekStart, locale },
+    weekStart,
+  };
 }
 
 function weekStartOffset(weekday: number, weekStart: MailWeekStart): number {
@@ -122,7 +111,7 @@ export function isPinnedFirstList(options: {
 }
 
 interface BucketContext {
-  fmt: Intl.DateTimeFormat;
+  prefs: DateTimePrefsInput;
   today: CalendarDay;
   thisWeekStart: number;
   lastWeekStart: number;
@@ -130,19 +119,22 @@ interface BucketContext {
   lastMonth: number;
 }
 
-function createBucketContext(zone: string, weekStart: MailWeekStart, now: Date): BucketContext {
-  const fmt = dayFormatterForZone(zone);
-  const today = calendarDayInZone(now, fmt);
+function createBucketContext(
+  options: { zone?: string; weekStart?: MailWeekStart; locale?: string; prefs?: DateTimePrefsInput },
+  now: Date,
+): BucketContext {
+  const { prefs, weekStart } = resolveBucketPrefs(options);
+  const today = calendarDayInZone(now, prefs) ?? calendarDayInZone(new Date(), prefs)!;
   const thisWeekStart = today.dayNum - weekStartOffset(today.weekday, weekStart);
   const lastWeekStart = thisWeekStart - 7;
   const lastMonthYear = today.month === 1 ? today.year - 1 : today.year;
   const lastMonth = today.month === 1 ? 12 : today.month - 1;
-  return { fmt, today, thisWeekStart, lastWeekStart, lastMonthYear, lastMonth };
+  return { prefs, today, thisWeekStart, lastWeekStart, lastMonthYear, lastMonth };
 }
 
 function bucketForDate(date: Date, ctx: BucketContext): { key: string; label: string } {
-  if (Number.isNaN(date.getTime())) return { key: 'older', label: 'Older' };
-  const rowDay = calendarDayInZone(date, ctx.fmt);
+  const rowDay = calendarDayInZone(date, ctx.prefs);
+  if (!rowDay) return { key: 'older', label: 'Older' };
   const { today, thisWeekStart, lastWeekStart, lastMonthYear, lastMonth } = ctx;
 
   if (rowDay.dayNum >= today.dayNum) {
@@ -164,16 +156,16 @@ function bucketForDate(date: Date, ctx: BucketContext): { key: string; label: st
     return { key: 'last_month', label: 'Last month' };
   }
   const monthKey = `${rowDay.year}-${String(rowDay.month).padStart(2, '0')}`;
-  const label = monthYearFormatter.format(new Date(Date.UTC(rowDay.year, rowDay.month - 1, 15)));
+  const label = formatMonthYear(`${monthKey}-15`, ctx.prefs);
   return { key: `month:${monthKey}`, label };
 }
 
 /** Projects an ISO timestamp into `zone` and returns its Outlook-style date bucket. */
 export function dateBucketForTimestamp(
   iso: string,
-  options: { zone: string; weekStart: MailWeekStart; now?: Date },
+  options: { zone?: string; weekStart?: MailWeekStart; locale?: string; prefs?: DateTimePrefsInput; now?: Date } = {},
 ): { key: string; label: string } {
-  const ctx = createBucketContext(options.zone, options.weekStart, options.now ?? new Date());
+  const ctx = createBucketContext(options, options.now ?? new Date());
   return bucketForDate(new Date(iso), ctx);
 }
 
@@ -186,7 +178,7 @@ export function groupMailListRows<
   T extends Pick<ListRow, 'id' | 'isPinned' | 'sortAt' | 'receivedAt'>,
 >(rows: readonly T[], options: GroupMailListOptions): MailListSection<T>[] {
   if (rows.length === 0) return [];
-  const ctx = createBucketContext(options.zone, options.weekStart, options.now ?? new Date());
+  const ctx = createBucketContext(options, options.now ?? new Date());
 
   const pinnedRows: T[] = [];
   const dateSections = new Map<string, MailListSection<T>>();

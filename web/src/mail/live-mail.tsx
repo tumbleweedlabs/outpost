@@ -4,7 +4,7 @@ import { useEffect, useMemo, useRef } from 'react';
 import { apiClient } from '../api/client';
 import { preferencesQuery } from '../api/queries';
 import { requireData } from '../api/result';
-import { useHasActiveWebPush, useRespondOpenNotificationTargets } from '../notifications/web-push';
+import { NOTIFICATION_ICON_URL, useHasActiveWebPush, useRespondOpenNotificationTargets } from '../notifications/web-push';
 import { useMailAccounts } from './accounts-query';
 import { type MailMessageSummary, useMailFolders } from './api';
 import { useMailShellSlots } from './shell-slots';
@@ -27,7 +27,7 @@ export function MailLiveHost({ userID }: { userID: string }) {
     () => (accounts && folders ? allInboxesUnread(accounts, folders) : undefined),
     [accounts, folders],
   );
-  const badgeMode = prefs?.mail_badge_mode ?? 'count';
+  const badgeMode = prefs?.badge_mode ?? 'dot';
   // Which accounts feed All Inboxes. When this changes, mail already in an
   // account that joins is not new, so notifications start over from it.
   const allInboxesAccounts = useMemo(
@@ -188,7 +188,7 @@ function senderName(m: MailMessageSummary): string {
 
 function showNotification(title: string, body: string, tag: string, onOpen: () => void) {
   try {
-    const notification = new Notification(title, { body, tag });
+    const notification = new Notification(title, { body, icon: NOTIFICATION_ICON_URL, tag });
     notification.onclick = (event) => {
       event.preventDefault();
       notification.close();

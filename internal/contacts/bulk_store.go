@@ -191,6 +191,9 @@ func (s *Service) moveContactTx(ctx context.Context, q *sqlcgen.Queries, origin 
 	if err := s.RecordContactChangeTx(ctx, q, row, wsync.OpUpsert); err != nil {
 		return err
 	}
+	if err := s.syncBirthdayDAVTx(ctx, q, row, false); err != nil {
+		return err
+	}
 	if !origin.PushesToProvider() {
 		return nil
 	}

@@ -437,10 +437,15 @@ func (s *Service) resetSubtasksOnReturnTx(ctx context.Context, q *sqlcgen.Querie
 	if err != nil {
 		return fmt.Errorf("tasks: reset subtasks on return: %w", err)
 	}
+	resetIDs := make([]string, 0, len(reset))
 	for _, sub := range reset {
+		resetIDs = append(resetIDs, sub.ID)
 		if err := s.recordTaskChangeTx(ctx, q, workspaceID, sub.ID, sub.ParentID.String, TaskETag(sub.ID, sub.Version), wsync.OpUpsert); err != nil {
 			return err
 		}
+	}
+	if err := s.syncTaskIDsDAVTx(ctx, q, workspaceID, resetIDs...); err != nil {
+		return err
 	}
 	return nil
 }
@@ -501,6 +506,9 @@ func (s *Service) materializeReturnIfDueTx(
 	})
 	if err != nil {
 		return sqlcgen.Task{}, false, fmt.Errorf("tasks: materialize return: %w", err)
+	}
+	if err := s.syncTaskDAVTx(ctx, q, updated, false); err != nil {
+		return sqlcgen.Task{}, false, err
 	}
 	if !row.ParentID.Valid {
 		if err := s.resetSubtasksOnReturnTx(ctx, q, workspaceID, row.ID, columnID, nowStr); err != nil {
@@ -716,6 +724,9 @@ func (s *Service) StopRepeatingTaskTx(ctx context.Context, q *sqlcgen.Queries, w
 		if err != nil {
 			return TaskResource{}, fmt.Errorf("tasks: clear follow on stop repeating: %w", err)
 		}
+	}
+	if err := s.syncTaskDAVTx(ctx, q, updated, false); err != nil {
+		return TaskResource{}, err
 	}
 	out, err := taskResourceFromRow(updated)
 	if err != nil {

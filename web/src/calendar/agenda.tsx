@@ -7,6 +7,7 @@ import { preferencesQuery } from '../api/queries';
 import { apiClient } from '../api/client';
 import { APIError, checkResponse, requireData } from '../api/result';
 import type { components } from '../api/schema';
+import { getBrowserTimeZone, useDateTimePreferences, type DateFormat } from '../lib/date-time';
 import { accountKinds } from '../settings/sync-accounts';
 import { useSyncConnections } from '../settings/sync-dav';
 import { registerCreateHandlers, useCreateRegistry, type CreateActionSeed, type LinkedEmailSeed } from '../shell/create-actions';
@@ -85,6 +86,11 @@ type EventTiming = {
   seedTitle?: string;
   seedDescription?: string;
   seedLinkedEmail?: LinkedEmailSeed;
+  seedAllDay?: boolean;
+  seedTimezone?: string;
+  seedUrl?: string;
+  seedLocation?: string;
+  seedInferred?: boolean;
 };
 type EventForm = { selection: Event | 'new'; anchor?: HTMLElement | null; startAction?: EventStartAction; formID?: number } & EventTiming;
 
@@ -101,14 +107,14 @@ function swipeIgnored(target: EventTarget) {
 
 // The period as the toolbar names it: "December 2026", or "Nov 29 – Dec 5"
 // when the days span two months.
-function periodTitle(date: string, view: CalendarView, days: string[]) {
-  if (view === 'day') return formatDate(date, { month: 'long', day: 'numeric', year: 'numeric' });
+function periodTitle(date: string, view: CalendarView, days: string[], dateFormat: DateFormat) {
+  if (view === 'day') return formatDate(date, { month: 'long', day: 'numeric', year: 'numeric' }, dateFormat);
   const first = view === 'month' ? date : days[0]!;
   const last = view === 'month' ? date : days.at(-1)!;
-  if (first.slice(0, 7) === last.slice(0, 7)) return formatDate(first, { month: 'long', year: 'numeric' });
+  if (first.slice(0, 7) === last.slice(0, 7)) return formatDate(first, { month: 'long', year: 'numeric' }, dateFormat);
   const compact = { month: 'short', day: 'numeric' } as const;
-  if (first.slice(0, 4) === last.slice(0, 4)) return formatDate(first, compact) + ' – ' + formatDate(last, compact);
-  return formatDate(first, { ...compact, year: 'numeric' }) + ' – ' + formatDate(last, { ...compact, year: 'numeric' });
+  if (first.slice(0, 4) === last.slice(0, 4)) return formatDate(first, compact, dateFormat) + ' – ' + formatDate(last, compact, dateFormat);
+  return formatDate(first, { ...compact, year: 'numeric' }, dateFormat) + ' – ' + formatDate(last, { ...compact, year: 'numeric' }, dateFormat);
 }
 
 // A zone's short name, such as "PST", or its offset where it has none.
@@ -121,11 +127,11 @@ function zoneAbbreviation(zone: string) {
   }
 }
 
-function rangeLabel(date: string, view: CalendarView, days: string[]) {
-  if (view === 'day') return formatDate(date, { dateStyle: 'full' });
-  if (view === 'month') return formatDate(date, { month: 'long', year: 'numeric' });
+function rangeLabel(date: string, view: CalendarView, days: string[], dateFormat: DateFormat) {
+  if (view === 'day') return formatDate(date, { dateStyle: 'full' }, dateFormat);
+  if (view === 'month') return formatDate(date, { month: 'long', year: 'numeric' }, dateFormat);
   const compact = { month: 'short', day: 'numeric' } as const;
-  return formatDate(days[0]!, compact) + ' – ' + formatDate(days.at(-1)!, { ...compact, year: 'numeric' });
+  return formatDate(days[0]!, compact, dateFormat) + ' – ' + formatDate(days.at(-1)!, { ...compact, year: 'numeric' }, dateFormat);
 }
 
 // The search panel floats over the grid on a wide screen. When a picked
@@ -191,8 +197,9 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
   const view: CalendarView = narrow
     ? (search.view === 'week' || search.view === 'work-week' ? '3day' : search.view ?? 'agenda')
     : (search.view === '3day' ? 'week' : search.view ?? 'week');
-  const browserZone = useMemo(() => Intl.DateTimeFormat().resolvedOptions().timeZone, []);
-  const clock = useMemo(() => preferredCalendarClock(prefs?.calendar_timezone, browserZone), [prefs?.calendar_timezone, browserZone]);
+  const browserZone = useMemo(() => getBrowserTimeZone(), []);
+  const dateTimePrefs = useDateTimePreferences(userID);
+  const clock = useMemo(() => preferredCalendarClock(dateTimePrefs.configuredTimezone, browserZone), [dateTimePrefs.configuredTimezone, browserZone]);
   const [instant, setInstant] = useState(() => new Date());
   useEffect(() => {
     const interval = window.setInterval(() => setInstant(new Date()), 30_000);
@@ -206,8 +213,9 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
   const now = clock.wallClock(instant);
   const today = now.slice(0, 10);
   const date = search.date ?? today;
-  const weekStart = prefs?.calendar_week_start ?? 'sunday';
-  const format = prefs?.calendar_time_format ?? '12h';
+  const weekStart = dateTimePrefs.weekStart;
+  const format = dateTimePrefs.timeFormat;
+  const dateFormat = dateTimePrefs.dateFormat;
   const days = useMemo(() => visibleDays(date, view, weekStart), [date, view, weekStart]);
   const calendars = useQuery(calendarsQuery(userID));
   const subscriptions = useSyncConnections(userID);
@@ -856,6 +864,36 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
   const goToDate = useCallback((next: string) => onNavigate({ view: search.view, date: next }), [onNavigate, search.view]);
   const goToView = useCallback((next: CalendarView, nextDate = date) => onNavigate({ view: next, date: nextDate }), [onNavigate, date]);
 
+  function buildSeedEventTiming(seed: CreateActionSeed): EventTiming {
+    const seedTitle = seed.title?.trim();
+    const seedDescription = seed.description?.trim();
+    const seedLinkedEmail = seed.linkedEmail;
+    const seedStart = seed.start?.trim();
+    const seedEnd = seed.end?.trim();
+    const seedAllDay = Boolean(seedStart && seed.allDay);
+    const seedTimezone = seedStart && !seedAllDay ? seed.timezone?.trim() : undefined;
+    const seedUrl = seed.url?.trim();
+    const seedLocation = seed.location?.trim();
+    const seedInferred = Boolean(seed.inferred);
+    const createTime: GridCreateTime = seedStart
+      ? {
+          start: seedStart,
+          ...(seedEnd ? { end: seedEnd } : seedAllDay ? { end: addDays(seedStart.slice(0, 10), 1) } : {}),
+        }
+      : nextWholeHourRange(new Date(), clock.wallClock);
+    return {
+      createTime,
+      ...(seedTitle ? { seedTitle } : {}),
+      ...(seedDescription ? { seedDescription } : {}),
+      ...(seedLinkedEmail ? { seedLinkedEmail } : {}),
+      ...(seedAllDay ? { seedAllDay: true } : {}),
+      ...(seedTimezone ? { seedTimezone } : {}),
+      ...(seedUrl ? { seedUrl } : {}),
+      ...(seedLocation ? { seedLocation } : {}),
+      ...(seedInferred ? { seedInferred: true } : {}),
+    };
+  }
+
   const calendarCreateRef = useRef({
     newEvent: (_seed?: CreateActionSeed) => {},
     newCalendar: (_seed?: CreateActionSeed) => {},
@@ -876,26 +914,33 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
         return;
       }
       if (pending) return;
-      const seedTitle = seed?.title?.trim();
-      const seedDescription = seed?.description?.trim();
-      const seedLinkedEmail = seed?.linkedEmail;
-      const hasSeed = Boolean(seedTitle || seedDescription || seedLinkedEmail);
+      const normalizedSeed: CreateActionSeed = {
+        ...(seed?.title?.trim() ? { title: seed.title.trim() } : {}),
+        ...(seed?.description?.trim() ? { description: seed.description.trim() } : {}),
+        ...(seed?.linkedEmail ? { linkedEmail: seed.linkedEmail } : {}),
+        ...(seed?.start?.trim() ? { start: seed.start.trim() } : {}),
+        ...(seed?.end?.trim() ? { end: seed.end.trim() } : {}),
+        ...(seed?.allDay ? { allDay: true } : {}),
+        ...(seed?.timezone?.trim() ? { timezone: seed.timezone.trim() } : {}),
+        ...(seed?.url?.trim() ? { url: seed.url.trim() } : {}),
+        ...(seed?.location?.trim() ? { location: seed.location.trim() } : {}),
+        ...(seed?.inferred ? { inferred: true } : {}),
+      };
+      const hasSeed = Boolean(
+        normalizedSeed.title ||
+        normalizedSeed.description ||
+        normalizedSeed.linkedEmail ||
+        normalizedSeed.start ||
+        normalizedSeed.url ||
+        normalizedSeed.location,
+      );
       if (hasSeed && hasCalendarDraftForUser(useCalendarEventDraft.getState().session, userID)) {
-        setConfirmReplaceDraftSeed({
-          ...(seedTitle ? { title: seedTitle } : {}),
-          ...(seedDescription ? { description: seedDescription } : {}),
-          ...(seedLinkedEmail ? { linkedEmail: seedLinkedEmail } : {}),
-        });
+        setConfirmReplaceDraftSeed(normalizedSeed);
         return;
       }
       if (eventForm || calendarForm || openTaskRef) return;
       if (hasSeed) {
-        openEvent('new', {
-          createTime: nextWholeHourRange(new Date(), clock.wallClock),
-          ...(seedTitle ? { seedTitle } : {}),
-          ...(seedDescription ? { seedDescription } : {}),
-          ...(seedLinkedEmail ? { seedLinkedEmail } : {}),
-        });
+        openEvent('new', buildSeedEventTiming(normalizedSeed));
       } else if (narrow) {
         if (!draft) newOnPhone();
       } else {
@@ -1219,6 +1264,27 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
   function eventSaved(saved: components['schemas']['CalendarEventDocument']) {
     const day = clock.project(saved.start).slice(0, 10);
     if (!days.includes(day)) savedDay.current = day;
+  }
+
+  function eventResponded(updated: components['schemas']['CalendarEventDocument']) {
+    setEventForm((current) => {
+      if (!current || current.selection === 'new' || current.selection.id !== updated.id) return current;
+      return {
+        ...current,
+        selection: {
+          ...current.selection,
+          etag: updated.etag,
+          participation: updated.participation ?? current.selection.participation,
+        },
+      };
+    });
+    if (selectedEvent.current?.id === updated.id) {
+      selectedEvent.current = {
+        ...selectedEvent.current,
+        etag: updated.etag,
+        participation: updated.participation ?? selectedEvent.current.participation,
+      };
+    }
   }
 
   function moveEventToCalendar(event: Event, calendarID: string) {
@@ -1587,13 +1653,13 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
 
   const bar = narrow ? (
     <div className="pillar-bar-context calendar-toolbar calendar-phone-toolbar">
-      <h2 id="calendar-view-heading" className="sr-only" aria-label={search.trash ? 'Calendar Trash' : periodTitle(date, view, days) + ', ' + viewNames[view]}>
-        {search.trash ? 'Trash' : periodTitle(date, view, days)}
+      <h2 id="calendar-view-heading" className="sr-only" aria-label={search.trash ? 'Calendar Trash' : periodTitle(date, view, days, dateFormat) + ', ' + viewNames[view]}>
+        {search.trash ? 'Trash' : periodTitle(date, view, days, dateFormat)}
       </h2>
       <button type="button" className="calendar-month-button" ref={monthButton} aria-haspopup="dialog"
-        aria-label={search.trash ? 'Trash, show calendars' : formatDate(date, { month: 'long', year: 'numeric' }) + ', show month and calendars'}
+        aria-label={search.trash ? 'Trash, show calendars' : formatDate(date, { month: 'long', year: 'numeric' }, dateFormat) + ', show month and calendars'}
         onClick={() => setCalendarsSheet(true)}>
-        {search.trash ? 'Trash' : formatDate(date, { month: 'short', year: 'numeric' })}<ChevronDown size={16} strokeWidth={1.5} aria-hidden="true" />
+        {search.trash ? 'Trash' : formatDate(date, { month: 'short', year: 'numeric' }, dateFormat)}<ChevronDown size={16} strokeWidth={1.5} aria-hidden="true" />
       </button>
       {!search.trash && (
         <div className="calendar-period" role="group" aria-label="Calendar period">
@@ -1617,8 +1683,8 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
     <div className="pillar-bar-context calendar-toolbar">
       <span className="heading-divider" aria-hidden="true" />
       <div className="calendar-title">
-        <h2 id="calendar-view-heading" aria-label={search.trash ? 'Calendar Trash' : periodTitle(date, view, days) + ', ' + viewNames[view]}>
-          {search.trash ? 'Trash' : periodTitle(date, view, days)}
+        <h2 id="calendar-view-heading" aria-label={search.trash ? 'Calendar Trash' : periodTitle(date, view, days, dateFormat) + ', ' + viewNames[view]}>
+          {search.trash ? 'Trash' : periodTitle(date, view, days, dateFormat)}
         </h2>
         {/* Times follow the browser's zone unless the User chose another. */}
         {!search.trash && clock.zone !== browserZone && <span className="calendar-zone-badge" title={zoneLabel(clock.zone)}>
@@ -1678,7 +1744,7 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
           {narrow && !canCreate && calendars.isSuccess && (
             <button type="button" className="secondary-button" disabled={pending} onClick={() => openCalendar('new')}>Create calendar</button>
           )}
-          <p className="sr-only" aria-live="polite">{rangeLabel(date, view, days)}</p>
+          <p className="sr-only" aria-live="polite">{rangeLabel(date, view, days, dateFormat)}</p>
           {(calendars.isError || events.isError) && <p role="alert">Could not load Calendar.</p>}
           {events.data?.incomplete && <p role="status">Some imported series may be incomplete or show approximate times in this period.</p>}
           {(calendars.isPending || events.isPending) && <p role="status">Loading Calendar…</p>}
@@ -1764,7 +1830,7 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
                 : view === 'month' ? <>
                   <MonthGrid {...schedule} {...{ date }} onDay={narrow ? pickMonthDay : onDay} picked={narrow ? date : undefined} />
                   {/* On a phone the picked day's events show below the month, with full titles. */}
-                  {narrow && <section ref={monthAgenda} className="calendar-month-agenda" aria-label={'Events on ' + formatDate(date, { dateStyle: 'full' })}>
+                  {narrow && <section ref={monthAgenda} className="calendar-month-agenda" aria-label={'Events on ' + formatDate(date, { dateStyle: 'full' }, dateFormat)}>
                     <AgendaList {...schedule} days={[date]} empty="No events on this day." />
                   </section>}
                 </>
@@ -1781,7 +1847,7 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
           <EventDialog key={eventFormKey(eventForm)} {...eventDialogProps} confirmingReplace={Boolean(confirmReplaceDraftSeed)} userID={userID} calendars={calendars.data ?? []}
             defaultCalendarID={prefs?.calendar_default_id} preferencesSettled={prefsSettled}
             date={date} timezone={clock.zone} timeZones={timeZones} format={format} pending={pending} error={error}
-            onClose={closeForms} onDraftEditorOpenChange={setEventDialogScrim} onSaved={eventSaved} onDelete={deleteEvent} save={save} retryKey={retryKey} />
+            onClose={closeForms} onDraftEditorOpenChange={setEventDialogScrim} onSaved={eventSaved} onResponded={eventResponded} onDelete={deleteEvent} save={save} retryKey={retryKey} />
         );
       })()}
       {quickCreateOpen && draft && !confirmReplaceDraftSeed && <QuickCreate draft={draft} calendars={writableCalendars}
@@ -1812,12 +1878,7 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
             draftAnchor.current = null;
             useCalendarEventDraft.getState().clear(userID);
             setDraft(undefined);
-            openEvent('new', {
-              createTime: nextWholeHourRange(new Date(), clock.wallClock),
-              ...(nextSeed.title ? { seedTitle: nextSeed.title } : {}),
-              ...(nextSeed.description ? { seedDescription: nextSeed.description } : {}),
-              ...(nextSeed.linkedEmail ? { seedLinkedEmail: nextSeed.linkedEmail } : {}),
-            });
+            openEvent('new', buildSeedEventTiming(nextSeed));
           }}
           close={() => {
             setConfirmReplaceDraftSeed(null);

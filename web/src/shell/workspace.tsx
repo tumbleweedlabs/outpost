@@ -10,10 +10,10 @@ import { endSession, instanceQuery, preferencesQuery, profileQuery, useCapabilit
 import { CalendarReminderToasts } from '../calendar/reminder-toasts';
 import { applyAppearance } from '../appearance/use-appearance';
 import { DriveUploads } from '../drive/uploads';
+import { resolveTimeZone } from '../lib/date-time';
 import { MailLiveHost, mailTabTitle } from '../mail/live-mail';
 import { MailDockedComposerMount, useMailShellSlots } from '../mail/shell-slots';
 import { clearNoteDrafts } from '../notes/note-recovery';
-import { useToday } from '../notes/today';
 import { useSyncWebPushSubscription } from '../notifications/web-push';
 import { useWorkspaceEvents, WorkspaceEventsProvider } from '../realtime/use-workspace-events';
 import { validateNext } from '../routing/next';
@@ -27,10 +27,11 @@ import { WorkbenchStub } from '../workbench/workbench-stub';
 import { createPillarForPath, primaryCreateAction, runRegisteredCreateHandler, useCreateRegistry } from './create-actions';
 import { clearAllDraftsForUser, useCrossPillarUnloadGuard } from './drafts';
 import { flushHeldDeletes } from './held-deletes';
+import { PillarSwitcher, type SwitcherDirection } from './pillar-switcher';
 import { pillars } from './pillars';
 import { Rail } from './rail';
 import { activePillarForPath } from './search-entries';
-import { ShellShortcutActions, ShellShortcuts, ShellToday } from './shortcut-actions';
+import { ShellShortcutActions, ShellShortcuts } from './shortcut-actions';
 import { ShortcutCard } from './shortcut-card';
 import { useShellState } from './state';
 import { setUnloadGuardSuppressed } from './unload-guard';
@@ -65,7 +66,6 @@ function WorkspaceChrome({ user }: { user: User }) {
   const { status, dispatcher } = useWorkspaceEvents(user.id);
   const { data: capabilities } = useCapabilities(user.id);
   useSyncWebPushSubscription(user.id);
-  const today = useToday(user.id);
   const { data: prefs } = useQuery(preferencesQuery(user.id));
   const shortcuts = useMemo(() => {
     const all = configuredShortcuts(prefs?.shortcuts);
@@ -79,6 +79,7 @@ function WorkspaceChrome({ user }: { user: User }) {
   const setSidebarOpen = useShellState((s) => s.setSidebarOpen);
   const toggleRail = useShellState((s) => s.toggleRail);
   const titleUnreadCount = useMailShellSlots((s) => s.titleUnreadCount);
+  const openPillarSwitcherRef = useRef<((direction?: SwitcherDirection) => void) | null>(null);
 
   useEffect(() => {
     if (prefs) applyAppearance({ theme: prefs.theme, mode: prefs.mode, surface: prefs.surface });
@@ -125,6 +126,7 @@ function WorkspaceChrome({ user }: { user: User }) {
           focusHeaderSearch(activePillarForPath(path) ?? null);
         }
         break;
+      case 'nav.switchPillar': openPillarSwitcherRef.current?.(); break;
       case 'nav.settings': void navigate({ to: '/settings' }); break;
       case 'nav.admin': if (user.is_admin) void navigate({ to: '/admin' }); break;
     }
@@ -167,11 +169,6 @@ function WorkspaceChrome({ user }: { user: User }) {
     },
   });
 
-  const todayAction = useMemo(() => ({
-    open: () => today.mutate(),
-    isPending: today.isPending,
-  }), [today]);
-
   return (
     <WorkspaceEventsProvider value={dispatcher}>
       <StepUpProvider user={user}>
@@ -180,33 +177,37 @@ function WorkspaceChrome({ user }: { user: User }) {
             <a className="skip-link" href="#workspace-main">Skip to main content</a>
             <ShellShortcuts.Provider value={shortcuts}>
               <ShellShortcutActions.Provider value={onAction}>
-                <ShellToday.Provider value={todayAction}>
-                  <WorkspaceHeader user={user} path={path} pillar={currentPillar} shortcuts={shortcuts}
-                    signingOut={signOut.isPending} signOut={() => signOut.mutate()} />
-                  <Rail userID={user.id} shortcuts={shortcuts} />
-                  <form ref={signOutForm} method="post" action="/api/v1/auth/logout" hidden />
-                  <main id="workspace-main" className="workspace-main" tabIndex={-1}>
-                    {user.is_admin && <AdminNotices userID={user.id} />}
-                    <Outlet />
-                    {signOut.error && <p className="connection-notice" role="alert">{signOut.error.message}</p>}
-                    {today.error && <p className="connection-notice" role="alert">{today.error.message}</p>}
-                    <div role="status" className="connection-notice" data-testid="connection-status">
-                      {status === 'reconnecting' && <><WifiOff size={15} aria-hidden="true" /> Reconnecting…</>}
-                    </div>
-                  </main>
-                </ShellToday.Provider>
+                <WorkspaceHeader user={user} path={path} pillar={currentPillar} shortcuts={shortcuts}
+                  signingOut={signOut.isPending} signOut={() => signOut.mutate()} />
+                <Rail userID={user.id} shortcuts={shortcuts} />
+                <form ref={signOutForm} method="post" action="/api/v1/auth/logout" hidden />
+                <main id="workspace-main" className="workspace-main" tabIndex={-1}>
+                  {user.is_admin && <AdminNotices userID={user.id} />}
+                  <Outlet />
+                  {signOut.error && <p className="connection-notice" role="alert">{signOut.error.message}</p>}
+                  <div role="status" className="connection-notice" data-testid="connection-status">
+                    {status === 'reconnecting' && <><WifiOff size={15} aria-hidden="true" /> Reconnecting…</>}
+                  </div>
+                </main>
               </ShellShortcutActions.Provider>
               <WorkbenchStub userID={user.id} />
             </ShellShortcuts.Provider>
             <MailDockedComposerMount userID={user.id} />
             {capabilities?.features.mail && <MailLiveHost userID={user.id} />}
             {capabilities?.features.calendar && prefs && <CalendarReminderToasts userID={user.id}
-              timezone={prefs.calendar_timezone || Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'}
+              timezone={resolveTimeZone(prefs.calendar_timezone)}
               desktop={prefs.calendar_desktop_notifications} />}
             {prefs && <TaskReminderToasts userID={user.id}
-              timezone={prefs.calendar_timezone || Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'}
+              timezone={resolveTimeZone(prefs.calendar_timezone)}
               desktop={prefs.tasks_desktop_notifications} />}
             <ToastHost shortcuts={shortcuts} />
+            <PillarSwitcher
+              userID={user.id}
+              path={path}
+              shortcuts={shortcuts}
+              onOpen={() => setShortcutCardOpen(false)}
+              openManualRef={openPillarSwitcherRef}
+            />
             {shortcutCardOpen && <ShortcutCard shortcuts={shortcuts} path={path} close={() => setShortcutCardOpen(false)} />}
           </div>
         </DriveUploads>

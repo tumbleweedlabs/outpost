@@ -48,6 +48,7 @@ test('completes, follows and creates wikilinks, then opens indexed backlinks', a
   await editor.press('ControlOrMeta+e');
 
   await editor.press('ControlOrMeta+Home');
+  await editor.getByRole('link', { name: 'Read more' }).hover();
   const edit = editor.getByRole('button', { name: 'Edit wikilink source: Read more' });
   await edit.click();
   await expect(editor).toContainText('[[Projects/Leaf#Growth|Read more]]');

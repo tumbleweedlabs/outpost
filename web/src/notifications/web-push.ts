@@ -4,10 +4,12 @@ import { apiClient } from '../api/client';
 import { useCapabilities } from '../api/queries';
 import { requireData } from '../api/result';
 import type { components } from '../api/schema';
+import { getBrowserTimeZone } from '../lib/date-time';
 import { deviceName } from '../settings/devices';
 
 export type PushSubscriptionItem = components['schemas']['Subscription'];
 export type WebPushPillar = 'mail' | 'calendar';
+export const NOTIFICATION_ICON_URL = '/icon-192.png';
 
 // Server-side triggers (#544 for mail, #545 for calendar reminders) flip these
 // on once they ship. Until a pillar's server trigger is active, open tabs keep
@@ -300,13 +302,10 @@ export async function subscribeCurrentBrowser(): Promise<PushSubscriptionItem> {
   if (!subscription.endpoint || !p256dh || !auth) {
     throw new Error('This browser did not return valid push encryption keys.');
   }
-  const browserTimezone = (() => {
-    try {
-      return Intl.DateTimeFormat().resolvedOptions().timeZone || '';
-    } catch {
-      return '';
-    }
-  })();
+  // Record this browser's own IANA zone so multi-device fallback works when
+  // `calendar_timezone` is left on "Browser auto-detect"; the server always
+  // prioritizes `calendar_timezone` over subscription time zones when set.
+  const browserTimezone = getBrowserTimeZone();
   return requireData(await apiClient.POST('/api/v1/push/subscriptions', {
     headers: browserTimezone ? { 'X-Outpost-Timezone': browserTimezone } : undefined,
     body: {

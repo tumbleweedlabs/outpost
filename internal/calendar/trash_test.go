@@ -115,7 +115,7 @@ func TestCalendarTrashLifecycleAndSearch(t *testing.T) {
 	}
 
 	// Deleting the entire recurring series moves it to Trash.
-	refreshedSeries, err := h.svc.GetEvent(ctx, wsID, series.ID)
+	refreshedSeries, err := h.svc.GetEvent(ctx, wsID, series.ID, "")
 	if err != nil {
 		t.Fatalf("GetEvent series: %v", err)
 	}

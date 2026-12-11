@@ -1,4 +1,22 @@
 import type { components } from '../api/schema';
+import {
+  formatFullDate,
+  formatLongDate,
+  formatMediumDate,
+  formatMinutesOfDay,
+  formatNumericDate,
+  formatShortDate,
+  formatTime,
+  formatWeekdayDate,
+  getDateTimePreferences,
+  resolveTimeZone,
+  toStrictWallClock,
+  type DateFormat,
+  type TimeFormat,
+  type WeekStart,
+} from '../lib/date-time';
+
+export type { DateFormat, TimeFormat, WeekStart };
 
 export const calendarViews = ['day', 'work-week', 'week', 'month', 'agenda', '3day'] as const;
 export type CalendarView = typeof calendarViews[number];
@@ -18,8 +36,6 @@ export type CalendarResource = components['schemas']['CalendarResource'];
 export type CalendarEvent = components['schemas']['CalendarEventResource'];
 export type BirthdayOccurrence = components['schemas']['BirthdayOccurrence'];
 export type CalendarTask = components['schemas']['TaskResource'];
-export type WeekStart = 'sunday' | 'monday';
-export type TimeFormat = '12h' | '24h';
 
 const minutesPerDay = 24 * 60;
 const datePattern = /^\d{4}-\d{2}-\d{2}$/;
@@ -88,7 +104,33 @@ function firstOfWorkWeek(date: string) {
   return addDays(date, -(weekDay - 1));
 }
 
-export function formatDate(date: string, options: Intl.DateTimeFormatOptions) {
+export function formatDate(date: string, options: Intl.DateTimeFormatOptions, dateFormat?: DateFormat) {
+  const resolvedFormat = dateFormat ?? getDateTimePreferences().dateFormat;
+  if (resolvedFormat === 'auto') {
+    return new Intl.DateTimeFormat(undefined, { ...options, timeZone: 'UTC' }).format(civilDate(date));
+  }
+  const prefs = { dateFormat: resolvedFormat };
+  if (options.dateStyle === 'full') return formatFullDate(date, prefs);
+  if (options.dateStyle === 'long') return formatLongDate(date, prefs);
+  if (options.dateStyle === 'medium') return formatMediumDate(date, prefs);
+  if (options.dateStyle === 'short') return formatNumericDate(date, prefs);
+  if (options.day && options.month) {
+    if (options.weekday && options.year) {
+      return formatFullDate(date, prefs, { weekday: options.weekday === 'short' ? 'short' : 'long' });
+    }
+    if (options.weekday) {
+      return formatWeekdayDate(date, prefs, {
+        weekday: options.weekday === 'short' ? 'short' : 'long',
+        month: options.month === 'short' ? 'short' : 'long',
+      });
+    }
+    if (options.year) {
+      if (options.month === 'long') return formatLongDate(date, prefs);
+      if (options.month === 'short') return formatShortDate(date, prefs, { includeYear: true });
+      return formatNumericDate(date, prefs);
+    }
+    return formatShortDate(date, prefs, { includeYear: false });
+  }
   return new Intl.DateTimeFormat(undefined, { ...options, timeZone: 'UTC' }).format(civilDate(date));
 }
 
@@ -131,36 +173,23 @@ export function todayForView(today: string, view: CalendarView) {
 }
 
 export function preferredCalendarClock(preferred: string | undefined, browserZone: string) {
-  const zone = preferred || browserZone;
-  try {
-    return { ...createCalendarClock(zone), zone };
-  } catch {
-    return { ...createCalendarClock(browserZone), zone: browserZone };
-  }
+  const zone = resolveTimeZone(preferred, browserZone);
+  return { ...createCalendarClock(zone), zone };
 }
 
 export function createCalendarClock(zone: string) {
-  const formatter = new Intl.DateTimeFormat('en-US', {
-    timeZone: zone, calendar: 'iso8601', numberingSystem: 'latn', hourCycle: 'h23',
-    year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit',
-  });
+  new Intl.DateTimeFormat('en-US', { timeZone: zone });
   function wallClock(instant: Date) {
-    const parts = Object.fromEntries(formatter.formatToParts(instant).map(({ type, value }) => [type, value]));
-    return `${parts.year!.padStart(4, '0')}-${parts.month}-${parts.day}T${parts.hour}:${parts.minute}:${parts.second}`;
+    return toStrictWallClock(instant, zone);
   }
   return {
     wallClock,
-    project: (value: string) => value.endsWith('Z') ? wallClock(new Date(value)) : value,
+    project: (value: string) => (value.endsWith('Z') ? wallClock(new Date(value)) : value),
   };
 }
 
 export function formatMinutes(minutes: number, format: TimeFormat) {
-  const clock = new Date(0);
-  clock.setUTCMinutes(minutes);
-  return new Intl.DateTimeFormat(undefined, {
-    hour: format === '24h' ? '2-digit' : 'numeric', minute: '2-digit',
-    hourCycle: format === '24h' ? 'h23' : 'h12', timeZone: 'UTC',
-  }).format(clock);
+  return formatMinutesOfDay(minutes, { timeFormat: format });
 }
 
 export function wallMinutes(value: string) {
@@ -373,20 +402,23 @@ function wallDate(wall: string) {
  * "Tuesday, March 9" and "10:00 – 11:30 AM"; a range over several days
  * names both ends on one line.
  */
-export function eventRange(start: string, end: string, format: TimeFormat) {
-  const { day, time } = rangeParts(start, end, format);
+export function eventRange(start: string, end: string, format: TimeFormat, dateFormat?: DateFormat) {
+  const { day, time } = rangeParts(start, end, format, dateFormat ?? getDateTimePreferences().dateFormat);
   // Intl spaces its ranges with thin and narrow spaces; plain ones read the same and search simply.
   const plain = (text: string) => text.replace(/[\u2009\u202f\u00a0]/g, ' ');
   return { day: plain(day), time: plain(time) };
 }
 
-function rangeParts(start: string, end: string, format: TimeFormat) {
+function rangeParts(start: string, end: string, format: TimeFormat, dateFormat: DateFormat) {
   const day = { weekday: 'long', month: 'long', day: 'numeric' } as const;
   const clock = { hour: format === '24h' ? '2-digit' : 'numeric', minute: '2-digit', hourCycle: format === '24h' ? 'h23' : 'h12' } as const;
   const utc = { timeZone: 'UTC' } as const;
   if (start.length === 10) {
     const last = end.length === 10 && end > addDays(start, 1) ? addDays(end, -1) : start;
-    if (last === start) return { day: formatDate(start, day), time: 'All day' };
+    if (last === start) return { day: formatDate(start, day, dateFormat), time: 'All day' };
+    if (dateFormat !== 'auto') {
+      return { day: `${formatDate(start, day, dateFormat)} – ${formatDate(last, day, dateFormat)}`, time: 'All day' };
+    }
     return { day: new Intl.DateTimeFormat(undefined, { ...day, ...utc }).formatRange(wallDate(start), wallDate(last)), time: 'All day' };
   }
   const endsNextMidnight = end.slice(0, 10) === addDays(start.slice(0, 10), 1) && end.slice(11, 19) === '00:00:00';
@@ -395,7 +427,13 @@ function rangeParts(start: string, end: string, format: TimeFormat) {
     const time = !end || end === start ? times.format(wallDate(start))
       : endsNextMidnight ? times.format(wallDate(start)) + ' – ' + formatMinutes(0, format)
         : times.formatRange(wallDate(start), wallDate(end));
-    return { day: formatDate(start.slice(0, 10), day), time };
+    return { day: formatDate(start.slice(0, 10), day, dateFormat), time };
+  }
+  if (dateFormat !== 'auto') {
+    const compact = { month: 'short', day: 'numeric' } as const;
+    const startLabel = `${formatDate(start.slice(0, 10), compact, dateFormat)}, ${formatTime(start, { timeFormat: format })}`;
+    const endLabel = `${formatDate(end.slice(0, 10), compact, dateFormat)}, ${formatTime(end, { timeFormat: format })}`;
+    return { day: `${startLabel} – ${endLabel}`, time: '' };
   }
   return { day: new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', ...clock, ...utc }).formatRange(wallDate(start), wallDate(end)), time: '' };
 }

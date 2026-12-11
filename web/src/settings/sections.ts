@@ -1,4 +1,4 @@
-import { Bell, CalendarDays, CalendarSync, HardDrive, Keyboard, Mail, NotebookPen, Shield, SquareCheckBig, UserRound, type LucideIcon } from 'lucide-react';
+import { Bell, CalendarDays, CalendarSync, Clock, HardDrive, Keyboard, Mail, NotebookPen, Shield, SquareCheckBig, UserRound, type LucideIcon } from 'lucide-react';
 
 /*
  * The User Settings sections, in the order the section list shows them, and
@@ -14,6 +14,7 @@ export type SettingsPath =
   | '/settings/calendar-contacts'
   | '/settings/tasks'
   | '/settings/notes'
+  | '/settings/date-time'
   | '/settings/notifications'
   | '/settings/storage'
   | '/settings/shortcuts';
@@ -47,19 +48,21 @@ export const settingsGroups: { label: string; sections: SettingsSection[] }[] = 
   {
     label: 'Apps',
     sections: [
-      { id: 'mail', label: 'Mail', icon: Mail, to: '/settings/mail', keywords: ['email', 'accounts', 'imap', 'smtp'] },
+      { id: 'mail', label: 'Mail', icon: Mail, to: '/settings/mail', keywords: ['email', 'accounts', 'imap', 'smtp', 'signatures', 'rules', 'filters'] },
       { id: 'calendar', label: 'Calendar', icon: CalendarDays, to: '/settings/calendar',
-        keywords: ['default calendar', 'week start', 'monday', 'sunday', 'time format', '24 hour', '12 hour', 'time zone', 'timezone', 'birthdays', 'preferences'] },
+        keywords: ['default calendar', 'birthdays', 'tasks', 'caldav', 'invites', 'invitations', 'auto-apply', 'import', 'ics', 'webcal', 'preferences'] },
       { id: 'calendar-contacts', label: 'Calendar & Contacts', title: 'Calendar & contacts accounts', icon: CalendarSync,
         to: '/settings/calendar-contacts', keywords: ['sync', 'dav', 'caldav', 'carddav', 'google', 'icloud'] },
       { id: 'tasks', label: 'Tasks', icon: SquareCheckBig, to: '/settings/tasks',
         keywords: ['auto-archive', 'archive', 'reminders', 'board', 'columns', 'preferences'] },
-      { id: 'notes', label: 'Notes', icon: NotebookPen, to: '/settings/notes', keywords: ['note folders', 'attachments'] },
+      { id: 'notes', label: 'Notes', icon: NotebookPen, to: '/settings/notes', keywords: ['note folders', 'attachments', 'editor width'] },
     ],
   },
   {
     label: 'General',
     sections: [
+      { id: 'date-time', label: 'Date & time', icon: Clock, to: '/settings/date-time',
+        keywords: ['date format', 'time format', 'time zone', 'timezone', 'week start', 'monday', 'sunday', '24 hour', '12 hour', 'iso', 'mdy', 'dmy', 'ymd', 'clock', 'utc'] },
       { id: 'notifications', label: 'Notifications', icon: Bell, to: '/settings/notifications', keywords: ['reminders', 'alerts', 'badge'] },
       { id: 'storage', label: 'Storage', icon: HardDrive, to: '/settings/storage', keywords: ['space', 'quota', 'usage', 'disk'] },
       { id: 'shortcuts', label: 'Keyboard shortcuts', icon: Keyboard, to: '/settings/shortcuts', keywords: ['keys', 'hotkeys', 'keybindings'] },
@@ -76,14 +79,30 @@ export const settingsControls: SettingsControl[] = [
   { id: 'sessions', label: 'Signed-in devices', section: 'security', hash: 'sessions', keywords: ['sessions', 'sign out', 'devices'] },
   { id: 'app-passwords', label: 'App passwords', section: 'security', hash: 'app-passwords', keywords: ['app password', 'dav password'] },
   { id: 'add-mail-account', label: 'Add a mail account', section: 'mail', hash: 'add-mail-account', keywords: ['imap', 'smtp', 'gmail', 'outlook', 'pop3'] },
+  { id: 'mail-signatures', label: 'Signatures', section: 'mail', hash: 'mail-signatures', keywords: ['signature', 'signatures', 'email signature', 'sign-off', 'footer'] },
+  { id: 'mail-rules', label: 'Rules', section: 'mail', hash: 'mail-rules', keywords: ['rules', 'mail rules', 'filters', 'auto-file', 'inbox rules', 'mailing list'] },
   { id: 'startup-inbox', label: 'Startup inbox', section: 'mail', hash: 'startup-inbox', keywords: ['startup inbox', 'default inbox', 'default from', 'from address', 'all inboxes'] },
   { id: 'undo-send', label: 'Undo send', section: 'mail', hash: 'undo-send', keywords: ['undo send', 'send delay', 'unsend'] },
+  { id: 'mark-read-on-filing', label: 'Mark as read when filing', section: 'mail', hash: 'mark-read-on-filing', keywords: ['mark as read', 'mark read', 'unread', 'filing', 'trash', 'archive', 'move'] },
   { id: 'remote-images', label: 'Senders whose images always load', section: 'mail', hash: 'remote-images', keywords: ['images', 'remote content', 'pictures'] },
-  { id: 'calendar-week-start', label: 'Week starts on', section: 'calendar', hash: 'calendar-week-start', keywords: ['week start', 'monday', 'sunday', 'calendar'] },
-  { id: 'calendar-time-format', label: 'Time format', section: 'calendar', hash: 'calendar-time-format', keywords: ['12 hour', '24 hour', 'clock', 'time format', 'calendar'] },
-  { id: 'calendar-time-zone', label: 'Time zone', section: 'calendar', hash: 'calendar-time-zone', keywords: ['timezone', 'time zone', 'utc', 'calendar'] },
+  { id: 'date-time-zone', label: 'Time zone', section: 'date-time', hash: 'date-time-zone', keywords: ['timezone', 'time zone', 'utc', 'calendar', 'clock', 'date'] },
+  { id: 'date-time-date-format', label: 'Date format', section: 'date-time', hash: 'date-time-date-format', keywords: ['date format', 'mdy', 'dmy', 'ymd', 'iso', 'mm/dd/yyyy', 'dd/mm/yyyy', 'yyyy-mm-dd', 'date'] },
+  { id: 'date-time-time-format', label: 'Time format', section: 'date-time', hash: 'date-time-time-format', keywords: ['12 hour', '24 hour', 'clock', 'time format', 'am', 'pm', 'calendar'] },
+  { id: 'date-time-week-start', label: 'Week starts on', section: 'date-time', hash: 'date-time-week-start', keywords: ['week start', 'monday', 'sunday', 'calendar'] },
   { id: 'calendar-default', label: 'Default calendar', section: 'calendar', hash: 'calendar-default', keywords: ['default calendar', 'new event', 'invites', 'invitations', 'calendar'] },
   { id: 'calendar-birthdays', label: 'Show Birthdays calendar', section: 'calendar', hash: 'calendar-birthdays', keywords: ['birthdays', 'contacts', 'calendar'] },
+  { id: 'calendar-birthdays-dav', label: 'Birthdays on other devices', section: 'calendar', hash: 'calendar-birthdays-dav', keywords: ['birthdays', 'caldav', 'dav', 'show on other devices', 'other devices', 'apple calendar', 'thunderbird', 'calendar'] },
+  { id: 'calendar-tasks', label: 'Show Tasks calendar', section: 'calendar', hash: 'calendar-tasks', keywords: ['tasks', 'due dates', 'calendar'] },
+  { id: 'calendar-tasks-dav', label: 'Tasks on other devices', section: 'calendar', hash: 'calendar-tasks-dav', keywords: ['tasks', 'caldav', 'dav', 'show on other devices', 'other devices', 'apple calendar', 'thunderbird', 'calendar'] },
+  {
+    id: 'calendar-auto-apply-trusted-mail-updates',
+    label: 'Automatically apply trusted invite updates',
+    section: 'calendar',
+    hash: 'calendar-auto-apply-trusted-mail-updates',
+    keywords: ['auto-apply', 'auto apply', 'automatic', 'trusted', 'verified', 'invites', 'invitations', 'updates', 'cancellations', 'guest replies', 'rsvp', 'email', 'mail', 'calendar'],
+  },
+  { id: 'calendar-import', label: 'Import events', section: 'calendar', hash: 'calendar-import', keywords: ['import', 'ics', 'ical', 'icalendar', 'calendar'] },
+  { id: 'webcal-handler', label: 'Calendar link handler', section: 'calendar', hash: 'webcal-handler', keywords: ['default calendar link handler', 'webcal', 'protocol handler', 'calendar links', 'subscription', 'calendar'] },
   { id: 'dav-address', label: 'Use on other devices', section: 'calendar-contacts', hash: 'dav-address', keywords: ['caldav', 'carddav', 'dav', 'server address', 'iphone', 'thunderbird'] },
   { id: 'calendar-subscription', label: 'Subscribe to a calendar', section: 'calendar-contacts', hash: 'calendar-subscription', keywords: ['ics', 'ical', 'webcal', 'feed', 'subscription'] },
   { id: 'calendar-reminders', label: 'Calendar reminders', section: 'notifications', hash: 'calendar-reminders', keywords: ['reminders', 'desktop notifications'] },
@@ -93,6 +112,7 @@ export const settingsControls: SettingsControl[] = [
   { id: 'tasks-default-date-reminder', label: 'Default reminder for date-only tasks', section: 'tasks', hash: 'tasks-default-date-reminder', keywords: ['tasks', 'reminder', 'date-only', 'all-day'] },
   { id: 'tasks-date-reminder-time', label: 'Time of day for date-only reminders', section: 'tasks', hash: 'tasks-date-reminder-time', keywords: ['tasks', 'reminder', 'time', '9:00'] },
   { id: 'tasks-notifications', label: 'Tasks notifications', section: 'notifications', hash: 'tasks-notifications', keywords: ['tasks', 'reminders', 'desktop notifications', 'badge'] },
+  { id: 'notes-editor-width', label: 'Editor width', section: 'notes', hash: 'notes-editor-width', keywords: ['notes', 'editor', 'width', 'standard', 'wide', 'full width'] },
 ];
 
 export function settingsSection(id: string) {

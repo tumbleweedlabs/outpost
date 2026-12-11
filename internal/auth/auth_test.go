@@ -146,3 +146,85 @@ func TestLoginRateLimiterDeterministicFakeClock(t *testing.T) {
 		t.Fatal("expected rate limiter to clear after window elapses")
 	}
 }
+
+func TestPasswordResetRateLimiterDeterministicFakeClock(t *testing.T) {
+	t.Parallel()
+
+	fc := clock.NewFake(time.Date(2026, 11, 26, 12, 0, 0, 0, time.UTC))
+	rl := auth.NewPasswordResetRateLimiter(fc, auth.PasswordResetRateLimitConfig{})
+
+	// 1. Per-(clientIP, email): 3 allowed, 4th blocked; case/whitespace shares bucket.
+	for i := 0; i < 3; i++ {
+		if ok, retry := rl.Allow("198.51.100.1", "Alice@Example.Test"); !ok || retry != 0 {
+			t.Fatalf("ip+email attempt %d = (%v, %v), want (true, 0)", i+1, ok, retry)
+		}
+	}
+	if ok, retry := rl.Allow("198.51.100.1", " alice@example.test "); ok || retry <= 0 {
+		t.Fatalf("4th ip+email attempt = (%v, %v), want (false, >0)", ok, retry)
+	}
+
+	// 2. Per-email across IPs: 2 more from other IPs reach 5 total; 6th from a new IP is blocked.
+	if ok, _ := rl.Allow("198.51.100.2", "alice@example.test"); !ok {
+		t.Fatal("4th total email attempt from new IP unexpectedly blocked")
+	}
+	if ok, _ := rl.Allow("198.51.100.3", "alice@example.test"); !ok {
+		t.Fatal("5th total email attempt from new IP unexpectedly blocked")
+	}
+	if ok, retry := rl.Allow("198.51.100.4", "alice@example.test"); ok || retry <= 0 {
+		t.Fatalf("6th total email attempt across IPs = (%v, %v), want (false, >0)", ok, retry)
+	}
+
+	// 3. Per-clientIP across emails: 10 allowed, 11th blocked.
+	for i := 0; i < 10; i++ {
+		email := "user" + string(rune('a'+i)) + "@example.test"
+		if ok, retry := rl.Allow("198.51.100.10", email); !ok || retry != 0 {
+			t.Fatalf("ip attempt %d = (%v, %v), want (true, 0)", i+1, ok, retry)
+		}
+	}
+	if ok, retry := rl.Allow("198.51.100.10", "userz@example.test"); ok || retry <= 0 {
+		t.Fatalf("11th ip attempt = (%v, %v), want (false, >0)", ok, retry)
+	}
+
+	// Blocked calls partway through the window must not extend it: advance 5m,
+	// make blocked calls, then advance 10m+1s (past the original 15m window,
+	// still within 15m of the blocked calls) and confirm all dimensions clear.
+	fc.Advance(5 * time.Minute)
+	if ok, retry := rl.Allow("198.51.100.1", "alice@example.test"); ok || retry <= 0 {
+		t.Fatalf("blocked ip+email attempt at +5m = (%v, %v), want (false, >0)", ok, retry)
+	}
+	if ok, retry := rl.Allow("198.51.100.10", "userz@example.test"); ok || retry <= 0 {
+		t.Fatalf("blocked ip attempt at +5m = (%v, %v), want (false, >0)", ok, retry)
+	}
+
+	fc.Advance(10*time.Minute + time.Second)
+	if ok, _ := rl.Allow("198.51.100.1", "alice@example.test"); !ok {
+		t.Fatal("expected ip+email bucket to clear 15m after the accepted attempts")
+	}
+	if ok, _ := rl.Allow("198.51.100.10", "userz@example.test"); !ok {
+		t.Fatal("expected ip bucket to clear 15m after the accepted attempts")
+	}
+}
+
+func TestIPRateLimiterDeterministicFakeClock(t *testing.T) {
+	t.Parallel()
+
+	fc := clock.NewFake(time.Date(2026, 11, 26, 12, 0, 0, 0, time.UTC))
+	rl := auth.NewIPRateLimiter(fc, auth.IPRateLimitConfig{})
+
+	for i := 0; i < 10; i++ {
+		if ok, retry := rl.Allow("198.51.100.20"); !ok || retry != 0 {
+			t.Fatalf("attempt %d = (%v, %v), want (true, 0)", i+1, ok, retry)
+		}
+	}
+	if ok, retry := rl.Allow("198.51.100.20"); ok || retry <= 0 {
+		t.Fatalf("11th attempt = (%v, %v), want (false, >0)", ok, retry)
+	}
+	if ok, _ := rl.Allow("198.51.100.21"); !ok {
+		t.Fatal("different IP unexpectedly blocked")
+	}
+
+	fc.Advance(15*time.Minute + time.Second)
+	if ok, _ := rl.Allow("198.51.100.20"); !ok {
+		t.Fatal("expected IP rate limiter to clear after 15m window")
+	}
+}

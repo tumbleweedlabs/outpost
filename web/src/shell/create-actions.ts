@@ -34,6 +34,7 @@ export const CREATE_PILLAR_LABELS: Record<CreatePillar, string> = {
 
 export type CreateActionId =
   | 'mail.compose'
+  | 'mail.meetingInvite'
   | 'calendar.newEvent'
   | 'calendar.newCalendar'
   | 'contacts.newContact'
@@ -44,7 +45,6 @@ export type CreateActionId =
   | 'drive.newFolder'
   | 'notes.newNote'
   | 'notes.newFolder'
-  | 'notes.today'
   | 'notes.fromTemplate';
 
 export interface CreateActionDefinition {
@@ -90,6 +90,13 @@ export interface CreateActionSeed {
   title?: string;
   description?: string;
   linkedEmail?: LinkedEmailSeed;
+  start?: string;
+  end?: string;
+  allDay?: boolean;
+  timezone?: string;
+  url?: string;
+  location?: string;
+  inferred?: boolean;
 }
 
 export interface ParsedCreateQuery {
@@ -122,6 +129,17 @@ export const createActions: readonly CreateActionDefinition[] = [
     path: '/mail',
     keywords: ['mail', 'email', 'compose', 'message', 'write'],
     primaryTokens: ['compose', 'email', 'mail', 'message'],
+    seedLabel: 'Subject',
+  },
+  {
+    id: 'mail.meetingInvite',
+    pillar: 'mail',
+    primary: false,
+    label: 'Meeting invite',
+    path: '/mail',
+    keywords: ['mail', 'email', 'meeting', 'invite', 'invitation', 'calendar'],
+    primaryTokens: ['invite', 'invitation'],
+    multiWordAliases: ['meeting invite'],
     seedLabel: 'Subject',
   },
   {
@@ -175,16 +193,6 @@ export const createActions: readonly CreateActionDefinition[] = [
     keywords: ['notes', 'folder', 'subfolder'],
     primaryTokens: ['folder', 'subfolder'],
     seedLabel: 'Name',
-  },
-  {
-    id: 'notes.today',
-    pillar: 'notes',
-    primary: false,
-    label: "Today's note",
-    path: '/notes',
-    keywords: ['notes', 'today', 'daily', 'journal'],
-    primaryTokens: ['today', 'daily', 'journal'],
-    multiWordAliases: ['todays note'],
   },
   {
     id: 'notes.fromTemplate',

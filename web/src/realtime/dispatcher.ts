@@ -317,6 +317,9 @@ export function createWorkspaceEventDispatcher(
       if (job.kind === 'sync.calendar_feed') {
         void queryClient.invalidateQueries({ queryKey: syncConnectionsKey(userID) });
       }
+      if (job.kind === 'mail.auto_apply_calendar_invite' && job.status === 'succeeded') {
+        void queryClient.invalidateQueries({ queryKey: ['mail', userID, 'invitation'] });
+      }
       if (
         job.status === 'succeeded'
         && (job.kind === 'drive.search.extract' || job.kind === 'drive.search.rebuild')

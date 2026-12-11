@@ -12,17 +12,21 @@ import './triage.css';
 export function availableActions(folderRole: string | undefined): ReadonlySet<MailMessageAction> {
   const marks: MailMessageAction[] = ['mark_read', 'mark_unread', 'flag', 'unflag', 'pin', 'unpin'];
   switch (folderRole) {
+    case 'inbox':
+    case 'snoozed':
+      return new Set<MailMessageAction>([...marks, 'archive', 'trash', 'spam']);
     case 'trash':
-      return new Set<MailMessageAction>([...marks, 'archive', 'spam', 'delete']);
+      return new Set<MailMessageAction>([...marks, 'archive', 'move_to_inbox', 'spam', 'delete']);
     case 'spam':
       return new Set<MailMessageAction>([...marks, 'not_spam', 'trash', 'delete']);
     case 'archive':
-      return new Set<MailMessageAction>([...marks, 'trash', 'spam']);
+      return new Set<MailMessageAction>([...marks, 'move_to_inbox', 'trash', 'spam']);
     case 'sent':
     case 'drafts':
       return new Set<MailMessageAction>([...marks, 'trash']);
     default:
-      return new Set<MailMessageAction>([...marks, 'archive', 'trash', 'spam']);
+      // Custom folders ("") and mixed unified views (All Mail, Starred, Search).
+      return new Set<MailMessageAction>([...marks, 'archive', 'move_to_inbox', 'trash', 'spam']);
   }
 }
 
@@ -31,8 +35,8 @@ export interface MailContextMenuActions {
   canReply: boolean;
   canAddToTasks: boolean;
   canAddToCalendar: boolean;
+  canCreateRule: boolean;
   canPrint: boolean;
-  canViewSource: boolean;
   allPinned: boolean;
   allFlagged: boolean;
   anyUnread: boolean;
@@ -43,6 +47,7 @@ export interface MailContextMenuActions {
   onReplyAll: () => void;
   onForward: () => void;
   onArchive: () => void;
+  onMoveToInbox: () => void;
   onPin: () => void;
   onFlag: () => void;
   onToggleRead: () => void;
@@ -51,8 +56,8 @@ export interface MailContextMenuActions {
   onAddToTasksNew: () => void;
   onAddToTasksExisting: () => void;
   onAddToCalendar: () => void;
+  onCreateRule: () => void;
   onPrint: () => void;
-  onViewSource: () => void;
   onSpam: () => void;
   onTrash: () => void;
   onDelete: () => void;
@@ -61,7 +66,7 @@ export interface MailContextMenuActions {
 /**
  * Shared declarative action table for Mail message right-click menus.
  * Single-message actions (Reply, Reply all, Forward, Add to Tasks, Add to
- * calendar, Print, View source) appear only when one message is targeted;
+ * calendar, Print) appear only when one message is targeted;
  * triage actions work on one message or a batch and call the same handlers as
  * the toolbar and bulk bar.
  */
@@ -98,6 +103,14 @@ export const mailMessageContextActions = defineContextMenuActions<MailContextMen
     visible: ({ target }) => target.allowed.has('archive'),
     disabled: ({ target }) => target.pending,
     onSelect: ({ target }) => target.onArchive(),
+  },
+  {
+    id: 'move-to-inbox',
+    label: 'Move to Inbox',
+    scope: 'batch',
+    visible: ({ target }) => target.allowed.has('move_to_inbox'),
+    disabled: ({ target }) => target.pending,
+    onSelect: ({ target }) => target.onMoveToInbox(),
   },
   {
     id: 'pin',
@@ -162,18 +175,18 @@ export const mailMessageContextActions = defineContextMenuActions<MailContextMen
   },
   { kind: 'separator', id: 'sep-utilities' },
   {
+    id: 'create-rule',
+    label: 'Create rule…',
+    scope: 'single',
+    visible: ({ target }) => target.canCreateRule,
+    onSelect: ({ target }) => target.onCreateRule(),
+  },
+  {
     id: 'print',
     label: 'Print',
     scope: 'single',
     visible: ({ target }) => target.canPrint,
     onSelect: ({ target }) => target.onPrint(),
-  },
-  {
-    id: 'view-source',
-    label: 'View source',
-    scope: 'single',
-    visible: ({ target }) => target.canViewSource,
-    onSelect: ({ target }) => target.onViewSource(),
   },
   { kind: 'separator', id: 'sep-destructive' },
   {

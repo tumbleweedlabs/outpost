@@ -1,6 +1,6 @@
 import { admin, expect, openUserMenu, post, regularUser, test } from './instance';
 
-// The Workspace Header: one 48px bar across the top of the window, above the
+// The Workspace Header: one 56px bar across the top of the window, above the
 // Navigation Rail, with the User menu at its right end.
 
 test.describe('with Drive available', () => {
@@ -17,13 +17,17 @@ test.describe('with Drive available', () => {
 
     // One bar, edge to edge, with the rail starting right under it.
     const pageWidth = await page.evaluate(() => document.documentElement.clientWidth);
-    expect(await header.boundingBox()).toEqual({ x: 0, y: 0, width: pageWidth, height: 48 });
-    expect(await rail.boundingBox()).toMatchObject({ x: 0, y: 48 });
+    expect(await header.boundingBox()).toEqual({ x: 0, y: 0, width: pageWidth, height: 56 });
+    expect(await rail.boundingBox()).toMatchObject({ x: 0, y: 56 });
     const railColour = await rail.evaluate((element) => getComputedStyle(element).backgroundColor);
     await expect(header).toHaveCSS('background-color', railColour);
 
-    // Mark on the left, search in the middle, the User menu at the right end.
-    const mark = (await header.locator('.brand-mark').boundingBox())!;
+    // Mark on the left (bare lookout tower, no background box), search in the middle, the User menu at the right end.
+    const markEl = header.locator('.brand-mark');
+    await expect(markEl).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
+    await expect(markEl.getByTestId('outpost-mark')).toBeVisible();
+    await expect(markEl.locator('[data-part="beacon"]')).toBeVisible();
+    const mark = (await markEl.boundingBox())!;
     const search = (await header.getByTestId('header-search').boundingBox())!;
     const userMenu = (await header.getByRole('button', { name: 'User menu' }).boundingBox())!;
     expect(mark.x + mark.width).toBeLessThan(search.x);
@@ -41,6 +45,7 @@ test.describe('with Drive available', () => {
     const bellBox = (await bell.boundingBox())!;
     const bellCircle = bell.locator('.header-notifications-circle');
     const bellCircleBox = (await bellCircle.boundingBox())!;
+    const workbenchCircleBox = (await header.locator('.workbench-toggle-circle').boundingBox())!;
     const avatarBox = (await header.getByTestId('profile-menu').locator('.user-avatar').boundingBox())!;
     expect(workbenchSlot.x - (newSlot.x + newSlot.width)).toBeGreaterThanOrEqual(8);
     expect(bellBox.x - (workbenchSlot.x + workbenchSlot.width)).toBeGreaterThanOrEqual(8);
@@ -50,6 +55,11 @@ test.describe('with Drive available', () => {
     expect(bellBox.height).toBe(userMenu.height);
     expect(bellCircleBox.width).toBe(avatarBox.width);
     expect(bellCircleBox.height).toBe(avatarBox.height);
+    // Search bar, + New, Workbench circle, Notification bell circle, and avatar all share the same height.
+    expect(search.height).toBe(newSlot.height);
+    expect(workbenchCircleBox.height).toBe(newSlot.height);
+    expect(bellCircleBox.height).toBe(newSlot.height);
+    expect(avatarBox.height).toBe(newSlot.height);
     const bellRadius = await bellCircle.evaluate((el) => parseFloat(getComputedStyle(el).borderTopLeftRadius));
     expect(bellRadius).toBeGreaterThanOrEqual(bellCircleBox.width / 2);
 
@@ -66,8 +76,8 @@ test.describe('with Drive available', () => {
     await page.mouse.move(720, 500);
     await page.mouse.wheel(0, 600);
     await expect.poll(() => page.evaluate(() => window.scrollY)).toBeGreaterThan(200);
-    expect(await header.boundingBox()).toMatchObject({ x: 0, y: 0, height: 48 });
-    expect(await rail.boundingBox()).toMatchObject({ x: 0, y: 48 });
+    expect(await header.boundingBox()).toMatchObject({ x: 0, y: 0, height: 56 });
+    expect(await rail.boundingBox()).toMatchObject({ x: 0, y: 56 });
   });
 
   test('the User menu holds Settings, Admin, activity, shortcuts and Sign out, and rings the avatar in Settings and Admin', async ({ page, context, browser, origin }) => {
@@ -103,8 +113,9 @@ test.describe('with Drive available', () => {
     expect((await menu.getByRole('menuitem', { name: 'User Settings' }).boundingBox())!.height)
       .toBe((await menu.getByRole('menuitem', { name: 'Sign out' }).boundingBox())!.height);
     // It drops down from the avatar, inside the window.
+    const triggerBox = (await trigger.boundingBox())!;
     const popup = (await menu.boundingBox())!;
-    expect(popup.y).toBeGreaterThanOrEqual(48);
+    expect(popup.y).toBeGreaterThanOrEqual(triggerBox.y + triggerBox.height);
     expect(popup.x + popup.width).toBeLessThanOrEqual(1440);
 
     // The avatar wears a ring in User Settings and in Admin, the places the menu leads to.
@@ -161,7 +172,7 @@ test('on a phone the header fits the screen above the page, with the Pillars alo
     await expect(ready, path).toBeVisible();
     // Nothing sticks out sideways.
     expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth), path).toBe(0);
-    expect(await header.boundingBox(), path).toEqual({ x: 0, y: 0, width: 390, height: 48 });
+    expect(await header.boundingBox(), path).toEqual({ x: 0, y: 0, width: 390, height: 56 });
     for (const control of [header.getByRole('button', { name: 'Search' }), header.getByRole('button', { name: 'User menu' })]) {
       const box = (await control.boundingBox())!;
       expect(box.x, path).toBeGreaterThanOrEqual(0);
@@ -204,6 +215,12 @@ test('User menu switches Light, Dark, and System appearance with keyboard nav, p
   await expect(html).toHaveAttribute('data-theme', 'nordic');
   await expect(html).toHaveAttribute('data-surface', 'flat');
   await expect(html).toHaveAttribute('data-mode', 'light');
+  // The lookout tower beacon and boxed tab favicon reflect the active palette and light/dark mode.
+  const beaconColor = () => page.getByTestId('workspace-header').locator('[data-part="beacon"]').evaluate((el) => getComputedStyle(el).fill);
+  const faviconHref = () => page.locator('link[rel="icon"]').evaluate((el) => (el as HTMLLinkElement).href);
+  const lightNordicBeacon = await beaconColor();
+  await expect.poll(faviconHref).toContain('data:image/svg+xml,');
+  expect(decodeURIComponent(await faviconHref())).toContain(lightNordicBeacon);
 
   const waitPrefPatch = () =>
     page.waitForResponse((response) =>
@@ -233,6 +250,9 @@ test('User menu switches Light, Dark, and System appearance with keyboard nav, p
   await expect(html).toHaveAttribute('data-theme', 'nordic');
   await expect(html).toHaveAttribute('data-surface', 'flat');
   await patchDark;
+  const darkNordicBeacon = await beaconColor();
+  expect(darkNordicBeacon).not.toBe(lightNordicBeacon);
+  await expect.poll(async () => decodeURIComponent(await faviconHref())).toContain(darkNordicBeacon);
 
   // Keyboard navigation steps through the radio items and activates with Enter, then Escape closes.
   await darkOption.focus();

@@ -99,10 +99,44 @@ func composeBodyWithImages(raw string, image func(src string) (cid string, ok bo
 	return buf.String(), text
 }
 
+// composeDescriptionWithoutSignature cleans the composer's HTML with any
+// Outpost signature block (<div data-signature>) removed and returns the
+// derived plain text for a Calendar VEVENT DESCRIPTION.
+func composeDescriptionWithoutSignature(raw string) string {
+	root := &html.Node{Type: html.ElementNode, Data: "div", DataAtom: atom.Div}
+	context := &html.Node{Type: html.ElementNode, Data: "body", DataAtom: atom.Body}
+	nodes, err := html.ParseFragment(strings.NewReader(raw), context)
+	if err == nil {
+		for _, n := range nodes {
+			copyComposeNode(n, root, 0, false, nil, true)
+		}
+	}
+	return strings.TrimSpace(composeText(root))
+}
+
+// stripPlainTextSignature removes an Outpost plain-text signature block
+// (starting at a "-- " separator line through the end of the body, including
+// any quoted reply text below it) so VEVENT DESCRIPTION carries only the
+// message text, matching HTML drafts where QuoteHtml is excluded.
+func stripPlainTextSignature(raw string) string {
+	text := strings.ReplaceAll(strings.ReplaceAll(raw, "\r\n", "\n"), "\r", "\n")
+	lines := strings.Split(text, "\n")
+	for i, line := range lines {
+		if line == "-- " {
+			return strings.TrimSpace(strings.Join(lines[:i], "\n"))
+		}
+	}
+	return strings.TrimSpace(text)
+}
+
 // copyComposeNodeStyled copies src's allowed elements into dst. Without
 // styled, the copies carry no inlined style, as a quote kept in a draft does.
 // image, when set, keeps the inline images it knows (composeBodyWithImages).
 func copyComposeNodeStyled(src, dst *html.Node, depth int, styled bool, image func(string) (string, bool)) {
+	copyComposeNode(src, dst, depth, styled, image, false)
+}
+
+func copyComposeNode(src, dst *html.Node, depth int, styled bool, image func(string) (string, bool), dropSignature bool) {
 	switch src.Type {
 	case html.TextNode:
 		dst.AppendChild(&html.Node{Type: html.TextNode, Data: src.Data})
@@ -130,6 +164,9 @@ func copyComposeNodeStyled(src, dst *html.Node, depth int, styled bool, image fu
 	}
 	target, kept := composeElements[src.DataAtom]
 	if src.DataAtom == atom.Div && htmlHasAttr(src, "data-signature") {
+		if dropSignature {
+			return
+		}
 		// A Sending Identity's signature block: its paragraphs are kept as
 		// they are, not wrapped in another one.
 		kept = false
@@ -143,7 +180,7 @@ func copyComposeNodeStyled(src, dst *html.Node, depth int, styled bool, image fu
 	}
 	if !kept {
 		for c := src.FirstChild; c != nil; c = c.NextSibling {
-			copyComposeNodeStyled(c, dst, depth+1, styled, image)
+			copyComposeNode(c, dst, depth+1, styled, image, dropSignature)
 		}
 		return
 	}
@@ -156,7 +193,7 @@ func copyComposeNodeStyled(src, dst *html.Node, depth int, styled bool, image fu
 	}
 	dst.AppendChild(el)
 	for c := src.FirstChild; c != nil; c = c.NextSibling {
-		copyComposeNodeStyled(c, el, depth+1, styled, image)
+		copyComposeNode(c, el, depth+1, styled, image, dropSignature)
 	}
 }
 

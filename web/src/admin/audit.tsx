@@ -11,6 +11,7 @@ import { APIError, checkResponse, requireData } from '../api/result';
 import type { components } from '../api/schema';
 import { ActionError, Field, SelectField } from '../account/controls';
 import { DateTime } from '../account/pagination';
+import { todayKey, useDateTimePreferences } from '../lib/date-time';
 import { useInvites } from './users';
 import './audit.css';
 
@@ -43,24 +44,16 @@ const targetWords: Record<string, string> = {
   workspace: 'User',
 };
 
-function isoDay(date: Date) {
-  const y = date.getFullYear();
-  const m = String(date.getMonth() + 1).padStart(2, '0');
-  const d = String(date.getDate()).padStart(2, '0');
-  return `${y}-${m}-${d}`;
+function shiftDay(dayKey: string, delta: number): string {
+  const [y, m, d] = dayKey.split('-').map(Number) as [number, number, number];
+  return new Date(Date.UTC(y, m - 1, d + delta)).toISOString().slice(0, 10);
 }
 
-function daysBack(days: number) {
-  const date = new Date();
-  date.setDate(date.getDate() - (days - 1));
-  return isoDay(date);
-}
-
-function rangeFor(when: When, custom: { from: string; to: string }) {
-  const today = isoDay(new Date());
+function rangeFor(when: When, custom: { from: string; to: string }, timezone: string) {
+  const today = todayKey({ timezone });
   if (when === 'today') return { from: today, to: today };
-  if (when === '7') return { from: daysBack(7), to: today };
-  if (when === '30') return { from: daysBack(30), to: today };
+  if (when === '7') return { from: shiftDay(today, -6), to: today };
+  if (when === '30') return { from: shiftDay(today, -29), to: today };
   if (when === 'custom') return custom;
   return { from: '', to: '' };
 }
@@ -109,7 +102,7 @@ export function addressName(entry: AuditEntry) {
 }
 
 export function AdminAudit({ userID }: { userID: string }) {
-  const timezone = useMemo(() => Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC', []);
+  const { timezone } = useDateTimePreferences(userID);
   const [action, setAction] = useState('');
   const [actorInput, setActorInput] = useState('');
   const [actor, setActor] = useState('');
@@ -130,7 +123,7 @@ export function AdminAudit({ userID }: { userID: string }) {
     return () => window.clearTimeout(timer);
   }, [actorInput, actor]);
 
-  const range = rangeFor(when, custom);
+  const range = rangeFor(when, custom, timezone);
   const rangeError = range.from && range.to && range.from > range.to
     ? new Error('The start date is after the end date.') : null;
   const filters: AuditFilters = { action, actor, ...range };

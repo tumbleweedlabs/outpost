@@ -277,6 +277,9 @@ func (s *Service) DeleteColumn(ctx context.Context, principal *authctx.Principal
 			if err != nil {
 				return fmt.Errorf("tasks: transfer task %s: %w", card.ID, err)
 			}
+			if err := s.syncTaskIDsDAVTx(ctx, q, principal.WorkspaceID, upd.ID); err != nil {
+				return err
+			}
 			if err := s.recordTaskChangeTx(ctx, q, principal.WorkspaceID, upd.ID, upd.ParentID.String, TaskETag(upd.ID, upd.Version), wsync.OpUpsert); err != nil {
 				return err
 			}

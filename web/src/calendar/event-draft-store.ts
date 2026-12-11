@@ -47,6 +47,7 @@ export type CalendarEventDraftFields = {
   end: string;
   timezone: string;
   location: string;
+  conference_url: string;
   url: string;
   description: string;
   availability: 'busy' | 'free';
@@ -107,6 +108,7 @@ export function createCalendarDraftFields(
     end: event?.wall_end ?? '',
     timezone: !event || allDay ? timezone : event.timezone ?? '',
     location: event?.location ?? '',
+    conference_url: event?.conference_url ?? '',
     url: event?.url ?? '',
     description: event?.description ?? '',
     availability: event?.availability ?? 'busy',
@@ -166,6 +168,7 @@ export function isCalendarDraftDirty(
     fields.end !== baseline.end ||
     fields.timezone !== baseline.timezone ||
     fields.location !== baseline.location ||
+    fields.conference_url !== baseline.conference_url ||
     fields.url !== baseline.url ||
     fields.description !== baseline.description ||
     fields.availability !== baseline.availability ||

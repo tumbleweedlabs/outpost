@@ -17,6 +17,9 @@ type creationWriter = httpx.WriteTxFunc
 type creationOptions struct {
 	writer             func(string) creationWriter
 	protectRequestHash bool
+	requireStepUp      func(ctx context.Context, q *sqlcgen.Queries, r *http.Request, rawBody []byte, isReplay bool) (bool, error)
+	beforeTx           func(ctx context.Context, principal *authctx.Principal, r *http.Request, rawBody []byte) (context.Context, error)
+	mapError           func(ctx context.Context, err error) *Problem
 }
 
 func idempotencyEngine(deps Dependencies) httpx.IdempotencyEngine {
@@ -75,23 +78,54 @@ func transactionalCreationWithOptions(deps Dependencies, admin, stepUp bool, opt
 			}
 			return store.WriteTx
 		},
-		AuthorizeReplay: func(ctx context.Context, q *sqlcgen.Queries, principal *authctx.Principal) error {
+		ReadQueries: func() *sqlcgen.Queries {
+			if deps.Store == nil {
+				return nil
+			}
+			store := deps.Store()
+			if store == nil {
+				return nil
+			}
+			return store.Queries()
+		},
+		BeforeTx: opts.beforeTx,
+		AuthorizeReplayRequest: func(ctx context.Context, q *sqlcgen.Queries, principal *authctx.Principal, r *http.Request, rawBody []byte) error {
 			svc, err := availableAuth(deps)
 			if err != nil {
 				return err
 			}
 			// Replaying a committed creation requires a current authorized
-			// session but does not perform a new step-up-gated mutation.
-			return svc.AuthorizeMutation(ctx, q, principal, admin, false)
+			// session. Routes with conditional step-up (such as custom-storage
+			// invites) may additionally enforce step-up on replay.
+			replayStepUp := false
+			if opts.requireStepUp != nil {
+				need, err := opts.requireStepUp(ctx, q, r, rawBody, true)
+				if err != nil {
+					return err
+				}
+				replayStepUp = need
+			}
+			return svc.AuthorizeMutation(ctx, q, principal, admin, replayStepUp)
 		},
-		AuthorizeMutation: func(ctx context.Context, q *sqlcgen.Queries, principal *authctx.Principal) error {
+		AuthorizeMutationRequest: func(ctx context.Context, q *sqlcgen.Queries, principal *authctx.Principal, r *http.Request, rawBody []byte) error {
 			svc, err := availableAuth(deps)
 			if err != nil {
 				return err
 			}
-			return svc.AuthorizeMutation(ctx, q, principal, admin, stepUp)
+			mutStepUp := stepUp
+			if !mutStepUp && opts.requireStepUp != nil {
+				need, err := opts.requireStepUp(ctx, q, r, rawBody, false)
+				if err != nil {
+					return err
+				}
+				mutStepUp = need
+			}
+			return svc.AuthorizeMutation(ctx, q, principal, admin, mutStepUp)
 		},
 		MapError: func(ctx context.Context, err error) *Problem {
+			if opts.mapError != nil {
+				return opts.mapError(ctx, err)
+			}
 			return mapAuthError(ctx, deps.Logger, err)
 		},
 		ProtectRequestHash: opts.protectRequestHash,

@@ -44,19 +44,22 @@ type CalendarEventResource struct {
 	Recurring         bool            `json:"recurring"`
 	RecurrenceID      string          `json:"recurrence_id,omitempty" doc:"Original instance start in the occurrence feed, even for moved exceptions."`
 	OccurrenceDetails *agenda.Details `json:"occurrence_details,omitempty"`
+	Participation     string          `json:"participation,omitempty" enum:"accepted,tentative,declined,needs_action" doc:"For an invitation on a synced Calendar or received by email: the account's response to the event or occurrence."`
 	ETag              string          `json:"etag"`
 }
 
 type CalendarEventDocument struct {
 	CalendarEventResource
-	ICalendar          string                      `json:"icalendar"`
-	Recurrence         *agenda.RecurrenceRule      `json:"recurrence,omitempty"`
-	RecurrenceSummary  string                      `json:"recurrence_summary,omitempty"`
-	SyncState          string                      `json:"sync_state,omitempty" enum:"pending,failed" doc:"On a synced Calendar: the latest local change is waiting to upload, or its last upload failed and will be retried."`
-	SyncDetail         string                      `json:"sync_detail,omitempty" doc:"Why the last upload failed."`
-	Participation      string                      `json:"participation,omitempty" enum:"accepted,tentative,declined,needs_action" doc:"On a synced Calendar whose account is invited: that account's response to the invitation."`
-	FollowingTaskCount int64                       `json:"following_task_count,omitempty" doc:"Number of active Tasks following this event."`
-	LinkedEmail        *agenda.LinkedEmailResource `json:"linked_email,omitempty" doc:"Optional private Outpost-only link back to a source Mail message. Strictly local to Outpost and never exported or synced externally."`
+	ICalendar            string                      `json:"icalendar"`
+	Recurrence           *agenda.RecurrenceRule      `json:"recurrence,omitempty"`
+	RecurrenceSummary    string                      `json:"recurrence_summary,omitempty"`
+	SyncState            string                      `json:"sync_state,omitempty" enum:"pending,failed" doc:"On a synced Calendar: the latest local change is waiting to upload, or its last upload failed and will be retried."`
+	SyncDetail           string                      `json:"sync_detail,omitempty" doc:"Why the last upload failed."`
+	AttendeeStatuses     []agenda.AttendeeStatus     `json:"attendee_statuses,omitempty" doc:"Attendee participation statuses for the event or the requested recurrence_id occurrence."`
+	CanCounter           bool                        `json:"can_counter" doc:"Whether the User can propose a new time for this invitation."`
+	CounterBlockedReason string                      `json:"counter_blocked_reason,omitempty" doc:"Why proposing a new time is unavailable for this invitation."`
+	FollowingTaskCount   int64                       `json:"following_task_count,omitempty" doc:"Number of active Tasks following this event."`
+	LinkedEmail          *agenda.LinkedEmailResource `json:"linked_email,omitempty" doc:"Optional private Outpost-only link back to a source Mail message. Strictly local to Outpost and never exported or synced externally."`
 	agenda.Details
 }
 
@@ -138,7 +141,8 @@ func eventSummaryResource(s agenda.EventSummary) CalendarEventResource {
 	return CalendarEventResource{
 		ID: s.ID, CalendarID: s.CalendarID, Summary: s.Summary, Start: s.Start,
 		StartZone: s.StartZone, End: s.End, EndZone: s.EndZone, EditableStart: s.EditableStart,
-		Recurring: s.Recurring, RecurrenceID: s.RecurrenceID, OccurrenceDetails: s.OccurrenceDetails, ETag: s.ETag,
+		Recurring: s.Recurring, RecurrenceID: s.RecurrenceID, OccurrenceDetails: s.OccurrenceDetails,
+		Participation: s.Participation, ETag: s.ETag,
 	}
 }
 
@@ -158,6 +162,7 @@ func eventJSON(row sqlcgen.CalendarEvent) *calendarEventOutput {
 	return &calendarEventOutput{ETag: tag, CacheControl: privateCalendar, Body: CalendarEventDocument{
 		CalendarEventResource: CalendarEventResource{ID: row.ID, CalendarID: row.CalendarID, Summary: row.Summary, Start: row.StartsAt, StartZone: row.UnresolvedStartZone, End: end, EndZone: zone, EditableStart: row.EditableStart, Recurring: row.Recurring, ETag: tag},
 		ICalendar:             row.Ical, Details: payload.Details, Recurrence: payload.Recurrence, RecurrenceSummary: payload.RecurrenceSummary,
+		AttendeeStatuses:      agenda.AttendeeStatusesForOccurrence(row.Ical, ""),
 	}}
 }
 
@@ -389,15 +394,20 @@ func registerCalendarEvents(api huma.API, deps Dependencies) {
 			return nil, calendarError(ctx, deps, err)
 		}
 		out := eventJSON(detail.Row)
+		out.Body.CanCounter = detail.CanCounter
+		out.Body.CounterBlockedReason = detail.CounterBlockedReason
 		out.Body.LinkedEmail = detail.LinkedEmail
 		return out, nil
 	})
-	huma.Register(api, calendarOperation("getCalendarEvent", http.MethodGet, eventsPath+"/{id}", "Read an event and its canonical iCalendar"), func(ctx context.Context, in *CalendarPath) (*calendarEventOutput, error) {
+	huma.Register(api, calendarOperation("getCalendarEvent", http.MethodGet, eventsPath+"/{id}", "Read an event and its canonical iCalendar"), func(ctx context.Context, in *struct {
+		CalendarPath
+		RecurrenceID string `query:"recurrence_id" required:"false" maxLength:"64" doc:"Optional occurrence identity. When supplied, participation and attendee_statuses reflect that occurrence."`
+	}) (*calendarEventOutput, error) {
 		svc, p, err := calendarService(ctx, deps)
 		if err != nil {
 			return nil, err
 		}
-		detail, err := svc.GetEvent(ctx, p.WorkspaceID, in.ID)
+		detail, err := svc.GetEvent(ctx, p.WorkspaceID, in.ID, in.RecurrenceID)
 		if err != nil {
 			return nil, calendarError(ctx, deps, err)
 		}
@@ -405,6 +415,9 @@ func registerCalendarEvents(api huma.API, deps Dependencies) {
 		out.Body.SyncState = detail.SyncState
 		out.Body.SyncDetail = detail.SyncDetail
 		out.Body.Participation = detail.Participation
+		out.Body.AttendeeStatuses = detail.AttendeeStatuses
+		out.Body.CanCounter = detail.CanCounter
+		out.Body.CounterBlockedReason = detail.CounterBlockedReason
 		out.Body.FollowingTaskCount = detail.FollowingTaskCount
 		out.Body.LinkedEmail = detail.LinkedEmail
 		return out, nil
@@ -434,6 +447,8 @@ func registerCalendarEvents(api huma.API, deps Dependencies) {
 			return nil, calendarError(ctx, deps, err)
 		}
 		out := eventJSON(detail.Row)
+		out.Body.CanCounter = detail.CanCounter
+		out.Body.CounterBlockedReason = detail.CounterBlockedReason
 		out.Body.LinkedEmail = detail.LinkedEmail
 		return out, nil
 	})

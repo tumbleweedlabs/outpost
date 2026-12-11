@@ -191,6 +191,9 @@ func (s *Service) CreateTaskTx(ctx context.Context, q *sqlcgen.Queries, workspac
 	if err := s.indexTaskTx(ctx, q, row); err != nil {
 		return TaskResource{}, err
 	}
+	if err := s.syncTaskDAVTx(ctx, q, row, false); err != nil {
+		return TaskResource{}, err
+	}
 	res, err := taskResourceFromRow(row)
 	if err != nil {
 		return TaskResource{}, err

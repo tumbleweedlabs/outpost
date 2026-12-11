@@ -107,10 +107,12 @@ func fileNode(p OutgoingPart, disposition, contentID string) mimeNode {
 //	plain text:  text/plain
 //	HTML:        multipart/alternative(text/plain, text/html)
 //	images:      the text/html becomes multipart/related(text/html, image...)
-//	files:       all of it inside multipart/mixed(body, file...)
+//	calendar:    text/calendar joins the alternative AND a companion invite.ics
+//	             (application/ics) joins multipart/mixed
+//	files:       all of it inside multipart/mixed(body, [invite.ics,] file...)
 //
-// An iCalendar part joins the alternative. Inline images the HTML does not
-// show are left out; in plain text there are none.
+// Inline images the HTML does not show are left out; in plain text there are
+// none.
 func composeMIMEBody(m OutgoingMessage, from string) (mimeNode, string, error) {
 	var body mimeNode
 	var text string
@@ -162,10 +164,17 @@ func composeMIMEBody(m OutgoingMessage, from string) (mimeNode, string, error) {
 		}
 		body = multipartNode("alternative", alternatives...)
 	}
-	if len(m.Attachments) == 0 {
+	if len(m.Attachments) == 0 && len(m.Calendar) == 0 {
 		return body, text, nil
 	}
 	parts := []mimeNode{body}
+	if len(m.Calendar) > 0 {
+		parts = append(parts, fileNode(OutgoingPart{
+			Filename:    "invite.ics",
+			ContentType: "application/ics",
+			Data:        m.Calendar,
+		}, "attachment", ""))
+	}
 	for _, p := range m.Attachments {
 		parts = append(parts, fileNode(p, "attachment", ""))
 	}
