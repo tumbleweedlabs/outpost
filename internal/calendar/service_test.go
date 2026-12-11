@@ -65,6 +65,10 @@ func (o *recordingOutbox) EventSyncStateTx(_ context.Context, _ *sqlcgen.Queries
 	return "", "", nil
 }
 
+func (o *recordingOutbox) HasPendingEventDeleteTx(_ context.Context, _ *sqlcgen.Queries, _, _, _ string) (bool, error) {
+	return false, nil
+}
+
 func (o *recordingOutbox) reset() {
 	o.mu.Lock()
 	defer o.mu.Unlock()
@@ -508,7 +512,7 @@ func TestZeroOriginRejected(t *testing.T) {
 			if !errors.Is(err, calendar.ErrInvalidOrigin) {
 				t.Fatalf("DuplicateEventTx = %v, want ErrInvalidOrigin", err)
 			}
-			if _, err := h.svc.RespondToEvent(ctx, h.principal, tc.origin, existing.ID, calendar.CollectionETag(existing.ID, existing.Version), "accepted"); !errors.Is(err, calendar.ErrInvalidOrigin) {
+			if _, err := h.svc.RespondToEvent(ctx, h.principal, tc.origin, existing.ID, calendar.CollectionETag(existing.ID, existing.Version), "accepted", calendar.EventScope{}); !errors.Is(err, calendar.ErrInvalidOrigin) {
 				t.Fatalf("RespondToEvent = %v, want ErrInvalidOrigin", err)
 			}
 			if calls := h.outbox.snapshot(); len(calls) != 0 {
@@ -770,7 +774,7 @@ func TestSingleTransactionAtomicity(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), "boom outbox") {
 			t.Fatalf("got err = %v, want boom outbox", err)
 		}
-		if _, err := h.svc.GetEvent(ctx, h.principal.WorkspaceID, eventID); err == nil {
+		if _, err := h.svc.GetEvent(ctx, h.principal.WorkspaceID, eventID, ""); err == nil {
 			t.Fatalf("event should not exist after rollback")
 		}
 		if h.countFTS(t, eventID) != 0 {
@@ -794,7 +798,7 @@ func TestSingleTransactionAtomicity(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), "boom mailer") {
 			t.Fatalf("got err = %v, want boom mailer", err)
 		}
-		if _, err := h.svc.GetEvent(ctx, h.principal.WorkspaceID, eventID); err == nil {
+		if _, err := h.svc.GetEvent(ctx, h.principal.WorkspaceID, eventID, ""); err == nil {
 			t.Fatalf("event should not exist after mailer rollback")
 		}
 		if h.countFTS(t, eventID) != 0 {
@@ -916,7 +920,7 @@ func TestCalendarServiceSearchOccurrencesRemindersTransferAndFeed(t *testing.T) 
 
 	// Verify GetEvent surfaces sync state from ProviderOutbox.
 	h.outbox.syncState[created.ID] = [2]string{"pending", ""}
-	detail, err := h.svc.GetEvent(ctx, h.principal.WorkspaceID, created.ID)
+	detail, err := h.svc.GetEvent(ctx, h.principal.WorkspaceID, created.ID, "")
 	if err != nil {
 		t.Fatalf("GetEvent: %v", err)
 	}

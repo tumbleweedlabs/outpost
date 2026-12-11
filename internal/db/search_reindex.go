@@ -99,6 +99,87 @@ DELETE FROM calendar_fts WHERE rowid IN (
 	}); err != nil {
 		return indexed, fmt.Errorf("calendar search reindex: sweep orphans: %w", err)
 	}
+
+	// Rebuild calendar_trash_fts from canonical calendar_event_trash rows and
+	// sweep orphaned trash FTS rows so in:trash search stays in sync too.
+	afterID = ""
+	for {
+		if err := checkReindexStop(ctx, shouldStop); err != nil {
+			return indexed, err
+		}
+		rows, err := store.Reader().QueryContext(ctx,
+			`SELECT id FROM calendar_event_trash WHERE id > ? ORDER BY id LIMIT ?`,
+			afterID, searchReindexBatchSize,
+		)
+		if err != nil {
+			return indexed, fmt.Errorf("calendar search reindex: list trashed events: %w", err)
+		}
+		ids := make([]string, 0, searchReindexBatchSize)
+		for rows.Next() {
+			var id string
+			if err := rows.Scan(&id); err != nil {
+				_ = rows.Close()
+				return indexed, fmt.Errorf("calendar search reindex: scan trashed event id: %w", err)
+			}
+			ids = append(ids, id)
+		}
+		if err := rows.Err(); err != nil {
+			_ = rows.Close()
+			return indexed, fmt.Errorf("calendar search reindex: iterate trashed events: %w", err)
+		}
+		if err := rows.Close(); err != nil {
+			return indexed, fmt.Errorf("calendar search reindex: close trashed events: %w", err)
+		}
+		if len(ids) == 0 {
+			break
+		}
+		rawIDs, err := json.Marshal(ids)
+		if err != nil {
+			return indexed, fmt.Errorf("calendar search reindex: marshal trashed ids: %w", err)
+		}
+		if err := store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
+			if err := checkReindexStop(ctx, shouldStop); err != nil {
+				return err
+			}
+			if _, err := q.DB().ExecContext(ctx, `
+DELETE FROM calendar_trash_fts WHERE rowid IN (
+    SELECT rowid FROM calendar_trash_fts
+    WHERE event_id IN (SELECT value FROM json_each(?))
+)`, string(rawIDs)); err != nil {
+				return err
+			}
+			_, err := q.DB().ExecContext(ctx, `
+INSERT INTO calendar_trash_fts (ws_token, event_token, event_id, recurrence_id, starts_at, summary, location, attendees, description)
+SELECT 'ws' || lower(hex(e.workspace_id)), 'evt' || lower(hex(e.id)), e.id,
+    doc.value->>'Source', doc.value->>'Start', doc.value->>'Summary',
+    doc.value->>'Location', doc.value->>'Attendees', doc.value->>'Description'
+FROM calendar_event_trash AS e, json_each(outpost_calendar_search_documents(e.ical)) AS doc
+WHERE e.id IN (SELECT value FROM json_each(?))
+  AND doc.type = 'object'`, string(rawIDs))
+			return err
+		}); err != nil {
+			return indexed, fmt.Errorf("calendar search reindex: commit trashed batch: %w", err)
+		}
+		indexed += int64(len(ids))
+		afterID = ids[len(ids)-1]
+	}
+
+	if err := checkReindexStop(ctx, shouldStop); err != nil {
+		return indexed, err
+	}
+	if err := store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
+		_, err := q.DB().ExecContext(ctx, `
+DELETE FROM calendar_trash_fts WHERE rowid IN (
+    SELECT f.rowid FROM calendar_trash_fts AS f
+    LEFT JOIN calendar_event_trash AS e ON e.id = f.event_id
+    WHERE e.id IS NULL
+       OR f.event_token <> 'evt' || lower(hex(e.id))
+       OR f.ws_token <> 'ws' || lower(hex(e.workspace_id))
+)`)
+		return err
+	}); err != nil {
+		return indexed, fmt.Errorf("calendar search reindex: sweep trashed orphans: %w", err)
+	}
 	return indexed, nil
 }
 
@@ -192,6 +273,89 @@ WHERE rowid NOT IN (SELECT fts_rowid FROM contacts_fts_entries)`)
 		return err
 	}); err != nil {
 		return indexed, fmt.Errorf("contacts search reindex: sweep orphans: %w", err)
+	}
+
+	// Rebuild contact_trash_fts from canonical contact_trash rows and sweep
+	// orphaned trash FTS rows so in:trash search stays in sync too.
+	var afterTrashID string
+	for {
+		if err := checkReindexStop(ctx, shouldStop); err != nil {
+			return indexed, err
+		}
+		rows, err := store.Reader().QueryContext(ctx,
+			`SELECT id FROM contact_trash WHERE id > ? ORDER BY id LIMIT ?`,
+			afterTrashID, searchReindexBatchSize,
+		)
+		if err != nil {
+			return indexed, fmt.Errorf("contacts search reindex: list trashed contacts: %w", err)
+		}
+		ids := make([]string, 0, searchReindexBatchSize)
+		for rows.Next() {
+			var id string
+			if err := rows.Scan(&id); err != nil {
+				_ = rows.Close()
+				return indexed, fmt.Errorf("contacts search reindex: scan trashed contact id: %w", err)
+			}
+			ids = append(ids, id)
+		}
+		if err := rows.Err(); err != nil {
+			_ = rows.Close()
+			return indexed, fmt.Errorf("contacts search reindex: iterate trashed contacts: %w", err)
+		}
+		if err := rows.Close(); err != nil {
+			return indexed, fmt.Errorf("contacts search reindex: close trashed contacts: %w", err)
+		}
+		if len(ids) == 0 {
+			break
+		}
+		rawIDs, err := json.Marshal(ids)
+		if err != nil {
+			return indexed, fmt.Errorf("contacts search reindex: marshal trashed ids: %w", err)
+		}
+		if err := store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
+			if err := checkReindexStop(ctx, shouldStop); err != nil {
+				return err
+			}
+			if _, err := q.DB().ExecContext(ctx, `
+DELETE FROM contact_trash_fts WHERE rowid IN (
+    SELECT rowid FROM contact_trash_fts
+    WHERE contact_id IN (SELECT value FROM json_each(?))
+)`, string(rawIDs)); err != nil {
+				return err
+			}
+			_, err := q.DB().ExecContext(ctx, `
+INSERT INTO contact_trash_fts (ws_token, contact_token, contact_id, display_name, aliases, emails, phones, org_title, "groups", categories, notes)
+SELECT 'ws' || lower(hex(c.workspace_id)), 'cnt' || lower(hex(c.id)), c.id,
+    c.fields->>'Name', c.fields->>'Aliases', c.fields->>'Emails', c.fields->>'Phones',
+    c.fields->>'OrgTitle', c.groups_text, c.fields->>'Categories', c.fields->>'Notes'
+FROM (
+    SELECT id, workspace_id, groups_text, outpost_contact_search_fields(card) AS fields
+    FROM contact_trash
+    WHERE id IN (SELECT value FROM json_each(?))
+) AS c`, string(rawIDs))
+			return err
+		}); err != nil {
+			return indexed, fmt.Errorf("contacts search reindex: commit trashed batch: %w", err)
+		}
+		indexed += int64(len(ids))
+		afterTrashID = ids[len(ids)-1]
+	}
+
+	if err := checkReindexStop(ctx, shouldStop); err != nil {
+		return indexed, err
+	}
+	if err := store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
+		_, err := q.DB().ExecContext(ctx, `
+DELETE FROM contact_trash_fts WHERE rowid IN (
+    SELECT f.rowid FROM contact_trash_fts AS f
+    LEFT JOIN contact_trash AS c ON c.id = f.contact_id
+    WHERE c.id IS NULL
+       OR f.contact_token <> 'cnt' || lower(hex(c.id))
+       OR f.ws_token <> 'ws' || lower(hex(c.workspace_id))
+)`)
+		return err
+	}); err != nil {
+		return indexed, fmt.Errorf("contacts search reindex: sweep trashed orphans: %w", err)
 	}
 	return indexed, nil
 }

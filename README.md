@@ -1,4 +1,10 @@
-# Outpost
+<h1>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/outpost-logo-dark.svg">
+    <source media="(prefers-color-scheme: light)" srcset="docs/images/outpost-logo-light.svg">
+    <img alt="Outpost" src="docs/images/outpost-logo-light.svg" height="48">
+  </picture>
+</h1>
 
 *A small, distinctive place of refuge, connected to a much larger landscape of people, ideas, and possibilities.*
 
@@ -6,7 +12,7 @@ A self-hosted personal cloud for individuals, families, and small teams. Outpost
 
 **[User Guide (GitHub Wiki)](https://github.com/tumbleweedlabs/outpost/wiki)** · **[Install](docs/install.md)** · **[Changelog](CHANGELOG.md)** · **[Discussions](https://github.com/tumbleweedlabs/outpost/discussions)**
 
-> **Latest release:** [v1.0.0-rc.6](https://github.com/tumbleweedlabs/outpost/releases/tag/v1.0.0-rc.6) — introduces the right-edge **Workbench** drawer (Mini Calendar, grouped Tasks list, and private on-disk **Scratchpad**), an inline multi-pill Universal Search bar with Spotlight app launching, private **Linked Email** support on Calendar events, and a ~75% cut in frontend entry JS. See the [v1.0.0-rc.6 release notes](docs/releases/v1.0.0-rc.6.md) for what's new and upgrade steps.
+> **Latest release:** [v1.0.0](https://github.com/tumbleweedlabs/outpost/releases/tag/v1.0.0) — the first stable release of Outpost, adding Outpost-run Mail Rules, multiple signatures, thread-connected drafts, an inline Styled Table Editor and `@` Item Links in Notes, virtual CalDAV Birthdays & Tasks, mail-first meeting invites and counter-proposals, Admin email delivery with self-service Forgot Password, and pre-creation storage assignment. See the [v1.0.0 release notes](docs/releases/v1.0.0.md) for what's new and upgrade steps.
 
 ![Outpost workspace showing Notes alongside Mail, Calendar, Contacts, Tasks, and Drive](docs/images/outpost-workspace.png)
 
@@ -85,7 +91,7 @@ Outpost is built on open standards, fitting naturally into the world you already
       </td>
       <td valign="top" width="50%">
         <img src="docs/images/outpost-workspace.png" alt="Outpost Notes showing folders, note list, and Styled Markdown editor" />
-        <p>A native Markdown editor with Styled and Raw views that saves ordinary <code>.md</code> files right inside your Drive storage — compatible with Obsidian and any text editor. Includes wikilinks, <code>#tags</code> shared with Tasks, Daily Notes, YAML properties, and a private Scratchpad.</p>
+        <p>A native Markdown editor with Styled and Raw views that saves ordinary <code>.md</code> files right inside your Drive storage — compatible with Obsidian and any text editor. Includes wikilinks, <code>@</code> Item Links across apps, inline tables, <code>#tags</code> shared with Tasks, Pinned Notes, YAML properties, and a private Scratchpad.</p>
       </td>
     </tr>
     <tr>

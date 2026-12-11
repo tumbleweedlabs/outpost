@@ -717,7 +717,7 @@ test('offers plain action buttons on local event and contact deletes with follow
   await page.getByRole('button', { name: 'Delete event' }).click();
   await expect(deleteDialog).toBeVisible();
   await deleteDialog.getByTestId('calendar-delete-event-only').click();
-  const singleToast = page.getByTestId('toast').filter({ hasText: 'Event deleted' });
+  const singleToast = page.getByTestId('toast').filter({ hasText: 'Event moved to Trash' });
   await singleToast.getByRole('button', { name: 'Dismiss notice' }).click();
   await expect(singleToast).toHaveCount(0);
 
@@ -734,7 +734,7 @@ test('offers plain action buttons on local event and contact deletes with follow
   await expect(deleteDialog.getByTestId('calendar-delete-event-only')).toHaveText('Delete event only');
   await expect(deleteDialog.getByTestId('calendar-delete-event-and-tasks')).toHaveText('Delete event and 2 tasks');
   await deleteDialog.getByTestId('calendar-delete-event-and-tasks').click();
-  const multiToast = page.getByTestId('toast').filter({ hasText: 'Event deleted' });
+  const multiToast = page.getByTestId('toast').filter({ hasText: 'Event moved to Trash' });
   await multiToast.getByRole('button', { name: 'Dismiss notice' }).click();
   await expect(multiToast).toHaveCount(0);
 
@@ -783,7 +783,7 @@ test('offers plain action buttons on local event and contact deletes with follow
   await page.getByRole('menuitem', { name: 'Delete', exact: true }).click();
   await expect(contactDeleteDialog).toBeVisible();
   await contactDeleteDialog.getByTestId('contact-delete-only').click();
-  const keepContactToast = page.getByTestId('toast').filter({ hasText: 'Deleted Sam Patel' });
+  const keepContactToast = page.getByTestId('toast').filter({ hasText: 'Moved Sam Patel to Trash' });
   await keepContactToast.getByRole('button', { name: 'Dismiss notice' }).click();
   await expect(keepContactToast).toHaveCount(0);
   await expect.poll(async () => (await context.request.get(origin + '/api/v1/contacts/' + contactKeep.id)).status()).toBe(404);
@@ -798,7 +798,7 @@ test('offers plain action buttons on local event and contact deletes with follow
   await page.getByRole('menuitem', { name: 'Delete', exact: true }).click();
   await expect(contactDeleteDialog).toBeVisible();
   await contactDeleteDialog.getByTestId('contact-delete-with-tasks').click();
-  const delContactToast = page.getByTestId('toast').filter({ hasText: 'Deleted Alex Rivera' });
+  const delContactToast = page.getByTestId('toast').filter({ hasText: 'Moved Alex Rivera to Trash' });
   await delContactToast.getByRole('button', { name: 'Dismiss notice' }).click();
   await expect(delContactToast).toHaveCount(0);
   await expect.poll(async () => Boolean((await readTask(context, origin, birthdayTask.id)).deleted_at)).toBe(true);
@@ -986,4 +986,72 @@ test('shows external deleted-event banner on Board card and dialog with Keep/Del
   await expect(taskDialog).not.toBeVisible();
   await expect(page.getByTestId(`task-card-${taskDeleteOnCard.ref}`)).toHaveCount(0);
   await expect(bell).toHaveAttribute('data-count', '0');
+});
+
+test('controls Tasks CalDAV exposure under Show Tasks calendar and preserves state across parent toggles', async ({
+  page,
+  context,
+  origin,
+}) => {
+  await post(context, origin, '/auth/setup', admin);
+  const today = zoneDateISO(0);
+  await setCalendarPrefs(context, origin, { calendar_timezone: 'America/New_York' });
+  const task = await post<TaskResource>(context, origin, '/tasks', {
+    title: 'Submit quarterly report',
+    due_date: today,
+  });
+
+  await page.goto('/settings/calendar');
+  const tasksSwitch = page.getByRole('switch', { name: 'Show Tasks calendar', exact: true });
+  const tasksDavSwitch = page.getByRole('switch', { name: 'Show on other devices: Tasks', exact: true });
+  await expect(tasksSwitch).toBeEnabled();
+  await expect(tasksSwitch).toBeChecked();
+  await expect(tasksDavSwitch).toBeEnabled();
+  await expect(tasksDavSwitch).toBeChecked();
+
+  const waitPatch = () =>
+    page.waitForResponse((r) => r.url().endsWith('/api/v1/me/preferences') && r.request().method() === 'PATCH' && r.ok());
+
+  // Turning off Tasks CalDAV persists and removes the Tasks DAV URL while keeping Tasks visible on the web Calendar.
+  let patch = waitPatch();
+  await tasksDavSwitch.uncheck();
+  await patch;
+  await expect(page.locator('#calendar-tasks-dav .saved-mark-text')).toBeVisible();
+  await page.reload();
+  await expect(tasksSwitch).toBeEnabled();
+  await expect(tasksSwitch).toBeChecked();
+  await expect(tasksDavSwitch).toBeEnabled();
+  await expect(tasksDavSwitch).not.toBeChecked();
+
+  await page.goto(`/calendar?view=agenda&date=${today}`);
+  await expect(page.getByTestId(`calendar-task-${task.ref}`)).toBeVisible();
+
+  await page.goto('/settings/calendar-contacts');
+  const devices = page.getByRole('region', { name: 'Use on other devices' });
+  await devices.getByText('Collection URLs for clients that ask for one').click();
+  await expect(devices.getByRole('textbox', { name: 'Calendar URL for Tasks' })).toHaveCount(0);
+  await expect(devices.getByRole('textbox', { name: 'Calendar URL for Birthdays' })).toBeVisible();
+
+  // Turning off Show Tasks calendar disables the nested switch; turning it back on restores its remembered off state.
+  await page.goto('/settings/calendar');
+  await expect(tasksSwitch).toBeEnabled();
+  await expect(tasksDavSwitch).not.toBeChecked();
+  patch = waitPatch();
+  await tasksSwitch.uncheck();
+  await patch;
+  await expect(tasksDavSwitch).toBeVisible();
+  await expect(tasksDavSwitch).toBeDisabled();
+
+  patch = waitPatch();
+  await tasksSwitch.check();
+  await patch;
+  await expect(tasksDavSwitch).toBeEnabled();
+  await expect(tasksDavSwitch).not.toBeChecked();
+
+  patch = waitPatch();
+  await tasksDavSwitch.check();
+  await patch;
+  await page.goto('/settings/calendar-contacts');
+  await devices.getByText('Collection URLs for clients that ask for one').click();
+  await expect(devices.getByRole('textbox', { name: 'Calendar URL for Tasks' })).toBeVisible();
 });

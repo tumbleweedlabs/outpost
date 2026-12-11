@@ -287,7 +287,7 @@ test('keeps live Calendar reminder toasts active while syncing unacknowledged re
   await expect(page.getByTestId('notification-bell-indicator')).toHaveCount(0);
 });
 
-test('configures Tasks desktop notifications and badge-mode preference with persistence', async ({
+test('configures Workspace-wide Badge style and Tasks desktop notifications with persistence', async ({
   page,
   context,
   origin,
@@ -314,16 +314,37 @@ test('configures Tasks desktop notifications and badge-mode preference with pers
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.goto('/settings/notifications');
 
+  // Top-level Badges section appears above Calendar, Mail, and Tasks with Dot first (checked by default).
+  const badgesSection = page.locator('#badge-settings');
+  const calendarSection = page.locator('#calendar-reminders');
   const tasksSection = page.locator('#tasks-notifications');
+  await expect(badgesSection.getByRole('heading', { name: 'Badges', exact: true })).toBeVisible();
   await expect(tasksSection.getByRole('heading', { name: 'Tasks', exact: true })).toBeVisible();
 
+  const sectionOrder = await page.locator('section.settings-group[id]').evaluateAll((els) => els.map((el) => el.id));
+  expect(sectionOrder.indexOf('badge-settings')).toBe(0);
+  expect(sectionOrder.indexOf('calendar-reminders')).toBeGreaterThan(0);
+  expect(sectionOrder.indexOf('tasks-notifications')).toBeGreaterThan(sectionOrder.indexOf('calendar-reminders'));
+
+  const badgeRadios = badgesSection.getByRole('radio');
+  await expect(badgeRadios).toHaveCount(3);
+  expect(await badgesSection.locator('.badge-style-choice > span').allTextContents()).toEqual(['Dot', 'Count', 'Off']);
+  await expect(badgesSection).toContainText('Applies to Mail and Tasks in the navigation rail and the Workbench button.');
+
+  // No duplicate per-app badge radio groups in Mail or Tasks sections.
+  await expect(tasksSection.getByRole('radio')).toHaveCount(0);
+  const mailSection = page.locator('#mail-notifications');
+  if ((await mailSection.count()) > 0) {
+    await expect(mailSection.getByRole('radio')).toHaveCount(0);
+  }
+
   const desktopSwitch = tasksSection.getByRole('switch', { name: 'Task reminder notifications' });
-  const countRadio = tasksSection.getByRole('radio', { name: 'Count', exact: true });
-  const dotRadio = tasksSection.getByRole('radio', { name: 'Dot', exact: true });
-  const offRadio = tasksSection.getByRole('radio', { name: 'Off', exact: true });
+  const dotRadio = badgesSection.getByRole('radio', { name: 'Dot', exact: true });
+  const countRadio = badgesSection.getByRole('radio', { name: 'Count', exact: true });
+  const offRadio = badgesSection.getByRole('radio', { name: 'Off', exact: true });
 
   await expect(desktopSwitch).not.toBeChecked();
-  await expect(countRadio).toBeChecked();
+  await expect(dotRadio).toBeChecked();
 
   const waitPrefPatch = () => page.waitForResponse((response) =>
     response.url().endsWith('/api/v1/me/preferences') && response.request().method() === 'PATCH' && response.ok(),
@@ -338,14 +359,14 @@ test('configures Tasks desktop notifications and badge-mode preference with pers
   await page.reload();
   await expect(desktopSwitch).toBeChecked();
 
-  // Badge-mode radio changes save and persist across reload (visual Rail badge modes are covered in shell-rail.e2e.ts).
+  // Workspace-wide Badge style radio changes save and persist across reload.
   patch = waitPrefPatch();
-  await dotRadio.check();
+  await countRadio.check();
   await patch;
-  await expect(dotRadio).toBeChecked();
+  await expect(countRadio).toBeChecked();
 
   await page.reload();
-  await expect(dotRadio).toBeChecked();
+  await expect(countRadio).toBeChecked();
 
   patch = waitPrefPatch();
   await offRadio.check();
@@ -356,20 +377,29 @@ test('configures Tasks desktop notifications and badge-mode preference with pers
   await expect(offRadio).toBeChecked();
 
   patch = waitPrefPatch();
+  await dotRadio.check();
+  await patch;
+  await expect(dotRadio).toBeChecked();
+
+  patch = waitPrefPatch();
   await countRadio.check();
   await patch;
   await expect(countRadio).toBeChecked();
 
-  // Turning off Task reminder notifications persists false.
+  // Turning off Task reminder notifications persists false and badge_mode syncs legacy aliases.
   patch = waitPrefPatch();
   await desktopSwitch.click();
   await patch;
   await expect(desktopSwitch).not.toBeChecked();
   const prefs = await (await page.request.get('/api/v1/me/preferences')).json() as {
     tasks_desktop_notifications: boolean;
+    badge_mode: string;
+    mail_badge_mode: string;
     tasks_badge_mode: string;
   };
   expect(prefs.tasks_desktop_notifications).toBe(false);
+  expect(prefs.badge_mode).toBe('count');
+  expect(prefs.mail_badge_mode).toBe('count');
   expect(prefs.tasks_badge_mode).toBe('count');
 });
 
@@ -725,6 +755,7 @@ test('delivers Web Push via CDP ServiceWorker.deliverPushMessage, opens target o
     fakeMail,
   }) => {
     await post(context, origin, '/auth/setup', admin);
+    await setPreferences(context, origin, { badge_mode: 'count' });
     await context.grantPermissions(['notifications'], { origin });
     // Use an unresolvable subdomain on an allowlisted push suffix so real
     // background webpush.deliver jobs triggered by new mail never reach an

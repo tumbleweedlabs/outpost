@@ -44,3 +44,88 @@ test('shows persistent CalDAV calendar properties in the open Calendar', async (
   await expect(rows.nth(0).getByRole('checkbox')).toHaveAccessibleName('Show Client Work');
   await expect(rows.nth(0).locator('.calendar-swatch')).toHaveCSS('background-color', 'rgb(171, 52, 0)');
 });
+
+test('shows copyable Birthdays and Tasks CalDAV URLs and reflects Settings exposure toggles', async ({ page, context, origin }) => {
+  await post(context, origin, '/auth/setup', {
+    email: 'caldav-virtual@example.test',
+    password: 'outpost CalDAV virtual password',
+  });
+  const credential = await post<{ password: string }>(context, origin, '/me/app-passwords', { label: 'Virtual CalDAV' });
+  const setupResp = await context.request.get(origin + '/api/v1/me/dav');
+  await expect(setupResp).toBeOK();
+  const setupData = (await setupResp.json()) as components['schemas']['DavSetupOutputBody'];
+  const birthdaysURL = setupData.virtual_calendars.find((c) => c.kind === 'birthdays')?.url;
+  const tasksURL = setupData.virtual_calendars.find((c) => c.kind === 'tasks')?.url;
+  expect(birthdaysURL).toBe(setupData.calendar_home_url + '_birthdays/');
+  expect(tasksURL).toBe(setupData.calendar_home_url + '_tasks/');
+
+  const davAuth = 'Basic ' + Buffer.from(setupData.username + ':' + credential.password).toString('base64');
+  const propfind = (url: string) =>
+    fetch(origin + new URL(url).pathname, {
+      method: 'PROPFIND',
+      headers: { Authorization: davAuth, Depth: '0' },
+    });
+
+  // Both virtual calendars appear in Collection URLs and respond to CalDAV PROPFIND by default.
+  await page.goto('/settings/calendar-contacts');
+  const devices = page.getByRole('region', { name: 'Use on other devices' });
+  await devices.getByText('Collection URLs for clients that ask for one').click();
+  await expect(devices.getByRole('textbox', { name: 'Calendar URL for Birthdays' })).toHaveValue(birthdaysURL!);
+  await expect(devices.getByRole('textbox', { name: 'Calendar URL for Tasks' })).toHaveValue(tasksURL!);
+  expect((await propfind(birthdaysURL!)).status).toBe(207);
+  expect((await propfind(tasksURL!)).status).toBe(207);
+
+  // Follow the inline link to Settings -> Calendar and turn both CalDAV switches off.
+  await devices.getByRole('link', { name: 'Calendar settings', exact: true }).click();
+  await expect(page).toHaveURL(origin + '/settings/calendar');
+  const birthdaysDav = page.getByRole('switch', { name: 'Show on other devices: Birthdays', exact: true });
+  const tasksDav = page.getByRole('switch', { name: 'Show on other devices: Tasks', exact: true });
+  await expect(birthdaysDav).toBeEnabled();
+  await expect(birthdaysDav).toBeChecked();
+  await expect(tasksDav).toBeEnabled();
+  await expect(tasksDav).toBeChecked();
+
+  const waitPatch = () =>
+    page.waitForResponse((r) => r.url().endsWith('/api/v1/me/preferences') && r.request().method() === 'PATCH' && r.ok());
+  let patch = waitPatch();
+  await birthdaysDav.uncheck();
+  await patch;
+  patch = waitPatch();
+  await tasksDav.uncheck();
+  await patch;
+
+  await page.reload();
+  await expect(birthdaysDav).toBeEnabled();
+  await expect(birthdaysDav).not.toBeChecked();
+  await expect(tasksDav).toBeEnabled();
+  await expect(tasksDav).not.toBeChecked();
+
+  // Both URLs disappear from Collection URLs and CalDAV returns 404.
+  await page.goto('/settings/calendar-contacts');
+  await devices.getByText('Collection URLs for clients that ask for one').click();
+  await expect(devices.getByRole('textbox', { name: 'Calendars URL', exact: true })).toHaveValue(setupData.calendar_home_url);
+  await expect(devices.getByRole('textbox', { name: 'Calendar URL for Birthdays' })).toHaveCount(0);
+  await expect(devices.getByRole('textbox', { name: 'Calendar URL for Tasks' })).toHaveCount(0);
+  expect((await propfind(birthdaysURL!)).status).toBe(404);
+  expect((await propfind(tasksURL!)).status).toBe(404);
+
+  // Turning both back on restores the copyable URLs and CalDAV access.
+  await page.goto('/settings/calendar');
+  await expect(birthdaysDav).toBeEnabled();
+  await expect(birthdaysDav).not.toBeChecked();
+  await expect(tasksDav).toBeEnabled();
+  await expect(tasksDav).not.toBeChecked();
+  patch = waitPatch();
+  await birthdaysDav.check();
+  await patch;
+  patch = waitPatch();
+  await tasksDav.check();
+  await patch;
+
+  await page.goto('/settings/calendar-contacts');
+  await devices.getByText('Collection URLs for clients that ask for one').click();
+  await expect(devices.getByRole('textbox', { name: 'Calendar URL for Birthdays' })).toHaveValue(birthdaysURL!);
+  await expect(devices.getByRole('textbox', { name: 'Calendar URL for Tasks' })).toHaveValue(tasksURL!);
+  expect((await propfind(birthdaysURL!)).status).toBe(207);
+  expect((await propfind(tasksURL!)).status).toBe(207);
+});

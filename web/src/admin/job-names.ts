@@ -3,6 +3,9 @@
  * secondary text, so an admin can still match it against the logs.
  */
 const JOB_NAMES: Record<string, string> = {
+  'auth.send_invite_email': 'Send an invite email',
+  'auth.send_password_reset_email': 'Send a password reset email',
+  'auth.send_totp_reset_email': 'Send a two-step verification reset email',
   'backup.restore_reconcile': 'Finish a restore',
   'calendar.import': 'Import a calendar',
   'contacts.import': 'Import contacts',
@@ -34,6 +37,8 @@ const JOB_NAMES: Record<string, string> = {
   'maintenance.prune_jobs': 'Clean up old background jobs',
   'maintenance.prune_pre_migration_backups': 'Remove old upgrade backups',
   'maintenance.prune_workspace_changes': 'Clean up old sync history',
+  'maintenance.purge_trashed_calendar_events': 'Clean up old trashed calendar events',
+  'maintenance.purge_trashed_contacts': 'Clean up old trashed contacts',
   'maintenance.purge_trashed_tasks': 'Clean up old trashed tasks',
   'maintenance.scheduled_backup': 'Scheduled backup',
   'search.reindex': 'Rebuild search',
@@ -59,6 +64,8 @@ const RECURRING = new Set([
   'maintenance.prune_jobs',
   'maintenance.prune_pre_migration_backups',
   'maintenance.prune_workspace_changes',
+  'maintenance.purge_trashed_calendar_events',
+  'maintenance.purge_trashed_contacts',
   'maintenance.purge_trashed_tasks',
   'maintenance.scheduled_backup',
   'webpush.poll_calendar_reminders',

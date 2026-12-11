@@ -55,10 +55,24 @@ function taskReminderPoll(page: Page) {
 }
 
 async function advanceToReminder(page: Page, milliseconds: number) {
-  await page.clock.fastForward(milliseconds);
-  // Playwright fast-forward fires each existing timer once. Run a full poll
-  // period afterward in case the query had not yet scheduled its next timer.
-  await page.clock.runFor(16_000);
+  let polled = false;
+  const onResponse = (response: { url: () => string; ok: () => boolean }) => {
+    if (response.url().includes('/api/v1/tasks/reminders?') && response.ok()) {
+      polled = true;
+    }
+  };
+  page.on('response', onResponse);
+  try {
+    await page.clock.fastForward(milliseconds);
+    // Playwright fast-forward fires each existing timer once. Advance a poll
+    // period until a fresh reminder poll actually completes after the jump.
+    await expect.poll(async () => {
+      if (!polled) await page.clock.runFor(16_000);
+      return polled;
+    }).toBe(true);
+  } finally {
+    page.off('response', onResponse);
+  }
 }
 
 test('shows in-tab task reminder toasts and Notification Bell Tasks group with Open task and persistent dismiss', async ({
@@ -108,6 +122,11 @@ test('shows in-tab task reminder toasts and Notification Bell Tasks group with O
   await expect(firstToast).toBeVisible();
   await expect(firstToast).toContainText(first.title);
   await expect(firstToast).toContainText('Open task');
+  const desktop = page.viewportSize()!;
+  const trayBox = (await tray.boundingBox())!;
+  expect(Math.abs((trayBox.x + trayBox.width / 2) - desktop.width / 2)).toBeLessThanOrEqual(2);
+  expect(trayBox.y + trayBox.height).toBeLessThanOrEqual(desktop.height);
+  expect(desktop.height - (trayBox.y + trayBox.height)).toBeLessThanOrEqual(32);
   await expect(page.getByTestId('notification-bell-indicator')).toBeVisible();
   expect(await notificationCounts(page)).toEqual({ prompts: 0, alerts: [] });
 
@@ -174,6 +193,90 @@ test('shows in-tab task reminder toasts and Notification Bell Tasks group with O
   await clearPoll;
   await expect(tray).toBeHidden();
   await expect(page.getByTestId('notification-bell-indicator')).toHaveCount(0);
+});
+
+test('stacks Task reminders above Calendar reminders and action toasts above both on desktop and phone', async ({
+  page,
+  context,
+  origin,
+}) => {
+  await post(context, origin, '/auth/setup', admin);
+  await setPreferences(context, origin, { calendar_timezone: 'UTC' });
+
+  const calendar = await post<{ id: string }>(context, origin, '/calendars', { name: 'Personal' });
+  await post(context, origin, '/calendar/events', {
+    calendar_id: calendar.id,
+    summary: 'Design review',
+    start: '2027-03-10T10:00:00',
+    timezone: 'UTC',
+    alarm_offsets: [{ minutes_before: 15 }],
+  });
+  const task = await post<{ id: string; ref: string; title: string }>(context, origin, '/tasks', {
+    title: 'Send status summary',
+    due_date: '2027-03-10',
+    due_time: '10:00',
+    reminder: { kind: 'minutes_before', offset_minutes: 15 },
+  });
+
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.clock.install({ time: new Date('2027-03-10T09:44:00Z') });
+
+  const initialTaskPoll = taskReminderPoll(page);
+  const initialCalPoll = page.waitForResponse((response) => response.url().includes('/api/v1/calendar/reminders?') && response.ok());
+  await page.goto('/ui-kit/toasts');
+  await Promise.all([initialTaskPoll, initialCalPoll]);
+  await expect(page.getByRole('heading', { name: 'Interface kit' })).toBeVisible();
+
+  await advanceToReminder(page, 75_000);
+  const calTray = page.getByRole('region', { name: 'Due Calendar reminders' });
+  const taskTray = page.getByRole('region', { name: 'Due Task reminders' });
+  await expect(calTray.getByRole('link', { name: 'Design review' })).toBeVisible();
+  await expect(taskTray.getByTestId(`task-reminder-toast-${task.ref}`)).toBeVisible();
+
+  // Trigger a transient action toast while both top-layer reminder trays are open.
+  await page.getByRole('button', { name: 'Show a notice' }).click();
+  const actionToast = page.getByTestId('toast').filter({ hasText: 'Saved' });
+  await expect(actionToast).toBeVisible();
+  await expect(actionToast).toHaveCSS('opacity', '1');
+
+  await expect.poll(async () => {
+    const [calBox, taskBox, toastBox] = await Promise.all([
+      calTray.boundingBox(),
+      taskTray.boundingBox(),
+      actionToast.boundingBox(),
+    ]);
+    if (!calBox || !taskBox || !toastBox) return false;
+    return (
+      Math.abs((calBox.x + calBox.width / 2) - 720) <= 2
+      && Math.abs((taskBox.x + taskBox.width / 2) - 720) <= 2
+      && Math.abs((toastBox.x + toastBox.width / 2) - 720) <= 2
+      && taskBox.y + taskBox.height <= calBox.y
+      && toastBox.y + toastBox.height <= taskBox.y
+    );
+  }).toBe(true);
+
+  // On phone all three stay bottom-centered, stacked, and clear of the bottom tab bar.
+  const phone = { width: 390, height: 844 };
+  await page.setViewportSize(phone);
+  const tabBar = page.getByRole('navigation', { name: 'Workspace navigation' });
+  await expect(tabBar).toBeVisible();
+  await expect.poll(async () => {
+    const [tabBox, calBox, taskBox, toastBox] = await Promise.all([
+      tabBar.boundingBox(),
+      calTray.boundingBox(),
+      taskTray.boundingBox(),
+      actionToast.boundingBox(),
+    ]);
+    if (!tabBox || !calBox || !taskBox || !toastBox) return false;
+    return (
+      Math.abs((calBox.x + calBox.width / 2) - phone.width / 2) <= 2
+      && Math.abs((taskBox.x + taskBox.width / 2) - phone.width / 2) <= 2
+      && Math.abs((toastBox.x + toastBox.width / 2) - phone.width / 2) <= 2
+      && calBox.y + calBox.height <= tabBox.y
+      && taskBox.y + taskBox.height <= calBox.y
+      && toastBox.y + toastBox.height <= taskBox.y
+    );
+  }).toBe(true);
 });
 
 test('initializes Task dialog Reminder selector from Settings -> Tasks defaults and switches cleanly between date-only and timed', async ({

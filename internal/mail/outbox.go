@@ -7,15 +7,20 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/emersion/go-imap/v2"
+	gomail "github.com/emersion/go-message/mail"
 
 	"github.com/tumbleweedlabs/outpost/internal/db"
 	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
+	"github.com/tumbleweedlabs/outpost/internal/httpx"
 	"github.com/tumbleweedlabs/outpost/internal/jobs"
 	wsync "github.com/tumbleweedlabs/outpost/internal/sync"
 )
+
+var errCalendarInviteMissing = errors.New("mail send: missing canonical calendar invite")
 
 // errNoSentFolder means the account has no folder with the Sent role, so the
 // copy could not be saved. The message itself was sent.
@@ -231,6 +236,25 @@ func (s *Service) runSendMessageJob(ctx context.Context, rc jobs.RunContext) err
 		cleanupAccts[row.MailAccountID] = true
 	}
 
+	var calErr error
+	if row.CalendarEventState == CalendarEventStatePending {
+		updatedRow, err := s.ensureOutboxCalendarEvent(attemptCtx, acct, row)
+		if err != nil {
+			if !finalAttempt && !calendarEventErrorIsPermanent(err) {
+				return err // retry Calendar event creation only; SMTP is done
+			}
+			// Final attempt or permanent Calendar error: mark the Calendar
+			// event skipped so the already-delivered email still saves its
+			// Sent copy, cleans up remote drafts, and completes as sent.
+			calErr = err
+			if skippedRow, serr := s.markOutboxCalendarEventState(ctx, row, CalendarEventStateSkipped); serr == nil {
+				row = skippedRow
+			}
+		} else {
+			row = updatedRow
+		}
+	}
+
 	copyState, copyErr := s.saveSentCopy(attemptCtx, acct, row)
 	if copyErr != nil && copyState == SentCopyPending {
 		if !finalAttempt {
@@ -249,6 +273,8 @@ func (s *Service) runSendMessageJob(ctx context.Context, rc jobs.RunContext) err
 	lastError := ""
 	if copyErr != nil {
 		lastError = copyErr.Error()
+	} else if calErr != nil {
+		lastError = calErr.Error()
 	}
 	_, err = s.updateOutbox(ctx, func(ctx context.Context, q *sqlcgen.Queries) (sqlcgen.MailOutbox, error) {
 		if _, err := q.GetMailOutbox(ctx, sqlcgen.GetMailOutboxParams{WorkspaceID: workspaceID, ID: row.ID}); err != nil {
@@ -279,6 +305,91 @@ func (s *Service) runSendMessageJob(ctx context.Context, rc jobs.RunContext) err
 		return nil
 	}
 	return err
+}
+
+// ensureOutboxCalendarEvent idempotently creates the local Calendar event for
+// a Mail-composer invite after SMTP acceptance, running in its own transaction
+// separate from smtp_accepted_at so Calendar failures can never roll back SMTP
+// acceptance or cause duplicate email sends.
+func (s *Service) ensureOutboxCalendarEvent(ctx context.Context, acct sqlcgen.GetMailAccountForSyncRow, row sqlcgen.MailOutbox) (sqlcgen.MailOutbox, error) {
+	if s.calendarInvites == nil {
+		return row, errors.New("mail: calendar invite creator unavailable")
+	}
+	if strings.TrimSpace(row.CalendarEventIcal) == "" {
+		return row, errCalendarInviteMissing
+	}
+	calendarID := ""
+	if row.DraftJson != "" && row.DraftJson != "{}" {
+		var saved outboxDraft
+		if json.Unmarshal([]byte(row.DraftJson), &saved) == nil && saved.CalendarInvite != nil {
+			calendarID = saved.CalendarInvite.CalendarID
+		}
+	}
+	res, err := s.calendarInvites.CreateInviteEvent(ctx, CreateInviteEventInput{
+		WorkspaceID:     row.WorkspaceID,
+		UserID:          acct.UserID,
+		CalendarID:      calendarID,
+		RawICal:         row.CalendarEventIcal,
+		MailAccountID:   row.MailAccountID,
+		MessageIDHeader: row.MessageIDHeader,
+		Subject:         row.Subject,
+		Sender:          outboxSenderDisplay(row),
+		SentAt:          row.SmtpAcceptedAt,
+	})
+	if err != nil {
+		return row, err
+	}
+	nextState := CalendarEventStateCreated
+	if res.Skipped {
+		nextState = CalendarEventStateSkipped
+	}
+	return s.markOutboxCalendarEventState(ctx, row, nextState)
+}
+
+func (s *Service) markOutboxCalendarEventState(ctx context.Context, row sqlcgen.MailOutbox, nextState string) (sqlcgen.MailOutbox, error) {
+	updated, err := s.updateOutbox(ctx, func(ctx context.Context, q *sqlcgen.Queries) (sqlcgen.MailOutbox, error) {
+		if err := q.SetMailOutboxCalendarEventState(ctx, sqlcgen.SetMailOutboxCalendarEventStateParams{
+			CalendarEventState: nextState,
+			UpdatedAt:          db.FormatTime(s.clock.Now().UTC()),
+			WorkspaceID:        row.WorkspaceID,
+			ID:                 row.ID,
+		}); err != nil {
+			return sqlcgen.MailOutbox{}, err
+		}
+		return q.GetMailOutbox(ctx, sqlcgen.GetMailOutboxParams{WorkspaceID: row.WorkspaceID, ID: row.ID})
+	})
+	if errors.Is(err, sql.ErrNoRows) {
+		return row, nil
+	}
+	return updated, err
+}
+
+func calendarEventErrorIsPermanent(err error) bool {
+	if errors.Is(err, errCalendarInviteMissing) {
+		return true
+	}
+	var prob *httpx.Problem
+	if errors.As(err, &prob) && prob.Status >= 400 && prob.Status < 500 {
+		return true
+	}
+	return false
+}
+
+func outboxSenderDisplay(row sqlcgen.MailOutbox) string {
+	if len(row.RawMessage) > 0 {
+		if mr, err := gomail.CreateReader(bytes.NewReader(row.RawMessage)); err == nil {
+			defer func() { _ = mr.Close() }()
+			if addrs, err := mr.Header.AddressList("From"); err == nil && len(addrs) > 0 && addrs[0] != nil {
+				if name := strings.TrimSpace(addrs[0].Name); name != "" {
+					return name
+				}
+				if addr := strings.TrimSpace(addrs[0].Address); addr != "" {
+					return addr
+				}
+			}
+		}
+	}
+	return strings.TrimSpace(row.EnvelopeFrom)
 }
 
 func (s *Service) submitOutbox(ctx context.Context, acct sqlcgen.GetMailAccountForSyncRow, row sqlcgen.MailOutbox) error {

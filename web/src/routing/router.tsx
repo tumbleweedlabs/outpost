@@ -29,6 +29,7 @@ import {
 import { showToast } from '../components/ui/toast';
 import { validateContactSearch } from '../contacts/search-query';
 import { validateDriveSearch } from '../drive/search-query';
+import { bindDateTimePreferencesQueryClient } from '../lib/date-time';
 import { extractRawMailtoParam, MAILTO_HANDLER_PATH, parseMailto } from '../mail/mailto';
 import { validateMailSearch, type MailPhoneScreen } from '../mail/search-query';
 import { validateNoteSearch } from '../notes/search-query';
@@ -46,6 +47,7 @@ import {
 import { validateNext } from './next';
 
 export const queryClient = new QueryClient({ defaultOptions: { queries: { retry: 1 } } });
+bindDateTimePreferencesQueryClient(queryClient);
 
 function lazyPage<T extends Record<string, unknown>, TKey extends keyof T>(
   importer: () => Promise<T>,
@@ -92,6 +94,7 @@ const LazyUserStorageSettings = lazyPage(() => import('../settings/storage'), 'U
 const LazyMailSettings = lazyPage(() => import('../settings/mail'), 'MailSettings');
 const LazyMailAccountDetails = lazyPage(() => import('../settings/mail-account-details'), 'MailAccountDetails');
 const LazyNotificationSettings = lazyPage(() => import('../settings/notifications'), 'NotificationSettings');
+const LazyDateTimeSettings = lazyPage(() => import('../settings/date-time'), 'DateTimeSettings');
 const LazyNotesSettings = lazyPage(() => import('../settings/notes'), 'NotesSettings');
 const LazyCalendarSettings = lazyPage(() => import('../settings/calendar'), 'CalendarSettings');
 const LazyTasksSettings = lazyPage(() => import('../settings/tasks'), 'TasksSettings');
@@ -118,6 +121,7 @@ const LazyAdminSMTP = lazyPage(() => import('../admin/smtp'), 'AdminSMTP');
 
 const LazyLogin = lazyPage(() => import('../account/auth'), 'Login');
 const LazySetup = lazyPage(() => import('../account/auth'), 'Setup');
+const LazyForgotPassword = lazyPage(() => import('../account/auth'), 'ForgotPassword');
 const LazyRegister = lazyPage(() => import('../account/auth'), 'Register');
 const LazyReset = lazyPage(() => import('../account/auth'), 'Reset');
 
@@ -366,12 +370,26 @@ const contacts = createRoute({
   pendingComponent: WorkspacePending,
   component: withPreload(function ContactsRoute() {
     const navigate = contacts.useNavigate();
-    const { contact, q, books, reveal } = contacts.useSearch();
+    const { contact, q, books, reveal, view } = contacts.useSearch();
     return <LazyContactsPage userID={contacts.useRouteContext().user.id} contactID={contact ?? ''} query={q ?? ''}
       allBooks={books === 'all'}
       reveal={reveal === '1'}
       onRevealTaken={() => {
         void navigate({ search: (current) => ({ ...current, reveal: undefined }), replace: true, resetScroll: false });
+      }}
+      trashView={view === 'trash'}
+      onTrashViewChange={(inTrash, selectedID) => {
+        void navigate({
+          search: (current) => ({
+            ...current,
+            view: inTrash ? 'trash' : undefined,
+            contact: inTrash ? (selectedID || undefined) : undefined,
+            q: inTrash ? undefined : current.q,
+            reveal: undefined,
+          }),
+          replace: true,
+          resetScroll: false,
+        });
       }}
       onAllBooksTaken={() => {
         void navigate({ search: (current) => ({ ...current, books: undefined }), replace: true, resetScroll: false });
@@ -531,11 +549,43 @@ const notesSettings = createRoute({
   }, LazyNotesSettings),
 });
 
+const dateTimeSettings = createRoute({
+  getParentRoute: () => settings,
+  path: '/date-time',
+  pendingComponent: SettingsPending,
+  component: withPreload(function DateTimeSettingsRoute() {
+    return <LazyDateTimeSettings userID={dateTimeSettings.useRouteContext().user.id} />;
+  }, LazyDateTimeSettings),
+});
+
+// Legacy Calendar anchors moved to User Settings -> General -> Date & time.
+const calendarDateTimeAnchorRedirects: Record<string, string> = {
+  'calendar-time-zone': 'date-time-zone',
+  'calendar-time-format': 'date-time-time-format',
+  'calendar-week-start': 'date-time-week-start',
+};
+
 const calendarSettings = createRoute({
   getParentRoute: () => settings,
   path: '/calendar',
+  beforeLoad: ({ location }) => {
+    const hash = location.hash.replace(/^#/, '');
+    const targetHash = calendarDateTimeAnchorRedirects[hash];
+    if (targetHash) {
+      throw redirect({ to: '/settings/date-time', search: location.search, hash: targetHash, replace: true });
+    }
+  },
   pendingComponent: SettingsPending,
   component: withPreload(function CalendarSettingsRoute() {
+    const navigate = calendarSettings.useNavigate();
+    const hash = useLocation({ select: (location) => location.hash.replace(/^#/, '') });
+    const redirectHash = calendarDateTimeAnchorRedirects[hash];
+    useEffect(() => {
+      if (redirectHash) {
+        void navigate({ to: '/settings/date-time', hash: redirectHash, replace: true });
+      }
+    }, [navigate, redirectHash]);
+    if (redirectHash) return null;
     return <LazyCalendarSettings userID={calendarSettings.useRouteContext().user.id} />;
   }, LazyCalendarSettings),
 });
@@ -763,13 +813,27 @@ const login = createRoute({
   path: '/login',
   validateSearch: validateAuthSearch,
   beforeLoad: async ({ context, search }) => {
-    const instance = await context.queryClient.fetchQuery(instanceQuery);
+    const instance = await context.queryClient.fetchQuery({ ...instanceQuery, staleTime: 0 });
     if (!instance.initialized) throw redirect({ to: '/setup', search, replace: true });
   },
   pendingComponent: OpeningPending,
   component: withPreload(function LoginRoute() {
     return <LazyLogin next={login.useSearch().next} />;
   }, LazyLogin),
+});
+
+const forgotPassword = createRoute({
+  getParentRoute: () => root,
+  path: '/forgot-password',
+  validateSearch: validateAuthSearch,
+  beforeLoad: async ({ context, search }) => {
+    const instance = await context.queryClient.fetchQuery({ ...instanceQuery, staleTime: 0 });
+    if (!instance.initialized) throw redirect({ to: '/setup', search, replace: true });
+  },
+  pendingComponent: OpeningPending,
+  component: withPreload(function ForgotPasswordRoute() {
+    return <LazyForgotPassword next={forgotPassword.useSearch().next} />;
+  }, LazyForgotPassword),
 });
 
 const setup = createRoute({
@@ -871,11 +935,11 @@ const uiKitSection = createRoute({
 const routeTree = root.addChildren([
   workspace.addChildren([
     home, mail, mailCompose, drive, calendar, calendarSubscribe, contacts, tasks.addChildren([tasksIndex, taskDetail]), notes.addChildren([notesIndex, noteDetail]),
-    settings.addChildren([appearance, profileSettings, storageSettings, mailSettings, mailAccountSettings, calendarSettings, tasksSettings, notesSettings, notificationSettings, syncDAVRedirect, syncDAV, syncConnection, security, securityActivity, shortcutSettings]),
+    settings.addChildren([appearance, profileSettings, storageSettings, mailSettings, mailAccountSettings, dateTimeSettings, calendarSettings, tasksSettings, notesSettings, notificationSettings, syncDAVRedirect, syncDAV, syncConnection, security, securityActivity, shortcutSettings]),
     uiKit.addChildren([uiKitSection]),
     admin.addChildren([adminIndex, adminUsers, adminUser, ...adminRedirectRoutes, adminSystem, adminJobs, adminLogs, adminAudit, adminBackups, adminGeneral, adminSignIn, adminConnectedAccounts, adminStorage, adminEmail]),
   ]),
-  composeWindow, login, setup, registration, invite, ...resetRoutes, publicShareIndex, publicShare, publicShareCatchAll,
+  composeWindow, login, setup, forgotPassword, registration, invite, ...resetRoutes, publicShareIndex, publicShare, publicShareCatchAll,
 ]);
 
 export const router = createRouter({

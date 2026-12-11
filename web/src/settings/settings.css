@@ -71,6 +71,25 @@
     background: var(--bg-subtle);
     border: 1px solid var(--border-hairline);
   }
+  :root:is([data-surface="hybrid"], [data-surface="flat"]) [data-testid="settings-layout"] > .section-layout-content {
+    background: var(--bg-canvas);
+  }
+  @media (width >= 768px) {
+    :root[data-surface="hybrid"] [data-testid="settings-layout"] > .section-layout-content {
+      margin: 0.75rem;
+      border-radius: 0.625rem;
+      box-shadow: var(--shadow-sheet);
+    }
+  }
+  @media (width >= 768px) and (forced-colors: active) {
+    :root[data-surface="hybrid"] [data-testid="settings-layout"] > .section-layout-content {
+      border: 1px solid CanvasText;
+    }
+  }
+  :root:is([data-surface="hybrid"], [data-surface="flat"]) .settings-group + .settings-group {
+    padding-block-start: 1.25rem;
+    border-block-start: 1px solid var(--border-hairline);
+  }
   .preference {
     @apply flex min-h-14 flex-wrap items-center justify-between gap-2 py-2;
     border-block-start: 1px solid var(--border-hairline);

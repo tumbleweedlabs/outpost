@@ -4,13 +4,22 @@ import { admin, expect, openCalendarConnection, openSubscribeToCalendar, post, p
 import type { components } from '../src/api/schema';
 import type { Page } from '@playwright/test';
 
-// Calendar preferences live in User Settings -> Calendar, linked from the sidebar footer.
-async function openCalendarSettings(page: Page) {
-  await page.getByTestId('calendar-settings-link').click();
-  await expect(page).toHaveURL(/\/settings\/calendar$/);
-  const settings = page.getByTestId('calendar-settings');
-  await expect(settings).toBeVisible();
-  return settings;
+// Workspace date & time preferences live in User Settings -> General -> Date & time.
+async function openDateTimeSettings(page: Page, origin: string) {
+  await page.goto(origin + '/settings/date-time');
+  await expect(page).toHaveURL(/\/settings\/date-time$/);
+  await expect(page.getByTestId('date-time-settings')).toBeVisible();
+}
+
+async function selectTimeZone(page: Page, query: string, optionName: RegExp) {
+  const input = page.getByRole('combobox', { name: 'Time zone', exact: true });
+  await expect(input).toBeEnabled();
+  const saved = page.waitForResponse((response) =>
+    response.url().endsWith('/api/v1/me/preferences') && response.request().method() === 'PATCH' && response.ok(),
+  );
+  await input.fill(query);
+  await page.getByRole('option', { name: optionName }).click();
+  await saved;
 }
 
 // A calendar's own actions sit in the menu on its row.
@@ -42,11 +51,15 @@ test('navigates Calendar views, lays out timed overlaps and keeps the view on a 
   const strip = page.getByRole('region', { name: 'All-day and multi-day events' });
   await expect(strip.getByRole('button', { name: 'Trip' })).toBeVisible();
   await expect(strip.getByRole('button', { name: 'Trip' })).toHaveCSS('grid-column', '2 / 4');
-  const preferences = await openCalendarSettings(page);
-  await preferences.getByRole('combobox', { name: 'Time zone', exact: true }).selectOption('America/New_York');
-  await preferences.getByRole('combobox', { name: 'Time format', exact: true }).selectOption('24h');
-  await preferences.getByRole('combobox', { name: 'Week starts on', exact: true }).selectOption('monday');
-  await expect(preferences.locator('#calendar-week-start .saved-mark-text')).toBeVisible();
+  await openDateTimeSettings(page, origin);
+  await selectTimeZone(page, 'America/New_York', /Eastern Time — New York/);
+  const savedTimeFormat = page.waitForResponse((r) => r.url().endsWith('/api/v1/me/preferences') && r.request().method() === 'PATCH' && r.ok());
+  await page.getByRole('combobox', { name: 'Time format', exact: true }).selectOption('24h');
+  await savedTimeFormat;
+  const savedWeekStart = page.waitForResponse((r) => r.url().endsWith('/api/v1/me/preferences') && r.request().method() === 'PATCH' && r.ok());
+  await page.getByRole('combobox', { name: 'Week starts on', exact: true }).selectOption('monday');
+  await savedWeekStart;
+  await expect(page.locator('#date-time-week-start .saved-mark-text')).toBeVisible();
   await page.goBack();
   await expect(page).toHaveURL(origin + '/calendar?date=2027-03-14');
   await expect(page.getByRole('button', { name: 'Week', exact: true })).toHaveAttribute('aria-pressed', 'true');
@@ -106,9 +119,10 @@ test('navigates Calendar views, lays out timed overlaps and keeps the view on a 
   await expect(page.getByRole('button', { name: 'First meeting' })).toHaveCount(0);
   await page.reload();
   await expect(visible).not.toBeChecked();
-  const saved = await openCalendarSettings(page);
-  await expect(saved.getByRole('combobox', { name: 'Week starts on', exact: true })).toHaveValue('monday');
-  await expect(saved.getByRole('combobox', { name: 'Time zone', exact: true })).toHaveValue('America/New_York');
+  await openDateTimeSettings(page, origin);
+  await expect(page.getByRole('combobox', { name: 'Week starts on', exact: true })).toHaveValue('monday');
+  await expect(page.getByRole('combobox', { name: 'Time zone', exact: true })).toHaveValue('Eastern Time — New York');
+  await expect(page.getByRole('combobox', { name: 'Time zone', exact: true })).toHaveAttribute('aria-description', 'America/New_York');
   await page.goBack();
   await expect(page).toHaveURL(/view=month/);
   await expect(visible).not.toBeChecked();
@@ -288,7 +302,7 @@ test('creates, renames and uses a local Calendar in Agenda', async ({ page, cont
   await page.getByRole('button', { name: 'Delete event' }).click();
   await expect(page.getByText('No events in this period.')).toBeVisible();
   await expect(page.locator('dialog[open]')).toHaveCount(0);
-  await page.getByTestId('toast').filter({ hasText: 'Event deleted' }).getByRole('button', { name: 'Undo' }).click();
+  await page.getByTestId('toast').filter({ hasText: 'Event moved to Trash' }).getByRole('button', { name: 'Undo' }).click();
   await expect(page.getByRole('button', { name: 'Plant seedlings' })).toBeVisible();
   await page.getByRole('button', { name: 'Plant seedlings' }).click();
   await page.getByRole('button', { name: 'Delete event' }).click();
@@ -361,7 +375,7 @@ test('opens, edits and duplicates Calendar event details with the keyboard', asy
   await expect(full.getByRole('option', { name: /Eastern Time — New York/ })).toBeVisible();
   expect((await location.boundingBox())!.y).toBe(locationY);
   await full.getByRole('option', { name: /Eastern Time — New York/ }).click();
-  await full.getByLabel('Meeting URL').fill('https://meet.example.test/team');
+  await full.getByLabel('URL', { exact: true }).fill('https://meet.example.test/team');
   await full.getByLabel('Description').fill('Read the brief');
   await full.getByRole('combobox', { name: 'Availability' }).selectOption('free');
   await full.getByRole('combobox', { name: 'Add attendee' }).fill('alex@example.test, pat@example.test');
@@ -398,6 +412,7 @@ test('opens, edits and duplicates Calendar event details with the keyboard', asy
   await expect(duplicate.getByRole('combobox', { name: 'Calendar', exact: true })).toBeFocused();
   await duplicate.getByRole('combobox', { name: 'Calendar', exact: true }).selectOption(personal.id);
   await duplicate.getByRole('button', { name: 'Duplicate event' }).press('Enter');
+  await expect(duplicate).toBeHidden();
   await expect(page.getByRole('button', { name: 'Planning', exact: true })).toHaveCount(2);
 
   await workEntry.getByRole('button', { name: 'Planning' }).press('Enter');
@@ -533,29 +548,29 @@ test('deletes at once with Undo that brings back the same event, and never asks 
   await page.goto('/calendar?view=week&date=2027-03-15');
   const event = page.getByRole('button', { name: 'Dentist', exact: true });
 
-  // The Delete key in the open popover deletes at once; Undo restores it untouched,
-  // with the same ID, UID and ETag, so a CalDAV client sees no change.
+  // The Delete key in the open popover moves the event to Trash at once; Undo
+  // restores it from Trash with the same ID and UID.
   await event.click();
   await expect(page.getByRole('heading', { name: 'Dentist' })).toBeFocused();
   await page.keyboard.press('Delete');
   await expect(event).toHaveCount(0);
   await expect(page.locator('dialog[open]')).toHaveCount(0);
-  await toast('Event deleted').getByRole('button', { name: 'Undo' }).click();
+  await toast('Event moved to Trash').getByRole('button', { name: 'Undo' }).click();
   await expect(event).toBeVisible();
-  await expect(toast('Event deleted')).toHaveCount(0);
-  expect(deletes).toEqual([]);
+  await expect(toast('Event moved to Trash')).toHaveCount(0);
+  expect(deletes).toHaveLength(1);
   const restored = await context.request.get(origin + '/api/v1/calendar/events/' + dentist.id);
-  expect(await restored.json()).toMatchObject({ id: dentist.id, etag: original.etag, icalendar: original.icalendar });
+  expect(await restored.json()).toMatchObject({ id: dentist.id, icalendar: original.icalendar });
 
-  // Backspace on the selected event deletes it; the delete is sent when the toast closes.
+  // Backspace on the selected event moves it straight to Trash.
   await event.click();
   await page.keyboard.press('Escape');
   await expect(event).toBeFocused();
   await page.keyboard.press('Backspace');
   await expect(event).toHaveCount(0);
-  await toast('Event deleted').getByRole('button', { name: 'Dismiss notice' }).click();
+  await toast('Event moved to Trash').getByRole('button', { name: 'Dismiss notice' }).click();
   await expect.poll(() => eventStatus(dentist.id)).toBe(404);
-  expect(deletes).toHaveLength(1);
+  expect(deletes).toHaveLength(2);
 
   // A repeating event asks how much to delete, with a red button, and Undo brings the series back.
   const workout = page.getByRole('button', { name: 'Workout', exact: true });
@@ -568,12 +583,13 @@ test('deletes at once with Undo that brings back the same event, and never asks 
   await expect(remove).toHaveAttribute('data-tone', 'danger');
   await remove.click();
   await expect(workout).toHaveCount(0);
+  await expect(toast('Series moved to Trash')).toBeVisible();
   // The Z key is Undo too.
   await page.keyboard.press('z');
   await expect(workout).toHaveCount(3);
-  await expect(toast('Series deleted')).toHaveCount(0);
-  expect(await eventStatus(series.id)).toBe(200);
-  expect(deletes).toHaveLength(1);
+  await expect(toast('Series moved to Trash')).toHaveCount(0);
+  await expect.poll(() => eventStatus(series.id)).toBe(200);
+  expect(deletes).toHaveLength(3);
 
   // Backspace deletes the occurrence that has focus, not the one opened last;
   // Cancel on its question closes everything and the keys still work.
@@ -603,7 +619,7 @@ test('deletes at once with Undo that brings back the same event, and never asks 
   await expect(page.locator(openOverlays)).toHaveCount(0);
   await expect(page.getByTestId('toast')).toHaveCount(0);
   await page.getByRole('button', { name: 'Previous period' }).click();
-  expect(deletes).toHaveLength(1);
+  expect(deletes).toHaveLength(3);
 
   // Nothing asked for the deleted event again.
   await page.reload();
@@ -667,7 +683,10 @@ test('suggests Contact addresses when adding event attendees', async ({ page, co
   await page.reload();
   await page.getByRole('button', { name: 'Standup', exact: true }).press('Enter');
   const details = page.getByRole('dialog', { name: 'Standup' });
-  await expect(details.getByText('alex.r@home.test, sam@example.test, lee@example.test')).toBeVisible();
+  const detailAttendees = details.getByRole('list', { name: 'Attendees' });
+  await expect(detailAttendees.getByRole('button', { name: 'alex.r@home.test', exact: true })).toBeVisible();
+  await expect(detailAttendees.getByRole('button', { name: 'sam@example.test', exact: true })).toBeVisible();
+  await expect(detailAttendees.getByRole('button', { name: 'lee@example.test', exact: true })).toBeVisible();
   await details.getByRole('button', { name: 'Edit event' }).press('Enter');
   await editor.getByRole('button', { name: 'More options' }).press('Enter');
   await expect(attendees.getByRole('listitem')).toHaveText(['alex.r@home.test', 'sam@example.test', 'lee@example.test']);
@@ -747,6 +766,7 @@ test('authors and changes a recurring Calendar series from a later occurrence', 
   await post(context, origin, '/auth/setup', admin);
   await post(context, origin, '/calendars', { name: 'Personal' });
   await page.goto('/calendar?view=week&date=2027-03-15');
+  await expect(page.getByRole('heading', { name: 'March 2027, Week' })).toBeVisible();
   await page.getByRole('button', { name: 'New event', exact: true }).click();
   const quick = page.getByRole('dialog', { name: 'New event' });
   await quick.getByLabel('Event title').fill('Studio hours');
@@ -1148,14 +1168,18 @@ test('names the period in one toolbar row, flags another time zone, and moves ar
     await page.keyboard.press('Escape');
     await expect(help).toHaveCount(0);
 
-    // A Calendar zone other than the browser's shows as a small badge.
-    const preferences = await openCalendarSettings(page);
-    await preferences.getByRole('combobox', { name: 'Time zone', exact: true }).selectOption('Asia/Tokyo');
-    await expect(preferences.locator('#calendar-time-zone .saved-mark-text')).toBeVisible();
+    // A Calendar zone other than the browser's shows as a small badge, and Date format updates period titles.
+    await openDateTimeSettings(page, origin);
+    await selectTimeZone(page, 'Asia/Tokyo', /Japan Standard Time — Tokyo/);
+    await expect(page.locator('#date-time-zone .saved-mark-text')).toBeVisible();
+    const savedDateFormat = page.waitForResponse((r) => r.url().endsWith('/api/v1/me/preferences') && r.request().method() === 'PATCH' && r.ok());
+    await page.getByRole('combobox', { name: 'Date format', exact: true }).selectOption('dmy');
+    await savedDateFormat;
     await page.goBack();
     const badge = toolbar.locator('.calendar-zone-badge');
     await expect(badge).toHaveText(/GMT\+9/);
     await expect(badge).toHaveAttribute('title', /Tokyo/);
+    await expect(title).toHaveAccessibleName('29 Nov – 5 Dec, Week');
   } finally {
     await context.close();
   }
@@ -1374,10 +1398,10 @@ test.describe('on a phone', () => {
     await expect(page.getByRole('heading', { name: /, Agenda$/ })).toBeAttached();
     await expect(page.getByTestId('sidebar-toggle')).toHaveCount(0);
 
-    // The first event shows in the top quarter of the screen.
+    // The first event shows near the top of the screen, right below the 56px Workspace Header and toolbar.
     const first = page.locator('.calendar-agenda .calendar-event').first();
     await expect(first).toContainText('Team standup');
-    expect((await first.boundingBox())!.y).toBeLessThan(844 / 4);
+    expect((await first.boundingBox())!.y).toBeLessThan(844 / 4 + 16);
 
     // Month, Today and the view button share one row.
     const month = page.getByRole('button', { name: /show month and calendars$/ });
@@ -1589,8 +1613,7 @@ test('uses one aligned 44px Pillar bar with tooltips and a quiet bottom-of-sideb
     expect(Math.abs((box.y + box.height / 2) - (barBox.y + barBox.height / 2))).toBeLessThanOrEqual(2);
   }
   const newBtnBox = (await newBtn.boundingBox())!;
-  expect(newBtnBox.height).toBeGreaterThanOrEqual(30);
-  expect(newBtnBox.height).toBeLessThanOrEqual(32);
+  expect(Math.round(newBtnBox.height)).toBe(36);
 
   // Hover-and-focus tooltips show labels and existing shortcut badges.
   const tip = (text: string) => page.locator('.ui-tooltip').filter({ hasText: text });
@@ -2088,7 +2111,7 @@ test('supports right-click actions on Calendar events across views with read-onl
   await timed.getByRole('button', { name: 'Docs polish' }).first().click({ button: 'right' });
   await page.getByRole('menuitem', { name: 'Delete', exact: true }).click();
   await expect(timed.getByRole('button', { name: 'Docs polish' })).toHaveCount(1);
-  const undoToast = page.getByTestId('toast').filter({ hasText: /Deleted/i });
+  const undoToast = page.getByTestId('toast').filter({ hasText: /moved to Trash/i });
   await expect(undoToast).toBeVisible();
   await undoToast.getByRole('button', { name: 'Undo', exact: true }).click();
   await expect(timed.getByRole('button', { name: 'Docs polish' })).toHaveCount(2);
@@ -2393,14 +2416,11 @@ test('pre-selects Default Calendar in quick-create and event editor while keepin
     timezone: 'UTC',
   });
 
-  // Set UTC timezone and Default Calendar = Work via User Settings -> Calendar.
-  await page.goto('/settings/calendar');
-  const tzSelect = page.getByRole('combobox', { name: 'Time zone', exact: true });
-  await expect(tzSelect).toBeEnabled();
-  const savedTZ = page.waitForResponse((r) => r.url().endsWith('/api/v1/me/preferences') && r.request().method() === 'PATCH' && r.ok());
-  await tzSelect.selectOption('UTC');
-  await savedTZ;
+  // Set UTC timezone via User Settings -> Date & time, and Default Calendar = Work via User Settings -> Calendar.
+  await openDateTimeSettings(page, origin);
+  await selectTimeZone(page, 'UTC', /^Coordinated Universal Time — UTC/);
 
+  await page.goto('/settings/calendar');
   const defaultSelect = page.getByTestId('calendar-default-select');
   await expect(defaultSelect).toBeEnabled();
   const savedDefault = page.waitForResponse((r) => r.url().endsWith('/api/v1/me/preferences') && r.request().method() === 'PATCH' && r.ok());
@@ -2465,7 +2485,127 @@ test('pre-selects Default Calendar in quick-create and event editor while keepin
     database.close();
   }
   await page.reload();
-  await page.getByRole('button', { name: 'New event', exact: true }).click();
+  const newEventBtn = page.getByRole('button', { name: 'New event', exact: true });
+  await expect(newEventBtn).toBeEnabled();
+  await newEventBtn.click();
   const fallbackDialog = page.getByRole('dialog', { name: 'New event' });
   await expect(fallbackDialog.getByRole('combobox', { name: 'Calendar' })).toHaveValue(initialCalendar.id);
+});
+
+test('creates, preserves in draft, edits, validates, and clears Video meeting link independently of URL', async ({ page, context, origin }) => {
+  await post(context, origin, '/auth/setup', admin);
+  const calendar = await post<components['schemas']['CalendarResource']>(context, origin, '/calendars', { name: 'Work' });
+
+  await page.setViewportSize({ width: 1280, height: 850 });
+  await page.goto('/calendar?view=day&date=2027-03-16');
+
+  // Open full event editor and fill Video meeting link + generic URL.
+  await page.getByRole('button', { name: 'New event', exact: true }).click();
+  const quick = page.getByRole('dialog', { name: 'New event' });
+  await quick.getByLabel('Event title').fill('Video sync');
+  await quick.getByRole('combobox', { name: 'Calendar', exact: true }).selectOption(calendar.id);
+  await quick.getByRole('button', { name: 'More options' }).click();
+
+  const full = page.getByRole('dialog', { name: 'Event options' });
+  await full.getByLabel('Start', { exact: true }).fill('2027-03-16T10:00');
+  await full.getByLabel('End', { exact: true }).fill('2027-03-16T11:00');
+  const videoInput = full.getByLabel('Video meeting link', { exact: true });
+  const urlInput = full.getByLabel('URL', { exact: true });
+  await videoInput.fill('https://video.example.test/standup');
+  await urlInput.fill('https://docs.example.test/agenda');
+
+  // Layout and overflow smoke check across all 3 Surface styles in Light and Dark modes.
+  for (const surface of ['inset', 'hybrid', 'flat'] as const) {
+    for (const mode of ['light', 'dark'] as const) {
+      await page.evaluate(({ s, m }) => {
+        document.documentElement.setAttribute('data-surface', s);
+        document.documentElement.setAttribute('data-mode', m);
+      }, { s: surface, m: mode });
+      const box = await videoInput.boundingBox();
+      expect(box).not.toBeNull();
+      expect(box!.width).toBeGreaterThan(150);
+      expect(box!.height).toBeGreaterThan(20);
+      const overflows = await full.evaluate((el) => el.scrollWidth > el.clientWidth + 1);
+      expect(overflows).toBe(false);
+    }
+  }
+  await page.evaluate(() => {
+    document.documentElement.setAttribute('data-surface', 'inset');
+    document.documentElement.setAttribute('data-mode', 'light');
+  });
+
+  // Draft state persists Video meeting link & URL across Pillar navigation.
+  const nav = page.getByRole('navigation', { name: 'Workspace navigation' });
+  await expect(nav.getByRole('link', { name: 'Calendar, unsaved draft' })).toBeVisible();
+  await nav.getByRole('link', { name: 'Contacts' }).click();
+  await expect(page).toHaveURL(/\/contacts/);
+  await nav.getByRole('link', { name: /^Calendar/ }).click();
+  await expect(page).toHaveURL(/\/calendar/);
+  const restored = page.getByRole('dialog', { name: 'Event options' });
+  await expect(restored.getByLabel('Video meeting link', { exact: true })).toHaveValue('https://video.example.test/standup');
+  await expect(restored.getByLabel('URL', { exact: true })).toHaveValue('https://docs.example.test/agenda');
+
+  // Save event and verify POST payload + RFC 7986 CONFERENCE.
+  const createdResPromise = page.waitForResponse(
+    (res) => res.url().endsWith('/api/v1/calendar/events') && res.request().method() === 'POST' && res.ok(),
+  );
+  await restored.getByRole('button', { name: 'Save event', exact: true }).click();
+  const created = (await (await createdResPromise).json()) as components['schemas']['CalendarEventDocument'];
+  expect(created.conference_url).toBe('https://video.example.test/standup');
+  expect(created.url).toBe('https://docs.example.test/agenda');
+  expect(created.icalendar).toContain('CONFERENCE;VALUE=URI;FEATURE=VIDEO:https://video.example.test/standup');
+  expect(created.icalendar).toContain('URL:https://docs.example.test/agenda');
+
+  // Event details popover shows Join meeting for Video meeting link AND generic URL separately.
+  const timed = page.getByRole('region', { name: 'Timed events' });
+  await timed.getByRole('button', { name: 'Video sync' }).click();
+  const popover = page.getByTestId('calendar-event-popover');
+  const join = popover.getByRole('link', { name: 'Join meeting', exact: true });
+  await expect(join).toHaveAttribute('href', 'https://video.example.test/standup');
+  await expect(popover.getByText('video.example.test', { exact: true })).toBeVisible();
+  await expect(popover.getByRole('link', { name: 'https://docs.example.test/agenda', exact: true })).toHaveAttribute('href', 'https://docs.example.test/agenda');
+
+  // Edit event: reject invalid link, then update Video meeting link while preserving URL.
+  await popover.getByRole('button', { name: 'Edit event' }).click();
+  const quickEdit = page.getByRole('dialog', { name: 'Edit event' });
+  await quickEdit.getByRole('button', { name: 'More options' }).click();
+  const editor = page.getByRole('dialog', { name: 'Edit event' });
+  await expect(editor.getByLabel('Video meeting link', { exact: true })).toHaveValue('https://video.example.test/standup');
+  await expect(editor.getByLabel('URL', { exact: true })).toHaveValue('https://docs.example.test/agenda');
+
+  await editor.getByLabel('Video meeting link', { exact: true }).fill('javascript:alert(1)');
+  await editor.getByRole('button', { name: 'Save event', exact: true }).click();
+  await expect(editor.getByRole('alert')).toContainText(/HTTP or HTTPS/i);
+
+  const patchedResPromise = page.waitForResponse(
+    (res) => res.url().endsWith(`/api/v1/calendar/events/${created.id}`) && res.request().method() === 'PATCH' && res.ok(),
+  );
+  await editor.getByLabel('Video meeting link', { exact: true }).fill('https://video.example.test/room-2');
+  await editor.getByRole('button', { name: 'Save event', exact: true }).click();
+  const patched = (await (await patchedResPromise).json()) as components['schemas']['CalendarEventDocument'];
+  expect(patched.conference_url).toBe('https://video.example.test/room-2');
+  expect(patched.url).toBe('https://docs.example.test/agenda');
+  await expect(editor).toBeHidden();
+
+  await timed.getByRole('button', { name: 'Video sync' }).click();
+  await expect(popover.getByRole('link', { name: 'Join meeting', exact: true })).toHaveAttribute('href', 'https://video.example.test/room-2');
+  await expect(popover.getByRole('link', { name: 'https://docs.example.test/agenda', exact: true })).toBeVisible();
+
+  // Clear Video meeting link: Join meeting disappears while generic URL stays intact.
+  await popover.getByRole('button', { name: 'Edit event' }).click();
+  await page.getByRole('dialog', { name: 'Edit event' }).getByRole('button', { name: 'More options' }).click();
+  const clearEditor = page.getByRole('dialog', { name: 'Edit event' });
+  const clearedResPromise = page.waitForResponse(
+    (res) => res.url().endsWith(`/api/v1/calendar/events/${created.id}`) && res.request().method() === 'PATCH' && res.ok(),
+  );
+  await clearEditor.getByLabel('Video meeting link', { exact: true }).fill('');
+  await clearEditor.getByRole('button', { name: 'Save event', exact: true }).click();
+  const cleared = (await (await clearedResPromise).json()) as components['schemas']['CalendarEventDocument'];
+  expect(cleared.conference_url ?? '').toBe('');
+  expect(cleared.url).toBe('https://docs.example.test/agenda');
+  await expect(clearEditor).toBeHidden();
+
+  await timed.getByRole('button', { name: 'Video sync' }).click();
+  await expect(popover.getByRole('link', { name: 'Join meeting', exact: true })).toHaveCount(0);
+  await expect(popover.getByRole('link', { name: 'https://docs.example.test/agenda', exact: true })).toBeVisible();
 });

@@ -1,6 +1,7 @@
 import { ChevronDown } from 'lucide-react';
 import { Fragment, useMemo, useState } from 'react';
 import { Popover } from '../components/ui/popover';
+import { useDateTimePreferences } from '../lib/date-time';
 import { useMailAccounts } from './accounts-query';
 import type { MailAccount, MailAddress } from './api';
 import { formatAddressDisplay, formatFullDate, formatShortDate } from './format';
@@ -63,6 +64,7 @@ export function SenderAddress({ address }: { address: string }) {
  * the person menu (write, copy, add to Contacts).
  */
 export function MessageSender({ userID, message }: { userID: string; message: HeaderMessage }) {
+  const dateTimePrefs = useDateTimePreferences(userID);
   const from = senders(message);
   const when = message.sent_at || message.received_at;
   return (
@@ -76,8 +78,8 @@ export function MessageSender({ userID, message }: { userID: string; message: He
           </Fragment>
         ))}
       </span>
-      <time className="mail-header-time" dateTime={when} title={formatFullDate(when)}>
-        {formatShortDate(when)}
+      <time className="mail-header-time" dateTime={when} title={formatFullDate(when, dateTimePrefs)}>
+        {formatShortDate(when, dateTimePrefs)}
       </time>
     </div>
   );
@@ -111,6 +113,7 @@ export function MessageRecipients({
   account?: MailAccount | null;
 }) {
   const own = useOwnAddresses(userID);
+  const dateTimePrefs = useDateTimePreferences(userID);
   const label = (person: MailAddress) =>
     own.has(person.address?.trim().toLowerCase() ?? '') ? 'me' : formatAddressDisplay(person);
   const names = (people?: MailAddress[] | null) => (people ?? []).map(label).join(', ');
@@ -148,7 +151,7 @@ export function MessageRecipients({
           <DetailRow userID={userID} label="Cc" people={message.cc} />
           <DetailRow userID={userID} label="Bcc" people={message.bcc} />
           <dt>Date</dt>
-          <dd><time dateTime={when}>{formatFullDate(when)}</time></dd>
+          <dd><time dateTime={when}>{formatFullDate(when, dateTimePrefs)}</time></dd>
           {account && (
             <>
               <dt>Account</dt>

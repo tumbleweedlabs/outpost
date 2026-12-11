@@ -2,14 +2,16 @@
 
 @layer components.calendar {
   .calendar-reminder-tray {
+    --reminder-bottom: 1rem;
+    --reminder-end: 0px;
     position: fixed;
     inset-block-start: auto;
-    inset-block-end: 1rem;
-    inset-inline-start: auto;
-    inset-inline-end: calc(1rem + var(--workbench-offset, 0px));
-    inline-size: min(22rem, calc(100% - 2rem - var(--workbench-offset, 0px)));
-    max-block-size: calc(100dvb - 2rem);
-    margin: 0;
+    inset-block-end: var(--reminder-bottom);
+    inset-inline: 1rem calc(1rem + var(--workbench-offset, 0px) + var(--reminder-end));
+    inline-size: min(22rem, calc(100vw - 2rem - var(--workbench-offset, 0px) - var(--reminder-end)));
+    max-block-size: calc(100dvb - var(--reminder-bottom) - 1rem);
+    margin-block: 0;
+    margin-inline: auto;
     padding: 0.25rem;
     overflow: auto;
     background: transparent;
@@ -17,13 +19,39 @@
     border: 0;
     z-index: 10;
   }
+
+  :root:has(.task-reminder-tray:popover-open) .calendar-reminder-tray {
+    max-block-size: min(45dvb, calc(100dvb - var(--reminder-bottom) - 1rem));
+  }
+
+  @media (width >= 768px) {
+    :root:has(.compose-sheet:popover-open:not([data-view="minimized"], [data-view="expanded"])) .calendar-reminder-tray {
+      --reminder-end: calc(min(36rem, 100vw - 2rem - var(--workbench-offset, 0px)) + 1rem);
+    }
+  }
+
+  @media (width < 768px) {
+    .calendar-reminder-tray {
+      --reminder-bottom: calc(4.5rem + env(safe-area-inset-bottom));
+    }
+    :root:has(.upload-tray) .calendar-reminder-tray {
+      --reminder-bottom: calc(7.25rem + env(safe-area-inset-bottom));
+    }
+  }
+
   .calendar-reminder-toast {
     @apply flex items-start justify-between gap-3 rounded-md p-3 text-sm;
-    background: var(--bg-canvas);
+    background: var(--bg-elevated);
     border: 1px solid var(--border-hairline);
     box-shadow: 0 0.25rem 0.75rem rgb(0 0 0 / 0.2);
   }
   .calendar-reminder-toast + .calendar-reminder-toast { margin-block-start: 0.5rem; }
   .calendar-reminder-toast p { color: var(--text-secondary); }
   .calendar-reminder-toast a { font-weight: 600; text-decoration: underline; overflow-wrap: anywhere; }
+
+  @media (forced-colors: active) {
+    .calendar-reminder-toast {
+      border: 1px solid CanvasText;
+    }
+  }
 }

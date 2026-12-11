@@ -192,6 +192,9 @@ func (s *Service) MoveTaskTx(ctx context.Context, q *sqlcgen.Queries, workspaceI
 			return CompleteTaskResource{}, err
 		}
 	}
+	if err := s.syncTaskDAVTx(ctx, q, updated, false); err != nil {
+		return CompleteTaskResource{}, err
+	}
 	if err := s.recordTaskChangeTx(ctx, q, workspaceID, updated.ID, updated.ParentID.String, TaskETag(updated.ID, updated.Version), wsync.OpUpsert); err != nil {
 		return CompleteTaskResource{}, err
 	}
@@ -462,6 +465,9 @@ func (s *Service) computePositionTx(
 			})
 			if err != nil {
 				return "", fmt.Errorf("tasks: materialize returned sibling position: %w", err)
+			}
+			if err := s.syncTaskDAVTx(ctx, q, upd, false); err != nil {
+				return "", err
 			}
 			if err := s.recordTaskChangeTx(ctx, q, workspaceID, upd.ID, upd.ParentID.String, TaskETag(upd.ID, upd.Version), wsync.OpUpsert); err != nil {
 				return "", err

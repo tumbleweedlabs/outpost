@@ -28,7 +28,8 @@ type SearchParams struct {
 	Timezone   string
 }
 
-// SearchHit is one relevance-ranked event or exception match from calendar_fts.
+// SearchHit is one relevance-ranked event or exception match from calendar_fts
+// (or calendar_trash_fts when searching with in:trash).
 type SearchHit struct {
 	ID               string
 	CalendarID       string
@@ -37,6 +38,8 @@ type SearchHit struct {
 	RecurrenceID     string
 	SummaryHighlight fts.HighlightedText
 	Snippet          *fts.HighlightedText
+	Trashed          bool
+	DeletedAt        string
 }
 
 // SearchResults is a cursor-paginated page of Calendar search hits.
@@ -77,7 +80,14 @@ func (s *Service) Search(ctx context.Context, workspaceID string, in SearchParam
 		window = &value
 	}
 	var positive, excluded []fts.Term
+	inTrash := false
 	for _, lex := range fts.Lex(in.Query) {
+		if !lex.Quoted && strings.EqualFold(lex.Text, "in:trash") {
+			if !lex.Negated {
+				inTrash = true
+			}
+			continue
+		}
 		tokens := fts.Tokenize(lex.Text)
 		if len(tokens) == 0 {
 			continue
@@ -98,11 +108,11 @@ func (s *Service) Search(ctx context.Context, workspaceID string, in SearchParam
 				return err
 			}
 		}
-		if len(positive)+len(excluded) == 0 && in.CalendarID == "" && window == nil {
+		if !inTrash && len(positive)+len(excluded) == 0 && in.CalendarID == "" && window == nil {
 			return nil
 		}
 
-		query, args := buildCalendarSearchQuery(workspaceID, match, in.CalendarID, len(positive) > 0, window, in.Cursor != "", rank, cursor.ID, source, in.Limit)
+		query, args := buildCalendarSearchQuery(workspaceID, match, in.CalendarID, len(positive) > 0, inTrash, window, in.Cursor != "", rank, cursor.ID, source, in.Limit)
 		rows, err := tx.QueryContext(ctx, query, args...)
 		if err != nil {
 			return err
@@ -116,21 +126,34 @@ func (s *Service) Search(ctx context.Context, workspaceID string, in SearchParam
 		position := pagination.Cursor{}
 		for rows.Next() {
 			var hit SearchHit
-			var source, summary, marked, location, attendees, description string
+			var source, summary, marked, location, attendees, description, deletedAt string
 			var score float64
 			if err := rows.Scan(&hit.ID, &hit.CalendarID, &hit.Calendar, &source, &hit.Start, &summary,
-				&score, &marked, &location, &attendees, &description); err != nil {
+				&score, &marked, &location, &attendees, &description, &deletedAt); err != nil {
 				return err
 			}
 			hit.RecurrenceID = source
+			hit.Trashed = inTrash
+			hit.DeletedAt = deletedAt
 			if window != nil {
 				bySource, ok := resolved[hit.ID]
 				if !ok {
-					event, err := q.GetCalendarEvent(ctx, sqlcgen.GetCalendarEventParams{WorkspaceID: workspaceID, ID: hit.ID})
-					if err != nil {
-						return err
+					var rawIcal string
+					var recurring bool
+					if inTrash {
+						tr, err := q.GetCalendarEventTrash(ctx, sqlcgen.GetCalendarEventTrashParams{WorkspaceID: workspaceID, ID: hit.ID})
+						if err != nil {
+							return err
+						}
+						rawIcal, recurring = tr.Ical, tr.Recurring != 0
+					} else {
+						event, err := q.GetCalendarEvent(ctx, sqlcgen.GetCalendarEventParams{WorkspaceID: workspaceID, ID: hit.ID})
+						if err != nil {
+							return err
+						}
+						rawIcal, recurring = event.Ical, event.Recurring
 					}
-					expansion, err := ExpandOccurrences(ctx, event.Ical, *window)
+					expansion, err := ExpandOccurrences(ctx, rawIcal, *window)
 					if ctx.Err() != nil {
 						return ctx.Err()
 					}
@@ -141,7 +164,7 @@ func (s *Service) Search(ctx context.Context, workspaceID string, in SearchParam
 							bySource[occurrence.SearchSource] = occurrence
 						}
 					}
-					if event.Recurring {
+					if recurring {
 						resolved[hit.ID] = bySource
 					}
 				}
@@ -159,7 +182,7 @@ func (s *Service) Search(ctx context.Context, workspaceID string, in SearchParam
 				result.HasMore, result.NextCursor = true, &next
 				break
 			}
-			if window == nil && source == "" {
+			if window == nil && source == "" && !inTrash {
 				// A series hit opens its next occurrence that shows the series text.
 				event, err := q.GetCalendarEvent(ctx, sqlcgen.GetCalendarEventParams{WorkspaceID: workspaceID, ID: hit.ID})
 				if err != nil {
@@ -190,21 +213,30 @@ func (s *Service) Search(ctx context.Context, workspaceID string, in SearchParam
 	return result, MapError(err)
 }
 
-func buildCalendarSearchQuery(workspaceID, match, calendarID string, hasTerms bool, window *OccurrenceWindow, hasCursor bool, rank float64, cursorID, source string, limit int) (string, []any) {
+func buildCalendarSearchQuery(workspaceID, match, calendarID string, hasTerms, inTrash bool, window *OccurrenceWindow, hasCursor bool, rank float64, cursorID, source string, limit int) (string, []any) {
+	ftsTable := "calendar_fts"
+	eventTable := "calendar_events"
+	deletedExpr := "''"
+	if inTrash {
+		ftsTable = "calendar_trash_fts"
+		eventTable = "calendar_event_trash"
+		deletedExpr = "e.deleted_at"
+	}
 	// Explicit snippet columns keep the indexed scope tokens out of excerpts.
-	query := `WITH matches AS (
-SELECT e.id, c.id AS calendar_id, c.name, calendar_fts.recurrence_id AS source,
-    calendar_fts.starts_at, calendar_fts.summary,
-    CASE WHEN ?1 THEN bm25(calendar_fts, 0, 0, 0, 0, 0, 12, 5, 4, 1) ELSE 0 END AS score,
-    highlight(calendar_fts, 5, ?2, ?3) AS marked,
-    CASE WHEN ?1 THEN snippet(calendar_fts, 6, ?2, ?3, '…', 20) ELSE '' END AS location,
-    CASE WHEN ?1 THEN snippet(calendar_fts, 7, ?2, ?3, '…', 20) ELSE '' END AS attendees,
-    CASE WHEN ?1 THEN snippet(calendar_fts, 8, ?2, ?3, '…', 20) ELSE '' END AS description
-FROM calendar_fts
-JOIN calendar_events e ON e.id = calendar_fts.event_id
+	query := fmt.Sprintf(`WITH matches AS (
+SELECT e.id, c.id AS calendar_id, c.name, %[1]s.recurrence_id AS source,
+    %[1]s.starts_at, %[1]s.summary,
+    CASE WHEN ?1 THEN bm25(%[1]s, 0, 0, 0, 0, 0, 12, 5, 4, 1) ELSE 0 END AS score,
+    highlight(%[1]s, 5, ?2, ?3) AS marked,
+    CASE WHEN ?1 THEN snippet(%[1]s, 6, ?2, ?3, '…', 20) ELSE '' END AS location,
+    CASE WHEN ?1 THEN snippet(%[1]s, 7, ?2, ?3, '…', 20) ELSE '' END AS attendees,
+    CASE WHEN ?1 THEN snippet(%[1]s, 8, ?2, ?3, '…', 20) ELSE '' END AS description,
+    %[3]s AS deleted_at
+FROM %[1]s
+JOIN %[2]s e ON e.id = %[1]s.event_id
 JOIN calendars c ON c.workspace_id = e.workspace_id AND c.id = e.calendar_id
-WHERE calendar_fts MATCH ?4 AND e.workspace_id = ?5
-`
+WHERE %[1]s MATCH ?4 AND e.workspace_id = ?5
+`, ftsTable, eventTable, deletedExpr)
 	args := []any{hasTerms, fts.HighlightStart, fts.HighlightEnd, match, workspaceID}
 	if calendarID != "" {
 		query += " AND e.calendar_id = ?"

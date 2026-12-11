@@ -2,17 +2,28 @@ import { existsSync, readFileSync, statSync } from 'node:fs';
 import { dirname, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { QueryClient } from '@tanstack/react-query';
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
 import ts from 'typescript';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { preferencesQuery } from '../api/queries';
 import type { Task, TaskColumn } from '../tasks/api/types';
-import { shouldCloseWorkbenchOnEscape } from './workbench-drawer';
+import { workbenchEscapeAction } from './workbench-drawer';
 import { deriveScratchpadNoteTitle } from './workbench-scratchpad-panel';
 import {
+  resetWorkbenchAfterCrash,
+  WorkbenchToggleButton,
+  workbenchToggleAriaLabel,
+} from './workbench-stub';
+import {
+  canDockWorkbench,
   clampWorkbenchWidth,
   effectiveWorkbenchTab,
   isTasksPath,
+  isWorkbenchDocked,
   openTaskDialog,
+  readStoredWorkbenchPinned,
+  readStoredWorkbenchPinnedOpen,
   readStoredWorkbenchWidth,
   requestToggleWorkbench,
   requestWorkbenchQuickAdd,
@@ -20,10 +31,15 @@ import {
   shouldMountWorkbenchDrawer,
   useWorkbenchStore,
   WORKBENCH_DEFAULT_WIDTH,
+  WORKBENCH_DOCK_MIN_VIEWPORT,
   WORKBENCH_MAX_WIDTH,
   WORKBENCH_MIN_WIDTH,
+  workbenchPinnedOpenStorageKey,
+  workbenchPinnedStorageKey,
   workbenchWidthBounds,
   workbenchWidthStorageKey,
+  writeStoredWorkbenchPinned,
+  writeStoredWorkbenchPinnedOpen,
   writeStoredWorkbenchWidth,
   type WorkbenchMountTriggers,
 } from './workbench-store';
@@ -137,6 +153,145 @@ describe('workbench store & helpers', () => {
     expect(useWorkbenchStore.getState().width).toBe(WORKBENCH_DEFAULT_WIDTH);
   });
 
+  it('evaluates docking thresholds and persists per-user pin/open lifecycle in localStorage', () => {
+    expect(WORKBENCH_DOCK_MIN_VIEWPORT).toBe(1440);
+    expect(canDockWorkbench(1439)).toBe(false);
+    expect(canDockWorkbench(1440)).toBe(true);
+    expect(canDockWorkbench(1920)).toBe(true);
+    expect(canDockWorkbench(Number.NaN)).toBe(false);
+    expect(canDockWorkbench(Number.POSITIVE_INFINITY)).toBe(false);
+
+    expect(isWorkbenchDocked({ open: true, isPhone: false, pinned: true, viewportWidth: 1440 })).toBe(true);
+    expect(isWorkbenchDocked({ open: true, isPhone: false, pinned: true, viewportWidth: 1439 })).toBe(false);
+    expect(isWorkbenchDocked({ open: true, isPhone: false, pinned: false, viewportWidth: 1440 })).toBe(false);
+    expect(isWorkbenchDocked({ open: false, isPhone: false, pinned: true, viewportWidth: 1440 })).toBe(false);
+    expect(isWorkbenchDocked({ open: true, isPhone: true, pinned: true, viewportWidth: 1440 })).toBe(false);
+
+    const storage = makeMemoryStorage();
+    expect(workbenchPinnedStorageKey('usr_alice')).toBe('outpost:workbench-pinned:usr_alice');
+    expect(workbenchPinnedOpenStorageKey('usr_alice')).toBe('outpost:workbench-pinned-open:usr_alice');
+    expect(readStoredWorkbenchPinned('usr_alice', storage)).toBe(false);
+    expect(readStoredWorkbenchPinnedOpen('usr_alice', storage)).toBe(false);
+
+    // Pin while open writes both keys; closing via closeWorkbench/toggle/setOpen writes pinnedOpen='0' while keeping pinned='1'.
+    useWorkbenchStore.getState().hydrateUser('usr_alice', storage, { viewportWidth: 1440, isPhone: false });
+    expect(useWorkbenchStore.getState().open).toBe(false);
+    expect(useWorkbenchStore.getState().pinned).toBe(false);
+
+    useWorkbenchStore.getState().openWorkbench('tasks', { storage });
+    expect(storage.getItem('outpost:workbench-pinned:usr_alice')).toBeNull();
+    expect(storage.getItem('outpost:workbench-pinned-open:usr_alice')).toBeNull();
+
+    useWorkbenchStore.getState().togglePinned({ storage });
+    expect(useWorkbenchStore.getState().pinned).toBe(true);
+    expect(storage.getItem('outpost:workbench-pinned:usr_alice')).toBe('1');
+    expect(storage.getItem('outpost:workbench-pinned-open:usr_alice')).toBe('1');
+
+    useWorkbenchStore.getState().closeWorkbench({ storage });
+    expect(useWorkbenchStore.getState().open).toBe(false);
+    expect(useWorkbenchStore.getState().pinned).toBe(true);
+    expect(storage.getItem('outpost:workbench-pinned:usr_alice')).toBe('1');
+    expect(storage.getItem('outpost:workbench-pinned-open:usr_alice')).toBe('0');
+
+    // Reopening via toggle, setOpen, openWorkbench, and desktop requestQuickAdd restores pinnedOpen='1'.
+    useWorkbenchStore.getState().toggle(false, { storage });
+    expect(useWorkbenchStore.getState().open).toBe(true);
+    expect(storage.getItem('outpost:workbench-pinned-open:usr_alice')).toBe('1');
+
+    useWorkbenchStore.getState().toggle(false, { storage });
+    expect(useWorkbenchStore.getState().open).toBe(false);
+    expect(storage.getItem('outpost:workbench-pinned-open:usr_alice')).toBe('0');
+
+    useWorkbenchStore.getState().setOpen(true, { storage });
+    expect(storage.getItem('outpost:workbench-pinned-open:usr_alice')).toBe('1');
+
+    useWorkbenchStore.getState().setOpen(false, { storage });
+    expect(storage.getItem('outpost:workbench-pinned-open:usr_alice')).toBe('0');
+
+    useWorkbenchStore.getState().requestQuickAdd({ title: 'Quick pinned task' }, false, { storage });
+    expect(useWorkbenchStore.getState().open).toBe(true);
+    expect(storage.getItem('outpost:workbench-pinned-open:usr_alice')).toBe('1');
+
+    // Phone quick-add does not alter desktop open or stored pinnedOpen.
+    useWorkbenchStore.getState().closeWorkbench({ storage });
+    expect(storage.getItem('outpost:workbench-pinned-open:usr_alice')).toBe('0');
+    useWorkbenchStore.getState().requestQuickAdd({ title: 'Phone capture' }, true, { storage });
+    expect(useWorkbenchStore.getState().open).toBe(false);
+    expect(storage.getItem('outpost:workbench-pinned-open:usr_alice')).toBe('0');
+    useWorkbenchStore.getState().closePhoneQuickAdd();
+
+    // LazyBoundary crash fallback resets in-memory open only, never mutating stored pin preferences.
+    useWorkbenchStore.getState().openWorkbench('tasks', { storage });
+    expect(storage.getItem('outpost:workbench-pinned-open:usr_alice')).toBe('1');
+    resetWorkbenchAfterCrash();
+    expect(useWorkbenchStore.getState().open).toBe(false);
+    expect(storage.getItem('outpost:workbench-pinned:usr_alice')).toBe('1');
+    expect(storage.getItem('outpost:workbench-pinned-open:usr_alice')).toBe('1');
+
+    // Hydrating a fresh session at >=1440px auto-opens docked; <1440px or phone stays closed without mutating storage.
+    useWorkbenchStore.getState().reset();
+    useWorkbenchStore.getState().hydrateUser('usr_alice', storage, { viewportWidth: 1440, isPhone: false });
+    expect(useWorkbenchStore.getState().pinned).toBe(true);
+    expect(useWorkbenchStore.getState().open).toBe(true);
+
+    // Load narrow: stays closed (never auto-opens floating overlay), keeps pinned=true & pinnedOpen='1' untouched.
+    useWorkbenchStore.getState().reset();
+    useWorkbenchStore.getState().hydrateUser('usr_alice', storage, { viewportWidth: 1439, isPhone: false });
+    expect(useWorkbenchStore.getState().pinned).toBe(true);
+    expect(useWorkbenchStore.getState().open).toBe(false);
+    expect(storage.getItem('outpost:workbench-pinned-open:usr_alice')).toBe('1');
+    // Widening later in the same session does not auto-open because open remains false.
+    expect(
+      isWorkbenchDocked({
+        open: useWorkbenchStore.getState().open,
+        isPhone: false,
+        pinned: useWorkbenchStore.getState().pinned,
+        viewportWidth: 1600,
+      }),
+    ).toBe(false);
+
+    // Phone load stays closed even if viewportWidth is reported wide.
+    useWorkbenchStore.getState().reset();
+    useWorkbenchStore.getState().hydrateUser('usr_alice', storage, { viewportWidth: 1440, isPhone: true });
+    expect(useWorkbenchStore.getState().pinned).toBe(true);
+    expect(useWorkbenchStore.getState().open).toBe(false);
+
+    // Closed-while-pinned stays closed on wide reload.
+    writeStoredWorkbenchPinned('usr_alice', true, storage);
+    writeStoredWorkbenchPinnedOpen('usr_alice', false, storage);
+    useWorkbenchStore.getState().reset();
+    useWorkbenchStore.getState().hydrateUser('usr_alice', storage, { viewportWidth: 1440, isPhone: false });
+    expect(useWorkbenchStore.getState().pinned).toBe(true);
+    expect(useWorkbenchStore.getState().open).toBe(false);
+
+    // Unpinning while open removes both storage keys and keeps Workbench open.
+    useWorkbenchStore.getState().openWorkbench('scratchpad', { storage });
+    useWorkbenchStore.getState().setPinned(false, { storage });
+    expect(useWorkbenchStore.getState().pinned).toBe(false);
+    expect(useWorkbenchStore.getState().open).toBe(true);
+    expect(storage.getItem('outpost:workbench-pinned:usr_alice')).toBeNull();
+    expect(storage.getItem('outpost:workbench-pinned-open:usr_alice')).toBeNull();
+
+    // Switching users isolates pin state and respects the stale-cleanup guard.
+    writeStoredWorkbenchPinned('usr_bob', true, storage);
+    writeStoredWorkbenchPinnedOpen('usr_bob', true, storage);
+    useWorkbenchStore.getState().hydrateUser('usr_bob', storage, { viewportWidth: 1440, isPhone: false });
+    expect(useWorkbenchStore.getState().userID).toBe('usr_bob');
+    expect(useWorkbenchStore.getState().pinned).toBe(true);
+    expect(useWorkbenchStore.getState().open).toBe(true);
+    expect(useWorkbenchStore.getState().activeTab).toBe('tasks');
+
+    useWorkbenchStore.getState().reset('usr_alice');
+    expect(useWorkbenchStore.getState().userID).toBe('usr_bob');
+    expect(useWorkbenchStore.getState().pinned).toBe(true);
+    expect(useWorkbenchStore.getState().open).toBe(true);
+
+    useWorkbenchStore.getState().reset('usr_bob');
+    expect(useWorkbenchStore.getState().userID).toBeNull();
+    expect(useWorkbenchStore.getState().pinned).toBe(false);
+    expect(useWorkbenchStore.getState().open).toBe(false);
+  });
+
   it('hides the Tasks tab on /tasks while preserving preferred tab for other Pillars', () => {
     expect(isTasksPath('/tasks')).toBe(true);
     expect(isTasksPath('/tasks/T-04')).toBe(true);
@@ -212,7 +367,7 @@ describe('workbench store & helpers', () => {
     expect(useWorkbenchStore.getState().phoneQuickAddOpen).toBe(false);
   });
 
-  it('closes on Escape inside Workbench unless an inner popover, menu, dialog, or input consumes it', () => {
+  it('resolves Escape inside Workbench into close, swallow, or passthrough across floating and docked modes', () => {
     const emptyDoc = { querySelector: () => null };
     const overlayDoc = { querySelector: () => ({} as Element) };
     const baseEvent = {
@@ -226,21 +381,43 @@ describe('workbench store & helpers', () => {
       target: null,
     };
 
-    expect(shouldCloseWorkbenchOnEscape(baseEvent, emptyDoc)).toBe(true);
-    expect(shouldCloseWorkbenchOnEscape({ ...baseEvent, key: 'Enter' }, emptyDoc)).toBe(false);
-    expect(shouldCloseWorkbenchOnEscape({ ...baseEvent, defaultPrevented: true }, emptyDoc)).toBe(false);
-    expect(shouldCloseWorkbenchOnEscape({ ...baseEvent, isComposing: true }, emptyDoc)).toBe(false);
-    expect(shouldCloseWorkbenchOnEscape({ ...baseEvent, shiftKey: true }, emptyDoc)).toBe(false);
-    expect(shouldCloseWorkbenchOnEscape(baseEvent, overlayDoc)).toBe(false);
+    expect(workbenchEscapeAction(baseEvent, { docked: false, doc: emptyDoc })).toBe('close');
+    expect(workbenchEscapeAction(baseEvent, { docked: true, doc: emptyDoc })).toBe('swallow');
+    expect(workbenchEscapeAction({ ...baseEvent, key: 'Enter' }, { docked: false, doc: emptyDoc })).toBe('passthrough');
+    expect(workbenchEscapeAction({ ...baseEvent, key: 'Enter' }, { docked: true, doc: emptyDoc })).toBe('passthrough');
+    expect(workbenchEscapeAction({ ...baseEvent, defaultPrevented: true }, { docked: false, doc: emptyDoc })).toBe('passthrough');
+    expect(workbenchEscapeAction({ ...baseEvent, defaultPrevented: true }, { docked: true, doc: emptyDoc })).toBe('passthrough');
+    expect(workbenchEscapeAction({ ...baseEvent, isComposing: true }, { docked: false, doc: emptyDoc })).toBe('passthrough');
+    expect(workbenchEscapeAction({ ...baseEvent, isComposing: true }, { docked: true, doc: emptyDoc })).toBe('passthrough');
+    expect(workbenchEscapeAction({ ...baseEvent, shiftKey: true }, { docked: false, doc: emptyDoc })).toBe('passthrough');
+    expect(workbenchEscapeAction({ ...baseEvent, ctrlKey: true }, { docked: true, doc: emptyDoc })).toBe('passthrough');
+    expect(workbenchEscapeAction(baseEvent, { docked: false, doc: overlayDoc })).toBe('passthrough');
+    expect(workbenchEscapeAction(baseEvent, { docked: true, doc: overlayDoc })).toBe('passthrough');
 
     const populatedSearch = { tagName: 'INPUT', type: 'search', value: 'milk' } as unknown as EventTarget;
     const emptySearch = { tagName: 'INPUT', type: 'search', value: '' } as unknown as EventTarget;
     const expandedCombo = { closest: (sel: string) => (sel.includes('combobox') ? {} : null) } as unknown as EventTarget;
-    expect(shouldCloseWorkbenchOnEscape({ ...baseEvent, target: populatedSearch }, emptyDoc)).toBe(false);
-    expect(shouldCloseWorkbenchOnEscape({ ...baseEvent, target: emptySearch }, emptyDoc)).toBe(true);
-    expect(shouldCloseWorkbenchOnEscape({ ...baseEvent, target: expandedCombo }, emptyDoc)).toBe(false);
+    const menuTarget = { closest: (sel: string) => (sel.includes('[role="menu"]') ? {} : null) } as unknown as EventTarget;
+    const listboxTarget = { closest: (sel: string) => (sel.includes('[role="listbox"]') ? {} : null) } as unknown as EventTarget;
+    expect(workbenchEscapeAction({ ...baseEvent, target: populatedSearch }, { docked: false, doc: emptyDoc })).toBe('passthrough');
+    expect(workbenchEscapeAction({ ...baseEvent, target: populatedSearch }, { docked: true, doc: emptyDoc })).toBe('passthrough');
+    expect(workbenchEscapeAction({ ...baseEvent, target: emptySearch }, { docked: false, doc: emptyDoc })).toBe('close');
+    expect(workbenchEscapeAction({ ...baseEvent, target: emptySearch }, { docked: true, doc: emptyDoc })).toBe('swallow');
+    expect(workbenchEscapeAction({ ...baseEvent, target: expandedCombo }, { docked: false, doc: emptyDoc })).toBe('passthrough');
+    expect(workbenchEscapeAction({ ...baseEvent, target: expandedCombo }, { docked: true, doc: emptyDoc })).toBe('passthrough');
+    expect(workbenchEscapeAction({ ...baseEvent, target: menuTarget }, { docked: true, doc: emptyDoc })).toBe('passthrough');
+    expect(workbenchEscapeAction({ ...baseEvent, target: listboxTarget }, { docked: true, doc: emptyDoc })).toBe('passthrough');
 
-    // Non-Workbench top-layer popovers (such as reminder trays) must not match the inner overlay selector.
+    // Open tooltips pass through Escape when docked so keyboard users can dismiss button tooltips
+    // (while floating mode closes the whole drawer, which unmounts the tooltip).
+    const tooltipDoc = {
+      querySelector: (selector: string) => (selector === '.ui-tooltip[data-open]' ? ({} as Element) : null),
+    };
+    expect(workbenchEscapeAction(baseEvent, { docked: true, doc: tooltipDoc })).toBe('passthrough');
+    expect(workbenchEscapeAction(baseEvent, { docked: false, doc: tooltipDoc })).toBe('close');
+
+    // Every overlay selector must be scoped to [data-workbench] so page-level overlays
+    // (reminder trays, Compose sheets, or Calendar's non-modal draft dialog) never match.
     let queriedSelector = '';
     const capturingDoc = {
       querySelector: (selector: string) => {
@@ -248,9 +425,12 @@ describe('workbench store & helpers', () => {
         return null;
       },
     };
-    expect(shouldCloseWorkbenchOnEscape(baseEvent, capturingDoc)).toBe(true);
+    expect(workbenchEscapeAction(baseEvent, { docked: false, doc: capturingDoc })).toBe('close');
     expect(queriedSelector).toContain('[data-workbench] [popover]:popover-open');
-    expect(queriedSelector).not.toMatch(/(?:^|,\s*)\[popover\]:popover-open/);
+    expect(queriedSelector).toContain('[data-workbench] dialog[open]');
+    for (const part of queriedSelector.split(',').map((s) => s.trim())) {
+      expect(part.startsWith('[data-workbench]'), `unscoped inner overlay selector: ${part}`).toBe(true);
+    }
   });
 
   it('keeps Workspace shell and Workbench stub free of workbench-drawer, Tasks UI/CSS, Calendar CSS, and drag-and-drop', () => {
@@ -431,27 +611,36 @@ function makePrefs(overrides?: Partial<Preferences>): Preferences {
     theme: 'graphite',
     mode: 'system',
     surface: 'inset',
+    badge_mode: 'dot',
     drive_layout: 'list',
     drive_root_layout: 'default',
     notes_layout: 'compact',
     notes_sort: 'modified',
+    notes_editor_width: 'standard',
     notes_attachment_destination: { location: 'note_folder' },
     notes_auto_update_links: true,
     notes_attachment_syntax: 'wiki',
     calendar_week_start: 'sunday',
     calendar_time_format: '12h',
     calendar_timezone: 'UTC',
+    date_format: 'auto',
     calendar_birthdays_enabled: true,
     calendar_birthdays_visible: true,
+    calendar_birthdays_dav_exposed: true,
     calendar_tasks_enabled: true,
     calendar_tasks_visible: true,
+    calendar_tasks_dav_exposed: true,
     calendar_desktop_notifications: false,
+    calendar_auto_apply_trusted_mail_updates: false,
     mail_layout: 'right_split',
     mail_density: 'compact',
     mail_conversation_grouping: true,
     mail_mark_read_delay: 'short_pause',
+    mail_mark_read_on_trash: true,
+    mail_mark_read_on_archive: true,
+    mail_mark_read_on_move: false,
     mail_undo_send_seconds: 5,
-    mail_badge_mode: 'count',
+    mail_badge_mode: 'dot',
     mail_tab_title_count: false,
     mail_desktop_notifications: false,
     tasks_auto_archive: '2w',
@@ -461,7 +650,7 @@ function makePrefs(overrides?: Partial<Preferences>): Preferences {
     tasks_float_shown: false,
     tasks_float_source: 'today',
     tasks_desktop_notifications: false,
-    tasks_badge_mode: 'count',
+    tasks_badge_mode: 'dot',
     workbench_task_scope: 'columns',
     workbench_task_columns: [],
     workbench_task_tags: [],
@@ -676,5 +865,60 @@ describe('workbench tasks filter & grouping', () => {
     expect(onError).toHaveBeenCalledWith('Task filters changed in another session. Try again.');
     expect(getWorkbenchFilterQueueSnapshot(userID).pending).toEqual({});
     expect(queryClient.getQueryData<Preferences>(queryKey)?.workbench_task_scope).toBe('columns');
+  });
+});
+
+describe('WorkbenchToggleButton badge modes', () => {
+  it('renders dot, count, and off badge styles with accessible labels', () => {
+    const renderToggle = (badgeMode: 'dot' | 'count' | 'off' | undefined, todayCount: number) =>
+      renderToStaticMarkup(
+        createElement(WorkbenchToggleButton, {
+          open: false,
+          badgeMode,
+          todayCount,
+          shortcut: 'Ctrl+]',
+          onToggle: () => {},
+        }),
+      );
+
+    // Dot mode with due tasks renders workbench-toggle-dot and hides count.
+    const dotHtml = renderToggle('dot', 2);
+    expect(dotHtml).toContain('data-testid="workbench-toggle-dot"');
+    expect(dotHtml).toContain('class="workbench-toggle-dot"');
+    expect(dotHtml).not.toContain('workbench-toggle-count');
+    expect(dotHtml).toContain('aria-label="Workbench, tasks due today"');
+
+    // Count mode renders workbench-toggle-count with singular/plural labels and 99+ cap.
+    const singleHtml = renderToggle('count', 1);
+    expect(singleHtml).toContain('data-testid="workbench-toggle-count"');
+    expect(singleHtml).toContain('>1</span>');
+    expect(singleHtml).not.toContain('workbench-toggle-dot');
+    expect(singleHtml).toContain('aria-label="Workbench, 1 task due today"');
+
+    const multiHtml = renderToggle('count', 3);
+    expect(multiHtml).toContain('>3</span>');
+    expect(multiHtml).toContain('aria-label="Workbench, 3 tasks due today"');
+
+    const cappedHtml = renderToggle('count', 120);
+    expect(cappedHtml).toContain('>99+</span>');
+    expect(cappedHtml).toContain('aria-label="Workbench, 120 tasks due today"');
+
+    // Off mode renders neither dot nor count even when tasks are due today.
+    const offHtml = renderToggle('off', 5);
+    expect(offHtml).not.toContain('workbench-toggle-dot');
+    expect(offHtml).not.toContain('workbench-toggle-count');
+    expect(offHtml).toContain('aria-label="Workbench"');
+
+    // Zero tasks due today or loading (undefined badgeMode) hides the badge.
+    for (const html of [renderToggle('dot', 0), renderToggle('count', 0), renderToggle(undefined, 2)]) {
+      expect(html).not.toContain('workbench-toggle-dot');
+      expect(html).not.toContain('workbench-toggle-count');
+      expect(html).toContain('aria-label="Workbench"');
+    }
+
+    expect(workbenchToggleAriaLabel('dot', 4)).toBe('Workbench, tasks due today');
+    expect(workbenchToggleAriaLabel('count', 1)).toBe('Workbench, 1 task due today');
+    expect(workbenchToggleAriaLabel('count', 4)).toBe('Workbench, 4 tasks due today');
+    expect(workbenchToggleAriaLabel('off', 4)).toBe('Workbench');
   });
 });

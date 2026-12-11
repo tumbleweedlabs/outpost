@@ -63,6 +63,22 @@ test.describe('keyboard shortcuts', () => {
     await expect(settings.getByRole('button', { name: /save/i })).toHaveCount(0);
     await expect(settings.getByRole('button', { name: 'Reset all' })).toHaveCount(0);
 
+    // One combined General section plus six individual per-app sections.
+    const sections = settings.locator('section.shortcut-group');
+    await expect(sections).toHaveCount(7);
+    await expect(sections.locator('.shortcut-group-title')).toHaveText([
+      'General', 'Mail', 'Calendar', 'Contacts', 'Tasks', 'Drive', 'Notes',
+    ]);
+    const generalSection = settings.getByRole('region', { name: 'General', exact: true });
+    await expect(generalSection.getByRole('table')).toHaveCount(3);
+    await expect(generalSection.locator('table > caption')).toHaveText(['Everywhere', 'Layout', 'Go to']);
+    for (const app of ['Mail', 'Calendar', 'Contacts', 'Tasks', 'Drive', 'Notes']) {
+      const appSection = settings.getByRole('region', { name: app, exact: true });
+      await expect(appSection.locator('.shortcut-group-header > svg')).toHaveCount(1);
+      await expect(appSection.getByRole('table', { name: app, exact: true })).toHaveCount(1);
+      await expect(appSection.locator('table > caption')).toHaveClass(/\bsr-only\b/);
+    }
+
     const driveDetails = keysButton(page, 'Drive', 'Toggle Details');
     const calendarNewEvent = keysButton(page, 'Calendar', 'New event');
     const calendarToday = keysButton(page, 'Calendar', 'Today');
@@ -78,11 +94,28 @@ test.describe('keyboard shortcuts', () => {
     await expect(keysButton(page, 'Go to', 'Go to User Settings')).toHaveAccessibleName(/, now Alt Shift S$/);
     await expect(keysButton(page, 'Go to', 'Go to Admin')).toHaveAccessibleName(/, now Alt Shift A$/);
 
-    // The filter narrows the list.
-    await settings.getByRole('searchbox', { name: 'Filter shortcuts' }).fill('details');
+    // Live filtering hides empty sections and tables.
+    const filterInput = settings.getByRole('searchbox', { name: 'Filter shortcuts' });
+    await filterInput.fill('details');
+    await expect(sections).toHaveCount(1);
+    await expect(sections.locator('.shortcut-group-title')).toHaveText(['Drive']);
     await expect(settings.getByRole('table')).toHaveCount(1);
     await expect(driveDetails).toBeVisible();
-    await settings.getByRole('searchbox', { name: 'Filter shortcuts' }).fill('');
+
+    await filterInput.fill('layout');
+    await expect(sections).toHaveCount(1);
+    await expect(sections.locator('.shortcut-group-title')).toHaveText(['General']);
+    await expect(generalSection.getByRole('table')).toHaveCount(1);
+    await expect(generalSection.getByRole('table', { name: 'Layout', exact: true })).toBeVisible();
+
+    await filterInput.fill('zzznomatch');
+    await expect(sections).toHaveCount(0);
+    await expect(settings.getByRole('table')).toHaveCount(0);
+    await expect(settings.getByRole('status')).toHaveText('No shortcuts match “zzznomatch”.');
+
+    await filterInput.fill('');
+    await expect(sections).toHaveCount(7);
+    await expect(settings.getByRole('table')).toHaveCount(9);
 
     // Esc cancels recording and keeps the old keys.
     await calendarToday.click();
@@ -193,6 +226,7 @@ test.describe('keyboard shortcuts', () => {
 
     // In Calendar, pressing `n` opens New event and existing view shortcuts keep working.
     await expect(page.getByRole('button', { name: 'Today', exact: true })).toBeVisible();
+    await expect(page.getByRole('checkbox', { name: 'Show Personal', exact: true })).toBeVisible();
     await expect(page.getByRole('button', { name: 'New event', exact: true })).toBeEnabled();
     await page.keyboard.press('n');
     const newEventDialog = page.getByRole('dialog', { name: 'New event' });
@@ -288,6 +322,7 @@ test.describe('keyboard shortcuts', () => {
     await expect(page).toHaveURL(/\/mail$/);
     expect(await macKeyPress(body, { key: 'Ç', code: 'KeyC', altKey: true, shiftKey: true })).toBe(true);
     await expect(page).toHaveURL(/\/calendar$/);
+    await expect(page.getByRole('button', { name: 'Today', exact: true })).toBeVisible();
     expect(await macKeyPress(body, { key: '\uf8ff', code: 'KeyK', altKey: true, shiftKey: true })).toBe(true);
     await expect(page).toHaveURL(/\/contacts$/);
     expect(await macKeyPress(body, { key: 'Í', code: 'KeyS', altKey: true, shiftKey: true })).toBe(true);
@@ -392,6 +427,144 @@ test.describe('keyboard shortcuts', () => {
     await page.keyboard.press('g');
     await page.keyboard.press('m');
     await expect(page).toHaveURL(/\/mail$/);
+  });
+
+  test('renders distinct Inset & Cards, Inset & Flat, and Flat Architectural surfaces in Light and Dark modes and on phones', async ({ page, context, origin }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
+
+    const setAppearance = async (mode: 'light' | 'dark', surface: 'inset' | 'hybrid' | 'flat') => {
+      const res = await context.request.patch(origin + '/api/v1/me/preferences', {
+        headers: { Origin: origin },
+        data: { mode, surface },
+      });
+      expect(res.ok()).toBe(true);
+    };
+
+    const readSurfaceMetrics = () => page.evaluate(() => {
+      const content = document.querySelector<HTMLElement>('[data-testid="settings-layout"] > .section-layout-content')!;
+      const groups = Array.from(document.querySelectorAll<HTMLElement>('.settings-group'));
+      const first = groups[0]!;
+      const second = groups[1]!;
+      const contentStyle = getComputedStyle(content);
+      const firstStyle = getComputedStyle(first);
+      const secondStyle = getComputedStyle(second);
+      return {
+        mode: document.documentElement.dataset.mode,
+        surface: document.documentElement.dataset.surface,
+        chromeBg: getComputedStyle(document.body).backgroundColor,
+        contentBg: contentStyle.backgroundColor,
+        contentMarginTop: parseFloat(contentStyle.marginTop),
+        contentRadius: parseFloat(contentStyle.borderTopLeftRadius),
+        contentShadow: contentStyle.boxShadow,
+        firstBg: firstStyle.backgroundColor,
+        firstRadius: parseFloat(firstStyle.borderTopLeftRadius),
+        firstBorderTop: parseFloat(firstStyle.borderTopWidth),
+        firstBorderRight: parseFloat(firstStyle.borderRightWidth),
+        secondBorderTop: parseFloat(secondStyle.borderTopWidth),
+        secondBorderRight: parseFloat(secondStyle.borderRightWidth),
+        scrollWidth: document.documentElement.scrollWidth,
+      };
+    });
+
+    const modeColors: Record<'light' | 'dark', { chrome: string; card: string; canvas: string }> = {
+      light: { chrome: '', card: '', canvas: '' },
+      dark: { chrome: '', card: '', canvas: '' },
+    };
+
+    for (const mode of ['light', 'dark'] as const) {
+      // 1. Inset & Cards: distinct rounded cards on --bg-chrome.
+      await setAppearance(mode, 'inset');
+      await page.goto('/settings/shortcuts');
+      await expect(page.locator('html')).toHaveAttribute('data-mode', mode);
+      await expect(page.locator('html')).toHaveAttribute('data-surface', 'inset');
+      await expect(page.getByTestId('shortcut-settings').locator('section.shortcut-group')).toHaveCount(7);
+      const inset = await readSurfaceMetrics();
+      expect(inset.contentMarginTop).toBe(0);
+      expect(inset.contentRadius).toBe(0);
+      expect(inset.contentShadow).toBe('none');
+      expect(inset.contentBg).toBe('rgba(0, 0, 0, 0)');
+      expect(inset.firstRadius).toBeGreaterThanOrEqual(10);
+      expect(inset.firstBg).not.toBe('rgba(0, 0, 0, 0)');
+      expect(inset.firstBg).not.toBe(inset.chromeBg);
+      expect(inset.firstBorderTop).toBe(1);
+      expect(inset.firstBorderRight).toBe(1);
+
+      // 2. Inset & Flat: one inset rounded canvas sheet on desktop with flat hairline-divided sections.
+      await setAppearance(mode, 'hybrid');
+      await page.reload();
+      await expect(page.locator('html')).toHaveAttribute('data-mode', mode);
+      await expect(page.locator('html')).toHaveAttribute('data-surface', 'hybrid');
+      await expect(page.getByTestId('shortcut-settings').locator('section.shortcut-group')).toHaveCount(7);
+      const hybrid = await readSurfaceMetrics();
+      expect(hybrid.contentMarginTop).toBeGreaterThanOrEqual(10);
+      expect(hybrid.contentRadius).toBeGreaterThanOrEqual(8);
+      expect(hybrid.contentShadow).not.toBe('none');
+      expect(hybrid.contentBg).not.toBe('rgba(0, 0, 0, 0)');
+      expect(hybrid.contentBg).not.toBe(hybrid.chromeBg);
+      expect(hybrid.firstBg).toBe('rgba(0, 0, 0, 0)');
+      expect(hybrid.firstRadius).toBe(0);
+      expect(hybrid.firstBorderRight).toBe(0);
+      expect(hybrid.secondBorderTop).toBe(1);
+      expect(hybrid.secondBorderRight).toBe(0);
+
+      // 3. Flat Architectural: full-bleed directly on canvas with hairline dividers and no inset margin/radius/shadow.
+      await setAppearance(mode, 'flat');
+      await page.reload();
+      await expect(page.locator('html')).toHaveAttribute('data-mode', mode);
+      await expect(page.locator('html')).toHaveAttribute('data-surface', 'flat');
+      await expect(page.getByTestId('shortcut-settings').locator('section.shortcut-group')).toHaveCount(7);
+      const flat = await readSurfaceMetrics();
+      expect(flat.contentMarginTop).toBe(0);
+      expect(flat.contentRadius).toBe(0);
+      expect(flat.contentShadow).toBe('none');
+      expect(flat.contentBg).toBe(hybrid.contentBg);
+      expect(flat.firstBg).toBe('rgba(0, 0, 0, 0)');
+      expect(flat.firstRadius).toBe(0);
+      expect(flat.firstBorderRight).toBe(0);
+      expect(flat.secondBorderTop).toBe(1);
+      expect(flat.secondBorderRight).toBe(0);
+
+      modeColors[mode] = { chrome: inset.chromeBg, card: inset.firstBg, canvas: hybrid.contentBg };
+    }
+
+    expect(modeColors.light.chrome).not.toBe(modeColors.dark.chrome);
+    expect(modeColors.light.card).not.toBe(modeColors.dark.card);
+    expect(modeColors.light.canvas).not.toBe(modeColors.dark.canvas);
+
+    // Universal User Settings Surface check on Profile & Appearance as well.
+    await setAppearance('light', 'hybrid');
+    await page.goto('/settings/profile');
+    await expect(page.getByTestId('profile-settings')).toBeVisible();
+    await expect(page.getByTestId('appearance-settings')).toBeVisible();
+    const profileHybrid = await readSurfaceMetrics();
+    expect(profileHybrid.contentMarginTop).toBeGreaterThanOrEqual(10);
+    expect(profileHybrid.contentRadius).toBeGreaterThanOrEqual(8);
+    expect(profileHybrid.contentShadow).not.toBe('none');
+    expect(profileHybrid.secondBorderTop).toBe(1);
+    expect(profileHybrid.secondBorderRight).toBe(0);
+
+    // Phone viewport (< 768px): hybrid stays full-bleed with hairline dividers and zero horizontal overflow across all surfaces.
+    await page.setViewportSize({ width: 390, height: 844 });
+    for (const surface of ['inset', 'hybrid', 'flat'] as const) {
+      await setAppearance('light', surface);
+      await page.goto('/settings/shortcuts');
+      await expect(page.locator('html')).toHaveAttribute('data-surface', surface);
+      await expect(page.getByTestId('shortcut-settings').locator('section.shortcut-group')).toHaveCount(7);
+      const phone = await readSurfaceMetrics();
+      expect(phone.scrollWidth).toBeLessThanOrEqual(390);
+      expect(phone.contentMarginTop).toBe(0);
+      expect(phone.contentRadius).toBe(0);
+      expect(phone.contentShadow).toBe('none');
+      if (surface === 'inset') {
+        expect(phone.firstRadius).toBeGreaterThanOrEqual(10);
+        expect(phone.firstBorderRight).toBe(1);
+      } else {
+        expect(phone.firstRadius).toBe(0);
+        expect(phone.firstBorderRight).toBe(0);
+        expect(phone.secondBorderTop).toBe(1);
+      }
+    }
   });
 });
 

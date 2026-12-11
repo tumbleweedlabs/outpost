@@ -82,8 +82,10 @@ test('syncs INBOX, reads plain-text body and metadata, writes read state back to
   await expect(firstRow).toHaveAttribute('data-unread', 'true');
   await expect.poll(async () => (await fakeMail.messageFlags(first.uid)).flags).not.toContain('\\Seen');
 
-  // View original source and headers in the native <dialog>.
-  await readingPane.getByRole('button', { name: 'View source', exact: true }).click();
+  // View original source lives strictly in the ⋯ overflow menu and opens the native <dialog>.
+  await expect(readingPane.getByRole('button', { name: 'View source', exact: true })).toHaveCount(0);
+  await readingPane.getByRole('button', { name: 'More actions', exact: true }).click();
+  await page.getByRole('menu').getByRole('menuitem', { name: 'View source', exact: true }).click();
   const dialog = page.getByTestId('mail-source-dialog');
   await expect(dialog).toBeVisible();
   await expect(dialog.getByTestId('mail-source-headers')).toContainText('X-Outpost-Probe');
@@ -500,25 +502,34 @@ test('adapts the reader toolbar priority overflow when resizing the split pane',
       .toBe(true);
   };
 
-  // Wide reader pane: every action renders inline in fixed priority order with no overflow menu.
-  const fullOrder = ['Archive', 'Trash', 'Move to folder', 'Snooze', 'Add to Tasks', 'Add to calendar', 'Pin', 'Star', 'Mark read', 'Spam', 'Print', 'View source'];
+  // Wide reader pane: every inline action renders in fixed priority order, while menu-only View source permanently reserves More actions.
+  const fullOrder = ['Archive', 'Trash', 'Move to folder', 'Snooze', 'Add to Tasks', 'Add to calendar', 'Pin', 'Star', 'Mark read', 'Spam', 'Print', 'More actions'];
+  const more = bar.getByRole('button', { name: 'More actions' });
   await expect.poll(buttonNames).toEqual(fullOrder);
   await expect(bar).toHaveAttribute('data-labelled', 'true');
-  await expect(bar.getByRole('button', { name: 'More actions' })).toHaveCount(0);
+  await expect(bar.getByRole('button', { name: 'View source' })).toHaveCount(0);
+  await expect(more).toBeVisible();
   await expectSingleRowNoClip();
 
+  // Even when wide, View source is reachable from More actions and opens the source dialog.
+  await more.click();
+  const wideMenu = page.getByRole('menu');
+  await expect(wideMenu.getByRole('menuitem', { name: 'View source', exact: true })).toBeVisible();
+  await expect(wideMenu.getByRole('menuitem', { name: 'Print', exact: true })).toHaveCount(0);
+  await page.keyboard.press('Escape');
+
   // Inline icon buttons keep hover-and-focus tooltips.
-  const viewSource = bar.getByRole('button', { name: 'View source', exact: true });
-  await viewSource.hover();
-  await expect(page.locator('.ui-tooltip')).toContainText('View source');
+  const printBtn = bar.getByRole('button', { name: 'Print', exact: true });
+  await printBtn.hover();
+  await expect(page.locator('.ui-tooltip')).toContainText('Print');
   await page.mouse.move(0, 0);
   await expect(page.locator('.ui-tooltip')).toHaveCount(0);
-  await bar.getByRole('button', { name: 'Print', exact: true }).focus();
+  await bar.getByRole('button', { name: 'Spam', exact: true }).focus();
   await page.keyboard.press('Tab');
-  await expect(viewSource).toBeFocused();
-  await expect(page.locator('.ui-tooltip')).toContainText('View source');
+  await expect(printBtn).toBeFocused();
+  await expect(page.locator('.ui-tooltip[data-open]')).toContainText('Print');
 
-  // Drag the split pane handle right to an intermediate reader width: primary labels fold away while all actions remain inline.
+  // Drag the split pane handle right to an intermediate reader width: primary labels fold away while all inline actions and More actions remain visible.
   const handle = (await separator.boundingBox())!;
   await page.mouse.move(handle.x + handle.width / 2, handle.y + handle.height / 2);
   await page.mouse.down();
@@ -527,14 +538,13 @@ test('adapts the reader toolbar priority overflow when resizing the split pane',
 
   await expect(bar).not.toHaveAttribute('data-labelled', 'true');
   await expect.poll(buttonNames).toEqual(fullOrder);
-  await expect(bar.getByRole('button', { name: 'More actions' })).toHaveCount(0);
+  await expect(more).toBeVisible();
   await expectSingleRowNoClip();
 
   // Resize the split pane to the minimum reader width: lower-priority actions fold into More actions.
   await separator.focus();
   await page.keyboard.press('End');
 
-  const more = bar.getByRole('button', { name: 'More actions' });
   await expect(more).toBeVisible();
   await expect(bar.getByRole('button', { name: 'View source' })).toHaveCount(0);
   await expect(bar.getByRole('button', { name: 'Print' })).toHaveCount(0);
@@ -587,12 +597,13 @@ test('adapts the reader toolbar priority overflow when resizing the split pane',
   await expect(overflowUnstar.locator('svg')).not.toHaveCSS('fill', 'none');
   await overflowUnstar.click();
 
-  // Expanding back out restores every action inline in priority order and hides More actions.
+  // Expanding back out restores every inline action in priority order while keeping More actions for View source.
   await page.setViewportSize({ width: 1280, height: 900 });
   await separator.focus();
   await page.keyboard.press('Home');
   await expect.poll(buttonNames).toEqual(fullOrder);
   await expect(bar).toHaveAttribute('data-labelled', 'true');
-  await expect(more).toHaveCount(0);
+  await expect(more).toBeVisible();
+  await expect(bar.getByRole('button', { name: 'View source' })).toHaveCount(0);
   await expectSingleRowNoClip();
 });

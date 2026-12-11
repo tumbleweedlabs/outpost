@@ -172,8 +172,19 @@ export function deleteWithUndo(
       removePending();
     }
   };
+  const sendsCancellations = Boolean(item.sendFrom && item.sendTo?.length);
+  const movesToTrash = !item.scope || item.scope === 'series';
+  const message = sendsCancellations && movesToTrash
+    ? (item.scope === 'series' ? 'Series moved to Trash' : 'Event moved to Trash')
+    : messages[item.scope ?? 'event'];
+  const detail = sendsCancellations
+    ? (item.followingTasksAction === 'delete'
+      ? 'Cancellation emails send and linked tasks move to Tasks Trash when this closes.'
+      : 'Cancellation emails send when this closes.')
+    : undefined;
   coordinator.hold({
-    message: messages[item.scope ?? 'event'],
+    message,
+    ...(detail ? { detail } : {}),
     commit: () => queue.send(item),
     commitSync: () => queue.sendKeepalive(item),
     onUndo: removePending,

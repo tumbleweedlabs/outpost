@@ -29,6 +29,8 @@ type calendarSearchHit struct {
 	RecurrenceID     string               `json:"recurrence_id,omitempty" doc:"Original instance start, even when an exception moved to a different date."`
 	SummaryHighlight fts.HighlightedText  `json:"summary_highlight"`
 	Snippet          *fts.HighlightedText `json:"snippet,omitempty"`
+	Trashed          bool                 `json:"trashed,omitempty" doc:"True when this match came from Calendar Trash (via in:trash)."`
+	DeletedAt        string               `json:"deleted_at,omitempty" doc:"UTC timestamp when the event was moved to Trash."`
 }
 
 type calendarSearchResults struct {
@@ -72,6 +74,8 @@ func calendarSearchResultsFromDomain(res calendar.SearchResults) calendarSearchR
 			RecurrenceID:     hit.RecurrenceID,
 			SummaryHighlight: hit.SummaryHighlight,
 			Snippet:          hit.Snippet,
+			Trashed:          hit.Trashed,
+			DeletedAt:        hit.DeletedAt,
 		})
 	}
 	return calendarSearchResults{

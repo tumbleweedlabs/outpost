@@ -1,0 +1,166 @@
+package jobs_test
+
+import (
+	"context"
+	"path/filepath"
+	"testing"
+	"time"
+
+	_ "github.com/tumbleweedlabs/outpost/internal/calendar"
+	"github.com/tumbleweedlabs/outpost/internal/clock"
+	"github.com/tumbleweedlabs/outpost/internal/config"
+	_ "github.com/tumbleweedlabs/outpost/internal/contacts"
+	"github.com/tumbleweedlabs/outpost/internal/db"
+	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
+	"github.com/tumbleweedlabs/outpost/internal/id"
+	"github.com/tumbleweedlabs/outpost/internal/jobs"
+	wsync "github.com/tumbleweedlabs/outpost/internal/sync"
+)
+
+func TestMaintenancePurgesExpiredCalendarAndContactsTrash(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	t0 := time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC)
+	fc := clock.NewFake(t0)
+	store := openJobsStore(t, filepath.Join(t.TempDir(), "data"), fc)
+	t.Cleanup(func() { _ = store.Close() })
+
+	cfg, err := config.Resolve(config.Input{})
+	if err != nil {
+		t.Fatalf("config.Resolve: %v", err)
+	}
+	syncSvc := wsync.NewService(store, fc)
+
+	mgr, err := jobs.NewManager(jobs.Options{Store: store, Clock: fc})
+	if err != nil {
+		t.Fatalf("jobs.NewManager: %v", err)
+	}
+	updates := make(chan jobs.Job, 256)
+	mgr.SetOnAdminJobUpdated(func(j jobs.Job) {
+		updates <- j
+	})
+	if err := jobs.RegisterMaintenanceJobs(mgr, store, syncSvc, fc, func() *config.Config { return cfg }, nil); err != nil {
+		t.Fatalf("RegisterMaintenanceJobs: %v", err)
+	}
+	if err := mgr.Start(ctx); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	t.Cleanup(func() { _ = mgr.Shutdown(context.Background()) })
+
+	wsID, _, _ := seedTasksWorkspace(t, store, t0, "alice", "")
+	calID := id.MustNew(id.PrefixCalendar)
+	bookID := id.MustNew(id.PrefixAddressBook)
+	oldEvtID := id.MustNew(id.PrefixEvent)
+	newEvtID := id.MustNew(id.PrefixEvent)
+	oldCntID := id.MustNew(id.PrefixContact)
+	newCntID := id.MustNew(id.PrefixContact)
+
+	run1 := t0.Add(jobs.DailyPruningInterval)
+	expiredAt := db.FormatTime(run1.Add(-31 * 24 * time.Hour))
+	recentAt := db.FormatTime(run1.Add(-5 * 24 * time.Hour))
+
+	err = store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
+		if _, err := q.CreateCalendar(ctx, sqlcgen.CreateCalendarParams{
+			ID:          calID,
+			WorkspaceID: wsID,
+			Slug:        "personal",
+			Name:        "Personal",
+			Color:       "#2563eb",
+		}); err != nil {
+			return err
+		}
+		if _, err := q.CreateAddressBook(ctx, sqlcgen.CreateAddressBookParams{
+			ID:          bookID,
+			WorkspaceID: wsID,
+			Name:        "Personal",
+			Slug:        "personal",
+		}); err != nil {
+			return err
+		}
+
+		sampleIcal := func(uid, summary string) string {
+			return "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Outpost//Test//EN\r\nBEGIN:VEVENT\r\nUID:" + uid + "\r\nDTSTART:20261210T100000Z\r\nDTEND:20261210T110000Z\r\nSUMMARY:" + summary + "\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+		}
+		sampleCard := func(uid, fn string) string {
+			return "BEGIN:VCARD\r\nVERSION:3.0\r\nUID:" + uid + "\r\nFN:" + fn + "\r\nN:" + fn + ";;;;\r\nEND:VCARD\r\n"
+		}
+
+		if _, err := q.InsertCalendarEventTrash(ctx, sqlcgen.InsertCalendarEventTrashParams{
+			ID: oldEvtID, WorkspaceID: wsID, CalendarID: calID, Uid: oldEvtID,
+			Ical: sampleIcal(oldEvtID, "Expired Event"), Summary: "Expired Event",
+			StartsAt: "2026-12-10T10:00:00Z", EndsAt: "2026-12-10T11:00:00Z", DeletedAt: expiredAt,
+		}); err != nil {
+			return err
+		}
+		if _, err := q.InsertCalendarEventTrash(ctx, sqlcgen.InsertCalendarEventTrashParams{
+			ID: newEvtID, WorkspaceID: wsID, CalendarID: calID, Uid: newEvtID,
+			Ical: sampleIcal(newEvtID, "Recent Event"), Summary: "Recent Event",
+			StartsAt: "2026-12-10T10:00:00Z", EndsAt: "2026-12-10T11:00:00Z", DeletedAt: recentAt,
+		}); err != nil {
+			return err
+		}
+		if _, err := q.InsertContactTrash(ctx, sqlcgen.InsertContactTrashParams{
+			ID: oldCntID, WorkspaceID: wsID, AddressBookID: bookID, Uid: oldCntID,
+			FirstName: "Expired", Card: sampleCard(oldCntID, "Expired Contact"),
+			GroupsJson: "[]", DeletedAt: expiredAt,
+		}); err != nil {
+			return err
+		}
+		if _, err := q.InsertContactTrash(ctx, sqlcgen.InsertContactTrashParams{
+			ID: newCntID, WorkspaceID: wsID, AddressBookID: bookID, Uid: newCntID,
+			FirstName: "Recent", Card: sampleCard(newCntID, "Recent Contact"),
+			GroupsJson: "[]", DeletedAt: recentAt,
+		}); err != nil {
+			return err
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("seed trash: %v", err)
+	}
+
+	fc.Advance(jobs.DailyPruningInterval)
+	gotCal, gotCnt := false, false
+	for !gotCal || !gotCnt {
+		select {
+		case j := <-updates:
+			if j.Status != jobs.StatusSucceeded {
+				continue
+			}
+			if j.Kind == jobs.KindPurgeTrashedCalendarEvents {
+				gotCal = true
+			}
+			if j.Kind == jobs.KindPurgeTrashedContacts {
+				gotCnt = true
+			}
+		case <-ctx.Done():
+			t.Fatalf("timed out waiting for daily trash purge jobs: cal=%v cnt=%v", gotCal, gotCnt)
+		}
+	}
+
+	var evtCount, cntCount, evtFTSCount, cntFTSCount int
+	if err := store.Reader().QueryRowContext(ctx, `SELECT count(*) FROM calendar_event_trash WHERE workspace_id = ?`, wsID).Scan(&evtCount); err != nil {
+		t.Fatalf("count evt trash: %v", err)
+	}
+	if err := store.Reader().QueryRowContext(ctx, `SELECT count(*) FROM contact_trash WHERE workspace_id = ?`, wsID).Scan(&cntCount); err != nil {
+		t.Fatalf("count cnt trash: %v", err)
+	}
+	if err := store.Reader().QueryRowContext(ctx, `SELECT count(*) FROM calendar_trash_fts WHERE calendar_trash_fts MATCH 'Expired'`).Scan(&evtFTSCount); err != nil {
+		t.Fatalf("count evt fts: %v", err)
+	}
+	if err := store.Reader().QueryRowContext(ctx, `SELECT count(*) FROM contact_trash_fts WHERE contact_trash_fts MATCH 'Expired'`).Scan(&cntFTSCount); err != nil {
+		t.Fatalf("count cnt fts: %v", err)
+	}
+	if evtCount != 1 || cntCount != 1 || evtFTSCount != 0 || cntFTSCount != 0 {
+		t.Fatalf("unexpected post-purge counts: evt=%d cnt=%d evtFTS=%d cntFTS=%d", evtCount, cntCount, evtFTSCount, cntFTSCount)
+	}
+
+	calChanges, err := syncSvc.ListChanges(ctx, wsync.ListParams{WorkspaceID: wsID, Pillars: []string{"calendar"}, Limit: 20})
+	if err != nil || len(calChanges.Items) != 1 || calChanges.Items[0].ResourceType != "calendar_trash" || calChanges.Items[0].Op != wsync.OpDelete {
+		t.Fatalf("unexpected calendar workspace_changes: %+v err=%v", calChanges.Items, err)
+	}
+	cntChanges, err := syncSvc.ListChanges(ctx, wsync.ListParams{WorkspaceID: wsID, Pillars: []string{"contacts"}, Limit: 20})
+	if err != nil || len(cntChanges.Items) != 1 || cntChanges.Items[0].ResourceType != "contact_trash" || cntChanges.Items[0].Op != wsync.OpDelete {
+		t.Fatalf("unexpected contacts workspace_changes: %+v err=%v", cntChanges.Items, err)
+	}
+}

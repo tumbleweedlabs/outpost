@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"regexp"
@@ -53,10 +54,11 @@ type MailReplySeed struct {
 	SourceKind      string        `json:"source_kind" enum:"reply,reply_all,forward"`
 	// Attachments are the files a forward sends on, unless the User removes them.
 	Attachments []MailAttachmentMeta `json:"attachments" nullable:"false" doc:"Forward: the original's files, to list by part_id as source_part_id in the draft's attachments. Empty for a reply."`
-	// BodyHTML and BodyText start the reply with the identity's signature,
-	// above the quote, when it adds its signature to replies.
-	BodyHTML string `json:"body_html" doc:"What the reply's body starts with in HTML: the identity's signature in a div marked data-signature, or empty."`
-	BodyText string `json:"body_text" doc:"What the reply's body starts with in plain text: the signature after a \"-- \" line, or empty."`
+	// ReplySignatureID, BodyHTML and BodyText start the reply with the identity's
+	// default signature for replies and forwards, above the quote, when set.
+	ReplySignatureID string `json:"reply_signature_id" doc:"The default signature seeded for this reply or forward (sig_...), or empty."`
+	BodyHTML         string `json:"body_html" doc:"What the reply's body starts with in HTML: the identity's reply signature in a div marked data-signature, or empty."`
+	BodyText         string `json:"body_text" doc:"What the reply's body starts with in plain text: the reply signature after a \"-- \" line, or empty."`
 }
 
 func validReplyKind(kind string) bool {
@@ -73,7 +75,101 @@ type replyOriginal struct {
 	Date    string
 }
 
-func originalFromRow(r sqlcgen.MailMessage) replyOriginal {
+const (
+	defaultCalendarTimezone   = ""
+	defaultCalendarTimeFormat = "12h"
+	defaultDateFormat         = "auto"
+)
+
+// replyDateTimePrefs holds the subset of user_preferences used to format reply
+// and forward quote headers. Defaults match internal/settings/preferences.go.
+type replyDateTimePrefs struct {
+	CalendarTimezone   string `json:"calendar_timezone"`
+	CalendarTimeFormat string `json:"calendar_time_format"`
+	DateFormat         string `json:"date_format"`
+}
+
+func defaultReplyDateTimePrefs() replyDateTimePrefs {
+	return replyDateTimePrefs{
+		CalendarTimezone:   defaultCalendarTimezone,
+		CalendarTimeFormat: defaultCalendarTimeFormat,
+		DateFormat:         defaultDateFormat,
+	}
+}
+
+// replyDateTimePrefsTx reads calendar_timezone, calendar_time_format and
+// date_format from the Workspace's user_preferences document.
+func replyDateTimePrefsTx(ctx context.Context, q *sqlcgen.Queries, workspaceID string) (replyDateTimePrefs, error) {
+	prefs := defaultReplyDateTimePrefs()
+	row, err := q.GetPreferences(ctx, workspaceID)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		return prefs, nil
+	case err != nil:
+		return prefs, err
+	default:
+		var doc struct {
+			CalendarTimezone   string `json:"calendar_timezone"`
+			CalendarTimeFormat string `json:"calendar_time_format"`
+			DateFormat         string `json:"date_format"`
+		}
+		if json.Unmarshal([]byte(row.Document), &doc) == nil {
+			prefs.CalendarTimezone = strings.TrimSpace(doc.CalendarTimezone)
+			switch doc.CalendarTimeFormat {
+			case "12h", "24h":
+				prefs.CalendarTimeFormat = doc.CalendarTimeFormat
+			}
+			switch doc.DateFormat {
+			case "auto", "mdy", "dmy", "ymd":
+				prefs.DateFormat = doc.DateFormat
+			}
+		}
+		return prefs, nil
+	}
+}
+
+// resolveReplyLocation picks the IANA time zone for a reply quote header:
+// first the caller-supplied timezone when valid, then the saved
+// calendar_timezone preference, and finally UTC.
+func resolveReplyLocation(requested, saved string) *time.Location {
+	for _, candidate := range []string{strings.TrimSpace(requested), strings.TrimSpace(saved)} {
+		if candidate == "" || strings.EqualFold(candidate, "local") {
+			continue
+		}
+		if loc, err := time.LoadLocation(candidate); err == nil {
+			return loc
+		}
+	}
+	return time.UTC
+}
+
+// formatReplyDate formats t in loc using the User's date_format and
+// calendar_time_format preferences. Because the server does not receive a
+// browser locale, "auto" uses the unambiguous international day-first layout
+// ("Mon, 2 Jan 2006"), while explicit "mdy", "dmy", and "ymd" preferences
+// select their respective date orders.
+func formatReplyDate(t time.Time, loc *time.Location, prefs replyDateTimePrefs) string {
+	if loc == nil {
+		loc = time.UTC
+	}
+	local := t.In(loc)
+	dateLayout := "Mon, 2 Jan 2006"
+	switch prefs.DateFormat {
+	case "mdy":
+		dateLayout = "Mon, Jan 2, 2006"
+	case "ymd":
+		dateLayout = "Mon, 2006-01-02"
+	case "dmy", "auto":
+		dateLayout = "Mon, 2 Jan 2006"
+	}
+	timeLayout := "3:04 PM MST"
+	if prefs.CalendarTimeFormat == "24h" {
+		timeLayout = "15:04 MST"
+	}
+	return local.Format(dateLayout) + " at " + local.Format(timeLayout)
+}
+
+func originalFromRow(r sqlcgen.MailMessage, loc *time.Location, prefs replyDateTimePrefs) replyOriginal {
 	from := decodeAddressSlice(r.FromJson)
 	if len(from) == 0 && r.FromAddress != "" {
 		from = []MailAddress{{Name: r.FromName, Address: r.FromAddress}}
@@ -84,7 +180,7 @@ func originalFromRow(r sqlcgen.MailMessage) replyOriginal {
 	}
 	date := ""
 	if t, err := time.Parse(time.RFC3339, when); err == nil { // sent_at is RFC 3339; received_at parses too
-		date = t.UTC().Format("Mon, 2 Jan 2006 at 15:04 MST")
+		date = formatReplyDate(t, loc, prefs)
 	}
 	return replyOriginal{
 		From:    from,
@@ -437,9 +533,9 @@ func addressLine(list []MailAddress) string {
 // the address the message was sent to (To, then Cc), on the account that
 // received it first and else on another account that can send; then a From
 // address on another account; and else the receiving account's own address.
-func replyIdentity(identities []sqlcgen.MailIdentity, canSend func(accountID string) bool, receivingAccountID string, orig replyOriginal) (sqlcgen.MailIdentity, bool) {
+func replyIdentity(identities []sqlcgen.ListMailIdentitiesWithSignaturesRow, canSend func(accountID string) bool, receivingAccountID string, orig replyOriginal) (sqlcgen.ListMailIdentitiesWithSignaturesRow, bool) {
 	key := func(addr string) string { return strings.ToLower(strings.TrimSpace(addr)) }
-	find := func(list []MailAddress, ok func(sqlcgen.MailIdentity) bool) (sqlcgen.MailIdentity, bool) {
+	find := func(list []MailAddress, ok func(sqlcgen.ListMailIdentitiesWithSignaturesRow) bool) (sqlcgen.ListMailIdentitiesWithSignaturesRow, bool) {
 		for _, a := range list {
 			for _, i := range identities {
 				if key(i.Email) == key(a.Address) && ok(i) {
@@ -447,17 +543,17 @@ func replyIdentity(identities []sqlcgen.MailIdentity, canSend func(accountID str
 				}
 			}
 		}
-		return sqlcgen.MailIdentity{}, false
+		return sqlcgen.ListMailIdentitiesWithSignaturesRow{}, false
 	}
-	onReceiving := func(i sqlcgen.MailIdentity) bool { return i.MailAccountID == receivingAccountID }
-	elsewhere := func(i sqlcgen.MailIdentity) bool {
+	onReceiving := func(i sqlcgen.ListMailIdentitiesWithSignaturesRow) bool { return i.MailAccountID == receivingAccountID }
+	elsewhere := func(i sqlcgen.ListMailIdentitiesWithSignaturesRow) bool {
 		return i.MailAccountID != receivingAccountID && canSend(i.MailAccountID)
 	}
 	if i, found := find(orig.From, onReceiving); found {
 		return i, true
 	}
 	recipients := append(append([]MailAddress{}, orig.To...), orig.Cc...)
-	for _, ok := range []func(sqlcgen.MailIdentity) bool{onReceiving, elsewhere} {
+	for _, ok := range []func(sqlcgen.ListMailIdentitiesWithSignaturesRow) bool{onReceiving, elsewhere} {
 		if i, found := find(recipients, ok); found {
 			return i, true
 		}
@@ -470,18 +566,18 @@ func replyIdentity(identities []sqlcgen.MailIdentity, canSend func(accountID str
 			return i, true
 		}
 	}
-	return sqlcgen.MailIdentity{}, false
+	return sqlcgen.ListMailIdentitiesWithSignaturesRow{}, false
 }
 
 // replyStartTx picks the account and identity a reply starts from, and
 // returns checks for that account's addresses (isSender) and for every
 // address the Workspace sends as (isOwn), so Reply all never copies the User.
-func replyStartTx(ctx context.Context, q *sqlcgen.Queries, workspaceID, receivingAccountID string, orig replyOriginal) (identity sqlcgen.MailIdentity, found bool, isSender, isOwn func(string) bool, err error) {
+func replyStartTx(ctx context.Context, q *sqlcgen.Queries, workspaceID, receivingAccountID string, orig replyOriginal) (identity sqlcgen.ListMailIdentitiesWithSignaturesRow, found bool, isSender, isOwn func(string) bool, err error) {
 	accounts, err := q.ListMailAccounts(ctx, sqlcgen.ListMailAccountsParams{WorkspaceID: workspaceID, AfterID: "", PageSize: ownAccountsLimit})
 	if err != nil {
 		return identity, false, nil, nil, err
 	}
-	identities, err := q.ListMailIdentities(ctx, workspaceID)
+	identities, err := q.ListMailIdentitiesWithSignatures(ctx, workspaceID)
 	if err != nil {
 		return identity, false, nil, nil, err
 	}
@@ -515,19 +611,21 @@ func replyStartTx(ctx context.Context, q *sqlcgen.Queries, workspaceID, receivin
 }
 
 // replySignature is what a reply's body starts with: the identity's
-// signature, marked so the composer can find and swap it, above the quote.
-// It is empty when the identity has no signature or leaves it off replies.
-func replySignature(identity sqlcgen.MailIdentity) (bodyHTML, bodyText string) {
-	if !identity.SignatureOnReplies || identity.SignatureHtml == "" {
-		return "", ""
+// default signature for replies and forwards, marked so the composer can find
+// and swap it, above the quote. It is empty when the identity has no reply
+// default signature or that signature has no body.
+func replySignature(identity sqlcgen.ListMailIdentitiesWithSignaturesRow) (signatureID, bodyHTML, bodyText string) {
+	if identity.ReplySignatureID == "" || identity.ReplySignatureHtml == "" {
+		return "", "", ""
 	}
-	return "<p></p><div data-signature=\"\">" + identity.SignatureHtml + "</div>",
-		"\n\n-- \n" + identity.SignatureText
+	return identity.ReplySignatureID,
+		"<p></p><div data-signature=\"\">" + identity.ReplySignatureHtml + "</div>",
+		"\n\n-- \n" + identity.ReplySignatureText
 }
 
 // ReplySeed builds what a reply, reply all or forward of messageID starts
 // with. The message must be in the Workspace.
-func (s *Service) ReplySeed(ctx context.Context, workspaceID, messageID, kind string) (MailReplySeed, error) {
+func (s *Service) ReplySeed(ctx context.Context, workspaceID, messageID, kind, timezone string) (MailReplySeed, error) {
 	if !validReplyKind(kind) {
 		return MailReplySeed{}, fmt.Errorf("%w: kind must be reply, reply_all or forward", ErrInvalidCompose)
 	}
@@ -538,7 +636,12 @@ func (s *Service) ReplySeed(ctx context.Context, workspaceID, messageID, kind st
 	if err != nil {
 		return MailReplySeed{}, err
 	}
-	orig := originalFromRow(row)
+	prefs, err := replyDateTimePrefsTx(ctx, s.store.Queries(), workspaceID)
+	if err != nil {
+		return MailReplySeed{}, err
+	}
+	loc := resolveReplyLocation(timezone, prefs.CalendarTimezone)
+	orig := originalFromRow(row, loc, prefs)
 	identity, found, isSender, isOwn, err := replyStartTx(ctx, s.store.Queries(), workspaceID, row.MailAccountID, orig)
 	if err != nil {
 		return MailReplySeed{}, err
@@ -547,21 +650,22 @@ func (s *Service) ReplySeed(ctx context.Context, workspaceID, messageID, kind st
 	if found {
 		accountID = identity.MailAccountID
 	}
-	bodyHTML, bodyText := replySignature(identity)
+	replySignatureID, bodyHTML, bodyText := replySignature(identity)
 	htmlBody, _ := findHTMLBody(raw)
 	to, cc := replyAddressees(kind, orig, isSender, isOwn)
 	return MailReplySeed{
-		AccountID:       accountID,
-		IdentityID:      identity.ID,
-		BodyHTML:        bodyHTML,
-		BodyText:        bodyText,
-		To:              to,
-		Cc:              cc,
-		Subject:         replySubject(kind, orig.Subject),
-		QuoteHTML:       replyQuote(kind, orig, htmlBody, row.TextBody),
-		SourceMessageID: row.ID,
-		SourceKind:      kind,
-		Attachments:     forwardedFiles(kind, row.AttachmentsJson),
+		AccountID:        accountID,
+		IdentityID:       identity.ID,
+		ReplySignatureID: replySignatureID,
+		BodyHTML:         bodyHTML,
+		BodyText:         bodyText,
+		To:               to,
+		Cc:               cc,
+		Subject:          replySubject(kind, orig.Subject),
+		QuoteHTML:        replyQuote(kind, orig, htmlBody, row.TextBody),
+		SourceMessageID:  row.ID,
+		SourceKind:       kind,
+		Attachments:      forwardedFiles(kind, row.AttachmentsJson),
 	}, nil
 }
 

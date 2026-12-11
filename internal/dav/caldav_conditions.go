@@ -91,11 +91,51 @@ func (d calDAVRequest) checkReadDAVIf(r *http.Request, q *sqlcgen.Queries, cal s
 	return err
 }
 
+func (d calDAVRequest) checkVirtualDAVIf(r *http.Request, q *sqlcgen.Queries, vcal virtualCalendar, current string) (bool, error) {
+	self := State{ETag: current}
+	if d.target.kind == davCalendarResource && vcal.kind != "" {
+		self.SyncToken = d.virtualSyncToken(vcal, vcal.state.Revision)
+	}
+	return d.evaluateDAVIf(r, self, func(target davResource) (State, error) {
+		return d.calendarState(r.Context(), q, target, sqlcgen.Calendar{})
+	})
+}
+
+func (d calDAVRequest) checkReadVirtualDAVIf(r *http.Request, q *sqlcgen.Queries, vcal virtualCalendar) error {
+	if len(r.Header.Values("If")) == 0 {
+		return nil
+	}
+	tag := d.virtualCollectionETag(vcal)
+	if d.target.kind == davEventResource {
+		ev, err := d.virtualEventTx(r.Context(), q, vcal, d.target.name)
+		if err != nil {
+			return err
+		}
+		tag = ev.etag
+	}
+	_, err := d.checkVirtualDAVIf(r, q, vcal, tag)
+	return err
+}
+
 // calendarState resolves a tagged Calendar or event. cal is reused when the
 // tag names a member of the request's Calendar.
 func (d calDAVRequest) calendarState(ctx context.Context, q *sqlcgen.Queries, target davResource, cal sqlcgen.Calendar) (State, error) {
 	if target.kind != davCalendarResource && target.kind != davEventResource {
 		return State{}, sql.ErrNoRows
+	}
+	if isVirtualCalendarSlug(target.slug) {
+		vcal, err := d.virtualCalendarTx(ctx, q, target.slug)
+		if err != nil {
+			return State{}, err
+		}
+		if target.kind == davCalendarResource {
+			return State{ETag: d.virtualCollectionETag(vcal), SyncToken: d.virtualSyncToken(vcal, vcal.state.Revision)}, nil
+		}
+		ev, err := d.virtualEventTx(ctx, q, vcal, target.name)
+		if err != nil {
+			return State{}, err
+		}
+		return State{ETag: ev.etag}, nil
 	}
 	lookup := d
 	lookup.target = target

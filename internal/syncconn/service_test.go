@@ -69,11 +69,17 @@ func (h *outboxHolder) OnEventDeleteTx(ctx context.Context, q *sqlcgen.Queries, 
 func (h *outboxHolder) EventSyncStateTx(ctx context.Context, q *sqlcgen.Queries, workspaceID, eventID string) (string, string, error) {
 	return h.svc.EventSyncStateTx(ctx, q, workspaceID, eventID)
 }
+func (h *outboxHolder) HasPendingEventDeleteTx(ctx context.Context, q *sqlcgen.Queries, workspaceID, calendarID, eventID string) (bool, error) {
+	return h.svc.HasPendingEventDeleteTx(ctx, q, workspaceID, calendarID, eventID)
+}
 func (h *outboxHolder) OnContactUpsertTx(ctx context.Context, q *sqlcgen.Queries, c sqlcgen.Contact) error {
 	return h.svc.OnContactUpsertTx(ctx, q, c)
 }
 func (h *outboxHolder) OnContactDeleteTx(ctx context.Context, q *sqlcgen.Queries, c sqlcgen.Contact) error {
 	return h.svc.OnContactDeleteTx(ctx, q, c)
+}
+func (h *outboxHolder) HasPendingContactDeleteTx(ctx context.Context, q *sqlcgen.Queries, workspaceID, bookID, contactID string) (bool, error) {
+	return h.svc.HasPendingContactDeleteTx(ctx, q, workspaceID, bookID, contactID)
 }
 func (h *outboxHolder) OnGroupUpsertTx(ctx context.Context, q *sqlcgen.Queries, g sqlcgen.ContactGroup) error {
 	return h.svc.OnGroupUpsertTx(ctx, q, g)
@@ -1533,7 +1539,7 @@ func TestOverwriteRemoteConflictAtomicity(t *testing.T) {
 	if err := env.svc.OverwriteRemoteConflict(env.ctx, env.principal, eventConflict.ID, eventConflict.ETag); err == nil || !strings.Contains(err.Error(), "injected dav_pushes failure") {
 		t.Fatalf("expected injected trigger failure on event overwrite, got %v", err)
 	}
-	gotEv, err := env.cal.GetEvent(env.ctx, env.workspaceID, ev.ID)
+	gotEv, err := env.cal.GetEvent(env.ctx, env.workspaceID, ev.ID, "")
 	if err != nil {
 		t.Fatalf("get event after rollback: %v", err)
 	}
@@ -1574,7 +1580,7 @@ func TestOverwriteRemoteConflictAtomicity(t *testing.T) {
 	if err := env.svc.OverwriteRemoteConflict(env.ctx, env.principal, eventConflict.ID, eventConflict.ETag); err != nil {
 		t.Fatalf("overwrite event conflict: %v", err)
 	}
-	gotEv, err = env.cal.GetEvent(env.ctx, env.workspaceID, ev.ID)
+	gotEv, err = env.cal.GetEvent(env.ctx, env.workspaceID, ev.ID, "")
 	if err != nil {
 		t.Fatalf("get event after overwrite: %v", err)
 	}

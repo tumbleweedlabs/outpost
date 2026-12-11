@@ -7,7 +7,7 @@ COPY web/public/ ./public/
 COPY web/src/ ./src/
 RUN npm run build
 
-FROM --platform=$BUILDPLATFORM golang:1.27.4-trixie AS go-build
+FROM --platform=$BUILDPLATFORM golang:1.27.5-trixie AS go-build
 WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
