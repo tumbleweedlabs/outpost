@@ -21,12 +21,13 @@ import (
 // googlePeopleIndex maps the stored Google contacts of a collection by
 // resource name and by normalized card UID.
 type googlePeopleIndex struct {
-	uid      map[string]string // resource name to card UID
-	resource map[string]string // normalized UID to resource name
+	uid       map[string]string // resource name to card UID
+	legacyUID map[string]string // resource name to pre-bare-UID legacy card UID
+	resource  map[string]string // normalized UID to resource name
 }
 
 func storedGooglePeople(ctx context.Context, q *sqlcgen.Queries, collectionID string) (googlePeopleIndex, error) {
-	index := googlePeopleIndex{uid: map[string]string{}, resource: map[string]string{}}
+	index := googlePeopleIndex{uid: map[string]string{}, legacyUID: map[string]string{}, resource: map[string]string{}}
 	rows, err := q.ListGoogleContacts(ctx, collectionID)
 	if err != nil {
 		return index, err
@@ -45,6 +46,7 @@ func storedGooglePeople(ctx context.Context, q *sqlcgen.Queries, collectionID st
 func (index googlePeopleIndex) add(person providersync.GoogleContact) {
 	uid := person.UID()
 	index.uid[person.ResourceName] = uid
+	index.legacyUID[person.ResourceName] = providersync.LegacyGoogleContactUID(person)
 	index.resource[contacts.NormalizeUID(uid)] = person.ResourceName
 }
 
@@ -53,6 +55,18 @@ func (index googlePeopleIndex) members(resources []string) []string {
 	uids := []string{}
 	for _, name := range resources {
 		if uid, ok := index.uid[name]; ok && !slices.Contains(uids, uid) {
+			uids = append(uids, uid)
+		}
+	}
+	return uids
+}
+
+// legacyMembers lists the pre-bare-UID legacy card UIDs of the followed
+// contacts among resources, for matching pre-upgrade stored group ETags.
+func (index googlePeopleIndex) legacyMembers(resources []string) []string {
+	uids := []string{}
+	for _, name := range resources {
+		if uid, ok := index.legacyUID[name]; ok && !slices.Contains(uids, uid) {
 			uids = append(uids, uid)
 		}
 	}
@@ -99,7 +113,8 @@ func (s *Service) sendGoogleGroupPush(ctx context.Context, session *Session, col
 				// Group, so it is created again.
 				known = false
 			default:
-				if remote := card(group); remote.ETag != push.BaseEtag {
+				if remote := card(group); remote.ETag != push.BaseEtag &&
+					providersync.LegacyGoogleGroupETag(*group, index.legacyMembers(group.MemberResourceNames)) != push.BaseEtag {
 					// Changed on Google since Outpost last saw it.
 					if push.Op == PushPut && SameRemote(ItemGroup, remote.Data, push.Ical) {
 						result.ETag, result.Remote = remote.ETag, remote
@@ -117,8 +132,7 @@ func (s *Service) sendGoogleGroupPush(ctx context.Context, session *Session, col
 					return &providersync.GoogleContactGroup{ResourceName: resource, ETag: etag}
 				},
 				func() (*providersync.GoogleContactGroup, error) {
-					// The create sent the card's UID as the Contact Group keeps it.
-					return client.FindContactGroup(ctx, contacts.NormalizeUID(providersync.CardUID(push.Ical)))
+					return client.FindContactGroup(ctx, providersync.CardUID(push.Ical))
 				})
 			if errors.Is(err, ErrPushMoved) {
 				result.Href, result.ETag = people+found.ResourceName, found.ETag
@@ -144,7 +158,11 @@ func (s *Service) sendGoogleGroupPush(ctx context.Context, session *Session, col
 				if err := s.markGoogleCreateSent(ctx, collection, push); err != nil {
 					return err
 				}
-				created, err := client.CreateContactGroup(ctx, local.Name, local.UID)
+				uid := providersync.CardUID(push.Ical)
+				if uid == "" {
+					uid = local.UID
+				}
+				created, err := client.CreateContactGroup(ctx, local.Name, uid)
 				if err != nil {
 					return err
 				}
