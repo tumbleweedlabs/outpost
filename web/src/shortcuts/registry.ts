@@ -8,6 +8,7 @@ export type ShortcutActionId =
   | 'shell.focusFilter'
   | 'shell.cheatSheet'
   | 'shell.undo'
+  | 'nav.switchPillar'
   | 'nav.email'
   | 'nav.drive'
   | 'nav.notes'
@@ -180,6 +181,7 @@ export const shortcuts: readonly ShortcutDefinition[] = [
   { id: 'shell.toggleRail', label: 'Toggle navigation rail', scope: 'Shell', description: 'Show or hide navigation labels', binding: '\\' },
   { id: 'shell.toggleWorkbench', label: 'Toggle Workbench', scope: 'Shell', description: 'Show or hide the Workbench drawer', binding: 'ctrl+]' },
   { id: 'shell.focusFilter', label: 'Focus filter', scope: 'Shell', description: 'Focus Workspace search scoped to the current app', binding: '/' },
+  { id: 'nav.switchPillar', label: 'Switch app', scope: 'Navigation', description: 'Cycle recently visited apps (hold Shift to go backward)', binding: 'ctrl+`' },
   { id: 'nav.email', label: 'Go to Mail', scope: 'Navigation', description: 'Open Mail', binding: 'alt+shift+m' },
   { id: 'nav.drive', label: 'Go to Drive', scope: 'Navigation', description: 'Open Drive', binding: 'alt+shift+d' },
   { id: 'nav.notes', label: 'Go to Notes', scope: 'Navigation', description: 'Open Notes', binding: 'alt+shift+n' },
@@ -483,18 +485,20 @@ function stroke(event: KeyPress, key: string): string {
   ].filter(Boolean).join('+');
 }
 
-const physicalBracketKeys: Record<string, string> = {
+const physicalCtrlSymbolKeys: Record<string, string> = {
   BracketLeft: '[',
   BracketRight: ']',
+  Backquote: '`',
 };
 
 /**
  * The strokes one key press can stand for, in the order the matcher tries
  * them. The first is the character the key typed (`event.key`).
  *
- * - While Ctrl is held on physical `BracketLeft` / `BracketRight` (without
- *   Shift or AltGr), a second stroke names the US bracket symbol (`[` / `]`)
- *   so `ctrl+[` and `ctrl+]` work on European layouts (German/French/Nordic).
+ * - While Ctrl is held on physical `BracketLeft` / `BracketRight` / `Backquote`
+ *   (without Shift or AltGr), a second stroke names the US symbol (`[` / `]` /
+ *   `` ` ``) so `ctrl+[`, `ctrl+]` and `ctrl+\`` work on European layouts
+ *   (German/French/Nordic).
  * - While Alt is held, that character is often not the one printed on the key:
  *   macOS Option turns E into a dead key and Shift+Option+D into Î. So a second
  *   stroke names the physical key (`event.code`, read through the keyboard
@@ -507,9 +511,9 @@ export function keyboardStrokes(event: KeyPress, layout?: KeyboardLayout): strin
   const key = event.key === ' ' ? 'space' : event.key.toLowerCase();
   const typed = stroke(event, key);
   if (event.getModifierState?.('AltGraph')) return [typed];
-  const bracket = event.ctrlKey && !event.shiftKey ? physicalBracketKeys[event.code] : undefined;
-  if (bracket) {
-    const physical = stroke(event, bracket);
+  const physicalSymbol = event.ctrlKey && !event.shiftKey ? physicalCtrlSymbolKeys[event.code] : undefined;
+  if (physicalSymbol) {
+    const physical = stroke(event, physicalSymbol);
     return physical === typed ? [typed] : [typed, physical];
   }
   // A named key (Enter, ArrowLeft) is the same key whatever Alt does to letters.

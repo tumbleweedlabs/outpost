@@ -18,6 +18,7 @@ import (
 	"github.com/tumbleweedlabs/outpost/internal/db"
 	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
 	"github.com/tumbleweedlabs/outpost/internal/id"
+	"github.com/tumbleweedlabs/outpost/internal/virtualdav"
 )
 
 func TestThemeValidationMatchesOpenAPIEnum(t *testing.T) {
@@ -175,11 +176,13 @@ func TestTasksAndTwoLevelCalendarPreferenceDefaults(t *testing.T) {
 		t.Fatalf("Preferences: %v", err)
 	}
 
-	if !prefs.CalendarBirthdaysEnabled || !prefs.CalendarBirthdaysVisible {
-		t.Errorf("Birthdays defaults = (enabled=%v, visible=%v), want (true, true)", prefs.CalendarBirthdaysEnabled, prefs.CalendarBirthdaysVisible)
+	if !prefs.CalendarBirthdaysEnabled || !prefs.CalendarBirthdaysVisible || !prefs.CalendarBirthdaysDAVExposed {
+		t.Errorf("Birthdays defaults = (enabled=%v, visible=%v, dav=%v), want (true, true, true)",
+			prefs.CalendarBirthdaysEnabled, prefs.CalendarBirthdaysVisible, prefs.CalendarBirthdaysDAVExposed)
 	}
-	if !prefs.CalendarTasksEnabled || !prefs.CalendarTasksVisible {
-		t.Errorf("Tasks calendar defaults = (enabled=%v, visible=%v), want (true, true)", prefs.CalendarTasksEnabled, prefs.CalendarTasksVisible)
+	if !prefs.CalendarTasksEnabled || !prefs.CalendarTasksVisible || !prefs.CalendarTasksDAVExposed {
+		t.Errorf("Tasks calendar defaults = (enabled=%v, visible=%v, dav=%v), want (true, true, true)",
+			prefs.CalendarTasksEnabled, prefs.CalendarTasksVisible, prefs.CalendarTasksDAVExposed)
 	}
 	if prefs.TasksAutoArchive != "2w" {
 		t.Errorf("TasksAutoArchive = %q, want 2w", prefs.TasksAutoArchive)
@@ -202,8 +205,14 @@ func TestTasksAndTwoLevelCalendarPreferenceDefaults(t *testing.T) {
 	if prefs.TasksDesktopNotifications {
 		t.Errorf("TasksDesktopNotifications = true, want false")
 	}
-	if prefs.TasksBadgeMode != "count" {
-		t.Errorf("TasksBadgeMode = %q, want count", prefs.TasksBadgeMode)
+	if prefs.BadgeMode != "dot" {
+		t.Errorf("BadgeMode = %q, want dot", prefs.BadgeMode)
+	}
+	if prefs.MailBadgeMode != "dot" {
+		t.Errorf("MailBadgeMode = %q, want dot", prefs.MailBadgeMode)
+	}
+	if prefs.TasksBadgeMode != "dot" {
+		t.Errorf("TasksBadgeMode = %q, want dot", prefs.TasksBadgeMode)
 	}
 	if prefs.WorkbenchTaskScope != "columns" {
 		t.Errorf("WorkbenchTaskScope = %q, want columns", prefs.WorkbenchTaskScope)
@@ -328,7 +337,7 @@ func TestTasksPreferencesValidationAndFloatSource(t *testing.T) {
 		TasksFloatShown:           boolPtr(false),
 		TasksFloatSource:          strPtr(aliceCol),
 		TasksDesktopNotifications: boolPtr(true),
-		TasksBadgeMode:            strPtr("dot"),
+		TasksBadgeMode:            strPtr("count"),
 	}, nil)
 	if err != nil {
 		t.Fatalf("UpdatePreferences valid patch: %v", err)
@@ -342,7 +351,9 @@ func TestTasksPreferencesValidationAndFloatSource(t *testing.T) {
 		updated.TasksFloatShown ||
 		updated.TasksFloatSource != aliceCol ||
 		!updated.TasksDesktopNotifications ||
-		updated.TasksBadgeMode != "dot" {
+		updated.BadgeMode != "count" ||
+		updated.MailBadgeMode != "count" ||
+		updated.TasksBadgeMode != "count" {
 		t.Fatalf("unexpected updated preferences: %+v", updated)
 	}
 
@@ -392,18 +403,20 @@ func TestTasksPreferencesValidationAndFloatSource(t *testing.T) {
 
 	// Invalid enum / time / float source values return ErrValidation.
 	invalidPatches := map[string]PreferencePatch{
-		"bad auto archive":     {TasksAutoArchive: strPtr("3w")},
-		"bad timed reminder":   {TasksDefaultTimedReminder: strPtr("10m")},
-		"bad date reminder":    {TasksDefaultDateReminder: strPtr("at_time")},
-		"short time":           {TasksDateReminderTime: strPtr("9:00")},
-		"24:00 time":           {TasksDateReminderTime: strPtr("24:00")},
-		"bad minute":           {TasksDateReminderTime: strPtr("09:60")},
-		"space hour":           {TasksDateReminderTime: strPtr(" 9:00")},
-		"empty time":           {TasksDateReminderTime: strPtr("")},
-		"bad float source":     {TasksFloatSource: strPtr("archive")},
-		"empty float source":   {TasksFloatSource: strPtr("")},
-		"task id float source": {TasksFloatSource: strPtr(id.MustNew(id.PrefixTask))},
-		"bad badge mode":       {TasksBadgeMode: strPtr("number")},
+		"bad auto archive":       {TasksAutoArchive: strPtr("3w")},
+		"bad timed reminder":     {TasksDefaultTimedReminder: strPtr("10m")},
+		"bad date reminder":      {TasksDefaultDateReminder: strPtr("at_time")},
+		"short time":             {TasksDateReminderTime: strPtr("9:00")},
+		"24:00 time":             {TasksDateReminderTime: strPtr("24:00")},
+		"bad minute":             {TasksDateReminderTime: strPtr("09:60")},
+		"space hour":             {TasksDateReminderTime: strPtr(" 9:00")},
+		"empty time":             {TasksDateReminderTime: strPtr("")},
+		"bad float source":       {TasksFloatSource: strPtr("archive")},
+		"empty float source":     {TasksFloatSource: strPtr("")},
+		"task id float source":   {TasksFloatSource: strPtr(id.MustNew(id.PrefixTask))},
+		"bad badge mode":         {TasksBadgeMode: strPtr("number")},
+		"bad unified badge mode": {BadgeMode: strPtr("number")},
+		"bad mail badge mode":    {MailBadgeMode: strPtr("number")},
 	}
 	for name, patch := range invalidPatches {
 		t.Run(name, func(t *testing.T) {
@@ -617,5 +630,486 @@ func TestLegacyNotesScratchpadIDIgnoredGracefully(t *testing.T) {
 	}
 	if got.Theme != "cobalt" || got.ETag != preferenceETag(2) {
 		t.Fatalf("unexpected Preferences = %+v", got)
+	}
+}
+
+func TestVirtualDAVExposurePreferencesRotateTokenEpoch(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	env := newPrefTestEnv(t)
+	alice := env.createWorkspace(t, "alice-vdav")
+
+	boolPtr := func(b bool) *bool { return &b }
+	strPtr := func(s string) *string { return &s }
+
+	readState := func(kind string) virtualdav.State {
+		t.Helper()
+		var st virtualdav.State
+		if err := env.store.ReadTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
+			var err error
+			st, err = virtualdav.ReadStateTx(ctx, q, alice.WorkspaceID, kind)
+			return err
+		}); err != nil {
+			t.Fatalf("ReadStateTx(%s): %v", kind, err)
+		}
+		return st
+	}
+
+	if b := readState(virtualdav.KindBirthdays); b.TokenEpoch != 1 || b.Revision != 0 {
+		t.Fatalf("initial birthdays state = %+v, want epoch=1 rev=0", b)
+	}
+
+	// Unrelated preference patch must not rotate either virtual collection.
+	if _, err := env.svc.UpdatePreferences(ctx, alice, "", PreferencePatch{Mode: strPtr("dark")}, nil); err != nil {
+		t.Fatalf("unrelated patch: %v", err)
+	}
+	if b := readState(virtualdav.KindBirthdays); b.TokenEpoch != 1 || b.Revision != 0 {
+		t.Fatalf("unrelated patch moved birthdays state: %+v", b)
+	}
+	if ts := readState(virtualdav.KindTasks); ts.TokenEpoch != 1 || ts.Revision != 0 {
+		t.Fatalf("unrelated patch moved tasks state: %+v", ts)
+	}
+
+	// Toggling calendar_birthdays_dav_exposed rotates birthdays epoch only.
+	updated, err := env.svc.UpdatePreferences(ctx, alice, "", PreferencePatch{CalendarBirthdaysDAVExposed: boolPtr(false)}, nil)
+	if err != nil {
+		t.Fatalf("disable birthdays dav: %v", err)
+	}
+	if updated.CalendarBirthdaysDAVExposed {
+		t.Fatal("CalendarBirthdaysDAVExposed stayed true")
+	}
+	if b := readState(virtualdav.KindBirthdays); b.TokenEpoch != 2 || b.Revision != 1 {
+		t.Fatalf("birthdays after dav toggle = %+v, want epoch=2 rev=1", b)
+	}
+	if ts := readState(virtualdav.KindTasks); ts.TokenEpoch != 1 || ts.Revision != 0 {
+		t.Fatalf("birthdays toggle rotated tasks: %+v", ts)
+	}
+
+	// Re-applying same value does not rotate again.
+	if _, err := env.svc.UpdatePreferences(ctx, alice, "", PreferencePatch{CalendarBirthdaysDAVExposed: boolPtr(false)}, nil); err != nil {
+		t.Fatalf("repeat birthdays dav false: %v", err)
+	}
+	if b := readState(virtualdav.KindBirthdays); b.TokenEpoch != 2 {
+		t.Fatalf("no-op patch rotated birthdays: %+v", b)
+	}
+
+	// Toggling calendar_birthdays_enabled rotates birthdays again.
+	if _, err := env.svc.UpdatePreferences(ctx, alice, "", PreferencePatch{CalendarBirthdaysEnabled: boolPtr(false)}, nil); err != nil {
+		t.Fatalf("disable birthdays enabled: %v", err)
+	}
+	if b := readState(virtualdav.KindBirthdays); b.TokenEpoch != 3 {
+		t.Fatalf("birthdays after enabled toggle = %+v, want epoch=3", b)
+	}
+
+	// Toggling calendar_tasks_dav_exposed, calendar_tasks_enabled, and calendar_timezone rotates tasks.
+	if _, err := env.svc.UpdatePreferences(ctx, alice, "", PreferencePatch{CalendarTasksDAVExposed: boolPtr(false)}, nil); err != nil {
+		t.Fatalf("disable tasks dav: %v", err)
+	}
+	if ts := readState(virtualdav.KindTasks); ts.TokenEpoch != 2 {
+		t.Fatalf("tasks after dav toggle = %+v, want epoch=2", ts)
+	}
+	if _, err := env.svc.UpdatePreferences(ctx, alice, "", PreferencePatch{CalendarTasksEnabled: boolPtr(false)}, nil); err != nil {
+		t.Fatalf("disable tasks enabled: %v", err)
+	}
+	if ts := readState(virtualdav.KindTasks); ts.TokenEpoch != 3 {
+		t.Fatalf("tasks after enabled toggle = %+v, want epoch=3", ts)
+	}
+	if _, err := env.svc.UpdatePreferences(ctx, alice, "", PreferencePatch{CalendarTimezone: strPtr("America/Los_Angeles")}, nil); err != nil {
+		t.Fatalf("change timezone: %v", err)
+	}
+	if ts := readState(virtualdav.KindTasks); ts.TokenEpoch != 4 {
+		t.Fatalf("tasks after timezone change = %+v, want epoch=4", ts)
+	}
+}
+
+func TestUnifiedBadgeModeDefaultsUpgradeAndSync(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	env := newPrefTestEnv(t)
+	strPtr := func(s string) *string { return &s }
+
+	// 1. Brand-new Workspace with no saved row defaults to "dot" across all three fields.
+	fresh := env.createWorkspace(t, "fresh-badge")
+	gotFresh, err := env.svc.Preferences(ctx, fresh.WorkspaceID)
+	if err != nil {
+		t.Fatalf("Preferences(fresh): %v", err)
+	}
+	if gotFresh.BadgeMode != "dot" || gotFresh.MailBadgeMode != "dot" || gotFresh.TasksBadgeMode != "dot" {
+		t.Fatalf("fresh badge modes = (%q, %q, %q), want (dot, dot, dot)", gotFresh.BadgeMode, gotFresh.MailBadgeMode, gotFresh.TasksBadgeMode)
+	}
+
+	// 2. Explicit upgrade rules when loading existing rows.
+	readCases := []struct {
+		slug string
+		doc  string
+		want string
+	}{
+		{"legacy-both-count", `{"mail_badge_mode":"count","tasks_badge_mode":"count"}`, "count"},
+		{"legacy-mail-wins-over-tasks", `{"mail_badge_mode":"off","tasks_badge_mode":"count"}`, "off"},
+		{"legacy-tasks-fallback", `{"tasks_badge_mode":"count"}`, "count"},
+		{"legacy-neither-present", `{"theme":"cobalt"}`, "dot"},
+		{"explicit-badge-mode-wins", `{"badge_mode":"off","mail_badge_mode":"count","tasks_badge_mode":"dot"}`, "off"},
+	}
+	for _, tc := range readCases {
+		t.Run(tc.slug, func(t *testing.T) {
+			ws := env.createWorkspace(t, tc.slug)
+			env.saveRawPreferences(t, ws.WorkspaceID, tc.doc, 5)
+			got, err := env.svc.Preferences(ctx, ws.WorkspaceID)
+			if err != nil {
+				t.Fatalf("Preferences(%s): %v", tc.slug, err)
+			}
+			if got.BadgeMode != tc.want || got.MailBadgeMode != tc.want || got.TasksBadgeMode != tc.want {
+				t.Errorf("%s: badge modes = (%q, %q, %q), want all %q", tc.slug, got.BadgeMode, got.MailBadgeMode, got.TasksBadgeMode, tc.want)
+			}
+			if got.ETag != preferenceETag(5) {
+				t.Errorf("%s: ETag = %q, want %q", tc.slug, got.ETag, preferenceETag(5))
+			}
+			// Confirm read did not mutate the database row.
+			rawRow, err := env.store.Queries().GetPreferences(ctx, ws.WorkspaceID)
+			if err != nil {
+				t.Fatalf("GetPreferences(%s): %v", tc.slug, err)
+			}
+			if rawRow.Revision != 5 || rawRow.Document != tc.doc {
+				t.Errorf("%s: read mutated DB row: rev=%d doc=%s", tc.slug, rawRow.Revision, rawRow.Document)
+			}
+		})
+	}
+
+	// Unrelated PATCH on a legacy row persists the derived badge_mode across all three fields.
+	upgraded := env.createWorkspace(t, "legacy-upgrade-save")
+	env.saveRawPreferences(t, upgraded.WorkspaceID, `{"mail_badge_mode":"count","tasks_badge_mode":"count"}`, 2)
+	saved, err := env.svc.UpdatePreferences(ctx, upgraded, preferenceETag(2), PreferencePatch{Mode: strPtr("dark")}, nil)
+	if err != nil {
+		t.Fatalf("UpdatePreferences(upgraded): %v", err)
+	}
+	if saved.BadgeMode != "count" || saved.MailBadgeMode != "count" || saved.TasksBadgeMode != "count" {
+		t.Fatalf("saved legacy upgrade badge modes = (%q, %q, %q), want all count", saved.BadgeMode, saved.MailBadgeMode, saved.TasksBadgeMode)
+	}
+	rawUpgraded, err := env.store.Queries().GetPreferences(ctx, upgraded.WorkspaceID)
+	if err != nil {
+		t.Fatalf("GetPreferences(upgraded): %v", err)
+	}
+	var doc map[string]any
+	if err := json.Unmarshal([]byte(rawUpgraded.Document), &doc); err != nil {
+		t.Fatalf("unmarshal upgraded doc: %v", err)
+	}
+	if doc["badge_mode"] != "count" || doc["mail_badge_mode"] != "count" || doc["tasks_badge_mode"] != "count" {
+		t.Fatalf("persisted doc badge modes = (%v, %v, %v), want all count", doc["badge_mode"], doc["mail_badge_mode"], doc["tasks_badge_mode"])
+	}
+
+	// 3. Patching badge_mode or either legacy alias syncs all three fields; agreeing values succeed.
+	for _, step := range []struct {
+		name  string
+		patch PreferencePatch
+		want  string
+	}{
+		{"patch badge_mode count", PreferencePatch{BadgeMode: strPtr("count")}, "count"},
+		{"patch mail_badge_mode off", PreferencePatch{MailBadgeMode: strPtr("off")}, "off"},
+		{"patch tasks_badge_mode dot", PreferencePatch{TasksBadgeMode: strPtr("dot")}, "dot"},
+		{"patch agreeing all three", PreferencePatch{BadgeMode: strPtr("count"), MailBadgeMode: strPtr("count"), TasksBadgeMode: strPtr("count")}, "count"},
+	} {
+		got, err := env.svc.UpdatePreferences(ctx, fresh, "", step.patch, nil)
+		if err != nil {
+			t.Fatalf("%s: %v", step.name, err)
+		}
+		if got.BadgeMode != step.want || got.MailBadgeMode != step.want || got.TasksBadgeMode != step.want {
+			t.Fatalf("%s: got (%q, %q, %q), want all %q", step.name, got.BadgeMode, got.MailBadgeMode, got.TasksBadgeMode, step.want)
+		}
+	}
+
+	// 4. Conflicting simultaneous values and invalid values return ErrValidation.
+	for name, patch := range map[string]PreferencePatch{
+		"badge_mode vs mail_badge_mode":       {BadgeMode: strPtr("dot"), MailBadgeMode: strPtr("count")},
+		"badge_mode vs tasks_badge_mode":      {BadgeMode: strPtr("off"), TasksBadgeMode: strPtr("dot")},
+		"mail_badge_mode vs tasks_badge_mode": {MailBadgeMode: strPtr("count"), TasksBadgeMode: strPtr("off")},
+		"empty badge_mode":                    {BadgeMode: strPtr("")},
+		"invalid badge_mode":                  {BadgeMode: strPtr("pill")},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if _, err := env.svc.UpdatePreferences(ctx, fresh, "", patch, nil); !errors.Is(err, ErrValidation) {
+				t.Errorf("%s: err = %v, want ErrValidation", name, err)
+			}
+		})
+	}
+}
+
+func TestLegacyNotesDailyPreferencesIgnoredGracefully(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	env := newPrefTestEnv(t)
+	alice := env.createWorkspace(t, "alice-legacy-daily")
+
+	env.saveRawPreferences(t, alice.WorkspaceID, `{"theme":"cobalt","notes_templates_folder_id":"itm_tpl_dir","notes_daily_folder_id":"itm_daily_dir","notes_daily_template_id":"itm_daily_tpl"}`, 3)
+	got, err := env.svc.Preferences(ctx, alice.WorkspaceID)
+	if err != nil {
+		t.Fatalf("Preferences with legacy notes_daily_* fields: %v", err)
+	}
+	if got.Theme != "cobalt" || got.NotesTemplatesFolderID != "itm_tpl_dir" || got.ETag != preferenceETag(3) {
+		t.Fatalf("unexpected Preferences = %+v", got)
+	}
+
+	dailyDir := "itm_other_daily_dir"
+	dailyTpl := "itm_other_daily_tpl"
+	updated, err := env.svc.UpdatePreferences(ctx, alice, got.ETag, PreferencePatch{
+		NotesDailyFolderID:   &dailyDir,
+		NotesDailyTemplateID: &dailyTpl,
+	}, nil)
+	if err != nil {
+		t.Fatalf("UpdatePreferences with legacy notes_daily_* patch: %v", err)
+	}
+	if updated.NotesTemplatesFolderID != "itm_tpl_dir" || updated.Theme != "cobalt" {
+		t.Fatalf("legacy patch mutated unrelated preferences: %+v", updated)
+	}
+
+	row, err := env.store.Queries().GetPreferences(ctx, alice.WorkspaceID)
+	if err != nil {
+		t.Fatalf("GetPreferences after legacy patch: %v", err)
+	}
+	if strings.Contains(row.Document, "notes_daily_folder_id") || strings.Contains(row.Document, "notes_daily_template_id") {
+		t.Fatalf("stored preferences JSON still contains deprecated notes_daily_* keys: %s", row.Document)
+	}
+}
+
+func TestNotesEditorWidthPreferences(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	env := newPrefTestEnv(t)
+	alice := env.createWorkspace(t, "alice-editor-width")
+	strPtr := func(s string) *string { return &s }
+
+	// Fresh workspace defaults to standard.
+	got, err := env.svc.Preferences(ctx, alice.WorkspaceID)
+	if err != nil {
+		t.Fatalf("Preferences(default): %v", err)
+	}
+	if got.NotesEditorWidth != "standard" {
+		t.Fatalf("default NotesEditorWidth = %q, want standard", got.NotesEditorWidth)
+	}
+
+	// Valid updates round-trip through SQLite and advance ETag.
+	for _, want := range []string{"wide", "full", "standard"} {
+		updated, err := env.svc.UpdatePreferences(ctx, alice, got.ETag, PreferencePatch{
+			NotesEditorWidth: strPtr(want),
+		}, nil)
+		if err != nil {
+			t.Fatalf("UpdatePreferences(%q): %v", want, err)
+		}
+		if updated.NotesEditorWidth != want {
+			t.Fatalf("updated NotesEditorWidth = %q, want %q", updated.NotesEditorWidth, want)
+		}
+		reloaded, err := env.svc.Preferences(ctx, alice.WorkspaceID)
+		if err != nil {
+			t.Fatalf("Preferences(reload %q): %v", want, err)
+		}
+		if reloaded.NotesEditorWidth != want {
+			t.Fatalf("reloaded NotesEditorWidth = %q, want %q", reloaded.NotesEditorWidth, want)
+		}
+		got = reloaded
+	}
+
+	// Move to wide so we can verify invalid values never mutate the saved setting.
+	got, err = env.svc.UpdatePreferences(ctx, alice, got.ETag, PreferencePatch{
+		NotesEditorWidth: strPtr("wide"),
+	}, nil)
+	if err != nil {
+		t.Fatalf("UpdatePreferences(wide): %v", err)
+	}
+
+	for _, invalid := range []string{"", "narrow", "WIDE", "extra", "full-width"} {
+		if _, err := env.svc.UpdatePreferences(ctx, alice, got.ETag, PreferencePatch{
+			NotesEditorWidth: strPtr(invalid),
+		}, nil); !errors.Is(err, ErrValidation) {
+			t.Errorf("UpdatePreferences(%q) err = %v, want ErrValidation", invalid, err)
+		}
+	}
+	afterInvalid, err := env.svc.Preferences(ctx, alice.WorkspaceID)
+	if err != nil {
+		t.Fatalf("Preferences(after invalid): %v", err)
+	}
+	if afterInvalid.NotesEditorWidth != "wide" {
+		t.Fatalf("invalid patch mutated NotesEditorWidth to %q, want wide", afterInvalid.NotesEditorWidth)
+	}
+
+	// Existing JSON documents missing or holding invalid notes_editor_width default safely to standard.
+	for _, tc := range []struct {
+		slug string
+		doc  string
+	}{
+		{"missing-width", `{"theme":"nordic","notes_layout":"comfortable"}`},
+		{"empty-width", `{"theme":"nordic","notes_editor_width":""}`},
+		{"unknown-width", `{"theme":"nordic","notes_editor_width":"giant"}`},
+	} {
+		t.Run(tc.slug, func(t *testing.T) {
+			ws := env.createWorkspace(t, tc.slug)
+			env.saveRawPreferences(t, ws.WorkspaceID, tc.doc, 2)
+			prefs, err := env.svc.Preferences(ctx, ws.WorkspaceID)
+			if err != nil {
+				t.Fatalf("Preferences(%s): %v", tc.slug, err)
+			}
+			if prefs.NotesEditorWidth != "standard" {
+				t.Errorf("%s: NotesEditorWidth = %q, want standard", tc.slug, prefs.NotesEditorWidth)
+			}
+		})
+	}
+}
+
+func TestDateTimePreferencesDefaultValidationAndBackwardCompatibility(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	env := newPrefTestEnv(t)
+	alice := env.createWorkspace(t, "alice-datetime")
+	legacy := env.createWorkspace(t, "legacy-datetime")
+
+	// OpenAPI enum tags on Preferences and PreferencePatch stay aligned.
+	for _, typ := range []reflect.Type{reflect.TypeOf(Preferences{}), reflect.TypeOf(PreferencePatch{})} {
+		field, ok := typ.FieldByName("DateFormat")
+		if !ok {
+			t.Fatalf("%s.DateFormat field not found", typ.Name())
+		}
+		if got := field.Tag.Get("enum"); got != "auto,mdy,dmy,ymd" {
+			t.Errorf("%s.DateFormat enum = %q, want auto,mdy,dmy,ymd", typ.Name(), got)
+		}
+	}
+
+	// Fresh workspace defaults.
+	defaults, err := env.svc.Preferences(ctx, alice.WorkspaceID)
+	if err != nil {
+		t.Fatalf("Preferences defaults: %v", err)
+	}
+	if defaults.DateFormat != "auto" {
+		t.Errorf("default DateFormat = %q, want auto", defaults.DateFormat)
+	}
+	if defaults.CalendarWeekStart != "sunday" || defaults.CalendarTimeFormat != "12h" || defaults.CalendarTimezone != "" {
+		t.Errorf("unexpected calendar date/time defaults: week_start=%q time_format=%q timezone=%q",
+			defaults.CalendarWeekStart, defaults.CalendarTimeFormat, defaults.CalendarTimezone)
+	}
+
+	// Legacy stored preferences without date_format (or with empty string) default to "auto" without mutating ETag.
+	env.saveRawPreferences(t, legacy.WorkspaceID, `{"calendar_timezone":"America/New_York","calendar_time_format":"24h","calendar_week_start":"monday"}`, 5)
+	legacyPrefs, err := env.svc.Preferences(ctx, legacy.WorkspaceID)
+	if err != nil {
+		t.Fatalf("Preferences(legacy): %v", err)
+	}
+	if legacyPrefs.DateFormat != "auto" {
+		t.Errorf("legacy DateFormat = %q, want auto", legacyPrefs.DateFormat)
+	}
+	if legacyPrefs.CalendarTimezone != "America/New_York" || legacyPrefs.CalendarTimeFormat != "24h" || legacyPrefs.CalendarWeekStart != "monday" {
+		t.Errorf("legacy calendar fields lost: %+v", legacyPrefs)
+	}
+	if legacyPrefs.ETag != preferenceETag(5) {
+		t.Errorf("legacy ETag = %q, want %q", legacyPrefs.ETag, preferenceETag(5))
+	}
+
+	strPtr := func(s string) *string { return &s }
+
+	// Valid date_format values persist alongside existing calendar_* fields.
+	for _, fmtVal := range []string{"mdy", "dmy", "ymd", "auto"} {
+		updated, err := env.svc.UpdatePreferences(ctx, alice, "", PreferencePatch{
+			DateFormat:         strPtr(fmtVal),
+			CalendarTimezone:   strPtr("Asia/Tokyo"),
+			CalendarTimeFormat: strPtr("24h"),
+			CalendarWeekStart:  strPtr("monday"),
+		}, nil)
+		if err != nil {
+			t.Fatalf("UpdatePreferences(date_format=%q): %v", fmtVal, err)
+		}
+		if updated.DateFormat != fmtVal {
+			t.Errorf("updated DateFormat = %q, want %q", updated.DateFormat, fmtVal)
+		}
+		reloaded, err := env.svc.Preferences(ctx, alice.WorkspaceID)
+		if err != nil {
+			t.Fatalf("Preferences reload(%q): %v", fmtVal, err)
+		}
+		if reloaded.DateFormat != fmtVal ||
+			reloaded.CalendarTimezone != "Asia/Tokyo" ||
+			reloaded.CalendarTimeFormat != "24h" ||
+			reloaded.CalendarWeekStart != "monday" {
+			t.Fatalf("reloaded mismatch for %q: %+v", fmtVal, reloaded)
+		}
+	}
+
+	// Clearing timezone back to browser auto-detect ("") succeeds.
+	clearedTZ, err := env.svc.UpdatePreferences(ctx, alice, "", PreferencePatch{CalendarTimezone: strPtr("")}, nil)
+	if err != nil {
+		t.Fatalf("clear CalendarTimezone: %v", err)
+	}
+	if clearedTZ.CalendarTimezone != "" {
+		t.Errorf("cleared CalendarTimezone = %q, want empty", clearedTZ.CalendarTimezone)
+	}
+
+	// Invalid date_format values return ErrValidation.
+	for _, bad := range []string{"", "iso", "us", "eu", "MDY", "yyyy-mm-dd", "dd/mm/yyyy"} {
+		if _, err := env.svc.UpdatePreferences(ctx, alice, "", PreferencePatch{DateFormat: strPtr(bad)}, nil); !errors.Is(err, ErrValidation) {
+			t.Errorf("DateFormat=%q err = %v, want ErrValidation", bad, err)
+		}
+	}
+}
+
+func TestMailFilingMarkReadPreferencesDefaultsAndPatch(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	env := newPrefTestEnv(t)
+	alice := env.createWorkspace(t, "alice-mail-filing")
+	legacy := env.createWorkspace(t, "legacy-mail-filing")
+
+	// Fresh workspace defaults: Trash=true, Archive=true, Move=false.
+	defaults, err := env.svc.Preferences(ctx, alice.WorkspaceID)
+	if err != nil {
+		t.Fatalf("Preferences defaults: %v", err)
+	}
+	if !defaults.MailMarkReadOnTrash || !defaults.MailMarkReadOnArchive || defaults.MailMarkReadOnMove {
+		t.Errorf("defaults = (trash=%v, archive=%v, move=%v), want (true, true, false)",
+			defaults.MailMarkReadOnTrash, defaults.MailMarkReadOnArchive, defaults.MailMarkReadOnMove)
+	}
+
+	// Legacy stored preferences document without the new keys inherits defaults without bumping ETag.
+	env.saveRawPreferences(t, legacy.WorkspaceID, `{"mail_layout":"list","mail_mark_read_delay":"manual"}`, 4)
+	legacyPrefs, err := env.svc.Preferences(ctx, legacy.WorkspaceID)
+	if err != nil {
+		t.Fatalf("Preferences(legacy): %v", err)
+	}
+	if !legacyPrefs.MailMarkReadOnTrash || !legacyPrefs.MailMarkReadOnArchive || legacyPrefs.MailMarkReadOnMove {
+		t.Errorf("legacy defaults = (trash=%v, archive=%v, move=%v), want (true, true, false)",
+			legacyPrefs.MailMarkReadOnTrash, legacyPrefs.MailMarkReadOnArchive, legacyPrefs.MailMarkReadOnMove)
+	}
+	if legacyPrefs.ETag != preferenceETag(4) {
+		t.Errorf("legacy ETag = %q, want %q", legacyPrefs.ETag, preferenceETag(4))
+	}
+
+	boolPtr := func(b bool) *bool { return &b }
+
+	// Explicit overrides (including false overriding true defaults) persist and survive reload.
+	updated, err := env.svc.UpdatePreferences(ctx, alice, "", PreferencePatch{
+		MailMarkReadOnTrash:   boolPtr(false),
+		MailMarkReadOnArchive: boolPtr(false),
+		MailMarkReadOnMove:    boolPtr(true),
+	}, nil)
+	if err != nil {
+		t.Fatalf("UpdatePreferences overrides: %v", err)
+	}
+	if updated.MailMarkReadOnTrash || updated.MailMarkReadOnArchive || !updated.MailMarkReadOnMove {
+		t.Fatalf("updated = (trash=%v, archive=%v, move=%v), want (false, false, true)",
+			updated.MailMarkReadOnTrash, updated.MailMarkReadOnArchive, updated.MailMarkReadOnMove)
+	}
+
+	reloaded, err := env.svc.Preferences(ctx, alice.WorkspaceID)
+	if err != nil {
+		t.Fatalf("Preferences reload: %v", err)
+	}
+	if reloaded.MailMarkReadOnTrash || reloaded.MailMarkReadOnArchive || !reloaded.MailMarkReadOnMove {
+		t.Fatalf("reloaded = (trash=%v, archive=%v, move=%v), want (false, false, true)",
+			reloaded.MailMarkReadOnTrash, reloaded.MailMarkReadOnArchive, reloaded.MailMarkReadOnMove)
+	}
+
+	// Partial patch updates only the named preference and leaves the others alone.
+	partial, err := env.svc.UpdatePreferences(ctx, alice, reloaded.ETag, PreferencePatch{
+		MailMarkReadOnArchive: boolPtr(true),
+	}, nil)
+	if err != nil {
+		t.Fatalf("UpdatePreferences partial: %v", err)
+	}
+	if partial.MailMarkReadOnTrash || !partial.MailMarkReadOnArchive || !partial.MailMarkReadOnMove {
+		t.Fatalf("partial = (trash=%v, archive=%v, move=%v), want (false, true, true)",
+			partial.MailMarkReadOnTrash, partial.MailMarkReadOnArchive, partial.MailMarkReadOnMove)
 	}
 }

@@ -1,4 +1,5 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
+import { resetDateTimePreferencesForTests, setDateTimePreferences } from '../lib/date-time';
 import {
   collapsedRowIDsFromSections,
   dateBucketForTimestamp,
@@ -9,6 +10,10 @@ import {
 } from './mail-list-groups';
 import { conversationRow, messageRow } from './mail-list-rows';
 import type { MailConversationSummary, MailMessageSummary } from './api';
+
+afterEach(() => {
+  resetDateTimePreferencesForTests();
+});
 
 interface StubRow {
   id: string;
@@ -85,8 +90,28 @@ describe('dateBucketForTimestamp', () => {
     expect(dateBucketForTimestamp('2026-11-30T23:59:00Z', opts)).toEqual({ key: 'last_month', label: 'Last month' });
     expect(dateBucketForTimestamp('2026-11-01T00:00:00Z', opts)).toEqual({ key: 'last_month', label: 'Last month' });
     // Older months -> Month Year
-    expect(dateBucketForTimestamp('2026-10-31T23:59:00Z', opts)).toEqual({ key: 'month:2026-10', label: 'October 2026' });
-    expect(dateBucketForTimestamp('2025-12-15T12:00:00Z', opts)).toEqual({ key: 'month:2025-12', label: 'December 2025' });
+    expect(dateBucketForTimestamp('2026-10-31T23:59:00Z', { ...opts, locale: 'en-US' })).toEqual({ key: 'month:2026-10', label: 'October 2026' });
+    expect(dateBucketForTimestamp('2025-12-15T12:00:00Z', { ...opts, locale: 'en-US' })).toEqual({ key: 'month:2025-12', label: 'December 2025' });
+  });
+
+  it('formats older month-year section headers using the active locale rather than hardcoded en-US', () => {
+    const now = new Date('2026-12-24T18:00:00Z');
+    expect(
+      dateBucketForTimestamp('2026-10-15T12:00:00Z', { zone: 'UTC', weekStart: 'sunday', locale: 'fr-FR', now }),
+    ).toEqual({
+      key: 'month:2026-10',
+      label: 'octobre 2026',
+    });
+  });
+
+  it('defaults zone and weekStart from shared date/time preferences when omitted', () => {
+    // Wednesday, Dec 23, 2026 12:00 UTC; Sunday Dec 20 is Last week under monday weekStart.
+    const now = new Date('2026-12-23T12:00:00Z');
+    setDateTimePreferences({ timezone: 'UTC', weekStart: 'monday' });
+    expect(dateBucketForTimestamp('2026-12-20T15:00:00Z', { now })).toEqual({
+      key: 'last_week',
+      label: 'Last week',
+    });
   });
 
   it('respects sunday vs monday week start boundaries', () => {
@@ -148,7 +173,7 @@ describe('dateBucketForTimestamp', () => {
       key: 'last_month',
       label: 'Last month',
     });
-    expect(dateBucketForTimestamp('2026-11-20T12:00:00Z', { zone: 'UTC', weekStart: 'sunday', now: janNow })).toEqual({
+    expect(dateBucketForTimestamp('2026-11-20T12:00:00Z', { zone: 'UTC', weekStart: 'sunday', locale: 'en-US', now: janNow })).toEqual({
       key: 'month:2026-11',
       label: 'November 2026',
     });

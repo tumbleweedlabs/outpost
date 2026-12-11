@@ -9,8 +9,6 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/go-chi/chi/v5"
 
-	"github.com/tumbleweedlabs/outpost/internal/crypto"
-	"github.com/tumbleweedlabs/outpost/internal/db"
 	"github.com/tumbleweedlabs/outpost/internal/logging"
 	"github.com/tumbleweedlabs/outpost/internal/mailer"
 	"github.com/tumbleweedlabs/outpost/internal/settings"
@@ -91,22 +89,13 @@ func registerAdminSMTP(_ chi.Router, _, adminAPI, adminStepUpAPI huma.API, deps 
 			return nil, mapAuthError(ctx, deps.Logger, err)
 		}
 
-		var store *db.Store
-		if deps.Store != nil {
-			store = deps.Store()
+		var sender *mailer.Sender
+		if deps.Mailer != nil {
+			sender = deps.Mailer()
 		}
-		var cryptoSvc *crypto.Service
-		if deps.Crypto != nil {
-			cryptoSvc = deps.Crypto()
+		if sender == nil {
+			return nil, NewProblem(http.StatusServiceUnavailable, "service_unavailable", "outbound mailer unavailable")
 		}
-		sender := mailer.New(mailer.Options{
-			Config:          deps.Config,
-			Store:           store,
-			Crypto:          cryptoSvc,
-			Clock:           deps.Clock,
-			Logger:          deps.Logger,
-			ProviderNetwork: deps.ProviderNetwork,
-		})
 		if !sender.Configured() {
 			return nil, NewProblem(http.StatusUnprocessableEntity, "smtp_not_configured", "Configure an SMTP host and From address before sending a test email.")
 		}

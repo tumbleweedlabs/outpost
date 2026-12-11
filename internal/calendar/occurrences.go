@@ -2,6 +2,8 @@ package calendar
 
 import (
 	"context"
+	"database/sql"
+	"errors"
 	"time"
 
 	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
@@ -19,7 +21,7 @@ type OccurrencePage struct {
 }
 
 // ListOccurrences expands Calendar occurrences overlapping [start, end) in
-// timezone.
+// timezone, populating occurrence-scoped participation for invited events.
 func (s *Service) ListOccurrences(ctx context.Context, workspaceID, start, end, timezone, after string, limit int) (OccurrencePage, error) {
 	window, err := NewOccurrenceWindow(start, end, timezone)
 	if err != nil {
@@ -29,30 +31,101 @@ func (s *Service) ListOccurrences(ctx context.Context, workspaceID, start, end, 
 	if err != nil {
 		return OccurrencePage{}, err
 	}
-	rows, err := s.store.Queries().ListCalendarOccurrenceSources(ctx, sqlcgen.ListCalendarOccurrenceSourcesParams{
-		WorkspaceID:  workspaceID,
-		AfterID:      cursor.ID,
-		ResumeSeries: cursor.ID != "" && cursor.Timestamp != "end",
-		// The indexed projection may be UTC, a floating wall time, or a legacy
-		// end. The exact overlap test uses canonical data and the viewer zone
-		// below.
-		LatestStart: window.End.AddDate(0, 0, 2).Format(time.DateOnly),
-		EarliestEnd: window.Start.AddDate(0, 0, -2).Format(time.DateOnly),
-		PageSize:    occurrenceSourceBatch + 1,
+	var rows []sqlcgen.CalendarEvent
+	var addresses map[string]string
+	err = s.store.ReadTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
+		var err error
+		rows, err = q.ListCalendarOccurrenceSources(ctx, sqlcgen.ListCalendarOccurrenceSourcesParams{
+			WorkspaceID:  workspaceID,
+			AfterID:      cursor.ID,
+			ResumeSeries: cursor.ID != "" && cursor.Timestamp != "end",
+			// The indexed projection may be UTC, a floating wall time, or a legacy
+			// end. The exact overlap test uses canonical data and the viewer zone
+			// below.
+			LatestStart: window.End.AddDate(0, 0, 2).Format(time.DateOnly),
+			EarliestEnd: window.Start.AddDate(0, 0, -2).Format(time.DateOnly),
+			PageSize:    occurrenceSourceBatch + 1,
+		})
+		if err != nil {
+			return err
+		}
+		addresses, err = occurrenceAttendeeAddressesTx(ctx, q, workspaceID, rows)
+		return err
 	})
 	if err != nil {
 		return OccurrencePage{}, MapError(err)
 	}
-	page, err := projectOccurrencePage(ctx, window, rows, cursor, limit)
+	page, err := projectOccurrencePage(ctx, window, rows, addresses, cursor, limit)
 	return page, MapError(err)
+}
+
+func occurrenceAttendeeAddressesTx(ctx context.Context, q *sqlcgen.Queries, workspaceID string, rows []sqlcgen.CalendarEvent) (map[string]string, error) {
+	if len(rows) == 0 {
+		return nil, nil
+	}
+	byCalendar := make(map[string]string)
+	byEvent := make(map[string]string, len(rows))
+	limit := min(len(rows), occurrenceSourceBatch)
+	for _, row := range rows[:limit] {
+		address, seen := byCalendar[row.CalendarID]
+		if !seen {
+			var err error
+			address, err = AccountAddressTx(ctx, q, workspaceID, row.CalendarID)
+			if err != nil {
+				return nil, err
+			}
+			byCalendar[row.CalendarID] = address
+		}
+		if address == "" && containsFoldASCII(row.Ical, "ATTENDEE") {
+			invited, err := q.GetCalendarEventInvitation(ctx, sqlcgen.GetCalendarEventInvitationParams{
+				WorkspaceID: workspaceID,
+				EventID:     row.ID,
+			})
+			if err != nil && !errors.Is(err, sql.ErrNoRows) {
+				return nil, err
+			}
+			if err == nil {
+				address = invited.AttendeeAddress
+			}
+		}
+		if address != "" {
+			byEvent[row.ID] = address
+		}
+	}
+	return byEvent, nil
 }
 
 // GetOccurrence finds one specific occurrence of eventID on date matching
 // recurrenceID.
 func (s *Service) GetOccurrence(ctx context.Context, workspaceID, eventID, dateStr, recurrenceID string) (EventSummary, error) {
-	row, err := s.store.Queries().GetCalendarEvent(ctx, sqlcgen.GetCalendarEventParams{
-		WorkspaceID: workspaceID,
-		ID:          eventID,
+	var row sqlcgen.CalendarEvent
+	var address string
+	err := s.store.ReadTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
+		var err error
+		row, err = q.GetCalendarEvent(ctx, sqlcgen.GetCalendarEventParams{
+			WorkspaceID: workspaceID,
+			ID:          eventID,
+		})
+		if err != nil {
+			return err
+		}
+		address, err = AccountAddressTx(ctx, q, row.WorkspaceID, row.CalendarID)
+		if err != nil {
+			return err
+		}
+		if address == "" {
+			invited, err := q.GetCalendarEventInvitation(ctx, sqlcgen.GetCalendarEventInvitationParams{
+				WorkspaceID: row.WorkspaceID,
+				EventID:     row.ID,
+			})
+			if err != nil && !errors.Is(err, sql.ErrNoRows) {
+				return err
+			}
+			if err == nil {
+				address = invited.AttendeeAddress
+			}
+		}
+		return nil
 	})
 	if err != nil {
 		return EventSummary{}, MapError(err)
@@ -68,7 +141,11 @@ func (s *Service) GetOccurrence(ctx context.Context, workspaceID, eventID, dateS
 	if !found {
 		return EventSummary{}, httpx.NewProblem(404, "not_found", "Calendar occurrence not found.")
 	}
-	return OccurrenceSummary(row, occurrence), nil
+	item := OccurrenceSummary(row, occurrence)
+	if address != "" {
+		item.Participation = ParticipationForOccurrence(row.Ical, address, occurrence.RecurrenceID)
+	}
+	return item, nil
 }
 
 // OccurrenceSummary projects one expanded Occurrence and its source row into
@@ -94,7 +171,7 @@ func OccurrenceSummary(row sqlcgen.CalendarEvent, occurrence Occurrence) EventSu
 	return item
 }
 
-func projectOccurrencePage(ctx context.Context, window OccurrenceWindow, rows []sqlcgen.CalendarEvent, cursor pagination.Cursor, limit int) (OccurrencePage, error) {
+func projectOccurrencePage(ctx context.Context, window OccurrenceWindow, rows []sqlcgen.CalendarEvent, addresses map[string]string, cursor pagination.Cursor, limit int) (OccurrencePage, error) {
 	page := OccurrencePage{Page: pagination.Page[EventSummary]{Items: make([]EventSummary, 0, limit)}}
 	position := cursor
 	for i, row := range rows {
@@ -107,6 +184,7 @@ func projectOccurrencePage(ctx context.Context, window OccurrenceWindow, rows []
 			return page, ctx.Err()
 		}
 		page.Incomplete = page.Incomplete || err != nil || expansion.Incomplete
+		participationFor := newParticipationLookup(row.Ical, addresses[row.ID])
 		position = pagination.Cursor{ID: row.ID, Timestamp: "end"}
 		for _, occurrence := range expansion.Occurrences {
 			if row.ID == cursor.ID && occurrence.RecurrenceID <= cursor.Timestamp {
@@ -116,7 +194,11 @@ func projectOccurrencePage(ctx context.Context, window OccurrenceWindow, rows []
 				page.HasMore = true
 				return occurrencePageCursor(page, position)
 			}
-			page.Items = append(page.Items, OccurrenceSummary(row, occurrence))
+			item := OccurrenceSummary(row, occurrence)
+			if participationFor != nil {
+				item.Participation = participationFor(occurrence.RecurrenceID)
+			}
+			page.Items = append(page.Items, item)
 			position.Timestamp = occurrence.RecurrenceID
 		}
 		position.Timestamp = "end"

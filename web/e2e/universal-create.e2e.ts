@@ -45,7 +45,7 @@ function dispatchKey(
 test.describe('Universal Create (Split + New)', () => {
   test.use({ driveSeed: admin });
 
-  test('renders compact 30–32px Split + New in the Workspace Header with sorted menus, removes scattered buttons, and supports cross-Pillar creation', async ({ page, context, origin, fakeMail }) => {
+  test('renders 36px Split + New in the Workspace Header with sorted menus, removes scattered buttons, and supports cross-Pillar creation', async ({ page, context, origin, fakeMail }) => {
     await page.setViewportSize({ width: 1440, height: 900 });
     await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
     await connectLocalBridgeMailAccount(context, origin, fakeMail, { name: 'Personal' });
@@ -55,16 +55,14 @@ test.describe('Universal Create (Split + New)', () => {
     const chevron = header.getByTestId('header-new-chevron');
     const menu = page.getByTestId('header-new-menu');
 
-    // 1. Mail: 30-32px split button named Compose; sidebar/toolbar Compose buttons removed.
+    // 1. Mail: 36px split button (--workspace-header-control-size) named Compose; sidebar/toolbar Compose buttons removed.
     await page.goto('/mail');
     await expect(primary).toBeVisible();
     await expect(primary).toHaveAccessibleName('Compose');
     const primaryBox = (await primary.boundingBox())!;
     const chevronBox = (await chevron.boundingBox())!;
-    expect(primaryBox.height).toBeGreaterThanOrEqual(30);
-    expect(primaryBox.height).toBeLessThanOrEqual(32);
-    expect(chevronBox.height).toBeGreaterThanOrEqual(30);
-    expect(chevronBox.height).toBeLessThanOrEqual(32);
+    expect(primaryBox.height).toBe(36);
+    expect(chevronBox.height).toBe(36);
     await expect(page.getByTestId('mail-sidebar').getByRole('button', { name: 'Compose' })).toHaveCount(0);
     await expect(page.getByTestId('mail-list-pane').getByRole('button', { name: 'Compose' })).toHaveCount(0);
 
@@ -72,6 +70,28 @@ test.describe('Universal Create (Split + New)', () => {
     await expect(page.getByTestId('compose-sheet')).toBeVisible();
     await page.getByTestId('compose-sheet').getByRole('button', { name: 'Discard draft' }).click();
     await expect(page.getByTestId('compose-sheet')).toHaveCount(0);
+
+    // Mail + New chevron menu offers Meeting invite right below Compose and opens Compose with invite strip active.
+    await chevron.click();
+    await expect(menu).toBeVisible();
+    expect(await menu.getByRole('menuitem').evaluateAll((items) =>
+      items.map((el) => el.getAttribute('aria-label') ?? el.textContent?.trim() ?? ''),
+    )).toEqual([
+      'Compose',
+      'Meeting invite',
+      'New event',
+      'New contact',
+      'New task',
+      'Upload files',
+      'New note',
+    ]);
+    await menu.getByRole('menuitem', { name: 'Meeting invite', exact: true }).click();
+    const inviteSheet = page.getByTestId('compose-sheet');
+    await expect(inviteSheet).toBeVisible();
+    await expect(inviteSheet.getByTestId('compose-invite-strip')).toBeVisible();
+    await expect(inviteSheet.getByTestId('compose-invite-toggle')).toHaveAttribute('aria-pressed', 'true');
+    await inviteSheet.getByRole('button', { name: 'Discard draft' }).click();
+    await expect(inviteSheet).toHaveCount(0);
 
     // 2. Notes: New note left button, right menu has active Pillar actions on top with "New folder"
     //    (never "New Note Folder"), horizontal rule, and unfocused Pillars in Navigation Rail order.
@@ -90,7 +110,6 @@ test.describe('Universal Create (Split + New)', () => {
     expect(notesMenuItems).toEqual([
       'New note',
       'New folder',
-      "Today's note",
       'Compose',
       'New event',
       'New contact',
@@ -269,6 +288,7 @@ test.describe('Universal Create (Split + New)', () => {
     // 3. Unified `c` triggers Upload in Drive (direct filechooser in a folder).
     await page.goto('/drive');
     await expect(page.getByRole('table', { name: 'All files list' })).toBeVisible();
+    await expect(page.getByTestId('header-new-primary')).toBeEnabled();
     await page.locator('h1').first().click();
     const driveChooser = page.waitForEvent('filechooser');
     await page.keyboard.press('c');
@@ -309,6 +329,7 @@ test.describe('Universal Create (Split + New)', () => {
     // 6. Unified `c` AND quiet `n` open New contact in Contacts.
     await page.goto('/contacts');
     await expect(page.getByRole('region', { name: 'Contact list' })).toBeVisible();
+    await expect(page.getByTestId('header-new-primary')).toBeEnabled();
     await page.locator('h1').first().click();
     await page.keyboard.press('c');
     const contactForm = page.getByRole('form', { name: 'New contact' });
@@ -427,7 +448,6 @@ test.describe('Universal Create (Split + New)', () => {
     expect(createLabels).toEqual([
       'New note',
       'New folder',
-      "Today's note",
       'Compose',
       'New event',
       'New contact',

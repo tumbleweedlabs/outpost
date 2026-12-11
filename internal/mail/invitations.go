@@ -106,13 +106,17 @@ func mapMessageRowError(err error) error {
 func mayHaveCalendarPart(row sqlcgen.MailMessage) bool {
 	var atts []MailAttachmentMeta
 	_ = json.Unmarshal([]byte(row.AttachmentsJson), &atts)
+	return mayHaveCalendarPartFields(atts, row.BodyStructureJson)
+}
+
+func mayHaveCalendarPartFields(atts []MailAttachmentMeta, bodyStructureJSON string) bool {
 	for _, att := range atts {
 		if calendarPartType(strings.ToLower(att.ContentType), att.Filename) {
 			return true
 		}
 	}
 	var root bodyStructureNode
-	if err := json.Unmarshal([]byte(row.BodyStructureJson), &root); err != nil || root.Type == "" {
+	if err := json.Unmarshal([]byte(bodyStructureJSON), &root); err != nil || root.Type == "" {
 		return true // structure unknown: look at the body
 	}
 	var walk func(n bodyStructureNode) bool

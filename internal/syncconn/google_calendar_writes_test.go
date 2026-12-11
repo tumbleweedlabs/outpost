@@ -470,3 +470,82 @@ func TestGoogleCalendarWriteImportAndDetachHTTP(t *testing.T) {
 	calendarSearchHits(t, f.syncFixture, "kept locally", 1)
 	calendarSearchHits(t, f.syncFixture, "detaching", 0)
 }
+
+// TestGoogleCalendarSingleOccurrenceRSVPHTTP answers one date of a synced
+// Google recurring invitation and verifies that Outpost sends ONLY attendees
+// (no start/end or organizer-only fields) on the occurrence PATCH and reports
+// occurrence-scoped participation across GET /events/{id} and GET /occurrences.
+func TestGoogleCalendarSingleOccurrenceRSVPHTTP(t *testing.T) {
+	t.Parallel()
+	f := newGoogleWriteFixture(t)
+	w := f.twoWay
+	standup := subscriptionEvents(t, f.syncFixture)["Standup"]
+	mar22 := "2027-03-22T13:00:00Z"
+
+	// Decline only the March 22 occurrence (after DST).
+	body := w.change(t, http.MethodPost, calendarEventsPath+"/"+standup.ID+"/response", standup.ETag, map[string]any{
+		"status": "declined", "scope": "occurrence", "recurrence_id": mar22,
+	}, http.StatusOK, "")
+	answered := apiclient.Decode[httpapi.CalendarEventDocument](t, body)
+	if answered.Participation != "declined" || answered.SyncState != "pending" {
+		t.Fatalf("occurrence RSVP response = %+v", answered)
+	}
+	w.awaitIdle(t)
+
+	// Google received a PATCH to that occurrence with ONLY attendees.
+	patch := f.lastWriteTo(t, googleEventPath(googlePrimary, "standup_20270322T130000Z"))
+	assertGoogleWrite(t, patch, http.MethodPatch, f.seriesTag(), []string{"attendees"},
+		[]string{"start", "end", "summary", "description", "location", "reminders", "transparency", "status", "visibility"})
+	if me := googleAttendee(f.google.get(googlePrimary, "standup_20270322T130000Z"), googlePrimary); me == nil || me["responseStatus"] != "declined" {
+		t.Fatalf("Google occurrence attendee not declined: %+v", me)
+	}
+
+	// Series master remains accepted while March 22 is declined.
+	master := f.event(t, standup.ID)
+	if master.Participation != "accepted" || master.SyncState != "" {
+		t.Fatalf("master after occurrence decline = %+v", master)
+	}
+	// Repeating the same single-occurrence decline is a no-op (no extra Google write).
+	writesBefore := len(f.google.writes())
+	repeatBody := w.change(t, http.MethodPost, calendarEventsPath+"/"+standup.ID+"/response", master.ETag, map[string]any{
+		"status": "declined", "scope": "occurrence", "recurrence_id": mar22,
+	}, http.StatusOK, "")
+	repeatDoc := apiclient.Decode[httpapi.CalendarEventDocument](t, repeatBody)
+	if repeatDoc.ETag != master.ETag || repeatDoc.Participation != "declined" || len(f.google.writes()) != writesBefore {
+		t.Fatalf("repeated occurrence RSVP was not a no-op: etag=%q (want %q) writes=%d (want %d)", repeatDoc.ETag, master.ETag, len(f.google.writes()), writesBefore)
+	}
+	resp, rawBody := apiclient.DoJSON(t, f.TI, http.MethodGet,
+		calendarEventsPath+"/"+standup.ID+"?recurrence_id="+url.QueryEscape(mar22), nil, f.AliceCookie, nil)
+	apiclient.AssertStatus(t, resp, rawBody, http.StatusOK, "")
+	occDoc := apiclient.Decode[httpapi.CalendarEventDocument](t, rawBody)
+	if occDoc.Participation != "declined" {
+		t.Fatalf("occurrence doc participation = %q, want declined", occDoc.Participation)
+	}
+
+	// GET /occurrences shows declined only for March 22.
+	resp, rawBody = apiclient.DoJSON(t, f.TI, http.MethodGet,
+		"/api/v1/calendar/occurrences?start=2027-03-01&end=2027-04-05&timezone=America/New_York", nil, f.AliceCookie, nil)
+	apiclient.AssertStatus(t, resp, rawBody, http.StatusOK, "")
+	page := apiclient.Decode[httpapi.CalendarOccurrencePage](t, rawBody)
+	seenMar22, seenMar29 := false, false
+	for _, item := range page.Items {
+		if item.ID != standup.ID {
+			continue
+		}
+		switch item.RecurrenceID {
+		case mar22:
+			seenMar22 = true
+			if item.Participation != "declined" {
+				t.Fatalf("Mar 22 occurrence participation = %q, want declined", item.Participation)
+			}
+		case "2027-03-29T13:00:00Z":
+			seenMar29 = true
+			if item.Participation != "accepted" {
+				t.Fatalf("Mar 29 occurrence participation = %q, want accepted", item.Participation)
+			}
+		}
+	}
+	if !seenMar22 || !seenMar29 {
+		t.Fatalf("expected both Mar 22 and Mar 29 occurrences in page: seenMar22=%v seenMar29=%v", seenMar22, seenMar29)
+	}
+}

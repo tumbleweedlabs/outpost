@@ -66,8 +66,9 @@ type moveJobItem struct {
 	UID             int64  `json:"uid"`
 	MessageIDHeader string `json:"message_id_header,omitempty"`
 	PlaceholderUID  int64  `json:"placeholder_uid"`
-	// Seen sets the message's read flag once it is in the destination,
-	// for mail moved to Trash or Spam.
+	// Seen sets the message's read flag once it is in the destination (or on
+	// the source beforehand for empty-Message-ID items), for mail filed with
+	// mark-as-read enabled.
 	Seen bool `json:"seen,omitempty"`
 	// WasUnread records whether the message was unread before the move, so a
 	// failed move that restores the message restores its unread state too.
@@ -93,16 +94,41 @@ type moveJobPayload struct {
 	Items          []moveJobItem `json:"items"`
 }
 
-// moveJobProgress is what a move job without MOVE saves before it copies,
-// so a retry can tell its own copies from other mail that shares a
-// Message-ID. DestUIDNext is the destination's UIDNEXT before the first copy:
-// every copy the job made has a UID at or above it. Copied holds the new UID
-// of each message the server named in COPYUID.
+// moveJobProgress is what a move job saves across attempts so retries keep
+// track of copied UIDs, pre-move CONDSTORE mod-sequences, and any source UIDs
+// pre-flagged for empty-Message-ID items. DestUIDNext is the destination's
+// UIDNEXT before the first copy: every copy the job made has a UID at or above
+// it. Copied holds the new UID of each message the server named in COPYUID.
 type moveJobProgress struct {
-	DestUIDValidity uint32            `json:"dest_uidvalidity,omitempty"`
-	DestUIDNext     uint32            `json:"dest_uidnext,omitempty"`
-	Copied          map[string]uint32 `json:"copied,omitempty"`
-	PreMoveModSeq   map[string]uint64 `json:"pre_move_modseq,omitempty"`
+	DestUIDValidity     uint32            `json:"dest_uidvalidity,omitempty"`
+	DestUIDNext         uint32            `json:"dest_uidnext,omitempty"`
+	Copied              map[string]uint32 `json:"copied,omitempty"`
+	PreMoveModSeq       map[string]uint64 `json:"pre_move_modseq,omitempty"`
+	PreFlaggedSeen      map[string]bool   `json:"pre_flagged_seen,omitempty"`
+	PreFlaggedUnflag    map[string]bool   `json:"pre_flagged_unflag,omitempty"`
+	PreFlagBeforeModSeq map[string]uint64 `json:"pre_flag_before_modseq,omitempty"`
+	PreFlagAfterModSeq  map[string]uint64 `json:"pre_flag_after_modseq,omitempty"`
+}
+
+// moveAttemptState carries pre-flag tracking and rollback results between
+// moveMessagesWithState and runMoveMessagesJob so final-attempt rollback works
+// whether the failure happened before or after opening/closing the IMAP conn.
+type moveAttemptState struct {
+	seen               map[string]bool
+	unflag             map[string]bool
+	beforeModSeq       map[string]uint64
+	afterModSeq        map[string]uint64
+	restoredModSeq     map[string]uint64
+	rolledBackOnServer bool
+}
+
+// moveFlagMeta passes pre-flag and rollback MODSEQ bounds to settleMove so
+// Outpost's own pre-move source STORE or rollback STORE is never mistaken for
+// another client's change, while real third-party changes remain detected.
+type moveFlagMeta struct {
+	beforeModSeq   map[string]uint64
+	afterModSeq    map[string]uint64
+	restoredModSeq map[string]uint64
 }
 
 func (p moveJobProgress) save(ctx context.Context, rc jobs.RunContext) error {
@@ -513,10 +539,21 @@ func (s *Service) runMoveMessagesJob(ctx context.Context, rc jobs.RunContext) er
 	unlock := s.lockMessages(ids)
 	defer unlock()
 
-	err := s.moveMessages(ctx, rc, p)
+	state := newMoveAttemptState(rc.Job.Progress)
+	err := s.moveMessagesWithState(ctx, rc, p, state)
 	if err != nil && finalTriageAttempt(rc.Job) {
+		if !state.rolledBackOnServer && hasRestorablePreFlags(p.Items, state.seen, state.unflag, nil) {
+			if restored := s.restorePreFlaggedSource(context.WithoutCancel(ctx), rc.Job.WorkspaceID, p, state.seen, state.unflag, state.afterModSeq); len(restored) > 0 {
+				state.restoredModSeq = restored
+			}
+		}
+		meta := &moveFlagMeta{
+			beforeModSeq:   state.beforeModSeq,
+			afterModSeq:    state.afterModSeq,
+			restoredModSeq: state.restoredModSeq,
+		}
 		// The server still has the mail where it was: show it there again.
-		if rerr := s.settleMove(context.WithoutCancel(ctx), rc.Job.WorkspaceID, p, nil, nil, true, nil); rerr != nil {
+		if rerr := s.settleMoveWithMeta(context.WithoutCancel(ctx), rc.Job.WorkspaceID, p, nil, nil, meta, true, nil); rerr != nil {
 			return errors.Join(err, rerr)
 		}
 		// Mail a wake could not bring back tries again later.
@@ -527,7 +564,28 @@ func (s *Service) runMoveMessagesJob(ctx context.Context, rc jobs.RunContext) er
 	return giveUp(rc.Job, err)
 }
 
+func newMoveAttemptState(progress json.RawMessage) *moveAttemptState {
+	state := &moveAttemptState{}
+	if len(progress) > 0 {
+		var prog moveJobProgress
+		if json.Unmarshal(progress, &prog) == nil {
+			state.seen = maps.Clone(prog.PreFlaggedSeen)
+			state.unflag = maps.Clone(prog.PreFlaggedUnflag)
+			state.beforeModSeq = maps.Clone(prog.PreFlagBeforeModSeq)
+			state.afterModSeq = maps.Clone(prog.PreFlagAfterModSeq)
+		}
+	}
+	return state
+}
+
 func (s *Service) moveMessages(ctx context.Context, rc jobs.RunContext, p moveJobPayload) error {
+	return s.moveMessagesWithState(ctx, rc, p, newMoveAttemptState(rc.Job.Progress))
+}
+
+func (s *Service) moveMessagesWithState(ctx context.Context, rc jobs.RunContext, p moveJobPayload, state *moveAttemptState) (retErr error) {
+	if state == nil {
+		state = newMoveAttemptState(rc.Job.Progress)
+	}
 	ws := rc.Job.WorkspaceID
 	q := s.store.Queries()
 	// The folders are read again once the connection is held: a folder can
@@ -567,6 +625,25 @@ func (s *Service) moveMessages(ctx context.Context, rc jobs.RunContext, p moveJo
 	}
 
 	condstore := c.Caps().Has(imap.CapCondStore)
+	srcSelected := false
+	defer func() {
+		if retErr == nil || !finalTriageAttempt(rc.Job) || !hasRestorablePreFlags(p.Items, state.seen, state.unflag, nil) {
+			return
+		}
+		pendingFlags, pErr := pendingFlagWritesTx(context.WithoutCancel(ctx), q, ws)
+		if pErr != nil {
+			pendingFlags = nil
+		}
+		if !hasRestorablePreFlags(p.Items, state.seen, state.unflag, pendingFlags) {
+			state.rolledBackOnServer = true
+			return
+		}
+		if restored, ok := restorePreFlaggedOnConn(c, src.ImapName, p.UIDValidity, srcSelected, condstore, p.Items, state.seen, state.unflag, pendingFlags, state.afterModSeq); ok {
+			state.rolledBackOnServer = true
+			state.restoredModSeq = restored
+		}
+	}()
+
 	var srcSelectOpts *imap.SelectOptions
 	if condstore {
 		srcSelectOpts = &imap.SelectOptions{CondStore: true}
@@ -580,6 +657,7 @@ func (s *Service) moveMessages(ctx context.Context, rc jobs.RunContext, p moveJo
 		// the placeholders go and the mail shows up wherever it is.
 		return s.settleMove(ctx, ws, p, nil, nil, false, rc.CompleteTx)
 	}
+	srcSelected = true
 	uids := make([]imap.UID, len(p.Items))
 	for i, it := range p.Items {
 		uids[i] = imap.UID(it.UID)
@@ -590,6 +668,7 @@ func (s *Service) moveMessages(ctx context.Context, rc jobs.RunContext, p moveJo
 	}
 
 	hasMove := c.Caps().Has(imap.CapMove)
+	hasUIDPlus := c.Caps().Has(imap.CapUIDPlus)
 	var prog moveJobProgress
 	if len(rc.Job.Progress) > 0 {
 		_ = json.Unmarshal(rc.Job.Progress, &prog)
@@ -600,6 +679,97 @@ func (s *Service) moveMessages(ctx context.Context, rc jobs.RunContext, p moveJo
 			preMoveModSeq[mid] = ms
 		}
 	}
+
+	// Strictly for items with an empty Message-ID on servers without UIDPLUS
+	// (no COPYUID) that actually need \Seen or -\Flagged changed from their
+	// pre-move state: apply the flag update on the source UID before
+	// fetchModSeqs and MOVE/COPY so the moved copy inherits the flags even
+	// without COPYUID or Message-ID lookup. Normal UIDPLUS servers keep zero
+	// source mutation and rely on applySeenInDest.
+	var preFlagUIDs []imap.UID
+	var addSeenSet, delFlaggedSet imap.UIDSet
+	var addSeenIDs, delFlaggedIDs []string
+	var justPreFlagged []moveJobItem
+	if !hasUIDPlus {
+		for _, it := range p.Items {
+			uid := imap.UID(it.UID)
+			if !present[uid] || it.MessageIDHeader != "" {
+				continue
+			}
+			needSeen := !it.Unseen && it.Seen && it.WasUnread && !prog.PreFlaggedSeen[it.MessageID]
+			needUnflag := it.Unflag && it.WasFlagged && !prog.PreFlaggedUnflag[it.MessageID]
+			if !needSeen && !needUnflag {
+				continue
+			}
+			preFlagUIDs = append(preFlagUIDs, uid)
+			justPreFlagged = append(justPreFlagged, it)
+			if needSeen {
+				addSeenSet.AddNum(uid)
+				addSeenIDs = append(addSeenIDs, it.MessageID)
+			}
+			if needUnflag {
+				delFlaggedSet.AddNum(uid)
+				delFlaggedIDs = append(delFlaggedIDs, it.MessageID)
+			}
+		}
+	}
+	if len(preFlagUIDs) > 0 {
+		if condstore {
+			beforeModSeqs, err := fetchModSeqs(c, preFlagUIDs)
+			if err != nil {
+				return err
+			}
+			beforeChanged := false
+			for _, it := range justPreFlagged {
+				if ms := beforeModSeqs[imap.UID(it.UID)]; ms > 0 {
+					if prog.PreFlagBeforeModSeq == nil {
+						prog.PreFlagBeforeModSeq = map[string]uint64{}
+					}
+					if prog.PreFlagBeforeModSeq[it.MessageID] == 0 {
+						prog.PreFlagBeforeModSeq[it.MessageID] = ms
+						beforeChanged = true
+					}
+				}
+			}
+			if beforeChanged {
+				state.beforeModSeq = maps.Clone(prog.PreFlagBeforeModSeq)
+				if err := prog.save(ctx, rc); err != nil {
+					return err
+				}
+			}
+		}
+		if len(addSeenSet) > 0 {
+			if err := c.Store(addSeenSet, &imap.StoreFlags{Op: imap.StoreFlagsAdd, Silent: true, Flags: []imap.Flag{imap.FlagSeen}}, nil).Close(); err != nil {
+				return fmt.Errorf("imap pre-move store +flags \\Seen in %s: %w", src.ImapName, err)
+			}
+			if prog.PreFlaggedSeen == nil {
+				prog.PreFlaggedSeen = map[string]bool{}
+			}
+			for _, mid := range addSeenIDs {
+				prog.PreFlaggedSeen[mid] = true
+			}
+			state.seen = maps.Clone(prog.PreFlaggedSeen)
+			if err := prog.save(ctx, rc); err != nil {
+				return err
+			}
+		}
+		if len(delFlaggedSet) > 0 {
+			if err := c.Store(delFlaggedSet, &imap.StoreFlags{Op: imap.StoreFlagsDel, Silent: true, Flags: []imap.Flag{imap.FlagFlagged}}, nil).Close(); err != nil {
+				return fmt.Errorf("imap pre-move store -flags \\Flagged in %s: %w", src.ImapName, err)
+			}
+			if prog.PreFlaggedUnflag == nil {
+				prog.PreFlaggedUnflag = map[string]bool{}
+			}
+			for _, mid := range delFlaggedIDs {
+				prog.PreFlaggedUnflag[mid] = true
+			}
+			state.unflag = maps.Clone(prog.PreFlaggedUnflag)
+			if err := prog.save(ctx, rc); err != nil {
+				return err
+			}
+		}
+	}
+
 	if condstore {
 		var presentList []imap.UID
 		for _, it := range p.Items {
@@ -615,6 +785,33 @@ func (s *Service) moveMessages(ctx context.Context, rc jobs.RunContext, p moveJo
 			for _, it := range p.Items {
 				if ms := modseqs[imap.UID(it.UID)]; ms > preMoveModSeq[it.MessageID] {
 					preMoveModSeq[it.MessageID] = ms
+				}
+			}
+			afterChanged := false
+			for _, it := range p.Items {
+				if !(prog.PreFlaggedSeen[it.MessageID] || prog.PreFlaggedUnflag[it.MessageID]) {
+					continue
+				}
+				ms := modseqs[imap.UID(it.UID)]
+				if ms == 0 {
+					continue
+				}
+				if slices.ContainsFunc(justPreFlagged, func(j moveJobItem) bool { return j.MessageID == it.MessageID }) ||
+					prog.PreFlagAfterModSeq[it.MessageID] == 0 {
+					if prog.PreFlagAfterModSeq == nil {
+						prog.PreFlagAfterModSeq = map[string]uint64{}
+					}
+					if prog.PreFlagAfterModSeq[it.MessageID] != ms {
+						prog.PreFlagAfterModSeq[it.MessageID] = ms
+						afterChanged = true
+					}
+				}
+			}
+			if afterChanged {
+				state.afterModSeq = maps.Clone(prog.PreFlagAfterModSeq)
+				prog.PreMoveModSeq = maps.Clone(preMoveModSeq)
+				if err := prog.save(ctx, rc); err != nil {
+					return err
 				}
 			}
 		}
@@ -636,6 +833,7 @@ func (s *Service) moveMessages(ctx context.Context, rc jobs.RunContext, p moveJo
 		}
 	}
 	if len(gone)+len(copiedBefore) > 0 {
+		srcSelected = false
 		dsel, err := c.Select(dest.ImapName, &imap.SelectOptions{ReadOnly: true}).Wait()
 		if err != nil {
 			return fmt.Errorf("examine %s: %w", dest.ImapName, err)
@@ -678,6 +876,7 @@ func (s *Service) moveMessages(ctx context.Context, rc jobs.RunContext, p moveJo
 		if int64(sel.UIDValidity) != p.UIDValidity {
 			return s.settleMove(ctx, ws, p, nil, nil, false, rc.CompleteTx)
 		}
+		srcSelected = true
 	}
 
 	var all, toCopy imap.UIDSet
@@ -696,7 +895,7 @@ func (s *Service) moveMessages(ctx context.Context, rc jobs.RunContext, p moveJo
 	byUID := map[imap.UID]destLoc{}
 	if len(all) > 0 {
 		if hasMove {
-			if len(preMoveModSeq) > 0 && !maps.Equal(prog.PreMoveModSeq, preMoveModSeq) {
+			if len(preMoveModSeq) > 0 && (!maps.Equal(prog.PreMoveModSeq, preMoveModSeq) || len(justPreFlagged) > 0) {
 				// Save the pre-move mod-sequences before UID MOVE so a retry
 				// after a post-MOVE drop still knows what the source held.
 				prog.PreMoveModSeq = maps.Clone(preMoveModSeq)
@@ -716,15 +915,14 @@ func (s *Service) moveMessages(ctx context.Context, rc jobs.RunContext, p moveJo
 					return fmt.Errorf("imap status %s: %w", dest.ImapName, err)
 				}
 				if prog.DestUIDNext == 0 || prog.DestUIDValidity != status.UIDValidity {
-					prog = moveJobProgress{
-						DestUIDValidity: status.UIDValidity,
-						DestUIDNext:     uint32(status.UIDNext),
-						PreMoveModSeq:   maps.Clone(preMoveModSeq),
-					}
+					prog.DestUIDValidity = status.UIDValidity
+					prog.DestUIDNext = uint32(status.UIDNext)
+					prog.Copied = nil
+					prog.PreMoveModSeq = maps.Clone(preMoveModSeq)
 					if err := prog.save(ctx, rc); err != nil {
 						return err
 					}
-				} else if len(preMoveModSeq) > 0 && !maps.Equal(prog.PreMoveModSeq, preMoveModSeq) {
+				} else if len(preMoveModSeq) > 0 && (!maps.Equal(prog.PreMoveModSeq, preMoveModSeq) || len(justPreFlagged) > 0) {
 					prog.PreMoveModSeq = maps.Clone(preMoveModSeq)
 					if err := prog.save(ctx, rc); err != nil {
 						return err
@@ -772,6 +970,7 @@ func (s *Service) moveMessages(ctx context.Context, rc jobs.RunContext, p moveJo
 	var destSelValidity uint32
 	if len(unnamed) > 0 {
 		// No COPYUID: find the new UIDs by Message-ID.
+		srcSelected = false
 		dsel, err := c.Select(dest.ImapName, &imap.SelectOptions{ReadOnly: true, CondStore: condstore}).Wait()
 		if err != nil {
 			return fmt.Errorf("examine %s: %w", dest.ImapName, err)
@@ -788,14 +987,17 @@ func (s *Service) moveMessages(ctx context.Context, rc jobs.RunContext, p moveJo
 	}
 	seenUpdated, seenValidity, err := applySeenInDest(c, dest.ImapName, p.Items, mapped, condstore)
 	if err != nil {
+		srcSelected = false
 		return err
 	}
 	if seenUpdated {
+		srcSelected = false
 		destSelected = true
 		destSelValidity = seenValidity
 	}
 	if condstore && len(mapped) > 0 {
 		if !destSelected {
+			srcSelected = false
 			dsel, err := c.Select(dest.ImapName, &imap.SelectOptions{ReadOnly: true, CondStore: true}).Wait()
 			if err != nil {
 				return fmt.Errorf("examine %s: %w", dest.ImapName, err)
@@ -821,7 +1023,154 @@ func (s *Service) moveMessages(ctx context.Context, rc jobs.RunContext, p moveJo
 			}
 		}
 	}
-	return s.settleMove(ctx, ws, p, mapped, preMoveModSeq, false, rc.CompleteTx)
+	meta := &moveFlagMeta{
+		beforeModSeq: state.beforeModSeq,
+		afterModSeq:  state.afterModSeq,
+	}
+	return s.settleMoveWithMeta(ctx, ws, p, mapped, preMoveModSeq, meta, false, rc.CompleteTx)
+}
+
+func hasRestorablePreFlags(items []moveJobItem, preSeen, preUnflag, pendingFlags map[string]bool) bool {
+	for _, it := range items {
+		if pendingFlags[it.MessageID] {
+			continue
+		}
+		if (preSeen[it.MessageID] && !it.Unseen && it.Seen && it.WasUnread) ||
+			(preUnflag[it.MessageID] && it.Unflag && it.WasFlagged) {
+			return true
+		}
+	}
+	return false
+}
+
+// restorePreFlaggedOnConn sends the inverse flag restore on any source UID that
+// Outpost pre-flagged before the move failed on its final attempt, skipping
+// messages with a newer pending local flag write. When CONDSTORE is active, a
+// post-rollback MODSEQ is returned only if no other client modified the source
+// message between Outpost's pre-flag STORE and this rollback.
+func restorePreFlaggedOnConn(
+	c *imapclient.Client,
+	srcImapName string,
+	uidValidity int64,
+	srcSelected bool,
+	condstore bool,
+	items []moveJobItem,
+	preSeen map[string]bool,
+	preUnflag map[string]bool,
+	pendingFlags map[string]bool,
+	afterModSeq map[string]uint64,
+) (map[string]uint64, bool) {
+	if !srcSelected {
+		var opts *imap.SelectOptions
+		if condstore {
+			opts = &imap.SelectOptions{CondStore: true}
+		}
+		sel, err := c.Select(srcImapName, opts).Wait()
+		if err != nil {
+			return nil, false
+		}
+		if int64(sel.UIDValidity) != uidValidity {
+			return nil, true
+		}
+	}
+	var candidateUIDs []imap.UID
+	for _, it := range items {
+		if pendingFlags[it.MessageID] {
+			continue
+		}
+		if (preSeen[it.MessageID] && !it.Unseen && it.Seen && it.WasUnread) ||
+			(preUnflag[it.MessageID] && it.Unflag && it.WasFlagged) {
+			candidateUIDs = append(candidateUIDs, imap.UID(it.UID))
+		}
+	}
+	if len(candidateUIDs) == 0 {
+		return nil, true
+	}
+	present, err := presentUIDs(c, candidateUIDs)
+	if err != nil {
+		return nil, false
+	}
+	var delSeenSet, addFlaggedSet imap.UIDSet
+	var restoredUIDs []imap.UID
+	for _, it := range items {
+		if pendingFlags[it.MessageID] {
+			continue
+		}
+		uid := imap.UID(it.UID)
+		if !present[uid] {
+			continue
+		}
+		touched := false
+		if preSeen[it.MessageID] && !it.Unseen && it.Seen && it.WasUnread {
+			delSeenSet.AddNum(uid)
+			touched = true
+		}
+		if preUnflag[it.MessageID] && it.Unflag && it.WasFlagged {
+			addFlaggedSet.AddNum(uid)
+			touched = true
+		}
+		if touched {
+			restoredUIDs = append(restoredUIDs, uid)
+		}
+	}
+	var preRestoreModSeqs map[imap.UID]uint64
+	if condstore && len(restoredUIDs) > 0 {
+		if ms, err := fetchModSeqs(c, restoredUIDs); err == nil {
+			preRestoreModSeqs = ms
+		}
+	}
+	if len(delSeenSet) > 0 {
+		if err := c.Store(delSeenSet, &imap.StoreFlags{Op: imap.StoreFlagsDel, Silent: true, Flags: []imap.Flag{imap.FlagSeen}}, nil).Close(); err != nil {
+			return nil, false
+		}
+	}
+	if len(addFlaggedSet) > 0 {
+		if err := c.Store(addFlaggedSet, &imap.StoreFlags{Op: imap.StoreFlagsAdd, Silent: true, Flags: []imap.Flag{imap.FlagFlagged}}, nil).Close(); err != nil {
+			return nil, false
+		}
+	}
+	var restoredModSeq map[string]uint64
+	if condstore && len(restoredUIDs) > 0 && preRestoreModSeqs != nil {
+		if modseqs, err := fetchModSeqs(c, restoredUIDs); err == nil {
+			restoredModSeq = make(map[string]uint64, len(restoredUIDs))
+			for _, it := range items {
+				uid := imap.UID(it.UID)
+				after := afterModSeq[it.MessageID]
+				if after > 0 && preRestoreModSeqs[uid] == after {
+					if ms := modseqs[uid]; ms > 0 {
+						restoredModSeq[it.MessageID] = ms
+					}
+				}
+			}
+		}
+	}
+	return restoredModSeq, true
+}
+
+// restorePreFlaggedSource opens a fresh session to roll back pre-move source
+// flags when the failing attempt's connection was closed or never opened.
+func (s *Service) restorePreFlaggedSource(ctx context.Context, ws string, p moveJobPayload, preSeen, preUnflag map[string]bool, afterModSeq map[string]uint64) map[string]uint64 {
+	restoreCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	pendingFlags, err := pendingFlagWritesTx(restoreCtx, s.store.Queries(), ws)
+	if err != nil {
+		pendingFlags = nil
+	}
+	if !hasRestorablePreFlags(p.Items, preSeen, preUnflag, pendingFlags) {
+		return nil
+	}
+	src, err := s.store.Queries().GetMailFolder(restoreCtx, sqlcgen.GetMailFolderParams{WorkspaceID: ws, ID: p.SourceFolderID})
+	if err != nil {
+		return nil
+	}
+	sess, _, closeFn, err := s.openTriageSession(restoreCtx, ws, p.AccountID)
+	if err != nil || sess == nil {
+		return nil
+	}
+	defer closeFn()
+	condstore := sess.client.Caps().Has(imap.CapCondStore)
+	restored, _ := restorePreFlaggedOnConn(sess.client, src.ImapName, p.UIDValidity, false, condstore, p.Items, preSeen, preUnflag, pendingFlags, afterModSeq)
+	return restored
 }
 
 // applySeenInDest updates the \Seen and \Flagged flags of moved messages
@@ -894,6 +1243,19 @@ func (s *Service) settleMove(
 	restore bool,
 	complete func(context.Context, *sqlcgen.Queries, json.RawMessage) error,
 ) error {
+	return s.settleMoveWithMeta(ctx, ws, p, mapped, preMoveModSeq, nil, restore, complete)
+}
+
+func (s *Service) settleMoveWithMeta(
+	ctx context.Context,
+	ws string,
+	p moveJobPayload,
+	mapped map[string]destLoc,
+	preMoveModSeq map[string]uint64,
+	meta *moveFlagMeta,
+	restore bool,
+	complete func(context.Context, *sqlcgen.Queries, json.RawMessage) error,
+) error {
 	nowStr := db.FormatTime(s.clock.Now().UTC())
 	touched := map[string]map[string]bool{p.AccountID: {p.SourceFolderID: true, p.DestFolderID: true}}
 	var last wsync.Change
@@ -927,6 +1289,7 @@ func (s *Service) settleMove(
 				return err
 			}
 		}
+		var touchedThreads []string
 		for _, it := range p.Items {
 			row, err := q.GetMailMessage(ctx, sqlcgen.GetMailMessageParams{WorkspaceID: ws, ID: it.MessageID})
 			if errors.Is(err, sql.ErrNoRows) {
@@ -937,6 +1300,9 @@ func (s *Service) settleMove(
 			}
 			if row.FolderID != p.DestFolderID || row.Uidvalidity != 0 || row.Uid != it.PlaceholderUID {
 				continue // Settled by an earlier attempt.
+			}
+			if row.ThreadID != "" {
+				touchedThreads = append(touchedThreads, row.ThreadID)
 			}
 			to := sqlcgen.SettleMailMessageMoveParams{
 				UpdatedAt:       nowStr,
@@ -949,13 +1315,21 @@ func (s *Service) settleMove(
 			}
 			if loc, ok := mapped[it.MessageID]; ok {
 				to.FolderID, to.Uidvalidity, to.Uid, to.Modseq = p.DestFolderID, int64(loc.uidValidity), int64(loc.uid), int64(loc.modSeq)
+				fromKnown := row.PreMoveModseq
+				if meta != nil && row.PreMoveModseq > 0 {
+					before := int64(meta.beforeModSeq[it.MessageID])
+					after := int64(meta.afterModSeq[it.MessageID])
+					if before > 0 && before <= row.PreMoveModseq && after > fromKnown {
+						fromKnown = after
+					}
+				}
 				preMod := int64(preMoveModSeq[it.MessageID])
-				if preMod > 0 || loc.modSeq > 0 || row.PreMoveModseq > 0 {
+				if preMod > 0 || loc.modSeq > 0 || fromKnown > 0 {
 					to.MoveModseqJson = appendMoveModSeqHop(row.MoveModseqJson, moveModSeqHop{
 						FromFolderID:    p.SourceFolderID,
 						FromUIDValidity: p.UIDValidity,
 						FromUID:         it.UID,
-						FromKnownModSeq: row.PreMoveModseq,
+						FromKnownModSeq: fromKnown,
 						PreMoveModSeq:   preMod,
 						DestFolderID:    p.DestFolderID,
 						DestUIDValidity: int64(loc.uidValidity),
@@ -964,7 +1338,15 @@ func (s *Service) settleMove(
 					})
 				}
 			} else if restore {
-				to.FolderID, to.Uidvalidity, to.Uid, to.Modseq = p.SourceFolderID, p.UIDValidity, it.UID, row.PreMoveModseq
+				restoredMod := row.PreMoveModseq
+				if meta != nil && row.PreMoveModseq > 0 {
+					before := int64(meta.beforeModSeq[it.MessageID])
+					postRestore := int64(meta.restoredModSeq[it.MessageID])
+					if before > 0 && before <= row.PreMoveModseq && postRestore > restoredMod {
+						restoredMod = postRestore
+					}
+				}
+				to.FolderID, to.Uidvalidity, to.Uid, to.Modseq = p.SourceFolderID, p.UIDValidity, it.UID, restoredMod
 			} else {
 				if err := q.DeleteMailMessageByID(ctx, sqlcgen.DeleteMailMessageByIDParams{WorkspaceID: ws, ID: it.MessageID}); err != nil {
 					return err
@@ -1043,6 +1425,9 @@ func (s *Service) settleMove(
 			if _, err := s.enqueueSyncAccountTx(ctx, q, ws, p.AccountID); err != nil {
 				return err
 			}
+		}
+		if err := syncThreadsDraftBumpTx(ctx, q, ws, touchedThreads); err != nil {
+			return err
 		}
 		if err := refreshTouchedFolders(ctx, q, s.clock, ws, nowStr, touched, func(ch wsync.Change) { last = ch }); err != nil {
 			return err

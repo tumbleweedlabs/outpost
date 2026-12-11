@@ -155,9 +155,21 @@ func TestBirthdayOccurrencesHTTP(t *testing.T) {
 	credential, _ := f.createAppPassword(t, f.aliceCookie, "Calendar client", "")
 	davResp, xml := davRequest(t, f.ti, "PROPFIND", server.Path+"calendars/", "", dav.Username, credential.Password, map[string]string{"Depth": "1"})
 	assertDAVStatus(t, davResp, xml, http.StatusMultiStatus)
-	if strings.Contains(strings.ToLower(xml), "birthday") {
-		t.Fatalf("virtual Birthdays Calendar appeared in DAV: %s", xml)
+	birthdaysHref := server.Path + "calendars/_birthdays/"
+	if !strings.Contains(xml, birthdaysHref) || !strings.Contains(xml, "Birthdays") {
+		t.Fatalf("virtual Birthdays Calendar missing from DAV home by default: %s", xml)
 	}
+	// Turning off calendar_birthdays_dav_exposed hides _birthdays from DAV.
+	resp, body = doJSONReq(t, f.ti, http.MethodPatch, "/api/v1/me/preferences",
+		map[string]bool{"calendar_birthdays_dav_exposed": false}, f.aliceCookie, sameOriginHeaders(f.ti))
+	assertAccountStatus(t, resp, body, 200, "")
+	davResp, xml = davRequest(t, f.ti, "PROPFIND", server.Path+"calendars/", "", dav.Username, credential.Password, map[string]string{"Depth": "1"})
+	assertDAVStatus(t, davResp, xml, http.StatusMultiStatus)
+	if strings.Contains(xml, birthdaysHref) {
+		t.Fatalf("hidden virtual Birthdays Calendar still appeared in DAV: %s", xml)
+	}
+	davResp, xml = davRequest(t, f.ti, "PROPFIND", birthdaysHref, "", dav.Username, credential.Password, map[string]string{"Depth": "0"})
+	assertDAVStatus(t, davResp, xml, http.StatusNotFound)
 	davResp, json := davRequest(t, f.ti, "GET", birthdaysPath+"?"+range2027, "", dav.Username, credential.Password, nil)
 	assertDAVStatus(t, davResp, json, http.StatusUnauthorized)
 

@@ -191,6 +191,7 @@ func contactResponse(row sqlcgen.Contact) *contactOutput {
 func registerContacts(api huma.API, deps Dependencies) {
 	registerBulkContacts(api, deps)
 	registerAddressBookEdits(api, deps)
+	registerContactsTrash(api, deps)
 	book := contactsOperation("createAddressBook", "POST", booksPath, "Create an Address Book")
 	book.DefaultStatus = 201
 	book.Middlewares = huma.Middlewares{transactionalCreation(deps, false, false)}

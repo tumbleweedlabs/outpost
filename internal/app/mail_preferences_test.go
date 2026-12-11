@@ -36,8 +36,14 @@ func TestMailPreferencesHTTP(t *testing.T) {
 		if prefs.MailUndoSendSeconds != 5 {
 			t.Errorf("MailUndoSendSeconds = %d, want 5", prefs.MailUndoSendSeconds)
 		}
-		if prefs.MailBadgeMode != "count" {
-			t.Errorf("MailBadgeMode = %q, want count", prefs.MailBadgeMode)
+		if prefs.BadgeMode != "dot" {
+			t.Errorf("BadgeMode = %q, want dot", prefs.BadgeMode)
+		}
+		if prefs.MailBadgeMode != "dot" {
+			t.Errorf("MailBadgeMode = %q, want dot", prefs.MailBadgeMode)
+		}
+		if prefs.TasksBadgeMode != "dot" {
+			t.Errorf("TasksBadgeMode = %q, want dot", prefs.TasksBadgeMode)
 		}
 		if prefs.MailTabTitleCount {
 			t.Errorf("MailTabTitleCount = true, want false")
@@ -88,7 +94,7 @@ func TestMailPreferencesHTTP(t *testing.T) {
 		"mail_conversation_grouping": false,
 		"mail_mark_read_delay":       "immediate",
 		"mail_undo_send_seconds":     0,
-		"mail_badge_mode":            "dot",
+		"mail_badge_mode":            "count",
 		"mail_tab_title_count":       true,
 		"mail_desktop_notifications": true,
 		"calendar_default_id":        cal.ID,
@@ -103,7 +109,9 @@ func TestMailPreferencesHTTP(t *testing.T) {
 		updated.MailConversationGrouping ||
 		updated.MailMarkReadDelay != "immediate" ||
 		updated.MailUndoSendSeconds != 0 ||
-		updated.MailBadgeMode != "dot" ||
+		updated.BadgeMode != "count" ||
+		updated.MailBadgeMode != "count" ||
+		updated.TasksBadgeMode != "count" ||
 		!updated.MailTabTitleCount ||
 		!updated.MailDesktopNotifications ||
 		updated.CalendarDefaultID != cal.ID ||
@@ -119,7 +127,7 @@ func TestMailPreferencesHTTP(t *testing.T) {
 		"mail_density":            "compact",
 		"mail_mark_read_delay":    "manual",
 		"mail_undo_send_seconds":  30,
-		"mail_badge_mode":         "off",
+		"badge_mode":              "off",
 		"calendar_default_id":     "",
 		"mail_invite_calendar_id": "",
 		"mail_startup_account_id": "",
@@ -131,7 +139,9 @@ func TestMailPreferencesHTTP(t *testing.T) {
 		updated.MailDensity != "compact" ||
 		updated.MailMarkReadDelay != "manual" ||
 		updated.MailUndoSendSeconds != 30 ||
+		updated.BadgeMode != "off" ||
 		updated.MailBadgeMode != "off" ||
+		updated.TasksBadgeMode != "off" ||
 		updated.CalendarDefaultID != "" ||
 		updated.MailInviteCalendarID != "" ||
 		updated.MailStartupAccountID != "" {
@@ -148,13 +158,17 @@ func TestMailPreferencesHTTP(t *testing.T) {
 		t.Fatalf("MailUndoSendSeconds = %d, want 10", got)
 	}
 
-	// Invalid enum / undo values are rejected with 422.
+	// Invalid enum / undo / conflicting badge mode values are rejected with 422.
 	for name, payload := range map[string]map[string]any{
-		"bad layout":     {"mail_layout": "three_column"},
-		"bad density":    {"mail_density": "spacious"},
-		"bad read delay": {"mail_mark_read_delay": "5s"},
-		"bad undo delay": {"mail_undo_send_seconds": 15},
-		"bad badge mode": {"mail_badge_mode": "number"},
+		"bad layout":                  {"mail_layout": "three_column"},
+		"bad density":                 {"mail_density": "spacious"},
+		"bad read delay":              {"mail_mark_read_delay": "5s"},
+		"bad undo delay":              {"mail_undo_send_seconds": 15},
+		"bad badge mode":              {"mail_badge_mode": "number"},
+		"bad unified badge mode":      {"badge_mode": "number"},
+		"conflicting badge and mail":  {"badge_mode": "dot", "mail_badge_mode": "count"},
+		"conflicting badge and tasks": {"badge_mode": "off", "tasks_badge_mode": "dot"},
+		"conflicting mail and tasks":  {"mail_badge_mode": "count", "tasks_badge_mode": "off"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			resp, body := doJSONReq(t, f.ti, http.MethodPatch, path, payload, f.aliceCookie, sameOriginHeaders(f.ti))

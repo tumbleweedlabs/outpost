@@ -41,6 +41,7 @@ type ProviderOutbox interface {
 	OnEventUpsertTx(ctx context.Context, q *sqlcgen.Queries, event sqlcgen.CalendarEvent) error
 	OnEventDeleteTx(ctx context.Context, q *sqlcgen.Queries, event sqlcgen.CalendarEvent) error
 	EventSyncStateTx(ctx context.Context, q *sqlcgen.Queries, workspaceID, eventID string) (state, detail string, err error)
+	HasPendingEventDeleteTx(ctx context.Context, q *sqlcgen.Queries, workspaceID, calendarID, eventID string) (bool, error)
 }
 
 // NopProviderOutbox is an explicit no-op ProviderOutbox for callers and tests
@@ -59,6 +60,10 @@ func (NopProviderOutbox) EventSyncStateTx(context.Context, *sqlcgen.Queries, str
 	return "", "", nil
 }
 
+func (NopProviderOutbox) HasPendingEventDeleteTx(context.Context, *sqlcgen.Queries, string, string, string) (bool, error) {
+	return false, nil
+}
+
 // InvitationSender identifies a validated Sending Identity for organizer iMIP
 // emails.
 type InvitationSender struct {
@@ -68,8 +73,9 @@ type InvitationSender struct {
 	ReplyTo    []Party
 }
 
-// OrganizerMessage is an organizer's iMIP REQUEST or CANCEL to queue in the
-// Mail Outbox inside the event write transaction.
+// OrganizerMessage is a Calendar iMIP REQUEST, CANCEL, COUNTER or
+// DECLINECOUNTER to queue in the Mail Outbox inside the event write
+// transaction.
 type OrganizerMessage struct {
 	WorkspaceID    string
 	Sender         InvitationSender
@@ -78,6 +84,8 @@ type OrganizerMessage struct {
 	Intro          string
 	Calendar       []byte
 	Method         string
+	InReplyTo      string
+	References     []string
 	IdempotencyKey string
 }
 

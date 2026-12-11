@@ -13,8 +13,8 @@ import { NoteContextMenu, NoteMenuButton, type NoteMenuActions } from './note-ac
 
 const NotePreviewText = lazy(() => import('./note-preview'));
 
-/** What the folders pane shows: every note, or one folder's own notes. */
-export type NotesView = { kind: 'all' } | { kind: 'folder'; folder: NoteFolder };
+/** What the folders pane shows: every note, pinned notes, or one folder's own notes. */
+export type NotesView = { kind: 'all' } | { kind: 'pinned' } | { kind: 'folder'; folder: NoteFolder };
 
 /** A folder node in the Notes sidebar tree, carrying Drive's `has_subfolders` flag when known. */
 export interface TreeNoteFolder extends NoteFolder {
@@ -497,7 +497,7 @@ export function NoteRows({
               <NotePreviewText markdown={note.preview_markdown ?? ''} title={note.title} />
             </Suspense>
           </span>
-          {view.kind === 'all' && <span className="notes-list-folder">
+          {(view.kind === 'all' || view.kind === 'pinned') && <span className="notes-list-folder">
             <Folder size={12} strokeWidth={1.75} aria-hidden="true" /><bdi>{folderName(note.path)}</bdi>
           </span>}
         </Link>
@@ -602,14 +602,24 @@ export function NoteRows({
               event.preventDefault();
               remove();
             }}>
-            {pinned.length > 0 ? <>
+            {view.kind === 'pinned' ? (
+              <ul className="notes-list">{notes.map(row)}</ul>
+            ) : pinned.length > 0 ? <>
               <NoteGroup id="notes-group-pinned" label="Pinned">{pinned.map(row)}</NoteGroup>
               {others.length > 0 && <NoteGroup id="notes-group-others" label="Notes">{others.map(row)}</NoteGroup>}
             </> : <ul className="notes-list">{others.map(row)}</ul>}
           </div>
         </NoteContextMenu>
       )}
-      {notes.length === 0 && <p className="notes-list-status">No notes in this folder</p>}
+      {notes.length === 0 && (
+        view.kind === 'pinned' ? (
+          <p className="notes-list-status" data-testid="notes-pinned-empty">
+            No pinned notes yet. Pin a note to keep it handy here.
+          </p>
+        ) : (
+          <p className="notes-list-status">No notes in this folder</p>
+        )
+      )}
       {hasNextPage && <button type="button" className="secondary-button notes-list-more" disabled={isFetchingNextPage}
         onClick={fetchNextPage}>{isFetchingNextPage ? 'Loading…' : 'Load more notes'}</button>}
     </>

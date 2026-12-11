@@ -80,4 +80,64 @@ describe('Mail Add to calendar seed', () => {
     expect(JSON.stringify(seed)).not.toContain('Confidential body');
     expect(JSON.stringify(seed)).not.toContain('http');
   });
+
+  it('merges inferred calendar suggestion fields while keeping description empty', () => {
+    const timedSeed = buildMailCalendarSeed(
+      {
+        id: 'msg_timed',
+        subject: 'Architecture sync',
+        from: { name: 'Priya Nair', address: 'priya@grove.example' },
+        sent_at: '2026-12-09T15:00:00Z',
+      },
+      {
+        start: '2026-12-15T07:00:00',
+        end: '2026-12-15T08:30:00',
+        timezone: 'America/Los_Angeles',
+        url: 'https://us02web.zoom.us/j/81234567890',
+        url_kind: 'conferencing',
+        location: 'Building 2, Room 305',
+        inferred: true,
+      },
+    );
+    expect(timedSeed).toEqual({
+      title: 'Architecture sync',
+      start: '2026-12-15T07:00:00',
+      end: '2026-12-15T08:30:00',
+      timezone: 'America/Los_Angeles',
+      url: 'https://us02web.zoom.us/j/81234567890',
+      location: 'Building 2, Room 305',
+      inferred: true,
+      linkedEmail: {
+        message_id: 'msg_timed',
+        subject: 'Architecture sync',
+        sender: 'Priya Nair',
+        sent_at: '2026-12-09T15:00:00Z',
+      },
+    });
+    expect(timedSeed.description).toBeUndefined();
+
+    const allDaySeed = buildMailCalendarSeed(
+      { id: 'msg_allday', subject: 'Summit keynote' },
+      {
+        start: '2026-12-20',
+        end: '2026-12-21',
+        all_day: true,
+        timezone: 'America/Los_Angeles',
+        url: 'https://events.example.com/2026-summit',
+        url_kind: 'link',
+        inferred: true,
+      },
+    );
+    expect(allDaySeed.allDay).toBe(true);
+    expect(allDaySeed.timezone).toBeUndefined();
+    expect(allDaySeed.inferred).toBe(true);
+    expect(allDaySeed.description).toBeUndefined();
+
+    const emptySuggestionSeed = buildMailCalendarSeed(
+      { id: 'msg_empty', subject: 'Hello' },
+      { inferred: false },
+    );
+    expect(emptySuggestionSeed.inferred).toBeUndefined();
+    expect(emptySuggestionSeed.start).toBeUndefined();
+  });
 });

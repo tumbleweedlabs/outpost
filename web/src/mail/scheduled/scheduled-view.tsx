@@ -2,8 +2,10 @@ import { useQueryClient } from '@tanstack/react-query';
 import { CalendarClock, FileEdit, Send } from 'lucide-react';
 import { useState, type ReactNode } from 'react';
 import { PillarBar } from '../../shell/pillar-frame';
+import { useDateTimePreferences } from '../../lib/date-time';
 import type { MailAccount } from '../api';
 import { outboxKey, sendNow, undoAndReopen } from '../outbox/outbox';
+import { useCompose } from '../compose/store';
 import { formatScheduledTime } from '../time-presets';
 import { ScheduleMenu } from './schedule-menu';
 import { rescheduleScheduled, scheduledKey, useScheduledMessages, type ScheduledEntry } from './scheduled';
@@ -27,6 +29,7 @@ function ScheduledRow({
   zone: string;
 }) {
   const queryClient = useQueryClient();
+  const dateTimePrefs = useDateTimePreferences(userID);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -58,7 +61,7 @@ function ScheduledRow({
           <span className="scheduled-row-to">{recipients ? `To ${recipients}` : 'No recipients'}</span>
           <span className="scheduled-row-when">
             <CalendarClock size={12} aria-hidden="true" />
-            <time dateTime={item.deliver_at}>Scheduled for {formatScheduledTime(new Date(item.deliver_at), zone)}</time>
+            <time dateTime={item.deliver_at}>Scheduled for {formatScheduledTime(new Date(item.deliver_at), zone, dateTimePrefs)}</time>
           </span>
         </div>
         <span className="scheduled-row-subject">{item.subject || '(no subject)'}</span>
@@ -81,7 +84,12 @@ function ScheduledRow({
           type="button"
           className="secondary-button"
           disabled={busy}
-          onClick={() => void run(() => sendNow(item.id))}
+          onClick={() => void run(async () => {
+            await sendNow(item.id);
+            if (item.calendar_event_state === 'pending') {
+              useCompose.getState().setSending({ kind: 'outbox', outboxID: item.id });
+            }
+          })}
         >
           <Send size={14} aria-hidden="true" />
           <span>Send now</span>

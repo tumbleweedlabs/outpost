@@ -1,5 +1,10 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
+import { resetDateTimePreferencesForTests, setDateTimePreferences } from '../lib/date-time';
 import { buildTaskSnoozePresets } from './snooze-menu';
+
+afterEach(() => {
+  resetDateTimePreferencesForTests();
+});
 
 describe('buildTaskSnoozePresets', () => {
   it('omits Later today for date-only and undated tasks and computes exact date presets', () => {
@@ -115,5 +120,27 @@ describe('buildTaskSnoozePresets', () => {
     });
     const nextMonth = presets.find((p) => p.id === 'next_month');
     expect(nextMonth?.dueDate).toBe('2026-02-28');
+  });
+
+  it('formats preset hints using dateFormat and timeFormat preferences', () => {
+    const dmy = buildTaskSnoozePresets({
+      today: '2026-12-06',
+      now: new Date('2026-12-06T12:00:00Z'),
+      timezone: 'UTC',
+      timeFormat: '24h',
+      dateFormat: 'dmy',
+      taskDueTime: '14:30',
+    });
+    expect(dmy.find((p) => p.id === 'tomorrow')?.hint).toBe('Mon, 7 Dec, 14:30');
+
+    setDateTimePreferences({ dateFormat: 'ymd', timeFormat: '12h' });
+    const ymd = buildTaskSnoozePresets({
+      today: '2026-12-06',
+      now: new Date('2026-12-06T12:00:00Z'),
+      timezone: 'UTC',
+      timeFormat: '12h',
+      taskDueTime: '14:30',
+    });
+    expect(ymd.find((p) => p.id === 'tomorrow')?.hint).toBe('Mon, 2026-12-07, 2:30 PM');
   });
 });

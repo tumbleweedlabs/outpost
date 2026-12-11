@@ -64,7 +64,7 @@ func registerConversationRoutes(deps RouteDeps) {
 		"getMailConversation",
 		http.MethodGet,
 		mailConversationsPath+"/{id}",
-		"Get every message of a mail conversation once, newest first",
+		"Get every non-draft message of a mail conversation once and its linked drafts, newest first",
 	), func(ctx context.Context, in *getMailConversationInput) (*getMailConversationOutput, error) {
 		svc, principal, err := requireMailService(ctx, deps)
 		if err != nil {

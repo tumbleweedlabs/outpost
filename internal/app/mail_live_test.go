@@ -561,11 +561,12 @@ func TestMailLiveBadgeCountsIsolationAndLifecycleHTTP(t *testing.T) {
 
 	f := newIsolationFixture(t, testutil.WithProviderNetwork(fake.ProviderNetwork(true, "imap.example.test")))
 
-	// 1. Verify default live-mail notification/badge preferences: badge count,
+	// 1. Verify default live-mail notification/badge preferences: badge dot,
 	// tab title off, desktop notifications off by default.
 	resp, body := doJSONReq(t, f.ti, http.MethodGet, "/api/v1/me/preferences", nil, f.aliceCookie, nil)
 	assertAccountStatus(t, resp, body, http.StatusOK, "")
 	var prefs struct {
+		BadgeMode                string `json:"badge_mode"`
 		MailBadgeMode            string `json:"mail_badge_mode"`
 		MailTabTitleCount        bool   `json:"mail_tab_title_count"`
 		MailDesktopNotifications bool   `json:"mail_desktop_notifications"`
@@ -573,7 +574,7 @@ func TestMailLiveBadgeCountsIsolationAndLifecycleHTTP(t *testing.T) {
 	if err := json.Unmarshal(body, &prefs); err != nil {
 		t.Fatalf("decode prefs: %v", err)
 	}
-	if prefs.MailBadgeMode != "count" || prefs.MailTabTitleCount || prefs.MailDesktopNotifications {
+	if prefs.BadgeMode != "dot" || prefs.MailBadgeMode != "dot" || prefs.MailTabTitleCount || prefs.MailDesktopNotifications {
 		t.Fatalf("unexpected default prefs: %+v", prefs)
 	}
 

@@ -8,7 +8,7 @@ import type { MovedMessage } from './undo';
 export type MailMessageAction = components['schemas']['MailMessageActionRequest']['action'];
 
 /** Actions that take the messages out of the folder the User is looking at. */
-export const movingActions: ReadonlySet<MailMessageAction> = new Set(['archive', 'trash', 'delete', 'spam', 'not_spam', 'move']);
+export const movingActions: ReadonlySet<MailMessageAction> = new Set(['archive', 'trash', 'delete', 'spam', 'not_spam', 'move_to_inbox', 'move']);
 
 export interface MailActionRequest {
   action: MailMessageAction;
@@ -60,7 +60,10 @@ export function useMailAction(userID: string) {
     },
     onMutate: async (req) => {
       if (!movingActions.has(req.action)) return;
-      if ((req.action === 'archive' || req.action === 'move') && (req.view === 'all_mail' || req.view === 'flagged')) {
+      if (
+        (req.action === 'archive' || req.action === 'move' || req.action === 'move_to_inbox') &&
+        (req.view === 'all_mail' || req.view === 'flagged')
+      ) {
         return;
       }
       const gone = new Set(req.rowIDs);

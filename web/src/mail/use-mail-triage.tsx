@@ -69,7 +69,7 @@ export function useMailTriage({
   const actionScopeRole = searchActive || selection.kind === 'scheduled'
     ? undefined
     : selection.kind === 'folder'
-      ? selectedFolderRole
+      ? (selectedFolderRole ?? '')
       : selection.id === 'all_inboxes'
         ? 'inbox'
         : selection.id === 'drafts' || selection.id === 'sent' || selection.id === 'snoozed'
@@ -94,36 +94,59 @@ export function useMailTriage({
     () => visibleRows.find((row) => row.id === selectedMessageID) ?? null,
     [visibleRows, selectedMessageID],
   );
-  const activeMessageFolderRole = activeMessage
-    ? folders.find((f) => f.id === activeMessage.folder_id)?.role
+  const activeMessageFolder = activeMessage
+    ? folders.find((f) => f.id === activeMessage.folder_id)
     : undefined;
+  const activeMessageFolderRole = activeMessageFolder ? (activeMessageFolder.role ?? '') : undefined;
   const readerActions = useMemo(() => {
     if (readingConversation) {
       // The conversation reader has its own read toggle, which also keeps the
       // conversation from being marked read again after the delay.
-      const withoutRead = new Set(actions);
+      const base = selectedRow ? allowedActionsForRows([selectedRow]) : actions;
+      const withoutRead = new Set(base);
       withoutRead.delete('mark_read');
       withoutRead.delete('mark_unread');
       return withoutRead;
     }
     const role = activeMessageFolderRole ?? selectedRow?.folderRole ?? actionScopeRole;
     return availableActions(role);
-  }, [readingConversation, actions, activeMessageFolderRole, selectedRow?.folderRole, actionScopeRole]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [readingConversation, actions, activeMessageFolderRole, selectedRow, actionScopeRole]);
 
   const selectedRows = rowSelection.selectedItems;
   const selecting = rowSelection.bulkActive;
 
   function allowedActionsForRows(rows: ListRow[]): ReadonlySet<MailMessageAction> {
-    if (!searchActive || rows.length === 0) return actions;
-    const roles = new Set(rows.map((row) => row.folderRole ?? ''));
-    if (roles.size === 1) {
-      const [onlyRole] = roles;
-      if (onlyRole === 'trash' || onlyRole === 'spam' || onlyRole === 'archive' || onlyRole === 'sent' || onlyRole === 'drafts') {
+    if (actionScopeRole !== undefined || rows.length === 0) return actions;
+    const knownRoles = rows.map((row) => row.folderRole);
+    if (knownRoles.every((role): role is string => role !== undefined)) {
+      const roles = new Set(knownRoles);
+      if (roles.size === 1) {
+        const [onlyRole] = roles;
         return availableActions(onlyRole);
       }
+      if (knownRoles.every((role) => role === 'trash' || role === 'spam')) {
+        const mixed = new Set<MailMessageAction>(['mark_read', 'mark_unread', 'flag', 'unflag', 'pin', 'unpin', 'trash', 'delete']);
+        if (knownRoles.some((role) => role === 'trash')) mixed.add('move_to_inbox');
+        return mixed;
+      }
+      const base = new Set(actions);
+      if (!knownRoles.some((role) => role === 'trash' || role === 'archive' || role === '')) {
+        base.delete('move_to_inbox');
+      }
+      if (!knownRoles.some((role) => role !== 'archive' && role !== 'sent' && role !== 'drafts' && role !== 'spam')) {
+        base.delete('archive');
+      }
+      if (!knownRoles.some((role) => role !== 'spam' && role !== 'sent' && role !== 'drafts')) {
+        base.delete('spam');
+      }
+      return base;
     }
-    if (rows.every((row) => row.folderRole === 'trash' || row.folderRole === 'spam')) {
-      return new Set<MailMessageAction>(['mark_read', 'mark_unread', 'flag', 'unflag', 'pin', 'unpin', 'trash', 'delete']);
+    if (rows.every((row) => row.canMoveToInbox !== undefined)) {
+      if (rows.some((row) => row.canMoveToInbox)) return actions;
+      const next = new Set(actions);
+      next.delete('move_to_inbox');
+      return next;
     }
     return actions;
   }
@@ -131,7 +154,7 @@ export function useMailTriage({
   const bulkActions = useMemo(
     () => allowedActionsForRows(selectedRows),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [searchActive, actions, selectedRows],
+    [actionScopeRole, actions, selectedRows],
   );
 
   /** The selected rows, or the open row when nothing is selected. */
@@ -248,7 +271,18 @@ export function useMailTriage({
     }
     const ids = rows.map((row) => row.id);
     const before = undoPoint(ids);
-    if (movingActions.has(action)) leaveRows(ids);
+    const staysInMixedList =
+      !searchActive &&
+      selection.kind === 'unified' &&
+      (selection.id === 'all_mail' || selection.id === 'flagged') &&
+      action === 'move_to_inbox';
+    if (movingActions.has(action)) {
+      if (staysInMixedList) {
+        if (selecting) rowSelection.clear();
+      } else {
+        leaveRows(ids);
+      }
+    }
     mailAction.mutateAsync({
       action,
       rowIDs: ids,

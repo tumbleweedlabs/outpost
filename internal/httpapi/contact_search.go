@@ -27,6 +27,8 @@ type contactSearchHit struct {
 	NameHighlight fts.HighlightedText  `json:"name_highlight"`
 	Snippet       *fts.HighlightedText `json:"snippet,omitempty"`
 	Emails        []string             `json:"emails" nullable:"false" doc:"The Contact's usable email addresses in card order, without duplicates."`
+	Trashed       bool                 `json:"trashed,omitempty" doc:"True when this match came from Contacts Trash (via in:trash)."`
+	DeletedAt     string               `json:"deleted_at,omitempty" doc:"UTC timestamp when the Contact was moved to Trash."`
 }
 
 type contactSearchResults struct {
@@ -69,6 +71,8 @@ func contactSearchResultsFromDomain(res contacts.SearchResults) contactSearchRes
 			NameHighlight: hit.NameHighlight,
 			Snippet:       hit.Snippet,
 			Emails:        hit.Emails,
+			Trashed:       hit.Trashed,
+			DeletedAt:     hit.DeletedAt,
 		})
 	}
 	return contactSearchResults{

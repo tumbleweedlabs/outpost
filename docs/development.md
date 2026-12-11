@@ -45,7 +45,7 @@ The container image bundles FFmpeg, libvips with the libheif/libde265 HEIC decod
 
 ## Verification and testing
 
-Use the Go version in `go.mod` (`1.27.4`) and Node 26. From a checkout or worktree, run:
+Use the Go version in `go.mod` (`1.27.5`) and Node 26. From a checkout or worktree, run:
 
 ```sh
 make preflight-setup   # first use and after web/package-lock.json changes

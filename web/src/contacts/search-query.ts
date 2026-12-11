@@ -8,11 +8,12 @@ export async function searchContactsRequest(query: SearchQuery, signal: AbortSig
   return requireData(await apiClient.GET('/api/v1/contacts/search', { params: { query }, signal }));
 }
 
-export function validateContactSearch({ contact, q, books, reveal }: Record<string, unknown>): {
+export function validateContactSearch({ contact, q, books, reveal, view }: Record<string, unknown>): {
   contact?: string;
   q?: string;
   books?: 'all';
   reveal?: '1';
+  view?: 'trash';
 } {
   const query = typeof q === 'number' && Number.isSafeInteger(q) ? String(q) : q;
   return {
@@ -22,5 +23,6 @@ export function validateContactSearch({ contact, q, books, reveal }: Record<stri
     books: books === 'all' ? 'all' : undefined,
     // One-shot flag asking Contacts to switch book/clear group, jump, and highlight the contact.
     reveal: reveal === '1' || reveal === 1 ? '1' : undefined,
+    view: view === 'trash' ? 'trash' : undefined,
   };
 }

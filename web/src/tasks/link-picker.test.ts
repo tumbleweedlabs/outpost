@@ -1,4 +1,5 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
+import { resetDateTimePreferencesForTests, setDateTimePreferences } from '../lib/date-time';
 import type { RecentItem } from '../shell/recent-items';
 import type { TaskLink, WorkspaceSearchResults } from './api/types';
 import {
@@ -6,6 +7,10 @@ import {
   mapRecentItemsToLinkCandidates,
   mapSearchResultsToLinkCandidates,
 } from './link-picker';
+
+afterEach(() => {
+  resetDateTimePreferencesForTests();
+});
 
 describe('link-picker helpers', () => {
   it('formats deleted email snapshots with subject, sender, and date', () => {
@@ -31,6 +36,11 @@ describe('link-picker helpers', () => {
       sender: 'billing@example.com',
     };
     expect(formatDeletedEmailSnapshot(minimalEmail, 'UTC')).toBe('(No subject), billing@example.com');
+
+    setDateTimePreferences({ dateFormat: 'dmy' });
+    expect(formatDeletedEmailSnapshot(emailLink, 'UTC')).toBe('Re: Invoice from Dana, Dana Whitfield, 3 Dec');
+    setDateTimePreferences({ dateFormat: 'ymd' });
+    expect(formatDeletedEmailSnapshot(emailLink, 'UTC')).toBe('Re: Invoice from Dana, Dana Whitfield, 2026-12-03');
   });
 
   it('groups Unified Search results by kind while excluding self and already-linked items', () => {
@@ -182,6 +192,28 @@ describe('link-picker helpers', () => {
     expect(groups.find((g) => g.kind === 'email')?.items.map((i) => i.targetID)).toEqual(['msg_1']);
     expect(groups.find((g) => g.kind === 'file')?.items.map((i) => i.targetID)).toEqual(['itm_file_1']);
     expect(groups.find((g) => g.kind === 'task')?.items.map((i) => i.targetID)).toEqual(['tsk_other']);
+
+    // Event from another year includes the year in the subtitle and honors dateFormat + timezone.
+    const otherYearGroups = mapSearchResultsToLinkCandidates(
+      {
+        ...results,
+        calendar: [
+          {
+            id: 'evt_past',
+            calendar: 'Work',
+            calendar_id: 'cal_1',
+            start: '2024-03-05T02:00:00Z',
+            summary_highlight: { text: 'Past summit', spans: [] },
+          },
+        ],
+      },
+      {
+        filterKind: 'event',
+        timezone: 'America/New_York',
+        dateTimePrefs: { dateFormat: 'dmy', locale: 'en-US' },
+      },
+    );
+    expect(otherYearGroups[0]?.items[0]?.subtitle).toBe('Work · 4 Mar 2024');
   });
 
   it('filters recent items by active kind, self task, and already-linked keys', () => {
