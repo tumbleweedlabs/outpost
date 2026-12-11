@@ -874,4 +874,143 @@
     /* Sticks to the sheet's bottom edge, past the body's end padding. */
     .sheet .calendar-event-actions { margin-block-end: -1rem; inset-block-end: -1rem; }
   }
+
+  /* Calendar Trash navigation and list view */
+  .calendar-trash-nav {
+    margin-block-start: 0.5rem;
+    padding-block-start: 0.5rem;
+    border-block-start: 1px solid var(--border-hairline);
+  }
+  .calendar-trash-nav-btn {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    inline-size: 100%;
+    min-block-size: 2rem;
+    padding: 0.35rem 0.5rem;
+    border-radius: 0.375rem;
+    font-size: 0.875rem;
+    color: var(--text-secondary);
+    text-align: start;
+  }
+  .calendar-trash-nav-btn:hover:not(:disabled) {
+    background: var(--bg-hover);
+    color: var(--text-primary);
+  }
+  .calendar-trash-nav-btn[aria-current="page"] {
+    background: var(--accent-soft);
+    color: var(--accent-text);
+    font-weight: 600;
+  }
+  .calendar-trash {
+    max-inline-size: 56rem;
+    padding: 0.5rem 0.75rem 1.5rem;
+  }
+  .calendar-trash-header {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.75rem;
+    padding-block: 0.25rem 0.75rem;
+    margin-block-end: 0.5rem;
+    border-block-end: 1px solid var(--border-hairline);
+  }
+  .calendar-trash-note {
+    margin: 0;
+    font-size: 0.8125rem;
+    color: var(--text-muted);
+  }
+  .calendar-empty-trash-btn,
+  .calendar-trash-action {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.35rem;
+    min-block-size: 1.75rem;
+    padding: 0.25rem 0.65rem;
+    font-size: 0.8125rem;
+    white-space: nowrap;
+  }
+  .calendar-empty-trash-btn[data-tone="danger"],
+  .calendar-trash-action[data-tone="danger"] {
+    color: var(--status-err);
+  }
+  .calendar-trash-list {
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+  .calendar-trash-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.75rem;
+    padding: 0.65rem 0.5rem;
+    border-block-end: 1px solid var(--border-hairline);
+  }
+  .calendar-trash-row-main {
+    min-inline-size: 0;
+    flex: 1 1 16rem;
+    display: flex;
+    flex-direction: column;
+    gap: 0.2rem;
+  }
+  .calendar-trash-row-title-line {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.45rem;
+  }
+  .calendar-trash-row-title {
+    font-size: 0.875rem;
+    font-weight: 500;
+    color: var(--text-primary);
+    overflow-wrap: anywhere;
+  }
+  .calendar-trash-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.25rem;
+    padding: 0.1rem 0.4rem;
+    border-radius: 999px;
+    border: 1px solid var(--border-hairline);
+    background: var(--bg-subtle);
+    font-size: 0.75rem;
+    color: var(--text-secondary);
+  }
+  .calendar-trash-row-meta {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.25rem 0.75rem;
+    font-size: 0.8125rem;
+    color: var(--text-muted);
+  }
+  .calendar-trash-calendar {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.25rem;
+  }
+  .calendar-trash-actions {
+    flex: none;
+    display: flex;
+    align-items: center;
+    gap: 0.4rem;
+  }
+  .calendar-trash-empty {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 0.5rem;
+    padding: 3rem 1rem;
+    text-align: center;
+    color: var(--text-muted);
+  }
+  .calendar-trash-load-more {
+    display: flex;
+    justify-content: center;
+    padding-block-start: 1rem;
+  }
 }

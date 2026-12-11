@@ -1,5 +1,5 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query';
-import { BookUser, Check, Ellipsis, Plus } from 'lucide-react';
+import { BookUser, Check, Ellipsis, Plus, Trash2 } from 'lucide-react';
 import { useId, useRef, useState, type FormEvent } from 'react';
 import { apiClient } from '../api/client';
 import { newIdempotencyKey } from '../api/idempotency';
@@ -24,11 +24,12 @@ export function contactCount(n: number) {
 // AddressBookSidebar lists the Address Books with their counts. The open
 // book shows its Groups under it. Each book's ⋯ menu holds the actions that
 // used to sit open in the sidebar: rename, DAV visibility, export, delete.
-export function AddressBookSidebar({ userID, books, activeBook, groupID, busy, suppressContextTouch = false, drop, moreBooks, select, addMembers, created, deleted }: {
+export function AddressBookSidebar({ userID, books, activeBook, groupID, trashActive = false, busy, suppressContextTouch = false, drop, moreBooks, select, selectTrash, addMembers, created, deleted }: {
   userID: string;
   books: AddressBook[];
   activeBook: string;
   groupID: string;
+  trashActive?: boolean;
   busy: boolean;
   /** Suppresses right-click menus on touch/phone surfaces where ⋯ is always visible. */
   suppressContextTouch?: boolean;
@@ -36,6 +37,7 @@ export function AddressBookSidebar({ userID, books, activeBook, groupID, busy, s
   moreBooks?: { load: () => void; pending: boolean };
   /** Opens a book, or one of its Groups. */
   select: (groupID: string, bookID: string) => void;
+  selectTrash: () => void;
   addMembers: (groupID: string) => void;
   created: (bookID: string) => void;
   deleted: (bookID: string) => void;
@@ -135,7 +137,7 @@ export function AddressBookSidebar({ userID, books, activeBook, groupID, busy, s
         >
           <ul className="contacts-nav-list">
             {books.map((book) => {
-              const open = book.id === activeBook;
+              const open = !trashActive && book.id === activeBook;
               const count = Math.max(0, book.contact_count - heldCount('book:' + book.id));
               return (
                 <li key={book.id}>
@@ -170,6 +172,19 @@ export function AddressBookSidebar({ userID, books, activeBook, groupID, busy, s
           </ul>
         </ContextMenu>
       </nav>
+      <div className="contacts-trash-nav">
+        <button
+          type="button"
+          className="contacts-nav-item"
+          data-testid="contacts-trash-nav"
+          aria-current={trashActive ? 'true' : undefined}
+          disabled={busy}
+          onClick={selectTrash}
+        >
+          <Trash2 size={16} strokeWidth={1.5} aria-hidden="true" />
+          <span className="contacts-nav-label">Trash</span>
+        </button>
+      </div>
       {moreBooks && <button type="button" className="secondary-button" disabled={moreBooks.pending} onClick={moreBooks.load}>More Address Books</button>}
       {dialog && dialog.kind !== 'delete' && <BookNameDialog userID={userID} book={dialog.kind === 'rename' ? dialog.book : undefined}
         close={() => setDialog(undefined)} saved={(book) => {

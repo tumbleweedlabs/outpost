@@ -189,3 +189,94 @@ func TestReindexTasksSearch(t *testing.T) {
 		t.Fatalf("tasks_fts count after rebuild = %d (err=%v), want 3", ftsCount, err)
 	}
 }
+
+func TestReindexCalendarAndContactsTrashSearch(t *testing.T) {
+	ctx := t.Context()
+
+	store, err := db.Open(ctx, db.OpenOptions{DataDir: t.TempDir()})
+	if err != nil {
+		t.Fatalf("db.Open: %v", err)
+	}
+	defer store.Close()
+	if err := store.Migrate(ctx); err != nil {
+		t.Fatalf("store.Migrate: %v", err)
+	}
+
+	db.RegisterCalendarSearchDocuments(func(raw string) (string, error) {
+		return `[{"Source":"","Start":"2027-03-16T09:00:00Z","Summary":"Trashed Standup","Location":"Room 4","Attendees":"","Description":"Agenda notes"}]`, nil
+	})
+	db.RegisterContactSearchFields(func(card string) (string, error) {
+		return `{"Name":"Ada Lovelace","Aliases":"","Emails":"ada@example.test","Phones":"","OrgTitle":"Math","Categories":"","Notes":"Analytical Engine"}`, nil
+	})
+	t.Cleanup(func() {
+		db.RegisterCalendarSearchDocuments(nil)
+		db.RegisterContactSearchFields(nil)
+	})
+
+	now := "2026-12-01T12:00:00.000000Z"
+	wsID := "ws_01965f00-0000-7000-8000-000000000099"
+	userID := "usr_01965f00-0000-7000-8000-000000000099"
+	calID := "cal_01965f00-0000-7000-8000-000000000099"
+	evtID := "evt_01965f00-0000-7000-8000-000000000099"
+	bookID := "abk_01965f00-0000-7000-8000-000000000099"
+	cntID := "cnt_01965f00-0000-7000-8000-000000000099"
+
+	exec := func(query string, args ...any) {
+		t.Helper()
+		if _, err := store.Writer().ExecContext(ctx, query, args...); err != nil {
+			t.Fatalf("exec %q: %v", query, err)
+		}
+	}
+
+	exec(`INSERT INTO users (id, email, username, display_name, password_hash, is_admin, status, storage_slug, created_at, updated_at)
+		VALUES (?, 'trash@example.test', 'trashuser', 'Trash User', 'hash', 0, 'active', 'trashuser', ?, ?)`, userID, now, now)
+	exec(`INSERT INTO workspaces (id, user_id, created_at) VALUES (?, ?, ?)`, wsID, userID, now)
+	exec(`INSERT INTO calendars (id, workspace_id, slug, name, color) VALUES (?, ?, 'personal', 'Personal', '#2563eb')`, calID, wsID)
+	exec(`INSERT INTO calendar_event_trash (id, workspace_id, calendar_id, uid, ical, summary, starts_at, deleted_at)
+		VALUES (?, ?, ?, 'uid-trashed-1', 'BEGIN:VCALENDAR\r\nEND:VCALENDAR\r\n', 'Trashed Standup', '2027-03-16T09:00:00Z', ?)`,
+		evtID, wsID, calID, now)
+	exec(`INSERT INTO address_books (id, workspace_id, name, slug) VALUES (?, ?, 'Personal', 'personal')`, bookID, wsID)
+	exec(`INSERT INTO contact_trash (id, workspace_id, address_book_id, uid, first_name, last_name, card, groups_json, groups_text, deleted_at)
+		VALUES (?, ?, ?, 'uid-cnt-1', 'Ada', 'Lovelace', 'BEGIN:VCARD\r\nVERSION:3.0\r\nFN:Ada Lovelace\r\nEND:VCARD\r\n', '[]', 'Family', ?)`,
+		cntID, wsID, bookID, now)
+
+	// Wipe both trash FTS tables and plant orphan rows to verify full rebuild + orphan sweep.
+	exec(`DELETE FROM calendar_trash_fts`)
+	exec(`INSERT INTO calendar_trash_fts (ws_token, event_token, event_id, recurrence_id, starts_at, summary, location, attendees, description)
+		VALUES (?, 'evtorphan', 'evt_orphan', '', '', 'Ghost Event', '', '', '')`, fts.WorkspaceToken(wsID))
+	exec(`DELETE FROM contact_trash_fts`)
+	exec(`INSERT INTO contact_trash_fts (ws_token, contact_token, contact_id, display_name, aliases, emails, phones, org_title, "groups", categories, notes)
+		VALUES (?, 'cntorphan', 'cnt_orphan', 'Ghost Contact', '', '', '', '', '', '', '')`, fts.WorkspaceToken(wsID))
+
+	calIndexed, err := db.ReindexCalendarSearch(ctx, store, nil)
+	if err != nil {
+		t.Fatalf("ReindexCalendarSearch: %v", err)
+	}
+	if calIndexed != 1 {
+		t.Fatalf("ReindexCalendarSearch count = %d, want 1", calIndexed)
+	}
+	var calTrashFTS int64
+	if err := store.Reader().QueryRowContext(ctx, `SELECT COUNT(*) FROM calendar_trash_fts WHERE event_id = ?`, evtID).Scan(&calTrashFTS); err != nil || calTrashFTS != 1 {
+		t.Fatalf("calendar_trash_fts count for %s = %d (err=%v), want 1", evtID, calTrashFTS, err)
+	}
+	var calTrashOrphan int64
+	if err := store.Reader().QueryRowContext(ctx, `SELECT COUNT(*) FROM calendar_trash_fts WHERE event_id = 'evt_orphan'`).Scan(&calTrashOrphan); err != nil || calTrashOrphan != 0 {
+		t.Fatalf("calendar_trash_fts orphan count = %d (err=%v), want 0", calTrashOrphan, err)
+	}
+
+	cntIndexed, err := db.ReindexContactsSearch(ctx, store, nil)
+	if err != nil {
+		t.Fatalf("ReindexContactsSearch: %v", err)
+	}
+	if cntIndexed != 1 {
+		t.Fatalf("ReindexContactsSearch count = %d, want 1", cntIndexed)
+	}
+	var cntTrashFTS int64
+	if err := store.Reader().QueryRowContext(ctx, `SELECT COUNT(*) FROM contact_trash_fts WHERE contact_id = ? AND "groups" = 'Family'`, cntID).Scan(&cntTrashFTS); err != nil || cntTrashFTS != 1 {
+		t.Fatalf("contact_trash_fts count for %s = %d (err=%v), want 1", cntID, cntTrashFTS, err)
+	}
+	var cntTrashOrphan int64
+	if err := store.Reader().QueryRowContext(ctx, `SELECT COUNT(*) FROM contact_trash_fts WHERE contact_id = 'cnt_orphan'`).Scan(&cntTrashOrphan); err != nil || cntTrashOrphan != 0 {
+		t.Fatalf("contact_trash_fts orphan count = %d (err=%v), want 0", cntTrashOrphan, err)
+	}
+}

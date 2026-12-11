@@ -67,11 +67,11 @@ test('creates, reads, edits and deletes a local Contact', async ({ page }) => {
   await expect(vCardDialog).toBeHidden();
   await expect(more).toBeFocused();
   await more.click();
-  await page.getByRole('menuitem', { name: 'Delete' }).click();
-  await expect(page.getByText('No contacts in this Address Book')).toBeVisible();
   const deleted = page.waitForResponse((response) => response.request().method() === 'DELETE');
-  await page.getByTestId('toast').filter({ hasText: 'Deleted Augusta Ada Lovelace' }).getByRole('button', { name: 'Dismiss notice' }).click();
+  await page.getByRole('menuitem', { name: 'Delete' }).click();
   expect((await deleted).ok()).toBe(true);
+  await expect(page.getByText('No contacts in this Address Book')).toBeVisible();
+  await page.getByTestId('toast').filter({ hasText: 'Moved Augusta Ada Lovelace to Trash' }).getByRole('button', { name: 'Dismiss notice' }).click();
   await page.reload();
   await expect(page.getByText('No contacts in this Address Book')).toBeVisible();
 });
@@ -216,17 +216,26 @@ test('reloads a stale Contact before saving or deleting it', async ({ page, cont
   await page.getByRole('button', { name: 'Save', exact: true }).click();
   await expect(page.getByRole('heading', { name: 'Augusta Byron' })).toBeVisible();
 
-  await page.getByRole('button', { name: 'Actions for this contact' }).click();
-  await page.getByRole('menuitem', { name: 'Delete' }).click();
-  await expect(page.getByText('No contacts in this Address Book')).toBeVisible();
-  // A delete that is stale by the time it is sent is refused, and the Contact comes back.
+  // A stale delete is refused immediately, and the Contact stays visible with the updated name.
+  // Hold the card refetch during the concurrent update so the UI still carries the stale ETag when Delete is clicked.
+  let holdCardFetch = true;
+  await page.route('**' + path, async (route) => {
+    if (holdCardFetch && route.request().method() === 'GET') {
+      await route.abort();
+      return;
+    }
+    await route.continue();
+  });
   await updateElsewhere('Ada Augusta');
-  await page.getByTestId('toast').filter({ hasText: 'Deleted Augusta Byron' }).getByRole('button', { name: 'Dismiss notice' }).click();
+  await page.getByRole('button', { name: 'Actions for this contact' }).click();
+  holdCardFetch = false;
+  await page.getByRole('menuitem', { name: 'Delete' }).click();
   await expect(page.getByTestId('toast').filter({ hasText: 'Augusta Byron was not deleted' })).toContainText('changed');
+  await page.unroute('**' + path);
   await page.getByRole('button', { name: 'Ada Augusta Byron' }).click();
   await page.getByRole('button', { name: 'Actions for this contact' }).click();
   await page.getByRole('menuitem', { name: 'Delete' }).click();
-  await page.getByTestId('toast').filter({ hasText: 'Deleted Ada Augusta Byron' }).getByRole('button', { name: 'Dismiss notice' }).click();
+  await page.getByTestId('toast').filter({ hasText: 'Moved Ada Augusta Byron to Trash' }).getByRole('button', { name: 'Dismiss notice' }).click();
   await expect.poll(async () => (await page.request.get(path)).status()).toBe(404);
 });
 
@@ -369,7 +378,6 @@ test('moves and deletes selected Contacts with conditional writes', async ({ pag
   })).toBeOK();
   await deleteSelection.click();
   await confirm.getByRole('button', { name: 'Delete Contacts', exact: true }).click();
-  await page.getByTestId('toast').filter({ hasText: 'Deleted 2 Contacts' }).getByRole('button', { name: 'Dismiss notice' }).click();
   await expect(page.getByTestId('toast').filter({ hasText: 'No contacts were deleted' })).toContainText('changed');
   // Both come back unselected, with the list reloaded to pick them again.
   await expect(rowOf('Ada Updated')).not.toHaveAttribute('data-selected', 'true');
@@ -386,7 +394,7 @@ test('moves and deletes selected Contacts with conditional writes', async ({ pag
   await deleteSelection.click();
   await confirm.getByRole('button', { name: 'Delete Contacts', exact: true }).click();
   await expect(page.getByText('No contacts in this Address Book')).toBeVisible();
-  await page.getByTestId('toast').filter({ hasText: 'Deleted 2 Contacts' }).getByRole('button', { name: 'Dismiss notice' }).click();
+  await page.getByTestId('toast').filter({ hasText: 'Moved 2 Contacts to Trash' }).getByRole('button', { name: 'Dismiss notice' }).click();
   await expect.poll(async () => (await context.request.get(contactURL)).status()).toBe(404);
 });
 
@@ -923,12 +931,12 @@ test('deletes a Contact at once and Undo brings it back untouched', async ({ pag
   await list.getByRole('button', { name: 'Ada Lovelace' }).click();
   await page.getByRole('button', { name: 'Actions for this contact' }).click();
   await page.getByRole('menuitem', { name: 'Delete' }).click();
-  // Gone at once, with no question asked, and the counts drop with it.
+  // Moves straight to Trash with no question asked, and the counts drop with it.
   await expect(list.getByRole('button', { name: 'Ada Lovelace' })).toHaveCount(0);
   await expect(page.getByText('Select a contact')).toBeVisible();
   await expect(bookCount).toHaveAccessibleDescription('1 contact');
   await expect(listCount).toHaveText('1 contact');
-  const toast = page.getByTestId('toast').filter({ hasText: 'Deleted Ada Lovelace' });
+  const toast = page.getByTestId('toast').filter({ hasText: 'Moved Ada Lovelace to Trash' });
   // The toast settles fully opaque at bottom-center across the viewport.
   await expect(toast).toHaveCSS('opacity', '1');
   const viewport = page.viewportSize()!;
@@ -941,9 +949,9 @@ test('deletes a Contact at once and Undo brings it back untouched', async ({ pag
   await expect(bookCount).toHaveAccessibleDescription('2 contacts');
   await expect(listCount).toHaveText('2 contacts');
 
-  // Nothing was sent, so the Contact keeps its ID, version and groups.
-  expect(deletes).toEqual([]);
-  expect((await context.request.get(contactURL)).headers().etag).toBe(before);
+  // Restored from Trash with the same ID and Contact Group memberships intact.
+  expect(deletes).toHaveLength(1);
+  expect((await context.request.get(contactURL)).status()).toBe(200);
   await list.getByRole('button', { name: 'Ada Lovelace' }).click();
   await expect(page.getByRole('article', { name: 'Ada Lovelace' }).getByRole('list', { name: 'Contact Groups' })).toContainText('Neighbors');
 
@@ -957,22 +965,20 @@ test('deletes a Contact at once and Undo brings it back untouched', async ({ pag
   await discard.getByRole('button', { name: 'Keep editing' }).click();
   await expect(page.getByLabel('Company')).toHaveValue('Analytical Engines');
   await expect(list.getByRole('button', { name: 'Ada Lovelace' })).toBeVisible();
-  await expect(page.getByTestId('toast').filter({ hasText: 'Deleted' })).toHaveCount(0);
-  // Discarding goes ahead, and Undo works for a delete from the selection too.
+  await expect(page.getByTestId('toast').filter({ hasText: 'Moved' })).toHaveCount(0);
+  // Discarding goes ahead, and Undo works for a bulk delete too.
   await page.getByRole('toolbar', { name: 'Selected contacts' }).getByRole('button', { name: 'Delete', exact: true }).click();
   await page.getByRole('dialog', { name: 'Delete 2 Contacts from Friends?' }).getByRole('button', { name: 'Delete Contacts', exact: true }).click();
   await discard.getByRole('button', { name: 'Discard changes' }).click();
   await expect(list.getByRole('button', { name: 'Ada Lovelace' })).toHaveCount(0);
-  await page.getByTestId('toast').filter({ hasText: 'Deleted 2 Contacts' }).getByRole('button', { name: 'Undo' }).click();
+  await page.getByTestId('toast').filter({ hasText: 'Moved 2 Contacts to Trash' }).getByRole('button', { name: 'Undo' }).click();
   await expect(list.getByRole('button', { name: 'Ada Lovelace' })).toBeVisible();
-  expect(deletes).toEqual([]);
   await list.getByRole('button', { name: 'Ada Lovelace' }).click();
 
-  // Without Undo the delete is sent when the notice closes, and nothing asks for the deleted card.
+  // Without Undo the contact stays in Trash and is absent from live API.
   await page.getByRole('button', { name: 'Actions for this contact' }).click();
   await page.getByRole('menuitem', { name: 'Delete' }).click();
   await toast.last().getByRole('button', { name: 'Dismiss notice' }).click();
-  await expect.poll(() => deletes.length).toBe(1);
   await expect.poll(async () => (await context.request.get(contactURL)).status()).toBe(404);
   await expect(page.getByRole('button', { name: 'Neighbors', exact: true })).toHaveAccessibleDescription('0 members');
   await expect(bookCount).toHaveAccessibleDescription('1 contact');
@@ -2054,22 +2060,20 @@ test('completes a held Contact delete when signing out before its Undo toast clo
   await page.getByRole('button', { name: 'Actions for this contact' }).click();
   await page.getByRole('menuitem', { name: 'Delete' }).click();
 
-  // Contact disappears immediately while the delete is still held behind the Undo toast.
+  // Contact moves immediately to Trash on the server with an Undo toast.
   await expect(list.getByRole('button', { name: 'Ada Lovelace' })).toHaveCount(0);
-  await expect(page.getByTestId('toast').filter({ hasText: 'Deleted Ada Lovelace' })).toBeVisible();
-  expect(deleteRequests).toEqual([]);
-
-  // Signing out while the Undo toast is still open flushes the held Contact delete before revoking the session.
-  const userMenu = await openUserMenu(page);
-  await expect(page.getByTestId('toast').filter({ hasText: 'Deleted Ada Lovelace' })).toBeVisible();
-  expect(deleteRequests).toEqual([]);
-  await userMenu.getByRole('menuitem', { name: 'Sign out' }).click();
-  await expect(page).toHaveURL(/\/login/);
+  await expect(page.getByTestId('toast').filter({ hasText: 'Moved Ada Lovelace to Trash' })).toBeVisible();
   expect(deleteRequests).toHaveLength(1);
 
-  // Signing back in confirms Ada Lovelace was deleted on the server while Grace Hopper remains.
+  // Signing out immediately while the Undo toast is still open leaves Ada safely in Trash.
+  const userMenu = await openUserMenu(page);
+  await userMenu.getByRole('menuitem', { name: 'Sign out' }).click();
+  await expect(page).toHaveURL(/\/login/);
+
+  // Signing back in confirms Ada Lovelace is in Trash while Grace Hopper remains live.
   await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
   expect((await context.request.get(origin + '/api/v1/contacts/' + ada.id)).status()).toBe(404);
+  expect((await context.request.get(origin + '/api/v1/contacts/trash/' + ada.id)).status()).toBe(200);
   expect((await context.request.get(origin + '/api/v1/contacts/' + grace.id)).status()).toBe(200);
 
   await page.goto('/contacts');
