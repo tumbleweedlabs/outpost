@@ -99,6 +99,14 @@ func (s *Service) BulkAction(ctx context.Context, p *authctx.Principal, origin O
 		if copying {
 			return nil
 		}
+		var groupsByUID map[string][]TrashGroupRef
+		if dest == "" && origin.TrashesOnDelete() {
+			var err error
+			groupsByUID, err = listContactGroupRefsTx(ctx, q, workspace, bookID, uids)
+			if err != nil {
+				return err
+			}
+		}
 		if origin.UpdatesGroupMembershipsOnDelete() {
 			if err := s.removeContactsFromGroupsTx(ctx, q, origin, workspace, bookID, uids); err != nil {
 				return err
@@ -107,7 +115,7 @@ func (s *Service) BulkAction(ctx context.Context, p *authctx.Principal, origin O
 		for _, current := range selected {
 			var err error
 			if dest == "" {
-				err = s.deleteContactRowTx(ctx, q, origin, current, ContactFollowActionDefault)
+				err = s.deleteContactRowTx(ctx, q, origin, current, ContactFollowActionDefault, origin.TrashesOnDelete(), groupsByUID[current.Uid])
 			} else {
 				err = s.moveContactTx(ctx, q, origin, current, dest)
 			}

@@ -142,6 +142,7 @@ export function CalendarSearchPanel({ userID, timezone, calendars, query, format
     return <small className="calendar-search-meta">
       <span className="calendar-swatch" style={calendarColor(calendars.find(({ id }) => id === hit.calendar_id)?.color ?? 'transparent')} aria-hidden="true" />
       <bdi>{hit.calendar}</bdi>
+      {hit.trashed && <> · In Trash</>}
       {single && hit.recurrence_id && <> · Repeats</>}
       {hit.snippet && <> · <bdi><HighlightedTextView value={hit.snippet} /></bdi></>}
     </small>;

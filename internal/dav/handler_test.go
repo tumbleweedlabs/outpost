@@ -58,6 +58,10 @@ func (o *recordingCalOutbox) EventSyncStateTx(_ context.Context, _ *sqlcgen.Quer
 	return "", "", nil
 }
 
+func (o *recordingCalOutbox) HasPendingEventDeleteTx(_ context.Context, _ *sqlcgen.Queries, _, _, _ string) (bool, error) {
+	return false, nil
+}
+
 func (o *recordingCalOutbox) snapshot() []calOutboxCall {
 	o.mu.Lock()
 	defer o.mu.Unlock()
@@ -127,6 +131,10 @@ func (o *recordingContactsOutbox) OnContactDeleteTx(_ context.Context, _ *sqlcge
 	defer o.mu.Unlock()
 	o.calls = append(o.calls, contactsOutboxCall{op: "contact_delete", bookID: c.AddressBookID, resourceID: c.ID})
 	return nil
+}
+
+func (o *recordingContactsOutbox) HasPendingContactDeleteTx(context.Context, *sqlcgen.Queries, string, string, string) (bool, error) {
+	return false, nil
 }
 
 func (o *recordingContactsOutbox) OnGroupUpsertTx(_ context.Context, _ *sqlcgen.Queries, g sqlcgen.ContactGroup) error {

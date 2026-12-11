@@ -15,6 +15,7 @@ import {
   formatNoteWikilink,
   insertItemLinkTrigger,
   itemLinkAutocompleteScope,
+  loadItemLinkOptionGroups,
   type ItemLinkAutocompleteScope,
 } from './item-link-autocomplete';
 import { createStandaloneMarkdownState } from './markdown-editor';
@@ -333,6 +334,56 @@ describe('completeItemLink recent items, search, and disabled Pillars', () => {
       'Dana Vance',
       'Finalize [launch] budget',
     ]);
+  });
+  it('omits the Note being edited from search results in prose and table cells, so @Maya in a note that mentions Maya links to the Contact', async () => {
+    const results = {
+      mail: [],
+      calendar: [],
+      contacts: [
+        {
+          id: 'cnt_maya',
+          address_book: 'Team',
+          address_book_id: 'ab_1',
+          emails: ['maya@example.test'],
+          name_highlight: { text: 'Maya Lin', spans: [] },
+          organization: '',
+        },
+      ],
+      drive: [],
+      notes: [
+        {
+          id: 'itm_self',
+          note_folder_id: 'fld_n',
+          path: 'Notes/Plan.md',
+          path_highlight: { text: 'Notes/Plan.md', spans: [] },
+          title: 'Plan',
+          title_highlight: { text: 'Plan', spans: [] },
+        },
+        {
+          id: 'itm_other',
+          note_folder_id: 'fld_n',
+          path: 'Notes/Meeting.md',
+          path_highlight: { text: 'Notes/Meeting.md', spans: [] },
+          title: 'Meeting',
+          title_highlight: { text: 'Meeting', spans: [] },
+        },
+      ],
+      tasks: [],
+    } satisfies WorkspaceSearchResults;
+    const scope = makeScope({ currentItemID: 'itm_self', searchItems: vi.fn().mockResolvedValue(results) });
+
+    const state = makeNoteState('See @Maya', 9, { scope });
+    const prose = await completeItemLink(new CompletionContext(state, 9, false));
+    expect(prose!.options.map((o) => o.label)).toEqual(['Meeting', 'Maya Lin']);
+
+    const groups = await loadItemLinkOptionGroups(scope, 'Maya', new AbortController().signal);
+    expect(groups.flatMap((g) => g.items.map((item) => item.title))).toEqual(['Meeting', 'Maya Lin']);
+
+    const onlySelf = makeScope({
+      currentItemID: 'itm_self',
+      searchItems: vi.fn().mockResolvedValue({ ...results, contacts: [], notes: [results.notes[0]!] }),
+    });
+    expect(await loadItemLinkOptionGroups(onlySelf, 'Plan', new AbortController().signal)).toEqual([]);
   });
 });
 

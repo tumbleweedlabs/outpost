@@ -621,11 +621,14 @@ test('Workbench Tasks filter popover: Column multi-select, Today/Upcoming scopes
   await page.getByTestId('workbench-toggle').click();
   await expect(page.getByTestId('workbench-tasks-panel')).toBeVisible();
 
-  // Initially default state: no active-filter dot, Reset disabled.
+  // Initially default state: "All tasks" header, no active-filter dot, Reset disabled.
+  await expect(page.getByTestId('workbench-tasks-scope-label')).toHaveText('All tasks');
   await expect(page.getByTestId('workbench-tasks-filter-dot')).toHaveCount(0);
   await page.getByTestId('workbench-tasks-filter-trigger').click();
   const popover = page.getByTestId('workbench-tasks-filter-popover');
   await expect(popover).toBeVisible();
+  await expect(popover.getByTestId('workbench-filter-scope-columns')).toHaveText('All');
+  await expect(popover.locator('[data-testid="workbench-filter-columns"] legend')).toHaveText('Columns');
   await expect(popover.getByTestId('workbench-tasks-filter-reset')).toBeDisabled();
 
   // Uncheck In Progress and select #work + #home OR pills.
@@ -635,6 +638,7 @@ test('Workbench Tasks filter popover: Column multi-select, Today/Upcoming scopes
   await popover.getByTestId('workbench-filter-col-in-progress').uncheck();
   await prefSave1;
   await expect(page.getByTestId('workbench-section-in-progress')).toHaveCount(0);
+  await expect(page.locator('.workbench-tasks-scope-meta')).toHaveText('2 of 3 columns');
 
   const prefSave2 = page.waitForResponse(
     (r) => r.url().endsWith('/api/v1/me/preferences') && r.request().method() === 'PATCH' && r.ok(),
@@ -712,14 +716,14 @@ test('Workbench Tasks filter popover: Column multi-select, Today/Upcoming scopes
   await expect(page.getByTestId('workbench-tasks-scope-label')).toHaveText('Upcoming');
   await expect(page.getByTestId(`workbench-task-row-${upcomingWork.ref}`)).toBeVisible();
 
-  // Reset restores default Columns scope with all active columns and clears tags & indicator dot.
+  // Reset restores default All tasks scope with all active columns and clears tags & indicator dot.
   await page.getByTestId('workbench-tasks-filter-trigger').click();
   const prefReset = page.waitForResponse(
     (r) => r.url().endsWith('/api/v1/me/preferences') && r.request().method() === 'PATCH' && r.ok(),
   );
   await popover.getByTestId('workbench-tasks-filter-reset').click();
   await prefReset;
-  await expect(page.getByTestId('workbench-tasks-scope-label')).toHaveText('Columns');
+  await expect(page.getByTestId('workbench-tasks-scope-label')).toHaveText('All tasks');
   await expect(page.getByTestId('workbench-tasks-filter-dot')).toHaveCount(0);
   await expect(page.getByTestId('workbench-section-inbox')).toBeVisible();
   await expect(page.getByTestId('workbench-section-to-do')).toBeVisible();
@@ -1285,4 +1289,470 @@ test('Scratchpad remains editable on read-only Drive Workspaces while Save as No
   const notesPane = page.getByTestId('notes-scratchpad-pane');
   await expect(notesPane.getByTestId('notes-scratchpad-editor').locator('.cm-content')).toContainText('Works on read-only Drive');
   await expect(notesPane.getByTestId('notes-scratchpad-save-as-note')).toBeDisabled();
+});
+
+test('Workbench uses flush full-bleed bottom-attached tabs in Light and Dark modes', async ({
+  page,
+  context,
+  origin,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await post(context, origin, '/auth/setup', admin);
+
+  for (const mode of ['light', 'dark'] as const) {
+    await setPreferences(context, origin, { mode });
+    await page.goto('/contacts');
+    await expect(page.getByRole('heading', { level: 1, name: 'Contacts' })).toBeVisible();
+    await expect(page.locator('html')).toHaveAttribute('data-mode', mode);
+
+    const drawer = page.getByTestId('workbench-drawer');
+    if ((await drawer.count()) === 0) {
+      await page.getByTestId('workbench-toggle').click();
+    }
+    await expect(drawer).toBeVisible();
+
+    const tasksTab = page.getByTestId('workbench-tab-tasks');
+    const scratchpadTab = page.getByTestId('workbench-tab-scratchpad');
+    await expect(tasksTab).toHaveAttribute('aria-selected', 'true');
+
+    const metrics = await page.evaluate(() => {
+      const drawerEl = document.querySelector<HTMLElement>('[data-testid="workbench-drawer"]')!;
+      const tabsEl = document.querySelector<HTMLElement>('[data-testid="workbench-tabs"]')!;
+      const activeEl = document.querySelector<HTMLElement>('[data-testid="workbench-tab-tasks"]')!;
+      const inactiveEl = document.querySelector<HTMLElement>('[data-testid="workbench-tab-scratchpad"]')!;
+      const drawerStyle = getComputedStyle(drawerEl);
+      const tabsStyle = getComputedStyle(tabsEl);
+      const activeStyle = getComputedStyle(activeEl);
+      const inactiveStyle = getComputedStyle(inactiveEl);
+      return {
+        drawerBg: drawerStyle.backgroundColor,
+        tabsPaddingLeft: tabsStyle.paddingLeft,
+        tabsPaddingRight: tabsStyle.paddingRight,
+        tabsGap: tabsStyle.columnGap,
+        activeBg: activeStyle.backgroundColor,
+        activeBorderBottomColor: activeStyle.borderBottomColor,
+        activeBorderRadius: activeStyle.borderRadius,
+        activeBoxShadow: activeStyle.boxShadow,
+        inactiveBg: inactiveStyle.backgroundColor,
+        inactiveBorderBottomColor: inactiveStyle.borderBottomColor,
+        inactiveBorderLeftWidth: inactiveStyle.borderLeftWidth,
+        tabsRectWidth: Math.round(tabsEl.getBoundingClientRect().width),
+        combinedTabsWidth: Math.round(
+          activeEl.getBoundingClientRect().width + inactiveEl.getBoundingClientRect().width,
+        ),
+      };
+    });
+
+    expect(metrics.tabsPaddingLeft).toBe('0px');
+    expect(metrics.tabsPaddingRight).toBe('0px');
+    expect(metrics.tabsGap).toBe('0px');
+    expect(metrics.activeBorderRadius).toBe('0px');
+    expect(metrics.activeBoxShadow).toBe('none');
+    expect(metrics.activeBg).toBe(metrics.drawerBg);
+    expect(metrics.activeBorderBottomColor).toBe('rgba(0, 0, 0, 0)');
+    expect(metrics.inactiveBg).not.toBe(metrics.activeBg);
+    expect(metrics.inactiveBorderBottomColor).not.toBe('rgba(0, 0, 0, 0)');
+    expect(metrics.inactiveBorderLeftWidth).toBe('1px');
+    expect(metrics.combinedTabsWidth).toBe(metrics.tabsRectWidth);
+  }
+});
+
+test('Workbench pin-to-dock pushes #workspace-main, resizes live, persists across reload, and unpins without remounting', async ({
+  page,
+  context,
+  origin,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await post(context, origin, '/auth/setup', admin);
+  await page.goto('/contacts');
+  await expect(page.getByRole('heading', { level: 1, name: 'Contacts' })).toBeVisible();
+
+  const headerBefore = (await page.locator('.workspace-header').boundingBox())!;
+  const mainBefore = (await page.locator('#workspace-main').boundingBox())!;
+
+  await page.getByTestId('workbench-toggle').click();
+  const drawer = page.getByTestId('workbench-drawer');
+  const pinBtn = page.getByTestId('workbench-pin');
+  await expect(drawer).toBeVisible();
+  await expect(pinBtn).toBeVisible();
+  await expect(pinBtn).toHaveAttribute('aria-label', 'Pin Workbench');
+  await expect(pinBtn).toHaveAttribute('aria-pressed', 'false');
+  await expect(drawer).not.toHaveAttribute('data-docked', 'true');
+
+  // Pin Workbench: docks on right edge, pushes #workspace-main left by 360px, keeps header full width, removes shadow.
+  await pinBtn.click();
+  await expect(pinBtn).toHaveAttribute('aria-pressed', 'true');
+  await expect(drawer).toHaveAttribute('data-docked', 'true');
+  expect(
+    await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue('--workbench-docked-offset').trim()),
+  ).toBe('360px');
+
+  await expect
+    .poll(async () => Math.round((await page.locator('#workspace-main').boundingBox())!.width))
+    .toBe(Math.round(mainBefore.width - 360));
+  const headerDocked = (await page.locator('.workspace-header').boundingBox())!;
+  expect(Math.round(headerDocked.width)).toBe(Math.round(headerBefore.width));
+  const dockedStyle = await drawer.evaluate((el) => {
+    const cs = getComputedStyle(el);
+    return { boxShadow: cs.boxShadow, zIndex: cs.zIndex };
+  });
+  expect(dockedStyle.boxShadow).toBe('none');
+  expect(dockedStyle.zIndex).toBe('5');
+
+  // Dragging left-edge resize handle updates both offsets and #workspace-main width live in lockstep.
+  const handle = page.getByTestId('workbench-resize-handle');
+  const handleBox = (await handle.boundingBox())!;
+  const startX = handleBox.x + handleBox.width / 2;
+  const startY = handleBox.y + handleBox.height / 2;
+  await page.mouse.move(startX, startY);
+  await page.mouse.down();
+  await page.mouse.move(startX - 80, startY, { steps: 5 });
+  await page.mouse.up();
+
+  await expect.poll(async () => Math.round((await drawer.boundingBox())!.width)).toBe(440);
+  await expect
+    .poll(async () => Math.round((await page.locator('#workspace-main').boundingBox())!.width))
+    .toBe(Math.round(mainBefore.width - 440));
+  expect(
+    await page.evaluate(() => ({
+      offset: getComputedStyle(document.documentElement).getPropertyValue('--workbench-offset').trim(),
+      dockedOffset: getComputedStyle(document.documentElement).getPropertyValue('--workbench-docked-offset').trim(),
+    })),
+  ).toEqual({ offset: '440px', dockedOffset: '440px' });
+
+  // Reload persistence: stays open and docked at persisted width.
+  await page.reload();
+  await expect(page.getByRole('heading', { level: 1, name: 'Contacts' })).toBeVisible();
+  await expect(drawer).toBeVisible();
+  await expect(drawer).toHaveAttribute('data-docked', 'true');
+  await expect(pinBtn).toHaveAttribute('aria-pressed', 'true');
+  await expect.poll(async () => Math.round((await drawer.boundingBox())!.width)).toBe(440);
+  await expect
+    .poll(async () => Math.round((await page.locator('#workspace-main').boundingBox())!.width))
+    .toBe(Math.round(mainBefore.width - 440));
+
+  // Closing via X stays closed across reload while preserving pin preference; reopening restores docked mode.
+  await page.getByTestId('workbench-close').click();
+  await expect(drawer).toHaveCount(0);
+  await expect
+    .poll(async () => Math.round((await page.locator('#workspace-main').boundingBox())!.width))
+    .toBe(Math.round(mainBefore.width));
+
+  await page.reload();
+  await expect(page.getByRole('heading', { level: 1, name: 'Contacts' })).toBeVisible();
+  await expect(drawer).toHaveCount(0);
+
+  await page.getByTestId('workbench-toggle').click();
+  await expect(drawer).toBeVisible();
+  await expect(drawer).toHaveAttribute('data-docked', 'true');
+  await expect(pinBtn).toHaveAttribute('aria-pressed', 'true');
+
+  // Closing via Ctrl+] also persists closed while keeping pin preference.
+  await page.keyboard.press('Control+BracketRight');
+  await expect(drawer).toHaveCount(0);
+  await page.reload();
+  await expect(page.getByRole('heading', { level: 1, name: 'Contacts' })).toBeVisible();
+  await expect(drawer).toHaveCount(0);
+
+  await page.keyboard.press('Control+BracketRight');
+  await expect(drawer).toBeVisible();
+  await expect(drawer).toHaveAttribute('data-docked', 'true');
+
+  // Unpinning while open transitions smoothly to floating with zero remounting (same DOM node & Scratchpad draft preserved).
+  await page.getByTestId('workbench-tab-scratchpad').click();
+  const editor = page.getByTestId('workbench-scratchpad-editor').locator('.cm-content');
+  await expect(editor).toBeVisible();
+  await editor.click();
+  await page.keyboard.insertText('Keep this unsaved scratchpad draft');
+  await expect(editor).toContainText('Keep this unsaved scratchpad draft');
+
+  await page.evaluate(() => {
+    const win = window as unknown as { __wbDrawerNode?: Element | null; __wbEditorNode?: Element | null };
+    win.__wbDrawerNode = document.querySelector('[data-testid="workbench-drawer"]');
+    win.__wbEditorNode = document.querySelector('[data-testid="workbench-scratchpad-editor"]');
+  });
+
+  await pinBtn.click();
+  await expect(pinBtn).toHaveAttribute('aria-pressed', 'false');
+  await expect(drawer).not.toHaveAttribute('data-docked', 'true');
+  await expect(editor).toContainText('Keep this unsaved scratchpad draft');
+  expect(
+    await page.evaluate(() => {
+      const win = window as unknown as { __wbDrawerNode?: Element | null; __wbEditorNode?: Element | null };
+      return {
+        sameDrawer: win.__wbDrawerNode === document.querySelector('[data-testid="workbench-drawer"]'),
+        sameEditor: win.__wbEditorNode === document.querySelector('[data-testid="workbench-scratchpad-editor"]'),
+      };
+    }),
+  ).toEqual({ sameDrawer: true, sameEditor: true });
+  expect(
+    await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue('--workbench-docked-offset').trim()),
+  ).toBe('');
+  await expect
+    .poll(async () => Math.round((await page.locator('#workspace-main').boundingBox())!.width))
+    .toBe(Math.round(mainBefore.width));
+
+  // Verify docked drawer styling across all three Surface styles in both Light and Dark modes.
+  await pinBtn.click();
+  await expect(drawer).toHaveAttribute('data-docked', 'true');
+  for (const mode of ['light', 'dark'] as const) {
+    for (const surface of ['inset', 'hybrid', 'flat'] as const) {
+      await setPreferences(context, origin, { mode, surface });
+      await page.reload();
+      await expect(page.locator('html')).toHaveAttribute('data-mode', mode);
+      await expect(page.locator('html')).toHaveAttribute('data-surface', surface);
+      await expect(drawer).toBeVisible();
+      await expect(drawer).toHaveAttribute('data-docked', 'true');
+      const surfaceStyle = await drawer.evaluate((el) => {
+        const cs = getComputedStyle(el);
+        return {
+          boxShadow: cs.boxShadow,
+          borderLeftWidth: cs.borderLeftWidth,
+          borderLeftStyle: cs.borderLeftStyle,
+          zIndex: cs.zIndex,
+        };
+      });
+      expect(surfaceStyle).toEqual({
+        boxShadow: 'none',
+        borderLeftWidth: '1px',
+        borderLeftStyle: 'solid',
+        zIndex: '5',
+      });
+      await expect
+        .poll(async () => Math.round((await page.locator('#workspace-main').boundingBox())!.width))
+        .toBe(Math.round(mainBefore.width - 440));
+    }
+  }
+});
+
+test('Workbench pin-to-dock falls back to floating below 1440px, moves Pin focus to close, and never auto-opens when loaded narrow', async ({
+  page,
+  context,
+  origin,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await post(context, origin, '/auth/setup', admin);
+  await page.goto('/contacts');
+  await expect(page.getByRole('heading', { level: 1, name: 'Contacts' })).toBeVisible();
+
+  await page.getByTestId('workbench-toggle').click();
+  const drawer = page.getByTestId('workbench-drawer');
+  const pinBtn = page.getByTestId('workbench-pin');
+  const closeBtn = page.getByTestId('workbench-close');
+  await pinBtn.click();
+  await expect(drawer).toHaveAttribute('data-docked', 'true');
+
+  // Focus the Pin button, then shrink below 1440px: Pin button hides, focus moves to close, and drawer floats.
+  await pinBtn.focus();
+  await expect(pinBtn).toBeFocused();
+
+  await page.setViewportSize({ width: 1200, height: 900 });
+  await expect(pinBtn).toHaveCount(0);
+  await expect(closeBtn).toBeFocused();
+  await expect(drawer).not.toHaveAttribute('data-docked', 'true');
+  expect(
+    await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue('--workbench-docked-offset').trim()),
+  ).toBe('');
+  const railWidthNarrow = Math.round((await page.locator('.rail').boundingBox())!.width);
+  await expect
+    .poll(async () => Math.round((await page.locator('#workspace-main').boundingBox())!.width))
+    .toBe(1200 - railWidthNarrow);
+
+  // Widening back to 1440px while open re-docks automatically.
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await expect(pinBtn).toBeVisible();
+  await expect(pinBtn).toHaveAttribute('aria-pressed', 'true');
+  await expect(drawer).toHaveAttribute('data-docked', 'true');
+  const railWidthWide = Math.round((await page.locator('.rail').boundingBox())!.width);
+  await expect
+    .poll(async () => Math.round((await page.locator('#workspace-main').boundingBox())!.width))
+    .toBe(1440 - railWidthWide - 360);
+
+  // Loading narrow while pinned=1 & pinnedOpen=1 stays closed and does not pop open on widen.
+  await page.setViewportSize({ width: 1200, height: 900 });
+  await page.reload();
+  await expect(page.getByRole('heading', { level: 1, name: 'Contacts' })).toBeVisible();
+  await expect(drawer).toHaveCount(0);
+
+  await page.setViewportSize({ width: 1440, height: 900 });
+  // Wait for the widened layout to settle before confirming Workbench stayed closed.
+  await expect
+    .poll(async () => Math.round((await page.locator('#workspace-main').boundingBox())!.width))
+    .toBe(1440 - railWidthWide);
+  await expect(drawer).toHaveCount(0);
+  expect(
+    await page.evaluate(() => ({
+      offset: getComputedStyle(document.documentElement).getPropertyValue('--workbench-offset').trim(),
+      dockedOffset: getComputedStyle(document.documentElement).getPropertyValue('--workbench-docked-offset').trim(),
+    })),
+  ).toEqual({ offset: '', dockedOffset: '' });
+
+  // Reopening manually restores docked mode, then shrinking to 1200px + pressing Escape closes and persists pinnedOpen='0'.
+  await page.getByTestId('workbench-toggle').click();
+  await expect(drawer).toBeVisible();
+  await expect(drawer).toHaveAttribute('data-docked', 'true');
+
+  await page.setViewportSize({ width: 1200, height: 900 });
+  await expect(drawer).not.toHaveAttribute('data-docked', 'true');
+  await page.getByTestId('workbench-tab-tasks').focus();
+  await page.keyboard.press('Escape');
+  await expect(drawer).toHaveCount(0);
+
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.reload();
+  await expect(page.getByRole('heading', { level: 1, name: 'Contacts' })).toBeVisible();
+  await expect(drawer).toHaveCount(0);
+
+  // Opening again restores docked mode (pin preference was preserved).
+  await page.getByTestId('workbench-toggle').click();
+  await expect(drawer).toBeVisible();
+  await expect(drawer).toHaveAttribute('data-docked', 'true');
+  await expect(pinBtn).toHaveAttribute('aria-pressed', 'true');
+});
+
+test('docked Workbench isolates Escape from Calendar search and frames Calendar event-draft backdrop', async ({
+  page,
+  context,
+  origin,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await post(context, origin, '/auth/setup', admin);
+  await setPreferences(context, origin, { calendar_timezone: 'UTC' });
+
+  const calendar = await post<{ id: string }>(context, origin, '/calendars', { name: 'Work' });
+  const icalendar = [
+    'BEGIN:VCALENDAR',
+    'VERSION:2.0',
+    'PRODID:-//Test//EN',
+    'BEGIN:VEVENT',
+    'UID:wb-docked-cal@example.test',
+    'DTSTAMP:20261206T000000Z',
+    'DTSTART:20261215T170000Z',
+    'DTEND:20261215T180000Z',
+    'SUMMARY:Roadmap Review',
+    'END:VEVENT',
+    'END:VCALENDAR',
+    '',
+  ].join('\r\n');
+  await post(context, origin, '/calendar/events', {
+    calendar_id: calendar.id,
+    icalendar,
+  });
+
+  await page.goto('/calendar?view=agenda&date=2026-12-15&q=Roadmap');
+  const searchResults = page.locator('#calendar-search-results');
+  await expect(searchResults).toBeVisible();
+  await expect(searchResults).toContainText('Roadmap Review');
+
+  await page.getByTestId('workbench-toggle').click();
+  const drawer = page.getByTestId('workbench-drawer');
+  const pinBtn = page.getByTestId('workbench-pin');
+  await pinBtn.click();
+  await expect(drawer).toHaveAttribute('data-docked', 'true');
+
+  // Unhandled Escape inside docked Workbench stays swallowed: neither Workbench nor Calendar search closes.
+  await page.getByTestId('workbench-tab-tasks').focus();
+  await page.keyboard.press('Escape');
+  await expect(drawer).toBeVisible();
+  await expect(searchResults).toBeVisible();
+  await expect(page).toHaveURL(/q=Roadmap/);
+
+  // Hovering/focusing a docked Workbench header button with a tooltip lets Escape dismiss the tooltip
+  // while keeping both Workbench and Calendar search open.
+  const closeBtn = page.getByTestId('workbench-close');
+  await closeBtn.hover();
+  const closeTooltip = page.locator('.ui-tooltip').filter({ hasText: 'Close Workbench' });
+  await expect(closeTooltip).toBeVisible();
+  await closeBtn.focus();
+  await page.keyboard.press('Escape');
+  await expect(closeTooltip).toHaveCount(0);
+  await expect(drawer).toBeVisible();
+  await expect(searchResults).toBeVisible();
+  await expect(page).toHaveURL(/q=Roadmap/);
+
+  // Opening Workbench's Filter popover and pressing Escape closes only the popover;
+  // Workbench and Calendar search both stay open.
+  await page.getByTestId('workbench-tasks-filter-trigger').click();
+  const filterPopover = page.getByTestId('workbench-tasks-filter-popover');
+  await expect(filterPopover).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(filterPopover).toHaveCount(0);
+  await expect(drawer).toBeVisible();
+  await expect(searchResults).toBeVisible();
+  await expect(page).toHaveURL(/q=Roadmap/);
+
+  // Calendar event-draft backdrop stops cleanly at docked Workbench's left edge (1440 - 360 = 1080).
+  await page.getByRole('button', { name: 'New event', exact: true }).click();
+  const quickDialog = page.getByRole('dialog', { name: 'New event' });
+  await expect(quickDialog).toBeVisible();
+  await quickDialog.getByRole('button', { name: 'More options' }).click();
+
+  const backdrop = page.locator('.calendar-event-dialog-backdrop');
+  await expect(backdrop).toBeVisible();
+  const drawerBox = (await drawer.boundingBox())!;
+  await expect
+    .poll(async () => {
+      const box = await backdrop.boundingBox();
+      return box ? Math.round(box.x + box.width) : 0;
+    })
+    .toBe(Math.round(drawerBox.x));
+  expect(Math.round(drawerBox.x)).toBe(1080);
+
+  // Unpinning Workbench lets the draft backdrop span back to the full viewport width.
+  await pinBtn.click();
+  await expect(drawer).not.toHaveAttribute('data-docked', 'true');
+  await expect
+    .poll(async () => {
+      const box = await backdrop.boundingBox();
+      return box ? Math.round(box.x + box.width) : 0;
+    })
+    .toBe(1440);
+});
+
+test('docked Workbench folds Notes folder sidebar via #workspace-main container width and restores it on unpin', async ({
+  page,
+  context,
+  origin,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await post(context, origin, '/auth/setup', admin);
+  await page.goto('/notes');
+
+  const foldersPane = page.getByTestId('notes-folders-pane');
+  const folderPickerTrigger = page.getByRole('button', { name: /^Folders:/ });
+  await expect(foldersPane).toBeVisible();
+  await expect(folderPickerTrigger).toHaveCount(0);
+
+  // Create a note so "open the last note" has a note it would resume on wide screens.
+  await page.getByTestId('header-new-primary').click();
+  await expect(page).toHaveURL(/\/notes\/[^/?]+/);
+  const noteEditor = page.getByTestId('note-editor-pane').getByTestId('markdown-editor').locator('.cm-content');
+  await expect(noteEditor).toBeVisible();
+  await noteEditor.click();
+  await page.keyboard.insertText('# Resume guard\n\nBody text');
+  await expect(page.getByTestId('notes-list')).toContainText('Resume guard');
+
+  // Docking Workbench shrinks #workspace-main to 1024px (<1044px), folding the folder sidebar into the picker.
+  await page.getByTestId('workbench-toggle').click();
+  const drawer = page.getByTestId('workbench-drawer');
+  const pinBtn = page.getByTestId('workbench-pin');
+  await pinBtn.click();
+  await expect(drawer).toHaveAttribute('data-docked', 'true');
+  await expect(foldersPane).toHaveCount(0);
+  await expect(folderPickerTrigger).toBeVisible();
+
+  // Cold-loading /notes at 1440px while Workbench is already docked starts narrow and does not auto-open the last note.
+  await page.goto('/notes');
+  await expect(drawer).toBeVisible();
+  await expect(drawer).toHaveAttribute('data-docked', 'true');
+  await expect(folderPickerTrigger).toBeVisible();
+  await expect(foldersPane).toHaveCount(0);
+  await expect(page.getByTestId('notes-list')).toContainText('Resume guard');
+  await expect(page).toHaveURL(/\/notes\/?$/);
+
+  // Unpinning restores #workspace-main to 1384px (>=1044px), bringing the folder sidebar back.
+  await pinBtn.click();
+  await expect(drawer).not.toHaveAttribute('data-docked', 'true');
+  await expect(foldersPane).toBeVisible();
+  await expect(folderPickerTrigger).toHaveCount(0);
 });

@@ -492,7 +492,7 @@ export function WorkbenchTasksPanel({
       ? 'Today'
       : filter.scope === 'upcoming'
         ? 'Upcoming'
-        : 'Columns';
+        : 'All tasks';
   const showColumnSubsetMeta =
     filter.scope === 'columns'
     && activeColumns.length > 0
@@ -507,7 +507,7 @@ export function WorkbenchTasksPanel({
           <span>{scopeSummary}</span>
           {showColumnSubsetMeta && (
             <span className="workbench-tasks-scope-meta">
-              {selectedColumns.length} of {activeColumns.length}
+              {selectedColumns.length} of {activeColumns.length} columns
             </span>
           )}
         </div>

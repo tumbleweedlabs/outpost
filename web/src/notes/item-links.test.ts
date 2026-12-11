@@ -1,3 +1,4 @@
+import { ensureSyntaxTree } from '@codemirror/language';
 import { Compartment, EditorSelection, EditorState } from '@codemirror/state';
 import { EditorView } from '@codemirror/view';
 import { describe, expect, it, vi } from 'vitest';
@@ -21,6 +22,11 @@ import {
   itemLinkWidgets,
 } from './item-links';
 import { createStandaloneMarkdownState, type StandaloneEditorSurface } from './markdown-editor';
+
+function finishParse(state: EditorState): EditorState {
+  ensureSyntaxTree(state, state.doc.length, 10_000);
+  return state.update({}).state;
+}
 
 function visibleItemWidgets(state: EditorState): Array<{ from: number; to: number; widget: ItemLinkWidget }> {
   const out: Array<{ from: number; to: number; widget: ItemLinkWidget }> = [];
@@ -199,12 +205,12 @@ describe('ItemLinkWidget and Styled editor integration', () => {
       'Footer line',
     ].join('\n');
     const modeCompartment = new Compartment();
-    const state = createMarkdownEditorState({
+    const state = finishParse(createMarkdownEditorState({
       doc,
       mode: 'styled',
       modeCompartment,
       initialSelection: { anchor: doc.length, head: doc.length },
-    });
+    }));
 
     const widgets = visibleItemWidgets(state);
     expect(widgets).toHaveLength(2);
@@ -238,12 +244,12 @@ describe('ItemLinkWidget and Styled editor integration', () => {
       '[Fenced](outpost-item://task/T-04)',
       '```',
     ].join('\n');
-    const state = createMarkdownEditorState({
+    const state = finishParse(createMarkdownEditorState({
       doc,
       mode: 'styled',
       modeCompartment: new Compartment(),
       initialSelection: { anchor: doc.length, head: doc.length },
-    });
+    }));
     const candidates = collectItemLinkCandidates(state);
     expect(candidates.map((c) => c.parsed.targetID)).toEqual(['T-03']);
   });
@@ -256,11 +262,11 @@ describe('ItemLinkWidget and Styled editor integration', () => {
       { surface: 'task', expected: 0 },
     ];
     for (const { surface, expected } of surfaces) {
-      const state = createStandaloneMarkdownState({
+      const state = finishParse(createStandaloneMarkdownState({
         doc,
         surface,
         initialSelection: { anchor: doc.length, head: doc.length },
-      });
+      }));
       expect(visibleItemWidgets(state), `surface=${surface}`).toHaveLength(expected);
     }
   });
@@ -268,13 +274,13 @@ describe('ItemLinkWidget and Styled editor integration', () => {
   it('renders kind icon, label, click handler, and omits Edit button in read-only mode', () => {
     const open = vi.fn();
     const doc = 'Open [Roadmap](outpost-item://email/msg_1?mid=r1%40ex.test)\nNext';
-    const state = createMarkdownEditorState({
+    const state = finishParse(createMarkdownEditorState({
       doc,
       mode: 'styled',
       modeCompartment: new Compartment(),
       initialSelection: { anchor: doc.length, head: doc.length },
       resourceExtensions: [itemLinkScope.of({ open })],
-    });
+    }));
     const widget = visibleItemWidgets(state)[0]!.widget;
 
     const fakeDoc = {
