@@ -280,6 +280,7 @@ func (s *Service) UndoSend(ctx context.Context, workspaceID, userID, outboxID st
 			PlainText:            saved.PlainText,
 			IdentityID:           saved.IdentityID,
 			ThreadID:             threadID,
+			CalendarInviteJson:   encodeCalendarInvite(saved.CalendarInvite),
 			Version:              restoredVersion,
 			CreatedAt:            orNow(saved.CreatedAt, now),
 			UpdatedAt:            now,

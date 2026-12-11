@@ -363,3 +363,118 @@ func TestComposeParseRecipient(t *testing.T) {
 		}
 	}
 }
+
+func TestComposeCalendarInviteConsistentMIME(t *testing.T) {
+	t.Parallel()
+	ics := []byte("BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Outpost//Calendar//EN\r\nMETHOD:REQUEST\r\n" +
+		"BEGIN:VEVENT\r\nUID:evt_mime_1\r\nDTSTAMP:20261201T100000Z\r\nSEQUENCE:0\r\n" +
+		"DTSTART:20261215T140000Z\r\nDTEND:20261215T150000Z\r\nSUMMARY:Design Sync\r\n" +
+		"ORGANIZER:mailto:alice@example.test\r\nATTENDEE;ROLE=REQ-PARTICIPANT;PARTSTAT=NEEDS-ACTION;RSVP=TRUE:mailto:bob@example.org\r\n" +
+		"END:VEVENT\r\nEND:VCALENDAR\r\n")
+	date := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+
+	t.Run("HTML invite emits multipart/mixed with alternative text/calendar and companion invite.ics", func(t *testing.T) {
+		built, err := BuildMessage(OutgoingMessage{
+			From:           MailAddress{Name: "Alice", Address: "alice@example.test"},
+			To:             []MailAddress{{Address: "bob@example.org"}},
+			Subject:        "Design Sync",
+			HTML:           "<p>See you there.</p>",
+			Date:           date,
+			Calendar:       ics,
+			CalendarMethod: "REQUEST",
+		})
+		if err != nil {
+			t.Fatalf("BuildMessage: %v", err)
+		}
+		entity, err := message.Read(bytes.NewReader(built.Raw))
+		if err != nil {
+			t.Fatalf("message.Read: %v", err)
+		}
+		var leaves []mimeLeaf
+		structure := mimeTree(t, entity, &leaves)
+		wantStructure := "multipart/mixed(multipart/alternative(text/plain,text/html,text/calendar),application/ics)"
+		if structure != wantStructure {
+			t.Fatalf("structure = %s, want %s", structure, wantStructure)
+		}
+		if !bytes.Contains(built.Raw, []byte("text/calendar; charset=utf-8; method=REQUEST")) {
+			t.Fatalf("missing text/calendar method header:\n%s", built.Raw)
+		}
+		var calLeaf, icsLeaf *mimeLeaf
+		for i := range leaves {
+			switch leaves[i].contentType {
+			case "text/calendar":
+				calLeaf = &leaves[i]
+			case "application/ics":
+				icsLeaf = &leaves[i]
+			}
+		}
+		if calLeaf == nil || icsLeaf == nil {
+			t.Fatalf("expected both text/calendar and application/ics leaves: %+v", leaves)
+		}
+		if icsLeaf.disposition != "attachment" || icsLeaf.filename != "invite.ics" {
+			t.Fatalf("companion attachment = %+v, want attachment invite.ics", *icsLeaf)
+		}
+		if calLeaf.data != string(ics) || icsLeaf.data != string(ics) {
+			t.Fatalf("calendar payloads differ:\ntext/calendar=%q\ninvite.ics=%q\nwant=%q", calLeaf.data, icsLeaf.data, string(ics))
+		}
+	})
+
+	t.Run("invite with user attachment keeps both invite.ics and user file in multipart/mixed", func(t *testing.T) {
+		built, err := BuildMessage(OutgoingMessage{
+			From:           MailAddress{Address: "alice@example.test"},
+			To:             []MailAddress{{Address: "bob@example.org"}},
+			Subject:        "Deck Review",
+			HTML:           "<p>Deck attached.</p>",
+			Date:           date,
+			Calendar:       ics,
+			CalendarMethod: "REQUEST",
+			Attachments: []OutgoingPart{{
+				Filename:    "slides.pdf",
+				ContentType: "application/pdf",
+				Data:        []byte("%PDF-1.7"),
+			}},
+		})
+		if err != nil {
+			t.Fatalf("BuildMessage: %v", err)
+		}
+		entity, err := message.Read(bytes.NewReader(built.Raw))
+		if err != nil {
+			t.Fatalf("message.Read: %v", err)
+		}
+		var leaves []mimeLeaf
+		structure := mimeTree(t, entity, &leaves)
+		wantStructure := "multipart/mixed(multipart/alternative(text/plain,text/html,text/calendar),application/ics,application/pdf)"
+		if structure != wantStructure {
+			t.Fatalf("structure = %s, want %s", structure, wantStructure)
+		}
+	})
+
+	t.Run("plain-text invite emits multipart/mixed with alternative text/plain+text/calendar and invite.ics", func(t *testing.T) {
+		built, err := BuildMessage(OutgoingMessage{
+			From:           MailAddress{Address: "alice@example.test"},
+			To:             []MailAddress{{Address: "bob@example.org"}},
+			Subject:        "Plain Invite",
+			PlainText:      true,
+			Text:           "Plain agenda",
+			Date:           date,
+			Calendar:       ics,
+			CalendarMethod: "CANCEL",
+		})
+		if err != nil {
+			t.Fatalf("BuildMessage: %v", err)
+		}
+		entity, err := message.Read(bytes.NewReader(built.Raw))
+		if err != nil {
+			t.Fatalf("message.Read: %v", err)
+		}
+		var leaves []mimeLeaf
+		structure := mimeTree(t, entity, &leaves)
+		wantStructure := "multipart/mixed(multipart/alternative(text/plain,text/calendar),application/ics)"
+		if structure != wantStructure {
+			t.Fatalf("structure = %s, want %s", structure, wantStructure)
+		}
+		if !bytes.Contains(built.Raw, []byte("text/calendar; charset=utf-8; method=CANCEL")) {
+			t.Fatalf("missing method=CANCEL header:\n%s", built.Raw)
+		}
+	})
+}

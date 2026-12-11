@@ -221,7 +221,7 @@ INSERT INTO mail_messages (
     sent_at, received_at, size_bytes, flags_json,
     is_read, is_flagged, is_answered, is_draft, has_attachments,
     body_structure_json, attachments_json, snippet, text_body, has_html,
-    raw_blob_sha256, body_fetched, auth_dmarc_pass, auth_bimi_selector,
+    raw_blob_sha256, body_fetched, auth_dmarc_pass, auth_bimi_selector, auth_sender_verified,
     list_id, list_unsubscribe,
     version, created_at, updated_at, sort_at
 ) VALUES (
@@ -233,7 +233,7 @@ INSERT INTO mail_messages (
     sqlc.arg(sent_at), sqlc.arg(received_at), sqlc.arg(size_bytes), sqlc.arg(flags_json),
     sqlc.arg(is_read), sqlc.arg(is_flagged), sqlc.arg(is_answered), sqlc.arg(is_draft), sqlc.arg(has_attachments),
     sqlc.arg(body_structure_json), sqlc.arg(attachments_json), sqlc.arg(snippet), sqlc.arg(text_body), sqlc.arg(has_html),
-    sqlc.arg(raw_blob_sha256), sqlc.arg(body_fetched), sqlc.arg(auth_dmarc_pass), sqlc.arg(auth_bimi_selector),
+    sqlc.arg(raw_blob_sha256), sqlc.arg(body_fetched), sqlc.arg(auth_dmarc_pass), sqlc.arg(auth_bimi_selector), sqlc.arg(auth_sender_verified),
     sqlc.arg(list_id), sqlc.arg(list_unsubscribe),
     1, sqlc.arg(created_at), sqlc.arg(updated_at), sqlc.arg(received_at)
 )
@@ -270,6 +270,7 @@ ON CONFLICT(folder_id, uidvalidity, uid) DO UPDATE SET
     body_fetched = max(excluded.body_fetched, mail_messages.body_fetched),
     auth_dmarc_pass = excluded.auth_dmarc_pass,
     auth_bimi_selector = excluded.auth_bimi_selector,
+    auth_sender_verified = excluded.auth_sender_verified,
     list_id = CASE WHEN excluded.list_id <> '' THEN excluded.list_id ELSE mail_messages.list_id END,
     list_unsubscribe = CASE WHEN excluded.list_unsubscribe <> '' THEN excluded.list_unsubscribe ELSE mail_messages.list_unsubscribe END,
     version = version + 1,

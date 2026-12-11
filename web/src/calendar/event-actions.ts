@@ -8,6 +8,60 @@ import { findMeetingLink, linkHost, type EventLinkSources, type MeetingLink } fr
 /** Initial action triggered when opening EventDialog directly (double-click, Delete key, or right-click). */
 export type EventStartAction = 'edit' | 'duplicate' | 'delete';
 
+export type AttendeeParticipation = 'accepted' | 'tentative' | 'declined' | 'needs_action';
+export type EventResponseStatus = Exclude<AttendeeParticipation, 'needs_action'>;
+export type EventResponseScope = 'occurrence' | 'series';
+
+export interface EventResponseBody {
+  status: EventResponseStatus;
+  scope?: EventResponseScope;
+  recurrence_id?: string;
+}
+
+/**
+ * True when answering an invitation must ask whether to answer
+ * "This event only" or "All events" (never "This and following").
+ */
+export function needsRecurringResponseScope(
+  event: { recurring: boolean },
+  recurrenceID?: string,
+): boolean {
+  return Boolean(event.recurring && recurrenceID);
+}
+
+/**
+ * Builds the POST /api/v1/calendar/events/{id}/response request body.
+ * Series and non-recurring answers omit recurrence_id because the backend
+ * rejects recurrence_id unless scope is 'occurrence'.
+ */
+export function buildEventResponseBody(
+  status: EventResponseStatus,
+  scope?: EventResponseScope,
+  recurrenceID?: string,
+): EventResponseBody {
+  if (scope === 'occurrence' && recurrenceID) {
+    return { status, scope: 'occurrence', recurrence_id: recurrenceID };
+  }
+  if (scope === 'series') {
+    return { status, scope: 'series' };
+  }
+  return { status };
+}
+
+/** Human-readable badge label for an attendee's participation status. */
+export function attendeeStatusLabel(status: AttendeeParticipation): string {
+  switch (status) {
+    case 'accepted':
+      return 'Accepted';
+    case 'tentative':
+      return 'Maybe';
+    case 'declined':
+      return 'Declined';
+    case 'needs_action':
+      return 'Pending';
+  }
+}
+
 export interface CalendarEventActionRules {
   readOnly: boolean;
   recurring: boolean;

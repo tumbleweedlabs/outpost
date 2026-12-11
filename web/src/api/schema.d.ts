@@ -1173,6 +1173,23 @@ export interface paths {
         patch: operations["editCalendarEvent"];
         trace?: never;
     };
+    "/api/v1/calendar/events/{id}/counter": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Propose a new time for a local emailed invitation, for the whole series or a single occurrence */
+        post: operations["counterCalendarEvent"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/calendar/events/{id}/duplicate": {
         parameters: {
             query?: never;
@@ -1233,7 +1250,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Answer an invitation as the synced Calendar's account, or by email for one received by email, for the whole series */
+        /** Answer an invitation as the synced Calendar's account, or by email for one received by email, for the whole series or a single occurrence */
         post: operations["respondToCalendarEvent"];
         delete?: never;
         options?: never;
@@ -2704,6 +2721,66 @@ export interface paths {
         put?: never;
         /** Apply an invitation update, cancellation or reply to the saved event */
         post: operations["applyMailInvitation"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/mail/messages/{id}/invitation/counter": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Propose a new time for the invitation in a message
+         * @description Saves the event at its original time if unsaved, records tentative or declined participation locally (on the series or single occurrence), and queues a METHOD:COUNTER email to the organizer.
+         */
+        post: operations["counterMailInvitation"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/mail/messages/{id}/invitation/counter/accept": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Accept a guest's counter-proposal
+         * @description Moves the organizer's local event (or materializes/updates a single-occurrence override) to the proposed time, bumps SEQUENCE, sets the proposer ACCEPTED and other attendees NEEDS-ACTION, sends an updated METHOD:REQUEST to all attendees, and records the accepted decision.
+         */
+        post: operations["acceptMailInvitationCounter"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/mail/messages/{id}/invitation/counter/decline": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Decline a guest's counter-proposal
+         * @description Leaves the organizer's event unchanged, queues a METHOD:DECLINECOUNTER email to the proposing guest, and records the declined decision.
+         */
+        post: operations["declineMailInvitationCounter"];
         delete?: never;
         options?: never;
         head?: never;
@@ -5801,6 +5878,14 @@ export interface components {
             /** @description Drive file identifier (itm_...) in the authenticated Workspace. */
             item_id: string;
         };
+        AttendeeStatus: {
+            email: string;
+            name?: string;
+            /** @enum {string} */
+            role?: "required" | "optional" | "chair" | "non_participant";
+            /** @enum {string} */
+            status: "accepted" | "tentative" | "declined" | "needs_action";
+        };
         AudioCoverArt: {
             /** @description Base64-encoded embedded raster artwork, up to 512 KiB. */
             data: string;
@@ -5892,12 +5977,18 @@ export interface components {
         };
         CalendarEventDocument: {
             alarm_offsets: components["schemas"]["AlarmOffset"][] | null;
+            /** @description Attendee participation statuses for the event or the requested recurrence_id occurrence. */
+            attendee_statuses?: components["schemas"]["AttendeeStatus"][] | null;
             attendees: string[] | null;
             /** @enum {string} */
             availability: "busy" | "free";
             calendar_id: string;
+            /** @description Whether the User can propose a new time for this invitation. */
+            can_counter: boolean;
             /** @description HTTP or HTTPS meeting URL from CONFERENCE or X-GOOGLE-CONFERENCE. */
             conference_url?: string;
+            /** @description Why proposing a new time is unavailable for this invitation. */
+            counter_blocked_reason?: string;
             description?: string;
             editable_start: boolean;
             /** @description Exclusive end as an all-day date, floating wall time, or RFC3339 UTC instant. For a timed event without a duration, equals start. */
@@ -5925,7 +6016,7 @@ export interface components {
              */
             other_alarms: number;
             /**
-             * @description On a synced Calendar whose account is invited: that account's response to the invitation.
+             * @description For an invitation on a synced Calendar or received by email: the account's response to the event or occurrence.
              * @enum {string}
              */
             participation?: "accepted" | "tentative" | "declined" | "needs_action";
@@ -5962,6 +6053,11 @@ export interface components {
             etag: string;
             id: string;
             occurrence_details?: components["schemas"]["Details"];
+            /**
+             * @description For an invitation on a synced Calendar or received by email: the account's response to the event or occurrence.
+             * @enum {string}
+             */
+            participation?: "accepted" | "tentative" | "declined" | "needs_action";
             /** @description Original instance start in the occurrence feed, even for moved exceptions. */
             recurrence_id?: string;
             recurring: boolean;
@@ -6351,6 +6447,48 @@ export interface components {
         ContactVCardOutputBody: {
             vcard: string;
         };
+        CounterCalendarEventRequest: {
+            /** @description Whether the proposed time is an all-day date range. */
+            all_day?: boolean;
+            /** @description Optional note to the organizer explaining the proposed time. */
+            comment?: string;
+            /** @description Proposed exclusive end in a matching format. */
+            end: string;
+            /** @description Optional occurrence identity to propose a new time for one occurrence of a recurring invitation. */
+            recurrence_id?: string;
+            /** @description Proposed start as YYYY-MM-DD (all_day), YYYY-MM-DDTHH:MM[:SS], or RFC 3339 instant. */
+            start: string;
+            /**
+             * @description Your availability for the original slot: tentative (default) or declined.
+             * @default tentative
+             * @enum {string}
+             */
+            status: "tentative" | "declined";
+            /** @description Optional IANA time zone (or UTC) for a timed proposal. */
+            timezone?: string;
+        };
+        CounterMailInvitationRequest: {
+            /** @description Whether the proposed time is an all-day date range. */
+            all_day?: boolean;
+            /** @description The local Calendar to save a new invitation in. Remembered for next time. */
+            calendar_id?: string;
+            /** @description Optional note to the organizer explaining the proposed time. */
+            comment?: string;
+            /** @description Proposed exclusive end in a matching format. */
+            end: string;
+            /** @description Optional occurrence identity to propose a new time for one occurrence of a recurring invitation. */
+            recurrence_id?: string;
+            /** @description Proposed start as YYYY-MM-DD (all_day), YYYY-MM-DDTHH:MM[:SS], or RFC 3339 instant. */
+            start: string;
+            /**
+             * @description Your availability for the original slot: tentative (default) or declined.
+             * @default tentative
+             * @enum {string}
+             */
+            status: "tentative" | "declined";
+            /** @description Optional IANA time zone (or UTC) for a timed proposal. */
+            timezone?: string;
+        };
         CountsResource: {
             /**
              * Format: int64
@@ -6415,6 +6553,8 @@ export interface components {
             /** @enum {string} */
             availability?: "busy" | "free";
             calendar_id: string;
+            /** @description HTTP or HTTPS video meeting link stored as RFC 7986 CONFERENCE. */
+            conference_url?: string;
             description?: string;
             /** @description Exclusive end date or local wall time. Empty clears the explicit end and duration. */
             end?: string;
@@ -6429,7 +6569,7 @@ export interface components {
             summary?: string;
             /** @description IANA time zone for timed events. Empty means floating time. */
             timezone?: string;
-            /** @description HTTP or HTTPS meeting URL. */
+            /** @description HTTP or HTTPS event URL (generic link, separate from conference_url). */
             url?: string;
         };
         CreateCalendarSubscriptionRequest: {
@@ -6643,6 +6783,20 @@ export interface components {
             /** @description Wikilink text inside the brackets. */
             target: string;
         };
+        DAVVirtualCalendar: {
+            /**
+             * @description Built-in read-only virtual Calendar identifier.
+             * @enum {string}
+             */
+            kind: "birthdays" | "tasks";
+            /** @description Display name of the virtual Calendar. */
+            name: string;
+            /**
+             * Format: uri
+             * @description Stable CalDAV collection URL for this virtual Calendar.
+             */
+            url: string;
+        };
         DavAccountInput: {
             /** @description Completed OAuth authorization to use instead of a password. */
             oauth_grant_id?: string;
@@ -6687,6 +6841,12 @@ export interface components {
             server_url: string;
             /** @description Stable username for CalDAV and CardDAV Basic authentication with an App Password. */
             username: string;
+            /** @description Built-in read-only virtual Calendars currently exposed over CalDAV. */
+            virtual_calendars: components["schemas"]["DAVVirtualCalendar"][];
+        };
+        DeclineMailInvitationCounterRequest: {
+            /** @description Optional note to the guest explaining why the proposed time was declined. */
+            comment?: string;
         };
         DefaultStorageThreshold: {
             locked: boolean;
@@ -6928,6 +7088,8 @@ export interface components {
             availability?: "busy" | "free";
             /** @description Move the event to this local Calendar. */
             calendar_id?: string;
+            /** @description HTTP or HTTPS video meeting link stored as RFC 7986 CONFERENCE. */
+            conference_url?: string;
             description?: string;
             /** @description Exclusive end date or local wall time. Empty clears the explicit end and duration. */
             end?: string;
@@ -6941,7 +7103,7 @@ export interface components {
             summary?: string;
             /** @description IANA time zone for timed events. Empty means floating time. */
             timezone?: string;
-            /** @description HTTP or HTTPS meeting URL. */
+            /** @description HTTP or HTTPS event URL (generic link, separate from conference_url). */
             url?: string;
         };
         EmailDelivery: {
@@ -7746,6 +7908,8 @@ export interface components {
             body_html?: string;
             /** @description The body in plain-text mode. */
             body_text?: string;
+            /** @description Optional meeting invite to send with this draft. Omit to keep the existing invite on update; send null to remove it. */
+            calendar_invite?: components["schemas"]["MailDraftCalendarInvite"] | null;
             cc?: components["schemas"]["MailAddress"][] | null;
             /** @description The Sending Identity on account_id to send as (sid_...). Leave it out to send as the account's own address. */
             identity_id?: string;
@@ -7763,6 +7927,24 @@ export interface components {
             subject?: string;
             to?: components["schemas"]["MailAddress"][] | null;
         };
+        MailDraftCalendarInvite: {
+            /** @description Whether this is an all-day event (date-only start and exclusive end). */
+            all_day?: boolean;
+            /** @description Target local, writable Calendar ID (cal_...) where the event will be saved after sending. */
+            calendar_id?: string;
+            /** @description Optional HTTP or HTTPS video meeting link stored as RFC 7986 CONFERENCE. */
+            conference_url?: string;
+            /** @description Exclusive event end date (YYYY-MM-DD when all_day is true) or local wall time (YYYY-MM-DDTHH:MM or YYYY-MM-DDTHH:MM:SS). */
+            end?: string;
+            /** @description Optional event location. */
+            location?: string;
+            /** @description Optional recurrence schedule for repeating invitations. */
+            recurrence?: components["schemas"]["RecurrenceRule"];
+            /** @description Event start date (YYYY-MM-DD when all_day is true) or local wall time (YYYY-MM-DDTHH:MM or YYYY-MM-DDTHH:MM:SS). */
+            start?: string;
+            /** @description IANA time zone for timed events. Ignored for all-day events. */
+            timezone?: string;
+        };
         MailDraftListOutputBody: {
             items: components["schemas"]["MailDraftResource"][] | null;
         };
@@ -7776,6 +7958,8 @@ export interface components {
             body_html: string;
             /** @description The plain-text body. Set only when plain_text is true. */
             body_text?: string;
+            /** @description Optional meeting invitation attached to this draft. */
+            calendar_invite?: components["schemas"]["MailDraftCalendarInvite"];
             cc: components["schemas"]["MailAddress"][] | null;
             created_at: string;
             etag: string;
@@ -7920,24 +8104,49 @@ export interface components {
         };
         MailInvitation: {
             all_day: boolean;
+            /** @description Whether Outpost automatically applied this verified update, cancellation, or reply to your saved Calendar event. */
+            auto_applied?: boolean;
+            /** @description For a counter-proposal: whether the organizer can accept the proposed time. */
+            can_accept_counter: boolean;
             /** @description The update, cancellation or reply can be applied to the saved copy. */
             can_apply: boolean;
+            /** @description Whether the receiving account can propose a new time for this invitation. */
+            can_counter: boolean;
+            /** @description For a counter-proposal: whether the organizer can decline the proposed time. */
+            can_decline_counter: boolean;
             can_reply: boolean;
-            /** @description For an update: what differs from the saved copy (remote is this message, local the saved copy). */
+            /** @description For an update or counter-proposal: what differs from the saved copy (remote is this message, local the saved copy). */
             changes: components["schemas"]["FieldChange"][] | null;
             clashes: components["schemas"]["MailInvitationClash"][] | null;
+            /** @description Optional note from the proposing attendee (counter) or organizer (declinecounter). */
+            comment?: string;
             /** @description HTTP or HTTPS meeting URL from CONFERENCE or X-GOOGLE-CONFERENCE. */
             conference_url?: string;
+            /** @description Why proposing a new time is unavailable for this invitation. */
+            counter_blocked_reason?: string;
+            /**
+             * @description For a counter-proposal: the organizer's recorded decision (accepted or declined), or empty if undecided.
+             * @enum {string}
+             */
+            counter_decision: "accepted" | "declined" | "";
             description?: string;
             end: string;
             location?: string;
             /** @enum {string} */
-            method: "request" | "cancel" | "reply";
+            method: "request" | "cancel" | "reply" | "counter" | "declinecounter";
             /** @description The message is about one occurrence of a recurring event. */
             occurrence: boolean;
             organizer: components["schemas"]["MailInvitationParty"];
+            /** @description For a counter-proposal: whether the proposed time is all-day. */
+            proposed_all_day: boolean;
+            /** @description For a counter-proposal: the guest's proposed exclusive end. */
+            proposed_end?: string;
+            /** @description For a counter-proposal: the guest's proposed start (UTC RFC 3339 instant or date). */
+            proposed_start?: string;
+            /** @description Original occurrence identity when the message covers a single occurrence. */
+            recurrence_id?: string;
             recurrence_summary?: string;
-            /** @description For a reply: the attendee who answered. */
+            /** @description For a reply or counter-proposal: the attendee who answered or proposed a new time. */
             replier?: components["schemas"]["MailInvitationParty"];
             reply_blocked_reason?: string;
             saved?: components["schemas"]["MailInvitationSaved"];
@@ -7954,7 +8163,7 @@ export interface components {
              */
             status: "accepted" | "tentative" | "declined" | "needs_action" | "";
             summary: string;
-            /** @description The message comes from the organizer (or, for a reply, from the attendee who answered). */
+            /** @description The message comes from the organizer (or, for a reply or counter-proposal, from the attendee). */
             trusted: boolean;
             uid: string;
             url?: string;
@@ -8154,6 +8363,11 @@ export interface components {
             attempts: number;
             /** @description True for a Calendar invitation, update, cancellation or reply. It has no draft, so it can't go back to one. */
             calendar?: boolean;
+            /**
+             * @description State of the local Calendar event created from a Mail-composer meeting invite.
+             * @enum {string}
+             */
+            calendar_event_state: "none" | "pending" | "created" | "skipped";
             created_at: string;
             deliver_at: string;
             /** @description The draft this message was sent from. The draft itself is gone. */
@@ -9036,11 +9250,14 @@ export interface components {
              * @enum {string}
              */
             badge_mode?: "count" | "dot" | "off";
+            calendar_auto_apply_trusted_mail_updates?: boolean;
+            calendar_birthdays_dav_exposed?: boolean;
             calendar_birthdays_enabled?: boolean;
             calendar_birthdays_visible?: boolean;
             /** @description Default Calendar ID for new events and email invitations. An empty string restores automatic selection. */
             calendar_default_id?: string;
             calendar_desktop_notifications?: boolean;
+            calendar_tasks_dav_exposed?: boolean;
             calendar_tasks_enabled?: boolean;
             calendar_tasks_visible?: boolean;
             /** @enum {string} */
@@ -9140,6 +9357,10 @@ export interface components {
              * @enum {string}
              */
             badge_mode: "count" | "dot" | "off";
+            /** @description Automatically apply verified email updates, cancellations, and guest replies to already-saved local Calendar events. */
+            calendar_auto_apply_trusted_mail_updates: boolean;
+            /** @description Expose the read-only Birthdays Calendar over CalDAV when enabled. */
+            calendar_birthdays_dav_exposed: boolean;
             /** @description Enable the local read-only Birthdays Calendar in Settings. */
             calendar_birthdays_enabled: boolean;
             /** @description Show the Birthdays Calendar on the Calendar grid when enabled. */
@@ -9148,6 +9369,8 @@ export interface components {
             calendar_default_id?: string;
             /** @description Allow desktop Calendar reminders while an Outpost tab is open and browser permission is granted. */
             calendar_desktop_notifications: boolean;
+            /** @description Expose the read-only Tasks Calendar over CalDAV when enabled. */
+            calendar_tasks_dav_exposed: boolean;
             /** @description Enable the local read-only Tasks Calendar in Settings. */
             calendar_tasks_enabled: boolean;
             /** @description Show the Tasks Calendar on the Calendar grid when enabled. */
@@ -9726,8 +9949,15 @@ export interface components {
             link: components["schemas"]["TaskLinkResource"];
         };
         RespondToCalendarEventRequest: {
+            /** @description Original occurrence identity from the occurrence list. Required when scope is occurrence. */
+            recurrence_id?: string;
             /**
-             * @description The account's answer. It applies to every occurrence, and the provider tells the organizer.
+             * @description Whether the answer applies to the whole series (default) or a single occurrence.
+             * @enum {string}
+             */
+            scope?: "series" | "occurrence";
+            /**
+             * @description The account's answer.
              * @enum {string}
              */
             status: "accepted" | "tentative" | "declined";
@@ -16897,7 +17127,10 @@ export interface operations {
     };
     getCalendarEvent: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Optional occurrence identity. When supplied, participation and attendee_statuses reflect that occurrence. */
+                recurrence_id?: string;
+            };
             header?: never;
             path: {
                 id: string;
@@ -17173,6 +17406,135 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": components["schemas"]["EditCalendarEventRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    ETag?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CalendarEventDocument"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Precondition Failed */
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Request Entity Too Large */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Precondition Required */
+            428: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    counterCalendarEvent: {
+        parameters: {
+            query?: never;
+            header?: {
+                "If-Match"?: string;
+            };
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CounterCalendarEventRequest"];
             };
         };
         responses: {
@@ -28799,6 +29161,299 @@ export interface operations {
             cookie?: never;
         };
         requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MailInvitationOutputBody"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    counterMailInvitation: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CounterMailInvitationRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MailInvitationOutputBody"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    acceptMailInvitationCounter: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MailInvitationOutputBody"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    declineMailInvitationCounter: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DeclineMailInvitationCounterRequest"];
+            };
+        };
         responses: {
             /** @description OK */
             200: {

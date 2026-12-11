@@ -1139,6 +1139,27 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
     if (!days.includes(day)) savedDay.current = day;
   }
 
+  function eventResponded(updated: components['schemas']['CalendarEventDocument']) {
+    setEventForm((current) => {
+      if (!current || current.selection === 'new' || current.selection.id !== updated.id) return current;
+      return {
+        ...current,
+        selection: {
+          ...current.selection,
+          etag: updated.etag,
+          participation: updated.participation ?? current.selection.participation,
+        },
+      };
+    });
+    if (selectedEvent.current?.id === updated.id) {
+      selectedEvent.current = {
+        ...selectedEvent.current,
+        etag: updated.etag,
+        participation: updated.participation ?? selectedEvent.current.participation,
+      };
+    }
+  }
+
   function moveEventToCalendar(event: Event, calendarID: string) {
     if (busy.current || !calendars.data?.some((calendar) => calendar.id === event.calendar_id && !calendar.read_only)) return;
     void save(async () => {
@@ -1649,7 +1670,7 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
           <EventDialog key={eventFormKey(eventForm)} {...eventDialogProps} confirmingReplace={Boolean(confirmReplaceDraftSeed)} userID={userID} calendars={calendars.data ?? []}
             defaultCalendarID={prefs?.calendar_default_id} preferencesSettled={prefsSettled}
             date={date} timezone={clock.zone} timeZones={timeZones} format={format} pending={pending} error={error}
-            onClose={closeForms} onDraftEditorOpenChange={setEventDialogScrim} onSaved={eventSaved} onDelete={deleteEvent} save={save} retryKey={retryKey} />
+            onClose={closeForms} onDraftEditorOpenChange={setEventDialogScrim} onSaved={eventSaved} onResponded={eventResponded} onDelete={deleteEvent} save={save} retryKey={retryKey} />
         );
       })()}
       {quickCreateOpen && draft && !confirmReplaceDraftSeed && <QuickCreate draft={draft} calendars={writableCalendars}

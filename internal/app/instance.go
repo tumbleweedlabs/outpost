@@ -368,6 +368,9 @@ func (i *Instance) Start(ctx context.Context) error {
 	if err := contactsSvc.RegisterJobs(); err != nil {
 		return i.closeOnStartErr(fmt.Errorf("app: register Contacts jobs: %w", err))
 	}
+	if err := contactsSvc.BackfillBirthdaysDAV(ctx); err != nil {
+		return i.closeOnStartErr(fmt.Errorf("app: backfill Birthdays DAV state: %w", err))
+	}
 
 	tasksSvc, err := i.startTasks(store, cryptoSvc, syncSvc, settingsSvc)
 	if err != nil {
@@ -376,6 +379,10 @@ func (i *Instance) Start(ctx context.Context) error {
 	i.mu.Lock()
 	i.tasksSvc = tasksSvc
 	i.mu.Unlock()
+	if err := tasksSvc.BackfillTasksDAV(ctx); err != nil {
+		return i.closeOnStartErr(fmt.Errorf("app: backfill Tasks DAV state: %w", err))
+	}
+	jobsMgr.SetTaskDAVSyncHook(tasksSvc.SyncTaskIDsDAVTx)
 	calendarSvc.SetEventFollowHook(tasksSvc)
 	contactsSvc.SetContactFollowHook(tasksSvc)
 
@@ -392,7 +399,7 @@ func (i *Instance) Start(ctx context.Context) error {
 		return i.closeOnStartErr(fmt.Errorf("app: register Sync Connections jobs: %w", err))
 	}
 
-	davHandler, err := i.startDAV(store, authSvc, calendarSvc, contactsSvc)
+	davHandler, err := i.startDAV(store, authSvc, calendarSvc, contactsSvc, tasksSvc, settingsSvc)
 	if err != nil {
 		return i.closeOnStartErr(err)
 	}

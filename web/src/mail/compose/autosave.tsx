@@ -14,7 +14,12 @@ export type SaveState =
   | { kind: 'saved' }
   | { kind: 'conflict'; gone: boolean };
 
+function isCalendarNotFound(error: unknown): boolean {
+  return error instanceof APIError && error.status === 404 && /calendar not found/iu.test(error.message);
+}
+
 function isConflict(error: unknown): error is APIError {
+  if (isCalendarNotFound(error)) return false;
   return error instanceof APIError && (error.status === 412 || error.status === 404);
 }
 

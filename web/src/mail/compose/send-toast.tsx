@@ -1,4 +1,4 @@
-import { CalendarClock, CheckCircle2, CircleAlert, Loader2, X } from 'lucide-react';
+import { CalendarClock, CheckCircle2, CircleAlert, Loader2, TriangleAlert, X } from 'lucide-react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { APIError } from '../../api/result';
@@ -67,12 +67,20 @@ function OutboxToastBody({
   const remaining = useHold(holdMs, since);
   const holding = holdMs !== null && remaining > 0;
   const state = error ? 'failed' : data?.status;
+  const calendarEventState = data?.calendar_event_state ?? 'none';
+  const skippedCalendarEvent = state === 'sent' && calendarEventState === 'skipped';
+  const createdCalendarEvent = state === 'sent' && calendarEventState === 'created';
 
   useEffect(() => {
-    if (state !== 'sent' || focused) return undefined;
+    if (!createdCalendarEvent) return;
+    void queryClient.invalidateQueries({ queryKey: ['calendar', userID] });
+  }, [createdCalendarEvent, queryClient, userID]);
+
+  useEffect(() => {
+    if (state !== 'sent' || focused || skippedCalendarEvent) return undefined;
     const timer = window.setTimeout(() => setSending(null), 6000);
     return () => window.clearTimeout(timer);
-  }, [focused, setSending, state]);
+  }, [focused, setSending, skippedCalendarEvent, state]);
 
   const act = async (action: () => Promise<unknown>, onError = errorText) => {
     setBusy(true);
@@ -96,7 +104,13 @@ function OutboxToastBody({
 
   let icon: ReactNode = <Loader2 size={15} className="compose-notice-spin" aria-hidden="true" />;
   let text = 'Sending…';
-  if (state === 'sent') {
+  if (skippedCalendarEvent) {
+    icon = <TriangleAlert size={15} className="compose-notice-warn" aria-hidden="true" />;
+    text = 'Message sent, but no calendar event was saved because no local writable calendar was available.';
+  } else if (createdCalendarEvent) {
+    icon = <CheckCircle2 size={15} aria-hidden="true" />;
+    text = 'Message sent and added to your Calendar';
+  } else if (state === 'sent') {
     icon = <CheckCircle2 size={15} aria-hidden="true" />;
     text = 'Message sent';
   } else if (state === 'failed') {
@@ -115,7 +129,13 @@ function OutboxToastBody({
   return (
     <>
       {icon}
-      <span className="compose-notice-text" data-state={state ?? 'queued'}>{text}</span>
+      <span
+        className="compose-notice-text"
+        data-state={state ?? 'queued'}
+        data-calendar-event-state={calendarEventState !== 'none' ? calendarEventState : undefined}
+      >
+        {text}
+      </span>
       {holding && (
         <>
           <button type="button" className="text-button" disabled={busy} onClick={undo} data-testid="send-undo">Undo</button>

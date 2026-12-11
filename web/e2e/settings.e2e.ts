@@ -93,6 +93,112 @@ test.describe('Settings at desktop size', () => {
     await expect(page.getByRole('heading', { level: 1, name: 'Calendar', exact: true })).toBeVisible();
   });
 
+  test('Ctrl+K jumps to Calendar tasks, import, webcal handler, and CalDAV exposure switches', async ({ page, context, origin }) => {
+    await post(context, origin, '/auth/setup', admin);
+    const dropdown = page.getByTestId('header-search-dropdown');
+    const searchInput = page.getByTestId('header-search-input');
+
+    const cases = [
+      {
+        query: 'show tasks calendar',
+        option: /Show Tasks calendar/,
+        hash: 'calendar-tasks',
+        target: () => page.getByRole('switch', { name: 'Show Tasks calendar', exact: true }),
+      },
+      {
+        query: 'birthdays on other devices',
+        option: /Birthdays on other devices/,
+        hash: 'calendar-birthdays-dav',
+        target: () => page.getByRole('switch', { name: 'Show on other devices: Birthdays', exact: true }),
+      },
+      {
+        query: 'tasks on other devices',
+        option: /Tasks on other devices/,
+        hash: 'calendar-tasks-dav',
+        target: () => page.getByRole('switch', { name: 'Show on other devices: Tasks', exact: true }),
+      },
+      {
+        query: 'auto-apply',
+        option: /Automatically apply trusted invite updates/,
+        hash: 'calendar-auto-apply-trusted-mail-updates',
+        target: () => page.getByRole('switch', { name: 'Automatically apply trusted invite updates', exact: true }),
+      },
+      {
+        query: 'import events',
+        option: /Import events/,
+        hash: 'calendar-import',
+        target: () => page.getByRole('button', { name: 'Import events', exact: true }),
+      },
+      {
+        query: 'webcal',
+        option: /Calendar link handler/,
+        hash: 'webcal-handler',
+        target: () => page.getByTestId('calendar-handler-register'),
+      },
+    ];
+
+    for (const item of cases) {
+      await page.goto('/settings/profile');
+      await expect(page.getByTestId('profile-settings')).toBeVisible();
+      await page.keyboard.press('Control+k');
+      await searchInput.fill(item.query);
+      await dropdown.getByRole('option', { name: item.option }).click();
+      await expect(page).toHaveURL(`${origin}/settings/calendar#${item.hash}`);
+      const control = item.target();
+      await expect(control).toBeFocused();
+      await expect(control).toBeInViewport();
+    }
+  });
+
+  test('Calendar CalDAV switches and Collection URLs render cleanly across all Surface styles in Light and Dark modes', async ({ page, context, origin }) => {
+    await post(context, origin, '/auth/setup', admin);
+    const html = page.locator('html');
+
+    for (const surface of ['inset', 'hybrid', 'flat'] as const) {
+      for (const mode of ['light', 'dark'] as const) {
+        const res = await context.request.patch(origin + '/api/v1/me/preferences', {
+          headers: { Origin: origin },
+          data: { surface, mode },
+        });
+        expect(res.ok()).toBe(true);
+
+        await page.goto('/settings/calendar');
+        await expect(html).toHaveAttribute('data-surface', surface);
+        await expect(html).toHaveAttribute('data-mode', mode);
+        const parentRow = page.locator('#calendar-birthdays');
+        const nestedRow = page.locator('#calendar-birthdays-dav');
+        await expect(parentRow).toBeVisible();
+        await expect(nestedRow).toBeVisible();
+        await expect(page.locator('#calendar-tasks-dav')).toBeVisible();
+        await expect(page.locator('#calendar-auto-apply-trusted-mail-updates')).toBeVisible();
+
+        const metrics = await page.evaluate(() => {
+          const group = document.querySelector<HTMLElement>('.calendar-settings')!;
+          const parent = document.getElementById('calendar-birthdays')!.getBoundingClientRect();
+          const nested = document.getElementById('calendar-birthdays-dav')!.getBoundingClientRect();
+          const style = getComputedStyle(group);
+          return {
+            groupRadius: parseFloat(style.borderTopLeftRadius),
+            nestedOffset: nested.left - parent.left,
+            overflowX: document.documentElement.scrollWidth - window.innerWidth,
+          };
+        });
+        expect(metrics.nestedOffset).toBeGreaterThan(0);
+        expect(metrics.overflowX).toBeLessThanOrEqual(0);
+        if (surface === 'inset') expect(metrics.groupRadius).toBeGreaterThanOrEqual(8);
+        else expect(metrics.groupRadius).toBe(0);
+
+        await page.goto('/settings/calendar-contacts');
+        const devices = page.getByRole('region', { name: 'Use on other devices' });
+        await devices.getByText('Collection URLs for clients that ask for one').click();
+        await expect(devices.getByRole('textbox', { name: 'Calendar URL for Birthdays' })).toBeVisible();
+        await expect(devices.getByRole('textbox', { name: 'Calendar URL for Tasks' })).toBeVisible();
+        const davOverflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+        expect(davOverflow).toBeLessThanOrEqual(0);
+      }
+    }
+  });
+
   test('the section list stays in view on a tall section', async ({ page, context, origin }) => {
     await post(context, origin, '/auth/setup', admin);
     await page.goto('/settings/shortcuts');
@@ -586,6 +692,47 @@ test.describe('Settings at desktop size', () => {
       'Automatic',
       'Calendar',
     ]);
+  });
+
+  test('Calendar auto-apply trusted invite updates switch defaults Off, persists across reload, and explains scope', async ({ page, context, origin }) => {
+    await post(context, origin, '/auth/setup', admin);
+    await page.goto('/settings/calendar');
+
+    const section = page.getByTestId('calendar-invitations-section');
+    await expect(section.getByRole('heading', { name: 'Email invitations', exact: true })).toBeVisible();
+    const toggle = section.getByRole('switch', { name: 'Automatically apply trusted invite updates', exact: true });
+    await expect(toggle).toBeVisible();
+    await expect(toggle).not.toBeChecked();
+    await expect(section).toContainText('verified email updates, cancellations, and guest replies');
+    await expect(section).toContainText('Brand-new invites and time proposals wait for your review.');
+
+    const waitPrefPatch = () =>
+      page.waitForResponse((response) =>
+        response.url().endsWith('/api/v1/me/preferences')
+        && response.request().method() === 'PATCH'
+        && response.ok(),
+      );
+
+    let patch = waitPrefPatch();
+    await toggle.click();
+    await patch;
+    await expect(toggle).toBeChecked();
+    await expect(page.locator('#calendar-auto-apply-trusted-mail-updates .saved-mark-text')).toBeVisible();
+
+    await page.reload();
+    await expect(toggle).toBeChecked();
+    const savedOn = (await (await context.request.get(origin + '/api/v1/me/preferences')).json()) as {
+      calendar_auto_apply_trusted_mail_updates: boolean;
+    };
+    expect(savedOn.calendar_auto_apply_trusted_mail_updates).toBe(true);
+
+    patch = waitPrefPatch();
+    await toggle.click();
+    await patch;
+    await expect(toggle).not.toBeChecked();
+
+    await page.reload();
+    await expect(toggle).not.toBeChecked();
   });
 
   test('Tasks settings configures auto-archive and default reminders with persistence, Ctrl+K, and sidebar link', async ({ page, context, origin }) => {

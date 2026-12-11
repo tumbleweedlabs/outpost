@@ -22,7 +22,22 @@ type SearchDocument struct {
 // Rows whose legacy payload cannot be decoded have no searchable projection.
 func SearchDocuments(raw string) []SearchDocument {
 	cal, master, payload, err := decode(raw)
-	if err != nil || cancelled(master) {
+	if err != nil {
+		return nil
+	}
+	if master.Component == nil || master.Props.Get(ical.PropRecurrenceID) != nil {
+		clocks := clocksForExpansion(context.Background(), cal, OccurrenceWindow{})
+		overrides, _ := readOverrides(cal, &clocks)
+		var docs []SearchDocument
+		for _, key := range slices.Sorted(maps.Keys(overrides)) {
+			override := overrides[key]
+			if override.valid && !cancelled(override.event) {
+				docs = append(docs, searchDocument(override.event, key, override.start.value()))
+			}
+		}
+		return docs
+	}
+	if cancelled(master) {
 		return nil
 	}
 	base := searchDocument(master, "", payload.Start)
