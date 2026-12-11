@@ -26,19 +26,46 @@ func NewGroupCard(uid, name string) string {
 		fold("FN:"+escape.Replace(name), "\r\n") + fold("N:"+escape.Replace(name)+";;;;", "\r\n") + appleGroupKind + ":group\r\nEND:VCARD\r\n"
 }
 
-// NormalizeUID matches UUID URNs, bare UUIDs, and pre-Group local Contact IDs.
-// Raw Contact cards retain their original UID. Other UIDs are opaque.
-func NormalizeUID(value string) string {
+// stripURNUUID removes one or more leading case-insensitive "urn:uuid:"
+// prefixes when a non-blank remainder follows.
+func stripURNUUID(value string) (string, bool) {
 	bare := value
-	if len(bare) > len("urn:uuid:") && strings.EqualFold(bare[:len("urn:uuid:")], "urn:uuid:") {
-		bare = bare[len("urn:uuid:"):]
-	} else {
-		bare = strings.TrimPrefix(bare, "cnt_")
+	stripped := false
+	for len(bare) > len("urn:uuid:") && strings.EqualFold(bare[:len("urn:uuid:")], "urn:uuid:") {
+		next := bare[len("urn:uuid:"):]
+		if strings.TrimSpace(next) == "" {
+			break
+		}
+		bare = next
+		stripped = true
 	}
-	if len(bare) == 36 {
-		if parsed, err := uuid.Parse(bare); err == nil {
+	return bare, stripped
+}
+
+// CardRawUID returns the unescaped raw UID property value from a vCard,
+// preserving its exact casing and any prefix as stored in the card.
+func CardRawUID(card string) string {
+	for line := range cardLines(card) {
+		if _, _, kind, value := property(line); kind == "UID" {
+			return unescape.Replace(value)
+		}
+	}
+	return ""
+}
+
+// NormalizeUID matches UUID URNs, bare UUIDs, pre-Group local Contact IDs, and
+// urn:uuid:-prefixed opaque UIDs used in Apple group member references.
+// Raw Contact cards retain their original UID.
+func NormalizeUID(value string) string {
+	bare, strippedURN := stripURNUUID(value)
+	candidate := strings.TrimPrefix(bare, "cnt_")
+	if len(candidate) == 36 {
+		if parsed, err := uuid.Parse(candidate); err == nil {
 			return parsed.String()
 		}
+	}
+	if strippedURN {
+		return bare
 	}
 	return value
 }
@@ -85,7 +112,7 @@ func ParseGroupCard(card string) (GroupCard, error) {
 				}
 			}
 		case "MEMBER", appleMember:
-			if uid := NormalizeUID(unescape.Replace(value)); uid != "" && !members[uid] {
+			if uid := NormalizeUID(unescape.Replace(value)); strings.TrimSpace(uid) != "" && !members[uid] {
 				members[uid] = true
 				result.MemberUIDs = append(result.MemberUIDs, uid)
 			}
@@ -130,12 +157,14 @@ func groupMemberKind(lines []string) string {
 
 // EditGroupCard rewrites only a renamed FN and affected MEMBER lines. Keep
 // the original representation, parameters, folding and unrelated extensions.
-// The caller supplies a previously validated group card and normalized UIDs.
+// The caller supplies a previously validated group card. Entries in add may
+// carry the member card's raw UID (preserving exact casing for Apple-style
+// X-ADDRESSBOOKSERVER-MEMBER references); remove accepts raw or normalized UIDs.
 func EditGroupCard(card string, name *string, add, remove []string) string {
 	lines := physicalLines(card)
 	removed := map[string]bool{}
 	for _, uid := range remove {
-		removed[uid] = true
+		removed[NormalizeUID(uid)] = true
 	}
 	present := map[string]bool{}
 	ending := "\n"
@@ -174,23 +203,29 @@ func EditGroupCard(card string, name *string, add, remove []string) string {
 		}
 		out.WriteString(line)
 	}
-	for _, uid := range add {
-		if present[uid] {
+	for _, raw := range add {
+		norm := NormalizeUID(raw)
+		if strings.TrimSpace(norm) == "" || present[norm] {
 			continue
 		}
-		present[uid] = true
-		kind, value := memberKind, uid
-		if parsed, err := uuid.Parse(uid); err == nil && len(uid) == 36 {
+		present[norm] = true
+		kind := memberKind
+		var value string
+		if memberKind == appleMember {
+			// Apple Contacts strips urn:uuid: from X-ADDRESSBOOKSERVER-MEMBER
+			// and matches the remainder against the person card's raw UID line.
+			bare, _ := stripURNUUID(raw)
+			value = escape.Replace("urn:uuid:" + bare)
+		} else if parsed, err := uuid.Parse(norm); err == nil && len(norm) == 36 {
 			value = parsed.URN()
-		} else if kind == "MEMBER" {
-			// Standard MEMBER takes a URI. The Apple extension can represent
-			// a text UID without inventing a URI that differs from the UID.
-			if parsed, err := url.Parse(uid); err != nil || !parsed.IsAbs() {
-				kind = appleMember
-			}
-		}
-		if kind == appleMember {
-			value = escape.Replace(value)
+		} else if parsed, err := url.Parse(raw); err == nil && parsed.IsAbs() {
+			value = raw
+		} else {
+			// Standard MEMBER takes a URI (RFC 6350 §6.6.5). Fall back to the
+			// Apple extension for non-URI opaque UIDs.
+			kind = appleMember
+			bare, _ := stripURNUUID(raw)
+			value = escape.Replace("urn:uuid:" + bare)
 		}
 		out.WriteString(fold(kind+":"+value, ending))
 	}

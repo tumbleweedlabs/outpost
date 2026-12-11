@@ -2,10 +2,12 @@ package contacts_test
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	"github.com/tumbleweedlabs/outpost/internal/contacts"
 	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
+	"github.com/tumbleweedlabs/outpost/internal/id"
 	wsync "github.com/tumbleweedlabs/outpost/internal/sync"
 )
 
@@ -292,5 +294,83 @@ func TestContactsTrashProviderMirrorPermanentDeleteAndEmpty(t *testing.T) {
 	trash, err = h.svc.ListTrash(ctx, wsID, "", 50)
 	if err != nil || len(trash.Items) != 0 {
 		t.Fatalf("expected empty Trash, got %d err=%v", len(trash.Items), err)
+	}
+}
+
+func TestContactsTrashRestoreBareUIDAndRawGroupMemberUID(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	ctx := t.Context()
+	wsID := h.principal.WorkspaceID
+	userOrigin := contacts.OriginUser(h.principal.UserID)
+
+	const upperRaw = "A1B2C3D4-E5F6-4789-ABCD-0123456789AB"
+	const upperNorm = "a1b2c3d4-e5f6-4789-abcd-0123456789ab"
+	const upperCard = "BEGIN:VCARD\r\nVERSION:3.0\r\nUID:" + upperRaw + "\r\nFN:Alice Upper\r\nN:Upper;Alice;;;\r\nEND:VCARD\r\n"
+
+	var book sqlcgen.AddressBook
+	var alice, clashing sqlcgen.Contact
+	var team sqlcgen.ContactGroup
+	err := h.store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
+		var err error
+		book, err = h.svc.CreateAddressBookTx(ctx, q, userOrigin, wsID, "", "Apple Book")
+		if err != nil {
+			return err
+		}
+		alice, err = h.svc.InsertContactTx(ctx, q, userOrigin, wsID, book.ID, id.MustNew(id.PrefixContact), upperNorm, "", upperCard)
+		if err != nil {
+			return err
+		}
+		clashing, err = h.svc.CreateContactTx(ctx, q, userOrigin, wsID, book.ID, contacts.Edit{FirstName: strPtr("Bob")})
+		if err != nil {
+			return err
+		}
+		team, err = h.svc.CreateContactGroupTx(ctx, q, userOrigin, wsID, book.ID, contacts.GroupCreate{Name: "Team"})
+		return err
+	})
+	if err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+
+	if _, err := h.svc.EditContactGroup(ctx, h.principal, userOrigin, team.ID, contacts.GroupETag(team.ID, team.Version), contacts.GroupEdit{
+		AddContactIDs: []string{alice.ID},
+	}); err != nil {
+		t.Fatalf("add Alice to Team: %v", err)
+	}
+
+	// 1. Delete and restore Alice (uppercase raw UID) -> Team group keeps exact uppercase X-ADDRESSBOOKSERVER-MEMBER.
+	if err := h.svc.DeleteContact(ctx, h.principal, userOrigin, alice.ID, contacts.ContactETag(alice.ID, alice.Version)); err != nil {
+		t.Fatalf("delete Alice: %v", err)
+	}
+	if _, err := h.svc.RestoreTrashContact(ctx, h.principal, userOrigin, alice.ID); err != nil {
+		t.Fatalf("restore Alice: %v", err)
+	}
+	restoredTeam, err := h.svc.GetContactGroup(ctx, wsID, team.ID)
+	if err != nil {
+		t.Fatalf("GetContactGroup: %v", err)
+	}
+	if !strings.Contains(restoredTeam.Card, "X-ADDRESSBOOKSERVER-MEMBER:urn:uuid:"+upperRaw+"\r\n") {
+		t.Fatalf("restoring uppercase-UID contact lost exact raw casing in group:\n%s", restoredTeam.Card)
+	}
+
+	// 2. Delete Bob, take his UID with another contact, then restore Bob -> fresh UID must be bare UID:<uuid>.
+	if err := h.svc.DeleteContact(ctx, h.principal, userOrigin, clashing.ID, contacts.ContactETag(clashing.ID, clashing.Version)); err != nil {
+		t.Fatalf("delete Bob: %v", err)
+	}
+	if err := h.store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
+		_, err := h.svc.InsertContactTx(ctx, q, userOrigin, wsID, book.ID, id.MustNew(id.PrefixContact), clashing.Uid, "", clashing.Card)
+		return err
+	}); err != nil {
+		t.Fatalf("reclaim Bob UID: %v", err)
+	}
+	restoredBob, err := h.svc.RestoreTrashContact(ctx, h.principal, userOrigin, clashing.ID)
+	if err != nil {
+		t.Fatalf("restore Bob with UID clash: %v", err)
+	}
+	if restoredBob.Uid == clashing.Uid {
+		t.Fatalf("expected fresh UID on clash, kept %q", restoredBob.Uid)
+	}
+	if !strings.Contains(restoredBob.Card, "\r\nUID:"+restoredBob.Uid+"\r\n") || strings.Contains(restoredBob.Card, "UID:urn:uuid:") {
+		t.Fatalf("trash restore fresh UID should be bare UID:%s without urn:uuid:, got:\n%s", restoredBob.Uid, restoredBob.Card)
 	}
 }
