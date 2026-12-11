@@ -1,4 +1,3 @@
-import { ensureSyntaxTree } from '@codemirror/language';
 import { Compartment, EditorSelection, EditorState } from '@codemirror/state';
 import { EditorView } from '@codemirror/view';
 import { describe, expect, it } from 'vitest';
@@ -15,11 +14,7 @@ import {
 } from './external-links';
 import { insertLink } from './format-commands';
 import { createStandaloneMarkdownState, type StandaloneEditorSurface } from './markdown-editor';
-
-function finishParse(state: EditorState): EditorState {
-  ensureSyntaxTree(state, state.doc.length, 10_000);
-  return state.update({}).state;
-}
+import { finishParse } from './test-parse';
 
 function visibleExternalWidgets(state: EditorState): Array<{ from: number; to: number; widget: ExternalLinkWidget }> {
   const out: Array<{ from: number; to: number; widget: ExternalLinkWidget }> = [];
@@ -259,7 +254,7 @@ describe('Styled mode external link decorations and widget DOM', () => {
   it('conceals Markdown URL syntax when unfocused, reveals on cursor entry, and preserves lossless source', () => {
     const doc = 'Intro\n\nRead [**Outpost** Docs](https://outpost.example/docs) and https://bare.example/page.\n';
     const mode = new Compartment();
-    let state = createMarkdownEditorState({ doc, mode: 'styled', modeCompartment: mode });
+    let state = finishParse(createMarkdownEditorState({ doc, mode: 'styled', modeCompartment: mode }));
 
     // Caret starts at 0 ("Intro"), so line 3's links are unfocused and replaced by ExternalLinkWidget.
     const initial = visibleExternalWidgets(state);
@@ -297,7 +292,7 @@ describe('Styled mode external link decorations and widget DOM', () => {
   it('builds safe new-tab anchor and accessible Edit button in ExternalLinkWidget.toDOM', () => {
     const doc = 'Intro\n\nRead [**Outpost** Docs](https://outpost.example/docs).\n';
     const mode = new Compartment();
-    let state = createMarkdownEditorState({ doc, mode: 'styled', modeCompartment: mode });
+    let state = finishParse(createMarkdownEditorState({ doc, mode: 'styled', modeCompartment: mode }));
     const [entry] = visibleExternalWidgets(state);
     expect(entry).toBeDefined();
 
@@ -359,13 +354,13 @@ describe('Styled mode external link decorations and widget DOM', () => {
 
   it('keeps Formatting Bar Link insertion raw while editing the URL and collapses once cursor moves away', () => {
     const mode = new Compartment();
-    let state = createMarkdownEditorState({ doc: 'Intro\n\nOutpost', mode: 'styled', modeCompartment: mode });
+    let state = finishParse(createMarkdownEditorState({ doc: 'Intro\n\nOutpost', mode: 'styled', modeCompartment: mode }));
 
     const start = state.doc.toString().indexOf('Outpost');
     state = state.update({ selection: EditorSelection.range(start, start + 'Outpost'.length) }).state;
     insertLink({
       state,
-      dispatch: (tr) => { state = tr.state; },
+      dispatch: (tr) => { state = finishParse(tr.state); },
     });
 
     // URL placeholder is selected and link stays raw.
@@ -375,10 +370,10 @@ describe('Styled mode external link decorations and widget DOM', () => {
     expect(visibleExternalWidgets(state)).toHaveLength(0);
 
     // Replace selected placeholder with a real URL; cursor stays inside link -> still raw.
-    state = state.update({
+    state = finishParse(state.update({
       changes: { from: sel.from, to: sel.to, insert: 'https://outpost.example' },
       selection: EditorSelection.cursor(sel.from + 'https://outpost.example'.length),
-    }).state;
+    }).state);
     expect(visibleExternalWidgets(state)).toHaveLength(0);
 
     // Move cursor to line 1 -> URL syntax hides and pretty clickable link widget appears.
