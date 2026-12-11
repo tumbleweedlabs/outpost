@@ -319,7 +319,11 @@ export function DriveMoveFilterDialog({
     retry: (failureCount, err) => !isIndexing(err) && failureCount < 1,
     refetchInterval: (q) => isIndexing(q.state.error) ? 1000 : false,
     getNextPageParam: (page) => page.next_cursor ?? undefined,
-    queryFn: ({ signal, pageParam }) => searchDriveRequest({ ...searchParams, cursor: pageParam }, signal),
+    queryFn: ({ client, queryKey, signal, pageParam }) => searchDriveRequest(
+      { ...searchParams, cursor: pageParam },
+      signal,
+      { client, queryKey, isNextPage: pageParam !== undefined },
+    ),
   });
 
   const indexing = isIndexing(query.error);

@@ -575,3 +575,145 @@ func TestWorkspacePresenceNotifications(t *testing.T) {
 		t.Fatal("WorkspaceConnected = true after last stream closed")
 	}
 }
+
+type hookLatestSeqReplayer struct {
+	onLatestSeq func(ctx context.Context, workspaceID string) (int64, error)
+}
+
+func (r hookLatestSeqReplayer) ReplayChanges(_ context.Context, _ string, _ int64, _ []string, _ int) (wsync.ReplayResult, error) {
+	return wsync.ReplayResult{}, nil
+}
+
+func (r hookLatestSeqReplayer) LatestSeq(ctx context.Context, workspaceID string) (int64, error) {
+	return r.onLatestSeq(ctx, workspaceID)
+}
+
+func TestSSELatestSeqHeaderOnOpenAndOrdering(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+	fc := clock.NewFake(time.Date(2026, 11, 26, 12, 0, 0, 0, time.UTC))
+	store, err := db.Open(ctx, db.OpenOptions{DataDir: t.TempDir(), Clock: fc})
+	if err != nil {
+		t.Fatalf("db.Open: %v", err)
+	}
+	defer store.Close()
+	if err := store.Migrate(ctx); err != nil {
+		t.Fatalf("db.Migrate: %v", err)
+	}
+	syncSvc := wsync.NewService(store, fc)
+
+	_, srv := newTestSSEServer(t, sse.HubOptions{
+		Clock:    fc,
+		Replayer: syncSvc,
+	}, func(r *http.Request) *authctx.Principal {
+		ws := r.Header.Get("X-Workspace")
+		return &authctx.Principal{UserID: "usr_" + ws, WorkspaceID: ws, AuthKind: authctx.AuthKindSession, TokenID: "ses_" + ws}
+	})
+
+	getLatestSeqHeader := func(ws string) string {
+		t.Helper()
+		reqCtx, cancel := context.WithCancel(ctx)
+		defer cancel()
+		req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, srv.URL, nil)
+		if err != nil {
+			t.Fatalf("NewRequest: %v", err)
+		}
+		req.Header.Set("X-Workspace", ws)
+		resp, err := srv.Client().Do(req)
+		if err != nil {
+			t.Fatalf("GET SSE(%s): %v", ws, err)
+		}
+		got := resp.Header.Get(wsync.HeaderLatestSeq)
+		cancel()
+		_ = resp.Body.Close()
+		return got
+	}
+
+	// Empty workspace emits "0".
+	if got := getLatestSeqHeader("ws_a"); got != "0" {
+		t.Fatalf("empty workspace %s = %q, want %q", wsync.HeaderLatestSeq, got, "0")
+	}
+
+	// Changes are strictly scoped per workspace.
+	chA, err := syncSvc.AppendChange(ctx, wsync.AppendInput{
+		WorkspaceID: "ws_a", Pillar: "drive", ResourceType: "item", ResourceID: "itm_a1", Op: wsync.OpUpsert,
+	})
+	if err != nil {
+		t.Fatalf("AppendChange(ws_a): %v", err)
+	}
+	chB, err := syncSvc.AppendChange(ctx, wsync.AppendInput{
+		WorkspaceID: "ws_b", Pillar: "drive", ResourceType: "item", ResourceID: "itm_b1", Op: wsync.OpUpsert,
+	})
+	if err != nil {
+		t.Fatalf("AppendChange(ws_b): %v", err)
+	}
+	if chB.Seq <= chA.Seq {
+		t.Fatalf("expected chB.Seq (%d) > chA.Seq (%d)", chB.Seq, chA.Seq)
+	}
+	if got := getLatestSeqHeader("ws_a"); got != strconv.FormatInt(chA.Seq, 10) {
+		t.Fatalf("ws_a %s = %q, want %d", wsync.HeaderLatestSeq, got, chA.Seq)
+	}
+	if got := getLatestSeqHeader("ws_b"); got != strconv.FormatInt(chB.Seq, 10) {
+		t.Fatalf("ws_b %s = %q, want %d", wsync.HeaderLatestSeq, got, chB.Seq)
+	}
+
+	// LatestSeq remains monotonic after pruning all historical rows.
+	fc.Advance(31 * 24 * time.Hour)
+	if _, err := syncSvc.PruneBefore(ctx, fc.Now().Add(-30*24*time.Hour)); err != nil {
+		t.Fatalf("PruneBefore: %v", err)
+	}
+	if got := getLatestSeqHeader("ws_a"); got != strconv.FormatInt(chA.Seq, 10) {
+		t.Fatalf("ws_a after prune %s = %q, want %d", wsync.HeaderLatestSeq, got, chA.Seq)
+	}
+
+	// LatestSeq must run AFTER subscriber registration so any change published
+	// concurrently with or after LatestSeq is delivered on the newly opened stream.
+	var hub *sse.Hub
+	var regChecked bool
+	replayer := hookLatestSeqReplayer{
+		onLatestSeq: func(_ context.Context, workspaceID string) (int64, error) {
+			if hub.WorkspaceConnections(workspaceID) != 1 {
+				t.Errorf("subscriber not registered before LatestSeq: active=%d", hub.WorkspaceConnections(workspaceID))
+			}
+			regChecked = true
+			hub.PublishChange(wsync.Change{
+				Seq:          11,
+				WorkspaceID:  workspaceID,
+				Pillar:       "drive",
+				ResourceType: "item",
+				ResourceID:   "itm_after_seq",
+				Op:           wsync.OpUpsert,
+			})
+			return 10, nil
+		},
+	}
+	hub, orderedSrv := newTestSSEServer(t, sse.HubOptions{
+		Clock:    fc,
+		Replayer: replayer,
+	}, func(_ *http.Request) *authctx.Principal {
+		return &authctx.Principal{UserID: "usr_ord", WorkspaceID: "ws_ord", AuthKind: authctx.AuthKindSession, TokenID: "ses_ord"}
+	})
+
+	reqCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, orderedSrv.URL, nil)
+	if err != nil {
+		t.Fatalf("NewRequest: %v", err)
+	}
+	resp, err := orderedSrv.Client().Do(req)
+	if err != nil {
+		t.Fatalf("GET ordered SSE: %v", err)
+	}
+	defer resp.Body.Close()
+	if !regChecked {
+		t.Fatal("LatestSeq hook was not invoked")
+	}
+	if got := resp.Header.Get(wsync.HeaderLatestSeq); got != "10" {
+		t.Fatalf("ordered SSE %s = %q, want 10", wsync.HeaderLatestSeq, got)
+	}
+	frame, err := readNextFrame(t, bufio.NewReader(resp.Body))
+	if err != nil || frame.Event != sse.EventItemChanged || frame.ID != "11" {
+		t.Fatalf("expected live item.changed seq=11 after registration, got (%+v, %v)", frame, err)
+	}
+}

@@ -221,7 +221,11 @@ export function useDriveSearchResults(userID: string, params: DriveSearchParams,
     retry: (failureCount, error) => !isIndexing(error) && failureCount < 1,
     refetchInterval: (q) => isIndexing(q.state.error) ? 1000 : false,
     getNextPageParam: (page) => page.next_cursor ?? undefined,
-    queryFn: ({ signal, pageParam }) => searchDriveRequest({ ...queryParams, cursor: pageParam }, signal),
+    queryFn: ({ client, queryKey, signal, pageParam }) => searchDriveRequest(
+      { ...queryParams, cursor: pageParam },
+      signal,
+      { client, queryKey, isNextPage: pageParam !== undefined },
+    ),
   });
 
   const pages = query.data?.pages ?? [];

@@ -2,6 +2,7 @@ import { isWikiImageTarget } from './obsidian-syntax';
 import { apiClient } from '../api/client';
 import { requireData } from '../api/result';
 import type { components } from '../api/schema';
+import { requireDriveData, type DriveQuerySeqTarget } from '../realtime/drive-seq';
 
 export type AttachmentSyntax = components['schemas']['Preferences']['notes_attachment_syntax'];
 export type AttachmentDestination = components['schemas']['NotesAttachmentDestination'];
@@ -15,10 +16,18 @@ export async function resolveAttachment(noteID: string, query: AttachmentQuery, 
   }));
 }
 
-export async function searchAttachmentImages(text: string, signal?: AbortSignal, cursor?: string) {
-  return requireData(await apiClient.GET('/api/v1/drive/search', {
-    params: { query: { type: 'image', q: text.trim() || undefined, limit: 20, cursor } }, signal,
-  }));
+export async function searchAttachmentImages(
+  text: string,
+  signal?: AbortSignal,
+  cursor?: string,
+  seqTarget?: Omit<DriveQuerySeqTarget, 'signal'>,
+) {
+  return requireDriveData(
+    await apiClient.GET('/api/v1/drive/search', {
+      params: { query: { type: 'image', q: text.trim() || undefined, limit: 20, cursor } }, signal,
+    }),
+    seqTarget ? { ...seqTarget, signal } : undefined,
+  );
 }
 
 export function getAttachmentMetadata(id: string, signal?: AbortSignal) {

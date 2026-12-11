@@ -7,6 +7,7 @@ import (
 
 	"github.com/tumbleweedlabs/outpost/internal/httpx"
 	"github.com/tumbleweedlabs/outpost/internal/sse"
+	wsync "github.com/tumbleweedlabs/outpost/internal/sync"
 )
 
 var authenticatedSecurity = httpx.AuthenticatedSecurity()
@@ -100,8 +101,9 @@ func registerSSEOpenAPISchemas(api huma.API) {
 				"200": {
 					Description: "Server-Sent Events stream (text/event-stream).",
 					Headers: map[string]*huma.Header{
-						"Cache-Control":     {Description: "Always no-cache.", Schema: &huma.Schema{Type: huma.TypeString}},
-						"X-Accel-Buffering": {Description: "Always no to disable reverse-proxy buffering.", Schema: &huma.Schema{Type: huma.TypeString}},
+						"Cache-Control":       {Description: "Always no-cache.", Schema: &huma.Schema{Type: huma.TypeString}},
+						"X-Accel-Buffering":   {Description: "Always no to disable reverse-proxy buffering.", Schema: &huma.Schema{Type: huma.TypeString}},
+						wsync.HeaderLatestSeq: {Description: "Latest workspace_changes sequence number for the authenticated Workspace observed right after this SSE stream registered.", Schema: &huma.Schema{Type: huma.TypeString}},
 					},
 					Content: map[string]*huma.MediaType{
 						"text/event-stream": {

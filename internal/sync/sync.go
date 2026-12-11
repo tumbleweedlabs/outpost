@@ -21,6 +21,10 @@ const (
 
 	DefaultLimit = 50
 	MaxLimit     = 200
+
+	// HeaderLatestSeq carries the Workspace's latest workspace_changes sequence
+	// number observed in a response snapshot or when an SSE stream registers.
+	HeaderLatestSeq = "X-Outpost-Latest-Seq"
 )
 
 // Op classifies a workspace_changes mutation as either an upsert or delete tombstone.
@@ -349,13 +353,27 @@ func (s *Service) LatestSeq(ctx context.Context, workspaceID string) (int64, err
 	}
 	var latest int64
 	err := s.store.ReadTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
-		_, l, err := workspaceHorizonTx(ctx, q, workspaceID)
+		l, err := LatestSeqTx(ctx, q, workspaceID)
 		if err != nil {
 			return err
 		}
 		latest = l
 		return nil
 	})
+	return latest, err
+}
+
+// LatestSeqTx returns the latest known workspace_changes sequence number for
+// workspaceID inside an existing SQLite transaction snapshot (taking
+// pruned_before_seq into account if historical rows have been pruned).
+func LatestSeqTx(ctx context.Context, q *sqlcgen.Queries, workspaceID string) (int64, error) {
+	if q == nil {
+		return 0, errors.New("sync: sqlc queries handle is required")
+	}
+	if workspaceID == "" {
+		return 0, errors.New("sync: workspace_id is required")
+	}
+	_, latest, err := workspaceHorizonTx(ctx, q, workspaceID)
 	return latest, err
 }
 
