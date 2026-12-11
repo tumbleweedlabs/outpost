@@ -186,7 +186,13 @@ export function DriveItemPicker({
       )}
       {query.data && (
         <ListEnd
-          list={pending ? { ...query, isFetching: true } : query}
+          list={{
+            hasNextPage: query.hasNextPage,
+            isFetching: pending || query.isFetching,
+            isFetchingNextPage: query.isFetchingNextPage,
+            isFetchNextPageError: query.isFetchNextPageError,
+            fetchNextPage: query.fetchNextPage,
+          }}
           loading="Loading more items…"
           error="Could not load more items."
           compact

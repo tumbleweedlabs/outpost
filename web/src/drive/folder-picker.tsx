@@ -125,7 +125,13 @@ export function DriveFolderPicker({ userID, pending, error, confirmLabel, invali
       )}
       {query.data && (
         <ListEnd
-          list={busy ? { ...query, isFetching: true } : query}
+          list={{
+            hasNextPage: query.hasNextPage,
+            isFetching: busy || query.isFetching,
+            isFetchingNextPage: query.isFetchingNextPage,
+            isFetchNextPageError: query.isFetchNextPageError,
+            fetchNextPage: query.fetchNextPage,
+          }}
           loading="Loading more folders…"
           error="Could not load more folders."
           compact
@@ -524,7 +530,13 @@ export function DriveMoveFilterDialog({
               </ul>
             )}
             <ListEnd
-              list={pending ? { ...query, isFetching: true } : query}
+              list={{
+                hasNextPage: query.hasNextPage,
+                isFetching: pending || query.isFetching,
+                isFetchingNextPage: query.isFetchingNextPage,
+                isFetchNextPageError: query.isFetchNextPageError,
+                fetchNextPage: query.fetchNextPage,
+              }}
               loading="Loading more folders…"
               error="Could not load more folders."
               compact

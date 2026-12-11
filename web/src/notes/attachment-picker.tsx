@@ -30,7 +30,13 @@ export function AttachmentPicker({ userID, initialQuery, error, pending, close, 
   });
   const results = images.data?.pages.flatMap((page) => (page.items ?? []).filter((item) => item !== null)) ?? [];
   const showResults = results.length > 0 || images.hasNextPage || images.isFetchingNextPage || images.isFetchNextPageError;
-  const list = pending ? { ...images, isFetching: true } : images;
+  const list = {
+    hasNextPage: images.hasNextPage,
+    isFetching: pending || images.isFetching,
+    isFetchingNextPage: images.isFetchingNextPage,
+    isFetchNextPageError: images.isFetchNextPageError,
+    fetchNextPage: images.fetchNextPage,
+  };
   return (
     <Dialog title="Embed Drive image" testID="notes-image-picker" variant="account" initialFocus={input} close={close}>
       <label className="field">Find a Drive image

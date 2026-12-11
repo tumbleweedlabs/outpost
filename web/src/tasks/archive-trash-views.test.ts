@@ -197,6 +197,20 @@ describe('ArchiveView & TrashView ListEnd pagination states', () => {
     expect(nextPageErrHtml).toContain('>Try again</button>');
     expect(nextPageErrHtml).not.toContain('Could not load Archive.');
 
+    // A background refresh failure (error with loaded pages, not a next-page error)
+    // keeps loaded rows visible and surfaces an inline refresh error with Try again.
+    const refreshErrHtml = renderToStaticMarkup(
+      createElement(ArchiveView, {
+        ...baseProps,
+        error: new Error('refresh failed'),
+        pagination: makePagination({ hasNextPage: false, isFetchNextPageError: false }),
+      }),
+    );
+    expect(refreshErrHtml).toContain('Archived item');
+    expect(refreshErrHtml).toContain('data-testid="tasks-archive-refresh-error"');
+    expect(refreshErrHtml).toContain('Could not refresh Archive.');
+    expect(refreshErrHtml).toContain('>Try again</button>');
+
     // An initial-page error (pageCount === 0) still shows the full-view error with Try again.
     const initialErrHtml = renderToStaticMarkup(
       createElement(ArchiveView, {
@@ -258,6 +272,20 @@ describe('ArchiveView & TrashView ListEnd pagination states', () => {
     expect(nextPageErrHtml).toContain('More trashed tasks could not be loaded.');
     expect(nextPageErrHtml).toContain('>Try again</button>');
     expect(nextPageErrHtml).not.toContain('Could not load Trash.');
+
+    // A background refresh failure (error with loaded pages, not a next-page error)
+    // keeps loaded rows visible and surfaces an inline refresh error with Try again.
+    const refreshErrHtml = renderToStaticMarkup(
+      createElement(TrashView, {
+        ...baseProps,
+        error: new Error('refresh failed'),
+        pagination: makePagination({ hasNextPage: false, isFetchNextPageError: false }),
+      }),
+    );
+    expect(refreshErrHtml).toContain('Trashed item');
+    expect(refreshErrHtml).toContain('data-testid="tasks-trash-refresh-error"');
+    expect(refreshErrHtml).toContain('Could not refresh Trash.');
+    expect(refreshErrHtml).toContain('>Try again</button>');
 
     // An initial-page error (pageCount === 0) still shows the full-view error with Try again.
     const initialErrHtml = renderToStaticMarkup(

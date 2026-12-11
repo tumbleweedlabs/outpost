@@ -179,6 +179,14 @@ export function ArchiveView({
 
   return (
     <div className="tasks-list" data-testid="tasks-archive">
+      {error && pageCount > 0 && !pagination.isFetchNextPageError && (
+        <div className="list-end list-end-error" role="status" data-testid="tasks-archive-refresh-error">
+          <span>Could not refresh Archive.</span>
+          <button type="button" className="secondary-button" onClick={onRetry}>
+            Try again
+          </button>
+        </div>
+      )}
       {groups.map((group) => (
         <section
           key={group.key}
@@ -324,6 +332,14 @@ export function TrashView({
           <span>Empty Trash</span>
         </button>
       </div>
+      {error && pageCount > 0 && !pagination.isFetchNextPageError && (
+        <div className="list-end list-end-error" role="status" data-testid="tasks-trash-refresh-error">
+          <span>Could not refresh Trash.</span>
+          <button type="button" className="secondary-button" onClick={onRetry}>
+            Try again
+          </button>
+        </div>
+      )}
 
       <ul className="tasks-trash-list" data-testid="tasks-trash-list">
         {tasks.map((task) => {
