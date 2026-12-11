@@ -62,18 +62,18 @@ Use `GET /api/v1/notes/scratchpad` and `PUT /api/v1/notes/scratchpad` (with `If-
 `GET /api/v1/search` uses a web session or OAuth Bearer token with
 `workspace:read` to search Email, Calendar, Contacts, Tasks, Drive and Notes in
 the caller's Workspace. Pass the search in `q`. A leading `mail:`, `calendar:`,
-`contacts:`, `tasks:`, `drive:` or `notes:` selects one pillar, regardless of
-case. Each pillar uses its own query grammar for phrases, exclusions, and
+`contacts:`, `tasks:`, `drive:` or `notes:` selects one app, regardless of
+case. Each app uses its own query grammar for phrases, exclusions, and
 filters (such as `ext:` in Drive, `tag:` in Notes and Tasks, or `due:` /
-`priority:` in Tasks). An unprefixed query goes to all six pillars, so an
-operator one pillar does not recognize may match as text. If a parser rejects a
+`priority:` in Tasks). An unprefixed query goes to all six apps, so an
+operator one app does not recognize may match as text. If a parser rejects a
 query, the request returns `422`.
 
 The response has `mail`, `calendar`, `contacts`, `tasks`, `drive` and `notes`
-arrays in each pillar's relevance order. `limit` caps each array at one to five
+arrays in each app's relevance order. `limit` caps each array at one to five
 results and defaults to five. When both `drive` and `notes` would include the
 same item ID, the Notes hit takes precedence. Blank queries and unselected
-pillars return empty arrays. For full paginated results, use each pillar's own
+apps return empty arrays. For full paginated results, use each app's own
 search route.
 
 Excerpts contain plain text and half-open Unicode code point spans. Render

@@ -4,7 +4,7 @@ status: accepted
 
 # Use Apache-2.0 for Outpost
 
-Outpost will be licensed under the **Apache License 2.0 (Apache-2.0)** with standard **Inbound = Outbound** contributions (Apache-2.0 §5, no CLA or DCO). Because permissive libraries exist across all five pillars (Email, Drive, Notes, Calendar, Contacts), Outpost does not need strong copyleft to integrate core dependencies, and Apache-2.0 maximizes self-hoster and community adoption while adding an explicit patent grant and patent-retaliation clause and avoiding friction when sharing code with future native desktop/mobile App Store clients.
+Outpost will be licensed under the **Apache License 2.0 (Apache-2.0)** with standard **Inbound = Outbound** contributions (Apache-2.0 §5, no CLA or DCO). Because permissive libraries exist across all five apps (Email, Drive, Notes, Calendar, Contacts), Outpost does not need strong copyleft to integrate core dependencies, and Apache-2.0 maximizes self-hoster and community adoption while adding an explicit patent grant and patent-retaliation clause and avoiding friction when sharing code with future native desktop/mobile App Store clients.
 
 ## Considered Options
 
