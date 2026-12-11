@@ -65,6 +65,10 @@ func (o *recordingOutbox) EventSyncStateTx(_ context.Context, _ *sqlcgen.Queries
 	return "", "", nil
 }
 
+func (o *recordingOutbox) HasPendingEventDeleteTx(_ context.Context, _ *sqlcgen.Queries, _, _, _ string) (bool, error) {
+	return false, nil
+}
+
 func (o *recordingOutbox) reset() {
 	o.mu.Lock()
 	defer o.mu.Unlock()

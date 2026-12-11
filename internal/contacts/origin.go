@@ -130,3 +130,9 @@ func (o Origin) AllowsReadOnlyAddressBook() bool {
 func (o Origin) UpdatesGroupMembershipsOnDelete() bool {
 	return o.kind != OriginKindProviderMirror
 }
+
+// TrashesOnDelete reports whether deleting a Contact with this Origin moves it
+// into restorable Contacts Trash instead of erasing it immediately.
+func (o Origin) TrashesOnDelete() bool {
+	return o.kind == OriginKindUser || o.kind == OriginKindDAV
+}

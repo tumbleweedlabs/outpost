@@ -12,6 +12,7 @@ import (
 type ProviderOutbox interface {
 	OnContactUpsertTx(ctx context.Context, q *sqlcgen.Queries, contact sqlcgen.Contact) error
 	OnContactDeleteTx(ctx context.Context, q *sqlcgen.Queries, contact sqlcgen.Contact) error
+	HasPendingContactDeleteTx(ctx context.Context, q *sqlcgen.Queries, workspaceID, bookID, contactID string) (bool, error)
 	OnGroupUpsertTx(ctx context.Context, q *sqlcgen.Queries, group sqlcgen.ContactGroup) error
 	OnGroupDeleteTx(ctx context.Context, q *sqlcgen.Queries, group sqlcgen.ContactGroup) error
 }
@@ -26,6 +27,10 @@ func (NopProviderOutbox) OnContactUpsertTx(context.Context, *sqlcgen.Queries, sq
 
 func (NopProviderOutbox) OnContactDeleteTx(context.Context, *sqlcgen.Queries, sqlcgen.Contact) error {
 	return nil
+}
+
+func (NopProviderOutbox) HasPendingContactDeleteTx(context.Context, *sqlcgen.Queries, string, string, string) (bool, error) {
+	return false, nil
 }
 
 func (NopProviderOutbox) OnGroupUpsertTx(context.Context, *sqlcgen.Queries, sqlcgen.ContactGroup) error {

@@ -370,9 +370,22 @@ const contacts = createRoute({
   pendingComponent: WorkspacePending,
   component: withPreload(function ContactsRoute() {
     const navigate = contacts.useNavigate();
-    const { contact, q, books } = contacts.useSearch();
+    const { contact, q, books, view } = contacts.useSearch();
     return <LazyContactsPage userID={contacts.useRouteContext().user.id} contactID={contact ?? ''} query={q ?? ''}
       allBooks={books === 'all'}
+      trashView={view === 'trash'}
+      onTrashViewChange={(inTrash, selectedID) => {
+        void navigate({
+          search: (current) => ({
+            ...current,
+            view: inTrash ? 'trash' : undefined,
+            contact: inTrash ? (selectedID || undefined) : undefined,
+            q: inTrash ? undefined : current.q,
+          }),
+          replace: true,
+          resetScroll: false,
+        });
+      }}
       onAllBooksTaken={() => {
         void navigate({ search: (current) => ({ ...current, books: undefined }), replace: true, resetScroll: false });
       }}

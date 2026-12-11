@@ -26,6 +26,7 @@ export const phoneViews = ['agenda', 'day', '3day', 'month'] as const satisfies 
 export type CalendarSearch = {
   date?: string;
   view?: CalendarView;
+  trash?: true;
   q?: string;
   event?: string;
   occurrence?: string;
@@ -55,14 +56,16 @@ function civilKey(date: Date) {
   return date.toISOString().slice(0, 10);
 }
 
-export function validateCalendarSearch({ date, view, q, event, occurrence, occurrenceDate }: Record<string, unknown>): CalendarSearch {
+export function validateCalendarSearch({ date, view, trash, q, event, occurrence, occurrenceDate }: Record<string, unknown>): CalendarSearch {
   const validDay = (value: unknown): value is string => typeof value === 'string' &&
     datePattern.test(value) && civilKey(civilDate(value)) === value;
   const query = typeof q === 'number' && Number.isSafeInteger(q) ? String(q) : q;
   const linked = typeof event === 'string' && event.length <= 64;
+  const isTrash = trash === true || trash === '1' || trash === 'true' || trash === 1;
   return {
     ...(validDay(date) && { date }),
     ...(typeof view === 'string' && calendarViews.includes(view as CalendarView) && { view: view as CalendarView }),
+    ...(isTrash && { trash: true as const }),
     ...(typeof query === 'string' && query && { q: query.slice(0, 1024) }),
     ...(linked && { event }),
     ...(linked && typeof occurrence === 'string' && occurrence.length <= 35 && { occurrence }),

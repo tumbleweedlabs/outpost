@@ -58,6 +58,10 @@ func (o *recordingOutbox) OnContactDeleteTx(_ context.Context, _ *sqlcgen.Querie
 	return o.contactDelete
 }
 
+func (o *recordingOutbox) HasPendingContactDeleteTx(context.Context, *sqlcgen.Queries, string, string, string) (bool, error) {
+	return false, nil
+}
+
 func (o *recordingOutbox) OnGroupUpsertTx(_ context.Context, _ *sqlcgen.Queries, g sqlcgen.ContactGroup) error {
 	o.mu.Lock()
 	defer o.mu.Unlock()
