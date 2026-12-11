@@ -276,7 +276,7 @@ function Sessions({ userID }: { userID: string }) {
           </li>;
         })}
       </ul>
-      <ListStatus list={list} empty="No active sessions." />
+      <ListStatus list={list} empty="No active sessions." testID="sessions-list-end" />
       <ActionError error={action.error} />
     </section>
   );
