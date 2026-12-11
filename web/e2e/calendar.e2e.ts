@@ -2609,3 +2609,164 @@ test('creates, preserves in draft, edits, validates, and clears Video meeting li
   await expect(popover.getByRole('link', { name: 'Join meeting', exact: true })).toHaveCount(0);
   await expect(popover.getByRole('link', { name: 'https://docs.example.test/agenda', exact: true })).toBeVisible();
 });
+
+test('auto-loads Calendar search results on scroll, recovers from next-page failure, and resets cleanly on query or filter changes', async ({ page, context, origin }) => {
+  await post(context, origin, '/auth/setup', admin);
+  const work = await post<{ id: string }>(context, origin, '/calendars', { name: 'Work' });
+  const personal = await post<{ id: string }>(context, origin, '/calendars', { name: 'Personal' });
+
+  for (let i = 1; i <= 102; i++) {
+    const label = String(i).padStart(3, '0');
+    const day = String(1 + ((i - 1) % 28)).padStart(2, '0');
+    const month = String(1 + Math.floor((i - 1) / 28)).padStart(2, '0');
+    await post(context, origin, '/calendar/events', {
+      calendar_id: work.id,
+      summary: `Paginated summit ${label}`,
+      start: `2027-${month}-${day}T09:00:00`,
+      end: `2027-${month}-${day}T09:30:00`,
+      timezone: 'UTC',
+    });
+  }
+  await post(context, origin, '/calendar/events', {
+    calendar_id: personal.id,
+    summary: 'Personal summit alpha',
+    start: '2027-05-01T10:00:00',
+    end: '2027-05-01T10:30:00',
+    timezone: 'UTC',
+  });
+  await post(context, origin, '/calendar/events', {
+    calendar_id: personal.id,
+    summary: 'Personal summit beta',
+    start: '2027-05-02T10:00:00',
+    end: '2027-05-02T10:30:00',
+    timezone: 'UTC',
+  });
+  await post(context, origin, '/calendar/events', {
+    calendar_id: personal.id,
+    summary: 'Quiet lantern',
+    start: '2027-05-03T11:00:00',
+    end: '2027-05-03T11:30:00',
+    timezone: 'UTC',
+  });
+
+  await page.setViewportSize({ width: 1280, height: 850 });
+  await page.goto('/calendar?view=week&date=2027-03-15');
+  await expect(page.getByRole('button', { name: 'Week', exact: true })).toHaveAttribute('aria-pressed', 'true');
+
+  let page3Cursor: string | null = null;
+  let failPage3 = true;
+  let page3FailureCount = 0;
+
+  let holdPaginatedPage2 = false;
+  const deferred = () => {
+    let resolve!: () => void;
+    const promise = new Promise<void>((res) => {
+      resolve = res;
+    });
+    return { promise, resolve };
+  };
+  const stalePage2Started = deferred();
+  const stalePage2Gate = deferred();
+
+  await page.route(
+    (url) => url.pathname === '/api/v1/calendar/search' && url.searchParams.has('cursor'),
+    async (route) => {
+      const url = new URL(route.request().url());
+      const q = url.searchParams.get('q') ?? '';
+      const cursor = url.searchParams.get('cursor');
+
+      if (q === 'Paginated' && holdPaginatedPage2) {
+        holdPaginatedPage2 = false;
+        stalePage2Started.resolve();
+        await stalePage2Gate.promise;
+        await route.continue().catch(() => {});
+        return;
+      }
+
+      if (q === 'summit') {
+        if (page3Cursor === null) {
+          const response = await route.fetch();
+          const json = (await response.json()) as { next_cursor?: string | null };
+          page3Cursor = json.next_cursor ?? null;
+          await route.fulfill({ response });
+          return;
+        }
+        if (cursor === page3Cursor && failPage3) {
+          page3FailureCount += 1;
+          await route.fulfill({
+            status: 500,
+            contentType: 'application/problem+json',
+            body: '{"title":"Internal Server Error","status":500}',
+          });
+          return;
+        }
+      }
+      await route.continue().catch(() => {});
+    },
+  );
+
+  await searchIn(page, 'calendar', 'summit');
+  const results = page.getByRole('region', { name: 'Matching events' });
+  const list = results.getByRole('list', { name: 'Matching events' });
+  const rows = list.locator(':scope > li');
+  const listEnd = results.getByTestId('calendar-search-list-end');
+
+  await expect(rows).toHaveCount(50);
+  await expect(results.getByRole('button', { name: 'Load more matches' })).toHaveCount(0);
+  await expect(listEnd).toHaveText('Loading more matches…');
+
+  // Scrolling to the end auto-loads page 2 (50 -> 100 rows) with no manual click.
+  await listEnd.scrollIntoViewIfNeeded();
+  await expect(rows).toHaveCount(100);
+  await expect(listEnd).toHaveText('Loading more matches…');
+  expect(page3Cursor).toBeTruthy();
+  expect(page3FailureCount).toBe(0);
+
+  // Scrolling to the end of page 2 triggers page 3, which fails: loaded rows stay intact,
+  // no top-level search alert replaces them, and no retry loop occurs (1 initial + 1 retry = 2).
+  await listEnd.scrollIntoViewIfNeeded();
+  await expect(listEnd).toContainText('More matches could not be loaded.');
+  await expect(listEnd.getByRole('button', { name: 'Try again' })).toBeVisible();
+  await expect(results.getByRole('alert')).toHaveCount(0);
+  await expect(rows).toHaveCount(100);
+  expect(page3FailureCount).toBe(2);
+
+  // Allowing page 3 and clicking Try again loads the remaining 4 matches and shows end-of-list status.
+  failPage3 = false;
+  await listEnd.getByRole('button', { name: 'Try again' }).click();
+  await expect(rows).toHaveCount(104);
+  await expect(listEnd).toHaveText('No more matches');
+
+  // Switching to a filter chip resets scroll cleanly and shows only that calendar's matches.
+  await results.getByRole('button', { name: 'Filter' }).click();
+  await results.getByRole('combobox', { name: 'Calendar', exact: true }).selectOption(personal.id);
+  await expect(results.getByRole('button', { name: 'Remove filter: Personal' })).toBeVisible();
+  await expect(rows).toHaveCount(2);
+  await expect(results).toContainText('Personal summit alpha');
+  await expect(results).toContainText('Personal summit beta');
+  expect(await results.evaluate((el) => el.scrollTop)).toBe(0);
+
+  // Removing the filter chip resets cleanly back to all calendars.
+  await results.getByRole('button', { name: 'Remove filter: Personal' }).click();
+  await expect(results.getByRole('button', { name: 'Remove filter: Personal' })).toHaveCount(0);
+  await expect(rows).toHaveCount(104);
+  expect(await results.evaluate((el) => el.scrollTop)).toBe(0);
+
+  // Changing the search query while a next-page request is in flight never appends stale pages.
+  holdPaginatedPage2 = true;
+  const input = page.getByTestId('header-search-input');
+  await input.fill('Paginated');
+  await expect(rows).toHaveCount(50);
+  await listEnd.scrollIntoViewIfNeeded();
+  await stalePage2Started.promise;
+
+  await input.fill('lantern');
+  await expect(rows).toHaveCount(1);
+  await expect(results).toContainText('Quiet lantern');
+  expect(await results.evaluate((el) => el.scrollTop)).toBe(0);
+
+  // Releasing the delayed stale page-2 request for 'Paginated' leaves 'lantern' results untouched.
+  stalePage2Gate.resolve();
+  await expect(rows).toHaveCount(1);
+  await expect(results).not.toContainText('Paginated summit');
+});
