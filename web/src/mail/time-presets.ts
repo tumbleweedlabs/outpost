@@ -8,6 +8,14 @@
 // daylight-saving change repeats an hour the earlier one is used, and a time
 // the change skips moves forward by the length of the gap.
 
+import {
+  formatTime,
+  formatWeekdayDate,
+  resolveTimeZone,
+  toStrictWallClock,
+  type DateTimePrefsInput,
+} from '../lib/date-time';
+
 export type TimePresetID = 'later_today' | 'tomorrow' | 'next_week';
 
 export interface TimePreset {
@@ -154,24 +162,19 @@ export function customZonedTime(value: string, zone: string): Date | null {
 
 /** An instant as a datetime-local value on zone's wall clock. */
 export function wallClockValue(instant: Date, zone: string): string {
-  const w = wallTime(instant.getTime(), zone);
-  const pad = (n: number) => String(n).padStart(2, '0');
-  return `${w.year}-${pad(w.month)}-${pad(w.day)}T${pad(w.hour)}:${pad(w.minute)}`;
+  return toStrictWallClock(instant, zone).slice(0, 16);
 }
 
 /** The zone mail scheduling and snooze times use: the User's preference, else the browser's. */
 export function userTimeZone(preference: string | undefined): string {
-  return preference || Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
+  return resolveTimeZone(preference);
 }
 
 /** A future time for display, such as "Mon, Dec 7, 9:00 AM", in zone. */
-export function formatScheduledTime(instant: Date, zone: string): string {
-  return new Intl.DateTimeFormat(undefined, {
-    timeZone: zone,
-    weekday: 'short',
-    month: 'short',
-    day: 'numeric',
-    hour: 'numeric',
-    minute: '2-digit',
-  }).format(instant);
+export function formatScheduledTime(instant: Date, zone?: string, prefs?: DateTimePrefsInput): string {
+  const effectivePrefs: DateTimePrefsInput = zone ? { ...prefs, timezone: zone } : (prefs ?? {});
+  const datePart = formatWeekdayDate(instant, effectivePrefs, { weekday: 'short', month: 'short' });
+  const timePart = formatTime(instant, effectivePrefs);
+  if (!datePart) return timePart;
+  return timePart ? `${datePart}, ${timePart}` : datePart;
 }

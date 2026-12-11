@@ -6,10 +6,8 @@ import { newIdempotencyKey } from '../api/idempotency';
 import { preferencesQuery } from '../api/queries';
 import type { components } from '../api/schema';
 import { calendarsQuery as userCalendarsQuery } from '../calendar/calendars-query';
-import type { TimeFormat, WeekStart } from '../calendar/dates';
 import { getDefaultCalendarID, getWritableCalendars } from '../calendar/event-actions';
 import { CalendarImportDialog } from '../calendar/import-dialog';
-import { calendarTimeZones } from '../calendar/time-zones';
 import { webcalHandlerTemplate } from '../calendar/webcal';
 import { SettingName, SwitchRow, useSavedMarks } from '../components/ui/switch-row';
 import { savePreferences } from './save-preferences';
@@ -19,7 +17,12 @@ import './settings.css';
 
 type CalendarPreferencePatch = Pick<
   components['schemas']['PreferencePatch'],
-  'calendar_week_start' | 'calendar_time_format' | 'calendar_timezone' | 'calendar_birthdays_enabled' | 'calendar_tasks_enabled' | 'calendar_default_id'
+  | 'calendar_birthdays_enabled'
+  | 'calendar_birthdays_dav_exposed'
+  | 'calendar_tasks_enabled'
+  | 'calendar_tasks_dav_exposed'
+  | 'calendar_default_id'
+  | 'calendar_auto_apply_trusted_mail_updates'
 >;
 
 const WEBCAL_HANDLER_STORAGE_KEY = 'outpost.protocolHandler.webcal';
@@ -179,6 +182,14 @@ export function CalendarSettings({ userID }: { userID: string }) {
     },
     onSuccess: (_data, body) => {
       for (const key of Object.keys(body)) marks.saved(key);
+      if (
+        'calendar_birthdays_enabled' in body
+        || 'calendar_birthdays_dav_exposed' in body
+        || 'calendar_tasks_enabled' in body
+        || 'calendar_tasks_dav_exposed' in body
+      ) {
+        void client.invalidateQueries({ queryKey: ['dav-setup', userID] });
+      }
     },
     onError: () => {
       setDraft({});
@@ -188,15 +199,12 @@ export function CalendarSettings({ userID }: { userID: string }) {
     },
   });
 
-  const browserZone = useMemo(() => Intl.DateTimeFormat().resolvedOptions().timeZone, []);
-  const savedZone = prefs?.calendar_timezone ?? '';
-  const timeZones = useMemo(() => calendarTimeZones(browserZone, savedZone), [browserZone, savedZone]);
-
-  const weekStart: WeekStart = draft.calendar_week_start ?? prefs?.calendar_week_start ?? 'sunday';
-  const timeFormat: TimeFormat = draft.calendar_time_format ?? prefs?.calendar_time_format ?? '12h';
-  const timeZone = draft.calendar_timezone ?? savedZone;
   const birthdaysEnabled = draft.calendar_birthdays_enabled ?? prefs?.calendar_birthdays_enabled ?? true;
+  const birthdaysDAVExposed = draft.calendar_birthdays_dav_exposed ?? prefs?.calendar_birthdays_dav_exposed ?? true;
   const tasksEnabled = draft.calendar_tasks_enabled ?? prefs?.calendar_tasks_enabled ?? true;
+  const tasksDAVExposed = draft.calendar_tasks_dav_exposed ?? prefs?.calendar_tasks_dav_exposed ?? true;
+  const autoApplyTrustedMailUpdates =
+    draft.calendar_auto_apply_trusted_mail_updates ?? prefs?.calendar_auto_apply_trusted_mail_updates ?? false;
   const [importOpen, setImportOpen] = useState(false);
   const importButton = useRef<HTMLButtonElement>(null);
   const retry = useRef<{ body: string; key: string } | undefined>(undefined);
@@ -216,20 +224,20 @@ export function CalendarSettings({ userID }: { userID: string }) {
     : '';
   const defaultCalendarID = draft.calendar_default_id ?? validSavedDefault;
 
-  const weekStartID = useId();
-  const timeFormatID = useId();
-  const timeZoneID = useId();
   const defaultCalendarFieldID = useId();
 
   const calendarsSectionError = Boolean(
     change.error && change.variables && (
       'calendar_default_id' in change.variables
       || 'calendar_birthdays_enabled' in change.variables
+      || 'calendar_birthdays_dav_exposed' in change.variables
       || 'calendar_tasks_enabled' in change.variables
+      || 'calendar_tasks_dav_exposed' in change.variables
     ),
   );
-  const displaySectionError = Boolean(change.error && !calendarsSectionError);
-
+  const invitationsSectionError = Boolean(
+    change.error && change.variables && 'calendar_auto_apply_trusted_mail_updates' in change.variables,
+  );
   function save(patch: CalendarPreferencePatch) {
     setDraft((current) => ({ ...current, ...patch }));
     change.mutate(patch);
@@ -237,52 +245,9 @@ export function CalendarSettings({ userID }: { userID: string }) {
 
   return (
     <>
-      <section className="settings-group calendar-settings" data-testid="calendar-settings" aria-labelledby="settings-calendar-display">
-        <h2 id="settings-calendar-display">Display</h2>
-        {isError && <p role="alert">Could not load Calendar preferences.</p>}
-        <div className="calendar-settings-fields">
-          <div id="calendar-week-start" className="account-field">
-            <SettingName htmlFor={weekStartID} saved={marks.count('calendar_week_start')}>Week starts on</SettingName>
-            <select
-              id={weekStartID}
-              value={weekStart}
-              disabled={!prefs}
-              onChange={(event) => save({ calendar_week_start: event.currentTarget.value === 'monday' ? 'monday' : 'sunday' })}
-            >
-              <option value="sunday">Sunday</option>
-              <option value="monday">Monday</option>
-            </select>
-          </div>
-          <div id="calendar-time-format" className="account-field">
-            <SettingName htmlFor={timeFormatID} saved={marks.count('calendar_time_format')}>Time format</SettingName>
-            <select
-              id={timeFormatID}
-              value={timeFormat}
-              disabled={!prefs}
-              onChange={(event) => save({ calendar_time_format: event.currentTarget.value === '24h' ? '24h' : '12h' })}
-            >
-              <option value="12h">12 hour</option>
-              <option value="24h">24 hour</option>
-            </select>
-          </div>
-          <div id="calendar-time-zone" className="account-field calendar-settings-zone">
-            <SettingName htmlFor={timeZoneID} saved={marks.count('calendar_timezone')}>Time zone</SettingName>
-            <select
-              id={timeZoneID}
-              value={timeZone}
-              disabled={!prefs}
-              onChange={(event) => save({ calendar_timezone: event.currentTarget.value })}
-            >
-              <option value="">Browser ({browserZone})</option>
-              {timeZones.map((zone) => <option key={zone} value={zone}>{zone}</option>)}
-            </select>
-          </div>
-        </div>
-        {displaySectionError && change.error && <p className="inline-error" role="alert">{change.error.message}</p>}
-      </section>
-
-      <section className="settings-group" aria-labelledby="settings-calendar-calendars">
+      <section className="settings-group calendar-settings" data-testid="calendar-settings" aria-labelledby="settings-calendar-calendars">
         <h2 id="settings-calendar-calendars">Calendars</h2>
+        {isError && <p role="alert">Could not load Calendar preferences.</p>}
         <div id="calendar-default" className="account-field">
           <SettingName htmlFor={defaultCalendarFieldID} saved={marks.count('calendar_default_id')}>Default calendar</SettingName>
           <select
@@ -304,27 +269,74 @@ export function CalendarSettings({ userID }: { userID: string }) {
           </p>
           {calendarsQuery.isError && <p role="alert" className="inline-error">Could not load calendars.</p>}
         </div>
-        <div id="calendar-birthdays">
+        <div className="calendar-virtual-group">
+          <div id="calendar-birthdays">
+            <SwitchRow
+              label="Show Birthdays calendar"
+              description="Display birthdays from your Contacts as a read-only calendar."
+              checked={birthdaysEnabled}
+              disabled={!prefs}
+              saved={marks.count('calendar_birthdays_enabled')}
+              onChange={(on) => save({ calendar_birthdays_enabled: on })}
+            />
+          </div>
+          <div id="calendar-birthdays-dav" className="calendar-nested-switch">
+            <SwitchRow
+              label={<><span aria-hidden="true">Show on other devices</span><span className="sr-only">Show on other devices: Birthdays</span></>}
+              description={birthdaysEnabled
+                ? 'Include Birthdays as a read-only calendar in CalDAV apps such as Apple Calendar, DAVx⁵ or Thunderbird.'
+                : 'Turn on the Birthdays calendar first to show it on other devices.'}
+              checked={birthdaysDAVExposed}
+              disabled={!prefs || !birthdaysEnabled}
+              saved={marks.count('calendar_birthdays_dav_exposed')}
+              onChange={(on) => save({ calendar_birthdays_dav_exposed: on })}
+            />
+          </div>
+        </div>
+        <div className="calendar-virtual-group">
+          <div id="calendar-tasks">
+            <SwitchRow
+              label="Show Tasks calendar"
+              description="Display tasks with due dates from Tasks as a read-only calendar."
+              checked={tasksEnabled}
+              disabled={!prefs}
+              saved={marks.count('calendar_tasks_enabled')}
+              onChange={(on) => save({ calendar_tasks_enabled: on })}
+            />
+          </div>
+          <div id="calendar-tasks-dav" className="calendar-nested-switch">
+            <SwitchRow
+              label={<><span aria-hidden="true">Show on other devices</span><span className="sr-only">Show on other devices: Tasks</span></>}
+              description={tasksEnabled
+                ? 'Include Tasks as a read-only calendar in CalDAV apps such as Apple Calendar, DAVx⁵ or Thunderbird.'
+                : 'Turn on the Tasks calendar first to show it on other devices.'}
+              checked={tasksDAVExposed}
+              disabled={!prefs || !tasksEnabled}
+              saved={marks.count('calendar_tasks_dav_exposed')}
+              onChange={(on) => save({ calendar_tasks_dav_exposed: on })}
+            />
+          </div>
+        </div>
+        {change.error && <p className="inline-error" role="alert">{change.error.message}</p>}
+      </section>
+
+      <section
+        className="settings-group"
+        aria-labelledby="settings-calendar-invitations"
+        data-testid="calendar-invitations-section"
+      >
+        <h2 id="settings-calendar-invitations">Email invitations</h2>
+        <div id="calendar-auto-apply-trusted-mail-updates">
           <SwitchRow
-            label="Show Birthdays calendar"
-            description="Display birthdays from your Contacts as a read-only calendar."
-            checked={birthdaysEnabled}
+            label="Automatically apply trusted invite updates"
+            description="Apply verified email updates, cancellations, and guest replies automatically to events already in your local Calendars. Brand-new invites and time proposals wait for your review."
+            checked={autoApplyTrustedMailUpdates}
             disabled={!prefs}
-            saved={marks.count('calendar_birthdays_enabled')}
-            onChange={(on) => save({ calendar_birthdays_enabled: on })}
+            saved={marks.count('calendar_auto_apply_trusted_mail_updates')}
+            onChange={(on) => save({ calendar_auto_apply_trusted_mail_updates: on })}
           />
         </div>
-        <div id="calendar-tasks">
-          <SwitchRow
-            label="Show Tasks calendar"
-            description="Display tasks with due dates from Tasks as a read-only calendar."
-            checked={tasksEnabled}
-            disabled={!prefs}
-            saved={marks.count('calendar_tasks_enabled')}
-            onChange={(on) => save({ calendar_tasks_enabled: on })}
-          />
-        </div>
-        {calendarsSectionError && change.error && <p className="inline-error" role="alert">{change.error.message}</p>}
+        {invitationsSectionError && change.error && <p className="inline-error" role="alert">{change.error.message}</p>}
       </section>
 
       <section
@@ -363,6 +375,7 @@ export function CalendarSettings({ userID }: { userID: string }) {
       <WebcalHandlerSetting />
 
       <p className="muted settings-help calendar-settings-links">
+        Change time zone, date format, time format, and week start in <Link to="/settings/date-time">Date &amp; time</Link>.
         Manage synced accounts, subscriptions, and CalDAV in <Link to="/settings/calendar-contacts">Calendar &amp; Contacts</Link>,
         and reminder alerts in <Link to="/settings/notifications">Notifications</Link>.
       </p>

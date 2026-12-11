@@ -15,6 +15,7 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
@@ -31,27 +32,34 @@ import (
 )
 
 var (
-	ErrValidation          = errors.New("validation failed")
-	ErrInvalidRedirect     = errors.New("invalid redirect target")
-	ErrAlreadyInitialized  = errors.New("instance is already initialized")
-	ErrInvalidCredentials  = errors.New("invalid email, username, or password")
-	ErrUserSuspended       = errors.New("user is suspended")
-	ErrLoginModeDisabled   = errors.New("built-in password login is disabled")
-	ErrRateLimited         = errors.New("too many failed login attempts; please try again later")
-	ErrInvalidMFACode      = errors.New("invalid or already-used verification code")
-	ErrInvalidMFAChallenge = errors.New("invalid or expired MFA challenge")
-	ErrTOTPAlreadyEnabled  = errors.New("TOTP MFA is already enabled")
-	ErrTOTPNotEnabled      = errors.New("TOTP MFA is not enabled")
-	ErrTOTPNotEnrolled     = errors.New("no pending TOTP enrollment found")
-	ErrNotFound            = errors.New("resource not found")
+	ErrValidation            = errors.New("validation failed")
+	ErrInvalidRedirect       = errors.New("invalid redirect target")
+	ErrAlreadyInitialized    = errors.New("instance is already initialized")
+	ErrInvalidCredentials    = errors.New("invalid email, username, or password")
+	ErrUserSuspended         = errors.New("user is suspended")
+	ErrLoginModeDisabled     = errors.New("built-in password login is disabled")
+	ErrPasswordResetDisabled = errors.New("self-service password reset is disabled")
+	ErrRateLimited           = errors.New("too many failed login attempts; please try again later")
+	ErrInvalidMFACode        = errors.New("invalid or already-used verification code")
+	ErrInvalidMFAChallenge   = errors.New("invalid or expired MFA challenge")
+	ErrTOTPAlreadyEnabled    = errors.New("TOTP MFA is already enabled")
+	ErrTOTPNotEnabled        = errors.New("TOTP MFA is not enabled")
+	ErrTOTPNotEnrolled       = errors.New("no pending TOTP enrollment found")
+	ErrNotFound              = errors.New("resource not found")
 )
 
 // RateLimitedError carries the deterministic Retry-After duration for 429 responses.
 type RateLimitedError struct {
 	RetryAfter time.Duration
+	Message    string
 }
 
-func (e *RateLimitedError) Error() string { return ErrRateLimited.Error() }
+func (e *RateLimitedError) Error() string {
+	if e.Message != "" {
+		return e.Message
+	}
+	return ErrRateLimited.Error()
+}
 func (e *RateLimitedError) Unwrap() error { return ErrRateLimited }
 
 // WorkspaceProvisioner gives a new Workspace one Pillar's starting data. It
@@ -59,14 +67,103 @@ func (e *RateLimitedError) Unwrap() error { return ErrRateLimited }
 // leaves no half-made account behind.
 type WorkspaceProvisioner func(ctx context.Context, q *sqlcgen.Queries, workspaceID string) error
 
+// StorageS3Assignment supplies S3-compatible storage override settings for a
+// newly created Workspace.
+type StorageS3Assignment struct {
+	Write           *bool   `json:"write,omitempty" doc:"Allow uploads and edits. Read access is required."`
+	Delete          *bool   `json:"delete,omitempty" doc:"Allow removals and relocations. Requires write."`
+	Endpoint        string  `json:"endpoint" minLength:"1" maxLength:"2048"`
+	Region          string  `json:"region,omitempty" maxLength:"128"`
+	Bucket          string  `json:"bucket" minLength:"1" maxLength:"255"`
+	Prefix          string  `json:"prefix,omitempty" maxLength:"1024"`
+	PathStyle       *bool   `json:"path_style,omitempty"`
+	AccessKeyID     *string `json:"access_key_id,omitempty" maxLength:"512" writeOnly:"true"`
+	SecretAccessKey *string `json:"secret_access_key,omitempty" maxLength:"4096" writeOnly:"true"`
+}
+
+// StorageAssignment describes an optional initial Storage Backend override for
+// a newly created Workspace ("default", "local", or "s3").
+type StorageAssignment struct {
+	Backend   string               `json:"backend,omitempty" enum:"default,local,s3" doc:"Storage override mode. Omit to infer from local_root or s3."`
+	LocalRoot string               `json:"local_root,omitempty" maxLength:"4096" doc:"Existing absolute directory on the server. Leave empty to use the Instance default."`
+	S3        *StorageS3Assignment `json:"s3,omitempty" doc:"Dedicated S3-compatible bucket/prefix override with credentials."`
+}
+
+// EffectiveBackend returns the inferred storage backend ("default", "local", or
+// "s3") for audit metadata without mutating or validating the assignment.
+func (a StorageAssignment) EffectiveBackend() string {
+	mode := strings.ToLower(strings.TrimSpace(a.Backend))
+	if mode != "" {
+		return mode
+	}
+	switch {
+	case a.S3 != nil:
+		return "s3"
+	case a.LocalRoot != "":
+		return "local"
+	default:
+		return "default"
+	}
+}
+
+// IsDefault reports whether the assignment explicitly or implicitly selects the
+// Instance default Storage Backend with no override fields set.
+func (a StorageAssignment) IsDefault() bool {
+	mode := strings.ToLower(strings.TrimSpace(a.Backend))
+	return (mode == "" || mode == "default") && a.LocalRoot == "" && a.S3 == nil
+}
+
+// PreparedStorageAssignment is an opaque handle to a validated and pre-verified
+// Workspace storage assignment prepared outside WriteTx.
+type PreparedStorageAssignment any
+
+type preparedInviteStorageContextKey struct{}
+
+// WithPreparedInviteStorage attaches a pre-verified invite storage assignment
+// to ctx for handoff from the pre-tx middleware hook into the write transaction.
+func WithPreparedInviteStorage(ctx context.Context, prepared PreparedStorageAssignment) context.Context {
+	return context.WithValue(ctx, preparedInviteStorageContextKey{}, prepared)
+}
+
+// PreparedInviteStorageFromContext retrieves the prepared invite storage
+// assignment attached by WithPreparedInviteStorage, if any.
+func PreparedInviteStorageFromContext(ctx context.Context) PreparedStorageAssignment {
+	if ctx == nil {
+		return nil
+	}
+	return ctx.Value(preparedInviteStorageContextKey{})
+}
+
 // WorkspaceStorageLifecycle is the narrow Drive seam authentication uses when
-// creating or deleting a Workspace.
+// creating or deleting a Workspace or assigning storage to an Invite.
 type WorkspaceStorageLifecycle interface {
 	AllocateSlug(ctx context.Context, q *sqlcgen.Queries, username string) (string, error)
 	ProvisionNewTx(ctx context.Context, q *sqlcgen.Queries, workspaceID, slug string) error
+	PrepareStorageAssignment(ctx context.Context, assignment StorageAssignment) (PreparedStorageAssignment, error)
+	PrepareInviteRenewalStorage(ctx context.Context, row sqlcgen.InviteStorageAssignment, reverify bool) (PreparedStorageAssignment, error)
+	PrepareInviteRedemptionStorage(ctx context.Context, row sqlcgen.InviteStorageAssignment) (PreparedStorageAssignment, error)
+	PreparedStorageBackend(prepared PreparedStorageAssignment) string
+	PreparedStorageVerified(prepared PreparedStorageAssignment) bool
+	WithInviteStorageLock(fn func() error) error
+	PersistInviteStorageTx(ctx context.Context, q *sqlcgen.Queries, inviteID string, prepared PreparedStorageAssignment) (config.InviteStorageView, error)
+	WithStorageProvisioningLock(workspaceID string, fn func() error) error
+	ProvisionNewWithStorageTx(ctx context.Context, q *sqlcgen.Queries, userID, workspaceID, slug string, prepared PreparedStorageAssignment) (func(), error)
 	RequireIdleS3StorageTx(ctx context.Context, q *sqlcgen.Queries, workspaceID string) error
 	DeleteWorkspaceSearchIndexTx(ctx context.Context, q *sqlcgen.Queries, workspaceID string) error
 	DeleteWorkspaceScratchpad(workspaceID string) error
+}
+
+// AccountEmailQueue is the narrow outbound email seam authentication uses to
+// enqueue encrypted invite and reset-link emails inside the link-creation
+// transaction without importing internal/jobs or internal/mailer.
+type AccountEmailQueue interface {
+	SMTPConfigured() bool
+	EnqueueInviteEmailTx(ctx context.Context, q *sqlcgen.Queries, req InviteEmailRequest) error
+	EnqueueResetLinkEmailTx(ctx context.Context, q *sqlcgen.Queries, req ResetLinkEmailRequest) error
+}
+
+type accountEmailQueueHolder struct {
+	queue AccountEmailQueue
 }
 
 // OperationalSettingsLocker serializes operational settings read-modify-write
@@ -88,26 +185,29 @@ func (l *localSettingsLocker) WithOperationalSettingsLock(fn func() error) error
 
 // Options configures the auth Service.
 type Options struct {
-	Store  *db.Store
-	Crypto *crypto.Service
-	Drive  WorkspaceStorageLifecycle
+	Store             *db.Store
+	Crypto            *crypto.Service
+	Drive             WorkspaceStorageLifecycle
+	AccountEmailQueue AccountEmailQueue
 	// Provisioners run in order for every new Workspace, whichever way its
 	// account is created: first-run setup, an Admin creating a User,
 	// registration, or a first single sign-on.
-	Provisioners       []WorkspaceProvisioner
-	Clock              clock.Clock
-	Config             func() *config.Config
-	ReloadConfig       func(ctx context.Context) error
-	ApplyConfig        func(*config.Config)
-	SettingsLock       OperationalSettingsLocker
-	Logger             *slog.Logger
-	Argon2Params       Argon2Params
-	RateLimit          RateLimitConfig
-	OnSessionRevoked   func(sessionID string)
-	OnWorkspaceRevoked func(workspaceID string)
-	OnAdminRevoked     func(workspaceID string)
-	OnWorkspaceChange  func(wsync.Change)
-	OIDCHTTPClient     *http.Client
+	Provisioners           []WorkspaceProvisioner
+	Clock                  clock.Clock
+	Config                 func() *config.Config
+	ReloadConfig           func(ctx context.Context) error
+	ApplyConfig            func(*config.Config)
+	SettingsLock           OperationalSettingsLocker
+	Logger                 *slog.Logger
+	Argon2Params           Argon2Params
+	RateLimit              RateLimitConfig
+	PasswordResetRateLimit PasswordResetRateLimitConfig
+	ResetRedeemRateLimit   IPRateLimitConfig
+	OnSessionRevoked       func(sessionID string)
+	OnWorkspaceRevoked     func(workspaceID string)
+	OnAdminRevoked         func(workspaceID string)
+	OnWorkspaceChange      func(wsync.Change)
+	OIDCHTTPClient         *http.Client
 }
 
 // User represents a public-safe view of an Outpost User.
@@ -143,6 +243,7 @@ type Service struct {
 	store                *db.Store
 	crypto               *crypto.Service
 	drive                WorkspaceStorageLifecycle
+	accountEmailQueue    atomic.Pointer[accountEmailQueueHolder]
 	provisioners         []WorkspaceProvisioner
 	clock                clock.Clock
 	cfgFn                func() *config.Config
@@ -152,6 +253,8 @@ type Service struct {
 	logger               *slog.Logger
 	argon2               Argon2Params
 	limiter              *LoginRateLimiter
+	resetRequestLimiter  *PasswordResetRateLimiter
+	resetRedeemLimiter   *IPRateLimiter
 	onSessionRevoked     func(sessionID string)
 	onWorkspaceRevoked   func(workspaceID string)
 	onAdminRevoked       func(workspaceID string)
@@ -197,29 +300,61 @@ func NewService(opts Options) (*Service, error) {
 	}
 	params := opts.Argon2Params.withDefaults()
 
-	return &Service{
-		store:              opts.Store,
-		crypto:             opts.Crypto,
-		drive:              opts.Drive,
-		provisioners:       opts.Provisioners,
-		clock:              clk,
-		cfgFn:              cfgFn,
-		reloadConfig:       opts.ReloadConfig,
-		applyConfig:        opts.ApplyConfig,
-		settingsLock:       settingsLock,
-		logger:             logger,
-		argon2:             params,
-		limiter:            NewLoginRateLimiter(clk, opts.RateLimit),
-		onSessionRevoked:   opts.OnSessionRevoked,
-		onWorkspaceRevoked: opts.OnWorkspaceRevoked,
-		onAdminRevoked:     opts.OnAdminRevoked,
-		onWorkspaceChange:  opts.OnWorkspaceChange,
-		oidcHTTPClient:     oidcHTTPClient(opts.OIDCHTTPClient),
-	}, nil
+	svc := &Service{
+		store:               opts.Store,
+		crypto:              opts.Crypto,
+		drive:               opts.Drive,
+		provisioners:        opts.Provisioners,
+		clock:               clk,
+		cfgFn:               cfgFn,
+		reloadConfig:        opts.ReloadConfig,
+		applyConfig:         opts.ApplyConfig,
+		settingsLock:        settingsLock,
+		logger:              logger,
+		argon2:              params,
+		limiter:             NewLoginRateLimiter(clk, opts.RateLimit),
+		resetRequestLimiter: NewPasswordResetRateLimiter(clk, opts.PasswordResetRateLimit),
+		resetRedeemLimiter:  NewIPRateLimiter(clk, opts.ResetRedeemRateLimit),
+		onSessionRevoked:    opts.OnSessionRevoked,
+		onWorkspaceRevoked:  opts.OnWorkspaceRevoked,
+		onAdminRevoked:      opts.OnAdminRevoked,
+		onWorkspaceChange:   opts.OnWorkspaceChange,
+		oidcHTTPClient:      oidcHTTPClient(opts.OIDCHTTPClient),
+	}
+	if opts.AccountEmailQueue != nil {
+		svc.SetAccountEmailQueue(opts.AccountEmailQueue)
+	}
+	return svc, nil
+}
+
+// SetAccountEmailQueue binds the outbound account-email queue seam after the
+// durable job manager is constructed.
+func (s *Service) SetAccountEmailQueue(q AccountEmailQueue) {
+	if q == nil {
+		s.accountEmailQueue.Store(nil)
+		return
+	}
+	s.accountEmailQueue.Store(&accountEmailQueueHolder{queue: q})
+}
+
+func (s *Service) emailQueue() AccountEmailQueue {
+	if h := s.accountEmailQueue.Load(); h != nil {
+		return h.queue
+	}
+	return nil
 }
 
 func (s *Service) withSettingsLock(fn func() error) error {
 	return s.settingsLock.WithOperationalSettingsLock(fn)
+}
+
+// WithInviteStorageLock serializes invite storage writes with Workspace and
+// Instance storage updates while preserving the settingsMu -> storageUpdates lock order.
+func (s *Service) WithInviteStorageLock(fn func() error) error {
+	if s.drive != nil {
+		return s.drive.WithInviteStorageLock(fn)
+	}
+	return s.withSettingsLock(fn)
 }
 
 // Authenticate accepts either an explicit OAuth Bearer credential or a web session.
@@ -325,7 +460,12 @@ func (s *Service) PruneExpiredAuthState(ctx context.Context) (int64, error) {
 			total += n
 		}
 		n, err := q.ClearOAuthRetryEnvelopes(ctx, nullStr(db.FormatTime(s.clock.Now().Add(-refreshGrace))))
+		if err != nil {
+			return err
+		}
 		total += n
+		nInviteStorage, err := q.DeleteExpiredInviteStorageAssignments(ctx, db.FormatTime(s.clock.Now().Add(-inviteStoragePruneGrace)))
+		total += nInviteStorage
 		return err
 	})
 	return total, err

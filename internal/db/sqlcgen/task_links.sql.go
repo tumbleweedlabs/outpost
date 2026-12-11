@@ -53,6 +53,8 @@ SELECT e.id,
        e.calendar_id,
        e.uid,
        e.summary,
+       e.starts_at,
+       e.recurring,
        e.version,
        c.read_only AS calendar_read_only,
        CAST(CASE WHEN cs.connection_id IS NOT NULL THEN 1 ELSE 0 END AS INTEGER) AS is_subscription
@@ -96,6 +98,8 @@ type FindTaskLinkCalendarEventsByUIDRow struct {
 	CalendarID       string `json:"calendar_id"`
 	Uid              string `json:"uid"`
 	Summary          string `json:"summary"`
+	StartsAt         string `json:"starts_at"`
+	Recurring        bool   `json:"recurring"`
 	Version          int64  `json:"version"`
 	CalendarReadOnly bool   `json:"calendar_read_only"`
 	IsSubscription   int64  `json:"is_subscription"`
@@ -115,6 +119,8 @@ func (q *Queries) FindTaskLinkCalendarEventsByUID(ctx context.Context, arg FindT
 			&i.CalendarID,
 			&i.Uid,
 			&i.Summary,
+			&i.StartsAt,
+			&i.Recurring,
 			&i.Version,
 			&i.CalendarReadOnly,
 			&i.IsSubscription,
@@ -210,6 +216,30 @@ func (q *Queries) FindTaskLinkMailMessagesByMessageID(ctx context.Context, arg F
 	return items, nil
 }
 
+const getItemLinkMailDraftByID = `-- name: GetItemLinkMailDraftByID :one
+SELECT id, mail_account_id, subject
+FROM mail_drafts
+WHERE workspace_id = ? AND id = ?
+`
+
+type GetItemLinkMailDraftByIDParams struct {
+	WorkspaceID string `json:"workspace_id"`
+	ID          string `json:"id"`
+}
+
+type GetItemLinkMailDraftByIDRow struct {
+	ID            string `json:"id"`
+	MailAccountID string `json:"mail_account_id"`
+	Subject       string `json:"subject"`
+}
+
+func (q *Queries) GetItemLinkMailDraftByID(ctx context.Context, arg GetItemLinkMailDraftByIDParams) (GetItemLinkMailDraftByIDRow, error) {
+	row := q.db.QueryRowContext(ctx, getItemLinkMailDraftByID, arg.WorkspaceID, arg.ID)
+	var i GetItemLinkMailDraftByIDRow
+	err := row.Scan(&i.ID, &i.MailAccountID, &i.Subject)
+	return i, err
+}
+
 const getTaskLink = `-- name: GetTaskLink :one
 SELECT workspace_id, task_id, target_kind, target_id, position, last_known_title, message_id_header, mail_account_id, last_known_sender, last_known_date, calendar_event_uid, created_at, updated_at
 FROM task_links
@@ -254,6 +284,8 @@ SELECT e.id,
        e.calendar_id,
        e.uid,
        e.summary,
+       e.starts_at,
+       e.recurring,
        e.version,
        c.read_only AS calendar_read_only,
        CAST(CASE WHEN cs.connection_id IS NOT NULL THEN 1 ELSE 0 END AS INTEGER) AS is_subscription
@@ -273,6 +305,8 @@ type GetTaskLinkCalendarEventByIDRow struct {
 	CalendarID       string `json:"calendar_id"`
 	Uid              string `json:"uid"`
 	Summary          string `json:"summary"`
+	StartsAt         string `json:"starts_at"`
+	Recurring        bool   `json:"recurring"`
 	Version          int64  `json:"version"`
 	CalendarReadOnly bool   `json:"calendar_read_only"`
 	IsSubscription   int64  `json:"is_subscription"`
@@ -286,6 +320,8 @@ func (q *Queries) GetTaskLinkCalendarEventByID(ctx context.Context, arg GetTaskL
 		&i.CalendarID,
 		&i.Uid,
 		&i.Summary,
+		&i.StartsAt,
+		&i.Recurring,
 		&i.Version,
 		&i.CalendarReadOnly,
 		&i.IsSubscription,
@@ -327,6 +363,7 @@ func (q *Queries) GetTaskLinkContactByID(ctx context.Context, arg GetTaskLinkCon
 
 const getTaskLinkDriveItemByID = `-- name: GetTaskLinkDriveItemByID :one
 SELECT i.id,
+       i.parent_id,
        i.name,
        i.rel_path,
        i.kind,
@@ -350,6 +387,7 @@ type GetTaskLinkDriveItemByIDParams struct {
 
 type GetTaskLinkDriveItemByIDRow struct {
 	ID                string `json:"id"`
+	ParentID          string `json:"parent_id"`
 	Name              string `json:"name"`
 	RelPath           string `json:"rel_path"`
 	Kind              string `json:"kind"`
@@ -366,6 +404,7 @@ func (q *Queries) GetTaskLinkDriveItemByID(ctx context.Context, arg GetTaskLinkD
 	var i GetTaskLinkDriveItemByIDRow
 	err := row.Scan(
 		&i.ID,
+		&i.ParentID,
 		&i.Name,
 		&i.RelPath,
 		&i.Kind,

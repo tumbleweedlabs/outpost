@@ -46,6 +46,10 @@ func init() {
 			target:  mailMessageIsolationTarget,
 			allowed: http.StatusOK,
 		},
+		{http.MethodGet, mailMessagesPath + "/{id}/calendar-suggestion"}: {
+			target:  mailMessageIsolationTarget,
+			allowed: http.StatusOK,
+		},
 	})
 }
 

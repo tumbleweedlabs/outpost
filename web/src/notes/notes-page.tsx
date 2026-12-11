@@ -1,5 +1,5 @@
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Outlet, useNavigate, useParams, useRouter } from '@tanstack/react-router';
+import { useMutation, useQuery, useQueryClient, type InfiniteData } from '@tanstack/react-query';
+import { Outlet, useNavigate, useParams, useRouter, useSearch } from '@tanstack/react-router';
 import { BookOpen, ChevronDown, ChevronLeft, FolderInput, LayoutTemplate, Pin, SquarePen, Trash2, X } from 'lucide-react';
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { apiClient } from '../api/client';
@@ -26,8 +26,8 @@ import { configuredShortcuts } from '../shortcuts/registry';
 import { useShortcuts } from '../shortcuts/use-shortcuts';
 import { useAddToTasksController } from '../tasks/add-to-tasks';
 import {
-  createNoteRequest, getNoteRequest, toMarkdownFilename, useNoteFolderStatus, useNotesList,
-  type ListedNote, type NoteDocument, type NoteFolder,
+  createNoteRequest, getNoteRequest, isPinnedNotesListQueryKey, toMarkdownFilename, useNoteFolderStatus, useNotesList,
+  type ListedNote, type NoteDocument, type NoteFolder, type NoteList,
 } from './api';
 import type { NoteMenuActions } from './note-actions';
 import { NotesFolderPane } from './folder-pane';
@@ -36,13 +36,13 @@ import { moveFolderWithUndo, moveNotesWithUndo, NoteMoveDialog, type MovableFold
 import { NoteRows, type FolderNavigation, type NotesView } from './navigation';
 import { NoteEditorPane, type NoteEditorHandle } from './note-editor-pane';
 import { NotesViewMenu, useNotesPreferences } from './preferences';
-import { discardIfBlank, noteToResume, rememberLastNote } from './resume';
+import { discardIfBlank, editorPositionKey, noteToResume, readEditorPosition, readLastNote, rememberLastNote, validateWarmNote } from './resume';
+import { sharedNoteSessionRegistry } from './use-note-session';
 import { NotesScratchpadPane } from './scratchpad-pane';
 import { TagBrowser } from './tag-browser';
 import { isNoteSearchActive, NoteSearchResultList, type NoteSearchParams } from './search';
-import { toggleNoteSearchTag } from './search-query';
+import { isVirtualInView, toggleNoteSearchTag } from './search-query';
 import { NoteTemplateDialog } from './templates';
-import { useToday } from './today';
 import { useMediaQuery } from './use-media-query';
 import '../drive/drive.css';
 import './notes.css';
@@ -106,15 +106,27 @@ function useWorkspaceMainNarrow(): { narrow: boolean; ready: boolean } {
 
 export function NotesPage({ userID, search }: { userID: string; search: NoteSearchParams }) {
   const { noteId: routeNoteID } = useParams({ strict: false });
+  const openingLine = useSearch({ strict: false, select: (value) => value.line });
+  const { narrow, ready: narrowReady } = useWorkspaceMainNarrow();
+  const phone = useMediaQuery(phoneQuery);
+  const arrivedBare = !routeNoteID && Object.values(search).every((value) => value === undefined);
+  const [warmResume, setWarmResume] = useState<{ note: string; in?: string } | undefined>(() => {
+    if (!arrivedBare || narrow) return undefined;
+    const pending = useCreateRegistry.getState().pendingRequest;
+    if (pending && pending.action.startsWith('notes.')) return undefined;
+    const last = readLastNote(userID);
+    if (!last) return undefined;
+    const warmDoc = sharedNoteSessionRegistry.peek(userID, last.note)?.session.getSnapshot().doc;
+    return warmDoc?.in_note_folder ? last : undefined;
+  });
+  const warmResumedNoteRef = useRef<string | null>(warmResume?.note ?? null);
   // Recently deleted never shows a note beside it, even from a link that names one.
-  const noteID = search.in === 'deleted' ? undefined : routeNoteID;
+  const noteID = search.in === 'deleted' ? undefined : routeNoteID ?? (arrivedBare && !narrow ? warmResume?.note : undefined);
   const navigate = useNavigate();
   const router = useRouter();
   const queryClient = useQueryClient();
   const { canWrite, canDelete, readOnly } = useDriveUploads();
   const noteTasks = useAddToTasksController(userID, null);
-  const { narrow, ready: narrowReady } = useWorkspaceMainNarrow();
-  const phone = useMediaQuery(phoneQuery);
   const foldersScreen = phone && search.view === 'folders' && !noteID;
   const scratchpadView = search.view === 'scratchpad' && !noteID && search.in !== 'deleted';
   // A note whose title gets focus once it opens: a new note, or one picked to rename.
@@ -145,6 +157,7 @@ export function NotesPage({ userID, search }: { userID: string; search: NoteSear
   const counts = useMemo(() => new Map((foldersQuery.data?.note_counts ?? []).map((count) => [count.folder_id, count.count])),
     [foldersQuery.data?.note_counts]);
   const totalCount = useMemo(() => [...counts.values()].reduce((sum, count) => sum + count, 0), [counts]);
+  const pinnedCount = foldersQuery.data?.pinned_count ?? 0;
   const root = folders[0];
 
   // `in` in the URL says what the list shows, so reload and Back keep it.
@@ -152,7 +165,8 @@ export function NotesPage({ userID, search }: { userID: string; search: NoteSear
   const [openedNote, setOpenedNote] = useState<{ id: string; parent: string; path: string }>();
   const openedParent = noteID && openedNote?.id === noteID ? openedNote.parent : undefined;
   const deletedView = search.in === 'deleted';
-  const selectedID = search.in === 'all' || deletedView ? undefined : search.in ?? openedParent ?? root?.id;
+  const pinnedView = search.in === 'pinned';
+  const selectedID = isVirtualInView(search.in) ? undefined : search.in ?? openedParent ?? root?.id;
   const selectedRoot = folders.find((folder) => folder.id === selectedID);
   const selectedListing = useListing(userID, selectedID, true, undefined, Boolean(selectedID) && !selectedRoot);
   const crumbs = selectedListing.data?.pages[0]?.breadcrumbs ?? [];
@@ -164,8 +178,8 @@ export function NotesPage({ userID, search }: { userID: string; search: NoteSear
     path: crumbs.map((crumb) => crumb.name).join('/'),
   };
   const ancestors = useMemo(() => new Set(crumbs.slice(0, -1).map((crumb) => crumb.id)), [crumbs]);
-  const view: NotesView = selectedFolder ? { kind: 'folder', folder: selectedFolder } : { kind: 'all' };
-  const linkIn = selectedFolder ? selectedFolder.id : 'all';
+  const view: NotesView = selectedFolder ? { kind: 'folder', folder: selectedFolder } : pinnedView ? { kind: 'pinned' } : { kind: 'all' };
+  const linkIn = selectedFolder ? selectedFolder.id : pinnedView ? 'pinned' : 'all';
   const createParent = deletedView ? undefined : selectedFolder ? (insideNotes ? selectedFolder : undefined) : root;
   // New folder stays in the folders pane while Recently deleted shows, and makes a top-level folder.
   const folderParent = deletedView ? root : createParent;
@@ -176,16 +190,22 @@ export function NotesPage({ userID, search }: { userID: string; search: NoteSear
 
   const indexing = isIndexing(foldersQuery.error);
   const searching = isNoteSearchActive(search);
-  const today = useToday(userID);
 
   const listParentID = view.kind === 'folder' ? view.folder.id : undefined;
-  const notesQuery = useNotesList(userID, prefs.sort, listParentID, Boolean(listParentID), true, Boolean(root) && !deletedView);
+  const notesQuery = useNotesList(userID, {
+    sort: prefs.sort,
+    parentID: listParentID,
+    direct: Boolean(listParentID),
+    preview: true,
+    enabled: Boolean(root) && !deletedView,
+    pinned: view.kind === 'pinned',
+  });
   const rawNotes = useMemo(() => notesQuery.data?.pages.flatMap((page) => page.items ?? []) ?? [], [notesQuery.data]);
   const pinnedNotes = useMemo(() => rawNotes.filter((note) => note.pinned), [rawNotes]);
   const otherNotes = useMemo(() => rawNotes.filter((note) => !note.pinned), [rawNotes]);
   const orderedNotes = useMemo(() => [...pinnedNotes, ...otherNotes], [pinnedNotes, otherNotes]);
 
-  const selectionResetKey = `${userID}|${deletedView ? 'deleted' : view.kind === 'folder' ? view.folder.id : 'all'}|${prefs.sort}|${searching ? 'search' : 'list'}`;
+  const selectionResetKey = `${userID}|${deletedView ? 'deleted' : view.kind === 'folder' ? view.folder.id : view.kind}|${prefs.sort}|${searching ? 'search' : 'list'}`;
   const selection = useSelectionController<ListedNote>({
     items: orderedNotes,
     getKey: (note) => note.id,
@@ -254,7 +274,7 @@ export function NotesPage({ userID, search }: { userID: string; search: NoteSear
     void navigate({
       to: noteID ? '/notes/$noteId' : '/notes', params: noteID ? { noteId: noteID } : undefined,
       // A search scoped to "This folder" follows the newly chosen folder.
-      search: { ...search, view: undefined, in: next, folder: search.folder && next !== 'all' ? next ?? root?.id : undefined },
+      search: { ...search, view: undefined, in: next, folder: search.folder && !isVirtualInView(next) ? next ?? root?.id : undefined },
     });
   }
 
@@ -307,10 +327,27 @@ export function NotesPage({ userID, search }: { userID: string; search: NoteSear
     window.addEventListener('scroll', remember, { passive: true });
     return () => window.removeEventListener('scroll', remember);
   }, [phoneScreen]);
+  const phoneScrollContextRef = useRef({ noteID, scratchpadView, openingLine, focusTitleID, userID });
+  phoneScrollContextRef.current = { noteID, scratchpadView, openingLine, focusTitleID, userID };
   useLayoutEffect(() => {
     const was = shownScreen.current;
     shownScreen.current = phoneScreen;
     if (!was || was === phoneScreen) return;
+    if (phoneScreen === 'note') {
+      const ctx = phoneScrollContextRef.current;
+      const rememberedKey = ctx.noteID
+        ? editorPositionKey('notes', ctx.noteID)
+        : ctx.scratchpadView
+          ? editorPositionKey('scratchpad')
+          : undefined;
+      const isAutoFocusTitle = Boolean(ctx.noteID && ctx.focusTitleID === ctx.noteID);
+      const keepEditorScroll =
+        !isAutoFocusTitle &&
+        (Boolean(ctx.openingLine) ||
+          (rememberedKey !== undefined &&
+            (readEditorPosition(ctx.userID, rememberedKey)?.scrollTop ?? 0) > 0));
+      if (keepEditorScroll) return;
+    }
     const top = phoneScreen === 'list' ? listScrollY.current : 0;
     window.scrollTo(0, top);
     // The router puts the page at the top after each history step; put it
@@ -368,7 +405,6 @@ export function NotesPage({ userID, search }: { userID: string; search: NoteSear
   const notesCreateRef = useRef({
     newNote: (_seed?: CreateActionSeed) => {},
     newFolder: (_seed?: CreateActionSeed) => {},
-    today: () => {},
     fromTemplate: () => {},
   });
   notesCreateRef.current = {
@@ -384,12 +420,6 @@ export function NotesPage({ userID, search }: { userID: string; search: NoteSear
         setNewFolderDialog({ parent: folderTargetParent, title: 'New folder' });
       }
     },
-    today: () => {
-      if ((canWrite || readOnly) && root && !today.isPending && !indexing) {
-        setPickerOpen(false);
-        today.mutate();
-      }
-    },
     fromTemplate: () => {
       if (canWrite && prefs.templatesFolderID && noteTargetParent && !indexing) {
         setTemplateParent(noteTargetParent.id);
@@ -399,7 +429,6 @@ export function NotesPage({ userID, search }: { userID: string; search: NoteSear
   useEffect(() => registerCreateHandlers({
     'notes.newNote': (seed) => notesCreateRef.current.newNote(seed),
     'notes.newFolder': (seed) => notesCreateRef.current.newFolder(seed),
-    'notes.today': () => notesCreateRef.current.today(),
     'notes.fromTemplate': () => notesCreateRef.current.fromTemplate(),
   }), []);
 
@@ -407,13 +436,12 @@ export function NotesPage({ userID, search }: { userID: string; search: NoteSear
     useCreateRegistry.getState().setPillarAvailability('notes', {
       'notes.newNote': { disabled: !canWrite || !noteTargetParent || createNote.isPending || indexing },
       'notes.newFolder': { disabled: !canWrite || !folderTargetParent || indexing },
-      'notes.today': { disabled: !(canWrite || readOnly) || !root || today.isPending || indexing },
       'notes.fromTemplate': {
         hidden: !prefs.templatesFolderID,
         disabled: !canWrite || !noteTargetParent || indexing,
       },
     });
-  }, [canWrite, readOnly, root, noteTargetParent, folderTargetParent, createNote.isPending, today.isPending, indexing, prefs.templatesFolderID]);
+  }, [canWrite, noteTargetParent, folderTargetParent, createNote.isPending, indexing, prefs.templatesFolderID]);
   useEffect(() => () => useCreateRegistry.getState().clearPillarAvailability('notes'), []);
 
   const pendingCreate = useCreateRegistry((s) => s.pendingRequest);
@@ -425,9 +453,6 @@ export function NotesPage({ userID, search }: { userID: string; search: NoteSear
     } else if (pendingCreate.action === 'notes.newFolder') {
       useCreateRegistry.getState().clearPendingCreate(pendingCreate.id);
       notesCreateRef.current.newFolder(pendingCreate.seed);
-    } else if (pendingCreate.action === 'notes.today') {
-      useCreateRegistry.getState().clearPendingCreate(pendingCreate.id);
-      notesCreateRef.current.today();
     } else if (pendingCreate.action === 'notes.fromTemplate') {
       useCreateRegistry.getState().clearPendingCreate(pendingCreate.id);
       notesCreateRef.current.fromTemplate();
@@ -503,17 +528,54 @@ export function NotesPage({ userID, search }: { userID: string; search: NoteSear
     return false;
   }, Boolean(root) && !deletedView && !searching && !foldersScreen && !dialogOpen);
 
+  function patchCachedPins(ids: ReadonlySet<string>, nextPinned: boolean) {
+    for (const [key, existing] of queryClient.getQueriesData<InfiniteData<NoteList>>({ queryKey: ['notes', userID, 'list'] })) {
+      if (!existing) continue;
+      const isPinnedList = isPinnedNotesListQueryKey(key);
+      queryClient.setQueryData<InfiniteData<NoteList>>(key, {
+        ...existing,
+        pages: existing.pages.map((page) => ({
+          ...page,
+          items: page.items === null
+            ? null
+            : isPinnedList && !nextPinned
+              ? page.items.filter((item) => !ids.has(item.id))
+              : page.items.map((item) => (ids.has(item.id) ? { ...item, pinned: nextPinned } : item)),
+        })),
+      });
+    }
+  }
+
+  function nextPinnedFocusAfterUnpin(targetIDs: ReadonlySet<string>): string | undefined {
+    if (view.kind !== 'pinned' || targetIDs.size === 0) return undefined;
+    const allIDs = [...document.querySelectorAll<HTMLElement>('[data-testid="notes-list"] [data-note-id]')]
+      .map((row) => row.dataset.noteId)
+      .filter((id): id is string => Boolean(id));
+    const lastIdx = allIDs.reduce((last, id, idx) => (targetIDs.has(id) ? idx : last), -1);
+    const firstIdx = allIDs.findIndex((id) => targetIDs.has(id));
+    if (firstIdx < 0) return undefined;
+    return allIDs.slice(lastIdx + 1).find((id) => !targetIDs.has(id))
+      ?? allIDs.slice(0, firstIdx).reverse().find((id) => !targetIDs.has(id));
+  }
+
   const pin = useMutation({
-    mutationFn: async (note: Pick<ListedNote, 'id' | 'pinned'>) => {
+    mutationFn: async (note: Pick<ListedNote, 'id' | 'pinned'> & { focusNext?: string }) => {
       checkResponse(await apiClient.PUT('/api/v1/notes/{id}/pin', {
         params: { path: { id: note.id } }, body: { pinned: !note.pinned },
       }));
     },
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: ['notes', userID, 'list'] }),
+    onSuccess: (_data, note) => {
+      patchCachedPins(new Set([note.id]), !note.pinned);
+      if (note.focusNext) setRowFocus(note.focusNext);
+      return Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['notes', userID, 'list'] }),
+        queryClient.invalidateQueries({ queryKey: ['notes', userID, 'folders'] }),
+      ]);
+    },
   });
 
   const batchPin = useMutation({
-    mutationFn: async ({ notes: targetNotes, pinned }: { notes: readonly ListedNote[]; pinned: boolean }) => {
+    mutationFn: async ({ notes: targetNotes, pinned }: { notes: readonly ListedNote[]; pinned: boolean; focusNext?: string }) => {
       const toChange = targetNotes.filter((note) => note.pinned !== pinned);
       await Promise.all(
         toChange.map(async (note) => {
@@ -524,7 +586,14 @@ export function NotesPage({ userID, search }: { userID: string; search: NoteSear
         }),
       );
     },
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: ['notes', userID, 'list'] }),
+    onSuccess: (_data, variables) => {
+      patchCachedPins(new Set(variables.notes.map((note) => note.id)), variables.pinned);
+      if (variables.focusNext) setRowFocus(variables.focusNext);
+      return Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['notes', userID, 'list'] }),
+        queryClient.invalidateQueries({ queryKey: ['notes', userID, 'folders'] }),
+      ]);
+    },
   });
 
   const dropMove = useMutation({
@@ -587,10 +656,40 @@ export function NotesPage({ userID, search }: { userID: string; search: NoteSear
   // Pick up where you left off: on a wide screen, arriving at Notes with
   // nothing chosen opens the last note and its list, or the most recent note.
   useEffect(() => {
+    if (routeNoteID) setWarmResume(undefined);
+  }, [routeNoteID]);
+  useEffect(() => {
     if (noteID) rememberLastNote(userID, { note: noteID, in: search.in === 'deleted' ? undefined : search.in });
   }, [userID, noteID, search.in]);
   const resumed = useRef(false);
-  const arrivedBare = !noteID && Object.values(search).every((value) => value === undefined);
+  useLayoutEffect(() => {
+    if (resumed.current || !warmResume || !arrivedBare || !narrowReady || narrow) return;
+    resumed.current = true;
+    void navigate({ to: '/notes/$noteId', params: { noteId: warmResume.note }, search: { in: warmResume.in }, replace: true });
+  }, [warmResume, arrivedBare, narrowReady, narrow, navigate]);
+  // Revalidate a warm-resumed note in the background so a note trashed or moved
+  // out of Notes (for example from Drive or another tab) falls back to the most
+  // recent valid note just like the cold `noteToResume` path.
+  useEffect(() => {
+    const warmNoteID = warmResumedNoteRef.current;
+    if (!warmNoteID) return;
+    warmResumedNoteRef.current = null;
+    const abort = new AbortController();
+    void validateWarmNote(warmNoteID, abort.signal).then((valid) => {
+      if (abort.signal.aborted || valid) return;
+      sharedNoteSessionRegistry.evict(userID, warmNoteID);
+      if (router.state.location.pathname !== `/notes/${warmNoteID}`) return;
+      return noteToResume(userID, abort.signal).then((fallback) => {
+        if (abort.signal.aborted || router.state.location.pathname !== `/notes/${warmNoteID}`) return;
+        if (fallback && fallback.note !== warmNoteID) {
+          void navigate({ to: '/notes/$noteId', params: { noteId: fallback.note }, search: { in: fallback.in }, replace: true });
+        } else {
+          void navigate({ to: '/notes', replace: true });
+        }
+      });
+    }).catch(() => { /* Keep current view if offline. */ });
+    return () => abort.abort();
+  }, [userID, router, navigate]);
   useEffect(() => {
     if (resumed.current || !foldersQuery.isSuccess || !narrowReady) return;
     resumed.current = true;
@@ -673,6 +772,7 @@ export function NotesPage({ userID, search }: { userID: string; search: NoteSear
         const response = await apiClient.POST('/api/v1/drive/trash', { body: { item_ids: [...targetIDs] } });
         checkResponse(response);
         queued = response.response.status === 202;
+        for (const id of targetIDs) sharedNoteSessionRegistry.evict(userID, id);
       } catch (reason) {
         showToast({ message: 'Could not delete the selected notes.', detail: reason instanceof Error ? reason.message : undefined, tone: 'error' });
         return;
@@ -738,6 +838,7 @@ export function NotesPage({ userID, search }: { userID: string; search: NoteSear
       const response = await apiClient.POST('/api/v1/drive/trash', { body: { item_ids: [note.id] } });
       checkResponse(response);
       queued = response.response.status === 202;
+      sharedNoteSessionRegistry.evict(userID, note.id);
     } catch (reason) {
       showToast({ message: 'Could not delete the note.', detail: reason instanceof Error ? reason.message : undefined, tone: 'error' });
       return;
@@ -772,6 +873,10 @@ export function NotesPage({ userID, search }: { userID: string; search: NoteSear
       const response = await apiClient.POST('/api/v1/drive/trash', { body: { item_ids: [folder.id] } });
       checkResponse(response);
       queued = response.response.status === 202;
+      sharedNoteSessionRegistry.evictMatching(userID, (entry) => {
+        const docPath = entry.session.getSnapshot().doc?.path;
+        return !docPath || docPath === folder.path || docPath.startsWith(`${folder.path}/`);
+      });
     } catch (reason) {
       showToast({ message: `Could not delete “${folder.name}”.`, detail: reason instanceof APIError ? reason.message : undefined, tone: 'error' });
       return;
@@ -835,7 +940,11 @@ export function NotesPage({ userID, search }: { userID: string; search: NoteSear
     const open = note.id === noteID;
     return {
       pinned,
-      pin: () => pin.mutate({ id: note.id, pinned }),
+      pin: () => pin.mutate({
+        id: note.id,
+        pinned,
+        focusNext: fromList && pinned ? nextPinnedFocusAfterUnpin(new Set([note.id])) : undefined,
+      }),
       rename: canDelete ? () => {
         if (open && editor.current) editor.current.focusTitle();
         else {
@@ -862,7 +971,11 @@ export function NotesPage({ userID, search }: { userID: string; search: NoteSear
     const allPinned = selected.length > 0 && selected.every((note) => note.pinned);
     return {
       pinned: allPinned,
-      pin: () => batchPin.mutate({ notes: selected, pinned: !allPinned }),
+      pin: () => batchPin.mutate({
+        notes: selected,
+        pinned: !allPinned,
+        focusNext: allPinned ? nextPinnedFocusAfterUnpin(new Set(selected.map((note) => note.id))) : undefined,
+      }),
       move: canDelete ? () => setMoving([...selected]) : undefined,
       remove: canDelete ? () => void removeNotes(selected, true) : undefined,
     };
@@ -1023,11 +1136,11 @@ export function NotesPage({ userID, search }: { userID: string; search: NoteSear
     <NotesFolderPane folders={folders} nav={foldersScreen || scratchpadView ? { ...folderNav, selectedID: undefined } : folderNav}
       allSelected={view.kind === 'all' && !deletedView && !scratchpadView && !foldersScreen} totalCount={totalCount}
       onAll={() => showView('all')}
+      pinnedSelected={view.kind === 'pinned' && !deletedView && !scratchpadView && !foldersScreen} pinnedCount={pinnedCount}
+      onPinned={() => showView('pinned')}
       scratchpadSelected={scratchpadView && !foldersScreen}
       onScratchpad={openScratchpad}
       deletedSelected={deletedView && !foldersScreen} onDeleted={root ? () => showView('deleted') : undefined}
-      today={(canWrite || readOnly) && root ? () => { setPickerOpen(false); today.mutate(); } : undefined}
-      todayPending={today.isPending || indexing}
       newFolderParent={canWrite ? folderParent : undefined}
       onFolderCreated={(folder) => {
         void refresh();
@@ -1045,9 +1158,9 @@ export function NotesPage({ userID, search }: { userID: string; search: NoteSear
   );
 
   // While searching, the list shows results, not the selected folder's notes.
-  const title = deletedView ? 'Recently deleted' : searching ? 'Search' : view.kind === 'all' ? 'All notes' : view.folder.name;
-  const count = view.kind === 'all' ? totalCount : counts.get(view.folder.id) ?? 0;
-  const error = today.error ?? createNote.error ?? pin.error ?? batchPin.error ?? dropMove.error ?? duplicate.error ?? prefs.error;
+  const title = deletedView ? 'Recently deleted' : searching ? 'Search' : view.kind === 'all' ? 'All notes' : view.kind === 'pinned' ? 'Pinned' : view.folder.name;
+  const count = view.kind === 'all' ? totalCount : view.kind === 'pinned' ? pinnedCount : counts.get(view.folder.id) ?? 0;
+  const error = createNote.error ?? pin.error ?? batchPin.error ?? dropMove.error ?? duplicate.error ?? prefs.error;
   const allSelectedPinned = selection.selectedItems.length > 0 && selection.selectedItems.every((note) => note.pinned);
   const settingsFooter = <SidebarSettingsLink to="/settings/notes" label="Notes settings" testID="notes-settings-link" />;
   const listPane = (
@@ -1123,7 +1236,11 @@ export function NotesPage({ userID, search }: { userID: string; search: NoteSear
               icon={Pin}
               label={allSelectedPinned ? 'Unpin' : 'Pin'}
               disabled={pin.isPending || batchPin.isPending}
-              onClick={() => batchPin.mutate({ notes: selection.selectedItems, pinned: !allSelectedPinned })}
+              onClick={() => batchPin.mutate({
+                notes: selection.selectedItems,
+                pinned: !allSelectedPinned,
+                focusNext: allSelectedPinned ? nextPinnedFocusAfterUnpin(new Set(selection.selectedItems.map((note) => note.id))) : undefined,
+              })}
             />
             {canDelete && (
               <IconButton
@@ -1166,7 +1283,11 @@ export function NotesPage({ userID, search }: { userID: string; search: NoteSear
             comfortable={prefs.layout === 'comfortable'}
             canDrag={canDelete}
             linkIn={linkIn}
-            pin={(note) => pin.mutate(note)}
+            pin={(note) => pin.mutate({
+              id: note.id,
+              pinned: note.pinned,
+              focusNext: note.pinned ? nextPinnedFocusAfterUnpin(new Set([note.id])) : undefined,
+            })}
             pinPending={pin.isPending || batchPin.isPending}
             startDrag={(event, note) => {
               if (!canDelete || dropMove.isPending) {
@@ -1242,6 +1363,8 @@ export function NotesPage({ userID, search }: { userID: string; search: NoteSear
               <div className="pillar-surface notes-empty-body">
                 {deletedView && root ? (
                   <EmptyState icon={Trash2} message="No note open" detail="Restore a note to open it again." />
+                ) : pinnedView && root && pinnedCount === 0 ? (
+                  <EmptyState icon={Pin} message="No pinned notes" detail="Pin a note to keep it handy here." />
                 ) : noNotes ? (
                   <EmptyState icon={SquarePen} message="No notes yet" detail="Write the first one."
                     action={canWrite && createParent && <button type="button" className="primary-button"

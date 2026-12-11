@@ -30,6 +30,12 @@ type RecoveryResult struct {
 	SyncOAuthClientSecrets int64 `json:"sync_oauth_client_secrets_removed,omitempty"`
 	// MailAccounts counts Mail Accounts whose unreadable credentials were cleared.
 	MailAccounts int64 `json:"mail_accounts_reset,omitempty"`
+	// AccountEmailJobs counts queued/pending account email jobs purged because
+	// their Instance-DEK ciphertext could no longer be read.
+	AccountEmailJobs int64 `json:"account_email_jobs_purged,omitempty"`
+	// InviteS3Assignments counts pending/expired invite S3 storage assignments
+	// purged because their Instance-DEK ciphertext could no longer be read.
+	InviteS3Assignments int64 `json:"invite_s3_assignments_purged,omitempty"`
 }
 
 // ResetUnreadableOffline removes unreadable wrapped DEKs and their dependent
@@ -85,6 +91,20 @@ func ResetUnreadableOffline(ctx context.Context, store *db.Store, ring *KeyRing)
 					return err
 				}
 				if _, err := q.DeleteAllPushSubscriptions(ctx); err != nil {
+					return err
+				}
+				result.AccountEmailJobs, err = q.DeleteUnreadableAccountEmailJobs(ctx)
+				if err != nil {
+					return err
+				}
+				if _, err := q.RevokePendingS3InvitesForRecovery(ctx, sqlcgen.RevokePendingS3InvitesForRecoveryParams{
+					RevokedAt: sql.NullString{String: now, Valid: true},
+					Now:       now,
+				}); err != nil {
+					return err
+				}
+				result.InviteS3Assignments, err = q.DeleteS3InviteStorageAssignments(ctx)
+				if err != nil {
 					return err
 				}
 			} else {

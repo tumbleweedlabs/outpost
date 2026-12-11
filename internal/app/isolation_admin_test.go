@@ -20,6 +20,16 @@ func init() {
 			adminOnly: true,
 			allowed:   http.StatusNoContent,
 		},
+		{http.MethodPost, adminInvitePath + "/{id}/renew"}: {
+			target: func(t *testing.T, f isolationFixture) isolationTarget {
+				res, body := doJSONReq(t, f.ti, http.MethodPost, adminInvitePath,
+					map[string]string{"email": "renew-invite@example.test"}, f.adminCookie, sameOriginHeaders(f.ti))
+				assertAccountStatus(t, res, body, http.StatusCreated, "")
+				return isolationTarget{id: decodeIsolation[auth.Invite](t, body).ID}
+			},
+			adminOnly: true,
+			allowed:   http.StatusCreated,
+		},
 		{http.MethodPatch, adminUserPath + "/{id}"}: {
 			target: func(t *testing.T, f isolationFixture) isolationTarget {
 				return isolationTarget{id: f.alice.ID, payload: map[string]string{"status": "active"}}

@@ -200,11 +200,16 @@ func TestMailScheduleRescheduleAndActionsHTTP(t *testing.T) {
 
 	// Add a custom Sending Identity with signature so we verify it survives
 	// scheduling and turning back into a draft.
+	aliasSig := createSignatureHTTP(t, f.isolationFixture, f.aliceCookie, map[string]any{
+		"name":      "Alice Alias",
+		"body_html": "<p>-- Alice Alias</p>",
+	}, http.StatusCreated, "")
 	alias := createIdentityHTTP(t, f.isolationFixture, f.aliceCookie, map[string]any{
-		"account_id":     f.account.ID,
-		"email":          "alias@example.test",
-		"display_name":   "Alice Alias",
-		"signature_html": "<p>-- Alice Alias</p>",
+		"account_id":         f.account.ID,
+		"email":              "alias@example.test",
+		"display_name":       "Alice Alias",
+		"new_signature_id":   aliasSig.ID,
+		"reply_signature_id": aliasSig.ID,
 	}, http.StatusCreated, "")
 
 	now := f.ti.Clock.Now().UTC()
@@ -352,19 +357,20 @@ func TestMailScheduleRescheduleAndActionsHTTP(t *testing.T) {
 	nowStr := db.FormatTime(f.ti.Clock.Now().UTC())
 	if err := f.ti.DB.WriteTx(t.Context(), func(ctx context.Context, q *sqlcgen.Queries) error {
 		_, err := q.CreateMailOutbox(ctx, sqlcgen.CreateMailOutboxParams{
-			ID:              noDraftOutboxID,
-			WorkspaceID:     wsID,
-			MailAccountID:   f.account.ID,
-			DraftID:         "",
-			MessageIDHeader: "imip-reply@example.test",
-			Subject:         "Accepted: Design sync",
-			EnvelopeFrom:    "alice@example.test",
-			RecipientsJson:  `["organizer@example.test"]`,
-			RawMessage:      []byte("Subject: Accepted: Design sync\r\n\r\nAccepted"),
-			DraftJson:       "{}",
-			DeliverAt:       nowStr,
-			CreatedAt:       nowStr,
-			UpdatedAt:       nowStr,
+			ID:                 noDraftOutboxID,
+			WorkspaceID:        wsID,
+			MailAccountID:      f.account.ID,
+			DraftID:            "",
+			MessageIDHeader:    "imip-reply@example.test",
+			Subject:            "Accepted: Design sync",
+			EnvelopeFrom:       "alice@example.test",
+			RecipientsJson:     `["organizer@example.test"]`,
+			RawMessage:         []byte("Subject: Accepted: Design sync\r\n\r\nAccepted"),
+			DraftJson:          "{}",
+			DeliverAt:          nowStr,
+			CalendarEventState: mail.CalendarEventStateNone,
+			CreatedAt:          nowStr,
+			UpdatedAt:          nowStr,
 		})
 		return err
 	}); err != nil {

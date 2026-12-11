@@ -25,7 +25,7 @@
  */
 import { Tooltip } from '@base-ui/react/tooltip';
 import type { LucideIcon } from 'lucide-react';
-import type { ComponentPropsWithRef, ReactElement, ReactNode } from 'react';
+import { useLayoutEffect, useRef, useState, type ComponentPropsWithRef, type ReactElement, type ReactNode } from 'react';
 import { KeyChips } from './key-chips';
 import './icon-button.css';
 
@@ -50,12 +50,53 @@ export function IconButton({
   className,
   type = 'button',
   disabled,
+  ref: forwardedRef,
   ...props
 }: IconButtonProps) {
   const iconStroke = strokeWidth ?? (size <= 14 ? 1.75 : 1.5);
+  const triggerRef = useRef<HTMLButtonElement | null>(null);
+  const [portalEl, setPortalEl] = useState<HTMLDivElement | null>(null);
+  const [inTopLayer, setInTopLayer] = useState(false);
+
+  const setTriggerNode = (node: HTMLButtonElement | null) => {
+    triggerRef.current = node;
+    if (typeof forwardedRef === 'function') forwardedRef(node);
+    else if (forwardedRef) forwardedRef.current = node;
+  };
+
+  useLayoutEffect(() => {
+    if (!portalEl || typeof portalEl.showPopover !== 'function') {
+      setInTopLayer(false);
+      return;
+    }
+    if (!triggerRef.current?.closest(':popover-open, dialog:modal')) {
+      setInTopLayer(false);
+      return;
+    }
+    portalEl.setAttribute('popover', 'manual');
+    try {
+      if (!portalEl.matches(':popover-open')) portalEl.showPopover();
+    } catch {
+      portalEl.removeAttribute('popover');
+      setInTopLayer(false);
+      return;
+    }
+    setInTopLayer(true);
+    return () => {
+      try {
+        if (portalEl.matches(':popover-open')) portalEl.hidePopover();
+      } catch {
+        // Ignore if already disconnected.
+      }
+      portalEl.removeAttribute('popover');
+      setInTopLayer(false);
+    };
+  }, [portalEl]);
+
   return (
     <Tooltip.Root>
       <Tooltip.Trigger
+        ref={setTriggerNode}
         // The trigger's own `disabled` only turns the tooltip off, so the
         // button gets it directly.
         render={<button type={type} disabled={disabled} />}
@@ -66,8 +107,8 @@ export function IconButton({
         <Icon size={size} strokeWidth={iconStroke} aria-hidden="true" />
         <span className="ui-icon-button-label" aria-hidden="true">{label}</span>
       </Tooltip.Trigger>
-      <Tooltip.Portal>
-        <Tooltip.Positioner sideOffset={6} className="ui-tooltip-positioner">
+      <Tooltip.Portal ref={setPortalEl}>
+        <Tooltip.Positioner sideOffset={6} positionMethod={inTopLayer ? 'fixed' : undefined} className="ui-tooltip-positioner">
           <Tooltip.Popup className="ui-tooltip">
             <span>{label}</span>
             {shortcut && <KeyChips binding={shortcut} />}

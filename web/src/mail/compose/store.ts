@@ -1,6 +1,6 @@
 import { create } from 'zustand';
 import { holdDraftKeeperDiscard, markDraftKeeperDiscarded } from './autosave';
-import { fieldsFromDraft, getDraft, type ComposeAttachment, type ComposeInlineImage, type DraftRef, type MailDraft } from './drafts';
+import { fieldsFromDraft, getDraft, type ComposeAttachment, type ComposeInlineImage, type DraftRef, type MailDraft, type MailDraftCalendarInvite } from './drafts';
 
 export type ComposeView = 'docked' | 'minimized' | 'expanded';
 
@@ -34,11 +34,17 @@ export interface ComposeSeed {
   // inline or removes it.
   quoteHTML?: string;
   reply?: ReplySource;
+  // The default signature seeded by the server for a reply or forward.
+  replySignatureID?: string;
   // The files on the message: a forward starts with the original's.
   attachments?: ComposeAttachment[];
   inlineImages?: ComposeInlineImage[];
   plainText?: boolean | null;
   bodyText?: string;
+  calendarInvite?: MailDraftCalendarInvite | null;
+  // When true (e.g. from + New → Meeting invite), opens Compose with the invite
+  // strip active using the default local writable calendar and next whole hour.
+  startWithInvite?: boolean;
   // The stored draft these fields came from, when reopening one.
   draft?: DraftRef;
   // The synced remote draft message (msg_...) promoted to create `draft`, when

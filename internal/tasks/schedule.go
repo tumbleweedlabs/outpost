@@ -232,6 +232,9 @@ func (s *Service) SnoozeTaskTx(ctx context.Context, q *sqlcgen.Queries, workspac
 	if err := s.clearTaskReminderPushesTx(ctx, q, workspaceID, row.ID); err != nil {
 		return TaskResource{}, err
 	}
+	if err := s.syncTaskDAVTx(ctx, q, updated, false); err != nil {
+		return TaskResource{}, err
+	}
 	out, err := taskResourceFromRow(updated)
 	if err != nil {
 		return TaskResource{}, err
@@ -329,6 +332,9 @@ func (s *Service) ShowNowTaskTx(ctx context.Context, q *sqlcgen.Queries, workspa
 	})
 	if err != nil {
 		return TaskResource{}, fmt.Errorf("tasks: show task now: %w", err)
+	}
+	if err := s.syncTaskDAVTx(ctx, q, updated, false); err != nil {
+		return TaskResource{}, err
 	}
 	out, err := taskResourceFromRow(updated)
 	if err != nil {

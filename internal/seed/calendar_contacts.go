@@ -402,6 +402,9 @@ func seedContacts(ctx context.Context, store *db.Store, workspaceID string, coun
 				}); err != nil {
 					return err
 				}
+				if err := contacts.SyncBirthdayDAVTx(ctx, q, row, false, clock.RealClock{}.Now()); err != nil {
+					return err
+				}
 				ids = append(ids, ct.id)
 			}
 			return db.IndexContacts(ctx, q, workspaceID, ids...)

@@ -69,11 +69,13 @@ test('Workbench toggle, Ctrl+] shortcut, non-modal layout, Escape close, Mini Ca
   await page.goto('/calendar?view=month');
   await expect(page.getByRole('button', { name: 'Today', exact: true })).toBeVisible();
 
-  // Header toggle is visible with open-task count badge and Ctrl+] tooltip.
+  // Header toggle is visible with calm default dot badge and Ctrl+] tooltip.
   const toggle = page.getByTestId('workbench-toggle');
   await expect(toggle).toBeVisible();
   await expect(toggle).toHaveAttribute('aria-expanded', 'false');
-  await expect(page.getByTestId('workbench-toggle-count')).toHaveText('2');
+  await expect(page.getByTestId('workbench-toggle-dot')).toBeVisible();
+  await expect(page.getByTestId('workbench-toggle-count')).toHaveCount(0);
+  await expect(toggle).toHaveAccessibleName('Workbench, tasks due today');
   await expect(page.getByTestId('workbench-drawer')).toHaveCount(0);
 
   await toggle.hover();
@@ -126,7 +128,7 @@ test('Workbench toggle, Ctrl+] shortcut, non-modal layout, Escape close, Mini Ca
   await page.getByTestId('nav-tasks').click();
   await expect(page).toHaveURL(/\/tasks/);
   await expect(toggle).toBeVisible();
-  await expect(page.getByTestId('workbench-toggle-count')).toHaveText('2');
+  await expect(page.getByTestId('workbench-toggle-dot')).toBeVisible();
   await expect(drawer).toBeVisible();
   await expect(page.getByTestId('workbench-tab-tasks')).toHaveCount(0);
   await expect(page.getByTestId('workbench-panel-scratchpad')).toBeVisible();
@@ -156,6 +158,19 @@ test('Workbench toggle, Ctrl+] shortcut, non-modal layout, Escape close, Mini Ca
   await page.keyboard.press('Control+BracketRight');
   await expect(drawer).toHaveCount(0);
   await expect(toggle).toBeFocused();
+
+  // Workbench toggle honors Workspace-wide Count and Off badge modes as well.
+  await setPreferences(context, origin, { badge_mode: 'count' });
+  await page.reload();
+  await expect(page.getByTestId('workbench-toggle-count')).toHaveText('2');
+  await expect(page.getByTestId('workbench-toggle-dot')).toHaveCount(0);
+  await expect(toggle).toHaveAccessibleName('Workbench, 2 tasks due today');
+
+  await setPreferences(context, origin, { badge_mode: 'off' });
+  await page.reload();
+  await expect(page.getByTestId('workbench-toggle-count')).toHaveCount(0);
+  await expect(page.getByTestId('workbench-toggle-dot')).toHaveCount(0);
+  await expect(toggle).toHaveAccessibleName('Workbench');
 });
 
 test('Workbench resizes via left-edge drag and keyboard, persists across reload, and resets on double-click', async ({
@@ -1023,7 +1038,7 @@ test('Workbench Scratchpad uses private on-disk storage, exposes rich-text toolb
   expect(notesList.items).toEqual([]);
 
   // Navigate to Notes: Scratchpad is a dedicated top-level item in the Notes App Drawer
-  // right under All notes and Today (above Folders).
+  // right under All notes (above Folders).
   await page.getByTestId('nav-notes').click();
   await expect(page).toHaveURL(/\/notes/);
   const notesDrawerNav = page.getByRole('navigation', { name: 'Note Folders' });
@@ -1031,7 +1046,7 @@ test('Workbench Scratchpad uses private on-disk storage, exposes rich-text toolb
   await expect(scratchpadNavBtn).toBeVisible();
   await expect(notesDrawerNav.locator('> ul.notes-tree > li .notes-folder-top')).toHaveText([
     'All notes',
-    'Today',
+    'Pinned',
     'Scratchpad',
   ]);
 

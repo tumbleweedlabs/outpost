@@ -69,7 +69,7 @@ export function AdminSMTP({ userID, adminEmail }: { userID: string; adminEmail: 
         <div className="admin-setup-intro" data-testid="admin-smtp-off">
           <Mail size={22} aria-hidden="true" />
           <div>
-            <p>Outpost can send its own emails, such as storage warnings and test messages, through a mail server you choose.
+            <p>Outpost can send invites, password resets, 2FA resets, storage warnings, and test messages through a mail server you choose.
               Until then nothing is sent, and invite and reset links stay links you copy.</p>
             {editable
               ? <button type="button" className="primary-button" onClick={() => setEditing(true)}>Set up</button>
@@ -109,7 +109,7 @@ export function AdminSMTP({ userID, adminEmail }: { userID: string; adminEmail: 
       )}
       {turningOff && (
         <ConfirmDialog title="Turn off email delivery?" confirmLabel="Turn off" destructive
-          message={<p>Outpost stops sending emails, such as storage warnings. The From address, sign-in and password are kept, so you can turn it back on.</p>}
+          message={<p>Outpost stops sending invites, password resets, 2FA resets, storage warnings, and test messages. Invite and reset links stay links you copy. The From address, sign-in and password are kept, so you can turn it back on.</p>}
           onConfirm={async () => {
             await save({ host: '' });
             setResult(undefined);

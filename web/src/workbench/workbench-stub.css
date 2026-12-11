@@ -25,6 +25,17 @@
     color: var(--accent-text);
   }
 
+  /* Quiet attention dot tucked onto the Workbench circle's top-right edge. */
+  .workbench-toggle-dot {
+    @apply pointer-events-none absolute rounded-full;
+    inset-block-start: 0.0625rem;
+    inset-inline-end: 0.0625rem;
+    inline-size: 0.4375rem;
+    block-size: 0.4375rem;
+    background: var(--accent);
+    box-shadow: 0 0 0 1.5px var(--bg-rail);
+  }
+
   .workbench-toggle-count {
     position: absolute;
     inset-block-start: -0.2rem;
@@ -58,6 +69,7 @@
       border: 1px solid CanvasText;
     }
 
+    .workbench-toggle-dot,
     .workbench-toggle-count {
       background: Highlight;
       color: HighlightText;

@@ -28,7 +28,7 @@ interface MailShellSlotState extends MailRailBadgeState {
 
 const initialBadgeState: MailRailBadgeState = {
   unreadCount: 0,
-  badgeMode: 'count',
+  badgeMode: 'dot',
   hasAuthWarning: false,
   warningLabel: 'Mail account needs reconnection',
   titleUnreadCount: 0,

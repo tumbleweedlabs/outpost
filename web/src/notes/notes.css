@@ -926,11 +926,25 @@
     color: var(--status-err);
   }
 
-  /* A reading column of about 70 characters of body text. */
+  /* A reading column of ~70ch by default (standard), ~96ch (wide), or full
+     pane width with comfortable horizontal gutters (full). On narrow viewports
+     every choice fills the column identically. */
   .notes-editor-column {
     @apply mx-auto flex min-h-0 w-full flex-1 flex-col px-5 pt-6 pb-6;
+    container-type: inline-size;
     font-size: 0.96875rem;
     max-inline-size: calc(70ch + 2.5rem);
+  }
+
+  @media (width >= 768px) {
+    .notes-editor-column[data-editor-width="wide"] {
+      max-inline-size: calc(96ch + 2.5rem);
+    }
+
+    .notes-editor-column[data-editor-width="full"] {
+      max-inline-size: 100%;
+      padding-inline: clamp(1.25rem, 2vw, 2.5rem);
+    }
   }
 
   .notes-title-form {
@@ -1268,12 +1282,8 @@
     }
   }
 
-  .notes-editor-column {
-    container-type: inline-size;
-  }
-
   .notes-document-editing {
-    @apply flex min-h-0 flex-1 flex-col;
+    @apply flex min-h-0 min-w-0 w-full flex-1 flex-col;
   }
 
   /* The slim formatting bar above the note. */
@@ -1290,6 +1300,10 @@
     @apply flex shrink-0 items-center gap-0.5;
   }
 
+  .notes-format-group {
+    @apply flex shrink-0 items-center gap-0.5;
+  }
+
   /* Without a header slot (Drive's Markdown view), the bar sits above the text. */
   .notes-document-editing > .notes-format-bar {
     margin-block-end: 0.25rem;
@@ -1297,10 +1311,16 @@
   }
 
   .notes-format-separator {
+    flex-shrink: 0;
     inline-size: 1px;
     block-size: 1.25rem;
     margin-inline: 0.25rem;
     border-inline-start: 1px solid var(--border-hairline);
+  }
+
+  .notes-format-menu-item > svg {
+    flex: none;
+    color: var(--text-secondary);
   }
 
   .notes-style-item[data-style="title"] { @apply text-lg font-semibold; }
@@ -1456,13 +1476,15 @@
 
 
   .notes-editor-host {
-    @apply flex min-h-0 flex-1 flex-col;
+    @apply flex min-h-0 min-w-0 w-full flex-1 flex-col;
     min-block-size: var(--notes-editor-min-block-size, 20rem);
     max-block-size: var(--notes-editor-max-block-size, calc(100dvh - 15rem));
   }
 
   .notes-editor-host .cm-editor {
     height: 100%;
+    inline-size: 100%;
+    min-inline-size: 0;
     flex: 1;
     min-height: 0;
     background: transparent;
@@ -1576,16 +1598,75 @@
     cursor: pointer;
   }
 
+  .notes-editor-host .cm-note-wikilink {
+    position: relative;
+    display: inline;
+  }
+
   .notes-editor-host .cm-note-wikilink-edit {
-    padding-inline: 0.2em;
-    margin-inline-start: 0.2em;
-    font-size: 0.75em;
+    position: absolute;
+    inset-block-end: calc(100% + 2px);
+    inset-inline-end: 0;
+    z-index: 4;
+    padding: 0.1rem 0.35rem;
+    border: 1px solid var(--border-hairline);
+    border-radius: 0.3125rem;
+    background: var(--bg-elevated);
+    box-shadow: var(--shadow-sheet);
+    font-size: 0.72rem;
+    line-height: 1.25;
     color: var(--text-secondary);
+    white-space: nowrap;
     opacity: 0;
+    pointer-events: none;
+    cursor: pointer;
+  }
+
+  .notes-editor-host .cm-note-wikilink-edit::after {
+    content: "";
+    position: absolute;
+    inset-inline: 0;
+    inset-block-start: 100%;
+    block-size: 0.5rem;
+  }
+
+  :root[data-surface="hybrid"] .notes-editor-host .cm-note-wikilink-edit {
+    background: var(--bg-subtle);
+    box-shadow: none;
+  }
+
+  :root[data-surface="flat"] .notes-editor-host .cm-note-wikilink-edit {
+    border-radius: 0;
+    background: var(--bg-canvas);
+    border-color: var(--border-strong);
+    box-shadow: none;
   }
 
   .notes-editor-host .cm-note-wikilink:is(:hover, :focus-within) .cm-note-wikilink-edit {
     opacity: 1;
+    pointer-events: auto;
+  }
+
+  .notes-editor-host .cm-note-wikilink-edit:hover {
+    color: var(--text-primary);
+    background: var(--bg-hover);
+  }
+
+  @media (hover: none) {
+    .notes-editor-host .cm-note-wikilink-edit {
+      position: static;
+      padding-inline: 0.2em;
+      margin-inline-start: 0.2em;
+      border: 0;
+      background: transparent;
+      box-shadow: none;
+      opacity: 1;
+      pointer-events: auto;
+    }
+
+    .notes-editor-host .cm-note-wikilink-edit::after {
+      display: none;
+    }
   }
 
   .notes-editor-host .cm-styled-comment-widget,
@@ -1600,14 +1681,29 @@
     font-weight: 700;
   }
 
+  .notes-editor-host .cm-styled-task-box {
+    display: inline-flex;
+    align-items: center;
+    box-sizing: border-box;
+    inline-size: var(--cm-list-marker, 1.6em);
+    padding-inline: 0.1em 0.45em;
+    margin: 0;
+    text-indent: 0;
+    vertical-align: -0.15em;
+  }
+
   .notes-editor-host .cm-styled-task {
     font-size: inherit;
     inline-size: 1.05em;
     block-size: 1.05em;
-    margin-inline: 0.1em 0.45em;
-    vertical-align: -0.15em;
+    margin: 0;
     accent-color: var(--accent);
     cursor: pointer;
+  }
+
+  .notes-editor-host .cm-styled-task:disabled {
+    cursor: not-allowed;
+    opacity: 0.6;
   }
 
   .notes-editor-host .cm-styled-list-mark {
@@ -1661,7 +1757,22 @@
   }
 
   .notes-editor-host .cm-styled-divider {
-    background: linear-gradient(var(--border-strong), var(--border-strong)) center / 100% 1px no-repeat;
+    position: relative;
+  }
+
+  .notes-editor-host .cm-styled-divider::after {
+    content: "";
+    position: absolute;
+    inset-inline: 0;
+    inset-block-start: 50%;
+    border-block-start: 1px solid var(--border-strong);
+    pointer-events: none;
+  }
+
+  @media (forced-colors: active) {
+    .notes-editor-host .cm-styled-divider::after {
+      border-block-start-color: CanvasText;
+    }
   }
 
   .notes-editor-host .cm-styled-table-widget {
@@ -1723,12 +1834,6 @@
     font-size: 0.84375rem;
     background: var(--bg-code);
     padding-inline: 0.5rem;
-  }
-
-  .notes-editor-host .cm-styled-quote-line {
-    border-inline-start: 3px solid var(--border-strong);
-    padding-inline-start: 0.75rem;
-    color: var(--text-secondary);
   }
 
   /* Raw Markdown mode typography */
@@ -1842,6 +1947,9 @@
 }
 
 .notes-editor-host .cm-styled-toolbar button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   min-inline-size: 1.75rem;
   min-block-size: 1.75rem;
   padding-inline: 0.25rem;

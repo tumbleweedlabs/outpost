@@ -231,6 +231,11 @@ func (s *Service) bulkMoveTx(
 		Action: BulkActionMove,
 		Tasks:  make([]TaskResource, 0, len(rows)),
 	}
+	davTZ, err := s.calendarTimezoneForDAV(ctx, workspaceID)
+	if err != nil {
+		return BulkTasksResult{}, err
+	}
+	davNow := s.clock.Now()
 	lastPlacedID := ""
 
 	for _, row := range rows {
@@ -347,6 +352,9 @@ func (s *Service) bulkMoveTx(
 				return BulkTasksResult{}, err
 			}
 		}
+		if err := SyncTaskDAVTx(ctx, q, updated, false, davTZ, davNow); err != nil {
+			return BulkTasksResult{}, err
+		}
 		if err := s.recordTaskChangeTx(ctx, q, workspaceID, updated.ID, updated.ParentID.String, TaskETag(updated.ID, updated.Version), wsync.OpUpsert); err != nil {
 			return BulkTasksResult{}, err
 		}
@@ -412,6 +420,11 @@ func (s *Service) bulkPriorityTx(
 		Action: BulkActionPriority,
 		Tasks:  make([]TaskResource, 0, len(rows)),
 	}
+	davTZ, err := s.calendarTimezoneForDAV(ctx, workspaceID)
+	if err != nil {
+		return BulkTasksResult{}, err
+	}
+	davNow := s.clock.Now()
 	for _, row := range rows {
 		if row.Priority == targetPriority {
 			res, err := taskResourceFromRow(row)
@@ -447,6 +460,9 @@ func (s *Service) bulkPriorityTx(
 		if err != nil {
 			return BulkTasksResult{}, fmt.Errorf("tasks: bulk priority task %s: %w", row.ID, err)
 		}
+		if err := SyncTaskDAVTx(ctx, q, updated, false, davTZ, davNow); err != nil {
+			return BulkTasksResult{}, err
+		}
 		res, err := taskResourceFromRow(updated)
 		if err != nil {
 			return BulkTasksResult{}, err
@@ -474,6 +490,11 @@ func (s *Service) bulkDueDateTx(
 		Action: BulkActionDueDate,
 		Tasks:  make([]TaskResource, 0, len(rows)),
 	}
+	davTZ, err := s.calendarTimezoneForDAV(ctx, workspaceID)
+	if err != nil {
+		return BulkTasksResult{}, err
+	}
+	davNow := s.clock.Now()
 	for _, row := range rows {
 		dueDate := targetDueDate
 		schedDueDate := targetDueDate
@@ -578,6 +599,9 @@ func (s *Service) bulkDueDateTx(
 			}
 		}
 		if err := s.clearTaskReminderPushesTx(ctx, q, workspaceID, row.ID); err != nil {
+			return BulkTasksResult{}, err
+		}
+		if err := SyncTaskDAVTx(ctx, q, updated, false, davTZ, davNow); err != nil {
 			return BulkTasksResult{}, err
 		}
 		res, err := taskResourceFromRow(updated)
@@ -738,6 +762,9 @@ func (s *Service) bulkArchiveTx(
 				}
 			}
 		}
+		if err := s.markTaskIDsDeletedDAVTx(ctx, q, workspaceID, archivedIDs...); err != nil {
+			return BulkTasksResult{}, err
+		}
 		touched, err := s.notifyWaitingTasksForBlockersTx(ctx, q, workspaceID, nowStr, archivedIDs...)
 		if err != nil {
 			return BulkTasksResult{}, err
@@ -815,6 +842,9 @@ func (s *Service) bulkDeleteTx(
 			if err := s.recordTaskChangeTx(ctx, q, workspaceID, item.ID, item.ParentID.String, TaskETag(item.ID, item.Version), wsync.OpDelete); err != nil {
 				return BulkTasksResult{}, err
 			}
+		}
+		if err := s.markTaskIDsDeletedDAVTx(ctx, q, workspaceID, deletedIDs...); err != nil {
+			return BulkTasksResult{}, err
 		}
 		if _, err := s.notifyWaitingTasksForBlockersTx(ctx, q, workspaceID, nowStr, deletedIDs...); err != nil {
 			return BulkTasksResult{}, err

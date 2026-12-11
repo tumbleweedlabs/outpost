@@ -106,13 +106,15 @@ type MailDraftResource struct {
 	// The message a reply or forward answers. Both are empty for a new message.
 	SourceMessageID string `json:"source_message_id" doc:"The message this draft replies to or forwards (msg_...), or empty."`
 	SourceKind      string `json:"source_kind" enum:",reply,reply_all,forward" doc:"reply, reply_all or forward, or empty for a new message."`
+	ThreadID        string `json:"thread_id,omitempty" doc:"Conversation this draft belongs to (thr_...), or empty for a standalone draft."`
 	// The files the draft sends, inline images its body shows included.
-	Attachments []MailDraftAttachment `json:"attachments" nullable:"false" doc:"Files sent with the message, and the inline images body_html shows, in order."`
-	PlainText   bool                  `json:"plain_text" doc:"The message is plain text: body_text is sent as text/plain only, and body_html is not used."`
-	BodyText    string                `json:"body_text,omitempty" doc:"The plain-text body. Set only when plain_text is true."`
-	ETag        string                `json:"etag"`
-	CreatedAt   string                `json:"created_at"`
-	UpdatedAt   string                `json:"updated_at"`
+	Attachments    []MailDraftAttachment    `json:"attachments" nullable:"false" doc:"Files sent with the message, and the inline images body_html shows, in order."`
+	PlainText      bool                     `json:"plain_text" doc:"The message is plain text: body_text is sent as text/plain only, and body_html is not used."`
+	BodyText       string                   `json:"body_text,omitempty" doc:"The plain-text body. Set only when plain_text is true."`
+	CalendarInvite *MailDraftCalendarInvite `json:"calendar_invite,omitempty" doc:"Optional meeting invitation attached to this draft."`
+	ETag           string                   `json:"etag"`
+	CreatedAt      string                   `json:"created_at"`
+	UpdatedAt      string                   `json:"updated_at"`
 }
 
 // DraftParams are the fields the composer saves.
@@ -139,28 +141,35 @@ type DraftParams struct {
 	PlainText *bool
 	// BodyText is the body in plain-text mode.
 	BodyText string
+	// CalendarInvite is the optional meeting invite attached to this draft.
+	// On UpdateDraft, leaving CalendarInviteSet false and CalendarInvite nil
+	// preserves the existing calendar_invite; setting CalendarInviteSet true
+	// with CalendarInvite nil removes it.
+	CalendarInvite    *MailDraftCalendarInvite
+	CalendarInviteSet bool
 }
 
 // MailOutboxResource is the public JSON representation of an Outbox entry.
 type MailOutboxResource struct {
-	ID             string   `json:"id" doc:"Outbox entry identifier (obx_...)."`
-	AccountID      string   `json:"account_id"`
-	DraftID        string   `json:"draft_id" doc:"The draft this message was sent from. The draft itself is gone."`
-	MessageID      string   `json:"message_id" doc:"The Message-ID header, without angle brackets."`
-	Subject        string   `json:"subject"`
-	Snippet        string   `json:"snippet,omitempty" doc:"Short plain-text preview of the message body."`
-	Recipients     []string `json:"recipients" doc:"Every address the message goes to, Bcc included."`
-	Status         string   `json:"status" enum:"queued,sending,sent,failed"`
-	Attempts       int64    `json:"attempts"`
-	LastError      string   `json:"last_error,omitempty"`
-	DeliverAt      string   `json:"deliver_at"`
-	Scheduled      bool     `json:"scheduled,omitempty" doc:"True while this message is waiting in Scheduled for its deliver_at time."`
-	Calendar       bool     `json:"calendar,omitempty" doc:"True for a Calendar invitation, update, cancellation or reply. It has no draft, so it can't go back to one."`
-	SMTPAcceptedAt string   `json:"smtp_accepted_at,omitempty" doc:"When the SMTP server accepted the message."`
-	SentCopy       string   `json:"sent_copy" enum:"pending,appended,skipped,failed" doc:"Whether the copy in Sent was saved, or skipped because the provider saves it."`
-	ETag           string   `json:"etag"`
-	CreatedAt      string   `json:"created_at"`
-	UpdatedAt      string   `json:"updated_at"`
+	ID                 string   `json:"id" doc:"Outbox entry identifier (obx_...)."`
+	AccountID          string   `json:"account_id"`
+	DraftID            string   `json:"draft_id" doc:"The draft this message was sent from. The draft itself is gone."`
+	MessageID          string   `json:"message_id" doc:"The Message-ID header, without angle brackets."`
+	Subject            string   `json:"subject"`
+	Snippet            string   `json:"snippet,omitempty" doc:"Short plain-text preview of the message body."`
+	Recipients         []string `json:"recipients" doc:"Every address the message goes to, Bcc included."`
+	Status             string   `json:"status" enum:"queued,sending,sent,failed"`
+	Attempts           int64    `json:"attempts"`
+	LastError          string   `json:"last_error,omitempty"`
+	DeliverAt          string   `json:"deliver_at"`
+	Scheduled          bool     `json:"scheduled,omitempty" doc:"True while this message is waiting in Scheduled for its deliver_at time."`
+	Calendar           bool     `json:"calendar,omitempty" doc:"True for a Calendar invitation, update, cancellation or reply. It has no draft, so it can't go back to one."`
+	CalendarEventState string   `json:"calendar_event_state" enum:"none,pending,created,skipped" doc:"State of the local Calendar event created from a Mail-composer meeting invite."`
+	SMTPAcceptedAt     string   `json:"smtp_accepted_at,omitempty" doc:"When the SMTP server accepted the message."`
+	SentCopy           string   `json:"sent_copy" enum:"pending,appended,skipped,failed" doc:"Whether the copy in Sent was saved, or skipped because the provider saves it."`
+	ETag               string   `json:"etag"`
+	CreatedAt          string   `json:"created_at"`
+	UpdatedAt          string   `json:"updated_at"`
 }
 
 type sendMessagePayload struct {
@@ -185,9 +194,11 @@ func draftFromRow(r sqlcgen.MailDraft) MailDraftResource {
 
 		SourceMessageID: r.SourceMessageID,
 		SourceKind:      r.SourceKind,
+		ThreadID:        r.ThreadID,
 		Attachments:     []MailDraftAttachment{},
 		PlainText:       r.PlainText,
 		BodyText:        plainBodyText(r),
+		CalendarInvite:  decodeCalendarInvite(r.CalendarInviteJson),
 		ETag:            mailDraftETag(r.ID, r.Version),
 		CreatedAt:       r.CreatedAt,
 		UpdatedAt:       r.UpdatedAt,
@@ -225,25 +236,30 @@ func outboxFromRow(r sqlcgen.MailOutbox) MailOutboxResource {
 			_, snippet = draftBodyText(saved.PlainText, saved.BodyHTML, saved.BodyText)
 		}
 	}
+	calEventState := r.CalendarEventState
+	if calEventState == "" {
+		calEventState = CalendarEventStateNone
+	}
 	return MailOutboxResource{
-		ID:             r.ID,
-		AccountID:      r.MailAccountID,
-		DraftID:        r.DraftID,
-		MessageID:      r.MessageIDHeader,
-		Subject:        r.Subject,
-		Snippet:        snippet,
-		Recipients:     rcpts,
-		Status:         r.Status,
-		Attempts:       r.Attempts,
-		LastError:      r.LastError,
-		DeliverAt:      r.DeliverAt,
-		Scheduled:      r.Scheduled,
-		Calendar:       IsCalendarOutboxKey(r.IdempotencyKey),
-		SMTPAcceptedAt: r.SmtpAcceptedAt,
-		SentCopy:       r.SentCopyState,
-		ETag:           fmt.Sprintf(`"%s-%d"`, r.ID, r.Version),
-		CreatedAt:      r.CreatedAt,
-		UpdatedAt:      r.UpdatedAt,
+		ID:                 r.ID,
+		AccountID:          r.MailAccountID,
+		DraftID:            r.DraftID,
+		MessageID:          r.MessageIDHeader,
+		Subject:            r.Subject,
+		Snippet:            snippet,
+		Recipients:         rcpts,
+		Status:             r.Status,
+		Attempts:           r.Attempts,
+		LastError:          r.LastError,
+		DeliverAt:          r.DeliverAt,
+		Scheduled:          r.Scheduled,
+		Calendar:           IsCalendarOutboxKey(r.IdempotencyKey),
+		CalendarEventState: calEventState,
+		SMTPAcceptedAt:     r.SmtpAcceptedAt,
+		SentCopy:           r.SentCopyState,
+		ETag:               fmt.Sprintf(`"%s-%d"`, r.ID, r.Version),
+		CreatedAt:          r.CreatedAt,
+		UpdatedAt:          r.UpdatedAt,
 	}
 }
 
@@ -307,6 +323,13 @@ func normalizeDraft(in DraftParams) (DraftParams, error) {
 	// The quote is shown in the composer, so it is cleaned when saved, not
 	// only when sent.
 	in.QuoteHTML = cleanQuoteHTML(in.QuoteHTML)
+	if in.CalendarInvite != nil {
+		normalizedInvite, err := normalizeCalendarInvite(in.CalendarInvite, ErrInvalidDraft, false)
+		if err != nil {
+			return in, err
+		}
+		in.CalendarInvite = normalizedInvite
+	}
 	return in, nil
 }
 
@@ -335,9 +358,9 @@ func (s *Service) notifyChanges(changes []wsync.Change) {
 	}
 }
 
-func (s *Service) appendDraftChangeTx(ctx context.Context, q *sqlcgen.Queries, workspaceID, draftID, etag string, op wsync.Op) (wsync.Change, error) {
+func (s *Service) appendDraftChangeTx(ctx context.Context, q *sqlcgen.Queries, workspaceID, draftID, threadID, etag string, op wsync.Op) (wsync.Change, error) {
 	return wsync.AppendChangeTx(ctx, q, s.clock, wsync.AppendInput{
-		WorkspaceID: workspaceID, Pillar: "mail", ResourceType: "mail_draft", ResourceID: draftID, Op: op, ETag: etag,
+		WorkspaceID: workspaceID, Pillar: "mail", ResourceType: "mail_draft", ResourceID: draftID, ParentID: threadID, Op: op, ETag: etag,
 	})
 }
 
@@ -378,10 +401,29 @@ func (s *Service) CreateDraft(ctx context.Context, workspaceID, userID string, i
 		if err != nil {
 			return err
 		}
-		inReplyTo, references := "", []string{}
+		if in.CalendarInvite != nil {
+			if err := requireLocalWritableCalendarTx(ctx, q, workspaceID, in.CalendarInvite.CalendarID, ErrInvalidDraft, false); err != nil {
+				return err
+			}
+		}
+		inReplyTo, references, threadID := "", []string{}, ""
 		if in.SourceMessageID != "" {
 			if inReplyTo, references, err = replySourceTx(ctx, q, workspaceID, in.SourceMessageID, in.SourceKind); err != nil {
 				return err
+			}
+			srcMsg, err := q.GetMailMessage(ctx, sqlcgen.GetMailMessageParams{WorkspaceID: workspaceID, ID: in.SourceMessageID})
+			if err != nil {
+				return err
+			}
+			if srcMsg.ThreadID != "" {
+				if threadID, err = resolveThreadAliasTx(ctx, q, workspaceID, srcMsg.ThreadID); err != nil {
+					return err
+				}
+			}
+			if threadID == "" && (inReplyTo != "" || len(references) > 0) {
+				if _, threadID, err = resolveDraftThreadByHeadersTx(ctx, q, workspaceID, srcMsg.MailAccountID, "", inReplyTo, references); err != nil {
+					return err
+				}
 			}
 		}
 		refsJSON, err := json.Marshal(references)
@@ -408,13 +450,15 @@ func (s *Service) CreateDraft(ctx context.Context, workspaceID, userID string, i
 			InReplyTo:      inReplyTo,
 			ReferencesJson: string(refsJSON),
 
-			SourceMessageID: in.SourceMessageID,
-			SourceKind:      in.SourceKind,
-			QuoteHtml:       in.QuoteHTML,
-			PlainText:       plainText,
-			IdentityID:      identityID,
-			CreatedAt:       nowStr,
-			UpdatedAt:       nowStr,
+			SourceMessageID:    in.SourceMessageID,
+			SourceKind:         in.SourceKind,
+			QuoteHtml:          in.QuoteHTML,
+			PlainText:          plainText,
+			IdentityID:         identityID,
+			ThreadID:           threadID,
+			CalendarInviteJson: encodeCalendarInvite(in.CalendarInvite),
+			CreatedAt:          nowStr,
+			UpdatedAt:          nowStr,
 		})
 		if err != nil {
 			return err
@@ -425,10 +469,13 @@ func (s *Service) CreateDraft(ctx context.Context, workspaceID, userID string, i
 		if err := s.enqueueDraftSyncTx(ctx, q, workspaceID, row.ID); err != nil {
 			return err
 		}
+		if err := syncThreadDraftBumpTx(ctx, q, workspaceID, row.ThreadID); err != nil {
+			return err
+		}
 		if out, err = withAttachmentsTx(ctx, q, workspaceID, draftFromRow(row)); err != nil {
 			return err
 		}
-		change, err = s.appendDraftChangeTx(ctx, q, workspaceID, row.ID, out.ETag, wsync.OpUpsert)
+		change, err = s.appendDraftChangeTx(ctx, q, workspaceID, row.ID, row.ThreadID, out.ETag, wsync.OpUpsert)
 		return err
 	})
 	if err != nil {
@@ -519,6 +566,15 @@ func (s *Service) UpdateDraft(ctx context.Context, workspaceID, userID, draftID,
 		if err != nil {
 			return err
 		}
+		calendarInviteJSON := current.CalendarInviteJson
+		if in.CalendarInviteSet || in.CalendarInvite != nil {
+			if in.CalendarInvite != nil {
+				if err := requireLocalWritableCalendarTx(ctx, q, workspaceID, in.CalendarInvite.CalendarID, ErrInvalidDraft, false); err != nil {
+					return err
+				}
+			}
+			calendarInviteJSON = encodeCalendarInvite(in.CalendarInvite)
+		}
 		if in.AccountID != current.MailAccountID {
 			// A copy may have been uploaded to the old account's Drafts without
 			// being recorded. The sync job now works on the new account and
@@ -538,21 +594,22 @@ func (s *Service) UpdateDraft(ctx context.Context, workspaceID, userID, draftID,
 		}
 		bodyText, snippet := draftBodyText(plainText, in.BodyHTML, in.BodyText)
 		row, err := q.UpdateMailDraft(ctx, sqlcgen.UpdateMailDraftParams{
-			MailAccountID: in.AccountID,
-			ToJson:        encodeAddressList(in.To),
-			CcJson:        encodeAddressList(in.Cc),
-			BccJson:       encodeAddressList(in.Bcc),
-			Subject:       in.Subject,
-			BodyHtml:      in.BodyHTML,
-			BodyText:      bodyText,
-			Snippet:       snippet,
-			QuoteHtml:     in.QuoteHTML,
-			PlainText:     plainText,
-			IdentityID:    identityID,
-			UpdatedAt:     db.FormatTime(s.clock.Now().UTC()),
-			WorkspaceID:   workspaceID,
-			ID:            draftID,
-			Version:       current.Version,
+			MailAccountID:      in.AccountID,
+			ToJson:             encodeAddressList(in.To),
+			CcJson:             encodeAddressList(in.Cc),
+			BccJson:            encodeAddressList(in.Bcc),
+			Subject:            in.Subject,
+			BodyHtml:           in.BodyHTML,
+			BodyText:           bodyText,
+			Snippet:            snippet,
+			QuoteHtml:          in.QuoteHTML,
+			PlainText:          plainText,
+			IdentityID:         identityID,
+			CalendarInviteJson: calendarInviteJSON,
+			UpdatedAt:          db.FormatTime(s.clock.Now().UTC()),
+			WorkspaceID:        workspaceID,
+			ID:                 draftID,
+			Version:            current.Version,
 		})
 		if errors.Is(err, sql.ErrNoRows) {
 			return &VersionConflictError{CurrentETag: currentETag}
@@ -566,10 +623,13 @@ func (s *Service) UpdateDraft(ctx context.Context, workspaceID, userID, draftID,
 		if err := s.enqueueDraftSyncTx(ctx, q, workspaceID, row.ID); err != nil {
 			return err
 		}
+		if err := syncThreadDraftBumpTx(ctx, q, workspaceID, row.ThreadID); err != nil {
+			return err
+		}
 		if out, err = withAttachmentsTx(ctx, q, workspaceID, draftFromRow(row)); err != nil {
 			return err
 		}
-		change, err = s.appendDraftChangeTx(ctx, q, workspaceID, row.ID, out.ETag, wsync.OpUpsert)
+		change, err = s.appendDraftChangeTx(ctx, q, workspaceID, row.ID, row.ThreadID, out.ETag, wsync.OpUpsert)
 		return err
 	})
 	if err != nil {
@@ -649,7 +709,10 @@ func (s *Service) discardLocalDraftTx(ctx context.Context, q *sqlcgen.Queries, w
 			}
 		}
 	}
-	return s.appendDraftChangeTx(ctx, q, workspaceID, current.ID, "", wsync.OpDelete)
+	if err := syncThreadDraftBumpTx(ctx, q, workspaceID, current.ThreadID); err != nil {
+		return wsync.Change{}, err
+	}
+	return s.appendDraftChangeTx(ctx, q, workspaceID, current.ID, current.ThreadID, "", wsync.OpDelete)
 }
 
 // discardRemoteDraftMessageTx removes one unowned remote synced draft message
@@ -682,6 +745,9 @@ func (s *Service) discardRemoteDraftMessageTx(
 		if err := s.enqueueDraftCleanupTx(ctx, q, workspaceID, msg.MailAccountID); err != nil {
 			return wsync.Change{}, err
 		}
+	}
+	if err := syncThreadDraftBumpTx(ctx, q, workspaceID, msg.ThreadID); err != nil {
+		return wsync.Change{}, err
 	}
 	return wsync.AppendChangeTx(ctx, q, s.clock, wsync.AppendInput{
 		WorkspaceID:  workspaceID,
@@ -1116,21 +1182,47 @@ func (s *Service) SendDraftAt(ctx context.Context, workspaceID, userID, draftID,
 			return ErrIdentityRemoved
 		}
 		from, replyTo := senderFor(identity, user.DisplayName)
+		calendarEventState := CalendarEventStateNone
+		calendarEventICal := ""
+		var calendarIMIP []byte
+		var calendarMethod string
+		if draftRes.CalendarInvite != nil {
+			if err := requireLocalWritableCalendarTx(ctx, q, workspaceID, draftRes.CalendarInvite.CalendarID, ErrInvalidCompose, true); err != nil {
+				return err
+			}
+			defaultTZ := ""
+			if !draftRes.CalendarInvite.AllDay && strings.TrimSpace(draftRes.CalendarInvite.Timezone) == "" {
+				defaultTZ, err = workspaceCalendarTimezoneTx(ctx, q, workspaceID)
+				if err != nil {
+					return err
+				}
+			}
+			canonicalICal, imipBytes, err := buildDraftCalendarInvite(draft, draftRes, from, defaultTZ, now)
+			if err != nil {
+				return err
+			}
+			calendarEventState = CalendarEventStatePending
+			calendarEventICal = canonicalICal
+			calendarIMIP = imipBytes
+			calendarMethod = "REQUEST"
+		}
 		built, err := BuildMessage(OutgoingMessage{
-			From:        from,
-			ReplyTo:     replyTo,
-			To:          draftRes.To,
-			Cc:          draftRes.Cc,
-			Bcc:         draftRes.Bcc,
-			Subject:     draft.Subject,
-			HTML:        draft.BodyHtml + draft.QuoteHtml,
-			PlainText:   draft.PlainText,
-			Text:        draftSendText(draft),
-			Attachments: files,
-			Inline:      inline,
-			Date:        msgDate,
-			InReplyTo:   draft.InReplyTo,
-			References:  refs,
+			From:           from,
+			ReplyTo:        replyTo,
+			To:             draftRes.To,
+			Cc:             draftRes.Cc,
+			Bcc:            draftRes.Bcc,
+			Subject:        draft.Subject,
+			HTML:           draft.BodyHtml + draft.QuoteHtml,
+			PlainText:      draft.PlainText,
+			Text:           draftSendText(draft),
+			Attachments:    files,
+			Inline:         inline,
+			Date:           msgDate,
+			InReplyTo:      draft.InReplyTo,
+			References:     refs,
+			Calendar:       calendarIMIP,
+			CalendarMethod: calendarMethod,
 		})
 		if err != nil {
 			return err
@@ -1177,6 +1269,8 @@ func (s *Service) SendDraftAt(ctx context.Context, workspaceID, userID, draftID,
 			RemoteDraftPendingMessageID: draft.PendingSyncMessageID,
 			DeliverAt:                   db.FormatTime(deliverAt),
 			Scheduled:                   scheduled,
+			CalendarEventState:          calendarEventState,
+			CalendarEventIcal:           calendarEventICal,
 			CreatedAt:                   nowStr,
 			UpdatedAt:                   nowStr,
 		})
@@ -1188,6 +1282,9 @@ func (s *Service) SendDraftAt(ctx context.Context, workspaceID, userID, draftID,
 			return err
 		}
 		if _, err := q.DeleteMailDraft(ctx, sqlcgen.DeleteMailDraftParams{WorkspaceID: workspaceID, ID: draft.ID}); err != nil {
+			return err
+		}
+		if err := syncThreadDraftBumpTx(ctx, q, workspaceID, draft.ThreadID); err != nil {
 			return err
 		}
 		if err := s.jobs.CancelQueuedTx(ctx, q, workspaceID, draftSyncDedupeKey(draft.ID)); err != nil {
@@ -1208,7 +1305,7 @@ func (s *Service) SendDraftAt(ctx context.Context, workspaceID, userID, draftID,
 		}); err != nil {
 			return err
 		}
-		draftChange, err := s.appendDraftChangeTx(ctx, q, workspaceID, draft.ID, "", wsync.OpDelete)
+		draftChange, err := s.appendDraftChangeTx(ctx, q, workspaceID, draft.ID, draft.ThreadID, "", wsync.OpDelete)
 		if err != nil {
 			return err
 		}
