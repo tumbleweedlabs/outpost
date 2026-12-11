@@ -4,6 +4,7 @@ import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
 import { apiClient } from '../api/client';
 import { APIError, requireData } from '../api/result';
 import { Dialog } from '../components/ui/dialog';
+import { ListEnd } from '../components/ui/list-end';
 import { showToast } from '../components/ui/toast';
 import { DriveFolderPicker } from '../drive/folder-picker';
 import { useListing, type Item } from '../drive/listing';
@@ -334,8 +335,16 @@ function MoveBranch({ folder, nav, top, ancestors }: {
           Reload subfolders
         </button>}
         {children.length > 0 && <MoveTree folders={children} nav={nav} ancestors={childAncestors} />}
-        {query.hasNextPage && <button type="button" className="secondary-button" disabled={query.isFetchingNextPage}
-          onClick={() => void query.fetchNextPage()}>Load more folders</button>}
+        {(query.hasNextPage || query.isFetchingNextPage || query.isFetchNextPageError) && (
+          <ListEnd
+            list={query}
+            loading="Loading more folders…"
+            error="Could not load more folders."
+            scrollMargin="160px"
+            compact
+            testID={`notes-move-tree-end-${folder.id}`}
+          />
+        )}
       </div>}
     </li>
   );
