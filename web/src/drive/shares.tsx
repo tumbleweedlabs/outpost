@@ -8,6 +8,7 @@ import { useCapabilities } from '../api/queries';
 import { APIError, checkResponse, requireData } from '../api/result';
 import type { components } from '../api/schema';
 import { Dialog } from '../components/ui/dialog';
+import { ListEnd } from '../components/ui/list-end';
 import {
   formatDateTime,
   getDateTimePreferences,
@@ -431,7 +432,7 @@ export function ShareLinkList({ userID, item, onManage }: { userID: string; item
       {item && <h4>Share Links</h4>}
       <p className="share-notice" role="status">{notice}</p>
       {error && <p className="drive-error" role="alert">{error}</p>}
-      <ShareLinkRows query={current} label="Current Share Links" empty="No current Share Links.">
+      <ShareLinkRows query={current} label="Current Share Links" empty="No current Share Links." compact={Boolean(item)}>
         {(link) => {
           const displayName = shareLinkName(link);
           return (
@@ -468,7 +469,7 @@ export function ShareLinkList({ userID, item, onManage }: { userID: string; item
       </ShareLinkRows>
       <section className="share-list-section" aria-labelledby={archiveHeadingID}>
         <h4 id={archiveHeadingID}>Archive</h4>
-        <ShareLinkRows query={archive} label="Archived Share Links" empty="No expired or revoked Share Links.">
+        <ShareLinkRows query={archive} label="Archived Share Links" empty="No expired or revoked Share Links." compact={Boolean(item)}>
           {(link) => <ShareLinkRow key={link.id} link={link} showTarget={!item} />}
         </ShareLinkRows>
       </section>
@@ -476,22 +477,32 @@ export function ShareLinkList({ userID, item, onManage }: { userID: string; item
   );
 }
 
-function ShareLinkRows({ query, label, empty, children }: {
+function ShareLinkRows({ query, label, empty, compact = false, children }: {
   query: ReturnType<typeof useShareLinks>;
   label: string;
   empty: string;
+  compact?: boolean;
   children: (link: ShareLink) => ReactNode;
 }) {
   const links = query.data?.pages.flatMap((page) => page.items ?? []) ?? [];
+  const listID = label.toLowerCase().replaceAll(/\s+/g, '-');
   return (
     <>
       {query.isPending && <p className="muted" role="status">Loading {label.toLowerCase()}…</p>}
-      {query.isError && <p className="drive-error" role="alert">Could not load {label.toLowerCase()}.</p>}
-      {query.isSuccess && links.length === 0 && <p className="muted">{empty}</p>}
+      {query.isError && !query.data && <p className="drive-error" role="alert">Could not load {label.toLowerCase()}.</p>}
+      {query.isSuccess && links.length === 0 && !query.hasNextPage && <p className="muted">{empty}</p>}
       {links.length > 0 && <ul className="share-list" aria-label={label}>{links.map(children)}</ul>}
-      {query.hasNextPage && <button type="button" className="secondary-button" disabled={query.isFetchingNextPage}
-        aria-label={`Load more ${label.toLowerCase()}`}
-        onClick={() => void query.fetchNextPage()}>{query.isFetchingNextPage ? 'Loading…' : 'Load more'}</button>}
+      {query.data && (
+        <ListEnd
+          list={query}
+          loading={`Loading more ${label.toLowerCase()}…`}
+          error={`Could not load more ${label.toLowerCase()}.`}
+          end={query.data.pages.length > 1 ? `No more ${label.toLowerCase()}` : undefined}
+          compact={compact}
+          scrollMargin={compact ? '160px' : '240px'}
+          testID={`share-links-list-end-${listID}`}
+        />
+      )}
     </>
   );
 }
