@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/tumbleweedlabs/outpost/internal/httpapi"
+	"github.com/tumbleweedlabs/outpost/internal/id"
 	"github.com/tumbleweedlabs/outpost/internal/testutil"
 	"github.com/tumbleweedlabs/outpost/internal/testutil/apiclient"
 )
@@ -149,12 +150,18 @@ func TestCardDAVTwoWayPushHTTP(t *testing.T) {
 	if card := f.cardOf(t, erin.ID); write.Body != card {
 		t.Fatalf("the provider did not receive the saved card:\n%s\nwant:\n%s", write.Body, card)
 	}
-	assertContains(t, write.Body, "VERSION:3.0", "FN:Erin")
-	// A new Contact in the vCard 4.0 book stays 4.0.
+	assertContains(t, write.Body, "VERSION:3.0", "FN:Erin", "UID:"+strings.TrimPrefix(erin.ID, "cnt_"))
+	if strings.Contains(write.Body, "UID:urn:uuid:") {
+		t.Fatalf("new Contact should push bare UID without urn:uuid::\n%s", write.Body)
+	}
+	// A new Contact in the vCard 4.0 book stays 4.0 and carries bare UID.
 	fay := f.create(t, f.work, "Fay")
 	f.awaitIdle(t)
 	assertCardWrite(t, f.lastWrite(t, fay.ID+".vcf"), http.MethodPut, "", "*", 201)
-	assertContains(t, f.lastWrite(t, fay.ID+".vcf").Body, "VERSION:4.0", "FN:Fay")
+	assertContains(t, f.lastWrite(t, fay.ID+".vcf").Body, "VERSION:4.0", "FN:Fay", "UID:"+strings.TrimPrefix(fay.ID, "cnt_"))
+	if strings.Contains(f.lastWrite(t, fay.ID+".vcf").Body, "UID:urn:uuid:") {
+		t.Fatalf("new vCard 4.0 Contact should push bare UID without urn:uuid::\n%s", f.lastWrite(t, fay.ID+".vcf").Body)
+	}
 
 	// An edit is conditional on the version Outpost read and keeps the
 	// provider's own fields.
@@ -250,6 +257,48 @@ func TestCardDAVTwoWayPushHTTP(t *testing.T) {
 		if !slices.ContainsFunc(deltas.Items, func(d httpapi.SyncChangeItem) bool { return d.ResourceID == item.id && d.Op == item.op }) {
 			t.Errorf("missing shared Contacts change %s %s", item.op, item.id)
 		}
+	}
+
+	// A synced mirror holding a kept-back colliding row (contacts.uid =
+	// "urn:uuid:imp-sync-clash" alongside bare "imp-sync-clash") updates its
+	// own row in place on remote edits without deleting itself or overwriting
+	// the bare-UID sibling.
+	const clashBare = "imp-sync-clash"
+	const clashURN = "urn:uuid:" + clashBare
+	f.provider.put("people", "clash-bare.vcf", appleCard(clashBare, "Clash Bare"))
+	f.syncNow(t, "succeeded")
+	bareRow := f.contacts(t, f.people)["Clash Bare"]
+	if bareRow.ID == "" {
+		t.Fatal("Clash Bare did not sync")
+	}
+	// Seed the second remote href + kept-back local row that survived collision-safe migration.
+	urnCardV1 := appleCard(clashURN, "Clash URN")
+	f.provider.put("people", "clash-urn.vcf", urnCardV1)
+	urnTagV1 := f.bookETag(t, "people", "clash-urn.vcf")
+	urnID := id.MustNew(id.PrefixContact)
+	if _, err := f.TI.DB.Writer().ExecContext(t.Context(),
+		`INSERT INTO contacts (id, workspace_id, address_book_id, first_name, last_name, organization, card, uid) VALUES (?, ?, ?, 'Clash URN', '', '', ?, ?)`,
+		urnID, f.Alice.WorkspaceID, f.people, urnCardV1, clashURN); err != nil {
+		t.Fatal(err)
+	}
+	peopleCollID := f.collection(t, "People").ID
+	var bareHref string
+	if err := f.TI.DB.Reader().QueryRowContext(t.Context(),
+		`SELECT href FROM dav_cards WHERE collection_id = ? AND contact_id = ?`, peopleCollID, bareRow.ID).Scan(&bareHref); err != nil {
+		t.Fatal(err)
+	}
+	urnHref := strings.Replace(bareHref, "clash-bare.vcf", "clash-urn.vcf", 1)
+	if _, err := f.TI.DB.Writer().ExecContext(t.Context(),
+		`INSERT INTO dav_cards (collection_id, href, etag, kind, contact_id) VALUES (?, ?, ?, 'contact', ?)`,
+		peopleCollID, urnHref, urnTagV1, urnID); err != nil {
+		t.Fatal(err)
+	}
+	// Update the remote urn:uuid: card; both contacts must survive intact.
+	f.provider.put("people", "clash-urn.vcf", appleCard(clashURN, "Clash URN Updated"))
+	f.syncNow(t, "succeeded")
+	afterClash := f.contacts(t, f.people)
+	if afterClash["Clash Bare"].ID != bareRow.ID || afterClash["Clash URN Updated"].ID != urnID {
+		t.Fatalf("remote update on kept-back colliding contact lost or overwrote a sibling: %+v (want bare=%s, urn=%s)", afterClash, bareRow.ID, urnID)
 	}
 }
 

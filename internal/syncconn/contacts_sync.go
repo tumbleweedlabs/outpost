@@ -255,7 +255,7 @@ func (s *Service) applyRemoteCardTx(ctx context.Context, q *sqlcgen.Queries, col
 	if previousID != "" && attached[previousID] {
 		return false, q.UpsertDAVCard(ctx, record) // Another member already claimed it.
 	}
-	if previousID == "" || person.Uid+group.Uid != entry.UID {
+	if previousID == "" || contacts.NormalizeUID(person.Uid+group.Uid) != entry.UID {
 		// Match by UID so a refreshed or renamed member keeps its identity.
 		matchPerson, matchGroup, err := contacts.AddressObjectByUIDTx(ctx, q, workspace, bookID, entry.UID)
 		if err != nil {

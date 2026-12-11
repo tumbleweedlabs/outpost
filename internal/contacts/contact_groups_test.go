@@ -384,8 +384,9 @@ func TestContactGroupsUpgradePopulatedAddressBook(t *testing.T) {
 	resp, body = apiclient.DoJSON(t, upgraded, "PATCH", contactGroupsPath+"/"+group.ID, map[string][]string{"add_contact_ids": {contactID}}, cookie, headers)
 	apiclient.AssertStatus(t, resp, body, 200, "")
 	legacyURN := "urn:uuid:" + strings.TrimPrefix(contactID, "cnt_")
-	if !strings.Contains(apiclient.Decode[groupDocument](t, body).VCard, "X-ADDRESSBOOKSERVER-MEMBER:"+legacyURN+"\r\n") {
-		t.Fatalf("pre-migration Contact UID was lost: %s", body)
+	unfolded := strings.NewReplacer("\r\n ", "", "\r\n\t", "", "\n ", "", "\n\t", "").Replace(apiclient.Decode[groupDocument](t, body).VCard)
+	if !strings.Contains(unfolded, "X-ADDRESSBOOKSERVER-MEMBER:urn:uuid:"+contactID+"\r\n") {
+		t.Fatalf("pre-migration Contact raw UID was lost: %s", body)
 	}
 	delete(headers, "If-Match")
 	const standard = "BEGIN:VCARD\r\nVERSION:4.0\r\nUID:urn:uuid:6939ac5b-81cd-439a-b5bc-bdf55996df69\r\nFN:Standard\r\nKIND:group\r\nEND:VCARD\r\n"
@@ -402,5 +403,110 @@ func TestContactGroupsUpgradePopulatedAddressBook(t *testing.T) {
 	apiclient.AssertStatus(t, resp, body, 200, "")
 	if resp.Header.Get("ETag") != `"`+contactID+`-4"` {
 		t.Fatal("pre-migration Contact ETag changed")
+	}
+}
+
+func TestContactGroupPreservesRawMemberUIDsAndBareLocalUID(t *testing.T) {
+	f := newContactsFixture(t)
+	book := groupBook(t, f, "Apple Sync")
+	headers := apiclient.SameOriginHeaders(f.TI)
+
+	// 1. Newly created local Contact emits bare UID:<uuid> (no urn:uuid: prefix).
+	localID, _ := groupContact(t, f, book, "Local Person")
+	localUUID := strings.TrimPrefix(localID, "cnt_")
+	resp, body := apiclient.DoJSON(t, f.TI, "GET", contactsPath+"/"+localID+"/vcard", nil, f.AliceCookie, nil)
+	apiclient.AssertStatus(t, resp, body, 200, "")
+	localCard := apiclient.Decode[struct{ VCard string }](t, body).VCard
+	if !strings.Contains(localCard, "\r\nUID:"+localUUID+"\r\n") || strings.Contains(localCard, "UID:urn:uuid:") {
+		t.Fatalf("local Contact should carry bare UID:%s without urn:uuid:, got:\n%s", localUUID, localCard)
+	}
+
+	// 2. Seed uppercase Apple UUID, legacy urn:uuid: UUID, and opaque non-UUID contacts.
+	upperRaw := "D588FDC7-1111-4222-8333-0123456789AB"
+	upperNorm := strings.ToLower(upperRaw)
+	upperID, _ := groupContact(t, f, book, "Upper")
+	upperCard := "BEGIN:VCARD\r\nVERSION:3.0\r\nUID:" + upperRaw + "\r\nFN:Upper\r\nN:;Upper;;;\r\nEND:VCARD\r\n"
+
+	legacyUUID := "019a0000-0000-7000-8000-000000000001"
+	legacyID, _ := groupContact(t, f, book, "Legacy")
+	legacyCard := "BEGIN:VCARD\r\nVERSION:3.0\r\nUID:urn:uuid:" + legacyUUID + "\r\nFN:Legacy\r\nN:;Legacy;;;\r\nEND:VCARD\r\n"
+
+	opaqueRaw := "imp-person-1"
+	opaqueID, _ := groupContact(t, f, book, "Opaque")
+	opaqueCard := "BEGIN:VCARD\r\nVERSION:3.0\r\nUID:" + opaqueRaw + "\r\nFN:Opaque\r\nN:;Opaque;;;\r\nEND:VCARD\r\n"
+
+	for _, seed := range []struct{ id, uid, card string }{
+		{upperID, upperNorm, upperCard},
+		{legacyID, legacyUUID, legacyCard},
+		{opaqueID, opaqueRaw, opaqueCard},
+	} {
+		if _, err := f.TI.DB.Writer().ExecContext(t.Context(), "UPDATE contacts SET uid = ?, card = ? WHERE id = ?", seed.uid, seed.card, seed.id); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// 3. Apple-style group resolves exact raw UIDs (preserving uppercase, stripping urn:uuid:, supporting opaque UID).
+	resp, body = apiclient.DoJSON(t, f.TI, "POST", book+"/groups", map[string]string{"name": "Apple Group"}, f.AliceCookie, headers)
+	apiclient.AssertStatus(t, resp, body, 201, "")
+	appleGroup := apiclient.Decode[groupDocument](t, body)
+	headers["If-Match"] = appleGroup.ETag
+	resp, body = apiclient.DoJSON(t, f.TI, "PATCH", contactGroupsPath+"/"+appleGroup.ID, map[string][]string{
+		"add_contact_ids": {localID, upperID, legacyID, opaqueID},
+	}, f.AliceCookie, headers)
+	apiclient.AssertStatus(t, resp, body, 200, "")
+	appleGroup = apiclient.Decode[groupDocument](t, body)
+	for _, want := range []string{
+		"X-ADDRESSBOOKSERVER-MEMBER:urn:uuid:" + localUUID + "\r\n",
+		"X-ADDRESSBOOKSERVER-MEMBER:urn:uuid:" + upperRaw + "\r\n",
+		"X-ADDRESSBOOKSERVER-MEMBER:urn:uuid:" + legacyUUID + "\r\n",
+		"X-ADDRESSBOOKSERVER-MEMBER:urn:uuid:" + opaqueRaw + "\r\n",
+	} {
+		if !strings.Contains(appleGroup.VCard, want) {
+			t.Fatalf("Apple group missing %q:\n%s", want, appleGroup.VCard)
+		}
+	}
+	if strings.Contains(appleGroup.VCard, "urn:uuid:urn:uuid:") {
+		t.Fatalf("Apple group doubled urn:uuid: prefix:\n%s", appleGroup.VCard)
+	}
+
+	// All 4 members resolve via group_id filter and opaque removal works cleanly.
+	resp, body = apiclient.DoJSON(t, f.TI, "GET", book+"/contacts?group_id="+appleGroup.ID, nil, f.AliceCookie, nil)
+	apiclient.AssertStatus(t, resp, body, 200, "")
+	if got := len(apiclient.Decode[struct{ Items []struct{ ID string } }](t, body).Items); got != 4 {
+		t.Fatalf("expected 4 group members, got %d: %s", got, body)
+	}
+	headers["If-Match"] = appleGroup.ETag
+	resp, body = apiclient.DoJSON(t, f.TI, "PATCH", contactGroupsPath+"/"+appleGroup.ID, map[string][]string{
+		"remove_contact_ids": {upperID, opaqueID},
+	}, f.AliceCookie, headers)
+	apiclient.AssertStatus(t, resp, body, 200, "")
+	appleGroup = apiclient.Decode[groupDocument](t, body)
+	if strings.Contains(appleGroup.VCard, upperRaw) || strings.Contains(appleGroup.VCard, opaqueRaw) {
+		t.Fatalf("removed members stayed in Apple group:\n%s", appleGroup.VCard)
+	}
+
+	// 4. vCard 4.0 KIND:group stays RFC 6350 compliant (lowercase urn:uuid: for UUIDs).
+	delete(headers, "If-Match")
+	kindVCard := "BEGIN:VCARD\r\nVERSION:4.0\r\nUID:kind-group-1\r\nFN:Standard Group\r\nKIND:group\r\nEND:VCARD\r\n"
+	resp, body = apiclient.DoJSON(t, f.TI, "POST", book+"/groups", map[string]string{"vcard": kindVCard}, f.AliceCookie, headers)
+	apiclient.AssertStatus(t, resp, body, 201, "")
+	kindGroup := apiclient.Decode[groupDocument](t, body)
+	headers["If-Match"] = kindGroup.ETag
+	resp, body = apiclient.DoJSON(t, f.TI, "PATCH", contactGroupsPath+"/"+kindGroup.ID, map[string][]string{
+		"add_contact_ids": {localID, upperID, legacyID},
+	}, f.AliceCookie, headers)
+	apiclient.AssertStatus(t, resp, body, 200, "")
+	kindGroup = apiclient.Decode[groupDocument](t, body)
+	for _, want := range []string{
+		"MEMBER:urn:uuid:" + localUUID + "\r\n",
+		"MEMBER:urn:uuid:" + upperNorm + "\r\n",
+		"MEMBER:urn:uuid:" + legacyUUID + "\r\n",
+	} {
+		if !strings.Contains(kindGroup.VCard, want) {
+			t.Fatalf("vCard 4.0 KIND:group missing %q:\n%s", want, kindGroup.VCard)
+		}
+	}
+	if strings.Contains(kindGroup.VCard, "X-ADDRESSBOOKSERVER") {
+		t.Fatalf("vCard 4.0 KIND:group emitted Apple extension for UUID members:\n%s", kindGroup.VCard)
 	}
 }

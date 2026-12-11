@@ -282,6 +282,23 @@ func (s *Service) DeleteContactGroup(ctx context.Context, p *authctx.Principal, 
 	})
 }
 
+type groupMemberRef struct {
+	uid    string
+	rawUID string
+}
+
+func memberRef(uid, card string) groupMemberRef {
+	raw := CardRawUID(card)
+	if raw == "" {
+		raw = uid
+	}
+	return groupMemberRef{uid: uid, rawUID: raw}
+}
+
+func memberRefFromContact(c sqlcgen.Contact) groupMemberRef {
+	return memberRef(c.Uid, c.Card)
+}
+
 func (s *Service) editContactGroupTx(ctx context.Context, q *sqlcgen.Queries, origin Origin, current sqlcgen.ContactGroup, edit GroupEdit) (sqlcgen.ContactGroup, error) {
 	if edit.Name != nil {
 		name, err := ValidateGroupName(*edit.Name)
@@ -296,7 +313,7 @@ func (s *Service) editContactGroupTx(ctx context.Context, q *sqlcgen.Queries, or
 			edit.Name = &name
 		}
 	}
-	add, err := groupMemberUIDsTx(ctx, q, current, edit.AddContactIDs)
+	add, err := groupMemberRefsTx(ctx, q, current, edit.AddContactIDs)
 	if err != nil {
 		return current, err
 	}
@@ -305,8 +322,8 @@ func (s *Service) editContactGroupTx(ctx context.Context, q *sqlcgen.Queries, or
 		return current, err
 	}
 	added := make(map[string]bool, len(add))
-	for _, uid := range add {
-		added[uid] = true
+	for _, member := range add {
+		added[member.uid] = true
 	}
 	for _, uid := range remove {
 		if added[uid] {
@@ -314,6 +331,30 @@ func (s *Service) editContactGroupTx(ctx context.Context, q *sqlcgen.Queries, or
 		}
 	}
 	return s.patchContactGroupTx(ctx, q, origin, current, edit.Name, add, remove)
+}
+
+func groupMemberRefsTx(ctx context.Context, q *sqlcgen.Queries, group sqlcgen.ContactGroup, ids []string) ([]groupMemberRef, error) {
+	members := make([]groupMemberRef, 0, len(ids))
+	seen := make(map[string]bool, len(ids))
+	for _, contactID := range ids {
+		if seen[contactID] {
+			continue
+		}
+		seen[contactID] = true
+		row, err := q.GetContactUIDAndCardInBook(ctx, sqlcgen.GetContactUIDAndCardInBookParams{
+			WorkspaceID:   group.WorkspaceID,
+			AddressBookID: group.AddressBookID,
+			ID:            contactID,
+		})
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, httpx.NewProblem(422, "invalid_group_membership", "All selected Contacts must belong to this Address Book")
+		}
+		if err != nil {
+			return nil, err
+		}
+		members = append(members, memberRef(row.Uid, row.Card))
+	}
+	return members, nil
 }
 
 func groupMemberUIDsTx(ctx context.Context, q *sqlcgen.Queries, group sqlcgen.ContactGroup, ids []string) ([]string, error) {
@@ -340,8 +381,14 @@ func groupMemberUIDsTx(ctx context.Context, q *sqlcgen.Queries, group sqlcgen.Co
 	return uids, nil
 }
 
-func (s *Service) patchContactGroupTx(ctx context.Context, q *sqlcgen.Queries, origin Origin, current sqlcgen.ContactGroup, name *string, add, remove []string) (sqlcgen.ContactGroup, error) {
-	card := EditGroupCard(current.Card, name, add, remove)
+func (s *Service) patchContactGroupTx(ctx context.Context, q *sqlcgen.Queries, origin Origin, current sqlcgen.ContactGroup, name *string, add []groupMemberRef, remove []string) (sqlcgen.ContactGroup, error) {
+	addRaw := make([]string, len(add))
+	addUIDs := make([]string, len(add))
+	for i, member := range add {
+		addRaw[i] = member.rawUID
+		addUIDs[i] = member.uid
+	}
+	card := EditGroupCard(current.Card, name, addRaw, remove)
 	if card == current.Card {
 		return current, nil
 	}
@@ -352,7 +399,7 @@ func (s *Service) patchContactGroupTx(ctx context.Context, q *sqlcgen.Queries, o
 	if name != nil {
 		nextName = *name
 	}
-	return s.UpdateContactGroupTx(ctx, q, origin, current, nextName, card, add, remove)
+	return s.UpdateContactGroupTx(ctx, q, origin, current, nextName, card, addUIDs, remove)
 }
 
 // InsertContactGroupTx inserts a Contact Group row and its membership rows,

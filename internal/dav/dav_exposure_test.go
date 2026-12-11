@@ -310,6 +310,34 @@ func TestDAVExposureConnectedCollectionsHTTP(t *testing.T) {
 		}
 	}
 
+	// Adding an uppercase-UID provider contact to an exposed Apple-style group
+	// preserves exact uppercase casing over both CardDAV GET and outbound push.
+	const upperUID = "A1B2C3D4-E5F6-4789-ABCD-0123456789AB"
+	f.provider.put("people", "upper.vcf", appleCard(upperUID, "Upper Case"))
+	f.syncNow(t, "succeeded")
+	upper := f.contacts(t, f.people)["Upper Case"]
+	if upper.ID == "" {
+		t.Fatal("uppercase-UID provider contact did not sync")
+	}
+	var friendsGroup groupDocument
+	for _, g := range bookGroups(t, f.davFixture, f.people) {
+		if g.Name == "Friends" {
+			friendsGroup = g
+		}
+	}
+	if friendsGroup.ID == "" {
+		t.Fatal("Friends group missing from People book")
+	}
+	patchHeaders := apiclient.SameOriginHeaders(f.TI)
+	patchHeaders["If-Match"] = friendsGroup.ETag
+	resp, body = apiclient.DoJSON(t, f.TI, http.MethodPatch, contactGroupsPath+"/"+friendsGroup.ID,
+		map[string][]string{"add_contact_ids": {upper.ID}}, f.AliceCookie, patchHeaders)
+	apiclient.AssertStatus(t, resp, body, 200, "")
+	f.awaitIdle(t)
+	assertContains(t, f.lastWrite(t, "friends.vcf").Body, "X-ADDRESSBOOKSERVER-MEMBER:urn:uuid:"+upperUID)
+	servedPeople := nativeCards(t, cards, peoplePath)
+	assertContains(t, servedPeople[friendsUID].Card, "X-ADDRESSBOOKSERVER-MEMBER:urn:uuid:"+upperUID)
+
 	// Turning exposure off hides the collection again but keeps it synced.
 	f.setDAVExposure(t, f.AliceCookie, f.collection(t, "People").ID, false, 204)
 	resp, body = f.post(t, addressBooksPath+"/"+f.work+"/dav-exposure", map[string]bool{"dav_exposed": false})

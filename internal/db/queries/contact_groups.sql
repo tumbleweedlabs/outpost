@@ -49,6 +49,10 @@ AND m.member_uid IN (sqlc.slice('member_uids')) ORDER BY m.group_id, m.member_ui
 SELECT uid FROM contacts
 WHERE workspace_id = ? AND address_book_id = ? AND id = ?;
 
+-- name: GetContactUIDAndCardInBook :one
+SELECT uid, card FROM contacts
+WHERE workspace_id = ? AND address_book_id = ? AND id = ?;
+
 -- name: AddressObjectUIDInUse :one
 SELECT EXISTS (
     SELECT 1 FROM contacts c
