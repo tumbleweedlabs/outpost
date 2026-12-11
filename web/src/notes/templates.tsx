@@ -2,6 +2,7 @@ import { useMutation } from '@tanstack/react-query';
 import { useId, useRef, useState } from 'react';
 import { newIdempotencyKey } from '../api/idempotency';
 import { Dialog } from '../components/ui/dialog';
+import { ListEnd } from '../components/ui/list-end';
 import { SettingName } from '../components/ui/switch-row';
 import { useListing } from '../drive/listing';
 import { createNoteRequest, isMarkdownFile, renderNoteTemplate, toMarkdownFilename, type NoteDocument } from './api';
@@ -14,6 +15,7 @@ function TemplateSelect({ userID, folderID, label, value, onChange, emptyLabel, 
   const query = useListing(userID, folderID, false);
   const items = query.data?.pages.flatMap((page) => (page.items ?? []).filter((item) => item.kind === 'file' && isMarkdownFile(item.name))) ?? [];
   const missingSelection = value && !items.some((item) => item.id === value);
+  const list = disabled ? { ...query, isFetching: true } : query;
   return (
     <>
       <div className="account-field">
@@ -26,9 +28,17 @@ function TemplateSelect({ userID, folderID, label, value, onChange, emptyLabel, 
       </div>
       {query.isPending && <p role="status">Loading templates…</p>}
       {query.isSuccess && !items.length && !query.hasNextPage && <p className="muted">Add a Markdown file to this folder in Drive.</p>}
-      {query.isError && <p className="drive-error" role="alert">{query.error.message}</p>}
-      {query.hasNextPage && <button type="button" className="secondary-button" disabled={disabled || query.isFetchingNextPage}
-        onClick={() => void query.fetchNextPage()}>Load more templates</button>}
+      {query.isError && !query.data && <p className="drive-error" role="alert">{query.error.message}</p>}
+      {(query.hasNextPage || query.isFetchingNextPage || query.isFetchNextPageError) && (
+        <ListEnd
+          list={list}
+          loading="Loading more templates…"
+          error="Could not load more templates."
+          compact
+          className="notes-templates-list-end"
+          testID="notes-templates-list-end"
+        />
+      )}
     </>
   );
 }
