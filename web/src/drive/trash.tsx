@@ -6,6 +6,7 @@ import { apiClient } from '../api/client';
 import { APIError, checkResponse, requireData } from '../api/result';
 import type { components } from '../api/schema';
 import { Dialog } from '../components/ui/dialog';
+import { ListEnd } from '../components/ui/list-end';
 import { formatDateTime, useDateTimePreferences } from '../lib/date-time';
 import { isIndexing } from './listing';
 import { formatSize } from './views';
@@ -107,11 +108,11 @@ export function DriveTrash({ userID, title, readOnly = false }: {
         </Link></> : notice}</p>
       {error && <p className="drive-error" role="alert">{error}</p>}
       {(query.isPending || isIndexing(query.error)) && <p role="status">Loading Trash…</p>}
-      {query.isError && !isIndexing(query.error) && <>
+      {query.isError && !isIndexing(query.error) && !query.data && <>
         <p role="status">Could not load Trash.</p>
         <button type="button" className="secondary-button" onClick={() => void query.refetch()}>Try again</button>
       </>}
-      {query.isSuccess && items.length === 0 && <p>Trash is empty.</p>}
+      {query.isSuccess && items.length === 0 && !query.hasNextPage && <p>Trash is empty.</p>}
       {items.length > 0 && (
         <div className="drive-table-scroll" tabIndex={0} role="region" aria-label="Trashed items">
           <table className="drive-table drive-trash-table" aria-label="Trashed items">
@@ -140,8 +141,15 @@ export function DriveTrash({ userID, title, readOnly = false }: {
           </table>
         </div>
       )}
-      {query.hasNextPage && <button type="button" className="secondary-button" disabled={query.isFetchingNextPage}
-        onClick={() => void query.fetchNextPage()}>Load more</button>}
+      {query.data && (
+        <ListEnd
+          list={query}
+          loading="Loading more trashed items…"
+          error="Could not load more trashed items."
+          end={query.data.pages.length > 1 ? 'No more trashed items' : undefined}
+          testID="drive-trash-list-end"
+        />
+      )}
       {purgeAction && <TrashConfirmation action={purgeAction} close={() => setPurgeAction(undefined)}
         purge={purge} refresh={refresh} finalFocus={title} />}
     </>
