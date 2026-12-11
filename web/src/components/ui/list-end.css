@@ -1,0 +1,23 @@
+@reference "../../styles.css";
+
+@layer components.ui {
+  /* Always in the list, even when empty, so it can be watched for scrolling
+     into view. The min height keeps it from being a zero-size target. */
+  .list-end {
+    @apply flex flex-wrap items-center justify-center gap-2 text-xs;
+    min-block-size: 1px;
+    color: var(--text-muted);
+  }
+
+  .list-end:not(:empty) {
+    @apply p-3;
+  }
+
+  .list-end[data-compact="true"]:not(:empty) {
+    @apply px-2 py-1.5;
+  }
+
+  .list-end-error {
+    color: var(--status-err);
+  }
+}
