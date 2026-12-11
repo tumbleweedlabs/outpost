@@ -528,3 +528,130 @@ test('keeps compose recipient suggestions visible across keystrokes without stal
     await page.unroute('**/api/v1/mail/recipient-suggestions*');
   }
 });
+
+test('keeps Contacts matched by organization or alias visible and highlighted across keystrokes', async ({
+  page,
+  context,
+  origin,
+  fakeMail,
+}) => {
+  await post(context, origin, '/auth/setup', admin);
+  const work = await post<Item>(context, origin, '/address-books', { name: 'Work' });
+  await post<Item>(context, origin, `/address-books/${work.id}/contacts`, {
+    first_name: 'Alex',
+    last_name: 'Mercer',
+    organization: 'Acme Corp',
+    details: [{ line: -1, kind: 'EMAIL', label: '', value: 'alex@example.test' }],
+  });
+  await post<Item>(context, origin, `/address-books/${work.id}/contacts`, {
+    first_name: 'Jane',
+    last_name: 'Doe',
+    organization: 'Acme Corp',
+    details: [
+      { line: -1, kind: 'EMAIL', label: '', value: 'jane@example.test' },
+      { line: -1, kind: 'NICKNAME', label: '', value: 'Skylark' },
+    ],
+  });
+  await connectLocalBridgeMailAccount(context, origin, fakeMail, {
+    name: 'Personal',
+    smtp_host: fakeMail.smtpHost,
+    smtp_port: fakeMail.smtpPort,
+    smtp_security: 'local_bridge',
+  });
+
+  const gates = new Map<string, {
+    markRequested: () => void;
+    requested: Promise<void>;
+    release: () => void;
+    released: Promise<void>;
+  }>();
+  function addGate(query: string) {
+    let markRequested!: () => void;
+    let release!: () => void;
+    const requested = new Promise<void>((resolve) => {
+      markRequested = resolve;
+    });
+    const released = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const gate = { markRequested, requested, release, released };
+    gates.set(query, gate);
+    return gate;
+  }
+
+  const acmeGate = addGate('acme');
+  const skylarkGate = addGate('skylark');
+
+  await page.route('**/api/v1/mail/recipient-suggestions*', async (route) => {
+    const q = new URL(route.request().url()).searchParams.get('q') ?? '';
+    const gate = gates.get(q);
+    if (!gate) {
+      await route.continue().catch(() => {});
+      return;
+    }
+    gate.markRequested();
+    await gate.released;
+    await route.continue().catch(() => {});
+  });
+
+  try {
+    await page.goto('/mail');
+    await expect(page.getByRole('button', { name: 'Compose', exact: true })).toBeVisible();
+    await page.keyboard.press('c');
+    const sheet = page.getByTestId('compose-sheet');
+    await expect(sheet).toBeVisible();
+    const to = sheet.getByRole('combobox', { name: 'To', exact: true });
+    const list = page.getByRole('listbox', { name: 'To suggestions' });
+
+    // 1. Organization match stays visible and keeps keyboard highlight while 'acme' is in flight.
+    await to.fill('acm');
+    await expect(list.getByRole('option')).toHaveCount(2);
+
+    const acmeResponse = page.waitForResponse(
+      (r) => r.url().includes('/api/v1/mail/recipient-suggestions') && new URL(r.url()).searchParams.get('q') === 'acme',
+    );
+    await to.fill('acme');
+    await acmeGate.requested;
+    await expect(list).toBeVisible();
+    await expect(list.getByRole('option')).toHaveCount(2);
+    await expect(list.getByRole('option').nth(0)).toHaveAttribute('aria-selected', 'true');
+    const secondText = (await list.getByRole('option').nth(1).textContent()) ?? '';
+    const secondAddress = secondText.includes('jane@example.test') ? 'jane@example.test' : 'alex@example.test';
+    await to.press('ArrowDown');
+    await expect(list.getByRole('option').nth(1)).toHaveAttribute('aria-selected', 'true');
+    await expect(list.getByRole('option').nth(1)).toContainText(secondAddress);
+
+    acmeGate.release();
+    expect((await acmeResponse).ok()).toBe(true);
+    await expect(list.getByRole('option')).toHaveCount(2);
+    await expect(list.getByRole('option', { selected: true })).toContainText(secondAddress);
+
+    // 2. Alias/nickname match stays visible and highlighted while 'skylark' is in flight.
+    await to.fill('sky');
+    await expect(list.getByRole('option')).toHaveCount(1);
+    await expect(list.getByRole('option').nth(0)).toContainText('jane@example.test');
+
+    const skylarkResponse = page.waitForResponse(
+      (r) => r.url().includes('/api/v1/mail/recipient-suggestions') && new URL(r.url()).searchParams.get('q') === 'skylark',
+    );
+    await to.fill('skylark');
+    await skylarkGate.requested;
+    await expect(list).toBeVisible();
+    await expect(list.getByRole('option')).toHaveCount(1);
+    await expect(list.getByRole('option').nth(0)).toContainText('jane@example.test');
+    await expect(list.getByRole('option').nth(0)).toHaveAttribute('aria-selected', 'true');
+
+    skylarkGate.release();
+    expect((await skylarkResponse).ok()).toBe(true);
+    await to.press('Enter');
+    await expect(composeRecipients(page, 'To')).toContainText('jane@example.test');
+    await expect(to).toHaveValue('');
+
+    await discardCompose(page);
+  } finally {
+    for (const gate of gates.values()) {
+      gate.release();
+    }
+    await page.unroute('**/api/v1/mail/recipient-suggestions*');
+  }
+});
