@@ -41,9 +41,11 @@ upgrade steps.
   SMTP delivery for invites (with **Renew**), password resets, and TOTP resets
   plus `/forgot-password` self-service reset; and pre-creation Local/S3 storage
   assignment on Users and Invites.
-- **Security & packaging (#768):** upgraded `github.com/go-jose/go-jose/v4` to
-  `v4.1.6` (`GO-2026-6810`, `GO-2026-6812`, `GO-2026-6813`); included
-  `web/public/` in the Docker image build; built with Go 1.27.4.
+- **Security & packaging (#768):** upgraded to Go 1.27.5,
+  `golang.org/x/net` v0.64.0, and `github.com/go-jose/go-jose/v4` v4.1.6
+  (`GO-2026-6810`, `GO-2026-6812`, `GO-2026-6813`, `GO-2026-7037`–`7039`,
+  `GO-2026-7049`, `GO-2026-7051`, `GO-2026-7052`); included `web/public/` in
+  the Docker image build; built with Go 1.27.5.
 
 ## v1.0.0-rc.6
 
