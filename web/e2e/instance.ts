@@ -528,7 +528,7 @@ export async function connectSendingAccount(
 
 /** The chips of a composer's To, Cc or Bcc field. */
 export function composeRecipients(page: Page, field: 'To' | 'Cc' | 'Bcc') {
-  return page.getByTestId('compose-sheet').getByRole('list', { name: `${field} recipients` });
+  return page.getByTestId('compose-sheet').getByRole('list', { name: `${field} recipients`, exact: true });
 }
 
 /** Types an address into a composer's recipient field and waits for its chip. */
@@ -536,7 +536,7 @@ export async function addRecipient(sheet: Locator, address: string, field: 'To' 
   const input = sheet.getByLabel(field, { exact: true });
   await input.fill(address);
   await input.press('Enter');
-  await expect(sheet.getByRole('list', { name: `${field} recipients` })).toContainText(address);
+  await expect(sheet.getByRole('list', { name: `${field} recipients`, exact: true })).toContainText(address);
 }
 
 /** Samira's raw "Race kit" message, with each attachment as a base64 part. */

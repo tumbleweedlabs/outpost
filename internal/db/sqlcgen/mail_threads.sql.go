@@ -10,6 +10,101 @@ import (
 	"strings"
 )
 
+const applyMailThreadDraftBump = `-- name: ApplyMailThreadDraftBump :exec
+UPDATE mail_messages
+SET draft_bumped_at = CASE
+        WHEN mail_messages.is_draft = 0
+         AND EXISTS (
+             SELECT 1 FROM mail_folders f
+             WHERE f.id = mail_messages.folder_id
+               AND f.workspace_id = mail_messages.workspace_id
+               AND f.role NOT IN ('drafts', 'trash', 'spam', 'sent')
+         )
+         AND NOT EXISTS (
+             SELECT 1 FROM mail_messages n
+             WHERE n.workspace_id = mail_messages.workspace_id
+               AND n.folder_id = mail_messages.folder_id
+               AND n.thread_id = mail_messages.thread_id
+               AND n.is_draft = 0
+               AND (
+                   max(n.received_at, COALESCE(n.resurfaced_at, '')) > max(mail_messages.received_at, COALESCE(mail_messages.resurfaced_at, ''))
+                   OR (
+                       max(n.received_at, COALESCE(n.resurfaced_at, '')) = max(mail_messages.received_at, COALESCE(mail_messages.resurfaced_at, ''))
+                       AND n.id > mail_messages.id
+                   )
+               )
+         )
+        THEN CAST(?1 AS TEXT)
+        ELSE ''
+    END,
+    sort_at = max(
+        mail_messages.received_at,
+        COALESCE(mail_messages.resurfaced_at, ''),
+        CASE
+            WHEN mail_messages.is_draft = 0
+             AND EXISTS (
+                 SELECT 1 FROM mail_folders f
+                 WHERE f.id = mail_messages.folder_id
+                   AND f.workspace_id = mail_messages.workspace_id
+                   AND f.role NOT IN ('drafts', 'trash', 'spam', 'sent')
+             )
+             AND NOT EXISTS (
+                 SELECT 1 FROM mail_messages n
+                 WHERE n.workspace_id = mail_messages.workspace_id
+                   AND n.folder_id = mail_messages.folder_id
+                   AND n.thread_id = mail_messages.thread_id
+                   AND n.is_draft = 0
+                   AND (
+                       max(n.received_at, COALESCE(n.resurfaced_at, '')) > max(mail_messages.received_at, COALESCE(mail_messages.resurfaced_at, ''))
+                       OR (
+                           max(n.received_at, COALESCE(n.resurfaced_at, '')) = max(mail_messages.received_at, COALESCE(mail_messages.resurfaced_at, ''))
+                           AND n.id > mail_messages.id
+                       )
+                   )
+             )
+            THEN CAST(?1 AS TEXT)
+            ELSE ''
+        END
+    )
+WHERE mail_messages.workspace_id = ?2
+  AND mail_messages.thread_id = ?3
+`
+
+type ApplyMailThreadDraftBumpParams struct {
+	DraftBumpedAt string `json:"draft_bumped_at"`
+	WorkspaceID   string `json:"workspace_id"`
+	ThreadID      string `json:"thread_id"`
+}
+
+// Sets draft_bumped_at and recomputes stored sort_at on the newest non-draft
+// message per non-draft/non-hidden/non-sent folder in thread_id, clearing stale
+// bumps on older messages in the same thread. Sent is excluded so autosaving an
+// unsent draft never reorders Sent or creates duplicate draft rows in flat All Mail.
+func (q *Queries) ApplyMailThreadDraftBump(ctx context.Context, arg ApplyMailThreadDraftBumpParams) error {
+	_, err := q.db.ExecContext(ctx, applyMailThreadDraftBump, arg.DraftBumpedAt, arg.WorkspaceID, arg.ThreadID)
+	return err
+}
+
+const clearMailThreadDraftBump = `-- name: ClearMailThreadDraftBump :exec
+UPDATE mail_messages
+SET draft_bumped_at = '',
+    sort_at = max(received_at, COALESCE(resurfaced_at, ''))
+WHERE workspace_id = ?1
+  AND thread_id = ?2
+  AND (draft_bumped_at <> '' OR sort_at <> max(received_at, COALESCE(resurfaced_at, '')))
+`
+
+type ClearMailThreadDraftBumpParams struct {
+	WorkspaceID string `json:"workspace_id"`
+	ThreadID    string `json:"thread_id"`
+}
+
+// Restores sort_at on every message of thread_id when no linked draft remains.
+func (q *Queries) ClearMailThreadDraftBump(ctx context.Context, arg ClearMailThreadDraftBumpParams) error {
+	_, err := q.db.ExecContext(ctx, clearMailThreadDraftBump, arg.WorkspaceID, arg.ThreadID)
+	return err
+}
+
 const countMailThreadMessages = `-- name: CountMailThreadMessages :one
 SELECT count(*)
 FROM mail_messages
@@ -56,6 +151,124 @@ type DeleteMailThreadBackfillParams struct {
 func (q *Queries) DeleteMailThreadBackfill(ctx context.Context, arg DeleteMailThreadBackfillParams) error {
 	_, err := q.db.ExecContext(ctx, deleteMailThreadBackfill, arg.WorkspaceID, arg.MailAccountID)
 	return err
+}
+
+const findMailMessageAndThreadByMessageIDHeader = `-- name: FindMailMessageAndThreadByMessageIDHeader :many
+SELECT m.id, m.thread_id
+FROM mail_messages m
+JOIN mail_folders f ON f.id = m.folder_id AND f.workspace_id = m.workspace_id
+WHERE m.workspace_id = ?1
+  AND m.mail_account_id = ?2
+  AND m.message_id_header IN (?3, '<' || ?3 || '>')
+  AND m.id <> ?4
+  AND m.thread_id <> ''
+  AND m.is_draft = 0
+  AND f.role <> 'drafts'
+ORDER BY CASE WHEN f.role IN ('trash', 'spam') THEN 1 ELSE 0 END ASC,
+         m.received_at DESC, m.id DESC
+LIMIT 1
+`
+
+type FindMailMessageAndThreadByMessageIDHeaderParams struct {
+	WorkspaceID      string `json:"workspace_id"`
+	MailAccountID    string `json:"mail_account_id"`
+	Ref              string `json:"ref"`
+	ExcludeMessageID string `json:"exclude_message_id"`
+}
+
+type FindMailMessageAndThreadByMessageIDHeaderRow struct {
+	ID       string `json:"id"`
+	ThreadID string `json:"thread_id"`
+}
+
+// Finds a non-draft message matching a normalized Message-ID header for linking
+// a draft to its parent message and conversation. Compares raw column values so
+// idx_mail_messages_account_msgid is used.
+func (q *Queries) FindMailMessageAndThreadByMessageIDHeader(ctx context.Context, arg FindMailMessageAndThreadByMessageIDHeaderParams) ([]FindMailMessageAndThreadByMessageIDHeaderRow, error) {
+	rows, err := q.db.QueryContext(ctx, findMailMessageAndThreadByMessageIDHeader,
+		arg.WorkspaceID,
+		arg.MailAccountID,
+		arg.Ref,
+		arg.ExcludeMessageID,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []FindMailMessageAndThreadByMessageIDHeaderRow{}
+	for rows.Next() {
+		var i FindMailMessageAndThreadByMessageIDHeaderRow
+		if err := rows.Scan(&i.ID, &i.ThreadID); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const findMailMessageAndThreadByRef = `-- name: FindMailMessageAndThreadByRef :many
+SELECT m.id, m.thread_id
+FROM mail_message_refs r
+JOIN mail_messages m ON m.id = r.message_id AND m.workspace_id = r.workspace_id
+JOIN mail_folders f ON f.id = m.folder_id AND f.workspace_id = m.workspace_id
+WHERE r.workspace_id = ?1
+  AND r.mail_account_id = ?2
+  AND r.ref = ?3
+  AND m.id <> ?4
+  AND m.thread_id <> ''
+  AND m.is_draft = 0
+  AND f.role <> 'drafts'
+ORDER BY CASE WHEN f.role IN ('trash', 'spam') THEN 1 ELSE 0 END ASC,
+         m.received_at DESC, m.id DESC
+LIMIT 1
+`
+
+type FindMailMessageAndThreadByRefParams struct {
+	WorkspaceID      string `json:"workspace_id"`
+	MailAccountID    string `json:"mail_account_id"`
+	Ref              string `json:"ref"`
+	ExcludeMessageID string `json:"exclude_message_id"`
+}
+
+type FindMailMessageAndThreadByRefRow struct {
+	ID       string `json:"id"`
+	ThreadID string `json:"thread_id"`
+}
+
+// Finds a non-draft message linked through ref for resolving a draft's
+// conversation when the direct parent message is not stored.
+func (q *Queries) FindMailMessageAndThreadByRef(ctx context.Context, arg FindMailMessageAndThreadByRefParams) ([]FindMailMessageAndThreadByRefRow, error) {
+	rows, err := q.db.QueryContext(ctx, findMailMessageAndThreadByRef,
+		arg.WorkspaceID,
+		arg.MailAccountID,
+		arg.Ref,
+		arg.ExcludeMessageID,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []FindMailMessageAndThreadByRefRow{}
+	for rows.Next() {
+		var i FindMailMessageAndThreadByRefRow
+		if err := rows.Scan(&i.ID, &i.ThreadID); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const findMailThreadByRef = `-- name: FindMailThreadByRef :many
@@ -119,6 +332,117 @@ func (q *Queries) GetMailThreadAlias(ctx context.Context, arg GetMailThreadAlias
 	return thread_id, err
 }
 
+const getMailThreadLatestDraftAt = `-- name: GetMailThreadLatestDraftAt :one
+SELECT CAST(COALESCE(MAX(draft_at), '') AS TEXT) AS max_draft_at
+FROM (
+    SELECT d.updated_at AS draft_at
+    FROM mail_drafts d
+    WHERE d.workspace_id = ?1
+      AND d.thread_id = ?2
+    UNION ALL
+    SELECT d.updated_at AS draft_at
+    FROM mail_thread_aliases a
+    JOIN mail_drafts d
+        ON d.workspace_id = a.workspace_id
+       AND d.thread_id = a.old_thread_id
+    WHERE a.workspace_id = ?1
+      AND a.thread_id = ?2
+    UNION ALL
+    SELECT m.received_at AS draft_at
+    FROM mail_messages m
+    JOIN mail_folders f ON f.id = m.folder_id AND f.workspace_id = m.workspace_id
+    WHERE m.workspace_id = ?1
+      AND m.thread_id = ?2
+      AND f.role = 'drafts'
+      AND NOT EXISTS (
+          SELECT 1 FROM mail_drafts d
+          WHERE d.workspace_id = m.workspace_id
+            AND (
+                (d.remote_account_id = m.mail_account_id AND d.remote_folder_name = f.imap_name AND d.remote_uid > 0 AND d.remote_uidvalidity = m.uidvalidity AND d.remote_uid = m.uid)
+                OR (m.message_id_header <> '' AND d.remote_account_id = m.mail_account_id AND d.remote_message_id = m.message_id_header AND (d.remote_uid = 0 OR d.remote_uidvalidity <> m.uidvalidity))
+                OR (m.message_id_header <> '' AND d.mail_account_id = m.mail_account_id AND d.pending_sync_message_id = m.message_id_header)
+            )
+      )
+      AND NOT EXISTS (
+          SELECT 1 FROM mail_outbox o
+          WHERE o.workspace_id = m.workspace_id
+            AND o.status <> 'sent'
+            AND (
+                (o.remote_draft_account_id = m.mail_account_id AND o.remote_draft_folder = f.imap_name AND o.remote_draft_uid > 0 AND o.remote_draft_uidvalidity = m.uidvalidity AND o.remote_draft_uid = m.uid)
+                OR (m.message_id_header <> '' AND o.remote_draft_account_id = m.mail_account_id AND o.remote_draft_message_id = m.message_id_header AND (o.remote_draft_uid = 0 OR o.remote_draft_uidvalidity <> m.uidvalidity))
+                OR (m.message_id_header <> '' AND o.mail_account_id = m.mail_account_id AND o.remote_draft_pending_message_id = m.message_id_header)
+            )
+      )
+      AND NOT EXISTS (
+          SELECT 1 FROM mail_draft_remote_deletes rd
+          WHERE rd.workspace_id = m.workspace_id
+            AND rd.mail_account_id = m.mail_account_id
+            AND rd.folder_name = f.imap_name
+            AND (
+                (rd.uid > 0 AND rd.uidvalidity = m.uidvalidity AND rd.uid = m.uid)
+                OR (m.message_id_header <> '' AND rd.message_id_header = m.message_id_header)
+            )
+      )
+    UNION ALL
+    SELECT m.received_at AS draft_at
+    FROM mail_thread_aliases a
+    JOIN mail_messages m
+        ON m.workspace_id = a.workspace_id
+       AND m.thread_id = a.old_thread_id
+    JOIN mail_folders f ON f.id = m.folder_id AND f.workspace_id = m.workspace_id
+    WHERE a.workspace_id = ?1
+      AND a.thread_id = ?2
+      AND f.role = 'drafts'
+      AND NOT EXISTS (
+          SELECT 1 FROM mail_drafts d
+          WHERE d.workspace_id = m.workspace_id
+            AND (
+                (d.remote_account_id = m.mail_account_id AND d.remote_folder_name = f.imap_name AND d.remote_uid > 0 AND d.remote_uidvalidity = m.uidvalidity AND d.remote_uid = m.uid)
+                OR (m.message_id_header <> '' AND d.remote_account_id = m.mail_account_id AND d.remote_message_id = m.message_id_header AND (d.remote_uid = 0 OR d.remote_uidvalidity <> m.uidvalidity))
+                OR (m.message_id_header <> '' AND d.mail_account_id = m.mail_account_id AND d.pending_sync_message_id = m.message_id_header)
+            )
+      )
+      AND NOT EXISTS (
+          SELECT 1 FROM mail_outbox o
+          WHERE o.workspace_id = m.workspace_id
+            AND o.status <> 'sent'
+            AND (
+                (o.remote_draft_account_id = m.mail_account_id AND o.remote_draft_folder = f.imap_name AND o.remote_draft_uid > 0 AND o.remote_draft_uidvalidity = m.uidvalidity AND o.remote_draft_uid = m.uid)
+                OR (m.message_id_header <> '' AND o.remote_draft_account_id = m.mail_account_id AND o.remote_draft_message_id = m.message_id_header AND (o.remote_draft_uid = 0 OR o.remote_draft_uidvalidity <> m.uidvalidity))
+                OR (m.message_id_header <> '' AND o.mail_account_id = m.mail_account_id AND o.remote_draft_pending_message_id = m.message_id_header)
+            )
+      )
+      AND NOT EXISTS (
+          SELECT 1 FROM mail_draft_remote_deletes rd
+          WHERE rd.workspace_id = m.workspace_id
+            AND rd.mail_account_id = m.mail_account_id
+            AND rd.folder_name = f.imap_name
+            AND (
+                (rd.uid > 0 AND rd.uidvalidity = m.uidvalidity AND rd.uid = m.uid)
+                OR (m.message_id_header <> '' AND rd.message_id_header = m.message_id_header)
+            )
+      )
+)
+`
+
+type GetMailThreadLatestDraftAtParams struct {
+	WorkspaceID string `json:"workspace_id"`
+	ThreadID    string `json:"thread_id"`
+}
+
+// Latest edit timestamp across deduplicated Outpost drafts and unowned remote
+// Drafts-folder messages linked to thread_id (including via mail_thread_aliases).
+// Direct and aliased branches are split via UNION ALL so SQLite uses
+// idx_mail_drafts_ws_thread and idx_mail_messages_thread on every lookup.
+// Ownership predicate must stay in sync with unownedRemoteDraftWhere in
+// internal/mail/draft_sync.go and 00098_mail_thread_drafts_bump.sql.
+func (q *Queries) GetMailThreadLatestDraftAt(ctx context.Context, arg GetMailThreadLatestDraftAtParams) (string, error) {
+	row := q.db.QueryRowContext(ctx, getMailThreadLatestDraftAt, arg.WorkspaceID, arg.ThreadID)
+	var max_draft_at string
+	err := row.Scan(&max_draft_at)
+	return max_draft_at, err
+}
+
 const insertMailMessageRef = `-- name: InsertMailMessageRef :exec
 
 INSERT INTO mail_message_refs (message_id, workspace_id, mail_account_id, ref)
@@ -145,7 +469,7 @@ func (q *Queries) InsertMailMessageRef(ctx context.Context, arg InsertMailMessag
 }
 
 const listMailConversationHeads = `-- name: ListMailConversationHeads :many
-SELECT m.id, m.workspace_id, m.mail_account_id, m.folder_id, m.uidvalidity, m.uid, m.thread_id, m.message_id_header, m.in_reply_to, m.references_json, m.subject, m.from_name, m.from_address, m.from_json, m.to_json, m.cc_json, m.bcc_json, m.reply_to_json, m.sent_at, m.received_at, m.size_bytes, m.flags_json, m.is_read, m.is_flagged, m.is_answered, m.is_draft, m.has_attachments, m.body_structure_json, m.attachments_json, m.snippet, m.text_body, m.has_html, m.raw_blob_sha256, m.body_fetched, m.version, m.created_at, m.updated_at, m.modseq, m.resurfaced_at, m.sort_at, m.pre_move_modseq, m.move_modseq_json, m.auth_dmarc_pass, m.auth_bimi_selector, m.pinned_at
+SELECT m.id, m.workspace_id, m.mail_account_id, m.folder_id, m.uidvalidity, m.uid, m.thread_id, m.message_id_header, m.in_reply_to, m.references_json, m.subject, m.from_name, m.from_address, m.from_json, m.to_json, m.cc_json, m.bcc_json, m.reply_to_json, m.sent_at, m.received_at, m.size_bytes, m.flags_json, m.is_read, m.is_flagged, m.is_answered, m.is_draft, m.has_attachments, m.body_structure_json, m.attachments_json, m.snippet, m.text_body, m.has_html, m.raw_blob_sha256, m.body_fetched, m.version, m.created_at, m.updated_at, m.modseq, m.resurfaced_at, m.sort_at, m.pre_move_modseq, m.move_modseq_json, m.auth_dmarc_pass, m.auth_bimi_selector, m.pinned_at, m.draft_bumped_at, m.list_id, m.list_unsubscribe, m.auth_sender_verified
 FROM mail_messages m
 JOIN mail_folders f ON f.id = m.folder_id AND f.workspace_id = m.workspace_id
 WHERE m.workspace_id = ?1
@@ -258,6 +582,10 @@ func (q *Queries) ListMailConversationHeads(ctx context.Context, arg ListMailCon
 			&i.AuthDmarcPass,
 			&i.AuthBimiSelector,
 			&i.PinnedAt,
+			&i.DraftBumpedAt,
+			&i.ListID,
+			&i.ListUnsubscribe,
+			&i.AuthSenderVerified,
 		); err != nil {
 			return nil, err
 		}
@@ -273,11 +601,13 @@ func (q *Queries) ListMailConversationHeads(ctx context.Context, arg ListMailCon
 }
 
 const listMailConversationMessages = `-- name: ListMailConversationMessages :many
-SELECT m.id, m.workspace_id, m.mail_account_id, m.folder_id, m.uidvalidity, m.uid, m.thread_id, m.message_id_header, m.in_reply_to, m.references_json, m.subject, m.from_name, m.from_address, m.from_json, m.to_json, m.cc_json, m.bcc_json, m.reply_to_json, m.sent_at, m.received_at, m.size_bytes, m.flags_json, m.is_read, m.is_flagged, m.is_answered, m.is_draft, m.has_attachments, m.body_structure_json, m.attachments_json, m.snippet, m.text_body, m.has_html, m.raw_blob_sha256, m.body_fetched, m.version, m.created_at, m.updated_at, m.modseq, m.resurfaced_at, m.sort_at, m.pre_move_modseq, m.move_modseq_json, m.auth_dmarc_pass, m.auth_bimi_selector, m.pinned_at, f.role AS folder_role
+SELECT m.id, m.workspace_id, m.mail_account_id, m.folder_id, m.uidvalidity, m.uid, m.thread_id, m.message_id_header, m.in_reply_to, m.references_json, m.subject, m.from_name, m.from_address, m.from_json, m.to_json, m.cc_json, m.bcc_json, m.reply_to_json, m.sent_at, m.received_at, m.size_bytes, m.flags_json, m.is_read, m.is_flagged, m.is_answered, m.is_draft, m.has_attachments, m.body_structure_json, m.attachments_json, m.snippet, m.text_body, m.has_html, m.raw_blob_sha256, m.body_fetched, m.version, m.created_at, m.updated_at, m.modseq, m.resurfaced_at, m.sort_at, m.pre_move_modseq, m.move_modseq_json, m.auth_dmarc_pass, m.auth_bimi_selector, m.pinned_at, m.draft_bumped_at, m.list_id, m.list_unsubscribe, m.auth_sender_verified, f.role AS folder_role
 FROM mail_messages m
 JOIN mail_folders f ON f.id = m.folder_id AND f.workspace_id = m.workspace_id
 WHERE m.workspace_id = ?1
   AND m.thread_id IN (/*SLICE:thread_ids*/?)
+  AND m.is_draft = 0
+  AND f.role <> 'drafts'
   AND (?3 = 1 OR f.role NOT IN ('trash', 'spam'))
 ORDER BY m.received_at DESC, m.id DESC
 `
@@ -293,9 +623,10 @@ type ListMailConversationMessagesRow struct {
 	FolderRole  string      `json:"folder_role"`
 }
 
-// Every stored copy of every message in the given conversations, newest first.
-// Copies in Trash or Spam are left out unless include_hidden is set (when the
-// User is looking at Trash or Spam itself).
+// Every stored non-draft copy of every message in the given conversations,
+// newest first. Drafts are excluded here and returned separately in
+// GetConversation.drafts. Copies in Trash or Spam are left out unless
+// include_hidden is set (when the User is looking at Trash or Spam itself).
 func (q *Queries) ListMailConversationMessages(ctx context.Context, arg ListMailConversationMessagesParams) ([]ListMailConversationMessagesRow, error) {
 	query := listMailConversationMessages
 	var queryParams []interface{}
@@ -363,6 +694,10 @@ func (q *Queries) ListMailConversationMessages(ctx context.Context, arg ListMail
 			&i.MailMessage.AuthDmarcPass,
 			&i.MailMessage.AuthBimiSelector,
 			&i.MailMessage.PinnedAt,
+			&i.MailMessage.DraftBumpedAt,
+			&i.MailMessage.ListID,
+			&i.MailMessage.ListUnsubscribe,
+			&i.MailMessage.AuthSenderVerified,
 			&i.FolderRole,
 		); err != nil {
 			return nil, err
@@ -385,6 +720,8 @@ FROM mail_messages m
 JOIN mail_folders f ON f.id = m.folder_id AND f.workspace_id = m.workspace_id
 WHERE m.workspace_id = ?1
   AND m.thread_id IN (/*SLICE:thread_ids*/?)
+  AND m.is_draft = 0
+  AND f.role <> 'drafts'
   AND (?3 = 1 OR f.role NOT IN ('trash', 'spam'))
 ORDER BY m.received_at ASC, m.id ASC
 `
@@ -409,8 +746,8 @@ type ListMailConversationStatsRow struct {
 	PinnedAt        string `json:"pinned_at"`
 }
 
-// The few columns a conversation row needs from each message, oldest first,
-// with the same Trash and Spam rule as ListMailConversationMessages.
+// The few columns a conversation row needs from each non-draft message, oldest
+// first, with the same Drafts, Trash and Spam rule as ListMailConversationMessages.
 func (q *Queries) ListMailConversationStats(ctx context.Context, arg ListMailConversationStatsParams) ([]ListMailConversationStatsRow, error) {
 	query := listMailConversationStats
 	var queryParams []interface{}

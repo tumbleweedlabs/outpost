@@ -108,6 +108,8 @@ SELECT e.id,
        e.calendar_id,
        e.uid,
        e.summary,
+       e.starts_at,
+       e.recurring,
        e.version,
        c.read_only AS calendar_read_only,
        CAST(CASE WHEN cs.connection_id IS NOT NULL THEN 1 ELSE 0 END AS INTEGER) AS is_subscription
@@ -121,6 +123,8 @@ SELECT e.id,
        e.calendar_id,
        e.uid,
        e.summary,
+       e.starts_at,
+       e.recurring,
        e.version,
        c.read_only AS calendar_read_only,
        CAST(CASE WHEN cs.connection_id IS NOT NULL THEN 1 ELSE 0 END AS INTEGER) AS is_subscription
@@ -155,6 +159,7 @@ ORDER BY
 
 -- name: GetTaskLinkDriveItemByID :one
 SELECT i.id,
+       i.parent_id,
        i.name,
        i.rel_path,
        i.kind,
@@ -169,6 +174,11 @@ LEFT JOIN note_metadata m ON m.workspace_id = i.workspace_id AND m.item_id = i.i
 LEFT JOIN drive_trash_items dt ON dt.workspace_id = i.workspace_id AND dt.item_id = i.id
 LEFT JOIN eligible_notes en ON en.workspace_id = i.workspace_id AND en.item_id = i.id
 WHERE i.workspace_id = ? AND i.id = ?;
+
+-- name: GetItemLinkMailDraftByID :one
+SELECT id, mail_account_id, subject
+FROM mail_drafts
+WHERE workspace_id = ? AND id = ?;
 
 -- name: GetTaskLinkContactByID :one
 SELECT id, first_name, last_name, organization, card

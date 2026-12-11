@@ -8,6 +8,7 @@
 import { useNavigate } from '@tanstack/react-router';
 import {
   BookUser,
+  CalendarClock,
   CalendarDays,
   CalendarPlus,
   FilePlus2,
@@ -20,7 +21,7 @@ import {
   UserPlus,
   type LucideIcon,
 } from 'lucide-react';
-import { useCallback, useContext, useMemo } from 'react';
+import { useCallback, useMemo } from 'react';
 import { useDriveUploads } from '../drive/uploads';
 import { openCompose } from '../mail/compose/store';
 import { requestWorkbenchQuickAdd } from '../workbench/workbench-store';
@@ -34,16 +35,15 @@ import {
   type CreateActionId,
   type CreateActionSeed,
 } from './create-actions';
-import { ShellToday } from './shortcut-actions';
 
 export const createActionIcons: Record<CreateActionId, LucideIcon> = {
   'mail.compose': SquarePen,
+  'mail.meetingInvite': CalendarClock,
   'drive.upload': Upload,
   'drive.uploadFolder': FolderUp,
   'drive.newFolder': FolderPlus,
   'notes.newNote': FilePlus2,
   'notes.newFolder': FolderPlus,
-  'notes.today': CalendarDays,
   'notes.fromTemplate': LayoutTemplate,
   'calendar.newEvent': CalendarPlus,
   'calendar.newCalendar': CalendarDays,
@@ -54,7 +54,6 @@ export const createActionIcons: Record<CreateActionId, LucideIcon> = {
 
 export function useCreateActions(path: string) {
   const navigate = useNavigate();
-  const todayAction = useContext(ShellToday);
   const { canWrite, limit, readOnly } = useDriveUploads();
   const activePillar = createPillarForPath(path);
   const availabilityByPillar = useCreateRegistry((s) => s.availabilityByPillar);
@@ -93,8 +92,12 @@ export function useCreateActions(path: string) {
       void openCompose(normalizedSeed ? { subject: normalizedSeed.title } : undefined);
       return;
     }
-    if (action.id === 'notes.today') {
-      todayAction?.open();
+    if (action.id === 'mail.meetingInvite') {
+      if (activePillar !== 'mail') void navigate({ to: '/mail' });
+      void openCompose({
+        ...(normalizedSeed?.title ? { subject: normalizedSeed.title } : {}),
+        startWithInvite: true,
+      });
       return;
     }
     if (action.id === 'tasks.newTask') {
@@ -103,7 +106,7 @@ export function useCreateActions(path: string) {
     }
     queuePendingCreate(action.id, normalizedSeed);
     void navigate({ to: action.path });
-  }, [activePillar, availability, navigate, queuePendingCreate, todayAction]);
+  }, [activePillar, availability, navigate, queuePendingCreate]);
 
   return { activePillar, availability, triggerAction };
 }

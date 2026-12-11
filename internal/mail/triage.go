@@ -12,7 +12,6 @@ import (
 	"github.com/emersion/go-imap/v2"
 
 	"github.com/tumbleweedlabs/outpost/internal/clock"
-	"github.com/tumbleweedlabs/outpost/internal/db"
 	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
 	"github.com/tumbleweedlabs/outpost/internal/id"
 	"github.com/tumbleweedlabs/outpost/internal/jobs"
@@ -22,18 +21,19 @@ import (
 
 // Message actions a User can take from the list or the reader.
 const (
-	ActionArchive    = "archive"
-	ActionTrash      = "trash"
-	ActionDelete     = "delete"
-	ActionSpam       = "spam"
-	ActionNotSpam    = "not_spam"
-	ActionMove       = "move"
-	ActionMarkRead   = "mark_read"
-	ActionMarkUnread = "mark_unread"
-	ActionFlag       = "flag"
-	ActionUnflag     = "unflag"
-	ActionPin        = "pin"
-	ActionUnpin      = "unpin"
+	ActionArchive     = "archive"
+	ActionTrash       = "trash"
+	ActionDelete      = "delete"
+	ActionSpam        = "spam"
+	ActionNotSpam     = "not_spam"
+	ActionMoveToInbox = "move_to_inbox"
+	ActionMove        = "move"
+	ActionMarkRead    = "mark_read"
+	ActionMarkUnread  = "mark_unread"
+	ActionFlag        = "flag"
+	ActionUnflag      = "unflag"
+	ActionPin         = "pin"
+	ActionUnpin       = "unpin"
 )
 
 // ErrActionNotAllowed rejects an action the folder does not allow, such as
@@ -124,6 +124,72 @@ func (sc triageScope) holds(m sqlcgen.MailMessage, role string) bool {
 
 func hiddenRole(role string) bool { return role == RoleTrash || role == RoleSpam }
 
+// filingMarkReadPrefs holds the subset of user_preferences controlling whether
+// filing actions mark unread mail as read. Defaults match internal/settings/preferences.go.
+type filingMarkReadPrefs struct {
+	MailMarkReadOnTrash   bool `json:"mail_mark_read_on_trash"`
+	MailMarkReadOnArchive bool `json:"mail_mark_read_on_archive"`
+	MailMarkReadOnMove    bool `json:"mail_mark_read_on_move"`
+}
+
+func defaultFilingMarkReadPrefs() filingMarkReadPrefs {
+	return filingMarkReadPrefs{
+		MailMarkReadOnTrash:   true,
+		MailMarkReadOnArchive: true,
+		MailMarkReadOnMove:    false,
+	}
+}
+
+// filingMarkReadPrefsTx reads mail_mark_read_on_trash, mail_mark_read_on_archive,
+// and mail_mark_read_on_move from the Workspace's user_preferences document.
+func filingMarkReadPrefsTx(ctx context.Context, q *sqlcgen.Queries, workspaceID string) (filingMarkReadPrefs, error) {
+	prefs := defaultFilingMarkReadPrefs()
+	row, err := q.GetPreferences(ctx, workspaceID)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		return prefs, nil
+	case err != nil:
+		return prefs, err
+	default:
+		var doc struct {
+			MailMarkReadOnTrash   *bool `json:"mail_mark_read_on_trash"`
+			MailMarkReadOnArchive *bool `json:"mail_mark_read_on_archive"`
+			MailMarkReadOnMove    *bool `json:"mail_mark_read_on_move"`
+		}
+		if json.Unmarshal([]byte(row.Document), &doc) == nil {
+			if doc.MailMarkReadOnTrash != nil {
+				prefs.MailMarkReadOnTrash = *doc.MailMarkReadOnTrash
+			}
+			if doc.MailMarkReadOnArchive != nil {
+				prefs.MailMarkReadOnArchive = *doc.MailMarkReadOnArchive
+			}
+			if doc.MailMarkReadOnMove != nil {
+				prefs.MailMarkReadOnMove = *doc.MailMarkReadOnMove
+			}
+		}
+		return prefs, nil
+	}
+}
+
+// filingFlagChanges returns whether moving mail with action into a folder of
+// destRole marks it read and/or clears its flagged state.
+func filingFlagChanges(action, destRole string, prefs filingMarkReadPrefs) (markRead, clearFlag bool) {
+	switch {
+	case action == ActionSpam || destRole == RoleSpam:
+		return true, true
+	case action == ActionTrash || destRole == RoleTrash:
+		return prefs.MailMarkReadOnTrash, true
+	case action == ActionArchive || destRole == RoleArchive:
+		return prefs.MailMarkReadOnArchive, false
+	case action == ActionNotSpam || action == ActionMoveToInbox || action == actionSnooze || action == actionUnsnooze || destRole == RoleInbox || destRole == RoleSnoozed:
+		return false, false
+	case action == ActionMove:
+		return prefs.MailMarkReadOnMove, false
+	default:
+		return false, false
+	}
+}
+
 // triageRow is one stored message an action touches.
 type triageRow struct {
 	m        sqlcgen.MailMessage
@@ -155,7 +221,7 @@ type triageRun struct {
 // queues the server write in the same transaction.
 func (s *Service) ActOnMessages(ctx context.Context, workspaceID, userID string, p MessageActionParams) (MailMessageActionResult, error) {
 	switch p.Action {
-	case ActionArchive, ActionTrash, ActionDelete, ActionSpam, ActionNotSpam, ActionMove,
+	case ActionArchive, ActionTrash, ActionDelete, ActionSpam, ActionNotSpam, ActionMoveToInbox, ActionMove,
 		ActionMarkRead, ActionMarkUnread, ActionFlag, ActionUnflag, ActionPin, ActionUnpin:
 	default:
 		return MailMessageActionResult{}, fmt.Errorf("%w: unknown action %q", ErrInvalidMessage, p.Action)
@@ -182,14 +248,7 @@ func (s *Service) ActOnMessages(ctx context.Context, workspaceID, userID string,
 		if err := ensureActiveWorkspaceTx(ctx, q, userID, workspaceID); err != nil {
 			return err
 		}
-		run = &triageRun{
-			s: s, q: q, ws: workspaceID,
-			nowStr:   db.FormatTime(s.clock.Now().UTC()),
-			touched:  map[string]map[string]bool{},
-			folders:  map[string]sqlcgen.MailFolder{},
-			resyncs:  map[string]bool{},
-			accounts: map[string]bool{},
-		}
+		run = s.newTriageRun(q, workspaceID)
 		scope, err := run.scope(ctx, p)
 		if err != nil {
 			return err
@@ -292,12 +351,21 @@ func (r *triageRun) rows(ctx context.Context, p MessageActionParams, sc triageSc
 			out = append(out, triageRow{m: g.MailMessage, role: g.FolderRole, explicit: true})
 		}
 	}
+	draftScope := (sc.folder != nil && sc.folder.Role == RoleDrafts) || sc.view == ViewDrafts
+	hiddenScope := sc.folder != nil && hiddenRole(sc.folder.Role)
 	for _, tid := range p.ConversationIDs {
 		thread, err := r.threadRows(ctx, tid)
 		if err != nil {
 			return nil, err
 		}
 		for _, row := range thread {
+			// Triage on a conversation operates on real messages only and leaves
+			// unsent drafts intact in Drafts (unless explicitly scoped to Drafts).
+			// In Trash or Spam, trashed/spammed draft copies remain actionable so
+			// Restore, Move, and Delete forever still work on them.
+			if !draftScope && (row.role == RoleDrafts || (!hiddenScope && row.m.IsDraft != 0)) {
+				continue
+			}
 			if seen[row.m.ID] {
 				continue
 			}
@@ -353,6 +421,8 @@ func moveSourceAllowed(action, role string) bool {
 		return role != RoleSpam && role != RoleSent && role != RoleDrafts
 	case ActionNotSpam:
 		return role == RoleSpam
+	case ActionMoveToInbox:
+		return role == RoleTrash || role == RoleArchive || role == ""
 	case actionSnooze:
 		return role != RoleSnoozed && role != RoleSent && role != RoleDrafts && !hiddenRole(role)
 	case actionUnsnooze:
@@ -370,7 +440,7 @@ func moveDestinationRole(action string) string {
 		return RoleTrash
 	case ActionSpam:
 		return RoleSpam
-	case ActionNotSpam, actionUnsnooze:
+	case ActionNotSpam, ActionMoveToInbox, actionUnsnooze:
 		return RoleInbox
 	case actionSnooze:
 		return RoleSnoozed
@@ -418,9 +488,14 @@ func (r *triageRun) move(ctx context.Context, p MessageActionParams, rows []tria
 			return err
 		}
 	}
+	prefs, err := filingMarkReadPrefsTx(ctx, r.q, r.ws)
+	if err != nil {
+		return err
+	}
 	dests := map[string]sqlcgen.MailFolder{}
 	groups := map[string]*moveJobPayload{}
 	var order []string
+	var movedThreads []string
 	for _, row := range rows {
 		m := row.m
 		if !row.explicit && !sc.holds(m, row.role) {
@@ -442,14 +517,16 @@ func (r *triageRun) move(ctx context.Context, p MessageActionParams, rows []tria
 		if m.Uidvalidity == 0 {
 			return ErrMessageMoving
 		}
-		markRead := hiddenRole(dest.Role)
-		clearFlag := hiddenRole(dest.Role)
+		markRead, clearFlag := filingFlagChanges(p.Action, dest.Role, prefs)
 		if local, err := r.localAccount(ctx, m.MailAccountID); err != nil || local != nil {
 			if err == nil {
 				err = r.moveLocal(ctx, m, dest, markRead, clearFlag)
 			}
 			if err != nil {
 				return err
+			}
+			if m.ThreadID != "" {
+				movedThreads = append(movedThreads, m.ThreadID)
 			}
 			continue
 		}
@@ -474,6 +551,9 @@ func (r *triageRun) move(ctx context.Context, p MessageActionParams, rows []tria
 		}
 		if n == 0 {
 			continue
+		}
+		if m.ThreadID != "" {
+			movedThreads = append(movedThreads, m.ThreadID)
 		}
 		r.noteMove(m)
 		version, err := r.applyMoveLocalFlags(ctx, m, markRead, clearFlag)
@@ -512,6 +592,9 @@ func (r *triageRun) move(ctx context.Context, p MessageActionParams, rows []tria
 		if err := r.s.enqueueMoveTx(ctx, r.q, r.ws, KindMoveMessages, groups[key]); err != nil {
 			return err
 		}
+	}
+	if err := syncThreadsDraftBumpTx(ctx, r.q, r.ws, movedThreads); err != nil {
+		return err
 	}
 	return r.refreshCounts(ctx)
 }
@@ -1098,4 +1181,375 @@ func (s *Service) enqueueStoreFlagsTx(ctx context.Context, q *sqlcgen.Queries, w
 		MaxAttempts: flagJobMaxAttempts + triageSpareAttempts,
 	})
 	return err
+}
+
+// ruleMessageActionSpec describes the aggregated Mail Rule actions to apply to
+// one message inside a per-message skip-and-report batch. MoveDest is non-nil
+// when the message should move to another folder; Pin is ignored when moving.
+type ruleMessageActionSpec struct {
+	Message  sqlcgen.MailMessage
+	MarkRead bool
+	Star     bool
+	Pin      bool
+	MoveDest *sqlcgen.MailFolder
+}
+
+// ruleMessageApplyResult reports the per-message outcome of applyRuleActions.
+type ruleMessageApplyResult struct {
+	Applied bool
+	Skipped bool
+	Moved   bool
+}
+
+// applyRuleLocalFlags writes the desired read and flagged state for one
+// message in a single DB update.
+func (r *triageRun) applyRuleLocalFlags(ctx context.Context, m sqlcgen.MailMessage, read, flagged bool) (sqlcgen.MailMessage, error) {
+	flags := decodeStringSlice(m.FlagsJson)
+	flags = setIMAPFlag(flags, string(imap.FlagSeen), read)
+	flags = setIMAPFlag(flags, string(imap.FlagFlagged), flagged)
+	raw, err := json.Marshal(flags)
+	if err != nil {
+		return sqlcgen.MailMessage{}, err
+	}
+	return r.q.UpdateMailMessageLocalFlags(ctx, sqlcgen.UpdateMailMessageLocalFlagsParams{
+		FlagsJson:   string(raw),
+		IsRead:      boolToInt64(read),
+		IsFlagged:   boolToInt64(flagged),
+		UpdatedAt:   r.nowStr,
+		WorkspaceID: r.ws,
+		ID:          m.ID,
+	})
+}
+
+// applyRuleActions applies aggregated Mail Rule actions per message without
+// aborting the batch when an individual message is currently mid-move
+// (Uidvalidity == 0) or moved concurrently before this transaction ran.
+// IMAP messages queue standard durable move/flag write-back jobs; POP3
+// accounts apply locally with fresh local UIDs.
+func (r *triageRun) applyRuleActions(ctx context.Context, specs []ruleMessageActionSpec) ([]ruleMessageApplyResult, error) {
+	results := make([]ruleMessageApplyResult, len(specs))
+	if len(specs) == 0 {
+		return results, nil
+	}
+
+	flagTargetIDs := make(map[string]bool)
+	for _, spec := range specs {
+		m := spec.Message
+		if m.Uidvalidity == 0 {
+			continue
+		}
+		moving := spec.MoveDest != nil && spec.MoveDest.ID != m.FolderID
+		needRead := spec.MarkRead && m.IsRead == 0
+		needStar := spec.Star && m.IsFlagged == 0
+		if (moving && needStar) || (!moving && (needRead || needStar)) {
+			flagTargetIDs[m.ID] = true
+		}
+	}
+
+	var (
+		pendingPriors map[string]pendingFlagPrior
+		loadedPending bool
+	)
+	loadPendingPriors := func() error {
+		if loadedPending {
+			return nil
+		}
+		var err error
+		pendingPriors, err = pendingFlagPriorsTx(ctx, r.q, r.ws, flagTargetIDs)
+		if err != nil {
+			return err
+		}
+		loadedPending = true
+		return nil
+	}
+
+	moveGroups := map[string]*moveJobPayload{}
+	var moveOrder []string
+	flagJobsByAccount := map[string]*storeFlagsPayload{}
+	var flagOrder []string
+	var movedThreads []string
+	var bumpedThreads []string
+	nextLocalUIDs := map[string]int64{}
+	nextPlaceholderUIDs := map[string]int64{}
+
+	allocLocalUID := func(folderID string) (int64, error) {
+		if uid, ok := nextLocalUIDs[folderID]; ok {
+			nextLocalUIDs[folderID] = uid + 1
+			return uid, nil
+		}
+		uid, err := r.q.NextLocalMailUID(ctx, sqlcgen.NextLocalMailUIDParams{
+			WorkspaceID: r.ws,
+			FolderID:    folderID,
+		})
+		if err != nil {
+			return 0, err
+		}
+		nextLocalUIDs[folderID] = uid + 1
+		return uid, nil
+	}
+
+	allocPlaceholderUID := func(folderID string) (int64, error) {
+		if uid, ok := nextPlaceholderUIDs[folderID]; ok {
+			nextPlaceholderUIDs[folderID] = uid - 1
+			return uid, nil
+		}
+		minUID, err := r.q.NextMailPlaceholderUID(ctx, sqlcgen.NextMailPlaceholderUIDParams{
+			WorkspaceID: r.ws,
+			FolderID:    folderID,
+		})
+		if err != nil {
+			return 0, err
+		}
+		placeholder := min(minUID, 0) - 1
+		nextPlaceholderUIDs[folderID] = placeholder - 1
+		return placeholder, nil
+	}
+
+	enqueueFlagItem := func(accountID string, item storeFlagsItem) {
+		pl, ok := flagJobsByAccount[accountID]
+		if !ok {
+			pl = &storeFlagsPayload{}
+			flagJobsByAccount[accountID] = pl
+			flagOrder = append(flagOrder, accountID)
+		}
+		pl.Items = append(pl.Items, item)
+	}
+
+	for i, spec := range specs {
+		m := spec.Message
+		if m.Uidvalidity == 0 {
+			results[i] = ruleMessageApplyResult{Skipped: true}
+			continue
+		}
+		local, err := r.localAccount(ctx, m.MailAccountID)
+		if err != nil {
+			return nil, err
+		}
+
+		origRead, origFlagged := m.IsRead != 0, m.IsFlagged != 0
+		wantRead := origRead || spec.MarkRead
+		wantFlagged := origFlagged || spec.Star
+		needRead := wantRead && !origRead
+		needStar := wantFlagged && !origFlagged
+		moving := spec.MoveDest != nil && spec.MoveDest.ID != m.FolderID
+
+		if moving {
+			dest := *spec.MoveDest
+			if local != nil {
+				uid, err := allocLocalUID(dest.ID)
+				if err != nil {
+					return nil, err
+				}
+				n, err := r.q.SetMailMessageLocation(ctx, sqlcgen.SetMailMessageLocationParams{
+					FolderID:        dest.ID,
+					Uidvalidity:     localUIDValidity,
+					Uid:             uid,
+					UpdatedAt:       r.nowStr,
+					WorkspaceID:     r.ws,
+					ID:              m.ID,
+					FromFolderID:    m.FolderID,
+					FromUidvalidity: m.Uidvalidity,
+					FromUid:         m.Uid,
+				})
+				if err != nil {
+					return nil, err
+				}
+				if n == 0 {
+					results[i] = ruleMessageApplyResult{Skipped: true}
+					continue
+				}
+				version := m.Version + 1
+				if needRead || needStar {
+					updated, err := r.applyRuleLocalFlags(ctx, m, wantRead, wantFlagged)
+					if err != nil {
+						return nil, err
+					}
+					version = updated.Version
+				}
+				if m.ThreadID != "" {
+					movedThreads = append(movedThreads, m.ThreadID)
+					if m.DraftBumpedAt != "" {
+						bumpedThreads = append(bumpedThreads, m.ThreadID)
+					}
+				}
+				r.touch(m.MailAccountID, m.FolderID, dest.ID)
+				if err := r.record(ctx, m.ID, dest.ID, version, wsync.OpUpsert); err != nil {
+					return nil, err
+				}
+				results[i] = ruleMessageApplyResult{Applied: true, Moved: true}
+				continue
+			}
+
+			var prior []string
+			if needStar && r.s.jobs != nil {
+				if err := loadPendingPriors(); err != nil {
+					return nil, err
+				}
+				pend, hasPending := pendingPriors[m.ID]
+				prior = priorFlagsWithPending(m.FlagsJson, origRead, origFlagged, needRead, needStar, pend, hasPending)
+			}
+
+			placeholder, err := allocPlaceholderUID(dest.ID)
+			if err != nil {
+				return nil, err
+			}
+			n, err := r.q.SetMailMessageLocation(ctx, sqlcgen.SetMailMessageLocationParams{
+				FolderID:        dest.ID,
+				Uidvalidity:     0,
+				Uid:             placeholder,
+				UpdatedAt:       r.nowStr,
+				WorkspaceID:     r.ws,
+				ID:              m.ID,
+				FromFolderID:    m.FolderID,
+				FromUidvalidity: m.Uidvalidity,
+				FromUid:         m.Uid,
+			})
+			if err != nil {
+				return nil, err
+			}
+			if n == 0 {
+				results[i] = ruleMessageApplyResult{Skipped: true}
+				continue
+			}
+			version := m.Version + 1
+			if needRead || needStar {
+				updated, err := r.applyRuleLocalFlags(ctx, m, wantRead, wantFlagged)
+				if err != nil {
+					return nil, err
+				}
+				version = updated.Version
+			}
+			if m.ThreadID != "" {
+				movedThreads = append(movedThreads, m.ThreadID)
+				if m.DraftBumpedAt != "" {
+					bumpedThreads = append(bumpedThreads, m.ThreadID)
+				}
+			}
+
+			key := m.MailAccountID + "|" + m.FolderID + "|" + fmt.Sprint(m.Uidvalidity) + "|" + dest.ID
+			g, ok := moveGroups[key]
+			if !ok {
+				g = &moveJobPayload{
+					AccountID:      m.MailAccountID,
+					SourceFolderID: m.FolderID,
+					UIDValidity:    m.Uidvalidity,
+					DestFolderID:   dest.ID,
+				}
+				moveGroups[key] = g
+				moveOrder = append(moveOrder, key)
+			}
+			g.Items = append(g.Items, moveJobItem{
+				MessageID:       m.ID,
+				UID:             m.Uid,
+				MessageIDHeader: m.MessageIDHeader,
+				PlaceholderUID:  placeholder,
+				Seen:            spec.MarkRead,
+				WasUnread:       !origRead,
+				Unflag:          false,
+				WasFlagged:      origFlagged,
+			})
+			if needStar {
+				// Queue with destination FolderID and BaseUIDValidity == 0 (matching mark()
+				// for an in-flight move) so wakePendingFlagWritesTx wakes this flag write
+				// immediately once settleMove finishes.
+				enqueueFlagItem(m.MailAccountID, storeFlagsItem{
+					MessageID:       m.ID,
+					FolderID:        dest.ID,
+					BaseUIDValidity: 0,
+					BaseModSeq:      0,
+					PriorFlags:      prior,
+				})
+			}
+			r.touch(m.MailAccountID, m.FolderID, dest.ID)
+			if err := r.record(ctx, m.ID, dest.ID, version, wsync.OpUpsert); err != nil {
+				return nil, err
+			}
+			results[i] = ruleMessageApplyResult{Applied: true, Moved: true}
+			continue
+		}
+
+		// Staying in the current folder: apply flag changes and/or Workspace-local pin.
+		version := m.Version
+		changed := false
+		if needRead || needStar {
+			var (
+				prior      []string
+				baseModSeq int64
+			)
+			if local == nil && r.s.jobs != nil {
+				if err := loadPendingPriors(); err != nil {
+					return nil, err
+				}
+				pend, hasPending := pendingPriors[m.ID]
+				prior = priorFlagsWithPending(m.FlagsJson, origRead, origFlagged, needRead, needStar, pend, hasPending)
+				srcFolder, err := r.folder(ctx, m.FolderID)
+				if err != nil {
+					return nil, err
+				}
+				baseModSeq = max(m.Modseq, srcFolder.HighestModseq)
+			}
+			updated, err := r.applyRuleLocalFlags(ctx, m, wantRead, wantFlagged)
+			if err != nil {
+				return nil, err
+			}
+			version = updated.Version
+			changed = true
+			if local == nil {
+				enqueueFlagItem(m.MailAccountID, storeFlagsItem{
+					MessageID:       m.ID,
+					FolderID:        m.FolderID,
+					BaseUIDValidity: m.Uidvalidity,
+					BaseModSeq:      baseModSeq,
+					PriorFlags:      prior,
+				})
+			}
+			r.touch(m.MailAccountID, m.FolderID)
+		}
+		if spec.Pin && m.PinnedAt == "" {
+			updated, err := r.q.UpdateMailMessagePinnedAt(ctx, sqlcgen.UpdateMailMessagePinnedAtParams{
+				PinnedAt:    r.nowStr,
+				UpdatedAt:   r.nowStr,
+				WorkspaceID: r.ws,
+				ID:          m.ID,
+			})
+			if err != nil {
+				return nil, err
+			}
+			version = updated.Version
+			changed = true
+		}
+		if changed {
+			if err := r.record(ctx, m.ID, m.FolderID, version, wsync.OpUpsert); err != nil {
+				return nil, err
+			}
+		}
+		results[i] = ruleMessageApplyResult{Applied: true}
+	}
+
+	for _, key := range moveOrder {
+		if err := r.s.enqueueMoveTx(ctx, r.q, r.ws, KindMoveMessages, moveGroups[key]); err != nil {
+			return nil, err
+		}
+	}
+	for _, acct := range flagOrder {
+		if err := r.s.enqueueStoreFlagsTx(ctx, r.q, r.ws, *flagJobsByAccount[acct]); err != nil {
+			return nil, err
+		}
+	}
+	if len(movedThreads) > 0 {
+		hasDrafts, err := r.q.WorkspaceHasAnyMailDrafts(ctx, r.ws)
+		if err != nil {
+			return nil, err
+		}
+		targetThreads := bumpedThreads
+		if hasDrafts != 0 {
+			targetThreads = movedThreads
+		}
+		if len(targetThreads) > 0 {
+			if err := syncThreadsDraftBumpTx(ctx, r.q, r.ws, targetThreads); err != nil {
+				return nil, err
+			}
+		}
+	}
+	return results, nil
 }

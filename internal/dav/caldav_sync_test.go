@@ -506,6 +506,21 @@ func TestCalDAVSyncIsolationHTTP(t *testing.T) {
 	if !strings.Contains(raw, `<valid-sync-token xmlns="DAV:">`) {
 		t.Fatalf("foreign sync token was not rejected as invalid: %s", raw)
 	}
+	// Virtual Birthdays and Tasks sync tokens are likewise rejected against a regular Calendar.
+	aliceBirthdaysToken := alice.sync(t, alice.home+"_birthdays/", "", "").Token
+	_, raw = alice.call(t, "REPORT", alicePath, syncDAVReport(aliceBirthdaysToken, ""), nil, 403)
+	if !strings.Contains(raw, `<valid-sync-token xmlns="DAV:">`) {
+		t.Fatalf("virtual Birthdays sync token was not rejected on a regular Calendar: %s", raw)
+	}
+	aliceTasksToken := alice.sync(t, alice.home+"_tasks/", "", "").Token
+	_, raw = alice.call(t, "REPORT", alicePath, syncDAVReport(aliceTasksToken, ""), nil, 403)
+	if !strings.Contains(raw, `<valid-sync-token xmlns="DAV:">`) {
+		t.Fatalf("virtual Tasks sync token was not rejected on a regular Calendar: %s", raw)
+	}
+	_, raw = alice.call(t, "REPORT", alice.home+"_birthdays/", syncDAVReport(aliceTasksToken, ""), nil, 403)
+	if !strings.Contains(raw, `<valid-sync-token xmlns="DAV:">`) {
+		t.Fatalf("virtual Tasks sync token was not rejected on _birthdays: %s", raw)
+	}
 	if changes := bob.sync(t, bobPath, bobToken, ""); len(changes.Responses) != 0 {
 		t.Fatalf("Alice's write appeared in Bob's changes: %+v", changes)
 	}

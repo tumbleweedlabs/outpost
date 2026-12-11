@@ -1,0 +1,38 @@
+@reference "../styles.css";
+
+@layer components.settings {
+  .mail-signatures-list { @apply m-0 grid list-none gap-2 p-0; }
+  .mail-signature-item {
+    @apply rounded-lg px-3.5 py-2.5;
+    background: var(--bg-elevated);
+    border: 1px solid var(--border-hairline);
+  }
+  :root[data-surface="flat"] .mail-signature-item {
+    @apply rounded-md;
+    background: var(--bg-subtle);
+  }
+  .mail-signature-row { @apply flex flex-wrap items-center gap-3; }
+  .mail-signature-summary { @apply grid min-w-0 flex-1 gap-0.5 text-sm; }
+  .mail-signature-summary > strong { @apply truncate; }
+  .mail-signature-preview {
+    @apply text-xs leading-relaxed;
+    color: var(--text-secondary);
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    overflow: hidden;
+    white-space: pre-line;
+  }
+  .mail-signature-row-actions { @apply flex shrink-0 items-center gap-2; }
+  .mail-signature-form { @apply grid gap-3 py-1; }
+  .mail-signature-form-title { @apply m-0 text-sm font-semibold; }
+  .mail-signature-label { @apply text-sm font-medium; }
+  .mail-signatures .signature-editor {
+    @apply overflow-hidden rounded-md;
+    border: 1px solid var(--border-hairline);
+    background: var(--bg-canvas);
+  }
+  .mail-signatures .signature-editor .compose-editor-scroll { max-block-size: 12rem; }
+  .mail-signatures .signature-editor-content { min-block-size: 4.5rem; }
+  .mail-signature-actions { @apply flex flex-wrap items-center gap-2; }
+}

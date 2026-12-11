@@ -1,5 +1,7 @@
 import { useQuery, useQueryClient, useSuspenseQuery } from '@tanstack/react-query';
-import { Keyboard, RotateCcw, Search } from 'lucide-react';
+import {
+  CalendarDays, ContactRound, FolderOpen, Keyboard, Mail, NotebookPen, RotateCcw, Search, SquareCheckBig,
+} from 'lucide-react';
 import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react';
 import { apiClient } from '../api/client';
 import { preferencesQuery, profileQuery } from '../api/queries';
@@ -8,8 +10,9 @@ import { KeyChips, keyChipText } from '../components/ui/key-chips';
 import { showToast } from '../components/ui/toast';
 import { keyboardLayout, refreshKeyboardLayout } from '../shortcuts/keyboard-layout';
 import {
-  configuredShortcuts, deleteLegacyShortcutAliases, parseBinding, recordedKeyboardStroke, shortcuts, shortcutScopes, validateBindings,
-  type ShortcutActionId, type ShortcutDefinition, type ShortcutScope,
+  configuredShortcuts, deleteLegacyShortcutAliases, isSharedShortcutScope, parseBinding, recordedKeyboardStroke,
+  shortcuts, shortcutScopes, validateBindings,
+  type PillarShortcutScope, type ShortcutActionId, type ShortcutDefinition, type ShortcutScope,
 } from '../shortcuts/registry';
 import { savePreferences } from './save-preferences';
 import './shortcuts.css';
@@ -25,6 +28,16 @@ const groupNames: Record<ShortcutScope, string> = {
   Tasks: 'Tasks',
   Drive: 'Drive',
   Notes: 'Notes',
+};
+
+/** Each app section's icon, matching the navigation rail. */
+const appIcons: Record<PillarShortcutScope, typeof Mail> = {
+  Email: Mail,
+  Calendar: CalendarDays,
+  Contacts: ContactRound,
+  Tasks: SquareCheckBig,
+  Drive: FolderOpen,
+  Notes: NotebookPen,
 };
 
 /** How long the recorder waits for the second key of a sequence such as Q then N. */
@@ -135,77 +148,110 @@ export function ShortcutSettings({ userID }: { userID: string }) {
   const groups = shortcutScopes.map((scope) => ({
     scope,
     entries: configured.filter((entry) => entry.scope === scope && (!query ||
-      [entry.label, entry.description, groupNames[scope], keyChipText(entry.binding)].join(' ').toLowerCase().includes(query))),
+      [
+        entry.label,
+        entry.description,
+        groupNames[scope],
+        isSharedShortcutScope(scope) ? 'General' : '',
+        keyChipText(entry.binding),
+      ].join(' ').toLowerCase().includes(query))),
   })).filter(({ entries }) => entries.length > 0);
+  const generalGroups = groups.filter(({ scope }) => isSharedShortcutScope(scope));
+  const appGroups = groups.filter((group): group is { scope: PillarShortcutScope; entries: ShortcutDefinition[] } =>
+    !isSharedShortcutScope(group.scope));
+
+  function renderTable(scope: ShortcutScope, entries: readonly ShortcutDefinition[], hideCaption: boolean) {
+    return (
+      <table key={scope} className="shortcut-table" aria-label={groupNames[scope]}>
+        <caption className={hideCaption ? 'sr-only' : undefined}>{groupNames[scope]}</caption>
+        <tbody>
+          {entries.map((entry) => {
+            const listening = recording?.id === entry.id;
+            const error = errors[entry.id];
+            return <tr key={entry.id} data-testid={'shortcut-' + entry.id}>
+              <th scope="row">
+                <span>{entry.label}</span>
+                <small className="muted">{entry.description}</small>
+                {error && <small role="alert" className="inline-error shortcut-error">{error}</small>}
+              </th>
+              <td className="shortcut-keys-cell">
+                {/* Never disabled while saving, so keyboard focus stays on the row. */}
+                <button type="button" className="shortcut-keys" data-listening={listening || undefined} aria-disabled={saving || undefined}
+                  aria-label={listening ? `Recording a shortcut for ${entry.label}. Press the keys, or Escape to cancel.`
+                    : `Change shortcut for ${entry.label}, now ${keyChipText(entry.binding)}`}
+                  onClick={() => {
+                    if (saving) return;
+                    window.clearTimeout(timer.current);
+                    setErrors((all) => ({ ...all, [entry.id]: undefined }));
+                    if (!listening) refreshKeyboardLayout();
+                    setRecording(listening ? undefined : { id: entry.id });
+                  }}
+                  onBlur={() => { if (listening) stopRecording(); }}
+                  onKeyDown={(event) => { if (listening) record(entry, event); }}>
+                  {listening
+                    ? recording.first
+                      ? <><KeyChips binding={recording.first} /><span className="shortcut-listening">then… · Enter for one key</span></>
+                      : <span className="shortcut-listening">Press keys · Esc to cancel</span>
+                    : <KeyChips binding={entry.binding} />}
+                </button>
+              </td>
+              <td className="shortcut-reset-cell">
+                {overridden(entry.id) && <button type="button" className="icon-button" disabled={saving}
+                  aria-label={`Reset ${entry.label} to ${keyChipText(shortcuts.find(({ id }) => id === entry.id)!.binding)}`}
+                  title="Reset to default" onClick={(event) => {
+                    // The button goes away once the default is back, so keep focus on the row's keys.
+                    event.currentTarget.closest('tr')?.querySelector<HTMLButtonElement>('.shortcut-keys')?.focus();
+                    void change(entry, undefined);
+                  }}>
+                  <RotateCcw size={15} aria-hidden="true" />
+                </button>}
+              </td>
+            </tr>;
+          })}
+        </tbody>
+      </table>
+    );
+  }
 
   return (
-    <section className="settings-group shortcut-settings" aria-labelledby="keyboard-title" data-testid="shortcut-settings">
-      <div className="settings-group-header">
-        <h2 id="keyboard-title">Keyboard shortcuts</h2>
-        {anyOverridden && <button ref={resetAllButton} type="button" className="secondary-button" disabled={saving}
-          onClick={() => setResettingAll(true)}>Reset all</button>}
-      </div>
-      <p className="muted">Click a shortcut, then press the new keys. Each app can reuse a key that another app uses,
-        because a shortcut only works while its app is open.</p>
-      <p className="shortcut-keyboard-note" data-testid="shortcut-keyboard-note">
-        <Keyboard size={16} aria-hidden="true" />Changing a shortcut needs a keyboard. Connect one, then tap a shortcut and press the new keys.
-      </p>
-      <label className="shortcut-filter">
-        <Search size={15} aria-hidden="true" />
-        <input type="search" value={filter} onChange={(event) => setFilter(event.currentTarget.value)}
-          placeholder="Filter shortcuts" aria-label="Filter shortcuts" autoComplete="off" spellCheck={false} />
-      </label>
+    <div className="shortcut-settings" data-testid="shortcut-settings">
+      <header className="shortcut-settings-header">
+        <div className="settings-group-header">
+          <h2 id="keyboard-title">Keyboard shortcuts</h2>
+          {anyOverridden && <button ref={resetAllButton} type="button" className="secondary-button" disabled={saving}
+            onClick={() => setResettingAll(true)}>Reset all</button>}
+        </div>
+        <p className="muted">Click a shortcut, then press the new keys. Each app can reuse a key that another app uses,
+          because a shortcut only works while its app is open.</p>
+        <p className="shortcut-keyboard-note" data-testid="shortcut-keyboard-note">
+          <Keyboard size={16} aria-hidden="true" />Changing a shortcut needs a keyboard. Connect one, then tap a shortcut and press the new keys.
+        </p>
+        <label className="shortcut-filter">
+          <Search size={15} aria-hidden="true" />
+          <input type="search" value={filter} onChange={(event) => setFilter(event.currentTarget.value)}
+            placeholder="Filter shortcuts" aria-label="Filter shortcuts" autoComplete="off" spellCheck={false} />
+        </label>
+      </header>
       {groups.length === 0 && <p className="muted" role="status">No shortcuts match “{filter.trim()}”.</p>}
-      {groups.map(({ scope, entries }) => (
-        <table key={scope} className="shortcut-table" aria-label={groupNames[scope]}>
-          <caption>{groupNames[scope]}</caption>
-          <tbody>
-            {entries.map((entry) => {
-              const listening = recording?.id === entry.id;
-              const error = errors[entry.id];
-              return <tr key={entry.id} data-testid={'shortcut-' + entry.id}>
-                <th scope="row">
-                  <span>{entry.label}</span>
-                  <small className="muted">{entry.description}</small>
-                  {error && <small role="alert" className="inline-error shortcut-error">{error}</small>}
-                </th>
-                <td className="shortcut-keys-cell">
-                  {/* Never disabled while saving, so keyboard focus stays on the row. */}
-                  <button type="button" className="shortcut-keys" data-listening={listening || undefined} aria-disabled={saving || undefined}
-                    aria-label={listening ? `Recording a shortcut for ${entry.label}. Press the keys, or Escape to cancel.`
-                      : `Change shortcut for ${entry.label}, now ${keyChipText(entry.binding)}`}
-                    onClick={() => {
-                      if (saving) return;
-                      window.clearTimeout(timer.current);
-                      setErrors((all) => ({ ...all, [entry.id]: undefined }));
-                      if (!listening) refreshKeyboardLayout();
-                      setRecording(listening ? undefined : { id: entry.id });
-                    }}
-                    onBlur={() => { if (listening) stopRecording(); }}
-                    onKeyDown={(event) => { if (listening) record(entry, event); }}>
-                    {listening
-                      ? recording.first
-                        ? <><KeyChips binding={recording.first} /><span className="shortcut-listening">then… · Enter for one key</span></>
-                        : <span className="shortcut-listening">Press keys · Esc to cancel</span>
-                      : <KeyChips binding={entry.binding} />}
-                  </button>
-                </td>
-                <td className="shortcut-reset-cell">
-                  {overridden(entry.id) && <button type="button" className="icon-button" disabled={saving}
-                    aria-label={`Reset ${entry.label} to ${keyChipText(shortcuts.find(({ id }) => id === entry.id)!.binding)}`}
-                    title="Reset to default" onClick={(event) => {
-                      // The button goes away once the default is back, so keep focus on the row's keys.
-                      event.currentTarget.closest('tr')?.querySelector<HTMLButtonElement>('.shortcut-keys')?.focus();
-                      void change(entry, undefined);
-                    }}>
-                    <RotateCcw size={15} aria-hidden="true" />
-                  </button>}
-                </td>
-              </tr>;
-            })}
-          </tbody>
-        </table>
-      ))}
+      {generalGroups.length > 0 && (
+        <section className="settings-group shortcut-group" aria-labelledby="shortcuts-general-title">
+          <h3 id="shortcuts-general-title" className="shortcut-group-title">General</h3>
+          {generalGroups.map(({ scope, entries }) => renderTable(scope, entries, false))}
+        </section>
+      )}
+      {appGroups.map(({ scope, entries }) => {
+        const Icon = appIcons[scope];
+        const titleID = `shortcuts-${scope.toLowerCase()}-title`;
+        return (
+          <section key={scope} className="settings-group shortcut-group" aria-labelledby={titleID}>
+            <div className="shortcut-group-header">
+              <Icon size={17} aria-hidden="true" />
+              <h3 id={titleID} className="shortcut-group-title">{groupNames[scope]}</h3>
+            </div>
+            {renderTable(scope, entries, true)}
+          </section>
+        );
+      })}
       {resettingAll && <ConfirmDialog title="Reset all shortcuts?" confirmLabel="Reset all"
         message="Every shortcut goes back to its default keys." pending={saving}
         onConfirm={async () => {
@@ -213,6 +259,6 @@ export function ShortcutSettings({ userID }: { userID: string }) {
           if (await save({})) showToast({ message: 'All shortcuts are back to their defaults' });
         }}
         close={() => { setResettingAll(false); resetAllButton.current?.focus(); }} />}
-    </section>
+    </div>
   );
 }

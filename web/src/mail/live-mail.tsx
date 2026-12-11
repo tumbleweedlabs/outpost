@@ -27,7 +27,7 @@ export function MailLiveHost({ userID }: { userID: string }) {
     () => (accounts && folders ? allInboxesUnread(accounts, folders) : undefined),
     [accounts, folders],
   );
-  const badgeMode = prefs?.mail_badge_mode ?? 'count';
+  const badgeMode = prefs?.badge_mode ?? 'dot';
   // Which accounts feed All Inboxes. When this changes, mail already in an
   // account that joins is not new, so notifications start over from it.
   const allInboxesAccounts = useMemo(

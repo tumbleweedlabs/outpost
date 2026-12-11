@@ -33,6 +33,50 @@ func recurrenceWall(prop *ical.Prop) (time.Time, error) {
 	return time.Parse("20060102T150405", strings.TrimSuffix(prop.Value, "Z"))
 }
 
+// ValidateRecurrenceRuleShape checks a RecurrenceRule's frequency, interval,
+// weekdays, monthly mode, count, and until format without requiring a start
+// date. Used when saving drafts before the full series is built.
+func ValidateRecurrenceRuleShape(r RecurrenceRule) error {
+	invalid := errors.New("enter a valid recurrence interval, pattern, and end")
+	if r.Interval < 0 || r.Interval > 999 || r.Count < 0 || r.Count > 10000 ||
+		(r.Count > 0 && r.Until != "") {
+		return invalid
+	}
+	frequency := strings.ToUpper(strings.TrimSpace(r.Frequency))
+	switch frequency {
+	case "NONE":
+		if r.Interval != 0 || len(r.Weekdays) != 0 || r.MonthlyBy != "" || r.Count != 0 || r.Until != "" {
+			return invalid
+		}
+		return nil
+	case "DAILY", "WEEKLY", "MONTHLY", "YEARLY":
+	default:
+		return invalid
+	}
+	if len(r.Weekdays) > 0 {
+		if frequency != "DAILY" && frequency != "WEEKLY" {
+			return invalid
+		}
+		days := make(map[string]bool, len(r.Weekdays))
+		for _, day := range r.Weekdays {
+			if !slices.Contains(weekdayCodes[:], day) || days[day] {
+				return invalid
+			}
+			days[day] = true
+		}
+	}
+	if r.MonthlyBy != "" && (frequency != "MONTHLY" || (r.MonthlyBy != "date" && r.MonthlyBy != "weekday")) {
+		return invalid
+	}
+	if r.Until != "" {
+		last, err := time.Parse(time.DateOnly, r.Until)
+		if err != nil || last.Year() < 1 {
+			return errors.New("enter a valid recurrence end date (YYYY-MM-DD)")
+		}
+	}
+	return nil
+}
+
 func (r RecurrenceRule) encode(cal *ical.Calendar, start *ical.Prop) (string, error) {
 	invalid := errors.New("enter a valid recurrence interval, pattern, and end")
 	wall, err := recurrenceWall(start)

@@ -166,6 +166,70 @@ test('supports two-level Settings switches and sidebar visibility toggles for Bi
   await expect(birthdayEntry).toBeVisible();
 });
 
+test('controls Birthdays CalDAV exposure under Show Birthdays calendar and preserves state across parent toggles', async ({ page, context, origin }) => {
+  await post(context, origin, '/auth/setup', admin);
+  const book = await post<{ id: string }>(context, origin, '/address-books', { name: 'Family' });
+  await post(context, origin, '/address-books/' + book.id + '/contacts', {
+    first_name: 'Ada',
+    last_name: 'Lovelace',
+    details: [{ kind: 'BDAY', line: -1, label: '', value: '--0314' }],
+  });
+
+  await page.goto('/settings/calendar');
+  const birthdaysSwitch = page.getByRole('switch', { name: 'Show Birthdays calendar', exact: true });
+  const birthdaysDavSwitch = page.getByRole('switch', { name: 'Show on other devices: Birthdays', exact: true });
+  await expect(birthdaysSwitch).toBeEnabled();
+  await expect(birthdaysSwitch).toBeChecked();
+  await expect(birthdaysDavSwitch).toBeEnabled();
+  await expect(birthdaysDavSwitch).toBeChecked();
+
+  const waitPatch = () =>
+    page.waitForResponse((r) => r.url().endsWith('/api/v1/me/preferences') && r.request().method() === 'PATCH' && r.ok());
+
+  // Turning off Birthdays CalDAV persists and hides the Birthdays DAV URL while keeping Birthdays on the web Calendar.
+  let patch = waitPatch();
+  await birthdaysDavSwitch.uncheck();
+  await patch;
+  await expect(page.locator('#calendar-birthdays-dav .saved-mark-text')).toBeVisible();
+  await page.reload();
+  await expect(birthdaysSwitch).toBeEnabled();
+  await expect(birthdaysSwitch).toBeChecked();
+  await expect(birthdaysDavSwitch).toBeEnabled();
+  await expect(birthdaysDavSwitch).not.toBeChecked();
+
+  await page.goto('/calendar?view=agenda&date=2027-03-13');
+  await expect(page.getByRole('button', { name: 'Ada Lovelace’s birthday', exact: true })).toBeVisible();
+
+  await page.goto('/settings/calendar-contacts');
+  const devices = page.getByRole('region', { name: 'Use on other devices' });
+  await devices.getByText('Collection URLs for clients that ask for one').click();
+  await expect(devices.getByRole('textbox', { name: 'Calendar URL for Birthdays' })).toHaveCount(0);
+  await expect(devices.getByRole('textbox', { name: 'Calendar URL for Tasks' })).toBeVisible();
+
+  // Turning off the parent Show Birthdays calendar switch disables the nested switch; turning it back on restores its remembered state.
+  await page.goto('/settings/calendar');
+  await expect(birthdaysSwitch).toBeEnabled();
+  await expect(birthdaysDavSwitch).not.toBeChecked();
+  patch = waitPatch();
+  await birthdaysSwitch.uncheck();
+  await patch;
+  await expect(birthdaysDavSwitch).toBeVisible();
+  await expect(birthdaysDavSwitch).toBeDisabled();
+
+  patch = waitPatch();
+  await birthdaysSwitch.check();
+  await patch;
+  await expect(birthdaysDavSwitch).toBeEnabled();
+  await expect(birthdaysDavSwitch).not.toBeChecked();
+
+  patch = waitPatch();
+  await birthdaysDavSwitch.check();
+  await patch;
+  await page.goto('/settings/calendar-contacts');
+  await devices.getByText('Collection URLs for clients that ask for one').click();
+  await expect(devices.getByRole('textbox', { name: 'Calendar URL for Birthdays' })).toBeVisible();
+});
+
 test('coalesces Contact changes and refreshes Birthdays during the initial read', async ({ page, context, origin }) => {
   await post(context, origin, '/auth/setup', admin);
   const book = await post<{ id: string }>(context, origin, '/address-books', { name: 'Friends' });

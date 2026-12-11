@@ -8,8 +8,14 @@ export type RecurrenceScope = 'occurrence' | 'following' | 'series';
 type CalendarEventPatch = components['schemas']['EditCalendarEventRequest'];
 type EventDocument = components['schemas']['CalendarEventDocument'];
 
-export function getCalendarEvent(id: string, signal?: AbortSignal) {
-  return apiClient.GET('/api/v1/calendar/events/{id}', { params: { path: { id } }, signal }).then(requireData);
+export function getCalendarEvent(id: string, signal?: AbortSignal, recurrenceID?: string) {
+  return apiClient.GET('/api/v1/calendar/events/{id}', {
+    params: {
+      path: { id },
+      ...(recurrenceID ? { query: { recurrence_id: recurrenceID } } : {}),
+    },
+    signal,
+  }).then(requireData);
 }
 
 export function patchCalendarEvent({ id, etag }: Pick<CalendarEvent, 'id' | 'etag'>,

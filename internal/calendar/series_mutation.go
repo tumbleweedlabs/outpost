@@ -10,8 +10,9 @@ import (
 )
 
 var (
-	ErrOccurrenceNotFound = errors.New("this occurrence is no longer in the series")
-	ErrSeriesSplit        = errors.New("this recurrence cannot be changed at the selected scope without changing other dates")
+	ErrOccurrenceNotFound    = errors.New("this occurrence is no longer in the series")
+	ErrSeriesSplit           = errors.New("this recurrence cannot be changed at the selected scope without changing other dates")
+	ErrDeleteStandaloneEvent = errors.New("delete the whole event when removing its only occurrence")
 )
 
 // ChangeOccurrence updates the original calendar object with a detached event
@@ -30,6 +31,12 @@ func ChangeOccurrence(ctx context.Context, raw, key string, fields *Fields) (Pay
 		base = appendEventComponents(base, continued)
 	}
 	if fields == nil {
+		if s.master.event.Component == nil {
+			if len(s.exceptions) <= 1 {
+				return Payload{}, ErrDeleteStandaloneEvent
+			}
+			return Inspect(base)
+		}
 		exdate, err := s.identity(ical.PropExceptionDates, s.pivot)
 		if err != nil {
 			return Payload{}, err
@@ -42,14 +49,16 @@ func ChangeOccurrence(ctx context.Context, raw, key string, fields *Fields) (Pay
 	if fields.Recurrence != nil {
 		return Payload{}, errors.New("change recurrence at the series scope")
 	}
-	rid, err := s.identity(ical.PropRecurrenceID, s.pivot)
-	if err != nil {
-		return Payload{}, err
-	}
+	var rid string
 	if s.exact != nil {
 		prop := *s.exact.event.Props.Get(ical.PropRecurrenceID)
 		prop.Params = copyDateParams(prop.Params, "RANGE")
 		rid = propertyLine(prop)
+	} else {
+		rid, err = s.identity(ical.PropRecurrenceID, s.pivot)
+		if err != nil {
+			return Payload{}, err
+		}
 	}
 
 	source := s.master
@@ -107,7 +116,8 @@ func readSeriesSelection(ctx context.Context, raw, key string) (*seriesSelection
 	if err != nil {
 		return nil, err
 	}
-	if !payload.Recurring || cancelled(master) || key == "" {
+	hasMaster := master.Component != nil && master.Props.Get(ical.PropRecurrenceID) == nil
+	if !payload.Recurring || (hasMaster && cancelled(master)) || key == "" {
 		return nil, ErrOccurrenceNotFound
 	}
 	through, err := recurrenceKeyTime(key)
@@ -133,12 +143,14 @@ func readSeriesSelection(ctx context.Context, raw, key string) (*seriesSelection
 			}
 		}
 	}
-	s.includeScheduleDates(master)
-	startProp := master.Props.Get(ical.PropDateTimeStart)
-	s.clock = s.clocks.forProperty(startProp)
-	s.anchor, err = s.clocks.parse(startProp)
-	if err != nil {
-		return nil, err
+	if hasMaster {
+		s.includeScheduleDates(master)
+		startProp := master.Props.Get(ical.PropDateTimeStart)
+		s.clock = s.clocks.forProperty(startProp)
+		s.anchor, err = s.clocks.parse(startProp)
+		if err != nil {
+			return nil, err
+		}
 	}
 	if s.pivot, err = s.findOccurrence(ctx, key, through.AddDate(0, 0, 2)); err != nil {
 		return nil, err
@@ -200,6 +212,9 @@ func (s *seriesSelection) findOccurrence(ctx context.Context, key string, throug
 			s.inherited = s.exceptionComponent(inherited.event)
 		}
 		return override.id, nil
+	}
+	if s.master.event.Component == nil {
+		return occurrenceDate{}, ErrOccurrenceNotFound
 	}
 
 	var pivot occurrenceDate
@@ -366,11 +381,15 @@ func calendarComponents(raw, name string) []eventComponent {
 }
 
 func (s *seriesSelection) object(events string) string {
+	target := s.master.start
+	if s.master.event.Component == nil && s.exact != nil {
+		target = s.exact.start
+	}
 	var raw strings.Builder
 	copied := 0
 	for _, part := range calendarComponents(s.raw, ical.CompEvent) {
 		raw.WriteString(s.raw[copied:part.start])
-		if part.start == s.master.start {
+		if part.start == target {
 			raw.WriteString(events)
 		}
 		copied = part.end

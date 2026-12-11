@@ -7,6 +7,7 @@ import { apiClient } from '../api/client';
 import { requireData } from '../api/result';
 import type { components } from '../api/schema';
 import { formatSize } from '../drive/views';
+import { formatTime, useDateTimePreferences } from '../lib/date-time';
 import type { ConnectionStatus } from '../realtime/events';
 import { startAdminEventStream } from './events';
 import './system.css';
@@ -463,12 +464,6 @@ function healthPresentation(status?: SystemOverview['status']) {
   }
 }
 
-function formatClockTime(iso: string): string {
-  const date = new Date(iso);
-  if (Number.isNaN(date.getTime())) return iso;
-  return date.toTimeString().slice(0, 8);
-}
-
 function isScheduledBackupStatus(value: unknown): boolean {
   if (!value || typeof value !== 'object') return false;
   const obj = value as Record<string, unknown>;
@@ -491,6 +486,7 @@ function isSystemOverview(value: unknown): value is SystemOverview {
 }
 
 export function AdminSystem({ userID }: { userID: string }) {
+  const dateTimePrefs = useDateTimePreferences(userID);
   const queryClient = useQueryClient();
   const overviewQueryKey = useMemo(() => ['admin', 'system', 'overview', userID] as const, [userID]);
   const overviewQuery = useQuery({
@@ -812,8 +808,8 @@ export function AdminSystem({ userID }: { userID: string }) {
             {readings.length === 0
               ? 'Monitoring history is empty after a restart — readings are kept in memory only (up to 24 hours) and never written to the database.'
               : readings.length === 1
-                ? `Monitoring history lives in memory only and starts empty after a restart. Showing the start-up reading${readingsStartedAt ? ` from ${formatClockTime(readingsStartedAt)}` : ''}; a new reading arrives every minute.`
-                : `Monitoring history lives in memory only (up to 24 hours, resets on restart). ${readings.length.toLocaleString()} samples collected${readingsStartedAt ? ` since ${formatClockTime(readingsStartedAt)}` : ''}.`}
+                ? `Monitoring history lives in memory only and starts empty after a restart. Showing the start-up reading${readingsStartedAt ? ` from ${formatTime(readingsStartedAt, dateTimePrefs, { seconds: true }) || readingsStartedAt}` : ''}; a new reading arrives every minute.`
+                : `Monitoring history lives in memory only (up to 24 hours, resets on restart). ${readings.length.toLocaleString()} samples collected${readingsStartedAt ? ` since ${formatTime(readingsStartedAt, dateTimePrefs, { seconds: true }) || readingsStartedAt}` : ''}.`}
           </span>
         </p>
 

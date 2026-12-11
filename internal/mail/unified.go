@@ -66,8 +66,7 @@ type conversationHead struct {
 
 // listMessageRows returns up to pageSize messages of a folder or view, newest
 // first (or pinned first in Inbox and All Inboxes), after the filter's cursor.
-func (s *Service) listMessageRows(ctx context.Context, workspaceID string, f messageFilter, pageSize int64) ([]sqlcgen.MailMessage, error) {
-	q := s.store.Queries()
+func (s *Service) listMessageRows(ctx context.Context, q *sqlcgen.Queries, workspaceID string, f messageFilter, pageSize int64) ([]sqlcgen.MailMessage, error) {
 	if f.folderID != "" {
 		if f.pinnedFirst() {
 			beforePin, beforeAt, beforeID := f.beforePinned()

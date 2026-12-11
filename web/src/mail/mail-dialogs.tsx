@@ -1,12 +1,18 @@
-import type { ReactNode, RefObject } from 'react';
+import { lazy, Suspense, type ReactNode, type RefObject } from 'react';
 import { ConfirmDialog } from '../components/ui/confirm-dialog';
+import { showToast } from '../components/ui/toast';
 import { FolderDialog, MoveFolderPicker, type FolderDialogState } from './folder-manage';
 import { rowNoun, sharedFolderRole } from './mail-list-rows';
+import type { MailRuleInitialDraft } from './rule-dialog';
 import { SnoozePickerDialog } from './snooze/snooze-menu';
 import { MailSourceDialog } from './source-dialog';
 import type { MailReadingController } from './use-mail-reading';
 import type { MailTriageController } from './use-mail-triage';
 import type { MailViewData } from './use-mail-view-data';
+
+const MailRuleDialog = lazy(() =>
+  import('./rule-dialog').then((mod) => ({ default: mod.MailRuleDialog })),
+);
 
 interface MailDialogsProps {
   userID: string;
@@ -16,6 +22,8 @@ interface MailDialogsProps {
   taskPickerDialog: ReactNode;
   folderDialog: FolderDialogState | null;
   onCloseFolderDialog: () => void;
+  ruleDialog: { key: number; initial: MailRuleInitialDraft } | null;
+  onCloseRuleDialog: () => void;
   listPaneRef: RefObject<HTMLElement | null>;
   onClearSelectionAndReader: () => void;
 }
@@ -28,6 +36,8 @@ export function MailDialogs({
   taskPickerDialog,
   folderDialog,
   onCloseFolderDialog,
+  ruleDialog,
+  onCloseRuleDialog,
   listPaneRef,
   onClearSelectionAndReader,
 }: MailDialogsProps) {
@@ -119,6 +129,19 @@ export function MailDialogs({
           }}
           close={() => triage.setConfirmDelete(null)}
         />
+      )}
+      {ruleDialog && (
+        <Suspense fallback={null}>
+          <MailRuleDialog
+            key={ruleDialog.key}
+            userID={userID}
+            initial={ruleDialog.initial}
+            close={onCloseRuleDialog}
+            onSaved={(created) => {
+              showToast({ message: `Created rule "${created.name}"` });
+            }}
+          />
+        </Suspense>
       )}
     </>
   );

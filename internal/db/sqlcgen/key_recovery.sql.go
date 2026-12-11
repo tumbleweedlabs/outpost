@@ -7,6 +7,7 @@ package sqlcgen
 
 import (
 	"context"
+	"database/sql"
 )
 
 const clearAllOAuthRetryEnvelopes = `-- name: ClearAllOAuthRetryEnvelopes :exec
@@ -65,6 +66,18 @@ DELETE FROM oidc_sessions
 func (q *Queries) DeleteOIDCLogoutHints(ctx context.Context) error {
 	_, err := q.db.ExecContext(ctx, deleteOIDCLogoutHints)
 	return err
+}
+
+const deleteS3InviteStorageAssignments = `-- name: DeleteS3InviteStorageAssignments :execrows
+DELETE FROM invite_storage_assignments WHERE backend = 's3'
+`
+
+func (q *Queries) DeleteS3InviteStorageAssignments(ctx context.Context) (int64, error) {
+	result, err := q.db.ExecContext(ctx, deleteS3InviteStorageAssignments)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
 }
 
 const invalidateWorkspaceIdempotencyResponses = `-- name: InvalidateWorkspaceIdempotencyResponses :exec
@@ -165,4 +178,26 @@ func (q *Queries) ListUsersMissingDEK(ctx context.Context) ([]string, error) {
 		return nil, err
 	}
 	return items, nil
+}
+
+const revokePendingS3InvitesForRecovery = `-- name: RevokePendingS3InvitesForRecovery :execrows
+UPDATE invites
+SET revoked_at = ?
+WHERE used_at IS NULL
+  AND revoked_at IS NULL
+  AND expires_at > ?2
+  AND id IN (SELECT invite_id FROM invite_storage_assignments WHERE backend = 's3')
+`
+
+type RevokePendingS3InvitesForRecoveryParams struct {
+	RevokedAt sql.NullString `json:"revoked_at"`
+	Now       string         `json:"now"`
+}
+
+func (q *Queries) RevokePendingS3InvitesForRecovery(ctx context.Context, arg RevokePendingS3InvitesForRecoveryParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, revokePendingS3InvitesForRecovery, arg.RevokedAt, arg.Now)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
 }

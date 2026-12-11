@@ -901,3 +901,60 @@ describe('Tasks Pillar shortcuts (Stories 4, 42, 44)', () => {
     expect(destructiveShortcutActions.has('tasks.snooze')).toBe(false);
   });
 });
+
+describe('Pillar switcher shortcut (nav.switchPillar)', () => {
+  it('registers nav.switchPillar in Navigation with Backquote physical-key fallback and keeps Tab reserved', () => {
+    const entry = shortcuts.find((item) => item.id === 'nav.switchPillar');
+    expect(entry).toEqual({
+      id: 'nav.switchPillar',
+      label: 'Switch app',
+      scope: 'Navigation',
+      description: 'Cycle recently visited apps (hold Shift to go backward)',
+      binding: 'ctrl+`',
+    });
+    expect(validateBindings({})).toEqual({});
+
+    // Tab remains reserved so user-recorded shortcuts never trap keyboard focus traversal.
+    for (const tabBinding of ['tab', 'shift+tab', 'ctrl+tab', 'ctrl+shift+tab']) {
+      expect(validateBindings({ 'nav.switchPillar': tabBinding })['nav.switchPillar']).toMatch(/browser or system/i);
+    }
+
+    const matcher = createShortcutMatcher(shortcuts, 'Email');
+    // US layout Ctrl+` matches directly.
+    expect(matcher.press(keyboardStrokes(keyPress('`', 'Backquote', { ctrl: true })), 0)).toEqual({ action: 'nav.switchPillar' });
+
+    // German layout: Backquote prints ^ (Dead).
+    const german = layout({ Backquote: '^' });
+    expect(keyboardStrokes(keyPress('Dead', 'Backquote', { ctrl: true }), german)).toEqual(['ctrl+dead', 'ctrl+`']);
+    expect(matcher.press(keyboardStrokes(keyPress('Dead', 'Backquote', { ctrl: true }), german), 1)).toEqual({ action: 'nav.switchPillar' });
+    expect(recordedKeyboardStroke(keyPress('Dead', 'Backquote', { ctrl: true }), german)).toBe('ctrl+`');
+
+    // French AZERTY layout: Backquote prints ².
+    const french = layout({ Backquote: '²' });
+    expect(keyboardStrokes(keyPress('²', 'Backquote', { ctrl: true }), french)).toEqual(['ctrl+²', 'ctrl+`']);
+    expect(matcher.press(keyboardStrokes(keyPress('²', 'Backquote', { ctrl: true }), french), 2)).toEqual({ action: 'nav.switchPillar' });
+
+    // AltGraph and Shift+Ctrl+Backquote (~) do not falsely match `ctrl+` in the base matcher.
+    expect(keyboardStrokes(keyPress('²', 'Backquote', { ctrl: true, alt: true, altGraph: true }), french)).toEqual(['ctrl+alt+²']);
+    expect(matcher.press(keyboardStrokes(keyPress('²', 'Backquote', { ctrl: true, alt: true, altGraph: true }), french), 3)).toBeNull();
+    expect(keyboardStrokes(keyPress('~', 'Backquote', { ctrl: true, shift: true }))).toEqual(['ctrl+~']);
+    expect(matcher.press(keyboardStrokes(keyPress('~', 'Backquote', { ctrl: true, shift: true })), 4)).toBeNull();
+
+    // Two-key chord overrides for nav.switchPillar flow through the shared coordinator
+    // (single-stroke nav.switchPillar text/<select> handling is covered in pillar-switcher.test.ts).
+    const chordDefs = configuredShortcuts({ 'nav.switchPillar': 'g p' });
+    const coordinator = createShortcutCoordinator();
+    const fired: ShortcutActionId[] = [];
+    const unregister = coordinator.register({
+      order: 1,
+      definitions: chordDefs,
+      activePillar: 'Notes',
+      onAction: (action) => fired.push(action),
+    });
+    expect(coordinator.dispatch('g', 10, 'text')).toBe(false);
+    expect(coordinator.dispatch('g', 20, 'select')).toBe(true);
+    expect(coordinator.dispatch('p', 30, 'select')).toBe(true);
+    expect(fired).toEqual(['nav.switchPillar']);
+    unregister();
+  });
+});

@@ -8,12 +8,29 @@
     background: var(--bg-subtle);
   }
 
+  /* Surface style adaptations (Inset & Cards, Inset & Flat, Flat Architectural). */
+  :root[data-surface="inset"] .mail-invite-card {
+    border-radius: 0.5rem;
+    background: var(--bg-subtle);
+  }
+
+  :root[data-surface="hybrid"] .mail-invite-card {
+    border-radius: 0.375rem;
+    background: var(--bg-subtle);
+  }
+
+  :root[data-surface="flat"] .mail-invite-card {
+    border-radius: 0.25rem;
+    background: var(--bg-chrome);
+  }
+
   .mail-invite-header {
     @apply flex items-start gap-2.5;
     color: var(--accent);
   }
 
-  .mail-invite-card[data-method="cancel"] .mail-invite-header {
+  .mail-invite-card[data-method="cancel"] .mail-invite-header,
+  .mail-invite-card[data-method="declinecounter"] .mail-invite-header {
     color: var(--text-secondary);
   }
 
@@ -21,9 +38,20 @@
     @apply grid min-w-0 gap-0.5;
   }
 
+  .mail-invite-kind-row {
+    @apply flex flex-wrap items-center gap-1.5;
+  }
+
   .mail-invite-kind {
     @apply m-0 text-xs font-semibold;
     color: var(--text-secondary);
+  }
+
+  .mail-invite-occurrence {
+    @apply inline-flex items-center rounded-full px-2 py-0.5 text-[0.6875rem] leading-tight font-medium whitespace-nowrap;
+    background: var(--accent-soft);
+    color: var(--accent-text);
+    border: 1px solid var(--selection-border);
   }
 
   .mail-invite-title h3 {
@@ -48,6 +76,43 @@
 
   .mail-invite-details dd {
     @apply m-0 min-w-0;
+    overflow-wrap: anywhere;
+  }
+
+  .mail-invite-original-time {
+    color: var(--text-secondary);
+  }
+
+  .mail-invite-original-time[data-superseded="true"] time {
+    text-decoration: line-through;
+  }
+
+  .mail-invite-proposed-time {
+    @apply font-semibold;
+    color: var(--text-primary);
+  }
+
+  .mail-invite-comment {
+    @apply grid gap-1 rounded-md px-3 py-2 text-sm;
+    border: 1px solid var(--border-hairline);
+    border-inline-start: 3px solid var(--border-strong);
+    background: var(--bg-canvas);
+  }
+
+  :root[data-surface="flat"] .mail-invite-comment {
+    border-radius: 0.25rem;
+    background: var(--bg-elevated);
+  }
+
+  .mail-invite-comment-label {
+    @apply m-0 text-xs font-semibold;
+    color: var(--text-secondary);
+  }
+
+  .mail-invite-comment-body {
+    @apply m-0 text-sm;
+    color: var(--text-primary);
+    white-space: pre-wrap;
     overflow-wrap: anywhere;
   }
 
@@ -86,6 +151,49 @@
   .mail-invite-saved svg {
     flex: none;
     margin-block-start: 0.2em;
+  }
+
+  .mail-invite-auto-applied {
+    @apply m-0 inline-flex w-fit max-w-full items-start gap-1.5 rounded-md px-2.5 py-1 text-xs font-semibold;
+    border: 1px solid color-mix(in oklab, var(--status-ok) 28%, transparent);
+    background: color-mix(in oklab, var(--status-ok) 12%, transparent);
+    color: var(--status-ok);
+  }
+
+  :root[data-surface="inset"] .mail-invite-auto-applied {
+    border-radius: 0.5rem;
+  }
+
+  :root[data-surface="hybrid"] .mail-invite-auto-applied {
+    border-radius: 0.375rem;
+  }
+
+  :root[data-surface="flat"] .mail-invite-auto-applied {
+    border-radius: 0.25rem;
+  }
+
+  .mail-invite-auto-applied svg {
+    flex: none;
+    margin-block-start: 0.125em;
+  }
+
+  .mail-invite-counter-decision {
+    @apply m-0 inline-flex w-fit items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-semibold;
+    border: 1px solid var(--border-hairline);
+    background: var(--bg-elevated);
+    color: var(--text-secondary);
+  }
+
+  .mail-invite-counter-decision[data-decision="accepted"] {
+    background: color-mix(in oklab, var(--status-ok) 12%, transparent);
+    border-color: color-mix(in oklab, var(--status-ok) 28%, transparent);
+    color: var(--status-ok);
+  }
+
+  .mail-invite-counter-decision[data-decision="declined"] {
+    background: color-mix(in oklab, var(--text-secondary) 10%, transparent);
+    border-color: var(--border-hairline);
+    color: var(--text-secondary);
   }
 
   .mail-invite-changes {
@@ -134,14 +242,15 @@
   }
 
   .mail-invite-respond {
-    @apply grid gap-1.5;
+    @apply grid gap-2;
   }
 
   .mail-invite-actions {
     @apply flex flex-wrap items-center gap-2;
   }
 
-  .mail-invite-actions button[aria-pressed="true"] {
+  .mail-invite-actions button[aria-pressed="true"],
+  .mail-invite-actions button[aria-expanded="true"] {
     border-color: var(--accent);
     background: var(--accent-soft);
     color: var(--text-primary);
@@ -152,12 +261,76 @@
     cursor: progress;
   }
 
+  .mail-invite-actions button[aria-disabled="true"][data-blocked="true"] {
+    opacity: 0.55;
+    cursor: not-allowed;
+  }
+
+  .mail-invite-decline-form {
+    @apply grid min-w-0 gap-2.5 rounded-md p-3;
+    border: 1px solid var(--border-hairline);
+    background: var(--bg-canvas);
+  }
+
+  :root[data-surface="inset"] .mail-invite-decline-form {
+    border-radius: 0.5rem;
+  }
+
+  :root[data-surface="hybrid"] .mail-invite-decline-form {
+    border-radius: 0.375rem;
+  }
+
+  :root[data-surface="flat"] .mail-invite-decline-form {
+    border-radius: 0.25rem;
+    background: var(--bg-elevated);
+  }
+
+  .mail-invite-decline-heading {
+    @apply m-0 text-xs font-semibold;
+    color: var(--text-primary);
+  }
+
+  .mail-invite-decline-field {
+    @apply grid min-w-0 gap-1;
+  }
+
+  .mail-invite-decline-field > label {
+    @apply text-xs font-medium;
+    color: var(--text-secondary);
+  }
+
+  .mail-invite-decline-field > textarea {
+    @apply w-full min-w-0 rounded-md px-2 py-1.5 text-sm;
+    border: 1px solid var(--border-hairline);
+    background: var(--bg-elevated);
+    color: var(--text-primary);
+    resize: vertical;
+  }
+
+  :root[data-surface="flat"] .mail-invite-decline-field > textarea {
+    border-radius: 0.25rem;
+  }
+
   .mail-invite-note {
     @apply m-0 text-xs;
   }
 
+  .mail-invite-status {
+    @apply font-medium;
+    color: var(--status-ok);
+  }
+
   @media (forced-colors: active) {
-    .mail-invite-actions button[aria-pressed="true"] {
+    .mail-invite-occurrence,
+    .mail-invite-comment,
+    .mail-invite-auto-applied,
+    .mail-invite-counter-decision,
+    .mail-invite-decline-form,
+    .mail-invite-decline-field > textarea {
+      border-color: CanvasText;
+    }
+    .mail-invite-actions button[aria-pressed="true"],
+    .mail-invite-actions button[aria-expanded="true"] {
       border-color: Highlight;
     }
   }
