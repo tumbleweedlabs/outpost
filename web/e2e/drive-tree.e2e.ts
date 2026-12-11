@@ -515,4 +515,83 @@ test.describe('Drive sidebar folder tree', () => {
     await expect(readOnlyMenu.getByRole('menuitem', { name: 'Move to…', exact: true })).toHaveCount(0);
     await expect(readOnlyMenu.getByRole('menuitem', { name: 'Move to Trash', exact: true })).toHaveCount(0);
   });
+
+  test('auto-loads expanded folder tree branches on scroll without eagerly fetching collapsed folders and recovers via Try again', async ({ page, context, origin, dataDir }) => {
+    const rootDir = join(dataDir, 'storage', 'users', 'drive-smoke');
+    for (let i = 1; i <= 55; i++) {
+      await mkdir(join(rootDir, 'Files', `Subfolder ${String(i).padStart(2, '0')}`), { recursive: true });
+    }
+    await mkdir(join(rootDir, 'Music', 'HiddenUnexpanded'), { recursive: true });
+
+    await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
+    await post(context, origin, '/drive/rescan');
+
+    const rootListing = await context.request.get(origin + '/api/v1/drive/items', { params: { folders_only: 'true' } });
+    const rootFolders = ((await rootListing.json()).items as { id: string; name: string }[]);
+    const filesID = rootFolders.find(({ name }) => name === 'Files')!.id;
+    const musicID = rootFolders.find(({ name }) => name === 'Music')!.id;
+    await expect.poll(async () => {
+      const searchRes = await context.request.get(origin + '/api/v1/drive/search', { params: { q: 'Subfolder', type: 'folder' } });
+      if (!searchRes.ok()) return 0;
+      return ((await searchRes.json()) as { total_count: number }).total_count;
+    }).toBe(55);
+    await expect.poll(async () => {
+      const musicRes = await context.request.get(origin + '/api/v1/drive/items', { params: { parent_id: musicID, folders_only: 'true' } });
+      if (!musicRes.ok()) return false;
+      return ((await musicRes.json()).items as { name: string }[]).some(({ name }) => name === 'HiddenUnexpanded');
+    }).toBe(true);
+
+    const fetchedParents: Array<string | null> = [];
+    let failFilesPage2 = true;
+    let filesPage2Failures = 0;
+
+    await page.route(
+      (url) => url.pathname === '/api/v1/drive/items' && url.searchParams.get('folders_only') === 'true',
+      async (route) => {
+        const url = new URL(route.request().url());
+        const parentID = url.searchParams.get('parent_id');
+        fetchedParents.push(parentID);
+        if (parentID === filesID && url.searchParams.has('cursor') && failFilesPage2) {
+          filesPage2Failures += 1;
+          await route.fulfill({
+            status: 500,
+            contentType: 'application/problem+json',
+            body: '{"title":"Internal Server Error","status":500}',
+          });
+          return;
+        }
+        await route.continue().catch(() => {});
+      },
+    );
+
+    await page.setViewportSize({ width: 1280, height: 700 });
+    await page.goto('/drive');
+
+    const tree = page.getByTestId('drive-folder-tree');
+    await expect(tree.getByRole('link', { name: 'Files', exact: true })).toBeVisible();
+    await expect(tree.getByRole('button', { name: 'Load more folders' })).toHaveCount(0);
+    // Unexpanded folders are never eagerly fetched.
+    expect(fetchedParents.filter((id) => id !== null)).toEqual([]);
+
+    // Expanding Files loads only page 1 (50 subfolders) and does not fetch page 2 or Music.
+    await tree.getByRole('button', { name: 'Expand Files', exact: true }).click();
+    await expect(tree.getByRole('link', { name: 'Subfolder 01', exact: true })).toBeVisible();
+    await expect(tree.locator('.drive-tree-branch .drive-tree-item')).toHaveCount(50);
+    await expect(tree.getByRole('link', { name: 'Subfolder 55', exact: true })).toHaveCount(0);
+    expect(fetchedParents).not.toContain(musicID);
+    expect(filesPage2Failures).toBe(0);
+
+    // Scrolling the expanded branch end into view triggers page 2, which fails with inline Try again and no retry loop.
+    const branchEnd = tree.getByTestId(`drive-tree-branch-list-end-${filesID}`);
+    await branchEnd.scrollIntoViewIfNeeded();
+    await expect(branchEnd).toContainText('Could not load more folders.');
+    await expect(branchEnd.getByRole('button', { name: 'Try again' })).toBeVisible();
+    expect(filesPage2Failures).toBe(2);
+
+    // Clicking Try again loads the remaining subfolders; Music still stays unexpanded and unfetched.
+    failFilesPage2 = false;
+    await branchEnd.getByRole('button', { name: 'Try again' }).click();
+    await expect(tree.getByRole('link', { name: 'Subfolder 55', exact: true })).toBeVisible();
+    expect(fetchedParents).not.toContain(musicID);
+  });
 });
