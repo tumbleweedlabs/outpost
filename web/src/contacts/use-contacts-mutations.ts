@@ -123,47 +123,6 @@ export function useContactsMutations({
             body: { action: 'delete', contacts: contacts.map(({ id, if_match }) => ({ id, if_match })) },
           }));
         }
-        for (const id of ids) {
-          cache.removeQueries({ queryKey: [...root, 'card', id] });
-          cache.removeQueries({ queryKey: [...root, 'vcard', id] });
-        }
-        void cache.invalidateQueries({ queryKey: [...root, 'list', targetBookID] });
-        void cache.invalidateQueries({ queryKey: [...root, 'search'] });
-        void cache.invalidateQueries({ queryKey: [...root, 'trash'] });
-        void cache.invalidateQueries({ queryKey: ['tasks', userID] });
-        await Promise.all([refreshCounts(), refreshContactGroups(cache, scope)]);
-
-        showToast({
-          message: only ? `Moved ${only.name} to Trash` : `Moved ${selectionLabel(contacts.length)} to Trash`,
-          detail: followingTasksAction === 'delete'
-            ? 'Linked tasks stay in Tasks Trash; Undo restores only the contact.'
-            : undefined,
-          action: {
-            label: 'Undo',
-            run: () => {
-              void (async () => {
-                const outcome = await runBatchedRequests(ids, async (id) => requireData(
-                  await apiClient.POST('/api/v1/contacts/trash/{id}/restore', {
-                    params: { path: { id } },
-                  }),
-                ));
-                await Promise.all([
-                  cache.invalidateQueries({ queryKey: root }),
-                  refreshContactGroups(cache, scope),
-                ]);
-                if (outcome.failed > 0) {
-                  showToast({
-                    tone: 'error',
-                    message: outcome.succeeded > 0
-                      ? `Restored ${outcome.succeeded} of ${ids.length} contacts`
-                      : 'Could not restore contact',
-                    detail: outcome.firstError instanceof Error ? outcome.firstError.message : undefined,
-                  });
-                }
-              })();
-            },
-          },
-        });
       } catch (failure) {
         showToast({
           tone: 'error',
@@ -174,7 +133,50 @@ export function useContactsMutations({
         });
         void cache.invalidateQueries({ queryKey: [...root, 'list', targetBookID] });
         for (const id of ids) void cache.invalidateQueries({ queryKey: [...root, 'card', id] });
+        return;
       }
+
+      for (const id of ids) {
+        cache.removeQueries({ queryKey: [...root, 'card', id] });
+        cache.removeQueries({ queryKey: [...root, 'vcard', id] });
+      }
+      void cache.invalidateQueries({ queryKey: [...root, 'list', targetBookID] });
+      void cache.invalidateQueries({ queryKey: [...root, 'search'] });
+      void cache.invalidateQueries({ queryKey: [...root, 'trash'] });
+      void cache.invalidateQueries({ queryKey: ['tasks', userID] });
+      await Promise.all([refreshCounts(), refreshContactGroups(cache, scope)]).catch(() => {});
+
+      showToast({
+        message: only ? `Moved ${only.name} to Trash` : `Moved ${selectionLabel(contacts.length)} to Trash`,
+        detail: followingTasksAction === 'delete'
+          ? 'Linked tasks stay in Tasks Trash; Undo restores only the contact.'
+          : undefined,
+        action: {
+          label: 'Undo',
+          run: () => {
+            void (async () => {
+              const outcome = await runBatchedRequests(ids, async (id) => requireData(
+                await apiClient.POST('/api/v1/contacts/trash/{id}/restore', {
+                  params: { path: { id } },
+                }),
+              ));
+              await Promise.all([
+                cache.invalidateQueries({ queryKey: root }),
+                refreshContactGroups(cache, scope),
+              ]).catch(() => {});
+              if (outcome.failed > 0) {
+                showToast({
+                  tone: 'error',
+                  message: outcome.succeeded > 0
+                    ? `Restored ${outcome.succeeded} of ${ids.length} contacts`
+                    : 'Could not restore contact',
+                  detail: outcome.firstError instanceof Error ? outcome.firstError.message : undefined,
+                });
+              }
+            })();
+          },
+        },
+      });
     })();
   }
 

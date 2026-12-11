@@ -1177,7 +1177,8 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
     closeForms();
 
     const movesToTrash = !item.scope || item.scope === 'series';
-    if (!movesToTrash) {
+    const sendsCancellations = Boolean(item.sendFrom && item.sendTo?.length);
+    if (!movesToTrash || sendsCancellations) {
       deleteWithUndo(item, async () => {
         client.removeQueries({ queryKey: ['calendar', userID, 'event', item.id] });
         await client.invalidateQueries({ queryKey: ['calendar', userID] });
@@ -1191,44 +1192,39 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
         checkResponse(await apiClient.DELETE('/api/v1/calendar/events/{id}', {
           params: { path: { id: item.id }, query: calendarDeleteQuery(item), header: { 'If-Match': item.etag } },
         }));
-        client.removeQueries({ queryKey: ['calendar', userID, 'event', item.id] });
-        await Promise.all([
-          client.invalidateQueries({ queryKey: ['calendar', userID] }),
-          client.invalidateQueries({ queryKey: ['tasks', userID] }),
-        ]);
-        const sentCancellation = Boolean(item.sendFrom && item.sendTo?.length);
-        const deletedTasks = item.followingTasksAction === 'delete';
-        const detail = sentCancellation && deletedTasks
-          ? 'Cancellation emails were sent and linked tasks moved to Tasks Trash; Undo restores only the event locally.'
-          : sentCancellation
-            ? 'Cancellation emails were sent; Undo restores the event locally.'
-            : deletedTasks
-              ? 'Linked tasks stay in Tasks Trash; Undo restores only the event.'
-              : undefined;
-        showToast({
-          message: item.scope === 'series' ? 'Series moved to Trash' : 'Event moved to Trash',
-          detail,
-          action: {
-            label: 'Undo',
-            run: () => {
-              void restoreTrashMutation.mutateAsync({ eventID: item.id, silent: true }).catch((failure) => {
-                showToast({
-                  message: 'Could not restore the event',
-                  detail: failure instanceof Error ? failure.message : undefined,
-                  tone: 'error',
-                });
-              });
-            },
-          },
-        });
       } catch (failure) {
         showToast({
           message: 'Could not delete the event',
           detail: failure instanceof Error ? failure.message : undefined,
           tone: 'error',
         });
-        await client.invalidateQueries({ queryKey: ['calendar', userID] });
+        await client.invalidateQueries({ queryKey: ['calendar', userID] }).catch(() => {});
+        return;
       }
+      client.removeQueries({ queryKey: ['calendar', userID, 'event', item.id] });
+      await Promise.all([
+        client.invalidateQueries({ queryKey: ['calendar', userID] }),
+        client.invalidateQueries({ queryKey: ['tasks', userID] }),
+      ]).catch(() => {});
+      const deletedTasks = item.followingTasksAction === 'delete';
+      showToast({
+        message: item.scope === 'series' ? 'Series moved to Trash' : 'Event moved to Trash',
+        detail: deletedTasks
+          ? 'Linked tasks stay in Tasks Trash; Undo restores only the event.'
+          : undefined,
+        action: {
+          label: 'Undo',
+          run: () => {
+            void restoreTrashMutation.mutateAsync({ eventID: item.id, silent: true }).catch((failure) => {
+              showToast({
+                message: 'Could not restore the event',
+                detail: failure instanceof Error ? failure.message : undefined,
+                tone: 'error',
+              });
+            });
+          },
+        },
+      });
     })();
   }
 

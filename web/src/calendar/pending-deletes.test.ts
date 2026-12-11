@@ -268,4 +268,43 @@ describe('Calendar ETag-chaining delete queue', () => {
     expect(calendarDeleteQuery(withDelete)).toEqual({ scope: 'series', following_tasks_action: 'delete' });
     expect(calendarDeleteURL(withDelete)).toBe('/api/v1/calendar/events/evt-3?scope=series&following_tasks_action=delete');
   });
+
+  it('holds cancellation deletes behind Undo with Trash copy so Undo prevents sending cancellation emails', async () => {
+    const shown: ToastOptions[] = [];
+    const coordinator = createHeldDeleteCoordinator({
+      toasts: {
+        show: (opts) => {
+          shown.push(opts);
+          return `t-${shown.length}`;
+        },
+        close: () => {},
+      },
+      target: undefined,
+    });
+    const deleteEvent = vi.fn(async () => {});
+    const queue = createCalendarDeleteQueue({
+      getEventETag: async () => undefined,
+      deleteEvent,
+      deleteEventKeepalive: () => {},
+    });
+
+    deleteWithUndo(
+      { id: 'evt-cancel', etag: '"c1"', sendFrom: 'acc_1', sendTo: ['guest@example.test'] },
+      () => {},
+      coordinator,
+      queue,
+    );
+
+    expect(shown).toHaveLength(1);
+    expect(shown[0]!.message).toBe('Event moved to Trash');
+    expect(shown[0]!.detail).toBe('Cancellation emails send when this closes.');
+    expect(deleteEvent).not.toHaveBeenCalled();
+
+    shown[0]!.action?.run();
+    shown[0]!.onClose?.({ acted: true });
+    await Promise.resolve();
+    expect(deleteEvent).not.toHaveBeenCalled();
+
+    coordinator.dispose();
+  });
 });

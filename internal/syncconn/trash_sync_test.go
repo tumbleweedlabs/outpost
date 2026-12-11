@@ -273,3 +273,162 @@ func TestSyncedCalendarAndContactsTrashOutboxAndDisconnect(t *testing.T) {
 		t.Fatalf("expected trashed event preserved on detach, got %+v err=%v", calTrashAfterDetach.Items, err)
 	}
 }
+
+func TestSyncedTrashRestorePendingDeleteUIDClashAllocatesFreshID(t *testing.T) {
+	t.Parallel()
+	env := newTestEnv(t, nil)
+	ctx := t.Context()
+	wsID := env.workspaceID
+
+	connID := id.MustNew(id.PrefixSyncConnection)
+	calID := id.MustNew(id.PrefixCalendar)
+	calCollID := id.MustNew(id.PrefixSyncCollection)
+	bookID := id.MustNew(id.PrefixAddressBook)
+	bookCollID := id.MustNew(id.PrefixSyncCollection)
+
+	err := env.store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
+		if err := q.CreateSyncConnection(ctx, sqlcgen.CreateSyncConnectionParams{
+			ID: connID, WorkspaceID: wsID, Kind: "caldav",
+		}); err != nil {
+			return err
+		}
+		if _, err := q.CreateCalendar(ctx, sqlcgen.CreateCalendarParams{
+			ID: calID, WorkspaceID: wsID, Slug: "synced-cal-clash", Name: "Synced Cal Clash", Color: "#2563eb",
+		}); err != nil {
+			return err
+		}
+		if _, err := q.DB().ExecContext(ctx, `UPDATE calendars SET sync_connection_id = ? WHERE id = ?`, connID, calID); err != nil {
+			return err
+		}
+		if _, err := q.UpsertDAVCollection(ctx, sqlcgen.UpsertDAVCollectionParams{
+			ID: calCollID, ConnectionID: connID, WorkspaceID: wsID, Pillar: "calendar",
+			Href: "/calendars/alice/clash/", RemoteName: "Synced Cal Clash", RemoteColor: "#2563eb", RemoteWritable: true,
+		}); err != nil {
+			return err
+		}
+		if _, err := q.DB().ExecContext(ctx, `UPDATE dav_collections SET calendar_id = ? WHERE id = ?`, calID, calCollID); err != nil {
+			return err
+		}
+		if _, err := q.CreateAddressBook(ctx, sqlcgen.CreateAddressBookParams{
+			ID: bookID, WorkspaceID: wsID, Name: "Synced Book Clash", Slug: "synced-book-clash",
+		}); err != nil {
+			return err
+		}
+		if _, err := q.DB().ExecContext(ctx, `UPDATE address_books SET sync_connection_id = ? WHERE id = ?`, connID, bookID); err != nil {
+			return err
+		}
+		if _, err := q.UpsertDAVCollection(ctx, sqlcgen.UpsertDAVCollectionParams{
+			ID: bookCollID, ConnectionID: connID, WorkspaceID: wsID, Pillar: "contacts",
+			Href: "/contacts/alice/clash/", RemoteName: "Synced Book Clash", RemoteWritable: true,
+		}); err != nil {
+			return err
+		}
+		_, err := q.DB().ExecContext(ctx, `UPDATE dav_collections SET address_book_id = ? WHERE id = ?`, bookID, bookCollID)
+		return err
+	})
+	if err != nil {
+		t.Fatalf("seed synced collections: %v", err)
+	}
+
+	// 1. Calendar: trash synced event (leaving PushDelete pending), then insert another live event with the same UID.
+	calSummary := "Clash Standup"
+	calStart := "2027-03-20T09:00:00"
+	calEnd := "2027-03-20T10:00:00"
+	var evt sqlcgen.CalendarEvent
+	err = env.store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
+		var err error
+		evt, err = env.cal.CreateEventTx(ctx, q, calendar.OriginProviderMirror(), wsID, calID, "", calendar.Fields{
+			Summary: &calSummary, Start: &calStart, End: &calEnd,
+		})
+		if err != nil {
+			return err
+		}
+		return q.UpsertDAVObject(ctx, sqlcgen.UpsertDAVObjectParams{
+			CollectionID: calCollID, Href: "/calendars/alice/clash/" + evt.ID + ".ics",
+			Etag: `"e-1"`, Kind: "event", EventID: sql.NullString{String: evt.ID, Valid: true},
+		})
+	})
+	if err != nil {
+		t.Fatalf("seed synced event: %v", err)
+	}
+	userCalOrigin := calendar.OriginUser(env.userID, calendar.InvitationOptions{})
+	if err := env.cal.DeleteEvent(ctx, env.principal, userCalOrigin, evt.ID, calendar.CollectionETag(evt.ID, evt.Version), calendar.EventScope{}); err != nil {
+		t.Fatalf("trash synced event: %v", err)
+	}
+	if err := env.store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
+		payload, inspectErr := calendar.Inspect(evt.Ical)
+		if inspectErr != nil {
+			return inspectErr
+		}
+		_, insertErr := env.cal.InsertEventTx(ctx, q, calendar.OriginProviderMirror(), wsID, calID, id.MustNew(id.PrefixEvent), "", payload)
+		return insertErr
+	}); err != nil {
+		t.Fatalf("seed live event taking same UID: %v", err)
+	}
+	restoredEvt, err := env.cal.RestoreTrashEvent(ctx, env.principal, evt.ID)
+	if err != nil {
+		t.Fatalf("restore event with pending delete + UID clash: %v", err)
+	}
+	if restoredEvt.Row.ID == evt.ID || restoredEvt.Row.Uid == evt.Uid {
+		t.Fatalf("expected fresh ID and UID, got (%q,%q) vs (%q,%q)", restoredEvt.Row.ID, restoredEvt.Row.Uid, evt.ID, evt.Uid)
+	}
+	oldCalPush, err := env.store.Queries().GetCollectionPushForEvent(ctx, sqlcgen.GetCollectionPushForEventParams{
+		CollectionID: calCollID, EventID: evt.ID,
+	})
+	if err != nil || oldCalPush.Op != syncconn.PushDelete {
+		t.Fatalf("expected original pending PushDelete preserved for old event ID, got %+v err=%v", oldCalPush, err)
+	}
+	newCalPush, err := env.store.Queries().GetCollectionPushForEvent(ctx, sqlcgen.GetCollectionPushForEventParams{
+		CollectionID: calCollID, EventID: restoredEvt.Row.ID,
+	})
+	if err != nil || newCalPush.Op != syncconn.PushPut || newCalPush.Href == oldCalPush.Href {
+		t.Fatalf("expected separate PushPut at new href for restored event, got %+v err=%v", newCalPush, err)
+	}
+
+	// 2. Contacts: trash synced contact (leaving PushDelete pending), then insert another live contact with the same UID.
+	firstName := "Grace"
+	var cnt sqlcgen.Contact
+	err = env.store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
+		var err error
+		cnt, err = env.contacts.CreateContactTx(ctx, q, contacts.OriginProviderMirror(), wsID, bookID, contacts.Edit{FirstName: &firstName})
+		if err != nil {
+			return err
+		}
+		return q.UpsertDAVCard(ctx, sqlcgen.UpsertDAVCardParams{
+			CollectionID: bookCollID, Href: "/contacts/alice/clash/" + cnt.ID + ".vcf",
+			Etag: `"c-1"`, Kind: syncconn.ItemContact, ContactID: sql.NullString{String: cnt.ID, Valid: true},
+		})
+	})
+	if err != nil {
+		t.Fatalf("seed synced contact: %v", err)
+	}
+	userContactOrigin := contacts.OriginUser(env.userID)
+	if err := env.contacts.DeleteContact(ctx, env.principal, userContactOrigin, cnt.ID, contacts.ContactETag(cnt.ID, cnt.Version)); err != nil {
+		t.Fatalf("trash synced contact: %v", err)
+	}
+	if err := env.store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
+		_, insertErr := env.contacts.InsertContactTx(ctx, q, contacts.OriginProviderMirror(), wsID, bookID, id.MustNew(id.PrefixContact), cnt.Uid, "", cnt.Card)
+		return insertErr
+	}); err != nil {
+		t.Fatalf("seed live contact taking same UID: %v", err)
+	}
+	restoredCnt, err := env.contacts.RestoreTrashContact(ctx, env.principal, userContactOrigin, cnt.ID)
+	if err != nil {
+		t.Fatalf("restore contact with pending delete + UID clash: %v", err)
+	}
+	if restoredCnt.ID == cnt.ID || restoredCnt.Uid == cnt.Uid {
+		t.Fatalf("expected fresh contact ID and UID, got (%q,%q) vs (%q,%q)", restoredCnt.ID, restoredCnt.Uid, cnt.ID, cnt.Uid)
+	}
+	oldCntPush, err := env.store.Queries().GetCollectionPushForItem(ctx, sqlcgen.GetCollectionPushForItemParams{
+		CollectionID: bookCollID, ItemKind: syncconn.ItemContact, ItemID: cnt.ID,
+	})
+	if err != nil || oldCntPush.Op != syncconn.PushDelete {
+		t.Fatalf("expected original pending contact PushDelete preserved, got %+v err=%v", oldCntPush, err)
+	}
+	newCntPush, err := env.store.Queries().GetCollectionPushForItem(ctx, sqlcgen.GetCollectionPushForItemParams{
+		CollectionID: bookCollID, ItemKind: syncconn.ItemContact, ItemID: restoredCnt.ID,
+	})
+	if err != nil || newCntPush.Op != syncconn.PushPut || newCntPush.Href == oldCntPush.Href {
+		t.Fatalf("expected separate contact PushPut at new href, got %+v err=%v", newCntPush, err)
+	}
+}
