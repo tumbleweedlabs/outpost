@@ -1,6 +1,34 @@
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import type { Page } from '@playwright/test';
 import { admin, connectLocalBridgeMailAccount, expect, post, test } from './instance';
+
+async function waitForRecentItem(page: Page, kind: string, id: string) {
+  await expect
+    .poll(() =>
+      page.evaluate(
+        ({ targetKind, targetID }) => {
+          for (let i = 0; i < localStorage.length; i++) {
+            const key = localStorage.key(i);
+            if (!key?.startsWith('outpost.recent.items.')) continue;
+            const raw = localStorage.getItem(key);
+            if (!raw) continue;
+            try {
+              const items = JSON.parse(raw) as Array<{ kind?: string; id?: string }>;
+              if (items.some((item) => item.kind === targetKind && item.id === targetID)) {
+                return true;
+              }
+            } catch {
+              // Ignore malformed storage entries.
+            }
+          }
+          return false;
+        },
+        { targetKind: kind, targetID: id },
+      ),
+    )
+    .toBe(true);
+}
 
 test.describe('Tasks Links picker, recent items, In Trash/Deleted chips & quick-add @/[[', () => {
   test.use({ driveSeed: admin });
@@ -95,6 +123,7 @@ test.describe('Tasks Links picker, recent items, In Trash/Deleted chips & quick-
     // 1. Open the Note first so localStorage MRU (recent-items.ts) records it across Pillars.
     await page.goto(`/notes/${noteID}`);
     await expect(page.locator('.cm-content')).toContainText('Cross-pillar release plan');
+    await waitForRecentItem(page, 'note', noteID);
 
     // 2. Navigate to Tasks and open T-01 in the Task dialog.
     await page.goto('/tasks');
@@ -212,10 +241,16 @@ test.describe('Tasks Links picker, recent items, In Trash/Deleted chips & quick-
     await expect(dialog.getByTestId(`task-link-open-contact-${dana.id}`)).toHaveCount(0);
 
     // Remove the deleted Contact chip via × and verify it stays removed across reload.
+    const removeContactPatch = page.waitForResponse(
+      (res) => res.url().includes(`/api/v1/tasks/${t1.id}`) && res.request().method() === 'PATCH',
+    );
     await dialog.getByTestId(`task-link-remove-contact-${dana.id}`).click();
     await expect(deletedContactRow).toHaveCount(0);
+    expect((await removeContactPatch).ok()).toBe(true);
     await page.reload();
     await expect(dialog).toBeVisible();
+    await expect(dialog.getByTestId('task-dialog-title')).toHaveValue('Prepare launch deck');
+    await expect(dialog.getByTestId(`task-link-file-${fileID}`)).toBeVisible();
     await expect(dialog.getByTestId(`task-link-contact-${dana.id}`)).toHaveCount(0);
     await dialog.getByTestId('task-dialog-close').click();
     await expect(dialog).toBeHidden();
@@ -606,9 +641,12 @@ test.describe('Cross-Pillar Add to Tasks & two-way linked tasks across Calendar,
 
     await page.setViewportSize({ width: 1440, height: 900 });
 
-    // Open T-02 once so recent-items.ts records it as a recently opened Task.
+    // Open T-02 once and wait for its details to load and record into recent-items.ts before leaving.
     await page.goto(`/tasks/${recentTask.ref}`);
-    await expect(page.getByTestId('task-dialog')).toBeVisible();
+    const taskDialog = page.getByTestId('task-dialog');
+    await expect(taskDialog).toBeVisible();
+    await expect(taskDialog.getByTestId('task-dialog-title')).toHaveValue('Quarterly deck review');
+    await waitForRecentItem(page, 'task', recentTask.id);
 
     // 1. NOTES: Add to Tasks -> New task, Add to a task… (Today + Recent empty state, excludes Archived, Undo), live LinkedTasksList.
     await page.goto(`/notes/${noteID}`);
@@ -646,7 +684,6 @@ test.describe('Cross-Pillar Add to Tasks & two-way linked tasks across Calendar,
 
     // Click T-04 to open Task dialog over Notes without navigating away.
     await noteLinked.getByTestId('linked-task-open-T-04').click();
-    const taskDialog = page.getByTestId('task-dialog');
     await expect(taskDialog).toBeVisible();
     await expect(page).toHaveURL(new RegExp(`/notes/${noteID}$`));
     await expect(taskDialog.getByTestId(`task-link-note-${noteID}`)).toContainText('Roadmap');
@@ -666,9 +703,14 @@ test.describe('Cross-Pillar Add to Tasks & two-way linked tasks across Calendar,
 
     const linkToast = page.getByTestId('toast').filter({ hasText: `Linked to ${recentTask.ref}` });
     await expect(linkToast).toBeVisible();
+    const undoLinkPatch = page.waitForResponse(
+      (res) => res.url().includes(`/api/v1/tasks/${recentTask.id}`) && res.request().method() === 'PATCH',
+    );
     await linkToast.getByRole('button', { name: 'Undo' }).click();
+    expect((await undoLinkPatch).ok()).toBe(true);
 
     await page.getByRole('button', { name: 'Note info' }).click();
+    await expect(page.getByTestId('note-linked-tasks').getByTestId('linked-task-row-T-04')).toBeVisible();
     await expect(page.getByTestId('note-linked-tasks').getByTestId(`linked-task-row-${recentTask.ref}`)).toHaveCount(0);
     await page.keyboard.press('Escape');
 
