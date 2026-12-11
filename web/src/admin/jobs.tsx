@@ -7,6 +7,7 @@ import { apiClient } from '../api/client';
 import { APIError, checkResponse, requireData } from '../api/result';
 import type { components } from '../api/schema';
 import { ConfirmDialog } from '../components/ui/confirm-dialog';
+import { ListEnd } from '../components/ui/list-end';
 import { Menu, MenuItem, MenuTrigger } from '../components/ui/menu';
 import type { ConnectionStatus } from '../realtime/events';
 import { startAdminEventStream } from './events';
@@ -637,9 +638,9 @@ export function AdminJobs({ userID }: { userID: string }) {
           )}
         </div>
 
-        <ActionError error={query.error} />
+        {!query.isFetchNextPageError && <ActionError error={query.error} />}
         <ActionError error={actionError} />
-        {query.error && items.length === 0 && (
+        {!query.isFetchNextPageError && query.error && items.length === 0 && (
           <div>
             <button type="button" className="secondary-button" onClick={() => void query.refetch()}>
               Retry loading
@@ -763,14 +764,15 @@ export function AdminJobs({ userID }: { userID: string }) {
               ? 'Loading…'
               : `Showing ${items.length} ${items.length === 1 ? 'job' : 'jobs'}`}
           </span>
-          <button
-            type="button"
-            className="secondary-button"
-            disabled={!query.hasNextPage || query.isFetchingNextPage}
-            onClick={() => void query.fetchNextPage()}
-          >
-            {query.isFetchingNextPage ? 'Loading…' : 'Load more'}
-          </button>
+          {!query.isPending && (
+            <ListEnd
+              list={query}
+              loading="Loading more jobs…"
+              error="Could not load more jobs."
+              compact
+              testID="admin-jobs-list-end"
+            />
+          )}
         </div>
 
         <p role="status" className={statusMessage ? 'muted' : 'sr-only'}>{statusMessage}</p>

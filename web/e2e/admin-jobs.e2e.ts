@@ -1,4 +1,6 @@
 import { readFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import type { BrowserContext } from '@playwright/test';
 import { admin, connectLocalBridgeMailAccount, expect, post, test, type FakeMailServer } from './instance';
 
@@ -470,4 +472,109 @@ test('Export failed jobs downloads every uncleared failed job as JSON or CSV wit
   await dialog.getByRole('button', { name: 'Clear all failed' }).click();
   await expect(ioFailed).toHaveAccessibleName('0 failed in File work');
   await expect(list.getByRole('button', { name: 'Export failed' })).toHaveCount(0);
+});
+
+test('Admin jobs auto-load subsequent pages on scroll without a Load more button, recover via Try again, and fit all Surface styles', async ({
+  page,
+  context,
+  origin,
+  dataDir,
+}) => {
+  await page.setViewportSize({ width: 1280, height: 720 });
+  await post(context, origin, '/auth/setup', admin);
+
+  const totalJobs = 105;
+  const database = new DatabaseSync(join(dataDir, 'outpost.db'));
+  try {
+    database.exec('PRAGMA busy_timeout = 5000; BEGIN IMMEDIATE');
+    const insert = database.prepare(
+      `INSERT INTO jobs (id, pool, kind, payload_json, status, attempts, max_attempts, run_at, last_error, created_at, updated_at)
+       VALUES (?, 'io', 'mail.sync', '{}', 'failed', 5, 5, ?, 'connection timed out', ?, ?)`,
+    );
+    for (let i = 1; i <= totalJobs; i++) {
+      const id = `job_01942228-0000-7000-8000-${String(i).padStart(12, '0')}`;
+      const ts = new Date(Date.UTC(2026, 0, 1, 12, 0, i)).toISOString();
+      insert.run(id, ts, ts, ts);
+    }
+    database.exec('COMMIT');
+  } finally {
+    database.close();
+  }
+
+  let page3Cursor: string | null = null;
+  let failPage3 = true;
+  let page3FailureCount = 0;
+
+  await page.route(
+    (url) => url.pathname === '/api/v1/admin/jobs' && url.searchParams.has('cursor'),
+    async (route) => {
+      const cursor = new URL(route.request().url()).searchParams.get('cursor');
+      if (page3Cursor === null) {
+        const response = await route.fetch();
+        const json = (await response.json()) as { next_cursor?: string | null };
+        page3Cursor = json.next_cursor ?? null;
+        await route.fulfill({ response });
+        return;
+      }
+      if (cursor === page3Cursor && failPage3) {
+        page3FailureCount += 1;
+        await route.fulfill({
+          status: 500,
+          contentType: 'application/problem+json',
+          body: '{"title":"Internal Server Error","status":500}',
+        });
+        return;
+      }
+      await route.continue().catch(() => {});
+    },
+  );
+
+  await page.goto('/admin/jobs');
+  const list = page.getByTestId('admin-jobs-list');
+  const rows = list.locator('tbody tr');
+  const listEnd = list.getByTestId('admin-jobs-list-end');
+
+  await expect(rows).toHaveCount(50);
+  await expect(list.getByRole('button', { name: /Load more/i })).toHaveCount(0);
+  await expect(listEnd).toHaveText('Loading more jobs…');
+
+  // Scrolling to the end auto-loads page 2 (50 -> 100 rows) with no manual click.
+  await listEnd.scrollIntoViewIfNeeded();
+  await expect(rows).toHaveCount(100);
+  await expect(list).toContainText('Showing 100 jobs');
+  await expect(listEnd).toHaveText('Loading more jobs…');
+  expect(page3Cursor).toBeTruthy();
+  expect(page3FailureCount).toBe(0);
+
+  // Scrolling to page 3 fails: loaded rows stay intact, inline error + Try again appear, and no retry loop occurs.
+  await listEnd.scrollIntoViewIfNeeded();
+  await expect(listEnd).toContainText('Could not load more jobs.');
+  await expect(listEnd.getByRole('button', { name: 'Try again' })).toBeVisible();
+  await expect(rows).toHaveCount(100);
+  await expect(list.getByRole('alert')).toHaveCount(0);
+  expect(page3FailureCount).toBe(2);
+
+  // Verify the inline error and Try again state render cleanly across all Surface styles in Light and Dark modes.
+  for (const surface of ['inset', 'hybrid', 'flat'] as const) {
+    for (const mode of ['light', 'dark'] as const) {
+      await page.evaluate(
+        ([s, m]) => {
+          document.documentElement.dataset.surface = s;
+          document.documentElement.dataset.mode = m;
+        },
+        [surface, mode] as const,
+      );
+      await expect(listEnd.getByRole('button', { name: 'Try again' })).toBeVisible();
+      const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+      expect(overflow, `${surface}/${mode} overflow`).toBeLessThanOrEqual(0);
+    }
+  }
+
+  // Allowing page 3 and clicking Try again loads the remaining 5 jobs and clears ListEnd.
+  failPage3 = false;
+  await listEnd.getByRole('button', { name: 'Try again' }).click();
+  await expect(rows).toHaveCount(totalJobs);
+  await expect(list).toContainText(`Showing ${totalJobs} jobs`);
+  await expect(listEnd).toBeEmpty();
+  expect(page3FailureCount).toBe(2);
 });
