@@ -1,12 +1,33 @@
-import { describe, expect, it } from 'vitest';
+import { readFileSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { describe, expect, it, vi } from 'vitest';
+import type { PagedList } from '../components/ui/list-end';
 import type { Task } from './api/types';
 import {
+  ArchiveView,
+  TrashView,
   archiveMonthKey,
   formatArchiveMonthLabel,
   groupArchivedTasksByMonth,
   partitionUndoTargets,
   runBatchedRequests,
 } from './archive-trash-views';
+
+const tasksDir = dirname(fileURLToPath(import.meta.url));
+
+function makePagination(overrides: Partial<PagedList> = {}): PagedList {
+  return {
+    hasNextPage: false,
+    isFetching: false,
+    isFetchingNextPage: false,
+    isFetchNextPageError: false,
+    fetchNextPage: vi.fn(),
+    ...overrides,
+  };
+}
 
 function makeTask(overrides: Partial<Task> & Pick<Task, 'id' | 'ref' | 'title'>): Task {
   return {
@@ -124,5 +145,145 @@ describe('runBatchedRequests', () => {
     expect(outcome.failed).toBe(2);
     expect(outcome.firstError).toBeInstanceOf(Error);
     expect((outcome.firstError as Error).message).toBe('failed c');
+  });
+});
+
+describe('ArchiveView & TrashView ListEnd pagination states', () => {
+  const archivedTask = makeTask({
+    id: 'tsk_arch_1',
+    ref: 'T-01',
+    title: 'Archived item',
+    completed_at: '2026-12-04T20:00:00Z',
+    archived_at: '2026-12-04T21:00:00Z',
+  });
+  const trashedTask = makeTask({
+    id: 'tsk_trash_1',
+    ref: 'T-02',
+    title: 'Trashed item',
+    deleted_at: '2026-12-04T21:00:00Z',
+  });
+
+  it('renders ListEnd without a manual Load more button in ArchiveView and keeps loaded rows on next-page errors', () => {
+    const baseProps = {
+      tasks: [archivedTask],
+      pageCount: 1,
+      today: '2026-12-05',
+      timezone: 'UTC',
+      loading: false,
+      error: null as Error | null,
+      pagination: makePagination({ hasNextPage: true }),
+      pendingUnarchive: false,
+      onRetry: vi.fn(),
+      onOpen: vi.fn(),
+      onUnarchive: vi.fn(),
+    };
+
+    const moreHtml = renderToStaticMarkup(createElement(ArchiveView, baseProps));
+    expect(moreHtml).toContain('data-testid="tasks-archive-list-end"');
+    expect(moreHtml).toContain('Loading more archived tasks…');
+    expect(moreHtml).not.toContain('Load more');
+    expect(moreHtml).not.toContain('tasks-archive-load-more');
+
+    // A next-page failure preserves the loaded rows and renders inline Try again in ListEnd.
+    const nextPageErrHtml = renderToStaticMarkup(
+      createElement(ArchiveView, {
+        ...baseProps,
+        error: new Error('page 2 failed'),
+        pagination: makePagination({ hasNextPage: true, isFetchNextPageError: true }),
+      }),
+    );
+    expect(nextPageErrHtml).toContain('Archived item');
+    expect(nextPageErrHtml).toContain('More archived tasks could not be loaded.');
+    expect(nextPageErrHtml).toContain('>Try again</button>');
+    expect(nextPageErrHtml).not.toContain('Could not load Archive.');
+
+    // An initial-page error (pageCount === 0) still shows the full-view error with Try again.
+    const initialErrHtml = renderToStaticMarkup(
+      createElement(ArchiveView, {
+        ...baseProps,
+        tasks: [],
+        pageCount: 0,
+        error: new Error('initial failed'),
+        pagination: makePagination(),
+      }),
+    );
+    expect(initialErrHtml).toContain('Could not load Archive.');
+    expect(initialErrHtml).toContain('>Try again</button>');
+
+    // End-of-list status renders only when more than one page was loaded.
+    const singlePageDoneHtml = renderToStaticMarkup(
+      createElement(ArchiveView, { ...baseProps, pageCount: 1, pagination: makePagination() }),
+    );
+    expect(singlePageDoneHtml).not.toContain('No more archived tasks');
+
+    const multiPageDoneHtml = renderToStaticMarkup(
+      createElement(ArchiveView, { ...baseProps, pageCount: 2, pagination: makePagination() }),
+    );
+    expect(multiPageDoneHtml).toContain('No more archived tasks');
+  });
+
+  it('renders ListEnd without a manual Load more button in TrashView and keeps loaded rows on next-page errors', () => {
+    const baseProps = {
+      tasks: [trashedTask],
+      pageCount: 1,
+      today: '2026-12-05',
+      timezone: 'UTC',
+      loading: false,
+      error: null as Error | null,
+      pagination: makePagination({ hasNextPage: true }),
+      pendingRestore: false,
+      pendingPermanentDelete: false,
+      pendingEmptyTrash: false,
+      onRetry: vi.fn(),
+      onRestore: vi.fn(),
+      onPermanentDelete: vi.fn(async () => {}),
+      onEmptyTrash: vi.fn(async () => {}),
+    };
+
+    const moreHtml = renderToStaticMarkup(createElement(TrashView, baseProps));
+    expect(moreHtml).toContain('data-testid="tasks-trash-list-end"');
+    expect(moreHtml).toContain('Loading more trashed tasks…');
+    expect(moreHtml).not.toContain('Load more');
+    expect(moreHtml).not.toContain('tasks-trash-load-more');
+
+    // A next-page failure preserves the loaded rows and renders inline Try again in ListEnd.
+    const nextPageErrHtml = renderToStaticMarkup(
+      createElement(TrashView, {
+        ...baseProps,
+        error: new Error('page 2 failed'),
+        pagination: makePagination({ hasNextPage: true, isFetchNextPageError: true }),
+      }),
+    );
+    expect(nextPageErrHtml).toContain('Trashed item');
+    expect(nextPageErrHtml).toContain('More trashed tasks could not be loaded.');
+    expect(nextPageErrHtml).toContain('>Try again</button>');
+    expect(nextPageErrHtml).not.toContain('Could not load Trash.');
+
+    // An initial-page error (pageCount === 0) still shows the full-view error with Try again.
+    const initialErrHtml = renderToStaticMarkup(
+      createElement(TrashView, {
+        ...baseProps,
+        tasks: [],
+        pageCount: 0,
+        error: new Error('initial failed'),
+        pagination: makePagination(),
+      }),
+    );
+    expect(initialErrHtml).toContain('Could not load Trash.');
+    expect(initialErrHtml).toContain('>Try again</button>');
+
+    // End-of-list status renders only when more than one page was loaded.
+    const singlePageDoneHtml = renderToStaticMarkup(
+      createElement(TrashView, { ...baseProps, pageCount: 1, pagination: makePagination() }),
+    );
+    expect(singlePageDoneHtml).not.toContain('No more trashed tasks');
+
+    const multiPageDoneHtml = renderToStaticMarkup(
+      createElement(TrashView, { ...baseProps, pageCount: 2, pagination: makePagination() }),
+    );
+    expect(multiPageDoneHtml).toContain('No more trashed tasks');
+
+    const listCss = readFileSync(resolve(tasksDir, 'list.css'), 'utf8');
+    expect(listCss).not.toContain('.tasks-load-more-wrap');
   });
 });

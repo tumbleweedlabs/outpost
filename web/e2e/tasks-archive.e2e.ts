@@ -116,33 +116,183 @@ test('Archive view month grouping, detail open, Unarchive with Undo, and Done "A
   await expect(page.getByTestId('tasks-column-done').getByTestId(`task-card-${doneOne.ref}`)).toBeVisible();
 });
 
-test('Archive view load-more cursor pagination loads next page', async ({ page, context, origin }) => {
-  await page.setViewportSize({ width: 1440, height: 900 });
-  await post(context, origin, '/auth/setup', admin);
-
-  // Create 52 tasks and bulk-archive them so GET /api/v1/tasks?view=archive&limit=50 returns next_cursor.
+async function createAndBulkTransitionTasks(
+  context: Parameters<typeof post>[0],
+  origin: string,
+  count: number,
+  prefix: string,
+  action: 'archive' | 'delete',
+): Promise<string[]> {
   const createdIDs: string[] = [];
-  for (let batch = 0; batch < 52; batch += 10) {
-    const slice = Array.from({ length: Math.min(10, 52 - batch) }, (_, i) => batch + i + 1);
+  for (let batch = 0; batch < count; batch += 10) {
+    const slice = Array.from({ length: Math.min(10, count - batch) }, (_, i) => batch + i + 1);
     const created = await Promise.all(
       slice.map((n) =>
-        post(context, origin, '/tasks', { title: `Archived item ${n}` }) as Promise<{ id: string }>,
+        post(context, origin, '/tasks', { title: `${prefix} ${n}` }) as Promise<{ id: string }>,
       ),
     );
     createdIDs.push(...created.map((t) => t.id));
   }
-  await post(context, origin, '/tasks/bulk', { action: 'archive', task_ids: createdIDs });
+  for (let i = 0; i < createdIDs.length; i += 100) {
+    await post(context, origin, '/tasks/bulk', {
+      action,
+      task_ids: createdIDs.slice(i, i + 100),
+    });
+  }
+  return createdIDs;
+}
+
+test('Archive view auto-loads pages on scroll without Load more and recovers from page errors via Try again', async ({
+  page,
+  context,
+  origin,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await post(context, origin, '/auth/setup', admin);
+
+  // Create 102 tasks and bulk-archive them so GET /api/v1/tasks?view=archive&limit=50 spans 3 pages (50 + 50 + 2).
+  await createAndBulkTransitionTasks(context, origin, 102, 'Archived item', 'archive');
 
   await page.goto('/tasks?view=archive');
-  await expect(page.getByTestId('tasks-archive')).toBeVisible();
-  await expect(page.locator('[data-testid^="tasks-archive-row-"]')).toHaveCount(50);
+  const archiveView = page.getByTestId('tasks-archive');
+  const rows = archiveView.locator('[data-testid^="tasks-archive-row-"]');
+  const listEnd = archiveView.getByTestId('tasks-archive-list-end');
 
-  const loadMore = page.getByTestId('tasks-archive-load-more');
-  await expect(loadMore).toBeVisible();
-  await loadMore.click();
+  await expect(archiveView).toBeVisible();
+  await expect(rows).toHaveCount(50);
+  await expect(archiveView.getByRole('button', { name: 'Load more' })).toHaveCount(0);
+  await expect(listEnd).toHaveText('Loading more archived tasks…');
 
-  await expect(page.locator('[data-testid^="tasks-archive-row-"]')).toHaveCount(52);
-  await expect(loadMore).toHaveCount(0);
+  let page3Cursor: string | null = null;
+  let failPage3 = true;
+  let page3FailureCount = 0;
+
+  await page.route(
+    (url) =>
+      url.pathname === '/api/v1/tasks'
+      && url.searchParams.get('view') === 'archive'
+      && url.searchParams.has('after'),
+    async (route) => {
+      const after = new URL(route.request().url()).searchParams.get('after');
+      if (page3Cursor === null) {
+        const response = await route.fetch();
+        const json = (await response.json()) as { next_cursor?: string | null };
+        page3Cursor = json.next_cursor ?? null;
+        await route.fulfill({ response });
+        return;
+      }
+      if (after === page3Cursor && failPage3) {
+        page3FailureCount += 1;
+        await route.fulfill({
+          status: 500,
+          contentType: 'application/problem+json',
+          body: '{"title":"Internal Server Error","status":500}',
+        });
+        return;
+      }
+      await route.continue().catch(() => {});
+    },
+  );
+
+  // Scrolling to the end auto-loads page 2 (50 -> 100 rows) without cascading into page 3.
+  await listEnd.scrollIntoViewIfNeeded();
+  await expect(rows).toHaveCount(100);
+  await expect(listEnd).toHaveText('Loading more archived tasks…');
+  expect(page3Cursor).toBeTruthy();
+  expect(page3FailureCount).toBe(0);
+
+  // Scrolling to the end of page 2 triggers page 3, which fails: loaded rows stay intact and no retry loop occurs
+  // (QueryClient's default retry: 1 performs 1 initial attempt + 1 retry = 2 failed requests, then stops).
+  await listEnd.scrollIntoViewIfNeeded();
+  await expect(listEnd).toContainText('More archived tasks could not be loaded.');
+  await expect(listEnd.getByRole('button', { name: 'Try again' })).toBeVisible();
+  await expect(rows).toHaveCount(100);
+  expect(page3FailureCount).toBe(2);
+
+  // Allowing page 3 and clicking Try again loads the remaining 2 archived tasks and shows end-of-list status.
+  failPage3 = false;
+  await listEnd.getByRole('button', { name: 'Try again' }).click();
+  await expect(rows).toHaveCount(102);
+  await expect(listEnd).toHaveText('No more archived tasks');
+
+  const ids = await rows.evaluateAll((els) => els.map((el) => el.getAttribute('data-task-id')));
+  expect(new Set(ids).size).toBe(102);
+});
+
+test('Trash view auto-loads pages on scroll without Load more and recovers from page errors via Try again', async ({
+  page,
+  context,
+  origin,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await post(context, origin, '/auth/setup', admin);
+
+  // Create 102 tasks and bulk-delete them so GET /api/v1/tasks?view=trash&limit=50 spans 3 pages (50 + 50 + 2).
+  await createAndBulkTransitionTasks(context, origin, 102, 'Trashed item', 'delete');
+
+  await page.goto('/tasks?view=trash');
+  const trashView = page.getByTestId('tasks-trash');
+  const rows = trashView.locator('[data-testid^="tasks-trash-row-"]');
+  const listEnd = trashView.getByTestId('tasks-trash-list-end');
+
+  await expect(trashView).toBeVisible();
+  await expect(rows).toHaveCount(50);
+  await expect(trashView.getByRole('button', { name: 'Load more' })).toHaveCount(0);
+  await expect(listEnd).toHaveText('Loading more trashed tasks…');
+
+  let page3Cursor: string | null = null;
+  let failPage3 = true;
+  let page3FailureCount = 0;
+
+  await page.route(
+    (url) =>
+      url.pathname === '/api/v1/tasks'
+      && url.searchParams.get('view') === 'trash'
+      && url.searchParams.has('after'),
+    async (route) => {
+      const after = new URL(route.request().url()).searchParams.get('after');
+      if (page3Cursor === null) {
+        const response = await route.fetch();
+        const json = (await response.json()) as { next_cursor?: string | null };
+        page3Cursor = json.next_cursor ?? null;
+        await route.fulfill({ response });
+        return;
+      }
+      if (after === page3Cursor && failPage3) {
+        page3FailureCount += 1;
+        await route.fulfill({
+          status: 500,
+          contentType: 'application/problem+json',
+          body: '{"title":"Internal Server Error","status":500}',
+        });
+        return;
+      }
+      await route.continue().catch(() => {});
+    },
+  );
+
+  // Scrolling to the end auto-loads page 2 (50 -> 100 rows) without cascading into page 3.
+  await listEnd.scrollIntoViewIfNeeded();
+  await expect(rows).toHaveCount(100);
+  await expect(listEnd).toHaveText('Loading more trashed tasks…');
+  expect(page3Cursor).toBeTruthy();
+  expect(page3FailureCount).toBe(0);
+
+  // Scrolling to the end of page 2 triggers page 3, which fails: loaded rows stay intact and no retry loop occurs.
+  await listEnd.scrollIntoViewIfNeeded();
+  await expect(listEnd).toContainText('More trashed tasks could not be loaded.');
+  await expect(listEnd.getByRole('button', { name: 'Try again' })).toBeVisible();
+  await expect(rows).toHaveCount(100);
+  expect(page3FailureCount).toBe(2);
+
+  // Allowing page 3 and clicking Try again loads the remaining 2 trashed tasks and shows end-of-list status.
+  failPage3 = false;
+  await listEnd.getByRole('button', { name: 'Try again' }).click();
+  await expect(rows).toHaveCount(102);
+  await expect(listEnd).toHaveText('No more trashed tasks');
+
+  const ids = await rows.evaluateAll((els) => els.map((el) => el.getAttribute('data-task-id')));
+  expect(new Set(ids).size).toBe(102);
 });
 
 test('Trash view shows standalone Subtask parent info, Restore with Undo, Delete forever confirm, and Empty Trash confirm', async ({

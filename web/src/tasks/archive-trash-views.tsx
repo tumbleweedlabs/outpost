@@ -1,6 +1,7 @@
 import { ArchiveRestore, RotateCcw, Trash2 } from 'lucide-react';
 import { useMemo, useState, useSyncExternalStore } from 'react';
 import { ConfirmDialog } from '../components/ui/confirm-dialog';
+import { ListEnd, type PagedList } from '../components/ui/list-end';
 import {
   formatMonthYear,
   getDateTimePreferences,
@@ -126,30 +127,28 @@ function formatTimestampDate(isoTimestamp: string | undefined, today: string, ti
 
 export interface ArchiveViewProps {
   tasks: readonly Task[];
+  pageCount: number;
   today: string;
   timezone: string;
   loading: boolean;
   error: Error | null;
-  hasNextPage: boolean;
-  fetchingNextPage: boolean;
+  pagination: PagedList;
   pendingUnarchive: boolean;
   onRetry: () => void;
-  onLoadMore: () => void;
   onOpen: (task: Task) => void;
   onUnarchive: (task: Task) => void;
 }
 
 export function ArchiveView({
   tasks,
+  pageCount,
   today,
   timezone,
   loading,
   error,
-  hasNextPage,
-  fetchingNextPage,
+  pagination,
   pendingUnarchive,
   onRetry,
-  onLoadMore,
   onOpen,
   onUnarchive,
 }: ArchiveViewProps) {
@@ -164,7 +163,7 @@ export function ArchiveView({
   );
 
   if (loading) return <p className="tasks-empty" role="status">Loading Archive…</p>;
-  if (error) {
+  if (error && pageCount === 0) {
     return (
       <div className="tasks-empty" role="alert">
         <p>Could not load Archive.</p>
@@ -174,7 +173,7 @@ export function ArchiveView({
       </div>
     );
   }
-  if (groups.length === 0) {
+  if (groups.length === 0 && !pagination.hasNextPage) {
     return <p className="tasks-empty" data-testid="tasks-archive-empty">No archived tasks yet.</p>;
   }
 
@@ -238,36 +237,29 @@ export function ArchiveView({
           </ul>
         </section>
       ))}
-      {hasNextPage && (
-        <div className="tasks-load-more-wrap">
-          <button
-            type="button"
-            className="secondary-button tasks-load-more"
-            data-testid="tasks-archive-load-more"
-            disabled={fetchingNextPage}
-            onClick={onLoadMore}
-          >
-            {fetchingNextPage ? 'Loading…' : 'Load more'}
-          </button>
-        </div>
-      )}
+      <ListEnd
+        list={pagination}
+        loading="Loading more archived tasks…"
+        error="More archived tasks could not be loaded."
+        end={pageCount > 1 ? 'No more archived tasks' : undefined}
+        testID="tasks-archive-list-end"
+      />
     </div>
   );
 }
 
 export interface TrashViewProps {
   tasks: readonly Task[];
+  pageCount: number;
   today: string;
   timezone: string;
   loading: boolean;
   error: Error | null;
-  hasNextPage: boolean;
-  fetchingNextPage: boolean;
+  pagination: PagedList;
   pendingRestore: boolean;
   pendingPermanentDelete: boolean;
   pendingEmptyTrash: boolean;
   onRetry: () => void;
-  onLoadMore: () => void;
   onRestore: (task: Task) => void;
   onPermanentDelete: (task: Task) => Promise<void>;
   onEmptyTrash: () => Promise<void>;
@@ -277,17 +269,16 @@ type TrashConfirmAction = { kind: 'item'; task: Task } | { kind: 'all' };
 
 export function TrashView({
   tasks,
+  pageCount,
   today,
   timezone,
   loading,
   error,
-  hasNextPage,
-  fetchingNextPage,
+  pagination,
   pendingRestore,
   pendingPermanentDelete,
   pendingEmptyTrash,
   onRetry,
-  onLoadMore,
   onRestore,
   onPermanentDelete,
   onEmptyTrash,
@@ -301,7 +292,7 @@ export function TrashView({
   const busy = pendingRestore || pendingPermanentDelete || pendingEmptyTrash;
 
   if (loading) return <p className="tasks-empty" role="status">Loading Trash…</p>;
-  if (error) {
+  if (error && pageCount === 0) {
     return (
       <div className="tasks-empty" role="alert">
         <p>Could not load Trash.</p>
@@ -311,7 +302,7 @@ export function TrashView({
       </div>
     );
   }
-  if (tasks.length === 0) {
+  if (tasks.length === 0 && !pagination.hasNextPage) {
     return <p className="tasks-empty" data-testid="tasks-trash-empty">Trash is empty.</p>;
   }
 
@@ -401,19 +392,13 @@ export function TrashView({
         })}
       </ul>
 
-      {hasNextPage && (
-        <div className="tasks-load-more-wrap">
-          <button
-            type="button"
-            className="secondary-button tasks-load-more"
-            data-testid="tasks-trash-load-more"
-            disabled={fetchingNextPage}
-            onClick={onLoadMore}
-          >
-            {fetchingNextPage ? 'Loading…' : 'Load more'}
-          </button>
-        </div>
-      )}
+      <ListEnd
+        list={pagination}
+        loading="Loading more trashed tasks…"
+        error="More trashed tasks could not be loaded."
+        end={pageCount > 1 ? 'No more trashed tasks' : undefined}
+        testID="tasks-trash-list-end"
+      />
 
       {confirmAction?.kind === 'item' && (
         <ConfirmDialog
