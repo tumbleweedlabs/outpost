@@ -75,6 +75,7 @@ export function TaskQuickAdd({
   const localRef = useRef<HTMLInputElement>(null);
   const effectiveRef = inputRef ?? localRef;
   const pendingSelectionRef = useRef<number | null>(null);
+  const pendingFocusAfterSubmitRef = useRef(false);
   const submitAbortRef = useRef<AbortController | null>(null);
   const listboxID = useId();
 
@@ -85,6 +86,7 @@ export function TaskQuickAdd({
   const [value, setValue] = useState(effectiveInitialValue);
   const [caret, setCaret] = useState(effectiveInitialValue.length);
   const [submitting, setSubmitting] = useState(false);
+  const [focusAfterSubmitTick, setFocusAfterSubmitTick] = useState(0);
   const [focused, setFocused] = useState(autoFocus);
   const [hasTyped, setHasTyped] = useState(!effectiveInitialValue);
   const [activeIndex, setActiveIndex] = useState(0);
@@ -220,6 +222,24 @@ export function TaskQuickAdd({
     }
   }, [effectiveRef, value]);
 
+  // Restore focus synchronously once React commits `disabled={false}` after a
+  // submit settles, so re-focusing never races ahead of commit in a rAF tick.
+  useLayoutEffect(() => {
+    if (!pendingFocusAfterSubmitRef.current || submitting) return;
+    pendingFocusAfterSubmitRef.current = false;
+    const el = effectiveRef.current;
+    if (!el || !el.isConnected || el.disabled) return;
+    const active = document.activeElement;
+    if (!active || active === document.body || active === document.documentElement || active === el) {
+      el.focus();
+    }
+  }, [effectiveRef, focusAfterSubmitTick, submitting]);
+
+  const scheduleFocusAfterSubmit = () => {
+    pendingFocusAfterSubmitRef.current = true;
+    setFocusAfterSubmitTick((n) => n + 1);
+  };
+
   const handleRemoveChip = (chip: QuickAddParsedChip) => {
     let targets: QuickAddParsedChip[];
     if (chip.kind === 'tag' && chip.tag) {
@@ -247,7 +267,7 @@ export function TaskQuickAdd({
     if (submitting || !value.trim()) return;
     if (parsed.tokenOnly) {
       setTokenOnlyNotice(true);
-      requestAnimationFrame(() => effectiveRef.current?.focus());
+      scheduleFocusAfterSubmit();
       return;
     }
     setSubmitting(true);
@@ -271,7 +291,7 @@ export function TaskQuickAdd({
       const cleanedTitle = cleanPrefilledWaitingTitle(result.title, prefilledWaitingOn);
       if (result.tokenOnly || bareSyntaxTokenOnly || !cleanedTitle) {
         setTokenOnlyNotice(true);
-        requestAnimationFrame(() => effectiveRef.current?.focus());
+        scheduleFocusAfterSubmit();
         return;
       }
       const waitingOn = toTaskWaitingOnInputs(
@@ -310,6 +330,7 @@ export function TaskQuickAdd({
         createExtras: resolvedExtras,
         raw: value,
       });
+      if (controller.signal.aborted) return;
       if (ok) {
         setValue('');
         setCaret(0);
@@ -323,8 +344,8 @@ export function TaskQuickAdd({
         setSelectedExtraChipOptions({});
         setDismissedKey(null);
         onPrefillConsumed?.();
-        requestAnimationFrame(() => effectiveRef.current?.focus());
       }
+      scheduleFocusAfterSubmit();
     } finally {
       setSubmitting(false);
     }
