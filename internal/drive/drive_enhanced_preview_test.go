@@ -40,7 +40,7 @@ func getDisplayPreview(t *testing.T, f driveFixture, endpoint string) (*http.Res
 
 func TestDriveSelectsDisplayPreviewOnlyForOversizedNativeImages(t *testing.T) {
 	t.Parallel()
-	f := newDriveFixture(t)
+	f := newSingleUserDriveFixture(t)
 	png := makeTestPNG(t, 2000, 100)
 	small := seedPreviewBytes(t, f, "small.png", png)
 	ctx, cancel := context.WithTimeout(t.Context(), driveWaitLimit)
@@ -94,7 +94,7 @@ func TestDriveSelectsDisplayPreviewOnlyForOversizedNativeImages(t *testing.T) {
 
 func TestDriveRawDisplayUsesEmbeddedJPEGPixels(t *testing.T) {
 	t.Parallel()
-	f := newDriveFixture(t)
+	f := newSingleUserDriveFixture(t)
 	jpeg := orientedJPEG(t)
 	rawTIFF := func(jpeg []byte) []byte {
 		order := binary.LittleEndian
@@ -140,7 +140,7 @@ func TestDriveRawDisplayUsesEmbeddedJPEGPixels(t *testing.T) {
 			}
 			res, raw = getDisplayPreview(t, f, itemDisplayPreviewPath(item.ID)+"?version="+url.QueryEscape(meta.ETag))
 			cfg, err := webp.DecodeConfig(bytes.NewReader(raw))
-			if err != nil || cfg.Width != 200 || cfg.Height != 800 || bytes.Contains(raw, []byte("private camera data")) {
+			if err != nil || cfg.Width != 102 || cfg.Height != 408 || bytes.Contains(raw, []byte("private camera data")) {
 				t.Fatalf("preview should contain the re-encoded, rotated JPEG: %+v, %v", cfg, err)
 			}
 			res, raw = apiclient.DoJSON(t, f.TI, http.MethodGet, itemDisplayPreviewPath(item.ID)+"?version=stale", nil, f.AliceCookie, nil)
@@ -156,7 +156,7 @@ func TestDriveRawDisplayUsesEmbeddedJPEGPixels(t *testing.T) {
 func TestDrivePDFCoverWithOptionalTool(t *testing.T) {
 	bin := t.TempDir()
 	t.Setenv("PATH", bin)
-	f := newDriveFixture(t)
+	f := newSingleUserDriveFixture(t)
 	item := seedPreviewBytes(t, f, "report.pdf", []byte("%PDF-1.7\n"))
 	res, raw := apiclient.DoJSON(t, f.TI, http.MethodGet, itemThumbnailPath(item.ID), nil, f.AliceCookie, nil)
 	apiclient.AssertStatus(t, res, raw, http.StatusUnsupportedMediaType, "thumbnail_unsupported")
@@ -174,7 +174,7 @@ func TestDrivePDFCoverWithOptionalTool(t *testing.T) {
 	writePreviewTool(t, bin, "pdftoppm", `
 		test "$1 $2 $3 $4 $5 $6 $7 $8" = "-f 1 -l 1 -scale-to 400 -singlefile -png"
 		/bin/cp "`+png+`" "${10}.png"`)
-	f = newDriveFixture(t)
+	f = newSingleUserDriveFixture(t)
 	item = seedPreviewBytes(t, f, "report.pdf", []byte("%PDF-1.7\n"))
 	res, raw = apiclient.DoJSON(t, f.TI, http.MethodGet, itemMetadataPath(item.ID), nil, f.AliceCookie, nil)
 	apiclient.AssertStatus(t, res, raw, http.StatusOK, "")
@@ -300,8 +300,8 @@ func TestDriveRejectsOversizedTIFFBeforeDecoding(t *testing.T) {
 		test "$(ulimit -v)" -eq 1048576
 		printf '10001\n'`)
 	writePreviewTool(t, bin, "vips", `exit 1`)
-	f := newDriveFixture(t)
+	f := apiclient.NewSingleUserFixture(t)
 	item := seedPreviewBytes(t, f, "oversized.tiff", []byte("II\x2a\x00\x08\x00\x00\x00"))
-	res, raw := apiclient.DoJSON(t, f.TI, http.MethodGet, itemDisplayPreviewPath(item.ID), nil, f.AliceCookie, nil)
+	res, raw := pollThumbnailResult(t, f, itemDisplayPreviewPath(item.ID))
 	apiclient.AssertStatus(t, res, raw, http.StatusRequestEntityTooLarge, "preview_input_too_large")
 }

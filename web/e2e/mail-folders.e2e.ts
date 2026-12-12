@@ -1,5 +1,7 @@
 import { admin, connectLocalBridgeMailAccount, expect, post, test } from './instance';
 
+test.use({ preSeedAdmin: true });
+
 test('shows the account folder tree with unread counts and lets the User override a folder role in Settings', async ({ page, context, origin, fakeMail }) => {
   await post(context, origin, '/auth/setup', admin);
 

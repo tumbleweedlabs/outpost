@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -22,15 +23,34 @@ import (
 	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
 )
 
-func TestPureGoBinaryBuildOpenAPIDumpAndServeShutdown(t *testing.T) {
-	t.Parallel()
-
-	binPath := filepath.Join(t.TempDir(), "outpost")
+var builtOutpostBinary = sync.OnceValues(func() (string, error) {
+	dir, err := os.MkdirTemp("", "outpost-test-bin-")
+	if err != nil {
+		return "", err
+	}
+	binPath := filepath.Join(dir, "outpost")
 	buildCmd := exec.Command("go", "build", "-o", binPath, ".")
 	buildCmd.Env = append(os.Environ(), "CGO_ENABLED=0")
 	if out, err := buildCmd.CombinedOutput(); err != nil {
-		t.Fatalf("CGO_ENABLED=0 go build failed: %v\n%s", err, string(out))
+		_ = os.RemoveAll(dir)
+		return "", fmt.Errorf("CGO_ENABLED=0 go build failed: %w\n%s", err, string(out))
 	}
+	return binPath, nil
+})
+
+func sharedOutpostBinary(t *testing.T) string {
+	t.Helper()
+	binPath, err := builtOutpostBinary()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return binPath
+}
+
+func TestPureGoBinaryBuildOpenAPIDumpAndServeShutdown(t *testing.T) {
+	t.Parallel()
+
+	binPath := sharedOutpostBinary(t)
 
 	// 0. Verify real-binary exit codes for help, missing command, and unknown command.
 	runBin := func(args ...string) (int, string, string) {

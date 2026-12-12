@@ -3,6 +3,8 @@ import { DatabaseSync } from 'node:sqlite';
 import type { Page } from '@playwright/test';
 import { admin, connectLocalBridgeMailAccount, expect, post, test, type FakeMailServer } from './instance';
 
+test.use({ preSeedAdmin: true });
+
 // newEvent fills in a timed event with attendees and saves it.
 async function newEvent(page: Page, title: string, attendees: string) {
   await page.getByRole('button', { name: 'New event', exact: true }).click();

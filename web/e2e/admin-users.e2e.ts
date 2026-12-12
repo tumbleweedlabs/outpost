@@ -5,6 +5,8 @@ import { DatabaseSync } from 'node:sqlite';
 import { admin, blockExternalRequests, expect, openAdminUser, post, regularUser, test } from './instance';
 import { FakeS3Fixture } from './s3-fixture';
 
+test.use({ preSeedAdmin: true });
+
 const second = { email: 'second@example.test', password: 'outpost second user password', display_name: 'Second Person' };
 
 function invitePath(url: string) {

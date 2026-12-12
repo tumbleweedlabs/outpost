@@ -1,25 +1,25 @@
 # Landing work
 
-A spec is built on a spec branch and lands on `master` as one PR
+A spec is built on a spec branch and lands on `main` as one PR
 ([ADR-0024](../adr/0024-specs-build-on-a-spec-branch-and-land-as-one-pr.md)).
 Pushing to a spec branch runs no CI. The two required checks, `go` and
 `contract`, run on the Mac in a Linux container: `make ci-local` tests the
-pushed commit merged with `origin/master` and posts both checks on it
+pushed commit merged with `origin/main` and posts both checks on it
 (`scripts/ci-local`). Nothing runs them on GitHub by itself, so every push to
-a PR needs another `make ci-local`. The `Protect master` ruleset requires a
+a PR needs another `make ci-local`. The `Protect default branch` ruleset requires a
 PR with those two checks, forbids force-pushes and deletion, and lets the repository admin role bypass it for
-[docs pushed straight to `master`](#straight-to-master).
+[docs pushed straight to `main`](#straight-to-main).
 
 In the commands below, `<spec branch>` is the name on the spec issue's
 `Branch:` line, such as `spec/168-v0.2.0-alpha`.
 
 ## Start
 
-First look for stuck PRs to `master` and land those — they are closer to done
+First look for stuck PRs to `main` and land those — they are closer to done
 than anything you would start:
 
 ```sh
-gh pr list -R tumbleweedlabs/outpost --base master \
+gh pr list -R tumbleweedlabs/outpost --base main \
   --json number,title,isDraft,mergeStateStatus,statusCheckRollup \
   --jq '.[] | "#\(.number) \(.title): draft=\(.isDraft) \(.mergeStateStatus) checks=\([.statusCheckRollup[] | .conclusion // .status] | unique | join(","))"'
 ```
@@ -27,7 +27,7 @@ gh pr list -R tumbleweedlabs/outpost --base master \
 A draft, or a PR whose checks are still running, belongs to the session that
 opened it: leave it alone. A PR is stuck when a check failed
 ([Failed checks](#failed-checks)) or it is `DIRTY`, which means it conflicts
-with `master` ([Resolve a conflict](#resolve-a-conflict)).
+with `main` ([Resolve a conflict](#resolve-a-conflict)).
 Two sessions pushing to one PR undo each other's checks, so when you can't
 tell whether a session is still working on a stuck PR, ask the user before
 you push to it.
@@ -46,7 +46,7 @@ split into tickets:
 
 ```sh
 git fetch origin
-git push origin origin/master:refs/heads/spec/<issue>-<slug>
+git push origin origin/main:refs/heads/spec/<issue>-<slug>
 ```
 
 Then put ``Branch: `spec/<issue>-<slug>` `` on the first line of the spec
@@ -67,8 +67,8 @@ the same file run one after another, each cut once the one before it is on the
 spec branch (`AGENTS.md`). A ticket with a blocker that is not on the spec
 branch yet waits; it never starts from another ticket's branch.
 
-**Bring the spec branch up to `master`** before a wave of tickets starts: see
-[Merge `master` into the spec branch](#merge-master-into-the-spec-branch).
+**Bring the spec branch up to `main`** before a wave of tickets starts: see
+[Merge `main` into the spec branch](#merge-main-into-the-spec-branch).
 
 **Create the ticket worktree** from GitHub's copy of the spec branch:
 
@@ -205,11 +205,11 @@ only when all of these hold:
 
 - it is clean, untracked files included, and holds no ignored files other
   than build output (a `data/` folder or an `export.out` keeps it);
-- its commits are on `origin/master` or an `origin/spec/*` branch;
+- its commits are on `origin/main` or an `origin/spec/*` branch;
 - its ticket, the issue number in `<type>/<issue>-<slug>`, is closed or
   labeled `on-spec-branch`.
 
-A `spec/*` worktree goes once its commits are on `origin/master` and its spec
+A `spec/*` worktree goes once its commits are on `origin/main` and its spec
 issue is closed. The main checkout, the live checkout, a locked worktree
 (`git worktree lock <path>`) and the worktree you run it from always stay. It
 also deletes finished local ticket branches that have no worktree, and it
@@ -220,16 +220,16 @@ kept until you name it: `scripts/clean-worktrees --apply fix/168-spec-review`.
 Naming a branch skips the ticket check only. It still has to be clean and
 merged.
 
-## Merge `master` into the spec branch
+## Merge `main` into the spec branch
 
 Do this before each wave of tickets and right before opening the spec PR, in
 a worktree that has the spec branch checked out and matches `origin`:
 
 ```sh
 git fetch origin
-git rev-list --count HEAD..origin/master   # 0 means nothing to do
-git -c rerere.enabled=false merge origin/master
-scripts/renumber-migrations origin/master
+git rev-list --count HEAD..origin/main   # 0 means nothing to do
+git -c rerere.enabled=false merge origin/main
+scripts/renumber-migrations origin/main
 ```
 
 Resolve conflicts as in [Resolve a conflict](#resolve-a-conflict), regenerate
@@ -242,11 +242,11 @@ the spec branch in before pushing.
 Open it when the user asks for it. Tickets finishing does not open it: the
 user reviews the work in the live Instance first and may add tickets.
 
-1. [Merge `master` into the spec branch](#merge-master-into-the-spec-branch).
-   Then run the whole-spec `/code-review` against `origin/master`, unless it
+1. [Merge `main` into the spec branch](#merge-main-into-the-spec-branch).
+   Then run the whole-spec `/code-review` against `origin/main`, unless it
    already ran and no ticket has gone onto the branch since. Fix its findings
    before the next step.
-2. Run `make check-new-tests BASE=origin/master`, which stresses every test
+2. Run `make check-new-tests BASE=origin/main`, which stresses every test
    the branch added or changed, then commit and push the spec branch.
    `make ci-local` in step 4 is the full test run, in a Linux container
    with every core busy, on exactly what you pushed. If the spec touches sync, DAV server or mail code
@@ -255,19 +255,19 @@ user reviews the work in the live Instance first and may add tickets.
    runs `make test-interop`, or run it here. `make check-new-tests` can
    report PASS for an `interop`-tagged test without running it, so
    `make test-interop` is the check for those tests.
-3. Check `master` once more. `make ci-local` tests your branch merged with
-   whatever `origin/master` is when it starts:
+3. Check `main` once more. `make ci-local` tests your branch merged with
+   whatever `origin/main` is when it starts:
 
    ```sh
    git fetch origin
-   git diff --stat HEAD...origin/master   # what master gained since your merge
+   git diff --stat HEAD...origin/main   # what main gained since your merge
    ```
 
-   Nothing, or only docs, needs nothing. If `master` gained code, merge it in
+   Nothing, or only docs, needs nothing. If `main` gained code, merge it in
    again as in step 1 and rerun the checks that merge affects. If another
-   code PR to `master` is open, let it merge first when you can, then do the
+   code PR to `main` is open, let it merge first when you can, then do the
    same: see [When two code PRs overlap](#when-two-code-prs-overlap).
-4. Open the PR against `master` and run `make ci-local` in the spec
+4. Open the PR against `main` and run `make ci-local` in the spec
    worktree. Its body has one
    `Closes #<ticket>` line for each ticket on the branch (the open sub-issues
    labeled `on-spec-branch`), and `Closes #<spec>` when every ticket of the
@@ -280,8 +280,8 @@ user reviews the work in the live Instance first and may add tickets.
    itself, with no other build or test going.
 5. Arm auto-merge: `gh pr merge <n> -R tumbleweedlabs/outpost --auto --merge
    --delete-branch`. Passing `-R` keeps `gh` from switching the worktree to
-   `master`, which is checked out elsewhere. A merge commit keeps the reviewed
-   commits reachable from `master`; leave squash and rebase unused.
+   `main`, which is checked out elsewhere. A merge commit keeps the reviewed
+   commits reachable from `main`; leave squash and rebase unused.
 6. Read the summary `make ci-local` prints. The work behind each check runs
    as several jobs side by side: `go-vet`, `go-rest` and six `go-app` slices
    of `internal/app` behind `go`, and `contract-checks` and `e2e` (every
@@ -290,7 +290,7 @@ user reviews the work in the live Instance first and may add tickets.
    When both are green, watch the PR until it merges (in T3 Code,
    `watch_pull_request`). Act when:
    - a check fails → see [Failed checks](#failed-checks);
-   - GitHub reports a conflict with `master` → see
+   - GitHub reports a conflict with `main` → see
      [Resolve a conflict](#resolve-a-conflict).
 7. Confirm the merge and that every issue the PR said it closes is closed,
    write the completion report, then
@@ -298,7 +298,7 @@ user reviews the work in the live Instance first and may add tickets.
    include the spec worktree.
 
 A spec whose PR merged with tickets still to build gets its branch back the
-same way it started: cut `spec/<issue>-<slug>` from `origin/master` again
+same way it started: cut `spec/<issue>-<slug>` from `origin/main` again
 under the same name.
 
 ## Fixes branch
@@ -307,11 +307,11 @@ A ticket with no parent spec (a bug, a flaky test, a small change that touches
 code) goes onto the open fixes branch, `fixes/<version>` (for example
 `fixes/v0.2`), never into a PR of its own unless the user asks for one. Find
 it with `git ls-remote --heads origin 'fixes/*'`. When none is open, cut one
-from `origin/master` and push it:
+from `origin/main` and push it:
 
 ```sh
 git fetch origin
-git push origin origin/master:refs/heads/fixes/<version>
+git push origin origin/main:refs/heads/fixes/<version>
 ```
 
 From there a fix follows the spec steps with the fixes branch in place of the
@@ -326,13 +326,13 @@ When the user asks to land the fixes, open the PR as in
 [Open the spec PR](#open-the-spec-pr), with `Closes #<issue>` for every issue
 on the branch. Once it merges, the next fix cuts a new fixes branch.
 
-## Straight to `master`
+## Straight to `main`
 
 A change that touches no code, tests, workflows or build files — `AGENTS.md`,
 `docs/`, `GLOSSARY.md`, `CHANGELOG.md`, `README.md` — needs no PR, CI run or
-critic review. Commit it on a branch cut from `origin/master` and push with
-`git push origin HEAD:master`. If the push is rejected because `master` moved,
-fetch, merge `origin/master` and push again.
+critic review. Commit it on a branch cut from `origin/main` and push with
+`git push origin HEAD:main`. If the push is rejected because `main` moved,
+fetch, merge `origin/main` and push again.
 
 The push gets past the ruleset because the repository admin role may bypass
 it, and agents push as the user; GitHub prints "Bypassed rule violations" and
@@ -343,30 +343,30 @@ alone and open no PR unless they ask for one.
 
 ## When two code PRs overlap
 
-A PR merges on its last green run, even if `master` has moved since. The
-ruleset does not ask for the branch to contain the newest `master`, and a
-docs push to `master` never matters to an open PR.
+A PR merges on its last green run, even if `main` has moved since. The
+ruleset does not ask for the branch to contain the newest `main`, and a
+docs push to `main` never matters to an open PR.
 
 The one case to watch is two code PRs open at once. Each is tested against a
-`master` without the other, so both can pass and still break `master`
+`main` without the other, so both can pass and still break `main`
 together. Two migrations that took the same number is the usual way. Nothing
-tests `master` after a merge; that risk is accepted.
+tests `main` after a merge; that risk is accepted.
 
-- **Yours is still open when the other merges**: merge `master` in, in the
+- **Yours is still open when the other merges**: merge `main` in, in the
   PR's worktree, with `git fetch origin` and
-  `git -c rerere.enabled=false merge origin/master`.
+  `git -c rerere.enabled=false merge origin/main`.
   [Renumber a migration](#renumber-a-migration) if both added one, regenerate
   contracts if the merge touched them, recheck what the merge affects, and
   push, then run `make ci-local` again. Auto-merge stays armed.
   The update earns no new critic review.
-- **Both have already merged**: run the checks on `master` once with
-  `make ci-local COMMIT=origin/master`, and fix a failure on the fixes
+- **Both have already merged**: run the checks on `main` once with
+  `make ci-local COMMIT=origin/main`, and fix a failure on the fixes
   branch.
 
 ## Resolve a conflict
 
-GitHub will not merge a PR that conflicts with `master`, and `make ci-local`
-stops on a commit that doesn't merge cleanly with `origin/master`. GitHub
+GitHub will not merge a PR that conflicts with `main`, and `make ci-local`
+stops on a commit that doesn't merge cleanly with `origin/main`. GitHub
 reports the conflict as `DIRTY`:
 
 ```sh
@@ -390,13 +390,13 @@ review.
 
 ## Renumber a migration
 
-Migration numbers are provisional until the work lands on `master`
+Migration numbers are provisional until the work lands on `main`
 ([ADR-0025](../adr/0025-migration-numbers-are-assigned-when-a-branch-is-updated.md)).
 Two branches that each add migration `000NN` merge without a git conflict, so
 the clash shows up as a failed `TestMigrationNumbersUniqueAndContiguous`.
 Renumber after every merge that brings in someone else's migrations. Here
 `<base>` is the branch you just merged in: `origin/<spec branch>` in a ticket
-worktree, `origin/master` on a spec or fixes branch.
+worktree, `origin/main` on a spec or fixes branch.
 
 1. `git fetch origin` and `git -c rerere.enabled=false merge <base>`.
 2. `scripts/renumber-migrations <base>`. It renames the branch's new
@@ -413,7 +413,7 @@ worktree, `origin/master` on a spec or fixes branch.
 A red check blocks the merge and auto-merge stays armed, so the PR lands by
 itself once the checks are green.
 
-- **`TestMigrationNumbersUniqueAndContiguous` failed**: `master` took one of
+- **`TestMigrationNumbersUniqueAndContiguous` failed**: `main` took one of
   your migration numbers first → [Renumber a migration](#renumber-a-migration).
 - **A test failed**: reproduce it with the focused test. If it fails, fix it
   on the PR branch, push and run `make ci-local` again. If it passes, run
@@ -428,7 +428,7 @@ itself once the checks are green.
   not build): fix that and run `make ci-local` again. A run that stops early
   posts both checks as `error`.
 - **The Mac can't run it** (away from it, Docker broken): merge
-  `origin/master` into the branch and push, because a run started by hand
+  `origin/main` into the branch and push, because a run started by hand
   tests the branch as it is. Then start the same jobs on GitHub's runners
   with `gh workflow run ci.yml -R tumbleweedlabs/outpost --ref <branch>`.
   Its last job posts `go` and `contract` as statuses on the branch's head

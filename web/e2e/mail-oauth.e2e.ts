@@ -1,5 +1,7 @@
 import { admin, connectLocalBridgeMailAccount, expect, post, setUpProvider, test } from './instance';
 
+test.use({ preSeedAdmin: true });
+
 // The smoke Instance and the browser must never reach Microsoft. The real
 // backend starts each sign-in; a page route reads the Microsoft address it
 // chose and sends the browser where Microsoft would. The cancelled sign-in

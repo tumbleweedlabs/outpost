@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Renumber this branch's new migrations after the numbers master already uses.
+# Renumber this branch's new migrations after the numbers main already uses.
 # Run it after merging <base-ref> into the branch; see docs/agents/landing.md.
 set -euo pipefail
 
@@ -71,7 +71,7 @@ done
 
 # Refuse if any other file, tracked or not yet added, still points at an old
 # name: the full stem, or a bare number (000NN or 000NN_) that could mean
-# either migration. Master's own 000NN_<name> is left alone.
+# either migration. Main's own 000NN_<name> is left alone.
 stale=0
 for file in "${olds[@]}"; do
     stem=${file%.sql}

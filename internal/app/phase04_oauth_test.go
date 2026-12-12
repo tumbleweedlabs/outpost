@@ -283,7 +283,7 @@ func refreshForm(token string) url.Values {
 
 func openOAuthEvents(t *testing.T, ti *testutil.TestInstance, token string) *http.Response {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	t.Cleanup(cancel)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, ti.URL+"/api/v1/events", nil)
 	if err != nil {

@@ -1,6 +1,8 @@
 import type { BrowserContext, Page } from '@playwright/test';
 import { admin, blockExternalRequests, connectLocalBridgeMailAccount, expect, type FakeMailServer, post, test } from './instance';
 
+test.use({ preSeedAdmin: true });
+
 // A 3x2 PNG, so the test can tell the remote image really loaded.
 const photoPNG = Buffer.from(
   'iVBORw0KGgoAAAANSUhEUgAAAAMAAAACCAYAAACddGYaAAAAEUlEQVR4nGPgqrD5D8MMyBwAf8cKbzF43gsAAAAASUVORK5CYII=',

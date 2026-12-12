@@ -74,7 +74,7 @@ Outpost will be built in **five dependency-ordered vertical slices** — **Phase
 - **5-app thin walking skeleton first, then parallel deepening**: Maximizes early horizontal fan-out, but delays having any single app daily-driver usable and increases cross-app contract churn before patterns stabilize.
 - **Allowing DB schema resets until `v0.3.0-beta` or skipping pre-1.0 releases**: Simplifies early SQL migration files, but blocks real self-hosted dogfooding across Phases 1–3 and defers real upgrade-path testing until the end of MVP.
 - **Containerized real protocol servers blocking every PR, or in-process fakes only**: Blocking every PR on Dovecot/Radicale/S3/Dex containers slows PR feedback to 6–12+ min and increases container flake; relying exclusively on in-process fakes misses real-world RFC dialect quirks until manual pre-release testing.
-- **Full Playwright + accessibility + container media suite on every PR, or Vitest-only PRs**: Full browser + container suites slow every PR unnecessarily; omitting Playwright from PRs lets CodeMirror 6 DOM, Calendar drag, SSE, and `embed.FS` SPA routing regressions land silently on `master`.
+- **Full Playwright + accessibility + container media suite on every PR, or Vitest-only PRs**: Full browser + container suites slow every PR unnecessarily; omitting Playwright from PRs lets CodeMirror 6 DOM, Calendar drag, SSE, and `embed.FS` SPA routing regressions land silently on `main`.
 - **PR-blocking performance/RAM gates or ad-hoc manual perf checks**: Shared GitHub Actions runners produce noisy PR benchmark flakes; skipping automated load/concurrency verification altogether risks `SQLITE_BUSY` write-lock contention or memory bloat slipping into `v1.0.0`.
 
 ## Consequences
@@ -86,5 +86,5 @@ Outpost will be built in **five dependency-ordered vertical slices** — **Phase
 
 ## Tried and dropped
 
-- **A nightly interop run on `master`** (#205, Nov 2026). The `DAV interop` workflow ran `make test-interop` every night. A failure only turned the run red in the Actions tab and opened no issue (#287), so a break could sit unseen, and every night cost metered runner minutes whether or not sync or DAV code had changed. A spec that touches that code now runs `make test-interop` before its PR opens, or labels the PR `interop`. Release tags still run it.
+- **A nightly interop run on `main`** (#205, Nov 2026). The `DAV interop` workflow ran `make test-interop` every night. A failure only turned the run red in the Actions tab and opened no issue (#287), so a break could sit unseen, and every night cost metered runner minutes whether or not sync or DAV code had changed. A spec that touches that code now runs `make test-interop` before its PR opens, or labels the PR `interop`. Release tags still run it.
 - **Daily Notes ("Today") in Phase 1 Notes** (#702). Shipped initially alongside Note Templates and replaced with a dedicated **Pinned Notes** view in the Notes App Drawer once Scratchpad covered quick daily capture. Existing `YYYY-MM-DD.md` files on disk stay untouched, and Note Templates remain unchanged.

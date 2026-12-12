@@ -1,6 +1,8 @@
 import type { components } from '../src/api/schema';
 import { admin, expect, post, test } from './instance';
 
+test.use({ preSeedAdmin: true });
+
 test('downloads POP3 mail into local folders, keeps it on the server by default, and deletes it there once the User chooses', async ({
   page,
   context,

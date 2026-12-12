@@ -322,7 +322,7 @@ func TestMailFoldersManageHTTP(t *testing.T) {
 
 	t.Run("another user's account and folders are not found", func(t *testing.T) {
 		t.Parallel()
-		a := newTriageAccount(t, fakemail.Options{}, nil)
+		a := newTriageIsolationAccount(t, fakemail.Options{}, nil)
 		h := sameOriginHeaders(a.f.ti)
 		resp, raw := doJSONReq(t, a.f.ti, http.MethodPost, mailFoldersManagePath,
 			map[string]any{"account_id": a.acct.ID, "name": "Bob was here"}, a.f.bobCookie, h)

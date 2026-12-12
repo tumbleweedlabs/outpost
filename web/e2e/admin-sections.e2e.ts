@@ -1,6 +1,8 @@
 import type { Page } from '@playwright/test';
 import { admin, expect, post, test } from './instance';
 
+test.use({ preSeedAdmin: true });
+
 const sections = (page: Page) => page.getByRole('navigation', { name: 'Admin sections' });
 
 const sectionLabels = [

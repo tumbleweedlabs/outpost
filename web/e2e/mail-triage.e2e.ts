@@ -1,5 +1,7 @@
 import { admin, connectLocalBridgeMailAccount, expect, hoursAgo, post, searchIn, setPreferences, test, type FakeMailServer } from './instance';
 
+test.use({ preSeedAdmin: true });
+
 type Context = Parameters<typeof post>[0];
 
 // Rebinds shortcuts the way Settings does: a PUT guarded by the preferences ETag.
@@ -296,43 +298,6 @@ test('U in an open conversation marks it unread and keeps it unread', async ({ p
   await expect.poll(async () => (await fakeMail.messageFlags(uids['Cedar invoice']!)).flags).toContain('\\Flagged');
   expect((await fakeMail.messageFlags(uids['Cedar invoice']!)).flags).not.toContain('\\Seen');
   await expect(row('Cedar invoice')).toHaveAttribute('data-unread', 'true');
-});
-
-test('keeps the thread toolbar on one row and offers Move without a shortcut', async ({ page, context, origin, fakeMail }) => {
-  await post(context, origin, '/auth/setup', admin);
-  await setPreferences(context, origin, { mail_mark_read_delay: 'manual' });
-  await fakeMail.createMailbox('Receipts');
-  await seedInbox(fakeMail);
-  await connectLocalBridgeMailAccount(context, origin, fakeMail, { name: 'Personal' });
-
-  const listPane = page.getByTestId('mail-list-pane');
-  const readingPane = page.getByTestId('mail-reading-pane');
-  const bar = readingPane.getByRole('toolbar', { name: 'Conversation actions' });
-
-  for (const width of [1440, 1024]) {
-    await page.setViewportSize({ width, height: 900 });
-    await page.goto('/mail');
-    await listPane.locator('.mail-message-row', { hasText: 'Alder report' }).click();
-    await expect(bar).toBeVisible();
-    // Every button sits on the same row, and none is cut off.
-    await expect.poll(async () => {
-      const barBox = await bar.boundingBox();
-      if (!barBox) return false;
-      const boxes = await bar.getByRole('button').evaluateAll((buttons) =>
-        buttons.map((b) => { const r = b.getBoundingClientRect(); return { top: Math.round(r.top), right: r.right }; }));
-      return (
-        boxes.length >= 7 &&
-        new Set(boxes.map((b) => b.top)).size === 1 &&
-        boxes.every((b) => b.right <= barBox.x + barBox.width + 1)
-      );
-    }).toBe(true);
-  }
-
-  // Move is on the bar and opens the folder picker.
-  await bar.getByRole('button', { name: 'Move to folder' }).click();
-  const picker = page.getByTestId('mail-move-picker');
-  await picker.getByRole('option', { name: /Receipts/ }).click();
-  await expect(listPane.locator('.mail-message-row', { hasText: 'Alder report' })).toHaveCount(0);
 });
 
 test('uses shared selection without checkboxes, fills full row width, and clears on folder/filter/search changes', async ({

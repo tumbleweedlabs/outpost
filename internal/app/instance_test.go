@@ -69,75 +69,41 @@ func TestHealthzAndReadyzLifecycle(t *testing.T) {
 	}
 }
 
-func TestConfigPrecedenceObservedThroughMeta(t *testing.T) {
+// TestInstanceDefaultRoutingSPAAndConfigReload exercises default routing,
+// RFC 9457 unknown-API/405 responses, SPA deep-link fallback, immutable asset
+// headers, loopback insecure_http_warning=false, and SQLite config reload on
+// one shared default TestInstance. Full Env > TOML > SQLite > Default
+// precedence and URL scheme helpers are unit-tested in internal/config.
+func TestInstanceDefaultRoutingSPAAndConfigReload(t *testing.T) {
 	t.Parallel()
 
 	ctx := context.Background()
+	ti := testutil.NewTestInstance(t)
 
-	// 1. SQLite overrides default when neither env nor TOML sets instance.name.
-	tiDB := testutil.NewTestInstance(t)
-	if err := tiDB.DB.SetOperationalSetting(ctx, "instance.name", "From SQLite"); err != nil {
+	// Default loopback http://127.0.0.1:8080 does not emit insecure HTTP warning.
+	metaDefault := fetchMeta(t, ti)
+	if metaDefault.InsecureHTTPWarning {
+		t.Fatal("expected insecure_http_warning=false for loopback http://127.0.0.1:8080")
+	}
+	if metaDefault.ServerVersion != version.ServerVersion || metaDefault.APIVersion != version.APIVersion || metaDefault.MinClientAPIVersion != version.MinClientAPIVersion {
+		t.Fatalf("unexpected version metadata: %+v", metaDefault)
+	}
+
+	// SQLite operational setting overrides default after ReloadConfig.
+	if err := ti.DB.SetOperationalSetting(ctx, "instance.name", "From SQLite"); err != nil {
 		t.Fatalf("set sqlite instance.name: %v", err)
 	}
-	if err := tiDB.Instance.ReloadConfig(ctx); err != nil {
+	if err := ti.Instance.ReloadConfig(ctx); err != nil {
 		t.Fatalf("ReloadConfig: %v", err)
 	}
-	metaDB := fetchMeta(t, tiDB)
-	if metaDB.InstanceName != "From SQLite" {
+	if metaDB := fetchMeta(t, ti); metaDB.InstanceName != "From SQLite" {
 		t.Fatalf("meta.instance_name = %q, want From SQLite", metaDB.InstanceName)
 	}
-	if s, _ := tiDB.Instance.Config().Setting("instance.name"); s.Source != config.SourceDB || s.Locked {
+	if s, _ := ti.Instance.Config().Setting("instance.name"); s.Source != config.SourceDB || s.Locked {
 		t.Fatalf("expected db source unlocked, got %+v", s)
 	}
 
-	// 2. outpost.toml overrides SQLite and locks instance.name.
-	tomlPath := filepath.Join(t.TempDir(), "outpost.toml")
-	if err := os.WriteFile(tomlPath, []byte("[instance]\nname = \"From TOML\"\n"), 0o600); err != nil {
-		t.Fatalf("write toml: %v", err)
-	}
-	tiTOML := testutil.NewTestInstance(t, testutil.WithTOMLPath(tomlPath))
-	if err := tiTOML.DB.SetOperationalSetting(ctx, "instance.name", "From SQLite"); err != nil {
-		t.Fatalf("set sqlite: %v", err)
-	}
-	if err := tiTOML.Instance.ReloadConfig(ctx); err != nil {
-		t.Fatalf("ReloadConfig: %v", err)
-	}
-	metaTOML := fetchMeta(t, tiTOML)
-	if metaTOML.InstanceName != "From TOML" {
-		t.Fatalf("meta.instance_name = %q, want From TOML", metaTOML.InstanceName)
-	}
-	if s, _ := tiTOML.Instance.Config().Setting("instance.name"); s.Source != config.SourceTOML || !s.Locked {
-		t.Fatalf("expected toml source locked, got %+v", s)
-	}
-
-	// 3. Env overrides both outpost.toml and SQLite and locks instance.name.
-	tiEnv := testutil.NewTestInstance(t,
-		testutil.WithTOMLPath(tomlPath),
-		testutil.WithEnv(map[string]string{"OUTPOST_INSTANCE_NAME": "From Env"}),
-	)
-	if err := tiEnv.DB.SetOperationalSetting(ctx, "instance.name", "From SQLite"); err != nil {
-		t.Fatalf("set sqlite: %v", err)
-	}
-	if err := tiEnv.Instance.ReloadConfig(ctx); err != nil {
-		t.Fatalf("ReloadConfig: %v", err)
-	}
-	metaEnv := fetchMeta(t, tiEnv)
-	if metaEnv.InstanceName != "From Env" {
-		t.Fatalf("meta.instance_name = %q, want From Env", metaEnv.InstanceName)
-	}
-	if metaEnv.ServerVersion != version.ServerVersion || metaEnv.APIVersion != version.APIVersion || metaEnv.MinClientAPIVersion != version.MinClientAPIVersion {
-		t.Fatalf("unexpected version metadata: %+v", metaEnv)
-	}
-	if s, _ := tiEnv.Instance.Config().Setting("instance.name"); s.Source != config.SourceEnv || !s.Locked {
-		t.Fatalf("expected env source locked, got %+v", s)
-	}
-}
-
-func TestUnknownAPIRoutesReturnRFC9457AndNeverSPAHTML(t *testing.T) {
-	t.Parallel()
-
-	ti := testutil.NewTestInstance(t)
-
+	// Unknown API routes return RFC 9457 JSON, never SPA HTML.
 	for _, p := range []string{"/api/v1/does-not-exist", "/api/unknown", "/api/v1/openapi.json", "/api/v1/docs"} {
 		resp, err := ti.Client.Get(ti.URL + p)
 		if err != nil {
@@ -181,12 +147,6 @@ func TestUnknownAPIRoutesReturnRFC9457AndNeverSPAHTML(t *testing.T) {
 	if ct := resp.Header.Get("Content-Type"); !strings.HasPrefix(ct, httpapi.ProblemContentType) {
 		t.Fatalf("405 Content-Type = %q, want %q", ct, httpapi.ProblemContentType)
 	}
-}
-
-func TestSPADeepLinkFallbackAndImmutableAssets(t *testing.T) {
-	t.Parallel()
-
-	ti := testutil.NewTestInstance(t)
 
 	// Deep link falls back to index.html.
 	for _, route := range []string{"/", "/mail/inbox", "/drive/folder/itm_123"} {
@@ -229,6 +189,31 @@ func TestSPADeepLinkFallbackAndImmutableAssets(t *testing.T) {
 	defer missingResp.Body.Close()
 	if missingResp.StatusCode != http.StatusNotFound {
 		t.Fatalf("missing asset status = %d, want 404", missingResp.StatusCode)
+	}
+}
+
+func TestConfigEnvAndTOMLLockingObservedThroughMeta(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	tomlPath := filepath.Join(t.TempDir(), "outpost.toml")
+	if err := os.WriteFile(tomlPath, []byte("[instance]\nname = \"From TOML\"\n"), 0o600); err != nil {
+		t.Fatalf("write toml: %v", err)
+	}
+	tiEnv := testutil.NewTestInstance(t,
+		testutil.WithTOMLPath(tomlPath),
+		testutil.WithEnv(map[string]string{"OUTPOST_INSTANCE_NAME": "From Env"}),
+	)
+	if err := tiEnv.DB.SetOperationalSetting(ctx, "instance.name", "From SQLite"); err != nil {
+		t.Fatalf("set sqlite: %v", err)
+	}
+	if err := tiEnv.Instance.ReloadConfig(ctx); err != nil {
+		t.Fatalf("ReloadConfig: %v", err)
+	}
+	if metaEnv := fetchMeta(t, tiEnv); metaEnv.InstanceName != "From Env" {
+		t.Fatalf("meta.instance_name = %q, want From Env", metaEnv.InstanceName)
+	}
+	if s, _ := tiEnv.Instance.Config().Setting("instance.name"); s.Source != config.SourceEnv || !s.Locked {
+		t.Fatalf("expected env source locked, got %+v", s)
 	}
 }
 
@@ -289,6 +274,8 @@ func TestNonLoopbackHTTPWarningAndBannerSignal(t *testing.T) {
 	t.Parallel()
 
 	// Non-loopback http:// emits startup log warning and insecure_http_warning=true.
+	// HTTPS and loopback false cases are covered in internal/config (TestPublicURLSchemeHelpers)
+	// and TestInstanceDefaultRoutingSPAAndConfigReload.
 	tiInsecure := testutil.NewTestInstance(t, testutil.WithEnv(map[string]string{
 		"OUTPOST_PUBLIC_URL": "http://outpost.lan:8080",
 	}))
@@ -299,27 +286,6 @@ func TestNonLoopbackHTTPWarningAndBannerSignal(t *testing.T) {
 	if !strings.Contains(tiInsecure.Logs.String(), `"level":"WARN"`) ||
 		!strings.Contains(tiInsecure.Logs.String(), `"insecure_http_warning":true`) {
 		t.Fatalf("expected prominent WARN startup log for non-loopback http://, got: %s", tiInsecure.Logs.String())
-	}
-
-	// HTTPS does not warn or set banner flag.
-	tiHTTPS := testutil.NewTestInstance(t, testutil.WithEnv(map[string]string{
-		"OUTPOST_PUBLIC_URL": "https://outpost.example.com",
-	}))
-	metaHTTPS := fetchMeta(t, tiHTTPS)
-	if metaHTTPS.InsecureHTTPWarning {
-		t.Fatal("expected insecure_http_warning=false for https://outpost.example.com")
-	}
-	if strings.Contains(tiHTTPS.Logs.String(), `"insecure_http_warning":true`) {
-		t.Fatalf("unexpected insecure HTTP warning for https://: %s", tiHTTPS.Logs.String())
-	}
-
-	// Loopback http:// does not warn or set banner flag.
-	tiLoopback := testutil.NewTestInstance(t, testutil.WithEnv(map[string]string{
-		"OUTPOST_PUBLIC_URL": "http://127.0.0.1:8080",
-	}))
-	metaLoopback := fetchMeta(t, tiLoopback)
-	if metaLoopback.InsecureHTTPWarning {
-		t.Fatal("expected insecure_http_warning=false for loopback http://127.0.0.1:8080")
 	}
 }
 

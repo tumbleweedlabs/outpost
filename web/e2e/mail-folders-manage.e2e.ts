@@ -1,6 +1,8 @@
 import { admin, connectLocalBridgeMailAccount, expect, hoursAgo, post, setPreferences, test, type FakeMailServer } from './instance';
 import type { Locator, Page } from '@playwright/test';
 
+test.use({ preSeedAdmin: true });
+
 async function seedInbox(fakeMail: FakeMailServer, subjects: string[]) {
   for (const [index, subject] of subjects.entries()) {
     await fakeMail.deliverMessage({

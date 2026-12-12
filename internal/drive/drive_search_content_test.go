@@ -57,7 +57,7 @@ func TestDriveSearchBodySnippetsAndWorkspaceIsolation(t *testing.T) {
 
 func TestDriveSearchBodyFollowsNoteFolderMembership(t *testing.T) {
 	t.Parallel()
-	f := newDriveFixture(t)
+	f := newSingleUserDriveFixture(t)
 	vault := driveCreateFolder(t, f, "", "Vault", nil)
 	const term = "evergreenquartz"
 	item := successfulUpload(t, f, vault.ID, "Field Journal.md", []byte("# Field notes\n\n"+term), nil)
@@ -89,7 +89,7 @@ func TestDriveSearchBodyFollowsNoteFolderMembership(t *testing.T) {
 
 func TestDriveSearchCapsTextExtraction(t *testing.T) {
 	t.Parallel()
-	f := newDriveFixture(t)
+	f := newSingleUserDriveFixture(t)
 	createOrdinaryDriveFolders(t, f)
 	files := driveItemNamed(t, listDrive(t, f.TI, f.AliceCookie, "").Items, "Files")
 	capped := successfulUpload(t, f, files.ID, "excerpt.txt",
@@ -131,7 +131,7 @@ func TestDriveSearchEmbeddedPDF(t *testing.T) {
 	if _, err := exec.LookPath("pdftotext"); err != nil {
 		t.Skip("pdftotext is an optional standalone dependency")
 	}
-	f := newDriveFixture(t)
+	f := newSingleUserDriveFixture(t)
 	createOrdinaryDriveFolders(t, f)
 	files := driveItemNamed(t, listDrive(t, f.TI, f.AliceCookie, "").Items, "Files")
 	item := successfulUpload(t, f, files.ID, "itinerary.pdf", driveSearchPDF(t), nil)
@@ -151,7 +151,7 @@ func TestDriveSearchExtractionSurvivesRestartAndReusesMovedPDF(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(bin, "pdftotext"), []byte(tool), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	f := newDriveFixture(t)
+	f := newSingleUserDriveFixture(t)
 	createOrdinaryDriveFolders(t, f)
 	files := driveItemNamed(t, listDrive(t, f.TI, f.AliceCookie, "").Items, "Files")
 	if err := f.TI.Jobs.Shutdown(t.Context()); err != nil {
@@ -212,7 +212,7 @@ func TestDriveSearchExtractionSurvivesRestartAndReusesMovedPDF(t *testing.T) {
 func TestDriveSearchPDFWithoutPopplerKeepsMetadata(t *testing.T) {
 	bin := t.TempDir()
 	t.Setenv("PATH", bin)
-	f := newDriveFixture(t)
+	f := newSingleUserDriveFixture(t)
 	createOrdinaryDriveFolders(t, f)
 	files := driveItemNamed(t, listDrive(t, f.TI, f.AliceCookie, "").Items, "Files")
 	item := successfulUpload(t, f, files.ID, "manual.pdf", driveSearchPDF(t), nil)
