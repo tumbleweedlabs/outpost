@@ -12,6 +12,7 @@ import (
 	"github.com/tumbleweedlabs/outpost/internal/clock"
 	"github.com/tumbleweedlabs/outpost/internal/config"
 	"github.com/tumbleweedlabs/outpost/internal/db"
+	"github.com/tumbleweedlabs/outpost/internal/db/dbtest"
 	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
 	"github.com/tumbleweedlabs/outpost/internal/id"
 	"github.com/tumbleweedlabs/outpost/internal/jobs"
@@ -31,14 +32,7 @@ type ruleExecFixture struct {
 func newRuleExecFixture(t *testing.T) *ruleExecFixture {
 	t.Helper()
 	dataDir := t.TempDir()
-	store, err := db.Open(t.Context(), db.OpenOptions{DataDir: dataDir})
-	if err != nil {
-		t.Fatalf("db.Open: %v", err)
-	}
-	t.Cleanup(func() { _ = store.Close() })
-	if err := store.Migrate(t.Context()); err != nil {
-		t.Fatalf("store.Migrate: %v", err)
-	}
+	store := dbtest.Open(t, db.OpenOptions{DataDir: dataDir})
 	clk := clock.NewFake(time.Date(2026, 12, 9, 15, 0, 0, 0, time.UTC))
 	mgr, err := jobs.NewManager(jobs.Options{Store: store, Clock: clk})
 	if err != nil {

@@ -2,6 +2,8 @@ import type { BrowserContext } from '@playwright/test';
 import type { components } from '../src/api/schema';
 import { admin, connectLocalBridgeMailAccount, connectSendingAccount, expect, post, test } from './instance';
 
+test.use({ preSeedAdmin: true });
+
 type Identity = components['schemas']['MailIdentityResource'];
 type Signature = components['schemas']['MailSignatureResource'];
 

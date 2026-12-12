@@ -10,6 +10,8 @@ import {
   type FakeMailServer,
 } from './instance';
 
+test.use({ preSeedAdmin: true });
+
 type Draft = { id: string; subject: string; to: { address: string; name?: string }[]; body_html: string };
 
 async function drafts(page: Page): Promise<Draft[]> {

@@ -21,7 +21,7 @@ import (
 
 func TestDriveTUSOptionsVersionAndChunkedCommit(t *testing.T) {
 	t.Parallel()
-	f := newDriveFixture(t)
+	f := newSingleUserDriveFixture(t)
 	createOrdinaryDriveFolders(t, f)
 	folder := driveItemNamed(t, listDrive(t, f.TI, f.AliceCookie, "").Items, "Files")
 	root := f.TI.WorkspaceStoragePath(t, f.Alice.WorkspaceID)
@@ -132,7 +132,7 @@ func TestDriveTUSOptionsVersionAndChunkedCommit(t *testing.T) {
 
 func TestDriveTUSInterruptHeadRecoveryAndRestart(t *testing.T) {
 	t.Parallel()
-	f := newDriveFixture(t)
+	f := newSingleUserDriveFixture(t)
 	createOrdinaryDriveFolders(t, f)
 	folder := driveItemNamed(t, listDrive(t, f.TI, f.AliceCookie, "").Items, "Files")
 	root := f.TI.WorkspaceStoragePath(t, f.Alice.WorkspaceID)
@@ -212,7 +212,7 @@ func TestDriveTUSInterruptHeadRecoveryAndRestart(t *testing.T) {
 
 func TestDriveTUSOffsetChecksAndConcurrentPatch(t *testing.T) {
 	t.Parallel()
-	f := newDriveFixture(t)
+	f := newSingleUserDriveFixture(t)
 	createOrdinaryDriveFolders(t, f)
 	folder := driveItemNamed(t, listDrive(t, f.TI, f.AliceCookie, "").Items, "Files")
 	root := f.TI.WorkspaceStoragePath(t, f.Alice.WorkspaceID)
@@ -394,7 +394,7 @@ func TestDriveTUSCreateRetriesIdempotency(t *testing.T) {
 
 func TestDriveTUSCollisionAndVersionCheckedReplace(t *testing.T) {
 	t.Parallel()
-	f := newDriveFixture(t)
+	f := newSingleUserDriveFixture(t)
 	createOrdinaryDriveFolders(t, f)
 	folder := driveItemNamed(t, listDrive(t, f.TI, f.AliceCookie, "").Items, "Files")
 	root := f.TI.WorkspaceStoragePath(t, f.Alice.WorkspaceID)
@@ -489,7 +489,7 @@ func TestDriveTUSCollisionAndVersionCheckedReplace(t *testing.T) {
 
 func TestDriveTUSCancelAnd24HourAbandonmentCleanup(t *testing.T) {
 	t.Parallel()
-	f := newDriveFixture(t)
+	f := newSingleUserDriveFixture(t)
 	createOrdinaryDriveFolders(t, f)
 	folder := driveItemNamed(t, listDrive(t, f.TI, f.AliceCookie, "").Items, "Files")
 	root := f.TI.WorkspaceStoragePath(t, f.Alice.WorkspaceID)

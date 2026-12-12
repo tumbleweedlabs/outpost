@@ -33,11 +33,11 @@ func itemThumbnailPath(id string) string { return driveItemsPath + "/" + id + "/
 
 func orientedJPEG(t *testing.T) []byte {
 	t.Helper()
-	picture := image.NewRGBA(image.Rect(0, 0, 800, 200))
-	for y := range 200 {
-		for x := range 800 {
+	picture := image.NewRGBA(image.Rect(0, 0, 408, 102))
+	for y := range 102 {
+		for x := range 408 {
 			pixel := color.RGBA{R: 240, A: 255}
-			if y >= 100 {
+			if y >= 51 {
 				pixel = color.RGBA{B: 240, A: 255}
 			}
 			picture.SetRGBA(x, y, pixel)
@@ -56,7 +56,7 @@ func orientedJPEG(t *testing.T) []byte {
 
 func TestDriveStandardThumbnailRotatesAndStripsMetadata(t *testing.T) {
 	t.Parallel()
-	f := newDriveFixture(t)
+	f := newSingleUserDriveFixture(t)
 	item := seedPreviewBytes(t, f, "photo-renamed.bin", orientedJPEG(t))
 
 	res, raw := getThumbnail(t, f, item.ID)
@@ -77,14 +77,14 @@ func TestDriveStandardThumbnailRotatesAndStripsMetadata(t *testing.T) {
 	res, raw = apiclient.DoJSON(t, f.TI, http.MethodGet, itemMetadataPath(item.ID), nil, f.AliceCookie, nil)
 	apiclient.AssertStatus(t, res, raw, http.StatusOK, "")
 	meta := apiclient.Decode[drive.PreviewMetadata](t, raw)
-	if meta.Width == nil || *meta.Width != 200 || meta.Height == nil || *meta.Height != 800 || meta.MediaType != "image/jpeg" {
-		t.Fatalf("image metadata = %+v, want displayed dimensions 200 × 800 and JPEG", meta)
+	if meta.Width == nil || *meta.Width != 102 || meta.Height == nil || *meta.Height != 408 || meta.MediaType != "image/jpeg" {
+		t.Fatalf("image metadata = %+v, want displayed dimensions 102 × 408 and JPEG", meta)
 	}
 }
 
 func TestDriveThumbnailDecodesStandardRasterFormats(t *testing.T) {
 	t.Parallel()
-	f := newDriveFixture(t)
+	f := newSingleUserDriveFixture(t)
 	picture := image.NewRGBA(image.Rect(0, 0, 12, 8))
 	picture.SetRGBA(0, 0, color.RGBA{R: 255, A: 255})
 	var avifBytes, bmpBytes, gifBytes, webpBytes bytes.Buffer
@@ -140,25 +140,36 @@ func TestDriveThumbnailDecodesStandardRasterFormats(t *testing.T) {
 	}
 }
 
+func pollThumbnailResult(t *testing.T, f driveFixture, path string) (*http.Response, []byte) {
+	t.Helper()
+	var res *http.Response
+	var raw []byte
+	eventuallyDrive(t, "thumbnail result for "+path, func() bool {
+		res, raw = apiclient.DoJSON(t, f.TI, http.MethodGet, path, nil, f.AliceCookie, nil)
+		return res.StatusCode != http.StatusAccepted
+	})
+	return res, raw
+}
+
 func TestDriveThumbnailRejectsOverLimitAndMalformedImages(t *testing.T) {
 	t.Parallel()
-	f := newDriveFixture(t)
+	f := apiclient.NewSingleUserFixture(t)
 	pixelBomb := makeTestPNG(t, 6, 4)
 	binary.BigEndian.PutUint32(pixelBomb[16:20], 20_000)
 	binary.BigEndian.PutUint32(pixelBomb[20:24], 20_000)
 	binary.BigEndian.PutUint32(pixelBomb[29:33], crc32.ChecksumIEEE(pixelBomb[12:29]))
 	item := seedPreviewBytes(t, f, "too-many-pixels.png", pixelBomb)
-	res, raw := apiclient.DoJSON(t, f.TI, http.MethodGet, itemThumbnailPath(item.ID), nil, f.AliceCookie, nil)
+	res, raw := pollThumbnailResult(t, f, itemThumbnailPath(item.ID))
 	apiclient.AssertStatus(t, res, raw, http.StatusRequestEntityTooLarge, "thumbnail_input_too_large")
 
 	item = seedPreviewBytes(t, f, "spoofed.png", []byte("<html>Not an image</html>"))
-	res, raw = apiclient.DoJSON(t, f.TI, http.MethodGet, itemThumbnailPath(item.ID), nil, f.AliceCookie, nil)
+	res, raw = pollThumbnailResult(t, f, itemThumbnailPath(item.ID))
 	apiclient.AssertStatus(t, res, raw, http.StatusUnsupportedMediaType, "thumbnail_unsupported")
 }
 
 func TestDriveThumbnailCacheReusesMovesAndRejectsLiveEdits(t *testing.T) {
 	t.Parallel()
-	f := newDriveFixture(t, testutil.WithEnv(map[string]string{"OUTPOST_DRIVE_PREVIEW_CACHE_BYTES": "8192"}))
+	f := newSingleUserDriveFixture(t, testutil.WithEnv(map[string]string{"OUTPOST_DRIVE_PREVIEW_CACHE_BYTES": "8192"}))
 	createOrdinaryDriveFolders(t, f)
 	photo := seedPreviewBytes(t, f, "01-photo.png", makeTestPNG(t, 200, 150))
 	second := seedPreviewBytes(t, f, "02-photo.png", makeTestPNG(t, 100, 50))

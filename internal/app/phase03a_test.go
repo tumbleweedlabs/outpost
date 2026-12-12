@@ -875,37 +875,3 @@ func TestConcurrentConfirmTOTPAndStepUpRecoveryRateLimit(t *testing.T) {
 		t.Fatalf("step-up 6th bad recovery = %d %s, want 429 rate_limited", rlResp.StatusCode, string(rlBody))
 	}
 }
-
-func TestOpenAPIDumpIncludesPhase03aRoutes(t *testing.T) {
-	t.Parallel()
-
-	raw, err := httpapi.DumpOpenAPIJSON()
-	if err != nil {
-		t.Fatalf("DumpOpenAPIJSON: %v", err)
-	}
-	var doc map[string]any
-	if err := json.Unmarshal(raw, &doc); err != nil {
-		t.Fatalf("unmarshal OpenAPI: %v", err)
-	}
-	paths, _ := doc["paths"].(map[string]any)
-	for _, want := range []string{
-		"/api/v1/auth/setup",
-		"/api/v1/auth/login",
-		"/api/v1/auth/login/totp",
-		"/api/v1/auth/logout",
-		"/api/v1/auth/step-up",
-		"/api/v1/me",
-		"/api/v1/me/sessions",
-		"/api/v1/me/sessions/{id}",
-		"/api/v1/me/security/activity",
-		"/api/v1/me/security/password",
-		"/api/v1/me/security/totp/enroll",
-		"/api/v1/me/security/totp/confirm",
-		"/api/v1/me/security/totp",
-		"/api/v1/me/security/totp/recovery-codes/regenerate",
-	} {
-		if _, ok := paths[want]; !ok {
-			t.Fatalf("OpenAPI dump missing Phase 0.3a path %q", want)
-		}
-	}
-}

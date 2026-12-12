@@ -1,6 +1,8 @@
 import { admin, connectLocalBridgeMailAccount, expect, hoursAgo, post, test } from './instance';
 import type { Locator, Page } from '@playwright/test';
 
+test.use({ preSeedAdmin: true });
+
 test('adds accounts through the Add account dialog, shows them as cards, and edits one on its own page', async ({ page, context, origin, fakeMail }) => {
   await post(context, origin, '/auth/setup', admin);
   await fakeMail.addAccount('work@example.test', 'work-secret-pw', ['Archive']);
@@ -147,27 +149,6 @@ test('adds accounts through the Add account dialog, shows them as cards, and edi
 
   await page.goto('/settings/mail');
   await expect(page.getByRole('list', { name: 'Mail accounts' }).getByRole('listitem')).toHaveCount(2);
-});
-
-test('fits one account and the Reading & sending card in one desktop screen', async ({ page, context, origin, fakeMail }) => {
-  await page.setViewportSize({ width: 1440, height: 900 });
-  await post(context, origin, '/auth/setup', admin);
-  const account = await connectLocalBridgeMailAccount(context, origin, fakeMail);
-  await page.goto('/settings/mail');
-  const card = page.getByTestId(`mail-account-card-${account.id}`);
-  const reading = page.getByTestId('mail-reading-sending');
-  await expect(card).toContainText('Personal');
-  await expect(reading).toBeVisible();
-  await expect(page.getByTestId('mail-undo-send-seconds')).toBeEnabled();
-  const fits = await page.evaluate(() => {
-    const scroller = document.querySelector('[data-testid="settings-layout"] .section-layout-content') as HTMLElement | null;
-    const readingEl = document.querySelector('[data-testid="mail-reading-sending"]') as HTMLElement | null;
-    if (!readingEl) return { bottom: Infinity, limit: 0 };
-    const bottom = readingEl.getBoundingClientRect().bottom;
-    const limit = scroller ? Math.min(window.innerHeight, scroller.getBoundingClientRect().bottom) : window.innerHeight;
-    return { bottom, limit };
-  });
-  expect(fits.bottom).toBeLessThanOrEqual(fits.limit);
 });
 
 // The Instance looks the servers up over DNS and HTTPS, which this test

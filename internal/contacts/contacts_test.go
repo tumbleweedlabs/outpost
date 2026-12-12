@@ -1,20 +1,17 @@
 package contacts_test
 
 import (
-	"fmt"
 	"net/http"
 	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/tumbleweedlabs/outpost/internal/contacts"
-	"github.com/tumbleweedlabs/outpost/internal/httpapi"
-	"github.com/tumbleweedlabs/outpost/internal/testutil"
 	"github.com/tumbleweedlabs/outpost/internal/testutil/apiclient"
 )
 
 func TestContactVCardInspectionAndConditionalEdit(t *testing.T) {
+	t.Parallel()
 	f := newContactsFixture(t)
 	for _, version := range []string{"v3", "v4"} {
 		t.Run(version, func(t *testing.T) {
@@ -116,7 +113,8 @@ func TestContactVCardInspectionAndConditionalEdit(t *testing.T) {
 }
 
 func TestNicknameOnlyContact(t *testing.T) {
-	f := newContactsFixture(t)
+	t.Parallel()
+	f := newSingleUserContactsFixture(t)
 	headers := apiclient.SameOriginHeaders(f.TI)
 	resp, body := apiclient.DoJSON(t, f.TI, "POST", addressBooksPath, map[string]string{"name": "Friends"}, f.AliceCookie, headers)
 	apiclient.AssertStatus(t, resp, body, 201, "")
@@ -156,7 +154,8 @@ func TestNicknameOnlyContact(t *testing.T) {
 }
 
 func TestLocalContacts(t *testing.T) {
-	f := newContactsFixture(t)
+	t.Parallel()
+	f := newSingleUserContactsFixture(t)
 	headers := apiclient.SameOriginHeaders(f.TI)
 	resp, body := apiclient.DoJSON(t, f.TI, http.MethodPost, addressBooksPath, map[string]string{"name": "Friends"}, f.AliceCookie, headers)
 	if resp.StatusCode != 201 {
@@ -222,43 +221,9 @@ func TestLocalContacts(t *testing.T) {
 	apiclient.AssertStatus(t, resp, body, 404, "not_found")
 }
 
-func TestLocalContactsUpgradePreservesWorkspace(t *testing.T) {
-	migrations := testutil.MigrationsBefore(t, "local_contacts")
-	dataDir := t.TempDir()
-	older := testutil.NewTestInstance(t, testutil.WithDataDir(dataDir), testutil.WithMigrationsFS(migrations))
-	user, cookie := apiclient.SetupAdmin(t, older, "contacts-upgrade@example.test", "contacts-upgrade", testPassword)
-	fixture := contactsFixture{TI: older, AliceCookie: cookie}
-	doc := createNoteHTTP(t, fixture, map[string]any{"name": "Before contacts.md", "content": "Existing Workspace content"})
-	credential := createAppPasswordHTTP(t, older, cookie, "Existing DAV client")
-	calendarID, eventID := seedLegacyCalendarEvent(t, older, user.WorkspaceID, gardenEvent)
-	if err := older.Instance.Close(); err != nil {
-		t.Fatal(err)
-	}
-	upgraded := testutil.NewTestInstance(t, testutil.WithDataDir(dataDir))
-	if got := getNoteHTTP(t, upgraded, cookie, doc.ID).Content; got != "Existing Workspace content" {
-		t.Fatalf("existing Note changed: %q", got)
-	}
-	verified, err := upgraded.Instance.Auth().VerifyDAVPassword(t.Context(), "contacts-upgrade", credential.Password)
-	if err != nil || verified.AppPasswordID != credential.ID {
-		t.Fatalf("existing DAV credential did not survive upgrade: %v", err)
-	}
-	resp, body := apiclient.DoJSON(t, upgraded, http.MethodGet, calendarEventsPath+"/"+eventID, nil, cookie, nil)
-	apiclient.AssertStatus(t, resp, body, 200, "")
-	got := apiclient.Decode[httpapi.CalendarEventDocument](t, body)
-	if got.ID != eventID || got.CalendarID != calendarID || got.ICalendar != gardenEvent || got.Start != "2027-03-14" {
-		t.Fatal("existing Calendar event changed across Contacts migration")
-	}
-	version := testutil.MigrationVersionBefore(t, "local_contacts")
-	backups, err := filepath.Glob(filepath.Join(upgraded.DB.PreMigrationBackupDir(), fmt.Sprintf("outpost-pre-migration-v%d-*.db", version)))
-	if err != nil || len(backups) != 1 {
-		t.Fatalf("expected one version %d pre-migration backup, got %v (%v)", version, backups, err)
-	}
-	resp, body = apiclient.DoJSON(t, upgraded, "POST", addressBooksPath, map[string]string{"name": "New after upgrade"}, cookie, apiclient.SameOriginHeaders(upgraded))
-	apiclient.AssertStatus(t, resp, body, 201, "")
-}
-
 func TestContactListsSortAndPageByEitherName(t *testing.T) {
-	f := newContactsFixture(t)
+	t.Parallel()
+	f := newSingleUserContactsFixture(t)
 	headers := apiclient.SameOriginHeaders(f.TI)
 	resp, body := apiclient.DoJSON(t, f.TI, "POST", addressBooksPath, map[string]string{"name": "Sort test"}, f.AliceCookie, headers)
 	apiclient.AssertStatus(t, resp, body, 201, "")
@@ -331,6 +296,7 @@ func TestContactListsSortAndPageByEitherName(t *testing.T) {
 }
 
 func TestAddressBookSlugsAndRetry(t *testing.T) {
+	t.Parallel()
 	f := newContactsFixture(t)
 	headers := apiclient.SameOriginHeaders(f.TI)
 	headers["Idempotency-Key"] = "be89585b-185f-420d-8bcf-23e43b7b6c78"

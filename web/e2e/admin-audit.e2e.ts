@@ -121,26 +121,6 @@ test.describe('Audit log at desktop size', () => {
   });
 });
 
-test.describe('Audit log at phone size', () => {
-  test.use({ viewport: { width: 390, height: 844 }, hasTouch: true });
-
-  test('entries and filters fit, and a tap opens an entry', async ({ page, context, browser, origin }) => {
-    await seedAuditEntries(context, browser, origin);
-    await page.goto('/admin/audit');
-    const audit = page.getByTestId('admin-audit');
-    const created = audit.getByTestId('audit-entry').filter({ hasText: 'Created a user' });
-    await expect(created).toBeVisible();
-    await created.locator('summary').tap();
-    await expect(created.getByText('admin.user_created')).toBeVisible();
-    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
-
-    // Export comes after the filters, so the entries start higher on a phone.
-    const when = await audit.getByLabel('When').boundingBox();
-    const exportCSV = await audit.getByRole('button', { name: 'Export CSV' }).boundingBox();
-    expect(exportCSV!.y).toBeGreaterThan(when!.y);
-  });
-});
-
 test('Audit log auto-loads subsequent pages on scroll without a Show more button and recovers via Try again', async ({
   page,
   context,

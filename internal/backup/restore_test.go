@@ -21,6 +21,7 @@ import (
 	"github.com/tumbleweedlabs/outpost/internal/clock"
 	"github.com/tumbleweedlabs/outpost/internal/crypto"
 	"github.com/tumbleweedlabs/outpost/internal/db"
+	"github.com/tumbleweedlabs/outpost/internal/db/dbtest"
 	"github.com/tumbleweedlabs/outpost/internal/testutil"
 )
 
@@ -36,13 +37,10 @@ func generateTestMasterKey(t *testing.T, keyID string) string {
 func seedEncryptedDB(t *testing.T, dataDir, masterKey, settingVal string) (*db.Store, string) {
 	t.Helper()
 	ctx := t.Context()
+	dbtest.SeedMigratedDB(t, dataDir)
 	store, err := db.Open(ctx, db.OpenOptions{DataDir: dataDir})
 	if err != nil {
 		t.Fatalf("db.Open: %v", err)
-	}
-	if err := store.Migrate(ctx); err != nil {
-		_ = store.Close()
-		t.Fatalf("db.Migrate: %v", err)
 	}
 	ring, err := crypto.LoadKeyRingWithAutoGenerate(masterKey, "", dataDir, true)
 	if err != nil {
@@ -691,12 +689,10 @@ func TestRestoreSyncsPrivateScratchpadFiles(t *testing.T) {
 	fc := clock.NewFake(time.Date(2026, 12, 7, 10, 0, 0, 0, time.UTC))
 	masterKey := generateTestMasterKey(t, "k1")
 
+	dbtest.SeedMigratedDB(t, dataDir)
 	store, err := db.Open(ctx, db.OpenOptions{DataDir: dataDir, Clock: fc})
 	if err != nil {
 		t.Fatalf("db.Open: %v", err)
-	}
-	if err := store.Migrate(ctx); err != nil {
-		t.Fatalf("db.Migrate: %v", err)
 	}
 	now := db.FormatTime(fc.Now().UTC())
 	if _, err := store.Writer().ExecContext(ctx, `
@@ -775,12 +771,10 @@ func TestUndoInterruptedRestoreRestoresScratchpads(t *testing.T) {
 	fc := clock.NewFake(time.Date(2026, 12, 7, 10, 0, 0, 0, time.UTC))
 	masterKey := generateTestMasterKey(t, "k1")
 
+	dbtest.SeedMigratedDB(t, dataDir)
 	store, err := db.Open(ctx, db.OpenOptions{DataDir: dataDir, Clock: fc})
 	if err != nil {
 		t.Fatalf("db.Open: %v", err)
-	}
-	if err := store.Migrate(ctx); err != nil {
-		t.Fatalf("db.Migrate: %v", err)
 	}
 	now := db.FormatTime(fc.Now().UTC())
 	if _, err := store.Writer().ExecContext(ctx, `

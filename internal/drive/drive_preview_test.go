@@ -32,7 +32,7 @@ func itemContentPath(id string) string  { return driveItemsPath + "/" + id + "/c
 
 func TestDrivePDFAndMediaPreviews(t *testing.T) {
 	t.Parallel()
-	f := newDriveFixture(t)
+	f := newSingleUserDriveFixture(t)
 
 	for _, tc := range []struct {
 		name, handler, contentType string
@@ -121,7 +121,7 @@ func previewFixture(t *testing.T, name string) []byte {
 
 func TestDriveAudioPreviewTagsAcrossContainers(t *testing.T) {
 	t.Parallel()
-	f := newDriveFixture(t)
+	f := newSingleUserDriveFixture(t)
 	chunk := func(name string, data []byte) []byte {
 		out := binary.LittleEndian.AppendUint32([]byte(name), uint32(len(data)))
 		out = append(out, data...)

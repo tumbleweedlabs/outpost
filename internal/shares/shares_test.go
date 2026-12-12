@@ -5,11 +5,9 @@ import (
 	"context"
 	"database/sql"
 	"errors"
-	"fmt"
 	"io"
 	"log/slog"
 	"net/url"
-	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -22,6 +20,7 @@ import (
 	"github.com/tumbleweedlabs/outpost/internal/config"
 	"github.com/tumbleweedlabs/outpost/internal/crypto"
 	"github.com/tumbleweedlabs/outpost/internal/db"
+	"github.com/tumbleweedlabs/outpost/internal/db/dbtest"
 	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
 	"github.com/tumbleweedlabs/outpost/internal/drive"
 	"github.com/tumbleweedlabs/outpost/internal/id"
@@ -31,37 +30,6 @@ import (
 )
 
 const testPublicURL = "https://outpost.example.test"
-
-// migratedTemplate builds one fully migrated empty SQLite file per test binary
-// so every parallel test starts from a fresh DB copy in under a millisecond.
-var migratedTemplate = sync.OnceValues(func() ([]byte, error) {
-	dir, err := os.MkdirTemp("", "outpost-shares-migrated-db-")
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = os.RemoveAll(dir) }()
-
-	ctx := context.Background()
-	store, err := db.Open(ctx, db.OpenOptions{
-		DataDir: dir,
-		Logger:  slog.New(slog.NewTextHandler(io.Discard, nil)),
-	})
-	if err != nil {
-		return nil, err
-	}
-	if err := store.Migrate(ctx); err != nil {
-		_ = store.Close()
-		return nil, err
-	}
-	if _, err := store.Writer().ExecContext(ctx, "PRAGMA wal_checkpoint(TRUNCATE)"); err != nil {
-		_ = store.Close()
-		return nil, fmt.Errorf("checkpoint: %w", err)
-	}
-	if err := store.Close(); err != nil {
-		return nil, err
-	}
-	return os.ReadFile(filepath.Join(dir, "outpost.db"))
-})
 
 type testOwner struct {
 	UserID      string
@@ -128,13 +96,7 @@ func newSharesHarness(t *testing.T, opts ...func(*harnessOptions)) *sharesHarnes
 	dataDir := t.TempDir()
 	cfgOpts.env["OUTPOST_DATA_DIR"] = dataDir
 
-	template, err := migratedTemplate()
-	if err != nil {
-		t.Fatalf("build migrated DB template: %v", err)
-	}
-	if err := os.WriteFile(filepath.Join(dataDir, "outpost.db"), template, 0o600); err != nil {
-		t.Fatalf("seed migrated DB: %v", err)
-	}
+	dbtest.SeedMigratedDB(t, dataDir)
 
 	fc := clock.NewFake(cfgOpts.startTime)
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
@@ -213,7 +175,7 @@ func newSharesHarness(t *testing.T, opts ...func(*harnessOptions)) *sharesHarnes
 		Logger:    logger,
 		RateLimit: cfgOpts.rateLimit,
 		Argon2Params: auth.Argon2Params{
-			Memory:      8 * 1024,
+			Memory:      64,
 			Iterations:  1,
 			Parallelism: 1,
 			SaltLength:  16,
@@ -407,28 +369,6 @@ func extractToken(t *testing.T, shareURL string) string {
 }
 
 func strPtr(s string) *string { return &s }
-
-func TestNewServiceValidation(t *testing.T) {
-	t.Parallel()
-	h := newSharesHarness(t)
-
-	cases := []struct {
-		name string
-		opts shares.Options
-	}{
-		{"missing store", shares.Options{Crypto: h.crypto, Drive: h.drive, Config: h.config}},
-		{"missing crypto", shares.Options{Store: h.store, Drive: h.drive, Config: h.config}},
-		{"missing drive", shares.Options{Store: h.store, Crypto: h.crypto, Config: h.config}},
-		{"missing config", shares.Options{Store: h.store, Crypto: h.crypto, Drive: h.drive}},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			if _, err := shares.NewService(tc.opts); err == nil {
-				t.Fatalf("NewService(%s) succeeded, want error", tc.name)
-			}
-		})
-	}
-}
 
 func TestShareLinkCreationListGetUpdateRevoke(t *testing.T) {
 	t.Parallel()

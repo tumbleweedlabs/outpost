@@ -44,6 +44,11 @@ func newContactsFixture(t testing.TB, opts ...testutil.Option) contactsFixture {
 	return apiclient.NewWorkspaceFixture(t, opts...)
 }
 
+func newSingleUserContactsFixture(t testing.TB, opts ...testutil.Option) contactsFixture {
+	t.Helper()
+	return apiclient.NewSingleUserFixture(t, opts...)
+}
+
 func eventuallyContacts(t testing.TB, desc string, check func() bool) {
 	t.Helper()
 	apiclient.Eventually(t, contactsWaitLimit, desc, check)

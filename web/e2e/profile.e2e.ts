@@ -1,6 +1,8 @@
 import type { Locator, Page } from '@playwright/test';
 import { admin, expect, openUserMenu, post, profile as readProfile, test } from './instance';
 
+test.use({ preSeedAdmin: true });
+
 /** A 240 by 120 picture: the left half one colour, the right half another. */
 async function imageFile(page: Page, left: string, right: string, type = 'image/png') {
   const encoded = await page.evaluate(([first, second, mime]) => {

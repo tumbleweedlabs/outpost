@@ -18,7 +18,7 @@ import (
 
 func TestOutpostNoteRenameUpdatesIncomingLinks(t *testing.T) {
 	t.Parallel()
-	f := newDriveFixture(t)
+	f := newSingleUserDriveFixture(t)
 	notes := defaultNoteFolder(t, f.TI, f.AliceCookie)
 	daily := driveCreateFolder(t, f, notes.ID, "Daily", nil)
 	target := createNoteHTTP(t, f, map[string]any{
@@ -195,7 +195,7 @@ func TestS3AttachmentRenameRewritesExternallyEditedNote(t *testing.T) {
 
 func TestIncomingLinkRewritePreservesSharedObsidianCorpus(t *testing.T) {
 	t.Parallel()
-	f := newDriveFixture(t)
+	f := newSingleUserDriveFixture(t)
 	target := createNoteHTTP(t, f, map[string]any{"name": "Rewrite Target.md", "content": "# Heading\n"}, nil)
 	dir := filepath.Join("..", "..", "testdata", "obsidian")
 	rawManifest, err := os.ReadFile(filepath.Join(dir, "manifest.json"))
@@ -314,7 +314,7 @@ func TestS3PartialMoveUpdatesLinksToPublishedItems(t *testing.T) {
 
 func TestDriveAttachmentRenameKeepsRootedWikilinkForExtensionlessFile(t *testing.T) {
 	t.Parallel()
-	f := newDriveFixture(t)
+	f := newSingleUserDriveFixture(t)
 	vault := defaultNoteFolder(t, f.TI, f.AliceCookie)
 	asset := successfulUpload(t, f, vault.ID, "Manual.pdf", []byte("document"), nil)
 	source := createNoteHTTP(t, f, map[string]any{

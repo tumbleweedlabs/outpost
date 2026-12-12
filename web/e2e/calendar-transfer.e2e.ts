@@ -1,6 +1,8 @@
 import { readFile } from 'node:fs/promises';
 import { expect, post, test } from './instance';
 
+test.use({ preSeedAdmin: true });
+
 const admin = { email: 'admin@example.test', password: 'outpost smoke admin password' };
 
 test('previews a Calendar import from Settings, resolves matching UIDs and downloads raw iCalendar', async ({ page, context, origin }) => {

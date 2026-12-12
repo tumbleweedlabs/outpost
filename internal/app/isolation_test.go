@@ -106,67 +106,93 @@ func TestOpenAPIWorkspaceIDIsolation(t *testing.T) {
 		t.FailNow()
 	}
 
-	// Made before the fixture, so it is removed after the Instance shuts down.
-	localRoot := t.TempDir()
-	f := newIsolationFixture(t, testutil.WithProviderNetwork(outbound.Network{
-		LookupIP: func(context.Context, string, string) ([]netip.Addr, error) { return nil, nil },
-	}))
-	f.localRoot = localRoot
-	createOrdinaryDriveFolders(t, f)
-	for operation, test := range cases {
-		t.Run(operation.method+" "+operation.path, func(t *testing.T) {
-			target := test.target(t, f)
-			if target.id == "" {
-				t.Fatal("expected an existing resource ID")
-			}
-			path := strings.ReplaceAll(operation.path, "{id}", target.id)
-			for name, value := range target.pathParams {
-				path = strings.ReplaceAll(path, "{"+name+"}", value)
-			}
-			query := target.query
-			if query == nil {
-				query = make(url.Values)
-			}
-			if test.queryID != "" {
-				query.Set(test.queryID, target.id)
-			}
-			if len(query) != 0 {
-				path += "?" + query.Encode()
-			}
-			reqHeaders := sameOriginHeaders(f.ti)
-			for key, value := range target.headers {
-				reqHeaders[key] = value
-			}
-			check := func(cookie *http.Cookie, status int, code string) {
-				t.Helper()
-				resp, body := doJSONReq(t, f.ti, operation.method, path, target.payload, cookie, reqHeaders)
-				if operation.method == http.MethodHead {
-					if len(body) != 0 {
-						t.Fatalf("HEAD returned a body: %q", body)
+	ops := make([]isolationOperation, 0, len(cases))
+	for operation := range cases {
+		ops = append(ops, operation)
+	}
+	slices.SortFunc(ops, func(a, b isolationOperation) int {
+		if c := strings.Compare(a.path, b.path); c != 0 {
+			return c
+		}
+		return strings.Compare(a.method, b.method)
+	})
+
+	const shardCount = 10
+	shards := make([][]isolationOperation, shardCount)
+	for i, op := range ops {
+		shards[i%shardCount] = append(shards[i%shardCount], op)
+	}
+
+	for shardIdx, shardOps := range shards {
+		if len(shardOps) == 0 {
+			continue
+		}
+		t.Run(fmt.Sprintf("shard-%d", shardIdx), func(t *testing.T) {
+			t.Parallel()
+			// Made before the fixture, so it is removed after the Instance shuts down.
+			localRoot := t.TempDir()
+			f := newIsolationFixture(t, testutil.WithProviderNetwork(outbound.Network{
+				LookupIP: func(context.Context, string, string) ([]netip.Addr, error) { return nil, nil },
+			}))
+			f.localRoot = localRoot
+			createOrdinaryDriveFolders(t, f)
+			for _, operation := range shardOps {
+				test := cases[operation]
+				t.Run(operation.method+" "+operation.path, func(t *testing.T) {
+					target := test.target(t, f)
+					if target.id == "" {
+						t.Fatal("expected an existing resource ID")
 					}
-					code = ""
-				}
-				assertAccountStatus(t, resp, body, status, code)
+					path := strings.ReplaceAll(operation.path, "{id}", target.id)
+					for name, value := range target.pathParams {
+						path = strings.ReplaceAll(path, "{"+name+"}", value)
+					}
+					query := target.query
+					if query == nil {
+						query = make(url.Values)
+					}
+					if test.queryID != "" {
+						query.Set(test.queryID, target.id)
+					}
+					if len(query) != 0 {
+						path += "?" + query.Encode()
+					}
+					reqHeaders := sameOriginHeaders(f.ti)
+					for key, value := range target.headers {
+						reqHeaders[key] = value
+					}
+					check := func(cookie *http.Cookie, status int, code string) {
+						t.Helper()
+						resp, body := doJSONReq(t, f.ti, operation.method, path, target.payload, cookie, reqHeaders)
+						if operation.method == http.MethodHead {
+							if len(body) != 0 {
+								t.Fatalf("HEAD returned a body: %q", body)
+							}
+							code = ""
+						}
+						assertAccountStatus(t, resp, body, status, code)
+					}
+					check(nil, http.StatusUnauthorized, "unauthenticated")
+					if test.adminOnly {
+						check(f.bobCookie, http.StatusForbidden, "admin_required")
+						check(f.adminCookie, test.allowed, "")
+						return
+					}
+					if test.assertDenied != nil {
+						for _, cookie := range []*http.Cookie{f.bobCookie, f.adminCookie} {
+							resp, body := doJSONReq(t, f.ti, operation.method, path, target.payload, cookie, reqHeaders)
+							test.assertDenied(t, resp, body)
+						}
+					} else {
+						check(f.bobCookie, http.StatusNotFound, "not_found")
+						check(f.adminCookie, http.StatusNotFound, "not_found")
+					}
+					if target.assertUnchanged != nil {
+						target.assertUnchanged(t)
+					}
+					check(f.aliceCookie, test.allowed, "")
+				})
 			}
-			check(nil, http.StatusUnauthorized, "unauthenticated")
-			if test.adminOnly {
-				check(f.bobCookie, http.StatusForbidden, "admin_required")
-				check(f.adminCookie, test.allowed, "")
-				return
-			}
-			if test.assertDenied != nil {
-				for _, cookie := range []*http.Cookie{f.bobCookie, f.adminCookie} {
-					resp, body := doJSONReq(t, f.ti, operation.method, path, target.payload, cookie, reqHeaders)
-					test.assertDenied(t, resp, body)
-				}
-			} else {
-				check(f.bobCookie, http.StatusNotFound, "not_found")
-				check(f.adminCookie, http.StatusNotFound, "not_found")
-			}
-			if target.assertUnchanged != nil {
-				target.assertUnchanged(t)
-			}
-			check(f.aliceCookie, test.allowed, "")
 		})
 	}
 }
@@ -296,9 +322,14 @@ func authenticatedIDOperations(t *testing.T) map[isolationOperation]bool {
 	return result
 }
 
-func TestWorkspaceSessionAndAppPasswordLists(t *testing.T) {
+// TestWorkspaceIsolationSurfaces verifies session/app-password listing,
+// per-workspace idempotency keys, and delta/SSE stream isolation on one shared
+// three-user TestInstance.
+func TestWorkspaceIsolationSurfaces(t *testing.T) {
 	t.Parallel()
 	f := newIsolationFixture(t)
+
+	t.Run("sessions_and_app_passwords", func(t *testing.T) {
 	aliceSession, aliceSessionID := f.loginAlice(t)
 	aliceDAV, _ := f.createAppPassword(t, f.aliceCookie, "Alice DAV", "")
 	bobDAV, _ := f.createAppPassword(t, f.bobCookie, "Bob DAV", "")
@@ -338,11 +369,9 @@ func TestWorkspaceSessionAndAppPasswordLists(t *testing.T) {
 	}
 	resp, body = doJSONReq(t, f.ti, http.MethodGet, "/api/v1/me", nil, aliceSession, nil)
 	assertAccountStatus(t, resp, body, http.StatusOK, "")
-}
+	})
 
-func TestWorkspaceIdempotencyKeys(t *testing.T) {
-	t.Parallel()
-	f := newIsolationFixture(t)
+	t.Run("idempotency_keys", func(t *testing.T) {
 	const key = "607efcac-043b-4d27-afae-f3d14ed53fd2"
 	alice, aliceResponse := f.createAppPassword(t, f.aliceCookie, "Alice calendar", key)
 	bob, bobResponse := f.createAppPassword(t, f.bobCookie, "Bob calendar", key)
@@ -365,11 +394,9 @@ func TestWorkspaceIdempotencyKeys(t *testing.T) {
 			t.Fatal("idempotent replay did not return this Workspace's original response")
 		}
 	}
-}
+	})
 
-func TestWorkspaceDeltaAndEventStreams(t *testing.T) {
-	t.Parallel()
-	f := newIsolationFixture(t)
+	t.Run("delta_and_event_streams", func(t *testing.T) {
 	status, tokens := oauthPost(t, f.ti, "token", oauthCode(t, f.ti, f.bobCookie, "workspace:read"))
 	if status != http.StatusOK || tokens.Access == "" {
 		t.Fatalf("Bob OAuth exchange returned %d", status)
@@ -440,6 +467,7 @@ func TestWorkspaceDeltaAndEventStreams(t *testing.T) {
 			}
 		}
 	}
+	})
 }
 
 func openWorkspaceStream(t *testing.T, ctx context.Context, ti *testutil.TestInstance, cookie *http.Cookie, headers map[string]string, after int64) *bufio.Scanner {
@@ -509,6 +537,25 @@ func newIsolationFixture(t *testing.T, opts ...testutil.Option) isolationFixture
 	f.bobCookie = loginAccount(t, f.ti, "bob", isolationPassword)
 	stepUpAccount(t, f.ti, f.aliceCookie, isolationPassword)
 	stepUpAccount(t, f.ti, f.bobCookie, isolationPassword)
+	return f
+}
+
+// newSingleUserFixture starts a TestInstance with one bootstrapped account
+// (aliased as admin and alice) for tests that do not need a separate bob or
+// non-admin workspace.
+func newSingleUserFixture(t *testing.T, opts ...testutil.Option) isolationFixture {
+	t.Helper()
+	f := isolationFixture{ti: testutil.NewTestInstance(t, opts...)}
+	f.admin, f.adminCookie = setupAdminHTTP(t, f.ti, "alice@example.test", "alice", isolationPassword)
+	f.alice = auth.User{
+		ID:          f.admin.ID,
+		WorkspaceID: f.admin.WorkspaceID,
+		Email:       f.admin.Email,
+		Username:    f.admin.Username,
+		DisplayName: f.admin.DisplayName,
+		IsAdmin:     f.admin.IsAdmin,
+	}
+	f.aliceCookie = f.adminCookie
 	return f
 }
 

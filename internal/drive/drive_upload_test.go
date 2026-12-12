@@ -53,7 +53,7 @@ func newUploadRequest(t *testing.T, ti *testutil.TestInstance, path string, body
 
 func TestDriveUploadStagesPrivatelyUntilComplete(t *testing.T) {
 	t.Parallel()
-	f := newDriveFixture(t)
+	f := newSingleUserDriveFixture(t)
 	createOrdinaryDriveFolders(t, f)
 	folder := driveItemNamed(t, listDrive(t, f.TI, f.AliceCookie, "").Items, "Files")
 	root := f.TI.WorkspaceStoragePath(t, f.Alice.WorkspaceID)
@@ -121,7 +121,7 @@ func TestDriveUploadStagesPrivatelyUntilComplete(t *testing.T) {
 
 func TestDriveUploadLiveCollisionAndVersion(t *testing.T) {
 	t.Parallel()
-	f := newDriveFixture(t)
+	f := newSingleUserDriveFixture(t)
 	createOrdinaryDriveFolders(t, f)
 	folder := driveItemNamed(t, listDrive(t, f.TI, f.AliceCookie, "").Items, "Files")
 	root := f.TI.WorkspaceStoragePath(t, f.Alice.WorkspaceID)
@@ -376,7 +376,7 @@ func (zeroUploadReader) Read(p []byte) (int, error) {
 
 func TestDriveUploadStartupReapsAbandonedStages(t *testing.T) {
 	t.Parallel()
-	f := newDriveFixture(t)
+	f := newSingleUserDriveFixture(t)
 	root := f.TI.WorkspaceStoragePath(t, f.Alice.WorkspaceID)
 	marker, err := os.ReadFile(filepath.Join(f.TI.DataDir, "storage", ".outpost-storage-id"))
 	if err != nil {
@@ -408,7 +408,7 @@ func TestDriveUploadStartupReapsAbandonedStages(t *testing.T) {
 
 func TestDriveUploadEmitsOneChangeWithLiveWatch(t *testing.T) {
 	t.Parallel()
-	f := newDriveFixture(t)
+	f := newSingleUserDriveFixture(t)
 	createOrdinaryDriveFolders(t, f)
 	status := func() (string, time.Time) {
 		t.Helper()

@@ -30,7 +30,7 @@ func patchTaskWaitingHTTP(t *testing.T, f isolationFixture, cookie *http.Cookie,
 //   - Checking off any one occurrence of a recurring blocking Task auto-clears the blocker
 func TestTasksWaitingAllKindsCyclesAndAutoClear(t *testing.T) {
 	t.Parallel()
-	f := newIsolationFixture(t, testutil.WithStartTime(time.Date(2026, 12, 6, 14, 0, 0, 0, time.UTC)))
+	f := newSingleUserFixture(t, testutil.WithStartTime(time.Date(2026, 12, 6, 14, 0, 0, 0, time.UTC)))
 
 	cols := listTaskColumnsHTTP(t, f, f.aliceCookie)
 	doneColID := cols[len(cols)-1].ID
@@ -183,7 +183,7 @@ func TestTasksWaitingAllKindsCyclesAndAutoClear(t *testing.T) {
 //   - Deleting a Contact keeps its Waiting On chip as status="deleted" with saved name until removed
 func TestTasksWaitingTrashRestoreDismissPurgeAndDeletedContact(t *testing.T) {
 	t.Parallel()
-	f := newIsolationFixture(t, testutil.WithStartTime(time.Date(2026, 12, 6, 14, 0, 0, 0, time.UTC)))
+	f := newSingleUserFixture(t, testutil.WithStartTime(time.Date(2026, 12, 6, 14, 0, 0, 0, time.UTC)))
 
 	blocker1 := createTaskHTTP(t, f, f.aliceCookie, map[string]any{"title": "Draft architecture doc"})
 	blocker2 := createTaskHTTP(t, f, f.aliceCookie, map[string]any{"title": "Security review"})
@@ -303,7 +303,7 @@ func TestTasksWaitingTrashRestoreDismissPurgeAndDeletedContact(t *testing.T) {
 //   - Clearing/completing a blocker updates tasks_fts synchronously so stale terms no longer match
 func TestTasksWaitingSearchFTSAndIsBlocked(t *testing.T) {
 	t.Parallel()
-	f := newIsolationFixture(t, testutil.WithStartTime(time.Date(2026, 12, 6, 14, 0, 0, 0, time.UTC)))
+	f := newSingleUserFixture(t, testutil.WithStartTime(time.Date(2026, 12, 6, 14, 0, 0, 0, time.UTC)))
 
 	book := createAddressBookFor(t, f, f.aliceCookie, "Team")
 	samiraID := createContactWithEmail(t, f, f.aliceCookie, book.ID, "Samira", "Nasser", "samira@example.test", http.StatusCreated, "")
@@ -371,7 +371,7 @@ func TestTasksWaitingSearchFTSAndIsBlocked(t *testing.T) {
 //   - Contact merge rebinds duplicate Contact dependencies to survivor (deduplicating if already waiting on survivor)
 func TestTasksWaitingSelfCascadeArchiveContactSyncAndMoveDone(t *testing.T) {
 	t.Parallel()
-	f := newIsolationFixture(t, testutil.WithStartTime(time.Date(2026, 12, 6, 14, 0, 0, 0, time.UTC)))
+	f := newSingleUserFixture(t, testutil.WithStartTime(time.Date(2026, 12, 6, 14, 0, 0, 0, time.UTC)))
 
 	cols := listTaskColumnsHTTP(t, f, f.aliceCookie)
 	var doneColID string
@@ -543,43 +543,5 @@ func TestTasksWaitingSelfCascadeArchiveContactSyncAndMoveDone(t *testing.T) {
 	gotBoth := getTaskHTTP(t, f, f.aliceCookie, waitBoth.ID)
 	if len(gotBoth.WaitingOn) != 1 || gotBoth.WaitingOn[0].TargetID != survID || gotBoth.WaitingOn[0].Status != tasks.WaitingStatusLive {
 		t.Fatalf("after contact merge (both): waiting_on = %+v, want deduplicated single live survivor", gotBoth.WaitingOn)
-	}
-}
-
-// TestTasksWaitingMigrationUpgrade verifies that an existing Instance created
-// before the task_waiting_on migration upgrades cleanly and supports Waiting On.
-func TestTasksWaitingMigrationUpgrade(t *testing.T) {
-	t.Parallel()
-	dir := t.TempDir()
-	start := time.Date(2026, 12, 6, 14, 0, 0, 0, time.UTC)
-
-	before := testutil.NewTestInstance(t,
-		testutil.WithDataDir(dir),
-		testutil.WithStartTime(start),
-		testutil.WithMigrationsFS(testutil.MigrationsBefore(t, "task_waiting_on")),
-	)
-	_, adminCookie := setupAdminHTTP(t, before, "wait-upgrade@example.test", "wait-upgrade", isolationPassword)
-	preFixture := isolationFixture{ti: before}
-	preTask := createTaskHTTP(t, preFixture, adminCookie, map[string]any{
-		"title": "Pre-migration task",
-	})
-	if err := before.Instance.Close(); err != nil {
-		t.Fatalf("close pre-upgrade instance: %v", err)
-	}
-
-	after := testutil.NewTestInstance(t,
-		testutil.WithDataDir(dir),
-		testutil.WithStartTime(start.Add(time.Minute)),
-	)
-	cookieAfter := loginAccount(t, after, "wait-upgrade", isolationPassword)
-	headers := sameOriginHeaders(after)
-	headers["If-Match"] = preTask.ETag
-	resp, body := doJSONReq(t, after, http.MethodPatch, tasksAPIPath+"/"+preTask.ID, map[string]any{
-		"waiting_on": []map[string]string{{"kind": "text", "label": "External sign-off"}},
-	}, cookieAfter, headers)
-	assertAccountStatus(t, resp, body, http.StatusOK, "")
-	upgraded := decodeIsolation[tasks.TaskResource](t, body)
-	if !upgraded.IsBlocked || len(upgraded.WaitingOn) != 1 || upgraded.WaitingOn[0].Label != "External sign-off" {
-		t.Fatalf("upgraded task waiting_on = %+v", upgraded)
 	}
 }

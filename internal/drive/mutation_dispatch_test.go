@@ -25,6 +25,7 @@ import (
 	"github.com/tumbleweedlabs/outpost/internal/clock"
 	"github.com/tumbleweedlabs/outpost/internal/config"
 	"github.com/tumbleweedlabs/outpost/internal/db"
+	"github.com/tumbleweedlabs/outpost/internal/db/dbtest"
 	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
 	"github.com/tumbleweedlabs/outpost/internal/id"
 	"github.com/tumbleweedlabs/outpost/internal/jobs"
@@ -33,14 +34,7 @@ import (
 
 func openDispatchTestDB(t *testing.T, dataDir string, clk clock.Clock, logger *slog.Logger) *db.Store {
 	t.Helper()
-	store, err := db.Open(t.Context(), db.OpenOptions{DataDir: dataDir, Clock: clk, Logger: logger})
-	if err != nil {
-		t.Fatalf("db.Open: %v", err)
-	}
-	t.Cleanup(func() { _ = store.Close() })
-	if err := store.Migrate(t.Context()); err != nil {
-		t.Fatalf("store.Migrate: %v", err)
-	}
+	store := dbtest.Open(t, db.OpenOptions{DataDir: dataDir, Clock: clk, Logger: logger})
 	return store
 }
 

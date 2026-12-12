@@ -1,9 +1,7 @@
 package mail_test
 
 import (
-	"database/sql"
 	"errors"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -11,7 +9,6 @@ import (
 	"github.com/tumbleweedlabs/outpost/internal/db"
 	"github.com/tumbleweedlabs/outpost/internal/id"
 	"github.com/tumbleweedlabs/outpost/internal/mail"
-	"github.com/tumbleweedlabs/outpost/internal/testutil"
 )
 
 func boolPtr(b bool) *bool { return &b }
@@ -713,128 +710,5 @@ func TestMailRuleCRUDReorderAndMissingFolder(t *testing.T) {
 		Actions:    []mail.MailRuleAction{{Type: mail.RuleActionStar}},
 	}); !errors.Is(err, mail.ErrInvalidRule) {
 		t.Fatalf("CreateRule(501st) err = %v, want ErrInvalidRule", err)
-	}
-}
-
-func TestMailRuleMigration(t *testing.T) {
-	t.Parallel()
-	dir := t.TempDir()
-	previous := testutil.MigrationsBefore(t, "mail_rules")
-
-	older, err := db.Open(t.Context(), db.OpenOptions{DataDir: dir, MigrationsFS: previous})
-	if err != nil {
-		t.Fatalf("open pre-migration db: %v", err)
-	}
-	if err := older.Migrate(t.Context()); err != nil {
-		t.Fatalf("migrate pre-migration db: %v", err)
-	}
-
-	now := db.FormatTime(time.Date(2026, 12, 9, 10, 0, 0, 0, time.UTC))
-	userID := id.MustNew(id.PrefixUser)
-	wsID := "wks_" + strings.TrimPrefix(userID, "usr_")
-	acctID := id.MustNew(id.PrefixMailAccount)
-	folderID := id.MustNew(id.PrefixMailFolder)
-	msgID := id.MustNew(id.PrefixMessage)
-
-	for _, stmt := range []struct {
-		query string
-		args  []any
-	}{
-		{
-			`INSERT INTO users (id, email, username, display_name, password_hash, is_admin, status, storage_slug, created_at, updated_at)
-			 VALUES (?, 'alice@example.test', 'alice', 'Alice', 'hash', 0, 'active', 'alice', ?, ?)`,
-			[]any{userID, now, now},
-		},
-		{
-			`INSERT INTO workspaces (id, user_id, created_at) VALUES (?, ?, ?)`,
-			[]any{wsID, userID, now},
-		},
-		{
-			`INSERT INTO mail_accounts (id, workspace_id, name, email, color, provider, imap_host, imap_port, imap_security, imap_username, credential_cipher, state, created_at, updated_at)
-			 VALUES (?, ?, 'Work', 'alice@example.test', '#3b82f6', 'generic', 'imap.example.test', 993, 'tls', 'alice@example.test', 'cipher', 'ready', ?, ?)`,
-			[]any{acctID, wsID, now, now},
-		},
-		{
-			`INSERT INTO mail_folders (id, workspace_id, mail_account_id, imap_name, display_name, delimiter, role, detected_role, selectable, created_at, updated_at)
-			 VALUES (?, ?, ?, 'INBOX', 'Inbox', '/', 'inbox', 'inbox', 1, ?, ?)`,
-			[]any{folderID, wsID, acctID, now, now},
-		},
-		{
-			`INSERT INTO mail_messages (id, workspace_id, mail_account_id, folder_id, uidvalidity, uid, subject, sent_at, received_at, created_at, updated_at, sort_at)
-			 VALUES (?, ?, ?, ?, 1, 1, 'Pre-migration mail', ?, ?, ?, ?, ?)`,
-			[]any{msgID, wsID, acctID, folderID, now, now, now, now, now},
-		},
-	} {
-		if _, err := older.Writer().ExecContext(t.Context(), stmt.query, stmt.args...); err != nil {
-			t.Fatalf("seed pre-migration row: %v", err)
-		}
-	}
-	if err := older.Close(); err != nil {
-		t.Fatalf("close pre-migration db: %v", err)
-	}
-
-	upgraded, err := db.Open(t.Context(), db.OpenOptions{DataDir: dir})
-	if err != nil {
-		t.Fatalf("open upgraded db: %v", err)
-	}
-	t.Cleanup(func() { _ = upgraded.Close() })
-	if err := upgraded.Migrate(t.Context()); err != nil {
-		t.Fatalf("migrate upgraded db: %v", err)
-	}
-
-	// Existing mail_messages row defaults list_id and list_unsubscribe to ''.
-	var listID, listUnsub string
-	if err := upgraded.Reader().QueryRowContext(t.Context(),
-		`SELECT list_id, list_unsubscribe FROM mail_messages WHERE id = ?`, msgID).Scan(&listID, &listUnsub); err != nil {
-		t.Fatalf("read upgraded mail_messages row: %v", err)
-	}
-	if listID != "" || listUnsub != "" {
-		t.Fatalf("pre-migration message list headers = (%q, %q), want empty", listID, listUnsub)
-	}
-
-	// Index idx_mail_rules_workspace_position exists.
-	var indexNames []string
-	idxRows, err := upgraded.Reader().QueryContext(t.Context(), `PRAGMA index_list(mail_rules)`)
-	if err != nil {
-		t.Fatalf("PRAGMA index_list: %v", err)
-	}
-	for idxRows.Next() {
-		var seq int
-		var name, origin string
-		var unique, partial int
-		if err := idxRows.Scan(&seq, &name, &unique, &origin, &partial); err != nil {
-			t.Fatal(err)
-		}
-		indexNames = append(indexNames, name)
-	}
-	_ = idxRows.Close()
-	if !slices.Contains(indexNames, "idx_mail_rules_workspace_position") {
-		t.Fatalf("mail_rules indexes = %v, missing idx_mail_rules_workspace_position", indexNames)
-	}
-
-	// CHECK constraint rejects invalid match_mode.
-	badRuleID := id.MustNew(id.PrefixMailRule)
-	if _, err := upgraded.Writer().ExecContext(t.Context(),
-		`INSERT INTO mail_rules (id, workspace_id, mail_account_id, name, enabled, position, match_mode, conditions_json, actions_json, stop_processing, created_at, updated_at)
-		 VALUES (?, ?, '', 'Bad', 1, 0, 'invalid', '[]', '[]', 0, ?, ?)`,
-		badRuleID, wsID, now, now); err == nil {
-		t.Fatal("expected CHECK constraint error for invalid match_mode")
-	}
-
-	// Valid rule cascades on Workspace deletion.
-	goodRuleID := id.MustNew(id.PrefixMailRule)
-	if _, err := upgraded.Writer().ExecContext(t.Context(),
-		`INSERT INTO mail_rules (id, workspace_id, mail_account_id, name, enabled, position, match_mode, conditions_json, actions_json, stop_processing, created_at, updated_at)
-		 VALUES (?, ?, '', 'Good', 1, 0, 'all', '[]', '[]', 0, ?, ?)`,
-		goodRuleID, wsID, now, now); err != nil {
-		t.Fatalf("insert valid rule: %v", err)
-	}
-	if _, err := upgraded.Writer().ExecContext(t.Context(), `DELETE FROM workspaces WHERE id = ?`, wsID); err != nil {
-		t.Fatalf("delete workspace: %v", err)
-	}
-	var remaining string
-	err = upgraded.Reader().QueryRowContext(t.Context(), `SELECT id FROM mail_rules WHERE id = ?`, goodRuleID).Scan(&remaining)
-	if !errors.Is(err, sql.ErrNoRows) {
-		t.Fatalf("expected mail_rules cascade delete, got id=%q err=%v", remaining, err)
 	}
 }

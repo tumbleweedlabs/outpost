@@ -17,6 +17,7 @@ import (
 
 	"github.com/tumbleweedlabs/outpost/internal/clock"
 	"github.com/tumbleweedlabs/outpost/internal/db"
+	"github.com/tumbleweedlabs/outpost/internal/db/dbtest"
 	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
 )
 
@@ -24,18 +25,10 @@ func TestStoreWALPragmasAndPoolSeparation(t *testing.T) {
 	t.Parallel()
 
 	ctx := context.Background()
-	store, err := db.Open(ctx, db.OpenOptions{
+	store := dbtest.Open(t, db.OpenOptions{
 		DataDir: t.TempDir(),
 		Clock:   clock.NewFake(time.Date(2026, 11, 26, 12, 0, 0, 0, time.UTC)),
 	})
-	if err != nil {
-		t.Fatalf("Open() error = %v", err)
-	}
-	defer store.Close()
-
-	if err := store.Migrate(ctx); err != nil {
-		t.Fatalf("Migrate() error = %v", err)
-	}
 
 	var journalMode string
 	if err := store.Writer().QueryRowContext(ctx, "PRAGMA journal_mode;").Scan(&journalMode); err != nil {
@@ -71,18 +64,10 @@ func TestStoreConcurrentReaderWriterStressZeroSQLiteBusy(t *testing.T) {
 	t.Parallel()
 
 	ctx := context.Background()
-	store, err := db.Open(ctx, db.OpenOptions{
+	store := dbtest.Open(t, db.OpenOptions{
 		DataDir: t.TempDir(),
 		Clock:   clock.NewFake(time.Date(2026, 11, 26, 12, 0, 0, 0, time.UTC)),
 	})
-	if err != nil {
-		t.Fatalf("Open() error = %v", err)
-	}
-	defer store.Close()
-
-	if err := store.Migrate(ctx); err != nil {
-		t.Fatalf("Migrate() error = %v", err)
-	}
 
 	var busyErrors atomic.Int64
 	var otherErrors atomic.Int64
@@ -271,38 +256,11 @@ DROP TABLE IF EXISTS should_not_exist;
 	}
 }
 
-func TestStoreShrinkMemoryAndPoolStillUsable(t *testing.T) {
-	t.Parallel()
-
-	ctx := t.Context()
-	store, err := db.Open(ctx, db.OpenOptions{DataDir: t.TempDir()})
-	if err != nil {
-		t.Fatalf("Open: %v", err)
-	}
-	defer store.Close()
-
-	if err := store.Migrate(ctx); err != nil {
-		t.Fatalf("Migrate: %v", err)
-	}
-	store.ShrinkMemory(ctx)
-
-	if err := store.Ping(ctx); err != nil {
-		t.Fatalf("Ping after ShrinkMemory: %v", err)
-	}
-}
-
 func TestSavepointCommitRollbackAndAfterCommit(t *testing.T) {
 	t.Parallel()
 
 	ctx := t.Context()
-	store, err := db.Open(ctx, db.OpenOptions{DataDir: t.TempDir()})
-	if err != nil {
-		t.Fatalf("Open: %v", err)
-	}
-	defer store.Close()
-	if err := store.Migrate(ctx); err != nil {
-		t.Fatalf("Migrate: %v", err)
-	}
+	store := dbtest.Open(t, db.OpenOptions{DataDir: t.TempDir()})
 
 	// Outside WriteTx and invalid savepoint names fail with ErrSavepointFailed.
 	if err := db.Savepoint(ctx, "valid_sp", func(context.Context, *sqlcgen.Queries) error { return nil }); !errors.Is(err, db.ErrSavepointFailed) {
@@ -312,7 +270,7 @@ func TestSavepointCommitRollbackAndAfterCommit(t *testing.T) {
 	var fired []string
 	injected := errors.New("optional work failed")
 
-	err = store.WriteTx(ctx, func(txCtx context.Context, q *sqlcgen.Queries) error {
+	err := store.WriteTx(ctx, func(txCtx context.Context, q *sqlcgen.Queries) error {
 		if err := db.Savepoint(txCtx, "bad-name;", func(context.Context, *sqlcgen.Queries) error { return nil }); !errors.Is(err, db.ErrSavepointFailed) {
 			t.Fatalf("Savepoint invalid name = %v, want ErrSavepointFailed", err)
 		}

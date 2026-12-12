@@ -1558,7 +1558,7 @@ func TestDriveS3ProvisioningFailureLeavesAccountUsable(t *testing.T) {
 	const bucket = "seed-failure"
 	s3 := fakes3.New(t, fakes3.TestAccessKey, fakes3.TestSecretKey, fakes3.TestRegion, bucket)
 	s3.FailWrite(http.MethodPut, "users/alice/Notes/", http.StatusServiceUnavailable)
-	f := newDriveFixture(t, testutil.WithS3HTTPClient(s3.Client()), testutil.WithEnv(map[string]string{
+	f := newSingleUserDriveFixture(t, testutil.WithS3HTTPClient(s3.Client()), testutil.WithEnv(map[string]string{
 		"OUTPOST_STORAGE_BACKEND":              "s3",
 		"OUTPOST_STORAGE_S3_ENDPOINT":          s3.URL(),
 		"OUTPOST_STORAGE_S3_BUCKET":            bucket,

@@ -1,5 +1,7 @@
 import { admin, expect, post, test } from './instance';
 
+test.use({ preSeedAdmin: true });
+
 test('Backups screen shows read-only schedule, triggers real Back up now by keyboard, and adapts to narrow viewports', async ({ page, context, origin }) => {
   await post(context, origin, '/auth/setup', admin);
 

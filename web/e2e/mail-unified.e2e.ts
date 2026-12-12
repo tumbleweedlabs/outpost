@@ -1,5 +1,7 @@
 import { admin, connectLocalBridgeMailAccount, expect, post, setPreferences, test } from './instance';
 
+test.use({ preSeedAdmin: true });
+
 test('opens on All Inboxes with two accounts, marks each row with its account, and leaves an account out of All Inboxes', async ({
   page,
   context,
