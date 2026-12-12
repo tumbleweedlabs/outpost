@@ -1,6 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import { admin, connectLocalBridgeMailAccount, connectSendingAccount, expect, post, raceKitMessage, searchIn, setPreferences, test } from './instance';
 
+test.use({ preSeedAdmin: true });
+
 test('searches Email from the / field with filters and from the Command Palette', async ({ page, context, origin, fakeMail }) => {
   await post(context, origin, '/auth/setup', admin);
   // Mail is marked read by hand here, so a message that stays open while the

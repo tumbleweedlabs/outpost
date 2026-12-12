@@ -414,7 +414,7 @@ func TestMailSnoozeHTTP(t *testing.T) {
 
 	t.Run("a wake while the User is suspended waits until they are back", func(t *testing.T) {
 		t.Parallel()
-		a := newTriageAccount(t, fakemail.Options{}, func(s *fakemail.Account) {
+		a := newTriageIsolationAccount(t, fakemail.Options{}, func(s *fakemail.Account) {
 			deliverAt(t, s, "INBOX", "Lunch plans", before(9))
 		})
 		lunch := a.local(t, "INBOX")["Lunch plans"]
@@ -545,21 +545,4 @@ func snoozeWakeAt(t *testing.T, f isolationFixture, threadID string) string {
 		t.Fatal(err)
 	}
 	return at
-}
-
-// snoozeSchemaForOlderSync gives a database from before the mail_snoozes
-// migration what today's sync reads, for upgrade tests that sync on the older
-// schema first. The returned func takes it away again before the upgrade adds
-// it for real.
-func snoozeSchemaForOlderSync(exec func(stmt string)) (undo func()) {
-	exec(`CREATE TABLE mail_snoozes (id TEXT PRIMARY KEY, workspace_id TEXT NOT NULL,
-		mail_account_id TEXT NOT NULL, thread_id TEXT NOT NULL, wake_at TEXT NOT NULL,
-		created_at TEXT NOT NULL, updated_at TEXT NOT NULL)`)
-	exec(`ALTER TABLE mail_messages ADD COLUMN resurfaced_at TEXT NOT NULL DEFAULT ''`)
-	exec(`ALTER TABLE mail_messages ADD COLUMN sort_at TEXT NOT NULL DEFAULT ''`)
-	return func() {
-		exec(`ALTER TABLE mail_messages DROP COLUMN sort_at`)
-		exec(`ALTER TABLE mail_messages DROP COLUMN resurfaced_at`)
-		exec(`DROP TABLE mail_snoozes`)
-	}
 }

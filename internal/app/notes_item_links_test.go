@@ -31,7 +31,7 @@ func resolveItemLinkHTTP(t *testing.T, f isolationFixture, cookie *http.Cookie, 
 func TestNotesResolveItemLinkAllKinds(t *testing.T) {
 	t.Parallel()
 	start := time.Date(2026, 12, 6, 10, 0, 0, 0, time.UTC)
-	f := newIsolationFixture(t, testutil.WithStartTime(start))
+	f := newSingleUserFixture(t, testutil.WithStartTime(start))
 	createOrdinaryDriveFolders(t, f)
 
 	// 1. Seed Mail (live message, draft message, local draft)
@@ -320,7 +320,7 @@ func TestNotesResolveItemLinkAllKinds(t *testing.T) {
 
 func TestNotesResolveItemLinkDisabledPillar(t *testing.T) {
 	t.Parallel()
-	f := newIsolationFixture(t)
+	f := newSingleUserFixture(t)
 	createOrdinaryDriveFolders(t, f)
 
 	book := createAddressBookFor(t, f, f.aliceCookie, "People")

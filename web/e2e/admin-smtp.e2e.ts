@@ -1,6 +1,8 @@
 import type { Locator } from '@playwright/test';
 import { admin, expect, post, test } from './instance';
 
+test.use({ preSeedAdmin: true });
+
 test.use({ fakeMailSMTPAllowNoAuth: true });
 
 test('Email delivery is set up in two steps, mail server then sender and test, then shows a status card', async ({ page, context, origin, fakeMail }) => {

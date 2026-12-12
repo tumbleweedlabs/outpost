@@ -13,6 +13,7 @@ import (
 	"github.com/tumbleweedlabs/outpost/internal/config"
 	"github.com/tumbleweedlabs/outpost/internal/crypto"
 	"github.com/tumbleweedlabs/outpost/internal/db"
+	"github.com/tumbleweedlabs/outpost/internal/db/dbtest"
 	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
 	"github.com/tumbleweedlabs/outpost/internal/id"
 	"github.com/tumbleweedlabs/outpost/internal/jobs"
@@ -48,14 +49,7 @@ func TestResolveS3WorkspaceForReadColdCacheFallback(t *testing.T) {
 			fc := clock.NewFake(time.Date(2026, 4, 1, 12, 0, 0, 0, time.UTC))
 			s3 := fakes3.New(t, fakes3.TestAccessKey, fakes3.TestSecretKey, fakes3.TestRegion, "default-bucket", "override-bucket")
 
-			store, err := db.Open(ctx, db.OpenOptions{DataDir: dataDir, Clock: fc})
-			if err != nil {
-				t.Fatalf("db.Open: %v", err)
-			}
-			t.Cleanup(func() { _ = store.Close() })
-			if err := store.Migrate(ctx); err != nil {
-				t.Fatalf("db.Migrate: %v", err)
-			}
+			store := dbtest.Open(t, db.OpenOptions{DataDir: dataDir, Clock: fc})
 			ring, err := crypto.LoadKeyRing("", "", dataDir)
 			if err != nil {
 				t.Fatalf("LoadKeyRing: %v", err)
@@ -176,14 +170,7 @@ func TestProvisionNewWithStorageTxRechecksOverlapAtomically(t *testing.T) {
 	fc := clock.NewFake(time.Date(2026, 4, 1, 12, 0, 0, 0, time.UTC))
 	s3 := fakes3.New(t, fakes3.TestAccessKey, fakes3.TestSecretKey, fakes3.TestRegion, "race-bucket")
 
-	store, err := db.Open(ctx, db.OpenOptions{DataDir: dataDir, Clock: fc})
-	if err != nil {
-		t.Fatalf("db.Open: %v", err)
-	}
-	t.Cleanup(func() { _ = store.Close() })
-	if err := store.Migrate(ctx); err != nil {
-		t.Fatalf("db.Migrate: %v", err)
-	}
+	store := dbtest.Open(t, db.OpenOptions{DataDir: dataDir, Clock: fc})
 	ring, err := crypto.LoadKeyRing("", "", dataDir)
 	if err != nil {
 		t.Fatalf("LoadKeyRing: %v", err)

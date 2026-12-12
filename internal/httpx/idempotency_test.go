@@ -15,10 +15,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"path/filepath"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -31,39 +28,11 @@ import (
 	"github.com/tumbleweedlabs/outpost/internal/clock"
 	"github.com/tumbleweedlabs/outpost/internal/crypto"
 	"github.com/tumbleweedlabs/outpost/internal/db"
+	"github.com/tumbleweedlabs/outpost/internal/db/dbtest"
 	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
 	"github.com/tumbleweedlabs/outpost/internal/httpx"
 	"github.com/tumbleweedlabs/outpost/internal/logging"
 )
-
-var cachedMigratedDB = sync.OnceValues(func() ([]byte, error) {
-	dir, err := os.MkdirTemp("", "httpx-migrated-db-")
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = os.RemoveAll(dir) }()
-
-	ctx := context.Background()
-	store, err := db.Open(ctx, db.OpenOptions{
-		DataDir: dir,
-		Logger:  slog.New(slog.NewTextHandler(io.Discard, nil)),
-	})
-	if err != nil {
-		return nil, err
-	}
-	if err := store.Migrate(ctx); err != nil {
-		_ = store.Close()
-		return nil, err
-	}
-	if _, err := store.Writer().ExecContext(ctx, "PRAGMA wal_checkpoint(TRUNCATE)"); err != nil {
-		_ = store.Close()
-		return nil, fmt.Errorf("checkpoint: %w", err)
-	}
-	if err := store.Close(); err != nil {
-		return nil, err
-	}
-	return os.ReadFile(filepath.Join(dir, "outpost.db"))
-})
 
 type idempotencyFixture struct {
 	store  *db.Store
@@ -75,25 +44,14 @@ type idempotencyFixture struct {
 
 func newIdempotencyFixture(t *testing.T) *idempotencyFixture {
 	t.Helper()
-	data, err := cachedMigratedDB()
-	if err != nil {
-		t.Fatalf("build migrated db: %v", err)
-	}
 	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, "outpost.db"), data, 0o600); err != nil {
-		t.Fatalf("seed db: %v", err)
-	}
 	clk := clock.NewFake(time.Date(2026, 12, 5, 10, 0, 0, 0, time.UTC))
 	ctx := context.Background()
-	store, err := db.Open(ctx, db.OpenOptions{
+	store := dbtest.Open(t, db.OpenOptions{
 		DataDir: dir,
 		Clock:   clk,
 		Logger:  slog.New(slog.NewTextHandler(io.Discard, nil)),
 	})
-	if err != nil {
-		t.Fatalf("db.Open: %v", err)
-	}
-	t.Cleanup(func() { _ = store.Close() })
 
 	keyBytes := make([]byte, crypto.KeySize)
 	if _, err := rand.Read(keyBytes); err != nil {

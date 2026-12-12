@@ -1,5 +1,7 @@
 import { admin, connectLocalBridgeMailAccount, expect, post, test } from './instance';
 
+test.use({ preSeedAdmin: true });
+
 test('pauses an account the server refuses, warns in every tab without a popup, and resumes it after Reconnect', async ({
   page,
   context,

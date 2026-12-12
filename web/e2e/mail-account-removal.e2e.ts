@@ -1,5 +1,7 @@
 import { admin, connectLocalBridgeMailAccount, connectSendingAccount, expect, post, test } from './instance';
 
+test.use({ preSeedAdmin: true });
+
 test('removes a Mail Account from Outpost after saying what goes, and leaves the provider mailbox alone', async ({
   page,
   context,

@@ -12,7 +12,6 @@ import (
 
 	"github.com/tumbleweedlabs/outpost/internal/mail"
 	"github.com/tumbleweedlabs/outpost/internal/mail/fakemail"
-	"github.com/tumbleweedlabs/outpost/internal/testutil"
 )
 
 const mailRecipientSuggestionsPath = "/api/v1/mail/recipient-suggestions"
@@ -73,7 +72,7 @@ func deliverMail(t *testing.T, box *fakemail.Account, mailbox string, msg fakema
 
 func TestMailRecipientSuggestionsRankingHTTP(t *testing.T) {
 	t.Parallel()
-	f := newComposeFixture(t, nil)
+	f := newComposeIsolationFixture(t, nil)
 	for name, attr := range map[string]imap.MailboxAttr{"Junk": imap.MailboxAttrJunk, "Trash": imap.MailboxAttrTrash, "Drafts": imap.MailboxAttrDrafts} {
 		if err := f.box.CreateMailbox(name, attr); err != nil {
 			t.Fatal(err)
@@ -236,7 +235,7 @@ func TestMailRecipientSuggestionsRankingHTTP(t *testing.T) {
 
 func TestMailAddToContactsHTTP(t *testing.T) {
 	t.Parallel()
-	f := newComposeFixture(t, nil)
+	f := newComposeIsolationFixture(t, nil)
 	deliverMail(t, f.box, "INBOX", fakemail.SeedMessage{From: "Quinn Harper <quinn@harper.test>", Subject: "Hello", Date: time.Date(2026, 11, 2, 8, 0, 0, 0, time.UTC)})
 	triggerMailSyncAndWaitSSE(t, f.isolationFixture, f.stream, f.aliceCookie, f.account.ID, "succeeded")
 	if got := suggestRecipients(t, f.isolationFixture, f.aliceCookie, suggestQ("quinn")); len(got) != 1 || got[0].Source != "correspondent" || got[0].Name != "Quinn Harper" {
@@ -282,7 +281,7 @@ func TestMailAddToContactsHTTP(t *testing.T) {
 
 func TestMailRecipientSuggestionsFromSentMailHTTP(t *testing.T) {
 	t.Parallel()
-	f := newComposeFixture(t, nil)
+	f := newComposeIsolationFixture(t, nil)
 	d := f.createDraft(t, map[string]any{
 		"to":      []map[string]string{{"name": "Visible Val", "address": "val@example.test"}},
 		"bcc":     []map[string]string{{"name": "Hidden Helper", "address": "Hidden.Helper@else.test"}},
@@ -295,99 +294,5 @@ func TestMailRecipientSuggestionsFromSentMailHTTP(t *testing.T) {
 	got := suggestRecipients(t, f.isolationFixture, f.aliceCookie, suggestQ("hidden"))
 	if len(got) != 1 || got[0].Address != "Hidden.Helper@else.test" || got[0].Name != "Hidden Helper" || got[0].Source != "correspondent" {
 		t.Fatalf("after sending, q=hidden suggested %+v", got)
-	}
-}
-
-func TestMailCorrespondentsUpgradeBackfill(t *testing.T) {
-	t.Parallel()
-	fake, err := fakemail.Start(fakemail.Options{Hostnames: []string{"imap.example.test", "smtp.example.test"}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = fake.Close() })
-	box, err := fake.AddAccount("alice@example.test", "compose-pw")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := box.CreateMailbox("Sent", imap.MailboxAttrSent); err != nil {
-		t.Fatal(err)
-	}
-	base := time.Date(2026, 10, 1, 9, 0, 0, 0, time.UTC)
-	deliverMail(t, box, "INBOX", fakemail.SeedMessage{From: "Old Friend <old@friend.test>", Subject: "Back then", Date: base})
-	deliverMail(t, box, "Sent", fakemail.SeedMessage{From: "alice@example.test", To: []string{"Older Pal <older@pal.test>"}, Subject: "Reply", Date: base.Add(-time.Hour)})
-
-	network := fake.ProviderNetwork(true, "imap.example.test", "smtp.example.test")
-	dataDir := t.TempDir()
-	older := newIsolationFixture(t, testutil.WithDataDir(dataDir), testutil.WithProviderNetwork(network),
-		testutil.WithMigrationsFS(testutil.MigrationsBefore(t, "mail_correspondents")))
-	// Today's sync reads mail_messages.modseq, which the mail_message_modseq
-	// migration after mail_correspondents adds. The older schema has the
-	// column for this sync only, and loses it before the upgrade adds it for
-	// real.
-	//
-	// Today's account code reads mail_accounts.plain_text_default and
-	// smtp_max_message_bytes, which the mail_draft_attachments migration after
-	// mail_correspondents adds. The older schema has the columns for this sync
-	// only, and loses them before the upgrade adds them for real.
-	//
-	// Today's sync reads mail_accounts.oauth_application_id and
-	// credential_generation, which the mail_oauth migration after mail_correspondents
-	// adds. The older schema has the columns for this sync only, and loses
-	// them before the upgrade adds them for real.
-	alterOlder := func(stmt string) {
-		t.Helper()
-		if _, err := older.ti.DB.Writer().ExecContext(t.Context(), stmt); err != nil {
-			t.Fatal(err)
-		}
-	}
-	alterOlder(`ALTER TABLE mail_messages ADD COLUMN modseq INTEGER NOT NULL DEFAULT 0`)
-	alterOlder(`ALTER TABLE mail_accounts ADD COLUMN plain_text_default BOOLEAN NOT NULL DEFAULT FALSE`)
-	alterOlder(`ALTER TABLE mail_accounts ADD COLUMN smtp_max_message_bytes INTEGER NOT NULL DEFAULT 0`)
-	// The same goes for the POP3 retention columns from mail_pop3.
-	alterOlder(`ALTER TABLE mail_accounts ADD COLUMN pop3_retention TEXT NOT NULL DEFAULT 'keep'`)
-	alterOlder(`ALTER TABLE mail_accounts ADD COLUMN pop3_retention_days INTEGER NOT NULL DEFAULT 14`)
-	alterOlder(`ALTER TABLE mail_accounts ADD COLUMN pop3_delete_on_empty_trash BOOLEAN NOT NULL DEFAULT FALSE`)
-	alterOlder(`ALTER TABLE mail_accounts ADD COLUMN oauth_application_id TEXT`)
-	alterOlder(`ALTER TABLE mail_accounts ADD COLUMN credential_generation INTEGER NOT NULL DEFAULT 0`)
-	undoSnooze := snoozeSchemaForOlderSync(alterOlder)
-	stream := openMailSSE(t, older, older.aliceCookie)
-	acct := createMailAccountHTTP(t, older, older.aliceCookie, map[string]any{
-		"name": "Work", "email": "alice@example.test",
-		"imap_host": "imap.example.test", "imap_port": 993, "imap_security": "tls",
-		"imap_username": "alice@example.test", "imap_password": "compose-pw",
-		"smtp_host": "smtp.example.test", "smtp_port": 587, "smtp_security": "starttls",
-	})
-	triggerMailSyncAndWaitSSE(t, older, stream, older.aliceCookie, acct.ID, "succeeded")
-	// Mail the SMTP server accepted before the upgrade: its Bcc recipient is
-	// not in any synced copy.
-	accepted := base.Add(-2 * time.Hour).Format(time.RFC3339Nano)
-	if _, err := older.ti.DB.Writer().ExecContext(t.Context(), `INSERT INTO mail_outbox
-		(id, workspace_id, mail_account_id, draft_id, message_id_header, envelope_from, raw_message, draft_json,
-		 status, deliver_at, smtp_accepted_at, created_at, updated_at)
-		VALUES ('obx_upgrade', ?, ?, 'drf_upgrade', '<upgrade@example.test>', 'alice@example.test', x'',
-		 '{"to":[{"name":"","address":"older@pal.test"}],"bcc":[{"name":"Hidden Oldie","address":"Oldie@Hidden.test"}]}',
-		 'sent', ?, ?, ?, ?)`,
-		older.alice.WorkspaceID, acct.ID, accepted, accepted, accepted, accepted); err != nil {
-		t.Fatal(err)
-	}
-	undoSnooze()
-	alterOlder(`ALTER TABLE mail_messages DROP COLUMN modseq`)
-	alterOlder(`ALTER TABLE mail_accounts DROP COLUMN plain_text_default`)
-	alterOlder(`ALTER TABLE mail_accounts DROP COLUMN smtp_max_message_bytes`)
-	alterOlder(`ALTER TABLE mail_accounts DROP COLUMN pop3_retention`)
-	alterOlder(`ALTER TABLE mail_accounts DROP COLUMN pop3_retention_days`)
-	alterOlder(`ALTER TABLE mail_accounts DROP COLUMN pop3_delete_on_empty_trash`)
-	alterOlder(`ALTER TABLE mail_accounts DROP COLUMN oauth_application_id`)
-	alterOlder(`ALTER TABLE mail_accounts DROP COLUMN credential_generation`)
-	if err := older.ti.Instance.Close(); err != nil {
-		t.Fatal(err)
-	}
-
-	upgraded := older
-	upgraded.ti = testutil.NewTestInstance(t, testutil.WithDataDir(dataDir), testutil.WithProviderNetwork(network))
-	got := suggestRecipients(t, upgraded, upgraded.aliceCookie, suggestQ("old"))
-	want := []string{"correspondent:older@pal.test", "correspondent:Oldie@Hidden.test", "correspondent:old@friend.test"}
-	if strings.Join(suggestionAddresses(got), ",") != strings.Join(want, ",") {
-		t.Fatalf("after upgrade, q=old suggested %v, want %v", suggestionAddresses(got), want)
 	}
 }

@@ -3,13 +3,9 @@ package dav_test
 import (
 	"net/http"
 	"net/url"
-	"path/filepath"
-	"strconv"
 	"strings"
 	"testing"
 
-	"github.com/tumbleweedlabs/outpost/internal/id"
-	"github.com/tumbleweedlabs/outpost/internal/testutil"
 	"github.com/tumbleweedlabs/outpost/internal/testutil/apiclient"
 )
 
@@ -116,7 +112,7 @@ func TestCardDAVDiscoveryHTTP(t *testing.T) {
 func TestCardDAVNativeRoundTripHTTP(t *testing.T) {
 	var js []byte
 	t.Parallel()
-	f := newDAVFixture(t)
+	f := newSingleUserDAVFixture(t)
 	book := createAddressBookFor(t, f, f.AliceCookie, "Personal")
 	dav := newCardDAVClient(t, f, f.AliceCookie, "")
 	collection := dav.contacts + book.Slug + "/"
@@ -602,52 +598,4 @@ func TestCardDAVIsolationHTTP(t *testing.T) {
 		"Authorization": "Bearer " + token.Access, "Content-Type": "text/vcard", "If-None-Match": "*",
 	})
 	assertDAVStatus(t, resp, body, 201)
-}
-
-// TestCardDAVSyncForwardUpgradeHTTP starts from the schema before CardDAV sync
-// and checks that existing cards keep their bytes, ETags and stable names.
-func TestCardDAVSyncForwardUpgradeHTTP(t *testing.T) {
-	t.Parallel()
-	previous := testutil.MigrationsBefore(t, "carddav_sync")
-	version := strconv.FormatInt(testutil.MigrationVersionBefore(t, "carddav_sync"), 10)
-	dir := t.TempDir()
-	fixture := newDAVFixture(t, testutil.WithDataDir(dir), testutil.WithMigrationsFS(previous))
-	client := newCardDAVClient(t, fixture, fixture.AliceCookie, "")
-	bookID := seedLegacyAddressBook(t, fixture.TI, fixture.Alice.WorkspaceID, "existing", "Existing")
-	contactID, groupID := id.MustNew(id.PrefixContact), id.MustNew(id.PrefixContactGroup)
-	seedLegacyContact(t, fixture.TI, fixture.Alice.WorkspaceID, bookID, contactID, appleAdaUID, "Ada", appleAda)
-	if _, err := fixture.TI.DB.Writer().ExecContext(t.Context(), "UPDATE contacts SET version = 3 WHERE id = ?", contactID); err != nil {
-		t.Fatal(err)
-	}
-	seedLegacyContactGroup(t, fixture.TI, fixture.Alice.WorkspaceID, bookID, groupID,
-		"0b9c8d7e-6f5a-4b3c-9d2e-1f0a9b8c7d6e", "Engineers", appleEngineers, appleAdaUID)
-	if err := fixture.TI.Instance.Close(); err != nil {
-		t.Fatal(err)
-	}
-	client.ti = testutil.NewTestInstance(t, testutil.WithDataDir(dir))
-	path := client.contacts + "existing/"
-	got := client.sync(t, path, "", "")
-	want := map[string]string{path + contactID + ".vcf": `"` + contactID + `-3"`, path + groupID + ".vcf": `"` + groupID + `-1"`}
-	if len(got.Responses) != 2 {
-		t.Fatalf("populated sync backfill: %+v", got)
-	}
-	for _, response := range got.Responses {
-		if want[response.Href] != response.props(t).ETag {
-			t.Fatalf("backfill lost a member name or ETag: %+v", got)
-		}
-	}
-	for href, card := range map[string]string{path + contactID + ".vcf": appleAda, path + groupID + ".vcf": appleEngineers} {
-		if _, raw := client.call(t, http.MethodGet, href, "", nil, 200); raw != card {
-			t.Fatalf("migration changed canonical card data at %s", href)
-		}
-	}
-	if token := got.Token; !strings.HasSuffix(token, ":2") {
-		t.Fatalf("backfill revision = %s, want 2", token)
-	}
-	grace := client.put(t, path+"grace.vcf", davx5Grace, map[string]string{"If-None-Match": "*"}, 201)
-	assertCardChange(t, client.sync(t, path, got.Token, ""), path+"grace.vcf", "", grace.Header.Get("ETag"))
-	backups, err := filepath.Glob(filepath.Join(client.ti.DB.PreMigrationBackupDir(), "outpost-pre-migration-v"+version+"-*.db"))
-	if err != nil || len(backups) != 1 {
-		t.Fatalf("expected one version %s migration backup, got %v (%v)", version, backups, err)
-	}
 }

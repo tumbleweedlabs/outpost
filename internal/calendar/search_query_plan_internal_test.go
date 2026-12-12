@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/tumbleweedlabs/outpost/internal/db"
+	"github.com/tumbleweedlabs/outpost/internal/db/dbtest"
 	"github.com/tumbleweedlabs/outpost/internal/fts"
 	"github.com/tumbleweedlabs/outpost/internal/id"
 )
@@ -54,14 +55,7 @@ func assertCalendarFTSQueryPlan(t *testing.T, store *db.Store, name string, allo
 func TestCalendarSearchFTSQueryPlans(t *testing.T) {
 	t.Parallel()
 
-	store, err := db.Open(t.Context(), db.OpenOptions{DataDir: t.TempDir()})
-	if err != nil {
-		t.Fatalf("db.Open: %v", err)
-	}
-	t.Cleanup(func() { _ = store.Close() })
-	if err := store.Migrate(t.Context()); err != nil {
-		t.Fatalf("store.Migrate: %v", err)
-	}
+	store := dbtest.Open(t, db.OpenOptions{DataDir: t.TempDir()})
 
 	wsID := id.MustNew(id.PrefixUser)
 	calID := id.MustNew(id.PrefixCalendar)

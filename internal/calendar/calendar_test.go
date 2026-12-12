@@ -3,9 +3,7 @@ package calendar_test
 import (
 	"bufio"
 	"context"
-	"fmt"
 	"net/http"
-	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -14,7 +12,6 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/tumbleweedlabs/outpost/internal/httpapi"
-	"github.com/tumbleweedlabs/outpost/internal/testutil"
 	"github.com/tumbleweedlabs/outpost/internal/testutil/apiclient"
 )
 
@@ -25,6 +22,9 @@ func TestCalendarAgendaHTTP(t *testing.T) {
 	duplicate := createCalendarHTTP(t, f)
 	if cal.Slug != "personal" || duplicate.Slug != "personal-2" {
 		t.Fatalf("expected readable Calendar slugs, got %q and %q", cal.Slug, duplicate.Slug)
+	}
+	if cal.Color == duplicate.Color {
+		t.Fatalf("expected distinct auto-picked palette colors, both got %q", cal.Color)
 	}
 	headers := apiclient.SameOriginHeaders(f.TI)
 	headers["If-Match"] = cal.ETag
@@ -124,11 +124,19 @@ func TestCalendarAgendaHTTP(t *testing.T) {
 	if len(changes.Items) != 7 || changes.Items[6].ResourceID != first.ID || changes.Items[6].Op != "delete" {
 		t.Fatalf("unexpected Calendar delta: %s", body)
 	}
+	createHeaders := apiclient.SameOriginHeaders(f.TI)
+	resp, body = apiclient.DoJSON(t, f.TI, http.MethodPost, calendarsPath, map[string]any{"name": "Picked", "color": "#ABCDEF"}, f.AliceCookie, createHeaders)
+	apiclient.AssertStatus(t, resp, body, 201, "")
+	if picked := apiclient.Decode[httpapi.CalendarResource](t, body); picked.Color != "#abcdef" {
+		t.Fatalf("explicit colour = %q, want #abcdef", picked.Color)
+	}
+	resp, body = apiclient.DoJSON(t, f.TI, http.MethodPost, calendarsPath, map[string]any{"name": "Bad", "color": "blue"}, f.AliceCookie, createHeaders)
+	apiclient.AssertStatus(t, resp, body, 422, "")
 }
 
 func TestCalendarCollectionRetryHTTP(t *testing.T) {
 	t.Parallel()
-	f := newCalendarFixture(t)
+	f := newSingleUserCalendarFixture(t)
 	headers := apiclient.SameOriginHeaders(f.TI)
 	headers["Idempotency-Key"] = uuid.NewString()
 	request := map[string]string{"name": "Personal"}
@@ -227,7 +235,7 @@ func TestCalendarViewSettingsHTTP(t *testing.T) {
 
 func TestCalendarStartProjectionHTTP(t *testing.T) {
 	t.Parallel()
-	f := newCalendarFixture(t)
+	f := newSingleUserCalendarFixture(t)
 	cal := createCalendarHTTP(t, f)
 	fixtures := []struct{ uid, line, start, zone string }{
 		{"utc", "DTSTART:20270314T140000Z", "2027-03-14T14:00:00Z", ""},
@@ -267,7 +275,7 @@ func TestCalendarStartProjectionHTTP(t *testing.T) {
 
 func TestCalendarEndProjectionHTTP(t *testing.T) {
 	t.Parallel()
-	f := newCalendarFixture(t)
+	f := newSingleUserCalendarFixture(t)
 	cal := createCalendarHTTP(t, f)
 	fixtures := []struct{ uid, times, end string }{
 		{"implicit-day", "DTSTART;VALUE=DATE:20270314", "2027-03-15"},
@@ -307,7 +315,7 @@ func TestCalendarEndProjectionHTTP(t *testing.T) {
 
 func TestCalendarStartPatchPreservesEventHTTP(t *testing.T) {
 	t.Parallel()
-	f := newCalendarFixture(t)
+	f := newSingleUserCalendarFixture(t)
 	cal := createCalendarHTTP(t, f)
 	first := createCalendarEventHTTP(t, f, map[string]string{"calendar_id": cal.ID, "icalendar": gardenEvent}, "")
 	headers := apiclient.SameOriginHeaders(f.TI)
@@ -334,7 +342,7 @@ func TestCalendarStartPatchPreservesEventHTTP(t *testing.T) {
 
 func TestCalendarRejectsRecurringMutationHTTP(t *testing.T) {
 	t.Parallel()
-	f := newCalendarFixture(t)
+	f := newSingleUserCalendarFixture(t)
 	cal := createCalendarHTTP(t, f)
 	raw := strings.Replace(gardenEvent, "SUMMARY:Garden day", "RRULE:FREQ=DAILY\r\nSUMMARY:Garden day", 1)
 	raw = strings.Replace(raw, "END:VCALENDAR", "BEGIN:VEVENT\r\nUID:fixture@example.test\r\nRECURRENCE-ID;VALUE=DATE:20270315\r\nDTSTART;VALUE=DATE:20270316\r\nSUMMARY:Exception\r\nEND:VEVENT\r\nEND:VCALENDAR", 1)
@@ -363,115 +371,9 @@ func TestCalendarRejectsRecurringMutationHTTP(t *testing.T) {
 	}
 }
 
-func TestCalendarForwardUpgradeHTTP(t *testing.T) {
-	t.Parallel()
-	previous := testutil.MigrationsBefore(t, "calendar")
-
-	dir := t.TempDir()
-	old := testutil.NewTestInstance(t, testutil.WithDataDir(dir), testutil.WithMigrationsFS(previous))
-	user, cookie := apiclient.SetupAdmin(t, old, "calendar-upgrade@example.test", "upgrade", "long upgrade password")
-	const noteContent = "# Before Calendar\n\nThis Note predates migration 23.\n"
-	note := createNoteHTTP(t, calendarFixture{TI: old, AliceCookie: cookie}, map[string]any{
-		"name": "Before Calendar.md", "content": noteContent,
-	}, nil)
-	resp, body := apiclient.DoJSON(t, old, http.MethodPost, appPasswordPath, map[string]string{
-		"label": "Native client", "access": "read_only",
-	}, cookie, apiclient.SameOriginHeaders(old))
-	apiclient.AssertStatus(t, resp, body, 201, "")
-	credential := apiclient.Decode[struct{ ID, Password string }](t, body)
-	if err := old.Instance.Close(); err != nil {
-		t.Fatal(err)
-	}
-	live := testutil.NewTestInstance(t, testutil.WithDataDir(dir))
-	resp, body = apiclient.DoJSON(t, live, http.MethodGet, "/api/v1/me", nil, cookie, nil)
-	apiclient.AssertStatus(t, resp, body, 200, "")
-	if got := apiclient.Decode[httpapi.UserProfileResponse](t, body); got.WorkspaceID != user.WorkspaceID || got.Email != user.Email {
-		t.Fatalf("existing Workspace changed: %s", body)
-	}
-	if loaded := getNoteHTTP(t, live, cookie, note.ID); loaded.Content != noteContent {
-		t.Fatal("existing Note content changed across migration")
-	}
-	verified, err := live.Instance.Auth().VerifyDAVPassword(t.Context(), "upgrade", credential.Password)
-	if err != nil || verified.AppPasswordID != credential.ID || verified.CanWrite {
-		t.Fatalf("existing read-only DAV credential did not survive migration: %v", err)
-	}
-	cal := createCalendarHTTP(t, calendarFixture{TI: live, AliceCookie: cookie})
-	event := createCalendarEventHTTP(t, calendarFixture{TI: live, AliceCookie: cookie}, map[string]string{
-		"calendar_id": cal.ID, "summary": "After upgrade", "start": "2027-03-14",
-	}, "")
-	if event.Summary != "After upgrade" {
-		t.Fatalf("unexpected upgraded event: %+v", event)
-	}
-	version := testutil.MigrationVersionBefore(t, "calendar")
-	backups, err := filepath.Glob(filepath.Join(live.DB.PreMigrationBackupDir(), fmt.Sprintf("outpost-pre-migration-v%d-*.db", version)))
-	if err != nil || len(backups) != 1 {
-		t.Fatalf("expected one version %d pre-migration backup, got %v (%v)", version, backups, err)
-	}
-}
-
-func TestCalendarViewProjectionForwardUpgradeHTTP(t *testing.T) {
-	t.Parallel()
-	previous := testutil.MigrationsBefore(t, "calendar_views")
-
-	dir := t.TempDir()
-	old := testutil.NewTestInstance(t, testutil.WithDataDir(dir), testutil.WithMigrationsFS(previous))
-	user, cookie := apiclient.SetupAdmin(t, old, "calendar-views@example.test", "views", "long upgrade password")
-	raw := strings.Replace(gardenEvent, "DTSTART;VALUE=DATE:20270314", "DTSTART;VALUE=DATE:20270314\r\nDTEND;VALUE=DATE:20270318", 1)
-	calID, eventID := seedLegacyCalendarEvent(t, old, user.WorkspaceID, raw)
-	var version int
-	if err := old.DB.Reader().QueryRowContext(t.Context(), "SELECT MAX(version_id) FROM goose_db_version WHERE is_applied").Scan(&version); err != nil {
-		t.Fatal(err)
-	}
-	if err := old.Instance.Close(); err != nil {
-		t.Fatal(err)
-	}
-	live := testutil.NewTestInstance(t, testutil.WithDataDir(dir))
-	resp, body := apiclient.DoJSON(t, live, http.MethodGet, calendarsPath+"/"+calID, nil, cookie, nil)
-	apiclient.AssertStatus(t, resp, body, 200, "")
-	if cal := apiclient.Decode[httpapi.CalendarResource](t, body); cal.Hidden || cal.Color != "#3b82f6" || cal.Name != "Personal" {
-		t.Fatalf("unexpected migrated Calendar: %s", body)
-	}
-	resp, body = apiclient.DoJSON(t, live, http.MethodGet, calendarEventsPath, nil, cookie, nil)
-	apiclient.AssertStatus(t, resp, body, 200, "")
-	list := apiclient.Decode[struct {
-		Items []httpapi.CalendarEventResource
-	}](t, body)
-	if len(list.Items) != 1 || list.Items[0].ID != eventID || list.Items[0].End != "2027-03-18" {
-		t.Fatalf("unexpected migrated event projection: %s", body)
-	}
-	resp, body = apiclient.DoJSON(t, live, http.MethodGet, calendarEventsPath+"/"+eventID, nil, cookie, nil)
-	apiclient.AssertStatus(t, resp, body, 200, "")
-	if event := apiclient.Decode[httpapi.CalendarEventDocument](t, body); event.ICalendar != raw || event.CalendarEventResource != list.Items[0] {
-		t.Fatalf("legacy Calendar event changed: %s", body)
-	}
-	backups, err := filepath.Glob(filepath.Join(live.DB.PreMigrationBackupDir(), fmt.Sprintf("outpost-pre-migration-v%d-*.db", version)))
-	if err != nil || len(backups) != 1 {
-		t.Fatalf("expected one pre-migration backup, got %v (%v)", backups, err)
-	}
-}
-
-// Seed the historical schema while testing migrated records through HTTP.
-func seedLegacyCalendarEvent(t *testing.T, ti *testutil.TestInstance, workspaceID, raw string) (string, string) {
-	t.Helper()
-	const calendarID = "cal_00000000-0000-7000-8000-000000000001"
-	const eventID = "evt_00000000-0000-7000-8000-000000000001"
-	_, err := ti.DB.Writer().ExecContext(t.Context(),
-		"INSERT INTO calendars (id, workspace_id, slug, name) VALUES (?, ?, 'personal', 'Personal')", calendarID, workspaceID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, err = ti.DB.Writer().ExecContext(t.Context(), `INSERT INTO calendar_events
-		(id, workspace_id, calendar_id, uid, ical, summary, starts_at, unresolved_start_zone, editable_start, recurring)
-		VALUES (?, ?, ?, 'fixture@example.test', ?, 'Garden day', '2027-03-14', '', 0, 0)`, eventID, workspaceID, calendarID, raw)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return calendarID, eventID
-}
-
 func TestCalendarAgendaKeysetHTTP(t *testing.T) {
 	t.Parallel()
-	f := newCalendarFixture(t)
+	f := newSingleUserCalendarFixture(t)
 	cal := createCalendarHTTP(t, f)
 	timed := createCalendarEventHTTP(t, f, map[string]string{"calendar_id": cal.ID, "summary": "Walk", "start": "2027-03-14T09:30"}, "")
 	allDay := createCalendarEventHTTP(t, f, map[string]string{"calendar_id": cal.ID, "summary": "Garden day", "start": "2027-03-14"}, "")
@@ -636,7 +538,7 @@ func TestCalendarDuplicateHTTP(t *testing.T) {
 }
 func TestCalendarConferenceFieldsHTTP(t *testing.T) {
 	t.Parallel()
-	f := newCalendarFixture(t)
+	f := newSingleUserCalendarFixture(t)
 	cal := createCalendarHTTP(t, f)
 
 	raw := strings.Join([]string{

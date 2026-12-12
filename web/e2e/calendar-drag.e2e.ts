@@ -2,6 +2,8 @@ import type { BrowserContext, Locator, Page } from '@playwright/test';
 import { expect, post, test } from './instance';
 import type { components } from '../src/api/schema';
 
+test.use({ preSeedAdmin: true });
+
 type EventDocument = components['schemas']['CalendarEventDocument'];
 
 const admin = { email: 'admin@example.test', password: 'outpost smoke admin password' };

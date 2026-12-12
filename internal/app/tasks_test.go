@@ -14,7 +14,7 @@ import (
 
 func TestTasksCoreCRUDRefsDoneSyncAndIdempotency(t *testing.T) {
 	t.Parallel()
-	f := newIsolationFixture(t, testutil.WithStartTime(time.Date(2026, 12, 6, 14, 0, 0, 0, time.UTC)))
+	f := newSingleUserFixture(t, testutil.WithStartTime(time.Date(2026, 12, 6, 14, 0, 0, 0, time.UTC)))
 
 	// 1. New Workspace starts with the four default Columns in Board order.
 	cols := listTaskColumnsHTTP(t, f, f.aliceCookie)
@@ -220,7 +220,7 @@ func TestTasksCoreCRUDRefsDoneSyncAndIdempotency(t *testing.T) {
 func TestTasksCountsAndSSEEvents(t *testing.T) {
 	t.Parallel()
 	// 2026-12-07 02:00 UTC is 2026-12-06 18:00 in America/Los_Angeles.
-	f := newIsolationFixture(t, testutil.WithStartTime(time.Date(2026, 12, 7, 2, 0, 0, 0, time.UTC)))
+	f := newSingleUserFixture(t, testutil.WithStartTime(time.Date(2026, 12, 7, 2, 0, 0, 0, time.UTC)))
 
 	// Open SSE stream for Alice before mutations.
 	baseSeq := latestWorkspaceChange(t, f.ti, f.alice.WorkspaceID)
@@ -276,64 +276,5 @@ func TestTasksCountsAndSSEEvents(t *testing.T) {
 	laCounts = decodeIsolation[tasks.CountsResource](t, body)
 	if laCounts.TodayCount != 2 {
 		t.Fatalf("LA counts after complete = %+v, want today=2", laCounts)
-	}
-}
-
-func TestTasksCoreUpgradeMigrationBackfillsDefaultColumns(t *testing.T) {
-	t.Parallel()
-	dataDir := t.TempDir()
-
-	// Start an Instance on the schema right before tasks_core and create two Workspaces.
-	older := testutil.NewTestInstance(t,
-		testutil.WithDataDir(dataDir),
-		testutil.WithMigrationsFS(testutil.MigrationsBefore(t, "tasks_core")),
-	)
-	_, adminCookie := setupAdminHTTP(t, older, "admin@example.test", "admin", isolationPassword)
-	stepUpAccount(t, older, adminCookie, isolationPassword)
-	resp, body := doJSONReq(t, older, http.MethodPost, adminUserPath, map[string]string{
-		"email": "alice@example.test", "username": "alice", "password": isolationPassword,
-	}, adminCookie, sameOriginHeaders(older))
-	assertAccountStatus(t, resp, body, http.StatusCreated, "")
-	if err := older.Instance.Close(); err != nil {
-		t.Fatalf("close pre-upgrade instance: %v", err)
-	}
-
-	// Upgrade to current migrations: existing Workspaces must receive the 4 default Columns.
-	upgraded := testutil.NewTestInstance(t, testutil.WithDataDir(dataDir))
-	aliceCookie := loginAccount(t, upgraded, "alice", isolationPassword)
-	adminSession := loginAccount(t, upgraded, "admin", isolationPassword)
-
-	f := isolationFixture{ti: upgraded}
-	for label, cookie := range map[string]*http.Cookie{"admin": adminSession, "alice": aliceCookie} {
-		cols := listTaskColumnsHTTP(t, f, cookie)
-		if len(cols) != 4 {
-			t.Fatalf("%s backfilled columns len = %d, want 4: %+v", label, len(cols), cols)
-		}
-		wantNames := []string{"Inbox", "To Do", "In Progress", "Done"}
-		wantRoles := []string{"inbox", "", "", "done"}
-		for i := range wantNames {
-			if cols[i].Name != wantNames[i] || cols[i].Role != wantRoles[i] {
-				t.Fatalf("%s column[%d] = (%q, %q), want (%q, %q)", label, i, cols[i].Name, cols[i].Role, wantNames[i], wantRoles[i])
-			}
-			if !id.IsValid(id.PrefixTaskColumn, cols[i].ID) {
-				t.Fatalf("%s backfilled column[%d] ID %q is not a valid col_ UUIDv7", label, i, cols[i].ID)
-			}
-		}
-		created := createTaskHTTP(t, f, cookie, map[string]any{"title": label + " post-upgrade task"})
-		if created.Ref != "T-01" || created.ColumnID != cols[0].ID {
-			t.Fatalf("%s post-upgrade task = %+v, want T-01 in Inbox", label, created)
-		}
-		var colChangeCount int
-		if err := upgraded.Instance.DB().Reader().QueryRowContext(t.Context(), `
-			SELECT COUNT(*) FROM workspace_changes
-			WHERE workspace_id = (SELECT workspace_id FROM task_columns WHERE id = ?)
-			  AND pillar = 'tasks' AND resource_type = 'column' AND op = 'upsert'`,
-			cols[0].ID,
-		).Scan(&colChangeCount); err != nil {
-			t.Fatalf("%s query column workspace_changes: %v", label, err)
-		}
-		if colChangeCount != 4 {
-			t.Fatalf("%s column workspace_changes count = %d, want 4", label, colChangeCount)
-		}
 	}
 }

@@ -15,6 +15,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/tumbleweedlabs/outpost/internal/id"
 	"github.com/tumbleweedlabs/outpost/internal/mail"
@@ -23,6 +24,23 @@ import (
 	"github.com/tumbleweedlabs/outpost/internal/outbound"
 	"github.com/tumbleweedlabs/outpost/internal/testutil"
 )
+
+func rawAuthMessageHTTP(from, to, subject, body string, date time.Time, extraHeaders ...string) []byte {
+	lines := append([]string{}, extraHeaders...)
+	lines = append(lines,
+		"From: "+from,
+		"To: "+to,
+		"Subject: "+subject,
+		"Date: "+date.UTC().Format(time.RFC1123Z),
+		"Message-ID: <"+strings.ReplaceAll(strings.ToLower(subject), " ", "-")+"@brand.example>",
+		"MIME-Version: 1.0",
+		"Content-Type: text/plain; charset=utf-8",
+		"",
+		body,
+		"",
+	)
+	return []byte(strings.Join(lines, "\r\n"))
+}
 
 // TestMailBIMIHTTP exercises end-to-end BIMI verification and serving over real
 // HTTP: IMAP sync of trusted vs spoofed Authentication-Results, two messages

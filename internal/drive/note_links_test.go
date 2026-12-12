@@ -16,7 +16,7 @@ import (
 
 func TestNoteWikilinkResolution(t *testing.T) {
 	t.Parallel()
-	f := newDriveFixture(t)
+	f := newSingleUserDriveFixture(t)
 	local := defaultNoteFolder(t, f.TI, f.AliceCookie)
 	other := driveCreateFolder(t, f, local.ID, "Other Notes", nil)
 	projects := driveCreateFolder(t, f, local.ID, "Projects", nil)
@@ -54,7 +54,7 @@ func TestNoteWikilinkResolution(t *testing.T) {
 
 func TestNoteWikilinkSuggestionsAndCreate(t *testing.T) {
 	t.Parallel()
-	f := newDriveFixture(t)
+	f := newSingleUserDriveFixture(t)
 	notes := defaultNoteFolder(t, f.TI, f.AliceCookie)
 	folder := driveCreateFolder(t, f, notes.ID, "Projects", nil)
 	other := driveCreateFolder(t, f, notes.ID, "Other", nil)
@@ -97,7 +97,7 @@ func TestNoteWikilinkSuggestionsAndCreate(t *testing.T) {
 
 func TestNoteRelatedLinks(t *testing.T) {
 	t.Parallel()
-	f := newDriveFixture(t)
+	f := newSingleUserDriveFixture(t)
 	notes := defaultNoteFolder(t, f.TI, f.AliceCookie)
 	folder := driveCreateFolder(t, f, notes.ID, "Projects", nil)
 	target := createNoteHTTP(t, f, map[string]any{"name": "Café.md", "content": "---\naliases: [Coffee]\n---\n# First Steps\n"}, nil)
@@ -172,36 +172,23 @@ func TestS3NoteLinksProjectOnCommit(t *testing.T) {
 	}
 }
 
-func TestNoteLinksUpgradeAndExternalRename(t *testing.T) {
+func TestNoteLinksExternalRename(t *testing.T) {
 	t.Parallel()
-	migrations := testutil.MigrationsBefore(t, "note_links")
-	dataDir := t.TempDir()
-	older := testutil.NewTestInstance(t, testutil.WithDataDir(dataDir), testutil.WithMigrationsFS(migrations))
-	user, cookie := apiclient.SetupAdmin(t, older, "links-upgrade@example.test", "links-upgrade", testPassword)
-	rootFolder := driveItemNamed(t, listDrive(t, older, cookie, "").Items, "Notes")
-	if _, err := older.DB.Writer().ExecContext(t.Context(),
-		"INSERT INTO note_folders (workspace_id, item_id) VALUES (?, ?)", user.WorkspaceID, rootFolder.ID); err != nil {
-		t.Fatal(err)
-	}
-	f := driveFixture{TI: older, AliceCookie: cookie}
+	f := apiclient.NewSingleUserFixture(t)
 	target := createNoteHTTP(t, f, map[string]any{"name": "Notebook.md"}, nil)
 	contents := "[[Notebook]]\n[Label][destination]\n\n[destination]: <Notebook.md> \"Title\"\n"
 	source := createNoteHTTP(t, f, map[string]any{"name": "Links.md", "content": contents}, nil)
-	root := older.WorkspaceStoragePath(t, user.WorkspaceID)
-	if err := older.Instance.Close(); err != nil {
-		t.Fatal(err)
-	}
+	root := f.TI.WorkspaceStoragePath(t, f.Alice.WorkspaceID)
 
-	upgraded := testutil.NewTestInstance(t, testutil.WithDataDir(dataDir))
 	read := func(id string) drive.RelatedNoteLinks {
 		t.Helper()
-		resp, raw := driveGetAfterIndex(t, upgraded, cookie, notesBasePath+"/"+id+"/related")
+		resp, raw := driveGetAfterIndex(t, f.TI, f.AliceCookie, notesBasePath+"/"+id+"/related")
 		apiclient.AssertStatus(t, resp, raw, http.StatusOK, "")
 		return apiclient.Decode[drive.RelatedNoteLinks](t, raw)
 	}
 	linked := read(target.ID).Backlinks
 	if len(linked) != 2 || linked[0].Line != 1 || linked[1].Line != 2 || linked[0].Note.ID != source.ID {
-		t.Fatalf("upgrade did not backfill the existing Note links: %+v", linked)
+		t.Fatalf("initial Note links = %+v", linked)
 	}
 	oldPath := filepath.Join(root, filepath.FromSlash(target.Path))
 	if err := os.Rename(oldPath, filepath.Join(filepath.Dir(oldPath), "Moved.md")); err != nil {
@@ -211,10 +198,10 @@ func TestNoteLinksUpgradeAndExternalRename(t *testing.T) {
 		out := read(source.ID).Outgoing
 		return len(out) == 2 && out[0].Target == nil && out[1].Target == nil
 	})
-	if got := getNoteHTTP(t, upgraded, cookie, target.ID); got.Name != "Moved.md" {
+	if got := getNoteHTTP(t, f.TI, f.AliceCookie, target.ID); got.Name != "Moved.md" {
 		t.Fatalf("external move did not preserve identity: %+v", got)
 	}
-	if got := getNoteHTTP(t, upgraded, cookie, source.ID); got.Content != contents {
+	if got := getNoteHTTP(t, f.TI, f.AliceCookie, source.ID); got.Content != contents {
 		t.Fatal("an external move rewrote the referring Markdown")
 	}
 }

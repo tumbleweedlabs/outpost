@@ -118,6 +118,7 @@ func TestMailDraftAttachmentIsSentAsAFile(t *testing.T) {
 	d := f.createDraft(t, fields)
 	pdf := []byte("%PDF-1.4\nnot really a report\n")
 	att := f.uploadAttachment(t, d.ID, "report.pdf", "application/pdf", pdf, false, http.StatusCreated, "")
+	staged := f.uploadAttachment(t, d.ID, "unused.txt", "text/plain", []byte("staged"), false, http.StatusCreated, "")
 	if att.Filename != "report.pdf" || att.ContentType != "application/pdf" || att.SizeBytes != int64(len(pdf)) || att.Inline {
 		t.Fatalf("uploaded attachment = %+v", att)
 	}
@@ -136,6 +137,12 @@ func TestMailDraftAttachmentIsSentAsAFile(t *testing.T) {
 	if file.path != "mixed" || file.contentType != "application/pdf" || file.disposition != "attachment" ||
 		file.filename != "report.pdf" || !bytes.Equal(file.body, pdf) {
 		t.Fatalf("sent file part = %+v", file)
+	}
+	// Once the mail server accepts the message, both attached and staged files are gone.
+	for _, a := range []mail.MailDraftAttachment{att, staged} {
+		if got := f.attachmentStatus(t, a); got != http.StatusNotFound {
+			t.Fatalf("%s after the send: status %d, want 404", a.Filename, got)
+		}
 	}
 }
 
@@ -462,24 +469,6 @@ func TestMailUndoSendKeepsTheDraftFiles(t *testing.T) {
 	f.discardOutbox(t, o.ID, http.StatusNoContent, "")
 	if got := f.attachmentStatus(t, att); got != http.StatusNotFound {
 		t.Fatalf("file after discard: status %d, want 404", got)
-	}
-}
-
-// Once the mail server accepts the message, its stored files are gone.
-func TestMailSentDraftFilesAreDropped(t *testing.T) {
-	t.Parallel()
-	f := newComposeFixture(t, nil)
-	fields := map[string]any{"to": []map[string]string{{"address": "bob@example.test"}}, "subject": "Report", "body_html": "<p>Hi</p>"}
-	d := f.createDraft(t, fields)
-	att := f.uploadAttachment(t, d.ID, "a.txt", "text/plain", []byte("a"), false, http.StatusCreated, "")
-	staged := f.uploadAttachment(t, d.ID, "b.txt", "text/plain", []byte("b"), false, http.StatusCreated, "")
-	fields["attachments"] = attachmentRefs(att.ID)
-	d = f.saveDraft(t, d, fields)
-	f.sendAndWait(t, d.ID)
-	for _, a := range []mail.MailDraftAttachment{att, staged} {
-		if got := f.attachmentStatus(t, a); got != http.StatusNotFound {
-			t.Fatalf("%s after the send: status %d, want 404", a.Filename, got)
-		}
 	}
 }
 

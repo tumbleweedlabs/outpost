@@ -49,7 +49,7 @@ func findLinkByKind(t *testing.T, links []tasks.TaskLinkResource, kind string) t
 func TestTasksLinksAllSixKindsAndReverseLookup(t *testing.T) {
 	t.Parallel()
 	start := time.Date(2026, 12, 6, 10, 0, 0, 0, time.UTC)
-	f := newIsolationFixture(t, testutil.WithStartTime(start))
+	f := newSingleUserFixture(t, testutil.WithStartTime(start))
 	createOrdinaryDriveFolders(t, f)
 
 	// 1. Seed one live item in every Pillar for Alice.
@@ -238,7 +238,7 @@ func TestTasksLinksAllSixKindsAndReverseLookup(t *testing.T) {
 func TestTasksLinksEmailMessageIDSurvivalAccountReaddAndTrash(t *testing.T) {
 	t.Parallel()
 	start := time.Date(2026, 12, 3, 14, 30, 0, 0, time.UTC)
-	f := newIsolationFixture(t, testutil.WithStartTime(start))
+	f := newSingleUserFixture(t, testutil.WithStartTime(start))
 
 	acct1 := createMailAccountHTTP(t, f, f.aliceCookie, map[string]any{
 		"name":          "Primary Mail",
@@ -408,7 +408,7 @@ func TestTasksLinksEmailMessageIDSurvivalAccountReaddAndTrash(t *testing.T) {
 func TestTasksLinksEventUIDSurvivalAndTieBreaker(t *testing.T) {
 	t.Parallel()
 	start := time.Date(2026, 12, 6, 9, 0, 0, 0, time.UTC)
-	f := newIsolationFixture(t, testutil.WithStartTime(start))
+	f := newSingleUserFixture(t, testutil.WithStartTime(start))
 
 	calA := createCalendarHTTP(t, f)
 	calB := createCalendarHTTP(t, f)
@@ -584,7 +584,7 @@ func TestTasksLinksEventUIDSurvivalAndTieBreaker(t *testing.T) {
 // Contacts, and Tasks links, preserving last-known titles.
 func TestTasksLinksTrashAndDeletedStatesForNotesDriveContactsTasks(t *testing.T) {
 	t.Parallel()
-	f := newIsolationFixture(t)
+	f := newSingleUserFixture(t)
 	createOrdinaryDriveFolders(t, f)
 
 	note := createNoteHTTP(t, f, map[string]any{"name": "Project Spec.md", "content": "# Project Spec\nBody"}, nil)

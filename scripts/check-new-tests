@@ -6,6 +6,9 @@ set -euo pipefail
 
 readonly go_count=5
 readonly e2e_repeat=3
+# Match Makefile's GO_RACE_FLAGS so pre-handoff stress runs share the Go race
+# build cache and skip checkptr overhead only on third-party ccgo SQLite.
+readonly go_race_flags=(-race '-gcflags=modernc.org/...=-d=checkptr=0')
 # The loaded run: this many copies of the Go tests side by side, each held to
 # a few cores, while scripts/under-load keeps every core busy.
 readonly loaded_copies=4
@@ -194,7 +197,7 @@ loaded_go_run() {
     printf "\n=== under load: %s copies of '%s' in ./%s, GOMAXPROCS=%s each, every core busy\n" \
         "$loaded_copies" "$pattern" "$dir" "$loaded_procs"
     rm -f -- "$work"/copy.* "$work/pkg.test"
-    if ! go test -race -c -o "$work/pkg.test" "./$dir"; then
+    if ! go test "${go_race_flags[@]}" -c -o "$work/pkg.test" "./$dir"; then
         return 1
     fi
     # Build constraints can leave a package with no test file at all here.
@@ -234,7 +237,7 @@ for dir in "${go_dirs[@]}"; do
     names=$(tests_in "$dir")
     pattern="^(${names// /|})\$"
     printf "\n=== go test -race -count=%s -shuffle=on -run '%s' ./%s\n" "$go_count" "$pattern" "$dir"
-    if go test -race -count="$go_count" -shuffle=on -run "$pattern" "./$dir" 2>&1 | tee "$log"; then
+    if go test "${go_race_flags[@]}" -count="$go_count" -shuffle=on -run "$pattern" "./$dir" 2>&1 | tee "$log"; then
         if grep -Eq '^(ok .*\[no tests to run\]|testing: warning: no tests to run)$' "$log"; then
             # Build constraints, such as a _windows_test.go file, left nothing to run here.
             empty=$((empty + 1))

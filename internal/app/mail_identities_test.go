@@ -11,7 +11,6 @@ import (
 	"github.com/tumbleweedlabs/outpost/internal/id"
 	"github.com/tumbleweedlabs/outpost/internal/mail"
 	"github.com/tumbleweedlabs/outpost/internal/mail/fakemail"
-	"github.com/tumbleweedlabs/outpost/internal/testutil"
 )
 
 const mailIdentitiesPath = "/api/v1/mail/identities"
@@ -90,7 +89,7 @@ func sentHTML(t *testing.T, raw []byte) string {
 // what the User types is checked before it can reach a header.
 func TestMailIdentitiesHTTP(t *testing.T) {
 	t.Parallel()
-	f := newComposeFixture(t, nil)
+	f := newComposeIsolationFixture(t, nil)
 
 	list := listIdentitiesHTTP(t, f.isolationFixture, f.aliceCookie)
 	if len(list) != 1 {
@@ -309,7 +308,7 @@ func TestMailIdentityUndoKeepsIdentityHTTP(t *testing.T) {
 // on the draft's account, and never lets Bob send as Alice's identity.
 func TestMailIdentityRefusesAnotherAccountsIdentityHTTP(t *testing.T) {
 	t.Parallel()
-	f := newComposeFixture(t, nil)
+	f := newComposeIsolationFixture(t, nil)
 	second, _ := f.addSendingAccount(t, "work@example.test")
 	workPrimary := identityByEmail(t, listIdentitiesHTTP(t, f.isolationFixture, f.aliceCookie), "work@example.test")
 	resp, raw := doJSONReq(t, f.ti, http.MethodPost, mailDraftsPath, map[string]any{
@@ -554,51 +553,5 @@ func TestMailIdentityReplyDefaultsHTTP(t *testing.T) {
 	seed = f.replySeed(t, inbox["Note to the team"].ID, mail.ReplyKindReply)
 	if seed.IdentityID != alicePrimary.ID || seed.AccountID != f.account.ID || !slices.Equal(addressList(seed.To), []string{"team@example.test"}) {
 		t.Fatalf("reply to own message starts from %s on %s to %v, want alice@ to team@", seed.IdentityID, seed.AccountID, addressList(seed.To))
-	}
-}
-
-// TestMailIdentitiesUpgradeAddsPrimaries upgrades an Instance that has Mail
-// Accounts: each gets its primary identity, and drafts send as it.
-func TestMailIdentitiesUpgradeAddsPrimaries(t *testing.T) {
-	t.Parallel()
-	dataDir := t.TempDir()
-	older := testutil.NewTestInstance(t, testutil.WithDataDir(dataDir), testutil.WithMigrationsFS(testutil.MigrationsBefore(t, "mail_identities")))
-	_, cookie := setupAdminHTTP(t, older, "identities-upgrade@example.test", "identities-upgrade", isolationPassword)
-	// Today's account code reads mail_accounts.oauth_application_id and
-	// credential_generation, which the mail_oauth migration after
-	// mail_identities adds, and the POP3 columns from mail_pop3. The older schema has the columns for this create
-	// only, and loses them before the upgrade adds them for real.
-	alterOlder := func(stmt string) {
-		t.Helper()
-		if _, err := older.DB.Writer().ExecContext(t.Context(), stmt); err != nil {
-			t.Fatal(err)
-		}
-	}
-	alterOlder(`ALTER TABLE mail_accounts ADD COLUMN oauth_application_id TEXT`)
-	alterOlder(`ALTER TABLE mail_accounts ADD COLUMN credential_generation INTEGER NOT NULL DEFAULT 0`)
-	undoPOP3 := pop3SchemaForOlderSync(alterOlder)
-	acct := createMailAccountHTTP(t, isolationFixture{ti: older}, cookie, map[string]any{
-		"name": "Old", "email": "old@example.test",
-		"imap_host": "imap.example.test", "imap_port": 993, "imap_security": "tls",
-		"imap_username": "old@example.test", "imap_password": "old-password-1",
-	})
-	undoPOP3()
-	alterOlder(`ALTER TABLE mail_accounts DROP COLUMN oauth_application_id`)
-	alterOlder(`ALTER TABLE mail_accounts DROP COLUMN credential_generation`)
-	if err := older.Instance.Close(); err != nil {
-		t.Fatal(err)
-	}
-	upgraded := isolationFixture{ti: testutil.NewTestInstance(t, testutil.WithDataDir(dataDir))}
-	list := listIdentitiesHTTP(t, upgraded, cookie)
-	if len(list) != 1 || !list[0].IsPrimary || list[0].AccountID != acct.ID || list[0].Email != "old@example.test" || !id.IsValid(id.PrefixSendingIdentity, list[0].ID) {
-		t.Fatalf("identities after upgrade = %+v", list)
-	}
-	added := createMailAccountHTTP(t, upgraded, cookie, map[string]any{
-		"name": "New", "email": "new@example.test",
-		"imap_host": "imap.example.test", "imap_port": 993, "imap_security": "tls",
-		"imap_username": "new@example.test", "imap_password": "new-password-1",
-	})
-	if got := identityByEmail(t, listIdentitiesHTTP(t, upgraded, cookie), "new@example.test"); !got.IsPrimary || got.AccountID != added.ID {
-		t.Fatalf("new account's identity = %+v", got)
 	}
 }

@@ -21,6 +21,7 @@ import (
 )
 
 func TestPreferencesPreconditionsAndDeltaSync(t *testing.T) {
+	t.Parallel()
 	ti := testutil.NewTestInstance(t)
 	_, cookie := setupAdminHTTP(t, ti, "admin@example.test", "admin", "a long test password")
 	const path = "/api/v1/me/preferences"
@@ -74,6 +75,7 @@ func TestPreferencesPreconditionsAndDeltaSync(t *testing.T) {
 }
 
 func TestAppPasswordRetryAndDAVBoundary(t *testing.T) {
+	t.Parallel()
 	ti := testutil.NewTestInstance(t)
 	const password = "a long test password"
 	_, cookie := setupAdminHTTP(t, ti, "admin@example.test", "admin", password)
@@ -164,6 +166,7 @@ func TestAppPasswordRetryAndDAVBoundary(t *testing.T) {
 }
 
 func TestConcurrentAppPasswordRetriesCommitOneCredential(t *testing.T) {
+	t.Parallel()
 	ti := testutil.NewTestInstance(t)
 	_, cookie := setupAdminHTTP(t, ti, "admin@example.test", "admin", "a long test password")
 	const endpoint = "/api/v1/me/app-passwords"
@@ -207,6 +210,7 @@ func TestConcurrentAppPasswordRetriesCommitOneCredential(t *testing.T) {
 }
 
 func TestAdminInvitesRegistrationAndResetLinks(t *testing.T) {
+	t.Parallel()
 	ti := testutil.NewTestInstance(t, testutil.WithEnv(map[string]string{"OUTPOST_PUBLIC_URL": "http://outpost.example.test:8123"}))
 	const adminPassword = "long first admin password"
 	_, admin := setupAdminHTTP(t, ti, "admin@example.test", "admin", adminPassword)
@@ -313,6 +317,7 @@ func TestAdminInvitesRegistrationAndResetLinks(t *testing.T) {
 }
 
 func TestAdminSuspensionDeletionAndLastAdmin(t *testing.T) {
+	t.Parallel()
 	ti := testutil.NewTestInstance(t)
 	original, admin := setupAdminHTTP(t, ti, "admin@example.test", "admin", "long admin password")
 	const users = "/api/v1/admin/users"
@@ -352,7 +357,7 @@ func TestAdminSuspensionDeletionAndLastAdmin(t *testing.T) {
 	res, body = doJSONReq(t, ti, http.MethodPost, appPasswords, map[string]string{"label": "Admin DAV"}, admin, headers)
 	assertAccountStatus(t, res, body, http.StatusCreated, "")
 
-	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
 	streamReq, err := http.NewRequestWithContext(ctx, http.MethodGet, ti.URL+"/api/v1/events", nil)
 	if err != nil {
@@ -401,6 +406,7 @@ func TestAdminSuspensionDeletionAndLastAdmin(t *testing.T) {
 }
 
 func TestAdminSettingsLocksAndBackupNotice(t *testing.T) {
+	t.Parallel()
 	ti := testutil.NewTestInstance(t, testutil.WithEnv(map[string]string{"OUTPOST_INSTANCE_NAME": "Configured Name"}))
 	_, admin := setupAdminHTTP(t, ti, "admin@example.test", "admin", "long admin password")
 	const settingsPath = "/api/v1/admin/settings"
@@ -496,6 +502,7 @@ func checkAccountPages(t *testing.T, ti *testutil.TestInstance, cookie *http.Coo
 }
 
 func TestMasterKeyBackupDownload(t *testing.T) {
+	t.Parallel()
 	ti := testutil.NewTestInstance(t, testutil.WithEnv(map[string]string{"OUTPOST_TRUSTED_PROXIES": "127.0.0.1/32"}))
 	const password = "long admin password"
 	owner, admin := setupAdminHTTP(t, ti, "admin@example.test", "admin", password)

@@ -1,5 +1,7 @@
 import { admin, expect, openUserMenu, post, regularUser, test } from './instance';
 
+test.use({ preSeedAdmin: true });
+
 // The Workspace Header: one 56px bar across the top of the window, above the
 // Navigation Rail, with the User menu at its right end.
 

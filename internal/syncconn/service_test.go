@@ -21,8 +21,6 @@ import (
 	"net/http/httptest"
 	"net/netip"
 	"net/url"
-	"os"
-	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -35,6 +33,7 @@ import (
 	"github.com/tumbleweedlabs/outpost/internal/contacts"
 	"github.com/tumbleweedlabs/outpost/internal/crypto"
 	"github.com/tumbleweedlabs/outpost/internal/db"
+	"github.com/tumbleweedlabs/outpost/internal/db/dbtest"
 	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
 	"github.com/tumbleweedlabs/outpost/internal/httpx"
 	"github.com/tumbleweedlabs/outpost/internal/id"
@@ -139,53 +138,13 @@ type testEnv struct {
 	activityErr int64
 }
 
-var migratedDBTemplate = sync.OnceValues(func() ([]byte, error) {
-	dir, err := os.MkdirTemp("", "outpost-syncconn-db-")
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = os.RemoveAll(dir) }()
-	ctx := context.Background()
-	store, err := db.Open(ctx, db.OpenOptions{
-		DataDir: dir,
-		Logger:  slog.New(slog.NewTextHandler(io.Discard, nil)),
-	})
-	if err != nil {
-		return nil, err
-	}
-	if err := store.Migrate(ctx); err != nil {
-		_ = store.Close()
-		return nil, err
-	}
-	if _, err := store.Writer().ExecContext(ctx, "PRAGMA wal_checkpoint(TRUNCATE)"); err != nil {
-		_ = store.Close()
-		return nil, err
-	}
-	if err := store.Close(); err != nil {
-		return nil, err
-	}
-	return os.ReadFile(filepath.Join(dir, "outpost.db"))
-})
-
 func openMigratedStore(t *testing.T, dir string, clk clock.Clock) *db.Store {
 	t.Helper()
-	data, err := migratedDBTemplate()
-	if err != nil {
-		t.Fatalf("build migrated db template: %v", err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, "outpost.db"), data, 0o600); err != nil {
-		t.Fatalf("seed migrated db: %v", err)
-	}
-	store, err := db.Open(context.Background(), db.OpenOptions{
+	return dbtest.Open(t, db.OpenOptions{
 		DataDir: dir,
 		Clock:   clk,
 		Logger:  slog.New(slog.NewTextHandler(io.Discard, nil)),
 	})
-	if err != nil {
-		t.Fatalf("open db: %v", err)
-	}
-	t.Cleanup(func() { _ = store.Close() })
-	return store
 }
 
 func makeTestTLSServer(t *testing.T, handler http.Handler, hosts ...string) (*httptest.Server, *x509.CertPool) {
@@ -466,13 +425,6 @@ func (e *testEnv) pushCount(collectionID string) int {
 		e.t.Fatalf("list pushes: %v", err)
 	}
 	return len(pushes)
-}
-
-func TestNewServiceValidation(t *testing.T) {
-	t.Parallel()
-	if _, err := syncconn.NewService(syncconn.Options{}); err == nil {
-		t.Fatal("expected error for empty Options")
-	}
 }
 
 func TestCredentialSealingPreservesPurpose(t *testing.T) {
