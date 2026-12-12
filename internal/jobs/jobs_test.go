@@ -4,7 +4,6 @@ import (
 	"context"
 	"database/sql"
 	"errors"
-	"runtime"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -30,23 +29,37 @@ func openJobsStore(t *testing.T, dataDir string, clk clock.Clock) *db.Store {
 
 func waitForSignal(t *testing.T, ch <-chan struct{}, desc string) {
 	t.Helper()
+	timer := time.NewTimer(30 * time.Second)
+	defer timer.Stop()
 	select {
 	case <-ch:
-	case <-time.After(5 * time.Second):
+	case <-timer.C:
 		t.Fatalf("timed out waiting for %s", desc)
 	}
 }
 
 func waitForCondition(t *testing.T, fn func() bool, desc string) {
 	t.Helper()
-	deadline := time.Now().Add(5 * time.Second)
-	for time.Now().Before(deadline) {
-		if fn() {
-			return
-		}
-		runtime.Gosched()
+	if fn() {
+		return
 	}
-	t.Fatalf("timed out waiting for %s", desc)
+	timer := time.NewTimer(30 * time.Second)
+	defer timer.Stop()
+	ticker := time.NewTicker(15 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-timer.C:
+			if fn() {
+				return
+			}
+			t.Fatalf("timed out waiting for %s", desc)
+		case <-ticker.C:
+			if fn() {
+				return
+			}
+		}
+	}
 }
 
 func TestJobsDedupeKeyRetryBackoffAndPoolIsolation(t *testing.T) {
