@@ -24,6 +24,10 @@ _Avoid_: Superuser, operator, owner
 A User's private area on an Instance containing their Email, Drive, Notes, Calendars, Contacts, and Tasks.
 _Avoid_: Space, home, profile
 
+**Showcase Workspace**:
+The fixed demo Workspace, belonging to the fictional User Maya Lin, that appears in the README and wiki screenshots. It is rebuilt the same way for every docs refresh. Different from the Reference Workspace, which is bulk data for load testing.
+_Avoid_: Demo account, sample data, test Workspace
+
 **App**:
 One of the six core areas of a Workspace: Email, Drive, Notes, Calendar, Contacts, and Tasks.
 _Avoid_: Pillar, tool, module
