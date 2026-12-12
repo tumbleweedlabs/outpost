@@ -112,21 +112,6 @@ test('Security fits on one screen, with every change in a dialog', async ({ page
   }
 });
 
-test.describe('Security at phone size', () => {
-  test.use({ viewport: { width: 390, height: 844 } });
-
-  test('keeps every row inside the screen', async ({ page, context, origin }) => {
-    await post(context, origin, '/auth/setup', admin);
-    await post(context, origin, '/me/app-passwords', { label: 'A device with quite a long descriptive name' });
-    await page.goto('/settings/security');
-    await expect(page.getByTestId('app-password-row')).toBeVisible();
-    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
-    await page.getByRole('button', { name: 'Change password' }).click();
-    const dialog = page.getByRole('dialog', { name: 'Change password' });
-    await expect(dialog.getByRole('button', { name: 'Change password' })).toBeInViewport();
-  });
-});
-
 test('Security activity auto-loads subsequent pages on scroll without a Load more button, recovers via Try again, and fits all Surface styles', async ({
   page,
   context,

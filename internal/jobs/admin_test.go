@@ -12,23 +12,17 @@ import (
 
 	"github.com/tumbleweedlabs/outpost/internal/clock"
 	"github.com/tumbleweedlabs/outpost/internal/db"
+	"github.com/tumbleweedlabs/outpost/internal/db/dbtest"
 	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
 	"github.com/tumbleweedlabs/outpost/internal/jobs"
 )
 
 func openTestJobsEnv(t *testing.T, clk clock.Clock) (*db.Store, *jobs.Manager) {
 	t.Helper()
-	store, err := db.Open(t.Context(), db.OpenOptions{
+	store := dbtest.Open(t, db.OpenOptions{
 		DataDir: filepath.Join(t.TempDir(), "data"),
 		Clock:   clk,
 	})
-	if err != nil {
-		t.Fatalf("db.Open: %v", err)
-	}
-	t.Cleanup(func() { _ = store.Close() })
-	if err := store.Migrate(t.Context()); err != nil {
-		t.Fatalf("store.Migrate: %v", err)
-	}
 	mgr, err := jobs.NewManager(jobs.Options{
 		Store:         store,
 		Clock:         clk,

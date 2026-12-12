@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/tumbleweedlabs/outpost/internal/db"
+	"github.com/tumbleweedlabs/outpost/internal/db/dbtest"
 	"github.com/tumbleweedlabs/outpost/internal/id"
 )
 
@@ -63,14 +64,7 @@ func assertTasksFTSQueryPlan(t *testing.T, store *db.Store, name string, pinned 
 func TestTasksSearchFTSQueryPlans(t *testing.T) {
 	t.Parallel()
 
-	store, err := db.Open(t.Context(), db.OpenOptions{DataDir: t.TempDir()})
-	if err != nil {
-		t.Fatalf("db.Open: %v", err)
-	}
-	t.Cleanup(func() { _ = store.Close() })
-	if err := store.Migrate(t.Context()); err != nil {
-		t.Fatalf("store.Migrate: %v", err)
-	}
+	store := dbtest.Open(t, db.OpenOptions{DataDir: t.TempDir()})
 
 	wsID := id.MustNew(id.PrefixUser)
 	colID := id.MustNew(id.PrefixTaskColumn)

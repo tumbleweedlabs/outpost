@@ -11,25 +11,18 @@ import (
 
 	"github.com/tumbleweedlabs/outpost/internal/clock"
 	"github.com/tumbleweedlabs/outpost/internal/db"
+	"github.com/tumbleweedlabs/outpost/internal/db/dbtest"
 	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
 	wsync "github.com/tumbleweedlabs/outpost/internal/sync"
 )
 
 func newTestSyncService(t *testing.T) (*wsync.Service, *db.Store, *clock.FakeClock) {
 	t.Helper()
-	ctx := context.Background()
 	fc := clock.NewFake(time.Date(2026, 11, 26, 12, 0, 0, 0, time.UTC))
-	store, err := db.Open(ctx, db.OpenOptions{
+	store := dbtest.Open(t, db.OpenOptions{
 		DataDir: t.TempDir(),
 		Clock:   fc,
 	})
-	if err != nil {
-		t.Fatalf("db.Open: %v", err)
-	}
-	t.Cleanup(func() { _ = store.Close() })
-	if err := store.Migrate(ctx); err != nil {
-		t.Fatalf("db.Migrate: %v", err)
-	}
 	return wsync.NewService(store, fc), store, fc
 }
 

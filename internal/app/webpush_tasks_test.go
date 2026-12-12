@@ -597,56 +597,6 @@ func TestWebPushTaskRemindersDefaultTimezoneAndPreSignupHTTP(t *testing.T) {
 	}
 }
 
-func TestWebPushTaskRemindersUpgrade(t *testing.T) {
-	t.Parallel()
-
-	startTime := time.Date(2027, 4, 1, 8, 59, 0, 0, time.UTC)
-	pushHosts := []string{"fcm.googleapis.com"}
-	fakePush := newFakePushService(t, pushHosts, nil)
-
-	dataDir := t.TempDir()
-	older := testutil.NewTestInstance(t,
-		testutil.WithDataDir(dataDir),
-		testutil.WithStartTime(startTime),
-		testutil.WithMigrationsFS(testutil.MigrationsBefore(t, "task_reminder_pushes")),
-		testutil.WithProviderNetwork(fakePush.network(pushHosts)),
-	)
-	_, cookie := setupAdminHTTP(t, older, "taskup@example.test", "taskup", isolationPassword)
-	setTaskReminderPrefsHTTP(t, older, cookie, true, "UTC", "at_time", "none", "09:00")
-	_, priv, authSecret := createTestPushSubscriptionHTTP(t, older, cookie, "https://fcm.googleapis.com/fcm/send/upgrade-tasks", "Upgrade Chrome")
-
-	resp, body := doJSONReq(t, older, http.MethodPost, tasksAPIPath, map[string]any{
-		"title":    "Post-Upgrade Task Reminder",
-		"due_date": "2027-04-01",
-		"due_time": "09:00",
-	}, cookie, sameOriginHeaders(older))
-	assertAccountStatus(t, resp, body, http.StatusCreated, "")
-	created := decodeIsolation[tasks.TaskResource](t, body)
-
-	if err := older.Instance.Close(); err != nil {
-		t.Fatalf("close older instance: %v", err)
-	}
-
-	upgraded := testutil.NewTestInstance(t,
-		testutil.WithDataDir(dataDir),
-		testutil.WithStartTime(startTime),
-		testutil.WithProviderNetwork(fakePush.network(pushHosts)),
-	)
-	adminCtx, cancelAdmin := context.WithCancel(t.Context())
-	defer cancelAdmin()
-	adminResp, adminReader := openSSEWithCookie(t, upgraded, adminCtx, adminEventsPath, cookie)
-	defer adminResp.Body.Close()
-
-	// Advance to 09:00:00Z -> reminder fires once after upgrading the schema.
-	upgraded.Clock.Advance(time.Minute)
-	waitTaskReminderPollCycle(t, adminReader)
-	reqs := fakePush.waitForPath(t, "/fcm/send/upgrade-tasks", 1)
-	payload := decodeTaskPushPayload(t, priv, authSecret, reqs[0], "Post-Upgrade Task Reminder")
-	if payload.ID != created.ID {
-		t.Fatalf("upgraded push task ID = %q, want %q", payload.ID, created.ID)
-	}
-}
-
 func TestTasksRemindersWindowedEndpointHTTP(t *testing.T) {
 	t.Parallel()
 

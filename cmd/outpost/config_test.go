@@ -12,6 +12,7 @@ import (
 
 	"github.com/tumbleweedlabs/outpost/internal/config"
 	"github.com/tumbleweedlabs/outpost/internal/db"
+	"github.com/tumbleweedlabs/outpost/internal/db/dbtest"
 )
 
 // seedConfigDB creates a migrated database in dataDir holding the given saved
@@ -20,14 +21,7 @@ import (
 func seedConfigDB(t *testing.T, dataDir string, settings map[string]string) *db.Store {
 	t.Helper()
 	ctx := context.Background()
-	store, err := db.Open(ctx, db.OpenOptions{DataDir: dataDir})
-	if err != nil {
-		t.Fatalf("open database: %v", err)
-	}
-	t.Cleanup(func() { _ = store.Close() })
-	if err := store.Migrate(ctx); err != nil {
-		t.Fatalf("migrate database: %v", err)
-	}
+	store := dbtest.Open(t, db.OpenOptions{DataDir: dataDir})
 	for key, value := range settings {
 		if err := store.SetOperationalSetting(ctx, key, value); err != nil {
 			t.Fatalf("save setting %s: %v", key, err)

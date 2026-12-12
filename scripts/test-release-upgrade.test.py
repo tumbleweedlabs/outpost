@@ -8,6 +8,7 @@ old schema, failed reconciliation and missing pre-migration snapshots) with no
 Go build or network access. Run with `make test-release-upgrade`.
 """
 import base64
+import concurrent.futures
 import http.server
 import importlib.machinery
 import importlib.util
@@ -870,125 +871,165 @@ class HelpersTest(unittest.TestCase):
 
 
 class StandInDrillTest(unittest.TestCase):
-    def run_with_standin(self, old_cfg, new_cfg, expect_schema=0, expect_mail=True):
+    def run_with_standin(self, old_cfg, new_cfg, expect_schema=0, expect_mail=True, port=None):
         td = tempfile.mkdtemp(prefix="upgrade-drill-unit-")
-        self.addCleanup(lambda: subprocess.run(["rm", "-rf", td], check=False))
-        fake_impl = os.path.join(td, "fake_outpost.py")
-        with open(fake_impl, "w", encoding="utf-8") as f:
-            f.write(FAKE_OUTPOST_SRC)
-        os.chmod(fake_impl, os.stat(fake_impl).st_mode | stat.S_IXUSR)
+        try:
+            fake_impl = os.path.join(td, "fake_outpost.py")
+            with open(fake_impl, "w", encoding="utf-8") as f:
+                f.write(FAKE_OUTPOST_SRC)
+            os.chmod(fake_impl, os.stat(fake_impl).st_mode | stat.S_IXUSR)
 
-        call_log = os.path.join(td, "calls.jsonl")
-        cfg = {"old": old_cfg, "new": new_cfg, "call_log": call_log}
+            call_log = os.path.join(td, "calls.jsonl")
+            cfg = {"old": old_cfg, "new": new_cfg, "call_log": call_log}
 
-        def make_wrapper(role):
-            p = os.path.join(td, f"outpost-{role}")
-            with open(p, "w", encoding="utf-8") as f:
-                f.write(
-                    "#!/usr/bin/env bash\n"
-                    f'export FAKE_ROLE="{role}"\n'
-                    f"exec {sys.executable} -I {fake_impl} \"$@\"\n"
+            def make_wrapper(role):
+                p = os.path.join(td, f"outpost-{role}")
+                with open(p, "w", encoding="utf-8") as f:
+                    f.write(
+                        "#!/usr/bin/env bash\n"
+                        f'export FAKE_ROLE="{role}"\n'
+                        f"exec {sys.executable} -I {fake_impl} \"$@\"\n"
+                    )
+                os.chmod(p, os.stat(p).st_mode | stat.S_IXUSR)
+                return p
+
+            old_bin = make_wrapper("old")
+            new_bin = make_wrapper("new")
+            env = os.environ.copy()
+            env["FAKE_CFG_JSON"] = json.dumps(cfg)
+            env["OUTPOST_UPGRADE_PORT"] = str(port if port is not None else free_port())
+            if expect_schema:
+                env["OUTPOST_UPGRADE_EXPECT_SCHEMA"] = str(expect_schema)
+            else:
+                env.pop("OUTPOST_UPGRADE_EXPECT_SCHEMA", None)
+            cmd = [sys.executable, "-I", SCRIPT, old_bin, new_bin]
+            if expect_mail:
+                cmd.append("--expect-mail")
+            proc = subprocess.run(cmd, env=env, capture_output=True, text=True, timeout=180)
+            calls = []
+            if os.path.exists(call_log):
+                with open(call_log, encoding="utf-8") as f:
+                    calls = [json.loads(line) for line in f if line.strip()]
+            return proc, calls
+        finally:
+            subprocess.run(["rm", "-rf", td], check=False)
+
+    def test_standin_drills_concurrent(self):
+        cases = [
+            (
+                "pre_v1_uses_candidate_backup",
+                {"schema": 19, "has_backup": False, "has_calendar": False, "has_mail": False},
+                {"schema": 74, "has_backup": True, "has_calendar": True, "has_mail": True},
+                74,
+                True,
+                0,
+                "PASS",
+                ["new", "new"],
+            ),
+            (
+                "v1_plus_uses_old_backup_no_new_migrations",
+                {"schema": 74, "has_backup": True, "has_calendar": True, "has_mail": True},
+                {"schema": 74, "has_backup": True, "has_calendar": True, "has_mail": True},
+                74,
+                True,
+                0,
+                "PASS",
+                ["old", "new"],
+            ),
+            (
+                "fails_when_candidate_backup_migrates_old_db",
+                {"schema": 68, "has_backup": False, "has_calendar": True, "has_mail": True},
+                {"schema": 74, "has_backup": True, "has_calendar": True, "has_mail": True, "faults": ["migrate_on_backup"]},
+                74,
+                True,
+                None,
+                'assert old_backup["schema_version"] == old_schema',
+                None,
+            ),
+            (
+                "fails_when_wrong_master_key_is_not_refused_on_restore",
+                {"schema": 68, "has_backup": False, "has_calendar": True, "has_mail": True},
+                {"schema": 74, "has_backup": True, "has_calendar": True, "has_mail": True, "faults": ["ignore_wrong_key"]},
+                74,
+                True,
+                None,
+                "unexpectedly succeeded",
+                None,
+            ),
+            (
+                "fails_when_wrong_master_key_is_accepted_on_startup",
+                {"schema": 68, "has_backup": False, "has_calendar": True, "has_mail": True, "faults": ["ignore_wrong_key_on_serve"]},
+                {"schema": 74, "has_backup": True, "has_calendar": True, "has_mail": True},
+                74,
+                True,
+                None,
+                "FAIL old-wrong-key started listening instead of refusing startup",
+                None,
+            ),
+            (
+                "fails_when_reconcile_skips_storage_backend_changes",
+                {"schema": 68, "has_backup": False, "has_calendar": True, "has_mail": True},
+                {"schema": 74, "has_backup": True, "has_calendar": True, "has_mail": True, "faults": ["skip_reconcile"]},
+                74,
+                True,
+                None,
+                'assert "ReconcileAdded.txt" in items',
+                None,
+            ),
+            (
+                "fails_when_premigration_copy_is_missing",
+                {"schema": 68, "has_backup": False, "has_calendar": True, "has_mail": True},
+                {"schema": 74, "has_backup": True, "has_calendar": True, "has_mail": True, "faults": ["skip_premigration"]},
+                74,
+                True,
+                None,
+                "with no pre-migration snapshot",
+                None,
+            ),
+            (
+                "fails_when_reconcile_marker_is_not_cleared",
+                {"schema": 68, "has_backup": False, "has_calendar": True, "has_mail": True},
+                {"schema": 74, "has_backup": True, "has_calendar": True, "has_mail": True, "faults": ["keep_marker"]},
+                74,
+                True,
+                None,
+                "FAIL restore_reconcile marker still exists after reconcile log",
+                None,
+            ),
+        ]
+
+        # Reserve distinct ports sequentially before fanning out so threads never collide.
+        ports = []
+        socks = []
+        try:
+            for _ in cases:
+                s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+                s.bind(("127.0.0.1", 0))
+                ports.append(s.getsockname()[1])
+                socks.append(s)
+        finally:
+            for s in socks:
+                s.close()
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=len(cases)) as pool:
+            futures = {
+                pool.submit(self.run_with_standin, old_cfg, new_cfg, expect_schema, expect_mail, port): (
+                    name, want_rc, want_text, want_backup_roles
                 )
-            os.chmod(p, os.stat(p).st_mode | stat.S_IXUSR)
-            return p
-
-        old_bin = make_wrapper("old")
-        new_bin = make_wrapper("new")
-        env = os.environ.copy()
-        env["FAKE_CFG_JSON"] = json.dumps(cfg)
-        env["OUTPOST_UPGRADE_PORT"] = str(free_port())
-        if expect_schema:
-            env["OUTPOST_UPGRADE_EXPECT_SCHEMA"] = str(expect_schema)
-        else:
-            env.pop("OUTPOST_UPGRADE_EXPECT_SCHEMA", None)
-        cmd = [sys.executable, "-I", SCRIPT, old_bin, new_bin]
-        if expect_mail:
-            cmd.append("--expect-mail")
-        proc = subprocess.run(cmd, env=env, capture_output=True, text=True, timeout=180)
-        calls = []
-        if os.path.exists(call_log):
-            with open(call_log, encoding="utf-8") as f:
-                calls = [json.loads(line) for line in f if line.strip()]
-        return proc, calls
-
-    def test_pre_v1_old_release_uses_candidate_backup_and_passes(self):
-        proc, calls = self.run_with_standin(
-            old_cfg={"schema": 19, "has_backup": False, "has_calendar": False, "has_mail": False},
-            new_cfg={"schema": 74, "has_backup": True, "has_calendar": True, "has_mail": True},
-            expect_schema=74,
-            expect_mail=True,
-        )
-        self.assertEqual(proc.returncode, 0, f"stdout:\n{proc.stdout}\nstderr:\n{proc.stderr}")
-        self.assertIn("PASS", proc.stdout)
-        # Both backups (Phase 2 old-dir backup and Phase 6 upgraded backup) ran via candidate.
-        backup_roles = [c["role"] for c in calls if c.get("cmd") == "backup"]
-        self.assertEqual(backup_roles, ["new", "new"])
-
-    def test_v1_plus_old_release_uses_old_backup_and_supports_no_new_migrations(self):
-        proc, calls = self.run_with_standin(
-            old_cfg={"schema": 74, "has_backup": True, "has_calendar": True, "has_mail": True},
-            new_cfg={"schema": 74, "has_backup": True, "has_calendar": True, "has_mail": True},
-            expect_schema=74,
-            expect_mail=True,
-        )
-        self.assertEqual(proc.returncode, 0, f"stdout:\n{proc.stdout}\nstderr:\n{proc.stderr}")
-        self.assertIn("PASS", proc.stdout)
-        backup_roles = [c["role"] for c in calls if c.get("cmd") == "backup"]
-        self.assertEqual(backup_roles, ["old", "new"])
-
-    def test_fails_when_candidate_backup_migrates_old_db(self):
-        proc, _ = self.run_with_standin(
-            old_cfg={"schema": 68, "has_backup": False, "has_calendar": True, "has_mail": True},
-            new_cfg={"schema": 74, "has_backup": True, "has_calendar": True, "has_mail": True, "faults": ["migrate_on_backup"]},
-            expect_schema=74,
-        )
-        self.assertNotEqual(proc.returncode, 0)
-        self.assertIn("assert old_backup[\"schema_version\"] == old_schema", proc.stderr)
-
-    def test_fails_when_wrong_master_key_is_not_refused_on_restore(self):
-        proc, _ = self.run_with_standin(
-            old_cfg={"schema": 68, "has_backup": False, "has_calendar": True, "has_mail": True},
-            new_cfg={"schema": 74, "has_backup": True, "has_calendar": True, "has_mail": True, "faults": ["ignore_wrong_key"]},
-            expect_schema=74,
-        )
-        self.assertNotEqual(proc.returncode, 0)
-        self.assertIn("unexpectedly succeeded", proc.stderr)
-
-    def test_fails_when_wrong_master_key_is_accepted_on_startup(self):
-        proc, _ = self.run_with_standin(
-            old_cfg={"schema": 68, "has_backup": False, "has_calendar": True, "has_mail": True, "faults": ["ignore_wrong_key_on_serve"]},
-            new_cfg={"schema": 74, "has_backup": True, "has_calendar": True, "has_mail": True},
-            expect_schema=74,
-        )
-        self.assertNotEqual(proc.returncode, 0)
-        self.assertIn("FAIL old-wrong-key started listening instead of refusing startup", proc.stderr)
-
-    def test_fails_when_reconcile_skips_storage_backend_changes(self):
-        proc, _ = self.run_with_standin(
-            old_cfg={"schema": 68, "has_backup": False, "has_calendar": True, "has_mail": True},
-            new_cfg={"schema": 74, "has_backup": True, "has_calendar": True, "has_mail": True, "faults": ["skip_reconcile"]},
-            expect_schema=74,
-        )
-        self.assertNotEqual(proc.returncode, 0)
-        self.assertIn('assert "ReconcileAdded.txt" in items', proc.stderr)
-
-    def test_fails_when_premigration_copy_is_missing(self):
-        proc, _ = self.run_with_standin(
-            old_cfg={"schema": 68, "has_backup": False, "has_calendar": True, "has_mail": True},
-            new_cfg={"schema": 74, "has_backup": True, "has_calendar": True, "has_mail": True, "faults": ["skip_premigration"]},
-            expect_schema=74,
-        )
-        self.assertNotEqual(proc.returncode, 0)
-        self.assertIn("with no pre-migration snapshot", proc.stderr)
-
-    def test_fails_when_reconcile_marker_is_not_cleared(self):
-        proc, _ = self.run_with_standin(
-            old_cfg={"schema": 68, "has_backup": False, "has_calendar": True, "has_mail": True},
-            new_cfg={"schema": 74, "has_backup": True, "has_calendar": True, "has_mail": True, "faults": ["keep_marker"]},
-            expect_schema=74,
-        )
-        self.assertNotEqual(proc.returncode, 0)
-        self.assertIn("FAIL restore_reconcile marker still exists after reconcile log", proc.stderr)
+                for (name, old_cfg, new_cfg, expect_schema, expect_mail, want_rc, want_text, want_backup_roles), port in zip(cases, ports)
+            }
+            for fut in concurrent.futures.as_completed(futures):
+                name, want_rc, want_text, want_backup_roles = futures[fut]
+                proc, calls = fut.result()
+                with self.subTest(case=name):
+                    if want_rc == 0:
+                        self.assertEqual(proc.returncode, 0, f"{name} stdout:\n{proc.stdout}\nstderr:\n{proc.stderr}")
+                        self.assertIn(want_text, proc.stdout)
+                        backup_roles = [c["role"] for c in calls if c.get("cmd") == "backup"]
+                        self.assertEqual(backup_roles, want_backup_roles)
+                    else:
+                        self.assertNotEqual(proc.returncode, 0, f"{name} unexpectedly passed")
+                        self.assertIn(want_text, proc.stderr)
 
 
 if __name__ == "__main__":

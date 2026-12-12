@@ -15,7 +15,7 @@ func TestTasksScheduleTimezoneAndFloatingClockTimes(t *testing.T) {
 	// 2026-12-07 02:00 UTC is:
 	// - 2026-12-06 18:00 in America/Los_Angeles (PST, UTC-8)
 	// - 2026-12-07 11:00 in Asia/Tokyo (JST, UTC+9)
-	f := newIsolationFixture(t, testutil.WithStartTime(time.Date(2026, 12, 7, 2, 0, 0, 0, time.UTC)))
+	f := newSingleUserFixture(t, testutil.WithStartTime(time.Date(2026, 12, 7, 2, 0, 0, 0, time.UTC)))
 
 	taskLA := createTaskHTTP(t, f, f.aliceCookie, map[string]any{
 		"title":    "Evening call",
@@ -89,7 +89,7 @@ func TestTasksScheduleTimezoneAndFloatingClockTimes(t *testing.T) {
 func TestTasksScheduleReadTimeUpcomingAndShowNow(t *testing.T) {
 	t.Parallel()
 	start := time.Date(2026, 12, 6, 15, 0, 0, 0, time.UTC)
-	f := newIsolationFixture(t, testutil.WithStartTime(start))
+	f := newSingleUserFixture(t, testutil.WithStartTime(start))
 
 	cols := listTaskColumnsHTTP(t, f, f.aliceCookie)
 	todoID, doingID, doneID := cols[1].ID, cols[2].ID, cols[3].ID
@@ -237,7 +237,7 @@ func TestTasksScheduleReadTimeUpcomingAndShowNow(t *testing.T) {
 
 func TestTasksScheduleSnoozePreservesScheduleAndColumn(t *testing.T) {
 	t.Parallel()
-	f := newIsolationFixture(t, testutil.WithStartTime(time.Date(2026, 12, 6, 15, 0, 0, 0, time.UTC)))
+	f := newSingleUserFixture(t, testutil.WithStartTime(time.Date(2026, 12, 6, 15, 0, 0, 0, time.UTC)))
 	cols := listTaskColumnsHTTP(t, f, f.aliceCookie)
 	todoID := cols[1].ID
 
@@ -326,7 +326,7 @@ func TestTasksScheduleSnoozePreservesScheduleAndColumn(t *testing.T) {
 
 func TestTasksScheduleTodayRolloverAndDueRangeFilter(t *testing.T) {
 	t.Parallel()
-	f := newIsolationFixture(t, testutil.WithStartTime(time.Date(2026, 12, 6, 14, 0, 0, 0, time.UTC)))
+	f := newSingleUserFixture(t, testutil.WithStartTime(time.Date(2026, 12, 6, 14, 0, 0, 0, time.UTC)))
 
 	overdue := createTaskHTTP(t, f, f.aliceCookie, map[string]any{
 		"title":    "Overdue item",
@@ -424,7 +424,7 @@ func TestTasksScheduleTodayRolloverAndDueRangeFilter(t *testing.T) {
 
 func TestTasksScheduleTodayCountAlignsWithTodayViewForFutureStartDate(t *testing.T) {
 	t.Parallel()
-	f := newIsolationFixture(t, testutil.WithStartTime(time.Date(2026, 12, 6, 14, 0, 0, 0, time.UTC)))
+	f := newSingleUserFixture(t, testutil.WithStartTime(time.Date(2026, 12, 6, 14, 0, 0, 0, time.UTC)))
 
 	// An open task due today or overdue whose "Show on Board from" (start_date)
 	// is still in the future stays off the Board (in Upcoming), yet BOTH view=today

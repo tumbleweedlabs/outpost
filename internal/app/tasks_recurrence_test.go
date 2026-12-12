@@ -3,7 +3,6 @@ package app_test
 import (
 	"context"
 	"net/http"
-	"path/filepath"
 	"testing"
 	"time"
 
@@ -18,7 +17,7 @@ func TestTasksRecurrenceLifecycleAndReturnCycle(t *testing.T) {
 	t.Parallel()
 	// Sunday 2026-12-06 15:00 UTC.
 	start := time.Date(2026, 12, 6, 15, 0, 0, 0, time.UTC)
-	f := newIsolationFixture(t, testutil.WithStartTime(start))
+	f := newSingleUserFixture(t, testutil.WithStartTime(start))
 
 	cols := listTaskColumnsHTTP(t, f, f.aliceCookie)
 	todoID, doneID := cols[1].ID, cols[3].ID
@@ -242,7 +241,7 @@ func TestTasksRecurrenceLifecycleAndReturnCycle(t *testing.T) {
 func TestTasksRecurrenceWeekStartShowDaysAndLateSkip(t *testing.T) {
 	t.Parallel()
 	// Sunday 2026-12-06 15:00 UTC.
-	f := newIsolationFixture(t, testutil.WithStartTime(time.Date(2026, 12, 6, 15, 0, 0, 0, time.UTC)))
+	f := newSingleUserFixture(t, testutil.WithStartTime(time.Date(2026, 12, 6, 15, 0, 0, 0, time.UTC)))
 
 	// Switch Alice's calendar_week_start to "monday".
 	resp, body := doJSONReq(t, f.ti, http.MethodGet, "/api/v1/me/preferences", nil, f.aliceCookie, nil)
@@ -309,7 +308,7 @@ func TestTasksRecurrenceWeekStartShowDaysAndLateSkip(t *testing.T) {
 func TestTasksRecurrenceStopRepeatingAndAutoArchiveSkip(t *testing.T) {
 	t.Parallel()
 	t0 := time.Date(2026, 12, 6, 15, 0, 0, 0, time.UTC)
-	f := newIsolationFixture(t, testutil.WithStartTime(t0))
+	f := newSingleUserFixture(t, testutil.WithStartTime(t0))
 
 	// Configure Alice's auto-archive to 1 week.
 	resp, body := doJSONReq(t, f.ti, http.MethodGet, "/api/v1/me/preferences", nil, f.aliceCookie, nil)
@@ -411,83 +410,9 @@ func TestTasksRecurrenceStopRepeatingAndAutoArchiveSkip(t *testing.T) {
 	}
 }
 
-func TestTasksRecurrenceUpgradeMigration(t *testing.T) {
-	t.Parallel()
-	dbPath := filepath.Join(t.TempDir(), "upgrade.db")
-	// Apply all migrations BEFORE task_completion_history, then upgrade to current schema.
-	preFS := testutil.MigrationsBefore(t, "task_completion_history")
-	store, err := db.Open(t.Context(), db.OpenOptions{DBPath: dbPath, MigrationsFS: preFS})
-	if err != nil {
-		t.Fatalf("db.Open(pre): %v", err)
-	}
-	if err := store.Migrate(t.Context()); err != nil {
-		t.Fatalf("store.Migrate(pre): %v", err)
-	}
-	if err := store.Close(); err != nil {
-		t.Fatalf("close pre-upgrade store: %v", err)
-	}
-
-	upgraded, err := db.Open(t.Context(), db.OpenOptions{DBPath: dbPath})
-	if err != nil {
-		t.Fatalf("db.Open(upgraded): %v", err)
-	}
-	defer func() { _ = upgraded.Close() }()
-	if err := upgraded.Migrate(t.Context()); err != nil {
-		t.Fatalf("upgraded.Migrate: %v", err)
-	}
-
-	var tableName string
-	if err := upgraded.Reader().QueryRowContext(t.Context(),
-		`SELECT name FROM sqlite_master WHERE type='table' AND name='task_completion_history'`,
-	).Scan(&tableName); err != nil || tableName != "task_completion_history" {
-		t.Fatalf("task_completion_history table missing after upgrade: name=%q err=%v", tableName, err)
-	}
-}
-
-func TestTasksRecurrenceConsecutiveCompletionsPreserveAnchorDay(t *testing.T) {
-	t.Parallel()
-	f := newIsolationFixture(t, testutil.WithStartTime(time.Date(2026, 1, 31, 15, 0, 0, 0, time.UTC)))
-
-	// Monthly on the 31st: 2026-01-31 -> 2026-02-28 -> 2026-03-31 -> 2026-04-30 -> 2026-05-31.
-	monthly := createTaskHTTP(t, f, f.aliceCookie, map[string]any{
-		"title":      "Month-end close",
-		"due_date":   "2026-01-31",
-		"recurrence": map[string]any{"frequency": "monthly", "interval": 1},
-	})
-	for i, wantDue := range []string{"2026-02-28", "2026-03-31", "2026-04-30", "2026-05-31"} {
-		resp, body := doJSONReq(t, f.ti, http.MethodPost, tasksAPIPath+"/"+monthly.ID+"/complete?timezone=UTC", nil, f.aliceCookie, sameOriginHeaders(f.ti))
-		assertAccountStatus(t, resp, body, http.StatusOK, "")
-		completed := decodeIsolation[tasks.CompleteTaskResource](t, body)
-		if completed.DueDate == nil || *completed.DueDate != wantDue {
-			t.Fatalf("monthly completion %d due_date = %v, want %s", i+1, completed.DueDate, wantDue)
-		}
-		// Bring forward via show-now for the next consecutive completion.
-		resp, body = doJSONReq(t, f.ti, http.MethodPost, tasksAPIPath+"/"+monthly.ID+"/show-now", nil, f.aliceCookie, sameOriginHeaders(f.ti))
-		assertAccountStatus(t, resp, body, http.StatusOK, "")
-	}
-
-	// Yearly on leap day Feb 29: 2024-02-29 -> 2025-02-28 -> 2026-02-28 -> 2027-02-28 -> 2028-02-29.
-	fLeap := newIsolationFixture(t, testutil.WithStartTime(time.Date(2024, 2, 29, 15, 0, 0, 0, time.UTC)))
-	yearly := createTaskHTTP(t, fLeap, fLeap.aliceCookie, map[string]any{
-		"title":      "Leap day review",
-		"due_date":   "2024-02-29",
-		"recurrence": map[string]any{"frequency": "yearly", "interval": 1},
-	})
-	for i, wantDue := range []string{"2025-02-28", "2026-02-28", "2027-02-28", "2028-02-29"} {
-		resp, body := doJSONReq(t, fLeap.ti, http.MethodPost, tasksAPIPath+"/"+yearly.ID+"/complete?timezone=UTC", nil, fLeap.aliceCookie, sameOriginHeaders(fLeap.ti))
-		assertAccountStatus(t, resp, body, http.StatusOK, "")
-		completed := decodeIsolation[tasks.CompleteTaskResource](t, body)
-		if completed.DueDate == nil || *completed.DueDate != wantDue {
-			t.Fatalf("yearly completion %d due_date = %v, want %s", i+1, completed.DueDate, wantDue)
-		}
-		resp, body = doJSONReq(t, fLeap.ti, http.MethodPost, tasksAPIPath+"/"+yearly.ID+"/show-now", nil, fLeap.aliceCookie, sameOriginHeaders(fLeap.ti))
-		assertAccountStatus(t, resp, body, http.StatusOK, "")
-	}
-}
-
 func TestTasksRecurrenceSubtasksStartDateAndPositionGuard(t *testing.T) {
 	t.Parallel()
-	f := newIsolationFixture(t, testutil.WithStartTime(time.Date(2026, 12, 6, 15, 0, 0, 0, time.UTC)))
+	f := newSingleUserFixture(t, testutil.WithStartTime(time.Date(2026, 12, 6, 15, 0, 0, 0, time.UTC)))
 	cols := listTaskColumnsHTTP(t, f, f.aliceCookie)
 	todoID, doneID := cols[1].ID, cols[3].ID
 

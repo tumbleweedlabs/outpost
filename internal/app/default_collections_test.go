@@ -82,13 +82,6 @@ func requireStartingCollections(t *testing.T, ti *testutil.TestInstance, cookie 
 	return cal, book
 }
 
-func TestFirstRunSetupStartsWorkspaceWithCalendarAndAddressBook(t *testing.T) {
-	t.Parallel()
-	ti := testutil.NewTestInstance(t)
-	_, cookie := setupAdminHTTP(t, ti, "admin@example.test", "admin", isolationPassword)
-	requireStartingCollections(t, ti, cookie)
-}
-
 func TestAdminCreatedUserStartsWithCalendarAndAddressBook(t *testing.T) {
 	t.Parallel()
 	ti := testutil.NewTestInstance(t)
@@ -202,42 +195,6 @@ func TestStartingCollectionsStayRenamedOrDeleted(t *testing.T) {
 		t.Fatal(err)
 	}
 	check(testutil.NewTestInstance(t, testutil.WithDataDir(dataDir)), "a restart")
-}
-
-// TestUpgradeGivesExistingWorkspacesNoStartingCollections: a Workspace made
-// by a release from before Calendars and Address Books has neither after the
-// upgrade, and signing in does not add them. Only new accounts get the pair.
-func TestUpgradeGivesExistingWorkspacesNoStartingCollections(t *testing.T) {
-	t.Parallel()
-	dataDir := t.TempDir()
-	older := testutil.NewTestInstance(t, testutil.WithDataDir(dataDir), testutil.WithMigrationsFS(testutil.MigrationsBefore(t, "calendar")))
-	_, admin := setupAdminHTTP(t, older, "admin@example.test", "admin", isolationPassword)
-	if err := older.Instance.Close(); err != nil {
-		t.Fatal(err)
-	}
-
-	upgraded := testutil.NewTestInstance(t, testutil.WithDataDir(dataDir))
-	requireNone := func(when string, session *http.Cookie) {
-		t.Helper()
-		if calendars := listCalendarsHTTP(t, upgraded, session); len(calendars) != 0 {
-			t.Fatalf("%s gave an existing Workspace a Calendar: %+v", when, calendars)
-		}
-		if books := listAddressBooksHTTP(t, upgraded, session); len(books) != 0 {
-			t.Fatalf("%s gave an existing Workspace an Address Book: %+v", when, books)
-		}
-	}
-	// The session from before the upgrade looks first, so nothing has signed
-	// in since. Then the User signs in again.
-	requireNone("the upgrade", admin)
-	requireNone("signing in again", loginAccount(t, upgraded, "admin", isolationPassword))
-
-	// An account made after the upgrade still starts with both.
-	stepUpAccount(t, upgraded, admin, isolationPassword)
-	resp, body := doJSONReq(t, upgraded, http.MethodPost, adminUserPath,
-		map[string]string{"email": "later@example.test", "username": "later", "password": isolationPassword},
-		admin, sameOriginHeaders(upgraded))
-	assertAccountStatus(t, resp, body, http.StatusCreated, "")
-	requireStartingCollections(t, upgraded, loginAccount(t, upgraded, "later", isolationPassword))
 }
 
 // TestStartingCollectionsOverDAV: a CalDAV or CardDAV client that connects to

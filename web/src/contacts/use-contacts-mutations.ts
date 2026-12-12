@@ -61,6 +61,7 @@ export function useContactsMutations({
   const root = contactsQueryRoot(userID);
   const groupScope = { userID, bookID: activeBook };
   const [followingDeleteChoice, setFollowingDeleteChoice] = useState<FollowingDeleteChoice>();
+  const [trashingIDs, setTrashingIDs] = useState<ReadonlySet<string>>(() => new Set());
 
   async function refreshAfterConflict(error: Error) {
     if (isStale(error)) {
@@ -104,79 +105,92 @@ export function useContactsMutations({
     followingTasksAction?: 'keep' | 'delete',
   ) {
     const ids = contacts.map(({ id }) => id);
+    setTrashingIDs((prev) => {
+      const next = new Set(prev);
+      for (const id of ids) next.add(id);
+      return next;
+    });
     for (const id of ids) selectionRef.current?.deselect(id);
     const only = contacts.length === 1 ? contacts[0] : undefined;
     const scope = { userID, bookID: targetBookID };
     void (async () => {
       try {
-        if (only) {
-          checkResponse(await apiClient.DELETE('/api/v1/contacts/{id}', {
-            params: {
-              path: { id: only.id },
-              ...(followingTasksAction ? { query: { following_tasks_action: followingTasksAction } } : {}),
-            },
-            headers: { 'If-Match': only.if_match },
-          }));
-        } else {
-          requireData(await apiClient.POST('/api/v1/address-books/{id}/contacts/bulk', {
-            params: { path: { id: targetBookID } },
-            body: { action: 'delete', contacts: contacts.map(({ id, if_match }) => ({ id, if_match })) },
-          }));
+        try {
+          if (only) {
+            checkResponse(await apiClient.DELETE('/api/v1/contacts/{id}', {
+              params: {
+                path: { id: only.id },
+                ...(followingTasksAction ? { query: { following_tasks_action: followingTasksAction } } : {}),
+              },
+              headers: { 'If-Match': only.if_match },
+            }));
+          } else {
+            requireData(await apiClient.POST('/api/v1/address-books/{id}/contacts/bulk', {
+              params: { path: { id: targetBookID } },
+              body: { action: 'delete', contacts: contacts.map(({ id, if_match }) => ({ id, if_match })) },
+            }));
+          }
+        } catch (failure) {
+          showToast({
+            tone: 'error',
+            message: only ? `${only.name} was not deleted` : 'No contacts were deleted',
+            detail: (failure instanceof APIError && failure.status === 412) || (failure instanceof APIError && failure.status === 404)
+              ? 'It changed somewhere else. Check it and try again.'
+              : failure instanceof Error ? failure.message : undefined,
+          });
+          void cache.invalidateQueries({ queryKey: [...root, 'list', targetBookID] });
+          for (const id of ids) void cache.invalidateQueries({ queryKey: [...root, 'card', id] });
+          return;
         }
-      } catch (failure) {
-        showToast({
-          tone: 'error',
-          message: only ? `${only.name} was not deleted` : 'No contacts were deleted',
-          detail: (failure instanceof APIError && failure.status === 412) || (failure instanceof APIError && failure.status === 404)
-            ? 'It changed somewhere else. Check it and try again.'
-            : failure instanceof Error ? failure.message : undefined,
-        });
+
+        for (const id of ids) {
+          cache.removeQueries({ queryKey: [...root, 'card', id] });
+          cache.removeQueries({ queryKey: [...root, 'vcard', id] });
+        }
         void cache.invalidateQueries({ queryKey: [...root, 'list', targetBookID] });
-        for (const id of ids) void cache.invalidateQueries({ queryKey: [...root, 'card', id] });
-        return;
-      }
+        void cache.invalidateQueries({ queryKey: [...root, 'search'] });
+        void cache.invalidateQueries({ queryKey: [...root, 'trash'] });
+        void cache.invalidateQueries({ queryKey: ['tasks', userID] });
+        await Promise.all([refreshCounts(), refreshContactGroups(cache, scope)]).catch(() => {});
 
-      for (const id of ids) {
-        cache.removeQueries({ queryKey: [...root, 'card', id] });
-        cache.removeQueries({ queryKey: [...root, 'vcard', id] });
-      }
-      void cache.invalidateQueries({ queryKey: [...root, 'list', targetBookID] });
-      void cache.invalidateQueries({ queryKey: [...root, 'search'] });
-      void cache.invalidateQueries({ queryKey: [...root, 'trash'] });
-      void cache.invalidateQueries({ queryKey: ['tasks', userID] });
-      await Promise.all([refreshCounts(), refreshContactGroups(cache, scope)]).catch(() => {});
-
-      showToast({
-        message: only ? `Moved ${only.name} to Trash` : `Moved ${selectionLabel(contacts.length)} to Trash`,
-        detail: followingTasksAction === 'delete'
-          ? 'Linked tasks stay in Tasks Trash; Undo restores only the contact.'
-          : undefined,
-        action: {
-          label: 'Undo',
-          run: () => {
-            void (async () => {
-              const outcome = await runBatchedRequests(ids, async (id) => requireData(
-                await apiClient.POST('/api/v1/contacts/trash/{id}/restore', {
-                  params: { path: { id } },
-                }),
-              ));
-              await Promise.all([
-                cache.invalidateQueries({ queryKey: root }),
-                refreshContactGroups(cache, scope),
-              ]).catch(() => {});
-              if (outcome.failed > 0) {
-                showToast({
-                  tone: 'error',
-                  message: outcome.succeeded > 0
-                    ? `Restored ${outcome.succeeded} of ${ids.length} contacts`
-                    : 'Could not restore contact',
-                  detail: outcome.firstError instanceof Error ? outcome.firstError.message : undefined,
-                });
-              }
-            })();
+        showToast({
+          message: only ? `Moved ${only.name} to Trash` : `Moved ${selectionLabel(contacts.length)} to Trash`,
+          detail: followingTasksAction === 'delete'
+            ? 'Linked tasks stay in Tasks Trash; Undo restores only the contact.'
+            : undefined,
+          action: {
+            label: 'Undo',
+            run: () => {
+              void (async () => {
+                const outcome = await runBatchedRequests(ids, async (id) => requireData(
+                  await apiClient.POST('/api/v1/contacts/trash/{id}/restore', {
+                    params: { path: { id } },
+                  }),
+                ));
+                await Promise.all([
+                  cache.invalidateQueries({ queryKey: root }),
+                  refreshContactGroups(cache, scope),
+                ]).catch(() => {});
+                if (outcome.failed > 0) {
+                  showToast({
+                    tone: 'error',
+                    message: outcome.succeeded > 0
+                      ? `Restored ${outcome.succeeded} of ${ids.length} contacts`
+                      : 'Could not restore contact',
+                    detail: outcome.firstError instanceof Error ? outcome.firstError.message : undefined,
+                  });
+                }
+              })();
+            },
           },
-        },
-      });
+        });
+      } finally {
+        setTrashingIDs((prev) => {
+          const next = new Set(prev);
+          for (const id of ids) next.delete(id);
+          return next;
+        });
+      }
     })();
   }
 
@@ -310,6 +324,7 @@ export function useContactsMutations({
     groupDrop,
     busy,
     changed,
+    trashingIDs,
     followingDeleteChoice,
     setFollowingDeleteChoice,
     deleteContacts,

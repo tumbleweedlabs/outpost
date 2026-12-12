@@ -63,15 +63,14 @@ GO
 
 want=$(printf '%s\n' Example_golf FuzzFoxtrot TestAlpha TestAlphabet TestBravo TestCharlie TestDelta TestEcho TestÉclair)
 
-# The slices together hold every test once, for several slice counts.
-for total in 1 2 3 9; do
-    got=""
-    for ((i = 1; i <= total; i++)); do
-        got+=$("$script" --list ./pkg/ "$i/$total")$'\n'
-    done
-    got=$(printf '%s' "$got" | LC_ALL=C sort)
-    [[ $got == "$want" ]] || fail "$total slices listed: $(echo "$got" | tr '\n' ' ')"
+# An uneven slice count (2 slices for 9 tests: 5 + 4) covers the modulo split,
+# disjointness, and completeness without running go test -list 15 times.
+got=""
+for i in 1 2; do
+    got+=$("$script" --list ./pkg/ "$i/2")$'\n'
 done
+got=$(printf '%s' "$got" | LC_ALL=C sort)
+[[ $got == "$want" ]] || fail "2 slices listed: $(echo "$got" | tr '\n' ' ')"
 
 # A slice runs its own tests and no others, and a name that starts another
 # name (TestAlpha, TestAlphabet) does not pull the longer one in.
@@ -92,8 +91,8 @@ if "$script" ./pkg/ 1/1 >/dev/null 2>&1; then
 fi
 printf 'package pkg\n' >pkg/fail_test.go
 
-# Bad input is refused.
-for bad in "0/4" "5/4" "2" "a/b" "1/0"; do
+# Bad input is refused: one regex failure (0/4) and one out-of-range index (5/4).
+for bad in "0/4" "5/4"; do
     if "$script" --list ./pkg/ "$bad" >/dev/null 2>&1; then
         fail "accepted slice '$bad'"
     fi

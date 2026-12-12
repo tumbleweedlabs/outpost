@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -17,7 +18,7 @@ import (
 
 func TestNotesSearchMatchesMetadataAndBody(t *testing.T) {
 	t.Parallel()
-	f := newDriveFixture(t)
+	f := newSingleUserDriveFixture(t)
 	root := defaultNoteFolder(t, f.TI, f.AliceCookie)
 	folder := driveCreateFolder(t, f, root.ID, "Research", nil)
 	note := createNoteHTTP(t, f, map[string]any{
@@ -81,7 +82,7 @@ func TestNotesSearchPropertyFilter(t *testing.T) {
 
 func TestNotesSearchFiltersRankingAndCursor(t *testing.T) {
 	t.Parallel()
-	f := newDriveFixture(t)
+	f := newSingleUserDriveFixture(t)
 	root := defaultNoteFolder(t, f.TI, f.AliceCookie)
 	folder := driveCreateFolder(t, f, root.ID, "Field Work", nil)
 	older := createNoteHTTP(t, f, map[string]any{
@@ -141,7 +142,7 @@ func TestNotesSearchFiltersRankingAndCursor(t *testing.T) {
 
 func TestNotesSearchTracksLocalEditsMovesAndTrash(t *testing.T) {
 	t.Parallel()
-	f := newDriveFixture(t)
+	f := newSingleUserDriveFixture(t)
 	root := defaultNoteFolder(t, f.TI, f.AliceCookie)
 	doc := createNoteHTTP(t, f, map[string]any{"name": "First.md", "content": "hazelwood"}, nil)
 	match := func(query, want string) {
@@ -269,48 +270,31 @@ func TestNotesSearchDualWorkspaceIsolation(t *testing.T) {
 	}
 }
 
-func TestNotesSearchUpgradeBackfillsCurrentMetadata(t *testing.T) {
+// TestNotesUpgradeBackfillsMetadataSearchLinksAndPreviews verifies that
+// upgrading an Instance from before note_metadata backfills tags/frontmatter,
+// FTS search, note links, and preview_markdown on startup without altering
+// existing Markdown bytes.
+func TestNotesUpgradeBackfillsMetadataSearchLinksAndPreviews(t *testing.T) {
 	t.Parallel()
-	for _, next := range []string{"notes_search", "note_properties", "notes_search_excerpts"} {
-		t.Run(next, func(t *testing.T) { testNotesSearchUpgrade(t, next) })
-	}
-}
-
-func testNotesSearchUpgrade(t *testing.T, next string) {
-	t.Helper()
-	migrations := testutil.MigrationsBefore(t, next)
+	migrations := testutil.MigrationsBefore(t, "note_metadata")
 	dataDir := t.TempDir()
-	older := testutil.NewTestInstance(t, testutil.WithDataDir(dataDir), testutil.WithMigrationsFS(migrations))
-	user, cookie := apiclient.SetupAdmin(t, older, "existing@example.test", "existing", testPassword)
-	rootFolder := driveItemNamed(t, listDrive(t, older, cookie, "").Items, "Notes")
-	if _, err := older.DB.Writer().ExecContext(t.Context(),
-		"INSERT INTO note_folders (workspace_id, item_id) VALUES (?, ?)", user.WorkspaceID, rootFolder.ID); err != nil {
+	f := apiclient.NewSingleUserFixture(t, testutil.WithDataDir(dataDir), testutil.WithMigrationsFS(migrations))
+	rootFolder := driveItemNamed(t, listDrive(t, f.TI, f.AliceCookie, "").Items, "Notes")
+	if _, err := f.TI.DB.Writer().ExecContext(t.Context(),
+		"INSERT INTO note_folders (workspace_id, item_id) VALUES (?, ?)", f.Alice.WorkspaceID, rootFolder.ID); err != nil {
 		t.Fatal(err)
 	}
-	const source = "---\ntitle: Indexed title\nUpgradeCode: quartz\ntags: [migration]\n---\nA heliotropeseed."
-	doc := createNoteHTTP(t, driveFixture{TI: older, AliceCookie: cookie}, map[string]any{"name": "Existing.md", "content": source}, nil)
-	resp, body := apiclient.DoJSON(t, older, http.MethodGet, notesBasePath+"/"+doc.ID+"/metadata", nil, cookie, nil)
-	apiclient.AssertStatus(t, resp, body, http.StatusOK, "")
-	if next == "notes_search_excerpts" {
-		// Leave the index row an older parser wrote; only a fresh parse finds the body again.
-		eventuallyDrive(t, "indexed Note body", func() bool {
-			result, err := older.DB.Writer().ExecContext(t.Context(), "UPDATE notes_fts SET body_text = 'stale' WHERE item_id = ?", doc.ID)
-			if err != nil {
-				t.Fatal(err)
-			}
-			n, err := result.RowsAffected()
-			if err != nil {
-				t.Fatal(err)
-			}
-			return n == 1
-		})
-	}
-	if err := older.Instance.Close(); err != nil {
+	target := createNoteHTTP(t, f, map[string]any{"name": "Notebook.md", "content": "# Notebook\n"}, nil)
+	const source = "---\ntitle: Indexed title\nUpgradeCode: quartz\ntags: [migration]\n---\nA heliotropeseed linking [[Notebook]].\n[Label][destination]\n\n[destination]: <Notebook.md> \"Title\"\n"
+	doc := createNoteHTTP(t, f, map[string]any{"name": "Existing.md", "content": source}, nil)
+	if err := f.TI.Instance.Close(); err != nil {
 		t.Fatal(err)
 	}
+
 	upgraded := testutil.NewTestInstance(t, testutil.WithDataDir(dataDir))
+	// Search + tags + properties backfill.
 	eventuallyDrive(t, "existing Note search backfill", func() bool {
-		resp, raw := apiclient.DoJSON(t, upgraded, http.MethodGet, notesSearchPath+"?q=heliotropeseed+quartz&tag=migration", nil, cookie, nil)
+		resp, raw := apiclient.DoJSON(t, upgraded, http.MethodGet, notesSearchPath+"?q=heliotropeseed+quartz&tag=migration", nil, f.AliceCookie, nil)
 		if resp.StatusCode == http.StatusServiceUnavailable {
 			return false
 		}
@@ -318,14 +302,35 @@ func testNotesSearchUpgrade(t *testing.T, next string) {
 		hits := apiclient.Decode[noteSearchResponse](t, raw)
 		return hits.TotalCount == 1 && hits.Items[0].ID == doc.ID
 	})
-	if got := getNoteHTTP(t, upgraded, cookie, doc.ID).Content; got != source {
+	if got := getNoteHTTP(t, upgraded, f.AliceCookie, doc.ID).Content; got != source {
 		t.Fatalf("backfill changed Markdown bytes: %q", got)
+	}
+	// Backlinks backfill.
+	resp, raw := driveGetAfterIndex(t, upgraded, f.AliceCookie, notesBasePath+"/"+target.ID+"/related")
+	apiclient.AssertStatus(t, resp, raw, http.StatusOK, "")
+	linked := apiclient.Decode[drive.RelatedNoteLinks](t, raw).Backlinks
+	if len(linked) != 2 || linked[0].Note.ID != doc.ID {
+		t.Fatalf("upgrade did not backfill Note links: %+v", linked)
+	}
+	// preview_markdown backfill.
+	eventuallyDrive(t, "upgraded preview_markdown backfill", func() bool {
+		var backfilled int
+		err := upgraded.DB.Reader().QueryRowContext(t.Context(),
+			`SELECT COUNT(*) FROM note_metadata WHERE workspace_id = ? AND preview_markdown IS NOT NULL`,
+			f.Alice.WorkspaceID).Scan(&backfilled)
+		return err == nil && backfilled == 2
+	})
+	resp, raw = driveGetAfterIndex(t, upgraded, f.AliceCookie, notesBasePath+"?tag=migration&preview=true")
+	apiclient.AssertStatus(t, resp, raw, http.StatusOK, "")
+	localItems := apiclient.Decode[drive.NoteList](t, raw).Items
+	if len(localItems) != 1 || localItems[0].ID != doc.ID || !strings.Contains(localItems[0].PreviewMarkdown, "heliotropeseed") {
+		t.Fatalf("upgraded local preview items = %+v", localItems)
 	}
 }
 
 func TestNotesSearchAndListMultiTagORAndTypedTagAND(t *testing.T) {
 	t.Parallel()
-	f := newDriveFixture(t)
+	f := newSingleUserDriveFixture(t)
 
 	noteA := createNoteHTTP(t, f, map[string]any{
 		"name":    "Alpha.md",

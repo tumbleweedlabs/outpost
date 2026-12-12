@@ -1,6 +1,8 @@
 import type { BrowserContext, Page } from '@playwright/test';
 import { admin, composeRecipients, connectLocalBridgeMailAccount, connectSendingAccount, expect, hoursAgo, post, setPreferences, test, type FakeMailServer } from './instance';
 
+test.use({ preSeedAdmin: true });
+
 // Samira writes to the User and Carol, copying Dave.
 async function seedPlans(fakeMail: FakeMailServer) {
   await fakeMail.deliverMessage({

@@ -14,8 +14,6 @@ import (
 	"net/http/httptest"
 	"net/netip"
 	"net/url"
-	"os"
-	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -29,6 +27,7 @@ import (
 	"github.com/tumbleweedlabs/outpost/internal/config"
 	"github.com/tumbleweedlabs/outpost/internal/crypto"
 	"github.com/tumbleweedlabs/outpost/internal/db"
+	"github.com/tumbleweedlabs/outpost/internal/db/dbtest"
 	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
 	"github.com/tumbleweedlabs/outpost/internal/httpx"
 	"github.com/tumbleweedlabs/outpost/internal/id"
@@ -257,52 +256,12 @@ func (c stubCompleter) Complete(ctx context.Context, cb provideroauth.CompletedC
 	return c.page + "?" + url.Values{"oauth_grant": {cb.Grant.ID}, "provider": {cb.Application.Provider}}.Encode()
 }
 
-var migratedDBTemplate = sync.OnceValues(func() ([]byte, error) {
-	dir, err := os.MkdirTemp("", "outpost-provideroauth-db-")
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = os.RemoveAll(dir) }()
-	ctx := context.Background()
-	store, err := db.Open(ctx, db.OpenOptions{
-		DataDir: dir,
-		Logger:  slog.New(slog.NewTextHandler(io.Discard, nil)),
-	})
-	if err != nil {
-		return nil, err
-	}
-	if err := store.Migrate(ctx); err != nil {
-		_ = store.Close()
-		return nil, err
-	}
-	if _, err := store.Writer().ExecContext(ctx, "PRAGMA wal_checkpoint(TRUNCATE)"); err != nil {
-		_ = store.Close()
-		return nil, err
-	}
-	if err := store.Close(); err != nil {
-		return nil, err
-	}
-	return os.ReadFile(filepath.Join(dir, "outpost.db"))
-})
-
 func openMigratedStore(t *testing.T, dir string) *db.Store {
 	t.Helper()
-	data, err := migratedDBTemplate()
-	if err != nil {
-		t.Fatalf("build migrated db template: %v", err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, "outpost.db"), data, 0o600); err != nil {
-		t.Fatalf("seed migrated db: %v", err)
-	}
-	store, err := db.Open(t.Context(), db.OpenOptions{
+	return dbtest.Open(t, db.OpenOptions{
 		DataDir: dir,
 		Logger:  slog.New(slog.NewTextHandler(io.Discard, nil)),
 	})
-	if err != nil {
-		t.Fatalf("db.Open: %v", err)
-	}
-	t.Cleanup(func() { _ = store.Close() })
-	return store
 }
 
 func newTestEnv(t *testing.T) *testEnv {

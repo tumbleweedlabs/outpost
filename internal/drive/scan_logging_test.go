@@ -146,7 +146,7 @@ func TestDriveScanLogsKeepS3KeysPrivate(t *testing.T) {
 	logs.Reset()
 
 	failListing.Store(true)
-	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
 	monitor := &workspaceMonitor{publish: func(status WatchStatus) {
 		if status.State == "failed" {

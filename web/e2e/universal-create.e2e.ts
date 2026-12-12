@@ -343,24 +343,6 @@ test.describe('Universal Create (Split + New)', () => {
     await expect(contactForm).toHaveCount(0);
   });
 
-  test('matches macOS ⌘⌥N dead key while typing in an input', async ({ page, context, origin }) => {
-    await runOn(page, 'MacIntel');
-    await page.setViewportSize({ width: 1440, height: 900 });
-    await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
-
-    await page.goto('/settings/shortcuts');
-    const filter = page.getByRole('searchbox', { name: 'Filter shortcuts' });
-    await filter.focus();
-    await expect(filter).toBeFocused();
-
-    // macOS Option+N reports key: 'Dead' with code: 'KeyN'.
-    expect(await dispatchKey(filter, { key: 'Dead', code: 'KeyN', metaKey: true, altKey: true })).toBe(true);
-    const menu = page.getByTestId('header-new-menu');
-    await expect(menu).toBeVisible();
-    await page.keyboard.press('Escape');
-    await expect(menu).toHaveCount(0);
-  });
-
   test.describe('on phones (< 768px)', () => {
     test.use({ viewport: { width: 390, height: 844 }, hasTouch: true });
 

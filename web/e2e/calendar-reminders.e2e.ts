@@ -2,6 +2,8 @@ import type { Page } from '@playwright/test';
 import { expect, post, test } from './instance';
 import type { components } from '../src/api/schema';
 
+test.use({ preSeedAdmin: true });
+
 const admin = { email: 'admin@example.test', password: 'outpost smoke admin password' };
 
 type TestNotification = EventTarget & { title: string };

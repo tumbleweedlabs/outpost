@@ -354,7 +354,7 @@ func TestMailInboxSyncPollReadAndWriteBackHTTP(t *testing.T) {
 		t.Fatalf("Deliver multipart: %v", err)
 	}
 
-	f := newIsolationFixture(t, testutil.WithProviderNetwork(fake.ProviderNetwork(true, "imap.example.test")))
+	f := newSingleUserFixture(t, testutil.WithProviderNetwork(fake.ProviderNetwork(true, "imap.example.test")))
 	stream := openMailSSE(t, f, f.aliceCookie)
 
 	// Connect Alice's Mail Account over verified implicit TLS.
@@ -615,7 +615,7 @@ func TestMailInboxKeysetPaginationNoSkipsOrDuplicatesHTTP(t *testing.T) {
 		}
 	}
 
-	f := newIsolationFixture(t, testutil.WithProviderNetwork(fake.ProviderNetwork(true, "imap.example.test")))
+	f := newSingleUserFixture(t, testutil.WithProviderNetwork(fake.ProviderNetwork(true, "imap.example.test")))
 	stream := openMailSSE(t, f, f.aliceCookie)
 	acct := createMailAccountHTTP(t, f, f.aliceCookie, map[string]any{
 		"name":          "Personal",
@@ -713,7 +713,7 @@ func TestMailInboxBatchedSyncDedupeAndAuthFailureHTTP(t *testing.T) {
 		}
 	}
 
-	f := newIsolationFixture(t, testutil.WithProviderNetwork(fake.ProviderNetwork(true, "imap.example.test")))
+	f := newSingleUserFixture(t, testutil.WithProviderNetwork(fake.ProviderNetwork(true, "imap.example.test")))
 	stream := openMailSSE(t, f, f.aliceCookie)
 	acct := createMailAccountHTTP(t, f, f.aliceCookie, map[string]any{
 		"name":          "Batch Account",
@@ -801,7 +801,7 @@ func TestMailInboxUIDValidityResetPreservesMessageIDHTTP(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	f := newIsolationFixture(t, testutil.WithProviderNetwork(fake.ProviderNetwork(true, "imap.example.test")))
+	f := newSingleUserFixture(t, testutil.WithProviderNetwork(fake.ProviderNetwork(true, "imap.example.test")))
 	stream := openMailSSE(t, f, f.aliceCookie)
 	acct := createMailAccountHTTP(t, f, f.aliceCookie, map[string]any{
 		"name":          "Reset Account",

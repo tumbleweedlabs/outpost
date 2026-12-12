@@ -1,33 +1,26 @@
 package main
 
 import (
-	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
-	"sync"
-	"sync/atomic"
 	"testing"
 
 	"github.com/tumbleweedlabs/outpost/internal/backup"
 	"github.com/tumbleweedlabs/outpost/internal/db"
-	"github.com/tumbleweedlabs/outpost/internal/testutil"
+	"github.com/tumbleweedlabs/outpost/internal/db/dbtest"
 )
 
 func seedBackupCLIDB(t *testing.T, dataDir string) int64 {
 	t.Helper()
 	ctx := t.Context()
+	dbtest.SeedMigratedDB(t, dataDir)
 	store, err := db.Open(ctx, db.OpenOptions{DataDir: dataDir})
 	if err != nil {
 		t.Fatalf("db.Open: %v", err)
-	}
-	if err := store.Migrate(ctx); err != nil {
-		_ = store.Close()
-		t.Fatalf("db.Migrate: %v", err)
 	}
 	if err := store.SetOperationalSetting(ctx, "instance.name", "CLI Backup Outpost"); err != nil {
 		_ = store.Close()
@@ -179,167 +172,6 @@ func TestBackupCLIStoppedAndVerifyInProcess(t *testing.T) {
 	}
 	if verified["verified"] != true || verified["integrity_check"] != "ok" {
 		t.Fatalf("unexpected verify json: %+v", verified)
-	}
-}
-
-func TestBackupCLILiveRunningInstanceWithLockAndConcurrentWrites(t *testing.T) {
-	t.Parallel()
-	ctx := t.Context()
-	cli := newTestCLI(t)
-
-	store, err := db.Open(ctx, db.OpenOptions{DataDir: cli.DataDir})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer store.Close()
-	if err := store.Migrate(ctx); err != nil {
-		t.Fatal(err)
-	}
-	if err := store.SetOperationalSetting(ctx, "live.seed", "initial"); err != nil {
-		t.Fatal(err)
-	}
-
-	// Hold the data-directory lock just like a running `outpost serve`.
-	lock, err := db.LockDataDir(cli.DataDir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer lock.Close()
-
-	started := make(chan struct{})
-	stop := make(chan struct{})
-	var writeErrs atomic.Int64
-	var wg sync.WaitGroup
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
-		signaled := false
-		for i := 0; ; i++ {
-			select {
-			case <-stop:
-				return
-			default:
-			}
-			if err := store.SetOperationalSetting(ctx, fmt.Sprintf("cli.live.%d", i), fmt.Sprintf("val-%d", i)); err != nil {
-				writeErrs.Add(1)
-			}
-			if !signaled {
-				signaled = true
-				close(started)
-			}
-			runtime.Gosched()
-		}
-	}()
-
-	<-started
-	res := cli.run("backup", "--json")
-	close(stop)
-	wg.Wait()
-
-	if res.ExitCode != 0 || res.Stderr != "" {
-		t.Fatalf("outpost backup against running locked Instance: exit=%d stdout=%q stderr=%q", res.ExitCode, res.Stdout, res.Stderr)
-	}
-	if got := writeErrs.Load(); got != 0 {
-		t.Fatalf("live writer hit %d errors during CLI backup", got)
-	}
-
-	var out struct {
-		Path string `json:"path"`
-	}
-	if err := json.Unmarshal([]byte(res.Stdout), &out); err != nil {
-		t.Fatalf("decode backup json: %v\n%s", err, res.Stdout)
-	}
-	verify := cli.run("backup", "verify", out.Path)
-	if verify.ExitCode != 0 || verify.Stderr != "" {
-		t.Fatalf("verify live backup failed: exit=%d stdout=%q stderr=%q", verify.ExitCode, verify.Stdout, verify.Stderr)
-	}
-
-	extracted := filepath.Join(t.TempDir(), "cli-live-snapshot.db")
-	if _, err := backup.ExtractVerified(ctx, out.Path, extracted); err != nil {
-		t.Fatalf("ExtractVerified CLI live backup: %v", err)
-	}
-	snapConn, err := sql.Open("sqlite", extracted)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer snapConn.Close()
-	for _, want := range []struct{ key, val string }{
-		{"live.seed", "initial"},
-		{"cli.live.0", "val-0"},
-	} {
-		var got string
-		if err := snapConn.QueryRowContext(ctx, "SELECT value FROM instance_settings WHERE key = ?", want.key).Scan(&got); err != nil || got != want.val {
-			t.Fatalf("CLI live snapshot %s = %q (%v), want %q", want.key, got, err, want.val)
-		}
-	}
-
-	var auditCount int
-	if err := store.Reader().QueryRowContext(ctx,
-		"SELECT COUNT(*) FROM audit_logs WHERE actor_type = 'cli' AND actor_id = 'cli' AND action = ?",
-		backup.AuditActionBackupCreated,
-	).Scan(&auditCount); err != nil {
-		t.Fatal(err)
-	}
-	if auditCount != 1 {
-		t.Fatalf("cli backup audit count = %d, want 1", auditCount)
-	}
-}
-
-func TestBackupCLIOlderSchemaWithoutMigrating(t *testing.T) {
-	t.Parallel()
-	ctx := t.Context()
-	cli := newTestCLI(t)
-
-	oldFS := testutil.MigrationsBefore(t, "contact_groups")
-	oldVersion := testutil.MigrationVersionBefore(t, "contact_groups")
-
-	store, err := db.Open(ctx, db.OpenOptions{
-		DataDir:      cli.DataDir,
-		MigrationsFS: oldFS,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := store.Migrate(ctx); err != nil {
-		_ = store.Close()
-		t.Fatal(err)
-	}
-	if err := store.Close(); err != nil {
-		t.Fatal(err)
-	}
-
-	res := cli.run("backup", "--json")
-	if res.ExitCode != 0 || res.Stderr != "" {
-		t.Fatalf("backup older schema: exit=%d stdout=%q stderr=%q", res.ExitCode, res.Stdout, res.Stderr)
-	}
-	var out struct {
-		Path          string `json:"path"`
-		SchemaVersion int64  `json:"schema_version"`
-	}
-	if err := json.Unmarshal([]byte(res.Stdout), &out); err != nil {
-		t.Fatalf("decode json: %v\n%s", err, res.Stdout)
-	}
-	if out.SchemaVersion != oldVersion {
-		t.Fatalf("backup schema_version = %d, want %d", out.SchemaVersion, oldVersion)
-	}
-
-	// Verify live database stayed at the older schema version.
-	conn, err := sql.Open("sqlite", filepath.Join(cli.DataDir, "outpost.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer conn.Close()
-	var liveVersion int64
-	if err := conn.QueryRowContext(ctx, "SELECT MAX(version_id) FROM goose_db_version WHERE is_applied").Scan(&liveVersion); err != nil {
-		t.Fatal(err)
-	}
-	if liveVersion != oldVersion {
-		t.Fatalf("live database schema changed from %d to %d", oldVersion, liveVersion)
-	}
-
-	verify := cli.run("backup", "verify", out.Path)
-	if verify.ExitCode != 0 || verify.Stderr != "" {
-		t.Fatalf("verify older schema archive failed: exit=%d stdout=%q stderr=%q", verify.ExitCode, verify.Stdout, verify.Stderr)
 	}
 }
 

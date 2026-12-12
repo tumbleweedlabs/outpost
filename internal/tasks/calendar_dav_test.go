@@ -17,6 +17,7 @@ import (
 	"github.com/tumbleweedlabs/outpost/internal/authctx"
 	"github.com/tumbleweedlabs/outpost/internal/clock"
 	"github.com/tumbleweedlabs/outpost/internal/db"
+	"github.com/tumbleweedlabs/outpost/internal/db/dbtest"
 	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
 	"github.com/tumbleweedlabs/outpost/internal/id"
 	"github.com/tumbleweedlabs/outpost/internal/tasks"
@@ -50,14 +51,7 @@ func newTaskDAVHarness(t *testing.T, now time.Time) *taskDAVHarness {
 	t.Helper()
 	ctx := t.Context()
 	clk := clock.NewFake(now)
-	store, err := db.Open(ctx, db.OpenOptions{DataDir: t.TempDir(), Clock: clk})
-	if err != nil {
-		t.Fatalf("db.Open: %v", err)
-	}
-	t.Cleanup(func() { _ = store.Close() })
-	if err := store.Migrate(ctx); err != nil {
-		t.Fatalf("db.Migrate: %v", err)
-	}
+	store := dbtest.Open(t, db.OpenOptions{DataDir: t.TempDir(), Clock: clk})
 
 	h := &taskDAVHarness{store: store, clk: clk}
 	svc, err := tasks.NewService(tasks.Options{

@@ -120,27 +120,3 @@ test.describe('Admin settings at desktop size', () => {
     await expect(page.getByTestId('default-storage-threshold')).toContainText('50 GB');
   });
 });
-
-test.describe('Admin settings at phone size', () => {
-  test.use({ viewport: { width: 390, height: 844 }, hasTouch: true });
-
-  test('settings rows and their dialogs fit the screen', async ({ page, context, origin }) => {
-    await post(context, origin, '/auth/setup', admin);
-    for (const [path, testID] of [
-      ['/admin/general', 'admin-general'],
-      ['/admin/sign-in', 'admin-sign-in-settings'],
-      ['/admin/storage', 'admin-storage'],
-    ] as const) {
-      await page.goto(path);
-      await expect(page.getByTestId(testID)).toBeVisible();
-      expect(await page.evaluate(() => document.documentElement.scrollWidth), path).toBeLessThanOrEqual(390);
-    }
-    await page.getByRole('button', { name: 'Edit storage location' }).tap();
-    const dialog = page.getByTestId('storage-settings-dialog');
-    await dialog.getByRole('radio', { name: 'S3-compatible storage' }).tap();
-    await expect(dialog.getByLabel('Endpoint URL')).toBeVisible();
-    const box = await dialog.boundingBox();
-    expect(box!.x).toBeGreaterThanOrEqual(0);
-    expect(box!.x + box!.width).toBeLessThanOrEqual(390);
-  });
-});

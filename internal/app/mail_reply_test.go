@@ -222,7 +222,7 @@ func TestMailReplyToAndForwardHTTP(t *testing.T) {
 // on a message from another Workspace, and refuses a made-up kind.
 func TestMailReplyRefusesOtherWorkspaceHTTP(t *testing.T) {
 	t.Parallel()
-	f := newComposeFixture(t, nil)
+	f := newComposeIsolationFixture(t, nil)
 	if _, err := f.box.Deliver("INBOX", []byte(replyOriginalRaw)); err != nil {
 		t.Fatal(err)
 	}

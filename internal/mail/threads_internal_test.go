@@ -10,6 +10,7 @@ import (
 
 	"github.com/tumbleweedlabs/outpost/internal/clock"
 	"github.com/tumbleweedlabs/outpost/internal/db"
+	"github.com/tumbleweedlabs/outpost/internal/db/dbtest"
 	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
 	"github.com/tumbleweedlabs/outpost/internal/id"
 	"github.com/tumbleweedlabs/outpost/internal/jobs"
@@ -28,14 +29,7 @@ type threadFixture struct {
 
 func newThreadFixture(t *testing.T) *threadFixture {
 	t.Helper()
-	store, err := db.Open(t.Context(), db.OpenOptions{DataDir: t.TempDir()})
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = store.Close() })
-	if err := store.Migrate(t.Context()); err != nil {
-		t.Fatal(err)
-	}
+	store := dbtest.Open(t, db.OpenOptions{DataDir: t.TempDir()})
 	clk := clock.NewFake(time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC))
 	svc, err := NewService(Options{Store: store, Clock: clk})
 	if err != nil {
@@ -101,6 +95,17 @@ type seedMsg struct {
 func (f *threadFixture) insert(ws, acct, folder string, msgs ...seedMsg) []string {
 	f.t.Helper()
 	ids := make([]string, len(msgs))
+	tx, err := f.store.Writer().BeginTx(f.t.Context(), nil)
+	if err != nil {
+		f.t.Fatalf("begin insert tx: %v", err)
+	}
+	stmt, err := tx.PrepareContext(f.t.Context(), `INSERT INTO mail_messages (id, workspace_id, mail_account_id, folder_id, uidvalidity, uid,
+		message_id_header, in_reply_to, references_json, subject, from_name, from_address, received_at, is_read, created_at, updated_at)
+		VALUES (?, ?, ?, ?, 1, ?, ?, ?, ?, ?, 'Sam', 'sam@example.test', ?, ?, '2026-11-01T00:00:00Z', '2026-11-01T00:00:00Z')`)
+	if err != nil {
+		_ = tx.Rollback()
+		f.t.Fatalf("prepare insert: %v", err)
+	}
 	for i, m := range msgs {
 		f.uid++
 		f.at = f.at.Add(time.Minute)
@@ -114,10 +119,17 @@ func (f *threadFixture) insert(ws, acct, folder string, msgs ...seedMsg) []strin
 		if subject == "" {
 			subject = m.messageID
 		}
-		f.exec(`INSERT INTO mail_messages (id, workspace_id, mail_account_id, folder_id, uidvalidity, uid,
-			message_id_header, in_reply_to, references_json, subject, from_name, from_address, received_at, is_read, created_at, updated_at)
-			VALUES (?, ?, ?, ?, 1, ?, ?, ?, ?, ?, 'Sam', 'sam@example.test', ?, ?, '2026-11-01T00:00:00Z', '2026-11-01T00:00:00Z')`,
-			ids[i], ws, acct, folder, f.uid, m.messageID, m.inReplyTo, string(refs), subject, db.FormatTime(f.at), read)
+		if _, err := stmt.ExecContext(f.t.Context(),
+			ids[i], ws, acct, folder, f.uid, m.messageID, m.inReplyTo, string(refs), subject, db.FormatTime(f.at), read,
+		); err != nil {
+			_ = stmt.Close()
+			_ = tx.Rollback()
+			f.t.Fatalf("insert message %d: %v", i, err)
+		}
+	}
+	_ = stmt.Close()
+	if err := tx.Commit(); err != nil {
+		f.t.Fatalf("commit insert tx: %v", err)
 	}
 	return ids
 }
@@ -159,6 +171,7 @@ func (f *threadFixture) sameThread(ids ...string) string {
 }
 
 func TestThreadingJoinsRepliesAcrossBatchesAndKeepsTheID(t *testing.T) {
+	t.Parallel()
 	f := newThreadFixture(t)
 	acct := f.account(f.ws)
 	inbox := f.folder(f.ws, acct, "INBOX", "inbox")
@@ -181,6 +194,7 @@ func TestThreadingJoinsRepliesAcrossBatchesAndKeepsTheID(t *testing.T) {
 }
 
 func TestThreadingLateParentMergesTwoConversations(t *testing.T) {
+	t.Parallel()
 	f := newThreadFixture(t)
 	acct := f.account(f.ws)
 	inbox := f.folder(f.ws, acct, "INBOX", "inbox")
@@ -201,6 +215,7 @@ func TestThreadingLateParentMergesTwoConversations(t *testing.T) {
 }
 
 func TestThreadingDuplicateCopiesAndSentReplies(t *testing.T) {
+	t.Parallel()
 	f := newThreadFixture(t)
 	acct := f.account(f.ws)
 	inbox := f.folder(f.ws, acct, "INBOX", "inbox")
@@ -215,6 +230,7 @@ func TestThreadingDuplicateCopiesAndSentReplies(t *testing.T) {
 }
 
 func TestThreadingStaysInsideOneMailAccount(t *testing.T) {
+	t.Parallel()
 	f := newThreadFixture(t)
 	acct1 := f.account(f.ws)
 	acct2 := f.account(f.ws)
@@ -235,6 +251,7 @@ func TestThreadingStaysInsideOneMailAccount(t *testing.T) {
 }
 
 func TestThreadingBackfillGroupsMailSyncedBeforeConversations(t *testing.T) {
+	t.Parallel()
 	f := newThreadFixture(t)
 	acct := f.account(f.ws)
 	inbox := f.folder(f.ws, acct, "INBOX", "inbox")
@@ -271,6 +288,7 @@ func TestThreadingBackfillGroupsMailSyncedBeforeConversations(t *testing.T) {
 }
 
 func TestThreadingHugeConversationOnlyGrows(t *testing.T) {
+	t.Parallel()
 	f := newThreadFixture(t)
 	acct := f.account(f.ws)
 	inbox := f.folder(f.ws, acct, "INBOX", "inbox")
@@ -287,6 +305,7 @@ func TestThreadingHugeConversationOnlyGrows(t *testing.T) {
 }
 
 func TestThreadingMergedConversationIDStillOpens(t *testing.T) {
+	t.Parallel()
 	f := newThreadFixture(t)
 	acct := f.account(f.ws)
 	inbox := f.folder(f.ws, acct, "INBOX", "inbox")
@@ -332,6 +351,7 @@ func TestThreadingMergedConversationIDStillOpens(t *testing.T) {
 }
 
 func TestThreadingRepliesJoinAConversationTooBigToRegroup(t *testing.T) {
+	t.Parallel()
 	f := newThreadFixture(t)
 	acct := f.account(f.ws)
 	inbox := f.folder(f.ws, acct, "INBOX", "inbox")
@@ -361,6 +381,7 @@ func TestThreadingRepliesJoinAConversationTooBigToRegroup(t *testing.T) {
 }
 
 func TestConversationsFlaggedLeavesOutTrashOnlyMessages(t *testing.T) {
+	t.Parallel()
 	f := newThreadFixture(t)
 	acct := f.account(f.ws)
 	inbox := f.folder(f.ws, acct, "INBOX", "inbox")
@@ -379,6 +400,7 @@ func TestConversationsFlaggedLeavesOutTrashOnlyMessages(t *testing.T) {
 }
 
 func TestConversationOrdersMessagesByTheCopyItShows(t *testing.T) {
+	t.Parallel()
 	f := newThreadFixture(t)
 	acct := f.account(f.ws)
 	inbox := f.folder(f.ws, acct, "INBOX", "inbox")
@@ -397,6 +419,7 @@ func TestConversationOrdersMessagesByTheCopyItShows(t *testing.T) {
 }
 
 func TestThreadingBackfillJobRunsWithoutASync(t *testing.T) {
+	t.Parallel()
 	f := newThreadFixture(t)
 	mgr, err := jobs.NewManager(jobs.Options{Store: f.store})
 	if err != nil {

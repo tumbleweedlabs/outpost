@@ -144,7 +144,7 @@ func assertProfilePhoto(t *testing.T, ti *testutil.TestInstance, cookie *http.Co
 	}
 }
 
-func TestProfilePhotoUploadAndRead(t *testing.T) {
+func TestProfilePhotoReplaceAndDelete(t *testing.T) {
 	t.Parallel()
 	ti := testutil.NewTestInstance(t)
 	_, cookie := setupAdminHTTP(t, ti, "jane@example.test", "jane", isolationPassword)
@@ -155,21 +155,12 @@ func TestProfilePhotoUploadAndRead(t *testing.T) {
 	resp, body := doJSONReq(t, ti, http.MethodGet, myPhotoPath, nil, cookie, nil)
 	assertAccountStatus(t, resp, body, http.StatusNotFound, "not_found")
 
-	photo := profilePhotoPNG(t, 64, 64, color.NRGBA{R: 200, A: 255})
-	tag := uploadProfilePhoto(t, ti, cookie, "image/png", photo)
-	assertProfilePhoto(t, ti, cookie, "image/png", tag, photo)
-	if got := myPhotoETag(t, ti, cookie); got != tag {
-		t.Fatalf("GET %s photo_etag = %q, want the uploaded photo's %q", mePath, got, tag)
-	}
-}
-
-func TestProfilePhotoReplaceAndDelete(t *testing.T) {
-	t.Parallel()
-	ti := testutil.NewTestInstance(t)
-	_, cookie := setupAdminHTTP(t, ti, "jane@example.test", "jane", isolationPassword)
-
 	first := profilePhotoPNG(t, 64, 64, color.NRGBA{R: 200, A: 255})
 	firstTag := uploadProfilePhoto(t, ti, cookie, "image/png", first)
+	assertProfilePhoto(t, ti, cookie, "image/png", firstTag, first)
+	if got := myPhotoETag(t, ti, cookie); got != firstTag {
+		t.Fatalf("GET %s photo_etag = %q, want %q", mePath, got, firstTag)
+	}
 
 	second := profilePhotoJPEG(t, 128, 128, color.NRGBA{B: 200, A: 255})
 	secondTag := uploadProfilePhoto(t, ti, cookie, "image/jpeg; charset=binary", second)
@@ -179,7 +170,7 @@ func TestProfilePhotoReplaceAndDelete(t *testing.T) {
 	assertProfilePhoto(t, ti, cookie, "image/jpeg", secondTag, second)
 
 	// A browser that holds the current photo is told to keep it.
-	resp, body := doJSONReq(t, ti, http.MethodGet, myPhotoPath, nil, cookie, map[string]string{"If-None-Match": `"` + secondTag + `"`})
+	resp, body = doJSONReq(t, ti, http.MethodGet, myPhotoPath, nil, cookie, map[string]string{"If-None-Match": `"` + secondTag + `"`})
 	assertAccountStatus(t, resp, body, http.StatusNotModified, "")
 	if len(body) != 0 || resp.Header.Get("ETag") != `"`+secondTag+`"` || resp.Header.Get("Cache-Control") != "private, no-cache" {
 		t.Fatalf("304 carried %d bytes, ETag %q, Cache-Control %q", len(body), resp.Header.Get("ETag"), resp.Header.Get("Cache-Control"))
@@ -330,23 +321,4 @@ func TestProfilePhotoBelongsToItsUser(t *testing.T) {
 	if remaining != 0 {
 		t.Fatalf("%d profile photos are left after their User was deleted", remaining)
 	}
-}
-
-func TestProfilePhotoUpgradeExistingInstance(t *testing.T) {
-	t.Parallel()
-	dataDir := t.TempDir()
-	older := testutil.NewTestInstance(t, testutil.WithDataDir(dataDir), testutil.WithMigrationsFS(testutil.MigrationsBefore(t, "user_photos")))
-	_, cookie := setupAdminHTTP(t, older, "jane@example.test", "jane", isolationPassword)
-	if err := older.Instance.Close(); err != nil {
-		t.Fatal(err)
-	}
-
-	upgraded := testutil.NewTestInstance(t, testutil.WithDataDir(dataDir))
-	if tag := myPhotoETag(t, upgraded, cookie); tag != "" {
-		t.Fatalf("a User from before the upgrade carries photo_etag %q", tag)
-	}
-	resp, body := doJSONReq(t, upgraded, http.MethodGet, myPhotoPath, nil, cookie, nil)
-	assertAccountStatus(t, resp, body, http.StatusNotFound, "not_found")
-	photo := profilePhotoPNG(t, 64, 64, color.NRGBA{R: 200, A: 255})
-	assertProfilePhoto(t, upgraded, cookie, "image/png", uploadProfilePhoto(t, upgraded, cookie, "image/png", photo), photo)
 }

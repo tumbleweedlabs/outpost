@@ -70,7 +70,7 @@ func TestCalendarOccurrenceMutationsHTTP(t *testing.T) {
 
 func TestCalendarSplitSeriesCountAndExceptionsHTTP(t *testing.T) {
 	t.Parallel()
-	f := newCalendarFixture(t)
+	f := newSingleUserCalendarFixture(t)
 	cal := createCalendarHTTP(t, f)
 	event := createCalendarEventHTTP(t, f, map[string]string{"calendar_id": cal.ID, "icalendar": scopedCalendarFixture(
 		"UID:count-split@example.test", "DTSTART;VALUE=DATE:20270301", "RRULE:FREQ=DAILY;COUNT=7",
@@ -162,7 +162,7 @@ func TestCalendarSplitSeriesCountAndExceptionsHTTP(t *testing.T) {
 
 func TestCalendarSplitSeriesAfterAnEarlierExclusionHTTP(t *testing.T) {
 	t.Parallel()
-	f := newCalendarFixture(t)
+	f := newSingleUserCalendarFixture(t)
 	cal := createCalendarHTTP(t, f)
 	event := createCalendarEventHTTP(t, f, map[string]any{
 		"calendar_id": cal.ID, "summary": "Morning", "start": "2027-03-01T09:00",
@@ -197,7 +197,7 @@ func TestCalendarSplitSeriesAfterAnEarlierExclusionHTTP(t *testing.T) {
 
 func TestCalendarSplitSeriesUntilAcrossDSTHTTP(t *testing.T) {
 	t.Parallel()
-	f := newCalendarFixture(t)
+	f := newSingleUserCalendarFixture(t)
 	cal := createCalendarHTTP(t, f)
 	event := createCalendarEventHTTP(t, f, map[string]any{
 		"calendar_id": cal.ID, "summary": "Morning", "start": "2027-03-12T09:00",
@@ -233,7 +233,7 @@ func TestCalendarSplitSeriesUntilAcrossDSTHTTP(t *testing.T) {
 
 func TestCalendarSplitSeriesImportedRangeHTTP(t *testing.T) {
 	t.Parallel()
-	f := newCalendarFixture(t)
+	f := newSingleUserCalendarFixture(t)
 	cal := createCalendarHTTP(t, f)
 	event := createCalendarEventHTTP(t, f, map[string]string{"calendar_id": cal.ID, "icalendar": scopedCalendarFixture(
 		"UID:range-split@example.test", "DTSTART:20270301T090000", "DURATION:PT1H",
@@ -273,7 +273,7 @@ func TestCalendarSplitSeriesImportedRangeHTTP(t *testing.T) {
 
 func TestCalendarSplitSeriesAdvancedClockEditHTTP(t *testing.T) {
 	t.Parallel()
-	f := newCalendarFixture(t)
+	f := newSingleUserCalendarFixture(t)
 	cal := createCalendarHTTP(t, f)
 	event := createCalendarEventHTTP(t, f, map[string]string{"calendar_id": cal.ID, "icalendar": scopedCalendarFixture(
 		"UID:advanced-clock@example.test", "DTSTART:20270301T090000Z", "DURATION:PT1H",

@@ -74,11 +74,21 @@ type triageAccount struct {
 
 func newTriageAccount(t *testing.T, opts fakemail.Options, seed func(*fakemail.Account), extra ...testutil.Option) triageAccount {
 	t.Helper()
+	return newTriageAccountWith(t, newSingleUserFixture, opts, seed, extra...)
+}
+
+func newTriageIsolationAccount(t *testing.T, opts fakemail.Options, seed func(*fakemail.Account), extra ...testutil.Option) triageAccount {
+	t.Helper()
+	return newTriageAccountWith(t, newIsolationFixture, opts, seed, extra...)
+}
+
+func newTriageAccountWith(t *testing.T, newFixture func(*testing.T, ...testutil.Option) isolationFixture, opts fakemail.Options, seed func(*fakemail.Account), extra ...testutil.Option) triageAccount {
+	t.Helper()
 	fake, server := seedFolderAccount(t, opts)
 	if seed != nil {
 		seed(server)
 	}
-	f := newIsolationFixture(t, append([]testutil.Option{testutil.WithProviderNetwork(fake.ProviderNetwork(true, "imap.example.test"))}, extra...)...)
+	f := newFixture(t, append([]testutil.Option{testutil.WithProviderNetwork(fake.ProviderNetwork(true, "imap.example.test"))}, extra...)...)
 	stream := openMailSSE(t, f, f.aliceCookie)
 	acct := createMailAccountHTTP(t, f, f.aliceCookie, map[string]any{
 		"name":          "Triage",

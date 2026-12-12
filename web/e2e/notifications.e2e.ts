@@ -4,6 +4,8 @@ import type { Page } from '@playwright/test';
 import { admin, connectLocalBridgeMailAccount, expect, post, setPreferences, test } from './instance';
 import type { components } from '../src/api/schema';
 
+test.use({ preSeedAdmin: true });
+
 function reminderPoll(page: Page) {
   return page.waitForResponse((response) => response.url().includes('/api/v1/calendar/reminders?') && response.ok());
 }

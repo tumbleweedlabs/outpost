@@ -1,6 +1,8 @@
 import type { BrowserContext, Page } from '@playwright/test';
 import { admin, composeRecipients, connectLocalBridgeMailAccount, expect, post, test } from './instance';
 
+test.use({ preSeedAdmin: true });
+
 type Item = { id: string; etag: string };
 
 async function addContact(context: BrowserContext, origin: string, bookID: string, first: string, last: string, email: string) {

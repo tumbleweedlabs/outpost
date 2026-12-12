@@ -285,26 +285,3 @@ func TestStorageUsageTracksS3Reconciliation(t *testing.T) {
 		return u.TotalBytes == 10 && u.Status == "exceeded"
 	})
 }
-
-func TestStorageUsageBackfillsExistingIndexOnUpgrade(t *testing.T) {
-	t.Parallel()
-	previous := testutil.MigrationsBefore(t, "storage_usage")
-	f := newSettingsFixture(t, testutil.WithMigrationsFS(previous))
-	active := seedDownloadFile(t, f, "retained.txt", "retain me")
-	trashed := seedDownloadFile(t, f, "trash.txt", "keep in trash")
-	trashDriveSelection(t, f, trashed.ID)
-	if err := f.TI.Instance.Close(); err != nil {
-		t.Fatal(err)
-	}
-	f.TI = testutil.NewTestInstance(t, testutil.WithDataDir(f.TI.DataDir))
-	usage := getStorageUsage(t, f, myUsagePath, f.AliceCookie)
-	var trash int64
-	for _, row := range usage.Categories {
-		if row.Category == "trash" {
-			trash = row.Bytes
-		}
-	}
-	if usage.TotalBytes != active.SizeBytes+trashed.SizeBytes || trash != trashed.SizeBytes || usage.Status != "unlimited" {
-		t.Fatalf("upgraded storage usage = %+v", usage)
-	}
-}

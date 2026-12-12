@@ -57,7 +57,7 @@ func TestSharedTagsMergeRankingAndLimit(t *testing.T) {
 	// be re-indexed by the background watcher) are always strictly older than
 	// Tasks created on the fake clock.
 	start := time.Now().UTC().Truncate(time.Second).Add(24 * time.Hour)
-	f := newIsolationFixture(t, testutil.WithStartTime(start))
+	f := newSingleUserFixture(t, testutil.WithStartTime(start))
 
 	// Create Notes with tags (mixed-case, nested, and note-only).
 	createNoteHTTP(t, f, map[string]any{
@@ -222,7 +222,7 @@ func TestSharedTagsMergeRankingAndLimit(t *testing.T) {
 func TestTasksTagsCRUDFilterBulkAndCrossPillarSearch(t *testing.T) {
 	t.Parallel()
 	start := time.Date(2026, 12, 6, 14, 0, 0, 0, time.UTC)
-	f := newIsolationFixture(t, testutil.WithStartTime(start))
+	f := newSingleUserFixture(t, testutil.WithStartTime(start))
 
 	// Create a Note tagged #Work/Q2 for cross-Pillar Unified Search verification (Story 79).
 	workNote := createNoteHTTP(t, f, map[string]any{
@@ -427,44 +427,5 @@ func TestTasksTagsCRUDFilterBulkAndCrossPillarSearch(t *testing.T) {
 	archTagRes := searchTasksHTTP(t, f, f.aliceCookie, url.Values{"q": {"in:archive tag:work"}})
 	if len(archTagRes.Items) != 1 || archTagRes.Items[0].ID != tWorkQ2.ID {
 		t.Fatalf("in:archive tag:work = %+v, want %s", archTagRes.Items, tWorkQ2.ID)
-	}
-}
-
-func TestTaskTagsMigrationUpgrade(t *testing.T) {
-	t.Parallel()
-	dataDir := t.TempDir()
-
-	// Start on schema strictly before task_tags (referenced by name per ADR-0025).
-	older := testutil.NewTestInstance(t,
-		testutil.WithDataDir(dataDir),
-		testutil.WithMigrationsFS(testutil.MigrationsBefore(t, "task_tags")),
-	)
-	_, adminCookie := setupAdminHTTP(t, older, "tags-upgrade@example.test", "tags-upgrade", isolationPassword)
-	pre := isolationFixture{ti: older}
-	created := createTaskHTTP(t, pre, adminCookie, map[string]any{
-		"title": "Pre-upgrade task",
-	})
-	if err := older.Instance.Close(); err != nil {
-		t.Fatalf("close pre-upgrade instance: %v", err)
-	}
-
-	// Upgrade to current schema and verify task_tag_paths is usable on existing tasks.
-	upgraded := testutil.NewTestInstance(t, testutil.WithDataDir(dataDir))
-	upgradedFixture := isolationFixture{ti: upgraded}
-	cookie := loginAccount(t, upgraded, "tags-upgrade", isolationPassword)
-
-	patchHeaders := sameOriginHeaders(upgraded)
-	patchHeaders["If-Match"] = created.ETag
-	resp, body := doJSONReq(t, upgraded, http.MethodPatch, tasksAPIPath+"/"+created.ID, map[string]any{
-		"tags": []string{"upgraded/tag"},
-	}, cookie, patchHeaders)
-	assertAccountStatus(t, resp, body, http.StatusOK, "")
-	updated := decodeIsolation[tasks.TaskResource](t, body)
-	if !slices.Equal(updated.Tags, []string{"upgraded/tag"}) {
-		t.Fatalf("upgraded task tags = %v, want [upgraded/tag]", updated.Tags)
-	}
-	shared := listSharedTagsHTTP(t, upgradedFixture, cookie, nil, url.Values{"prefix": {"upgraded"}})
-	if len(shared.Items) != 2 {
-		t.Fatalf("expected upgraded + upgraded/tag after migration, got %+v", shared.Items)
 	}
 }
