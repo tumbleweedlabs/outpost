@@ -174,8 +174,13 @@ async function setupWorkbench(page: Page): Promise<void> {
   await expect(drawer.getByText("Philosopher's Path guesthouse")).toBeVisible();
 }
 
-async function setupAppearancePage(page: Page, expectedTheme: ShotTheme): Promise<void> {
-  await expect(page.getByRole('heading', { name: 'Appearance', exact: true })).toBeVisible();
+async function setupAppearancePage(
+  page: Page,
+  expectedTheme: ShotTheme,
+  options?: { scrollToAppearance?: boolean },
+): Promise<void> {
+  const appearanceHeading = page.getByRole('heading', { name: 'Appearance', exact: true });
+  await expect(appearanceHeading).toBeVisible();
   const modeLabel = expectedTheme.mode === 'dark' ? 'Dark' : 'Light';
   await expect(page.getByRole('group', { name: 'Color mode' }).getByRole('radio', { name: modeLabel, exact: true }))
     .toBeChecked();
@@ -191,6 +196,15 @@ async function setupAppearancePage(page: Page, expectedTheme: ShotTheme): Promis
     mode: expectedTheme.mode,
     surface: expectedTheme.surface,
   });
+  if (options?.scrollToAppearance) {
+    await appearanceHeading.evaluate((el) => {
+      const card = el.closest('section, article, [class*="card"]') ?? el;
+      card.scrollIntoView({ block: 'start', behavior: 'instant' });
+    });
+    await expect(appearanceHeading).toBeInViewport();
+    await expect(page.getByRole('group', { name: 'Palette' })).toBeInViewport();
+    await expect(page.getByRole('group', { name: 'Surface' })).toBeInViewport();
+  }
 }
 
 async function setupAdminOverview(page: Page): Promise<void> {
@@ -361,7 +375,7 @@ export const SHOTS: readonly ShotEntry[] = [
     destination: 'readme',
     route: '/settings/profile',
     theme: TOKYO_NIGHT_THEME,
-    setup: (page) => setupAppearancePage(page, TOKYO_NIGHT_THEME),
+    setup: (page) => setupAppearancePage(page, TOKYO_NIGHT_THEME, { scrollToAppearance: true }),
   },
 
   // --- Wiki shots (14) ---

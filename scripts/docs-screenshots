@@ -99,6 +99,9 @@ CGO_ENABLED=0 go build -tags webui \
     -o "$tmp_work/bin/outpost" ./cmd/outpost
 CGO_ENABLED=0 go build -o "$tmp_work/bin/outpost-seed" ./cmd/outpost-seed
 
+docs_tz=${OUTPOST_DOCS_TZ:-America/Los_Angeles}
+TZ="$docs_tz" \
+OUTPOST_DOCS_TZ="$docs_tz" \
 OUTPOST_DOCS_BIN="$tmp_work/bin/outpost" \
 OUTPOST_DOCS_SEED_BIN="$tmp_work/bin/outpost-seed" \
 OUTPOST_DOCS_DATA_DIR="$tmp_work/data" \

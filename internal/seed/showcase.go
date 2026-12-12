@@ -11,7 +11,6 @@ import (
 	"net/textproto"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -119,57 +118,20 @@ func ParseAnchorTime(raw string, loc *time.Location) (time.Time, error) {
 func RunShowcase(ctx context.Context, opts ShowcaseOptions) (Result, error) {
 	normalizeShowcaseOptions(&opts)
 
-	env := make(map[string]string, len(opts.Env)+2)
-	for k, v := range opts.Env {
-		env[k] = v
-	}
-	if opts.DataDir != "" {
-		env["OUTPOST_DATA_DIR"] = opts.DataDir
-	}
-	if _, ok := env["OUTPOST_PUBLIC_URL"]; !ok {
-		env["OUTPOST_PUBLIC_URL"] = "http://127.0.0.1:8080"
-	}
-
 	var busyCount atomic.Int64
-	logSink := &busyWatchingWriter{
-		dst:       opts.LogSink,
-		busyCount: &busyCount,
-	}
-
 	started := time.Now()
 	durations := make(map[string]int64, 10)
 	var peakHeap, peakSys uint64
 	sampleMem := func() {
-		var ms runtime.MemStats
-		runtime.ReadMemStats(&ms)
-		if ms.HeapAlloc > peakHeap {
-			peakHeap = ms.HeapAlloc
-		}
-		if ms.Sys > peakSys {
-			peakSys = ms.Sys
-		}
+		sampleRuntimeMem(&peakHeap, &peakSys)
 	}
 	sampleMem()
 
-	inst, err := app.New(app.Options{
-		Env:              env,
-		TOMLPath:         opts.TOMLPath,
-		LogSink:          logSink,
-		SkipEnvBootstrap: true,
-		Argon2Params:     opts.Argon2Params,
-		Authenticator:    authctx.DenyAllAuthenticator{},
-		SSEBufferSize:    1024,
-	})
+	inst, lock, err := openSeedInstance("seed showcase", opts.Env, opts.DataDir, opts.TOMLPath, opts.LogSink, opts.Argon2Params, &busyCount)
 	if err != nil {
-		return Result{}, fmt.Errorf("seed showcase: init instance: %w", err)
+		return Result{}, err
 	}
-
 	dataDir := inst.Config().DataDir
-	lock, err := db.LockDataDir(dataDir)
-	if err != nil {
-		_ = inst.Close()
-		return Result{}, fmt.Errorf("seed showcase: lock data dir: %w", err)
-	}
 	defer lock.Close()
 
 	var mailCleanup func()

@@ -17,6 +17,7 @@ export default defineConfig({
     browserName: 'chromium',
     viewport: { width: 1440, height: 900 },
     deviceScaleFactor: 2,
+    timezoneId: process.env.OUTPOST_DOCS_TZ || 'America/Los_Angeles',
     colorScheme: 'light',
     reducedMotion: 'reduce',
     serviceWorkers: 'block',

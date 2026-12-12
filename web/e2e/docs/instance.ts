@@ -41,7 +41,11 @@ export interface DocsInstance {
 export async function startShowcaseInstance(): Promise<DocsInstance> {
   const outpostBinary = process.env.OUTPOST_DOCS_BIN || defaultOutpostBinary;
   const seedBinary = process.env.OUTPOST_DOCS_SEED_BIN || defaultSeedBinary;
-  const baseEnv = sanitizeInstanceEnv(process.env);
+  const docsTimeZone = process.env.OUTPOST_DOCS_TZ?.trim() || 'America/Los_Angeles';
+  const baseEnv = {
+    ...sanitizeInstanceEnv(process.env),
+    TZ: docsTimeZone,
+  };
   const configuredDataDir = process.env.OUTPOST_DOCS_DATA_DIR?.trim();
   const dataDir = configuredDataDir || await mkdtemp(join(tmpdir(), 'outpost-docs-data-'));
   if (configuredDataDir) {

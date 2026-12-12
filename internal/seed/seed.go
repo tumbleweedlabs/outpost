@@ -159,59 +159,20 @@ func Run(ctx context.Context, opts Options) (Result, error) {
 		return Result{}, err
 	}
 
-	env := make(map[string]string, len(opts.Env)+2)
-	for k, v := range opts.Env {
-		env[k] = v
-	}
-	if opts.DataDir != "" {
-		env["OUTPOST_DATA_DIR"] = opts.DataDir
-	}
-	if _, ok := env["OUTPOST_PUBLIC_URL"]; !ok {
-		env["OUTPOST_PUBLIC_URL"] = "http://127.0.0.1:8080"
-	}
-
 	var busyCount atomic.Int64
-	logSink := &busyWatchingWriter{
-		dst:       opts.LogSink,
-		busyCount: &busyCount,
-	}
-
 	started := time.Now()
 	durations := make(map[string]int64, 8)
 	var peakHeap, peakSys uint64
 	sampleMem := func() {
-		var ms runtime.MemStats
-		runtime.ReadMemStats(&ms)
-		if ms.HeapAlloc > peakHeap {
-			peakHeap = ms.HeapAlloc
-		}
-		if ms.Sys > peakSys {
-			peakSys = ms.Sys
-		}
+		sampleRuntimeMem(&peakHeap, &peakSys)
 	}
 	sampleMem()
 
-	inst, err := app.New(app.Options{
-		Env:              env,
-		TOMLPath:         opts.TOMLPath,
-		LogSink:          logSink,
-		SkipEnvBootstrap: true,
-		Argon2Params:     opts.Argon2Params,
-		// Authenticator seam lets the in-process job waiter subscribe to SSE
-		// job.updated events without mutating sessions or audit logs.
-		Authenticator: authctx.DenyAllAuthenticator{},
-		SSEBufferSize: 1024,
-	})
+	inst, lock, err := openSeedInstance("seed", opts.Env, opts.DataDir, opts.TOMLPath, opts.LogSink, opts.Argon2Params, &busyCount)
 	if err != nil {
-		return Result{}, fmt.Errorf("seed: init instance: %w", err)
+		return Result{}, err
 	}
-
 	dataDir := inst.Config().DataDir
-	lock, err := db.LockDataDir(dataDir)
-	if err != nil {
-		_ = inst.Close()
-		return Result{}, fmt.Errorf("seed: lock data dir: %w", err)
-	}
 	defer lock.Close()
 	// Close any ephemeral fake mail server AFTER inst.Close() stops IDLE connections.
 	var mailCleanup func()
@@ -401,7 +362,65 @@ type seedUser struct {
 	Username    string
 }
 
-func ensureSeedUser(ctx context.Context, inst *app.Instance, opts Options) (seedUser, bool, error) {
+func sampleRuntimeMem(peakHeap, peakSys *uint64) {
+	var ms runtime.MemStats
+	runtime.ReadMemStats(&ms)
+	if ms.HeapAlloc > *peakHeap {
+		*peakHeap = ms.HeapAlloc
+	}
+	if ms.Sys > *peakSys {
+		*peakSys = ms.Sys
+	}
+}
+
+func openSeedInstance(
+	prefix string,
+	baseEnv map[string]string,
+	dataDir, tomlPath string,
+	logDst io.Writer,
+	argon2 *app.Argon2Params,
+	busyCount *atomic.Int64,
+) (*app.Instance, io.Closer, error) {
+	env := make(map[string]string, len(baseEnv)+2)
+	for k, v := range baseEnv {
+		env[k] = v
+	}
+	if dataDir != "" {
+		env["OUTPOST_DATA_DIR"] = dataDir
+	}
+	if _, ok := env["OUTPOST_PUBLIC_URL"]; !ok {
+		env["OUTPOST_PUBLIC_URL"] = "http://127.0.0.1:8080"
+	}
+
+	logSink := &busyWatchingWriter{
+		dst:       logDst,
+		busyCount: busyCount,
+	}
+
+	inst, err := app.New(app.Options{
+		Env:              env,
+		TOMLPath:         tomlPath,
+		LogSink:          logSink,
+		SkipEnvBootstrap: true,
+		Argon2Params:     argon2,
+		// Authenticator seam lets the in-process SSE waiters subscribe to
+		// operational events without mutating sessions or audit logs.
+		Authenticator: authctx.DenyAllAuthenticator{},
+		SSEBufferSize: 1024,
+	})
+	if err != nil {
+		return nil, nil, fmt.Errorf("%s: init instance: %w", prefix, err)
+	}
+
+	lock, err := db.LockDataDir(inst.Config().DataDir)
+	if err != nil {
+		_ = inst.Close()
+		return nil, nil, fmt.Errorf("%s: lock data dir: %w", prefix, err)
+	}
+	return inst, lock, nil
+}
+
+func ensureSeedUser(ctx context.Context, inst *app.Instance, opts Options) (user seedUser, bootstrapped bool, err error) {
 	if !inst.IsInitialized(ctx) {
 		user, _, err := inst.Auth().BootstrapHeadless(ctx, auth.SetupInput{
 			Email:        opts.Email,

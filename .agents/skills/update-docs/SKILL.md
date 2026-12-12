@@ -152,7 +152,7 @@ In one plain-language chat message, present:
 2. **Summary of changes:** changed repo files, changed/new wiki pages, and screenshot counts (changed vs unchanged).
 3. **Shot-step fixes:** every change made to `web/e2e/docs/screenshots.ts` (if any).
 4. **Page deletion questions:** every redundant wiki page question from `$work/questions.json` (if any).
-5. **Non-docs PR decision (when `non_docs_repo_files` is non-empty):** flag that `web/e2e/docs/...` is a test file outside `AGENTS.md`'s straight-to-`main` docs list, and ask whether to open a PR / land on the open `fixes/*` branch for those edits (while pushing docs straight to `main`) or push them directly to `main`.
+5. **Non-docs PR decision (when `non_docs_repo_files` is non-empty):** flag that `web/e2e/docs/...` is a test file outside `AGENTS.md`'s straight-to-`main` docs list, and ask whether to land those edits on the open `fixes/<version>` branch (default per `AGENTS.md`, while pushing docs straight to `main`), open a dedicated PR, or push them directly to `main`.
 6. **Go-ahead prompt:** ask the user to confirm before pushing anything.
 
 Stop here and wait for the user's reply.
@@ -176,7 +176,7 @@ Run this step **only** after the user explicitly approves pushing. If the user a
      ```
      (If a retry merge pulled an unrelated non-docs commit onto `main`, `--only-if-docs-since` leaves the marker at `<target_sha>` so the next run picks up that commit.)
 3. **Land test / shot-list changes (`web/e2e/docs/`), if any:**
-   - If the user chose a PR or the open `fixes/*` branch: keep `web/e2e/docs/` out of the straight-to-`main` commit, cut a branch from `origin/main` (or land onto the open `fixes/*` branch per `docs/agents/landing.md`), run `npm --prefix "$work/repo/web" run typecheck`, `npm --prefix "$work/repo/web" test -- e2e/docs/docs-screenshots.test.ts`, and `make -C "$work/repo" check-new-tests`, and open the PR / push as chosen.
+   - Default (open `fixes/<version>` branch per `AGENTS.md` and `docs/agents/landing.md#fixes-branch`), or a dedicated PR if the user asked for one: keep `web/e2e/docs/` out of the straight-to-`main` commit, build on a ticket branch from `origin/fixes/<version>` (or `origin/main` if the user explicitly asked for a standalone PR), run `npm --prefix "$work/repo/web" run typecheck`, `npm --prefix "$work/repo/web" test -- e2e/docs/docs-screenshots.test.ts`, and `make -C "$work/repo" check-new-tests`, and land as chosen.
    - Push `web/e2e/docs/` directly to `main` only if the user explicitly asked for a direct push by name (`AGENTS.md`).
 4. **Commit and push the wiki:** If `$work/wiki` has changes (`git -C "$work/wiki" status --porcelain`), commit (per `AGENTS.md`) and push:
    ```sh
