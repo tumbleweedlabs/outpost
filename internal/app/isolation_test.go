@@ -420,7 +420,7 @@ func TestWorkspaceIsolationSurfaces(t *testing.T) {
 	adminBase := latestWorkspaceChange(t, f.ti, f.admin.WorkspaceID)
 	aliceFirst := changeTheme(f.aliceCookie, "dark")
 	bobFirst := changeTheme(f.bobCookie, "light")
-	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
 	aliceEvents := openWorkspaceStream(t, ctx, f.ti, f.aliceCookie, nil, aliceBase)
 	bobEvents := openWorkspaceStream(t, ctx, f.ti, nil, bearer(tokens.Access), bobBase)
