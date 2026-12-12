@@ -1,5 +1,5 @@
 OPENAPI := api/openapi.json
-BASE ?= origin/master
+BASE ?= origin/main
 GO_LICENSES := Apache-2.0,BSD-2-Clause,BSD-3-Clause,ISC,MIT,MPL-2.0
 
 .PHONY: generate-openapi check-openapi generate-config-docs check-config-docs oasdiff

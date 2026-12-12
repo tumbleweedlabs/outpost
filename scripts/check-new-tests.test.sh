@@ -50,13 +50,13 @@ commit() {
     git commit -q -m "$1"
 }
 
-# A Go module whose master holds pkg/a_test.go with a helper, TestMain and
+# A Go module whose main holds pkg/a_test.go with a helper, TestMain and
 # three tests, with `branch` checked out from there.
 new_repo() {
     t="$scratch/$current"
     mkdir -p "$t/pkg" "$t/web/e2e"
     cd "$t"
-    git init -q -b master
+    git init -q -b main
     git config user.email test@example.test
     git config user.name Test
     git config commit.gpgsign false
@@ -133,16 +133,16 @@ test_nothing_changed() {
     new_repo
     echo "# notes" >README.md
     commit docs
-    out=$("$script" master)
-    assert_contains "$out" "no Go tests or Chromium scenarios changed since master"
-    assert_eq "$("$script" --list master)" "$out"
+    out=$("$script" main)
+    assert_contains "$out" "no Go tests or Chromium scenarios changed since main"
+    assert_eq "$("$script" --list main)" "$out"
 }
 
 test_lists_only_changed_test() {
     new_repo
     edit 's/t.Fatal("two")/t.Fatalf("two: %d", Double(2))/' pkg/a_test.go
     commit change
-    assert_eq "$("$script" --list master)" "go ./pkg TestTwo"
+    assert_eq "$("$script" --list main)" "go ./pkg TestTwo"
 }
 
 test_includes_uncommitted_and_untracked() {
@@ -150,7 +150,7 @@ test_includes_uncommitted_and_untracked() {
     edit 's/t.Fatal("one")/t.Fatal("first")/' pkg/a_test.go
     mkdir -p other
     printf 'package other\n\nimport "testing"\n\nfunc TestNew(t *testing.T) {}\n\nfunc Test_under(t *testing.T) {}\n\nfunc Testlower(t *testing.T) {}\n' >other/new_test.go
-    assert_eq "$("$script" --list master)" "go ./other TestNew Test_under
+    assert_eq "$("$script" --list main)" "go ./other TestNew Test_under
 go ./pkg TestOne"
 }
 
@@ -160,7 +160,7 @@ test_deletion_inside_and_whole_test() {
     # BSD sed has no \t escape, so the closing brace pattern gets a real tab.
     edit '/if helper() != 1 {/,/^'$'\t''}$/d; /^func TestThree/,/^}$/d' pkg/a_test.go
     commit delete
-    assert_eq "$("$script" --list master)" "go ./pkg TestTwo"
+    assert_eq "$("$script" --list main)" "go ./pkg TestTwo"
 }
 
 test_ignores_helpers_testmain_and_testdata() {
@@ -169,7 +169,7 @@ test_ignores_helpers_testmain_and_testdata() {
     mkdir -p pkg/testdata
     printf 'package x\n\nimport "testing"\n\nfunc TestFixture(t *testing.T) {}\n' >pkg/testdata/x_test.go
     commit helpers
-    out=$("$script" --list master)
+    out=$("$script" --list main)
     assert_contains "$out" "no Go tests or Chromium scenarios changed"
 }
 
@@ -178,18 +178,18 @@ test_lists_changed_e2e() {
     echo "test('more', () => {});" >>web/e2e/smoke.e2e.ts
     echo "export const x = 1;" >web/e2e/helper.ts
     commit e2e
-    assert_eq "$("$script" --list master)" "e2e web/e2e/smoke.e2e.ts"
+    assert_eq "$("$script" --list main)" "e2e web/e2e/smoke.e2e.ts"
 }
 
 test_uses_merge_base() {
     new_repo
-    git checkout -q master
+    git checkout -q main
     edit 's/t.Fatal("three")/t.Fatal("3")/' pkg/a_test.go
-    commit master-moves
+    commit main-moves
     git checkout -q branch
     edit 's/t.Fatal("one")/t.Fatal("1")/' pkg/a_test.go
     commit branch-change
-    assert_eq "$("$script" --list master)" "go ./pkg TestOne"
+    assert_eq "$("$script" --list main)" "go ./pkg TestOne"
 }
 
 test_catches_state_leaking_test() {
@@ -210,7 +210,7 @@ func TestAssumesFreshState(t *testing.T) {
 }
 EOF2
     commit state
-    if out=$("$script" master 2>&1); then
+    if out=$("$script" main 2>&1); then
         fail "expected a state-leaking test to fail; got: $out"
     fi
     assert_contains "$out" "FAIL  ./pkg  TestAssumesFreshState"
@@ -224,7 +224,7 @@ test_passes_stable_test() {
     new_repo
     edit 's/t.Fatal("two")/t.Fatal("2")/' pkg/a_test.go
     commit stable
-    out=$("$script" master 2>&1)
+    out=$("$script" main 2>&1)
     assert_contains "$out" "PASS  ./pkg  TestTwo  (and under load: 4 copies, GOMAXPROCS=2, every core busy)"
     assert_contains "$out" "Result: PASS (1 of 1 runs passed)"
 }
@@ -250,7 +250,7 @@ func TestNeedsIdleMachine(t *testing.T) {
 func TestFineAnywhere(t *testing.T) {}
 EOF2
     commit load
-    if out=$(GOMAXPROCS=3 "$script" master 2>&1); then
+    if out=$(GOMAXPROCS=3 "$script" main 2>&1); then
         fail "expected a test that fails under load to fail the check; got: $out"
     fi
     assert_contains "$out" "FAIL  ./pkg  TestFineAnywhere TestNeedsIdleMachine  (under load; passed on an idle machine)"
@@ -268,7 +268,7 @@ test_names_changed_test_that_did_not_run() {
     printf '//go:build nosuchtag\n\npackage pkg\n\nimport "testing"\n\nfunc TestElsewhere(t *testing.T) {}\n' >pkg/elsewhere_test.go
     printf 'package pkg\n\nimport "testing"\n\nfunc TestHere(t *testing.T) {}\n' >pkg/here_test.go
     commit mixed
-    out=$("$script" master 2>&1)
+    out=$("$script" main 2>&1)
     assert_contains "$out" "PASS  ./pkg  TestElsewhere TestHere"
     assert_contains "$out" "      did not run on $(go env GOOS): TestElsewhere  (check build constraints)"
 }
@@ -293,14 +293,14 @@ test_reruns_changed_e2e_under_load() {
     echo "test('more', () => {});" >>web/e2e/smoke.e2e.ts
     commit e2e
     stub_browser_tools
-    out=$(CI='' PATH="$t/bin:$PATH" "$script" master 2>&1)
+    out=$(CI='' PATH="$t/bin:$PATH" "$script" main 2>&1)
     assert_eq "$(cat "$t/npm.calls")" "CI= --prefix web run test:e2e -- --repeat-each=3 e2e/smoke.e2e.ts
 CI=1 --prefix web run test:e2e -- --repeat-each=3 e2e/smoke.e2e.ts"
     assert_contains "$out" "PASS  web/e2e/smoke.e2e.ts  (--repeat-each=3, and under load with CI's timeouts)"
     assert_contains "$out" "Result: PASS (1 of 1 runs passed)"
 
     : >"$t/fail-loaded"
-    if out=$(CI='' PATH="$t/bin:$PATH" "$script" master 2>&1); then
+    if out=$(CI='' PATH="$t/bin:$PATH" "$script" main 2>&1); then
         fail "expected a scenario that fails under load to fail the check; got: $out"
     fi
     assert_contains "$out" "FAIL  web/e2e/smoke.e2e.ts  (under load; passed on an idle machine)"
@@ -328,7 +328,7 @@ test_reports_test_that_cannot_run_here() {
     # A build constraint keeps the file out of this platform's build.
     printf '//go:build nosuchtag\n\npackage pkg\n\nimport "testing"\n\nfunc TestElsewhere(t *testing.T) {}\n' >pkg/elsewhere_test.go
     commit tagged
-    out=$("$script" master 2>&1)
+    out=$("$script" main 2>&1)
     assert_contains "$out" "NONE  ./pkg  TestElsewhere  (no test ran on"
     assert_contains "$out" "Result: PASS (0 of 1 runs passed, 1 ran no test)"
 }

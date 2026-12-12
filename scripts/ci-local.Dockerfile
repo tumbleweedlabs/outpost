@@ -43,7 +43,7 @@ RUN npx -y "playwright@${PLAYWRIGHT_VERSION}" install --with-deps --only-shell c
 
 RUN git config --system user.name ci-local \
     && git config --system user.email ci-local@localhost \
-    && git config --system init.defaultBranch master \
+    && git config --system init.defaultBranch main \
     && git config --system --add safe.directory '*'
 
 # The jobs run as an ordinary user, as on GitHub's runners: as root, the
