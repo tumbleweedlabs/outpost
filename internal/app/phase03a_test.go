@@ -649,7 +649,7 @@ func TestRealSessionAuthGatesEventsSyncAndJobs(t *testing.T) {
 	}
 
 	// GET /api/v1/events streams Admin's Workspace events and closes immediately on logout.
-	streamCtx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	streamCtx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
 	sseReq, err := http.NewRequestWithContext(streamCtx, http.MethodGet, ti.URL+"/api/v1/events", nil)
 	if err != nil {

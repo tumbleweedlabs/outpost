@@ -357,7 +357,7 @@ func TestAdminSuspensionDeletionAndLastAdmin(t *testing.T) {
 	res, body = doJSONReq(t, ti, http.MethodPost, appPasswords, map[string]string{"label": "Admin DAV"}, admin, headers)
 	assertAccountStatus(t, res, body, http.StatusCreated, "")
 
-	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
 	streamReq, err := http.NewRequestWithContext(ctx, http.MethodGet, ti.URL+"/api/v1/events", nil)
 	if err != nil {

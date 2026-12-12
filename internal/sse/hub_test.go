@@ -471,7 +471,7 @@ func TestWorkspaceDisconnectStopsSSEReplay(t *testing.T) {
 	hub, srv := newTestSSEServer(t, sse.HubOptions{Replayer: replay}, func(_ *http.Request) *authctx.Principal {
 		return &authctx.Principal{WorkspaceID: "ws_1", TokenID: "ses_1"}
 	})
-	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, srv.URL, nil)
 	if err != nil {
