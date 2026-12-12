@@ -35,6 +35,7 @@ A spec is built on one shared branch and lands as one PR ([ADR-0024](docs/adr/00
 - **Docs and agent rules may go straight to `main`.** A change that touches no code, tests, workflows or build files (`AGENTS.md`, `docs/`, `GLOSSARY.md`, `CHANGELOG.md`, `README.md`) may be committed and pushed to `main` with no PR, `make ci-local` run or critic review. When GitHub rejects that push, stop and tell the user. Everything else lands through a PR, unless the user asks for a direct push by name.
 - **Migrations**: a new migration takes the next number on your base, and its number may change before it lands ([ADR-0025](docs/adr/0025-migration-numbers-are-assigned-when-a-branch-is-updated.md)). Tests refer to migrations by name (`testutil.MigrationsBefore`), never by number or filename prefix. When the branch you merged in already has your number, run `scripts/renumber-migrations <that branch>` as [the landing procedure](docs/agents/landing.md#renumber-a-migration) describes.
 - **Specs carry no `ready-for-agent` label.** Once a spec issue is split into tickets, remove `ready-for-agent` from the spec so only actionable tickets carry it.
+- **No AI attribution in commits or PRs.** Never add `Co-Authored-By` trailers or AI tool badges/footers (such as "Generated with Claude Code" or "Created in T3 Code") to commit messages, PR descriptions, or repo files.
 
 ### Live Instance and feedback
 
