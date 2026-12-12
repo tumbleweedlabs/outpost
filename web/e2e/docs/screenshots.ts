@@ -219,14 +219,31 @@ async function setupMailCompose(page: Page): Promise<void> {
   await expect(sheet).toBeVisible();
   const toInput = sheet.getByLabel('To', { exact: true });
   await toInput.fill('elena@northwind.example');
-  await toInput.press('Enter');
-  await expect(sheet.getByRole('list', { name: 'To recipients', exact: true })).toContainText('elena@northwind.example');
+  // Wait for contact autocomplete and pick the suggestion deterministically so
+  // Enter never races between raw address text and the formatted contact chip.
+  const suggestion = sheet.getByRole('option', { name: /elena@northwind\.example/i }).first();
+  await expect(suggestion).toBeVisible();
+  await suggestion.click();
+  await expect(sheet.getByRole('list', { name: 'To recipients', exact: true }))
+    .toContainText('Elena Rostova <elena@northwind.example>');
   const editor = sheet.locator('[contenteditable="true"], textarea').first();
   await expect(editor).toBeVisible();
   await editor.click();
-  await editor.fill(
-    'Hi Elena — Sam just sent over the updated four-day Kyoto walking map. Are we still on for coffee tomorrow morning?',
-  );
+  const bodyText =
+    'Hi Elena — Sam just sent over the updated four-day Kyoto walking map. Are we still on for coffee tomorrow morning?';
+  // Wait on the draft save response carrying this body so an earlier
+  // recipient-only autosave cannot let the "Saved" check pass prematurely.
+  const draftSave = page.waitForResponse((response) => {
+    const req = response.request();
+    const method = req.method();
+    if (method !== 'POST' && method !== 'PUT') return false;
+    if (!new URL(response.url()).pathname.startsWith('/api/v1/mail/drafts')) return false;
+    const postData = req.postData() ?? '';
+    return response.ok() && postData.includes('four-day Kyoto walking map');
+  });
+  await editor.fill(bodyText);
+  await draftSave;
+  await expect(sheet.locator('.compose-status')).toHaveText('Saved');
   // Blur editor so there is no blinking text caret in the screenshot.
   await page.evaluate(() => {
     if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
