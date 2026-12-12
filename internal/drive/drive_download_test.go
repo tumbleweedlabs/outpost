@@ -26,7 +26,7 @@ import (
 
 func TestDriveDownloadsStreamLiveFileRanges(t *testing.T) {
 	t.Parallel()
-	f := newDriveFixture(t)
+	f := newSingleUserDriveFixture(t)
 	const name = "résumé\r\n.html"
 	const original = "<script>x</script>"
 	item := seedDownloadFile(t, f, name, original)
@@ -243,7 +243,7 @@ func TestDriveDownloadsStreamFoldersAndSelections(t *testing.T) {
 
 func TestDriveDownloadsNamedFolderCanBeOnlyRootItem(t *testing.T) {
 	t.Parallel()
-	f := newDriveFixture(t)
+	f := newSingleUserDriveFixture(t)
 	root := f.TI.WorkspaceStoragePath(t, f.Alice.WorkspaceID)
 	apiclient.WriteFixtureFile(t, filepath.Join(root, "Notes", "Welcome.md"), []byte("# Welcome"))
 	scanDriveDownloads(t, f.TI)
@@ -299,7 +299,7 @@ func TestDriveDownloadsEnforceConfiguredArchiveBounds(t *testing.T) {
 
 func TestDriveDownloadsAbortHTTPWhenAnArchiveEntryChanges(t *testing.T) {
 	t.Parallel()
-	f := newDriveFixture(t)
+	f := newSingleUserDriveFixture(t)
 	root := f.TI.WorkspaceStoragePath(t, f.Alice.WorkspaceID)
 	// The first file's compressed bytes exceed the loopback socket buffers.
 	// With the client paused after the header, the second file cannot have

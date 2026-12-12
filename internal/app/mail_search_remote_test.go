@@ -77,8 +77,12 @@ func TestMailSearchRemoteHydratesOlderMailHTTP(t *testing.T) {
 	wsID, _ := lookupWorkspaceForMailAccount(t, f, acct.ID)
 
 	// Reaches the server after the sync: Outpost has no row for it yet.
+	// Include Authentication-Results so remote-search hydration also proves trusted auth extraction.
 	uidLate := deliverSeed(t, fakeAcct, "Archive", fakemail.SeedMessage{
 		From: "Samira <samira@studio.example>", Subject: "Late arrival", Body: "Filed straight to basecamp archive.", Date: localCopyOld,
+		Headers: map[string]string{
+			"Authentication-Results": "mx.example.test; dmarc=pass header.from=studio.example; bimi=pass header.d=studio.example header.selector=remotesel",
+		},
 	})
 
 	assertSearchSubjects(t, f, f.aliceCookie, "basecamp", "Recent plan")
@@ -104,6 +108,15 @@ func TestMailSearchRemoteHydratesOlderMailHTTP(t *testing.T) {
 		}
 		if row := localCopyMessageRow(t, f, msg.ID); !row.bodyFetched || row.sha == "" {
 			t.Fatalf("%q = %+v, want its body stored", subject, row)
+		}
+		if subject == "Late arrival" {
+			var dmarcPass int64
+			var selector string
+			if err := f.ti.DB.Reader().QueryRowContext(t.Context(),
+				`SELECT auth_dmarc_pass, auth_bimi_selector FROM mail_messages WHERE id = ?`, msg.ID,
+			).Scan(&dmarcPass, &selector); err != nil || dmarcPass != 1 || selector != "remotesel" {
+				t.Fatalf("remote-hydrated auth results = (%d, %q, %v), want (1, remotesel, nil)", dmarcPass, selector, err)
+			}
 		}
 	}
 

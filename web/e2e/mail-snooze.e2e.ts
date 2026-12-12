@@ -1,5 +1,7 @@
 import { admin, connectLocalBridgeMailAccount, expect, hoursAgo, post, setPreferences, test, type FakeMailServer } from './instance';
 
+test.use({ preSeedAdmin: true });
+
 /** Whether the fake server holds a message at uid in mailbox. */
 async function serverHas(fakeMail: FakeMailServer, mailbox: string, uid: number): Promise<boolean> {
   try {

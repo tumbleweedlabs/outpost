@@ -410,10 +410,11 @@ port = 587
 	}
 }
 
-func TestAdminSMTPOutboundPolicyBlocksPrivateHostAndUntrustedCert(t *testing.T) {
+func TestAdminSMTPOutboundPolicyBlocksPrivateHost(t *testing.T) {
 	t.Parallel()
 
-	// 1. DNS name resolving to a private RFC 1918 IP is blocked by outbound.Policy.
+	// DNS name resolving to a private RFC 1918 IP is blocked by outbound.Policy.
+	// Untrusted TLS verification is covered at unit layer in internal/mailer/mailer_test.go.
 	privateNet := outbound.Network{
 		LookupIP: func(_ context.Context, _, host string) ([]netip.Addr, error) {
 			if strings.EqualFold(strings.TrimSuffix(host, "."), "relay.internal.example") {
@@ -442,29 +443,5 @@ func TestAdminSMTPOutboundPolicyBlocksPrivateHostAndUntrustedCert(t *testing.T) 
 	testRes := decodeIsolation[httpapi.SMTPTestEmailResult](t, body)
 	if testRes.OK || !strings.Contains(testRes.Error, "outbound policy") {
 		t.Fatalf("expected outbound policy block, got %+v", testRes)
-	}
-
-	// 2. Untrusted TLS certificate is rejected.
-	fake, err := fakemail.Start(fakemail.Options{Hostnames: []string{"smtp.example.test"}})
-	if err != nil {
-		t.Fatalf("fakemail.Start: %v", err)
-	}
-	t.Cleanup(func() { _ = fake.Close() })
-
-	fUntrusted := newIsolationFixture(t, testutil.WithProviderNetwork(fake.ProviderNetwork(false, "smtp.example.test")))
-	untrustedHeaders := sameOriginHeaders(fUntrusted.ti)
-	resp, body = doJSONReq(t, fUntrusted.ti, http.MethodPatch, adminSMTPPath, map[string]any{
-		"host":         "smtp.example.test",
-		"port":         465,
-		"security":     "tls",
-		"from_address": "outpost@example.test",
-	}, fUntrusted.adminCookie, untrustedHeaders)
-	assertAccountStatus(t, resp, body, http.StatusOK, "")
-
-	resp, body = doJSONReq(t, fUntrusted.ti, http.MethodPost, adminSMTPPath+"/test", nil, fUntrusted.adminCookie, untrustedHeaders)
-	assertAccountStatus(t, resp, body, http.StatusOK, "")
-	testRes = decodeIsolation[httpapi.SMTPTestEmailResult](t, body)
-	if testRes.OK || !strings.Contains(testRes.Error, "TLS certificate") {
-		t.Fatalf("expected TLS verification failure, got %+v", testRes)
 	}
 }

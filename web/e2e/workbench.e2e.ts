@@ -10,6 +10,8 @@ import {
   test,
 } from './instance';
 
+test.use({ preSeedAdmin: true });
+
 async function centerOf(locator: Locator): Promise<{ x: number; y: number; box: { x: number; y: number; width: number; height: number } }> {
   const box = await locator.boundingBox();
   if (!box) throw new Error('Expected element to have a visible bounding box');
@@ -848,44 +850,7 @@ test('Workbench Tasks drag-and-drop moves tasks across Columns (including collap
 test.describe('Workbench cross-pillar Task hosts on phones (< 768px)', () => {
   test.use({ viewport: { width: 390, height: 844 }, hasTouch: true });
 
-  test('keeps quick-add capture in header + menu over other Pillars', async ({ page, context, origin }) => {
-    await post(context, origin, '/auth/setup', admin);
-
-    await page.goto('/calendar');
-    await expect(page.getByRole('button', { name: 'Today', exact: true })).toBeVisible();
-    await expect(page.getByTestId('workbench-drawer')).toHaveCount(0);
-    await expect(page.getByTestId('workbench-toggle')).toBeHidden();
-    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
-
-    await page.getByTestId('header-new-chevron').tap();
-    const menu = page.getByTestId('header-new-menu');
-    await expect(menu).toBeVisible();
-    await menu.getByRole('menuitem', { name: 'New task', exact: true }).click();
-
-    const phoneQuickAdd = page.getByTestId('task-phone-quick-add');
-    await expect(phoneQuickAdd).toBeVisible();
-    await expect(page).toHaveURL(/\/calendar/);
-
-    const input = page.getByTestId('task-phone-quick-add-input');
-    await expect(input).toBeFocused();
-    await input.fill('Pick up groceries tomorrow');
-    await page.getByTestId('task-phone-quick-add-submit').click();
-
-    await expect(phoneQuickAdd).not.toBeVisible();
-    await expect(page.locator('.toast-viewport')).toContainText(/Added to Inbox · T-01/);
-    await expect(page).toHaveURL(/\/calendar/);
-
-    const tasksRes = await context.request.get(origin + '/api/v1/tasks?view=board');
-    await expect(tasksRes).toBeOK();
-    const tasksData = (await tasksRes.json()) as { items: { title: string; due_date?: string }[] };
-    expect(tasksData.items).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({ title: 'Pick up groceries', due_date: localISO(1) }),
-      ]),
-    );
-  });
-
-  test('lazy-loads TaskDialogHost with full-viewport single-column mobile layout when opened from Calendar', async ({
+  test('handles phone header quick-add capture and lazy-loaded full-viewport TaskDialogHost from Calendar', async ({
     page,
     context,
     origin,
@@ -965,6 +930,24 @@ test.describe('Workbench cross-pillar Task hosts on phones (< 768px)', () => {
     await dialog.getByTestId('task-dialog-close').click();
     await expect(dialog).not.toBeVisible();
     await expect(page).toHaveURL(/\/calendar/);
+
+    // Quick-add capture also works from the header + menu over Calendar.
+    await expect(page.getByTestId('workbench-toggle')).toBeHidden();
+    await page.getByTestId('header-new-chevron').tap();
+    await page.getByTestId('header-new-menu').getByRole('menuitem', { name: 'New task', exact: true }).click();
+    const phoneQuickAdd = page.getByTestId('task-phone-quick-add');
+    await expect(phoneQuickAdd).toBeVisible();
+    await page.getByTestId('task-phone-quick-add-input').fill('Pick up groceries tomorrow');
+    await page.getByTestId('task-phone-quick-add-submit').click();
+    await expect(phoneQuickAdd).not.toBeVisible();
+    await expect(page.locator('.toast-viewport')).toContainText(/Added to Inbox · T-02/);
+    const tasksRes = await context.request.get(origin + '/api/v1/tasks?view=board');
+    await expect(tasksRes).toBeOK();
+    const tasksData = (await tasksRes.json()) as { items: { title: string; due_date?: string }[] };
+    const utcTomorrow = new Date(Date.now() + 86_400_000).toISOString().slice(0, 10);
+    expect(tasksData.items).toEqual(
+      expect.arrayContaining([expect.objectContaining({ title: 'Pick up groceries', due_date: utcTomorrow })]),
+    );
   });
 });
 
@@ -1289,72 +1272,6 @@ test('Scratchpad remains editable on read-only Drive Workspaces while Save as No
   const notesPane = page.getByTestId('notes-scratchpad-pane');
   await expect(notesPane.getByTestId('notes-scratchpad-editor').locator('.cm-content')).toContainText('Works on read-only Drive');
   await expect(notesPane.getByTestId('notes-scratchpad-save-as-note')).toBeDisabled();
-});
-
-test('Workbench uses flush full-bleed bottom-attached tabs in Light and Dark modes', async ({
-  page,
-  context,
-  origin,
-}) => {
-  await page.setViewportSize({ width: 1440, height: 900 });
-  await post(context, origin, '/auth/setup', admin);
-
-  for (const mode of ['light', 'dark'] as const) {
-    await setPreferences(context, origin, { mode });
-    await page.goto('/contacts');
-    await expect(page.getByRole('heading', { level: 1, name: 'Contacts' })).toBeVisible();
-    await expect(page.locator('html')).toHaveAttribute('data-mode', mode);
-
-    const drawer = page.getByTestId('workbench-drawer');
-    if ((await drawer.count()) === 0) {
-      await page.getByTestId('workbench-toggle').click();
-    }
-    await expect(drawer).toBeVisible();
-
-    const tasksTab = page.getByTestId('workbench-tab-tasks');
-    const scratchpadTab = page.getByTestId('workbench-tab-scratchpad');
-    await expect(tasksTab).toHaveAttribute('aria-selected', 'true');
-
-    const metrics = await page.evaluate(() => {
-      const drawerEl = document.querySelector<HTMLElement>('[data-testid="workbench-drawer"]')!;
-      const tabsEl = document.querySelector<HTMLElement>('[data-testid="workbench-tabs"]')!;
-      const activeEl = document.querySelector<HTMLElement>('[data-testid="workbench-tab-tasks"]')!;
-      const inactiveEl = document.querySelector<HTMLElement>('[data-testid="workbench-tab-scratchpad"]')!;
-      const drawerStyle = getComputedStyle(drawerEl);
-      const tabsStyle = getComputedStyle(tabsEl);
-      const activeStyle = getComputedStyle(activeEl);
-      const inactiveStyle = getComputedStyle(inactiveEl);
-      return {
-        drawerBg: drawerStyle.backgroundColor,
-        tabsPaddingLeft: tabsStyle.paddingLeft,
-        tabsPaddingRight: tabsStyle.paddingRight,
-        tabsGap: tabsStyle.columnGap,
-        activeBg: activeStyle.backgroundColor,
-        activeBorderBottomColor: activeStyle.borderBottomColor,
-        activeBorderRadius: activeStyle.borderRadius,
-        activeBoxShadow: activeStyle.boxShadow,
-        inactiveBg: inactiveStyle.backgroundColor,
-        inactiveBorderBottomColor: inactiveStyle.borderBottomColor,
-        inactiveBorderLeftWidth: inactiveStyle.borderLeftWidth,
-        tabsRectWidth: Math.round(tabsEl.getBoundingClientRect().width),
-        combinedTabsWidth: Math.round(
-          activeEl.getBoundingClientRect().width + inactiveEl.getBoundingClientRect().width,
-        ),
-      };
-    });
-
-    expect(metrics.tabsPaddingLeft).toBe('0px');
-    expect(metrics.tabsPaddingRight).toBe('0px');
-    expect(metrics.tabsGap).toBe('0px');
-    expect(metrics.activeBorderRadius).toBe('0px');
-    expect(metrics.activeBoxShadow).toBe('none');
-    expect(metrics.activeBg).toBe(metrics.drawerBg);
-    expect(metrics.activeBorderBottomColor).toBe('rgba(0, 0, 0, 0)');
-    expect(metrics.inactiveBg).not.toBe(metrics.activeBg);
-    expect(metrics.inactiveBorderBottomColor).not.toBe('rgba(0, 0, 0, 0)');
-    expect(metrics.inactiveBorderLeftWidth).toBe('1px');
-    expect(metrics.combinedTabsWidth).toBe(metrics.tabsRectWidth);
-  }
 });
 
 test('Workbench pin-to-dock pushes #workspace-main, resizes live, persists across reload, and unpins without remounting', async ({

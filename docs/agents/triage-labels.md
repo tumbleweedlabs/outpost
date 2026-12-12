@@ -16,7 +16,7 @@ Edit the "Label in our tracker" column to match whatever vocabulary you actually
 
 ## Workflow labels
 
-These are not triage roles. They mark where work stands on its way to `master` (see `docs/agents/landing.md`).
+These are not triage roles. They mark where work stands on its way to `main` (see `docs/agents/landing.md`).
 
 | Label               | Goes on | Meaning                                                                                                   |
 | ------------------- | ------- | --------------------------------------------------------------------------------------------------------- |

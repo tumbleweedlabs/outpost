@@ -46,7 +46,7 @@ func mailScheduledIsolationTarget(t *testing.T, f isolationFixture) isolationTar
 // list, reschedule, send now, or turn Alice's scheduled message into a draft.
 func TestMailScheduledCrossWorkspaceIsolation(t *testing.T) {
 	t.Parallel()
-	f := newComposeFixture(t, map[string]any{"saves_sent_mail": true})
+	f := newComposeIsolationFixture(t, map[string]any{"saves_sent_mail": true})
 	d := f.createDraft(t, map[string]any{
 		"to":        []map[string]string{{"address": "carol@example.test"}},
 		"subject":   "Alice private scheduled",

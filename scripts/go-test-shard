@@ -36,9 +36,28 @@ shift 2
 readonly index=${BASH_REMATCH[1]} total=${BASH_REMATCH[2]}
 ((index <= total)) || die "slice $index is past the last of $total"
 
+# Forward any -gcflags from the caller so the -list build shares the exact
+# build cache as the execution below.
+list_flags=(-race)
+for ((i = 1; i <= $#; i++)); do
+    arg=${!i}
+    case "$arg" in
+        -gcflags=*|--gcflags=*)
+            list_flags+=("$arg")
+            ;;
+        -gcflags|--gcflags)
+            next=$((i + 1))
+            if ((next <= $#)); then
+                list_flags+=("$arg" "${!next}")
+                i=$next
+            fi
+            ;;
+    esac
+done
+
 # The list comes from a race build, the one the run uses, so the package is
 # compiled once.
-listing=$(go test -race -list '.*' "$pkg") || die "could not list the tests in $pkg"
+listing=$(go test "${list_flags[@]}" -list '.*' "$pkg") || die "could not list the tests in $pkg"
 names=$(printf '%s\n' "$listing" | grep -E '^(Test|Example|Fuzz)[^[:space:]]*$' | LC_ALL=C sort -u || true)
 [[ -n $names ]] || die "$pkg has no tests to slice"
 

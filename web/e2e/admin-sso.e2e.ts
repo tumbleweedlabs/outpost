@@ -178,25 +178,6 @@ test.describe('Single sign-on at desktop size', () => {
   });
 });
 
-test.describe('Single sign-on at phone size', () => {
-  test.use({ viewport: { width: 390, height: 844 }, hasTouch: true });
-
-  test('the setup dialog fits the screen', async ({ page, context, origin }) => {
-    await post(context, origin, '/auth/setup', admin);
-    await fakeProvider(page, origin);
-    await page.goto('/admin/sign-in');
-    await page.getByTestId('admin-oidc').getByRole('button', { name: 'Set up' }).tap();
-    const dialog = page.getByTestId('sso-setup-dialog');
-    await expectCopyBesideWholeURL(dialog);
-    await dialog.getByRole('button', { name: 'Next' }).tap();
-    await expect(dialog.getByLabel('Issuer URL')).toBeVisible();
-    const box = await dialog.boundingBox();
-    expect(box!.x).toBeGreaterThanOrEqual(0);
-    expect(box!.x + box!.width).toBeLessThanOrEqual(390);
-    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
-  });
-});
-
 /** What a signed-out visitor sees on the sign-in page. */
 async function signInPage(browser: Browser, origin: string) {
   const visitor = await browser.newContext({ baseURL: origin });

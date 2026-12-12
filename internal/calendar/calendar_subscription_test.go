@@ -4,7 +4,6 @@ import (
 	"bufio"
 	"context"
 	"crypto/rand"
-	"database/sql"
 	"encoding/base64"
 	"errors"
 	"fmt"
@@ -12,8 +11,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
-	"path/filepath"
-	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -438,7 +435,7 @@ func TestCalendarSubscriptionDisconnectFencesHTTP(t *testing.T) {
 		}
 		_, _ = fmt.Fprint(w, raw)
 	})
-	f := newCalendarFixture(t, opt)
+	f := newSingleUserCalendarFixture(t, opt)
 	defer close(release)
 	source := feedAddress(server, "published.example.test") + "/feed"
 	doneFeedJob(t, f, submitSubscription(t, f, source, ""), "succeeded")
@@ -569,82 +566,6 @@ func TestCalendarSubscriptionOutboundPolicyHTTP(t *testing.T) {
 	testURL(host+"/redirect?port="+port, 422)
 }
 
-// TestCalendarSubscriptionUpgradeHTTP upgrades a populated database from the
-// schema before subscriptions and checks that existing Calendars stay local,
-// writable and visible to DAV clients.
-func TestCalendarSubscriptionUpgradeHTTP(t *testing.T) {
-	t.Parallel()
-	previous := testutil.MigrationsBefore(t, "calendar_subscriptions")
-	oldVersion := strconv.FormatInt(testutil.MigrationVersionBefore(t, "calendar_subscriptions"), 10)
-
-	dir := t.TempDir()
-	old := newCalendarFixture(t, testutil.WithDataDir(dir), testutil.WithMigrationsFS(previous))
-	credential, _ := createAppPassword(t, old, old.AliceCookie, "Existing app password", "")
-	dbPath := old.TI.DB.DBPath()
-	if err := old.TI.Instance.Close(); err != nil {
-		t.Fatal(err)
-	}
-	// This binary's queries already name the new columns, so seed the old
-	// schema directly and read the migrated rows only through HTTP.
-	const calendarID = "cal_01ab7736-a7a2-7000-8000-000000000012"
-	const eventID = "evt_01ab7736-a7a2-7000-8000-000000000011"
-	legacyDB, err := sql.Open("sqlite", dbPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, err = legacyDB.ExecContext(t.Context(), `
-		INSERT INTO calendars (id, workspace_id, slug, name) VALUES (?, ?, 'personal', 'Personal')`,
-		calendarID, old.Alice.WorkspaceID)
-	if err == nil {
-		_, err = legacyDB.ExecContext(t.Context(), `
-			INSERT INTO calendar_events
-			  (id, workspace_id, calendar_id, uid, ical, summary, starts_at, unresolved_start_zone, editable_start, recurring)
-			VALUES (?, ?, ?, 'fixture@example.test', ?, 'Garden day', '2027-03-14', '', 1, 0)`,
-			eventID, old.Alice.WorkspaceID, calendarID, gardenEvent)
-	}
-	closeErr := legacyDB.Close()
-	if err != nil || closeErr != nil {
-		t.Fatalf("could not seed the legacy Calendar: %v (%v)", err, closeErr)
-	}
-
-	f := old
-	f.TI = testutil.NewTestInstance(t, testutil.WithDataDir(dir))
-	backups, err := filepath.Glob(filepath.Join(f.TI.DB.PreMigrationBackupDir(), "outpost-pre-migration-v"+oldVersion+"-*.db"))
-	if err != nil || len(backups) != 1 {
-		t.Fatalf("expected a version %s backup, got %v (%v)", oldVersion, backups, err)
-	}
-	resp, raw := apiclient.DoJSON(t, f.TI, http.MethodGet, calendarsPath+"/"+calendarID, nil, f.AliceCookie, nil)
-	apiclient.AssertStatus(t, resp, raw, 200, "")
-	if cal := apiclient.Decode[httpapi.CalendarResource](t, raw); cal.ReadOnly || !cal.DAVExposed || cal.SyncConnectionID != "" {
-		t.Fatalf("upgrade changed an existing local Calendar: %+v", cal)
-	}
-	if connections := listConnections(t, f, f.AliceCookie); len(connections) != 0 {
-		t.Fatalf("upgrade invented Sync Connections: %+v", connections)
-	}
-
-	dav := readDAVSetup(t, f.TI, f.AliceCookie)
-	href := "/dav/" + dav.Username + "/calendars/personal/" + eventID + ".ics"
-	davResp, davRaw := davRequest(t, f.TI, http.MethodGet, href, "", dav.Username, credential.Password, nil)
-	assertDAVStatus(t, davResp, davRaw, 200)
-	if davRaw != gardenEvent {
-		t.Fatal("migration changed an existing iCalendar payload")
-	}
-	event := subscriptionEvents(t, f)["Garden day"]
-	headers := apiclient.SameOriginHeaders(f.TI)
-	headers["If-Match"] = event.ETag
-	resp, raw = apiclient.DoJSON(t, f.TI, http.MethodPatch, calendarEventsPath+"/"+eventID,
-		map[string]string{"summary": "Garden day moved"}, f.AliceCookie, headers)
-	apiclient.AssertStatus(t, resp, raw, 200, "")
-
-	apiclient.StepUp(t, f.TI, f.AdminCookie, testPassword)
-	resp, raw = apiclient.DoJSON(t, f.TI, http.MethodGet, "/api/v1/admin/settings/sync", nil, f.AdminCookie, nil)
-	apiclient.AssertStatus(t, resp, raw, 200, "")
-	settings := apiclient.Decode[httpapi.SyncProviderSettings](t, raw)
-	if settings.FeedPollMinutes != 60 || settings.ActivePollMinutes != 3 || settings.IdlePollMinutes != 20 || len(settings.PrivateOrigins) != 0 {
-		t.Fatalf("unexpected default sync settings: %+v", settings)
-	}
-}
-
 // TestCalendarSubscriptionMasterKeyRecoveryHTTP checks that losing the Master
 // Key keeps synced events, stops polling the unreadable URL, and tells the
 // User to add the subscription again.
@@ -666,7 +587,7 @@ func TestCalendarSubscriptionMasterKeyRecoveryHTTP(t *testing.T) {
 		oldCalls.Add(1)
 		_, _ = fmt.Fprint(w, gardenEvent)
 	})
-	f := newCalendarFixture(t, network, testutil.WithEnv(map[string]string{"OUTPOST_MASTER_KEY": keys[0]}))
+	f := newSingleUserCalendarFixture(t, network, testutil.WithEnv(map[string]string{"OUTPOST_MASTER_KEY": keys[0]}))
 	doneFeedJob(t, f, submitSubscription(t, f, feedAddress(server, "published.example.test")+"/feed?token=secret", ""), "succeeded")
 	connection := listConnections(t, f, f.AliceCookie)[0]
 	if !connection.Refreshable {

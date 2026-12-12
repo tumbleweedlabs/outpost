@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/tumbleweedlabs/outpost/internal/db"
+	"github.com/tumbleweedlabs/outpost/internal/db/dbtest"
 	"github.com/tumbleweedlabs/outpost/internal/fts"
 )
 
@@ -16,14 +17,7 @@ func TestReindexTasksSearch(t *testing.T) {
 		t.Fatal("expected error for nil store")
 	}
 
-	store, err := db.Open(ctx, db.OpenOptions{DataDir: t.TempDir()})
-	if err != nil {
-		t.Fatalf("db.Open: %v", err)
-	}
-	defer store.Close()
-	if err := store.Migrate(ctx); err != nil {
-		t.Fatalf("store.Migrate: %v", err)
-	}
+	store := dbtest.Open(t, db.OpenOptions{DataDir: t.TempDir()})
 
 	// Fails loudly when no task description converter is registered.
 	db.RegisterTaskDescriptionPlainText(nil)
@@ -193,14 +187,7 @@ func TestReindexTasksSearch(t *testing.T) {
 func TestReindexCalendarAndContactsTrashSearch(t *testing.T) {
 	ctx := t.Context()
 
-	store, err := db.Open(ctx, db.OpenOptions{DataDir: t.TempDir()})
-	if err != nil {
-		t.Fatalf("db.Open: %v", err)
-	}
-	defer store.Close()
-	if err := store.Migrate(ctx); err != nil {
-		t.Fatalf("store.Migrate: %v", err)
-	}
+	store := dbtest.Open(t, db.OpenOptions{DataDir: t.TempDir()})
 
 	prevCal := db.RegisterCalendarSearchDocuments(func(raw string) (string, error) {
 		return `[{"Source":"","Start":"2027-03-16T09:00:00Z","Summary":"Trashed Standup","Location":"Room 4","Attendees":"","Description":"Agenda notes"}]`, nil

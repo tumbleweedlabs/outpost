@@ -3,7 +3,6 @@ package testutil
 import (
 	"context"
 	"database/sql"
-	"errors"
 	"fmt"
 	"io/fs"
 	"os"
@@ -156,6 +155,16 @@ type startupColumn struct {
 	columnFrom string
 }
 
+type colVersion struct {
+	col     startupColumn
+	version int64
+}
+
+type tableVersion struct {
+	table   startupTable
+	version int64
+}
+
 // lendStartupColumns makes the database in dataDir fit for today's Instance
 // to start on the migrations in fsys. For an older schema it applies the
 // migrations and lends the startup columns and tables. For the full schema it
@@ -171,23 +180,100 @@ func lendStartupColumns(t testing.TB, dataDir string, fsys fs.FS, clk clock.Cloc
 		// reports what is wrong with it.
 		return
 	}
+
+	var (
+		takeBackCols   []colVersion
+		lendCols       []startupColumn
+		takeBackTables []tableVersion
+		lendTables     []startupTable
+	)
 	for _, col := range startupColumns {
 		if version, ok := stems[col.columnFrom]; ok {
-			takeBackColumn(t, dataDir, col, version)
+			takeBackCols = append(takeBackCols, colVersion{col: col, version: version})
 		} else if _, ok := stems[col.tableFrom]; ok {
-			lendColumn(t, dataDir, fsys, clk, col)
+			lendCols = append(lendCols, col)
 		}
 	}
 	for _, table := range startupTables {
 		if version, ok := stems[table.from]; ok {
-			takeBackTable(t, dataDir, table, version)
+			takeBackTables = append(takeBackTables, tableVersion{table: table, version: version})
 		} else {
-			lendTable(t, dataDir, fsys, clk, table)
+			lendTables = append(lendTables, table)
+		}
+	}
+
+	if len(takeBackCols) > 0 || len(takeBackTables) > 0 {
+		path := filepath.Join(dataDir, "outpost.db")
+		if _, err := os.Stat(path); err == nil {
+			takeBackAll(t, path, takeBackCols, takeBackTables)
+		}
+	}
+
+	if len(lendCols) > 0 || len(lendTables) > 0 {
+		lendAll(t, dataDir, fsys, clk, lendCols, lendTables)
+	}
+}
+
+func takeBackAll(t testing.TB, dbPath string, cols []colVersion, tables []tableVersion) {
+	t.Helper()
+	ctx := context.Background()
+	conn, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		return // The Instance reports it.
+	}
+	defer func() { _ = conn.Close() }()
+
+	// Query applied versions once instead of opening SQLite per column/table.
+	rows, err := conn.QueryContext(ctx, "SELECT version_id FROM goose_db_version WHERE is_applied = 1")
+	if err != nil {
+		return // No goose_db_version yet, or unreadable DB.
+	}
+	applied := make(map[int64]bool)
+	for rows.Next() {
+		var v int64
+		if err := rows.Scan(&v); err != nil {
+			_ = rows.Close()
+			t.Fatalf("testutil: scan applied migration version: %v", err)
+		}
+		applied[v] = true
+	}
+	_ = rows.Close()
+
+	for _, item := range cols {
+		if applied[item.version] {
+			continue // The real migration added the column.
+		}
+		has, err := hasColumn(ctx, conn, item.col)
+		if err != nil || !has {
+			continue
+		}
+		if _, err := conn.ExecContext(ctx, fmt.Sprintf("ALTER TABLE %s DROP COLUMN %s", item.col.table, item.col.column)); err != nil {
+			t.Fatalf("testutil: take back %s.%s before the upgrade: %v", item.col.table, item.col.column, err)
+		}
+	}
+
+	for _, item := range tables {
+		if applied[item.version] {
+			continue // The real migration created the table.
+		}
+		var exists int
+		if err := conn.QueryRowContext(ctx,
+			"SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ?", item.table.table,
+		).Scan(&exists); err != nil || exists == 0 {
+			continue
+		}
+		if item.table.resourceType != "" {
+			if _, err := conn.ExecContext(ctx, "DELETE FROM workspace_changes WHERE resource_type = ?", item.table.resourceType); err != nil {
+				t.Fatalf("testutil: take back the %s changes before the upgrade: %v", item.table.resourceType, err)
+			}
+		}
+		if _, err := conn.ExecContext(ctx, "DROP TABLE "+item.table.table); err != nil {
+			t.Fatalf("testutil: take back %s before the upgrade: %v", item.table.table, err)
 		}
 	}
 }
 
-func lendTable(t testing.TB, dataDir string, fsys fs.FS, clk clock.Clock, table startupTable) {
+func lendAll(t testing.TB, dataDir string, fsys fs.FS, clk clock.Clock, cols []startupColumn, tables []startupTable) {
 	t.Helper()
 	ctx := context.Background()
 	store, err := db.Open(ctx, db.OpenOptions{DataDir: dataDir, MigrationsFS: fsys, Clock: clk})
@@ -195,103 +281,29 @@ func lendTable(t testing.TB, dataDir string, fsys fs.FS, clk clock.Clock, table 
 		return // The Instance reports it.
 	}
 	defer func() { _ = store.Close() }()
-	// As in lendColumn: the Instance would run these migrations at start.
+	// The Instance would run these migrations at start. Running them once here
+	// writes the same pre-migration backup and leaves it nothing to do.
 	if err := store.Migrate(ctx); err != nil {
 		return // A test of a failing migration: the Instance reports it.
 	}
-	ddl := fmt.Sprintf("CREATE TABLE IF NOT EXISTS %s %s", table.table, table.definition)
-	if _, err := store.Writer().ExecContext(ctx, ddl); err != nil {
-		t.Fatalf("testutil: lend %s to the older schema: %v", table.table, err)
-	}
-}
-
-// takeBackTable drops table when the database has it on loan: the table is
-// there, and the migration that creates it (version) has not run.
-func takeBackTable(t testing.TB, dataDir string, table startupTable, version int64) {
-	t.Helper()
-	path := filepath.Join(dataDir, "outpost.db")
-	if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
-		return
-	}
-	ctx := context.Background()
-	conn, err := sql.Open("sqlite", path)
-	if err != nil {
-		return // The Instance reports it.
-	}
-	defer func() { _ = conn.Close() }()
-	var lent int
-	if err := conn.QueryRowContext(ctx, `
-		SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ?1
-		AND NOT EXISTS (SELECT 1 FROM goose_db_version WHERE version_id = ?2 AND is_applied = 1)`,
-		table.table, version,
-	).Scan(&lent); err != nil || lent == 0 {
-		return // No database yet, or the real migration made the table.
-	}
-	if table.resourceType != "" {
-		if _, err := conn.ExecContext(ctx, "DELETE FROM workspace_changes WHERE resource_type = ?", table.resourceType); err != nil {
-			t.Fatalf("testutil: take back the %s changes before the upgrade: %v", table.resourceType, err)
+	for _, col := range cols {
+		has, err := hasColumn(ctx, store.Writer(), col)
+		if err != nil {
+			t.Fatalf("testutil: inspect %s.%s: %v", col.table, col.column, err)
+		}
+		if has {
+			continue
+		}
+		ddl := fmt.Sprintf("ALTER TABLE %s ADD COLUMN %s %s", col.table, col.column, col.definition)
+		if _, err := store.Writer().ExecContext(ctx, ddl); err != nil {
+			t.Fatalf("testutil: lend %s.%s to the older schema: %v", col.table, col.column, err)
 		}
 	}
-	if _, err := conn.ExecContext(ctx, "DROP TABLE "+table.table); err != nil {
-		t.Fatalf("testutil: take back %s before the upgrade: %v", table.table, err)
-	}
-}
-
-func lendColumn(t testing.TB, dataDir string, fsys fs.FS, clk clock.Clock, col startupColumn) {
-	t.Helper()
-	ctx := context.Background()
-	store, err := db.Open(ctx, db.OpenOptions{DataDir: dataDir, MigrationsFS: fsys, Clock: clk})
-	if err != nil {
-		return // The Instance reports it.
-	}
-	defer func() { _ = store.Close() }()
-	// The Instance would run these migrations at start. Running them here
-	// first writes the same pre-migration backup and leaves it nothing to do.
-	if err := store.Migrate(ctx); err != nil {
-		return // A test of a failing migration: the Instance reports it.
-	}
-	has, err := hasColumn(ctx, store.Writer(), col)
-	if err != nil {
-		t.Fatalf("testutil: inspect %s.%s: %v", col.table, col.column, err)
-	}
-	if has {
-		return
-	}
-	ddl := fmt.Sprintf("ALTER TABLE %s ADD COLUMN %s %s", col.table, col.column, col.definition)
-	if _, err := store.Writer().ExecContext(ctx, ddl); err != nil {
-		t.Fatalf("testutil: lend %s.%s to the older schema: %v", col.table, col.column, err)
-	}
-}
-
-// takeBackColumn drops col when the database has it on loan: the column is
-// there, and the migration that adds it (version) has not run.
-func takeBackColumn(t testing.TB, dataDir string, col startupColumn, version int64) {
-	t.Helper()
-	path := filepath.Join(dataDir, "outpost.db")
-	if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
-		return
-	}
-	ctx := context.Background()
-	conn, err := sql.Open("sqlite", path)
-	if err != nil {
-		return // The Instance reports it.
-	}
-	defer func() { _ = conn.Close() }()
-	has, err := hasColumn(ctx, conn, col)
-	if err != nil || !has {
-		return
-	}
-	var migrated int
-	if err := conn.QueryRowContext(ctx,
-		"SELECT COUNT(*) FROM goose_db_version WHERE version_id = ? AND is_applied = 1", version,
-	).Scan(&migrated); err != nil {
-		t.Fatalf("testutil: look up migration %d: %v", version, err)
-	}
-	if migrated > 0 {
-		return // The real migration added the column.
-	}
-	if _, err := conn.ExecContext(ctx, fmt.Sprintf("ALTER TABLE %s DROP COLUMN %s", col.table, col.column)); err != nil {
-		t.Fatalf("testutil: take back %s.%s before the upgrade: %v", col.table, col.column, err)
+	for _, table := range tables {
+		ddl := fmt.Sprintf("CREATE TABLE IF NOT EXISTS %s %s", table.table, table.definition)
+		if _, err := store.Writer().ExecContext(ctx, ddl); err != nil {
+			t.Fatalf("testutil: lend %s to the older schema: %v", table.table, err)
+		}
 	}
 }
 

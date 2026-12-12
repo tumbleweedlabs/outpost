@@ -354,7 +354,7 @@ func TestMailInboxSyncPollReadAndWriteBackHTTP(t *testing.T) {
 		t.Fatalf("Deliver multipart: %v", err)
 	}
 
-	f := newIsolationFixture(t, testutil.WithProviderNetwork(fake.ProviderNetwork(true, "imap.example.test")))
+	f := newSingleUserFixture(t, testutil.WithProviderNetwork(fake.ProviderNetwork(true, "imap.example.test")))
 	stream := openMailSSE(t, f, f.aliceCookie)
 
 	// Connect Alice's Mail Account over verified implicit TLS.
@@ -615,7 +615,7 @@ func TestMailInboxKeysetPaginationNoSkipsOrDuplicatesHTTP(t *testing.T) {
 		}
 	}
 
-	f := newIsolationFixture(t, testutil.WithProviderNetwork(fake.ProviderNetwork(true, "imap.example.test")))
+	f := newSingleUserFixture(t, testutil.WithProviderNetwork(fake.ProviderNetwork(true, "imap.example.test")))
 	stream := openMailSSE(t, f, f.aliceCookie)
 	acct := createMailAccountHTTP(t, f, f.aliceCookie, map[string]any{
 		"name":          "Personal",
@@ -713,7 +713,7 @@ func TestMailInboxBatchedSyncDedupeAndAuthFailureHTTP(t *testing.T) {
 		}
 	}
 
-	f := newIsolationFixture(t, testutil.WithProviderNetwork(fake.ProviderNetwork(true, "imap.example.test")))
+	f := newSingleUserFixture(t, testutil.WithProviderNetwork(fake.ProviderNetwork(true, "imap.example.test")))
 	stream := openMailSSE(t, f, f.aliceCookie)
 	acct := createMailAccountHTTP(t, f, f.aliceCookie, map[string]any{
 		"name":          "Batch Account",
@@ -776,7 +776,9 @@ func TestMailInboxBatchedSyncDedupeAndAuthFailureHTTP(t *testing.T) {
 func TestMailInboxUIDValidityResetPreservesMessageIDHTTP(t *testing.T) {
 	t.Parallel()
 
-	fake, err := fakemail.Start(fakemail.Options{Hostnames: []string{"imap.example.test"}})
+	// Disable IDLE so a background sync cannot fire mid-setup between bumping
+	// stored uidvalidity and expunging/delivering on the fake server.
+	fake, err := fakemail.Start(fakemail.Options{Hostnames: []string{"imap.example.test"}, DisableIdle: true})
 	if err != nil {
 		t.Fatalf("fakemail.Start: %v", err)
 	}
@@ -801,7 +803,7 @@ func TestMailInboxUIDValidityResetPreservesMessageIDHTTP(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	f := newIsolationFixture(t, testutil.WithProviderNetwork(fake.ProviderNetwork(true, "imap.example.test")))
+	f := newSingleUserFixture(t, testutil.WithProviderNetwork(fake.ProviderNetwork(true, "imap.example.test")))
 	stream := openMailSSE(t, f, f.aliceCookie)
 	acct := createMailAccountHTTP(t, f, f.aliceCookie, map[string]any{
 		"name":          "Reset Account",

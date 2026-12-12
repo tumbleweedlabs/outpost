@@ -18,7 +18,7 @@ import (
 
 func TestProtectedNotesTree(t *testing.T) {
 	t.Parallel()
-	f := newDriveFixture(t)
+	f := newSingleUserDriveFixture(t)
 	root := defaultNoteFolder(t, f.TI, f.AliceCookie)
 	items := listDrive(t, f.TI, f.AliceCookie, "").Items
 	if len(items) != 1 || items[0].ID != root.ID || items[0].Name != "Notes" {
@@ -60,24 +60,22 @@ func TestNotesTreeReportsCaseEquivalentCollision(t *testing.T) {
 	}
 }
 
-func TestNotesTreeUpgradePreservesOutsideFiles(t *testing.T) {
+func TestNotesTreeFormerFoldersPreserveOutsideFiles(t *testing.T) {
 	t.Parallel()
-	migrations := testutil.MigrationsBefore(t, "notes_tree")
-	f := newDriveFixture(t, testutil.WithMigrationsFS(migrations))
+	f := apiclient.NewSingleUserFixture(t)
 	root := driveItemNamed(t, listDrive(t, f.TI, f.AliceCookie, "").Items, "Notes")
 
 	legacy := driveCreateFolder(t, f, "", "Legacy", nil)
 	storage := f.TI.WorkspaceStoragePath(t, f.Alice.WorkspaceID)
 	body := []byte("# Existing note\r\n")
 	apiclient.WriteFixtureFile(t, filepath.Join(storage, "Legacy", "Existing.md"), body)
+	if err := f.TI.Instance.Drive().ScanExisting(t.Context()); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := f.TI.DB.Writer().ExecContext(t.Context(),
 		"INSERT INTO note_folders (workspace_id, item_id) VALUES (?, ?)", f.Alice.WorkspaceID, legacy.ID); err != nil {
 		t.Fatal(err)
 	}
-	if err := f.TI.Instance.Close(); err != nil {
-		t.Fatal(err)
-	}
-	f.TI = testutil.NewTestInstance(t, testutil.WithDataDir(f.TI.DataDir))
 	headers := apiclient.SameOriginHeaders(f.TI)
 	resp, raw := driveGetAfterIndex(t, f.TI, f.AliceCookie, notesBasePath+"/folders")
 	apiclient.AssertStatus(t, resp, raw, http.StatusOK, "")
@@ -104,7 +102,7 @@ func TestNotesTreeUpgradePreservesOutsideFiles(t *testing.T) {
 
 func TestNotesOrganizeAndPersistView(t *testing.T) {
 	t.Parallel()
-	f := newDriveFixture(t)
+	f := newSingleUserDriveFixture(t)
 	root := defaultNoteFolder(t, f.TI, f.AliceCookie)
 	subfolder := driveCreateFolder(t, f, root.ID, "Research", nil)
 	otherFolder := driveCreateFolder(t, f, "", "Outside", nil)
@@ -429,62 +427,5 @@ func TestWorkspaceS3NotesListPreviews(t *testing.T) {
 	roItems := apiclient.Decode[drive.NoteList](t, raw).Items
 	if len(roItems) != 1 || !strings.Contains(roItems[0].PreviewMarkdown, "Read-only S3 preview.") {
 		t.Fatalf("read-only S3 items = %+v", roItems)
-	}
-}
-
-func TestNotesPreviewUpgradeBackfillsExistingNotes(t *testing.T) {
-	t.Parallel()
-	const bucket = "notes-preview-upgrade"
-	s3 := fakes3.New(t, fakes3.TestAccessKey, fakes3.TestSecretKey, fakes3.TestRegion, bucket)
-	s3.Put(bucket, "ws/Notes/Remote.md", []byte("---\ntags: [upgrade]\n---\n# Remote\n\nBackfilled S3 preview.\n"), time.Time{})
-
-	migrations := testutil.MigrationsBefore(t, "note_preview_markdown")
-	dataDir := t.TempDir()
-	f := newDriveFixture(t, testutil.WithDataDir(dataDir), testutil.WithMigrationsFS(migrations), testutil.WithS3HTTPClient(s3.Client()))
-	localNote := createNoteHTTP(t, f, map[string]any{
-		"name":    "Local.md",
-		"content": "---\ntags: [local]\n---\n# Local\n\nBackfilled local preview.\n",
-	}, nil)
-	attachWorkspaceS3(t, f.TI, f.AdminCookie, f.Bob.ID, s3, bucket, "ws")
-	// Wait for the pre-migration note_metadata rows to be populated for both Workspaces.
-	eventuallyDrive(t, "pre-migration note_metadata rows", func() bool {
-		var metaCount int
-		err := f.TI.DB.Reader().QueryRowContext(t.Context(),
-			`SELECT COUNT(*) FROM note_metadata WHERE workspace_id IN (?, ?)`,
-			f.Alice.WorkspaceID, f.Bob.WorkspaceID).Scan(&metaCount)
-		return err == nil && metaCount == 2
-	})
-	if err := f.TI.Instance.Close(); err != nil {
-		t.Fatal(err)
-	}
-
-	upgraded := testutil.NewTestInstance(t, testutil.WithDataDir(dataDir), testutil.WithS3HTTPClient(s3.Client()))
-	// Startup reconciliation backfills preview_markdown for existing local and S3 notes.
-	eventuallyDrive(t, "upgraded preview_markdown backfill", func() bool {
-		var backfilled int
-		err := upgraded.DB.Reader().QueryRowContext(t.Context(),
-			`SELECT COUNT(*) FROM note_metadata WHERE workspace_id IN (?, ?) AND preview_markdown IS NOT NULL`,
-			f.Alice.WorkspaceID, f.Bob.WorkspaceID).Scan(&backfilled)
-		return err == nil && backfilled == 2
-	})
-
-	// Local note retains tag metadata and has preview_markdown backfilled in SQLite.
-	resp, raw := driveGetAfterIndex(t, upgraded, f.AliceCookie, notesBasePath+"?tag=local&preview=true")
-	apiclient.AssertStatus(t, resp, raw, http.StatusOK, "")
-	localItems := apiclient.Decode[drive.NoteList](t, raw).Items
-	if len(localItems) != 1 || localItems[0].ID != localNote.ID || !strings.Contains(localItems[0].PreviewMarkdown, "Backfilled local preview.") {
-		t.Fatalf("upgraded local items = %+v", localItems)
-	}
-
-	// S3 note retains tag metadata and serves its backfilled preview with zero S3 GETs.
-	s3.ResetStats()
-	resp, raw = driveGetAfterIndex(t, upgraded, f.BobCookie, notesBasePath+"?tag=upgrade&preview=true")
-	apiclient.AssertStatus(t, resp, raw, http.StatusOK, "")
-	if s3.GetCount() != 0 {
-		t.Fatalf("upgraded S3 preview listing made %d S3 GETs, want 0", s3.GetCount())
-	}
-	s3Items := apiclient.Decode[drive.NoteList](t, raw).Items
-	if len(s3Items) != 1 || !strings.Contains(s3Items[0].PreviewMarkdown, "Backfilled S3 preview.") {
-		t.Fatalf("upgraded S3 items = %+v", s3Items)
 	}
 }

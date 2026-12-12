@@ -14,7 +14,7 @@ import (
 
 func TestTasksColumnsCRUDReorderProtectedAndDeleteTransfer(t *testing.T) {
 	t.Parallel()
-	f := newIsolationFixture(t, testutil.WithStartTime(time.Date(2026, 12, 6, 14, 0, 0, 0, time.UTC)))
+	f := newSingleUserFixture(t, testutil.WithStartTime(time.Date(2026, 12, 6, 14, 0, 0, 0, time.UTC)))
 
 	cols := listTaskColumnsHTTP(t, f, f.aliceCookie)
 	if len(cols) != 4 {
@@ -240,7 +240,7 @@ func TestTasksColumnsCRUDReorderProtectedAndDeleteTransfer(t *testing.T) {
 
 func TestTasksSubtasksNestingCascadeUndoAndBadgeCounts(t *testing.T) {
 	t.Parallel()
-	f := newIsolationFixture(t, testutil.WithStartTime(time.Date(2026, 12, 6, 14, 0, 0, 0, time.UTC)))
+	f := newSingleUserFixture(t, testutil.WithStartTime(time.Date(2026, 12, 6, 14, 0, 0, 0, time.UTC)))
 
 	cols := listTaskColumnsHTTP(t, f, f.aliceCookie)
 	inbox, todo, done := cols[0], cols[1], cols[3]

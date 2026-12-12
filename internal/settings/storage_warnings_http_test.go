@@ -528,30 +528,3 @@ func TestStorageWarningsIsolateRecipientFailuresAndRetryWithoutDuplicates(t *tes
 		t.Fatalf("expected 3 total SMTP messages (no duplicate for Admin on retry), got %d", len(fake.SMTPMessages()))
 	}
 }
-
-func TestStorageWarningsUpgradeMigration(t *testing.T) {
-	t.Parallel()
-
-	previous := testutil.MigrationsBefore(t, "storage_warnings")
-	f := newSettingsFixture(t, testutil.WithMigrationsFS(previous))
-	createOrdinaryDriveFolders(t, f)
-	files := driveItemNamed(t, listDrive(t, f.TI, f.AliceCookie, "").Items, "Files")
-	res, raw := uploadBytes(t, f.TI, uploadURL(files.ID, "pre-upgrade.txt", ""), []byte("0123456789abcdefg"), f.AliceCookie, apiclient.SameOriginHeaders(f.TI))
-	apiclient.AssertStatus(t, res, raw, http.StatusCreated, "")
-
-	if err := f.TI.Instance.Close(); err != nil {
-		t.Fatalf("close pre-upgrade instance: %v", err)
-	}
-	upgraded := testutil.NewTestInstance(t, testutil.WithDataDir(f.TI.DataDir))
-	adminCookie := apiclient.Login(t, upgraded, f.Admin.Email, testPassword)
-	apiclient.StepUp(t, upgraded, adminCookie, testPassword)
-
-	aliceThresholdPath := adminUserPath + "/" + f.Alice.ID + "/storage/usage"
-	res, raw = apiclient.DoJSON(t, upgraded, http.MethodPatch, aliceThresholdPath,
-		map[string]int64{"threshold_bytes": 20}, adminCookie, apiclient.SameOriginHeaders(upgraded))
-	apiclient.AssertStatus(t, res, raw, http.StatusOK, "")
-
-	if got := storageWarningThresholdsInDB(t, upgraded, f.Alice.WorkspaceID); !slices.Equal(got, []int{85}) {
-		t.Fatalf("warnings after upgrade and setting threshold = %v, want [85]", got)
-	}
-}

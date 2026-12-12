@@ -1,5 +1,7 @@
 import { admin, connectLocalBridgeMailAccount, expect, hoursAgo, post, setPreferences, test } from './instance';
 
+test.use({ preSeedAdmin: true });
+
 async function setMarkReadDelay(
   context: Parameters<typeof post>[0],
   origin: string,

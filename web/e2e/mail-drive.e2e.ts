@@ -1,5 +1,7 @@
 import { admin, connectLocalBridgeMailAccount, expect, post, previewPDF, raceKitMessage, test } from './instance';
 
+test.use({ preSeedAdmin: true });
+
 const tinyPNG = Buffer.from(
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/a50AAAAASUVORK5CYII=',
   'base64',

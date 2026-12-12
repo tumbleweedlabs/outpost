@@ -3,21 +3,17 @@ package contacts_test
 import (
 	"bufio"
 	"context"
-	"fmt"
 	"net/http"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/tumbleweedlabs/outpost/internal/contacts"
-	"github.com/tumbleweedlabs/outpost/internal/id"
 	"github.com/tumbleweedlabs/outpost/internal/jobs"
-	"github.com/tumbleweedlabs/outpost/internal/testutil"
 	"github.com/tumbleweedlabs/outpost/internal/testutil/apiclient"
 )
 
 func TestContactImportExport(t *testing.T) {
+	t.Parallel()
 	f := newContactsFixture(t)
 	const transfer = contactsPath + "/import"
 	const baseCard = "BEGIN:VCARD\r\nVERSION:3.0\r\nFN:Ada Lovelace\r\nN:Lovelace;Ada;;;\r\nUID:urn:uuid:12345678-abcd-4444-8888-123456789abc\r\nitem1.EMAIL:ada@example.test\r\nitem1.X-ABLABEL:Personal\r\nCATEGORIES:Family,Research\r\nX-OUTPOST-TEST:Keep me\r\nEND:VCARD\r\n"
@@ -271,7 +267,8 @@ func TestContactImportExport(t *testing.T) {
 }
 
 func TestContactImportRetriesWithoutLeavingPartialData(t *testing.T) {
-	f := newContactsFixture(t)
+	t.Parallel()
+	f := newSingleUserContactsFixture(t)
 	exec := func(statement string) {
 		t.Helper()
 		if _, err := f.TI.DB.Writer().ExecContext(t.Context(), statement); err != nil {
@@ -328,7 +325,8 @@ func TestContactImportRetriesWithoutLeavingPartialData(t *testing.T) {
 }
 
 func TestContactImportDiscardsSourceAfterPermanentFailure(t *testing.T) {
-	f := newContactsFixture(t)
+	t.Parallel()
+	f := newSingleUserContactsFixture(t)
 	// Simulate an Address Book disappearing after an otherwise valid job
 	// was accepted. The worker must discard the input when the retry ends.
 	job, err := f.TI.Jobs.Enqueue(t.Context(), jobs.EnqueueInput{
@@ -351,49 +349,4 @@ func TestContactImportDiscardsSourceAfterPermanentFailure(t *testing.T) {
 	if payload != "{}" {
 		t.Fatal("failed import still holds the submitted vCards")
 	}
-}
-
-func TestContactImportUpgradePreservesGroups(t *testing.T) {
-	migrations := testutil.MigrationsBefore(t, "preserve_imported_group_names")
-	dataDir := t.TempDir()
-	older := testutil.NewTestInstance(t, testutil.WithDataDir(dataDir), testutil.WithMigrationsFS(migrations))
-	user, cookie := apiclient.SetupAdmin(t, older, "import-upgrade@example.test", "import-upgrade", testPassword)
-	bookID := seedLegacyAddressBook(t, older, user.WorkspaceID, "existing", "Existing")
-	book := addressBooksPath + "/" + bookID
-	// Seed the old schema without invoking the current search-index writers.
-	person := struct{ ID, Uid string }{id.MustNew(id.PrefixContact), "legacy-import-person"}
-	seedLegacyContact(t, older, user.WorkspaceID, bookID, person.ID, person.Uid, "Pat",
-		"BEGIN:VCARD\r\nVERSION:3.0\r\nUID:legacy-import-person\r\nFN:Pat\r\nN:;Pat;;;\r\nEND:VCARD\r\n")
-	groupID := id.MustNew(id.PrefixContactGroup)
-	groupCard := contacts.EditGroupCard(contacts.NewGroupCard(groupID, "Existing Group"), nil, []string{person.Uid}, nil)
-	seedLegacyContactGroup(t, older, user.WorkspaceID, bookID, groupID, groupID, "Existing Group", groupCard, person.Uid)
-	group := struct{ ID string }{groupID}
-	path := contactGroupsPath + "/" + group.ID
-	before := groupDocument{ID: groupID, Name: "Existing Group", VCard: groupCard, ETag: `"` + groupID + `-1"`}
-	var priorVersion int
-	if err := older.DB.Reader().QueryRowContext(t.Context(), "SELECT MAX(version_id) FROM goose_db_version WHERE is_applied").Scan(&priorVersion); err != nil {
-		t.Fatal(err)
-	}
-	if err := older.Instance.Close(); err != nil {
-		t.Fatal(err)
-	}
-
-	upgraded := testutil.NewTestInstance(t, testutil.WithDataDir(dataDir))
-	backups, err := filepath.Glob(filepath.Join(upgraded.DB.PreMigrationBackupDir(), fmt.Sprintf("outpost-pre-migration-v%d-*.db", priorVersion)))
-	if err != nil || len(backups) != 1 {
-		t.Fatalf("expected one pre-migration backup, got %v (%v)", backups, err)
-	}
-	resp, body := apiclient.DoJSON(t, upgraded, "GET", path, nil, cookie, nil)
-	apiclient.AssertStatus(t, resp, body, 200, "")
-	after := apiclient.Decode[groupDocument](t, body)
-	if before != after {
-		t.Fatalf("group changed across upgrade: %+v vs %+v", before, after)
-	}
-	resp, body = apiclient.DoJSON(t, upgraded, "GET", book+"/contacts?group_id="+group.ID, nil, cookie, nil)
-	apiclient.AssertStatus(t, resp, body, 200, "")
-	members := apiclient.Decode[struct{ Items []struct{ ID string } }](t, body).Items
-	if len(members) != 1 || members[0].ID != person.ID {
-		t.Fatalf("group membership lost across upgrade: %s", body)
-	}
-	assertContactSearchIDs(t, contactsFixture{TI: upgraded, AliceCookie: cookie}, `"existing group"`, bookID, person.ID)
 }

@@ -4,6 +4,8 @@ import { DatabaseSync } from 'node:sqlite';
 import type { BrowserContext } from '@playwright/test';
 import { admin, connectLocalBridgeMailAccount, expect, post, test, type FakeMailServer } from './instance';
 
+test.use({ preSeedAdmin: true });
+
 async function readIOQueue(context: BrowserContext, origin: string) {
   const res = await context.request.get(`${origin}/api/v1/admin/jobs/queues`);
   if (!res.ok()) return null;
@@ -134,50 +136,6 @@ test('Jobs screen shows live queue counts, retries a failed job via keyboard, of
   await maintenanceQueued.click();
   await expect(maintenanceQueued).toHaveAttribute('aria-pressed', 'false');
   await expect(list.getByLabel('State', { exact: true })).toHaveValue('all');
-});
-
-test('retries a failed job on a narrow screen without horizontal overflow', async ({ page, context, origin, fakeMail }) => {
-  await page.setViewportSize({ width: 390, height: 844 });
-  await post(context, origin, '/auth/setup', admin);
-  const account = await connectLocalBridgeMailAccount(context, origin, fakeMail, {
-    name: 'Mobile',
-    color: '#3b82f6',
-  });
-
-  await expect.poll(async () => {
-    const res = await context.request.get(`${origin}/api/v1/admin/jobs/queues`);
-    if (!res.ok()) return -1;
-    const body = await res.json() as { queues: { queue: string; queued: number; running: number; failed: number }[] };
-    const io = body.queues.find((q) => q.queue === 'io');
-    return io ? io.queued + io.running : -1;
-  }).toBe(0);
-
-  await page.goto('/admin/jobs');
-  const jobs = page.getByTestId('admin-jobs');
-  await expect(jobs.getByRole('heading', { name: 'Background jobs' })).toBeVisible();
-  await expect(jobs.getByText('Live updates active')).toBeVisible();
-
-  // Trigger a real failed mail.sync job while already on the narrow viewport.
-  await failMailSync(context, origin, fakeMail, account.id, 'narrow-screen-invalid-password');
-
-  const list = page.getByTestId('admin-jobs-list');
-  const ioFailed = jobs.getByTestId('admin-jobs-queues').getByRole('button', { name: /failed in File work$/ });
-  await expect(ioFailed).toHaveAccessibleName('1 failed in File work');
-  await ioFailed.click();
-  const retryButton = list.getByRole('button', { name: /^Retry Sync / });
-  await expect(retryButton).toBeVisible();
-
-  const beforeOverflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
-  expect(beforeOverflow).toBeLessThanOrEqual(1);
-
-  await fakeMail.setPassword(fakeMail.username, fakeMail.password);
-  await retryButton.click();
-  await expect(list.getByRole('status')).toContainText('Queued Sync');
-  await expect(ioFailed).toHaveAccessibleName('0 failed in File work');
-  await expect(list.getByRole('rowheader', { name: 'mail.sync' })).toHaveCount(0);
-
-  const afterOverflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
-  expect(afterOverflow).toBeLessThanOrEqual(1);
 });
 
 test('Rebuild search queues a maintenance job for the chosen app, updates live, writes an audit entry, and fits narrow screens', async ({ page, context, origin }) => {

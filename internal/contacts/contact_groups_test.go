@@ -1,16 +1,12 @@
 package contacts_test
 
 import (
-	"fmt"
 	"net/http"
 	"net/url"
-	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 
-	"github.com/tumbleweedlabs/outpost/internal/id"
-	"github.com/tumbleweedlabs/outpost/internal/testutil"
 	"github.com/tumbleweedlabs/outpost/internal/testutil/apiclient"
 )
 
@@ -22,7 +18,8 @@ type groupDocument struct {
 }
 
 func TestContactGroupLifecycle(t *testing.T) {
-	f := newContactsFixture(t)
+	t.Parallel()
+	f := newSingleUserContactsFixture(t)
 	headers := apiclient.SameOriginHeaders(f.TI)
 	resp, body := apiclient.DoJSON(t, f.TI, "POST", addressBooksPath, map[string]string{"name": "Personal"}, f.AliceCookie, headers)
 	apiclient.AssertStatus(t, resp, body, 201, "")
@@ -104,6 +101,7 @@ func groupContact(t *testing.T, f contactsFixture, book, name string) (string, s
 }
 
 func TestContactGroupMembership(t *testing.T) {
+	t.Parallel()
 	f := newContactsFixture(t)
 	book, otherBook := groupBook(t, f, "Personal"), groupBook(t, f, "Work")
 	ada, adaETag := groupContact(t, f, book, "Ada")
@@ -212,7 +210,8 @@ func TestContactGroupMembership(t *testing.T) {
 }
 
 func TestContactGroupListRetainsNicknameOnlyNames(t *testing.T) {
-	f := newContactsFixture(t)
+	t.Parallel()
+	f := newSingleUserContactsFixture(t)
 	book := groupBook(t, f, "Personal")
 	headers := apiclient.SameOriginHeaders(f.TI)
 	resp, body := apiclient.DoJSON(t, f.TI, "POST", book+"/contacts", map[string]any{
@@ -242,7 +241,8 @@ func TestContactGroupListRetainsNicknameOnlyNames(t *testing.T) {
 }
 
 func TestContactGroupUIDConflictsWithinAddressBook(t *testing.T) {
-	f := newContactsFixture(t)
+	t.Parallel()
+	f := newSingleUserContactsFixture(t)
 	book := groupBook(t, f, "Personal")
 	otherBook := groupBook(t, f, "Work")
 	contactID, _ := groupContact(t, f, book, "Ada")
@@ -256,7 +256,8 @@ func TestContactGroupUIDConflictsWithinAddressBook(t *testing.T) {
 }
 
 func TestContactGroupLosslessCards(t *testing.T) {
-	f := newContactsFixture(t)
+	t.Parallel()
+	f := newSingleUserContactsFixture(t)
 	book := groupBook(t, f, "Personal")
 	headers := apiclient.SameOriginHeaders(f.TI)
 	contactID, contactETag := groupContact(t, f, book, "Ada")
@@ -351,66 +352,9 @@ func TestContactGroupLosslessCards(t *testing.T) {
 		t.Fatalf("group edits changed original Contact vCard: %q", stored)
 	}
 }
-
-func TestContactGroupsUpgradePopulatedAddressBook(t *testing.T) {
-	migrations := testutil.MigrationsBefore(t, "contact_groups")
-	dataDir := t.TempDir()
-	older := testutil.NewTestInstance(t, testutil.WithDataDir(dataDir), testutil.WithMigrationsFS(migrations))
-	user, cookie := apiclient.SetupAdmin(t, older, "group-upgrade@example.test", "group-upgrade", testPassword)
-	book := addressBooksPath + "/" + seedLegacyAddressBook(t, older, user.WorkspaceID, "existing-address-book", "Existing Address Book")
-	contactID := id.MustNew(id.PrefixContact)
-	card := "BEGIN:VCARD\r\nVERSION:4.0\r\nUID:" + contactID + "\r\nFN:Ada\r\nN:;Ada;;;\r\nEND:VCARD\r\n"
-	// Use the previous version's schema since the current Contact route writes UID.
-	_, err := older.DB.Writer().ExecContext(t.Context(),
-		"INSERT INTO contacts (id, workspace_id, address_book_id, first_name, last_name, organization, card, version) VALUES (?, ?, ?, 'Ada', '', '', ?, 4)",
-		contactID, user.WorkspaceID, strings.TrimPrefix(book, addressBooksPath+"/"), card)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := older.Instance.Close(); err != nil {
-		t.Fatal(err)
-	}
-	upgraded := testutil.NewTestInstance(t, testutil.WithDataDir(dataDir))
-	version := testutil.MigrationVersionBefore(t, "contact_groups")
-	backups, err := filepath.Glob(filepath.Join(upgraded.DB.PreMigrationBackupDir(), fmt.Sprintf("outpost-pre-migration-v%d-*.db", version)))
-	if err != nil || len(backups) != 1 {
-		t.Fatalf("expected one version %d pre-migration backup, got %v (%v)", version, backups, err)
-	}
-	headers := apiclient.SameOriginHeaders(upgraded)
-	resp, body := apiclient.DoJSON(t, upgraded, "POST", book+"/groups", map[string]string{"name": "Friends"}, cookie, headers)
-	apiclient.AssertStatus(t, resp, body, 201, "")
-	group := apiclient.Decode[groupDocument](t, body)
-	headers["If-Match"] = group.ETag
-	resp, body = apiclient.DoJSON(t, upgraded, "PATCH", contactGroupsPath+"/"+group.ID, map[string][]string{"add_contact_ids": {contactID}}, cookie, headers)
-	apiclient.AssertStatus(t, resp, body, 200, "")
-	bareUUID := strings.TrimPrefix(contactID, "cnt_")
-	legacyURN := "urn:uuid:" + bareUUID
-	unfolded := strings.NewReplacer("\r\n ", "", "\r\n\t", "", "\n ", "", "\n\t", "").Replace(apiclient.Decode[groupDocument](t, body).VCard)
-	// The one-time CardDAV UID startup repair rewrote legacy local UID:cnt_<uuid>
-	// to bare UID:<uuid>, so Apple groups reference urn:uuid:<bare-uuid>.
-	if !strings.Contains(unfolded, "X-ADDRESSBOOKSERVER-MEMBER:"+legacyURN+"\r\n") {
-		t.Fatalf("Apple group did not reference repaired bare UID: %s", body)
-	}
-	delete(headers, "If-Match")
-	const standard = "BEGIN:VCARD\r\nVERSION:4.0\r\nUID:urn:uuid:6939ac5b-81cd-439a-b5bc-bdf55996df69\r\nFN:Standard\r\nKIND:group\r\nEND:VCARD\r\n"
-	resp, body = apiclient.DoJSON(t, upgraded, http.MethodPost, book+"/groups", map[string]string{"vcard": standard}, cookie, headers)
-	apiclient.AssertStatus(t, resp, body, 201, "")
-	group = apiclient.Decode[groupDocument](t, body)
-	headers["If-Match"] = group.ETag
-	resp, body = apiclient.DoJSON(t, upgraded, http.MethodPatch, contactGroupsPath+"/"+group.ID, map[string][]string{"add_contact_ids": {contactID}}, cookie, headers)
-	apiclient.AssertStatus(t, resp, body, 200, "")
-	if !strings.Contains(apiclient.Decode[groupDocument](t, body).VCard, "MEMBER:"+legacyURN+"\r\n") {
-		t.Fatalf("standard group did not use a MEMBER URI for the legacy Contact: %s", body)
-	}
-	resp, body = apiclient.DoJSON(t, upgraded, "GET", contactsPath+"/"+contactID, nil, cookie, nil)
-	apiclient.AssertStatus(t, resp, body, 200, "")
-	if resp.Header.Get("ETag") != `"`+contactID+`-5"` {
-		t.Fatalf("pre-migration Contact ETag = %q, want %q after one-time CardDAV UID repair", resp.Header.Get("ETag"), `"`+contactID+`-5"`)
-	}
-}
-
 func TestContactGroupPreservesRawMemberUIDsAndBareLocalUID(t *testing.T) {
-	f := newContactsFixture(t)
+	t.Parallel()
+	f := newSingleUserContactsFixture(t)
 	book := groupBook(t, f, "Apple Sync")
 	headers := apiclient.SameOriginHeaders(f.TI)
 

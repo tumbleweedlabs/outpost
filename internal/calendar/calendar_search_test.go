@@ -5,10 +5,10 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
-	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/tumbleweedlabs/outpost/internal/db"
 	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
 	"github.com/tumbleweedlabs/outpost/internal/fts"
 	"github.com/tumbleweedlabs/outpost/internal/httpapi"
@@ -52,7 +52,7 @@ func calendarSearchHits(t *testing.T, f calendarFixture, query string, count int
 
 func TestCalendarSearchLiveFields(t *testing.T) {
 	t.Parallel()
-	f := newCalendarFixture(t)
+	f := newSingleUserCalendarFixture(t)
 	cal := createCalendarHTTP(t, f)
 	event := createCalendarEventHTTP(t, f, map[string]any{
 		"calendar_id": cal.ID, "start": "2027-03-14", "summary": "🌿 Café Check-in",
@@ -112,7 +112,7 @@ const searchSeries = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Outpost Test//
 
 func TestCalendarSearchOccurrencesAndCursor(t *testing.T) {
 	t.Parallel()
-	f := newCalendarFixture(t)
+	f := newSingleUserCalendarFixture(t)
 	cal := createCalendarHTTP(t, f)
 	event := createCalendarEventHTTP(t, f, map[string]string{"calendar_id": cal.ID, "icalendar": searchSeries}, "")
 	calendarSearchHits(t, f, "orchard", 3)
@@ -230,45 +230,98 @@ func TestCalendarSearchWorkspaceIsolation(t *testing.T) {
 
 func TestCalendarSearchBackfillAndSharedBatch(t *testing.T) {
 	t.Parallel()
+	ctx := t.Context()
 	migrations := testutil.MigrationsBefore(t, "calendar_search")
 	dataDir := t.TempDir()
-	older := testutil.NewTestInstance(t, testutil.WithDataDir(dataDir), testutil.WithMigrationsFS(migrations))
-	user, cookie := apiclient.SetupAdmin(t, older, "calendar-upgrade@example.test", "calendar-upgrade", testPassword)
-	original := calendarFixture{TI: older, AliceCookie: cookie}
-	cal := createCalendarHTTP(t, original)
-	// Seed the historical schema directly: today's write path expects tables
-	// that later migrations add.
-	legacy := httpapi.CalendarEventResource{ID: id.MustNew(id.PrefixEvent)}
-	if _, err := older.DB.Writer().ExecContext(t.Context(), `
+	older, err := db.Open(ctx, db.OpenOptions{DataDir: dataDir, MigrationsFS: migrations})
+	if err != nil {
+		t.Fatalf("open pre-migration db: %v", err)
+	}
+	if err := older.Migrate(ctx); err != nil {
+		_ = older.Close()
+		t.Fatalf("migrate pre-migration db: %v", err)
+	}
+	const userID = "usr_01ab7736-a7a2-7000-8000-000000000091"
+	const wsID = "wsp_01ab7736-a7a2-7000-8000-000000000091"
+	const calID = "cal_01ab7736-a7a2-7000-8000-000000000091"
+	const now = "2027-03-08T00:00:00Z"
+	legacyID := id.MustNew(id.PrefixEvent)
+	if _, err := older.Writer().ExecContext(ctx,
+		`INSERT INTO users (id, email, username, display_name, status, storage_slug, created_at, updated_at) VALUES (?, 'cal-search@example.test', 'calsearch', 'Cal Search', 'active', 'calsearch', ?, ?)`,
+		userID, now, now); err != nil {
+		_ = older.Close()
+		t.Fatal(err)
+	}
+	if _, err := older.Writer().ExecContext(ctx,
+		`INSERT INTO workspaces (id, user_id, created_at) VALUES (?, ?, ?)`, wsID, userID, now); err != nil {
+		_ = older.Close()
+		t.Fatal(err)
+	}
+	if _, err := older.Writer().ExecContext(ctx,
+		`INSERT INTO calendars (id, workspace_id, slug, name) VALUES (?, ?, 'personal', 'Personal')`, calID, wsID); err != nil {
+		_ = older.Close()
+		t.Fatal(err)
+	}
+	if _, err := older.Writer().ExecContext(ctx, `
 INSERT INTO calendar_events (id, workspace_id, calendar_id, uid, ical, summary, starts_at, unresolved_start_zone, editable_start, recurring)
-VALUES (?, ?, ?, 'search-series', ?, 'Orchard regular', '2027-03-08T23:30:00Z', '', FALSE, TRUE)`, legacy.ID, user.WorkspaceID, cal.ID, searchSeries); err != nil {
+VALUES (?, ?, ?, 'search-series', ?, 'Orchard regular', '2027-03-08T23:30:00Z', '', FALSE, TRUE)`, legacyID, wsID, calID, searchSeries); err != nil {
+		_ = older.Close()
 		t.Fatal(err)
 	}
-	if err := older.Instance.Close(); err != nil {
+	if err := older.Close(); err != nil {
 		t.Fatal(err)
 	}
-	f := calendarFixture{TI: testutil.NewTestInstance(t, testutil.WithDataDir(dataDir)), AliceCookie: cookie}
-	backups, err := filepath.Glob(filepath.Join(f.TI.DB.PreMigrationBackupDir(), "outpost-pre-migration-v*.db"))
-	if err != nil || len(backups) != 2 {
-		t.Fatalf("expected install and upgrade backups: %v (%v)", backups, err)
+
+	store, err := db.Open(ctx, db.OpenOptions{DataDir: dataDir})
+	if err != nil {
+		t.Fatalf("open upgraded db: %v", err)
 	}
-	if got := calendarSearchHits(t, f, "granary", 1)[0]; got.ID != legacy.ID || got.RecurrenceID != "2027-03-10T23:30:00Z" {
-		t.Fatalf("backfill did not include moved exceptions: %+v", got)
+	defer store.Close()
+	if err := store.Migrate(ctx); err != nil {
+		t.Fatalf("migrate upgraded db: %v", err)
+	}
+
+	ftsCount := func(term string) (int, string, string) {
+		t.Helper()
+		rows, err := store.Reader().QueryContext(ctx,
+			`SELECT event_id, recurrence_id FROM calendar_fts WHERE calendar_fts MATCH ?`,
+			fmtFTSWorkspaceMatch(wsID, term))
+		if err != nil {
+			t.Fatalf("query calendar_fts %q: %v", term, err)
+		}
+		defer rows.Close()
+		var n int
+		var firstEvt, firstRec string
+		for rows.Next() {
+			var evt, rec string
+			if err := rows.Scan(&evt, &rec); err != nil {
+				t.Fatal(err)
+			}
+			if n == 0 {
+				firstEvt, firstRec = evt, rec
+			}
+			n++
+		}
+		return n, firstEvt, firstRec
+	}
+
+	if n, gotID, gotRec := ftsCount("granary"); n != 1 || gotID != legacyID || gotRec != "2027-03-10T23:30:00Z" {
+		t.Fatalf("backfill did not include moved exceptions: count=%d id=%q rec=%q", n, gotID, gotRec)
 	}
 
 	newID := id.MustNew(id.PrefixEvent)
 	newPayload := strings.ReplaceAll(searchSeries, "search-series", "new-series")
 	mutate := func(finish error) error {
-		return f.TI.DB.WriteTx(t.Context(), func(ctx context.Context, q *sqlcgen.Queries) error {
+		return store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
 			for _, row := range []struct{ id, uid, raw string }{
-				{legacy.ID, "search-series", strings.ReplaceAll(searchSeries, "Orchard", "Firgrove")},
+				{legacyID, "search-series", strings.ReplaceAll(searchSeries, "Orchard", "Firgrove")},
 				{newID, "new-series", strings.ReplaceAll(newPayload, "Orchard", "Firgrove")},
 			} {
 				_, err := q.DB().ExecContext(ctx, `
 INSERT INTO calendar_events (id, workspace_id, calendar_id, uid, ical, summary, starts_at, unresolved_start_zone, editable_start, recurring, dav_name)
 VALUES (?, ?, ?, ?, ?, 'Firgrove regular', '2027-03-08T23:30:00Z', '', FALSE, TRUE, ?)
 ON CONFLICT (id) DO UPDATE SET ical = excluded.ical, summary = excluded.summary
-`, row.id, user.WorkspaceID, cal.ID, row.uid, row.raw, row.id+".ics")
+`, row.id, wsID, calID, row.uid, row.raw, row.id+".ics")
 				if err != nil {
 					return err
 				}
@@ -280,26 +333,35 @@ ON CONFLICT (id) DO UPDATE SET ical = excluded.ical, summary = excluded.summary
 	if err := mutate(rollback); !errors.Is(err, rollback) {
 		t.Fatalf("rollback: %v", err)
 	}
-	calendarSearchHits(t, f, "firgrove", 0)
+	if n, _, _ := ftsCount("firgrove"); n != 0 {
+		t.Fatalf("rollback left %d firgrove FTS rows", n)
+	}
 	if err := mutate(nil); err != nil {
 		t.Fatal(err)
 	}
-	calendarSearchHits(t, f, "firgrove", 6)
-	calendarSearchHits(t, f, "orchard", 0)
+	if n, _, _ := ftsCount("firgrove"); n != 6 {
+		t.Fatalf("commit produced %d firgrove FTS rows, want 6", n)
+	}
+	if n, _, _ := ftsCount("orchard"); n != 0 {
+		t.Fatalf("stale orchard FTS rows remain: %d", n)
+	}
 
-	if _, err := f.TI.DB.Writer().ExecContext(t.Context(), "DELETE FROM calendars WHERE id = ?", cal.ID); err != nil {
+	if _, err := store.Writer().ExecContext(ctx, "DELETE FROM calendars WHERE id = ?", calID); err != nil {
 		t.Fatal(err)
 	}
-	calendarSearchHits(t, f, "firgrove", 0)
 	var indexed int
-	if err := f.TI.DB.Reader().QueryRowContext(t.Context(), "SELECT count(*) FROM calendar_fts").Scan(&indexed); err != nil || indexed != 0 {
+	if err := store.Reader().QueryRowContext(ctx, "SELECT count(*) FROM calendar_fts").Scan(&indexed); err != nil || indexed != 0 {
 		t.Fatalf("cascade left %d FTS documents: %v", indexed, err)
 	}
 }
 
+func fmtFTSWorkspaceMatch(wsID, term string) string {
+	return "{ws_token}:" + fts.WorkspaceToken(wsID) + " AND " + term
+}
+
 func TestCalendarSearchDAVWrites(t *testing.T) {
 	t.Parallel()
-	f := newCalendarFixture(t)
+	f := newSingleUserCalendarFixture(t)
 	cal := createCalendarHTTP(t, f)
 	setup := readDAVSetup(t, f.TI, f.AliceCookie)
 	principal, err := url.Parse(setup.ServerURL)
@@ -323,7 +385,7 @@ func TestCalendarSearchDAVWrites(t *testing.T) {
 
 func TestCalendarSearchFollowsScopedOccurrenceEdits(t *testing.T) {
 	t.Parallel()
-	f := newCalendarFixture(t)
+	f := newSingleUserCalendarFixture(t)
 	cal := createCalendarHTTP(t, f)
 	event := createCalendarEventHTTP(t, f, map[string]string{"calendar_id": cal.ID, "icalendar": scopedCalendarFixture(
 		"UID:search-scope@example.test", "DTSTART;VALUE=DATE:20270301", "RRULE:FREQ=DAILY;COUNT=6", "SUMMARY:Pottery class",
@@ -361,7 +423,7 @@ func TestCalendarSearchFollowsScopedOccurrenceEdits(t *testing.T) {
 
 func TestCalendarOccurrenceLookupAcceptsViewerDay(t *testing.T) {
 	t.Parallel()
-	f := newCalendarFixture(t)
+	f := newSingleUserCalendarFixture(t)
 	cal := createCalendarHTTP(t, f)
 	series := createCalendarEventHTTP(t, f, map[string]string{"calendar_id": cal.ID, "icalendar": searchSeries}, "")
 	single := createCalendarEventHTTP(t, f, map[string]string{"calendar_id": cal.ID, "start": "2027-03-14", "summary": "Single"}, "")
@@ -390,7 +452,7 @@ func TestCalendarOccurrenceLookupAcceptsViewerDay(t *testing.T) {
 func TestCalendarSearchSeriesOpensNextOccurrenceAndIgnoresMovedCopies(t *testing.T) {
 	t.Parallel()
 	// The harness clock starts on 2026-11-26.
-	f := newCalendarFixture(t)
+	f := newSingleUserCalendarFixture(t)
 	cal := createCalendarHTTP(t, f)
 	const standup = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Outpost Test//EN\r\n" +
 		"BEGIN:VEVENT\r\nUID:standup\r\nDTSTAMP:20260101T000000Z\r\nDTSTART;VALUE=DATE:20250106\r\n" +

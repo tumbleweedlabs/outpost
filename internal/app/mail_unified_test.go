@@ -74,7 +74,7 @@ func TestMailUnifiedViewsHTTP(t *testing.T) {
 	deliver(home, "Trash", 60, "home-trash-60", imap.FlagFlagged)
 	deliver(work, "Junk", 70, "work-junk-70", imap.FlagFlagged)
 
-	f := newIsolationFixture(t, testutil.WithProviderNetwork(fake.ProviderNetwork(true, "imap.example.test")))
+	f := newSingleUserFixture(t, testutil.WithProviderNetwork(fake.ProviderNetwork(true, "imap.example.test")))
 	stream := openMailSSE(t, f, f.aliceCookie)
 	connect := func(name string, acct imapAccount) mail.MailAccountResource {
 		t.Helper()

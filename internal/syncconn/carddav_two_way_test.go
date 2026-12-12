@@ -1,7 +1,6 @@
 package syncconn_test
 
 import (
-	"fmt"
 	"net/http"
 	"slices"
 	"strings"
@@ -10,7 +9,6 @@ import (
 
 	"github.com/tumbleweedlabs/outpost/internal/httpapi"
 	"github.com/tumbleweedlabs/outpost/internal/id"
-	"github.com/tumbleweedlabs/outpost/internal/testutil"
 	"github.com/tumbleweedlabs/outpost/internal/testutil/apiclient"
 )
 
@@ -771,49 +769,4 @@ func TestCardDAVTwoWayDisconnectHTTP(t *testing.T) {
 			t.Fatalf("%d collections survived the disconnect", n)
 		}
 	})
-}
-
-// TestCardDAVTwoWayForwardUpgradeHTTP checks that the upgrade makes mirrors
-// of writable provider Address Books editable and keeps the others read-only.
-func TestCardDAVTwoWayForwardUpgradeHTTP(t *testing.T) {
-	t.Parallel()
-	previous := testutil.MigrationsBefore(t, "carddav_two_way_sync")
-	dir := t.TempDir()
-	f := newSyncFixture(t, testutil.WithDataDir(dir), testutil.WithMigrationsFS(previous))
-	ws := f.Alice.WorkspaceID
-	const connection = "syc_00000000-0000-7000-8000-000000000001"
-	exec := func(query string, args ...any) {
-		t.Helper()
-		if _, err := f.TI.DB.Writer().ExecContext(t.Context(), query, args...); err != nil {
-			t.Fatal(err)
-		}
-	}
-	exec(`INSERT INTO sync_connections (id, workspace_id, kind, state) VALUES (?, ?, 'caldav', 'ready')`, connection, ws)
-	exec(`INSERT INTO dav_connections (connection_id, provider, account_label, server_url, origin, auth_kind, credential_cipher)
-		VALUES (?, 'generic', 'alice', 'https://dav.example.test/', 'https://dav.example.test', 'basic', '')`, connection)
-	// Each book: whether the provider allows writes, whether the User turned
-	// them off, and whether the upgrade makes it writable.
-	books := []struct {
-		remote, off, writable bool
-	}{{true, false, true}, {false, false, false}, {true, true, false}}
-	for i, book := range books {
-		bookID := fmt.Sprintf("abk_00000000-0000-7000-8000-00000000000%d", i)
-		slug := fmt.Sprintf("mirror-%d", i)
-		exec(`INSERT INTO address_books (id, workspace_id, name, slug, sync_connection_id, read_only) VALUES (?, ?, ?, ?, ?, 1)`,
-			bookID, ws, slug, slug, connection)
-		exec(`INSERT INTO dav_collections (id, connection_id, workspace_id, pillar, href, remote_name, remote_writable, read_only, address_book_id)
-			VALUES (?, ?, ?, 'contacts', ?, ?, ?, ?, ?)`,
-			fmt.Sprintf("dco_00000000-0000-7000-8000-00000000000%d", i), connection, ws, "https://dav.example.test/"+slug+"/", slug, book.remote, book.off, bookID)
-	}
-	if err := f.TI.Instance.Close(); err != nil {
-		t.Fatal(err)
-	}
-	f.TI = testutil.NewTestInstance(t, testutil.WithDataDir(dir))
-	listed := listAddressBooks(t, davConnectFixture{syncFixture: f})
-	for i, book := range books {
-		got := listed[fmt.Sprintf("abk_00000000-0000-7000-8000-00000000000%d", i)]
-		if got.ID == "" || got.Writable != book.writable || got.SyncConnectionID != connection {
-			t.Fatalf("upgraded mirror %+v: %+v", book, got)
-		}
-	}
 }

@@ -26,7 +26,8 @@ func contactPhotoPNG(t *testing.T, shade color.NRGBA) []byte {
 }
 
 func TestContactPhotoRoundTrip(t *testing.T) {
-	f := newContactsFixture(t)
+	t.Parallel()
+	f := newSingleUserContactsFixture(t)
 	initial := contactPhotoPNG(t, color.NRGBA{R: 255, A: 255})
 	replacement := contactPhotoPNG(t, color.NRGBA{B: 255, A: 255})
 	encode := base64.StdEncoding.EncodeToString

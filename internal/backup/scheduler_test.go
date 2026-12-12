@@ -18,6 +18,7 @@ import (
 	"github.com/tumbleweedlabs/outpost/internal/clock"
 	"github.com/tumbleweedlabs/outpost/internal/config"
 	"github.com/tumbleweedlabs/outpost/internal/db"
+	"github.com/tumbleweedlabs/outpost/internal/db/dbtest"
 	"github.com/tumbleweedlabs/outpost/internal/id"
 	"github.com/tumbleweedlabs/outpost/internal/jobs"
 )
@@ -34,13 +35,10 @@ func openSchedulerFixture(t *testing.T, env map[string]string) (*db.Store, *jobs
 		t.Fatalf("config.Resolve: %v", err)
 	}
 	fc := clock.NewFake(time.Date(2026, 12, 1, 3, 0, 0, 0, time.UTC))
+	dbtest.SeedMigratedDB(t, dataDir)
 	store, err := db.Open(t.Context(), db.OpenOptions{DataDir: dataDir, Clock: fc})
 	if err != nil {
 		t.Fatalf("db.Open: %v", err)
-	}
-	if err := store.Migrate(t.Context()); err != nil {
-		_ = store.Close()
-		t.Fatalf("store.Migrate: %v", err)
 	}
 
 	var logMu sync.Mutex
@@ -95,7 +93,7 @@ func TestScheduledBackupRunsOnClockAndPrunesToRetention(t *testing.T) {
 		"OUTPOST_BACKUP_KEEP_PRE_MIGRATION": "2",
 	})
 
-	// Seed 4 pre-migration copies so pruning must trim them down to 2.
+	// Seed 5 pre-migration copies so pruning must trim them down to 2.
 	preDir, err := backup.KindDir(cfg.DataDir, backup.KindPreMigration)
 	if err != nil {
 		t.Fatalf("KindDir: %v", err)
@@ -108,6 +106,9 @@ func TestScheduledBackupRunsOnClockAndPrunesToRetention(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(preDir, name), []byte("placeholder-db"), 0o600); err != nil {
 			t.Fatalf("write pre-migration %d: %v", i, err)
 		}
+	}
+	if err := os.WriteFile(filepath.Join(preDir, "outpost-pre-migration-v65-20261201T030000Z.db"), []byte("placeholder-db"), 0o600); err != nil {
+		t.Fatalf("write newest pre-migration: %v", err)
 	}
 
 	events := make(chan backup.ChangeEvent, 16)

@@ -3,9 +3,11 @@ package testutil
 import (
 	"bytes"
 	"context"
+	"errors"
 	"io/fs"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"sync"
 	"testing"
@@ -234,11 +236,16 @@ func NewTestInstance(t testing.TB, opts ...Option) *TestInstance {
 	if !envDataDir {
 		cfg.env["OUTPOST_DATA_DIR"] = dataDir
 	}
-	// A test that brings its own data folder or migrations, or starts the
-	// Instance itself, is looking at first start or an upgrade and migrates
-	// for real. Every other test starts on a ready-made database.
-	if cfg.dataDir == "" && !envDataDir && cfg.migrationsFS == nil && !cfg.deferStart && !cfg.freshDB {
-		seedMigratedDB(t, dataDir)
+	// Seed the ready-made migrated database whenever this start has no
+	// existing database yet and is not explicitly testing migrations or
+	// first-start creation.
+	seeded := false
+	effectiveDataDir := cfg.env["OUTPOST_DATA_DIR"]
+	if cfg.migrationsFS == nil && !cfg.freshDB {
+		if _, err := os.Stat(filepath.Join(effectiveDataDir, "outpost.db")); errors.Is(err, os.ErrNotExist) {
+			seedMigratedDB(t, effectiveDataDir)
+			seeded = true
+		}
 	}
 
 	// A test moves the fake clock in jumps, and a jump past the lease while
@@ -251,8 +258,10 @@ func NewTestInstance(t testing.TB, opts ...Option) *TestInstance {
 
 	fc := clock.NewFake(cfg.startTime)
 	// An upgrade test runs today's Instance on an older schema. See
-	// startupColumns.
-	lendStartupColumns(t, cfg.env["OUTPOST_DATA_DIR"], cfg.migrationsFS, fc)
+	// startupColumns. A freshly seeded database is already on the full schema.
+	if !seeded {
+		lendStartupColumns(t, effectiveDataDir, cfg.migrationsFS, fc)
+	}
 	logs := &SyncBuffer{}
 	argon2 := app.TestArgon2Params()
 

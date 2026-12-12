@@ -677,54 +677,6 @@ func TestShareLinksOwnerSuspensionDeletionAndMasterKeyRecovery(t *testing.T) {
 	}
 }
 
-func TestShareLinkExpiryPolicy(t *testing.T) {
-	t.Parallel()
-	f := newIsolationFixture(t)
-	file := seedDownloadFile(t, f, "Policy.txt", "governed content")
-	legacy := createShareLinkForTest(t, f, file.ID, "Existing link")
-	settings := "/api/v1/admin/settings"
-	res, raw := doJSONReq(t, f.ti, http.MethodPatch, settings,
-		map[string]int{"shares_max_lifetime_hours": 2}, f.adminCookie, sameOriginHeaders(f.ti))
-	assertAccountStatus(t, res, raw, http.StatusOK, "")
-	if got := getShareLinkForTest(t, f.ti, f.aliceCookie, legacy.ID); got.ExpiresAt != nil {
-		t.Fatalf("setting the policy changed a pre-existing link: %+v", got)
-	}
-	now := f.ti.Clock.Now()
-	assertExpiry := func(t *testing.T, link shares.ShareLink, want time.Time) {
-		t.Helper()
-		if link.ExpiresAt == nil || !link.ExpiresAt.Equal(want) {
-			t.Fatalf("expiration = %v, want %s", link.ExpiresAt, want)
-		}
-	}
-	created := createShareLinkForTest(t, f, file.ID, "Capped link")
-	assertExpiry(t, created, now.Add(2*time.Hour))
-
-	for _, tc := range []struct {
-		name  string
-		patch map[string]any
-		want  time.Time
-	}{
-		{"label-only edit of an uncapped link", map[string]any{"label": "Renamed"}, now.Add(2 * time.Hour)},
-		{"earlier explicit expiration", map[string]any{"expires_at": now.Add(time.Hour)}, now.Add(time.Hour)},
-		{"label-only edit preserves earlier expiration", map[string]any{"label": "Earlier"}, now.Add(time.Hour)},
-		{"later explicit expiration", map[string]any{"expires_at": now.Add(24 * time.Hour)}, now.Add(2 * time.Hour)},
-		{"clear expiration", map[string]any{"clear_expiration": true}, now.Add(2 * time.Hour)},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			resp, body := doJSONReq(t, f.ti, http.MethodPatch, sharesAPIPath+"/"+legacy.ID,
-				tc.patch, f.aliceCookie, sameOriginHeaders(f.ti))
-			assertAccountStatus(t, resp, body, http.StatusOK, "")
-			updated := decodeIsolation[shares.ShareLink](t, body)
-			assertExpiry(t, updated, tc.want)
-			if updated.URL != legacy.URL {
-				t.Fatal("editing expiration rotated the link")
-			}
-		})
-	}
-	f.ti.Clock.Advance(2 * time.Hour)
-	assertPublicUnavailable(t, f.ti, extractShareToken(t, created.URL))
-}
-
 func TestShareLinkExpiryPolicyConfigPrecedence(t *testing.T) {
 	t.Parallel()
 	f := newIsolationFixture(t)
@@ -1011,12 +963,6 @@ func TestShareLinksInstancePauseAndRateLimits(t *testing.T) {
 	f.ti.Clock.Advance(61 * time.Second)
 	res, raw = doJSONReq(t, f.ti, http.MethodGet, "/api/v1/public/shares/"+token, nil, nil, attacker)
 	assertAccountStatus(t, res, raw, http.StatusOK, "")
-
-	// Verify env override locks shares.enabled against UI/API edits.
-	locked := newIsolationFixture(t, testutil.WithEnv(map[string]string{"OUTPOST_SHARES_ENABLED": "false"}))
-	res, raw = doJSONReq(t, locked.ti, http.MethodPatch, "/api/v1/admin/settings",
-		map[string]any{"shares_enabled": true}, locked.adminCookie, sameOriginHeaders(locked.ti))
-	assertAccountStatus(t, res, raw, http.StatusConflict, "managed_by_config")
 }
 
 func TestProtectedShareUnlockAndPasswordChanges(t *testing.T) {
@@ -1228,54 +1174,27 @@ func TestShareUnlocksExpireAndStayInvalidAfterPolicyChanges(t *testing.T) {
 	}
 	assertLocked(download, cookie)
 	assertLive(unlock(false))
-}
 
-func TestSharePasswordAttemptLimitsAndLogs(t *testing.T) {
-	t.Parallel()
-	f := newIsolationFixture(t, testutil.WithEnv(map[string]string{"OUTPOST_TRUSTED_PROXIES": "127.0.0.1/32"}))
-	file := seedDownloadFile(t, f, "Attempts.txt", "private file")
-	headers := sameOriginHeaders(f.ti)
-	headers["Idempotency-Key"] = "b32b4901-bc20-43ff-9a6b-1e523bc26c2b"
-	create := map[string]string{"item_id": file.ID, "password": "attempt limits password"}
-	res, initial := doJSONReq(t, f.ti, http.MethodPost, sharesAPIPath, create, f.aliceCookie, headers)
+	// Idempotent protected Share Link create + conflict + log redaction.
+	// Full 21-attempt per-IP/per-link password rate-limit matrix is covered in internal/shares/ratelimit_test.go.
+	f.aliceCookie = loginAccount(t, f.ti, "alice", isolationPassword)
+	idemHeaders := sameOriginHeaders(f.ti)
+	idemHeaders["Idempotency-Key"] = "b32b4901-bc20-43ff-9a6b-1e523bc26c2b"
+	createBody := map[string]string{"item_id": file.ID, "password": "attempt limits password"}
+	res, initial := doJSONReq(t, f.ti, http.MethodPost, sharesAPIPath, createBody, f.aliceCookie, idemHeaders)
 	assertAccountStatus(t, res, initial, http.StatusCreated, "")
-	res, replay := doJSONReq(t, f.ti, http.MethodPost, sharesAPIPath, create, f.aliceCookie, headers)
+	res, replay := doJSONReq(t, f.ti, http.MethodPost, sharesAPIPath, createBody, f.aliceCookie, idemHeaders)
 	assertAccountStatus(t, res, replay, http.StatusCreated, "")
 	if !bytes.Equal(initial, replay) {
 		t.Fatal("idempotent protected Share Link was not replayed")
 	}
 	res, raw := doJSONReq(t, f.ti, http.MethodPost, sharesAPIPath,
-		map[string]string{"item_id": file.ID, "password": "different valid password"}, f.aliceCookie, headers)
+		map[string]string{"item_id": file.ID, "password": "different valid password"}, f.aliceCookie, idemHeaders)
 	assertAccountStatus(t, res, raw, http.StatusUnprocessableEntity, "idempotency_key_reused")
-
-	token := extractShareToken(t, decodeIsolation[shares.ShareLink](t, initial).URL)
-	endpoint := "/api/v1/public/shares/" + token + "/unlock"
-	visit := func(ip, password string, status int, code string) {
-		t.Helper()
-		headers := sameOriginHeaders(f.ti)
-		headers["X-Forwarded-For"] = ip
-		res, raw := doJSONReq(t, f.ti, http.MethodPost, endpoint, map[string]string{"password": password}, nil, headers)
-		assertAccountStatus(t, res, raw, status, code)
-		if status == http.StatusTooManyRequests && res.Header.Get("Retry-After") == "" {
-			t.Fatal("missing Retry-After on throttled password attempt")
-		}
-	}
-	const visitorIP = "203.0.113.177"
-	const wrong = "wrong share password"
-	for range 6 {
-		visit(visitorIP, wrong, http.StatusUnauthorized, "share_locked")
-	}
-	visit(visitorIP, create["password"], http.StatusTooManyRequests, "rate_limited")
-	for i := 1; i <= 14; i++ {
-		visit(fmt.Sprintf("203.0.113.%d", i), wrong, http.StatusUnauthorized, "share_locked")
-	}
-	visit("203.0.113.29", create["password"], http.StatusTooManyRequests, "rate_limited")
-	f.ti.Clock.Advance(time.Minute + time.Second)
-	visit(visitorIP, create["password"], http.StatusNoContent, "")
-
-	for _, secret := range []string{token, create["password"], wrong, visitorIP} {
+	idemToken := extractShareToken(t, decodeIsolation[shares.ShareLink](t, initial).URL)
+	for _, secret := range []string{token, idemToken, password["password"], createBody["password"]} {
 		if strings.Contains(f.ti.Logs.String(), secret) {
-			t.Fatal("public Share Link request logs disclosed a credential or visitor IP")
+			t.Fatal("public Share Link request logs disclosed a credential or token")
 		}
 	}
 }

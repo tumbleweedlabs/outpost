@@ -37,7 +37,8 @@ func contactDelta(t *testing.T, f contactsFixture, since int64) httpapi.SyncChan
 }
 
 func TestBulkMoveContacts(t *testing.T) {
-	f := newContactsFixture(t)
+	t.Parallel()
+	f := newSingleUserContactsFixture(t)
 	source, dest := groupBook(t, f, "Source"), groupBook(t, f, "Destination")
 	sourceID := strings.TrimPrefix(source, addressBooksPath+"/")
 	destID := strings.TrimPrefix(dest, addressBooksPath+"/")
@@ -161,6 +162,7 @@ func TestBulkMoveContacts(t *testing.T) {
 }
 
 func TestBulkContactFailuresAndDelete(t *testing.T) {
+	t.Parallel()
 	f := newContactsFixture(t)
 	source, dest := groupBook(t, f, "Source"), groupBook(t, f, "Destination")
 	sourceID := strings.TrimPrefix(source, addressBooksPath+"/")

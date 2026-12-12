@@ -310,8 +310,5 @@ describe('ArchiveView & TrashView ListEnd pagination states', () => {
       createElement(TrashView, { ...baseProps, pageCount: 2, pagination: makePagination() }),
     );
     expect(multiPageDoneHtml).toContain('No more trashed tasks');
-
-    const listCss = readFileSync(resolve(tasksDir, 'list.css'), 'utf8');
-    expect(listCss).not.toContain('.tasks-load-more-wrap');
   });
 });

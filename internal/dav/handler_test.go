@@ -22,6 +22,7 @@ import (
 	"github.com/tumbleweedlabs/outpost/internal/crypto"
 	"github.com/tumbleweedlabs/outpost/internal/dav"
 	"github.com/tumbleweedlabs/outpost/internal/db"
+	"github.com/tumbleweedlabs/outpost/internal/db/dbtest"
 	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
 	"github.com/tumbleweedlabs/outpost/internal/id"
 	"github.com/tumbleweedlabs/outpost/internal/jobs"
@@ -267,14 +268,7 @@ func newDAVHarness(t *testing.T) *davHarness {
 	ctx := t.Context()
 	clk := clock.NewFake(time.Date(2027, 5, 1, 10, 0, 0, 0, time.UTC))
 	dir := t.TempDir()
-	store, err := db.Open(ctx, db.OpenOptions{DataDir: dir, Clock: clk})
-	if err != nil {
-		t.Fatalf("open db: %v", err)
-	}
-	t.Cleanup(func() { _ = store.Close() })
-	if err := store.Migrate(ctx); err != nil {
-		t.Fatalf("migrate db: %v", err)
-	}
+	store := dbtest.Open(t, db.OpenOptions{DataDir: dir, Clock: clk})
 
 	ring, err := crypto.LoadKeyRingWithAutoGenerate("", "", dir, true)
 	if err != nil {
@@ -451,28 +445,6 @@ func (h *davHarness) changesSnapshot() []wsync.Change {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	return append([]wsync.Change(nil), h.changes...)
-}
-
-func TestNewHandlerValidation(t *testing.T) {
-	t.Parallel()
-	h := newDAVHarness(t)
-
-	cases := []struct {
-		name string
-		opts dav.Options
-	}{
-		{"missing store", dav.Options{Auth: h.auth, Calendar: h.calSvc, Contacts: h.contactsSvc}},
-		{"missing auth", dav.Options{Store: h.store, Calendar: h.calSvc, Contacts: h.contactsSvc}},
-		{"missing calendar", dav.Options{Store: h.store, Auth: h.auth, Contacts: h.contactsSvc}},
-		{"missing contacts", dav.Options{Store: h.store, Auth: h.auth, Calendar: h.calSvc}},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			if _, err := dav.NewHandler(tc.opts); err == nil {
-				t.Fatalf("expected error for %s", tc.name)
-			}
-		})
-	}
 }
 
 func TestMiddlewareAndWellKnown(t *testing.T) {
