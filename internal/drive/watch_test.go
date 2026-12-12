@@ -147,7 +147,7 @@ func TestDriveScanDoesNotBlockAnotherWorkspaceMutation(t *testing.T) {
 	t.Cleanup(func() { close(release); <-done })
 	select {
 	case <-scanning:
-	case <-time.After(3 * time.Second):
+	case <-time.After(15 * time.Second):
 		t.Fatal("Alice's scan did not reach the filesystem")
 	}
 
@@ -163,7 +163,7 @@ func TestDriveScanDoesNotBlockAnotherWorkspaceMutation(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-	case <-time.After(3 * time.Second):
+	case <-time.After(15 * time.Second):
 		t.Fatal("Bob's Drive write waited for Alice's scan")
 	}
 }

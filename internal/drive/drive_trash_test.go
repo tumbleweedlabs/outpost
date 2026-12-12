@@ -53,7 +53,7 @@ func TestDriveTrashSelectionAndCollisionSafeRestore(t *testing.T) {
 		map[string]any{"item_ids": []string{child.ID}, "starred": true}, f.AliceCookie, apiclient.SameOriginHeaders(f.TI))
 	apiclient.AssertStatus(t, res, raw, http.StatusNoContent, "")
 	before := apiclient.LatestWorkspaceChange(t, f.TI, f.Alice.WorkspaceID)
-	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), driveWaitLimit)
 	defer cancel()
 	stream := apiclient.OpenWorkspaceStream(t, ctx, f.TI, f.AliceCookie, nil, before)
 	trashDriveSelection(t, f, child.ID, report.ID, project.ID)

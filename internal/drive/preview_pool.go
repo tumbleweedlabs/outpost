@@ -131,13 +131,8 @@ func (p *previewWorkerPool) OpenDerived(ctx context.Context, item thumbnailItem,
 	if item.variant != ThumbnailVariant && item.variant != DisplayPreviewVariant {
 		return nil, ErrThumbnailUnsupported
 	}
-	waitCtx, cancel := context.WithTimeout(ctx, thumbnailWait)
-	defer cancel()
-	content, err := p.openContent(waitCtx, item)
+	content, err := p.openContent(ctx, item)
 	if err != nil {
-		if waitCtx.Err() != nil {
-			return nil, ctx.Err()
-		}
 		return nil, err
 	}
 	item.itemID = content.ID
@@ -165,7 +160,10 @@ func (p *previewWorkerPool) OpenDerived(ctx context.Context, item thumbnailItem,
 	}
 	if job == nil {
 		mediaType, err := p.probe(content, item.variant)
-		if err != nil && waitCtx.Err() == nil {
+		if err != nil {
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
 			if errors.Is(err, ErrThumbnailUnsupported) {
 				p.rememberFailure(item, source, err)
 			}
@@ -174,14 +172,13 @@ func (p *previewWorkerPool) OpenDerived(ctx context.Context, item thumbnailItem,
 			}
 			return nil, err
 		}
-		if ctx.Err() != nil {
-			return nil, ctx.Err()
-		}
 		job = p.queue(item, p.demand, thumbnailProbe{source.version, mediaType})
 		if job == nil {
 			return nil, ErrThumbnailBusy
 		}
 	}
+	waitCtx, cancel := context.WithTimeout(ctx, thumbnailWait)
+	defer cancel()
 	select {
 	case <-waitCtx.Done():
 		return nil, ctx.Err() // A request deadline reports pending work.
