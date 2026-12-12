@@ -5,7 +5,7 @@ name: CI
 # posts go and contract on the PR's commit; GitHub bills every minute on its
 # runners. This workflow is the fallback for when the Mac can't run them:
 # start it by hand on the PR's branch (gh workflow run ci.yml --ref <branch>)
-# after merging origin/master into it, because a dispatched run tests the
+# after merging origin/main into it, because a dispatched run tests the
 # branch as it is. Its all-go and all-contract jobs each pass only when every
 # job behind it passed, and post-statuses posts go and contract as commit
 # statuses on the branch's head commit: GitHub leaves a dispatched run's own
@@ -122,17 +122,17 @@ jobs:
       - run: make ci-contract-checks
       - name: Check OpenAPI breaking changes
         if: ${{ !cancelled() }}
-        # Before tag v1.0.0 exists, reports breaking changes against master
+        # Before tag v1.0.0 exists, reports breaking changes against main
         # without failing the job. Once refs/tags/v1.0.0 exists, compares
         # against v1.0.0 and fails on breaking changes. On a PR the checkout is
-        # GitHub's merge of the PR into master, so master is HEAD^1; a
-        # dispatched run compares against where the branch left master
+        # GitHub's merge of the PR into main, so main is HEAD^1; a
+        # dispatched run compares against where the branch left main
         # (fetch-depth is 0 above).
         run: |
           if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
             base="$(git rev-parse HEAD^1)"
           else
-            base="$(git merge-base HEAD origin/master)"
+            base="$(git merge-base HEAD origin/main)"
           fi
           make oasdiff BASE="$base"
 
