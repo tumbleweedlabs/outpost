@@ -18,6 +18,20 @@ async function rescanAndWaitForNote(context: BrowserContext, origin: string, tit
   }, { message: `note ${title} indexed after rescan`, timeout: 30_000, intervals: [50, 100, 200] }).toBe(true);
 }
 
+async function waitForDriveFile(context: BrowserContext, origin: string, folderName: string, fileName: string) {
+  await expect.poll(async () => {
+    const rootRes = await context.request.get(`${origin}/api/v1/drive/items`);
+    if (!rootRes.ok()) return false;
+    const root = (await rootRes.json()) as { items?: { id: string; name: string }[] | null };
+    const folder = root.items?.find((item) => item.name === folderName);
+    if (!folder) return false;
+    const folderRes = await context.request.get(`${origin}/api/v1/drive/items`, { params: { parent_id: folder.id } });
+    if (!folderRes.ok()) return false;
+    const listing = (await folderRes.json()) as { items?: { name: string }[] | null };
+    return listing.items?.some((item) => item.name === fileName) ?? false;
+  }, { message: `Drive file ${folderName}/${fileName} indexed after rescan`, timeout: 30_000, intervals: [50, 100, 200] }).toBe(true);
+}
+
 test('reads and edits Styled Markdown widgets without rewriting the source', async ({ page, context, origin, dataDir }) => {
   const path = join(dataDir, 'storage', 'users', 'drive-smoke', 'Notes', 'Styled.md');
   const corpus = await readFile(new URL('../../testdata/obsidian/02-crlf-windows-obsidian.md', import.meta.url), 'utf8');
@@ -787,6 +801,7 @@ test('inserts horizontal rules from the Formatting Bar in Notes, Scratchpad, and
   await expect(textStyleBtn).toBeFocused();
 
   // Standalone Drive Markdown exposes Horizontal rule on desktop and inserts `---` cleanly.
+  await waitForDriveFile(context, origin, 'Documents', 'DriveDivider.md');
   await page.goto('/drive');
   await page.getByTestId('drive-folder-tree').getByRole('link', { name: 'Documents' }).click();
   await page.getByRole('link', { name: 'DriveDivider.md' }).click();

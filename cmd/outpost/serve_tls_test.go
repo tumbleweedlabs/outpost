@@ -65,11 +65,7 @@ func TestServeDirectTLS(t *testing.T) {
 
 		// A mismatched pair during renewal keeps serving the last good certificate.
 		target.writeCertificate(t, rotated, target.certMtime.Add(time.Minute))
-		until := time.Now().Add(1200 * time.Millisecond)
-		for time.Now().Before(until) {
-			target.checkCertificate(t, 2)
-			time.Sleep(50 * time.Millisecond)
-		}
+		target.waitForReloadFailure(t, 2)
 		writeTLSKey(t, target.keyFile, rotatedKey, target.certMtime.Add(time.Minute))
 		target.waitForCertificate(t, 2, 3)
 
@@ -113,6 +109,8 @@ func verifyProcessShutdownDeadline(t *testing.T, binary string) {
 	}()
 
 	var pipe *os.File
+	ticker := time.NewTicker(25 * time.Millisecond)
+	defer ticker.Stop()
 	for {
 		var err error
 		pipe, err = os.OpenFile(path, os.O_WRONLY|syscall.O_NONBLOCK, 0)
@@ -122,7 +120,11 @@ func verifyProcessShutdownDeadline(t *testing.T, binary string) {
 		if !errors.Is(err, syscall.ENXIO) || ctx.Err() != nil {
 			t.Fatalf("wait for the binary to open its config: %v", err)
 		}
-		time.Sleep(25 * time.Millisecond)
+		select {
+		case <-ctx.Done():
+			t.Fatalf("wait for the binary to open its config: %v", ctx.Err())
+		case <-ticker.C:
+		}
 	}
 	defer pipe.Close()
 	if err := cmd.Process.Signal(syscall.SIGTERM); err != nil {
@@ -140,6 +142,7 @@ type tlsSubprocess struct {
 	cmd          *exec.Cmd
 	exited       chan struct{}
 	exitErr      error
+	output       *lockedBuffer
 	addr         string
 	client       *http.Client
 	streamClient *http.Client
@@ -162,14 +165,16 @@ func startDirectTLS(t *testing.T, binary string, cert []byte, key *ecdsa.Private
 		t.Fatal(err)
 	}
 
-	ctx, cancel := context.WithTimeout(t.Context(), 60*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 120*time.Second)
 	t.Cleanup(cancel)
 	config := &tls.Config{RootCAs: roots, ServerName: "127.0.0.1", MinVersion: tls.VersionTLS12}
 	transport := &http.Transport{TLSClientConfig: config, DisableKeepAlives: true}
 	t.Cleanup(transport.CloseIdleConnections)
+	output := &lockedBuffer{}
 	target := &tlsSubprocess{
 		cmd:          exec.CommandContext(ctx, binary, "serve"),
 		exited:       make(chan struct{}),
+		output:       output,
 		addr:         addr,
 		client:       &http.Client{Transport: transport, Timeout: 15 * time.Second},
 		streamClient: &http.Client{Transport: transport},
@@ -189,9 +194,8 @@ func startDirectTLS(t *testing.T, binary string, cert []byte, key *ecdsa.Private
 		"OUTPOST_BOOTSTRAP_ADMIN_EMAIL=",
 		"OUTPOST_BOOTSTRAP_ADMIN_PASSWORD=",
 	)
-	var output bytes.Buffer
-	target.cmd.Stdout = &output
-	target.cmd.Stderr = &output
+	target.cmd.Stdout = output
+	target.cmd.Stderr = output
 	if err := target.cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
@@ -221,7 +225,7 @@ func startDirectTLS(t *testing.T, binary string, cert []byte, key *ecdsa.Private
 			t.Fatalf("direct TLS process exited before becoming ready: %v", target.exitErr)
 		default:
 		}
-		reqCtx, reqCancel := context.WithTimeout(ctx, 2*time.Second)
+		reqCtx, reqCancel := context.WithTimeout(ctx, 10*time.Second)
 		req, reqErr := http.NewRequestWithContext(reqCtx, http.MethodGet, "https://"+addr+"/readyz", nil)
 		if reqErr != nil {
 			reqCancel()
@@ -252,6 +256,11 @@ func (s *tlsSubprocess) checkCertificate(t *testing.T, acceptable ...int64) int6
 	t.Helper()
 	resp, err := s.client.Get("https://" + s.addr + "/api/v1/meta")
 	if err != nil {
+		select {
+		case <-s.exited:
+			t.Fatalf("direct TLS process exited during certificate rotation: %v", s.exitErr)
+		default:
+		}
 		t.Fatalf("HTTPS request during certificate rotation: %v", err)
 	}
 	resp.Body.Close()
@@ -266,6 +275,33 @@ func (s *tlsSubprocess) checkCertificate(t *testing.T, acceptable ...int64) int6
 	}
 	t.Fatalf("certificate serial %d, want one of %v", serial, acceptable)
 	return 0
+}
+
+func (s *tlsSubprocess) waitForReloadFailure(t *testing.T, keep int64) {
+	t.Helper()
+	timer := time.NewTimer(20 * time.Second)
+	defer timer.Stop()
+	ticker := time.NewTicker(50 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-s.exited:
+			t.Fatalf("direct TLS process exited during mismatched certificate reload: %v", s.exitErr)
+		default:
+		}
+		s.checkCertificate(t, keep)
+		if strings.Contains(s.output.String(), "direct TLS certificate reload failed; keeping the previous certificate") {
+			s.checkCertificate(t, keep)
+			return
+		}
+		select {
+		case <-s.exited:
+			t.Fatalf("direct TLS process exited during mismatched certificate reload: %v", s.exitErr)
+		case <-timer.C:
+			t.Fatalf("direct TLS did not log mismatched certificate reload failure while keeping certificate %d", keep)
+		case <-ticker.C:
+		}
+	}
 }
 
 func (s *tlsSubprocess) waitForCertificate(t *testing.T, old, want int64) {

@@ -34,6 +34,13 @@ test('moves Contacts to Trash, previews details and former groups in two-pane Tr
     data: { add_contact_ids: [ada.id] },
   })).toBeOK();
 
+  const clientErrors: string[] = [];
+  page.on('response', (response) => {
+    if (response.status() >= 400 && response.status() < 500) {
+      clientErrors.push(`${response.status()} ${response.url()}`);
+    }
+  });
+
   await page.setViewportSize({ width: 1280, height: 850 });
   await page.goto('/contacts');
   await page.getByRole('button', { name: 'Friends', exact: true }).click();
@@ -86,4 +93,5 @@ test('moves Contacts to Trash, previews details and former groups in two-pane Tr
   await page.getByRole('button', { name: 'Friends', exact: true }).click();
   await page.locator('.contacts-list-scroll').getByRole('button', { name: 'Ada Lovelace' }).click();
   await expect(page.getByRole('article', { name: 'Ada Lovelace' }).getByRole('list', { name: 'Contact Groups' })).toContainText('Pioneers');
+  expect(clientErrors).toEqual([]);
 });

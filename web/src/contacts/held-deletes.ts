@@ -19,12 +19,12 @@ export function getHeldDeletes(): ReadonlySet<string> {
   return none;
 }
 
-/** The Contacts whose delete is waiting on its toast, to leave out of every list. */
+/** Empty stand-in; Trash replaced held deletes, so no Contacts are held. */
 export function useHeldDeletes() {
   return useSyncExternalStore(subscribeHeldDeletes, getHeldDeletes);
 }
 
-/** How many Contacts held deletes take off a list's count: list is 'book:<id>' or 'group:<id>'. */
+/** Empty stand-in; Trash replaced held deletes, so held counts are always zero. */
 export function useHeldCount() {
   return zeroHeldCount;
 }
