@@ -89,13 +89,14 @@ make ci-local COMMIT=<commit>  # tests any pushed commit
 ### Notices, seeding, and the load gate
 
 - **Dependency notices:** `NOTICE` and `notices/` record licenses for every Go and web dependency shipped in the binary. Run `make generate-notices` after adding or upgrading dependencies and commit the result. `make check-notices` and `make check-licenses` run in `contract`; release builds refuse to start without valid notices.
-- **Reference Workspace seeder:** `cmd/outpost-seed` populates a data directory with a realistic Reference Workspace ([ADR-0017](adr/0017-phased-mvp-build-sequence-and-testing-strategy.md) — ~10,000 emails, 5,000 Drive files, 1,000 Notes, 2,000 events, and 2,000 Contacts, using an ephemeral fake mail server unless `-imap-addr` is given):
+- **Reference & Showcase Workspace seeder:** `cmd/outpost-seed` populates a data directory with either a realistic Reference Workspace ([ADR-0017](adr/0017-phased-mvp-build-sequence-and-testing-strategy.md) — ~10,000 emails, 5,000 Drive files, 1,000 Notes, 2,000 events, and 2,000 Contacts, using an ephemeral fake mail server unless `-imap-addr` is given) or the deterministic Showcase Workspace (`-showcase`, Maya Lin's demo Workspace used for README and wiki screenshots, anchored to a fixed date with `-anchor`, defaulting to `2026-12-08T09:00:00` local):
 
   ```sh
   go run ./cmd/outpost-seed -data-dir /tmp/outpost-seed
+  go run ./cmd/outpost-seed -showcase -data-dir /tmp/outpost-showcase
   ```
 
-  Flags like `-emails`, `-files`, `-notes`, `-events`, `-contacts`, and `-seed` adjust counts and determinism (`-h` lists all flags).
+  Flags like `-emails`, `-files`, `-notes`, `-events`, `-contacts`, and `-seed` adjust Reference Workspace counts and determinism; `-showcase` prints the Maya Lin login credentials and anchor timestamp on stdout (and in `-json` output). Run with `-h` to list all flags.
 - **Load gate:** `make load-gate` builds a release binary, seeds a Reference Workspace, and checks idle memory, startup time, and list/search latency against `internal/loadgate/baseline.json` (`make load-gate LOADGATE_ARGS=-record` records a new baseline; see [the load-gate baseline](release-checklist.md#the-load-gate-baseline)).
 
 ### Protocol interop (DAV and mail)
