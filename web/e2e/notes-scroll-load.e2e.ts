@@ -264,6 +264,7 @@ test.describe('Notes scroll auto-load', () => {
     dataDir,
   }) => {
     const notesRoot = join(dataDir, 'storage', 'users', 'drive-smoke', 'Notes');
+    const destParent = join(notesRoot, 'DestParent');
     await Promise.all([
       writeFile(join(notesRoot, 'MoveMe.md'), '# MoveMe\n\nActive note.\n'),
       ...Array.from({ length: 36 }, (_, index) => {
@@ -272,10 +273,10 @@ test.describe('Notes scroll auto-load', () => {
       }),
       ...Array.from({ length: 36 }, (_, index) => {
         const label = String(index + 1).padStart(2, '0');
-        return mkdir(join(notesRoot, `Dest-${label}`), { recursive: true });
+        return mkdir(join(destParent, `Dest-${label}`), { recursive: true });
       }),
     ]);
-    await mkdir(join(notesRoot, 'Dest-01', 'Sub'), { recursive: true });
+    await mkdir(join(destParent, 'Dest-01', 'Sub'), { recursive: true });
 
     await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
     await post(context, origin, '/drive/rescan');
@@ -283,10 +284,12 @@ test.describe('Notes scroll auto-load', () => {
     const notesRootID = await getNotesRootID(context, origin);
 
     // Move the 36 Trash-*.md files into Drive Trash in one request.
-    const listingItems = await waitForListingItems(context, origin, { parent_id: notesRootID, limit: '200' }, 73);
+    const listingItems = await waitForListingItems(context, origin, { parent_id: notesRootID, limit: '200' }, 38);
     const trashIDs = listingItems.filter((item) => item.name.startsWith('Trash-')).map((item) => item.id);
     expect(trashIDs).toHaveLength(36);
-    const dest01ID = listingItems.find((item) => item.name === 'Dest-01')!.id;
+    const destParentID = listingItems.find((item) => item.name === 'DestParent')!.id;
+    const destItems = await waitForListingItems(context, origin, { parent_id: destParentID, limit: '200' }, 36);
+    const dest01ID = destItems.find((item) => item.name === 'Dest-01')!.id;
 
     const trashResp = await context.request.post(`${origin}/api/v1/drive/trash`, {
       data: { item_ids: trashIDs },
@@ -325,7 +328,8 @@ test.describe('Notes scroll auto-load', () => {
       },
     );
 
-    // Move dialog: limit=20 on notesRoot subfolders, failing page 2 once, verifying collapsed Dest-01 is never requested.
+    // Move dialog: limit=20 on DestParent subfolders (kept collapsed in the sidebar so only the
+    // Move dialog's ListEnd queries it), failing page 2 once, verifying collapsed Dest-01 is never requested.
     let collapsedMoveRequests = 0;
     let failMovePage2 = true;
     let movePage2Failures = 0;
@@ -337,7 +341,7 @@ test.describe('Notes scroll auto-load', () => {
         if (url.searchParams.get('parent_id') === dest01ID) {
           collapsedMoveRequests += 1;
         }
-        if (interceptMoveDialog && url.searchParams.get('parent_id') === notesRootID) {
+        if (interceptMoveDialog && url.searchParams.get('parent_id') === destParentID) {
           const cursor = url.searchParams.get('cursor');
           url.searchParams.set('limit', '20');
           if (cursor && failMovePage2) {
@@ -401,7 +405,8 @@ test.describe('Notes scroll auto-load', () => {
     const moveDialog = page.getByTestId('note-move-dialog');
     await expect(moveDialog).toBeVisible();
     const moveTree = moveDialog.getByRole('radiogroup', { name: 'Note folders' });
-    const moveEnd = moveDialog.getByTestId(`notes-move-tree-end-${notesRootID}`);
+    await moveTree.getByRole('button', { name: 'Expand DestParent', exact: true }).click();
+    const moveEnd = moveDialog.getByTestId(`notes-move-tree-end-${destParentID}`);
 
     // Initial page loads 20 folders, no manual Load more button, collapsed Dest-01 never fetched.
     await expect(moveTree.getByText('Dest-01', { exact: true })).toBeVisible();
