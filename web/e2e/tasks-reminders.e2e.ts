@@ -1,6 +1,8 @@
 import type { Page } from '@playwright/test';
 import { admin, expect, post, setPreferences, test } from './instance';
 
+test.use({ preSeedAdmin: true });
+
 type TestNotification = EventTarget & { title: string; body: string };
 
 declare global {

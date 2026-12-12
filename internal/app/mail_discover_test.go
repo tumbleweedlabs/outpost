@@ -32,7 +32,7 @@ func TestMailServerDiscoveryHTTP(t *testing.T) {
 		}
 		return "", nil, &net.DNSError{Err: "no such host", Name: name, IsNotFound: true}
 	}
-	f := newIsolationFixture(t, testutil.WithProviderNetwork(network))
+	f := newSingleUserFixture(t, testutil.WithProviderNetwork(network))
 	path := mailAccountsPath + "/discover"
 
 	resp, body := doJSONReq(t, f.ti, http.MethodPost, path, map[string]string{"email": "alice@srv.test"}, f.aliceCookie, sameOriginHeaders(f.ti))

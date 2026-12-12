@@ -1,6 +1,8 @@
 import type { Page } from '@playwright/test';
 import { addRecipient, admin, connectLocalBridgeMailAccount, connectSendingAccount, expect, hoursAgo, post, setPreferences, test, type FakeMailServer } from './instance';
 
+test.use({ preSeedAdmin: true });
+
 const subjects = ['Alder report', 'Beech notes', 'Cedar invoice'] as const;
 
 /** Matches an active toast (excluding toasts still running their exit transition). */

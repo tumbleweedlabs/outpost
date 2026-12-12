@@ -217,7 +217,7 @@ func TestMailFolderSyncAnotherDeviceHTTP(t *testing.T) {
 			deliverSubject(t, fakeAcct, "Projects/Outpost", "Project kickoff")
 			deliverSubject(t, fakeAcct, "Old", "Old folder mail")
 
-			f := newIsolationFixture(t, testutil.WithProviderNetwork(fake.ProviderNetwork(true, "imap.example.test")))
+			f := newSingleUserFixture(t, testutil.WithProviderNetwork(fake.ProviderNetwork(true, "imap.example.test")))
 			stream := openMailSSE(t, f, f.aliceCookie)
 			acct := createMailAccountHTTP(t, f, f.aliceCookie, map[string]any{
 				"name":          "Folders",
@@ -365,7 +365,7 @@ func TestMailFolderSyncExpungeOnlyHTTP(t *testing.T) {
 			deliverSubject(t, fakeAcct, "INBOX", "Stays")
 			newest := deliverSubject(t, fakeAcct, "INBOX", "Expunged newest")
 
-			f := newIsolationFixture(t, testutil.WithProviderNetwork(fake.ProviderNetwork(true, "imap.example.test")))
+			f := newSingleUserFixture(t, testutil.WithProviderNetwork(fake.ProviderNetwork(true, "imap.example.test")))
 			stream := openMailSSE(t, f, f.aliceCookie)
 			acct := createMailAccountHTTP(t, f, f.aliceCookie, map[string]any{
 				"name":          "Expunge",
@@ -416,7 +416,7 @@ func TestMailFolderSyncUIDValidityResetHTTP(t *testing.T) {
 	deliverSubject(t, fakeAcct, "INBOX", "Twin", imap.FlagSeen)
 	deliverSubject(t, fakeAcct, "INBOX", "Twin", imap.FlagSeen)
 
-	f := newIsolationFixture(t, testutil.WithProviderNetwork(fake.ProviderNetwork(true, "imap.example.test")))
+	f := newSingleUserFixture(t, testutil.WithProviderNetwork(fake.ProviderNetwork(true, "imap.example.test")))
 	stream := openMailSSE(t, f, f.aliceCookie)
 	acct := createMailAccountHTTP(t, f, f.aliceCookie, map[string]any{
 		"name":          "Reset",
@@ -477,7 +477,7 @@ func TestMailFolderRoleOverridesHTTP(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	f := newIsolationFixture(t, testutil.WithProviderNetwork(fake.ProviderNetwork(true, "imap.example.test")))
+	f := newSingleUserFixture(t, testutil.WithProviderNetwork(fake.ProviderNetwork(true, "imap.example.test")))
 	stream := openMailSSE(t, f, f.aliceCookie)
 	newAcct := func(user, pass string) mail.MailAccountResource {
 		return createMailAccountHTTP(t, f, f.aliceCookie, map[string]any{

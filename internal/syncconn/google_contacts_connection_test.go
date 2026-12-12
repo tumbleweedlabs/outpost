@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"github.com/tumbleweedlabs/outpost/internal/httpapi"
-	"github.com/tumbleweedlabs/outpost/internal/id"
 	"github.com/tumbleweedlabs/outpost/internal/providersync"
 	"github.com/tumbleweedlabs/outpost/internal/testutil"
 	"github.com/tumbleweedlabs/outpost/internal/testutil/apiclient"
@@ -492,46 +491,6 @@ func TestGoogleContactsReauthorizeHTTP(t *testing.T) {
 		t.Fatalf("a refused follow should leave the contacts unfollowed: %+v", book)
 	}
 	f.assertReadOnlyGoogle(t)
-}
-
-// TestGoogleContactsUpgradeMarksGoogleAccounts checks that Google accounts
-// connected before Contacts existed are marked as missing the Contacts
-// permission, and other provider accounts are not.
-func TestGoogleContactsUpgradeMarksGoogleAccounts(t *testing.T) {
-	t.Parallel()
-	dir := t.TempDir()
-	f := newSyncFixture(t, testutil.WithDataDir(dir), testutil.WithMigrationsFS(testutil.MigrationsBefore(t, "google_contacts_sync")))
-	accounts := map[string]bool{}
-	for _, provider := range []string{"google", "icloud"} {
-		connection, kind, auth := id.MustNew(id.PrefixSyncConnection), "caldav", "password"
-		if provider == "google" {
-			kind, auth = "google", "oauth"
-		}
-		if _, err := f.TI.DB.Writer().ExecContext(t.Context(), `INSERT INTO sync_connections (id, workspace_id, kind) VALUES (?, ?, ?)`,
-			connection, f.Alice.WorkspaceID, kind); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := f.TI.DB.Writer().ExecContext(t.Context(), `INSERT INTO dav_connections (connection_id, provider, account_label, server_url,
-			origin, auth_kind, credential_cipher, calendar_home_url) VALUES (?, ?, 'alice', 'https://dav.example.test/', 'https://dav.example.test', ?, '', '')`,
-			connection, provider, auth); err != nil {
-			t.Fatal(err)
-		}
-		accounts[connection] = provider == "google"
-	}
-	if err := f.TI.Instance.Close(); err != nil {
-		t.Fatal(err)
-	}
-	upgraded := testutil.NewTestInstance(t, testutil.WithDataDir(dir))
-	for connection, want := range accounts {
-		var missing bool
-		if err := upgraded.DB.Reader().QueryRowContext(t.Context(), `SELECT contacts_scope_missing FROM dav_connections WHERE connection_id = ?`,
-			connection).Scan(&missing); err != nil {
-			t.Fatal(err)
-		}
-		if missing != want {
-			t.Fatalf("connection %s contacts_scope_missing = %v, want %v", connection, missing, want)
-		}
-	}
 }
 
 func assertCardLines(t *testing.T, name, card string, lines ...string) {

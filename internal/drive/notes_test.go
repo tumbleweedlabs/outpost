@@ -14,13 +14,12 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/tumbleweedlabs/outpost/internal/drive"
-	"github.com/tumbleweedlabs/outpost/internal/testutil"
 	"github.com/tumbleweedlabs/outpost/internal/testutil/apiclient"
 )
 
 func TestNotesBootstrapCaptureAndInlineRename(t *testing.T) {
 	t.Parallel()
-	f := newDriveFixture(t)
+	f := newSingleUserDriveFixture(t)
 	root := f.TI.WorkspaceStoragePath(t, f.Alice.WorkspaceID)
 
 	folder := defaultNoteFolder(t, f.TI, f.AliceCookie)
@@ -158,7 +157,7 @@ func TestNotesDiscoveryExclusionsAndDriveStandaloneRouting(t *testing.T) {
 
 func TestNotesConditionalAutosaveDirectEdit412PreservesExternalBytes(t *testing.T) {
 	t.Parallel()
-	f := newDriveFixture(t)
+	f := newSingleUserDriveFixture(t)
 	root := f.TI.WorkspaceStoragePath(t, f.Alice.WorkspaceID)
 
 	note := createNoteHTTP(t, f, map[string]any{"name": "Conflict Target.md", "content": "initial version\n"}, nil)
@@ -299,7 +298,7 @@ func TestObsidianFixtureCorpusRoundTripPreservesExactBytes(t *testing.T) {
 		t.Fatal("shared Obsidian fixture corpus is empty")
 	}
 
-	f := newDriveFixture(t)
+	f := newSingleUserDriveFixture(t)
 	root := f.TI.WorkspaceStoragePath(t, f.Alice.WorkspaceID)
 
 	for _, entry := range manifest.Fixtures {
@@ -471,38 +470,4 @@ func TestNotesMetadataTagsRefreshAcrossSavesAndExternalChanges(t *testing.T) {
 	eventuallyDrive(t, "external tag removal", func() bool {
 		return len(list("?tag=external").Items) == 0
 	})
-
-}
-
-func TestNotesMetadataUpgradeIndexesExistingObsidianFile(t *testing.T) {
-	t.Parallel()
-	migrations := testutil.MigrationsBefore(t, "note_metadata")
-	dataDir := t.TempDir()
-	older := testutil.NewTestInstance(t, testutil.WithDataDir(dataDir), testutil.WithMigrationsFS(migrations))
-	user, cookie := apiclient.SetupAdmin(t, older, "existing@example.test", "existing", testPassword)
-	rootFolder := driveItemNamed(t, listDrive(t, older, cookie, "").Items, "Notes")
-	if _, err := older.DB.Writer().ExecContext(t.Context(),
-		"INSERT INTO note_folders (workspace_id, item_id) VALUES (?, ?)", user.WorkspaceID, rootFolder.ID); err != nil {
-		t.Fatal(err)
-	}
-	source, err := os.ReadFile("../../testdata/obsidian/01-lf-frontmatter-ofm.md")
-	if err != nil {
-		t.Fatal(err)
-	}
-	f := driveFixture{TI: older, AliceCookie: cookie}
-	doc := createNoteHTTP(t, f, map[string]any{"name": "Existing.md", "content": string(source)}, nil)
-	if err := older.Instance.Close(); err != nil {
-		t.Fatal(err)
-	}
-
-	upgraded := testutil.NewTestInstance(t, testutil.WithDataDir(dataDir))
-	resp, body := driveGetAfterIndex(t, upgraded, cookie, notesBasePath+"?tag=architecture")
-	apiclient.AssertStatus(t, resp, body, http.StatusOK, "")
-	items := apiclient.Decode[drive.NoteList](t, body).Items
-	if len(items) != 1 || items[0].ID != doc.ID {
-		t.Fatalf("upgrade failed to index the existing note under its original identity: %+v", items)
-	}
-	if got := getNoteHTTP(t, upgraded, cookie, doc.ID).Content; got != string(source) {
-		t.Fatal("metadata upgrade changed existing Markdown bytes")
-	}
 }

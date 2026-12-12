@@ -1,6 +1,8 @@
 import type { BrowserContext, Locator, Page } from '@playwright/test';
 import { addRecipient, connectSendingAccount, expect, post, test, type FakeMailServer } from './instance';
 
+test.use({ preSeedAdmin: true });
+
 type DriveItem = { id: string; name: string; size_bytes: number };
 type ShareLink = { id: string; url?: string; permission: string; password_protected: boolean; expires_at?: string | null };
 

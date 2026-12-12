@@ -189,7 +189,7 @@ func TestMailReconnectTemporaryRefusalKeepsRetryingHTTP(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	f := newIsolationFixture(t, testutil.WithProviderNetwork(fake.ProviderNetwork(true, "imap.example.test")))
+	f := newSingleUserFixture(t, testutil.WithProviderNetwork(fake.ProviderNetwork(true, "imap.example.test")))
 	stream := openMailSSE(t, f, f.aliceCookie)
 	acct := createMailAccountHTTP(t, f, f.aliceCookie, map[string]any{
 		"name": "Busy", "email": "alice@example.test",

@@ -1,0 +1,672 @@
+package db_test
+
+import (
+	"context"
+	"io"
+	"io/fs"
+	"log/slog"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"testing"
+	"testing/fstest"
+	"time"
+
+	"github.com/tumbleweedlabs/outpost/internal/clock"
+	"github.com/tumbleweedlabs/outpost/internal/db"
+	"github.com/tumbleweedlabs/outpost/internal/id"
+)
+
+// TestSQLMigrationBackfills walks the real embedded migration chain once from
+// version 0 to HEAD, pausing right before every migration that performs SQL
+// data backfill, table rebuild, or FTS indexing to seed pre-migration rows and
+// verify the exact post-migration database state.
+//
+// Migrations that invoke Calendar or Contacts SQLite FTS scalar functions
+// (contacts_search, calendar_search) are verified in internal/contacts and
+// internal/calendar where those UDFs are registered.
+func TestSQLMigrationBackfills(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	dataDir := t.TempDir()
+	fc := clock.NewFake(time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC))
+	discardLog := slog.New(slog.NewTextHandler(io.Discard, nil))
+
+	type migFile struct {
+		name    string
+		stem    string
+		version int64
+		data    []byte
+	}
+	embedded := db.MigrationsFS()
+	entries, err := fs.ReadDir(embedded, ".")
+	if err != nil {
+		t.Fatalf("read migrations: %v", err)
+	}
+	var allMigs []migFile
+	stemIndex := make(map[string]int, len(entries))
+	for _, entry := range entries {
+		numStr, stem, ok := strings.Cut(strings.TrimSuffix(entry.Name(), ".sql"), "_")
+		if !ok {
+			t.Fatalf("migration %q missing numeric prefix", entry.Name())
+		}
+		ver, err := strconv.ParseInt(numStr, 10, 64)
+		if err != nil {
+			t.Fatalf("parse migration version %q: %v", entry.Name(), err)
+		}
+		data, err := fs.ReadFile(embedded, entry.Name())
+		if err != nil {
+			t.Fatalf("read migration %q: %v", entry.Name(), err)
+		}
+		stemIndex[stem] = len(allMigs)
+		allMigs = append(allMigs, migFile{name: entry.Name(), stem: stem, version: ver, data: data})
+	}
+
+	// migrateUpTo advances the single walk database through allMigs[:endExclusive].
+	appliedCount := 0
+	migrateUpTo := func(endExclusive int) *db.Store {
+		t.Helper()
+		if endExclusive < appliedCount {
+			t.Fatalf("migration walk out of order: requested %d < applied %d", endExclusive, appliedCount)
+		}
+		fsys := fstest.MapFS{}
+		for i := 0; i < endExclusive; i++ {
+			fsys[allMigs[i].name] = &fstest.MapFile{Data: allMigs[i].data}
+		}
+		store, err := db.Open(ctx, db.OpenOptions{
+			DataDir:      dataDir,
+			MigrationsFS: fsys,
+			Logger:       discardLog,
+			Clock:        fc,
+		})
+		if err != nil {
+			t.Fatalf("db.Open up to %d: %v", endExclusive, err)
+		}
+		if err := store.Migrate(ctx); err != nil {
+			_ = store.Close()
+			t.Fatalf("store.Migrate up to %d: %v", endExclusive, err)
+		}
+		appliedCount = endExclusive
+		return store
+	}
+	migrateBefore := func(stem string) *db.Store {
+		t.Helper()
+		idx, ok := stemIndex[stem]
+		if !ok {
+			t.Fatalf("unknown migration stem %q", stem)
+		}
+		return migrateUpTo(idx)
+	}
+	migrateThrough := func(stem string) *db.Store {
+		t.Helper()
+		idx, ok := stemIndex[stem]
+		if !ok {
+			t.Fatalf("unknown migration stem %q", stem)
+		}
+		return migrateUpTo(idx + 1)
+	}
+	mustExec := func(s *db.Store, query string, args ...any) {
+		t.Helper()
+		if _, err := s.Writer().ExecContext(ctx, query, args...); err != nil {
+			t.Fatalf("exec %q: %v", query, err)
+		}
+	}
+
+	const (
+		now     = "2026-12-01T12:00:00.000000Z"
+		userID  = "usr_01950000-0000-7000-8000-000000000001"
+		wsID    = "ws_01950000-0000-7000-8000-000000000001"
+		user2ID = "usr_01950000-0000-7000-8000-000000000002"
+		ws2ID   = "ws_01950000-0000-7000-8000-000000000002"
+	)
+
+	// -------------------------------------------------------------------------
+	// 1. storage_usage: backfills indexed_storage_usage from existing drive_items
+	// -------------------------------------------------------------------------
+	s := migrateBefore("storage_usage")
+	mustExec(s, `INSERT INTO users (id, email, username, display_name, storage_slug, created_at, updated_at) VALUES (?, 'alice@example.test', 'alice', 'Alice', 'alice', ?, ?)`, userID, now, now)
+	mustExec(s, `INSERT INTO workspaces (id, user_id, created_at) VALUES (?, ?, ?)`, wsID, userID, now)
+	mustExec(s, `INSERT INTO users (id, email, username, display_name, storage_slug, created_at, updated_at) VALUES (?, 'bob@example.test', 'bob', 'Bob', 'bob', ?, ?)`, user2ID, now, now)
+	mustExec(s, `INSERT INTO workspaces (id, user_id, created_at) VALUES (?, ?, ?)`, ws2ID, user2ID, now)
+	mustExec(s, `INSERT INTO drive_items (id, workspace_id, rel_path, name, kind, size_bytes, modified_ns, classification, scan_generation, self_write) VALUES
+		('drv_file1', ?, 'Files/a.txt', 'a.txt', 'file', 120, 1, 'visible', 1, 0),
+		('drv_note1', ?, 'Notes/n.md', 'n.md', 'file', 80, 1, 'visible', 1, 0),
+		('drv_trash1', ?, '.trash/old.txt', 'old.txt', 'file', 50, 1, 'visible', 1, 0)`,
+		wsID, wsID, wsID)
+	_ = s.Close()
+
+	s = migrateThrough("storage_usage")
+	var filesBytes, notesBytes, trashBytes int64
+	if err := s.Reader().QueryRowContext(ctx, `SELECT bytes FROM indexed_storage_usage WHERE workspace_id = ? AND folder = 'Files'`, wsID).Scan(&filesBytes); err != nil || filesBytes != 120 {
+		t.Fatalf("storage_usage Files bytes = (%d, %v), want 120", filesBytes, err)
+	}
+	if err := s.Reader().QueryRowContext(ctx, `SELECT bytes FROM indexed_storage_usage WHERE workspace_id = ? AND folder = 'Notes'`, wsID).Scan(&notesBytes); err != nil || notesBytes != 80 {
+		t.Fatalf("storage_usage Notes bytes = (%d, %v), want 80", notesBytes, err)
+	}
+	if err := s.Reader().QueryRowContext(ctx, `SELECT bytes FROM indexed_storage_usage WHERE workspace_id = ? AND folder = '.trash'`, wsID).Scan(&trashBytes); err != nil || trashBytes != 50 {
+		t.Fatalf("storage_usage .trash bytes = (%d, %v), want 50", trashBytes, err)
+	}
+	_ = s.Close()
+
+	// -------------------------------------------------------------------------
+	// 2. note_properties: invalidates existing notes_fts_entries so metadata reindexes
+	// -------------------------------------------------------------------------
+	s = migrateBefore("note_properties")
+	mustExec(s, `INSERT INTO note_metadata (workspace_id, item_id, content_version, title, headings, tags, aliases) VALUES (?, 'drv_note1', 'v1', 'Note', '[]', '[]', '[]')`, wsID)
+	mustExec(s, `INSERT INTO notes_fts_entries (workspace_id, item_id) VALUES (?, 'drv_note1')`, wsID)
+	_ = s.Close()
+
+	s = migrateThrough("note_properties")
+	var noteFtsCount int
+	if err := s.Reader().QueryRowContext(ctx, `SELECT COUNT(*) FROM notes_fts_entries`).Scan(&noteFtsCount); err != nil || noteFtsCount != 0 {
+		t.Fatalf("note_properties notes_fts_entries count = (%d, %v), want 0", noteFtsCount, err)
+	}
+	_ = s.Close()
+
+	// -------------------------------------------------------------------------
+	// 3. local_caldav: backfills dav_principals for existing users + trigger for new users
+	// -------------------------------------------------------------------------
+	s = migrateBefore("local_caldav")
+	mustExec(s, `INSERT INTO calendars (id, workspace_id, slug, name) VALUES ('cal_1', ?, 'work', 'Work')`, wsID)
+	mustExec(s, `INSERT INTO calendar_events (id, workspace_id, calendar_id, uid, ical, summary, starts_at, unresolved_start_zone, editable_start, recurring) VALUES ('evt_1', ?, 'cal_1', 'uid-1', 'BEGIN:VCALENDAR\r\nEND:VCALENDAR\r\n', 'Standup', ?, '', 1, 0)`, wsID, now)
+	_ = s.Close()
+
+	s = migrateThrough("local_caldav")
+	var handle string
+	if err := s.Reader().QueryRowContext(ctx, `SELECT handle FROM dav_principals WHERE user_id = ?`, userID).Scan(&handle); err != nil || !strings.HasPrefix(handle, "alice-") {
+		t.Fatalf("local_caldav dav_principals handle = (%q, %v), want alice-*", handle, err)
+	}
+	_ = s.Close()
+
+	// -------------------------------------------------------------------------
+	// 4. contact_groups: backfills contacts.uid from contact id
+	// -------------------------------------------------------------------------
+	s = migrateBefore("contact_groups")
+	mustExec(s, `INSERT INTO address_books (id, workspace_id, name, slug) VALUES ('abk_1', ?, 'Personal', 'personal')`, wsID)
+	mustExec(s, `INSERT INTO contacts (id, workspace_id, address_book_id, first_name, last_name, organization, card) VALUES ('cnt_ABC123', ?, 'abk_1', 'Ada', 'Lovelace', '', 'BEGIN:VCARD\r\nFN:Ada\r\nEND:VCARD\r\n')`, wsID)
+	_ = s.Close()
+
+	s = migrateThrough("contact_groups")
+	var contactUID string
+	if err := s.Reader().QueryRowContext(ctx, `SELECT uid FROM contacts WHERE id = 'cnt_ABC123'`).Scan(&contactUID); err != nil || contactUID != "abc123" {
+		t.Fatalf("contact_groups uid = (%q, %v), want abc123", contactUID, err)
+	}
+	// Seed a group + member for the preserve_imported_group_names table rebuild next.
+	mustExec(s, `INSERT INTO contact_groups (id, workspace_id, address_book_id, uid, name, card) VALUES ('cgp_1', ?, 'abk_1', 'grp-1', 'Friends', 'BEGIN:VCARD\r\nKIND:group\r\nEND:VCARD\r\n')`, wsID)
+	mustExec(s, `INSERT INTO contact_group_members (group_id, member_uid) VALUES ('cgp_1', 'abc123')`)
+	_ = s.Close()
+
+	// -------------------------------------------------------------------------
+	// 5. preserve_imported_group_names: rebuilds contact_groups preserving rows + allowing duplicate names
+	// -------------------------------------------------------------------------
+	s = migrateThrough("preserve_imported_group_names")
+	var groupMembers int
+	if err := s.Reader().QueryRowContext(ctx, `SELECT COUNT(*) FROM contact_group_members WHERE group_id = 'cgp_1' AND member_uid = 'abc123'`).Scan(&groupMembers); err != nil || groupMembers != 1 {
+		t.Fatalf("preserve_imported_group_names members = (%d, %v), want 1", groupMembers, err)
+	}
+	// Duplicate name in the same address book is now allowed at the schema level.
+	mustExec(s, `INSERT INTO contact_groups (id, workspace_id, address_book_id, uid, name, card) VALUES ('cgp_2', ?, 'abk_1', 'grp-2', 'Friends', 'BEGIN:VCARD\r\nKIND:group\r\nEND:VCARD\r\n')`, wsID)
+	// Remove temporary contact before contacts_search runs (contacts_search UDF is registered in internal/contacts).
+	mustExec(s, `DELETE FROM contacts WHERE id = 'cnt_ABC123'`)
+	_ = s.Close()
+
+	// -------------------------------------------------------------------------
+	// 6. caldav_sync: backfills calendar_dav_changes + calendars.dav_revision
+	// -------------------------------------------------------------------------
+	s = migrateThrough("caldav_sync")
+	var calRev int
+	if err := s.Reader().QueryRowContext(ctx, `SELECT dav_revision FROM calendars WHERE id = 'cal_1'`).Scan(&calRev); err != nil || calRev != 1 {
+		t.Fatalf("caldav_sync dav_revision = (%d, %v), want 1", calRev, err)
+	}
+	var calChangeEvent string
+	if err := s.Reader().QueryRowContext(ctx, `SELECT event_id FROM calendar_dav_changes WHERE calendar_id = 'cal_1'`).Scan(&calChangeEvent); err != nil || calChangeEvent != "evt_1" {
+		t.Fatalf("caldav_sync calendar_dav_changes = (%q, %v), want evt_1", calChangeEvent, err)
+	}
+	// Remove temporary event before calendar_search runs (calendar_search UDF is registered in internal/calendar).
+	mustExec(s, `DELETE FROM calendar_events WHERE id = 'evt_1'`)
+	_ = s.Close()
+
+	// -------------------------------------------------------------------------
+	// 7. carddav_sync: backfills address_book_dav_changes + address_books.dav_revision
+	// -------------------------------------------------------------------------
+	s = migrateBefore("carddav_sync")
+	mustExec(s, `INSERT INTO contacts (id, workspace_id, address_book_id, uid, first_name, last_name, organization, card) VALUES ('cnt_CARD1', ?, 'abk_1', 'card-1', 'Grace', 'Hopper', '', 'BEGIN:VCARD\r\nFN:Grace\r\nEND:VCARD\r\n')`, wsID)
+	_ = s.Close()
+
+	s = migrateThrough("carddav_sync")
+	var abRev int
+	if err := s.Reader().QueryRowContext(ctx, `SELECT dav_revision FROM address_books WHERE id = 'abk_1'`).Scan(&abRev); err != nil || abRev < 1 {
+		t.Fatalf("carddav_sync address_books.dav_revision = (%d, %v), want >= 1", abRev, err)
+	}
+	var cardChangeCount int
+	if err := s.Reader().QueryRowContext(ctx, `SELECT COUNT(*) FROM address_book_dav_changes WHERE address_book_id = 'abk_1'`).Scan(&cardChangeCount); err != nil || cardChangeCount < 1 {
+		t.Fatalf("carddav_sync address_book_dav_changes count = (%d, %v), want >= 1", cardChangeCount, err)
+	}
+	_ = s.Close()
+
+	// -------------------------------------------------------------------------
+	// 8. caldav_two_way_sync: flips writable mirrored CalDAV calendars to read_only = FALSE
+	// -------------------------------------------------------------------------
+	s = migrateBefore("caldav_two_way_sync")
+	mustExec(s, `INSERT INTO sync_connections (id, workspace_id, kind, state) VALUES ('scn_dav', ?, 'caldav', 'synced')`, wsID)
+	mustExec(s, `INSERT INTO dav_connections (connection_id, provider, account_label, server_url, origin, auth_kind, credential_cipher, calendar_home_url) VALUES ('scn_dav', 'caldav', 'Fastmail', 'https://cal.example.test', 'https://cal.example.test', 'basic', 'enc', 'https://cal.example.test/dav/')`)
+	mustExec(s, `INSERT INTO calendars (id, workspace_id, slug, name, read_only, sync_connection_id) VALUES
+		('cal_rw', ?, 'mirror-rw', 'Mirror RW', 1, 'scn_dav'),
+		('cal_ro', ?, 'mirror-ro', 'Mirror RO', 1, 'scn_dav')`, wsID, wsID)
+	mustExec(s, `INSERT INTO dav_collections (id, connection_id, workspace_id, pillar, href, remote_name, remote_color, remote_writable, available, calendar_id, sync_token, ctag, state, detail, allow_empty, name_preference, color_preference) VALUES
+		('dcol_rw', 'scn_dav', ?, 'calendar', '/rw/', 'RW', '', 1, 1, 'cal_rw', '', '', 'synced', '', 0, 0, 0),
+		('dcol_ro', 'scn_dav', ?, 'calendar', '/ro/', 'RO', '', 0, 1, 'cal_ro', '', '', 'synced', '', 0, 0, 0)`, wsID, wsID)
+	_ = s.Close()
+
+	s = migrateThrough("caldav_two_way_sync")
+	var rwReadOnly, roReadOnly bool
+	if err := s.Reader().QueryRowContext(ctx, `SELECT read_only FROM calendars WHERE id = 'cal_rw'`).Scan(&rwReadOnly); err != nil || rwReadOnly {
+		t.Fatalf("caldav_two_way_sync writable mirror read_only = (%v, %v), want false", rwReadOnly, err)
+	}
+	if err := s.Reader().QueryRowContext(ctx, `SELECT read_only FROM calendars WHERE id = 'cal_ro'`).Scan(&roReadOnly); err != nil || !roReadOnly {
+		t.Fatalf("caldav_two_way_sync readonly mirror read_only = (%v, %v), want true", roReadOnly, err)
+	}
+	_ = s.Close()
+
+	// -------------------------------------------------------------------------
+	// 9. carddav_two_way_sync: flips writable mirrored CardDAV address_books to read_only = FALSE
+	// -------------------------------------------------------------------------
+	s = migrateBefore("carddav_two_way_sync")
+	mustExec(s, `INSERT INTO address_books (id, workspace_id, name, slug, read_only, sync_connection_id) VALUES
+		('abk_rw', ?, 'Remote RW', 'remote-rw', 1, 'scn_dav'),
+		('abk_ro', ?, 'Remote RO', 'remote-ro', 1, 'scn_dav')`, wsID, wsID)
+	mustExec(s, `INSERT INTO dav_collections (id, connection_id, workspace_id, pillar, href, remote_name, remote_color, remote_writable, available, address_book_id, sync_token, ctag, state, detail, allow_empty, name_preference, color_preference) VALUES
+		('dcol_ab_rw', 'scn_dav', ?, 'contacts', '/ab-rw/', 'AB RW', '', 1, 1, 'abk_rw', '', '', 'synced', '', 0, 0, 0),
+		('dcol_ab_ro', 'scn_dav', ?, 'contacts', '/ab-ro/', 'AB RO', '', 0, 1, 'abk_ro', '', '', 'synced', '', 0, 0, 0)`, wsID, wsID)
+	_ = s.Close()
+
+	s = migrateThrough("carddav_two_way_sync")
+	if err := s.Reader().QueryRowContext(ctx, `SELECT read_only FROM address_books WHERE id = 'abk_rw'`).Scan(&rwReadOnly); err != nil || rwReadOnly {
+		t.Fatalf("carddav_two_way_sync writable book read_only = (%v, %v), want false", rwReadOnly, err)
+	}
+	if err := s.Reader().QueryRowContext(ctx, `SELECT read_only FROM address_books WHERE id = 'abk_ro'`).Scan(&roReadOnly); err != nil || !roReadOnly {
+		t.Fatalf("carddav_two_way_sync readonly book read_only = (%v, %v), want true", roReadOnly, err)
+	}
+	_ = s.Close()
+
+	// -------------------------------------------------------------------------
+	// 10. google_contacts_sync: marks existing google dav_connections as contacts_scope_missing = 1
+	// -------------------------------------------------------------------------
+	s = migrateBefore("google_contacts_sync")
+	mustExec(s, `INSERT INTO sync_connections (id, workspace_id, kind, state) VALUES ('scn_goog', ?, 'google', 'synced')`, wsID)
+	mustExec(s, `INSERT INTO dav_connections (connection_id, provider, account_label, server_url, origin, auth_kind, credential_cipher, calendar_home_url) VALUES ('scn_goog', 'google', 'g@example.test', 'https://www.googleapis.com', 'https://www.googleapis.com', 'oauth2', 'enc', '')`)
+	_ = s.Close()
+
+	s = migrateThrough("google_contacts_sync")
+	var googMissing, davMissing bool
+	if err := s.Reader().QueryRowContext(ctx, `SELECT contacts_scope_missing FROM dav_connections WHERE connection_id = 'scn_goog'`).Scan(&googMissing); err != nil || !googMissing {
+		t.Fatalf("google_contacts_sync google contacts_scope_missing = (%v, %v), want true", googMissing, err)
+	}
+	if err := s.Reader().QueryRowContext(ctx, `SELECT contacts_scope_missing FROM dav_connections WHERE connection_id = 'scn_dav'`).Scan(&davMissing); err != nil || davMissing {
+		t.Fatalf("google_contacts_sync non-google contacts_scope_missing = (%v, %v), want false", davMissing, err)
+	}
+	_ = s.Close()
+
+	// -------------------------------------------------------------------------
+	// 11. dav_exposed_address_books: hides mirrored address books, keeps local ones exposed
+	// -------------------------------------------------------------------------
+	s = migrateThrough("dav_exposed_address_books")
+	var localExposed, mirrorExposed bool
+	if err := s.Reader().QueryRowContext(ctx, `SELECT dav_exposed FROM address_books WHERE id = 'abk_1'`).Scan(&localExposed); err != nil || !localExposed {
+		t.Fatalf("dav_exposed_address_books local dav_exposed = (%v, %v), want true", localExposed, err)
+	}
+	if err := s.Reader().QueryRowContext(ctx, `SELECT dav_exposed FROM address_books WHERE id = 'abk_rw'`).Scan(&mirrorExposed); err != nil || mirrorExposed {
+		t.Fatalf("dav_exposed_address_books mirror dav_exposed = (%v, %v), want false", mirrorExposed, err)
+	}
+	_ = s.Close()
+
+	// -------------------------------------------------------------------------
+	// 12. google_contacts_writes: upgrades Google OAuth scope & clears Google contacts sync_token
+	// -------------------------------------------------------------------------
+	s = migrateBefore("google_contacts_writes")
+	mustExec(s, `INSERT INTO sync_oauth_applications (id, provider, name, authorization_url, token_url, client_id, scopes, revision) VALUES
+		('app_goog', 'google', 'Google', 'https://accounts.google.com/o/oauth2/v2/auth', 'https://oauth2.googleapis.com/token', 'cid', 'https://www.googleapis.com/auth/calendar https://www.googleapis.com/auth/contacts.readonly', 1)`)
+	mustExec(s, `INSERT INTO dav_collections (id, connection_id, workspace_id, pillar, href, remote_name, remote_color, remote_writable, available, sync_token, ctag, state, detail, allow_empty, name_preference, color_preference) VALUES
+		('dcol_g_ct', 'scn_goog', ?, 'contacts', 'people/me', 'Google Contacts', '', 1, 1, 'tok-old', '', 'synced', '', 0, 0, 0),
+		('dcol_g_cal', 'scn_goog', ?, 'calendar', 'primary', 'Google Cal', '', 1, 1, 'tok-keep', '', 'synced', '', 0, 0, 0)`, wsID, wsID)
+	_ = s.Close()
+
+	s = migrateThrough("google_contacts_writes")
+	var scopes, ctTok, calTok string
+	var appRev int
+	if err := s.Reader().QueryRowContext(ctx, `SELECT scopes, revision FROM sync_oauth_applications WHERE id = 'app_goog'`).Scan(&scopes, &appRev); err != nil || !strings.Contains(scopes, "/auth/contacts") || strings.Contains(scopes, "contacts.readonly") || appRev != 2 {
+		t.Fatalf("google_contacts_writes app = (%q, rev=%d, err=%v)", scopes, appRev, err)
+	}
+	if err := s.Reader().QueryRowContext(ctx, `SELECT sync_token FROM dav_collections WHERE id = 'dcol_g_ct'`).Scan(&ctTok); err != nil || ctTok != "" {
+		t.Fatalf("google_contacts_writes contacts sync_token = (%q, %v), want empty", ctTok, err)
+	}
+	if err := s.Reader().QueryRowContext(ctx, `SELECT sync_token FROM dav_collections WHERE id = 'dcol_g_cal'`).Scan(&calTok); err != nil || calTok != "tok-keep" {
+		t.Fatalf("google_contacts_writes calendar sync_token = (%q, %v), want tok-keep", calTok, err)
+	}
+	_ = s.Close()
+
+	// -------------------------------------------------------------------------
+	// 13. mail_search: backfills mail_fts_entries + mail_fts from existing mail_messages
+	// -------------------------------------------------------------------------
+	s = migrateBefore("mail_search")
+	mustExec(s, `INSERT INTO mail_accounts (id, workspace_id, name, email, color, provider, protocol, auth_kind, imap_host, imap_port, imap_security, imap_username, credential_cipher, state, created_at, updated_at) VALUES
+		('mac_b', ?, 'Second', 'second@example.test', '#3b82f6', 'generic', 'imap', 'password', 'imap.example.test', 993, 'tls', 'second@example.test', 'enc', 'ready', ?, ?),
+		('mac_a', ?, 'First', 'first@example.test', '#3b82f6', 'generic', 'imap', 'password', 'imap.example.test', 993, 'tls', 'first@example.test', 'enc', 'ready', ?, ?)`,
+		wsID, now, now, wsID, now, now)
+	mustExec(s, `INSERT INTO mail_folders (id, workspace_id, mail_account_id, imap_name, display_name, delimiter, role, created_at, updated_at) VALUES
+		('mfd_inbox', ?, 'mac_a', 'INBOX', 'Inbox', '/', 'inbox', ?, ?),
+		('mfd_sent', ?, 'mac_a', 'Sent', 'Sent', '/', 'sent', ?, ?)`,
+		wsID, now, now, wsID, now, now)
+	mustExec(s, `INSERT INTO mail_messages (id, workspace_id, mail_account_id, folder_id, uidvalidity, uid, thread_id, message_id_header, in_reply_to, references_json, subject, from_name, from_address, from_json, to_json, cc_json, bcc_json, reply_to_json, sent_at, received_at, size_bytes, flags_json, is_read, is_flagged, is_answered, is_draft, has_attachments, body_structure_json, attachments_json, snippet, text_body, has_html, raw_blob_sha256, body_fetched, version, created_at, updated_at) VALUES
+		('msg_1', ?, 'mac_a', 'mfd_inbox', 1, 1, 'thr_1', '<m1@example.test>', '', '[]', 'Quarterly Budget', 'Dana', 'dana@partner.example', '{"name":"Dana","address":"dana@partner.example"}', '[{"name":"Alice","address":"first@example.test"}]', '[]', '[]', '[]', ?, ?, 100, '[]', 0, 0, 0, 0, 0, '{}', '[]', 'forecast', 'UniqueForecastToken', 0, '', 1, 1, ?, ?)`,
+		wsID, now, now, now, now)
+	mustExec(s, `INSERT INTO mail_outbox (id, workspace_id, mail_account_id, draft_id, idempotency_key, message_id_header, subject, envelope_from, recipients_json, raw_message, draft_json, status, attempts, last_error, deliver_at, smtp_accepted_at, sent_copy_state, version, created_at, updated_at) VALUES
+		('mob_1', ?, 'mac_a', '', '', '<o1@example.test>', 'Outbox Note', 'first@example.test', '["carol@vendor.example"]', X'4869', '{"to":[{"name":"Carol","address":"carol@vendor.example"}]}', 'sent', 1, '', ?, ?, 'appended', 1, ?, ?)`,
+		wsID, now, now, now, now)
+	_ = s.Close()
+
+	s = migrateThrough("mail_search")
+	var matchedMsgID string
+	if err := s.Reader().QueryRowContext(ctx, `SELECT message_id FROM mail_fts WHERE mail_fts MATCH 'UniqueForecastToken'`).Scan(&matchedMsgID); err != nil || matchedMsgID != "msg_1" {
+		t.Fatalf("mail_search backfill match = (%q, %v), want msg_1", matchedMsgID, err)
+	}
+	_ = s.Close()
+
+	// -------------------------------------------------------------------------
+	// 14. mail_correspondents: backfills correspondents from existing messages + outbox
+	// -------------------------------------------------------------------------
+	s = migrateThrough("mail_correspondents")
+	var corrCount int
+	if err := s.Reader().QueryRowContext(ctx, `SELECT COUNT(*) FROM mail_correspondents WHERE mail_account_id = 'mac_a' AND address_key IN ('dana@partner.example', 'carol@vendor.example')`).Scan(&corrCount); err != nil || corrCount != 2 {
+		t.Fatalf("mail_correspondents backfilled count = (%d, %v), want 2", corrCount, err)
+	}
+	_ = s.Close()
+
+	// -------------------------------------------------------------------------
+	// 15. mail_identities: backfills one primary identity per existing mail account
+	// -------------------------------------------------------------------------
+	s = migrateThrough("mail_identities")
+	var primCount int
+	if err := s.Reader().QueryRowContext(ctx, `SELECT COUNT(*) FROM mail_identities WHERE workspace_id = ? AND is_primary = 1`, wsID).Scan(&primCount); err != nil || primCount != 2 {
+		t.Fatalf("mail_identities primary count = (%d, %v), want 2", primCount, err)
+	}
+	_ = s.Close()
+
+	// -------------------------------------------------------------------------
+	// 16. calendar_palette_colors: recolors duplicate default-#3b82f6 local calendars + emits workspace_changes
+	// -------------------------------------------------------------------------
+	s = migrateBefore("calendar_palette_colors")
+	mustExec(s, `INSERT INTO calendars (id, workspace_id, slug, name, color, dav_order) VALUES
+		('cal_2', ?, 'second', 'Second', '#3b82f6', 1),
+		('cal_3', ?, 'custom', 'Custom', '#16a34a', 2)`, wsID, wsID)
+	_ = s.Close()
+
+	s = migrateThrough("calendar_palette_colors")
+	var c1Color, c2Color, c3Color string
+	_ = s.Reader().QueryRowContext(ctx, `SELECT color FROM calendars WHERE id = 'cal_1'`).Scan(&c1Color)
+	_ = s.Reader().QueryRowContext(ctx, `SELECT color FROM calendars WHERE id = 'cal_2'`).Scan(&c2Color)
+	_ = s.Reader().QueryRowContext(ctx, `SELECT color FROM calendars WHERE id = 'cal_3'`).Scan(&c3Color)
+	if c1Color != "#3b82f6" || c3Color != "#16a34a" || c2Color == "#3b82f6" || c2Color == "#16a34a" {
+		t.Fatalf("calendar_palette_colors = (c1=%q, c2=%q, c3=%q), want c1=#3b82f6 c3=#16a34a and c2 distinct", c1Color, c2Color, c3Color)
+	}
+	var calChangeRows int
+	if err := s.Reader().QueryRowContext(ctx, `SELECT COUNT(*) FROM workspace_changes WHERE workspace_id = ? AND resource_type = 'calendar' AND resource_id = 'cal_2'`, wsID).Scan(&calChangeRows); err != nil || calChangeRows != 1 {
+		t.Fatalf("calendar_palette_colors workspace_changes = (%d, %v), want 1", calChangeRows, err)
+	}
+	_ = s.Close()
+
+	// -------------------------------------------------------------------------
+	// 17. notes_search_excerpts: clears notes_fts_entries + notes_fts for excerpt reindex
+	// -------------------------------------------------------------------------
+	s = migrateBefore("notes_search_excerpts")
+	mustExec(s, `INSERT INTO notes_fts_entries (workspace_id, item_id) VALUES (?, 'drv_note1')`, wsID)
+	_ = s.Close()
+
+	s = migrateThrough("notes_search_excerpts")
+	if err := s.Reader().QueryRowContext(ctx, `SELECT COUNT(*) FROM notes_fts_entries`).Scan(&noteFtsCount); err != nil || noteFtsCount != 0 {
+		t.Fatalf("notes_search_excerpts notes_fts_entries count = (%d, %v), want 0", noteFtsCount, err)
+	}
+	_ = s.Close()
+
+	// -------------------------------------------------------------------------
+	// 18. mail_account_order: assigns ascending sort_position matching id ASC per workspace
+	// -------------------------------------------------------------------------
+	s = migrateThrough("mail_account_order")
+	var posA, posB int
+	_ = s.Reader().QueryRowContext(ctx, `SELECT sort_position FROM mail_accounts WHERE id = 'mac_a'`).Scan(&posA)
+	_ = s.Reader().QueryRowContext(ctx, `SELECT sort_position FROM mail_accounts WHERE id = 'mac_b'`).Scan(&posB)
+	if posA != 0 || posB != 1 {
+		t.Fatalf("mail_account_order sort_position = (mac_a=%d, mac_b=%d), want (0, 1)", posA, posB)
+	}
+	_ = s.Close()
+
+	// -------------------------------------------------------------------------
+	// 19. tasks_core: backfills task_counters, 4 default columns (valid col_ IDs), and workspace_changes
+	// -------------------------------------------------------------------------
+	s = migrateThrough("tasks_core")
+	var nextNum int
+	if err := s.Reader().QueryRowContext(ctx, `SELECT next_number FROM task_counters WHERE workspace_id = ?`, wsID).Scan(&nextNum); err != nil || nextNum != 1 {
+		t.Fatalf("tasks_core next_number = (%d, %v), want 1", nextNum, err)
+	}
+	rows, err := s.Reader().QueryContext(ctx, `SELECT id, role FROM task_columns WHERE workspace_id = ? ORDER BY position`, wsID)
+	if err != nil {
+		t.Fatalf("query task_columns: %v", err)
+	}
+	var firstColID string
+	colCount := 0
+	for rows.Next() {
+		var cid, role string
+		if err := rows.Scan(&cid, &role); err != nil {
+			t.Fatal(err)
+		}
+		if !id.IsValid(id.PrefixTaskColumn, cid) {
+			t.Fatalf("backfilled column ID %q is not a valid col_ ID", cid)
+		}
+		if firstColID == "" {
+			firstColID = cid
+		}
+		colCount++
+	}
+	_ = rows.Close()
+	if colCount != 4 {
+		t.Fatalf("tasks_core column count = %d, want 4", colCount)
+	}
+	var taskColChanges int
+	if err := s.Reader().QueryRowContext(ctx, `SELECT COUNT(*) FROM workspace_changes WHERE workspace_id = ? AND pillar = 'tasks' AND resource_type = 'column'`, wsID).Scan(&taskColChanges); err != nil || taskColChanges != 4 {
+		t.Fatalf("tasks_core workspace_changes = (%d, %v), want 4", taskColChanges, err)
+	}
+	// Seed a task for tasks_search backfill next.
+	mustExec(s, `INSERT INTO tasks (id, workspace_id, task_number, column_id, position, title, description, created_at, updated_at) VALUES ('tsk_1', ?, 1, ?, 'a0', 'Ship release', '**Bold** markdown note', ?, ?)`, wsID, firstColID, now, now)
+	_ = s.Close()
+
+	// -------------------------------------------------------------------------
+	// 20. tasks_search: backfills tasks_fts_entries + tasks_fts with stripped markdown
+	// -------------------------------------------------------------------------
+	s = migrateThrough("tasks_search")
+	var matchedTaskID string
+	if err := s.Reader().QueryRowContext(ctx, `SELECT task_id FROM tasks_fts WHERE tasks_fts MATCH 'Bold'`).Scan(&matchedTaskID); err != nil || matchedTaskID != "tsk_1" {
+		t.Fatalf("tasks_search backfill match = (%q, %v), want tsk_1", matchedTaskID, err)
+	}
+	_ = s.Close()
+
+	// -------------------------------------------------------------------------
+	// 21. mail_thread_drafts_id: backfills thread_id on reply/forward/ref/aliased drafts
+	// -------------------------------------------------------------------------
+	s = migrateBefore("mail_thread_drafts_id")
+	mustExec(s, `INSERT INTO mail_folders (id, workspace_id, mail_account_id, imap_name, display_name, role, detected_role, uidvalidity, created_at, updated_at)
+		VALUES ('mfd_drafts', ?, 'mac_a', 'Drafts', 'Drafts', 'drafts', 'drafts', 1, ?, ?),
+		       ('mfd_trash', ?, 'mac_a', 'Trash', 'Trash', 'trash', 'trash', 1, ?, ?)`, wsID, now, now, wsID, now, now)
+	mustExec(s, `INSERT INTO mail_messages (id, workspace_id, mail_account_id, folder_id, uidvalidity, uid,
+		message_id_header, in_reply_to, references_json, thread_id, subject, from_name, from_address, received_at, is_read, created_at, updated_at)
+		VALUES ('msg_tda1', ?, 'mac_a', 'mfd_inbox', 1, 101, 'tda1@studio.example', '', '[]', 'thr_tda', 'Ridge', 'Sam', 'sam@studio.example', '2026-12-01T08:00:00.000000Z', 1, ?, ?),
+		       ('msg_tda2', ?, 'mac_a', 'mfd_inbox', 1, 102, 'tda2@studio.example', 'tda1@studio.example', '["tda1@studio.example"]', 'thr_tda', 'Re: Ridge', 'Sam', 'sam@studio.example', '2026-12-01T08:30:00.000000Z', 1, ?, ?),
+		       ('msg_tdold', ?, 'mac_a', 'mfd_inbox', 1, 103, 'tdold@studio.example', '', '[]', 'thr_tdold', 'Merged', 'Sam', 'sam@studio.example', '2026-12-01T08:40:00.000000Z', 1, ?, ?),
+		       ('msg_tdcan', ?, 'mac_a', 'mfd_inbox', 1, 104, 'tdcan@studio.example', '', '[]', 'thr_tdcan', 'Merged', 'Sam', 'sam@studio.example', '2026-12-01T08:45:00.000000Z', 1, ?, ?)`,
+		wsID, now, now, wsID, now, now, wsID, now, now, wsID, now, now)
+	mustExec(s, `INSERT INTO mail_message_refs (message_id, workspace_id, mail_account_id, ref) VALUES
+		('msg_tda1', ?, 'mac_a', 'tda1@studio.example'),
+		('msg_tda2', ?, 'mac_a', 'tda2@studio.example'),
+		('msg_tda2', ?, 'mac_a', 'tda1@studio.example')`, wsID, wsID, wsID)
+	mustExec(s, `INSERT INTO mail_thread_aliases (workspace_id, old_thread_id, mail_account_id, thread_id)
+		VALUES (?, 'thr_tdold', 'mac_a', 'thr_tdcan')`, wsID)
+	mustExec(s, `INSERT INTO mail_drafts (id, workspace_id, mail_account_id, to_json, cc_json, bcc_json, subject, body_html, body_text, snippet, in_reply_to, references_json, source_message_id, source_kind, quote_html, version, created_at, updated_at) VALUES
+		('drf_src_reply', ?, 'mac_a', '[]', '[]', '[]', 'Re: Ridge', '<p>b</p>', 'b', 's', 'tda1@studio.example', '["tda1@studio.example"]', 'msg_tda1', 'reply', '', 1, ?, '2026-12-01T09:01:00.000000Z'),
+		('drf_src_fwd',   ?, 'mac_a', '[]', '[]', '[]', 'Fwd: Ridge', '<p>b</p>', 'b', 's', '', '[]', 'msg_tda1', 'forward', '', 1, ?, '2026-12-01T09:02:00.000000Z'),
+		('drf_irt',       ?, 'mac_a', '[]', '[]', '[]', 'Re: Ridge', '<p>b</p>', 'b', 's', '<tda2@studio.example>', '[]', '', '', '', 1, ?, '2026-12-01T09:03:00.000000Z'),
+		('drf_refs',      ?, 'mac_a', '[]', '[]', '[]', 'Re: Ridge', '<p>b</p>', 'b', 's', '', '["<tda1@studio.example>", "<gone@studio.example>"]', '', '', '', 1, ?, '2026-12-01T09:04:00.000000Z'),
+		('drf_alias',     ?, 'mac_a', '[]', '[]', '[]', 'Re: Merged', '<p>b</p>', 'b', 's', '', '[]', 'msg_tdold', 'reply', '', 1, ?, '2026-12-01T09:05:00.000000Z'),
+		('drf_alone',     ?, 'mac_a', '[]', '[]', '[]', 'Standalone', '<p>b</p>', 'b', 's', '', '[]', '', '', '', 1, ?, '2026-12-01T09:06:00.000000Z')`,
+		wsID, now, wsID, now, wsID, now, wsID, now, wsID, now, wsID, now)
+	_ = s.Close()
+
+	s = migrateThrough("mail_thread_drafts_id")
+	for did, want := range map[string]string{
+		"drf_src_reply": "thr_tda",
+		"drf_src_fwd":   "thr_tda",
+		"drf_irt":       "thr_tda",
+		"drf_refs":      "thr_tda",
+		"drf_alias":     "thr_tdcan",
+		"drf_alone":     "",
+	} {
+		var got string
+		if err := s.Reader().QueryRowContext(ctx, `SELECT thread_id FROM mail_drafts WHERE id = ?`, did).Scan(&got); err != nil || got != want {
+			t.Fatalf("mail_thread_drafts_id draft %s thread_id = (%q, %v), want %q", did, got, err, want)
+		}
+	}
+	_ = s.Close()
+
+	// -------------------------------------------------------------------------
+	// 22. mail_signatures: backfills named signatures, disambiguates duplicates, clamps >100 chars
+	// -------------------------------------------------------------------------
+	s = migrateBefore("mail_signatures")
+	longDisp := strings.Repeat("LongName", 15) // 120 chars
+	mustExec(s, `UPDATE mail_identities SET display_name = 'Alice Smith', signature_html = '<p>Personal</p>', signature_text = 'Personal', signature_on_replies = 1 WHERE id = 'sid_a'`)
+	mustExec(s, `INSERT INTO mail_identities (id, workspace_id, mail_account_id, is_primary, email, display_name, signature_html, signature_text, signature_on_replies, created_at, updated_at) VALUES
+		('sid_dup',  ?, 'mac_a', 0, 'alice@alias.test', 'Alice Smith', '<p>Alias</p>', 'Alias', 0, ?, ?),
+		('sid_no1',  ?, 'mac_a', 0, 'support@example.test', '', '<p>S1</p>', 'S1', 1, ?, ?),
+		('sid_no2',  ?, 'mac_b', 0, 'support@example.test', '', '<p>S2</p>', 'S2', 1, ?, ?),
+		('sid_emp',  ?, 'mac_a', 0, 'nosig@example.test', 'No Sig', '', '', 1, ?, ?),
+		('sid_long', ?, 'mac_b', 0, 'long@example.test', ?, '<p>L</p>', 'L', 0, ?, ?)`,
+		wsID, now, now, wsID, now, now, wsID, now, now, wsID, now, now, wsID, longDisp, now, now)
+	_ = s.Close()
+
+	s = migrateThrough("mail_signatures")
+	for identID, want := range map[string]struct {
+		name      string
+		onReplies bool
+	}{
+		"sid_a":    {"Alice Smith (first@example.test)", true},
+		"sid_dup":  {"Alice Smith (alice@alias.test)", false},
+		"sid_no1":  {"support@example.test", true},
+		"sid_no2":  {"support@example.test (2)", true},
+		"sid_long": {longDisp[:100], false},
+	} {
+		var newID, replyID, sigName string
+		if err := s.Reader().QueryRowContext(ctx,
+			`SELECT mi.new_signature_id, mi.reply_signature_id, ms.name
+			 FROM mail_identities mi JOIN mail_signatures ms ON ms.id = mi.new_signature_id
+			 WHERE mi.id = ?`, identID).Scan(&newID, &replyID, &sigName); err != nil {
+			t.Fatalf("mail_signatures %s: %v", identID, err)
+		}
+		if !id.IsValid(id.PrefixMailSignature, newID) {
+			t.Fatalf("mail_signatures %s invalid sig_ ID %q", identID, newID)
+		}
+		if sigName != want.name {
+			t.Fatalf("mail_signatures %s name = %q, want %q", identID, sigName, want.name)
+		}
+		if want.onReplies && replyID != newID {
+			t.Fatalf("mail_signatures %s reply_signature_id = %q, want %q", identID, replyID, newID)
+		}
+		if !want.onReplies && replyID != "" {
+			t.Fatalf("mail_signatures %s reply_signature_id = %q, want empty", identID, replyID)
+		}
+	}
+	var empNewSig string
+	if err := s.Reader().QueryRowContext(ctx, `SELECT new_signature_id FROM mail_identities WHERE id = 'sid_emp'`).Scan(&empNewSig); err != nil || empNewSig != "" {
+		t.Fatalf("mail_signatures empty identity got %q (%v), want empty", empNewSig, err)
+	}
+	_ = s.Close()
+
+	// -------------------------------------------------------------------------
+	// 23. mail_thread_drafts_bump: backfills draft_bumped_at + sort_at on newest non-draft per folder
+	// -------------------------------------------------------------------------
+	s = migrateBefore("mail_thread_drafts_bump")
+	const (
+		tbBase       = "2026-12-01T08:00:00.000000Z"
+		tbNewer      = "2026-12-01T09:00:00.000000Z"
+		tbDraftLocal = "2026-12-01T11:00:00.000000Z"
+		tbDraftRem   = "2026-12-01T12:00:00.000000Z"
+		tbResurf     = "2026-12-01T15:00:00.000000Z"
+	)
+	mustExec(s, `INSERT INTO mail_messages (id, workspace_id, mail_account_id, folder_id, uidvalidity, uid, thread_id, message_id_header, subject, received_at, resurfaced_at, sort_at, is_draft, created_at, updated_at) VALUES
+		('msg_b1old',   ?, 'mac_a', 'mfd_inbox',  1, 201, 'thr_b1', 'b1old@ex', 'S', ?, '', ?, 0, ?, ?),
+		('msg_b1new',   ?, 'mac_a', 'mfd_inbox',  1, 202, 'thr_b1', 'b1new@ex', 'S', ?, '', ?, 0, ?, ?),
+		('msg_b1trash', ?, 'mac_a', 'mfd_trash',  1, 203, 'thr_b1', 'b1tr@ex',  'S', ?, '', ?, 0, ?, ?),
+		('msg_b2',      ?, 'mac_a', 'mfd_inbox',  1, 204, 'thr_b2', 'b2@ex',    'S', ?, '', ?, 0, ?, ?),
+		('msg_b2rem',   ?, 'mac_a', 'mfd_drafts', 1, 205, 'thr_b2', 'b2rem@ex', 'S', ?, '', ?, 1, ?, ?),
+		('msg_b3',      ?, 'mac_a', 'mfd_inbox',  1, 206, 'thr_b3', 'b3@ex',    'S', ?, ?, ?, 0, ?, ?),
+		('msg_b4',      ?, 'mac_a', 'mfd_inbox',  1, 207, 'thr_b4', 'b4@ex',    'S', ?, '', ?, 0, ?, ?),
+		('msg_b4rem',   ?, 'mac_a', 'mfd_drafts', 1, 208, 'thr_b4', 'b4rem@ex', 'S', ?, '', ?, 1, ?, ?)`,
+		wsID, tbBase, tbBase, tbBase, tbBase,
+		wsID, tbNewer, tbNewer, tbNewer, tbNewer,
+		wsID, tbNewer, tbNewer, tbNewer, tbNewer,
+		wsID, tbBase, tbBase, tbBase, tbBase,
+		wsID, tbDraftRem, tbDraftRem, tbDraftRem, tbDraftRem,
+		wsID, tbBase, tbResurf, tbResurf, tbBase, tbBase,
+		wsID, tbBase, tbBase, tbBase, tbBase,
+		wsID, tbDraftRem, tbDraftRem, tbDraftRem, tbDraftRem)
+	mustExec(s, `INSERT INTO mail_drafts (id, workspace_id, mail_account_id, thread_id, subject, snippet, created_at, updated_at) VALUES
+		('drf_b1', ?, 'mac_a', 'thr_b1', 'Re: S', 'Local', ?, ?),
+		('drf_b3', ?, 'mac_a', 'thr_b3', 'Re: S', 'Older', ?, ?)`,
+		wsID, tbDraftLocal, tbDraftLocal, wsID, tbDraftLocal, tbDraftLocal)
+	mustExec(s, `INSERT INTO mail_outbox (id, workspace_id, mail_account_id, draft_id, message_id_header, subject, envelope_from, recipients_json, raw_message, draft_json, remote_draft_account_id, remote_draft_folder, remote_draft_uidvalidity, remote_draft_uid, remote_draft_message_id, status, deliver_at, created_at, updated_at)
+		VALUES ('obx_b4', ?, 'mac_a', 'drf_obx4', 'sent-b4@ex', 'Re: S', 'a@example.test', '["b@ex"]', X'', '{}', 'mac_a', 'Drafts', 1, 208, 'b4rem@ex', 'queued', ?, ?, ?)`,
+		wsID, tbDraftRem, tbDraftRem, tbDraftRem)
+	_ = s.Close()
+
+	s = migrateThrough("mail_thread_drafts_bump")
+	for mid, want := range map[string][2]string{
+		"msg_b1old":   {"", tbBase},
+		"msg_b1new":   {tbDraftLocal, tbDraftLocal},
+		"msg_b1trash": {"", tbNewer},
+		"msg_b2":      {tbDraftRem, tbDraftRem},
+		"msg_b3":      {tbDraftLocal, tbResurf},
+		"msg_b4":      {"", tbBase},
+	} {
+		var gotBump, gotSort string
+		if err := s.Reader().QueryRowContext(ctx, `SELECT draft_bumped_at, sort_at FROM mail_messages WHERE id = ?`, mid).Scan(&gotBump, &gotSort); err != nil {
+			t.Fatalf("mail_thread_drafts_bump %s: %v", mid, err)
+		}
+		if gotBump != want[0] || gotSort != want[1] {
+			t.Fatalf("mail_thread_drafts_bump %s = (%q, %q), want (%q, %q)", mid, gotBump, gotSort, want[0], want[1])
+		}
+	}
+	_ = s.Close()
+
+	// -------------------------------------------------------------------------
+	// 24. calendar_auto_apply_mail_invites: backfills auth_sender_verified = 1 where auth_dmarc_pass = 1
+	// -------------------------------------------------------------------------
+	s = migrateBefore("calendar_auto_apply_mail_invites")
+	mustExec(s, `UPDATE mail_messages SET auth_dmarc_pass = 1 WHERE id = 'msg_1'`)
+	mustExec(s, `INSERT INTO mail_messages (id, workspace_id, mail_account_id, folder_id, uidvalidity, uid, thread_id, message_id_header, in_reply_to, references_json, subject, from_name, from_address, from_json, to_json, cc_json, bcc_json, reply_to_json, sent_at, received_at, size_bytes, flags_json, is_read, is_flagged, is_answered, is_draft, has_attachments, body_structure_json, attachments_json, snippet, text_body, has_html, raw_blob_sha256, body_fetched, auth_dmarc_pass, version, created_at, updated_at) VALUES
+		('msg_2', ?, 'mac_a', 'mfd_inbox', 1, 2, 'thr_2', '<m2@example.test>', '', '[]', 'Unverified', 'Eve', 'eve@example.test', '{}', '[]', '[]', '[]', '[]', ?, ?, 10, '[]', 0, 0, 0, 0, 0, '{}', '[]', '', '', 0, '', 1, 0, 1, ?, ?)`,
+		wsID, now, now, now, now)
+	_ = s.Close()
+
+	s = migrateThrough("calendar_auto_apply_mail_invites")
+	var v1, v2 int
+	_ = s.Reader().QueryRowContext(ctx, `SELECT auth_sender_verified FROM mail_messages WHERE id = 'msg_1'`).Scan(&v1)
+	_ = s.Reader().QueryRowContext(ctx, `SELECT auth_sender_verified FROM mail_messages WHERE id = 'msg_2'`).Scan(&v2)
+	if v1 != 1 || v2 != 0 {
+		t.Fatalf("calendar_auto_apply_mail_invites auth_sender_verified = (msg_1=%d, msg_2=%d), want (1, 0)", v1, v2)
+	}
+	_ = s.Close()
+
+	// Finish walking to HEAD so we also prove the mutated database upgrades cleanly all the way to latest.
+	s = migrateUpTo(len(allMigs))
+	if _, err := filepath.Glob(filepath.Join(s.PreMigrationBackupDir(), "outpost-pre-migration-*.db")); err != nil {
+		t.Fatalf("pre-migration backup glob: %v", err)
+	}
+	_ = s.Close()
+}

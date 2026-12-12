@@ -27,7 +27,7 @@ func listBooks(t *testing.T, f contactsFixture) map[string]listedBook {
 
 func TestAddressBookCountsRenameAndDeleteHTTP(t *testing.T) {
 	t.Parallel()
-	f := newContactsFixture(t)
+	f := newSingleUserContactsFixture(t)
 	headers := apiclient.SameOriginHeaders(f.TI)
 	book := createAddressBookFor(t, f, f.AliceCookie, "Friends")
 	other := createAddressBookFor(t, f, f.AliceCookie, "Work")

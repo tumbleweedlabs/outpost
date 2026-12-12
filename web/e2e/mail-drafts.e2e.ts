@@ -8,6 +8,8 @@ import {
   type FakeMailServer,
 } from './instance';
 
+test.use({ preSeedAdmin: true });
+
 interface DraftsViewResponse {
   items: { kind: 'draft' | 'message'; id: string; subject: string }[];
   total_count: number;

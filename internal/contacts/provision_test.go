@@ -6,6 +6,7 @@ import (
 
 	"github.com/tumbleweedlabs/outpost/internal/contacts"
 	"github.com/tumbleweedlabs/outpost/internal/db"
+	"github.com/tumbleweedlabs/outpost/internal/db/dbtest"
 	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
 	"github.com/tumbleweedlabs/outpost/internal/id"
 )
@@ -13,18 +14,11 @@ import (
 func TestProvisionNewTxCreatesOneWritableLocalAddressBook(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	store, err := db.Open(ctx, db.OpenOptions{DataDir: t.TempDir()})
-	if err != nil {
-		t.Fatalf("db.Open: %v", err)
-	}
-	t.Cleanup(func() { _ = store.Close() })
-	if err := store.Migrate(ctx); err != nil {
-		t.Fatalf("db.Migrate: %v", err)
-	}
+	store := dbtest.Open(t, db.OpenOptions{DataDir: t.TempDir()})
 
 	var rows []sqlcgen.AddressBook
 	var returnedID string
-	err = store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
+	err := store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
 		for _, workspace := range []string{"wsp_new", "wsp_other"} {
 			const at = "2026-12-04T12:00:00Z"
 			userID := "usr_" + workspace
@@ -38,6 +32,7 @@ func TestProvisionNewTxCreatesOneWritableLocalAddressBook(t *testing.T) {
 				return err
 			}
 		}
+		var err error
 		if returnedID, err = contacts.ProvisionNewTx(ctx, q, "wsp_new"); err != nil {
 			return err
 		}

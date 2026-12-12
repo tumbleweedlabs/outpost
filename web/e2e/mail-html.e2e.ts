@@ -1,5 +1,7 @@
 import { admin, blockExternalRequests, connectLocalBridgeMailAccount, expect, post, test } from './instance';
 
+test.use({ preSeedAdmin: true });
+
 // A 3x2 PNG, so the test can tell the inline logo really loaded.
 const logoPNG =
   'iVBORw0KGgoAAAANSUhEUgAAAAMAAAACCAYAAACddGYaAAAAEUlEQVR4nGPgqrD5D8MMyBwAf8cKbzF43gsAAAAASUVORK5CYII=';

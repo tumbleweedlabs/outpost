@@ -11,6 +11,7 @@ import (
 
 	"github.com/tumbleweedlabs/outpost/internal/app"
 	"github.com/tumbleweedlabs/outpost/internal/db"
+	"github.com/tumbleweedlabs/outpost/internal/db/dbtest"
 	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
 	"github.com/tumbleweedlabs/outpost/internal/fts"
 	"github.com/tumbleweedlabs/outpost/internal/mail/fakemail"
@@ -21,6 +22,7 @@ func TestRunSmallSeedAllPillars(t *testing.T) {
 	t.Parallel()
 
 	dataDir := t.TempDir()
+	dbtest.SeedMigratedDB(t, dataDir)
 	fastArgon := app.TestArgon2Params()
 	anchor := time.Date(2026, 6, 15, 12, 0, 0, 0, time.UTC)
 
@@ -206,6 +208,7 @@ func TestRunWithExternalFakeMail(t *testing.T) {
 	fastArgon := app.TestArgon2Params()
 	opts := seed.DefaultOptions()
 	opts.DataDir = t.TempDir()
+	dbtest.SeedMigratedDB(t, opts.DataDir)
 	opts.Email = "ext@example.test"
 	opts.Username = "extuser"
 	opts.Emails = 18
@@ -281,6 +284,7 @@ func TestRunWithExternalFakeMailControlBulkSeed(t *testing.T) {
 	fastArgon := app.TestArgon2Params()
 	opts := seed.DefaultOptions()
 	opts.DataDir = t.TempDir()
+	dbtest.SeedMigratedDB(t, opts.DataDir)
 	opts.Email = "ctrl@example.test"
 	opts.Username = "ctrluser"
 	opts.Emails = 14
@@ -346,6 +350,7 @@ func TestRunRefusesWorkspaceWithCollectionsItsUserMade(t *testing.T) {
 			t.Parallel()
 			opts := seed.DefaultOptions()
 			opts.DataDir = t.TempDir()
+			dbtest.SeedMigratedDB(t, opts.DataDir)
 			opts.Emails, opts.Files, opts.Notes, opts.Events, opts.Contacts = 0, 0, 0, 0, 0
 			opts.Argon2Params = &fastArgon
 

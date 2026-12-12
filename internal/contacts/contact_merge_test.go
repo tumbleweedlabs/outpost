@@ -28,7 +28,8 @@ func createMergeCard(t *testing.T, f contactsFixture, book, name string, cookie 
 }
 
 func TestMergeContactsPreservesSurvivorAndDistinctDetails(t *testing.T) {
-	f := newContactsFixture(t)
+	t.Parallel()
+	f := newSingleUserContactsFixture(t)
 	book := groupBook(t, f, "Merge contacts")
 	keep := createMergeCard(t, f, book, "Ada", f.AliceCookie)
 	duplicate := createMergeCard(t, f, book, "Augusta", f.AliceCookie)
@@ -142,6 +143,7 @@ func mergeDelta(t *testing.T, f contactsFixture, since int64) mergeChanges {
 }
 
 func TestMergeContactsRejectionsLeaveCardsAndChangesUntouched(t *testing.T) {
+	t.Parallel()
 	f := newContactsFixture(t)
 	book := groupBook(t, f, "Source")
 	keep := createMergeCard(t, f, book, "Ada", f.AliceCookie)
@@ -198,7 +200,8 @@ func TestMergeContactsRejectionsLeaveCardsAndChangesUntouched(t *testing.T) {
 }
 
 func TestMergeContactsRollsBackAfterGroupAndCardWrites(t *testing.T) {
-	f := newContactsFixture(t)
+	t.Parallel()
+	f := newSingleUserContactsFixture(t)
 	book := groupBook(t, f, "Source")
 	keep := createMergeCard(t, f, book, "Ada", f.AliceCookie)
 	first := createMergeCard(t, f, book, "First copy", f.AliceCookie)

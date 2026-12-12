@@ -13,7 +13,7 @@ import (
 
 func TestMailMessageHTMLAndInlineImagesHTTP(t *testing.T) {
 	t.Parallel()
-	f := newIsolationFixture(t)
+	f := newSingleUserFixture(t)
 	msgID := seedAliceHTMLMailMessage(t, f)
 
 	resp, body := doJSONReq(t, f.ti, http.MethodGet, mailMessagesPath+"/"+msgID+"/html", nil, f.aliceCookie, nil)
@@ -114,27 +114,16 @@ func TestMailMessageHTMLAndInlineImagesHTTP(t *testing.T) {
 		resp, body = doJSONReq(t, f.ti, http.MethodGet, mailMessagesPath+"/"+msgID+"/inline?cid="+url.QueryEscape(cid), nil, f.aliceCookie, nil)
 		assertAccountStatus(t, resp, body, http.StatusNotFound, "not_found")
 	}
-}
 
-func TestMailMessageHTMLNotFoundForPlainTextHTTP(t *testing.T) {
-	t.Parallel()
-	f := newIsolationFixture(t)
-	raw := []byte("From: Samira <samira@example.test>\r\nTo: alice@example.test\r\nSubject: Plain\r\nContent-Type: text/plain; charset=utf-8\r\n\r\nJust text.\r\n")
-	msgID := seedAliceRawMailMessage(t, f, raw, "Plain", false)
-
-	resp, body := doJSONReq(t, f.ti, http.MethodGet, mailMessagesPath+"/"+msgID+"/html", nil, f.aliceCookie, nil)
+	// Plain-text messages have no HTML body endpoint.
+	plainRaw := []byte("From: Samira <samira@example.test>\r\nTo: alice@example.test\r\nSubject: Plain\r\nContent-Type: text/plain; charset=utf-8\r\n\r\nJust text.\r\n")
+	plainID := seedAliceRawMailMessage(t, f, plainRaw, "Plain", false)
+	resp, body = doJSONReq(t, f.ti, http.MethodGet, mailMessagesPath+"/"+plainID+"/html", nil, f.aliceCookie, nil)
 	assertAccountStatus(t, resp, body, http.StatusNotFound, "not_found")
-}
 
-// Inline images and HTML bodies belong to a signed-in Workspace member. A
-// Share Link can't point at a message, and a Share Link unlock cookie is not
-// a session.
-func TestMailMessageHTMLUnreachableThroughShareLinksHTTP(t *testing.T) {
-	t.Parallel()
-	f := newIsolationFixture(t)
-	msgID := seedAliceHTMLMailMessage(t, f)
-
-	resp, body := doJSONReq(t, f.ti, http.MethodPost, sharesAPIPath, map[string]any{
+	// Inline images and HTML bodies belong to a signed-in Workspace member:
+	// a Share Link can't target a message, and a Share Link unlock cookie is not a session.
+	resp, body = doJSONReq(t, f.ti, http.MethodPost, sharesAPIPath, map[string]any{
 		"item_id": msgID,
 		"label":   "Leak attempt",
 	}, f.aliceCookie, sameOriginHeaders(f.ti))

@@ -15,6 +15,7 @@ import (
 	"github.com/tumbleweedlabs/outpost/internal/clock"
 	"github.com/tumbleweedlabs/outpost/internal/crypto"
 	"github.com/tumbleweedlabs/outpost/internal/db"
+	"github.com/tumbleweedlabs/outpost/internal/db/dbtest"
 	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
 	"github.com/tumbleweedlabs/outpost/internal/id"
 )
@@ -30,19 +31,10 @@ func randomKeyBase64(t *testing.T) string {
 
 func openTestDB(t *testing.T) *db.Store {
 	t.Helper()
-	ctx := context.Background()
-	store, err := db.Open(ctx, db.OpenOptions{
+	return dbtest.Open(t, db.OpenOptions{
 		DataDir: t.TempDir(),
 		Clock:   clock.NewFake(time.Date(2026, 11, 26, 12, 0, 0, 0, time.UTC)),
 	})
-	if err != nil {
-		t.Fatalf("db.Open: %v", err)
-	}
-	t.Cleanup(func() { _ = store.Close() })
-	if err := store.Migrate(ctx); err != nil {
-		t.Fatalf("db.Migrate: %v", err)
-	}
-	return store
 }
 
 func TestEnvelopeAEADPerUserAndInstanceDEKWithAADBinding(t *testing.T) {
@@ -342,14 +334,7 @@ func TestMasterKeyBackupNoticeConfirmationLifecycle(t *testing.T) {
 	dataDir := t.TempDir()
 	fc := clock.NewFake(time.Date(2026, 11, 26, 12, 0, 0, 0, time.UTC))
 
-	store, err := db.Open(ctx, db.OpenOptions{DataDir: dataDir, Clock: fc})
-	if err != nil {
-		t.Fatalf("db.Open: %v", err)
-	}
-	defer store.Close()
-	if err := store.Migrate(ctx); err != nil {
-		t.Fatalf("db.Migrate: %v", err)
-	}
+	store := dbtest.Open(t, db.OpenOptions{DataDir: dataDir, Clock: fc})
 
 	ring, err := crypto.LoadKeyRing("", "", dataDir)
 	if err != nil {

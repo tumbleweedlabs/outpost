@@ -5,7 +5,7 @@ name: CI
 # posts go and contract on the PR's commit; GitHub bills every minute on its
 # runners. This workflow is the fallback for when the Mac can't run them:
 # start it by hand on the PR's branch (gh workflow run ci.yml --ref <branch>)
-# after merging origin/master into it, because a dispatched run tests the
+# after merging origin/main into it, because a dispatched run tests the
 # branch as it is. Its all-go and all-contract jobs each pass only when every
 # job behind it passed, and post-statuses posts go and contract as commit
 # statuses on the branch's head commit: GitHub leaves a dispatched run's own
@@ -32,11 +32,11 @@ jobs:
           go-version-file: go.mod
       - run: make ci-go-vet
 
-  # internal/app run whole takes about 24 minutes on a runner, so it runs in
-  # slices. scripts/go-test-shard deals its tests out by name; changing the
-  # number of slices means changing both lines below.
+  # internal/app runs in slices so it finishes alongside go-rest.
+  # scripts/go-test-shard deals its tests out by name; changing the number of
+  # slices means changing both lines below and EXPECTED in all-go.
   go-app:
-    name: go-app (${{ matrix.slice }}/4)
+    name: go-app (${{ matrix.slice }}/2)
     runs-on: ubuntu-latest
     # Ten minutes past the slice's 30m go test timeout: setup and building
     # the test binary come first, and Go must still print the timeout stacks
@@ -47,13 +47,13 @@ jobs:
       # failing test.
       fail-fast: false
       matrix:
-        slice: [1, 2, 3, 4]
+        slice: [1, 2]
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
-      - run: make ci-go-app SHARD=${{ matrix.slice }}/4
+      - run: make ci-go-app SHARD=${{ matrix.slice }}/2
 
   # Every Go package except internal/app. internal/mail is the slowest, about
   # 11 minutes when it shared a runner with internal/app.
@@ -83,9 +83,9 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           RESULTS: ${{ join(needs.*.result, ' ') }}
           PATTERN: '^go-'
-          # go-vet, go-rest and the four go-app slices. Change it when the
+          # go-vet, go-rest and the two go-app slices. Change it when the
           # go-app matrix gains or loses a slice.
-          EXPECTED: 6
+          EXPECTED: 4
         # needs gives one result for a whole matrix, and that can read
         # success when a slice was cancelled before it got a runner. So this
         # also asks GitHub for each job by name and wants every one green.
@@ -122,30 +122,30 @@ jobs:
       - run: make ci-contract-checks
       - name: Check OpenAPI breaking changes
         if: ${{ !cancelled() }}
-        # Before tag v1.0.0 exists, reports breaking changes against master
+        # Before tag v1.0.0 exists, reports breaking changes against main
         # without failing the job. Once refs/tags/v1.0.0 exists, compares
         # against v1.0.0 and fails on breaking changes. On a PR the checkout is
-        # GitHub's merge of the PR into master, so master is HEAD^1; a
-        # dispatched run compares against where the branch left master
+        # GitHub's merge of the PR into main, so main is HEAD^1; a
+        # dispatched run compares against where the branch left main
         # (fetch-depth is 0 above).
         run: |
           if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
             base="$(git rev-parse HEAD^1)"
           else
-            base="$(git merge-base HEAD origin/master)"
+            base="$(git merge-base HEAD origin/main)"
           fi
           make oasdiff BASE="$base"
 
-  # The Chromium scenarios, about 7 minutes run whole. Playwright deals the
+  # The Chromium scenarios, about 4 minutes run whole. Playwright deals the
   # scenario files out between the slices.
   e2e:
-    name: e2e (${{ matrix.slice }}/3)
+    name: e2e (${{ matrix.slice }}/2)
     runs-on: ubuntu-latest
     timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
-        slice: [1, 2, 3]
+        slice: [1, 2]
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-go@v6
@@ -156,9 +156,13 @@ jobs:
           node-version: 26
           cache: npm
           cache-dependency-path: web/package-lock.json
+      - uses: actions/cache@v6
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ hashFiles('web/package-lock.json') }}
       # --with-deps installs Chromium's system libraries with apt.
       - run: make preflight-setup PLAYWRIGHT_INSTALL_FLAGS=--with-deps
-      - run: make ci-e2e SHARD=${{ matrix.slice }}/3
+      - run: make ci-e2e SHARD=${{ matrix.slice }}/2
       - name: Upload browser diagnostics
         if: failure()
         uses: actions/upload-artifact@v7
@@ -182,9 +186,9 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           RESULTS: ${{ join(needs.*.result, ' ') }}
           PATTERN: '^(contract-checks$|e2e )'
-          # contract-checks and the three e2e slices. Change it when the e2e
+          # contract-checks and the two e2e slices. Change it when the e2e
           # matrix gains or loses a slice.
-          EXPECTED: 4
+          EXPECTED: 3
         run: |
           echo "contract-checks, e2e: $RESULTS"
           for result in $RESULTS; do

@@ -4,6 +4,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { admin, blockExternalRequests, expect, post, regularUser, test } from './instance';
 
+test.use({ preSeedAdmin: true });
+
 test('System screen renders live overview, degraded backends, missing tools, a link to storage per user, and narrow layout', async ({ page, context, browser, origin }) => {
   await post(context, origin, '/auth/setup', admin);
   const createdUser = await post<{ id: string; username: string; display_name: string }>(

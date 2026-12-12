@@ -3,6 +3,8 @@ import { join } from 'node:path';
 import type { Page } from '@playwright/test';
 import { admin, connectLocalBridgeMailAccount, expect, post, test } from './instance';
 
+test.use({ preSeedAdmin: true });
+
 async function waitForRecentItem(page: Page, kind: string, id: string) {
   await expect
     .poll(() =>

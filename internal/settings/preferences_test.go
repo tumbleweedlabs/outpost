@@ -16,6 +16,7 @@ import (
 	"github.com/tumbleweedlabs/outpost/internal/config"
 	"github.com/tumbleweedlabs/outpost/internal/crypto"
 	"github.com/tumbleweedlabs/outpost/internal/db"
+	"github.com/tumbleweedlabs/outpost/internal/db/dbtest"
 	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
 	"github.com/tumbleweedlabs/outpost/internal/id"
 	"github.com/tumbleweedlabs/outpost/internal/virtualdav"
@@ -74,14 +75,7 @@ func newPrefTestEnv(t *testing.T) *prefTestEnv {
 	if err != nil {
 		t.Fatalf("config.Resolve: %v", err)
 	}
-	store, err := db.Open(ctx, db.OpenOptions{DataDir: dataDir, Clock: fc})
-	if err != nil {
-		t.Fatalf("db.Open: %v", err)
-	}
-	t.Cleanup(func() { _ = store.Close() })
-	if err := store.Migrate(ctx); err != nil {
-		t.Fatalf("db.Migrate: %v", err)
-	}
+	store := dbtest.Open(t, db.OpenOptions{DataDir: dataDir, Clock: fc})
 	ring, err := crypto.LoadKeyRingWithAutoGenerate(cfg.MasterKey, cfg.MasterKeyFile, cfg.DataDir, true)
 	if err != nil {
 		t.Fatalf("LoadKeyRingWithAutoGenerate: %v", err)
@@ -614,22 +608,6 @@ func TestWorkbenchPreferencesValidationLegacyFallbackAndPruning(t *testing.T) {
 				t.Errorf("%s: nil slice on legacy read: cols=%#v tags=%#v", tc.slug, got.WorkbenchTaskColumns, got.WorkbenchTaskTags)
 			}
 		})
-	}
-}
-
-func TestLegacyNotesScratchpadIDIgnoredGracefully(t *testing.T) {
-	t.Parallel()
-	ctx := t.Context()
-	env := newPrefTestEnv(t)
-	alice := env.createWorkspace(t, "alice-legacy-sp")
-
-	env.saveRawPreferences(t, alice.WorkspaceID, `{"theme":"cobalt","notes_scratchpad_id":"itm_legacy_123"}`, 2)
-	got, err := env.svc.Preferences(ctx, alice.WorkspaceID)
-	if err != nil {
-		t.Fatalf("Preferences with legacy notes_scratchpad_id: %v", err)
-	}
-	if got.Theme != "cobalt" || got.ETag != preferenceETag(2) {
-		t.Fatalf("unexpected Preferences = %+v", got)
 	}
 }
 

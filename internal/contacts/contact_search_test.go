@@ -5,7 +5,6 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
-	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -59,7 +58,8 @@ func assertContactSearchIDs(t *testing.T, f contactsFixture, term, book string, 
 }
 
 func TestContactSearchLiveCard(t *testing.T) {
-	f := newContactsFixture(t)
+	t.Parallel()
+	f := newSingleUserContactsFixture(t)
 	book := groupBook(t, f, "Searchable Contacts")
 	path := book + "/contacts"
 	headers := apiclient.SameOriginHeaders(f.TI)
@@ -110,7 +110,8 @@ func TestContactSearchLiveCard(t *testing.T) {
 }
 
 func TestContactSearchGroupsAndCursor(t *testing.T) {
-	f := newContactsFixture(t)
+	t.Parallel()
+	f := newSingleUserContactsFixture(t)
 	home := groupBook(t, f, "Home")
 	work := groupBook(t, f, "Work")
 	ada, _ := groupContact(t, f, home, "Ada Quartz")
@@ -163,6 +164,7 @@ func TestContactSearchGroupsAndCursor(t *testing.T) {
 }
 
 func TestContactSearchWorkspaceIsolation(t *testing.T) {
+	t.Parallel()
 	f := newContactsFixture(t)
 	bob := contactsFixture{TI: f.TI, AliceCookie: f.BobCookie}
 	aliceBook := groupBook(t, f, "Alice Private")
@@ -223,45 +225,101 @@ func TestContactSearchWorkspaceIsolation(t *testing.T) {
 }
 
 func TestContactSearchBackfillAndBatch(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
 	migrations := testutil.MigrationsBefore(t, "contacts_search")
 	dataDir := t.TempDir()
-	older := testutil.NewTestInstance(t, testutil.WithDataDir(dataDir), testutil.WithMigrationsFS(migrations))
-	user, cookie := apiclient.SetupAdmin(t, older, "search-upgrade@example.test", "search-upgrade", testPassword)
-	book := seedLegacyAddressBook(t, older, user.WorkspaceID, "existing-book", "Existing Book")
+	older, err := db.Open(ctx, db.OpenOptions{DataDir: dataDir, MigrationsFS: migrations})
+	if err != nil {
+		t.Fatalf("open pre-migration db: %v", err)
+	}
+	if err := older.Migrate(ctx); err != nil {
+		_ = older.Close()
+		t.Fatalf("migrate pre-migration db: %v", err)
+	}
+	const userID = "usr_01ab7736-a7a2-7000-8000-000000000092"
+	const wsID = "wsp_01ab7736-a7a2-7000-8000-000000000092"
+	const bookID = "abk_01ab7736-a7a2-7000-8000-000000000092"
+	const now = "2027-03-08T00:00:00Z"
 	legacyID := id.MustNew(id.PrefixContact)
 	const legacy = "BEGIN:VCARD\r\nVERSION:4.0\r\nUID:legacy-search\r\nFN:María Existing\r\nN:Existing;María;;;\r\nTEL;VALUE=uri:tel:+1-212-555-0100;ext=42\r\nCATEGORIES:Coastal,Neighborhood\r\nNOTE:Sandstone\r\n ridge\\, east\r\nEND:VCARD\r\n"
-	seedLegacyContact(t, older, user.WorkspaceID, book, legacyID, "legacy-search", "", legacy)
-	if err := older.Instance.Close(); err != nil {
+	if _, err := older.Writer().ExecContext(ctx,
+		`INSERT INTO users (id, email, username, display_name, status, storage_slug, created_at, updated_at) VALUES (?, 'contacts-search@example.test', 'contactssearch', 'Contacts Search', 'active', 'contactssearch', ?, ?)`,
+		userID, now, now); err != nil {
+		_ = older.Close()
+		t.Fatal(err)
+	}
+	if _, err := older.Writer().ExecContext(ctx,
+		`INSERT INTO workspaces (id, user_id, created_at) VALUES (?, ?, ?)`, wsID, userID, now); err != nil {
+		_ = older.Close()
+		t.Fatal(err)
+	}
+	if _, err := older.Writer().ExecContext(ctx,
+		`INSERT INTO address_books (id, workspace_id, slug, name) VALUES (?, ?, 'existing-book', 'Existing Book')`, bookID, wsID); err != nil {
+		_ = older.Close()
+		t.Fatal(err)
+	}
+	if _, err := older.Writer().ExecContext(ctx,
+		`INSERT INTO contacts (id, workspace_id, address_book_id, uid, first_name, last_name, organization, card) VALUES (?, ?, ?, 'legacy-search', '', '', '', ?)`,
+		legacyID, wsID, bookID, legacy); err != nil {
+		_ = older.Close()
+		t.Fatal(err)
+	}
+	if err := older.Close(); err != nil {
 		t.Fatal(err)
 	}
 
-	f := contactsFixture{TI: testutil.NewTestInstance(t, testutil.WithDataDir(dataDir)), AliceCookie: cookie}
-	backups, err := filepath.Glob(filepath.Join(f.TI.DB.PreMigrationBackupDir(), "outpost-pre-migration-v*.db"))
-	if err != nil || len(backups) != 2 {
-		t.Fatalf("expected install and upgrade backups: %v (%v)", backups, err)
+	store, err := db.Open(ctx, db.OpenOptions{DataDir: dataDir})
+	if err != nil {
+		t.Fatalf("open upgraded db: %v", err)
 	}
+	defer store.Close()
+	if err := store.Migrate(ctx); err != nil {
+		t.Fatalf("migrate upgraded db: %v", err)
+	}
+
+	ftsHits := func(term string) []string {
+		t.Helper()
+		rows, err := store.Reader().QueryContext(ctx,
+			`SELECT contact_id FROM contacts_fts WHERE contacts_fts MATCH ?`,
+			"{ws_token}:"+fts.WorkspaceToken(wsID)+" AND "+term)
+		if err != nil {
+			t.Fatalf("query contacts_fts %q: %v", term, err)
+		}
+		defer rows.Close()
+		var ids []string
+		for rows.Next() {
+			var cid string
+			if err := rows.Scan(&cid); err != nil {
+				t.Fatal(err)
+			}
+			ids = append(ids, cid)
+		}
+		return ids
+	}
+
 	for _, query := range []string{"maria", "sandstoneridge", "coastal", "2125550100"} {
-		if page := searchContactsHTTP(t, f, url.Values{"q": {query}}); page.TotalCount != 1 || page.Items[0].ID != legacyID {
-			t.Fatalf("backfill %q: %+v", query, page)
+		if ids := ftsHits(query); len(ids) != 1 || ids[0] != legacyID {
+			t.Fatalf("backfill %q: got %v, want [%s]", query, ids, legacyID)
 		}
 	}
 
 	batchID := id.MustNew(id.PrefixContact)
 	mutate := func(finish error) error {
-		return f.TI.DB.WriteTx(t.Context(), func(ctx context.Context, q *sqlcgen.Queries) error {
+		return store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
 			edited := strings.ReplaceAll(legacy, "Sandstone", "Basalt")
 			if _, err := q.UpdateContact(ctx, sqlcgen.UpdateContactParams{
-				ID: legacyID, WorkspaceID: user.WorkspaceID, Card: edited,
+				ID: legacyID, WorkspaceID: wsID, Card: edited,
 			}); err != nil {
 				return err
 			}
 			if _, err := q.CreateContact(ctx, sqlcgen.CreateContactParams{
-				ID: batchID, WorkspaceID: user.WorkspaceID, AddressBookID: book, Uid: "new-search",
+				ID: batchID, WorkspaceID: wsID, AddressBookID: bookID, Uid: "new-search",
 				Card: strings.ReplaceAll(edited, "legacy-search", "new-search"),
 			}); err != nil {
 				return err
 			}
-			if err := db.IndexContacts(ctx, q, user.WorkspaceID, legacyID, batchID, batchID); err != nil {
+			if err := db.IndexContacts(ctx, q, wsID, legacyID, batchID, batchID); err != nil {
 				return err
 			}
 			return finish
@@ -271,45 +329,58 @@ func TestContactSearchBackfillAndBatch(t *testing.T) {
 	if err := mutate(rollback); !errors.Is(err, rollback) {
 		t.Fatalf("rollback fixture: %v", err)
 	}
-	if page := searchContactsHTTP(t, f, url.Values{"q": {"basaltridge"}}); page.TotalCount != 0 {
-		t.Fatalf("FTS wrote outside the rolled-back transaction: %+v", page)
+	if ids := ftsHits("basaltridge"); len(ids) != 0 {
+		t.Fatalf("FTS wrote outside the rolled-back transaction: %v", ids)
 	}
 	if err := mutate(nil); err != nil {
 		t.Fatal(err)
 	}
-	if page := searchContactsHTTP(t, f, url.Values{"q": {"basaltridge"}}); page.TotalCount != 2 {
-		t.Fatalf("batch did not replace old and insert new projection: %+v", page)
+	if ids := ftsHits("basaltridge"); len(ids) != 2 {
+		t.Fatalf("batch did not replace old and insert new projection: %v", ids)
 	}
-	if page := searchContactsHTTP(t, f, url.Values{"q": {"sandstone"}}); page.TotalCount != 0 {
-		t.Fatalf("old batch projection: %+v", page)
+	if ids := ftsHits("sandstone"); len(ids) != 0 {
+		t.Fatalf("old batch projection: %v", ids)
 	}
 
-	// A cascading delete is the storage boundary used for whole-book and
-	// Workspace cleanup. Verify the rows disappear from FTS itself.
-	if _, err := f.TI.DB.Writer().ExecContext(t.Context(), "DELETE FROM address_books WHERE id = ?", book); err != nil {
+	// Cascading delete on address_books and workspaces must clear contacts_fts.
+	if _, err := store.Writer().ExecContext(ctx, "DELETE FROM address_books WHERE id = ?", bookID); err != nil {
 		t.Fatal(err)
 	}
 	var count int
-	if err := f.TI.DB.Reader().QueryRowContext(t.Context(), "SELECT count(*) FROM contacts_fts").Scan(&count); err != nil || count != 0 {
+	if err := store.Reader().QueryRowContext(ctx, "SELECT count(*) FROM contacts_fts").Scan(&count); err != nil || count != 0 {
 		t.Fatalf("cascading delete left FTS rows: %d, %v", count, err)
 	}
-	if page := searchContactsHTTP(t, f, url.Values{"q": {"basaltridge"}}); page.TotalCount != 0 {
-		t.Fatalf("deleted Address Book remained searchable: %+v", page)
-	}
-	freshBook := groupBook(t, f, "Before Workspace deletion")
-	freshID, _ := groupContact(t, f, freshBook, "Persimmon")
-	if page := searchContactsHTTP(t, f, url.Values{"q": {"persimmon"}}); page.TotalCount != 1 || page.Items[0].ID != freshID {
-		t.Fatalf("Workspace cleanup fixture was not indexed: %+v", page)
-	}
-	if _, err := f.TI.DB.Writer().ExecContext(t.Context(), "DELETE FROM workspaces WHERE id = ?", user.WorkspaceID); err != nil {
+	freshBook := id.MustNew(id.PrefixAddressBook)
+	freshID := id.MustNew(id.PrefixContact)
+	if err := store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
+		if _, err := q.CreateAddressBook(ctx, sqlcgen.CreateAddressBookParams{
+			ID: freshBook, WorkspaceID: wsID, Slug: "ws-cleanup", Name: "Before Workspace deletion",
+		}); err != nil {
+			return err
+		}
+		if _, err := q.CreateContact(ctx, sqlcgen.CreateContactParams{
+			ID: freshID, WorkspaceID: wsID, AddressBookID: freshBook, Uid: "persimmon-uid",
+			Card: "BEGIN:VCARD\r\nVERSION:4.0\r\nUID:persimmon-uid\r\nFN:Persimmon\r\nEND:VCARD\r\n",
+		}); err != nil {
+			return err
+		}
+		return db.IndexContacts(ctx, q, wsID, freshID)
+	}); err != nil {
 		t.Fatal(err)
 	}
-	if err := f.TI.DB.Reader().QueryRowContext(t.Context(), "SELECT count(*) FROM contacts_fts").Scan(&count); err != nil || count != 0 {
+	if ids := ftsHits("persimmon"); len(ids) != 1 || ids[0] != freshID {
+		t.Fatalf("Workspace cleanup fixture was not indexed: %v", ids)
+	}
+	if _, err := store.Writer().ExecContext(ctx, "DELETE FROM workspaces WHERE id = ?", wsID); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Reader().QueryRowContext(ctx, "SELECT count(*) FROM contacts_fts").Scan(&count); err != nil || count != 0 {
 		t.Fatalf("Workspace deletion left FTS rows: %d, %v", count, err)
 	}
 }
 
 func TestContactSearchSuggestsAttendeeEmails(t *testing.T) {
+	t.Parallel()
 	f := newContactsFixture(t)
 	bob := contactsFixture{TI: f.TI, AliceCookie: f.BobCookie}
 	book := groupBook(t, f, "Attendees")

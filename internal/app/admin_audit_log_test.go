@@ -53,7 +53,9 @@ func init() {
 
 func TestAdminAuditLogLifecycleFiltersPaginationAndExport(t *testing.T) {
 	t.Parallel()
-	ti := testutil.NewTestInstance(t)
+	// Anchor the fake clock near the timezone boundary fixture (2026-06-15) so
+	// the background 90-day audit-log retention pruner cannot delete it.
+	ti := testutil.NewTestInstance(t, testutil.WithStartTime(time.Date(2026, 6, 14, 12, 0, 0, 0, time.UTC)))
 	headers := sameOriginHeaders(ti)
 
 	// Day 1: setup Admin + step-up.

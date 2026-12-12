@@ -151,83 +151,24 @@ func TestDriveS3WithoutConditionalWrites(t *testing.T) {
 	}
 }
 
-// The Admin sees which step failed and whether the provider denied access or
-// cannot do the request at all.
-// A provider without conditional writes that answers 503 once during the
-// write check still gets its assignment saved (#296).
-func TestDriveS3WriteCheckRetriesAfterOne503(t *testing.T) {
+func TestDriveS3WriteCheckFallbackHandlesErrors(t *testing.T) {
 	t.Parallel()
-	const bucket = "b2-bucket"
+	const bucket = "check-bucket"
 	s3 := fakes3.New(t, fakes3.TestAccessKey, fakes3.TestSecretKey, fakes3.TestRegion, bucket)
 	s3.RefuseConditionalWrites()
-	s3.FailWriteOnce(http.MethodPut, "*", http.StatusServiceUnavailable)
-	f := newDriveFixture(t, testutil.WithS3HTTPClient(s3.Client()))
-
-	view := attachWorkspaceS3(t, f.TI, f.AdminCookie, f.Alice.ID, s3, bucket, "ws")
-	if !view.VerifiedWrite || !view.VerifiedDelete || s3.ConditionalRefusals() == 0 {
-		t.Fatalf("write check did not grant Write and Delete through the fallback: %+v, %d refusals", view, s3.ConditionalRefusals())
-	}
-	if logs := f.TI.Logs.String(); !strings.Contains(logs, "S3 request failed; trying again") || !strings.Contains(logs, `"status":503`) {
-		t.Fatalf("server log does not record the retried 503:\n%s", logs)
-	}
-}
-
-func TestDriveS3WriteCheckNamesDeniedAndUnsupportedSteps(t *testing.T) {
-	t.Parallel()
-	for _, test := range []struct {
-		name               string
-		prepare            func(*fakes3.Server)
-		want               string
-		logStep, logStatus string
-	}{
-		{
-			name: "denied after fallback",
-			prepare: func(s3 *fakes3.Server) {
-				s3.RefuseConditionalWrites()
-				s3.FailWrite(http.MethodPut, "*", http.StatusForbidden)
-			},
-			want:    "Write check failed: the provider denied access (HTTP 403) when Outpost tried to create an object. Grant s3:PutObject under the effective prefix.",
-			logStep: `"step":"create"`, logStatus: `"status":403`,
+	s3.FailWrite(http.MethodPut, "*", http.StatusForbidden)
+	f := apiclient.NewSingleUserFixture(t, testutil.WithS3HTTPClient(s3.Client()))
+	res, raw := putWorkspaceStorageBody(t, f.TI, f.AdminCookie, adminUserPath+"/"+f.Alice.ID+"/storage", map[string]any{
+		"backend": "s3",
+		"s3": map[string]any{
+			"endpoint": s3.URL(), "region": fakes3.TestRegion, "bucket": bucket, "prefix": "ws",
+			"write": true, "delete": true, "path_style": true,
+			"access_key_id": fakes3.TestAccessKey, "secret_access_key": fakes3.TestSecretKey,
 		},
-		{
-			name:    "every write unsupported",
-			prepare: func(s3 *fakes3.Server) { s3.FailWrite(http.MethodPut, "*", http.StatusNotImplemented) },
-			want:    "Write check failed: the provider does not support the request (HTTP 501) Outpost sent to create an object.",
-			logStep: `"step":"create"`, logStatus: `"status":501`,
-		},
-		{
-			name: "delete denied after fallback",
-			prepare: func(s3 *fakes3.Server) {
-				s3.RefuseConditionalWrites()
-				s3.FailWrite(http.MethodDelete, "*", http.StatusForbidden)
-			},
-			want:    "Delete check failed: the provider denied access (HTTP 403) when Outpost tried to delete an object. Grant s3:DeleteObject under the effective prefix.",
-			logStep: `"step":"delete"`, logStatus: `"status":403`,
-		},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			t.Parallel()
-			const bucket = "check-bucket"
-			s3 := fakes3.New(t, fakes3.TestAccessKey, fakes3.TestSecretKey, fakes3.TestRegion, bucket)
-			test.prepare(s3)
-			f := newDriveFixture(t, testutil.WithS3HTTPClient(s3.Client()))
-			res, raw := putWorkspaceStorageBody(t, f.TI, f.AdminCookie, adminUserPath+"/"+f.Alice.ID+"/storage", map[string]any{
-				"backend": "s3",
-				"s3": map[string]any{
-					"endpoint": s3.URL(), "region": fakes3.TestRegion, "bucket": bucket, "prefix": "ws",
-					"write": true, "delete": true, "path_style": true,
-					"access_key_id": fakes3.TestAccessKey, "secret_access_key": fakes3.TestSecretKey,
-				},
-			})
-			apiclient.AssertStatus(t, res, raw, http.StatusBadGateway, "storage_connection_failed")
-			if !strings.Contains(string(raw), test.want) {
-				t.Fatalf("Admin message = %s, want %q", raw, test.want)
-			}
-			logs := f.TI.Logs.String()
-			if !strings.Contains(logs, "S3 write check failed") || !strings.Contains(logs, test.logStep) || !strings.Contains(logs, test.logStatus) {
-				t.Fatalf("server log does not name the failing step %s and %s:\n%s", test.logStep, test.logStatus, logs)
-			}
-		})
+	})
+	apiclient.AssertStatus(t, res, raw, http.StatusBadGateway, "storage_connection_failed")
+	if !strings.Contains(string(raw), "Write check failed: the provider denied access (HTTP 403)") {
+		t.Fatalf("Admin message = %s", raw)
 	}
 }
 

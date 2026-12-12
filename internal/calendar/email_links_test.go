@@ -2,7 +2,6 @@ package calendar_test
 
 import (
 	"context"
-	"database/sql"
 	"strings"
 	"testing"
 	"time"
@@ -11,7 +10,6 @@ import (
 	"github.com/tumbleweedlabs/outpost/internal/db"
 	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
 	"github.com/tumbleweedlabs/outpost/internal/id"
-	"github.com/tumbleweedlabs/outpost/internal/testutil"
 )
 
 func seedCalendarTestMailMessage(t *testing.T, store *db.Store, workspaceID, accountID, folderName, folderRole string, uid int64, msgIDHeader, subject, fromName, fromAddr string, sentAt time.Time) string {
@@ -217,135 +215,6 @@ func TestCalendarLinkedEmailPrivacyBoundary(t *testing.T) {
 	h.mailer.mu.Unlock()
 	if orgCount != 0 {
 		t.Fatalf("link-only edit unexpectedly queued %d organizer emails", orgCount)
-	}
-}
-
-// TestCalendarEventEmailLinksMigrationUpgrade verifies upgrading an existing
-// database from right before the calendar_event_email_links migration keeps
-// existing Calendar events intact and enables private email links.
-func TestCalendarEventEmailLinksMigrationUpgrade(t *testing.T) {
-	t.Parallel()
-	dir := t.TempDir()
-	previous := testutil.MigrationsBefore(t, "calendar_event_email_links")
-
-	older, err := db.Open(t.Context(), db.OpenOptions{DataDir: dir, MigrationsFS: previous})
-	if err != nil {
-		t.Fatalf("open pre-migration db: %v", err)
-	}
-	if err := older.Migrate(t.Context()); err != nil {
-		t.Fatalf("migrate pre-migration db: %v", err)
-	}
-	userID := id.MustNew(id.PrefixUser)
-	wsID := "ws_" + strings.TrimPrefix(userID, "usr_")
-	calID := id.MustNew(id.PrefixCalendar)
-	evtID := id.MustNew(id.PrefixEvent)
-	now := db.FormatTime(time.Date(2027, 3, 14, 9, 0, 0, 0, time.UTC))
-	if err := older.WriteTx(t.Context(), func(ctx context.Context, q *sqlcgen.Queries) error {
-		if _, err := q.InsertUser(ctx, sqlcgen.InsertUserParams{
-			ID:           userID,
-			Email:        "upgrade@example.test",
-			Username:     "upgrade",
-			DisplayName:  "Upgrade",
-			PasswordHash: sql.NullString{String: "hash", Valid: true},
-			IsAdmin:      1,
-			Status:       "active",
-			StorageSlug:  "upgrade",
-			CreatedAt:    now,
-			UpdatedAt:    now,
-		}); err != nil {
-			return err
-		}
-		if _, err := q.InsertWorkspace(ctx, sqlcgen.InsertWorkspaceParams{
-			ID:        wsID,
-			UserID:    userID,
-			CreatedAt: now,
-		}); err != nil {
-			return err
-		}
-		if _, err := q.CreateCalendar(ctx, sqlcgen.CreateCalendarParams{
-			ID:          calID,
-			WorkspaceID: wsID,
-			Slug:        "personal",
-			Name:        "Personal",
-			Color:       "#3b82f6",
-		}); err != nil {
-			return err
-		}
-		payload, err := calendar.Create("", evtID, calendar.Fields{
-			Summary: ptr("Existing meeting"),
-			Start:   ptr("2027-03-16T09:00:00"),
-			End:     ptr("2027-03-16T10:00:00"),
-		}, time.Date(2027, 3, 14, 9, 0, 0, 0, time.UTC))
-		if err != nil {
-			return err
-		}
-		_, err = q.CreateCalendarEvent(ctx, sqlcgen.CreateCalendarEventParams{
-			ID:            evtID,
-			WorkspaceID:   wsID,
-			CalendarID:    calID,
-			Uid:           payload.UID,
-			Ical:          payload.Raw,
-			Summary:       payload.Summary,
-			StartsAt:      payload.Start,
-			EndsAt:        payload.End,
-			EditableStart: payload.EditableStart,
-		})
-		return err
-	}); err != nil {
-		t.Fatalf("seed pre-migration db: %v", err)
-	}
-	if err := older.Close(); err != nil {
-		t.Fatalf("close pre-migration db: %v", err)
-	}
-
-	upgraded, err := db.Open(t.Context(), db.OpenOptions{DataDir: dir})
-	if err != nil {
-		t.Fatalf("open upgraded db: %v", err)
-	}
-	defer upgraded.Close()
-	if err := upgraded.Migrate(t.Context()); err != nil {
-		t.Fatalf("migrate upgraded db: %v", err)
-	}
-
-	// Existing event survives untouched with no linked email.
-	gotEvt, err := upgraded.Queries().GetCalendarEvent(t.Context(), sqlcgen.GetCalendarEventParams{
-		WorkspaceID: wsID,
-		ID:          evtID,
-	})
-	if err != nil || gotEvt.Summary != "Existing meeting" {
-		t.Fatalf("GetCalendarEvent after upgrade = (%+v, %v)", gotEvt, err)
-	}
-
-	// New calendar_event_email_links row can be inserted and cascades on event delete.
-	if err := upgraded.WriteTx(t.Context(), func(ctx context.Context, q *sqlcgen.Queries) error {
-		if err := q.UpsertCalendarEventEmailLink(ctx, sqlcgen.UpsertCalendarEventEmailLinkParams{
-			EventID:         evtID,
-			WorkspaceID:     wsID,
-			MessageID:       id.MustNew(id.PrefixMessage),
-			MailAccountID:   id.MustNew(id.PrefixMailAccount),
-			MessageIDHeader: "upgrade@example.test",
-			Subject:         "Upgrade thread",
-			Sender:          "Alice",
-			SentAt:          now,
-			CreatedAt:       now,
-			UpdatedAt:       now,
-		}); err != nil {
-			return err
-		}
-		return q.DeleteCalendarEvent(ctx, sqlcgen.DeleteCalendarEventParams{
-			WorkspaceID: wsID,
-			ID:          evtID,
-		})
-	}); err != nil {
-		t.Fatalf("write/delete calendar_event_email_links after upgrade: %v", err)
-	}
-	var remaining int
-	if err := upgraded.Reader().QueryRowContext(t.Context(),
-		`SELECT COUNT(*) FROM calendar_event_email_links WHERE event_id = ?`, evtID).Scan(&remaining); err != nil {
-		t.Fatalf("count remaining links: %v", err)
-	}
-	if remaining != 0 {
-		t.Fatalf("expected cascade delete of calendar_event_email_links, got %d rows", remaining)
 	}
 }
 

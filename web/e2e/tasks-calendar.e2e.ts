@@ -2,6 +2,8 @@ import type { BrowserContext, Locator, Page } from '@playwright/test';
 import { admin, expect, post, test } from './instance';
 import type { components } from '../src/api/schema';
 
+test.use({ preSeedAdmin: true });
+
 type TaskResource = components['schemas']['TaskResource'];
 type ColumnResource = components['schemas']['ColumnResource'];
 

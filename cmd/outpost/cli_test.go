@@ -14,6 +14,7 @@ import (
 
 	"github.com/tumbleweedlabs/outpost/internal/auth"
 	"github.com/tumbleweedlabs/outpost/internal/db"
+	"github.com/tumbleweedlabs/outpost/internal/db/dbtest"
 	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
 )
 
@@ -274,6 +275,7 @@ func TestCLIOpenAPIDumpInProcess(t *testing.T) {
 func TestCLIBootstrapAndAdminRecoveryInProcess(t *testing.T) {
 	t.Parallel()
 	cli := newTestCLI(t)
+	dbtest.SeedMigratedDB(t, cli.DataDir)
 	cli.Env["OUTPOST_PUBLIC_URL"] = "http://127.0.0.1:8080"
 
 	// Bootstrap reads credentials from the passed env map when flags are omitted.

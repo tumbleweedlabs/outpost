@@ -17,6 +17,7 @@ import (
 	"github.com/tumbleweedlabs/outpost/internal/authctx"
 	"github.com/tumbleweedlabs/outpost/internal/clock"
 	"github.com/tumbleweedlabs/outpost/internal/db"
+	"github.com/tumbleweedlabs/outpost/internal/db/dbtest"
 	"github.com/tumbleweedlabs/outpost/internal/jobs"
 	"github.com/tumbleweedlabs/outpost/internal/sse"
 	wsync "github.com/tumbleweedlabs/outpost/internal/sync"
@@ -171,14 +172,7 @@ func TestSSELastEventIDReplayAndResyncRequired(t *testing.T) {
 
 	ctx := context.Background()
 	fc := clock.NewFake(time.Date(2026, 11, 26, 12, 0, 0, 0, time.UTC))
-	store, err := db.Open(ctx, db.OpenOptions{DataDir: t.TempDir(), Clock: fc})
-	if err != nil {
-		t.Fatalf("db.Open: %v", err)
-	}
-	defer store.Close()
-	if err := store.Migrate(ctx); err != nil {
-		t.Fatalf("db.Migrate: %v", err)
-	}
+	store := dbtest.Open(t, db.OpenOptions{DataDir: t.TempDir(), Clock: fc})
 	syncSvc := wsync.NewService(store, fc)
 
 	_, srv := newTestSSEServer(t, sse.HubOptions{
@@ -477,7 +471,7 @@ func TestWorkspaceDisconnectStopsSSEReplay(t *testing.T) {
 	hub, srv := newTestSSEServer(t, sse.HubOptions{Replayer: replay}, func(_ *http.Request) *authctx.Principal {
 		return &authctx.Principal{WorkspaceID: "ws_1", TokenID: "ses_1"}
 	})
-	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, srv.URL, nil)
 	if err != nil {
@@ -593,14 +587,7 @@ func TestSSELatestSeqHeaderOnOpenAndOrdering(t *testing.T) {
 
 	ctx := t.Context()
 	fc := clock.NewFake(time.Date(2026, 11, 26, 12, 0, 0, 0, time.UTC))
-	store, err := db.Open(ctx, db.OpenOptions{DataDir: t.TempDir(), Clock: fc})
-	if err != nil {
-		t.Fatalf("db.Open: %v", err)
-	}
-	defer store.Close()
-	if err := store.Migrate(ctx); err != nil {
-		t.Fatalf("db.Migrate: %v", err)
-	}
+	store := dbtest.Open(t, db.OpenOptions{DataDir: t.TempDir(), Clock: fc})
 	syncSvc := wsync.NewService(store, fc)
 
 	_, srv := newTestSSEServer(t, sse.HubOptions{

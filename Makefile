@@ -1,5 +1,5 @@
 OPENAPI := api/openapi.json
-BASE ?= origin/master
+BASE ?= origin/main
 GO_LICENSES := Apache-2.0,BSD-2-Clause,BSD-3-Clause,ISC,MIT,MPL-2.0
 
 .PHONY: generate-openapi check-openapi generate-config-docs check-config-docs oasdiff
@@ -128,8 +128,13 @@ preflight-setup:
 # internal/app takes about 11 minutes here and over 30 on GitHub's runner; 60m leaves room.
 # The interop vet only type-checks the real-server tests, so a renamed helper
 # breaks this pass instead of the interop run.
+# Skip Go's checkptr runtime verifier only on third-party transpiled C SQLite
+# (modernc.org/...) where ccgo pointer math burns >50% of -race CPU. Outpost's
+# own packages still run full -race and checkptr=1.
+GO_RACE_FLAGS = -race -gcflags='modernc.org/...=-d=checkptr=0'
+
 ci-go: ci-go-vet
-	go test -race -json -timeout=60m ./...
+	go test $(GO_RACE_FLAGS) -json -timeout=60m ./...
 
 # GitHub runs the Go suite as several jobs side by side
 # (.github/workflows/ci.yml): the vets, internal/app in slices, and every
@@ -149,12 +154,12 @@ ci-go-rest:
 	[ -n "$$rest" ] || { echo "ci-go-rest: no packages to test" >&2; exit 1; }; \
 	[ "$$(printf '%s\n' "$$all" | wc -l)" -eq "$$(( $$(printf '%s\n' "$$rest" | wc -l) + 1 ))" ] || \
 		{ echo "ci-go-rest: expected to leave out exactly one package, internal/app" >&2; exit 1; }; \
-	echo "go test -race -json -timeout=30m <every package but internal/app>"; \
-	go test -race -json -timeout=30m $$rest
+	echo "go test $(GO_RACE_FLAGS) -json -timeout=30m <every package but internal/app>"; \
+	go test $(GO_RACE_FLAGS) -json -timeout=30m $$rest
 
 # One slice of internal/app: make ci-go-app SHARD=2/4.
 ci-go-app:
-	scripts/go-test-shard $(GO_SLICED_PACKAGE) $(SHARD) -race -json -timeout=30m
+	scripts/go-test-shard $(GO_SLICED_PACKAGE) $(SHARD) $(GO_RACE_FLAGS) -json -timeout=30m
 
 # Lints scripts/go-test-shard and checks that its slices cover a package
 # exactly once.
@@ -203,8 +208,8 @@ test-check-new-tests:
 # The Chromium half runs even when the Go half fails, so one run finds both.
 test-loaded: build-binary
 	@status=0; \
-	echo "GOMAXPROCS=4 scripts/under-load go test -race -shuffle=on -timeout=90m ./..."; \
-	GOMAXPROCS=4 scripts/under-load go test -race -shuffle=on -timeout=90m ./... || status=1; \
+	echo "GOMAXPROCS=4 scripts/under-load go test $(GO_RACE_FLAGS) -shuffle=on -timeout=90m ./..."; \
+	GOMAXPROCS=4 scripts/under-load go test $(GO_RACE_FLAGS) -shuffle=on -timeout=90m ./... || status=1; \
 	echo "CI=1 PLAYWRIGHT_WORKERS=8 scripts/under-load npm --prefix web run test:e2e"; \
 	CI=1 PLAYWRIGHT_WORKERS=8 scripts/under-load npm --prefix web run test:e2e || status=1; \
 	exit $$status
@@ -288,20 +293,10 @@ ci-contract: ci-contract-checks
 # The contract check's two halves, run side by side: these checks, and the
 # Chromium scenarios (ci-e2e).
 ci-contract-checks:
-	$(MAKE) check-land-group
-	$(MAKE) check-renumber-migrations
-	$(MAKE) check-interop-scripts
-	$(MAKE) test-go-test-shard
-	$(MAKE) test-vps-backup
-	$(MAKE) test-build-release
-	$(MAKE) test-ghcr-manifest
-	$(MAKE) test-check-vulns
-	$(MAKE) test-check-api-break
-	$(MAKE) test-release-upgrade
-	$(MAKE) test-check-deploy
-	$(MAKE) test-check-binary
-	$(MAKE) test-check-new-tests
-	$(MAKE) test-clean-worktrees
+	$(MAKE) -j8 check-land-group check-renumber-migrations check-interop-scripts \
+		test-go-test-shard test-vps-backup test-build-release test-ghcr-manifest \
+		test-check-vulns test-check-api-break test-release-upgrade test-check-deploy \
+		test-check-binary test-check-new-tests test-clean-worktrees
 	$(MAKE) check-openapi
 	$(MAKE) check-config-docs
 	npm --prefix web test
