@@ -776,7 +776,9 @@ func TestMailInboxBatchedSyncDedupeAndAuthFailureHTTP(t *testing.T) {
 func TestMailInboxUIDValidityResetPreservesMessageIDHTTP(t *testing.T) {
 	t.Parallel()
 
-	fake, err := fakemail.Start(fakemail.Options{Hostnames: []string{"imap.example.test"}})
+	// Disable IDLE so a background sync cannot fire mid-setup between bumping
+	// stored uidvalidity and expunging/delivering on the fake server.
+	fake, err := fakemail.Start(fakemail.Options{Hostnames: []string{"imap.example.test"}, DisableIdle: true})
 	if err != nil {
 		t.Fatalf("fakemail.Start: %v", err)
 	}
