@@ -1,6 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   createEventStreamConnector,
+  LATEST_SEQ_HEADER,
+  parseLatestSeq,
   startEventStream,
   StreamAuthError,
   type EventStreamConnect,
@@ -205,5 +207,51 @@ describe('parameterized SSE connector and Admin stream', () => {
     await vi.advanceTimersByTimeAsync(60_000);
     expect(fetchImpl).toHaveBeenCalledTimes(1);
     stop();
+  });
+
+  it('parses X-Outpost-Latest-Seq on SSE open with 64-bit precision and ignores invalid values', async () => {
+    expect(parseLatestSeq('0')).toBe(0n);
+    expect(parseLatestSeq(' 42 ')).toBe(42n);
+    expect(parseLatestSeq('9007199254740999')).toBe(9007199254740999n);
+    expect(parseLatestSeq(null)).toBeUndefined();
+    expect(parseLatestSeq('')).toBeUndefined();
+    expect(parseLatestSeq('-1')).toBeUndefined();
+    expect(parseLatestSeq('not-a-seq')).toBeUndefined();
+
+    const fetchWithSeq = vi.fn<typeof fetch>(async () => new Response(
+      sseStream([]),
+      {
+        status: 200,
+        headers: {
+          'Content-Type': 'text/event-stream',
+          [LATEST_SEQ_HEADER]: '9007199254740999',
+        },
+      },
+    ));
+    const openedWithSeq = vi.fn();
+    await createEventStreamConnector({ url: '/api/v1/events', fetchImpl: fetchWithSeq })({
+      signal: new AbortController().signal,
+      onOpen: openedWithSeq,
+      onEvent: vi.fn(),
+    });
+    expect(openedWithSeq).toHaveBeenCalledWith({ latestSeq: 9007199254740999n });
+
+    const fetchWithInvalid = vi.fn<typeof fetch>(async () => new Response(
+      sseStream([]),
+      {
+        status: 200,
+        headers: {
+          'Content-Type': 'text/event-stream',
+          [LATEST_SEQ_HEADER]: 'bad',
+        },
+      },
+    ));
+    const openedInvalid = vi.fn();
+    await createEventStreamConnector({ url: '/api/v1/events', fetchImpl: fetchWithInvalid })({
+      signal: new AbortController().signal,
+      onOpen: openedInvalid,
+      onEvent: vi.fn(),
+    });
+    expect(openedInvalid).toHaveBeenCalledWith();
   });
 });

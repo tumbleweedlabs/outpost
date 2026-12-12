@@ -2,6 +2,7 @@ import { Columns3, List, X } from 'lucide-react';
 import type { ReactNode } from 'react';
 import type { TimeFormat } from '../calendar/dates';
 import type { SelectionController } from '../components/selection';
+import type { PagedList } from '../components/ui/list-end';
 import type {
   Task,
   TaskActionExtensions,
@@ -90,15 +91,15 @@ export function TasksSurface({
   tasks,
   tasksLoading,
   archiveTasks,
+  archivePageCount,
   archiveLoading,
   archiveError,
-  archiveHasNextPage,
-  archiveFetchingNextPage,
+  archivePagination,
   trashTasks,
+  trashPageCount,
   trashLoading,
   trashError,
-  trashHasNextPage,
-  trashFetchingNextPage,
+  trashPagination,
   today,
   timezone,
   timeFormat,
@@ -145,10 +146,8 @@ export function TasksSurface({
   onDeleteTask,
   onShowTaskNow,
   onRetryArchive,
-  onLoadMoreArchive,
   onUnarchiveTask,
   onRetryTrash,
-  onLoadMoreTrash,
   onRestoreTask,
   onPermanentDeleteTask,
   onEmptyTrash,
@@ -163,15 +162,15 @@ export function TasksSurface({
   tasks: readonly Task[];
   tasksLoading: boolean;
   archiveTasks: readonly Task[];
+  archivePageCount: number;
   archiveLoading: boolean;
   archiveError: Error | null;
-  archiveHasNextPage: boolean;
-  archiveFetchingNextPage: boolean;
+  archivePagination: PagedList;
   trashTasks: readonly Task[];
+  trashPageCount: number;
   trashLoading: boolean;
   trashError: Error | null;
-  trashHasNextPage: boolean;
-  trashFetchingNextPage: boolean;
+  trashPagination: PagedList;
   today: string;
   timezone: string;
   timeFormat: TimeFormat;
@@ -226,10 +225,8 @@ export function TasksSurface({
   onDeleteTask: (task: Task) => void;
   onShowTaskNow: (task: Task) => void;
   onRetryArchive: () => void;
-  onLoadMoreArchive: () => void;
   onUnarchiveTask: (task: Task) => void;
   onRetryTrash: () => void;
-  onLoadMoreTrash: () => void;
   onRestoreTask: (task: Task) => void;
   onPermanentDeleteTask: (task: Task) => Promise<void>;
   onEmptyTrash: () => Promise<void>;
@@ -349,32 +346,30 @@ export function TasksSurface({
       ) : effectiveView === 'archive' ? (
         <ArchiveView
           tasks={archiveTasks}
+          pageCount={archivePageCount}
           today={today}
           timezone={timezone}
           loading={archiveLoading}
           error={archiveError}
-          hasNextPage={archiveHasNextPage}
-          fetchingNextPage={archiveFetchingNextPage}
+          pagination={archivePagination}
           pendingUnarchive={pendingUnarchive}
           onRetry={onRetryArchive}
-          onLoadMore={onLoadMoreArchive}
           onOpen={onOpenTask}
           onUnarchive={onUnarchiveTask}
         />
       ) : (
         <TrashView
           tasks={trashTasks}
+          pageCount={trashPageCount}
           today={today}
           timezone={timezone}
           loading={trashLoading}
           error={trashError}
-          hasNextPage={trashHasNextPage}
-          fetchingNextPage={trashFetchingNextPage}
+          pagination={trashPagination}
           pendingRestore={pendingRestore}
           pendingPermanentDelete={pendingPermanentDelete}
           pendingEmptyTrash={pendingEmptyTrash}
           onRetry={onRetryTrash}
-          onLoadMore={onLoadMoreTrash}
           onRestore={onRestoreTask}
           onPermanentDelete={onPermanentDeleteTask}
           onEmptyTrash={onEmptyTrash}

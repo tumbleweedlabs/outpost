@@ -192,34 +192,11 @@ func (s *Service) pop3Session(ctx context.Context, c *pop3Conn, acct sqlcgen.Get
 		}
 	}
 	var runArrivals []NewMailArrival
-	var runRuleEligible []string
-	var pendingChanges []wsync.Change
 	defer func() {
-		var ruleRes arrivalRuleResult
-		if len(runRuleEligible) > 0 {
-			ruleRes = s.executeRulesOnArrivals(ctx, acct.WorkspaceID, runRuleEligible)
-		}
-		if !ruleRes.notified && s.syncSvc != nil {
-			for _, ch := range pendingChanges {
-				s.syncSvc.NotifyChange(ch)
-			}
-		}
 		if ctx.Err() != nil || len(runArrivals) == 0 {
 			return
 		}
-		filtered := make([]NewMailArrival, 0, len(runArrivals))
-		for _, a := range runArrivals {
-			if ruleRes.suppressed[a.MessageID] {
-				continue
-			}
-			if movedTo, ok := ruleRes.movedFolder[a.MessageID]; ok {
-				a.FolderID = movedTo
-			}
-			filtered = append(filtered, a)
-		}
-		if len(filtered) > 0 {
-			s.emitNewMail(ctx, filtered)
-		}
+		s.emitNewMail(ctx, runArrivals)
 	}()
 	downloaded, downloadedBytes := 0, int64(0)
 	for _, l := range listing {
@@ -289,12 +266,6 @@ func (s *Service) pop3Session(ctx context.Context, c *pop3Conn, acct sqlcgen.Get
 		}
 		if committed.arrival != nil {
 			runArrivals = append(runArrivals, *committed.arrival)
-		}
-		if committed.ruleEligibleID != "" {
-			runRuleEligible = append(runRuleEligible, committed.ruleEligibleID)
-		}
-		if committed.deferredChange.Seq != 0 {
-			pendingChanges = append(pendingChanges, committed.deferredChange)
 		}
 		result.progressMade = true
 		downloaded++
@@ -479,10 +450,8 @@ func (s *Service) makePOP3CommitsDurable(ctx context.Context) error {
 }
 
 type pop3CommitResult struct {
-	seen           sqlcgen.MailPop3Seen
-	arrival        *NewMailArrival
-	ruleEligibleID string
-	deferredChange wsync.Change
+	seen    sqlcgen.MailPop3Seen
+	arrival *NewMailArrival
 }
 
 // commitPOP3Message stores a downloaded message in the local Inbox with its
@@ -505,13 +474,12 @@ func (s *Service) commitPOP3Message(ctx context.Context, bs *BlobStore, acct sql
 	var change wsync.Change
 	var gone bool
 	var arrival *NewMailArrival
-	var ruleEligibleID string
-	deferChangeNotify := false
+	var ruleRes arrivalRuleResult
 	err = s.store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
 		gone = false
 		arrival = nil
-		ruleEligibleID = ""
-		deferChangeNotify = false
+		ruleRes = arrivalRuleResult{}
+		ruleEligibleID := ""
 		fresh, gerr := q.GetMailAccountForSync(ctx, sqlcgen.GetMailAccountForSyncParams{
 			WorkspaceID: acct.WorkspaceID, ID: acct.ID,
 		})
@@ -526,8 +494,8 @@ func (s *Service) commitPOP3Message(ctx context.Context, bs *BlobStore, acct sql
 		// notifyArrivals: automatic Mail Rules run on every genuine
 		// incremental POP3 Inbox download (excluding initial backfill, drafts,
 		// own-address echoes, and duplicates already known in another folder).
-		// Gating on evaluateRules avoids deferring UI updates or running extra
-		// arrival lookups when no enabled rules apply to this account.
+		// Gating on evaluateRules avoids extra arrival lookups when no enabled
+		// rules apply to this account.
 		rulesEligible := incremental && evaluateRules && inbox.Role == RoleInbox
 		notifyEligible := incremental && inbox.Role == RoleInbox && fresh.IncludeInAllInboxes
 		autoApplyEligible := incremental && isAutoApplyEligibleFolderRole(inbox.Role) && auth.SenderVerified && !AuthservMatcherForAccount(fresh.Provider, fresh.ImapHost).IsEmpty()
@@ -538,7 +506,6 @@ func (s *Service) commitPOP3Message(ctx context.Context, bs *BlobStore, acct sql
 			}
 			autoApplyEligible = enabled
 		}
-		deferChangeNotify = rulesEligible
 		var preBlobRefs int64
 		if (rulesEligible || notifyEligible || autoApplyEligible) && meta.SHA256 != "" {
 			refs, rerr := q.CountMailBlobReferences(ctx, sqlcgen.CountMailBlobReferencesParams{
@@ -622,6 +589,17 @@ func (s *Service) commitPOP3Message(ctx context.Context, bs *BlobStore, acct sql
 				}
 			}
 		}
+		if ruleEligibleID != "" {
+			var rerr error
+			ruleRes, rerr = s.executeArrivalRulesSavepoint(ctx, acct.WorkspaceID, []string{ruleEligibleID})
+			if rerr != nil {
+				return rerr
+			}
+		}
+		if ruleRes.touched[acct.ID][inbox.ID] && ruleRes.lastChange.Seq != 0 {
+			change = ruleRes.lastChange
+			return nil
+		}
 		change, err = wsync.AppendChangeTx(ctx, q, s.clock, wsync.AppendInput{
 			WorkspaceID:  acct.WorkspaceID,
 			Pillar:       "mail",
@@ -640,17 +618,23 @@ func (s *Service) commitPOP3Message(ctx context.Context, bs *BlobStore, acct sql
 		return pop3CommitResult{}, err
 	}
 	s.recordSyncActivity(1, 0)
-	out := pop3CommitResult{
-		seen:           row,
-		arrival:        arrival,
-		ruleEligibleID: ruleEligibleID,
+	if len(ruleRes.touched) > 0 {
+		s.publishTouchedCounts(ctx, acct.WorkspaceID, ruleRes.touched)
 	}
-	if deferChangeNotify {
-		out.deferredChange = change
-	} else if s.syncSvc != nil {
+	if s.syncSvc != nil && change.Seq != 0 {
 		s.syncSvc.NotifyChange(change)
 	}
-	return out, nil
+	if arrival != nil {
+		if ruleRes.suppressed[arrival.MessageID] {
+			arrival = nil
+		} else if movedTo, ok := ruleRes.movedFolder[arrival.MessageID]; ok {
+			arrival.FolderID = movedTo
+		}
+	}
+	return pop3CommitResult{
+		seen:    row,
+		arrival: arrival,
+	}, nil
 }
 
 // syncBlobToDisk fsyncs a stored blob and, as far as the platform allows,

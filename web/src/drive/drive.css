@@ -93,11 +93,7 @@
   }
   .drive-tree-folder svg { flex: none; }
   .drive-tree-folder bdi { @apply min-w-0 flex-1 truncate; }
-  .drive-tree-more {
-    @apply mt-1 justify-self-start rounded-md px-2 py-1 text-xs font-medium;
-    color: var(--accent-text);
-  }
-  .drive-tree-more:hover { background: var(--bg-hover); }
+  .drive-tree-list-end { justify-content: flex-start; }
   .drive-tree-reload { @apply mt-1; }
   @media (prefers-reduced-motion: no-preference) {
     .drive-tree-section-toggle svg,
@@ -118,6 +114,7 @@
   }
 
   .drive-browser { @apply flex flex-col items-start gap-4 p-4; }
+  .drive-browser > .list-end { align-self: stretch; }
   .drive-browser h2 { @apply max-w-full text-xl font-semibold tracking-tight; }
   .drive-browser > p { @apply text-sm; color: var(--text-secondary); }
   /* The path is the pane title: muted ancestors, then the current folder as the heading. */
@@ -217,6 +214,7 @@
     .drive-content[data-inspector] { grid-template-columns: minmax(0, 1fr) minmax(14rem, 17rem); }
   }
   .drive-entries { @apply grid min-w-0 justify-items-start gap-3 text-sm; color: var(--text-secondary); }
+  .drive-entries > .list-end { justify-self: stretch; }
   .drive-star[aria-pressed="true"] { color: var(--accent-text); }
   .drive-star[aria-pressed="true"] svg { fill: currentColor; }
   .drive-star[aria-disabled="true"] { cursor: wait; }
@@ -288,11 +286,14 @@
     outline: 2px solid var(--accent-text);
     outline-offset: -1px;
   }
-  .drive-move-filter-list {
-    @apply m-0 flex flex-col gap-0.5 overflow-y-auto p-0;
-    list-style: none;
+  .drive-move-filter-scroll {
+    @apply overflow-y-auto;
     max-block-size: min(20rem, 50dvh);
     overscroll-behavior: contain;
+  }
+  .drive-move-filter-list {
+    @apply m-0 flex flex-col gap-0.5 p-0;
+    list-style: none;
   }
   .drive-move-filter-option {
     @apply flex min-h-9 cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-sm;
@@ -377,6 +378,7 @@
     font-weight: 600;
   }
   .drive-search-results { @apply grid w-full min-w-0 justify-items-start gap-3 text-sm; color: var(--text-secondary); }
+  .drive-search-results > .list-end { justify-self: stretch; }
   .drive-search-toolbar { @apply flex w-full flex-wrap items-center justify-between gap-2; }
   .drive-search-summary { @apply text-sm; color: var(--text-secondary); }
   .drive-search-controls { @apply ms-auto flex flex-wrap items-center gap-2; }

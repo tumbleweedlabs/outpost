@@ -204,10 +204,6 @@
     @apply inline-flex min-h-8 items-center gap-1.5 px-2.5 text-xs;
   }
 
-  .scheduled-more {
-    @apply m-3;
-  }
-
   @container (max-width: 36rem) {
     .scheduled-row {
       grid-template-columns: minmax(0, 1fr);

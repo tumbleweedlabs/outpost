@@ -3,6 +3,7 @@ import { Link } from '@tanstack/react-router';
 import { X } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
 import { HighlightedTextView } from '../components/ui/highlighted-text';
+import { ListEnd } from '../components/ui/list-end';
 import { isIndexing } from '../drive/listing';
 import { registerSearchFocusFirstResult } from '../shell/search-adapter';
 import { formatOperatorChipLabel, parseQueryOperators, removeOperatorToken } from '../shell/search-operators';
@@ -178,9 +179,15 @@ export function NoteSearchResultList({ userID, params, folder, noteID, onChange,
           </li>
         ))}
       </ul>
-      {query.isFetchNextPageError && <p role="alert">Could not load more results.</p>}
-      {query.hasNextPage && <button type="button" className="secondary-button notes-list-more" disabled={query.isFetchingNextPage}
-        onClick={() => void query.fetchNextPage()}>{query.isFetchingNextPage ? 'Loading…' : 'Load more'}</button>}
+      {query.data && !query.isPlaceholderData && (items.length > 0 || query.hasNextPage || query.isFetchingNextPage || query.isFetchNextPageError) && (
+        <ListEnd
+          list={query}
+          loading="Loading more results…"
+          error="Could not load more results."
+          end={query.data.pages.length > 1 ? 'No more results' : undefined}
+          testID="notes-search-list-end"
+        />
+      )}
     </section>
   );
 }

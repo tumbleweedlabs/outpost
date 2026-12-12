@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strconv"
 
 	"github.com/danielgtaylor/huma/v2"
 
@@ -31,12 +32,19 @@ type driveListInput struct {
 
 type driveListOutput struct {
 	CacheControl string `header:"Cache-Control"`
+	LatestSeq    string `header:"X-Outpost-Latest-Seq" doc:"Latest workspace_changes sequence number visible in this listing snapshot."`
 	Body         drive.Listing
 }
 
 type driveBrowsableItemInput struct {
 	ID         string `path:"id" doc:"Type-prefixed Drive item ID."`
 	ShowHidden bool   `query:"show_hidden" doc:"Allow an indexed item shown only when hidden files are included."`
+}
+
+type driveItemGetOutput struct {
+	CacheControl string `header:"Cache-Control"`
+	LatestSeq    string `header:"X-Outpost-Latest-Seq" doc:"Latest workspace_changes sequence number visible in this item snapshot."`
+	Body         drive.Item
 }
 
 type driveItemOutput struct {
@@ -89,12 +97,16 @@ func registerDrive(api huma.API, deps Dependencies) {
 		if err != nil {
 			return nil, mapDriveError(ctx, deps, err)
 		}
-		return &driveListOutput{CacheControl: "private, no-store", Body: listing}, nil
+		return &driveListOutput{
+			CacheControl: "private, no-store",
+			LatestSeq:    strconv.FormatInt(listing.LatestSeq, 10),
+			Body:         listing,
+		}, nil
 	})
 
 	get := accountOperation("getDriveItem", http.MethodGet, driveItemsPath+"/{id}", "Get an item in the authenticated Workspace", "Drive")
 	get.Errors = append(get.Errors, http.StatusNotFound, http.StatusServiceUnavailable)
-	huma.Register(api, get, func(ctx context.Context, input *driveBrowsableItemInput) (*driveItemOutput, error) {
+	huma.Register(api, get, func(ctx context.Context, input *driveBrowsableItemInput) (*driveItemGetOutput, error) {
 		svc, principal, err := driveRequest(ctx, deps)
 		if err != nil {
 			return nil, err
@@ -103,7 +115,11 @@ func registerDrive(api huma.API, deps Dependencies) {
 		if err != nil {
 			return nil, mapDriveError(ctx, deps, err)
 		}
-		return &driveItemOutput{CacheControl: "private, no-store", Body: item}, nil
+		return &driveItemGetOutput{
+			CacheControl: "private, no-store",
+			LatestSeq:    strconv.FormatInt(item.LatestSeq, 10),
+			Body:         item,
+		}, nil
 	})
 
 	registerDriveWatch(api, deps)

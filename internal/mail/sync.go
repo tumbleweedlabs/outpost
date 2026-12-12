@@ -488,6 +488,7 @@ type mailboxSyncResult struct {
 type stagedMessage struct {
 	uid             int64
 	uidValidity     int64
+	modSeq          int64
 	blob            BlobMeta
 	bodyFetched     bool
 	release         func() // lets eviction see the blob once committed
@@ -595,7 +596,7 @@ func (s *Service) syncAccountMailbox(
 		_ = conn.SetDeadline(time.Now().Add(defaultIMAPBatchTimeout))
 		cutoff := localCopyCutoff(acct.LocalCopyWindow, s.clock.Now().UTC())
 		authserv := AuthservMatcherForAccount(acct.Provider, acct.ImapHost)
-		staged, err := s.fetchMessageBatch(client, bs, acct.WorkspaceID, uidValidity, batchUIDs, cutoff, authserv)
+		staged, err := s.fetchMessageBatch(client, bs, acct.WorkspaceID, uidValidity, batchUIDs, cutoff, authserv, false, 0)
 		if err != nil {
 			return res, err
 		}
@@ -724,6 +725,8 @@ func (s *Service) fetchMessageBatch(
 	uids []imap.UID,
 	cutoff time.Time,
 	authserv AuthservMatcher,
+	fetchModSeq bool,
+	fallbackModSeq int64,
 ) ([]stagedMessage, error) {
 	var uidSet imap.UIDSet
 	for _, u := range uids {
@@ -732,6 +735,7 @@ func (s *Service) fetchMessageBatch(
 
 	type fetchedMeta struct {
 		uid          imap.UID
+		modSeq       int64
 		flags        []imap.Flag
 		env          *imap.Envelope
 		internalDate time.Time
@@ -741,6 +745,7 @@ func (s *Service) fetchMessageBatch(
 	}
 	fetchCmd := client.Fetch(uidSet, &imap.FetchOptions{
 		UID:           true,
+		ModSeq:        fetchModSeq,
 		Flags:         true,
 		Envelope:      true,
 		InternalDate:  true,
@@ -763,6 +768,8 @@ func (s *Service) fetchMessageBatch(
 			switch data := item.(type) {
 			case imapclient.FetchItemDataUID:
 				m.uid = data.UID
+			case imapclient.FetchItemDataModSeq:
+				m.modSeq = int64(data.ModSeq)
 			case imapclient.FetchItemDataFlags:
 				m.flags = data.Flags
 			case imapclient.FetchItemDataEnvelope:
@@ -885,9 +892,14 @@ func (s *Service) fetchMessageBatch(
 			sizeBytes = blobMeta.RawBytes
 		}
 
+		msgModSeq := m.modSeq
+		if fetchModSeq && msgModSeq == 0 && fallbackModSeq > 0 {
+			msgModSeq = fallbackModSeq
+		}
 		sm := stagedMessage{
 			uid:            int64(m.uid),
 			uidValidity:    uidValidity,
+			modSeq:         msgModSeq,
 			blob:           blobMeta,
 			bodyFetched:    bodyFetched,
 			release:        release,
@@ -940,9 +952,8 @@ type stagedRuleArrival struct {
 }
 
 type commitBatchResult struct {
-	arrivals       []stagedArrival
-	ruleEligible   []stagedRuleArrival
-	deferredChange wsync.Change
+	arrivals     []stagedArrival
+	ruleEligible []stagedRuleArrival
 }
 
 func (s *Service) commitMessageBatch(
@@ -963,16 +974,16 @@ func (s *Service) commitMessageBatch(
 	var changed bool
 	var skipped bool
 	var storedCount int64
-	var deferChangeNotify bool
 	var arrivals []stagedArrival
 	var ruleEligible []stagedRuleArrival
+	var ruleRes arrivalRuleResult
 	err := s.store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
 		skipped = false
 		changed = false
 		storedCount = 0
-		deferChangeNotify = false
 		arrivals = arrivals[:0]
 		ruleEligible = ruleEligible[:0]
+		ruleRes = arrivalRuleResult{}
 		acct, err := q.GetMailAccountForSync(ctx, sqlcgen.GetMailAccountForSyncParams{
 			WorkspaceID: workspaceID,
 			ID:          accountID,
@@ -1012,14 +1023,13 @@ func (s *Service) commitMessageBatch(
 		// UIDVALIDITY resync, or remote search), regardless of whether the
 		// account participates in All Inboxes, whether the message is already
 		// \Seen, or whether its date predates arrivalFloorSkew.
-		// Gating on evaluateRules avoids holding back UI updates or running
-		// extra arrival lookups when the account has no enabled rules.
+		// Gating on evaluateRules avoids extra arrival lookups when the
+		// account has no enabled rules.
 		rulesBatchEligible := incrementalSync && evaluateRules && !uidValidityChanged && folder.Role == RoleInbox
 		notifyBatchEligible := incrementalSync && !uidValidityChanged && folder.Role == RoleInbox && acct.IncludeInAllInboxes
 		autoApplyFolderEligible := incrementalSync && !uidValidityChanged && isAutoApplyEligibleFolderRole(folder.Role) && !AuthservMatcherForAccount(acct.Provider, acct.ImapHost).IsEmpty()
 		autoApplyPrefChecked := false
 		autoApplyPrefEnabled := false
-		deferChangeNotify = rulesBatchEligible
 		var ownAddrs map[string]bool
 		var seenNotifyInBatch map[string]bool
 		var seenAutoApply map[string]bool
@@ -1288,6 +1298,18 @@ func (s *Service) commitMessageBatch(
 			if err != nil {
 				return err
 			}
+			if m.modSeq > 0 {
+				if err := q.SetMailMessageModseq(ctx, sqlcgen.SetMailMessageModseqParams{
+					Modseq:      m.modSeq,
+					WorkspaceID: workspaceID,
+					ID:          row.ID,
+					FolderID:    folderID,
+					Uidvalidity: m.uidValidity,
+					Uid:         m.uid,
+				}); err != nil {
+					return err
+				}
+			}
 			if preservedPinnedAt != "" {
 				row, err = q.UpdateMailMessagePinnedAt(ctx, sqlcgen.UpdateMailMessagePinnedAtParams{
 					PinnedAt:    preservedPinnedAt,
@@ -1339,25 +1361,52 @@ func (s *Service) commitMessageBatch(
 			return err
 		}
 
-		if err := q.RefreshMailFolderCounts(ctx, sqlcgen.RefreshMailFolderCountsParams{
-			UpdatedAt:   nowStr,
-			WorkspaceID: workspaceID,
-			ID:          folderID,
-		}); err != nil {
-			return err
+		if len(ruleEligible) > 0 {
+			sortedEligible := slices.Clone(ruleEligible)
+			slices.SortFunc(sortedEligible, func(a, b stagedRuleArrival) int {
+				switch {
+				case a.uid < b.uid:
+					return -1
+				case a.uid > b.uid:
+					return 1
+				default:
+					return strings.Compare(a.messageID, b.messageID)
+				}
+			})
+			msgIDs := make([]string, len(sortedEligible))
+			for i, r := range sortedEligible {
+				msgIDs[i] = r.messageID
+			}
+			var rerr error
+			ruleRes, rerr = s.executeArrivalRulesSavepoint(ctx, workspaceID, msgIDs)
+			if rerr != nil {
+				return rerr
+			}
 		}
-		ch, err := wsync.AppendChangeTx(ctx, q, s.clock, wsync.AppendInput{
-			WorkspaceID:  workspaceID,
-			Pillar:       "mail",
-			ResourceType: "mail_folder",
-			ResourceID:   folderID,
-			ParentID:     accountID,
-			Op:           wsync.OpUpsert,
-		})
-		if err != nil {
-			return err
+
+		if ruleRes.touched[accountID][folderID] && ruleRes.lastChange.Seq != 0 {
+			batchChange = ruleRes.lastChange
+		} else {
+			if err := q.RefreshMailFolderCounts(ctx, sqlcgen.RefreshMailFolderCountsParams{
+				UpdatedAt:   nowStr,
+				WorkspaceID: workspaceID,
+				ID:          folderID,
+			}); err != nil {
+				return err
+			}
+			ch, err := wsync.AppendChangeTx(ctx, q, s.clock, wsync.AppendInput{
+				WorkspaceID:  workspaceID,
+				Pillar:       "mail",
+				ResourceType: "mail_folder",
+				ResourceID:   folderID,
+				ParentID:     accountID,
+				Op:           wsync.OpUpsert,
+			})
+			if err != nil {
+				return err
+			}
+			batchChange = ch
 		}
-		batchChange = ch
 		changed = true
 		storedCount = int64(len(stored))
 		return nil
@@ -1380,9 +1429,10 @@ func (s *Service) commitMessageBatch(
 		if storedCount > 0 {
 			s.recordSyncActivity(storedCount, 0)
 		}
-		if deferChangeNotify {
-			out.deferredChange = batchChange
-		} else if s.syncSvc != nil {
+		if len(ruleRes.touched) > 0 {
+			s.publishTouchedCounts(ctx, workspaceID, ruleRes.touched)
+		}
+		if s.syncSvc != nil && batchChange.Seq != 0 {
 			s.syncSvc.NotifyChange(batchChange)
 		}
 	}
@@ -1391,7 +1441,19 @@ func (s *Service) commitMessageBatch(
 	if !changed {
 		return commitBatchResult{}, nil
 	}
-	out.arrivals = arrivals
+	if len(arrivals) > 0 {
+		filtered := make([]stagedArrival, 0, len(arrivals))
+		for _, a := range arrivals {
+			if ruleRes.suppressed[a.arrival.MessageID] {
+				continue
+			}
+			if movedTo, ok := ruleRes.movedFolder[a.arrival.MessageID]; ok {
+				a.arrival.FolderID = movedTo
+			}
+			filtered = append(filtered, a)
+		}
+		out.arrivals = filtered
+	}
 	out.ruleEligible = ruleEligible
 	return out, nil
 }

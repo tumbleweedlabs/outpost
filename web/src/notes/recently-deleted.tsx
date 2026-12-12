@@ -11,6 +11,7 @@ import type { components } from '../api/schema';
 import { ConfirmDialog } from '../components/ui/confirm-dialog';
 import { ContextMenu, defineContextMenuActions } from '../components/ui/context-menu';
 import { IconButton } from '../components/ui/icon-button';
+import { ListEnd } from '../components/ui/list-end';
 import { showToast } from '../components/ui/toast';
 import { isIndexing } from '../drive/listing';
 import { isMarkdownFile } from './api';
@@ -19,7 +20,7 @@ type TrashListing = components['schemas']['TrashListing'];
 type TrashItem = components['schemas']['TrashItem'];
 
 const day = 24 * 60 * 60 * 1000;
-/** Pages loaded before the list stops and offers Load more: 2,000 entries. */
+/** Pages loaded up front before scrolling loads the rest: 2,000 entries. */
 const autoPages = 10;
 
 /** Days until Trash removes it for good, as Trash counts them: from its expiry, which the server stores. */
@@ -100,11 +101,11 @@ export function RecentlyDeletedList({ userID, notesPath, canDelete, onRestored }
   // The API lists the soonest to expire first, so the newest deletion is on
   // the last page. Load every page (up to a cap) and put the newest on top.
   const pages = query.data?.pages.length ?? 0;
-  const { hasNextPage, isFetchingNextPage, isError, fetchNextPage } = query;
+  const { hasNextPage, isFetching, isError, isFetchNextPageError, fetchNextPage } = query;
   useEffect(() => {
-    if (hasNextPage && !isFetchingNextPage && !isError && pages < autoPages) void fetchNextPage();
-  }, [hasNextPage, isFetchingNextPage, isError, pages, fetchNextPage]);
-  const loadingAll = Boolean(hasNextPage) && pages < autoPages && !isError;
+    if (hasNextPage && !isFetching && !isError && !isFetchNextPageError && pages < autoPages) void fetchNextPage();
+  }, [hasNextPage, isFetching, isError, isFetchNextPageError, pages, fetchNextPage]);
+  const loadingAll = Boolean(hasNextPage) && pages < autoPages && !isError && !isFetchNextPageError;
   const items = (query.data?.pages.flatMap((page) => page.items ?? []) ?? []).filter(isNoteEntry)
     .sort((a, b) => b.expires_at.localeCompare(a.expires_at));
   const [purging, setPurging] = useState<TrashItem>();
@@ -151,8 +152,8 @@ export function RecentlyDeletedList({ userID, notesPath, canDelete, onRestored }
     },
   });
 
-  if (query.isPending || loadingAll && items.length === 0) return <p className="notes-list-status">Loading recently deleted notes…</p>;
-  if (isIndexing(query.error)) return <p className="notes-list-status">Indexing notes…</p>;
+  if (query.isPending || (loadingAll && items.length === 0)) return <p className="notes-list-status">Loading recently deleted notes…</p>;
+  if (isIndexing(query.error) && !query.data) return <p className="notes-list-status">Indexing notes…</p>;
   if (query.isError && !query.data) return (
     <button type="button" className="secondary-button" onClick={() => void query.refetch()}>Reload recently deleted notes</button>
   );
@@ -160,7 +161,7 @@ export function RecentlyDeletedList({ userID, notesPath, canDelete, onRestored }
   return (
     <>
       <p className="notes-deleted-hint">Deleted notes stay here for {retention} days, then are removed for good.</p>
-      {items.length === 0 ? <p className="notes-list-status">No recently deleted notes</p> : (
+      {items.length === 0 && !query.hasNextPage ? <p className="notes-list-status">No recently deleted notes</p> : items.length > 0 && (
         <ContextMenu<DeletedMenuTarget>
           triggerClassName="notes-list-context"
           actions={deletedMenuActions}
@@ -217,8 +218,19 @@ export function RecentlyDeletedList({ userID, notesPath, canDelete, onRestored }
           </ul>
         </ContextMenu>
       )}
-      {query.hasNextPage && !loadingAll && <button type="button" className="secondary-button notes-list-more" disabled={query.isFetchingNextPage}
-        onClick={() => void query.fetchNextPage()}>{query.isFetchingNextPage ? 'Loading…' : 'Load more'}</button>}
+      {loadingAll ? (
+        <div className="list-end" data-testid="notes-deleted-list-end">
+          <span role="status">Loading more deleted notes…</span>
+        </div>
+      ) : (
+        <ListEnd
+          list={query}
+          loading="Loading more deleted notes…"
+          error="Could not load more deleted notes."
+          end={pages > 1 ? 'No more deleted notes' : undefined}
+          testID="notes-deleted-list-end"
+        />
+      )}
       {purging && <ConfirmDialog title={`Delete “${displayName(purging)}” permanently?`} confirmLabel="Delete permanently" destructive
         message={purging.kind === 'folder' ? 'The folder and everything in it, attachments too, are removed for good. This can’t be undone.'
           : 'The note is removed for good. This can’t be undone.'}

@@ -1,4 +1,3 @@
-import { ensureSyntaxTree } from '@codemirror/language';
 import { Compartment, EditorSelection, EditorState } from '@codemirror/state';
 import { EditorView } from '@codemirror/view';
 import { describe, expect, it, vi } from 'vitest';
@@ -22,11 +21,7 @@ import {
   itemLinkWidgets,
 } from './item-links';
 import { createStandaloneMarkdownState, type StandaloneEditorSurface } from './markdown-editor';
-
-function finishParse(state: EditorState): EditorState {
-  ensureSyntaxTree(state, state.doc.length, 10_000);
-  return state.update({}).state;
-}
+import { finishParse } from './test-parse';
 
 function visibleItemWidgets(state: EditorState): Array<{ from: number; to: number; widget: ItemLinkWidget }> {
   const out: Array<{ from: number; to: number; widget: ItemLinkWidget }> = [];

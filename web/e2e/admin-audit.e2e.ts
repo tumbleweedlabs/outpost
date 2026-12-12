@@ -1,4 +1,6 @@
 import { readFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import type { BrowserContext } from '@playwright/test';
 import { admin, expect, post, regularUser, test } from './instance';
 
@@ -137,4 +139,97 @@ test.describe('Audit log at phone size', () => {
     const exportCSV = await audit.getByRole('button', { name: 'Export CSV' }).boundingBox();
     expect(exportCSV!.y).toBeGreaterThan(when!.y);
   });
+});
+
+test('Audit log auto-loads subsequent pages on scroll without a Show more button and recovers via Try again', async ({
+  page,
+  context,
+  origin,
+  dataDir,
+}) => {
+  await page.setViewportSize({ width: 1280, height: 720 });
+  await post(context, origin, '/auth/setup', admin);
+
+  const seeded = 105;
+  let totalCount = 0;
+  const database = new DatabaseSync(join(dataDir, 'outpost.db'));
+  try {
+    database.exec('PRAGMA busy_timeout = 5000; BEGIN IMMEDIATE');
+    const insert = database.prepare(
+      `INSERT INTO audit_logs (id, actor_type, actor_id, action, target_type, target_id, client_ip, metadata_json, created_at)
+       VALUES (?, 'system', 'system', 'admin.invite_created', 'instance', 'inst', '127.0.0.1', '{}', ?)`,
+    );
+    for (let i = 1; i <= seeded; i++) {
+      const id = `aud_01942228-0000-7000-8000-${String(i).padStart(12, '0')}`;
+      const ts = new Date(Date.UTC(2026, 0, 1, 12, 0, i)).toISOString();
+      insert.run(id, ts);
+    }
+    const row = database.prepare('SELECT COUNT(*) AS count FROM audit_logs').get() as { count: number };
+    totalCount = row.count;
+    database.exec('COMMIT');
+  } finally {
+    database.close();
+  }
+  expect(totalCount).toBeGreaterThan(100);
+
+  let page3Cursor: string | null = null;
+  let failPage3 = true;
+  let page3FailureCount = 0;
+
+  await page.route(
+    (url) => url.pathname === '/api/v1/admin/audit-log' && url.searchParams.has('cursor'),
+    async (route) => {
+      const cursor = new URL(route.request().url()).searchParams.get('cursor');
+      if (page3Cursor === null) {
+        const response = await route.fetch();
+        const json = (await response.json()) as { next_cursor?: string | null };
+        page3Cursor = json.next_cursor ?? null;
+        await route.fulfill({ response });
+        return;
+      }
+      if (cursor === page3Cursor && failPage3) {
+        page3FailureCount += 1;
+        await route.fulfill({
+          status: 500,
+          contentType: 'application/problem+json',
+          body: '{"title":"Internal Server Error","status":500}',
+        });
+        return;
+      }
+      await route.continue().catch(() => {});
+    },
+  );
+
+  await page.goto('/admin/audit');
+  const audit = page.getByTestId('admin-audit');
+  const rows = audit.getByTestId('audit-entry');
+  const listEnd = audit.getByTestId('admin-audit-list-end');
+
+  await expect(rows).toHaveCount(50);
+  await expect(audit.getByRole('button', { name: /Show more|Load more/i })).toHaveCount(0);
+  await expect(listEnd).toHaveText('Loading more entries…');
+
+  // Scrolling to the end auto-loads page 2 (50 -> 100 entries) with no manual click.
+  await listEnd.scrollIntoViewIfNeeded();
+  await expect(rows).toHaveCount(100);
+  await expect(audit).toContainText('Showing 100 entries');
+  await expect(listEnd).toHaveText('Loading more entries…');
+  expect(page3Cursor).toBeTruthy();
+  expect(page3FailureCount).toBe(0);
+
+  // Scrolling to page 3 fails: loaded rows stay intact, inline error + Try again appear, and no retry loop occurs.
+  await listEnd.scrollIntoViewIfNeeded();
+  await expect(listEnd).toContainText('Could not load more entries.');
+  await expect(listEnd.getByRole('button', { name: 'Try again' })).toBeVisible();
+  await expect(rows).toHaveCount(100);
+  await expect(audit.getByRole('alert')).toHaveCount(0);
+  expect(page3FailureCount).toBe(2);
+
+  // Allowing page 3 and clicking Try again loads the remaining entries and clears ListEnd.
+  failPage3 = false;
+  await listEnd.getByRole('button', { name: 'Try again' }).click();
+  await expect(rows).toHaveCount(totalCount);
+  await expect(audit).toContainText(`Showing ${totalCount} entries`);
+  await expect(listEnd).toBeEmpty();
+  expect(page3FailureCount).toBe(2);
 });
