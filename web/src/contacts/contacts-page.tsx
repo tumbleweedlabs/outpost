@@ -37,7 +37,7 @@ import './contacts.css';
 
 const pillar = pillars.find(({ path }) => path === '/contacts')!;
 
-export function ContactsPage({ userID, contactID, onSelectContact, query, onQueryChange, allBooks, onAllBooksTaken, reveal = false, onRevealTaken, trashView = false, onTrashViewChange }: {
+export function ContactsPage({ userID, contactID: routeContactID, onSelectContact, query, onQueryChange, allBooks, onAllBooksTaken, reveal = false, onRevealTaken, trashView = false, onTrashViewChange }: {
   userID: string; contactID: string; onSelectContact: (contact: string) => void;
   query: string; onQueryChange: (query: string) => void;
   /** A link asks the search to cover every Address Book. */
@@ -48,6 +48,32 @@ export function ContactsPage({ userID, contactID, onSelectContact, query, onQuer
 }) {
   const queryClient = useQueryClient();
   const contactsRoot = ['contacts', userID];
+  // Contacts this page has just moved to Trash. The URL drops the open Contact
+  // a render after the delete starts, and without this that render would mount
+  // its card again and ask for the groups and linked tasks of a trashed ID.
+  const [trashedIDs, setTrashedIDs] = useState<ReadonlySet<string>>(() => new Set());
+  const markTrashed = useCallback((ids: readonly string[], trashed: boolean) => {
+    setTrashedIDs((current) => {
+      if (ids.every((id) => current.has(id) === trashed)) return current;
+      const next = new Set(current);
+      for (const id of ids) {
+        if (trashed) next.add(id);
+        else next.delete(id);
+      }
+      return next;
+    });
+  }, []);
+  useEffect(() => {
+    setTrashedIDs((current) => {
+      if (current.size === 0) return current;
+      if (routeContactID && current.has(routeContactID)) {
+        return current.size === 1 ? current : new Set([routeContactID]);
+      }
+      return new Set();
+    });
+  }, [routeContactID]);
+  const showTrashPanes = trashView && !query.trim();
+  const contactID = !showTrashPanes && trashedIDs.has(routeContactID) ? '' : routeContactID;
   const [initialDraft] = useState<ContactDraftSession | undefined>(() => readInitialContactDraft(userID, contactID));
   const [bookID, setBookID] = useState(() => initialDraft?.bookID ?? '');
   const [groupID, setGroupID] = useState('');
@@ -80,7 +106,6 @@ export function ContactsPage({ userID, contactID, onSelectContact, query, onQuer
   const selectRef = useRef<(id: string, book?: string) => void>(() => {});
   const recordLocalSaveRef = useRef<(savedCard: ContactOutput, etag: string) => void>(() => {});
 
-  const showTrashPanes = trashView && !query.trim();
   const data = useContactsData({ userID, contactID: showTrashPanes ? '' : contactID, bookID, groupID, sort, onSelectContact });
   const {
     books,
@@ -123,6 +148,7 @@ export function ContactsPage({ userID, contactID, onSelectContact, query, onQuer
     guard: draft.guard,
     clearDraft: draft.clearDraft,
     setAssignmentGroupID,
+    markTrashed,
   });
   const { save, bulk, merge, groupDrop, busy } = mutations;
 
@@ -137,6 +163,7 @@ export function ContactsPage({ userID, contactID, onSelectContact, query, onQuer
     setRevealedID('');
     save.reset();
     setBookID(book);
+    if (id) markTrashed([id], false);
     onSelectContact(id);
     draft.setRestoredDraft(undefined);
     draft.setSeedInitial(undefined);
@@ -480,6 +507,7 @@ export function ContactsPage({ userID, contactID, onSelectContact, query, onQuer
       params: { path: { id } },
     })),
     onSuccess: async (restored) => {
+      markTrashed([restored.id], false);
       if (contactID === restored.id) onSelectContact('');
       await queryClient.invalidateQueries({ queryKey: contactsRoot });
       showToast({ message: `Restored ${restored.display_name || restored.first_name || 'contact'}` });
@@ -660,6 +688,7 @@ export function ContactsPage({ userID, contactID, onSelectContact, query, onQuer
                 draft.clearDraft();
                 save.reset();
                 setBookID(activeBook);
+                if (id) markTrashed([id], false);
                 onSelectContact(id);
                 draft.setMode('edit');
               })}
