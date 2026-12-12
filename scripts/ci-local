@@ -134,12 +134,7 @@ if ((post)); then
         die "$short is not on GitHub; push it first (statuses can only be posted on a pushed commit)"
 fi
 
-default_ref=$(git symbolic-ref -q refs/remotes/origin/HEAD || true)
-if [[ -n $default_ref ]] && git rev-parse --verify -q "$default_ref" >/dev/null; then
-    default_branch=${default_ref#refs/remotes/}
-else
-    default_branch=origin/main
-fi
+default_branch=origin/main
 base=$(git rev-parse "$default_branch")
 if git merge-base --is-ancestor "$base" "$sha"; then
     merge=$sha
