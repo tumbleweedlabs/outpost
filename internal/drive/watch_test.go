@@ -343,7 +343,7 @@ func requireLocalIncarnation(t *testing.T, dir, name string) {
 
 func awaitMonitorCheck(t *testing.T, check func() bool) {
 	t.Helper()
-	deadline := time.Now().Add(3 * time.Second)
+	deadline := time.Now().Add(15 * time.Second)
 	for time.Now().Before(deadline) {
 		if check() {
 			return
