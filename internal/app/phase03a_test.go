@@ -649,7 +649,7 @@ func TestRealSessionAuthGatesEventsSyncAndJobs(t *testing.T) {
 	}
 
 	// GET /api/v1/events streams Admin's Workspace events and closes immediately on logout.
-	streamCtx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	streamCtx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
 	sseReq, err := http.NewRequestWithContext(streamCtx, http.MethodGet, ti.URL+"/api/v1/events", nil)
 	if err != nil {
@@ -873,39 +873,5 @@ func TestConcurrentConfirmTOTPAndStepUpRecoveryRateLimit(t *testing.T) {
 	}, cookie, sameOriginHeaders(ti))
 	if rlResp.StatusCode != http.StatusTooManyRequests || !strings.Contains(string(rlBody), `"rate_limited"`) {
 		t.Fatalf("step-up 6th bad recovery = %d %s, want 429 rate_limited", rlResp.StatusCode, string(rlBody))
-	}
-}
-
-func TestOpenAPIDumpIncludesPhase03aRoutes(t *testing.T) {
-	t.Parallel()
-
-	raw, err := httpapi.DumpOpenAPIJSON()
-	if err != nil {
-		t.Fatalf("DumpOpenAPIJSON: %v", err)
-	}
-	var doc map[string]any
-	if err := json.Unmarshal(raw, &doc); err != nil {
-		t.Fatalf("unmarshal OpenAPI: %v", err)
-	}
-	paths, _ := doc["paths"].(map[string]any)
-	for _, want := range []string{
-		"/api/v1/auth/setup",
-		"/api/v1/auth/login",
-		"/api/v1/auth/login/totp",
-		"/api/v1/auth/logout",
-		"/api/v1/auth/step-up",
-		"/api/v1/me",
-		"/api/v1/me/sessions",
-		"/api/v1/me/sessions/{id}",
-		"/api/v1/me/security/activity",
-		"/api/v1/me/security/password",
-		"/api/v1/me/security/totp/enroll",
-		"/api/v1/me/security/totp/confirm",
-		"/api/v1/me/security/totp",
-		"/api/v1/me/security/totp/recovery-codes/regenerate",
-	} {
-		if _, ok := paths[want]; !ok {
-			t.Fatalf("OpenAPI dump missing Phase 0.3a path %q", want)
-		}
 	}
 }

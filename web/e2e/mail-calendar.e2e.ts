@@ -12,6 +12,8 @@ import {
   test,
 } from './instance';
 
+test.use({ preSeedAdmin: true });
+
 function wallClockInZone(instant: Date, timeZone: string): string {
   const formatter = new Intl.DateTimeFormat('en-US', {
     timeZone,

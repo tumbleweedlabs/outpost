@@ -60,6 +60,11 @@ func newDriveFixture(t testing.TB, opts ...testutil.Option) driveFixture {
 	return apiclient.NewWorkspaceFixture(t, opts...)
 }
 
+func newSingleUserDriveFixture(t testing.TB, opts ...testutil.Option) driveFixture {
+	t.Helper()
+	return apiclient.NewSingleUserFixture(t, opts...)
+}
+
 func eventuallyDrive(t testing.TB, desc string, check func() bool) {
 	t.Helper()
 	apiclient.Eventually(t, driveWaitLimit, desc, check)

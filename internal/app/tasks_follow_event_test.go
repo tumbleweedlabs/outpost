@@ -44,7 +44,7 @@ func waitForTaskSSE(t *testing.T, stream *bufio.Scanner, taskID, wantOp string) 
 //   - Editing the task's due_date stops following without modifying the event.
 func TestTasksFollowEventCreateUpdateDetachAndSnooze(t *testing.T) {
 	t.Parallel()
-	f := newIsolationFixture(t, testutil.WithStartTime(time.Date(2027, 5, 1, 10, 0, 0, 0, time.UTC)))
+	f := newSingleUserFixture(t, testutil.WithStartTime(time.Date(2027, 5, 1, 10, 0, 0, 0, time.UTC)))
 	cal := createCalendarHTTP(t, f)
 
 	// Set calendar_timezone to America/Los_Angeles (UTC-7 in May) to verify timed event projection.
@@ -253,7 +253,7 @@ func TestTasksFollowEventRepeatingAndExceptions(t *testing.T) {
 	t.Parallel()
 	// Start on 2027-03-01 UTC.
 	// 2nd Tuesdays in 2027: Mar 9, Apr 13, May 11, Jun 8.
-	f := newIsolationFixture(t, testutil.WithStartTime(time.Date(2027, 3, 1, 9, 0, 0, 0, time.UTC)))
+	f := newSingleUserFixture(t, testutil.WithStartTime(time.Date(2027, 3, 1, 9, 0, 0, 0, time.UTC)))
 	cal := createCalendarHTTP(t, f)
 
 	evt := createCalendarEventHTTP(t, f, map[string]string{
@@ -370,7 +370,7 @@ func TestTasksFollowEventRepeatingAndExceptions(t *testing.T) {
 //     tasks active with status="deleted" links.
 func TestTasksFollowEventLocalDeleteModes(t *testing.T) {
 	t.Parallel()
-	f := newIsolationFixture(t, testutil.WithStartTime(time.Date(2027, 5, 1, 9, 0, 0, 0, time.UTC)))
+	f := newSingleUserFixture(t, testutil.WithStartTime(time.Date(2027, 5, 1, 9, 0, 0, 0, time.UTC)))
 	cal := createCalendarHTTP(t, f)
 
 	// --- Mode 1: following_tasks_action=keep ---
@@ -456,7 +456,7 @@ func TestTasksFollowEventAllSixOriginsAndWholeCalendarDelete(t *testing.T) {
 	//    + OriginUser (local move)
 	t.Run("user_dav_import", func(t *testing.T) {
 		t.Parallel()
-		f := newIsolationFixture(t, testutil.WithStartTime(time.Date(2027, 5, 1, 9, 0, 0, 0, time.UTC)))
+		f := newSingleUserFixture(t, testutil.WithStartTime(time.Date(2027, 5, 1, 9, 0, 0, 0, time.UTC)))
 		cal := createCalendarHTTP(t, f)
 		dav := newDAVFixtureClientFor(t, f, f.aliceCookie, "read_write")
 
@@ -671,7 +671,7 @@ func TestTasksFollowEventAllSixOriginsAndWholeCalendarDelete(t *testing.T) {
 			w.Header().Set("Content-Type", "text/calendar; charset=utf-8")
 			_, _ = fmt.Fprint(w, data)
 		})
-		f := newIsolationFixture(t, netOpt, testutil.WithStartTime(time.Date(2027, 5, 1, 9, 0, 0, 0, time.UTC)))
+		f := newSingleUserFixture(t, netOpt, testutil.WithStartTime(time.Date(2027, 5, 1, 9, 0, 0, 0, time.UTC)))
 		source := feedAddress(server, "published.example.test") + "/schedule.ics"
 
 		jobID := submitSubscription(t, f, source, "")
@@ -766,7 +766,7 @@ func TestTasksFollowEventAllSixOriginsAndWholeCalendarDelete(t *testing.T) {
 // event-following cleanly without touching the Calendar event.
 func TestTasksFollowEventBulkDueDateDetaches(t *testing.T) {
 	t.Parallel()
-	f := newIsolationFixture(t, testutil.WithStartTime(time.Date(2027, 5, 1, 9, 0, 0, 0, time.UTC)))
+	f := newSingleUserFixture(t, testutil.WithStartTime(time.Date(2027, 5, 1, 9, 0, 0, 0, time.UTC)))
 	cal := createCalendarHTTP(t, f)
 	evt := createCalendarEventHTTP(t, f, map[string]string{
 		"calendar_id": cal.ID,
@@ -808,7 +808,7 @@ func TestTasksFollowEventCriticRegressionCases(t *testing.T) {
 	t.Run("following_scope_split_rebinds", func(t *testing.T) {
 		t.Parallel()
 		// Mondays: 2027-05-03, 2027-05-10, 2027-05-17, 2027-05-24.
-		f := newIsolationFixture(t, testutil.WithStartTime(time.Date(2027, 5, 5, 9, 0, 0, 0, time.UTC)))
+		f := newSingleUserFixture(t, testutil.WithStartTime(time.Date(2027, 5, 5, 9, 0, 0, 0, time.UTC)))
 		cal := createCalendarHTTP(t, f)
 		evt := createCalendarEventHTTP(t, f, map[string]string{
 			"calendar_id": cal.ID,
@@ -855,7 +855,7 @@ func TestTasksFollowEventCriticRegressionCases(t *testing.T) {
 	// 2. Unset calendar_timezone preserves browser ?timezone= across later event edits + snooze + show_days_before tweak.
 	t.Run("unset_calendar_timezone_and_lead_days_tweak", func(t *testing.T) {
 		t.Parallel()
-		f := newIsolationFixture(t, testutil.WithStartTime(time.Date(2027, 6, 1, 12, 0, 0, 0, time.UTC)))
+		f := newSingleUserFixture(t, testutil.WithStartTime(time.Date(2027, 6, 1, 12, 0, 0, 0, time.UTC)))
 		cal := createCalendarHTTP(t, f)
 		// 2027-06-11T03:00:00Z is 2027-06-10 20:00 in America/Los_Angeles (UTC-7).
 		evt := createCalendarEventHTTP(t, f, map[string]string{
@@ -918,7 +918,7 @@ func TestTasksFollowEventCriticRegressionCases(t *testing.T) {
 	// 3. Manual edit on externally-deleted task prevents later UID re-insert from overriding user's date/recurrence.
 	t.Run("flagged_task_manual_edit_prevents_resurrection", func(t *testing.T) {
 		t.Parallel()
-		f := newIsolationFixture(t, testutil.WithStartTime(time.Date(2027, 5, 1, 9, 0, 0, 0, time.UTC)))
+		f := newSingleUserFixture(t, testutil.WithStartTime(time.Date(2027, 5, 1, 9, 0, 0, 0, time.UTC)))
 		cal := createCalendarHTTP(t, f)
 		dav := newDAVFixtureClientFor(t, f, f.aliceCookie, "read_write")
 
@@ -970,7 +970,7 @@ func TestTasksFollowEventCriticRegressionCases(t *testing.T) {
 	// 4. Same-UID copies across two calendars count only the tasks following each specific live copy.
 	t.Run("following_task_count_exact_for_duplicate_uid", func(t *testing.T) {
 		t.Parallel()
-		f := newIsolationFixture(t, testutil.WithStartTime(time.Date(2027, 5, 1, 9, 0, 0, 0, time.UTC)))
+		f := newSingleUserFixture(t, testutil.WithStartTime(time.Date(2027, 5, 1, 9, 0, 0, 0, time.UTC)))
 		calA := createCalendarHTTP(t, f)
 		resp, body := doJSONReq(t, f.ti, http.MethodPost, calendarsPath, map[string]any{"name": "Secondary"}, f.aliceCookie, sameOriginHeaders(f.ti))
 		assertAccountStatus(t, resp, body, http.StatusCreated, "")

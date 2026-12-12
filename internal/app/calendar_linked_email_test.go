@@ -21,7 +21,7 @@ import (
 func TestCalendarLinkedEmailLifecycleAndPrivacy(t *testing.T) {
 	t.Parallel()
 	start := time.Date(2027, 3, 14, 10, 0, 0, 0, time.UTC)
-	f := newIsolationFixture(t, testutil.WithStartTime(start))
+	f := newSingleUserFixture(t, testutil.WithStartTime(start))
 
 	acct := createMailAccountHTTP(t, f, f.aliceCookie, map[string]any{
 		"name":          "Alice Mail",

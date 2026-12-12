@@ -768,7 +768,7 @@ func TestCalendarInvitationsMailFirstFlowHTTP(t *testing.T) {
 		"LOCATION:Room 5",
 		"DESCRIPTION:Let's align on Q1 goals.",
 		"CONFERENCE;FEATURE=VIDEO;VALUE=URI:https://meet.example.test/q1-plan",
-		"ORGANIZER;CN=alice:mailto:alice@example.test",
+		"ORGANIZER;CN=" + f.alice.DisplayName + ":mailto:alice@example.test",
 		"ATTENDEE;CN=Bob;PARTSTAT=NEEDS-ACTION;ROLE=REQ-PARTICIPANT;RSVP=TRUE:mailto:bob@example.org",
 		"ATTENDEE;CN=Carol;PARTSTAT=NEEDS-ACTION;ROLE=OPT-PARTICIPANT;RSVP=TRUE:mailto:carol@example.org",
 		"RRULE:FREQ=WEEKLY;COUNT=2",

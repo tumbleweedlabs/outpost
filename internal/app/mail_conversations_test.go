@@ -100,7 +100,7 @@ func TestMailConversationsHTTP(t *testing.T) {
 		"References": "<trip-1@studio.example> <trip-2@example.test> <trip-3@studio.example>",
 	})
 
-	f := newIsolationFixture(t, testutil.WithProviderNetwork(fake.ProviderNetwork(true, "imap.example.test")))
+	f := newSingleUserFixture(t, testutil.WithProviderNetwork(fake.ProviderNetwork(true, "imap.example.test")))
 	stream := openMailSSE(t, f, f.aliceCookie)
 	acct := createMailAccountHTTP(t, f, f.aliceCookie, map[string]any{
 		"name": "Personal", "email": "alice@example.test",

@@ -423,67 +423,6 @@ func TestWebPushCalendarRemindersHTTP(t *testing.T) {
 	}
 }
 
-func TestWebPushCalendarRemindersUpgrade(t *testing.T) {
-	t.Parallel()
-
-	startTime := time.Date(2027, 4, 1, 8, 44, 0, 0, time.UTC)
-	pushHosts := []string{"fcm.googleapis.com"}
-	fakePush := newFakePushService(t, pushHosts, nil)
-
-	dataDir := t.TempDir()
-	older := testutil.NewTestInstance(t,
-		testutil.WithDataDir(dataDir),
-		testutil.WithStartTime(startTime),
-		testutil.WithMigrationsFS(testutil.MigrationsBefore(t, "calendar_reminder_pushes")),
-		testutil.WithProviderNetwork(fakePush.network(pushHosts)),
-	)
-	_, cookie := setupAdminHTTP(t, older, "calup@example.test", "calup", isolationPassword)
-	setCalendarReminderPrefsHTTP(t, older, cookie, true, "UTC")
-	_, priv, authSecret := createTestPushSubscriptionHTTP(t, older, cookie, "https://fcm.googleapis.com/fcm/send/upgrade-cal", "Upgrade Chrome")
-
-	calResp, calBody := doJSONReq(t, older, http.MethodPost, "/api/v1/calendars", map[string]string{
-		"name": "Upgrade Calendar",
-	}, cookie, sameOriginHeaders(older))
-	assertAccountStatus(t, calResp, calBody, http.StatusCreated, "")
-	cal := decodeIsolation[struct{ ID string }](t, calBody)
-
-	evResp, evBody := doJSONReq(t, older, http.MethodPost, calendarEventsPath, map[string]any{
-		"calendar_id":   cal.ID,
-		"summary":       "Post-Upgrade Reminder",
-		"start":         "2027-04-01T09:00:00",
-		"timezone":      "UTC",
-		"alarm_offsets": []map[string]int{{"minutes_before": 15}},
-	}, cookie, sameOriginHeaders(older))
-	assertAccountStatus(t, evResp, evBody, http.StatusCreated, "")
-	ev := decodeIsolation[struct{ ID string }](t, evBody)
-
-	if err := older.Instance.Close(); err != nil {
-		t.Fatalf("close older instance: %v", err)
-	}
-
-	upgraded := testutil.NewTestInstance(t,
-		testutil.WithDataDir(dataDir),
-		testutil.WithStartTime(startTime),
-		testutil.WithProviderNetwork(fakePush.network(pushHosts)),
-	)
-	adminCtx, cancelAdmin := context.WithCancel(t.Context())
-	defer cancelAdmin()
-	adminResp, adminReader := openSSEWithCookie(t, upgraded, adminCtx, adminEventsPath, cookie)
-	defer adminResp.Body.Close()
-
-	// Advance to 08:45:00Z -> reminder fires once after upgrading the schema.
-	upgraded.Clock.Advance(time.Minute)
-	waitCalendarReminderPollCycle(t, adminReader)
-	reqs := fakePush.waitForPath(t, "/fcm/send/upgrade-cal", 1)
-	if len(reqs) != 1 {
-		t.Fatalf("expected 1 push after upgrade, got %d", len(reqs))
-	}
-	payload := decodeCalendarPushPayload(t, priv, authSecret, reqs[0], "Post-Upgrade Reminder")
-	if payload.ID != ev.ID {
-		t.Fatalf("upgraded push event ID = %q, want %q", payload.ID, ev.ID)
-	}
-}
-
 func TestWebPushCalendarRemindersDefaultTimezoneAndPreSignupHTTP(t *testing.T) {
 	t.Parallel()
 

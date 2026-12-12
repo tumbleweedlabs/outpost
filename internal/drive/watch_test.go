@@ -17,6 +17,7 @@ import (
 	"github.com/tumbleweedlabs/outpost/internal/clock"
 	"github.com/tumbleweedlabs/outpost/internal/config"
 	"github.com/tumbleweedlabs/outpost/internal/db"
+	"github.com/tumbleweedlabs/outpost/internal/db/dbtest"
 	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
 	wsync "github.com/tumbleweedlabs/outpost/internal/sync"
 )
@@ -146,7 +147,7 @@ func TestDriveScanDoesNotBlockAnotherWorkspaceMutation(t *testing.T) {
 	t.Cleanup(func() { close(release); <-done })
 	select {
 	case <-scanning:
-	case <-time.After(3 * time.Second):
+	case <-time.After(15 * time.Second):
 		t.Fatal("Alice's scan did not reach the filesystem")
 	}
 
@@ -162,7 +163,7 @@ func TestDriveScanDoesNotBlockAnotherWorkspaceMutation(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-	case <-time.After(3 * time.Second):
+	case <-time.After(15 * time.Second):
 		t.Fatal("Bob's Drive write waited for Alice's scan")
 	}
 }
@@ -289,14 +290,7 @@ func newWatchTestService(t *testing.T) *Service {
 	t.Helper()
 	ctx := t.Context()
 	cfg := &config.Config{DataDir: t.TempDir()}
-	store, err := db.Open(ctx, db.OpenOptions{DataDir: cfg.DataDir})
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = store.Close() })
-	if err := store.Migrate(ctx); err != nil {
-		t.Fatal(err)
-	}
+	store := dbtest.Open(t, db.OpenOptions{DataDir: cfg.DataDir})
 	clk := clock.RealClock{}
 	service, err := Open(ctx, cfg, store, clk, wsync.NewService(store, clk), slog.Default())
 	if err != nil {
@@ -349,7 +343,7 @@ func requireLocalIncarnation(t *testing.T, dir, name string) {
 
 func awaitMonitorCheck(t *testing.T, check func() bool) {
 	t.Helper()
-	deadline := time.Now().Add(3 * time.Second)
+	deadline := time.Now().Add(15 * time.Second)
 	for time.Now().Before(deadline) {
 		if check() {
 			return

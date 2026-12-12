@@ -1,6 +1,8 @@
 import { type Locator, type Page } from '@playwright/test';
 import { admin, expect, post, test } from './instance';
 
+test.use({ preSeedAdmin: true });
+
 function localISO(offsetDays = 0): string {
   const d = new Date();
   d.setDate(d.getDate() + offsetDays);

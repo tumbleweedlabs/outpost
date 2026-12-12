@@ -39,8 +39,23 @@ func newComposeFixture(t *testing.T, accountFields map[string]any, opts ...testu
 	return newComposeFixtureWith(t, fakemail.Options{}, accountFields, opts...)
 }
 
+func newComposeIsolationFixture(t *testing.T, accountFields map[string]any, opts ...testutil.Option) composeFixture {
+	t.Helper()
+	return newComposeFixtureInternal(t, true, fakemail.Options{}, accountFields, opts...)
+}
+
+func newComposeIsolationFixtureWith(t *testing.T, fakeOpts fakemail.Options, accountFields map[string]any, opts ...testutil.Option) composeFixture {
+	t.Helper()
+	return newComposeFixtureInternal(t, true, fakeOpts, accountFields, opts...)
+}
+
 // newComposeFixtureWith is newComposeFixture with fake mail server options.
 func newComposeFixtureWith(t *testing.T, fakeOpts fakemail.Options, accountFields map[string]any, opts ...testutil.Option) composeFixture {
+	t.Helper()
+	return newComposeFixtureInternal(t, false, fakeOpts, accountFields, opts...)
+}
+
+func newComposeFixtureInternal(t *testing.T, multiUser bool, fakeOpts fakemail.Options, accountFields map[string]any, opts ...testutil.Option) composeFixture {
 	t.Helper()
 	fakeOpts.Hostnames = []string{"imap.example.test", "smtp.example.test"}
 	fake, err := fakemail.Start(fakeOpts)
@@ -55,7 +70,13 @@ func newComposeFixtureWith(t *testing.T, fakeOpts fakemail.Options, accountField
 	if err := box.CreateMailbox("Sent", imap.MailboxAttrSent); err != nil {
 		t.Fatal(err)
 	}
-	f := newIsolationFixture(t, append([]testutil.Option{testutil.WithProviderNetwork(fake.ProviderNetwork(true, "imap.example.test", "smtp.example.test"))}, opts...)...)
+	allOpts := append([]testutil.Option{testutil.WithProviderNetwork(fake.ProviderNetwork(true, "imap.example.test", "smtp.example.test"))}, opts...)
+	var f isolationFixture
+	if multiUser {
+		f = newIsolationFixture(t, allOpts...)
+	} else {
+		f = newSingleUserFixture(t, allOpts...)
+	}
 	stream := openMailSSE(t, f, f.aliceCookie)
 	payload := map[string]any{
 		"name":          "Work",

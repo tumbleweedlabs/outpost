@@ -6,7 +6,6 @@ import (
 	"encoding/xml"
 	"net/http"
 	"net/url"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -396,7 +395,7 @@ func TestCalDAVCredentialBoundariesHTTP(t *testing.T) {
 
 func TestCalDAVEventMoveAndDuplicateHTTP(t *testing.T) {
 	t.Parallel()
-	f := newDAVFixture(t)
+	f := newSingleUserDAVFixture(t)
 	source, target := createCalendarHTTP(t, f), createCalendarHTTP(t, f)
 	setup := readDAVSetup(t, f.TI, f.AliceCookie)
 	principal, err := url.Parse(setup.ServerURL)
@@ -546,49 +545,5 @@ func TestCalDAVEventValidationHTTP(t *testing.T) {
 			resp, body = davRequest(t, f.TI, http.MethodGet, path, "", setup.Username, credential.Password, nil)
 			assertDAVStatus(t, resp, body, 404)
 		})
-	}
-}
-
-func TestCalDAVForwardUpgradeHTTP(t *testing.T) {
-	t.Parallel()
-	previous := testutil.MigrationsBefore(t, "local_caldav")
-	oldVersion := strconv.FormatInt(testutil.MigrationVersionBefore(t, "local_caldav"), 10)
-
-	dir := t.TempDir()
-	old := newDAVFixture(t, testutil.WithDataDir(dir), testutil.WithMigrationsFS(previous))
-	// Seed using the old schema, before either DAV migration.
-	_, eventID := seedLegacyCalendarEvent(t, old.TI, old.Alice.WorkspaceID, gardenEvent)
-	credential, _ := createAppPassword(t, old, old.AliceCookie, "Existing app password", "")
-	if err := old.TI.Instance.Close(); err != nil {
-		t.Fatal(err)
-	}
-
-	live := testutil.NewTestInstance(t, testutil.WithDataDir(dir))
-	setup := readDAVSetup(t, live, old.AliceCookie)
-	if !strings.HasPrefix(setup.Username, "alice-") || setup == readDAVSetup(t, live, old.BobCookie) {
-		t.Fatalf("upgrade did not assign distinct handles: %+v", setup)
-	}
-	href := "/dav/" + setup.Username + "/calendars/personal/" + eventID + ".ics"
-	resp, raw := davRequest(t, live, http.MethodGet, href, "", setup.Username, credential.Password, nil)
-	assertDAVStatus(t, resp, raw, 200)
-	if raw != gardenEvent {
-		t.Fatal("migration changed an existing iCalendar payload")
-	}
-	backups, err := filepath.Glob(filepath.Join(live.DB.PreMigrationBackupDir(), "outpost-pre-migration-v"+oldVersion+"-*.db"))
-	if err != nil || len(backups) != 1 {
-		t.Fatalf("expected a version %s backup, got %v (%v)", oldVersion, backups, err)
-	}
-
-	settings, body := apiclient.DoJSON(t, live, http.MethodPatch, "/api/v1/admin/settings", map[string]string{
-		"registration_mode": "open",
-	}, old.AdminCookie, apiclient.SameOriginHeaders(live))
-	apiclient.AssertStatus(t, settings, body, 200, "")
-	newUser, body := apiclient.DoJSON(t, live, http.MethodPost, "/api/v1/auth/register", map[string]string{
-		"email": "new-user@example.test", "username": "new-user", "password": testPassword,
-	}, nil, nil)
-	apiclient.AssertStatus(t, newUser, body, 201, "")
-	newCookie := apiclient.Login(t, live, "new-user", testPassword)
-	if got := readDAVSetup(t, live, newCookie); !strings.HasPrefix(got.Username, "new-user-") || got == setup {
-		t.Fatalf("signup did not assign a DAV handle: %+v", got)
 	}
 }

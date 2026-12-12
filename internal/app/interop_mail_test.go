@@ -1680,3 +1680,35 @@ func TestInteropMailRulesAutoExecAndPushSuppressionDovecot(t *testing.T) {
 		}
 	}
 }
+
+type storedAuthResult struct {
+	dmarcPass    int64
+	bimiSelector string
+}
+
+func storedAuthResultsBySubject(t *testing.T, f isolationFixture, accountID string) map[string]storedAuthResult {
+	t.Helper()
+	rows, err := f.ti.DB.Reader().QueryContext(t.Context(),
+		`SELECT subject, auth_dmarc_pass, auth_bimi_selector FROM mail_messages WHERE mail_account_id = ?`,
+		accountID)
+	if err != nil {
+		t.Fatalf("query stored auth results: %v", err)
+	}
+	defer func() { _ = rows.Close() }()
+
+	out := map[string]storedAuthResult{}
+	for rows.Next() {
+		var (
+			subj string
+			res  storedAuthResult
+		)
+		if err := rows.Scan(&subj, &res.dmarcPass, &res.bimiSelector); err != nil {
+			t.Fatalf("scan stored auth result: %v", err)
+		}
+		out[subj] = res
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("rows stored auth results: %v", err)
+	}
+	return out
+}

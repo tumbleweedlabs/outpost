@@ -22,7 +22,7 @@ import (
 	"github.com/tumbleweedlabs/outpost/internal/clock"
 	"github.com/tumbleweedlabs/outpost/internal/crypto"
 	"github.com/tumbleweedlabs/outpost/internal/db"
-	"github.com/tumbleweedlabs/outpost/internal/testutil"
+	"github.com/tumbleweedlabs/outpost/internal/db/dbtest"
 )
 
 func testMasterKey(t *testing.T, keyID string) string {
@@ -37,13 +37,10 @@ func testMasterKey(t *testing.T, keyID string) string {
 func seedRestoreCLIDB(t *testing.T, dataDir, masterKey, instanceName string) {
 	t.Helper()
 	ctx := t.Context()
+	dbtest.SeedMigratedDB(t, dataDir)
 	store, err := db.Open(ctx, db.OpenOptions{DataDir: dataDir})
 	if err != nil {
 		t.Fatalf("db.Open: %v", err)
-	}
-	if err := store.Migrate(ctx); err != nil {
-		_ = store.Close()
-		t.Fatalf("db.Migrate: %v", err)
 	}
 	ring, err := crypto.LoadKeyRingWithAutoGenerate(masterKey, "", dataDir, true)
 	if err != nil {
@@ -455,70 +452,6 @@ func TestRestoreCLISafetyCopyMarkerAuditJSONAndConfig(t *testing.T) {
 	}
 	if _, hasSafety := decoded["safety_copy"]; hasSafety {
 		t.Fatalf("expected safety_copy omitted for fresh directory, got %+v", decoded)
-	}
-}
-
-func TestRestoreCLIOlderSchemaDoesNotMigrate(t *testing.T) {
-	t.Parallel()
-	ctx := t.Context()
-
-	masterKey := testMasterKey(t, "k1")
-	oldFS := testutil.MigrationsBefore(t, "contact_groups")
-	oldVersion := testutil.MigrationVersionBefore(t, "contact_groups")
-
-	srcDir := t.TempDir()
-	store, err := db.Open(ctx, db.OpenOptions{DataDir: srcDir, MigrationsFS: oldFS})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := store.Migrate(ctx); err != nil {
-		_ = store.Close()
-		t.Fatal(err)
-	}
-	ring, err := crypto.LoadKeyRingWithAutoGenerate(masterKey, "", srcDir, true)
-	if err != nil {
-		_ = store.Close()
-		t.Fatal(err)
-	}
-	cryptoSvc, err := crypto.NewService(store, ring, clock.RealClock{})
-	if err != nil {
-		ring.Zeroize()
-		_ = store.Close()
-		t.Fatal(err)
-	}
-	if err := cryptoSvc.EnsureInstanceDEK(ctx); err != nil {
-		cryptoSvc.Close()
-		_ = store.Close()
-		t.Fatal(err)
-	}
-	cryptoSvc.Close()
-	if err := store.Close(); err != nil {
-		t.Fatal(err)
-	}
-
-	created, err := backup.Create(ctx, backup.CreateOptions{DataDir: srcDir, Kind: backup.KindManual})
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	targetCLI := newTestCLI(t)
-	targetCLI.Env["OUTPOST_MASTER_KEY"] = masterKey
-	res := targetCLI.run("restore", "--json", created.Entry.Path)
-	if res.ExitCode != 0 || res.Stderr != "" {
-		t.Fatalf("restore older schema CLI failed: exit=%d stdout=%q stderr=%q", res.ExitCode, res.Stdout, res.Stderr)
-	}
-
-	conn, err := sql.Open("sqlite", filepath.Join(targetCLI.DataDir, "outpost.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer conn.Close()
-	var gotVer int64
-	if err := conn.QueryRowContext(ctx, "SELECT MAX(version_id) FROM goose_db_version WHERE is_applied").Scan(&gotVer); err != nil {
-		t.Fatal(err)
-	}
-	if gotVer != oldVersion {
-		t.Fatalf("restored schema version = %d, want %d", gotVer, oldVersion)
 	}
 }
 

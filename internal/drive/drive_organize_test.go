@@ -18,7 +18,7 @@ import (
 
 func TestDriveOrganizeCommitsBytesAndStableIdentities(t *testing.T) {
 	t.Parallel()
-	f := newDriveFixture(t)
+	f := newSingleUserDriveFixture(t)
 	createOrdinaryDriveFolders(t, f)
 	ctx := t.Context()
 	root := f.TI.WorkspaceStoragePath(t, f.Alice.WorkspaceID)
@@ -256,7 +256,7 @@ func TestDriveFolderCreateCanReuseAnExistingBatchDestination(t *testing.T) {
 
 func TestDriveFolderCreateReplaysWithoutAnotherWrite(t *testing.T) {
 	t.Parallel()
-	f := newDriveFixture(t)
+	f := newSingleUserDriveFixture(t)
 	before := apiclient.LatestWorkspaceChange(t, f.TI, f.Alice.WorkspaceID)
 	headers := apiclient.SameOriginHeaders(f.TI)
 	headers["Idempotency-Key"] = "2d4428b4-f7a3-475a-a5e5-cf2afe335c00"
@@ -274,7 +274,7 @@ func TestDriveFolderCreateReplaysWithoutAnotherWrite(t *testing.T) {
 
 func TestDriveCopyReportsSkippedEntriesAndRecoversIndexWithoutRestart(t *testing.T) {
 	t.Parallel()
-	f := newDriveFixture(t)
+	f := newSingleUserDriveFixture(t)
 	createOrdinaryDriveFolders(t, f)
 	ctx := t.Context()
 	root := f.TI.WorkspaceStoragePath(t, f.Alice.WorkspaceID)
@@ -362,7 +362,7 @@ func TestDriveOrganizeUsesAttachedWorkspaceStorage(t *testing.T) {
 
 func TestDriveStartupReapsOnlyOwnedCopyStages(t *testing.T) {
 	t.Parallel()
-	f := newDriveFixture(t)
+	f := newSingleUserDriveFixture(t)
 	createOrdinaryDriveFolders(t, f)
 	root := f.TI.WorkspaceStoragePath(t, f.Alice.WorkspaceID)
 	marker, err := os.ReadFile(filepath.Join(f.TI.DataDir, "storage", ".outpost-storage-id"))

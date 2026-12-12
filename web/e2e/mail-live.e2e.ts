@@ -1,6 +1,8 @@
 import type { Page } from '@playwright/test';
 import { admin, connectLocalBridgeMailAccount, expect, openUserMenu, post, setPreferences, test } from './instance';
 
+test.use({ preSeedAdmin: true });
+
 type RecordedNotification = EventTarget & {
   title: string;
   body: string;

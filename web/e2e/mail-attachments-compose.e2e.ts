@@ -1,6 +1,8 @@
 import type { Locator, Page } from '@playwright/test';
 import { addRecipient, connectSendingAccount, expect, post, test, type FakeMailServer } from './instance';
 
+test.use({ preSeedAdmin: true });
+
 // A 1×1 PNG.
 const pixelPNG = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
 

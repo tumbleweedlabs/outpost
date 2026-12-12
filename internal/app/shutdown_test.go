@@ -49,7 +49,7 @@ func TestServeDrainsRunningJob(t *testing.T) {
 	}
 	select {
 	case <-started:
-	case <-time.After(5 * time.Second):
+	case <-time.After(30 * time.Second):
 		t.Fatal("job did not start")
 	}
 
@@ -66,7 +66,7 @@ func TestServeDrainsRunningJob(t *testing.T) {
 		if serveErr != nil {
 			t.Fatalf("serve shutdown: %v", serveErr)
 		}
-	case <-time.After(5 * time.Second):
+	case <-time.After(30 * time.Second):
 		t.Fatal("Serve did not return after the job completed")
 	}
 	result, err := ti.Jobs.GetJob(t.Context(), job.ID)

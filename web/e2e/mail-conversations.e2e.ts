@@ -1,5 +1,7 @@
 import { admin, connectLocalBridgeMailAccount, connectSendingAccount, expect, hoursAgo, post, setPreferences, test, type FakeMailServer } from './instance';
 
+test.use({ preSeedAdmin: true });
+
 // A trip-planning conversation: Samira writes, the User replies from Sent,
 // Samira answers. Gmail-style, Samira's first message is also in Archive.
 // An unrelated older message sits in the Inbox too.

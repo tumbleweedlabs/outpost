@@ -125,7 +125,7 @@ func TestMailAttachmentsPreviewAndDownloadHTTP(t *testing.T) {
 	uidOldClip := deliverRaw(t, fakeAcct, "INBOX", attachmentsRaw(t, "Old clip", localCopyOld, fixtures[6:7]), localCopyOld)
 	deliverRaw(t, fakeAcct, "INBOX", localCopyRawLarge(t, "No attachments", localCopyRecent, 200), localCopyRecent)
 
-	f := newIsolationFixture(t, testutil.WithProviderNetwork(fake.ProviderNetwork(true, "imap.example.test")))
+	f := newSingleUserFixture(t, testutil.WithProviderNetwork(fake.ProviderNetwork(true, "imap.example.test")))
 	stream := openMailSSE(t, f, f.aliceCookie)
 	acct := createLocalCopyAccount(t, f)
 	triggerMailSyncAndWaitSSE(t, f, stream, f.aliceCookie, acct.ID, "succeeded")

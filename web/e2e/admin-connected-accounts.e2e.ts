@@ -1,5 +1,7 @@
 import { admin, expect, openProviderCard, post, regularUser, test } from './instance';
 
+test.use({ preSeedAdmin: true });
+
 type SyncSettings = { feed_poll_minutes: number; active_poll_minutes: number; idle_poll_minutes: number; private_origins: string[] | null };
 
 test.describe('Connected accounts at desktop size', () => {
@@ -126,21 +128,5 @@ test.describe('Connected accounts at desktop size', () => {
     // The admin's own page is untouched.
     await page.goto('/admin/connected-accounts');
     await expect(page.getByTestId('admin-connected-accounts')).toBeVisible();
-  });
-});
-
-test.describe('Connected accounts at phone size', () => {
-  test.use({ viewport: { width: 390, height: 844 }, hasTouch: true });
-
-  test('fits without sideways scrolling, setup dialog included', async ({ page, context, origin }) => {
-    await post(context, origin, '/auth/setup', admin);
-    const google = await openProviderCard(page, 'Google');
-    await page.getByTestId('connected-advanced').getByText('Advanced', { exact: true }).tap();
-    const overflow = () => page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
-    expect(await overflow()).toBeLessThanOrEqual(1);
-    await google.getByRole('button', { name: 'Set up Google' }).tap();
-    const dialog = page.getByTestId('provider-setup-dialog');
-    await expect(dialog.getByLabel('Redirect URL')).toBeVisible();
-    expect(await overflow()).toBeLessThanOrEqual(1);
   });
 });

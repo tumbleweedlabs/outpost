@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/tumbleweedlabs/outpost/internal/app"
+	"github.com/tumbleweedlabs/outpost/internal/db/dbtest"
 	"github.com/tumbleweedlabs/outpost/internal/seed"
 )
 
@@ -14,6 +15,7 @@ func TestOutpostSeedCLISmallRunJSON(t *testing.T) {
 	t.Parallel()
 
 	dataDir := t.TempDir()
+	dbtest.SeedMigratedDB(t, dataDir)
 	fastArgon := app.TestArgon2Params()
 	var stdout, stderr bytes.Buffer
 
@@ -52,6 +54,7 @@ func TestOutpostSeedCLITextOutput(t *testing.T) {
 	t.Parallel()
 
 	dataDir := t.TempDir()
+	dbtest.SeedMigratedDB(t, dataDir)
 	fastArgon := app.TestArgon2Params()
 	var stdout, stderr bytes.Buffer
 

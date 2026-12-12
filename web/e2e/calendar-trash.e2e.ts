@@ -1,5 +1,7 @@
 import { admin, expect, post, searchIn, test } from './instance';
 
+test.use({ preSeedAdmin: true });
+
 test('moves Calendar events and recurring series to Trash, searches in:trash, restores, permanently deletes, and empties Trash', async ({ page, context, origin }) => {
   await post(context, origin, '/auth/setup', admin);
   const calendar = await post<{ id: string }>(context, origin, '/calendars', { name: 'Personal' });

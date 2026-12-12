@@ -4,6 +4,8 @@ import type { BrowserContext, Page } from '@playwright/test';
 import type { components } from '../src/api/schema';
 import { admin, connectLocalBridgeMailAccount, expect, post, test, type FakeMailServer } from './instance';
 
+test.use({ preSeedAdmin: true });
+
 const me = 'alice@example.test';
 
 // An invitation from Ada, in UTC so the shown time depends only on the

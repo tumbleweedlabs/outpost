@@ -11,6 +11,7 @@ import (
 	"github.com/tumbleweedlabs/outpost/internal/clock"
 	"github.com/tumbleweedlabs/outpost/internal/config"
 	"github.com/tumbleweedlabs/outpost/internal/db"
+	"github.com/tumbleweedlabs/outpost/internal/db/dbtest"
 	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
 	"github.com/tumbleweedlabs/outpost/internal/id"
 )
@@ -587,14 +588,7 @@ func TestCalendarSuggestionServiceTimezoneAndScoping(t *testing.T) {
 
 	ctx := t.Context()
 	dataDir := t.TempDir()
-	store, err := db.Open(ctx, db.OpenOptions{DataDir: dataDir})
-	if err != nil {
-		t.Fatalf("db.Open: %v", err)
-	}
-	defer func() { _ = store.Close() }()
-	if err := store.Migrate(ctx); err != nil {
-		t.Fatalf("store.Migrate: %v", err)
-	}
+	store := dbtest.Open(t, db.OpenOptions{DataDir: dataDir})
 
 	fixedNow := time.Date(2026, time.December, 9, 15, 0, 0, 0, time.UTC)
 	svc, err := NewService(Options{

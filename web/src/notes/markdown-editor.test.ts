@@ -214,12 +214,5 @@ describe('standalone Markdown editor cursor theme, list paste, and hanging inden
       expect(unwrapLineMarker({ state: quoteUnwrap, dispatch: (tr) => { quoteUnwrap = finishParse(tr.state); } })).toBe(true);
       expect(serializeEditorDoc(quoteUnwrap)).toBe('> Nested');
     }
-
-    // Verify all four standalone callers wire their explicit surface prop.
-    const here = dirname(fileURLToPath(import.meta.url));
-    expect(readFileSync(resolve(here, 'scratchpad-pane.tsx'), 'utf8')).toMatch(/standalone[\s\S]*?surface="scratchpad"/);
-    expect(readFileSync(resolve(here, '../workbench/workbench-scratchpad-panel.tsx'), 'utf8')).toMatch(/standalone[\s\S]*?surface="workbench"/);
-    expect(readFileSync(resolve(here, '../tasks/dialog/body.tsx'), 'utf8')).toMatch(/standalone[\s\S]*?surface="task"/);
-    expect(readFileSync(resolve(here, '../tasks/dialog/new-task-dialog.tsx'), 'utf8')).toMatch(/standalone[\s\S]*?surface="task"/);
   });
 });

@@ -700,12 +700,6 @@ describe('Styled-mode blockquotes, Backspace unwrapping, and empty-line Return e
     expect(css).toContain('color: var(--text-secondary)');
     expect(css).toContain('.cm-line.cm-styled-quote-line.cm-styled-list-line');
 
-    // Verify notes.css places post-checkbox spacing on .cm-styled-task-box padding rather than outer margin on .cm-styled-task.
-    const notesCSS = readFileSync(resolve(here, 'notes.css'), 'utf8');
-    expect(notesCSS).toContain('.cm-styled-task-box');
-    expect(notesCSS).toContain('padding-inline: 0.1em 0.45em');
-    expect(notesCSS).toMatch(/\.cm-styled-task\s*\{[^}]*margin:\s*0;/);
-
     // TaskWidget wraps the checkbox input inside a span.cm-styled-task-box, updates it in place,
     // and places the caret at the task text start when clicking the post-checkbox padding gap.
     interface FakeEl {

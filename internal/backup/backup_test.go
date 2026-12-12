@@ -23,19 +23,17 @@ import (
 	"github.com/tumbleweedlabs/outpost/internal/backup"
 	"github.com/tumbleweedlabs/outpost/internal/clock"
 	"github.com/tumbleweedlabs/outpost/internal/db"
+	"github.com/tumbleweedlabs/outpost/internal/db/dbtest"
 	"github.com/tumbleweedlabs/outpost/internal/testutil"
 )
 
 func seedMigratedDB(t *testing.T, dataDir string, clk clock.Clock) int64 {
 	t.Helper()
 	ctx := t.Context()
+	dbtest.SeedMigratedDB(t, dataDir)
 	store, err := db.Open(ctx, db.OpenOptions{DataDir: dataDir, Clock: clk})
 	if err != nil {
 		t.Fatalf("db.Open: %v", err)
-	}
-	if err := store.Migrate(ctx); err != nil {
-		_ = store.Close()
-		t.Fatalf("db.Migrate: %v", err)
 	}
 	if err := store.SetOperationalSetting(ctx, "instance.name", "Backup Test Outpost"); err != nil {
 		_ = store.Close()
@@ -214,14 +212,7 @@ func TestCreateLiveInstanceWithLockAndConcurrentWrites(t *testing.T) {
 	dataDir := t.TempDir()
 	fc := clock.NewFake(time.Date(2026, 12, 2, 16, 0, 0, 0, time.UTC))
 
-	store, err := db.Open(ctx, db.OpenOptions{DataDir: dataDir, Clock: fc})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer store.Close()
-	if err := store.Migrate(ctx); err != nil {
-		t.Fatal(err)
-	}
+	store := dbtest.Open(t, db.OpenOptions{DataDir: dataDir, Clock: fc})
 	if err := store.SetOperationalSetting(ctx, "pre.backup", "present"); err != nil {
 		t.Fatal(err)
 	}
@@ -914,12 +905,15 @@ func TestListLatestAndPruneAcrossAllKinds(t *testing.T) {
 		t.Fatalf("expected collision suffix on second same-second manual backup, got %q", m2.Entry.Name)
 	}
 
-	// Add 6 more pre-migration copies (total 7 with the one written by db.Store.Migrate).
+	// Add 7 pre-migration copies so pruning trims them down to the retention count.
 	preMigDir, err := backup.KindDir(dataDir, backup.KindPreMigration)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for i := 1; i <= 6; i++ {
+	if err := os.MkdirAll(preMigDir, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i <= 6; i++ {
 		ts := start.Add(time.Duration(i) * time.Hour).UTC().Format("20060102T150405.000000000Z")
 		name := fmt.Sprintf("outpost-pre-migration-v%d-%s.db", i+10, ts)
 		if err := os.WriteFile(filepath.Join(preMigDir, name), []byte("sqlite-placeholder"), 0o600); err != nil {

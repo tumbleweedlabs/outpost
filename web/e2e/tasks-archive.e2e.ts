@@ -1,5 +1,7 @@
 import { admin, expect, post, test } from './instance';
 
+test.use({ preSeedAdmin: true });
+
 function currentMonthKeyAndLabel(): { key: string; label: string } {
   const now = new Date();
   const y = now.getFullYear();

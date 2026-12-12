@@ -294,7 +294,7 @@ func TestMailRulesAutoExecAndPushSuppressionIMAPHTTP(t *testing.T) {
 	fakePush := newFakePushService(t, pushHosts, nil)
 	mergedNet := fakePush.mergeNetwork(fake.ProviderNetwork(true, "imap.example.test"), pushHosts)
 
-	f := newIsolationFixture(t, testutil.WithProviderNetwork(mergedNet))
+	f := newSingleUserFixture(t, testutil.WithProviderNetwork(mergedNet))
 	setMailDesktopNotificationsHTTP(t, f.ti, f.aliceCookie, true)
 	_, alicePriv, aliceAuth := createTestPushSubscriptionHTTP(t, f.ti, f.aliceCookie, "https://fcm.googleapis.com/fcm/send/alice-rules-imap", "Alice Rules Chrome")
 
@@ -545,7 +545,7 @@ func TestMailRulesAutoExecAndPushSuppressionPOP3HTTP(t *testing.T) {
 	fakePush := newFakePushService(t, pushHosts, nil)
 	mergedNet := fakePush.mergeNetwork(fake.ProviderNetwork(true, "pop.example.test"), pushHosts)
 
-	f := newIsolationFixture(t, testutil.WithProviderNetwork(mergedNet))
+	f := newSingleUserFixture(t, testutil.WithProviderNetwork(mergedNet))
 	setMailDesktopNotificationsHTTP(t, f.ti, f.aliceCookie, true)
 	_, alicePriv, aliceAuth := createTestPushSubscriptionHTTP(t, f.ti, f.aliceCookie, "https://fcm.googleapis.com/fcm/send/alice-rules-pop3", "Alice POP3 Rules Chrome")
 	stream := openMailSSE(t, f, f.aliceCookie)

@@ -15,6 +15,7 @@ import (
 	"github.com/tumbleweedlabs/outpost/internal/clock"
 	"github.com/tumbleweedlabs/outpost/internal/crypto"
 	"github.com/tumbleweedlabs/outpost/internal/db"
+	"github.com/tumbleweedlabs/outpost/internal/db/dbtest"
 	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
 	"github.com/tumbleweedlabs/outpost/internal/id"
 	"github.com/tumbleweedlabs/outpost/internal/jobs"
@@ -1236,14 +1237,7 @@ func TestAutoApplyEmailInvitation(t *testing.T) {
 	now := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
 	clk := clock.NewFake(now)
 	dataDir := t.TempDir()
-	store, err := db.Open(ctx, db.OpenOptions{DataDir: dataDir, Clock: clk})
-	if err != nil {
-		t.Fatalf("db.Open: %v", err)
-	}
-	t.Cleanup(func() { _ = store.Close() })
-	if err := store.Migrate(ctx); err != nil {
-		t.Fatalf("Migrate: %v", err)
-	}
+	store := dbtest.Open(t, db.OpenOptions{DataDir: dataDir, Clock: clk})
 	ring, err := crypto.LoadKeyRing("", "", dataDir)
 	if err != nil {
 		t.Fatalf("LoadKeyRing: %v", err)

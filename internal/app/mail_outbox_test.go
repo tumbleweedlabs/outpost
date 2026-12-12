@@ -367,7 +367,7 @@ func TestMailOutboxFailsWhenSendLeaseExpiresAtMaxAttemptsHTTP(t *testing.T) {
 
 	// Boot 1: set up Alice, mail account, and send 3 drafts whose jobs each have
 	// 2 attempts, so Boot 3 can exercise Retry, Edit as draft, and Discard.
-	f1 := newIsolationFixture(t,
+	f1 := newSingleUserFixture(t,
 		testutil.WithDataDir(dataDir),
 		testutil.WithStartTime(t0),
 		testutil.WithJobLeaseDuration(30*time.Second),

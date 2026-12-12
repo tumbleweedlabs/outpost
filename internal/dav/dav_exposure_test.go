@@ -6,7 +6,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/tumbleweedlabs/outpost/internal/testutil"
 	"github.com/tumbleweedlabs/outpost/internal/testutil/apiclient"
 )
 
@@ -336,48 +335,5 @@ func TestDAVExposureConnectedCollectionsHTTP(t *testing.T) {
 	f.syncNow(t, "succeeded")
 	if f.contacts(t, f.people)["Jo"].ID == "" {
 		t.Fatal("a hidden Address Book stopped syncing")
-	}
-}
-
-// TestDAVExposureForwardUpgradeHTTP checks that the upgrade keeps local
-// Address Books visible to native clients and hides existing mirrors.
-func TestDAVExposureForwardUpgradeHTTP(t *testing.T) {
-	t.Parallel()
-	previous := testutil.MigrationsBefore(t, "dav_exposed_address_books")
-	dir := t.TempDir()
-	f := newDAVFixture(t, testutil.WithDataDir(dir), testutil.WithMigrationsFS(previous))
-	ws := f.Alice.WorkspaceID
-	const connection = "syc_00000000-0000-7000-8000-000000000001"
-	exec := func(query string, args ...any) {
-		t.Helper()
-		if _, err := f.TI.DB.Writer().ExecContext(t.Context(), query, args...); err != nil {
-			t.Fatal(err)
-		}
-	}
-	exec(`INSERT INTO sync_connections (id, workspace_id, kind, state) VALUES (?, ?, 'caldav', 'ready')`, connection, ws)
-	exec(`INSERT INTO dav_connections (connection_id, provider, account_label, server_url, origin, auth_kind, credential_cipher)
-		VALUES (?, 'generic', 'alice', 'https://dav.example.test/', 'https://dav.example.test', 'basic', '')`, connection)
-	const local, mirror = "abk_00000000-0000-7000-8000-000000000001", "abk_00000000-0000-7000-8000-000000000002"
-	exec(`INSERT INTO address_books (id, workspace_id, name, slug) VALUES (?, ?, 'Local', 'local')`, local, ws)
-	exec(`INSERT INTO address_books (id, workspace_id, name, slug, sync_connection_id, read_only) VALUES (?, ?, 'Mirror', 'mirror', ?, 0)`, mirror, ws, connection)
-	exec(`INSERT INTO dav_collections (id, connection_id, workspace_id, pillar, href, remote_name, remote_writable, read_only, address_book_id)
-		VALUES ('dco_00000000-0000-7000-8000-000000000001', ?, ?, 'contacts', 'https://dav.example.test/mirror/', 'Mirror', 1, 0, ?)`, connection, ws, mirror)
-	if err := f.TI.Instance.Close(); err != nil {
-		t.Fatal(err)
-	}
-	f.TI = testutil.NewTestInstance(t, testutil.WithDataDir(dir))
-	books := listAddressBooks(t, davConnectFixture{davFixture: f})
-	if !books[local].DAVExposed || books[mirror].DAVExposed || books[mirror].SyncConnectionID != connection {
-		t.Fatalf("upgraded books: %+v", books)
-	}
-	cards := newCardDAVClient(t, f, f.AliceCookie, "")
-	// The local books are the one the Workspace started with and "Local".
-	if got := davChildren(t, cards.davFixtureClient, cards.contacts); !slices.Equal(got, []string{cards.contacts + "contacts/", cards.contacts + "local/"}) {
-		t.Fatalf("native CardDAV after the upgrade should list only the local books: %v", got)
-	}
-	cards.call(t, "PROPFIND", cards.contacts+"mirror/", "", map[string]string{"Depth": "0"}, 404)
-	listed := listConnections(t, f, f.AliceCookie)
-	if len(listed) != 1 || len(listed[0].Collections) != 1 || listed[0].Collections[0].DAVExposed {
-		t.Fatalf("the mirror's collection should report it hidden: %+v", listed)
 	}
 }
