@@ -803,9 +803,11 @@ func TestDriveS3AdaptivePollingRescanReadThroughAndMoves(t *testing.T) {
 	eventuallyDrive(t, "SSE disconnect", func() bool {
 		return f.TI.SSE.WorkspaceConnections(f.Alice.WorkspaceID) == 0
 	})
-	lastActiveCheck := getDriveWatch(t, f.TI, f.AliceCookie).LastChecked
+	// Wait for a scan completed at the post-advance idle clock, not the
+	// earlier active-poll scan whose LastChecked may still be flushing.
+	beforeIdle := f.TI.Clock.Now().UTC()
 	f.TI.Clock.Advance(6 * time.Minute)
-	waitDriveWatch(t, f.TI, f.AliceCookie, "polling", "ready", *lastActiveCheck)
+	waitDriveWatch(t, f.TI, f.AliceCookie, "polling", "ready", beforeIdle)
 	s3.ResetStats()
 	f.TI.Clock.Advance(drive.S3ActivePollInterval + 5*time.Second)
 	if checked := getDriveWatch(t, f.TI, f.AliceCookie).LastChecked; checked.Equal(f.TI.Clock.Now()) || s3.ListCount() != 0 {
