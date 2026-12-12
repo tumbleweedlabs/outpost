@@ -135,6 +135,9 @@ func (p *previewWorkerPool) OpenDerived(ctx context.Context, item thumbnailItem,
 	defer cancel()
 	content, err := p.openContent(waitCtx, item)
 	if err != nil {
+		if waitCtx.Err() != nil {
+			return nil, ctx.Err()
+		}
 		return nil, err
 	}
 	item.itemID = content.ID
