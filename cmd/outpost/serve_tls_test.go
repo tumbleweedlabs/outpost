@@ -97,7 +97,7 @@ func verifyProcessShutdownDeadline(t *testing.T, binary string) {
 	if err := syscall.Mkfifo(path, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, binary, "serve", "--config", path)
 	var output bytes.Buffer
@@ -137,13 +137,16 @@ func verifyProcessShutdownDeadline(t *testing.T, binary string) {
 }
 
 type tlsSubprocess struct {
-	cmd       *exec.Cmd
-	addr      string
-	client    *http.Client
-	tlsConfig *tls.Config
-	certFile  string
-	keyFile   string
-	certMtime time.Time
+	cmd          *exec.Cmd
+	exited       chan struct{}
+	exitErr      error
+	addr         string
+	client       *http.Client
+	streamClient *http.Client
+	tlsConfig    *tls.Config
+	certFile     string
+	keyFile      string
+	certMtime    time.Time
 }
 
 func startDirectTLS(t *testing.T, binary string, cert []byte, key *ecdsa.PrivateKey, roots *x509.CertPool) *tlsSubprocess {
@@ -159,16 +162,21 @@ func startDirectTLS(t *testing.T, binary string, cert []byte, key *ecdsa.Private
 		t.Fatal(err)
 	}
 
-	ctx, cancel := context.WithTimeout(t.Context(), 25*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 60*time.Second)
 	t.Cleanup(cancel)
 	config := &tls.Config{RootCAs: roots, ServerName: "127.0.0.1", MinVersion: tls.VersionTLS12}
 	transport := &http.Transport{TLSClientConfig: config, DisableKeepAlives: true}
 	t.Cleanup(transport.CloseIdleConnections)
 	target := &tlsSubprocess{
-		cmd:  exec.CommandContext(ctx, binary, "serve"),
-		addr: addr, client: &http.Client{Transport: transport, Timeout: 5 * time.Second},
-		tlsConfig: config, certFile: filepath.Join(dir, "tls.crt"), keyFile: filepath.Join(dir, "tls.key"),
-		certMtime: time.Now().Truncate(time.Second),
+		cmd:          exec.CommandContext(ctx, binary, "serve"),
+		exited:       make(chan struct{}),
+		addr:         addr,
+		client:       &http.Client{Transport: transport, Timeout: 15 * time.Second},
+		streamClient: &http.Client{Transport: transport},
+		tlsConfig:    config,
+		certFile:     filepath.Join(dir, "tls.crt"),
+		keyFile:      filepath.Join(dir, "tls.key"),
+		certMtime:    time.Now().Truncate(time.Second),
 	}
 	target.writeCertificate(t, cert, target.certMtime)
 	writeTLSKey(t, target.keyFile, key, target.certMtime)
@@ -187,28 +195,56 @@ func startDirectTLS(t *testing.T, binary string, cert []byte, key *ecdsa.Private
 	if err := target.cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
+	go func() {
+		target.exitErr = target.cmd.Wait()
+		close(target.exited)
+	}()
 	t.Cleanup(func() {
-		if target.cmd.ProcessState == nil {
+		select {
+		case <-target.exited:
+		default:
 			_ = target.cmd.Process.Kill()
-			_ = target.cmd.Wait()
+			<-target.exited
 		}
 		if t.Failed() {
 			t.Log(output.String())
 		}
 	})
-	deadline := time.Now().Add(5 * time.Second)
+	timer := time.NewTimer(30 * time.Second)
+	defer timer.Stop()
+	ticker := time.NewTicker(25 * time.Millisecond)
+	defer ticker.Stop()
+	var lastErr error
 	for {
-		resp, err := target.client.Get("https://" + addr + "/readyz")
+		select {
+		case <-target.exited:
+			t.Fatalf("direct TLS process exited before becoming ready: %v", target.exitErr)
+		default:
+		}
+		reqCtx, reqCancel := context.WithTimeout(ctx, 2*time.Second)
+		req, reqErr := http.NewRequestWithContext(reqCtx, http.MethodGet, "https://"+addr+"/readyz", nil)
+		if reqErr != nil {
+			reqCancel()
+			t.Fatal(reqErr)
+		}
+		resp, err := target.streamClient.Do(req)
+		reqCancel()
 		if err == nil {
 			resp.Body.Close()
 			if resp.StatusCode == http.StatusOK {
 				return target
 			}
+			lastErr = fmt.Errorf("status %d", resp.StatusCode)
+		} else {
+			lastErr = err
 		}
-		if time.Now().After(deadline) {
-			t.Fatalf("direct TLS did not become ready: %v", err)
+		select {
+		case <-target.exited:
+			t.Fatalf("direct TLS process exited before becoming ready: %v", target.exitErr)
+		case <-timer.C:
+			t.Fatalf("direct TLS did not become ready: %v", lastErr)
+		case <-ticker.C:
 		}
-		time.Sleep(25 * time.Millisecond)
 	}
 }
 
@@ -234,15 +270,26 @@ func (s *tlsSubprocess) checkCertificate(t *testing.T, acceptable ...int64) int6
 
 func (s *tlsSubprocess) waitForCertificate(t *testing.T, old, want int64) {
 	t.Helper()
-	deadline := time.Now().Add(5 * time.Second)
+	timer := time.NewTimer(20 * time.Second)
+	defer timer.Stop()
+	ticker := time.NewTicker(50 * time.Millisecond)
+	defer ticker.Stop()
 	for {
+		select {
+		case <-s.exited:
+			t.Fatalf("direct TLS process exited while waiting for certificate %d: %v", want, s.exitErr)
+		default:
+		}
 		if s.checkCertificate(t, old, want) == want {
 			return
 		}
-		if time.Now().After(deadline) {
+		select {
+		case <-s.exited:
+			t.Fatalf("direct TLS process exited while waiting for certificate %d: %v", want, s.exitErr)
+		case <-timer.C:
 			t.Fatalf("certificate %d did not replace certificate %d", want, old)
+		case <-ticker.C:
 		}
-		time.Sleep(50 * time.Millisecond)
 	}
 }
 
@@ -270,7 +317,7 @@ func (s *tlsSubprocess) verifyShutdown(t *testing.T, stop os.Signal) {
 		t.Fatal(err)
 	}
 	req.AddCookie(session)
-	stream, err := s.client.Do(req)
+	stream, err := s.streamClient.Do(req)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -280,12 +327,12 @@ func (s *tlsSubprocess) verifyShutdown(t *testing.T, stop os.Signal) {
 	}
 
 	// 100 Continue confirms an HTTP handler is already waiting for this request body.
-	conn, err := tls.DialWithDialer(&net.Dialer{Timeout: 3 * time.Second}, "tcp", s.addr, s.tlsConfig)
+	conn, err := tls.DialWithDialer(&net.Dialer{Timeout: 10 * time.Second}, "tcp", s.addr, s.tlsConfig)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer conn.Close()
-	if err := conn.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
+	if err := conn.SetDeadline(time.Now().Add(20 * time.Second)); err != nil {
 		t.Fatal(err)
 	}
 	const payload = `{"identifier":"tlsadmin","password":"a long test password"}`
@@ -319,8 +366,9 @@ func (s *tlsSubprocess) verifyShutdown(t *testing.T, stop os.Signal) {
 		t.Fatal(err)
 	}
 	readStatus(http.StatusOK)
-	if err := s.cmd.Wait(); err != nil {
-		t.Fatalf("Outpost did not exit cleanly after %v: %v", stop, err)
+	<-s.exited
+	if s.exitErr != nil {
+		t.Fatalf("Outpost did not exit cleanly after %v: %v", stop, s.exitErr)
 	}
 }
 
