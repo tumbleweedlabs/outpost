@@ -2,6 +2,7 @@ package contacts
 
 import (
 	"errors"
+	"net/url"
 	"strings"
 	"unicode/utf8"
 )
@@ -139,7 +140,12 @@ func RewriteImportCard(card, uid string, remappedMembers map[string]string) stri
 		var replacement string
 		switch kind {
 		case "UID":
-			replacement, uid = uid, ""
+			if uid != "" {
+				replacement, uid = uid, ""
+				if parsed, err := url.Parse(replacement); err != nil || !parsed.IsAbs() {
+					head = stripValueURIParam(head)
+				}
+			}
 		case "MEMBER", appleMember:
 			replacement = remappedMembers[NormalizeUID(unescape.Replace(value))]
 		}

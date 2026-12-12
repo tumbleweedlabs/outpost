@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"strings"
 
 	"github.com/tumbleweedlabs/outpost/internal/contacts"
@@ -82,13 +83,15 @@ func (s *Service) RepairGoogleCardDAVUIDs(ctx context.Context) (GoogleCardDAVRep
 	if err != nil {
 		return report, err
 	}
+	var errs []error
 	for _, collection := range collections {
 		if !collection.AddressBookID.Valid {
 			continue
 		}
 		needsWrite, err := s.googleCollectionNeedsCardDAVRepair(ctx, collection)
 		if err != nil {
-			return report, err
+			errs = append(errs, fmt.Errorf("collection %s: %w", collection.ID, err))
+			continue
 		}
 		if !needsWrite {
 			continue
@@ -99,12 +102,13 @@ func (s *Service) RepairGoogleCardDAVUIDs(ctx context.Context) (GoogleCardDAVRep
 			bookReport, err = s.repairGoogleCollectionCardDAVTx(ctx, q, collection)
 			return err
 		}); err != nil {
-			return report, err
+			errs = append(errs, fmt.Errorf("collection %s: %w", collection.ID, err))
+			continue
 		}
 		report.ContactsRepaired += bookReport.ContactsRepaired
 		report.GroupsRepaired += bookReport.GroupsRepaired
 	}
-	return report, nil
+	return report, errors.Join(errs...)
 }
 
 func (s *Service) googleCollectionNeedsCardDAVRepair(ctx context.Context, collection sqlcgen.DavCollection) (bool, error) {
