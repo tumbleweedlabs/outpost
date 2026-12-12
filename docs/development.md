@@ -97,6 +97,7 @@ make ci-local COMMIT=<commit>  # tests any pushed commit
   ```
 
   Flags like `-emails`, `-files`, `-notes`, `-events`, `-contacts`, and `-seed` adjust Reference Workspace counts and determinism; `-showcase` prints the Maya Lin login credentials and anchor timestamp on stdout (and in `-json` output). Run with `-h` to list all flags.
+- **Docs screenshots:** `make docs-screenshots WIKI_DIR=<wiki checkout>` builds throwaway `outpost` and `outpost-seed` binaries, seeds a fresh Showcase Workspace in a temporary directory, captures the README (`docs/images/`) and wiki (`<WIKI_DIR>/images/`) shots at `2880×1800` via `web/playwright.docs.config.ts`, and replaces files in place only when visibly changed. Omit `WIKI_DIR` to update README screenshots only; pass `README_DIR=<dir>` to redirect README output.
 - **Load gate:** `make load-gate` builds a release binary, seeds a Reference Workspace, and checks idle memory, startup time, and list/search latency against `internal/loadgate/baseline.json` (`make load-gate LOADGATE_ARGS=-record` records a new baseline; see [the load-gate baseline](release-checklist.md#the-load-gate-baseline)).
 
 ### Protocol interop (DAV and mail)

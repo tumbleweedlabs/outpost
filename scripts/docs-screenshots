@@ -1,0 +1,108 @@
+#!/usr/bin/env bash
+# Captures README and GitHub Wiki screenshots from a freshly seeded throwaway
+# Showcase Workspace (`outpost-seed -showcase`). Never touches the live Instance
+# or ~/outpost-dev-data.
+set -euo pipefail
+
+die() {
+    printf 'docs-screenshots: %s\n' "$*" >&2
+    exit 1
+}
+
+usage() {
+    cat >&2 <<'EOF'
+Usage: scripts/docs-screenshots [--wiki-dir <path>] [--readme-dir <path>] [--version <ver>] [-- <playwright args>]
+
+Builds throwaway outpost and outpost-seed binaries into a temporary folder,
+seeds a fresh Showcase Workspace in a temporary data directory, captures all
+listed README screenshots (and wiki screenshots when --wiki-dir / WIKI_DIR is
+set), and writes only images that visibly changed.
+EOF
+    exit 2
+}
+
+resolve_abs() {
+    local input=$1
+    if [[ $input == /* ]]; then
+        printf '%s\n' "$input"
+    else
+        printf '%s/%s\n' "$PWD" "$input"
+    fi
+}
+
+wiki_dir=${WIKI_DIR:-}
+readme_dir=${README_DIR:-}
+version=${OUTPOST_DOCS_VERSION:-}
+playwright_args=()
+
+while (($# > 0)); do
+    case "$1" in
+        --wiki-dir)
+            (($# >= 2)) || usage
+            wiki_dir=$2
+            shift 2
+            ;;
+        --readme-dir)
+            (($# >= 2)) || usage
+            readme_dir=$2
+            shift 2
+            ;;
+        --version)
+            (($# >= 2)) || usage
+            version=$2
+            shift 2
+            ;;
+        -h|--help)
+            usage
+            ;;
+        --)
+            shift
+            playwright_args+=("$@")
+            break
+            ;;
+        *)
+            playwright_args+=("$1")
+            shift
+            ;;
+    esac
+done
+
+repo_root=$(git rev-parse --show-toplevel)
+
+if [[ -n $readme_dir ]]; then
+    readme_dir=$(resolve_abs "$readme_dir")
+else
+    readme_dir="$repo_root/docs/images"
+fi
+
+if [[ -n $wiki_dir ]]; then
+    wiki_dir=$(resolve_abs "$wiki_dir")
+    [[ -d $wiki_dir ]] || die "WIKI_DIR does not exist: $wiki_dir"
+fi
+
+cd "$repo_root"
+
+[[ -d web/node_modules ]] || die "web/node_modules is missing; run 'npm --prefix web ci' first"
+
+if [[ -z $version ]]; then
+    version=$(git describe --tags --abbrev=0 2>/dev/null || printf '0.0.0-dev')
+fi
+
+tmp_work=$(mktemp -d "${TMPDIR:-/tmp}/outpost-docs-screenshots.XXXXXX")
+trap 'rm -rf -- "$tmp_work"' EXIT
+mkdir -p "$tmp_work/bin" "$tmp_work/data"
+
+printf 'docs-screenshots: building web UI and throwaway binaries (%s)...\n' "$version"
+npm --prefix web run build
+CGO_ENABLED=0 go build -tags webui \
+    -ldflags "-X github.com/tumbleweedlabs/outpost/internal/version.ServerVersion=$version" \
+    -o "$tmp_work/bin/outpost" ./cmd/outpost
+CGO_ENABLED=0 go build -o "$tmp_work/bin/outpost-seed" ./cmd/outpost-seed
+
+OUTPOST_DOCS_BIN="$tmp_work/bin/outpost" \
+OUTPOST_DOCS_SEED_BIN="$tmp_work/bin/outpost-seed" \
+OUTPOST_DOCS_DATA_DIR="$tmp_work/data" \
+OUTPOST_DOCS_README_DIR="$readme_dir" \
+OUTPOST_DOCS_WIKI_DIR="$wiki_dir" \
+    "$repo_root/web/node_modules/.bin/playwright" test -c "$repo_root/web/playwright.docs.config.ts" \
+    ${playwright_args[@]+"${playwright_args[@]}"}

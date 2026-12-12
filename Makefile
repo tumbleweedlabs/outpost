@@ -2,7 +2,7 @@ OPENAPI := api/openapi.json
 BASE ?= origin/main
 GO_LICENSES := Apache-2.0,BSD-2-Clause,BSD-3-Clause,ISC,MIT,MPL-2.0
 
-.PHONY: generate-openapi check-openapi generate-config-docs check-config-docs oasdiff
+.PHONY: generate-openapi check-openapi generate-config-docs check-config-docs oasdiff docs-screenshots
 
 generate-openapi:
 	@tmp=$$(mktemp "$(OPENAPI).XXXXXX"); trap 'rm -f "$$tmp"' EXIT; \
@@ -24,6 +24,11 @@ check-config-docs:
 	@tmp=$$(mktemp); trap 'rm -f "$$tmp"' EXIT; \
 		go run ./cmd/outpost config docs > "$$tmp" && diff -u docs/configuration.md "$$tmp" || \
 		{ echo "docs/configuration.md is out of date: run make generate-config-docs" >&2; exit 1; }
+
+# Captures README (and, when WIKI_DIR is set, GitHub Wiki) screenshots from a
+# freshly seeded throwaway Showcase Workspace, writing only changed images.
+docs-screenshots:
+	scripts/docs-screenshots $(if $(WIKI_DIR),--wiki-dir "$(WIKI_DIR)") $(if $(README_DIR),--readme-dir "$(README_DIR)") $(DOCS_SCREENSHOTS_ARGS)
 
 oasdiff:
 	scripts/check-api-break --base "$(BASE)" --spec "$(OPENAPI)"
