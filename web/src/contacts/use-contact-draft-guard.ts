@@ -95,15 +95,20 @@ export function useContactDraftGuard({
     }
   }, [restoredDraft, contactID, onSelectContact]);
 
+  // A saved draft comes back when the page opens without a Contact. That
+  // includes a quick switch to another Pillar and back: if the other Pillar
+  // has not rendered yet, this page stays mounted with its edit form open
+  // while the URL loses the Contact, so the draft is restored here too.
   useEffect(() => {
-    if (contactID || mode) return;
+    if (contactID || mode === 'new' || (mode === 'edit' && restoredDraft)) return;
     const saved = useContactDraft.getState().session;
     if (!hasContactDraftForUser(saved, userID)) return;
+    if (mode && saved!.mode !== mode) return;
     setRestoredDraft(saved!);
     if (saved!.bookID) setBookID(saved!.bookID);
     setMode(saved!.mode);
     formDirtyRef.current = saved!.dirty;
-  }, [contactID, mode, userID, setBookID]);
+  }, [contactID, mode, restoredDraft, userID, setBookID]);
 
   function guard(action: () => void) {
     const saved = useContactDraft.getState().session;

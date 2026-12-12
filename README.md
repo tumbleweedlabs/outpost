@@ -151,7 +151,3 @@ For day-to-day usage and server administration guides, see the **[Outpost Wiki](
 ## License
 
 Outpost is licensed under the [Apache License 2.0](LICENSE).
-
----
-
-Created in [T3 Code](https://t3.codes).
