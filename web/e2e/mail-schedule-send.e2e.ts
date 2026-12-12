@@ -181,3 +181,109 @@ test('schedules a Mail-first meeting invite, restores invite on Back to draft, a
   const created = afterBody.items.find((item) => item.summary === 'Scheduled roadmap review');
   expect(created).toBeDefined();
 });
+
+test('auto-loads more scheduled messages on scroll without a Show more button, and recovers from a page failure via Try again', async ({
+  page,
+  context,
+  origin,
+  fakeMail,
+}) => {
+  const account = await connectSendingAccount(context, origin, fakeMail, { undoSendSeconds: null });
+  const baseDeliverMs = Date.now() + 48 * 3_600_000;
+
+  // Seed 102 future scheduled messages via API (3 pages at limit=50).
+  const total = 102;
+  const batchSize = 10;
+  for (let start = 1; start <= total; start += batchSize) {
+    const end = Math.min(total, start + batchSize - 1);
+    const jobs: Promise<void>[] = [];
+    for (let i = start; i <= end; i++) {
+      const label = String(i).padStart(3, '0');
+      const deliverAt = new Date(baseDeliverMs + i * 60_000).toISOString();
+      jobs.push(
+        (async () => {
+          const createRes = await context.request.post(`${origin}/api/v1/mail/drafts`, {
+            headers: { Origin: origin },
+            data: {
+              account_id: account.id,
+              to: [{ address: 'samira@studio.example' }],
+              subject: `Paged scheduled ${label}`,
+              body_html: `<p>Scheduled body ${label}</p>`,
+            },
+          });
+          await expect(createRes).toBeOK();
+          const draft = (await createRes.json()) as { id: string };
+          const sendRes = await context.request.post(`${origin}/api/v1/mail/drafts/${draft.id}/send`, {
+            headers: { Origin: origin },
+            data: { deliver_at: deliverAt },
+          });
+          await expect(sendRes).toBeOK();
+        })(),
+      );
+    }
+    await Promise.all(jobs);
+  }
+
+  await page.goto('/mail');
+  const unified = page.getByTestId('mail-sidebar').getByRole('navigation', { name: 'Unified views' });
+  await unified.getByRole('button', { name: /^Scheduled\b/u }).click();
+
+  const scheduledView = page.getByTestId('mail-scheduled-view');
+  const rows = scheduledView.getByTestId('mail-scheduled-row');
+  const listEnd = scheduledView.getByTestId('mail-scheduled-list-end');
+
+  await expect(scheduledView.getByTestId('mail-scheduled-count')).toHaveText('102');
+  await expect(rows).toHaveCount(50);
+  await expect(scheduledView.getByRole('button', { name: 'Show more' })).toHaveCount(0);
+  await expect(listEnd).toHaveText('Loading more scheduled messages…');
+
+  let page3Cursor: string | null = null;
+  let failPage3 = true;
+  let page3FailureCount = 0;
+
+  await page.route(
+    (url) => url.pathname === '/api/v1/mail/scheduled' && url.searchParams.has('cursor'),
+    async (route) => {
+      const cursor = new URL(route.request().url()).searchParams.get('cursor');
+      if (page3Cursor === null) {
+        const response = await route.fetch();
+        const json = (await response.json()) as { next_cursor?: string | null };
+        page3Cursor = json.next_cursor ?? null;
+        await route.fulfill({ response });
+        return;
+      }
+      if (cursor === page3Cursor && failPage3) {
+        page3FailureCount += 1;
+        await route.fulfill({
+          status: 500,
+          contentType: 'application/problem+json',
+          body: '{"title":"Internal Server Error","status":500}',
+        });
+        return;
+      }
+      await route.continue().catch(() => {});
+    },
+  );
+
+  // Scrolling to the end auto-loads page 2 (50 -> 100 rows) with no manual click.
+  await listEnd.scrollIntoViewIfNeeded();
+  await expect(rows).toHaveCount(100);
+  await expect(listEnd).toHaveText('Loading more scheduled messages…');
+  expect(page3Cursor).toBeTruthy();
+  expect(page3FailureCount).toBe(0);
+
+  // Scrolling to the end of page 2 triggers page 3, which fails: loaded rows stay intact (no full-pane error) and no retry loop occurs
+  // (QueryClient's default retry: 1 performs 1 initial attempt + 1 retry = 2 failed requests, then stops).
+  await listEnd.scrollIntoViewIfNeeded();
+  await expect(listEnd).toContainText('More scheduled messages could not be loaded.');
+  await expect(listEnd.getByRole('button', { name: 'Try again' })).toBeVisible();
+  await expect(rows).toHaveCount(100);
+  expect(page3FailureCount).toBe(2);
+
+  // Allowing page 3 and clicking Try again loads the remaining 2 scheduled messages and shows end-of-list status.
+  failPage3 = false;
+  await listEnd.getByRole('button', { name: 'Try again' }).click();
+  await expect(rows).toHaveCount(102);
+  await expect(listEnd).toHaveText('No more scheduled messages');
+  await expect(rows.filter({ hasText: 'Paged scheduled 102' })).toBeVisible();
+});

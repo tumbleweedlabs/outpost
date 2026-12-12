@@ -11,6 +11,7 @@ import (
 	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
 	"github.com/tumbleweedlabs/outpost/internal/id"
 	"github.com/tumbleweedlabs/outpost/internal/pagination"
+	wsync "github.com/tumbleweedlabs/outpost/internal/sync"
 )
 
 type ListOptions struct {
@@ -71,7 +72,8 @@ func (s *Service) ListView(ctx context.Context, workspaceID string, options List
 			listing.Items = append(listing.Items, row.item)
 		}
 		listing.NextCursor, listing.HasMore = page.NextCursor, page.HasMore
-		return nil
+		listing.LatestSeq, err = wsync.LatestSeqTx(ctx, q, workspaceID)
+		return err
 	})
 	return listing, err
 }

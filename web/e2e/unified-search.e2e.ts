@@ -58,7 +58,10 @@ test.describe('Unified Workspace Header search on desktop', () => {
     // Cmd/Ctrl+K focuses the combobox and opens the empty dropdown with quick links and zero shortcut hints.
     await page.keyboard.press('ControlOrMeta+k');
     await expect(searchInput).toBeFocused();
+    await expect(searchInput).toHaveAttribute('aria-description', /to search one app/);
+    await expect(searchInput).not.toHaveAttribute('aria-description', /pillar/i);
     await expect(dropdown).toBeVisible();
+    await expect(dropdown.getByRole('group', { name: 'Filter by app', exact: true })).toBeVisible();
     await expect(dropdown.getByRole('group', { name: 'Quick links', exact: true })).toBeVisible();
     const initialCommandsGroup = dropdown.getByRole('group', { name: 'Commands', exact: true });
     await expect(initialCommandsGroup).toBeVisible();

@@ -96,3 +96,69 @@ test('moves Calendar events and recurring series to Trash, searches in:trash, re
   await page.getByRole('button', { name: 'Week', exact: true }).click();
   await expect(page.getByRole('button', { name: 'Dentist Visit', exact: true })).toBeVisible();
 });
+
+test('auto-loads Calendar Trash events on scroll without a Load more button and recovers via Try again', async ({ page, context, origin }) => {
+  await post(context, origin, '/auth/setup', admin);
+  const calendar = await post<{ id: string }>(context, origin, '/calendars', { name: 'Personal' });
+
+  for (let i = 1; i <= 55; i++) {
+    const label = String(i).padStart(3, '0');
+    const day = String(1 + ((i - 1) % 28)).padStart(2, '0');
+    const month = String(1 + Math.floor((i - 1) / 28)).padStart(2, '0');
+    const ev = await post<{ id: string; etag: string }>(context, origin, '/calendar/events', {
+      calendar_id: calendar.id,
+      summary: `Trashed item ${label}`,
+      start: `2027-${month}-${day}T10:00:00`,
+      end: `2027-${month}-${day}T10:30:00`,
+      timezone: 'UTC',
+    });
+    const res = await context.request.delete(`${origin}/api/v1/calendar/events/${ev.id}`, {
+      headers: { Origin: origin, 'If-Match': ev.etag },
+    });
+    expect(res.ok(), `delete trashed event ${label}: ${res.status()}`).toBe(true);
+  }
+
+  let failPage2 = true;
+  let page2FailureCount = 0;
+
+  await page.route(
+    (url) => url.pathname === '/api/v1/calendar/trash' && url.searchParams.has('cursor'),
+    async (route) => {
+      if (failPage2) {
+        page2FailureCount += 1;
+        await route.fulfill({
+          status: 500,
+          contentType: 'application/problem+json',
+          body: '{"title":"Internal Server Error","status":500}',
+        });
+        return;
+      }
+      await route.continue().catch(() => {});
+    },
+  );
+
+  await page.setViewportSize({ width: 1280, height: 850 });
+  await page.goto('/calendar?trash=1');
+
+  const trash = page.getByTestId('calendar-trash');
+  const rows = page.getByTestId('calendar-trash-list').locator(':scope > li');
+  const listEnd = trash.getByTestId('calendar-trash-list-end');
+
+  await expect(rows).toHaveCount(50);
+  await expect(trash.getByTestId('calendar-trash-load-more')).toHaveCount(0);
+  await expect(trash.getByRole('button', { name: 'Load more' })).toHaveCount(0);
+  await expect(listEnd).toHaveText('Loading more trashed events…');
+
+  // Scrolling to the end triggers page 2, which fails: loaded rows remain intact with inline Try again and no retry loop.
+  await listEnd.scrollIntoViewIfNeeded();
+  await expect(listEnd).toContainText('More trashed events could not be loaded.');
+  await expect(listEnd.getByRole('button', { name: 'Try again' })).toBeVisible();
+  await expect(rows).toHaveCount(50);
+  expect(page2FailureCount).toBe(2);
+
+  // Allowing page 2 and clicking Try again loads the remaining 5 trashed events.
+  failPage2 = false;
+  await listEnd.getByRole('button', { name: 'Try again' }).click();
+  await expect(rows).toHaveCount(55);
+  await expect(listEnd).toHaveText('No more trashed events');
+});

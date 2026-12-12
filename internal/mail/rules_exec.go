@@ -3,17 +3,18 @@ package mail
 import (
 	"context"
 	"database/sql"
-	"time"
+	"errors"
 
+	"github.com/tumbleweedlabs/outpost/internal/db"
 	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
+	wsync "github.com/tumbleweedlabs/outpost/internal/sync"
 )
 
 // MaxRuleRunScanLimit bounds how many current Inbox messages a manual
 // "Run now" call inspects in a single request.
 const (
-	MaxRuleRunScanLimit        = 2000
-	ruleRunChunkSize           = 200
-	arrivalRulesCleanupTimeout = 5 * time.Second
+	MaxRuleRunScanLimit = 2000
+	ruleRunChunkSize    = 200
 )
 
 // RunMailRuleResult is returned by POST /api/v1/mail/rules/{id}/run.
@@ -55,7 +56,6 @@ type RuleExecBatchResult struct {
 	MatchedCount int64
 	AppliedCount int64
 	SkippedCount int64
-	notified     bool
 }
 
 type accountRoleKey struct {
@@ -325,16 +325,7 @@ func executePlannedRulesTx(
 	return out, nil
 }
 
-// ExecuteRulesOnMessages evaluates all enabled Mail Rules in workspaceID
-// against the named Inbox messages in position order, applying actions per
-// message without aborting the batch on mid-move messages or deleted folders.
-// Large batches are processed in bounded write transactions (ruleRunChunkSize
-// per commit). Designed for incremental sync arrivals as well as direct
-// service callers.
-func (s *Service) ExecuteRulesOnMessages(ctx context.Context, workspaceID string, messageIDs []string) (RuleExecBatchResult, error) {
-	if len(messageIDs) == 0 {
-		return RuleExecBatchResult{}, nil
-	}
+func dedupeMessageIDs(messageIDs []string) []string {
 	deduped := make([]string, 0, len(messageIDs))
 	seen := make(map[string]struct{}, len(messageIDs))
 	for _, mid := range messageIDs {
@@ -347,6 +338,70 @@ func (s *Service) ExecuteRulesOnMessages(ctx context.Context, workspaceID string
 		seen[mid] = struct{}{}
 		deduped = append(deduped, mid)
 	}
+	return deduped
+}
+
+func (s *Service) executeRulesChunkTx(
+	ctx context.Context,
+	q *sqlcgen.Queries,
+	workspaceID string,
+	chunkIDs []string,
+) (run *triageRun, chunkRes RuleExecBatchResult, noRules bool, err error) {
+	ruleRows, err := q.ListEnabledMailRules(ctx, workspaceID)
+	if err != nil {
+		return nil, RuleExecBatchResult{}, false, err
+	}
+	if len(ruleRows) == 0 {
+		return nil, RuleExecBatchResult{}, true, nil
+	}
+	folders, err := buildRuleFolderIndexTx(ctx, q, workspaceID)
+	if err != nil {
+		return nil, RuleExecBatchResult{}, false, err
+	}
+	rules := make([]MailRuleResource, len(ruleRows))
+	for i, row := range ruleRows {
+		rules[i] = ruleFromRow(row, folders.byID)
+	}
+	triageRows, err := q.ListMailTriageMessagesByIDs(ctx, sqlcgen.ListMailTriageMessagesByIDsParams{
+		WorkspaceID: workspaceID,
+		Ids:         chunkIDs,
+	})
+	if err != nil {
+		return nil, RuleExecBatchResult{}, false, err
+	}
+	byID := make(map[string]sqlcgen.ListMailTriageMessagesByIDsRow, len(triageRows))
+	for _, row := range triageRows {
+		byID[row.MailMessage.ID] = row
+	}
+	inboxMsgs := make([]sqlcgen.MailMessage, 0, len(chunkIDs))
+	for _, mid := range chunkIDs {
+		row, ok := byID[mid]
+		if !ok || row.FolderRole != RoleInbox || row.MailMessage.IsDraft != 0 {
+			continue
+		}
+		inboxMsgs = append(inboxMsgs, row.MailMessage)
+	}
+	if len(inboxMsgs) == 0 {
+		return nil, RuleExecBatchResult{}, false, nil
+	}
+	run = s.newTriageRun(q, workspaceID)
+	chunkRes, err = executePlannedRulesTx(ctx, run, rules, inboxMsgs, folders, false)
+	if err != nil {
+		return nil, RuleExecBatchResult{}, false, err
+	}
+	if err := run.refreshCounts(ctx); err != nil {
+		return nil, RuleExecBatchResult{}, false, err
+	}
+	return run, chunkRes, false, nil
+}
+
+// ExecuteRulesOnMessages evaluates all enabled Mail Rules in workspaceID
+// against the named Inbox messages in position order, applying actions per
+// message without aborting the batch on mid-move messages or deleted folders.
+// Large batches are processed in bounded write transactions (ruleRunChunkSize
+// per commit). Designed for direct service callers and tests.
+func (s *Service) ExecuteRulesOnMessages(ctx context.Context, workspaceID string, messageIDs []string) (RuleExecBatchResult, error) {
+	deduped := dedupeMessageIDs(messageIDs)
 	if len(deduped) == 0 {
 		return RuleExecBatchResult{}, nil
 	}
@@ -362,50 +417,9 @@ func (s *Service) ExecuteRulesOnMessages(ctx context.Context, workspaceID string
 			noRules  bool
 		)
 		err := s.store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
-			ruleRows, err := q.ListEnabledMailRules(ctx, workspaceID)
-			if err != nil {
-				return err
-			}
-			if len(ruleRows) == 0 {
-				noRules = true
-				return nil
-			}
-			folders, err := buildRuleFolderIndexTx(ctx, q, workspaceID)
-			if err != nil {
-				return err
-			}
-			rules := make([]MailRuleResource, len(ruleRows))
-			for i, row := range ruleRows {
-				rules[i] = ruleFromRow(row, folders.byID)
-			}
-			triageRows, err := q.ListMailTriageMessagesByIDs(ctx, sqlcgen.ListMailTriageMessagesByIDsParams{
-				WorkspaceID: workspaceID,
-				Ids:         chunkIDs,
-			})
-			if err != nil {
-				return err
-			}
-			byID := make(map[string]sqlcgen.ListMailTriageMessagesByIDsRow, len(triageRows))
-			for _, row := range triageRows {
-				byID[row.MailMessage.ID] = row
-			}
-			inboxMsgs := make([]sqlcgen.MailMessage, 0, len(chunkIDs))
-			for _, mid := range chunkIDs {
-				row, ok := byID[mid]
-				if !ok || row.FolderRole != RoleInbox || row.MailMessage.IsDraft != 0 {
-					continue
-				}
-				inboxMsgs = append(inboxMsgs, row.MailMessage)
-			}
-			if len(inboxMsgs) == 0 {
-				return nil
-			}
-			run = s.newTriageRun(q, workspaceID)
-			chunkRes, err = executePlannedRulesTx(ctx, run, rules, inboxMsgs, folders, false)
-			if err != nil {
-				return err
-			}
-			return run.refreshCounts(ctx)
+			var cerr error
+			run, chunkRes, noRules, cerr = s.executeRulesChunkTx(ctx, q, workspaceID, chunkIDs)
+			return cerr
 		})
 		if err != nil {
 			return total, err
@@ -421,7 +435,6 @@ func (s *Service) ExecuteRulesOnMessages(ctx context.Context, workspaceID string
 			run.publishCounts(ctx)
 			if run.last.Seq != 0 && s.syncSvc != nil {
 				s.syncSvc.NotifyChange(run.last)
-				total.notified = true
 			}
 		}
 	}
@@ -457,53 +470,68 @@ func (s *Service) enabledRuleProfileForAccount(ctx context.Context, workspaceID,
 type arrivalRuleResult struct {
 	suppressed  map[string]bool
 	movedFolder map[string]string
-	notified    bool
+	touched     map[string]map[string]bool
+	lastChange  wsync.Change
 }
 
-// executeRulesOnArrivals runs enabled Mail Rules against newly arrived
-// rulesEligible Inbox messages during incremental IMAP or POP3 sync. Rule
-// execution errors are logged cleanly and never fail or abort the sync itself.
-// When ctx is already cancelled (e.g., job cancellation after batch commit),
-// rules still execute under a short bounded non-cancelled context so already
-// committed arrivals are not left unprocessed.
-func (s *Service) executeRulesOnArrivals(ctx context.Context, workspaceID string, messageIDs []string) arrivalRuleResult {
-	if len(messageIDs) == 0 {
-		return arrivalRuleResult{}
+// executeArrivalRulesSavepoint runs enabled Mail Rules against newly arrived
+// Inbox messages inside the caller's open WriteTx, wrapped in a SQLite
+// SAVEPOINT. Executing rules in the same transaction as the arrival insert
+// guarantees no concurrent reader (such as the UI or MailLiveHost responding
+// to sync.status) can observe a rule-suppressed message sitting unread in
+// Inbox before rules archive, trash, or mark it read.
+//
+// Rule execution errors roll back the savepoint (discarding partial rule
+// writes and queued job callbacks) and are logged cleanly without failing the
+// outer arrival commit. Only a savepoint-management failure (ErrSavepointFailed,
+// such as a cancelled transaction context) is returned as a fatal error.
+func (s *Service) executeArrivalRulesSavepoint(ctx context.Context, workspaceID string, messageIDs []string) (arrivalRuleResult, error) {
+	deduped := dedupeMessageIDs(messageIDs)
+	if len(deduped) == 0 {
+		return arrivalRuleResult{}, nil
 	}
-	if s.beforeExecArrivalRules != nil {
-		if err := s.beforeExecArrivalRules(workspaceID, messageIDs); err != nil {
-			s.logger.Warn("mail: automatic rule execution on new arrivals failed",
-				"workspace_id", workspaceID, "count", len(messageIDs), "error", err)
-			return arrivalRuleResult{}
+	var spOut arrivalRuleResult
+	err := db.Savepoint(ctx, "mail_arrival_rules", func(spCtx context.Context, q *sqlcgen.Queries) error {
+		spOut = arrivalRuleResult{}
+		if s.beforeExecArrivalRules != nil {
+			if err := s.beforeExecArrivalRules(workspaceID, deduped); err != nil {
+				return err
+			}
 		}
-	}
-	ruleCtx := ctx
-	if ctx.Err() != nil {
-		var cancel context.CancelFunc
-		ruleCtx, cancel = context.WithTimeout(context.WithoutCancel(ctx), arrivalRulesCleanupTimeout)
-		defer cancel()
-	}
-	res, err := s.ExecuteRulesOnMessages(ruleCtx, workspaceID, messageIDs)
+		run, chunkRes, noRules, err := s.executeRulesChunkTx(spCtx, q, workspaceID, deduped)
+		if err != nil {
+			return err
+		}
+		if noRules || run == nil {
+			return nil
+		}
+		spOut.touched = run.touched
+		spOut.lastChange = run.last
+		for _, o := range chunkRes.Outcomes {
+			if o.SuppressNotification() {
+				if spOut.suppressed == nil {
+					spOut.suppressed = make(map[string]bool)
+				}
+				spOut.suppressed[o.MessageID] = true
+			}
+			if o.Applied && o.Moved && o.MovedToFolder != "" {
+				if spOut.movedFolder == nil {
+					spOut.movedFolder = make(map[string]string)
+				}
+				spOut.movedFolder[o.MessageID] = o.MovedToFolder
+			}
+		}
+		return nil
+	})
 	if err != nil {
+		if errors.Is(err, db.ErrSavepointFailed) {
+			return arrivalRuleResult{}, err
+		}
 		s.logger.Warn("mail: automatic rule execution on new arrivals failed",
-			"workspace_id", workspaceID, "count", len(messageIDs), "error", err)
+			"workspace_id", workspaceID, "count", len(deduped), "error", err)
+		return arrivalRuleResult{}, nil
 	}
-	out := arrivalRuleResult{notified: res.notified}
-	for _, o := range res.Outcomes {
-		if o.SuppressNotification() {
-			if out.suppressed == nil {
-				out.suppressed = make(map[string]bool)
-			}
-			out.suppressed[o.MessageID] = true
-		}
-		if o.Applied && o.Moved && o.MovedToFolder != "" {
-			if out.movedFolder == nil {
-				out.movedFolder = make(map[string]string)
-			}
-			out.movedFolder[o.MessageID] = o.MovedToFolder
-		}
-	}
-	return out
+	return spOut, nil
 }
 
 // RunRule scans up to MaxRuleRunScanLimit current RoleInbox messages for the

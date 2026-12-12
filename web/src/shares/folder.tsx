@@ -1,11 +1,12 @@
 import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
 import { Download, File, Folder } from 'lucide-react';
-import { useState } from 'react';
+import { useCallback, useState } from 'react';
 import { caseFold } from 'unicode-case-folding';
 import type { components } from '../api/schema';
 import { apiClient } from '../api/client';
 import { APIError, requireData } from '../api/result';
 import { Standalone } from '../account/standalone';
+import { ListEnd } from '../components/ui/list-end';
 import { DriveDownloadButton } from '../drive/download';
 import { formatSize } from '../drive/views';
 import { SharedFilePreview } from './file-preview';
@@ -97,6 +98,18 @@ function PublicFolderListing({ token, share, refresh, relative }: FolderSharePro
     ? loadedItems.filter((item) => filenameKey(item.name).includes(filenameFilter))
     : loadedItems;
   const name = relative.split('/').at(-1) || share.name;
+  const isAuthError = listing.isFetchNextPageError && listing.error instanceof APIError && listing.error.status === 401;
+  const fetchNextPage = useCallback(() => {
+    if (isAuthError) return refresh();
+    return listing.fetchNextPage();
+  }, [isAuthError, listing.fetchNextPage, refresh]);
+  const listEndState = {
+    hasNextPage: listing.hasNextPage,
+    isFetching: listing.isFetching,
+    isFetchingNextPage: listing.isFetchingNextPage,
+    isFetchNextPageError: listing.isFetchNextPageError,
+    fetchNextPage,
+  };
   return (
     <Standalone title={name} wide>
       <div className="public-share-card">
@@ -112,7 +125,7 @@ function PublicFolderListing({ token, share, refresh, relative }: FolderSharePro
         </div>
         {notice && <p role="alert">{notice}</p>}
         {listing.isPending && <p role="status">Loading files…</p>}
-        {listing.isError && (
+        {listing.isError && !listing.data && (
           <ShareLoadError error={listing.error} retry={() => {
             if (listing.error instanceof APIError && listing.error.status === 401) void refresh();
             else void listing.refetch();
@@ -139,18 +152,25 @@ function PublicFolderListing({ token, share, refresh, relative }: FolderSharePro
             ))}
           </ul>
         )}
-        {listing.isSuccess && items.length === 0 && (
+        {listing.data && items.length === 0 && (!listing.hasNextPage || Boolean(filenameFilter) || listing.isFetchNextPageError) && (
           <p role="status">
             {listing.hasNextPage
               ? filenameFilter
-                ? 'No filenames match in loaded entries. Load more to keep searching.'
-                : 'No entries loaded yet. Load more to continue.'
+                ? listing.isFetchNextPageError
+                  ? 'No filenames match in loaded entries.'
+                  : 'No filenames match in loaded entries yet.'
+                : 'No entries loaded yet.'
               : loadedItems.length > 0 ? 'No filenames match.' : 'This folder is empty.'}
           </p>
         )}
-        {listing.hasNextPage && (
-          <button className="secondary-button" type="button" disabled={listing.isFetchingNextPage}
-            onClick={() => void listing.fetchNextPage()}>Load more</button>
+        {listing.data && (
+          <ListEnd
+            list={listEndState}
+            loading="Loading more entries…"
+            error={isAuthError ? 'Your share session expired.' : 'Could not load more entries.'}
+            end={listing.data.pages.length > 1 ? 'No more entries' : undefined}
+            testID="public-share-list-end"
+          />
         )}
       </div>
     </Standalone>

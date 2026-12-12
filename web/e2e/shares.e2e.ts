@@ -219,10 +219,25 @@ test.describe('Read-only Share Links', () => {
     try {
       const externalRequests = await blockExternalRequests(anon, origin);
       const listingRequests: URL[] = [];
+      let releaseNextPages!: () => void;
+      const nextPagesGate = new Promise<void>((resolve) => { releaseNextPages = resolve; });
+      let failNextPageOnce = true;
       await anon.route(/\/entries(?:\?|$)/, async (route) => {
         const url = new URL(route.request().url());
         listingRequests.push(new URL(route.request().url()));
         url.searchParams.set('limit', '2');
+        if (url.searchParams.has('cursor')) {
+          await nextPagesGate;
+          if (failNextPageOnce) {
+            failNextPageOnce = false;
+            await route.fulfill({
+              status: 500,
+              contentType: 'application/problem+json',
+              body: '{"title":"Internal Server Error","status":500}',
+            });
+            return;
+          }
+        }
         await route.continue({ url: url.href });
       });
       const recipient = await anon.newPage();
@@ -231,20 +246,24 @@ test.describe('Read-only Share Links', () => {
       await recipient.getByRole('button', { name: 'Unlock' }).click();
 
       const filter = recipient.getByLabel('Filter by filename');
-      const loadMore = recipient.getByRole('button', { name: 'Load more' });
-      await expect(loadMore).toBeVisible();
-      const initialRequests = listingRequests.length;
+      const listEnd = recipient.getByTestId('public-share-list-end');
+      await expect(listEnd).toBeVisible();
+      await expect(recipient.getByRole('button', { name: 'Load more' })).toHaveCount(0);
       await filter.fill('e\u0301QUIPEMENT STRASSE');
-      await expect(recipient.getByText('No filenames match in loaded entries. Load more to keep searching.')).toBeVisible();
-      expect(listingRequests).toHaveLength(initialRequests);
+      await expect(recipient.getByText('No filenames match in loaded entries yet.')).toBeVisible();
+      await expect(recipient.getByText(/Load more/)).toHaveCount(0);
+
+      // Releasing the gated cursor request fails once, showing inline Try again without infinite retries.
+      releaseNextPages();
+      await expect(listEnd).toContainText('Could not load more entries.');
+      await expect(listEnd.getByRole('button', { name: 'Try again' })).toBeVisible();
+      await expect(recipient.getByText('No filenames match in loaded entries.')).toBeVisible();
+
+      // Clicking Try again resumes auto-loading remaining pages until the filtered entry appears.
+      await listEnd.getByRole('button', { name: 'Try again' }).click();
       const match = recipient.getByRole('link', { name: 'Équipement Straße.txt', exact: true });
-      while (await loadMore.isVisible()) {
-        const nextPage = recipient.waitForResponse((response) => new URL(response.url()).searchParams.has('cursor'));
-        await loadMore.click();
-        await nextPage;
-        await expect(loadMore.and(recipient.locator(':disabled'))).toHaveCount(0);
-      }
       await expect(match).toBeVisible();
+      await expect(listEnd).toHaveText('No more entries');
       await expect(recipient.getByRole('link', { name: 'Plan.md', exact: true })).toHaveCount(0);
       const pagedRequests = listingRequests.length;
       await filter.clear();
@@ -581,7 +600,7 @@ test.describe('Read-only Share Links', () => {
         'Public share page must not fetch Workspace, Pillar, Settings, Admin, or heavy vendor chunks',
       ).toEqual([]);
       expect(
-        assetRequests.filter((path) => path.endsWith('.css') && !/^\/assets\/(index|controls|icon-button|key-chips|preview-text|views)-[^/]+\.css$/.test(path)),
+        assetRequests.filter((path) => path.endsWith('.css') && !/^\/assets\/(index|controls|icon-button|key-chips|list-end|preview-text|views)-[^/]+\.css$/.test(path)),
         'Public share page must not fetch drive.css or other Pillar/Settings/Admin stylesheets',
       ).toEqual([]);
     } finally {

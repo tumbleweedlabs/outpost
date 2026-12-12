@@ -5,6 +5,7 @@ import { APIError } from '../api/result';
 import type { SelectionController } from '../components/selection';
 import { ContextMenu, ContextMenuActionList, defineContextMenuActions } from '../components/ui/context-menu';
 import { IconButton, Tip } from '../components/ui/icon-button';
+import { ListEnd, type PagedList } from '../components/ui/list-end';
 import { Menu, MenuTrigger } from '../components/ui/menu';
 import { RelativeTime } from '../components/ui/relative-time';
 import { isIndexing, useListing } from '../drive/listing';
@@ -365,8 +366,16 @@ function NoteFolderBranch({ folder, nav, top, parentID, branchAncestors, renamin
             registryRef={registryRef}
           />
         )}
-        {query.hasNextPage && <button type="button" className="secondary-button" disabled={query.isFetchingNextPage}
-          onClick={() => void query.fetchNextPage()}>Load more folders</button>}
+        {(query.hasNextPage || query.isFetchingNextPage || query.isFetchNextPageError) && (
+          <ListEnd
+            list={query}
+            loading="Loading more folders…"
+            error="Could not load more folders."
+            scrollMargin="240px"
+            compact
+            testID={`notes-folder-tree-end-${folder.id}`}
+          />
+        )}
       </div>}
     </li>
   );
@@ -425,10 +434,9 @@ export interface NoteListProps {
   isError: boolean;
   error: unknown;
   hasData: boolean;
-  hasNextPage: boolean;
-  isFetchingNextPage: boolean;
+  list: PagedList;
+  pageCount: number;
   refetch: () => void;
-  fetchNextPage: () => void;
   selection: SelectionController<ListedNote>;
   view: NotesView;
   comfortable: boolean;
@@ -451,7 +459,7 @@ export interface NoteListProps {
 }
 
 export function NoteRows({
-  notes, pinned, others, isPending, isError, error, hasData, hasNextPage, isFetchingNextPage, refetch, fetchNextPage,
+  notes, pinned, others, isPending, isError, error, hasData, list, pageCount, refetch,
   selection, view, comfortable, canDrag, linkIn, pin, pinPending, startDrag, endDrag, actions, batchActions, batchRemove,
   focusID, onFocused,
 }: NoteListProps) {
@@ -477,7 +485,7 @@ export function NoteRows({
     onFocused();
   });
   if (isPending) return <p className="notes-list-status">Loading notes…</p>;
-  if (isIndexing(error)) return <p className="notes-list-status">Indexing notes…</p>;
+  if (isIndexing(error) && !hasData) return <p className="notes-list-status">Indexing notes…</p>;
   if (isError && !hasData) return (
     <button type="button" className="secondary-button" onClick={refetch}>Reload notes</button>
   );
@@ -611,7 +619,7 @@ export function NoteRows({
           </div>
         </NoteContextMenu>
       )}
-      {notes.length === 0 && (
+      {notes.length === 0 && !list.hasNextPage && (
         view.kind === 'pinned' ? (
           <p className="notes-list-status" data-testid="notes-pinned-empty">
             No pinned notes yet. Pin a note to keep it handy here.
@@ -620,8 +628,13 @@ export function NoteRows({
           <p className="notes-list-status">No notes in this folder</p>
         )
       )}
-      {hasNextPage && <button type="button" className="secondary-button notes-list-more" disabled={isFetchingNextPage}
-        onClick={fetchNextPage}>{isFetchingNextPage ? 'Loading…' : 'Load more notes'}</button>}
+      <ListEnd
+        list={list}
+        loading="Loading more notes…"
+        error="Could not load more notes."
+        end={pageCount > 1 ? 'No more notes' : undefined}
+        testID="notes-list-end"
+      />
     </>
   );
 }

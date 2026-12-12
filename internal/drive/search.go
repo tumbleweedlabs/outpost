@@ -15,6 +15,7 @@ import (
 	"github.com/tumbleweedlabs/outpost/internal/fts"
 	"github.com/tumbleweedlabs/outpost/internal/id"
 	"github.com/tumbleweedlabs/outpost/internal/pagination"
+	wsync "github.com/tumbleweedlabs/outpost/internal/sync"
 )
 
 var ErrInvalidSearch = errors.New("drive: invalid search options")
@@ -46,7 +47,8 @@ type SearchHit struct {
 // SearchResults is the paginated response envelope for Drive search.
 type SearchResults struct {
 	pagination.Page[SearchHit]
-	TotalCount int `json:"total_count" doc:"Total matching items in the authenticated Workspace for this search."`
+	TotalCount int   `json:"total_count" doc:"Total matching items in the authenticated Workspace for this search."`
+	LatestSeq  int64 `json:"-"`
 }
 
 // SearchOptions configures a Workspace-scoped Drive search.
@@ -106,6 +108,10 @@ func (s *Service) Search(ctx context.Context, workspaceID string, opts SearchOpt
 
 	err = s.store.ReadTxSQL(ctx, func(ctx context.Context, tx *sql.Tx) error {
 		q := sqlcgen.New(tx)
+		latestSeq, err := wsync.LatestSeqTx(ctx, q, workspaceID)
+		if err != nil {
+			return err
+		}
 		if opts.FolderID != "" {
 			folder, err := findSearchScopeFolder(ctx, q, workspaceID, opts.FolderID, parsed.includeHidden)
 			if err != nil {
@@ -118,6 +124,7 @@ func (s *Service) Search(ctx context.Context, workspaceID string, opts SearchOpt
 			results = SearchResults{
 				Page:       pagination.Page[SearchHit]{Items: make([]SearchHit, 0)},
 				TotalCount: 0,
+				LatestSeq:  latestSeq,
 			}
 			return nil
 		}
@@ -152,6 +159,7 @@ func (s *Service) Search(ctx context.Context, workspaceID string, opts SearchOpt
 		results.Items = hits
 		results.NextCursor = page.NextCursor
 		results.HasMore = page.HasMore
+		results.LatestSeq = latestSeq
 		return nil
 	})
 	return results, err

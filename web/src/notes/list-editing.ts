@@ -757,7 +757,8 @@ export const outdentListItem: StateCommand = (target) => applyListIndentOrOutden
  * regex treats as a bullet with text `"[ ]"` instead of an empty task item.
  */
 function handleEmptyChecklistWithoutTrailingSpace(
-  state: EditorState,
+  parsedState: EditorState,
+  originState: EditorState,
   dispatch: (tr: Transaction) => void,
   line: Line,
   pos: number,
@@ -767,7 +768,7 @@ function handleEmptyChecklistWithoutTrailingSpace(
   const match = /^([ \t]*)([-+*])([ \t]{1,4}\[[ xX]\])$/.exec(rest);
   if (!match || pos < line.from + quotePrefix.length + match[0].length) return false;
 
-  const block = collectContiguousListBlock(state, line.number, line.number);
+  const block = collectContiguousListBlock(parsedState, line.number, line.number);
   if (!block) return false;
   const current = block.items[block.targetItemIndices[0]!]!;
   const parent = current.origParent;
@@ -798,7 +799,7 @@ function handleEmptyChecklistWithoutTrailingSpace(
     }
     const insert = `${parentPrefix}${marker}`;
     changes.unshift({ from: line.from, to: line.to, insert });
-    dispatch(state.update({
+    dispatch(originState.update({
       changes,
       selection: EditorSelection.cursor(line.from + insert.length),
       scrollIntoView: true,
@@ -808,13 +809,62 @@ function handleEmptyChecklistWithoutTrailingSpace(
   }
 
   const clearFrom = line.from + quotePrefix.length;
-  dispatch(state.update({
+  dispatch(originState.update({
     changes: { from: clearFrom, to: line.to, insert: '' },
     selection: EditorSelection.cursor(clearFrom),
     scrollIntoView: true,
     userEvent: 'input',
   }));
   return true;
+}
+
+/**
+ * Ensures the Lezer syntax tree covers `upto` and materializes it into an
+ * `EditorState` whose `syntaxTree(state)` reflects the finished tree.
+ *
+ * `ensureSyntaxTree` only mutates the internal `ParseContext` without updating
+ * the immutable `LanguageState.tree` snapshot, so upstream `@codemirror/lang-markdown`
+ * commands (which read `syntaxTree(state)` directly) miss newly parsed nodes
+ * under heavy CPU load or past the 3000-char initial parse viewport unless the
+ * tree is committed through an empty state update.
+ */
+function materializeSyntaxTree(state: EditorState, upto: number, timeout = 500): EditorState {
+  const ensured = ensureSyntaxTree(state, upto, timeout);
+  if (!ensured || ensured === syntaxTree(state)) return state;
+  return state.update({}).state;
+}
+
+/**
+ * Runs a `@codemirror/lang-markdown` command against `parsedState` and, when
+ * `parsedState` was derived from `originState` to materialize a newer syntax
+ * tree, rebases the resulting transaction onto `originState` so `EditorView`
+ * accepts it without a `startState` mismatch.
+ */
+function runMarkdownCommand(
+  originState: EditorState,
+  parsedState: EditorState,
+  dispatch: (tr: Transaction) => void,
+  command: StateCommand,
+  userEvent: string,
+): boolean {
+  if (parsedState === originState) {
+    return command({ state: originState, dispatch });
+  }
+  let captured: Transaction | null = null;
+  const handled = command({
+    state: parsedState,
+    dispatch: (tr) => { captured = tr; },
+  });
+  if (handled && captured) {
+    const tx = captured as Transaction;
+    dispatch(originState.update({
+      changes: tx.changes,
+      selection: tx.selection ?? undefined,
+      scrollIntoView: tx.scrollIntoView,
+      userEvent,
+    }));
+  }
+  return handled;
 }
 
 /**
@@ -836,17 +886,17 @@ export const markdownReturn: StateCommand = ({ state, dispatch }) => {
     if (!range.empty) return false;
     if (range.to > maxRangeTo) maxRangeTo = range.to;
   }
-  ensureSyntaxTree(state, Math.min(state.doc.length, maxRangeTo + 1), 500);
+  const parsedState = materializeSyntaxTree(state, Math.min(state.doc.length, maxRangeTo + 1));
 
-  for (const range of state.selection.ranges) {
-    const line = state.doc.lineAt(range.from);
-    if (isLineInExcludedBlock(state, line)) return false;
+  for (const range of parsedState.selection.ranges) {
+    const line = parsedState.doc.lineAt(range.from);
+    if (isLineInExcludedBlock(parsedState, line)) return false;
   }
 
-  if (state.selection.ranges.length === 1) {
-    const pos = state.selection.main.head;
-    const line = state.doc.lineAt(pos);
-    if (handleEmptyChecklistWithoutTrailingSpace(state, dispatch, line, pos)) {
+  if (parsedState.selection.ranges.length === 1) {
+    const pos = parsedState.selection.main.head;
+    const line = parsedState.doc.lineAt(pos);
+    if (handleEmptyChecklistWithoutTrailingSpace(parsedState, state, dispatch, line, pos)) {
       return true;
     }
 
@@ -854,8 +904,8 @@ export const markdownReturn: StateCommand = ({ state, dispatch }) => {
     // caret (e.g. `1. |  ` or `- [ ] |  `), clear the trailing spaces too so
     // the cleared line is truly empty.
     const parsed = parseListLine(line);
-    if (parsed && isEmptyListLine(parsed) && pos < line.to && /^[ \t]+$/.test(state.sliceDoc(pos, line.to))) {
-      const movedState = state.update({ selection: EditorSelection.cursor(line.to) }).state;
+    if (parsed && isEmptyListLine(parsed) && pos < line.to && /^[ \t]+$/.test(parsedState.sliceDoc(pos, line.to))) {
+      const movedState = parsedState.update({ selection: EditorSelection.cursor(line.to) }).state;
       let captured: Transaction | null = null;
       const handled = baseContinueMarkup({
         state: movedState,
@@ -865,7 +915,7 @@ export const markdownReturn: StateCommand = ({ state, dispatch }) => {
         const tx = captured as Transaction;
         dispatch(state.update({
           changes: tx.changes,
-          selection: tx.selection,
+          selection: tx.selection ?? undefined,
           scrollIntoView: true,
           userEvent: 'input',
         }));
@@ -874,7 +924,17 @@ export const markdownReturn: StateCommand = ({ state, dispatch }) => {
     }
   }
 
-  return baseContinueMarkup({ state, dispatch });
+  return runMarkdownCommand(state, parsedState, dispatch, baseContinueMarkup, 'input');
+};
+
+const markdownBackspace: StateCommand = ({ state, dispatch }) => {
+  if (state.readOnly) return false;
+  let maxRangeTo = 0;
+  for (const range of state.selection.ranges) {
+    if (range.to > maxRangeTo) maxRangeTo = range.to;
+  }
+  const parsedState = materializeSyntaxTree(state, Math.min(state.doc.length, maxRangeTo + 1));
+  return runMarkdownCommand(state, parsedState, dispatch, deleteMarkupBackward, 'delete');
 };
 
 /**
@@ -883,7 +943,7 @@ export const markdownReturn: StateCommand = ({ state, dispatch }) => {
  */
 export const markdownReturnKeymap: Extension = Prec.high(keymap.of([
   { key: 'Enter', run: markdownReturn },
-  { key: 'Backspace', run: deleteMarkupBackward },
+  { key: 'Backspace', run: markdownBackspace },
 ]));
 
 /**

@@ -1797,14 +1797,15 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
               timezone={clock.zone}
               format={format}
               loading={trashQuery.isPending}
-              error={trashQuery.error instanceof Error ? trashQuery.error : null}
-              hasNextPage={Boolean(trashQuery.hasNextPage)}
-              fetchingNextPage={trashQuery.isFetchingNextPage}
+              error={trashQuery.isError && !trashQuery.data
+                ? (trashQuery.error instanceof Error ? trashQuery.error : new Error('Could not load Trash.'))
+                : null}
+              list={trashQuery}
+              pageCount={trashQuery.data?.pages.length ?? 0}
               pendingRestore={restoreTrashMutation.isPending}
               pendingPermanentDelete={permanentDeleteTrashMutation.isPending}
               pendingEmptyTrash={emptyTrashMutation.isPending}
               onRetry={() => { void trashQuery.refetch(); }}
-              onLoadMore={() => { void trashQuery.fetchNextPage(); }}
               onRestore={(item) => { void restoreTrashMutation.mutate({ eventID: item.id }); }}
               onPermanentDelete={async (item) => { await permanentDeleteTrashMutation.mutateAsync(item.id); }}
               onEmptyTrash={async () => { await emptyTrashMutation.mutateAsync(); }}

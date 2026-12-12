@@ -3,6 +3,7 @@ package db_test
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"io/fs"
 	"os"
@@ -16,6 +17,7 @@ import (
 
 	"github.com/tumbleweedlabs/outpost/internal/clock"
 	"github.com/tumbleweedlabs/outpost/internal/db"
+	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
 )
 
 func TestStoreWALPragmasAndPoolSeparation(t *testing.T) {
@@ -286,5 +288,98 @@ func TestStoreShrinkMemoryAndPoolStillUsable(t *testing.T) {
 
 	if err := store.Ping(ctx); err != nil {
 		t.Fatalf("Ping after ShrinkMemory: %v", err)
+	}
+}
+
+func TestSavepointCommitRollbackAndAfterCommit(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+	store, err := db.Open(ctx, db.OpenOptions{DataDir: t.TempDir()})
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer store.Close()
+	if err := store.Migrate(ctx); err != nil {
+		t.Fatalf("Migrate: %v", err)
+	}
+
+	// Outside WriteTx and invalid savepoint names fail with ErrSavepointFailed.
+	if err := db.Savepoint(ctx, "valid_sp", func(context.Context, *sqlcgen.Queries) error { return nil }); !errors.Is(err, db.ErrSavepointFailed) {
+		t.Fatalf("Savepoint outside WriteTx = %v, want ErrSavepointFailed", err)
+	}
+
+	var fired []string
+	injected := errors.New("optional work failed")
+
+	err = store.WriteTx(ctx, func(txCtx context.Context, q *sqlcgen.Queries) error {
+		if err := db.Savepoint(txCtx, "bad-name;", func(context.Context, *sqlcgen.Queries) error { return nil }); !errors.Is(err, db.ErrSavepointFailed) {
+			t.Fatalf("Savepoint invalid name = %v, want ErrSavepointFailed", err)
+		}
+
+		if err := q.UpsertSetting(txCtx, sqlcgen.UpsertSettingParams{
+			Key:       "outer.before",
+			Value:     "kept",
+			UpdatedAt: "2026-12-11T00:00:00.000000Z",
+		}); err != nil {
+			return err
+		}
+		db.AfterCommit(txCtx, func() { fired = append(fired, "outer-before") })
+
+		// Failing savepoint: SQL writes and AfterCommit callbacks must be discarded
+		// while outer WriteTx remains healthy.
+		spErr := db.Savepoint(txCtx, "sp_rollback", func(spCtx context.Context, spQ *sqlcgen.Queries) error {
+			if err := spQ.UpsertSetting(spCtx, sqlcgen.UpsertSettingParams{
+				Key:       "sp.rolled_back",
+				Value:     "should-vanish",
+				UpdatedAt: "2026-12-11T00:00:00.000000Z",
+			}); err != nil {
+				return err
+			}
+			db.AfterCommit(spCtx, func() { fired = append(fired, "sp-rolled-back") })
+			return injected
+		})
+		if !errors.Is(spErr, injected) || errors.Is(spErr, db.ErrSavepointFailed) {
+			t.Fatalf("failing Savepoint = %v, want injected without ErrSavepointFailed", spErr)
+		}
+
+		// Succeeding savepoint: SQL writes persist and AfterCommit callbacks promote.
+		if err := db.Savepoint(txCtx, "sp_commit", func(spCtx context.Context, spQ *sqlcgen.Queries) error {
+			if err := spQ.UpsertSetting(spCtx, sqlcgen.UpsertSettingParams{
+				Key:       "sp.committed",
+				Value:     "present",
+				UpdatedAt: "2026-12-11T00:00:00.000000Z",
+			}); err != nil {
+				return err
+			}
+			db.AfterCommit(spCtx, func() { fired = append(fired, "sp-committed") })
+			return nil
+		}); err != nil {
+			return err
+		}
+
+		db.AfterCommit(txCtx, func() { fired = append(fired, "outer-after") })
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("WriteTx: %v", err)
+	}
+
+	settings, err := store.LoadOperationalSettings(ctx)
+	if err != nil {
+		t.Fatalf("LoadOperationalSettings: %v", err)
+	}
+	if settings["outer.before"] != "kept" {
+		t.Fatalf("outer.before = %q, want kept", settings["outer.before"])
+	}
+	if _, ok := settings["sp.rolled_back"]; ok {
+		t.Fatal("sp.rolled_back persisted despite savepoint rollback")
+	}
+	if settings["sp.committed"] != "present" {
+		t.Fatalf("sp.committed = %q, want present", settings["sp.committed"])
+	}
+	wantFired := []string{"outer-before", "sp-committed", "outer-after"}
+	if fmt.Sprint(fired) != fmt.Sprint(wantFired) {
+		t.Fatalf("AfterCommit callbacks = %v, want %v", fired, wantFired)
 	}
 }

@@ -2734,6 +2734,34 @@ function buildTableEditorState(
     };
   });
 
+  // When an incremental parse stops before the end of the document (e.g. under
+  // heavy CPU load or beyond Work.InitViewport), keep unchanged previous tables
+  // that extend past `tree.length` so their stable IDs and live widgets survive
+  // until parsing catches up.
+  if (tree.length < state.doc.length && previousTables.length > 0) {
+    let added = false;
+    for (const prev of previousTables) {
+      if (usedIDs.has(prev.id)) continue;
+      const mappedFrom = changes ? changes.mapPos(prev.from, 1) : prev.from;
+      const mappedTo = changes ? changes.mapPos(prev.to, -1) : prev.to;
+      if (mappedTo <= tree.length || mappedFrom >= mappedTo || mappedTo > state.doc.length) continue;
+      if (tables.some((entry) => mappedFrom < entry.to && mappedTo > entry.from)) continue;
+      if (state.doc.sliceString(mappedFrom, mappedTo, '\n') !== prev.source) continue;
+      usedIDs.add(prev.id);
+      tables.push({
+        id: prev.id,
+        from: mappedFrom,
+        to: mappedTo,
+        source: prev.source,
+        model: prev.model,
+      });
+      added = true;
+    }
+    if (added) {
+      tables.sort((a, b) => a.from - b.from);
+    }
+  }
+
   const wikilinksActive = Boolean(state.facet(wikilinkScope) || state.facet(tableWikilinkHandler));
   const itemLinksActive = Boolean(state.facet(itemLinkScope));
 
