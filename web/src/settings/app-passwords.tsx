@@ -92,7 +92,7 @@ export function AppPasswords({ userID }: { userID: string }) {
       <ul className="account-list">
         {list.items.map((password) => <AppPasswordRow key={password.id} password={password} refresh={refresh} />)}
       </ul>
-      <ListStatus list={list} empty="No app passwords yet." />
+      <ListStatus list={list} empty="No app passwords yet." testID="app-passwords-list-end" />
       {creating && <CreateAppPasswordDialog userID={userID} close={() => setCreating(false)} finalFocus={createButton} />}
     </section>
   );

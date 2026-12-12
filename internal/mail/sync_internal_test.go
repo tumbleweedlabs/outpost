@@ -173,7 +173,7 @@ func TestApplyFolderDeltaHoldsCheckpointWhenUserActsBeforeTx(t *testing.T) {
 			t.Errorf("UpdateMessage during hook: %v", err)
 		}
 	}
-	_, heldBack, _, err := f.svc.applyFolderDelta(t.Context(), acctRow, folderRow, uidValidity, local, delta, true, m2, int64(uid), false)
+	_, heldBack, err := f.svc.applyFolderDelta(t.Context(), acctRow, folderRow, uidValidity, local, delta, true, m2, int64(uid))
 	if err != nil {
 		t.Fatal(err)
 	}

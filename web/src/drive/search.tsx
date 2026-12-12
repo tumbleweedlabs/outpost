@@ -6,6 +6,7 @@ import { APIError } from '../api/result';
 import { Menu as BaseMenu } from '@base-ui/react/menu';
 import { HighlightedTextView, splitHighlightedSegments } from '../components/ui/highlighted-text';
 import { IconButton } from '../components/ui/icon-button';
+import { ListEnd } from '../components/ui/list-end';
 import { Menu, MenuTrigger } from '../components/ui/menu';
 import {
   hasCanonicalOperator,
@@ -220,7 +221,11 @@ export function useDriveSearchResults(userID: string, params: DriveSearchParams,
     retry: (failureCount, error) => !isIndexing(error) && failureCount < 1,
     refetchInterval: (q) => isIndexing(q.state.error) ? 1000 : false,
     getNextPageParam: (page) => page.next_cursor ?? undefined,
-    queryFn: ({ signal, pageParam }) => searchDriveRequest({ ...queryParams, cursor: pageParam }, signal),
+    queryFn: ({ client, queryKey, signal, pageParam }) => searchDriveRequest(
+      { ...queryParams, cursor: pageParam },
+      signal,
+      { client, queryKey, isNextPage: pageParam !== undefined },
+    ),
   });
 
   const pages = query.data?.pages ?? [];
@@ -345,7 +350,7 @@ export function DriveSearchResults({ results, selection, contextActions, renderN
   const missingScope = query.error instanceof APIError && query.error.status === 404;
 
   let summary: ReactNode = '';
-  if (query.isSuccess) {
+  if (query.data) {
     summary = totalCount === 0
       ? 'No matching items found.'
       : `${totalCount} ${totalCount === 1 ? 'result' : 'results'}`;
@@ -513,7 +518,7 @@ export function DriveSearchResults({ results, selection, contextActions, renderN
         </div>
       )}
 
-      {query.isSuccess && hits.length > 0 && (selection
+      {hits.length > 0 && (selection
         ? (
           <DriveEntryContextMenu
             selectedIds={selection.selectedIds}
@@ -526,16 +531,14 @@ export function DriveSearchResults({ results, selection, contextActions, renderN
         )
         : table)}
 
-      {query.isFetchNextPageError && <p role="status">Could not load more results.</p>}
-      {query.hasNextPage && (
-        <button
-          type="button"
-          className="secondary-button"
-          disabled={query.isFetchingNextPage}
-          onClick={() => void query.fetchNextPage()}
-        >
-          {query.isFetchingNextPage ? 'Loading…' : 'Load more'}
-        </button>
+      {query.data && (
+        <ListEnd
+          list={query}
+          loading="Loading more results…"
+          error="Could not load more results."
+          end={query.data.pages.length > 1 ? 'No more results' : undefined}
+          testID="drive-search-list-end"
+        />
       )}
     </div>
   );

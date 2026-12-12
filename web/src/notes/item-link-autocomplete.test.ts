@@ -19,6 +19,7 @@ import {
   type ItemLinkAutocompleteScope,
 } from './item-link-autocomplete';
 import { createStandaloneMarkdownState } from './markdown-editor';
+import { finishParse } from './test-parse';
 
 function makeScope(overrides: Partial<ItemLinkAutocompleteScope> = {}): ItemLinkAutocompleteScope {
   return {
@@ -57,17 +58,17 @@ function makeNoteState(
     ...(options.scope ? [itemLinkAutocompleteScope.of(options.scope)] : []),
     ...(options.readOnly ? [EditorState.readOnly.of(true)] : []),
   ];
-  return createMarkdownEditorState({
+  return finishParse(createMarkdownEditorState({
     doc,
     mode: options.mode ?? 'styled',
     modeCompartment: new Compartment(),
     initialSelection: { anchor: pos, head: pos },
     resourceExtensions: extensions,
-  });
+  }));
 }
 
 function createFakeView(initialState: EditorState) {
-  let state = initialState;
+  let state = finishParse(initialState);
   const dom = { isConnected: true };
   const view = {
     get state() {
@@ -75,7 +76,7 @@ function createFakeView(initialState: EditorState) {
     },
     dom,
     dispatch(spec: Parameters<EditorState['update']>[0]) {
-      state = state.update(spec).state;
+      state = finishParse(state.update(spec).state);
     },
     focus: vi.fn(),
   };
@@ -742,24 +743,24 @@ describe('standalone surface gating (Scratchpad & Workbench vs Task descriptions
     });
 
     for (const surface of ['scratchpad', 'workbench'] as const) {
-      const state = createStandaloneMarkdownState({
+      const state = finishParse(createStandaloneMarkdownState({
         doc: 'See @',
         surface,
         itemLinkAutocomplete: scope,
         initialSelection: { anchor: 5, head: 5 },
-      });
+      }));
       expect(state.facet(itemLinkAutocompleteScope), `surface=${surface}`).toBe(scope);
       const res = await completeItemLink(new CompletionContext(state, 5, false));
       expect(res?.options.map((o) => o.label), `surface=${surface}`).toEqual(['Dana Vance']);
     }
 
     // Task description must NOT receive cross-Pillar @ autocomplete even if passed in config.
-    const taskState = createStandaloneMarkdownState({
+    const taskState = finishParse(createStandaloneMarkdownState({
       doc: 'See @',
       surface: 'task',
       itemLinkAutocomplete: scope,
       initialSelection: { anchor: 5, head: 5 },
-    });
+    }));
     expect(taskState.facet(itemLinkAutocompleteScope)).toBeUndefined();
     expect(await completeItemLink(new CompletionContext(taskState, 5, false))).toBeNull();
   });
@@ -793,12 +794,12 @@ describe('@ Item Links inside table cells', () => {
     });
     const doc = '| Col A | Col B |\n| --- | --- |\n| @ | done |';
     const atEnd = doc.indexOf('@') + 1;
-    let state = createMarkdownEditorState({
+    let state = finishParse(createMarkdownEditorState({
       doc,
       mode: 'raw',
       modeCompartment: new Compartment(),
       resourceExtensions: [itemLinkAutocompleteScope.of(scope)],
-    }).update({ selection: EditorSelection.cursor(atEnd) }).state;
+    })).update({ selection: EditorSelection.cursor(atEnd) }).state;
 
     const result = await completeItemLink(new CompletionContext(state, atEnd, false));
     expect(result?.options).toHaveLength(1);

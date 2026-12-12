@@ -1,14 +1,21 @@
 import { apiClient } from '../api/client';
-import { requireData } from '../api/result';
 import type { components, operations } from '../api/schema';
+import { requireDriveData, type DriveQuerySeqTarget } from '../realtime/drive-seq';
 import type { DriveView } from './listing';
 
 export type SearchResults = components['schemas']['SearchResults'];
 export type SearchHit = components['schemas']['SearchHit'];
 export type DriveSearchQuery = NonNullable<operations['searchDriveItems']['parameters']['query']>;
 
-export async function searchDriveRequest(query: DriveSearchQuery, signal: AbortSignal): Promise<SearchResults> {
-  return requireData(await apiClient.GET('/api/v1/drive/search', { signal, params: { query } }));
+export async function searchDriveRequest(
+  query: DriveSearchQuery,
+  signal: AbortSignal,
+  seqTarget?: Omit<DriveQuerySeqTarget, 'signal'>,
+): Promise<SearchResults> {
+  return requireDriveData(
+    await apiClient.GET('/api/v1/drive/search', { signal, params: { query } }),
+    seqTarget ? { ...seqTarget, signal } : undefined,
+  );
 }
 
 export type DriveSearchSort = NonNullable<DriveSearchQuery['sort']>;

@@ -713,7 +713,7 @@ export function HeaderSearch({ user, path, pillar: currentPillar }: HeaderSlotPr
               spellCheck={false}
               maxLength={1024}
               aria-description={canSearch
-                ? `Use ${searchablePillars.map((name) => name + ':').join(', ')} or in:<app> to search one pillar, typed filters like from:, has:attachments, and type:pdf, create: to create items, or > for commands.`
+                ? `Use ${searchablePillars.map((name) => name + ':').join(', ')} or in:<app> to search one app, typed filters like from:, has:attachments, and type:pdf, create: to create items, or > for commands.`
                 : 'Type create: to create items or > for commands.'}
               onKeyDown={(event) => {
                 const outcome = controller.handleKeyDown({
@@ -766,7 +766,7 @@ export function HeaderSearch({ user, path, pillar: currentPillar }: HeaderSlotPr
                 <div
                   className="header-search-scopes"
                   role="group"
-                  aria-label="Filter by Pillar"
+                  aria-label="Filter by app"
                   data-testid="header-search-scopes"
                 >
                   {searchablePillars.map((pillar) => {

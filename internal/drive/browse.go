@@ -9,6 +9,7 @@ import (
 	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
 	"github.com/tumbleweedlabs/outpost/internal/id"
 	"github.com/tumbleweedlabs/outpost/internal/pagination"
+	wsync "github.com/tumbleweedlabs/outpost/internal/sync"
 )
 
 // Item exposes only Workspace-relative metadata from the local index.
@@ -24,6 +25,7 @@ type Item struct {
 	Hidden        bool       `json:"hidden" doc:"Item is shown only when hidden files are included."`
 	ItemCount     *int64     `json:"item_count,omitempty" doc:"Number of items directly inside a folder, counted with the listing's hidden-file setting. Present on folders in Drive listings only."`
 	HasSubfolders *bool      `json:"has_subfolders,omitempty" doc:"Whether a folder directly contains at least one subfolder, counted with the listing's hidden-file setting. Present on folders in Drive listings only."`
+	LatestSeq     int64      `json:"-"`
 }
 
 type Breadcrumb struct {
@@ -36,6 +38,7 @@ type Listing struct {
 	pagination.Page[Item]
 	Breadcrumbs  []Breadcrumb `json:"breadcrumbs" doc:"Folders from the root's first descendant to the current folder."`
 	FolderLayout string       `json:"folder_layout,omitempty" enum:"list,grid" doc:"Saved layout override for this folder, if set."`
+	LatestSeq    int64        `json:"-"`
 }
 
 func itemView(row sqlcgen.DriveItem) Item {
@@ -81,6 +84,7 @@ func (s *Service) GetBrowsable(ctx context.Context, workspaceID, itemID string, 
 		return item, err
 	}
 	var row sqlcgen.DriveItem
+	var latestSeq int64
 	err := s.store.ReadTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
 		var err error
 		row, err = findBrowsableItem(ctx, q, workspaceID, itemID, showHidden)
@@ -88,7 +92,15 @@ func (s *Service) GetBrowsable(ctx context.Context, workspaceID, itemID string, 
 			return err
 		}
 		item, err = itemWithStar(ctx, q, row)
-		return err
+		if err != nil {
+			return err
+		}
+		latestSeq, err = wsync.LatestSeqTx(ctx, q, workspaceID)
+		if err != nil {
+			return err
+		}
+		item.LatestSeq = latestSeq
+		return nil
 	})
 	if err != nil || row.Kind != "file" {
 		unlock()
@@ -110,6 +122,7 @@ func (s *Service) GetBrowsable(ctx context.Context, workspaceID, itemID string, 
 	starred := item.Starred
 	item = itemView(fresh)
 	item.Starred = starred
+	item.LatestSeq = latestSeq
 	return item, nil
 }
 

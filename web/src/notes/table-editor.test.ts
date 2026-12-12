@@ -1,5 +1,5 @@
 import { redo, undo } from '@codemirror/commands';
-import { ensureSyntaxTree, syntaxTree } from '@codemirror/language';
+import { syntaxTree } from '@codemirror/language';
 import { Compartment, EditorSelection, EditorState, Transaction } from '@codemirror/state';
 import { Decoration } from '@codemirror/view';
 import { describe, expect, it } from 'vitest';
@@ -42,6 +42,7 @@ import {
 } from './table-editor';
 import { hasFormattedInlinePreview, parseTableCellInline } from './table-cell-markdown';
 import { getTableCellText } from './table-model';
+import { finishParse } from './test-parse';
 
 const SAMPLE_TABLE = [
   '| Key   | Value |',
@@ -80,11 +81,6 @@ function hasReadOnlyTableWidget(state: EditorState): boolean {
   return found && !state.facet(interactiveTableEditorEnabled);
 }
 
-function finishParse(state: EditorState): EditorState {
-  ensureSyntaxTree(state, state.doc.length, 10_000);
-  return state.update({}).state;
-}
-
 function makeNotesState(doc: string, options: { mode?: 'styled' | 'raw'; readOnly?: boolean; onToggleMode?: () => void } = {}) {
   const modeCompartment = new Compartment();
   const readOnlyCompartment = new Compartment();
@@ -105,7 +101,7 @@ function runHistoryCommand(state: EditorState, command: typeof undo): EditorStat
   command({
     state,
     dispatch(tr) {
-      next = tr.state;
+      next = finishParse(tr.state);
     },
   });
   return next;
@@ -358,12 +354,12 @@ describe('table-editor: Undo/Redo history, CRLF preservation, Raw parity, and ex
     let { state } = makeNotesState(SAMPLE_TABLE);
     const table = state.field(tableEditorField).tables[0]!;
 
-    state = state.update(buildExitTableTransactionSpec(state, table.from, table.to, 'after')).state;
+    state = finishParse(state.update(buildExitTableTransactionSpec(state, table.from, table.to, 'after')).state);
     expect(serializeEditorDoc(state)).toBe(`${SAMPLE_TABLE}\n\n`);
     expect(state.selection.main.head).toBe(state.doc.length);
 
     // Typing after exiting must parse as a Paragraph, NOT as a TableRow.
-    state = state.update({ changes: { from: state.selection.main.head, insert: 'After table' } }).state;
+    state = finishParse(state.update({ changes: { from: state.selection.main.head, insert: 'After table' } }).state);
     const nodeNames: string[] = [];
     syntaxTree(state).iterate({
       enter({ name }) {
@@ -377,11 +373,11 @@ describe('table-editor: Undo/Redo history, CRLF preservation, Raw parity, and ex
     let { state } = makeNotesState(SAMPLE_TABLE);
     const table = state.field(tableEditorField).tables[0]!;
 
-    state = state.update(buildExitTableTransactionSpec(state, table.from, table.to, 'before')).state;
+    state = finishParse(state.update(buildExitTableTransactionSpec(state, table.from, table.to, 'before')).state);
     expect(serializeEditorDoc(state)).toBe(`\n\n${SAMPLE_TABLE}`);
     expect(state.selection.main.head).toBe(0);
 
-    state = state.update({ changes: { from: 0, insert: 'Top prose' } }).state;
+    state = finishParse(state.update({ changes: { from: 0, insert: 'Top prose' } }).state);
     expect(serializeEditorDoc(state)).toBe(`Top prose\n\n${SAMPLE_TABLE}`);
     expect(state.field(tableEditorField).tables).toHaveLength(1);
 
@@ -389,7 +385,7 @@ describe('table-editor: Undo/Redo history, CRLF preservation, Raw parity, and ex
     const fmDoc = `---\ntitle: FM\n---\n${SAMPLE_TABLE}`;
     let { state: fmState } = makeNotesState(fmDoc);
     const fmTable = fmState.field(tableEditorField).tables[0]!;
-    fmState = fmState.update(buildExitTableTransactionSpec(fmState, fmTable.from, fmTable.to, 'before')).state;
+    fmState = finishParse(fmState.update(buildExitTableTransactionSpec(fmState, fmTable.from, fmTable.to, 'before')).state);
     expect(serializeEditorDoc(fmState)).toBe(`---\ntitle: FM\n---\n\n\n${SAMPLE_TABLE}`);
     expect(fmState.selection.main.head).toBe(fmTable.from);
   });
@@ -400,19 +396,19 @@ describe('table-editor: Undo/Redo history, CRLF preservation, Raw parity, and ex
 
     // Typing at table.from creates a paragraph above instead of "x| Key | Value |".
     const atStart = base.update({ selection: EditorSelection.cursor(table.from) }).state;
-    const typedStart = atStart.update({
+    const typedStart = finishParse(atStart.update({
       changes: { from: table.from, insert: 'x' },
       userEvent: 'input.type',
-    }).state;
+    }).state);
     expect(serializeEditorDoc(typedStart)).toBe(`x\n\n${SAMPLE_TABLE}`);
     expect(typedStart.field(tableEditorField).tables).toHaveLength(1);
 
     // Typing at table.to creates a paragraph below instead of vanishing into extraRaw.
     const atEnd = base.update({ selection: EditorSelection.cursor(table.to) }).state;
-    const typedEnd = atEnd.update({
+    const typedEnd = finishParse(atEnd.update({
       changes: { from: table.to, insert: 'x' },
       userEvent: 'input.type',
-    }).state;
+    }).state);
     expect(serializeEditorDoc(typedEnd)).toBe(`${SAMPLE_TABLE}\n\nx`);
     expect(typedEnd.field(tableEditorField).tables).toHaveLength(1);
   });
@@ -571,7 +567,7 @@ describe('table-editor: structural row/column/alignment/delete TransactionSpecs 
     const between = `Above\n\n${SAMPLE_TABLE}\n\nBelow`;
     let { state } = makeNotesState(between);
     let table = state.field(tableEditorField).tables[0]!;
-    state = state.update(buildDeleteTableTransactionSpec(state, table.from, table.to)!).state;
+    state = finishParse(state.update(buildDeleteTableTransactionSpec(state, table.from, table.to)!).state);
     expect(serializeEditorDoc(state)).toBe('Above\n\nBelow');
     expect(state.field(tableEditorField).tables).toHaveLength(0);
     state = runHistoryCommand(state, undo);
@@ -581,7 +577,7 @@ describe('table-editor: structural row/column/alignment/delete TransactionSpecs 
     const afterFm = `---\ntitle: Keep\n---\n${SAMPLE_TABLE}`;
     let { state: fmState } = makeNotesState(afterFm);
     table = fmState.field(tableEditorField).tables[0]!;
-    fmState = fmState.update(buildDeleteTableTransactionSpec(fmState, table.from, table.to)!).state;
+    fmState = finishParse(fmState.update(buildDeleteTableTransactionSpec(fmState, table.from, table.to)!).state);
     expect(serializeEditorDoc(fmState)).toBe('---\ntitle: Keep\n---\n');
     fmState = runHistoryCommand(fmState, undo);
     expect(serializeEditorDoc(fmState)).toBe(afterFm);
@@ -590,7 +586,7 @@ describe('table-editor: structural row/column/alignment/delete TransactionSpecs 
     const atEof = `Above\n\n${SAMPLE_TABLE}`;
     let { state: eofState } = makeNotesState(atEof);
     table = eofState.field(tableEditorField).tables[0]!;
-    eofState = eofState.update(buildDeleteTableTransactionSpec(eofState, table.from, table.to)!).state;
+    eofState = finishParse(eofState.update(buildDeleteTableTransactionSpec(eofState, table.from, table.to)!).state);
     expect(serializeEditorDoc(eofState)).toBe('Above');
   });
 });

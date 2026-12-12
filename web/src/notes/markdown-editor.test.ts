@@ -20,6 +20,7 @@ import {
   type StandaloneEditorSurface,
   type StandaloneWikilinkScope,
 } from './markdown-editor';
+import { finishParse } from './test-parse';
 
 function makeScope(overrides: Partial<StandaloneWikilinkScope> = {}): StandaloneWikilinkScope {
   return {
@@ -104,17 +105,17 @@ describe('filterTaskWikilinkSuggestions', () => {
 describe('standalone Markdown editor wikilink autocomplete', () => {
   it('completes [[T- tasks ahead of notes and returns notes for note queries', async () => {
     const scope = makeScope();
-    const state = createStandaloneMarkdownState({
+    const state = finishParse(createStandaloneMarkdownState({
       doc: 'See [[T-1',
       scope,
-    });
+    }));
     const ctx = new CompletionContext(state, state.doc.length, true);
     const result = await completeStandaloneWikilink(ctx);
     expect(result).not.toBeNull();
     expect(result?.from).toBe(4);
     expect(result?.options.map((o) => o.label)).toEqual(['T-01', 'T-12']);
 
-    const noteState = createStandaloneMarkdownState({ doc: 'See [[Gre', scope });
+    const noteState = finishParse(createStandaloneMarkdownState({ doc: 'See [[Gre', scope }));
     const noteRes = await completeStandaloneWikilink(new CompletionContext(noteState, noteState.doc.length, true));
     expect(noteRes?.options.map((o) => o.label)).toEqual(['Green']);
   });
@@ -122,7 +123,7 @@ describe('standalone Markdown editor wikilink autocomplete', () => {
   it('keeps #tags and @contacts plain text and ignores [[ inside inline code', async () => {
     const scope = makeScope();
     for (const doc of ['Track #work', 'Ask @dana', 'Code `[[T-1`']) {
-      const state = createStandaloneMarkdownState({ doc, scope });
+      const state = finishParse(createStandaloneMarkdownState({ doc, scope }));
       const pos = doc.endsWith('`') ? doc.length - 1 : doc.length;
       const res = await completeStandaloneWikilink(new CompletionContext(state, pos, true));
       expect(res).toBeNull();
@@ -131,7 +132,7 @@ describe('standalone Markdown editor wikilink autocomplete', () => {
 
   it('omits task completions when enableTaskLinks is false', async () => {
     const scope = makeScope({ enableTaskLinks: false });
-    const state = createStandaloneMarkdownState({ doc: 'See [[T-1', scope });
+    const state = finishParse(createStandaloneMarkdownState({ doc: 'See [[T-1', scope }));
     const res = await completeStandaloneWikilink(new CompletionContext(state, state.doc.length, true));
     expect(res).toBeNull();
 
@@ -155,7 +156,7 @@ describe('standalone Markdown editor wikilink autocomplete', () => {
       },
     });
     for (const doc of ['[[#Head', '[[./sib', '[[../up']) {
-      const state = createStandaloneMarkdownState({ doc, scope });
+      const state = finishParse(createStandaloneMarkdownState({ doc, scope }));
       const res = await completeStandaloneWikilink(new CompletionContext(state, state.doc.length, true));
       expect(res).toBeNull();
     }
@@ -175,7 +176,7 @@ describe('standalone Markdown editor cursor theme, list paste, and hanging inden
   });
 
   it('wires listPaste into StandaloneMarkdownEditor for double-bullet stripping and skips fenced code', () => {
-    const base = createStandaloneMarkdownState({ doc: '- ' });
+    const base = finishParse(createStandaloneMarkdownState({ doc: '- ' }));
     const state = base.update({ selection: EditorSelection.cursor(2) }).state;
 
     const insert = transformListPaste(state, '• Scratchpad item\n  - Subtask');
@@ -183,7 +184,7 @@ describe('standalone Markdown editor cursor theme, list paste, and hanging inden
     const next = state.update({ changes: { from: 2, to: 2, insert: insert! } }).state;
     expect(serializeEditorDoc(next)).toBe('- Scratchpad item\n  - Subtask');
 
-    const fenced = createStandaloneMarkdownState({ doc: '```\n- \n```' })
+    const fenced = finishParse(createStandaloneMarkdownState({ doc: '```\n- \n```' }))
       .update({ selection: EditorSelection.cursor(6) }).state;
     expect(transformListPaste(fenced, '- inside code')).toBeNull();
   });
@@ -194,7 +195,7 @@ describe('standalone Markdown editor cursor theme, list paste, and hanging inden
 
     const surfaces: StandaloneEditorSurface[] = ['scratchpad', 'workbench', 'task'];
     for (const surface of surfaces) {
-      const state = createStandaloneMarkdownState({ doc: '### Title\n> Quote\n> ', surface });
+      const state = finishParse(createStandaloneMarkdownState({ doc: '### Title\n> Quote\n> ', surface }));
       expect(state.facet(standaloneEditorSurface)).toBe(surface);
 
       // Styled copy/cut expansion, blockquote styling, Backspace unwrap, and Return exit work identically across all standalone surfaces.
@@ -205,12 +206,12 @@ describe('standalone Markdown editor cursor theme, list paste, and hanging inden
       expect(css).toContain('.cm-line.cm-styled-quote-line');
 
       let quoteExit = state.update({ selection: EditorSelection.cursor(state.doc.line(3).to) }).state;
-      expect(exitEmptyBlockquote({ state: quoteExit, dispatch: (tr) => { quoteExit = tr.state; } })).toBe(true);
+      expect(exitEmptyBlockquote({ state: quoteExit, dispatch: (tr) => { quoteExit = finishParse(tr.state); } })).toBe(true);
       expect(serializeEditorDoc(quoteExit)).toBe('### Title\n> Quote\n\n');
 
-      let quoteUnwrap = createStandaloneMarkdownState({ doc: '> > Nested', surface })
+      let quoteUnwrap = finishParse(createStandaloneMarkdownState({ doc: '> > Nested', surface }))
         .update({ selection: EditorSelection.cursor(4) }).state;
-      expect(unwrapLineMarker({ state: quoteUnwrap, dispatch: (tr) => { quoteUnwrap = tr.state; } })).toBe(true);
+      expect(unwrapLineMarker({ state: quoteUnwrap, dispatch: (tr) => { quoteUnwrap = finishParse(tr.state); } })).toBe(true);
       expect(serializeEditorDoc(quoteUnwrap)).toBe('> Nested');
     }
 

@@ -85,6 +85,7 @@ export function TasksPage({
   const trashQuery = usePagedTasksList(userID, 'trash', {
     enabled: effectiveView === 'trash',
   });
+  const archivePageCount = archiveQuery.data?.pages.length ?? 0;
   const archiveTasks = useMemo(
     () => archiveQuery.data?.pages.flatMap((page) => page.items ?? []) ?? [],
     [archiveQuery.data],
@@ -93,6 +94,7 @@ export function TasksPage({
     () => groupArchivedTasksByMonth(archiveTasks, timezone).flatMap((g) => g.tasks),
     [archiveTasks, timezone],
   );
+  const trashPageCount = trashQuery.data?.pages.length ?? 0;
   const trashTasks = useMemo(
     () => trashQuery.data?.pages.flatMap((page) => page.items ?? []) ?? [],
     [trashQuery.data],
@@ -344,15 +346,15 @@ export function TasksPage({
         tasks={tasks}
         tasksLoading={tasksLoading}
         archiveTasks={archiveTasks}
+        archivePageCount={archivePageCount}
         archiveLoading={archiveQuery.isLoading}
         archiveError={archiveQuery.error}
-        archiveHasNextPage={Boolean(archiveQuery.hasNextPage)}
-        archiveFetchingNextPage={archiveQuery.isFetchingNextPage}
+        archivePagination={archiveQuery}
         trashTasks={trashTasks}
+        trashPageCount={trashPageCount}
         trashLoading={trashQuery.isLoading}
         trashError={trashQuery.error}
-        trashHasNextPage={Boolean(trashQuery.hasNextPage)}
-        trashFetchingNextPage={trashQuery.isFetchingNextPage}
+        trashPagination={trashQuery}
         today={today}
         timezone={timezone}
         timeFormat={timeFormat}
@@ -405,10 +407,8 @@ export function TasksPage({
         onDeleteTask={mutations.handleDeleteTask}
         onShowTaskNow={mutations.handleShowTaskNow}
         onRetryArchive={() => void archiveQuery.refetch()}
-        onLoadMoreArchive={() => void archiveQuery.fetchNextPage()}
         onUnarchiveTask={(task) => void mutations.handleUnarchiveTask(task)}
         onRetryTrash={() => void trashQuery.refetch()}
-        onLoadMoreTrash={() => void trashQuery.fetchNextPage()}
         onRestoreTask={mutations.handleRestoreTask}
         onPermanentDeleteTask={mutations.handlePermanentDeleteTask}
         onEmptyTrash={mutations.handleEmptyTrash}

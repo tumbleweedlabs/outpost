@@ -1274,10 +1274,9 @@ export function NotesPage({ userID, search }: { userID: string; search: NoteSear
             isError={notesQuery.isError}
             error={notesQuery.error}
             hasData={Boolean(notesQuery.data)}
-            hasNextPage={Boolean(notesQuery.hasNextPage)}
-            isFetchingNextPage={notesQuery.isFetchingNextPage}
+            list={notesQuery}
+            pageCount={notesQuery.data?.pages.length ?? 0}
             refetch={() => void notesQuery.refetch()}
-            fetchNextPage={() => void notesQuery.fetchNextPage()}
             selection={selection}
             view={view}
             comfortable={prefs.layout === 'comfortable'}

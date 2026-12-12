@@ -172,6 +172,11 @@
     margin-inline-start: 0.5rem;
   }
 
+  .notes-branch > .list-end,
+  .notes-templates-list-end {
+    justify-content: flex-start;
+  }
+
   .notes-tree-row {
     @apply relative flex min-w-0 items-center rounded-md;
     color: var(--text-secondary);
@@ -489,10 +494,6 @@
   .notes-list-group-heading {
     @apply px-3 pb-1 text-xs font-semibold;
     color: var(--text-secondary);
-  }
-
-  .notes-list-more {
-    @apply mx-1 mt-2 justify-self-start;
   }
 
   .notes-list-row {

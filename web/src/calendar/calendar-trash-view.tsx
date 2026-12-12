@@ -1,6 +1,7 @@
 import { Calendar as CalendarIcon, Repeat, RotateCcw, Trash2 } from 'lucide-react';
 import { useState } from 'react';
 import { ConfirmDialog } from '../components/ui/confirm-dialog';
+import { ListEnd, type PagedList } from '../components/ui/list-end';
 import { createCalendarClock, formatDate, formatMinutes, wallMinutes, type TimeFormat } from './dates';
 import { calendarColor } from './schedule';
 
@@ -26,13 +27,12 @@ export interface CalendarTrashViewProps {
   format: TimeFormat;
   loading: boolean;
   error: Error | null;
-  hasNextPage: boolean;
-  fetchingNextPage: boolean;
+  list: PagedList;
+  pageCount: number;
   pendingRestore: boolean;
   pendingPermanentDelete: boolean;
   pendingEmptyTrash: boolean;
   onRetry: () => void;
-  onLoadMore: () => void;
   onRestore: (item: TrashedCalendarEventItem) => void;
   onPermanentDelete: (item: TrashedCalendarEventItem) => Promise<void>;
   onEmptyTrash: () => Promise<void>;
@@ -104,13 +104,12 @@ export function CalendarTrashView({
   format,
   loading,
   error,
-  hasNextPage,
-  fetchingNextPage,
+  list,
+  pageCount,
   pendingRestore,
   pendingPermanentDelete,
   pendingEmptyTrash,
   onRetry,
-  onLoadMore,
   onRestore,
   onPermanentDelete,
   onEmptyTrash,
@@ -131,7 +130,7 @@ export function CalendarTrashView({
       </div>
     );
   }
-  if (items.length === 0) {
+  if (items.length === 0 && !list.hasNextPage && !list.isFetchNextPageError) {
     return (
       <div className="calendar-trash-empty" data-testid="calendar-trash-empty">
         <Trash2 size={28} strokeWidth={1.5} aria-hidden="true" />
@@ -230,19 +229,13 @@ export function CalendarTrashView({
         })}
       </ul>
 
-      {hasNextPage && (
-        <div className="calendar-trash-load-more">
-          <button
-            type="button"
-            className="secondary-button"
-            data-testid="calendar-trash-load-more"
-            disabled={fetchingNextPage}
-            onClick={onLoadMore}
-          >
-            {fetchingNextPage ? 'Loading…' : 'Load more'}
-          </button>
-        </div>
-      )}
+      <ListEnd
+        list={list}
+        loading="Loading more trashed events…"
+        error="More trashed events could not be loaded."
+        end={pageCount > 1 ? 'No more trashed events' : undefined}
+        testID="calendar-trash-list-end"
+      />
 
       {confirmAction?.kind === 'item' && (
         <ConfirmDialog

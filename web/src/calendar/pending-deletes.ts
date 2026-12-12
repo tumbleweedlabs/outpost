@@ -56,7 +56,7 @@ function subscribe(listener: () => void) {
 
 /** The deletes waiting on their toasts, for hiding their events. */
 export function usePendingDeletes() {
-  return useSyncExternalStore(subscribe, () => pending);
+  return useSyncExternalStore(subscribe, () => pending, () => pending);
 }
 
 /** Whether a listed occurrence belongs to a delete that is waiting. */
