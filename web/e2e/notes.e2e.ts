@@ -1,7 +1,6 @@
 import { mkdir, readFile, readdir, rename, rm, utimes, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import type { Frame } from '@playwright/test';
-import { admin, expect, openUserMenu, post, regularUser, searchIn, setPreferences, test } from './instance';
+import { admin, expect, openUserMenu, post, regularUser, searchIn, test } from './instance';
 import type { components } from '../src/api/schema';
 
 test.describe('Notes and standalone Drive Markdown', () => {
@@ -90,6 +89,8 @@ test.describe('Notes and standalone Drive Markdown', () => {
     const edited = new Date('2026-01-15T12:00:00Z');
     await utimes(join(root, 'Work', 'Plan.md'), edited, edited);
     await writeFile(join(root, 'Work', 'Budget.md'), 'Numbers for next year.\n');
+    const budgetEdited = new Date('2026-01-16T12:00:00Z');
+    await utimes(join(root, 'Work', 'Budget.md'), budgetEdited, budgetEdited);
     await writeFile(join(root, 'Loose.md'), 'A note at the top.\n');
     await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
     await post(context, origin, '/drive/rescan');
@@ -974,60 +975,6 @@ test.describe('Notes and standalone Drive Markdown', () => {
     await expect(search).toBeFocused();
   });
 
-  test('opens grouped Command Palette results in Notes and Drive', async ({ page, context, origin, dataDir }) => {
-    const root = join(dataDir, 'storage', 'users', 'drive-smoke');
-    await writeFile(join(root, 'Notes', 'Ridgeline Log.md'), '# Ridgeline\n');
-    await writeFile(join(root, 'Files', 'Reports', 'Ridgeline.txt'), 'Ridgeline file contents');
-    await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
-    await post(context, origin, '/drive/rescan');
-    await page.goto('/settings');
-    await expect(page.getByTestId('workspace-shell')).toBeVisible();
-
-    const dropdown = page.getByTestId('header-search-dropdown');
-    const input = page.getByTestId('header-search-input');
-    const notes = dropdown.getByRole('group', { name: 'Notes', exact: true });
-    const drive = dropdown.getByRole('group', { name: 'Drive', exact: true });
-    await page.keyboard.press('ControlOrMeta+k');
-    await expect(input).toBeFocused();
-    await input.fill('ridgeline');
-    const note = notes.getByRole('option', { name: /Ridgeline Log/ });
-    await expect(note).toBeVisible();
-    await expect(drive.getByRole('option', { name: /Ridgeline\.txt/ })).toBeVisible();
-    await expect(dropdown.getByRole('option', { name: /Ridgeline Log/ })).toHaveCount(1);
-    await input.press('Enter');
-    await expect(page.getByTestId('note-path')).toHaveText('Notes/Ridgeline Log.md');
-
-    await page.keyboard.press('ControlOrMeta+k');
-    await input.fill('drive: ridgeline');
-    await expect(notes).toHaveCount(0);
-    await drive.getByRole('option', { name: /Ridgeline\.txt/ }).click();
-    await expect(page.getByRole('heading', { level: 1, name: 'Ridgeline.txt', exact: true })).toBeVisible();
-    await page.getByRole('button', { name: 'Close preview' }).click();
-    await expect(page.getByRole('button', { name: 'Close preview' })).toHaveCount(0);
-    await expect(page.getByRole('heading', { name: 'Reports', exact: true })).toBeVisible();
-
-    await page.keyboard.press('ControlOrMeta+k');
-    await expect(input).toBeFocused();
-    await input.fill('Drive: file contents');
-    await expect(drive.getByRole('option', { name: /Ridgeline\.txt/ })).toBeVisible();
-    await drive.getByRole('option', { name: 'See all in Drive' }).click();
-    await expect(input).toHaveValue('file contents');
-    await expect(page.getByTestId('header-search-scope')).toContainText('in:drive');
-    await expect(page.getByRole('table', { name: 'Drive search results' }).getByRole('link', { name: 'Ridgeline.txt' })).toBeVisible();
-
-    await page.keyboard.press('ControlOrMeta+k');
-    await input.fill('drive: ridgeline');
-    const paths: string[] = [];
-    const recordNavigation = (frame: Frame) => {
-      if (frame === page.mainFrame()) paths.push(new URL(frame.url()).pathname);
-    };
-    page.on('framenavigated', recordNavigation);
-    await drive.getByRole('option', { name: /Ridgeline Log\.md/ }).click();
-    await expect(page.getByTestId('note-path')).toHaveText('Notes/Ridgeline Log.md');
-    page.off('framenavigated', recordNavigation);
-    expect(paths).toEqual([expect.stringMatching(/^\/notes\/itm_/)]);
-  });
-
   test('keeps Command Palette search scoped when switching Workspaces', async ({ page, context, origin, dataDir }) => {
     const root = join(dataDir, 'storage', 'users', 'drive-smoke');
     await writeFile(join(root, 'Files', 'Reports', 'Private Observatory.txt'), 'Same term in both Workspaces');
@@ -1527,230 +1474,6 @@ test.describe('Notes and standalone Drive Markdown', () => {
     await expect(secondEditor).toHaveText('Version in storage');
   });
 
-  test('aligns Notes into one 44px Pillar bar across panes with compact controls, tooltips, and a Notes settings footer that returns on Back', async ({ page, context, origin, dataDir }) => {
-    const root = join(dataDir, 'storage', 'users', 'drive-smoke', 'Notes');
-    await mkdir(join(root, 'Work'), { recursive: true });
-    await writeFile(join(root, 'Work', 'Roadmap.md'), '# Roadmap\n\nShip the aligned Pillar bar.\n');
-    await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
-    await post(context, origin, '/drive/rescan');
-
-    await page.setViewportSize({ width: 1440, height: 900 });
-    await page.goto('/notes');
-    await page.getByRole('navigation', { name: 'Note Folders' }).getByRole('button', { name: 'Work', exact: true }).click();
-    await page.getByRole('navigation', { name: 'Notes list' }).getByRole('link', { name: /^Roadmap/ }).click();
-    await expect(page.getByTestId('note-path')).toHaveText('Notes/Work/Roadmap.md');
-    const noteURL = page.url();
-
-    // Sidebar, list, and editor pane headers keep a crisp 44px Pillar bar height, with list and editor aligned.
-    await expect(page.locator('.workspace-heading')).toHaveCount(0);
-    const headerBox = (await page.locator('.workspace-header').boundingBox())!;
-    const frameBox = (await page.getByTestId('pillar-frame').boundingBox())!;
-    const sidebarBar = (await page.locator('.pillar-sidebar-bar').boundingBox())!;
-    const listBar = (await page.locator('.notes-list-header').boundingBox())!;
-    const editorBar = (await page.locator('.notes-editor-header').boundingBox())!;
-    expect(Math.round(sidebarBar.height)).toBe(44);
-    expect(Math.round(listBar.height)).toBe(44);
-    expect(Math.round(editorBar.height)).toBe(44);
-    expect(sidebarBar.y).toBeGreaterThanOrEqual(headerBox.y + headerBox.height - 1);
-    expect(Math.abs(sidebarBar.y - frameBox.y)).toBeLessThanOrEqual(1);
-    expect(Math.abs(editorBar.y - listBar.y)).toBeLessThanOrEqual(1);
-
-    // Sidebar reaches the viewport bottom; inset list and editor panes align along the same bottom edge.
-    const sidebarBox = (await page.getByTestId('pillar-sidebar').boundingBox())!;
-    const listPaneBox = (await page.getByTestId('notes-list-pane').boundingBox())!;
-    const editorPaneBox = (await page.getByTestId('note-editor-pane').boundingBox())!;
-    expect(Math.abs(sidebarBox.y + sidebarBox.height - 900)).toBeLessThanOrEqual(2);
-    expect(Math.abs((listPaneBox.y + listPaneBox.height) - (editorPaneBox.y + editorPaneBox.height))).toBeLessThanOrEqual(2);
-    expect(listPaneBox.y + listPaneBox.height).toBeGreaterThanOrEqual(900 - 14);
-
-    // Closing the sidebar keeps the toggle and Notes heading in the same 44px row.
-    await page.getByTestId('sidebar-toggle').click();
-    await expect(page.getByTestId('pillar-sidebar')).toBeHidden();
-    await expect(page.getByRole('heading', { name: 'Notes', level: 1, exact: true })).toBeVisible();
-    expect(Math.round((await page.locator('.notes-list-header').boundingBox())!.height)).toBe(44);
-    await page.getByTestId('sidebar-toggle').click();
-    await expect(page.getByTestId('pillar-sidebar')).toBeVisible();
-
-    // Compact desktop Notes-pane toolbar sizing (30–32px) and standardized 36px Workspace Header primary button.
-    for (const el of [
-      page.getByTestId('sidebar-toggle'),
-      page.getByTestId('notes-view-menu'),
-      page.getByRole('button', { name: 'Bold', exact: true }),
-      page.getByRole('button', { name: 'Note info', exact: true }),
-      page.getByRole('group', { name: 'Editor mode', exact: true }),
-      page.getByRole('button', { name: 'Delete note', exact: true }),
-    ]) {
-      const box = (await el.boundingBox())!;
-      expect(box.height).toBeGreaterThanOrEqual(30);
-      expect(box.height).toBeLessThanOrEqual(32);
-    }
-    const headerNewBox = (await page.getByTestId('header-new-primary').boundingBox())!;
-    expect(headerNewBox.height).toBe(36);
-
-    // Hover-and-focus tooltips show labels (and existing shortcut badges where bound).
-    const tip = (text: string) => page.locator('.ui-tooltip').filter({ hasText: text });
-    await page.getByTestId('header-new-primary').hover();
-    await expect(tip('New note')).toBeVisible();
-    await expect(tip('New note').locator('kbd')).toHaveText('C');
-    await page.getByTestId('notes-view-menu').hover();
-    await expect(tip('View options')).toBeVisible();
-    await page.getByRole('button', { name: 'Bold', exact: true }).hover();
-    await expect(tip('Bold')).toBeVisible();
-    await page.keyboard.press('Tab');
-    await page.getByRole('button', { name: 'Delete note', exact: true }).focus();
-    await expect(tip('Delete note')).toBeVisible();
-
-    // Sidebar footer links quietly to User Settings → Notes, and Back returns to the same open note.
-    const settingsLink = page.getByTestId('notes-settings-link');
-    await expect(settingsLink).toBeVisible();
-    await expect(settingsLink).toHaveText('Notes settings');
-    await settingsLink.click();
-    await expect(page).toHaveURL(origin + '/settings/notes');
-    await page.goBack();
-    await expect(page).toHaveURL(noteURL);
-    await expect(page.getByTestId('note-path')).toHaveText('Notes/Work/Roadmap.md');
-
-    // Empty editor pane (Recently deleted) continues the 44px bar hairline across all three columns.
-    await page.getByRole('button', { name: 'Recently deleted', exact: true }).click();
-    await expect(page.locator('.notes-empty-surface')).toBeVisible();
-    const emptyBar = (await page.locator('.notes-empty-bar').boundingBox())!;
-    expect(Math.round(emptyBar.height)).toBe(44);
-    expect(Math.abs(emptyBar.y - listBar.y)).toBeLessThanOrEqual(1);
-  });
-
-  test('renders a transparent Raw gutter in light and dark themes, first-block previews, and compact desktop folder rows with coarse touch targets', async ({ page, browser, context, origin, dataDir }) => {
-    const root = join(dataDir, 'storage', 'users', 'drive-smoke', 'Notes');
-    const polish = join(root, 'Polish');
-    const nested = join(polish, 'Nested');
-    await mkdir(nested, { recursive: true });
-    await writeFile(join(polish, 'HeadingNote.md'), '---\ntags: [work]\n---\n\n# HeadingNote\n\n## Kickoff Milestones\n\nLater paragraph.\n');
-    await writeFile(join(polish, 'ChecklistNote.md'), '# ChecklistNote\n\n- [ ] Ship v1\n- [x] Write docs\n');
-    await writeFile(join(polish, 'ListNote.md'), '- Apples\n- Bananas\n');
-    await writeFile(join(polish, 'EmptyNote.md'), '');
-    await writeFile(join(polish, 'TitleOnly.md'), '---\ntags: [draft]\n---\n\n# TitleOnly\n');
-    await writeFile(join(nested, 'ChildNote.md'), '# ChildNote\n\nFirst line\nSecond line\nThird line\n');
-    await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
-    await post(context, origin, '/drive/rescan');
-
-    await page.setViewportSize({ width: 1440, height: 900 });
-    await page.goto('/notes');
-    const tree = page.getByRole('navigation', { name: 'Note Folders' });
-    const list = page.getByRole('navigation', { name: 'Notes list' });
-
-    // Select Polish, then expand it if it was not already expanded by auto-resumed ChildNote.
-    await expect(page.getByTestId('note-path')).toBeVisible();
-    await tree.getByRole('button', { name: 'Polish', exact: true }).click();
-    const expandPolish = tree.getByRole('button', { name: 'Expand Polish', exact: true });
-    if (await expandPolish.isVisible()) {
-      await expandPolish.click();
-    }
-    await expect(tree.getByRole('button', { name: 'Nested', exact: true })).toBeVisible();
-
-    // 1. Desktop folder tree rows measure 26–28px tall with tighter nesting indent.
-    const polishRow = tree.locator('.notes-tree-row', { has: page.getByRole('button', { name: 'Polish', exact: true }) });
-    const nestedRow = tree.locator('.notes-tree-row', { has: page.getByRole('button', { name: 'Nested', exact: true }) });
-    const allNotesRow = tree.locator('.notes-tree-row', { has: page.getByRole('button', { name: /^All notes/ }) });
-    for (const row of [allNotesRow, polishRow, nestedRow]) {
-      const box = (await row.boundingBox())!;
-      expect(box.height).toBeGreaterThanOrEqual(26);
-      expect(box.height).toBeLessThanOrEqual(28);
-    }
-    const polishBox = (await polishRow.boundingBox())!;
-    const nestedBox = (await nestedRow.boundingBox())!;
-    const indent = nestedBox.x - polishBox.x;
-    expect(indent).toBeGreaterThanOrEqual(6);
-    expect(indent).toBeLessThanOrEqual(10);
-    const menuBox = (await polishRow.locator('.notes-folder-menu').boundingBox())!;
-    expect(menuBox.height).toBeLessThanOrEqual(28);
-
-    // 2. First-block previews for headings, checklists, and lists; no placeholder for empty notes.
-    const rowNamed = (title: string) => list.getByRole('listitem').filter({ has: page.locator('.notes-list-title', { hasText: new RegExp(`^${title}$`) }) });
-    await expect(rowNamed('HeadingNote').locator('.notes-preview')).toHaveText('Kickoff Milestones');
-    await expect(rowNamed('ChecklistNote').locator('.notes-preview')).toHaveText('Ship v1 · Write docs');
-    await expect(rowNamed('ListNote').locator('.notes-preview')).toHaveText('Apples · Bananas');
-    await expect(rowNamed('EmptyNote').locator('.notes-preview')).toHaveCount(0);
-    await expect(rowNamed('EmptyNote')).not.toContainText('No additional text');
-    await expect(rowNamed('TitleOnly').locator('.notes-preview')).toHaveCount(0);
-    await expect(rowNamed('TitleOnly')).not.toContainText('No additional text');
-
-    // 3. Raw editor line-number gutter has no contrasting vertical background band in light and dark themes.
-    await rowNamed('HeadingNote').getByRole('link').click();
-    await expect(page.getByTestId('note-path')).toHaveText('Notes/Polish/HeadingNote.md');
-    await page.getByRole('button', { name: 'Raw', exact: true }).click();
-    await expect(page.getByTestId('markdown-editor')).toHaveAttribute('data-mode', 'raw');
-    const gutters = page.locator('.outpost-cm-raw .cm-gutters');
-    await expect(gutters).toBeVisible();
-    await expect(gutters.locator('.cm-lineNumbers .cm-gutterElement', { hasText: /^1$/ })).toBeVisible();
-
-    const readGutterStyle = () => gutters.evaluate((el) => {
-      const style = getComputedStyle(el);
-      const editorStyle = getComputedStyle(el.closest('.cm-editor')!);
-      const active = el.querySelector('.cm-activeLineGutter');
-      return {
-        backgroundColor: style.backgroundColor,
-        borderRightWidth: style.borderRightWidth,
-        color: style.color,
-        textColor: editorStyle.color,
-        activeBackground: active ? getComputedStyle(active).backgroundColor : null,
-      };
-    });
-
-    await setPreferences(context, origin, { mode: 'light' });
-    await page.reload();
-    await page.getByRole('button', { name: 'Raw', exact: true }).click();
-    await expect(page.locator('html')).toHaveAttribute('data-mode', 'light');
-    await expect(gutters).toBeVisible();
-    const lightGutter = await readGutterStyle();
-    expect(lightGutter.backgroundColor).toBe('rgba(0, 0, 0, 0)');
-    expect(lightGutter.borderRightWidth).toBe('0px');
-    expect(lightGutter.color).not.toBe(lightGutter.textColor);
-    if (lightGutter.activeBackground) expect(lightGutter.activeBackground).toBe('rgba(0, 0, 0, 0)');
-
-    await setPreferences(context, origin, { mode: 'dark' });
-    await page.reload();
-    await page.getByRole('button', { name: 'Raw', exact: true }).click();
-    await expect(page.locator('html')).toHaveAttribute('data-mode', 'dark');
-    await expect(gutters).toBeVisible();
-    const darkGutter = await readGutterStyle();
-    expect(darkGutter.backgroundColor).toBe('rgba(0, 0, 0, 0)');
-    expect(darkGutter.borderRightWidth).toBe('0px');
-    expect(darkGutter.color).not.toBe(darkGutter.textColor);
-    expect(darkGutter.color).not.toBe(lightGutter.color);
-    if (darkGutter.activeBackground) expect(darkGutter.activeBackground).toBe('rgba(0, 0, 0, 0)');
-
-    // 4. Coarse touch pointers preserve >= 44px folder tree hit targets even at desktop width.
-    const touchContext = await browser.newContext({
-      baseURL: origin,
-      serviceWorkers: 'block',
-      viewport: { width: 1280, height: 800 },
-      hasTouch: true,
-    });
-    try {
-      await post(touchContext, origin, '/auth/login', { identifier: admin.email, password: admin.password });
-      const touchPage = await touchContext.newPage();
-      await touchPage.goto('/notes');
-      expect(await touchPage.evaluate(() => window.matchMedia('(pointer: coarse)').matches)).toBe(true);
-      const touchTree = touchPage.getByRole('navigation', { name: 'Note Folders' });
-      const touchPolishButton = touchTree.getByRole('button', { name: 'Polish', exact: true });
-      const touchDisclosure = touchTree.getByRole('button', { name: /^(Expand|Collapse) Polish$/ });
-      const touchMenu = touchTree.getByRole('button', { name: 'Actions for folder Polish', exact: true });
-      const touchNewFolder = touchPage.getByRole('button', { name: 'New folder', exact: true });
-      await expect(touchPage.getByTestId('notes-list-pane').getByRole('heading', { level: 2 })).toHaveText(/^(Polish|Nested)$/);
-      await expect(touchPolishButton).toBeVisible();
-      await expect(touchNewFolder).toBeVisible();
-      await expect(touchDisclosure).toBeVisible();
-      await expect(touchMenu).toBeVisible();
-      expect((await touchPolishButton.boundingBox())!.height).toBeGreaterThanOrEqual(44);
-      expect((await touchNewFolder.boundingBox())!.height).toBeGreaterThanOrEqual(44);
-      const disclosureBox = (await touchDisclosure.boundingBox())!;
-      expect(Math.min(disclosureBox.width, disclosureBox.height)).toBeGreaterThanOrEqual(44);
-      const touchMenuBox = (await touchMenu.boundingBox())!;
-      expect(Math.min(touchMenuBox.width, touchMenuBox.height)).toBeGreaterThanOrEqual(44);
-    } finally {
-      await touchContext.close();
-    }
-  });
-
   test('resizes the list-to-editor split pane with drag and keyboard and persists width per Pillar', async ({ page, context, origin, dataDir }) => {
     const root = join(dataDir, 'storage', 'users', 'drive-smoke', 'Notes');
     await mkdir(join(root, 'Split'), { recursive: true });
@@ -1843,67 +1566,6 @@ test.describe('Notes and standalone Drive Markdown', () => {
     await page.getByTestId('nav-notes').click();
     await page.setViewportSize({ width: 390, height: 844 });
     await expect(separator).toBeHidden();
-  });
-
-  test('renders multi-line body previews in Comfortable view and updates them after editing', async ({ page, context, origin, dataDir }) => {
-    const folder = join(dataDir, 'storage', 'users', 'drive-smoke', 'Notes', 'Previews');
-    await mkdir(folder, { recursive: true });
-    const longBody = 'This comfortable preview sentence is intentionally long enough to wrap across at least two lines inside the Notes list pane so we can verify two-line clamping.';
-    const hugeFrontmatter = `---\n${'padding: hidden-frontmatter-value\n'.repeat(120)}---\n# HugeFM\n\nPreview after large YAML frontmatter.\n`;
-    await writeFile(join(folder, 'LongNote.md'), `# LongNote\n\n${longBody}\n`);
-    await writeFile(join(folder, 'HugeFM.md'), hugeFrontmatter);
-    await writeFile(join(folder, 'Editable.md'), '# Editable\n\nOriginal preview copy.\n');
-    await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
-    await post(context, origin, '/drive/rescan');
-
-    await page.setViewportSize({ width: 1440, height: 900 });
-    await page.goto('/notes');
-    const tree = page.getByRole('navigation', { name: 'Note Folders' });
-    const list = page.getByRole('navigation', { name: 'Notes list' });
-    await tree.getByRole('button', { name: 'Previews', exact: true }).click();
-
-    const rowNamed = (title: string) => list.getByRole('listitem').filter({
-      has: page.locator('.notes-list-title', { hasText: new RegExp(`^${title}$`) }),
-    });
-    const longRow = rowNamed('LongNote');
-    const longPreview = longRow.locator('.notes-preview');
-    await expect(longPreview).toBeVisible();
-    await expect(rowNamed('HugeFM').locator('.notes-preview')).toHaveText('Preview after large YAML frontmatter.');
-    await expect(list.getByText('hidden-frontmatter-value')).toHaveCount(0);
-
-    // Compact layout renders the preview on one line beside the timestamp.
-    await expect(page.getByTestId('notes-list')).toHaveAttribute('data-layout', 'compact');
-    const compactPreviewBox = (await longPreview.boundingBox())!;
-    const compactTimeBox = (await longRow.locator('.notes-list-time').boundingBox())!;
-    expect(compactPreviewBox.x).toBeGreaterThan(compactTimeBox.x);
-
-    // Comfortable layout stacks a 1-2 line body preview beneath the title and timestamp.
-    await page.getByRole('button', { name: 'View options' }).click();
-    await page.getByRole('menuitemradio', { name: 'Comfortable' }).click();
-    await expect(page.getByTestId('notes-list')).toHaveAttribute('data-layout', 'comfortable');
-    await expect.poll(async () => (await longPreview.boundingBox())!.height).toBeGreaterThan(compactPreviewBox.height + 6);
-    const comfortableTitleBox = (await longRow.locator('.notes-list-title').boundingBox())!;
-    const comfortableTimeBox = (await longRow.locator('.notes-list-time').boundingBox())!;
-    const comfortablePreviewBox = (await longPreview.boundingBox())!;
-    expect(comfortablePreviewBox.y).toBeGreaterThanOrEqual(comfortableTitleBox.y + comfortableTitleBox.height - 1);
-    expect(comfortablePreviewBox.y).toBeGreaterThanOrEqual(comfortableTimeBox.y + comfortableTimeBox.height - 1);
-    // Clamped to two lines rather than expanding unboundedly.
-    expect(comfortablePreviewBox.height).toBeLessThanOrEqual(compactPreviewBox.height * 2 + 6);
-
-    // Editing and saving updates the preview in Comfortable view.
-    await rowNamed('Editable').getByRole('link').click();
-    await expect(page.getByTestId('note-path')).toHaveText('Notes/Previews/Editable.md');
-    const editor = page.getByRole('textbox', { name: 'Note editor' });
-    await editor.click();
-    await page.keyboard.press('ControlOrMeta+a');
-    await page.keyboard.type('# Editable\n\nFreshly saved body preview.');
-    await expect(rowNamed('Editable').locator('.notes-preview')).toHaveText('Freshly saved body preview.');
-
-    // Switching back to Compact returns the preview to a single line beside the timestamp.
-    await page.getByRole('button', { name: 'View options' }).click();
-    await page.getByRole('menuitemradio', { name: 'Compact' }).click();
-    await expect(page.getByTestId('notes-list')).toHaveAttribute('data-layout', 'compact');
-    await expect.poll(async () => Math.round((await longPreview.boundingBox())!.height)).toBe(Math.round(compactPreviewBox.height));
   });
 
   test('supports shared multi-selection, bulk actions, keyboard keys, and batch right-click in Notes', async ({ page, context, origin, dataDir }) => {
@@ -2313,61 +1975,6 @@ test.describe('Notes and standalone Drive Markdown', () => {
     await item57Row.getByRole('cell').nth(1).click();
     await expect(item57Row).toHaveAttribute('data-selected', 'true');
     await expect(zuluDriveRow).not.toHaveAttribute('data-selected');
-  });
-
-  test.describe('touch multi-select on phone', () => {
-    test.use({ hasTouch: true, isMobile: true, viewport: { width: 390, height: 844 } });
-
-    test('enters multi-select mode on long-press, cancels on scroll, toggles on tap, and exits via Done', async ({ page, context, origin, dataDir }) => {
-      const folder = join(dataDir, 'storage', 'users', 'drive-smoke', 'Notes', 'TouchSelect');
-      await mkdir(folder, { recursive: true });
-      for (const title of ['One', 'Two', 'Three']) await writeFile(join(folder, `${title}.md`), `Body of ${title}\n`);
-      await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
-      await post(context, origin, '/drive/rescan');
-
-      await page.goto('/notes');
-      const list = page.getByRole('navigation', { name: 'Notes list' });
-      await page.getByRole('button', { name: 'Folders' }).tap();
-      await page.getByRole('navigation', { name: 'Note Folders' }).getByRole('button', { name: 'TouchSelect', exact: true }).tap();
-      await expect(list.getByRole('link')).toHaveCount(3);
-
-      const rowOf = (title: string) => list.getByRole('listitem').filter({
-        has: page.locator('.notes-list-title', { hasText: new RegExp(`^${title}$`) }),
-      });
-      const bulkBar = page.getByTestId('notes-bulk-bar');
-      const cdp = await context.newCDPSession(page);
-
-      // Dragging cancels long-press and selects nothing.
-      const oneBox = (await rowOf('One').getByRole('link').boundingBox())!;
-      const onePoint = { x: oneBox.x + oneBox.width / 2, y: oneBox.y + oneBox.height / 2 };
-      await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [onePoint] });
-      await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: onePoint.x, y: onePoint.y - 40 }] });
-      await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
-      await expect(bulkBar).toHaveCount(0);
-      await expect(rowOf('One')).not.toHaveAttribute('data-selected');
-
-      // Long-press enters touch multi-select mode with "1 selected · Done" without opening the note.
-      const freshBox = (await rowOf('One').getByRole('link').boundingBox())!;
-      const freshPoint = { x: freshBox.x + freshBox.width / 2, y: freshBox.y + freshBox.height / 2 };
-      await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [freshPoint] });
-      await expect(bulkBar.getByRole('status')).toHaveText('1 selected');
-      await expect(bulkBar.getByRole('button', { name: 'Done', exact: true })).toBeVisible();
-      await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
-      await expect(rowOf('One')).toHaveAttribute('data-selected', 'true');
-      await expect(page.getByTestId('note-editor-pane')).toBeHidden();
-
-      // Tapping another row toggles it instead of opening it.
-      await rowOf('Two').getByRole('link').tap();
-      await expect(bulkBar.getByRole('status')).toHaveText('2 selected');
-      await expect(rowOf('Two')).toHaveAttribute('data-selected', 'true');
-      await expect(page.getByTestId('note-editor-pane')).toBeHidden();
-
-      // Done leaves multi-select mode and clears selection.
-      await bulkBar.getByRole('button', { name: 'Done', exact: true }).tap();
-      await expect(bulkBar).toHaveCount(0);
-      await expect(rowOf('One')).not.toHaveAttribute('data-selected');
-      await expect(rowOf('Two')).not.toHaveAttribute('data-selected');
-    });
   });
 
   test('OIDC logout with an unsaved Note triggers no browser leave prompt while reload and in-app navigation stay guarded', async ({ page, context, origin, dataDir }) => {

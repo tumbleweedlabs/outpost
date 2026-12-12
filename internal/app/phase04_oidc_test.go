@@ -102,9 +102,13 @@ type oidcTestFlow struct {
 	cookies []*http.Cookie
 }
 
+var sharedOIDCTestRSAKey = sync.OnceValues(func() (*rsa.PrivateKey, error) {
+	return rsa.GenerateKey(rand.Reader, 2048)
+})
+
 func newOIDCProvider(t *testing.T) *oidcFixture {
 	t.Helper()
-	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	key, err := sharedOIDCTestRSAKey()
 	if err != nil {
 		t.Fatal(err)
 	}

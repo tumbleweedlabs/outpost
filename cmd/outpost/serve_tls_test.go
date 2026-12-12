@@ -25,18 +25,13 @@ import (
 	"time"
 
 	"github.com/tumbleweedlabs/outpost/internal/auth"
+	"github.com/tumbleweedlabs/outpost/internal/db/dbtest"
 )
 
 func TestServeDirectTLS(t *testing.T) {
 	t.Parallel()
 
-	dir := t.TempDir()
-	binary := filepath.Join(dir, "outpost")
-	build := exec.CommandContext(t.Context(), "go", "build", "-o", binary, ".")
-	build.Env = append(os.Environ(), "CGO_ENABLED=0")
-	if output, err := build.CombinedOutput(); err != nil {
-		t.Fatalf("build Outpost: %v\n%s", err, output)
-	}
+	binary := sharedOutpostBinary(t)
 
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
@@ -154,6 +149,7 @@ type tlsSubprocess struct {
 func startDirectTLS(t *testing.T, binary string, cert []byte, key *ecdsa.PrivateKey, roots *x509.CertPool) *tlsSubprocess {
 	t.Helper()
 	dir := t.TempDir()
+	dbtest.SeedMigratedDB(t, dir)
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)

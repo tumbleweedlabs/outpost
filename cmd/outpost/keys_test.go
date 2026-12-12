@@ -14,6 +14,7 @@ import (
 	"github.com/tumbleweedlabs/outpost/internal/auth"
 	"github.com/tumbleweedlabs/outpost/internal/crypto"
 	"github.com/tumbleweedlabs/outpost/internal/db"
+	"github.com/tumbleweedlabs/outpost/internal/db/dbtest"
 )
 
 func TestResetUnreadableRecoversLoginAfterMasterKeyLoss(t *testing.T) {
@@ -21,10 +22,12 @@ func TestResetUnreadableRecoversLoginAfterMasterKeyLoss(t *testing.T) {
 	ctx := t.Context()
 	cli := newTestCLI(t)
 	dataDir := cli.DataDir
+	dbtest.SeedMigratedDB(t, dataDir)
 	env := map[string]string{"OUTPOST_DATA_DIR": dataDir, "OUTPOST_PUBLIC_URL": "http://127.0.0.1:8080"}
+	fastArgon := app.TestArgon2Params()
 	newInstance := func() *app.Instance {
 		t.Helper()
-		inst, err := app.New(app.Options{Env: env, LogSink: io.Discard})
+		inst, err := app.New(app.Options{Env: env, LogSink: io.Discard, Argon2Params: &fastArgon})
 		if err != nil {
 			t.Fatal(err)
 		}

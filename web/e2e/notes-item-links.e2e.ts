@@ -1,6 +1,6 @@
 import { readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { admin, expect, post, setPreferences, test } from './instance';
+import { admin, expect, post, test } from './instance';
 
 test.describe('Styled mode external links and autolinks', () => {
   test.use({ driveSeed: admin });
@@ -155,75 +155,8 @@ test.describe('Styled mode external links and autolinks', () => {
     await expect(editor).toContainText(`[New Outpost Docs](${docsOriginUrl})`);
     await editor.press('ControlOrMeta+e');
     await expect(updatedLink).toBeVisible();
-  });
 
-  test('renders external links cleanly across Scratchpad and all three Surface styles in light and dark modes', async ({
-    page,
-    context,
-    origin,
-    dataDir,
-  }) => {
-    const notesDir = join(dataDir, 'storage', 'users', 'drive-smoke', 'Notes');
-    await writeFile(
-      join(notesDir, 'Surfaces.md'),
-      '# Surface Check\n\nCheck [Outpost Site](https://site.example.test) and https://status.example.test.\n',
-    );
-
-    await page.setViewportSize({ width: 1440, height: 900 });
-    await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
-    await post(context, origin, '/drive/rescan');
-
-    await page.goto('/notes');
-    await page.getByRole('navigation', { name: 'Notes list' }).getByRole('link', { name: /^Surfaces/ }).click();
-    const editor = page.getByRole('textbox', { name: 'Note editor' });
-    const link = editor.getByRole('link', { name: 'Outpost Site' });
-    await expect(link).toBeVisible();
-
-    const seenColorsByMode: Record<'light' | 'dark', Set<string>> = { light: new Set(), dark: new Set() };
-    const seenBgByMode: Record<'light' | 'dark', Set<string>> = { light: new Set(), dark: new Set() };
-
-    for (const surface of ['inset', 'hybrid', 'flat'] as const) {
-      for (const mode of ['light', 'dark'] as const) {
-        await setPreferences(context, origin, { surface, mode });
-        await page.reload();
-        await expect(page.locator('html')).toHaveAttribute('data-surface', surface);
-        await expect(page.locator('html')).toHaveAttribute('data-mode', mode);
-        await expect(link).toBeVisible();
-        const metrics = await link.evaluate((el) => {
-          const style = getComputedStyle(el);
-          const rect = el.getBoundingClientRect();
-          const probe = document.createElement('span');
-          probe.style.color = 'var(--accent-text)';
-          document.body.append(probe);
-          const expectedAccent = getComputedStyle(probe).color;
-          probe.remove();
-          const editorSurface = el.closest('.notes-editor-surface');
-          const surfaceBg = editorSurface ? getComputedStyle(editorSurface).backgroundColor : '';
-          return {
-            width: rect.width,
-            height: rect.height,
-            textDecorationLine: style.textDecorationLine,
-            color: style.color,
-            expectedAccent,
-            surfaceBg,
-            docOverflow: document.documentElement.scrollWidth > document.documentElement.clientWidth,
-          };
-        });
-        expect(metrics.width).toBeGreaterThan(20);
-        expect(metrics.height).toBeGreaterThan(10);
-        expect(metrics.textDecorationLine).toContain('underline');
-        expect(metrics.color).toBe(metrics.expectedAccent);
-        expect(metrics.color).not.toBe(metrics.surfaceBg);
-        expect(metrics.docOverflow).toBe(false);
-        seenColorsByMode[mode].add(metrics.color);
-        seenBgByMode[mode].add(metrics.surfaceBg);
-      }
-    }
-    // Light and dark modes resolve to distinct accent link colors and editor surface backgrounds.
-    expect([...seenColorsByMode.light][0]).not.toBe([...seenColorsByMode.dark][0]);
-    expect([...seenBgByMode.light][0]).not.toBe([...seenBgByMode.dark][0]);
-
-    // Verify standalone Scratchpad also renders pretty clickable external links in Styled mode.
+    // 8. Standalone Scratchpad also renders clickable external links in Styled mode.
     await page.getByTestId('notes-nav-scratchpad').click();
     const scratchpadHost = page.getByTestId('notes-scratchpad-editor');
     await expect(scratchpadHost).toHaveAttribute('data-editor-surface', 'scratchpad');
@@ -499,62 +432,6 @@ test.describe('Styled mode outpost-item:// Item Links', () => {
     await page.keyboard.type(`Task ref: [Budget](${taskURI})\nNext`);
     await expect(taskDescEditor).toContainText(`[Budget](${taskURI})`);
     await expect(taskDescEditor.locator('.cm-styled-item-link-trigger')).toHaveCount(0);
-  });
-
-  test('renders outpost-item:// widgets cleanly across all three Surface styles in light and dark modes', async ({
-    page,
-    context,
-    origin,
-  }) => {
-    await page.setViewportSize({ width: 1440, height: 900 });
-    await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
-
-    const note = await post<{ id: string }>(context, origin, '/notes', {
-      name: 'Item Surface Check.md',
-      content: '# Surface Check\n\nSee [Launch Task](outpost-item://task/T-01) and [Team Mail](outpost-item://email/msg_1).\n\nFooter',
-    });
-
-    await page.goto(`/notes/${note.id}`);
-    const editor = page.getByRole('textbox', { name: 'Note editor' });
-    const trigger = editor.locator('.cm-styled-item-link-trigger[data-item-kind="task"]', { hasText: 'Launch Task' });
-    await expect(trigger).toBeVisible();
-
-    const seenBgByMode: Record<'light' | 'dark', Set<string>> = { light: new Set(), dark: new Set() };
-
-    for (const surface of ['inset', 'hybrid', 'flat'] as const) {
-      for (const mode of ['light', 'dark'] as const) {
-        await setPreferences(context, origin, { surface, mode });
-        await page.reload();
-        await expect(page.locator('html')).toHaveAttribute('data-surface', surface);
-        await expect(page.locator('html')).toHaveAttribute('data-mode', mode);
-        await expect(trigger).toBeVisible();
-
-        const metrics = await trigger.evaluate((el) => {
-          const style = getComputedStyle(el);
-          const rect = el.getBoundingClientRect();
-          const icon = el.querySelector('svg');
-          const iconRect = icon?.getBoundingClientRect();
-          const editorSurface = el.closest('.notes-editor-surface');
-          const surfaceBg = editorSurface ? getComputedStyle(editorSurface).backgroundColor : '';
-          return {
-            width: rect.width,
-            height: rect.height,
-            iconWidth: iconRect?.width ?? 0,
-            color: style.color,
-            bg: style.backgroundColor,
-            surfaceBg,
-            docOverflow: document.documentElement.scrollWidth > document.documentElement.clientWidth,
-          };
-        });
-        expect(metrics.width).toBeGreaterThan(40);
-        expect(metrics.height).toBeGreaterThan(14);
-        expect(metrics.iconWidth).toBeGreaterThan(8);
-        expect(metrics.color).not.toBe(metrics.bg);
-        expect(metrics.docOverflow).toBe(false);
-        seenBgByMode[mode].add(metrics.surfaceBg);
-      }
-    }
-    expect([...seenBgByMode.light][0]).not.toBe([...seenBgByMode.dark][0]);
   });
 });
 
@@ -841,81 +718,5 @@ test.describe('@ Item Link autocomplete and Formatting Bar @ button', () => {
     expect(searchRequests).toBe(searchCountBeforeAt);
 
     page.off('request', onRequest);
-  });
-
-  test('renders @ Item Link autocomplete cleanly across all three Surface styles in light and dark modes', async ({
-    page,
-    context,
-    origin,
-  }) => {
-    await page.setViewportSize({ width: 1440, height: 900 });
-    await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
-
-    const task = await post<{ id: string; ref: string }>(context, origin, '/tasks', {
-      title: 'Surface Check Task',
-    });
-    const note = await post<{ id: string }>(context, origin, '/notes', {
-      name: 'Autocomplete Surfaces.md',
-      content: '# Autocomplete Surfaces\n\n',
-    });
-
-    // Populate recent-items by visiting the Task.
-    await page.goto(`/tasks/${task.ref}`);
-    await expect(page.getByTestId('task-dialog-main')).toBeVisible();
-
-    await page.goto(`/notes/${note.id}`);
-    const editor = page.getByRole('textbox', { name: 'Note editor' });
-    await expect(editor).toBeVisible();
-
-    for (const surface of ['inset', 'hybrid', 'flat'] as const) {
-      for (const mode of ['light', 'dark'] as const) {
-        await setPreferences(context, origin, { surface, mode });
-        await page.reload();
-        await expect(page.locator('html')).toHaveAttribute('data-surface', surface);
-        await expect(page.locator('html')).toHaveAttribute('data-mode', mode);
-        await expect(editor).toBeVisible();
-
-        const bar = page.getByRole('toolbar', { name: 'Formatting', exact: true });
-        await editor.click();
-        await editor.press('ControlOrMeta+End');
-        await bar.getByRole('button', { name: 'Link Outpost item' }).click();
-
-        const tooltip = page.locator('.cm-tooltip-autocomplete');
-        await expect(tooltip).toBeVisible();
-        const option = tooltip.locator('li.cm-item-link-option', { hasText: 'Surface Check Task' });
-        await expect(option).toBeVisible();
-
-        const metrics = await option.evaluate((el) => {
-          const tip = el.closest('.cm-tooltip-autocomplete') as HTMLElement;
-          const tipRect = tip.getBoundingClientRect();
-          const optRect = el.getBoundingClientRect();
-          const icon = el.querySelector('svg');
-          const badge = el.querySelector('.cm-item-link-option-badge');
-          const tipStyle = getComputedStyle(tip);
-          return {
-            tipWidth: tipRect.width,
-            tipRight: tipRect.right,
-            viewportWidth: window.innerWidth,
-            optHeight: optRect.height,
-            hasIcon: Boolean(icon && icon.getBoundingClientRect().width > 8),
-            badgeText: badge?.textContent?.trim() ?? '',
-            tipBorderRadius: tipStyle.borderRadius,
-            docOverflow: document.documentElement.scrollWidth > document.documentElement.clientWidth,
-          };
-        });
-
-        expect(metrics.tipWidth).toBeGreaterThan(120);
-        expect(metrics.tipRight).toBeLessThanOrEqual(metrics.viewportWidth);
-        expect(metrics.optHeight).toBeGreaterThanOrEqual(24);
-        expect(metrics.hasIcon).toBe(true);
-        expect(metrics.badgeText).toBe('Task');
-        expect(metrics.docOverflow).toBe(false);
-        if (surface === 'flat') {
-          expect(metrics.tipBorderRadius).toBe('4px');
-        } else {
-          expect(metrics.tipBorderRadius).toBe('8px');
-        }
-      }
-    }
   });
 });

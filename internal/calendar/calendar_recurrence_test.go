@@ -13,7 +13,7 @@ import (
 
 func TestCalendarRecurringSeriesHTTP(t *testing.T) {
 	t.Parallel()
-	f := newCalendarFixture(t)
+	f := newSingleUserCalendarFixture(t)
 	cal := createCalendarHTTP(t, f)
 	event := createCalendarEventHTTP(t, f, map[string]any{
 		"calendar_id": cal.ID, "summary": "Night shift", "start": "2027-03-12T02:30",
@@ -72,7 +72,7 @@ func TestCalendarRecurringSeriesHTTP(t *testing.T) {
 
 func TestCalendarRecurrenceTimingEditsHTTP(t *testing.T) {
 	t.Parallel()
-	f := newCalendarFixture(t)
+	f := newSingleUserCalendarFixture(t)
 	cal := createCalendarHTTP(t, f)
 	for _, tc := range []struct {
 		name string
@@ -105,7 +105,7 @@ func TestCalendarRecurrenceTimingEditsHTTP(t *testing.T) {
 
 func TestCalendarImportedDateOnlyRecurrenceBoundsHTTP(t *testing.T) {
 	t.Parallel()
-	f := newCalendarFixture(t)
+	f := newSingleUserCalendarFixture(t)
 	cal := createCalendarHTTP(t, f)
 	raw := strings.Join([]string{
 		"BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//Test//EN", "BEGIN:VEVENT",
@@ -205,7 +205,7 @@ func TestCalendarImportedSeriesHTTP(t *testing.T) {
 
 func TestCalendarRecurringTimezoneHTTP(t *testing.T) {
 	t.Parallel()
-	f := newCalendarFixture(t)
+	f := newSingleUserCalendarFixture(t)
 	cal := createCalendarHTTP(t, f)
 	event := createCalendarEventHTTP(t, f, map[string]any{
 		"calendar_id": cal.ID, "summary": "Friday call", "start": "2027-03-12T09:00",
@@ -244,7 +244,7 @@ func TestCalendarRecurringTimezoneHTTP(t *testing.T) {
 
 func TestCalendarRecurrencePresetsHTTP(t *testing.T) {
 	t.Parallel()
-	f := newCalendarFixture(t)
+	f := newSingleUserCalendarFixture(t)
 	cal := createCalendarHTTP(t, f)
 	for _, tc := range []struct {
 		name, start, from, to string

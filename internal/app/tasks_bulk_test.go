@@ -14,7 +14,7 @@ import (
 
 func TestTasksBulkMovePriorityDueDateAndIdempotency(t *testing.T) {
 	t.Parallel()
-	f := newIsolationFixture(t, testutil.WithStartTime(time.Date(2026, 12, 6, 14, 0, 0, 0, time.UTC)))
+	f := newSingleUserFixture(t, testutil.WithStartTime(time.Date(2026, 12, 6, 14, 0, 0, 0, time.UTC)))
 
 	cols := listTaskColumnsHTTP(t, f, f.aliceCookie)
 	inboxID, todoID, doneID := cols[0].ID, cols[1].ID, cols[3].ID
@@ -210,7 +210,7 @@ func TestTasksBulkMovePriorityDueDateAndIdempotency(t *testing.T) {
 
 func TestTasksBulkValidationAndAtomicity(t *testing.T) {
 	t.Parallel()
-	f := newIsolationFixture(t)
+	f := newSingleUserFixture(t)
 	cols := listTaskColumnsHTTP(t, f, f.aliceCookie)
 	inboxID, todoID := cols[0].ID, cols[1].ID
 

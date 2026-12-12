@@ -9,11 +9,12 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"strings"
 	"sync"
 	"syscall"
 	"testing"
+
+	"github.com/tumbleweedlabs/outpost/internal/db/dbtest"
 )
 
 type serveLogLine struct {
@@ -44,6 +45,11 @@ func startServeProcess(t *testing.T, binary string, extraEnv []string) (
 	waitExit func() (error, string),
 ) {
 	t.Helper()
+	for _, entry := range extraEnv {
+		if dir, ok := strings.CutPrefix(entry, "OUTPOST_DATA_DIR="); ok && dir != "" {
+			dbtest.SeedMigratedDB(t, dir)
+		}
+	}
 	cmd = exec.CommandContext(t.Context(), binary, "serve")
 	cmd.Env = append(os.Environ(), extraEnv...)
 
@@ -105,13 +111,7 @@ func startServeProcess(t *testing.T, binary string, extraEnv []string) (
 func TestServePrometheusMetricsListener(t *testing.T) {
 	t.Parallel()
 
-	binDir := t.TempDir()
-	binary := filepath.Join(binDir, "outpost")
-	build := exec.CommandContext(t.Context(), "go", "build", "-o", binary, ".")
-	build.Env = append(os.Environ(), "CGO_ENABLED=0")
-	if output, err := build.CombinedOutput(); err != nil {
-		t.Fatalf("build outpost: %v\n%s", err, output)
-	}
+	binary := sharedOutpostBinary(t)
 
 	t.Run("opens dedicated listener on free port and shuts down cleanly on SIGTERM", func(t *testing.T) {
 		t.Parallel()

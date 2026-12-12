@@ -8,6 +8,8 @@ import {
 } from './instance';
 import type { Locator, Page } from '@playwright/test';
 
+test.use({ preSeedAdmin: true });
+
 async function ruleNames(section: Locator): Promise<string[]> {
   return section.locator('[data-testid="mail-rule-item"] .mail-rule-name').allTextContents();
 }

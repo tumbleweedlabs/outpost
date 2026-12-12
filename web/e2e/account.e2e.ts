@@ -170,9 +170,8 @@ test('/login requests no Workspace or Pillar chunks', async ({ page, context, or
     assetRequests.filter((path) => path.endsWith('.css') && !/^\/assets\/(index|controls|icon-button|key-chips)-[^/]+\.css$/.test(path)),
     'Unauthenticated /login must not fetch Pillar, Settings, or Admin stylesheets',
   ).toEqual([]);
-});
 
-test('production binary does not serve Vite build manifests', async ({ context, origin }) => {
+  // Production binary must not serve Vite build manifests.
   for (const path of ['/.vite/manifest.json', '/.vite/bundle-modules.json']) {
     const response = await context.request.get(origin + path);
     const contentType = response.headers()['content-type'] ?? '';

@@ -390,13 +390,17 @@ func TestCalDAVBirthdaysEndToEndHTTP(t *testing.T) {
 	}
 }
 
-func TestCalDAVBirthdaysForwardUpgradeHTTP(t *testing.T) {
+func TestCalDAVVirtualForwardUpgradeHTTP(t *testing.T) {
 	t.Parallel()
 	previous := testutil.MigrationsBefore(t, "virtual_dav")
 	dir := t.TempDir()
-	old := newDAVFixture(t, testutil.WithDataDir(dir), testutil.WithMigrationsFS(previous))
+	old := apiclient.NewSingleUserFixture(t, testutil.WithDataDir(dir), testutil.WithMigrationsFS(previous))
 	book := createAddressBookFor(t, old, old.AliceCookie, "Upgrade Book")
 	contactID, _, _ := createBirthdayContactHTTP(t, old.TI, old.AliceCookie, book.ID, "PreUpgrade", "1985-11-20")
+	task := createTaskForDAVHTTP(t, old.TI, old.AliceCookie, map[string]any{
+		"title":    "Pre-upgrade task",
+		"due_date": "2027-07-04",
+	})
 	cred, _ := createAppPassword(t, old, old.AliceCookie, "Upgrade DAV", "")
 	setup := readDAVSetup(t, old.TI, old.AliceCookie)
 	principal, err := url.Parse(setup.ServerURL)
@@ -409,20 +413,27 @@ func TestCalDAVBirthdaysForwardUpgradeHTTP(t *testing.T) {
 
 	upgraded := testutil.NewTestInstance(t, testutil.WithDataDir(dir))
 	client := davFixtureClient{upgraded, setup.Username, cred.Password, principal.Path + "calendars/"}
-	birthdaysPath := client.home + virtualdav.SlugBirthdays + "/"
-	href := birthdaysPath + contactID + ".ics"
 
-	got := client.sync(t, birthdaysPath, "", "")
-	if len(got.Responses) != 1 || got.Responses[0].Href != href {
+	birthdaysPath := client.home + virtualdav.SlugBirthdays + "/"
+	bdayHref := birthdaysPath + contactID + ".ics"
+	if got := client.sync(t, birthdaysPath, "", ""); len(got.Responses) != 1 || got.Responses[0].Href != bdayHref {
 		t.Fatalf("upgraded DB did not backfill pre-existing birthday into _birthdays sync: %+v", got)
 	}
-	_, raw := client.call(t, http.MethodGet, href, "", nil, http.StatusOK)
-	assertContains(t, raw, "UID:outpost-birthday-"+contactID+"@outpost.local", "DTSTART;VALUE=DATE:19851120", "SUMMARY:PreUpgrade’s birthday")
+	_, bdayRaw := client.call(t, http.MethodGet, bdayHref, "", nil, http.StatusOK)
+	assertContains(t, bdayRaw, "UID:outpost-birthday-"+contactID+"@outpost.local", "DTSTART;VALUE=DATE:19851120", "SUMMARY:PreUpgrade’s birthday")
+
+	tasksPath := client.home + virtualdav.SlugTasks + "/"
+	taskHref := tasksPath + task.ID + ".ics"
+	if got := client.sync(t, tasksPath, "", ""); len(got.Responses) != 1 || got.Responses[0].Href != taskHref {
+		t.Fatalf("upgraded DB did not backfill pre-existing task into _tasks sync: %+v", got)
+	}
+	_, taskRaw := client.call(t, http.MethodGet, taskHref, "", nil, http.StatusOK)
+	assertContains(t, taskRaw, "UID:outpost-task-"+task.ID+"@outpost.local", "DTSTART;VALUE=DATE:20270704", "SUMMARY:Pre-upgrade task")
 }
 
 func TestCalDAVBirthdaysWebDAVIfHeaderHTTP(t *testing.T) {
 	t.Parallel()
-	f := newDAVFixture(t)
+	f := newSingleUserDAVFixture(t)
 	alice := newDAVFixtureClientFor(t, f, f.AliceCookie, "")
 	book := createAddressBookFor(t, f, f.AliceCookie, "Friends")
 	adaID, _, _ := createBirthdayContactHTTP(t, f.TI, f.AliceCookie, book.ID, "Ada", "1996-03-14")
@@ -453,7 +464,7 @@ func TestCalDAVBirthdaysWebDAVIfHeaderHTTP(t *testing.T) {
 
 func TestCalDAVBirthdaysPagedInitialSyncSkipsStaleRowWithoutDataLossHTTP(t *testing.T) {
 	t.Parallel()
-	f := newDAVFixture(t)
+	f := newSingleUserDAVFixture(t)
 	alice := newDAVFixtureClientFor(t, f, f.AliceCookie, "")
 	book := createAddressBookFor(t, f, f.AliceCookie, "Paged")
 	c1, _, _ := createBirthdayContactHTTP(t, f.TI, f.AliceCookie, book.ID, "First", "1991-01-01")
@@ -879,36 +890,4 @@ func TestCalDAVTasksEndToEndHTTP(t *testing.T) {
 	if got := readDAVMultistatus(t, bobMG); len(got.Responses) != 1 || got.Responses[0].Status != "HTTP/1.1 404 Not Found" || strings.Contains(bobMG, "Publish blog post") {
 		t.Fatalf("Bob multiget leaked Alice's task: %s", bobMG)
 	}
-}
-
-func TestCalDAVTasksForwardUpgradeHTTP(t *testing.T) {
-	t.Parallel()
-	previous := testutil.MigrationsBefore(t, "virtual_dav")
-	dir := t.TempDir()
-	old := newDAVFixture(t, testutil.WithDataDir(dir), testutil.WithMigrationsFS(previous))
-	task := createTaskForDAVHTTP(t, old.TI, old.AliceCookie, map[string]any{
-		"title":    "Pre-upgrade task",
-		"due_date": "2027-07-04",
-	})
-	cred, _ := createAppPassword(t, old, old.AliceCookie, "Upgrade Tasks DAV", "")
-	setup := readDAVSetup(t, old.TI, old.AliceCookie)
-	principal, err := url.Parse(setup.ServerURL)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := old.TI.Instance.Close(); err != nil {
-		t.Fatal(err)
-	}
-
-	upgraded := testutil.NewTestInstance(t, testutil.WithDataDir(dir))
-	client := davFixtureClient{upgraded, setup.Username, cred.Password, principal.Path + "calendars/"}
-	tasksPath := client.home + virtualdav.SlugTasks + "/"
-	href := tasksPath + task.ID + ".ics"
-
-	got := client.sync(t, tasksPath, "", "")
-	if len(got.Responses) != 1 || got.Responses[0].Href != href {
-		t.Fatalf("upgraded DB did not backfill pre-existing task into _tasks sync: %+v", got)
-	}
-	_, raw := client.call(t, http.MethodGet, href, "", nil, http.StatusOK)
-	assertContains(t, raw, "UID:outpost-task-"+task.ID+"@outpost.local", "DTSTART;VALUE=DATE:20270704", "SUMMARY:Pre-upgrade task")
 }

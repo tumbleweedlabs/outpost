@@ -20,7 +20,7 @@ import (
 
 func TestDriveTrashSelectionAndCollisionSafeRestore(t *testing.T) {
 	t.Parallel()
-	f := newDriveFixture(t)
+	f := newSingleUserDriveFixture(t)
 	createOrdinaryDriveFolders(t, f)
 	root := f.TI.WorkspaceStoragePath(t, f.Alice.WorkspaceID)
 	files := driveItemNamed(t, listDrive(t, f.TI, f.AliceCookie, "").Items, "Files")
@@ -171,7 +171,7 @@ func TestDriveTrashSelectionAndCollisionSafeRestore(t *testing.T) {
 
 func TestDriveTrashListsOnlyItemsFromAFolder(t *testing.T) {
 	t.Parallel()
-	f := newDriveFixture(t)
+	f := newSingleUserDriveFixture(t)
 	createOrdinaryDriveFolders(t, f)
 	top := listDrive(t, f.TI, f.AliceCookie, "").Items
 	notes := driveItemNamed(t, top, "Notes")
@@ -296,7 +296,7 @@ func TestDriveTrashWorkspaceAndBearerIsolation(t *testing.T) {
 func TestDriveTrashExpiresAndPurgesAfterRestart(t *testing.T) {
 	t.Parallel()
 	env := testutil.WithEnv(map[string]string{"OUTPOST_DRIVE_TRASH_RETENTION_DAYS": "1"})
-	f := newDriveFixture(t, env)
+	f := newSingleUserDriveFixture(t, env)
 	root := f.TI.WorkspaceStoragePath(t, f.Alice.WorkspaceID)
 	before := apiclient.LatestWorkspaceChange(t, f.TI, f.Alice.WorkspaceID)
 	item := seedDownloadFile(t, f, "Expired.txt", "past its deadline")
@@ -323,7 +323,7 @@ func TestDriveTrashExpiresAndPurgesAfterRestart(t *testing.T) {
 
 func TestDriveTrashReplaysInterruptedRenames(t *testing.T) {
 	t.Parallel()
-	f := newDriveFixture(t)
+	f := newSingleUserDriveFixture(t)
 	root := f.TI.WorkspaceStoragePath(t, f.Alice.WorkspaceID)
 	file := seedDownloadFile(t, f, "Interrupted.txt", "recover after a crash")
 	start := f.TI.Clock.Now()
@@ -406,7 +406,7 @@ func TestDriveTrashReplaysInterruptedRenames(t *testing.T) {
 
 func TestDriveTrashCanRetryAfterIndexRollback(t *testing.T) {
 	t.Parallel()
-	f := newDriveFixture(t)
+	f := newSingleUserDriveFixture(t)
 	root := f.TI.WorkspaceStoragePath(t, f.Alice.WorkspaceID)
 	item := seedDownloadFile(t, f, "Retry.txt", "retry these bytes")
 	original, stash := filepath.Join(root, item.Name), filepath.Join(root, ".trash", item.ID)
@@ -447,7 +447,7 @@ func TestDriveTrashCanRetryAfterIndexRollback(t *testing.T) {
 
 func TestDriveTrashRetiresAnExternallyReplacedEntry(t *testing.T) {
 	t.Parallel()
-	f := newDriveFixture(t)
+	f := newSingleUserDriveFixture(t)
 	root := f.TI.WorkspaceStoragePath(t, f.Alice.WorkspaceID)
 	item := seedDownloadFile(t, f, "External.txt", "original bytes")
 	trashDriveSelection(t, f, item.ID)

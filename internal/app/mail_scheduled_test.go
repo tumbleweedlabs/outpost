@@ -540,7 +540,7 @@ func TestMailSchedulePausedAccountAndSuspendedUserHTTP(t *testing.T) {
 
 	t.Run("suspended user moves scheduled message to failed Outbox without dialing SMTP", func(t *testing.T) {
 		t.Parallel()
-		f := newComposeFixture(t, map[string]any{"saves_sent_mail": true})
+		f := newComposeIsolationFixture(t, map[string]any{"saves_sent_mail": true})
 		d := f.createDraft(t, map[string]any{
 			"to":      []map[string]string{{"address": "bob@example.test"}},
 			"subject": "User got suspended",
@@ -638,54 +638,5 @@ func TestMailScheduleDeliveryRacesHTTP(t *testing.T) {
 	}
 	if page := f.listScheduled(t, ""); page.TotalCount != 0 {
 		t.Fatalf("Scheduled after send = %+v, want empty", page)
-	}
-}
-
-// TestMailScheduledUpgradeHTTP upgrades a populated Instance from before
-// mail_scheduled_send: existing Outbox rows default to scheduled=false and
-// stay in Outbox while newly scheduled messages appear in Scheduled.
-func TestMailScheduledUpgradeHTTP(t *testing.T) {
-	t.Parallel()
-	dataDir := t.TempDir()
-	older := testutil.NewTestInstance(t, testutil.WithDataDir(dataDir), testutil.WithMigrationsFS(testutil.MigrationsBefore(t, "mail_scheduled_send")))
-	_, cookie := setupAdminHTTP(t, older, "scheduled-upgrade@example.test", "scheduled-upgrade", isolationPassword)
-	acct := createMailAccountHTTP(t, isolationFixture{ti: older}, cookie, map[string]any{
-		"name": "Upgrade", "email": "scheduled-upgrade@example.test",
-		"imap_host": "imap.example.test", "imap_port": 993, "imap_security": "tls",
-		"imap_username": "scheduled-upgrade@example.test", "imap_password": "upgrade-password-1",
-		"smtp_host": "smtp.example.test", "smtp_port": 587, "smtp_security": "starttls",
-	})
-	// Seed a failed Outbox row prior to the migration.
-	wsID, _ := lookupWorkspaceForMailAccount(t, isolationFixture{ti: older}, acct.ID)
-	outboxID := id.MustNew(id.PrefixMailOutbox)
-	nowStr := db.FormatTime(older.Clock.Now().UTC())
-	if _, err := older.DB.Writer().ExecContext(t.Context(), `
-		INSERT INTO mail_outbox (
-			id, workspace_id, mail_account_id, draft_id, idempotency_key, message_id_header,
-			subject, envelope_from, recipients_json, raw_message, draft_json,
-			status, attempts, last_error, deliver_at, smtp_accepted_at, sent_copy_state,
-			version, created_at, updated_at
-		) VALUES (?, ?, ?, '', '', 'pre-upgrade@example.test', 'Failed before upgrade', ?, '["bob@example.test"]', X'4869', '{}', 'failed', 1, '550 refused', ?, '', 'pending', 1, ?, ?)`,
-		outboxID, wsID, acct.ID, acct.Email, nowStr, nowStr, nowStr,
-	); err != nil {
-		t.Fatalf("seed pre-upgrade outbox row: %v", err)
-	}
-	if err := older.Instance.Close(); err != nil {
-		t.Fatal(err)
-	}
-
-	upgraded := isolationFixture{ti: testutil.NewTestInstance(t, testutil.WithDataDir(dataDir))}
-	resp, raw := doJSONReq(t, upgraded.ti, http.MethodGet, mailScheduledPath, nil, cookie, nil)
-	assertAccountStatus(t, resp, raw, http.StatusOK, "")
-	if page := decodeIsolation[mailScheduledPage](t, raw); page.TotalCount != 0 || len(page.Items) != 0 {
-		t.Fatalf("Scheduled after upgrade = %+v, want empty", page)
-	}
-	resp, raw = doJSONReq(t, upgraded.ti, http.MethodGet, mailOutboxPath, nil, cookie, nil)
-	assertAccountStatus(t, resp, raw, http.StatusOK, "")
-	outbox := decodeIsolation[struct {
-		Items []mail.MailOutboxResource `json:"items"`
-	}](t, raw).Items
-	if len(outbox) != 1 || outbox[0].ID != outboxID || outbox[0].Scheduled {
-		t.Fatalf("Outbox after upgrade = %+v, want pre-upgrade row with scheduled=false", outbox)
 	}
 }

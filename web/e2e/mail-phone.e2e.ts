@@ -1,6 +1,8 @@
 import type { Page } from '@playwright/test';
 import { admin, connectLocalBridgeMailAccount, expect, hoursAgo, post, searchIn, setPreferences, test, type FakeMailServer } from './instance';
 
+test.use({ preSeedAdmin: true });
+
 // Mail on a phone: one screen at a time, a bar of actions along the bottom of
 // a message, and touch gestures on the list.
 test.use({ viewport: { width: 390, height: 844 }, hasTouch: true });

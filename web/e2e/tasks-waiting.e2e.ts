@@ -1,5 +1,7 @@
 import { admin, expect, post, test } from './instance';
 
+test.use({ preSeedAdmin: true });
+
 async function createContact(
   context: Parameters<typeof post>[0],
   origin: string,

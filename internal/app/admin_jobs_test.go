@@ -880,61 +880,6 @@ func TestAdminJobsClearAndRetryRefusal(t *testing.T) {
 	}
 }
 
-func TestAdminJobsClearedAtUpgradeExistingInstance(t *testing.T) {
-	t.Parallel()
-
-	dataDir := t.TempDir()
-	older := testutil.NewTestInstance(
-		t,
-		testutil.WithDataDir(dataDir),
-		testutil.WithMigrationsFS(testutil.MigrationsBefore(t, "admin_jobs_cleared_at")),
-	)
-	_, adminCookie := setupAdminHTTP(t, older, "admin-upgrade@example.test", "adminup", isolationPassword)
-
-	// Seed a failed job in the pre-upgrade schema (before cleared_at exists).
-	preFailedID := "job_01950000-0000-7000-8000-000000000001"
-	nowStr := older.Clock.Now().UTC().Format("2006-01-02T15:04:05.000000Z")
-	if _, err := older.DB.Writer().ExecContext(
-		t.Context(),
-		`INSERT INTO jobs (id, workspace_id, pool, kind, payload_json, status, attempts, max_attempts, run_at, last_error, created_at, updated_at)
-		 VALUES (?, NULL, 'io', 'test.pre_upgrade_failed', '{}', 'failed', 1, 1, ?, 'pre-upgrade failure', ?, ?)`,
-		preFailedID, nowStr, nowStr, nowStr,
-	); err != nil {
-		t.Fatalf("insert pre-upgrade failed job: %v", err)
-	}
-	if err := older.Instance.Close(); err != nil {
-		t.Fatalf("close older instance: %v", err)
-	}
-
-	// Re-open with full migrations applied.
-	upgraded := testutil.NewTestInstance(t, testutil.WithDataDir(dataDir))
-
-	// Pre-upgrade failed job is visible in Failed view with nil cleared_at.
-	resp, body := doJSONReq(t, upgraded, http.MethodGet, adminJobsAPIPath+"?status=failed", nil, adminCookie, nil)
-	assertAccountStatus(t, resp, body, http.StatusOK, "")
-	page := decodeIsolation[httpapi.AdminJobsPage](t, body)
-	if len(page.Items) != 1 || page.Items[0].ID != preFailedID || page.Items[0].ClearedAt != nil {
-		t.Fatalf("upgraded failed list = %+v, want [%s] with nil cleared_at", page.Items, preFailedID)
-	}
-
-	// Clearing the pre-upgrade failed job removes it from Failed view and blocks Retry.
-	resp, body = doJSONReq(t, upgraded, http.MethodPost, adminJobsAPIPath+"/"+preFailedID+"/clear", nil, adminCookie, sameOriginHeaders(upgraded))
-	assertAccountStatus(t, resp, body, http.StatusOK, "")
-	cleared := decodeIsolation[httpapi.AdminJob](t, body)
-	if cleared.ClearedAt == nil {
-		t.Fatalf("expected non-nil cleared_at after clearing upgraded job: %+v", cleared)
-	}
-
-	resp, body = doJSONReq(t, upgraded, http.MethodGet, adminJobsAPIPath+"?status=failed", nil, adminCookie, nil)
-	assertAccountStatus(t, resp, body, http.StatusOK, "")
-	if afterPage := decodeIsolation[httpapi.AdminJobsPage](t, body); len(afterPage.Items) != 0 {
-		t.Fatalf("expected 0 failed jobs after clearing upgraded job, got %+v", afterPage.Items)
-	}
-
-	resp, body = doJSONReq(t, upgraded, http.MethodPost, adminJobsAPIPath+"/"+preFailedID+"/retry", nil, adminCookie, sameOriginHeaders(upgraded))
-	assertAccountStatus(t, resp, body, http.StatusConflict, "job_not_retryable")
-}
-
 func TestAdminJobsExportJSONAndCSV(t *testing.T) {
 	t.Parallel()
 

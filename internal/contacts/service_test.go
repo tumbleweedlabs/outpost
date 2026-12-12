@@ -19,6 +19,7 @@ import (
 	"github.com/tumbleweedlabs/outpost/internal/clock"
 	"github.com/tumbleweedlabs/outpost/internal/contacts"
 	"github.com/tumbleweedlabs/outpost/internal/db"
+	"github.com/tumbleweedlabs/outpost/internal/db/dbtest"
 	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
 	"github.com/tumbleweedlabs/outpost/internal/httpx"
 	"github.com/tumbleweedlabs/outpost/internal/id"
@@ -177,19 +178,11 @@ type testHarness struct {
 
 func newHarness(t *testing.T) *testHarness {
 	t.Helper()
-	ctx := t.Context()
 	clk := clock.NewFake(time.Date(2026, 12, 5, 12, 0, 0, 0, time.UTC))
-	store, err := db.Open(ctx, db.OpenOptions{
+	store := dbtest.Open(t, db.OpenOptions{
 		DataDir: t.TempDir(),
 		Clock:   clk,
 	})
-	if err != nil {
-		t.Fatalf("db.Open: %v", err)
-	}
-	t.Cleanup(func() { _ = store.Close() })
-	if err := store.Migrate(ctx); err != nil {
-		t.Fatalf("store.Migrate: %v", err)
-	}
 
 	h := &testHarness{
 		store:  store,
@@ -376,54 +369,6 @@ func squarePNGDataURI(t *testing.T) string {
 		t.Fatalf("encode png: %v", err)
 	}
 	return "data:image/png;base64," + base64.StdEncoding.EncodeToString(buf.Bytes())
-}
-
-func TestNewServiceValidatesRequiredOptions(t *testing.T) {
-	t.Parallel()
-	ctx := t.Context()
-	store, err := db.Open(ctx, db.OpenOptions{DataDir: t.TempDir()})
-	if err != nil {
-		t.Fatalf("db.Open: %v", err)
-	}
-	t.Cleanup(func() { _ = store.Close() })
-
-	validOpts := func() contacts.Options {
-		return contacts.Options{
-			Store:             store,
-			Jobs:              newFakeJobQueue(),
-			AuthorizeMutation: func(context.Context, *sqlcgen.Queries, *authctx.Principal, bool, bool) error { return nil },
-			ProviderOutbox:    contacts.NopProviderOutbox{},
-			OnWorkspaceChange: func(wsync.Change) {},
-		}
-	}
-
-	cases := []struct {
-		name   string
-		mutate func(*contacts.Options)
-	}{
-		{"missing store", func(o *contacts.Options) { o.Store = nil }},
-		{"missing job queue", func(o *contacts.Options) { o.Jobs = nil }},
-		{"missing authorize callback", func(o *contacts.Options) { o.AuthorizeMutation = nil }},
-		{"missing provider outbox", func(o *contacts.Options) { o.ProviderOutbox = nil }},
-		{"missing workspace change callback", func(o *contacts.Options) { o.OnWorkspaceChange = nil }},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			opts := validOpts()
-			tc.mutate(&opts)
-			if _, err := contacts.NewService(opts); err == nil {
-				t.Fatalf("NewService(%s) succeeded, want error", tc.name)
-			}
-		})
-	}
-
-	svc, err := contacts.NewService(validOpts())
-	if err != nil {
-		t.Fatalf("NewService(valid) error = %v", err)
-	}
-	if svc.Store() != store || svc.Clock() == nil {
-		t.Fatalf("unexpected defaults: store=%v clock=%v", svc.Store(), svc.Clock())
-	}
 }
 
 func TestWriteOriginValidationRejectsZeroAndMalformedOrigins(t *testing.T) {

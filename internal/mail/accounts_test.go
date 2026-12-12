@@ -22,6 +22,7 @@ import (
 	"github.com/tumbleweedlabs/outpost/internal/clock"
 	"github.com/tumbleweedlabs/outpost/internal/crypto"
 	"github.com/tumbleweedlabs/outpost/internal/db"
+	"github.com/tumbleweedlabs/outpost/internal/db/dbtest"
 	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
 	"github.com/tumbleweedlabs/outpost/internal/id"
 	"github.com/tumbleweedlabs/outpost/internal/mail"
@@ -32,14 +33,7 @@ import (
 func newTestMailService(t *testing.T, fake *fakemail.Server, trustCert bool) (*mail.Service, *db.Store, *crypto.Service, string, string) {
 	t.Helper()
 	dir := t.TempDir()
-	store, err := db.Open(t.Context(), db.OpenOptions{DataDir: dir})
-	if err != nil {
-		t.Fatalf("db.Open: %v", err)
-	}
-	t.Cleanup(func() { _ = store.Close() })
-	if err := store.Migrate(t.Context()); err != nil {
-		t.Fatalf("store.Migrate: %v", err)
-	}
+	store := dbtest.Open(t, db.OpenOptions{DataDir: dir})
 
 	ring, err := crypto.LoadKeyRing("", "", dir)
 	if err != nil {

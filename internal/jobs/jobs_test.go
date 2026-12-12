@@ -13,6 +13,7 @@ import (
 	"github.com/tumbleweedlabs/outpost/internal/clock"
 	"github.com/tumbleweedlabs/outpost/internal/config"
 	"github.com/tumbleweedlabs/outpost/internal/db"
+	"github.com/tumbleweedlabs/outpost/internal/db/dbtest"
 	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
 	"github.com/tumbleweedlabs/outpost/internal/id"
 	"github.com/tumbleweedlabs/outpost/internal/jobs"
@@ -21,19 +22,10 @@ import (
 
 func openJobsStore(t *testing.T, dataDir string, clk clock.Clock) *db.Store {
 	t.Helper()
-	ctx := context.Background()
-	store, err := db.Open(ctx, db.OpenOptions{
+	return dbtest.Open(t, db.OpenOptions{
 		DataDir: dataDir,
 		Clock:   clk,
 	})
-	if err != nil {
-		t.Fatalf("db.Open: %v", err)
-	}
-	if err := store.Migrate(ctx); err != nil {
-		_ = store.Close()
-		t.Fatalf("db.Migrate: %v", err)
-	}
-	return store
 }
 
 func waitForSignal(t *testing.T, ch <-chan struct{}, desc string) {

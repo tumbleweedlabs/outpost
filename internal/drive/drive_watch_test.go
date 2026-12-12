@@ -103,7 +103,7 @@ func TestDriveFollowsExternalMovesAndReplaysAfterRestart(t *testing.T) {
 
 func TestDriveWatchSuppressesCommittedMutationAndCapturesLaterEdit(t *testing.T) {
 	t.Parallel()
-	f := newDriveFixture(t)
+	f := newSingleUserDriveFixture(t)
 	root := f.TI.WorkspaceStoragePath(t, f.Alice.WorkspaceID)
 	checked := waitDriveWatch(t, f.TI, f.AliceCookie, "watch", "ready", time.Time{})
 	before := apiclient.LatestWorkspaceChange(t, f.TI, f.Alice.WorkspaceID)

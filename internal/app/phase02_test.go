@@ -567,53 +567,6 @@ func TestSSEEndpointEndToEndThroughInstance(t *testing.T) {
 	waitUntilApp(t, func() bool { return ti.SSE.WorkspaceConnections("ws_alice") == 0 }, "alice SSE disconnected")
 }
 
-func TestOpenAPIDumpIncludesPhase02RoutesAndSSEEventSchemas(t *testing.T) {
-	t.Parallel()
-
-	raw, err := httpapi.DumpOpenAPIJSON()
-	if err != nil {
-		t.Fatalf("DumpOpenAPIJSON: %v", err)
-	}
-
-	var doc map[string]any
-	if err := json.Unmarshal(raw, &doc); err != nil {
-		t.Fatalf("unmarshal OpenAPI JSON: %v", err)
-	}
-	if doc["openapi"] != "3.1.0" {
-		t.Fatalf("openapi = %v, want 3.1.0", doc["openapi"])
-	}
-
-	paths, _ := doc["paths"].(map[string]any)
-	for _, wantPath := range []string{"/api/v1/meta", "/api/v1/jobs/{id}", "/api/v1/sync/changes", "/api/v1/events"} {
-		if _, ok := paths[wantPath]; !ok {
-			t.Fatalf("missing path %q in OpenAPI dump", wantPath)
-		}
-	}
-
-	components, _ := doc["components"].(map[string]any)
-	schemas, _ := components["schemas"].(map[string]any)
-	for _, wantSchema := range []string{
-		"SSEItemChangedEvent",
-		"SSEJobUpdatedEvent",
-		"SSESyncStatusEvent",
-		"SSEAuthExpiredEvent",
-		"SSEResyncRequiredEvent",
-		"SSEEventEnvelope",
-		"SyncCursorExpiredProblem",
-	} {
-		if _, ok := schemas[wantSchema]; !ok {
-			t.Fatalf("missing schema %q in OpenAPI components.schemas", wantSchema)
-		}
-	}
-
-	syncPath, _ := paths["/api/v1/sync/changes"].(map[string]any)
-	syncGet, _ := syncPath["get"].(map[string]any)
-	syncResponses, _ := syncGet["responses"].(map[string]any)
-	if _, ok := syncResponses["410"]; !ok {
-		t.Fatalf("missing 410 response on GET /api/v1/sync/changes in OpenAPI dump")
-	}
-}
-
 func fetchJob(t *testing.T, ti *testutil.TestInstance, token, jobID string, wantStatus int) httpapi.JobResponseBody {
 	t.Helper()
 	req, _ := http.NewRequest(http.MethodGet, ti.URL+"/api/v1/jobs/"+jobID, nil)

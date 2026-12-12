@@ -462,7 +462,7 @@ func TestDriveMutationStagesBytesAndRecordsOneChange(t *testing.T) {
 
 func TestDriveCommitRechecksNamesAfterStaging(t *testing.T) {
 	t.Parallel()
-	f := newDriveFixture(t)
+	f := newSingleUserDriveFixture(t)
 	createOrdinaryDriveFolders(t, f)
 	root := f.TI.WorkspaceStoragePath(t, f.Alice.WorkspaceID)
 	service := f.TI.Instance.Drive()
@@ -499,7 +499,7 @@ func TestDriveCommitRechecksNamesAfterStaging(t *testing.T) {
 
 func TestDriveCancellationAndRecreation(t *testing.T) {
 	t.Parallel()
-	f := newDriveFixture(t)
+	f := newSingleUserDriveFixture(t)
 	ctx := t.Context()
 	root := f.TI.WorkspaceStoragePath(t, f.Alice.WorkspaceID)
 	service := f.TI.Instance.Drive()
@@ -716,7 +716,7 @@ func phaseZeroDriveAccount(t *testing.T, dir string) (auth.User, string) {
 		t.Fatal(err)
 	}
 	svc, err := auth.NewService(auth.Options{Store: store, Crypto: cryptoSvc, Argon2Params: auth.Argon2Params{
-		Memory: 8 * 1024, Iterations: 1, Parallelism: 1, SaltLength: 16, KeyLength: 32,
+		Memory: 64, Iterations: 1, Parallelism: 1, SaltLength: 16, KeyLength: 32,
 	}})
 	if err != nil {
 		t.Fatal(err)

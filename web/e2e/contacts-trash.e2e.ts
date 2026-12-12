@@ -1,5 +1,7 @@
 import { admin, expect, post, searchIn, test } from './instance';
 
+test.use({ preSeedAdmin: true });
+
 test('moves Contacts to Trash, previews details and former groups in two-pane Trash, searches in:trash, restores with groups, permanently deletes, and empties Trash', async ({ page, context, origin }) => {
   await post(context, origin, '/auth/setup', admin);
   const book = await post<{ id: string }>(context, origin, '/address-books', { name: 'Friends' });

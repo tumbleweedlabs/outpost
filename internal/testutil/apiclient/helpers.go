@@ -60,6 +60,27 @@ func NewWorkspaceFixture(t testing.TB, opts ...testutil.Option) WorkspaceFixture
 	return f
 }
 
+// NewSingleUserFixture boots a TestInstance with only one stepped-up user
+// ("alice", who is also the initial Admin) for tests that do not need a
+// separate Bob or Admin account.
+func NewSingleUserFixture(t testing.TB, opts ...testutil.Option) WorkspaceFixture {
+	t.Helper()
+	f := WorkspaceFixture{TI: testutil.NewTestInstance(t, opts...)}
+	f.Admin, f.AliceCookie = SetupAdmin(t, f.TI, "alice@example.test", "alice", DefaultPassword)
+	f.AdminCookie = f.AliceCookie
+	f.Alice = auth.User{
+		ID:          f.Admin.ID,
+		Email:       f.Admin.Email,
+		Username:    f.Admin.Username,
+		DisplayName: f.Admin.DisplayName,
+		WorkspaceID: f.Admin.WorkspaceID,
+		IsAdmin:     f.Admin.IsAdmin,
+		Status:      "active",
+	}
+	StepUp(t, f.TI, f.AliceCookie, DefaultPassword)
+	return f
+}
+
 // CreateUser creates a Workspace User with DefaultPassword through the Admin API.
 func (f WorkspaceFixture) CreateUser(t testing.TB, username string) auth.User {
 	t.Helper()
