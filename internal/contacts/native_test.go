@@ -257,3 +257,16 @@ func TestEditGroupCardAppleRawUIDsAndRFC6350(t *testing.T) {
 		t.Fatalf("ParseGroupCard(kind) members = %v", parsedKind.MemberUIDs)
 	}
 }
+
+func TestRewriteImportCardStripsValueURIForBareUID(t *testing.T) {
+	t.Parallel()
+	const source = "BEGIN:VCARD\r\nVERSION:4.0\r\nUID;VALUE=uri;X-KEEP=1:urn:uuid:11111111-1111-4111-8111-111111111111\r\nFN:Ada\r\nEND:VCARD\r\n"
+	bare := RewriteImportCard(source, "22222222-2222-4222-8222-222222222222", nil)
+	if !strings.Contains(bare, "\r\nUID;X-KEEP=1:22222222-2222-4222-8222-222222222222\r\n") || strings.Contains(bare, "VALUE=uri") {
+		t.Fatalf("expected VALUE=uri stripped on bare UID rewrite:\n%s", bare)
+	}
+	uri := RewriteImportCard(source, "urn:uuid:22222222-2222-4222-8222-222222222222", nil)
+	if !strings.Contains(uri, "\r\nUID;VALUE=uri;X-KEEP=1:urn:uuid:22222222-2222-4222-8222-222222222222\r\n") {
+		t.Fatalf("expected VALUE=uri kept on URI UID rewrite:\n%s", uri)
+	}
+}

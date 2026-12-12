@@ -55,7 +55,10 @@ func CardRawUID(card string) string {
 
 // NormalizeUID matches UUID URNs, bare UUIDs, pre-Group local Contact IDs, and
 // urn:uuid:-prefixed opaque UIDs used in Apple group member references.
-// Raw Contact cards retain their original UID.
+// Raw Contact cards retain their original UID. Note: an externally issued
+// non-UUID card carrying a literal "urn:uuid:<opaque>" UID is kept lossless
+// per ADR-0004 while Apple group member lines strip leading "urn:uuid:" so it
+// never doubles; iOS Contacts will not match that rare malformed form.
 func NormalizeUID(value string) string {
 	bare, strippedURN := stripURNUUID(value)
 	candidate := strings.TrimPrefix(bare, "cnt_")

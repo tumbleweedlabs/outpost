@@ -2,6 +2,8 @@ package contacts
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"strings"
 
 	"github.com/google/uuid"
@@ -183,10 +185,12 @@ func (s *Service) RepairLocalCardDAVUIDs(ctx context.Context) (CardDAVRepairRepo
 	if err != nil {
 		return report, err
 	}
+	var errs []error
 	for _, book := range books {
 		needsWrite, err := s.localBookNeedsCardDAVRepair(ctx, book.WorkspaceID, book.ID)
 		if err != nil {
-			return report, err
+			errs = append(errs, fmt.Errorf("address book %s: %w", book.ID, err))
+			continue
 		}
 		if !needsWrite {
 			continue
@@ -197,12 +201,13 @@ func (s *Service) RepairLocalCardDAVUIDs(ctx context.Context) (CardDAVRepairRepo
 			bookReport, err = s.repairLocalBookCardDAVTx(ctx, q, book.WorkspaceID, book.ID)
 			return err
 		}); err != nil {
-			return report, err
+			errs = append(errs, fmt.Errorf("address book %s: %w", book.ID, err))
+			continue
 		}
 		report.ContactsRepaired += bookReport.ContactsRepaired
 		report.GroupsRepaired += bookReport.GroupsRepaired
 	}
-	return report, nil
+	return report, errors.Join(errs...)
 }
 
 func (s *Service) localBookNeedsCardDAVRepair(ctx context.Context, workspaceID, bookID string) (bool, error) {
