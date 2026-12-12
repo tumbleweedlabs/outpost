@@ -1,6 +1,6 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { BookUser, Check, Ellipsis, Plus, Trash2 } from 'lucide-react';
-import { useId, useRef, useState, type FormEvent } from 'react';
+import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
 import { apiClient } from '../api/client';
 import { newIdempotencyKey } from '../api/idempotency';
 import { checkResponse, requireData } from '../api/result';
@@ -24,7 +24,7 @@ export function contactCount(n: number) {
 // AddressBookSidebar lists the Address Books with their counts. The open
 // book shows its Groups under it. Each book's ⋯ menu holds the actions that
 // used to sit open in the sidebar: rename, DAV visibility, export, delete.
-export function AddressBookSidebar({ userID, books, activeBook, groupID, trashActive = false, busy, suppressContextTouch = false, drop, moreBooks, select, selectTrash, addMembers, created, deleted }: {
+export function AddressBookSidebar({ userID, books, activeBook, groupID, trashActive = false, busy, suppressContextTouch = false, drop, retryMoreBooks, revealBookTarget, select, selectTrash, addMembers, created, deleted }: {
   userID: string;
   books: AddressBook[];
   activeBook: string;
@@ -34,7 +34,9 @@ export function AddressBookSidebar({ userID, books, activeBook, groupID, trashAc
   /** Suppresses right-click menus on touch/phone surfaces where ⋯ is always visible. */
   suppressContextTouch?: boolean;
   drop?: ContactDropController;
-  moreBooks?: { load: () => void; pending: boolean };
+  retryMoreBooks?: () => void;
+  /** When set, scrolls the matching Address Book row into view once loaded. */
+  revealBookTarget?: { bookID: string; seq: number };
   /** Opens a book, or one of its Groups. */
   select: (groupID: string, bookID: string) => void;
   selectTrash: () => void;
@@ -42,6 +44,16 @@ export function AddressBookSidebar({ userID, books, activeBook, groupID, trashAc
   created: (bookID: string) => void;
   deleted: (bookID: string) => void;
 }) {
+  const navRef = useRef<HTMLElement>(null);
+  const lastScrolledBookSeqRef = useRef(0);
+  useEffect(() => {
+    if (!revealBookTarget || revealBookTarget.seq === lastScrolledBookSeqRef.current) return;
+    if (!books.some((b) => b.id === revealBookTarget.bookID)) return;
+    const row = navRef.current?.querySelector<HTMLElement>(`.contacts-nav-row[data-book-id="${CSS.escape(revealBookTarget.bookID)}"]`);
+    if (!row) return;
+    lastScrolledBookSeqRef.current = revealBookTarget.seq;
+    row.scrollIntoView({ block: 'nearest' });
+  }, [revealBookTarget, books]);
   const cache = useQueryClient();
   const root = ['contacts', userID];
   const [dialog, setDialog] = useState<BookDialog>();
@@ -109,7 +121,7 @@ export function AddressBookSidebar({ userID, books, activeBook, groupID, trashAc
         <h2 id={headingID}>Address Books</h2>
         <IconButton icon={Plus} label="New address book" disabled={busy} onClick={() => setDialog({ kind: 'create' })} />
       </div>
-      <nav aria-labelledby={headingID}>
+      <nav ref={navRef} aria-labelledby={headingID}>
         <ContextMenu<AddressBook>
           triggerClassName="contacts-nav-context"
           markTarget
@@ -172,6 +184,12 @@ export function AddressBookSidebar({ userID, books, activeBook, groupID, trashAc
           </ul>
         </ContextMenu>
       </nav>
+      {retryMoreBooks && (
+        <div className="contacts-inline-retry" role="status">
+          <span>Could not load all address books.</span>
+          <button type="button" className="secondary-button contacts-retry-button" onClick={retryMoreBooks}>Try again</button>
+        </div>
+      )}
       <div className="contacts-trash-nav">
         <button
           type="button"
@@ -185,7 +203,6 @@ export function AddressBookSidebar({ userID, books, activeBook, groupID, trashAc
           <span className="contacts-nav-label">Trash</span>
         </button>
       </div>
-      {moreBooks && <button type="button" className="secondary-button" disabled={moreBooks.pending} onClick={moreBooks.load}>More Address Books</button>}
       {dialog && dialog.kind !== 'delete' && <BookNameDialog userID={userID} book={dialog.kind === 'rename' ? dialog.book : undefined}
         close={() => setDialog(undefined)} saved={(book) => {
           setDialog(undefined);

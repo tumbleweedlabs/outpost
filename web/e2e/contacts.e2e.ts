@@ -715,8 +715,11 @@ test('lists Contacts with a second line, letter headers and shared selection wit
   await expect.poll(order).toEqual(['#A', 'ada Byron', '#S', 'Sam Lee', 'Sam Lee', '#Y', 'Yuri Gold', '#Z', '[UI test] Zed']);
   await page.getByRole('combobox', { name: 'Sort contacts' }).selectOption('last');
   await expect.poll(order).toEqual(['#B', 'ada Byron', '#G', 'Yuri Gold', '#L', 'Sam Lee', 'Sam Lee', '#Z', '[UI test] Zed']);
-  // The letter index is only for phones.
-  await expect(page.getByRole('navigation', { name: 'Jump to letter' })).toBeHidden();
+  // The 27-slot A–Z + # scrubber rail is visible on desktop too, with empty letters dimmed.
+  const desktopIndex = page.getByRole('navigation', { name: 'Jump to letter' });
+  await expect(desktopIndex).toBeVisible();
+  await expect(desktopIndex.getByRole('button')).toHaveCount(27);
+  await expect(desktopIndex.locator('button:not([aria-disabled="true"])')).toHaveText(['B', 'G', 'L', 'Z']);
 
   // Single click selects and opens the contact with no bulk bar; avatars stay visible.
   const listBarBox = (await page.locator('.contacts-list-bar').boundingBox())!;
@@ -750,7 +753,8 @@ test('lists Contacts with a second line, letter headers and shared selection wit
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto('/contacts');
   const index = page.getByRole('navigation', { name: 'Jump to letter' });
-  await expect(index.getByRole('button')).toHaveText(['A', 'B', 'S', 'Y', 'Z']);
+  await expect(index.getByRole('button')).toHaveCount(27);
+  await expect(index.locator('button:not([aria-disabled="true"])')).toHaveText(['A', 'B', 'S', 'Y', 'Z']);
   await index.getByRole('button', { name: 'S', exact: true }).click();
   await expect(page.locator('.contacts-letter-pinned')).toHaveText('S');
   await expect(list.getByRole('button', { name: 'Sam Lee' }).first()).toBeInViewport();
@@ -1264,7 +1268,7 @@ test('supports shared multi-selection, keyboard controls, stale-ETag bulk confli
     headers: { Origin: origin, 'If-Match': group.etag },
     data: { add_contact_ids: [ada.id] },
   })).toBeOK();
-  // Add enough contacts so "Load more Contacts" appears on the same list.
+  // Add enough contacts so the list spans multiple pages and auto-loads on scroll.
   for (let i = 0; i < 52; i++) {
     await post(context, origin, '/address-books/' + friends.id + '/contacts', {
       first_name: 'Zoe', last_name: String(i).padStart(2, '0'),
@@ -1312,12 +1316,44 @@ test('supports shared multi-selection, keyboard controls, stale-ETag bulk confli
     await expect(rowOf(name)).toHaveAttribute('data-selected', 'true');
   }
 
-  // Loading more contacts into the same list keeps the selection intact.
-  const loadMore = page.getByRole('button', { name: 'Load more Contacts' });
-  await expect(loadMore).toBeVisible();
-  await loadMore.click();
-  await expect(loadMore).toHaveCount(0);
+  // Scrolling near the bottom auto-loads the next page without a manual button and keeps the selection intact.
+  await expect(page.getByRole('button', { name: 'Load more Contacts' })).toHaveCount(0);
+  // First simulate a transient failure on the next-page fetch to verify inline Try again without infinite retries.
+  let failNextPage = true;
+  let failedFetches = 0;
+  await page.route('**/api/v1/address-books/' + friends.id + '/contacts?*', async (route) => {
+    const url = route.request().url();
+    if (failNextPage && url.includes('cursor=') && url.includes('direction=after')) {
+      failedFetches++;
+      await route.fulfill({ status: 500, contentType: 'application/json', body: '{"detail":"transient error"}' });
+      return;
+    }
+    await route.continue();
+  });
+  const failedPageResp = page.waitForResponse((res) =>
+    res.url().includes('/api/v1/address-books/' + friends.id + '/contacts?') &&
+    res.url().includes('cursor=') &&
+    res.status() === 500,
+  );
+  await list.evaluate((el) => { el.scrollTop = el.scrollHeight; });
+  await failedPageResp;
+  const tryAgain = list.getByRole('button', { name: 'Try again' });
+  await expect(tryAgain).toBeVisible();
+  expect(failedFetches).toBeLessThanOrEqual(2);
+  failNextPage = false;
+  const nextPageLoaded = page.waitForResponse((res) =>
+    res.url().includes('/api/v1/address-books/' + friends.id + '/contacts?') &&
+    res.url().includes('cursor=') &&
+    res.status() === 200,
+  );
+  await tryAgain.click();
+  await nextPageLoaded;
+  await page.unroute('**/api/v1/address-books/' + friends.id + '/contacts?*');
+  await expect(btnOf('Zoe 51')).toBeVisible();
   await expect(bulkBar.getByRole('status')).toHaveText('4 selected');
+  // Scroll back to the top for the keyboard assertions below.
+  await list.evaluate((el) => { el.scrollTop = 0; });
+  await expect(btnOf('Ada Lovelace')).toBeVisible();
 
   // Keyboard: Escape closes an open menu first without clearing selection, then clears selection when no overlay is open.
   await bulkBar.getByRole('button', { name: 'More for selected contacts' }).click();
@@ -1821,4 +1857,257 @@ test('drags contacts onto another writable Address Book for Copy or Move with ve
   await expect(page.getByRole('status').filter({ hasText: 'Copied 1 Contact to Work.' })).toBeVisible();
   await expect(sidebar.getByRole('button', { name: 'Directory · Read only', exact: true })).toHaveAccessibleDescription('1 contact');
   await expect(sidebar.getByRole('button', { name: 'Work', exact: true })).toHaveAccessibleDescription('4 contacts');
+});
+test('scrubs A–Z + # rail on desktop and phone past page 1, loads bidirectionally, and works across Surface styles', async ({ page, context, origin }) => {
+  await post(context, origin, '/auth/setup', admin);
+  const book = await startingAddressBook(context, origin, 'Directory');
+  // Seed 65 contacts so M, N, and O live past page 1 (50 rows).
+  for (let i = 0; i < 48; i++) {
+    await post(context, origin, '/address-books/' + book.id + '/contacts', {
+      first_name: 'Alice', last_name: String(i).padStart(2, '0'),
+    });
+  }
+  for (let i = 0; i < 5; i++) {
+    await post(context, origin, '/address-books/' + book.id + '/contacts', {
+      first_name: 'Mia', last_name: String(i).padStart(2, '0'),
+    });
+  }
+  for (let i = 0; i < 5; i++) {
+    await post(context, origin, '/address-books/' + book.id + '/contacts', {
+      first_name: 'Noah', last_name: String(i).padStart(2, '0'),
+    });
+  }
+  for (let i = 0; i < 5; i++) {
+    await post(context, origin, '/address-books/' + book.id + '/contacts', {
+      first_name: 'Owen', last_name: String(i).padStart(2, '0'),
+    });
+  }
+  await post(context, origin, '/address-books/' + book.id + '/contacts', {
+    first_name: 'Zara', last_name: 'Last',
+  });
+
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto('/contacts');
+  const list = page.locator('.contacts-list-scroll');
+  const rail = page.getByRole('navigation', { name: 'Jump to letter' });
+  await expect(rail).toBeVisible();
+  await expect(rail.getByRole('button')).toHaveCount(27);
+  await expect(rail.locator('button[tabindex="0"]')).toHaveCount(1);
+  // Desktop hides native vertical scrollbar on the list container while keeping wheel/trackpad scrolling.
+  expect(await list.evaluate((el) => getComputedStyle(el).scrollbarWidth)).toBe('none');
+
+  // Press and drag from A down to N: floating callout appears and jumps straight to Noah past page 1.
+  const aBox = (await rail.getByRole('button', { name: 'A', exact: true }).boundingBox())!;
+  const nBox = (await rail.getByRole('button', { name: 'N', exact: true }).boundingBox())!;
+  const callout = page.getByTestId('contacts-letter-callout');
+  await page.mouse.move(aBox.x + aBox.width / 2, aBox.y + aBox.height / 2);
+  await page.mouse.down();
+  await expect(callout).toHaveText('A');
+  const jumpResp = page.waitForResponse((res) =>
+    res.url().includes('/api/v1/address-books/' + book.id + '/contacts?') &&
+    res.url().includes('direction=after') &&
+    res.url().includes('cursor=') &&
+    res.status() === 200,
+  );
+  await page.mouse.move(nBox.x + nBox.width / 2, nBox.y + nBox.height / 2, { steps: 6 });
+  await expect(callout).toHaveText('N');
+  await page.mouse.up();
+  await expect(callout).toHaveCount(0);
+  await jumpResp;
+  await expect(list.getByRole('button', { name: 'Noah 00', exact: true })).toBeVisible();
+
+  // After landing on N, scrolling up auto-loads M (direction=before) and scrolling down reaches O seamlessly.
+  const beforeResp = page.waitForResponse((res) =>
+    res.url().includes('/api/v1/address-books/' + book.id + '/contacts?') &&
+    res.url().includes('direction=before') &&
+    res.status() === 200,
+  ).catch(() => null);
+  await list.evaluate((el) => { el.scrollTop = Math.max(0, el.scrollTop - 280); });
+  await beforeResp;
+  await expect(list.getByRole('button', { name: 'Mia 04', exact: true })).toBeVisible();
+  await list.evaluate((el) => { el.scrollTop = el.scrollTop + 620; });
+  await expect(list.getByRole('button', { name: 'Owen 00', exact: true })).toBeVisible();
+
+  // Keyboard roving tabindex steps across populated letters only (A -> M -> N -> O -> Z).
+  const firstTabStop = rail.locator('button[tabindex="0"]');
+  await firstTabStop.focus();
+  await page.keyboard.press('Home');
+  await expect(rail.getByRole('button', { name: 'A', exact: true })).toBeFocused();
+  await page.keyboard.press('ArrowDown');
+  await expect(rail.getByRole('button', { name: 'M', exact: true })).toBeFocused();
+  await page.keyboard.press('ArrowDown');
+  await expect(rail.getByRole('button', { name: 'N', exact: true })).toBeFocused();
+  await page.keyboard.press('End');
+  await expect(rail.getByRole('button', { name: 'Z', exact: true })).toBeFocused();
+
+  // Verify the rail and callout style cleanly across all 3 Surface styles in Light and Dark modes.
+  for (const theme of ['light', 'dark'] as const) {
+    for (const surface of ['inset', 'hybrid', 'flat'] as const) {
+      await page.evaluate(({ theme, surface }) => {
+        document.documentElement.dataset.theme = theme;
+        document.documentElement.dataset.surface = surface;
+      }, { theme, surface });
+      await expect(rail).toBeVisible();
+      const box = (await rail.boundingBox())!;
+      expect(box.width).toBeGreaterThanOrEqual(18);
+      expect(box.height).toBeGreaterThan(200);
+    }
+  }
+
+  // Phone viewport: compact dots on short screen, zero horizontal overflow, scrub to N works.
+  await page.setViewportSize({ width: 390, height: 520 });
+  await page.goto('/contacts');
+  await expect(rail).toBeVisible();
+  await expect(rail).toHaveAttribute('data-compact', 'true');
+  expect(await page.evaluate(() => document.scrollingElement!.scrollWidth <= innerWidth)).toBe(true);
+  const phoneNBox = (await rail.getByRole('button', { name: 'N', exact: true }).boundingBox())!;
+  await page.mouse.move(phoneNBox.x + phoneNBox.width / 2, phoneNBox.y + phoneNBox.height / 2);
+  await page.mouse.down();
+  await expect(callout).toHaveText('N');
+  await page.mouse.up();
+  await expect(list.getByRole('button', { name: 'Noah 00', exact: true })).toBeVisible();
+});
+
+test('auto-loads Contact search results on scroll with no Load more matches button', async ({ page, context, origin }) => {
+  await post(context, origin, '/auth/setup', admin);
+  const book = await startingAddressBook(context, origin, 'Team');
+  // Seed 60 contacts sharing a search term so search results span multiple pages (default limit 50).
+  for (let i = 0; i < 60; i++) {
+    await post(context, origin, '/address-books/' + book.id + '/contacts', {
+      first_name: 'Match', last_name: String(i).padStart(2, '0'),
+    });
+  }
+
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto('/contacts?q=Match');
+  const search = page.getByRole('search', { name: 'Search Contacts' });
+  await expect(search.getByRole('status').first()).toHaveText('60 matching contacts');
+  await expect(page.getByRole('button', { name: 'Load more matches' })).toHaveCount(0);
+
+  const hits = search.locator('.contacts-hits');
+  const nextPage = page.waitForResponse((res) =>
+    res.url().includes('/api/v1/contacts/search?') &&
+    res.url().includes('cursor=') &&
+    res.status() === 200,
+  );
+  await hits.evaluate((el) => { el.scrollTop = el.scrollHeight; });
+  await nextPage;
+  await expect(hits.locator('li[data-contact-id]')).toHaveCount(60);
+  await expect(page.getByRole('button', { name: 'Load more matches' })).toHaveCount(0);
+});
+
+test('follows selected contact from universal search and cold deep links across books, groups, and pages', async ({ page, context, origin }) => {
+  await post(context, origin, '/auth/setup', admin);
+  const personal = await startingAddressBook(context, origin, 'Personal');
+  const work = await post<{ id: string }>(context, origin, '/address-books', { name: 'Work' });
+
+  const ada = await post<{ id: string }>(context, origin, '/address-books/' + personal.id + '/contacts', {
+    first_name: 'Ada', last_name: 'Lovelace',
+  });
+  await post(context, origin, '/address-books/' + personal.id + '/contacts', {
+    first_name: 'Grace', last_name: 'Hopper',
+  });
+  const group = await post<{ id: string; etag: string }>(context, origin, '/address-books/' + personal.id + '/groups', { name: 'Team' });
+  await expect(await context.request.patch(origin + '/api/v1/contact-groups/' + group.id, {
+    headers: { Origin: origin, 'If-Match': group.etag },
+    data: { add_contact_ids: [ada.id] },
+  })).toBeOK();
+
+  // Seed Work with >50 contacts so Target Zebra lives past page 1.
+  const alphaFirst = await post<{ id: string }>(context, origin, '/address-books/' + work.id + '/contacts', {
+    first_name: 'Aaron', last_name: 'First',
+  });
+  for (let i = 0; i < 54; i++) {
+    await post(context, origin, '/address-books/' + work.id + '/contacts', {
+      first_name: 'Alpha', last_name: String(i).padStart(2, '0'),
+    });
+  }
+  const targetZebra = await post<{ id: string }>(context, origin, '/address-books/' + work.id + '/contacts', {
+    first_name: 'Target', last_name: 'Zebra',
+  });
+  const ghostContact = await post<{ id: string }>(context, origin, '/address-books/' + work.id + '/contacts', {
+    first_name: 'Ghost', last_name: 'Vanished',
+  });
+
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto('/contacts');
+  const sidebar = page.getByRole('complementary', { name: 'Contacts sidebar' });
+  const list = page.locator('.contacts-list-scroll');
+  const detailRegion = page.getByRole('region', { name: 'Contact details' });
+
+  // Open Team group in Personal; normal row click inside the group must NOT clear the group filter.
+  await sidebar.getByRole('button', { name: 'Team', exact: true }).click();
+  await expect(sidebar.getByRole('button', { name: 'Team', exact: true })).toHaveAttribute('aria-current', 'true');
+  await list.getByRole('button', { name: 'Ada Lovelace', exact: true }).click();
+  await expect(detailRegion.getByRole('heading', { name: 'Ada Lovelace', exact: true })).toBeVisible();
+  await expect(sidebar.getByRole('button', { name: 'Team', exact: true })).toHaveAttribute('aria-current', 'true');
+  await expect(list.locator('li[data-contact-id="' + ada.id + '"]')).toHaveAttribute('data-selected', 'true');
+
+  // Open Workspace Header universal search and select Target Zebra (in Work, past page 1).
+  const headerSearch = page.getByRole('search', { name: 'Workspace search' }).getByRole('combobox', { name: 'Search' });
+  await headerSearch.click();
+  await headerSearch.fill('Target Zebra');
+  const searchOption = page.getByRole('option', { name: /Target Zebra/ });
+  await expect(searchOption).toBeVisible();
+  await searchOption.click();
+
+  // Detail opens, App Drawer switches to Work and clears Team, list jumps past page 1, row is visible below pinned header, selected, and URL strips reveal & q.
+  await expect(detailRegion.getByRole('heading', { name: 'Target Zebra', exact: true })).toBeVisible();
+  await expect(sidebar.getByRole('button', { name: 'Work', exact: true })).toHaveAttribute('aria-current', 'true');
+  await expect(sidebar.getByRole('button', { name: 'Team', exact: true })).toHaveCount(0);
+  const zebraBtn = list.getByRole('button', { name: 'Target Zebra', exact: true });
+  await expect(zebraBtn).toBeVisible();
+  await expect(zebraBtn).toHaveAttribute('aria-current', 'true');
+  const zebraRow = list.locator('li[data-contact-id="' + targetZebra.id + '"]');
+  await expect(zebraRow).toHaveAttribute('data-selected', 'true');
+  await expect(zebraRow).toHaveAttribute('data-revealed', 'true');
+  await expect.poll(() => new URL(page.url()).search).toBe('?contact=' + targetZebra.id);
+
+  // Confirm Target Zebra is cleanly inside the scroll viewport and clear of the 28px pinned letter header.
+  const listBox = (await list.boundingBox())!;
+  const zebraBox = (await zebraBtn.boundingBox())!;
+  expect(zebraBox.y).toBeGreaterThanOrEqual(listBox.y + 28 - 1);
+  expect(zebraBox.y + zebraBox.height).toBeLessThanOrEqual(listBox.y + listBox.height + 1);
+  // Temporary arrival highlight clears cleanly after settling.
+  await expect(zebraRow).not.toHaveAttribute('data-revealed', 'true');
+
+  // Universal search to another contact in the SAME book overrides the previous selection cleanly.
+  await headerSearch.click();
+  await headerSearch.fill('Aaron First');
+  await page.getByRole('option', { name: /Aaron First/ }).click();
+  await expect(detailRegion.getByRole('heading', { name: 'Aaron First', exact: true })).toBeVisible();
+  await expect(list.locator('li[data-contact-id="' + alphaFirst.id + '"]')).toHaveAttribute('data-selected', 'true');
+  await expect(list.locator('li[data-selected="true"]')).toHaveCount(1);
+  await expect(page.getByTestId('contacts-bulk-bar')).toHaveCount(0);
+
+  // An in-app universal search whose contact GET returns 404 strips reveal and leaves Personal -> Team untouched.
+  await sidebar.getByRole('button', { name: 'Personal', exact: true }).click();
+  await sidebar.getByRole('button', { name: 'Team', exact: true }).click();
+  await expect(sidebar.getByRole('button', { name: 'Team', exact: true })).toHaveAttribute('aria-current', 'true');
+  await page.route('**/api/v1/contacts/' + ghostContact.id, async (route) => {
+    await route.fulfill({ status: 404, contentType: 'application/json', body: '{"detail":"Contact not found","code":"not_found"}' });
+  });
+  await headerSearch.click();
+  await headerSearch.fill('Ghost Vanished');
+  await page.getByRole('option', { name: /Ghost Vanished/ }).click();
+  await expect.poll(() => new URL(page.url()).searchParams.has('reveal')).toBe(false);
+  await expect(sidebar.getByRole('button', { name: 'Team', exact: true })).toHaveAttribute('aria-current', 'true');
+  await expect(page.getByRole('alert')).toBeVisible();
+  await page.unroute('**/api/v1/contacts/' + ghostContact.id);
+
+  // Cold deep link directly to /contacts?contact=<id> (without reveal=1) jumps past page 1 and selects the contact.
+  await page.goto('/contacts?contact=' + targetZebra.id);
+  await expect(detailRegion.getByRole('heading', { name: 'Target Zebra', exact: true })).toBeVisible();
+  await expect(sidebar.getByRole('button', { name: 'Work', exact: true })).toHaveAttribute('aria-current', 'true');
+  await expect(list.getByRole('button', { name: 'Target Zebra', exact: true })).toBeVisible();
+  await expect(list.locator('li[data-contact-id="' + targetZebra.id + '"]')).toHaveAttribute('data-selected', 'true');
+
+  // On a phone viewport, opening a contact past page 1 via deep link keeps the full-screen card at scrollY=0,
+  // and tapping Back reveals the contact scrolled into view in the list.
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto('/contacts?contact=' + targetZebra.id + '&reveal=1');
+  await expect(detailRegion.getByRole('heading', { name: 'Target Zebra', exact: true })).toBeVisible();
+  expect(await page.evaluate(() => window.scrollY)).toBe(0);
+  await page.getByRole('button', { name: 'Back to Contacts', exact: true }).click();
+  await expect(list.getByRole('button', { name: 'Target Zebra', exact: true })).toBeInViewport();
 });

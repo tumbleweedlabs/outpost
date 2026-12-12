@@ -21,6 +21,9 @@ VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING *;
 -- name: GetContact :one
 SELECT * FROM contacts WHERE workspace_id = ? AND id = ?;
 
+-- name: CheckContactExists :one
+SELECT id FROM contacts WHERE workspace_id = ? AND id = ?;
+
 -- List the leading bytes containing FN and the version of an embedded photo.
 -- name: ListContactsFirstName :many
 SELECT id, version, first_name, last_name, organization,
@@ -36,6 +39,34 @@ AND (sqlc.arg(group_id) = '' OR EXISTS (
 AND (sort_first, sort_last, id) > (CAST(sqlc.arg(first_cursor) AS TEXT), CAST(sqlc.arg(last_cursor) AS TEXT), CAST(sqlc.arg(id_cursor) AS TEXT))
 ORDER BY sort_first, sort_last, id LIMIT sqlc.arg(page_limit);
 
+-- name: ListContactsFirstNameFrom :many
+SELECT id, version, first_name, last_name, organization,
+CAST(coalesce(sort_first, '') AS TEXT) AS first_key, CAST(coalesce(sort_last, '') AS TEXT) AS last_key,
+CAST(substr(CAST(card AS BLOB), 1, 20480) AS TEXT) AS card_header,
+CASE WHEN card NOT GLOB '*[Pp][Hh][Oo][Tt][Oo]*' THEN 0
+     WHEN outpost_contact_has_embedded_photo(card) THEN version ELSE 0 END AS photo_version
+FROM contacts
+WHERE workspace_id = sqlc.arg(workspace_id) AND address_book_id = sqlc.arg(address_book_id)
+AND (sqlc.arg(group_id) = '' OR EXISTS (
+    SELECT 1 FROM contact_group_members m WHERE m.group_id = sqlc.arg(group_id) AND m.member_uid = contacts.uid
+))
+AND (sort_first, sort_last, id) >= (CAST(sqlc.arg(first_cursor) AS TEXT), CAST(sqlc.arg(last_cursor) AS TEXT), CAST(sqlc.arg(id_cursor) AS TEXT))
+ORDER BY sort_first, sort_last, id LIMIT sqlc.arg(page_limit);
+
+-- name: ListContactsFirstNameBefore :many
+SELECT id, version, first_name, last_name, organization,
+CAST(coalesce(sort_first, '') AS TEXT) AS first_key, CAST(coalesce(sort_last, '') AS TEXT) AS last_key,
+CAST(substr(CAST(card AS BLOB), 1, 20480) AS TEXT) AS card_header,
+CASE WHEN card NOT GLOB '*[Pp][Hh][Oo][Tt][Oo]*' THEN 0
+     WHEN outpost_contact_has_embedded_photo(card) THEN version ELSE 0 END AS photo_version
+FROM contacts
+WHERE workspace_id = sqlc.arg(workspace_id) AND address_book_id = sqlc.arg(address_book_id)
+AND (sqlc.arg(group_id) = '' OR EXISTS (
+    SELECT 1 FROM contact_group_members m WHERE m.group_id = sqlc.arg(group_id) AND m.member_uid = contacts.uid
+))
+AND (sort_first, sort_last, id) < (CAST(sqlc.arg(first_cursor) AS TEXT), CAST(sqlc.arg(last_cursor) AS TEXT), CAST(sqlc.arg(id_cursor) AS TEXT))
+ORDER BY sort_first DESC, sort_last DESC, id DESC LIMIT sqlc.arg(page_limit);
+
 -- name: ListContactsLastName :many
 SELECT id, version, first_name, last_name, organization,
 CAST(coalesce(sort_first, '') AS TEXT) AS first_key, CAST(coalesce(sort_last, '') AS TEXT) AS last_key,
@@ -50,6 +81,56 @@ AND (sqlc.arg(group_id) = '' OR EXISTS (
 AND (sort_last, sort_first, id) > (CAST(sqlc.arg(last_cursor) AS TEXT), CAST(sqlc.arg(first_cursor) AS TEXT), CAST(sqlc.arg(id_cursor) AS TEXT))
 ORDER BY sort_last, sort_first, id LIMIT sqlc.arg(page_limit);
 
+-- name: ListContactsLastNameFrom :many
+SELECT id, version, first_name, last_name, organization,
+CAST(coalesce(sort_first, '') AS TEXT) AS first_key, CAST(coalesce(sort_last, '') AS TEXT) AS last_key,
+CAST(substr(CAST(card AS BLOB), 1, 20480) AS TEXT) AS card_header,
+CASE WHEN card NOT GLOB '*[Pp][Hh][Oo][Tt][Oo]*' THEN 0
+     WHEN outpost_contact_has_embedded_photo(card) THEN version ELSE 0 END AS photo_version
+FROM contacts
+WHERE workspace_id = sqlc.arg(workspace_id) AND address_book_id = sqlc.arg(address_book_id)
+AND (sqlc.arg(group_id) = '' OR EXISTS (
+    SELECT 1 FROM contact_group_members m WHERE m.group_id = sqlc.arg(group_id) AND m.member_uid = contacts.uid
+))
+AND (sort_last, sort_first, id) >= (CAST(sqlc.arg(last_cursor) AS TEXT), CAST(sqlc.arg(first_cursor) AS TEXT), CAST(sqlc.arg(id_cursor) AS TEXT))
+ORDER BY sort_last, sort_first, id LIMIT sqlc.arg(page_limit);
+
+-- name: ListContactsLastNameBefore :many
+SELECT id, version, first_name, last_name, organization,
+CAST(coalesce(sort_first, '') AS TEXT) AS first_key, CAST(coalesce(sort_last, '') AS TEXT) AS last_key,
+CAST(substr(CAST(card AS BLOB), 1, 20480) AS TEXT) AS card_header,
+CASE WHEN card NOT GLOB '*[Pp][Hh][Oo][Tt][Oo]*' THEN 0
+     WHEN outpost_contact_has_embedded_photo(card) THEN version ELSE 0 END AS photo_version
+FROM contacts
+WHERE workspace_id = sqlc.arg(workspace_id) AND address_book_id = sqlc.arg(address_book_id)
+AND (sqlc.arg(group_id) = '' OR EXISTS (
+    SELECT 1 FROM contact_group_members m WHERE m.group_id = sqlc.arg(group_id) AND m.member_uid = contacts.uid
+))
+AND (sort_last, sort_first, id) < (CAST(sqlc.arg(last_cursor) AS TEXT), CAST(sqlc.arg(first_cursor) AS TEXT), CAST(sqlc.arg(id_cursor) AS TEXT))
+ORDER BY sort_last DESC, sort_first DESC, id DESC LIMIT sqlc.arg(page_limit);
+
+-- name: ListContactIndexFirstName :many
+SELECT id,
+CAST(coalesce(sort_first, '') AS TEXT) AS first_key,
+CAST(coalesce(sort_last, '') AS TEXT) AS last_key
+FROM contacts
+WHERE workspace_id = sqlc.arg(workspace_id) AND address_book_id = sqlc.arg(address_book_id)
+AND (sqlc.arg(group_id) = '' OR EXISTS (
+    SELECT 1 FROM contact_group_members m WHERE m.group_id = sqlc.arg(group_id) AND m.member_uid = contacts.uid
+))
+ORDER BY sort_first, sort_last, id;
+
+-- name: ListContactIndexLastName :many
+SELECT id,
+CAST(coalesce(sort_first, '') AS TEXT) AS first_key,
+CAST(coalesce(sort_last, '') AS TEXT) AS last_key
+FROM contacts
+WHERE workspace_id = sqlc.arg(workspace_id) AND address_book_id = sqlc.arg(address_book_id)
+AND (sqlc.arg(group_id) = '' OR EXISTS (
+    SELECT 1 FROM contact_group_members m WHERE m.group_id = sqlc.arg(group_id) AND m.member_uid = contacts.uid
+))
+ORDER BY sort_last, sort_first, id;
+
 -- name: UpdateContact :one
 UPDATE contacts SET first_name = ?, last_name = ?, organization = ?, card = ?, version = version + 1
 WHERE workspace_id = ? AND id = ? RETURNING *;
@@ -60,3 +141,16 @@ DELETE FROM contacts WHERE workspace_id = ? AND id = ?;
 -- name: MoveContact :one
 UPDATE contacts SET address_book_id = ?, version = version + 1
 WHERE workspace_id = ? AND id = ? RETURNING *;
+
+-- name: ListLocalAddressBooksForRepair :many
+SELECT id, workspace_id FROM address_books
+WHERE sync_connection_id IS NULL
+ORDER BY id;
+
+-- name: ListAddressBookContactsPage :many
+SELECT * FROM contacts
+WHERE workspace_id = sqlc.arg(workspace_id)
+  AND address_book_id = sqlc.arg(address_book_id)
+  AND id > sqlc.arg(after_id)
+ORDER BY id
+LIMIT sqlc.arg(page_limit);

@@ -251,10 +251,11 @@ func TestGoogleContactsCreateDeleteHTTP(t *testing.T) {
 	grace := apiclient.Decode[bookContact](t, body)
 	before, _ := rawContactVCard(t, f.syncFixture, grace.ID)
 	uid := cardUID(t, before)
+	wantUID := contacts.NormalizeUID(uid)
 	w.awaitIdle(t)
 	create := f.lastPeopleWrite(t, "people:createContact")
-	if data := jsonOf(create.Body["clientData"]); !strings.Contains(data, `"key":"outpost-uid"`) || !strings.Contains(data, uid) {
-		t.Fatalf("the create does not carry the Contact's UID: %+v", create.Body)
+	if data := jsonOf(create.Body["clientData"]); !strings.Contains(data, `"key":"outpost-uid"`) || !strings.Contains(data, `"value":"`+wantUID+`"`) {
+		t.Fatalf("the create does not carry the Contact's bare UID: %+v", create.Body)
 	}
 	if _, ok := create.Body["memberships"]; ok || !strings.Contains(jsonOf(create.Body["names"]), "Hopper") ||
 		!strings.Contains(jsonOf(create.Body["emailAddresses"]), "grace@example.test") {
@@ -265,8 +266,9 @@ func TestGoogleContactsCreateDeleteHTTP(t *testing.T) {
 		t.Fatalf("Google did not get the contact: %v", created)
 	}
 	after, _ := rawContactVCard(t, f.syncFixture, grace.ID)
-	if cardUID(t, after) != uid || !strings.Contains(after, "X-GOOGLE-RESOURCE:people/c9001") {
-		t.Fatalf("the Contact should keep its UID and show Google's copy:\n%s", after)
+	if gotUID := cardUID(t, after); contacts.NormalizeUID(gotUID) != wantUID || strings.HasPrefix(strings.ToLower(gotUID), "urn:uuid:") ||
+		!strings.Contains(after, "X-GOOGLE-RESOURCE:people/c9001") {
+		t.Fatalf("the Contact should keep its bare UID and show Google's copy:\n%s", after)
 	}
 	f.syncNow(t, "succeeded")
 	if live := f.contacts(t); live["Grace Hopper"].ID != grace.ID || len(live) != 4 {

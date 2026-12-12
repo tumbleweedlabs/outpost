@@ -9,6 +9,8 @@ import (
 	"strings"
 
 	"github.com/google/uuid"
+
+	"github.com/tumbleweedlabs/outpost/internal/contacts"
 )
 
 // googleUIDSpace names the UUIDs derived from Google resource names, so a
@@ -16,9 +18,75 @@ import (
 // sign-ins.
 var googleUIDSpace = uuid.MustParse("4f1b7d7e-6a34-5c55-9d3e-2b0f8e6c1a90")
 
-// GoogleUID is the vCard UID of a Google contact or contact group.
+// GoogleUID is the vCard UID of a Google contact or contact group. Apple
+// Contacts (iOS 27.2.1) strips "urn:uuid:" from X-ADDRESSBOOKSERVER-MEMBER and
+// matches against the person card's raw UID, so Google cards carry a bare UUID.
 func GoogleUID(resourceName string) string {
-	return "urn:uuid:" + uuid.NewSHA1(googleUIDSpace, []byte(resourceName)).String()
+	return uuid.NewSHA1(googleUIDSpace, []byte(resourceName)).String()
+}
+
+// stripURNUUID removes one or more leading "urn:uuid:" prefixes
+// (case-insensitively) and trims surrounding whitespace.
+func stripURNUUID(value string) string {
+	v := strings.TrimSpace(value)
+	for len(v) >= len("urn:uuid:") && strings.EqualFold(v[:len("urn:uuid:")], "urn:uuid:") {
+		v = strings.TrimSpace(v[len("urn:uuid:"):])
+	}
+	return v
+}
+
+// isCanonicalUUID reports whether value is a 36-character hyphenated UUID,
+// matching contacts.NormalizeUID's UUID check.
+func isCanonicalUUID(value string) bool {
+	if len(value) != 36 {
+		return false
+	}
+	_, err := uuid.Parse(value)
+	return err == nil
+}
+
+// googleContactUID turns an outpost-uid value into the raw vCard UID emitted on
+// a Google-mirrored person card. Legacy "urn:uuid:<uuid>" and "cnt_<uuid>"
+// values become bare "<uuid>" (preserving exact UUID casing) so iOS Contacts
+// matches them against X-ADDRESSBOOKSERVER-MEMBER:urn:uuid:<raw-uid>. Bare
+// UUIDs and opaque non-UUID UIDs are kept verbatim.
+func googleContactUID(raw string) string {
+	v := strings.TrimSpace(raw)
+	if bare := stripURNUUID(v); bare != v {
+		if isCanonicalUUID(bare) {
+			return bare
+		}
+		if rest, ok := strings.CutPrefix(bare, "cnt_"); ok && isCanonicalUUID(rest) {
+			return rest
+		}
+	}
+	if rest, ok := strings.CutPrefix(v, "cnt_"); ok && isCanonicalUUID(rest) {
+		return rest
+	}
+	return v
+}
+
+// googleGroupUID turns an outpost-uid value into the raw vCard UID emitted on a
+// Google-mirrored group card. Legacy "urn:uuid:<uuid>" values become bare
+// "<uuid>" (preserving exact UUID casing); "cgr_<uuid>" and opaque non-UUID
+// UIDs are kept verbatim.
+func googleGroupUID(raw string) string {
+	v := strings.TrimSpace(raw)
+	if bare := stripURNUUID(v); bare != v && isCanonicalUUID(bare) {
+		return bare
+	}
+	return v
+}
+
+// appleGroupMemberRef formats a person card's raw UID for an Apple-style
+// X-ADDRESSBOOKSERVER-MEMBER line: "urn:uuid:<raw-uid>", stripping any leading
+// "urn:uuid:" so it never doubles while preserving exact casing of the raw UID.
+func appleGroupMemberRef(raw string) string {
+	uid := stripURNUUID(raw)
+	if uid == "" {
+		return ""
+	}
+	return "urn:uuid:" + uid
 }
 
 // GoogleResourceProperty names the Google contact or contact group a card
@@ -79,15 +147,73 @@ func GoogleCards(people string, contacts []GoogleContact, groups []GoogleContact
 	return objects
 }
 
-// GoogleGroupCard is the card of one of the User's groups with the given
-// member UIDs, as GoogleCards builds it.
+// GoogleGroupCard is the card of one of the User's groups with the given raw
+// person-card member UIDs, as GoogleCards builds it. Callers (including repair
+// paths) must pass each member's raw card UID (from GoogleContact.UID() or
+// CardUID of the stored card), not the lowercased normalized contacts.uid or
+// contact_group_members.member_uid column, so uppercase iOS UIDs keep their
+// exact casing. Each member is formatted as
+// X-ADDRESSBOOKSERVER-MEMBER:urn:uuid:<raw-uid> (stripping any leading
+// "urn:uuid:" so it never doubles), deduplicated, and sorted deterministically
+// without mutating members.
 func GoogleGroupCard(people string, group GoogleContactGroup, members []string) Object {
-	return googleCardObject(people+group.ResourceName, googleGroupCard(group, slices.Clone(members)))
+	return googleCardObject(people+group.ResourceName, googleGroupCard(group, members))
 }
 
 // GoogleContactCard is the card of one contact, as GoogleCards builds it.
 func GoogleContactCard(people string, contact GoogleContact) Object {
 	return googleCardObject(people+contact.ResourceName, googleContactCard(contact, contact.UID()))
+}
+
+// LegacyGoogleContactUID is the pre-bare-UID vCard UID of a Google contact
+// (keeping any "urn:uuid:" prefix). Used only to recognize pre-upgrade stored
+// ETags in dav_cards so queued pushes across an upgrade do not become false
+// Sync Conflicts.
+func LegacyGoogleContactUID(c GoogleContact) string {
+	for _, data := range c.ClientData {
+		if data.Key == GoogleUIDKey && strings.TrimSpace(data.Value) != "" {
+			return data.Value
+		}
+	}
+	return "urn:uuid:" + GoogleUID(c.ResourceName)
+}
+
+func legacyGoogleGroupUID(g GoogleContactGroup) string {
+	for _, data := range g.ClientData {
+		if data.Key == GoogleUIDKey && strings.TrimSpace(data.Value) != "" {
+			return data.Value
+		}
+	}
+	return "urn:uuid:" + GoogleUID(g.ResourceName)
+}
+
+// LegacyGoogleContactETag returns the ETag GoogleContactCard computed before
+// bare-UID alignment, so pushes queued against a pre-upgrade dav_cards ETag
+// do not trigger false Sync Conflicts.
+func LegacyGoogleContactETag(contact GoogleContact) string {
+	return googleCardObject("", googleContactCard(contact, LegacyGoogleContactUID(contact))).ETag
+}
+
+// LegacyGoogleGroupETag returns the ETag GoogleGroupCard computed before
+// bare-UID alignment (given the followed members' LegacyGoogleContactUID
+// values), so pushes queued against a pre-upgrade dav_cards ETag do not
+// trigger false Sync Conflicts.
+func LegacyGoogleGroupETag(group GoogleContactGroup, legacyMembers []string) string {
+	members := slices.Clone(legacyMembers)
+	slices.Sort(members)
+	var out strings.Builder
+	out.WriteString("BEGIN:VCARD\r\nVERSION:3.0\r\n")
+	name := escapeText(truncateRunes(group.DisplayName(), 128))
+	writeICalLine(&out, "UID:"+legacyGoogleGroupUID(group))
+	writeICalLine(&out, "FN:"+name)
+	writeICalLine(&out, "N:"+name+";;;;")
+	out.WriteString("X-ADDRESSBOOKSERVER-KIND:group\r\n")
+	for _, uid := range members {
+		writeICalLine(&out, "X-ADDRESSBOOKSERVER-MEMBER:"+uid)
+	}
+	writeICalLine(&out, GoogleResourceProperty+":"+escapeText(group.ResourceName))
+	out.WriteString("END:VCARD\r\n")
+	return googleCardObject("", out.String()).ETag
 }
 
 func googleCardObject(href, data string) Object {
@@ -96,16 +222,32 @@ func googleCardObject(href, data string) Object {
 }
 
 func googleGroupCard(group GoogleContactGroup, members []string) string {
-	slices.Sort(members)
+	refs := make([]string, 0, len(members))
+	for _, raw := range members {
+		if ref := appleGroupMemberRef(raw); ref != "" {
+			refs = append(refs, ref)
+		}
+	}
+	slices.Sort(refs)
+	deduped := refs[:0]
+	seen := make(map[string]bool, len(refs))
+	for _, ref := range refs {
+		norm := contacts.NormalizeUID(ref)
+		if seen[norm] {
+			continue
+		}
+		seen[norm] = true
+		deduped = append(deduped, ref)
+	}
 	var out strings.Builder
 	out.WriteString("BEGIN:VCARD\r\nVERSION:3.0\r\n")
 	name := escapeText(truncateRunes(group.DisplayName(), 128))
-	writeICalLine(&out, "UID:"+group.UID())
+	writeICalLine(&out, "UID:"+escapeText(group.UID()))
 	writeICalLine(&out, "FN:"+name)
 	writeICalLine(&out, "N:"+name+";;;;")
 	out.WriteString("X-ADDRESSBOOKSERVER-KIND:group\r\n")
-	for _, uid := range members {
-		writeICalLine(&out, "X-ADDRESSBOOKSERVER-MEMBER:"+uid)
+	for _, ref := range deduped {
+		writeICalLine(&out, "X-ADDRESSBOOKSERVER-MEMBER:"+escapeText(ref))
 	}
 	writeICalLine(&out, GoogleResourceProperty+":"+escapeText(group.ResourceName))
 	out.WriteString("END:VCARD\r\n")
@@ -170,7 +312,7 @@ var (
 func googleContactCard(contact GoogleContact, uid string) string {
 	w := &vcardWriter{}
 	w.out.WriteString("BEGIN:VCARD\r\nVERSION:4.0\r\n")
-	w.line("UID:" + uid)
+	w.line("UID:" + escapeText(uid))
 	w.line("FN:" + escapeText(truncateRunes(googleFormattedName(contact), 512)))
 	if len(contact.Names) > 0 {
 		n := contact.Names[0]

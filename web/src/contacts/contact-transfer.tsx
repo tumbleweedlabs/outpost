@@ -38,12 +38,11 @@ export function importSummary(progress?: Progress) {
 
 // ContactImport is the import dialog. Something else opens it through
 // `handle`, such as the list's ⋯ menu.
-export function ContactImport({ handle, userID, books, activeBook, loadBooks, imported }: {
+export function ContactImport({ handle, userID, books, activeBook, imported }: {
   handle: Ref<ContactImportHandle>;
   userID: string;
   books: AddressBook[];
   activeBook: string;
-  loadBooks?: () => void;
   imported: (bookID: string) => void;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
@@ -156,7 +155,6 @@ export function ContactImport({ handle, userID, books, activeBook, loadBooks, im
               <option value={newBook}>Create a new Address Book</option>
             </select>
           </label>
-          {loadBooks && <button type="button" onClick={loadBooks}>Load more Address Books</button>}
           {target === newBook && <label>
             New Address Book name
             <input name="bookName" required maxLength={128} onChange={resetPreview} />

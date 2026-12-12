@@ -144,6 +144,29 @@ func (q *Queries) GetContactGroup(ctx context.Context, arg GetContactGroupParams
 	return i, err
 }
 
+const getContactUIDAndCardInBook = `-- name: GetContactUIDAndCardInBook :one
+SELECT uid, card FROM contacts
+WHERE workspace_id = ? AND address_book_id = ? AND id = ?
+`
+
+type GetContactUIDAndCardInBookParams struct {
+	WorkspaceID   string `json:"workspace_id"`
+	AddressBookID string `json:"address_book_id"`
+	ID            string `json:"id"`
+}
+
+type GetContactUIDAndCardInBookRow struct {
+	Uid  string `json:"uid"`
+	Card string `json:"card"`
+}
+
+func (q *Queries) GetContactUIDAndCardInBook(ctx context.Context, arg GetContactUIDAndCardInBookParams) (GetContactUIDAndCardInBookRow, error) {
+	row := q.db.QueryRowContext(ctx, getContactUIDAndCardInBook, arg.WorkspaceID, arg.AddressBookID, arg.ID)
+	var i GetContactUIDAndCardInBookRow
+	err := row.Scan(&i.Uid, &i.Card)
+	return i, err
+}
+
 const getContactUIDInBook = `-- name: GetContactUIDInBook :one
 SELECT uid FROM contacts
 WHERE workspace_id = ? AND address_book_id = ? AND id = ?
@@ -223,6 +246,59 @@ type InsertContactGroupMemberParams struct {
 func (q *Queries) InsertContactGroupMember(ctx context.Context, arg InsertContactGroupMemberParams) error {
 	_, err := q.db.ExecContext(ctx, insertContactGroupMember, arg.GroupID, arg.MemberUid)
 	return err
+}
+
+const listAddressBookContactGroupsPage = `-- name: ListAddressBookContactGroupsPage :many
+SELECT id, workspace_id, address_book_id, uid, name, card, version, dav_name FROM contact_groups
+WHERE workspace_id = ?1
+  AND address_book_id = ?2
+  AND id > ?3
+ORDER BY id
+LIMIT ?4
+`
+
+type ListAddressBookContactGroupsPageParams struct {
+	WorkspaceID   string `json:"workspace_id"`
+	AddressBookID string `json:"address_book_id"`
+	AfterID       string `json:"after_id"`
+	PageLimit     int64  `json:"page_limit"`
+}
+
+func (q *Queries) ListAddressBookContactGroupsPage(ctx context.Context, arg ListAddressBookContactGroupsPageParams) ([]ContactGroup, error) {
+	rows, err := q.db.QueryContext(ctx, listAddressBookContactGroupsPage,
+		arg.WorkspaceID,
+		arg.AddressBookID,
+		arg.AfterID,
+		arg.PageLimit,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ContactGroup{}
+	for rows.Next() {
+		var i ContactGroup
+		if err := rows.Scan(
+			&i.ID,
+			&i.WorkspaceID,
+			&i.AddressBookID,
+			&i.Uid,
+			&i.Name,
+			&i.Card,
+			&i.Version,
+			&i.DavName,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const listContactGroups = `-- name: ListContactGroups :many

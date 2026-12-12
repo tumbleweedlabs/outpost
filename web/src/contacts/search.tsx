@@ -50,20 +50,76 @@ export function hitLine(snippet: HighlightedText | undefined, emails: string[], 
   return [plain(usual), ...matched];
 }
 
+const SEARCH_LOAD_AHEAD = '600px';
+
+function ContactsSearchEnd({
+  hasNextPage,
+  isFetching,
+  isFetchNextPageError,
+  fetchNextPage,
+}: {
+  hasNextPage: boolean;
+  isFetching: boolean;
+  isFetchNextPageError: boolean;
+  fetchNextPage: () => unknown;
+}) {
+  const marker = useRef<HTMLLIElement>(null);
+  const [near, setNear] = useState(false);
+
+  const visible = hasNextPage || isFetchNextPageError;
+  useEffect(() => {
+    if (!visible) return;
+    const element = marker.current;
+    if (!element) return;
+    const options: IntersectionObserverInit & { scrollMargin?: string } = {
+      rootMargin: SEARCH_LOAD_AHEAD,
+      scrollMargin: SEARCH_LOAD_AHEAD,
+    };
+    const observer = new IntersectionObserver((entries) => setNear(entries.at(-1)?.isIntersecting ?? false), options);
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, [visible]);
+
+  useEffect(() => {
+    if (near && hasNextPage && !isFetching && !isFetchNextPageError) {
+      void fetchNextPage();
+    }
+  }, [near, hasNextPage, isFetching, isFetchNextPageError, fetchNextPage]);
+
+  if (!hasNextPage && !isFetchNextPageError) return null;
+  return (
+    <li
+      ref={marker}
+      className="contacts-search-end"
+      aria-hidden={!isFetchNextPageError && !isFetching ? 'true' : undefined}
+    >
+      {isFetchNextPageError ? (
+        <>
+          <span role="status">Could not load more matches.</span>
+          <button type="button" className="secondary-button contacts-retry-button" onClick={() => void fetchNextPage()}>
+            Try again
+          </button>
+        </>
+      ) : isFetching ? (
+        <span role="status">Loading more matches…</span>
+      ) : null}
+    </li>
+  );
+}
+
 /**
  * Search filters the Contact list where it stands. The list underneath stays
  * until the first results arrive, and later results replace earlier ones
  * without blanking, so typing never empties the pane. `onShowing` says when
  * results have taken the list's place.
  */
-export function ContactSearch({ userID, activeBook, draft, setDraft, books, moreBooks, allBooks = false, onAllBooksTaken, selected, disabled, canDrag = false, draggingIDs, onDragStart, onDragEnd, onSelect, onShowing }: {
+export function ContactSearch({ userID, activeBook, draft, setDraft, books, allBooks = false, onAllBooksTaken, selected, disabled, canDrag = false, draggingIDs, onDragStart, onDragEnd, onSelect, onShowing }: {
   userID: string;
   /** The open Address Book, where a search starts. */
   activeBook: string;
   draft: string;
   setDraft: (draft: string) => void;
   books: { id: string; name: string }[];
-  moreBooks?: () => void;
   /** Widens the scope to every Address Book, as a link from Ctrl+K asks. */
   allBooks?: boolean;
   /** Called once the widened scope is taken, so the link's ask can be dropped. */
@@ -111,7 +167,7 @@ export function ContactSearch({ userID, activeBook, draft, setDraft, books, more
   }, [q]);
 
   // Only when there is more than one Address Book to choose between.
-  const manyBooks = books.length > 1 || !!moreBooks;
+  const manyBooks = books.length > 1;
   // A hit names its Address Book only when the search spans them all.
   const showBook = manyBooks && bookID === '';
   // The last results that arrived stay up while the next ones load.
@@ -136,7 +192,7 @@ export function ContactSearch({ userID, activeBook, draft, setDraft, books, more
   const hits = (data?.pages ?? []).flatMap(({ items }) => items ?? []).filter(({ id }) => !held.has(id));
   if (!q) return null;
   return (
-    <search aria-label="Search Contacts" className="contacts-search" aria-busy={(!ready || results.isFetching) || undefined}>
+    <search aria-label="Search Contacts" className="contacts-search" data-showing={showing ? 'true' : undefined} aria-busy={(!ready || results.isFetching) || undefined}>
       {manyBooks && <div className="contacts-search-filters">
         <select aria-label="Address Book" value={bookID} onChange={(event) => {
           setBookChoice(event.currentTarget.value);
@@ -145,22 +201,23 @@ export function ContactSearch({ userID, activeBook, draft, setDraft, books, more
           <option value="">All Address Books</option>
           {books.map((book) => <option key={book.id} value={book.id}>{book.name}</option>)}
         </select>
-        {moreBooks && <button type="button" onClick={moreBooks}>Load more Address Books</button>}
         {bookID && <>
           <select aria-label="Contact Group" value={selectedGroup}
             onChange={(event) => setGroupID(event.currentTarget.value)}>
             <option value="">All groups</option>
             {groups.map((group) => <option key={group.id} value={group.id}>{group.name}</option>)}
           </select>
-          {groupQuery.hasNextPage && <button type="button" disabled={groupQuery.isFetchingNextPage}
-            onClick={() => void groupQuery.fetchNextPage()}>Load more Contact Groups</button>}
-          {groupQuery.isError && <p role="alert">Could not load Contact Groups.</p>}
+          {groupQuery.isFetchNextPageError && (
+            <button type="button" className="secondary-button contacts-retry-button"
+              onClick={() => void groupQuery.fetchNextPage({ cancelRefetch: false })}>Retry groups</button>
+          )}
+          {groupQuery.isError && !groupQuery.isFetchNextPageError && <p role="alert">Could not load Contact Groups.</p>}
         </>}
       </div>}
       <p role="status" className="contacts-search-status">{page
         ? page.total_count === 0 ? '' : `${page.total_count} matching contact${page.total_count === 1 ? '' : 's'}`
         : ''}</p>
-      {ready && results.isError && <p role="alert">Could not search Contacts.</p>}
+      {ready && results.isError && !results.isFetchNextPageError && <p role="alert">Could not search Contacts.</p>}
       {page && page.total_count === 0 && <div className="contacts-search-none">
         <p>No contacts match</p>
         <button type="button" onClick={clear}>Clear search</button>
@@ -202,9 +259,15 @@ export function ContactSearch({ userID, activeBook, draft, setDraft, books, more
             </li>
           );
         })}
+        {ready && (
+          <ContactsSearchEnd
+            hasNextPage={Boolean(results.hasNextPage)}
+            isFetching={results.isFetching}
+            isFetchNextPageError={results.isFetchNextPageError}
+            fetchNextPage={() => results.fetchNextPage({ cancelRefetch: false })}
+          />
+        )}
       </ul>}
-      {ready && results.hasNextPage && <button type="button" disabled={results.isFetchingNextPage}
-        onClick={() => void results.fetchNextPage()}>Load more matches</button>}
     </search>
   );
 }

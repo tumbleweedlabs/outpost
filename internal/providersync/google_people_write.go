@@ -7,6 +7,8 @@ import (
 	"net/url"
 	"regexp"
 	"strings"
+
+	"github.com/tumbleweedlabs/outpost/internal/contacts"
 )
 
 // People API writes. Google versions a contact by its etag, which an update
@@ -88,9 +90,12 @@ func (c *GoogleClient) UpdateContact(ctx context.Context, resourceName string, u
 
 // FindContact finds the contact carrying a Contact's UID, or returns nil. It
 // lists every contact without a sync token: Google can take minutes to show
-// a write in a sync listing, but not in a plain one.
+// a write in a sync listing, but not in a plain one. Both sides are compared
+// with contacts.NormalizeUID so legacy "urn:uuid:..." clientData values keep
+// matching bare or differently cased UUIDs without creating duplicates.
 func (c *GoogleClient) FindContact(ctx context.Context, uid string) (*GoogleContact, error) {
-	if uid == "" {
+	want := contacts.NormalizeUID(strings.TrimSpace(uid))
+	if want == "" {
 		return nil, nil
 	}
 	page := ""
@@ -107,7 +112,7 @@ func (c *GoogleClient) FindContact(ctx context.Context, uid string) (*GoogleCont
 			return nil, err
 		}
 		for _, person := range body.Connections {
-			if !person.Deleted() && googleResourceName.MatchString(person.ResourceName) && person.UID() == uid {
+			if !person.Deleted() && googleResourceName.MatchString(person.ResourceName) && contacts.NormalizeUID(person.UID()) == want {
 				// Read it whole: the listing asked for few fields.
 				return c.Person(ctx, person.ResourceName)
 			}

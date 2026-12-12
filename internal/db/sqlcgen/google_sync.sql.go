@@ -238,6 +238,62 @@ func (q *Queries) ListGoogleChannels(ctx context.Context, arg ListGoogleChannels
 	return items, nil
 }
 
+const listGoogleContactCollections = `-- name: ListGoogleContactCollections :many
+SELECT dc.id, dc.connection_id, dc.workspace_id, dc.pillar, dc.href, dc.remote_name, dc.remote_color, dc.remote_writable, dc.available, dc.calendar_id, dc.sync_token, dc.ctag, dc.state, dc.detail, dc.allow_empty, dc.name_preference, dc.color_preference, dc.address_book_id, dc.read_only
+FROM dav_collections dc
+JOIN sync_connections sc ON sc.id = dc.connection_id
+JOIN dav_connections d ON d.connection_id = sc.id
+JOIN address_books ab ON ab.id = dc.address_book_id AND ab.workspace_id = dc.workspace_id
+WHERE sc.kind = 'google'
+  AND d.provider = 'google'
+  AND dc.pillar = 'contacts'
+  AND dc.address_book_id IS NOT NULL
+ORDER BY dc.id
+`
+
+func (q *Queries) ListGoogleContactCollections(ctx context.Context) ([]DavCollection, error) {
+	rows, err := q.db.QueryContext(ctx, listGoogleContactCollections)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []DavCollection{}
+	for rows.Next() {
+		var i DavCollection
+		if err := rows.Scan(
+			&i.ID,
+			&i.ConnectionID,
+			&i.WorkspaceID,
+			&i.Pillar,
+			&i.Href,
+			&i.RemoteName,
+			&i.RemoteColor,
+			&i.RemoteWritable,
+			&i.Available,
+			&i.CalendarID,
+			&i.SyncToken,
+			&i.Ctag,
+			&i.State,
+			&i.Detail,
+			&i.AllowEmpty,
+			&i.NamePreference,
+			&i.ColorPreference,
+			&i.AddressBookID,
+			&i.ReadOnly,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listGoogleContacts = `-- name: ListGoogleContacts :many
 SELECT collection_id, resource_name, data FROM google_contacts WHERE collection_id = ? ORDER BY resource_name
 `

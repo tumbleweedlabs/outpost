@@ -147,3 +147,126 @@ func TestChangedFieldsListsOnlyDifferingCardFields(t *testing.T) {
 		t.Fatalf("group members: %+v", got)
 	}
 }
+
+func TestNormalizeUIDAndCardRawUID(t *testing.T) {
+	t.Parallel()
+	const upperUUID = "A1B2C3D4-E5F6-4789-ABCD-0123456789AB"
+	const lowerUUID = "a1b2c3d4-e5f6-4789-abcd-0123456789ab"
+	for _, tc := range []struct {
+		in   string
+		want string
+	}{
+		{lowerUUID, lowerUUID},
+		{upperUUID, lowerUUID},
+		{"urn:uuid:" + lowerUUID, lowerUUID},
+		{"urn:uuid:" + upperUUID, lowerUUID},
+		{"URN:UUID:" + upperUUID, lowerUUID},
+		{"cnt_" + lowerUUID, lowerUUID},
+		{"cnt_" + upperUUID, lowerUUID},
+		{"urn:uuid:cnt_" + lowerUUID, lowerUUID},
+		{"URN:UUID:cnt_" + upperUUID, lowerUUID},
+		{"imp-person-1", "imp-person-1"},
+		{"urn:uuid:imp-person-1", "imp-person-1"},
+		{"URN:UUID:imp-person-1", "imp-person-1"},
+		{"urn:uuid:urn:uuid:imp-person-1", "imp-person-1"},
+		{"urn:uuid:Imp-Mixed-1", "Imp-Mixed-1"},
+		{"cgr_" + lowerUUID, "cgr_" + lowerUUID},
+		{"urn:uuid:", "urn:uuid:"},
+		{"urn:uuid: ", "urn:uuid: "},
+		{"urn:uuid:urn:uuid: ", "urn:uuid: "},
+		{"mailto:ada@example.test", "mailto:ada@example.test"},
+	} {
+		if got := NormalizeUID(tc.in); got != tc.want {
+			t.Errorf("NormalizeUID(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+
+	folded := "BEGIN:VCARD\r\nVERSION:3.0\r\nUID:A1B2C3D4-E5F6-\r\n 4789-ABCD-0123456789AB\r\nFN:Alice\r\nEND:VCARD\r\n"
+	if got := CardRawUID(folded); got != upperUUID {
+		t.Fatalf("CardRawUID(folded) = %q, want %q", got, upperUUID)
+	}
+	if got := CardRawUID("BEGIN:VCARD\r\nVERSION:3.0\r\nFN:No UID\r\nEND:VCARD\r\n"); got != "" {
+		t.Fatalf("CardRawUID(missing) = %q, want empty", got)
+	}
+}
+
+func TestEditGroupCardAppleRawUIDsAndRFC6350(t *testing.T) {
+	t.Parallel()
+	const upperUUID = "A1B2C3D4-E5F6-4789-ABCD-0123456789AB"
+	const lowerUUID = "a1b2c3d4-e5f6-4789-abcd-0123456789ab"
+	const legacyUUID = "019a0000-0000-7000-8000-000000000001"
+
+	apple := NewGroupCard("cgr_1", "Friends")
+	// Add uppercase raw UUID, urn:uuid:-prefixed legacy UUID, mixed-case URN, and non-UUID opaque UID.
+	edited := EditGroupCard(apple, nil, []string{
+		upperUUID,
+		"urn:uuid:" + legacyUUID,
+		"imp-person-1",
+		"URN:UUID:imp-person-1", // duplicate of imp-person-1 — must be skipped
+		lowerUUID,               // duplicate of upperUUID — must be skipped
+	}, nil)
+	for _, want := range []string{
+		"X-ADDRESSBOOKSERVER-MEMBER:urn:uuid:" + upperUUID + "\r\n",
+		"X-ADDRESSBOOKSERVER-MEMBER:urn:uuid:" + legacyUUID + "\r\n",
+		"X-ADDRESSBOOKSERVER-MEMBER:urn:uuid:imp-person-1\r\n",
+	} {
+		if !strings.Contains(edited, want) {
+			t.Fatalf("Apple group missing %q:\n%s", want, edited)
+		}
+	}
+	if strings.Count(edited, "X-ADDRESSBOOKSERVER-MEMBER:") != 3 || strings.Contains(edited, "urn:uuid:urn:uuid:") {
+		t.Fatalf("unexpected Apple group members:\n%s", edited)
+	}
+	parsed, err := ParseGroupCard(edited)
+	if err != nil {
+		t.Fatalf("ParseGroupCard: %v", err)
+	}
+	if len(parsed.MemberUIDs) != 3 || parsed.MemberUIDs[0] != lowerUUID || parsed.MemberUIDs[1] != legacyUUID || parsed.MemberUIDs[2] != "imp-person-1" {
+		t.Fatalf("ParseGroupCard members = %v", parsed.MemberUIDs)
+	}
+
+	// Removing by normalized UID removes both uppercase UUID and urn:uuid:-prefixed opaque UID.
+	removed := EditGroupCard(edited, nil, nil, []string{lowerUUID, "imp-person-1"})
+	if strings.Contains(removed, upperUUID) || strings.Contains(removed, "imp-person-1") || !strings.Contains(removed, legacyUUID) {
+		t.Fatalf("unexpected Apple group after remove:\n%s", removed)
+	}
+
+	// vCard 4.0 KIND:group stays RFC 6350 compliant: canonical urn:uuid:<lower> for UUIDs, URI preserved for URIs.
+	kind := NewGroupCardStyle("kind-1", "Team", GroupStyleKind)
+	kindEdited := EditGroupCard(kind, nil, []string{
+		upperUUID,
+		"cnt_" + legacyUUID,
+		"mailto:ada@example.test",
+		"imp-person-1",
+	}, nil)
+	for _, want := range []string{
+		"MEMBER:urn:uuid:" + lowerUUID + "\r\n",
+		"MEMBER:urn:uuid:" + legacyUUID + "\r\n",
+		"MEMBER:mailto:ada@example.test\r\n",
+		"X-ADDRESSBOOKSERVER-MEMBER:urn:uuid:imp-person-1\r\n",
+	} {
+		if !strings.Contains(kindEdited, want) {
+			t.Fatalf("KIND:group missing %q:\n%s", want, kindEdited)
+		}
+	}
+	parsedKind, err := ParseGroupCard(kindEdited)
+	if err != nil {
+		t.Fatalf("ParseGroupCard(kind): %v", err)
+	}
+	if len(parsedKind.MemberUIDs) != 4 || parsedKind.MemberUIDs[3] != "imp-person-1" {
+		t.Fatalf("ParseGroupCard(kind) members = %v", parsedKind.MemberUIDs)
+	}
+}
+
+func TestRewriteImportCardStripsValueURIForBareUID(t *testing.T) {
+	t.Parallel()
+	const source = "BEGIN:VCARD\r\nVERSION:4.0\r\nUID;VALUE=uri;X-KEEP=1:urn:uuid:11111111-1111-4111-8111-111111111111\r\nFN:Ada\r\nEND:VCARD\r\n"
+	bare := RewriteImportCard(source, "22222222-2222-4222-8222-222222222222", nil)
+	if !strings.Contains(bare, "\r\nUID;X-KEEP=1:22222222-2222-4222-8222-222222222222\r\n") || strings.Contains(bare, "VALUE=uri") {
+		t.Fatalf("expected VALUE=uri stripped on bare UID rewrite:\n%s", bare)
+	}
+	uri := RewriteImportCard(source, "urn:uuid:22222222-2222-4222-8222-222222222222", nil)
+	if !strings.Contains(uri, "\r\nUID;VALUE=uri;X-KEEP=1:urn:uuid:22222222-2222-4222-8222-222222222222\r\n") {
+		t.Fatalf("expected VALUE=uri kept on URI UID rewrite:\n%s", uri)
+	}
+}

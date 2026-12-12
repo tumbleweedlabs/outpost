@@ -314,9 +314,10 @@ func PlanGoogleUIDKeep(person GoogleContact, uid string) (GoogleContactUpdate, e
 			return GoogleContactUpdate{}, errors.New("Outpost could not read its copy of the Google contact.")
 		}
 	}
-	data := slices.DeleteFunc(slices.Clone(person.ClientData), func(d GoogleClientData) bool { return d.Key == googleUIDKey })
+	uid = googleContactUID(uid)
+	data := slices.DeleteFunc(slices.Clone(person.ClientData), func(d GoogleClientData) bool { return d.Key == GoogleUIDKey })
 	update := GoogleContactUpdate{Mask: []string{"clientData"}, Body: map[string]any{
-		"clientData": append(data, GoogleClientData{Key: googleUIDKey, Value: uid}),
+		"clientData": append(data, GoogleClientData{Key: GoogleUIDKey, Value: uid}),
 	}}
 	versionGoogleUpdate(&update, person, raw)
 	return update, nil
@@ -339,16 +340,17 @@ func versionGoogleUpdate(update *GoogleContactUpdate, base GoogleContact, raw ma
 }
 
 // PlanGoogleContactCreate is the person to create for a local card. It
-// carries the card's UID, exactly as the card writes it, as client data, so
-// the contact keeps that UID when Outpost reads it back, even if the
-// create's answer was lost.
+// carries the card's UID (normalized to bare UUID when it is a "urn:uuid:" or
+// "cnt_" UUID, preserving casing and opaque UIDs) as client data, so the
+// contact keeps that UID when Outpost reads it back, even if the create's
+// answer was lost.
 func PlanGoogleContactCreate(local string) (map[string]any, error) {
 	props := parseCard(local)
-	uid := CardUID(local)
+	uid := googleContactUID(CardUID(local))
 	if uid == "" {
 		return nil, errors.New("The Contact has no UID.")
 	}
-	body := map[string]any{"clientData": []map[string]string{{"key": googleUIDKey, "value": uid}}}
+	body := map[string]any{"clientData": []map[string]string{{"key": GoogleUIDKey, "value": uid}}}
 	for _, field := range personFields {
 		if field.name == "memberships" {
 			// New contacts join My Contacts. Groups a copied card names may

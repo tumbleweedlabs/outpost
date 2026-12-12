@@ -49,6 +49,10 @@ AND m.member_uid IN (sqlc.slice('member_uids')) ORDER BY m.group_id, m.member_ui
 SELECT uid FROM contacts
 WHERE workspace_id = ? AND address_book_id = ? AND id = ?;
 
+-- name: GetContactUIDAndCardInBook :one
+SELECT uid, card FROM contacts
+WHERE workspace_id = ? AND address_book_id = ? AND id = ?;
+
 -- name: AddressObjectUIDInUse :one
 SELECT EXISTS (
     SELECT 1 FROM contacts c
@@ -57,3 +61,11 @@ SELECT EXISTS (
     SELECT 1 FROM contact_groups g
     WHERE g.workspace_id = sqlc.arg(workspace_id) AND g.address_book_id = sqlc.arg(address_book_id) AND g.uid = sqlc.arg(uid)
 );
+
+-- name: ListAddressBookContactGroupsPage :many
+SELECT * FROM contact_groups
+WHERE workspace_id = sqlc.arg(workspace_id)
+  AND address_book_id = sqlc.arg(address_book_id)
+  AND id > sqlc.arg(after_id)
+ORDER BY id
+LIMIT sqlc.arg(page_limit);

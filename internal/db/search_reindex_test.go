@@ -189,15 +189,15 @@ func TestReindexCalendarAndContactsTrashSearch(t *testing.T) {
 
 	store := dbtest.Open(t, db.OpenOptions{DataDir: t.TempDir()})
 
-	db.RegisterCalendarSearchDocuments(func(raw string) (string, error) {
+	prevCal := db.RegisterCalendarSearchDocuments(func(raw string) (string, error) {
 		return `[{"Source":"","Start":"2027-03-16T09:00:00Z","Summary":"Trashed Standup","Location":"Room 4","Attendees":"","Description":"Agenda notes"}]`, nil
 	})
-	db.RegisterContactSearchFields(func(card string) (string, error) {
+	prevContacts := db.RegisterContactSearchFields(func(card string) (string, error) {
 		return `{"Name":"Ada Lovelace","Aliases":"","Emails":"ada@example.test","Phones":"","OrgTitle":"Math","Categories":"","Notes":"Analytical Engine"}`, nil
 	})
 	t.Cleanup(func() {
-		db.RegisterCalendarSearchDocuments(nil)
-		db.RegisterContactSearchFields(nil)
+		db.RegisterCalendarSearchDocuments(prevCal)
+		db.RegisterContactSearchFields(prevContacts)
 	})
 
 	now := "2026-12-01T12:00:00.000000Z"

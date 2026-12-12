@@ -221,6 +221,22 @@ func TestContactImportExport(t *testing.T) {
 		strings.Count(string(body), "MEMBER;X-KEEP=yes:urn:uuid:12345678-abcd-4444-8888-123456789abc") != 1 {
 		t.Fatalf("duplicated group lost its member linkage or metadata: %s", body)
 	}
+	// Newly assigned UIDs from duplicate_policy="duplicate" are bare UUIDs (no urn:uuid: prefix),
+	// while the duplicated group's MEMBER line carries urn:uuid:<new-uuid> and resolves in the DB.
+	if strings.Count(string(body), "UID:urn:uuid:") != 2 {
+		t.Fatalf("duplicated cards should emit bare UID:<uuid> while keeping the two originals lossless:\n%s", body)
+	}
+	resp, body = apiclient.DoJSON(t, f.TI, "GET", bookPath+"/groups", nil, f.AliceCookie, nil)
+	apiclient.AssertStatus(t, resp, body, 200, "")
+	allGroups := apiclient.Decode[struct {
+		Items []struct {
+			ID          string
+			MemberCount int64 `json:"member_count"`
+		}
+	}](t, body).Items
+	if len(allGroups) != 2 || allGroups[0].MemberCount != 1 || allGroups[1].MemberCount != 1 {
+		t.Fatalf("duplicated group did not resolve its duplicated member: %+v", allGroups)
+	}
 
 	// Within-file collisions are evaluated in input order, and an invalid card
 	// with a missing END must not swallow the next valid card.
@@ -233,7 +249,14 @@ func TestContactImportExport(t *testing.T) {
 	if mixed.Contacts != 3 || mixed.Malformed != 1 || mixed.Collisions != 1 || len(mixed.Entries[3].Warnings) != 1 {
 		t.Fatalf("missing collision, malformed boundary, or missing UID warning: %s", body)
 	}
-	finish(start(), `"created":2`)
+	mixedJob := start()
+	finish(mixedJob, `"created":2`)
+	resp, body = apiclient.DoJSON(t, f.TI, "GET", addressBooksPath+"/"+mixedJob.AddressBookID+"/export", nil, f.AliceCookie, nil)
+	apiclient.AssertStatus(t, resp, body, 200, "")
+	// Original card keeps UID:urn:uuid:..., while the card imported without UID gets a bare UID:<uuid>.
+	if strings.Count(string(body), "UID:urn:uuid:") != 1 {
+		t.Fatalf("imported card without UID should receive bare UID:<uuid>:\n%s", body)
+	}
 
 	resp, body = apiclient.DoJSON(t, f.TI, "GET", contactsPath+"/"+item.ID, nil, f.AliceCookie, nil)
 	apiclient.AssertStatus(t, resp, body, 200, "")

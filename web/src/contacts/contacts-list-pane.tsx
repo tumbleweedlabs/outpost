@@ -12,7 +12,7 @@ import { contactCount } from './address-book-sidebar';
 import { selectionLabel } from './contact-bulk-dialog';
 import { RawVCardDialog } from './contact-card';
 import { AddToGroupMenu, GroupAssignment } from './contact-groups';
-import { ContactList, displayName, type ContactListHandle, type ContactSort } from './contact-list';
+import { ContactList, displayName, type ContactListHandle, type ContactRevealTarget, type ContactSort } from './contact-list';
 import { ContactImport, type ContactImportHandle } from './contact-transfer';
 import { EmptyContacts } from './contacts-detail-pane';
 import { isStale, type BulkDialogState, type ContactSummary, type SelectedContact } from './contacts-types';
@@ -166,6 +166,10 @@ export interface ContactsListPaneProps {
   onClearAssignmentGroup: () => void;
   onNewContact: () => void;
   onEditRow: (id: string) => void;
+  revealTarget?: ContactRevealTarget;
+  revealedID?: string;
+  onRevealScrolled?: (seq: number) => void;
+  listHidden?: boolean;
 }
 
 export function ContactsListPane({
@@ -202,6 +206,10 @@ export function ContactsListPane({
   onClearAssignmentGroup,
   onNewContact,
   onEditRow,
+  revealTarget,
+  revealedID,
+  onRevealScrolled,
+  listHidden = false,
 }: ContactsListPaneProps) {
   const {
     books,
@@ -212,6 +220,7 @@ export function ContactsListPane({
     readOnlySource,
     syncedSource,
     noDestination,
+    heldDeletes,
     list,
     rows,
     rowsByID,
@@ -336,7 +345,7 @@ export function ContactsListPane({
               onClick={() => onOpenBulkDialog({ action: 'delete', contacts: selectedContacts })} />}
             <Menu side="bottom" align="end" trigger={<MenuTrigger render={<IconButton ref={moreForSelectionRef} icon={Ellipsis}
               label="More for selected contacts" disabled={busy} />} />}>
-              <MenuItem className="menu-item" disabled={allSelected || list.isFetchingNextPage} onClick={() => void selectAll()}>Select all</MenuItem>
+              <MenuItem className="menu-item" disabled={allSelected || list.isFetchingNextPage || list.isLoadingTop} onClick={() => void selectAll()}>Select all</MenuItem>
               <MenuItem className="menu-item" disabled={!selectedContacts.length || exportPending} onClick={() => onExportSelected(selectedIDs)}>
                 Export vCard
               </MenuItem>
@@ -390,7 +399,6 @@ export function ContactsListPane({
           userID={userID}
           books={addressBooks.filter(({ writable }) => writable)}
           activeBook={activeBook}
-          loadBooks={books.hasNextPage ? () => void books.fetchNextPage() : undefined}
           imported={onImported}
         />
         <ContactSearch
@@ -401,7 +409,6 @@ export function ContactsListPane({
           setDraft={onQueryChange}
           allBooks={allBooks}
           onAllBooksTaken={onAllBooksTaken}
-          moreBooks={books.hasNextPage && !books.isFetchingNextPage ? () => void books.fetchNextPage() : undefined}
           selected={contactID}
           disabled={busy}
           canDrag={!phone}
@@ -438,13 +445,33 @@ export function ContactsListPane({
               }}>Cancel</button>
             </div>
           )}
-          {list.isSuccess && rows.length === 0 && (groupID
+          {(list.hasIndex ? shownCount === 0 : list.isSuccess && rows.length === 0) && (groupID
             ? <p>No Contacts in this Group</p>
             : <EmptyContacts title="No contacts in this Address Book" create={readOnlySource ? undefined : onNewContact}
               importing={() => importerRef.current?.open()} disabled={busy} />)}
           <ContactList
             key={activeBook + sort + groupID}
             rows={rows}
+            rawRows={list.rawRows}
+            heldDeletes={heldDeletes}
+            windowStartOffset={list.windowStartOffset}
+            sections={list.hasIndex ? list.sections : undefined}
+            totalCount={list.totalCount}
+            hasNextPage={list.hasNextPage}
+            hasPreviousPage={list.hasPreviousPage}
+            isFetchingNextPage={list.isFetchingNextPage}
+            isFetchingPreviousPage={list.isFetchingPreviousPage}
+            isLoadingWindow={list.isPending}
+            isRefetching={list.isRefetching}
+            nextError={list.nextError}
+            previousError={list.previousError}
+            onLoadNext={() => void list.fetchNextPage()}
+            onLoadPrevious={() => void list.fetchPreviousPage()}
+            onJumpTo={list.jumpTo}
+            revealTarget={revealTarget}
+            revealedID={revealedID}
+            onRevealScrolled={onRevealScrolled}
+            listHidden={listHidden}
             sort={sort}
             selected={contactID}
             disabled={busy || list.isRefetching}
@@ -496,8 +523,6 @@ export function ContactsListPane({
               </ContextMenu>
             )}
           />
-          {list.hasNextPage && <button type="button" className="secondary-button" disabled={list.isFetchingNextPage}
-            onClick={() => void list.fetchNextPage()}>Load more Contacts</button>}
         </>}
         {!searchShowing && books.isSuccess && !activeBook && !contactID && <p>Create an Address Book to add Contacts.</p>}
       </div>

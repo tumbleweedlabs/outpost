@@ -121,8 +121,14 @@ func TestStoreConcurrentReaderWriterStressZeroSQLiteBusy(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LoadOperationalSettings() error = %v", err)
 	}
-	if len(settings) != 8*40 {
-		t.Fatalf("stored settings count = %d, want %d", len(settings), 8*40)
+	stressCount := 0
+	for k := range settings {
+		if strings.HasPrefix(k, "stress.") {
+			stressCount++
+		}
+	}
+	if stressCount != 8*40 {
+		t.Fatalf("stored stress settings count = %d, want %d", stressCount, 8*40)
 	}
 }
 

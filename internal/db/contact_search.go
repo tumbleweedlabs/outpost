@@ -15,17 +15,23 @@ type ContactSearchFieldsFunc func(card string) (string, error)
 var contactSearchFieldsFn atomic.Pointer[ContactSearchFieldsFunc]
 
 // RegisterContactSearchFields installs the vCard FTS projection used by the
-// outpost_contact_search_fields SQLite scalar function. It is called from
-// internal/contacts's init so internal/db does not import internal/contacts.
+// outpost_contact_search_fields SQLite scalar function and returns the
+// previously installed callback (if any). It is called from internal/contacts's
+// init so internal/db does not import internal/contacts.
 // Any binary or test that writes Contacts rows (or runs migrations/triggers
 // touching contact_search_source) must link internal/contacts so this callback
 // is registered before SQLite invokes the scalar function.
-func RegisterContactSearchFields(fn ContactSearchFieldsFunc) {
+func RegisterContactSearchFields(fn ContactSearchFieldsFunc) ContactSearchFieldsFunc {
+	var prev *ContactSearchFieldsFunc
 	if fn == nil {
-		contactSearchFieldsFn.Store(nil)
-		return
+		prev = contactSearchFieldsFn.Swap(nil)
+	} else {
+		prev = contactSearchFieldsFn.Swap(&fn)
 	}
-	contactSearchFieldsFn.Store(&fn)
+	if prev == nil {
+		return nil
+	}
+	return *prev
 }
 
 func init() {

@@ -1,0 +1,8 @@
+BEGIN:VCARD
+VERSION:3.0
+PRODID:-//Outpost//Test Fixture//EN
+N:Legacy;Bob;;;
+FN:Bob Legacy
+EMAIL;TYPE=INTERNET:bob@example.test
+UID:urn:uuid:019a0000-0000-7000-8000-000000000001
+END:VCARD

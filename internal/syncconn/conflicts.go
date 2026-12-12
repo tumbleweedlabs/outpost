@@ -287,7 +287,7 @@ func (s *Service) DuplicateContactConflictTx(ctx context.Context, q *sqlcgen.Que
 		return sqlcgen.Contact{}, err
 	}
 	created, err := s.contacts.InsertContactTx(ctx, q, contacts.OriginImport(), p.WorkspaceID, target, contactID, uid, "",
-		contacts.RewriteImportCard(entry.Card, "urn:uuid:"+uid, nil))
+		contacts.RewriteImportCard(entry.Card, uid, nil))
 	if err != nil {
 		return sqlcgen.Contact{}, err
 	}

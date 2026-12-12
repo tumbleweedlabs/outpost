@@ -15,18 +15,23 @@ type CalendarSearchDocumentsFunc func(raw string) (string, error)
 var calendarSearchDocumentsFn atomic.Pointer[CalendarSearchDocumentsFunc]
 
 // RegisterCalendarSearchDocuments installs the iCalendar FTS projection used by
-// the outpost_calendar_search_documents SQLite scalar function. It is called
-// from internal/calendar's init so internal/db does not import
-// internal/calendar. Any binary or test that writes Calendar rows (or runs
-// migrations/triggers touching calendar_search_updates) must link
-// internal/calendar so this callback is registered before SQLite invokes the
-// scalar function.
-func RegisterCalendarSearchDocuments(fn CalendarSearchDocumentsFunc) {
+// the outpost_calendar_search_documents SQLite scalar function and returns the
+// previously installed callback (if any). It is called from internal/calendar's
+// init so internal/db does not import internal/calendar. Any binary or test
+// that writes Calendar rows (or runs migrations/triggers touching
+// calendar_search_updates) must link internal/calendar so this callback is
+// registered before SQLite invokes the scalar function.
+func RegisterCalendarSearchDocuments(fn CalendarSearchDocumentsFunc) CalendarSearchDocumentsFunc {
+	var prev *CalendarSearchDocumentsFunc
 	if fn == nil {
-		calendarSearchDocumentsFn.Store(nil)
-		return
+		prev = calendarSearchDocumentsFn.Swap(nil)
+	} else {
+		prev = calendarSearchDocumentsFn.Swap(&fn)
 	}
-	calendarSearchDocumentsFn.Store(&fn)
+	if prev == nil {
+		return nil
+	}
+	return *prev
 }
 
 func init() {

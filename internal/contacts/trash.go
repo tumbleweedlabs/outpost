@@ -395,8 +395,14 @@ func (s *Service) RestoreTrashContact(ctx context.Context, p *authctx.Principal,
 				return genErr
 			}
 			uid = NormalizeUID(newUIDSource)
-			card = RewriteImportCard(card, "urn:uuid:"+uid, nil)
+			card = RewriteImportCard(card, uid, nil)
 			davName = ""
+		} else if davName == "" && (!book.SyncConnectionID.Valid || book.SyncConnectionID.String == "") {
+			// Normalize pre-upgrade trashed local non-DAV-PUT cards so
+			// restoring from Trash never reintroduces a legacy urn:uuid:/cnt_ UID.
+			if repaired, ok := RepairPersonCardUID(card); ok {
+				card = repaired
+			}
 		}
 
 		// Google Contacts refuses creating a contact with an embedded photo
@@ -487,8 +493,7 @@ func (s *Service) RestoreTrashContact(ctx context.Context, p *authctx.Principal,
 			if group.AddressBookID != restored.AddressBookID {
 				continue
 			}
-			updatedCard := EditGroupCard(group.Card, nil, []string{restored.Uid}, nil)
-			if _, err := s.UpdateContactGroupTx(ctx, q, origin, group, group.Name, updatedCard, []string{restored.Uid}, nil); err != nil {
+			if _, err := s.patchContactGroupTx(ctx, q, origin, group, nil, []groupMemberRef{memberRefFromContact(restored)}, nil); err != nil {
 				return err
 			}
 		}

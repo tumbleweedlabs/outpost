@@ -467,13 +467,19 @@ func TestWriteOriginValidationRejectsZeroAndMalformedOrigins(t *testing.T) {
 		}
 	}
 
-	// Mirror-only operations reject non-mirror origins.
+	// Mirror-only operations reject non-mirror origins (including OriginRepair).
 	err := h.store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
 		if err := h.svc.SetAddressBookReadOnlyTx(ctx, q, contacts.OriginUser(p.UserID), p.WorkspaceID, book.ID, true); !errors.Is(err, contacts.ErrInvalidOrigin) {
 			t.Fatalf("SetAddressBookReadOnlyTx(User) = %v, want ErrInvalidOrigin", err)
 		}
+		if err := h.svc.SetAddressBookReadOnlyTx(ctx, q, contacts.OriginRepair(), p.WorkspaceID, book.ID, true); !errors.Is(err, contacts.ErrInvalidOrigin) {
+			t.Fatalf("SetAddressBookReadOnlyTx(Repair) = %v, want ErrInvalidOrigin", err)
+		}
 		if err := h.svc.DetachSyncedAddressBookTx(ctx, q, contacts.OriginDAV(), p.WorkspaceID, book.ID); !errors.Is(err, contacts.ErrInvalidOrigin) {
 			t.Fatalf("DetachSyncedAddressBookTx(DAV) = %v, want ErrInvalidOrigin", err)
+		}
+		if err := h.svc.DetachSyncedAddressBookTx(ctx, q, contacts.OriginRepair(), p.WorkspaceID, book.ID); !errors.Is(err, contacts.ErrInvalidOrigin) {
+			t.Fatalf("DetachSyncedAddressBookTx(Repair) = %v, want ErrInvalidOrigin", err)
 		}
 		return nil
 	})
@@ -486,6 +492,97 @@ func TestWriteOriginValidationRejectsZeroAndMalformedOrigins(t *testing.T) {
 	}
 	if got := len(h.snapshotChanges()); got != 0 {
 		t.Fatalf("workspace changes after rejected origins = %d, want 0", got)
+	}
+}
+
+func TestOriginRepairCapabilitiesAndReadOnlyBookWrites(t *testing.T) {
+	t.Parallel()
+	origin := contacts.OriginRepair()
+	if err := origin.Validate(); err != nil {
+		t.Fatalf("OriginRepair().Validate() = %v, want nil", err)
+	}
+	if origin.Kind() != contacts.OriginKindRepair {
+		t.Fatalf("OriginRepair().Kind() = %v, want OriginKindRepair", origin.Kind())
+	}
+	if origin.PushesToProvider() {
+		t.Fatal("OriginRepair().PushesToProvider() = true, want false")
+	}
+	if !origin.AllowsReadOnlyAddressBook() {
+		t.Fatal("OriginRepair().AllowsReadOnlyAddressBook() = false, want true")
+	}
+	if origin.UpdatesGroupMembershipsOnDelete() {
+		t.Fatal("OriginRepair().UpdatesGroupMembershipsOnDelete() = true, want false")
+	}
+	if origin.TrashesOnDelete() {
+		t.Fatal("OriginRepair().TrashesOnDelete() = true, want false")
+	}
+
+	h := newHarness(t)
+	ctx := t.Context()
+	p := h.principal
+	book := h.createBook(t, p, "Read-Only Mirror")
+	person := h.createContact(t, p, book.ID, contacts.Edit{FirstName: strPtr("Ada")})
+	group := h.createGroup(t, p, book.ID, contacts.GroupCreate{Name: "Team"})
+	if err := h.store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
+		return h.svc.SetAddressBookReadOnlyTx(ctx, q, contacts.OriginProviderMirror(), p.WorkspaceID, book.ID, true)
+	}); err != nil {
+		t.Fatalf("mark read-only: %v", err)
+	}
+	h.outbox.reset()
+	h.resetChanges()
+
+	var updatedPerson sqlcgen.Contact
+	var updatedGroup sqlcgen.ContactGroup
+	if err := h.store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
+		var err error
+		updatedPerson, err = h.svc.ReplaceContactTx(ctx, q, origin, person, strings.Replace(person.Card, "FN:Ada", "FN:Ada Repaired", 1))
+		if err != nil {
+			return err
+		}
+		updatedGroup, err = h.svc.UpdateContactGroupTx(ctx, q, origin, group, group.Name, strings.Replace(group.Card, "FN:Team", "FN:Team Repaired", 1), nil, nil)
+		return err
+	}); err != nil {
+		t.Fatalf("OriginRepair writes on read-only book failed: %v", err)
+	}
+	if updatedPerson.Version != person.Version+1 {
+		t.Fatalf("person version = %d, want %d", updatedPerson.Version, person.Version+1)
+	}
+	if updatedGroup.Version != group.Version+1 {
+		t.Fatalf("group version = %d, want %d", updatedGroup.Version, group.Version+1)
+	}
+	if got := len(h.outbox.snapshot()); got != 0 {
+		t.Fatalf("outbox calls for OriginRepair = %d, want 0", got)
+	}
+	if got := len(h.snapshotChanges()); got != 2 {
+		t.Fatalf("workspace changes for OriginRepair = %d, want 2", got)
+	}
+
+	// OriginRepair must not get ProviderMirror bypasses on Address Book lifecycle mutations.
+	const connID = "syc_00000000-0000-7000-8000-000000000066"
+	if _, err := h.store.Writer().ExecContext(ctx,
+		`INSERT INTO sync_connections (id, workspace_id, kind, state) VALUES (?, ?, 'google', 'ready')`, connID, p.WorkspaceID); err != nil {
+		t.Fatalf("seed sync connection: %v", err)
+	}
+	if _, err := h.store.Writer().ExecContext(ctx,
+		`UPDATE address_books SET sync_connection_id = ? WHERE id = ?`, connID, book.ID); err != nil {
+		t.Fatalf("link synced book: %v", err)
+	}
+	if err := h.store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
+		if _, err := h.svc.CreateAddressBookTx(ctx, q, origin, p.WorkspaceID, "", "   "); err == nil {
+			t.Fatal("CreateAddressBookTx(OriginRepair, blank name) succeeded, want validation error")
+		}
+		if _, err := h.svc.RenameAddressBookTx(ctx, q, origin, p.WorkspaceID, book.ID, "Renamed"); err == nil {
+			t.Fatal("RenameAddressBookTx(OriginRepair, synced book) succeeded, want error")
+		}
+		if err := h.svc.DeleteAddressBookTx(ctx, q, origin, p.WorkspaceID, book.ID); err == nil {
+			t.Fatal("DeleteAddressBookTx(OriginRepair, synced book) succeeded, want error")
+		}
+		if _, err := h.svc.SetAddressBookDAVExposedTx(ctx, q, origin, p.WorkspaceID, "abk_00000000-0000-7000-8000-000000000000", true); err == nil {
+			t.Fatal("SetAddressBookDAVExposedTx(OriginRepair, missing book) succeeded, want not-found error")
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("WriteTx address book lifecycle checks: %v", err)
 	}
 }
 
@@ -641,6 +738,9 @@ func TestOriginProviderMirrorSkipsOutboxAndAllowsReadOnlyBook(t *testing.T) {
 		return h.svc.DeleteContactTx(ctx, q, contacts.OriginProviderMirror(), person)
 	}); err != nil {
 		t.Fatalf("ProviderMirror writes: %v", err)
+	}
+	if !strings.Contains(groupCard, "X-ADDRESSBOOKSERVER-MEMBER:urn:uuid:"+uid+"\r\n") {
+		t.Fatalf("expected Apple group member with urn:uuid:%s, got:\n%s", uid, groupCard)
 	}
 	if calls := h.outbox.snapshot(); len(calls) != 0 {
 		t.Fatalf("ProviderMirror produced outbox calls: %+v", calls)

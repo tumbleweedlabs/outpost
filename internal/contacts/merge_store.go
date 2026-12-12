@@ -147,7 +147,7 @@ func (s *Service) transferMergedContactGroupsTx(ctx context.Context, q *sqlcgen.
 		if err != nil {
 			return err
 		}
-		if _, err := s.patchContactGroupTx(ctx, q, origin, group, nil, []string{survivor.Uid}, remove); err != nil {
+		if _, err := s.patchContactGroupTx(ctx, q, origin, group, nil, []groupMemberRef{memberRefFromContact(survivor)}, remove); err != nil {
 			return err
 		}
 	}

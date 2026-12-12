@@ -78,6 +78,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/address-books/{id}/contacts/index": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get letter sections and jump cursors for Contacts in an Address Book */
+        get: operations["getContactsIndex"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/address-books/{id}/contacts/merge": {
         parameters: {
             query?: never;
@@ -6537,6 +6554,31 @@ export interface components {
             /** @description UTF-8 vCard 3.0 or 4.0 file content up to 25 MiB. */
             vcard: string;
         };
+        ContactIndexSection: {
+            /**
+             * Format: int64
+             * @description Number of Contacts in this contiguous section run.
+             */
+            count: number;
+            /** @description Section bucket: A–Z after Unicode NFD accent folding, or # for digits, symbols, and non-Latin scripts. */
+            letter: string;
+            /**
+             * Format: int64
+             * @description 0-based row offset of this section run within the sorted Contact list.
+             */
+            offset: number;
+            /** @description Opaque keyset cursor positioned right before this section's first row. */
+            start_cursor: string;
+        };
+        ContactJump: {
+            /** @description Opaque keyset cursor positioned right before the requested Contact. */
+            cursor: string;
+            /**
+             * Format: int64
+             * @description 0-based row offset of the requested Contact within the sorted list.
+             */
+            offset: number;
+        };
         ContactMembershipsOutputBody: {
             /** @description True when additional items exist beyond this page. */
             has_more: boolean;
@@ -6626,6 +6668,17 @@ export interface components {
         ContactsEmptyTrashOutputBody: {
             /** Format: int64 */
             deleted_count: number;
+        };
+        ContactsIndex: {
+            /** @description Position of contact_id when requested and present in this Address Book and optional Contact Group. */
+            contact_jump?: components["schemas"]["ContactJump"];
+            /** @description Contiguous letter runs in exact sort order. */
+            sections: components["schemas"]["ContactIndexSection"][];
+            /**
+             * Format: int64
+             * @description Total Contacts matching the Address Book and optional Contact Group.
+             */
+            total_count: number;
         };
         ContactsTrashDetailResource: {
             address_book_id: string;
@@ -12753,6 +12806,8 @@ export interface operations {
                 limit?: number;
                 cursor?: string;
                 sort?: "first" | "last";
+                /** @description Pagination direction relative to cursor: after (default) or before. */
+                direction?: "after" | "before";
                 group_id?: string;
             };
             header?: never;
@@ -13027,6 +13082,96 @@ export interface operations {
             };
             /** @description Precondition Required */
             428: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    getContactsIndex: {
+        parameters: {
+            query?: {
+                sort?: "first" | "last";
+                group_id?: string;
+                /** @description Optional Contact ID to locate within this Address Book and optional Contact Group. */
+                contact_id?: string;
+            };
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ContactsIndex"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
                 headers: {
                     [name: string]: unknown;
                 };

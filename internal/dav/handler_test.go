@@ -817,6 +817,11 @@ func TestCardDAVLifecycleAndOriginDAV(t *testing.T) {
 	if calls := h.contactsOutbox.snapshot(); len(calls) != 2 || calls[0].op != "contact_upsert" || calls[1].op != "group_upsert" {
 		t.Fatalf("expected OriginDAV contacts outbox calls, got %+v", calls)
 	}
+	// Verify NormalizeUID linked MEMBER:urn:uuid:ada-uid-1 to UID:ada-uid-1.
+	groupsPage, err := h.contactsSvc.ListContactGroups(t.Context(), h.workspaceID, h.bookID, "", 10)
+	if err != nil || len(groupsPage.Items) != 1 || groupsPage.Items[0].MemberCount == nil || *groupsPage.Items[0].MemberCount != 1 {
+		t.Fatalf("expected Engineers group to link opaque MEMBER:urn:uuid:ada-uid-1 (count=1), got %+v err=%v", groupsPage.Items, err)
+	}
 
 	// Duplicate UID rejected with no-uid-conflict + href.
 	rec = h.doBasic(t, http.MethodPut, bookPath+"dup.vcf", "rw-pass", personV1, map[string]string{"Content-Type": "text/vcard"})

@@ -3,9 +3,12 @@ package dav_test
 import (
 	"net/http"
 	"net/url"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/tumbleweedlabs/outpost/internal/id"
 	"github.com/tumbleweedlabs/outpost/internal/testutil/apiclient"
 )
 
@@ -598,4 +601,180 @@ func TestCardDAVIsolationHTTP(t *testing.T) {
 		"Authorization": "Bearer " + token.Access, "Content-Type": "text/vcard", "If-None-Match": "*",
 	})
 	assertDAVStatus(t, resp, body, 201)
+}
+// TestCardDAViOS2721GroupFixturesHTTP verifies Outpost's CardDAV person-card
+// UIDs, Apple-style group member references, opaque non-UUID round-trips, and
+// vCard 4.0 KIND:group RFC 6350 compliance against the checked-in iOS 27.2.1
+// synthetic fixtures from #682.
+func TestCardDAViOS2721GroupFixturesHTTP(t *testing.T) {
+	t.Parallel()
+	readFixture := func(name string) string {
+		t.Helper()
+		raw, err := os.ReadFile(filepath.Join("testdata", name))
+		if err != nil {
+			t.Fatalf("read fixture %s: %v", name, err)
+		}
+		return string(raw)
+	}
+
+	personUpper := readFixture("ios_person_bare_upper.vcf")
+	personNonUUID := readFixture("ios_person_non_uuid.vcf")
+	personLegacyURN := readFixture("ios_person_urn_uuid_legacy.vcf")
+	groupMatching := readFixture("ios_group_put_matching.vcf")
+	groupNewEmpty := readFixture("ios_group_put_new_empty.vcf")
+
+	f := newSingleUserDAVFixture(t)
+	book := createAddressBookFor(t, f, f.AliceCookie, "iPhone 27")
+	dav := newCardDAVClient(t, f, f.AliceCookie, "")
+	collection := dav.contacts + book.Slug + "/"
+	headers := apiclient.SameOriginHeaders(f.TI)
+
+	// 1. Browser-created Contact serves bare UID:<uuid> over CardDAV (no urn:uuid:).
+	localID, _ := groupContact(t, f, addressBooksPath+"/"+book.ID, "Local")
+	localUUID := strings.TrimPrefix(localID, "cnt_")
+	_, localBody := dav.call(t, http.MethodGet, collection+localID+".vcf", "", nil, 200)
+	if !strings.Contains(localBody, "\r\nUID:"+localUUID+"\r\n") || strings.Contains(localBody, "UID:urn:uuid:") {
+		t.Fatalf("browser-created Contact should serve bare UID:%s over CardDAV:\n%s", localUUID, localBody)
+	}
+
+	// 2. PUT the three checked-in iOS person fixtures and verify lossless storage.
+	for name, body := range map[string]string{
+		"alice-upper.vcf": personUpper,
+		"cara-opaque.vcf": personNonUUID,
+		"bob-legacy.vcf":  personLegacyURN,
+	} {
+		dav.put(t, collection+name, body, map[string]string{"If-None-Match": "*"}, 201)
+		if _, got := dav.call(t, http.MethodGet, collection+name, "", nil, 200); got != body {
+			t.Fatalf("fixture %s was not stored losslessly:\n got %q\nwant %q", name, got, body)
+		}
+	}
+
+	// 3. PUT ios_group_put_matching.vcf -> browser resolves Alice Example (uppercase bare UID).
+	dav.put(t, collection+"matching-group.vcf", groupMatching, map[string]string{"If-None-Match": "*"}, 201)
+	groups := bookGroups(t, f, book.ID)
+	if len(groups) != 1 || groups[0].Name != "Synthetic Group" {
+		t.Fatalf("unexpected groups after iOS PUT: %+v", groups)
+	}
+	alice := onlyContact(t, f, book.ID, "?group_id="+groups[0].ID, "Alice Example")
+
+	// Find Cara (imp-person-1) and Bob (urn:uuid:019a...) IDs via the Contacts list.
+	resp, js := apiclient.DoJSON(t, f.TI, http.MethodGet, addressBooksPath+"/"+book.ID+"/contacts", nil, f.AliceCookie, nil)
+	apiclient.AssertStatus(t, resp, js, 200, "")
+	var caraID, bobID string
+	for _, c := range apiclient.Decode[struct {
+		Items []struct {
+			ID          string
+			DisplayName string `json:"display_name"`
+		}
+	}](t, js).Items {
+		switch c.DisplayName {
+		case "Cara Import":
+			caraID = c.ID
+		case "Bob Legacy":
+			bobID = c.ID
+		}
+	}
+	if caraID == "" || bobID == "" {
+		t.Fatalf("missing Cara or Bob from book listing: %s", js)
+	}
+
+	// 4. Create an Apple-style group in Outpost and add all 4 contacts (bare local,
+	// uppercase iOS UUID, non-UUID opaque imp-person-1, and legacy urn:uuid: UUID).
+	resp, js = apiclient.DoJSON(t, f.TI, http.MethodPost, addressBooksPath+"/"+book.ID+"/groups",
+		map[string]string{"name": "Outpost List"}, f.AliceCookie, headers)
+	apiclient.AssertStatus(t, resp, js, 201, "")
+	outpostGroup := apiclient.Decode[groupDocument](t, js)
+	headers["If-Match"] = outpostGroup.ETag
+	resp, js = apiclient.DoJSON(t, f.TI, http.MethodPatch, contactGroupsPath+"/"+outpostGroup.ID,
+		map[string][]string{"add_contact_ids": {localID, alice.ID, caraID, bobID}}, f.AliceCookie, headers)
+	apiclient.AssertStatus(t, resp, js, 200, "")
+	_, servedGroup := dav.call(t, http.MethodGet, collection+outpostGroup.ID+".vcf", "", nil, 200)
+	for _, want := range []string{
+		"X-ADDRESSBOOKSERVER-KIND:group\r\n",
+		"X-ADDRESSBOOKSERVER-MEMBER:urn:uuid:" + localUUID + "\r\n",
+		"X-ADDRESSBOOKSERVER-MEMBER:urn:uuid:A1B2C3D4-E5F6-4789-ABCD-0123456789AB\r\n",
+		"X-ADDRESSBOOKSERVER-MEMBER:urn:uuid:imp-person-1\r\n",
+		"X-ADDRESSBOOKSERVER-MEMBER:urn:uuid:019a0000-0000-7000-8000-000000000001\r\n",
+	} {
+		if !strings.Contains(servedGroup, want) {
+			t.Fatalf("CardDAV Apple group missing %q:\n%s", want, servedGroup)
+		}
+	}
+	if strings.Contains(servedGroup, "urn:uuid:urn:uuid:") {
+		t.Fatalf("CardDAV Apple group doubled urn:uuid::\n%s", servedGroup)
+	}
+
+	// 5. PUT ios_group_put_new_empty.vcf, then PUT it again adding urn:uuid:imp-person-1
+	// (how iOS 27.2.1 references an opaque non-UUID card), verify membership & removal round-trip.
+	emptyPath := collection + "E2E67414-60F7-43D7-B182-109A82E35A4A.vcf"
+	createdEmpty := dav.put(t, emptyPath, groupNewEmpty, map[string]string{"If-None-Match": "*"}, 201)
+	withOpaque := strings.Replace(groupNewEmpty, "END:VCARD\r\n", "X-ADDRESSBOOKSERVER-MEMBER:urn:uuid:imp-person-1\r\nEND:VCARD\r\n", 1)
+	dav.put(t, emptyPath, withOpaque, map[string]string{"If-Match": createdEmpty.Header.Get("ETag")}, 204)
+	var synthList groupDocument
+	for _, g := range bookGroups(t, f, book.ID) {
+		if g.Name == "Synthetic List" {
+			synthList = g
+		}
+	}
+	if synthList.ID == "" {
+		t.Fatal("Synthetic List group missing after iOS PUT")
+	}
+	onlyContact(t, f, book.ID, "?group_id="+synthList.ID, "Cara Import")
+	// Removing Cara via browser PATCH removes X-ADDRESSBOOKSERVER-MEMBER:urn:uuid:imp-person-1 cleanly.
+	headers["If-Match"] = synthList.ETag
+	resp, js = apiclient.DoJSON(t, f.TI, http.MethodPatch, contactGroupsPath+"/"+synthList.ID,
+		map[string][]string{"remove_contact_ids": {caraID}}, f.AliceCookie, headers)
+	apiclient.AssertStatus(t, resp, js, 200, "")
+	if _, afterRemove := dav.call(t, http.MethodGet, emptyPath, "", nil, 200); strings.Contains(afterRemove, "imp-person-1") {
+		t.Fatalf("opaque member remained after browser remove:\n%s", afterRemove)
+	}
+
+	// 6. vCard 4.0 KIND:group stays RFC 6350 compliant when adding uppercase Apple UUID & local bare UUID.
+	kindPath := collection + "rfc6350-team.vcf"
+	const kindEmpty = "BEGIN:VCARD\r\nVERSION:4.0\r\nKIND:group\r\nUID:urn:uuid:9e8d7c6b-5a4f-4e3d-8c2b-1a0f9e8d7c6b\r\nFN:RFC Team\r\nEND:VCARD\r\n"
+	dav.put(t, kindPath, kindEmpty, map[string]string{"If-None-Match": "*"}, 201)
+	var rfcTeam groupDocument
+	for _, g := range bookGroups(t, f, book.ID) {
+		if g.Name == "RFC Team" {
+			rfcTeam = g
+		}
+	}
+	headers["If-Match"] = rfcTeam.ETag
+	resp, js = apiclient.DoJSON(t, f.TI, http.MethodPatch, contactGroupsPath+"/"+rfcTeam.ID,
+		map[string][]string{"add_contact_ids": {alice.ID, localID}}, f.AliceCookie, headers)
+	apiclient.AssertStatus(t, resp, js, 200, "")
+	_, servedKind := dav.call(t, http.MethodGet, kindPath, "", nil, 200)
+	for _, want := range []string{
+		"KIND:group\r\n",
+		"MEMBER:urn:uuid:a1b2c3d4-e5f6-4789-abcd-0123456789ab\r\n",
+		"MEMBER:urn:uuid:" + localUUID + "\r\n",
+	} {
+		if !strings.Contains(servedKind, want) {
+			t.Fatalf("vCard 4.0 KIND:group missing %q:\n%s", want, servedKind)
+		}
+	}
+	if strings.Contains(servedKind, "X-ADDRESSBOOKSERVER") {
+		t.Fatalf("vCard 4.0 KIND:group emitted Apple extension for UUID members:\n%s", servedKind)
+	}
+
+	// 7. A legacy row kept back during collision-safe migration (contacts.uid =
+	// "urn:uuid:imp-person-1" alongside bare "imp-person-1") can still be
+	// updated via CardDAV PUT without 403 no-uid-conflict, while changing its
+	// UID to another value is still rejected.
+	keptBackID := id.MustNew(id.PrefixContact)
+	keptBackCard := "BEGIN:VCARD\r\nVERSION:3.0\r\nUID:urn:uuid:imp-person-1\r\nFN:Cara Duplicate\r\nN:Duplicate;Cara;;;\r\nEND:VCARD\r\n"
+	if _, err := f.TI.DB.Writer().ExecContext(t.Context(),
+		`INSERT INTO contacts (id, workspace_id, address_book_id, first_name, last_name, organization, card, uid, dav_name) VALUES (?, ?, ?, 'Cara', 'Duplicate', '', ?, 'urn:uuid:imp-person-1', 'kept-back.vcf')`,
+		keptBackID, f.Alice.WorkspaceID, book.ID, keptBackCard); err != nil {
+		t.Fatal(err)
+	}
+	keptBackPath := collection + "kept-back.vcf"
+	getResp, _ := dav.call(t, http.MethodGet, keptBackPath, "", nil, 200)
+	editedKeptBack := strings.Replace(keptBackCard, "FN:Cara Duplicate", "FN:Cara Duplicate Edited", 1)
+	putResp := dav.put(t, keptBackPath, editedKeptBack, map[string]string{"If-Match": getResp.Header.Get("ETag")}, 204)
+	if _, body := dav.call(t, http.MethodGet, keptBackPath, "", nil, 200); body != editedKeptBack {
+		t.Fatalf("kept-back colliding card was not updated via CardDAV PUT:\n%q", body)
+	}
+	changedUID := strings.Replace(editedKeptBack, "UID:urn:uuid:imp-person-1", "UID:completely-different", 1)
+	dav.put(t, keptBackPath, changedUID, map[string]string{"If-Match": putResp.Header.Get("ETag")}, 403)
 }

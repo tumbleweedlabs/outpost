@@ -1,5 +1,5 @@
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { apiClient } from '../api/client';
 import { checkResponse, requireData } from '../api/result';
 import type { SelectionController } from '../components/selection';
@@ -13,7 +13,7 @@ import { splitName } from './add-contact-sheet';
 import { AddressBookSidebar } from './address-book-sidebar';
 import type { ContactDraftSession } from './contact-draft-store';
 import { usePhone } from './contact-form';
-import type { ContactListHandle, ContactSort } from './contact-list';
+import type { ContactListHandle, ContactRevealTarget, ContactSort } from './contact-list';
 import { useExportSelectedContacts, type ContactImportHandle } from './contact-transfer';
 import { ContactsDetailPane } from './contacts-detail-pane';
 import { ContactsDialogs } from './contacts-dialogs';
@@ -30,17 +30,20 @@ import { readInitialContactDraft, useContactDraftGuard } from './use-contact-dra
 import { useContactsData } from './use-contacts-data';
 import { useContactsDrag } from './use-contacts-drag';
 import { useContactsMutations } from './use-contacts-mutations';
-import { useContactsSelection } from './use-contacts-selection';
+import { useContactsSelection, type PendingRevealSelection } from './use-contacts-selection';
 import { useContactsShortcuts } from './use-contacts-shortcuts';
+import { contactsIndexQueryKey } from './use-contacts-window';
 import './contacts.css';
 
 const pillar = pillars.find(({ path }) => path === '/contacts')!;
 
-export function ContactsPage({ userID, contactID, onSelectContact, query, onQueryChange, allBooks, onAllBooksTaken, trashView = false, onTrashViewChange }: {
+export function ContactsPage({ userID, contactID, onSelectContact, query, onQueryChange, allBooks, onAllBooksTaken, reveal = false, onRevealTaken, trashView = false, onTrashViewChange }: {
   userID: string; contactID: string; onSelectContact: (contact: string) => void;
   query: string; onQueryChange: (query: string) => void;
   /** A link asks the search to cover every Address Book. */
   allBooks?: boolean; onAllBooksTaken?: () => void;
+  /** One-shot flag from universal search or deep links to follow the contact in the drawer and list. */
+  reveal?: boolean; onRevealTaken?: () => void;
   trashView?: boolean; onTrashViewChange?: (inTrash: boolean, selectedID?: string) => void;
 }) {
   const queryClient = useQueryClient();
@@ -48,6 +51,14 @@ export function ContactsPage({ userID, contactID, onSelectContact, query, onQuer
   const [initialDraft] = useState<ContactDraftSession | undefined>(() => readInitialContactDraft(userID, contactID));
   const [bookID, setBookID] = useState(() => initialDraft?.bookID ?? '');
   const [groupID, setGroupID] = useState('');
+  const [coldRevealID, setColdRevealID] = useState(() => contactID || '');
+  const [revealBookTarget, setRevealBookTarget] = useState<{ bookID: string; seq: number }>();
+  const [revealTarget, setRevealTarget] = useState<ContactRevealTarget>();
+  const [pendingRevealSelection, setPendingRevealSelection] = useState<PendingRevealSelection>();
+  const [revealedID, setRevealedID] = useState('');
+  const revealSeqRef = useRef(0);
+  const revealTakenRef = useRef(onRevealTaken);
+  revealTakenRef.current = onRevealTaken;
   const [bulkDialog, setBulkDialog] = useState<BulkDialogState>();
   const [groupDialogContacts, setGroupDialogContacts] = useState<SelectedContact[]>();
   const [mergeContacts, setMergeContacts] = useState<SelectedContact[]>();
@@ -79,7 +90,7 @@ export function ContactsPage({ userID, contactID, onSelectContact, query, onQuer
     activeBook,
     readOnlySource,
     readOnlyCard,
-    moreBooks,
+    retryMoreBooks,
     list,
     rows,
     rowsByID,
@@ -120,6 +131,10 @@ export function ContactsPage({ userID, contactID, onSelectContact, query, onQuer
       draft.guard(() => select(id, book));
       return;
     }
+    setColdRevealID('');
+    setPendingRevealSelection(undefined);
+    setRevealTarget(undefined);
+    setRevealedID('');
     save.reset();
     setBookID(book);
     onSelectContact(id);
@@ -128,6 +143,94 @@ export function ContactsPage({ userID, contactID, onSelectContact, query, onQuer
     draft.setMode(undefined);
   }
   selectRef.current = select;
+
+  // Strip a stray ?reveal=1 when contact_id is missing or malformed (filtered out by validateContactSearch).
+  useEffect(() => {
+    if (reveal && !contactID) {
+      setColdRevealID('');
+      revealTakenRef.current?.();
+    }
+  }, [reveal, contactID]);
+
+  // Follow a universal-search, cross-pillar, or cold-load contact in the App Drawer and Contact list.
+  const wantReveal = Boolean(contactID && (reveal || coldRevealID === contactID));
+  const listJumpTo = list.jumpTo;
+  const resetBulkRef = useRef(() => { bulk.reset(); merge.reset(); });
+  resetBulkRef.current = () => { bulk.reset(); merge.reset(); };
+
+  useEffect(() => {
+    if (!wantReveal) return;
+    if (detail.isError) {
+      setColdRevealID('');
+      revealTakenRef.current?.();
+      return;
+    }
+    if (!detail.isSuccess || !card || card.id !== contactID) return;
+
+    const controller = new AbortController();
+    const targetBook = card.address_book_id;
+    const seq = ++revealSeqRef.current;
+
+    resetBulkRef.current();
+    setBookID(targetBook);
+    setGroupID('');
+    setAssignmentGroupID('');
+    setRevealBookTarget({ bookID: targetBook, seq });
+
+    void (async () => {
+      try {
+        const idx = requireData(await apiClient.GET('/api/v1/address-books/{id}/contacts/index', {
+          params: {
+            path: { id: targetBook },
+            query: { sort, contact_id: card.id },
+          },
+          signal: controller.signal,
+        }));
+        if (controller.signal.aborted) return;
+        queryClient.setQueryData(contactsIndexQueryKey(userID, targetBook, sort, ''), {
+          total_count: idx.total_count,
+          sections: idx.sections,
+        });
+        if (idx.contact_jump) {
+          listJumpTo(
+            { offset: idx.contact_jump.offset, cursor: idx.contact_jump.cursor, contactID: card.id },
+            { bookID: targetBook, groupID: '', sort },
+          );
+          setRevealTarget({ contactID: card.id, serverOffset: idx.contact_jump.offset, seq });
+          setPendingRevealSelection({ contactID: card.id, bookID: targetBook, groupID: '' });
+          setRevealedID(card.id);
+        } else {
+          setPendingRevealSelection(undefined);
+          setRevealedID('');
+        }
+      } catch {
+        // Leave the contact detail open even if the index jump request failed or was aborted.
+      } finally {
+        if (!controller.signal.aborted) {
+          setColdRevealID('');
+          revealTakenRef.current?.();
+        }
+      }
+    })();
+
+    return () => controller.abort();
+  }, [wantReveal, contactID, detail.isError, detail.isSuccess, card, userID, sort, queryClient, listJumpTo]);
+
+  const detailShown = !!(contactID || draft.mode);
+  const listHidden = phone && detailShown;
+
+  // Clear the temporary arrival highlight once the revealed row has rendered visibly on screen.
+  const revealedRowVisible = Boolean(revealedID && !listHidden && rows.some((row) => row.id === revealedID));
+  useEffect(() => {
+    if (!revealedRowVisible) return;
+    const timer = window.setTimeout(() => setRevealedID(''), 1600);
+    return () => window.clearTimeout(timer);
+  }, [revealedRowVisible, revealedID]);
+
+  const handleRevealSelected = useCallback(() => setPendingRevealSelection(undefined), []);
+  const handleRevealScrolled = useCallback((seq: number) => {
+    setRevealTarget((prev) => (prev && prev.seq === seq ? undefined : prev));
+  }, []);
 
   function selectGroup(id: string, book = activeBook) {
     if (draft.formDirtyRef.current) {
@@ -172,13 +275,17 @@ export function ContactsPage({ userID, contactID, onSelectContact, query, onQuer
 
   const selectionState = useContactsSelection({
     rows,
+    heldDeletes: data.heldDeletes,
     selectionResetKey,
     activeBook,
+    groupID,
     contactID,
     searchShowing,
     assignmentGroupID,
     busy,
     list,
+    pendingRevealSelection,
+    onRevealSelected: handleRevealSelected,
     selectionRef,
     selectedContactsRef,
     onResetMutations: resetBulkAndMerge,
@@ -187,10 +294,12 @@ export function ContactsPage({ userID, contactID, onSelectContact, query, onQuer
   recordLocalSaveRef.current = selectionState.recordLocalSave;
   const { selection, resolveSingleContact, selectedContacts, selectedIDs, selectAll, endSelection } = selectionState;
 
-  const detailShown = !!(contactID || draft.mode);
   // Back on a phone returns to where the list was. The page scrolls, so its
-  // position is noted while the list shows and put back when the card closes.
+  // position is noted while the list shows and put back when the card closes,
+  // unless a pending reveal is about to scroll the list to the revealed contact.
   const listScroll = useRef(0);
+  const hasPendingRevealTargetRef = useRef(false);
+  hasPendingRevealTargetRef.current = Boolean(revealTarget);
   useEffect(() => {
     if (!phone || detailShown) return;
     const note = () => { listScroll.current = window.scrollY; };
@@ -202,15 +311,27 @@ export function ContactsPage({ userID, contactID, onSelectContact, query, onQuer
   useLayoutEffect(() => {
     if (shownBefore.current === detailShown) return;
     shownBefore.current = detailShown;
-    if (phone) window.scrollTo({ top: detailShown ? 0 : listScroll.current });
+    if (phone && (detailShown || !hasPendingRevealTargetRef.current)) {
+      window.scrollTo({ top: detailShown ? 0 : listScroll.current });
+    }
     // Back puts focus on the row that was open, without scrolling past it.
     if (!detailShown && returnTo.current) listHandleRef.current?.focus(returnTo.current);
     returnTo.current = '';
   }, [phone, detailShown]);
 
   function back() {
+    if (draft.formDirtyRef.current) {
+      draft.guard(() => back());
+      return;
+    }
     returnTo.current = contactID;
-    select('');
+    setColdRevealID('');
+    setPendingRevealSelection(undefined);
+    save.reset();
+    onSelectContact('');
+    draft.setRestoredDraft(undefined);
+    draft.setSeedInitial(undefined);
+    draft.setMode(undefined);
   }
 
   async function reloadContact() {
@@ -423,7 +544,8 @@ export function ContactsPage({ userID, contactID, onSelectContact, query, onQuer
     <AddressBookSidebar userID={userID} books={addressBooks} activeBook={activeBook} groupID={groupID} trashActive={showTrashPanes} busy={busy}
       suppressContextTouch={phone}
       drop={phone ? undefined : drag.dropController}
-      moreBooks={moreBooks}
+      retryMoreBooks={retryMoreBooks}
+      revealBookTarget={revealBookTarget}
       select={(id, book) => {
         setListsOpen(false);
         if (trashView) onTrashViewChange?.(false);
@@ -530,6 +652,10 @@ export function ContactsPage({ userID, contactID, onSelectContact, query, onQuer
               onOpenGroupDialog={setGroupDialogContacts}
               onClearAssignmentGroup={() => setAssignmentGroupID('')}
               onNewContact={newContact}
+              revealTarget={revealTarget}
+              revealedID={revealedID}
+              onRevealScrolled={handleRevealScrolled}
+              listHidden={listHidden}
               onEditRow={(id) => draft.guard(() => {
                 draft.clearDraft();
                 save.reset();

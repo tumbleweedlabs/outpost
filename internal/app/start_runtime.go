@@ -2,16 +2,67 @@ package app
 
 import (
 	"context"
+	"database/sql"
+	"errors"
 	"fmt"
 	"time"
 
 	"github.com/tumbleweedlabs/outpost/internal/adminstream"
 	"github.com/tumbleweedlabs/outpost/internal/auth"
 	"github.com/tumbleweedlabs/outpost/internal/config"
+	"github.com/tumbleweedlabs/outpost/internal/contacts"
 	"github.com/tumbleweedlabs/outpost/internal/db"
 	"github.com/tumbleweedlabs/outpost/internal/drive"
+	"github.com/tumbleweedlabs/outpost/internal/syncconn"
 	"github.com/tumbleweedlabs/outpost/internal/system"
 )
+
+// runCardDAVUIDStartupRepair runs the one-time idempotent startup repair for
+// pre-bare-UID local and Google-mirrored person cards and Apple-style Contact
+// Group member references when the marker setting is pending, marking it done
+// only after both local and Google repairs succeed. Errors are logged and leave
+// the marker pending so a bad row never blocks Instance startup.
+func (i *Instance) runCardDAVUIDStartupRepair(
+	ctx context.Context,
+	store *db.Store,
+	contactsSvc *contacts.Service,
+	syncConnSvc *syncconn.Service,
+) {
+	row, err := store.Queries().GetSetting(ctx, contacts.CardDAVUIDRepairMarkerKey)
+	if errors.Is(err, sql.ErrNoRows) {
+		return
+	}
+	if err != nil {
+		i.logger.WarnContext(ctx, "CardDAV UID startup repair skipped: failed to read marker", "error", err)
+		return
+	}
+	if row.Value != "pending" {
+		return
+	}
+	localReport, err := contactsSvc.RepairLocalCardDAVUIDs(ctx)
+	if err != nil {
+		i.logger.WarnContext(ctx, "CardDAV UID startup repair failed during local pass; leaving marker pending", "error", err)
+		return
+	}
+	googleReport, err := syncConnSvc.RepairGoogleCardDAVUIDs(ctx)
+	if err != nil {
+		i.logger.WarnContext(ctx, "CardDAV UID startup repair failed during Google pass; leaving marker pending", "error", err)
+		return
+	}
+	if err := store.SetOperationalSetting(ctx, contacts.CardDAVUIDRepairMarkerKey, "done"); err != nil {
+		i.logger.WarnContext(ctx, "CardDAV UID startup repair completed but failed to update marker", "error", err)
+		return
+	}
+	if localReport.ContactsRepaired > 0 || localReport.GroupsRepaired > 0 ||
+		googleReport.ContactsRepaired > 0 || googleReport.GroupsRepaired > 0 {
+		i.logger.InfoContext(ctx, "completed one-time CardDAV UID startup repair",
+			"local_contacts_repaired", localReport.ContactsRepaired,
+			"local_groups_repaired", localReport.GroupsRepaired,
+			"google_contacts_repaired", googleReport.ContactsRepaired,
+			"google_groups_repaired", googleReport.GroupsRepaired,
+		)
+	}
+}
 
 // runHeadlessBootstrap performs optional idempotent Admin bootstrap from
 // environment config when the Instance is not yet initialized and CLI

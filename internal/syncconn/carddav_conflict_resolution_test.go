@@ -109,9 +109,9 @@ func TestCardDAVConflictResolutionHTTP(t *testing.T) {
 	}
 	upload := f.lastWrite(t, duplicate.ID+".vcf")
 	assertCardWrite(t, upload, http.MethodPut, "", "*", 201)
-	assertContains(t, upload.Body, "FN:Bob Local", "VERSION:4.0")
-	if strings.Contains(upload.Body, bobUID) {
-		t.Fatalf("the copy kept the original UID:\n%s", upload.Body)
+	assertContains(t, upload.Body, "FN:Bob Local", "VERSION:4.0", "UID:"+strings.TrimPrefix(duplicate.ID, "cnt_"))
+	if strings.Contains(upload.Body, bobUID) || strings.Contains(upload.Body, "UID:urn:uuid:") {
+		t.Fatalf("the copy kept the original UID or emitted urn:uuid::\n%s", upload.Body)
 	}
 
 	// A Contact Group conflict cannot be copied, but it can overwrite.

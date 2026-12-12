@@ -60,7 +60,7 @@ export function ContactsDialogs({
   onSavedNewBook,
   onCloseLists,
 }: ContactsDialogsProps) {
-  const { activeBook, addressBooks, destinations, moreBooks, sourceBook, syncedSource, writableSource } = data;
+  const { activeBook, addressBooks, destinations, sourceBook, syncedSource, writableSource } = data;
   const { busy, bulk, merge, followingDeleteChoice, setFollowingDeleteChoice, deleteContacts, finishDeleteContacts } = mutations;
   const groupScope = { userID, bookID: activeBook };
 
@@ -155,7 +155,6 @@ export function ContactsDialogs({
           count={bulkDialog.contacts.length}
           synced={syncedSource}
           destinations={destinations}
-          moreBooks={moreBooks}
           bookName={sourceBook?.name}
           close={() => onCloseBulkDialog(bulkDialog.fromMoreMenu)}
           confirm={(destination) => {

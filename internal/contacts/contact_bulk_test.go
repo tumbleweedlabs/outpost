@@ -264,3 +264,33 @@ func TestBulkContactFailuresAndDelete(t *testing.T) {
 		}
 	}
 }
+
+func TestBulkCopyContactEmitsBareUID(t *testing.T) {
+	f := newContactsFixture(t)
+	source, dest := groupBook(t, f, "Copy Source"), groupBook(t, f, "Copy Dest")
+	destID := strings.TrimPrefix(dest, addressBooksPath+"/")
+	ada := selectContact(t, f, source, "Ada")
+	headers := apiclient.SameOriginHeaders(f.TI)
+
+	resp, body := apiclient.DoJSON(t, f.TI, "POST", source+"/contacts/bulk",
+		contactBatch{"copy", destID, []selectedContact{ada}}, f.AliceCookie, headers)
+	apiclient.AssertStatus(t, resp, body, 200, "")
+	if count := apiclient.Decode[struct{ Count int }](t, body).Count; count != 1 {
+		t.Fatalf("copied %d Contacts, want 1", count)
+	}
+
+	resp, body = apiclient.DoJSON(t, f.TI, "GET", dest+"/contacts", nil, f.AliceCookie, nil)
+	apiclient.AssertStatus(t, resp, body, 200, "")
+	items := apiclient.Decode[struct{ Items []struct{ ID string } }](t, body).Items
+	if len(items) != 1 || items[0].ID == ada.ID {
+		t.Fatalf("expected one copied Contact with a new ID, got %+v", items)
+	}
+	copiedID := items[0].ID
+	copiedUUID := strings.TrimPrefix(copiedID, "cnt_")
+	resp, body = apiclient.DoJSON(t, f.TI, "GET", contactsPath+"/"+copiedID+"/vcard", nil, f.AliceCookie, nil)
+	apiclient.AssertStatus(t, resp, body, 200, "")
+	vcard := apiclient.Decode[struct{ VCard string }](t, body).VCard
+	if !strings.Contains(vcard, "\r\nUID:"+copiedUUID+"\r\n") || strings.Contains(vcard, "UID:urn:uuid:") {
+		t.Fatalf("bulk copy should write bare UID:%s without urn:uuid:, got:\n%s", copiedUUID, vcard)
+	}
+}

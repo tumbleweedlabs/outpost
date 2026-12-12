@@ -553,11 +553,14 @@ describe('contactsSearchAdapter', () => {
     });
     expect(resolveSearch(livePlan.navigation, {
       contact: 'cnt_12345678-1234-1234-1234-1234567890ab',
+      reveal: '1',
     })).toEqual({
       contact: 'cnt_12345678-1234-1234-1234-1234567890ab',
       q: 'ada l',
       books: undefined,
     });
+    expect(validateContactSearch({ contact: 'cnt_12345678-1234-1234-1234-1234567890ab', reveal: '1' }).reveal).toBe('1');
+    expect(validateContactSearch({ reveal: 'yes' }).reveal).toBeUndefined();
 
     const clearNav = contactsSearchAdapter.buildClearNavigation({ currentSearch: {} });
     expect(resolveSearch(clearNav, {
@@ -600,7 +603,7 @@ describe('contactsSearchAdapter', () => {
     expect(entries[0]!.id).toBe('contact-cnt_live');
     expect(entries[0]!.path).toBe('Work');
     entries[0]!.run();
-    expect(navigate).toHaveBeenCalledWith({ to: '/contacts', search: { contact: 'cnt_live' } });
+    expect(navigate).toHaveBeenCalledWith({ to: '/contacts', search: { contact: 'cnt_live', reveal: '1' } });
   });
 });
 

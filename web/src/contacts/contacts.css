@@ -84,6 +84,13 @@
   min-width: 0;
   overflow: auto;
 }
+/* On desktop the A–Z scrubber rail replaces the native vertical track while keeping wheel/trackpad/keyboard scroll. */
+.contacts-list-scroll:not([data-page-scroll]) {
+  scrollbar-width: none;
+}
+.contacts-list-scroll:not([data-page-scroll])::-webkit-scrollbar {
+  display: none;
+}
 .contacts-list-scroll ul {
   position: relative;
   margin: 0;
@@ -122,6 +129,32 @@
   background-color: var(--accent-soft);
   box-shadow: inset 0 0 0 1px var(--selection-border);
 }
+@keyframes contacts-row-reveal-pulse {
+  0% {
+    box-shadow: inset 0 0 0 2px var(--accent), 0 0 0 2px color-mix(in oklab, var(--accent) 28%, transparent);
+  }
+  70% {
+    box-shadow: inset 0 0 0 2px var(--accent), 0 0 0 0px transparent;
+  }
+  100% {
+    box-shadow: inset 0 0 0 1px var(--selection-border);
+  }
+}
+.contacts-surface .contacts-list-scroll li[data-revealed="true"] > button {
+  animation: contacts-row-reveal-pulse 1.5s ease-out 1 forwards;
+}
+@media (prefers-reduced-motion: reduce) {
+  .contacts-surface .contacts-list-scroll li[data-revealed="true"] > button {
+    animation: none;
+    box-shadow: inset 0 0 0 2px var(--accent);
+  }
+}
+@media (forced-colors: active) {
+  .contacts-surface .contacts-list-scroll li[data-revealed="true"] > button {
+    outline: 2px solid Highlight;
+    outline-offset: -2px;
+  }
+}
 .contacts-list-scroll [aria-current] .contact-list-name {
   font-weight: 600;
   color: var(--accent-text);
@@ -144,25 +177,146 @@
   block-size: 28px;
   margin-block-end: -28px;
 }
-/* The letter index is for thumbs; desktop scrolls with the wheel. */
+/* Lightweight row placeholders while a jumped window or adjacent page loads. */
+.contacts-row-placeholder {
+  display: flex;
+  align-items: center;
+  gap: .75rem;
+  padding-inline: .75rem;
+  pointer-events: none;
+  user-select: none;
+}
+.contacts-placeholder-avatar {
+  flex: none;
+  inline-size: 2.25rem;
+  block-size: 2.25rem;
+  border-radius: 50%;
+  background: color-mix(in oklab, var(--text-muted) 14%, transparent);
+}
+.contacts-placeholder-lines {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: .375rem;
+  min-inline-size: 0;
+}
+.contacts-placeholder-name,
+.contacts-placeholder-detail {
+  display: block;
+  border-radius: .25rem;
+  background: color-mix(in oklab, var(--text-muted) 14%, transparent);
+}
+.contacts-placeholder-name {
+  inline-size: 56%;
+  block-size: .75rem;
+}
+.contacts-placeholder-detail {
+  inline-size: 36%;
+  block-size: .625rem;
+  background: color-mix(in oklab, var(--text-muted) 10%, transparent);
+}
+@media (forced-colors: active) {
+  .contacts-placeholder-avatar,
+  .contacts-placeholder-name,
+  .contacts-placeholder-detail {
+    forced-color-adjust: none;
+    background: GrayText;
+  }
+}
+.contacts-window-retry {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: .5rem;
+  padding-inline: .75rem;
+  font-size: .8125rem;
+  color: var(--text-muted);
+  z-index: 1;
+  background: var(--bg-canvas);
+}
+.contacts-surface .contacts-window-retry .contacts-retry-button {
+  width: auto;
+  flex: none;
+  min-height: 1.75rem;
+  padding: .1875rem .625rem;
+  font-size: .8125rem;
+}
+/* Always-visible 27-slot A–Z + # scrubber rail on both desktop and phone. */
 .contacts-letter-index {
-  display: none;
+  position: relative;
+  display: grid;
+  grid-template-rows: repeat(27, minmax(0, 1.25rem));
+  align-content: center;
+  align-items: stretch;
+  justify-items: center;
+  flex: none;
+  inline-size: 1.5rem;
+  padding-block: .25rem;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+}
+.contacts-surface .contacts-letter-index .contacts-letter-slot {
+  display: inline-grid;
+  place-items: center;
+  inline-size: 1.25rem;
+  block-size: 100%;
+  min-height: 0;
+  padding: 0;
+  border: 0;
+  border-radius: .25rem;
+  background: transparent;
+  font-size: .6875rem;
+  line-height: 1;
+  font-weight: 600;
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+.contacts-surface .contacts-letter-index .contacts-letter-slot:hover:not([aria-disabled="true"]),
+.contacts-surface .contacts-letter-index .contacts-letter-slot[data-active="true"] {
+  color: var(--accent-text);
+  background: var(--accent-soft);
+}
+.contacts-surface .contacts-letter-index .contacts-letter-slot[aria-disabled="true"] {
+  color: var(--text-muted);
+  opacity: .38;
+  font-weight: 400;
+  cursor: default;
+}
+.contacts-surface .contacts-letter-index .contacts-letter-slot[aria-disabled="true"]:hover {
+  background: transparent;
+}
+.contacts-surface .contacts-letter-index .contacts-letter-slot:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -1px;
+}
+.contacts-letter-callout {
+  position: absolute;
+  inset-inline-end: calc(100% + .5rem);
+  transform: translateY(-50%);
+  z-index: 5;
+  display: inline-grid;
+  place-items: center;
+  inline-size: 2.5rem;
+  block-size: 2.5rem;
+  border: 1px solid var(--border-hairline);
+  border-radius: .625rem;
+  background: var(--bg-elevated);
+  color: var(--text-primary);
+  font-size: 1.125rem;
+  font-weight: 650;
+  box-shadow: var(--shadow-overlay);
+  pointer-events: none;
 }
 @media (width < 768px) {
   .contacts-letter-index {
-    display: flex;
-    flex-direction: column;
-    justify-content: center;
-    flex: none;
-    overflow: hidden;
+    grid-template-rows: repeat(27, minmax(0, 1fr));
+    align-content: stretch;
+    inline-size: 1.375rem;
   }
-  .contacts-surface .contacts-letter-index button {
-    min-height: 0;
-    flex: 0 1 1.375rem;
-    padding: 0 .375rem;
-    font-size: .6875rem;
-    font-weight: 600;
-    color: var(--accent-text);
+  .contacts-surface .contacts-letter-index .contacts-letter-slot {
+    inline-size: 1.125rem;
+    font-size: .625rem;
   }
 }
 .contacts-detail dd {
@@ -245,12 +399,12 @@
   background: var(--bg-canvas);
   padding: .375rem .5rem;
 }
-.contacts-surface button:not(.ui-icon-button, .icon-button, .primary-button, .secondary-button, .contact-link, .contact-edit-add-button, .contact-group-chip-remove, .selection-done-button) {
+.contacts-surface button:not(.ui-icon-button, .icon-button, .primary-button, .secondary-button, .contact-link, .contact-edit-add-button, .contact-group-chip-remove, .selection-done-button, .contacts-letter-slot) {
   min-height: var(--control-size);
   border-radius: .375rem;
   padding-inline: .75rem;
 }
-.contacts-surface button:not(.primary-button, .secondary-button, .ui-icon-button, .icon-button, .contact-link, .contact-edit-add-button, .selection-done-button):hover {
+.contacts-surface button:not(.primary-button, .secondary-button, .ui-icon-button, .icon-button, .contact-link, .contact-edit-add-button, .selection-done-button, .contacts-letter-slot):hover {
   background: var(--bg-hover);
 }
 .contacts-surface button[type="submit"]:not(.primary-button) {
@@ -394,6 +548,13 @@
   gap: .375rem;
   margin-block-end: .5rem;
 }
+.contacts-search[data-showing="true"] {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+  margin-block-end: 0;
+}
 .contacts-search-filters {
   display: flex;
   flex-wrap: wrap;
@@ -444,9 +605,30 @@
 }
 .contacts-hits {
   display: grid;
+  align-content: start;
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
   margin: 0;
   padding: 0;
   list-style: none;
+}
+.contacts-search-end,
+.contacts-inline-retry {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: .5rem;
+  padding: .5rem .75rem;
+  font-size: .8125rem;
+  color: var(--text-muted);
+}
+.contacts-surface :is(.contacts-search-end, .contacts-inline-retry) .contacts-retry-button {
+  width: auto;
+  flex: none;
+  min-height: 1.75rem;
+  padding: .1875rem .625rem;
+  font-size: .8125rem;
 }
 .contacts-surface .contacts-hits button {
   display: flex;
@@ -975,9 +1157,13 @@
     .contacts-surface, .contacts-panes {
       overflow: clip visible;
     }
-    .contacts-list, .contacts-list-body, .contacts-detail, .contacts-detail-body, .contact-card-pane {
+    .contacts-list, .contacts-list-body, .contacts-detail, .contacts-detail-body, .contact-card-pane,
+    .contacts-search[data-showing="true"], .contacts-hits {
       overflow: visible;
       border: 0;
+    }
+    .contacts-search[data-showing="true"], .contacts-hits {
+      flex: none;
     }
     .contacts-list-body, .contacts-detail-body {
       padding: .5rem .75rem;

@@ -1,12 +1,15 @@
 package syncconn_test
 
 import (
+	"encoding/json"
 	"net/http"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/tumbleweedlabs/outpost/internal/jobs"
+	"github.com/tumbleweedlabs/outpost/internal/providersync"
 	"github.com/tumbleweedlabs/outpost/internal/testutil/apiclient"
 )
 
@@ -109,6 +112,20 @@ func TestGoogleContactGroupsHTTP(t *testing.T) {
 	f.settled(t, "the sync after the new members")
 	if card := f.groupNamed(t, "Locals").VCard; strings.Count(card, "X-ADDRESSBOOKSERVER-MEMBER:") != 2 {
 		t.Fatalf("Locals should keep both members:\n%s", card)
+	} else {
+		adaCard, _ := rawContactVCard(t, f.syncFixture, ada.ID)
+		bobCard, _ := rawContactVCard(t, f.syncFixture, bob.ID)
+		adaRawUID, bobRawUID := cardUID(t, adaCard), cardUID(t, bobCard)
+		if strings.HasPrefix(strings.ToLower(adaRawUID), "urn:uuid:") || strings.HasPrefix(strings.ToLower(bobRawUID), "urn:uuid:") {
+			t.Fatalf("Google contact cards must carry bare UIDs, got %q and %q", adaRawUID, bobRawUID)
+		}
+		assertCardLines(t, "Locals", card,
+			"X-ADDRESSBOOKSERVER-MEMBER:urn:uuid:"+adaRawUID,
+			"X-ADDRESSBOOKSERVER-MEMBER:urn:uuid:"+bobRawUID,
+		)
+		if strings.Contains(strings.ToLower(card), "urn:uuid:urn:uuid:") {
+			t.Fatalf("Locals doubled urn:uuid: prefix:\n%s", card)
+		}
 	}
 
 	// A rename goes out against the group's version, and a removed member
@@ -231,8 +248,9 @@ func TestGoogleContactGroupsRecoveryHTTP(t *testing.T) {
 	f.syncNow(t, "succeeded")
 	w.awaitIdle(t)
 	f.settled(t, "the sync after the import")
-	if card := f.groupNamed(t, "Navy").VCard; !strings.Contains(card, "X-ADDRESSBOOKSERVER-MEMBER:") || !strings.Contains(card, "5f0c2a9e-6d1b-4c3a-9e7f-2b8d4a6c1e30") {
-		t.Fatalf("Navy should keep Grace:\n%s", card)
+	if card := f.groupNamed(t, "Navy").VCard; !strings.Contains(card, "X-ADDRESSBOOKSERVER-MEMBER:urn:uuid:5f0c2a9e-6d1b-4c3a-9e7f-2b8d4a6c1e30") ||
+		strings.Contains(strings.ToLower(card), "urn:uuid:urn:uuid:") {
+		t.Fatalf("Navy should keep Grace with a single urn:uuid: prefix:\n%s", card)
 	}
 	if ids := searchIDs(t, f.davConnectFixture, "cobol"); !slices.Equal(ids, []string{grace.ID}) {
 		t.Fatalf("search does not find the imported member: %v", ids)
@@ -344,5 +362,148 @@ func TestGoogleContactGroupsRecoveryHTTP(t *testing.T) {
 	}
 	if kept := f.groupNamed(t, "Shelf"); kept.ID != larderGroup.ID {
 		t.Fatalf("the kept group should keep its ID: %+v", kept)
+	}
+}
+
+// TestGoogleLegacyOutpostUIDLostCreateRecoveryHTTP verifies that lost-create
+// retries for both Contacts (FindContact) and Contact Groups (FindContactGroup)
+// match legacy "urn:uuid:<uuid>" outpost-uid clientData on Google against bare
+// or differently cased local UIDs without creating duplicates.
+func TestGoogleLegacyOutpostUIDLostCreateRecoveryHTTP(t *testing.T) {
+	t.Parallel()
+	f := newGoogleContactsWriteFixture(t)
+	w := f.twoWay
+
+	// 1. Contact lost-create retry matches legacy urn:uuid:<lowercase> against
+	// a bare uppercase local UID via FindContact (lagSync prevents syncNow from
+	// seeing the contact in the sync listing).
+	const contactBareUpper = "A1B2C3D4-E5F6-4789-ABCD-0123456789AB"
+	const contactLegacyURN = "urn:uuid:a1b2c3d4-e5f6-4789-abcd-0123456789ab"
+	f.google.lagSync(true)
+	f.google.loseNextAnswers(1)
+	resp, body := f.post(t, contactsPath+"/import", map[string]string{
+		"address_book_id": f.bookID,
+		"vcard":           "BEGIN:VCARD\r\nVERSION:3.0\r\nUID:" + contactBareUpper + "\r\nFN:Legacy Match\r\nN:Match;Legacy;;;\r\nEND:VCARD\r\n",
+	})
+	apiclient.AssertStatus(t, resp, body, 202, "")
+	job := apiclient.Decode[struct {
+		JobID string `json:"job_id"`
+	}](t, body)
+	apiclient.Eventually(t, syncWaitLimit, "contact import into Google Contacts", func() bool {
+		res, raw := apiclient.DoJSON(t, f.TI, http.MethodGet, "/api/v1/jobs/"+job.JobID, nil, f.AliceCookie, nil)
+		return res.StatusCode == 200 && apiclient.Decode[jobs.Job](t, raw).Status == jobs.StatusSucceeded
+	})
+	w.awaitIdle(t)
+	if creates := f.peopleWrites("people:createContact"); len(creates) != 1 {
+		t.Fatalf("expected 1 contact create attempt, got %d", len(creates))
+	}
+	var createdPersonRes string
+	for _, res := range f.google.livePeople() {
+		if strings.Contains(jsonOf(f.google.person(res)["clientData"]), contactBareUpper) {
+			createdPersonRes = res
+			break
+		}
+	}
+	if createdPersonRes == "" {
+		t.Fatalf("expected Legacy Match to have landed on fake Google: %v", f.google.livePeople())
+	}
+	f.google.setPersonClientData(createdPersonRes, []map[string]any{{"key": providersync.GoogleUIDKey, "value": contactLegacyURN}})
+	f.TI.Clock.Advance(45 * time.Second)
+	f.syncNow(t, "succeeded")
+	w.awaitIdle(t)
+	if creates := f.peopleWrites("people:createContact"); len(creates) != 1 {
+		t.Fatalf("FindContact should have matched legacy urn:uuid: clientData instead of creating a duplicate: %d creates", len(creates))
+	}
+	f.settled(t, "contact legacy urn:uuid lost-create recovery")
+	legacyContact := f.contacts(t)["Legacy Match"]
+	if card, _ := rawContactVCard(t, f.syncFixture, legacyContact.ID); strings.HasPrefix(strings.ToLower(cardUID(t, card)), "urn:uuid:") {
+		t.Fatalf("recovered contact card must carry a bare UID, got:\n%s", card)
+	}
+
+	// 2. Contact Group with legacy urn:uuid:<lowercase> clientData on Google
+	// matches a bare uppercase local group UID without creating a duplicate.
+	const groupBareUpper = "4B0C6A1E-2D3F-4E5A-9B8C-7D6E5F4A3B2C"
+	const groupLegacyURN = "urn:uuid:4b0c6a1e-2d3f-4e5a-9b8c-7d6e5f4a3b2c"
+	f.google.lagSync(false)
+	f.google.loseNextAnswers(1)
+	resp, body = f.post(t, contactsPath+"/import", map[string]string{
+		"address_book_id": f.bookID,
+		"vcard": "BEGIN:VCARD\r\nVERSION:3.0\r\nUID:" + groupBareUpper + "\r\nFN:Legacy Group\r\nN:Legacy Group;;;;\r\n" +
+			"X-ADDRESSBOOKSERVER-KIND:group\r\nEND:VCARD\r\n",
+	})
+	apiclient.AssertStatus(t, resp, body, 202, "")
+	job = apiclient.Decode[struct {
+		JobID string `json:"job_id"`
+	}](t, body)
+	apiclient.Eventually(t, syncWaitLimit, "group import into Google Contacts", func() bool {
+		res, raw := apiclient.DoJSON(t, f.TI, http.MethodGet, "/api/v1/jobs/"+job.JobID, nil, f.AliceCookie, nil)
+		return res.StatusCode == 200 && apiclient.Decode[jobs.Job](t, raw).Status == jobs.StatusSucceeded
+	})
+	w.awaitIdle(t)
+	if creates := f.peopleWrites("contactGroups"); len(creates) != 1 {
+		t.Fatalf("expected 1 group create attempt, got %d", len(creates))
+	}
+	createdGroup := f.google.groupByName("Legacy Group")
+	if createdGroup == nil {
+		t.Fatal("expected Legacy Group to have landed on fake Google")
+	}
+	// Rewrite Google's stored clientData to legacy urn:uuid:<lowercase> and
+	// remove any synced dav_cards link so the retry must go through
+	// FindContactGroup rather than ErrPushMoved.
+	groupRes := createdGroup["resourceName"].(string)
+	f.google.setGroupClientData(groupRes, []map[string]any{{"key": providersync.GoogleUIDKey, "value": groupLegacyURN}})
+	if _, err := f.TI.DB.Writer().ExecContext(t.Context(), `DELETE FROM dav_cards WHERE href LIKE ?`, "%/"+groupRes); err != nil {
+		t.Fatal(err)
+	}
+	groupListsBefore := len(f.peopleRequests("contactGroups"))
+	f.TI.Clock.Advance(45 * time.Second)
+	f.edit(t, f.contacts(t)["Ada Lovelace"], map[string]string{"organization": "Analytical Engines"})
+	w.awaitIdle(t)
+	if creates := f.peopleWrites("contactGroups"); len(creates) != 1 {
+		t.Fatalf("FindContactGroup should have matched legacy urn:uuid: clientData instead of creating a duplicate: %d creates", len(creates))
+	}
+	if len(f.peopleRequests("contactGroups")) <= groupListsBefore {
+		t.Fatalf("expected FindContactGroup to list contactGroups during retry")
+	}
+	f.settled(t, "group legacy urn:uuid lost-create recovery")
+	if got := f.groupNamed(t, "Legacy Group"); strings.HasPrefix(strings.ToLower(cardUID(t, got.VCard)), "urn:uuid:") {
+		t.Fatalf("recovered group card must carry a bare UID, got:\n%s", got.VCard)
+	}
+
+	// 3. Upgrade window: edits made while dav_cards still holds pre-bare-UID
+	// legacy ETags push cleanly to Google with zero false Sync Conflicts.
+	var storedAda providersync.GoogleContact
+	var rawAda string
+	if err := f.TI.DB.Reader().QueryRowContext(t.Context(), `SELECT data FROM google_contacts WHERE resource_name = 'people/c1001'`).Scan(&rawAda); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal([]byte(rawAda), &storedAda); err != nil {
+		t.Fatal(err)
+	}
+	storedAda.ResourceName = "people/c1001"
+	legacyAdaETag := providersync.LegacyGoogleContactETag(storedAda)
+	legacyClubETag := providersync.LegacyGoogleGroupETag(
+		providersync.GoogleContactGroup{ResourceName: "contactGroups/5a1b", Name: "Book club", GroupType: "USER_CONTACT_GROUP"},
+		[]string{providersync.LegacyGoogleContactUID(storedAda)},
+	)
+	if _, err := f.TI.DB.Writer().ExecContext(t.Context(), `UPDATE dav_cards SET etag = ? WHERE href LIKE '%/people/c1001'`, legacyAdaETag); err != nil {
+		t.Fatal(err)
+	}
+	f.edit(t, f.contacts(t)["Ada Lovelace"], map[string]string{"organization": "Babbage Labs"})
+	w.awaitIdle(t)
+	f.settled(t, "contact edit against pre-upgrade legacy ETag")
+	if !strings.Contains(jsonOf(f.google.person("people/c1001")["organizations"]), "Babbage Labs") {
+		t.Fatalf("contact edit against legacy ETag did not reach Google: %+v", f.google.person("people/c1001"))
+	}
+
+	if _, err := f.TI.DB.Writer().ExecContext(t.Context(), `UPDATE dav_cards SET etag = ? WHERE href LIKE '%/contactGroups/5a1b'`, legacyClubETag); err != nil {
+		t.Fatal(err)
+	}
+	club := f.groupNamed(t, "Book club")
+	w.change(t, http.MethodPatch, contactGroupsPath+"/"+club.ID, club.ETag, map[string]any{"name": "Book readers"}, 200, "")
+	w.awaitIdle(t)
+	f.settled(t, "group rename against pre-upgrade legacy ETag")
+	if got := f.google.liveGroup("contactGroups/5a1b")["name"]; got != "Book readers" {
+		t.Fatalf("group rename against legacy ETag did not reach Google: %v", got)
 	}
 }

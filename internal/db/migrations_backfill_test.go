@@ -13,7 +13,9 @@ import (
 	"time"
 
 	"github.com/tumbleweedlabs/outpost/internal/clock"
+	"github.com/tumbleweedlabs/outpost/internal/contacts"
 	"github.com/tumbleweedlabs/outpost/internal/db"
+	"github.com/tumbleweedlabs/outpost/internal/db/dbtest"
 	"github.com/tumbleweedlabs/outpost/internal/id"
 )
 
@@ -663,10 +665,194 @@ func TestSQLMigrationBackfills(t *testing.T) {
 	}
 	_ = s.Close()
 
+	// -------------------------------------------------------------------------
+	// 25. normalize_opaque_contact_uids: re-normalizes urn:uuid:<opaque> and
+	//     urn:uuid:cnt_<uuid> across contacts, contact_groups,
+	//     contact_group_members, and contact_trash collision-safely, and
+	//     refreshes contacts_fts.groups.
+	// -------------------------------------------------------------------------
+	s = migrateBefore("normalize_opaque_contact_uids")
+	normBookID := id.MustNew(id.PrefixAddressBook)
+	mustExec(s, `INSERT INTO address_books (id, workspace_id, name, slug) VALUES (?, ?, 'Opaque UIDs', 'opaque-uids')`, normBookID, wsID)
+
+	const legacyUUID = "019a0000-0000-7000-8000-000000000042"
+	const (
+		cOpaque       = "cnt_00000000-0000-7000-8000-000000000001"
+		cBareExisting = "cnt_00000000-0000-7000-8000-000000000002"
+		cCollidingURN = "cnt_00000000-0000-7000-8000-000000000003"
+		cCaseWin      = "cnt_00000000-0000-7000-8000-000000000004"
+		cCaseLose     = "cnt_00000000-0000-7000-8000-000000000005"
+		cCrossTable   = "cnt_00000000-0000-7000-8000-000000000006"
+		cLegacyCnt    = "cnt_00000000-0000-7000-8000-000000000007"
+		cFTSLinked    = "cnt_00000000-0000-7000-8000-000000000008"
+		cBlankURN     = "cnt_00000000-0000-7000-8000-000000000009"
+	)
+	makePersonCard := func(uid, fn string) string {
+		return "BEGIN:VCARD\r\nVERSION:3.0\r\nUID:" + uid + "\r\nFN:" + fn + "\r\nN:;" + fn + ";;;\r\nEND:VCARD\r\n"
+	}
+	for _, row := range []struct{ id, uid, fn string }{
+		{cOpaque, "urn:uuid:imp-person-1", "Opaque One"},
+		{cBareExisting, "imp-person-2", "Bare Two"},
+		{cCollidingURN, "urn:uuid:imp-person-2", "Colliding Two"},
+		{cCaseWin, "urn:uuid:imp-person-3", "Case Winner"},
+		{cCaseLose, "URN:UUID:imp-person-3", "Case Loser"},
+		{cCrossTable, "urn:uuid:shared-obj", "Cross Table"},
+		{cLegacyCnt, "urn:uuid:cnt_" + legacyUUID, "Legacy Cnt"},
+		{cFTSLinked, "imp-fts-person", "Cara FTS"},
+		{cBlankURN, "urn:uuid: ", "Blank URN"},
+	} {
+		mustExec(s, `INSERT INTO contacts (id, workspace_id, address_book_id, first_name, last_name, organization, card, uid) VALUES (?, ?, ?, ?, '', '', ?, ?)`,
+			row.id, wsID, normBookID, row.fn, makePersonCard(row.uid, row.fn), row.uid)
+	}
+
+	const (
+		gOpaque       = "cgr_00000000-0000-7000-8000-000000000001"
+		gBareExisting = "cgr_00000000-0000-7000-8000-000000000002"
+		gCollidingURN = "cgr_00000000-0000-7000-8000-000000000003"
+		gCaseWin      = "cgr_00000000-0000-7000-8000-000000000004"
+		gCaseLose     = "cgr_00000000-0000-7000-8000-000000000005"
+		gSharedObj    = "cgr_00000000-0000-7000-8000-000000000006"
+	)
+	makeGroupCard := func(uid, fn string) string {
+		return "BEGIN:VCARD\r\nVERSION:3.0\r\nUID:" + uid + "\r\nFN:" + fn + "\r\nX-ADDRESSBOOKSERVER-KIND:group\r\nEND:VCARD\r\n"
+	}
+	for _, row := range []struct{ id, uid, name string }{
+		{gOpaque, "urn:uuid:imp-group-1", "Observatory"},
+		{gBareExisting, "imp-group-2", "Bare Group"},
+		{gCollidingURN, "urn:uuid:imp-group-2", "Colliding Group"},
+		{gCaseWin, "urn:uuid:imp-group-3", "Case Group Win"},
+		{gCaseLose, "URN:UUID:imp-group-3", "Case Group Lose"},
+		{gSharedObj, "shared-obj", "Shared Group"},
+	} {
+		mustExec(s, `INSERT INTO contact_groups (id, workspace_id, address_book_id, uid, name, card) VALUES (?, ?, ?, ?, ?, ?)`,
+			row.id, wsID, normBookID, row.uid, row.name, makeGroupCard(row.uid, row.name))
+	}
+
+	for _, memberUID := range []string{
+		"urn:uuid:imp-person-1",
+		"imp-person-2",
+		"urn:uuid:imp-person-2",
+		"urn:uuid:imp-person-4",
+		"URN:UUID:imp-person-4",
+		"urn:uuid:cnt_" + legacyUUID,
+		"urn:uuid:imp-fts-person",
+	} {
+		mustExec(s, `INSERT INTO contact_group_members (group_id, member_uid) VALUES (?, ?)`, gOpaque, memberUID)
+	}
+
+	mustExec(s, `INSERT INTO contacts_fts_entries (contact_id) VALUES (?)`, cFTSLinked)
+	mustExec(s, `INSERT INTO contacts_fts (rowid, ws_token, contact_id, display_name, aliases, emails, phones, org_title, "groups", categories, notes)
+		SELECT fts_rowid, ws_token, contact_id, fields->>'Name', fields->>'Aliases', fields->>'Emails', fields->>'Phones', fields->>'OrgTitle', "groups", fields->>'Categories', fields->>'Notes'
+		FROM (SELECT * FROM contact_search_source WHERE contact_id = ? LIMIT -1 OFFSET 0)`, cFTSLinked)
+
+	const cTrash = "cnt_00000000-0000-7000-8000-000000000099"
+	mustExec(s, `INSERT INTO contact_trash (id, workspace_id, address_book_id, uid, first_name, last_name, organization, card, deleted_at) VALUES (?, ?, ?, ?, 'Trash', '', '', ?, '2026-01-02T00:00:00Z')`,
+		cTrash, wsID, normBookID, "urn:uuid:trashed-opaque-1", makePersonCard("urn:uuid:trashed-opaque-1", "Trash"))
+	_ = s.Close()
+
+	s = migrateThrough("normalize_opaque_contact_uids")
+	queryString := func(query string, args ...any) string {
+		t.Helper()
+		var out string
+		if err := s.Reader().QueryRowContext(ctx, query, args...).Scan(&out); err != nil {
+			t.Fatalf("query %q: %v", query, err)
+		}
+		return out
+	}
+	for cid, want := range map[string]string{
+		cOpaque:       "imp-person-1",
+		cBareExisting: "imp-person-2",
+		cCollidingURN: "urn:uuid:imp-person-2",
+		cCaseWin:      "imp-person-3",
+		cCaseLose:     "URN:UUID:imp-person-3",
+		cCrossTable:   "urn:uuid:shared-obj",
+		cLegacyCnt:    legacyUUID,
+		cFTSLinked:    "imp-fts-person",
+		cBlankURN:     "urn:uuid: ",
+	} {
+		if got := queryString(`SELECT uid FROM contacts WHERE id = ?`, cid); got != want {
+			t.Errorf("normalize_opaque_contact_uids contacts[%s].uid = %q, want %q", cid, got, want)
+		}
+	}
+	for gid, want := range map[string]string{
+		gOpaque:       "imp-group-1",
+		gBareExisting: "imp-group-2",
+		gCollidingURN: "urn:uuid:imp-group-2",
+		gCaseWin:      "imp-group-3",
+		gCaseLose:     "URN:UUID:imp-group-3",
+		gSharedObj:    "shared-obj",
+	} {
+		if got := queryString(`SELECT uid FROM contact_groups WHERE id = ?`, gid); got != want {
+			t.Errorf("normalize_opaque_contact_uids contact_groups[%s].uid = %q, want %q", gid, got, want)
+		}
+	}
+	memberRows, err := s.Reader().QueryContext(ctx, `SELECT member_uid FROM contact_group_members WHERE group_id = ? ORDER BY member_uid`, gOpaque)
+	if err != nil {
+		t.Fatalf("query contact_group_members: %v", err)
+	}
+	var gotMembers []string
+	for memberRows.Next() {
+		var u string
+		if err := memberRows.Scan(&u); err != nil {
+			_ = memberRows.Close()
+			t.Fatal(err)
+		}
+		gotMembers = append(gotMembers, u)
+	}
+	if err := memberRows.Err(); err != nil {
+		_ = memberRows.Close()
+		t.Fatal(err)
+	}
+	_ = memberRows.Close()
+	wantMembers := []string{legacyUUID, "imp-fts-person", "imp-person-1", "imp-person-2", "imp-person-4"}
+	if len(gotMembers) != len(wantMembers) {
+		t.Fatalf("normalize_opaque_contact_uids members = %v, want %v", gotMembers, wantMembers)
+	}
+	for i := range wantMembers {
+		if gotMembers[i] != wantMembers[i] {
+			t.Fatalf("normalize_opaque_contact_uids members[%d] = %q, want %q (all: %v)", i, gotMembers[i], wantMembers[i], gotMembers)
+		}
+	}
+	if got := queryString(`SELECT uid FROM contact_trash WHERE id = ?`, cTrash); got != "trashed-opaque-1" {
+		t.Errorf("normalize_opaque_contact_uids contact_trash.uid = %q, want trashed-opaque-1", got)
+	}
+	if got := queryString(`SELECT "groups" FROM contacts_fts WHERE contact_id = ?`, cFTSLinked); got != "Observatory" {
+		t.Errorf("normalize_opaque_contact_uids contacts_fts.groups = %q, want Observatory", got)
+	}
+	_ = s.Close()
+
+	// -------------------------------------------------------------------------
+	// 26. carddav_uid_repair_marker: populated database gets "pending" marker.
+	// -------------------------------------------------------------------------
+	s = migrateThrough("carddav_uid_repair_marker")
+	markerRow, err := s.Queries().GetSetting(ctx, contacts.CardDAVUIDRepairMarkerKey)
+	if err != nil {
+		t.Fatalf("carddav_uid_repair_marker get setting: %v", err)
+	}
+	if markerRow.Value != "pending" {
+		t.Fatalf("carddav_uid_repair_marker populated value = %q, want pending", markerRow.Value)
+	}
+	_ = s.Close()
+
 	// Finish walking to HEAD so we also prove the mutated database upgrades cleanly all the way to latest.
 	s = migrateUpTo(len(allMigs))
 	if _, err := filepath.Glob(filepath.Join(s.PreMigrationBackupDir(), "outpost-pre-migration-*.db")); err != nil {
 		t.Fatalf("pre-migration backup glob: %v", err)
 	}
 	_ = s.Close()
+}
+
+// TestCardDAVUIDRepairMarkerEmptyDatabaseDone verifies that a freshly migrated
+// empty database starts with the one-time CardDAV UID repair marker already
+// marked "done".
+func TestCardDAVUIDRepairMarkerEmptyDatabaseDone(t *testing.T) {
+	t.Parallel()
+	store := dbtest.Open(t, db.OpenOptions{DataDir: t.TempDir()})
+	row, err := store.Queries().GetSetting(t.Context(), contacts.CardDAVUIDRepairMarkerKey)
+	if err != nil {
+		t.Fatalf("get repair marker: %v", err)
+	}
+	if row.Value != "done" {
+		t.Fatalf("repair marker on fresh empty DB = %q, want done", row.Value)
+	}
 }
