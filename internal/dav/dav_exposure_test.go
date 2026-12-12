@@ -6,6 +6,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/tumbleweedlabs/outpost/internal/contacts"
+	"github.com/tumbleweedlabs/outpost/internal/providersync"
 	"github.com/tumbleweedlabs/outpost/internal/testutil"
 	"github.com/tumbleweedlabs/outpost/internal/testutil/apiclient"
 )
@@ -407,5 +409,230 @@ func TestDAVExposureForwardUpgradeHTTP(t *testing.T) {
 	listed := listConnections(t, f, f.AliceCookie)
 	if len(listed) != 1 || len(listed[0].Collections) != 1 || listed[0].Collections[0].DAVExposed {
 		t.Fatalf("the mirror's collection should report it hidden: %+v", listed)
+	}
+}
+
+// TestCardDAVStartupRepairSyncCollectionHTTP verifies that upgrading from
+// before the one-time CardDAV UID repair marker runs the startup repair across
+// both local and Google-mirrored Address Books, delivers updated bare-UID
+// person cards and exact Apple group member references over incremental
+// CardDAV sync-collection using the pre-repair sync-token, leaves DAV-PUT and
+// opaque cards untouched, queues zero outbound pushes, and does not re-run on
+// subsequent restarts.
+func TestCardDAVStartupRepairSyncCollectionHTTP(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	previous := testutil.MigrationsBefore(t, "carddav_uid_repair_marker")
+	dir := t.TempDir()
+	f := newDAVFixture(t, testutil.WithDataDir(dir), testutil.WithMigrationsFS(previous))
+	ws := f.Alice.WorkspaceID
+
+	exec := func(query string, args ...any) {
+		t.Helper()
+		if _, err := f.TI.DB.Writer().ExecContext(ctx, query, args...); err != nil {
+			t.Fatalf("exec %q: %v", query, err)
+		}
+	}
+
+	// Seed a local Address Book with pre-repair person cards (including an
+	// imported contact whose contactID != uid, a legacy cnt_ card, a DAV-PUT
+	// uppercase iOS card, and an opaque non-UUID card) and an Apple-style group.
+	const localBookID = "abk_00000000-0000-7000-8000-000000000201"
+	exec(`INSERT INTO address_books (id, workspace_id, name, slug, dav_exposed) VALUES (?, ?, 'Repair Local', 'repair-local', 1)`, localBookID, ws)
+
+	const localImportedContactID = "cnt_019a0000-0000-7000-8000-000000000201"
+	const localImportedUUID = "019a0000-0000-7000-8000-000000000299" // intentionally != substr(id, 5)
+	const localLegacyCntUUID = "019a0000-0000-7000-8000-000000000202"
+	const localLegacyCntID = "cnt_" + localLegacyCntUUID
+	const localIOSUpperRaw = "D1E2F3A4-B5C6-4789-ABCD-0123456789AB"
+	const localIOSUpperNorm = "d1e2f3a4-b5c6-4789-abcd-0123456789ab"
+	const localIOSUpperID = "cnt_019a0000-0000-7000-8000-000000000203"
+	const localOpaqueID = "cnt_019a0000-0000-7000-8000-000000000204"
+	const localGroupID = "cgr_019a0000-0000-7000-8000-000000000210"
+
+	localImportedCard := "BEGIN:VCARD\r\nVERSION:4.0\r\nUID:urn:uuid:" + localImportedUUID + "\r\nFN:Ada Imported\r\nN:Imported;Ada;;;\r\nEND:VCARD\r\n"
+	localLegacyCntCard := "BEGIN:VCARD\r\nVERSION:4.0\r\nUID:cnt_" + localLegacyCntUUID + "\r\nFN:Alan Legacy\r\nN:Legacy;Alan;;;\r\nEND:VCARD\r\n"
+	localIOSUpperCard := "BEGIN:VCARD\r\nVERSION:3.0\r\nUID:" + localIOSUpperRaw + "\r\nFN:iOS Upper\r\nN:Upper;iOS;;;\r\nEND:VCARD\r\n"
+	localOpaqueCard := "BEGIN:VCARD\r\nVERSION:3.0\r\nUID:imp-person-1\r\nFN:Opaque Local\r\nN:Local;Opaque;;;\r\nEND:VCARD\r\n"
+	localGroupCard := strings.Join([]string{
+		"BEGIN:VCARD",
+		"VERSION:3.0",
+		"UID:" + localGroupID,
+		"FN:Local Crew",
+		"N:Local Crew;;;;",
+		"X-ADDRESSBOOKSERVER-KIND:group",
+		"X-ADDRESSBOOKSERVER-MEMBER:" + localImportedUUID,
+		"X-ADDRESSBOOKSERVER-MEMBER:urn:uuid:cnt_" + localLegacyCntUUID,
+		"X-ADDRESSBOOKSERVER-MEMBER:urn:uuid:" + localIOSUpperNorm,
+		"X-ADDRESSBOOKSERVER-MEMBER:imp-person-1",
+		"END:VCARD",
+		"",
+	}, "\r\n")
+
+	exec(`INSERT INTO contacts (id, workspace_id, address_book_id, first_name, last_name, organization, card, uid) VALUES (?, ?, ?, 'Ada', 'Imported', '', ?, ?)`,
+		localImportedContactID, ws, localBookID, localImportedCard, localImportedUUID)
+	exec(`INSERT INTO contacts (id, workspace_id, address_book_id, first_name, last_name, organization, card, uid) VALUES (?, ?, ?, 'Alan', 'Legacy', '', ?, ?)`,
+		localLegacyCntID, ws, localBookID, localLegacyCntCard, localLegacyCntUUID)
+	exec(`INSERT INTO contacts (id, workspace_id, address_book_id, first_name, last_name, organization, card, uid, dav_name) VALUES (?, ?, ?, 'iOS', 'Upper', '', ?, ?, 'ios-upper.vcf')`,
+		localIOSUpperID, ws, localBookID, localIOSUpperCard, localIOSUpperNorm)
+	exec(`INSERT INTO contacts (id, workspace_id, address_book_id, first_name, last_name, organization, card, uid) VALUES (?, ?, ?, 'Opaque', 'Local', '', ?, 'imp-person-1')`,
+		localOpaqueID, ws, localBookID, localOpaqueCard)
+	exec(`INSERT INTO contact_groups (id, workspace_id, address_book_id, uid, name, card) VALUES (?, ?, ?, ?, 'Local Crew', ?)`,
+		localGroupID, ws, localBookID, localGroupID, localGroupCard)
+	for _, memberUID := range []string{localImportedUUID, localLegacyCntUUID, localIOSUpperNorm, "imp-person-1"} {
+		exec(`INSERT INTO contact_group_members (group_id, member_uid) VALUES (?, ?)`, localGroupID, memberUID)
+	}
+
+	// Seed an exposed Google-mirrored Address Book with pre-repair Google person + group cards.
+	const googleConnID = "syc_00000000-0000-7000-8000-000000000202"
+	const googleBookID = "abk_00000000-0000-7000-8000-000000000202"
+	const googleColID = "dco_00000000-0000-7000-8000-000000000202"
+	const googlePersonID = "cnt_019a0000-0000-7000-8000-000000000221"
+	const googleUpperID = "cnt_019a0000-0000-7000-8000-000000000222"
+	const googleGroupID = "cgr_019a0000-0000-7000-8000-000000000223"
+	googlePersonBareUID := providersync.GoogleUID("people/c1")
+	googleGroupBareUID := providersync.GoogleUID("contactGroups/g1")
+	const googleUpperRawUID = "E1F2A3B4-C5D6-4789-ABCD-0123456789AB"
+	const googleUpperNormUID = "e1f2a3b4-c5d6-4789-abcd-0123456789ab"
+
+	googlePersonCard := "BEGIN:VCARD\r\nVERSION:4.0\r\nUID:urn:uuid:" + googlePersonBareUID + "\r\nFN:Google Ada\r\nN:Ada;Google;;;\r\nX-GOOGLE-RESOURCE:people/c1\r\nEND:VCARD\r\n"
+	googleUpperCard := "BEGIN:VCARD\r\nVERSION:4.0\r\nUID:" + googleUpperRawUID + "\r\nFN:Google Upper\r\nN:Upper;Google;;;\r\nX-GOOGLE-RESOURCE:people/c2\r\nEND:VCARD\r\n"
+	googleGroupCard := strings.Join([]string{
+		"BEGIN:VCARD",
+		"VERSION:3.0",
+		"UID:urn:uuid:" + googleGroupBareUID,
+		"FN:Google Team",
+		"N:Google Team;;;;",
+		"X-ADDRESSBOOKSERVER-KIND:group",
+		"X-ADDRESSBOOKSERVER-MEMBER:urn:uuid:" + googlePersonBareUID,
+		"X-ADDRESSBOOKSERVER-MEMBER:urn:uuid:" + googleUpperNormUID,
+		"X-GOOGLE-RESOURCE:contactGroups/g1",
+		"END:VCARD",
+		"",
+	}, "\r\n")
+
+	exec(`INSERT INTO sync_connections (id, workspace_id, kind, state) VALUES (?, ?, 'google', 'reauthorization_required')`, googleConnID, ws)
+	exec(`INSERT INTO dav_connections (connection_id, provider, account_label, server_url, origin, auth_kind, credential_cipher)
+		VALUES (?, 'google', 'alice@gmail.test', 'https://google.example.test/calendar/v3/', 'https://google.example.test', 'oauth2', '')`, googleConnID)
+	exec(`INSERT INTO address_books (id, workspace_id, name, slug, sync_connection_id, read_only, dav_exposed) VALUES (?, ?, 'Google Contacts', 'google-contacts', ?, 1, 1)`,
+		googleBookID, ws, googleConnID)
+	exec(`INSERT INTO dav_collections (id, connection_id, workspace_id, pillar, href, remote_name, remote_writable, read_only, address_book_id)
+		VALUES (?, ?, ?, 'contacts', 'https://google.example.test/people/v1/people/me/connections', 'Google Contacts', 1, 1, ?)`, googleColID, googleConnID, ws, googleBookID)
+	exec(`INSERT INTO contacts (id, workspace_id, address_book_id, first_name, last_name, organization, card, uid) VALUES (?, ?, ?, 'Google', 'Ada', '', ?, ?)`,
+		googlePersonID, ws, googleBookID, googlePersonCard, googlePersonBareUID)
+	exec(`INSERT INTO contacts (id, workspace_id, address_book_id, first_name, last_name, organization, card, uid) VALUES (?, ?, ?, 'Google', 'Upper', '', ?, ?)`,
+		googleUpperID, ws, googleBookID, googleUpperCard, googleUpperNormUID)
+	exec(`INSERT INTO contact_groups (id, workspace_id, address_book_id, uid, name, card) VALUES (?, ?, ?, ?, 'Google Team', ?)`,
+		googleGroupID, ws, googleBookID, googleGroupBareUID, googleGroupCard)
+	for _, memberUID := range []string{googlePersonBareUID, googleUpperNormUID} {
+		exec(`INSERT INTO contact_group_members (group_id, member_uid) VALUES (?, ?)`, googleGroupID, memberUID)
+	}
+
+	// Capture pre-repair CardDAV sync-tokens for both Address Books.
+	cards := newCardDAVClient(t, f, f.AliceCookie, "")
+	localPath := cards.contacts + "repair-local/"
+	googlePath := cards.contacts + "google-contacts/"
+	localPreToken := cards.sync(t, localPath, "", "").Token
+	googlePreToken := cards.sync(t, googlePath, "", "").Token
+	if localPreToken == "" || googlePreToken == "" {
+		t.Fatalf("expected non-empty pre-repair sync tokens: local=%q google=%q", localPreToken, googlePreToken)
+	}
+
+	// Close pre-migration Instance and restart with full MigrationsFS (runs
+	// marker migration + one-time startup repair).
+	if err := f.TI.Instance.Close(); err != nil {
+		t.Fatal(err)
+	}
+	f.TI = testutil.NewTestInstance(t, testutil.WithDataDir(dir))
+	cards.ti = f.TI
+
+	// Marker is now "done" and zero outbound pushes were queued.
+	marker, err := f.TI.DB.Queries().GetSetting(ctx, contacts.CardDAVUIDRepairMarkerKey)
+	if err != nil {
+		t.Fatalf("read repair marker: %v", err)
+	}
+	if marker.Value != "done" {
+		t.Fatalf("repair marker = %q, want done", marker.Value)
+	}
+	var pushCount int
+	if err := f.TI.DB.Reader().QueryRowContext(ctx, `SELECT count(*) FROM dav_pushes`).Scan(&pushCount); err != nil {
+		t.Fatal(err)
+	}
+	if pushCount != 0 {
+		t.Fatalf("dav_pushes after startup repair = %d, want 0", pushCount)
+	}
+
+	// Incremental CardDAV sync-collection from pre-repair token delivers ONLY
+	// the repaired cards in the local Address Book (leaving DAV-PUT & opaque cards out).
+	_, localRaw := cards.call(t, "REPORT", localPath, cardSyncReport(localPreToken, cardDataProps, ""), nil, 207)
+	localDelta := map[string]string{}
+	for _, resp := range readCardMultistatus(t, localRaw).Responses {
+		card := strings.ReplaceAll(strings.ReplaceAll(resp.props(t).Card, "\r\n", "\n"), "\n", "\r\n")
+		localDelta[resp.Href] = card
+	}
+	wantLocalHrefs := []string{
+		localPath + localImportedContactID + ".vcf",
+		localPath + localLegacyCntID + ".vcf",
+		localPath + localGroupID + ".vcf",
+	}
+	if len(localDelta) != len(wantLocalHrefs) {
+		t.Fatalf("local incremental sync returned %d cards, want %d: %v", len(localDelta), len(wantLocalHrefs), localDelta)
+	}
+	if got := contacts.CardRawUID(localDelta[localPath+localImportedContactID+".vcf"]); got != localImportedUUID {
+		t.Fatalf("local imported person UID = %q, want bare %q", got, localImportedUUID)
+	}
+	if got := contacts.CardRawUID(localDelta[localPath+localLegacyCntID+".vcf"]); got != localLegacyCntUUID {
+		t.Fatalf("local legacy cnt_ person UID = %q, want bare %q", got, localLegacyCntUUID)
+	}
+	assertContains(t, localDelta[localPath+localGroupID+".vcf"],
+		"X-ADDRESSBOOKSERVER-MEMBER:urn:uuid:"+localImportedUUID,
+		"X-ADDRESSBOOKSERVER-MEMBER:urn:uuid:"+localLegacyCntUUID,
+		"X-ADDRESSBOOKSERVER-MEMBER:urn:uuid:"+localIOSUpperRaw,
+		"X-ADDRESSBOOKSERVER-MEMBER:urn:uuid:imp-person-1",
+	)
+
+	// Incremental CardDAV sync-collection from pre-repair token delivers ONLY
+	// the repaired Google person + group cards (leaving already-bare uppercase untouched).
+	_, googleRaw := cards.call(t, "REPORT", googlePath, cardSyncReport(googlePreToken, cardDataProps, ""), nil, 207)
+	googleDelta := map[string]string{}
+	for _, resp := range readCardMultistatus(t, googleRaw).Responses {
+		card := strings.ReplaceAll(strings.ReplaceAll(resp.props(t).Card, "\r\n", "\n"), "\n", "\r\n")
+		googleDelta[resp.Href] = card
+	}
+	if len(googleDelta) != 2 {
+		t.Fatalf("google incremental sync returned %d cards, want 2: %v", len(googleDelta), googleDelta)
+	}
+	if got := contacts.CardRawUID(googleDelta[googlePath+googlePersonID+".vcf"]); got != googlePersonBareUID {
+		t.Fatalf("google person UID = %q, want bare %q", got, googlePersonBareUID)
+	}
+	assertContains(t, googleDelta[googlePath+googleGroupID+".vcf"],
+		"UID:"+googleGroupBareUID,
+		"X-ADDRESSBOOKSERVER-MEMBER:urn:uuid:"+googlePersonBareUID,
+		"X-ADDRESSBOOKSERVER-MEMBER:urn:uuid:"+googleUpperRawUID,
+		"X-GOOGLE-RESOURCE:contactGroups/g1",
+	)
+
+	// Restarting a third time does not bump dav_revision (one-time marker is done).
+	var localRevBeforeRestart, googleRevBeforeRestart int64
+	if err := f.TI.DB.Reader().QueryRowContext(ctx, `SELECT dav_revision FROM address_books WHERE id = ?`, localBookID).Scan(&localRevBeforeRestart); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.TI.DB.Reader().QueryRowContext(ctx, `SELECT dav_revision FROM address_books WHERE id = ?`, googleBookID).Scan(&googleRevBeforeRestart); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.TI.Instance.Close(); err != nil {
+		t.Fatal(err)
+	}
+	f.TI = testutil.NewTestInstance(t, testutil.WithDataDir(dir))
+	var localRevAfterRestart, googleRevAfterRestart int64
+	if err := f.TI.DB.Reader().QueryRowContext(ctx, `SELECT dav_revision FROM address_books WHERE id = ?`, localBookID).Scan(&localRevAfterRestart); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.TI.DB.Reader().QueryRowContext(ctx, `SELECT dav_revision FROM address_books WHERE id = ?`, googleBookID).Scan(&googleRevAfterRestart); err != nil {
+		t.Fatal(err)
+	}
+	if localRevAfterRestart != localRevBeforeRestart || googleRevAfterRestart != googleRevBeforeRestart {
+		t.Fatalf("restart bumped dav_revision: local %d->%d google %d->%d",
+			localRevBeforeRestart, localRevAfterRestart, googleRevBeforeRestart, googleRevAfterRestart)
 	}
 }

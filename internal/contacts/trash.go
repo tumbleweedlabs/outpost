@@ -397,6 +397,12 @@ func (s *Service) RestoreTrashContact(ctx context.Context, p *authctx.Principal,
 			uid = NormalizeUID(newUIDSource)
 			card = RewriteImportCard(card, uid, nil)
 			davName = ""
+		} else if davName == "" && (!book.SyncConnectionID.Valid || book.SyncConnectionID.String == "") {
+			// Normalize pre-upgrade trashed local non-DAV-PUT cards so
+			// restoring from Trash never reintroduces a legacy urn:uuid:/cnt_ UID.
+			if repaired, ok := RepairPersonCardUID(card); ok {
+				card = repaired
+			}
 		}
 
 		// Google Contacts refuses creating a contact with an embedded photo

@@ -174,6 +174,63 @@ func (q *Queries) GetContact(ctx context.Context, arg GetContactParams) (Contact
 	return i, err
 }
 
+const listAddressBookContactsPage = `-- name: ListAddressBookContactsPage :many
+SELECT id, workspace_id, address_book_id, first_name, last_name, organization, card, version, uid, dav_name, sort_first, sort_last FROM contacts
+WHERE workspace_id = ?1
+  AND address_book_id = ?2
+  AND id > ?3
+ORDER BY id
+LIMIT ?4
+`
+
+type ListAddressBookContactsPageParams struct {
+	WorkspaceID   string `json:"workspace_id"`
+	AddressBookID string `json:"address_book_id"`
+	AfterID       string `json:"after_id"`
+	PageLimit     int64  `json:"page_limit"`
+}
+
+func (q *Queries) ListAddressBookContactsPage(ctx context.Context, arg ListAddressBookContactsPageParams) ([]Contact, error) {
+	rows, err := q.db.QueryContext(ctx, listAddressBookContactsPage,
+		arg.WorkspaceID,
+		arg.AddressBookID,
+		arg.AfterID,
+		arg.PageLimit,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []Contact{}
+	for rows.Next() {
+		var i Contact
+		if err := rows.Scan(
+			&i.ID,
+			&i.WorkspaceID,
+			&i.AddressBookID,
+			&i.FirstName,
+			&i.LastName,
+			&i.Organization,
+			&i.Card,
+			&i.Version,
+			&i.Uid,
+			&i.DavName,
+			&i.SortFirst,
+			&i.SortLast,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listAddressBooks = `-- name: ListAddressBooks :many
 SELECT id, workspace_id, name, slug, dav_revision, sync_connection_id, read_only, dav_exposed FROM address_books WHERE workspace_id = ? AND id > ? ORDER BY id LIMIT ?
 `
@@ -766,6 +823,40 @@ func (q *Queries) ListContactsLastNameFrom(ctx context.Context, arg ListContacts
 			&i.CardHeader,
 			&i.PhotoVersion,
 		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listLocalAddressBooksForRepair = `-- name: ListLocalAddressBooksForRepair :many
+SELECT id, workspace_id FROM address_books
+WHERE sync_connection_id IS NULL
+ORDER BY id
+`
+
+type ListLocalAddressBooksForRepairRow struct {
+	ID          string `json:"id"`
+	WorkspaceID string `json:"workspace_id"`
+}
+
+func (q *Queries) ListLocalAddressBooksForRepair(ctx context.Context) ([]ListLocalAddressBooksForRepairRow, error) {
+	rows, err := q.db.QueryContext(ctx, listLocalAddressBooksForRepair)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListLocalAddressBooksForRepairRow{}
+	for rows.Next() {
+		var i ListLocalAddressBooksForRepairRow
+		if err := rows.Scan(&i.ID, &i.WorkspaceID); err != nil {
 			return nil, err
 		}
 		items = append(items, i)

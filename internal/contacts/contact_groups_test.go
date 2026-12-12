@@ -383,10 +383,13 @@ func TestContactGroupsUpgradePopulatedAddressBook(t *testing.T) {
 	headers["If-Match"] = group.ETag
 	resp, body = apiclient.DoJSON(t, upgraded, "PATCH", contactGroupsPath+"/"+group.ID, map[string][]string{"add_contact_ids": {contactID}}, cookie, headers)
 	apiclient.AssertStatus(t, resp, body, 200, "")
-	legacyURN := "urn:uuid:" + strings.TrimPrefix(contactID, "cnt_")
+	bareUUID := strings.TrimPrefix(contactID, "cnt_")
+	legacyURN := "urn:uuid:" + bareUUID
 	unfolded := strings.NewReplacer("\r\n ", "", "\r\n\t", "", "\n ", "", "\n\t", "").Replace(apiclient.Decode[groupDocument](t, body).VCard)
-	if !strings.Contains(unfolded, "X-ADDRESSBOOKSERVER-MEMBER:urn:uuid:"+contactID+"\r\n") {
-		t.Fatalf("pre-migration Contact raw UID was lost: %s", body)
+	// The one-time CardDAV UID startup repair rewrote legacy local UID:cnt_<uuid>
+	// to bare UID:<uuid>, so Apple groups reference urn:uuid:<bare-uuid>.
+	if !strings.Contains(unfolded, "X-ADDRESSBOOKSERVER-MEMBER:"+legacyURN+"\r\n") {
+		t.Fatalf("Apple group did not reference repaired bare UID: %s", body)
 	}
 	delete(headers, "If-Match")
 	const standard = "BEGIN:VCARD\r\nVERSION:4.0\r\nUID:urn:uuid:6939ac5b-81cd-439a-b5bc-bdf55996df69\r\nFN:Standard\r\nKIND:group\r\nEND:VCARD\r\n"
@@ -401,8 +404,8 @@ func TestContactGroupsUpgradePopulatedAddressBook(t *testing.T) {
 	}
 	resp, body = apiclient.DoJSON(t, upgraded, "GET", contactsPath+"/"+contactID, nil, cookie, nil)
 	apiclient.AssertStatus(t, resp, body, 200, "")
-	if resp.Header.Get("ETag") != `"`+contactID+`-4"` {
-		t.Fatal("pre-migration Contact ETag changed")
+	if resp.Header.Get("ETag") != `"`+contactID+`-5"` {
+		t.Fatalf("pre-migration Contact ETag = %q, want %q after one-time CardDAV UID repair", resp.Header.Get("ETag"), `"`+contactID+`-5"`)
 	}
 }
 
