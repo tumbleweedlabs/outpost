@@ -61,3 +61,11 @@ SELECT EXISTS (
     SELECT 1 FROM contact_groups g
     WHERE g.workspace_id = sqlc.arg(workspace_id) AND g.address_book_id = sqlc.arg(address_book_id) AND g.uid = sqlc.arg(uid)
 );
+
+-- name: ListAddressBookContactGroupsPage :many
+SELECT * FROM contact_groups
+WHERE workspace_id = sqlc.arg(workspace_id)
+  AND address_book_id = sqlc.arg(address_book_id)
+  AND id > sqlc.arg(after_id)
+ORDER BY id
+LIMIT sqlc.arg(page_limit);

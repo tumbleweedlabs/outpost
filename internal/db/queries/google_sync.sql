@@ -80,3 +80,15 @@ DELETE FROM google_contacts WHERE collection_id = ?;
 
 -- name: SetDAVContactsScopeMissing :exec
 UPDATE dav_connections SET contacts_scope_missing = ? WHERE connection_id = ?;
+
+-- name: ListGoogleContactCollections :many
+SELECT dc.*
+FROM dav_collections dc
+JOIN sync_connections sc ON sc.id = dc.connection_id
+JOIN dav_connections d ON d.connection_id = sc.id
+JOIN address_books ab ON ab.id = dc.address_book_id AND ab.workspace_id = dc.workspace_id
+WHERE sc.kind = 'google'
+  AND d.provider = 'google'
+  AND dc.pillar = 'contacts'
+  AND dc.address_book_id IS NOT NULL
+ORDER BY dc.id;
