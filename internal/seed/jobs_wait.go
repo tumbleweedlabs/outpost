@@ -14,6 +14,7 @@ import (
 	"github.com/tumbleweedlabs/outpost/internal/app"
 	"github.com/tumbleweedlabs/outpost/internal/authctx"
 	"github.com/tumbleweedlabs/outpost/internal/db"
+	"github.com/tumbleweedlabs/outpost/internal/drive"
 )
 
 // waitForWorkspaceJobsIdle subscribes to the Instance SSE hub for job.updated
@@ -31,6 +32,7 @@ func waitForWorkspaceJobsIdle(ctx context.Context, inst *app.Instance, workspace
 			header: make(http.Header),
 			ready:  ready,
 			notify: notify,
+			match:  []byte("event: job.updated"),
 		}
 		req := &http.Request{
 			Method: http.MethodGet,
@@ -129,6 +131,7 @@ type sseNotifyWriter struct {
 	ready     chan struct{}
 	readyOnce sync.Once
 	notify    chan struct{}
+	match     []byte
 }
 
 func (w *sseNotifyWriter) Header() http.Header { return w.header }
@@ -141,7 +144,7 @@ func (w *sseNotifyWriter) WriteHeader(code int) {
 func (w *sseNotifyWriter) Write(p []byte) (int, error) {
 	w.status.CompareAndSwap(0, http.StatusOK)
 	w.readyOnce.Do(func() { close(w.ready) })
-	if bytes.Contains(p, []byte("event: job.updated")) {
+	if len(w.match) == 0 || bytes.Contains(p, w.match) {
 		select {
 		case w.notify <- struct{}{}:
 		default:
@@ -152,4 +155,76 @@ func (w *sseNotifyWriter) Write(p []byte) (int, error) {
 
 func (w *sseNotifyWriter) Flush() {
 	w.readyOnce.Do(func() { close(w.ready) })
+}
+
+// waitForWorkspaceDriveReady waits event-driven on Drive's sync.status SSE
+// events until the Workspace is no longer in its startup indexing sweep.
+func waitForWorkspaceDriveReady(ctx context.Context, inst *app.Instance, workspaceID string) error {
+	for {
+		subCtx, cancel := context.WithCancel(ctx)
+		notify := make(chan struct{}, 1)
+		ready := make(chan struct{})
+		done := make(chan struct{})
+
+		w := &sseNotifyWriter{
+			header: make(http.Header),
+			ready:  ready,
+			notify: notify,
+			match:  []byte("event: sync.status"),
+		}
+		req := &http.Request{
+			Method: http.MethodGet,
+			URL:    &url.URL{Path: "/api/v1/events", RawQuery: "pillars=drive"},
+		}
+		req = req.WithContext(authctx.WithPrincipal(subCtx, &authctx.Principal{
+			WorkspaceID: workspaceID,
+			TokenID:     "seed-drive-waiter",
+		}))
+
+		go func() {
+			defer close(done)
+			inst.SSE().ServeHTTP(w, req)
+		}()
+
+		select {
+		case <-ready:
+		case <-done:
+		case <-ctx.Done():
+			cancel()
+			<-done
+			return ctx.Err()
+		}
+
+		if status := w.status.Load(); status != 0 && status != http.StatusOK {
+			cancel()
+			<-done
+			return fmt.Errorf("SSE drive waiter failed with HTTP %d", status)
+		}
+
+		for {
+			_, err := inst.Drive().ListNoteFolders(ctx, workspaceID)
+			if !errors.Is(err, drive.ErrIndexing) {
+				cancel()
+				<-done
+				return err
+			}
+			select {
+			case <-notify:
+			case <-done:
+				cancel()
+				if err := ctx.Err(); err != nil {
+					return err
+				}
+				if status := w.status.Load(); status != 0 && status != http.StatusOK {
+					return fmt.Errorf("SSE drive waiter ended with HTTP %d", status)
+				}
+				goto reconnect
+			case <-ctx.Done():
+				cancel()
+				<-done
+				return ctx.Err()
+			}
+		}
+	reconnect:
+	}
 }
