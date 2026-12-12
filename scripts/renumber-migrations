@@ -71,7 +71,7 @@ done
 
 # Refuse if any other file, tracked or not yet added, still points at an old
 # name: the full stem, or a bare number (000NN or 000NN_) that could mean
-# either migration. Master's own 000NN_<name> is left alone.
+# either migration. Main's own 000NN_<name> is left alone.
 stale=0
 for file in "${olds[@]}"; do
     stem=${file%.sql}
