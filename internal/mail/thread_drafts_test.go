@@ -1436,8 +1436,9 @@ func TestThreadDraftSnoozePreservation(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("Snooze: %v", err)
 	}
-	// Wait for the snooze move job to settle before unsnoozing.
+	// Wait for the snooze move job to settle before waking.
 	snoozedID, _ := f.folderByRole(mail.RoleSnoozed)
+	snoozeNowStr := db.FormatTime(f.clk.Now())
 	for {
 		var curFolder string
 		if err := f.store.Reader().QueryRowContext(t.Context(),
@@ -1445,39 +1446,47 @@ func TestThreadDraftSnoozePreservation(t *testing.T) {
 		).Scan(&curFolder); err == nil && curFolder == snoozedID {
 			break
 		}
+		var failedErr string
+		if err := f.store.Reader().QueryRowContext(t.Context(),
+			`SELECT COALESCE(last_error, '') FROM jobs WHERE workspace_id = ? AND kind = ? AND (status = 'failed' OR (status = 'queued' AND attempts > 0 AND run_at > ?)) LIMIT 1`,
+			f.wsID, mail.KindMoveMessages, snoozeNowStr,
+		).Scan(&failedErr); err == nil {
+			t.Fatalf("snooze move job failed: %s", failedErr)
+		}
 		select {
 		case <-t.Context().Done():
 			t.Fatal("timed out waiting for snooze move to settle")
 		case <-f.jobUpdates:
 		}
 	}
-	// Wake the snoozed thread at 14:00 -> resurfaced_at = 14:00, sort_at = 14:00.
+	// Advance the fake clock to snoozeWake (14:00) and let the scheduled
+	// mail.wake_snooze job wake the thread instead of racing it with a manual
+	// Unsnooze call. Scheduled wake moves the message back to Inbox unread and
+	// stamps resurfaced_at = 14:00, sort_at = 14:00.
 	f.clk.Set(snoozeWake)
-	if _, err := f.svc.Unsnooze(t.Context(), f.wsID, f.userID, mail.UnsnoozeParams{
-		ConversationIDs: []string{rootThread},
-	}); err != nil {
-		t.Fatalf("Unsnooze: %v", err)
-	}
 	inboxID, _ := f.folderByRole(mail.RoleInbox)
+	resurfacedStr := db.FormatTime(snoozeWake)
 	for {
-		var curFolder string
+		var curFolder, gotResurfaced, gotSort string
 		if err := f.store.Reader().QueryRowContext(t.Context(),
-			`SELECT folder_id FROM mail_messages WHERE id = ? AND uidvalidity > 0`, rootMsgID,
-		).Scan(&curFolder); err == nil && curFolder == inboxID {
+			`SELECT folder_id, resurfaced_at, sort_at FROM mail_messages WHERE id = ? AND uidvalidity > 0`, rootMsgID,
+		).Scan(&curFolder, &gotResurfaced, &gotSort); err == nil &&
+			curFolder == inboxID && gotResurfaced == resurfacedStr && gotSort == resurfacedStr {
 			break
+		}
+		var failedKind, failedErr string
+		if err := f.store.Reader().QueryRowContext(t.Context(),
+			`SELECT kind, COALESCE(last_error, '') FROM jobs WHERE workspace_id = ? AND kind IN (?, ?) AND (status = 'failed' OR (status = 'queued' AND attempts > 0 AND run_at > ?)) LIMIT 1`,
+			f.wsID, mail.KindWakeSnooze, mail.KindMoveMessages, resurfacedStr,
+		).Scan(&failedKind, &failedErr); err == nil {
+			t.Fatalf("%s job failed: %s", failedKind, failedErr)
 		}
 		select {
 		case <-t.Context().Done():
-			t.Fatal("timed out waiting for unsnooze move to settle")
+			t.Fatal("timed out waiting for scheduled snooze wake to settle")
 		case <-f.jobUpdates:
 		}
 	}
-	// Unsnooze keeps resurfaced_at empty (only scheduled wake resurfaces), so
-	// stamp resurfaced_at directly via SetMailMessageResurfaced semantics to
-	// simulate a scheduled wake at 14:00.
-	resurfacedStr := db.FormatTime(snoozeWake)
-	f.exec(`UPDATE mail_messages SET resurfaced_at = ?, sort_at = max(received_at, ?, draft_bumped_at) WHERE id = ?`,
-		resurfacedStr, resurfacedStr, rootMsgID)
 
 	// 1. Draft edited earlier than resurfaced_at (13:00 < 14:00): sort_at stays 14:00.
 	f.clk.Set(time.Date(2026, 12, 1, 13, 0, 0, 0, time.UTC))

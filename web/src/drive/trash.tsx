@@ -5,7 +5,9 @@ import { useRef, useState, type RefObject } from 'react';
 import { apiClient } from '../api/client';
 import { APIError, checkResponse, requireData } from '../api/result';
 import type { components } from '../api/schema';
+import { requireDriveData } from '../realtime/drive-seq';
 import { Dialog } from '../components/ui/dialog';
+import { ListEnd } from '../components/ui/list-end';
 import { formatDateTime, useDateTimePreferences } from '../lib/date-time';
 import { isIndexing } from './listing';
 import { formatSize } from './views';
@@ -37,10 +39,13 @@ export function DriveTrash({ userID, title, readOnly = false }: {
     retry: (failureCount, error) => !isIndexing(error) && failureCount < 1,
     refetchInterval: (query) => isIndexing(query.state.error) ? 1000 : 60_000,
     getNextPageParam: (page) => page.next_cursor ?? undefined,
-    queryFn: async ({ signal, pageParam }) => requireData(await apiClient.GET('/api/v1/drive/trash', {
-      signal,
-      params: { query: { cursor: pageParam } },
-    })),
+    queryFn: async ({ client, queryKey, signal, pageParam }) => requireDriveData(
+      await apiClient.GET('/api/v1/drive/trash', {
+        signal,
+        params: { query: { cursor: pageParam } },
+      }),
+      { client, queryKey, isNextPage: pageParam !== undefined, signal },
+    ),
   });
   const items = query.data?.pages.flatMap((page) => page.items ?? []) ?? [];
   const retention = query.data?.pages[0]?.retention_days;
@@ -107,11 +112,11 @@ export function DriveTrash({ userID, title, readOnly = false }: {
         </Link></> : notice}</p>
       {error && <p className="drive-error" role="alert">{error}</p>}
       {(query.isPending || isIndexing(query.error)) && <p role="status">Loading Trash…</p>}
-      {query.isError && !isIndexing(query.error) && <>
+      {query.isError && !isIndexing(query.error) && !query.data && <>
         <p role="status">Could not load Trash.</p>
         <button type="button" className="secondary-button" onClick={() => void query.refetch()}>Try again</button>
       </>}
-      {query.isSuccess && items.length === 0 && <p>Trash is empty.</p>}
+      {query.isSuccess && items.length === 0 && !query.hasNextPage && <p>Trash is empty.</p>}
       {items.length > 0 && (
         <div className="drive-table-scroll" tabIndex={0} role="region" aria-label="Trashed items">
           <table className="drive-table drive-trash-table" aria-label="Trashed items">
@@ -140,8 +145,15 @@ export function DriveTrash({ userID, title, readOnly = false }: {
           </table>
         </div>
       )}
-      {query.hasNextPage && <button type="button" className="secondary-button" disabled={query.isFetchingNextPage}
-        onClick={() => void query.fetchNextPage()}>Load more</button>}
+      {query.data && (
+        <ListEnd
+          list={query}
+          loading="Loading more trashed items…"
+          error="Could not load more trashed items."
+          end={query.data.pages.length > 1 ? 'No more trashed items' : undefined}
+          testID="drive-trash-list-end"
+        />
+      )}
       {purgeAction && <TrashConfirmation action={purgeAction} close={() => setPurgeAction(undefined)}
         purge={purge} refresh={refresh} finalFocus={title} />}
     </>

@@ -3,6 +3,7 @@ import { ChevronRight, Folder } from 'lucide-react';
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type DragEvent } from 'react';
 import { ContextMenu, type ContextMenuEntry } from '../components/ui/context-menu';
 import { Tip } from '../components/ui/icon-button';
+import { ListEnd } from '../components/ui/list-end';
 import type { DropTarget } from './entries';
 import { isIndexing, useListing, type Item } from './listing';
 
@@ -137,7 +138,7 @@ export function DriveFolderTree({
               Reload folders
             </button>
           )}
-          {rootQuery.isSuccess && folders.length === 0 && (
+          {rootQuery.isSuccess && folders.length === 0 && !rootQuery.hasNextPage && (
             <p className="drive-tree-status">No folders yet.</p>
           )}
           {folders.length > 0 && (
@@ -147,15 +148,16 @@ export function DriveFolderTree({
               ))}
             </ul>
           )}
-          {rootQuery.hasNextPage && (
-            <button
-              type="button"
-              className="drive-tree-more"
-              disabled={rootQuery.isFetchingNextPage}
-              onClick={() => void rootQuery.fetchNextPage()}
-            >
-              {rootQuery.isFetchingNextPage ? 'Loading…' : 'Load more folders'}
-            </button>
+          {rootQuery.data && (
+            <ListEnd
+              list={rootQuery}
+              loading="Loading more folders…"
+              error="Could not load more folders."
+              compact
+              scrollMargin="120px"
+              className="drive-tree-list-end"
+              testID="drive-tree-root-list-end"
+            />
           )}
         </div>
       )}
@@ -305,15 +307,16 @@ function DriveFolderBranch({
               ))}
             </ul>
           )}
-          {query.hasNextPage && (
-            <button
-              type="button"
-              className="drive-tree-more"
-              disabled={query.isFetchingNextPage}
-              onClick={() => void query.fetchNextPage()}
-            >
-              {query.isFetchingNextPage ? 'Loading…' : 'Load more folders'}
-            </button>
+          {query.data && (
+            <ListEnd
+              list={query}
+              loading="Loading more folders…"
+              error="Could not load more folders."
+              compact
+              scrollMargin="120px"
+              className="drive-tree-list-end"
+              testID={`drive-tree-branch-list-end-${folder.id}`}
+            />
           )}
         </div>
       )}

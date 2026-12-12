@@ -1,6 +1,7 @@
 import { useInfiniteQuery } from '@tanstack/react-query';
 import type { QueryKey } from '@tanstack/react-query';
 import { useSyncExternalStore } from 'react';
+import { ListEnd } from '../components/ui/list-end';
 import {
   formatDateTime,
   getDateTimePreferences,
@@ -20,17 +21,29 @@ export function useCursorList<Item>(queryKey: QueryKey, fetch: (cursor: string |
   return { ...query, items: query.data?.pages.flatMap((page) => page.items ?? []) ?? [] };
 }
 
-export function ListStatus({ list, empty }: {
-  list: Pick<ReturnType<typeof useCursorList>, 'items' | 'error' | 'isPending' | 'hasNextPage' | 'isFetchingNextPage' | 'fetchNextPage' | 'refetch'>;
+export type CursorListStatus = Pick<
+  ReturnType<typeof useCursorList>,
+  'items' | 'error' | 'isPending' | 'isFetching' | 'hasNextPage' | 'isFetchingNextPage' | 'isFetchNextPageError' | 'fetchNextPage' | 'refetch'
+>;
+
+export function ListStatus({ list, empty, loading, error, end, testID }: {
+  list: CursorListStatus;
   empty: string;
+  loading?: string;
+  error?: string;
+  end?: string;
+  testID?: string;
 }) {
+  const nextPageError = list.isFetchNextPageError;
+  const showListEnd = !list.isPending && (list.hasNextPage || list.isFetchingNextPage || nextPageError || Boolean(end));
   return <>
     {list.isPending && <p role="status">Loading…</p>}
-    <ActionError error={list.error} />
-    {list.error && !list.items.length && <button type="button" className="secondary-button" onClick={() => void list.refetch()}>Retry</button>}
+    {!nextPageError && <ActionError error={list.error} />}
+    {!nextPageError && list.error && !list.items.length && (
+      <button type="button" className="secondary-button" onClick={() => void list.refetch()}>Retry</button>
+    )}
     {!list.isPending && !list.error && !list.items.length && <p className="muted">{empty}</p>}
-    {list.hasNextPage && <button type="button" className="secondary-button" disabled={list.isFetchingNextPage}
-      onClick={() => void list.fetchNextPage()}>{list.isFetchingNextPage ? 'Loading…' : 'Load more'}</button>}
+    {showListEnd && <ListEnd list={list} loading={loading} error={error} end={end} testID={testID} />}
   </>;
 }
 

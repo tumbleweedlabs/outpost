@@ -281,6 +281,7 @@ export function AdminBackups({ userID }: { userID: string }) {
         <ListStatus
           list={list}
           empty="No backups on disk yet. Press Back up now to write a database archive to the Instance's disk."
+          testID="admin-backups-list-end"
         />
       </section>
     </div>

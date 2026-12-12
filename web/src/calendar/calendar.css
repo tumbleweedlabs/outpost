@@ -1008,9 +1008,4 @@
     text-align: center;
     color: var(--text-muted);
   }
-  .calendar-trash-load-more {
-    display: flex;
-    justify-content: center;
-    padding-block-start: 1rem;
-  }
 }

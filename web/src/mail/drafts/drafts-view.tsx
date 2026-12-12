@@ -5,6 +5,7 @@ import { SelectionCount, useSelectionController } from '../../components/selecti
 import { ConfirmDialog } from '../../components/ui/confirm-dialog';
 import { ContextMenu, ContextMenuActionList, defineContextMenuActions } from '../../components/ui/context-menu';
 import { IconButton } from '../../components/ui/icon-button';
+import { ListEnd } from '../../components/ui/list-end';
 import { useDateTimePreferences, type DateTimePrefsInput } from '../../lib/date-time';
 import { PillarBar } from '../../shell/pillar-frame';
 import { configuredShortcuts, type ShortcutActionId } from '../../shortcuts/registry';
@@ -563,39 +564,42 @@ export function DraftsView({
           />
         )}
       >
-        {query.isSuccess && items.length === 0 ? (
+        {query.isError && !query.data ? (
+          <div className="mail-list-empty" role="alert">
+            <p>Could not load drafts.</p>
+          </div>
+        ) : query.isSuccess && items.length === 0 && !query.hasNextPage ? (
           <div className="mail-list-empty">
             <FileText size={20} aria-hidden="true" />
             <p>No drafts.</p>
           </div>
         ) : (
-          <ul className="drafts-list" role="list" data-selecting={selecting ? '' : undefined}>
-            {items.map((item) => (
-              <DraftRow
-                key={item.id}
-                item={item}
-                account={byID.get(item.account_id)}
-                showAccount={!accountID && accounts.length > 1}
-                dateTimePrefs={dateTimePrefs}
-                opening={openingID === item.id}
-                error={rowErrors[item.id]}
-                touchMode={selection.touchMode}
-                itemProps={selection.getItemProps(item)}
-                onToggle={(id) => selection.select(id, 'toggle')}
-                onOpen={(draft) => void open(draft)}
-              />
-            ))}
-          </ul>
-        )}
-        {query.hasNextPage && (
-          <button
-            type="button"
-            className="secondary-button drafts-more"
-            disabled={query.isFetchingNextPage}
-            onClick={() => void query.fetchNextPage()}
-          >
-            Show more
-          </button>
+          <>
+            <ul className="drafts-list" role="list" data-selecting={selecting ? '' : undefined}>
+              {items.map((item) => (
+                <DraftRow
+                  key={item.id}
+                  item={item}
+                  account={byID.get(item.account_id)}
+                  showAccount={!accountID && accounts.length > 1}
+                  dateTimePrefs={dateTimePrefs}
+                  opening={openingID === item.id}
+                  error={rowErrors[item.id]}
+                  touchMode={selection.touchMode}
+                  itemProps={selection.getItemProps(item)}
+                  onToggle={(id) => selection.select(id, 'toggle')}
+                  onOpen={(draft) => void open(draft)}
+                />
+              ))}
+            </ul>
+            <ListEnd
+              list={query}
+              loading="Loading more drafts…"
+              error="More drafts could not be loaded."
+              end={pages.length > 1 ? 'No more drafts' : undefined}
+              testID="mail-drafts-list-end"
+            />
+          </>
         )}
       </ContextMenu>
 

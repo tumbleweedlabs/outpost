@@ -43,7 +43,8 @@ type TrashItem struct {
 
 type TrashListing struct {
 	pagination.Page[TrashItem]
-	RetentionDays int `json:"retention_days" doc:"Retention applied to newly trashed items."`
+	RetentionDays int   `json:"retention_days" doc:"Retention applied to newly trashed items."`
+	LatestSeq     int64 `json:"-"`
 }
 
 type RestoreResult struct {
@@ -89,7 +90,16 @@ func (s *Service) ListTrash(ctx context.Context, workspaceID, under, rawCursor s
 		}
 		params.AfterExpiry, params.AfterID = at, cursor.ID
 	}
-	rows, err := s.store.Queries().ListDriveTrash(ctx, params)
+	var rows []sqlcgen.ListDriveTrashRow
+	err = s.store.ReadTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
+		var rerr error
+		rows, rerr = q.ListDriveTrash(ctx, params)
+		if rerr != nil {
+			return rerr
+		}
+		listing.LatestSeq, rerr = wsync.LatestSeqTx(ctx, q, workspaceID)
+		return rerr
+	})
 	if err != nil {
 		return listing, err
 	}

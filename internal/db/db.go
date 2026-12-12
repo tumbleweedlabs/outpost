@@ -265,13 +265,81 @@ func (s *Store) Queries() *sqlcgen.Queries { return sqlcgen.New(s.reader) }
 // WriteQueries returns sqlc queries backed by the single-connection writer pool.
 func (s *Store) WriteQueries() *sqlcgen.Queries { return sqlcgen.New(s.writer) }
 
-type afterCommitKey struct{}
+type (
+	afterCommitKey struct{}
+	writeTxKey     struct{}
+)
+
+// ErrSavepointFailed reports that creating, releasing, or rolling back a
+// SQLite SAVEPOINT inside Store.WriteTx failed, leaving the outer transaction
+// unusable so the caller must abort and return the error.
+var ErrSavepointFailed = errors.New("db: savepoint failed")
 
 // AfterCommit registers a callback on the current WriteTx. Callbacks run
 // after the writer connection has been released and only on successful commit.
+// When called inside Savepoint, callbacks are promoted to the outer WriteTx
+// only if the savepoint releases cleanly, and discarded if it rolls back.
 func AfterCommit(ctx context.Context, fn func()) {
 	callbacks := ctx.Value(afterCommitKey{}).(*[]func())
 	*callbacks = append(*callbacks, fn)
+}
+
+func isValidSavepointName(name string) bool {
+	if name == "" {
+		return false
+	}
+	for i := 0; i < len(name); i++ {
+		c := name[i]
+		if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_' || (i > 0 && c >= '0' && c <= '9') {
+			continue
+		}
+		return false
+	}
+	return true
+}
+
+// Savepoint executes fn inside a named SQLite SAVEPOINT on the active WriteTx.
+//
+// On success, the savepoint is released and any AfterCommit callbacks
+// registered inside fn are promoted to the outer WriteTx.
+//
+// If fn returns an error, the savepoint is rolled back and released, any
+// AfterCommit callbacks registered inside fn are discarded, and fn's error is
+// returned so the caller can isolate optional work without aborting the outer
+// WriteTx. If managing the savepoint itself fails (for example because the
+// transaction context was cancelled), the returned error wraps
+// ErrSavepointFailed and the caller must abort the outer WriteTx.
+func Savepoint(ctx context.Context, name string, fn func(ctx context.Context, q *sqlcgen.Queries) error) error {
+	if !isValidSavepointName(name) {
+		return fmt.Errorf("%w: invalid savepoint name %q", ErrSavepointFailed, name)
+	}
+	tx, ok := ctx.Value(writeTxKey{}).(*sql.Tx)
+	if !ok || tx == nil {
+		return fmt.Errorf("%w: no active WriteTx in context", ErrSavepointFailed)
+	}
+	outerCallbacks, ok := ctx.Value(afterCommitKey{}).(*[]func())
+	if !ok || outerCallbacks == nil {
+		return fmt.Errorf("%w: no after-commit state in context", ErrSavepointFailed)
+	}
+	if _, err := tx.ExecContext(ctx, "SAVEPOINT "+name); err != nil {
+		return fmt.Errorf("%w: create %s: %w", ErrSavepointFailed, name, err)
+	}
+	var spCallbacks []func()
+	spCtx := context.WithValue(ctx, afterCommitKey{}, &spCallbacks)
+	if err := fn(spCtx, sqlcgen.New(tx)); err != nil {
+		if _, rbErr := tx.ExecContext(ctx, "ROLLBACK TO SAVEPOINT "+name); rbErr != nil {
+			return fmt.Errorf("%w: rollback %s after (%v): %w", ErrSavepointFailed, name, err, rbErr)
+		}
+		if _, relErr := tx.ExecContext(ctx, "RELEASE SAVEPOINT "+name); relErr != nil {
+			return fmt.Errorf("%w: release %s after rollback (%v): %w", ErrSavepointFailed, name, err, relErr)
+		}
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, "RELEASE SAVEPOINT "+name); err != nil {
+		return fmt.Errorf("%w: release %s: %w", ErrSavepointFailed, name, err)
+	}
+	*outerCallbacks = append(*outerCallbacks, spCallbacks...)
+	return nil
 }
 
 // WriteTx executes fn inside a SQLite transaction on the dedicated writer pool.
@@ -283,6 +351,7 @@ func (s *Store) WriteTx(ctx context.Context, fn func(ctx context.Context, q *sql
 	defer func() { _ = tx.Rollback() }()
 
 	var callbacks []func()
+	ctx = context.WithValue(ctx, writeTxKey{}, tx)
 	ctx = context.WithValue(ctx, afterCommitKey{}, &callbacks)
 	if err := fn(ctx, sqlcgen.New(tx)); err != nil {
 		return err

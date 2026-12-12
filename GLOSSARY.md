@@ -24,24 +24,24 @@ _Avoid_: Superuser, operator, owner
 A User's private area on an Instance containing their Email, Drive, Notes, Calendars, Contacts, and Tasks.
 _Avoid_: Space, home, profile
 
-**Pillar**:
+**App**:
 One of the six core areas of a Workspace: Email, Drive, Notes, Calendar, Contacts, and Tasks.
-_Avoid_: Tool, module, app
+_Avoid_: Pillar, tool, module
 
 **Navigation Rail**:
-The vertical bar on the left edge of the Workspace used to switch between Pillars; can be collapsed to icons or pinned open with labels.
+The vertical bar on the left edge of the Workspace used to switch between Apps; can be collapsed to icons or pinned open with labels.
 _Avoid_: Left bar, app bar, nav bar
 
 **Workspace Header**:
-The persistent top bar across all Pillars holding the unified search bar, Universal Create (`+ New`) menu, Workbench toggle (desktop), notification bell, and User menu (including the Light / Dark / System switcher).
+The persistent top bar across all Apps holding the unified search bar, Universal Create (`+ New`) menu, Workbench toggle (desktop), notification bell, and User menu (including the Light / Dark / System switcher).
 _Avoid_: Top bar, header bar
 
 **App Drawer**:
-The collapsible sidebar on the left side of the active Pillar (toggled with `Ctrl+[`), holding that app's folders, calendars, tags, and views.
+The collapsible sidebar on the left side of the active App (toggled with `Ctrl+[`), holding that app's folders, calendars, tags, and views.
 _Avoid_: Left sidebar, folder pane, pillar sidebar
 
 **Workbench**:
-The non-modal, resizable right-edge drawer toggled with `Ctrl+]` holding cross-Pillar day-to-day tools: a mini calendar month view, a grouped Tasks list with account-synced filters, and the Scratchpad. Floats over the active Pillar by default without shifting layout, with an optional Pin-to-Dock mode on wide monitors (`≥1440px`) that docks Workbench beside the active Pillar and pushes it aside (distinct from docked Mail Compose). Desktop only.
+The non-modal, resizable right-edge drawer toggled with `Ctrl+]` holding cross-App day-to-day tools: a mini calendar month view, a grouped Tasks list with account-synced filters, and the Scratchpad. Floats over the active App by default without shifting layout, with an optional Pin-to-Dock mode on wide monitors (`≥1440px`) that docks Workbench beside the active App and pushes it aside (distinct from docked Mail Compose). Desktop only.
 _Avoid_: Companion panel, productivity pane, right rail, sidecar, task drawer
 
 **Scratchpad**:
@@ -49,7 +49,7 @@ The quick-capture Markdown pad available both inside Workbench and as a top-leve
 _Avoid_: Scratch notes, sticky note, quick note
 
 **User Settings**:
-The single Workspace-wide screen for managing a User's preferences across all Pillars, separate from Admin settings.
+The single Workspace-wide screen for managing a User's preferences across all Apps, separate from Admin settings.
 _Avoid_: Preferences menu, account settings
 
 **Share Link**:
@@ -132,7 +132,7 @@ A named set of contacts scoped to a single Address Book, stored natively as a se
 _Avoid_: Label, tag, distribution list
 
 **Board**:
-A User's single Workspace-wide Kanban workspace in the Tasks Pillar, organized into Columns and viewable as either Kanban columns or a flat list.
+A User's single Workspace-wide Kanban workspace in the Tasks App, organized into Columns and viewable as either Kanban columns or a flat list.
 _Avoid_: Project board, kanban list, task bucket
 
 **Column**:
