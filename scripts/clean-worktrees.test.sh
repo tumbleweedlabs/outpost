@@ -70,13 +70,13 @@ assert_removed() {
     fi
 }
 
-# origin.git with master, and repo as the main checkout of a clone.
+# origin.git with main, and repo as the main checkout of a clone.
 new_repo() {
     t="$scratch/$current"
     mkdir -p "$t"
     export GH_ISSUES="$t/issues"
     : >"$GH_ISSUES"
-    git init -q --bare -b master "$t/origin.git"
+    git init -q --bare -b main "$t/origin.git"
     git clone -q "$t/origin.git" "$t/repo" 2>/dev/null
     cd "$t/repo"
     git config user.email test@example.test
@@ -88,13 +88,13 @@ new_repo() {
     echo "{}" >web/package.json
     git add -A
     git commit -q -m base
-    git push -q origin master
+    git push -q origin main
 }
 
 # worktree <name> <branch>: a worktree at $t/<name> on a new branch with one
 # commit of its own.
 worktree() {
-    git -C "$t/repo" worktree add -q "$t/$1" -b "$2" origin/master
+    git -C "$t/repo" worktree add -q "$t/$1" -b "$2" origin/main
     echo "$2" >"$t/$1/$1.txt"
     git -C "$t/$1" add -A
     git -C "$t/$1" commit -q -m "$2"
@@ -140,7 +140,7 @@ test_dry_run_lists_and_removes_nothing() {
     issue 11 OPEN ready-for-agent,on-spec-branch
     out=$("$script")
     assert_contains "$out" "remove  $t/finished  [feat/11-finished]  #11 on-spec-branch, on origin/spec/1-big"
-    assert_contains "$out" "keep    $t/repo  [master]  the main checkout"
+    assert_contains "$out" "keep    $t/repo  [main]  the main checkout"
     assert_contains "$out" "Dry run: nothing was removed. --apply would remove 1 worktree(s)"
     assert_kept "$t/finished" feat/11-finished
 }
@@ -151,7 +151,7 @@ test_apply_removes_finished_worktrees() {
     land feat/11-labelled spec/1-big
     issue 11 OPEN on-spec-branch
     worktree closed fix/12-closed
-    land fix/12-closed master
+    land fix/12-closed main
     issue 12 CLOSED
     # Its own remote branch must survive.
     land feat/11-labelled feat/11-labelled
@@ -166,11 +166,11 @@ test_apply_removes_finished_worktrees() {
 test_keeps_dirty_worktrees() {
     new_repo
     worktree edited feat/11-edited
-    land feat/11-edited master
+    land feat/11-edited main
     issue 11 CLOSED
     echo more >>"$t/edited/file.txt"
     worktree untracked feat/12-untracked
-    land feat/12-untracked master
+    land feat/12-untracked main
     issue 12 CLOSED
     echo new >"$t/untracked/new.txt"
     out=$("$script" --apply)
@@ -185,14 +185,14 @@ test_keeps_unmerged_worktree() {
     worktree unmerged feat/11-unmerged
     issue 11 CLOSED
     out=$("$script" --apply)
-    assert_contains "$out" "keep    $t/unmerged  [feat/11-unmerged]  has commits that are not on origin/master or an origin/spec branch"
+    assert_contains "$out" "keep    $t/unmerged  [feat/11-unmerged]  has commits that are not on origin/main or an origin/spec branch"
     assert_kept "$t/unmerged" feat/11-unmerged
 }
 
 test_keeps_unfinished_ticket() {
     new_repo
     # Just cut, no commits yet: clean and "merged", but the ticket is open.
-    git worktree add -q "$t/fresh" -b feat/11-fresh origin/master
+    git worktree add -q "$t/fresh" -b feat/11-fresh origin/main
     issue 11 OPEN ready-for-agent
     out=$("$script" --apply)
     assert_contains "$out" "keep    $t/fresh  [feat/11-fresh]  #11 is open and not labelled on-spec-branch"
@@ -202,7 +202,7 @@ test_keeps_unfinished_ticket() {
 test_keeps_ticket_gh_cannot_read() {
     new_repo
     worktree unknown feat/11-unknown
-    land feat/11-unknown master
+    land feat/11-unknown main
     out=$("$script" --apply)
     assert_contains "$out" "keep    $t/unknown  [feat/11-unknown]  could not read #11 with gh"
     assert_kept "$t/unknown" feat/11-unknown
@@ -211,7 +211,7 @@ test_keeps_ticket_gh_cannot_read() {
 test_keeps_locked_worktree() {
     new_repo
     worktree locked feat/11-locked
-    land feat/11-locked master
+    land feat/11-locked main
     issue 11 CLOSED
     git worktree lock "$t/locked"
     out=$("$script" --apply)
@@ -222,14 +222,14 @@ test_keeps_locked_worktree() {
 test_keeps_live_checkout() {
     new_repo
     worktree live feat/11-live
-    land feat/11-live master
+    land feat/11-live main
     issue 11 CLOSED
     out=$(OUTPOST_LIVE_CHECKOUT="$t/live" "$script" --apply)
     assert_contains "$out" "keep    $t/live  [feat/11-live]  the live checkout"
     assert_kept "$t/live" feat/11-live
 
     # Without the setting it is ~/outpost-live, here on a detached HEAD.
-    git worktree add -q --detach "$HOME/outpost-live" origin/master
+    git worktree add -q --detach "$HOME/outpost-live" origin/main
     out=$("$script" --apply)
     assert_contains "$out" "keep    $HOME/outpost-live  [no branch]  the live checkout"
     [[ -d $HOME/outpost-live ]] || fail "the default live checkout was removed"
@@ -239,7 +239,7 @@ test_keeps_live_checkout() {
 test_keeps_the_worktree_it_runs_from() {
     new_repo
     worktree here feat/11-here
-    land feat/11-here master
+    land feat/11-here main
     issue 11 CLOSED
     out=$(cd "$t/here" && "$script" --apply)
     assert_contains "$out" "keep    $t/here  [feat/11-here]  this script is running from it"
@@ -248,7 +248,7 @@ test_keeps_the_worktree_it_runs_from() {
 
 test_keeps_detached_worktree() {
     new_repo
-    git worktree add -q --detach "$t/detached" origin/master
+    git worktree add -q --detach "$t/detached" origin/main
     out=$("$script" --apply)
     assert_contains "$out" "keep    $t/detached  [no branch]  no branch checked out"
     [[ -d $t/detached ]] || fail "the detached worktree was removed"
@@ -257,12 +257,12 @@ test_keeps_detached_worktree() {
 test_keeps_worktree_holding_data() {
     new_repo
     worktree data feat/11-data
-    land feat/11-data master
+    land feat/11-data main
     issue 11 CLOSED
     mkdir "$t/data/data"
     echo rows >"$t/data/data/outpost.db"
     worktree built feat/12-built
-    land feat/12-built master
+    land feat/12-built main
     issue 12 CLOSED
     mkdir -p "$t/built/web/node_modules/pkg"
     echo code >"$t/built/web/node_modules/pkg/index.js"
@@ -275,7 +275,7 @@ test_keeps_worktree_holding_data() {
 test_keeps_worktree_holding_an_ignored_export() {
     new_repo
     worktree export feat/11-export
-    land feat/11-export master
+    land feat/11-export main
     issue 11 CLOSED
     # .gitignore covers *.out for build output, and this is not build output.
     echo rows >"$t/export/export.out"
@@ -288,7 +288,7 @@ test_keeps_worktree_holding_an_ignored_export() {
 test_keeps_worktree_with_edits_git_was_told_to_ignore() {
     new_repo
     worktree hidden feat/11-hidden
-    land feat/11-hidden master
+    land feat/11-hidden main
     issue 11 CLOSED
     git -C "$t/hidden" update-index --assume-unchanged file.txt
     echo more >>"$t/hidden/file.txt"
@@ -300,7 +300,7 @@ test_keeps_worktree_with_edits_git_was_told_to_ignore() {
 test_keeps_a_commit_made_while_it_runs() {
     new_repo
     worktree busy feat/11-busy
-    land feat/11-busy master
+    land feat/11-busy main
     issue 11 CLOSED
     # The commit lands after HEAD was read and before the removal.
     export GH_HOOK="echo late >'$t/busy/late.txt' && git -C '$t/busy' add -A && git -C '$t/busy' commit -q -m late"
@@ -324,9 +324,9 @@ test_does_not_trust_a_spec_branch_deleted_on_origin() {
     worktree orphan feat/11-orphan
     land feat/11-orphan spec/1-big
     issue 11 OPEN on-spec-branch
-    # This clone fetches master only, so a plain fetch would never notice
+    # This clone fetches main only, so a plain fetch would never notice
     # that the spec branch is gone and its tracking ref is stale.
-    git config remote.origin.fetch '+refs/heads/master:refs/remotes/origin/master'
+    git config remote.origin.fetch '+refs/heads/main:refs/remotes/origin/main'
     git -C "$t/origin.git" update-ref -d refs/heads/spec/1-big
     out=$("$script" --apply)
     assert_contains "$out" "keep    $t/orphan  [feat/11-orphan]  has commits that are not on"
@@ -337,7 +337,7 @@ test_keeps_spec_review_branch_after_the_spec_closes() {
     new_repo
     spec_issue 1 CLOSED
     worktree review fix/1-spec-review
-    land fix/1-spec-review master
+    land fix/1-spec-review main
     out=$("$script" --apply)
     assert_contains "$out" "keep    $t/review  [fix/1-spec-review]  #1 is the spec, not a ticket"
     assert_kept "$t/review" fix/1-spec-review
@@ -352,7 +352,7 @@ test_named_branch_skips_only_the_ticket_check() {
     worktree review fix/1-spec-review
     land fix/1-spec-review spec/1-big
     worktree notes notes
-    land notes master
+    land notes main
     worktree dirty fix/1-dirty
     land fix/1-dirty spec/2-other
     echo more >>"$t/dirty/file.txt"
@@ -374,17 +374,17 @@ test_named_branch_skips_only_the_ticket_check() {
     assert_kept "$t/unmerged" fix/1-unmerged
 }
 
-test_spec_worktree_waits_for_master_and_its_issue() {
+test_spec_worktree_waits_for_main_and_its_issue() {
     new_repo
     worktree spec spec/1-big
     land spec/1-big spec/1-big
     spec_issue 1 CLOSED
     out=$("$script" --apply)
-    assert_contains "$out" "keep    $t/spec  [spec/1-big]  not merged into origin/master"
+    assert_contains "$out" "keep    $t/spec  [spec/1-big]  not merged into origin/main"
     assert_kept "$t/spec" spec/1-big
 
     # Merged, but the spec is open: the branch was cut again for more tickets.
-    land spec/1-big master
+    land spec/1-big main
     : >"$GH_ISSUES"
     spec_issue 1 OPEN
     out=$("$script" --apply)
@@ -394,26 +394,26 @@ test_spec_worktree_waits_for_master_and_its_issue() {
     : >"$GH_ISSUES"
     spec_issue 1 CLOSED
     out=$("$script" --apply)
-    assert_contains "$out" "remove  $t/spec  [spec/1-big]  #1 closed, on origin/master"
+    assert_contains "$out" "remove  $t/spec  [spec/1-big]  #1 closed, on origin/main"
     assert_removed "$t/spec" spec/1-big
 }
 
 test_deletes_finished_branches_without_a_worktree() {
     new_repo
     worktree a feat/11-finished
-    land feat/11-finished master
+    land feat/11-finished main
     issue 11 CLOSED
     worktree b feat/12-unfinished
-    land feat/12-unfinished master
+    land feat/12-unfinished main
     issue 12 OPEN
     worktree c feat/13-unmerged
     issue 13 CLOSED
     worktree d notes
-    land notes master
+    land notes main
     for name in a b c d; do git worktree remove --force "$t/$name"; done
 
     out=$("$script")
-    assert_contains "$out" "delete  branch feat/11-finished  #11 closed, on origin/master"
+    assert_contains "$out" "delete  branch feat/11-finished  #11 closed, on origin/main"
     assert_contains "$out" "--apply would remove 0 worktree(s) with their branches, and 1 other branch(es)."
     git show-ref --verify --quiet refs/heads/feat/11-finished || fail "the dry run deleted a branch"
 
@@ -422,7 +422,7 @@ test_deletes_finished_branches_without_a_worktree() {
     if git show-ref --verify --quiet refs/heads/feat/11-finished; then
         fail "feat/11-finished is still there"
     fi
-    for branch in feat/12-unfinished feat/13-unmerged notes master; do
+    for branch in feat/12-unfinished feat/13-unmerged notes main; do
         git show-ref --verify --quiet "refs/heads/$branch" || fail "branch $branch was deleted"
     done
 }
@@ -430,13 +430,13 @@ test_deletes_finished_branches_without_a_worktree() {
 test_forgets_a_worktree_whose_folder_is_gone() {
     new_repo
     worktree gone feat/11-gone
-    land feat/11-gone master
+    land feat/11-gone main
     issue 11 CLOSED
     # The test's own scratch folder, removed the way a person would.
     mv "$t/gone" "$t/elsewhere"
     out=$("$script" --apply)
     assert_contains "$out" "prune   $t/gone  [feat/11-gone]  its folder is gone"
-    assert_contains "$out" "delete  branch feat/11-gone  #11 closed, on origin/master"
+    assert_contains "$out" "delete  branch feat/11-gone  #11 closed, on origin/main"
     if git show-ref --verify --quiet refs/heads/feat/11-gone; then
         fail "feat/11-gone is still there"
     fi
@@ -445,16 +445,16 @@ test_forgets_a_worktree_whose_folder_is_gone() {
     fi
 }
 
-test_rejects_unknown_branch_and_master() {
+test_rejects_unknown_branch_and_main() {
     new_repo
     if out=$("$script" --apply no-such-branch 2>&1); then
         fail "expected failure for an unknown branch; got: $out"
     fi
     assert_contains "$out" "no local branch named no-such-branch"
-    if out=$("$script" --apply master 2>&1); then
-        fail "expected failure for master; got: $out"
+    if out=$("$script" --apply main 2>&1); then
+        fail "expected failure for main; got: $out"
     fi
-    assert_contains "$out" "master is never removed"
+    assert_contains "$out" "main is never removed"
 }
 
 lint
@@ -476,10 +476,10 @@ run test_dry_run_leaves_local_tags_alone
 run test_does_not_trust_a_spec_branch_deleted_on_origin
 run test_keeps_spec_review_branch_after_the_spec_closes
 run test_named_branch_skips_only_the_ticket_check
-run test_spec_worktree_waits_for_master_and_its_issue
+run test_spec_worktree_waits_for_main_and_its_issue
 run test_deletes_finished_branches_without_a_worktree
 run test_forgets_a_worktree_whose_folder_is_gone
-run test_rejects_unknown_branch_and_master
+run test_rejects_unknown_branch_and_main
 
 if ((failures > 0)); then
     printf '%d clean-worktrees test(s) failed\n' "$failures" >&2

@@ -106,7 +106,7 @@ case "$1 $2" in
     git clone --quiet "$GH_REMOTE" "$work"
     oid=$(git -C "$work" rev-parse "origin/$head")
     git -C "$work" merge --quiet --no-ff -m "Merge pull request #$3 from $head" "origin/$head"
-    git -C "$work" push --quiet origin master ":$head"
+    git -C "$work" push --quiet origin main ":$head"
     sha=$(git -C "$work" rev-parse HEAD)
     rm -rf "$work"
     jq --arg sha "$sha" --arg oid "$oid" \
@@ -159,7 +159,7 @@ setup() {
     export GIT_CONFIG_GLOBAL="$t/gitconfig" GIT_CONFIG_NOSYSTEM=1
     git config --global user.name "Land Test"
     git config --global user.email "land@example.invalid"
-    git config --global init.defaultBranch master
+    git config --global init.defaultBranch main
     git init --quiet --bare "$t/remote.git"
     git init --quiet "$t/main"
     cd "$t/main"
@@ -186,7 +186,7 @@ MAKE
     git add -A
     git commit --quiet -m "Initial"
     git remote add origin "$t/remote.git"
-    git push --quiet -u origin master
+    git push --quiet -u origin main
     landing="$(git rev-parse --path-format=absolute --git-common-dir)/outpost-landing"
     mkdir -p "$landing/active-owner"
     echo test-owner >"$landing/active-owner/identity"
@@ -196,7 +196,7 @@ MAKE
 ticket() {
     local n=$1 title=$2 change=$3
     issue "$n" "$title"
-    git -C "$t/main" worktree add --quiet -b "feat/$n" "$t/ticket-$n" origin/master
+    git -C "$t/main" worktree add --quiet -b "feat/$n" "$t/ticket-$n" origin/main
     (cd "$t/ticket-$n" && eval "$change" && git add -A && git commit --quiet -m "$title")
 }
 
@@ -217,7 +217,7 @@ group_field() {
 
 # Oldest first.
 first_parent_subjects() {
-    git -C "$t/wt/main-land-$1" log --first-parent --reverse --format=%s "origin/master..land/$1"
+    git -C "$t/wt/main-land-$1" log --first-parent --reverse --format=%s "origin/main..land/$1"
 }
 
 run() {
@@ -409,10 +409,10 @@ test_pipelined_refresh() {
 
     "$script" merge 5 >/dev/null
     assert_eq "$(ticket_field 51 .state)" merged
-    assert_eq "$(ticket_field 51 .merged_sha)" "$(git -C "$t/main" ls-remote origin refs/heads/master | cut -f1)"
+    assert_eq "$(ticket_field 51 .merged_sha)" "$(git -C "$t/main" ls-remote origin refs/heads/main | cut -f1)"
     [[ ! -d $t/wt/main-land-5 ]] || fail "group worktree removed after merge"
 
-    # Merging master changes no file, so the earlier preflight still applies.
+    # Merging main changes no file, so the earlier preflight still applies.
     local before
     before=$(preflight_runs)
     "$script" refresh 6 >"$t/out"
@@ -427,13 +427,13 @@ test_pipelined_refresh() {
     assert_eq "$(grep -c '^Closes #' <<<"$body")" 1
     assert_eq "$(group_field 6 '.extra_runs | length')" 0
 
-    # Another change on master alters the tree, so preflight runs again.
-    (cd "$t/main" && git pull --quiet origin master && echo other >other.txt && git add other.txt &&
-        git commit --quiet -m "Other work" && git push --quiet origin master)
+    # Another change on main alters the tree, so preflight runs again.
+    (cd "$t/main" && git pull --quiet origin main && echo other >other.txt && git add other.txt &&
+        git commit --quiet -m "Other work" && git push --quiet origin main)
     "$script" refresh 6 >"$t/out"
     assert_eq "$(preflight_runs)" "$((before + 1))" "preflight reruns for a changed tree"
     assert_eq "$(group_field 6 '.extra_runs | length')" 1
-    assert_contains "$(group_field 6 '.extra_runs[0].reason')" "refreshed onto master"
+    assert_contains "$(group_field 6 '.extra_runs[0].reason')" "refreshed onto main"
 
     "$script" merge 6 >/dev/null
     assert_eq "$(jq -r .state "$GH_STUB/issues/52.json")" closed
