@@ -2,7 +2,7 @@ OPENAPI := api/openapi.json
 BASE ?= origin/main
 GO_LICENSES := Apache-2.0,BSD-2-Clause,BSD-3-Clause,ISC,MIT,MPL-2.0
 
-.PHONY: generate-openapi check-openapi generate-config-docs check-config-docs oasdiff
+.PHONY: generate-openapi check-openapi generate-config-docs check-config-docs oasdiff docs-screenshots
 
 generate-openapi:
 	@tmp=$$(mktemp "$(OPENAPI).XXXXXX"); trap 'rm -f "$$tmp"' EXIT; \
@@ -24,6 +24,11 @@ check-config-docs:
 	@tmp=$$(mktemp); trap 'rm -f "$$tmp"' EXIT; \
 		go run ./cmd/outpost config docs > "$$tmp" && diff -u docs/configuration.md "$$tmp" || \
 		{ echo "docs/configuration.md is out of date: run make generate-config-docs" >&2; exit 1; }
+
+# Captures README (and, when WIKI_DIR is set, GitHub Wiki) screenshots from a
+# freshly seeded throwaway Showcase Workspace, writing only changed images.
+docs-screenshots:
+	scripts/docs-screenshots $(if $(WIKI_DIR),--wiki-dir "$(WIKI_DIR)") $(if $(README_DIR),--readme-dir "$(README_DIR)") $(DOCS_SCREENSHOTS_ARGS)
 
 oasdiff:
 	scripts/check-api-break --base "$(BASE)" --spec "$(OPENAPI)"
@@ -116,7 +121,7 @@ dev-logs:
 dev-address:
 	@go run ./cmd/outpost-dev address
 
-.PHONY: preflight-setup ci-go ci-go-vet ci-go-rest ci-go-app ci-contract ci-contract-checks ci-e2e test-go-test-shard test-interop interop-setup check-land-group check-renumber-migrations check-interop-scripts check-new-tests test-check-new-tests test-loaded test-clean-worktrees test-vps-backup test-build-release test-ghcr-manifest test-check-vulns test-check-api-break test-release-upgrade lint-workflows preflight
+.PHONY: preflight-setup ci-go ci-go-vet ci-go-rest ci-go-app ci-contract ci-contract-checks ci-e2e test-go-test-shard test-interop interop-setup check-land-group check-renumber-migrations check-interop-scripts check-new-tests test-check-new-tests test-loaded test-clean-worktrees test-vps-backup test-build-release test-ghcr-manifest test-check-vulns test-check-api-break test-release-upgrade test-update-docs lint-workflows preflight
 
 # Set PLAYWRIGHT_INSTALL_FLAGS=--with-deps on Linux hosts that need Chromium system libraries.
 preflight-setup:
@@ -242,6 +247,10 @@ test-check-api-break:
 test-release-upgrade:
 	python3 -I scripts/test-release-upgrade.test.py
 
+# Runs the /update-docs skill helper unit tests.
+test-update-docs:
+	python3 -I .agents/skills/update-docs/scripts/test_update_docs.py
+
 .PHONY: check-deploy test-check-deploy test-check-binary check-packaging
 
 # Validates deploy/docker-compose.yml and the systemd units, skipping a
@@ -295,7 +304,7 @@ ci-contract: ci-contract-checks
 ci-contract-checks:
 	$(MAKE) -j8 check-land-group check-renumber-migrations check-interop-scripts \
 		test-go-test-shard test-vps-backup test-build-release test-ghcr-manifest \
-		test-check-vulns test-check-api-break test-release-upgrade test-check-deploy \
+		test-check-vulns test-check-api-break test-release-upgrade test-update-docs test-check-deploy \
 		test-check-binary test-check-new-tests test-clean-worktrees
 	$(MAKE) check-openapi
 	$(MAKE) check-config-docs

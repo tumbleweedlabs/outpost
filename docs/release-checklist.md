@@ -58,7 +58,12 @@ that ship.
    release to `CHANGELOG.md`. The workflow uses that file as the Release's
    text. List any deliberate API change, and link the results tables from
    this checklist.
-2. **Try a dry run** (optional). Start the workflow by hand on the branch
+2. **Refresh the README, wiki, and screenshots.** Once the release notes and
+   `CHANGELOG.md` are on `main`, run `/update-docs` so `README.md`,
+   `docs/images/`, and the GitHub Wiki reflect the release before tagging.
+   Review the text diffs and before/after screenshots at the review stop
+   before approving the push.
+3. **Try a dry run** (optional). Start the workflow by hand on the branch
    about to be tagged:
 
    ```sh
@@ -68,7 +73,7 @@ that ship.
    It runs every check and builds every file, then stops before the Release
    job. Only a `candidate-…` image tag is pushed, and no Release is made. GitHub only offers a workflow started by
    hand once its file is on `main`.
-3. **Tag and push** from `main`:
+4. **Tag and push** from `main`:
 
    ```sh
    git tag v1.0.0
@@ -84,9 +89,9 @@ that ship.
    gh workflow run release.yml --ref v1.0.0 -f publish=true
    ```
 
-4. **Review the draft Release.** Check that the text and the five files are
+5. **Review the draft Release.** Check that the text and the five files are
    there, and that the manual sections below have results for this release.
-5. **Publish it.** Publishing starts the **Publish release** workflow below.
+6. **Publish it.** Publishing starts the **Publish release** workflow below.
 
 ### The load-gate baseline
 

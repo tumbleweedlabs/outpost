@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/signal"
 	"syscall"
+	"time"
 
 	"github.com/tumbleweedlabs/outpost/internal/app"
 	"github.com/tumbleweedlabs/outpost/internal/config"
@@ -44,9 +45,13 @@ func execute(ctx context.Context, args []string, env map[string]string, stdout, 
 
 	var (
 		opts       = defaults
+		showcase   bool
+		anchorRaw  string
 		jsonOutput bool
 		quiet      bool
 	)
+	fs.BoolVar(&showcase, "showcase", false, "Build the deterministic Showcase Workspace (Maya Lin) instead of the Reference Workspace")
+	fs.StringVar(&anchorRaw, "anchor", "", "Anchor date/time for -showcase (RFC3339, YYYY-MM-DDTHH:MM:SS, or YYYY-MM-DD; defaults to 2026-12-08T09:00:00 local)")
 	fs.StringVar(&opts.TOMLPath, "config", "", "Path to optional outpost.toml configuration file")
 	fs.StringVar(&opts.DataDir, "data-dir", "", "Outpost data directory (overrides OUTPOST_DATA_DIR)")
 	fs.StringVar(&opts.Email, "email", defaults.Email, "Target User email address (bootstrapped if uninitialized)")
@@ -76,7 +81,7 @@ func execute(ctx context.Context, args []string, env map[string]string, stdout, 
 
 	fs.Usage = func() {
 		fmt.Fprintln(stderr, "Usage: outpost-seed [flags]")
-		fmt.Fprintln(stderr, "\nBuilds a realistic Reference Workspace (ADR-0017) in an Outpost data directory.")
+		fmt.Fprintln(stderr, "\nBuilds a realistic Reference Workspace (ADR-0017) or a deterministic Showcase Workspace (-showcase) in an Outpost data directory.")
 		fmt.Fprintln(stderr, "")
 		fs.PrintDefaults()
 	}
@@ -87,13 +92,65 @@ func execute(ctx context.Context, args []string, env map[string]string, stdout, 
 		return fmt.Errorf("unexpected positional argument %q", fs.Arg(0))
 	}
 
-	opts.Env = env
-	opts.Argon2Params = argon2
-	if !quiet {
-		opts.Progress = stderr
-	}
+	setFlags := make(map[string]bool)
+	fs.Visit(func(f *flag.Flag) {
+		setFlags[f.Name] = true
+	})
 
-	res, err := seed.Run(ctx, opts)
+	var (
+		res seed.Result
+		err error
+	)
+	if showcase {
+		for _, refOnly := range []string{
+			"emails", "files", "notes", "events", "contacts",
+			"seed", "mail-span-days", "mail-local-copy-window",
+			"imap-addr", "smtp-addr", "mail-user", "mail-password", "mail-control-url",
+		} {
+			if setFlags[refOnly] {
+				return fmt.Errorf("flag -%s cannot be combined with -showcase", refOnly)
+			}
+		}
+		anchor, parseErr := seed.ParseAnchorTime(anchorRaw, time.Local)
+		if parseErr != nil {
+			return parseErr
+		}
+		showcaseOpts := seed.DefaultShowcaseOptions()
+		showcaseOpts.TOMLPath = opts.TOMLPath
+		showcaseOpts.DataDir = opts.DataDir
+		showcaseOpts.Env = env
+		showcaseOpts.Anchor = anchor
+		showcaseOpts.Argon2Params = argon2
+		if !quiet {
+			showcaseOpts.Progress = stderr
+		}
+		if setFlags["email"] {
+			showcaseOpts.Email = opts.Email
+		}
+		if setFlags["username"] {
+			showcaseOpts.Username = opts.Username
+		}
+		if setFlags["display-name"] {
+			showcaseOpts.DisplayName = opts.DisplayName
+		}
+		if setFlags["password"] {
+			showcaseOpts.Password = opts.Password
+		}
+		if setFlags["instance-name"] {
+			showcaseOpts.InstanceName = opts.InstanceName
+		}
+		res, err = seed.RunShowcase(ctx, showcaseOpts)
+	} else {
+		if setFlags["anchor"] {
+			return errors.New("-anchor requires -showcase")
+		}
+		opts.Env = env
+		opts.Argon2Params = argon2
+		if !quiet {
+			opts.Progress = stderr
+		}
+		res, err = seed.Run(ctx, opts)
+	}
 	if err != nil {
 		return err
 	}
@@ -102,6 +159,41 @@ func execute(ctx context.Context, args []string, env map[string]string, stdout, 
 		enc := json.NewEncoder(stdout)
 		enc.SetIndent("", "  ")
 		return enc.Encode(res)
+	}
+
+	if res.Mode == "showcase" {
+		loginLine := fmt.Sprintf("Login: %s (username: %s, workspace %s)", res.Email, res.Username, res.WorkspaceID)
+		if res.Password != "" {
+			loginLine = fmt.Sprintf("Login: %s (username: %s, password: %s, workspace %s)", res.Email, res.Username, res.Password, res.WorkspaceID)
+		}
+		_, err = fmt.Fprintf(stdout,
+			"Seeded Showcase Workspace in %s\n"+
+				"Anchor: %s\n"+
+				"%s\n"+
+				"Drive: %d files in %d folders (%d drive_fts rows)\n"+
+				"Notes: %d notes (%d notes_fts rows)\n"+
+				"Calendar: %d events across %d calendars (%d calendar_fts rows)\n"+
+				"Contacts: %d contacts across %d address books and %d groups (%d contacts_fts rows)\n"+
+				"Tasks: %d tasks (%d tasks_fts rows)\n"+
+				"Email: %d messages in %d threads across %d folders (%d mail_fts rows, %d cached blobs)\n"+
+				"Share Links: %d active\n"+
+				"SQLite busy logs: %d | Peak heap: %.1f MiB | Peak sys: %.1f MiB | Total: %dms\n",
+			res.DataDir,
+			res.Anchor,
+			loginLine,
+			res.Counts.DriveFiles, res.Counts.DriveFolders, res.Counts.DriveFTSRows,
+			res.Counts.Notes, res.Counts.NotesFTSRows,
+			res.Counts.CalendarEvents, res.Counts.Calendars, res.Counts.CalendarFTS,
+			res.Counts.Contacts, res.Counts.AddressBooks, res.Counts.ContactGroups, res.Counts.ContactsFTS,
+			res.Counts.Tasks, res.Counts.TasksFTSRows,
+			res.Counts.MailMessages, res.Counts.MailThreads, res.Counts.MailFolders, res.Counts.MailFTSRows, res.Counts.MailBlobs,
+			res.Counts.ShareLinks,
+			res.SQLiteBusyLogs,
+			float64(res.PeakHeapBytes)/(1024*1024),
+			float64(res.PeakSysBytes)/(1024*1024),
+			res.DurationsMS["total"],
+		)
+		return err
 	}
 
 	_, err = fmt.Fprintf(stdout,

@@ -125,15 +125,21 @@ type PillarCounts struct {
 	MailThreads    int64 `json:"mail_threads"`
 	MailFTSRows    int64 `json:"mail_fts_rows"`
 	MailBlobs      int64 `json:"mail_blobs"`
+	Tasks          int64 `json:"tasks,omitempty"`
+	TasksFTSRows   int64 `json:"tasks_fts_rows,omitempty"`
+	ShareLinks     int64 `json:"share_links,omitempty"`
 }
 
 // Result summarizes a completed seed run.
 type Result struct {
+	Mode           string       `json:"mode,omitempty"`
 	DataDir        string       `json:"data_dir"`
 	UserID         string       `json:"user_id"`
 	WorkspaceID    string       `json:"workspace_id"`
 	Email          string       `json:"email"`
 	Username       string       `json:"username"`
+	Password       string       `json:"password,omitempty"`
+	Anchor         string       `json:"anchor,omitempty"`
 	MailAccountID  string       `json:"mail_account_id,omitempty"`
 	Counts         PillarCounts `json:"counts"`
 	SQLiteBusyLogs int64        `json:"sqlite_busy_logs"`
@@ -153,59 +159,20 @@ func Run(ctx context.Context, opts Options) (Result, error) {
 		return Result{}, err
 	}
 
-	env := make(map[string]string, len(opts.Env)+2)
-	for k, v := range opts.Env {
-		env[k] = v
-	}
-	if opts.DataDir != "" {
-		env["OUTPOST_DATA_DIR"] = opts.DataDir
-	}
-	if _, ok := env["OUTPOST_PUBLIC_URL"]; !ok {
-		env["OUTPOST_PUBLIC_URL"] = "http://127.0.0.1:8080"
-	}
-
 	var busyCount atomic.Int64
-	logSink := &busyWatchingWriter{
-		dst:       opts.LogSink,
-		busyCount: &busyCount,
-	}
-
 	started := time.Now()
 	durations := make(map[string]int64, 8)
 	var peakHeap, peakSys uint64
 	sampleMem := func() {
-		var ms runtime.MemStats
-		runtime.ReadMemStats(&ms)
-		if ms.HeapAlloc > peakHeap {
-			peakHeap = ms.HeapAlloc
-		}
-		if ms.Sys > peakSys {
-			peakSys = ms.Sys
-		}
+		sampleRuntimeMem(&peakHeap, &peakSys)
 	}
 	sampleMem()
 
-	inst, err := app.New(app.Options{
-		Env:              env,
-		TOMLPath:         opts.TOMLPath,
-		LogSink:          logSink,
-		SkipEnvBootstrap: true,
-		Argon2Params:     opts.Argon2Params,
-		// Authenticator seam lets the in-process job waiter subscribe to SSE
-		// job.updated events without mutating sessions or audit logs.
-		Authenticator: authctx.DenyAllAuthenticator{},
-		SSEBufferSize: 1024,
-	})
+	inst, lock, err := openSeedInstance("seed", opts.Env, opts.DataDir, opts.TOMLPath, opts.LogSink, opts.Argon2Params, &busyCount)
 	if err != nil {
-		return Result{}, fmt.Errorf("seed: init instance: %w", err)
+		return Result{}, err
 	}
-
 	dataDir := inst.Config().DataDir
-	lock, err := db.LockDataDir(dataDir)
-	if err != nil {
-		_ = inst.Close()
-		return Result{}, fmt.Errorf("seed: lock data dir: %w", err)
-	}
 	defer lock.Close()
 	// Close any ephemeral fake mail server AFTER inst.Close() stops IDLE connections.
 	var mailCleanup func()
@@ -221,7 +188,7 @@ func Run(ctx context.Context, opts Options) (Result, error) {
 	}
 	sampleMem()
 
-	user, err := ensureSeedUser(ctx, inst, opts)
+	user, _, err := ensureSeedUser(ctx, inst, opts)
 	if err != nil {
 		return Result{}, err
 	}
@@ -326,6 +293,7 @@ func Run(ctx context.Context, opts Options) (Result, error) {
 	sampleMem()
 
 	return Result{
+		Mode:           "reference",
 		DataDir:        dataDir,
 		UserID:         user.ID,
 		WorkspaceID:    user.WorkspaceID,
@@ -394,7 +362,65 @@ type seedUser struct {
 	Username    string
 }
 
-func ensureSeedUser(ctx context.Context, inst *app.Instance, opts Options) (seedUser, error) {
+func sampleRuntimeMem(peakHeap, peakSys *uint64) {
+	var ms runtime.MemStats
+	runtime.ReadMemStats(&ms)
+	if ms.HeapAlloc > *peakHeap {
+		*peakHeap = ms.HeapAlloc
+	}
+	if ms.Sys > *peakSys {
+		*peakSys = ms.Sys
+	}
+}
+
+func openSeedInstance(
+	prefix string,
+	baseEnv map[string]string,
+	dataDir, tomlPath string,
+	logDst io.Writer,
+	argon2 *app.Argon2Params,
+	busyCount *atomic.Int64,
+) (*app.Instance, io.Closer, error) {
+	env := make(map[string]string, len(baseEnv)+2)
+	for k, v := range baseEnv {
+		env[k] = v
+	}
+	if dataDir != "" {
+		env["OUTPOST_DATA_DIR"] = dataDir
+	}
+	if _, ok := env["OUTPOST_PUBLIC_URL"]; !ok {
+		env["OUTPOST_PUBLIC_URL"] = "http://127.0.0.1:8080"
+	}
+
+	logSink := &busyWatchingWriter{
+		dst:       logDst,
+		busyCount: busyCount,
+	}
+
+	inst, err := app.New(app.Options{
+		Env:              env,
+		TOMLPath:         tomlPath,
+		LogSink:          logSink,
+		SkipEnvBootstrap: true,
+		Argon2Params:     argon2,
+		// Authenticator seam lets the in-process SSE waiters subscribe to
+		// operational events without mutating sessions or audit logs.
+		Authenticator: authctx.DenyAllAuthenticator{},
+		SSEBufferSize: 1024,
+	})
+	if err != nil {
+		return nil, nil, fmt.Errorf("%s: init instance: %w", prefix, err)
+	}
+
+	lock, err := db.LockDataDir(inst.Config().DataDir)
+	if err != nil {
+		_ = inst.Close()
+		return nil, nil, fmt.Errorf("%s: lock data dir: %w", prefix, err)
+	}
+	return inst, lock, nil
+}
+
+func ensureSeedUser(ctx context.Context, inst *app.Instance, opts Options) (user seedUser, bootstrapped bool, err error) {
 	if !inst.IsInitialized(ctx) {
 		user, _, err := inst.Auth().BootstrapHeadless(ctx, auth.SetupInput{
 			Email:        opts.Email,
@@ -405,14 +431,14 @@ func ensureSeedUser(ctx context.Context, inst *app.Instance, opts Options) (seed
 			Source:       "cli",
 		}, false)
 		if err != nil {
-			return seedUser{}, fmt.Errorf("seed: bootstrap admin user: %w", err)
+			return seedUser{}, false, fmt.Errorf("seed: bootstrap admin user: %w", err)
 		}
 		return seedUser{
 			ID:          user.ID,
 			WorkspaceID: user.WorkspaceID,
 			Email:       user.Email,
 			Username:    user.Username,
-		}, nil
+		}, true, nil
 	}
 
 	row, err := inst.DB().Queries().GetUserWithWorkspaceByIdentifier(ctx, sqlcgen.GetUserWithWorkspaceByIdentifierParams{
@@ -420,17 +446,17 @@ func ensureSeedUser(ctx context.Context, inst *app.Instance, opts Options) (seed
 		Email:    opts.Email,
 	})
 	if errors.Is(err, sql.ErrNoRows) {
-		return seedUser{}, fmt.Errorf("seed: instance already initialized, but user %q / %q was not found", opts.Email, opts.Username)
+		return seedUser{}, false, fmt.Errorf("seed: instance already initialized, but user %q / %q was not found", opts.Email, opts.Username)
 	}
 	if err != nil {
-		return seedUser{}, fmt.Errorf("seed: lookup user: %w", err)
+		return seedUser{}, false, fmt.Errorf("seed: lookup user: %w", err)
 	}
 	return seedUser{
 		ID:          row.ID,
 		WorkspaceID: row.WorkspaceID,
 		Email:       row.Email,
 		Username:    row.Username,
-	}, nil
+	}, false, nil
 }
 
 // ensureWorkspaceEmpty refuses to seed into a Workspace that already holds
@@ -487,6 +513,8 @@ func collectCounts(ctx context.Context, store *db.Store, workspaceID string) (Pi
 		{&c.MailMessages, `SELECT COUNT(*) FROM mail_messages WHERE workspace_id = ?`},
 		{&c.MailThreads, `SELECT COUNT(DISTINCT thread_id) FROM mail_messages WHERE workspace_id = ? AND thread_id <> ''`},
 		{&c.MailBlobs, `SELECT COUNT(*) FROM mail_blobs WHERE workspace_id = ?`},
+		{&c.Tasks, `SELECT COUNT(*) FROM tasks WHERE workspace_id = ? AND deleted_at IS NULL`},
+		{&c.ShareLinks, `SELECT COUNT(*) FROM share_links WHERE workspace_id = ? AND revoked_at IS NULL`},
 	}
 	for _, q := range queries {
 		if err := r.QueryRowContext(ctx, q.query, workspaceID).Scan(q.dest); err != nil {
@@ -503,6 +531,9 @@ func collectCounts(ctx context.Context, store *db.Store, workspaceID string) (Pi
 	}
 	if err := r.QueryRowContext(ctx, `SELECT COUNT(*) FROM mail_fts_entries e JOIN mail_messages m ON m.id = e.message_id WHERE m.workspace_id = ?`, workspaceID).Scan(&c.MailFTSRows); err != nil {
 		return PillarCounts{}, fmt.Errorf("count mail_fts_entries: %w", err)
+	}
+	if err := r.QueryRowContext(ctx, `SELECT COUNT(*) FROM tasks_fts_entries e JOIN tasks t ON t.id = e.task_id WHERE t.workspace_id = ?`, workspaceID).Scan(&c.TasksFTSRows); err != nil {
+		return PillarCounts{}, fmt.Errorf("count tasks_fts_entries: %w", err)
 	}
 	return c, nil
 }

@@ -14,6 +14,7 @@ import (
 	"github.com/tumbleweedlabs/outpost/internal/app"
 	"github.com/tumbleweedlabs/outpost/internal/authctx"
 	"github.com/tumbleweedlabs/outpost/internal/db"
+	"github.com/tumbleweedlabs/outpost/internal/drive"
 )
 
 // waitForWorkspaceJobsIdle subscribes to the Instance SSE hub for job.updated
@@ -21,80 +22,120 @@ import (
 // no polling sleep. If any workspace job fails on or after startedAt, it
 // returns an error immediately.
 func waitForWorkspaceJobsIdle(ctx context.Context, inst *app.Instance, workspaceID, startedAt string) error {
+	return waitForWorkspaceSSE(ctx, inst, workspaceID, "seed-job-waiter", "pillars=calendar", "event: job.updated", "SSE job waiter", func() (bool, error) {
+		active, err := checkWorkspaceJobs(ctx, inst.DB(), workspaceID, startedAt)
+		return active == 0, err
+	})
+}
+
+// waitForWorkspaceDriveReady waits event-driven on Drive's sync.status SSE
+// events until the Workspace is no longer in its startup indexing sweep.
+func waitForWorkspaceDriveReady(ctx context.Context, inst *app.Instance, workspaceID string) error {
+	return waitForWorkspaceSSE(ctx, inst, workspaceID, "seed-drive-waiter", "pillars=drive", "event: sync.status", "SSE drive waiter", func() (bool, error) {
+		// ListNoteFolders is a cheap read-only Drive query gated by Drive's
+		// startup indexing check: it returns drive.ErrIndexing while the
+		// initial scan is still running and nil once indexing completes.
+		_, err := inst.Drive().ListNoteFolders(ctx, workspaceID)
+		if errors.Is(err, drive.ErrIndexing) {
+			return false, nil
+		}
+		return true, err
+	})
+}
+
+func waitForWorkspaceSSE(
+	ctx context.Context,
+	inst *app.Instance,
+	workspaceID, tokenID, rawQuery, matchEvent, label string,
+	checkDone func() (bool, error),
+) error {
 	for {
-		subCtx, cancel := context.WithCancel(ctx)
-		notify := make(chan struct{}, 1)
-		ready := make(chan struct{})
-		done := make(chan struct{})
-
-		w := &sseNotifyWriter{
-			header: make(http.Header),
-			ready:  ready,
-			notify: notify,
+		done, err := waitForWorkspaceSSEPass(ctx, inst, workspaceID, tokenID, rawQuery, matchEvent, label, checkDone)
+		if err != nil {
+			return err
 		}
-		req := &http.Request{
-			Method: http.MethodGet,
-			// Filter item.changed to an unused pillar so only operational
-			// events (such as job.updated) occupy the stream buffer.
-			URL: &url.URL{Path: "/api/v1/events", RawQuery: "pillars=calendar"},
+		if done {
+			return nil
 		}
-		req = req.WithContext(authctx.WithPrincipal(subCtx, &authctx.Principal{
-			WorkspaceID: workspaceID,
-			TokenID:     "seed-job-waiter",
-		}))
+	}
+}
 
-		go func() {
-			defer close(done)
-			inst.SSE().ServeHTTP(w, req)
-		}()
+func waitForWorkspaceSSEPass(
+	ctx context.Context,
+	inst *app.Instance,
+	workspaceID, tokenID, rawQuery, matchEvent, label string,
+	checkDone func() (bool, error),
+) (bool, error) {
+	subCtx, cancel := context.WithCancel(ctx)
+	notify := make(chan struct{}, 1)
+	ready := make(chan struct{})
+	closed := make(chan struct{})
 
+	w := &sseNotifyWriter{
+		header: make(http.Header),
+		ready:  ready,
+		notify: notify,
+		match:  []byte(matchEvent),
+	}
+	req := &http.Request{
+		Method: http.MethodGet,
+		URL:    &url.URL{Path: "/api/v1/events", RawQuery: rawQuery},
+	}
+	req = req.WithContext(authctx.WithPrincipal(subCtx, &authctx.Principal{
+		WorkspaceID: workspaceID,
+		TokenID:     tokenID,
+	}))
+
+	go func() {
+		defer close(closed)
+		inst.SSE().ServeHTTP(w, req)
+	}()
+
+	stopStream := func() {
+		cancel()
+		<-closed
+	}
+
+	select {
+	case <-ready:
+	case <-closed:
+	case <-ctx.Done():
+		stopStream()
+		return false, ctx.Err()
+	}
+
+	if status := w.status.Load(); status != 0 && status != http.StatusOK {
+		stopStream()
+		return false, fmt.Errorf("%s failed with HTTP %d", label, status)
+	}
+
+	for {
+		ok, err := checkDone()
+		if err != nil {
+			stopStream()
+			return false, err
+		}
+		if ok {
+			stopStream()
+			return true, nil
+		}
 		select {
-		case <-ready:
-		case <-done:
+		case <-notify:
+			// Matching SSE event arrived; re-check immediately.
+		case <-closed:
+			// The SSE stream closed (e.g. buffer full); reconnect in the caller.
+			cancel()
+			if err := ctx.Err(); err != nil {
+				return false, err
+			}
+			if status := w.status.Load(); status != 0 && status != http.StatusOK {
+				return false, fmt.Errorf("%s ended with HTTP %d", label, status)
+			}
+			return false, nil
 		case <-ctx.Done():
-			cancel()
-			<-done
-			return ctx.Err()
+			stopStream()
+			return false, ctx.Err()
 		}
-
-		if status := w.status.Load(); status != 0 && status != http.StatusOK {
-			cancel()
-			<-done
-			return fmt.Errorf("SSE job waiter failed with HTTP %d", status)
-		}
-
-		for {
-			active, err := checkWorkspaceJobs(ctx, inst.DB(), workspaceID, startedAt)
-			if err != nil {
-				cancel()
-				<-done
-				return err
-			}
-			if active == 0 {
-				cancel()
-				<-done
-				return nil
-			}
-			select {
-			case <-notify:
-				// A job changed state; re-check the database immediately.
-			case <-done:
-				// The SSE stream closed (e.g. buffer full); check once more and reconnect.
-				cancel()
-				if err := ctx.Err(); err != nil {
-					return err
-				}
-				if status := w.status.Load(); status != 0 && status != http.StatusOK {
-					return fmt.Errorf("SSE job waiter ended with HTTP %d", status)
-				}
-				goto reconnect
-			case <-ctx.Done():
-				cancel()
-				<-done
-				return ctx.Err()
-			}
-		}
-	reconnect:
 	}
 }
 
@@ -129,6 +170,7 @@ type sseNotifyWriter struct {
 	ready     chan struct{}
 	readyOnce sync.Once
 	notify    chan struct{}
+	match     []byte
 }
 
 func (w *sseNotifyWriter) Header() http.Header { return w.header }
@@ -141,7 +183,7 @@ func (w *sseNotifyWriter) WriteHeader(code int) {
 func (w *sseNotifyWriter) Write(p []byte) (int, error) {
 	w.status.CompareAndSwap(0, http.StatusOK)
 	w.readyOnce.Do(func() { close(w.ready) })
-	if bytes.Contains(p, []byte("event: job.updated")) {
+	if len(w.match) == 0 || bytes.Contains(p, w.match) {
 		select {
 		case w.notify <- struct{}{}:
 		default:

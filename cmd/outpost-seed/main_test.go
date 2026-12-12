@@ -104,3 +104,106 @@ func TestOutpostSeedCLIFlagsAndErrors(t *testing.T) {
 		t.Fatalf("positional arg stderr = %q", stderr.String())
 	}
 }
+
+func TestOutpostSeedCLIShowcaseJSON(t *testing.T) {
+	t.Parallel()
+
+	dataDir := t.TempDir()
+	dbtest.SeedMigratedDB(t, dataDir)
+	fastArgon := app.TestArgon2Params()
+	var stdout, stderr bytes.Buffer
+
+	code := run(t.Context(), []string{
+		"-showcase",
+		"-data-dir", dataDir,
+		"-anchor", "2026-12-08T09:00:00-08:00",
+		"-json",
+		"-quiet",
+	}, map[string]string{}, &stdout, &stderr, &fastArgon)
+	if code != 0 {
+		t.Fatalf("outpost-seed -showcase exit=%d stderr=%q stdout=%q", code, stderr.String(), stdout.String())
+	}
+	if stderr.Len() != 0 {
+		t.Fatalf("unexpected stderr with -quiet: %q", stderr.String())
+	}
+
+	var res seed.Result
+	if err := json.Unmarshal(stdout.Bytes(), &res); err != nil {
+		t.Fatalf("unmarshal JSON output: %v\n%s", err, stdout.String())
+	}
+	if res.Mode != "showcase" {
+		t.Errorf("Mode = %q, want showcase", res.Mode)
+	}
+	if res.Email != seed.ShowcaseUserEmail || res.Username != seed.ShowcaseUsername || res.Password != seed.ShowcasePassword {
+		t.Errorf("credentials = (%q, %q, %q)", res.Email, res.Username, res.Password)
+	}
+	if res.Anchor != "2026-12-08T09:00:00-08:00" {
+		t.Errorf("Anchor = %q, want 2026-12-08T09:00:00-08:00", res.Anchor)
+	}
+	if res.Counts.MailMessages != 7 || res.Counts.CalendarEvents != 13 || res.Counts.Contacts != 9 ||
+		res.Counts.Tasks != 13 || res.Counts.Notes != 10 || res.Counts.DriveFiles != 7 || res.Counts.ShareLinks != 1 {
+		t.Fatalf("unexpected showcase counts: %+v", res.Counts)
+	}
+	if res.SQLiteBusyLogs != 0 {
+		t.Fatalf("SQLiteBusyLogs = %d, want 0", res.SQLiteBusyLogs)
+	}
+}
+
+func TestOutpostSeedCLIShowcaseTextAndPasswordOverride(t *testing.T) {
+	t.Parallel()
+
+	dataDir := t.TempDir()
+	dbtest.SeedMigratedDB(t, dataDir)
+	fastArgon := app.TestArgon2Params()
+	var stdout, stderr bytes.Buffer
+
+	code := run(t.Context(), []string{
+		"-showcase",
+		"-data-dir", dataDir,
+		"-password", "custom-showcase-pass",
+		"-anchor", "2026-12-08T09:00:00-08:00",
+	}, map[string]string{}, &stdout, &stderr, &fastArgon)
+	if code != 0 {
+		t.Fatalf("outpost-seed -showcase exit=%d stderr=%q stdout=%q", code, stderr.String(), stdout.String())
+	}
+	out := stdout.String()
+	for _, want := range []string{
+		"Seeded Showcase Workspace",
+		"Anchor: 2026-12-08T09:00:00-08:00",
+		"maya@linhome.example",
+		"maya",
+		"custom-showcase-pass",
+		"Tasks: 13 tasks",
+		"Share Links: 1 active",
+		"SQLite busy logs: 0",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("stdout missing %q:\n%s", want, out)
+		}
+	}
+}
+
+func TestOutpostSeedCLIShowcaseFlagErrors(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name    string
+		args    []string
+		wantErr string
+	}{
+		{"invalid anchor", []string{"-showcase", "-anchor", "not-a-date"}, "invalid anchor"},
+		{"anchor without showcase", []string{"-anchor", "2026-12-08"}, "-anchor requires -showcase"},
+		{"reference flag with showcase", []string{"-showcase", "-emails", "10"}, "cannot be combined with -showcase"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var stdout, stderr bytes.Buffer
+			if code := run(t.Context(), tc.args, map[string]string{}, &stdout, &stderr, nil); code != 1 {
+				t.Fatalf("exit = %d, want 1 (stderr=%q stdout=%q)", code, stderr.String(), stdout.String())
+			}
+			if !strings.Contains(stderr.String(), tc.wantErr) {
+				t.Fatalf("stderr = %q, want substring %q", stderr.String(), tc.wantErr)
+			}
+		})
+	}
+}
