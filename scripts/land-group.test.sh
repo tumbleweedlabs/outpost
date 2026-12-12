@@ -220,22 +220,30 @@ first_parent_subjects() {
     git -C "$t/wt/main-land-$1" log --first-parent --reverse --format=%s "origin/main..land/$1"
 }
 
+pids=()
+names=()
+
 run() {
     local name=$1
-    local status
-    printf '... %s\n' "$name"
-    # Outside a condition, so errexit stays active inside the test.
-    set +e
+    names+=("$name")
     (
         set -e
         "$name"
-    )
-    status=$?
-    set -e
-    if ((status != 0)); then
-        printf 'FAIL %s\n' "$name" >&2
-        failures=$((failures + 1))
-    fi
+    ) >"$scratch/$name.log" 2>&1 &
+    pids+=($!)
+}
+
+wait_all() {
+    local i status
+    for i in "${!pids[@]}"; do
+        status=0
+        wait "${pids[$i]}" || status=$?
+        if ((status != 0)); then
+            printf 'FAIL %s\n' "${names[$i]}" >&2
+            cat "$scratch/${names[$i]}.log" >&2
+            failures=$((failures + 1))
+        fi
+    done
 }
 
 test_dependency_order() {
@@ -555,6 +563,7 @@ run test_default_selection
 run test_bisect_new_package
 run test_bisect_plan_parses_reporters
 run test_ack_order_survives_clock_steps
+wait_all
 
 if ((failures)); then
     printf '%d land-group test(s) failed\n' "$failures" >&2

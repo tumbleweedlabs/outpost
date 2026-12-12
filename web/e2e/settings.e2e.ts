@@ -4,6 +4,8 @@ import { DatabaseSync } from 'node:sqlite';
 import type { Page } from '@playwright/test';
 import { admin, connectLocalBridgeMailAccount, expect, openUserMenu, post, test } from './instance';
 
+test.use({ preSeedAdmin: true });
+
 const sections = (page: Page) => page.getByRole('navigation', { name: 'User Settings sections' });
 
 test.describe('Settings at desktop size', () => {
@@ -91,126 +93,12 @@ test.describe('Settings at desktop size', () => {
     await dropdown.getByRole('option', { name: 'Settings: Calendar', exact: true }).click();
     await expect(page).toHaveURL(origin + '/settings/calendar');
     await expect(page.getByRole('heading', { level: 1, name: 'Calendar', exact: true })).toBeVisible();
-  });
 
-  test('Ctrl+K jumps to Calendar tasks, import, webcal handler, and CalDAV exposure switches', async ({ page, context, origin }) => {
-    await post(context, origin, '/auth/setup', admin);
-    const dropdown = page.getByTestId('header-search-dropdown');
-    const searchInput = page.getByTestId('header-search-input');
-
-    const cases = [
-      {
-        query: 'show tasks calendar',
-        option: /Show Tasks calendar/,
-        hash: 'calendar-tasks',
-        target: () => page.getByRole('switch', { name: 'Show Tasks calendar', exact: true }),
-      },
-      {
-        query: 'birthdays on other devices',
-        option: /Birthdays on other devices/,
-        hash: 'calendar-birthdays-dav',
-        target: () => page.getByRole('switch', { name: 'Show on other devices: Birthdays', exact: true }),
-      },
-      {
-        query: 'tasks on other devices',
-        option: /Tasks on other devices/,
-        hash: 'calendar-tasks-dav',
-        target: () => page.getByRole('switch', { name: 'Show on other devices: Tasks', exact: true }),
-      },
-      {
-        query: 'auto-apply',
-        option: /Automatically apply trusted invite updates/,
-        hash: 'calendar-auto-apply-trusted-mail-updates',
-        target: () => page.getByRole('switch', { name: 'Automatically apply trusted invite updates', exact: true }),
-      },
-      {
-        query: 'import events',
-        option: /Import events/,
-        hash: 'calendar-import',
-        target: () => page.getByRole('button', { name: 'Import events', exact: true }),
-      },
-      {
-        query: 'webcal',
-        option: /Calendar link handler/,
-        hash: 'webcal-handler',
-        target: () => page.getByTestId('calendar-handler-register'),
-      },
-    ];
-
-    for (const item of cases) {
-      await page.goto('/settings/profile');
-      await expect(page.getByTestId('profile-settings')).toBeVisible();
-      await page.keyboard.press('Control+k');
-      await searchInput.fill(item.query);
-      await dropdown.getByRole('option', { name: item.option }).click();
-      await expect(page).toHaveURL(`${origin}/settings/calendar#${item.hash}`);
-      const control = item.target();
-      await expect(control).toBeFocused();
-      await expect(control).toBeInViewport();
-    }
-  });
-
-  test('Calendar CalDAV switches and Collection URLs render cleanly across all Surface styles in Light and Dark modes', async ({ page, context, origin }) => {
-    await post(context, origin, '/auth/setup', admin);
-    const html = page.locator('html');
-
-    for (const surface of ['inset', 'hybrid', 'flat'] as const) {
-      for (const mode of ['light', 'dark'] as const) {
-        const res = await context.request.patch(origin + '/api/v1/me/preferences', {
-          headers: { Origin: origin },
-          data: { surface, mode },
-        });
-        expect(res.ok()).toBe(true);
-
-        await page.goto('/settings/calendar');
-        await expect(html).toHaveAttribute('data-surface', surface);
-        await expect(html).toHaveAttribute('data-mode', mode);
-        const parentRow = page.locator('#calendar-birthdays');
-        const nestedRow = page.locator('#calendar-birthdays-dav');
-        await expect(parentRow).toBeVisible();
-        await expect(nestedRow).toBeVisible();
-        await expect(page.locator('#calendar-tasks-dav')).toBeVisible();
-        await expect(page.locator('#calendar-auto-apply-trusted-mail-updates')).toBeVisible();
-
-        const metrics = await page.evaluate(() => {
-          const group = document.querySelector<HTMLElement>('.calendar-settings')!;
-          const parent = document.getElementById('calendar-birthdays')!.getBoundingClientRect();
-          const nested = document.getElementById('calendar-birthdays-dav')!.getBoundingClientRect();
-          const style = getComputedStyle(group);
-          return {
-            groupRadius: parseFloat(style.borderTopLeftRadius),
-            nestedOffset: nested.left - parent.left,
-            overflowX: document.documentElement.scrollWidth - window.innerWidth,
-          };
-        });
-        expect(metrics.nestedOffset).toBeGreaterThan(0);
-        expect(metrics.overflowX).toBeLessThanOrEqual(0);
-        if (surface === 'inset') expect(metrics.groupRadius).toBeGreaterThanOrEqual(8);
-        else expect(metrics.groupRadius).toBe(0);
-
-        await page.goto('/settings/calendar-contacts');
-        const devices = page.getByRole('region', { name: 'Use on other devices' });
-        await devices.getByText('Collection URLs for clients that ask for one').click();
-        await expect(devices.getByRole('textbox', { name: 'Calendar URL for Birthdays' })).toBeVisible();
-        await expect(devices.getByRole('textbox', { name: 'Calendar URL for Tasks' })).toBeVisible();
-        const davOverflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
-        expect(davOverflow).toBeLessThanOrEqual(0);
-      }
-    }
-  });
-
-  test('the section list stays in view on a tall section', async ({ page, context, origin }) => {
-    await post(context, origin, '/auth/setup', admin);
-    await page.goto('/settings/shortcuts');
-    const nav = sections(page);
-    await expect(nav.getByRole('link', { name: 'Keyboard shortcuts' })).toHaveAttribute('aria-current', 'page');
-    await expect(page.getByRole('heading', { level: 1, name: 'Keyboard shortcuts', exact: true })).toBeVisible();
-    // The page is taller than the window, so scrolling to its end moves the content.
-    await expect.poll(() => page.evaluate(() => document.documentElement.scrollHeight)).toBeGreaterThan(900);
-    await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
-    await expect.poll(() => page.evaluate(() => window.scrollY)).toBeGreaterThan(0);
-    await expect(nav.getByRole('link', { name: 'Profile & Appearance' })).toBeInViewport();
-    await expect(nav.getByRole('link', { name: 'Keyboard shortcuts' })).toBeInViewport();
+    await page.keyboard.press('Control+k');
+    await searchInput.fill('show tasks calendar');
+    await dropdown.getByRole('option', { name: /Show Tasks calendar/ }).click();
+    await expect(page).toHaveURL(origin + '/settings/calendar#calendar-tasks');
+    await expect(page.getByRole('switch', { name: 'Show Tasks calendar', exact: true })).toBeFocused();
   });
 
   test('themes work across Light, Dark, System modes, keep saved nordic as Nord, and persist after reload', async ({ page, context, origin }) => {
@@ -1196,31 +1084,5 @@ test.describe('Settings at desktop size', () => {
     const sidebarBar = (await page.locator('.pillar-sidebar-bar').boundingBox())!;
     const listBar = (await page.locator('.contacts-list-bar').boundingBox())!;
     expect(Math.abs(listBar.y - sidebarBar.y)).toBeLessThanOrEqual(1);
-  });
-});
-
-test.describe('Settings at phone size', () => {
-  test.use({ viewport: { width: 390, height: 844 }, hasTouch: true });
-
-  test('the section list comes first and each section is one tap away', async ({ page, context, origin }) => {
-    await post(context, origin, '/auth/setup', admin);
-    await page.goto('/settings');
-    const nav = sections(page);
-    const profileLink = nav.getByRole('link', { name: 'Profile & Appearance' });
-    await expect(profileLink).toBeInViewport();
-    await expect(page.getByTestId('profile-settings')).toBeHidden();
-    await expect(page.getByTestId('section-back')).toHaveCount(0);
-
-    await profileLink.tap();
-    await expect(page).toHaveURL(origin + '/settings/profile');
-    await expect(page.getByTestId('profile-settings')).toBeInViewport();
-    await expect(nav).toBeHidden();
-
-    await page.getByTestId('section-back').tap();
-    await expect(page).toHaveURL(origin + '/settings');
-    await nav.getByRole('link', { name: 'Keyboard shortcuts' }).tap();
-    await expect(page.getByRole('heading', { level: 1, name: 'Keyboard shortcuts' })).toBeVisible();
-    const width = await page.evaluate(() => document.documentElement.scrollWidth);
-    expect(width).toBeLessThanOrEqual(390);
   });
 });

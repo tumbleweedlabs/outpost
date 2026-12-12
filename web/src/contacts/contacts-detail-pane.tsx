@@ -42,7 +42,7 @@ export function ContactsDetailPane({
 }: ContactsDetailPaneProps) {
   const { activeBook, card, detail, sourceBook, cardBook, readOnlySource, readOnlyCard, noDestination } = data;
   const { mode, restoredDraft, seedInitial, formRevision, trackDirty, handleDraftChange, guard, clearDraft, setMode } = draft;
-  const { save, busy, changed, deleteContacts } = mutations;
+  const { save, busy, changed, trashingIDs, deleteContacts } = mutations;
 
   // Google Contacts takes Contact and group changes from Outpost, but not yet photo changes.
   const photosWritable = !!(mode === 'new' ? sourceBook : cardBook)?.photos_writable;
@@ -82,7 +82,7 @@ export function ContactsDetailPane({
           cancel={() => guard(() => { clearDraft(); save.reset(); setMode(undefined); })}
           save={(body, key, ifMatch) => save.mutate({ body, key, ifMatch })}
         />
-      ) : card ? (
+      ) : card && !trashingIDs.has(card.id) ? (
         <ContactCard
           userID={userID}
           card={card}

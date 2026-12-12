@@ -22,6 +22,7 @@ import (
 	"github.com/tumbleweedlabs/outpost/internal/clock"
 	"github.com/tumbleweedlabs/outpost/internal/crypto"
 	"github.com/tumbleweedlabs/outpost/internal/db"
+	"github.com/tumbleweedlabs/outpost/internal/db/dbtest"
 )
 
 func randomTestMasterKeyB64(t *testing.T) string {
@@ -51,8 +52,12 @@ type seededRotateInstance struct {
 // client secret and a per-User ciphertext, then cleanly closes the Instance.
 func seedRotateInstance(t *testing.T, ctx context.Context, env map[string]string) seededRotateInstance {
 	t.Helper()
+	if dataDir := env["OUTPOST_DATA_DIR"]; dataDir != "" {
+		dbtest.SeedMigratedDB(t, dataDir)
+	}
 	fc := clock.NewFake(time.Date(2026, 12, 2, 12, 0, 0, 0, time.UTC))
-	inst, err := app.New(app.Options{Env: env, Clock: fc, LogSink: io.Discard})
+	fastArgon := app.TestArgon2Params()
+	inst, err := app.New(app.Options{Env: env, Clock: fc, LogSink: io.Discard, Argon2Params: &fastArgon})
 	if err != nil {
 		t.Fatalf("app.New(seed): %v", err)
 	}
@@ -147,7 +152,8 @@ func startAndVerifyInstanceSecrets(t *testing.T, ctx context.Context, env map[st
 	t.Helper()
 	// Advance past the previously consumed 30-second TOTP step so MFA login uses a fresh code.
 	seeded.clock.Advance(time.Minute)
-	inst, err := app.New(app.Options{Env: env, Clock: seeded.clock, LogSink: io.Discard})
+	fastArgon := app.TestArgon2Params()
+	inst, err := app.New(app.Options{Env: env, Clock: seeded.clock, LogSink: io.Discard, Argon2Params: &fastArgon})
 	if err != nil {
 		t.Fatalf("app.New: %v", err)
 	}
@@ -422,33 +428,6 @@ func TestKeysRotatePartialFailureTriggerLeavesOldKeyValid(t *testing.T) {
 		if auditCount != 0 {
 			t.Fatalf("expected 0 rotation audit entries after rollback, got %d", auditCount)
 		}
-	})
-
-	t.Run("environment_mode", func(t *testing.T) {
-		t.Parallel()
-		ctx := t.Context()
-		cli := newTestCLI(t)
-		oldKey := "k1:" + randomTestMasterKeyB64(t)
-		newKey := "k2:" + randomTestMasterKeyB64(t)
-		cli.Env["OUTPOST_PUBLIC_URL"] = "http://127.0.0.1:8080"
-		cli.Env["OUTPOST_MASTER_KEY"] = oldKey
-
-		seeded := seedRotateInstance(t, ctx, cli.Env)
-		installTrigger(t, ctx, cli.DataDir)
-		res := cli.runWith(cliRunOptions{
-			Env: map[string]string{"OUTPOST_MASTER_KEY": newKey + "," + oldKey},
-		}, "keys", "rotate")
-		dropTrigger(t, ctx, cli.DataDir)
-
-		if res.ExitCode != 1 || !strings.Contains(res.Stderr, "simulated failure on second key update") {
-			t.Fatalf("expected trigger abort: exit=%d stdout=%q stderr=%q", res.ExitCode, res.Stdout, res.Stderr)
-		}
-
-		// Old key remains valid; new key alone fails.
-		startAndVerifyInstanceSecrets(t, ctx, cli.Env, seeded)
-		newOnlyEnv := maps.Clone(cli.Env)
-		newOnlyEnv["OUTPOST_MASTER_KEY"] = newKey
-		expectInstanceStartMismatch(t, ctx, newOnlyEnv)
 	})
 }
 

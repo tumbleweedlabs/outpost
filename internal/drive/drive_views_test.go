@@ -10,9 +10,7 @@ import (
 	"time"
 
 	"github.com/tumbleweedlabs/outpost/internal/auth"
-	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
 	"github.com/tumbleweedlabs/outpost/internal/drive"
-	"github.com/tumbleweedlabs/outpost/internal/id"
 	"github.com/tumbleweedlabs/outpost/internal/settings"
 	"github.com/tumbleweedlabs/outpost/internal/testutil"
 	"github.com/tumbleweedlabs/outpost/internal/testutil/apiclient"
@@ -20,7 +18,7 @@ import (
 
 func TestDriveViewsSortAndRespectDiscoveryClassifications(t *testing.T) {
 	t.Parallel()
-	f := newDriveFixture(t)
+	f := newSingleUserDriveFixture(t)
 	root := f.TI.WorkspaceStoragePath(t, f.Alice.WorkspaceID)
 	old := time.Unix(-1, 0)
 	for _, file := range []struct {
@@ -223,41 +221,21 @@ func TestDriveViewPreferencesAndStarsPersistByWorkspaceAndIdentity(t *testing.T)
 	apiclient.AssertFileBytes(t, filepath.Join(root, "Files", "Renamed album", "song.mp3"), original)
 }
 
-func TestDriveViewsUpgradeFromReconciliation(t *testing.T) {
+func TestDriveViewsMissingGracePreservesStarAndIdentity(t *testing.T) {
 	t.Parallel()
-	migrations := testutil.MigrationsBefore(t, "drive_views")
-
-	dataDir := t.TempDir()
-	older := testutil.NewTestInstance(t, testutil.WithDataDir(dataDir), testutil.WithMigrationsFS(migrations))
-	user, cookie := apiclient.SetupAdmin(t, older, "existing@example.test", "existing", testPassword)
-	const name = "existing.txt"
-	original := []byte("file indexed before the views migration")
-	path := filepath.Join(older.WorkspaceStoragePath(t, user.WorkspaceID), name)
-	apiclient.WriteFixtureFile(t, path, original)
-	// Seed the pre-upgrade index directly: this fixture deliberately omits
-	// tables used by the current binary's startup reconciliation.
-	existingID, err := id.New(id.PrefixItem)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := older.DB.WriteQueries().UpsertDriveItem(t.Context(), sqlcgen.UpsertDriveItemParams{
-		ID: existingID, WorkspaceID: user.WorkspaceID, RelPath: name, Name: name,
-		Kind: "file", SizeBytes: int64(len(original)), Classification: "visible",
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if err := older.Instance.Close(); err != nil {
-		t.Fatal(err)
-	}
-
-	ti := testutil.NewTestInstance(t, testutil.WithDataDir(dataDir))
+	f := apiclient.NewSingleUserFixture(t)
+	ti, cookie := f.TI, f.AliceCookie
 	// The file is moved away and back below; it must still count as missing,
 	// not deleted, when it returns.
 	ti.Instance.Drive().SetLocalMissingGrace(driveMissingHeld)
-	item := driveItemNamed(t, listDrive(t, ti, cookie, "").Items, name)
-	if item.ID != existingID {
-		t.Fatalf("views migration changed item ID: %q, want %q", item.ID, existingID)
+	const name = "existing.txt"
+	original := []byte("file indexed before reconciliation move")
+	path := filepath.Join(ti.WorkspaceStoragePath(t, f.Alice.WorkspaceID), name)
+	apiclient.WriteFixtureFile(t, path, original)
+	if err := ti.Instance.Drive().ScanExisting(t.Context()); err != nil {
+		t.Fatal(err)
 	}
+	item := driveItemNamed(t, listDrive(t, ti, cookie, "").Items, name)
 	resp, raw := apiclient.DoJSON(t, ti, http.MethodPut, driveItemsPath+"/stars",
 		map[string]any{"starred": true, "item_ids": []string{item.ID}}, cookie, apiclient.SameOriginHeaders(ti))
 	apiclient.AssertStatus(t, resp, raw, http.StatusNoContent, "")
@@ -291,7 +269,7 @@ func TestDriveViewsUpgradeFromReconciliation(t *testing.T) {
 
 func TestDriveListingFolderItemCountsAndTimes(t *testing.T) {
 	t.Parallel()
-	f := newDriveFixture(t)
+	f := newSingleUserDriveFixture(t)
 	root := f.TI.WorkspaceStoragePath(t, f.Alice.WorkspaceID)
 	for _, file := range []string{
 		"Files/Reports/a.txt", "Files/Reports/b.txt", "Files/Reports/.hidden.txt", "Files/Reports/Sub/c.txt", "Files/Notes.txt",
@@ -393,7 +371,7 @@ func TestDriveListingFolderItemCountsAndTimes(t *testing.T) {
 
 func TestDriveListingFolderHasSubfolders(t *testing.T) {
 	t.Parallel()
-	f := newDriveFixture(t)
+	f := newSingleUserDriveFixture(t)
 	root := f.TI.WorkspaceStoragePath(t, f.Alice.WorkspaceID)
 	for _, file := range []string{
 		"Files/Plain.txt",

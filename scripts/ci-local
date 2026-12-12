@@ -8,7 +8,7 @@
 # See docs/agents/landing.md.
 set -euo pipefail
 
-readonly GO_APP_SLICES=6
+readonly GO_APP_SLICES=4
 readonly JOB_TIMEOUT=40m # a job that runs longer is stopped and fails
 readonly E2E_TIMEOUT=20m # the browser scenarios hold up every other job
 

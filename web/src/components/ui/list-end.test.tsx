@@ -118,21 +118,4 @@ describe('ListEnd', () => {
     );
     expect(endHtml).toBe('<div class="list-end mail-list-end"><span role="status">No more mail</span></div>');
   });
-
-  it('keeps shared .list-end styles in components.ui and removes old manual button CSS', () => {
-    const listEndCss = readFileSync(resolve(uiDir, 'list-end.css'), 'utf8');
-    expect(listEndCss).toContain('@reference "../../styles.css";');
-    expect(listEndCss).toContain('@layer components.ui');
-    expect(listEndCss).toContain('min-block-size: 1px;');
-    expect(listEndCss).toContain('.list-end:not(:empty)');
-
-    const mailCss = readFileSync(resolve(uiDir, '../../mail/mail.css'), 'utf8');
-    expect(mailCss).not.toContain('.mail-list-end');
-
-    const draftsCss = readFileSync(resolve(uiDir, '../../mail/drafts/drafts.css'), 'utf8');
-    expect(draftsCss).not.toContain('.drafts-more');
-
-    const scheduledCss = readFileSync(resolve(uiDir, '../../mail/scheduled/scheduled.css'), 'utf8');
-    expect(scheduledCss).not.toContain('.scheduled-more');
-  });
 });

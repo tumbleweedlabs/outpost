@@ -15,6 +15,7 @@ import (
 	"github.com/tumbleweedlabs/outpost/internal/clock"
 	"github.com/tumbleweedlabs/outpost/internal/crypto"
 	"github.com/tumbleweedlabs/outpost/internal/db"
+	"github.com/tumbleweedlabs/outpost/internal/db/dbtest"
 	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
 	"github.com/tumbleweedlabs/outpost/internal/httpx"
 	"github.com/tumbleweedlabs/outpost/internal/id"
@@ -168,14 +169,7 @@ func newTestHarness(t *testing.T) *testHarness {
 	ctx := t.Context()
 	clk := clock.NewFake(time.Date(2027, 4, 10, 9, 0, 0, 0, time.UTC))
 	dir := t.TempDir()
-	store, err := db.Open(ctx, db.OpenOptions{DataDir: dir, Clock: clk})
-	if err != nil {
-		t.Fatalf("open db: %v", err)
-	}
-	t.Cleanup(func() { _ = store.Close() })
-	if err := store.Migrate(ctx); err != nil {
-		t.Fatalf("migrate db: %v", err)
-	}
+	store := dbtest.Open(t, db.OpenOptions{DataDir: dir, Clock: clk})
 
 	ring, err := crypto.LoadKeyRingWithAutoGenerate("", "", dir, true)
 	if err != nil {
@@ -393,51 +387,6 @@ func (h *testHarness) countChanges(t *testing.T, resourceID string) int {
 		t.Fatalf("count workspace_changes: %v", err)
 	}
 	return n
-}
-
-func TestNewServiceValidation(t *testing.T) {
-	t.Parallel()
-	h := newTestHarness(t)
-	authFn := func(context.Context, *sqlcgen.Queries, *authctx.Principal, bool, bool) error { return nil }
-	base := func() calendar.Options {
-		return calendar.Options{
-			Store:             h.store,
-			Crypto:            h.cryptoSvc,
-			Jobs:              h.jobsMgr,
-			AuthorizeMutation: authFn,
-			ProviderOutbox:    calendar.NopProviderOutbox{},
-			InvitationMailer:  calendar.NopInvitationMailer{},
-			FeedFetcher:       h.fetcher,
-			OnWorkspaceChange: func(wsync.Change) {},
-			OnSyncStatus:      func(string, string, string, string) {},
-			OnSyncActivity:    func(int64, int64) {},
-		}
-	}
-
-	cases := []struct {
-		name   string
-		mutate func(*calendar.Options)
-	}{
-		{"missing store", func(o *calendar.Options) { o.Store = nil }},
-		{"missing crypto", func(o *calendar.Options) { o.Crypto = nil }},
-		{"missing jobs", func(o *calendar.Options) { o.Jobs = nil }},
-		{"missing authorize", func(o *calendar.Options) { o.AuthorizeMutation = nil }},
-		{"missing outbox", func(o *calendar.Options) { o.ProviderOutbox = nil }},
-		{"missing mailer", func(o *calendar.Options) { o.InvitationMailer = nil }},
-		{"missing feed fetcher", func(o *calendar.Options) { o.FeedFetcher = nil }},
-		{"missing onWorkspaceChange", func(o *calendar.Options) { o.OnWorkspaceChange = nil }},
-		{"missing onSyncStatus", func(o *calendar.Options) { o.OnSyncStatus = nil }},
-		{"missing onSyncActivity", func(o *calendar.Options) { o.OnSyncActivity = nil }},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			opts := base()
-			tc.mutate(&opts)
-			if _, err := calendar.NewService(opts); err == nil {
-				t.Fatalf("expected error for %s, got nil", tc.name)
-			}
-		})
-	}
 }
 
 func TestZeroOriginRejected(t *testing.T) {

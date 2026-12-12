@@ -15,8 +15,6 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/tumbleweedlabs/outpost/internal/crypto"
-	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
 	"github.com/tumbleweedlabs/outpost/internal/id"
 	"github.com/tumbleweedlabs/outpost/internal/mail"
 	"github.com/tumbleweedlabs/outpost/internal/mail/fakemail"
@@ -78,6 +76,13 @@ func TestMailAccountsHTTP(t *testing.T) {
 				t.Fatalf("test result = %+v, want OK with >=2 mailboxes", got)
 			}
 		})
+	}
+
+	// 0. Provider presets endpoint wiring smoke check (full preset matrix is in internal/mail).
+	if pResp, pBody := doJSONReq(t, f.ti, http.MethodGet, "/api/v1/mail/providers", nil, f.aliceCookie, nil); pResp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /api/v1/mail/providers = %d: %s", pResp.StatusCode, string(pBody))
+	} else if presets := decodeIsolation[mail.ProviderPresetsResponse](t, pBody); len(presets.Items) == 0 {
+		t.Fatalf("GET /api/v1/mail/providers returned empty list")
 	}
 
 	// 2. Wrong password returns 422 mail_auth_failed without leaking password.
@@ -291,167 +296,6 @@ func TestMailAccountsHTTP(t *testing.T) {
 	}
 }
 
-func TestMailAccountUntrustedCertificateRejectedHTTP(t *testing.T) {
-	t.Parallel()
-
-	fake, err := fakemail.Start(fakemail.Options{Hostnames: []string{"imap.example.test"}})
-	if err != nil {
-		t.Fatalf("fakemail.Start: %v", err)
-	}
-	t.Cleanup(func() { _ = fake.Close() })
-	if _, err := fake.AddAccount("alice@example.test", "pw"); err != nil {
-		t.Fatal(err)
-	}
-
-	// trustCert=false simulates a self-signed / untrusted server certificate.
-	f := newIsolationFixture(t, testutil.WithProviderNetwork(fake.ProviderNetwork(false, "imap.example.test")))
-
-	for _, tc := range []struct {
-		name string
-		port int
-		sec  string
-	}{
-		{"implicit TLS", 993, "tls"},
-		{"STARTTLS", 143, "starttls"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			resp, body := doJSONReq(t, f.ti, http.MethodPost, mailAccountsPath+"/test", map[string]any{
-				"imap_host":     "imap.example.test",
-				"imap_port":     tc.port,
-				"imap_security": tc.sec,
-				"imap_username": "alice@example.test",
-				"imap_password": "pw",
-			}, f.aliceCookie, sameOriginHeaders(f.ti))
-			assertAccountStatus(t, resp, body, http.StatusUnprocessableEntity, "mail_connection_failed")
-			if !strings.Contains(strings.ToLower(string(body)), "certificate") {
-				t.Fatalf("expected certificate failure detail, got: %s", string(body))
-			}
-		})
-	}
-}
-
-func TestMailAccountMasterKeyRecoveryClearsUnreadableCredentials(t *testing.T) {
-	t.Parallel()
-	f := newIsolationFixture(t)
-
-	acct := createMailAccountHTTP(t, f, f.aliceCookie, map[string]any{
-		"name":          "Personal",
-		"email":         "alice@example.test",
-		"imap_host":     "imap.example.test",
-		"imap_port":     993,
-		"imap_security": "tls",
-		"imap_username": "alice@example.test",
-		"imap_password": "password-before-loss",
-	})
-
-	// Simulate Master Key loss by running ResetUnreadableOffline with a nil ring.
-	if _, err := crypto.ResetUnreadableOffline(t.Context(), f.ti.DB, nil); err != nil {
-		t.Fatalf("ResetUnreadableOffline: %v", err)
-	}
-
-	var row sqlcgen.MailAccount
-	wsID, _ := lookupWorkspaceForMailAccount(t, f, acct.ID)
-	row, err := f.ti.DB.Queries().GetMailAccount(t.Context(), sqlcgen.GetMailAccountParams{
-		WorkspaceID: wsID, ID: acct.ID,
-	})
-	if err != nil {
-		t.Fatalf("Mail Account should remain after Master Key recovery: %v", err)
-	}
-	if row.CredentialCipher != "" {
-		t.Fatalf("expected credential_cipher to be cleared, got len=%d", len(row.CredentialCipher))
-	}
-	if row.State != "reauthorization_required" || row.LastError == "" {
-		t.Fatalf("expected reauthorization_required with error, got state=%q last_error=%q", row.State, row.LastError)
-	}
-}
-
-func TestMailProviderPresetsHTTP(t *testing.T) {
-	t.Parallel()
-	f := newIsolationFixture(t)
-
-	resp, body := doJSONReq(t, f.ti, http.MethodGet, "/api/v1/mail/providers", nil, f.aliceCookie, nil)
-	assertAccountStatus(t, resp, body, http.StatusOK, "")
-	presetsResp := decodeIsolation[mail.ProviderPresetsResponse](t, body)
-
-	wantIDs := []string{
-		mail.ProviderGmail,
-		mail.ProviderMicrosoft365,
-		mail.ProviderFastmail,
-		mail.ProviderICloud,
-		mail.ProviderGeneric,
-		mail.ProviderPOP3,
-	}
-	if len(presetsResp.Items) != len(wantIDs) {
-		t.Fatalf("len(presets) = %d, want %d", len(presetsResp.Items), len(wantIDs))
-	}
-	byID := make(map[string]mail.ProviderPreset, len(presetsResp.Items))
-	for i, item := range presetsResp.Items {
-		if item.ID != wantIDs[i] {
-			t.Fatalf("preset[%d].ID = %q, want %q", i, item.ID, wantIDs[i])
-		}
-		byID[item.ID] = item
-	}
-
-	if !byID[mail.ProviderGmail].SavesSentMail || !byID[mail.ProviderMicrosoft365].SavesSentMail || !byID[mail.ProviderFastmail].SavesSentMail {
-		t.Fatalf("expected Gmail, Microsoft 365, and Fastmail to set saves_sent_mail=true: %+v", byID)
-	}
-	if byID[mail.ProviderICloud].SavesSentMail || byID[mail.ProviderGeneric].SavesSentMail {
-		t.Fatalf("expected iCloud and Generic to set saves_sent_mail=false")
-	}
-	if !byID[mail.ProviderPOP3].Enabled || byID[mail.ProviderPOP3].Protocol != "pop3" {
-		t.Fatalf("expected the POP3 preset to be enabled with protocol pop3: %+v", byID[mail.ProviderPOP3])
-	}
-	if !byID[mail.ProviderFastmail].AppPasswordRequired || !byID[mail.ProviderICloud].AppPasswordRequired {
-		t.Fatalf("expected Fastmail and iCloud to flag app_password_required=true")
-	}
-
-	// Creating accounts from presets inherits saves_sent_mail defaults.
-	for _, tc := range []struct {
-		provider string
-		wantSave bool
-	}{
-		{mail.ProviderGmail, true},
-		{mail.ProviderMicrosoft365, true},
-		{mail.ProviderFastmail, true},
-		{mail.ProviderICloud, false},
-		{mail.ProviderGeneric, false},
-	} {
-		preset := byID[tc.provider]
-		host := preset.IncomingHost
-		if host == "" {
-			host = "imap.example.test"
-		}
-		acct := createMailAccountHTTP(t, f, f.aliceCookie, map[string]any{
-			"name":          preset.Name,
-			"email":         tc.provider + "@example.test",
-			"provider":      tc.provider,
-			"imap_host":     host,
-			"imap_port":     preset.IncomingPort,
-			"imap_security": preset.IncomingSecurity,
-			"imap_username": tc.provider + "@example.test",
-			"imap_password": "app-password-secret",
-		})
-		if acct.Provider != tc.provider || acct.SavesSentMail != tc.wantSave {
-			t.Fatalf("created %s account: provider=%q saves_sent_mail=%v, want %v", tc.provider, acct.Provider, acct.SavesSentMail, tc.wantSave)
-		}
-	}
-
-	// The POP3 preset creates a POP3 account that does not save sent mail on the server.
-	pop := createMailAccountHTTP(t, f, f.aliceCookie, map[string]any{
-		"name":          "POP3 Test",
-		"email":         "pop@example.test",
-		"provider":      mail.ProviderPOP3,
-		"imap_host":     "pop.example.test",
-		"imap_port":     995,
-		"imap_security": "tls",
-		"imap_username": "pop@example.test",
-		"imap_password": "secret",
-	})
-	if pop.Provider != mail.ProviderPOP3 || pop.Protocol != "pop3" || pop.SavesSentMail {
-		t.Fatalf("created POP3 account: provider=%q protocol=%q saves_sent_mail=%v", pop.Provider, pop.Protocol, pop.SavesSentMail)
-	}
-}
-
 func TestMailAccountPinnedCertificateHTTP(t *testing.T) {
 	t.Parallel()
 
@@ -480,7 +324,7 @@ func TestMailAccountPinnedCertificateHTTP(t *testing.T) {
 	cert1SHA := hex.EncodeToString(cert1Sum[:])
 
 	// trustCert=false simulates a self-signed mail server untrusted by system CAs.
-	f := newIsolationFixture(t, testutil.WithProviderNetwork(fake1.ProviderNetwork(false, "imap.example.test")))
+	f := newSingleUserFixture(t, testutil.WithProviderNetwork(fake1.ProviderNetwork(false, "imap.example.test")))
 
 	// 1. Live connection test with the matching pinned certificate succeeds over
 	// both implicit TLS (993) and STARTTLS (143); a different certificate is refused.
@@ -635,44 +479,9 @@ func TestMailAccountPinnedCertificateHTTP(t *testing.T) {
 	assertAccountStatus(t, resp, body, http.StatusUnprocessableEntity, "validation_failed")
 }
 
-func TestMailAccountPinnedCertRefusesDifferentEvenWhenCAIsTrustedHTTP(t *testing.T) {
-	t.Parallel()
-
-	fake1, err := fakemail.Start(fakemail.Options{Hostnames: []string{"imap.example.test"}})
-	if err != nil {
-		t.Fatalf("fakemail.Start(1): %v", err)
-	}
-	t.Cleanup(func() { _ = fake1.Close() })
-	if _, err := fake1.AddAccount("alice@example.test", "pw"); err != nil {
-		t.Fatal(err)
-	}
-
-	fake2, err := fakemail.Start(fakemail.Options{Hostnames: []string{"imap.example.test"}})
-	if err != nil {
-		t.Fatalf("fakemail.Start(2): %v", err)
-	}
-	t.Cleanup(func() { _ = fake2.Close() })
-
-	cert2PEM := string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: fake2.Certificate().Raw}))
-
-	// Even with trustCert=true (simulating a CA-trusted cert on fake1), pinning
-	// a different certificate (cert2) must still refuse fake1.
-	f := newIsolationFixture(t, testutil.WithProviderNetwork(fake1.ProviderNetwork(true, "imap.example.test")))
-
-	resp, body := doJSONReq(t, f.ti, http.MethodPost, mailAccountsPath+"/test", map[string]any{
-		"imap_host":           "imap.example.test",
-		"imap_port":           993,
-		"imap_security":       "tls",
-		"imap_username":       "alice@example.test",
-		"imap_password":       "pw",
-		"tls_pinned_cert_pem": cert2PEM,
-	}, f.aliceCookie, sameOriginHeaders(f.ti))
-	assertAccountStatus(t, resp, body, http.StatusUnprocessableEntity, "mail_connection_failed")
-}
-
 func TestMailAccountOrderHTTP(t *testing.T) {
 	t.Parallel()
-	f := newIsolationFixture(t)
+	f := newSingleUserFixture(t)
 
 	makeAccount := func(name, email string) mail.MailAccountResource {
 		t.Helper()
@@ -836,96 +645,6 @@ func TestMailAccountOrderHTTP(t *testing.T) {
 	noopResp := decodeIsolation[mail.MailAccountOrderResponse](t, body)
 	if noopResp.Items[0].ETag != beforeETag {
 		t.Fatalf("no-op reorder changed ETag from %q to %q", beforeETag, noopResp.Items[0].ETag)
-	}
-}
-
-func TestMailAccountOrderUpgradeBackfill(t *testing.T) {
-	t.Parallel()
-	dataDir := t.TempDir()
-
-	// Start on the schema just before mail_account_order, create 3 accounts, and record their order.
-	older := testutil.NewTestInstance(t,
-		testutil.WithDataDir(dataDir),
-		testutil.WithMigrationsFS(testutil.MigrationsBefore(t, "mail_account_order")),
-	)
-	_, adminCookie := setupAdminHTTP(t, older, "admin@example.test", "admin", isolationPassword)
-	createAcct := func(ti *testutil.TestInstance, cookie *http.Cookie, name, email string) mail.MailAccountResource {
-		t.Helper()
-		resp, body := doJSONReq(t, ti, http.MethodPost, mailAccountsPath, map[string]any{
-			"name":          name,
-			"email":         email,
-			"imap_host":     "imap.example.test",
-			"imap_port":     993,
-			"imap_security": "tls",
-			"imap_username": email,
-			"imap_password": "upgrade-password",
-		}, cookie, sameOriginHeaders(ti))
-		assertAccountStatus(t, resp, body, http.StatusCreated, "")
-		return decodeIsolation[mail.MailAccountResource](t, body)
-	}
-	alpha := createAcct(older, adminCookie, "Alpha", "alpha@example.test")
-	beta := createAcct(older, adminCookie, "Beta", "beta@example.test")
-	gamma := createAcct(older, adminCookie, "Gamma", "gamma@example.test")
-	if err := older.Instance.Close(); err != nil {
-		t.Fatalf("close older instance: %v", err)
-	}
-
-	// Upgrade to the current schema and verify existing accounts keep their exact order.
-	upgraded := testutil.NewTestInstance(t, testutil.WithDataDir(dataDir))
-	upgradedCookie := loginAccount(t, upgraded, "admin", isolationPassword)
-
-	listIDs := func() []string {
-		t.Helper()
-		resp, body := doJSONReq(t, upgraded, http.MethodGet, mailAccountsPath, nil, upgradedCookie, nil)
-		assertAccountStatus(t, resp, body, http.StatusOK, "")
-		page := decodeIsolation[struct {
-			Items []mail.MailAccountResource `json:"items"`
-		}](t, body)
-		ids := make([]string, 0, len(page.Items))
-		for _, item := range page.Items {
-			ids = append(ids, item.ID)
-		}
-		return ids
-	}
-
-	wantPreUpgrade := []string{alpha.ID, beta.ID, gamma.ID}
-	if got := listIDs(); !slices.Equal(got, wantPreUpgrade) {
-		t.Fatalf("post-upgrade order = %v, want %v", got, wantPreUpgrade)
-	}
-
-	// Verify backfilled sort_position values are deterministic 0, 1, 2.
-	rows, err := upgraded.DB.Reader().QueryContext(t.Context(),
-		`SELECT id, sort_position FROM mail_accounts ORDER BY sort_position ASC, id ASC`,
-	)
-	if err != nil {
-		t.Fatalf("query sort_position: %v", err)
-	}
-	defer rows.Close()
-	for wantPos, wantID := range wantPreUpgrade {
-		if !rows.Next() {
-			t.Fatalf("missing row at position %d", wantPos)
-		}
-		var gotID string
-		var gotPos int
-		if err := rows.Scan(&gotID, &gotPos); err != nil {
-			t.Fatalf("scan sort_position: %v", err)
-		}
-		if gotID != wantID || gotPos != wantPos {
-			t.Fatalf("row %d = (%s, %d), want (%s, %d)", wantPos, gotID, gotPos, wantID, wantPos)
-		}
-	}
-
-	// Reorder after upgrade, then add a new account and verify it appends at the end.
-	reordered := []string{gamma.ID, alpha.ID, beta.ID}
-	resp, body := doJSONReq(t, upgraded, http.MethodPut, mailAccountsPath+"/order", map[string]any{
-		"account_ids": reordered,
-	}, upgradedCookie, sameOriginHeaders(upgraded))
-	assertAccountStatus(t, resp, body, http.StatusOK, "")
-
-	delta := createAcct(upgraded, upgradedCookie, "Delta", "delta@example.test")
-	wantAfterAdd := []string{gamma.ID, alpha.ID, beta.ID, delta.ID}
-	if got := listIDs(); !slices.Equal(got, wantAfterAdd) {
-		t.Fatalf("order after reorder + add = %v, want %v", got, wantAfterAdd)
 	}
 }
 

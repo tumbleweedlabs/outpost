@@ -2,6 +2,8 @@ import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { admin, expect, post, test } from './instance';
 
+test.use({ preSeedAdmin: true });
+
 test('Task dialog fixed size, autosave (title restore & footer dates), stepping across Columns, x check-off, and selection retention', async ({ page, context, origin }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   await post(context, origin, '/auth/setup', admin);

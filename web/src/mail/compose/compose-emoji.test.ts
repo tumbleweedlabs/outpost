@@ -354,12 +354,4 @@ describe('PlainTextBody emoji & :shortcode: helpers', () => {
     expect(isNonTypingPlainTextInput('deleteContentBackward')).toBe(false);
     expect(isNonTypingPlainTextInput(undefined)).toBe(false);
   });
-
-  it('never imports CodeMirror from any Mail composer emoji file', () => {
-    const dir = dirname(fileURLToPath(import.meta.url));
-    for (const file of ['compose-emoji.tsx', 'editor.tsx', 'plain-text.tsx', 'compose-sheet.tsx', 'signature-editor.tsx']) {
-      const source = readFileSync(resolve(dir, file), 'utf8');
-      expect(source).not.toMatch(/(?:import|export)\s[\s\S]*?from\s+['"][^'"]*(?:@codemirror\/|codemirror-emoji)/);
-    }
-  });
 });

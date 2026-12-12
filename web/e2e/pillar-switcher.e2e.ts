@@ -1,6 +1,8 @@
 import type { Page } from '@playwright/test';
 import { admin, connectLocalBridgeMailAccount, expect, post, test } from './instance';
 
+test.use({ preSeedAdmin: true });
+
 function shortcutRow(page: Page, group: string, label: string) {
   return page.getByTestId('shortcut-settings').getByRole('table', { name: group, exact: true }).getByRole('row')
     .filter({ has: page.getByRole('rowheader', { name: new RegExp(`^${label}(\\s|$)`) }) });

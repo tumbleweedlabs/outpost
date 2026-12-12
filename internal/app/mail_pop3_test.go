@@ -31,7 +31,7 @@ func TestMailPOP3SyncsIntoLocalFoldersHTTP(t *testing.T) {
 		})
 	}
 
-	f := newIsolationFixture(t, testutil.WithProviderNetwork(fake.ProviderNetwork(true, "pop.example.test")))
+	f := newSingleUserFixture(t, testutil.WithProviderNetwork(fake.ProviderNetwork(true, "pop.example.test")))
 	stream := openMailSSE(t, f, f.aliceCookie)
 	acct := createMailAccountHTTP(t, f, f.aliceCookie, map[string]any{
 		"provider":      "pop3",
@@ -106,7 +106,7 @@ func TestMailPOP3TrashClearsFlagsAndUndoHTTP(t *testing.T) {
 		Subject: "Flagged POP3 note", Body: "Remember the buoy lights.",
 	})
 
-	f := newIsolationFixture(t, testutil.WithProviderNetwork(fake.ProviderNetwork(true, "pop.example.test")))
+	f := newSingleUserFixture(t, testutil.WithProviderNetwork(fake.ProviderNetwork(true, "pop.example.test")))
 	stream := openMailSSE(t, f, f.aliceCookie)
 	acct := createMailAccountHTTP(t, f, f.aliceCookie, map[string]any{
 		"provider":      "pop3",
@@ -155,19 +155,5 @@ func TestMailPOP3TrashClearsFlagsAndUndoHTTP(t *testing.T) {
 	restored := subjectsInFolder(t, f, f.aliceCookie, folders["INBOX"].ID)["Flagged POP3 note"]
 	if restored.IsRead || !restored.IsFlagged {
 		t.Fatalf("POP3 restored INBOX message = %+v, want read=false flagged=true", restored)
-	}
-}
-
-// pop3SchemaForOlderSync gives a schema from before the mail_pop3 migration
-// the account columns today's code reads, and undo takes them away again so
-// the upgrade can add them for real.
-func pop3SchemaForOlderSync(exec func(stmt string)) (undo func()) {
-	exec(`ALTER TABLE mail_accounts ADD COLUMN pop3_retention TEXT NOT NULL DEFAULT 'keep'`)
-	exec(`ALTER TABLE mail_accounts ADD COLUMN pop3_retention_days INTEGER NOT NULL DEFAULT 14`)
-	exec(`ALTER TABLE mail_accounts ADD COLUMN pop3_delete_on_empty_trash BOOLEAN NOT NULL DEFAULT FALSE`)
-	return func() {
-		exec(`ALTER TABLE mail_accounts DROP COLUMN pop3_delete_on_empty_trash`)
-		exec(`ALTER TABLE mail_accounts DROP COLUMN pop3_retention_days`)
-		exec(`ALTER TABLE mail_accounts DROP COLUMN pop3_retention`)
 	}
 }

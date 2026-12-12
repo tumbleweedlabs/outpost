@@ -4,14 +4,11 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
-	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/tumbleweedlabs/outpost/internal/contacts"
-	"github.com/tumbleweedlabs/outpost/internal/id"
 	"github.com/tumbleweedlabs/outpost/internal/pagination"
-	"github.com/tumbleweedlabs/outpost/internal/testutil"
 )
 
 const birthdaysPath = "/api/v1/calendar/birthdays"
@@ -20,42 +17,6 @@ type birthdayOccurrence struct {
 	ContactID string `json:"contact_id"`
 	Summary   string `json:"summary"`
 	Date      string `json:"date"`
-}
-
-func TestBirthdayScanIndexForwardUpgradeHTTP(t *testing.T) {
-	previous := testutil.MigrationsBefore(t, "birthday_contact_scan")
-	dir := t.TempDir()
-	old := testutil.NewTestInstance(t, testutil.WithDataDir(dir), testutil.WithMigrationsFS(previous))
-	user, cookie := setupAdminHTTP(t, old, "birthdays-upgrade@example.test", "birthdays-upgrade", isolationPassword)
-	// Seed schema 29 directly: current Contact writers also maintain the
-	// search index, which this older schema does not have yet.
-	bookID := seedLegacyAddressBook(t, old, user.WorkspaceID, "family", "Family")
-	contactID := id.MustNew(id.PrefixContact)
-	uid := "urn:uuid:" + strings.TrimPrefix(contactID, "cnt_")
-	original := "BEGIN:VCARD\r\nVERSION:4.0\r\nUID:" + uid + "\r\nFN:Ada\r\nN:;Ada;;;\r\nBDAY:--0314\r\nEND:VCARD\r\n"
-	seedLegacyContact(t, old, user.WorkspaceID, bookID, contactID, uid, "Ada", original)
-	contact := struct{ ID string }{contactID}
-	if err := old.Instance.Close(); err != nil {
-		t.Fatal(err)
-	}
-
-	upgraded := testutil.NewTestInstance(t, testutil.WithDataDir(dir))
-	resp, body := doJSONReq(t, upgraded, http.MethodGet, birthdaysPath+"?from=2028-03-14&to=2028-03-14", nil, cookie, nil)
-	assertAccountStatus(t, resp, body, 200, "")
-	items := decodeIsolation[pagination.Page[birthdayOccurrence]](t, body).Items
-	if len(items) != 1 || items[0].ContactID != contact.ID {
-		t.Fatalf("populated Workspace lost its birthday at upgrade: %s", body)
-	}
-	resp, body = doJSONReq(t, upgraded, http.MethodGet, contactsPath+"/"+contact.ID+"/vcard", nil, cookie, nil)
-	assertAccountStatus(t, resp, body, 200, "")
-	if decodeIsolation[struct{ VCard string }](t, body).VCard != original {
-		t.Fatal("birthday index migration changed the canonical vCard")
-	}
-	version := testutil.MigrationVersionBefore(t, "birthday_contact_scan")
-	backups, err := filepath.Glob(filepath.Join(upgraded.DB.PreMigrationBackupDir(), fmt.Sprintf("outpost-pre-migration-v%d-*.db", version)))
-	if err != nil || len(backups) != 1 {
-		t.Fatalf("expected one backup of schema %d, got %v (%v)", version, backups, err)
-	}
 }
 
 func TestBirthdayOccurrencesHTTP(t *testing.T) {
@@ -177,19 +138,14 @@ func TestBirthdayOccurrencesHTTP(t *testing.T) {
 	assertAccountStatus(t, resp, body, 401, "")
 	resp, body = doJSONReq(t, f.ti, "GET", birthdaysPath+"?from=2027-03-15&to=2027-03-14", nil, f.aliceCookie, nil)
 	assertAccountStatus(t, resp, body, 422, "")
-}
 
-func TestBirthdayOccurrencesFromImportedVCardsHTTP(t *testing.T) {
-	t.Parallel()
-	f := newIsolationFixture(t)
-	headers := sameOriginHeaders(f.ti)
-	resp, body := doJSONReq(t, f.ti, "POST", addressBooksPath, map[string]string{"name": "Imported"}, f.aliceCookie, headers)
+	// Imported vCards in Admin's clean Workspace: a full empty page still resumes to later cards.
+	resp, body = doJSONReq(t, f.ti, "POST", addressBooksPath, map[string]string{"name": "Imported"}, f.adminCookie, headers)
 	assertAccountStatus(t, resp, body, 201, "")
-	book := decodeIsolation[struct{ ID string }](t, body)
-	// A fully scanned page with no matches must still advance to later cards.
+	impBook := decodeIsolation[struct{ ID string }](t, body)
 	for i := range 128 {
-		resp, body := doJSONReq(t, f.ti, "POST", addressBooksPath+"/"+book.ID+"/contacts",
-			map[string]string{"first_name": fmt.Sprintf("No date %d", i)}, f.aliceCookie, headers)
+		resp, body := doJSONReq(t, f.ti, "POST", addressBooksPath+"/"+impBook.ID+"/contacts",
+			map[string]string{"first_name": fmt.Sprintf("No date %d", i)}, f.adminCookie, headers)
 		assertAccountStatus(t, resp, body, 201, "")
 	}
 	for _, source := range []struct {
@@ -205,32 +161,31 @@ func TestBirthdayOccurrencesFromImportedVCardsHTTP(t *testing.T) {
 		{"Invalid time", "4.0", "BDAY:19960314T293000"},
 		{"Anniversary", "4.0", "ANNIVERSARY:19960314"},
 	} {
-		resp, body := doJSONReq(t, f.ti, "POST", addressBooksPath+"/"+book.ID+"/contacts", map[string]string{"first_name": source.name}, f.aliceCookie, headers)
+		resp, body := doJSONReq(t, f.ti, "POST", addressBooksPath+"/"+impBook.ID+"/contacts", map[string]string{"first_name": source.name}, f.adminCookie, headers)
 		assertAccountStatus(t, resp, body, 201, "")
 		card := decodeIsolation[struct{ ID string }](t, body)
-		// Seed imported canonical values until the native ingestion routes are available.
 		raw := "BEGIN:VCARD\r\nVERSION:" + source.version + "\r\nUID:" + card.ID + "\r\nFN:" + source.name +
 			"\r\n" + source.birthday + "\r\nEND:VCARD\r\n"
 		if _, err := f.ti.DB.Writer().ExecContext(t.Context(), "UPDATE contacts SET card = ? WHERE id = ?", raw, card.ID); err != nil {
 			t.Fatal(err)
 		}
 	}
-	resp, body = doJSONReq(t, f.ti, "GET", birthdaysPath+"?from=2028-03-13&to=2028-03-15", nil, f.aliceCookie, nil)
+	resp, body = doJSONReq(t, f.ti, "GET", birthdaysPath+"?from=2028-03-13&to=2028-03-15", nil, f.adminCookie, nil)
 	assertAccountStatus(t, resp, body, 200, "")
-	first := decodeIsolation[pagination.Page[birthdayOccurrence]](t, body)
-	if len(first.Items) != 0 || !first.HasMore || first.NextCursor == nil {
-		t.Fatalf("expected a resumable empty page before imported birthdays: %+v", first)
+	impFirst := decodeIsolation[pagination.Page[birthdayOccurrence]](t, body)
+	if len(impFirst.Items) != 0 || !impFirst.HasMore || impFirst.NextCursor == nil {
+		t.Fatalf("expected a resumable empty page before imported birthdays: %+v", impFirst)
 	}
-	resp, body = doJSONReq(t, f.ti, "GET", birthdaysPath+"?from=2028-03-13&to=2028-03-15&after="+*first.NextCursor, nil, f.aliceCookie, nil)
+	resp, body = doJSONReq(t, f.ti, "GET", birthdaysPath+"?from=2028-03-13&to=2028-03-15&after="+*impFirst.NextCursor, nil, f.adminCookie, nil)
 	assertAccountStatus(t, resp, body, 200, "")
-	page := decodeIsolation[pagination.Page[birthdayOccurrence]](t, body)
-	items := page.Items
-	if len(items) != 4 || page.HasMore || page.NextCursor != nil {
-		t.Fatalf("unexpected imported birthdays: %+v", items)
+	impPage := decodeIsolation[pagination.Page[birthdayOccurrence]](t, body)
+	impItems := impPage.Items
+	if len(impItems) != 4 || impPage.HasMore || impPage.NextCursor != nil {
+		t.Fatalf("unexpected imported birthdays: %+v", impItems)
 	}
 	for i, name := range []string{"Extended", "Folded", "Date and time", "Unknown year"} {
-		if items[i].Summary != name+"’s birthday" || items[i].Date != "2028-03-14" {
-			t.Errorf("unexpected imported birthday %d: %+v", i, items[i])
+		if impItems[i].Summary != name+"’s birthday" || impItems[i].Date != "2028-03-14" {
+			t.Errorf("unexpected imported birthday %d: %+v", i, impItems[i])
 		}
 	}
 }

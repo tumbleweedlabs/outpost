@@ -20,7 +20,7 @@ import (
 
 func TestDriveSearchMetadataMatchingFiltersSortingPaginationAndHighlights(t *testing.T) {
 	t.Parallel()
-	f := newDriveFixture(t)
+	f := newSingleUserDriveFixture(t)
 	createOrdinaryDriveFolders(t, f)
 	root := f.TI.WorkspaceStoragePath(t, f.Alice.WorkspaceID)
 

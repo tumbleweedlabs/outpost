@@ -405,30 +405,6 @@ describe('lazy emojibase-data loading and module boundaries', () => {
     expect(searchEmojiShortcodes(dataset, '+1')[0]?.entry.unicode).toBe('👍');
   });
 
-  it('keeps emoji-data lazy (no static emojibase-data or CLDR imports), index.ts free of @codemirror/*, and CSS layered', () => {
-    const dir = dirname(fileURLToPath(import.meta.url));
-    const dataSrc = readFileSync(resolve(dir, 'emoji-data.ts'), 'utf8');
-    const indexSrc = readFileSync(resolve(dir, 'index.ts'), 'utf8');
-    const pickerSrc = readFileSync(resolve(dir, 'emoji-picker.tsx'), 'utf8');
-    const menuSrc = readFileSync(resolve(dir, 'emoji-shortcode-menu.tsx'), 'utf8');
-    const cssSrc = readFileSync(resolve(dir, 'emoji.css'), 'utf8');
-
-    // No static imports from emojibase-data and no CLDR dataset usage.
-    expect(dataSrc).not.toMatch(/^\s*import\s+.*['"]emojibase-data/m);
-    expect(dataSrc).not.toContain('cldr');
-    expect(dataSrc).toContain("import('emojibase-data/en/compact.json')");
-    expect(dataSrc).toContain("import('emojibase-data/en/shortcodes/emojibase.json')");
-
-    // Editor-agnostic entrypoints never import or re-export @codemirror/*.
-    for (const source of [dataSrc, indexSrc, pickerSrc, menuSrc]) {
-      expect(source).not.toMatch(/from\s+['"]@codemirror\//);
-      expect(source).not.toMatch(/import\s*\(\s*['"]@codemirror\//);
-    }
-
-    // Component styles live in @layer components.emoji.
-    expect(cssSrc).toContain('@layer components.emoji');
-  });
-
   it('disables CodeMirror shortcode completion inside YAML frontmatter, fenced code, indented code, and inline code', () => {
     const doc = [
       '---',

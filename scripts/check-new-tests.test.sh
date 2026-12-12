@@ -102,22 +102,31 @@ EOF
     git checkout -q -b branch
 }
 
+pids=()
+names=()
+
 run() {
-    current=$1
-    local status
-    printf '... %s\n' "$current"
-    # Outside a condition, so errexit stays active inside the test.
-    set +e
+    local name=$1
+    names+=("$name")
     (
         set -e
-        "$current"
-    )
-    status=$?
-    set -e
-    if ((status != 0)); then
-        printf 'FAIL %s\n' "$current" >&2
-        failures=$((failures + 1))
-    fi
+        current=$name
+        "$name"
+    ) >"$scratch/$name.log" 2>&1 &
+    pids+=($!)
+}
+
+wait_all() {
+    local i status
+    for i in "${!pids[@]}"; do
+        status=0
+        wait "${pids[$i]}" || status=$?
+        if ((status != 0)); then
+            printf 'FAIL %s\n' "${names[$i]}" >&2
+            cat "$scratch/${names[$i]}.log" >&2
+            failures=$((failures + 1))
+        fi
+    done
 }
 
 test_nothing_changed() {
@@ -348,6 +357,7 @@ run test_reruns_changed_e2e_under_load
 run test_under_load_runs_command_and_stops
 run test_reports_test_that_cannot_run_here
 run test_unknown_ref
+wait_all
 
 if ((failures > 0)); then
     printf '%d check-new-tests test(s) failed\n' "$failures" >&2

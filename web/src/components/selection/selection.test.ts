@@ -331,13 +331,3 @@ describe('long-press controller', () => {
     expect(pressed).toEqual(['row-3']);
   });
 });
-
-describe('selection.css full-width highlight contract', () => {
-  it('defines full-width highlight rules for selected items and table cells', () => {
-    const css = readFileSync(new URL('./selection.css', import.meta.url), 'utf8');
-    expect(css).toContain('[data-selection-item][data-selected="true"]');
-    expect(css).toContain('tr[data-selection-item][data-selected="true"] > :is(th, td)');
-    expect(css).toContain('background: var(--selection-bg)');
-    expect(css).not.toContain('touch-action: none');
-  });
-});

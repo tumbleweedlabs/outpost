@@ -197,7 +197,7 @@ func TestMailLocalCopyPrefetchAndOnDemandHTTP(t *testing.T) {
 	olderRaw := localCopyRawWithAttachment(t, "Older trail notes", localCopyOld)
 	uidOlder := deliverRaw(t, fakeAcct, "INBOX", olderRaw, localCopyOld)
 
-	f := newIsolationFixture(t, testutil.WithProviderNetwork(fake.ProviderNetwork(true, "imap.example.test")))
+	f := newSingleUserFixture(t, testutil.WithProviderNetwork(fake.ProviderNetwork(true, "imap.example.test")))
 	stream := openMailSSE(t, f, f.aliceCookie)
 	acct := createLocalCopyAccount(t, f)
 	if acct.LocalCopyWindow != mail.LocalCopyWindow90Days {
@@ -337,7 +337,7 @@ func TestMailLocalCopyEvictionHTTP(t *testing.T) {
 	}
 
 	// Room for two of the bodies, not three.
-	f := newIsolationFixture(t,
+	f := newSingleUserFixture(t,
 		testutil.WithProviderNetwork(fake.ProviderNetwork(true, "imap.example.test")),
 		testutil.WithEnv(map[string]string{"OUTPOST_MAIL_CACHE_LIMIT_BYTES": strconv.Itoa(bodyBytes * 5 / 2)}),
 	)
@@ -430,7 +430,7 @@ func TestMailLocalCopyWindowChangeHTTP(t *testing.T) {
 	sixWeeks := time.Date(2026, 10, 1, 9, 0, 0, 0, time.UTC)
 	uid := deliverRaw(t, fakeAcct, "INBOX", localCopyRawWithAttachment(t, "October notes", sixWeeks), sixWeeks)
 
-	f := newIsolationFixture(t, testutil.WithProviderNetwork(fake.ProviderNetwork(true, "imap.example.test")))
+	f := newSingleUserFixture(t, testutil.WithProviderNetwork(fake.ProviderNetwork(true, "imap.example.test")))
 	stream := openMailSSE(t, f, f.aliceCookie)
 	acct := createLocalCopyAccount(t, f)
 

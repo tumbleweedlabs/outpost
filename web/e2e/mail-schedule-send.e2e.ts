@@ -1,5 +1,7 @@
 import { addRecipient, connectSendingAccount, expect, setPreferences, test } from './instance';
 
+test.use({ preSeedAdmin: true });
+
 /** A datetime-local value N days from now at 10:30 local time. */
 function daysFromNow(days: number): string {
   const at = new Date(Date.now() + days * 24 * 3_600_000);

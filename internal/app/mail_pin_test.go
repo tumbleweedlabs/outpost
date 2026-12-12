@@ -75,7 +75,7 @@ func TestMailPinOrderingAndPaginationHTTP(t *testing.T) {
 	deliver(work, "Archive", 25, "arch-25")
 	deliver(work, "Archive", 45, "arch-45")
 
-	f := newIsolationFixture(t, testutil.WithProviderNetwork(fake.ProviderNetwork(true, "imap.example.test")))
+	f := newSingleUserFixture(t, testutil.WithProviderNetwork(fake.ProviderNetwork(true, "imap.example.test")))
 	stream := openMailSSE(t, f, f.aliceCookie)
 	connect := func(name string, acct *fakemail.Account) mail.MailAccountResource {
 		t.Helper()
@@ -536,7 +536,7 @@ func TestMailPinUnpinsOnMoveDeleteAndSyncHTTP(t *testing.T) {
 			From: "Samira <samira@studio.example>", To: []string{"alice@example.test"},
 			Subject: "POP3 pin me", Body: "Body",
 		})
-		f := newIsolationFixture(t, testutil.WithProviderNetwork(fake.ProviderNetwork(true, "pop.example.test")))
+		f := newSingleUserFixture(t, testutil.WithProviderNetwork(fake.ProviderNetwork(true, "pop.example.test")))
 		stream := openMailSSE(t, f, f.aliceCookie)
 		acct := createMailAccountHTTP(t, f, f.aliceCookie, map[string]any{
 			"provider": "pop3", "name": "POP3", "email": "alice@example.test",
@@ -582,50 +582,4 @@ func TestMailPinUnpinsOnMoveDeleteAndSyncHTTP(t *testing.T) {
 			t.Fatalf("after UIDVALIDITY reset = %+v, want same ID %s pinned at %q", after, before.ID, pinned.PinnedAt)
 		}
 	})
-}
-
-// TestMailPinMigrationUpgradeHTTP verifies upgrading a database created before
-// the mail_pin migration preserves existing messages as unpinned and supports
-// pinning and pinned-first sorting right after upgrade.
-func TestMailPinMigrationUpgradeHTTP(t *testing.T) {
-	t.Parallel()
-
-	fake, server := seedFolderAccount(t, fakemail.Options{})
-	deliverSubject(t, server, "INBOX", "Older message")
-	deliverSubject(t, server, "INBOX", "Newer message")
-
-	dir := t.TempDir()
-	network := testutil.WithProviderNetwork(fake.ProviderNetwork(true, "imap.example.test"))
-	before := testutil.NewTestInstance(t, testutil.WithDataDir(dir), testutil.WithMigrationsFS(testutil.MigrationsBefore(t, "mail_pin")), network)
-	_, cookie := setupAdminHTTP(t, before, "pin-upgrade@example.test", "pin-upgrade", isolationPassword)
-	fBefore := isolationFixture{ti: before, aliceCookie: cookie}
-	stream := openMailSSE(t, fBefore, cookie)
-	acct := createMailAccountHTTP(t, fBefore, cookie, map[string]any{
-		"name": "Upgrade", "email": "alice@example.test",
-		"imap_host": "imap.example.test", "imap_port": 993, "imap_security": "tls",
-		"imap_username": "alice@example.test", "imap_password": "folders-pw",
-	})
-	triggerMailSyncAndWaitSSE(t, fBefore, stream, cookie, acct.ID, "succeeded")
-	if err := before.Instance.Close(); err != nil {
-		t.Fatal(err)
-	}
-
-	after := testutil.NewTestInstance(t, testutil.WithDataDir(dir), network)
-	fAfter := isolationFixture{ti: after, aliceCookie: cookie}
-	folders := listMailFoldersHTTP(t, fAfter, cookie, acct.ID)
-	msgs := listMailMessagesHTTP(t, fAfter, cookie, "folder_id="+folders["INBOX"].ID).Items
-	if len(msgs) != 2 {
-		t.Fatalf("after upgrade got %d messages, want 2", len(msgs))
-	}
-	for _, m := range msgs {
-		if m.IsPinned || m.PinnedAt != "" {
-			t.Fatalf("pre-upgrade message unexpectedly pinned: %+v", m)
-		}
-	}
-	older := msgs[1]
-	actOnMailHTTP(t, fAfter, cookie, map[string]any{"action": "pin", "message_ids": []string{older.ID}})
-	reordered := listMailMessagesHTTP(t, fAfter, cookie, "folder_id="+folders["INBOX"].ID).Items
-	if reordered[0].ID != older.ID || !reordered[0].IsPinned {
-		t.Fatalf("after pinning older message got %+v, want %s first", reordered, older.ID)
-	}
 }

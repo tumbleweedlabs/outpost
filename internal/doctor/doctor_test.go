@@ -32,6 +32,7 @@ import (
 	"github.com/tumbleweedlabs/outpost/internal/config"
 	"github.com/tumbleweedlabs/outpost/internal/crypto"
 	"github.com/tumbleweedlabs/outpost/internal/db"
+	"github.com/tumbleweedlabs/outpost/internal/db/dbtest"
 	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
 
 	"github.com/tumbleweedlabs/outpost/internal/doctor"
@@ -83,12 +84,9 @@ func newHealthyFixture(t *testing.T) healthyFixture {
 		t.Fatal(err)
 	}
 
+	dbtest.SeedMigratedDB(t, dataDir)
 	store, err := db.Open(ctx, db.OpenOptions{DataDir: dataDir, Clock: clock.NewFake(now)})
 	if err != nil {
-		t.Fatal(err)
-	}
-	if err := store.Migrate(ctx); err != nil {
-		_ = store.Close()
 		t.Fatal(err)
 	}
 	ring, err := crypto.LoadKeyRingWithAutoGenerate("", keyFile, dataDir, false)
