@@ -48,8 +48,11 @@ func TestBirthdayScanIndexForwardUpgradeHTTP(t *testing.T) {
 	}
 	resp, body = doJSONReq(t, upgraded, http.MethodGet, contactsPath+"/"+contact.ID+"/vcard", nil, cookie, nil)
 	assertAccountStatus(t, resp, body, 200, "")
-	if decodeIsolation[struct{ VCard string }](t, body).VCard != original {
-		t.Fatal("birthday index migration changed the canonical vCard")
+	// The one-time CardDAV UID startup repair strips legacy "urn:uuid:" from the
+	// local person card's UID line while keeping every other vCard line verbatim.
+	wantCard := strings.Replace(original, "UID:urn:uuid:", "UID:", 1)
+	if got := decodeIsolation[struct{ VCard string }](t, body).VCard; got != wantCard {
+		t.Fatalf("birthday index migration changed the canonical vCard beyond bare UID repair:\ngot:\n%q\nwant:\n%q", got, wantCard)
 	}
 	version := testutil.MigrationVersionBefore(t, "birthday_contact_scan")
 	backups, err := filepath.Glob(filepath.Join(upgraded.DB.PreMigrationBackupDir(), fmt.Sprintf("outpost-pre-migration-v%d-*.db", version)))

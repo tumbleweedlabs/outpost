@@ -141,3 +141,16 @@ DELETE FROM contacts WHERE workspace_id = ? AND id = ?;
 -- name: MoveContact :one
 UPDATE contacts SET address_book_id = ?, version = version + 1
 WHERE workspace_id = ? AND id = ? RETURNING *;
+
+-- name: ListLocalAddressBooksForRepair :many
+SELECT id, workspace_id FROM address_books
+WHERE sync_connection_id IS NULL
+ORDER BY id;
+
+-- name: ListAddressBookContactsPage :many
+SELECT * FROM contacts
+WHERE workspace_id = sqlc.arg(workspace_id)
+  AND address_book_id = sqlc.arg(address_book_id)
+  AND id > sqlc.arg(after_id)
+ORDER BY id
+LIMIT sqlc.arg(page_limit);

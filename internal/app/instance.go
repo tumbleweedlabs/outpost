@@ -398,6 +398,7 @@ func (i *Instance) Start(ctx context.Context) error {
 	if err := syncConnSvc.RegisterJobs(jobsMgr); err != nil {
 		return i.closeOnStartErr(fmt.Errorf("app: register Sync Connections jobs: %w", err))
 	}
+	i.runCardDAVUIDStartupRepair(ctx, store, contactsSvc, syncConnSvc)
 
 	davHandler, err := i.startDAV(store, authSvc, calendarSvc, contactsSvc, tasksSvc, settingsSvc)
 	if err != nil {

@@ -189,7 +189,7 @@ func (s *Service) CreateAddressBookTx(ctx context.Context, q *sqlcgen.Queries, o
 		return sqlcgen.AddressBook{}, err
 	}
 	name := rawName
-	if !origin.AllowsReadOnlyAddressBook() {
+	if origin.Kind() != OriginKindProviderMirror {
 		name = strings.TrimSpace(rawName)
 		if name == "" {
 			return sqlcgen.AddressBook{}, httpx.NewProblem(422, "invalid_address_book_name", "Enter an Address Book name")
@@ -242,7 +242,7 @@ func (s *Service) RenameAddressBookTx(ctx context.Context, q *sqlcgen.Queries, o
 	}
 	var row sqlcgen.AddressBook
 	var err error
-	if origin.AllowsReadOnlyAddressBook() {
+	if origin.Kind() == OriginKindProviderMirror {
 		row, err = GetAddressBookTx(ctx, q, workspaceID, bookID)
 	} else {
 		row, err = localAddressBookForEditTx(ctx, q, workspaceID, bookID)
@@ -285,7 +285,7 @@ func (s *Service) DeleteAddressBookTx(ctx context.Context, q *sqlcgen.Queries, o
 	if err := origin.Validate(); err != nil {
 		return err
 	}
-	if !origin.AllowsReadOnlyAddressBook() {
+	if origin.Kind() != OriginKindProviderMirror {
 		if _, err := localAddressBookForEditTx(ctx, q, workspaceID, bookID); err != nil {
 			return err
 		}
@@ -329,7 +329,7 @@ func (s *Service) SetAddressBookDAVExposedTx(ctx context.Context, q *sqlcgen.Que
 	if err := origin.Validate(); err != nil {
 		return sqlcgen.AddressBook{}, err
 	}
-	if !origin.AllowsReadOnlyAddressBook() {
+	if origin.Kind() != OriginKindProviderMirror {
 		if _, err := GetAddressBookTx(ctx, q, workspaceID, bookID); err != nil {
 			return sqlcgen.AddressBook{}, err
 		}
@@ -360,7 +360,7 @@ func (s *Service) SetAddressBookReadOnlyTx(ctx context.Context, q *sqlcgen.Queri
 	if err := origin.Validate(); err != nil {
 		return err
 	}
-	if !origin.AllowsReadOnlyAddressBook() {
+	if origin.Kind() != OriginKindProviderMirror {
 		return ErrInvalidOrigin
 	}
 	book, err := q.SetAddressBookReadOnly(ctx, sqlcgen.SetAddressBookReadOnlyParams{
@@ -383,7 +383,7 @@ func (s *Service) DetachSyncedAddressBookTx(ctx context.Context, q *sqlcgen.Quer
 	if err := origin.Validate(); err != nil {
 		return err
 	}
-	if !origin.AllowsReadOnlyAddressBook() {
+	if origin.Kind() != OriginKindProviderMirror {
 		return ErrInvalidOrigin
 	}
 	if err := q.DetachSyncedAddressBook(ctx, sqlcgen.DetachSyncedAddressBookParams{

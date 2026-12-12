@@ -248,6 +248,59 @@ func (q *Queries) InsertContactGroupMember(ctx context.Context, arg InsertContac
 	return err
 }
 
+const listAddressBookContactGroupsPage = `-- name: ListAddressBookContactGroupsPage :many
+SELECT id, workspace_id, address_book_id, uid, name, card, version, dav_name FROM contact_groups
+WHERE workspace_id = ?1
+  AND address_book_id = ?2
+  AND id > ?3
+ORDER BY id
+LIMIT ?4
+`
+
+type ListAddressBookContactGroupsPageParams struct {
+	WorkspaceID   string `json:"workspace_id"`
+	AddressBookID string `json:"address_book_id"`
+	AfterID       string `json:"after_id"`
+	PageLimit     int64  `json:"page_limit"`
+}
+
+func (q *Queries) ListAddressBookContactGroupsPage(ctx context.Context, arg ListAddressBookContactGroupsPageParams) ([]ContactGroup, error) {
+	rows, err := q.db.QueryContext(ctx, listAddressBookContactGroupsPage,
+		arg.WorkspaceID,
+		arg.AddressBookID,
+		arg.AfterID,
+		arg.PageLimit,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ContactGroup{}
+	for rows.Next() {
+		var i ContactGroup
+		if err := rows.Scan(
+			&i.ID,
+			&i.WorkspaceID,
+			&i.AddressBookID,
+			&i.Uid,
+			&i.Name,
+			&i.Card,
+			&i.Version,
+			&i.DavName,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listContactGroups = `-- name: ListContactGroups :many
 SELECT g.id, g.address_book_id, g.name, g.version, (
     SELECT count(*) FROM contact_group_members m

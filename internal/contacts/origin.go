@@ -41,6 +41,13 @@ const (
 	// provider's raw vCard version, and leaves group card rewriting to the
 	// provider's own group updates.
 	OriginKindProviderMirror
+
+	// OriginKindRepair is an idempotent internal startup or migration repair
+	// pass (such as rewriting legacy CardDAV UIDs and Apple group member
+	// references). It never enqueues outbound provider pushes, allows read-only
+	// synced Address Books, never trashes on delete, and leaves group card
+	// updates to the repair pass itself.
+	OriginKindRepair
 )
 
 // Origin describes why a Contacts write is happening and governs write side
@@ -79,6 +86,12 @@ func OriginProviderMirror() Origin {
 	return Origin{kind: OriginKindProviderMirror}
 }
 
+// OriginRepair builds the write Origin for an idempotent internal startup or
+// data repair pass.
+func OriginRepair() Origin {
+	return Origin{kind: OriginKindRepair}
+}
+
 // Kind returns the Origin's kind (or 0 for an invalid zero Origin).
 func (o Origin) Kind() OriginKind {
 	return o.kind
@@ -97,7 +110,7 @@ func (o Origin) Validate() error {
 			return ErrInvalidOrigin
 		}
 		return nil
-	case OriginKindDAV, OriginKindImport, OriginKindProviderMirror:
+	case OriginKindDAV, OriginKindImport, OriginKindProviderMirror, OriginKindRepair:
 		return nil
 	default:
 		return ErrInvalidOrigin
@@ -117,18 +130,17 @@ func (o Origin) PushesToProvider() bool {
 }
 
 // AllowsReadOnlyAddressBook reports whether this Origin may write to an
-// Address Book marked read_only or manage a synced Address Book's metadata
-// and lifecycle directly.
+// Address Book marked read_only or manage a synced Address Book directly.
 func (o Origin) AllowsReadOnlyAddressBook() bool {
-	return o.kind == OriginKindProviderMirror
+	return o.kind == OriginKindProviderMirror || o.kind == OriginKindRepair
 }
 
 // UpdatesGroupMembershipsOnDelete reports whether deleting a Contact with this
 // Origin also rewrites Contact Groups in the same Address Book to drop the
-// deleted Contact's UID. Provider mirrors leave group cards as the provider
-// sends them.
+// deleted Contact's UID. Provider mirrors and startup repairs leave group cards
+// to their own explicit updates.
 func (o Origin) UpdatesGroupMembershipsOnDelete() bool {
-	return o.kind != OriginKindProviderMirror
+	return o.kind != OriginKindProviderMirror && o.kind != OriginKindRepair
 }
 
 // TrashesOnDelete reports whether deleting a Contact with this Origin moves it
