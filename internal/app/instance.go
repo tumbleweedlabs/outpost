@@ -67,7 +67,7 @@ func DefaultArgon2Params() Argon2Params {
 // TestArgon2Params returns fast Argon2id parameters for automated tests.
 func TestArgon2Params() Argon2Params {
 	return Argon2Params{
-		Memory:      8 * 1024,
+		Memory:      64,
 		Iterations:  1,
 		Parallelism: 1,
 		SaltLength:  16,

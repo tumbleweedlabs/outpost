@@ -11,7 +11,7 @@ import (
 
 func TestNoteAttachmentPaths(t *testing.T) {
 	t.Parallel()
-	f := newDriveFixture(t)
+	f := newSingleUserDriveFixture(t)
 	notes := defaultNoteFolder(t, f.TI, f.AliceCookie)
 	nested := driveCreateFolder(t, f, notes.ID, "Projects", nil)
 	attachments := driveCreateFolder(t, f, notes.ID, "attachments", nil)

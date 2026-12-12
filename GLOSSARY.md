@@ -176,7 +176,7 @@ The read-only calendar in the Calendar sidebar that shows every open Task and Su
 _Avoid_: Task overlay, due-date calendar, task layer
 
 **Spec Branch**:
-The shared git branch (`spec/<issue>-<slug>`) that every ticket of one spec is merged into as it finishes, and that lands on `master` as a single PR. The spec issue names it on its `Branch:` line.
+The shared git branch (`spec/<issue>-<slug>`) that every ticket of one spec is merged into as it finishes, and that lands on `main` as a single PR. The spec issue names it on its `Branch:` line.
 _Avoid_: Integration branch, feature branch, dev branch
 
 **Critic Review**:

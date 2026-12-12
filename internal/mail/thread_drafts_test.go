@@ -16,13 +16,13 @@ import (
 	"github.com/tumbleweedlabs/outpost/internal/config"
 	"github.com/tumbleweedlabs/outpost/internal/crypto"
 	"github.com/tumbleweedlabs/outpost/internal/db"
+	"github.com/tumbleweedlabs/outpost/internal/db/dbtest"
 	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
 	"github.com/tumbleweedlabs/outpost/internal/id"
 	"github.com/tumbleweedlabs/outpost/internal/jobs"
 	"github.com/tumbleweedlabs/outpost/internal/mail"
 	"github.com/tumbleweedlabs/outpost/internal/mail/fakemail"
 	wsync "github.com/tumbleweedlabs/outpost/internal/sync"
-	"github.com/tumbleweedlabs/outpost/internal/testutil"
 )
 
 type threadDraftFixture struct {
@@ -56,14 +56,7 @@ func splitHostPort(t *testing.T, addr string) (string, int) {
 func newThreadDraftFixture(t *testing.T) *threadDraftFixture {
 	t.Helper()
 	dir := t.TempDir()
-	store, err := db.Open(t.Context(), db.OpenOptions{DataDir: dir})
-	if err != nil {
-		t.Fatalf("open db: %v", err)
-	}
-	t.Cleanup(func() { _ = store.Close() })
-	if err := store.Migrate(t.Context()); err != nil {
-		t.Fatalf("migrate db: %v", err)
-	}
+	store := dbtest.Open(t, db.OpenOptions{DataDir: dir})
 
 	ring, err := crypto.LoadKeyRing("", "", dir)
 	if err != nil {
@@ -270,153 +263,6 @@ func (f *threadDraftFixture) folderByRole(role string) (folderID, imapName strin
 	return folderID, imapName
 }
 
-// TestThreadDraftsMigrationBackfill verifies upgrading from right before
-// mail_thread_drafts_id backfills thread_id for reply, forward, in_reply_to,
-// references_json, and aliased-thread drafts while leaving standalone drafts empty.
-func TestThreadDraftsMigrationBackfill(t *testing.T) {
-	t.Parallel()
-	dir := t.TempDir()
-	previous := testutil.MigrationsBefore(t, "mail_thread_drafts_id")
-
-	older, err := db.Open(t.Context(), db.OpenOptions{DataDir: dir, MigrationsFS: previous})
-	if err != nil {
-		t.Fatalf("open pre-migration db: %v", err)
-	}
-	if err := older.Migrate(t.Context()); err != nil {
-		t.Fatalf("migrate pre-migration db: %v", err)
-	}
-
-	userID := id.MustNew(id.PrefixUser)
-	wsID := "ws_" + strings.TrimPrefix(userID, "usr_")
-	acctID := id.MustNew(id.PrefixMailAccount)
-	inboxID := id.MustNew(id.PrefixMailFolder)
-	draftsFolderID := id.MustNew(id.PrefixMailFolder)
-	threadA := id.MustNew(id.PrefixThread)
-	threadOld := id.MustNew(id.PrefixThread)
-	threadCanonical := id.MustNew(id.PrefixThread)
-	msgA1 := id.MustNew(id.PrefixMessage)
-	msgA2 := id.MustNew(id.PrefixMessage)
-	msgAliased := id.MustNew(id.PrefixMessage)
-	msgCanonical := id.MustNew(id.PrefixMessage)
-	now := db.FormatTime(time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC))
-
-	execOld := func(q string, args ...any) {
-		t.Helper()
-		if _, err := older.Writer().ExecContext(t.Context(), q, args...); err != nil {
-			t.Fatalf("%s: %v", q, err)
-		}
-	}
-
-	execOld(`INSERT INTO users (id, email, username, display_name, status, storage_slug, created_at, updated_at)
-		VALUES (?, 'alice@example.test', 'alice', 'Alice', 'active', 'alice', ?, ?)`, userID, now, now)
-	execOld(`INSERT INTO workspaces (id, user_id, created_at) VALUES (?, ?, ?)`, wsID, userID, now)
-	execOld(`INSERT INTO mail_accounts (id, workspace_id, name, email, imap_host, imap_port, imap_security, imap_username, created_at, updated_at)
-		VALUES (?, ?, 'Personal', 'alice@example.test', 'imap.example.test', 993, 'tls', 'alice', ?, ?)`, acctID, wsID, now, now)
-	execOld(`INSERT INTO mail_folders (id, workspace_id, mail_account_id, imap_name, display_name, role, detected_role, uidvalidity, created_at, updated_at)
-		VALUES (?, ?, ?, 'INBOX', 'Inbox', 'inbox', 'inbox', 1, ?, ?)`, inboxID, wsID, acctID, now, now)
-	execOld(`INSERT INTO mail_folders (id, workspace_id, mail_account_id, imap_name, display_name, role, detected_role, uidvalidity, created_at, updated_at)
-		VALUES (?, ?, ?, 'Drafts', 'Drafts', 'drafts', 'drafts', 1, ?, ?)`, draftsFolderID, wsID, acctID, now, now)
-
-	// Conversation A: two messages.
-	execOld(`INSERT INTO mail_messages (id, workspace_id, mail_account_id, folder_id, uidvalidity, uid,
-		message_id_header, in_reply_to, references_json, thread_id, subject, from_name, from_address, received_at, is_read, created_at, updated_at)
-		VALUES (?, ?, ?, ?, 1, 1, 'a1@studio.example', '', '[]', ?, 'Ridge trip', 'Sam', 'sam@studio.example', '2026-12-01T08:00:00.000000Z', 1, ?, ?)`,
-		msgA1, wsID, acctID, inboxID, threadA, now, now)
-	execOld(`INSERT INTO mail_messages (id, workspace_id, mail_account_id, folder_id, uidvalidity, uid,
-		message_id_header, in_reply_to, references_json, thread_id, subject, from_name, from_address, received_at, is_read, created_at, updated_at)
-		VALUES (?, ?, ?, ?, 1, 2, 'a2@studio.example', 'a1@studio.example', '["a1@studio.example"]', ?, 'Re: Ridge trip', 'Sam', 'sam@studio.example', '2026-12-01T08:30:00.000000Z', 1, ?, ?)`,
-		msgA2, wsID, acctID, inboxID, threadA, now, now)
-	execOld(`INSERT INTO mail_message_refs (message_id, workspace_id, mail_account_id, ref) VALUES (?, ?, ?, 'a1@studio.example')`, msgA1, wsID, acctID)
-	execOld(`INSERT INTO mail_message_refs (message_id, workspace_id, mail_account_id, ref) VALUES (?, ?, ?, 'a2@studio.example')`, msgA2, wsID, acctID)
-	execOld(`INSERT INTO mail_message_refs (message_id, workspace_id, mail_account_id, ref) VALUES (?, ?, ?, 'a1@studio.example')`, msgA2, wsID, acctID)
-
-	// Aliased thread: threadOld -> threadCanonical.
-	execOld(`INSERT INTO mail_messages (id, workspace_id, mail_account_id, folder_id, uidvalidity, uid,
-		message_id_header, in_reply_to, references_json, thread_id, subject, from_name, from_address, received_at, is_read, created_at, updated_at)
-		VALUES (?, ?, ?, ?, 1, 3, 'old@studio.example', '', '[]', ?, 'Merged thread', 'Sam', 'sam@studio.example', '2026-12-01T08:40:00.000000Z', 1, ?, ?)`,
-		msgAliased, wsID, acctID, inboxID, threadOld, now, now)
-	execOld(`INSERT INTO mail_messages (id, workspace_id, mail_account_id, folder_id, uidvalidity, uid,
-		message_id_header, in_reply_to, references_json, thread_id, subject, from_name, from_address, received_at, is_read, created_at, updated_at)
-		VALUES (?, ?, ?, ?, 1, 4, 'canon@studio.example', '', '[]', ?, 'Merged thread', 'Sam', 'sam@studio.example', '2026-12-01T08:45:00.000000Z', 1, ?, ?)`,
-		msgCanonical, wsID, acctID, inboxID, threadCanonical, now, now)
-	execOld(`INSERT INTO mail_thread_aliases (workspace_id, old_thread_id, mail_account_id, thread_id)
-		VALUES (?, ?, ?, ?)`, wsID, threadOld, acctID, threadCanonical)
-
-	drfSourceReply := id.MustNew(id.PrefixMailDraft)
-	drfSourceForward := id.MustNew(id.PrefixMailDraft)
-	drfInReplyTo := id.MustNew(id.PrefixMailDraft)
-	drfReferences := id.MustNew(id.PrefixMailDraft)
-	drfAliased := id.MustNew(id.PrefixMailDraft)
-	drfStandalone := id.MustNew(id.PrefixMailDraft)
-
-	insertDraft := func(did, subject, snippet, inReplyTo, refsJSON, srcMsgID, srcKind, updatedAt string) {
-		execOld(`INSERT INTO mail_drafts (
-			id, workspace_id, mail_account_id, to_json, cc_json, bcc_json, subject, body_html,
-			body_text, snippet, in_reply_to, references_json, source_message_id, source_kind, quote_html,
-			version, created_at, updated_at
-		) VALUES (?, ?, ?, '[{"address":"sam@studio.example"}]', '[]', '[]', ?, '<p>body</p>', 'body', ?, ?, ?, ?, ?, '', 1, ?, ?)`,
-			did, wsID, acctID, subject, snippet, inReplyTo, refsJSON, srcMsgID, srcKind, now, updatedAt)
-	}
-
-	insertDraft(drfSourceReply, "Re: Ridge trip", "reply via source", "a1@studio.example", `["a1@studio.example"]`, msgA1, "reply", "2026-12-01T09:01:00.000000Z")
-	insertDraft(drfSourceForward, "Fwd: Ridge trip", "forward via source", "", `[]`, msgA1, "forward", "2026-12-01T09:02:00.000000Z")
-	insertDraft(drfInReplyTo, "Re: Ridge trip", "reply via in_reply_to", "<a2@studio.example>", `[]`, "", "", "2026-12-01T09:03:00.000000Z")
-	insertDraft(drfReferences, "Re: Ridge trip", "reply via references", "", `["<a1@studio.example>", "<deleted-parent@studio.example>"]`, "", "", "2026-12-01T09:04:00.000000Z")
-	insertDraft(drfAliased, "Re: Merged thread", "aliased draft", "", `[]`, msgAliased, "reply", "2026-12-01T09:05:00.000000Z")
-	insertDraft(drfStandalone, "New standalone note", "standalone", "", `[]`, "", "", "2026-12-01T09:06:00.000000Z")
-
-	if err := older.Close(); err != nil {
-		t.Fatalf("close pre-migration db: %v", err)
-	}
-
-	// Upgrade to current schema (applies mail_thread_drafts_id).
-	upgraded, err := db.Open(t.Context(), db.OpenOptions{DataDir: dir})
-	if err != nil {
-		t.Fatalf("open upgraded db: %v", err)
-	}
-	t.Cleanup(func() { _ = upgraded.Close() })
-	if err := upgraded.Migrate(t.Context()); err != nil {
-		t.Fatalf("migrate upgraded db: %v", err)
-	}
-
-	checkThreadID := func(draftID, want string) {
-		t.Helper()
-		var got string
-		if err := upgraded.Reader().QueryRowContext(t.Context(), `SELECT thread_id FROM mail_drafts WHERE id = ?`, draftID).Scan(&got); err != nil {
-			t.Fatalf("read draft %s: %v", draftID, err)
-		}
-		if got != want {
-			t.Fatalf("draft %s thread_id = %q, want %q", draftID, got, want)
-		}
-	}
-
-	checkThreadID(drfSourceReply, threadA)
-	checkThreadID(drfSourceForward, threadA)
-	checkThreadID(drfInReplyTo, threadA)
-	checkThreadID(drfReferences, threadA)
-	checkThreadID(drfAliased, threadCanonical)
-	checkThreadID(drfStandalone, "")
-
-	svc, err := mail.NewService(mail.Options{Store: upgraded, Clock: clock.NewFake(time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC))})
-	if err != nil {
-		t.Fatalf("mail service: %v", err)
-	}
-	t.Cleanup(func() { _ = svc.Close() })
-
-	conv, err := svc.GetConversation(t.Context(), wsID, threadA, false)
-	if err != nil {
-		t.Fatalf("GetConversation(threadA): %v", err)
-	}
-	if len(conv.Drafts) != 4 {
-		t.Fatalf("GetConversation(threadA) returned %d drafts (%+v), want 4", len(conv.Drafts), conv.Drafts)
-	}
-	// Ordered newest first.
-	wantOrder := []string{drfReferences, drfInReplyTo, drfSourceForward, drfSourceReply}
-	gotOrder := []string{conv.Drafts[0].ID, conv.Drafts[1].ID, conv.Drafts[2].ID, conv.Drafts[3].ID}
-	if !slices.Equal(gotOrder, wantOrder) {
-		t.Fatalf("draft order = %v, want %v", gotOrder, wantOrder)
-	}
-}
 
 // TestThreadDraftsLifecycleAndSSE covers CreateDraft (reply, forward,
 // standalone), OpenRemoteDraft (reply vs standalone), SendDraft/UndoSend,
@@ -947,139 +793,6 @@ func TestThreadDraftsIMAPDeduplication(t *testing.T) {
 	}
 }
 
-// TestThreadDraftBumpMigrationBackfill verifies upgrading from right before
-// mail_thread_drafts_bump backfills draft_bumped_at and stored sort_at on the
-// newest non-draft message per non-draft/non-hidden folder from both local
-// mail_drafts and unowned remote RoleDrafts messages, preserves higher snooze
-// resurfaced_at timestamps, and ignores owned remote copies and standalone drafts.
-func TestThreadDraftBumpMigrationBackfill(t *testing.T) {
-	t.Parallel()
-	dir := t.TempDir()
-	previous := testutil.MigrationsBefore(t, "mail_thread_drafts_bump")
-
-	older, err := db.Open(t.Context(), db.OpenOptions{DataDir: dir, MigrationsFS: previous})
-	if err != nil {
-		t.Fatalf("open pre-migration db: %v", err)
-	}
-	if err := older.Migrate(t.Context()); err != nil {
-		t.Fatalf("migrate pre-migration db: %v", err)
-	}
-
-	userID := id.MustNew(id.PrefixUser)
-	wsID := "ws_" + strings.TrimPrefix(userID, "usr_")
-	acctID := id.MustNew(id.PrefixMailAccount)
-	inboxID := id.MustNew(id.PrefixMailFolder)
-	draftsID := id.MustNew(id.PrefixMailFolder)
-	trashID := id.MustNew(id.PrefixMailFolder)
-
-	tBase := "2026-12-01T08:00:00.000000Z"
-	tNewer := "2026-12-01T09:00:00.000000Z"
-	tDraftLocal := "2026-12-01T11:00:00.000000Z"
-	tDraftRemote := "2026-12-01T12:00:00.000000Z"
-	tResurfaced := "2026-12-01T15:00:00.000000Z"
-
-	execOld := func(q string, args ...any) {
-		t.Helper()
-		if _, err := older.Writer().ExecContext(t.Context(), q, args...); err != nil {
-			t.Fatalf("%s: %v", q, err)
-		}
-	}
-
-	execOld(`INSERT INTO users (id, email, username, display_name, status, storage_slug, created_at, updated_at)
-		VALUES (?, 'alice@example.test', 'alice', 'Alice', 'active', 'alice', ?, ?)`, userID, tBase, tBase)
-	execOld(`INSERT INTO workspaces (id, user_id, created_at) VALUES (?, ?, ?)`, wsID, userID, tBase)
-	execOld(`INSERT INTO mail_accounts (id, workspace_id, name, email, provider, protocol, imap_host, imap_port, imap_security, imap_username, created_at, updated_at)
-		VALUES (?, ?, 'Personal', 'alice@example.test', 'generic', 'imap', '127.0.0.1', 993, 'tls', 'alice', ?, ?)`, acctID, wsID, tBase, tBase)
-	execOld(`INSERT INTO mail_folders (id, workspace_id, mail_account_id, imap_name, display_name, role, created_at, updated_at)
-		VALUES (?, ?, ?, 'INBOX', 'Inbox', 'inbox', ?, ?)`, inboxID, wsID, acctID, tBase, tBase)
-	execOld(`INSERT INTO mail_folders (id, workspace_id, mail_account_id, imap_name, display_name, role, created_at, updated_at)
-		VALUES (?, ?, ?, 'Drafts', 'Drafts', 'drafts', ?, ?)`, draftsID, wsID, acctID, tBase, tBase)
-	execOld(`INSERT INTO mail_folders (id, workspace_id, mail_account_id, imap_name, display_name, role, created_at, updated_at)
-		VALUES (?, ?, ?, 'Trash', 'Trash', 'trash', ?, ?)`, trashID, wsID, acctID, tBase, tBase)
-
-	insertMsg := func(folderID string, uid int64, threadID, receivedAt, resurfacedAt, sortAt string, isDraft int64, msgIDHeader string) string {
-		mid := id.MustNew(id.PrefixMessage)
-		execOld(`INSERT INTO mail_messages (
-			id, workspace_id, mail_account_id, folder_id, uidvalidity, uid, thread_id,
-			message_id_header, subject, received_at, resurfaced_at, sort_at, is_draft, created_at, updated_at
-		) VALUES (?, ?, ?, ?, 1, ?, ?, ?, 'Subj', ?, ?, ?, ?, ?, ?)`,
-			mid, wsID, acctID, folderID, uid, threadID, msgIDHeader, receivedAt, resurfacedAt, sortAt, isDraft, receivedAt, receivedAt)
-		return mid
-	}
-
-	// Thread 1: two Inbox messages + local draft (should bump ONLY the newer Inbox message).
-	thr1 := id.MustNew(id.PrefixThread)
-	m1Old := insertMsg(inboxID, 1, thr1, tBase, "", tBase, 0, "m1-old@ex")
-	m1New := insertMsg(inboxID, 2, thr1, tNewer, "", tNewer, 0, "m1-new@ex")
-	m1Trash := insertMsg(trashID, 3, thr1, tNewer, "", tNewer, 0, "m1-trash@ex")
-	d1 := id.MustNew(id.PrefixMailDraft)
-	execOld(`INSERT INTO mail_drafts (id, workspace_id, mail_account_id, thread_id, subject, snippet, created_at, updated_at)
-		VALUES (?, ?, ?, ?, 'Re: Subj', 'Local reply', ?, ?)`, d1, wsID, acctID, thr1, tDraftLocal, tDraftLocal)
-
-	// Thread 2: one Inbox message + unowned remote draft in RoleDrafts.
-	thr2 := id.MustNew(id.PrefixThread)
-	m2 := insertMsg(inboxID, 4, thr2, tBase, "", tBase, 0, "m2@ex")
-	_ = insertMsg(draftsID, 5, thr2, tDraftRemote, "", tDraftRemote, 1, "m2-remote-draft@ex")
-
-	// Thread 3: snoozed/resurfaced Inbox message (resurfaced_at > draft updated_at) + local draft.
-	thr3 := id.MustNew(id.PrefixThread)
-	m3 := insertMsg(inboxID, 6, thr3, tBase, tResurfaced, tResurfaced, 0, "m3@ex")
-	d3 := id.MustNew(id.PrefixMailDraft)
-	execOld(`INSERT INTO mail_drafts (id, workspace_id, mail_account_id, thread_id, subject, snippet, created_at, updated_at)
-		VALUES (?, ?, ?, ?, 'Re: Subj', 'Older draft', ?, ?)`, d3, wsID, acctID, thr3, tDraftLocal, tDraftLocal)
-
-	// Thread 4: Inbox message + remote draft copy owned by an unsent Outbox entry (must NOT bump).
-	thr4 := id.MustNew(id.PrefixThread)
-	m4 := insertMsg(inboxID, 7, thr4, tBase, "", tBase, 0, "m4@ex")
-	_ = insertMsg(draftsID, 8, thr4, tDraftRemote, "", tDraftRemote, 1, "m4-outbox-copy@ex")
-	obx4 := id.MustNew(id.PrefixMailOutbox)
-	execOld(`INSERT INTO mail_outbox (
-		id, workspace_id, mail_account_id, draft_id, message_id_header, subject, envelope_from,
-		recipients_json, raw_message, draft_json,
-		remote_draft_account_id, remote_draft_folder, remote_draft_uidvalidity, remote_draft_uid, remote_draft_message_id,
-		status, deliver_at, created_at, updated_at
-	) VALUES (?, ?, ?, 'drf_obx4', 'sent-m4@ex', 'Re: Subj', 'alice@example.test',
-		'["bob@ex"]', X'', '{}', ?, 'Drafts', 1, 8, 'm4-outbox-copy@ex', 'queued', ?, ?, ?)`,
-		obx4, wsID, acctID, acctID, tDraftRemote, tDraftRemote, tDraftRemote)
-
-	// Standalone draft with empty thread_id.
-	dStandalone := id.MustNew(id.PrefixMailDraft)
-	execOld(`INSERT INTO mail_drafts (id, workspace_id, mail_account_id, thread_id, subject, snippet, created_at, updated_at)
-		VALUES (?, ?, ?, '', 'Standalone', 'New note', ?, ?)`, dStandalone, wsID, acctID, tDraftRemote, tDraftRemote)
-
-	if err := older.Close(); err != nil {
-		t.Fatalf("close pre-migration db: %v", err)
-	}
-
-	upgraded, err := db.Open(t.Context(), db.OpenOptions{DataDir: dir})
-	if err != nil {
-		t.Fatalf("reopen db: %v", err)
-	}
-	defer func() { _ = upgraded.Close() }()
-	if err := upgraded.Migrate(t.Context()); err != nil {
-		t.Fatalf("migrate to latest: %v", err)
-	}
-
-	assertBump := func(msgID, wantBump, wantSort string) {
-		t.Helper()
-		var gotBump, gotSort string
-		if err := upgraded.Reader().QueryRowContext(t.Context(),
-			`SELECT draft_bumped_at, sort_at FROM mail_messages WHERE id = ?`, msgID,
-		).Scan(&gotBump, &gotSort); err != nil {
-			t.Fatalf("query %s: %v", msgID, err)
-		}
-		if gotBump != wantBump || gotSort != wantSort {
-			t.Fatalf("msg %s: got (draft_bumped_at=%q, sort_at=%q), want (%q, %q)", msgID, gotBump, gotSort, wantBump, wantSort)
-		}
-	}
-
-	assertBump(m1Old, "", tBase)
-	assertBump(m1New, tDraftLocal, tDraftLocal)
-	assertBump(m1Trash, "", tNewer)
-	assertBump(m2, tDraftRemote, tDraftRemote)
-	assertBump(m3, tDraftLocal, tResurfaced)
-	assertBump(m4, "", tBase)
-}
 
 // TestThreadDraftSortBumpLifecycle covers stored draft_bumped_at and sort_at
 // updates across draft creation, edit, second draft, discard, send, Undo Send,

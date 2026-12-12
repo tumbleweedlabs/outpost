@@ -63,7 +63,7 @@ func (f composeFixture) attachFromDrive(t *testing.T, draftID, itemID string, wa
 
 func TestMailAttachFromDriveSnapshotAndSend(t *testing.T) {
 	t.Parallel()
-	f := newComposeFixture(t, nil)
+	f := newComposeIsolationFixture(t, nil)
 
 	originalPDF := []byte("%PDF-1.4\noriginal itinerary bytes\n")
 	pdfItem := f.uploadDriveFile(t, "itinerary.pdf", originalPDF)
@@ -138,7 +138,7 @@ func TestMailAttachFromDriveSnapshotAndSend(t *testing.T) {
 
 func TestMailAttachFromDrivePermissionsAndIsolation(t *testing.T) {
 	t.Parallel()
-	f := newComposeFixture(t, nil)
+	f := newComposeIsolationFixture(t, nil)
 
 	aliceFile := f.uploadDriveFile(t, "alice-secret.txt", []byte("alice only"))
 	aliceFolder := driveCreateFolder(t, f.isolationFixture, "", "Alice folder", nil)
@@ -222,7 +222,7 @@ func TestMailAttachFromDrivePermissionsAndIsolation(t *testing.T) {
 
 func TestMailAttachFromDriveOverLimitOffersShareLink(t *testing.T) {
 	t.Parallel()
-	f := newComposeFixtureWith(t, fakemail.Options{SMTPMaxMessageBytes: 8000}, nil,
+	f := newComposeIsolationFixtureWith(t, fakemail.Options{SMTPMaxMessageBytes: 8000}, nil,
 		testutil.WithEnv(map[string]string{"OUTPOST_DRIVE_MAX_SIMPLE_UPLOAD_BYTES": "4096"}))
 
 	// Record the account's SMTP SIZE limit via the connection test.
@@ -361,7 +361,7 @@ func TestMailAttachFromDriveOverLimitOffersShareLink(t *testing.T) {
 
 func TestMailInsertShareLinkRulesAndPlainTextSend(t *testing.T) {
 	t.Parallel()
-	f := newComposeFixture(t, nil)
+	f := newComposeIsolationFixture(t, nil)
 
 	// Admin sets a 24-hour maximum Share Link lifetime.
 	resp, raw := doJSONReq(t, f.ti, http.MethodPatch, "/api/v1/admin/settings",

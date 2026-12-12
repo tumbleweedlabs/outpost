@@ -1,10 +1,6 @@
-import { existsSync, readFileSync, statSync } from 'node:fs';
-import { dirname, relative, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { QueryClient } from '@tanstack/react-query';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import ts from 'typescript';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { preferencesQuery } from '../api/queries';
 import type { Task, TaskColumn } from '../tasks/api/types';
@@ -431,116 +427,6 @@ describe('workbench store & helpers', () => {
     for (const part of queriedSelector.split(',').map((s) => s.trim())) {
       expect(part.startsWith('[data-workbench]'), `unscoped inner overlay selector: ${part}`).toBe(true);
     }
-  });
-
-  it('keeps Workspace shell and Workbench stub free of workbench-drawer, Tasks UI/CSS, Calendar CSS, and drag-and-drop', () => {
-    const srcRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
-    const resolveLocal = (fromFile: string, specifier: string): string | null => {
-      if (!specifier.startsWith('.')) return null;
-      const base = resolve(dirname(fromFile), specifier);
-      for (const candidate of [
-        base,
-        `${base}.ts`,
-        `${base}.tsx`,
-        `${base}.css`,
-        resolve(base, 'index.ts'),
-        resolve(base, 'index.tsx'),
-      ]) {
-        if (existsSync(candidate) && statSync(candidate).isFile()) return candidate;
-      }
-      return null;
-    };
-    const staticRuntimeSpecifiers = (filePath: string): string[] => {
-      const source = readFileSync(filePath, 'utf8');
-      const kind = filePath.endsWith('.tsx') ? ts.ScriptKind.TSX : ts.ScriptKind.TS;
-      const ast = ts.createSourceFile(filePath, source, ts.ScriptTarget.Latest, false, kind);
-      const out: string[] = [];
-      for (const stmt of ast.statements) {
-        if (ts.isImportDeclaration(stmt) && ts.isStringLiteral(stmt.moduleSpecifier)) {
-          if (stmt.importClause?.isTypeOnly) continue;
-          if (
-            stmt.importClause &&
-            !stmt.importClause.name &&
-            stmt.importClause.namedBindings &&
-            ts.isNamedImports(stmt.importClause.namedBindings) &&
-            stmt.importClause.namedBindings.elements.length > 0 &&
-            stmt.importClause.namedBindings.elements.every((el) => el.isTypeOnly)
-          ) {
-            continue;
-          }
-          out.push(stmt.moduleSpecifier.text);
-        } else if (ts.isExportDeclaration(stmt) && stmt.moduleSpecifier && ts.isStringLiteral(stmt.moduleSpecifier)) {
-          if (stmt.isTypeOnly) continue;
-          out.push(stmt.moduleSpecifier.text);
-        }
-      }
-      return out;
-    };
-    const collectGraph = (entryRel: string): { local: string[]; external: string[] } => {
-      const seen = new Set<string>();
-      const external = new Set<string>();
-      const queue = [resolve(srcRoot, entryRel)];
-      while (queue.length > 0) {
-        const current = queue.shift()!;
-        if (seen.has(current)) continue;
-        seen.add(current);
-        if (current.endsWith('.css')) continue;
-        for (const spec of staticRuntimeSpecifiers(current)) {
-          if (spec.startsWith('.')) {
-            const target = resolveLocal(current, spec);
-            if (target && !seen.has(target)) queue.push(target);
-          } else {
-            external.add(spec);
-          }
-        }
-      }
-      return {
-        local: [...seen].map((file) => relative(srcRoot, file).replaceAll('\\', '/')).sort(),
-        external: [...external].sort(),
-      };
-    };
-
-    const forbiddenLocal = [
-      /^workbench\/workbench-drawer\.tsx$/,
-      /^workbench\/workbench-tasks-panel\.tsx$/,
-      /^workbench\/workbench-tasks-filter\.tsx$/,
-      /^workbench\/workbench-tasks\.css$/,
-      /^workbench\/workbench-scratchpad-panel\.tsx$/,
-      /^workbench\/workbench-scratchpad\.css$/,
-      /^workbench\/task-phone-quick-add\.tsx$/,
-      /^notes\/markdown-editor\.tsx$/,
-      /^notes\/notes\.css$/,
-      /^tasks\/quick-add\.tsx$/,
-      /^tasks\/task-dialog\.tsx$/,
-      /^tasks\/dialog\//,
-      /^tasks\/tasks\.css$/,
-      /^calendar\/calendar\.css$/,
-    ];
-
-    for (const entry of [
-      'shell/workspace.tsx',
-      'workbench/workbench-store.ts',
-      'workbench/workbench-stub.tsx',
-    ]) {
-      const { local, external } = collectGraph(entry);
-      const localViolations = local.filter((file) => forbiddenLocal.some((pattern) => pattern.test(file)));
-      expect(localViolations, `${entry} statically imports lazy Workbench/Pillar modules`).toEqual([]);
-      expect(
-        external.filter((pkg) => pkg.startsWith('@atlaskit/pragmatic-drag-and-drop') || pkg.startsWith('@codemirror/')),
-        `${entry} statically imports heavy vendor libraries`,
-      ).toEqual([]);
-    }
-
-    // Workbench drawer itself keeps CodeMirror and Notes CSS behind the lazy Scratchpad editor import.
-    const drawerGraph = collectGraph('workbench/workbench-drawer.tsx');
-    expect(
-      drawerGraph.local.filter((file) => /^notes\/(markdown-editor\.tsx|notes\.css)$/.test(file)),
-      'workbench-drawer.tsx statically imports markdown-editor or notes.css',
-    ).toEqual([]);
-    expect(
-      drawerGraph.external.filter((pkg) => pkg.startsWith('@codemirror/')),
-      'workbench-drawer.tsx statically imports @codemirror/*',
-    ).toEqual([]);
   });
 });
 

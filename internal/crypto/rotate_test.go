@@ -14,6 +14,7 @@ import (
 	"github.com/tumbleweedlabs/outpost/internal/clock"
 	"github.com/tumbleweedlabs/outpost/internal/crypto"
 	"github.com/tumbleweedlabs/outpost/internal/db"
+	"github.com/tumbleweedlabs/outpost/internal/db/dbtest"
 )
 
 func TestNextGeneratedKeyID(t *testing.T) {
@@ -246,14 +247,7 @@ func TestRotateGeneratedKeyFileOfflineCrashSafetyAndRollback(t *testing.T) {
 	dataDir := t.TempDir()
 	fc := clock.NewFake(time.Date(2026, 12, 2, 12, 0, 0, 0, time.UTC))
 
-	store, err := db.Open(ctx, db.OpenOptions{DataDir: dataDir, Clock: fc})
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = store.Close() })
-	if err := store.Migrate(ctx); err != nil {
-		t.Fatal(err)
-	}
+	store := dbtest.Open(t, db.OpenOptions{DataDir: dataDir, Clock: fc})
 
 	ring1, err := crypto.LoadKeyRing("", "", dataDir)
 	if err != nil {
@@ -415,14 +409,7 @@ func TestRotateMasterKeyOfflineValidationErrors(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	dataDir := t.TempDir()
-	store, err := db.Open(ctx, db.OpenOptions{DataDir: dataDir})
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = store.Close() })
-	if err := store.Migrate(ctx); err != nil {
-		t.Fatal(err)
-	}
+	store := dbtest.Open(t, db.OpenOptions{DataDir: dataDir})
 
 	k1 := randomKeyBase64(t)
 	k2 := randomKeyBase64(t)

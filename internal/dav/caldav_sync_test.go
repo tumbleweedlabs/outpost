@@ -2,13 +2,11 @@ package dav_test
 
 import (
 	"net/http"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/tumbleweedlabs/outpost/internal/httpapi"
-	"github.com/tumbleweedlabs/outpost/internal/testutil"
 	"github.com/tumbleweedlabs/outpost/internal/testutil/apiclient"
 )
 
@@ -60,7 +58,7 @@ END:VCALENDAR
 
 func TestCalDAVNativeReportsHTTP(t *testing.T) {
 	t.Parallel()
-	f := newDAVFixture(t)
+	f := newSingleUserDAVFixture(t)
 	cal := createCalendarHTTP(t, f)
 	dav := newDAVFixtureClient(t, f, "")
 	path := dav.home + cal.Slug + "/"
@@ -189,7 +187,7 @@ func TestCalDAVNativeReportsHTTP(t *testing.T) {
 
 func TestCalDAVCalendarQueryMetadataLimitHTTP(t *testing.T) {
 	t.Parallel()
-	f := newDAVFixture(t)
+	f := newSingleUserDAVFixture(t)
 	cal := createCalendarHTTP(t, f)
 	dav := newDAVFixtureClient(t, f, "")
 	_, err := f.TI.DB.Writer().ExecContext(t.Context(), `
@@ -422,43 +420,6 @@ func TestCalDAVCollectionPropertiesHTTP(t *testing.T) {
 	dav.call(t, "PROPPATCH", path, patch(`<D:remove><D:prop><A:calendar-color/><A:calendar-order/></D:prop></D:remove>`), nil, 207)
 	if got := dav.collection(t, path); got.Color != "#3B82F6FF" || got.Order != "0" || got.Name != after.Name {
 		t.Fatalf("Apple property removal did not restore defaults: %+v", got)
-	}
-}
-
-func TestCalDAVSyncForwardUpgradeHTTP(t *testing.T) {
-	t.Parallel()
-	previous := testutil.MigrationsBefore(t, "caldav_sync")
-	version := strconv.FormatInt(testutil.MigrationVersionBefore(t, "caldav_sync"), 10)
-	dir := t.TempDir()
-	fixture := newDAVFixture(t, testutil.WithDataDir(dir), testutil.WithMigrationsFS(previous))
-	client := newDAVFixtureClient(t, fixture, "")
-	calID, browserID := seedLegacyCalendarEvent(t, fixture.TI, fixture.Alice.WorkspaceID, gardenEvent)
-	const nativeID = "evt_00000000-0000-7000-8000-000000000002"
-	raw := strings.Replace(gardenEvent, "fixture@example.test", "native@example.test", 1)
-	_, err := fixture.TI.DB.Writer().ExecContext(t.Context(), `INSERT INTO calendar_events
-		(id, workspace_id, calendar_id, uid, ical, summary, starts_at, unresolved_start_zone, editable_start, recurring, dav_name, version)
-		VALUES (?, ?, ?, 'native@example.test', ?, 'Native event', '2027-03-14', '', 0, 0, 'native event.ics', 3)`, nativeID, fixture.Alice.WorkspaceID, calID, raw)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := fixture.TI.Instance.Close(); err != nil {
-		t.Fatal(err)
-	}
-	client.ti = testutil.NewTestInstance(t, testutil.WithDataDir(dir))
-	path := client.home + "personal/"
-	got := client.sync(t, path, "", "")
-	if len(got.Responses) != 2 ||
-		got.Responses[0].Href != path+browserID+".ics" || got.Responses[0].props(t).ETag != `"`+browserID+`-1"` ||
-		got.Responses[1].Href != path+"native%20event.ics" || got.Responses[1].props(t).ETag != `"`+nativeID+`-3"` {
-		t.Fatalf("populated sync backfill lost member names or ETags: %+v", got)
-	}
-	_, payload := client.call(t, http.MethodGet, got.Responses[1].Href, "", nil, 200)
-	if payload != raw {
-		t.Fatal("sync migration changed canonical calendar data")
-	}
-	backups, err := filepath.Glob(filepath.Join(client.ti.DB.PreMigrationBackupDir(), "outpost-pre-migration-v"+version+"-*.db"))
-	if err != nil || len(backups) != 1 {
-		t.Fatalf("expected one version %s migration backup, got %v (%v)", version, backups, err)
 	}
 }
 

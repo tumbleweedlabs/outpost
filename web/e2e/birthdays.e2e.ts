@@ -1,6 +1,8 @@
 import { admin, expect, post, test } from './instance';
 import type { components } from '../src/api/schema';
 
+test.use({ preSeedAdmin: true });
+
 test('shows live read-only Birthdays and opens the source Contact', async ({ page, context, origin }) => {
   await post(context, origin, '/auth/setup', admin);
   await post(context, origin, '/address-books', { name: 'Family' });

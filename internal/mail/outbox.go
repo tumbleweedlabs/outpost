@@ -294,9 +294,15 @@ func (s *Service) runSendMessageJob(ctx context.Context, rc jobs.RunContext) err
 			}
 		}
 		if copyState == SentCopyAppended {
-			// Pull the Sent copy in now instead of at the next poll.
-			if _, err := s.enqueueSyncAccountTx(ctx, q, workspaceID, row.MailAccountID); err != nil {
+			// Pull the Sent copy in now instead of at the next poll. If a sync
+			// is already running it may have read Sent before APPEND, so mark
+			// the account dirty to run a follow-up sync when it finishes.
+			syncJob, err := s.enqueueSyncAccountTx(ctx, q, workspaceID, row.MailAccountID)
+			if err != nil {
 				return sqlcgen.MailOutbox{}, err
+			}
+			if syncJob.Status == jobs.StatusRunning {
+				s.markSyncDirty(row.MailAccountID)
 			}
 		}
 		return q.GetMailOutbox(ctx, sqlcgen.GetMailOutboxParams{WorkspaceID: workspaceID, ID: row.ID})

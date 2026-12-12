@@ -59,7 +59,7 @@ type importProgress struct {
 
 func TestCalendarTransferHTTP(t *testing.T) {
 	t.Parallel()
-	f := newCalendarFixture(t)
+	f := newSingleUserCalendarFixture(t)
 	headers := apiclient.SameOriginHeaders(f.TI)
 	post := func(path string, payload map[string]any, status int, code string) (*http.Response, []byte) {
 		t.Helper()
@@ -316,7 +316,7 @@ func TestCalendarImportResumesAfterCommittedBatchHTTP(t *testing.T) {
 	start := time.Date(2026, 11, 26, 12, 0, 0, 0, time.UTC)
 	probeStarted := make(chan struct{})
 	aborted := make(chan struct{})
-	f := newCalendarFixture(t, testutil.WithDataDir(dataDir), testutil.WithStartTime(start),
+	f := newSingleUserCalendarFixture(t, testutil.WithDataDir(dataDir), testutil.WithStartTime(start),
 		testutil.WithJobLeaseDuration(jobs.DefaultLeaseDuration),
 		testutil.WithJobRegistrar(func(manager *jobs.Manager) error {
 			return manager.Register("test.import_abort_probe", jobs.PoolIO, func(ctx context.Context, _ jobs.RunContext) error {
@@ -408,7 +408,7 @@ func TestCalendarImportResumesAfterCommittedBatchHTTP(t *testing.T) {
 // detached occurrence, Skip keeps it, and Update replaces the whole series.
 func TestCalendarImportOverDetachedOccurrenceHTTP(t *testing.T) {
 	t.Parallel()
-	f := newCalendarFixture(t)
+	f := newSingleUserCalendarFixture(t)
 	headers := apiclient.SameOriginHeaders(f.TI)
 	enqueue := func(payload map[string]any) importProgress {
 		t.Helper()
@@ -510,7 +510,7 @@ func TestCalendarImportOverDetachedOccurrenceHTTP(t *testing.T) {
 // could not write the event back.
 func TestCalendarImportKeepsOnlyEventDataHTTP(t *testing.T) {
 	t.Parallel()
-	f := newCalendarFixture(t)
+	f := newSingleUserCalendarFixture(t)
 	todo := "BEGIN:VTODO\r\nUID:task@example.test\r\nDTSTAMP:20260101T000000Z\r\nSUMMARY:Task\r\nEND:VTODO\r\n"
 	envelope := strings.Replace(transferEnvelope, "PRODID:-//Test//EN\r\n", "PRODID:-//Test//EN\r\nMETHOD:PUBLISH\r\n", 1)
 	file := envelope + todo + transferOther + todo + transferEnd

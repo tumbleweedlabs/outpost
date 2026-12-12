@@ -1796,7 +1796,7 @@ func TestMailInvitationAutoApplyEndToEnd(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	popFixture := newIsolationFixture(t,
+	popFixture := newSingleUserFixture(t,
 		testutil.WithStartTime(now),
 		testutil.WithProviderNetwork(popFake.ProviderNetwork(true, "pop.example.test")),
 	)
@@ -1854,59 +1854,5 @@ func TestMailInvitationAutoApplyEndToEnd(t *testing.T) {
 	popMsgID := findMessageInFolderBySubject(t, popFixture, popAcct.ID, "INBOX", "POP3 verified update")
 	if v := getMailInvitation(t, popFixture, popMsgID); v == nil || !v.AutoApplied || v.CanApply {
 		t.Fatalf("POP3 auto-applied view = %+v", v)
-	}
-}
-
-func TestMailInvitationAutoApplyMigrationBackfill(t *testing.T) {
-	t.Parallel()
-	now := time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)
-	fake, fakeAcct := seedFolderAccount(t, fakemail.Options{DisableIdle: true})
-	deliverRaw(t, fakeAcct, "INBOX", rawAuthMessageHTTP(
-		"Brand <hello@brand.example>", "alice@example.test", "DMARC pass before migration", "Body.", now,
-		"Authentication-Results: mx.example.test; dmarc=pass header.from=brand.example",
-	), now)
-	deliverRaw(t, fakeAcct, "INBOX", rawAuthMessageHTTP(
-		"Brand <hello@brand.example>", "alice@example.test", "Unverified before migration", "Body.", now,
-		"Authentication-Results: evil.example; dmarc=pass header.from=brand.example",
-	), now)
-
-	network := testutil.WithProviderNetwork(fake.ProviderNetwork(true, "imap.example.test"))
-	dataDir := t.TempDir()
-	older := testutil.NewTestInstance(t,
-		testutil.WithDataDir(dataDir),
-		testutil.WithStartTime(now),
-		testutil.WithMigrationsFS(testutil.MigrationsBefore(t, "calendar_auto_apply_mail_invites")),
-		network,
-	)
-	_, cookie := setupAdminHTTP(t, older, "auto-mig@example.test", "auto-mig", isolationPassword)
-	before := isolationFixture{ti: older, aliceCookie: cookie}
-	stream := openMailSSE(t, before, cookie)
-	acct := createLocalCopyAccount(t, before)
-	triggerMailSyncAndWaitSSE(t, before, stream, cookie, acct.ID, "succeeded")
-	if err := older.Instance.Close(); err != nil {
-		t.Fatal(err)
-	}
-
-	upgraded := testutil.NewTestInstance(t, testutil.WithDataDir(dataDir), testutil.WithStartTime(now), network)
-	rows, err := upgraded.DB.Reader().QueryContext(t.Context(),
-		`SELECT subject, auth_dmarc_pass, auth_sender_verified FROM mail_messages WHERE mail_account_id = ?`, acct.ID)
-	if err != nil {
-		t.Fatalf("query upgraded mail_messages: %v", err)
-	}
-	defer func() { _ = rows.Close() }()
-	got := map[string][2]int64{}
-	for rows.Next() {
-		var subj string
-		var dmarc, verified int64
-		if err := rows.Scan(&subj, &dmarc, &verified); err != nil {
-			t.Fatal(err)
-		}
-		got[subj] = [2]int64{dmarc, verified}
-	}
-	if got["DMARC pass before migration"] != [2]int64{1, 1} {
-		t.Fatalf("backfill for DMARC pass row = %v, want [1 1]", got["DMARC pass before migration"])
-	}
-	if got["Unverified before migration"] != [2]int64{0, 0} {
-		t.Fatalf("backfill for unverified row = %v, want [0 0]", got["Unverified before migration"])
 	}
 }

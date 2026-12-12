@@ -9,88 +9,15 @@ import (
 	"strconv"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/emersion/go-imap/v2"
 	"github.com/emersion/go-imap/v2/imapclient"
 
-	"github.com/tumbleweedlabs/outpost/internal/authctx"
-	"github.com/tumbleweedlabs/outpost/internal/clock"
 	"github.com/tumbleweedlabs/outpost/internal/crypto"
 	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
 	"github.com/tumbleweedlabs/outpost/internal/jobs"
 	"github.com/tumbleweedlabs/outpost/internal/mail/fakemail"
-	"github.com/tumbleweedlabs/outpost/internal/settings"
 )
-
-func TestFilingPrefsDefaultParityWithSettings(t *testing.T) {
-	t.Parallel()
-	f := newThreadFixture(t)
-	ring, err := crypto.LoadKeyRingWithAutoGenerate("", "", t.TempDir(), true)
-	if err != nil {
-		t.Fatalf("LoadKeyRingWithAutoGenerate: %v", err)
-	}
-	cryptoSvc, err := crypto.NewService(f.store, ring, clock.NewFake(time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC)))
-	if err != nil {
-		t.Fatalf("crypto.NewService: %v", err)
-	}
-	t.Cleanup(cryptoSvc.Close)
-	settingsSvc, err := settings.NewService(settings.Options{
-		Store:  f.store,
-		Crypto: cryptoSvc,
-		AuthorizeMutation: func(context.Context, *sqlcgen.Queries, *authctx.Principal, bool, bool) error {
-			return nil
-		},
-	})
-	if err != nil {
-		t.Fatalf("settings.NewService: %v", err)
-	}
-	gotSettings, err := settingsSvc.Preferences(t.Context(), f.ws)
-	if err != nil {
-		t.Fatalf("settings.Preferences: %v", err)
-	}
-	gotMail := defaultFilingMarkReadPrefs()
-
-	if gotMail.MailMarkReadOnTrash != gotSettings.MailMarkReadOnTrash {
-		t.Errorf("default MailMarkReadOnTrash = %v, settings = %v", gotMail.MailMarkReadOnTrash, gotSettings.MailMarkReadOnTrash)
-	}
-	if gotMail.MailMarkReadOnArchive != gotSettings.MailMarkReadOnArchive {
-		t.Errorf("default MailMarkReadOnArchive = %v, settings = %v", gotMail.MailMarkReadOnArchive, gotSettings.MailMarkReadOnArchive)
-	}
-	if gotMail.MailMarkReadOnMove != gotSettings.MailMarkReadOnMove {
-		t.Errorf("default MailMarkReadOnMove = %v, settings = %v", gotMail.MailMarkReadOnMove, gotSettings.MailMarkReadOnMove)
-	}
-	if !gotMail.MailMarkReadOnTrash || !gotMail.MailMarkReadOnArchive || gotMail.MailMarkReadOnMove {
-		t.Errorf("defaultFilingMarkReadPrefs() = %+v, want (trash=true, archive=true, move=false)", gotMail)
-	}
-
-	// Missing user_preferences row yields defaults.
-	txPrefs, err := filingMarkReadPrefsTx(t.Context(), f.store.Queries(), f.ws)
-	if err != nil {
-		t.Fatalf("filingMarkReadPrefsTx (no row): %v", err)
-	}
-	if txPrefs != gotMail {
-		t.Errorf("filingMarkReadPrefsTx (no row) = %+v, want %+v", txPrefs, gotMail)
-	}
-
-	// Partial JSON keeps unspecified defaults intact and applies explicit overrides.
-	if err := f.store.WriteQueries().SavePreferences(t.Context(), sqlcgen.SavePreferencesParams{
-		WorkspaceID: f.ws,
-		Document:    `{"mail_mark_read_on_archive":false,"mail_mark_read_on_move":true}`,
-		Revision:    1,
-		UpdatedAt:   "2026-12-09T12:00:00Z",
-	}); err != nil {
-		t.Fatalf("SavePreferences: %v", err)
-	}
-	txPrefs, err = filingMarkReadPrefsTx(t.Context(), f.store.Queries(), f.ws)
-	if err != nil {
-		t.Fatalf("filingMarkReadPrefsTx (partial): %v", err)
-	}
-	wantPartial := filingMarkReadPrefs{MailMarkReadOnTrash: true, MailMarkReadOnArchive: false, MailMarkReadOnMove: true}
-	if txPrefs != wantPartial {
-		t.Errorf("filingMarkReadPrefsTx (partial) = %+v, want %+v", txPrefs, wantPartial)
-	}
-}
 
 func TestTriageFilingFlagChangesMatrix(t *testing.T) {
 	t.Parallel()

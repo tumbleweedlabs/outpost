@@ -54,6 +54,11 @@ func newCalendarFixture(t testing.TB, opts ...testutil.Option) calendarFixture {
 	return apiclient.NewWorkspaceFixture(t, opts...)
 }
 
+func newSingleUserCalendarFixture(t testing.TB, opts ...testutil.Option) calendarFixture {
+	t.Helper()
+	return apiclient.NewSingleUserFixture(t, opts...)
+}
+
 func eventuallyCalendar(t testing.TB, desc string, check func() bool) {
 	t.Helper()
 	apiclient.Eventually(t, calendarWaitLimit, desc, check)

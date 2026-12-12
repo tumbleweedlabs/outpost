@@ -71,6 +71,11 @@ func newDAVFixture(t testing.TB, opts ...testutil.Option) davFixture {
 	return apiclient.NewWorkspaceFixture(t, opts...)
 }
 
+func newSingleUserDAVFixture(t testing.TB, opts ...testutil.Option) davFixture {
+	t.Helper()
+	return apiclient.NewSingleUserFixture(t, opts...)
+}
+
 func createAppPassword(t testing.TB, f davFixture, cookie *http.Cookie, label, key string) (auth.CreatedAppPassword, []byte) {
 	t.Helper()
 	headers := apiclient.SameOriginHeaders(f.TI)

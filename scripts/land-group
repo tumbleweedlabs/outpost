@@ -29,7 +29,7 @@ Usage: scripts/land-group <command> [args]
   merge <group>                    Merge the group PR once go and contract pass.
   bisect <group> [--run <id>] [--log <file>]
                                    Find and eject the ticket behind a failure.
-  refresh <group>                  Merge origin/master, then reuse or rerun preflight.
+  refresh <group>                  Merge origin/main, then reuse or rerun preflight.
 
 Exit status 2 means the script stopped for the owner: a conflict to resolve,
 checks still pending, or a failure to bisect.
@@ -342,7 +342,7 @@ cmd_list() {
 }
 
 # Picks up to max_group eligible tickets in ready order for a group on
-# base_group (empty for origin/master). A ticket joins only with all of its
+# base_group (empty for origin/main). A ticket joins only with all of its
 # waiting dependencies, and only when every open group it waits for is in the
 # base chain.
 default_selection() {
@@ -593,7 +593,7 @@ build_group() {
 cmd_assemble() {
     require_owner
     (($#)) || die "usage: land-group assemble <group> [--base land/<k>] [<issue>...]"
-    local id base=origin/master base_group="" resume=false issues=() arg
+    local id base=origin/main base_group="" resume=false issues=() arg
     id=$(parse_group "$1")
     shift
     while (($#)); do
@@ -701,7 +701,7 @@ eject_ticket() {
         base="refs/heads/land/$base_group"
     else
         fetch
-        base=origin/master
+        base=origin/main
         base_group=""
     fi
     build_group "$id" "$base" "$base_group" "${keep[@]}"
@@ -765,29 +765,29 @@ cmd_verify() {
     printf 'Preflight passed on tree %s\nNext: land-group publish %s\n' "${tree:0:12}" "$id"
 }
 
-# Fails unless every first-parent commit on the group beyond origin/master is
-# one of its ticket merges or a merge of master.
+# Fails unless every first-parent commit on the group beyond origin/main is
+# one of its ticket merges or a merge of main.
 check_group_commits() {
     local id=$1 file commit second
     file=$(group_file "$id")
-    git merge-base --is-ancestor "$(jq -r .base_sha "$file")" origin/master ||
-        stop "the base of land/$id ($(jq -r .base "$file")) has not merged into master; wait for it, or reassemble on origin/master"
-    git merge-base --is-ancestor origin/master "refs/heads/land/$id" ||
-        stop "land/$id is behind origin/master; run land-group refresh $id"
-    for commit in $(git rev-list --first-parent "origin/master..refs/heads/land/$id"); do
+    git merge-base --is-ancestor "$(jq -r .base_sha "$file")" origin/main ||
+        stop "the base of land/$id ($(jq -r .base "$file")) has not merged into main; wait for it, or reassemble on origin/main"
+    git merge-base --is-ancestor origin/main "refs/heads/land/$id" ||
+        stop "land/$id is behind origin/main; run land-group refresh $id"
+    for commit in $(git rev-list --first-parent "origin/main..refs/heads/land/$id"); do
         jq -e --arg c "$commit" '[.merges[]] | index($c)' "$file" >/dev/null && continue
         second=$(git rev-parse --verify --quiet "$commit^2") || true
-        if [[ -n $second ]] && git merge-base --is-ancestor "$second" origin/master; then
+        if [[ -n $second ]] && git merge-base --is-ancestor "$second" origin/main; then
             continue
         fi
-        die "land/$id contains $commit, which is neither a ticket merge nor a merge of master"
+        die "land/$id contains $commit, which is neither a ticket merge nor a merge of main"
     done
 }
 
 render_body() {
     local id=$1 file issue rec
     file=$(group_file "$id")
-    printf 'Lands %s reviewed tickets as one merge group. Each ticket keeps its own `--no-ff` merge commit, so its reviewed SHA stays reachable from `master`.\n' \
+    printf 'Lands %s reviewed tickets as one merge group. Each ticket keeps its own `--no-ff` merge commit, so its reviewed SHA stays reachable from `main`.\n' \
         "$(jq '.tickets | length' "$file")"
     for issue in $(jq -r '.tickets[]' "$file"); do
         rec=$(ticket_file "$issue")
@@ -799,7 +799,7 @@ render_body() {
             "- Depends on: \(if (.depends_on | length) == 0 then "none" else [.depends_on[] | "#\(.)"] | join(", ") end)",
             "- Tests:", (.tests[] | "  - `\(.command)`: \(.result)"),
             "- Review: \(.review)",
-            (if .pr then "- Ticket PR: #\(.pr) (GitHub marks it merged once its reviewed SHA reaches `master`)" else empty end),
+            (if .pr then "- Ticket PR: #\(.pr) (GitHub marks it merged once its reviewed SHA reaches `main`)" else empty end),
             (if .parent then "- Part of #\(.parent)" else empty end),
             "", "Closes #\(.issue)"'
     done
@@ -829,7 +829,7 @@ cmd_publish() {
     git -C "$wt" push --quiet --force-with-lease origin "land/$id"
     pr=$(jq -r '.pr // empty' "$file")
     if [[ -z $pr ]]; then
-        url=$(gh pr create --base master --head "land/$id" --title "$title" --body-file "$body")
+        url=$(gh pr create --base main --head "land/$id" --title "$title" --body-file "$body")
         pr=${url##*/}
     else
         gh pr edit "$pr" --title "$title" --body-file "$body" >/dev/null
@@ -858,8 +858,8 @@ cmd_merge() {
         head=$(git rev-parse "refs/heads/land/$id")
         [[ $(jq -r .headRefOid <<<"$view") == "$head" && $(jq -r .published_head "$file") == "$head" ]] ||
             stop "PR #$pr head differs from land/$id; run land-group publish $id"
-        git merge-base --is-ancestor origin/master "$head" ||
-            stop "master advanced past land/$id; run land-group refresh $id"
+        git merge-base --is-ancestor origin/main "$head" ||
+            stop "main advanced past land/$id; run land-group refresh $id"
         checks=$(gh pr checks "$pr" --json name,bucket,link) || true
         for name in "${required_checks[@]}"; do
             bucket=$(jq -r --arg n "$name" '[.[] | select(.name == $n)][0].bucket // "missing"' <<<"${checks:-[]}")
@@ -1086,7 +1086,7 @@ cmd_bisect() {
     fi
     if $reproduced; then
         update_json "$file" --arg at "$(now)" --arg t "$targets" '.classification = {kind: "integration", targets: $t, at: $at}'
-        stop "only the land/$id head fails, so the tickets clash with the master merged by refresh; resolve it in the group worktree or eject by hand (log: $groups_dir/$id.bisect-$stamp-head.log)"
+        stop "only the land/$id head fails, so the tickets clash with the main merged by refresh; resolve it in the group worktree or eject by hand (log: $groups_dir/$id.bisect-$stamp-head.log)"
     fi
 
     if $fallback && $hosted; then
@@ -1124,22 +1124,22 @@ cmd_refresh() {
     wt=$(jq -r .worktree "$file")
     require_clean_worktree "$wt"
     fetch
-    git merge-base --is-ancestor "$(jq -r .base_sha "$file")" origin/master ||
-        stop "the base of land/$id ($(jq -r .base "$file")) has not merged into master yet"
-    if ! git -C "$wt" merge-base --is-ancestor origin/master HEAD; then
-        merge_or_stop "$id" "$wt" origin/master "Refresh land/$id onto master" "" \
+    git merge-base --is-ancestor "$(jq -r .base_sha "$file")" origin/main ||
+        stop "the base of land/$id ($(jq -r .base "$file")) has not merged into main yet"
+    if ! git -C "$wt" merge-base --is-ancestor origin/main HEAD; then
+        merge_or_stop "$id" "$wt" origin/main "Refresh land/$id onto main" "" \
             "Resolve and commit in $wt, then run land-group refresh $id again."
     fi
-    update_json "$file" --arg sha "$(git rev-parse origin/master)" \
-        '.base = "origin/master" | .base_group = null | .base_sha = $sha | .conflict = null'
+    update_json "$file" --arg sha "$(git rev-parse origin/main)" \
+        '.base = "origin/main" | .base_group = null | .base_sha = $sha | .conflict = null'
     tree=$(git -C "$wt" rev-parse 'HEAD^{tree}')
     if [[ $(jq -r '.verify.result // empty' "$file") == passed && $(jq -r .verify.tree "$file") == "$tree" ]]; then
-        update_json "$file" --arg at "$(now)" --arg sha "$(git rev-parse --short origin/master)" \
-            '.verify.reused_at = $at | .pending_reason = (.pending_reason // "refreshed onto master \($sha)")'
+        update_json "$file" --arg at "$(now)" --arg sha "$(git rev-parse --short origin/main)" \
+            '.verify.reused_at = $at | .pending_reason = (.pending_reason // "refreshed onto main \($sha)")'
         echo "Tree unchanged since preflight; reusing it."
     else
-        update_json "$file" --arg sha "$(git rev-parse --short origin/master)" \
-            '.pending_reason = (.pending_reason // "refreshed onto master \($sha)")'
+        update_json "$file" --arg sha "$(git rev-parse --short origin/main)" \
+            '.pending_reason = (.pending_reason // "refreshed onto main \($sha)")'
         cmd_verify "$id"
     fi
     cmd_publish "$id"

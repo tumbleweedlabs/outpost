@@ -299,22 +299,27 @@ func (p *pop3Session) serve(conn net.Conn) {
 	p.bw = bufio.NewWriter(conn)
 	p.tls = p.mode == modeImplicitTLS
 	quit := false
-	defer func() {
-		if p.drop != nil {
-			p.server.pop3.mu.Lock()
-			if quit {
-				// UPDATE state: DELE takes effect only on QUIT.
-				kept := p.drop.msgs[:0:0]
-				for _, m := range p.drop.msgs {
-					if !p.deletedUIDL(m.UIDL) {
-						kept = append(kept, m)
-					}
-				}
-				p.drop.msgs = kept
-			}
-			p.drop.locked = false
-			p.server.pop3.mu.Unlock()
+	releaseDrop := func(commit bool) {
+		if p.drop == nil {
+			return
 		}
+		p.server.pop3.mu.Lock()
+		if commit {
+			// UPDATE state: DELE takes effect only on QUIT.
+			kept := p.drop.msgs[:0:0]
+			for _, m := range p.drop.msgs {
+				if !p.deletedUIDL(m.UIDL) {
+					kept = append(kept, m)
+				}
+			}
+			p.drop.msgs = kept
+		}
+		p.drop.locked = false
+		p.drop = nil
+		p.server.pop3.mu.Unlock()
+	}
+	defer func() {
+		releaseDrop(false)
 		if !quit {
 			p.server.recordPOP3("<dropped>")
 		}
@@ -388,6 +393,7 @@ func (p *pop3Session) serve(conn net.Conn) {
 			p.pass(arg)
 		case "QUIT":
 			quit = true
+			releaseDrop(true)
 			p.reply("+OK bye")
 			return
 		case "NOOP":

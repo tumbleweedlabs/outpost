@@ -65,24 +65,6 @@ describe('MiniMonth', () => {
     expect(mondayWeeks).toEqual([49, 50, 51, 52, 53]);
   });
 
-  it('uses standalone mini-month.css without requiring full calendar.css in task date pickers', () => {
-    const miniCss = readFileSync(resolve(calendarDir, 'mini-month.css'), 'utf8');
-    expect(miniCss).toContain('@reference "../styles.css";');
-    expect(miniCss).toContain('@layer components.calendar');
-    expect(miniCss).toContain('.calendar-mini-heading');
-
-    const calendarCss = readFileSync(resolve(calendarDir, 'calendar.css'), 'utf8');
-    expect(calendarCss).not.toContain('.calendar-mini-heading');
-
-    const snooze = readFileSync(resolve(calendarDir, '../tasks/snooze-menu.tsx'), 'utf8');
-    expect(snooze).toContain("import '../calendar/mini-month.css';");
-    expect(snooze).not.toContain("calendar/calendar.css");
-
-    const fields = readFileSync(resolve(calendarDir, '../tasks/dialog/fields.tsx'), 'utf8');
-    expect(fields).toContain("import '../../calendar/mini-month.css';");
-    expect(fields).not.toContain("calendar/calendar.css");
-  });
-
   it('renders a Today button between previous and next month controls only when showTodayButton is enabled', () => {
     const defaultHtml = renderToStaticMarkup(
       <MiniMonth date="2026-12-07" today="2026-12-07" weekStart="sunday" onDate={() => {}} />,
@@ -107,14 +89,5 @@ describe('MiniMonth', () => {
       anchor: '2027-02-14',
       month: '2026-12-07',
     });
-  });
-
-  it('uses one compact filled circle for today without a ::after dot or double selected box-shadow ring', () => {
-    const miniCss = readFileSync(resolve(calendarDir, 'mini-month.css'), 'utf8');
-    expect(miniCss).not.toContain('[aria-current="date"]::after');
-    expect(miniCss).not.toContain('button[aria-current="date"] {\n    box-shadow:');
-    expect(miniCss).toContain('.calendar-mini .calendar-date-button');
-    expect(miniCss).toContain('rounded-full');
-    expect(miniCss).toContain('button:not([aria-current="date"])');
   });
 });

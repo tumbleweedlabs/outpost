@@ -23,7 +23,7 @@ func reminderPath(from, through, zone string) string {
 
 func TestCalendarAlarmOffsetsHTTP(t *testing.T) {
 	t.Parallel()
-	f := newCalendarFixture(t)
+	f := newSingleUserCalendarFixture(t)
 	cal := createCalendarHTTP(t, f)
 	editable := "BEGIN:VALARM\r\nACTION:DISPLAY\r\nTRIGGER;RELATED=START:-PT15M\r\nDESCRIPTION:Folded display\r\n description\r\nX-APPLE-LOCAL:KEEP\r\nEND:VALARM\r\n"
 	opaque := "BEGIN:VALARM\r\nACTION:AUDIO\r\nTRIGGER;VALUE=DATE-TIME:20270312T180000Z\r\nATTACH:CID:sound@example.test\r\nEND:VALARM\r\n"
@@ -77,7 +77,7 @@ func TestCalendarAlarmOffsetsHTTP(t *testing.T) {
 
 func TestCalendarFollowingAlarmEditPreservesDetachedAlarmHTTP(t *testing.T) {
 	t.Parallel()
-	f := newCalendarFixture(t)
+	f := newSingleUserCalendarFixture(t)
 	cal := createCalendarHTTP(t, f)
 	event := createCalendarEventHTTP(t, f, map[string]string{"calendar_id": cal.ID,
 		"icalendar": scopedCalendarFixture(
@@ -196,7 +196,7 @@ func TestCalendarNotificationPreferenceHTTP(t *testing.T) {
 
 func TestCalendarImportedRemindersHTTP(t *testing.T) {
 	t.Parallel()
-	f := newCalendarFixture(t)
+	f := newSingleUserCalendarFixture(t)
 	cal := createCalendarHTTP(t, f)
 	seriesText := strings.Join([]string{
 		"BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//Test//EN",

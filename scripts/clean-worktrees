@@ -24,9 +24,9 @@ Usage: scripts/clean-worktrees [--apply] [<branch>...]
 
 Lists the worktrees and local branches that are finished, and with --apply
 removes them. A worktree is finished when it is clean, its commits are on
-origin/master or an origin/spec/* branch, and its ticket (the issue number in
+origin/main or an origin/spec/* branch, and its ticket (the issue number in
 <type>/<issue>-<slug>) is closed or labelled on-spec-branch. A spec/* worktree
-is finished when its commits are on origin/master and its spec is closed.
+is finished when its commits are on origin/main and its spec is closed.
 
 The main checkout, the live checkout (~/outpost-live, or
 OUTPOST_LIVE_CHECKOUT), locked worktrees and the worktree this runs from are
@@ -61,15 +61,15 @@ here=$(physical "$here")
 live=$(physical "${OUTPOST_LIVE_CHECKOUT:-$HOME/outpost-live}")
 
 for branch in "${!named[@]}"; do
-    [[ $branch != master ]] || die "master is never removed"
+    [[ $branch != main ]] || die "main is never removed"
     git show-ref --verify --quiet "refs/heads/$branch" || die "no local branch named $branch"
 done
 
-# The merge check reads origin/master and origin/spec/*. Naming them here
+# The merge check reads origin/main and origin/spec/*. Naming them here
 # refreshes and prunes exactly those, whatever this clone is set up to fetch.
 # Tags are left alone, also when fetch.pruneTags is set.
 git fetch --quiet --prune --no-prune-tags --no-tags origin \
-    '+refs/heads/master:refs/remotes/origin/master' \
+    '+refs/heads/main:refs/remotes/origin/main' \
     '+refs/heads/spec/*:refs/remotes/origin/spec/*' ||
     die "git fetch failed, so it cannot tell what is merged"
 
@@ -106,15 +106,15 @@ issue_status() {
 # keep empty and sets why to what makes it finished.
 judge() {
     local branch=$1 commit=$2 holder issue
-    local refs=(refs/remotes/origin/master refs/remotes/origin/spec)
+    local refs=(refs/remotes/origin/main refs/remotes/origin/spec)
     keep="" why=""
-    if [[ $branch == spec/* ]]; then refs=(refs/remotes/origin/master); fi
+    if [[ $branch == spec/* ]]; then refs=(refs/remotes/origin/main); fi
     holder=$(git for-each-ref --count=1 --format='%(refname:short)' --contains "$commit" "${refs[@]}")
     if [[ -z $holder ]]; then
         if [[ $branch == spec/* ]]; then
-            keep="not merged into origin/master"
+            keep="not merged into origin/main"
         else
-            keep="has commits that are not on origin/master or an origin/spec branch"
+            keep="has commits that are not on origin/main or an origin/spec branch"
         fi
         return
     fi
@@ -265,7 +265,7 @@ if ((apply)); then git worktree prune; fi
 # Local branches with no worktree. Only ticket branches and named branches are
 # looked at, and only a finished one is mentioned.
 while read -r branch commit; do
-    if [[ $branch == master || -n ${attached[$branch]:-} ]]; then continue; fi
+    if [[ $branch == main || -n ${attached[$branch]:-} ]]; then continue; fi
     if [[ -z ${named[$branch]:-} && ! $branch =~ $branch_re ]]; then continue; fi
     judge "$branch" "$commit"
     if [[ -n $keep ]]; then

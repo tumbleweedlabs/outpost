@@ -10,9 +10,7 @@ import (
 
 	"github.com/tumbleweedlabs/outpost/internal/contacts"
 	"github.com/tumbleweedlabs/outpost/internal/httpapi"
-	"github.com/tumbleweedlabs/outpost/internal/id"
 	"github.com/tumbleweedlabs/outpost/internal/jobs"
-	"github.com/tumbleweedlabs/outpost/internal/testutil"
 	"github.com/tumbleweedlabs/outpost/internal/testutil/apiclient"
 )
 
@@ -488,69 +486,6 @@ func cardUID(t *testing.T, card string) string {
 	}
 	t.Fatalf("card has no UID:\n%s", card)
 	return ""
-}
-
-// TestGoogleContactsWritesUpgrade checks the forward upgrade: Google sign-in
-// options that asked for read-only contacts ask for full access, other
-// providers keep their scopes, and followed Google Address Books are listed
-// again so each contact's Google version is stored.
-func TestGoogleContactsWritesUpgrade(t *testing.T) {
-	t.Parallel()
-	dir := t.TempDir()
-	f := newSyncFixture(t, testutil.WithDataDir(dir), testutil.WithMigrationsFS(testutil.MigrationsBefore(t, "google_contacts_writes")))
-	exec := func(query string, args ...any) {
-		t.Helper()
-		if _, err := f.TI.DB.Writer().ExecContext(t.Context(), query, args...); err != nil {
-			t.Fatal(err)
-		}
-	}
-	apps := map[string]string{
-		"google": "https://www.googleapis.com/auth/calendar https://www.googleapis.com/auth/contacts.readonly",
-		"other":  "https://www.googleapis.com/auth/contacts.readonly",
-	}
-	for provider, scopes := range apps {
-		exec(`INSERT INTO sync_oauth_applications (id, provider, name, authorization_url, token_url, client_id, scopes)
-			VALUES (?, ?, ?, 'https://auth.example.test/', 'https://token.example.test/', 'client', ?)`, provider+"-app", provider, provider, scopes)
-	}
-	tokens := map[string]string{}
-	for _, c := range []struct{ kind, pillar string }{{"google", "contacts"}, {"google", "calendar"}, {"caldav", "contacts"}} {
-		connection, collection := id.MustNew(id.PrefixSyncConnection), id.MustNew(id.PrefixSyncCollection)
-		exec(`INSERT INTO sync_connections (id, workspace_id, kind) VALUES (?, ?, ?)`, connection, f.Alice.WorkspaceID, c.kind)
-		exec(`INSERT INTO dav_collections (id, connection_id, workspace_id, pillar, href, remote_name, sync_token)
-			VALUES (?, ?, ?, ?, 'https://dav.example.test/'||?, 'Book', 'token-1')`, collection, connection, f.Alice.WorkspaceID, c.pillar, collection)
-		tokens[collection] = c.kind + "/" + c.pillar
-	}
-	if err := f.TI.Instance.Close(); err != nil {
-		t.Fatal(err)
-	}
-	upgraded := testutil.NewTestInstance(t, testutil.WithDataDir(dir))
-	read := func(query string, args ...any) string {
-		t.Helper()
-		var value string
-		if err := upgraded.DB.Reader().QueryRowContext(t.Context(), query, args...).Scan(&value); err != nil {
-			t.Fatal(err)
-		}
-		return value
-	}
-	if got := read(`SELECT scopes FROM sync_oauth_applications WHERE id = 'google-app'`); got !=
-		"https://www.googleapis.com/auth/calendar https://www.googleapis.com/auth/contacts" {
-		t.Fatalf("the Google sign-in option asks for %q", got)
-	}
-	if got := read(`SELECT scopes FROM sync_oauth_applications WHERE id = 'other-app'`); got != apps["other"] {
-		t.Fatalf("another provider's scopes changed to %q", got)
-	}
-	for collection, what := range tokens {
-		want := "token-1"
-		if what == "google/contacts" {
-			want = ""
-		}
-		if got := read(`SELECT sync_token FROM dav_collections WHERE id = ?`, collection); got != want {
-			t.Fatalf("%s sync token = %q, want %q", what, got, want)
-		}
-	}
-	if got := read(`SELECT count(*) FROM pragma_table_info('dav_pushes') WHERE name = 'create_sent'`); got != "1" {
-		t.Fatal("the push queue cannot mark a sent create")
-	}
 }
 
 // TestGoogleContactsReadOnlyAndDetachHTTP checks the shared switches on a

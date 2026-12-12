@@ -1,9 +1,9 @@
-import { createHmac } from 'node:crypto';
+import { createHash, createHmac } from 'node:crypto';
 import { execFile, spawn } from 'node:child_process';
 import { request } from 'node:http';
 import { createServer } from 'node:https';
 import { once } from 'node:events';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { cp, mkdir, mkdtemp, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
@@ -71,7 +71,7 @@ export const admin = { email: 'admin@example.test', password: 'outpost smoke adm
 export const regularUser = { email: 'user@example.test', password: 'outpost smoke user password' };
 
 export const test = base.extend<{
-  origin: string; httpsProxy: boolean; dataDir: string; driveSeed: DriveSeed | null;
+  origin: string; httpsProxy: boolean; dataDir: string; driveSeed: DriveSeed | null; preSeedAdmin: boolean;
   driveArchiveMaxEntries: number | null; managedStorageSlug: string | null;
   driveMaxSimpleUploadBytes: number | null; driveTUSChunkBytes: number | null;
   fakeMailSMTPMaxMessageBytes: number | null; fakeMailSMTPAllowNoAuth: boolean; fakeMail: FakeMailServer;
@@ -81,6 +81,7 @@ export const test = base.extend<{
   /** Starts a fake OpenID provider, `idp`, that the Instance trusts. */
   oidcProvider: [false, { option: true }],
   driveSeed: [null, { option: true }],
+  preSeedAdmin: [false, { option: true }],
   driveArchiveMaxEntries: [null, { option: true }],
   managedStorageSlug: [null, { option: true }],
   driveMaxSimpleUploadBytes: [null, { option: true }],
@@ -104,7 +105,7 @@ export const test = base.extend<{
       await provider.close();
     }
   },
-  origin: async ({ httpsProxy, dataDir, driveSeed, driveArchiveMaxEntries, managedStorageSlug, driveMaxSimpleUploadBytes, driveTUSChunkBytes, idp }, use, testInfo) => {
+  origin: async ({ httpsProxy, dataDir, driveSeed, preSeedAdmin, driveArchiveMaxEntries, managedStorageSlug, driveMaxSimpleUploadBytes, driveTUSChunkBytes, idp }, use, testInfo) => {
     const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('OUTPOST_')));
     const instanceEnv = {
       ...env,
@@ -114,29 +115,18 @@ export const test = base.extend<{
       OUTPOST_LOG_FORMAT: 'json',
       ...(httpsProxy ? { OUTPOST_TRUSTED_PROXIES: '127.0.0.1/32' } : {}),
     };
+    let seededSession: PreSeededSession | undefined;
     if (driveSeed) {
-      await promisify(execFile)(binary, ['bootstrap', '--username', 'drive-smoke'], {
-        cwd: dataDir,
-        env: {
-          ...instanceEnv,
-          OUTPOST_BOOTSTRAP_ADMIN_EMAIL: driveSeed.email,
-          OUTPOST_BOOTSTRAP_ADMIN_PASSWORD: driveSeed.password,
-        },
-      });
-      const reports = join(dataDir, 'storage', 'users', 'drive-smoke', 'Files', 'Reports');
-      await mkdir(reports, { recursive: true });
-      await writeFile(join(reports, 'Budget [draft].txt'), 'Existing test file');
-      await writeFile(join(reports, 'Summary.txt'), 'Second existing test file');
-      await writeFile(join(reports, '.hidden.txt'), 'Hidden test file');
-      await mkdir(join(reports, '.Project'));
-      await writeFile(join(reports, '.Project', 'draft.txt'), 'Hidden descendant');
-      await writeFile(join(reports, '.DS_Store'), 'Ignore even when showing hidden files');
-      const workspace = join(dataDir, 'storage', 'users', 'drive-smoke');
-      await Promise.all(['Photos', 'Music', 'Videos'].map((folder) => mkdir(join(workspace, folder))));
-      await writeFile(join(workspace, 'Photos', 'Photo.txt'), 'Photo fixture');
-      await mkdir(join(workspace, 'Photos', 'Albums'));
-      await writeFile(join(workspace, 'Photos', 'Albums', 'Album.txt'), 'Album fixture');
-      await writeFile(join(workspace, 'Videos', 'Video.txt'), 'Video fixture');
+      seededSession = await copyOrBuildDriveSeed(dataDir, instanceEnv, driveSeed);
+    } else if (process.env.OUTPOST_E2E_TEMPLATES_DIR) {
+      if (preSeedAdmin && !httpsProxy && !idp && !managedStorageSlug) {
+        await cp(join(process.env.OUTPOST_E2E_TEMPLATES_DIR, 'admin'), dataDir, { recursive: true });
+        const raw = await readFile(join(process.env.OUTPOST_E2E_TEMPLATES_DIR, 'admin.session.json'), 'utf8');
+        const parsed = JSON.parse(raw) as { cookie: string; body: unknown };
+        seededSession = { kind: 'setup', email: admin.email, password: admin.password, cookie: parsed.cookie, body: parsed.body };
+      } else {
+        await cp(join(process.env.OUTPOST_E2E_TEMPLATES_DIR, 'empty'), dataDir, { recursive: true });
+      }
     }
     const child = spawn(binary, ['serve'], {
       cwd: dataDir,
@@ -177,12 +167,24 @@ export const test = base.extend<{
           }
         }
         return child.exitCode === null && child.signalCode === null ? 'starting' : 'exited';
-      }, { message: 'Compiled Outpost becomes ready (build it with make build)', timeout: 10_000 })
+      }, { message: 'Compiled Outpost becomes ready (build it with make build)', timeout: 10_000, intervals: [15, 25, 50, 100] })
         .toBe('ready');
       if (httpsProxy) {
-        await withHTTPSProxy(origin!, dataDir, use);
+        await withHTTPSProxy(origin!, dataDir, async (proxyOrigin) => {
+          if (seededSession) preSeededSessions.set(proxyOrigin, seededSession);
+          try {
+            await use(proxyOrigin);
+          } finally {
+            preSeededSessions.delete(proxyOrigin);
+          }
+        });
       } else {
-        await use(origin!);
+        if (seededSession) preSeededSessions.set(origin!, seededSession);
+        try {
+          await use(origin!);
+        } finally {
+          preSeededSessions.delete(origin!);
+        }
       }
     } finally {
       try {
@@ -203,7 +205,9 @@ export const test = base.extend<{
         }
       } finally {
         stdout.close();
-        await testInfo.attach('outpost.log', { body: logs, contentType: 'text/plain' });
+        if (testInfo.status !== testInfo.expectedStatus) {
+          await testInfo.attach('outpost.log', { body: logs, contentType: 'text/plain' });
+        }
       }
     }
   },
@@ -253,7 +257,7 @@ export const test = base.extend<{
           }
         }
         return child.exitCode === null && child.signalCode === null ? 'starting' : 'exited';
-      }, { message: 'outpost-fakemail becomes ready (build it with make build-binary)', timeout: 10_000 })
+      }, { message: 'outpost-fakemail becomes ready (build it with make build-binary)', timeout: 10_000, intervals: [15, 25, 50, 100] })
         .toBe('ready');
 
       const info = ready!;
@@ -383,7 +387,9 @@ export const test = base.extend<{
         }
       } finally {
         stdout.close();
-        await testInfo.attach('fakemail.log', { body: logs, contentType: 'text/plain' });
+        if (testInfo.status !== testInfo.expectedStatus) {
+          await testInfo.attach('fakemail.log', { body: logs, contentType: 'text/plain' });
+        }
       }
     }
   },
@@ -420,8 +426,154 @@ async function withHTTPSProxy(upstream: string, dataDir: string, use: (origin: s
 
 export { expect };
 
+async function populateDriveSeedFiles(dataDir: string, instanceEnv: Record<string, string>, driveSeed: DriveSeed) {
+  await promisify(execFile)(binary, ['bootstrap', '--username', 'drive-smoke'], {
+    cwd: dataDir,
+    env: {
+      ...instanceEnv,
+      OUTPOST_DATA_DIR: dataDir,
+      OUTPOST_BOOTSTRAP_ADMIN_EMAIL: driveSeed.email,
+      OUTPOST_BOOTSTRAP_ADMIN_PASSWORD: driveSeed.password,
+    },
+  });
+  const reports = join(dataDir, 'storage', 'users', 'drive-smoke', 'Files', 'Reports');
+  await mkdir(reports, { recursive: true });
+  await writeFile(join(reports, 'Budget [draft].txt'), 'Existing test file');
+  await writeFile(join(reports, 'Summary.txt'), 'Second existing test file');
+  await writeFile(join(reports, '.hidden.txt'), 'Hidden test file');
+  await mkdir(join(reports, '.Project'));
+  await writeFile(join(reports, '.Project', 'draft.txt'), 'Hidden descendant');
+  await writeFile(join(reports, '.DS_Store'), 'Ignore even when showing hidden files');
+  const workspace = join(dataDir, 'storage', 'users', 'drive-smoke');
+  await Promise.all(['Photos', 'Music', 'Videos'].map((folder) => mkdir(join(workspace, folder))));
+  await writeFile(join(workspace, 'Photos', 'Photo.txt'), 'Photo fixture');
+  await mkdir(join(workspace, 'Photos', 'Albums'));
+  await writeFile(join(workspace, 'Photos', 'Albums', 'Album.txt'), 'Album fixture');
+  await writeFile(join(workspace, 'Videos', 'Video.txt'), 'Video fixture');
+}
+
+type PreSeededSession = {
+  kind: 'setup' | 'login';
+  email: string;
+  password: string;
+  cookie: string;
+  body: unknown;
+};
+
+const preSeededSessions = new Map<string, PreSeededSession>();
+
+async function captureLoginSession(dir: string, instanceEnv: Record<string, string>, driveSeed: DriveSeed): Promise<{ cookie: string; body: unknown }> {
+  const child = spawn(binary, ['serve'], {
+    cwd: dir,
+    env: { ...instanceEnv, OUTPOST_DATA_DIR: dir },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  let origin: string | undefined;
+  let logs = '';
+  const closed = new Promise<void>((resolve) => child.once('close', () => resolve()));
+  child.stderr.on('data', (d) => { logs += String(d); });
+  const stdout = createInterface({ input: child.stdout });
+  stdout.on('line', (line) => {
+    logs += line + '\n';
+    if (!line.startsWith('{')) return;
+    try {
+      const entry = JSON.parse(line);
+      if (entry.msg === 'listening') origin = 'http://' + entry.addr;
+    } catch {
+      // ignore
+    }
+  });
+  try {
+    const deadline = Date.now() + 20_000;
+    while (Date.now() < deadline) {
+      if (origin) {
+        try {
+          if ((await fetch(origin + '/readyz', { signal: AbortSignal.timeout(1_000) })).ok) break;
+        } catch {
+          // retry
+        }
+      }
+      if (child.exitCode !== null || child.signalCode !== null) {
+        throw new Error(`outpost serve exited early during driveSeed session warm-up:\n${logs}`);
+      }
+      await setTimeout(15);
+    }
+    if (!origin) throw new Error(`outpost serve did not become ready during driveSeed session warm-up:\n${logs}`);
+    const resp = await fetch(origin + '/api/v1/auth/login', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Origin: origin },
+      body: JSON.stringify({ identifier: driveSeed.email, password: driveSeed.password }),
+    });
+    if (!resp.ok) throw new Error(`driveSeed session login failed (${resp.status}): ${await resp.text()}`);
+    const cookies = typeof resp.headers.getSetCookie === 'function' ? resp.headers.getSetCookie() : [];
+    let cookie = '';
+    for (const h of cookies) {
+      const m = /^outpost_session=([^;]+)/.exec(h);
+      if (m?.[1]) { cookie = m[1]; break; }
+    }
+    if (!cookie) throw new Error('driveSeed session login returned no outpost_session cookie');
+    return { cookie, body: await resp.json() };
+  } finally {
+    child.kill('SIGTERM');
+    const stopped = await Promise.race([closed.then(() => true), setTimeout(10_000, false)]);
+    if (!stopped) {
+      child.kill('SIGKILL');
+      await closed;
+    }
+    stdout.close();
+  }
+}
+
+async function copyOrBuildDriveSeed(dataDir: string, instanceEnv: Record<string, string>, driveSeed: DriveSeed): Promise<PreSeededSession | undefined> {
+  const templatesDir = process.env.OUTPOST_E2E_TEMPLATES_DIR;
+  if (!templatesDir) {
+    await populateDriveSeedFiles(dataDir, instanceEnv, driveSeed);
+    return undefined;
+  }
+  const key = createHash('sha256').update(`${driveSeed.email}\0${driveSeed.password}`).digest('hex').slice(0, 16);
+  const cachedDir = join(templatesDir, `drive-seed-${key}`);
+  const cachedSessionPath = join(templatesDir, `drive-seed-${key}.session.json`);
+  const loadCached = async (): Promise<PreSeededSession> => {
+    await cp(cachedDir, dataDir, { recursive: true });
+    const parsed = JSON.parse(await readFile(cachedSessionPath, 'utf8')) as { cookie: string; body: unknown };
+    return { kind: 'login', email: driveSeed.email, password: driveSeed.password, cookie: parsed.cookie, body: parsed.body };
+  };
+  try {
+    await stat(cachedSessionPath);
+    return await loadCached();
+  } catch {
+    // Build once atomically for this credential pair and share across workers.
+  }
+  const staging = await mkdtemp(join(templatesDir, `staging-${key}-`));
+  try {
+    await cp(join(templatesDir, 'empty'), staging, { recursive: true });
+    await populateDriveSeedFiles(staging, instanceEnv, driveSeed);
+    const session = await captureLoginSession(staging, instanceEnv, driveSeed);
+    const stagingSession = `${cachedSessionPath}.${process.pid}.${Date.now()}`;
+    await writeFile(stagingSession, JSON.stringify(session));
+    try {
+      await rename(staging, cachedDir);
+      await rename(stagingSession, cachedSessionPath);
+    } catch {
+      // Another worker won the race; discard our staging dir and copy theirs.
+      await rm(staging, { force: true, recursive: true });
+      await rm(stagingSession, { force: true });
+      // Wait briefly if winner is still renaming the session file.
+      const deadline = Date.now() + 5_000;
+      while (Date.now() < deadline) {
+        try { await stat(cachedSessionPath); break; } catch { await setTimeout(15); }
+      }
+    }
+    return await loadCached();
+  } catch (err) {
+    await rm(staging, { force: true, recursive: true });
+    throw err;
+  }
+}
+
 export async function blockExternalRequests(context: BrowserContext, origin: string) {
   const externalRequests: string[] = [];
+  const parsedOrigin = new URL(origin);
   // Playwright routes the first request of a redirect chain only.
   context.on('request', (request) => {
     const url = new URL(request.url());
@@ -429,16 +581,41 @@ export async function blockExternalRequests(context: BrowserContext, origin: str
       externalRequests.push(url.origin);
     }
   });
-  // Match only external URLs so the guard does not handle the same
-  // application requests as test-specific page routes.
-  await context.route(
-    (url) => (url.protocol === 'http:' || url.protocol === 'https:') && url.origin !== origin,
-    (route) => route.abort(),
-  );
+  // Use a RegExp so Chromium's network service skips same-origin requests in
+  // C++ instead of round-tripping every JS/CSS/API fetch into Node.js.
+  const escapedOrigin = origin.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const externalPattern = new RegExp(`^https?://(?!${parsedOrigin.host.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?:/|$))`, 'i');
+  const wrongSchemeSameHost = new RegExp(`^(?!${escapedOrigin}(?:/|$))https?://${parsedOrigin.host.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?:/|$)`, 'i');
+  await context.route(externalPattern, (route) => route.abort());
+  await context.route(wrongSchemeSameHost, (route) => route.abort());
   return externalRequests;
 }
 
 export async function post<Result = unknown>(context: BrowserContext, origin: string, path: string, data?: object): Promise<Result> {
+  const seeded = preSeededSessions.get(origin);
+  if (seeded && data) {
+    const rec = data as Record<string, unknown>;
+    const keys = Object.keys(rec);
+    const matchesSetup = seeded.kind === 'setup' && path === '/auth/setup'
+      && keys.length === 2 && rec.email === seeded.email && rec.password === seeded.password;
+    const matchesLogin = seeded.kind === 'login' && path === '/auth/login'
+      && keys.length === 2 && rec.identifier === seeded.email && rec.password === seeded.password;
+    if (matchesSetup || matchesLogin) {
+      const existing = await context.cookies(origin);
+      if (!existing.some((c) => c.name === 'outpost_session')) {
+        preSeededSessions.delete(origin);
+        await context.addCookies([{
+          name: 'outpost_session',
+          value: seeded.cookie,
+          url: origin,
+          httpOnly: true,
+          sameSite: 'Lax',
+          secure: origin.startsWith('https:'),
+        }]);
+        return structuredClone(seeded.body) as Result;
+      }
+    }
+  }
   const response = await context.request.post(origin + '/api/v1' + path, {
     data,
     headers: { Origin: origin },

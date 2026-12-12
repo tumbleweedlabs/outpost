@@ -768,7 +768,7 @@ func TestCalendarInvitationsMailFirstFlowHTTP(t *testing.T) {
 		"LOCATION:Room 5",
 		"DESCRIPTION:Let's align on Q1 goals.",
 		"CONFERENCE;FEATURE=VIDEO;VALUE=URI:https://meet.example.test/q1-plan",
-		"ORGANIZER;CN=alice:mailto:alice@example.test",
+		"ORGANIZER;CN=" + f.alice.DisplayName + ":mailto:alice@example.test",
 		"ATTENDEE;CN=Bob;PARTSTAT=NEEDS-ACTION;ROLE=REQ-PARTICIPANT;RSVP=TRUE:mailto:bob@example.org",
 		"ATTENDEE;CN=Carol;PARTSTAT=NEEDS-ACTION;ROLE=OPT-PARTICIPANT;RSVP=TRUE:mailto:carol@example.org",
 		"RRULE:FREQ=WEEKLY;COUNT=2",
@@ -785,7 +785,13 @@ func TestCalendarInvitationsMailFirstFlowHTTP(t *testing.T) {
 	if len(events) != 1 || events[0].CalendarID != cal.ID {
 		t.Fatalf("calendar events = %+v, want 1 event on %s", events, cal.ID)
 	}
-	evDoc := getCalendarEventDoc(t, f.isolationFixture, events[0].ID, http.StatusOK)
+	// If an earlier sync was already running during send, the dirty-flag
+	// follow-up sync pulls the Sent copy right after it finishes.
+	var evDoc httpapi.CalendarEventDocument
+	waitUntilApp(t, func() bool {
+		evDoc = getCalendarEventDoc(t, f.isolationFixture, events[0].ID, http.StatusOK)
+		return evDoc.LinkedEmail != nil && evDoc.LinkedEmail.Status == calendar.LinkedEmailStatusLive
+	}, "sent invitation email synced into local Mail DB")
 	imipInv, err := calendar.ParseInvitation([]byte(calPart))
 	if err != nil {
 		t.Fatalf("ParseInvitation: %v", err)

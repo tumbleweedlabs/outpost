@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
 # Runs the go and contract checks for a pushed commit in a Linux container on
-# this machine, then posts both as commit statuses on GitHub, where the master
+# this machine, then posts both as commit statuses on GitHub, where the default-branch
 # ruleset requires them. It is what GitHub's runners did before (.github/
 # workflows/ci.yml, now started only by hand): the commit is merged with
-# origin/master, every job behind each check runs side by side, and a check
+# origin/main, every job behind each check runs side by side, and a check
 # is green only when every job behind it passed. Run it with `make ci-local`.
 # See docs/agents/landing.md.
 set -euo pipefail
 
-readonly GO_APP_SLICES=6
+readonly GO_APP_SLICES=4
 readonly JOB_TIMEOUT=40m # a job that runs longer is stopped and fails
 readonly E2E_TIMEOUT=20m # the browser scenarios hold up every other job
 
@@ -21,7 +21,7 @@ usage() {
     cat >&2 <<'USAGE'
 Usage: scripts/ci-local [--no-post] [<commit>]
 
-Merges <commit> (default HEAD) with origin/master, runs every go and contract
+Merges <commit> (default HEAD) with origin/main, runs every go and contract
 job on the merge in a Linux container, and posts the go and contract statuses
 on <commit>. The commit must already be on GitHub. --no-post runs the jobs
 and posts nothing. Docker must be running (colima start).
@@ -125,7 +125,7 @@ command -v gh >/dev/null || die "gh not found"
 git_dir=$(cd "$(git rev-parse --git-common-dir)" && pwd)
 repo=$(gh repo view --json nameWithOwner --jq .nameWithOwner)
 
-# Fetch first, so COMMIT=origin/master names the newest master.
+# Fetch first, so COMMIT=origin/main names the newest main.
 git fetch -q origin
 sha=$(git rev-parse --verify "${1:-HEAD}^{commit}") || die "no such commit: ${1:-HEAD}"
 short=${sha:0:12}
@@ -134,21 +134,14 @@ if ((post)); then
         die "$short is not on GitHub; push it first (statuses can only be posted on a pushed commit)"
 fi
 
-default_ref=$(git symbolic-ref -q refs/remotes/origin/HEAD || true)
-if [[ -n $default_ref ]] && git rev-parse --verify -q "$default_ref" >/dev/null; then
-    default_branch=${default_ref#refs/remotes/}
-elif git rev-parse --verify -q origin/main >/dev/null; then
-    default_branch=origin/main
-else
-    default_branch=origin/master
-fi
-master=$(git rev-parse "$default_branch")
-if git merge-base --is-ancestor "$master" "$sha"; then
+default_branch=origin/main
+base=$(git rev-parse "$default_branch")
+if git merge-base --is-ancestor "$base" "$sha"; then
     merge=$sha
 else
-    tree=$(git merge-tree --write-tree --no-messages "$master" "$sha") ||
+    tree=$(git merge-tree --write-tree --no-messages "$base" "$sha") ||
         die "$short does not merge cleanly with $default_branch; merge $default_branch into the branch first"
-    merge=$(git commit-tree "$tree" -p "$master" -p "$sha" -m "ci-local: merge $short into ${default_branch#origin/}")
+    merge=$(git commit-tree "$tree" -p "$base" -p "$sha" -m "ci-local: merge $short into ${default_branch#origin/}")
 fi
 ref=refs/ci-local/$merge
 git update-ref "$ref" "$merge"
@@ -218,7 +211,7 @@ docker run --rm --init --name "$container" \
     --volume outpost-ci-local-ci-gomod:/home/ci/go/pkg/mod \
     --volume outpost-ci-local-ci-npm:/home/ci/.npm \
     "$image" bash -c 'git --git-dir=/src.git show "$1:scripts/ci-local" >/tmp/ci-local &&
-        exec bash /tmp/ci-local --jobs "$1" "$2"' _ "$merge" "$master" &
+        exec bash /tmp/ci-local --jobs "$1" "$2"' _ "$merge" "$base" &
 wait $! || run_status=$?
 
 # Read each job's result; a job with no status file never finished.

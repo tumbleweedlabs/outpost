@@ -20,6 +20,7 @@ import (
 	"github.com/tumbleweedlabs/outpost/internal/config"
 	"github.com/tumbleweedlabs/outpost/internal/crypto"
 	"github.com/tumbleweedlabs/outpost/internal/db"
+	"github.com/tumbleweedlabs/outpost/internal/db/dbtest"
 	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
 	"github.com/tumbleweedlabs/outpost/internal/drive"
 	"github.com/tumbleweedlabs/outpost/internal/jobs"
@@ -183,14 +184,7 @@ func newSettingsHarness(t *testing.T, env map[string]string, withJobs bool) *set
 		t.Fatalf("config.Resolve: %v", err)
 	}
 
-	store, err := db.Open(ctx, db.OpenOptions{DataDir: dataDir, Clock: fc})
-	if err != nil {
-		t.Fatalf("db.Open: %v", err)
-	}
-	t.Cleanup(func() { _ = store.Close() })
-	if err := store.Migrate(ctx); err != nil {
-		t.Fatalf("db.Migrate: %v", err)
-	}
+	store := dbtest.Open(t, db.OpenOptions{DataDir: dataDir, Clock: fc})
 
 	ring, err := crypto.LoadKeyRingWithAutoGenerate(cfg.MasterKey, cfg.MasterKeyFile, cfg.DataDir, true)
 	if err != nil {
@@ -260,7 +254,7 @@ func newSettingsHarness(t *testing.T, env map[string]string, withJobs bool) *set
 		Config:            func() *config.Config { return h.cfg.Load() },
 		ApplyConfig:       func(next *config.Config) { h.cfg.Store(next) },
 		SettingsLock:      h.locker,
-		Argon2Params:      auth.Argon2Params{Memory: 8 * 1024, Iterations: 1, Parallelism: 1, SaltLength: 16, KeyLength: 32},
+		Argon2Params:      auth.Argon2Params{Memory: 64, Iterations: 1, Parallelism: 1, SaltLength: 16, KeyLength: 32},
 		OnWorkspaceChange: syncSvc.NotifyChange,
 	})
 	if err != nil {

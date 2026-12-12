@@ -512,7 +512,7 @@ func getMailAccountRemovalPreviewHTTP(t *testing.T, f isolationFixture, cookie *
 // an address shared with a second Mail Account, and another User's account.
 func TestMailAccountRemovalPreviewHTTP(t *testing.T) {
 	t.Parallel()
-	f := newComposeFixture(t, nil)
+	f := newComposeIsolationFixture(t, nil)
 	cal := createCalendarHTTP(t, f.isolationFixture)
 	now := f.ti.Clock.Now().UTC().Truncate(time.Second)
 	utc := func(at time.Time) string { return at.UTC().Format("20060102T150405Z") }

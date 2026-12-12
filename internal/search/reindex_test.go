@@ -8,6 +8,7 @@ import (
 
 	"github.com/tumbleweedlabs/outpost/internal/clock"
 	"github.com/tumbleweedlabs/outpost/internal/db"
+	"github.com/tumbleweedlabs/outpost/internal/db/dbtest"
 	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
 	"github.com/tumbleweedlabs/outpost/internal/search"
 	"github.com/tumbleweedlabs/outpost/internal/tasks"
@@ -61,14 +62,7 @@ func TestReindexTasksPillarWithoutDriveStripsMarkdown(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 
-	store, err := db.Open(ctx, db.OpenOptions{DataDir: t.TempDir()})
-	if err != nil {
-		t.Fatalf("db.Open: %v", err)
-	}
-	defer store.Close()
-	if err := store.Migrate(ctx); err != nil {
-		t.Fatalf("store.Migrate: %v", err)
-	}
+	store := dbtest.Open(t, db.OpenOptions{DataDir: t.TempDir()})
 
 	now := "2026-12-01T12:00:00.000000Z"
 	wsID := "ws_01965f00-0000-7000-8000-000000000010"
@@ -116,14 +110,7 @@ func TestReindexTasksMatchesLiveIndexerExactly(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 
-	store, err := db.Open(ctx, db.OpenOptions{DataDir: t.TempDir()})
-	if err != nil {
-		t.Fatalf("db.Open: %v", err)
-	}
-	defer store.Close()
-	if err := store.Migrate(ctx); err != nil {
-		t.Fatalf("store.Migrate: %v", err)
-	}
+	store := dbtest.Open(t, db.OpenOptions{DataDir: t.TempDir()})
 
 	now := "2026-12-01T12:00:00.000000Z"
 	wsID := "ws_01965f00-0000-7000-8000-000000000020"
