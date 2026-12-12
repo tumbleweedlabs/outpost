@@ -1,9 +1,22 @@
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import type { BrowserContext, Locator } from '@playwright/test';
 import { expect, post, test } from './instance';
 
 const account = { email: 'admin@example.test', password: 'outpost smoke admin password' };
 test.use({ driveSeed: account });
+
+// POST /drive/rescan schedules an asynchronous reconcile; poll the notes list
+// before navigating so opening /notes never races the background index under load.
+async function rescanAndWaitForNote(context: BrowserContext, origin: string, title: string) {
+  await post(context, origin, '/drive/rescan');
+  await expect.poll(async () => {
+    const response = await context.request.get(`${origin}/api/v1/notes`);
+    if (!response.ok()) return false;
+    const body = (await response.json()) as { items?: { title: string }[] | null };
+    return body.items?.some((item) => item.title === title) ?? false;
+  }, { message: `note ${title} indexed after rescan`, timeout: 30_000, intervals: [50, 100, 200] }).toBe(true);
+}
 
 test('reads and edits Styled Markdown widgets without rewriting the source', async ({ page, context, origin, dataDir }) => {
   const path = join(dataDir, 'storage', 'users', 'drive-smoke', 'Notes', 'Styled.md');
@@ -11,7 +24,7 @@ test('reads and edits Styled Markdown widgets without rewriting the source', asy
   const source = corpus + '\r\n%%\r\n# A hidden heading\r\n\r\n- [ ] Hidden task\r\n%% Visible after the comment.\r\n';
   await writeFile(path, source);
   await post(context, origin, '/auth/login', { identifier: account.email, password: account.password });
-  await post(context, origin, '/drive/rescan');
+  await rescanAndWaitForNote(context, origin, 'Styled');
   await page.goto('/notes');
   await page.getByRole('link', { name: 'Styled', exact: true }).click();
 
@@ -55,7 +68,7 @@ test('formats a selection and inserts a slash action in the same editor history'
   const path = join(dataDir, 'storage', 'users', 'drive-smoke', 'Notes', 'Formatting.md');
   await writeFile(path, 'Alpha beta\r\n\r\n');
   await post(context, origin, '/auth/login', { identifier: account.email, password: account.password });
-  await post(context, origin, '/drive/rescan');
+  await rescanAndWaitForNote(context, origin, 'Formatting');
   await page.goto('/notes');
   await page.getByRole('link', { name: 'Formatting', exact: true }).click();
 
@@ -104,7 +117,7 @@ test('the formatting bar writes plain Markdown in Styled and Raw modes, and Ctrl
   await writeFile(path, 'Plan\n\nMilk\n');
   await page.setViewportSize({ width: 1440, height: 900 });
   await post(context, origin, '/auth/login', { identifier: account.email, password: account.password });
-  await post(context, origin, '/drive/rescan');
+  await rescanAndWaitForNote(context, origin, 'Bar Styled');
   await page.goto('/notes');
   await page.getByRole('navigation', { name: 'Notes list' }).getByRole('link', { name: /^Bar Styled/ }).click();
   const editor = page.getByRole('textbox', { name: 'Note editor' });
@@ -188,7 +201,7 @@ test('Styled mode hides Markdown markers beside the caret and draws list bullets
   await writeFile(path, '- Ship the new **onboarding** flow\n1. Draft\n\nPlain\n');
   await page.setViewportSize({ width: 390, height: 844 });
   await post(context, origin, '/auth/login', { identifier: account.email, password: account.password });
-  await post(context, origin, '/drive/rescan');
+  await rescanAndWaitForNote(context, origin, 'Markers');
   await page.goto('/notes');
   await page.getByRole('navigation', { name: 'Notes list' }).getByRole('link', { name: /^Markers/ }).click();
   const editor = page.getByRole('textbox', { name: 'Note editor' });
@@ -258,7 +271,7 @@ test('keeps checklist items rendered as checkboxes when the cursor sits at the s
   const path = join(dataDir, 'storage', 'users', 'drive-smoke', 'Notes', 'Checklist.md');
   await writeFile(path, '- [ ] First item\n- [ ] Second item\n');
   await post(context, origin, '/auth/login', { identifier: account.email, password: account.password });
-  await post(context, origin, '/drive/rescan');
+  await rescanAndWaitForNote(context, origin, 'Checklist');
   await page.goto('/notes');
   await page.getByRole('navigation', { name: 'Notes list' }).getByRole('link', { name: /^Checklist/ }).click();
 
@@ -298,7 +311,7 @@ test('keeps checklist items rendered as checkboxes when the cursor sits at the s
   await expect(editor.getByRole('checkbox', { name: 'Second item' })).toHaveCount(0);
 });
 
-async function dispatchPlainPaste(editor: import('@playwright/test').Locator, text: string) {
+async function dispatchPlainPaste(editor: Locator, text: string) {
   await editor.evaluate((el, pasted) => {
     const data = new DataTransfer();
     data.setData('text/plain', pasted);
@@ -306,7 +319,7 @@ async function dispatchPlainPaste(editor: import('@playwright/test').Locator, te
   }, text);
 }
 
-async function dispatchClipboard(editor: import('@playwright/test').Locator, type: 'copy' | 'cut'): Promise<string> {
+async function dispatchClipboard(editor: Locator, type: 'copy' | 'cut'): Promise<string> {
   return editor.evaluate((el, eventType) => {
     const data = new DataTransfer();
     el.dispatchEvent(new ClipboardEvent(eventType, { clipboardData: data, bubbles: true, cancelable: true }));
@@ -318,7 +331,7 @@ test('pastes bullets without duplicating markers in Styled mode while keeping Ra
   const path = join(dataDir, 'storage', 'users', 'drive-smoke', 'Notes', 'ListPaste.md');
   await writeFile(path, '- \r\n- [ ] \r\n');
   await post(context, origin, '/auth/login', { identifier: account.email, password: account.password });
-  await post(context, origin, '/drive/rescan');
+  await rescanAndWaitForNote(context, origin, 'ListPaste');
   await page.goto('/notes');
   await page.getByRole('navigation', { name: 'Notes list' }).getByRole('link', { name: /^ListPaste/ }).click();
 
@@ -354,7 +367,7 @@ test('preserves heading and line-marker formatting on full-line copy/cut in Styl
   const path = join(dataDir, 'storage', 'users', 'drive-smoke', 'Notes', 'StyledCopy.md');
   await writeFile(path, '### Project Roadmap\n\n> Quoted line\n- Bullet item\n- [ ] Task item\n\n');
   await post(context, origin, '/auth/login', { identifier: account.email, password: account.password });
-  await post(context, origin, '/drive/rescan');
+  await rescanAndWaitForNote(context, origin, 'StyledCopy');
   await page.goto('/notes');
   await page.getByRole('navigation', { name: 'Notes list' }).getByRole('link', { name: /^StyledCopy/ }).click();
 
@@ -416,7 +429,7 @@ test('hides blockquote > markers in Notes and Scratchpad with nested quotes, cal
   await writeFile(path, source);
   await page.setViewportSize({ width: 1440, height: 900 });
   await post(context, origin, '/auth/login', { identifier: account.email, password: account.password });
-  await post(context, origin, '/drive/rescan');
+  await rescanAndWaitForNote(context, origin, 'Quotes');
   await page.goto('/notes');
   await page.getByRole('navigation', { name: 'Notes list' }).getByRole('link', { name: /^Quotes/ }).click();
 
@@ -541,7 +554,7 @@ test('standardizes list Return and list Tab/Shift+Tab indentation with ordered r
   await writeFile(path, '1. Alpha\n2. Beta\n3. Gamma\n');
   await page.setViewportSize({ width: 1280, height: 800 });
   await post(context, origin, '/auth/login', { identifier: account.email, password: account.password });
-  await post(context, origin, '/drive/rescan');
+  await rescanAndWaitForNote(context, origin, 'Lists');
   await page.goto('/notes');
   await page.getByRole('navigation', { name: 'Notes list' }).getByRole('link', { name: /^Lists/ }).click();
 
@@ -669,7 +682,7 @@ test('inserts horizontal rules from the Formatting Bar in Notes, Scratchpad, and
   await writeFile(driveDocPath, 'Drive top\n');
   await page.setViewportSize({ width: 1440, height: 900 });
   await post(context, origin, '/auth/login', { identifier: account.email, password: account.password });
-  await post(context, origin, '/drive/rescan');
+  await rescanAndWaitForNote(context, origin, 'HorizontalRule');
   await page.goto('/notes');
   await page.getByRole('navigation', { name: 'Notes list' }).getByRole('link', { name: /^HorizontalRule/ }).click();
 
@@ -860,7 +873,7 @@ test('inserts UTF-8 emojis from the FormatBar picker and :shortcode: menu while 
   ].join('\n');
   await writeFile(path, initial);
   await post(context, origin, '/auth/login', { identifier: account.email, password: account.password });
-  await post(context, origin, '/drive/rescan');
+  await rescanAndWaitForNote(context, origin, 'EmojiTest');
   await page.goto('/notes');
   await page.getByRole('navigation', { name: 'Notes list' }).getByRole('link', { name: /^EmojiTest/ }).click();
 
