@@ -52,8 +52,13 @@ func isCanonicalUUID(value string) bool {
 // UUIDs and opaque non-UUID UIDs are kept verbatim.
 func googleContactUID(raw string) string {
 	v := strings.TrimSpace(raw)
-	if bare := stripURNUUID(v); bare != v && isCanonicalUUID(bare) {
-		return bare
+	if bare := stripURNUUID(v); bare != v {
+		if isCanonicalUUID(bare) {
+			return bare
+		}
+		if rest, ok := strings.CutPrefix(bare, "cnt_"); ok && isCanonicalUUID(rest) {
+			return rest
+		}
 	}
 	if rest, ok := strings.CutPrefix(v, "cnt_"); ok && isCanonicalUUID(rest) {
 		return rest
