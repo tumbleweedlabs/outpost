@@ -121,7 +121,7 @@ dev-logs:
 dev-address:
 	@go run ./cmd/outpost-dev address
 
-.PHONY: preflight-setup ci-go ci-go-vet ci-go-rest ci-go-app ci-contract ci-contract-checks ci-e2e test-go-test-shard test-interop interop-setup check-land-group check-renumber-migrations check-interop-scripts check-new-tests test-check-new-tests test-loaded test-clean-worktrees test-vps-backup test-build-release test-ghcr-manifest test-check-vulns test-check-api-break test-release-upgrade lint-workflows preflight
+.PHONY: preflight-setup ci-go ci-go-vet ci-go-rest ci-go-app ci-contract ci-contract-checks ci-e2e test-go-test-shard test-interop interop-setup check-land-group check-renumber-migrations check-interop-scripts check-new-tests test-check-new-tests test-loaded test-clean-worktrees test-vps-backup test-build-release test-ghcr-manifest test-check-vulns test-check-api-break test-release-upgrade test-update-docs lint-workflows preflight
 
 # Set PLAYWRIGHT_INSTALL_FLAGS=--with-deps on Linux hosts that need Chromium system libraries.
 preflight-setup:
@@ -247,6 +247,10 @@ test-check-api-break:
 test-release-upgrade:
 	python3 -I scripts/test-release-upgrade.test.py
 
+# Runs the /update-docs skill helper unit tests.
+test-update-docs:
+	python3 -I .agents/skills/update-docs/scripts/test_update_docs.py
+
 .PHONY: check-deploy test-check-deploy test-check-binary check-packaging
 
 # Validates deploy/docker-compose.yml and the systemd units, skipping a
@@ -300,7 +304,7 @@ ci-contract: ci-contract-checks
 ci-contract-checks:
 	$(MAKE) -j8 check-land-group check-renumber-migrations check-interop-scripts \
 		test-go-test-shard test-vps-backup test-build-release test-ghcr-manifest \
-		test-check-vulns test-check-api-break test-release-upgrade test-check-deploy \
+		test-check-vulns test-check-api-break test-release-upgrade test-update-docs test-check-deploy \
 		test-check-binary test-check-new-tests test-clean-worktrees
 	$(MAKE) check-openapi
 	$(MAKE) check-config-docs
