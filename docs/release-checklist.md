@@ -67,8 +67,8 @@ that ship.
 
    It runs every check and builds every file, then stops before the Release
    job. Only a `candidate-…` image tag is pushed, and no Release is made. GitHub only offers a workflow started by
-   hand once its file is on `master`.
-3. **Tag and push** from `master`:
+   hand once its file is on `main`.
+3. **Tag and push** from `main`:
 
    ```sh
    git tag v1.0.0

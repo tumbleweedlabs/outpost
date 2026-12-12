@@ -109,7 +109,7 @@ new_repo() {
     local dir=$1
     mkdir -p "$dir/api"
     cd "$dir"
-    git init -q -b master
+    git init -q -b main
     git config user.email test@example.test
     git config user.name Test
     git config commit.gpgsign false
@@ -148,13 +148,13 @@ test_before_v1_tag_reports_without_failing() {
     write_spec "/api/v1/items"
     git add api/openapi.json && git commit -q -m "remove notes endpoint"
 
-    out=$(PATH="$t/bin:$PATH" FAKE_LOG="$t/log" "$script" --base master 2>&1)
+    out=$(PATH="$t/bin:$PATH" FAKE_LOG="$t/log" "$script" --base main 2>&1)
     assert_contains "$out" "advisory"
     assert_contains "$out" "missing: /api/v1/notes"
 
     local log
     log=$(cat "$t/log")
-    assert_contains "$log" "github.com/oasdiff/oasdiff@v1.41.0 breaking --allow-external-refs=false master:api/openapi.json api/openapi.json"
+    assert_contains "$log" "github.com/oasdiff/oasdiff@v1.41.0 breaking --allow-external-refs=false main:api/openapi.json api/openapi.json"
     assert_not_contains "$log" "--fail-on"
 }
 
@@ -172,7 +172,7 @@ test_before_v1_tag_ignores_branch_and_prerelease_tags() {
     write_spec "/api/v1/items"
     git add api/openapi.json && git commit -q -m "remove notes endpoint"
 
-    out=$(PATH="$t/bin:$PATH" FAKE_LOG="$t/log" "$script" --base master 2>&1)
+    out=$(PATH="$t/bin:$PATH" FAKE_LOG="$t/log" "$script" --base main 2>&1)
     assert_contains "$out" "advisory"
     assert_contains "$out" "missing: /api/v1/notes"
     assert_not_contains "$(cat "$t/log")" "--fail-on"
@@ -186,16 +186,16 @@ test_after_v1_lightweight_tag_fails_on_breaking_change() {
     git add api/openapi.json && git commit -q -m "v1.0.0"
     git tag v1.0.0
 
-    # Even if master already moved on (or matches HEAD), the gate must compare
+    # Even if main already moved on (or matches HEAD), the gate must compare
     # against refs/tags/v1.0.0 and fail.
     write_spec "/api/v1/items"
-    git add api/openapi.json && git commit -q -m "remove notes endpoint on master"
+    git add api/openapi.json && git commit -q -m "remove notes endpoint on main"
 
     local out status=0
-    out=$(PATH="$t/bin:$PATH" FAKE_LOG="$t/log" "$script" --base master 2>&1) || status=$?
+    out=$(PATH="$t/bin:$PATH" FAKE_LOG="$t/log" "$script" --base main 2>&1) || status=$?
     ((status != 0)) || fail "expected non-zero exit when v1.0.0 exists and API breaks; got: $out"
     assert_contains "$out" "tag v1.0.0 exists"
-    assert_contains "$out" "ignoring --base master"
+    assert_contains "$out" "ignoring --base main"
     assert_contains "$out" "missing: /api/v1/notes"
 
     local log
@@ -214,7 +214,7 @@ test_after_v1_annotated_tag_passes_on_additive_change() {
     write_spec "/api/v1/items" "/api/v1/widgets"
     git add api/openapi.json && git commit -q -m "add widgets endpoint"
 
-    out=$(PATH="$t/bin:$PATH" FAKE_LOG="$t/log" "$script" --base master 2>&1)
+    out=$(PATH="$t/bin:$PATH" FAKE_LOG="$t/log" "$script" --base main 2>&1)
     assert_contains "$out" "tag v1.0.0 exists"
     assert_contains "$(cat "$t/log")" "--fail-on ERR refs/tags/v1.0.0:api/openapi.json api/openapi.json"
 }
@@ -231,7 +231,7 @@ test_after_v1_fails_when_tag_lacks_spec() {
     git add api/openapi.json && git commit -q -m "add openapi later"
 
     local out status=0
-    out=$(PATH="$t/bin:$PATH" FAKE_LOG="$t/log" "$script" --base master 2>&1) || status=$?
+    out=$(PATH="$t/bin:$PATH" FAKE_LOG="$t/log" "$script" --base main 2>&1) || status=$?
     ((status != 0)) || fail "expected failure when v1.0.0 tag does not contain api/openapi.json"
     assert_contains "$out" "does not contain api/openapi.json"
 }
@@ -247,8 +247,8 @@ test_before_v1_skips_when_base_lacks_spec() {
     write_spec "/api/v1/items"
     git add api/openapi.json && git commit -q -m "add openapi"
 
-    out=$(PATH="$t/bin:$PATH" FAKE_LOG="$t/log" "$script" --base master 2>&1)
-    assert_contains "$out" "No OpenAPI contract at master to compare"
+    out=$(PATH="$t/bin:$PATH" FAKE_LOG="$t/log" "$script" --base main 2>&1)
+    assert_contains "$out" "No OpenAPI contract at main to compare"
     [[ ! -s "$t/log" ]] || fail "oasdiff should not run when base lacks spec"
 }
 
@@ -266,7 +266,7 @@ test_fails_on_unknown_base_and_missing_current_spec() {
 
     rm api/openapi.json
     status=0
-    out=$(PATH="$t/bin:$PATH" FAKE_LOG="$t/log" "$script" --base master 2>&1) || status=$?
+    out=$(PATH="$t/bin:$PATH" FAKE_LOG="$t/log" "$script" --base main 2>&1) || status=$?
     ((status != 0)) || fail "expected failure when working-tree spec is missing"
     assert_contains "$out" "missing OpenAPI contract: api/openapi.json"
 }
@@ -280,13 +280,13 @@ test_before_v1_ignores_oasdiff_tool_error_but_after_v1_fails() {
 
     local out
     out=$(PATH="$t/bin:$PATH" FAKE_LOG="$t/log" FAKE_GO_EXIT=102 \
-        "$script" --base master 2>&1)
+        "$script" --base main 2>&1)
     assert_contains "$out" "oasdiff exited 102; ignoring before tag v1.0.0"
 
     git tag v1.0.0
     local status=0
     out=$(PATH="$t/bin:$PATH" FAKE_LOG="$t/log" FAKE_GO_EXIT=102 \
-        "$script" --base master 2>&1) || status=$?
+        "$script" --base main 2>&1) || status=$?
     ((status != 0)) || fail "expected non-zero exit when oasdiff errors after v1.0.0"
     assert_contains "$out" "simulated oasdiff failure"
 }
@@ -302,7 +302,7 @@ test_works_from_subdirectory() {
 
     (
         cd "$t/repo/sub/dir"
-        PATH="$t/bin:$PATH" FAKE_LOG="$t/log" "$script" --base master >/dev/null
+        PATH="$t/bin:$PATH" FAKE_LOG="$t/log" "$script" --base main >/dev/null
     )
     assert_contains "$(cat "$t/log")" "go PWD=$t/repo"
 }

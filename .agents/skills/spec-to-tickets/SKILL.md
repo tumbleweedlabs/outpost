@@ -69,7 +69,7 @@ Immediately dispatch a fresh cross-provider critic with the published spec issue
 Present the critic's findings and your revised breakdown to the user in plain language and iterate until the user explicitly confirms alignment.
 
 Once aligned:
-1. Cut and push `spec/<spec-issue>-<slug>` from `origin/master` and add ``Branch: `spec/<spec-issue>-<slug>` `` as line 1 of the spec issue body (`docs/agents/landing.md`).
+1. Cut and push `spec/<spec-issue>-<slug>` from `origin/main` and add ``Branch: `spec/<spec-issue>-<slug>` `` as line 1 of the spec issue body (`docs/agents/landing.md`).
 2. Publish every ticket in dependency order (blockers first) as sub-issues of the spec (`--parent <spec-issue>`) with native `--blocked-by` edges and the `ready-for-agent` label (`docs/agents/issue-tracker.md`).
 3. Remove `ready-for-agent` from the parent spec issue (`AGENTS.md`).
 4. Link the spec and created tickets to the thread when issue-linking tools are available.
