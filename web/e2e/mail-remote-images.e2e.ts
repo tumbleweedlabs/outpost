@@ -78,7 +78,7 @@ test('loads remote images through the image proxy on request and for allowed sen
   let { readingPane, photo } = await openMessage(page);
   await expect(page.frameLocator('[data-testid=mail-html-frame]').getByRole('heading', { name: 'Ridge photos' }))
     .toHaveCSS('color', 'rgb(11, 95, 255)');
-  await expect(readingPane.getByTestId('mail-remote-blocked')).toContainText('Remote images in this message are blocked');
+  await expect(readingPane.getByTestId('mail-remote-blocked')).toContainText('Remote images blocked');
   await expect(photo).not.toHaveAttribute('src', /.+/);
 
   // Load images for this message only.

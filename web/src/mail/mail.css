@@ -759,7 +759,7 @@
   }
 
   .mail-reader-body {
-    @apply grid min-h-0 flex-1 content-start gap-5 overflow-y-auto p-5;
+    @apply grid min-h-0 flex-1 content-start gap-3 overflow-y-auto px-4 py-3;
     overscroll-behavior: contain;
   }
 

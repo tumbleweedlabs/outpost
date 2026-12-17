@@ -94,7 +94,7 @@ test('shows HTML mail sanitized in a sandboxed frame with inline images and remo
   await expect(frameElement).toHaveAttribute('sandbox', 'allow-popups allow-popups-to-escape-sandbox');
   await expect(frameElement).toHaveAttribute('referrerpolicy', 'no-referrer');
   await expect(frameElement).toHaveAttribute('allow', '');
-  await expect(readingPane.getByTestId('mail-remote-blocked')).toContainText('Remote images in this message are blocked');
+  await expect(readingPane.getByTestId('mail-remote-blocked')).toContainText('Remote images blocked');
 
   const frame = page.frameLocator('[data-testid=mail-html-frame]');
   await expect(frame.getByRole('heading', { name: 'Trail news' })).toHaveCSS('color', 'rgb(10, 120, 60)');

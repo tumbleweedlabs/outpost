@@ -132,11 +132,11 @@ function RemoteImagesNotice({ userID, doc, loading, onLoad }: RemoteImagesNotice
   return (
     <div className="mail-remote-notice" data-testid="mail-remote-notice">
       <p role="status" data-testid="mail-remote-blocked">
-        <ImageOff size={15} aria-hidden="true" />
+        <ImageOff size={14} aria-hidden="true" />
         <span>
           {loading
             ? 'Loading remote images…'
-            : 'Remote images in this message are blocked to protect your privacy.'}
+            : 'Remote images blocked to protect your privacy.'}
         </span>
       </p>
       {canLoad && (
@@ -147,8 +147,10 @@ function RemoteImagesNotice({ userID, doc, loading, onLoad }: RemoteImagesNotice
           </button>
           {doc.sender_address && (
             <button type="button" className="text-button" disabled={busy} onClick={() => void allowSender()}
-              data-testid="mail-always-load-images">
-              Always load images from {doc.sender_address}
+              data-testid="mail-always-load-images"
+              aria-label={`Always load images from ${doc.sender_address}`}
+              title={`Always load images from ${doc.sender_address}`}>
+              Always load from this sender
             </button>
           )}
         </div>

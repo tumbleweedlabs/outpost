@@ -2,18 +2,25 @@
 
 @layer components.mail {
   .mail-html-body {
-    @apply grid min-w-0 gap-3;
+    @apply grid min-w-0 gap-2;
   }
 
+  /* One slim line above the frame: the frame is the only part of a single
+     message that scrolls, so everything above it costs reading space for the
+     whole time the message is open. */
   .mail-remote-notice {
-    @apply flex flex-wrap items-center justify-between gap-x-3 gap-y-2 rounded-md px-3 py-2 text-xs;
+    @apply flex flex-wrap items-center gap-x-3 gap-y-1 rounded-md px-2.5 py-1 text-xs;
     background: var(--bg-subtle);
     border: 1px solid var(--border-hairline);
     color: var(--text-secondary);
   }
 
   .mail-remote-notice > p {
-    @apply flex min-w-0 items-center gap-2;
+    @apply flex min-w-0 items-center gap-1.5;
+  }
+
+  .mail-remote-notice > p > svg {
+    flex: none;
   }
 
   .mail-remote-notice > .inline-error {
@@ -21,7 +28,12 @@
   }
 
   .mail-remote-actions {
-    @apply flex flex-wrap items-center gap-2;
+    @apply flex flex-wrap items-center gap-x-3 gap-y-1;
+  }
+
+  .mail-remote-actions .secondary-button {
+    @apply px-2 py-0 text-xs;
+    min-block-size: 1.5rem;
   }
 
   .mail-remote-actions .text-button {
