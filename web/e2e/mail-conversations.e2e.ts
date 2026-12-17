@@ -484,8 +484,8 @@ test('styles sent messages distinctly in multi-message threads and outside Sent 
   const expandedSent = cards.nth(0);
   await expect(expandedSent).toHaveJSProperty('open', true);
   await expect(expandedSent).toHaveAttribute('data-sent', 'true');
-  await expect(expandedSent.locator('> summary .mail-conversation-from')).toContainText('Maya Work');
-  await expect(expandedSent.locator('> summary .mail-conversation-from')).toContainText(aliasEmail);
+  await expect(expandedSent.locator('.mail-message-collapse .mail-conversation-from')).toContainText('Maya Work');
+  await expect(expandedSent.locator('.mail-message-collapse .mail-conversation-from')).toContainText(aliasEmail);
   await expect(expandedSent.getByTestId('mail-sent-pill')).toHaveText('Sent');
 
   // Index 1: collapsed Sent-folder reply (is_sent=true).

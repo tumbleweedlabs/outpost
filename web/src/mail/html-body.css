@@ -15,6 +15,21 @@
     color: var(--text-secondary);
   }
 
+  /* In a message's header row: no box, just the icon and two small actions. */
+  .mail-remote-notice[data-compact="true"] {
+    @apply flex-nowrap gap-x-2 rounded-none border-0 p-0;
+    background: none;
+  }
+
+  .mail-remote-notice[data-compact="true"] > p {
+    color: var(--text-muted);
+  }
+
+  .mail-remote-notice[data-compact="true"] .mail-remote-actions {
+    @apply flex-nowrap gap-x-2;
+    white-space: nowrap;
+  }
+
   .mail-remote-notice > p {
     @apply flex min-w-0 items-center gap-1.5;
   }

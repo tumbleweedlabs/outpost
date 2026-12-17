@@ -91,20 +91,77 @@
     outline-offset: -2px;
   }
 
-  /* An open message's header is the sender line and "to me" under it, with
-     one divider below both. */
+  /* An open message has one header row of its own: sender (which collapses
+     it), "to me", image controls, actions and the date. A single HTML message
+     scrolls only inside its frame, so this row stays on screen while reading
+     and has to be short. */
   .mail-conversation-message[open] > summary {
-    @apply rounded-b-none pb-0;
+    display: none;
   }
 
-  /* Sits right under the sender's name (summary padding 0.875rem + avatar
-     2rem + gap 0.75rem), so the two lines read as one header. */
   .mail-conversation-message[open] .mail-message-card-head {
-    @apply pb-1;
-    margin-block-start: -0.375rem;
+    @apply gap-x-3 gap-y-1 py-1.5;
     margin-inline: -0.75rem;
-    padding-inline: 3.625rem 0.75rem;
+    padding-inline: 0.875rem 0.75rem;
     border-block-end: 1px solid var(--border-hairline);
+  }
+
+  .mail-message-collapse {
+    @apply inline-flex min-w-0 items-center gap-3 rounded-md text-start;
+    flex: 0 1 auto;
+    max-inline-size: 60%;
+    margin-inline-start: -0.25rem;
+    padding: 0.125rem 0.25rem;
+    cursor: pointer;
+  }
+
+  .mail-message-collapse:hover {
+    background: var(--bg-hover);
+  }
+
+  .mail-message-collapse:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: -2px;
+  }
+
+  .mail-message-collapse > .mail-conversation-from {
+    min-inline-size: 0;
+  }
+
+  .mail-message-card-head > .mail-header-recipients {
+    flex: 1 1 4rem;
+  }
+
+  /* Relative, so the notice's screen-reader-only text is placed here and not
+     against the page, where it would make the whole page scroll. */
+  .mail-message-images-slot {
+    @apply relative flex min-w-0 items-center;
+  }
+
+  .mail-message-images-slot:empty {
+    display: none;
+  }
+
+  /* The HTML frame runs edge to edge under the header row: no inset, no
+     second border inside the card. */
+  .mail-conversation-content > .mail-message-card-head + .mail-html-body {
+    margin-block-start: -0.625rem;
+  }
+
+  .mail-conversation-content > .mail-html-body > .mail-html-frame {
+    margin-inline: -0.75rem;
+    inline-size: calc(100% + 1.5rem);
+    border: 0;
+    border-radius: 0;
+  }
+
+  .mail-conversation-content:has(> .mail-html-body:last-child > .mail-html-frame) {
+    padding-block-end: 0;
+  }
+
+  .mail-conversation-content > .mail-html-body:last-child > .mail-html-frame {
+    border-end-start-radius: calc(var(--radius-lg, 0.5rem) - 1px);
+    border-end-end-radius: calc(var(--radius-lg, 0.5rem) - 1px);
   }
 
   .mail-conversation-message .mail-sender-avatar {

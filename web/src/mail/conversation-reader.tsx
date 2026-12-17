@@ -698,8 +698,52 @@ function ConversationMessage({
 }) {
   const dateTimePrefs = useDateTimePreferences(userID);
   const when = message.sent_at || message.received_at;
+  const detailsRef = useRef<HTMLDetailsElement>(null);
+  const avatar = (
+    <span className="mail-sender-avatar" aria-hidden="true">
+      {senderInitial(message.from)}
+    </span>
+  );
+  const from = (
+    <span className="mail-conversation-from">
+      <span className="mail-unread-dot" aria-hidden="true" />
+      <strong>{formatAddressDisplay(message.from)}</strong>
+      {message.from?.name?.trim() && message.from.address && (
+        <SenderAddress address={message.from.address} />
+      )}
+      {showSentStyling && (
+        <span className="mail-sent-pill" data-testid="mail-sent-pill">
+          Sent
+        </span>
+      )}
+      {!open && followUp && (
+        <span
+          className="mail-follow-up-summary-pill"
+          data-status={followUp.status}
+        >
+          {followUp.status === 'due' ? 'Follow-up due' : 'Follow-up'}
+        </span>
+      )}
+    </span>
+  );
+  const meta = (
+    <span className="mail-row-meta">
+      {message.is_pinned && <Pin size={13} className="mail-pin-icon" aria-label="Pinned" />}
+      {message.is_flagged && <Star size={13} className="mail-flag-icon" aria-label="Starred" />}
+      {message.has_attachments && <Paperclip size={13} aria-label="Has attachment" />}
+      <time dateTime={when} title={formatFullDate(when, dateTimePrefs)}>
+        {formatShortDate(when, dateTimePrefs)}
+      </time>
+    </span>
+  );
+  const collapse = () => {
+    onToggle(false);
+    // The summary comes back in place of the open header: keep focus on it.
+    requestAnimationFrame(() => detailsRef.current?.querySelector<HTMLElement>(':scope > summary')?.focus());
+  };
   return (
     <details
+      ref={detailsRef}
       className="mail-conversation-message"
       data-message-id={message.id}
       data-unread={message.is_read ? 'false' : 'true'}
@@ -708,41 +752,19 @@ function ConversationMessage({
       open={open}
       onToggle={(event) => onToggle(event.currentTarget.open)}
     >
+      {/* An open message shows its own one-row header (below) instead, so
+          the summary is hidden and empty while open. */}
       <summary>
-        <span className="mail-sender-avatar" aria-hidden="true">
-          {senderInitial(message.from)}
-        </span>
-        <span className="mail-conversation-summary">
-          <span className="mail-conversation-from">
-            <span className="mail-unread-dot" aria-hidden="true" />
-            <strong>{formatAddressDisplay(message.from)}</strong>
-            {message.from?.name?.trim() && message.from.address && (
-              <SenderAddress address={message.from.address} />
-            )}
-            {showSentStyling && (
-              <span className="mail-sent-pill" data-testid="mail-sent-pill">
-                Sent
-              </span>
-            )}
-            {!open && followUp && (
-              <span
-                className="mail-follow-up-summary-pill"
-                data-status={followUp.status}
-              >
-                {followUp.status === 'due' ? 'Follow-up due' : 'Follow-up'}
-              </span>
-            )}
-          </span>
-          {!open && message.snippet && <span className="mail-conversation-snippet">{message.snippet}</span>}
-        </span>
-        <span className="mail-row-meta">
-          {message.is_pinned && <Pin size={13} className="mail-pin-icon" aria-label="Pinned" />}
-          {message.is_flagged && <Star size={13} className="mail-flag-icon" aria-label="Starred" />}
-          {message.has_attachments && <Paperclip size={13} aria-label="Has attachment" />}
-          <time dateTime={when} title={formatFullDate(when, dateTimePrefs)}>
-            {formatShortDate(when, dateTimePrefs)}
-          </time>
-        </span>
+        {!open && (
+          <>
+            {avatar}
+            <span className="mail-conversation-summary">
+              {from}
+              {message.snippet && <span className="mail-conversation-snippet">{message.snippet}</span>}
+            </span>
+            {meta}
+          </>
+        )}
       </summary>
       {open && (
         <ConversationMessageBody
@@ -753,6 +775,20 @@ function ConversationMessage({
           zone={zone}
           followUpShortcut={followUpShortcut}
           followUpControlRef={followUpControlRef}
+          sender={(
+            <button
+              type="button"
+              className="mail-message-collapse"
+              aria-expanded="true"
+              title="Collapse message"
+              data-testid="mail-message-collapse"
+              onClick={collapse}
+            >
+              {avatar}
+              {from}
+            </button>
+          )}
+          meta={meta}
           replies={<MessageReplyButtons userID={userID} threadID={threadID} message={message} />}
         />
       )}
@@ -769,6 +805,8 @@ function ConversationMessageBody({
   zone,
   followUpShortcut,
   followUpControlRef,
+  sender,
+  meta,
   replies,
 }: {
   userID: string;
@@ -778,33 +816,42 @@ function ConversationMessageBody({
   zone: string;
   followUpShortcut?: string;
   followUpControlRef?: (handle: FollowUpControlHandle | null) => void;
+  /** Avatar and sender, as a button that collapses the message. */
+  sender: ReactNode;
+  /** Pin, star, attachment marks and the date. */
+  meta: ReactNode;
   replies: ReactNode;
 }) {
   const query = useMailMessage(userID, messageID);
   const addMailToCalendar = useAddMailToCalendar();
+  // Where the HTML body puts its "load images" controls: in this header row,
+  // not a row of their own above the frame.
+  const [imagesSlot, setImagesSlot] = useState<HTMLSpanElement | null>(null);
   const message = query.data;
-  if (query.isPending) {
+  if (query.isPending || query.isError || !message) {
+    const failed = !query.isPending;
     return (
-      <div className="mail-conversation-content" role="status">
-        <p className="muted">Loading message…</p>
-      </div>
-    );
-  }
-  if (query.isError || !message) {
-    return (
-      <div className="mail-conversation-content" role="alert">
-        <p className="inline-error">Could not load this message.</p>
+      <div className="mail-conversation-content">
+        <div className="mail-message-card-head">
+          {sender}
+          {meta}
+        </div>
+        <p className={failed ? 'inline-error' : 'muted'} role={failed ? 'alert' : 'status'}>
+          {failed ? 'Could not load this message.' : 'Loading message…'}
+        </p>
       </div>
     );
   }
   return (
     <div className="mail-conversation-content">
       <div className="mail-message-card-head">
+        {sender}
         <MessageRecipients
           userID={userID}
           message={message}
           trailing={<MailUnsubscribeControl userID={userID} message={message} />}
         />
+        <span ref={setImagesSlot} className="mail-message-images-slot" />
         <div className="mail-message-head-actions">
           {canFollowUp && (
             <MailFollowUpControl
@@ -832,12 +879,19 @@ function ConversationMessageBody({
           )}
           {replies}
         </div>
+        {meta}
       </div>
       <MailInvitation userID={userID} messageID={message.id} />
       <MailUnsubscribedBanner userID={userID} message={message} />
 
       {message.has_html ? (
-        <MailHTMLBody userID={userID} messageID={message.id} subject={message.subject} textBody={message.text_body} />
+        <MailHTMLBody
+          userID={userID}
+          messageID={message.id}
+          subject={message.subject}
+          textBody={message.text_body}
+          noticeSlot={imagesSlot}
+        />
       ) : message.text_body ? (
         <div className="mail-message-prose" data-testid="mail-message-body">
           {message.text_body}

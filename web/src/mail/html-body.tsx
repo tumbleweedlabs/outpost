@@ -1,6 +1,7 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { ImageOff } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { apiClient } from '../api/client';
 import { requireData } from '../api/result';
 import type { components } from '../api/schema';
@@ -97,13 +98,15 @@ interface RemoteImagesNoticeProps {
   doc: MailMessageHTML;
   loading: boolean;
   onLoad: () => void;
+  /** Sit in a header row: the icon stands for the sentence, kept for screen readers. */
+  compact?: boolean;
 }
 
 /**
  * Says remote images are blocked and offers to load them, once or always for
  * this sender.
  */
-function RemoteImagesNotice({ userID, doc, loading, onLoad }: RemoteImagesNoticeProps) {
+function RemoteImagesNotice({ userID, doc, loading, onLoad, compact = false }: RemoteImagesNoticeProps) {
   const client = useQueryClient();
   const [allowing, setAllowing] = useState(false);
   const [error, setError] = useState('');
@@ -130,10 +133,10 @@ function RemoteImagesNotice({ userID, doc, loading, onLoad }: RemoteImagesNotice
   }
 
   return (
-    <div className="mail-remote-notice" data-testid="mail-remote-notice">
-      <p role="status" data-testid="mail-remote-blocked">
+    <div className="mail-remote-notice" data-compact={compact ? 'true' : undefined} data-testid="mail-remote-notice">
+      <p role="status" data-testid="mail-remote-blocked" title={compact ? 'Remote images are blocked to protect your privacy.' : undefined}>
         <ImageOff size={14} aria-hidden="true" />
-        <span>
+        <span className={compact ? 'sr-only' : undefined}>
           {loading
             ? 'Loading remote images…'
             : 'Remote images blocked to protect your privacy.'}
@@ -235,6 +238,11 @@ interface MailHTMLBodyProps {
   subject: string;
   /** Plain-text alternative, shown when the HTML can't be loaded. */
   textBody?: string;
+  /**
+   * An element in the message's header row to put the remote-images controls
+   * in, so they take no height above the frame. Without one they sit above it.
+   */
+  noticeSlot?: HTMLElement | null;
 }
 
 /**
@@ -243,7 +251,7 @@ interface MailHTMLBodyProps {
  * reader loads them, through the Instance's image proxy unless the Admin has
  * switched it off. Links open in a new tab with no referrer.
  */
-export function MailHTMLBody({ userID, messageID, subject, textBody }: MailHTMLBodyProps) {
+export function MailHTMLBody({ userID, messageID, subject, textBody, noticeSlot }: MailHTMLBodyProps) {
   // Loading images is a choice for one message at a time: opening another
   // message starts with its images blocked again.
   const [loadRemoteFor, setLoadRemoteFor] = useState<string | null>(null);
@@ -289,14 +297,18 @@ export function MailHTMLBody({ userID, messageID, subject, textBody }: MailHTMLB
   const frameCSP = { csp: doc.content_security_policy } as Record<string, string>;
   return (
     <div className="mail-html-body" data-testid="mail-message-body">
-      {doc.remote_content_blocked && !doc.remote_images_loaded && (
-        <RemoteImagesNotice
-          userID={userID}
-          doc={doc}
-          loading={query.isPlaceholderData}
-          onLoad={() => setLoadRemoteFor(messageID)}
-        />
-      )}
+      {doc.remote_content_blocked && !doc.remote_images_loaded && (() => {
+        const notice = (
+          <RemoteImagesNotice
+            userID={userID}
+            doc={doc}
+            loading={query.isPlaceholderData}
+            onLoad={() => setLoadRemoteFor(messageID)}
+            compact={Boolean(noticeSlot)}
+          />
+        );
+        return noticeSlot ? createPortal(notice, noticeSlot) : notice;
+      })()}
       {/* The browser fixes a frame's embedded policy when it starts loading,
           so a new policy (images loaded, or the Admin's proxy switch) needs a
           new frame rather than a changed attribute. */}
