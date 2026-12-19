@@ -8,7 +8,7 @@
 
 *A small, distinctive place of refuge, connected to a much larger landscape of people, ideas, and possibilities.*
 
-A self-hosted personal cloud for individuals, families, and small teams. Outpost brings **Mail**, **Calendar**, **Contacts**, **Tasks**, **Drive**, and **Notes** together in one private workspace you run on your own hardware.
+A self-hosted personal cloud for individuals, families, and small teams. Outpost brings **Mail**, **Calendar**, **Contacts**, **Tasks**, **Drive**, and **Notes** together in one private workspace you run on your own hardware. You remain in control of your data. Any feature making external calls or interfacing with AI are opt-in. 
 
 **[User Guide (GitHub Wiki)](https://github.com/tumbleweedlabs/outpost/wiki)** · **[Install](https://github.com/tumbleweedlabs/outpost/wiki/Install)** · **[Changelog](CHANGELOG.md)** · **[Discussions](https://github.com/tumbleweedlabs/outpost/discussions)**
 
