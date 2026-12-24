@@ -74,7 +74,7 @@ func (s *Service) Search(ctx context.Context, workspaceID string, in SearchParam
 
 	var window *OccurrenceWindow
 	if in.Start != "" || in.End != "" {
-		value, err := NewOccurrenceWindow(in.Start, in.End, in.Timezone)
+		value, err := NewSearchOccurrenceWindow(in.Start, in.End, in.Timezone)
 		if err != nil {
 			return result, httpx.NewProblem(422, "invalid_calendar_range", err.Error())
 		}

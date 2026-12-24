@@ -33532,7 +33532,7 @@
     },
     "/api/v1/calendar/birthdays": {
       "get": {
-        "description": "Projects annual all-day occurrences from Contacts in this Workspace. Entries are local to Outpost and excluded from DAV and provider sync. Follow next_cursor even if a page has no matching birthdays.",
+        "description": "Projects annual all-day occurrences from Contacts in this Workspace. Entries are local to Outpost and excluded from DAV and provider sync. Follow next_cursor while has_more is true.",
         "operationId": "listBirthdayOccurrences",
         "parameters": [
           {
@@ -33569,13 +33569,13 @@
             }
           },
           {
-            "description": "Last civil date (inclusive), at most 61 days after from.",
+            "description": "Last civil date (inclusive), at most 369 days after from.",
             "explode": false,
             "in": "query",
             "name": "to",
             "required": true,
             "schema": {
-              "description": "Last civil date (inclusive), at most 61 days after from.",
+              "description": "Last civil date (inclusive), at most 369 days after from.",
               "format": "date",
               "type": "string"
             }
@@ -35996,13 +35996,15 @@
             }
           },
           {
+            "description": "Maximum occurrences per page (default 200, max 1000; limits above 200 require the calendar_occurrence_batch capability).",
             "explode": false,
             "in": "query",
             "name": "limit",
             "schema": {
-              "default": 50,
+              "default": 200,
+              "description": "Maximum occurrences per page (default 200, max 1000; limits above 200 require the calendar_occurrence_batch capability).",
               "format": "int64",
-              "maximum": 200,
+              "maximum": 1000,
               "minimum": 1,
               "type": "integer"
             }
@@ -36020,13 +36022,13 @@
             }
           },
           {
-            "description": "Exclusive end date of the Calendar range, at most 93 days after start.",
+            "description": "Exclusive end date of the Calendar range, at most 370 days after start.",
             "explode": false,
             "in": "query",
             "name": "end",
             "required": true,
             "schema": {
-              "description": "Exclusive end date of the Calendar range, at most 93 days after start.",
+              "description": "Exclusive end date of the Calendar range, at most 370 days after start.",
               "maxLength": 10,
               "type": "string"
             }

@@ -1352,7 +1352,7 @@ export interface paths {
         };
         /**
          * List read-only Birthdays Calendar occurrences
-         * @description Projects annual all-day occurrences from Contacts in this Workspace. Entries are local to Outpost and excluded from DAV and provider sync. Follow next_cursor even if a page has no matching birthdays.
+         * @description Projects annual all-day occurrences from Contacts in this Workspace. Entries are local to Outpost and excluded from DAV and provider sync. Follow next_cursor while has_more is true.
          */
         get: operations["listBirthdayOccurrences"];
         put?: never;
@@ -21384,7 +21384,7 @@ export interface operations {
                 limit?: number;
                 /** @description First civil date (inclusive). */
                 from: string;
-                /** @description Last civil date (inclusive), at most 61 days after from. */
+                /** @description Last civil date (inclusive), at most 369 days after from. */
                 to: string;
             };
             header?: never;
@@ -23054,10 +23054,11 @@ export interface operations {
         parameters: {
             query: {
                 after?: string;
+                /** @description Maximum occurrences per page (default 200, max 1000; limits above 200 require the calendar_occurrence_batch capability). */
                 limit?: number;
                 /** @description First date of the Calendar range, as YYYY-MM-DD. */
                 start: string;
-                /** @description Exclusive end date of the Calendar range, at most 93 days after start. */
+                /** @description Exclusive end date of the Calendar range, at most 370 days after start. */
                 end: string;
                 /** @description IANA time zone in which the range dates are interpreted. */
                 timezone?: string;

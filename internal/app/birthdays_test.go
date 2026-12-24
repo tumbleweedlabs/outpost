@@ -1,13 +1,16 @@
 package app_test
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"net/url"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/tumbleweedlabs/outpost/internal/contacts"
+	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
 	"github.com/tumbleweedlabs/outpost/internal/pagination"
 )
 
@@ -43,7 +46,7 @@ func TestBirthdayOccurrencesHTTP(t *testing.T) {
 	ada, tag, date := addContact(f.aliceCookie, "Friends", "Ada", "1996-03-14")
 	grace, _, _ := addContact(f.aliceCookie, "Work", "Grace", "--0314")
 	addContact(f.bobCookie, "Private", "Hidden", "--0314")
-	addContact(f.aliceCookie, "Leap days", "Leap", "--0229")
+	leapID, _, _ := addContact(f.aliceCookie, "Leap days", "Leap", "--0229")
 
 	get := func(cookie *http.Cookie, query string) pagination.Page[birthdayOccurrence] {
 		t.Helper()
@@ -92,9 +95,45 @@ func TestBirthdayOccurrencesHTTP(t *testing.T) {
 	headers["If-Match"] = resp.Header.Get("ETag")
 	const range2028 = "from=2028-03-14&to=2028-03-15"
 	if items := get(f.aliceCookie, range2028).Items; len(items) != 2 ||
-		items[0].ContactID != ada || items[0].Date != "2028-03-15" || items[0].Summary != "Augusta’s birthday" ||
-		items[1].ContactID != grace || items[1].Date != "2028-03-14" {
+		items[0].ContactID != grace || items[0].Date != "2028-03-14" || items[0].Summary != "Grace’s birthday" ||
+		items[1].ContactID != ada || items[1].Date != "2028-03-15" || items[1].Summary != "Augusta’s birthday" {
 		t.Fatalf("unexpected birthdays after edit: %+v", items)
+	}
+
+	// A 370-day inclusive window (2027-03-14..2028-03-17) includes both 2027 and
+	// 2028 occurrences for birthdays in the overlapping tail, paginating cleanly
+	// at limit=1 across year boundaries.
+	var spanItems []birthdayOccurrence
+	spanAfter := ""
+	for range 10 {
+		q := "from=2027-03-14&to=2028-03-17&limit=1"
+		if spanAfter != "" {
+			q += "&after=" + url.QueryEscape(spanAfter)
+		}
+		p := get(f.aliceCookie, q)
+		spanItems = append(spanItems, p.Items...)
+		if !p.HasMore {
+			break
+		}
+		if p.NextCursor == nil {
+			t.Fatalf("missing next_cursor when has_more=true: %+v", p)
+		}
+		spanAfter = *p.NextCursor
+	}
+	wantSpan := []birthdayOccurrence{
+		{ContactID: grace, Summary: "Grace’s birthday", Date: "2027-03-14"},
+		{ContactID: ada, Summary: "Augusta’s birthday", Date: "2027-03-15"},
+		{ContactID: leapID, Summary: "Leap’s birthday", Date: "2028-02-29"},
+		{ContactID: grace, Summary: "Grace’s birthday", Date: "2028-03-14"},
+		{ContactID: ada, Summary: "Augusta’s birthday", Date: "2028-03-15"},
+	}
+	if len(spanItems) != len(wantSpan) {
+		t.Fatalf("370-day overlapping birthday span = %+v, want %+v", spanItems, wantSpan)
+	}
+	for i := range wantSpan {
+		if spanItems[i] != wantSpan[i] {
+			t.Fatalf("370-day span[%d] = %+v, want %+v", i, spanItems[i], wantSpan[i])
+		}
 	}
 	date.Value = ""
 	resp, body = doJSONReq(t, f.ti, "PATCH", contactsPath+"/"+ada, map[string]any{"details": []contacts.Detail{date}}, f.aliceCookie, headers)
@@ -139,7 +178,9 @@ func TestBirthdayOccurrencesHTTP(t *testing.T) {
 	resp, body = doJSONReq(t, f.ti, "GET", birthdaysPath+"?from=2027-03-15&to=2027-03-14", nil, f.aliceCookie, nil)
 	assertAccountStatus(t, resp, body, 422, "")
 
-	// Imported vCards in Admin's clean Workspace: a full empty page still resumes to later cards.
+	// Imported vCards in Admin's clean Workspace: even after 128 contacts with no
+	// BDAY, the indexed contact_birthdays table answers all valid imported
+	// birthdays on page 1 without empty scan pages.
 	resp, body = doJSONReq(t, f.ti, "POST", addressBooksPath, map[string]string{"name": "Imported"}, f.adminCookie, headers)
 	assertAccountStatus(t, resp, body, 201, "")
 	impBook := decodeIsolation[struct{ ID string }](t, body)
@@ -147,6 +188,10 @@ func TestBirthdayOccurrencesHTTP(t *testing.T) {
 		resp, body := doJSONReq(t, f.ti, "POST", addressBooksPath+"/"+impBook.ID+"/contacts",
 			map[string]string{"first_name": fmt.Sprintf("No date %d", i)}, f.adminCookie, headers)
 		assertAccountStatus(t, resp, body, 201, "")
+	}
+	var adminWS string
+	if err := f.ti.DB.Reader().QueryRowContext(t.Context(), `SELECT workspace_id FROM address_books WHERE id = ?`, impBook.ID).Scan(&adminWS); err != nil {
+		t.Fatal(err)
 	}
 	for _, source := range []struct {
 		name, version, birthday string
@@ -169,19 +214,22 @@ func TestBirthdayOccurrencesHTTP(t *testing.T) {
 		if _, err := f.ti.DB.Writer().ExecContext(t.Context(), "UPDATE contacts SET card = ? WHERE id = ?", raw, card.ID); err != nil {
 			t.Fatal(err)
 		}
+		if err := f.ti.DB.WriteTx(t.Context(), func(ctx context.Context, q *sqlcgen.Queries) error {
+			row, err := q.GetContact(ctx, sqlcgen.GetContactParams{WorkspaceID: adminWS, ID: card.ID})
+			if err != nil {
+				return err
+			}
+			return contacts.SyncBirthdayDAVTx(ctx, q, row, false, time.Now().UTC())
+		}); err != nil {
+			t.Fatal(err)
+		}
 	}
 	resp, body = doJSONReq(t, f.ti, "GET", birthdaysPath+"?from=2028-03-13&to=2028-03-15", nil, f.adminCookie, nil)
-	assertAccountStatus(t, resp, body, 200, "")
-	impFirst := decodeIsolation[pagination.Page[birthdayOccurrence]](t, body)
-	if len(impFirst.Items) != 0 || !impFirst.HasMore || impFirst.NextCursor == nil {
-		t.Fatalf("expected a resumable empty page before imported birthdays: %+v", impFirst)
-	}
-	resp, body = doJSONReq(t, f.ti, "GET", birthdaysPath+"?from=2028-03-13&to=2028-03-15&after="+*impFirst.NextCursor, nil, f.adminCookie, nil)
 	assertAccountStatus(t, resp, body, 200, "")
 	impPage := decodeIsolation[pagination.Page[birthdayOccurrence]](t, body)
 	impItems := impPage.Items
 	if len(impItems) != 4 || impPage.HasMore || impPage.NextCursor != nil {
-		t.Fatalf("unexpected imported birthdays: %+v", impItems)
+		t.Fatalf("unexpected imported birthdays on single indexed page: %+v", impPage)
 	}
 	for i, name := range []string{"Extended", "Folded", "Date and time", "Unknown year"} {
 		if impItems[i].Summary != name+"’s birthday" || impItems[i].Date != "2028-03-14" {

@@ -288,6 +288,41 @@ func (q *Queries) ListCalendarEventsByUID(ctx context.Context, arg ListCalendarE
 	return items, nil
 }
 
+const listWorkspaceCalendarEventInvitations = `-- name: ListWorkspaceCalendarEventInvitations :many
+SELECT i.event_id, i.attendee_address
+FROM calendar_event_invitations i
+JOIN mail_accounts a ON a.id = i.mail_account_id AND a.workspace_id = i.workspace_id
+WHERE i.workspace_id = ?
+`
+
+type ListWorkspaceCalendarEventInvitationsRow struct {
+	EventID         string `json:"event_id"`
+	AttendeeAddress string `json:"attendee_address"`
+}
+
+func (q *Queries) ListWorkspaceCalendarEventInvitations(ctx context.Context, workspaceID string) ([]ListWorkspaceCalendarEventInvitationsRow, error) {
+	rows, err := q.db.QueryContext(ctx, listWorkspaceCalendarEventInvitations, workspaceID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListWorkspaceCalendarEventInvitationsRow{}
+	for rows.Next() {
+		var i ListWorkspaceCalendarEventInvitationsRow
+		if err := rows.Scan(&i.EventID, &i.AttendeeAddress); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const upsertCalendarAutoAppliedInvitation = `-- name: UpsertCalendarAutoAppliedInvitation :exec
 INSERT INTO calendar_auto_applied_invitations (
     workspace_id, event_uid, recurrence_id, method, sender_address, sequence, stamp, message_id_header, applied_at

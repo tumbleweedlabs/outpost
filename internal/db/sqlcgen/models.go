@@ -287,6 +287,15 @@ type Contact struct {
 	SortLast      sql.NullString `json:"sort_last"`
 }
 
+type ContactBirthday struct {
+	ContactID   string `json:"contact_id"`
+	WorkspaceID string `json:"workspace_id"`
+	BirthMonth  int64  `json:"birth_month"`
+	BirthDay    int64  `json:"birth_day"`
+	BirthMmdd   int64  `json:"birth_mmdd"`
+	Summary     string `json:"summary"`
+}
+
 type ContactGroup struct {
 	ID            string         `json:"id"`
 	WorkspaceID   string         `json:"workspace_id"`

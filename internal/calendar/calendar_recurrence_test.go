@@ -2,6 +2,7 @@ package calendar_test
 
 import (
 	"net/http"
+	"net/url"
 	"reflect"
 	"strings"
 	"testing"
@@ -292,6 +293,63 @@ func TestCalendarRecurrencePresetsHTTP(t *testing.T) {
 			}
 		})
 	}
-	resp, body := apiclient.DoJSON(t, f.TI, http.MethodGet, calendarOccurrencesPath+"?start=2027-01-01&end=2028-01-01", nil, f.AliceCookie, nil)
+	// A 370-day window (2027-01-01 to 2028-01-06 exclusive) is accepted and
+	// expands both daily and multi-daily (3x/day) series completely without
+	// hitting maxOccurrences/maxCandidates.
+	daily := createCalendarEventHTTP(t, f, map[string]any{
+		"calendar_id": cal.ID,
+		"summary":     "Daily 370",
+		"start":       "2027-01-01",
+		"recurrence":  map[string]any{"frequency": "daily", "count": 400},
+	}, "")
+	multiDailyICal := strings.Join([]string{
+		"BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//Test//EN",
+		"BEGIN:VEVENT", "UID:multi-daily-370@example.test", "DTSTAMP:20270101T000000Z",
+		"SUMMARY:Three Times Daily",
+		"DTSTART:20270101T080000Z", "DTEND:20270101T083000Z",
+		"RRULE:FREQ=DAILY;BYHOUR=8,14,20",
+		"END:VEVENT", "END:VCALENDAR", "",
+	}, "\r\n")
+	multiDaily := createCalendarEventHTTP(t, f, map[string]any{
+		"calendar_id": cal.ID,
+		"icalendar":   multiDailyICal,
+	}, "")
+
+	var dailyCount, multiDailyCount int
+	var anyIncomplete bool
+	for after := ""; ; {
+		path := calendarOccurrencesPath + "?start=2027-01-01&end=2028-01-06&timezone=UTC&limit=1000"
+		if after != "" {
+			path += "&after=" + url.QueryEscape(after)
+		}
+		resp, body := apiclient.DoJSON(t, f.TI, http.MethodGet, path, nil, f.AliceCookie, nil)
+		apiclient.AssertStatus(t, resp, body, 200, "")
+		page := apiclient.Decode[httpapi.CalendarOccurrencePage](t, body)
+		anyIncomplete = anyIncomplete || page.Incomplete
+		for _, item := range page.Items {
+			switch item.ID {
+			case daily.ID:
+				dailyCount++
+			case multiDaily.ID:
+				multiDailyCount++
+			}
+		}
+		if !page.HasMore {
+			break
+		}
+		if page.NextCursor == nil {
+			t.Fatalf("missing next_cursor when has_more=true: %+v", page)
+		}
+		after = *page.NextCursor
+	}
+	if anyIncomplete || dailyCount != 370 || multiDailyCount != 1110 {
+		t.Fatalf("370-day expansion = (daily=%d, multiDaily=%d, incomplete=%t), want (370, 1110, false)",
+			dailyCount, multiDailyCount, anyIncomplete)
+	}
+	// A 371-day window (2027-01-01 to 2028-01-07 exclusive) is rejected.
+	resp, body := apiclient.DoJSON(t, f.TI, http.MethodGet, calendarOccurrencesPath+"?start=2027-01-01&end=2028-01-07", nil, f.AliceCookie, nil)
+	apiclient.AssertStatus(t, resp, body, 422, "invalid_calendar_range")
+	// Calendar search retains its 93-day bound per ADR-0010.
+	resp, body = apiclient.DoJSON(t, f.TI, http.MethodGet, calendarSearchPath+"?q=Daily&start=2027-01-01&end=2027-04-05", nil, f.AliceCookie, nil)
 	apiclient.AssertStatus(t, resp, body, 422, "invalid_calendar_range")
 }

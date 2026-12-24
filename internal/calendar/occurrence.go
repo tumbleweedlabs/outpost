@@ -13,9 +13,16 @@ import (
 )
 
 const (
-	maxWindowDays  = 93
+	maxWindowDays       = 370
+	maxSearchWindowDays = 93
+	// Scaling maxOccurrences to 4096 (~4x alongside the 93 -> 370 day window
+	// bump) preserves ~11 occurrences/day so multi-daily rules such as
+	// FREQ=DAILY;BYHOUR=8,14,20 (1,110/370d) and FREQ=HOURLY;INTERVAL=4
+	// (2,220/370d) stay complete across a full 370-day window while still
+	// bounding pathological sub-hour rules. maxCandidates = 100_000 covers
+	// multi-decade daily rules (~73k steps over 200 years).
 	maxCandidates  = 100_000
-	maxOccurrences = 1024
+	maxOccurrences = 4096
 )
 
 const icalDateTime = "20060102T150405"
@@ -31,10 +38,20 @@ type OccurrenceWindow struct {
 }
 
 func NewOccurrenceWindow(start, end, timezone string) (OccurrenceWindow, error) {
+	return newOccurrenceWindow(start, end, timezone, maxWindowDays, "supply a Calendar date range of 1 to 370 days")
+}
+
+// NewSearchOccurrenceWindow bounds Calendar search range filters to 93 days
+// per ADR-0010 so un-limited search rescans stay bounded.
+func NewSearchOccurrenceWindow(start, end, timezone string) (OccurrenceWindow, error) {
+	return newOccurrenceWindow(start, end, timezone, maxSearchWindowDays, "supply a Calendar date range of 1 to 93 days")
+}
+
+func newOccurrenceWindow(start, end, timezone string, maxDays int, rangeErrMsg string) (OccurrenceWindow, error) {
 	from, startErr := time.Parse(time.DateOnly, start)
 	to, endErr := time.Parse(time.DateOnly, end)
-	if startErr != nil || endErr != nil || from.Year() < 1 || !from.Before(to) || to.After(from.AddDate(0, 0, maxWindowDays)) {
-		return OccurrenceWindow{}, errors.New("supply a Calendar date range of 1 to 93 days")
+	if startErr != nil || endErr != nil || from.Year() < 1 || !from.Before(to) || to.After(from.AddDate(0, 0, maxDays)) {
+		return OccurrenceWindow{}, errors.New(rangeErrMsg)
 	}
 	if timezone == "" {
 		timezone = "UTC"
