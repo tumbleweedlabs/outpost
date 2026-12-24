@@ -59,7 +59,7 @@ func (s *Service) UpdateWorkspaceStorageV2(ctx context.Context, p *authctx.Princ
 	if err != nil {
 		return drive.WorkspaceStorage{}, err
 	}
-	return s.drive.UpdateWorkspaceStorageV2(ctx, workspaceID, update, defaultUsers, pendingS3, func(ctx context.Context, q *sqlcgen.Queries) error {
+	ws, err := s.drive.UpdateWorkspaceStorageV2(ctx, workspaceID, update, defaultUsers, pendingS3, func(ctx context.Context, q *sqlcgen.Queries) error {
 		if err := s.authorizeMutation(ctx, q, p, true, true); err != nil {
 			return err
 		}
@@ -68,4 +68,8 @@ func (s *Service) UpdateWorkspaceStorageV2(ctx context.Context, p *authctx.Princ
 			TargetType: "workspace", TargetID: workspaceID, ClientIP: clientIP,
 		})
 	})
+	if err == nil {
+		s.scheduleStorageUsageChanged(workspaceID, false)
+	}
+	return ws, err
 }

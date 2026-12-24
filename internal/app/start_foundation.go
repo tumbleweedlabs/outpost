@@ -190,5 +190,10 @@ func (i *Instance) wireStreamCallbacks(
 			state = "syncing"
 		}
 		sseHub.PublishSyncStatus(workspaceID, sse.SyncStatusEvent{Pillar: "drive", State: state})
+		sseHub.PublishDriveWatchChanged(workspaceID, sse.DriveWatchChangedEvent{
+			Mode:        status.Mode,
+			State:       status.State,
+			LastChecked: status.LastChecked,
+		})
 	})
 }
