@@ -1165,6 +1165,7 @@ func (i *Instance) Close() error {
 	adminHub := i.adminStream
 	mgr := i.jobsMgr
 	cryptoSvc := i.cryptoSvc
+	settingsSvc := i.settingsSvc
 	driveSvc := i.driveSvc
 	mailSvc := i.mailSvc
 	sharesSvc := i.sharesSvc
@@ -1234,6 +1235,9 @@ func (i *Instance) Close() error {
 	}
 	if driveSvc != nil {
 		err = errors.Join(err, driveSvc.Close())
+	}
+	if settingsSvc != nil {
+		settingsSvc.Close()
 	}
 	if pushCoord != nil {
 		pushCoord.Close()

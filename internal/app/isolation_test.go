@@ -519,7 +519,7 @@ func readWorkspaceEvent(t *testing.T, stream *bufio.Scanner) httpapi.SyncChangeI
 		if name, ok := strings.CutPrefix(stream.Text(), "event: "); ok {
 			event = name
 			switch event {
-			case "item.changed", "sync.status", "job.updated":
+			case "item.changed", "sync.status", "job.updated", "storage.usage_changed", "quota.warning", "drive.watch_changed":
 			default:
 				t.Fatalf("unexpected event %q", event)
 			}
