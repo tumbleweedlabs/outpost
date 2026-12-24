@@ -1,0 +1,9 @@
+.build/
+build/
+DerivedData/
+OutpostDrive.xcodeproj/
+*.xcodeproj/
+*.xcworkspace/
+profiles/
+*.provisionprofile
+*.mobileprovision
