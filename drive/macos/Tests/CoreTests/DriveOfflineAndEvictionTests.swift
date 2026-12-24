@@ -269,4 +269,48 @@ final class DriveOfflineAndEvictionTests: XCTestCase {
     }
     XCTAssertTrue(evictionClient.snapshotEvictedItemIds().isEmpty)
   }
+
+  func testPerItemFreeUpSpaceWaitsForStabilizationAfterClearingOfflineMarkBeforeEvicting() async throws {
+    let layout = OutpostDriveAppGroupLayout(containerURL: tempDir)
+    let account = OutpostDriveAccountKey(instanceUrl: "https://outpost.example.com", userId: "usr_1")
+    let marksStore = AvailableOfflineMarksStore(layout: layout)
+    let stateStore = FileProviderStateStore(rootDirectoryURL: layout.fileProviderStateDirectoryURL)
+    let domainClient = MockFileProviderDomainManagerClient()
+    let domainController = DriveDomainLifecycleController(config: OutpostDriveMacConfig(), client: domainClient)
+    let evictionClient = MockFileProviderMaterializedAndEvictionClient()
+
+    try marksStore.setMark(
+      AvailableOfflineMark(itemId: "itm_marked", itemKind: .file, itemName: "guide.md", relativePath: "guide.md", markedAt: "2026-12-24T12:00:00Z"),
+      account: account
+    )
+    evictionClient.setMaterializedItems([
+      MaterializedItemSummary(itemIdentifier: "itm_marked", filename: "guide.md", documentSizeBytes: 1_024, allocatedBytes: 4_096),
+    ])
+
+    let service = DriveOfflineAndEvictionService(
+      domainController: domainController,
+      client: evictionClient,
+      availableOfflineMarksStore: marksStore,
+      fileProviderStateStore: stateStore
+    )
+
+    let res = try await service.freeUpSpace(itemId: "itm_marked", account: account)
+    XCTAssertTrue(res.clearedAvailableOfflineMark)
+    XCTAssertEqual(evictionClient.snapshotEvictedItemIds(), ["itm_marked"])
+
+    let ops = domainClient.snapshotOperations()
+    let signalIdx = ops.firstIndex {
+      if case .signalEnumerator(_, let id) = $0 { return id == NSFileProviderItemIdentifier.workingSet.rawValue }
+      return false
+    }
+    let stabilizeIdx = ops.firstIndex {
+      if case .waitForStabilization = $0 { return true }
+      return false
+    }
+    XCTAssertNotNil(signalIdx)
+    XCTAssertNotNil(stabilizeIdx)
+    if let s = signalIdx, let w = stabilizeIdx {
+      XCTAssertLessThan(s, w, "waitForStabilization must run after signaling .workingSet")
+    }
+  }
 }

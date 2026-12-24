@@ -773,6 +773,30 @@ public final class OutpostDriveAppRuntime {
     updateScheduler?.invalidate()
     updateScheduler = nil
     connectivityCoordinator.stop()
+    sseConnectedBox.set(false)
+    if let existing = statusSnapshotStore.load(), existing.sseConnected {
+      let updated = DriveStatusSnapshot(
+        capturedAt: OutpostISO8601.format(clock()),
+        account: existing.account,
+        connectionState: existing.connectionState,
+        mountpoint: existing.mountpoint,
+        sseConnected: false,
+        sseOwnerPid: nil,
+        isPaused: existing.isPaused,
+        pendingChangesCount: existing.pendingChangesCount,
+        conflictsCount: existing.conflictsCount,
+        trashHoldsCount: existing.trashHoldsCount,
+        materializedBytes: existing.materializedBytes,
+        availableOfflineBytes: existing.availableOfflineBytes,
+        availableOfflineCount: existing.availableOfflineCount,
+        transfers: existing.transfers,
+        compatibility: existing.compatibility,
+        updateNotice: existing.updateNotice,
+        lastSyncAt: existing.lastSyncAt,
+        lastError: existing.lastError
+      )
+      try? statusSnapshotStore.write(updated)
+    }
     Task { [sseClient] in
       await sseClient.stop()
     }
@@ -787,8 +811,10 @@ public final class OutpostDriveAppRuntime {
     if (try? signOutCoordinator.pendingDirtyHold()) != nil { return }
 
     do {
-      if try await domainController.inspectDomainStatus() == nil {
-        _ = try await domainController.registerDomain()
+      let existing = try await domainController.inspectDomainStatus()
+      let testingModes = DriveFileProviderDomainFactory.defaultTestingModesForCurrentProcess()
+      if existing == nil || (existing?.userEnabled == false && !testingModes.isEmpty) {
+        _ = try await domainController.registerDomain(testingModes: testingModes)
       }
       latestDomainRegistrationError = nil
     } catch {

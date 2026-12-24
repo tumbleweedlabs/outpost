@@ -262,6 +262,116 @@ final class DriveControlPlaneTests: XCTestCase {
     XCTAssertNil(try controlPlane.consumePendingOpenUIRequest())
   }
 
+  func testStatusInheritsPersistedSSEStateForCLIObserverButUsesLiveStateForCompanionApp() async throws {
+    let layout = OutpostDriveAppGroupLayout(containerURL: tempDir)
+    let config = OutpostDriveMacConfig(teamID: "89YC3TME7T", appBundleID: "com.tumbleweedlabs.outpost.drive")
+    let credStorage = InMemoryCredentialStorage()
+    let authStore = makeSignedInAuthStore(layout: layout, credStorage: credStorage)
+    let domainClient = MockFileProviderDomainManagerClient()
+    let domainController = DriveDomainLifecycleController(config: config, client: domainClient)
+
+    let appPlane = DriveControlPlane(
+      config: config,
+      layout: layout,
+      authStore: authStore,
+      domainController: domainController,
+      sseConnectedProvider: { true }
+    )
+    let appStatus = await appPlane.status()
+    XCTAssertTrue(appStatus.sseConnected)
+
+    // Non-SSE observer (CLI) inherits persisted sseConnected == true for the same active account.
+    let cliPlane = DriveControlPlane(
+      config: config,
+      layout: layout,
+      authStore: authStore,
+      domainController: domainController
+    )
+    let cliStatus = await cliPlane.status()
+    XCTAssertTrue(cliStatus.sseConnected)
+
+    // Companion app with disconnected live SSE MUST NOT OR with stale persisted true.
+    let disconnectedAppPlane = DriveControlPlane(
+      config: config,
+      layout: layout,
+      authStore: authStore,
+      domainController: domainController,
+      sseConnectedProvider: { false }
+    )
+    let disconnectedStatus = await disconnectedAppPlane.status()
+    XCTAssertFalse(disconnectedStatus.sseConnected)
+
+    // Non-SSE observer (CLI) MUST treat a dead companion app PID as disconnected (crash safety).
+    let deadPidSnapshot = DriveStatusSnapshot(
+      capturedAt: "2026-12-24T12:00:00Z",
+      account: appStatus.account,
+      connectionState: .synced,
+      mountpoint: appStatus.mountpoint,
+      sseConnected: true,
+      sseOwnerPid: 999_999,
+      isPaused: false
+    )
+    try StatusSnapshotStore(layout: layout).write(deadPidSnapshot)
+    let afterCrashStatus = await cliPlane.status()
+    XCTAssertFalse(afterCrashStatus.sseConnected, "Dead companion app PID must not report stale sseConnected=true")
+  }
+
+  func testStatusReflectsInProgressWipeMountAndPendingLockWithoutSignedOutFlicker() async throws {
+    let layout = OutpostDriveAppGroupLayout(containerURL: tempDir)
+    let config = OutpostDriveMacConfig(teamID: "89YC3TME7T", appBundleID: "com.tumbleweedlabs.outpost.drive")
+    let credStorage = InMemoryCredentialStorage()
+    let authStore = makeSignedInAuthStore(layout: layout, credStorage: credStorage)
+    let domainClient = MockFileProviderDomainManagerClient()
+    let domainController = DriveDomainLifecycleController(config: config, client: domainClient)
+    _ = try await domainController.registerDomain()
+
+    let controlPlane = DriveControlPlane(
+      config: config,
+      layout: layout,
+      authStore: authStore,
+      domainController: domainController
+    )
+
+    // Mid-lock: credentials cleared by OutpostAuthStoreCore while PendingRevocationMarker(.lock) is present.
+    try authStore.setPendingRevocationMarker(
+      PendingRevocationMarker(
+        action: .lock,
+        instanceUrl: "https://outpost.example.com",
+        familyId: "fam-ctrl",
+        userId: "usr-ctrl",
+        errorCode: "invalid_grant",
+        message: "Signed out remotely",
+        recordedAt: "2026-12-24T12:00:00Z"
+      )
+    )
+    try authStore.clearCredentials()
+    let midLockStatus = await controlPlane.status()
+    XCTAssertEqual(midLockStatus.connectionState, .syncing, "In-progress .lock teardown must neither flicker .signedOut nor report .locked before controlStateStore commits")
+
+    // Mid-wipe: credentials cleared while domain is still mounted and PendingRevocationMarker(.wipe) is present.
+    try authStore.setPendingRevocationMarker(
+      PendingRevocationMarker(
+        action: .wipe,
+        instanceUrl: "https://outpost.example.com",
+        familyId: "fam-ctrl",
+        userId: "usr-ctrl",
+        errorCode: "device_revoked",
+        message: "Device revoked",
+        recordedAt: "2026-12-24T12:00:01Z"
+      )
+    )
+    let midWipeStatus = await controlPlane.status()
+    XCTAssertEqual(midWipeStatus.connectionState, .syncing, "In-progress .wipe teardown must not report .signedOut before durable stores and domain teardown finish")
+    XCTAssertNotNil(midWipeStatus.mountpoint, "Mid-wipe status must reflect live domain mount until domain teardown completes")
+
+    // Once domain is removed and pending marker cleared, status cleanly reports unmounted signed_out.
+    _ = try await domainController.removeDomainIfPresent(mode: .removeAll)
+    try authStore.clearPendingRevocationMarker()
+    let postWipeStatus = await controlPlane.status()
+    XCTAssertEqual(postWipeStatus.connectionState, .signedOut)
+    XCTAssertNil(postWipeStatus.mountpoint)
+  }
+
   private func makeSignedInAuthStore(
     layout: OutpostDriveAppGroupLayout,
     credStorage: InMemoryCredentialStorage

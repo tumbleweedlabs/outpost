@@ -374,7 +374,10 @@ jobs:
             ':(exclude)drive/macos/' \
             docs/outpost-drive-install.md \
             api/openapi.json \
+            cmd/outpost/ \
             cmd/outpost-fakes3/ \
+            go.mod \
+            go.sum \
             internal/auth/ \
             internal/db/migrations/ \
             internal/db/queries/ \
@@ -507,7 +510,10 @@ jobs:
             mobile/modules/outpost-file-provider/ \
             mobile/modules/Packages/ \
             api/openapi.json \
+            cmd/outpost/ \
             cmd/outpost-fakes3/ \
+            go.mod \
+            go.sum \
             internal/auth/ \
             internal/db/migrations/ \
             internal/db/queries/ \

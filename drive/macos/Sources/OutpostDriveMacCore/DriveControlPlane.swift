@@ -300,7 +300,7 @@ public final class DriveControlPlane: @unchecked Sendable {
   public let urlOpener: DriveURLOpening
   public let appVersion: String
 
-  private let sseConnectedProvider: @Sendable () -> Bool
+  private let sseConnectedProvider: (@Sendable () -> Bool)?
   private let reachabilityProvider: @Sendable () -> DriveNetworkReachability
   private let cacheStatusProvider: (@Sendable (OutpostDriveAccountKey?) async -> DriveCacheStatusSnapshot?)?
   private let updateNoticeProvider: (@Sendable () -> DriveUpdateNotice?)?
@@ -323,7 +323,7 @@ public final class DriveControlPlane: @unchecked Sendable {
     xpcClient: DriveExtensionXPCClient? = nil,
     urlOpener: DriveURLOpening = SystemDriveURLOpener(),
     appVersion: String = "0.1.0",
-    sseConnectedProvider: @escaping @Sendable () -> Bool = { false },
+    sseConnectedProvider: (@Sendable () -> Bool)? = nil,
     reachabilityProvider: @escaping @Sendable () -> DriveNetworkReachability = { .unknown },
     cacheStatusProvider: (@Sendable (OutpostDriveAccountKey?) async -> DriveCacheStatusSnapshot?)? = nil,
     updateNoticeProvider: (@Sendable () -> DriveUpdateNotice?)? = nil,
@@ -860,8 +860,21 @@ public final class DriveControlPlane: @unchecked Sendable {
       overrideLastSyncAt: overrideLastSyncAt,
       clearLastError: clearLastError
     )
-    try? statusSnapshotStore.write(snapshot)
+    // Only processes that own live SSE state (companion app) or explicit state mutations
+    // (`overrideLastSyncAt != nil || clearLastError`) persist `status-snapshot.json` so
+    // read-only CLI `status` calls never race with the companion app's shutdown writes.
+    if sseConnectedProvider != nil || overrideLastSyncAt != nil || clearLastError {
+      try? statusSnapshotStore.write(snapshot)
+    }
     return snapshot
+  }
+
+  private static func isProcessAlive(_ pid: Int32) -> Bool {
+    guard pid > 1 else { return false }
+    if Darwin.kill(pid, 0) == 0 {
+      return true
+    }
+    return errno == EPERM
   }
 
   private func computeStatusSnapshot(
@@ -871,7 +884,14 @@ public final class DriveControlPlane: @unchecked Sendable {
     let now = OutpostISO8601.format(clock())
     let prior = statusSnapshotStore.load()
     let control = controlStateStore.load()
+    let pendingRevocationAction: DriveRevocationAction? = {
+      if case .present(let marker) = authStore.readPendingRevocationMarkerStatus() {
+        return marker.action
+      }
+      return nil
+    }()
     let isLocked = controlStateStore.isLocked()
+    let revocationTeardownInProgress = pendingRevocationAction != nil && !isLocked
     let isPaused = controlStateStore.isPaused()
     let signedIn = isSignedIn()
     let account = resolveAccountKey() ?? prior?.account
@@ -899,13 +919,38 @@ public final class DriveControlPlane: @unchecked Sendable {
     let mountpoint: String?
     if signedIn && !isLocked {
       mountpoint = (try? await domainController.mountpointURL())?.path ?? prior?.mountpoint
+    } else if revocationTeardownInProgress {
+      // While a confirmed lock or wipe teardown is still executing (`PendingRevocationMarker`
+      // is present after `OutpostAuthStoreCore` cleared Keychain credentials), reflect the
+      // live domain mount state so observers never observe a premature `signed_out` or
+      // `locked` transition before durable stores and domain teardown finish.
+      mountpoint = (try? await domainController.mountpointURL())?.path
     } else {
       mountpoint = nil
     }
 
-    // Use live SSE connection state directly — never OR with a stale persisted `true`!
-    let sseLive = sseConnectedProvider()
+    // Use live SSE connection state directly when this process owns the SSE client
+    // (never OR with a stale persisted `true`); non-SSE observers (such as the CLI)
+    // inherit the companion app's persisted `sseConnected` state for the active account
+    // only while the owning companion app PID (when recorded) is still alive.
     let activeAccountSession = signedIn && !isLocked
+    let sseLive: Bool
+    let resolvedSSEOwnerPid: Int32?
+    if let sseConnectedProvider {
+      sseLive = activeAccountSession && sseConnectedProvider()
+      resolvedSSEOwnerPid = sseLive ? getpid() : nil
+    } else if activeAccountSession, prior?.account == account, prior?.sseConnected == true {
+      if let ownerPid = prior?.sseOwnerPid {
+        sseLive = Self.isProcessAlive(ownerPid)
+        resolvedSSEOwnerPid = sseLive ? ownerPid : nil
+      } else {
+        sseLive = true
+        resolvedSSEOwnerPid = nil
+      }
+    } else {
+      sseLive = false
+      resolvedSSEOwnerPid = nil
+    }
     let transfers: DriveTransferSummary
     let resolvedMaterializedBytes: Int64
     let resolvedAvailableOfflineBytes: Int64
@@ -932,6 +977,8 @@ public final class DriveControlPlane: @unchecked Sendable {
     let connectionState: DriveConnectionState
     if isLocked {
       connectionState = .locked
+    } else if revocationTeardownInProgress {
+      connectionState = .syncing
     } else if compatibility?.status == .appTooOld {
       connectionState = .appTooOld
     } else if !signedIn {
@@ -963,6 +1010,7 @@ public final class DriveControlPlane: @unchecked Sendable {
       connectionState: connectionState,
       mountpoint: mountpoint,
       sseConnected: activeAccountSession && sseLive,
+      sseOwnerPid: activeAccountSession ? resolvedSSEOwnerPid : nil,
       isPaused: isPaused,
       pendingChangesCount: pendingChangesCount,
       conflictsCount: conflictsCount,

@@ -1,5 +1,6 @@
 import FileProvider
 import Foundation
+import Security
 
 /// Single shared domain factory inside `OutpostDriveMacCore` enforcing
 /// `domain.supportsSyncingTrash = false` on EVERY constructed `NSFileProviderDomain`
@@ -8,6 +9,30 @@ import Foundation
 /// Spike #1346 proved that constructing a default `NSFileProviderDomain` without setting
 /// `supportsSyncingTrash = false` silently flips it back to `true` across `disconnect`/`reconnect`.
 public enum DriveFileProviderDomainFactory {
+  /// Returns `[.alwaysEnabled]` only when the current signed process actually holds
+  /// Apple's restricted `com.apple.developer.fileprovider.testing-mode` entitlement
+  /// (e.g., local signed `--testing-mode` dev/verification builds). Production builds
+  /// without this entitlement always return `[]`.
+  public static func defaultTestingModesForCurrentProcess() -> NSFileProviderDomain.TestingModes {
+    guard let task = SecTaskCreateFromSelf(nil) else {
+      return []
+    }
+    guard let raw = SecTaskCopyValueForEntitlement(
+      task,
+      "com.apple.developer.fileprovider.testing-mode" as CFString,
+      nil
+    ) else {
+      return []
+    }
+    if let flag = raw as? Bool, flag {
+      return [.alwaysEnabled]
+    }
+    if let num = raw as? NSNumber, num.boolValue {
+      return [.alwaysEnabled]
+    }
+    return []
+  }
+
   public static func makeDomain(
     config: OutpostDriveMacConfig = .resolve(),
     testingModes: NSFileProviderDomain.TestingModes = []
@@ -269,9 +294,10 @@ public final class DriveDomainLifecycleController: Sendable {
 
   @discardableResult
   public func registerDomain(
-    testingModes: NSFileProviderDomain.TestingModes = []
+    testingModes: NSFileProviderDomain.TestingModes? = nil
   ) async throws -> NSFileProviderDomain {
-    let domain = makeDomain(testingModes: testingModes)
+    let resolvedModes = testingModes ?? DriveFileProviderDomainFactory.defaultTestingModesForCurrentProcess()
+    let domain = makeDomain(testingModes: resolvedModes)
     try await client.addDomain(domain)
     return domain
   }

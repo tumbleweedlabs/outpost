@@ -316,6 +316,8 @@ public struct DriveStatusSnapshot: VersionedAppGroupDocument {
   public let connectionState: DriveConnectionState
   public let mountpoint: String?
   public let sseConnected: Bool
+  /// PID of the companion app process currently owning the live SSE connection (nil when disconnected).
+  public let sseOwnerPid: Int32?
   public let isPaused: Bool
   public let pendingChangesCount: Int
   public let conflictsCount: Int
@@ -336,6 +338,7 @@ public struct DriveStatusSnapshot: VersionedAppGroupDocument {
     case connectionState = "connection_state"
     case mountpoint
     case sseConnected = "sse_connected"
+    case sseOwnerPid = "sse_owner_pid"
     case isPaused = "is_paused"
     case pendingChangesCount = "pending_changes_count"
     case conflictsCount = "conflicts_count"
@@ -357,6 +360,7 @@ public struct DriveStatusSnapshot: VersionedAppGroupDocument {
     connectionState: DriveConnectionState,
     mountpoint: String? = nil,
     sseConnected: Bool = false,
+    sseOwnerPid: Int32? = nil,
     isPaused: Bool = false,
     pendingChangesCount: Int = 0,
     conflictsCount: Int = 0,
@@ -376,6 +380,7 @@ public struct DriveStatusSnapshot: VersionedAppGroupDocument {
     self.connectionState = connectionState
     self.mountpoint = mountpoint
     self.sseConnected = sseConnected
+    self.sseOwnerPid = sseOwnerPid
     self.isPaused = isPaused
     self.pendingChangesCount = pendingChangesCount
     self.conflictsCount = conflictsCount
