@@ -1,0 +1,8 @@
+.build/
+build/
+DerivedData/
+*.xcodeproj/
+*.xcworkspace/
+profiles/
+*.provisionprofile
+*.mobileprovision
