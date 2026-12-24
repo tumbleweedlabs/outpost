@@ -10,6 +10,11 @@ import (
 	"github.com/tumbleweedlabs/outpost/internal/pagination"
 )
 
+const (
+	reminderSourceFetchBatch  = 256
+	maxReminderSourcesPerPage = 2048
+)
+
 // ReminderItem pairs a due Reminder with its owning event ID.
 type ReminderItem struct {
 	EventID string
@@ -32,52 +37,84 @@ func (s *Service) ListReminders(ctx context.Context, workspaceID string, from, t
 	}
 	window := ReminderWindow{From: from, Through: through, Zone: zone}
 	earliest, latest := window.SourceDateBounds()
-	rows, err := s.store.Queries().ListCalendarReminderSources(ctx, sqlcgen.ListCalendarReminderSourcesParams{
-		WorkspaceID:  workspaceID,
-		AfterID:      cursor.ID,
-		ResumeSeries: cursor.ID != "" && cursor.Timestamp != "end",
-		LatestStart:  latest,
-		EarliestEnd:  earliest,
-		PageSize:     occurrenceSourceBatch + 1,
-	})
-	if err != nil {
-		return pagination.Page[ReminderItem]{}, MapError(err)
-	}
-	page, err := projectReminderPage(ctx, window, rows, cursor, limit)
-	return page, MapError(err)
-}
-
-func projectReminderPage(ctx context.Context, window ReminderWindow, rows []sqlcgen.CalendarEvent, cursor pagination.Cursor, limit int) (pagination.Page[ReminderItem], error) {
 	page := pagination.Page[ReminderItem]{Items: make([]ReminderItem, 0, limit)}
 	position := cursor
-sources:
-	for i, row := range rows {
-		if i == occurrenceSourceBatch || len(page.Items) == limit {
-			page.HasMore = true
+	afterID := cursor.ID
+	resumeSeries := cursor.ID != "" && cursor.Timestamp != "end"
+	sourcesProcessed := 0
+
+	// Fetch each source batch with a standalone read query and expand
+	// reminders outside any transaction so reader connections and WAL
+	// snapshots are never held across Go recurrence/alarm work.
+	for {
+		remainingSources := maxReminderSourcesPerPage - sourcesProcessed
+		if remainingSources <= 0 {
+			probe, err := s.store.Queries().ListCalendarReminderSources(ctx, sqlcgen.ListCalendarReminderSourcesParams{
+				WorkspaceID:  workspaceID,
+				AfterID:      afterID,
+				ResumeSeries: resumeSeries,
+				LatestStart:  latest,
+				EarliestEnd:  earliest,
+				PageSize:     1,
+			})
+			if err != nil {
+				return pagination.Page[ReminderItem]{}, MapError(err)
+			}
+			if len(probe) > 0 {
+				page.HasMore = true
+			}
 			break
 		}
-		reminders, err := DueReminders(ctx, row.Ical, window)
-		if err != nil && ctx.Err() != nil {
-			return page, ctx.Err()
+		pageSize := min(reminderSourceFetchBatch, remainingSources)
+		rows, err := s.store.Queries().ListCalendarReminderSources(ctx, sqlcgen.ListCalendarReminderSourcesParams{
+			WorkspaceID:  workspaceID,
+			AfterID:      afterID,
+			ResumeSeries: resumeSeries,
+			LatestStart:  latest,
+			EarliestEnd:  earliest,
+			PageSize:     int64(pageSize),
+		})
+		if err != nil {
+			return pagination.Page[ReminderItem]{}, MapError(err)
 		}
-		position = pagination.Cursor{ID: row.ID, Timestamp: "end"}
-		for _, reminder := range reminders {
-			if row.ID == cursor.ID && reminder.RecurrenceID <= cursor.Timestamp {
-				continue
-			}
-			if len(page.Items) == limit {
-				page.HasMore = true
-				break sources
-			}
-			page.Items = append(page.Items, ReminderItem{EventID: row.ID, Reminder: reminder})
-			position.Timestamp = reminder.RecurrenceID
+		if len(rows) == 0 {
+			break
 		}
-		position.Timestamp = "end"
+		done := false
+		for _, row := range rows {
+			sourcesProcessed++
+			afterID = row.ID
+			resumeSeries = false
+
+			reminders, err := DueReminders(ctx, row.Ical, window)
+			if err != nil && ctx.Err() != nil {
+				return pagination.Page[ReminderItem]{}, MapError(ctx.Err())
+			}
+			for _, reminder := range reminders {
+				if row.ID == cursor.ID && reminder.RecurrenceID <= cursor.Timestamp {
+					continue
+				}
+				if len(page.Items) == limit {
+					page.HasMore = true
+					done = true
+					break
+				}
+				page.Items = append(page.Items, ReminderItem{EventID: row.ID, Reminder: reminder})
+				position = pagination.Cursor{ID: row.ID, Timestamp: reminder.RecurrenceID}
+			}
+			if done {
+				break
+			}
+			position = pagination.Cursor{ID: row.ID, Timestamp: "end"}
+		}
+		if done || len(rows) < pageSize {
+			break
+		}
 	}
 	if page.HasMore {
 		encoded, err := pagination.EncodeCursor(position)
 		if err != nil {
-			return page, err
+			return page, MapError(err)
 		}
 		page.NextCursor = &encoded
 	}

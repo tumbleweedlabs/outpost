@@ -12,7 +12,8 @@ import (
 const listCalendarReminderSources = `-- name: ListCalendarReminderSources :many
 SELECT id, workspace_id, calendar_id, uid, ical, summary, starts_at, unresolved_start_zone, editable_start, recurring, version, ends_at, unresolved_end_zone, dav_name FROM calendar_events
 WHERE calendar_events.workspace_id = ?1
-    AND (calendar_events.id > ?2 OR (calendar_events.id = ?2 AND ?3))
+    AND calendar_events.id >= ?2
+    AND (calendar_events.id > ?2 OR ?3)
     AND NOT EXISTS (
         SELECT 1 FROM calendars c
         WHERE c.id = calendar_events.calendar_id AND c.sync_connection_id IS NOT NULL

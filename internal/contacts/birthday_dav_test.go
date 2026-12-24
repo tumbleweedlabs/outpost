@@ -169,6 +169,22 @@ func TestAllContactWritePrimitivesSyncBirthdaysDAV(t *testing.T) {
 		}
 		return row, true
 	}
+	readProjection := func(contactID string) (int, int, string, bool) {
+		t.Helper()
+		var month, day int
+		var summary string
+		err := h.store.Reader().QueryRowContext(ctx,
+			`SELECT birth_month, birth_day, summary FROM contact_birthdays WHERE workspace_id = ? AND contact_id = ?`,
+			ws, contactID,
+		).Scan(&month, &day, &summary)
+		if errors.Is(err, sql.ErrNoRows) {
+			return 0, 0, "", false
+		}
+		if err != nil {
+			t.Fatalf("read contact_birthdays(%s): %v", contactID, err)
+		}
+		return month, day, summary, true
+	}
 
 	var book1, book2 sqlcgen.AddressBook
 	if err := h.store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
@@ -211,6 +227,12 @@ func TestAllContactWritePrimitivesSyncBirthdaysDAV(t *testing.T) {
 	if _, ok := readChange(plain.ID); ok {
 		t.Fatalf("contact without BDAY should not have virtual_dav_changes row")
 	}
+	if m, d, sum, ok := readProjection(ada.ID); !ok || m != 3 || d != 14 || sum != "Ada’s birthday" {
+		t.Fatalf("ada contact_birthdays = (%d, %d, %q, %v), want (3, 14, Ada’s birthday, true)", m, d, sum, ok)
+	}
+	if _, _, _, ok := readProjection(plain.ID); ok {
+		t.Fatalf("contact without BDAY should not have contact_birthdays row")
+	}
 
 	// 2. ReplaceContactTx: unrelated edit keeps ETag & revision unchanged; BDAY edit bumps both.
 	adaCardNote, err := contacts.EditCard(ada.Card, contacts.Edit{
@@ -247,6 +269,9 @@ func TestAllContactWritePrimitivesSyncBirthdaysDAV(t *testing.T) {
 	if adaChange2.Etag == adaChange.Etag {
 		t.Fatalf("summary change did not change ETag")
 	}
+	if m, d, sum, ok := readProjection(ada.ID); !ok || m != 3 || d != 14 || sum != "Augusta’s birthday" {
+		t.Fatalf("after name edit contact_birthdays = (%d, %d, %q, %v), want (3, 14, Augusta’s birthday, true)", m, d, sum, ok)
+	}
 
 	// 3. BulkAction copy creates a new birthday entry; bulk move preserves entry cleanly; bulk delete writes tombstone.
 	if _, err := h.svc.BulkAction(ctx, h.principal, origin, book1.ID, contacts.BulkActionRequest{
@@ -268,6 +293,9 @@ func TestAllContactWritePrimitivesSyncBirthdaysDAV(t *testing.T) {
 	copied := book2Contacts[0]
 	if ch, ok := readChange(copied.ID); !ok || ch.Deleted {
 		t.Fatalf("copied contact birthday missing: (%+v, %v)", ch, ok)
+	}
+	if m, d, _, ok := readProjection(copied.ID); !ok || m != 3 || d != 14 {
+		t.Fatalf("copied contact_birthdays = (%d, %d, %v), want (3, 14, true)", m, d, ok)
 	}
 
 	// Bulk move: moves ada from book1 -> book2; same ID & card so no spurious bump.
@@ -291,6 +319,9 @@ func TestAllContactWritePrimitivesSyncBirthdaysDAV(t *testing.T) {
 	}
 	if ch, ok := readChange(copied.ID); !ok || !ch.Deleted {
 		t.Fatalf("bulk delete did not write tombstone: (%+v, %v)", ch, ok)
+	}
+	if _, _, _, ok := readProjection(copied.ID); ok {
+		t.Fatalf("bulk delete left contact_birthdays row behind")
 	}
 
 	// 4. MergeContacts: survivor gains BDAY, retired duplicate gets tombstone.
@@ -325,6 +356,12 @@ func TestAllContactWritePrimitivesSyncBirthdaysDAV(t *testing.T) {
 	}
 	if ch, ok := readChange(dup.ID); !ok || !ch.Deleted {
 		t.Fatalf("merge duplicate missing tombstone: (%+v, %v)", ch, ok)
+	}
+	if m, d, _, ok := readProjection(surv.ID); !ok || m != 12 || d != 9 {
+		t.Fatalf("merge survivor contact_birthdays = (%d, %d, %v), want (12, 9, true)", m, d, ok)
+	}
+	if _, _, _, ok := readProjection(dup.ID); ok {
+		t.Fatalf("merge duplicate left contact_birthdays row behind")
 	}
 
 	// 5. Import job: imported vCard with BDAY creates birthday entry.
@@ -363,6 +400,9 @@ func TestAllContactWritePrimitivesSyncBirthdaysDAV(t *testing.T) {
 	if ch, ok := readChange(importedID); !ok || ch.Deleted {
 		t.Fatalf("imported contact birthday missing: (%+v, %v)", ch, ok)
 	}
+	if m, d, sum, ok := readProjection(importedID); !ok || m != 7 || d != 4 || sum != "Imported Person’s birthday" {
+		t.Fatalf("imported contact_birthdays = (%d, %d, %q, %v), want (7, 4, Imported Person’s birthday, true)", m, d, sum, ok)
+	}
 
 	// 6. DeleteContactByIDTx writes tombstone.
 	if err := h.store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
@@ -372,6 +412,9 @@ func TestAllContactWritePrimitivesSyncBirthdaysDAV(t *testing.T) {
 	}
 	if ch, ok := readChange(importedID); !ok || !ch.Deleted {
 		t.Fatalf("DeleteContactByIDTx missing tombstone: (%+v, %v)", ch, ok)
+	}
+	if _, _, _, ok := readProjection(importedID); ok {
+		t.Fatalf("DeleteContactByIDTx left contact_birthdays row behind")
 	}
 
 	// 7. DetachSyncedAddressBookTx routes through shared helper and reconciles any unsynced rows.
@@ -398,6 +441,9 @@ func TestAllContactWritePrimitivesSyncBirthdaysDAV(t *testing.T) {
 	if ch, ok := readChange(ada.ID); !ok || !ch.Deleted {
 		t.Fatalf("DeleteAddressBookTx did not tombstone ada: (%+v, %v)", ch, ok)
 	}
+	if _, _, _, ok := readProjection(ada.ID); ok {
+		t.Fatalf("DeleteAddressBookTx left contact_birthdays row behind for ada")
+	}
 
 	// 9. DeleteContactTx writes tombstone.
 	if err := h.store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
@@ -411,6 +457,9 @@ func TestAllContactWritePrimitivesSyncBirthdaysDAV(t *testing.T) {
 	}
 	if ch, ok := readChange(surv.ID); !ok || !ch.Deleted {
 		t.Fatalf("DeleteContactTx did not tombstone surv: (%+v, %v)", ch, ok)
+	}
+	if _, _, _, ok := readProjection(surv.ID); ok {
+		t.Fatalf("DeleteContactTx left contact_birthdays row behind for surv")
 	}
 }
 

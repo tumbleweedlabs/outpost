@@ -412,7 +412,8 @@ func (q *Queries) ListCalendarExportPayloads(ctx context.Context, arg ListCalend
 const listCalendarOccurrenceSources = `-- name: ListCalendarOccurrenceSources :many
 SELECT id, workspace_id, calendar_id, uid, ical, summary, starts_at, unresolved_start_zone, editable_start, recurring, version, ends_at, unresolved_end_zone, dav_name FROM calendar_events
 WHERE workspace_id = ?1
-    AND (id > ?2 OR (id = ?2 AND ?3))
+    AND id >= ?2
+    AND (id > ?2 OR ?3)
     AND (recurring = 1 OR (starts_at < ?4 AND (ends_at >= ?5 OR ends_at = '')))
 ORDER BY id LIMIT ?6
 `
@@ -555,6 +556,50 @@ func (q *Queries) ListUpcomingLocalCalendarEventPayloads(ctx context.Context, ar
 			return nil, err
 		}
 		items = append(items, ical)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listWorkspaceCalendarOccurrenceMeta = `-- name: ListWorkspaceCalendarOccurrenceMeta :many
+SELECT c.id, c.read_only, c.sync_connection_id,
+    CAST(COALESCE(d.account_label, '') AS TEXT) AS account_address
+FROM calendars c
+LEFT JOIN dav_collections dc ON dc.workspace_id = c.workspace_id AND dc.calendar_id = c.id
+LEFT JOIN dav_connections d ON d.connection_id = dc.connection_id
+WHERE c.workspace_id = ?
+`
+
+type ListWorkspaceCalendarOccurrenceMetaRow struct {
+	ID               string         `json:"id"`
+	ReadOnly         bool           `json:"read_only"`
+	SyncConnectionID sql.NullString `json:"sync_connection_id"`
+	AccountAddress   string         `json:"account_address"`
+}
+
+func (q *Queries) ListWorkspaceCalendarOccurrenceMeta(ctx context.Context, workspaceID string) ([]ListWorkspaceCalendarOccurrenceMetaRow, error) {
+	rows, err := q.db.QueryContext(ctx, listWorkspaceCalendarOccurrenceMeta, workspaceID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListWorkspaceCalendarOccurrenceMetaRow{}
+	for rows.Next() {
+		var i ListWorkspaceCalendarOccurrenceMetaRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.ReadOnly,
+			&i.SyncConnectionID,
+			&i.AccountAddress,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
 	}
 	if err := rows.Close(); err != nil {
 		return nil, err
