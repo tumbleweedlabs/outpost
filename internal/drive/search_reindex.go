@@ -262,8 +262,18 @@ func (s *Service) reindexWorkspaceDriveSearch(ctx context.Context, workspaceID s
 								return checkErr
 							}
 							if standalone {
-								if _, tagErr := s.replaceDriveItemTagsBySourceTx(ctx, q, workspaceID, live.ID, DriveTagSourceContent, nil, db.FormatTime(s.clock.Now())); tagErr != nil {
+								tagsChanged, tagErr := s.replaceDriveItemTagsBySourceTx(ctx, q, workspaceID, live.ID, DriveTagSourceContent, nil, db.FormatTime(s.clock.Now()))
+								if tagErr != nil {
 									return tagErr
+								}
+								if tagsChanged {
+									ch, chErr := s.appendChange(ctx, q, workspaceID, live.ID, live.ParentID, wsync.OpUpsert)
+									if chErr != nil {
+										return chErr
+									}
+									if s.sync != nil {
+										db.AfterCommit(ctx, func() { s.sync.NotifyChange(ch) })
+									}
 								}
 							}
 						}

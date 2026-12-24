@@ -13,6 +13,7 @@ import (
 	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
 	"github.com/tumbleweedlabs/outpost/internal/embeddings"
 	"github.com/tumbleweedlabs/outpost/internal/jobs"
+	wsync "github.com/tumbleweedlabs/outpost/internal/sync"
 )
 
 const (
@@ -667,6 +668,19 @@ func (s *Service) runSearchArchivePurgeJob(ctx context.Context, rc jobs.RunConte
 			if len(clearedIDs) > 0 {
 				if err := embeddings.PurgeItemsTx(ctx, q.DB(), workspaceID, embeddings.ItemKindMail, clearedIDs); err != nil {
 					return err
+				}
+				ch, cerr := wsync.AppendChangeTx(ctx, q, s.clock, wsync.AppendInput{
+					WorkspaceID:  workspaceID,
+					Pillar:       "mail",
+					ResourceType: "mail_account",
+					ResourceID:   accountID,
+					Op:           wsync.OpUpsert,
+				})
+				if cerr != nil {
+					return cerr
+				}
+				if s.syncSvc != nil {
+					db.AfterCommit(ctx, func() { s.syncSvc.NotifyChange(ch) })
 				}
 			}
 

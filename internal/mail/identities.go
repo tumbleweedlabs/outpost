@@ -11,6 +11,7 @@ import (
 	"github.com/tumbleweedlabs/outpost/internal/db"
 	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
 	"github.com/tumbleweedlabs/outpost/internal/id"
+	wsync "github.com/tumbleweedlabs/outpost/internal/sync"
 )
 
 const (
@@ -272,6 +273,21 @@ func (s *Service) CreateIdentity(ctx context.Context, workspaceID, userID string
 		if err != nil {
 			return err
 		}
+		ch, err := wsync.AppendChangeTx(ctx, q, s.clock, wsync.AppendInput{
+			WorkspaceID:  workspaceID,
+			Pillar:       "mail",
+			ResourceType: "mail_identity",
+			ResourceID:   row.ID,
+			ParentID:     row.MailAccountID,
+			Op:           wsync.OpUpsert,
+			ETag:         mailIdentityETag(row.ID, row.Version),
+		})
+		if err != nil {
+			return err
+		}
+		if s.syncSvc != nil {
+			db.AfterCommit(ctx, func() { s.syncSvc.NotifyChange(ch) })
+		}
 		out = identityFromRow(row, newSig, replySig)
 		return nil
 	})
@@ -381,6 +397,21 @@ func (s *Service) UpdateIdentity(ctx context.Context, workspaceID, userID, ident
 		if err != nil {
 			return err
 		}
+		ch, err := wsync.AppendChangeTx(ctx, q, s.clock, wsync.AppendInput{
+			WorkspaceID:  workspaceID,
+			Pillar:       "mail",
+			ResourceType: "mail_identity",
+			ResourceID:   row.ID,
+			ParentID:     row.MailAccountID,
+			Op:           wsync.OpUpsert,
+			ETag:         mailIdentityETag(row.ID, row.Version),
+		})
+		if err != nil {
+			return err
+		}
+		if s.syncSvc != nil {
+			db.AfterCommit(ctx, func() { s.syncSvc.NotifyChange(ch) })
+		}
 		out = identityFromRow(row, newSig, replySig)
 		return nil
 	})
@@ -411,6 +442,20 @@ func (s *Service) DeleteIdentity(ctx context.Context, workspaceID, userID, ident
 		}
 		if n == 0 {
 			return &VersionConflictError{CurrentETag: currentETag}
+		}
+		ch, err := wsync.AppendChangeTx(ctx, q, s.clock, wsync.AppendInput{
+			WorkspaceID:  workspaceID,
+			Pillar:       "mail",
+			ResourceType: "mail_identity",
+			ResourceID:   current.ID,
+			ParentID:     current.MailAccountID,
+			Op:           wsync.OpDelete,
+		})
+		if err != nil {
+			return err
+		}
+		if s.syncSvc != nil {
+			db.AfterCommit(ctx, func() { s.syncSvc.NotifyChange(ch) })
 		}
 		return nil
 	})
