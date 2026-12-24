@@ -306,8 +306,8 @@ public final class FileProviderConflictHandoffStore: @unchecked Sendable {
     guard !cleanConflictId.isEmpty else {
       throw FileProviderError.localIOError("Conflict ID must not be empty.")
     }
-    guard let normalizedOrigin = Self.normalizeHttpsOrigin(input.instanceUrl) else {
-      throw FileProviderError.localIOError("Conflict hand-off requires a valid https:// instanceUrl.")
+    guard let normalizedOrigin = FileProviderInstanceURLResolver.normalizeOrigin(input.instanceUrl) else {
+      throw FileProviderError.localIOError("Conflict hand-off requires a valid https:// or loopback http:// instanceUrl.")
     }
     let cleanUserId = input.userId.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !cleanUserId.isEmpty else {
@@ -501,6 +501,34 @@ public final class FileProviderConflictHandoffStore: @unchecked Sendable {
     }
   }
 
+  @discardableResult
+  public func removeConflict(conflictId: String) throws -> Bool {
+    let cleanConflictId = Self.sanitizeConflictId(conflictId)
+    guard !cleanConflictId.isEmpty else {
+      return false
+    }
+
+    lock.lock()
+    defer { lock.unlock() }
+
+    let fm = FileManager.default
+    let envelopeURL = conflictsDirectoryURL.appendingPathComponent("\(cleanConflictId).json", isDirectory: false)
+    let tmpURL = conflictsDirectoryURL.appendingPathComponent("\(cleanConflictId).json.tmp", isDirectory: false)
+    let conflictFilesDir = filesDirectoryURL.appendingPathComponent(cleanConflictId, isDirectory: true)
+
+    var removedAny = false
+    for target in [envelopeURL, tmpURL, conflictFilesDir] {
+      guard fm.fileExists(atPath: target.path) else { continue }
+      do {
+        try fm.removeItem(at: target)
+        removedAny = true
+      } catch let error as NSError where error.domain == NSCocoaErrorDomain && error.code == NSFileNoSuchFileError {
+        continue
+      }
+    }
+    return removedAny
+  }
+
   public func clearAll() throws {
     lock.lock()
     defer { lock.unlock() }
@@ -639,18 +667,6 @@ public final class FileProviderConflictHandoffStore: @unchecked Sendable {
       filtered = String(filtered.prefix(128))
     }
     return filtered
-  }
-
-  private static func normalizeHttpsOrigin(_ raw: String) -> String? {
-    guard let normalized = FileProviderInstanceURLResolver.normalizeOrigin(raw) else {
-      return nil
-    }
-    // `parseFilesProviderConflictEnvelope` in mobile/src/files-provider/conflict-handoff-schema.ts
-    // requires an `https://` origin.
-    if normalized.hasPrefix("https://") {
-      return normalized
-    }
-    return nil
   }
 
   private static func readTextPreviewIfEligible(

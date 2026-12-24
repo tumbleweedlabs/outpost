@@ -6,6 +6,12 @@ import OutpostAuthStoreCore
 import OutpostAuthStore
 #endif
 
+#if canImport(OutpostTusCore)
+import OutpostTusCore
+#elseif canImport(OutpostTus)
+import OutpostTus
+#endif
+
 public struct FileProviderHttpRequest: Equatable, Sendable {
   public let method: String
   public let url: URL
@@ -94,65 +100,407 @@ public protocol FileProviderHttpClient: Sendable {
     _ request: FileProviderHttpRequest,
     fileURL: URL
   ) throws -> FileProviderHttpResponse
+  func downloadToFile(
+    _ request: FileProviderHttpRequest,
+    destinationURL: URL,
+    progress: Progress?
+  ) throws -> FileProviderDownloadResponse
+  func uploadFile(
+    _ request: FileProviderHttpRequest,
+    fileURL: URL,
+    progress: Progress?
+  ) throws -> FileProviderHttpResponse
+}
+
+public extension FileProviderHttpClient {
+  func downloadToFile(
+    _ request: FileProviderHttpRequest,
+    destinationURL: URL,
+    progress: Progress?
+  ) throws -> FileProviderDownloadResponse {
+    try downloadToFile(request, destinationURL: destinationURL)
+  }
+
+  func uploadFile(
+    _ request: FileProviderHttpRequest,
+    fileURL: URL,
+    progress: Progress?
+  ) throws -> FileProviderHttpResponse {
+    try uploadFile(request, fileURL: fileURL)
+  }
+}
+
+/// Transfer timeout & streaming profile for `URLSessionFileProviderHttpClient`.
+public enum FileProviderTransferMode: String, Equatable, Sendable {
+  /// iOS File Provider mode: preserves the existing 300-second total resource timeout cap.
+  case mobile
+  /// macOS Outpost Drive mode: uses idle `timeoutIntervalForRequest` timeouts with no
+  /// 300-second total `timeoutIntervalForResource` cap so multi-GB transfers stream cleanly.
+  case drive
 }
 
 private final class SyncResultBox<T>: @unchecked Sendable {
   var result: Result<T, Error>?
 }
 
+private final class StreamingTransferTaskState: @unchecked Sendable {
+  enum Kind {
+    case download(destinationURL: URL)
+    case upload
+  }
+
+  let kind: Kind
+  let progress: Progress?
+  let semaphore = DispatchSemaphore(value: 0)
+  let lock = NSLock()
+  var tlsFailureError: Error?
+  var downloadResult: Result<FileProviderDownloadResponse, Error>?
+  var uploadResult: Result<FileProviderHttpResponse, Error>?
+  var responseBody = Data()
+
+  init(kind: Kind, progress: Progress?) {
+    self.kind = kind
+    self.progress = progress
+  }
+}
+
+private final class StreamingTransferSessionDelegate: NSObject, URLSessionDownloadDelegate, URLSessionDataDelegate, URLSessionTaskDelegate, @unchecked Sendable {
+  private static let maxErrorBodyBytes = 64 * 1024
+  private static let maxUploadResponseBodyBytes = 4 * 1024 * 1024
+
+  private let trustDelegate: OutpostTLSTrustSessionDelegate
+  private let lock = NSLock()
+  private var states: [Int: StreamingTransferTaskState] = [:]
+
+  init(trustDelegate: OutpostTLSTrustSessionDelegate) {
+    self.trustDelegate = trustDelegate
+    super.init()
+  }
+
+  func register(_ state: StreamingTransferTaskState, for task: URLSessionTask) {
+    lock.lock()
+    states[task.taskIdentifier] = state
+    lock.unlock()
+  }
+
+  private func state(for task: URLSessionTask) -> StreamingTransferTaskState? {
+    lock.lock()
+    defer { lock.unlock() }
+    return states[task.taskIdentifier]
+  }
+
+  private func takeState(for task: URLSessionTask) -> StreamingTransferTaskState? {
+    lock.lock()
+    defer { lock.unlock() }
+    return states.removeValue(forKey: task.taskIdentifier)
+  }
+
+  // Note: intentionally implement task-level challenge handler (NOT session-level) so
+  // `URLSession` delivers the exact `URLSessionTask` and any custom-CA rejection attaches
+  // `URLError.serverCertificateUntrusted` directly to that task instead of `URLError.cancelled`.
+  func urlSession(
+    _ session: URLSession,
+    task: URLSessionTask,
+    didReceive challenge: URLAuthenticationChallenge,
+    completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void
+  ) {
+    let taskState = state(for: task)
+    trustDelegate.handleChallenge(
+      challenge,
+      onTrustRejected: { error in
+        guard let taskState else { return }
+        taskState.lock.lock()
+        taskState.tlsFailureError = error
+        taskState.lock.unlock()
+      },
+      completionHandler: completionHandler
+    )
+  }
+
+  func urlSession(
+    _ session: URLSession,
+    downloadTask: URLSessionDownloadTask,
+    didWriteData bytesWritten: Int64,
+    totalBytesWritten: Int64,
+    totalBytesExpectedToWrite: Int64
+  ) {
+    guard let state = state(for: downloadTask), let progress = state.progress else { return }
+    // Do not advance download progress for non-2xx error bodies (e.g. 401 before retry).
+    if let http = downloadTask.response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
+      return
+    }
+    if totalBytesExpectedToWrite > 0 {
+      progress.totalUnitCount = totalBytesExpectedToWrite
+      progress.completedUnitCount = min(totalBytesWritten, totalBytesExpectedToWrite)
+    } else {
+      if progress.totalUnitCount > 0 && totalBytesWritten > progress.totalUnitCount {
+        progress.totalUnitCount = totalBytesWritten
+      }
+      progress.completedUnitCount = totalBytesWritten
+    }
+  }
+
+  func urlSession(
+    _ session: URLSession,
+    downloadTask: URLSessionDownloadTask,
+    didFinishDownloadingTo location: URL
+  ) {
+    guard let state = state(for: downloadTask),
+          case .download(let destinationURL) = state.kind else {
+      return
+    }
+    guard let http = downloadTask.response as? HTTPURLResponse else {
+      state.lock.lock()
+      state.downloadResult = .failure(URLError(.badServerResponse))
+      state.lock.unlock()
+      return
+    }
+
+    let headers = Self.extractHeaders(http)
+    guard (200...299).contains(http.statusCode) else {
+      let errorData = (try? Self.readBoundedData(from: location, maxBytes: Self.maxErrorBodyBytes)) ?? Data()
+      state.lock.lock()
+      state.downloadResult = .success(
+        FileProviderDownloadResponse(
+          statusCode: http.statusCode,
+          headers: headers,
+          fileURL: nil,
+          errorBody: errorData
+        )
+      )
+      state.lock.unlock()
+      return
+    }
+
+    let fileManager = FileManager.default
+    do {
+      try fileManager.createDirectory(
+        at: destinationURL.deletingLastPathComponent(),
+        withIntermediateDirectories: true
+      )
+      if fileManager.fileExists(atPath: destinationURL.path) {
+        try fileManager.removeItem(at: destinationURL)
+      }
+      try fileManager.moveItem(at: location, to: destinationURL)
+      state.lock.lock()
+      state.downloadResult = .success(
+        FileProviderDownloadResponse(
+          statusCode: http.statusCode,
+          headers: headers,
+          fileURL: destinationURL,
+          errorBody: Data()
+        )
+      )
+      state.lock.unlock()
+    } catch {
+      state.lock.lock()
+      state.downloadResult = .failure(error)
+      state.lock.unlock()
+    }
+  }
+
+  func urlSession(
+    _ session: URLSession,
+    task: URLSessionTask,
+    didSendBodyData bytesSent: Int64,
+    totalBytesSent: Int64,
+    totalBytesExpectedToSend: Int64
+  ) {
+    guard let state = state(for: task), let progress = state.progress else { return }
+    if totalBytesExpectedToSend > 0 {
+      progress.totalUnitCount = totalBytesExpectedToSend
+    }
+    progress.completedUnitCount = totalBytesSent
+  }
+
+  func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+    guard let state = state(for: dataTask) else { return }
+    state.lock.lock()
+    let remaining = Self.maxUploadResponseBodyBytes - state.responseBody.count
+    if remaining > 0 {
+      state.responseBody.append(data.prefix(remaining))
+    }
+    state.lock.unlock()
+  }
+
+  func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+    guard let state = takeState(for: task) else { return }
+    defer { state.semaphore.signal() }
+
+    state.lock.lock()
+    defer { state.lock.unlock() }
+
+    if let tlsErr = state.tlsFailureError {
+      switch state.kind {
+      case .download:
+        state.downloadResult = .failure(tlsErr)
+      case .upload:
+        state.uploadResult = .failure(tlsErr)
+      }
+      return
+    }
+
+    if let error {
+      switch state.kind {
+      case .download:
+        state.downloadResult = .failure(error)
+      case .upload:
+        state.uploadResult = .failure(error)
+      }
+      return
+    }
+
+    switch state.kind {
+    case .download:
+      if state.downloadResult == nil {
+        if let http = task.response as? HTTPURLResponse {
+          state.downloadResult = .success(
+            FileProviderDownloadResponse(
+              statusCode: http.statusCode,
+              headers: Self.extractHeaders(http),
+              fileURL: nil,
+              errorBody: Data()
+            )
+          )
+        } else {
+          state.downloadResult = .failure(URLError(.badServerResponse))
+        }
+      }
+    case .upload:
+      if let http = task.response as? HTTPURLResponse {
+        state.uploadResult = .success(
+          FileProviderHttpResponse(
+            statusCode: http.statusCode,
+            headers: Self.extractHeaders(http),
+            body: state.responseBody
+          )
+        )
+      } else {
+        state.uploadResult = .failure(URLError(.badServerResponse))
+      }
+    }
+  }
+
+  fileprivate static func extractHeaders(_ response: HTTPURLResponse) -> [String: String] {
+    var result: [String: String] = [:]
+    for (key, value) in response.allHeaderFields {
+      if let k = key as? String {
+        result[k] = String(describing: value)
+      }
+    }
+    return result
+  }
+
+  fileprivate static func readBoundedData(from url: URL, maxBytes: Int) throws -> Data {
+    let handle = try FileHandle(forReadingFrom: url)
+    defer { try? handle.close() }
+    return try handle.read(upToCount: maxBytes) ?? Data()
+  }
+}
+
 /// Ephemeral `URLSession` HTTP client (no shared `URLCache`, no cookies, streaming file
-/// tasks) engineered to stay well inside the iOS File Provider ~15–20 MB Jetsam memory cap.
+/// tasks) engineered to stay well inside the iOS File Provider ~15–20 MB Jetsam memory cap,
+/// with unified custom-CA TLS trust, live `Progress` forwarding, and cooperative task
+/// cancellation in both `.mobile` and `.drive` modes.
 public final class URLSessionFileProviderHttpClient: FileProviderHttpClient, @unchecked Sendable {
   public static let defaultRequestTimeoutSeconds: TimeInterval = 30.0
   public static let defaultTransferTimeoutSeconds: TimeInterval = 300.0
+  public static let defaultDriveIdleTimeoutSeconds: TimeInterval = 60.0
+
+  public let transferMode: FileProviderTransferMode
+  public let sessionFactory: OutpostURLSessionFactoring
 
   private let apiSession: URLSession
+  private let apiTrustDelegate: OutpostTLSTrustSessionDelegate
   private let transferSession: URLSession
+  private let transferDelegate: StreamingTransferSessionDelegate
+
+  public var transferSessionConfiguration: URLSessionConfiguration {
+    transferSession.configuration
+  }
 
   public static func makeEphemeralConfiguration(
     requestTimeoutSeconds: TimeInterval,
     resourceTimeoutSeconds: TimeInterval
   ) -> URLSessionConfiguration {
-    let config = URLSessionConfiguration.ephemeral
-    config.requestCachePolicy = .reloadIgnoringLocalAndRemoteCacheData
-    config.urlCache = nil
-    config.httpCookieStorage = nil
-    config.httpShouldSetCookies = false
-    config.timeoutIntervalForRequest = requestTimeoutSeconds
-    config.timeoutIntervalForResource = resourceTimeoutSeconds
-    return config
+    OutpostURLSessionFactory().makeConfiguration(
+      options: OutpostURLSessionOptions(
+        timeoutIntervalForRequest: requestTimeoutSeconds,
+        timeoutIntervalForResource: resourceTimeoutSeconds
+      )
+    )
   }
 
   public init(
+    mode: FileProviderTransferMode = .mobile,
     requestTimeoutSeconds: TimeInterval = URLSessionFileProviderHttpClient.defaultRequestTimeoutSeconds,
-    transferTimeoutSeconds: TimeInterval = URLSessionFileProviderHttpClient.defaultTransferTimeoutSeconds
+    transferTimeoutSeconds: TimeInterval = URLSessionFileProviderHttpClient.defaultTransferTimeoutSeconds,
+    transferIdleTimeoutSeconds: TimeInterval = URLSessionFileProviderHttpClient.defaultDriveIdleTimeoutSeconds,
+    sessionFactory: OutpostURLSessionFactoring = OutpostURLSessionFactory()
   ) {
-    self.apiSession = URLSession(
-      configuration: Self.makeEphemeralConfiguration(
-        requestTimeoutSeconds: requestTimeoutSeconds,
-        resourceTimeoutSeconds: max(requestTimeoutSeconds, 60.0)
-      )
+    self.transferMode = mode
+    self.sessionFactory = sessionFactory
+    let apiTrustDelegate = sessionFactory.makeTrustDelegate()
+    self.apiTrustDelegate = apiTrustDelegate
+    self.apiSession = sessionFactory.makeSession(
+      options: OutpostURLSessionOptions(
+        timeoutIntervalForRequest: requestTimeoutSeconds,
+        timeoutIntervalForResource: max(requestTimeoutSeconds, 60.0)
+      ),
+      delegate: apiTrustDelegate,
+      delegateQueue: nil
     )
-    self.transferSession = URLSession(
-      configuration: Self.makeEphemeralConfiguration(
-        requestTimeoutSeconds: requestTimeoutSeconds,
-        resourceTimeoutSeconds: transferTimeoutSeconds
-      )
+
+    let transferDelegate = StreamingTransferSessionDelegate(
+      trustDelegate: sessionFactory.makeTrustDelegate()
     )
+    self.transferDelegate = transferDelegate
+
+    let transferOptions: OutpostURLSessionOptions
+    switch mode {
+    case .mobile:
+      transferOptions = OutpostURLSessionOptions(
+        timeoutIntervalForRequest: requestTimeoutSeconds,
+        timeoutIntervalForResource: transferTimeoutSeconds
+      )
+    case .drive:
+      transferOptions = OutpostURLSessionOptions(
+        timeoutIntervalForRequest: transferIdleTimeoutSeconds,
+        timeoutIntervalForResource: nil
+      )
+    }
+
+    self.transferSession = sessionFactory.makeSession(
+      options: transferOptions,
+      delegate: transferDelegate,
+      delegateQueue: nil
+    )
+  }
+
+  deinit {
+    apiSession.finishTasksAndInvalidate()
+    transferSession.finishTasksAndInvalidate()
   }
 
   public func send(_ request: FileProviderHttpRequest) throws -> FileProviderHttpResponse {
     let urlRequest = Self.buildURLRequest(request, includeBody: true)
     let semaphore = DispatchSemaphore(value: 0)
     let box = SyncResultBox<FileProviderHttpResponse>()
-    let task = apiSession.dataTask(with: urlRequest) { data, response, error in
+    let host = request.url.host ?? ""
+    let port = request.url.port ?? (request.url.scheme?.lowercased() == "https" ? 443 : 80)
+    let task = apiSession.dataTask(with: urlRequest) { [apiTrustDelegate] data, response, error in
       if let error {
-        box.result = .failure(error)
+        if let urlError = error as? URLError, urlError.code == .cancelled,
+           let tlsFailure = apiTrustDelegate.consumeTrustFailure(forHost: host, port: port) {
+          box.result = .failure(tlsFailure)
+        } else {
+          box.result = .failure(error)
+        }
       } else if let http = response as? HTTPURLResponse {
         box.result = .success(
           FileProviderHttpResponse(
             statusCode: http.statusCode,
-            headers: Self.extractHeaders(http),
+            headers: StreamingTransferSessionDelegate.extractHeaders(http),
             body: data ?? Data()
           )
         )
@@ -170,95 +518,92 @@ public final class URLSessionFileProviderHttpClient: FileProviderHttpClient, @un
     _ request: FileProviderHttpRequest,
     destinationURL: URL
   ) throws -> FileProviderDownloadResponse {
-    let urlRequest = Self.buildURLRequest(request, includeBody: false)
-    let semaphore = DispatchSemaphore(value: 0)
-    let box = SyncResultBox<FileProviderDownloadResponse>()
-    let task = transferSession.downloadTask(with: urlRequest) { tempURL, response, error in
-      if let error {
-        box.result = .failure(error)
-        semaphore.signal()
-        return
-      }
-      guard let http = response as? HTTPURLResponse else {
-        box.result = .failure(URLError(.badServerResponse))
-        semaphore.signal()
-        return
-      }
-      let headers = Self.extractHeaders(http)
-      guard (200...299).contains(http.statusCode), let tempURL else {
-        let errorData: Data
-        if let tempURL {
-          // Bound error body reads so an unexpected large error response never spikes memory.
-          errorData = (try? Self.readBoundedData(from: tempURL, maxBytes: 64 * 1024)) ?? Data()
-        } else {
-          errorData = Data()
-        }
-        box.result = .success(
-          FileProviderDownloadResponse(
-            statusCode: http.statusCode,
-            headers: headers,
-            fileURL: nil,
-            errorBody: errorData
-          )
-        )
-        semaphore.signal()
-        return
-      }
+    try downloadToFile(request, destinationURL: destinationURL, progress: nil)
+  }
 
-      let fileManager = FileManager.default
-      do {
-        try fileManager.createDirectory(
-          at: destinationURL.deletingLastPathComponent(),
-          withIntermediateDirectories: true
-        )
-        if fileManager.fileExists(atPath: destinationURL.path) {
-          try fileManager.removeItem(at: destinationURL)
-        }
-        try fileManager.moveItem(at: tempURL, to: destinationURL)
-        box.result = .success(
-          FileProviderDownloadResponse(
-            statusCode: http.statusCode,
-            headers: headers,
-            fileURL: destinationURL,
-            errorBody: Data()
-          )
-        )
-      } catch {
-        box.result = .failure(error)
-      }
-      semaphore.signal()
+  public func downloadToFile(
+    _ request: FileProviderHttpRequest,
+    destinationURL: URL,
+    progress: Progress?
+  ) throws -> FileProviderDownloadResponse {
+    if progress?.isCancelled == true {
+      throw URLError(.cancelled)
     }
+
+    let urlRequest = Self.buildURLRequest(request, includeBody: false)
+    let state = StreamingTransferTaskState(kind: .download(destinationURL: destinationURL), progress: progress)
+    let task = transferSession.downloadTask(with: urlRequest)
+    transferDelegate.register(state, for: task)
+
+    let previousCancelHandler = progress?.cancellationHandler
+    if let progress {
+      progress.cancellationHandler = { [weak task] in
+        task?.cancel()
+        previousCancelHandler?()
+      }
+    }
+    defer {
+      if let progress {
+        progress.cancellationHandler = previousCancelHandler
+      }
+    }
+
     task.resume()
-    semaphore.wait()
-    return try Self.unwrap(box.result)
+    if progress?.isCancelled == true {
+      task.cancel()
+    }
+    state.semaphore.wait()
+
+    state.lock.lock()
+    let result = state.downloadResult
+    state.lock.unlock()
+    return try Self.unwrap(result)
   }
 
   public func uploadFile(
     _ request: FileProviderHttpRequest,
     fileURL: URL
   ) throws -> FileProviderHttpResponse {
-    let urlRequest = Self.buildURLRequest(request, includeBody: false)
-    let semaphore = DispatchSemaphore(value: 0)
-    let box = SyncResultBox<FileProviderHttpResponse>()
-    let task = transferSession.uploadTask(with: urlRequest, fromFile: fileURL) { data, response, error in
-      if let error {
-        box.result = .failure(error)
-      } else if let http = response as? HTTPURLResponse {
-        box.result = .success(
-          FileProviderHttpResponse(
-            statusCode: http.statusCode,
-            headers: Self.extractHeaders(http),
-            body: data ?? Data()
-          )
-        )
-      } else {
-        box.result = .failure(URLError(.badServerResponse))
-      }
-      semaphore.signal()
+    try uploadFile(request, fileURL: fileURL, progress: nil)
+  }
+
+  public func uploadFile(
+    _ request: FileProviderHttpRequest,
+    fileURL: URL,
+    progress: Progress?
+  ) throws -> FileProviderHttpResponse {
+    if progress?.isCancelled == true {
+      throw URLError(.cancelled)
     }
+
+    let urlRequest = Self.buildURLRequest(request, includeBody: false)
+    let state = StreamingTransferTaskState(kind: .upload, progress: progress)
+    let task = transferSession.uploadTask(with: urlRequest, fromFile: fileURL)
+    transferDelegate.register(state, for: task)
+
+    let previousCancelHandler = progress?.cancellationHandler
+    if let progress {
+      progress.cancellationHandler = { [weak task] in
+        task?.cancel()
+        previousCancelHandler?()
+      }
+    }
+    defer {
+      if let progress {
+        progress.cancellationHandler = previousCancelHandler
+      }
+    }
+
     task.resume()
-    semaphore.wait()
-    return try Self.unwrap(box.result)
+    if progress?.isCancelled == true {
+      task.cancel()
+    }
+    state.semaphore.wait()
+
+    state.lock.lock()
+    let result = state.uploadResult
+    state.lock.unlock()
+    return try Self.unwrap(result)
   }
 
   private static func buildURLRequest(_ request: FileProviderHttpRequest, includeBody: Bool) -> URLRequest {
@@ -271,22 +616,6 @@ public final class URLSessionFileProviderHttpClient: FileProviderHttpClient, @un
       urlRequest.setValue(value, forHTTPHeaderField: name)
     }
     return urlRequest
-  }
-
-  private static func extractHeaders(_ response: HTTPURLResponse) -> [String: String] {
-    var result: [String: String] = [:]
-    for (key, value) in response.allHeaderFields {
-      if let k = key as? String {
-        result[k] = String(describing: value)
-      }
-    }
-    return result
-  }
-
-  private static func readBoundedData(from url: URL, maxBytes: Int) throws -> Data {
-    let handle = try FileHandle(forReadingFrom: url)
-    defer { try? handle.close() }
-    return try handle.read(upToCount: maxBytes) ?? Data()
   }
 
   private static func unwrap<T>(_ result: Result<T, Error>?) throws -> T {
@@ -303,33 +632,7 @@ public final class URLSessionFileProviderHttpClient: FileProviderHttpClient, @un
 
 public enum FileProviderInstanceURLResolver {
   public static func normalizeOrigin(_ raw: String) -> String? {
-    let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-    guard var components = URLComponents(string: trimmed),
-          components.user == nil,
-          components.password == nil,
-          let scheme = components.scheme?.lowercased(),
-          let host = components.host?.lowercased(),
-          !host.isEmpty else {
-      return nil
-    }
-    let allowedScheme: Bool
-    if scheme == "https" {
-      allowedScheme = true
-    } else if scheme == "http" {
-      allowedScheme = host == "localhost" || host.hasSuffix(".localhost") || host == "127.0.0.1" || host == "::1"
-    } else {
-      allowedScheme = false
-    }
-    guard allowedScheme else { return nil }
-    components.scheme = scheme
-    components.host = host
-    if (scheme == "https" && components.port == 443) || (scheme == "http" && components.port == 80) {
-      components.port = nil
-    }
-    components.path = ""
-    components.query = nil
-    components.fragment = nil
-    return components.url?.absoluteString.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+    TransferHTTP.normalizeOrigin(raw)
   }
 
   public static func resolve(

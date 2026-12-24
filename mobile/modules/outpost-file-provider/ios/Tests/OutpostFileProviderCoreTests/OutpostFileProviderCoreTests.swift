@@ -2498,6 +2498,114 @@ final class OutpostFileProviderCoreTests: XCTestCase {
     XCTAssertFalse(FileManager.default.fileExists(atPath: handoffRoot.path))
   }
 
+  func testInstanceURLResolverNormalizesIPv6LoopbackHostsCleanly() {
+    XCTAssertEqual(
+      FileProviderInstanceURLResolver.normalizeOrigin("http://[::1]:8080/app/"),
+      "http://[::1]:8080"
+    )
+    XCTAssertEqual(
+      FileProviderInstanceURLResolver.normalizeOrigin("http://[::1]:80"),
+      "http://[::1]"
+    )
+    XCTAssertEqual(
+      FileProviderInstanceURLResolver.normalizeOrigin("http://[::1]"),
+      "http://[::1]"
+    )
+    XCTAssertEqual(
+      FileProviderInstanceURLResolver.normalizeOrigin("https://[::1]:443/"),
+      "https://[::1]"
+    )
+    XCTAssertEqual(
+      FileProviderInstanceURLResolver.normalizeOrigin("https://[::1]:8443/"),
+      "https://[::1]:8443"
+    )
+    XCTAssertNil(FileProviderInstanceURLResolver.normalizeOrigin("http://[2001:db8::1]:8080"))
+
+    let resolved = FileProviderInstanceURLResolver.resolve(
+      instanceUrl: "http://[::1]:8080",
+      apiPath: "/api/v1/drive/items",
+      queryItems: [URLQueryItem(name: "limit", value: "50")]
+    )
+    XCTAssertEqual(resolved?.absoluteString, "http://[::1]:8080/api/v1/drive/items?limit=50")
+  }
+
+  func testConflictHandoffStoreAcceptsLoopbackHttpOriginsRejectsRemoteHttpAndRemovesPerConflict() throws {
+    let handoffRoot = tempDir.appendingPathComponent(
+      FileProviderConstants.conflictHandoffDirectoryName,
+      isDirectory: true
+    )
+    let store = FileProviderConflictHandoffStore(rootDirectoryURL: handoffRoot)
+    let localFileA = try writeTempFile("loopback-a.md", contents: Data("local-a".utf8))
+    let serverFileA = try writeTempFile("server-a.md", contents: Data("server-a".utf8))
+    let localFileB = try writeTempFile("loopback-b.md", contents: Data("local-b".utf8))
+
+    // Accepts ADR-0002 loopback http:// origins (127.0.0.1, localhost, [::1])
+    let loopbackCases: [(id: String, rawOrigin: String, expectedOrigin: String, localURL: URL, serverURL: URL?)] = [
+      ("cnf_ipv4", "http://127.0.0.1:8080/drive", "http://127.0.0.1:8080", localFileA, serverFileA),
+      ("cnf_localhost", "http://LOCALHOST:3000/", "http://localhost:3000", localFileB, nil),
+      ("cnf_ipv6", "http://[::1]:9090/", "http://[::1]:9090", localFileB, nil),
+    ]
+
+    for item in loopbackCases {
+      let written = try store.writeConflict(
+        FileProviderConflictWriteInput(
+          conflictId: item.id,
+          instanceUrl: item.rawOrigin,
+          userId: "usr_local",
+          conflictKind: .versionConflict,
+          mutationKind: .fileEdit,
+          itemId: "itm_\(item.id)",
+          itemKind: .file,
+          itemName: "notes.md",
+          idempotencyKey: "idem-\(item.id)",
+          createdAt: "2026-12-24T10:00:00.000Z",
+          localSourceURL: item.localURL,
+          localModifiedAt: "2026-12-24T09:59:00.000Z",
+          serverSourceURL: item.serverURL
+        )
+      )
+      XCTAssertEqual(written.envelope.instanceUrl, item.expectedOrigin)
+    }
+
+    // Still rejects non-loopback plain http:// origins
+    XCTAssertThrowsError(
+      try store.writeConflict(
+        FileProviderConflictWriteInput(
+          conflictId: "cnf_remote_http",
+          instanceUrl: "http://outpost.example.com",
+          userId: "usr_local",
+          conflictKind: .versionConflict,
+          mutationKind: .fileEdit,
+          itemId: "itm_bad",
+          itemKind: .file,
+          itemName: "notes.md",
+          idempotencyKey: "idem-bad",
+          createdAt: "2026-12-24T10:00:00.000Z",
+          localModifiedAt: "2026-12-24T09:59:00.000Z"
+        )
+      )
+    )
+
+    XCTAssertEqual(store.listConflictEnvelopes().map(\.conflictId).sorted(), ["cnf_ipv4", "cnf_ipv6", "cnf_localhost"])
+
+    // Per-conflict removal removes ONLY the target envelope + staged files directory.
+    let removed = try store.removeConflict(conflictId: "cnf_ipv4")
+    XCTAssertTrue(removed)
+    XCTAssertFalse(FileManager.default.fileExists(atPath: handoffRoot.appendingPathComponent("conflicts/cnf_ipv4.json").path))
+    XCTAssertFalse(FileManager.default.fileExists(atPath: handoffRoot.appendingPathComponent("files/cnf_ipv4").path))
+
+    // Sibling conflicts and their staged files stay completely intact.
+    XCTAssertEqual(store.listConflictEnvelopes().map(\.conflictId).sorted(), ["cnf_ipv6", "cnf_localhost"])
+    XCTAssertTrue(FileManager.default.fileExists(atPath: handoffRoot.appendingPathComponent("files/cnf_localhost/local-notes.md").path))
+    XCTAssertTrue(FileManager.default.fileExists(atPath: handoffRoot.appendingPathComponent("files/cnf_ipv6/local-notes.md").path))
+
+    // Removing a missing or invalid/traversal conflict ID is a safe no-op returning false.
+    XCTAssertFalse(try store.removeConflict(conflictId: "cnf_ipv4"))
+    XCTAssertFalse(try store.removeConflict(conflictId: "does_not_exist"))
+    XCTAssertFalse(try store.removeConflict(conflictId: "../.."))
+    XCTAssertEqual(store.listConflictEnvelopes().map(\.conflictId).sorted(), ["cnf_ipv6", "cnf_localhost"])
+  }
+
   func testStateStoreQueuesUnifiedCausalMutationsAndChainsServerIdsAndWriteETags() throws {
     let store = FileProviderStateStore(
       rootDirectoryURL: tempDir.appendingPathComponent("fp-causal-state", isDirectory: true)
