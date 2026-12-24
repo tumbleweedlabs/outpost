@@ -29,6 +29,13 @@ Or build the minimal static container image (`scratch` runtime, non-root UID `10
 docker build -f Dockerfile.push-relay -t outpost-push-relay:local .
 ```
 
+## Release and rollout ordering
+
+`outpost-push-relay` is released and deployed independently of the Outpost server and mobile apps (via `push-relay-v*` tags and `.github/workflows/push-relay-release.yml`).
+
+> [!IMPORTANT]
+> **Deploy Push Relay before shipping dependent mobile builds.** When an update changes upstream APNs or FCM payloads — for example, setting `"content-available": 1` alongside `"mutable-content": 1` on visible `alert` pushes (`mail`, `mail_followup`, `calendar_reminder`, and `task_reminder`) so iOS can wake the mobile app on a best-effort basis (not after a force-quit) to piggyback cache warming — release and deploy the updated `Push Relay` to production (`https://push.outpost.tumbleweedlabs.com`, and any self-hosted fork relays) *before* shipping mobile builds that expect those wake-ups. Older mobile builds route `mail_followup`, `calendar_reminder`, and `task_reminder` wakes to `.ignored` in `PushEventRouter` (completing with `.noData`); before promoting the relay release to production, verify on a real iOS device that a background launch from an untapped reminder does not populate `launchOptions[.remoteNotification]` as a cold-launch tap. An un-upgraded relay will not wake iOS for the new event types.
+
 ## Commands
 
 `outpost-push-relay` defaults to `serve` when invoked with no subcommand or directly with flags:
