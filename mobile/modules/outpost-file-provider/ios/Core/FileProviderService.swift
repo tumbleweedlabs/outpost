@@ -495,7 +495,8 @@ public final class FileProviderService: @unchecked Sendable {
 
   public func fetchContents(
     itemIdentifier: String,
-    destinationURL: URL
+    destinationURL: URL,
+    progress: Progress? = nil
   ) throws -> FileProviderDownloadOutcome {
     let context = try requireAuthenticated()
     let writeEnabled = isWriteEnabled()
@@ -509,7 +510,8 @@ public final class FileProviderService: @unchecked Sendable {
     let download = try downloadAuthenticated(
       context: context,
       apiPath: "/api/v1/drive/items/\(percentEncodePathSegment(resolvedId))/download",
-      destinationURL: destinationURL
+      destinationURL: destinationURL,
+      progress: progress
     )
 
     guard (200...299).contains(download.statusCode), let fileURL = download.fileURL else {
@@ -558,7 +560,8 @@ public final class FileProviderService: @unchecked Sendable {
     parentIdentifier: String,
     filename: String,
     isFolder: Bool,
-    contentsURL: URL?
+    contentsURL: URL?,
+    progress: Progress? = nil
   ) throws -> FileProviderMutationOutcome {
     let (context, offlineOnly) = try acquireWriteContextAllowingOffline()
     let trimmedName = filename.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -607,6 +610,7 @@ public final class FileProviderService: @unchecked Sendable {
         collision: "keep_both",
         idempotencyKey: idempotencyKey,
         transferId: nil,
+        progress: progress,
         context: context
       )
       return FileProviderMutationOutcome(
@@ -756,7 +760,8 @@ public final class FileProviderService: @unchecked Sendable {
     contentsChanged: Bool,
     baseWriteETag: String?,
     contentsURL: URL?,
-    temporaryDirectoryURL: URL
+    temporaryDirectoryURL: URL,
+    progress: Progress? = nil
   ) throws -> FileProviderMutationOutcome {
     let (context, offlineOnly) = try acquireWriteContextAllowingOffline()
     let preconditionsSupported = supportsMutationPreconditions()
@@ -1042,6 +1047,7 @@ public final class FileProviderService: @unchecked Sendable {
           transferId: nil,
           localModifiedAt: editTimestamp,
           temporaryDirectoryURL: temporaryDirectoryURL,
+          progress: progress,
           context: context
         )
         return FileProviderMutationOutcome(
@@ -1622,14 +1628,20 @@ public final class FileProviderService: @unchecked Sendable {
   // MARK: - Unified Causal Offline Replay
 
   /// Backwards-compatible entry point called by `OutpostFileProviderEnumerator`.
-  public func replayPendingSaves(temporaryDirectoryURL: URL) -> FileProviderReplaySummary {
-    replayPendingMutations(temporaryDirectoryURL: temporaryDirectoryURL)
+  public func replayPendingSaves(
+    temporaryDirectoryURL: URL,
+    progress: Progress? = nil
+  ) -> FileProviderReplaySummary {
+    replayPendingMutations(temporaryDirectoryURL: temporaryDirectoryURL, progress: progress)
   }
 
   /// Replays queued offline Drive mutations in strict causal dependency order.
   /// Non-blocking across concurrent Apple Files enumerator calls: if another replay pass
   /// is already in flight, returns immediately so folder browsing never stalls on an S3 poll.
-  public func replayPendingMutations(temporaryDirectoryURL: URL) -> FileProviderReplaySummary {
+  public func replayPendingMutations(
+    temporaryDirectoryURL: URL,
+    progress: Progress? = nil
+  ) -> FileProviderReplaySummary {
     guard replayLock.try() else {
       return FileProviderReplaySummary()
     }
@@ -1637,7 +1649,10 @@ public final class FileProviderService: @unchecked Sendable {
     let parentsToRefresh: [String]
 
     do {
-      let result = replayPendingMutationsLocked(temporaryDirectoryURL: temporaryDirectoryURL)
+      let result = replayPendingMutationsLocked(
+        temporaryDirectoryURL: temporaryDirectoryURL,
+        progress: progress
+      )
       summary = result
       parentsToRefresh = result.refreshedParentIds
     }
@@ -1651,7 +1666,10 @@ public final class FileProviderService: @unchecked Sendable {
     return summary
   }
 
-  private func replayPendingMutationsLocked(temporaryDirectoryURL: URL) -> FileProviderReplaySummary {
+  private func replayPendingMutationsLocked(
+    temporaryDirectoryURL: URL,
+    progress: Progress?
+  ) -> FileProviderReplaySummary {
     let initialSnapshot = stateStore.listPendingMutations()
     guard !initialSnapshot.isEmpty else {
       return FileProviderReplaySummary()
@@ -1750,6 +1768,7 @@ public final class FileProviderService: @unchecked Sendable {
       let stepOutcome = replaySingleMutation(
         mutation,
         temporaryDirectoryURL: temporaryDirectoryURL,
+        progress: progress,
         context: context
       )
 
@@ -1836,6 +1855,7 @@ public final class FileProviderService: @unchecked Sendable {
   private func replaySingleMutation(
     _ mutation: PendingDriveMutation,
     temporaryDirectoryURL: URL,
+    progress: Progress?,
     context: FileProviderAuthHelper.AuthenticatedContext
   ) -> SingleReplayResult {
     do {
@@ -1843,9 +1863,9 @@ public final class FileProviderService: @unchecked Sendable {
       case .folderCreate:
         return try replayFolderCreate(mutation, context: context)
       case .fileCreate:
-        return try replayFileCreate(mutation, temporaryDirectoryURL: temporaryDirectoryURL, context: context)
+        return try replayFileCreate(mutation, temporaryDirectoryURL: temporaryDirectoryURL, progress: progress, context: context)
       case .fileEdit:
-        return try replayFileEdit(mutation, temporaryDirectoryURL: temporaryDirectoryURL, context: context)
+        return try replayFileEdit(mutation, temporaryDirectoryURL: temporaryDirectoryURL, progress: progress, context: context)
       case .itemRename:
         return try replayItemRename(mutation, context: context)
       case .itemMove:
@@ -1966,6 +1986,7 @@ public final class FileProviderService: @unchecked Sendable {
   private func replayFileCreate(
     _ mutation: PendingDriveMutation,
     temporaryDirectoryURL: URL,
+    progress: Progress?,
     context: FileProviderAuthHelper.AuthenticatedContext
   ) throws -> SingleReplayResult {
     let resolvedParent = mutation.parentId.map { stateStore.resolveServerId(for: $0) }
@@ -2009,7 +2030,7 @@ public final class FileProviderService: @unchecked Sendable {
         ifMatch: nil,
         idempotencyKey: mutation.idempotencyKey
       )
-      let outcome = try backgroundUploader.uploadViaTus(tusRequest)
+      let outcome = try backgroundUploader.uploadViaTus(tusRequest, progress: progress)
       switch outcome {
       case .completed(let itemId, let etag):
         let fetched = try? fetchDriveItem(id: itemId, context: context)
@@ -2059,7 +2080,8 @@ public final class FileProviderService: @unchecked Sendable {
         "Content-Type": "application/octet-stream",
         "Idempotency-Key": mutation.idempotencyKey,
       ],
-      fileURL: payloadURL
+      fileURL: payloadURL,
+      progress: progress
     )
 
     if (200...299).contains(response.statusCode) {
@@ -2289,6 +2311,7 @@ public final class FileProviderService: @unchecked Sendable {
   private func replayFileEdit(
     _ mutation: PendingDriveMutation,
     temporaryDirectoryURL: URL,
+    progress: Progress?,
     context: FileProviderAuthHelper.AuthenticatedContext
   ) throws -> SingleReplayResult {
     let payloadURL = stateStore.pendingSavePayloadURL(id: mutation.id)
@@ -2345,6 +2368,7 @@ public final class FileProviderService: @unchecked Sendable {
       transferId: transferId,
       localModifiedAt: mutation.createdAt,
       temporaryDirectoryURL: temporaryDirectoryURL,
+      progress: progress,
       context: context
     )
 
@@ -2952,6 +2976,7 @@ public final class FileProviderService: @unchecked Sendable {
     collision: String?,
     idempotencyKey: String,
     transferId: String?,
+    progress: Progress? = nil,
     context: FileProviderAuthHelper.AuthenticatedContext
   ) throws -> (item: FileProviderItemMetadata, tusScheduledTransferId: String?) {
     let byteSize = try fileSize(at: sourceURL)
@@ -2967,7 +2992,7 @@ public final class FileProviderService: @unchecked Sendable {
         ifMatch: nil,
         idempotencyKey: idempotencyKey
       )
-      let outcome = try backgroundUploader.uploadViaTus(tusRequest)
+      let outcome = try backgroundUploader.uploadViaTus(tusRequest, progress: progress)
       return try handleTusOutcome(
         outcome: outcome,
         fallbackItemId: nil,
@@ -2994,7 +3019,8 @@ public final class FileProviderService: @unchecked Sendable {
         "Content-Type": "application/octet-stream",
         "Idempotency-Key": idempotencyKey,
       ],
-      fileURL: sourceURL
+      fileURL: sourceURL,
+      progress: progress
     )
 
     guard (200...299).contains(response.statusCode) else {
@@ -3015,6 +3041,7 @@ public final class FileProviderService: @unchecked Sendable {
     transferId: String?,
     localModifiedAt: String,
     temporaryDirectoryURL: URL,
+    progress: Progress? = nil,
     context: FileProviderAuthHelper.AuthenticatedContext
   ) throws -> FileProviderMutationOutcome {
     let byteSize = try fileSize(at: sourceURL)
@@ -3031,7 +3058,7 @@ public final class FileProviderService: @unchecked Sendable {
         ifMatch: ifMatch,
         idempotencyKey: idempotencyKey
       )
-      let outcome = try backgroundUploader.uploadViaTus(tusRequest)
+      let outcome = try backgroundUploader.uploadViaTus(tusRequest, progress: progress)
       switch outcome {
       case .conflict:
         return try resolve412Conflict(
@@ -3079,7 +3106,8 @@ public final class FileProviderService: @unchecked Sendable {
         "If-Match": ifMatch,
         "Idempotency-Key": idempotencyKey,
       ],
-      fileURL: sourceURL
+      fileURL: sourceURL,
+      progress: progress
     )
 
     if response.statusCode == 404 || response.statusCode == 410 {
@@ -3985,7 +4013,8 @@ public final class FileProviderService: @unchecked Sendable {
   private func downloadAuthenticated(
     context: FileProviderAuthHelper.AuthenticatedContext,
     apiPath: String,
-    destinationURL: URL
+    destinationURL: URL,
+    progress: Progress? = nil
   ) throws -> FileProviderDownloadResponse {
     guard let url = FileProviderInstanceURLResolver.resolve(
       instanceUrl: context.instanceUrl,
@@ -3996,7 +4025,8 @@ public final class FileProviderService: @unchecked Sendable {
 
     let first = try httpClient.downloadToFile(
       FileProviderHttpRequest(method: "GET", url: url, headers: baseHeaders(accessToken: context.accessToken)),
-      destinationURL: destinationURL
+      destinationURL: destinationURL,
+      progress: progress
     )
     if first.statusCode != 401 {
       return first
@@ -4005,7 +4035,8 @@ public final class FileProviderService: @unchecked Sendable {
     let refreshed = try refreshAfter401(context: context)
     let second = try httpClient.downloadToFile(
       FileProviderHttpRequest(method: "GET", url: url, headers: baseHeaders(accessToken: refreshed.accessToken)),
-      destinationURL: destinationURL
+      destinationURL: destinationURL,
+      progress: progress
     )
     if second.statusCode == 401 {
       try? clearState()
@@ -4019,7 +4050,8 @@ public final class FileProviderService: @unchecked Sendable {
     apiPath: String,
     queryItems: [URLQueryItem],
     extraHeaders: [String: String],
-    fileURL: URL
+    fileURL: URL,
+    progress: Progress? = nil
   ) throws -> FileProviderHttpResponse {
     guard let url = FileProviderInstanceURLResolver.resolve(
       instanceUrl: context.instanceUrl,
@@ -4034,7 +4066,8 @@ public final class FileProviderService: @unchecked Sendable {
 
     let first = try httpClient.uploadFile(
       FileProviderHttpRequest(method: "POST", url: url, headers: headers),
-      fileURL: fileURL
+      fileURL: fileURL,
+      progress: progress
     )
     if first.statusCode != 401 {
       return first
@@ -4045,7 +4078,8 @@ public final class FileProviderService: @unchecked Sendable {
     for (k, v) in extraHeaders { retryHeaders[k] = v }
     let second = try httpClient.uploadFile(
       FileProviderHttpRequest(method: "POST", url: url, headers: retryHeaders),
-      fileURL: fileURL
+      fileURL: fileURL,
+      progress: progress
     )
     if second.statusCode == 401 {
       try? clearState()

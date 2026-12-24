@@ -17,11 +17,11 @@ Pod::Spec.new do |s|
     'SWIFT_COMPILATION_MODE' => 'wholemodule'
   }
 
-  # Plain Foundation core usable by standalone native targets and macOS `swift test`
+  # Plain Foundation + Security core usable by standalone native targets and macOS `swift test`
   # without loading ExpoModulesCore, React Native, or TUSKit (ADR-0035).
   s.subspec 'Core' do |core|
     core.source_files = 'Core/**/*.swift'
-    core.frameworks   = 'Foundation'
+    core.frameworks   = 'Foundation', 'Security'
   end
 
   # Extension-safe transfer engine linking TUSKit and OutpostAuthStore/Core

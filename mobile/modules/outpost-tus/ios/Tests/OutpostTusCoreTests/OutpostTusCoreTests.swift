@@ -88,6 +88,67 @@ final class OutpostTusCoreTests: XCTestCase {
     XCTAssertNil(TransferHTTP.downloadEndpoint(instanceUrl: "https://outpost.example.com", itemId: "../admin"))
   }
 
+  func testIPv6LoopbackHostsAreNormalizedCleanlyInEndpointsAndSameOriginChecks() {
+    XCTAssertEqual(TransferHTTP.normalizeHost("::1"), "::1")
+    XCTAssertEqual(TransferHTTP.normalizeHost("[::1]"), "::1")
+    XCTAssertEqual(TransferHTTP.normalizeHost("  [ ::1 ]  "), "::1")
+    XCTAssertEqual(TransferHTTP.normalizeHost("LOCALHOST"), "localhost")
+
+    XCTAssertEqual(
+      TransferHTTP.uploadsEndpoint(instanceUrl: "http://[::1]:8080")?.absoluteString,
+      "http://[::1]:8080/api/v1/uploads"
+    )
+    XCTAssertEqual(
+      TransferHTTP.uploadsEndpoint(instanceUrl: "http://[::1]:80/")?.absoluteString,
+      "http://[::1]/api/v1/uploads"
+    )
+    XCTAssertEqual(
+      TransferHTTP.uploadsEndpoint(instanceUrl: "http://[::1]")?.absoluteString,
+      "http://[::1]/api/v1/uploads"
+    )
+    XCTAssertEqual(
+      TransferHTTP.uploadsEndpoint(instanceUrl: "https://[::1]:8443/sub")?.absoluteString,
+      "https://[::1]:8443/sub/api/v1/uploads"
+    )
+    XCTAssertEqual(
+      TransferHTTP.uploadsEndpoint(instanceUrl: "https://[::1]:443")?.absoluteString,
+      "https://[::1]/api/v1/uploads"
+    )
+    XCTAssertEqual(
+      TransferHTTP.downloadEndpoint(instanceUrl: "http://[::1]:8080", itemId: "itm_1")?.absoluteString,
+      "http://[::1]:8080/api/v1/drive/items/itm_1/download"
+    )
+    XCTAssertNil(TransferHTTP.uploadsEndpoint(instanceUrl: "http://[2001:db8::1]:8080"))
+    XCTAssertNil(TransferHTTP.normalizeOrigin("https://user%40evil.com"))
+    XCTAssertNil(TransferHTTP.normalizeOrigin("https://evil.com%2ftrusted.example"))
+    XCTAssertNil(TransferHTTP.uploadsEndpoint(instanceUrl: "https://user%40evil.com"))
+
+    XCTAssertTrue(
+      TransferHTTP.isSameOrigin(
+        URL(string: "http://[::1]:8080/api/v1/uploads/abc")!,
+        instanceUrl: "http://[::1]:8080"
+      )
+    )
+    XCTAssertTrue(
+      TransferHTTP.isSameOrigin(
+        URL(string: "http://[::1]/api/v1/uploads/abc")!,
+        instanceUrl: "http://[::1]:80"
+      )
+    )
+    XCTAssertFalse(
+      TransferHTTP.isSameOrigin(
+        URL(string: "http://[::1]:9090/api/v1/uploads/abc")!,
+        instanceUrl: "http://[::1]:8080"
+      )
+    )
+    XCTAssertFalse(
+      TransferHTTP.isSameOrigin(
+        URL(string: "http://127.0.0.1:8080/api/v1/uploads/abc")!,
+        instanceUrl: "http://[::1]:8080"
+      )
+    )
+  }
+
   func testUploadLocationMustStayOnTheInstanceOrigin() {
     let instance = "https://outpost.example.com/"
     let same: [String] = [
