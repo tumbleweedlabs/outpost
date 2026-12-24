@@ -1,7 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Outlet, useLocation, useNavigate } from '@tanstack/react-router';
 import { WifiOff } from 'lucide-react';
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { forgetHiddenNotices } from '../admin/hidden-notices';
 import { AdminNotices } from '../admin/notices';
 import { StepUpProvider } from '../account/step-up';
@@ -13,7 +13,7 @@ import { DriveUploads } from '../drive/uploads';
 import { resolveTimeZone } from '../lib/date-time';
 import { MailLiveHost, mailTabTitle } from '../mail/live-mail';
 import { MailDockedComposerMount, useMailShellSlots } from '../mail/shell-slots';
-import { clearNoteDrafts } from '../notes/note-recovery';
+import { clearNoteDrafts, retireLegacyEditorPositions } from '../notes/note-recovery';
 import { useNotificationDismissalSync } from '../notifications/dismissals';
 import { useSyncWebPushSubscription } from '../notifications/web-push';
 import { useWorkspaceEvents, WorkspaceEventsProvider } from '../realtime/use-workspace-events';
@@ -26,11 +26,18 @@ import { TaskReminderToasts } from '../tasks/reminder-toasts';
 import { requestToggleWorkbench, useWorkbenchStore } from '../workbench/workbench-store';
 import { WorkbenchStub } from '../workbench/workbench-stub';
 import { AppActivityHost, useActiveCoreAppMatch } from './app-activity-host';
+import type { CoreAppId } from './app-activity-context';
 import { createPillarForPath, primaryCreateAction, runRegisteredCreateHandler, useCreateRegistry } from './create-actions';
 import { clearAllDraftsForUser, useCrossPillarUnloadGuard } from './drafts';
 import { flushHeldDeletes } from './held-deletes';
+import {
+  coreAppForPillarPath,
+  recordLastAppUrl,
+  resolveAppNavigationTarget,
+  type LastUrlByApp,
+} from './last-app-url';
 import { usePhoneHeaderScroll } from './phone-header-scroll';
-import { PillarSwitcher, type SwitcherDirection } from './pillar-switcher';
+import { PillarSwitcher, type PillarPath, type SwitcherDirection } from './pillar-switcher';
 import { pillars } from './pillars';
 import { Rail } from './rail';
 import { activePillarForPath } from './search-entries';
@@ -74,6 +81,18 @@ function WorkspaceChrome({ user }: { user: User }) {
   const mainRef = useRef<HTMLElement>(null);
   const phoneHeader = usePhoneHeaderScroll(headerRef, mainRef, scrollResetKey);
   const activeCoreAppMatch = useActiveCoreAppMatch();
+  const activeCoreApp = activeCoreAppMatch?.app ?? null;
+  const [lastUrlByApp, setLastUrlByApp] = useState<LastUrlByApp>(() =>
+    recordLastAppUrl({}, activeCoreAppMatch),
+  );
+  const nextLastUrlByApp = recordLastAppUrl(lastUrlByApp, activeCoreAppMatch);
+  if (nextLastUrlByApp !== lastUrlByApp) {
+    setLastUrlByApp(nextLastUrlByApp);
+  }
+  const lastUrlByAppRef = useRef(nextLastUrlByApp);
+  lastUrlByAppRef.current = nextLastUrlByApp;
+  const activeCoreAppRef = useRef(activeCoreApp);
+  activeCoreAppRef.current = activeCoreApp;
   const currentPillar = pillars.find((pillar) => path === pillar.path || path.startsWith(pillar.path + '/'));
   const { status, dispatcher } = useWorkspaceEvents(user.id);
   const { data: capabilities } = useCapabilities(user.id);
@@ -103,6 +122,7 @@ function WorkspaceChrome({ user }: { user: User }) {
   }, [currentPillar, path, titleUnreadCount]);
   useCrossPillarUnloadGuard(user.id);
   useEffect(() => {
+    retireLegacyEditorPositions(user.id);
     setUnloadGuardSuppressed(false);
     return () => {
       setUnloadGuardSuppressed(false);
@@ -113,10 +133,29 @@ function WorkspaceChrome({ user }: { user: User }) {
     };
   }, [setShortcutCardOpen, user.id]);
 
+  const navigateToCoreApp = useCallback((targetApp: CoreAppId) => {
+    const resolved = resolveAppNavigationTarget({
+      targetApp,
+      activeApp: activeCoreAppRef.current,
+      lastUrlByApp: lastUrlByAppRef.current,
+      allowActiveReset: false,
+    });
+    if (!resolved) return;
+    void navigate({
+      to: resolved.to as never,
+      search: resolved.search as never,
+      resetScroll: resolved.resetScroll,
+    });
+  }, [navigate]);
+
+  const navigateFromPillarSwitcher = useCallback((targetPath: PillarPath) => {
+    navigateToCoreApp(coreAppForPillarPath(targetPath));
+  }, [navigateToCoreApp]);
+
   const onAction = useCallback((action: ShortcutActionId) => {
     const target = pillars.find((pillar) => pillar.action === action);
     if (target) {
-      void navigate({ to: target.path });
+      navigateToCoreApp(coreAppForPillarPath(target.path));
       return;
     }
     switch (action) {
@@ -142,7 +181,7 @@ function WorkspaceChrome({ user }: { user: User }) {
       case 'nav.settings': void navigate({ to: '/settings' }); break;
       case 'nav.admin': if (user.is_admin) void navigate({ to: '/admin' }); break;
     }
-  }, [currentPillar, focusHeaderSearch, navigate, path, setSidebarOpen, sidebarOpen, toggleShortcutCard, user.is_admin]);
+  }, [currentPillar, focusHeaderSearch, navigate, navigateToCoreApp, path, setSidebarOpen, sidebarOpen, toggleShortcutCard, user.is_admin]);
   const shellShortcuts = useMemo(() => shortcuts.filter(({ scope }) => isSharedShortcutScope(scope)), [shortcuts]);
   // Stay registered on /calendar too so Global/Navigation shortcuts never go
   // dead while LazyCalendarPage loads; globalCoordinator merges Calendar's
@@ -201,7 +240,12 @@ function WorkspaceChrome({ user }: { user: User }) {
                   signingOut={signOut.isPending}
                   signOut={() => signOut.mutate()}
                 />
-                <Rail userID={user.id} shortcuts={shortcuts} />
+                <Rail
+                  userID={user.id}
+                  shortcuts={shortcuts}
+                  activeMatch={activeCoreAppMatch}
+                  lastUrlByApp={nextLastUrlByApp}
+                />
                 <form ref={signOutForm} method="post" action="/api/v1/auth/logout" hidden />
                 <main id="workspace-main" ref={mainRef} className="workspace-main" tabIndex={-1}>
                   {typeof navigator !== 'undefined' && /Android/i.test(navigator.userAgent) && (
@@ -240,6 +284,7 @@ function WorkspaceChrome({ user }: { user: User }) {
               path={path}
               shortcuts={shortcuts}
               onOpen={() => setShortcutCardOpen(false)}
+              onNavigatePillar={navigateFromPillarSwitcher}
               openManualRef={openPillarSwitcherRef}
             />
             {shortcutCardOpen && <ShortcutCard shortcuts={shortcuts} path={path} close={() => setShortcutCardOpen(false)} />}

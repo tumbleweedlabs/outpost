@@ -12,6 +12,7 @@ import { newIdempotencyKey } from '../api/idempotency';
 import { APIError } from '../api/result';
 import { showToast } from '../components/ui/toast';
 import { useWorkspaceEventDispatcher } from '../realtime/use-workspace-events';
+import { useAppActivitySlotLifecycle } from '../shell/app-activity-context';
 import {
   createNoteCreatedRequest,
   createNoteRequest,
@@ -197,12 +198,23 @@ export const sharedScratchpadSessionRegistry = createNoteSessionRegistry((userID
   }),
 );
 
-export function useScratchpadSession(userID: string) {
+export interface UseScratchpadSessionOptions {
+  isPreservedOnHide?: () => boolean;
+}
+
+export function useScratchpadSession(userID: string, options: UseScratchpadSessionOptions = {}) {
   const dispatcher = useWorkspaceEventDispatcher();
+  const registerSlotResource = useAppActivitySlotLifecycle();
   const matchingDispatcher = dispatcher && dispatcher.userID === userID ? dispatcher : null;
 
   const dispatcherRef = useRef(matchingDispatcher);
   dispatcherRef.current = matchingDispatcher;
+
+  const isPreservedOnHideRef = useRef(options.isPreservedOnHide);
+  isPreservedOnHideRef.current = options.isPreservedOnHide;
+
+  const registerSlotResourceRef = useRef(registerSlotResource);
+  registerSlotResourceRef.current = registerSlotResource;
 
   const entry = sharedScratchpadSessionRegistry.getOrCreate(userID, SCRATCHPAD_SESSION_ID);
   const { session } = entry;
@@ -210,8 +222,11 @@ export function useScratchpadSession(userID: string) {
   const view = useSyncExternalStore(session.subscribe, session.getSnapshot, session.getSnapshot);
 
   const leaseRef = useRef<NoteSessionLease | null>(null);
+  const hiddenHoldCleanupRef = useRef<(() => void) | null>(null);
 
   useEffect(() => {
+    hiddenHoldCleanupRef.current?.();
+    hiddenHoldCleanupRef.current = null;
     const lease = sharedScratchpadSessionRegistry.retain(entry, {
       dispatcher: dispatcherRef.current,
       readOnly: false,
@@ -219,9 +234,27 @@ export function useScratchpadSession(userID: string) {
     leaseRef.current = lease;
     return () => {
       if (leaseRef.current === lease) leaseRef.current = null;
-      lease.release({ flush: true });
+      const preserveAcrossHide = Boolean(isPreservedOnHideRef.current?.());
+      const holdToken = preserveAcrossHide ? Symbol('scratchpad-activity-hide') : undefined;
+      lease.release({ flush: true, hiddenHoldToken: holdToken });
+      if (holdToken) {
+        let released = false;
+        let unregisterSlot: (() => void) | null = null;
+        const releaseHold = () => {
+          if (released) return;
+          released = true;
+          unregisterSlot?.();
+          unregisterSlot = null;
+          sharedScratchpadSessionRegistry.releasePreservedHidden(userID, SCRATCHPAD_SESSION_ID, holdToken);
+        };
+        unregisterSlot = registerSlotResourceRef.current?.({
+          isAttached: () => Boolean(isPreservedOnHideRef.current?.()),
+          destroy: releaseHold,
+        }) ?? null;
+        hiddenHoldCleanupRef.current = releaseHold;
+      }
     };
-  }, [entry]);
+  }, [entry, userID]);
 
   useEffect(() => {
     leaseRef.current?.update({ dispatcher: matchingDispatcher, readOnly: false });

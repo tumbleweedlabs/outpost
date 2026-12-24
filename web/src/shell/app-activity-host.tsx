@@ -28,9 +28,12 @@ type ContactSearch = ReturnType<typeof validateContactSearch>;
 type DriveSearch = ReturnType<typeof validateDriveSearch>;
 import {
   AppActivityContext,
+  AppActivitySlotLifecycleContext,
   CORE_APP_IDS,
   type CoreAppId,
   type FrozenAppRouteSnapshot,
+  type PreservedSlotResource,
+  type RegisterSlotResource,
 } from './app-activity-context';
 import {
   LazyCalendarApp,
@@ -48,6 +51,7 @@ import {
   snapshotsEqual,
   touchMountedApps,
 } from './app-activity-policy';
+import { normalizedAppRouteKey } from './last-app-url';
 import { pillars } from './pillars';
 
 const calendarPillar = pillars.find((pillar) => pillar.path === '/calendar')!;
@@ -603,7 +607,51 @@ function AppActivitySlot({
   const scrollStore = scrollStoreRef.current;
   scrollStore.active = active;
 
-  const routeKey = `${snapshot.pathname}${snapshot.searchStr}`;
+  const slotResourcesRef = useRef(new Set<PreservedSlotResource>());
+  const registerSlotResource = useCallback<RegisterSlotResource>((resource) => {
+    const resources = slotResourcesRef.current;
+    resources.add(resource);
+    return () => {
+      resources.delete(resource);
+    };
+  }, []);
+
+  const routeKey = normalizedAppRouteKey(snapshot);
+
+  // Sweep any preserved resource whose DOM host was replaced while this slot
+  // was hidden (React does not re-run effect cleanups when deleting an already-
+  // hidden Fiber, so sweeping after commits guarantees zero leaked editors or sessions).
+  useEffect(() => {
+    const resources = slotResourcesRef.current;
+    for (const resource of [...resources]) {
+      if (resource.isAttached && !resource.isAttached()) {
+        resources.delete(resource);
+        resource.destroy();
+      }
+    }
+  }, [active, routeKey, snapshot.historyKey]);
+
+  useEffect(() => {
+    const resources = slotResourcesRef.current;
+    const onPageHide = (event: PageTransitionEvent) => {
+      if (event.persisted) return;
+      for (const resource of [...resources]) {
+        resource.onPageHide?.();
+      }
+    };
+    if (typeof window !== 'undefined') {
+      window.addEventListener('pagehide', onPageHide);
+    }
+    return () => {
+      if (typeof window !== 'undefined') {
+        window.removeEventListener('pagehide', onPageHide);
+      }
+      for (const resource of [...resources]) {
+        resource.destroy();
+      }
+      resources.clear();
+    };
+  }, []);
 
   return (
     <PreHideScrollCapture active={active} routeKey={routeKey} slotRef={slotRef} store={scrollStore}>
@@ -615,16 +663,18 @@ function AppActivitySlot({
         aria-hidden={active ? undefined : true}
         inert={active ? undefined : true}
       >
-        <AppActivityContext.Provider value={snapshot}>
-          <Activity mode={active ? 'visible' : 'hidden'}>
-            <ActivityScrollRestorer slotRef={slotRef} store={scrollStore} routeKey={routeKey} />
-            <AppSlotErrorBoundary app={app}>
-              <Suspense fallback={<WorkspacePending />}>
-                <CoreAppSlotBody app={app} userID={userID} snapshot={snapshot} />
-              </Suspense>
-            </AppSlotErrorBoundary>
-          </Activity>
-        </AppActivityContext.Provider>
+        <AppActivitySlotLifecycleContext.Provider value={registerSlotResource}>
+          <AppActivityContext.Provider value={snapshot}>
+            <Activity mode={active ? 'visible' : 'hidden'}>
+              <ActivityScrollRestorer slotRef={slotRef} store={scrollStore} routeKey={routeKey} />
+              <AppSlotErrorBoundary app={app}>
+                <Suspense fallback={<WorkspacePending />}>
+                  <CoreAppSlotBody app={app} userID={userID} snapshot={snapshot} />
+                </Suspense>
+              </AppSlotErrorBoundary>
+            </Activity>
+          </AppActivityContext.Provider>
+        </AppActivitySlotLifecycleContext.Provider>
       </div>
     </PreHideScrollCapture>
   );

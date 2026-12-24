@@ -2,6 +2,7 @@ import { useEffect, useRef, useSyncExternalStore } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { newIdempotencyKey } from '../api/idempotency';
 import { useWorkspaceEventDispatcher } from '../realtime/use-workspace-events';
+import { useAppActivitySlotLifecycle } from '../shell/app-activity-context';
 import {
   createNoteRequest, getNoteRequest, renameNoteRequest, saveNoteRequest,
 } from './api';
@@ -75,11 +76,14 @@ export const sharedNoteSessionRegistry = createNoteSessionRegistry((userID, item
 
 export interface UseNoteSessionOptions {
   readOnly?: boolean;
+  /** Returns true when cleanup is caused by `<Activity mode="hidden">` rather than true unmount. */
+  isPreservedOnHide?: () => boolean;
 }
 
 export function useNoteSession(userID: string, itemID: string, options: UseNoteSessionOptions = {}) {
   const queryClient = useQueryClient();
   const dispatcher = useWorkspaceEventDispatcher();
+  const registerSlotResource = useAppActivitySlotLifecycle();
   const matchingDispatcher = dispatcher && dispatcher.userID === userID ? dispatcher : null;
   const readOnly = Boolean(options.readOnly);
 
@@ -92,14 +96,23 @@ export function useNoteSession(userID: string, itemID: string, options: UseNoteS
   const readOnlyRef = useRef(readOnly);
   readOnlyRef.current = readOnly;
 
+  const isPreservedOnHideRef = useRef(options.isPreservedOnHide);
+  isPreservedOnHideRef.current = options.isPreservedOnHide;
+
+  const registerSlotResourceRef = useRef(registerSlotResource);
+  registerSlotResourceRef.current = registerSlotResource;
+
   const entry = sharedNoteSessionRegistry.getOrCreate(userID, itemID);
   const { session } = entry;
 
   const view = useSyncExternalStore(session.subscribe, session.getSnapshot, session.getSnapshot);
 
   const leaseRef = useRef<NoteSessionLease | null>(null);
+  const hiddenHoldCleanupRef = useRef<(() => void) | null>(null);
 
   useEffect(() => {
+    hiddenHoldCleanupRef.current?.();
+    hiddenHoldCleanupRef.current = null;
     const lease = sharedNoteSessionRegistry.retain(entry, {
       dispatcher: dispatcherRef.current,
       readOnly: readOnlyRef.current,
@@ -111,9 +124,27 @@ export function useNoteSession(userID: string, itemID: string, options: UseNoteS
     leaseRef.current = lease;
     return () => {
       if (leaseRef.current === lease) leaseRef.current = null;
-      lease.release({ flush: !readOnlyRef.current });
+      const preserveAcrossHide = Boolean(isPreservedOnHideRef.current?.());
+      const holdToken = preserveAcrossHide ? Symbol('note-activity-hide') : undefined;
+      lease.release({ flush: !readOnlyRef.current, hiddenHoldToken: holdToken });
+      if (holdToken) {
+        let released = false;
+        let unregisterSlot: (() => void) | null = null;
+        const releaseHold = () => {
+          if (released) return;
+          released = true;
+          unregisterSlot?.();
+          unregisterSlot = null;
+          sharedNoteSessionRegistry.releasePreservedHidden(userID, itemID, holdToken);
+        };
+        unregisterSlot = registerSlotResourceRef.current?.({
+          isAttached: () => Boolean(isPreservedOnHideRef.current?.()),
+          destroy: releaseHold,
+        }) ?? null;
+        hiddenHoldCleanupRef.current = releaseHold;
+      }
     };
-  }, [entry, userID]);
+  }, [entry, itemID, userID]);
 
   useEffect(() => {
     leaseRef.current?.update({ dispatcher: matchingDispatcher, readOnly });

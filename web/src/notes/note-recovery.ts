@@ -177,3 +177,20 @@ export async function clearNoteDrafts(userID: string) {
     transaction.onabort = () => reject(transaction.error);
   });
 }
+
+const retiredPositionsKey = (userID: string) => `outpost.notes.positions.${userID}`;
+
+/**
+ * Removes any legacy `outpost.notes.positions.<userID>` entry left in
+ * `localStorage` by older builds. App switches preserve exact cursor,
+ * selection, undo history, and scroll position in memory via React `<Activity>`,
+ * while every fresh Note or Scratchpad open starts cleanly at the top.
+ */
+export function retireLegacyEditorPositions(userID: string): void {
+  if (!userID) return;
+  try {
+    localStorage.removeItem(retiredPositionsKey(userID));
+  } catch {
+    // Storage can be blocked; ignore silently.
+  }
+}

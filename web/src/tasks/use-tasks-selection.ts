@@ -182,6 +182,10 @@ export function useTasksSelection({
     [activeID, visibleTasks],
   );
 
+  useEffect(() => () => {
+    openedFromListRef.current = false;
+  }, []);
+
   const closeDialog = useCallback(
     (closedTask: Task | null) => {
       onClearDraftColumn();
