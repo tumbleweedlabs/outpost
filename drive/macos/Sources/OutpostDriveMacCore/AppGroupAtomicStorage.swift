@@ -65,6 +65,14 @@ public struct OutpostDriveAppGroupLayout: Equatable, Sendable {
     rootDirectoryURL.appendingPathComponent("custom-ca.json", isDirectory: false)
   }
 
+  public var preferencesURL: URL {
+    rootDirectoryURL.appendingPathComponent("preferences.json", isDirectory: false)
+  }
+
+  public var updateCheckStateURL: URL {
+    rootDirectoryURL.appendingPathComponent("update-check-state.json", isDirectory: false)
+  }
+
   public var preservedDirtyDirectoryURL: URL {
     rootDirectoryURL.appendingPathComponent("preserved-dirty", isDirectory: true)
   }

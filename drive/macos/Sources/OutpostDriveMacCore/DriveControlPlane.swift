@@ -9,8 +9,15 @@ import OutpostFileProviderCore
 public protocol DriveExtensionXPCClient: Sendable {
   func ping() async throws -> XPCExtensionPingResponse
   func notifyControlStateChanged() async throws -> XPCSimpleAck
+  func drainPendingShareLinkHandoffs() async throws -> XPCShareLinkHandoffBatch
   func fetchDiagnostics() async throws -> XPCExtensionDiagnosticsResponse
   func triggerRevocationCheck(reason: String) async throws -> XPCSimpleAck
+}
+
+public extension DriveExtensionXPCClient {
+  func drainPendingShareLinkHandoffs() async throws -> XPCShareLinkHandoffBatch {
+    XPCShareLinkHandoffBatch(records: [])
+  }
 }
 
 public enum DriveExtensionXPCError: Error, Equatable, LocalizedError, Sendable {
@@ -60,6 +67,12 @@ public final class SystemDriveExtensionXPCClient: DriveExtensionXPCClient, @unch
   public func notifyControlStateChanged() async throws -> XPCSimpleAck {
     try await invokeXPC(XPCSimpleAck.self) { proxy, reply in
       proxy.notifyControlStateChanged(reply: reply)
+    }
+  }
+
+  public func drainPendingShareLinkHandoffs() async throws -> XPCShareLinkHandoffBatch {
+    try await invokeXPC(XPCShareLinkHandoffBatch.self) { proxy, reply in
+      proxy.drainPendingShareLinkHandoffs(reply: reply)
     }
   }
 
@@ -289,6 +302,8 @@ public final class DriveControlPlane: @unchecked Sendable {
 
   private let sseConnectedProvider: @Sendable () -> Bool
   private let reachabilityProvider: @Sendable () -> DriveNetworkReachability
+  private let cacheStatusProvider: (@Sendable (OutpostDriveAccountKey?) async -> DriveCacheStatusSnapshot?)?
+  private let updateNoticeProvider: (@Sendable () -> DriveUpdateNotice?)?
   private let clock: @Sendable () -> Date
 
   public init(
@@ -310,6 +325,8 @@ public final class DriveControlPlane: @unchecked Sendable {
     appVersion: String = "0.1.0",
     sseConnectedProvider: @escaping @Sendable () -> Bool = { false },
     reachabilityProvider: @escaping @Sendable () -> DriveNetworkReachability = { .unknown },
+    cacheStatusProvider: (@Sendable (OutpostDriveAccountKey?) async -> DriveCacheStatusSnapshot?)? = nil,
+    updateNoticeProvider: (@Sendable () -> DriveUpdateNotice?)? = nil,
     clock: @escaping @Sendable () -> Date = { Date() }
   ) {
     self.config = config
@@ -334,6 +351,8 @@ public final class DriveControlPlane: @unchecked Sendable {
     self.appVersion = appVersion
     self.sseConnectedProvider = sseConnectedProvider
     self.reachabilityProvider = reachabilityProvider
+    self.cacheStatusProvider = cacheStatusProvider
+    self.updateNoticeProvider = updateNoticeProvider
     self.clock = clock
   }
 
@@ -861,7 +880,20 @@ public final class DriveControlPlane: @unchecked Sendable {
     let conflictsCount = conflictHandoffStore.listConflictEnvelopes().count
     let trashHoldsCount = trashHoldStore.allHolds(forAccount: account).count
     let queuedCount = fileProviderStateStore.listPendingMutations().count
-    let pendingHint = signedIn ? ((try? await domainController.pendingItemsHintCount()) ?? 0) : 0
+    let liveCacheStatus: DriveCacheStatusSnapshot?
+    if signedIn && !isLocked, let provider = cacheStatusProvider {
+      liveCacheStatus = await provider(account)
+    } else {
+      liveCacheStatus = nil
+    }
+    let pendingHint: Int
+    if let liveCount = liveCacheStatus?.pendingItemsHintCount {
+      pendingHint = liveCount
+    } else if signedIn {
+      pendingHint = (try? await domainController.pendingItemsHintCount()) ?? 0
+    } else {
+      pendingHint = 0
+    }
     let pendingChangesCount = max(queuedCount, pendingHint)
 
     let mountpoint: String?
@@ -873,7 +905,26 @@ public final class DriveControlPlane: @unchecked Sendable {
 
     // Use live SSE connection state directly — never OR with a stale persisted `true`!
     let sseLive = sseConnectedProvider()
-    let transfers = prior?.transfers ?? DriveTransferSummary()
+    let activeAccountSession = signedIn && !isLocked
+    let transfers: DriveTransferSummary
+    let resolvedMaterializedBytes: Int64
+    let resolvedAvailableOfflineBytes: Int64
+    let resolvedUpdateNotice: DriveUpdateNotice?
+    if activeAccountSession {
+      transfers = liveCacheStatus?.transfers ?? prior?.transfers ?? DriveTransferSummary()
+      resolvedMaterializedBytes = liveCacheStatus?.materializedBytes ?? prior?.materializedBytes ?? 0
+      resolvedAvailableOfflineBytes = liveCacheStatus?.availableOfflineBytes ?? prior?.availableOfflineBytes ?? 0
+      if let provider = updateNoticeProvider {
+        resolvedUpdateNotice = provider()
+      } else {
+        resolvedUpdateNotice = prior?.updateNotice
+      }
+    } else {
+      transfers = DriveTransferSummary()
+      resolvedMaterializedBytes = 0
+      resolvedAvailableOfflineBytes = 0
+      resolvedUpdateNotice = nil
+    }
     // Authoritative compatibility state lives in ControlStateStore (never fall back to stale `.appTooOld`).
     let compatibility = control?.compatibilityState
     let reachability = reachabilityProvider()
@@ -911,17 +962,17 @@ public final class DriveControlPlane: @unchecked Sendable {
       account: signedIn || isLocked ? account : nil,
       connectionState: connectionState,
       mountpoint: mountpoint,
-      sseConnected: signedIn && !isLocked && sseLive,
+      sseConnected: activeAccountSession && sseLive,
       isPaused: isPaused,
       pendingChangesCount: pendingChangesCount,
       conflictsCount: conflictsCount,
       trashHoldsCount: trashHoldsCount,
-      materializedBytes: prior?.materializedBytes ?? 0,
-      availableOfflineBytes: prior?.availableOfflineBytes ?? 0,
+      materializedBytes: resolvedMaterializedBytes,
+      availableOfflineBytes: resolvedAvailableOfflineBytes,
       availableOfflineCount: marksCount,
       transfers: transfers,
       compatibility: compatibility,
-      updateNotice: prior?.updateNotice,
+      updateNotice: resolvedUpdateNotice,
       lastSyncAt: overrideLastSyncAt ?? prior?.lastSyncAt,
       lastError: resolvedLastError
     )
