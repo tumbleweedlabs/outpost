@@ -22,6 +22,7 @@ Pod::Spec.new do |s|
   s.subspec 'Core' do |core|
     core.source_files = 'Core/**/*.swift'
     core.frameworks   = 'Foundation', 'Security'
+    core.dependency   'OutpostAuthStore/Core'
   end
 
   # Extension-safe transfer engine linking TUSKit and OutpostAuthStore/Core

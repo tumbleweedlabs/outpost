@@ -690,6 +690,8 @@ public enum FileProviderAuthHelper {
   public enum TokenOutcome: Equatable, Sendable {
     case ready(AuthenticatedContext)
     case unauthenticated
+    case revoked(action: DriveRevocationAction)
+    case configurationError(String)
     case transientFailure(String)
   }
 
@@ -697,6 +699,7 @@ public enum FileProviderAuthHelper {
     authStore: OutpostAuthStoreCore,
     now: Date,
     leewaySeconds: TimeInterval = RefreshOptions.defaultLeewaySeconds,
+    protocolRevision: Int = RefreshOptions.defaultProtocolRevision,
     lockTimeoutSeconds: TimeInterval? = 5.0
   ) -> TokenOutcome {
     let marker = authStore.getSignInMarker()
@@ -707,6 +710,8 @@ public enum FileProviderAuthHelper {
     switch authStore.readCredentials() {
     case .empty, .unreadable:
       return .unauthenticated
+    case .configurationError(_, let message):
+      return .configurationError(message)
     case .temporarilyUnavailable(_, let message):
       return .transientFailure(message)
     case .ok(let record):
@@ -729,7 +734,8 @@ public enum FileProviderAuthHelper {
           force: false,
           staleAccessToken: nil,
           leewaySeconds: leewaySeconds,
-          devicePlatform: "ios",
+          protocolRevision: protocolRevision,
+          devicePlatform: authStore.profile.defaultDevicePlatform,
           lockTimeoutSeconds: lockTimeoutSeconds
         )
       )
@@ -742,13 +748,15 @@ public enum FileProviderAuthHelper {
     staleAccessToken: String,
     fallbackInstanceUrl: String,
     userId: String?,
+    protocolRevision: Int = RefreshOptions.defaultProtocolRevision,
     lockTimeoutSeconds: TimeInterval? = 5.0
   ) -> TokenOutcome {
     let refreshResult = authStore.refresh(
       options: RefreshOptions(
         force: true,
         staleAccessToken: staleAccessToken,
-        devicePlatform: "ios",
+        protocolRevision: protocolRevision,
+        devicePlatform: authStore.profile.defaultDevicePlatform,
         lockTimeoutSeconds: lockTimeoutSeconds
       )
     )
@@ -771,6 +779,10 @@ public enum FileProviderAuthHelper {
       )
     case .noCredentials, .terminalRejected:
       return .unauthenticated
+    case .revoked(let action):
+      return .revoked(action: action)
+    case .configurationError(_, let message):
+      return .configurationError(message)
     case .transientError(let message, _, _):
       return .transientFailure(message)
     case .appTooOld:

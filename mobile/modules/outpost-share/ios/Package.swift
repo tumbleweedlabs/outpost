@@ -14,8 +14,8 @@ let package = Package(
     ),
   ],
   dependencies: [
-    .package(path: "Packages/OutpostAuthStoreCore"),
-    .package(path: "Packages/OutpostTusCore"),
+    .package(path: "../../Packages/OutpostAuthStoreCore"),
+    .package(path: "../../Packages/OutpostTusCore"),
   ],
   targets: [
     .target(

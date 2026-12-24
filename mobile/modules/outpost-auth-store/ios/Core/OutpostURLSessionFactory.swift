@@ -198,7 +198,7 @@ public final class OutpostTLSTrustSessionDelegate: NSObject, URLSessionDelegate,
   }
 
   private static func hostPortKey(host: String, port: Int) -> String {
-    "\(TransferHTTP.normalizeHost(host)):\(port)"
+    "\(OutpostAuthStoreCore.normalizeHost(host)):\(port)"
   }
 
   /// Handles `URLAuthenticationChallenge` for `NSURLAuthenticationMethodServerTrust`.

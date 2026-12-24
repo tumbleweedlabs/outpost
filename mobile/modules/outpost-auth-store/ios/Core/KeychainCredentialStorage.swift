@@ -54,8 +54,10 @@ public func resolveKeychainAccessGroup(_ raw: String?) -> String? {
   return trimmed
 }
 
-/// Stores the full Outpost credential record in the iOS standard Keychain access
-/// group using `kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly` (ADR-0035 / ADR-0036).
+/// Stores the full Outpost credential record in the Keychain access group using
+/// `kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly` (ADR-0035 / ADR-0036 / ADR-0039).
+/// In `.drive` mode on macOS, enables `kSecUseDataProtectionKeychain = kCFBooleanTrue`
+/// and surfaces `errSecMissingEntitlement` (-34018) as an actionable configuration error.
 public final class KeychainCredentialStorage: CredentialStorage, @unchecked Sendable {
   public static let defaultService = "com.tumbleweedlabs.outpost.auth-store"
   public static let defaultAccount = "primary-credentials"
@@ -63,17 +65,21 @@ public final class KeychainCredentialStorage: CredentialStorage, @unchecked Send
   public let service: String
   public let account: String
   public let accessGroup: String?
+  public let profile: OutpostClientProfile
+  public var useDataProtectionKeychain: Bool { profile.usesDataProtectionKeychain }
   private let ops: KeychainOperations
 
   public init(
     service: String = KeychainCredentialStorage.defaultService,
     account: String = KeychainCredentialStorage.defaultAccount,
     accessGroup: String? = nil,
+    profile: OutpostClientProfile = .mobile,
     operations: KeychainOperations = SystemKeychainOperations()
   ) {
     self.service = service
     self.account = account
     self.accessGroup = resolveKeychainAccessGroup(accessGroup)
+    self.profile = profile
     self.ops = operations
   }
 
@@ -86,6 +92,9 @@ public final class KeychainCredentialStorage: CredentialStorage, @unchecked Send
     ]
     if let accessGroup {
       query[kSecAttrAccessGroup as String] = accessGroup
+    }
+    if useDataProtectionKeychain {
+      query[kSecUseDataProtectionKeychain as String] = kCFBooleanTrue as Any
     }
     return query
   }
@@ -122,7 +131,18 @@ public final class KeychainCredentialStorage: CredentialStorage, @unchecked Send
           message: "Stored Keychain credential JSON could not be decoded"
         )
       }
-    case errSecInteractionNotAllowed, errSecNotAvailable, errSecUserCanceled, errSecMissingEntitlement:
+    case errSecMissingEntitlement:
+      if profile == .drive {
+        return .configurationError(
+          code: "keychain_missing_entitlement",
+          message: AuthStoreError.keychainMissingEntitlement(accessGroup: accessGroup).localizedDescription
+        )
+      }
+      return .temporarilyUnavailable(
+        code: "keychain_\(status)",
+        message: "Keychain temporarily unavailable (OSStatus \(status))"
+      )
+    case errSecInteractionNotAllowed, errSecNotAvailable, errSecUserCanceled:
       // Transient OS / locked-device state (e.g. background launch before first unlock
       // after reboot returns errSecInteractionNotAllowed / -25308). Never trigger wipe.
       return .temporarilyUnavailable(
@@ -152,6 +172,9 @@ public final class KeychainCredentialStorage: CredentialStorage, @unchecked Send
     if updateStatus == errSecSuccess {
       return
     }
+    if updateStatus == errSecMissingEntitlement && profile == .drive {
+      throw AuthStoreError.keychainMissingEntitlement(accessGroup: accessGroup)
+    }
     if updateStatus != errSecItemNotFound {
       throw AuthStoreError.keychainWriteFailed(updateStatus)
     }
@@ -161,6 +184,9 @@ public final class KeychainCredentialStorage: CredentialStorage, @unchecked Send
     addQuery[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
 
     let addStatus = ops.add(addQuery)
+    if addStatus == errSecMissingEntitlement && profile == .drive {
+      throw AuthStoreError.keychainMissingEntitlement(accessGroup: accessGroup)
+    }
     guard addStatus == errSecSuccess else {
       throw AuthStoreError.keychainWriteFailed(addStatus)
     }
@@ -168,6 +194,9 @@ public final class KeychainCredentialStorage: CredentialStorage, @unchecked Send
 
   public func clear() throws {
     let status = ops.delete(baseQuery())
+    if status == errSecMissingEntitlement && profile == .drive {
+      throw AuthStoreError.keychainMissingEntitlement(accessGroup: accessGroup)
+    }
     guard status == errSecSuccess || status == errSecItemNotFound else {
       throw AuthStoreError.keychainDeleteFailed(status)
     }

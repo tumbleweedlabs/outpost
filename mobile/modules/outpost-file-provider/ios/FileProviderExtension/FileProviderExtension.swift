@@ -217,6 +217,12 @@ private enum FileProviderErrorMapper {
           code: NSFileReadUnknownError,
           userInfo: [NSLocalizedDescriptionKey: message]
         )
+      case .configurationError:
+        return NSError(
+          domain: NSCocoaErrorDomain,
+          code: NSFileReadNoPermissionError,
+          userInfo: [NSLocalizedDescriptionKey: message]
+        )
       }
     }
 
