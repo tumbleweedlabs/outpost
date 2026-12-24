@@ -20,7 +20,7 @@ import { DriveShareDialog, useSharePolicy, type ShareableItem } from '../drive/s
 import { canTransferTo } from '../drive/transfer';
 import { useDriveUploads } from '../drive/uploads';
 import { useIsPhone } from '../lib/phone';
-import { useAppActivityContext } from '../shell/app-activity-context';
+import { useAppActivityContext, useAppActivitySlotLifecycle } from '../shell/app-activity-context';
 import { registerCreateHandlers, useCreateRegistry, type CreateActionSeed } from '../shell/create-actions';
 import { PillarBar, PillarBarLead, PillarLayout } from '../shell/pillar-frame';
 import { pillars } from '../shell/pillars';
@@ -41,7 +41,7 @@ import { moveFolderWithUndo, moveNotesWithUndo, NoteMoveDialog, type MovableFold
 import { NoteRows, type FolderNavigation, type NotesView } from './navigation';
 import { NoteEditorPane, type NoteEditorHandle } from './note-editor-pane';
 import { NotesViewMenu, useNotesPreferences } from './preferences';
-import { discardIfBlank, editorPositionKey, noteToResume, readEditorPosition, readLastNote, rememberLastNote, validateWarmNote } from './resume';
+import { discardIfBlank, noteToResume, readLastNote, rememberLastNote, validateWarmNote } from './resume';
 import { sharedNoteSessionRegistry } from './use-note-session';
 import { NotesScratchpadPane } from './scratchpad-pane';
 import { TagBrowser } from './tag-browser';
@@ -128,6 +128,7 @@ export function NotesPage({
   openingLine?: number;
 }) {
   const activity = useAppActivityContext();
+  const registerSlotResource = useAppActivitySlotLifecycle();
   const routeNoteID = noteId ?? activity?.params.noteId;
   const openingLine = openingLineProp ?? (typeof activity?.search.line === 'number' ? activity.search.line : undefined);
   const { narrow: workspaceNarrow, ready: narrowReady } = useWorkspaceMainNarrow();
@@ -344,6 +345,13 @@ export function NotesPage({
     if (noteID !== shownNote.current) fromList.current = !shownNote.current && Boolean(noteID);
     shownNote.current = noteID;
   }, [noteID]);
+  // When Notes hides under `<Activity mode="hidden">` and later returns via
+  // `lastUrlByApp`, the immediately preceding browser history entry is the
+  // other App rather than the Notes list or folders screen.
+  useEffect(() => () => {
+    fromList.current = false;
+    fromFolders.current = false;
+  }, []);
   function openScratchpad() {
     setPickerOpen(false);
     if (foldersScreen) fromFolders.current = true;
@@ -370,25 +378,16 @@ export function NotesPage({
     window.addEventListener('scroll', remember, { passive: true });
     return () => window.removeEventListener('scroll', remember);
   }, [phoneScreen]);
-  const phoneScrollContextRef = useRef({ noteID, scratchpadView, openingLine, focusTitleID, userID });
-  phoneScrollContextRef.current = { noteID, scratchpadView, openingLine, focusTitleID, userID };
+  const phoneScrollContextRef = useRef({ noteID, openingLine, focusTitleID });
+  phoneScrollContextRef.current = { noteID, openingLine, focusTitleID };
   useLayoutEffect(() => {
     const was = shownScreen.current;
     shownScreen.current = phoneScreen;
     if (!was || was === phoneScreen) return;
     if (phoneScreen === 'note') {
       const ctx = phoneScrollContextRef.current;
-      const rememberedKey = ctx.noteID
-        ? editorPositionKey('notes', ctx.noteID)
-        : ctx.scratchpadView
-          ? editorPositionKey('scratchpad')
-          : undefined;
       const isAutoFocusTitle = Boolean(ctx.noteID && ctx.focusTitleID === ctx.noteID);
-      const keepEditorScroll =
-        !isAutoFocusTitle &&
-        (Boolean(ctx.openingLine) ||
-          (rememberedKey !== undefined &&
-            (readEditorPosition(ctx.userID, rememberedKey)?.scrollTop ?? 0) > 0));
+      const keepEditorScroll = !isAutoFocusTitle && Boolean(ctx.openingLine);
       if (keepEditorScroll) return;
     }
     const top = phoneScreen === 'list' ? listScrollY.current : 0;
@@ -707,12 +706,54 @@ export function NotesPage({
     for (const made of fresh.current) if (made.id === noteID) made.seen = true;
     for (const made of left) dropBlank(made);
   }, [noteID, dropBlank]);
-  // Leaving Notes altogether is leaving the new notes too.
-  useEffect(() => () => {
-    const left = fresh.current;
-    fresh.current = [];
-    for (const made of left) dropBlank(made);
-  }, [dropBlank]);
+  // Discard blank untitled notes when leaving Notes for good (slot eviction,
+  // sign-out, or page reload/close), never when merely switching Apps while
+  // `<Activity>` keeps the blank note alive. Keep the slot registration intact
+  // across `<Activity mode="hidden">` so eviction and `pagehide` still run it.
+  const dropBlankRef = useRef(dropBlank);
+  dropBlankRef.current = dropBlank;
+  const freshSlotResourceUnsubRef = useRef<(() => void) | null>(null);
+  useEffect(() => {
+    const discardRemaining = () => {
+      const left = fresh.current;
+      fresh.current = [];
+      for (const made of left) dropBlankRef.current(made);
+    };
+    const discardBlankOnPageHide = () => {
+      const left = fresh.current;
+      if (left.length === 0) return;
+      const blankIDs: string[] = [];
+      for (const made of left) {
+        const entry = sharedNoteSessionRegistry.peek(userID, made.id);
+        const snap = entry?.session.getSnapshot();
+        if (snap?.doc && snap.doc.name === made.name && entry!.session.draft().trim() === '') {
+          blankIDs.push(made.id);
+        }
+      }
+      fresh.current = [];
+      if (blankIDs.length === 0 || typeof fetch !== 'function') return;
+      void fetch('/api/v1/drive/trash', {
+        method: 'POST',
+        credentials: 'same-origin',
+        keepalive: true,
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ item_ids: blankIDs }),
+      }).catch(() => undefined);
+    };
+    if (registerSlotResource) {
+      if (!freshSlotResourceUnsubRef.current) {
+        freshSlotResourceUnsubRef.current = registerSlotResource({
+          destroy: () => {
+            freshSlotResourceUnsubRef.current = null;
+            discardRemaining();
+          },
+          onPageHide: discardBlankOnPageHide,
+        });
+      }
+      return;
+    }
+    return discardRemaining;
+  }, [registerSlotResource, userID]);
 
   // Pick up where you left off: on a wide screen, arriving at Notes with
   // nothing chosen opens the last note and its list, or the most recent note.

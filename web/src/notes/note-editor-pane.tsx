@@ -3,13 +3,14 @@ import { Link, useBlocker, useNavigate } from '@tanstack/react-router';
 import type { EditorView } from '@codemirror/view';
 import { AlertTriangle, ArrowLeft, Check, ChevronLeft, Copy, Folder, RotateCcw, Trash2 } from 'lucide-react';
 import {
-  lazy, Suspense, useCallback, useEffect, useEffectEvent, useId, useImperativeHandle, useRef, useState,
+  lazy, Suspense, useCallback, useEffect, useEffectEvent, useId, useImperativeHandle, useLayoutEffect, useRef, useState,
   type FormEvent, type KeyboardEvent, type RefObject,
 } from 'react';
 import { APIError } from '../api/result';
 import { ConfirmDialog } from '../components/ui/confirm-dialog';
 import { IconButton, Tip } from '../components/ui/icon-button';
 import { preferencesQuery, useCapabilities } from '../api/queries';
+import { useAppActivitySlotLifecycle } from '../shell/app-activity-context';
 import { useCreateRegistry } from '../shell/create-actions';
 import { PillarBar } from '../shell/pillar-frame';
 import { recordRecentItem } from '../shell/recent-items';
@@ -144,10 +145,19 @@ export function NoteEditorPane({
 }: NoteEditorPaneProps) {
   const queryClient = useQueryClient();
   const navigate = useNavigate();
+  const registerSlotResource = useAppActivitySlotLifecycle();
   const { data: capabilities } = useCapabilities(userID);
   const readOnly = Boolean(capabilities && (capabilities.drive.read_only || !capabilities.features.drive_write));
   const canDelete = Boolean(capabilities?.features.drive_write && capabilities.drive.can_delete);
-  const session = useNoteSession(userID, itemID, { readOnly });
+  const paneRef = useRef<HTMLElement | null>(null);
+  const mountedPaneRef = useRef<HTMLElement | null>(null);
+  const paneMountRootRef = useRef<Node | null>(null);
+  const isPanePreservedOnHide = useCallback(() => {
+    const node = mountedPaneRef.current;
+    const root = paneMountRootRef.current;
+    return Boolean(node && root && node.getRootNode() === root);
+  }, []);
+  const session = useNoteSession(userID, itemID, { readOnly, isPreservedOnHide: isPanePreservedOnHide });
   const { doc, problem, working } = session;
   const [mode, setMode] = useState<EditorMode>(() => readRememberedEditorMode(userID, itemID));
   useEffect(() => {
@@ -189,9 +199,15 @@ export function NoteEditorPane({
   });
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
 
-  const paneRef = useRef<HTMLElement | null>(null);
   const titleInputRef = useRef<HTMLInputElement | null>(null);
   const editorViewRef = useRef<EditorView | null>(null);
+
+  useLayoutEffect(() => {
+    const node = paneRef.current;
+    if (!node) return;
+    mountedPaneRef.current = node;
+    paneMountRootRef.current = node.getRootNode();
+  });
 
   const titleID = useId();
   const pathID = useId();
@@ -283,11 +299,26 @@ export function NoteEditorPane({
     useNotesDraft.getState().setActive(userID, itemID, session.isDirty || titleDirty);
   }, [surface, userID, itemID, session.isDirty, titleDirty]);
 
-  useEffect(() => () => {
-    if (surface === 'notes') {
-      useNotesDraft.getState().clearItem(userID, itemID);
+  const draftSlotCleanupUnsubRef = useRef<(() => void) | null>(null);
+  useEffect(() => {
+    if (surface !== 'notes') return;
+    if (registerSlotResource && !draftSlotCleanupUnsubRef.current) {
+      draftSlotCleanupUnsubRef.current = registerSlotResource({
+        isAttached: isPanePreservedOnHide,
+        destroy: () => {
+          draftSlotCleanupUnsubRef.current = null;
+          useNotesDraft.getState().clearItem(userID, itemID);
+        },
+      });
     }
-  }, [surface, userID, itemID]);
+    return () => {
+      if (!isPanePreservedOnHide()) {
+        draftSlotCleanupUnsubRef.current?.();
+        draftSlotCleanupUnsubRef.current = null;
+        useNotesDraft.getState().clearItem(userID, itemID);
+      }
+    };
+  }, [isPanePreservedOnHide, itemID, registerSlotResource, surface, userID]);
 
   useUnloadBlocker(() => session.dirty() || session.pending() || titleDirty);
 
@@ -746,6 +777,11 @@ export function NoteEditorPane({
           testID="leave-unsaved-dialog"
           onConfirm={() => {
             session.discard();
+            setTitleValue(shownTitle(doc.title));
+            setRenameError('');
+            if (surface === 'notes') {
+              useNotesDraft.getState().clearItem(userID, itemID);
+            }
             navBlocker.proceed?.();
           }}
           close={() => {

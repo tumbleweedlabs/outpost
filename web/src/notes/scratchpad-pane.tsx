@@ -8,7 +8,7 @@
  */
 import { useQuery } from '@tanstack/react-query';
 import { AlertTriangle, Check, ChevronLeft, Copy, FilePlus2, NotebookPen, RotateCcw } from 'lucide-react';
-import { lazy, Suspense, useCallback, useEffect, useId, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { preferencesQuery } from '../api/queries';
 import { APIError } from '../api/result';
 import { ConfirmDialog } from '../components/ui/confirm-dialog';
@@ -32,8 +32,22 @@ export function NotesScratchpadPane({ userID, back, onFilterTag }: NotesScratchp
   const { canWrite, readOnly } = useDriveUploads();
   const { data: prefs } = useQuery(preferencesQuery(userID));
   const editorWidth = prefs?.notes_editor_width ?? 'standard';
-  const session = useScratchpadSession(userID);
+  const paneRef = useRef<HTMLElement | null>(null);
+  const mountedPaneRef = useRef<HTMLElement | null>(null);
+  const paneMountRootRef = useRef<Node | null>(null);
+  const isPanePreservedOnHide = useCallback(() => {
+    const node = mountedPaneRef.current;
+    const root = paneMountRootRef.current;
+    return Boolean(node && root && node.getRootNode() === root);
+  }, []);
+  const session = useScratchpadSession(userID, { isPreservedOnHide: isPanePreservedOnHide });
   const editorOrigin = useId();
+  useLayoutEffect(() => {
+    const node = paneRef.current;
+    if (!node) return;
+    mountedPaneRef.current = node;
+    paneMountRootRef.current = node.getRootNode();
+  });
   const [formatSlot, setFormatSlot] = useState<HTMLDivElement | null>(null);
   const [confirmation, setConfirmation] = useState<{ kind: 'reload' } | { kind: 'overwrite'; etag: string } | null>(null);
   const [confirmError, setConfirmError] = useState('');
@@ -150,7 +164,7 @@ export function NotesScratchpadPane({ userID, back, onFilterTag }: NotesScratchp
   }
 
   return (
-    <section className="work-surface notes-editor-surface" aria-label="Scratchpad" data-testid="notes-scratchpad-pane" tabIndex={-1}>
+    <section ref={paneRef} className="work-surface notes-editor-surface" aria-label="Scratchpad" data-testid="notes-scratchpad-pane" tabIndex={-1}>
       <PillarBar className="notes-editor-header">
         <div className="notes-editor-meta">
           {back && (
