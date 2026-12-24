@@ -12,11 +12,23 @@ let package = Package(
   products: [
     .library(name: "OutpostTusCore", targets: ["OutpostTusCore"]),
   ],
+  dependencies: [
+    .package(path: "../../Packages/OutpostAuthStoreCore"),
+  ],
   targets: [
-    .target(name: "OutpostTusCore", path: "Core"),
+    .target(
+      name: "OutpostTusCore",
+      dependencies: [
+        .product(name: "OutpostAuthStoreCore", package: "OutpostAuthStoreCore"),
+      ],
+      path: "Core"
+    ),
     .testTarget(
       name: "OutpostTusCoreTests",
-      dependencies: ["OutpostTusCore"],
+      dependencies: [
+        "OutpostTusCore",
+        .product(name: "OutpostAuthStoreCore", package: "OutpostAuthStoreCore"),
+      ],
       path: "Tests/OutpostTusCoreTests"
     ),
   ]

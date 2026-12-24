@@ -152,20 +152,59 @@ private final class SyncResponseBox: @unchecked Sendable {
 /// Request/resource timeouts stay well below iOS's background execution budget so an
 /// expiring-activity assertion always completes or cancels before `0xdead10cc`.
 public final class URLSessionAuthHttpClient: AuthHttpClient, @unchecked Sendable {
+  public static let defaultRequestTimeoutSeconds: TimeInterval = 10
+  public static let defaultResourceTimeoutSeconds: TimeInterval = 15
+
+  public let sessionFactory: OutpostURLSessionFactoring?
   private let session: URLSession
+  private let trustDelegate: OutpostTLSTrustSessionDelegate?
+  private let ownsSession: Bool
 
   public init(session: URLSession? = nil) {
     if let session {
+      self.sessionFactory = nil
       self.session = session
+      self.trustDelegate = nil
+      self.ownsSession = false
     } else {
-      let config = URLSessionConfiguration.ephemeral
-      config.requestCachePolicy = .reloadIgnoringLocalAndRemoteCacheData
-      config.urlCache = nil
-      config.httpCookieStorage = nil
-      config.httpShouldSetCookies = false
-      config.timeoutIntervalForRequest = 10
-      config.timeoutIntervalForResource = 15
-      self.session = URLSession(configuration: config)
+      let factory = OutpostURLSessionFactory()
+      let delegate = factory.makeTrustDelegate()
+      self.sessionFactory = factory
+      self.trustDelegate = delegate
+      self.session = factory.makeSession(
+        options: OutpostURLSessionOptions(
+          timeoutIntervalForRequest: Self.defaultRequestTimeoutSeconds,
+          timeoutIntervalForResource: Self.defaultResourceTimeoutSeconds
+        ),
+        delegate: delegate,
+        delegateQueue: nil
+      )
+      self.ownsSession = true
+    }
+  }
+
+  public init(
+    sessionFactory: OutpostURLSessionFactoring,
+    requestTimeoutSeconds: TimeInterval = URLSessionAuthHttpClient.defaultRequestTimeoutSeconds,
+    resourceTimeoutSeconds: TimeInterval = URLSessionAuthHttpClient.defaultResourceTimeoutSeconds
+  ) {
+    let delegate = sessionFactory.makeTrustDelegate()
+    self.sessionFactory = sessionFactory
+    self.trustDelegate = delegate
+    self.session = sessionFactory.makeSession(
+      options: OutpostURLSessionOptions(
+        timeoutIntervalForRequest: requestTimeoutSeconds,
+        timeoutIntervalForResource: resourceTimeoutSeconds
+      ),
+      delegate: delegate,
+      delegateQueue: nil
+    )
+    self.ownsSession = true
+  }
+
+  deinit {
+    if ownsSession {
+      session.finishTasksAndInvalidate()
     }
   }
 
@@ -190,10 +229,19 @@ public final class URLSessionAuthHttpClient: AuthHttpClient, @unchecked Sendable
 
     let semaphore = DispatchSemaphore(value: 0)
     let box = SyncResponseBox()
+    let host = url.host ?? ""
+    let port = url.port ?? (url.scheme?.lowercased() == "https" ? 443 : 80)
 
-    let task = session.dataTask(with: request) { data, response, error in
+    let task = session.dataTask(with: request) { [trustDelegate] data, response, error in
       if let error {
-        box.result = .failure(error)
+        if cancelToken?.isCancelled != true,
+           let urlError = error as? URLError,
+           urlError.code == .cancelled,
+           let tlsFailure = trustDelegate?.consumeTrustFailure(forHost: host, port: port) {
+          box.result = .failure(tlsFailure)
+        } else {
+          box.result = .failure(error)
+        }
       } else if let httpResponse = response as? HTTPURLResponse {
         box.result = .success(AuthHttpResponse(statusCode: httpResponse.statusCode, body: data ?? Data()))
       } else {

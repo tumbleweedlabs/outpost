@@ -52,9 +52,7 @@ public struct TransferPaths: Sendable {
   ) -> TransferPaths {
     let base = fileManager.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
       ?? URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Library/Application Support")
-    let rawGroup = (bundle.object(forInfoDictionaryKey: "OutpostAppGroup") as? String)?
-      .trimmingCharacters(in: .whitespacesAndNewlines)
-    let appGroup = (rawGroup?.isEmpty == false) ? rawGroup : nil
+    let appGroup = OutpostAppGroupProbe.resolveAppGroupIdentifier(in: bundle, profile: .drive)
     let sharedContainer = appGroup.flatMap {
       fileManager.containerURL(forSecurityApplicationGroupIdentifier: $0)
     }

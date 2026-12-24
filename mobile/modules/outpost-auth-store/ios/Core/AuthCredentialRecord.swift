@@ -113,6 +113,7 @@ public enum CredentialReadResult: Equatable, Sendable {
   case ok(AuthCredentialRecord)
   case temporarilyUnavailable(code: String, message: String)
   case unreadable(code: String, message: String)
+  case configurationError(code: String, message: String)
 
   public func toDictionary() -> [String: Any] {
     switch self {
@@ -132,6 +133,12 @@ public enum CredentialReadResult: Equatable, Sendable {
     case .unreadable(let code, let message):
       return [
         "status": "unreadable",
+        "code": code,
+        "message": message,
+      ]
+    case .configurationError(let code, let message):
+      return [
+        "status": "configuration_error",
         "code": code,
         "message": message,
       ]
@@ -297,6 +304,19 @@ public enum RefreshResult: Equatable, Sendable {
   case transientError(message: String, httpStatus: Int?, errorCode: String?)
   case appTooOld(minMobileProtocolRevision: Int?, serverVersion: String?)
   case terminalRejected(reason: TerminalRejectionReason, errorCode: String?, message: String?)
+  case revoked(action: DriveRevocationAction)
+  case configurationError(code: String, message: String)
+
+  public static func appTooOld(minProtocolRevision: Int?, serverVersion: String?) -> RefreshResult {
+    .appTooOld(minMobileProtocolRevision: minProtocolRevision, serverVersion: serverVersion)
+  }
+
+  public var minProtocolRevision: Int? {
+    if case .appTooOld(let rev, _) = self {
+      return rev
+    }
+    return nil
+  }
 
   public func toDictionary() -> [String: Any] {
     switch self {
@@ -325,6 +345,7 @@ public enum RefreshResult: Equatable, Sendable {
       var dict: [String: Any] = ["status": "app_too_old"]
       if let minRevision {
         dict["minMobileProtocolRevision"] = minRevision
+        dict["minProtocolRevision"] = minRevision
       }
       if let serverVersion {
         dict["serverVersion"] = serverVersion
@@ -342,18 +363,33 @@ public enum RefreshResult: Equatable, Sendable {
         dict["message"] = message
       }
       return dict
+    case .revoked(let action):
+      return [
+        "status": "revoked",
+        "action": action.rawValue,
+      ]
+    case .configurationError(let code, let message):
+      return [
+        "status": "configuration_error",
+        "code": code,
+        "message": message,
+      ]
     }
   }
 }
 
-public enum AuthStoreError: Error, LocalizedError {
+public enum AuthStoreError: Error, LocalizedError, Equatable {
   case invalidRecord
   case lockFailed(String)
   /// Another process held the App Group lock past the caller's timeout.
   case lockTimedOut
+  case keychainMissingEntitlement(accessGroup: String?)
   case keychainWriteFailed(OSStatus)
   case keychainDeleteFailed(OSStatus)
   case markerWriteFailed(String)
+  case appGroupUnavailable(code: String, message: String)
+  case pendingRevocationUnprocessed(action: DriveRevocationAction)
+  case pendingRevocationCorrupted(String)
 
   public var errorDescription: String? {
     switch self {
@@ -363,12 +399,21 @@ public enum AuthStoreError: Error, LocalizedError {
       return "Unable to acquire auth store lock: \(detail)"
     case .lockTimedOut:
       return "Another Outpost process is using the sign-in; gave up waiting."
+    case .keychainMissingEntitlement(let accessGroup):
+      let groupDetail = accessGroup.map { " for access group \($0)" } ?? ""
+      return "Data Protection Keychain access failed with errSecMissingEntitlement (-34018)\(groupDetail). Verify code signing, keychain-access-groups entitlement, and embedded macOS provisioning profile."
     case .keychainWriteFailed(let status):
       return "Failed to persist credentials to Keychain (OSStatus \(status))."
     case .keychainDeleteFailed(let status):
       return "Failed to delete credentials from Keychain (OSStatus \(status))."
     case .markerWriteFailed(let detail):
       return "Failed to write auth store marker: \(detail)"
+    case .appGroupUnavailable(_, let message):
+      return message
+    case .pendingRevocationUnprocessed(let action):
+      return "Cannot save new credentials while a pending \(action.rawValue) revocation marker has not been processed."
+    case .pendingRevocationCorrupted(let detail):
+      return detail
     }
   }
 }

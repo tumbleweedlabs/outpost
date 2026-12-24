@@ -528,6 +528,7 @@ public enum FileProviderError: Error, Equatable, LocalizedError, Sendable {
   case jobFailed(String)
   case httpError(statusCode: Int, code: String?, message: String)
   case localIOError(String)
+  case configurationError(String)
 
   public var errorDescription: String? {
     switch self {
@@ -561,6 +562,8 @@ public enum FileProviderError: Error, Equatable, LocalizedError, Sendable {
     case .httpError(let statusCode, _, let message):
       return message.isEmpty ? "Outpost server returned HTTP \(statusCode)." : message
     case .localIOError(let message):
+      return message
+    case .configurationError(let message):
       return message
     }
   }

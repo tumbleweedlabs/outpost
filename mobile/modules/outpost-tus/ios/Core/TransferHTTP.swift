@@ -1,5 +1,11 @@
 import Foundation
 
+#if canImport(OutpostAuthStoreCore)
+@_exported import OutpostAuthStoreCore
+#elseif canImport(OutpostAuthStore)
+@_exported import OutpostAuthStore
+#endif
+
 /// Small, dependency-free helpers for Outpost's HTTP surface used by native transfers.
 public enum TransferHTTP {
   public static func uploadsEndpoint(instanceUrl: String) -> URL? {
@@ -15,67 +21,19 @@ public enum TransferHTTP {
   /// trims whitespace, strips surrounding IPv6 literal brackets (`[::1]` -> `::1`),
   /// and lowercases.
   public static func normalizeHost(_ rawHost: String) -> String {
-    var host = rawHost.trimmingCharacters(in: .whitespacesAndNewlines)
-    if host.hasPrefix("[") && host.hasSuffix("]") && host.count >= 2 {
-      host = String(host.dropFirst().dropLast()).trimmingCharacters(in: .whitespacesAndNewlines)
-    }
-    return host.lowercased()
+    OutpostAuthStoreCore.normalizeHost(rawHost)
   }
 
   /// True for ADR-0002 loopback hosts (`localhost`, `*.localhost`, `127.0.0.1`, `::1` / `[::1]`).
   public static func isLoopbackHost(_ rawHost: String) -> Bool {
-    let host = normalizeHost(rawHost)
-    return host == "localhost" || host.hasSuffix(".localhost") || host == "127.0.0.1" || host == "::1"
+    OutpostAuthStoreCore.isLoopbackHost(rawHost)
   }
 
   /// Validates and canonicalizes an Outpost Instance origin per ADR-0002:
   /// HTTPS for any host, or plain HTTP strictly for loopback hosts, with no embedded credentials,
   /// default ports stripped, and IPv6 literals bracketed cleanly.
   public static func normalizeOrigin(_ raw: String) -> String? {
-    let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-    guard let components = URLComponents(string: trimmed),
-          components.user == nil, components.password == nil,
-          let scheme = components.scheme?.lowercased(),
-          let rawHost = components.host, !rawHost.isEmpty else {
-      return nil
-    }
-    // Reject percent-encoded hosts (e.g. `user%40evil.com`) that could re-parse as a
-    // different authority when rebuilt from the decoded host.
-    if let encodedHost = components.percentEncodedHost, encodedHost.contains("%") {
-      return nil
-    }
-    let normalizedHost = normalizeHost(rawHost)
-    guard !normalizedHost.isEmpty,
-          !normalizedHost.contains("@"),
-          !normalizedHost.contains("/"),
-          !normalizedHost.contains("?"),
-          !normalizedHost.contains("#") else {
-      return nil
-    }
-    guard scheme == "https" || (scheme == "http" && isLoopbackHost(normalizedHost)) else {
-      return nil
-    }
-    let port: Int?
-    if (scheme == "https" && components.port == 443) || (scheme == "http" && components.port == 80) {
-      port = nil
-    } else {
-      port = components.port
-    }
-    let formattedHost = normalizedHost.contains(":") ? "[\(normalizedHost)]" : normalizedHost
-    let portSuffix = port.map { ":\($0)" } ?? ""
-    let origin = "\(scheme)://\(formattedHost)\(portSuffix)"
-    guard let reparsed = URLComponents(string: origin),
-          reparsed.url != nil,
-          reparsed.user == nil,
-          reparsed.password == nil,
-          reparsed.scheme?.lowercased() == scheme,
-          let reparsedHost = reparsed.host,
-          normalizeHost(reparsedHost) == normalizedHost,
-          reparsed.port == port,
-          reparsed.path.isEmpty else {
-      return nil
-    }
-    return origin
+    OutpostAuthStoreCore.normalizeOrigin(raw)
   }
 
   /// HTTPS only, except plain HTTP on loopback for local development (ADR-0002).

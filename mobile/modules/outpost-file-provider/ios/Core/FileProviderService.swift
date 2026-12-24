@@ -21,6 +21,8 @@ import OutpostAuthStore
 /// `outpost-files-provider-conflicts` App Group channel, and preserves capability
 /// fallbacks (`drive_mutation_preconditions` and `drive_write_etag`) on older `Instance`s.
 public final class FileProviderService: @unchecked Sendable {
+  public let profile: OutpostClientProfile
+  public let protocolRevision: Int
   public let authStore: OutpostAuthStoreCore
   public let httpClient: FileProviderHttpClient
   public let stateStore: FileProviderStateStore
@@ -42,10 +44,12 @@ public final class FileProviderService: @unchecked Sendable {
     stateStore: FileProviderStateStore,
     conflictHandoffStore: FileProviderConflictHandoffStore? = nil,
     backgroundUploader: FileProviderBackgroundUploader = UnavailableFileProviderUploader(),
+    profile: OutpostClientProfile? = nil,
+    protocolRevision: Int = FileProviderConstants.defaultProtocolRevision,
     simpleUploadThresholdBytes: Int64 = FileProviderConstants.simpleUploadThresholdBytes,
     jobPollMaxDurationSeconds: TimeInterval = FileProviderConstants.jobPollMaxDurationSeconds,
     jobPollScheduleSeconds: [TimeInterval] = FileProviderConstants.jobPollScheduleSeconds,
-    localDeviceName: @escaping @Sendable () -> String = { FileProviderService.defaultLocalDeviceName() },
+    localDeviceName: (@Sendable () -> String)? = nil,
     clock: @escaping @Sendable () -> Date = { Date() },
     sleep: @escaping @Sendable (TimeInterval) -> Void = { interval in
       if interval > 0 {
@@ -55,6 +59,9 @@ public final class FileProviderService: @unchecked Sendable {
     generateId: @escaping @Sendable () -> String = { UUID().uuidString.lowercased() },
     onParentRefreshNeeded: (@Sendable (String?) -> Void)? = nil
   ) {
+    let resolvedProfile = profile ?? authStore.profile
+    self.profile = resolvedProfile
+    self.protocolRevision = protocolRevision
     self.authStore = authStore
     self.httpClient = httpClient
     self.stateStore = stateStore
@@ -67,7 +74,9 @@ public final class FileProviderService: @unchecked Sendable {
     self.simpleUploadThresholdBytes = simpleUploadThresholdBytes
     self.jobPollMaxDurationSeconds = jobPollMaxDurationSeconds
     self.jobPollScheduleSeconds = jobPollScheduleSeconds
-    self.localDeviceName = localDeviceName
+    self.localDeviceName = localDeviceName ?? {
+      FileProviderService.defaultLocalDeviceName(profile: resolvedProfile)
+    }
     self.clock = clock
     self.sleep = sleep
     self.generateId = generateId
@@ -76,25 +85,54 @@ public final class FileProviderService: @unchecked Sendable {
 
   public static func fromBundle(
     _ bundle: Bundle = .main,
-    backgroundUploader: FileProviderBackgroundUploader = UnavailableFileProviderUploader(),
+    profile: OutpostClientProfile = .mobile,
+    sessionFactory: OutpostURLSessionFactoring = OutpostURLSessionFactory(),
+    backgroundUploader: FileProviderBackgroundUploader? = nil,
     onParentRefreshNeeded: (@Sendable (String?) -> Void)? = nil
   ) -> FileProviderService {
-    FileProviderService(
-      authStore: OutpostAuthStoreCore.fromBundle(bundle),
-      httpClient: URLSessionFileProviderHttpClient(),
-      stateStore: FileProviderStateStore.fromBundle(bundle),
-      conflictHandoffStore: FileProviderConflictHandoffStore.fromBundle(bundle),
-      backgroundUploader: backgroundUploader,
+    let authStore = OutpostAuthStoreCore.fromBundle(
+      bundle,
+      profile: profile,
+      sessionFactory: sessionFactory
+    )
+    let transferMode: FileProviderTransferMode = (profile == .drive) ? .drive : .mobile
+    let httpClient = URLSessionFileProviderHttpClient(
+      mode: transferMode,
+      sessionFactory: sessionFactory
+    )
+    let resolvedUploader: FileProviderBackgroundUploader
+    if let backgroundUploader {
+      resolvedUploader = backgroundUploader
+    } else if profile == .drive {
+      let tokenProvider = AuthStoreStreamingTusTokenProvider(authStore: authStore)
+      resolvedUploader = StreamingTusFileProviderUploader(
+        tokenProvider: tokenProvider,
+        protocolHeaderName: profile.protocolHeaderName,
+        sessionFactory: sessionFactory
+      )
+    } else {
+      resolvedUploader = UnavailableFileProviderUploader()
+    }
+    return FileProviderService(
+      authStore: authStore,
+      httpClient: httpClient,
+      stateStore: FileProviderStateStore.fromBundle(bundle, profile: profile),
+      conflictHandoffStore: FileProviderConflictHandoffStore.fromBundle(bundle, profile: profile),
+      backgroundUploader: resolvedUploader,
+      profile: profile,
       onParentRefreshNeeded: onParentRefreshNeeded
     )
   }
 
-  public static func defaultLocalDeviceName() -> String {
-    let host = ProcessInfo.processInfo.hostName.trimmingCharacters(in: .whitespacesAndNewlines)
+  public static func defaultLocalDeviceName(
+    profile: OutpostClientProfile = .mobile,
+    hostName: String = ProcessInfo.processInfo.hostName
+  ) -> String {
+    let host = hostName.trimmingCharacters(in: .whitespacesAndNewlines)
     if !host.isEmpty {
       return host
     }
-    return "iOS Device"
+    return profile.defaultFallbackDeviceName
   }
 
   // MARK: - Capabilities & Auth
@@ -147,13 +185,30 @@ public final class FileProviderService: @unchecked Sendable {
     }
   }
 
+  /// Clears local File Provider state on auth failure strictly in `.mobile` mode
+  /// (iOS single-wipe). In `.drive` mode, durable state and unresolved conflicts must
+  /// survive `lock` and transient auth mismatches until explicit teardown (`ADR-0039`).
+  private func clearStateIfMobile() {
+    if profile == .mobile {
+      try? clearState()
+    }
+  }
+
   private func requireAuthenticated() throws -> FileProviderAuthHelper.AuthenticatedContext {
-    switch FileProviderAuthHelper.acquireAccessToken(authStore: authStore, now: clock()) {
+    switch FileProviderAuthHelper.acquireAccessToken(
+      authStore: authStore,
+      now: clock(),
+      protocolRevision: protocolRevision
+    ) {
     case .ready(let context):
       return context
     case .unauthenticated:
-      try? clearState()
+      clearStateIfMobile()
       throw FileProviderError.notAuthenticated
+    case .revoked:
+      throw FileProviderError.notAuthenticated
+    case .configurationError(let message):
+      throw FileProviderError.configurationError(message)
     case .transientFailure(let message):
       throw FileProviderError.serverUnreachable(message)
     }
@@ -176,18 +231,26 @@ public final class FileProviderService: @unchecked Sendable {
   ) {
     let marker = authStore.getSignInMarker()
     guard marker.signedIn else {
-      try? clearState()
+      clearStateIfMobile()
       throw FileProviderError.notAuthenticated
     }
     guard isWriteEnabled() else {
       throw FileProviderError.readOnlyServer
     }
-    switch FileProviderAuthHelper.acquireAccessToken(authStore: authStore, now: clock()) {
+    switch FileProviderAuthHelper.acquireAccessToken(
+      authStore: authStore,
+      now: clock(),
+      protocolRevision: protocolRevision
+    ) {
     case .ready(let context):
       return (context, false)
     case .unauthenticated:
-      try? clearState()
+      clearStateIfMobile()
       throw FileProviderError.notAuthenticated
+    case .revoked:
+      throw FileProviderError.notAuthenticated
+    case .configurationError(let message):
+      throw FileProviderError.configurationError(message)
     case .transientFailure(let message):
       if case .ok(let record) = authStore.readCredentials() {
         return (
@@ -216,7 +279,7 @@ public final class FileProviderService: @unchecked Sendable {
     if Self.isPendingLocalId(resolvedId) {
       let marker = authStore.getSignInMarker()
       guard marker.signedIn else {
-        try? clearState()
+        clearStateIfMobile()
         throw FileProviderError.notAuthenticated
       }
       if let metadata = buildPendingMetadata(for: resolvedId, writeEnabled: writeEnabled) {
@@ -243,7 +306,7 @@ public final class FileProviderService: @unchecked Sendable {
     if Self.isPendingLocalId(resolvedParent) {
       let marker = authStore.getSignInMarker()
       guard marker.signedIn else {
-        try? clearState()
+        clearStateIfMobile()
         throw FileProviderError.notAuthenticated
       }
       let localChildren = stateStore.listPendingCreates(inParent: resolvedParent)
@@ -2028,7 +2091,8 @@ public final class FileProviderService: @unchecked Sendable {
         byteSize: byteSize,
         collision: nil,
         ifMatch: nil,
-        idempotencyKey: mutation.idempotencyKey
+        idempotencyKey: mutation.idempotencyKey,
+        protocolRevision: protocolRevision
       )
       let outcome = try backgroundUploader.uploadViaTus(tusRequest, progress: progress)
       switch outcome {
@@ -2061,7 +2125,7 @@ public final class FileProviderService: @unchecked Sendable {
           context: context
         )
       case .unauthenticated:
-        try? clearState()
+        clearStateIfMobile()
         return .stopUnauthenticated
       case .offline:
         return .retainedOffline
@@ -2990,7 +3054,8 @@ public final class FileProviderService: @unchecked Sendable {
         byteSize: byteSize,
         collision: collision,
         ifMatch: nil,
-        idempotencyKey: idempotencyKey
+        idempotencyKey: idempotencyKey,
+        protocolRevision: protocolRevision
       )
       let outcome = try backgroundUploader.uploadViaTus(tusRequest, progress: progress)
       return try handleTusOutcome(
@@ -3056,7 +3121,8 @@ public final class FileProviderService: @unchecked Sendable {
         byteSize: byteSize,
         collision: "replace",
         ifMatch: ifMatch,
-        idempotencyKey: idempotencyKey
+        idempotencyKey: idempotencyKey,
+        protocolRevision: protocolRevision
       )
       let outcome = try backgroundUploader.uploadViaTus(tusRequest, progress: progress)
       switch outcome {
@@ -3538,7 +3604,7 @@ public final class FileProviderService: @unchecked Sendable {
     case .conflict(let currentETag):
       throw FileProviderError.versionConflict(currentETag: currentETag)
     case .unauthenticated:
-      try? clearState()
+      clearStateIfMobile()
       throw FileProviderError.notAuthenticated
     case .offline(let message):
       throw FileProviderError.serverUnreachable(message)
@@ -4004,7 +4070,7 @@ public final class FileProviderService: @unchecked Sendable {
       FileProviderHttpRequest(method: method, url: url, headers: retryHeaders, body: body)
     )
     if second.statusCode == 401 {
-      try? clearState()
+      clearStateIfMobile()
       throw FileProviderError.notAuthenticated
     }
     return second
@@ -4039,7 +4105,7 @@ public final class FileProviderService: @unchecked Sendable {
       progress: progress
     )
     if second.statusCode == 401 {
-      try? clearState()
+      clearStateIfMobile()
       throw FileProviderError.notAuthenticated
     }
     return second
@@ -4082,7 +4148,7 @@ public final class FileProviderService: @unchecked Sendable {
       progress: progress
     )
     if second.statusCode == 401 {
-      try? clearState()
+      clearStateIfMobile()
       throw FileProviderError.notAuthenticated
     }
     return second
@@ -4095,13 +4161,18 @@ public final class FileProviderService: @unchecked Sendable {
       authStore: authStore,
       staleAccessToken: context.accessToken,
       fallbackInstanceUrl: context.instanceUrl,
-      userId: context.userId
+      userId: context.userId,
+      protocolRevision: protocolRevision
     ) {
     case .ready(let refreshed):
       return refreshed
     case .unauthenticated:
-      try? clearState()
+      clearStateIfMobile()
       throw FileProviderError.notAuthenticated
+    case .revoked:
+      throw FileProviderError.notAuthenticated
+    case .configurationError(let message):
+      throw FileProviderError.configurationError(message)
     case .transientFailure(let message):
       throw FileProviderError.serverUnreachable(message)
     }
@@ -4111,7 +4182,7 @@ public final class FileProviderService: @unchecked Sendable {
     [
       "Authorization": "Bearer \(accessToken)",
       "Accept": "application/json",
-      "X-Outpost-Mobile-Protocol": String(FileProviderConstants.defaultProtocolRevision),
+      profile.protocolHeaderName: String(protocolRevision),
     ]
   }
 

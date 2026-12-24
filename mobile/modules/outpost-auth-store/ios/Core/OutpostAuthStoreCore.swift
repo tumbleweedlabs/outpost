@@ -8,49 +8,86 @@ public final class OutpostAuthStoreCore: @unchecked Sendable {
     "unauthorized_client",
   ]
 
+  public let profile: OutpostClientProfile
   public let lock: AuthLock
   public let credentialStorage: CredentialStorage
   public let signInMarkerStorage: SignInMarkerStorage
   public let installMarkerStorage: InstallMarkerStorage
   public let sharedMetadataStorage: SharedMetadataStorage
+  public let pendingRevocationStorage: PendingRevocationMarkerStorage
   public let httpClient: AuthHttpClient
   public let backgroundActivityGuard: BackgroundActivityGuard
+  public let appGroupProbeResult: AppGroupAccessProbeResult?
   private let clock: @Sendable () -> Date
   private let generateAttemptId: @Sendable () -> String
   private let onBeforeRefreshRequest: (@Sendable (AuthCredentialRecord) -> Void)?
 
   public init(
+    profile: OutpostClientProfile = .mobile,
     lock: AuthLock,
     credentialStorage: CredentialStorage,
     signInMarkerStorage: SignInMarkerStorage,
     installMarkerStorage: InstallMarkerStorage,
     sharedMetadataStorage: SharedMetadataStorage = NoOpSharedMetadataStorage(),
-    httpClient: AuthHttpClient = URLSessionAuthHttpClient(),
+    pendingRevocationStorage: PendingRevocationMarkerStorage? = nil,
+    httpClient: AuthHttpClient? = nil,
+    sessionFactory: OutpostURLSessionFactoring = OutpostURLSessionFactory(),
     backgroundActivityGuard: BackgroundActivityGuard = ProcessInfoExpiringActivityGuard(),
+    appGroupDirectoryURL: URL? = nil,
+    appGroupProbeResult: AppGroupAccessProbeResult? = nil,
     clock: @escaping @Sendable () -> Date = { Date() },
     generateAttemptId: @escaping @Sendable () -> String = { UUID().uuidString.lowercased() },
     onBeforeRefreshRequest: (@Sendable (AuthCredentialRecord) -> Void)? = nil
   ) {
+    self.profile = profile
     self.lock = lock
     self.credentialStorage = credentialStorage
     self.signInMarkerStorage = signInMarkerStorage
     self.installMarkerStorage = installMarkerStorage
     self.sharedMetadataStorage = sharedMetadataStorage
-    self.httpClient = httpClient
+    if let pendingRevocationStorage {
+      self.pendingRevocationStorage = pendingRevocationStorage
+    } else if let dir = appGroupDirectoryURL {
+      self.pendingRevocationStorage = FilePendingRevocationMarkerStorage(directoryURL: dir)
+    } else if let fileLock = lock as? AppGroupFileLock {
+      self.pendingRevocationStorage = FilePendingRevocationMarkerStorage(
+        directoryURL: fileLock.lockFileURL.deletingLastPathComponent()
+      )
+    } else {
+      self.pendingRevocationStorage = NoOpPendingRevocationMarkerStorage()
+    }
+    self.httpClient = httpClient ?? URLSessionAuthHttpClient(sessionFactory: sessionFactory)
     self.backgroundActivityGuard = backgroundActivityGuard
+    if let explicitProbe = appGroupProbeResult {
+      self.appGroupProbeResult = explicitProbe
+    } else if profile == .drive {
+      if let dir = appGroupDirectoryURL {
+        self.appGroupProbeResult = OutpostAppGroupProbe.probe(directoryURL: dir)
+      } else if let fileLock = lock as? AppGroupFileLock {
+        self.appGroupProbeResult = OutpostAppGroupProbe.probe(
+          directoryURL: fileLock.lockFileURL.deletingLastPathComponent()
+        )
+      } else {
+        self.appGroupProbeResult = nil
+      }
+    } else {
+      self.appGroupProbeResult = nil
+    }
     self.clock = clock
     self.generateAttemptId = generateAttemptId
     self.onBeforeRefreshRequest = onBeforeRefreshRequest
   }
 
-  /// Creates the production/dev iOS store configured from Info.plist keys injected
-  /// by `with-outpost-identity.js` (`OutpostAppGroup`, `OutpostKeychainAccessGroup`).
+  /// Creates the production/dev store configured from Info.plist keys injected
+  /// by `with-outpost-identity.js` (`OutpostAppGroup`, `OutpostKeychainAccessGroup`)
+  /// or macOS Outpost Drive bundle keys (`OutpostAppGroup` / `NSExtensionFileProviderDocumentGroup`).
   public static func fromBundle(
     _ bundle: Bundle = .main,
-    fileManager: FileManager = .default
+    fileManager: FileManager = .default,
+    profile: OutpostClientProfile = .mobile,
+    sessionFactory: OutpostURLSessionFactoring = OutpostURLSessionFactory()
   ) -> OutpostAuthStoreCore {
-    let appGroup = (bundle.object(forInfoDictionaryKey: "OutpostAppGroup") as? String)?
-      .trimmingCharacters(in: .whitespacesAndNewlines)
+    let appGroup = OutpostAppGroupProbe.resolveAppGroupIdentifier(in: bundle, profile: profile)
     let keychainAccessGroup = bundle.object(forInfoDictionaryKey: "OutpostKeychainAccessGroup") as? String
 
     let appSupportBase =
@@ -60,7 +97,7 @@ public final class OutpostAuthStoreCore: @unchecked Sendable {
 
     let sharedContainerBase: URL
     let sharedContainerDir: URL
-    if let appGroup, !appGroup.isEmpty,
+    if let appGroup,
        let groupURL = fileManager.containerURL(forSecurityApplicationGroupIdentifier: appGroup) {
       sharedContainerBase = groupURL
       sharedContainerDir = groupURL.appendingPathComponent("outpost-auth-store", isDirectory: true)
@@ -77,19 +114,63 @@ public final class OutpostAuthStoreCore: @unchecked Sendable {
       isDirectory: true
     )
 
+    let startupProbe: AppGroupAccessProbeResult? = (profile == .drive)
+      ? OutpostAppGroupProbe.probe(appGroupIdentifier: appGroup, fileManager: fileManager)
+      : nil
+
     return OutpostAuthStoreCore(
+      profile: profile,
       lock: AppGroupFileLock(directoryURL: sharedContainerDir),
-      credentialStorage: KeychainCredentialStorage(accessGroup: keychainAccessGroup),
+      credentialStorage: KeychainCredentialStorage(
+        accessGroup: keychainAccessGroup,
+        profile: profile
+      ),
       signInMarkerStorage: FileSignInMarkerStorage(directoryURL: sharedContainerDir),
       installMarkerStorage: FileInstallMarkerStorage(directoryURL: privateDir),
       sharedMetadataStorage: FileSharedMetadataStorage(
         directoryURL: sharedMetadataDir,
         shareHandoffDirectoryURL: shareHandoffDir
-      )
+      ),
+      pendingRevocationStorage: FilePendingRevocationMarkerStorage(directoryURL: sharedContainerDir),
+      sessionFactory: sessionFactory,
+      appGroupDirectoryURL: sharedContainerDir,
+      appGroupProbeResult: startupProbe
     )
   }
 
+  /// Verifies that the startup App Group read/write probe succeeded, throwing an
+  /// actionable `AuthStoreError.appGroupUnavailable` when unconfigured or unwritable.
+  @discardableResult
+  public func verifyAppGroupAccess() throws -> AppGroupAccessProbeResult {
+    guard let probe = appGroupProbeResult else {
+      throw AuthStoreError.appGroupUnavailable(
+        code: "app_group_not_probed",
+        message: "App Group startup read/write probe has not been configured for this store."
+      )
+    }
+    guard probe.ok else {
+      throw AuthStoreError.appGroupUnavailable(
+        code: probe.code ?? "app_group_io_failed",
+        message: probe.message
+      )
+    }
+    return probe
+  }
+
+  private func failedDriveAppGroupProbe() -> AppGroupAccessProbeResult? {
+    guard profile == .drive, let probe = appGroupProbeResult, !probe.ok else {
+      return nil
+    }
+    return probe
+  }
+
   public func readCredentials() -> CredentialReadResult {
+    if let failed = failedDriveAppGroupProbe() {
+      return .configurationError(
+        code: failed.code ?? "app_group_io_failed",
+        message: failed.message
+      )
+    }
     do {
       return try lock.withLock {
         credentialStorage.read()
@@ -105,7 +186,23 @@ public final class OutpostAuthStoreCore: @unchecked Sendable {
     guard record.isValid else {
       throw AuthStoreError.invalidRecord
     }
+    if let failed = failedDriveAppGroupProbe() {
+      throw AuthStoreError.appGroupUnavailable(
+        code: failed.code ?? "app_group_io_failed",
+        message: failed.message
+      )
+    }
     try lock.withLock {
+      if profile == .drive {
+        switch pendingRevocationStorage.readStatus() {
+        case .none:
+          break
+        case .present(let pending):
+          throw AuthStoreError.pendingRevocationUnprocessed(action: pending.action)
+        case .corrupted(let detail):
+          throw AuthStoreError.pendingRevocationCorrupted(detail)
+        }
+      }
       try credentialStorage.save(record)
       let existing = signInMarkerStorage.read()
       let resolvedUserId: String?
@@ -190,6 +287,40 @@ public final class OutpostAuthStoreCore: @unchecked Sendable {
     (try? lock.withLock { signInMarkerStorage.read() }) ?? .signedOut
   }
 
+  public func getPendingRevocationMarker() -> PendingRevocationMarker? {
+    if case .present(let marker) = readPendingRevocationMarkerStatus() {
+      return marker
+    }
+    return nil
+  }
+
+  /// Reads the pending revocation marker while distinguishing missing from corrupted or
+  /// lock-failed states so callers never silently skip a pending `wipe`.
+  public func readPendingRevocationMarkerStatus() -> PendingRevocationMarkerReadResult {
+    if let failed = failedDriveAppGroupProbe() {
+      return .corrupted(failed.message)
+    }
+    do {
+      return try lock.withLock {
+        pendingRevocationStorage.readStatus()
+      }
+    } catch {
+      return .corrupted("Unable to acquire auth lock to read pending revocation marker: \(error.localizedDescription)")
+    }
+  }
+
+  public func setPendingRevocationMarker(_ marker: PendingRevocationMarker) throws {
+    try lock.withLock {
+      try pendingRevocationStorage.write(marker)
+    }
+  }
+
+  public func clearPendingRevocationMarker() throws {
+    try lock.withLock {
+      try pendingRevocationStorage.clear()
+    }
+  }
+
   public func getSharedCapabilities() -> SharedCapabilitiesMetadata? {
     sharedMetadataStorage.readCapabilities()
   }
@@ -231,7 +362,13 @@ public final class OutpostAuthStoreCore: @unchecked Sendable {
   }
 
   public func refresh(options: RefreshOptions = RefreshOptions()) -> RefreshResult {
-    backgroundActivityGuard.perform(reason: "com.tumbleweedlabs.outpost.auth-refresh") { cancelToken in
+    if let failed = failedDriveAppGroupProbe() {
+      return .configurationError(
+        code: failed.code ?? "app_group_io_failed",
+        message: failed.message
+      )
+    }
+    return backgroundActivityGuard.perform(reason: "com.tumbleweedlabs.outpost.auth-refresh") { cancelToken in
       if cancelToken.isCancelled {
         return .transientError(
           message: "Token refresh cancelled before acquiring lock due to app suspension",
@@ -274,6 +411,16 @@ public final class OutpostAuthStoreCore: @unchecked Sendable {
     let record: AuthCredentialRecord
     switch readResult {
     case .empty:
+      if profile == .drive {
+        switch pendingRevocationStorage.readStatus() {
+        case .none:
+          return .noCredentials
+        case .present(let pending):
+          return .revoked(action: pending.action)
+        case .corrupted(let detail):
+          return .configurationError(code: "pending_revocation_corrupted", message: detail)
+        }
+      }
       return .noCredentials
     case .temporarilyUnavailable(let code, let message):
       return .transientError(
@@ -287,6 +434,8 @@ public final class OutpostAuthStoreCore: @unchecked Sendable {
         errorCode: code,
         message: message
       )
+    case .configurationError(let code, let message):
+      return .configurationError(code: code, message: message)
     case .ok(let stored):
       record = stored
     }
@@ -338,6 +487,11 @@ public final class OutpostAuthStoreCore: @unchecked Sendable {
       activeRecord = record.withPendingAttemptId(attemptId)
       do {
         try credentialStorage.save(activeRecord)
+      } catch AuthStoreError.keychainMissingEntitlement(let accessGroup) {
+        return .configurationError(
+          code: "keychain_missing_entitlement",
+          message: AuthStoreError.keychainMissingEntitlement(accessGroup: accessGroup).localizedDescription
+        )
       } catch {
         return .transientError(
           message: "Unable to persist pending_attempt_id before refresh: \(error.localizedDescription)",
@@ -349,17 +503,29 @@ public final class OutpostAuthStoreCore: @unchecked Sendable {
 
     onBeforeRefreshRequest?(activeRecord)
 
+    let resolvedClientId = (profile == .drive) ? profile.clientId : activeRecord.clientId
     var formFields: [(String, String)] = [
       ("grant_type", "refresh_token"),
-      ("client_id", activeRecord.clientId),
+      ("client_id", resolvedClientId),
       ("refresh_token", activeRecord.refreshToken),
       ("attempt_id", attemptId),
     ]
+    if let protoFormField = profile.protocolFormFieldName {
+      formFields.append((protoFormField, String(options.protocolRevision)))
+    }
     if let deviceName = options.deviceName, !deviceName.isEmpty {
       formFields.append(("device_name", deviceName))
     }
-    if let devicePlatform = options.devicePlatform, !devicePlatform.isEmpty {
-      formFields.append(("device_platform", devicePlatform))
+    let resolvedDevicePlatform: String?
+    if let explicit = options.devicePlatform?.trimmingCharacters(in: .whitespacesAndNewlines), !explicit.isEmpty {
+      resolvedDevicePlatform = explicit
+    } else if profile == .drive {
+      resolvedDevicePlatform = profile.defaultDevicePlatform
+    } else {
+      resolvedDevicePlatform = nil
+    }
+    if let resolvedDevicePlatform {
+      formFields.append(("device_platform", resolvedDevicePlatform))
     }
     if let appVersion = options.appVersion, !appVersion.isEmpty {
       formFields.append(("app_version", appVersion))
@@ -370,7 +536,7 @@ public final class OutpostAuthStoreCore: @unchecked Sendable {
     do {
       response = try httpClient.postForm(
         url: tokenURL,
-        headers: ["X-Outpost-Mobile-Protocol": String(options.protocolRevision)],
+        headers: [profile.protocolHeaderName: String(options.protocolRevision)],
         formFields: formFields,
         cancelToken: cancelToken
       )
@@ -387,10 +553,11 @@ public final class OutpostAuthStoreCore: @unchecked Sendable {
 
     // 1. app_too_old: preserve credentials, pending_attempt_id, and sign-in marker untouched.
     if response.statusCode == 426 || errorField == "app_too_old" {
+      let minRevKey = profile.minProtocolRevisionJSONKey
       let minRev: Int?
-      if let intVal = json?["min_mobile_protocol_revision"] as? Int {
+      if let intVal = json?[minRevKey] as? Int {
         minRev = intVal
-      } else if let numVal = json?["min_mobile_protocol_revision"] as? NSNumber {
+      } else if let numVal = json?[minRevKey] as? NSNumber {
         minRev = numVal.intValue
       } else {
         minRev = nil
@@ -454,6 +621,11 @@ public final class OutpostAuthStoreCore: @unchecked Sendable {
             updatedAt: Self.formatISO8601(clock())
           )
         )
+      } catch AuthStoreError.keychainMissingEntitlement(let accessGroup) {
+        return .configurationError(
+          code: "keychain_missing_entitlement",
+          message: AuthStoreError.keychainMissingEntitlement(accessGroup: accessGroup).localizedDescription
+        )
       } catch {
         return .transientError(
           message: "Failed to persist refreshed tokens: \(error.localizedDescription)",
@@ -469,12 +641,70 @@ public final class OutpostAuthStoreCore: @unchecked Sendable {
       )
     }
 
-    // 3. Definitive OAuth rejection: clear stored credentials, sign-in marker, and shared metadata.
+    // 3. Definitive OAuth rejection:
+    //    - In `.drive` mode on `400` definitive OAuth errors, parse `revocation_action`
+    //      ("wipe" | "lock", defaulting safely to "lock" on absent/unknown or non-`invalid_grant`
+    //      definitive errors), never downgrade an existing unprocessed `.wipe` marker, durably
+    //      write the pending revocation marker to the App Group container BEFORE clearing
+    //      Keychain credentials, and return `.revoked(action:)`.
+    //    - In `.mobile` mode, clear credentials and return `.terminalRejected`.
     if response.statusCode == 400, let errorField, Self.definitiveOAuthErrors.contains(errorField) {
+      let description = (json?["error_description"] as? String) ?? "Refresh token rejected (\(errorField))"
+
+      if profile == .drive {
+        var action: DriveRevocationAction = (errorField == "invalid_grant")
+          ? DriveRevocationAction.parse(json?["revocation_action"] as? String)
+          : .lock
+        if case .present(let existing) = pendingRevocationStorage.readStatus(),
+           existing.action == .wipe {
+          action = .wipe
+        }
+        let existingMarker = signInMarkerStorage.read()
+        let preservedUserId =
+          (existingMarker.signedIn &&
+            existingMarker.instanceUrl == activeRecord.instanceUrl &&
+            existingMarker.familyId == activeRecord.familyId)
+          ? existingMarker.userId
+          : nil
+        let pendingMarker = PendingRevocationMarker(
+          action: action,
+          instanceUrl: activeRecord.instanceUrl,
+          familyId: activeRecord.familyId,
+          userId: preservedUserId,
+          errorCode: errorField,
+          message: description,
+          recordedAt: Self.formatISO8601(clock())
+        )
+        do {
+          try pendingRevocationStorage.write(pendingMarker)
+        } catch {
+          return .transientError(
+            message: "Failed to persist pending revocation marker before clearing credentials: \(error.localizedDescription)",
+            httpStatus: response.statusCode,
+            errorCode: "revocation_marker_write_failed"
+          )
+        }
+        do {
+          try credentialStorage.clear()
+        } catch AuthStoreError.keychainMissingEntitlement(let accessGroup) {
+          try? signInMarkerStorage.clear()
+          try? sharedMetadataStorage.clearAll()
+          return .configurationError(
+            code: "keychain_missing_entitlement",
+            message: AuthStoreError.keychainMissingEntitlement(accessGroup: accessGroup).localizedDescription
+          )
+        } catch {
+          // Marker is already durably written on disk; still clear non-Keychain shared markers
+          // and surface the revocation so teardown proceeds.
+        }
+        try? signInMarkerStorage.clear()
+        try? sharedMetadataStorage.clearAll()
+        return .revoked(action: action)
+      }
+
       try? credentialStorage.clear()
       try? signInMarkerStorage.clear()
       try? sharedMetadataStorage.clearAll()
-      let description = (json?["error_description"] as? String) ?? "Refresh token rejected (\(errorField))"
       return .terminalRejected(
         reason: .refreshRejected,
         errorCode: errorField,
@@ -493,31 +723,86 @@ public final class OutpostAuthStoreCore: @unchecked Sendable {
     )
   }
 
-  public static func resolveTokenEndpointURL(instanceUrl: String) -> URL? {
-    let trimmed = instanceUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+  /// Normalizes a hostname for comparison across Darwin/Foundation versions:
+  /// trims whitespace, strips surrounding IPv6 literal brackets (`[::1]` -> `::1`),
+  /// and lowercases.
+  public static func normalizeHost(_ rawHost: String) -> String {
+    var host = rawHost.trimmingCharacters(in: .whitespacesAndNewlines)
+    if host.hasPrefix("[") && host.hasSuffix("]") && host.count >= 2 {
+      host = String(host.dropFirst().dropLast()).trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+    return host.lowercased()
+  }
+
+  /// True for ADR-0002 loopback hosts (`localhost`, `*.localhost`, `127.0.0.1`, `::1` / `[::1]`).
+  public static func isLoopbackHost(_ rawHost: String) -> Bool {
+    let host = normalizeHost(rawHost)
+    return host == "localhost" || host.hasSuffix(".localhost") || host == "127.0.0.1" || host == "::1"
+  }
+
+  /// Validates and canonicalizes an Outpost Instance origin per ADR-0002:
+  /// HTTPS for any host, or plain HTTP strictly for loopback hosts (including IPv6 `[::1]`),
+  /// with no embedded credentials, default ports stripped, and IPv6 literals bracketed cleanly.
+  public static func normalizeOrigin(_ raw: String) -> String? {
+    let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
     guard let components = URLComponents(string: trimmed),
           components.user == nil,
           components.password == nil,
           let scheme = components.scheme?.lowercased(),
-          let host = components.host?.lowercased(),
-          !host.isEmpty else {
+          let rawHost = components.encodedHost ?? components.host,
+          !rawHost.isEmpty else {
       return nil
     }
-
-    let allowedScheme: Bool
-    if scheme == "https" {
-      allowedScheme = true
-    } else if scheme == "http" {
-      allowedScheme = host == "localhost" || host.hasSuffix(".localhost") || host == "127.0.0.1" || host == "::1"
-    } else {
-      allowedScheme = false
+    // Reject percent-encoded hosts (e.g. `user%40evil.com`) that could re-parse as a
+    // different authority, while preserving valid IDN punycode hosts (`xn--...`) from
+    // `URLComponents.encodedHost`.
+    if rawHost.contains("%") {
+      return nil
     }
-    guard allowedScheme else { return nil }
+    let normalizedHost = normalizeHost(rawHost)
+    guard !normalizedHost.isEmpty,
+          !normalizedHost.contains("@"),
+          !normalizedHost.contains("/"),
+          !normalizedHost.contains("?"),
+          !normalizedHost.contains("#") else {
+      return nil
+    }
+    guard scheme == "https" || (scheme == "http" && isLoopbackHost(normalizedHost)) else {
+      return nil
+    }
+    let port: Int?
+    if (scheme == "https" && components.port == 443) || (scheme == "http" && components.port == 80) {
+      port = nil
+    } else {
+      port = components.port
+    }
+    let formattedHost = normalizedHost.contains(":") ? "[\(normalizedHost)]" : normalizedHost
+    let portSuffix = port.map { ":\($0)" } ?? ""
+    let origin = "\(scheme)://\(formattedHost)\(portSuffix)"
+    guard let reparsed = URLComponents(string: origin),
+          reparsed.url != nil,
+          reparsed.user == nil,
+          reparsed.password == nil,
+          reparsed.scheme?.lowercased() == scheme,
+          let reparsedHost = reparsed.encodedHost ?? reparsed.host,
+          normalizeHost(reparsedHost) == normalizedHost,
+          reparsed.port == port,
+          reparsed.path.isEmpty else {
+      return nil
+    }
+    return origin
+  }
 
-    var normalized = components
+  public static func resolveTokenEndpointURL(instanceUrl: String) -> URL? {
+    let trimmed = instanceUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard let normalizedOrigin = normalizeOrigin(trimmed),
+          let rawComponents = URLComponents(string: trimmed),
+          var normalized = URLComponents(string: normalizedOrigin) else {
+      return nil
+    }
     normalized.query = nil
     normalized.fragment = nil
-    let basePath = normalized.path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+    let basePath = rawComponents.path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
     normalized.path = basePath.isEmpty ? "/api/v1/oauth/token" : "/\(basePath)/api/v1/oauth/token"
     return normalized.url
   }

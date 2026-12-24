@@ -196,8 +196,10 @@ public final class AuthStoreStreamingTusTokenProvider: StreamingTusTokenProvider
       }
       lock.unlock()
       return context.accessToken
-    case .unauthenticated:
+    case .unauthenticated, .revoked:
       return nil
+    case .configurationError(let message):
+      throw FileProviderError.configurationError(message)
     case .transientFailure(let message):
       throw FileProviderError.serverUnreachable(message)
     }
@@ -209,7 +211,8 @@ public final class AuthStoreStreamingTusTokenProvider: StreamingTusTokenProvider
 /// and cooperative cancellation).
 public final class StreamingTusFileProviderUploader: FileProviderBackgroundUploader, @unchecked Sendable {
   private let uploader: StreamingTusUploader
-  private let protocolHeaderName: String
+  public let protocolHeaderName: String
+  public let sessionFactory: OutpostURLSessionFactoring
 
   public init(
     tokenProvider: StreamingTusTokenProvider,
@@ -223,6 +226,7 @@ public final class StreamingTusFileProviderUploader: FileProviderBackgroundUploa
       idleTimeoutSeconds: idleTimeoutSeconds
     )
     self.protocolHeaderName = protocolHeaderName
+    self.sessionFactory = sessionFactory
   }
 
   public func uploadViaTus(_ request: FileProviderTusUploadRequest) throws -> FileProviderTusUploadOutcome {

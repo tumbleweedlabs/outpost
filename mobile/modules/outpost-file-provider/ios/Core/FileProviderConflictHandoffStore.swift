@@ -1,6 +1,12 @@
 import CryptoKit
 import Foundation
 
+#if canImport(OutpostAuthStoreCore)
+import OutpostAuthStoreCore
+#elseif canImport(OutpostAuthStore)
+import OutpostAuthStore
+#endif
+
 public enum FileProviderConflictKind: String, Codable, Equatable, Sendable {
   case versionConflict = "version_conflict"
   case editVsRemoteDelete = "edit_vs_remote_delete"
@@ -284,13 +290,13 @@ public final class FileProviderConflictHandoffStore: @unchecked Sendable {
 
   public static func fromBundle(
     _ bundle: Bundle = .main,
+    profile: OutpostClientProfile = .mobile,
     fileManager: FileManager = .default
   ) -> FileProviderConflictHandoffStore {
-    let rawGroup = (bundle.object(forInfoDictionaryKey: "OutpostAppGroup") as? String)?
-      .trimmingCharacters(in: .whitespacesAndNewlines)
+    let appGroup = OutpostAppGroupProbe.resolveAppGroupIdentifier(in: bundle, profile: profile)
     let base: URL
-    if let rawGroup, !rawGroup.isEmpty,
-       let groupURL = fileManager.containerURL(forSecurityApplicationGroupIdentifier: rawGroup) {
+    if let appGroup,
+       let groupURL = fileManager.containerURL(forSecurityApplicationGroupIdentifier: appGroup) {
       base = groupURL
     } else {
       base = fileManager.urls(for: .applicationSupportDirectory, in: .userDomainMask).first

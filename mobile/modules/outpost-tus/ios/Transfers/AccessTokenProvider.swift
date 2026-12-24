@@ -51,12 +51,14 @@ public final class AuthStoreAccessTokenProvider: AccessTokenProvider, @unchecked
     switch result {
     case .ok(let accessToken, _, _):
       return accessToken
-    case .noCredentials, .terminalRejected:
+    case .noCredentials, .terminalRejected, .revoked:
       throw AccessTokenError.signedOut
     case .appTooOld:
       throw AccessTokenError.unavailable(code: "app_too_old", message: "This app version is too old for the Instance.")
     case .transientError(let message, _, let errorCode):
       throw AccessTokenError.unavailable(code: errorCode ?? "token_unavailable", message: message)
+    case .configurationError(let code, let message):
+      throw AccessTokenError.unavailable(code: code, message: message)
     }
   }
 }
