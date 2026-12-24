@@ -39,6 +39,13 @@
             <array>
                 <string>com.apple.icon-decoration.badge</string>
             </array>
+            <key>UTTypeIcons</key>
+            <dict>
+                <key>UTTypeIconBadgeName</key>
+                <string>OutpostConflictBadge</string>
+            </dict>
+            <key>UTTypeTagSpecification</key>
+            <dict/>
         </dict>
         <dict>
             <key>UTTypeIdentifier</key>
@@ -49,6 +56,13 @@
             <array>
                 <string>com.apple.icon-decoration.badge</string>
             </array>
+            <key>UTTypeIcons</key>
+            <dict>
+                <key>UTTypeIconBadgeName</key>
+                <string>OutpostSyncErrorBadge</string>
+            </dict>
+            <key>UTTypeTagSpecification</key>
+            <dict/>
         </dict>
     </array>
     <key>NSExtension</key>

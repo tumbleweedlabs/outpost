@@ -4,11 +4,12 @@ import OutpostFileProviderCore
 import UniformTypeIdentifiers
 
 /// macOS `NSFileProviderItem` bridge wrapping `FileProviderItemMetadata` with
-/// `NSFileProviderContentPolicy`, macOS bundle `UTType` resolution, and clean
-/// metadata-versioning hooks for #1354 decorations.
-public final class OutpostDriveFileProviderItem: NSObject, NSFileProviderItem, @unchecked Sendable {
+/// `NSFileProviderContentPolicy`, macOS bundle `UTType` resolution, and
+/// `NSFileProviderItemDecorating` (Conflict / Sync Error badges + active Share Link label).
+public final class OutpostDriveFileProviderItem: NSObject, NSFileProviderItem, NSFileProviderItemDecorating, @unchecked Sendable {
   public let metadata: FileProviderItemMetadata
   public let resolvedContentPolicy: NSFileProviderContentPolicy
+  public let resolvedDecorations: [NSFileProviderItemDecorationIdentifier]
   public let metadataVersionSuffix: String?
   private let overrideItemVersion: NSFileProviderItemVersion?
   private let overrideContentType: UTType?
@@ -16,16 +17,22 @@ public final class OutpostDriveFileProviderItem: NSObject, NSFileProviderItem, @
   public init(
     metadata: FileProviderItemMetadata,
     contentPolicy: NSFileProviderContentPolicy,
+    decorations: [NSFileProviderItemDecorationIdentifier] = [],
     metadataVersionSuffix: String? = nil,
     overrideItemVersion: NSFileProviderItemVersion? = nil,
     overrideContentType: UTType? = nil
   ) {
     self.metadata = metadata
     self.resolvedContentPolicy = contentPolicy
+    self.resolvedDecorations = decorations
     self.metadataVersionSuffix = metadataVersionSuffix
     self.overrideItemVersion = overrideItemVersion
     self.overrideContentType = overrideContentType
     super.init()
+  }
+
+  public var decorations: [NSFileProviderItemDecorationIdentifier]? {
+    resolvedDecorations.isEmpty ? nil : resolvedDecorations
   }
 
   public var itemIdentifier: NSFileProviderItemIdentifier {
@@ -64,7 +71,13 @@ public final class OutpostDriveFileProviderItem: NSObject, NSFileProviderItem, @
       return overrideItemVersion
     }
     var metadataVersionData = metadata.metadataVersion
-    let suffix = "|cp:\(resolvedContentPolicy.rawValue)" + (metadataVersionSuffix.map { "|\($0)" } ?? "")
+    var suffix = "|cp:\(resolvedContentPolicy.rawValue)"
+    if !resolvedDecorations.isEmpty {
+      suffix += "|dec:\(resolvedDecorations.map(\.rawValue).joined(separator: ","))"
+    }
+    if let metadataVersionSuffix {
+      suffix += "|\(metadataVersionSuffix)"
+    }
     metadataVersionData.append(Data(suffix.utf8))
     return NSFileProviderItemVersion(
       contentVersion: metadata.contentVersion,
@@ -109,7 +122,8 @@ public final class OutpostDriveFileProviderItem: NSObject, NSFileProviderItem, @
     baseVersion: NSFileProviderItemVersion,
     cachedRecord: CachedDriveItemRecord?,
     writeEnabled: Bool,
-    contentPolicy: NSFileProviderContentPolicy
+    contentPolicy: NSFileProviderContentPolicy,
+    decorations: [NSFileProviderItemDecorationIdentifier] = []
   ) -> OutpostDriveFileProviderItem {
     let coreId = item.itemIdentifier == .rootContainer
       ? FileProviderConstants.rootIdentifier
@@ -150,6 +164,7 @@ public final class OutpostDriveFileProviderItem: NSObject, NSFileProviderItem, @
     return OutpostDriveFileProviderItem(
       metadata: metadata,
       contentPolicy: contentPolicy,
+      decorations: decorations,
       overrideItemVersion: baseVersion,
       overrideContentType: item.contentType
     )

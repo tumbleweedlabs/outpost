@@ -557,14 +557,14 @@ public final class DriveRevocationCoordinator: @unchecked Sendable {
 
     // Persist a durable PendingRevocationMarker BEFORE mutating domain/credentials so
     // a crash mid-teardown resumes cleanly with the exact action (never downgrading `.wipe`).
-    ensureDurablePendingMarkerBeforeTeardown(
+    let effectiveAction = ensureDurablePendingMarkerBeforeTeardown(
       action: action,
       instanceUrl: resolvedInstanceUrl ?? "https://unknown.invalid",
       userId: resolvedAccount?.userId,
       reason: reason
     )
 
-    switch action {
+    switch effectiveAction {
     case .wipe:
       return await performWipeLocked(reason: reason)
     case .lock:
@@ -581,21 +581,16 @@ public final class DriveRevocationCoordinator: @unchecked Sendable {
     let priorLock = controlStateStore.load()?.lockState
     var errors: [String] = []
 
-    // 1. Remove domain with `.removeAll` (tolerating already-absent domain, propagating real errors).
-    do {
-      _ = try await domainController.removeDomainIfPresent(mode: .removeAll)
-    } catch {
-      errors.append("domain removal failed: \(error.localizedDescription)")
-    }
-
-    // 2. Clear credentials & sign-in marker (propagate Keychain errors!).
+    // 1. Clear credentials & App Group state BEFORE removing the domain so that even if
+    //    macOS terminates `.appex` the instant its sole File Provider domain is removed,
+    //    no credentials, marks, conflicts, or dirty data remain on disk. The durable
+    //    `PendingRevocationMarker` stays intact until ALL steps (including domain removal) succeed.
     do {
       try authStore.clearCredentials()
     } catch {
       errors.append("credential cleanup failed: \(error.localizedDescription)")
     }
 
-    // 3. Remove any preserved dirty folders (both lock state AND unfinished sign-out hold!).
     do {
       try dirtyFilter.removePreservedFolder(
         atPath: priorLock?.preservedDirtyPath,
@@ -617,14 +612,20 @@ public final class DriveRevocationCoordinator: @unchecked Sendable {
       errors.append("staged dirty directory cleanup failed: \(error.localizedDescription)")
     }
 
-    // 4. Clear all App Group durable stores (preserving custom CA cert config).
     do {
       try clearAllDurableStoresExceptCustomCA()
     } catch {
       errors.append("durable store cleanup failed: \(error.localizedDescription)")
     }
 
-    // 5. ONLY clear the PendingRevocationMarker when ALL wipe steps succeeded!
+    // 2. Remove domain with `.removeAll` (tolerating already-absent domain, propagating real errors).
+    do {
+      _ = try await domainController.removeDomainIfPresent(mode: .removeAll)
+    } catch {
+      errors.append("domain removal failed: \(error.localizedDescription)")
+    }
+
+    // 3. ONLY clear the PendingRevocationMarker when ALL wipe steps succeeded!
     guard errors.isEmpty else {
       return .failed("Wipe teardown incomplete (will retry): \(errors.joined(separator: "; "))")
     }
@@ -738,7 +739,7 @@ public final class DriveRevocationCoordinator: @unchecked Sendable {
     instanceUrl: String,
     userId: String?,
     reason: String?
-  ) {
+  ) -> DriveRevocationAction {
     var effectiveAction = action
     var familyId = "unknown"
     var resolvedUserId = userId
@@ -766,6 +767,7 @@ public final class DriveRevocationCoordinator: @unchecked Sendable {
       recordedAt: OutpostISO8601.format(clock())
     )
     try? authStore.setPendingRevocationMarker(marker)
+    return effectiveAction
   }
 
   private func removeSignOutHoldFolderIfPresent() throws {
