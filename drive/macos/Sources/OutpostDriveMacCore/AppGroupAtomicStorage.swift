@@ -61,6 +61,38 @@ public struct OutpostDriveAppGroupLayout: Equatable, Sendable {
     rootDirectoryURL.appendingPathComponent("open-ui-request.json", isDirectory: false)
   }
 
+  public var customCACertificateURL: URL {
+    rootDirectoryURL.appendingPathComponent("custom-ca.json", isDirectory: false)
+  }
+
+  public var preservedDirtyDirectoryURL: URL {
+    rootDirectoryURL.appendingPathComponent("preserved-dirty", isDirectory: true)
+  }
+
+  public var signOutDirtyHoldURL: URL {
+    rootDirectoryURL.appendingPathComponent("sign-out-dirty-hold.json", isDirectory: false)
+  }
+
+  public var unconfirmedRevocationURL: URL {
+    rootDirectoryURL.appendingPathComponent("unconfirmed-revocation.json", isDirectory: false)
+  }
+
+  public var accountTeardownLockURL: URL {
+    lockURL(named: "account-teardown")
+  }
+
+  public var authStoreDirectoryURL: URL {
+    containerURL.appendingPathComponent("outpost-auth-store", isDirectory: true)
+  }
+
+  public var fileProviderStateDirectoryURL: URL {
+    containerURL.appendingPathComponent("outpost-file-provider", isDirectory: true)
+  }
+
+  public var fileProviderConflictsDirectoryURL: URL {
+    containerURL.appendingPathComponent("outpost-files-provider-conflicts", isDirectory: true)
+  }
+
   public func lockURL(named name: String) -> URL {
     locksDirectoryURL.appendingPathComponent("\(name).lock", isDirectory: false)
   }
@@ -336,5 +368,144 @@ public enum OutpostISO8601 {
     let basic = ISO8601DateFormatter()
     basic.formatOptions = [.withInternetDateTime]
     return basic.date(from: raw)
+  }
+}
+
+/// Deadlock-free async cross-process file lock shared by account teardown, revocation,
+/// and sign-out coordinators (`account-teardown.lock`).
+///
+/// Combines an in-process FIFO async gate (per lock file path) with a dedicated concurrent
+/// `flock` wait queue so concurrent calls on the SAME instance, DIFFERENT instances, or
+/// DIFFERENT processes serialize cleanly without blocking Swift's cooperative thread pool
+/// or deadlocking against inner `OutpostAuthStoreCore.lock` work.
+public final class CrossProcessAsyncFileLock: @unchecked Sendable {
+  public let lockFileURL: URL
+  private static let gateRegistryLock = NSLock()
+  nonisolated(unsafe) private static var gatesByPath: [String: AsyncFIFOGate] = [:]
+  private static let flockQueue = DispatchQueue(
+    label: "com.tumbleweedlabs.outpost.drive.cross-process-flock",
+    attributes: .concurrent
+  )
+
+  public init(lockFileURL: URL) {
+    self.lockFileURL = lockFileURL
+  }
+
+  public func withLock<T: Sendable>(
+    _ body: @escaping @Sendable () async throws -> T
+  ) async throws -> T {
+    let gate = Self.gate(for: lockFileURL.standardizedFileURL.path)
+    await gate.acquire()
+    var releasedGate = false
+    defer {
+      if !releasedGate {
+        gate.release()
+      }
+    }
+
+    let url = lockFileURL
+    let fd: Int32 = try await withCheckedThrowingContinuation { continuation in
+      Self.flockQueue.async {
+        do {
+          let fm = FileManager.default
+          let parentDir = url.deletingLastPathComponent()
+          try fm.createDirectory(at: parentDir, withIntermediateDirectories: true)
+          var mutableParent = parentDir
+          var values = URLResourceValues()
+          values.isExcludedFromBackup = true
+          try? mutableParent.setResourceValues(values)
+
+          let opened = url.withUnsafeFileSystemRepresentation { ptr -> Int32 in
+            guard let ptr else { return -1 }
+            return Darwin.open(ptr, O_CREAT | O_RDWR, S_IRUSR | S_IWUSR)
+          }
+          guard opened >= 0 else {
+            throw AppGroupStorageError.invalidDocument(
+              "open(\(url.path)) failed with errno \(errno)"
+            )
+          }
+          var mutableURL = url
+          try? mutableURL.setResourceValues(values)
+
+          while true {
+            if flock(opened, LOCK_EX) == 0 {
+              break
+            }
+            if errno == EINTR { continue }
+            let code = errno
+            _ = Darwin.close(opened)
+            throw AppGroupStorageError.invalidDocument(
+              "flock(LOCK_EX) on \(url.path) failed with errno \(code)"
+            )
+          }
+          continuation.resume(returning: opened)
+        } catch {
+          continuation.resume(throwing: error)
+        }
+      }
+    }
+
+    defer {
+      _ = flock(fd, LOCK_UN)
+      _ = Darwin.close(fd)
+      releasedGate = true
+      gate.release()
+    }
+
+    return try await body()
+  }
+
+  private static func gate(for path: String) -> AsyncFIFOGate {
+    gateRegistryLock.lock()
+    defer { gateRegistryLock.unlock() }
+    if let existing = gatesByPath[path] {
+      return existing
+    }
+    let created = AsyncFIFOGate()
+    gatesByPath[path] = created
+    return created
+  }
+}
+
+private final class AsyncFIFOGate: @unchecked Sendable {
+  private let lock = NSLock()
+  private var locked = false
+  private var waiters: [CheckedContinuation<Void, Never>] = []
+
+  func acquire() async {
+    let acquiredImmediately = lock.withLock { () -> Bool in
+      if !locked {
+        locked = true
+        return true
+      }
+      return false
+    }
+    if acquiredImmediately {
+      return
+    }
+    await withCheckedContinuation { continuation in
+      let resumeNow = lock.withLock { () -> Bool in
+        if !locked {
+          locked = true
+          return true
+        }
+        waiters.append(continuation)
+        return false
+      }
+      if resumeNow {
+        continuation.resume()
+      }
+    }
+  }
+
+  func release() {
+    let next = lock.withLock { () -> CheckedContinuation<Void, Never>? in
+      if waiters.isEmpty {
+        locked = false
+        return nil
+      }
+      return waiters.removeFirst()
+    }
+    next?.resume()
   }
 }
