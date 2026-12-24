@@ -20,6 +20,13 @@ SELECT * FROM drive_items WHERE workspace_id = ? AND rel_path = ?;
 -- name: GetVisibleDriveItem :one
 SELECT * FROM drive_items WHERE workspace_id = ? AND id = ? AND classification = 'visible' AND missing_since = 0;
 
+-- name: ListVisibleDriveItemsByIDs :many
+SELECT * FROM drive_items
+WHERE workspace_id = sqlc.arg(workspace_id)
+  AND id IN (SELECT value FROM json_each(CAST(sqlc.arg(ids_json) AS TEXT)))
+  AND classification = 'visible'
+  AND missing_since = 0;
+
 -- name: GetActiveDriveItem :one
 SELECT * FROM drive_items
 WHERE workspace_id = ? AND id = ?
