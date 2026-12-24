@@ -1,7 +1,8 @@
-import { useLocation, useNavigate } from '@tanstack/react-router';
+import { useNavigate, useRouter } from '@tanstack/react-router';
 import { useCallback, useEffect, useId, type RefObject } from 'react';
 import { APIError } from '../../api/result';
 import { showToast } from '../../components/ui/toast';
+import { useAppActivityContext } from '../../shell/app-activity-context';
 import { removeRecentItem } from '../../shell/recent-items';
 import { dismissDeletedBlockerRequest, toTaskLinkInputs, useResolveTaskLink } from '../api/links';
 import { patchTaskRequest } from '../api/mutations';
@@ -30,7 +31,8 @@ export function TaskDialogLinksSection({
   onClose: (overrideTask?: Task | null) => void;
 }) {
   const navigate = useNavigate();
-  const pathname = useLocation({ select: (loc) => loc.pathname });
+  const router = useRouter();
+  const activity = useAppActivityContext();
   const resolveTaskLink = useResolveTaskLink(userID);
 
   const {
@@ -130,7 +132,8 @@ export function TaskDialogLinksSection({
             onNavigateTask(resolved.task_ref || resolved.target_id);
             return;
           }
-          const onTasksRoute = pathname === '/tasks' || pathname.startsWith('/tasks/');
+          const currentPathname = activity?.pathname ?? router.state.location.pathname;
+          const onTasksRoute = currentPathname === '/tasks' || currentPathname.startsWith('/tasks/');
           if (!onTasksRoute) {
             onClose(null);
           }
@@ -179,7 +182,8 @@ export function TaskDialogLinksSection({
       navigate,
       onClose,
       onNavigateTask,
-      pathname,
+      activity?.pathname,
+      router,
       resolveTaskLink,
       savedTitleRef,
       settleTitleAndFlush,
@@ -229,7 +233,8 @@ export function TaskDialogWaitingSection({
 }) {
   const waitingLabelID = useId();
   const navigate = useNavigate();
-  const pathname = useLocation({ select: (loc) => loc.pathname });
+  const router = useRouter();
+  const activity = useAppActivityContext();
   const {
     conflict,
     latestTaskRef,
@@ -325,7 +330,8 @@ export function TaskDialogWaitingSection({
       settleTitleAndFlush();
       const run = inFlightRef.current.then(() => {
         if (conflictRef.current || deletedRef.current) return;
-        const onTasksRoute = pathname === '/tasks' || pathname.startsWith('/tasks/');
+        const currentPathname = activity?.pathname ?? router.state.location.pathname;
+        const onTasksRoute = currentPathname === '/tasks' || currentPathname.startsWith('/tasks/');
         if (!onTasksRoute) {
           onClose(null);
         }
@@ -334,7 +340,7 @@ export function TaskDialogWaitingSection({
       inFlightRef.current = run;
       return run;
     },
-    [conflictRef, deletedRef, inFlightRef, navigate, onClose, pathname, settleTitleAndFlush],
+    [activity?.pathname, conflictRef, deletedRef, inFlightRef, navigate, onClose, router, settleTitleAndFlush],
   );
 
   return (

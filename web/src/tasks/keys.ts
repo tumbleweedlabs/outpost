@@ -1,4 +1,5 @@
 import { useEffect, useRef } from 'react';
+import { hasVisibleElement } from '../lib/overlay-selectors';
 import type { Task } from './api/types';
 
 const BLOCKED_TARGET_SELECTOR = [
@@ -42,7 +43,7 @@ export function isTaskKeyBlockedTarget(target: EventTarget | null): boolean {
 }
 
 export function isTaskKeyOverlayOpen(): boolean {
-  return Boolean(document.querySelector('.menu-popup, [role="menu"], .popover, .dialog[data-open], dialog[open]'));
+  return hasVisibleElement('.menu-popup, [role="menu"], .popover, .dialog[data-open], dialog[open]');
 }
 
 /**

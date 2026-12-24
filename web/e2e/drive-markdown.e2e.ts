@@ -1,7 +1,7 @@
 import { readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { Page } from '@playwright/test';
-import { admin, expect, post, test } from './instance';
+import { admin, expect, post, test, visibleApp } from './instance';
 
 const LONG_MARKDOWN = [
   '# Drive Markdown Guide',
@@ -84,13 +84,13 @@ test.describe('Drive embedded Markdown editor', () => {
     expect(afterScroll.docScrollTop).toBe(0);
 
     // Sidebar closed keeps the same single-scroll bounds.
-    await page.getByTestId('sidebar-toggle').click();
-    await expect(page.getByTestId('pillar-sidebar')).toBeHidden();
+    await visibleApp(page).getByTestId('sidebar-toggle').click();
+    await expect(visibleApp(page).getByTestId('pillar-sidebar')).toBeHidden();
     const sidebarClosed = await measureEditorBounds(page);
     expect(sidebarClosed.docScrollHeight).toBeLessThanOrEqual(sidebarClosed.docClientHeight + 1);
     expect(sidebarClosed.docScrollWidth).toBeLessThanOrEqual(sidebarClosed.docClientWidth);
-    await page.getByTestId('sidebar-toggle').click();
-    await expect(page.getByTestId('pillar-sidebar')).toBeVisible();
+    await visibleApp(page).getByTestId('sidebar-toggle').click();
+    await expect(visibleApp(page).getByTestId('pillar-sidebar')).toBeVisible();
 
     // Desktop 1280x800: zero document overflow and CodeMirror still owns scrolling.
     await page.setViewportSize({ width: 1280, height: 800 });

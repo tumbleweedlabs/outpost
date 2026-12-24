@@ -1,7 +1,8 @@
 import { Compartment, EditorSelection, EditorState, Facet, Text } from '@codemirror/state';
 import { EditorView, type ViewUpdate } from '@codemirror/view';
 import { QueryObserver, useQueryClient, type QueryClient } from '@tanstack/react-query';
-import { useNavigate, useSearch } from '@tanstack/react-router';
+import { useNavigate } from '@tanstack/react-router';
+import { useAppActivityContext } from '../shell/app-activity-context';
 import { Info } from 'lucide-react';
 import { lazy, Suspense, useCallback, useDeferredValue, useEffect, useEffectEvent, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
@@ -882,7 +883,8 @@ function NoteMarkdownEditor({
   const queryClient = useQueryClient();
   const navigate = useNavigate();
   const { canWrite, readOnly } = useDriveUploads();
-  const openingLine = useSearch({ strict: false, select: (search) => search.line });
+  const activity = useAppActivityContext();
+  const openingLine = typeof activity?.search.line === 'number' ? activity.search.line : undefined;
   const [outlineOpen, setOutlineOpen] = useState(false);
   const outlineSource = useDeferredValue(outlineOpen ? source : '');
   const propertiesID = useId();

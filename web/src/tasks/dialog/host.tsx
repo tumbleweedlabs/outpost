@@ -55,6 +55,7 @@ export function TaskDialogHost({
   const flushRef = useRef<() => void>(() => {});
   const pressedOutsideRef = useRef(false);
   const pendingSubtaskEscapeRef = useRef(false);
+  const hiddenByActivityRef = useRef(false);
   const stepFocusRef = useRef<'prev' | 'next' | null>(null);
 
   const isOpen = Boolean(taskRef) || Boolean(draftColumnID);
@@ -91,12 +92,26 @@ export function TaskDialogHost({
   useLayoutEffect(() => {
     const dialog = dialogRef.current;
     if (!dialog) return;
+    hiddenByActivityRef.current = false;
     if (isOpen && !dialog.open) {
       dialog.showModal();
     } else if (!isOpen && dialog.open) {
       dialog.close();
     }
   }, [isOpen, taskRef, draftColumnID]);
+
+  // Close the native top-layer modal if Tasks hides under `<Activity mode="hidden">`
+  // or unmounts, without invoking route-backed `onClose` navigation.
+  useLayoutEffect(() => {
+    hiddenByActivityRef.current = false;
+    return () => {
+      const dialog = dialogRef.current;
+      if (dialog?.open) {
+        hiddenByActivityRef.current = true;
+        dialog.close();
+      }
+    };
+  }, []);
 
   // Clear pendingSubtaskEscapeRef once navigation to the parent task settles so
   // a later close event on the parent task never mistakenly reopens the dialog.
@@ -170,6 +185,10 @@ export function TaskDialogHost({
       }}
       onClose={(event) => {
         if (event.target !== event.currentTarget) return;
+        if (hiddenByActivityRef.current) {
+          hiddenByActivityRef.current = false;
+          return;
+        }
         const dialog = event.currentTarget;
         if (pendingSubtaskEscapeRef.current) {
           pendingSubtaskEscapeRef.current = false;

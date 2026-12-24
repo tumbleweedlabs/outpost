@@ -31,6 +31,7 @@ import { Dialog as BaseDialog } from '@base-ui/react/dialog';
 import { ArrowLeft, X } from 'lucide-react';
 import { useCallback, type ReactNode, type RefObject } from 'react';
 import type { PhoneOverlayForm } from './dialog';
+import { useAppActivityContext } from '../../shell/app-activity-context';
 import './dialog.css';
 import { shouldBlockOverlayDismiss } from './overlay-dirty-guard';
 import { useOverlayFinalFocus, type OverlayFinalFocus } from './overlay-focus';
@@ -116,9 +117,12 @@ export function Sheet({
 
   const hasActions = Boolean(headerLeading || trailing || (isPhonePage && primaryAction));
 
+  const activity = useAppActivityContext();
+  const isActivityVisible = activity?.active ?? true;
+
   return (
     <BaseDialog.Root
-      open
+      open={isActivityVisible}
       disablePointerDismissal={isPhonePage || (isPhoneSheet && effectiveDirty)}
       onOpenChange={(open, details) => {
         if (!open) {
@@ -130,32 +134,34 @@ export function Sheet({
         }
       }}
     >
-      <BaseDialog.Portal ref={portalRef} container={portalContainer}>
-        <BaseDialog.Backdrop className="dialog-backdrop sheet-backdrop" />
-        {/* .dialog keeps app shortcuts paused while the sheet is open. */}
-        <BaseDialog.Popup
-          ref={setCombinedPopupRef}
-          className="dialog sheet"
-          data-size={size}
-          data-phone-form={resolvedPhoneForm}
-          data-width={width}
-          data-testid={testID}
-          initialFocus={initialFocus}
-          finalFocus={resolvedFinalFocus}
-          onKeyDown={onPopupKeyDown}
-        >
-          {resolvedPhoneForm === 'sheet' && (
-            <div className="phone-sheet-handle" aria-hidden="true" data-testid={`${testID}-handle`} />
-          )}
-          <div className="dialog-heading" data-actions={hasActions ? '' : undefined}>
-            {headerLeading}
-            <BaseDialog.Title>{title}</BaseDialog.Title>
-            {headerTrailing}
-          </div>
-          <div className="sheet-body">{children}</div>
-          {footer && <div className="sheet-footer">{footer}</div>}
-        </BaseDialog.Popup>
-      </BaseDialog.Portal>
+      {isActivityVisible && (
+        <BaseDialog.Portal ref={portalRef} container={portalContainer}>
+          <BaseDialog.Backdrop className="dialog-backdrop sheet-backdrop" />
+          {/* .dialog keeps app shortcuts paused while the sheet is open. */}
+          <BaseDialog.Popup
+            ref={setCombinedPopupRef}
+            className="dialog sheet"
+            data-size={size}
+            data-phone-form={resolvedPhoneForm}
+            data-width={width}
+            data-testid={testID}
+            initialFocus={initialFocus}
+            finalFocus={resolvedFinalFocus}
+            onKeyDown={onPopupKeyDown}
+          >
+            {resolvedPhoneForm === 'sheet' && (
+              <div className="phone-sheet-handle" aria-hidden="true" data-testid={`${testID}-handle`} />
+            )}
+            <div className="dialog-heading" data-actions={hasActions ? '' : undefined}>
+              {headerLeading}
+              <BaseDialog.Title>{title}</BaseDialog.Title>
+              {headerTrailing}
+            </div>
+            <div className="sheet-body">{children}</div>
+            {footer && <div className="sheet-footer">{footer}</div>}
+          </BaseDialog.Popup>
+        </BaseDialog.Portal>
+      )}
     </BaseDialog.Root>
   );
 }

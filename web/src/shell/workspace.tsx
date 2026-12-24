@@ -25,6 +25,7 @@ import { openCompose } from '../mail/compose/store';
 import { TaskReminderToasts } from '../tasks/reminder-toasts';
 import { requestToggleWorkbench, useWorkbenchStore } from '../workbench/workbench-store';
 import { WorkbenchStub } from '../workbench/workbench-stub';
+import { AppActivityHost, useActiveCoreAppMatch } from './app-activity-host';
 import { createPillarForPath, primaryCreateAction, runRegisteredCreateHandler, useCreateRegistry } from './create-actions';
 import { clearAllDraftsForUser, useCrossPillarUnloadGuard } from './drafts';
 import { flushHeldDeletes } from './held-deletes';
@@ -72,6 +73,7 @@ function WorkspaceChrome({ user }: { user: User }) {
   const headerRef = useRef<HTMLElement>(null);
   const mainRef = useRef<HTMLElement>(null);
   const phoneHeader = usePhoneHeaderScroll(headerRef, mainRef, scrollResetKey);
+  const activeCoreAppMatch = useActiveCoreAppMatch();
   const currentPillar = pillars.find((pillar) => path === pillar.path || path.startsWith(pillar.path + '/'));
   const { status, dispatcher } = useWorkspaceEvents(user.id);
   const { data: capabilities } = useCapabilities(user.id);
@@ -208,7 +210,14 @@ function WorkspaceChrome({ user }: { user: User }) {
                     </Suspense>
                   )}
                   {user.is_admin && <AdminNotices userID={user.id} />}
-                  <Outlet />
+                  <AppActivityHost userID={user.id} activeMatch={activeCoreAppMatch} />
+                  {activeCoreAppMatch === null ? (
+                    <div className="app-activity-slot" data-activity-state="visible">
+                      <Outlet />
+                    </div>
+                  ) : (
+                    <Outlet />
+                  )}
                   {signOut.error && <p className="connection-notice" role="alert">{signOut.error.message}</p>}
                   <div role="status" className="connection-notice" data-testid="connection-status">
                     {status === 'reconnecting' && <><WifiOff size={15} aria-hidden="true" /> Reconnecting…</>}

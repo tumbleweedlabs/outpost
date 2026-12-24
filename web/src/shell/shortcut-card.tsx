@@ -12,6 +12,7 @@ import { Link } from '@tanstack/react-router';
 import { ArrowUpRight, X } from 'lucide-react';
 import { useCallback, useEffect, useId, useMemo, useRef } from 'react';
 import { KeyChips } from '../components/ui/key-chips';
+import { hasVisibleElement } from '../lib/overlay-selectors';
 import {
   contextualShortcutGroups,
   pillarScopeForPath,
@@ -115,7 +116,7 @@ export function ShortcutCard({
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing) return;
-      if (document.querySelector('.dialog[data-open], dialog[open], [role="menu"], [data-pillar-switcher]')) return;
+      if (hasVisibleElement('.dialog[data-open], dialog[open], [role="menu"], [data-pillar-switcher]')) return;
       event.preventDefault();
       event.stopPropagation();
       close();
@@ -131,7 +132,7 @@ export function ShortcutCard({
       if (event.defaultPrevented || event.isComposing) return;
       if (['Control', 'Meta', 'Alt', 'Shift'].includes(event.key)) return;
       if (isEditingTarget(event.composedPath()[0])) return;
-      if (document.querySelector('.dialog[data-open], dialog[open]:not([data-draft-editor]), [role="menu"], [data-pillar-switcher]')) return;
+      if (hasVisibleElement('.dialog[data-open], dialog[open]:not([data-draft-editor]), [role="menu"], [data-pillar-switcher]')) return;
       const target = event.target instanceof HTMLElement ? event.target : null;
       const onCardControl = Boolean(
         target && target !== cardRef.current && cardRef.current?.contains(target) && target.closest('a[href], button'),

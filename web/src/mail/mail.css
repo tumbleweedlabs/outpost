@@ -1183,20 +1183,20 @@
   }
 
   /* A message gets the whole screen: no app bar (bottom or sideways), no Workspace Header. */
-  :root[data-surface="phone"]:has(.mail-surface[data-mail-screen="message"]) :is(.workspace-header, .rail, .rail-pillars) {
+  :root[data-surface="phone"]:has([data-activity-state="visible"] .mail-surface[data-mail-screen="message"]) :is(.workspace-header, .rail, .rail-pillars) {
     display: none;
   }
 
   /* Lock the phone message screen to the viewport so .mail-reader-body owns
      vertical scrolling with zero document overflow while the back row and
      bottom bar stay pinned at 1x, both upright and sideways. */
-  :root[data-surface="phone"] .workspace:has(.mail-surface[data-mail-screen="message"]) {
+  :root[data-surface="phone"] .workspace:has([data-activity-state="visible"] .mail-surface[data-mail-screen="message"]) {
     block-size: 100dvh;
     grid-template: "main" minmax(0, 1fr) / minmax(0, 1fr);
   }
 
-  :root[data-surface="phone"] .workspace:has(.mail-surface[data-mail-screen="message"]) .workspace-main,
-  :root[data-surface="phone"] .workspace:has(.mail-surface[data-mail-screen="message"]) .pillar-frame[data-bar-layout="panes"] {
+  :root[data-surface="phone"] .workspace:has([data-activity-state="visible"] .mail-surface[data-mail-screen="message"]) .workspace-main,
+  :root[data-surface="phone"] .workspace:has([data-activity-state="visible"] .mail-surface[data-mail-screen="message"]) .pillar-frame[data-bar-layout="panes"] {
     min-block-size: 0;
   }
 

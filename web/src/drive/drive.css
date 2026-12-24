@@ -26,11 +26,11 @@
   /* Embedded Markdown editor (#835): bound the frame to the remaining viewport
      height so CodeMirror's .cm-scroller owns vertical scrolling alone without
      outer document overflow on desktop or phone. */
-  .workspace:has([data-pillar="drive"] .notes-editor-surface) {
+  .workspace:has([data-activity-state="visible"] [data-pillar="drive"] .notes-editor-surface) {
     block-size: 100dvh;
     grid-template-rows: auto minmax(0, 1fr);
   }
-  .workspace-main:has([data-pillar="drive"] .notes-editor-surface) {
+  .workspace-main:has([data-activity-state="visible"] [data-pillar="drive"] .notes-editor-surface) {
     min-block-size: 0;
   }
   [data-pillar="drive"]:has(.notes-editor-surface),
@@ -842,11 +842,11 @@
 @layer components.drive {
   .drive-status-row:not(:has(.drive-readonly, .drive-watch-alert:not(:empty))) { display: none; }
 
-  :root[data-surface="phone"] .workspace:has([data-pillar="drive"] .notes-editor-surface) {
+  :root[data-surface="phone"] .workspace:has([data-activity-state="visible"] [data-pillar="drive"] .notes-editor-surface) {
     grid-template-rows: auto minmax(0, 1fr) auto;
   }
   @media (orientation: landscape) {
-    :root[data-surface="phone"] .workspace:has([data-pillar="drive"] .notes-editor-surface) {
+    :root[data-surface="phone"] .workspace:has([data-activity-state="visible"] [data-pillar="drive"] .notes-editor-surface) {
       grid-template-rows: auto minmax(0, 1fr);
     }
   }

@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient, type InfiniteData } from '@tanstack/react-query';
-import { Outlet, useNavigate, useParams, useRouter, useSearch } from '@tanstack/react-router';
+import { useNavigate, useRouter } from '@tanstack/react-router';
 import { BookOpen, ChevronDown, ChevronLeft, FolderInput, LayoutTemplate, Pin, SquarePen, Trash2, X } from 'lucide-react';
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { apiClient } from '../api/client';
@@ -20,6 +20,7 @@ import { DriveShareDialog, useSharePolicy, type ShareableItem } from '../drive/s
 import { canTransferTo } from '../drive/transfer';
 import { useDriveUploads } from '../drive/uploads';
 import { useIsPhone } from '../lib/phone';
+import { useAppActivityContext } from '../shell/app-activity-context';
 import { registerCreateHandlers, useCreateRegistry, type CreateActionSeed } from '../shell/create-actions';
 import { PillarBar, PillarBarLead, PillarLayout } from '../shell/pillar-frame';
 import { pillars } from '../shell/pillars';
@@ -115,9 +116,20 @@ function peekWarmResume(userID: string): { note: string; in?: string } | undefin
   return warmDoc?.in_note_folder ? last : undefined;
 }
 
-export function NotesPage({ userID, search }: { userID: string; search: NoteSearchParams }) {
-  const { noteId: routeNoteID } = useParams({ strict: false });
-  const openingLine = useSearch({ strict: false, select: (value) => value.line });
+export function NotesPage({
+  userID,
+  search,
+  noteId,
+  openingLine: openingLineProp,
+}: {
+  userID: string;
+  search: NoteSearchParams;
+  noteId?: string;
+  openingLine?: number;
+}) {
+  const activity = useAppActivityContext();
+  const routeNoteID = noteId ?? activity?.params.noteId;
+  const openingLine = openingLineProp ?? (typeof activity?.search.line === 'number' ? activity.search.line : undefined);
   const { narrow: workspaceNarrow, ready: narrowReady } = useWorkspaceMainNarrow();
   const phone = useIsPhone();
   const narrow = phone || workspaceNarrow;
@@ -281,6 +293,9 @@ export function NotesPage({ userID, search }: { userID: string; search: NoteSear
   useLayoutEffect(() => {
     if (!searching && listNav.current) listNav.current.scrollTop = listScroll.current;
   }, [searching]);
+
+  // Close portaled folder picker when Notes hides under <Activity mode="hidden"> or unmounts.
+  useEffect(() => () => setPickerOpen(false), []);
 
   function closePickerForAction(suppressFinalFocus: boolean) {
     if (!pickerOpen) return;
@@ -1548,7 +1563,6 @@ export function NotesPage({ userID, search }: { userID: string; search: NoteSear
       {!deletedView && sharing && (
         <DriveShareDialog userID={userID} item={sharing} close={() => setSharing(undefined)} />
       )}
-      <Outlet />
     </PillarLayout>
   );
 }

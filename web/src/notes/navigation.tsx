@@ -3,6 +3,7 @@ import { ChevronRight, Ellipsis, Folder, Pin } from 'lucide-react';
 import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState, type DragEvent, type MutableRefObject, type ReactNode } from 'react';
 import { APIError } from '../api/result';
 import type { SelectionController } from '../components/selection';
+import { hasVisibleElement } from '../lib/overlay-selectors';
 import { ContextMenu, ContextMenuActionList, defineContextMenuActions } from '../components/ui/context-menu';
 import { IconButton, Tip } from '../components/ui/icon-button';
 import { ListEnd, type PagedList } from '../components/ui/list-end';
@@ -92,9 +93,7 @@ function hasFolderMenuActions(target: FolderMenuTarget): boolean {
 }
 
 function hasFolderOverlayOrInput(): boolean {
-  return Boolean(
-    document.querySelector('.notes-rename-folder input, .notes-new-folder-form input, dialog[open], [role="dialog"], [role="alertdialog"]'),
-  );
+  return hasVisibleElement('.notes-rename-folder input, .notes-new-folder-form input, dialog[open], [role="dialog"], [role="alertdialog"]');
 }
 
 function wrapFolderMenuTarget(target: FolderMenuTarget, skipFinalFocus: () => void): FolderMenuTarget {

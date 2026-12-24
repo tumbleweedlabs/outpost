@@ -1,5 +1,5 @@
 import type { Page } from '@playwright/test';
-import { admin, connectLocalBridgeMailAccount, expect, hoursAgo, post, searchIn, setPreferences, test, type FakeMailServer } from './instance';
+import { admin, connectLocalBridgeMailAccount, expect, hoursAgo, post, searchIn, setPreferences, test, visibleApp, type FakeMailServer } from './instance';
 
 test.use({ preSeedAdmin: true });
 
@@ -46,7 +46,7 @@ async function touch(page: Page, selector: string) {
 
 test('goes Mailboxes, list, message and back, keeping the list where it was', async ({ page, context, origin, fakeMail }) => {
   await openMail(page, context, origin, fakeMail, 30);
-  const sidebar = page.getByTestId('pillar-sidebar');
+  const sidebar = visibleApp(page).getByTestId('pillar-sidebar');
   const listPane = page.getByTestId('mail-list-pane');
   const readingPane = page.getByTestId('mail-reading-pane');
   // On a phone the page scrolls, not the list.

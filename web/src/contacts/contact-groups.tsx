@@ -3,6 +3,7 @@ import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode, typ
 import { apiClient } from '../api/client';
 import { newIdempotencyKey } from '../api/idempotency';
 import { APIError, checkResponse, requireData } from '../api/result';
+import { hasVisibleElement } from '../lib/overlay-selectors';
 import type { components } from '../api/schema';
 import { Ellipsis, Plus, Users, X } from 'lucide-react';
 import { ContextMenu, ContextMenuActionList, defineContextMenuActions } from '../components/ui/context-menu';
@@ -179,7 +180,7 @@ export function ContactGroupSidebar({ scope, book, groupID, disabled, readOnly, 
         ignoreTouchEvents
         focusSelector=".contacts-nav-item"
         finalFocus={(state) => {
-          if (document.querySelector('.dialog[data-open], dialog[open], [role="dialog"], [role="alertdialog"]')) {
+          if (hasVisibleElement('.dialog[data-open], dialog[open], [role="dialog"], [role="alertdialog"]')) {
             return false;
           }
           const button = state?.element.querySelector<HTMLElement>('.contacts-nav-item');

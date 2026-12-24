@@ -186,7 +186,7 @@
   :root[data-surface="phone"]:not(:has(.workspace-header)) {
     --workspace-sticky-top: 0px;
   }
-  :root[data-surface="phone"]:has(.pillar-frame .pillar-bar:not([data-overlay="true"])) {
+  :root[data-surface="phone"]:has([data-activity-state="visible"] .pillar-frame .pillar-bar:not([data-overlay="true"])) {
     scroll-padding-block-start: calc(var(--workspace-sticky-top) + var(--pillar-bar-size));
   }
   @media (orientation: landscape) {
@@ -247,6 +247,14 @@
     min-inline-size: 0;
     flex-direction: column;
     padding-block-end: var(--upload-tray-offset);
+  }
+
+  .app-activity-slot[data-activity-state="visible"] {
+    display: contents;
+  }
+
+  .app-activity-slot[data-activity-state="hidden"] {
+    display: none;
   }
 
   .workspace-heading {

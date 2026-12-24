@@ -29,6 +29,7 @@ import {
   shortcutTargetKind,
   type ShortcutTargetKind,
 } from '../shortcuts/use-shortcuts';
+import { hasVisibleElement } from '../lib/overlay-selectors';
 import { shellNavigationProps } from './chrome';
 import { pillars, type Pillar } from './pillars';
 import './pillar-switcher.css';
@@ -544,7 +545,7 @@ function formatHoldModifierLabel(modifiers: readonly HoldModifier[]): string {
 }
 
 function hasBlockingModalDialog(): boolean {
-  return Boolean(document.querySelector('.dialog[data-open], dialog[open]:not([data-draft-editor])'));
+  return hasVisibleElement('.dialog[data-open], dialog[open]:not([data-draft-editor])');
 }
 
 function isShortcutRecordingActive(): boolean {

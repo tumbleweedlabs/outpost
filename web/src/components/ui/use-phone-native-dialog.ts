@@ -1,6 +1,7 @@
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useRef,
   useState,
   type PointerEvent as ReactPointerEvent,
@@ -123,12 +124,17 @@ export function usePhoneNativeDialog({
   const pointerDownOutsideRef = useRef(false);
   const closedByHookRef = useRef(false);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      const dialog = activeDialogRef.current;
+      if (dialog?.open) {
+        closedByHookRef.current = true;
+        dialog.close();
+      }
     };
-  }, []);
+  }, [activeDialogRef]);
 
   useEffect(() => {
     if (open) {

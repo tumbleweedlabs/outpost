@@ -3,6 +3,7 @@ import { Link, useNavigate } from '@tanstack/react-router';
 import { X } from 'lucide-react';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { apiClient } from '../api/client';
+import { hasVisibleElement } from '../lib/overlay-selectors';
 import { requireData } from '../api/result';
 import type { components } from '../api/schema';
 import {
@@ -112,7 +113,7 @@ function writeSeenReminders(key: string, seen: Map<string, number>) {
 }
 
 function reminderBlocked() {
-  return document.querySelector('dialog:modal, dialog[open][data-draft-editor], .calendar-editor') !== null;
+  return hasVisibleElement('dialog:modal, dialog[open][data-draft-editor], .calendar-editor');
 }
 
 export function CalendarReminderToasts({ userID, timezone, desktop }: {

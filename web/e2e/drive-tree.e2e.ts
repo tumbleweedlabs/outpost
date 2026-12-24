@@ -1,7 +1,7 @@
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { Locator, Page } from '@playwright/test';
-import { admin, driveMenuItem, expect, post, test } from './instance';
+import { admin, driveMenuItem, expect, post, test, visibleApp } from './instance';
 
 /**
  * Fires a dragstart on `source` and dragover on `target` to check whether
@@ -44,8 +44,10 @@ test.describe('Drive sidebar folder tree', () => {
     await page.goto('/drive');
 
     // Storage usage and category breakdowns are removed from the Drive sidebar.
+    const driveSidebar = visibleApp(page).locator('#pillar-sidebar-drive');
+    await expect(driveSidebar).toBeVisible();
     await expect(page.getByTestId('drive-storage-usage')).toHaveCount(0);
-    await expect(page.locator('#pillar-sidebar').getByText('Usage by category')).toHaveCount(0);
+    await expect(driveSidebar.getByText('Usage by category')).toHaveCount(0);
 
     // Collapsible My files folder tree loads top-level folders only (lazy-loading subfolders).
     const tree = page.getByTestId('drive-folder-tree');
