@@ -313,12 +313,8 @@ func TestAPNsClientNotifySweepChallengeAndJWTRotation(t *testing.T) {
 		if mc, _ := aps["mutable-content"].(json.Number); mc.String() != "1" {
 			t.Fatalf("aps.mutable-content = %v, want 1", aps["mutable-content"])
 		}
-		if et == wire.EventTypeMail {
-			if ca, _ := aps["content-available"].(json.Number); ca.String() != "1" {
-				t.Fatalf("new-mail aps.content-available = %v, want 1", aps["content-available"])
-			}
-		} else if _, hasCA := aps["content-available"]; hasCA {
-			t.Fatalf("%s notify must not set aps.content-available, got %v", et, aps["content-available"])
+		if ca, _ := aps["content-available"].(json.Number); ca.String() != "1" {
+			t.Fatalf("%s notify aps.content-available = %v, want 1", et, aps["content-available"])
 		}
 		if badge != nil {
 			if b, _ := aps["badge"].(json.Number); b.String() != "7" {
@@ -419,7 +415,32 @@ func TestAPNsClientNotifySweepChallengeAndJWTRotation(t *testing.T) {
 		t.Fatalf("unexpected challenge body: %v", chalReq.Body)
 	}
 
-	// 5. Dismiss is Android-only and must be rejected on APNs.
+	// 5. Unsupported notify event types must be rejected without sending upstream
+	// requests (never emitting content-available or any APNs payload).
+	prodMu.Lock()
+	prodCountBeforeUnsupported := len(*prodReqs)
+	prodMu.Unlock()
+	for _, unsupported := range []string{"", "unknown_event", "drive_share"} {
+		err := client.Send(t.Context(), pushrelay.UpstreamMessage{
+			Op:          wire.OpNotify,
+			Platform:    wire.PlatformIOS,
+			DeviceToken: "tok-unsupported",
+			AppID:       "com.tumbleweedlabs.outpost",
+			EventType:   unsupported,
+			Reference:   wire.MustNewReference(),
+			CollapseID:  wire.MustNewCollapseID(),
+		})
+		if err == nil || !strings.Contains(err.Error(), "unsupported apns event_type") {
+			t.Fatalf("unsupported event_type %q err = %v, want unsupported apns event_type error", unsupported, err)
+		}
+	}
+	prodMu.Lock()
+	if len(*prodReqs) != prodCountBeforeUnsupported {
+		t.Fatalf("unsupported event types must not dispatch APNs requests: got %d, want %d", len(*prodReqs), prodCountBeforeUnsupported)
+	}
+	prodMu.Unlock()
+
+	// 6. Dismiss is Android-only and must be rejected on APNs.
 	if err := client.Send(t.Context(), pushrelay.UpstreamMessage{
 		Op:          wire.OpDismiss,
 		Platform:    wire.PlatformIOS,

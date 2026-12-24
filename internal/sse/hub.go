@@ -29,10 +29,16 @@ const (
 	EventResyncRequired = "resync.required"
 	// EventMailCountsUpdated carries a Mail Account's folder counts, never message content.
 	EventMailCountsUpdated = "mail.counts_updated"
+	// EventStorageUsageChanged carries a coalesced Workspace storage usage and threshold snapshot.
+	EventStorageUsageChanged = "storage.usage_changed"
+	// EventQuotaWarning notifies a Workspace when storage usage crosses 85% or 100% of its soft threshold.
+	EventQuotaWarning = "quota.warning"
+	// EventDriveWatchChanged carries live Drive filesystem watch/polling state transitions and failures.
+	EventDriveWatchChanged = "drive.watch_changed"
 
 	DefaultPingInterval = 25 * time.Second
 	DefaultBufferSize   = 64
-	DefaultMaxReplay    = 200
+	DefaultMaxReplay    = 500
 )
 
 // ItemChangedEvent is the thin-signal SSE payload for event: item.changed.
@@ -99,6 +105,31 @@ type PreviewReadyEvent struct {
 	ItemID         string `json:"item_id" doc:"Stable Drive item ID."`
 	Variant        string `json:"variant" enum:"thumb" doc:"Legacy preview variant discriminator."`
 	DisplayPreview bool   `json:"display_preview,omitempty" doc:"True when the 1920 px display preview is ready. Otherwise the grid thumbnail is ready."`
+}
+
+// StorageUsageChangedEvent is the coalesced operational SSE payload for
+// event: storage.usage_changed on a Workspace's /api/v1/events stream.
+type StorageUsageChangedEvent struct {
+	TotalBytes     int64  `json:"total_bytes" doc:"Total indexed storage bytes for this Workspace."`
+	ThresholdBytes int64  `json:"threshold_bytes" doc:"Effective soft storage threshold in bytes (0 means unlimited)."`
+	Status         string `json:"status" enum:"unlimited,normal,warning,exceeded" doc:"Current Workspace soft quota status."`
+}
+
+// QuotaWarningEvent is emitted on event: quota.warning when a Workspace
+// crosses its 85% or 100% soft storage threshold.
+type QuotaWarningEvent struct {
+	ThresholdPercent int    `json:"threshold_percent" enum:"85,100" doc:"Soft storage threshold percentage crossed (85 or 100)."`
+	TotalBytes       int64  `json:"total_bytes" doc:"Total indexed storage bytes for this Workspace."`
+	ThresholdBytes   int64  `json:"threshold_bytes" doc:"Effective soft storage threshold in bytes."`
+	Status           string `json:"status" enum:"warning,exceeded" doc:"Current Workspace soft quota status (warning or exceeded)."`
+}
+
+// DriveWatchChangedEvent is emitted on event: drive.watch_changed when a
+// Workspace's Drive filesystem watch/polling state changes or fails.
+type DriveWatchChangedEvent struct {
+	Mode        string     `json:"mode" enum:"watch,polling" doc:"Active Drive change detection mode (watch or polling)."`
+	State       string     `json:"state" enum:"checking,ready,failed" doc:"Current Drive watch/scan health state."`
+	LastChecked *time.Time `json:"last_checked,omitempty" doc:"Timestamp of the most recent completed Drive check, if any."`
 }
 
 // AuthExpiredEvent is emitted right before closing an SSE stream whose Bearer
@@ -564,6 +595,36 @@ func (h *Hub) PublishPreviewReady(workspaceID, itemID, variant string) {
 	}
 	h.deliver(workspaceID, wsync.PillarDrive, true, outboundMessage{
 		frame: formatEvent("", EventPreviewReady, PreviewReadyEvent{ItemID: itemID, Variant: "thumb", DisplayPreview: variant == "preview"}),
+	})
+}
+
+// PublishStorageUsageChanged sends a coalesced Workspace storage usage update.
+func (h *Hub) PublishStorageUsageChanged(workspaceID string, ev StorageUsageChangedEvent) {
+	if workspaceID == "" {
+		return
+	}
+	h.deliver(workspaceID, "", false, outboundMessage{
+		frame: formatEvent("", EventStorageUsageChanged, ev),
+	})
+}
+
+// PublishQuotaWarning notifies a Workspace that storage crossed 85% or 100%.
+func (h *Hub) PublishQuotaWarning(workspaceID string, ev QuotaWarningEvent) {
+	if workspaceID == "" {
+		return
+	}
+	h.deliver(workspaceID, "", false, outboundMessage{
+		frame: formatEvent("", EventQuotaWarning, ev),
+	})
+}
+
+// PublishDriveWatchChanged notifies Drive subscribers of watch mode/state transitions and failures.
+func (h *Hub) PublishDriveWatchChanged(workspaceID string, ev DriveWatchChangedEvent) {
+	if workspaceID == "" {
+		return
+	}
+	h.deliver(workspaceID, wsync.PillarDrive, true, outboundMessage{
+		frame: formatEvent("", EventDriveWatchChanged, ev),
 	})
 }
 

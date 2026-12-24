@@ -413,7 +413,7 @@ export interface paths {
         };
         /**
          * Stream live Admin telemetry and log events via Server-Sent Events
-         * @description Dedicated Admin-only SSE stream separate from the per-User Workspace stream. Emits redacted log.entry records, 1-minute system.reading and system.overview snapshots, Instance job events, backup.updated events, and ai.status events plus ': ping' keepalives every 25s.
+         * @description Dedicated Admin-only SSE stream separate from the per-User Workspace stream. Emits redacted log.entry records, 1-minute system.reading and system.overview snapshots, Instance job events, backup.updated events, ai.status events, mobile_push.updated events, and coalesced storage.usage_changed events ({total_bytes, warning_workspaces, exceeded_workspaces, user_ids?, policy_changed?}) plus ': ping' keepalives every 25s. Operational events such as storage.usage_changed carry no SSE id and are not replayed across disconnects; Admin clients should refetch live usage on reconnect.
          */
         get: operations["streamAdminEvents"];
         put?: never;
@@ -2596,7 +2596,7 @@ export interface paths {
         };
         /**
          * Stream live Workspace events via Server-Sent Events
-         * @description Authenticated per-User thin-signal SSE stream emitting item.changed (with monotonic seq as SSE id), job.updated, sync.status, preview.ready, auth.expired, auth.revoked, resync.required, and mail.counts_updated events plus ': ping' keepalives every 25s.
+         * @description Authenticated per-User thin-signal SSE stream emitting item.changed (with monotonic seq as SSE id), job.updated, sync.status, preview.ready, auth.expired, auth.revoked, resync.required, mail.counts_updated, storage.usage_changed (coalesced Workspace storage summary {total_bytes, threshold_bytes, status}), quota.warning (85%/100% soft quota crossings {threshold_percent, total_bytes, threshold_bytes, status}), and drive.watch_changed (Drive watch/polling transitions and failures {mode, state, last_checked?}) events plus ': ping' keepalives every 25s. Ephemeral operational events (including storage.usage_changed, quota.warning, and drive.watch_changed) carry no SSE id and are not replayed across disconnects; clients should refetch live usage and watch status on reconnect.
          */
         get: operations["streamEvents"];
         put?: never;
@@ -7215,7 +7215,7 @@ export interface components {
         };
         /**
          * AdminEventEnvelope
-         * @description Union of JSON event data payloads emitted on GET /api/v1/admin/events (event: log.entry, system.overview, system.reading, job.updated, backup.updated, ai.status, auth.expired).
+         * @description Union of JSON event data payloads emitted on GET /api/v1/admin/events (event: log.entry, system.overview, system.reading, job.updated, backup.updated, ai.status, mobile_push.updated, storage.usage_changed, auth.expired).
          */
         AdminEventEnvelope: components["schemas"]["LogEntry"] | components["schemas"]["SystemOverview"] | components["schemas"]["SystemReading"] | components["schemas"]["AdminAuthExpiredEvent"] | components["schemas"]["AdminJobUpdatedEvent"];
         AdminJob: {
@@ -13600,7 +13600,7 @@ export interface components {
         };
         /**
          * SSEEventEnvelope
-         * @description Union of JSON event data payloads emitted on GET /api/v1/events (event: item.changed, job.updated, sync.status, preview.ready, auth.expired, auth.revoked, resync.required, mail.counts_updated).
+         * @description Union of JSON event data payloads emitted on GET /api/v1/events (event: item.changed, job.updated, sync.status, preview.ready, auth.expired, auth.revoked, resync.required, mail.counts_updated, storage.usage_changed, quota.warning, drive.watch_changed).
          */
         SSEEventEnvelope: components["schemas"]["SSEItemChangedEvent"] | components["schemas"]["SSEJobUpdatedEvent"] | components["schemas"]["SSESyncStatusEvent"] | components["schemas"]["SSEPreviewReadyEvent"] | components["schemas"]["SSEAuthExpiredEvent"] | components["schemas"]["SSEResyncRequiredEvent"] | components["schemas"]["SSEMailCountsUpdatedEvent"];
         SSEItemChangedEvent: {
@@ -30500,7 +30500,7 @@ export interface operations {
                 pillars?: string;
             };
             header?: {
-                /** @description Last received workspace_changes sequence number for short-gap replay (<=200 events) or resync.required signaling. */
+                /** @description Last received workspace_changes sequence number for short-gap replay (<=500 events) or resync.required signaling. */
                 "Last-Event-ID"?: string;
             };
             path?: never;

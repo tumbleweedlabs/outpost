@@ -176,6 +176,9 @@ func (s *Service) UpdateStorageSettings(ctx context.Context, p *authctx.Principa
 		return StorageSettingsView{}, err
 	}
 	s.applyConfig(next)
+	if len(changes) > 0 {
+		s.scheduleStorageUsageChanged("", true)
+	}
 	return StorageSettings(next), nil
 }
 
