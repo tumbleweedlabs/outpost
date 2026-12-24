@@ -1,3 +1,4 @@
+import FileProvider
 import Foundation
 import OutpostAuthStoreCore
 
@@ -859,7 +860,7 @@ public actor DriveSSEClient {
             return
           }
 
-          self.clearAppTooOldIfPresent()
+          await self.clearCompatibilityAndResumeIfResolved()
           await self.setConnected(true, generation: gen)
 
           var parser = DriveSSEParser()
@@ -1022,17 +1023,18 @@ public actor DriveSSEClient {
     await onConnectionStateChanged?(connected)
   }
 
-  private func clearAppTooOldIfPresent() {
-    guard controlStateStore.load()?.compatibilityState?.status == .appTooOld else { return }
+  private func clearCompatibilityAndResumeIfResolved() async {
     let now = OutpostISO8601.format(clock())
-    try? controlStateStore.setCompatibility(
-      DriveCompatibilityState(
-        status: .ok,
-        clientProtocolRevision: configuration.protocolRevision,
-        recordedAt: now
-      ),
+    let cleared = (try? controlStateStore.resolveCompatibilityIfNeeded(
+      protocolRevision: configuration.protocolRevision,
       now: now
-    )
+    )) ?? false
+    if cleared {
+      try? await domainController.signalErrorResolved(NSFileProviderError(.cannotSynchronize))
+      if !controlStateStore.isPaused() && !controlStateStore.isLocked() {
+        try? await domainController.signalWorkingSet()
+      }
+    }
   }
 
   private func recordAppTooOld(minRevision: Int?, message: String?) {

@@ -1743,6 +1743,151 @@ final class OutpostDriveFileProviderAdapterTests: XCTestCase {
     XCTAssertEqual(nsTrashErr.domain, NSCocoaErrorDomain)
     XCTAssertEqual(nsTrashErr.code, NSFeatureUnsupportedError)
   }
+
+  func testCompatibilityPauseLiftsWhenSSEClearsAppTooOldBeforeExtensionRuns() async throws {
+    let h = try makeHarness()
+    let dlDir = self.tempDownloadDir!
+
+    let workingSetCount = LockedBox<Int>(0)
+    let errorResolvedCount = LockedBox<Int>(0)
+    let adapter = try OutpostDriveReplicatedExtensionAdapter(
+      domain: h.domain,
+      config: h.config,
+      service: h.service,
+      availableOfflineMarksStore: h.marksStore,
+      controlStateStore: h.controlStateStore,
+      userDefaults: userDefaults,
+      temporaryDirectoryProvider: { dlDir },
+      workingSetSignaler: { workingSetCount.set(workingSetCount.get() + 1) },
+      errorResolvedSignaler: { errorResolvedCount.set(errorResolvedCount.get() + 1) }
+    )
+
+    h.httpClient.onSend = { req in
+      if req.url.path == "/api/v1/drive/items/item-recovered" {
+        return FileProviderHttpResponse(
+          statusCode: 200,
+          body: Self.jsonData([
+            "id": "item-recovered",
+            "name": "recovered.txt",
+            "kind": "file",
+            "size_bytes": 12,
+            "write_etag": "\"w-rec\"",
+          ])
+        )
+      }
+      return FileProviderHttpResponse(statusCode: 404)
+    }
+
+    // 1. Simulate the exact race: extension paused with `.compatibility` on 426, then
+    //    companion app's SSE/meta check transitioned `compatibilityState` to `.ok` (or `.updateSoon`)
+    //    BEFORE the extension ran!
+    try h.controlStateStore.setPaused(true, by: .compatibility, reason: "Update required")
+    try h.controlStateStore.setCompatibility(
+      DriveCompatibilityState(
+        status: .updateSoon,
+        clientProtocolRevision: 1,
+        serverMinProtocolRevision: 1,
+        serverWarnProtocolRevision: 2,
+        recordedAt: "2026-12-24T12:00:00Z"
+      )
+    )
+
+    // Preflight automatically lifts the orphaned `.compatibility` pause (preserving `.updateSoon`),
+    // signals `signalErrorResolved(.cannotSynchronize)` + `.workingSet`, and lets the item load!
+    let itemId: String? = await withCheckedContinuation { cont in
+      _ = adapter.item(for: NSFileProviderItemIdentifier("item-recovered"), request: NSFileProviderRequest()) { item, err in
+        XCTAssertNil(err)
+        cont.resume(returning: item?.itemIdentifier.rawValue)
+      }
+    }
+    XCTAssertEqual(itemId, "item-recovered")
+    XCTAssertFalse(h.controlStateStore.isPaused())
+    XCTAssertEqual(h.controlStateStore.load()?.compatibilityState?.status, .updateSoon)
+    XCTAssertGreaterThanOrEqual(errorResolvedCount.get(), 1)
+    XCTAssertGreaterThanOrEqual(workingSetCount.get(), 1)
+
+    // 2. Manual user pause (`.app`) MUST NOT be lifted even when `compatibilityState` is `.ok`.
+    try h.controlStateStore.setPaused(true, by: .app, reason: "User paused manually")
+    try h.controlStateStore.setCompatibility(
+      DriveCompatibilityState(status: .ok, clientProtocolRevision: 1, recordedAt: "2026-12-24T12:01:00Z")
+    )
+    adapter.clearCompatibilityPauseIfResolved()
+    XCTAssertTrue(h.controlStateStore.isPaused())
+    XCTAssertEqual(h.controlStateStore.load()?.pauseState.pausedBy, .app)
+  }
+
+  func testProductionAdapterUsesDynamicCustomCATrustAndSwitchesOnChangeAndClear() throws {
+    let layout = OutpostDriveAppGroupLayout(containerURL: tempDir)
+    let customCAStore = OutpostDriveCustomCAStore(layout: layout)
+    let domain = NSFileProviderDomain(
+      identifier: NSFileProviderDomainIdentifier("com.tumbleweedlabs.outpost.drive.dynamic-ca-test"),
+      displayName: "Outpost Drive Test"
+    )
+    let config = OutpostDriveMacConfig(
+      teamID: "89YC3TME7T",
+      appBundleID: "com.tumbleweedlabs.outpost.drive.dynamic-ca-test"
+    )
+
+    // Production adapter wires `DynamicCustomCASessionFactory` into its `URLSessionFileProviderHttpClient`
+    // and `URLSessionAuthHttpClient` so CA updates take effect live without restarting `.appex`.
+    let adapter = OutpostDriveReplicatedExtensionAdapter.makeProductionAdapter(
+      domain: domain,
+      config: config,
+      layoutOverride: layout,
+      userDefaults: userDefaults
+    )
+    let fpClient = try XCTUnwrap(adapter.service.httpClient as? URLSessionFileProviderHttpClient)
+    let dynamicFactory = try XCTUnwrap(fpClient.sessionFactory as? DynamicCustomCASessionFactory)
+    let authClient = try XCTUnwrap(adapter.service.authStore.httpClient as? URLSessionAuthHttpClient)
+    XCTAssertTrue(authClient.sessionFactory is DynamicCustomCASessionFactory)
+
+    // Initially no custom CA -> system default trust configuration.
+    XCTAssertEqual(dynamicFactory.trustConfiguration, .systemDefault)
+
+    // Generate two distinct self-signed root CA PEMs via openssl.
+    let ca1PEM = try generateTestCAPEM(commonName: "OutpostDynamicCA1")
+    let ca2PEM = try generateTestCAPEM(commonName: "OutpostDynamicCA2")
+
+    // 1. Import CA1 -> running adapter's session factory reflects CA1 immediately and
+    //    `URLSessionFileProviderHttpClient` reloads its pooled session on next access!
+    _ = try customCAStore.importPEMString(ca1PEM, sourceFilename: "ca1.pem")
+    let ca1Config = try OutpostTLSTrustConfiguration(pemString: ca1PEM)
+    XCTAssertEqual(dynamicFactory.trustConfiguration, ca1Config)
+    XCTAssertEqual(fpClient.sessionFactory.trustConfiguration, ca1Config)
+    let sessionConfigAfterCA1 = fpClient.transferSessionConfiguration
+    XCTAssertNotNil(sessionConfigAfterCA1)
+
+    // 2. Replace with CA2 -> running adapter switches trust immediately to CA2.
+    _ = try customCAStore.importPEMString(ca2PEM, sourceFilename: "ca2.pem")
+    let ca2Config = try OutpostTLSTrustConfiguration(pemString: ca2PEM)
+    XCTAssertEqual(dynamicFactory.trustConfiguration, ca2Config)
+    XCTAssertNotEqual(ca1Config, ca2Config)
+    _ = fpClient.transferSessionConfiguration
+
+    // 3. Clear custom CA -> running adapter immediately reverts to `.systemDefault`.
+    try customCAStore.clear()
+    XCTAssertEqual(dynamicFactory.trustConfiguration, .systemDefault)
+    XCTAssertEqual(fpClient.sessionFactory.trustConfiguration, .systemDefault)
+    _ = fpClient.transferSessionConfiguration
+  }
+
+  private func generateTestCAPEM(commonName: String) throws -> String {
+    let keyPath = tempDir.appendingPathComponent("\(commonName).key").path
+    let certPath = tempDir.appendingPathComponent("\(commonName).pem").path
+    let proc = Process()
+    proc.executableURL = URL(fileURLWithPath: "/usr/bin/openssl")
+    proc.arguments = [
+      "req", "-x509", "-newkey", "rsa:2048", "-nodes",
+      "-keyout", keyPath, "-out", certPath,
+      "-days", "1", "-subj", "/CN=\(commonName)",
+    ]
+    proc.standardOutput = Pipe()
+    proc.standardError = Pipe()
+    try proc.run()
+    proc.waitUntilExit()
+    XCTAssertEqual(proc.terminationStatus, 0)
+    return try String(contentsOfFile: certPath, encoding: .utf8)
+  }
 }
 
 private final class LockedBox<T>: @unchecked Sendable {

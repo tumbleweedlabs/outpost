@@ -103,6 +103,9 @@ final class OutpostDriveAppDelegate: NSObject, NSApplicationDelegate {
     runtime.onSignInStateChanged = { [weak self] signInState in
       self?.activePopoverViewModel?.applySignInState(signInState)
     }
+    runtime.onPreservedDirtyBannerChanged = { [weak self] banner in
+      self?.activePopoverViewModel?.applyPreservedDirtyBanner(banner)
+    }
     runtime.onOpenUIRequested = { [weak self] tab, itemId in
       self?.statusItemController?.openPopover(selectingTab: tab, itemId: itemId)
     }

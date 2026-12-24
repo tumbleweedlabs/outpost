@@ -159,6 +159,7 @@ public final class DriveSignOutCoordinator: @unchecked Sendable {
   public let domainController: DriveDomainLifecycleController
   public let controlStateStore: ControlStateStore
   public let statusSnapshotStore: StatusSnapshotStore
+  public let diagnosticsSnapshotStore: DiagnosticsSnapshotStore
   public let availableOfflineMarksStore: AvailableOfflineMarksStore
   public let trashHoldStore: TrashHoldStore
   public let conflictResolutionIntentStore: ConflictResolutionIntentStore
@@ -187,6 +188,7 @@ public final class DriveSignOutCoordinator: @unchecked Sendable {
     domainController: DriveDomainLifecycleController,
     controlStateStore: ControlStateStore? = nil,
     statusSnapshotStore: StatusSnapshotStore? = nil,
+    diagnosticsSnapshotStore: DiagnosticsSnapshotStore? = nil,
     availableOfflineMarksStore: AvailableOfflineMarksStore? = nil,
     trashHoldStore: TrashHoldStore? = nil,
     conflictResolutionIntentStore: ConflictResolutionIntentStore? = nil,
@@ -205,6 +207,7 @@ public final class DriveSignOutCoordinator: @unchecked Sendable {
     self.domainController = domainController
     self.controlStateStore = controlStateStore ?? ControlStateStore(layout: layout)
     self.statusSnapshotStore = statusSnapshotStore ?? StatusSnapshotStore(layout: layout)
+    self.diagnosticsSnapshotStore = diagnosticsSnapshotStore ?? DiagnosticsSnapshotStore(layout: layout)
     self.availableOfflineMarksStore = availableOfflineMarksStore ?? AvailableOfflineMarksStore(layout: layout)
     self.trashHoldStore = trashHoldStore ?? TrashHoldStore(layout: layout)
     self.conflictResolutionIntentStore = conflictResolutionIntentStore ?? ConflictResolutionIntentStore(layout: layout)
@@ -725,24 +728,50 @@ public final class DriveSignOutCoordinator: @unchecked Sendable {
     }
 
     // Clear all remaining App Group state (preserving custom CA cert config).
-    if let lock = controlStateStore.load()?.lockState {
-      try? dirtyFilter.removePreservedFolder(
-        atPath: lock.preservedDirtyPath,
-        bookmarkBase64: lock.preservedDirtyBookmarkBase64
+    // Attempt EVERY cleanup step and propagate the first error so manual sign-out
+    // NEVER reports success if local Drive state failed to delete.
+    let priorLock = controlStateStore.load()?.lockState
+    var firstCleanupError: Error?
+    func runCleanup(_ step: () throws -> Void) {
+      do {
+        try step()
+      } catch {
+        if firstCleanupError == nil { firstCleanupError = error }
+      }
+    }
+
+    if let priorLock {
+      runCleanup {
+        try dirtyFilter.removePreservedFolder(
+          atPath: priorLock.preservedDirtyPath,
+          bookmarkBase64: priorLock.preservedDirtyBookmarkBase64
+        )
+      }
+    }
+    runCleanup { try dirtyFilter.clearAllStagedDirtyFolders() }
+    runCleanup {
+      try OutpostDriveDurableStoreCleaner.clearAllDurableStoresExceptCustomCA(
+        layout: layout,
+        availableOfflineMarksStore: availableOfflineMarksStore,
+        trashHoldStore: trashHoldStore,
+        conflictResolutionIntentStore: conflictResolutionIntentStore,
+        conflictHandoffStore: conflictHandoffStore,
+        fileProviderStateStore: fileProviderStateStore,
+        shareLinkHandoffStore: shareLinkHandoffStore,
+        controlStateStore: controlStateStore,
+        statusSnapshotStore: statusSnapshotStore,
+        diagnosticsSnapshotStore: diagnosticsSnapshotStore,
+        openUIRequestStore: openUIRequestStore,
+        signOutHoldStore: dirtyHoldStore
       )
     }
-    try? dirtyFilter.clearAllStagedDirtyFolders()
-    try? dirtyHoldStore.clear()
-    try? availableOfflineMarksStore.clear()
-    try? trashHoldStore.clear()
-    try? conflictResolutionIntentStore.clear()
-    try? conflictHandoffStore.clearAll()
-    try? fileProviderStateStore.clearAll()
-    try? shareLinkHandoffStore.clear()
-    try? controlStateStore.clear()
-    try? statusSnapshotStore.clear()
-    try? openUIRequestStore.clear()
-    try? FileManager.default.removeItem(at: layout.unconfirmedRevocationURL)
+    runCleanup {
+      try OutpostDriveDurableStoreCleaner.removeItemIfPresent(at: layout.unconfirmedRevocationURL)
+    }
+
+    if let firstCleanupError {
+      throw firstCleanupError
+    }
 
     return revokedOnServer
   }

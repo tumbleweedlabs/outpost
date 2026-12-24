@@ -781,6 +781,7 @@ public final class OutpostDriveReplicatedExtensionAdapter: NSObject,
   private let shareLinkService: DriveShareLinkService?
   private let temporaryDirectoryProvider: @Sendable () throws -> URL
   private let workingSetSignaler: @Sendable () -> Void
+  private let errorResolvedSignaler: @Sendable () -> Void
   private let onShareLinkHandoffEnqueued: (@Sendable (ShareLinkClipboardHandoffRecord) -> Void)?
   private let clock: @Sendable () -> Date
   private let configurationFailureError: Error?
@@ -821,6 +822,7 @@ public final class OutpostDriveReplicatedExtensionAdapter: NSObject,
       userDefaults: .standard,
       temporaryDirectoryProvider: built.temporaryDirectoryProvider,
       workingSetSignaler: built.workingSetSignaler,
+      errorResolvedSignaler: built.errorResolvedSignaler,
       xpcHandler: built.xpcHandler,
       liveXPCHandler: built.liveXPCHandler,
       revocationBridge: built.revocationBridge,
@@ -871,6 +873,7 @@ public final class OutpostDriveReplicatedExtensionAdapter: NSObject,
       userDefaults: userDefaults,
       temporaryDirectoryProvider: built.temporaryDirectoryProvider,
       workingSetSignaler: built.workingSetSignaler,
+      errorResolvedSignaler: built.errorResolvedSignaler,
       xpcHandler: built.xpcHandler,
       liveXPCHandler: built.liveXPCHandler,
       revocationBridge: built.revocationBridge,
@@ -901,6 +904,7 @@ public final class OutpostDriveReplicatedExtensionAdapter: NSObject,
     userDefaults: UserDefaults = .standard,
     temporaryDirectoryProvider: (@Sendable () throws -> URL)? = nil,
     workingSetSignaler: (@Sendable () -> Void)? = nil,
+    errorResolvedSignaler: (@Sendable () -> Void)? = nil,
     xpcHandler: (any OutpostDriveExtensionXPCProtocol)? = nil,
     onShareLinkHandoffEnqueued: (@Sendable (ShareLinkClipboardHandoffRecord) -> Void)? = nil,
     hooks: OutpostDriveAdapterHooks = .init(),
@@ -968,6 +972,7 @@ public final class OutpostDriveReplicatedExtensionAdapter: NSObject,
     self.configurationFailureError = configurationFailureError
     self.temporaryDirectoryProvider = temporaryDirectoryProvider ?? Self.defaultTemporaryDirectoryProvider(config: config)
     self.workingSetSignaler = workingSetSignaler ?? Self.defaultWorkingSetSignaler(config: config)
+    self.errorResolvedSignaler = errorResolvedSignaler ?? Self.defaultErrorResolvedSignaler(config: config)
     self.onShareLinkHandoffEnqueued = onShareLinkHandoffEnqueued
     self.xpcServiceSource = OutpostDriveExtensionServiceSource(
       config: config,
@@ -1002,6 +1007,7 @@ public final class OutpostDriveReplicatedExtensionAdapter: NSObject,
     userDefaults: UserDefaults,
     temporaryDirectoryProvider: @escaping @Sendable () throws -> URL,
     workingSetSignaler: @escaping @Sendable () -> Void,
+    errorResolvedSignaler: @escaping @Sendable () -> Void,
     xpcHandler: any OutpostDriveExtensionXPCProtocol,
     liveXPCHandler: OutpostDriveExtensionXPCHandler?,
     revocationBridge: WeakAdapterRevocationBridge?,
@@ -1048,6 +1054,7 @@ public final class OutpostDriveReplicatedExtensionAdapter: NSObject,
     self.configurationFailureError = configurationFailureError
     self.temporaryDirectoryProvider = temporaryDirectoryProvider
     self.workingSetSignaler = workingSetSignaler
+    self.errorResolvedSignaler = errorResolvedSignaler
     self.onShareLinkHandoffEnqueued = onShareLinkHandoffEnqueued
     self.xpcServiceSource = OutpostDriveExtensionServiceSource(config: config, handler: xpcHandler)
     let queue = OperationQueue()
@@ -1074,22 +1081,33 @@ public final class OutpostDriveReplicatedExtensionAdapter: NSObject,
     workQueue.cancelAllOperations()
   }
 
-  /// Lifts an automatic `.compatibility` pause once the running extension's `protocolRevision`
-  /// meets or exceeds the previously recorded `serverMinProtocolRevision`.
+  /// Lifts an automatic `.compatibility` pause once either:
+  /// 1. The running extension's `protocolRevision` meets or exceeds `serverMinProtocolRevision`, OR
+  /// 2. `compatibilityState` has already resolved out of `.appTooOld` (e.g. app SSE or `/api/v1/meta`
+  ///    reconnected first while a `.compatibility` pause was still persisted).
+  ///
+  /// Strictly preserves manual pauses (`pausedBy != .compatibility`), and signals
+  /// `NSFileProviderError(.cannotSynchronize)` resolved + `.workingSet` refresh so sync resumes automatically.
   public func clearCompatibilityPauseIfResolved() {
     guard let controlStateStore,
           let doc = controlStateStore.load(),
           doc.pauseState.isPaused,
-          doc.pauseState.pausedBy == .compatibility,
-          let compat = doc.compatibilityState,
-          compat.status == .appTooOld,
-          let minRev = compat.serverMinProtocolRevision,
-          service.protocolRevision >= minRev else {
+          doc.pauseState.pausedBy == .compatibility else {
       return
     }
     let now = OutpostISO8601.format(clock())
-    try? controlStateStore.setCompatibility(nil, now: now)
+    if let compat = doc.compatibilityState, compat.status == .appTooOld {
+      guard let minRev = compat.serverMinProtocolRevision,
+            service.protocolRevision >= minRev else {
+        return
+      }
+      try? controlStateStore.setCompatibility(nil, now: now)
+    }
     try? controlStateStore.setPaused(false, by: .compatibility, reason: nil, now: now)
+    errorResolvedSignaler()
+    if !controlStateStore.isLocked() {
+      workingSetSignaler()
+    }
   }
 
   /// Cleans up leftover `outpost-download-*` / `outpost-partial-*` temporary files from a
@@ -2638,6 +2656,7 @@ public final class OutpostDriveReplicatedExtensionAdapter: NSObject,
         userInfo: [NSLocalizedDescriptionKey: "Outpost Drive configuration error: \(configurationFailureError.localizedDescription)"]
       )
     }
+    clearCompatibilityPauseIfResolved()
     if controlStateStore?.isPaused() == true {
       let doc = controlStateStore?.load()
       let message: String
@@ -2973,6 +2992,7 @@ public final class OutpostDriveReplicatedExtensionAdapter: NSObject,
     let companionWaker: OutpostDriveCompanionWaking
     let temporaryDirectoryProvider: @Sendable () throws -> URL
     let workingSetSignaler: @Sendable () -> Void
+    let errorResolvedSignaler: @Sendable () -> Void
     let xpcHandler: any OutpostDriveExtensionXPCProtocol
     let liveXPCHandler: OutpostDriveExtensionXPCHandler?
     let revocationBridge: WeakAdapterRevocationBridge
@@ -2997,7 +3017,8 @@ public final class OutpostDriveReplicatedExtensionAdapter: NSObject,
     if let resolvedLayout {
       let caStore = OutpostDriveCustomCAStore(layout: resolvedLayout)
       do {
-        sessionFactory = try caStore.makeSessionFactory()
+        _ = try caStore.loadTrustConfiguration()
+        sessionFactory = DynamicCustomCASessionFactory(customCAStore: caStore)
       } catch {
         configurationError = error
       }
@@ -3082,6 +3103,7 @@ public final class OutpostDriveReplicatedExtensionAdapter: NSObject,
         authStore: authStore,
         customCAStore: OutpostDriveCustomCAStore(layout: resolvedLayout),
         controlStateStore: controlStateStore,
+        domainController: domainController,
         protocolRevision: service.protocolRevision,
         httpClientOverride: httpClient,
         sessionFactoryOverride: sessionFactory
@@ -3113,6 +3135,7 @@ public final class OutpostDriveReplicatedExtensionAdapter: NSObject,
       companionWaker: companionWaker ?? SystemOutpostDriveCompanionWaker(),
       temporaryDirectoryProvider: defaultTemporaryDirectoryProvider(config: config),
       workingSetSignaler: workingSetSignaler,
+      errorResolvedSignaler: defaultErrorResolvedSignaler(config: config),
       xpcHandler: resolvedXPCHandler,
       liveXPCHandler: liveXPCHandler,
       revocationBridge: revocationBridge,
@@ -3126,6 +3149,17 @@ public final class OutpostDriveReplicatedExtensionAdapter: NSObject,
     {
       let safeDomain = OutpostDriveDomainFactory.makeDomain(config: config)
       NSFileProviderManager(for: safeDomain)?.signalEnumerator(for: .workingSet) { _ in }
+    }
+  }
+
+  private static func defaultErrorResolvedSignaler(
+    config: OutpostDriveMacConfig
+  ) -> @Sendable () -> Void {
+    {
+      let safeDomain = OutpostDriveDomainFactory.makeDomain(config: config)
+      NSFileProviderManager(for: safeDomain)?.signalErrorResolved(
+        NSFileProviderError(.cannotSynchronize)
+      ) { _ in }
     }
   }
 

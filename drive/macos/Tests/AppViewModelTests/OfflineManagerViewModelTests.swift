@@ -483,6 +483,94 @@ final class OfflineManagerViewModelTests: XCTestCase {
     let domains = try await harness.domainClient.domains()
     XCTAssertEqual(domains.count, 1)
     XCTAssertEqual(domains.first?.supportsSyncingTrash, false)
+
+    // Spec #1: Cancelling sign-out restores preserved dirty files back into the live mountpoint,
+    // clears the preserved folder & pointer, and surfaces a clean user-facing banner!
+    let restoredDraftURL = harness.domainClient.mountpointURL.appendingPathComponent("Draft.txt")
+    XCTAssertEqual(try String(contentsOf: restoredDraftURL, encoding: .utf8), "unsaved draft")
+    XCTAssertNil(harness.controlStateStore.load()?.lockState.preservedDirtyPath)
+    XCTAssertEqual(vm.preservedDirtyBanner?.isPending, false)
+    XCTAssertEqual(vm.preservedDirtyBanner?.restoredCount, 1)
+  }
+
+  @MainActor
+  func testConflictPreviewLivesInAppGroupAndMetaCheckPopulatesUpdateSoonBanner() async throws {
+    let mockHTTP = MockDriveHTTPClient()
+    mockHTTP.handler = { req in
+      if req.url.path == "/api/v1/meta" {
+        let body = try JSONSerialization.data(withJSONObject: [
+          "server_version": "1.5.0",
+          "drive_protocol_revision": 2,
+          "min_drive_protocol_revision": 1,
+          "warn_drive_protocol_revision": 2,
+        ])
+        return FileProviderHttpResponse(statusCode: 200, headers: [:], body: body)
+      }
+      if req.url.path == "/api/v1/me/capabilities" {
+        let body = try JSONSerialization.data(withJSONObject: [
+          "user_id": "user-1",
+          "capabilities": ["drive"],
+          "features": ["external_lookups": false],
+        ])
+        return FileProviderHttpResponse(statusCode: 200, headers: [:], body: body)
+      }
+      return FileProviderHttpResponse(statusCode: 404, headers: [:], body: Data())
+    }
+
+    let harness = try TestRuntimeHarness.make(
+      tempDir: tempDir,
+      signedIn: true,
+      httpClientOverride: mockHTTP
+    )
+    defer { harness.runtime.stop() }
+
+    // 1. Spec #2: Conflict preview copy is written inside App Group `conflict-previews/` (NOT tmp).
+    let stagedLocal = tempDir.appendingPathComponent("staged-local.txt")
+    try Data("local conflict copy".utf8).write(to: stagedLocal)
+    _ = try harness.runtime.conflictHandoffStore.writeConflict(
+      FileProviderConflictWriteInput(
+        conflictId: "conf-appgroup",
+        instanceUrl: "https://outpost.example.com",
+        userId: "user-1",
+        conflictKind: .versionConflict,
+        mutationKind: .fileEdit,
+        itemId: "item-1",
+        itemKind: .file,
+        itemName: "notes.txt",
+        itemPath: "notes.txt",
+        parentId: nil,
+        mimeType: "text/plain",
+        idempotencyKey: "idk-appgroup",
+        createdAt: "2026-12-24T12:00:00Z",
+        localSourceURL: stagedLocal,
+        localModifiedAt: "2026-12-24T12:00:00Z",
+        localDeviceName: "Mac",
+        serverSourceURL: nil,
+        serverWriteEtag: "\"etag-1\"",
+        serverModifiedAt: nil,
+        serverLastModifiedDeviceName: nil,
+        serverLastModifiedSource: nil
+      )
+    )
+
+    let vm = OfflineManagerViewModel(runtime: harness.runtime)
+    await vm.refreshAll()
+    guard case .syncConflict(let summary) = vm.conflicts.first else {
+      return XCTFail("Expected staged syncConflict")
+    }
+    vm.openConflictVersion(summary, version: .local)
+    let openedURL = try XCTUnwrap(harness.workspace.openedFileURLs.last)
+    XCTAssertTrue(
+      openedURL.path.hasPrefix(harness.layout.conflictPreviewsDirectoryURL.path),
+      "Conflict preview copy must live inside App Group conflict-previews/ so closed-app .appex wipe deletes it (got \(openedURL.path))"
+    )
+
+    // 2. Spec #3: `refreshCapabilitiesAndPassiveUpdateCheck()` evaluates `GET /api/v1/meta`
+    //    `warn_drive_protocol_revision` and surfaces `.updateSoon` in `OfflineManagerViewModel`.
+    await harness.runtime.refreshCapabilitiesAndPassiveUpdateCheck()
+    await vm.refreshStatusAndCache()
+    XCTAssertEqual(vm.compatibilityState?.status, .updateSoon)
+    XCTAssertEqual(vm.compatibilityState?.serverWarnProtocolRevision, 2)
   }
 
   @MainActor

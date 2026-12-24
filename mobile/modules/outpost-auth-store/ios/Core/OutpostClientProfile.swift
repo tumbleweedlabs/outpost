@@ -8,6 +8,9 @@ public enum OutpostClientProfile: String, Codable, Equatable, Sendable {
   case mobile
   case drive
 
+  /// Current whole-number Outpost Drive protocol revision advertised in `X-Outpost-Drive-Protocol`.
+  public static let driveProtocolRevision: Int = RefreshOptions.defaultProtocolRevision
+
   public var clientId: String {
     switch self {
     case .mobile: return "outpost-mobile"

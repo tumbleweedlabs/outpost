@@ -410,13 +410,17 @@ public final class URLSessionFileProviderHttpClient: FileProviderHttpClient, @un
   public let transferMode: FileProviderTransferMode
   public let sessionFactory: OutpostURLSessionFactoring
 
-  private let apiSession: URLSession
-  private let apiTrustDelegate: OutpostTLSTrustSessionDelegate
-  private let transferSession: URLSession
-  private let transferDelegate: StreamingTransferSessionDelegate
+  private let apiSessionOptions: OutpostURLSessionOptions
+  private let transferSessionOptions: OutpostURLSessionOptions
+  private let sessionLock = NSLock()
+  private var cachedTrustConfiguration: OutpostTLSTrustConfiguration
+  private var apiSession: URLSession
+  private var apiTrustDelegate: OutpostTLSTrustSessionDelegate
+  private var transferSession: URLSession
+  private var transferDelegate: StreamingTransferSessionDelegate
 
   public var transferSessionConfiguration: URLSessionConfiguration {
-    transferSession.configuration
+    activeTransferSession().0.configuration
   }
 
   public static func makeEphemeralConfiguration(
@@ -440,22 +444,10 @@ public final class URLSessionFileProviderHttpClient: FileProviderHttpClient, @un
   ) {
     self.transferMode = mode
     self.sessionFactory = sessionFactory
-    let apiTrustDelegate = sessionFactory.makeTrustDelegate()
-    self.apiTrustDelegate = apiTrustDelegate
-    self.apiSession = sessionFactory.makeSession(
-      options: OutpostURLSessionOptions(
-        timeoutIntervalForRequest: requestTimeoutSeconds,
-        timeoutIntervalForResource: max(requestTimeoutSeconds, 60.0)
-      ),
-      delegate: apiTrustDelegate,
-      delegateQueue: nil
+    let apiOptions = OutpostURLSessionOptions(
+      timeoutIntervalForRequest: requestTimeoutSeconds,
+      timeoutIntervalForResource: max(requestTimeoutSeconds, 60.0)
     )
-
-    let transferDelegate = StreamingTransferSessionDelegate(
-      trustDelegate: sessionFactory.makeTrustDelegate()
-    )
-    self.transferDelegate = transferDelegate
-
     let transferOptions: OutpostURLSessionOptions
     switch mode {
     case .mobile:
@@ -469,7 +461,23 @@ public final class URLSessionFileProviderHttpClient: FileProviderHttpClient, @un
         timeoutIntervalForResource: nil
       )
     }
+    self.apiSessionOptions = apiOptions
+    self.transferSessionOptions = transferOptions
 
+    let initialTrust = sessionFactory.trustConfiguration
+    self.cachedTrustConfiguration = initialTrust
+    let apiTrustDelegate = OutpostTLSTrustSessionDelegate(trustConfiguration: initialTrust)
+    self.apiTrustDelegate = apiTrustDelegate
+    self.apiSession = sessionFactory.makeSession(
+      options: apiOptions,
+      delegate: apiTrustDelegate,
+      delegateQueue: nil
+    )
+
+    let transferDelegate = StreamingTransferSessionDelegate(
+      trustDelegate: OutpostTLSTrustSessionDelegate(trustConfiguration: initialTrust)
+    )
+    self.transferDelegate = transferDelegate
     self.transferSession = sessionFactory.makeSession(
       options: transferOptions,
       delegate: transferDelegate,
@@ -478,8 +486,59 @@ public final class URLSessionFileProviderHttpClient: FileProviderHttpClient, @un
   }
 
   deinit {
-    apiSession.finishTasksAndInvalidate()
-    transferSession.finishTasksAndInvalidate()
+    sessionLock.lock()
+    let currentAPI = apiSession
+    let currentTransfer = transferSession
+    sessionLock.unlock()
+    currentAPI.finishTasksAndInvalidate()
+    currentTransfer.finishTasksAndInvalidate()
+  }
+
+  private func reloadSessionsIfTrustChanged() {
+    let latestTrust = sessionFactory.trustConfiguration
+    var staleAPI: URLSession?
+    var staleTransfer: URLSession?
+    sessionLock.lock()
+    if cachedTrustConfiguration != latestTrust {
+      staleAPI = apiSession
+      staleTransfer = transferSession
+      let nextAPIDelegate = OutpostTLSTrustSessionDelegate(trustConfiguration: latestTrust)
+      let nextAPISession = sessionFactory.makeSession(
+        options: apiSessionOptions,
+        delegate: nextAPIDelegate,
+        delegateQueue: nil
+      )
+      let nextTransferDelegate = StreamingTransferSessionDelegate(
+        trustDelegate: OutpostTLSTrustSessionDelegate(trustConfiguration: latestTrust)
+      )
+      let nextTransferSession = sessionFactory.makeSession(
+        options: transferSessionOptions,
+        delegate: nextTransferDelegate,
+        delegateQueue: nil
+      )
+      self.cachedTrustConfiguration = latestTrust
+      self.apiTrustDelegate = nextAPIDelegate
+      self.apiSession = nextAPISession
+      self.transferDelegate = nextTransferDelegate
+      self.transferSession = nextTransferSession
+    }
+    sessionLock.unlock()
+    staleAPI?.finishTasksAndInvalidate()
+    staleTransfer?.finishTasksAndInvalidate()
+  }
+
+  private func activeAPISession() -> (URLSession, OutpostTLSTrustSessionDelegate) {
+    reloadSessionsIfTrustChanged()
+    sessionLock.lock()
+    defer { sessionLock.unlock() }
+    return (apiSession, apiTrustDelegate)
+  }
+
+  private func activeTransferSession() -> (URLSession, StreamingTransferSessionDelegate) {
+    reloadSessionsIfTrustChanged()
+    sessionLock.lock()
+    defer { sessionLock.unlock() }
+    return (transferSession, transferDelegate)
   }
 
   public func send(_ request: FileProviderHttpRequest) throws -> FileProviderHttpResponse {
@@ -488,10 +547,11 @@ public final class URLSessionFileProviderHttpClient: FileProviderHttpClient, @un
     let box = SyncResultBox<FileProviderHttpResponse>()
     let host = request.url.host ?? ""
     let port = request.url.port ?? (request.url.scheme?.lowercased() == "https" ? 443 : 80)
-    let task = apiSession.dataTask(with: urlRequest) { [apiTrustDelegate] data, response, error in
+    let (activeSession, activeTrustDelegate) = activeAPISession()
+    let task = activeSession.dataTask(with: urlRequest) { data, response, error in
       if let error {
         if let urlError = error as? URLError, urlError.code == .cancelled,
-           let tlsFailure = apiTrustDelegate.consumeTrustFailure(forHost: host, port: port) {
+           let tlsFailure = activeTrustDelegate.consumeTrustFailure(forHost: host, port: port) {
           box.result = .failure(tlsFailure)
         } else {
           box.result = .failure(error)
@@ -532,8 +592,9 @@ public final class URLSessionFileProviderHttpClient: FileProviderHttpClient, @un
 
     let urlRequest = Self.buildURLRequest(request, includeBody: false)
     let state = StreamingTransferTaskState(kind: .download(destinationURL: destinationURL), progress: progress)
-    let task = transferSession.downloadTask(with: urlRequest)
-    transferDelegate.register(state, for: task)
+    let (activeSession, activeDelegate) = activeTransferSession()
+    let task = activeSession.downloadTask(with: urlRequest)
+    activeDelegate.register(state, for: task)
 
     let previousCancelHandler = progress?.cancellationHandler
     if let progress {
@@ -578,8 +639,9 @@ public final class URLSessionFileProviderHttpClient: FileProviderHttpClient, @un
 
     let urlRequest = Self.buildURLRequest(request, includeBody: false)
     let state = StreamingTransferTaskState(kind: .upload, progress: progress)
-    let task = transferSession.uploadTask(with: urlRequest, fromFile: fileURL)
-    transferDelegate.register(state, for: task)
+    let (activeSession, activeDelegate) = activeTransferSession()
+    let task = activeSession.uploadTask(with: urlRequest, fromFile: fileURL)
+    activeDelegate.register(state, for: task)
 
     let previousCancelHandler = progress?.cancellationHandler
     if let progress {

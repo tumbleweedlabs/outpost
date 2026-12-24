@@ -74,6 +74,7 @@ public final class OfflineManagerViewModel {
   public var cacheSnapshot: DriveCacheStatusSnapshot?
   public var availableOfflineMarks: [AvailableOfflineMark] = []
   public var offlineError: String?
+  public var preservedDirtyBanner: PreservedDirtyRestoreBanner?
 
   // Conflicts & Trash-impact holds
   public var conflicts: [DriveUnifiedConflictItem] = []
@@ -125,6 +126,7 @@ public final class OfflineManagerViewModel {
     self.highlightedItemId = highlightedItemId
     self.statusSnapshot = runtime.latestStatusSnapshot ?? runtime.statusSnapshotStore.load()
     self.cacheSnapshot = runtime.latestCacheSnapshot
+    self.preservedDirtyBanner = runtime.latestPreservedDirtyBanner
     self.preferences = runtime.preferencesStore.load()
     self.launchAtLoginStatus = runtime.launchAtLoginStatus
     self.launchAtLoginError = runtime.launchAtLoginError
@@ -251,6 +253,32 @@ public final class OfflineManagerViewModel {
 
   public func applyUpdateStatus(_ status: DriveUpdateStatus) {
     updateStatus = status
+  }
+
+  public func applyPreservedDirtyBanner(_ banner: PreservedDirtyRestoreBanner?) {
+    preservedDirtyBanner = banner
+  }
+
+  public func retryRestorePreservedDirtyFiles() async {
+    await runBusy("restore_preserved_dirty") {
+      let banner = await self.runtime.attemptRestorePreservedDirtyFiles()
+      self.preservedDirtyBanner = banner
+      if let banner {
+        self.setNotice(banner.isPending ? .warn : .ok, banner.message)
+      }
+      await self.refreshStatusAndCache()
+    }
+  }
+
+  public func dismissPreservedDirtyBanner() {
+    runtime.dismissPreservedDirtyBanner()
+    preservedDirtyBanner = nil
+  }
+
+  public func revealPreservedDirtyFolder() {
+    guard let path = preservedDirtyBanner?.preservedPath, !path.isEmpty else { return }
+    let url = URL(fileURLWithPath: path, isDirectory: true)
+    _ = runtime.workspaceOpener.openInFinder(url: url)
   }
 
   public func applySignInState(_ state: DriveBrowserSignInState) {
@@ -533,8 +561,13 @@ public final class OfflineManagerViewModel {
 
   private func makeReadOnlyPreviewCopy(of sourceURL: URL, prefix: String) -> URL? {
     let fm = FileManager.default
-    let previewDir = fm.temporaryDirectory.appendingPathComponent("outpost-drive-conflict-previews", isDirectory: true)
+    let previewDir = runtime.layout.conflictPreviewsDirectoryURL
     try? fm.createDirectory(at: previewDir, withIntermediateDirectories: true)
+    var mutableDir = previewDir
+    var dirValues = URLResourceValues()
+    dirValues.isExcludedFromBackup = true
+    try? mutableDir.setResourceValues(dirValues)
+
     let safePrefix = prefix.replacingOccurrences(of: "/", with: "-")
     let destURL = previewDir.appendingPathComponent("\(safePrefix)-\(sourceURL.lastPathComponent)", isDirectory: false)
     if fm.fileExists(atPath: destURL.path) {
@@ -543,6 +576,10 @@ public final class OfflineManagerViewModel {
     }
     do {
       try fm.copyItem(at: sourceURL, to: destURL)
+      var mutableDest = destURL
+      var fileValues = URLResourceValues()
+      fileValues.isExcludedFromBackup = true
+      try? mutableDest.setResourceValues(fileValues)
       try fm.setAttributes([.posixPermissions: 0o444], ofItemAtPath: destURL.path)
       return destURL
     } catch {
@@ -1180,7 +1217,15 @@ public final class OfflineManagerViewModel {
       do {
         try await self.runtime.signOutCoordinator.cancelDirtyHoldAndReconnect()
         self.signOutFlowState = .idle
-        self.setNotice(.info, "Sign out cancelled; Outpost Drive reconnected.")
+        let banner = await self.runtime.attemptRestorePreservedDirtyFiles()
+        self.preservedDirtyBanner = banner
+        if let banner, !banner.isPending, banner.restoredCount > 0 {
+          self.setNotice(.ok, "Sign out cancelled; \(banner.message)")
+        } else if let banner, banner.isPending {
+          self.setNotice(.warn, "Sign out cancelled; \(banner.message)")
+        } else {
+          self.setNotice(.info, "Sign out cancelled; Outpost Drive reconnected.")
+        }
         await self.refreshAll()
       } catch {
         self.signOutError = error.localizedDescription

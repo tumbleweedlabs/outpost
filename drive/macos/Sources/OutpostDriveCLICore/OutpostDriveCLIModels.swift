@@ -463,6 +463,7 @@ public struct CLILoginJSON: Codable, Equatable, Sendable {
   public let mountpoint: String?
   public let unlockedPreviousAccount: Bool
   public let preservedDirtyPath: String?
+  public let restoredFiles: [String]?
 
   public enum CodingKeys: String, CodingKey {
     case signedIn = "signed_in"
@@ -473,6 +474,7 @@ public struct CLILoginJSON: Codable, Equatable, Sendable {
     case mountpoint
     case unlockedPreviousAccount = "unlocked_previous_account"
     case preservedDirtyPath = "preserved_dirty_path"
+    case restoredFiles = "restored_files"
   }
 
   public init(
@@ -483,7 +485,8 @@ public struct CLILoginJSON: Codable, Equatable, Sendable {
     scope: String,
     mountpoint: String?,
     unlockedPreviousAccount: Bool,
-    preservedDirtyPath: String?
+    preservedDirtyPath: String?,
+    restoredFiles: [String]? = nil
   ) {
     self.signedIn = signedIn
     self.instanceUrl = instanceUrl
@@ -493,6 +496,7 @@ public struct CLILoginJSON: Codable, Equatable, Sendable {
     self.mountpoint = mountpoint
     self.unlockedPreviousAccount = unlockedPreviousAccount
     self.preservedDirtyPath = preservedDirtyPath
+    self.restoredFiles = restoredFiles
   }
 }
 

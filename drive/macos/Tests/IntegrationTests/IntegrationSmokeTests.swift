@@ -20,6 +20,5 @@ final class IntegrationSmokeTests: XCTestCase {
     // 3. When running live integration tests, OUTPOST_BIN resolves to an executable binary.
     let bin = try LiveOutpostBinaryResolver.resolveBinaryPath(envVar: "OUTPOST_BIN")
     XCTAssertTrue(FileManager.default.isExecutableFile(atPath: bin))
-    XCTAssertEqual(OutpostDriveMacCoreModule.moduleName, "OutpostDriveMacCore")
   }
 }

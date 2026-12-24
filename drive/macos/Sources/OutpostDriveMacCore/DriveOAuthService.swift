@@ -934,14 +934,25 @@ public final class DriveOAuthService: @unchecked Sendable {
         updatedAt: OutpostISO8601.format(clock())
       )
     )
-    try? controlStateStore.setCompatibility(
-      DriveCompatibilityState(
-        status: .ok,
-        clientProtocolRevision: pending.options.protocolRevision,
-        recordedAt: OutpostISO8601.format(clock())
-      ),
-      now: OutpostISO8601.format(clock())
+    let metaChecker = DriveServerMetaChecker(
+      customCAStore: customCAStore,
+      controlStateStore: controlStateStore,
+      protocolRevision: pending.options.protocolRevision,
+      sessionFactoryOverride: sessionFactoryOverride,
+      clock: clock
     )
+    if await metaChecker.checkCompatibility(instanceUrl: pending.normalizedInstanceURL) == nil {
+      let now = OutpostISO8601.format(clock())
+      _ = try? controlStateStore.resolveCompatibilityIfNeeded(
+        nextCompatibility: DriveCompatibilityState(
+          status: .ok,
+          clientProtocolRevision: pending.options.protocolRevision,
+          recordedAt: now
+        ),
+        protocolRevision: pending.options.protocolRevision,
+        now: now
+      )
+    }
 
     return DriveOAuthLoginResult(
       account: account,

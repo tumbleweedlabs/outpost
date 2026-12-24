@@ -77,6 +77,14 @@ public struct OutpostDriveAppGroupLayout: Equatable, Sendable {
     rootDirectoryURL.appendingPathComponent("preserved-dirty", isDirectory: true)
   }
 
+  public var conflictPreviewsDirectoryURL: URL {
+    rootDirectoryURL.appendingPathComponent("conflict-previews", isDirectory: true)
+  }
+
+  public var syncAnchorSnapshotsURL: URL {
+    rootDirectoryURL.appendingPathComponent("sync-anchor-snapshots.json", isDirectory: false)
+  }
+
   public var signOutDirtyHoldURL: URL {
     rootDirectoryURL.appendingPathComponent("sign-out-dirty-hold.json", isDirectory: false)
   }

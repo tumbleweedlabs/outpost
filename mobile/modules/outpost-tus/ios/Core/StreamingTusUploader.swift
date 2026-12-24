@@ -687,8 +687,11 @@ public final class StreamingTusUploader: @unchecked Sendable {
 
   private let tokenProvider: StreamingTusTokenProvider
   private let sessionFactory: OutpostURLSessionFactoring
-  private let sessionDelegate: TusURLSessionDelegate
-  private let session: URLSession
+  private let idleTimeoutSeconds: TimeInterval
+  private let sessionLock = NSLock()
+  private var cachedTrustConfiguration: OutpostTLSTrustConfiguration
+  private var sessionDelegate: TusURLSessionDelegate
+  private var session: URLSession
 
   public init(
     tokenProvider: StreamingTusTokenProvider,
@@ -697,7 +700,12 @@ public final class StreamingTusUploader: @unchecked Sendable {
   ) {
     self.tokenProvider = tokenProvider
     self.sessionFactory = sessionFactory
-    let delegate = TusURLSessionDelegate(trustDelegate: sessionFactory.makeTrustDelegate())
+    self.idleTimeoutSeconds = idleTimeoutSeconds
+    let initialTrust = sessionFactory.trustConfiguration
+    self.cachedTrustConfiguration = initialTrust
+    let delegate = TusURLSessionDelegate(
+      trustDelegate: OutpostTLSTrustSessionDelegate(trustConfiguration: initialTrust)
+    )
     self.sessionDelegate = delegate
     self.session = sessionFactory.makeSession(
       options: OutpostURLSessionOptions(
@@ -710,7 +718,40 @@ public final class StreamingTusUploader: @unchecked Sendable {
   }
 
   deinit {
-    session.finishTasksAndInvalidate()
+    sessionLock.lock()
+    let current = session
+    sessionLock.unlock()
+    current.finishTasksAndInvalidate()
+  }
+
+  private func activeSessionAndDelegate() -> (URLSession, TusURLSessionDelegate) {
+    let latestTrust = sessionFactory.trustConfiguration
+    var staleSession: URLSession?
+    let pair: (URLSession, TusURLSessionDelegate) = {
+      sessionLock.lock()
+      defer { sessionLock.unlock() }
+      if cachedTrustConfiguration == latestTrust {
+        return (session, sessionDelegate)
+      }
+      staleSession = session
+      let nextDelegate = TusURLSessionDelegate(
+        trustDelegate: OutpostTLSTrustSessionDelegate(trustConfiguration: latestTrust)
+      )
+      let nextSession = sessionFactory.makeSession(
+        options: OutpostURLSessionOptions(
+          timeoutIntervalForRequest: idleTimeoutSeconds,
+          timeoutIntervalForResource: nil
+        ),
+        delegate: nextDelegate,
+        delegateQueue: nil
+      )
+      self.cachedTrustConfiguration = latestTrust
+      self.sessionDelegate = nextDelegate
+      self.session = nextSession
+      return (nextSession, nextDelegate)
+    }()
+    staleSession?.finishTasksAndInvalidate()
+    return pair
   }
 
   /// Uploads a file from disk via `tus` v1.0.
@@ -1290,13 +1331,14 @@ public final class StreamingTusUploader: @unchecked Sendable {
       streamSpec: streamSpec
     )
 
+    let (activeSession, activeDelegate) = activeSessionAndDelegate()
     let task: URLSessionTask
     if streamSpec != nil {
-      task = session.uploadTask(withStreamedRequest: urlRequest)
+      task = activeSession.uploadTask(withStreamedRequest: urlRequest)
     } else {
-      task = session.dataTask(with: urlRequest)
+      task = activeSession.dataTask(with: urlRequest)
     }
-    sessionDelegate.register(taskContext, for: task)
+    activeDelegate.register(taskContext, for: task)
 
     let previousCancelHandler = progress?.cancellationHandler
     if let progress {

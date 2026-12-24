@@ -138,3 +138,50 @@ public final class OutpostDriveCustomCAStore: Sendable {
     try storage.clear()
   }
 }
+
+/// Delegates every session creation and trust-configuration read to the latest
+/// `OutpostDriveCustomCAStore` trust anchors so importing, changing, or clearing
+/// a custom PEM CA certificate takes effect immediately across `.app`, `.appex`,
+/// and CLI without restarting any process.
+public final class DynamicCustomCASessionFactory: OutpostURLSessionFactoring, @unchecked Sendable {
+  public let customCAStore: OutpostDriveCustomCAStore
+  private let protocolClasses: [AnyClass]?
+
+  public init(
+    customCAStore: OutpostDriveCustomCAStore,
+    protocolClasses: [AnyClass]? = nil
+  ) {
+    self.customCAStore = customCAStore
+    self.protocolClasses = protocolClasses
+  }
+
+  public var trustConfiguration: OutpostTLSTrustConfiguration {
+    (try? customCAStore.loadTrustConfiguration()) ?? .systemDefault
+  }
+
+  public func makeConfiguration(options: OutpostURLSessionOptions) -> URLSessionConfiguration {
+    resolveFactory().makeConfiguration(options: options)
+  }
+
+  public func makeTrustDelegate() -> OutpostTLSTrustSessionDelegate {
+    resolveFactory().makeTrustDelegate()
+  }
+
+  public func makeSession(
+    options: OutpostURLSessionOptions,
+    delegate: URLSessionDelegate?,
+    delegateQueue: OperationQueue?
+  ) -> URLSession {
+    resolveFactory().makeSession(options: options, delegate: delegate, delegateQueue: delegateQueue)
+  }
+
+  private func resolveFactory() -> OutpostURLSessionFactory {
+    if let loaded = try? customCAStore.makeSessionFactory(protocolClasses: protocolClasses) {
+      return loaded
+    }
+    return OutpostURLSessionFactory(
+      trustConfiguration: .systemDefault,
+      protocolClasses: protocolClasses
+    )
+  }
+}

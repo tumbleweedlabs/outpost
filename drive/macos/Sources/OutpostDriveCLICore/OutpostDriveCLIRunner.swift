@@ -1117,9 +1117,32 @@ public enum OutpostDriveCLIRunner {
     }
 
     let mountpoint = (try? await services.domainController.mountpointURL())?.path
+    let recon = reconBox.get()
+
+    var restoredFiles: [String] = []
+    var remainingPreservedPath = services.controlStateStore.load()?.lockState.preservedDirtyPath
+      ?? recon?.preservedDirtyPath
+    var restoreWarning: String?
+
+    if let preservedPath = remainingPreservedPath, !preservedPath.isEmpty {
+      if let mp = mountpoint {
+        var isDir: ObjCBool = false
+        if FileManager.default.fileExists(atPath: mp, isDirectory: &isDir), isDir.boolValue {
+          do {
+            let restoreResult = try await services.revocationCoordinator.restorePreservedDirtyFiles(
+              intoMountpoint: URL(fileURLWithPath: mp, isDirectory: true)
+            )
+            restoredFiles = restoreResult.restoredRelativePaths
+            remainingPreservedPath = restoreResult.remainingPreservedPath
+          } catch {
+            restoreWarning = error.localizedDescription
+          }
+        }
+      }
+    }
+
     _ = await services.controlPlane.status()
 
-    let recon = reconBox.get()
     let payload = CLILoginJSON(
       signedIn: true,
       instanceUrl: loginResult.account.instanceUrl,
@@ -1128,7 +1151,8 @@ public enum OutpostDriveCLIRunner {
       scope: loginResult.scope,
       mountpoint: mountpoint,
       unlockedPreviousAccount: recon?.unlockedSameUser ?? false,
-      preservedDirtyPath: recon?.preservedDirtyPath
+      preservedDirtyPath: remainingPreservedPath,
+      restoredFiles: restoredFiles.isEmpty ? nil : restoredFiles
     )
 
     if json {
@@ -1145,8 +1169,18 @@ public enum OutpostDriveCLIRunner {
     if payload.unlockedPreviousAccount {
       services.io.writeStdout("  Unlocked previous account state (Available Offline marks preserved).\n")
     }
-    if let preservedPath = payload.preservedDirtyPath, !preservedPath.isEmpty {
-      services.io.writeStdout("  Preserved unsaved edits: \(preservedPath)\n")
+    if !restoredFiles.isEmpty {
+      let noun = restoredFiles.count == 1 ? "file" : "files"
+      services.io.writeStdout("  Restored \(restoredFiles.count) unsaved \(noun) to Outpost Drive:\n")
+      for path in restoredFiles {
+        services.io.writeStdout("    - \(path)\n")
+      }
+    } else if let preservedPath = payload.preservedDirtyPath, !preservedPath.isEmpty {
+      if let restoreWarning {
+        services.io.writeStderr("outpost-drive: warning: could not restore unsaved edits automatically (\(restoreWarning)); preserved at \(preservedPath)\n")
+      } else {
+        services.io.writeStdout("  Preserved unsaved edits (pending mount): \(preservedPath)\n")
+      }
     }
   }
 
@@ -1340,13 +1374,14 @@ public enum OutpostDriveCLIRunner {
       let holdForbidden = forbiddenExportPaths + [hold.stagedDirectoryPath].compactMap { $0 }
       let holdSummary = formatDirtyHoldSummary(hold)
       guard !json && services.io.isStdinTTY else {
-        // Re-register domain cleanly while preserving staged dirty files in ControlStateStore
+        // Re-register domain cleanly while restoring or preserving staged dirty files
         // so non-interactive callers are never left with a detached drive and no undo path!
         do {
           try await services.signOutCoordinator.cancelDirtyHoldAndReconnect()
+          let restoreNote = await attemptCLIRestoreAfterReconnect(services: services)
           throw OutpostDriveCLIError.blockedByGuard(
             code: "dirty_files_held",
-            message: "Cannot sign out: \(holdSummary) discovered during detach (drive reconnected with unsaved files preserved); re-run with --export-unsaved [DIR] or --discard."
+            message: "Cannot sign out: \(holdSummary) discovered during detach (drive reconnected; \(restoreNote)); re-run with --export-unsaved [DIR] or --discard."
           )
         } catch let cliErr as OutpostDriveCLIError {
           throw cliErr
@@ -1365,9 +1400,10 @@ public enum OutpostDriveCLIRunner {
       ) {
       case .waitToSync:
         try await services.signOutCoordinator.cancelDirtyHoldAndReconnect()
+        let restoreNote = await attemptCLIRestoreAfterReconnect(services: services)
         throw OutpostDriveCLIError.blockedByGuard(
           code: "unsaved_changes",
-          message: "Sign-out cancelled; reconnected Outpost Drive."
+          message: "Sign-out cancelled; reconnected Outpost Drive (\(restoreNote))."
         )
       case .exportAndSignOut:
         let safeDefaultDir = try OutpostDriveCLIFormatting.validateExportDirectory(
@@ -1415,6 +1451,34 @@ public enum OutpostDriveCLIRunner {
   }
 
   // MARK: - Formatting & Prompt Helpers
+
+  private static func attemptCLIRestoreAfterReconnect(
+    services: OutpostDriveCLIServices
+  ) async -> String {
+    let preservedPath = services.controlStateStore.load()?.lockState.preservedDirtyPath
+    guard let preservedPath, !preservedPath.isEmpty else {
+      return "no preserved unsaved files pending"
+    }
+    if let mpURL = try? await services.domainController.mountpointURL() {
+      var isDir: ObjCBool = false
+      if FileManager.default.fileExists(atPath: mpURL.path, isDirectory: &isDir), isDir.boolValue {
+        do {
+          let result = try await services.revocationCoordinator.restorePreservedDirtyFiles(
+            intoMountpoint: mpURL
+          )
+          if result.didRestoreFiles {
+            let noun = result.restoredCount == 1 ? "file" : "files"
+            let listing = result.restoredRelativePaths.joined(separator: ", ")
+            return "restored \(result.restoredCount) unsaved \(noun): \(listing)"
+          }
+          return "preserved folder was empty and cleared"
+        } catch {
+          return "unsaved files preserved at \(preservedPath) (restore deferred: \(error.localizedDescription))"
+        }
+      }
+    }
+    return "unsaved files preserved at \(preservedPath) (pending mount)"
+  }
 
   private static func formatPreflightSummary(_ preflight: DriveSignOutPreflight) -> String {
     let pendingCount = max(preflight.queuedMutationsCount, preflight.enumeratorPendingHintCount) +

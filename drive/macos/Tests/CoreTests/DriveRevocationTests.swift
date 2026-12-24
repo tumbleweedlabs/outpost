@@ -534,6 +534,221 @@ final class DriveRevocationTests: XCTestCase {
     XCTAssertEqual(domainStatus?.isDisconnected, false)
   }
 
+  func testSecondLockMergesIntoUniqueBatchAndRestoreCopiesFilesWithNonClobberingNames() async throws {
+    let layout = OutpostDriveAppGroupLayout(containerURL: tempDir)
+    let credStorage = InMemoryCredentialStorage()
+    let domainClient = MockFileProviderDomainManagerClient()
+    let domainController = DriveDomainLifecycleController(config: OutpostDriveMacConfig(), client: domainClient)
+
+    let instanceUrl = "https://outpost.example.com"
+    let alice = OutpostDriveAccountKey(instanceUrl: instanceUrl, userId: "usr-alice")
+    let authStore = makeSignedInAuthStore(layout: layout, credStorage: credStorage, instanceUrl: instanceUrl, userId: "usr-alice")
+
+    let fixedDate = OutpostISO8601.parse("2026-12-24T12:00:00Z")!
+    let coordinator = DriveRevocationCoordinator(
+      layout: layout,
+      authStore: authStore,
+      domainController: domainController,
+      clock: { fixedDate }
+    )
+
+    // First lock stages `shared.txt` (v1) and `only-first.md`.
+    let lock1Dir = tempDir.appendingPathComponent("Lock1Dirty", isDirectory: true)
+    try FileManager.default.createDirectory(at: lock1Dir, withIntermediateDirectories: true)
+    try Data("version 1".utf8).write(to: lock1Dir.appendingPathComponent("shared.txt"))
+    try Data("first only".utf8).write(to: lock1Dir.appendingPathComponent("only-first.md"))
+    domainClient.removeReturnURL = lock1Dir
+
+    let lock1 = await coordinator.executeConfirmedTeardown(action: .lock, reason: "password_changed", account: alice)
+    guard case .locked(_, _, let lock1Path, 2) = lock1, let firstStagedPath = lock1Path else {
+      return XCTFail("Expected first lock to stage 2 files, got \(lock1)")
+    }
+
+    // Second lock BEFORE restore stages `shared.txt` (v2) and `nested/only-second.md`.
+    let lock2Dir = tempDir.appendingPathComponent("Lock2Dirty", isDirectory: true)
+    try FileManager.default.createDirectory(
+      at: lock2Dir.appendingPathComponent("nested", isDirectory: true),
+      withIntermediateDirectories: true
+    )
+    try Data("version 2".utf8).write(to: lock2Dir.appendingPathComponent("shared.txt"))
+    try Data("second only".utf8).write(to: lock2Dir.appendingPathComponent("nested/only-second.md"))
+    domainClient.removeReturnURL = lock2Dir
+
+    let lock2 = await coordinator.executeConfirmedTeardown(action: .lock, reason: "session_revoked", account: alice)
+    guard case .locked(_, _, let lock2Path, let mergedCount) = lock2, let secondStagedPath = lock2Path else {
+      return XCTFail("Expected second lock to merge preserved files, got \(lock2)")
+    }
+    XCTAssertEqual(mergedCount, 4, "All 4 unsent files (v2 + unique batch v1 + both non-colliding files) must be preserved")
+    XCTAssertNotEqual(firstStagedPath, secondStagedPath)
+    XCTAssertFalse(
+      FileManager.default.fileExists(atPath: firstStagedPath),
+      "Earlier staged folder must be cleaned up after verified merge so no folder is orphaned"
+    )
+
+    // Unlock same user -> pointer remains persisted until restored.
+    let recon = try await coordinator.reconcileAccountOnSignIn(alice)
+    XCTAssertTrue(recon.unlockedSameUser)
+    XCTAssertEqual(recon.preservedDirtyPath, secondStagedPath)
+
+    // Calling restore before mountpoint exists throws and leaves preserved files & pointer untouched!
+    let missingMount = tempDir.appendingPathComponent("NotMountedYet", isDirectory: true)
+    do {
+      _ = try await coordinator.restorePreservedDirtyFiles(intoMountpoint: missingMount)
+      XCTFail("Expected mountpointUnavailable error")
+    } catch let err as PreservedDirtyRestoreError {
+      XCTAssertEqual(err, .mountpointUnavailable(path: missingMount.path))
+    }
+    XCTAssertEqual(ControlStateStore(layout: layout).load()?.lockState.preservedDirtyPath, secondStagedPath)
+    XCTAssertTrue(FileManager.default.fileExists(atPath: secondStagedPath))
+
+    // Now prepare live mountpoint with a colliding `shared.txt` already present.
+    let liveMount = tempDir.appendingPathComponent("LiveMount", isDirectory: true)
+    try FileManager.default.createDirectory(at: liveMount, withIntermediateDirectories: true)
+    try Data("server version".utf8).write(to: liveMount.appendingPathComponent("shared.txt"))
+
+    let restoreResult = try await coordinator.restorePreservedDirtyFiles(intoMountpoint: liveMount)
+    XCTAssertEqual(restoreResult.restoredCount, 4)
+    XCTAssertNil(restoreResult.remainingPreservedPath)
+
+    // Existing mount file must NEVER be clobbered.
+    XCTAssertEqual(try String(contentsOf: liveMount.appendingPathComponent("shared.txt"), encoding: .utf8), "server version")
+    // Colliding restored file saved alongside with `<name> (Restored YYYY-MM-DD).<ext>`.
+    XCTAssertEqual(
+      try String(contentsOf: liveMount.appendingPathComponent("shared (Restored 2026-12-24).txt"), encoding: .utf8),
+      "version 2"
+    )
+    XCTAssertEqual(try String(contentsOf: liveMount.appendingPathComponent("only-first.md"), encoding: .utf8), "first only")
+    XCTAssertEqual(try String(contentsOf: liveMount.appendingPathComponent("nested/only-second.md"), encoding: .utf8), "second only")
+
+    // Earlier lock's colliding `shared.txt` (v1) also restored inside its unique batch subfolder!
+    let batchRel = try XCTUnwrap(restoreResult.restoredRelativePaths.first { $0.hasPrefix("Previous Unsaved (") && $0.hasSuffix("/shared.txt") })
+    XCTAssertEqual(try String(contentsOf: liveMount.appendingPathComponent(batchRel), encoding: .utf8), "version 1")
+
+    // Preserved directory & ControlStateStore pointer cleared ONLY after verified restore.
+    XCTAssertFalse(FileManager.default.fileExists(atPath: secondStagedPath))
+    XCTAssertNil(ControlStateStore(layout: layout).load()?.lockState.preservedDirtyPath)
+  }
+
+  func testWipeRemovesConflictPreviewsSyncAnchorSnapshotsAndDiagnosticsSnapshot() async throws {
+    let layout = OutpostDriveAppGroupLayout(containerURL: tempDir)
+    let credStorage = InMemoryCredentialStorage()
+    let domainClient = MockFileProviderDomainManagerClient()
+    let domainController = DriveDomainLifecycleController(config: OutpostDriveMacConfig(), client: domainClient)
+    let authStore = makeSignedInAuthStore(layout: layout, credStorage: credStorage, instanceUrl: "https://outpost.example.com", userId: "usr-wipe")
+
+    // Seed every durable store + conflict preview temp copy + sync-anchor-snapshots + diagnostics-snapshot.
+    let fm = FileManager.default
+    try fm.createDirectory(at: layout.conflictPreviewsDirectoryURL, withIntermediateDirectories: true)
+    let roPreview = layout.conflictPreviewsDirectoryURL.appendingPathComponent("c1-local-secret.txt")
+    try Data("sensitive conflict preview".utf8).write(to: roPreview)
+    try fm.setAttributes([.posixPermissions: 0o444], ofItemAtPath: roPreview.path)
+
+    try fm.createDirectory(at: layout.rootDirectoryURL, withIntermediateDirectories: true)
+    try Data("{\"schema_version\":1,\"ordered_ids\":[],\"snapshots\":{}}".utf8).write(to: layout.syncAnchorSnapshotsURL)
+    try DiagnosticsSnapshotStore(layout: layout).write(
+      DriveDiagnosticsReport(
+        capturedAt: "2026-12-24T12:00:00Z",
+        appVersion: "0.1.0",
+        appGroupId: "89YC3TME7T.com.tumbleweedlabs.outpost.drive",
+        keychainAccessGroup: "89YC3TME7T.com.tumbleweedlabs.outpost.drive",
+        domainIdentifier: "com.tumbleweedlabs.outpost.drive.domain",
+        checks: [],
+        overallOk: true
+      )
+    )
+    try StatusSnapshotStore(layout: layout).write(
+      DriveStatusSnapshot(capturedAt: "2026-12-24T12:00:00Z", connectionState: .synced)
+    )
+    _ = try DrivePreferencesStore(layout: layout).setUpdateCheckEnabled(false)
+
+    let coordinator = DriveRevocationCoordinator(
+      layout: layout,
+      authStore: authStore,
+      domainController: domainController
+    )
+
+    let outcome = await coordinator.executeConfirmedTeardown(action: .wipe, reason: "device_revoked")
+    XCTAssertEqual(outcome, .wiped(reason: "device_revoked"))
+
+    // Verify ZERO residual sensitive files remain after wipe.
+    XCTAssertFalse(fm.fileExists(atPath: layout.conflictPreviewsDirectoryURL.path))
+    XCTAssertFalse(fm.fileExists(atPath: layout.syncAnchorSnapshotsURL.path))
+    XCTAssertFalse(fm.fileExists(atPath: layout.diagnosticsSnapshotURL.path))
+    XCTAssertFalse(fm.fileExists(atPath: layout.statusSnapshotURL.path))
+    XCTAssertFalse(fm.fileExists(atPath: layout.controlStateURL.path))
+    XCTAssertFalse(fm.fileExists(atPath: layout.preservedDirtyDirectoryURL.path))
+    // Preferences intentionally preserved across account wipe.
+    XCTAssertTrue(fm.fileExists(atPath: layout.preferencesURL.path))
+  }
+
+  func testPendingAndUnconfirmedRevocationMarkerWriteErrorsFailClosed() async throws {
+    let layout = OutpostDriveAppGroupLayout(containerURL: tempDir)
+    let credStorage = InMemoryCredentialStorage()
+    let domainClient = MockFileProviderDomainManagerClient()
+    let domainController = DriveDomainLifecycleController(config: OutpostDriveMacConfig(), client: domainClient)
+
+    // 1. Failing `PendingRevocationMarkerStorage` fails closed before mutating credentials or domain!
+    final class FailingPendingMarkerStorage: PendingRevocationMarkerStorage, @unchecked Sendable {
+      func read() -> PendingRevocationMarker? { nil }
+      func readStatus() -> PendingRevocationMarkerReadResult { .none }
+      func write(_ marker: PendingRevocationMarker) throws {
+        throw AuthStoreError.markerWriteFailed("disk full")
+      }
+      func clear() throws {}
+    }
+
+    let authDir = layout.authStoreDirectoryURL
+    let authStore = OutpostAuthStoreCore(
+      profile: .drive,
+      lock: AppGroupFileLock(directoryURL: authDir),
+      credentialStorage: credStorage,
+      signInMarkerStorage: FileSignInMarkerStorage(directoryURL: authDir),
+      installMarkerStorage: FileInstallMarkerStorage(directoryURL: authDir),
+      sharedMetadataStorage: FileSharedMetadataStorage(
+        directoryURL: layout.containerURL.appendingPathComponent(FileSharedMetadataStorage.directoryName, isDirectory: true)
+      ),
+      pendingRevocationStorage: FailingPendingMarkerStorage(),
+      appGroupDirectoryURL: authDir
+    )
+    try authStore.saveCredentials(
+      AuthCredentialRecord(
+        instanceUrl: "https://outpost.example.com",
+        clientId: "outpost-drive",
+        familyId: "fam-fail",
+        refreshToken: "ref-fail",
+        accessToken: "acc-fail",
+        accessExpiresAt: OutpostAuthStoreCore.formatISO8601(Date().addingTimeInterval(3600))
+      ),
+      userId: "usr-fail"
+    )
+
+    let coordinator = DriveRevocationCoordinator(
+      layout: layout,
+      authStore: authStore,
+      domainController: domainController
+    )
+    let outcome = await coordinator.executeConfirmedTeardown(action: .wipe, reason: "device_revoked")
+    if case .failed(let msg) = outcome {
+      XCTAssertTrue(msg.contains("pending revocation marker"), "Unexpected message: \(msg)")
+    } else {
+      XCTFail("Expected .failed when pending revocation marker write fails, got \(outcome)")
+    }
+    if case .ok = authStore.readCredentials() {} else {
+      XCTFail("Credentials must not be mutated before durable pending marker succeeds")
+    }
+    XCTAssertTrue(domainClient.snapshotOperations().isEmpty)
+
+    // 2. Failing `unconfirmedRevocationStore.write` fails closed before disconnecting domain!
+    try FileManager.default.createDirectory(at: layout.unconfirmedRevocationURL, withIntermediateDirectories: true)
+    let onlineOutcome = await coordinator.handleOnlineAuthRevoked(reason: "session_revoked")
+    if case .failed(let msg) = onlineOutcome {
+      XCTAssertTrue(msg.contains("unconfirmed revocation marker"), "Unexpected message: \(msg)")
+    } else {
+      XCTFail("Expected .failed when unconfirmed revocation write fails, got \(onlineOutcome)")
+    }
+    XCTAssertTrue(domainClient.snapshotOperations().isEmpty)
+  }
+
   private func makeSignedInAuthStore(
     layout: OutpostDriveAppGroupLayout,
     credStorage: InMemoryCredentialStorage,
