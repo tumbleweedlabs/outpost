@@ -140,6 +140,7 @@ func (s *Service) UpdateDefaultStorageThreshold(ctx context.Context, p *authctx.
 		return DefaultStorageThreshold{}, err
 	}
 	s.CheckAllStorageWarnings(context.WithoutCancel(ctx))
+	s.scheduleStorageUsageChanged("", true)
 	return StorageThreshold(next), nil
 }
 
@@ -220,8 +221,11 @@ func (s *Service) UpdateUserStorageThreshold(ctx context.Context, p *authctx.Pri
 			Action: "admin.workspace_storage_threshold_updated", TargetType: "workspace", TargetID: workspaceID,
 		})
 	})
-	if err == nil && s.onWorkspaceChange != nil {
-		s.onWorkspaceChange(change)
+	if err == nil {
+		if s.onWorkspaceChange != nil {
+			s.onWorkspaceChange(change)
+		}
+		s.scheduleStorageUsageChanged(change.WorkspaceID, false)
 	}
 	return usage, err
 }

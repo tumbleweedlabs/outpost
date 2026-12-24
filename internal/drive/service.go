@@ -590,6 +590,13 @@ func (s *Service) isIndexing(workspaceID string) bool {
 	return ok
 }
 
+// IsWorkspaceReady reports whether workspaceID's storage is neither mid-index
+// nor marked unavailable, so HTTP conditional GET middleware can avoid hiding
+// transient 503/unavailable states behind a 304 Not Modified response.
+func (s *Service) IsWorkspaceReady(workspaceID string) bool {
+	return s.workspaceStatus(workspaceID) == nil
+}
+
 func (s *Service) workspaceStatus(workspaceID string) error {
 	if s.isIndexing(workspaceID) {
 		return ErrIndexing

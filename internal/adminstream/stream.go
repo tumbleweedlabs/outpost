@@ -48,6 +48,9 @@ const (
 	// EventMobilePushUpdated carries a privacy-safe Admin mobile push status
 	// snapshot when enrollment, operator notices, or revocation state changes.
 	EventMobilePushUpdated = "mobile_push.updated"
+	// EventStorageUsageChanged carries a privacy-safe coalesced Admin storage
+	// usage snapshot when Workspace usage or storage thresholds/policy change.
+	EventStorageUsageChanged = "storage.usage_changed"
 	// EventAuthExpired is sent before closing a stream whose credential expired.
 	EventAuthExpired = "auth.expired"
 
@@ -59,6 +62,19 @@ const (
 // whose session or OAuth access token has expired.
 type AdminAuthExpiredEvent struct {
 	Reason string `json:"reason" doc:"Reason the Admin stream closed due to credential expiration."`
+}
+
+// AdminStorageUsageChangedEvent is emitted on EventStorageUsageChanged
+// ("storage.usage_changed") over the dedicated Admin-only SSE stream. All
+// fields are strictly privacy-safe (aggregate Instance totals, threshold
+// warning counts, and opaque affected User IDs — never Workspace titles, file
+// names, paths, or custom folder names).
+type AdminStorageUsageChangedEvent struct {
+	TotalBytes         int64    `json:"total_bytes" doc:"Total indexed storage bytes across all Workspaces."`
+	WarningWorkspaces  int      `json:"warning_workspaces" doc:"Workspaces currently at or above 85% and below 100% of their soft threshold."`
+	ExceededWorkspaces int      `json:"exceeded_workspaces" doc:"Workspaces currently at or above 100% of their soft threshold."`
+	UserIDs            []string `json:"user_ids,omitempty" doc:"Opaque User IDs whose Workspace storage usage or threshold changed in this coalesced batch."`
+	PolicyChanged      bool     `json:"policy_changed,omitempty" doc:"True when an Instance-wide storage policy or default threshold changed."`
 }
 
 // AIStatusEvent is emitted on EventAIStatus ("ai.status") over the dedicated

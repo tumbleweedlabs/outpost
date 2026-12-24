@@ -86,6 +86,34 @@ func (i *Instance) startCoreServices(
 				svc.PublishStatusUpdate(cbCtx)
 			}
 		},
+		OnStorageUsageChanged: func(ev settings.WorkspaceStorageUsageEvent) {
+			sseHub.PublishStorageUsageChanged(ev.WorkspaceID, sse.StorageUsageChangedEvent{
+				TotalBytes:     ev.TotalBytes,
+				ThresholdBytes: ev.ThresholdBytes,
+				Status:         ev.Status,
+			})
+		},
+		OnQuotaWarning: func(ev settings.QuotaWarningEvent) {
+			sseHub.PublishQuotaWarning(ev.WorkspaceID, sse.QuotaWarningEvent{
+				ThresholdPercent: ev.ThresholdPercent,
+				TotalBytes:       ev.TotalBytes,
+				ThresholdBytes:   ev.ThresholdBytes,
+				Status:           ev.Status,
+			})
+		},
+		OnAdminStorageUsageChanged: func(ev settings.AdminStorageUsageEvent) {
+			adminStream.Publish(adminstream.EventStorageUsageChanged, "", adminstream.AdminStorageUsageChangedEvent{
+				TotalBytes:         ev.TotalBytes,
+				WarningWorkspaces:  ev.WarningWorkspaces,
+				ExceededWorkspaces: ev.ExceededWorkspaces,
+				UserIDs:            ev.UserIDs,
+				PolicyChanged:      ev.PolicyChanged,
+			})
+		},
+		HasWorkspaceStorageListeners: sseHub.WorkspaceConnected,
+		HasAdminStorageListeners: func() bool {
+			return adminStream.ActiveConnections() > 0
+		},
 		Mailer: mailerSvc,
 	})
 	if err != nil {
@@ -131,6 +159,7 @@ func (i *Instance) startCoreServices(
 			if svc := i.Mail(); svc != nil {
 				svc.RevokeWorkspace(workspaceID)
 			}
+			settingsSvc.NotifyAdminStorageUsageChanged()
 		},
 		OnAdminRevoked:         adminStream.DisconnectWorkspace,
 		OnWorkspaceChange:      syncSvc.NotifyChange,
