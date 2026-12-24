@@ -70,6 +70,164 @@ private final class OAuthCallbackStdinIO: CLIStandardIO, @unchecked Sendable {
 }
 
 final class CLIAuthAndLogoutTests: XCTestCase {
+  /// Regression test for #1357: `login --no-browser` on an interactive TTY must return
+  /// immediately once the RFC 8252 loopback callback succeeds, without blocking on `readLine()`.
+  func testLoginNoBrowserOnInteractiveTTYDoesNotDeadlockOnBlockingStdin() async throws {
+    final class BlockingTTYIO: CLIStandardIO, @unchecked Sendable {
+      private let lock = NSLock()
+      private let readBlocker = DispatchSemaphore(value: 0)
+      private let readEntered = DispatchSemaphore(value: 0)
+      private var stdoutBuf = ""
+      private var stderrBuf = ""
+      private let onAuthorizeURL: @Sendable (URL) -> Void
+      private var triggered = false
+      private var readLineBlocked = false
+
+      init(onAuthorizeURL: @escaping @Sendable (URL) -> Void) {
+        self.onAuthorizeURL = onAuthorizeURL
+      }
+
+      var isStdinTTY: Bool { true }
+      var isStillBlockedInReadLine: Bool { lock.withLock { readLineBlocked } }
+      var stdout: String { lock.withLock { stdoutBuf } }
+      var stderr: String { lock.withLock { stderrBuf } }
+
+      func writeStdout(_ text: String) {
+        lock.withLock { stdoutBuf += text }
+        inspect(text)
+      }
+
+      func writeStderr(_ text: String) {
+        lock.withLock { stderrBuf += text }
+        inspect(text)
+      }
+
+      func readLine() -> String? {
+        lock.withLock { readLineBlocked = true }
+        readEntered.signal()
+        _ = readBlocker.wait(timeout: .now() + 30.0)
+        lock.withLock { readLineBlocked = false }
+        return nil
+      }
+
+      func waitUntilReadLineEntered() {
+        _ = readEntered.wait(timeout: .now() + 10.0)
+      }
+
+      func readSecret(prompt: String, forceStdin: Bool) throws -> String { "" }
+
+      func unblockReadLine() {
+        readBlocker.signal()
+      }
+
+      private func inspect(_ text: String) {
+        for token in text.split(whereSeparator: \.isWhitespace) {
+          let raw = String(token)
+          guard raw.hasPrefix("http"), let url = URL(string: raw),
+                URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.contains(where: { $0.name == "redirect_uri" }) == true else {
+            continue
+          }
+          let shouldFire = lock.withLock { () -> Bool in
+            if triggered { return false }
+            triggered = true
+            return true
+          }
+          if shouldFire {
+            onAuthorizeURL(url)
+          }
+        }
+      }
+    }
+
+    let server = try CLITestHTTPServer { req in
+      if req.method == "POST", req.path == "/api/v1/oauth/token" {
+        return .json(object: [
+          "access_token": "acc_tty_loopback",
+          "refresh_token": "ref_tty_loopback",
+          "family_id": "fam_tty_1",
+          "scope": "drive:read drive:write offline_access",
+          "expires_in": 3600,
+        ])
+      }
+      if req.method == "GET", req.path == "/api/v1/me/capabilities" {
+        return .json(object: [
+          "user_id": "usr_tty",
+          "capabilities": ["drive:read", "drive:write"],
+          "features": ["external_lookups": true, "share_links": true],
+          "server_version": "0.10.0",
+        ])
+      }
+      return .json(status: 404, object: ["message": "not found"])
+    }
+    defer { server.stop() }
+
+    let harness = try await CLITestHarness.make(signedIn: false)
+    defer { harness.cleanup() }
+
+    let baseURL = server.baseURLString
+    let callbackGate = DispatchSemaphore(value: 0)
+    let blockingIO = BlockingTTYIO { authURL in
+      guard let comps = URLComponents(url: authURL, resolvingAgainstBaseURL: false),
+            let items = comps.queryItems,
+            let state = items.first(where: { $0.name == "state" })?.value,
+            let redirectURI = items.first(where: { $0.name == "redirect_uri" })?.value,
+            var cb = URLComponents(string: redirectURI) else {
+        return
+      }
+      cb.queryItems = [
+        URLQueryItem(name: "code", value: "auth_code_tty_1"),
+        URLQueryItem(name: "state", value: state),
+        URLQueryItem(name: "iss", value: baseURL),
+      ]
+      guard let cbURL = cb.url else { return }
+      DispatchQueue.global(qos: .userInitiated).async {
+        _ = callbackGate.wait(timeout: .now() + 10.0)
+        Task {
+          _ = try? await URLSession.shared.data(from: cbURL)
+        }
+      }
+    }
+    defer { blockingIO.unblockReadLine() }
+    DispatchQueue.global(qos: .userInitiated).async {
+      blockingIO.waitUntilReadLineEntered()
+      callbackGate.signal()
+    }
+
+    let services = OutpostDriveCLIServices.makeForTesting(
+      config: harness.services.config,
+      layout: harness.layout,
+      authStore: harness.authStore,
+      customCAStore: harness.services.customCAStore,
+      domainController: harness.services.domainController,
+      materializedClient: harness.materializedClient,
+      xpcClient: harness.xpcClient,
+      urlOpener: harness.urlOpener,
+      pasteboard: harness.pasteboard,
+      fileOpener: harness.fileOpener,
+      io: blockingIO,
+      currentDirectoryProvider: { harness.tempDir.path },
+      homeDirectoryURL: harness.tempDir,
+      appVersion: "0.2.0"
+    )
+
+    let code = await OutpostDriveCLIRunner.runAsync(
+      arguments: [
+        "login",
+        "--server", server.baseURLString,
+        "--no-browser",
+        "--json",
+      ],
+      services: services
+    )
+    XCTAssertEqual(code, 0, "stderr: \(blockingIO.stderr)")
+    // Deterministically assert login returned while stdin readLine() was STILL blocked
+    // on the semaphore — zero wall-clock assertions.
+    XCTAssertTrue(blockingIO.isStillBlockedInReadLine)
+    let out = try JSONDecoder().decode(CLILoginJSON.self, from: Data(blockingIO.stdout.utf8))
+    XCTAssertTrue(out.signedIn)
+    XCTAssertEqual(out.userId, "usr_tty")
+  }
+
   func testLoginWithCallbackURLStdinRegistersDomainWithoutLeakingTokens() async throws {
     let server = try CLITestHTTPServer { req in
       if req.method == "POST", req.path == "/api/v1/oauth/token" {

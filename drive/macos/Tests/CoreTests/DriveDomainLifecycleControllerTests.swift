@@ -232,4 +232,10 @@ final class DriveDomainLifecycleControllerTests: XCTestCase {
       .remove(identifier: config.domainIdentifier, supportsSyncingTrash: false, mode: .removeAll),
     ])
   }
+
+  func testDefaultTestingModesIsEmptyWithoutTestingModeEntitlement() {
+    // Unsigned / production processes without `com.apple.developer.fileprovider.testing-mode`
+    // must always default to empty testingModes so production builds never request testing mode.
+    XCTAssertTrue(DriveFileProviderDomainFactory.defaultTestingModesForCurrentProcess().isEmpty)
+  }
 }

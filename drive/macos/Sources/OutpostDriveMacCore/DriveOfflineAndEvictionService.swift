@@ -307,6 +307,12 @@ public final class DriveOfflineAndEvictionService: @unchecked Sendable {
 
     _ = try? await xpcClient?.notifyControlStateChanged()
     try await domainController.signalWorkingSet()
+    if hadMark {
+      // Wait deterministically (bounded to 5s, preserving task cancellation) for
+      // `fileproviderd` to ingest the cleared `contentPolicy` from `.workingSet`
+      // before requesting eviction so macOS does not reject eviction with `.nonEvictable`.
+      try await waitForStabilizationBounded(timeoutSeconds: 5.0)
+    }
 
     // Check remaining marks after removing `itemId` so unmarking a parent folder still
     // protects any descendant that was explicitly marked `Available Offline` on its own.
@@ -578,6 +584,57 @@ public final class DriveOfflineAndEvictionService: @unchecked Sendable {
     return result
   }
 
+  private func waitForStabilizationBounded(timeoutSeconds: TimeInterval) async throws {
+    try Task.checkCancellation()
+    final class StabilizationGate: @unchecked Sendable {
+      private let lock = NSLock()
+      private var done = false
+      func finish(_ body: () -> Void) {
+        let shouldRun = lock.withLock { () -> Bool in
+          if done { return false }
+          done = true
+          return true
+        }
+        if shouldRun { body() }
+      }
+    }
+
+    let domainCtrl = domainController
+    let waitTaskBox = StabilizationTaskBox()
+    try await withTaskCancellationHandler {
+      try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+        let gate = StabilizationGate()
+        let timer = DispatchSource.makeTimerSource(queue: DispatchQueue(label: "com.tumbleweedlabs.outpost.drive.evict-stabilize"))
+        timer.schedule(deadline: .now() + max(0.1, timeoutSeconds))
+        timer.setEventHandler {
+          timer.cancel()
+          waitTaskBox.cancel()
+          gate.finish { continuation.resume(returning: ()) }
+        }
+        timer.resume()
+
+        let t = Task {
+          do {
+            try await domainCtrl.waitForStabilization()
+            timer.cancel()
+            gate.finish { continuation.resume(returning: ()) }
+          } catch is CancellationError {
+            timer.cancel()
+            gate.finish { continuation.resume(throwing: CancellationError()) }
+          } catch {
+            // Non-cancellation stabilization errors (e.g., offline) should still allow
+            // `evictItem` to run and surface the authoritative File Provider error.
+            timer.cancel()
+            gate.finish { continuation.resume(returning: ()) }
+          }
+        }
+        waitTaskBox.set(t)
+      }
+    } onCancel: {
+      waitTaskBox.cancel()
+    }
+  }
+
   private func resolveDriveItem(forPath rawPath: String) async -> CachedDriveItemRecord? {
     var candidate = rawPath.trimmingCharacters(in: .whitespacesAndNewlines)
     if let mountPath = (try? await domainController.mountpointURL())?.path {
@@ -600,5 +657,27 @@ public final class DriveOfflineAndEvictionService: @unchecked Sendable {
       }
     }
     return nil
+  }
+}
+
+private final class StabilizationTaskBox: @unchecked Sendable {
+  private let lock = NSLock()
+  private var task: Task<Void, Never>?
+  private var cancelled = false
+
+  func set(_ next: Task<Void, Never>) {
+    let shouldCancel = lock.withLock { () -> Bool in
+      task = next
+      return cancelled
+    }
+    if shouldCancel { next.cancel() }
+  }
+
+  func cancel() {
+    let existing = lock.withLock { () -> Task<Void, Never>? in
+      cancelled = true
+      return task
+    }
+    existing?.cancel()
   }
 }

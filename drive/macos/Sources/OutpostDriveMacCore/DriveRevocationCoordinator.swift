@@ -636,6 +636,8 @@ public final class DriveRevocationCoordinator: @unchecked Sendable {
     } catch {
       return .failed("Failed to clear pending revocation marker after wipe: \(error.localizedDescription)")
     }
+    // Clear any mid-wipe snapshot that an observer wrote while domain removal was running.
+    try? statusSnapshotStore.clear()
 
     return .wiped(reason: reason)
   }

@@ -1,3 +1,4 @@
+import Darwin
 import FileProvider
 import Foundation
 import OutpostFileProviderCore
@@ -271,7 +272,85 @@ public final class SystemFileProviderMaterializedAndEvictionClient: FileProvider
       throw DriveDomainLifecycleError.managerUnavailable(domainIdentifier: domain.identifier.rawValue)
     }
     let enumerator = manager.enumeratorForMaterializedItems()
-    return try await MaterializedSetCollector.collect(using: enumerator)
+    let rawItems = try await MaterializedSetCollector.collect(using: enumerator)
+    // On macOS, `enumeratorForMaterializedItems()` often omits `documentSize` on internal
+    // `FPItem`s. Enrich non-folder items with bounded concurrency (max 8 in flight) via
+    // `getUserVisibleURL(for:)` + metadata-only `lstat` so `allocatedBytes` reflects real
+    // APFS `st_blocks * 512` without sequential latency or triggering downloads.
+    let managerBox = UncheckedSendableFileProviderManagerBox(manager: manager)
+    let maxConcurrency = 8
+    var enriched = rawItems
+    await withTaskGroup(of: (Int, MaterializedItemSummary).self) { group in
+      var nextIndex = 0
+      func enqueueNext() {
+        while nextIndex < rawItems.count {
+          let idx = nextIndex
+          nextIndex += 1
+          let item = rawItems[idx]
+          if item.isFolder || (item.allocatedBytes != nil && item.documentSizeBytes > 0) {
+            continue
+          }
+          group.addTask {
+            let updated = await Self.enrichMaterializedItem(item, managerBox: managerBox)
+            return (idx, updated)
+          }
+          return
+        }
+      }
+
+      for _ in 0..<maxConcurrency {
+        enqueueNext()
+      }
+      for await (idx, updated) in group {
+        enriched[idx] = updated
+        enqueueNext()
+      }
+    }
+    return enriched
+  }
+
+  private struct UncheckedSendableFileProviderManagerBox: @unchecked Sendable {
+    let manager: NSFileProviderManager
+  }
+
+  private static func enrichMaterializedItem(
+    _ item: MaterializedItemSummary,
+    managerBox: UncheckedSendableFileProviderManagerBox
+  ) async -> MaterializedItemSummary {
+    var docSize = item.documentSizeBytes
+    var allocBytes = item.allocatedBytes
+    if let url = try? await managerBox.manager.getUserVisibleURL(for: NSFileProviderItemIdentifier(item.itemIdentifier)) {
+      let scoped = url.startAccessingSecurityScopedResource()
+      defer {
+        if scoped {
+          url.stopAccessingSecurityScopedResource()
+        }
+      }
+      var st = Darwin.stat()
+      let ok = url.withUnsafeFileSystemRepresentation { ptr -> Bool in
+        guard let ptr else { return false }
+        return Darwin.lstat(ptr, &st) == 0
+      }
+      if ok {
+        let logicalSize = max(0, Int64(st.st_size))
+        let diskAllocated = max(0, Int64(st.st_blocks) * 512)
+        if docSize == 0 && logicalSize > 0 {
+          docSize = logicalSize
+        }
+        if diskAllocated > 0 {
+          allocBytes = diskAllocated
+        }
+      }
+    }
+    return MaterializedItemSummary(
+      itemIdentifier: item.itemIdentifier,
+      parentItemIdentifier: item.parentItemIdentifier,
+      filename: item.filename,
+      isFolder: item.isFolder,
+      documentSizeBytes: docSize,
+      allocatedBytes: allocBytes,
+      contentModificationDate: item.contentModificationDate
+    )
   }
 
   public func enumeratePendingItems(domain: NSFileProviderDomain) async throws -> PendingItemsEnumerationResult {

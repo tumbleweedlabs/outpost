@@ -1,11 +1,13 @@
 #!/usr/bin/env bash
-# Runs the macOS Outpost Drive SwiftPM unit tests, pinned XcodeGen generation,
-# unsigned Xcode build-for-testing, bundle/plist contract verification, and
-# unsigned XCTest execution across all five test targets.
+# Runs the macOS Outpost Drive live Go server build, SwiftPM unit & live
+# integration tests, pinned XcodeGen generation, unsigned Xcode
+# build-for-testing, bundle/plist contract verification, and unsigned XCTest
+# execution across all five test targets (including live IntegrationTests).
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 MACOS_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
+REPO_ROOT="$(cd "$MACOS_DIR/../.." && pwd)"
 DERIVED_DATA="${OUTPOST_MACOS_DERIVED_DATA:-$MACOS_DIR/build/DerivedData-ci}"
 
 if [[ "$(uname -s)" != "Darwin" ]]; then
@@ -13,13 +15,50 @@ if [[ "$(uname -s)" != "Darwin" ]]; then
   exit 1
 fi
 
-echo "==> [1/5] Running SwiftPM tests (drive/macos)"
-swift test --package-path "$MACOS_DIR"
+TMP_ROOT="$(mktemp -d "${TMPDIR:-/tmp}/outpost-macos-ci.XXXXXX")"
+LSREGISTER="/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
+cleanup() {
+  local unsigned_app="$DERIVED_DATA/Build/Products/Debug/Outpost Drive.app"
+  if [[ -d "$unsigned_app" && -x "$LSREGISTER" ]]; then
+    "$LSREGISTER" -u "$unsigned_app" >/dev/null 2>&1 || true
+  fi
+  rm -rf "$TMP_ROOT"
+}
+trap cleanup EXIT
 
-echo "==> [2/5] Generating OutpostDrive.xcodeproj with pinned XcodeGen"
+OUTPOST_BIN="${OUTPOST_BIN:-}"
+OUTPOST_FAKES3_BIN="${OUTPOST_FAKES3_BIN:-}"
+
+echo "==> [1/6] Preparing real outpost & outpost-fakes3 Go binaries for live IntegrationTests"
+if [[ -z "$OUTPOST_BIN" ]]; then
+  OUTPOST_BIN="$TMP_ROOT/outpost"
+  (cd "$REPO_ROOT" && CGO_ENABLED=0 go build -o "$OUTPOST_BIN" ./cmd/outpost)
+elif [[ ! -x "$OUTPOST_BIN" ]]; then
+  echo "ERROR: OUTPOST_BIN is not executable: $OUTPOST_BIN" >&2
+  exit 1
+fi
+
+if [[ -z "$OUTPOST_FAKES3_BIN" ]]; then
+  OUTPOST_FAKES3_BIN="$TMP_ROOT/outpost-fakes3"
+  (cd "$REPO_ROOT" && CGO_ENABLED=0 go build -o "$OUTPOST_FAKES3_BIN" ./cmd/outpost-fakes3)
+elif [[ ! -x "$OUTPOST_FAKES3_BIN" ]]; then
+  echo "ERROR: OUTPOST_FAKES3_BIN is not executable: $OUTPOST_FAKES3_BIN" >&2
+  exit 1
+fi
+
+echo "    OUTPOST_BIN        : $OUTPOST_BIN"
+echo "    OUTPOST_FAKES3_BIN : $OUTPOST_FAKES3_BIN"
+
+echo "==> [2/6] Running SwiftPM tests (drive/macos, including live IntegrationTests)"
+OUTPOST_BIN="$OUTPOST_BIN" \
+OUTPOST_FAKES3_BIN="$OUTPOST_FAKES3_BIN" \
+OUTPOST_INTEGRATION_REQUIRED=1 \
+  swift test --package-path "$MACOS_DIR"
+
+echo "==> [3/6] Generating OutpostDrive.xcodeproj with pinned XcodeGen"
 "$MACOS_DIR/scripts/generate-project.sh"
 
-echo "==> [3/5] Running unsigned xcodebuild build-for-testing (CODE_SIGNING_ALLOWED=NO)"
+echo "==> [4/6] Running unsigned xcodebuild build-for-testing (CODE_SIGNING_ALLOWED=NO)"
 xcodebuild \
   -project "$MACOS_DIR/OutpostDrive.xcodeproj" \
   -scheme OutpostDrive \
@@ -31,7 +70,7 @@ xcodebuild \
   CODE_SIGN_IDENTITY="" \
   build-for-testing
 
-echo "==> [4/5] Verifying built Outpost Drive.app bundle layout and Info.plists"
+echo "==> [5/6] Verifying built Outpost Drive.app bundle layout and Info.plists"
 APP_BUNDLE="$DERIVED_DATA/Build/Products/Debug/Outpost Drive.app"
 EXT_BUNDLE="$APP_BUNDLE/Contents/PlugIns/OutpostDriveFileProvider.appex"
 CLI_HELPER_BUNDLE="$APP_BUNDLE/Contents/Helpers/outpost-drive.app"
@@ -99,8 +138,7 @@ PY
 
 # Regression check (H1): launching bare `outpost-drive` via a $PATH symlink
 # must never resolve or execute a decoy `outpost-drive` file in CWD.
-path_probe_dir="$(mktemp -d)"
-trap 'rm -rf "$path_probe_dir"' EXIT
+path_probe_dir="$TMP_ROOT/path-probe"
 mkdir -p "$path_probe_dir/bin" "$path_probe_dir/cwd"
 ln -s "$CLI_BIN" "$path_probe_dir/bin/outpost-drive"
 cat > "$path_probe_dir/cwd/outpost-drive" <<'EOF'
@@ -115,7 +153,10 @@ if [[ "$cli_out" != *"outpost-drive"* ]] || [[ "$cli_out" == *"DECOY_EXECUTED"* 
   exit 1
 fi
 
-echo "==> [5/5] Running unsigned xcodebuild test (CODE_SIGNING_ALLOWED=NO)"
+echo "==> [6/6] Running unsigned xcodebuild test-without-building (including live IntegrationTests)"
+TEST_RUNNER_OUTPOST_BIN="$OUTPOST_BIN" \
+TEST_RUNNER_OUTPOST_FAKES3_BIN="$OUTPOST_FAKES3_BIN" \
+TEST_RUNNER_OUTPOST_INTEGRATION_REQUIRED=1 \
 xcodebuild \
   -project "$MACOS_DIR/OutpostDrive.xcodeproj" \
   -scheme OutpostDrive \
@@ -125,4 +166,4 @@ xcodebuild \
   CODE_SIGNING_ALLOWED=NO \
   CODE_SIGNING_REQUIRED=NO \
   CODE_SIGN_IDENTITY="" \
-  test
+  test-without-building

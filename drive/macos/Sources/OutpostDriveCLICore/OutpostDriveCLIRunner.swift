@@ -1161,35 +1161,73 @@ public enum OutpostDriveCLIRunner {
       case pastedURL(String)
     }
 
-    let winner: RaceWinner = try await withThrowingTaskGroup(of: RaceWinner?.self) { group in
-      group.addTask {
-        let res = try await services.oauthService.completeLoginWaitingForCallback(
-          pending,
-          timeoutSeconds: timeoutSeconds,
-          onBeforeSaveAccount: reconcileHook
-        )
-        return .loopback(res)
-      }
-      group.addTask {
-        let line: String? = await withCheckedContinuation { continuation in
-          DispatchQueue.global(qos: .userInitiated).async {
-            let read = services.io.readLine()?.trimmingCharacters(in: .whitespacesAndNewlines)
-            continuation.resume(returning: read)
-          }
-        }
-        guard let line, !line.isEmpty else {
-          return nil
-        }
-        return .pastedURL(line)
+    // Use a once-gated CheckedContinuation instead of `withThrowingTaskGroup` so a
+    // blocking `readLine()` on an interactive TTY never blocks returning once the
+    // RFC 8252 loopback callback succeeds first.
+    final class RaceOnceGate: @unchecked Sendable {
+      private let lock = NSLock()
+      private var finished = false
+
+      var isFinished: Bool {
+        lock.withLock { finished }
       }
 
-      while let next = try await group.next() {
-        if let resolved = next {
-          group.cancelAll()
-          return resolved
+      func finish(_ body: () -> Void) {
+        let shouldRun = lock.withLock { () -> Bool in
+          if finished { return false }
+          finished = true
+          return true
+        }
+        if shouldRun {
+          body()
         }
       }
-      throw DriveOAuthError.callbackTimedOut
+    }
+
+    let loopbackTaskBox = LockedTaskBox()
+    let winner: RaceWinner = try await withTaskCancellationHandler {
+      try await withCheckedThrowingContinuation { continuation in
+        let gate = RaceOnceGate()
+
+        let task = Task {
+          do {
+            let res = try await services.oauthService.completeLoginWaitingForCallback(
+              pending,
+              timeoutSeconds: timeoutSeconds,
+              onBeforeSaveAccount: reconcileHook
+            )
+            gate.finish {
+              continuation.resume(returning: .loopback(res))
+            }
+          } catch {
+            gate.finish {
+              continuation.resume(throwing: error)
+            }
+          }
+        }
+        loopbackTaskBox.set(task)
+
+        DispatchQueue.global(qos: .userInitiated).async {
+          while !gate.isFinished {
+            guard let raw = services.io.readLine() else {
+              return
+            }
+            let line = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            if line.isEmpty {
+              continue
+            }
+            gate.finish {
+              pending.cancel()
+              loopbackTaskBox.cancel()
+              continuation.resume(returning: .pastedURL(line))
+            }
+            return
+          }
+        }
+      }
+    } onCancel: {
+      pending.cancel()
+      loopbackTaskBox.cancel()
     }
 
     switch winner {
@@ -1511,5 +1549,29 @@ private final class ReconciliationBox: @unchecked Sendable {
 
   func get() -> DriveSignInReconciliation? {
     lock.withLock { value }
+  }
+}
+
+private final class LockedTaskBox: @unchecked Sendable {
+  private let lock = NSLock()
+  private var task: Task<Void, Never>?
+  private var cancelled = false
+
+  func set(_ next: Task<Void, Never>) {
+    let shouldCancel = lock.withLock { () -> Bool in
+      task = next
+      return cancelled
+    }
+    if shouldCancel {
+      next.cancel()
+    }
+  }
+
+  func cancel() {
+    let existing = lock.withLock { () -> Task<Void, Never>? in
+      cancelled = true
+      return task
+    }
+    existing?.cancel()
   }
 }
