@@ -595,6 +595,7 @@ func (s *Service) reconcileItem(ctx context.Context, q *sqlcgen.Queries, workspa
 	if err != nil {
 		return wsync.Change{}, err
 	}
+	writeETagChanged := false
 	if !item.created {
 		existing := item.old
 		externalEdit := item.contentChanged ||
@@ -604,8 +605,9 @@ func (s *Service) reconcileItem(ctx context.Context, q *sqlcgen.Queries, workspa
 		if _, err := applyDriveObservation(ctx, q, workspaceID, item.id, found, &existing, ExternalWriteAttribution(), !externalEdit); err != nil {
 			return wsync.Change{}, err
 		}
+		writeETagChanged = existing.LocalVersion != found.version()
 	}
-	if !item.changed {
+	if !item.changed && !writeETagChanged {
 		return wsync.Change{}, nil
 	}
 	return s.appendChange(ctx, q, workspaceID, item.id, item.parentID, wsync.OpUpsert)
