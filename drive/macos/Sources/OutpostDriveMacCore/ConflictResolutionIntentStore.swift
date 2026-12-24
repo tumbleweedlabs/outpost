@@ -35,6 +35,7 @@ public struct ConflictResolutionIntent: Codable, Equatable, Sendable {
   public let strategy: ConflictResolutionStrategy
   public let shouldFetchContent: Bool
   public let targetServerWriteEtag: String?
+  public let expectedLocalContentSha256: String?
   public let conflictCopyFilename: String?
   public let state: ConflictResolutionIntentState
   public let errorMessage: String?
@@ -49,6 +50,7 @@ public struct ConflictResolutionIntent: Codable, Equatable, Sendable {
     case strategy
     case shouldFetchContent = "should_fetch_content"
     case targetServerWriteEtag = "target_server_write_etag"
+    case expectedLocalContentSha256 = "expected_local_content_sha256"
     case conflictCopyFilename = "conflict_copy_filename"
     case state
     case errorMessage = "error_message"
@@ -64,6 +66,7 @@ public struct ConflictResolutionIntent: Codable, Equatable, Sendable {
     strategy: ConflictResolutionStrategy,
     shouldFetchContent: Bool? = nil,
     targetServerWriteEtag: String? = nil,
+    expectedLocalContentSha256: String? = nil,
     conflictCopyFilename: String? = nil,
     state: ConflictResolutionIntentState = .pending,
     errorMessage: String? = nil,
@@ -77,6 +80,9 @@ public struct ConflictResolutionIntent: Codable, Equatable, Sendable {
     self.strategy = strategy
     self.shouldFetchContent = shouldFetchContent ?? strategy.defaultShouldFetchContent
     self.targetServerWriteEtag = targetServerWriteEtag
+    self.expectedLocalContentSha256 = expectedLocalContentSha256?
+      .trimmingCharacters(in: .whitespacesAndNewlines)
+      .lowercased()
     self.conflictCopyFilename = conflictCopyFilename
     self.state = state
     self.errorMessage = errorMessage
@@ -97,6 +103,7 @@ public struct ConflictResolutionIntent: Codable, Equatable, Sendable {
       strategy: strategy,
       shouldFetchContent: shouldFetchContent,
       targetServerWriteEtag: targetServerWriteEtag,
+      expectedLocalContentSha256: expectedLocalContentSha256,
       conflictCopyFilename: conflictCopyFilename,
       state: nextState,
       errorMessage: errorMessage,
