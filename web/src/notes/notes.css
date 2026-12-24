@@ -63,7 +63,7 @@
   }
 
   /* A note gets the whole screen: no tab bar / side strip, no Workspace Header. */
-  :root[data-surface="phone"]:has(.notes-workspace[data-phone-screen="note"]) :is(.workspace-header, .rail, .rail-pillars) {
+  :root[data-surface="phone"]:has([data-activity-state="visible"] .notes-workspace[data-phone-screen="note"]) :is(.workspace-header, .rail, .rail-pillars) {
     display: none;
   }
 

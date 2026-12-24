@@ -1,6 +1,6 @@
 import { mkdir, readFile, readdir, rename, rm, utimes, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { admin, expect, newTestContext, openUserMenu, post, regularUser, searchIn, test } from './instance';
+import { admin, expect, newTestContext, openUserMenu, post, regularUser, searchIn, test, visibleApp } from './instance';
 import type { components } from '../src/api/schema';
 
 test.describe('Notes and standalone Drive Markdown', () => {
@@ -119,7 +119,7 @@ test.describe('Notes and standalone Drive Markdown', () => {
     }));
     expect(sizes.scroll).toBe(sizes.client);
     expect(sizes.editor).toBeGreaterThanOrEqual(640);
-    await expect(page.getByTestId('pillar-sidebar')).toBeVisible();
+    await expect(visibleApp(page).getByTestId('pillar-sidebar')).toBeVisible();
     await expect(page.getByTestId('notes-list-pane').getByRole('searchbox')).toHaveCount(0);
 
     await page.reload();
@@ -132,7 +132,7 @@ test.describe('Notes and standalone Drive Markdown', () => {
     await expect(page.getByTestId('note-editor-pane')).toBeVisible();
 
     await page.setViewportSize({ width: 1024, height: 768 });
-    await expect(page.getByTestId('pillar-sidebar')).toHaveCount(0);
+    await expect(visibleApp(page).getByTestId('pillar-sidebar')).toHaveCount(0);
     await page.getByRole('button', { name: 'Folders: Work' }).click();
     const picker = page.getByTestId('notes-folder-picker');
     await picker.getByRole('button', { name: 'Notes', exact: true }).click();
@@ -1171,7 +1171,7 @@ test.describe('Notes and standalone Drive Markdown', () => {
     await editorContent.click();
     await page.keyboard.type('? [ \\ / i g d');
     await expect(page.getByTestId('shortcut-guide')).toHaveCount(0);
-    await expect(page.getByTestId('pillar-sidebar')).toBeVisible();
+    await expect(visibleApp(page).getByTestId('pillar-sidebar')).toBeVisible();
     await expect(page).toHaveURL(/\/notes\/itm_/);
     await expect(page.getByTestId('note-save-status')).toHaveText('Saved', { timeout: 5_000 });
     expect(await readFile(join(workspaceRoot, 'Notes', 'Untitled 2.md'), 'utf8')).toBe('? [ \\ / i g d');
@@ -1318,7 +1318,7 @@ test.describe('Notes and standalone Drive Markdown', () => {
     await page.getByRole('button', { name: 'Raw', exact: true }).click();
     await editor.press('ControlOrMeta+End');
     await page.keyboard.insertText(' DRAFT');
-    await expect(page.getByTestId('note-save-status')).toHaveText(/saved locally/i);
+    await expect(visibleApp(page).getByTestId('note-save-status')).toHaveText(/saved locally/i);
     expect(await readFile(moved, 'utf8')).toBe(external);
     await writeFile(moved, 'a newer external version\r\n');
     await page.unroute('**/api/v1/notes/itm_*', disconnect);
@@ -2104,7 +2104,7 @@ test.describe('Notes and standalone Drive Markdown', () => {
     await expect(selectionBar.getByText('1 selected', { exact: true })).toBeVisible();
     await expect(bravoLink).toBeFocused();
     await expect(page.getByTestId('drive-lightbox')).toHaveCount(0);
-    await expect(page.getByTestId('note-editor-pane')).toHaveCount(0);
+    await expect(visibleApp(page).getByTestId('note-editor-pane')).toHaveCount(0);
     await expect(page).not.toHaveURL(/select=|preview=|file=/);
 
     // One-shot reveal stays consumed: clicking another row selects it cleanly without snapping back.
@@ -2125,7 +2125,7 @@ test.describe('Notes and standalone Drive Markdown', () => {
     await expect(smallTable.getByRole('row').filter({ has: page.getByRole('link', { name: 'Charlie.md', exact: true }) })).toHaveAttribute('data-selected', 'true');
     await expect(charlieLink).toBeFocused();
     await expect(page.getByTestId('drive-lightbox')).toHaveCount(0);
-    await expect(page.getByTestId('note-editor-pane')).toHaveCount(0);
+    await expect(visibleApp(page).getByTestId('note-editor-pane')).toHaveCount(0);
     await expect(page).not.toHaveURL(/select=|preview=|file=/);
 
     // 3. Past the first Drive page: right-click Show in Drive auto-pages until found, selects, and scrolls into view.
@@ -2144,7 +2144,7 @@ test.describe('Notes and standalone Drive Markdown', () => {
     await expect(selectionBar.getByText('1 selected', { exact: true })).toBeVisible();
     await expect(zuluDriveLink).toBeFocused();
     await expect(page.getByTestId('drive-lightbox')).toHaveCount(0);
-    await expect(page.getByTestId('note-editor-pane')).toHaveCount(0);
+    await expect(visibleApp(page).getByTestId('note-editor-pane')).toHaveCount(0);
     await expect(page).not.toHaveURL(/select=|preview=|file=/);
 
     // The row on page 2 is actually scrolled into the visible viewport below the sticky header/bar.

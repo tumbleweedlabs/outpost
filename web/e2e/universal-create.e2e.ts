@@ -1,7 +1,7 @@
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { Locator, Page } from '@playwright/test';
-import { admin, connectLocalBridgeMailAccount, expect, post, test } from './instance';
+import { admin, connectLocalBridgeMailAccount, expect, post, test, visibleApp } from './instance';
 
 async function runOn(page: Page, platform: 'Linux x86_64' | 'MacIntel') {
   await page.addInitScript((value) => {
@@ -156,8 +156,8 @@ test.describe('Universal Create (Split + New)', () => {
 
     // 4. Calendar: New event left button, toolbar New event button removed, sidebar + New calendar stays intact.
     await expect(primary).toHaveAccessibleName('New event');
-    await expect(page.locator('.pillar-bar-top').getByRole('button', { name: 'New event', exact: true })).toHaveCount(0);
-    await expect(page.getByTestId('pillar-sidebar').getByRole('button', { name: 'New calendar', exact: true })).toBeVisible();
+    await expect(visibleApp(page).locator('.pillar-bar-top').getByRole('button', { name: 'New event', exact: true })).toHaveCount(0);
+    await expect(visibleApp(page).getByTestId('pillar-sidebar').getByRole('button', { name: 'New calendar', exact: true })).toBeVisible();
 
     // Cross-Pillar create: pick New contact from Calendar -> switches to Contacts and opens New contact form.
     await chevron.click();
@@ -172,7 +172,7 @@ test.describe('Universal Create (Split + New)', () => {
     // 5. Contacts: New contact left button, toolbar New contact button removed, sidebar + New address book & empty state stay intact.
     await expect(primary).toHaveAccessibleName('New contact');
     await expect(page.locator('.contacts-list-bar').getByRole('button', { name: 'New contact', exact: true })).toHaveCount(0);
-    await expect(page.getByTestId('pillar-sidebar').getByRole('button', { name: 'New address book', exact: true })).toBeVisible();
+    await expect(visibleApp(page).getByTestId('pillar-sidebar').getByRole('button', { name: 'New address book', exact: true })).toBeVisible();
     await expect(page.locator('.contacts-empty').getByRole('button', { name: 'New contact', exact: true }).first()).toBeVisible();
 
     // Choosing New task from + New in another Pillar opens Workbench on the Tasks tab

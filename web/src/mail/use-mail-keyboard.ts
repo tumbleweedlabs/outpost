@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, type RefObject } from 'react';
 import type { SelectionController } from '../components/selection';
+import { hasVisibleElement } from '../lib/overlay-selectors';
 import { useFixedKeys, type FixedKeyResult } from '../shortcuts/fixed-keys';
 import { configuredShortcuts, type ShortcutActionId } from '../shortcuts/registry';
 import { useShortcuts } from '../shortcuts/use-shortcuts';
@@ -34,11 +35,7 @@ function isMailListKeyContext(target: EventTarget | null): boolean {
 }
 
 function hasOpenOverlay(): boolean {
-  if (document.querySelector('[popover]:popover-open, dialog[open]')) return true;
-  for (const el of document.querySelectorAll<HTMLElement>('[role="menu"], [role="listbox"]')) {
-    if (el.checkVisibility()) return true;
-  }
-  return false;
+  return hasVisibleElement('[popover]:popover-open, dialog[open], [role="menu"], [role="listbox"]');
 }
 
 const TRIAGE_SHORTCUT_IDS = new Set<ShortcutActionId>([

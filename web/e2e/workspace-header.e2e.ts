@@ -1,4 +1,4 @@
-import { admin, connectLocalBridgeMailAccount, expect, hoursAgo, newTestContext, openUserMenu, post, regularUser, setPreferences, test } from './instance';
+import { admin, connectLocalBridgeMailAccount, expect, hoursAgo, newTestContext, openUserMenu, post, regularUser, setPreferences, test, visibleApp } from './instance';
 
 test.use({ preSeedAdmin: true });
 
@@ -312,7 +312,7 @@ test('on a phone the header and inline notice hide on downward scroll and reveal
 
     // The pinned PillarBar stays clickable while the header is hidden.
     await pillarBar.getByRole('button', { name: 'Mailboxes' }).click();
-    await expect(page.getByTestId('pillar-sidebar')).toBeVisible();
+    await expect(visibleApp(page).getByTestId('pillar-sidebar')).toBeVisible();
   } finally {
     await phoneContext.close();
   }
@@ -484,12 +484,12 @@ test('every Pillar keeps the fixed icons-only rail, and the sidebar toggle names
 
   // The sidebar toggle says what it does, with its shortcut: on hover...
   const sidebarKeys = process.platform === 'darwin' ? ['⌃', '['] : ['Ctrl', '['];
-  const sidebarToggle = page.getByTestId('sidebar-toggle');
+  const sidebarToggle = visibleApp(page).getByTestId('sidebar-toggle');
   await sidebarToggle.hover();
   await expect(tip('Hide sidebar')).toBeVisible();
   await expect(tip('Hide sidebar').locator('kbd')).toHaveText(sidebarKeys);
   await sidebarToggle.click();
-  await expect(page.getByTestId('pillar-sidebar')).toBeHidden();
+  await expect(visibleApp(page).getByTestId('pillar-sidebar')).toBeHidden();
   await page.mouse.move(720, 600);
   await expect(tooltip).toHaveCount(0);
   // ...and when the keyboard lands on it.

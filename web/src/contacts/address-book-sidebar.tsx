@@ -3,6 +3,7 @@ import { BookUser, Check, Ellipsis, Plus, Trash2 } from 'lucide-react';
 import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
 import { apiClient } from '../api/client';
 import { newIdempotencyKey } from '../api/idempotency';
+import { hasVisibleElement } from '../lib/overlay-selectors';
 import { checkResponse, requireData } from '../api/result';
 import { ConfirmDialog } from '../components/ui/confirm-dialog';
 import { ContextMenu } from '../components/ui/context-menu';
@@ -151,7 +152,7 @@ export function AddressBookSidebar({ userID, books, activeBook, groupID, trashAc
           ignoreTouchEvents
           focusSelector=".contacts-nav-item"
           finalFocus={(state) => {
-            if (document.querySelector('.dialog[data-open], dialog[open], [role="dialog"], [role="alertdialog"]')) {
+            if (hasVisibleElement('.dialog[data-open], dialog[open], [role="dialog"], [role="alertdialog"]')) {
               return false;
             }
             const button = state?.element.querySelector<HTMLElement>('.contacts-nav-item');

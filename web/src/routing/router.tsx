@@ -12,7 +12,7 @@ import {
   type RouteComponent,
 } from '@tanstack/react-router';
 import { QueryClient, useQuery } from '@tanstack/react-query';
-import { Suspense, useCallback, useEffect, useRef, useSyncExternalStore } from 'react';
+import { Suspense, useEffect, useRef, useSyncExternalStore } from 'react';
 import { accountLinkToken } from '../account/auth-links';
 import { Standalone } from '../account/standalone';
 import { adminRedirects } from '../admin/sections';
@@ -32,9 +32,8 @@ import { validateDriveSearch } from '../drive/search-query';
 import { bindDateTimePreferencesQueryClient } from '../lib/date-time';
 import { bindOverlayRouter, type OverlayRouterBinding } from '../lib/overlay-history';
 import { extractRawMailtoParam, MAILTO_HANDLER_PATH, parseMailto } from '../mail/mailto';
-import { validateMailSearch, type MailPhoneScreen } from '../mail/search-query';
+import { validateMailSearch } from '../mail/search-query';
 import { validateNoteSearch } from '../notes/search-query';
-import { pillars } from '../shell/pillars';
 import { validateTasksSearch } from '../tasks/search-params';
 import {
   ChunkLoadError,
@@ -81,13 +80,22 @@ function withPreload(
   return component;
 }
 
+function hostedAppRoute(preloadChunk: () => Promise<unknown>): RouteComponent {
+  const HostedAppRoute: RouteComponent = () => null;
+  HostedAppRoute.preload = () => {
+    void preloadChunk().catch(() => undefined);
+    return undefined;
+  };
+  return HostedAppRoute;
+}
+
 const LazyWorkspace = lazyPage(() => import('../shell/workspace'), 'Workspace');
-const LazyMailPage = lazyPage(() => import('../mail/mail-page'), 'MailPage');
-const LazyCalendarPage = lazyPage(() => import('../calendar/agenda'), 'CalendarPage');
-const LazyContactsPage = lazyPage(() => import('../contacts/contacts-page'), 'ContactsPage');
-const LazyTasksPage = lazyPage(() => import('../tasks/tasks-page'), 'TasksPage');
-const LazyNotesPage = lazyPage(() => import('../notes/notes-page'), 'NotesPage');
-const LazyDriveBrowser = lazyPage(() => import('../drive/browser'), 'DriveBrowser');
+const HostedMailRoute = hostedAppRoute(() => import('../mail/mail-page'));
+const HostedCalendarRoute = hostedAppRoute(() => import('../calendar/agenda'));
+const HostedContactsRoute = hostedAppRoute(() => import('../contacts/contacts-page'));
+const HostedTasksRoute = hostedAppRoute(() => import('../tasks/tasks-page'));
+const HostedNotesRoute = hostedAppRoute(() => import('../notes/notes-page'));
+const HostedDriveRoute = hostedAppRoute(() => import('../drive/browser'));
 
 const LazySettingsLayout = lazyPage(() => import('../settings/layout'), 'SettingsLayout');
 const LazyProfileAndAppearance = lazyPage(() => import('../settings/layout'), 'ProfileAndAppearance');
@@ -231,33 +239,7 @@ const mail = createRoute({
   path: '/mail',
   validateSearch: validateMailSearch,
   pendingComponent: WorkspacePending,
-  component: withPreload(function MailRoute() {
-    const navigate = mail.useNavigate();
-    const router = useRouter();
-    const { q, message, folder, mail_view, view, sort } = mail.useSearch();
-    const onMessageOpened = useCallback(() => {
-      void navigate({ search: (current) => ({ ...current, message: undefined }), replace: true, resetScroll: false });
-    }, [navigate]);
-    const onFolderOpened = useCallback(() => {
-      void navigate({ search: (current) => ({ ...current, folder: undefined }), replace: true, resetScroll: false });
-    }, [navigate]);
-    const onMailViewOpened = useCallback(() => {
-      void navigate({ search: (current) => ({ ...current, mail_view: undefined }), replace: true, resetScroll: false });
-    }, [navigate]);
-    const onPhoneScreen = useCallback((next: MailPhoneScreen | undefined, how: 'push' | 'replace' | 'back') => {
-      if (how === 'back') router.history.back();
-      else void navigate({ search: (current) => ({ ...current, view: next }), replace: how === 'replace', resetScroll: false });
-    }, [navigate, router]);
-    const onQueryChange = useCallback((query: string) => {
-      void navigate({ search: (current) => ({ ...current, q: query || undefined }), replace: true, resetScroll: false });
-    }, [navigate]);
-    return <LazyMailPage userID={mail.useRouteContext().user.id} query={q ?? ''} openMessageID={message}
-      openFolderID={folder} onFolderOpened={onFolderOpened}
-      openMailViewID={mail_view} onMailViewOpened={onMailViewOpened}
-      phoneScreen={view} sort={sort} onPhoneScreen={onPhoneScreen}
-      onQueryChange={onQueryChange}
-      onMessageOpened={onMessageOpened} />;
-  }, LazyMailPage),
+  component: HostedMailRoute,
 });
 
 const mailCompose = createRoute({
@@ -321,12 +303,7 @@ const calendar = createRoute({
   path: '/calendar',
   validateSearch: validateCalendarSearch,
   pendingComponent: WorkspacePending,
-  component: withPreload(function CalendarRoute() {
-    const navigate = calendar.useNavigate();
-    return <LazyCalendarPage pillar={pillars.find((pillar) => pillar.path === '/calendar')!}
-      userID={calendar.useRouteContext().user.id} search={calendar.useSearch()}
-      onNavigate={(search) => { void navigate({ search, resetScroll: false }); }} />;
-  }, LazyCalendarPage),
+  component: HostedCalendarRoute,
 });
 
 const calendarSubscribe = createRoute({
@@ -381,47 +358,7 @@ const contacts = createRoute({
   path: '/contacts',
   validateSearch: validateContactSearch,
   pendingComponent: WorkspacePending,
-  component: withPreload(function ContactsRoute() {
-    const navigate = contacts.useNavigate();
-    const { contact, book, q, books, reveal, view } = contacts.useSearch();
-    return <LazyContactsPage userID={contacts.useRouteContext().user.id} contactID={contact ?? ''} trashBookID={book ?? ''} query={q ?? ''}
-      allBooks={books === 'all'}
-      reveal={reveal === '1'}
-      onRevealTaken={() => {
-        void navigate({ search: (current) => ({ ...current, reveal: undefined }), replace: true, resetScroll: false });
-      }}
-      trashView={view === 'trash'}
-      onTrashViewChange={(inTrash, selectedID, selectedBookID) => {
-        void navigate({
-          search: (current) => ({
-            ...current,
-            view: inTrash ? 'trash' : undefined,
-            contact: inTrash && !selectedBookID ? (selectedID || undefined) : undefined,
-            book: inTrash ? (selectedBookID || undefined) : undefined,
-            q: inTrash ? undefined : current.q,
-            reveal: undefined,
-          }),
-          replace: true,
-          resetScroll: false,
-        });
-      }}
-      onSelectTrashBook={(id) => {
-        void navigate({
-          search: (current) => ({ ...current, book: id || undefined, contact: id ? undefined : current.contact, reveal: undefined }),
-          replace: true,
-          resetScroll: false,
-        });
-      }}
-      onAllBooksTaken={() => {
-        void navigate({ search: (current) => ({ ...current, books: undefined }), replace: true, resetScroll: false });
-      }}
-      onSelectContact={(id) => {
-        void navigate({ search: (current) => ({ ...current, contact: id || undefined, book: id ? undefined : current.book, reveal: undefined }), replace: true, resetScroll: false });
-      }}
-      onQueryChange={(query) => {
-        void navigate({ search: (current) => ({ ...current, q: query || undefined, reveal: undefined }), replace: true, resetScroll: false });
-      }} />;
-  }, LazyContactsPage),
+  component: HostedContactsRoute,
 });
 
 const tasks = createRoute({
@@ -429,9 +366,7 @@ const tasks = createRoute({
   path: '/tasks',
   validateSearch: validateTasksSearch,
   pendingComponent: WorkspacePending,
-  component: withPreload(function TasksRoute() {
-    return <LazyTasksPage userID={tasks.useRouteContext().user.id} search={tasks.useSearch()} />;
-  }, LazyTasksPage),
+  component: HostedTasksRoute,
 });
 
 const tasksIndex = createRoute({
@@ -451,9 +386,7 @@ const notes = createRoute({
   path: '/notes',
   validateSearch: validateNoteSearch,
   pendingComponent: WorkspacePending,
-  component: withPreload(function NotesRoute() {
-    return <LazyNotesPage userID={notes.useRouteContext().user.id} search={notes.useSearch()} />;
-  }, LazyNotesPage),
+  component: HostedNotesRoute,
 });
 
 const notesIndex = createRoute({
@@ -477,21 +410,7 @@ const drive = createRoute({
   path: '/drive',
   validateSearch: validateDriveSearch,
   pendingComponent: WorkspacePending,
-  component: withPreload(function DriveRoute() {
-    const { folder, view, file, preview, select, q, tags, type, scope, hidden, sort } = drive.useSearch();
-    return (
-      <LazyDriveBrowser
-        userID={drive.useRouteContext().user.id}
-        folder={folder}
-        view={view}
-        file={file}
-        preview={preview}
-        select={select}
-        showHiddenPreview={preview ? hidden : undefined}
-        search={{ q, tags, type, scope, hidden: preview ? undefined : hidden, sort }}
-      />
-    );
-  }, LazyDriveBrowser),
+  component: HostedDriveRoute,
 });
 
 function LoadingSettings({ children }: { children: React.ReactNode }) {

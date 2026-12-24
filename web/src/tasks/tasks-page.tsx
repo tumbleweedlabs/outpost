@@ -1,9 +1,9 @@
-import { Outlet, useParams } from '@tanstack/react-router';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { MenuItem, MenuSeparator } from '../components/ui/menu';
 import { SidebarSettingsLink } from '../components/ui/sidebar-settings-link';
 import { useOverlayHistory } from '../lib/overlay-history';
 import { useIsPhone } from '../lib/phone';
+import { useAppActivityContext } from '../shell/app-activity-context';
 import { pillars } from '../shell/pillars';
 import { PillarLayout } from '../shell/pillar-frame';
 import { useTaskColumns } from './api/columns';
@@ -60,13 +60,16 @@ const tasksPillar = () => pillars.find((p) => p.path === '/tasks')!;
 export function TasksPage({
   userID,
   search,
+  taskRef,
   extensions,
 }: {
   userID: string;
   search: TasksSearch;
+  taskRef?: string;
   extensions?: TasksPageExtensionSlots;
 }) {
-  const { taskRef: routeTaskRef } = useParams({ strict: false });
+  const activity = useAppActivityContext();
+  const routeTaskRef = taskRef ?? activity?.params.taskRef;
   const isPhone = useIsPhone();
   const [phoneNavOpen, setPhoneNavOpen] = useState(false);
   const phoneScrollYRef = useRef<number | null>(null);
@@ -578,7 +581,6 @@ export function TasksPage({
         slots={mergedDialogSlots}
         actionExtensions={actionExtensions}
       />
-      <Outlet />
       <TasksPageDialogs
         userID={userID}
         today={today}

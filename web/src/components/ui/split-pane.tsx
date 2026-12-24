@@ -133,6 +133,7 @@ export function SplitPane({
     const primaryPane = internalPrimaryRef.current;
     if (!container || !primaryPane) return null;
     const box = container.getBoundingClientRect();
+    if (box.width <= 0 && box.height <= 0) return null;
     const primaryBox = primaryPane.getBoundingClientRect();
     return {
       extent: vertical ? box.width : box.height,

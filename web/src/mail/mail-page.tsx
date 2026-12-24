@@ -1,5 +1,5 @@
 import { useQueryClient } from '@tanstack/react-query';
-import { Link, useLocation } from '@tanstack/react-router';
+import { Link } from '@tanstack/react-router';
 import { ChevronLeft, Mail } from 'lucide-react';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { apiClient } from '../api/client';
@@ -8,6 +8,7 @@ import { useSelectionController } from '../components/selection';
 import { LazyBoundary, lazyComponent } from '../components/ui/lazy-boundary';
 import { SidebarSettingsLink } from '../components/ui/sidebar-settings-link';
 import { useIsPhone } from '../lib/phone';
+import { useAppActivityContext } from '../shell/app-activity-context';
 import { PillarBar, PillarBarLead, PillarLayout } from '../shell/pillar-frame';
 import { pillars } from '../shell/pillars';
 import { useAddToTasksController } from '../tasks/add-to-tasks';
@@ -71,6 +72,7 @@ const LazyFollowUpsView = lazyComponent(() =>
 
 export function MailPage({
   userID,
+  historyKey: routeHistoryKey,
   query: filter,
   onQueryChange: setFilter,
   openMessageID,
@@ -84,6 +86,8 @@ export function MailPage({
   onPhoneScreen,
 }: {
   userID: string;
+  /** Frozen history entry key from the App Activity Host so hidden Mail never reacts to other Apps' routes. */
+  historyKey?: string;
   /** Optional folder ID deep-link from the address bar (`?folder=mfl_...`). */
   openFolderID?: string;
   /** Clears `?folder=` after MailPage selects the target folder. */
@@ -99,8 +103,8 @@ export function MailPage({
   /** Shows a phone screen as a new history entry, or leaves one. */
   onPhoneScreen: (screen: MailPhoneScreen | undefined, how: 'push' | 'replace' | 'back') => void;
 } & MailSearchLink) {
-  const location = useLocation();
-  const historyKey = location.state.__TSR_key ?? location.state.key ?? 'default';
+  const activity = useAppActivityContext();
+  const historyKey = routeHistoryKey ?? activity?.historyKey ?? 'default';
   const viewCacheKey = `${userID}:${historyKey}`;
   const restored = getSavedMailView(viewCacheKey);
 

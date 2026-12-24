@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { admin, connectLocalBridgeMailAccount, connectSendingAccount, expect, post, raceKitMessage, searchIn, setPreferences, test } from './instance';
+import { admin, connectLocalBridgeMailAccount, connectSendingAccount, expect, post, raceKitMessage, searchIn, setPreferences, test, visibleApp } from './instance';
 
 test.use({ preSeedAdmin: true });
 
@@ -520,9 +520,9 @@ test('clears active search and resets header search bar when clicking Inbox, ano
   await expect(results.getByRole('button', { name: /Quarterly permit renewal/ })).toBeVisible();
 
   await listPane.getByRole('button', { name: 'Mailboxes' }).click();
-  await expect(page.getByTestId('pillar-sidebar')).toBeVisible();
+  await expect(visibleApp(page).getByTestId('pillar-sidebar')).toBeVisible();
   await accountNav.getByRole('button', { name: /^Inbox\b/ }).click();
-  await expect(page.getByTestId('pillar-sidebar')).toBeHidden();
+  await expect(visibleApp(page).getByTestId('pillar-sidebar')).toBeHidden();
   await expect(page).toHaveURL((url) => url.pathname === '/mail' && !url.searchParams.has('q') && !url.searchParams.has('view'));
   await expect(search).toBeHidden();
   await expect(results).toHaveCount(0);

@@ -1,6 +1,6 @@
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { admin, expect, newTestContext, openCalendarConnection, openSubscribeToCalendar, pickDate, pickTime, post, profile, regularUser, searchIn, setPreferences, test } from './instance';
+import { admin, expect, newTestContext, openCalendarConnection, openSubscribeToCalendar, pickDate, pickTime, post, profile, regularUser, searchIn, setPreferences, test, visibleApp } from './instance';
 import type { components } from '../src/api/schema';
 import type { Page } from '@playwright/test';
 
@@ -867,7 +867,7 @@ test('manages a read-only Calendar subscription from Sync & DAV', async ({ page,
   await expect(eventButton).toHaveCount(2);
 
   // Healthy subscription shows a read-only lock icon and no sync status, Sync now, or warning icon.
-  const calendarSidebar = page.getByTestId('pillar-sidebar');
+  const calendarSidebar = visibleApp(page).getByTestId('pillar-sidebar');
   const feedRow = calendarSidebar.locator('.calendar-collection-row').filter({ hasText: 'Published schedule' });
   await expect(feedRow.getByRole('img', { name: 'Read only', exact: true })).toBeVisible();
   await expect(calendarSidebar.getByRole('button', { name: /Sync now/ })).toHaveCount(0);
@@ -1292,7 +1292,7 @@ test.describe('on a phone', () => {
     await seedStandups(context, origin);
     await page.goto('/calendar?date=2027-01-04');
     await expect(page.getByRole('heading', { name: /, Agenda$/ })).toBeAttached();
-    await expect(page.getByTestId('sidebar-toggle')).toHaveCount(0);
+    await expect(visibleApp(page).getByTestId('sidebar-toggle')).toHaveCount(0);
 
     // The first event shows near the top of the screen, right below the 56px Workspace Header and toolbar.
     const first = page.locator('.calendar-agenda .calendar-event').first();
@@ -2395,7 +2395,7 @@ test('supports right-click on empty time slots, Month days, sidebar calendars, a
   await expect(quickCreate).toBeHidden();
 
   // 4) Right-click on a sidebar Calendar shows the same actions as its ⋯ menu, and Shift+right-click passes through.
-  const sidebar = page.getByTestId('pillar-sidebar');
+  const sidebar = visibleApp(page).getByTestId('pillar-sidebar');
   const workRow = sidebar.locator('.calendar-collection-row', { hasText: 'Work' });
   await expect(workRow).toBeVisible();
 

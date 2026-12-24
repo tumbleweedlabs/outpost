@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type MouseEvent } from 'react';
+import { hasVisibleElement } from '../lib/overlay-selectors';
 import {
   Archive,
   ChevronDown,
@@ -193,7 +194,7 @@ export const mailFolderMenuActions = defineContextMenuActions<MailFolderMenuTarg
 ]);
 
 function hasOpenDialog(): boolean {
-  return Boolean(document.querySelector('dialog[open], [role="dialog"], [role="alertdialog"]'));
+  return hasVisibleElement('dialog[open], [role="dialog"], [role="alertdialog"]');
 }
 
 function MailFolderMoreMenu({

@@ -1,5 +1,6 @@
 import { useLocation } from '@tanstack/react-router';
 import { useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { hasVisibleElement } from '../lib/overlay-selectors';
 import { keyboardLayout, refreshKeyboardLayout } from './keyboard-layout';
 export { keyboardLayout } from './keyboard-layout';
 import {
@@ -247,7 +248,7 @@ function onGlobalKeyDown(event: KeyboardEvent) {
   if (shouldIgnoreShortcutKeyEvent(event)) return;
   if (event.key === 'Alt') refreshKeyboardLayout();
   if (['Control', 'Meta', 'Alt', 'Shift'].includes(event.key)) return;
-  if (document.querySelector('.dialog[data-open], dialog[open]:not([data-draft-editor]), [data-pillar-switcher]')) {
+  if (hasVisibleElement('.dialog[data-open], dialog[open]:not([data-draft-editor]), [data-pillar-switcher]')) {
     globalCoordinator.reset();
     return;
   }
@@ -289,7 +290,7 @@ export function useShortcutCardGuard(active: boolean, onSafeAction: (action: Sho
     activeShortcutGuard = guard;
     const blockDirectDelete = (event: KeyboardEvent) => {
       if (event.isComposing || isEditingTarget(event.composedPath()[0])) return;
-      if (document.querySelector('.dialog[data-open], dialog[open]')) return;
+      if (hasVisibleElement('.dialog[data-open], dialog[open]')) return;
       const isDelete = event.key === 'Delete' && !event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey;
       const isBackspace = event.key === 'Backspace' && !event.ctrlKey && !event.altKey && !event.shiftKey;
       if (!isDelete && !isBackspace) return;

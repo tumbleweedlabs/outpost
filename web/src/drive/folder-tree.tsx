@@ -3,6 +3,7 @@ import { ChevronRight, Folder } from 'lucide-react';
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type DragEvent } from 'react';
 import { ContextMenu, type ContextMenuEntry } from '../components/ui/context-menu';
 import { Tip } from '../components/ui/icon-button';
+import { hasVisibleElement } from '../lib/overlay-selectors';
 import { ListEnd } from '../components/ui/list-end';
 import type { DropTarget } from './entries';
 import { isIndexing, useListing, type Item } from './listing';
@@ -176,7 +177,7 @@ export function DriveFolderTree({
       ignoreTouchEvents
       focusSelector=".drive-tree-folder"
       finalFocus={(state) => {
-        if (document.querySelector('dialog[open], [role="dialog"]')) return false;
+        if (hasVisibleElement('dialog[open], [role="dialog"]')) return false;
         const link = state?.element.querySelector<HTMLElement>('.drive-tree-folder');
         return link?.isConnected ? link : true;
       }}
