@@ -206,9 +206,15 @@ public final class ShareLinkHandoffStore: Sendable {
     asOf timestamp: String = OutpostISO8601.format(),
     now: String = OutpostISO8601.format()
   ) throws {
-    try storage.update { existing in
-      let kept = (existing?.records ?? []).filter {
+    try storage.updateIfNeeded { existing in
+      guard let existing else {
+        return (nil, ())
+      }
+      let kept = existing.records.filter {
         $0.status == .pending && !$0.isExpired(asOf: timestamp)
+      }
+      guard kept.count != existing.records.count else {
+        return (nil, ())
       }
       return (ShareLinkHandoffDocument(updatedAt: now, records: kept), ())
     }

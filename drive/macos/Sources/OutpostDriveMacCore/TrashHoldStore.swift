@@ -393,6 +393,38 @@ public final class TrashHoldStore: Sendable {
     return intent.action == .confirmTrashAndRevokeShares
   }
 
+  /// Clears an unconsumed confirmation intent matching `intentId` WITHOUT removing the
+  /// underlying hold (used when a confirmed Trash API call fails definitely so the intent
+  /// does not stay armed for the extension).
+  @discardableResult
+  public func clearConfirmationIntent(
+    itemId: String,
+    intentId: String,
+    forAccount account: OutpostDriveAccountKey? = nil,
+    now: String = OutpostISO8601.format()
+  ) throws -> Bool {
+    try storage.updateIfNeeded { existing in
+      guard let existing else { return (nil, false) }
+      if let account, existing.account != account {
+        return (nil, false)
+      }
+      var nextIntents = existing.intents
+      guard let current = nextIntents[itemId],
+            current.consumedAt == nil,
+            current.intentId == intentId else {
+        return (nil, false)
+      }
+      nextIntents.removeValue(forKey: itemId)
+      let next = TrashHoldDocument(
+        account: existing.account,
+        updatedAt: now,
+        holds: existing.holds,
+        intents: nextIntents
+      )
+      return (next, true)
+    }
+  }
+
   /// Atomically verifies `intentId` and `expectedWriteEtag` before consuming a confirmation
   /// intent and removing its hold, preventing a concurrent decision change from being clobbered.
   @discardableResult
