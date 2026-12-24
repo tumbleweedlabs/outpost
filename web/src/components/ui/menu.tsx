@@ -1,5 +1,6 @@
 import { Menu as BaseMenu } from '@base-ui/react/menu';
 import { useCallback, useRef, useState, type ComponentProps, type ReactNode } from 'react';
+import { useAppActivityContext } from '../../shell/app-activity-context';
 import './dialog.css';
 import './menu.css';
 import { hasFocusMovedOutsideOverlay } from './overlay-focus';
@@ -138,11 +139,13 @@ export function Menu({
     [],
   );
 
+  const activity = useAppActivityContext();
+  const isActivityVisible = activity?.active ?? true;
   const testID = popupProps?.['data-testid'];
 
   return (
     <BaseMenu.Root
-      open={isOpen}
+      open={isOpen && isActivityVisible}
       onOpenChange={(next, details) => {
         if (next) {
           const fromTrigger = details?.trigger instanceof Element ? details.trigger : null;
@@ -153,7 +156,8 @@ export function Menu({
       }}
     >
       {trigger}
-      <BaseMenu.Portal ref={portalRef} container={portalContainer}>
+      {isActivityVisible && (
+        <BaseMenu.Portal ref={portalRef} container={portalContainer}>
         {isPhone && isOpen && <div className="dialog-backdrop" role="presentation" aria-hidden="true" />}
         <BaseMenu.Positioner
           side={side}
@@ -183,7 +187,8 @@ export function Menu({
             )}
           </BaseMenu.Popup>
         </BaseMenu.Positioner>
-      </BaseMenu.Portal>
+        </BaseMenu.Portal>
+      )}
     </BaseMenu.Root>
   );
 }

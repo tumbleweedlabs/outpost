@@ -1,6 +1,7 @@
 import { Popover as BasePopover } from '@base-ui/react/popover';
 import { X } from 'lucide-react';
 import { useCallback, useMemo, useRef, useState, type ComponentProps, type ReactElement, type ReactNode, type RefObject } from 'react';
+import { useAppActivityContext } from '../../shell/app-activity-context';
 import './dialog.css';
 import { shouldBlockOverlayDismiss } from './overlay-dirty-guard';
 import { stripFloatingPositionerProps, usePhoneOverlay } from './overlay-top-layer';
@@ -67,7 +68,9 @@ export function Popover({
   children,
 }: PopoverProps) {
   const [uncontrolled, setUncontrolled] = useState(false);
-  const isOpen = open ?? uncontrolled;
+  const activity = useAppActivityContext();
+  const isActivityVisible = activity?.active ?? true;
+  const isOpen = (open ?? uncontrolled) && isActivityVisible;
   const isOpenRef = useRef(isOpen);
   isOpenRef.current = isOpen;
 
@@ -135,54 +138,56 @@ export function Popover({
           render={trigger}
         />
       )}
-      <BasePopover.Portal ref={portalRef} container={portalContainer}>
-        {isPhone && isOpen && <div className="dialog-backdrop" role="presentation" aria-hidden="true" />}
-        <BasePopover.Positioner
-          className={isPhone ? 'popover-sheet-positioner' : 'popover-positioner'}
-          side={side}
-          align={align}
-          sideOffset={6}
-          sticky={sticky}
-          collisionAvoidance={collisionAvoidance}
-          disableAnchorTracking={isPhone}
-          positionMethod={isPhone ? undefined : (inTopLayer ? 'fixed' : undefined)}
-          anchor={isPhone ? undefined : positioned}
-          collisionPadding={8}
-          render={isPhone ? (p) => <div {...stripFloatingPositionerProps(p, isOpen)} /> : undefined}
-        >
-          <BasePopover.Popup
-            ref={setPopupEl}
-            className={(isPhone ? 'dialog popover phone-overlay-sheet' : 'popover') + (className ? ' ' + className : '')}
-            data-phone-form={isPhone ? 'sheet' : undefined}
-            aria-label={title ? undefined : label}
-            data-testid={testID}
-            {...popupProps}
-            initialFocus={initialFocus}
-            finalFocus={finalFocus ?? (trigger ? undefined : opener)}
-            onKeyDown={onPopupKeyDown}
+      {isActivityVisible && (
+        <BasePopover.Portal ref={portalRef} container={portalContainer}>
+          {isPhone && isOpen && <div className="dialog-backdrop" role="presentation" aria-hidden="true" />}
+          <BasePopover.Positioner
+            className={isPhone ? 'popover-sheet-positioner' : 'popover-positioner'}
+            side={side}
+            align={align}
+            sideOffset={6}
+            sticky={sticky}
+            collisionAvoidance={collisionAvoidance}
+            disableAnchorTracking={isPhone}
+            positionMethod={isPhone ? undefined : (inTopLayer ? 'fixed' : undefined)}
+            anchor={isPhone ? undefined : positioned}
+            collisionPadding={8}
+            render={isPhone ? (p) => <div {...stripFloatingPositionerProps(p, isOpen)} /> : undefined}
           >
-            {isPhone ? (
-              <>
-                <div className="phone-sheet-handle" aria-hidden="true" data-testid={testID ? `${testID}-handle` : undefined} />
-                {title && (
-                  <div className="dialog-heading popover-sheet-header">
-                    <BasePopover.Title className="popover-title">{title}</BasePopover.Title>
-                    <button type="button" className="icon-button" aria-label={`Close ${title}`} onClick={close}>
-                      <X aria-hidden="true" size={17} />
-                    </button>
-                  </div>
-                )}
-                <div className="popover-sheet-body">{content}</div>
-              </>
-            ) : (
-              <>
-                {title && <BasePopover.Title className="popover-title">{title}</BasePopover.Title>}
-                {content}
-              </>
-            )}
-          </BasePopover.Popup>
-        </BasePopover.Positioner>
-      </BasePopover.Portal>
+            <BasePopover.Popup
+              ref={setPopupEl}
+              className={(isPhone ? 'dialog popover phone-overlay-sheet' : 'popover') + (className ? ' ' + className : '')}
+              data-phone-form={isPhone ? 'sheet' : undefined}
+              aria-label={title ? undefined : label}
+              data-testid={testID}
+              {...popupProps}
+              initialFocus={initialFocus}
+              finalFocus={finalFocus ?? (trigger ? undefined : opener)}
+              onKeyDown={onPopupKeyDown}
+            >
+              {isPhone ? (
+                <>
+                  <div className="phone-sheet-handle" aria-hidden="true" data-testid={testID ? `${testID}-handle` : undefined} />
+                  {title && (
+                    <div className="dialog-heading popover-sheet-header">
+                      <BasePopover.Title className="popover-title">{title}</BasePopover.Title>
+                      <button type="button" className="icon-button" aria-label={`Close ${title}`} onClick={close}>
+                        <X aria-hidden="true" size={17} />
+                      </button>
+                    </div>
+                  )}
+                  <div className="popover-sheet-body">{content}</div>
+                </>
+              ) : (
+                <>
+                  {title && <BasePopover.Title className="popover-title">{title}</BasePopover.Title>}
+                  {content}
+                </>
+              )}
+            </BasePopover.Popup>
+          </BasePopover.Positioner>
+        </BasePopover.Portal>
+      )}
     </BasePopover.Root>
   );
 }

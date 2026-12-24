@@ -1,4 +1,4 @@
-import { expect, openAddCalendarAccount, openCalendarConnection, pickCalendarProvider, post, setUpProvider, test } from './instance';
+import { expect, openAddCalendarAccount, openCalendarConnection, pickCalendarProvider, post, setUpProvider, test, visibleApp } from './instance';
 
 // The smoke Instance cannot reach a real CalDAV provider, so discovery is
 // answered by a page route. Connecting, listing, the sidebar and Safe
@@ -294,7 +294,7 @@ test('connects a CalDAV account from Settings, shows its calendars, and disconne
   remaining = [all[0]!];
   listed.conflicts = 1;
   await page.goto('/calendar');
-  const calendarSidebar = page.getByTestId('pillar-sidebar');
+  const calendarSidebar = visibleApp(page).getByTestId('pillar-sidebar');
   await expect(calendarSidebar.getByRole('button', { name: /Sync now/ })).toHaveCount(0);
   await expect(calendarSidebar.getByRole('button', { name: '1 conflict to review' })).toHaveCount(0);
   await expect(calendarSidebar.getByText(/Following|Sync failed|Two-way sync/)).toHaveCount(0);

@@ -566,20 +566,6 @@ test.describe('Notes editor cursor and scroll resume', () => {
     await post(context, origin, '/drive/rescan');
 
     await page.setViewportSize({ width: 1440, height: 860 });
-    await page.goto('/notes');
-
-    const editorHost = page.getByTestId('markdown-editor');
-    const editor = page.getByRole('textbox', { name: 'Note editor' });
-    const scroller = editorHost.locator('.cm-scroller');
-    await expect(page.getByTestId('note-title-input')).toHaveValue('Alpha');
-    await expect(editor).toBeVisible();
-
-    await expect.poll(() => scroller.evaluate((el) => el.scrollHeight - el.clientHeight)).toBeGreaterThan(2000);
-    await scrollEditorTo(scroller, 2200);
-    const alphaMarker = await clickVisibleParagraph(scroller, editor, 'Alpha');
-    const savedAlphaOffset = await getLineViewportOffset(scroller, alphaMarker);
-    expect(savedAlphaOffset).not.toBeNull();
-    expect(await readScrollTop(scroller)).toBeGreaterThan(1500);
 
     let releaseChunk!: () => void;
     const released = new Promise<void>((resolve) => { releaseChunk = resolve; });
@@ -602,11 +588,26 @@ test.describe('Notes editor cursor and scroll resume', () => {
     });
 
     try {
+      await page.goto('/notes');
+
+      const editorHost = page.getByTestId('markdown-editor');
+      const editor = page.getByRole('textbox', { name: 'Note editor' });
+      const scroller = editorHost.locator('.cm-scroller');
+      await expect(page.getByTestId('note-title-input')).toHaveValue('Alpha');
+      await expect(editor).toBeVisible();
+
+      await expect.poll(() => scroller.evaluate((el) => el.scrollHeight - el.clientHeight)).toBeGreaterThan(2000);
+      await scrollEditorTo(scroller, 2200);
+      const alphaMarker = await clickVisibleParagraph(scroller, editor, 'Alpha');
+      const savedAlphaOffset = await getLineViewportOffset(scroller, alphaMarker);
+      expect(savedAlphaOffset).not.toBeNull();
+      expect(await readScrollTop(scroller)).toBeGreaterThan(1500);
+
       const rail = page.getByRole('navigation', { name: 'Workspace navigation' });
       await rail.getByRole('link', { name: 'Mail' }).click();
       await chunkRequested;
       await expect(page.getByTestId('workspace-pending')).toBeVisible();
-      // Confirm React <Suspense> kept NotesPage mounted-but-hidden instead of unmounting it.
+      // Confirm React <Activity> kept NotesPage mounted-but-hidden instead of unmounting it.
       const hiddenNotesFrame = page.locator('[data-testid="pillar-frame"][data-pillar="notes"]');
       await expect(hiddenNotesFrame).toHaveCount(1);
       await expect(hiddenNotesFrame).toBeHidden();

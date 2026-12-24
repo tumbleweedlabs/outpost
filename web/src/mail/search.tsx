@@ -1,5 +1,6 @@
 import { skipToken, useInfiniteQuery } from '@tanstack/react-query';
-import { useLocation, useNavigate } from '@tanstack/react-router';
+import { useNavigate } from '@tanstack/react-router';
+import { useAppActivityContext } from '../shell/app-activity-context';
 import { ListFilter, Paperclip, Pin, Star } from 'lucide-react';
 import { useEffect, useMemo, useState, type CSSProperties, type LiHTMLAttributes } from 'react';
 import type { MailAccount } from './api';
@@ -171,12 +172,8 @@ export function MailSearchResults({
   const { results, hits, total, ready } = search;
   const dateTimePrefs = useDateTimePreferences();
   const navigate = useNavigate();
-  const routeQ = useLocation({
-    select: (location) => {
-      const q = (location.search as Record<string, unknown>).q;
-      return typeof q === 'string' ? q : '';
-    },
-  });
+  const activity = useAppActivityContext();
+  const routeQ = typeof activity?.search.q === 'string' ? activity.search.q : '';
   const quickFilters = scope === 'list' && !hasCanonicalOperator(routeQ, anywhereFilter.operator, 'mail')
     ? popoverFilters
     : [...popoverFilters, anywhereFilter];

@@ -10,6 +10,7 @@ import (
 	"github.com/tumbleweedlabs/outpost/internal/db"
 	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
 	"github.com/tumbleweedlabs/outpost/internal/jobs"
+	wsync "github.com/tumbleweedlabs/outpost/internal/sync"
 )
 
 // KindHTMLTextBackfill is the one-time maintenance job that extracts
@@ -309,6 +310,7 @@ func (s *Service) runHTMLTextBackfillJob(ctx context.Context, rc jobs.RunContext
 		)
 		err = s.store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
 			batchUpdated = 0
+			updatedByWorkspace := make(map[string]string)
 			for _, u := range updates {
 				n, uerr := q.BackfillMailMessageHTMLText(ctx, sqlcgen.BackfillMailMessageHTMLTextParams{
 					TextBody:      u.textBody,
@@ -321,7 +323,25 @@ func (s *Service) runHTMLTextBackfillJob(ctx context.Context, rc jobs.RunContext
 				if uerr != nil {
 					return uerr
 				}
-				batchUpdated += n
+				if n > 0 {
+					batchUpdated += n
+					updatedByWorkspace[u.workspaceID] = u.messageID
+				}
+			}
+			for wsID, msgID := range updatedByWorkspace {
+				ch, cerr := wsync.AppendChangeTx(ctx, q, s.clock, wsync.AppendInput{
+					WorkspaceID:  wsID,
+					Pillar:       "mail",
+					ResourceType: "mail_message",
+					ResourceID:   msgID,
+					Op:           wsync.OpUpsert,
+				})
+				if cerr != nil {
+					return cerr
+				}
+				if s.syncSvc != nil {
+					db.AfterCommit(ctx, func() { s.syncSvc.NotifyChange(ch) })
+				}
 			}
 			nextScanned := state.ScannedCount + int64(len(rows))
 			nextUpdated := state.UpdatedCount + batchUpdated

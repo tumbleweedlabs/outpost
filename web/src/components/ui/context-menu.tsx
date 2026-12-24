@@ -9,6 +9,7 @@ import {
   type ContextMenuEntry,
   type ContextMenuSelection,
 } from './context-menu-rules';
+import { useAppActivityContext } from '../../shell/app-activity-context';
 import './dialog.css';
 import { MenuItem, MenuSeparator, PhoneMenuSheetBody } from './menu';
 import './menu.css';
@@ -336,9 +337,12 @@ export function ContextMenu<TTarget>({
 
   const basePopupClass = popupClassName ? `menu-popup ${popupClassName}` : 'menu-popup';
 
+  const activity = useAppActivityContext();
+  const isActivityVisible = activity?.active ?? true;
+
   return (
     <BaseContextMenu.Root
-      open={isOpen}
+      open={isOpen && isActivityVisible}
       disabled={disabled}
       onOpenChange={(open, details) => {
         if (!open) {
@@ -409,7 +413,8 @@ export function ContextMenu<TTarget>({
       >
         {children}
       </BaseContextMenu.Trigger>
-      <BaseContextMenu.Portal ref={portalRef} container={portalContainer}>
+      {isActivityVisible && (
+        <BaseContextMenu.Portal ref={portalRef} container={portalContainer}>
         {isPhone && isOpen && <div className="dialog-backdrop" role="presentation" aria-hidden="true" />}
         <BaseContextMenu.Positioner
           className={isPhone ? 'menu-sheet-positioner' : 'menu-positioner'}
@@ -447,7 +452,8 @@ export function ContextMenu<TTarget>({
             )}
           </BaseContextMenu.Popup>
         </BaseContextMenu.Positioner>
-      </BaseContextMenu.Portal>
+        </BaseContextMenu.Portal>
+      )}
     </BaseContextMenu.Root>
   );
 }

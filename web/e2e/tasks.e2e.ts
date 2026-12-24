@@ -1,4 +1,4 @@
-import { admin, connectLocalBridgeMailAccount, expect, post, setPreferences, test } from './instance';
+import { admin, connectLocalBridgeMailAccount, expect, post, setPreferences, test, visibleApp } from './instance';
 
 test.use({ preSeedAdmin: true });
 
@@ -651,7 +651,7 @@ test('Phone look: bar navigation behind leading button, flat rows, full-screen T
     await expect(page).toHaveURL(/\/tasks/);
 
     // 1. No stacked sidebar above the list; per-app bar shows leading Views button + current view title.
-    await expect(page.getByTestId('pillar-sidebar')).toHaveCount(0);
+    await expect(visibleApp(page).getByTestId('pillar-sidebar')).toHaveCount(0);
     await expect(page.getByTestId('tasks-sidebar')).toHaveCount(0);
     await expect(page.getByTestId('tasks-list')).toBeVisible();
     const navBtn = page.getByTestId('tasks-phone-nav-button');
@@ -861,7 +861,7 @@ test('Landscape touch phone (844x390) uses phone look in Tasks with bar navigati
 
     await page.goto(`${origin}/tasks`);
     await expect(page.locator('html')).toHaveAttribute('data-surface', 'phone');
-    await expect(page.getByTestId('pillar-sidebar')).toHaveCount(0);
+    await expect(visibleApp(page).getByTestId('pillar-sidebar')).toHaveCount(0);
     await expect(page.getByTestId('tasks-phone-nav-button')).toBeVisible();
     await expect(page.getByTestId('tasks-list')).toBeVisible();
     await expect(page.getByTestId('tasks-board')).toHaveCount(0);

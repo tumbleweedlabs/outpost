@@ -1,6 +1,6 @@
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { admin, connectLocalBridgeMailAccount, expect, post, searchIn, test } from './instance';
+import { admin, connectLocalBridgeMailAccount, expect, post, searchIn, test, visibleApp } from './instance';
 import type { BrowserContext, Locator, Page } from '@playwright/test';
 
 test.use({ preSeedAdmin: true });
@@ -1916,7 +1916,7 @@ test('opens selection-aware right-click menus on contacts and sidebar collection
     has: page.locator('.contact-list-name', { hasText: new RegExp(`^${name}$`) }),
   });
   const btnOf = (name: string) => list.getByRole('button', { name, exact: true });
-  const sidebar = page.getByTestId('pillar-sidebar');
+  const sidebar = visibleApp(page).getByTestId('pillar-sidebar');
 
   // Right-clicking an unselected contact selects only that contact (without opening it) and shows single-contact actions.
   await btnOf('Ada Lovelace').click({ button: 'right' });
@@ -2119,7 +2119,7 @@ test('drags single and multi-selected contacts onto Contact Groups and refuses c
   await page.goto('/contacts');
 
   const list = page.locator('.contacts-list-scroll');
-  const sidebar = page.getByTestId('pillar-sidebar');
+  const sidebar = visibleApp(page).getByTestId('pillar-sidebar');
   const rowOf = (name: string) => list.locator('li[data-contact-id]', {
     has: page.locator('.contact-list-name', { hasText: new RegExp(`^${name}$`) }),
   });
@@ -2226,7 +2226,7 @@ test('drags contacts onto another writable Address Book for Copy or Move with ve
   await page.goto('/contacts');
 
   const list = page.locator('.contacts-list-scroll');
-  const sidebar = page.getByTestId('pillar-sidebar');
+  const sidebar = visibleApp(page).getByTestId('pillar-sidebar');
   const rowOf = (name: string) => list.locator('li[data-contact-id]', {
     has: page.locator('.contact-list-name', { hasText: new RegExp(`^${name}$`) }),
   });

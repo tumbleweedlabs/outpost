@@ -30,6 +30,7 @@ import { Toast } from '@base-ui/react/toast';
 import { CircleAlert, X } from 'lucide-react';
 import { useEffect, useMemo } from 'react';
 import type { ShortcutDefinition } from '../../shortcuts/registry';
+import { hasVisibleElement } from '../../lib/overlay-selectors';
 import { isEditingTarget, useShortcuts } from '../../shortcuts/use-shortcuts';
 import './toast.css';
 
@@ -182,7 +183,7 @@ function useCtrlZ(undo: (() => void) | undefined) {
       if (event.defaultPrevented || event.repeat || event.shiftKey || event.altKey) return;
       if (!(event.ctrlKey || event.metaKey) || event.key.toLowerCase() !== 'z') return;
       if (isEditingTarget(event.composedPath()[0])) return;
-      if (document.querySelector('.dialog[data-open], dialog[open]')) return;
+      if (hasVisibleElement('.dialog[data-open], dialog[open]')) return;
       event.preventDefault();
       undo();
     };

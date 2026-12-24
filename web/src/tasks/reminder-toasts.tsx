@@ -3,6 +3,7 @@ import { Link, useNavigate } from '@tanstack/react-router';
 import { ChevronRight, X } from 'lucide-react';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { useCapabilities } from '../api/queries';
+import { hasVisibleElement } from '../lib/overlay-selectors';
 import {
   dismissalsToRevisionMap,
   notificationDismissalsQuery,
@@ -116,7 +117,7 @@ function writeSeenReminders(key: string, seen: Map<string, number>) {
 }
 
 function reminderBlocked(): boolean {
-  return document.querySelector('dialog:modal, dialog[open][data-draft-editor], .calendar-editor') !== null;
+  return hasVisibleElement('dialog:modal, dialog[open][data-draft-editor], .calendar-editor');
 }
 
 function useTaskWebPushState(userID: string): { active: boolean; ready: boolean } {

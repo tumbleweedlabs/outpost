@@ -2,7 +2,7 @@ import { readdir, utimes, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import type { BrowserContext, Page } from '@playwright/test';
-import { admin, connectLocalBridgeMailAccount, expect, openUserMenu, pickTime, post, regularUser, searchableMultiPagePDF, setPreferences, test, type FakeMailServer } from './instance';
+import { admin, connectLocalBridgeMailAccount, expect, openUserMenu, pickTime, post, regularUser, searchableMultiPagePDF, setPreferences, test, visibleApp, type FakeMailServer } from './instance';
 import {
   phoneLandmarksForRow, phoneRowProblems, surfaceRowProblems, surfaceStyles, surfaceWalks,
   type LandmarkReadings, type PhoneLandmarkReading, type PhoneLandmarkReadings, type SurfaceRow, type SurfaceSeed, type SurfaceStyle,
@@ -39,14 +39,23 @@ async function setSurfaceInPage(page: Page, style: SurfaceStyle) {
  * style and reads in one step, then puts the page's own style back.
  */
 async function readInEverySurfaceStyle<Key extends string>(page: Page, selectors: Record<Key, string>): Promise<Record<Key, LandmarkReadings>> {
+  const active = visibleApp(page);
   for (const selector of Object.values<string>(selectors)) {
-    await expect(page.locator(selector).first(), `${selector} on ${new URL(page.url()).pathname}`).toBeVisible();
+    await expect(active.locator(selector).first(), `${selector} on ${new URL(page.url()).pathname}`).toBeVisible();
   }
   return page.evaluate(([wanted, styles]) => {
     const root = document.documentElement;
     const saved = root.dataset.surface;
+    const activeSlot = document.querySelector('[data-activity-state="visible"]');
+    const queryVisible = (selector: string): Element => {
+      const scoped = activeSlot?.querySelector(selector);
+      if (scoped) return scoped;
+      const fallback = Array.from(document.querySelectorAll(selector)).find((el) => !el.closest('[data-activity-state="hidden"]'));
+      if (!fallback) throw new Error(`Visible landmark not found for selector: ${selector}`);
+      return fallback;
+    };
     const read = (selector: string) => {
-      const style = getComputedStyle(document.querySelector(selector)!);
+      const style = getComputedStyle(queryVisible(selector));
       const sides = ['top', 'right', 'bottom', 'left'].map((side) => {
         const width = style.getPropertyValue(`border-${side}-width`);
         const line = style.getPropertyValue(`border-${side}-style`);
@@ -138,9 +147,13 @@ async function walkSurfaceRows(page: Page, rows: SurfaceRow[], ids: Partial<Reco
 
 /** Reads the computed style snapshot for one visible landmark selector on phone. */
 async function readPhoneLandmark(page: Page, selector: string): Promise<PhoneLandmarkReading> {
-  await expect(page.locator(selector).first(), `${selector} on ${new URL(page.url()).pathname}`).toBeVisible();
+  await expect(visibleApp(page).locator(selector).first(), `${selector} on ${new URL(page.url()).pathname}`).toBeVisible();
   return page.evaluate((wanted) => {
-    const style = getComputedStyle(document.querySelector(wanted)!);
+    const activeSlot = document.querySelector('[data-activity-state="visible"]');
+    const target = activeSlot?.querySelector(wanted)
+      ?? Array.from(document.querySelectorAll(wanted)).find((el) => !el.closest('[data-activity-state="hidden"]'));
+    if (!target) throw new Error(`Visible phone landmark not found for selector: ${wanted}`);
+    const style = getComputedStyle(target);
     const sides = ['top', 'right', 'bottom', 'left'].map((side) => {
       const width = style.getPropertyValue(`border-${side}-width`);
       const line = style.getPropertyValue(`border-${side}-style`);
@@ -1269,7 +1282,12 @@ test.describe('Settings at desktop size', () => {
     await expect(briefRel).toHaveText('15 Jan');
     await expect(briefRel).toHaveAttribute('title', 'Thursday, 15 January 2026, 23:30');
     await briefRow.click();
-    await page.getByRole('button', { name: 'Details', exact: true }).click();
+    await expect(briefRow).toHaveAttribute('data-selected', 'true');
+    const detailsBtn = page.getByRole('button', { name: 'Details', exact: true });
+    await expect(detailsBtn).toBeVisible();
+    if ((await detailsBtn.getAttribute('aria-expanded')) !== 'true') {
+      await detailsBtn.click();
+    }
     await expect(page.getByRole('complementary', { name: 'Details' })).toContainText('15 Jan 2026, 23:30');
 
     // Notes: RelativeTime switches to 15 Jan and tooltip shifts to Tokyo 24h.
@@ -1328,8 +1346,8 @@ test.describe('Settings at desktop size', () => {
     expect(flat.wsRadius).toBe(0);
     expect(flat.wsShadow).toBe('none');
     expect(flat.overflowY).toBeLessThanOrEqual(1);
-    const sidebarBar = (await page.locator('.pillar-sidebar-bar').boundingBox())!;
-    const listBar = (await page.locator('.contacts-list-bar').boundingBox())!;
+    const sidebarBar = (await visibleApp(page).locator('.pillar-sidebar-bar').boundingBox())!;
+    const listBar = (await visibleApp(page).locator('.contacts-list-bar').boundingBox())!;
     expect(Math.abs(listBar.y - sidebarBar.y)).toBeLessThanOrEqual(1);
   });
 
