@@ -1554,6 +1554,51 @@ describe('createNoteSessionRegistry', () => {
     expect(env.registry.peek('user-a', 'note-in-folder')).toBeUndefined();
     expect(env.registry.peek('user-a', 'note-other')).toBeDefined();
   });
+
+  it('preserves dirty, conflicted, or large sessions across Activity hide with caller-owned tokens, survives Workbench open/close, and prevents late-flush stranding', async () => {
+    const env = createRegistryHarness();
+    const lease = env.registry.acquire('user-a', 'note-big');
+    const created = env.harnessFor('user-a', 'note-big');
+    const bigBody = 'x'.repeat(1024 * 1024 + 64);
+    created.getNote.mockResolvedValueOnce(makeDoc({ id: 'note-big', content: bigBody }));
+    await vi.advanceTimersByTimeAsync(50);
+    expect(lease.entry.session.getSnapshot().doc?.id).toBe('note-big');
+
+    // Releasing with a caller-owned hiddenHoldToken keeps the large session warm across Activity hide.
+    const notesToken = Symbol('notes-hide');
+    lease.release({ flush: false, hiddenHoldToken: notesToken });
+    expect(env.registry.peek('user-a', 'note-big')).toBe(lease.entry);
+    expect(env.registry.getOrCreate('user-a', 'note-big')).toBe(lease.entry);
+
+    // Another surface (e.g. Workbench) opening and closing the same note must NOT drop Notes' hidden claim.
+    const workbenchLease = env.registry.acquire('user-a', 'note-big');
+    workbenchLease.release({ flush: false });
+    expect(env.registry.peek('user-a', 'note-big')).toBe(lease.entry);
+
+    // Releasing the caller's own token drops the hidden hold cleanly.
+    env.registry.releasePreservedHidden('user-a', 'note-big', notesToken);
+    expect(env.registry.peek('user-a', 'note-big')).toBeUndefined();
+
+    // Late flush race: if releasePreservedHidden runs while flushSave is still in flight,
+    // finishing the flush must NOT re-add the session to preservedHidden.
+    const lease2 = env.registry.acquire('user-a', 'note-late');
+    const lateHarness = env.harnessFor('user-a', 'note-late');
+    lateHarness.getNote.mockResolvedValueOnce(makeDoc({ id: 'note-late', content: bigBody }));
+    await vi.advanceTimersByTimeAsync(50);
+
+    const deferredSave = createDeferred<NoteSaveResult>();
+    lateHarness.saveNote.mockReturnValueOnce(deferredSave.promise);
+    lease2.entry.session.onChange(`${bigBody}\nedit`);
+
+    const lateToken = Symbol('late-hide');
+    lease2.release({ flush: true, hiddenHoldToken: lateToken });
+    // Eviction / unmount runs BEFORE flushSave resolves.
+    env.registry.releasePreservedHidden('user-a', 'note-late', lateToken);
+    deferredSave.resolve(makeSaveResult(makeDoc({ id: 'note-late', etag: '"etag-late-2"' })));
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(env.registry.peek('user-a', 'note-late')).toBeUndefined();
+  });
 });
 
 describe('NoteSession — initialDoc cache-seed seam', () => {

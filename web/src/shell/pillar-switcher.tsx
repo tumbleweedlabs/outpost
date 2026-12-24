@@ -557,22 +557,26 @@ export function PillarSwitcher({
   path,
   shortcuts,
   onOpen,
+  onNavigatePillar,
   openManualRef,
 }: {
   userID: string;
   path: string;
   shortcuts: readonly ShortcutDefinition[];
   onOpen: () => void;
+  onNavigatePillar?: (target: PillarPath) => void;
   openManualRef?: MutableRefObject<((direction?: SwitcherDirection) => void) | null>;
 }) {
   const navigate = useNavigate();
   const overlayRef = useRef<HTMLDivElement>(null);
   const onOpenRef = useRef(onOpen);
   const navigateRef = useRef(navigate);
+  const onNavigatePillarRef = useRef(onNavigatePillar);
   useEffect(() => {
     onOpenRef.current = onOpen;
     navigateRef.current = navigate;
-  }, [onOpen, navigate]);
+    onNavigatePillarRef.current = onNavigatePillar;
+  }, [onOpen, navigate, onNavigatePillar]);
 
   const binding = shortcutBinding('nav.switchPillar', shortcuts);
   const otherShortcutMatcher = useMemo(() => {
@@ -590,6 +594,10 @@ export function PillarSwitcher({
       { pathname: path, binding, initialOrder: stored },
       {
         navigate: (target) => {
+          if (onNavigatePillarRef.current) {
+            onNavigatePillarRef.current(target);
+            return;
+          }
           void navigateRef.current({ to: target });
         },
         onOpen: () => onOpenRef.current(),

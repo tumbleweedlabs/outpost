@@ -270,8 +270,10 @@ test.describe('keyboard shortcuts', () => {
     await expect(page).toHaveURL(/\/contacts$/);
     await page.keyboard.press('Alt+Shift+KeyT');
     await expect(page).toHaveURL(/\/tasks$/);
+    // Returning to Drive via Alt+Shift+D restores the last visited Drive folder (Reports).
     await page.keyboard.press('Alt+Shift+KeyD');
-    await expect(page).toHaveURL(/\/drive$/);
+    await expect(page).toHaveURL(/\/drive\?.*folder=/);
+    await expect(reports.getByRole('cell', { name: 'Budget [draft].txt', exact: true })).toBeVisible();
     await page.keyboard.press('Alt+Shift+KeyO');
     await expect(page).toHaveURL(/\/tasks$/);
     await page.keyboard.press('Alt+Shift+KeyS');

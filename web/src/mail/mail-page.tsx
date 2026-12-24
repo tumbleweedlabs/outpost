@@ -37,8 +37,10 @@ import type { MailRouteView } from './search-query';
 import { MailBulkBar } from './triage';
 import {
   getSavedMailView,
+  getSessionMailSelectedMessage,
   getSessionMailSelection,
   rememberMailView,
+  setSessionMailSelectedMessage,
   setSessionMailSelection,
   type MailSelection,
 } from './unified-nav';
@@ -167,7 +169,7 @@ export function MailPage({
 
   const reading = useMailReading({
     userID,
-    initialSelectedMessageID: restored?.selectedMessageID ?? null,
+    initialSelectedMessageID: restored?.selectedMessageID ?? getSessionMailSelectedMessage(userID),
     openMessageID,
     onMessageOpened,
     visibleRows: view.visibleRows,
@@ -176,6 +178,10 @@ export function MailPage({
     markReadDelay: view.markReadDelay,
     defaultViewKey: view.defaultViewKey,
   });
+
+  useEffect(() => {
+    setSessionMailSelectedMessage(userID, reading.selectedMessageID);
+  }, [userID, reading.selectedMessageID]);
 
   useEffect(() => {
     if (!openFolderID) return;
