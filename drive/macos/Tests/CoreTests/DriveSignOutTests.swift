@@ -407,6 +407,46 @@ final class DriveSignOutTests: XCTestCase {
     XCTAssertTrue(domainClient.snapshotOperations().isEmpty)
   }
 
+  func testSignOutPropagatesDurableStoreWipeFailureInsteadOfReportingSuccess() async throws {
+    let layout = OutpostDriveAppGroupLayout(containerURL: tempDir)
+    let credStorage = InMemoryCredentialStorage()
+    let domainClient = MockFileProviderDomainManagerClient()
+    let domainController = DriveDomainLifecycleController(config: OutpostDriveMacConfig(), client: domainClient)
+    let authStore = makeSignedInAuthStore(layout: layout, credStorage: credStorage, instanceUrl: "https://outpost.example.com")
+
+    // Seed two durable stores: `statusSnapshotStore` (clearable) and `fileProviderStateStore`
+    // (whose parent directory we make unwritable so clearing its files throws EACCES).
+    let statusStore = StatusSnapshotStore(layout: layout)
+    try statusStore.write(DriveStatusSnapshot(capturedAt: "2026-12-24T12:00:00Z", connectionState: .synced))
+    let fpStateDir = layout.fileProviderStateDirectoryURL
+    try FileManager.default.createDirectory(at: fpStateDir, withIntermediateDirectories: true)
+    let stuckFile = fpStateDir.appendingPathComponent("item-cache.json")
+    try Data("{}".utf8).write(to: stuckFile)
+
+    let fm = FileManager.default
+    // Remove write permission from `fpStateDir` so removing `item-cache.json` fails.
+    try fm.setAttributes([.posixPermissions: 0o500], ofItemAtPath: fpStateDir.path)
+    defer {
+      try? fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: fpStateDir.path)
+    }
+
+    let coordinator = DriveSignOutCoordinator(
+      layout: layout,
+      authStore: authStore,
+      domainController: domainController
+    )
+
+    do {
+      let result = try await coordinator.signOut(mode: .discard)
+      XCTFail("Expected signOut to propagate durable store deletion failure instead of returning \(result)")
+    } catch {
+      // Expected: store deletion failure surfaced rather than swallowed by `try?`.
+    }
+
+    // Sibling stores that CAN be cleared were still attempted and cleared.
+    XCTAssertNil(statusStore.load())
+  }
+
   private func makeSignedInAuthStore(
     layout: OutpostDriveAppGroupLayout,
     credStorage: InMemoryCredentialStorage,

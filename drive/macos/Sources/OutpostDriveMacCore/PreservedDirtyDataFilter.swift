@@ -5,6 +5,7 @@ import OutpostFileProviderCore
 public enum PreservedDirtyFilterError: Error, Equatable, LocalizedError, Sendable {
   case unreadablePreservedFolder(path: String, detail: String)
   case cleanupFailed(path: String, detail: String)
+  case mergeFailed(path: String, detail: String)
 
   public var errorDescription: String? {
     switch self {
@@ -12,7 +13,48 @@ public enum PreservedDirtyFilterError: Error, Equatable, LocalizedError, Sendabl
       return "Could not read preserved dirty folder at '\(path)': \(detail)"
     case .cleanupFailed(let path, let detail):
       return "Could not clean up preserved folder at '\(path)': \(detail)"
+    case .mergeFailed(let path, let detail):
+      return "Could not merge preserved dirty folder at '\(path)': \(detail)"
     }
+  }
+}
+
+public enum PreservedDirtyRestoreError: Error, Equatable, LocalizedError, Sendable {
+  case accountLocked
+  case mountpointUnavailable(path: String)
+  case copyFailed(relativePath: String, detail: String)
+  case verificationFailed(relativePath: String, detail: String)
+
+  public var errorDescription: String? {
+    switch self {
+    case .accountLocked:
+      return "Cannot restore preserved unsaved files while Outpost Drive is locked."
+    case .mountpointUnavailable(let path):
+      return "Outpost Drive mountpoint is not available yet at '\(path)'."
+    case .copyFailed(let relativePath, let detail):
+      return "Failed to restore '\(relativePath)' into Outpost Drive: \(detail)"
+    case .verificationFailed(let relativePath, let detail):
+      return "Restored file verification failed for '\(relativePath)': \(detail)"
+    }
+  }
+}
+
+public struct PreservedDirtyRestoreResult: Equatable, Sendable {
+  /// Relative paths (POSIX `/` separated) copied back into the mountpoint
+  /// (including any collision-renamed `<name> (Restored YYYY-MM-DD).<ext>` paths).
+  public let restoredRelativePaths: [String]
+  /// Remaining preserved folder path if files were not cleared (nil once safely cleared).
+  public let remainingPreservedPath: String?
+
+  public var restoredCount: Int { restoredRelativePaths.count }
+  public var didRestoreFiles: Bool { !restoredRelativePaths.isEmpty }
+
+  public init(
+    restoredRelativePaths: [String],
+    remainingPreservedPath: String? = nil
+  ) {
+    self.restoredRelativePaths = restoredRelativePaths
+    self.remainingPreservedPath = remainingPreservedPath
   }
 }
 
@@ -314,6 +356,195 @@ public final class PreservedDirtyDataFilter: Sendable {
     return (url, paths)
   }
 
+  /// Merges all preserved dirty files from an earlier preserved folder (`fromPath` /
+  /// `bookmarkBase64`) into `destinationDirectoryURL` so a second lock before an earlier
+  /// preserved folder is restored never overwrites or orphans earlier unsent work.
+  ///
+  /// Non-colliding relative paths keep their exact path; colliding files are placed into
+  /// a unique batch subfolder (`Previous Unsaved (<timestamp>-<suffix>)/<relPath>`).
+  /// Verifies every copied file strictly and removes the earlier folder only after every
+  /// file is verified in `destinationDirectoryURL`.
+  ///
+  /// Returns the combined sorted relative paths present in `destinationDirectoryURL`.
+  public func mergePreservedFolder(
+    fromPath sourcePath: String?,
+    bookmarkBase64 sourceBookmarkBase64: String? = nil,
+    into destinationDirectoryURL: URL,
+    destinationBookmarkBase64: String? = nil
+  ) throws -> [String] {
+    guard let listed = try listStagedRelativePaths(
+      atPath: sourcePath,
+      bookmarkBase64: sourceBookmarkBase64
+    ) else {
+      let existingDest = try collectEntriesStrict(under: destinationDirectoryURL)
+        .filter { !Self.isIgnoredOSJunk(relativePath: $0.relativePath) }
+        .map(\.relativePath)
+      return existingDest
+    }
+
+    let sourceRoot = listed.resolvedURL
+    let stdSource = sourceRoot.standardizedFileURL.resolvingSymlinksInPath().path
+    let stdDest = destinationDirectoryURL.standardizedFileURL.resolvingSymlinksInPath().path
+    if stdSource == stdDest {
+      return listed.relativePaths
+    }
+
+    if listed.relativePaths.isEmpty {
+      try removePreservedFolder(atPath: sourcePath, bookmarkBase64: sourceBookmarkBase64)
+      let existingDest = try collectEntriesStrict(under: destinationDirectoryURL)
+        .filter { !Self.isIgnoredOSJunk(relativePath: $0.relativePath) }
+        .map(\.relativePath)
+      return existingDest
+    }
+
+    let resolvedDest: URL
+    if let destinationBookmarkBase64,
+       let data = Data(base64Encoded: destinationBookmarkBase64),
+       let bookmarkedDest = securityAccessor.resolveBookmarkData(data) {
+      resolvedDest = bookmarkedDest
+    } else {
+      resolvedDest = destinationDirectoryURL
+    }
+
+    let startedSource = securityAccessor.startAccessing(sourceRoot)
+    defer {
+      if startedSource { securityAccessor.stopAccessing(sourceRoot) }
+    }
+    let startedDest = securityAccessor.startAccessing(resolvedDest)
+    defer {
+      if startedDest { securityAccessor.stopAccessing(resolvedDest) }
+    }
+
+    let fm = FileManager.default
+    let batchFolderName = Self.makeUniqueBatchFolderName(
+      under: resolvedDest,
+      now: clock()
+    )
+
+    for relPath in listed.relativePaths {
+      let srcURL = sourceRoot.appendingPathComponent(relPath, isDirectory: false)
+      guard Self.entryExistsIncludingSymlink(at: srcURL) else {
+        throw PreservedDirtyFilterError.mergeFailed(
+          path: srcURL.path,
+          detail: "Expected earlier preserved file '\(relPath)' is missing."
+        )
+      }
+
+      var targetURL = resolvedDest.appendingPathComponent(relPath, isDirectory: false)
+      if Self.entryExistsIncludingSymlink(at: targetURL) {
+        targetURL = resolvedDest
+          .appendingPathComponent(batchFolderName, isDirectory: true)
+          .appendingPathComponent(relPath, isDirectory: false)
+      }
+
+      do {
+        let parentDir = targetURL.deletingLastPathComponent()
+        try fm.createDirectory(at: parentDir, withIntermediateDirectories: true)
+        Self.excludeFromBackup(parentDir)
+        try fm.copyItem(at: srcURL, to: targetURL)
+        Self.excludeFromBackup(targetURL)
+        try Self.verifyCopiedItem(source: srcURL, destination: targetURL, relativePath: relPath)
+      } catch let err as PreservedDirtyFilterError {
+        throw err
+      } catch {
+        throw PreservedDirtyFilterError.mergeFailed(
+          path: relPath,
+          detail: error.localizedDescription
+        )
+      }
+    }
+
+    // Remove the earlier folder ONLY after every file was copied and verified.
+    try removePreservedFolder(atPath: sourcePath, bookmarkBase64: sourceBookmarkBase64)
+
+    return try collectEntriesStrict(under: resolvedDest)
+      .filter { !Self.isIgnoredOSJunk(relativePath: $0.relativePath) }
+      .map(\.relativePath)
+      .sorted()
+  }
+
+  /// Copies every preserved dirty file back into `mountpointURL`, preserving relative paths.
+  /// On filename collision with an existing file in `mountpointURL`, saves alongside as
+  /// `<name> (Restored <YYYY-MM-DD>).<ext>` (never silently clobbering existing files).
+  /// Verifies every restored file strictly before returning the restored relative paths.
+  /// Does NOT remove the preserved folder itself; callers clear the folder and pointer only
+  /// after this succeeds.
+  public func restorePreservedFiles(
+    fromPath sourcePath: String?,
+    bookmarkBase64 sourceBookmarkBase64: String? = nil,
+    intoMountpoint mountpointURL: URL
+  ) throws -> [String] {
+    let fm = FileManager.default
+    let startedMount = securityAccessor.startAccessing(mountpointURL)
+    defer {
+      if startedMount { securityAccessor.stopAccessing(mountpointURL) }
+    }
+
+    var isMountDir: ObjCBool = false
+    guard fm.fileExists(atPath: mountpointURL.path, isDirectory: &isMountDir),
+          isMountDir.boolValue else {
+      throw PreservedDirtyRestoreError.mountpointUnavailable(path: mountpointURL.path)
+    }
+
+    guard let listed = try listStagedRelativePaths(
+      atPath: sourcePath,
+      bookmarkBase64: sourceBookmarkBase64
+    ) else {
+      return []
+    }
+    if listed.relativePaths.isEmpty {
+      return []
+    }
+
+    let sourceRoot = listed.resolvedURL
+    let startedSource = securityAccessor.startAccessing(sourceRoot)
+    defer {
+      if startedSource { securityAccessor.stopAccessing(sourceRoot) }
+    }
+
+    let dateLabel = Self.formatUTCDateYYYYMMDD(clock())
+    var restoredRelativePaths: [String] = []
+
+    for relPath in listed.relativePaths {
+      let srcURL = sourceRoot.appendingPathComponent(relPath, isDirectory: false)
+      guard Self.entryExistsIncludingSymlink(at: srcURL) else {
+        throw PreservedDirtyRestoreError.copyFailed(
+          relativePath: relPath,
+          detail: "Preserved file is missing at '\(srcURL.path)'."
+        )
+      }
+
+      let (destRelPath, destURL) = Self.resolveNonClobberingRestoreDestination(
+        relativePath: relPath,
+        inMountpoint: mountpointURL,
+        dateYYYYMMDD: dateLabel
+      )
+
+      do {
+        try fm.createDirectory(at: destURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try fm.copyItem(at: srcURL, to: destURL)
+      } catch {
+        throw PreservedDirtyRestoreError.copyFailed(
+          relativePath: relPath,
+          detail: error.localizedDescription
+        )
+      }
+
+      do {
+        try Self.verifyCopiedItem(source: srcURL, destination: destURL, relativePath: destRelPath)
+      } catch {
+        throw PreservedDirtyRestoreError.verificationFailed(
+          relativePath: destRelPath,
+          detail: error.localizedDescription
+        )
+      }
+
+      restoredRelativePaths.append(destRelPath)
+    }
+
+    return restoredRelativePaths
+  }
+
   /// Removes a preserved dirty folder (handling security-scoped bookmark resolution when
   /// the path lies outside the App Group container), throwing if deletion fails on an existing folder.
   public func removePreservedFolder(atPath path: String?, bookmarkBase64: String? = nil) throws {
@@ -599,6 +830,134 @@ public final class PreservedDirtyDataFilter: Sendable {
       .replacingOccurrences(of: ".", with: "-")
     let suffix = UUID().uuidString.lowercased().prefix(8)
     return "dirty-\(ts)-\(suffix)"
+  }
+
+  private static func makeUniqueBatchFolderName(under rootURL: URL, now: Date) -> String {
+    let ts = OutpostISO8601.format(now)
+      .replacingOccurrences(of: ":", with: "-")
+      .replacingOccurrences(of: ".", with: "-")
+    for _ in 0..<8 {
+      let suffix = UUID().uuidString.lowercased().prefix(6)
+      let name = "Previous Unsaved (\(ts)-\(suffix))"
+      let candidate = rootURL.appendingPathComponent(name, isDirectory: true)
+      if !entryExistsIncludingSymlink(at: candidate) {
+        return name
+      }
+    }
+    return "Previous Unsaved (\(UUID().uuidString.lowercased()))"
+  }
+
+  private static func formatUTCDateYYYYMMDD(_ date: Date) -> String {
+    let formatter = DateFormatter()
+    formatter.calendar = Calendar(identifier: .gregorian)
+    formatter.locale = Locale(identifier: "en_US_POSIX")
+    formatter.timeZone = TimeZone(secondsFromGMT: 0)
+    formatter.dateFormat = "yyyy-MM-dd"
+    return formatter.string(from: date)
+  }
+
+  private static func entryExistsIncludingSymlink(at url: URL) -> Bool {
+    var st = stat()
+    return url.withUnsafeFileSystemRepresentation { ptr -> Bool in
+      guard let ptr else { return false }
+      return lstat(ptr, &st) == 0
+    }
+  }
+
+  /// Resolves a collision-free destination under `mountpointURL`:
+  /// - If `<mount>/<relPath>` does not exist, returns `relPath`.
+  /// - Otherwise saves alongside as `<dir>/<name> (Restored <YYYY-MM-DD>).<ext>`
+  ///   (appending ` 2`, ` 3`, ... if that sibling also exists).
+  static func resolveNonClobberingRestoreDestination(
+    relativePath: String,
+    inMountpoint mountpointURL: URL,
+    dateYYYYMMDD: String
+  ) -> (relativePath: String, url: URL) {
+    let directURL = mountpointURL.appendingPathComponent(relativePath, isDirectory: false)
+    if !entryExistsIncludingSymlink(at: directURL) {
+      return (relativePath, directURL)
+    }
+
+    let nsRel = relativePath as NSString
+    let dirPart = nsRel.deletingLastPathComponent
+    let fileName = nsRel.lastPathComponent
+    let (stem, ext) = splitStemAndExtension(fileName)
+
+    var attempt = 1
+    while true {
+      let suffix = attempt == 1
+        ? " (Restored \(dateYYYYMMDD))"
+        : " (Restored \(dateYYYYMMDD)) \(attempt)"
+      let candidateName = ext.isEmpty ? "\(stem)\(suffix)" : "\(stem)\(suffix).\(ext)"
+      let candidateRel = dirPart.isEmpty ? candidateName : "\(dirPart)/\(candidateName)"
+      let candidateURL = mountpointURL.appendingPathComponent(candidateRel, isDirectory: false)
+      if !entryExistsIncludingSymlink(at: candidateURL) {
+        return (candidateRel, candidateURL)
+      }
+      attempt += 1
+    }
+  }
+
+  private static func splitStemAndExtension(_ fileName: String) -> (stem: String, ext: String) {
+    // Leading-dot hidden files without another dot (e.g. ".env") have no extension.
+    if fileName.hasPrefix(".") {
+      let withoutLeadingDot = String(fileName.dropFirst())
+      if !withoutLeadingDot.contains(".") {
+        return (fileName, "")
+      }
+    }
+    let nsName = fileName as NSString
+    let ext = nsName.pathExtension
+    guard !ext.isEmpty else {
+      return (fileName, "")
+    }
+    let stem = nsName.deletingPathExtension
+    return (stem, ext)
+  }
+
+  private static func verifyCopiedItem(
+    source: URL,
+    destination: URL,
+    relativePath: String
+  ) throws {
+    let fm = FileManager.default
+    let srcAttrs = try fm.attributesOfItem(atPath: source.path)
+    let dstAttrs = try fm.attributesOfItem(atPath: destination.path)
+    let srcType = srcAttrs[.type] as? FileAttributeType
+    let dstType = dstAttrs[.type] as? FileAttributeType
+    if srcType == .typeSymbolicLink {
+      guard dstType == .typeSymbolicLink else {
+        throw PreservedDirtyRestoreError.verificationFailed(
+          relativePath: relativePath,
+          detail: "Destination is not a symbolic link."
+        )
+      }
+      let srcTarget = try fm.destinationOfSymbolicLink(atPath: source.path)
+      let dstTarget = try fm.destinationOfSymbolicLink(atPath: destination.path)
+      guard srcTarget == dstTarget else {
+        throw PreservedDirtyRestoreError.verificationFailed(
+          relativePath: relativePath,
+          detail: "Symbolic link target mismatch."
+        )
+      }
+      return
+    }
+    let srcSize = (srcAttrs[.size] as? NSNumber)?.int64Value ?? -1
+    let dstSize = (dstAttrs[.size] as? NSNumber)?.int64Value ?? -2
+    guard srcSize == dstSize else {
+      throw PreservedDirtyRestoreError.verificationFailed(
+        relativePath: relativePath,
+        detail: "Size mismatch (expected \(srcSize) bytes, got \(dstSize) bytes)."
+      )
+    }
+    let srcSha = try FileProviderByteComparator.sha256Hex(ofFileAt: source)
+    let dstSha = try FileProviderByteComparator.sha256Hex(ofFileAt: destination)
+    guard srcSha == dstSha else {
+      throw PreservedDirtyRestoreError.verificationFailed(
+        relativePath: relativePath,
+        detail: "Content SHA-256 mismatch after copy."
+      )
+    }
   }
 
   private static func excludeFromBackup(_ url: URL) {

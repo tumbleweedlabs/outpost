@@ -1,3 +1,4 @@
+import FileProvider
 import Foundation
 import OutpostAuthStoreCore
 import OutpostFileProviderCore
@@ -69,6 +70,7 @@ public final class DriveAuthenticatedHTTPClient: @unchecked Sendable {
   public let authStore: OutpostAuthStoreCore
   public let customCAStore: OutpostDriveCustomCAStore
   public let controlStateStore: ControlStateStore
+  public let domainController: DriveDomainLifecycleController?
   public let protocolRevision: Int
 
   private let httpClientOverride: FileProviderHttpClient?
@@ -83,6 +85,7 @@ public final class DriveAuthenticatedHTTPClient: @unchecked Sendable {
     authStore: OutpostAuthStoreCore,
     customCAStore: OutpostDriveCustomCAStore,
     controlStateStore: ControlStateStore,
+    domainController: DriveDomainLifecycleController? = nil,
     protocolRevision: Int = RefreshOptions.defaultProtocolRevision,
     httpClientOverride: FileProviderHttpClient? = nil,
     sessionFactoryOverride: OutpostURLSessionFactoring? = nil,
@@ -91,6 +94,7 @@ public final class DriveAuthenticatedHTTPClient: @unchecked Sendable {
     self.authStore = authStore
     self.customCAStore = customCAStore
     self.controlStateStore = controlStateStore
+    self.domainController = domainController
     self.protocolRevision = protocolRevision
     self.httpClientOverride = httpClientOverride
     self.sessionFactoryOverride = sessionFactoryOverride
@@ -193,7 +197,7 @@ public final class DriveAuthenticatedHTTPClient: @unchecked Sendable {
       ]
     )
 
-    return try await withCheckedThrowingContinuation { continuation in
+    let result: StreamingTusUploadResult = try await withCheckedThrowingContinuation { continuation in
       ioQueue.async {
         do {
           let result = try uploader.upload(request, progress: progress)
@@ -205,6 +209,8 @@ public final class DriveAuthenticatedHTTPClient: @unchecked Sendable {
         }
       }
     }
+    await resolveCompatibilityAfterHealthyResponse()
+    return result
   }
 
   /// Parses an RFC 7807 Problem JSON response or generic error payload into a typed `DriveAPIError`.
@@ -276,6 +282,9 @@ public final class DriveAuthenticatedHTTPClient: @unchecked Sendable {
       if firstResponse.statusCode == 426 {
         throw mapErrorResponse(firstResponse)
       }
+      if (200...399).contains(firstResponse.statusCode) {
+        await resolveCompatibilityAfterHealthyResponse()
+      }
       return (firstResponse, initialContext.instanceUrl)
     }
 
@@ -299,6 +308,9 @@ public final class DriveAuthenticatedHTTPClient: @unchecked Sendable {
     }
     if retryResponse.statusCode == 426 {
       throw mapErrorResponse(retryResponse)
+    }
+    if (200...399).contains(retryResponse.statusCode) {
+      await resolveCompatibilityAfterHealthyResponse()
     }
     return (retryResponse, refreshedContext.instanceUrl)
   }
@@ -434,6 +446,7 @@ public final class DriveAuthenticatedHTTPClient: @unchecked Sendable {
   }
 
   private func recordAppTooOld(minRevision: Int?, message: String?) {
+    let now = OutpostISO8601.format(clock())
     try? controlStateStore.setCompatibility(
       DriveCompatibilityState(
         status: .appTooOld,
@@ -441,10 +454,24 @@ public final class DriveAuthenticatedHTTPClient: @unchecked Sendable {
         serverMinProtocolRevision: minRevision,
         serverWarnProtocolRevision: nil,
         message: message,
-        recordedAt: OutpostISO8601.format(clock())
+        recordedAt: now
       ),
-      now: OutpostISO8601.format(clock())
+      now: now
     )
+  }
+
+  private func resolveCompatibilityAfterHealthyResponse() async {
+    let now = OutpostISO8601.format(clock())
+    let cleared = (try? controlStateStore.resolveCompatibilityIfNeeded(
+      protocolRevision: protocolRevision,
+      now: now
+    )) ?? false
+    if cleared, let domainController {
+      try? await domainController.signalErrorResolved(NSFileProviderError(.cannotSynchronize))
+      if !controlStateStore.isPaused() && !controlStateStore.isLocked() {
+        try? await domainController.signalWorkingSet()
+      }
+    }
   }
 
   private static func intValue(_ any: Any?) -> Int? {

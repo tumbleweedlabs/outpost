@@ -156,21 +156,30 @@ public final class URLSessionAuthHttpClient: AuthHttpClient, @unchecked Sendable
   public static let defaultResourceTimeoutSeconds: TimeInterval = 15
 
   public let sessionFactory: OutpostURLSessionFactoring?
-  private let session: URLSession
-  private let trustDelegate: OutpostTLSTrustSessionDelegate?
+  private let requestTimeoutSeconds: TimeInterval
+  private let resourceTimeoutSeconds: TimeInterval
+  private let sessionLock = NSLock()
+  private var session: URLSession
+  private var trustDelegate: OutpostTLSTrustSessionDelegate?
+  private var cachedTrustConfiguration: OutpostTLSTrustConfiguration?
   private let ownsSession: Bool
 
   public init(session: URLSession? = nil) {
+    self.requestTimeoutSeconds = Self.defaultRequestTimeoutSeconds
+    self.resourceTimeoutSeconds = Self.defaultResourceTimeoutSeconds
     if let session {
       self.sessionFactory = nil
       self.session = session
       self.trustDelegate = nil
+      self.cachedTrustConfiguration = nil
       self.ownsSession = false
     } else {
       let factory = OutpostURLSessionFactory()
+      let trustConfig = factory.trustConfiguration
       let delegate = factory.makeTrustDelegate()
       self.sessionFactory = factory
       self.trustDelegate = delegate
+      self.cachedTrustConfiguration = trustConfig
       self.session = factory.makeSession(
         options: OutpostURLSessionOptions(
           timeoutIntervalForRequest: Self.defaultRequestTimeoutSeconds,
@@ -188,9 +197,13 @@ public final class URLSessionAuthHttpClient: AuthHttpClient, @unchecked Sendable
     requestTimeoutSeconds: TimeInterval = URLSessionAuthHttpClient.defaultRequestTimeoutSeconds,
     resourceTimeoutSeconds: TimeInterval = URLSessionAuthHttpClient.defaultResourceTimeoutSeconds
   ) {
+    self.requestTimeoutSeconds = requestTimeoutSeconds
+    self.resourceTimeoutSeconds = resourceTimeoutSeconds
+    let trustConfig = sessionFactory.trustConfiguration
     let delegate = sessionFactory.makeTrustDelegate()
     self.sessionFactory = sessionFactory
     self.trustDelegate = delegate
+    self.cachedTrustConfiguration = trustConfig
     self.session = sessionFactory.makeSession(
       options: OutpostURLSessionOptions(
         timeoutIntervalForRequest: requestTimeoutSeconds,
@@ -204,8 +217,44 @@ public final class URLSessionAuthHttpClient: AuthHttpClient, @unchecked Sendable
 
   deinit {
     if ownsSession {
-      session.finishTasksAndInvalidate()
+      sessionLock.lock()
+      let currentSession = session
+      sessionLock.unlock()
+      currentSession.finishTasksAndInvalidate()
     }
+  }
+
+  private func activeSessionAndDelegate() -> (URLSession, OutpostTLSTrustSessionDelegate?) {
+    guard let sessionFactory else {
+      sessionLock.lock()
+      defer { sessionLock.unlock() }
+      return (session, trustDelegate)
+    }
+    let latestTrust = sessionFactory.trustConfiguration
+    var staleSession: URLSession?
+    let pair: (URLSession, OutpostTLSTrustSessionDelegate?) = {
+      sessionLock.lock()
+      defer { sessionLock.unlock() }
+      if cachedTrustConfiguration == latestTrust {
+        return (session, trustDelegate)
+      }
+      staleSession = session
+      let nextDelegate = sessionFactory.makeTrustDelegate()
+      let nextSession = sessionFactory.makeSession(
+        options: OutpostURLSessionOptions(
+          timeoutIntervalForRequest: requestTimeoutSeconds,
+          timeoutIntervalForResource: resourceTimeoutSeconds
+        ),
+        delegate: nextDelegate,
+        delegateQueue: nil
+      )
+      self.session = nextSession
+      self.trustDelegate = nextDelegate
+      self.cachedTrustConfiguration = latestTrust
+      return (nextSession, nextDelegate)
+    }()
+    staleSession?.finishTasksAndInvalidate()
+    return pair
   }
 
   public func postForm(
@@ -232,12 +281,13 @@ public final class URLSessionAuthHttpClient: AuthHttpClient, @unchecked Sendable
     let host = url.host ?? ""
     let port = url.port ?? (url.scheme?.lowercased() == "https" ? 443 : 80)
 
-    let task = session.dataTask(with: request) { [trustDelegate] data, response, error in
+    let (activeSession, activeTrustDelegate) = activeSessionAndDelegate()
+    let task = activeSession.dataTask(with: request) { data, response, error in
       if let error {
         if cancelToken?.isCancelled != true,
            let urlError = error as? URLError,
            urlError.code == .cancelled,
-           let tlsFailure = trustDelegate?.consumeTrustFailure(forHost: host, port: port) {
+           let tlsFailure = activeTrustDelegate?.consumeTrustFailure(forHost: host, port: port) {
           box.result = .failure(tlsFailure)
         } else {
           box.result = .failure(error)

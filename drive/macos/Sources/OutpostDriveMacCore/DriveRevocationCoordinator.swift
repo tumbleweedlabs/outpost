@@ -85,6 +85,7 @@ public final class DriveRevocationCoordinator: @unchecked Sendable {
   public let domainController: DriveDomainLifecycleController
   public let controlStateStore: ControlStateStore
   public let statusSnapshotStore: StatusSnapshotStore
+  public let diagnosticsSnapshotStore: DiagnosticsSnapshotStore
   public let availableOfflineMarksStore: AvailableOfflineMarksStore
   public let trashHoldStore: TrashHoldStore
   public let conflictResolutionIntentStore: ConflictResolutionIntentStore
@@ -109,6 +110,7 @@ public final class DriveRevocationCoordinator: @unchecked Sendable {
     domainController: DriveDomainLifecycleController,
     controlStateStore: ControlStateStore? = nil,
     statusSnapshotStore: StatusSnapshotStore? = nil,
+    diagnosticsSnapshotStore: DiagnosticsSnapshotStore? = nil,
     availableOfflineMarksStore: AvailableOfflineMarksStore? = nil,
     trashHoldStore: TrashHoldStore? = nil,
     conflictResolutionIntentStore: ConflictResolutionIntentStore? = nil,
@@ -124,6 +126,7 @@ public final class DriveRevocationCoordinator: @unchecked Sendable {
     self.domainController = domainController
     self.controlStateStore = controlStateStore ?? ControlStateStore(layout: layout)
     self.statusSnapshotStore = statusSnapshotStore ?? StatusSnapshotStore(layout: layout)
+    self.diagnosticsSnapshotStore = diagnosticsSnapshotStore ?? DiagnosticsSnapshotStore(layout: layout)
     self.availableOfflineMarksStore = availableOfflineMarksStore ?? AvailableOfflineMarksStore(layout: layout)
     self.trashHoldStore = trashHoldStore ?? TrashHoldStore(layout: layout)
     self.conflictResolutionIntentStore = conflictResolutionIntentStore ?? ConflictResolutionIntentStore(layout: layout)
@@ -328,6 +331,57 @@ public final class DriveRevocationCoordinator: @unchecked Sendable {
     }
   }
 
+  /// Copies all preserved dirty files back into `mountpointURL` after a same-user unlock
+  /// or cancelled sign-out, preserving relative paths (and using non-clobbering
+  /// `<name> (Restored <YYYY-MM-DD>).<ext>` names on collision).
+  ///
+  /// Verifies every restored file before clearing the preserved-dirty folder and pointer
+  /// in `ControlStateStore`. If any copy or verification fails (or `mountpointURL` is not
+  /// yet ready on disk), throws without deleting any preserved files or clearing the pointer.
+  @discardableResult
+  public func restorePreservedDirtyFiles(
+    intoMountpoint mountpointURL: URL
+  ) async throws -> PreservedDirtyRestoreResult {
+    try await teardownLock.withLock {
+      guard let existing = try self.controlStateStore.loadChecked() else {
+        return PreservedDirtyRestoreResult(restoredRelativePaths: [], remainingPreservedPath: nil)
+      }
+      let lock = existing.lockState
+      guard !lock.isLocked else {
+        throw PreservedDirtyRestoreError.accountLocked
+      }
+      let hasPointer = (lock.preservedDirtyPath?.isEmpty == false)
+        || (lock.preservedDirtyBookmarkBase64?.isEmpty == false)
+      guard hasPointer else {
+        return PreservedDirtyRestoreResult(restoredRelativePaths: [], remainingPreservedPath: nil)
+      }
+
+      let restoredPaths = try self.dirtyFilter.restorePreservedFiles(
+        fromPath: lock.preservedDirtyPath,
+        bookmarkBase64: lock.preservedDirtyBookmarkBase64,
+        intoMountpoint: mountpointURL
+      )
+
+      // ONLY remove the preserved-dirty folder and clear the restore pointer after EVERY
+      // file has been copied and verified inside the mountpoint!
+      try self.dirtyFilter.removePreservedFolder(
+        atPath: lock.preservedDirtyPath,
+        bookmarkBase64: lock.preservedDirtyBookmarkBase64
+      )
+      try self.controlStateStore.setLockState(
+        DriveAccountLockState(isLocked: false),
+        now: OutpostISO8601.format(self.clock())
+      )
+      if !restoredPaths.isEmpty {
+        try? await self.domainController.signalWorkingSet()
+      }
+      return PreservedDirtyRestoreResult(
+        restoredRelativePaths: restoredPaths,
+        remainingPreservedPath: nil
+      )
+    }
+  }
+
   /// Clears the persisted `preservedDirtyPath` restore pointer after the caller has
   /// restored or discarded the preserved dirty files following a same-user unlock.
   public func clearPreservedDirtyRestorePointer(removeFilesOnDisk: Bool = true) async throws {
@@ -375,15 +429,19 @@ public final class DriveRevocationCoordinator: @unchecked Sendable {
     appVersion: String?
   ) async -> DriveRevocationOutcome {
     // 1. Persist unconfirmed revocation marker BEFORE disconnecting so a crash or transient
-    //    network blip recovers automatically on reconnect / relaunch.
+    //    network blip recovers automatically on reconnect / relaunch (fail closed on write error).
     let now = OutpostISO8601.format(clock())
-    try? unconfirmedRevocationStore.write(
-      UnconfirmedRevocationDocument(
-        reason: reason,
-        protocolRevision: protocolRevision,
-        recordedAt: now
+    do {
+      try unconfirmedRevocationStore.write(
+        UnconfirmedRevocationDocument(
+          reason: reason,
+          protocolRevision: protocolRevision,
+          recordedAt: now
+        )
       )
-    )
+    } catch {
+      return .failed("Failed to persist unconfirmed revocation marker: \(error.localizedDescription)")
+    }
 
     // 2. Immediately pause File Provider callbacks before network confirmation.
     try? await domainController.disconnectDomain(
@@ -557,12 +615,18 @@ public final class DriveRevocationCoordinator: @unchecked Sendable {
 
     // Persist a durable PendingRevocationMarker BEFORE mutating domain/credentials so
     // a crash mid-teardown resumes cleanly with the exact action (never downgrading `.wipe`).
-    let effectiveAction = ensureDurablePendingMarkerBeforeTeardown(
-      action: action,
-      instanceUrl: resolvedInstanceUrl ?? "https://unknown.invalid",
-      userId: resolvedAccount?.userId,
-      reason: reason
-    )
+    // Fail closed if persisting the durable marker fails.
+    let effectiveAction: DriveRevocationAction
+    do {
+      effectiveAction = try ensureDurablePendingMarkerBeforeTeardown(
+        action: action,
+        instanceUrl: resolvedInstanceUrl ?? "https://unknown.invalid",
+        userId: resolvedAccount?.userId,
+        reason: reason
+      )
+    } catch {
+      return .failed("Failed to persist pending revocation marker: \(error.localizedDescription)")
+    }
 
     switch effectiveAction {
     case .wipe:
@@ -678,11 +742,38 @@ public final class DriveRevocationCoordinator: @unchecked Sendable {
     }
 
     // 4. Merge with any previously preserved dirty folder from an earlier lock so a repeated
-    //    lock NEVER overwrites an existing preserved path or user identity with nil!
-    let mergedPreservedPath = filterResult.stagedDirectoryURL?.path ?? existingLock?.preservedDirtyPath
-    let mergedBookmark = (filterResult.stagedDirectoryURL != nil)
-      ? filterResult.fallbackBookmarkBase64
-      : existingLock?.preservedDirtyBookmarkBase64
+    //    lock NEVER overwrites or orphans an earlier preserved folder or loses user identity!
+    var mergedDirtyPaths = filterResult.dirtyRelativePaths
+    let mergedPreservedPath: String?
+    let mergedBookmark: String?
+
+    if let newStagedURL = filterResult.stagedDirectoryURL {
+      if let priorPath = existingLock?.preservedDirtyPath, !priorPath.isEmpty {
+        do {
+          mergedDirtyPaths = try dirtyFilter.mergePreservedFolder(
+            fromPath: priorPath,
+            bookmarkBase64: existingLock?.preservedDirtyBookmarkBase64,
+            into: newStagedURL,
+            destinationBookmarkBase64: filterResult.fallbackBookmarkBase64
+          )
+        } catch {
+          return .failed("Failed to merge earlier preserved dirty files during lock: \(error.localizedDescription)")
+        }
+      }
+      mergedPreservedPath = newStagedURL.path
+      mergedBookmark = filterResult.fallbackBookmarkBase64
+    } else {
+      mergedPreservedPath = existingLock?.preservedDirtyPath
+      mergedBookmark = existingLock?.preservedDirtyBookmarkBase64
+      if let priorPath = existingLock?.preservedDirtyPath, !priorPath.isEmpty,
+         let listed = try? dirtyFilter.listStagedRelativePaths(
+           atPath: priorPath,
+           bookmarkBase64: existingLock?.preservedDirtyBookmarkBase64
+         ) {
+        mergedDirtyPaths = listed.relativePaths
+      }
+    }
+
     let mergedInstanceUrl = account?.instanceUrl ?? fallbackInstanceUrl ?? existingLock?.instanceUrl
     let mergedUserId = account?.userId ?? existingLock?.userId
     let mergedAccount: OutpostDriveAccountKey? = {
@@ -715,7 +806,7 @@ public final class DriveRevocationCoordinator: @unchecked Sendable {
           mountpoint: nil,
           sseConnected: false,
           isPaused: controlStateStore.isPaused(),
-          pendingChangesCount: filterResult.dirtyRelativePaths.count + fileProviderStateStore.listPendingMutations().count,
+          pendingChangesCount: mergedDirtyPaths.count + fileProviderStateStore.listPendingMutations().count,
           conflictsCount: conflictHandoffStore.listConflictEnvelopes().count,
           trashHoldsCount: trashHoldStore.allHolds().count,
           availableOfflineCount: availableOfflineMarksStore.allMarks().count,
@@ -732,7 +823,7 @@ public final class DriveRevocationCoordinator: @unchecked Sendable {
       account: mergedAccount,
       reason: lockState.reason,
       preservedDirtyPath: mergedPreservedPath,
-      dirtyFileCount: filterResult.dirtyRelativePaths.count
+      dirtyFileCount: mergedDirtyPaths.count
     )
   }
 
@@ -741,7 +832,7 @@ public final class DriveRevocationCoordinator: @unchecked Sendable {
     instanceUrl: String,
     userId: String?,
     reason: String?
-  ) -> DriveRevocationAction {
+  ) throws -> DriveRevocationAction {
     var effectiveAction = action
     var familyId = "unknown"
     var resolvedUserId = userId
@@ -768,7 +859,7 @@ public final class DriveRevocationCoordinator: @unchecked Sendable {
       message: reason,
       recordedAt: OutpostISO8601.format(clock())
     )
-    try? authStore.setPendingRevocationMarker(marker)
+    try authStore.setPendingRevocationMarker(marker)
     return effectiveAction
   }
 
@@ -782,27 +873,20 @@ public final class DriveRevocationCoordinator: @unchecked Sendable {
   }
 
   private func clearAllDurableStoresExceptCustomCA() throws {
-    var firstError: Error?
-    func run(_ step: () throws -> Void) {
-      do {
-        try step()
-      } catch {
-        if firstError == nil { firstError = error }
-      }
-    }
-    run { try availableOfflineMarksStore.clear() }
-    run { try trashHoldStore.clear() }
-    run { try conflictResolutionIntentStore.clear() }
-    run { try conflictHandoffStore.clearAll() }
-    run { try fileProviderStateStore.clearAll() }
-    run { try shareLinkHandoffStore.clear() }
-    run { try controlStateStore.clear() }
-    run { try statusSnapshotStore.clear() }
-    run { try openUIRequestStore.clear() }
-    run { try signOutHoldStore.clear() }
-    if let firstError {
-      throw firstError
-    }
+    try OutpostDriveDurableStoreCleaner.clearAllDurableStoresExceptCustomCA(
+      layout: layout,
+      availableOfflineMarksStore: availableOfflineMarksStore,
+      trashHoldStore: trashHoldStore,
+      conflictResolutionIntentStore: conflictResolutionIntentStore,
+      conflictHandoffStore: conflictHandoffStore,
+      fileProviderStateStore: fileProviderStateStore,
+      shareLinkHandoffStore: shareLinkHandoffStore,
+      controlStateStore: controlStateStore,
+      statusSnapshotStore: statusSnapshotStore,
+      diagnosticsSnapshotStore: diagnosticsSnapshotStore,
+      openUIRequestStore: openUIRequestStore,
+      signOutHoldStore: signOutHoldStore
+    )
   }
 
   private func clearDisposableFileProviderCachesOnly() {
@@ -848,5 +932,94 @@ public final class DriveRevocationCoordinator: @unchecked Sendable {
       return nil
     }
     return OutpostDriveAccountKey(instanceUrl: marker.instanceUrl, userId: uid)
+  }
+}
+
+/// Shared throwing cleanup routine used by both `DriveRevocationCoordinator` (`wipe`)
+/// and `DriveSignOutCoordinator` (manual sign-out) so EVERY durable Drive store and
+/// temporary conflict preview copy is cleared atomically and errors propagate cleanly.
+internal enum OutpostDriveDurableStoreCleaner {
+  static func clearAllDurableStoresExceptCustomCA(
+    layout: OutpostDriveAppGroupLayout,
+    availableOfflineMarksStore: AvailableOfflineMarksStore,
+    trashHoldStore: TrashHoldStore,
+    conflictResolutionIntentStore: ConflictResolutionIntentStore,
+    conflictHandoffStore: FileProviderConflictHandoffStore,
+    fileProviderStateStore: FileProviderStateStore,
+    shareLinkHandoffStore: ShareLinkHandoffStore,
+    controlStateStore: ControlStateStore,
+    statusSnapshotStore: StatusSnapshotStore,
+    diagnosticsSnapshotStore: DiagnosticsSnapshotStore,
+    openUIRequestStore: OpenUIRequestStore,
+    signOutHoldStore: AtomicAppGroupJSONStore<SignOutDirtyHoldDocument>
+  ) throws {
+    var firstError: Error?
+    func run(_ step: () throws -> Void) {
+      do {
+        try step()
+      } catch {
+        if firstError == nil { firstError = error }
+      }
+    }
+
+    run { try availableOfflineMarksStore.clear() }
+    run { try trashHoldStore.clear() }
+    run { try conflictResolutionIntentStore.clear() }
+    run { try conflictHandoffStore.clearAll() }
+    run { try fileProviderStateStore.clearAll() }
+    run { try shareLinkHandoffStore.clear() }
+    run { try controlStateStore.clear() }
+    run { try statusSnapshotStore.clear() }
+    run { try diagnosticsSnapshotStore.clear() }
+    run { try openUIRequestStore.clear() }
+    run { try signOutHoldStore.clear() }
+    run { try clearSyncAnchorSnapshots(layout: layout) }
+    run { try removeDirectoryAllowingReadOnlyFiles(at: layout.conflictPreviewsDirectoryURL) }
+
+    // Best-effort cleanup of legacy `temporaryDirectory/outpost-drive-conflict-previews`
+    // created by older builds outside the App Group container.
+    let legacyPreviewsDir = FileManager.default.temporaryDirectory
+      .appendingPathComponent("outpost-drive-conflict-previews", isDirectory: true)
+    try? removeDirectoryAllowingReadOnlyFiles(at: legacyPreviewsDir)
+
+    if let firstError {
+      throw firstError
+    }
+  }
+
+  static func clearSyncAnchorSnapshots(layout: OutpostDriveAppGroupLayout) throws {
+    let lock = AppGroupFileLock(lockFileURL: layout.lockURL(named: "sync-anchor-snapshots"))
+    try lock.withLock {
+      try removeItemIfPresent(at: layout.syncAnchorSnapshotsURL)
+    }
+  }
+
+  static func removeItemIfPresent(at url: URL) throws {
+    let fm = FileManager.default
+    guard fm.fileExists(atPath: url.path) else { return }
+    do {
+      try fm.removeItem(at: url)
+    } catch let error as NSError
+      where error.domain == NSCocoaErrorDomain && error.code == NSFileNoSuchFileError
+    {
+      return
+    }
+  }
+
+  static func removeDirectoryAllowingReadOnlyFiles(at directoryURL: URL) throws {
+    let fm = FileManager.default
+    guard fm.fileExists(atPath: directoryURL.path) else { return }
+    if let enumerator = fm.enumerator(
+      at: directoryURL,
+      includingPropertiesForKeys: [.isDirectoryKey],
+      options: []
+    ) {
+      while let entry = enumerator.nextObject() as? URL {
+        let isDir = (try? entry.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true
+        try? fm.setAttributes([.posixPermissions: isDir ? 0o700 : 0o600], ofItemAtPath: entry.path)
+      }
+    }
+    try? fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: directoryURL.path)
+    try removeItemIfPresent(at: directoryURL)
   }
 }

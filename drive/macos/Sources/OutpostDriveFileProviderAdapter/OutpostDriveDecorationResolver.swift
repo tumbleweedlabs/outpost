@@ -491,7 +491,7 @@ public final class OutpostDriveAnchorSnapshotStore: @unchecked Sendable {
   public init(layout: OutpostDriveAppGroupLayout?) {
     if let layout {
       self.diskStore = AtomicAppGroupJSONStore(
-        fileURL: layout.rootDirectoryURL.appendingPathComponent("sync-anchor-snapshots.json", isDirectory: false),
+        fileURL: layout.syncAnchorSnapshotsURL,
         lockFileURL: layout.lockURL(named: "sync-anchor-snapshots")
       )
     } else {

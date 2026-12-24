@@ -47,6 +47,39 @@ struct StatusTabView: View {
         }
       }
 
+      // Preserved unsaved dirty files restored / pending mount notice
+      if let restoreBanner = viewModel.preservedDirtyBanner {
+        GraphiteBanner(
+          tone: restoreBanner.isPending ? .warn : .ok,
+          title: restoreBanner.isPending
+            ? "Unsaved files waiting to restore"
+            : "Unsaved files restored",
+          detail: restoreBanner.message
+        ) {
+          HStack(spacing: 8) {
+            if restoreBanner.isPending {
+              Button("Restore now") {
+                Task { await viewModel.retryRestorePreservedDirtyFiles() }
+              }
+              .buttonStyle(GraphiteButtonStyle(.primary, compact: true))
+              .disabled(viewModel.busyAction != nil)
+
+              if restoreBanner.preservedPath != nil {
+                Button("Reveal folder") {
+                  viewModel.revealPreservedDirtyFolder()
+                }
+                .buttonStyle(GraphiteButtonStyle(.secondary, compact: true))
+              }
+            } else {
+              Button("Dismiss") {
+                viewModel.dismissPreservedDirtyBanner()
+              }
+              .buttonStyle(GraphiteButtonStyle(.secondary, compact: true))
+            }
+          }
+        }
+      }
+
       // Locked account banner (unlock via browser or sign out/discard)
       if viewModel.isLocked {
         GraphiteBanner(

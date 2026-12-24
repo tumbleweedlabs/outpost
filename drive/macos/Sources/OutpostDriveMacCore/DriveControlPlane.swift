@@ -390,6 +390,33 @@ public final class DriveControlPlane: @unchecked Sendable {
     return DriveSyncPauseState(isPaused: false, pausedAt: nil, pausedBy: nil, reason: nil)
   }
 
+  /// Atomically clears `.appTooOld` and any automatic `.compatibility` pause (preserving
+  /// manual pauses), notifies the running extension over XPC, and signals `.cannotSynchronize`
+  /// resolved + `.workingSet` refresh so sync automatically resumes.
+  @discardableResult
+  public func resolveCompatibilityIfNeeded(
+    nextCompatibility: DriveCompatibilityState? = nil,
+    protocolRevision: Int = OutpostClientProfile.driveProtocolRevision
+  ) async throws -> Bool {
+    let now = OutpostISO8601.format(clock())
+    let cleared = try controlStateStore.resolveCompatibilityIfNeeded(
+      nextCompatibility: nextCompatibility,
+      protocolRevision: protocolRevision,
+      now: now
+    )
+    if cleared {
+      _ = try? await xpcClient?.notifyControlStateChanged()
+      if isSignedIn() && !controlStateStore.isLocked() {
+        try? await domainController.signalErrorResolved(NSFileProviderError(.cannotSynchronize))
+        if !controlStateStore.isPaused() {
+          try? await domainController.signalWorkingSet()
+        }
+      }
+      _ = await status()
+    }
+    return cleared
+  }
+
   // MARK: - Sync Now
 
   /// Triggers an immediate File Provider sync pass for the whole Drive or a specific `path`.

@@ -360,7 +360,7 @@ struct SignOutFlowSheet: View {
                 .foregroundStyle(palette.statusWarn.swiftUIColor)
             }
             if hold.queuedMutationPayloadsCount > 0 {
-              Text("• \(hold.queuedMutationPayloadsCount) queued upload payload\(hold.queuedMutationPayloadsCount == 1 ? "" : "s")")
+              Text("• \(hold.queuedMutationPayloadsCount) \(hold.queuedMutationPayloadsCount == 1 ? "Pending Change" : OutpostDriveVocabulary.pendingChanges)")
                 .font(.system(size: 11))
                 .foregroundStyle(palette.statusWarn.swiftUIColor)
             }

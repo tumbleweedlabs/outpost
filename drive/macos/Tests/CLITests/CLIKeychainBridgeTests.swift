@@ -59,6 +59,7 @@ private final class InProcessHelperTransport: CLIKeychainHelperTransport, @unche
     let (exitCode, outData) = CLIKeychainHelperMode.run(
       stdinData: reqData,
       pinnedAccessGroup: "89YC3TME7T.com.tumbleweedlabs.outpost.drive",
+      callerValidator: { true },
       storageFactory: { _ in
         self.backing
       }

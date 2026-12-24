@@ -173,7 +173,7 @@ public final class SystemDriveFilePanelPresenter: DriveFilePanelPresenting {
     await runOpenPanel { panel in
       panel.title = "Make Folder Available Offline"
       panel.message = "Choose a folder inside Outpost Drive to keep Available Offline."
-      panel.prompt = "Keep Offline"
+      panel.prompt = OutpostDriveVocabulary.availableOffline
       panel.canChooseFiles = false
       panel.canChooseDirectories = true
       panel.allowsMultipleSelection = false
@@ -281,6 +281,28 @@ public struct DriveBrowserSignInState: Equatable, Sendable {
   }
 }
 
+public struct PreservedDirtyRestoreBanner: Equatable, Sendable {
+  public let isPending: Bool
+  public let restoredCount: Int
+  public let restoredRelativePaths: [String]
+  public let preservedPath: String?
+  public let message: String
+
+  public init(
+    isPending: Bool,
+    restoredCount: Int = 0,
+    restoredRelativePaths: [String] = [],
+    preservedPath: String? = nil,
+    message: String
+  ) {
+    self.isPending = isPending
+    self.restoredCount = restoredCount
+    self.restoredRelativePaths = restoredRelativePaths
+    self.preservedPath = preservedPath
+    self.message = message
+  }
+}
+
 // MARK: - Persistent Companion App Runtime
 
 /// Always-on background coordinator owned by `OutpostDriveAppDelegate` (independent of
@@ -307,6 +329,7 @@ public final class OutpostDriveAppRuntime {
 
   public let domainController: DriveDomainLifecycleController
   public let httpClient: DriveAuthenticatedHTTPClient
+  public let serverMetaChecker: DriveServerMetaChecker
   public let controlPlane: DriveControlPlane
   public let diskUsageService: DriveDiskUsageAndProgressService
   public let offlineService: DriveOfflineAndEvictionService
@@ -334,6 +357,7 @@ public final class OutpostDriveAppRuntime {
   public private(set) var launchAtLoginStatus: LaunchAtLoginStatus
   public private(set) var launchAtLoginError: String?
   public private(set) var latestDomainRegistrationError: String?
+  public private(set) var latestPreservedDirtyBanner: PreservedDirtyRestoreBanner?
   public private(set) var browserSignInState: DriveBrowserSignInState = DriveBrowserSignInState()
   public let securityAccessor: SecurityScopedResourceAccessing
 
@@ -342,6 +366,7 @@ public final class OutpostDriveAppRuntime {
   public var onOpenUIRequested: ((OpenUITab, String?) -> Void)?
   public var onUpdateStatusChanged: ((DriveUpdateStatus) -> Void)?
   public var onSignInStateChanged: ((DriveBrowserSignInState) -> Void)?
+  public var onPreservedDirtyBannerChanged: ((PreservedDirtyRestoreBanner?) -> Void)?
 
   private let sseConnectedBox = AtomicBoolBox(false)
   private let updateNoticeBox = AtomicBox<DriveUpdateNotice?>(nil)
@@ -426,11 +451,22 @@ public final class OutpostDriveAppRuntime {
       authStore: authStore,
       customCAStore: customCAStore,
       controlStateStore: controlStateStore,
+      domainController: domainController,
       httpClientOverride: httpClientOverride,
       sessionFactoryOverride: sessionFactoryOverride,
       clock: clock
     )
     self.httpClient = httpClient
+
+    self.serverMetaChecker = DriveServerMetaChecker(
+      customCAStore: customCAStore,
+      controlStateStore: controlStateStore,
+      domainController: domainController,
+      xpcClient: xpcClient,
+      httpClientOverride: httpClientOverride,
+      sessionFactoryOverride: sessionFactoryOverride,
+      clock: clock
+    )
 
     let diskUsageService = DriveDiskUsageAndProgressService(
       domainController: domainController,
@@ -561,9 +597,13 @@ public final class OutpostDriveAppRuntime {
         runtimeHookBox.triggerStatusRefresh()
       },
       onConfirmedRevocation: { action in
+        let marker = authStore.getPendingRevocationMarker()
+        let resolvedReason = marker?.message
+          ?? marker?.errorCode
+          ?? (action == .wipe ? "device_revoked" : "session_revoked")
         _ = await revocationCoordinator.executeConfirmedTeardown(
           action: action,
-          reason: "session_revoked"
+          reason: resolvedReason
         )
         runtimeHookBox.triggerStatusRefresh()
       },
@@ -817,9 +857,79 @@ public final class OutpostDriveAppRuntime {
         _ = try await domainController.registerDomain(testingModes: testingModes)
       }
       latestDomainRegistrationError = nil
+      _ = await attemptRestorePreservedDirtyFiles()
     } catch {
       latestDomainRegistrationError = "Could not register Finder drive: \(error.localizedDescription)"
     }
+  }
+
+  /// Attempts to restore any preserved unsent dirty files (left by a prior `lock` or
+  /// cancelled sign-out) back into the live Finder mountpoint once unlocked and mounted.
+  @discardableResult
+  public func attemptRestorePreservedDirtyFiles() async -> PreservedDirtyRestoreBanner? {
+    guard let lock = controlStateStore.load()?.lockState, !lock.isLocked else {
+      return nil
+    }
+    let hasPointer = (lock.preservedDirtyPath?.isEmpty == false)
+      || (lock.preservedDirtyBookmarkBase64?.isEmpty == false)
+    guard hasPointer else {
+      if latestPreservedDirtyBanner?.isPending == true {
+        updatePreservedDirtyBanner(nil)
+      }
+      return latestPreservedDirtyBanner
+    }
+
+    let preservedPath = lock.preservedDirtyPath
+    let mountURL = try? await domainController.mountpointURL()
+    var isDir: ObjCBool = false
+    guard let mountURL,
+          FileManager.default.fileExists(atPath: mountURL.path, isDirectory: &isDir),
+          isDir.boolValue else {
+      let pathNote = preservedPath.map { " at \(OutpostDriveFormatting.shortDisplayPath($0))" } ?? ""
+      let banner = PreservedDirtyRestoreBanner(
+        isPending: true,
+        preservedPath: preservedPath,
+        message: "Unsaved local files are preserved\(pathNote) and will restore once Outpost Drive finishes mounting."
+      )
+      updatePreservedDirtyBanner(banner)
+      return banner
+    }
+
+    do {
+      let result = try await revocationCoordinator.restorePreservedDirtyFiles(intoMountpoint: mountURL)
+      if result.didRestoreFiles {
+        let noun = result.restoredCount == 1 ? "file" : "files"
+        let banner = PreservedDirtyRestoreBanner(
+          isPending: false,
+          restoredCount: result.restoredCount,
+          restoredRelativePaths: result.restoredRelativePaths,
+          preservedPath: nil,
+          message: "Restored \(result.restoredCount) unsaved \(noun) back into Outpost Drive."
+        )
+        updatePreservedDirtyBanner(banner)
+        return banner
+      } else {
+        updatePreservedDirtyBanner(nil)
+        return nil
+      }
+    } catch {
+      let banner = PreservedDirtyRestoreBanner(
+        isPending: true,
+        preservedPath: preservedPath,
+        message: "Could not restore unsaved local files yet: \(error.localizedDescription)"
+      )
+      updatePreservedDirtyBanner(banner)
+      return banner
+    }
+  }
+
+  public func dismissPreservedDirtyBanner() {
+    updatePreservedDirtyBanner(nil)
+  }
+
+  private func updatePreservedDirtyBanner(_ banner: PreservedDirtyRestoreBanner?) {
+    latestPreservedDirtyBanner = banner
+    onPreservedDirtyBannerChanged?(banner)
   }
 
   /// Coalesced live status recomputation triggered by reachability, SSE, and transfer changes (H4).
@@ -875,6 +985,7 @@ public final class OutpostDriveAppRuntime {
         } catch {
           self.latestDomainRegistrationError = "Signed in, but could not register Finder drive: \(error.localizedDescription)"
         }
+        _ = await self.attemptRestorePreservedDirtyFiles()
         await self.restartLiveServicesAfterSignIn()
         self.activeOAuthLogin = nil
         self.updateSignInState(
@@ -962,6 +1073,9 @@ public final class OutpostDriveAppRuntime {
     }
 
     if signedIn {
+      if let instanceUrl = httpClient.currentInstanceURL() {
+        _ = await serverMetaChecker.checkCompatibility(instanceUrl: instanceUrl)
+      }
       if let caps = await fetchCapabilitiesWithRefresh() {
         latestCapabilities = caps
       }
@@ -1021,6 +1135,7 @@ public final class OutpostDriveAppRuntime {
     latestCapabilities = nil
     latestCacheSnapshot = nil
     latestDomainRegistrationError = nil
+    updatePreservedDirtyBanner(nil)
     onCacheUpdated?(nil)
     updateNoticeBox.set(nil)
     latestUpdateStatus = updateChecker.currentStatus(signedIn: false, capabilities: nil)

@@ -382,6 +382,16 @@ final class CLIAuthAndLogoutTests: XCTestCase {
       XCTFail("Credentials must remain intact while dirty hold awaits user decision")
     }
 
+    // Spec #1: Reconnecting after non-interactive logout restores `notes.md` back into the live mountpoint!
+    let restoredNotesURL = harness.mountpointURL.appendingPathComponent("notes.md")
+    XCTAssertEqual(try String(contentsOf: restoredNotesURL, encoding: .utf8), "unsaved flight notes")
+
+    // Simulate fileproviderd returning that still-unsynced file on the next detach in step 3.
+    let nextPreservedDir = harness.tempDir.appendingPathComponent("CloudStorage-Preserved-2", isDirectory: true)
+    try FileManager.default.createDirectory(at: nextPreservedDir, withIntermediateDirectories: true)
+    try FileManager.default.copyItem(at: restoredNotesURL, to: nextPreservedDir.appendingPathComponent("notes.md"))
+    harness.domainClient.removeReturnURL = nextPreservedDir
+
     // 3. Race CLI `logout --export-unsaved` CONCURRENTLY against a real companion app
     //    `DriveSignOutCoordinator.signOut` sharing the exact same cross-process App Group lock
     //    (Critic #9)! Both serialize cleanly: token revoked ONCE, export verified, credentials wiped.
@@ -662,5 +672,122 @@ final class CLIAuthAndLogoutTests: XCTestCase {
     // Credentials were rolled back cleanly so user is not stuck in `already_signed_in`!
     XCTAssertEqual(harness.credStorage.read(), .empty)
     XCTAssertFalse(harness.authStore.getSignInMarker().signedIn)
+  }
+
+  func testLoginUnlockAndLogoutCancelRestorePreservedDirtyFilesAndStatusSurfacesUpdateSoon() async throws {
+    let server = try CLITestHTTPServer { req in
+      if req.method == "POST", req.path == "/api/v1/oauth/token" {
+        return .json(object: [
+          "access_token": "acc_restore_cli",
+          "refresh_token": "ref_restore_cli",
+          "family_id": "fam_restore_cli",
+          "scope": "drive:read drive:write offline_access",
+          "expires_in": 3600,
+        ])
+      }
+      if req.method == "GET", req.path == "/api/v1/me/capabilities" {
+        return .json(object: [
+          "user_id": "usr_alice",
+          "capabilities": ["drive:read", "drive:write"],
+        ])
+      }
+      if req.method == "GET", req.path == "/api/v1/meta" {
+        return .json(object: [
+          "server_version": "1.5.0",
+          "drive_protocol_revision": 2,
+          "min_drive_protocol_revision": 1,
+          "warn_drive_protocol_revision": 2,
+        ])
+      }
+      return .json(status: 404, object: ["message": "not found"])
+    }
+    defer { server.stop() }
+
+    let harness = try await CLITestHarness.make(signedIn: false)
+    defer { harness.cleanup() }
+    try FileManager.default.createDirectory(at: harness.mountpointURL, withIntermediateDirectories: true)
+
+    // Stage a locked account with a preserved dirty file `notes/draft.md`.
+    let stagedDir = harness.layout.preservedDirtyDirectoryURL.appendingPathComponent("dirty-locked", isDirectory: true)
+    try FileManager.default.createDirectory(
+      at: stagedDir.appendingPathComponent("notes", isDirectory: true),
+      withIntermediateDirectories: true
+    )
+    try Data("unsaved cli draft".utf8).write(to: stagedDir.appendingPathComponent("notes/draft.md"))
+    try harness.services.controlStateStore.setLockState(
+      DriveAccountLockState(
+        isLocked: true,
+        instanceUrl: server.baseURLString,
+        userId: "usr_alice",
+        reason: "session_revoked",
+        preservedDirtyPath: stagedDir.path,
+        lockedAt: "2026-12-24T10:00:00Z"
+      )
+    )
+
+    let oauthIO = OAuthCallbackStdinIO(serverBaseURL: server.baseURLString)
+    let oauthServices = OutpostDriveCLIServices.makeForTesting(
+      config: harness.services.config,
+      layout: harness.layout,
+      authStore: harness.authStore,
+      customCAStore: harness.services.customCAStore,
+      domainController: harness.services.domainController,
+      materializedClient: harness.materializedClient,
+      xpcClient: harness.xpcClient,
+      urlOpener: harness.urlOpener,
+      pasteboard: harness.pasteboard,
+      fileOpener: harness.fileOpener,
+      io: oauthIO,
+      currentDirectoryProvider: { harness.tempDir.path },
+      homeDirectoryURL: harness.tempDir,
+      appVersion: "0.2.0"
+    )
+
+    // 1. Same-user `login` unlocks, restores `notes/draft.md` into the mountpoint, clears
+    //    `preserved_dirty_path`, AND records `.updateSoon` from `GET /api/v1/meta`!
+    let loginCode = await OutpostDriveCLIRunner.runAsync(
+      arguments: ["login", "--no-browser", "--callback-url-stdin", "--json"],
+      services: oauthServices
+    )
+    XCTAssertEqual(loginCode, 0, "stderr: \(oauthIO.stderr)")
+    let loginOut = try JSONDecoder().decode(CLILoginJSON.self, from: Data(oauthIO.stdout.utf8))
+    XCTAssertTrue(loginOut.unlockedPreviousAccount)
+    XCTAssertNil(loginOut.preservedDirtyPath)
+    XCTAssertEqual(loginOut.restoredFiles, ["notes/draft.md"])
+    XCTAssertEqual(
+      try String(contentsOf: harness.mountpointURL.appendingPathComponent("notes/draft.md"), encoding: .utf8),
+      "unsaved cli draft"
+    )
+    XCTAssertFalse(FileManager.default.fileExists(atPath: stagedDir.path))
+    XCTAssertNil(harness.services.controlStateStore.load()?.lockState.preservedDirtyPath)
+
+    // 2. `status --json` surfaces `.updateSoon` recorded from `/api/v1/meta`.
+    let statusCode = await OutpostDriveCLIRunner.runAsync(
+      arguments: ["status", "--json"],
+      services: harness.services
+    )
+    XCTAssertEqual(statusCode, 0, "stderr: \(harness.io.stderr)")
+    let statusOut = try harness.decodeStdoutJSON(CLIStatusJSON.self)
+    XCTAssertEqual(statusOut.compatibility?.status, .updateSoon)
+    XCTAssertEqual(statusOut.compatibility?.serverWarnProtocolRevision, 2)
+
+    // 3. Non-interactive `logout` discovering a dirty file during detach reconnects AND restores it!
+    let detachedDirty = harness.tempDir.appendingPathComponent("DetachedDirtyCLI", isDirectory: true)
+    try FileManager.default.createDirectory(at: detachedDirty, withIntermediateDirectories: true)
+    try Data("cancel logout edit".utf8).write(to: detachedDirty.appendingPathComponent("cancel-me.txt"))
+    harness.domainClient.removeReturnURL = detachedDirty
+    harness.io.reset()
+
+    let logoutCode = await OutpostDriveCLIRunner.runAsync(
+      arguments: ["logout"],
+      services: harness.services
+    )
+    XCTAssertEqual(logoutCode, OutpostDriveCLIExitCode.blockedByGuard.rawValue)
+    XCTAssertTrue(harness.io.stderr.contains("restored 1 unsaved file: cancel-me.txt"), "stderr: \(harness.io.stderr)")
+    XCTAssertEqual(
+      try String(contentsOf: harness.mountpointURL.appendingPathComponent("cancel-me.txt"), encoding: .utf8),
+      "cancel logout edit"
+    )
+    XCTAssertNil(harness.services.controlStateStore.load()?.lockState.preservedDirtyPath)
   }
 }

@@ -274,7 +274,7 @@ public final class OutpostDriveCLIServices: @unchecked Sendable {
       .flatMap { $0.isEmpty ? nil : $0 } ?? "0.1.0"
 
     let customCAStore = OutpostDriveCustomCAStore(layout: layout)
-    let sessionFactory = (try? customCAStore.makeSessionFactory()) ?? OutpostURLSessionFactory()
+    let sessionFactory = DynamicCustomCASessionFactory(customCAStore: customCAStore)
 
     let helperURL = currentExecutablePath.flatMap {
       OutpostDriveCLIBundlePaths.resolveKeychainHelperExecutableURL(currentExecutablePath: $0)
@@ -455,6 +455,7 @@ public final class OutpostDriveCLIServices: @unchecked Sendable {
       authStore: authStore,
       customCAStore: customCAStore,
       controlStateStore: controlStateStore,
+      domainController: domainController,
       clock: clock
     )
 

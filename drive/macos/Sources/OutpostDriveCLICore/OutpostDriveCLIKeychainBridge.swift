@@ -163,7 +163,7 @@ public enum CLIKeychainHelperCallerValidator {
       let idClause = allowedIdentifiers
         .map { "identifier \"\($0)\"" }
         .joined(separator: " or ")
-      let requirementString = "(\(idClause)) and certificate leaf[subject.OU] = \"\(teamID)\""
+      let requirementString = "anchor apple generic and (\(idClause)) and certificate leaf[subject.OU] = \"\(teamID)\""
       var requirement: SecRequirement?
       guard SecRequirementCreateWithString(requirementString as CFString, [], &requirement) == errSecSuccess,
             let requirement else {
@@ -231,7 +231,7 @@ public enum CLIKeychainHelperMode {
   public static func run(
     stdinData: Data,
     pinnedAccessGroup: String?,
-    callerValidator: () -> Bool = { true },
+    callerValidator: () -> Bool,
     storageFactory: (String?) -> CredentialStorage = { group in
       KeychainCredentialStorage(accessGroup: group, profile: .drive)
     }

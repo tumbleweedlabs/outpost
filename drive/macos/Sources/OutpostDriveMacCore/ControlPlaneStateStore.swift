@@ -1,4 +1,5 @@
 import Foundation
+import OutpostAuthStoreCore
 
 public struct DriveSyncPauseState: Codable, Equatable, Sendable {
   public let isPaused: Bool
@@ -227,6 +228,63 @@ public final class ControlStateStore: Sendable {
         lockState: existing?.lockState ?? DriveAccountLockState()
       )
       return (next, ())
+    }
+  }
+
+  /// Atomically updates `compatibilityState` and lifts any automatic `.compatibility` pause
+  /// (strictly preserving explicit user/app/cli/finder/extension pauses) once `426 app_too_old`
+  /// has resolved.
+  ///
+  /// Returns `true` when an `.appTooOld` state or `.compatibility` pause was cleared so callers
+  /// can signal `NSFileProviderError(.cannotSynchronize)` resolved and refresh `.workingSet`.
+  @discardableResult
+  public func resolveCompatibilityIfNeeded(
+    nextCompatibility: DriveCompatibilityState? = nil,
+    protocolRevision: Int = OutpostClientProfile.driveProtocolRevision,
+    now: String = OutpostISO8601.format()
+  ) throws -> Bool {
+    try storage.updateIfNeeded { existing in
+      let hadAppTooOld = existing?.compatibilityState?.status == .appTooOld
+      let hadCompatPause = existing?.pauseState.isPaused == true
+        && existing?.pauseState.pausedBy == .compatibility
+
+      let resolvedCompatibility: DriveCompatibilityState?
+      if let nextCompatibility {
+        resolvedCompatibility = nextCompatibility
+      } else if hadAppTooOld {
+        resolvedCompatibility = DriveCompatibilityState(
+          status: .ok,
+          clientProtocolRevision: protocolRevision,
+          recordedAt: now
+        )
+      } else {
+        resolvedCompatibility = existing?.compatibilityState
+      }
+
+      let compatibilityChanged = resolvedCompatibility != existing?.compatibilityState
+      guard hadAppTooOld || hadCompatPause || compatibilityChanged else {
+        return (nil, false)
+      }
+
+      let nextPauseState: DriveSyncPauseState
+      if hadCompatPause {
+        nextPauseState = DriveSyncPauseState(
+          isPaused: false,
+          pausedAt: nil,
+          pausedBy: nil,
+          reason: nil
+        )
+      } else {
+        nextPauseState = existing?.pauseState ?? DriveSyncPauseState()
+      }
+
+      let next = ControlStateDocument(
+        updatedAt: now,
+        pauseState: nextPauseState,
+        compatibilityState: resolvedCompatibility,
+        lockState: existing?.lockState ?? DriveAccountLockState()
+      )
+      return (next, hadAppTooOld || hadCompatPause)
     }
   }
 
