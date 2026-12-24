@@ -3,38 +3,37 @@ import Foundation
 import OutpostDriveFileProviderAdapter
 import OutpostDriveMacCore
 
-/// Thin `NSFileProviderReplicatedExtension` entrypoint delegating logic to the
-/// importable `OutpostDriveFileProviderAdapter` library (#1352 / #1354).
+/// Thin `NSFileProviderReplicatedExtension` principal class delegating all real logic
+/// into the importable `OutpostDriveFileProviderAdapter` library so `AdapterTests`
+/// compiles and verifies the exact Apple `FileProvider.framework` adapter directly.
 public final class OutpostDriveFileProviderExtension: NSObject,
   NSFileProviderReplicatedExtension,
+  NSFileProviderPartialContentFetching,
+  NSFileProviderThumbnailing,
   NSFileProviderServicing,
   NSFileProviderCustomAction,
   @unchecked Sendable
 {
-  private let domain: NSFileProviderDomain
-  private let config: OutpostDriveMacConfig
-  private let xpcServiceSource: OutpostDriveExtensionServiceSource
+  private let adapter: OutpostDriveReplicatedExtensionAdapter
 
   public required init(domain: NSFileProviderDomain) {
-    self.domain = domain
-    let resolvedConfig = OutpostDriveMacConfig.resolve()
-    self.config = resolvedConfig
-    self.xpcServiceSource = OutpostDriveExtensionServiceSource(
-      config: resolvedConfig,
-      handler: OutpostDriveExtensionScaffoldXPCHandler(config: resolvedConfig)
+    self.adapter = OutpostDriveReplicatedExtensionAdapter.makeProductionAdapter(
+      domain: domain,
+      config: OutpostDriveMacConfig.resolve()
     )
     super.init()
   }
 
-  public func invalidate() {}
+  public func invalidate() {
+    adapter.invalidate()
+  }
 
   public func item(
     for identifier: NSFileProviderItemIdentifier,
     request: NSFileProviderRequest,
     completionHandler: @escaping (NSFileProviderItem?, Error?) -> Void
   ) -> Progress {
-    completionHandler(nil, NSFileProviderError(.notAuthenticated))
-    return Progress()
+    adapter.item(for: identifier, request: request, completionHandler: completionHandler)
   }
 
   public func fetchContents(
@@ -43,8 +42,32 @@ public final class OutpostDriveFileProviderExtension: NSObject,
     request: NSFileProviderRequest,
     completionHandler: @escaping (URL?, NSFileProviderItem?, Error?) -> Void
   ) -> Progress {
-    completionHandler(nil, nil, NSFileProviderError(.notAuthenticated))
-    return Progress()
+    adapter.fetchContents(
+      for: itemIdentifier,
+      version: requestedVersion,
+      request: request,
+      completionHandler: completionHandler
+    )
+  }
+
+  public func fetchPartialContents(
+    for itemIdentifier: NSFileProviderItemIdentifier,
+    version requestedVersion: NSFileProviderItemVersion,
+    request: NSFileProviderRequest,
+    minimalRange requestedRange: NSRange,
+    aligningTo alignment: Int,
+    options: NSFileProviderFetchContentsOptions = [],
+    completionHandler: @escaping (URL?, NSFileProviderItem?, NSRange, NSFileProviderMaterializationFlags, Error?) -> Void
+  ) -> Progress {
+    adapter.fetchPartialContents(
+      for: itemIdentifier,
+      version: requestedVersion,
+      request: request,
+      minimalRange: requestedRange,
+      aligningTo: alignment,
+      options: options,
+      completionHandler: completionHandler
+    )
   }
 
   public func createItem(
@@ -55,8 +78,14 @@ public final class OutpostDriveFileProviderExtension: NSObject,
     request: NSFileProviderRequest,
     completionHandler: @escaping (NSFileProviderItem?, NSFileProviderItemFields, Bool, Error?) -> Void
   ) -> Progress {
-    completionHandler(nil, [], false, NSFileProviderError(.notAuthenticated))
-    return Progress()
+    adapter.createItem(
+      basedOn: itemTemplate,
+      fields: fields,
+      contents: url,
+      options: options,
+      request: request,
+      completionHandler: completionHandler
+    )
   }
 
   public func modifyItem(
@@ -68,8 +97,15 @@ public final class OutpostDriveFileProviderExtension: NSObject,
     request: NSFileProviderRequest,
     completionHandler: @escaping (NSFileProviderItem?, NSFileProviderItemFields, Bool, Error?) -> Void
   ) -> Progress {
-    completionHandler(nil, [], false, NSFileProviderError(.notAuthenticated))
-    return Progress()
+    adapter.modifyItem(
+      item,
+      baseVersion: version,
+      changedFields: changedFields,
+      contents: newContents,
+      options: options,
+      request: request,
+      completionHandler: completionHandler
+    )
   }
 
   public func deleteItem(
@@ -79,23 +115,41 @@ public final class OutpostDriveFileProviderExtension: NSObject,
     request: NSFileProviderRequest,
     completionHandler: @escaping (Error?) -> Void
   ) -> Progress {
-    completionHandler(NSFileProviderError(.notAuthenticated))
-    return Progress()
+    adapter.deleteItem(
+      identifier: identifier,
+      baseVersion: version,
+      options: options,
+      request: request,
+      completionHandler: completionHandler
+    )
   }
 
   public func enumerator(
     for containerItemIdentifier: NSFileProviderItemIdentifier,
     request: NSFileProviderRequest
   ) throws -> NSFileProviderEnumerator {
-    throw NSFileProviderError(.notAuthenticated)
+    try adapter.enumerator(for: containerItemIdentifier, request: request)
+  }
+
+  public func fetchThumbnails(
+    for itemIdentifiers: [NSFileProviderItemIdentifier],
+    requestedSize size: CGSize,
+    perThumbnailCompletionHandler: @escaping (NSFileProviderItemIdentifier, Data?, Error?) -> Void,
+    completionHandler: @escaping (Error?) -> Void
+  ) -> Progress {
+    adapter.fetchThumbnails(
+      for: itemIdentifiers,
+      requestedSize: size,
+      perThumbnailCompletionHandler: perThumbnailCompletionHandler,
+      completionHandler: completionHandler
+    )
   }
 
   public func supportedServiceSources(
     for itemIdentifier: NSFileProviderItemIdentifier,
     completionHandler: @escaping ([NSFileProviderServiceSource]?, Error?) -> Void
   ) -> Progress {
-    completionHandler([xpcServiceSource], nil)
-    return Progress()
+    adapter.supportedServiceSources(for: itemIdentifier, completionHandler: completionHandler)
   }
 
   public func performAction(
@@ -103,7 +157,10 @@ public final class OutpostDriveFileProviderExtension: NSObject,
     onItemsWithIdentifiers itemIdentifiers: [NSFileProviderItemIdentifier],
     completionHandler: @escaping (Error?) -> Void
   ) -> Progress {
-    completionHandler(NSFileProviderError(.notAuthenticated))
-    return Progress()
+    adapter.performAction(
+      identifier: actionIdentifier,
+      onItemsWithIdentifiers: itemIdentifiers,
+      completionHandler: completionHandler
+    )
   }
 }
