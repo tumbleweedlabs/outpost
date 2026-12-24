@@ -1,0 +1,306 @@
+name: OutpostDrive
+
+options:
+  bundleIdPrefix: com.tumbleweedlabs.outpost
+  deploymentTarget:
+    macOS: "15.0"
+  createIntermediateGroups: true
+  groupSortPosition: top
+  xcodeVersion: "16.0"
+
+packages:
+  OutpostAuthStoreCore:
+    path: Packages/OutpostAuthStoreCore
+  OutpostTusCore:
+    path: Packages/OutpostTusCore
+  OutpostFileProviderCore:
+    path: Packages/OutpostFileProviderCore
+
+settings:
+  base:
+    ALWAYS_SEARCH_USER_PATHS: NO
+    COMBINE_HIDPI_IMAGES: YES
+    ENABLE_DEBUG_DYLIB: NO
+    ENABLE_HARDENED_RUNTIME: YES
+    MACOSX_DEPLOYMENT_TARGET: "15.0"
+    MARKETING_VERSION: "0.1.0"
+    CURRENT_PROJECT_VERSION: "1"
+    SDKROOT: macosx
+    SWIFT_VERSION: "6.0"
+    SWIFT_STRICT_CONCURRENCY: complete
+    OUTPOST_TEAM_ID: "89YC3TME7T"
+    OUTPOST_APP_BUNDLE_ID: "com.tumbleweedlabs.outpost.drive"
+    OUTPOST_APP_GROUP_ID: "$(OUTPOST_TEAM_ID).$(OUTPOST_APP_BUNDLE_ID)"
+    OUTPOST_KEYCHAIN_ACCESS_GROUP_ID: "$(OUTPOST_TEAM_ID).$(OUTPOST_APP_BUNDLE_ID)"
+    OUTPOST_APP_ENTITLEMENTS: "Resources/Entitlements/App.entitlements"
+
+targets:
+  # Shared macOS Drive domain/control-plane/schema library (also SwiftPM-testable).
+  OutpostDriveMacCore:
+    type: library.static
+    platform: macOS
+    sources:
+      - path: Sources/OutpostDriveMacCore
+    dependencies:
+      - package: OutpostAuthStoreCore
+      - package: OutpostTusCore
+      - package: OutpostFileProviderCore
+    settings:
+      base:
+        APPLICATION_EXTENSION_API_ONLY: YES
+        PRODUCT_MODULE_NAME: OutpostDriveMacCore
+        PRODUCT_NAME: OutpostDriveMacCore
+
+  # Importable File Provider extension adapter library (keeps extension logic unit-testable).
+  OutpostDriveFileProviderAdapter:
+    type: library.static
+    platform: macOS
+    sources:
+      - path: Sources/OutpostDriveFileProviderAdapter
+    dependencies:
+      - target: OutpostDriveMacCore
+      - package: OutpostAuthStoreCore
+      - package: OutpostTusCore
+      - package: OutpostFileProviderCore
+    settings:
+      base:
+        APPLICATION_EXTENSION_API_ONLY: YES
+        PRODUCT_MODULE_NAME: OutpostDriveFileProviderAdapter
+        PRODUCT_NAME: OutpostDriveFileProviderAdapter
+
+  # Importable SwiftUI/AppKit menu-bar & Offline Manager UI library (keeps ViewModels testable without TEST_HOST).
+  OutpostDriveAppUI:
+    type: library.static
+    platform: macOS
+    sources:
+      - path: Sources/OutpostDriveAppUI
+    dependencies:
+      - target: OutpostDriveMacCore
+      - package: OutpostAuthStoreCore
+      - package: OutpostTusCore
+      - package: OutpostFileProviderCore
+    settings:
+      base:
+        PRODUCT_MODULE_NAME: OutpostDriveAppUI
+        PRODUCT_NAME: OutpostDriveAppUI
+
+  # Importable CLI command/JSON/runner library shared by both bare and nested helper CLI binaries.
+  OutpostDriveCLICore:
+    type: library.static
+    platform: macOS
+    sources:
+      - path: Sources/OutpostDriveCLICore
+    dependencies:
+      - target: OutpostDriveMacCore
+      - package: OutpostAuthStoreCore
+      - package: OutpostTusCore
+      - package: OutpostFileProviderCore
+    settings:
+      base:
+        PRODUCT_MODULE_NAME: OutpostDriveCLICore
+        PRODUCT_NAME: OutpostDriveCLICore
+
+  # Sandboxed NSFileProviderReplicatedExtension embedded in Outpost Drive.app/Contents/PlugIns/.
+  OutpostDriveFileProvider:
+    type: app-extension
+    platform: macOS
+    sources:
+      - path: Sources/OutpostDriveFileProvider
+    dependencies:
+      - target: OutpostDriveFileProviderAdapter
+      - target: OutpostDriveMacCore
+      - package: OutpostAuthStoreCore
+      - package: OutpostTusCore
+      - package: OutpostFileProviderCore
+    settings:
+      base:
+        APPLICATION_EXTENSION_API_ONLY: YES
+        CODE_SIGN_ENTITLEMENTS: Resources/Entitlements/Extension.entitlements
+        ENABLE_HARDENED_RUNTIME: YES
+        INFOPLIST_FILE: Resources/Extension-Info.plist
+        PRODUCT_BUNDLE_IDENTIFIER: "$(OUTPOST_APP_BUNDLE_ID).file-provider"
+        PRODUCT_MODULE_NAME: OutpostDriveFileProvider
+        PRODUCT_NAME: OutpostDriveFileProvider
+        SKIP_INSTALL: YES
+
+  # Nested CLI helper app bundle (Contents/Helpers/outpost-drive.app) per TN3125 & drive/macos/README.md:
+  # claims prefixed bundle ID, Hardened Runtime, shared App Group, and Data Protection Keychain access group
+  # via embedded Mac provisioning profile for signed-out login & direct Keychain operations.
+  OutpostDriveCLIHelper:
+    type: application
+    platform: macOS
+    sources:
+      - path: Sources/OutpostDriveCLI
+    dependencies:
+      - target: OutpostDriveCLICore
+      - target: OutpostDriveMacCore
+      - package: OutpostAuthStoreCore
+      - package: OutpostTusCore
+      - package: OutpostFileProviderCore
+    settings:
+      base:
+        CODE_SIGN_ENTITLEMENTS: Resources/Entitlements/CLIHelper.entitlements
+        ENABLE_HARDENED_RUNTIME: YES
+        INFOPLIST_FILE: Resources/CLIHelper-Info.plist
+        PRODUCT_BUNDLE_IDENTIFIER: "$(OUTPOST_APP_BUNDLE_ID).cli"
+        PRODUCT_MODULE_NAME: OutpostDriveCLIHelper
+        PRODUCT_NAME: outpost-drive
+        SKIP_INSTALL: YES
+
+  # Bare in-bundle CLI executable (Contents/MacOS/outpost-drive) per drive/macos/README.md spike #1346:
+  # runs non-sandboxed inside the outer .app (Hardened Runtime + shared App Group, no keychain-access-groups)
+  # so NSFileProviderManager instance methods and restricted NSFileProviderServicing XPC succeed via $PATH symlink.
+  OutpostDriveCLI:
+    type: tool
+    platform: macOS
+    sources:
+      - path: Sources/OutpostDriveCLI
+    dependencies:
+      - target: OutpostDriveCLICore
+      - target: OutpostDriveMacCore
+      - package: OutpostAuthStoreCore
+      - package: OutpostTusCore
+      - package: OutpostFileProviderCore
+    settings:
+      base:
+        CODE_SIGN_ENTITLEMENTS: Resources/Entitlements/CLI.entitlements
+        ENABLE_HARDENED_RUNTIME: YES
+        PRODUCT_BUNDLE_IDENTIFIER: "$(OUTPOST_APP_BUNDLE_ID).cli-bin"
+        PRODUCT_MODULE_NAME: OutpostDriveCLI
+        PRODUCT_NAME: outpost-drive
+        SKIP_INSTALL: YES
+
+  # Native SwiftUI/AppKit companion menu-bar app hosting the embedded .appex and bundled CLI binaries.
+  OutpostDriveApp:
+    type: application
+    platform: macOS
+    sources:
+      - path: Sources/OutpostDriveApp
+    dependencies:
+      - target: OutpostDriveAppUI
+      - target: OutpostDriveMacCore
+      - package: OutpostAuthStoreCore
+      - package: OutpostTusCore
+      - package: OutpostFileProviderCore
+      - target: OutpostDriveFileProvider
+        embed: true
+      - target: OutpostDriveCLIHelper
+        embed: true
+        copy:
+          destination: wrapper
+          subpath: Contents/Helpers
+      - target: OutpostDriveCLI
+        embed: true
+        copy:
+          destination: executables
+    settings:
+      base:
+        CODE_SIGN_ENTITLEMENTS: "$(OUTPOST_APP_ENTITLEMENTS)"
+        ENABLE_HARDENED_RUNTIME: YES
+        INFOPLIST_FILE: Resources/App-Info.plist
+        PRODUCT_BUNDLE_IDENTIFIER: "$(OUTPOST_APP_BUNDLE_ID)"
+        PRODUCT_MODULE_NAME: OutpostDriveApp
+        PRODUCT_NAME: "Outpost Drive"
+
+  # Five pre-registered XCTest targets (folder-globbed so parallel waves never touch project.yml).
+  CoreTests:
+    type: bundle.unit-test
+    platform: macOS
+    sources:
+      - path: Tests/CoreTests
+    dependencies:
+      - target: OutpostDriveMacCore
+      - package: OutpostAuthStoreCore
+      - package: OutpostTusCore
+      - package: OutpostFileProviderCore
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: "$(OUTPOST_APP_BUNDLE_ID).tests.core"
+        PRODUCT_NAME: CoreTests
+
+  AdapterTests:
+    type: bundle.unit-test
+    platform: macOS
+    sources:
+      - path: Tests/AdapterTests
+    dependencies:
+      - target: OutpostDriveFileProviderAdapter
+      - target: OutpostDriveMacCore
+      - package: OutpostAuthStoreCore
+      - package: OutpostTusCore
+      - package: OutpostFileProviderCore
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: "$(OUTPOST_APP_BUNDLE_ID).tests.adapter"
+        PRODUCT_NAME: AdapterTests
+
+  AppViewModelTests:
+    type: bundle.unit-test
+    platform: macOS
+    sources:
+      - path: Tests/AppViewModelTests
+    dependencies:
+      - target: OutpostDriveAppUI
+      - target: OutpostDriveMacCore
+      - package: OutpostAuthStoreCore
+      - package: OutpostTusCore
+      - package: OutpostFileProviderCore
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: "$(OUTPOST_APP_BUNDLE_ID).tests.app-viewmodel"
+        PRODUCT_NAME: AppViewModelTests
+
+  CLITests:
+    type: bundle.unit-test
+    platform: macOS
+    sources:
+      - path: Tests/CLITests
+    dependencies:
+      - target: OutpostDriveCLICore
+      - target: OutpostDriveMacCore
+      - package: OutpostAuthStoreCore
+      - package: OutpostTusCore
+      - package: OutpostFileProviderCore
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: "$(OUTPOST_APP_BUNDLE_ID).tests.cli"
+        PRODUCT_NAME: CLITests
+
+  IntegrationTests:
+    type: bundle.unit-test
+    platform: macOS
+    sources:
+      - path: Tests/IntegrationTests
+    dependencies:
+      - target: OutpostDriveMacCore
+      - target: OutpostDriveFileProviderAdapter
+      - target: OutpostDriveCLICore
+      - package: OutpostAuthStoreCore
+      - package: OutpostTusCore
+      - package: OutpostFileProviderCore
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: "$(OUTPOST_APP_BUNDLE_ID).tests.integration"
+        PRODUCT_NAME: IntegrationTests
+
+schemes:
+  OutpostDrive:
+    build:
+      targets:
+        OutpostDriveApp: all
+        CoreTests: [test]
+        AdapterTests: [test]
+        AppViewModelTests: [test]
+        CLITests: [test]
+        IntegrationTests: [test]
+    test:
+      config: Debug
+      targets:
+        - CoreTests
+        - AdapterTests
+        - AppViewModelTests
+        - CLITests
+        - IntegrationTests
+    run:
+      config: Debug
+      executable: OutpostDriveApp
