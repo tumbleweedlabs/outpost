@@ -198,6 +198,8 @@ public final class AuthStoreStreamingTusTokenProvider: StreamingTusTokenProvider
       return context.accessToken
     case .unauthenticated, .revoked:
       return nil
+    case .appTooOld:
+      throw StreamingTusUploadError.appTooOld(message: "Outpost app version requires an update.")
     case .configurationError(let message):
       throw FileProviderError.configurationError(message)
     case .transientFailure(let message):
@@ -273,20 +275,59 @@ public final class StreamingTusFileProviderUploader: FileProviderBackgroundUploa
     } catch StreamingTusUploadError.invalidServerResponse(let message, _) {
       throw FileProviderError.httpError(statusCode: 502, code: "malformed_response", message: message)
     } catch StreamingTusUploadError.httpError(let info, _) {
+      let quotaCodes: Set<String> = [
+        "insufficient_quota",
+        "quota_exceeded",
+        "storage_quota_exceeded",
+        "insufficient_storage",
+      ]
       if info.httpStatus == 409 {
         if info.code == "already_exists" || info.code == "name_conflict" || info.code == "version_conflict" {
           return .conflict(currentETag: nil)
         }
-        if info.code == "upload_offset_mismatch" {
+        if info.code == "upload_offset_mismatch" || info.code == "storage_job_conflict" {
           return .offline(info.message)
         }
-        throw FileProviderError.httpError(statusCode: 409, code: info.code, message: info.message)
+        throw FileProviderError.cannotSynchronize(reason: info.message, conflictId: nil)
       }
       if info.httpStatus == 401 {
         return .unauthenticated
       }
+      if info.httpStatus == 403 {
+        if info.code == "storage_read_only" {
+          throw FileProviderError.readOnlyServer
+        }
+        if quotaCodes.contains(info.code) {
+          throw FileProviderError.insufficientQuota(info.message)
+        }
+        throw FileProviderError.cannotSynchronize(reason: info.message, conflictId: nil)
+      }
+      if info.httpStatus == 404 || info.httpStatus == 410 {
+        throw FileProviderError.noSuchItem("")
+      }
+      if info.httpStatus == 422 {
+        if info.code == "invalid_name" {
+          throw FileProviderError.invalidName(info.message)
+        }
+        throw FileProviderError.cannotSynchronize(reason: info.message, conflictId: nil)
+      }
+      if info.httpStatus == 426 || info.code == "app_too_old" {
+        throw FileProviderError.appTooOld(minProtocolRevision: nil, serverVersion: nil, message: info.message)
+      }
+      if info.httpStatus == 507 || quotaCodes.contains(info.code) {
+        throw FileProviderError.insufficientQuota(info.message)
+      }
+      if info.httpStatus == 413 {
+        if info.code == "body_too_large" {
+          throw FileProviderError.cannotSynchronize(reason: info.message, conflictId: nil)
+        }
+        throw FileProviderError.insufficientQuota(info.message)
+      }
       if let status = info.httpStatus, status >= 500 || status == 408 || status == 429 {
         return .offline(info.message)
+      }
+      if let status = info.httpStatus, (400...499).contains(status) {
+        throw FileProviderError.cannotSynchronize(reason: info.message, conflictId: nil)
       }
       throw FileProviderError.httpError(
         statusCode: info.httpStatus ?? 500,
@@ -294,7 +335,7 @@ public final class StreamingTusFileProviderUploader: FileProviderBackgroundUploa
         message: info.message
       )
     } catch StreamingTusUploadError.appTooOld(let message) {
-      throw FileProviderError.httpError(statusCode: 426, code: "app_too_old", message: message)
+      throw FileProviderError.appTooOld(minProtocolRevision: nil, serverVersion: nil, message: message)
     }
   }
 }

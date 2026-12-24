@@ -691,6 +691,7 @@ public enum FileProviderAuthHelper {
     case ready(AuthenticatedContext)
     case unauthenticated
     case revoked(action: DriveRevocationAction)
+    case appTooOld(minProtocolRevision: Int?, serverVersion: String?)
     case configurationError(String)
     case transientFailure(String)
   }
@@ -704,12 +705,12 @@ public enum FileProviderAuthHelper {
   ) -> TokenOutcome {
     let marker = authStore.getSignInMarker()
     guard marker.signedIn else {
-      return .unauthenticated
+      return unauthenticatedOrPendingRevocation(authStore: authStore)
     }
 
     switch authStore.readCredentials() {
     case .empty, .unreadable:
-      return .unauthenticated
+      return unauthenticatedOrPendingRevocation(authStore: authStore)
     case .configurationError(_, let message):
       return .configurationError(message)
     case .temporarilyUnavailable(_, let message):
@@ -763,6 +764,22 @@ public enum FileProviderAuthHelper {
     return mapRefreshResult(refreshResult, fallbackInstanceUrl: fallbackInstanceUrl, userId: userId)
   }
 
+  private static func unauthenticatedOrPendingRevocation(
+    authStore: OutpostAuthStoreCore
+  ) -> TokenOutcome {
+    guard authStore.profile == .drive else {
+      return .unauthenticated
+    }
+    switch authStore.readPendingRevocationMarkerStatus() {
+    case .present(let pending):
+      return .revoked(action: pending.action)
+    case .corrupted(let detail):
+      return .configurationError(detail)
+    case .none:
+      return .unauthenticated
+    }
+  }
+
   private static func mapRefreshResult(
     _ result: RefreshResult,
     fallbackInstanceUrl: String,
@@ -785,8 +802,8 @@ public enum FileProviderAuthHelper {
       return .configurationError(message)
     case .transientError(let message, _, _):
       return .transientFailure(message)
-    case .appTooOld:
-      return .transientFailure("Outpost app version requires an update.")
+    case .appTooOld(let minRev, let serverVersion):
+      return .appTooOld(minProtocolRevision: minRev, serverVersion: serverVersion)
     }
   }
 }
