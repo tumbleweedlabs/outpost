@@ -13,6 +13,30 @@ func init() {
 		photo, _ := EmbeddedPhoto(card)
 		return photo != nil
 	})
+	db.RegisterContactBirthdayProjection(BirthdayProjectionJSON)
+}
+
+// BirthdayProjectionJSON projects a Contact's vCard birthday into a compact
+// JSON payload used by the outpost_contact_birthday SQLite scalar function
+// during migration backfill.
+func BirthdayProjectionJSON(firstName, lastName, organization, card string) (string, bool, error) {
+	_, month, day, ok := BirthdayDate(card)
+	if !ok {
+		return "", false, nil
+	}
+	data, err := json.Marshal(struct {
+		Month   int    `json:"month"`
+		Day     int    `json:"day"`
+		Summary string `json:"summary"`
+	}{
+		Month:   int(month),
+		Day:     day,
+		Summary: BirthdaySummary(firstName, lastName, organization, card),
+	})
+	if err != nil {
+		return "", false, err
+	}
+	return string(data), true, nil
 }
 
 // SearchFieldsJSON projects a canonical vCard into the JSON object consumed by

@@ -130,19 +130,48 @@ func WalkBirthdayDAVMembersTx(ctx context.Context, q *sqlcgen.Queries, workspace
 	}
 }
 
-// SyncBirthdayDAVTx reconciles one Contact's projected birthday entry inside
-// the caller's write transaction. External callers that write Contacts directly
-// (such as the seed tool) use this same helper as Contacts' write primitives.
+// SyncBirthdayDAVTx reconciles one Contact's projected birthday entry (both
+// the indexed contact_birthdays table and the virtual _birthdays CalDAV
+// change log) inside the caller's write transaction. External callers that
+// write Contacts directly (such as the seed tool) use this same helper as
+// Contacts' write primitives.
 func SyncBirthdayDAVTx(ctx context.Context, q *sqlcgen.Queries, row sqlcgen.Contact, deleted bool, now time.Time) error {
 	nowStr := db.FormatTime(now.UTC())
 	name := BirthdayDAVName(row.ID)
 	if deleted {
+		if err := q.DeleteContactBirthday(ctx, sqlcgen.DeleteContactBirthdayParams{
+			WorkspaceID: row.WorkspaceID,
+			ContactID:   row.ID,
+		}); err != nil {
+			return err
+		}
 		_, err := virtualdav.MarkDeletedTx(ctx, q, row.WorkspaceID, virtualdav.KindBirthdays, name, nowStr)
+		return err
+	}
+	if err := syncContactBirthdayProjectionTx(ctx, q, row); err != nil {
 		return err
 	}
 	member, ok := ProjectBirthdayDAV(row.ID, row.FirstName, row.LastName, row.Organization, row.Card)
 	_, err := virtualdav.SyncMemberTx(ctx, q, row.WorkspaceID, virtualdav.KindBirthdays, name, member.ETag, ok, nowStr)
 	return err
+}
+
+func syncContactBirthdayProjectionTx(ctx context.Context, q *sqlcgen.Queries, row sqlcgen.Contact) error {
+	_, month, day, ok := BirthdayDate(row.Card)
+	if !ok {
+		return q.DeleteContactBirthday(ctx, sqlcgen.DeleteContactBirthdayParams{
+			WorkspaceID: row.WorkspaceID,
+			ContactID:   row.ID,
+		})
+	}
+	return q.UpsertContactBirthday(ctx, sqlcgen.UpsertContactBirthdayParams{
+		ContactID:   row.ID,
+		WorkspaceID: row.WorkspaceID,
+		BirthMonth:  int64(month),
+		BirthDay:    int64(day),
+		BirthMmdd:   int64(month)*100 + int64(day),
+		Summary:     BirthdaySummary(row.FirstName, row.LastName, row.Organization, row.Card),
+	})
 }
 
 // syncBirthdayDAVTx is the single shared virtual-DAV change-tracking helper

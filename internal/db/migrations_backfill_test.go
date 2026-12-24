@@ -1843,6 +1843,73 @@ func TestSQLMigrationBackfills(t *testing.T) {
 	}
 	_ = s.Close()
 
+	// -------------------------------------------------------------------------
+	// 37. calendar_and_birthday_indexes: creates calendar occurrence/invitation
+	//     indexes and backfills contact_birthdays from existing contacts.card.
+	// -------------------------------------------------------------------------
+	s = migrateBefore("calendar_and_birthday_indexes")
+	bdayBook1 := id.MustNew(id.PrefixAddressBook)
+	bdayBook2 := id.MustNew(id.PrefixAddressBook)
+	mustExec(s, `INSERT INTO address_books (id, workspace_id, name, slug) VALUES (?, ?, 'Bday Book 1', 'bday-book-1'), (?, ?, 'Bday Book 2', 'bday-book-2')`,
+		bdayBook1, wsID, bdayBook2, ws2ID)
+	bdayAda := id.MustNew(id.PrefixContact)
+	bdayLeap := id.MustNew(id.PrefixContact)
+	bdayFolded := id.MustNew(id.PrefixContact)
+	bdayText := id.MustNew(id.PrefixContact)
+	bdayNone := id.MustNew(id.PrefixContact)
+	bdayWs2 := id.MustNew(id.PrefixContact)
+	for _, row := range []struct {
+		cid, ws, book, first, last, card string
+	}{
+		{bdayAda, wsID, bdayBook1, "Ada", "Lovelace", "BEGIN:VCARD\r\nVERSION:4.0\r\nUID:" + bdayAda + "\r\nFN:Ada Lovelace\r\nBDAY:1815-12-10\r\nEND:VCARD\r\n"},
+		{bdayLeap, wsID, bdayBook1, "Leap", "Year", "BEGIN:VCARD\r\nVERSION:4.0\r\nUID:" + bdayLeap + "\r\nFN:Leap Year\r\nBDAY:--02-29\r\nEND:VCARD\r\n"},
+		{bdayFolded, wsID, bdayBook1, "Folded", "Card", "BEGIN:VCARD\r\nVERSION:4.0\r\nUID:" + bdayFolded + "\r\nFN:Folded Card\r\nitem1.bda\r\n y:--07\r\n 04\r\nEND:VCARD\r\n"},
+		{bdayText, wsID, bdayBook1, "Text", "Only", "BEGIN:VCARD\r\nVERSION:4.0\r\nUID:" + bdayText + "\r\nFN:Text Only\r\nBDAY;VALUE=text:circa 1990\r\nEND:VCARD\r\n"},
+		{bdayNone, wsID, bdayBook1, "No", "Bday", "BEGIN:VCARD\r\nVERSION:4.0\r\nUID:" + bdayNone + "\r\nFN:No Bday\r\nEND:VCARD\r\n"},
+		{bdayWs2, ws2ID, bdayBook2, "Bob", "Birthday", "BEGIN:VCARD\r\nVERSION:3.0\r\nUID:" + bdayWs2 + "\r\nFN:Bob Birthday\r\nBDAY:0000-03-14\r\nEND:VCARD\r\n"},
+	} {
+		mustExec(s, `INSERT INTO contacts (id, workspace_id, address_book_id, uid, first_name, last_name, organization, card) VALUES (?, ?, ?, ?, ?, ?, '', ?)`,
+			row.cid, row.ws, row.book, row.cid, row.first, row.last, row.card)
+	}
+	_ = s.Close()
+
+	s = migrateThrough("calendar_and_birthday_indexes")
+	for _, want := range []struct {
+		cid, ws, summary    string
+		month, day, mmdd    int
+	}{
+		{bdayAda, wsID, "Ada Lovelace’s birthday", 12, 10, 1210},
+		{bdayLeap, wsID, "Leap Year’s birthday", 2, 29, 229},
+		{bdayFolded, wsID, "Folded Card’s birthday", 7, 4, 704},
+		{bdayWs2, ws2ID, "Bob Birthday’s birthday", 3, 14, 314},
+	} {
+		var gotWS, gotSummary string
+		var gotMonth, gotDay, gotMMDD int
+		if err := s.Reader().QueryRowContext(ctx,
+			`SELECT workspace_id, birth_month, birth_day, birth_mmdd, summary FROM contact_birthdays WHERE contact_id = ?`,
+			want.cid,
+		).Scan(&gotWS, &gotMonth, &gotDay, &gotMMDD, &gotSummary); err != nil {
+			t.Fatalf("calendar_and_birthday_indexes read %s: %v", want.cid, err)
+		}
+		if gotWS != want.ws || gotMonth != want.month || gotDay != want.day || gotMMDD != want.mmdd || gotSummary != want.summary {
+			t.Fatalf("calendar_and_birthday_indexes %s = (%q, %d, %d, %d, %q), want (%q, %d, %d, %d, %q)",
+				want.cid, gotWS, gotMonth, gotDay, gotMMDD, gotSummary, want.ws, want.month, want.day, want.mmdd, want.summary)
+		}
+	}
+	for _, excluded := range []string{bdayText, bdayNone} {
+		var count int
+		if err := s.Reader().QueryRowContext(ctx, `SELECT COUNT(*) FROM contact_birthdays WHERE contact_id = ?`, excluded).Scan(&count); err != nil || count != 0 {
+			t.Fatalf("calendar_and_birthday_indexes unexpectedly indexed %s: count=%d err=%v", excluded, count, err)
+		}
+	}
+	// ON DELETE CASCADE cleans up contact_birthdays when a Contact is removed.
+	mustExec(s, `DELETE FROM contacts WHERE id = ?`, bdayFolded)
+	var afterDeleteCount int
+	if err := s.Reader().QueryRowContext(ctx, `SELECT COUNT(*) FROM contact_birthdays WHERE contact_id = ?`, bdayFolded).Scan(&afterDeleteCount); err != nil || afterDeleteCount != 0 {
+		t.Fatalf("calendar_and_birthday_indexes cascade delete count = (%d, %v), want 0", afterDeleteCount, err)
+	}
+	_ = s.Close()
+
 	// Finish walking to HEAD so we also prove the mutated database upgrades cleanly all the way to latest.
 	s = migrateUpTo(len(allMigs))
 	if _, err := filepath.Glob(filepath.Join(s.PreMigrationBackupDir(), "outpost-pre-migration-*.db")); err != nil {

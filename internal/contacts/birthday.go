@@ -2,16 +2,12 @@ package contacts
 
 import (
 	"context"
+	"fmt"
 	"regexp"
 	"strings"
 	"time"
 
 	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
-)
-
-const (
-	birthdayScanLimit = 128
-	birthdayScanBatch = 16
 )
 
 // BirthdayOccurrence is a projected annual all-day birthday occurrence derived
@@ -22,71 +18,125 @@ type BirthdayOccurrence struct {
 	Date      string
 }
 
-// ListBirthdaySourceCards scans Contact cards in workspaceID inside one read
-// transaction and returns up to limit projected birthdays falling within
-// [from, to] (inclusive). When more cards remain to scan, hasMore is true and
-// lastID is the last Contact ID inspected for cursor pagination.
-func (s *Service) ListBirthdaySourceCards(ctx context.Context, workspaceID string, from, to time.Time, afterID string, limit int) ([]BirthdayOccurrence, string, bool, error) {
+type birthdaySegment struct {
+	year      int
+	startMMDD int64
+	endMMDD   int64
+	leapYear  int64
+}
+
+func isLeapYear(year int) bool {
+	return time.Date(year, time.February, 29, 0, 0, 0, 0, time.UTC).Month() == time.February
+}
+
+func birthdaySegments(from, to time.Time) []birthdaySegment {
+	segments := make([]birthdaySegment, 0, to.Year()-from.Year()+1)
+	for year := from.Year(); year <= to.Year(); year++ {
+		startMMDD := int64(101)
+		if year == from.Year() {
+			startMMDD = int64(from.Month())*100 + int64(from.Day())
+		}
+		endMMDD := int64(1231)
+		if year == to.Year() {
+			endMMDD = int64(to.Month())*100 + int64(to.Day())
+		}
+		leap := int64(0)
+		if isLeapYear(year) {
+			leap = 1
+		}
+		segments = append(segments, birthdaySegment{
+			year:      year,
+			startMMDD: startMMDD,
+			endMMDD:   endMMDD,
+			leapYear:  leap,
+		})
+	}
+	return segments
+}
+
+// ListBirthdayOccurrences queries the indexed contact_birthdays projection in
+// one read transaction and returns up to limit chronological birthday
+// occurrences falling within [from, to] (inclusive). When resuming with a
+// cursor, pass the last returned occurrence's date (YYYY-MM-DD) and Contact ID.
+func (s *Service) ListBirthdayOccurrences(ctx context.Context, workspaceID string, from, to time.Time, afterDate, afterID string, limit int) ([]BirthdayOccurrence, string, string, bool, error) {
+	segments := birthdaySegments(from, to)
+	hasCursor := afterDate != ""
+	var (
+		afterYear int
+		afterMMDD int64
+	)
+	if hasCursor {
+		parsed, err := time.Parse(time.DateOnly, afterDate)
+		if err != nil {
+			return nil, "", "", false, err
+		}
+		afterYear = parsed.Year()
+		afterMMDD = int64(parsed.Month())*100 + int64(parsed.Day())
+	}
+
 	items := make([]BirthdayOccurrence, 0, limit)
 	var (
-		lastID  string
-		hasMore bool
+		lastDate string
+		lastID   string
+		hasMore  bool
 	)
 	err := s.store.ReadTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
-		after := afterID
-		for scanned := 0; ; {
-			count := min(birthdayScanBatch, birthdayScanLimit-scanned+1)
-			rows, err := q.ListBirthdaySourceCards(ctx, sqlcgen.ListBirthdaySourceCardsParams{
-				WorkspaceID: workspaceID, AfterID: after, ScanLimit: int64(count),
+		for _, seg := range segments {
+			minMMDD := seg.startMMDD
+			var (
+				qAfterMMDD int64
+				qAfterID   string
+			)
+			if hasCursor {
+				if seg.year < afterYear {
+					continue
+				}
+				if seg.year == afterYear {
+					if afterMMDD > seg.endMMDD {
+						continue
+					}
+					if afterMMDD > minMMDD {
+						minMMDD = afterMMDD
+					}
+					qAfterMMDD = afterMMDD
+					qAfterID = afterID
+				}
+			}
+			need := limit - len(items)
+			queryLimit := int64(need + 1)
+			if need == 0 {
+				queryLimit = 1
+			}
+			rows, err := q.ListContactBirthdaysInRange(ctx, sqlcgen.ListContactBirthdaysInRangeParams{
+				WorkspaceID:    workspaceID,
+				MinMmdd:        minMMDD,
+				MaxMmdd:        seg.endMMDD,
+				IncludeLeapDay: seg.leapYear,
+				AfterMmdd:      qAfterMMDD,
+				AfterID:        qAfterID,
+				PageLimit:      queryLimit,
 			})
 			if err != nil {
 				return err
 			}
 			for _, row := range rows {
-				if scanned == birthdayScanLimit {
-					break
+				if len(items) == limit {
+					hasMore = true
+					return nil
 				}
-				occurrence, ok := projectBirthday(row, from, to)
-				if ok && len(items) == limit {
-					break
-				}
-				if ok {
-					items = append(items, occurrence)
-				}
-				after = row.ID
-				scanned++
-			}
-			if len(rows) > 0 && after != rows[len(rows)-1].ID {
-				lastID = after
-				hasMore = true
-				return nil
-			}
-			if len(rows) < count {
-				return nil
+				dateStr := fmt.Sprintf("%04d-%02d-%02d", seg.year, row.BirthMonth, row.BirthDay)
+				items = append(items, BirthdayOccurrence{
+					ContactID: row.ContactID,
+					Summary:   row.Summary,
+					Date:      dateStr,
+				})
+				lastDate = dateStr
+				lastID = row.ContactID
 			}
 		}
+		return nil
 	})
-	return items, lastID, hasMore, err
-}
-
-func projectBirthday(row sqlcgen.ListBirthdaySourceCardsRow, from, to time.Time) (BirthdayOccurrence, bool) {
-	month, day := Birthday(row.Card)
-	if day == 0 {
-		return BirthdayOccurrence{}, false
-	}
-	for year := from.Year(); year <= to.Year(); year++ {
-		date := time.Date(year, month, day, 0, 0, 0, 0, time.UTC)
-		// time.Date normalizes February 29 to March 1 in non-leap years.
-		if date.Month() != month || date.Before(from) || date.After(to) {
-			continue
-		}
-		return BirthdayOccurrence{
-			ContactID: row.ID,
-			Summary:   BirthdaySummary(row.FirstName, row.LastName, row.Organization, row.Card),
-			Date:      date.Format(time.DateOnly),
-		}, true
-	}
-	return BirthdayOccurrence{}, false
+	return items, lastDate, lastID, hasMore, err
 }
 
 // BirthdaySummary formats the display title for a Contact's birthday entry

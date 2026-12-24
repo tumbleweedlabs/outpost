@@ -9,6 +9,21 @@ import (
 	"context"
 )
 
+const deleteContactBirthday = `-- name: DeleteContactBirthday :exec
+DELETE FROM contact_birthdays
+WHERE workspace_id = ?1 AND contact_id = ?2
+`
+
+type DeleteContactBirthdayParams struct {
+	WorkspaceID string `json:"workspace_id"`
+	ContactID   string `json:"contact_id"`
+}
+
+func (q *Queries) DeleteContactBirthday(ctx context.Context, arg DeleteContactBirthdayParams) error {
+	_, err := q.db.ExecContext(ctx, deleteContactBirthday, arg.WorkspaceID, arg.ContactID)
+	return err
+}
+
 const listBirthdaySourceCards = `-- name: ListBirthdaySourceCards :many
 SELECT id, first_name, last_name, organization, card FROM contacts
 WHERE workspace_id = ?1 AND id > ?2
@@ -56,4 +71,103 @@ func (q *Queries) ListBirthdaySourceCards(ctx context.Context, arg ListBirthdayS
 		return nil, err
 	}
 	return items, nil
+}
+
+const listContactBirthdaysInRange = `-- name: ListContactBirthdaysInRange :many
+SELECT contact_id, birth_month, birth_day, birth_mmdd, summary
+FROM contact_birthdays
+WHERE workspace_id = ?1
+    AND birth_mmdd >= ?2
+    AND birth_mmdd <= ?3
+    AND (?4 = 1 OR birth_mmdd != 229)
+    AND (birth_mmdd, contact_id) > (CAST(?5 AS INTEGER), CAST(?6 AS TEXT))
+ORDER BY birth_mmdd, contact_id
+LIMIT ?7
+`
+
+type ListContactBirthdaysInRangeParams struct {
+	WorkspaceID    string      `json:"workspace_id"`
+	MinMmdd        int64       `json:"min_mmdd"`
+	MaxMmdd        int64       `json:"max_mmdd"`
+	IncludeLeapDay interface{} `json:"include_leap_day"`
+	AfterMmdd      int64       `json:"after_mmdd"`
+	AfterID        string      `json:"after_id"`
+	PageLimit      int64       `json:"page_limit"`
+}
+
+type ListContactBirthdaysInRangeRow struct {
+	ContactID  string `json:"contact_id"`
+	BirthMonth int64  `json:"birth_month"`
+	BirthDay   int64  `json:"birth_day"`
+	BirthMmdd  int64  `json:"birth_mmdd"`
+	Summary    string `json:"summary"`
+}
+
+func (q *Queries) ListContactBirthdaysInRange(ctx context.Context, arg ListContactBirthdaysInRangeParams) ([]ListContactBirthdaysInRangeRow, error) {
+	rows, err := q.db.QueryContext(ctx, listContactBirthdaysInRange,
+		arg.WorkspaceID,
+		arg.MinMmdd,
+		arg.MaxMmdd,
+		arg.IncludeLeapDay,
+		arg.AfterMmdd,
+		arg.AfterID,
+		arg.PageLimit,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListContactBirthdaysInRangeRow{}
+	for rows.Next() {
+		var i ListContactBirthdaysInRangeRow
+		if err := rows.Scan(
+			&i.ContactID,
+			&i.BirthMonth,
+			&i.BirthDay,
+			&i.BirthMmdd,
+			&i.Summary,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const upsertContactBirthday = `-- name: UpsertContactBirthday :exec
+INSERT INTO contact_birthdays (contact_id, workspace_id, birth_month, birth_day, birth_mmdd, summary)
+VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+ON CONFLICT (contact_id) DO UPDATE SET
+    workspace_id = excluded.workspace_id,
+    birth_month = excluded.birth_month,
+    birth_day = excluded.birth_day,
+    birth_mmdd = excluded.birth_mmdd,
+    summary = excluded.summary
+`
+
+type UpsertContactBirthdayParams struct {
+	ContactID   string `json:"contact_id"`
+	WorkspaceID string `json:"workspace_id"`
+	BirthMonth  int64  `json:"birth_month"`
+	BirthDay    int64  `json:"birth_day"`
+	BirthMmdd   int64  `json:"birth_mmdd"`
+	Summary     string `json:"summary"`
+}
+
+func (q *Queries) UpsertContactBirthday(ctx context.Context, arg UpsertContactBirthdayParams) error {
+	_, err := q.db.ExecContext(ctx, upsertContactBirthday,
+		arg.ContactID,
+		arg.WorkspaceID,
+		arg.BirthMonth,
+		arg.BirthDay,
+		arg.BirthMmdd,
+		arg.Summary,
+	)
+	return err
 }
