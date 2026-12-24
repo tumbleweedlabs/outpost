@@ -317,6 +317,7 @@ final class OutpostDriveFileProviderAdapterTests: XCTestCase {
       service: service,
       availableOfflineMarksStore: marksStore,
       controlStateStore: controlStateStore,
+      companionWaker: FailingOutpostDriveCompanionWaker(),
       userDefaults: userDefaults,
       temporaryDirectoryProvider: { dlDir },
       hooks: hooks
@@ -1725,6 +1726,7 @@ final class OutpostDriveFileProviderAdapterTests: XCTestCase {
       service: upgradedService,
       availableOfflineMarksStore: h.marksStore,
       controlStateStore: h.controlStateStore,
+      companionWaker: FailingOutpostDriveCompanionWaker(),
       userDefaults: userDefaults,
       temporaryDirectoryProvider: { dlDir }
     )
@@ -1756,6 +1758,7 @@ final class OutpostDriveFileProviderAdapterTests: XCTestCase {
       service: h.service,
       availableOfflineMarksStore: h.marksStore,
       controlStateStore: h.controlStateStore,
+      companionWaker: FailingOutpostDriveCompanionWaker(),
       userDefaults: userDefaults,
       temporaryDirectoryProvider: { dlDir },
       workingSetSignaler: { workingSetCount.set(workingSetCount.get() + 1) },
@@ -1869,6 +1872,20 @@ final class OutpostDriveFileProviderAdapterTests: XCTestCase {
     XCTAssertEqual(dynamicFactory.trustConfiguration, .systemDefault)
     XCTAssertEqual(fpClient.sessionFactory.trustConfiguration, .systemDefault)
     _ = fpClient.transferSessionConfiguration
+  }
+
+  func testSystemCompanionWakerSuppressesWakeDuringXCTestRuns() async throws {
+    let url = try XCTUnwrap(URL(string: "outpost-drive://open-ui?tab=conflicts&item_id=test"))
+    let result = await SystemOutpostDriveCompanionWaker().wakeCompanionApp(url: url)
+    switch result {
+    case .success:
+      XCTFail("Expected SystemOutpostDriveCompanionWaker to suppress NSWorkspace.open during XCTest runs.")
+    case .failure(let error):
+      XCTAssertTrue(
+        error.localizedDescription.contains("suppressed during XCTest"),
+        "Unexpected error: \(error.localizedDescription)"
+      )
+    }
   }
 
   private func generateTestCAPEM(commonName: String) throws -> String {

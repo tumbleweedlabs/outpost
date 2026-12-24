@@ -79,9 +79,9 @@ final class SwiftUILightAndDarkRenderTests: XCTestCase {
       let darkImage = try renderPopover(viewModel: vm, colorScheme: .dark)
 
       XCTAssertGreaterThanOrEqual(lightImage.width, 420)
-      XCTAssertGreaterThanOrEqual(lightImage.height, 560)
+      XCTAssertGreaterThanOrEqual(lightImage.height, Int(LazyPopoverController.defaultContentSize.height))
       XCTAssertGreaterThanOrEqual(darkImage.width, 420)
-      XCTAssertGreaterThanOrEqual(darkImage.height, 560)
+      XCTAssertGreaterThanOrEqual(darkImage.height, Int(LazyPopoverController.defaultContentSize.height))
 
       let lightCorner = sampleCornerLuminance(lightImage)
       let darkCorner = sampleCornerLuminance(darkImage)

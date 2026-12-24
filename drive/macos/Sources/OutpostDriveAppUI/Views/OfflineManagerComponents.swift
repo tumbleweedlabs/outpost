@@ -212,6 +212,138 @@ struct GraphiteSectionHeading: View {
   }
 }
 
+struct GraphiteDetailRow: View {
+  @Environment(\.colorScheme) private var colorScheme
+  let label: String
+  let value: String
+  let valueColor: Color?
+  let boldValue: Bool
+  let monospaced: Bool
+  let allowsWrap: Bool
+
+  init(
+    label: String,
+    value: String,
+    valueColor: Color? = nil,
+    boldValue: Bool = false,
+    monospaced: Bool = false,
+    allowsWrap: Bool = false
+  ) {
+    self.label = label
+    self.value = value
+    self.valueColor = valueColor
+    self.boldValue = boldValue
+    self.monospaced = monospaced
+    self.allowsWrap = allowsWrap
+  }
+
+  var body: some View {
+    let palette = OutpostGraphitePalette.forColorScheme(colorScheme)
+    HStack(alignment: .firstTextBaseline, spacing: 12) {
+      Text(label)
+        .font(.system(size: 12))
+        .foregroundStyle(palette.textSecondary.swiftUIColor)
+        .fixedSize(horizontal: true, vertical: false)
+      Spacer(minLength: 8)
+      Text(value)
+        .font(
+          monospaced
+            ? .system(size: 12, weight: boldValue ? .semibold : .regular, design: .monospaced)
+            : .system(size: 12, weight: boldValue ? .semibold : .regular)
+        )
+        .monospacedDigit()
+        .foregroundStyle(valueColor ?? palette.textPrimary.swiftUIColor)
+        .lineLimit(allowsWrap ? 2 : 1)
+        .truncationMode(.middle)
+        .multilineTextAlignment(.trailing)
+        .textSelection(.enabled)
+        .help(value)
+    }
+    .frame(maxWidth: .infinity)
+  }
+}
+
+/// Theme-aware Outpost watchtower brand mark matching `web/public/favicon.svg` and
+/// Linux `drive/linux/omarchy-plugin/OutpostIcon.qml` (32x32 coordinate system).
+struct OutpostWatchtowerLogo: View {
+  @Environment(\.colorScheme) private var colorScheme
+  let iconState: MenuBarIconState
+  let size: CGFloat
+
+  init(iconState: MenuBarIconState, size: CGFloat = 34) {
+    self.iconState = iconState
+    self.size = size
+  }
+
+  var body: some View {
+    let palette = OutpostGraphitePalette.forColorScheme(colorScheme)
+    let inkColor = palette.textPrimary.swiftUIColor
+    let beaconColor: Color = {
+      switch iconState {
+      case .conflict, .locked:
+        return palette.statusErr.swiftUIColor
+      case .paused, .offline, .signedOut:
+        return palette.textMuted.swiftUIColor
+      case .synced, .syncing:
+        return palette.accent.swiftUIColor
+      }
+    }()
+    let isDimmed = (iconState == .paused || iconState == .offline || iconState == .signedOut)
+
+    Canvas { context, canvasSize in
+      let s = min(canvasSize.width, canvasSize.height) / 32.0
+      let ox = (canvasSize.width - 32.0 * s) / 2.0
+      let oy = (canvasSize.height - 32.0 * s) / 2.0
+      func pt(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
+        CGPoint(x: ox + x * s, y: oy + y * s)
+      }
+      func fillPoly(_ points: [(CGFloat, CGFloat)], color: Color) {
+        var path = Path()
+        guard let first = points.first else { return }
+        path.move(to: pt(first.0, first.1))
+        for p in points.dropFirst() {
+          path.addLine(to: pt(p.0, p.1))
+        }
+        path.closeSubpath()
+        context.fill(path, with: .color(color))
+      }
+      func strokeLine(_ a: (CGFloat, CGFloat), _ b: (CGFloat, CGFloat)) {
+        var path = Path()
+        path.move(to: pt(a.0, a.1))
+        path.addLine(to: pt(b.0, b.1))
+        context.stroke(
+          path,
+          with: .color(inkColor),
+          style: StrokeStyle(lineWidth: max(1.0, 1.05 * s), lineCap: .butt)
+        )
+      }
+
+      // Roof pinnacle
+      fillPoly([(15.15, 1.5), (16.85, 1.5), (16.85, 3.4), (15.15, 3.4)], color: inkColor)
+      // Sloped watchtower roof
+      fillPoly([(16.0, 2.9), (7.2, 6.8), (7.2, 8.2), (24.8, 8.2), (24.8, 6.8)], color: inkColor)
+      // Left & right cab pillars
+      fillPoly([(9.0, 8.0), (11.0, 8.0), (11.0, 13.4), (9.0, 13.4)], color: inkColor)
+      fillPoly([(21.0, 8.0), (23.0, 8.0), (23.0, 13.4), (21.0, 13.4)], color: inkColor)
+      // Center beacon window
+      fillPoly([(13.9, 9.6), (18.1, 9.6), (18.1, 13.5), (13.9, 13.5)], color: beaconColor)
+      // Observation deck platform
+      fillPoly([(7.0, 13.3), (25.0, 13.3), (25.0, 15.9), (7.0, 15.9)], color: inkColor)
+      // Left & right tapered legs
+      fillPoly([(10.2, 15.9), (12.4, 15.9), (8.7, 30.5), (6.4, 30.5)], color: inkColor)
+      fillPoly([(19.6, 15.9), (21.8, 15.9), (25.6, 30.5), (23.3, 30.5)], color: inkColor)
+      // Cross-bracing truss struts
+      strokeLine((11.2, 16.5), (22.4, 22.8))
+      strokeLine((20.8, 16.5), (9.6, 22.8))
+      strokeLine((9.6, 22.8), (24.0, 29.2))
+      strokeLine((22.4, 22.8), (8.0, 29.2))
+    }
+    .frame(width: size, height: size)
+    .opacity(isDimmed ? 0.65 : 1.0)
+    .accessibilityHidden(true)
+  }
+}
+
 struct GraphiteKeyValueCell: View {
   @Environment(\.colorScheme) private var colorScheme
   let label: String

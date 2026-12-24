@@ -59,7 +59,7 @@ public struct MenuBarStatusPresentation: Equatable, Sendable {
     case .appTooOld:
       return MenuBarStatusPresentation(
         iconState: .conflict,
-        symbolName: "exclamationmark.triangle.fill",
+        symbolName: "externaldrive.badge.exclamationmark",
         accessibilityDescription: "Outpost Drive — Update required",
         tooltip: "Outpost Drive — Update required",
         needsAttention: true
@@ -71,7 +71,7 @@ public struct MenuBarStatusPresentation: Equatable, Sendable {
         : "\(totalIssues) items need your decision"
       return MenuBarStatusPresentation(
         iconState: .conflict,
-        symbolName: "exclamationmark.triangle.fill",
+        symbolName: "externaldrive.badge.exclamationmark",
         accessibilityDescription: "Outpost Drive — \(OutpostDriveVocabulary.syncConflict)",
         tooltip: "Outpost Drive — \(OutpostDriveVocabulary.syncConflict) (\(detail))",
         needsAttention: true
@@ -81,7 +81,7 @@ public struct MenuBarStatusPresentation: Equatable, Sendable {
       let detail = snapshot.lastError.map { " (\($0))" } ?? ""
       return MenuBarStatusPresentation(
         iconState: .conflict,
-        symbolName: "exclamationmark.triangle.fill",
+        symbolName: "externaldrive.badge.exclamationmark",
         accessibilityDescription: "Outpost Drive — Sync Error",
         tooltip: "Outpost Drive — Sync Error\(detail)",
         needsAttention: true
@@ -108,7 +108,7 @@ public struct MenuBarStatusPresentation: Equatable, Sendable {
       }
       return MenuBarStatusPresentation(
         iconState: .offline,
-        symbolName: "icloud.slash",
+        symbolName: "externaldrive.badge.xmark",
         accessibilityDescription: "Outpost Drive — Offline",
         tooltip: "Outpost Drive — Offline\(suffix)",
         needsAttention: false
@@ -177,7 +177,7 @@ extension NSPopover: PopoverDriving {}
 /// `popoverDidClose` so idle menu-bar memory stays minimal.
 @MainActor
 public final class LazyPopoverController: NSObject, NSPopoverDelegate {
-  public static let defaultContentSize = NSSize(width: 448, height: 580)
+  public static let defaultContentSize = NSSize(width: 448, height: 500)
 
   private let popover: any PopoverDriving
   private let contentBuilder: () -> NSViewController

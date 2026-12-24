@@ -165,6 +165,8 @@ class ControllableTCPProxy:
         upstream: Optional[socket.socket] = None
         try:
             upstream = socket.create_connection((self.target_host, self.target_port), timeout=5.0)
+            # Clear the connect timeout so idle long-lived SSE streams stay connected indefinitely.
+            upstream.settimeout(None)
             with self._lock:
                 if not self._online or self._stopped:
                     raise OSError("proxy offline")
@@ -1427,6 +1429,8 @@ class DailyDriverVerifier:
     # ---- Step 6 ----
     def _step_offline_eviction_guard_and_replay(self) -> str:
         assert self.backend is not None and self.backend.sse is not None and self.mountpoint is not None
+        # Ensure the extension XPC connection is settled after Step 5 relaunched Outpost Drive.app.
+        run_cli(["sync", "now", "--json"], env=self.cli_env)
         note_path = self.mountpoint / "vault-note.md"
         # Take proxy OFFLINE -> edit file locally.
         self.backend.proxy.set_online(False)
@@ -1629,9 +1633,20 @@ class DailyDriverVerifier:
         assert self.backend is not None and self.mountpoint is not None
         created = self.backend.upload_file(filename, b"rev-base\n")
         doc_id = created["id"]
+        # Trigger root container enumeration on freshly registered domains before waiting on kqueue.
+        try:
+            _ = list(self.mountpoint.iterdir())
+        except OSError:
+            pass
         run_cli(["sync", "now", "--json"], env=self.cli_env)
         doc_path = self.mountpoint / filename
-        kqueue_wait_for_condition(self.mountpoint, lambda: True if doc_path.exists() else None, timeout=20.0)
+        def _check_doc_exists() -> Optional[bool]:
+            try:
+                _ = list(self.mountpoint.iterdir())
+            except OSError:
+                pass
+            return True if doc_path.exists() else None
+        kqueue_wait_for_condition(self.mountpoint, _check_doc_exists, timeout=20.0)
         _ = doc_path.read_bytes()
         run_cli(["sync", "now", "--json"], env=self.cli_env)
 

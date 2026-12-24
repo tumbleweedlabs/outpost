@@ -1,3 +1,4 @@
+import Darwin
 import OutpostDriveMacCore
 import SwiftUI
 
@@ -8,7 +9,7 @@ struct StatusTabView: View {
   var body: some View {
     let palette = OutpostGraphitePalette.forColorScheme(colorScheme)
 
-    VStack(alignment: .leading, spacing: 10) {
+    VStack(alignment: .leading, spacing: 12) {
       // Compatibility notice (`426 app_too_old` or `update_soon`)
       if let compat = viewModel.compatibilityState, compat.status != .ok {
         GraphiteBanner(
@@ -102,7 +103,26 @@ struct StatusTabView: View {
         }
       }
 
-      // Finder domain registration error banner (H3)
+      // Signed-out onboarding card
+      if !viewModel.isSignedIn && !viewModel.isLocked {
+        GraphiteCard {
+          VStack(alignment: .leading, spacing: 8) {
+            Text("Sign in to your Outpost Instance")
+              .font(.system(size: 13, weight: .semibold))
+              .foregroundStyle(palette.textPrimary.swiftUIColor)
+            Text("Connect your Outpost Drive to sync files in Finder and manage offline items here.")
+              .font(.system(size: 11.5))
+              .foregroundStyle(palette.textSecondary.swiftUIColor)
+              .fixedSize(horizontal: false, vertical: true)
+            Button("Sign in with browser") {
+              viewModel.presentSignInSheet()
+            }
+            .buttonStyle(GraphiteButtonStyle(.primary, fullWidth: true))
+          }
+        }
+      }
+
+      // Finder domain registration error banner
       if let domainErr = viewModel.domainRegistrationError, !domainErr.isEmpty {
         GraphiteBanner(tone: .err, title: "Finder drive unavailable", detail: domainErr) {
           Button("Retry") {
@@ -117,152 +137,165 @@ struct StatusTabView: View {
 
       // Sync error banner (when non-locked error exists)
       if !viewModel.isLocked, let lastError = viewModel.statusSnapshot?.lastError, !lastError.isEmpty {
-        GraphiteBanner(tone: .err, title: "Sync issue", detail: lastError)
-      }
-
-      // Primary status & transfer card
-      GraphiteCard {
-        HStack(alignment: .center, spacing: 8) {
-          VStack(alignment: .leading, spacing: 4) {
-            HStack(spacing: 6) {
-              GraphiteBadge(
-                text: OutpostDriveFormatting.connectionStateLabel(viewModel.statusSnapshot?.connectionState ?? .signedOut),
-                tone: statusBadgeTone(viewModel.statusSnapshot?.connectionState ?? .signedOut)
-              )
-              if viewModel.isSignedIn && !viewModel.isLocked {
-                Text(viewModel.statusSnapshot?.sseConnected == true ? "Live" : "Polling")
-                  .font(.system(size: 11))
-                  .foregroundStyle(palette.textMuted.swiftUIColor)
-              }
-            }
-            Text(viewModel.isSignedIn ? viewModel.mountpointDisplayPath : "Not mounted")
-              .font(.system(size: 11.5))
-              .foregroundStyle(palette.textSecondary.swiftUIColor)
-              .lineLimit(1)
-              .truncationMode(.middle)
-          }
-          Spacer(minLength: 8)
-          if viewModel.isSignedIn && !viewModel.isLocked {
-            Button(viewModel.isPaused ? "Resume Sync" : "Pause Sync") {
-              Task { await viewModel.togglePauseSync() }
+        GraphiteBanner(tone: .err, title: "Sync issue", detail: lastError) {
+          if viewModel.isSignedIn && !viewModel.isPaused {
+            Button("Retry sync") {
+              Task { await viewModel.syncNow() }
             }
             .buttonStyle(GraphiteButtonStyle(.secondary, compact: true))
             .disabled(viewModel.busyAction != nil)
-          } else if !viewModel.isLocked {
-            Button("Sign in with browser") {
-              viewModel.presentSignInSheet()
-            }
-            .buttonStyle(GraphiteButtonStyle(.primary, compact: true))
           }
         }
+      }
 
-        // Live `globalProgress` transfers (upload / download)
-        if let cache = viewModel.cacheSnapshot {
-          if cache.uploadProgress.isActive {
-            TransferProgressRow(
-              title: "Uploading \(cache.uploadProgress.activeFileCount) file\(cache.uploadProgress.activeFileCount == 1 ? "" : "s")",
-              progress: cache.uploadProgress
-            )
+      // Account & Mount — flat hairline-separated section matching Linux Omarchy panel
+      if viewModel.isSignedIn {
+        VStack(alignment: .leading, spacing: 8) {
+          GraphiteSectionHeading(title: "Account & Mount")
+
+          GraphiteDetailRow(
+            label: "Instance",
+            value: viewModel.instanceURL ?? "Not signed in",
+            allowsWrap: true
+          )
+
+          GraphiteDetailRow(
+            label: "Folder",
+            value: compactHomePath(viewModel.mountpointDisplayPath)
+          )
+
+          GraphiteDetailRow(
+            label: "Version",
+            value: "v\(viewModel.appVersion)",
+            monospaced: true
+          )
+
+          HStack(spacing: 8) {
+            Button("Open in Finder") {
+              Task { await viewModel.openInFinder() }
+            }
+            .buttonStyle(GraphiteButtonStyle(.secondary, fullWidth: true))
+            .disabled(viewModel.isLocked)
+
+            Button("Sync now") {
+              Task { await viewModel.syncNow() }
+            }
+            .buttonStyle(GraphiteButtonStyle(.secondary, fullWidth: true))
+            .disabled(viewModel.isLocked || viewModel.busyAction != nil || viewModel.isPaused)
           }
-          if cache.downloadProgress.isActive {
-            TransferProgressRow(
-              title: "Downloading \(cache.downloadProgress.activeFileCount) file\(cache.downloadProgress.activeFileCount == 1 ? "" : "s")",
-              progress: cache.downloadProgress
+          .padding(.top, 2)
+        }
+
+        Divider().overlay(palette.borderHairline.swiftUIColor)
+
+        // Sync Activity — matching Linux Omarchy panel counters + live macOS transfer progress
+        VStack(alignment: .leading, spacing: 8) {
+          GraphiteSectionHeading(title: "Sync Activity")
+
+          if let cache = viewModel.cacheSnapshot {
+            if cache.uploadProgress.isActive {
+              TransferProgressRow(
+                title: "Uploading \(cache.uploadProgress.activeFileCount) file\(cache.uploadProgress.activeFileCount == 1 ? "" : "s")",
+                progress: cache.uploadProgress
+              )
+            }
+            if cache.downloadProgress.isActive {
+              TransferProgressRow(
+                title: "Downloading \(cache.downloadProgress.activeFileCount) file\(cache.downloadProgress.activeFileCount == 1 ? "" : "s")",
+                progress: cache.downloadProgress
+              )
+            }
+          }
+
+          GraphiteDetailRow(
+            label: "Active transfers",
+            value: activeTransfersLabel
+          )
+
+          GraphiteDetailRow(
+            label: OutpostDriveVocabulary.pendingChanges,
+            value: pendingChangesLabel
+          )
+
+          HStack(alignment: .center, spacing: 8) {
+            GraphiteDetailRow(
+              label: issuesRowLabel,
+              value: issuesCountLabel,
+              valueColor: viewModel.totalIssuesCount > 0 ? palette.statusErr.swiftUIColor : nil,
+              boldValue: viewModel.totalIssuesCount > 0
             )
+            if viewModel.totalIssuesCount > 0 {
+              Button("Resolve") {
+                Task { await viewModel.selectTab(.conflicts) }
+              }
+              .buttonStyle(GraphiteButtonStyle(.primary, compact: true))
+            }
           }
         }
 
         Divider().overlay(palette.borderHairline.swiftUIColor)
 
-        // Metrics grid
-        HStack(spacing: 12) {
-          GraphiteKeyValueCell(
-            label: OutpostDriveVocabulary.pendingChanges,
-            value: pendingChangesLabel
-          )
-          GraphiteKeyValueCell(
-            label: "Conflicts",
-            value: "\(viewModel.totalIssuesCount)",
-            valueColor: viewModel.totalIssuesCount > 0 ? palette.statusWarn.swiftUIColor : nil
-          )
+        Button("Sign out") {
+          Task { await viewModel.beginSignOutFlow() }
         }
-
-        HStack(spacing: 12) {
-          GraphiteKeyValueCell(
-            label: "Instance",
-            value: viewModel.instanceURL ?? "Not signed in"
-          )
-          GraphiteKeyValueCell(
-            label: "Version",
-            value: "v\(viewModel.appVersion)",
-            monospaced: true
-          )
-        }
-
-        // Quick action row
-        HStack(spacing: 8) {
-          Button("Open in Finder") {
-            Task { await viewModel.openInFinder() }
-          }
-          .buttonStyle(GraphiteButtonStyle(.secondary))
-          .disabled(!viewModel.isSignedIn || viewModel.isLocked)
-
-          if viewModel.isSignedIn && !viewModel.isLocked {
-            Button("Sync Now") {
-              Task { await viewModel.syncNow() }
-            }
-            .buttonStyle(GraphiteButtonStyle(.ghost))
-            .disabled(viewModel.busyAction != nil || viewModel.isPaused)
-          }
-        }
-      }
-
-      // Unresolved conflicts / Trash-impact holds callout
-      if viewModel.totalIssuesCount > 0 {
-        GraphiteCard(attentionBorder: true) {
-          HStack(alignment: .center, spacing: 10) {
-            VStack(alignment: .leading, spacing: 3) {
-              Text(
-                viewModel.totalIssuesCount == 1
-                  ? "1 item needs your decision"
-                  : "\(viewModel.totalIssuesCount) items need your decision"
-              )
-              .font(.system(size: 12.5, weight: .semibold))
-              .foregroundStyle(palette.textPrimary.swiftUIColor)
-              Text("Your local copy stays live until you compare and choose.")
-                .font(.system(size: 11.5))
-                .foregroundStyle(palette.textSecondary.swiftUIColor)
-            }
-            Spacer(minLength: 8)
-            Button("Resolve") {
-              Task { await viewModel.selectTab(.conflicts) }
-            }
-            .buttonStyle(GraphiteButtonStyle(.primary, compact: true))
-          }
-        }
+        .buttonStyle(GraphiteButtonStyle(.secondary, fullWidth: true))
+        .disabled(viewModel.busyAction != nil)
       }
     }
+  }
+
+  private var activeTransfersCount: Int {
+    if let cache = viewModel.cacheSnapshot {
+      let liveCount =
+        (cache.uploadProgress.isActive ? max(1, cache.uploadProgress.activeFileCount) : 0) +
+        (cache.downloadProgress.isActive ? max(1, cache.downloadProgress.activeFileCount) : 0)
+      if liveCount > 0 { return liveCount }
+    }
+    let transfers = viewModel.statusSnapshot?.transfers
+    return (transfers?.activeUploads ?? 0) + (transfers?.activeDownloads ?? 0)
+  }
+
+  private var activeTransfersLabel: String {
+    let count = activeTransfersCount
+    return count == 1 ? "1 active transfer" : "\(count) active transfers"
   }
 
   private var pendingChangesLabel: String {
     let count = viewModel.statusSnapshot?.pendingChangesCount ?? 0
     let capped = viewModel.cacheSnapshot?.pendingItemsMaximumSizeReached ?? false
-    if count == 0 { return "None" }
     if capped { return "\(count)+ \(OutpostDriveVocabulary.pendingChanges)" }
     return count == 1 ? "1 Pending Change" : "\(count) \(OutpostDriveVocabulary.pendingChanges)"
   }
 
-  private func statusBadgeTone(_ state: DriveConnectionState) -> BadgeTone {
-    switch state {
-    case .synced:
-      return .ok
-    case .syncing, .connecting:
-      return .accent
-    case .paused, .offline, .signedOut:
-      return .warn
-    case .conflict, .locked, .appTooOld, .error:
-      return .err
+  private var issuesRowLabel: String {
+    viewModel.trashHoldCount > 0 ? "Needs Decision" : "Sync Conflicts"
+  }
+
+  private var issuesCountLabel: String {
+    let conflicts = viewModel.syncConflictCount
+    let holds = viewModel.trashHoldCount
+    if holds == 0 {
+      return conflicts == 1 ? "1 Sync Conflict" : "\(conflicts) Sync Conflicts"
     }
+    if conflicts == 0 {
+      return holds == 1 ? "1 Trash hold" : "\(holds) Trash holds"
+    }
+    let total = conflicts + holds
+    return total == 1 ? "1 item needs decision" : "\(total) items need decision"
+  }
+
+  private func compactHomePath(_ path: String) -> String {
+    let realHome: String? = {
+      guard let pw = getpwuid(getuid()), let dir = pw.pointee.pw_dir else { return nil }
+      return String(cString: dir)
+    }()
+    for prefix in [realHome, NSHomeDirectory()].compactMap({ $0 }) where !prefix.isEmpty {
+      if path == prefix { return "~" }
+      if path.hasPrefix(prefix + "/") {
+        return "~" + path.dropFirst(prefix.count)
+      }
+    }
+    return path
   }
 }
 

@@ -24,6 +24,19 @@ public struct SystemOutpostDriveCompanionWaker: OutpostDriveCompanionWaking {
 
   public func wakeCompanionApp(url: URL) async -> Result<Void, Error> {
     #if canImport(AppKit)
+    if NSClassFromString("XCTestCase") != nil
+      || ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
+    {
+      return .failure(
+        NSError(
+          domain: NSCocoaErrorDomain,
+          code: NSFileNoSuchFileError,
+          userInfo: [
+            NSLocalizedDescriptionKey: "Companion app wake is suppressed during XCTest runs."
+          ]
+        )
+      )
+    }
     return await withCheckedContinuation { continuation in
       let openConfig = NSWorkspace.OpenConfiguration()
       openConfig.activates = false
