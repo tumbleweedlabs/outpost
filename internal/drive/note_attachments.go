@@ -19,7 +19,7 @@ type NoteAttachment struct {
 // item for insertion. The ordinary Drive content endpoints validate live bytes.
 func (s *Service) ResolveNoteAttachment(ctx context.Context, workspaceID, noteID, itemID, target, syntax string) (NoteAttachment, error) {
 	s.TouchWorkspace(workspaceID)
-	unlock := s.lockWorkspace(workspaceID)
+	unlock := s.rLockWorkspace(workspaceID)
 	defer unlock()
 	if err := s.workspaceStatus(workspaceID); err != nil {
 		return NoteAttachment{}, err

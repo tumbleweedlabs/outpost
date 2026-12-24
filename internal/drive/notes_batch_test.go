@@ -1,11 +1,16 @@
 package drive_test
 
 import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"io"
 	"net/http"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/tumbleweedlabs/outpost/internal/drive"
@@ -205,5 +210,151 @@ func TestNotesBatchByteBudgetAlwaysReturnsFirstNoteWhole(t *testing.T) {
 				t.Fatalf("%s: %s returned %d bytes, want all %d", tc.name, item.Name, len(item.Content), len(want))
 			}
 		}
+	}
+}
+
+func TestNotesConcurrentListPreviewAndBatchHTTP(t *testing.T) {
+	t.Parallel()
+	f := newSingleUserDriveFixture(t)
+	defaultNoteFolder(t, f.TI, f.AliceCookie)
+
+	const noteCount = 12
+	noteIDs := make([]string, 0, noteCount)
+	for i := range noteCount {
+		doc := createNoteHTTP(t, f, map[string]any{
+			"name":    fmt.Sprintf("Parallel-%02d.md", i),
+			"content": fmt.Sprintf("---\ntags: [batch]\n---\n# Parallel %02d\n\nBody %02d.\n", i, i),
+		}, nil)
+		noteIDs = append(noteIDs, doc.ID)
+	}
+	unknown, err := id.New(id.PrefixItem)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reqIDs := append(slices.Clone(noteIDs), unknown, "not-an-item-id")
+
+	// Fire parallel ListNotes?preview=true, POST /api/v1/notes/batch, and GET /api/v1/notes/{id}
+	// requests concurrently under -race. Avoid calling testing.TB.Fatalf off the test goroutine.
+	ctx := t.Context()
+	sameOrigin := apiclient.SameOriginHeaders(f.TI)
+	doRequest := func(method, reqPath string, payload any, headers map[string]string) (int, []byte, error) {
+		var body io.Reader
+		if payload != nil {
+			b, err := json.Marshal(payload)
+			if err != nil {
+				return 0, nil, err
+			}
+			body = bytes.NewReader(b)
+		}
+		req, err := http.NewRequestWithContext(ctx, method, f.TI.URL+reqPath, body)
+		if err != nil {
+			return 0, nil, err
+		}
+		if payload != nil {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		req.AddCookie(f.AliceCookie)
+		for k, v := range headers {
+			req.Header.Set(k, v)
+		}
+		resp, err := f.TI.Client.Do(req)
+		if err != nil {
+			return 0, nil, err
+		}
+		raw, readErr := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		return resp.StatusCode, raw, readErr
+	}
+
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	errs := make(chan error, 16)
+
+	for i := range 6 {
+		wg.Add(1)
+		go func(worker int) {
+			defer wg.Done()
+			<-start
+			status, raw, err := doRequest(http.MethodGet, notesBasePath+"?preview=true&limit=50", nil, nil)
+			if err != nil {
+				errs <- fmt.Errorf("list worker %d: %w", worker, err)
+				return
+			}
+			if status != http.StatusOK {
+				errs <- fmt.Errorf("list worker %d: status %d: %s", worker, status, raw)
+				return
+			}
+			var list drive.NoteList
+			if err := json.Unmarshal(raw, &list); err != nil {
+				errs <- fmt.Errorf("list worker %d decode: %w", worker, err)
+				return
+			}
+			if len(list.Items) != noteCount {
+				errs <- fmt.Errorf("list worker %d: got %d notes, want %d", worker, len(list.Items), noteCount)
+			}
+		}(i)
+	}
+
+	for i := range 6 {
+		wg.Add(1)
+		go func(worker int) {
+			defer wg.Done()
+			<-start
+			status, raw, err := doRequest(http.MethodPost, notesBatchPath, map[string]any{"item_ids": reqIDs}, sameOrigin)
+			if err != nil {
+				errs <- fmt.Errorf("batch worker %d: %w", worker, err)
+				return
+			}
+			if status != http.StatusOK {
+				errs <- fmt.Errorf("batch worker %d: status %d: %s", worker, status, raw)
+				return
+			}
+			var batch drive.NoteBatch
+			if err := json.Unmarshal(raw, &batch); err != nil {
+				errs <- fmt.Errorf("batch worker %d decode: %w", worker, err)
+				return
+			}
+			if !slices.Equal(batchItemIDs(batch), noteIDs) {
+				errs <- fmt.Errorf("batch worker %d: items %v, want %v", worker, batchItemIDs(batch), noteIDs)
+				return
+			}
+			if !slices.Equal(batch.MissingIDs, []string{unknown, "not-an-item-id"}) {
+				errs <- fmt.Errorf("batch worker %d: missing %v", worker, batch.MissingIDs)
+			}
+		}(i)
+	}
+
+	for i := range 4 {
+		wg.Add(1)
+		go func(worker int) {
+			defer wg.Done()
+			<-start
+			targetID := noteIDs[worker%len(noteIDs)]
+			status, raw, err := doRequest(http.MethodGet, notesBasePath+"/"+targetID, nil, nil)
+			if err != nil {
+				errs <- fmt.Errorf("get worker %d: %w", worker, err)
+				return
+			}
+			if status != http.StatusOK {
+				errs <- fmt.Errorf("get worker %d: status %d: %s", worker, status, raw)
+				return
+			}
+			var doc drive.NoteDocument
+			if err := json.Unmarshal(raw, &doc); err != nil {
+				errs <- fmt.Errorf("get worker %d decode: %w", worker, err)
+				return
+			}
+			if doc.ID != targetID || doc.Content == "" {
+				errs <- fmt.Errorf("get worker %d: unexpected doc %+v", worker, doc)
+			}
+		}(i)
+	}
+
+	close(start)
+	wg.Wait()
+	close(errs)
+
+	for err := range errs {
+		t.Fatal(err)
 	}
 }

@@ -112,6 +112,9 @@ type Service struct {
 	newWatcher          func() (*fsnotify.Watcher, error)
 	hashFile            func(context.Context, *os.Root, foundItem) (string, error)
 	onWatchStatus       func(string, WatchStatus)
+	// Test-only hooks for verifying workspace lock concurrency and exclusion.
+	onWorkspaceLock     atomic.Pointer[func(string)]
+	onWorkspaceRLock    atomic.Pointer[func(string) func()]
 	hasActiveSession    func(string) bool
 	lastActivity        sync.Map // Workspace ID -> time.Time
 	onItemsInvalidated  func(ctx context.Context, q *sqlcgen.Queries, workspaceID string, itemIDs []string, reason string) ([]wsync.Change, error)

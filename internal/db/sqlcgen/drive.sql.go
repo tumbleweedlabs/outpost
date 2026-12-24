@@ -647,6 +647,62 @@ func (q *Queries) ListSharedReferenceCandidates(ctx context.Context, arg ListSha
 	return items, nil
 }
 
+const listVisibleDriveItemsByIDs = `-- name: ListVisibleDriveItemsByIDs :many
+SELECT id, workspace_id, rel_path, parent_id, name, kind, size_bytes, modified_ns, classification, scan_generation, self_write, sort_key, local_identity, local_version, content_hash, missing_since, content_sha256, last_modified_device_name, last_modified_source FROM drive_items
+WHERE workspace_id = ?1
+  AND id IN (SELECT value FROM json_each(CAST(?2 AS TEXT)))
+  AND classification = 'visible'
+  AND missing_since = 0
+`
+
+type ListVisibleDriveItemsByIDsParams struct {
+	WorkspaceID string `json:"workspace_id"`
+	IdsJson     string `json:"ids_json"`
+}
+
+func (q *Queries) ListVisibleDriveItemsByIDs(ctx context.Context, arg ListVisibleDriveItemsByIDsParams) ([]DriveItem, error) {
+	rows, err := q.db.QueryContext(ctx, listVisibleDriveItemsByIDs, arg.WorkspaceID, arg.IdsJson)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []DriveItem{}
+	for rows.Next() {
+		var i DriveItem
+		if err := rows.Scan(
+			&i.ID,
+			&i.WorkspaceID,
+			&i.RelPath,
+			&i.ParentID,
+			&i.Name,
+			&i.Kind,
+			&i.SizeBytes,
+			&i.ModifiedNs,
+			&i.Classification,
+			&i.ScanGeneration,
+			&i.SelfWrite,
+			&i.SortKey,
+			&i.LocalIdentity,
+			&i.LocalVersion,
+			&i.ContentHash,
+			&i.MissingSince,
+			&i.ContentSha256,
+			&i.LastModifiedDeviceName,
+			&i.LastModifiedSource,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const markDriveItemMissing = `-- name: MarkDriveItemMissing :exec
 UPDATE drive_items SET missing_since = ? WHERE workspace_id = ? AND id = ?
 `
