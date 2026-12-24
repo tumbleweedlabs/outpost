@@ -277,15 +277,11 @@ func (c *APNsClient) Send(ctx context.Context, msg UpstreamMessage) error {
 		priority = "10"
 		expiration = strconv.FormatInt(expUnix, 10)
 		collapseID = msg.CollapseID
-		var contentAvailable int
-		if msg.EventType == wire.EventTypeMail {
-			contentAvailable = 1
-		}
 		payload = apnsNotifyPayload{
 			APS: apnsNotifyAPS{
 				Alert:            alert,
 				MutableContent:   1,
-				ContentAvailable: contentAvailable,
+				ContentAvailable: 1,
 				Sound:            "default",
 				Badge:            msg.Badge,
 			},
