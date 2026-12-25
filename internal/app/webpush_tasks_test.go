@@ -650,11 +650,16 @@ func TestTasksRemindersWindowedEndpointHTTP(t *testing.T) {
 	resp, body := doJSONReq(t, f.ti, http.MethodPost, tasksAPIPath+"/"+doneTask.ID+"/complete", nil, f.aliceCookie, sameOriginHeaders(f.ti))
 	assertAccountStatus(t, resp, body, http.StatusOK, "")
 
-	// Validation: window > 1 hour or bad timezone returns 422.
+	// Validation: window > 48 hours or bad timezone returns 422; 25-hour lookahead succeeds.
 	resp, body = doJSONReq(t, f.ti, http.MethodGet,
-		tasksAPIPath+"/reminders?from=2027-06-10T12:00:00Z&through=2027-06-10T14:00:00Z&timezone=America/New_York",
+		tasksAPIPath+"/reminders?from=2027-06-10T12:00:00Z&through=2027-06-12T13:00:00Z&timezone=America/New_York",
 		nil, f.aliceCookie, nil)
 	assertAccountStatus(t, resp, body, http.StatusUnprocessableEntity, "validation_failed")
+
+	resp, body = doJSONReq(t, f.ti, http.MethodGet,
+		tasksAPIPath+"/reminders?from=2027-06-09T14:00:00Z&through=2027-06-10T15:00:00Z&timezone=America/New_York",
+		nil, f.aliceCookie, nil)
+	assertAccountStatus(t, resp, body, http.StatusOK, "")
 
 	resp, body = doJSONReq(t, f.ti, http.MethodGet,
 		tasksAPIPath+"/reminders?from=2027-06-10T13:30:00Z&through=2027-06-10T14:15:00Z&timezone=Not/AZone",

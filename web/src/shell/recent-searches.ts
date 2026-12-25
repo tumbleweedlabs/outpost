@@ -1,4 +1,8 @@
 import { useSyncExternalStore } from 'react';
+import {
+  isPersistentBrowserStorageAllowed,
+  registerLocalStorageClearHook,
+} from '../cache/use-cache-hydration';
 import { isSearchPillar, type SearchPillar } from './search-entries';
 
 export const MAX_RECENT_SEARCHES = 6;
@@ -70,13 +74,23 @@ export function removeRecentSearchEntry(
 
 const listeners = new Map<string, Set<() => void>>();
 const cache = new Map<string, { raw: string | null; entries: RecentSearchEntry[] }>();
+const memoryEntries = new Map<string, RecentSearchEntry[]>();
 const EMPTY: RecentSearchEntry[] = [];
 
 function notify(userID: string) {
   listeners.get(userID)?.forEach((listener) => listener());
 }
 
+registerLocalStorageClearHook((userID) => {
+  cache.delete(recentSearchesStorageKey(userID));
+  memoryEntries.delete(userID);
+  notify(userID);
+});
+
 export function readRecentSearches(userID: string): RecentSearchEntry[] {
+  if (!isPersistentBrowserStorageAllowed(userID)) {
+    return memoryEntries.get(userID) ?? EMPTY;
+  }
   if (typeof localStorage === 'undefined') return EMPTY;
   const key = recentSearchesStorageKey(userID);
   let raw: string | null = null;
@@ -100,6 +114,12 @@ export function readRecentSearches(userID: string): RecentSearchEntry[] {
 }
 
 function writeRecentSearches(userID: string, entries: RecentSearchEntry[]) {
+  if (!isPersistentBrowserStorageAllowed(userID)) {
+    if (entries.length) memoryEntries.set(userID, entries);
+    else memoryEntries.delete(userID);
+    notify(userID);
+    return;
+  }
   if (typeof localStorage === 'undefined') return;
   const key = recentSearchesStorageKey(userID);
   const raw = entries.length ? JSON.stringify(entries) : null;

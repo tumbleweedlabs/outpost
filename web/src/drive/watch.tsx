@@ -9,7 +9,7 @@ function useDriveWatch(userID: string) {
   const status = useQuery({
     queryKey,
     queryFn: async ({ signal }) => requireData(await apiClient.GET('/api/v1/drive/watch', { signal })),
-    refetchInterval: (query) => query.state.data?.state === 'checking' ? 1_000 : 15_000,
+    refetchInterval: (query) => query.state.data?.state === 'checking' ? 1_000 : false,
   });
   const rescan = useMutation({
     mutationFn: async () => requireData(await apiClient.POST('/api/v1/drive/rescan')),

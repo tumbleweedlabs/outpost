@@ -106,6 +106,7 @@ export const defaultFetchSyncChanges: FetchSyncChangesFn = async ({ since, limit
     : (since.toString(10) as unknown as number);
   const { data, error, response } = await apiClient.GET('/api/v1/sync/changes', {
     signal,
+    headers: { 'X-Outpost-Activity': 'background' },
     params: { query: { since: sinceParam, limit } },
   });
 
@@ -458,6 +459,7 @@ function buildDeleteSpec(userID: string, change: SyncChangeItem): DeleteSpec | n
           ['contacts', userID, 'books'],
           ['contacts', userID, 'groups'],
           ['contacts', userID, 'group-members'],
+          ['contacts', userID, 'memberships'],
         ],
       };
     }
@@ -551,7 +553,14 @@ function buildUpsertTargets(
         return { app: 'calendar', prefixes: [['calendar', userID, 'sync-connections']] };
       }
       if (rt === 'preferences') {
-        return { app: 'shared', prefixes: [['settings', 'preferences', userID]] };
+        return {
+          app: 'shared',
+          prefixes: [
+            ['settings', 'preferences', userID],
+            ['calendar', userID, 'reminders'],
+            ['tasks', userID, 'reminders'],
+          ],
+        };
       }
       return { app: 'calendar', prefixes: [['calendar', userID]] };
 
@@ -689,6 +698,7 @@ function buildUpsertTargets(
             ['contacts', userID, 'books'],
             ['contacts', userID, 'groups'],
             ['contacts', userID, 'group-members'],
+            ['contacts', userID, 'memberships'],
             ['contacts', userID, 'search'],
           ],
           staleDetailPrefixes: id ? [['contacts', userID, 'card', id]] : undefined,
@@ -711,6 +721,7 @@ function buildUpsertTargets(
           prefixes: [
             ['contacts', userID, 'groups'],
             ['contacts', userID, 'group-members'],
+            ['contacts', userID, 'memberships'],
             ['contacts', userID, 'list'],
           ],
         };
@@ -792,10 +803,26 @@ function buildUpsertTargets(
       return { app: 'mail', prefixes: [['mail', userID]] };
 
     case 'notifications':
-      return { app: 'shared', prefixes: [['notifications', 'dismissals', userID]] };
+      return {
+        app: 'shared',
+        prefixes: [
+          ['notifications', 'dismissals', userID],
+          ['calendar', userID, 'reminders'],
+          ['tasks', userID, 'reminders'],
+        ],
+      };
 
     case 'settings':
-      if (rt === 'preferences') return { app: 'shared', prefixes: [['settings', 'preferences', userID]] };
+      if (rt === 'preferences') {
+        return {
+          app: 'shared',
+          prefixes: [
+            ['settings', 'preferences', userID],
+            ['calendar', userID, 'reminders'],
+            ['tasks', userID, 'reminders'],
+          ],
+        };
+      }
       if (rt === 'push_device') {
         return {
           app: 'shared',
@@ -805,7 +832,7 @@ function buildUpsertTargets(
       return { app: 'shared', prefixes: [], settingsUserScoped: true };
 
     case 'shares':
-      return { app: 'shared', prefixes: parentID ? [['shares', userID, parentID]] : [['shares', userID]] };
+      return { app: 'shared', prefixes: [['shares', userID]] };
 
     default:
       return { prefixes: [[pillar, userID]] };
@@ -1058,6 +1085,10 @@ export async function applySurgicalChangesBatch(
         if (canWriteStore) {
           recordKeySet.add(`${spec.app}:${spec.entityType}:${id}`);
           void store!.deleteRecord(spec.app, spec.entityType, id, expectedGen);
+          if (spec.app === 'mail' && spec.entityType === 'mail_message' && change.parent_id) {
+            recordKeySet.add(`mail:mail_conversation:${change.parent_id}`);
+            void store!.deleteRecord('mail', 'mail_conversation', change.parent_id, expectedGen);
+          }
           for (const etagPath of spec.etagPaths) {
             void store!.deleteETag(etagPath, expectedGen);
           }
@@ -1131,6 +1162,16 @@ export async function applySurgicalChangesBatch(
 
     // Clear stale detail snapshots & detail ETags in IndexedDB so cold hydration never paints pre-edit detail.
     if (canWriteStore) {
+      if (pillar === 'mail' && rt === 'mail_message') {
+        if (id) {
+          recordKeySet.add(`mail:mail_message:${id}`);
+          void store!.deleteRecord('mail', 'mail_message', id, expectedGen);
+        }
+        if (change.parent_id) {
+          recordKeySet.add(`mail:mail_conversation:${change.parent_id}`);
+          void store!.deleteRecord('mail', 'mail_conversation', change.parent_id, expectedGen);
+        }
+      }
       for (const etagPath of targets.staleEtagPaths ?? []) {
         void store!.deleteETag(etagPath, expectedGen);
       }
@@ -1673,6 +1714,8 @@ export function dispatchLivePillarEvent(
         }
         if (rt === 'preferences') {
           ctx.queuePreferencesRefresh();
+          invalidateScoped(['calendar', userID, 'reminders']);
+          invalidateScoped(['tasks', userID, 'reminders']);
           break;
         }
       }
@@ -1692,6 +1735,7 @@ export function dispatchLivePillarEvent(
           invalidateScoped(['contacts', userID, 'books']);
           invalidateScoped(['contacts', userID, 'groups']);
           invalidateScoped(['contacts', userID, 'group-members']);
+          invalidateScoped(['contacts', userID, 'memberships']);
           invalidateScoped(['contacts', userID, 'search']);
           invalidateMailVIPQueriesOnContactChange(queryClient, userID, rt);
           ctx.queueBirthdayRefresh();
@@ -1710,6 +1754,7 @@ export function dispatchLivePillarEvent(
         if (rt === 'contact_group') {
           invalidateScoped(['contacts', userID, 'groups']);
           invalidateScoped(['contacts', userID, 'group-members']);
+          invalidateScoped(['contacts', userID, 'memberships']);
           invalidateScoped(['contacts', userID, 'list']);
           break;
         }
@@ -1732,6 +1777,8 @@ export function dispatchLivePillarEvent(
 
     case 'notifications':
       invalidateScoped(notificationDismissalsQueryKey(userID));
+      invalidateScoped(['calendar', userID, 'reminders']);
+      invalidateScoped(['tasks', userID, 'reminders']);
       break;
 
     case 'drive':
@@ -1794,6 +1841,7 @@ export function dispatchLivePillarEvent(
 
     case 'notes':
       if (eventName === 'item.changed' && rt === 'scratchpad') {
+        invalidateScoped(['notes', userID, 'scratchpad']);
         ctx.notifyNoteRefresh({ itemID: 'scratchpad', reconnect: false });
         break;
       }
@@ -1854,6 +1902,8 @@ export function dispatchLivePillarEvent(
     case 'settings':
       if (eventName === 'item.changed' && rt === 'preferences') {
         ctx.queuePreferencesRefresh();
+        invalidateScoped(['calendar', userID, 'reminders']);
+        invalidateScoped(['tasks', userID, 'reminders']);
         break;
       }
       if (eventName === 'item.changed' && rt === 'push_device') {
@@ -1865,7 +1915,7 @@ export function dispatchLivePillarEvent(
       break;
 
     case 'shares':
-      invalidateScoped(parentID ? ['shares', userID, parentID] : ['shares', userID]);
+      invalidateScoped(['shares', userID]);
       break;
 
     default:

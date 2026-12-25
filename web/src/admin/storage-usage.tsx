@@ -1,6 +1,6 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
-import { useId, useState } from 'react';
+import { useEffect, useId, useState, useSyncExternalStore } from 'react';
 import { ActionError, submit, SubmitButton, useAction, value } from '../account/controls';
 import { useStepUp } from '../account/step-up';
 import { apiClient } from '../api/client';
@@ -8,11 +8,25 @@ import { requireData } from '../api/result';
 import type { components } from '../api/schema';
 import { Dialog } from '../components/ui/dialog';
 import { formatSize } from '../drive/views';
+import { useWorkspaceEventDispatcher } from '../realtime/use-workspace-events';
 import { UsageCategories, UsageMeter } from '../settings/storage';
 import '../settings/settings.css';
+import { subscribeAdminOperationalEvents } from './events';
 import { EditButton, EditSettingDialog, SettingRow, SettingRows } from './setting-rows';
 import { SizeField, thresholdText } from './size-field';
-import { useInstanceUsage, warningCounts } from './storage-queries';
+import { adminUserUsageKey, useInstanceUsage, warningCounts } from './storage-queries';
+
+const noopSubscribe = () => () => {};
+const defaultLeader = () => true;
+
+function useIsAdminStreamLeader(): boolean {
+  const dispatcher = useWorkspaceEventDispatcher();
+  return useSyncExternalStore(
+    dispatcher ? dispatcher.subscribeRole : noopSubscribe,
+    dispatcher ? dispatcher.isLeader : defaultLeader,
+    dispatcher ? dispatcher.isLeader : defaultLeader,
+  );
+}
 
 const defaultURL = '/api/v1/admin/settings/storage/threshold' as const;
 const userURL = '/api/v1/admin/users/{id}/storage/usage' as const;
@@ -21,7 +35,7 @@ type UserUsage = components['schemas']['AdminStorageUsage'];
 
 export function AdminStorageUsage({ userID }: { userID: string }) {
   const queryClient = useQueryClient();
-  const instance = useInstanceUsage(userID);
+  const instance = useInstanceUsage(userID, true, { liveCategories: true });
   const stepUp = useStepUp();
   const [editing, setEditing] = useState(false);
   const key = ['admin', 'storage-threshold', userID];
@@ -29,6 +43,12 @@ export function AdminStorageUsage({ userID }: { userID: string }) {
     queryKey: key,
     queryFn: async ({ signal }) => requireData(await apiClient.GET(defaultURL, { signal })),
   });
+
+  const isLeader = useIsAdminStreamLeader();
+  useEffect(
+    () => subscribeAdminOperationalEvents(queryClient, userID, { isLeader }),
+    [isLeader, queryClient, userID],
+  );
 
   return (
     <SettingRows title="Usage" testID="admin-storage-usage">
@@ -72,12 +92,18 @@ export function UserStorageUsageDialog({ adminID, userID, label, close }: {
   const path = { id: userID };
   const heading = useId();
   const queryClient = useQueryClient();
-  const queryKey = ['admin', 'storage-usage', 'user', adminID, userID];
+  const queryKey = adminUserUsageKey(adminID, userID);
   const query = useQuery({
     queryKey,
     queryFn: async ({ signal }) => requireData(await apiClient.GET(userURL, { signal, params: { path } })),
-    refetchInterval: 5_000,
+    refetchOnMount: 'always',
   });
+
+  const isLeader = useIsAdminStreamLeader();
+  useEffect(
+    () => subscribeAdminOperationalEvents(queryClient, adminID, { isLeader }),
+    [adminID, isLeader, queryClient],
+  );
 
   return (
     <Dialog variant="account" title={'Space used by ' + label} testID="user-storage-usage-dialog" close={close}>

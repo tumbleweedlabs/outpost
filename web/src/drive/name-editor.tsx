@@ -8,9 +8,10 @@ import { APIError } from '../api/result';
  * changed name or cancels an unchanged one. A failed save keeps the editor
  * open with the error under it.
  */
-export function DriveNameEditor({ name = '', initialValue, kind, label, save, cancel }: {
+export function DriveNameEditor({ name = '', initialValue, initialError = '', kind, label, save, cancel }: {
   name?: string;
   initialValue?: string;
+  initialError?: string;
   kind: 'file' | 'folder';
   label: string;
   save: (name: string) => Promise<void>;
@@ -20,7 +21,7 @@ export function DriveNameEditor({ name = '', initialValue, kind, label, save, ca
   const input = useRef<HTMLInputElement>(null);
   const pending = useRef(false);
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState('');
+  const [error, setError] = useState(initialError);
   const [hidden, setHidden] = useState(startValue.startsWith('.'));
   const errorID = useId();
 

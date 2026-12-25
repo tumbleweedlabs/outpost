@@ -115,6 +115,27 @@ function bundleModules(): Plugin {
         };
       }
 
+      // Vite's manifest plugin prunes pure-CSS wrapper chunks and hoists their
+      // emitted CSS files onto importing chunks; mirror that attribution here so
+      // check-bundle.mjs audits every hoisted CSS source module accurately.
+      for (const chunk of Object.values(chunks)) {
+        const hoistedModuleIds = new Set(chunk.moduleIds);
+        const hoistedCss = new Set(chunk.css);
+        for (const imp of chunk.imports) {
+          const imported = chunks[imp];
+          if (
+            imported
+            && imported.moduleIds.length > 0
+            && imported.moduleIds.every((id) => id.endsWith('.css'))
+          ) {
+            for (const id of imported.moduleIds) hoistedModuleIds.add(id);
+            for (const cssFile of imported.css) hoistedCss.add(cssFile);
+          }
+        }
+        chunk.moduleIds = [...hoistedModuleIds].sort();
+        chunk.css = [...hoistedCss].sort();
+      }
+
       const modules: Record<string, { importedIds: string[] }> = {};
       for (const rawId of [...this.getModuleIds()].sort()) {
         const rel = normalizeModuleId(rawId, webRoot);

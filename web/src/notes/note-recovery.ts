@@ -1,5 +1,9 @@
 import { newIdempotencyKey } from '../api/idempotency';
-import { registerExternalHandleCloser } from '../cache/active-store';
+import {
+  isPersistentBrowserStorageAllowed,
+  registerExternalHandleCloser,
+  registerMemoryDraftClearHook,
+} from '../cache/active-store';
 import type { createNoteRequest, NoteDocument } from './api';
 
 export type RecoveryAction = 'copy' | 'recreate';
@@ -17,7 +21,24 @@ export type NoteDraft = {
 };
 
 type StoredDraft = NoteDraft & { expiresAt: number };
-type DraftAccess = { key: string[]; userID: string; generation: number };
+type DraftAccess = { key: string[]; userID: string; generation: number; itemID?: string; inMemory?: boolean };
+
+const memoryDrafts = new Map<string, StoredDraft>();
+const memoryGenerationByUser = new Map<string, number>();
+
+function memoryDraftKey(userID: string, itemID: string): string {
+  return `${userID}\0${itemID}`;
+}
+
+function clearMemoryDraftsForUser(userID: string): void {
+  memoryGenerationByUser.set(userID, (memoryGenerationByUser.get(userID) ?? 0) + 1);
+  const prefix = `${userID}\0`;
+  for (const key of [...memoryDrafts.keys()]) {
+    if (key.startsWith(prefix)) memoryDrafts.delete(key);
+  }
+}
+
+registerMemoryDraftClearHook(clearMemoryDraftsForUser);
 
 const lifetime = 24 * 60 * 60 * 1000;
 const storeName = 'drafts';
@@ -154,20 +175,34 @@ function generationKey(userID: string) {
 }
 
 export async function noteDraftAccess(userID: string, itemID: string): Promise<DraftAccess> {
+  if (!isPersistentBrowserStorageAllowed(userID)) {
+    return {
+      key: ['draft', userID, 'memory', itemID],
+      userID,
+      itemID,
+      generation: memoryGenerationByUser.get(userID) ?? 0,
+      inMemory: true,
+    };
+  }
   const [tab, db] = await Promise.all([ensureTabClaimed(), openDrafts()]);
   return new Promise((resolve, reject) => {
     const request = db.transaction(storeName).objectStore(storeName).get(generationKey(userID));
     request.onsuccess = () => {
-      resolve({ key: ['draft', userID, tab, itemID], userID, generation: request.result ?? 0 });
+      resolve({ key: ['draft', userID, tab, itemID], userID, itemID, generation: request.result ?? 0 });
     };
     request.onerror = () => reject(request.error);
   });
 }
 
-export async function readNoteDraft({ key }: DraftAccess): Promise<NoteDraft | undefined> {
+export async function readNoteDraft(access: DraftAccess): Promise<NoteDraft | undefined> {
+  if (access.inMemory || !isPersistentBrowserStorageAllowed(access.userID)) {
+    const itemID = access.itemID ?? access.key[3] ?? '';
+    const draft = memoryDrafts.get(memoryDraftKey(access.userID, itemID));
+    return draft && draft.expiresAt > Date.now() ? draft : undefined;
+  }
   const db = await openDrafts();
   return new Promise((resolve, reject) => {
-    const request = db.transaction(storeName).objectStore(storeName).get(key);
+    const request = db.transaction(storeName).objectStore(storeName).get(access.key);
     request.onsuccess = () => {
       const draft = request.result as StoredDraft | undefined;
       resolve(draft && draft.expiresAt > Date.now() ? draft : undefined);
@@ -177,6 +212,16 @@ export async function readNoteDraft({ key }: DraftAccess): Promise<NoteDraft | u
 }
 
 export async function writeNoteDraft(access: DraftAccess, draft?: NoteDraft) {
+  if (access.inMemory || !isPersistentBrowserStorageAllowed(access.userID)) {
+    const itemID = access.itemID ?? access.key[3] ?? '';
+    const memKey = memoryDraftKey(access.userID, itemID);
+    if (draft) {
+      memoryDrafts.set(memKey, { ...draft, expiresAt: Date.now() + lifetime });
+    } else {
+      memoryDrafts.delete(memKey);
+    }
+    return;
+  }
   // Re-claim the tab lock lazily if it was released during `freeze` / `pagehide`
   // so a duplicated tab can never overwrite this editor's draft key.
   const [tab, db] = await Promise.all([ensureTabClaimed(), openDrafts()]);
@@ -204,6 +249,7 @@ export async function writeNoteDraft(access: DraftAccess, draft?: NoteDraft) {
 }
 
 export async function clearNoteDrafts(userID: string) {
+  clearMemoryDraftsForUser(userID);
   if (typeof indexedDB === 'undefined' || !indexedDB) return;
   const db = await openDrafts();
   return new Promise<void>((resolve, reject) => {

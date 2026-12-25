@@ -23340,7 +23340,7 @@ export interface operations {
                 limit?: number;
                 /** @description Exclusive beginning of the reminder window. */
                 from: string;
-                /** @description Inclusive end, up to one hour after from. */
+                /** @description Inclusive end, up to 48 hours after from. */
                 through: string;
                 /** @description IANA time zone used for all-day and floating Calendar events. */
                 timezone?: string;
@@ -55896,7 +55896,7 @@ export interface operations {
             query: {
                 /** @description Exclusive beginning of the reminder window. */
                 from: string;
-                /** @description Inclusive end, up to one hour after from. */
+                /** @description Inclusive end, up to 48 hours after from. */
                 through: string;
                 /** @description Optional browser IANA timezone fallback when calendar_timezone is unset. */
                 timezone?: string;

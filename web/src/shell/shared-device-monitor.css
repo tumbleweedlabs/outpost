@@ -1,0 +1,152 @@
+@reference "../styles.css";
+
+@layer components.shell {
+  dialog.shared-device-warning {
+    margin: auto;
+    padding: 1rem 1.125rem;
+    inline-size: min(25rem, calc(100vw - 2rem));
+    max-inline-size: calc(100vw - 2rem);
+    background: var(--bg-elevated);
+    color: var(--text-primary);
+    border: 1px solid var(--overlay-border);
+    border-radius: var(--overlay-radius, 0.75rem);
+    box-shadow: var(--overlay-shadow);
+    overscroll-behavior: contain;
+  }
+
+  dialog.shared-device-warning[open] {
+    display: grid;
+    gap: 0.75rem;
+  }
+
+  dialog.shared-device-warning::backdrop {
+    overflow: hidden;
+    overscroll-behavior: contain;
+    background: color-mix(in oklab, var(--bg-chrome) 52%, transparent);
+    backdrop-filter: blur(2px);
+  }
+
+  .shared-device-warning-header {
+    display: flex;
+    align-items: flex-start;
+    gap: 0.625rem;
+  }
+
+  .shared-device-warning-icon {
+    flex: none;
+    display: grid;
+    place-items: center;
+    inline-size: 1.75rem;
+    block-size: 1.75rem;
+    border-radius: 0.5rem;
+    background: color-mix(in oklab, var(--status-warn) 14%, var(--bg-subtle));
+    color: var(--status-warn);
+  }
+
+  .shared-device-warning-copy {
+    display: grid;
+    gap: 0.25rem;
+    min-inline-size: 0;
+  }
+
+  .shared-device-warning-title {
+    margin: 0;
+    font-size: 0.9375rem;
+    font-weight: 600;
+    line-height: 1.3;
+    color: var(--text-primary);
+  }
+
+  .shared-device-warning-body {
+    margin: 0;
+    font-size: 0.8125rem;
+    line-height: 1.45;
+    color: var(--text-secondary);
+  }
+
+  .shared-device-warning-timer-line {
+    margin: 0;
+    font-size: 0.8125rem;
+    color: var(--text-secondary);
+  }
+
+  .shared-device-warning-countdown {
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+    color: var(--text-primary);
+  }
+
+  .shared-device-warning-error {
+    margin: 0;
+    font-size: 0.8125rem;
+    color: var(--status-err);
+  }
+
+  .shared-device-warning-actions {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    gap: 0.5rem;
+  }
+
+  /* Three distinct Surface styles on desktop & tablet */
+  :root[data-surface="inset"] dialog.shared-device-warning {
+    border-radius: 0.75rem;
+    background: var(--bg-elevated);
+    border-color: var(--border-hairline);
+    box-shadow: var(--shadow-overlay);
+  }
+
+  :root[data-surface="hybrid"] dialog.shared-device-warning {
+    border-radius: 0.5rem;
+    background: var(--bg-canvas);
+    border-color: var(--border-hairline);
+    box-shadow: var(--shadow-overlay);
+  }
+
+  :root[data-surface="flat"] dialog.shared-device-warning {
+    border-radius: 0.25rem;
+    background: var(--bg-canvas);
+    border-color: var(--border-strong);
+    box-shadow: var(--shadow-sheet);
+  }
+
+  :root[data-surface="flat"] .shared-device-warning-icon {
+    border-radius: 0.25rem;
+  }
+
+  /* Phone look (#1002): edge-to-edge bottom sheet with 44px touch targets, no card shadow/radius */
+  :root[data-surface="phone"] dialog.shared-device-warning {
+    margin: auto 0 0 0;
+    inline-size: 100%;
+    max-inline-size: 100%;
+    border-radius: 0;
+    border-inline: 0;
+    border-block-end: 0;
+    border-block-start: 1px solid var(--border-hairline);
+    background: var(--bg-canvas);
+    box-shadow: none;
+    padding-block: 0.875rem max(0.875rem, env(safe-area-inset-bottom));
+    padding-inline: var(--phone-gutter);
+  }
+
+  :root[data-surface="phone"] .shared-device-warning-actions {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  :root[data-surface="phone"] .shared-device-warning-actions > button {
+    inline-size: 100%;
+    min-block-size: var(--phone-row-min-height);
+  }
+
+  @media (forced-colors: active) {
+    dialog.shared-device-warning {
+      border: 1px solid CanvasText;
+    }
+    :root[data-surface="phone"] dialog.shared-device-warning {
+      border-inline: 0;
+      border-block-end: 0;
+    }
+  }
+}

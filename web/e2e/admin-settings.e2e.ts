@@ -22,9 +22,9 @@ test.describe('Admin settings at desktop size', () => {
     const address = page.getByTestId('public-url-row');
     await expect(address).toContainText('Managed by config');
     await expect(address.getByRole('button')).toHaveCount(0);
-    // The whole page stays compact (includes the Mobile push enrollment section and verbatim privacy disclosure).
+    // The whole page stays compact (includes the Mobile push enrollment section, privacy disclosure, and browser cache / shared device controls).
     const box = await general.boundingBox();
-    expect(box!.y + box!.height).toBeLessThanOrEqual(2260);
+    expect(box!.y + box!.height).toBeLessThanOrEqual(2460);
 
     await general.getByRole('button', { name: 'Edit name' }).click();
     const nameDialog = page.getByTestId('instance-name-dialog');
@@ -70,6 +70,26 @@ test.describe('Admin settings at desktop size', () => {
     await dkimSwitch.click();
     await expect(page.getByText('DKIM sender checks are on')).toBeVisible();
     await expect.poll(() => setting(context, origin, 'mail.dkim_dns_verification')).toBe(true);
+
+    // Local browser cache switch and Shared device idle timeout dialog save cleanly too.
+    const browserCacheSwitch = general.getByTestId('browser-cache-switch');
+    await expect(browserCacheSwitch).toBeChecked();
+    await browserCacheSwitch.click();
+    await expect(page.getByText('Browser caching is off for this Instance')).toBeVisible();
+    await expect.poll(() => setting(context, origin, 'browser_cache.enabled')).toBe(false);
+    await browserCacheSwitch.click();
+    await expect(page.getByText('Browser caching is on for this Instance')).toBeVisible();
+    await expect.poll(() => setting(context, origin, 'browser_cache.enabled')).toBe(true);
+
+    const idleRow = page.getByTestId('shared-device-idle-row');
+    await expect(idleRow).toContainText('30 minutes');
+    await idleRow.getByRole('button', { name: 'Edit shared device idle timeout' }).click();
+    const idleDialog = page.getByTestId('shared-device-idle-dialog');
+    await idleDialog.getByLabel('Idle timeout (minutes)').fill('20');
+    await idleDialog.getByRole('button', { name: 'Save' }).click();
+    await expect(idleDialog).toHaveCount(0);
+    await expect(idleRow).toContainText('20 minutes');
+    expect(await setting(context, origin, 'auth.shared_device_idle_minutes')).toBe(20);
   });
 
   test('Sign-in & security holds sign-up and session lifetime above single sign-on', async ({ page, context, origin }) => {

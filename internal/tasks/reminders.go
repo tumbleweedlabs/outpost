@@ -31,7 +31,7 @@ const (
 	maxReminderOffsetMins   = 7 * dayInMinutes
 	maxReminderLeadDays     = 7
 	reminderQueryDatePad    = 2
-	maxReminderWindowLength = time.Hour
+	maxReminderWindowLength = 48 * time.Hour
 )
 
 // TaskReminder is the normalized reminder configuration returned on a TaskResource.
@@ -406,7 +406,7 @@ func ListWorkspaceDueReminders(ctx context.Context, q *sqlcgen.Queries, workspac
 // UTC), and opaque cursor pagination.
 func (s *Service) ListReminders(ctx context.Context, workspaceID string, from, through time.Time, queryTZ, after string, limit int) (pagination.Page[TaskReminderItem], error) {
 	if !from.Before(through) || through.Sub(from) > maxReminderWindowLength || from.Year() < 2 || through.Year() > 9998 {
-		return pagination.Page[TaskReminderItem]{}, fmt.Errorf("%w: supply a nonempty reminder window of at most one hour", ErrValidation)
+		return pagination.Page[TaskReminderItem]{}, fmt.Errorf("%w: supply a nonempty reminder window of at most 48 hours", ErrValidation)
 	}
 	trimmedQueryTZ := strings.TrimSpace(queryTZ)
 	if trimmedQueryTZ != "" {

@@ -142,9 +142,36 @@ type HubOptions struct {
 type subscriber struct {
 	workspaceID string
 	tokenID     string
+	eventFilter map[string]struct{}
 	send        chan []byte
 	done        <-chan struct{}
 	cancel      context.CancelFunc
+}
+
+func (s *subscriber) wantsEvent(eventName string) bool {
+	if len(s.eventFilter) == 0 {
+		return true
+	}
+	_, ok := s.eventFilter[eventName]
+	return ok
+}
+
+func parseEventFilter(raw string) map[string]struct{} {
+	if strings.TrimSpace(raw) == "" {
+		return nil
+	}
+	var filter map[string]struct{}
+	for part := range strings.SplitSeq(raw, ",") {
+		name := strings.TrimSpace(part)
+		if name == "" {
+			continue
+		}
+		if filter == nil {
+			filter = make(map[string]struct{})
+		}
+		filter[name] = struct{}{}
+	}
+	return filter
 }
 
 func (s *subscriber) disconnect() {
@@ -220,6 +247,7 @@ func (h *Hub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	sub := &subscriber{
 		workspaceID: principal.WorkspaceID,
 		tokenID:     revocationID,
+		eventFilter: parseEventFilter(r.URL.Query().Get("events")),
 		send:        make(chan []byte, h.bufferSize),
 		done:        streamCtx.Done(),
 		cancel:      cancel,
@@ -348,9 +376,17 @@ func (h *Hub) Publish(eventName, eventID string, payload any) {
 		return
 	}
 	h.mu.RLock()
-	empty := h.closed || len(h.subscribers) == 0
+	hasTargets := false
+	if !h.closed {
+		for sub := range h.subscribers {
+			if sub.wantsEvent(eventName) {
+				hasTargets = true
+				break
+			}
+		}
+	}
 	h.mu.RUnlock()
-	if empty {
+	if !hasTargets {
 		return
 	}
 
@@ -366,6 +402,9 @@ func (h *Hub) Publish(eventName, eventID string, payload any) {
 	}
 	var stalled []*subscriber
 	for sub := range h.subscribers {
+		if !sub.wantsEvent(eventName) {
+			continue
+		}
 		select {
 		case sub.send <- frame:
 		default:
@@ -415,6 +454,22 @@ func (h *Hub) DisconnectToken(tokenID, _ string) {
 	for _, sub := range toDisconnect {
 		sub.disconnect()
 	}
+}
+
+// HasSubscribersFor reports whether at least one connected Admin SSE stream is
+// subscribed to eventName (either unfiltered or explicitly listing eventName).
+func (h *Hub) HasSubscribersFor(eventName string) bool {
+	if h == nil || strings.TrimSpace(eventName) == "" {
+		return false
+	}
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	for sub := range h.subscribers {
+		if sub.wantsEvent(eventName) {
+			return true
+		}
+	}
+	return false
 }
 
 // HasTokenConnections reports whether at least one live Admin SSE stream is

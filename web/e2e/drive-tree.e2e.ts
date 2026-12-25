@@ -32,11 +32,16 @@ test.describe('Drive sidebar folder tree', () => {
 
     await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
 
+    const rootListingRequests: Array<string | null> = [];
     const folderTreeRequests: Array<string | null> = [];
     page.on('request', (request) => {
       if (request.method() !== 'GET') return;
       const url = new URL(request.url());
-      if (url.pathname === '/api/v1/drive/items' && url.searchParams.get('folders_only') === 'true') {
+      if (url.pathname !== '/api/v1/drive/items') return;
+      if (url.searchParams.get('parent_id') === null && !url.searchParams.get('view')) {
+        rootListingRequests.push(url.searchParams.get('folders_only'));
+      }
+      if (url.searchParams.get('folders_only') === 'true') {
         folderTreeRequests.push(url.searchParams.get('parent_id'));
       }
     });
@@ -58,9 +63,10 @@ test.describe('Drive sidebar folder tree', () => {
       await expect(tree.getByRole('link', { name, exact: true })).toBeVisible();
     }
     await expect(tree.getByRole('link', { name: 'Reports', exact: true })).toHaveCount(0);
-    // Only the root folders_only request ran; no subfolder parent_id was eagerly fetched.
-    expect(folderTreeRequests.some((parentID) => parentID === null)).toBe(true);
-    expect(folderTreeRequests.filter((parentID) => parentID !== null)).toEqual([]);
+    // Opening Drive root issues a single root listing request (`folders_only=false`),
+    // no duplicate `folders_only=true` root request, and no eager subfolder fetches.
+    expect(rootListingRequests).toEqual(['false']);
+    expect(folderTreeRequests).toEqual([]);
 
     // Collapsing and expanding the My files section hides and restores the tree.
     await sectionToggle.click();

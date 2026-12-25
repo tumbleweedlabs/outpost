@@ -16,6 +16,7 @@ import {
   useToggleTaskDone,
   useUnarchiveTask,
 } from '../tasks/api/mutations';
+import { isOptimisticTaskID } from '../tasks/api/optimistic-core';
 import { useTasksCalendarPrefs } from '../tasks/api/queries';
 import type { Task, TaskActionExtensions } from '../tasks/api/types';
 import { TaskSnoozeSubmenu } from '../tasks/snooze-menu';
@@ -34,56 +35,51 @@ export function useWorkbenchTaskActions(userID: string, today: string) {
 
   const handleToggleDone = useCallback(
     (task: Task, nextDone: boolean) => {
-      toggleDone.mutate(
-        { task, done: nextDone },
-        {
-          onSuccess: (result) => {
-            if (!nextDone) return;
-            const cascaded = result.cascaded_subtask_ids ?? [];
-            const details: string[] = [];
-            if (result.return_date) {
-              details.push(`Back ${formatDueDate(result.return_date, today)}`);
-            }
-            if (cascaded.length > 0) {
-              details.push(
-                `Also checked off ${cascaded.length} ${cascaded.length === 1 ? 'subtask' : 'subtasks'}`,
-              );
-            }
-            showToast({
-              id: 'tasks-check-off',
-              message: `Checked off ${task.ref}`,
-              detail: details.length > 0 ? details.join(' · ') : undefined,
-              action: {
-                label: 'Undo',
-                run: () => {
-                  toggleDone.mutate(
-                    {
-                      task: result,
-                      done: false,
-                      restoreSubtaskIDs: cascaded.length > 0 ? cascaded : undefined,
-                      skipIfMatch: true,
-                    },
-                    {
-                      onError: (err) => {
-                        showToast({
-                          message: 'Could not undo check-off',
-                          detail: err instanceof Error ? err.message : undefined,
-                          tone: 'error',
-                        });
-                      },
-                    },
-                  );
-                },
+      if (isOptimisticTaskID(task.id)) return;
+      void toggleDone.mutateAsync({ task, done: nextDone }).then(
+        (result) => {
+          if (!nextDone) return;
+          const cascaded = result.cascaded_subtask_ids ?? [];
+          const details: string[] = [];
+          if (result.return_date) {
+            details.push(`Back ${formatDueDate(result.return_date, today)}`);
+          }
+          if (cascaded.length > 0) {
+            details.push(
+              `Also checked off ${cascaded.length} ${cascaded.length === 1 ? 'subtask' : 'subtasks'}`,
+            );
+          }
+          showToast({
+            id: 'tasks-check-off',
+            message: `Checked off ${task.ref}`,
+            detail: details.length > 0 ? details.join(' · ') : undefined,
+            action: {
+              label: 'Undo',
+              run: () => {
+                void toggleDone
+                  .mutateAsync({
+                    task: result,
+                    done: false,
+                    restoreSubtaskIDs: cascaded.length > 0 ? cascaded : undefined,
+                    skipIfMatch: true,
+                  })
+                  .catch((err) => {
+                    showToast({
+                      message: 'Could not undo check-off',
+                      detail: err instanceof Error ? err.message : undefined,
+                      tone: 'error',
+                    });
+                  });
               },
-            });
-          },
-          onError: (err) => {
-            showToast({
-              message: nextDone ? 'Could not check off task' : 'Could not uncheck task',
-              detail: err instanceof Error ? err.message : undefined,
-              tone: 'error',
-            });
-          },
+            },
+          });
+        },
+        (err) => {
+          showToast({
+            message: nextDone ? 'Could not check off task' : 'Could not uncheck task',
+            detail: err instanceof Error ? err.message : undefined,
+            tone: 'error',
+          });
         },
       );
     },

@@ -38,6 +38,7 @@ import {
 } from '../notifications/dismissals';
 import { calendarNotificationTag, mailFollowUpNotificationTag, taskNotificationTag } from '../notifications/web-push';
 import { reconnectHash } from '../settings/mail-reconnect-hash';
+import { useWorkspaceEventDispatcher } from '../realtime/use-workspace-events';
 import { useStorageUsage } from '../settings/storage-queries';
 import { syncConnectionsKey, syncConnectionStatus } from '../settings/sync-queries';
 
@@ -714,16 +715,43 @@ function useOptionalSyncConnections(userID: string, enabled: boolean) {
   });
 }
 
+const noopRoleSubscribe = () => () => {};
+const defaultLeaderRole = () => true;
+
 export function useWorkspaceNotifications(userID: string, isAdmin: boolean) {
   const queryClient = useQueryClient();
+  const dispatcher = useWorkspaceEventDispatcher();
+  const isLeader = useSyncExternalStore(
+    dispatcher ? dispatcher.subscribeRole : noopRoleSubscribe,
+    dispatcher ? dispatcher.isLeader : defaultLeaderRole,
+    dispatcher ? dispatcher.isLeader : defaultLeaderRole,
+  );
   const { data: capabilities } = useCapabilities(userID);
   const { data: prefs } = useQuery(preferencesQuery(userID));
   const instance = useQuery({ ...instanceQuery, enabled: isAdmin });
   const workspaceStorage = useStorageUsage(userID);
   const adminStorage = useInstanceUsage(userID, isAdmin);
-  const adminMobilePush = useAdminMobilePush(userID, isAdmin, {
-    refetchInterval: ({ state }) => (state.error ? false : 60_000),
-  });
+  const adminMobilePush = useAdminMobilePush(userID, isAdmin);
+
+  // Keep Admin Bell storage and mobile-push status live via the leader-only
+  // filtered `/api/v1/admin/events?events=storage.usage_changed,mobile_push.updated`
+  // SSE stream (broadcast to follower tabs) without static-importing SSE code
+  // into the initial `/mail` bundle or triggering 1-minute system.overview builds.
+  useEffect(() => {
+    if (!isAdmin || !userID) return;
+    let cancelled = false;
+    let stop: (() => void) | undefined;
+    void import('../admin/events')
+      .then(({ subscribeAdminOperationalEvents }) => {
+        if (cancelled) return;
+        stop = subscribeAdminOperationalEvents(queryClient, userID, { isLeader });
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+      stop?.();
+    };
+  }, [isAdmin, isLeader, queryClient, userID]);
   const mailAccounts = useOptionalMailAccounts(userID, Boolean(capabilities?.features.mail));
   const mailOutbox = useOutbox(userID, Boolean(capabilities?.features.mail));
   const mailFollowUps = useMailFollowUps(userID, Boolean(capabilities?.features.mail));

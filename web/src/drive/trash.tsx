@@ -1,4 +1,4 @@
-import { useInfiniteQuery, useQueryClient, type InfiniteData, type QueryKey } from '@tanstack/react-query';
+import { useInfiniteQuery, useQueryClient, type InfiniteData, type QueryClient, type QueryKey } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
 import { File, Folder } from 'lucide-react';
 import { useRef, useState, type RefObject } from 'react';
@@ -15,7 +15,30 @@ import { formatSize } from './views';
 type TrashListing = components['schemas']['TrashListing'];
 type TrashItem = components['schemas']['TrashItem'];
 type RestoreResult = components['schemas']['RestoreResult'];
-type PurgeAction = { kind: 'item'; item: TrashItem } | { kind: 'all' };
+export type DrivePurgeAction = { kind: 'item'; item: TrashItem } | { kind: 'all' };
+
+/**
+ * Strictly server-confirmed permanent deletion / Empty Trash for Drive Trash.
+ * Never mutates Drive Trash cache before the server confirms (200/202/204).
+ */
+export async function executeDriveTrashPurge(
+  queryClient: QueryClient,
+  userID: string,
+  action: DrivePurgeAction,
+): Promise<{ queued: boolean; notice: string }> {
+  const result = action.kind === 'all'
+    ? await apiClient.DELETE('/api/v1/drive/trash')
+    : await apiClient.DELETE('/api/v1/drive/trash/{id}', { params: { path: { id: action.item.id } } });
+  checkResponse(result);
+  const queued = result.response.status === 202;
+  const notice = queued
+    ? 'Deletion queued in Activity & Uploads.'
+    : action.kind === 'all'
+      ? 'Trash emptied.'
+      : 'Item permanently deleted.';
+  await queryClient.invalidateQueries({ queryKey: ['drive', userID] });
+  return { queued, notice };
+}
 
 const day = 24 * 60 * 60 * 1000;
 const dayFormat = new Intl.NumberFormat(undefined, { style: 'unit', unit: 'day', unitDisplay: 'long' });
@@ -37,7 +60,7 @@ export function DriveTrash({ userID, title, readOnly = false, compact = false }:
     initialPageParam: undefined,
     enabled: !readOnly,
     retry: (failureCount, error) => !isIndexing(error) && failureCount < 1,
-    refetchInterval: (query) => isIndexing(query.state.error) ? 1000 : 60_000,
+    refetchInterval: (query) => isIndexing(query.state.error) ? 1000 : false,
     getNextPageParam: (page) => page.next_cursor ?? undefined,
     queryFn: async ({ client, queryKey, signal, pageParam }) => requireDriveData(
       await apiClient.GET('/api/v1/drive/trash', {
@@ -53,7 +76,7 @@ export function DriveTrash({ userID, title, readOnly = false, compact = false }:
   const [notice, setNotice] = useState('');
   const [error, setError] = useState('');
   const [restored, setRestored] = useState<RestoreResult>();
-  const [purgeAction, setPurgeAction] = useState<PurgeAction>();
+  const [purgeAction, setPurgeAction] = useState<DrivePurgeAction>();
 
   if (readOnly) {
     return (
@@ -85,16 +108,10 @@ export function DriveTrash({ userID, title, readOnly = false, compact = false }:
     }
   }
 
-  async function purge(action: PurgeAction) {
-    const result = action.kind === 'all'
-      ? await apiClient.DELETE('/api/v1/drive/trash')
-      : await apiClient.DELETE('/api/v1/drive/trash/{id}', { params: { path: { id: action.item.id } } });
-    checkResponse(result);
+  async function purge(action: DrivePurgeAction) {
+    const { notice: nextNotice } = await executeDriveTrashPurge(queryClient, userID, action);
     setRestored(undefined);
-    setNotice(result.response.status === 202
-      ? 'Deletion queued in Activity & Uploads.'
-      : action.kind === 'all' ? 'Trash emptied.' : 'Item permanently deleted.');
-    await refresh();
+    setNotice(nextNotice);
   }
 
   return (
@@ -195,9 +212,9 @@ export function DriveTrash({ userID, title, readOnly = false, compact = false }:
 }
 
 function TrashConfirmation({ action, close, purge, refresh, finalFocus }: {
-  action: PurgeAction;
+  action: DrivePurgeAction;
   close: () => void;
-  purge: (action: PurgeAction) => Promise<void>;
+  purge: (action: DrivePurgeAction) => Promise<void>;
   refresh: () => Promise<void>;
   finalFocus: RefObject<HTMLElement | null>;
 }) {

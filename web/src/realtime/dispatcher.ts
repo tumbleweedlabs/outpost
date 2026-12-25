@@ -1,10 +1,12 @@
 import type { Query, QueryClient } from '@tanstack/react-query';
 import type { EventSourceMessage } from 'eventsource-parser/stream';
-import { preferencesQuery } from '../api/queries';
+import { capabilitiesQuery, preferencesQuery } from '../api/queries';
 import { getQuerySeq, parseLatestSeq, subscribeQuerySeq } from '../api/query-seq';
 import {
+  clearUserLocalStorage,
   consumePreOpenApiSeq,
   getActiveUserCacheStore,
+  setBrowserCachePolicy,
   withoutQueryPersistence,
   type BroadcastChannelFactory,
 } from '../cache/active-store';
@@ -16,7 +18,12 @@ import { applyMailFollowUpCounts } from '../mail/follow-ups-api';
 import { applyMailViewCounts } from '../mail/views-api';
 import { requestOSSweep } from '../notifications/dismissals';
 import { setWorkspaceSSETokenHealthy } from '../routing/query-client';
-import { storageUsageKey } from '../settings/storage-queries';
+import {
+  applyWorkspaceStorageUsagePatch,
+  hasActiveStorageDetailsView,
+  storageUsageKey,
+  type WorkspaceStorageUsage,
+} from '../settings/storage-queries';
 import { syncConnectionsKey } from '../settings/sync-queries';
 import { hasFlaggedEventDeletedNotices } from '../tasks/api/cache';
 import {
@@ -415,9 +422,13 @@ export function createWorkspaceEventDispatcher(
 
     function refreshEphemeralOperationalQueries() {
       // Ephemeral operational SSE events (job.updated, preview.ready, sync.status,
-      // storage.usage_changed) carry no SSE id and are never replayed across disconnects.
+      // storage.usage_changed, quota.warning, drive.watch_changed, browser_cache.invalidated)
+      // carry no SSE id and are never replayed across disconnects.
       void queryClient.invalidateQueries({ queryKey: ['jobs'], refetchType: 'active' });
       void queryClient.invalidateQueries({ queryKey: syncConnectionsKey(userID), refetchType: 'active' });
+      void queryClient.invalidateQueries({ queryKey: ['drive', userID, 'watch'], refetchType: 'active' });
+      void queryClient.invalidateQueries({ queryKey: capabilitiesQuery(userID).queryKey, refetchType: 'active' });
+      preferences.queue();
       storageUsage.queue();
       for (const variant of ['thumbnail', 'preview'] as const) {
         void queryClient.invalidateQueries({
@@ -614,6 +625,60 @@ export function createWorkspaceEventDispatcher(
       }
     }
 
+    function handleStorageUsageOrQuotaEvent(data: string) {
+      const payload = parseJSONObject(data);
+      if (!payload) return;
+      const totalBytes = payload.total_bytes;
+      const thresholdBytes = payload.threshold_bytes;
+      const usageStatus = payload.status;
+      if (
+        typeof totalBytes !== 'number'
+        || !Number.isFinite(totalBytes)
+        || typeof thresholdBytes !== 'number'
+        || !Number.isFinite(thresholdBytes)
+        || (usageStatus !== 'unlimited' && usageStatus !== 'normal' && usageStatus !== 'warning' && usageStatus !== 'exceeded')
+      ) {
+        return;
+      }
+      const patched = applyWorkspaceStorageUsagePatch(queryClient, userID, {
+        total_bytes: totalBytes,
+        threshold_bytes: thresholdBytes,
+        status: usageStatus as WorkspaceStorageUsage['status'],
+      });
+      if (!patched || hasActiveStorageDetailsView(userID)) {
+        storageUsage.queue();
+      }
+    }
+
+    function handleDriveWatchChanged(data: string) {
+      const payload = parseJSONObject(data);
+      if (!payload) return;
+      const mode = payload.mode;
+      const watchState = payload.state;
+      if (
+        (mode !== 'watch' && mode !== 'polling')
+        || (watchState !== 'checking' && watchState !== 'ready' && watchState !== 'failed')
+      ) {
+        return;
+      }
+      const lastChecked = typeof payload.last_checked === 'string' ? payload.last_checked : undefined;
+      const watchKey = ['drive', userID, 'watch'] as const;
+      void queryClient.cancelQueries({ queryKey: watchKey, exact: true });
+      queryClient.setQueryData<{
+        mode: 'watch' | 'polling';
+        state: 'checking' | 'ready' | 'failed';
+        last_checked?: string;
+      }>(watchKey, (prev) => ({
+        mode,
+        state: watchState,
+        ...(lastChecked !== undefined
+          ? { last_checked: lastChecked }
+          : prev?.last_checked !== undefined
+            ? { last_checked: prev.last_checked }
+            : {}),
+      }));
+    }
+
     function handleMailCountsUpdated(data: string) {
       const update = parseJSONObject(data);
       if (!update) return;
@@ -642,7 +707,7 @@ export function createWorkspaceEventDispatcher(
       const payload = parseJSONObject(data);
       if (!payload || typeof payload.pillar !== 'string') return;
       const eventSeq = parseSeqField(payload.seq) ?? parseLatestSeq(eventID ?? null);
-      if (eventSeq !== undefined) {
+      if (eventSeq !== undefined && eventSeq > 0n) {
         lastKnownSeq = maxSeq(lastKnownSeq, eventSeq);
         // Only advance the contiguous synced watermark when no gap catch-up is in flight.
         if (catchUpAbort === null) syncedSeq = maxSeq(syncedSeq, eventSeq);
@@ -700,6 +765,28 @@ export function createWorkspaceEventDispatcher(
         case 'mail.counts_updated':
           handleMailCountsUpdated(data);
           break;
+        case 'storage.usage_changed':
+        case 'quota.warning':
+          handleStorageUsageOrQuotaEvent(data);
+          break;
+        case 'drive.watch_changed':
+          handleDriveWatchChanged(data);
+          break;
+        case 'browser_cache.invalidated': {
+          const store = getCacheStore();
+          const matchingStore = store && store.userID === userID ? store : null;
+          setBrowserCachePolicy(userID, false);
+          matchingStore?.setDisabled(true);
+          clearUserLocalStorage(userID, { includeSharedKeys: true, clearMemoryDrafts: false });
+          void queryClient.invalidateQueries({ queryKey: capabilitiesQuery(userID).queryKey });
+          preferences.queue();
+          const gen = matchingStore?.getGeneration() ?? 0;
+          onCacheDisabledWipe?.(gen, true);
+          for (const listener of [...cacheDisabledWipeListeners]) {
+            if (cacheDisabledWipeListeners.has(listener)) listener(gen, true);
+          }
+          break;
+        }
         case 'item.changed':
         case 'sync.status':
           handlePillarChange(event, data, id, eventRole);
@@ -856,7 +943,13 @@ export function createWorkspaceEventDispatcher(
         cacheDisabledWipe(generation, disableCache) {
           if (!active) return;
           const store = getCacheStore();
-          if (store && store.userID === userID && disableCache) store.setDisabled(true);
+          if (disableCache) {
+            setBrowserCachePolicy(userID, false);
+            if (store && store.userID === userID) store.setDisabled(true);
+            void queryClient.invalidateQueries({ queryKey: capabilitiesQuery(userID).queryKey });
+            preferences.queue();
+          }
+          clearUserLocalStorage(userID, { includeSharedKeys: true, clearMemoryDrafts: !disableCache });
           onCacheDisabledWipe?.(generation, disableCache);
           for (const listener of [...cacheDisabledWipeListeners]) {
             if (cacheDisabledWipeListeners.has(listener)) listener(generation, disableCache);

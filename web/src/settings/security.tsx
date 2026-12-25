@@ -31,7 +31,7 @@ import {
   startPairingCountdown,
 } from './devices';
 import { buildMobilePairingQR } from './mobile-pairing-qr';
-import { PrivacySettings } from './privacy';
+import { BrowserCacheSettings, PrivacySettings } from './privacy';
 import { ANDROID_PLAY_STORE_URL, IOS_APP_STORE_URL } from '../lib/mobile-app';
 import { userMCPKey } from '../mcp/query-keys';
 import './security.css';
@@ -46,6 +46,7 @@ export function Security({ user }: { user: Profile }) {
   return <>
     <SignIn user={user} />
     <PrivacySettings userID={user.id} />
+    <BrowserCacheSettings userID={user.id} isSharedDevice={Boolean(user.session?.shared_device)} />
     <SignedInDevices userID={user.id} />
     <RecentActivity userID={user.id} />
   </>;
@@ -553,6 +554,11 @@ export function SignedInDevices({ userID }: { userID: string }) {
                   <span className="security-device-kind" data-kind={device.kind} data-testid="device-kind">
                     {kindLabel}
                   </span>
+                  {device.shared_device && (
+                    <span className="security-device-shared" data-testid="device-shared-badge">
+                      Shared device
+                    </span>
+                  )}
                   {locked && (
                     <span className="security-device-status" data-status="locked" data-testid="device-status">
                       Locked — pending re-sign-in

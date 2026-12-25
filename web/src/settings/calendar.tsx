@@ -5,6 +5,7 @@ import { apiClient } from '../api/client';
 import { newIdempotencyKey } from '../api/idempotency';
 import { preferencesQuery } from '../api/queries';
 import type { components } from '../api/schema';
+import { isPersistentBrowserStorageAllowed } from '../cache/active-store';
 import { calendarsQuery as userCalendarsQuery } from '../calendar/calendars-query';
 import { getDefaultCalendarID, getWritableCalendars } from '../calendar/event-actions';
 import { CalendarImportDialog } from '../calendar/import-dialog';
@@ -34,6 +35,7 @@ type NavigatorWithUnregister = Navigator & {
 type WebcalHandlerState = 'idle' | 'remembered' | 'requested' | 'removed' | 'blocked' | 'unregister_failed';
 
 function readWebcalHandlerStored(): boolean {
+  if (!isPersistentBrowserStorageAllowed()) return false;
   try {
     return window.localStorage.getItem(WEBCAL_HANDLER_STORAGE_KEY) === 'requested';
   } catch {
@@ -42,6 +44,7 @@ function readWebcalHandlerStored(): boolean {
 }
 
 function writeWebcalHandlerStored(requested: boolean): void {
+  if (!isPersistentBrowserStorageAllowed()) return;
   try {
     if (requested) window.localStorage.setItem(WEBCAL_HANDLER_STORAGE_KEY, 'requested');
     else window.localStorage.removeItem(WEBCAL_HANDLER_STORAGE_KEY);

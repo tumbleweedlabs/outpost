@@ -58,10 +58,9 @@ function reminderPoll(page: Page) {
 }
 
 async function advanceToReminder(page: Page, milliseconds: number) {
+  // Upcoming reminders for the next 24 hours are scheduled locally on exact
+  // timers in the leader tab with zero idle polling.
   await page.clock.fastForward(milliseconds);
-  // Playwright fast-forward fires each existing timer once. Run a full poll
-  // period afterward in case the query had not yet scheduled its next timer.
-  await page.clock.runFor(16_000);
 }
 
 test('edits Calendar alarms and links recurring toasts and desktop notifications to the due occurrence', async ({ page, context, origin }) => {

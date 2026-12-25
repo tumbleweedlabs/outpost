@@ -1,6 +1,22 @@
 import { create } from 'zustand';
-import { createJSONStorage, persist } from 'zustand/middleware';
+import { createJSONStorage, persist, type StateStorage } from 'zustand/middleware';
+import { isPersistentBrowserStorageAllowed } from '../cache/use-cache-hydration';
 import type { SearchPillar } from './search-entries';
+
+const guardedShellStorage: StateStorage = {
+  getItem: (name) => {
+    if (!isPersistentBrowserStorageAllowed()) return null;
+    try { return typeof localStorage !== 'undefined' ? localStorage.getItem(name) : null; } catch { return null; }
+  },
+  setItem: (name, value) => {
+    if (!isPersistentBrowserStorageAllowed()) return;
+    try { if (typeof localStorage !== 'undefined') localStorage.setItem(name, value); } catch { /* ignore */ }
+  },
+  removeItem: (name) => {
+    if (!isPersistentBrowserStorageAllowed()) return;
+    try { if (typeof localStorage !== 'undefined') localStorage.removeItem(name); } catch { /* ignore */ }
+  },
+};
 
 interface ShellState {
   sidebarOpen: boolean;
@@ -49,7 +65,7 @@ export const useShellState = create<ShellState>()(persist(
   }),
   {
     name: 'outpost.shell',
-    storage: createJSONStorage(() => localStorage),
+    storage: createJSONStorage(() => guardedShellStorage),
     partialize: ({ sidebarOpen }) => ({ sidebarOpen }),
     merge: (persisted, current) => {
       if (!persisted || typeof persisted !== 'object') return current;

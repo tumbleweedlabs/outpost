@@ -2,9 +2,10 @@ import { useEffect, useRef, useSyncExternalStore } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { newIdempotencyKey } from '../api/idempotency';
 import { useWorkspaceEventDispatcher } from '../realtime/use-workspace-events';
+import { isWorkspaceSSEHealthy } from '../routing/query-client';
 import { useAppActivitySlotLifecycle } from '../shell/app-activity-context';
 import {
-  createNoteRequest, getNoteRequest, renameNoteRequest, saveNoteRequest,
+  createNoteRequest, getNoteRequest, renameNoteRequest, saveNoteRequest, type NoteDocument,
 } from './api';
 import { noteDraftAccess, readNoteDraft, writeNoteDraft } from './note-recovery';
 import {
@@ -61,18 +62,59 @@ function createBrowserRecoveryStorage(userID: string, itemID: string): NoteSessi
   };
 }
 
-export const sharedNoteSessionRegistry = createNoteSessionRegistry((userID, itemID, hooks) =>
-  createNoteSession({
+export const sharedNoteSessionRegistry = createNoteSessionRegistry((userID, itemID, hooks, seed) => {
+  const initialDoc = seed?.initialDoc ?? null;
+  const seedQC = seed?.queryClient;
+  let canServeSeededOnce = Boolean(initialDoc && seed?.skipInitialFetchIfFresh);
+  const noteKey = ['notes', userID, 'note', itemID] as const;
+
+  const transport: NoteSessionTransport = seedQC
+    ? {
+        async getNote(id, signal) {
+          if (canServeSeededOnce && initialDoc && id === itemID) {
+            canServeSeededOnce = false;
+            const q = seedQC.getQueryCache().find({ queryKey: noteKey, exact: true });
+            if (q && q.state.status === 'success' && !q.state.isInvalidated && isWorkspaceSSEHealthy()) {
+              return initialDoc;
+            }
+          }
+          canServeSeededOnce = false;
+          const fresh = await getNoteRequest(id, signal);
+          seedQC.setQueryData(noteKey, fresh);
+          return fresh;
+        },
+        async saveNote(id, content, etag) {
+          const saved = await saveNoteRequest(id, content, etag);
+          seedQC.setQueryData<NoteDocument>(noteKey, { ...saved, content });
+          return saved;
+        },
+        async renameNote(id, name, etag) {
+          const renamed = await renameNoteRequest(id, name, etag);
+          const prev = seedQC.getQueryData<NoteDocument>(noteKey);
+          if (renamed.content !== undefined || prev) {
+            seedQC.setQueryData<NoteDocument>(noteKey, {
+              ...renamed,
+              content: renamed.content ?? prev?.content ?? '',
+            });
+          }
+          return renamed;
+        },
+        createNote: createNoteRequest,
+      }
+    : browserTransport;
+
+  return createNoteSession({
     itemID,
-    transport: browserTransport,
+    initialDoc,
+    transport,
     recovery: createBrowserRecoveryStorage(userID, itemID),
     timers: browserTimers,
     connectivity: browserConnectivity,
     subscribeRefresh: hooks.subscribeRefresh,
     onListsChanged: hooks.onListsChanged,
     newIdempotencyKey,
-  }),
-);
+  });
+});
 
 export interface UseNoteSessionOptions {
   readOnly?: boolean;
@@ -102,7 +144,19 @@ export function useNoteSession(userID: string, itemID: string, options: UseNoteS
   const registerSlotResourceRef = useRef(registerSlotResource);
   registerSlotResourceRef.current = registerSlotResource;
 
-  const entry = sharedNoteSessionRegistry.getOrCreate(userID, itemID);
+  const cachedQuery = queryClient.getQueryCache().find<NoteDocument>({
+    queryKey: ['notes', userID, 'note', itemID],
+    exact: true,
+  });
+  const cachedDoc = cachedQuery?.state.status === 'success' ? cachedQuery.state.data : undefined;
+  const skipInitialFetchIfFresh = Boolean(
+    cachedDoc && cachedQuery && !cachedQuery.state.isInvalidated && isWorkspaceSSEHealthy(),
+  );
+  const entry = sharedNoteSessionRegistry.getOrCreate(userID, itemID, {
+    initialDoc: cachedDoc ?? null,
+    queryClient,
+    skipInitialFetchIfFresh,
+  });
   const { session } = entry;
 
   const view = useSyncExternalStore(session.subscribe, session.getSnapshot, session.getSnapshot);

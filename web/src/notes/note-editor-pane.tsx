@@ -9,6 +9,7 @@ import {
 import { APIError } from '../api/result';
 import { ConfirmDialog } from '../components/ui/confirm-dialog';
 import { IconButton, Tip } from '../components/ui/icon-button';
+import { showToast } from '../components/ui/toast';
 import { preferencesQuery, useCapabilities } from '../api/queries';
 import { useAppActivitySlotLifecycle } from '../shell/app-activity-context';
 import { useCreateRegistry } from '../shell/create-actions';
@@ -23,6 +24,7 @@ import { NoteConflictDiff } from './note-conflict-diff';
 import { leadingHeading, leadingHeadingRange } from './frontmatter';
 import { NoteMenuButton, type NoteMenuActions } from './note-actions';
 import { moveNoteWithUndo, NoteMoveDialog } from './move-dialog';
+import { beginNotesOptimistic, createNoteRenameTransform, resolveCachedNoteFolderInfo } from './optimistic';
 import type { EditorMode } from './editor-buffer';
 import { NoteTemplateDialog } from './templates';
 import '../drive/drive.css';
@@ -192,6 +194,7 @@ export function NoteEditorPane({
   const docTitleRef = useRef<string | undefined>(undefined);
   docTitleRef.current = doc?.title;
   const [renameError, setRenameError] = useState('');
+  const [optimisticMeta, setOptimisticMeta] = useState<{ id: string; name?: string; title?: string; path?: string } | null>(null);
   const [confirmation, setConfirmation] = useState<{ kind: 'reload' } | { kind: 'overwrite'; etag: string } | null>(null);
   const [confirmError, setConfirmError] = useState('');
   const [copyFeedback, setCopyFeedback] = useState<{ state: 'idle' | 'copied' | 'failed'; message: string }>({
@@ -362,12 +365,36 @@ export function NoteEditorPane({
       return true;
     }
     setRenameError('');
+    const previousTitle = doc.title;
+    const nextTitle = nextFileName.replace(/\.md$/i, '');
+    const slash = doc.path.lastIndexOf('/');
+    const nextPath = slash < 0 ? nextFileName : `${doc.path.slice(0, slash + 1)}${nextFileName}`;
+    const tx = beginNotesOptimistic(queryClient, userID, createNoteRenameTransform(userID, doc, nextFileName));
+    setOptimisticMeta({ id: doc.id, name: nextFileName, title: nextTitle, path: nextPath });
     try {
       const renamed = await session.rename(nextFileName);
-      if (renamed && focusBodyAfter) editorViewRef.current?.focus();
-      return Boolean(renamed);
+      setOptimisticMeta((curr) => (curr?.id === doc.id ? null : curr));
+      if (renamed) {
+        tx.commit({ onIdle: refreshLocations });
+        if (focusBodyAfter) editorViewRef.current?.focus();
+        return true;
+      }
+      tx.rollback();
+      showToast({
+        tone: 'error',
+        message: `Could not rename “${previousTitle}”`,
+      });
+      return false;
     } catch (error) {
-      setRenameError(error instanceof APIError ? error.message : 'Could not rename this note.');
+      setOptimisticMeta((curr) => (curr?.id === doc.id ? null : curr));
+      tx.rollback();
+      const detail = error instanceof APIError ? error.message : 'Could not rename this note.';
+      setRenameError(detail);
+      showToast({
+        tone: 'error',
+        message: `Could not rename “${previousTitle}”`,
+        detail,
+      });
       return false;
     }
   }
@@ -382,16 +409,40 @@ export function NoteEditorPane({
     if (!heading?.trim() || heading === synced || !canDelete || !doc || problem || session.offline) return;
     const nextFileName = toMarkdownFilename(heading);
     if (!nextFileName || nextFileName === doc.name) return;
+    const previousTitle = doc.title;
+    const nextTitle = nextFileName.replace(/\.md$/i, '');
+    const slash = doc.path.lastIndexOf('/');
+    const nextPath = slash < 0 ? nextFileName : `${doc.path.slice(0, slash + 1)}${nextFileName}`;
+    let tx: ReturnType<typeof beginNotesOptimistic> | undefined;
     try {
       // Save the body first, so a rename that rewrites links in this note doesn't collide with an unsaved draft.
       await session.flushSave();
       if (session.dirty() || session.pending()) return;
+      tx = beginNotesOptimistic(queryClient, userID, createNoteRenameTransform(userID, doc, nextFileName));
+      setOptimisticMeta({ id: doc.id, name: nextFileName, title: nextTitle, path: nextPath });
       if (await session.rename(nextFileName)) {
+        setOptimisticMeta((curr) => (curr?.id === doc.id ? null : curr));
+        tx.commit({ onIdle: refreshLocations });
         setBodyTitle((previous) => previous?.id === itemID ? { ...previous, synced: heading } : previous);
+        setRenameError('');
+      } else {
+        setOptimisticMeta((curr) => (curr?.id === doc.id ? null : curr));
+        tx.rollback({ onIdle: refreshLocations });
+        showToast({
+          tone: 'error',
+          message: `Could not rename “${previousTitle}”`,
+        });
       }
-      setRenameError('');
     } catch (error) {
-      setRenameError(error instanceof APIError ? error.message : 'Could not rename this note.');
+      setOptimisticMeta((curr) => (curr?.id === doc.id ? null : curr));
+      tx?.rollback({ onIdle: refreshLocations });
+      const detail = error instanceof APIError ? error.message : 'Could not rename this note.';
+      setRenameError(detail);
+      showToast({
+        tone: 'error',
+        message: `Could not rename “${previousTitle}”`,
+        detail,
+      });
     }
   }
 
@@ -480,9 +531,29 @@ export function NoteEditorPane({
     if (!doc) return;
     await session.flushSave();
     if (session.pending() || session.dirty() || problem) throw new Error('Finish saving the note before moving it.');
-    // The note stays open: its new path shows once the session reloads it.
+    const destInfo = resolveCachedNoteFolderInfo(queryClient, userID, destination, destinationName);
+    const nextPath = !destination
+      ? doc.name
+      : destInfo.path
+        ? `${destInfo.path}/${doc.name}`
+        : destinationName
+          ? `${destinationName}/${doc.name}`
+          : doc.path;
+    setOptimisticMeta({ id: doc.id, path: nextPath });
+    // The note stays open: its new path shows immediately and reconciles once confirmed.
     await moveNoteWithUndo({
-      note: doc, destination, destinationName,
+      note: doc,
+      destination,
+      destinationName,
+      queryClient,
+      userID,
+      onConfirmed: () => {
+        setOptimisticMeta((curr) => (curr?.id === doc.id ? null : curr));
+        session.refresh();
+      },
+      onError: () => {
+        setOptimisticMeta((curr) => (curr?.id === doc.id ? null : curr));
+      },
       after: () => {
         session.refresh();
         void refreshLocations();
@@ -529,8 +600,10 @@ export function NoteEditorPane({
     );
   }
 
+  const effectiveDoc = doc && optimisticMeta?.id === doc.id ? { ...doc, ...optimisticMeta } : doc;
+
   return (
-    <section ref={paneRef} className="work-surface notes-editor-surface" aria-label={doc.title} data-testid="note-editor-pane" tabIndex={-1}>
+    <section ref={paneRef} className="work-surface notes-editor-surface" aria-label={effectiveDoc.title} data-testid="note-editor-pane" tabIndex={-1}>
       <PillarBar className="notes-editor-header">
         <div className="notes-editor-meta">
           {back && (
@@ -546,18 +619,18 @@ export function NoteEditorPane({
           {surface === 'notes' && canDelete ? (
             <Tip side="bottom" label="Move note">
               <button type="button" className="notes-folder-chip" aria-describedby={pathID}
-                aria-label={`Move note (in ${folderName(doc.path)})`}
+                aria-label={`Move note (in ${folderName(effectiveDoc.path)})`}
                 disabled={working || Boolean(problem) || session.offline}
                 onClick={() => setMoveOpen(true)}>
-                <Folder size={14} strokeWidth={1.75} aria-hidden="true" /><bdi>{folderName(doc.path)}</bdi>
+                <Folder size={14} strokeWidth={1.75} aria-hidden="true" /><bdi>{folderName(effectiveDoc.path)}</bdi>
               </button>
             </Tip>
           ) : (
             <span className="notes-folder-chip" aria-describedby={pathID}>
-              <Folder size={14} strokeWidth={1.75} aria-hidden="true" /><bdi>{folderName(doc.path)}</bdi>
+              <Folder size={14} strokeWidth={1.75} aria-hidden="true" /><bdi>{folderName(effectiveDoc.path)}</bdi>
             </span>
           )}
-          <span id={pathID} className="sr-only" data-testid="note-path"><bdi>{doc.path}</bdi></span>
+          <span id={pathID} className="sr-only" data-testid="note-path"><bdi>{effectiveDoc.path}</bdi></span>
         </div>
 
         <div ref={setFormatSlot} className="notes-format-slot" />
