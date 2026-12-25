@@ -481,7 +481,11 @@ func (s *Service) revokeExpiredSession(ctx context.Context, sessionID, userID, w
 	if err != nil || !revoked {
 		return false
 	}
-	s.disconnectCredential(sessionID, OAuthTeardownReasonSessionRevoked)
+	if reason == "shared_device_expired" || reason == "session_expired" {
+		s.expireCredential(sessionID, reason)
+	} else {
+		s.disconnectCredential(sessionID, OAuthTeardownReasonSessionRevoked)
+	}
 	s.finishOAuthFamilyTeardown(families)
 	s.notifyWorkspaceChanges(pushChanges)
 	return true

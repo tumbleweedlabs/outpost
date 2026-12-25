@@ -67,6 +67,79 @@ func makeFakeLlamaBinary(t *testing.T) string {
 	return fakeBin
 }
 
+type helperObserver struct {
+	readyCh   chan aihelper.Event
+	stoppedCh chan aihelper.Event
+	backoffCh chan aihelper.Event
+}
+
+func newHelperObserver() *helperObserver {
+	return &helperObserver{
+		readyCh:   make(chan aihelper.Event, 16),
+		stoppedCh: make(chan aihelper.Event, 16),
+		backoffCh: make(chan aihelper.Event, 16),
+	}
+}
+
+func (o *helperObserver) onEvent(ev aihelper.Event) {
+	switch ev.Kind {
+	case aihelper.EventReady:
+		o.readyCh <- ev
+	case aihelper.EventStopped:
+		o.stoppedCh <- ev
+	case aihelper.EventBackoff:
+		o.backoffCh <- ev
+	}
+}
+
+func isLoopbackBindCollision(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "address already in use") || strings.Contains(msg, "eaddrinuse")
+}
+
+// waitReady waits for EventReady while watching EventBackoff so a transient
+// allocateLoopbackPort() TOCTOU bind collision advances the test's FakeClock
+// instead of hanging forever, and any unexpected startup crash fails fast with
+// the captured helper stderr.
+func (o *helperObserver) waitReady(t *testing.T, clk *clock.FakeClock, desc string) aihelper.Event {
+	t.Helper()
+	ctx := t.Context()
+	const maxBindRetries = 5
+	bindRetries := 0
+	for {
+		select {
+		case ev := <-o.readyCh:
+			return ev
+		case ev := <-o.backoffCh:
+			if clk != nil && isLoopbackBindCollision(ev.Err) && bindRetries < maxBindRetries {
+				bindRetries++
+				t.Logf("built-in helper hit loopback port bind collision on attempt %d (%v); advancing FakeClock by %v for retry %d/%d",
+					ev.Attempt, ev.Err, ev.Backoff, bindRetries, maxBindRetries)
+				clk.Advance(ev.Backoff)
+				continue
+			}
+			t.Fatalf("built-in helper entered backoff waiting for %s (attempt=%d backoff=%v err=%v)",
+				desc, ev.Attempt, ev.Backoff, ev.Err)
+		case <-ctx.Done():
+			t.Fatalf("timed out waiting for %s: %v", desc, ctx.Err())
+		}
+	}
+}
+
+func (o *helperObserver) waitStopped(t *testing.T, desc string) aihelper.Event {
+	t.Helper()
+	select {
+	case ev := <-o.stoppedCh:
+		return ev
+	case <-t.Context().Done():
+		t.Fatalf("timed out waiting for %s: %v", desc, t.Context().Err())
+	}
+	return aihelper.Event{}
+}
+
 type sseFrame struct {
 	Event string
 	Data  string
@@ -294,8 +367,7 @@ func TestServiceReconfigureLiveTransitions(t *testing.T) {
 	driveProv := newFakeProvider(embeddings.ItemKindDrive)
 	driveProv.setItem("ws_1", "drv_1", "Invoice PDF extracted text", true)
 
-	readyCh := make(chan aihelper.Event, 16)
-	stoppedCh := make(chan aihelper.Event, 16)
+	obs := newHelperObserver()
 
 	mgr, updates := newTestJobsManager(t, f, 0)
 	svc, err := embeddings.NewService(embeddings.ServiceOptions{
@@ -319,14 +391,7 @@ func TestServiceReconfigureLiveTransitions(t *testing.T) {
 			cfg.GOOS = "darwin"
 			cfg.DisableNice = true
 			cfg.StartupPollInterval = 10 * time.Millisecond
-			cfg.OnEvent = func(ev aihelper.Event) {
-				switch ev.Kind {
-				case aihelper.EventReady:
-					readyCh <- ev
-				case aihelper.EventStopped:
-					stoppedCh <- ev
-				}
-			}
+			cfg.OnEvent = obs.onEvent
 		},
 	})
 	if err != nil {
@@ -363,12 +428,7 @@ func TestServiceReconfigureLiveTransitions(t *testing.T) {
 		t.Fatalf("Reconfigure(Off->BuiltIn BGE): %v", err)
 	}
 
-	var evReady1 aihelper.Event
-	select {
-	case evReady1 = <-readyCh:
-	case <-ctx.Done():
-		t.Fatal("timed out waiting for BGE helper ready")
-	}
+	evReady1 := obs.waitReady(t, f.clk, "BGE helper ready")
 	meta1 := fetchHelperMeta(t, evReady1.Port)
 	if meta1.Threads != "2" || meta1.CtxSize != "512" || meta1.BatchSize != "512" || meta1.UBatchSize != "512" {
 		t.Fatalf("BGE helper flags = %+v, want threads=2 ctx/batch/ubatch=512", meta1)
@@ -395,20 +455,11 @@ func TestServiceReconfigureLiveTransitions(t *testing.T) {
 	}, embeddings.ReconfigureOptions{}); err != nil {
 		t.Fatalf("Reconfigure(threads 2->1): %v", err)
 	}
-	select {
-	case <-stoppedCh:
-	case <-ctx.Done():
-		t.Fatal("expected old helper EventStopped on threads change")
-	}
+	obs.waitStopped(t, "old helper EventStopped on threads change")
 	if _, statErr := os.Stat(meta1.APIKeyFile); !os.IsNotExist(statErr) {
 		t.Fatalf("old helper API key file %s still exists after stop: err=%v", meta1.APIKeyFile, statErr)
 	}
-	var evReady2 aihelper.Event
-	select {
-	case evReady2 = <-readyCh:
-	case <-ctx.Done():
-		t.Fatal("timed out waiting for restarted helper ready")
-	}
+	evReady2 := obs.waitReady(t, f.clk, "restarted helper ready")
 	meta2 := fetchHelperMeta(t, evReady2.Port)
 	if meta2.PID == meta1.PID || meta2.Threads != "1" {
 		t.Fatalf("restarted helper meta = %+v (prev pid=%d), want new pid with threads=1", meta2, meta1.PID)
@@ -421,17 +472,8 @@ func TestServiceReconfigureLiveTransitions(t *testing.T) {
 	}, embeddings.ReconfigureOptions{}); err != nil {
 		t.Fatalf("Reconfigure(BGE 384 -> Gemma 768): %v", err)
 	}
-	select {
-	case <-stoppedCh:
-	case <-ctx.Done():
-		t.Fatal("expected BGE helper stop on model switch")
-	}
-	var evReady3 aihelper.Event
-	select {
-	case evReady3 = <-readyCh:
-	case <-ctx.Done():
-		t.Fatal("timed out waiting for Gemma helper ready")
-	}
+	obs.waitStopped(t, "BGE helper stop on model switch")
+	evReady3 := obs.waitReady(t, f.clk, "Gemma helper ready")
 	meta3 := fetchHelperMeta(t, evReady3.Port)
 	if meta3.Threads != "3" || meta3.CtxSize != "2048" || meta3.BatchSize != "2048" || meta3.UBatchSize != "2048" {
 		t.Fatalf("Gemma helper flags = %+v, want threads=3 ctx/batch/ubatch=2048", meta3)
@@ -455,11 +497,7 @@ func TestServiceReconfigureLiveTransitions(t *testing.T) {
 	}, embeddings.ReconfigureOptions{}); err != nil {
 		t.Fatalf("Reconfigure(BuiltIn -> External): %v", err)
 	}
-	select {
-	case <-stoppedCh:
-	case <-ctx.Done():
-		t.Fatal("expected built-in helper stop when transitioning to external")
-	}
+	obs.waitStopped(t, "built-in helper stop when transitioning to external")
 	if _, statErr := os.Stat(meta3.APIKeyFile); !os.IsNotExist(statErr) {
 		t.Fatalf("Gemma helper API key file %s still exists after transition to external: err=%v", meta3.APIKeyFile, statErr)
 	}
@@ -756,8 +794,7 @@ func TestServiceReconfigureCancelledCallerContextStopsOldHelper(t *testing.T) {
 	prov := newFakeProvider(embeddings.ItemKindNote)
 	prov.setItem("ws_1", "note_1", "Initial built-in note", true)
 
-	readyCh := make(chan aihelper.Event, 4)
-	stoppedCh := make(chan aihelper.Event, 4)
+	obs := newHelperObserver()
 
 	mgr, updates := newTestJobsManager(t, f, 0)
 	svc, err := embeddings.NewService(embeddings.ServiceOptions{
@@ -772,14 +809,7 @@ func TestServiceReconfigureCancelledCallerContextStopsOldHelper(t *testing.T) {
 			cfg.GOOS = "darwin"
 			cfg.DisableNice = true
 			cfg.StartupPollInterval = 10 * time.Millisecond
-			cfg.OnEvent = func(ev aihelper.Event) {
-				switch ev.Kind {
-				case aihelper.EventReady:
-					readyCh <- ev
-				case aihelper.EventStopped:
-					stoppedCh <- ev
-				}
-			}
+			cfg.OnEvent = obs.onEvent
 		},
 	})
 	if err != nil {
@@ -796,28 +826,21 @@ func TestServiceReconfigureCancelledCallerContextStopsOldHelper(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	var evReady aihelper.Event
-	select {
-	case evReady = <-readyCh:
-	case <-ctx.Done():
-		t.Fatal("timed out waiting for built-in helper ready")
-	}
+	evReady := obs.waitReady(t, f.clk, "built-in helper ready")
 	meta := fetchHelperMeta(t, evReady.Port)
 	waitJobStatus(t, updates, embeddings.JobKindBackfill, jobs.StatusSucceeded)
 
-	// Block a drain_dirty job inside FetchText until genCancelCh closes, and
-	// cancel the caller's Reconfigure context right when Reconfigure enters Step 3.
+	// Cancel reconfCtx inside FetchText BEFORE signaling fetchEntered so
+	// reconfCtx is guaranteed cancelled before calling Reconfigure.
 	reconfCtx, cancelReconf := context.WithCancel(ctx)
 	fetchEntered := make(chan struct{}, 1)
 	prov.mu.Lock()
 	prov.onFetch = func(_, _ string) {
+		cancelReconf()
 		select {
 		case fetchEntered <- struct{}{}:
 		default:
 		}
-		// Cancel caller's Reconfigure context right as the worker observes cancellation
-		// (after Step 2 has committed) so Step 3/4/5 execute with a cancelled caller ctx.
-		cancelReconf()
 	}
 	prov.mu.Unlock()
 
@@ -832,6 +855,11 @@ func TestServiceReconfigureCancelledCallerContextStopsOldHelper(t *testing.T) {
 	case <-fetchEntered:
 	case <-ctx.Done():
 		t.Fatal("timed out waiting for dirty fetch")
+	}
+	select {
+	case <-reconfCtx.Done():
+	case <-ctx.Done():
+		t.Fatal("timed out waiting for reconfCtx cancellation")
 	}
 
 	// Reconfigure with a fresh context that gets cancelled right before WaitDone finishes:
@@ -899,11 +927,7 @@ func TestServiceReconfigureCancelledCallerContextStopsOldHelper(t *testing.T) {
 	}
 
 	// Old helper MUST have exited cleanly and removed its API key file (no orphan process).
-	select {
-	case <-stoppedCh:
-	case <-ctx.Done():
-		t.Fatal("old built-in helper did not stop after mid-Reconfigure caller cancellation")
-	}
+	obs.waitStopped(t, "old built-in helper stop after mid-Reconfigure caller cancellation")
 	if _, statErr := os.Stat(meta.APIKeyFile); !os.IsNotExist(statErr) {
 		t.Fatalf("old helper API key file %s still exists after stop: %v", meta.APIKeyFile, statErr)
 	}
@@ -1022,7 +1046,7 @@ func TestServiceMissingModelFileGracefulDegradation(t *testing.T) {
 	prov := newFakeProvider(embeddings.ItemKindNote)
 	prov.setItem("ws_1", "note_1", "Missing model test note", true)
 
-	readyCh := make(chan struct{}, 4)
+	obs := newHelperObserver()
 	mgr, updates := newTestJobsManager(t, f, 0)
 
 	// 1. Startup with a DB-saved model_file missing on disk degrades gracefully to FTS5-only.
@@ -1041,14 +1065,7 @@ func TestServiceMissingModelFileGracefulDegradation(t *testing.T) {
 			cfg.GOOS = "darwin"
 			cfg.DisableNice = true
 			cfg.StartupPollInterval = 10 * time.Millisecond
-			cfg.OnEvent = func(ev aihelper.Event) {
-				if ev.Kind == aihelper.EventReady {
-					select {
-					case readyCh <- struct{}{}:
-					default:
-					}
-				}
-			}
+			cfg.OnEvent = obs.onEvent
 		},
 	})
 	if err != nil {
@@ -1106,11 +1123,7 @@ func TestServiceMissingModelFileGracefulDegradation(t *testing.T) {
 	}, embeddings.ReconfigureOptions{}); err != nil {
 		t.Fatalf("Reconfigure(restored model): %v", err)
 	}
-	select {
-	case <-readyCh:
-	case <-ctx.Done():
-		t.Fatal("timed out waiting for recovered built-in helper")
-	}
+	obs.waitReady(t, f.clk, "recovered built-in helper")
 	waitJobStatus(t, updates, embeddings.JobKindBackfill, jobs.StatusSucceeded)
 
 	st, err = svc.Status(ctx)

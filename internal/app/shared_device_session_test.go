@@ -6,11 +6,13 @@ import (
 	"encoding/json"
 	"net/http"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/tumbleweedlabs/outpost/internal/auth"
 	"github.com/tumbleweedlabs/outpost/internal/config"
+	"github.com/tumbleweedlabs/outpost/internal/db"
 	"github.com/tumbleweedlabs/outpost/internal/httpapi"
 	"github.com/tumbleweedlabs/outpost/internal/settings"
 	"github.com/tumbleweedlabs/outpost/internal/testutil"
@@ -768,6 +770,117 @@ func TestAdminSharedDeviceIdleTimeoutValidationAndEnforcement(t *testing.T) {
 	}
 }
 
+type sharedDeviceSSEReader struct {
+	t        *testing.T
+	cancel   context.CancelFunc
+	lines    chan string
+	observed []string
+	errMu    sync.Mutex
+	scanErr  error
+}
+
+func openSharedDeviceSSEStream(t *testing.T, ti *testutil.TestInstance, cookie *http.Cookie) *sharedDeviceSSEReader {
+	t.Helper()
+	streamCtx, cancel := context.WithCancel(t.Context())
+	req, err := http.NewRequestWithContext(streamCtx, http.MethodGet, ti.URL+"/api/v1/events", nil)
+	if err != nil {
+		cancel()
+		t.Fatal(err)
+	}
+	req.AddCookie(cookie)
+	resp, err := ti.Client.Do(req)
+	if err != nil {
+		cancel()
+		t.Fatalf("GET /api/v1/events: %v", err)
+	}
+	if resp.StatusCode != http.StatusOK {
+		_ = resp.Body.Close()
+		cancel()
+		t.Fatalf("GET /api/v1/events status = %d, want 200", resp.StatusCode)
+	}
+
+	r := &sharedDeviceSSEReader{
+		t:      t,
+		cancel: cancel,
+		lines:  make(chan string, 64),
+	}
+	t.Cleanup(func() {
+		cancel()
+		_ = resp.Body.Close()
+	})
+
+	go func() {
+		defer close(r.lines)
+		defer resp.Body.Close()
+		sc := bufio.NewScanner(resp.Body)
+		for sc.Scan() {
+			select {
+			case r.lines <- sc.Text():
+			case <-streamCtx.Done():
+				return
+			}
+		}
+		if err := sc.Err(); err != nil && streamCtx.Err() == nil {
+			r.errMu.Lock()
+			r.scanErr = err
+			r.errMu.Unlock()
+		}
+	}()
+	return r
+}
+
+func (r *sharedDeviceSSEReader) scanError() error {
+	r.errMu.Lock()
+	defer r.errMu.Unlock()
+	return r.scanErr
+}
+
+func (r *sharedDeviceSSEReader) waitForLine(wantSubstr string, forbidden ...string) string {
+	r.t.Helper()
+	for {
+		select {
+		case line, ok := <-r.lines:
+			if !ok {
+				r.t.Fatalf("SSE stream closed before seeing %q (scanErr=%v); observed lines: %q", wantSubstr, r.scanError(), r.observed)
+			}
+			r.observed = append(r.observed, line)
+			for _, bad := range forbidden {
+				if strings.Contains(line, bad) {
+					r.t.Fatalf("SSE stream unexpectedly emitted %q while waiting for %q; observed lines: %q", line, wantSubstr, r.observed)
+				}
+			}
+			if strings.Contains(line, wantSubstr) {
+				return line
+			}
+		case <-r.t.Context().Done():
+			r.t.Fatalf("context cancelled waiting for SSE line containing %q (err=%v); observed lines: %q", wantSubstr, r.t.Context().Err(), r.observed)
+		}
+	}
+}
+
+func (r *sharedDeviceSSEReader) waitClosed(forbidden ...string) {
+	r.t.Helper()
+	for {
+		select {
+		case line, ok := <-r.lines:
+			if !ok {
+				if err := r.scanError(); err != nil {
+					r.t.Fatalf("SSE scanner error before EOF: %v; observed lines: %q", err, r.observed)
+				}
+				return
+			}
+			r.observed = append(r.observed, line)
+			for _, bad := range forbidden {
+				if strings.Contains(line, bad) {
+					r.t.Fatalf("SSE stream unexpectedly emitted %q before closing; observed lines: %q", line, r.observed)
+				}
+			}
+		case <-r.t.Context().Done():
+			r.t.Fatalf("context cancelled waiting for SSE stream to close (err=%v); observed lines: %q", r.t.Context().Err(), r.observed)
+		}
+	}
+}
+
 func TestSharedDeviceSSERearmsOnInteractiveSlideAndExpiresWhenIdle(t *testing.T) {
 	t.Parallel()
 
@@ -777,57 +890,15 @@ func TestSharedDeviceSSERearmsOnInteractiveSlideAndExpiresWhenIdle(t *testing.T)
 	_, _ = setupAdminHTTP(t, ti, "admin@example.test", "admin", isolationPassword)
 	sharedCookie, _ := loginCookieWithSharedDevice(t, ti, "admin@example.test", isolationPassword, true)
 
-	streamCtx, cancel := context.WithCancel(t.Context())
-	defer cancel()
-	req, err := http.NewRequestWithContext(streamCtx, http.MethodGet, ti.URL+"/api/v1/events", nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	req.AddCookie(sharedCookie)
-	resp, err := ti.Client.Do(req)
-	if err != nil {
-		t.Fatalf("GET /api/v1/events: %v", err)
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("GET /api/v1/events status = %d, want 200", resp.StatusCode)
-	}
-
-	lines := make(chan string, 64)
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		sc := bufio.NewScanner(resp.Body)
-		for sc.Scan() {
-			lines <- sc.Text()
-		}
-	}()
-
-	waitForLine := func(wantSubstr string) {
-		t.Helper()
-		deadline := time.NewTimer(5 * time.Second)
-		defer deadline.Stop()
-		for {
-			select {
-			case line := <-lines:
-				if strings.Contains(line, wantSubstr) {
-					return
-				}
-			case <-done:
-				t.Fatalf("SSE stream closed before seeing %q", wantSubstr)
-			case <-deadline.C:
-				t.Fatalf("timed out waiting for SSE line containing %q", wantSubstr)
-			}
-		}
-	}
+	stream := openSharedDeviceSSEStream(t, ti, sharedCookie)
 
 	// Wait for initial connected comment frame so timers are armed.
-	waitForLine(": connected")
+	stream.waitForLine(": connected")
 
 	// Advance +6m and drain the ping emitted during that jump BEFORE sliding, so
 	// subsequent assertions cannot be satisfied by a stale buffered ping.
 	ti.Clock.Advance(6 * time.Minute)
-	waitForLine(": ping")
+	stream.waitForLine(": ping")
 
 	// Send interactive activity at +6m so idle_expires_at slides from +10m to +16m.
 	actResp, actBody := doJSONReq(t, ti, http.MethodPost, "/api/v1/auth/shared-session/activity", nil, sharedCookie, sameOriginHeaders(ti))
@@ -836,34 +907,12 @@ func TestSharedDeviceSSERearmsOnInteractiveSlideAndExpiresWhenIdle(t *testing.T)
 	// Advance past original +10m deadline to +11m: SSE MUST NOT emit auth.expired;
 	// instead it re-arms to +16m and delivers a fresh keepalive ping.
 	ti.Clock.Advance(5 * time.Minute) // now +11m
-	deadline := time.NewTimer(5 * time.Second)
-	for sawFreshPing := false; !sawFreshPing; {
-		select {
-		case line := <-lines:
-			if strings.Contains(line, "auth.expired") {
-				deadline.Stop()
-				t.Fatalf("SSE stream prematurely emitted %q at +11m after interactive slide to +16m", line)
-			}
-			if strings.Contains(line, ": ping") {
-				sawFreshPing = true
-			}
-		case <-done:
-			deadline.Stop()
-			t.Fatal("SSE stream prematurely closed at +11m after interactive slide to +16m")
-		case <-deadline.C:
-			t.Fatal("timed out waiting for fresh SSE ping at +11m")
-		}
-	}
-	deadline.Stop()
+	stream.waitForLine(": ping", "auth.expired", "auth.revoked")
 
 	// Advance to +16m without further interactive activity -> SSE emits auth.expired and closes cleanly.
 	ti.Clock.Advance(5 * time.Minute) // now +16m
-	waitForLine("event: auth.expired")
-	select {
-	case <-done:
-	case <-time.After(5 * time.Second):
-		t.Fatal("SSE stream did not close after emitting auth.expired")
-	}
+	stream.waitForLine("event: auth.expired", "auth.revoked")
+	stream.waitClosed("auth.revoked")
 }
 
 func TestSharedDeviceSSELiveStreamSurvivesPassedCloseDeadlineAndStillExpiresOnIdleAndCap(t *testing.T) {
@@ -881,51 +930,8 @@ func TestSharedDeviceSSELiveStreamSurvivesPassedCloseDeadlineAndStillExpiresOnId
 	// beacon commits closing_deadline_at.
 	_ = fetchMeWithSession(t, ti, sharedCookie)
 
-	streamCtx, cancel := context.WithCancel(t.Context())
-	defer cancel()
-	req, err := http.NewRequestWithContext(streamCtx, http.MethodGet, ti.URL+"/api/v1/events", nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	req.AddCookie(sharedCookie)
-	resp, err := ti.Client.Do(req)
-	if err != nil {
-		t.Fatalf("GET /api/v1/events: %v", err)
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("GET /api/v1/events status = %d, want 200", resp.StatusCode)
-	}
-
-	lines := make(chan string, 64)
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		sc := bufio.NewScanner(resp.Body)
-		for sc.Scan() {
-			lines <- sc.Text()
-		}
-	}()
-
-	waitForLine := func(wantSubstr string) {
-		t.Helper()
-		deadline := time.NewTimer(5 * time.Second)
-		defer deadline.Stop()
-		for {
-			select {
-			case line := <-lines:
-				if strings.Contains(line, wantSubstr) {
-					return
-				}
-			case <-done:
-				t.Fatalf("SSE stream closed before seeing %q", wantSubstr)
-			case <-deadline.C:
-				t.Fatalf("timed out waiting for SSE line containing %q", wantSubstr)
-			}
-		}
-	}
-
-	waitForLine(": connected")
+	stream := openSharedDeviceSSEStream(t, ti, sharedCookie)
+	stream.waitForLine(": connected")
 
 	// Delayed close beacon from closing sibling commits AFTER SSE is open.
 	closeResp, closeBody := doJSONReq(t, ti, http.MethodPost, "/api/v1/auth/shared-session/closing", nil, sharedCookie, headers)
@@ -935,25 +941,7 @@ func TestSharedDeviceSSELiveStreamSurvivesPassedCloseDeadlineAndStillExpiresOnId
 	// The live SSE stream must NOT emit auth.expired; it must clear the stale
 	// closing_deadline_at and emit a keepalive ping.
 	ti.Clock.Advance(25 * time.Second)
-	deadline := time.NewTimer(5 * time.Second)
-	for sawPing := false; !sawPing; {
-		select {
-		case line := <-lines:
-			if strings.Contains(line, "auth.expired") {
-				deadline.Stop()
-				t.Fatalf("live SSE stream emitted %q past passed closing_deadline_at", line)
-			}
-			if strings.Contains(line, ": ping") {
-				sawPing = true
-			}
-		case <-done:
-			deadline.Stop()
-			t.Fatal("live SSE stream closed past passed closing_deadline_at")
-		case <-deadline.C:
-			t.Fatal("timed out waiting for SSE ping past passed closing_deadline_at")
-		}
-	}
-	deadline.Stop()
+	stream.waitForLine(": ping", "auth.expired", "auth.revoked")
 
 	// Stale closing_deadline_at was cleared and session remains active.
 	var closingDeadline string
@@ -969,54 +957,13 @@ func TestSharedDeviceSSELiveStreamSurvivesPassedCloseDeadlineAndStillExpiresOnId
 
 	// Idle expiry at +10m MUST still terminate the live SSE stream!
 	ti.Clock.Advance(10 * time.Minute)
-	waitForLine("event: auth.expired")
-	select {
-	case <-done:
-	case <-time.After(5 * time.Second):
-		t.Fatal("SSE stream did not close after idle expiry")
-	}
+	stream.waitForLine("event: auth.expired", "auth.revoked")
+	stream.waitClosed("auth.revoked")
 
 	// 8-hour absolute cap MUST still terminate a live SSE stream even with active pings/activity.
 	capCookie, _ := loginCookieWithSharedDevice(t, ti, "admin@example.test", isolationPassword, true)
-	capCtx, capCancel := context.WithCancel(t.Context())
-	defer capCancel()
-	capReq, err := http.NewRequestWithContext(capCtx, http.MethodGet, ti.URL+"/api/v1/events", nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	capReq.AddCookie(capCookie)
-	capResp, err := ti.Client.Do(capReq)
-	if err != nil {
-		t.Fatalf("GET /api/v1/events (cap): %v", err)
-	}
-	defer capResp.Body.Close()
-	capLines := make(chan string, 64)
-	capDone := make(chan struct{})
-	go func() {
-		defer close(capDone)
-		sc := bufio.NewScanner(capResp.Body)
-		for sc.Scan() {
-			capLines <- sc.Text()
-		}
-	}()
-	waitCap := func(wantSubstr string) {
-		t.Helper()
-		dl := time.NewTimer(5 * time.Second)
-		defer dl.Stop()
-		for {
-			select {
-			case line := <-capLines:
-				if strings.Contains(line, wantSubstr) {
-					return
-				}
-			case <-capDone:
-				t.Fatalf("cap SSE stream closed before seeing %q", wantSubstr)
-			case <-dl.C:
-				t.Fatalf("timed out waiting for cap SSE line containing %q", wantSubstr)
-			}
-		}
-	}
-	waitCap(": connected")
+	capStream := openSharedDeviceSSEStream(t, ti, capCookie)
+	capStream.waitForLine(": connected")
 
 	// Slide interactively every 8 minutes up to 7h52m, then advance to 8h00m.
 	for step := 0; step < 59; step++ {
@@ -1025,12 +972,54 @@ func TestSharedDeviceSSELiveStreamSurvivesPassedCloseDeadlineAndStillExpiresOnId
 		assertAccountStatus(t, r, b, http.StatusOK, "")
 	}
 	ti.Clock.Advance(8 * time.Minute) // now +8h00m
-	waitCap("event: auth.expired")
-	select {
-	case <-capDone:
-	case <-time.After(5 * time.Second):
-		t.Fatal("cap SSE stream did not close at 8h absolute cap")
+	capStream.waitForLine("event: auth.expired", "auth.revoked")
+	capStream.waitClosed("auth.revoked")
+}
+
+func TestSharedDeviceSSESweeperEmitsAuthExpiredBeforeTimer(t *testing.T) {
+	t.Parallel()
+
+	ti := testutil.NewTestInstance(t, testutil.WithEnv(map[string]string{
+		"OUTPOST_AUTH_SHARED_DEVICE_IDLE_MINUTES": "30",
+	}))
+	_, adminCookie := setupAdminHTTP(t, ti, "admin@example.test", "admin", isolationPassword)
+	headers := sameOriginHeaders(ti)
+
+	// 1. Force SweepExpiredSharedDeviceSessions to reap an expired shared-device
+	// session while its live SSE stream's expiryTimer (+30m) and pingTicker (+25s)
+	// remain unarmed on the frozen clock: client MUST receive event: auth.expired
+	// (never auth.revoked or premature EOF).
+	sharedCookie, sharedSess := loginCookieWithSharedDevice(t, ti, "admin@example.test", isolationPassword, true)
+	stream := openSharedDeviceSSEStream(t, ti, sharedCookie)
+	stream.waitForLine(": connected")
+
+	expiredAt := db.FormatTime(ti.Clock.Now().UTC().Add(-time.Second))
+	if _, err := ti.DB.Writer().ExecContext(t.Context(),
+		`UPDATE sessions SET idle_expires_at = ? WHERE id = ?`, expiredAt, sharedSess.ID,
+	); err != nil {
+		t.Fatalf("backdate idle_expires_at: %v", err)
 	}
+
+	swept, err := ti.Instance.Auth().SweepExpiredSharedDeviceSessions(t.Context())
+	if err != nil || swept != 1 {
+		t.Fatalf("SweepExpiredSharedDeviceSessions = (%d, %v), want (1, nil)", swept, err)
+	}
+
+	stream.waitForLine("event: auth.expired", "auth.revoked")
+	stream.waitForLine(`"reason":"shared_device_expired"`, "auth.revoked")
+	stream.waitClosed("auth.revoked")
+
+	// 2. Explicit revocation of a live shared-device session still emits auth.revoked.
+	revokedCookie, revokedSess := loginCookieWithSharedDevice(t, ti, "admin@example.test", isolationPassword, true)
+	revStream := openSharedDeviceSSEStream(t, ti, revokedCookie)
+	revStream.waitForLine(": connected")
+
+	delResp, delBody := doJSONReq(t, ti, http.MethodDelete, "/api/v1/me/sessions/"+revokedSess.ID, nil, adminCookie, headers)
+	assertAccountStatus(t, delResp, delBody, http.StatusNoContent, "")
+
+	revStream.waitForLine("event: auth.revoked", "auth.expired")
+	revStream.waitForLine(`"reason":"session_revoked"`, "auth.expired")
+	revStream.waitClosed("auth.expired")
 }
 
 func TestSharedDevicePendingOIDCAndProviderOAuthSurvivesCloseBeacon(t *testing.T) {

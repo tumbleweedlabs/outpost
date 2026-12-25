@@ -381,10 +381,11 @@ func buildSanitizedEnv(goos, runDir string, getenv func(string) string) []string
 
 // Supervisor manages the lifecycle of a local llama-server helper process.
 type Supervisor struct {
-	cfg        Config
-	logger     *slog.Logger
-	clock      clock.Clock
-	httpClient *http.Client
+	cfg          Config
+	logger       *slog.Logger
+	clock        clock.Clock
+	httpClient   *http.Client
+	allocatePort func() (int, error)
 
 	mu        sync.Mutex
 	started   bool
@@ -498,8 +499,9 @@ func New(cfg Config) (*Supervisor, error) {
 				return http.ErrUseLastResponse
 			},
 		},
-		state:   initialState,
-		changed: make(chan struct{}),
+		allocatePort: allocateLoopbackPort,
+		state:        initialState,
+		changed:      make(chan struct{}),
 	}, nil
 }
 
@@ -762,7 +764,11 @@ func (s *Supervisor) run(ctx context.Context, binaryPath, prlimitPath, nicePath 
 }
 
 func (s *Supervisor) runAttempt(ctx context.Context, attempt int, binaryPath, prlimitPath, nicePath string) (wasStable bool, retErr error) {
-	port, err := allocateLoopbackPort()
+	allocPort := s.allocatePort
+	if allocPort == nil {
+		allocPort = allocateLoopbackPort
+	}
+	port, err := allocPort()
 	if err != nil {
 		return false, fmt.Errorf("allocate loopback port: %w", err)
 	}
@@ -833,7 +839,7 @@ func (s *Supervisor) runAttempt(ctx context.Context, attempt int, binaryPath, pr
 	exited := false
 	var exitErr error
 
-	logFailureOutput := func(reason string, err error) {
+	logFailureOutput := func(reason string, err error) string {
 		attrs := []any{
 			"attempt", attempt,
 			"pid", pid,
@@ -844,10 +850,12 @@ func (s *Supervisor) runAttempt(ctx context.Context, attempt int, binaryPath, pr
 		if errors.As(err, &ee) {
 			attrs = append(attrs, "exit_code", ee.ExitCode())
 		}
-		if tail := sanitizeCapturedOutput(logBuf.String(), apiKey); tail != "" {
+		tail := sanitizeCapturedOutput(logBuf.String(), apiKey)
+		if tail != "" {
 			attrs = append(attrs, "stderr_tail", tail)
 		}
 		s.logger.Warn("ai helper failure details", attrs...)
+		return tail
 	}
 
 	normalizeUnexpectedExit := func(err error) error {
@@ -925,7 +933,9 @@ func (s *Supervisor) runAttempt(ctx context.Context, attempt int, binaryPath, pr
 		if startErr == nil {
 			startErr = normalizeUnexpectedExit(exitErr)
 		}
-		logFailureOutput("startup_failed", startErr)
+		if tail := logFailureOutput("startup_failed", startErr); tail != "" {
+			startErr = fmt.Errorf("%w: %s", startErr, tail)
+		}
 		s.emit(Event{
 			Kind:    EventExited,
 			State:   StateUnhealthy,
