@@ -15,9 +15,13 @@ describe('settings search index', () => {
     }
   });
 
-  it('places Connected apps directly below Security under Account and resolves #app-passwords to it', () => {
+  it('places Connected apps directly below Sign-in & security under Account and resolves #app-passwords to it', () => {
     const account = settingsGroups.find((group) => group.label === 'Account');
     expect(account?.sections.map((section) => section.id)).toEqual(['profile', 'security', 'connected-apps']);
+
+    const security = settingsSection('security');
+    expect(security?.label).toBe('Sign-in & security');
+    expect(security?.to).toBe('/settings/security');
 
     const connectedApps = settingsSection('connected-apps');
     expect(connectedApps?.label).toBe('Connected apps');
@@ -96,7 +100,7 @@ describe('settings search index', () => {
     expect(tasks?.keywords).not.toContain('columns');
   });
 
-  it('indexes Allow optional external lookups and Browser cache controls under Security', () => {
+  it('indexes Allow optional external lookups and Browser cache controls under Sign-in & security', () => {
     const security = settingsSection('security');
     expect(security?.keywords).toContain('browser cache');
     expect(security?.keywords).toContain('shared device');

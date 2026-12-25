@@ -5,7 +5,7 @@ import { admin, expect, expireStepUp, newTestContext, openUserMenu, post, test, 
 
 const iPhone = 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_4 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.4 Mobile/15E148 Safari/604.1';
 
-test('Security fits on one screen, with every change in a dialog', async ({ page, browser, context, origin }) => {
+test('Sign-in & security fits on one screen, with every change in a dialog', async ({ page, browser, context, origin }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   await post(context, origin, '/auth/setup', admin);
   // A second session, signed in from a phone.
@@ -103,9 +103,10 @@ test('Security fits on one screen, with every change in a dialog', async ({ page
     await expect(page.getByTestId('toast').filter({ hasText: 'Revoked Pixel contacts' })).toBeVisible();
     await expect(renamed).toHaveCount(0);
 
-    // Recent activity on Security names what happened, and View all opens the full list.
-    await settingsNav.getByRole('link', { name: 'Security' }).click();
+    // Recent activity on Sign-in & security names what happened, and View all opens the full list.
+    await settingsNav.getByRole('link', { name: 'Sign-in & security' }).click();
     await expect(page).toHaveURL(origin + '/settings/security');
+    await expect(page.getByRole('heading', { level: 1, name: 'Sign-in & security', exact: true })).toBeVisible();
     const activity = page.getByRole('region', { name: 'Recent activity' });
     await expect(activity).toContainText('Revoked an app password');
     await expect(activity).toContainText('Turned on two-step verification');
@@ -113,6 +114,7 @@ test('Security fits on one screen, with every change in a dialog', async ({ page
     await activity.getByRole('link', { name: 'View all' }).click();
     await expect(page).toHaveURL(origin + '/settings/security/activity');
     await expect(page.getByTestId('security-activity')).toContainText('Changed password');
+    await expect(page.getByTestId('security-back')).toHaveText('Sign-in & security');
     await page.getByTestId('security-back').click();
     await expect(page).toHaveURL(origin + '/settings/security');
   } finally {

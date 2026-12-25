@@ -1275,7 +1275,7 @@ export function SecurityScreen({
 
         <SurfaceSection
           title="Password, 2FA & connected accounts"
-          description="Changes that require Step-up Re-authentication open in your Instance's web Security settings."
+          description="Changes that require Step-up Re-authentication open in your Instance's web Sign-in & security settings."
           grouped
         >
           <SurfaceCard isLast>
@@ -1289,7 +1289,7 @@ export function SecurityScreen({
                 onPress={() => void handleOpenWebSecurity()}
                 disabled={!webSecurityUrl}
                 accessibilityRole="button"
-                accessibilityLabel="Open web Security settings"
+                accessibilityLabel="Open web Sign-in & security settings"
                 style={({ pressed }) => [
                   styles.secondaryButton,
                   {
@@ -1301,7 +1301,7 @@ export function SecurityScreen({
               >
                 <ExternalLink size={15} color={colors.accentText} strokeWidth={2} />
                 <Text style={[typography.bodyMedium, { color: colors.accentText }]}>
-                  Manage security on the web
+                  Manage sign-in &amp; security on the web
                 </Text>
               </Pressable>
             </View>
