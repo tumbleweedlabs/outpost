@@ -24,6 +24,8 @@ tags:
           text: "Open"
           optional: true
 
+# Keep a generous 45s wait for manual un-preapproved runs where iOS 26+ `lsd`
+# can pause ~20-25s after "Open" is tapped before dispatching `UIOpenURLAction`.
 - extendedWaitUntil:
     visible:
       id: "tasks-screen"
@@ -44,7 +46,8 @@ tags:
     timeout: 15000
 
 # 2. Verify mismatched instance origin is refused without navigating away from Email
-# (iOS already approved the app's custom URL scheme in step 1, so no second "Open" prompt appears.)
+# (The custom URL scheme is already pre-approved by scripts/run-mobile-e2e.sh, or
+# approved in step 1 on manual runs, so no second "Open" prompt appears.)
 - openLink: "${OUTPOST_DEEP_LINK_MISMATCH_URL}"
 - extendedWaitUntil:
     visible: ".*different Outpost Instance.*"
