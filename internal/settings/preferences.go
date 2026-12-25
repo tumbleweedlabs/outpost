@@ -90,6 +90,8 @@ type Preferences struct {
 	WorkbenchTaskTags                   []string                   `json:"workbench_task_tags" nullable:"false" doc:"Normalized lowercase task tag filters (without leading #) for Workbench, max 20."`
 	ShowHiddenFiles                     bool                       `json:"show_hidden_files"`
 	ExternalLookupsEnabled              bool                       `json:"external_lookups_enabled" doc:"Allow optional external lookups and handoffs (such as opening Calendar event locations in Maps)."`
+	BrowserCacheEnabled                 bool                       `json:"browser_cache_enabled" doc:"User preference to allow persistent local browser caching (IndexedDB, note recovery drafts, and local hints). Takes effect only when Instance-level caching is allowed by the Admin."`
+	BrowserCacheEffective               bool                       `json:"browser_cache_effective" doc:"Effective two-level browser caching policy for this account: true only when both Instance-level caching is allowed by the Admin and browser_cache_enabled is true. Admin toggles change this value without rotating preferences ETag or X-Outpost-Latest-Seq, and clients must additionally disable persistent browser storage on Shared Device Sessions (session.shared_device)."`
 	Shortcuts                           map[string]string          `json:"shortcuts"`
 	ETag                                string                     `json:"etag"`
 	UpdatedAt                           *time.Time                 `json:"updated_at,omitempty"`
@@ -159,6 +161,7 @@ type PreferencePatch struct {
 	WorkbenchTaskTags                   []string                    `json:"workbench_task_tags,omitempty" nullable:"false" maxItems:"20" doc:"Whole-list replacement of Workbench task tag filters (normalized lowercase, leading # stripped, max 20); omit to leave unchanged, pass an empty array to clear."`
 	ShowHiddenFiles                     *bool                       `json:"show_hidden_files,omitempty"`
 	ExternalLookupsEnabled              *bool                       `json:"external_lookups_enabled,omitempty" doc:"Allow optional external lookups and handoffs (such as opening Calendar event locations in Maps)."`
+	BrowserCacheEnabled                 *bool                       `json:"browser_cache_enabled,omitempty" doc:"User preference to allow persistent local browser caching (IndexedDB, note recovery drafts, and local hints) when permitted by the Instance Admin."`
 }
 
 type PreferenceConflict struct {
@@ -168,50 +171,83 @@ type PreferenceConflict struct {
 
 func (e *PreferenceConflict) Error() string { return "preferences have changed" }
 
-func readPreferences(ctx context.Context, q *sqlcgen.Queries, workspaceID string) (Preferences, int64, error) {
+func (s *Service) browserCacheAllowed() bool {
+	if s == nil || s.cfgFn == nil {
+		return true
+	}
+	cfg := s.cfgFn()
+	if cfg == nil {
+		return true
+	}
+	return cfg.BrowserCacheEnabled
+}
+
+// BrowserCacheInvalidationReason reports why persistent browser caching is
+// currently disabled for workspaceID ("admin_disabled" or "user_disabled"), or
+// "" when both Instance Admin policy and the User's saved preference allow it.
+func (s *Service) BrowserCacheInvalidationReason(ctx context.Context, workspaceID string) string {
+	if !s.browserCacheAllowed() {
+		return "admin_disabled"
+	}
+	if workspaceID == "" || s.store == nil {
+		return ""
+	}
+	row, err := s.store.Queries().GetPreferences(ctx, workspaceID)
+	if err != nil {
+		return ""
+	}
+	if row.BrowserCacheEnabled == 0 {
+		return "user_disabled"
+	}
+	return ""
+}
+
+func readPreferences(ctx context.Context, q *sqlcgen.Queries, workspaceID string, instanceBrowserCacheAllowed bool) (Preferences, int64, error) {
 	prefs := Preferences{
 		Theme: "graphite", Mode: "system", Surface: "inset", BadgeMode: "dot", DriveLayout: "list", DriveRootLayout: "default",
 		NotesLayout: "compact", NotesSort: "modified", NotesEditorWidth: "standard",
-		NotesAttachmentDestination:  NotesAttachmentDestination{Location: "note_folder"},
-		NotesAttachmentSyntax:       "wiki",
-		NotesAutoUpdateLinks:        true,
-		CalendarWeekStart:           "sunday",
-		CalendarTimeFormat:          "12h",
-		DateFormat:                  "auto",
-		CalendarBirthdaysEnabled:    true,
-		CalendarBirthdaysVisible:    true,
-		CalendarBirthdaysDAVExposed: true,
-		CalendarTasksEnabled:        true,
-		CalendarTasksVisible:        true,
-		CalendarTasksDAVExposed:     true,
-		MailLayout:                  "right_split",
-		MailDensity:                 "compact",
-		MailConversationGrouping:    true,
-		MailMarkReadDelay:           "short_pause",
-		MailMarkReadOnTrash:         true,
-		MailMarkReadOnArchive:       true,
-		MailMarkReadOnMove:          false,
-		MailUndoSendSeconds:         5,
-		MailInlineImageSize:         "large",
-		MailSendChecksEnabled:       true,
-		MailSuggestFollowUp:         true,
+		NotesAttachmentDestination:   NotesAttachmentDestination{Location: "note_folder"},
+		NotesAttachmentSyntax:        "wiki",
+		NotesAutoUpdateLinks:         true,
+		CalendarWeekStart:            "sunday",
+		CalendarTimeFormat:           "12h",
+		DateFormat:                   "auto",
+		CalendarBirthdaysEnabled:     true,
+		CalendarBirthdaysVisible:     true,
+		CalendarBirthdaysDAVExposed:  true,
+		CalendarTasksEnabled:         true,
+		CalendarTasksVisible:         true,
+		CalendarTasksDAVExposed:      true,
+		MailLayout:                   "right_split",
+		MailDensity:                  "compact",
+		MailConversationGrouping:     true,
+		MailMarkReadDelay:            "short_pause",
+		MailMarkReadOnTrash:          true,
+		MailMarkReadOnArchive:        true,
+		MailMarkReadOnMove:           false,
+		MailUndoSendSeconds:          5,
+		MailInlineImageSize:          "large",
+		MailSendChecksEnabled:        true,
+		MailSuggestFollowUp:          true,
 		MailBadgeMode:                "dot",
 		MailHiddenViews:              []string{},
 		MailPurchasesIncludeShipping: true,
 		MailSwipeLeft:                "archive",
 		MailSwipeRight:               "toggle_read",
-		TasksAutoArchive:            "2w",
-		TasksDefaultTimedReminder:   "at_time",
-		TasksDefaultDateReminder:    "none",
-		TasksDateReminderTime:       "09:00",
-		TasksFloatShown:             true,
-		TasksFloatSource:            "today",
-		TasksBadgeMode:              "dot",
-		WorkbenchTaskScope:          "columns",
-		WorkbenchTaskColumns:        []string{},
-		WorkbenchTaskTags:           []string{},
-		ExternalLookupsEnabled:      true,
-		Shortcuts:                   map[string]string{}, ETag: preferenceETag(0),
+		TasksAutoArchive:             "2w",
+		TasksDefaultTimedReminder:    "at_time",
+		TasksDefaultDateReminder:     "none",
+		TasksDateReminderTime:        "09:00",
+		TasksFloatShown:              true,
+		TasksFloatSource:             "today",
+		TasksBadgeMode:               "dot",
+		WorkbenchTaskScope:           "columns",
+		WorkbenchTaskColumns:         []string{},
+		WorkbenchTaskTags:            []string{},
+		ExternalLookupsEnabled:       true,
+		BrowserCacheEnabled:          true,
+		BrowserCacheEffective:        instanceBrowserCacheAllowed,
+		Shortcuts:                    map[string]string{}, ETag: preferenceETag(0),
 	}
 	row, err := q.GetPreferences(ctx, workspaceID)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -223,6 +259,8 @@ func readPreferences(ctx context.Context, q *sqlcgen.Queries, workspaceID string
 	if err := json.Unmarshal([]byte(row.Document), &prefs); err != nil {
 		return prefs, 0, err
 	}
+	prefs.BrowserCacheEnabled = row.BrowserCacheEnabled != 0
+	prefs.BrowserCacheEffective = instanceBrowserCacheAllowed && prefs.BrowserCacheEnabled
 	switch prefs.NotesEditorWidth {
 	case "standard", "wide", "full":
 	default:
@@ -331,9 +369,10 @@ func preferenceETag(revision int64) string {
 
 func (s *Service) Preferences(ctx context.Context, workspaceID string) (Preferences, error) {
 	var prefs Preferences
+	instanceAllowed := s.browserCacheAllowed()
 	err := s.store.ReadTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
 		var err error
-		prefs, _, err = readPreferences(ctx, q, workspaceID)
+		prefs, _, err = readPreferences(ctx, q, workspaceID, instanceAllowed)
 		if err != nil {
 			return err
 		}
@@ -350,7 +389,7 @@ func (s *Service) Preferences(ctx context.Context, workspaceID string) (Preferen
 // PreferencesTx loads Workspace preferences inside the caller's existing
 // transaction (for example a strict DAV ReadTx).
 func (s *Service) PreferencesTx(ctx context.Context, q *sqlcgen.Queries, workspaceID string) (Preferences, error) {
-	prefs, _, err := readPreferences(ctx, q, workspaceID)
+	prefs, _, err := readPreferences(ctx, q, workspaceID, s.browserCacheAllowed())
 	return prefs, err
 }
 
@@ -370,13 +409,15 @@ func (s *Service) UpdatePreferences(ctx context.Context, p *authctx.Principal, i
 	}
 	var prefs Preferences
 	var change wsync.Change
+	var browserCacheDisabled bool
 	err := s.store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
 		if err := s.authorizeMutation(ctx, q, p, false, false); err != nil {
 			return err
 		}
+		instanceAllowed := s.browserCacheAllowed()
 		var revision int64
 		var err error
-		prefs, revision, err = readPreferences(ctx, q, p.WorkspaceID)
+		prefs, revision, err = readPreferences(ctx, q, p.WorkspaceID, instanceAllowed)
 		if err != nil {
 			return err
 		}
@@ -757,19 +798,40 @@ func (s *Service) UpdatePreferences(ctx context.Context, p *authctx.Principal, i
 		if patch.ExternalLookupsEnabled != nil {
 			prefs.ExternalLookupsEnabled = *patch.ExternalLookupsEnabled
 		}
+		if patch.BrowserCacheEnabled != nil {
+			prefs.BrowserCacheEnabled = *patch.BrowserCacheEnabled
+		}
+		prefs.BrowserCacheEffective = instanceAllowed && prefs.BrowserCacheEnabled
+		browserCacheDisabled = prevPrefs.BrowserCacheEnabled && !prefs.BrowserCacheEnabled
 		if shortcuts != nil {
 			prefs.Shortcuts = *shortcuts
 		}
 		now := s.clock.Now().UTC()
 		prefs.UpdatedAt = &now
 		prefs.ETag = preferenceETag(revision + 1)
-		raw, err := json.Marshal(prefs)
+		// Omit browser_cache_enabled (stored authoritatively in its own SQL
+		// column) and browser_cache_effective (computed dynamically from live
+		// Admin config) from the JSON blob so stale copies never linger there.
+		type storedPreferences struct {
+			Preferences
+			BrowserCacheEnabled   *bool `json:"browser_cache_enabled,omitempty"`
+			BrowserCacheEffective *bool `json:"browser_cache_effective,omitempty"`
+		}
+		raw, err := json.Marshal(storedPreferences{Preferences: prefs})
 		if err != nil {
 			return err
 		}
 		nowStr := db.FormatTime(now)
-		if err := q.SavePreferences(ctx, sqlcgen.SavePreferencesParams{
-			WorkspaceID: p.WorkspaceID, Document: string(raw), Revision: revision + 1, UpdatedAt: nowStr,
+		var browserCacheCol int64
+		if prefs.BrowserCacheEnabled {
+			browserCacheCol = 1
+		}
+		if err := q.SavePreferencesWithBrowserCache(ctx, sqlcgen.SavePreferencesWithBrowserCacheParams{
+			WorkspaceID:         p.WorkspaceID,
+			Document:            string(raw),
+			Revision:            revision + 1,
+			UpdatedAt:           nowStr,
+			BrowserCacheEnabled: browserCacheCol,
 		}); err != nil {
 			return err
 		}
@@ -798,8 +860,13 @@ func (s *Service) UpdatePreferences(ctx context.Context, p *authctx.Principal, i
 		prefs.LatestSeq = change.Seq
 		return nil
 	})
-	if err == nil && s.onWorkspaceChange != nil {
-		s.onWorkspaceChange(change)
+	if err == nil {
+		if s.onWorkspaceChange != nil {
+			s.onWorkspaceChange(change)
+		}
+		if browserCacheDisabled && s.onWorkspaceBrowserCacheDisabled != nil {
+			s.onWorkspaceBrowserCacheDisabled(p.WorkspaceID)
+		}
 	}
 	return prefs, err
 }

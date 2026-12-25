@@ -10,6 +10,7 @@ import {
 function makeFeatures(overrides: Partial<InstanceFeatures> = {}): InstanceFeatures {
   return {
     app_passwords: true,
+    browser_cache: true,
     calendar: true,
     calendar_subscriptions: true,
     contacts: true,

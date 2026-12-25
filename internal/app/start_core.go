@@ -86,6 +86,16 @@ func (i *Instance) startCoreServices(
 				svc.PublishStatusUpdate(cbCtx)
 			}
 		},
+		OnInstanceBrowserCacheDisabled: func() {
+			sseHub.PublishBrowserCacheInvalidatedAll(sse.BrowserCacheInvalidatedEvent{
+				Reason: sse.BrowserCacheInvalidatedAdminDisabled,
+			})
+		},
+		OnWorkspaceBrowserCacheDisabled: func(workspaceID string) {
+			sseHub.PublishBrowserCacheInvalidated(workspaceID, sse.BrowserCacheInvalidatedEvent{
+				Reason: sse.BrowserCacheInvalidatedUserDisabled,
+			})
+		},
 		OnStorageUsageChanged: func(ev settings.WorkspaceStorageUsageEvent) {
 			sseHub.PublishStorageUsageChanged(ev.WorkspaceID, sse.StorageUsageChangedEvent{
 				TotalBytes:     ev.TotalBytes,

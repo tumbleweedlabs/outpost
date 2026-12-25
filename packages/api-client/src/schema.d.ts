@@ -2636,7 +2636,7 @@ export interface paths {
         };
         /**
          * Stream live Workspace events via Server-Sent Events
-         * @description Authenticated per-User thin-signal SSE stream emitting item.changed (with monotonic seq as SSE id), job.updated, sync.status, preview.ready, auth.expired, auth.revoked, resync.required, mail.counts_updated, storage.usage_changed (coalesced Workspace storage summary {total_bytes, threshold_bytes, status}), quota.warning (85%/100% soft quota crossings {threshold_percent, total_bytes, threshold_bytes, status}), and drive.watch_changed (Drive watch/polling transitions and failures {mode, state, last_checked?}) events plus ': ping' keepalives every 25s. Ephemeral operational events (including storage.usage_changed, quota.warning, and drive.watch_changed) carry no SSE id and are not replayed across disconnects; clients should refetch live usage and watch status on reconnect.
+         * @description Authenticated per-User thin-signal SSE stream emitting item.changed (with monotonic seq as SSE id), job.updated, sync.status, preview.ready, auth.expired, auth.revoked, resync.required, mail.counts_updated, storage.usage_changed (coalesced Workspace storage summary {total_bytes, threshold_bytes, status}), quota.warning (85%/100% soft quota crossings {threshold_percent, total_bytes, threshold_bytes, status}), drive.watch_changed (Drive watch/polling transitions and failures {mode, state, last_checked?}), and browser_cache.invalidated (live cache wipe signal {reason: admin_disabled|user_disabled} instructing open tabs to wipe local browser storage without signing out; also emitted immediately on non-Drive stream connect whenever browser caching is already disabled) events plus ': ping' keepalives every 25s. Ephemeral operational events (including storage.usage_changed, quota.warning, drive.watch_changed, and browser_cache.invalidated) carry no SSE id and are not replayed across disconnects; clients should refetch live usage, watch status, capabilities, and preferences on reconnect.
          */
         get: operations["streamEvents"];
         put?: never;
@@ -9319,6 +9319,8 @@ export interface components {
         };
         FeaturesStruct: {
             app_passwords: boolean;
+            /** @description True when persistent local browser caching (IndexedDB, note recovery drafts, and local hints) is allowed on this Instance. */
+            browser_cache: boolean;
             calendar: boolean;
             calendar_subscriptions: boolean;
             contacts: boolean;
@@ -9397,6 +9399,8 @@ export interface components {
             value: unknown;
         };
         GeneralSettingsPatch: {
+            /** @description Allow browsers to persist a per-User local cache (IndexedDB, note recovery drafts, and local hints). Turning off disables local browser caching Instance-wide and immediately wipes open tabs. */
+            browser_cache_enabled?: boolean;
             /** @description One-click opt-out: when true, disables optional external calls Instance-wide (external_lookups_enabled, mail_dkim_dns_verification, web_push_enabled, and mobile_push_enabled) in one atomic update. False is ignored; use the individual settings to turn them back on. */
             disable_optional_external_calls?: boolean;
             /** @description Allow optional external lookups and handoffs across clients (such as opening Calendar event locations in Maps). */
@@ -12624,6 +12628,8 @@ export interface components {
              * @enum {string}
              */
             badge_mode?: "count" | "dot" | "off";
+            /** @description User preference to allow persistent local browser caching (IndexedDB, note recovery drafts, and local hints) when permitted by the Instance Admin. */
+            browser_cache_enabled?: boolean;
             calendar_auto_apply_trusted_mail_updates?: boolean;
             calendar_birthdays_dav_exposed?: boolean;
             calendar_birthdays_enabled?: boolean;
@@ -12752,6 +12758,10 @@ export interface components {
              * @enum {string}
              */
             badge_mode: "count" | "dot" | "off";
+            /** @description Effective two-level browser caching policy for this account: true only when both Instance-level caching is allowed by the Admin and browser_cache_enabled is true. Admin toggles change this value without rotating preferences ETag or X-Outpost-Latest-Seq, and clients must additionally disable persistent browser storage on Shared Device Sessions (session.shared_device). */
+            browser_cache_effective: boolean;
+            /** @description User preference to allow persistent local browser caching (IndexedDB, note recovery drafts, and local hints). Takes effect only when Instance-level caching is allowed by the Admin. */
+            browser_cache_enabled: boolean;
             /** @description Automatically apply verified email updates, cancellations, and guest replies to already-saved local Calendar events. */
             calendar_auto_apply_trusted_mail_updates: boolean;
             /** @description Expose the read-only Birthdays Calendar over CalDAV when enabled. */
@@ -13676,7 +13686,7 @@ export interface components {
         };
         /**
          * SSEEventEnvelope
-         * @description Union of JSON event data payloads emitted on GET /api/v1/events (event: item.changed, job.updated, sync.status, preview.ready, auth.expired, auth.revoked, resync.required, mail.counts_updated, storage.usage_changed, quota.warning, drive.watch_changed).
+         * @description Union of JSON event data payloads emitted on GET /api/v1/events (event: item.changed, job.updated, sync.status, preview.ready, auth.expired, auth.revoked, resync.required, mail.counts_updated, storage.usage_changed, quota.warning, drive.watch_changed, browser_cache.invalidated).
          */
         SSEEventEnvelope: components["schemas"]["SSEItemChangedEvent"] | components["schemas"]["SSEJobUpdatedEvent"] | components["schemas"]["SSESyncStatusEvent"] | components["schemas"]["SSEPreviewReadyEvent"] | components["schemas"]["SSEAuthExpiredEvent"] | components["schemas"]["SSEResyncRequiredEvent"] | components["schemas"]["SSEMailCountsUpdatedEvent"];
         SSEItemChangedEvent: {

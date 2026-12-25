@@ -35,6 +35,12 @@ const (
 	EventQuotaWarning = "quota.warning"
 	// EventDriveWatchChanged carries live Drive filesystem watch/polling state transitions and failures.
 	EventDriveWatchChanged = "drive.watch_changed"
+	// EventBrowserCacheInvalidated instructs open browser tabs to immediately
+	// wipe persistent local browser storage without signing out.
+	EventBrowserCacheInvalidated = "browser_cache.invalidated"
+
+	BrowserCacheInvalidatedAdminDisabled = "admin_disabled"
+	BrowserCacheInvalidatedUserDisabled  = "user_disabled"
 
 	DefaultPingInterval = 25 * time.Second
 	DefaultBufferSize   = 64
@@ -132,6 +138,14 @@ type DriveWatchChangedEvent struct {
 	LastChecked *time.Time `json:"last_checked,omitempty" doc:"Timestamp of the most recent completed Drive check, if any."`
 }
 
+// BrowserCacheInvalidatedEvent is emitted on event: browser_cache.invalidated
+// whenever an Admin disables Instance-wide browser caching or a User disables
+// browser caching in their preferences, so open tabs wipe local persistent
+// storage immediately without signing out.
+type BrowserCacheInvalidatedEvent struct {
+	Reason string `json:"reason" enum:"admin_disabled,user_disabled" doc:"Why local browser caching was disabled (admin_disabled or user_disabled)."`
+}
+
 // AuthExpiredEvent is emitted right before closing an SSE stream whose Bearer
 // access token has expired so clients can refresh cleanly instead of blind-retrying 401.
 type AuthExpiredEvent struct {
@@ -162,14 +176,15 @@ type latestSeqProvider interface {
 
 // HubOptions configures the per-User thin-signal SSE Hub.
 type HubOptions struct {
-	Clock              clock.Clock
-	Logger             *slog.Logger
-	Replayer           Replayer
-	PingInterval       time.Duration
-	BufferSize         int
-	MaxReplay          int
-	SessionStillActive func(context.Context, *authctx.Principal) bool
-	SessionExpiresAt   func(context.Context, *authctx.Principal) (time.Time, bool)
+	Clock                         clock.Clock
+	Logger                        *slog.Logger
+	Replayer                      Replayer
+	PingInterval                  time.Duration
+	BufferSize                    int
+	MaxReplay                     int
+	SessionStillActive            func(context.Context, *authctx.Principal) bool
+	SessionExpiresAt              func(context.Context, *authctx.Principal) (time.Time, bool)
+	BrowserCacheInvalidatedReason func(ctx context.Context, workspaceID string) string
 }
 
 type outboundMessage struct {
@@ -214,14 +229,15 @@ func (s *subscriber) matchesPillar(pillar string) bool {
 // streams with bounded send buffers, clock-driven pings and token expiry,
 // Last-Event-ID replay, targeted disconnect, and clean shutdown.
 type Hub struct {
-	clock              clock.Clock
-	logger             *slog.Logger
-	replayer           Replayer
-	pingInterval       time.Duration
-	bufferSize         int
-	maxReplay          int
-	sessionStillActive func(context.Context, *authctx.Principal) bool
-	sessionExpiresAt   func(context.Context, *authctx.Principal) (time.Time, bool)
+	clock                         clock.Clock
+	logger                        *slog.Logger
+	replayer                      Replayer
+	pingInterval                  time.Duration
+	bufferSize                    int
+	maxReplay                     int
+	sessionStillActive            func(context.Context, *authctx.Principal) bool
+	sessionExpiresAt              func(context.Context, *authctx.Principal) (time.Time, bool)
+	browserCacheInvalidatedReason func(ctx context.Context, workspaceID string) string
 
 	mu               sync.RWMutex
 	closed           bool
@@ -259,17 +275,18 @@ func NewHub(opts HubOptions) *Hub {
 		maxReplay = DefaultMaxReplay
 	}
 	return &Hub{
-		clock:              clk,
-		logger:             logger,
-		replayer:           opts.Replayer,
-		pingInterval:       pingInterval,
-		bufferSize:         bufSize,
-		maxReplay:          maxReplay,
-		sessionStillActive: opts.SessionStillActive,
-		sessionExpiresAt:   opts.SessionExpiresAt,
-		byWorkspace:        make(map[string]map[*subscriber]struct{}),
-		byToken:            make(map[string]map[*subscriber]struct{}),
-		lastDisconnected:   make(map[string]time.Time),
+		clock:                         clk,
+		logger:                        logger,
+		replayer:                      opts.Replayer,
+		pingInterval:                  pingInterval,
+		bufferSize:                    bufSize,
+		maxReplay:                     maxReplay,
+		sessionStillActive:            opts.SessionStillActive,
+		sessionExpiresAt:              opts.SessionExpiresAt,
+		browserCacheInvalidatedReason: opts.BrowserCacheInvalidatedReason,
+		byWorkspace:                   make(map[string]map[*subscriber]struct{}),
+		byToken:                       make(map[string]map[*subscriber]struct{}),
+		lastDisconnected:              make(map[string]time.Time),
 	}
 }
 
@@ -474,6 +491,22 @@ func (h *Hub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	// Emit an initial browser_cache.invalidated signal after registration whenever
+	// caching is already disabled for the Instance or Workspace so a loading tab
+	// that fetched capabilities/preferences right before a disable toggle cannot
+	// miss the live broadcast while connecting.
+	if !sub.driveOnly && h.browserCacheInvalidatedReason != nil {
+		if reason := h.browserCacheInvalidatedReason(streamCtx, principal.WorkspaceID); reason != "" {
+			if err := writeEvent(formatEvent("", EventBrowserCacheInvalidated, BrowserCacheInvalidatedEvent{Reason: reason})); err != nil {
+				if errors.Is(err, context.Canceled) {
+					emitRevokedIfNeeded()
+				}
+				return
+			}
+			wroteAnyFrame = true
+		}
+	}
+
 	if !wroteAnyFrame {
 		// Check revocation before emitting the initial comment so streams revoked
 		// during replay close cleanly without extra frames.
@@ -640,6 +673,26 @@ func (h *Hub) PublishDriveWatchChanged(workspaceID string, ev DriveWatchChangedE
 	}
 	h.deliver(workspaceID, wsync.PillarDrive, true, outboundMessage{
 		frame: formatEvent("", EventDriveWatchChanged, ev),
+	})
+}
+
+// PublishBrowserCacheInvalidated notifies all active non-Drive SSE streams for
+// workspaceID to wipe persistent local browser storage immediately without signing out.
+func (h *Hub) PublishBrowserCacheInvalidated(workspaceID string, ev BrowserCacheInvalidatedEvent) {
+	if workspaceID == "" {
+		return
+	}
+	h.deliver(workspaceID, "", false, outboundMessage{
+		frame: formatEvent("", EventBrowserCacheInvalidated, ev),
+	})
+}
+
+// PublishBrowserCacheInvalidatedAll fans out browser_cache.invalidated to all
+// active non-Drive SSE streams across every connected Workspace (for example
+// when an Admin disables Instance-wide browser caching).
+func (h *Hub) PublishBrowserCacheInvalidatedAll(ev BrowserCacheInvalidatedEvent) {
+	h.deliverAll("", false, outboundMessage{
+		frame: formatEvent("", EventBrowserCacheInvalidated, ev),
 	})
 }
 
@@ -884,6 +937,43 @@ func (h *Hub) deliver(workspaceID, pillar string, driveAllowed bool, msg outboun
 		case sub.send <- msg:
 		default:
 			stalled = append(stalled, sub)
+		}
+	}
+	var emptied []string
+	for _, sub := range stalled {
+		if h.removeLocked(sub) {
+			emptied = append(emptied, sub.workspaceID)
+		}
+	}
+	h.mu.Unlock()
+
+	for _, sub := range stalled {
+		sub.disconnect()
+	}
+	h.notifyPresence(emptied...)
+}
+
+func (h *Hub) deliverAll(pillar string, driveAllowed bool, msg outboundMessage) {
+	h.mu.Lock()
+	if len(h.byWorkspace) == 0 {
+		h.mu.Unlock()
+		return
+	}
+
+	var stalled []*subscriber
+	for _, wsSet := range h.byWorkspace {
+		for sub := range wsSet {
+			if sub.driveOnly && !driveAllowed {
+				continue
+			}
+			if pillar != "" && !sub.matchesPillar(pillar) {
+				continue
+			}
+			select {
+			case sub.send <- msg:
+			default:
+				stalled = append(stalled, sub)
+			}
 		}
 	}
 	var emptied []string
