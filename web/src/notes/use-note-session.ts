@@ -65,20 +65,21 @@ function createBrowserRecoveryStorage(userID: string, itemID: string): NoteSessi
 export const sharedNoteSessionRegistry = createNoteSessionRegistry((userID, itemID, hooks, seed) => {
   const initialDoc = seed?.initialDoc ?? null;
   const seedQC = seed?.queryClient;
-  let canServeSeededOnce = Boolean(initialDoc && seed?.skipInitialFetchIfFresh);
+  let allowFreshCacheOnce = Boolean(initialDoc && seed?.skipInitialFetchIfFresh);
   const noteKey = ['notes', userID, 'note', itemID] as const;
 
   const transport: NoteSessionTransport = seedQC
     ? {
         async getNote(id, signal) {
-          if (canServeSeededOnce && initialDoc && id === itemID) {
-            canServeSeededOnce = false;
-            const q = seedQC.getQueryCache().find({ queryKey: noteKey, exact: true });
-            if (q && q.state.status === 'success' && !q.state.isInvalidated && isWorkspaceSSEHealthy()) {
-              return initialDoc;
+          if (allowFreshCacheOnce && id === itemID) {
+            allowFreshCacheOnce = false;
+            const q = seedQC.getQueryCache().find<NoteDocument>({ queryKey: noteKey, exact: true });
+            const cached = q?.state.status === 'success' ? q.state.data : undefined;
+            if (cached && q && !q.state.isInvalidated && isWorkspaceSSEHealthy()) {
+              return cached;
             }
           }
-          canServeSeededOnce = false;
+          allowFreshCacheOnce = false;
           const fresh = await getNoteRequest(id, signal);
           seedQC.setQueryData(noteKey, fresh);
           return fresh;
@@ -103,7 +104,7 @@ export const sharedNoteSessionRegistry = createNoteSessionRegistry((userID, item
       }
     : browserTransport;
 
-  return createNoteSession({
+  const session = createNoteSession({
     itemID,
     initialDoc,
     transport,
@@ -114,6 +115,15 @@ export const sharedNoteSessionRegistry = createNoteSessionRegistry((userID, item
     onListsChanged: hooks.onListsChanged,
     newIdempotencyKey,
   });
+
+  if (seedQC) {
+    hooks.onBeforeStart?.(() => {
+      const snap = session.getSnapshot();
+      allowFreshCacheOnce = !snap.problem && !snap.offline;
+    });
+  }
+
+  return session;
 });
 
 export interface UseNoteSessionOptions {

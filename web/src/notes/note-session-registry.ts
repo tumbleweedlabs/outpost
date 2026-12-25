@@ -23,6 +23,11 @@ export interface NoteSessionConsumer {
 export interface NoteSessionRegistryHooks {
   subscribeRefresh: NoteRefreshSubscribe;
   onListsChanged: () => void;
+  /**
+   * Registers a callback invoked right before `session.start()` transitions an
+   * idle, warm, or preserved-hidden entry from `refCount === 0` to active.
+   */
+  onBeforeStart?: (callback: () => void) => void;
 }
 
 export interface SharedNoteSessionEntry {
@@ -124,6 +129,7 @@ interface InternalEntry extends SharedNoteSessionEntry {
   consumers: Set<ConsumerRecord>;
   hiddenHolds: Set<symbol>;
   refreshBridge: RefreshBridge;
+  beforeStart?: () => void;
   lastOnListsChanged?: () => void;
   refCount: number;
   drainToken: number;
@@ -256,6 +262,9 @@ export function createNoteSessionRegistry(
       {
         subscribeRefresh: refreshBridge.subscribe,
         onListsChanged: () => notifyListsChanged(internal),
+        onBeforeStart: (callback) => {
+          internal.beforeStart = callback;
+        },
       },
       seed,
     );
@@ -302,10 +311,14 @@ export function createNoteSessionRegistry(
       internal.lastOnListsChanged = record.onListsChanged;
     }
 
+    const startingFromIdle = internal.refCount === 0;
     internal.consumers.add(record);
     internal.refCount += 1;
     internal.drainToken += 1;
     syncConsumers(internal);
+    if (startingFromIdle) {
+      internal.beforeStart?.();
+    }
     internal.session.start();
 
     let released = false;

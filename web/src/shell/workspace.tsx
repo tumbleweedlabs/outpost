@@ -172,6 +172,7 @@ function WorkspaceChrome({ user }: { user: User }) {
 
   // Lazy-load the coordinated leader-tab background warm-up scheduler after
   // first paint so it stays completely out of the initial /mail & entry JS bundles.
+  const [warmupResetTick, setWarmupResetTick] = useState(0);
   const warmupRef = useRef<{ stop(): void; notifyNavigation(app: CoreAppId | null): void } | null>(null);
   useEffect(() => {
     if (!cacheHydrationReady) return;
@@ -228,7 +229,7 @@ function WorkspaceChrome({ user }: { user: User }) {
       warmupRef.current?.stop();
       warmupRef.current = null;
     };
-  }, [cacheHydrationReady, dispatcher, queryClient, user.id]);
+  }, [cacheHydrationReady, dispatcher, queryClient, user.id, warmupResetTick]);
 
   // Immediately yield/abort in-flight background warm-up fetches on navigation
   // and re-prioritize the newly active App after frame 1.
@@ -290,12 +291,31 @@ function WorkspaceChrome({ user }: { user: User }) {
       return;
     }
     if (!cacheBothConfirmedOn) return;
+    const wasOff = cacheWipedRef.current;
     cacheWipedRef.current = false;
     cacheWasOnRef.current = true;
     setBrowserCachePolicy(user.id, true);
     const store = getActiveUserCacheStore();
     if (store?.userID === user.id && store.isDisabled()) store.setDisabled(false);
-  }, [cacheBothConfirmedOn, cacheOff, cachePolicySyncTick, user.id]);
+    if (wasOff) {
+      let cancelled = false;
+      if (store?.userID === user.id) {
+        void import('../cache/runtime')
+          .then(async (rt) => {
+            await store.flush();
+            if (cancelled || store.userID !== user.id || store.isDisabled()) return;
+            await store.refreshAccounting();
+            if (cancelled || store.userID !== user.id || store.isDisabled()) return;
+            rt.flushQueryCacheToStore(queryClient, store);
+          })
+          .catch(() => undefined);
+      }
+      setWarmupResetTick((n) => n + 1);
+      return () => {
+        cancelled = true;
+      };
+    }
+  }, [cacheBothConfirmedOn, cacheOff, cachePolicySyncTick, queryClient, user.id]);
   const shortcuts = useMemo(() => {
     const all = configuredShortcuts(prefs?.shortcuts);
     return user.is_admin ? all : all.filter(({ id }) => id !== 'nav.admin');

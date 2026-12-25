@@ -145,3 +145,37 @@ export function attachQueryPersistence(queryClient: QueryClient, store: UserCach
     );
   });
 }
+
+/**
+ * Persists all currently successful cacheable queries in `queryClient` into
+ * `store` (used when browser caching transitions from disabled back to enabled
+ * on the leader tab so already-loaded queries populate IndexedDB immediately).
+ */
+export function flushQueryCacheToStore(queryClient: QueryClient, store: UserCacheStore): number {
+  if (store.isDisabled() || isQueryPersistenceSuppressed(queryClient) || !isSyncLeaderForUser(store.userID)) {
+    return 0;
+  }
+  let count = 0;
+  const generation = store.getGeneration();
+  for (const query of queryClient.getQueryCache().getAll()) {
+    if (query.state.status !== 'success') continue;
+    const data = query.state.data;
+    if (data == null) continue;
+    const cls = classifyQuerySnapshot(query.queryKey, store.userID, data);
+    if (!cls) continue;
+    void store.putSnapshot(
+      {
+        queryHash: query.queryHash,
+        queryKey: query.queryKey,
+        app: cls.app,
+        tier: cls.tier,
+        data,
+        dataUpdatedAt: query.state.dataUpdatedAt || Date.now(),
+        seq: getQuerySeq(queryClient, query.queryHash),
+      },
+      generation,
+    );
+    count += 1;
+  }
+  return count;
+}

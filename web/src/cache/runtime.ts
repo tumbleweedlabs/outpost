@@ -1,5 +1,6 @@
 export {
   attachQueryPersistence,
+  flushQueryCacheToStore,
   hydrateActiveApp,
   hydrateRemainingAppsInBackground,
   withoutQueryPersistence,

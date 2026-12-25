@@ -189,20 +189,21 @@ function createScratchpadRecoveryStorage(userID: string): NoteSessionRecoverySto
 export const sharedScratchpadSessionRegistry = createNoteSessionRegistry((userID, itemID, hooks, seed) => {
   const initialDoc = seed?.initialDoc ?? null;
   const seedQC = seed?.queryClient;
-  let canServeSeededOnce = Boolean(initialDoc && seed?.skipInitialFetchIfFresh);
+  let allowFreshCacheOnce = Boolean(initialDoc && seed?.skipInitialFetchIfFresh);
   const scratchpadKey = ['notes', userID, 'scratchpad'] as const;
 
   const transport: NoteSessionTransport = seedQC
     ? {
         async getNote(_id, signal) {
-          if (canServeSeededOnce && initialDoc) {
-            canServeSeededOnce = false;
-            const q = seedQC.getQueryCache().find({ queryKey: scratchpadKey, exact: true });
-            if (q && q.state.status === 'success' && !q.state.isInvalidated && isWorkspaceSSEHealthy()) {
-              return initialDoc;
+          if (allowFreshCacheOnce) {
+            allowFreshCacheOnce = false;
+            const q = seedQC.getQueryCache().find<ScratchpadDocument>({ queryKey: scratchpadKey, exact: true });
+            const cached = q?.state.status === 'success' ? q.state.data : undefined;
+            if (cached && q && !q.state.isInvalidated && isWorkspaceSSEHealthy()) {
+              return scratchpadToNoteDocument(cached);
             }
           }
-          canServeSeededOnce = false;
+          allowFreshCacheOnce = false;
           const doc = await getScratchpadRequest(signal);
           seedQC.setQueryData(scratchpadKey, doc);
           return scratchpadToNoteDocument(doc);
@@ -217,7 +218,7 @@ export const sharedScratchpadSessionRegistry = createNoteSessionRegistry((userID
       }
     : scratchpadTransport;
 
-  return createNoteSession({
+  const session = createNoteSession({
     itemID,
     initialDoc,
     transport,
@@ -228,6 +229,15 @@ export const sharedScratchpadSessionRegistry = createNoteSessionRegistry((userID
     onListsChanged: hooks.onListsChanged,
     newIdempotencyKey,
   });
+
+  if (seedQC) {
+    hooks.onBeforeStart?.(() => {
+      const snap = session.getSnapshot();
+      allowFreshCacheOnce = !snap.problem && !snap.offline;
+    });
+  }
+
+  return session;
 });
 
 export interface UseScratchpadSessionOptions {
