@@ -545,6 +545,8 @@ export function createUserCacheStore(options: UserCacheStoreOptions): UserCacheS
     store: PayloadStoreName, keyOf: (r: T) => string, filter: (r: T) => boolean, idx?: string, q?: IDBValidKey,
   ): Promise<T[]> {
     if (isOff()) return [];
+    await writeQueue;
+    if (isOff()) return [];
     const startGen = generation;
     const database = await openDatabase();
     if (isOff() || generation !== startGen) return [];

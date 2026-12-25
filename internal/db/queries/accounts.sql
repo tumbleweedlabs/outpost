@@ -196,6 +196,12 @@ WHERE id = ? AND user_id = ? AND workspace_id = ? AND revoked_at IS NULL
   AND absolute_expires_at > sqlc.arg(now)
   AND (closing_deadline_at IS NULL OR closing_deadline_at > sqlc.arg(now));
 
+-- name: GetUnrevokedSessionForLiveness :one
+SELECT id, step_up_at, shared_device, last_seen_at, idle_expires_at, absolute_expires_at, closing_deadline_at FROM sessions
+WHERE id = ? AND user_id = ? AND workspace_id = ? AND revoked_at IS NULL
+  AND idle_expires_at > sqlc.arg(now)
+  AND absolute_expires_at > sqlc.arg(now);
+
 -- name: HasBootstrapRecord :one
 SELECT count(*) FROM instance_bootstrap WHERE id = 1;
 

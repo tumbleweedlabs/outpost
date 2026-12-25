@@ -437,29 +437,57 @@ export function createWarmupScheduler(options: WarmupSchedulerOptions): WarmupSc
     if (bootMetaRunning) return false;
     bootMetaRunning = true;
 
+    const awaitInFlightQuery = async (queryKey: readonly unknown[]): Promise<boolean> => {
+      const existing = queryClient.getQueryCache().find({ queryKey, exact: true });
+      if (existing?.state.fetchStatus !== 'fetching' || !existing.promise) {
+        return false;
+      }
+      await new Promise<void>((resolve) => {
+        if (signal.aborted) {
+          resolve();
+          return;
+        }
+        const onAbort = () => resolve();
+        signal.addEventListener('abort', onAbort, { once: true });
+        void Promise.resolve(existing.promise)
+          .catch(() => undefined)
+          .finally(() => {
+            signal.removeEventListener('abort', onAbort);
+            resolve();
+          });
+      });
+      return true;
+    };
+
     void (async () => {
       try {
         if (!getCapabilities()) {
-          const caps = await runGatedRequest(signal, async (reqSignal) =>
-            requireData(await apiClient.GET('/api/v1/me/capabilities', {
-              signal: reqSignal,
-              headers: { 'X-Outpost-Activity': 'background' },
-            })),
-          );
-          if (!signal.aborted && runEpoch === epoch) {
-            queryClient.setQueryData(['capabilities', userID], caps);
+          const joined = await awaitInFlightQuery(['capabilities', userID]);
+          if (!joined && !getCapabilities() && !signal.aborted && runEpoch === epoch) {
+            const caps = await runGatedRequest(signal, async (reqSignal) =>
+              requireData(await apiClient.GET('/api/v1/me/capabilities', {
+                signal: reqSignal,
+                headers: { 'X-Outpost-Activity': 'background' },
+              })),
+            );
+            if (!signal.aborted && runEpoch === epoch) {
+              queryClient.setQueryData(['capabilities', userID], caps);
+            }
           }
         }
-        if (!getPreferences()) {
-          const prefs = await runGatedRequest(signal, async (reqSignal) => {
-            const res = await apiClient.GET('/api/v1/me/preferences', {
-              signal: reqSignal,
-              headers: { 'X-Outpost-Activity': 'background' },
+        if (!getPreferences() && !signal.aborted && runEpoch === epoch) {
+          const joined = await awaitInFlightQuery(['settings', 'preferences', userID]);
+          if (!joined && !getPreferences() && !signal.aborted && runEpoch === epoch) {
+            const prefs = await runGatedRequest(signal, async (reqSignal) => {
+              const res = await apiClient.GET('/api/v1/me/preferences', {
+                signal: reqSignal,
+                headers: { 'X-Outpost-Activity': 'background' },
+              });
+              return requireData(res);
             });
-            return requireData(res);
-          });
-          if (!signal.aborted && runEpoch === epoch) {
-            queryClient.setQueryData(['settings', 'preferences', userID], prefs);
+            if (!signal.aborted && runEpoch === epoch) {
+              queryClient.setQueryData(['settings', 'preferences', userID], prefs);
+            }
           }
         }
         if (runEpoch === epoch && !signal.aborted) {

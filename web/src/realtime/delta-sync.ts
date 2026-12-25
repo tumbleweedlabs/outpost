@@ -551,7 +551,7 @@ function buildUpsertTargets(
         return { app: 'calendar', prefixes: [['calendar', userID, 'calendar-trash'], ['calendar', userID, 'trash']] };
       }
       if (rt === 'sync_connection') {
-        return { app: 'calendar', prefixes: [['calendar', userID, 'sync-connections']] };
+        return { app: 'calendar', prefixes: [syncConnectionsKey(userID)] };
       }
       if (rt === 'preferences') {
         return {
@@ -646,7 +646,7 @@ function buildUpsertTargets(
       };
 
     case 'notes':
-      if (rt === 'scratchpad') return { app: 'notes', prefixes: [] };
+      if (rt === 'scratchpad') return { app: 'notes', prefixes: [['notes', userID, 'scratchpad']] };
       if (rt === 'note_folder') {
         return {
           app: 'notes',
@@ -876,7 +876,28 @@ function deserializeChangesFromBroadcast(raw: readonly SerializedSyncChange[]): 
   return out;
 }
 
-export async function applySurgicalChangesBatch(
+const surgicalBatchQueues = new WeakMap<QueryClient, Promise<unknown>>();
+
+export function applySurgicalChangesBatch(
+  changes: readonly SyncChangeItem[],
+  ctx: SurgicalPatchContext,
+  options?: {
+    readonly broadcast?: boolean;
+    readonly broadcastChanges?: boolean;
+    readonly syncSeq?: bigint;
+    readonly advanceSyncSeq?: boolean;
+  },
+): Promise<SurgicalPatchResult> {
+  const prev = surgicalBatchQueues.get(ctx.queryClient) ?? Promise.resolve();
+  const next = prev
+    .catch(() => {})
+    .then(() => runSurgicalChangesBatch(changes, ctx, options));
+  const tail = next.then(() => undefined, () => undefined);
+  surgicalBatchQueues.set(ctx.queryClient, tail);
+  return next;
+}
+
+async function runSurgicalChangesBatch(
   changes: readonly SyncChangeItem[],
   ctx: SurgicalPatchContext,
   options?: {
@@ -984,7 +1005,6 @@ export async function applySurgicalChangesBatch(
     } else if (pillar === 'notes') {
       if (rt === 'scratchpad') {
         noteRefreshSignals.push({ itemID: 'scratchpad', reconnect: false });
-        continue;
       }
       if (rt === 'note_folder') {
         noteRefreshSignals.push({ reconnect: false });
@@ -1044,7 +1064,11 @@ export async function applySurgicalChangesBatch(
             const { changed, next } = removeItemFromQueryData(query.state.data, spec.itemMatches);
             if (!changed) continue;
             handledHashes.add(query.queryHash);
+            const wasInvalidated = query.state.isInvalidated;
             queryClient.setQueryData(query.queryKey, next, { updatedAt: stamp });
+            if (wasInvalidated) {
+              void queryClient.invalidateQueries({ queryKey: query.queryKey, exact: true, refetchType: 'none' });
+            }
             if (canWriteStore) {
               const cls = classifyQuerySnapshot(query.queryKey, userID, next);
               if (cls) {
@@ -1924,22 +1948,27 @@ export function dispatchLivePillarEvent(
       break;
   }
 
-  // Clear stale detail snapshots & detail ETags in IndexedDB on live upserts too (Nit 18).
+  // Clear stale list/detail snapshots & detail ETags in IndexedDB on live upserts
+  // so advancing sync_seq never strands stale snapshots for off-screen Apps or Views.
   if (isLeader && store && store.userID === userID && !store.isDisabled()) {
     const gen = store.getGeneration();
-    if (eventName === 'item.changed' && rt && resID) {
+    if (eventName === 'item.changed' && rt) {
       const targets = buildUpsertTargets(userID, {
         seq: eventSeq ?? 0n,
         pillar,
         resource_type: rt,
-        resource_id: resID,
+        resource_id: resID ?? '',
         ...(parentID ? { parent_id: parentID } : {}),
         op: 'upsert',
       });
       for (const etagPath of targets.staleEtagPaths ?? []) {
         void store.deleteETag(etagPath, gen);
       }
-      if (targets.staleDetailPrefixes && targets.staleDetailPrefixes.length > 0 && targets.app) {
+      const prefixesToClear = [
+        ...targets.prefixes,
+        ...(targets.staleDetailPrefixes ?? []),
+      ];
+      if ((prefixesToClear.length > 0 || targets.driveParentCheck) && targets.app) {
         const appsToScan: CacheApp[] =
           targets.app === 'drive' ? ['drive', 'notes']
             : targets.app === 'notes' ? ['notes', 'drive']
@@ -1949,7 +1978,18 @@ export function dispatchLivePillarEvent(
             if (store.isDisabled() || store.getGeneration() !== gen) return;
             for (const snap of snaps) {
               if (isSnapshotAtOrAfterSeq(snap.seq, eventSeq)) continue;
-              if (matchesAnyPrefix(snap.queryKey, targets.staleDetailPrefixes!)) {
+              const matchesPrefix = prefixesToClear.length > 0 && matchesAnyPrefix(snap.queryKey, prefixesToClear);
+              const matchesDriveParent = Boolean(
+                targets.driveParentCheck
+                && driveListingMatchesParentOrItem(
+                  snap.queryKey,
+                  snap.data,
+                  userID,
+                  targets.driveParentCheck.resourceID,
+                  targets.driveParentCheck.parentID,
+                ),
+              );
+              if (matchesPrefix || matchesDriveParent) {
                 void store.deleteSnapshot(snap.queryHash, gen);
               }
             }

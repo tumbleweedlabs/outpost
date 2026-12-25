@@ -1762,6 +1762,7 @@ test.describe('Notes and standalone Drive Markdown', () => {
 
     // Contacts still keeps its own persisted width after Notes reset.
     await page.getByTestId('nav-contacts').click();
+    await expect(contactsSeparator).toBeVisible();
     await expect.poll(async () => Math.round((await box(contactsList)).width)).toBe(288);
 
     // Phone viewport hides the separator.
@@ -2188,12 +2189,16 @@ test.describe('Notes and standalone Drive Markdown', () => {
 
     // Present the Instance as OIDC-enabled so sign-out uses the browser form navigation path.
     await page.route('**/api/v1/meta', async (route) => {
-      const response = await route.fetch();
-      const body = await response.json() as components['schemas']['MetaResponseBody'];
-      await route.fulfill({
-        response,
-        json: { ...body, oidc: { ...body.oidc, available: true, button_label: 'Example ID' } },
-      });
+      try {
+        const response = await route.fetch();
+        const body = await response.json() as components['schemas']['MetaResponseBody'];
+        await route.fulfill({
+          response,
+          json: { ...body, oidc: { ...body.oidc, available: true, button_label: 'Example ID' } },
+        });
+      } catch {
+        // Ignore in-flight requests aborted when OIDC logout navigates away.
+      }
     });
 
     // Reject note PUT saves so the edited Note deterministically remains dirty.
@@ -2576,7 +2581,7 @@ test.describe('Notes and standalone Drive Markdown', () => {
     await expect(results.getByRole('status')).toHaveText('1 result');
     await expect(results.getByRole('button', { name: 'Remove tag #work/alpha', exact: true })).toBeVisible();
     await tagBrowser.locator('summary').click();
-    const rarePill = pillGroup.getByRole('button', { name: '#work/alpha', exact: true });
+    const rarePill = pillGroup.getByRole('button', { name: /^#work\/alpha(?:\s+1)?$/ });
     await expect(rarePill).toBeVisible();
     await expect(rarePill).toHaveAttribute('aria-pressed', 'true');
   });

@@ -985,11 +985,11 @@ test.describe('Zero-Wait DOM node ceilings (<= 1,500) on all four virtualized li
       const table = driveApp.getByRole('table', { name: 'CeilingDrive list' });
       const listEnd = driveApp.getByTestId('drive-list-end');
 
-      await expect(table).toHaveAttribute('aria-rowcount', '50');
+      await expect(table).toHaveAttribute('aria-rowcount', '51');
       await listEnd.scrollIntoViewIfNeeded();
-      await expect(table).toHaveAttribute('aria-rowcount', '100');
+      await expect(table).toHaveAttribute('aria-rowcount', '101');
       await listEnd.scrollIntoViewIfNeeded();
-      await expect(table).toHaveAttribute('aria-rowcount', '120');
+      await expect(table).toHaveAttribute('aria-rowcount', '121');
 
       const tableMetrics = await page.evaluate(() => ({
         totalNodes: document.querySelectorAll('*').length,

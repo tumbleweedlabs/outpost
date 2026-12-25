@@ -1264,5 +1264,146 @@ describe('reconnect zero-gap silence, cursor_expired rebuild, and transient erro
     await flushMicrotasks();
     expect(identityFetch).toHaveBeenCalledTimes(2);
   });
+
+  it('preserves isInvalidated on an off-screen list when a live delete arrives after an earlier upsert', async () => {
+    const userID = 'usr_preserve_inv';
+    const qc = createWebQueryClient();
+    cleanups.push(() => qc.clear());
+
+    const listKey = ['tasks', userID, 'list'] as const;
+    qc.setQueryData(listKey, [
+      { id: 'tsk_a', title: 'Task A' },
+      { id: 'tsk_b', title: 'Task B' },
+    ]);
+
+    // Earlier upsert invalidates the inactive (off-screen) query.
+    await applySurgicalChangesBatch(
+      [{ seq: 11n, pillar: 'tasks', resource_type: 'task', resource_id: 'tsk_new', op: 'upsert' }],
+      { userID, queryClient: qc, store: null, isLeader: true },
+    );
+    expect(qc.getQueryCache().find({ queryKey: listKey, exact: true })?.state.isInvalidated).toBe(true);
+
+    // Subsequent live delete patches tsk_a out in place without clearing isInvalidated.
+    await applySurgicalChangesBatch(
+      [{ seq: 12n, pillar: 'tasks', resource_type: 'task', resource_id: 'tsk_a', op: 'delete' }],
+      { userID, queryClient: qc, store: null, isLeader: true },
+    );
+
+    const query = qc.getQueryCache().find({ queryKey: listKey, exact: true });
+    expect(query?.state.data).toEqual([{ id: 'tsk_b', title: 'Task B' }]);
+    expect(query?.state.isInvalidated).toBe(true);
+  });
+
+  it('serializes concurrent live delete batches so two deletes never resurrect the first deleted item in IndexedDB', async () => {
+    const userID = 'usr_concurrent_deletes';
+    const qc = createWebQueryClient();
+    const store = createUserCacheStore({ userID, indexedDB: createFakeIndexedDB().factory });
+    await store.open();
+    cleanups.push(() => qc.clear(), () => store.close());
+
+    const listKey = ['tasks', userID, 'list'] as const;
+    const listHash = JSON.stringify(listKey);
+    await store.putSnapshot({
+      queryHash: listHash,
+      queryKey: listKey,
+      app: 'tasks',
+      tier: 'core_metadata',
+      data: [
+        { id: 'tsk_1', title: 'One' },
+        { id: 'tsk_2', title: 'Two' },
+        { id: 'tsk_3', title: 'Three' },
+      ],
+      dataUpdatedAt: Date.now(),
+      seq: '5',
+    });
+
+    // Fire two delete batches concurrently without awaiting between them.
+    await Promise.all([
+      applySurgicalChangesBatch(
+        [{ seq: 6n, pillar: 'tasks', resource_type: 'task', resource_id: 'tsk_1', op: 'delete' }],
+        { userID, queryClient: qc, store, isLeader: true },
+      ),
+      applySurgicalChangesBatch(
+        [{ seq: 7n, pillar: 'tasks', resource_type: 'task', resource_id: 'tsk_2', op: 'delete' }],
+        { userID, queryClient: qc, store, isLeader: true },
+      ),
+    ]);
+
+    const snaps = await store.listSnapshots('tasks');
+    const saved = snaps.find((s) => s.queryHash === listHash);
+    expect(saved?.data).toEqual([{ id: 'tsk_3', title: 'Three' }]);
+  });
+
+  it('invalidates scratchpad query and emits note refresh on catch-up scratchpad change', async () => {
+    const userID = 'usr_scratchpad_catchup';
+    const qc = createWebQueryClient();
+    cleanups.push(() => qc.clear());
+
+    const scratchKey = ['notes', userID, 'scratchpad'] as const;
+    const scratchFetch = vi.fn(async () => ({ content: 'v1' }));
+    observe(qc, scratchKey, scratchFetch);
+    await flushMicrotasks();
+    expect(scratchFetch).toHaveBeenCalledTimes(1);
+
+    const res = await applySurgicalChangesBatch(
+      [{ seq: 20n, pillar: 'notes', resource_type: 'scratchpad', resource_id: 'scratchpad', op: 'upsert' }],
+      { userID, queryClient: qc, store: null, isLeader: true },
+    );
+    await flushMicrotasks();
+
+    expect(scratchFetch).toHaveBeenCalledTimes(2);
+    expect(res.sideEffects.noteRefreshSignals).toContainEqual({ itemID: 'scratchpad', reconnect: false });
+  });
+
+  it('evicts stale Mail View list snapshots from IndexedDB on live mail_view upserts while /mail is unmounted', async () => {
+    const userID = 'usr_mail_view_live_idb';
+    const qc = createWebQueryClient();
+    const store = createUserCacheStore({ userID, indexedDB: createFakeIndexedDB().factory });
+    await store.open();
+    const transport = createFakeStreamTransport();
+    cleanups.push(() => qc.clear(), () => store.close());
+
+    const purchasesKey = ['mail', userID, 'views', 'conversations', 'purchases', '', '', '', ''] as const;
+    const purchasesHash = hashKey(purchasesKey);
+    await store.putSnapshot({
+      queryHash: purchasesHash,
+      queryKey: purchasesKey,
+      app: 'mail',
+      tier: 'core_metadata',
+      data: { pages: [{ items: [{ id: 'stale_shipping' }] }], pageParams: [undefined] },
+      dataUpdatedAt: Date.now(),
+      seq: '10',
+    });
+
+    const disp = createWorkspaceEventDispatcher({
+      userID,
+      queryClient: qc,
+      connect: transport.connect,
+      locks: null,
+      windowTarget: null,
+      documentTarget: null,
+      getCacheStore: () => store,
+    });
+    cleanups.push(() => disp.stop());
+
+    disp.start();
+    const conn = transport.handles[0]!;
+    conn.open({ latestSeq: 10n });
+    await flushMicrotasks();
+
+    // Live mail_view upsert arrives while /mail is unmounted (e.g. Reset Purchases learning in Settings).
+    conn.emit('item.changed', {
+      pillar: 'mail',
+      resource_type: 'mail_view',
+      resource_id: 'purchases',
+      op: 'upsert',
+      seq: 11,
+    }, '11');
+    await flushMicrotasks(20);
+
+    const remaining = await store.listSnapshots('mail');
+    expect(remaining.find((s) => s.queryHash === purchasesHash)).toBeUndefined();
+    expect(await store.getSyncSeq()).toBe(11n);
+  });
 });
 

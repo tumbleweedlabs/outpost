@@ -195,9 +195,12 @@ export function createDriveWarmupTasks(): WarmupTask[] {
           for (const folderID of allFolderIDs) {
             const branchKey = driveFolderTreeBranchQueryKey(ctx.userID, folderID, showHidden);
             if (hasFreshCachedQuery(ctx.queryClient, branchKey)) continue;
-            const folders = (subfoldersByParent.get(folderID) ?? []).sort((a, b) =>
-              a.name.localeCompare(b.name),
-            );
+            const folders = (subfoldersByParent.get(folderID) ?? [])
+              .map((folder) => ({
+                ...folder,
+                has_subfolders: (subfoldersByParent.get(folder.id)?.length ?? 0) > 0,
+              }))
+              .sort((a, b) => a.name.localeCompare(b.name));
             const listing: DriveListing = {
               items: folders,
               breadcrumbs: [],

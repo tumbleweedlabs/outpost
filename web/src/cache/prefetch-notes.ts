@@ -126,6 +126,7 @@ export function createNotesWarmupTasks(): WarmupTask[] {
               const fetched = await treeCtx.runRequest(async (reqSignal) => {
                 const res = await apiClient.GET('/api/v1/drive/items', {
                   signal: reqSignal,
+                  headers: { 'X-Outpost-Activity': 'background' },
                   params: { query: { parent_id: folderID, folders_only: true } },
                 });
                 return { page: requireData(res), response: res.response };
@@ -233,6 +234,7 @@ async function warmNotesListAndEnqueueBatches(
     const fetched = await ctx.runRequest(async (reqSignal) => {
       const res = await apiClient.GET('/api/v1/notes', {
         signal: reqSignal,
+        headers: { 'X-Outpost-Activity': 'background' },
         params: {
           query: {
             parent_id: rootFolderID,
@@ -282,6 +284,7 @@ async function warmNotesListAndEnqueueBatches(
       const page = await ctx.runRequest(async (reqSignal) => {
         const res = await apiClient.GET('/api/v1/notes', {
           signal: reqSignal,
+          headers: { 'X-Outpost-Activity': 'background' },
           params: {
             query: {
               sort: 'modified',

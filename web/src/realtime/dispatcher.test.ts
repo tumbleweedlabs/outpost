@@ -2215,4 +2215,40 @@ describe('WorkspaceEventDispatcher — SSE storage.usage_changed, quota.warning,
     expect(subviewFetch).toHaveBeenCalledTimes(2);
     expect(itemSharesFetch).toHaveBeenCalledTimes(2);
   });
+
+  it('invalidates Drive and Notes when a drive.s3_mutation job transitions to failed or cancelled', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
+    const { userID, queryClient, transport, dispatcher } = setupDispatcher();
+
+    const driveFetch = vi.fn(async () => ({ items: [] }));
+    const notesFetch = vi.fn(async () => ({ items: [] }));
+    observeQuery(queryClient, ['drive', userID, 'list'], driveFetch);
+    observeQuery(queryClient, ['notes', userID, 'list'], notesFetch);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(driveFetch).toHaveBeenCalledTimes(1);
+    expect(notesFetch).toHaveBeenCalledTimes(1);
+
+    dispatcher.start();
+    const conn = transport.latest();
+    conn.open({ latestSeq: 1n });
+    await vi.advanceTimersByTimeAsync(0);
+
+    // Running s3_mutation does not invalidate Drive/Notes.
+    conn.emit('job.updated', { job_id: 'job_1', kind: 'drive.s3_mutation', status: 'running' });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(driveFetch).toHaveBeenCalledTimes(1);
+    expect(notesFetch).toHaveBeenCalledTimes(1);
+
+    // Failed s3_mutation invalidates both Drive and Notes to roll back optimistic mutations.
+    conn.emit('job.updated', { job_id: 'job_1', kind: 'drive.s3_mutation', status: 'failed', last_error: 's3 timeout' });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(driveFetch).toHaveBeenCalledTimes(2);
+    expect(notesFetch).toHaveBeenCalledTimes(2);
+
+    // Cancelled s3_mutation also invalidates both Drive and Notes.
+    conn.emit('job.updated', { job_id: 'job_2', kind: 'drive.s3_mutation', status: 'cancelled' });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(driveFetch).toHaveBeenCalledTimes(3);
+    expect(notesFetch).toHaveBeenCalledTimes(3);
+  });
 });

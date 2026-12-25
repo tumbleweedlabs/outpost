@@ -150,6 +150,19 @@ WHERE id = ? AND revoked_at IS NULL
   AND closing_deadline_at IS NOT NULL
   AND closing_deadline_at > CAST(sqlc.arg(now) AS TEXT);
 
+-- name: HasPendingExternalAuthFlow :one
+SELECT CASE WHEN EXISTS (
+    SELECT 1 FROM oidc_flows f
+    WHERE f.session_id = sqlc.arg(session_id)
+      AND f.expires_at > sqlc.arg(now)
+) OR EXISTS (
+    SELECT 1 FROM sync_oauth_grants g
+    WHERE g.workspace_id = sqlc.arg(workspace_id)
+      AND g.token_cipher = ''
+      AND g.state_hash NOT LIKE 'used:%'
+      AND g.expires_at > sqlc.arg(now)
+) THEN 1 ELSE 0 END;
+
 -- name: CancelSessionClosingForce :execrows
 UPDATE sessions
 SET closing_deadline_at = NULL, closing_tab_id = ''
@@ -409,8 +422,7 @@ LIMIT sqlc.arg(page_limit);
 DELETE FROM sessions
 WHERE revoked_at IS NOT NULL
    OR idle_expires_at <= sqlc.arg(now)
-   OR absolute_expires_at <= sqlc.arg(now)
-   OR (closing_deadline_at IS NOT NULL AND closing_deadline_at <= sqlc.arg(now));
+   OR absolute_expires_at <= sqlc.arg(now);
 
 -- name: ListUserSecurityActivityFirstPage :many
 SELECT id, workspace_id, actor_type, actor_id, action,

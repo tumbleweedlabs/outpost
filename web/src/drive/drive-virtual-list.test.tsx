@@ -79,7 +79,6 @@ function renderDriveEntries(options: {
         selection={makeSelection(selectedIDs)}
         contextActions={null}
         toggleStar={vi.fn()}
-        starsPending={false}
         startDrag={vi.fn()}
         endDrag={vi.fn()}
         dropTarget={() => ({ onDragOver: vi.fn(), onDragLeave: vi.fn(), onDrop: vi.fn() })}
@@ -111,10 +110,11 @@ describe('Drive Table & Grid virtualization, ARIA, DOM ceiling, and keyboard/mul
     expect(html).toContain('class="drive-table-scroll"');
     expect(html).toContain('role="table"');
     expect(html).toContain('aria-label="Reports list"');
-    expect(html).toContain('aria-rowcount="500"');
+    expect(html).toContain('aria-rowcount="502"');
     expect(html).toContain('aria-posinset="1"');
     expect(html).toContain('aria-setsize="500"');
     expect(html).toContain('aria-rowindex="2"');
+    expect(html).toContain('aria-rowindex="3"');
     expect(html).toContain('class="drive-draft"');
     expect(html).toContain('data-selected="true"');
 
@@ -138,7 +138,7 @@ describe('Drive Table & Grid virtualization, ARIA, DOM ceiling, and keyboard/mul
     expect(html).toContain('class="drive-table-scroll"');
     expect(html).toContain('data-compact=""');
     expect(html).toContain('class="drive-compact-cell"');
-    expect(html).toContain('aria-rowcount="500"');
+    expect(html).toContain('aria-rowcount="501"');
     expect(html).toContain('aria-posinset="1"');
     expect(html).toContain('aria-setsize="500"');
 

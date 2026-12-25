@@ -364,6 +364,50 @@ func (q *Queries) GetResetLinkByID(ctx context.Context, id string) (UserResetLin
 	return i, err
 }
 
+const getUnrevokedSessionForLiveness = `-- name: GetUnrevokedSessionForLiveness :one
+SELECT id, step_up_at, shared_device, last_seen_at, idle_expires_at, absolute_expires_at, closing_deadline_at FROM sessions
+WHERE id = ? AND user_id = ? AND workspace_id = ? AND revoked_at IS NULL
+  AND idle_expires_at > ?4
+  AND absolute_expires_at > ?4
+`
+
+type GetUnrevokedSessionForLivenessParams struct {
+	ID          string `json:"id"`
+	UserID      string `json:"user_id"`
+	WorkspaceID string `json:"workspace_id"`
+	Now         string `json:"now"`
+}
+
+type GetUnrevokedSessionForLivenessRow struct {
+	ID                string         `json:"id"`
+	StepUpAt          sql.NullString `json:"step_up_at"`
+	SharedDevice      int64          `json:"shared_device"`
+	LastSeenAt        string         `json:"last_seen_at"`
+	IdleExpiresAt     string         `json:"idle_expires_at"`
+	AbsoluteExpiresAt string         `json:"absolute_expires_at"`
+	ClosingDeadlineAt sql.NullString `json:"closing_deadline_at"`
+}
+
+func (q *Queries) GetUnrevokedSessionForLiveness(ctx context.Context, arg GetUnrevokedSessionForLivenessParams) (GetUnrevokedSessionForLivenessRow, error) {
+	row := q.db.QueryRowContext(ctx, getUnrevokedSessionForLiveness,
+		arg.ID,
+		arg.UserID,
+		arg.WorkspaceID,
+		arg.Now,
+	)
+	var i GetUnrevokedSessionForLivenessRow
+	err := row.Scan(
+		&i.ID,
+		&i.StepUpAt,
+		&i.SharedDevice,
+		&i.LastSeenAt,
+		&i.IdleExpiresAt,
+		&i.AbsoluteExpiresAt,
+		&i.ClosingDeadlineAt,
+	)
+	return i, err
+}
+
 const getUsableInviteByTokenHash = `-- name: GetUsableInviteByTokenHash :one
 SELECT id, email, token_hash, created_at, expires_at, used_at, revoked_at, storage_backend FROM invites WHERE token_hash = ? AND expires_at > ?
 AND used_at IS NULL AND revoked_at IS NULL

@@ -12,6 +12,7 @@ import { IconButton } from '../components/ui/icon-button';
 import { Menu, MenuCheckboxIndicator, MenuCheckboxItem, MenuItem, MenuLinkItem, MenuSeparator, MenuTrigger } from '../components/ui/menu';
 import { showToast } from '../components/ui/toast';
 import { formatSingleTrashToast } from '../components/ui/trash-toast';
+import { syncConnectionsKey } from '../settings/sync-queries';
 import type { AddressBook } from './contact-bulk-dialog';
 import { bookDropKey, type ContactDropController } from './contact-drag';
 import { ContactGroupSidebar } from './contact-groups';
@@ -69,7 +70,7 @@ export function AddressBookSidebar({ userID, books, activeBook, groupID, trashAc
       showToast({ message: book.dav_exposed ? `${book.name} is shown to DAV clients` : `${book.name} is hidden from DAV clients` });
       return Promise.all([
         cache.invalidateQueries({ queryKey: [...root, 'books'] }),
-        cache.invalidateQueries({ queryKey: ['calendar', userID, 'sync-connections'] }),
+        cache.invalidateQueries({ queryKey: syncConnectionsKey(userID) }),
       ]);
     },
     onError: (error) => showToast({ message: 'Could not change DAV visibility', detail: error.message, tone: 'error' }),

@@ -699,17 +699,20 @@ test.describe('Virtualized Tasks Board & List (#1401)', () => {
     expect(listMetrics.totalNodes).toBeLessThanOrEqual(1500);
     expect(listMetrics.renderedRows).toBeGreaterThan(0);
     expect(listMetrics.renderedRows).toBeLessThan(45);
-    expect(listMetrics.firstSetsize).toBe('100');
+    // Per-group ARIA setsize matches the Inbox group's 60 rows.
+    expect(listMetrics.firstSetsize).toBe('60');
 
-    // Keyboard End scrolls off-screen row 100 into view & focuses it; Home returns to row 1.
+    // Keyboard End scrolls off-screen final row (row 40 of To Do) into view & focuses it; Home returns to Inbox row 1.
+    const inboxGroup = listRoot.getByTestId('tasks-list-group-inbox');
+    const todoGroup = listRoot.getByTestId('tasks-list-group-to-do');
     await page.keyboard.press('ArrowDown');
-    await expect(listRoot.locator('li.tasks-row[aria-posinset="1"]')).toBeFocused();
+    await expect(inboxGroup.locator('li.tasks-row[aria-posinset="1"]')).toBeFocused();
     await page.keyboard.press('End');
-    const lastListRow = listRoot.locator('li.tasks-row[aria-posinset="100"]');
+    const lastListRow = todoGroup.locator('li.tasks-row[aria-posinset="40"][aria-setsize="40"]');
     await expect(lastListRow).toBeVisible();
     await expect(lastListRow).toBeFocused();
     await page.keyboard.press('Home');
-    await expect(listRoot.locator('li.tasks-row[aria-posinset="1"]')).toBeFocused();
+    await expect(inboxGroup.locator('li.tasks-row[aria-posinset="1"]')).toBeFocused();
 
     // <Activity> hide/reveal preserves Tasks List window scroll position.
     await page.evaluate(() => window.scrollTo(0, 900));
@@ -784,12 +787,12 @@ test.describe('Virtualized Drive Table & Grid (#1401)', () => {
     const table = driveApp.getByRole('table', { name: 'VirtDrive list' });
     const listEnd = driveApp.getByTestId('drive-list-end');
 
-    // Load all 3 pages (50 -> 100 -> 120) via scroll sentinel.
-    await expect(table).toHaveAttribute('aria-rowcount', '50');
+    // Load all 3 pages (50 -> 100 -> 120 items + 1 header row = 51 -> 101 -> 121) via scroll sentinel.
+    await expect(table).toHaveAttribute('aria-rowcount', '51');
     await listEnd.scrollIntoViewIfNeeded();
-    await expect(table).toHaveAttribute('aria-rowcount', '100');
+    await expect(table).toHaveAttribute('aria-rowcount', '101');
     await listEnd.scrollIntoViewIfNeeded();
-    await expect(table).toHaveAttribute('aria-rowcount', '120');
+    await expect(table).toHaveAttribute('aria-rowcount', '121');
     await expect(listEnd).toHaveText('No more files');
 
     // Scroll back to top and assert DOM <= 1,500 + virtualization + ARIA posinset + .drive-table-scroll.
@@ -946,7 +949,7 @@ test.describe('Virtualized Drive Table & Grid (#1401)', () => {
     await page.getByRole('group', { name: 'This folder' }).getByRole('menuitemradio', { name: 'List', exact: true }).click();
     const compactTable = driveApp.getByRole('table', { name: 'VirtDrive list' });
     await expect(compactTable).toHaveAttribute('data-compact', '');
-    await expect(compactTable).toHaveAttribute('aria-rowcount', '120');
+    await expect(compactTable).toHaveAttribute('aria-rowcount', '121');
     await page.evaluate(() => window.scrollTo(0, 1400));
     await expect.poll(() => page.evaluate(() => window.scrollY)).toBeGreaterThanOrEqual(1000);
     await expect.poll(async () => page.evaluate(() => {
