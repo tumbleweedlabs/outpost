@@ -98,6 +98,12 @@ test.describe('Notes scroll auto-load', () => {
     await page.route(
       (url) => url.pathname === '/api/v1/notes',
       async (route) => {
+        // Keep background warmup from pre-filling all 75 notes into the same
+        // query key while this test exercises scroll-to-load pagination + Try again.
+        if (route.request().headers()['x-outpost-activity'] === 'background') {
+          await route.abort();
+          return;
+        }
         const url = new URL(route.request().url());
         const cursor = url.searchParams.get('cursor');
         url.searchParams.set('limit', '35');
@@ -156,12 +162,12 @@ test.describe('Notes scroll auto-load', () => {
 
     const tree = page.getByRole('navigation', { name: 'Note Folders' });
     const listNav = page.getByRole('navigation', { name: 'Notes list' });
-    const noteRows = listNav.locator('.notes-list-row');
+    const notesList = listNav.getByTestId('notes-list');
     const listEnd = listNav.getByTestId('notes-list-end');
     const treeEnd = tree.getByTestId(`notes-folder-tree-end-${notesRootID}`);
 
     // Initial load: page 1 of notes (35) and page 1 of folders (40), no manual Load more buttons.
-    await expect(noteRows).toHaveCount(35);
+    await expect(notesList).toHaveAttribute('aria-rowcount', '35');
     await expect(listNav.getByRole('button', { name: /Load more/i })).toHaveCount(0);
     await expect(tree.getByRole('button', { name: /Load more/i })).toHaveCount(0);
     await expect(listEnd).toHaveText('Loading more notes…');
@@ -184,7 +190,7 @@ test.describe('Notes scroll auto-load', () => {
 
     // Scroll Notes list to bottom: page 2 auto-loads (35 -> 70), keeping selection and open note intact.
     await listEnd.scrollIntoViewIfNeeded();
-    await expect(noteRows).toHaveCount(70);
+    await expect(notesList).toHaveAttribute('aria-rowcount', '70');
     await expect(listEnd).toHaveText('Loading more notes…');
     await expect(page.getByTestId('note-path')).toHaveText('Notes/Note-01.md');
     await expect(bulkBar.getByRole('status')).toHaveText('2 selected');
@@ -195,7 +201,7 @@ test.describe('Notes scroll auto-load', () => {
     await listEnd.scrollIntoViewIfNeeded();
     await expect(listEnd).toContainText('Could not load more notes.');
     await expect(listEnd.getByRole('button', { name: 'Try again' })).toBeVisible();
-    await expect(noteRows).toHaveCount(70);
+    await expect(notesList).toHaveAttribute('aria-rowcount', '70');
     expect(notesPage3Failures).toBe(2);
     await expect(page.getByTestId('note-path')).toHaveText('Notes/Note-01.md');
     await expect(bulkBar.getByRole('status')).toHaveText('2 selected');
@@ -203,7 +209,7 @@ test.describe('Notes scroll auto-load', () => {
     // Retry page 3 via Try again: remaining 5 notes load and end-of-list status appears.
     failNotesPage3 = false;
     await listEnd.getByRole('button', { name: 'Try again' }).click();
-    await expect(noteRows).toHaveCount(75);
+    await expect(notesList).toHaveAttribute('aria-rowcount', '75');
     await expect(listEnd).toHaveText('No more notes');
     await expect(page.getByTestId('note-path')).toHaveText('Notes/Note-01.md');
     await expect(bulkBar.getByRole('status')).toHaveText('2 selected');

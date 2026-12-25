@@ -790,9 +790,22 @@ func (s *Service) runDeliverJob(ctx context.Context, rc jobs.RunContext) error {
 		return jobs.Permanent(err)
 	}
 
+	now := s.clock.Now().UTC()
+	sharedIdleMinutes := config.DefaultSharedDeviceIdleMinutes
+	if s.cfgFn != nil {
+		if cfg := s.cfgFn(); cfg != nil &&
+			cfg.AuthSharedDeviceIdleMinutes >= config.MinSharedDeviceIdleMinutes &&
+			cfg.AuthSharedDeviceIdleMinutes <= config.MaxSharedDeviceIdleMinutes {
+			sharedIdleMinutes = cfg.AuthSharedDeviceIdleMinutes
+		}
+	}
+	sharedCutoff := db.FormatTime(now.Add(-time.Duration(sharedIdleMinutes) * time.Minute))
+
 	sub, err := s.store.Queries().GetActivePushSubscription(ctx, sqlcgen.GetActivePushSubscriptionParams{
-		WorkspaceID: rc.Job.WorkspaceID,
-		ID:          jobData.SubscriptionID,
+		WorkspaceID:        rc.Job.WorkspaceID,
+		ID:                 jobData.SubscriptionID,
+		Now:                db.FormatTime(now),
+		SharedDeviceCutoff: sharedCutoff,
 	})
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil

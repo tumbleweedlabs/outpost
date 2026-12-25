@@ -90,18 +90,20 @@ func mailRuleETag(ruleID string, version int64) string {
 }
 
 type validatedRuleFields struct {
-	mailAccountID  string
-	name           string
-	enabled        bool
-	matchMode      string
-	conditions     []MailRuleCondition
-	actions        []MailRuleAction
-	stopProcessing bool
-	showAsView     bool
-	viewName       string
-	conditionsJSON string
-	actionsJSON    string
-	moveFolderID   string
+	mailAccountID     string
+	name              string
+	enabled           bool
+	matchMode         string
+	conditions        []MailRuleCondition
+	actions           []MailRuleAction
+	stopProcessing    bool
+	showAsView        bool
+	viewName          string
+	viewScopeFolderID string
+	viewScopeArchive  bool
+	conditionsJSON    string
+	actionsJSON       string
+	moveFolderID      string
 }
 
 func validateRuleStructure(
@@ -200,6 +202,9 @@ func validateRuleStructure(
 		return out, fmt.Errorf("%w: choose a specific mail account when using move_to_folder", ErrInvalidRule)
 	}
 	out.actions = normActions
+	scope := ruleViewScopeFromActions(normActions)
+	out.viewScopeFolderID = scope.moveFolderID
+	out.viewScopeArchive = scope.archive
 
 	condBytes, err := json.Marshal(out.conditions)
 	if err != nil {
@@ -449,13 +454,13 @@ func (s *Service) CreateRule(ctx context.Context, workspaceID, userID string, in
 	}
 	var (
 		out         MailRuleResource
-		viewChange  wsync.Change
+		changes     []wsync.Change
 		emitCounts  bool
 		countsAcct  string
 		wakeBackjob bool
 	)
 	err = s.store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
-		viewChange = wsync.Change{}
+		changes = nil
 		emitCounts = false
 		wakeBackjob = false
 		if err := ensureActiveWorkspaceTx(ctx, q, userID, workspaceID); err != nil {
@@ -481,24 +486,37 @@ func (s *Service) CreateRule(ctx context.Context, workspaceID, userID string, in
 		}
 		now := db.FormatTime(s.clock.Now().UTC())
 		row, err := q.CreateMailRule(ctx, sqlcgen.CreateMailRuleParams{
-			ID:             ruleID,
-			WorkspaceID:    workspaceID,
-			MailAccountID:  fields.mailAccountID,
-			Name:           fields.name,
-			Enabled:        fields.enabled,
-			Position:       pos,
-			MatchMode:      fields.matchMode,
-			ConditionsJson: fields.conditionsJSON,
-			ActionsJson:    fields.actionsJSON,
-			StopProcessing: fields.stopProcessing,
-			ShowAsView:     boolToInt64(fields.showAsView),
-			ViewName:       fields.viewName,
-			CreatedAt:      now,
-			UpdatedAt:      now,
+			ID:                ruleID,
+			WorkspaceID:       workspaceID,
+			MailAccountID:     fields.mailAccountID,
+			Name:              fields.name,
+			Enabled:           fields.enabled,
+			Position:          pos,
+			MatchMode:         fields.matchMode,
+			ConditionsJson:    fields.conditionsJSON,
+			ActionsJson:       fields.actionsJSON,
+			StopProcessing:    fields.stopProcessing,
+			ShowAsView:        boolToInt64(fields.showAsView),
+			ViewName:          fields.viewName,
+			ViewScopeFolderID: fields.viewScopeFolderID,
+			ViewScopeArchive:  boolToInt64(fields.viewScopeArchive),
+			CreatedAt:         now,
+			UpdatedAt:         now,
 		})
 		if err != nil {
 			return err
 		}
+		ruleCh, rerr := wsync.AppendChangeTx(ctx, q, s.clock, wsync.AppendInput{
+			WorkspaceID:  workspaceID,
+			Pillar:       "mail",
+			ResourceType: "mail_rule",
+			ResourceID:   row.ID,
+			Op:           wsync.OpUpsert,
+		})
+		if rerr != nil {
+			return rerr
+		}
+		changes = append(changes, ruleCh)
 		if fields.showAsView {
 			if err := s.enqueueRuleViewBackfillTx(ctx, q, workspaceID, row.ID, fields.mailAccountID); err != nil {
 				return err
@@ -515,7 +533,7 @@ func (s *Service) CreateRule(ctx context.Context, workspaceID, userID string, in
 				if cerr != nil {
 					return cerr
 				}
-				viewChange = ch
+				changes = append(changes, ch)
 				emitCounts = true
 				countsAcct = fields.mailAccountID
 			}
@@ -533,9 +551,7 @@ func (s *Service) CreateRule(ctx context.Context, workspaceID, userID string, in
 	if wakeBackjob && s.jobs != nil {
 		s.jobs.Wake()
 	}
-	if viewChange.Seq != 0 && s.syncSvc != nil {
-		s.syncSvc.NotifyChange(viewChange)
-	}
+	s.notifyChanges(changes)
 	if emitCounts {
 		s.publishViewCounts(ctx, workspaceID, countsAcct)
 	}
@@ -546,13 +562,13 @@ func (s *Service) CreateRule(ctx context.Context, workspaceID, userID string, in
 func (s *Service) UpdateRule(ctx context.Context, workspaceID, userID, ruleID, ifMatch string, patch UpdateMailRulePatch) (MailRuleResource, error) {
 	var (
 		out         MailRuleResource
-		viewChange  wsync.Change
+		changes     []wsync.Change
 		emitCounts  bool
 		countsAcct  string
 		wakeBackjob bool
 	)
 	err := s.store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
-		viewChange = wsync.Change{}
+		changes = nil
 		emitCounts = false
 		countsAcct = ""
 		wakeBackjob = false
@@ -639,19 +655,21 @@ func (s *Service) UpdateRule(ctx context.Context, workspaceID, userID, ruleID, i
 
 		nowStr := db.FormatTime(s.clock.Now().UTC())
 		row, err := q.UpdateMailRule(ctx, sqlcgen.UpdateMailRuleParams{
-			MailAccountID:  fields.mailAccountID,
-			Name:           fields.name,
-			Enabled:        fields.enabled,
-			MatchMode:      fields.matchMode,
-			ConditionsJson: fields.conditionsJSON,
-			ActionsJson:    fields.actionsJSON,
-			StopProcessing: fields.stopProcessing,
-			ShowAsView:     boolToInt64(fields.showAsView),
-			ViewName:       fields.viewName,
-			UpdatedAt:      nowStr,
-			WorkspaceID:    workspaceID,
-			ID:             current.ID,
-			Version:        current.Version,
+			MailAccountID:     fields.mailAccountID,
+			Name:              fields.name,
+			Enabled:           fields.enabled,
+			MatchMode:         fields.matchMode,
+			ConditionsJson:    fields.conditionsJSON,
+			ActionsJson:       fields.actionsJSON,
+			StopProcessing:    fields.stopProcessing,
+			ShowAsView:        boolToInt64(fields.showAsView),
+			ViewName:          fields.viewName,
+			ViewScopeFolderID: fields.viewScopeFolderID,
+			ViewScopeArchive:  boolToInt64(fields.viewScopeArchive),
+			UpdatedAt:         nowStr,
+			WorkspaceID:       workspaceID,
+			ID:                current.ID,
+			Version:           current.Version,
 		})
 		if errors.Is(err, sql.ErrNoRows) {
 			return &VersionConflictError{CurrentETag: currentETag}
@@ -659,6 +677,18 @@ func (s *Service) UpdateRule(ctx context.Context, workspaceID, userID, ruleID, i
 		if err != nil {
 			return err
 		}
+
+		ruleCh, rerr := wsync.AppendChangeTx(ctx, q, s.clock, wsync.AppendInput{
+			WorkspaceID:  workspaceID,
+			Pillar:       "mail",
+			ResourceType: "mail_rule",
+			ResourceID:   row.ID,
+			Op:           wsync.OpUpsert,
+		})
+		if rerr != nil {
+			return rerr
+		}
+		changes = append(changes, ruleCh)
 
 		matchingFieldsChanged := fields.mailAccountID != current.MailAccountID ||
 			fields.matchMode != current.MatchMode ||
@@ -690,7 +720,7 @@ func (s *Service) UpdateRule(ctx context.Context, workspaceID, userID, ruleID, i
 			if cerr != nil {
 				return cerr
 			}
-			viewChange = ch
+			changes = append(changes, ch)
 			emitCounts = true
 			countsAcct = current.MailAccountID
 		case fields.showAsView:
@@ -720,7 +750,7 @@ func (s *Service) UpdateRule(ctx context.Context, workspaceID, userID, ruleID, i
 				if cerr != nil {
 					return cerr
 				}
-				viewChange = ch
+				changes = append(changes, ch)
 				emitCounts = true
 				countsAcct = fields.mailAccountID
 			}
@@ -752,9 +782,7 @@ func (s *Service) UpdateRule(ctx context.Context, workspaceID, userID, ruleID, i
 	if wakeBackjob && s.jobs != nil {
 		s.jobs.Wake()
 	}
-	if viewChange.Seq != 0 && s.syncSvc != nil {
-		s.syncSvc.NotifyChange(viewChange)
-	}
+	s.notifyChanges(changes)
 	if emitCounts {
 		s.publishViewCounts(ctx, workspaceID, countsAcct)
 	}
@@ -764,13 +792,13 @@ func (s *Service) UpdateRule(ctx context.Context, workspaceID, userID, ruleID, i
 // DeleteRule removes a Mail Rule from workspaceID. ifMatch, when set, must match its current ETag.
 func (s *Service) DeleteRule(ctx context.Context, workspaceID, userID, ruleID, ifMatch string) error {
 	var (
-		viewChange  wsync.Change
+		changes     []wsync.Change
 		emitCounts  bool
 		countsAcct  string
 		wakeBackjob bool
 	)
 	err := s.store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
-		viewChange = wsync.Change{}
+		changes = nil
 		emitCounts = false
 		countsAcct = ""
 		wakeBackjob = false
@@ -802,6 +830,17 @@ func (s *Service) DeleteRule(ctx context.Context, workspaceID, userID, ruleID, i
 		if n == 0 {
 			return &VersionConflictError{CurrentETag: currentETag}
 		}
+		ruleCh, rerr := wsync.AppendChangeTx(ctx, q, s.clock, wsync.AppendInput{
+			WorkspaceID:  workspaceID,
+			Pillar:       "mail",
+			ResourceType: "mail_rule",
+			ResourceID:   current.ID,
+			Op:           wsync.OpDelete,
+		})
+		if rerr != nil {
+			return rerr
+		}
+		changes = append(changes, ruleCh)
 		if current.ShowAsView != 0 {
 			ch, cerr := wsync.AppendChangeTx(ctx, q, s.clock, wsync.AppendInput{
 				WorkspaceID:  workspaceID,
@@ -813,7 +852,7 @@ func (s *Service) DeleteRule(ctx context.Context, workspaceID, userID, ruleID, i
 			if cerr != nil {
 				return cerr
 			}
-			viewChange = ch
+			changes = append(changes, ch)
 			emitCounts = true
 			countsAcct = current.MailAccountID
 		}
@@ -834,9 +873,7 @@ func (s *Service) DeleteRule(ctx context.Context, workspaceID, userID, ruleID, i
 	if wakeBackjob && s.jobs != nil {
 		s.jobs.Wake()
 	}
-	if viewChange.Seq != 0 && s.syncSvc != nil {
-		s.syncSvc.NotifyChange(viewChange)
-	}
+	s.notifyChanges(changes)
 	if emitCounts {
 		s.publishViewCounts(ctx, workspaceID, countsAcct)
 	}
@@ -861,12 +898,12 @@ func (s *Service) ReorderRules(ctx context.Context, workspaceID, userID string, 
 
 	var (
 		out         []MailRuleResource
-		viewChange  wsync.Change
+		changes     []wsync.Change
 		emitCounts  bool
 		wakeBackjob bool
 	)
 	err := s.store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
-		viewChange = wsync.Change{}
+		changes = nil
 		emitCounts = false
 		wakeBackjob = false
 		if err := ensureActiveWorkspaceTx(ctx, q, userID, workspaceID); err != nil {
@@ -926,6 +963,19 @@ func (s *Service) ReorderRules(ctx context.Context, workspaceID, userID string, 
 			}
 			out = append(out, ruleFromRow(row, foldersByID))
 		}
+		if positionChanged {
+			ruleCh, rerr := wsync.AppendChangeTx(ctx, q, s.clock, wsync.AppendInput{
+				WorkspaceID:  workspaceID,
+				Pillar:       "mail",
+				ResourceType: "mail_rule",
+				ResourceID:   ruleIDs[0],
+				Op:           wsync.OpUpsert,
+			})
+			if rerr != nil {
+				return rerr
+			}
+			changes = append(changes, ruleCh)
+		}
 		if positionChanged && firstEnabledRuleViewID != "" {
 			ch, cerr := wsync.AppendChangeTx(ctx, q, s.clock, wsync.AppendInput{
 				WorkspaceID:  workspaceID,
@@ -937,7 +987,7 @@ func (s *Service) ReorderRules(ctx context.Context, workspaceID, userID string, 
 			if cerr != nil {
 				return cerr
 			}
-			viewChange = ch
+			changes = append(changes, ch)
 			emitCounts = true
 			if hasStopProcessing {
 				for _, rv := range enabledRuleViews {
@@ -956,9 +1006,7 @@ func (s *Service) ReorderRules(ctx context.Context, workspaceID, userID string, 
 	if wakeBackjob && s.jobs != nil {
 		s.jobs.Wake()
 	}
-	if viewChange.Seq != 0 && s.syncSvc != nil {
-		s.syncSvc.NotifyChange(viewChange)
-	}
+	s.notifyChanges(changes)
 	if emitCounts {
 		s.publishViewCounts(ctx, workspaceID, "")
 	}

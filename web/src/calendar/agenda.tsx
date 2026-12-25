@@ -27,10 +27,16 @@ import { scheduleEvents } from './span-layout';
 import { taskColumnsQuery } from '../tasks/api/columns';
 import { formatDueDate, formatTaskTime } from '../tasks/api/format';
 import { patchTaskRequest, useSnoozeTask, useToggleTaskDone } from '../tasks/api/mutations';
+import { applyOptimisticTaskPatch } from '../tasks/api/optimistic';
 import type { Task, TaskActionExtensions } from '../tasks/api/types';
 import { TaskSnoozeDialog, TaskSnoozeSubmenu } from '../tasks/snooze-menu';
 import { TaskDialogHost } from '../tasks/task-dialog';
 import { EventDialog, type CreateDetails } from './event-dialog';
+import {
+  findCoveringCalendarBirthdays,
+  findCoveringCalendarOccurrences,
+  findCoveringCalendarTasks,
+} from '../cache/calendar-range';
 import { calendarsQuery } from './calendars-query';
 import { getDefaultCalendarID, getWritableCalendars, type EventStartAction } from './event-actions';
 import {
@@ -42,6 +48,13 @@ import {
 } from './event-draft-store';
 import { changeEventTiming, getCalendarEvent, patchCalendarEvent } from './event-mutation';
 import { desktopNewEventRange, type GridCreateTime, type GridTimeChange } from './event-timing';
+import {
+  canOptimisticallyChangeGridTime,
+  createEmptyCalendarTrashMutationOptions,
+  createPermanentDeleteCalendarEventMutationOptions,
+  executeOptimisticGridTimeChange,
+  executeOptimisticQuickCreate,
+} from './optimistic';
 import { CalendarColorChoice } from './color-choice';
 import { CalendarTrashView, shouldExitCalendarTrashOnEscape } from './calendar-trash-view';
 import { MiniMonth } from '../components/ui/mini-month';
@@ -234,8 +247,18 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
   const monthButton = useRef<HTMLButtonElement>(null);
   const rangeStart = days[0]!;
   const rangeEnd = addDays(days.at(-1)!, 1);
+  const coveringEvents = useMemo(
+    () => findCoveringCalendarOccurrences(client, userID, rangeStart, rangeEnd, clock.zone),
+    [client, userID, rangeStart, rangeEnd, clock.zone],
+  );
   const events = useQuery({
     queryKey: ['calendar', userID, 'occurrences', rangeStart, rangeEnd, clock.zone],
+    ...(coveringEvents
+      ? {
+          initialData: coveringEvents.data,
+          initialDataUpdatedAt: coveringEvents.dataUpdatedAt,
+        }
+      : {}),
     queryFn: async ({ signal }) => {
       let incomplete = false;
       const items = await loadPages<Event>(async (after) => {
@@ -254,15 +277,35 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
   const showTasks = Boolean(prefs?.calendar_tasks_enabled && prefs?.calendar_tasks_visible);
   const from = days[0]!;
   const to = days.at(-1)!;
+  const coveringBirthdays = useMemo(
+    () => (showBirthdays ? findCoveringCalendarBirthdays(client, userID, from, to) : undefined),
+    [client, userID, showBirthdays, from, to],
+  );
   const birthdays = useQuery({
     queryKey: ['calendar-birthdays', userID, from, to],
     enabled: showBirthdays,
+    ...(coveringBirthdays
+      ? {
+          initialData: coveringBirthdays.data,
+          initialDataUpdatedAt: coveringBirthdays.dataUpdatedAt,
+        }
+      : {}),
     queryFn: ({ signal }) => loadPages<BirthdayOccurrence>(async (after) =>
       requireData(await apiClient.GET('/api/v1/calendar/birthdays', { signal, params: { query: { from, to, after } } }))),
   });
+  const coveringTasks = useMemo(
+    () => (showTasks ? findCoveringCalendarTasks(client, userID, from, to, clock.zone) : undefined),
+    [client, userID, showTasks, from, to, clock.zone],
+  );
   const calendarTasks = useQuery({
     queryKey: ['tasks', userID, 'calendar', from, to, clock.zone],
     enabled: showTasks,
+    ...(coveringTasks
+      ? {
+          initialData: coveringTasks.data,
+          initialDataUpdatedAt: coveringTasks.dataUpdatedAt,
+        }
+      : {}),
     queryFn: async ({ signal }) => {
       const items: Task[] = [];
       let after: string | undefined;
@@ -534,41 +577,13 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
     setPendingTaskIDs(new Set(pendingTaskIDsRef.current));
   }, []);
 
-  const patchCalendarTasksCache = useCallback((updater: (items: Task[]) => Task[]) => {
-    client.setQueriesData<Task[]>(
-      { queryKey: ['tasks', userID, 'calendar'] },
-      (prev) => (prev ? updater(prev) : prev),
-    );
-  }, [client, userID]);
-
   const handleToggleTask = useCallback((task: Task, nextDone: boolean) => {
     if (pendingTaskIDsRef.current.has(task.id)) return;
-    const prevCompletedAt = task.completed_at;
-    const prevReturnDate = task.return_date;
     setTaskPending(task.id, true);
-    // Update the Calendar's task cache immediately so the checkbox never bounces
-    // back before the refetch lands.
-    const optimisticCompletedAt = nextDone ? new Date().toISOString() : undefined;
-    patchCalendarTasksCache((items) =>
-      items.map((item) => (item.id === task.id
-        ? { ...item, completed_at: optimisticCompletedAt, return_date: undefined }
-        : item)),
-    );
     void (async () => {
       try {
         const result = await toggleTaskDone.mutateAsync({ task, done: nextDone });
-        const { cascaded_subtask_ids: cascadedIDs, ...cleanTask } = result;
-        const cascaded = cascadedIDs ?? [];
-        const cascadedSet = new Set(cascaded);
-        patchCalendarTasksCache((items) =>
-          items.map((item) => {
-            if (item.id === cleanTask.id) return { ...item, ...cleanTask };
-            if (nextDone && cascadedSet.has(item.id)) {
-              return { ...item, column_id: cleanTask.column_id, completed_at: cleanTask.completed_at };
-            }
-            return item;
-          }),
-        );
+        const cascaded = result.cascaded_subtask_ids ?? [];
         showToast({
           id: `tasks-check-off-${task.id}`,
           message: nextDone ? `Checked off ${task.ref}` : `Reopened ${task.ref}`,
@@ -581,37 +596,15 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
               if (pendingTaskIDsRef.current.has(task.id)) return;
               const undoDone = !nextDone;
               setTaskPending(task.id, true);
-              patchCalendarTasksCache((items) =>
-                items.map((item) => {
-                  if (item.id === task.id) {
-                    return { ...item, completed_at: undoDone ? new Date().toISOString() : undefined, return_date: undefined };
-                  }
-                  if (!undoDone && cascadedSet.has(item.id)) {
-                    return { ...item, completed_at: undefined };
-                  }
-                  return item;
-                }),
-              );
               void (async () => {
                 try {
-                  const undone = await toggleTaskDone.mutateAsync({
+                  await toggleTaskDone.mutateAsync({
                     task: result,
                     done: undoDone,
                     restoreSubtaskIDs: nextDone && cascaded.length > 0 ? cascaded : undefined,
                     skipIfMatch: true,
                   });
-                  const { cascaded_subtask_ids: _ignored, ...cleanUndone } = undone;
-                  patchCalendarTasksCache((items) =>
-                    items.map((item) => {
-                      if (item.id === cleanUndone.id) return { ...item, ...cleanUndone };
-                      if (!undoDone && cascadedSet.has(item.id)) {
-                        return { ...item, column_id: cleanUndone.column_id, completed_at: undefined };
-                      }
-                      return item;
-                    }),
-                  );
                 } catch (err) {
-                  void client.invalidateQueries({ queryKey: ['tasks', userID] });
                   showToast({
                     message: nextDone ? 'Could not undo check-off' : 'Could not undo reopen',
                     detail: err instanceof Error ? err.message : undefined,
@@ -625,11 +618,6 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
           },
         });
       } catch (err) {
-        patchCalendarTasksCache((items) =>
-          items.map((item) => (item.id === task.id
-            ? { ...item, completed_at: prevCompletedAt, return_date: prevReturnDate }
-            : item)),
-        );
         showToast({
           message: nextDone ? 'Could not check off task' : 'Could not uncheck task',
           detail: err instanceof Error ? err.message : undefined,
@@ -639,27 +627,16 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
         setTaskPending(task.id, false);
       }
     })();
-  }, [client, patchCalendarTasksCache, setTaskPending, toggleTaskDone, userID]);
+  }, [setTaskPending, toggleTaskDone]);
 
   const handleSnoozeTask = useCallback((task: Task, dueDate: string, dueTime?: string) => {
     if (pendingTaskIDsRef.current.has(task.id)) return;
     const prevDueDate = task.due_date ?? '';
     const prevDueTime = task.due_time ?? '';
-    const optimisticDueTime = dueTime === undefined ? task.due_time : (dueTime === '' ? undefined : dueTime);
     setTaskPending(task.id, true);
-    // Move the chip in the Calendar's task cache right away so it stays where dropped
-    // instead of snapping back until the refetch lands.
-    patchCalendarTasksCache((items) =>
-      items.map((item) => (item.id === task.id
-        ? { ...item, due_date: dueDate, due_time: optimisticDueTime }
-        : item)),
-    );
     void (async () => {
       try {
         const updated = await snoozeTaskMutation.mutateAsync({ task, due_date: dueDate, due_time: dueTime });
-        patchCalendarTasksCache((items) =>
-          items.map((item) => (item.id === updated.id ? { ...item, ...updated } : item)),
-        );
         const labelTime = updated.due_time ? ` ${formatTaskTime(updated.due_time, format)}` : '';
         showToast({
           id: `tasks-snooze-${task.id}`,
@@ -669,26 +646,31 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
             run: () => {
               if (pendingTaskIDsRef.current.has(task.id)) return;
               setTaskPending(task.id, true);
-              patchCalendarTasksCache((items) =>
-                items.map((item) => (item.id === task.id
-                  ? { ...item, due_date: prevDueDate || undefined, due_time: prevDueTime || undefined }
-                  : item)),
-              );
               void (async () => {
                 try {
                   if (prevDueDate) {
-                    const restored = await snoozeTaskMutation.mutateAsync({
+                    await snoozeTaskMutation.mutateAsync({
                       task: updated,
                       due_date: prevDueDate,
                       due_time: prevDueTime,
                       skipIfMatch: true,
                     });
-                    patchCalendarTasksCache((items) =>
-                      items.map((item) => (item.id === restored.id ? { ...item, ...restored } : item)),
-                    );
                   } else {
-                    await patchTaskRequest(updated.id, updated.etag, { due_date: '', due_time: '' });
-                    void client.invalidateQueries({ queryKey: ['tasks', userID] });
+                    const tx = applyOptimisticTaskPatch(
+                      client,
+                      userID,
+                      clock.zone,
+                      updated.id,
+                      { due_date: '', due_time: '' },
+                      updated,
+                    );
+                    try {
+                      const restored = await patchTaskRequest(updated.id, updated.etag, { due_date: '', due_time: '' }, clock.zone);
+                      tx.commit(restored, {});
+                    } catch (err) {
+                      tx.rollback();
+                      throw err;
+                    }
                   }
                 } catch (err) {
                   void client.invalidateQueries({ queryKey: ['tasks', userID] });
@@ -705,11 +687,6 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
           },
         });
       } catch (err) {
-        patchCalendarTasksCache((items) =>
-          items.map((item) => (item.id === task.id
-            ? { ...item, due_date: prevDueDate || undefined, due_time: prevDueTime || undefined }
-            : item)),
-        );
         showToast({
           message: 'Could not snooze task',
           detail: err instanceof Error ? err.message : undefined,
@@ -719,7 +696,7 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
         setTaskPending(task.id, false);
       }
     })();
-  }, [client, format, patchCalendarTasksCache, setTaskPending, snoozeTaskMutation, today, userID]);
+  }, [client, format, setTaskPending, snoozeTaskMutation, today, userID]);
 
   const taskActionExtensions = useMemo<TaskActionExtensions>(() => ({
     renderSnoozeSubmenu: ({ task, portalContainer }) => (
@@ -884,21 +861,45 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
 
   function saveDraft() {
     if (!draft || !draft.summary.trim()) return;
+    const currentDraft = draft;
     const body = {
-      summary: draft.summary.trim(), calendar_id: draft.calendar_id, ...draftTimes(draft), timezone: draft.allDay ? '' : clock.zone,
+      summary: currentDraft.summary.trim(),
+      calendar_id: currentDraft.calendar_id,
+      ...draftTimes(currentDraft),
+      timezone: currentDraft.allDay ? '' : clock.zone,
     };
-    void save(async () => {
-      const saved = requireData(await apiClient.POST('/api/v1/calendar/events', {
-        body, params: { header: { 'Idempotency-Key': retryKey(body) } },
-      }));
-      draftBaseline.current = undefined;
-      useCalendarEventDraft.getState().clear(userID);
-      setDraft(undefined);
-      setSelected(saved.id);
-      focusSelected.current = true;
-      // A new event on another day, from the phone's New event sheet, shows where it landed.
-      if (!days.includes(draft.day)) goToDate(draft.day);
-    }, 'grid');
+    const submitQuickCreate = (key: string) => {
+      const handle = executeOptimisticQuickCreate({
+        queryClient: client,
+        userID,
+        draft: currentDraft,
+        viewZone: clock.zone,
+        idempotencyKey: key,
+        onCreated: (saved, tempID) => {
+          // Only steal focus / update selection if this quick-created event is still selected (M8).
+          setSelected((cur) => {
+            if (cur !== tempID) return cur;
+            focusSelected.current = true;
+            return saved.id;
+          });
+        },
+        onRollback: (tempID) => {
+          setSelected((cur) => (cur === tempID ? undefined : cur));
+        },
+        onRetry: () => {
+          const retryHandle = submitQuickCreate(newIdempotencyKey());
+          setSelected(retryHandle.tempID);
+        },
+      });
+      return handle;
+    };
+    const handle = submitQuickCreate(retryKey(body));
+    draftBaseline.current = undefined;
+    useCalendarEventDraft.getState().clear(userID);
+    setDraft(undefined);
+    setSelected(handle.tempID);
+    // A new event on another day, from the phone's New event sheet, shows where it landed.
+    if (!days.includes(currentDraft.day)) goToDate(currentDraft.day);
   }
 
   function draftOptions() {
@@ -964,6 +965,10 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
   });
   calendarCreateRef.current = {
     newEvent: (seed?: CreateActionSeed) => {
+      if (calendars.isPending || (calendars.isStale && calendars.isFetching) || !prefsSettled) {
+        useCreateRegistry.getState().queuePendingCreate('calendar.newEvent', seed);
+        return;
+      }
       if (!canCreate) {
         showToast({
           id: 'calendar-no-writable',
@@ -1023,15 +1028,16 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
 
   useLayoutEffect(() => {
     useCreateRegistry.getState().setPillarAvailability('calendar', {
-      'calendar.newEvent': { disabled: !canCreate || pending || (narrow && !!draft) },
+      'calendar.newEvent': { disabled: (!calendars.isPending && !canCreate) || pending || (narrow && !!draft) },
       'calendar.newCalendar': { disabled: pending },
     });
-  }, [canCreate, pending, narrow, draft]);
+  }, [calendars.isPending, canCreate, pending, narrow, draft]);
   useEffect(() => () => useCreateRegistry.getState().clearPillarAvailability('calendar'), []);
 
   const pendingCreate = useCreateRegistry((s) => s.pendingRequest);
+  const calendarsSettled = calendars.isSuccess && !(calendars.isStale && calendars.isFetching);
   useEffect(() => {
-    if (!pendingCreate || !calendars.isSuccess || !prefsSettled) return;
+    if (!pendingCreate || !calendarsSettled || !prefsSettled) return;
     if (pendingCreate.action === 'calendar.newEvent') {
       useCreateRegistry.getState().clearPendingCreate(pendingCreate.id);
       calendarCreateRef.current.newEvent(pendingCreate.seed);
@@ -1039,7 +1045,7 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
       useCreateRegistry.getState().clearPendingCreate(pendingCreate.id);
       calendarCreateRef.current.newCalendar(pendingCreate.seed);
     }
-  }, [pendingCreate, calendars.isSuccess, prefsSettled]);
+  }, [pendingCreate, calendarsSettled, prefsSettled]);
 
   const onShortcut = useCallback((action: ShortcutActionId) => {
     if (action === 'shell.focusFilter' && (eventForm || calendarForm || openTaskRef || confirmReplaceDraftSeed)) return;
@@ -1326,46 +1332,13 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
     },
   });
 
-  const permanentDeleteTrashMutation = useMutation({
-    mutationFn: async (eventID: string) => {
-      checkResponse(await apiClient.DELETE('/api/v1/calendar/trash/{id}', {
-        params: { path: { id: eventID } },
-      }));
-    },
-    onSuccess: async () => {
-      await Promise.all([
-        client.invalidateQueries({ queryKey: ['calendar', userID, 'trash'] }),
-        client.invalidateQueries({ queryKey: ['calendar', userID, 'search'] }),
-      ]);
-      showToast({ message: 'Event permanently deleted' });
-    },
-    onError: (failure) => {
-      showToast({
-        message: 'Could not delete the event permanently',
-        detail: failure instanceof Error ? failure.message : undefined,
-        tone: 'error',
-      });
-    },
-  });
+  const permanentDeleteTrashMutation = useMutation(
+    createPermanentDeleteCalendarEventMutationOptions(client, userID),
+  );
 
-  const emptyTrashMutation = useMutation({
-    mutationFn: async () => requireData(await apiClient.POST('/api/v1/calendar/trash/empty', {})),
-    onSuccess: async () => {
-      await Promise.all([
-        client.invalidateQueries({ queryKey: ['calendar', userID, 'trash'] }),
-        client.invalidateQueries({ queryKey: ['calendar', userID, 'calendar-trash'] }),
-        client.invalidateQueries({ queryKey: ['calendar', userID, 'search'] }),
-      ]);
-      showToast({ message: 'Calendar Trash emptied' });
-    },
-    onError: (failure) => {
-      showToast({
-        message: 'Could not empty Calendar Trash',
-        detail: failure instanceof Error ? failure.message : undefined,
-        tone: 'error',
-      });
-    },
-  });
+  const emptyTrashMutation = useMutation(
+    createEmptyCalendarTrashMutationOptions(client, userID),
+  );
 
   // Standalone events, entire recurring series, single occurrences, and
   // following-occurrence tails all move immediately to Calendar Trash with an
@@ -1518,11 +1491,30 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
   }
 
   function changeGridTime({ event }: ScheduledEvent, timeChange: GridTimeChange) {
-    if (busy.current || eventForm || openTaskRef || !calendars.data?.some((calendar) => calendar.id === event.calendar_id && !calendar.read_only)) return;
+    if (eventForm || openTaskRef || !calendars.data?.some((calendar) => calendar.id === event.calendar_id && !calendar.read_only)) return;
     if (event.recurring) {
+      if (busy.current) return;
       openEvent(event, { timeChange });
       return;
     }
+    const cachedDoc = client.getQueryData<components['schemas']['CalendarEventDocument']>([
+      'calendar',
+      userID,
+      'event',
+      event.id,
+    ]);
+    if (canOptimisticallyChangeGridTime(event, cachedDoc)) {
+      void executeOptimisticGridTimeChange({
+        queryClient: client,
+        userID,
+        event,
+        timeChange,
+        viewZone: clock.zone,
+      });
+      return;
+    }
+    // Non-solo events (external guests / received invitations) stay strictly server-confirmed.
+    if (busy.current) return;
     let undo: (() => void) | undefined;
     void save(async () => {
       const before = await getCalendarEvent(event.id);

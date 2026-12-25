@@ -12,6 +12,7 @@ export type PillarBarLayoutMode = 'legacy' | 'single' | 'panes';
 interface PillarFrameContextValue {
   mode: PillarBarLayoutMode;
   pillar: Pillar;
+  sidebarID: string;
   hasSidebar: boolean;
   sidebarOpen: boolean;
   toggleSidebar: () => void;
@@ -25,11 +26,13 @@ function SidebarToggleButton({
   label,
   shortcut,
   open,
+  controls,
   onToggle,
 }: {
   label: string;
   shortcut?: string;
   open: boolean;
+  controls: string;
   onToggle: () => void;
 }) {
   return (
@@ -40,7 +43,7 @@ function SidebarToggleButton({
         onClick={onToggle}
         aria-label={label}
         aria-expanded={open}
-        aria-controls="pillar-sidebar"
+        aria-controls={controls}
         data-testid="sidebar-toggle"
       >
         <PanelLeft size={16} strokeWidth={1.5} aria-hidden="true" />
@@ -101,10 +104,13 @@ export function PillarLayout({
   const toggleSidebar = () => setSidebarOpen(!sidebarOpen);
   const mode: PillarBarLayoutMode = barLayout ?? (bar !== undefined || selectionBar !== undefined ? 'single' : 'legacy');
   const structuredSidebar = mode === 'panes' || sidebarFooter !== undefined;
+  const appSlug = pillar.path.slice(1);
+  const sidebarID = `pillar-sidebar-${appSlug}`;
 
   const ctx: PillarFrameContextValue = {
     mode,
     pillar,
+    sidebarID,
     hasSidebar,
     sidebarOpen,
     toggleSidebar,
@@ -117,7 +123,7 @@ export function PillarLayout({
       <div
         className="pillar-frame"
         data-testid="pillar-frame"
-        data-pillar={pillar.path.slice(1)}
+        data-pillar={appSlug}
         data-bar-layout={mode === 'legacy' ? undefined : mode}
       >
         {mode === 'legacy' && (
@@ -128,6 +134,7 @@ export function PillarLayout({
                   label={toggleLabel}
                   shortcut={toggleShortcut}
                   open={sidebarOpen}
+                  controls={sidebarID}
                   onToggle={toggleSidebar}
                 />
                 <span className="heading-divider" aria-hidden="true" />
@@ -156,6 +163,7 @@ export function PillarLayout({
                           label={toggleLabel}
                           shortcut={toggleShortcut}
                           open={sidebarOpen}
+                          controls={sidebarID}
                           onToggle={toggleSidebar}
                         />
                         <span className="heading-divider" aria-hidden="true" />
@@ -173,7 +181,7 @@ export function PillarLayout({
         <div className="pillar-panes" data-sidebar={sidebarVisible ? 'open' : 'closed'}>
           {hasSidebar && (
             <aside
-              id="pillar-sidebar"
+              id={sidebarID}
               className="pillar-sidebar"
               data-testid="pillar-sidebar"
               data-structured={structuredSidebar ? 'true' : undefined}
@@ -188,6 +196,7 @@ export function PillarLayout({
                         label={toggleLabel}
                         shortcut={toggleShortcut}
                         open={sidebarOpen}
+                        controls={sidebarID}
                         onToggle={toggleSidebar}
                       />
                       <span className="heading-divider" aria-hidden="true" />
@@ -279,6 +288,7 @@ export function PillarBarLead({
             label={ctx.toggleLabel}
             shortcut={ctx.toggleShortcut}
             open={ctx.sidebarOpen}
+            controls={ctx.sidebarID}
             onToggle={ctx.toggleSidebar}
           />
           <span className="heading-divider" aria-hidden="true" />

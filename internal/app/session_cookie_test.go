@@ -539,3 +539,191 @@ func TestEnforceModeCookiePolicyLoopbackTrustedProxyAndOffLoopback(t *testing.T)
 		}
 	})
 }
+
+func assertSessionOnlyCookie(t *testing.T, resp *http.Response, wantName string, wantSecure bool) *http.Cookie {
+	t.Helper()
+	c := findCookie(resp, wantName)
+	if c == nil || c.Value == "" {
+		t.Fatalf("expected non-empty %s session cookie, got %v", wantName, resp.Header.Values("Set-Cookie"))
+	}
+	if c.Secure != wantSecure || !c.HttpOnly || c.SameSite != http.SameSiteLaxMode || c.Path != "/" || c.Domain != "" {
+		t.Fatalf("unexpected %s session cookie attributes: %+v (want secure=%v)", wantName, c, wantSecure)
+	}
+	if !c.Expires.IsZero() || c.MaxAge != 0 {
+		t.Fatalf("Shared Device %s cookie must omit Expires and Max-Age, got expires=%v maxAge=%d", wantName, c.Expires, c.MaxAge)
+	}
+	for _, raw := range resp.Header.Values("Set-Cookie") {
+		if strings.HasPrefix(raw, wantName+"=") {
+			lower := strings.ToLower(raw)
+			if strings.Contains(lower, "expires=") || strings.Contains(lower, "max-age=") {
+				t.Fatalf("Shared Device %s Set-Cookie header must omit Expires and Max-Age: %q", wantName, raw)
+			}
+			if wantSecure && strings.Contains(lower, "domain=") {
+				t.Fatalf("Shared Device %s Set-Cookie header must omit Domain: %q", wantName, raw)
+			}
+		}
+	}
+	return c
+}
+
+func assertPersistentCookie(t *testing.T, resp *http.Response, wantName string, wantSecure bool, minMaxAge, maxMaxAge time.Duration) *http.Cookie {
+	t.Helper()
+	c := findCookie(resp, wantName)
+	if c == nil || c.Value == "" {
+		t.Fatalf("expected non-empty %s persistent cookie, got %v", wantName, resp.Header.Values("Set-Cookie"))
+	}
+	if c.Secure != wantSecure || !c.HttpOnly || c.SameSite != http.SameSiteLaxMode || c.Path != "/" || c.Domain != "" {
+		t.Fatalf("unexpected %s persistent cookie attributes: %+v (want secure=%v)", wantName, c, wantSecure)
+	}
+	if c.Expires.IsZero() || c.MaxAge < int(minMaxAge.Seconds()) || c.MaxAge > int(maxMaxAge.Seconds()) {
+		t.Fatalf("personal %s cookie expiry = (expires=%v maxAge=%d), want [%v, %v]", wantName, c.Expires, c.MaxAge, minMaxAge, maxMaxAge)
+	}
+	return c
+}
+
+func TestSharedDeviceVsPersonalSessionCookies(t *testing.T) {
+	t.Parallel()
+
+	const password = "correct horse battery staple"
+
+	t.Run("HTTPS personal keeps 90d persistent cookie while Shared Device omits Expires and Max-Age across password, TOTP MFA, OIDC, and legacy reissue", func(t *testing.T) {
+		t.Parallel()
+
+		idp := newOIDCProvider(t)
+		ti := testutil.NewTestInstance(t,
+			testutil.WithOIDCHTTPClient(idp.server.Client()),
+			testutil.WithEnv(map[string]string{
+				"OUTPOST_PUBLIC_URL": "https://outpost.example.test",
+			}),
+		)
+
+		setupResp, setupBody := doJSONReq(t, ti, http.MethodPost, "/api/v1/auth/setup", map[string]any{
+			"email":    "admin@example.test",
+			"username": "admin",
+			"password": password,
+		}, nil, nil)
+		assertAccountStatus(t, setupResp, setupBody, http.StatusCreated, "")
+		adminCookie := assertPersistentCookie(t, setupResp, auth.HostSessionCookieName, true, 89*24*time.Hour, 91*24*time.Hour)
+
+		// 1. Personal password login keeps 90-day absolute cookie lifetime.
+		personalResp, personalBody := doJSONReq(t, ti, http.MethodPost, "/api/v1/auth/login", map[string]any{
+			"identifier":    "admin@example.test",
+			"password":      password,
+			"shared_device": false,
+		}, nil, nil)
+		assertAccountStatus(t, personalResp, personalBody, http.StatusOK, "")
+		assertPersistentCookie(t, personalResp, auth.HostSessionCookieName, true, 89*24*time.Hour, 91*24*time.Hour)
+
+		// 2. Shared Device password login omits Expires and Max-Age.
+		sharedResp, sharedBody := doJSONReq(t, ti, http.MethodPost, "/api/v1/auth/login", map[string]any{
+			"identifier":    "admin@example.test",
+			"password":      password,
+			"shared_device": true,
+		}, nil, nil)
+		assertAccountStatus(t, sharedResp, sharedBody, http.StatusOK, "")
+		sharedCookie := assertSessionOnlyCookie(t, sharedResp, auth.HostSessionCookieName, true)
+
+		// 3. Legacy outpost_session fallback reissue for a Shared Device session
+		// also emits a session-only __Host-outpost_session without Expires/Max-Age.
+		legacyShared := &http.Cookie{Name: auth.SessionCookieName, Value: sharedCookie.Value}
+		reissueResp, reissueBody := doJSONReq(t, ti, http.MethodGet, "/api/v1/me", nil, legacyShared, nil)
+		assertAccountStatus(t, reissueResp, reissueBody, http.StatusOK, "")
+		reissued := assertSessionOnlyCookie(t, reissueResp, auth.HostSessionCookieName, true)
+		if reissued.Value != sharedCookie.Value {
+			t.Fatalf("reissued shared cookie value = %q, want %q", reissued.Value, sharedCookie.Value)
+		}
+		if cleared := findCookie(reissueResp, auth.SessionCookieName); cleared == nil || cleared.MaxAge >= 0 {
+			t.Fatalf("expected legacy %s to be cleared alongside shared reissue, got %+v", auth.SessionCookieName, cleared)
+		}
+
+		// 4. Two-step TOTP MFA login with shared_device=true omits Expires and Max-Age.
+		enrollResp, enrollBody := doJSONReq(t, ti, http.MethodPost, "/api/v1/me/security/totp/enroll", nil, adminCookie, sameOriginHeaders(ti))
+		assertAccountStatus(t, enrollResp, enrollBody, http.StatusOK, "")
+		var enrollOut struct {
+			Secret string `json:"secret"`
+		}
+		if err := json.Unmarshal(enrollBody, &enrollOut); err != nil {
+			t.Fatalf("decode enroll: %v", err)
+		}
+		code0, err := auth.ComputeTOTPCode(enrollOut.Secret, ti.Clock.Now())
+		if err != nil {
+			t.Fatalf("ComputeTOTPCode(0): %v", err)
+		}
+		confirmResp, confirmBody := doJSONReq(t, ti, http.MethodPost, "/api/v1/me/security/totp/confirm", map[string]string{"code": code0}, adminCookie, sameOriginHeaders(ti))
+		assertAccountStatus(t, confirmResp, confirmBody, http.StatusOK, "")
+
+		mfaStep1Resp, mfaStep1Body := doJSONReq(t, ti, http.MethodPost, "/api/v1/auth/login", map[string]any{
+			"identifier":    "admin@example.test",
+			"password":      password,
+			"shared_device": true,
+		}, nil, nil)
+		assertAccountStatus(t, mfaStep1Resp, mfaStep1Body, http.StatusOK, "")
+		var mfaStep1 struct {
+			MFAToken string `json:"mfa_token"`
+		}
+		if err := json.Unmarshal(mfaStep1Body, &mfaStep1); err != nil || mfaStep1.MFAToken == "" {
+			t.Fatalf("unexpected mfa step 1: %s", string(mfaStep1Body))
+		}
+		ti.Clock.Advance(30 * time.Second)
+		code1, err := auth.ComputeTOTPCode(enrollOut.Secret, ti.Clock.Now())
+		if err != nil {
+			t.Fatalf("ComputeTOTPCode(1): %v", err)
+		}
+		mfaStep2Resp, mfaStep2Body := doJSONReq(t, ti, http.MethodPost, "/api/v1/auth/login/totp", map[string]string{
+			"mfa_token": mfaStep1.MFAToken,
+			"code":      code1,
+		}, nil, nil)
+		assertAccountStatus(t, mfaStep2Resp, mfaStep2Body, http.StatusOK, "")
+		assertSessionOnlyCookie(t, mfaStep2Resp, auth.HostSessionCookieName, true)
+
+		// 5. OIDC login with ?shared_device=1 omits Expires and Max-Age while personal OIDC keeps 90d cookie.
+		patch := map[string]any{
+			"login_mode":    "hybrid",
+			"issuer":        idp.server.URL,
+			"client_id":     "outpost",
+			"client_secret": oidcClientSecret,
+			"display_name":  "Test IdP",
+		}
+		resp, body := doJSONReq(t, ti, http.MethodPatch, oidcSettings, patch, adminCookie, sameOriginHeaders(ti))
+		assertAccountStatus(t, resp, body, http.StatusOK, "")
+		markOIDCTested(t, ti)
+
+		claims := map[string]any{"sub": "shared-cookie-sub", "email": "admin@example.test", "email_verified": true}
+		linkFlow := idp.start(t, ti, oidcLink+"/link", adminCookie)
+		resp, body = idp.finish(t, ti, linkFlow, adminCookie, claims)
+		assertAccountStatus(t, resp, body, http.StatusFound, "")
+
+		personalFlow := idp.start(t, ti, oidcStart, nil)
+		oidcPersonalResp, oidcPersonalBody := idp.finish(t, ti, personalFlow, nil, claims)
+		assertAccountStatus(t, oidcPersonalResp, oidcPersonalBody, http.StatusFound, "")
+		assertPersistentCookie(t, oidcPersonalResp, auth.HostSessionCookieName, true, 89*24*time.Hour, 91*24*time.Hour)
+
+		sharedFlow := idp.start(t, ti, oidcStart+"?shared_device=1", nil)
+		oidcSharedResp, oidcSharedBody := idp.finish(t, ti, sharedFlow, nil, claims)
+		assertAccountStatus(t, oidcSharedResp, oidcSharedBody, http.StatusFound, "")
+		assertSessionOnlyCookie(t, oidcSharedResp, auth.HostSessionCookieName, true)
+	})
+
+	t.Run("plain HTTP loopback Shared Device omits Expires and Max-Age while personal keeps 90d cookie", func(t *testing.T) {
+		t.Parallel()
+		ti := testutil.NewTestInstance(t, testutil.WithPlainHTTP(), testutil.WithEnv(map[string]string{
+			"OUTPOST_PUBLIC_URL": "http://127.0.0.1:8080",
+		}))
+
+		setupResp, setupBody := doJSONReq(t, ti, http.MethodPost, "/api/v1/auth/setup", map[string]any{
+			"email":    "loop@example.test",
+			"username": "loopadmin",
+			"password": password,
+		}, nil, nil)
+		assertAccountStatus(t, setupResp, setupBody, http.StatusCreated, "")
+		assertPersistentCookie(t, setupResp, auth.SessionCookieName, false, 89*24*time.Hour, 91*24*time.Hour)
+
+		sharedResp, sharedBody := doJSONReq(t, ti, http.MethodPost, "/api/v1/auth/login", map[string]any{
+			"identifier":    "loopadmin",
+			"password":      password,
+			"shared_device": true,
+		}, nil, nil)
+		assertAccountStatus(t, sharedResp, sharedBody, http.StatusOK, "")
+		assertSessionOnlyCookie(t, sharedResp, auth.SessionCookieName, false)
+	})
+}

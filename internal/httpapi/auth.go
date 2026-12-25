@@ -4,6 +4,7 @@ import (
 	"errors"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/danielgtaylor/huma/v2/adapters/humachi"
@@ -107,7 +108,11 @@ func humaAuthMiddleware(api huma.API, authFn func() authctx.Authenticator, cfgFn
 			return
 		}
 		reissueLegacySessionCookie(w, r, p, authFn, cfgFn)
-		next(huma.WithContext(ctx, authctx.WithPrincipal(ctx.Context(), p)))
+		reqCtx := authctx.WithPrincipal(ctx.Context(), p)
+		if r != nil && strings.EqualFold(strings.TrimSpace(r.Header.Get(auth.HeaderActivity)), auth.ActivityBackground) {
+			reqCtx = authctx.WithBackgroundActivity(reqCtx)
+		}
+		next(huma.WithContext(ctx, reqCtx))
 	}
 }
 
@@ -140,10 +145,10 @@ func reissueLegacySessionCookieWithClock(w http.ResponseWriter, r *http.Request,
 	if cookieExp == nil {
 		cookieExp = p.ExpiresAt
 	}
-	if cookieExp == nil {
+	if cookieExp == nil && !p.SharedDevice {
 		return
 	}
-	if r.URL != nil && r.URL.Path == "/api/v1/auth/logout" {
+	if r.URL != nil && (r.URL.Path == "/api/v1/auth/logout" || r.URL.Path == "/api/v1/auth/shared-session/closing") {
 		return
 	}
 	if !auth.UseSecureCookies(r, cfg) {
@@ -153,7 +158,11 @@ func reissueLegacySessionCookieWithClock(w http.ResponseWriter, r *http.Request,
 	if !ok || !isLegacy {
 		return
 	}
-	http.SetCookie(w, buildSessionCookie(true, clk, token, *cookieExp))
+	var exp time.Time
+	if cookieExp != nil {
+		exp = *cookieExp
+	}
+	http.SetCookie(w, buildSessionCookie(true, clk, token, exp, p.SharedDevice))
 	http.SetCookie(w, buildClearCookie(auth.SessionCookieName, true))
 }
 

@@ -1,20 +1,25 @@
 import { useQueryClient } from '@tanstack/react-query';
-import { Link, useLocation } from '@tanstack/react-router';
+import { Link } from '@tanstack/react-router';
 import { ChevronLeft, Mail } from 'lucide-react';
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { apiClient } from '../api/client';
 import { requireData } from '../api/result';
 import { useSelectionController } from '../components/selection';
 import { LazyBoundary, lazyComponent } from '../components/ui/lazy-boundary';
 import { SidebarSettingsLink } from '../components/ui/sidebar-settings-link';
 import { useIsPhone } from '../lib/phone';
+import { useAppActivityContext } from '../shell/app-activity-context';
 import { PillarBar, PillarBarLead, PillarLayout } from '../shell/pillar-frame';
 import { pillars } from '../shell/pillars';
 import { useAddToTasksController } from '../tasks/add-to-tasks';
 import { mailConversationKey, mailMessageKey, type MailMessageDetail } from './api';
 import { openDraft } from './compose/store';
 import type { FolderDialogState } from './folder-manage';
-import { FollowUpPickerDialog, type FollowUpControlHandle } from './follow-up-control';
+import type { FollowUpControlHandle } from './follow-up-control';
+
+const LazyFollowUpPickerDialog = lazy(() =>
+  import('./follow-up-control').then((mod) => ({ default: mod.FollowUpPickerDialog })),
+);
 import {
   newestEligibleSentMessageID,
   type MailActiveFollowUp,
@@ -24,6 +29,7 @@ import { MailDialogs } from './mail-dialogs';
 import type { MailListSort } from './mail-list-groups';
 import { MailListPane } from './mail-list-pane';
 import type { ListRow } from './mail-list-rows';
+import type { MailListHandle } from './mail-virtual-items';
 import { MailReadingPane } from './mail-reading-pane';
 import { MailSidebar } from './mail-sidebar';
 import { useMailDensity, useMailLayout } from './reading-layout';
@@ -36,8 +42,10 @@ import type { MailRouteView } from './search-query';
 import { MailBulkBar } from './triage';
 import {
   getSavedMailView,
+  getSessionMailSelectedMessage,
   getSessionMailSelection,
   rememberMailView,
+  setSessionMailSelectedMessage,
   setSessionMailSelection,
   type MailSelection,
 } from './unified-nav';
@@ -71,6 +79,7 @@ const LazyFollowUpsView = lazyComponent(() =>
 
 export function MailPage({
   userID,
+  historyKey: routeHistoryKey,
   query: filter,
   onQueryChange: setFilter,
   openMessageID,
@@ -84,6 +93,8 @@ export function MailPage({
   onPhoneScreen,
 }: {
   userID: string;
+  /** Frozen history entry key from the App Activity Host so hidden Mail never reacts to other Apps' routes. */
+  historyKey?: string;
   /** Optional folder ID deep-link from the address bar (`?folder=mfl_...`). */
   openFolderID?: string;
   /** Clears `?folder=` after MailPage selects the target folder. */
@@ -99,8 +110,8 @@ export function MailPage({
   /** Shows a phone screen as a new history entry, or leaves one. */
   onPhoneScreen: (screen: MailPhoneScreen | undefined, how: 'push' | 'replace' | 'back') => void;
 } & MailSearchLink) {
-  const location = useLocation();
-  const historyKey = location.state.__TSR_key ?? location.state.key ?? 'default';
+  const activity = useAppActivityContext();
+  const historyKey = routeHistoryKey ?? activity?.historyKey ?? 'default';
   const viewCacheKey = `${userID}:${historyKey}`;
   const restored = getSavedMailView(viewCacheKey);
 
@@ -139,6 +150,7 @@ export function MailPage({
   const followUpRowSeqRef = useRef(0);
   const mountedRef = useRef(true);
   const listPaneRef = useRef<HTMLElement>(null);
+  const listHandleRef = useRef<MailListHandle | null>(null);
   const conversationToggleReadRef = useRef<(() => void) | null>(null);
   const followUpControlRef = useRef<FollowUpControlHandle | null>(null);
 
@@ -163,7 +175,7 @@ export function MailPage({
 
   const reading = useMailReading({
     userID,
-    initialSelectedMessageID: restored?.selectedMessageID ?? null,
+    initialSelectedMessageID: restored?.selectedMessageID ?? getSessionMailSelectedMessage(userID),
     openMessageID,
     onMessageOpened,
     visibleRows: view.visibleRows,
@@ -172,6 +184,63 @@ export function MailPage({
     markReadDelay: view.markReadDelay,
     defaultViewKey: view.defaultViewKey,
   });
+
+  useEffect(() => {
+    setSessionMailSelectedMessage(userID, reading.selectedMessageID);
+  }, [userID, reading.selectedMessageID]);
+
+  // Adjacent-row (`j`/`k` neighbor) prefetch on selection, lazy-loaded so the
+  // warm-up adapter stays outside the static /mail bundle. Depends only on the
+  // resolved neighbor IDs (not the full rows array) and yields a frame so the
+  // selected message's own fetch always wins connection slots first.
+  const adjacentNeighborIDs = useMemo(() => {
+    const selectedID = reading.selectedMessageID;
+    if (!selectedID) return '';
+    const idx = view.visibleRows.findIndex((row) => row.id === selectedID);
+    if (idx < 0) return '';
+    const next = view.visibleRows[idx + 1]?.id ?? '';
+    const prev = view.visibleRows[idx - 1]?.id ?? '';
+    return `${next}\0${prev}`;
+  }, [reading.selectedMessageID, view.visibleRows]);
+  useEffect(() => {
+    const selectedID = reading.selectedMessageID;
+    if (!selectedID || !adjacentNeighborIDs) return;
+    const [nextID, prevID] = adjacentNeighborIDs.split('\0');
+    const neighborIDs = [nextID, prevID].filter((id): id is string => typeof id === 'string' && id.length > 0 && !id.startsWith('drf_'));
+    if (neighborIDs.length === 0) return;
+    const controller = new AbortController();
+    const caps = queryClient.getQueryData<{ capabilities?: readonly string[] }>(['capabilities', userID]);
+    const supportsInlineCid = Boolean(caps?.capabilities?.includes('mail_html_inline_cid'));
+    let rafId: number | null = null;
+    const start = () => {
+      rafId = null;
+      if (controller.signal.aborted) return;
+      void import('../cache/prefetch-mail')
+        .then(({ prefetchAdjacentMailRows }) =>
+          prefetchAdjacentMailRows({
+            userID,
+            queryClient,
+            visibleRowIDs: [prevID ?? '', selectedID, nextID ?? ''].filter(Boolean),
+            selectedID,
+            includeTrash: view.includeTrash,
+            supportsInlineCid,
+            signal: controller.signal,
+          }),
+        )
+        .catch(() => undefined);
+    };
+    if (typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function') {
+      rafId = window.requestAnimationFrame(start);
+    } else {
+      start();
+    }
+    return () => {
+      if (rafId !== null && typeof window !== 'undefined' && typeof window.cancelAnimationFrame === 'function') {
+        window.cancelAnimationFrame(rafId);
+      }
+      controller.abort();
+    };
+  }, [adjacentNeighborIDs, queryClient, reading.selectedMessageID, userID, view.includeTrash]);
 
   useEffect(() => {
     if (!openFolderID) return;
@@ -461,6 +530,7 @@ export function MailPage({
       triage.viewsPickerRows !== null ||
       triage.snoozeRows !== null,
     listPaneRef,
+    listHandleRef,
     view,
     rowSelection,
     reading,
@@ -727,6 +797,7 @@ export function MailPage({
                     userID={userID}
                     phone={phone}
                     listPaneRef={listPaneRef}
+                    listHandleRef={listHandleRef}
                     readerSolePane={readerSolePane}
                     selecting={selecting}
                     mailboxesButton={mailboxesButton}
@@ -796,13 +867,15 @@ export function MailPage({
         }}
       />
       {followUpDialogTarget && (
-        <FollowUpPickerDialog
-          userID={userID}
-          messageID={followUpDialogTarget.messageID}
-          initialFollowUp={followUpDialogTarget.followUp}
-          zone={view.zone}
-          onClose={() => setFollowUpDialogTarget(null)}
-        />
+        <Suspense fallback={null}>
+          <LazyFollowUpPickerDialog
+            userID={userID}
+            messageID={followUpDialogTarget.messageID}
+            initialFollowUp={followUpDialogTarget.followUp}
+            zone={view.zone}
+            onClose={() => setFollowUpDialogTarget(null)}
+          />
+        </Suspense>
       )}
     </PillarLayout>
   );

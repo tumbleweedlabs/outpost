@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"fmt"
+	"time"
 
 	"github.com/tumbleweedlabs/outpost/internal/adminstream"
 	"github.com/tumbleweedlabs/outpost/internal/auth"
@@ -148,6 +149,25 @@ func (i *Instance) startStreams(syncSvc *wsync.Service) (*sse.Hub, *adminstream.
 			svc := i.Auth()
 			return svc != nil && svc.SessionStillActive(ctx, principal)
 		},
+		SessionExpiresAt: func(ctx context.Context, principal *authctx.Principal) (time.Time, bool) {
+			if i.opts.Authenticator != nil {
+				return time.Time{}, false
+			}
+			svc := i.Auth()
+			if svc == nil {
+				return time.Time{}, false
+			}
+			return svc.SessionExpiresAt(ctx, principal)
+		},
+		BrowserCacheInvalidatedReason: func(ctx context.Context, workspaceID string) string {
+			if svc := i.Settings(); svc != nil {
+				return svc.BrowserCacheInvalidationReason(ctx, workspaceID)
+			}
+			if cfg := i.Config(); cfg != nil && !cfg.BrowserCacheEnabled {
+				return sse.BrowserCacheInvalidatedAdminDisabled
+			}
+			return ""
+		},
 	})
 	adminStream := adminstream.NewHub(adminstream.HubOptions{
 		Clock:      i.clock,
@@ -161,6 +181,19 @@ func (i *Instance) startStreams(syncSvc *wsync.Service) (*sse.Hub, *adminstream.
 			}
 			svc := i.Auth()
 			return svc != nil && svc.AdminSessionStillActive(ctx, principal)
+		},
+		SessionExpiresAt: func(ctx context.Context, principal *authctx.Principal) (time.Time, bool) {
+			if !principal.IsAdmin {
+				return time.Time{}, false
+			}
+			if i.opts.Authenticator != nil {
+				return time.Time{}, false
+			}
+			svc := i.Auth()
+			if svc == nil {
+				return time.Time{}, false
+			}
+			return svc.AdminSessionExpiresAt(ctx, principal)
 		},
 	})
 	return sseHub, adminStream
@@ -190,5 +223,10 @@ func (i *Instance) wireStreamCallbacks(
 			state = "syncing"
 		}
 		sseHub.PublishSyncStatus(workspaceID, sse.SyncStatusEvent{Pillar: "drive", State: state})
+		sseHub.PublishDriveWatchChanged(workspaceID, sse.DriveWatchChangedEvent{
+			Mode:        status.Mode,
+			State:       status.State,
+			LastChecked: status.LastChecked,
+		})
 	})
 }

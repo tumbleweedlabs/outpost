@@ -4,6 +4,7 @@ import { ChevronRight, Clock, ExternalLink, HardDrive, Monitor, RefreshCw, Smart
 import { type RefObject, useEffect, useMemo, useRef, useState } from 'react';
 import { apiClient } from '../api/client';
 import { endSession, instanceQuery, profileQuery } from '../api/queries';
+import { triggerRegisteredSessionWipe } from '../cache/active-store';
 import { checkResponse, requireData } from '../api/result';
 import type { components } from '../api/schema';
 import { ActionError, PasswordField, submit, SubmitButton, useAction, value, VerificationField } from '../account/controls';
@@ -30,7 +31,7 @@ import {
   startPairingCountdown,
 } from './devices';
 import { buildMobilePairingQR } from './mobile-pairing-qr';
-import { PrivacySettings } from './privacy';
+import { BrowserCacheSettings, PrivacySettings } from './privacy';
 import { ANDROID_PLAY_STORE_URL, IOS_APP_STORE_URL } from '../lib/mobile-app';
 import { userMCPKey } from '../mcp/query-keys';
 import './security.css';
@@ -45,6 +46,7 @@ export function Security({ user }: { user: Profile }) {
   return <>
     <SignIn user={user} />
     <PrivacySettings userID={user.id} />
+    <BrowserCacheSettings userID={user.id} isSharedDevice={Boolean(user.session?.shared_device)} />
     <SignedInDevices userID={user.id} />
     <RecentActivity userID={user.id} />
   </>;
@@ -552,6 +554,11 @@ export function SignedInDevices({ userID }: { userID: string }) {
                   <span className="security-device-kind" data-kind={device.kind} data-testid="device-kind">
                     {kindLabel}
                   </span>
+                  {device.shared_device && (
+                    <span className="security-device-shared" data-testid="device-shared-badge">
+                      Shared device
+                    </span>
+                  )}
                   {locked && (
                     <span className="security-device-status" data-status="locked" data-testid="device-status">
                       Locked — pending re-sign-in
@@ -604,8 +611,10 @@ export function SignedInDevices({ userID }: { userID: string }) {
                     await queryClient.invalidateQueries({ queryKey });
                   }
                   checkResponse(res);
-                  if (device.is_current) await endSession(queryClient, userID);
-                  else {
+                  if (device.is_current) {
+                    const wiped = await triggerRegisteredSessionWipe(userID, 'sign_out');
+                    if (!wiped) await endSession(queryClient, userID);
+                  } else {
                     await queryClient.invalidateQueries({ queryKey });
                     await queryClient.invalidateQueries({ queryKey: securityActivityKey(userID) });
                   }

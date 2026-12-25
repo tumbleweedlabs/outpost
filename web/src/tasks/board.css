@@ -7,16 +7,16 @@
      is the sole vertical scroll container with zero `document.documentElement`
      overflow (keeping List/Today/Upcoming/Archive/Trash on their single document
      scroll). */
-  :root:not([data-surface="phone"]) .workspace:has([data-pillar="tasks"] .tasks-board) {
+  :root:not([data-surface="phone"]) .workspace:has([data-activity-state="visible"] [data-pillar="tasks"] .tasks-board) {
     block-size: 100dvh;
     grid-template-rows: auto minmax(0, 1fr);
   }
 
-  :root:not([data-surface="phone"]) .workspace:has([data-pillar="tasks"] .tasks-board) .workspace-main {
+  :root:not([data-surface="phone"]) .workspace:has([data-activity-state="visible"] [data-pillar="tasks"] .tasks-board) .workspace-main {
     min-block-size: 0;
   }
 
-  :root:not([data-surface="phone"]) .workspace:has([data-pillar="tasks"] .tasks-board) .workspace-main > .shell-notice {
+  :root:not([data-surface="phone"]) .workspace:has([data-activity-state="visible"] [data-pillar="tasks"] .tasks-board) .workspace-main > .shell-notice {
     flex-shrink: 0;
   }
 
@@ -230,6 +230,19 @@
     overflow-y: auto;
     overscroll-behavior: contain;
     min-block-size: 3rem;
+  }
+
+  .tasks-column-cards-inner {
+    flex: none;
+    position: relative;
+    inline-size: 100%;
+  }
+
+  .tasks-board-virtual-item {
+    position: absolute;
+    inset-block-start: 0;
+    inset-inline-start: 0;
+    inline-size: 100%;
   }
 
   .tasks-column-cards[data-drop-end]::after {

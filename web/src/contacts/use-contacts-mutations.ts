@@ -6,9 +6,10 @@ import type { SelectionController } from '../components/selection';
 import { showToast } from '../components/ui/toast';
 import { formatBulkTrashToast, formatSingleTrashToast } from '../components/ui/trash-toast';
 import type { AddressBook, BulkAction } from './contact-bulk-dialog';
-import type { ContactDraftSession } from './contact-draft-store';
+import { useContactDraft, type ContactDraftSession } from './contact-draft-store';
 import { refreshContactGroups, useAddContactsToGroup } from './contact-groups';
 import { displayName } from './contact-list';
+import { executeOptimisticContactSave } from './optimistic';
 import {
   contactsQueryRoot,
   isStale,
@@ -37,6 +38,9 @@ export interface UseContactsMutationsOptions {
   recordLocalSaveRef: MutableRefObject<(card: ContactOutput, etag: string) => void>;
   guard: (action: () => void) => void;
   clearDraft: () => void;
+  onOptimisticSaveStart?: (contactID: string, bookID: string) => void;
+  onOptimisticSaveConfirmed?: (tempID: string, realID: string, bookID: string) => void;
+  onRestoreFailedSave?: (savedDraft: ContactDraftSession | undefined, tempID?: string) => void;
   setAssignmentGroupID: Dispatch<SetStateAction<string>>;
   /** Hides the card of a Contact on its way to Trash, or shows it again after a restore or a failed delete. */
   markTrashed: (ids: readonly string[], trashed: boolean) => void;
@@ -57,6 +61,9 @@ export function useContactsMutations({
   recordLocalSaveRef,
   guard,
   clearDraft,
+  onOptimisticSaveStart,
+  onOptimisticSaveConfirmed,
+  onRestoreFailedSave,
   setAssignmentGroupID,
   markTrashed,
 }: UseContactsMutationsOptions) {
@@ -76,28 +83,59 @@ export function useContactsMutations({
   const refreshCounts = () => cache.invalidateQueries({ queryKey: [...root, 'books'] });
 
   const save = useMutation({
-    mutationFn: async ({ body, key, ifMatch }: { body: ContactEdit; key: string; ifMatch: string }) => {
-      const targetBook = activeBook || restoredDraft?.bookID || '';
-      const targetContactID = contactID || restoredDraft?.contactID || '';
-      const result = mode === 'new'
-        ? await apiClient.POST('/api/v1/address-books/{id}/contacts', {
-          params: { path: { id: targetBook } }, headers: { 'Idempotency-Key': key }, body,
-        })
-        : await apiClient.PATCH('/api/v1/contacts/{id}', {
-          params: { path: { id: targetContactID } }, headers: { 'If-Match': ifMatch }, body,
-        });
-      return { card: requireData(result), etag: result.response.headers.get('ETag') ?? '' };
-    },
-    onError: refreshAfterConflict,
-    onSuccess: (result) => {
-      clearDraft();
-      detailPaneRef.current?.scrollTo({ top: 0 });
-      cache.setQueryData([...root, 'card', result.card.id], result);
-      recordLocalSaveRef.current(result.card, result.etag);
-      selectRef.current(result.card.id);
-      void refreshCounts();
-      void cache.invalidateQueries({ queryKey: [...root, 'list', result.card.address_book_id] });
-      void cache.invalidateQueries({ queryKey: [...root, 'search'] });
+    mutationFn: async ({
+      body,
+      key,
+      ifMatch,
+      saveMode = mode,
+      bookID: explicitBookID,
+      targetID: explicitContactID,
+    }: {
+      body: ContactEdit;
+      key: string;
+      ifMatch: string;
+      saveMode?: 'new' | 'edit';
+      bookID?: string;
+      targetID?: string;
+    }) => {
+      const currentDraft = useContactDraft.getState().session;
+      const savedDraft = currentDraft && currentDraft.userID === userID ? currentDraft : restoredDraft;
+      const effectiveMode = saveMode ?? savedDraft?.mode ?? 'edit';
+      const targetBook = explicitBookID || activeBook || savedDraft?.bookID || '';
+      const targetContactID = explicitContactID || contactID || savedDraft?.contactID || '';
+
+      return executeOptimisticContactSave(cache, userID, {
+        mode: effectiveMode,
+        bookID: targetBook,
+        contactID: targetContactID,
+        body,
+        idempotencyKey: key,
+        ifMatch,
+        original: savedDraft?.original,
+        onOptimisticStart: (optimisticID, savedBook) => {
+          clearDraft();
+          detailPaneRef.current?.scrollTo({ top: 0 });
+          if (onOptimisticSaveStart) {
+            onOptimisticSaveStart(optimisticID, savedBook);
+          } else {
+            selectRef.current(optimisticID, savedBook);
+          }
+        },
+        onConfirmed: (result, tempID) => {
+          if (tempID) {
+            if (onOptimisticSaveConfirmed) {
+              onOptimisticSaveConfirmed(tempID, result.card.id, result.card.address_book_id);
+            } else {
+              selectRef.current(result.card.id, result.card.address_book_id);
+            }
+          }
+          recordLocalSaveRef.current(result.card, result.etag);
+        },
+        onRollback: async (error, tempID) => {
+          onRestoreFailedSave?.(savedDraft, tempID);
+          await refreshAfterConflict(error);
+        },
+      });
     },
   });
 

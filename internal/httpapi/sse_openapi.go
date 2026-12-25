@@ -64,11 +64,13 @@ func registerSSEOpenAPISchemas(api huma.API) {
 
 	// Register a top-level union schema describing all SSE event data payloads.
 	// auth.revoked carries the same {"reason": string} payload shape as
-	// SSEAuthExpiredEvent; appending a duplicate branch to response oneOf is
-	// rejected by oasdiff (response-body-one-of-added) against v1.0.0.
+	// SSEAuthExpiredEvent, and storage.usage_changed, quota.warning,
+	// drive.watch_changed, and browser_cache.invalidated are documented in
+	// prose below; appending branches to response oneOf is rejected by oasdiff
+	// (response-body-one-of-added) against v1.0.0.
 	reg.Map()["SSEEventEnvelope"] = &huma.Schema{
 		Title:       "SSEEventEnvelope",
-		Description: "Union of JSON event data payloads emitted on GET /api/v1/events (event: item.changed, job.updated, sync.status, preview.ready, auth.expired, auth.revoked, resync.required, mail.counts_updated).",
+		Description: "Union of JSON event data payloads emitted on GET /api/v1/events (event: item.changed, job.updated, sync.status, preview.ready, auth.expired, auth.revoked, resync.required, mail.counts_updated, storage.usage_changed, quota.warning, drive.watch_changed, browser_cache.invalidated).",
 		OneOf: []*huma.Schema{
 			itemChangedRef,
 			jobUpdatedRef,
@@ -87,7 +89,7 @@ func registerSSEOpenAPISchemas(api huma.API) {
 		Get: &huma.Operation{
 			OperationID: "streamEvents",
 			Summary:     "Stream live Workspace events via Server-Sent Events",
-			Description: "Authenticated per-User thin-signal SSE stream emitting item.changed (with monotonic seq as SSE id), job.updated, sync.status, preview.ready, auth.expired, auth.revoked, resync.required, and mail.counts_updated events plus ': ping' keepalives every 25s.",
+			Description: "Authenticated per-User thin-signal SSE stream emitting item.changed (with monotonic seq as SSE id), job.updated, sync.status, preview.ready, auth.expired, auth.revoked, resync.required, mail.counts_updated, storage.usage_changed (coalesced Workspace storage summary {total_bytes, threshold_bytes, status}), quota.warning (85%/100% soft quota crossings {threshold_percent, total_bytes, threshold_bytes, status}), drive.watch_changed (Drive watch/polling transitions and failures {mode, state, last_checked?}), and browser_cache.invalidated (live cache wipe signal {reason: admin_disabled|user_disabled} instructing open tabs to wipe local browser storage without signing out; also emitted immediately on non-Drive stream connect whenever browser caching is already disabled) events plus ': ping' keepalives every 25s. Ephemeral operational events (including storage.usage_changed, quota.warning, drive.watch_changed, and browser_cache.invalidated) carry no SSE id and are not replayed across disconnects; clients should refetch live usage, watch status, capabilities, and preferences on reconnect.",
 			Tags:        []string{"Events"},
 			Security:    authenticatedSecurity,
 			Parameters: []*huma.Param{
@@ -100,7 +102,7 @@ func registerSSEOpenAPISchemas(api huma.API) {
 				{
 					Name:        "Last-Event-ID",
 					In:          "header",
-					Description: "Last received workspace_changes sequence number for short-gap replay (<=200 events) or resync.required signaling.",
+					Description: "Last received workspace_changes sequence number for short-gap replay (<=500 events) or resync.required signaling.",
 					Schema:      &huma.Schema{Type: huma.TypeString},
 				},
 			},

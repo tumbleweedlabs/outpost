@@ -73,6 +73,9 @@ func (s *Service) OnWorkspaceChange(ch wsync.Change) {
 			"error", err,
 		)
 	}
+	// Always schedule coalesced storage.usage_changed delivery regardless of
+	// whether warning flags changed in CheckWorkspaceStorageWarnings.
+	s.scheduleStorageUsageChanged(ch.WorkspaceID, false)
 }
 
 // CheckAllStorageWarnings evaluates every Workspace against the active
@@ -136,7 +139,8 @@ func (s *Service) CheckWorkspaceStorageWarnings(ctx context.Context, workspaceID
 		return nil
 	}
 
-	return s.store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
+	var quotaEvent *QuotaWarningEvent
+	err = s.store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
 		snap, err := q.GetWorkspaceStorageWarningSnapshot(ctx, workspaceID)
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil
@@ -211,7 +215,21 @@ func (s *Service) CheckWorkspaceStorageWarnings(ctx context.Context, workspaceID
 			}
 		}
 
-		if notifyPercent == 0 || s.mailer == nil || !s.mailer.Configured() {
+		if notifyPercent == 0 {
+			return nil
+		}
+		status := config.StorageWarning
+		if notifyPercent >= storageWarningThreshold100 {
+			status = config.StorageExceeded
+		}
+		quotaEvent = &QuotaWarningEvent{
+			WorkspaceID:      workspaceID,
+			ThresholdPercent: notifyPercent,
+			TotalBytes:       snap.TotalBytes,
+			ThresholdBytes:   threshold,
+			Status:           status,
+		}
+		if s.mailer == nil || !s.mailer.Configured() {
 			return nil
 		}
 		mgr := s.jobs.Load()
@@ -236,6 +254,13 @@ func (s *Service) CheckWorkspaceStorageWarnings(ctx context.Context, workspaceID
 		})
 		return err
 	})
+	if err != nil {
+		return err
+	}
+	if quotaEvent != nil && s.onQuotaWarning != nil {
+		s.onQuotaWarning(*quotaEvent)
+	}
+	return nil
 }
 
 func (s *Service) handleStorageWarningEmailJob(ctx context.Context, rc jobs.RunContext) error {

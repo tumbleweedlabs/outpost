@@ -712,3 +712,76 @@ func TestMailRuleCRUDReorderAndMissingFolder(t *testing.T) {
 		t.Fatalf("CreateRule(501st) err = %v, want ErrInvalidRule", err)
 	}
 }
+
+func TestRuleMutationsAppendWorkspaceChanges(t *testing.T) {
+	t.Parallel()
+	svc, store, _, userID, workspaceID := newTestMailService(t, nil, false)
+
+	latestRuleSeq := func() int64 {
+		t.Helper()
+		var seq int64
+		if err := store.Reader().QueryRowContext(t.Context(),
+			`SELECT COALESCE(MAX(seq), 0) FROM workspace_changes WHERE workspace_id = ? AND pillar = 'mail' AND resource_type = 'mail_rule'`,
+			workspaceID,
+		).Scan(&seq); err != nil {
+			t.Fatalf("query workspace_changes: %v", err)
+		}
+		return seq
+	}
+
+	seq0 := latestRuleSeq()
+	r1, err := svc.CreateRule(t.Context(), workspaceID, userID, mail.CreateMailRuleParams{
+		Name:       "File receipts",
+		MatchMode:  mail.RuleMatchAll,
+		Conditions: []mail.MailRuleCondition{{Field: mail.RuleFieldSubject, Operator: mail.RuleOpContains, Value: "receipt"}},
+		Actions:    []mail.MailRuleAction{{Type: mail.RuleActionStar}},
+	})
+	if err != nil {
+		t.Fatalf("CreateRule: %v", err)
+	}
+	seq1 := latestRuleSeq()
+	if seq1 <= seq0 {
+		t.Fatalf("CreateRule did not advance mail_rule workspace_changes seq (%d -> %d)", seq0, seq1)
+	}
+
+	updated, err := svc.UpdateRule(t.Context(), workspaceID, userID, r1.ID, r1.ETag, mail.UpdateMailRulePatch{
+		Name: strPtr("File invoices"),
+	})
+	if err != nil {
+		t.Fatalf("UpdateRule: %v", err)
+	}
+	seq2 := latestRuleSeq()
+	if seq2 <= seq1 {
+		t.Fatalf("UpdateRule did not advance mail_rule workspace_changes seq (%d -> %d)", seq1, seq2)
+	}
+
+	r2, err := svc.CreateRule(t.Context(), workspaceID, userID, mail.CreateMailRuleParams{
+		Name:       "Pin VIPs",
+		MatchMode:  mail.RuleMatchAll,
+		Conditions: []mail.MailRuleCondition{{Field: mail.RuleFieldSubject, Operator: mail.RuleOpContains, Value: "vip"}},
+		Actions:    []mail.MailRuleAction{{Type: mail.RuleActionPin}},
+	})
+	if err != nil {
+		t.Fatalf("CreateRule(r2): %v", err)
+	}
+	seq2BeforeReorder := latestRuleSeq()
+	if seq2BeforeReorder <= seq2 {
+		t.Fatalf("CreateRule(r2) did not advance mail_rule workspace_changes seq (%d -> %d)", seq2, seq2BeforeReorder)
+	}
+
+	if _, err := svc.ReorderRules(t.Context(), workspaceID, userID, []string{r2.ID, updated.ID}); err != nil {
+		t.Fatalf("ReorderRules: %v", err)
+	}
+	seq3 := latestRuleSeq()
+	if seq3 <= seq2BeforeReorder {
+		t.Fatalf("ReorderRules did not advance mail_rule workspace_changes seq (%d -> %d)", seq2BeforeReorder, seq3)
+	}
+
+	if err := svc.DeleteRule(t.Context(), workspaceID, userID, updated.ID, updated.ETag); err != nil {
+		t.Fatalf("DeleteRule: %v", err)
+	}
+	seq4 := latestRuleSeq()
+	if seq4 <= seq3 {
+		t.Fatalf("DeleteRule did not advance mail_rule workspace_changes seq (%d -> %d)", seq3, seq4)
+	}
+}

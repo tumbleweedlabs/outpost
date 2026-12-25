@@ -86,6 +86,44 @@ func (i *Instance) startCoreServices(
 				svc.PublishStatusUpdate(cbCtx)
 			}
 		},
+		OnInstanceBrowserCacheDisabled: func() {
+			sseHub.PublishBrowserCacheInvalidatedAll(sse.BrowserCacheInvalidatedEvent{
+				Reason: sse.BrowserCacheInvalidatedAdminDisabled,
+			})
+		},
+		OnWorkspaceBrowserCacheDisabled: func(workspaceID string) {
+			sseHub.PublishBrowserCacheInvalidated(workspaceID, sse.BrowserCacheInvalidatedEvent{
+				Reason: sse.BrowserCacheInvalidatedUserDisabled,
+			})
+		},
+		OnStorageUsageChanged: func(ev settings.WorkspaceStorageUsageEvent) {
+			sseHub.PublishStorageUsageChanged(ev.WorkspaceID, sse.StorageUsageChangedEvent{
+				TotalBytes:     ev.TotalBytes,
+				ThresholdBytes: ev.ThresholdBytes,
+				Status:         ev.Status,
+			})
+		},
+		OnQuotaWarning: func(ev settings.QuotaWarningEvent) {
+			sseHub.PublishQuotaWarning(ev.WorkspaceID, sse.QuotaWarningEvent{
+				ThresholdPercent: ev.ThresholdPercent,
+				TotalBytes:       ev.TotalBytes,
+				ThresholdBytes:   ev.ThresholdBytes,
+				Status:           ev.Status,
+			})
+		},
+		OnAdminStorageUsageChanged: func(ev settings.AdminStorageUsageEvent) {
+			adminStream.Publish(adminstream.EventStorageUsageChanged, "", adminstream.AdminStorageUsageChangedEvent{
+				TotalBytes:         ev.TotalBytes,
+				WarningWorkspaces:  ev.WarningWorkspaces,
+				ExceededWorkspaces: ev.ExceededWorkspaces,
+				UserIDs:            ev.UserIDs,
+				PolicyChanged:      ev.PolicyChanged,
+			})
+		},
+		HasWorkspaceStorageListeners: sseHub.WorkspaceConnected,
+		HasAdminStorageListeners: func() bool {
+			return adminStream.ActiveConnections() > 0
+		},
 		Mailer: mailerSvc,
 	})
 	if err != nil {
@@ -99,14 +137,14 @@ func (i *Instance) startCoreServices(
 		return prefs.NotesAutoUpdateLinks, nil
 	})
 	authSvc, err := auth.NewService(auth.Options{
-		Store:          store,
-		Crypto:         cryptoSvc,
-		Drive:          newWorkspaceStorageBridge(driveSvc, settingsSvc),
-		Provisioners:   startingCollections(i.clock),
-		Clock:          i.clock,
-		Config:         i.Config,
-		ReloadConfig:   i.ReloadConfig,
-		ApplyConfig:    i.applyConfig,
+		Store:           store,
+		Crypto:          cryptoSvc,
+		Drive:           newWorkspaceStorageBridge(driveSvc, settingsSvc),
+		Provisioners:    startingCollections(i.clock),
+		Clock:           i.clock,
+		Config:          i.Config,
+		ReloadConfig:    i.ReloadConfig,
+		ApplyConfig:     i.applyConfig,
 		SettingsLock:    settingsSvc,
 		OIDCHTTPClient:  i.oidcHTTPClient,
 		ProviderNetwork: i.opts.ProviderNetwork,
@@ -124,6 +162,9 @@ func (i *Instance) startCoreServices(
 			adminStream.DisconnectToken(tokenID, string(reason))
 			i.MCP().DisconnectOAuthFamily(tokenID)
 		},
+		HasLiveSessionStream: func(sessionID string) bool {
+			return sseHub.HasTokenConnections(sessionID) || adminStream.HasTokenConnections(sessionID)
+		},
 		OnWorkspaceRevoked: func(workspaceID string) {
 			sseHub.DisconnectWorkspace(workspaceID)
 			adminStream.DisconnectWorkspace(workspaceID)
@@ -131,6 +172,7 @@ func (i *Instance) startCoreServices(
 			if svc := i.Mail(); svc != nil {
 				svc.RevokeWorkspace(workspaceID)
 			}
+			settingsSvc.NotifyAdminStorageUsageChanged()
 		},
 		OnAdminRevoked:         adminStream.DisconnectWorkspace,
 		OnWorkspaceChange:      syncSvc.NotifyChange,

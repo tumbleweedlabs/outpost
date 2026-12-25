@@ -116,7 +116,7 @@ type countsInput struct {
 
 type listTaskRemindersInput struct {
 	From     time.Time `query:"from" required:"true" doc:"Exclusive beginning of the reminder window."`
-	Through  time.Time `query:"through" required:"true" doc:"Inclusive end, up to one hour after from."`
+	Through  time.Time `query:"through" required:"true" doc:"Inclusive end, up to 48 hours after from."`
 	Timezone string    `query:"timezone" maxLength:"128" required:"false" doc:"Optional browser IANA timezone fallback when calendar_timezone is unset."`
 	After    string    `query:"after" maxLength:"256" required:"false" doc:"Opaque pagination cursor from the previous page."`
 	Limit    int       `query:"limit" minimum:"1" maximum:"200" default:"50" doc:"Maximum reminders per page (default 50, max 200)."`

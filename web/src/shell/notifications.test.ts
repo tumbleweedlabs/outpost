@@ -449,6 +449,9 @@ describe('workspace notification builders', () => {
       notices: [],
       loadedPrefixes: ['tasks:event-deleted:'],
     });
+    // Republishing an identical empty or populated list keeps the cached snapshot reference.
+    publishTaskNotifications(userID, 'event-deleted', []);
+    expect(readTaskNotificationsSnapshot(userID)).toBe(afterClear);
 
     clearTaskNotifications(userID, 'event-deleted');
     expect(readTaskNotificationsSnapshot(userID)).toEqual({ notices: [], loadedPrefixes: [] });

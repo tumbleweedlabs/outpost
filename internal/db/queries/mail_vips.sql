@@ -69,29 +69,57 @@ DELETE FROM mail_vips
 WHERE workspace_id = sqlc.arg(workspace_id)
   AND contact_id = sqlc.arg(contact_id);
 
--- name: CountUnreadVIPMail :one
+-- name: GetMailVIPIDByContact :one
+SELECT id
+FROM mail_vips
+WHERE workspace_id = sqlc.arg(workspace_id)
+  AND contact_id = sqlc.arg(contact_id);
+
+-- name: DeleteMailVIPEmailsByVIP :exec
+DELETE FROM mail_vip_emails
+WHERE workspace_id = sqlc.arg(workspace_id)
+  AND vip_id = sqlc.arg(vip_id);
+
+-- name: InsertMailVIPEmail :exec
+INSERT OR IGNORE INTO mail_vip_emails (
+    workspace_id, vip_id, email_address
+) VALUES (
+    sqlc.arg(workspace_id), sqlc.arg(vip_id), sqlc.arg(email_address)
+);
+
+-- name: ListResolvedMailVIPEmails :many
+SELECT DISTINCT email_address
+FROM mail_vip_emails
+WHERE workspace_id = sqlc.arg(workspace_id)
+ORDER BY email_address ASC;
+
+-- name: ListUnreadVIPMailMessageThreads :many
 SELECT
-    CAST(COUNT(DISTINCT m.id) AS INTEGER) AS unread_messages,
-    CAST(COUNT(DISTINCT CASE WHEN m.thread_id <> '' THEN m.thread_id ELSE m.id END) AS INTEGER) AS unread_conversations
-FROM mail_messages m
-JOIN mail_folders f ON f.id = m.folder_id AND f.workspace_id = m.workspace_id
-WHERE m.workspace_id = sqlc.arg(workspace_id)
+    m.id AS message_id,
+    m.thread_id
+FROM mail_vip_emails ve
+JOIN mail_messages m
+  ON m.workspace_id = ve.workspace_id
+ AND lower(trim(m.from_address)) = ve.email_address
+JOIN mail_folders f
+  ON f.id = m.folder_id
+ AND f.workspace_id = m.workspace_id
+WHERE ve.workspace_id = sqlc.arg(workspace_id)
   AND m.is_read = 0
   AND m.is_draft = 0
   AND m.from_address <> ''
-  AND f.role = 'inbox'
-  AND lower(trim(m.from_address)) IN (SELECT value FROM json_each(CAST(sqlc.arg(vip_emails_json) AS TEXT)));
+  AND f.role = 'inbox';
 
--- name: ListVIPMailMessagesBefore :many
-SELECT m.*
+-- name: ListVIPMailMessagesForEmailBefore :many
+SELECT m.id, m.sort_at
 FROM mail_messages m
 JOIN mail_folders f ON f.id = m.folder_id AND f.workspace_id = m.workspace_id
 WHERE m.workspace_id = sqlc.arg(workspace_id)
   AND (sqlc.arg(account_id) = '' OR m.mail_account_id = sqlc.arg(account_id))
   AND m.is_draft = 0
   AND m.from_address <> ''
+  AND lower(trim(m.from_address)) = sqlc.arg(vip_email)
   AND f.role = 'inbox'
-  AND lower(trim(m.from_address)) IN (SELECT value FROM json_each(CAST(sqlc.arg(vip_emails_json) AS TEXT)))
   AND (CAST(sqlc.arg(only_unread) AS INTEGER) = 0 OR m.is_read = 0)
   AND (CAST(sqlc.arg(only_starred) AS INTEGER) = 0 OR m.is_flagged = 1)
   AND (CAST(sqlc.arg(only_has_attachment) AS INTEGER) = 0 OR m.has_attachments = 1)
@@ -99,16 +127,16 @@ WHERE m.workspace_id = sqlc.arg(workspace_id)
 ORDER BY m.sort_at DESC, m.id DESC
 LIMIT sqlc.arg(page_size);
 
--- name: ListVIPMailConversationHeadsBefore :many
-SELECT m.*
+-- name: ListVIPMailConversationHeadsForEmailBefore :many
+SELECT m.id, m.sort_at
 FROM mail_messages m
 JOIN mail_folders f ON f.id = m.folder_id AND f.workspace_id = m.workspace_id
 WHERE m.workspace_id = sqlc.arg(workspace_id)
   AND (sqlc.arg(account_id) = '' OR m.mail_account_id = sqlc.arg(account_id))
   AND m.is_draft = 0
   AND m.from_address <> ''
+  AND lower(trim(m.from_address)) = sqlc.arg(vip_email)
   AND f.role = 'inbox'
-  AND lower(trim(m.from_address)) IN (SELECT value FROM json_each(CAST(sqlc.arg(vip_emails_json) AS TEXT)))
   AND (CAST(sqlc.arg(only_unread) AS INTEGER) = 0 OR m.is_read = 0)
   AND (CAST(sqlc.arg(only_starred) AS INTEGER) = 0 OR m.is_flagged = 1)
   AND (CAST(sqlc.arg(only_has_attachment) AS INTEGER) = 0 OR m.has_attachments = 1)
@@ -117,6 +145,9 @@ WHERE m.workspace_id = sqlc.arg(workspace_id)
       SELECT 1
       FROM mail_messages n
       JOIN mail_folders nf ON nf.id = n.folder_id AND nf.workspace_id = n.workspace_id
+      JOIN mail_vip_emails nve
+        ON nve.workspace_id = n.workspace_id
+       AND nve.email_address = lower(trim(n.from_address))
       WHERE n.workspace_id = m.workspace_id
         AND m.thread_id <> ''
         AND n.thread_id = m.thread_id
@@ -124,7 +155,6 @@ WHERE m.workspace_id = sqlc.arg(workspace_id)
         AND n.is_draft = 0
         AND n.from_address <> ''
         AND nf.role = 'inbox'
-        AND lower(trim(n.from_address)) IN (SELECT value FROM json_each(CAST(sqlc.arg(vip_emails_json) AS TEXT)))
         AND (CAST(sqlc.arg(only_unread) AS INTEGER) = 0 OR n.is_read = 0)
         AND (CAST(sqlc.arg(only_starred) AS INTEGER) = 0 OR n.is_flagged = 1)
         AND (CAST(sqlc.arg(only_has_attachment) AS INTEGER) = 0 OR n.has_attachments = 1)
@@ -132,3 +162,9 @@ WHERE m.workspace_id = sqlc.arg(workspace_id)
   )
 ORDER BY m.sort_at DESC, m.id DESC
 LIMIT sqlc.arg(page_size);
+
+-- name: ListVIPMailMessagesByIDs :many
+SELECT m.*
+FROM mail_messages m
+WHERE m.workspace_id = sqlc.arg(workspace_id)
+  AND m.id IN (sqlc.slice('ids'));

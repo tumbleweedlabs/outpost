@@ -1,7 +1,8 @@
 import { Compartment, EditorSelection, EditorState, Facet, Text } from '@codemirror/state';
 import { EditorView, type ViewUpdate } from '@codemirror/view';
 import { QueryObserver, useQueryClient, type QueryClient } from '@tanstack/react-query';
-import { useNavigate, useSearch } from '@tanstack/react-router';
+import { useNavigate } from '@tanstack/react-router';
+import { useAppActivityContext, useAppActivitySlotLifecycle } from '../shell/app-activity-context';
 import { Info } from 'lucide-react';
 import { lazy, Suspense, useCallback, useDeferredValue, useEffect, useEffectEvent, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
@@ -22,7 +23,6 @@ import {
   leadingHeading,
   noteWikilinkStem,
   parseTaskWikilinkRef,
-  positionStoreAdapter,
   propertyEdit,
   searchHighlight,
   searchTerms,
@@ -60,10 +60,10 @@ import type { NoteDocument } from './api';
 import { AttachmentPicker } from './attachment-picker';
 import { createMarkdownEditorState } from './editor-buffer';
 import {
-  createEditorPositionController,
+  createEditorActivityScrollPreserver,
   readEditorScroll,
   writeEditorScroll,
-  type EditorPositionController,
+  type EditorActivityScrollPreserver,
 } from './editor-position';
 import { emptyFormatState, FormatBar, readFormatState, sameFormatState, type FormatState } from './format-bar';
 import { openItemLink, resolveItemLink, type WorkspaceCapabilities } from './item-link-api';
@@ -76,10 +76,7 @@ import { NoteOutline } from './note-outline';
 import type { SourcePatch } from './note-properties';
 import { NoteLinkedTasks, RelatedNotes } from './related-notes';
 import {
-  editorPositionKey,
-  readEditorPosition,
   resolveInitialEditorPosition,
-  webPositionStoreAdapter,
   type ResolvedInitialPosition,
 } from './resume';
 import { useAttachments } from './use-attachments';
@@ -251,7 +248,6 @@ export function createStandaloneMarkdownState({
     profile: 'web',
     wikilinks: scope ? toStandaloneWikilinkHostAdapter(scope) : undefined,
     itemLinks,
-    positionStore: webPositionStoreAdapter,
     onFilterTag,
     scopeCompartment,
     readOnly,
@@ -505,24 +501,24 @@ function StandaloneMarkdownEditor({
 }: StandaloneMarkdownEditorProps) {
   const queryClient = useQueryClient();
   const navigate = useNavigate();
+  const registerSlotResource = useAppActivitySlotLifecycle();
+  const registerSlotResourceRef = useRef(registerSlotResource);
+  registerSlotResourceRef.current = registerSlotResource;
   const [formatState, setFormatState] = useState<FormatState>(emptyFormatState);
   const trackFormatBar = formatSlot !== undefined || showFormatBar;
   const trackFormatBarRef = useRef(trackFormatBar);
   trackFormatBarRef.current = trackFormatBar;
   const hostRef = useRef<HTMLDivElement | null>(null);
+  const mountedHostRef = useRef<HTMLDivElement | null>(null);
+  const mountRootRef = useRef<Node | null>(null);
   const viewRef = useRef<EditorView | null>(null);
-  const positionControllerRef = useRef<EditorPositionController | null>(null);
+  const viewBuilderRef = useRef<unknown>(null);
+  const scrollPreserverRef = useRef<EditorActivityScrollPreserver | null>(null);
+  const slotUnmountUnsubRef = useRef<(() => void) | null>(null);
   const scopeCompartment = useRef(new Compartment());
   const readOnlyCompartment = useRef(new Compartment());
   const standalonePendingLiveSyncRef = useRef<{ current: string | null }>({ current: null });
   const currentKey = useRef(docKey);
-  const resumeKey = surface === 'scratchpad'
-    ? editorPositionKey('scratchpad')
-    : surface === 'workbench'
-      ? editorPositionKey('workbench')
-      : undefined;
-  const userIDRef = useRef(userID);
-  const resumeKeyRef = useRef(resumeKey);
   const initialContentRef = useRef(initialContent);
   const readOnlyRef = useRef(readOnly);
   const onChangeRef = useRef(onChange);
@@ -531,8 +527,6 @@ function StandaloneMarkdownEditor({
   const onOpenNoteRef = useRef(onOpenNote);
   const onFilterTagRef = useRef(onFilterTag);
 
-  userIDRef.current = userID;
-  resumeKeyRef.current = resumeKey;
   initialContentRef.current = initialContent;
   readOnlyRef.current = readOnly;
   onChangeRef.current = onChange;
@@ -670,11 +664,10 @@ function StandaloneMarkdownEditor({
       initialSelection,
       onDocChange: (nextDoc) => onChangeRef.current(nextDoc),
       onBlur: () => {
-        positionControllerRef.current?.flush();
         onBlurRef.current?.();
       },
       onViewUpdate: (update) => {
-        positionControllerRef.current?.onEditorUpdate(update);
+        scrollPreserverRef.current?.onEditorUpdate(update);
       },
       onFormatStateChange: (next) => {
         if (!trackFormatBarRef.current) return;
@@ -684,63 +677,100 @@ function StandaloneMarkdownEditor({
     [ariaLabel, placeholder, surface],
   );
 
+  const destroyStandaloneView = useCallback(() => {
+    slotUnmountUnsubRef.current?.();
+    slotUnmountUnsubRef.current = null;
+    scrollPreserverRef.current?.dispose();
+    scrollPreserverRef.current = null;
+    const view = viewRef.current;
+    if (view) {
+      view.destroy();
+      viewRef.current = null;
+    }
+    mountedHostRef.current = null;
+    mountRootRef.current = null;
+    viewBuilderRef.current = null;
+    if (editorViewRef) editorViewRef.current = null;
+  }, [editorViewRef]);
+
   useLayoutEffect(() => {
     const host = hostRef.current;
     if (!host) return;
-    currentKey.current = docKey;
-    const activeResumeKey = resumeKeyRef.current;
-    const remembered = activeResumeKey ? readEditorPosition(userIDRef.current, activeResumeKey) : undefined;
-    const state = buildStandaloneState(
-      initialContentRef.current,
-      remembered ? { anchor: remembered.anchor, head: remembered.head } : undefined,
+    let view = viewRef.current;
+    const isReveal = Boolean(
+      view && mountedHostRef.current === host && viewBuilderRef.current === buildStandaloneState,
     );
-    const view = new EditorView({ state, parent: host });
-    viewRef.current = view;
+    if (!isReveal) {
+      if (view) destroyStandaloneView();
+      currentKey.current = docKey;
+      const state = buildStandaloneState(initialContentRef.current);
+      view = new EditorView({ state, parent: host });
+      viewRef.current = view;
+      mountedHostRef.current = host;
+      mountRootRef.current = host.getRootNode();
+      viewBuilderRef.current = buildStandaloneState;
+      const preserver = createEditorActivityScrollPreserver(view);
+      scrollPreserverRef.current = preserver;
+      preserver.attach();
+      slotUnmountUnsubRef.current = registerSlotResourceRef.current?.({
+        isAttached: () => Boolean(
+          mountedHostRef.current
+          && mountRootRef.current
+          && mountedHostRef.current.getRootNode() === mountRootRef.current,
+        ),
+        destroy: destroyStandaloneView,
+      }) ?? null;
+    } else {
+      scrollPreserverRef.current?.restoreOnReveal();
+    }
     if (editorViewRef) editorViewRef.current = view;
 
-    const controller = activeResumeKey
-      ? createEditorPositionController(view, {
-          userID: userIDRef.current,
-          itemKey: activeResumeKey,
-        })
-      : null;
-    positionControllerRef.current = controller;
-    if (controller && remembered) {
-      const anchor = remembered.topPos !== undefined
-        ? { topPos: remembered.topPos, topOffset: remembered.topOffset ?? 0 }
-        : undefined;
-      controller.restore(remembered.scrollTop, remembered.scrollLeft, anchor);
-    }
-
+    const activeView = view!;
     const pendingLiveSync = { current: null as string | null };
     standalonePendingLiveSyncRef.current = pendingLiveSync;
     const onCompositionEnd = () => {
       queueMicrotask(() => {
         const pending = pendingLiveSync.current;
-        if (pending === null || viewRef.current !== view || view.composing) return;
+        if (pending === null || viewRef.current !== activeView || activeView.composing) return;
         pendingLiveSync.current = null;
-        if (syncEditorDoc(view, pending, buildStandaloneState, { deferIfComposing: true }) && trackFormatBarRef.current) {
-          const next = readFormatState(view.state);
+        if (syncEditorDoc(activeView, pending, buildStandaloneState, { deferIfComposing: true }) && trackFormatBarRef.current) {
+          const next = readFormatState(activeView.state);
           setFormatState((current) => (sameFormatState(current, next) ? current : next));
         }
       });
     };
-    view.contentDOM.addEventListener('compositionend', onCompositionEnd);
+    activeView.contentDOM.addEventListener('compositionend', onCompositionEnd);
 
     if (trackFormatBarRef.current) {
-      const next = readFormatState(view.state);
+      const next = readFormatState(activeView.state);
       setFormatState((current) => (sameFormatState(current, next) ? current : next));
     }
     return () => {
-      view.contentDOM.removeEventListener('compositionend', onCompositionEnd);
+      activeView.contentDOM.removeEventListener('compositionend', onCompositionEnd);
       pendingLiveSync.current = null;
-      positionControllerRef.current?.dispose();
-      positionControllerRef.current = null;
-      view.destroy();
-      viewRef.current = null;
-      if (editorViewRef) editorViewRef.current = null;
+      scrollPreserverRef.current?.captureAndDetach();
     };
-  }, [buildStandaloneState, editorViewRef]);
+  }, [buildStandaloneState, destroyStandaloneView, editorViewRef]);
+
+  useEffect(() => {
+    if (viewRef.current && !slotUnmountUnsubRef.current && registerSlotResourceRef.current) {
+      slotUnmountUnsubRef.current = registerSlotResourceRef.current({
+        isAttached: () => Boolean(
+          mountedHostRef.current
+          && mountRootRef.current
+          && mountedHostRef.current.getRootNode() === mountRootRef.current,
+        ),
+        destroy: destroyStandaloneView,
+      });
+    }
+    return () => {
+      const host = mountedHostRef.current;
+      const mountRoot = mountRootRef.current;
+      if (!host || !mountRoot || host.getRootNode() !== mountRoot) {
+        destroyStandaloneView();
+      }
+    };
+  }, [destroyStandaloneView]);
 
   useLayoutEffect(() => {
     const view = viewRef.current;
@@ -761,24 +791,10 @@ function StandaloneMarkdownEditor({
         view.setState(state.update({ selection }).state);
         writeEditorScroll(view, scrollTop, scrollLeft);
       } else {
-        const activeResumeKey = resumeKeyRef.current;
-        if (activeResumeKey) {
-          positionControllerRef.current?.switchTarget(userIDRef.current, activeResumeKey);
-        }
-        const remembered = activeResumeKey ? readEditorPosition(userIDRef.current, activeResumeKey) : undefined;
-        const state = buildStandaloneState(
-          initialContent,
-          remembered ? { anchor: remembered.anchor, head: remembered.head } : undefined,
-        );
+        scrollPreserverRef.current?.reset();
+        const state = buildStandaloneState(initialContent);
         view.setState(state);
-        if (positionControllerRef.current && remembered) {
-          const anchor = remembered.topPos !== undefined
-            ? { topPos: remembered.topPos, topOffset: remembered.topOffset ?? 0 }
-            : undefined;
-          positionControllerRef.current.restore(remembered.scrollTop, remembered.scrollLeft, anchor);
-        } else {
-          writeEditorScroll(view, 0, 0);
-        }
+        writeEditorScroll(view, 0, 0);
       }
       if (trackFormatBarRef.current) {
         const next = readFormatState(view.state);
@@ -790,6 +806,7 @@ function StandaloneMarkdownEditor({
       if (!editorOrigin || liveOrigin !== editorOrigin) {
         if (syncEditorDoc(view, liveContent, buildStandaloneState, { deferIfComposing: true })) {
           standalonePendingLiveSyncRef.current.current = null;
+          view.requestMeasure();
         } else if (view.composing) {
           standalonePendingLiveSyncRef.current.current = liveContent;
         }
@@ -816,7 +833,6 @@ function StandaloneMarkdownEditor({
         wikilinkHostAdapter.of(toStandaloneWikilinkHostAdapter(scope)),
         ...(itemLinksScope ? [itemLinkHostAdapter.of(itemLinksScope)] : []),
         ...(itemAutocomplete ? [itemLinkAutocompleteScope.of(itemAutocomplete)] : []),
-        positionStoreAdapter.of(webPositionStoreAdapter),
       ]),
     });
   }, [itemAutocomplete, itemLinksScope, scope, surface]);
@@ -882,24 +898,30 @@ function NoteMarkdownEditor({
   const queryClient = useQueryClient();
   const navigate = useNavigate();
   const { canWrite, readOnly } = useDriveUploads();
-  const openingLine = useSearch({ strict: false, select: (search) => search.line });
+  const activity = useAppActivityContext();
+  const registerSlotResource = useAppActivitySlotLifecycle();
+  const registerSlotResourceRef = useRef(registerSlotResource);
+  registerSlotResourceRef.current = registerSlotResource;
+  const openingLine = typeof activity?.search.line === 'number' ? activity.search.line : undefined;
   const [outlineOpen, setOutlineOpen] = useState(false);
   const outlineSource = useDeferredValue(outlineOpen ? source : '');
   const propertiesID = useId();
   const attachments = useAttachments(userID, note);
   const hostRef = useRef<HTMLDivElement | null>(null);
+  const mountedHostRef = useRef<HTMLDivElement | null>(null);
+  const mountRootRef = useRef<Node | null>(null);
   const viewRef = useRef<EditorView | null>(null);
-  const positionControllerRef = useRef<EditorPositionController | null>(null);
+  const viewExtensionsRef = useRef<unknown>(null);
+  const scrollPreserverRef = useRef<EditorActivityScrollPreserver | null>(null);
+  const slotUnmountUnsubRef = useRef<(() => void) | null>(null);
   const modeCompartmentRef = useRef<Compartment | null>(null);
   const notePendingLiveSyncRef = useRef<{ current: string | null }>({ current: null });
   const configuredModeRef = useRef<{ mode: EditorMode; openTemplate: OpenTemplatePicker | undefined } | null>(null);
-  const resumeKey = editorPositionKey(surface, note.id);
-  const userIDRef = useRef(userID);
-  const resumeKeyRef = useRef(resumeKey);
   const autoFocusTitleRef = useRef(autoFocusTitle);
   const openingLineRef = useRef(openingLine);
   const initialPlanKindRef = useRef<ResolvedInitialPosition['kind']>('default');
   const handledInitialOpeningLineRef = useRef(false);
+  const lastAppliedOpeningLineRef = useRef<{ noteID: string; line: number } | null>(null);
   const initialModeRef = useRef(mode);
   const initialContentRef = useRef(initialContent);
   const currentKey = useRef(docKey);
@@ -932,7 +954,6 @@ function NoteMarkdownEditor({
 
   const scopes = useMemo(() => [
     attachments.scope,
-    positionStoreAdapter.of(webPositionStoreAdapter),
     styledTagOptions.of({
       enabled: true,
       onFilterTag: (tag) => filterTagRef.current(tag),
@@ -981,8 +1002,6 @@ function NoteMarkdownEditor({
   const scopeRef = useRef(scopes);
   scopeRef.current = scopes;
 
-  userIDRef.current = userID;
-  resumeKeyRef.current = resumeKey;
   autoFocusTitleRef.current = autoFocusTitle;
   openingLineRef.current = openingLine;
   initialModeRef.current = mode;
@@ -991,12 +1010,11 @@ function NoteMarkdownEditor({
   onToggleModeRef.current = onToggleMode;
   openTemplateRef.current = openTemplate;
 
-  function resolveInitialPlan(doc: string, activeMode: EditorMode, itemKey: string) {
+  function resolveInitialPlan(doc: string, activeMode: EditorMode) {
     const lineSeparator = detectLineSeparator(doc);
     const text = Text.of(doc.split(lineSeparator));
     const minOffset = concealedFrontmatterMinPos(text, activeMode);
     const defaultAnchor = defaultEditorAnchor(text, activeMode);
-    const remembered = readEditorPosition(userIDRef.current, itemKey);
     return resolveInitialEditorPosition({
       docLength: text.length,
       lineCount: text.lines,
@@ -1005,7 +1023,6 @@ function NoteMarkdownEditor({
       defaultAnchor,
       autoFocusTitle: autoFocusTitleRef.current,
       jumpLine: openingLineRef.current,
-      remembered,
     });
   }
 
@@ -1029,7 +1046,7 @@ function NoteMarkdownEditor({
         ]),
         highlightCompartment.current.of(highlightRef.current),
         EditorView.updateListener.of((update) => {
-          positionControllerRef.current?.onEditorUpdate(update);
+          scrollPreserverRef.current?.onEditorUpdate(update);
           if (!update.docChanged && !update.selectionSet && !update.focusChanged) return;
           const next = readFormatState(update.state);
           setFormatState((current) => sameFormatState(current, next) ? current : next);
@@ -1044,65 +1061,114 @@ function NoteMarkdownEditor({
     });
   }
 
+  const destroyNoteView = useCallback(() => {
+    slotUnmountUnsubRef.current?.();
+    slotUnmountUnsubRef.current = null;
+    scrollPreserverRef.current?.dispose();
+    scrollPreserverRef.current = null;
+    configuredModeRef.current = null;
+    const view = viewRef.current;
+    if (view) {
+      view.destroy();
+      viewRef.current = null;
+    }
+    mountedHostRef.current = null;
+    mountRootRef.current = null;
+    viewExtensionsRef.current = null;
+    modeCompartmentRef.current = null;
+    if (editorViewRef) editorViewRef.current = null;
+  }, [editorViewRef]);
+
   useLayoutEffect(() => {
     const host = hostRef.current;
     if (!host) return;
-    currentKey.current = docKey;
-    const modeCompartment = new Compartment();
-    modeCompartmentRef.current = modeCompartment;
+    let view = viewRef.current;
+    let modeCompartment = modeCompartmentRef.current;
+    const isReveal = Boolean(
+      view && modeCompartment && mountedHostRef.current === host && viewExtensionsRef.current === attachments.extensions,
+    );
+    if (!isReveal) {
+      if (view) destroyNoteView();
+      currentKey.current = docKey;
+      modeCompartment = new Compartment();
+      modeCompartmentRef.current = modeCompartment;
 
-    const plan = resolveInitialPlan(initialContentRef.current, initialModeRef.current, resumeKeyRef.current);
-    initialPlanKindRef.current = plan.kind;
-    handledInitialOpeningLineRef.current = false;
-    const initialSelection = plan.kind === 'remembered' || plan.kind === 'jump'
-      ? { anchor: plan.anchor, head: plan.head }
-      : undefined;
+      const plan = resolveInitialPlan(initialContentRef.current, initialModeRef.current);
+      initialPlanKindRef.current = plan.kind;
+      handledInitialOpeningLineRef.current = false;
+      lastAppliedOpeningLineRef.current = null;
+      const initialSelection = plan.kind === 'jump'
+        ? { anchor: plan.anchor, head: plan.head }
+        : undefined;
 
-    const state = buildState(initialContentRef.current, initialModeRef.current, modeCompartment, initialSelection);
-    configuredModeRef.current = { mode: initialModeRef.current, openTemplate: openTemplateRef.current };
-    const view = new EditorView({ state, parent: host });
-    viewRef.current = view;
+      const state = buildState(initialContentRef.current, initialModeRef.current, modeCompartment, initialSelection);
+      configuredModeRef.current = { mode: initialModeRef.current, openTemplate: openTemplateRef.current };
+      view = new EditorView({ state, parent: host });
+      viewRef.current = view;
+      mountedHostRef.current = host;
+      mountRootRef.current = host.getRootNode();
+      viewExtensionsRef.current = attachments.extensions;
+      const preserver = createEditorActivityScrollPreserver(view);
+      scrollPreserverRef.current = preserver;
+      preserver.attach();
+      slotUnmountUnsubRef.current = registerSlotResourceRef.current?.({
+        isAttached: () => Boolean(
+          mountedHostRef.current
+          && mountRootRef.current
+          && mountedHostRef.current.getRootNode() === mountRootRef.current,
+        ),
+        destroy: destroyNoteView,
+      }) ?? null;
+    } else {
+      scrollPreserverRef.current?.restoreOnReveal();
+    }
     if (editorViewRef) editorViewRef.current = view;
 
-    const controller = createEditorPositionController(view, {
-      userID: userIDRef.current,
-      itemKey: resumeKeyRef.current,
-      suppressSaveUntilInteraction: plan.kind === 'title',
-    });
-    positionControllerRef.current = controller;
-    if (plan.kind === 'remembered') {
-      const anchor = plan.topPos !== undefined
-        ? { topPos: plan.topPos, topOffset: plan.topOffset ?? 0 }
-        : undefined;
-      controller.restore(plan.scrollTop, plan.scrollLeft, anchor);
-    }
-
+    const activeView = view!;
+    const activeCompartment = modeCompartment!;
     const pendingLiveSync = { current: null as string | null };
     notePendingLiveSyncRef.current = pendingLiveSync;
     const onCompositionEnd = () => {
       queueMicrotask(() => {
         const pending = pendingLiveSync.current;
-        if (pending === null || viewRef.current !== view || view.composing) return;
+        if (pending === null || viewRef.current !== activeView || activeView.composing) return;
         pendingLiveSync.current = null;
-        if (syncEditorDoc(view, pending, (doc) => buildState(doc, initialModeRef.current, modeCompartment), { deferIfComposing: true })) {
+        if (syncEditorDoc(activeView, pending, (doc) => buildState(doc, initialModeRef.current, activeCompartment), { deferIfComposing: true })) {
           setSource(pending);
         }
       });
     };
-    view.contentDOM.addEventListener('compositionend', onCompositionEnd);
+    activeView.contentDOM.addEventListener('compositionend', onCompositionEnd);
+
+    const nextFormat = readFormatState(activeView.state);
+    setFormatState((current) => (sameFormatState(current, nextFormat) ? current : nextFormat));
 
     return () => {
-      view.contentDOM.removeEventListener('compositionend', onCompositionEnd);
+      activeView.contentDOM.removeEventListener('compositionend', onCompositionEnd);
       pendingLiveSync.current = null;
-      positionControllerRef.current?.dispose();
-      positionControllerRef.current = null;
-      configuredModeRef.current = null;
-      view.destroy();
-      viewRef.current = null;
-      modeCompartmentRef.current = null;
-      if (editorViewRef) editorViewRef.current = null;
+      scrollPreserverRef.current?.captureAndDetach();
     };
-  }, [editorViewRef, attachments.extensions]);
+  }, [attachments.extensions, destroyNoteView, editorViewRef]);
+
+  useEffect(() => {
+    if (viewRef.current && !slotUnmountUnsubRef.current && registerSlotResourceRef.current) {
+      slotUnmountUnsubRef.current = registerSlotResourceRef.current({
+        isAttached: () => Boolean(
+          mountedHostRef.current
+          && mountRootRef.current
+          && mountedHostRef.current.getRootNode() === mountRootRef.current,
+        ),
+        destroy: destroyNoteView,
+      });
+    }
+    return () => {
+      const host = mountedHostRef.current;
+      const mountRoot = mountRootRef.current;
+      if (!host || !mountRoot || host.getRootNode() !== mountRoot) {
+        destroyNoteView();
+      }
+    };
+  }, [destroyNoteView]);
 
   useLayoutEffect(() => {
     const view = viewRef.current;
@@ -1125,21 +1191,17 @@ function NoteMarkdownEditor({
         view.setState(state.update({ selection }).state);
         writeEditorScroll(view, scrollTop, scrollLeft);
       } else {
-        const plan = resolveInitialPlan(initialContent, initialModeRef.current, resumeKeyRef.current);
+        scrollPreserverRef.current?.reset();
+        const plan = resolveInitialPlan(initialContent, initialModeRef.current);
         initialPlanKindRef.current = plan.kind;
         handledInitialOpeningLineRef.current = false;
-        positionControllerRef.current?.switchTarget(userIDRef.current, resumeKeyRef.current, plan.kind === 'title');
-        const initialSelection = plan.kind === 'remembered' || plan.kind === 'jump'
+        lastAppliedOpeningLineRef.current = null;
+        const initialSelection = plan.kind === 'jump'
           ? { anchor: plan.anchor, head: plan.head }
           : undefined;
         const state = buildState(initialContent, initialModeRef.current, compartment, initialSelection);
         view.setState(state);
-        if (plan.kind === 'remembered') {
-          const anchor = plan.topPos !== undefined
-            ? { topPos: plan.topPos, topOffset: plan.topOffset ?? 0 }
-            : undefined;
-          positionControllerRef.current?.restore(plan.scrollTop, plan.scrollLeft, anchor);
-        } else {
+        if (plan.kind !== 'jump') {
           writeEditorScroll(view, 0, 0);
         }
       }
@@ -1151,6 +1213,7 @@ function NoteMarkdownEditor({
       if (syncEditorDoc(view, liveContent, (doc) => buildState(doc, initialModeRef.current, compartment), { deferIfComposing: true })) {
         notePendingLiveSyncRef.current.current = null;
         setSource(liveContent);
+        view.requestMeasure();
       } else if (view.composing) {
         notePendingLiveSyncRef.current.current = liveContent;
       }
@@ -1192,7 +1255,7 @@ function NoteMarkdownEditor({
 
   useEffect(() => {
     if (autoFocusTitle) {
-      positionControllerRef.current?.cancelRestore();
+      scrollPreserverRef.current?.cancelRestore();
     }
   }, [autoFocusTitle]);
 
@@ -1206,7 +1269,18 @@ function NoteMarkdownEditor({
 
   useEffect(() => {
     const view = viewRef.current;
-    if (!view || !openingLine || openingLine > view.state.doc.lines) return;
+    if (!openingLine) {
+      lastAppliedOpeningLineRef.current = null;
+      return;
+    }
+    if (!view || openingLine > view.state.doc.lines) return;
+    if (
+      lastAppliedOpeningLineRef.current?.noteID === note.id
+      && lastAppliedOpeningLineRef.current.line === openingLine
+    ) {
+      return;
+    }
+    lastAppliedOpeningLineRef.current = { noteID: note.id, line: openingLine };
     if (!handledInitialOpeningLineRef.current && initialPlanKindRef.current === 'title') {
       handledInitialOpeningLineRef.current = true;
       return;
@@ -1225,7 +1299,7 @@ function NoteMarkdownEditor({
   const incomplete = !frontmatter && /^---(?:\r?\n|$)/.test(source.slice(bomLength));
 
   function revealPosition(view: EditorView, position: number) {
-    positionControllerRef.current?.onExplicitJump();
+    scrollPreserverRef.current?.cancelRestore();
     view.dispatch({ selection: { anchor: position }, effects: EditorView.scrollIntoView(position, { y: 'center' }) });
     view.focus();
   }

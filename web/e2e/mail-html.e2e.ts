@@ -855,7 +855,8 @@ test('handles real-world HTML email corpus (long, slow/lazy images, wide tables,
 
   const tallPNG = createSolidPNG(600, 360);
   const widePNG = createSolidPNG(480, 260);
-  let htmlFetchCount = 0;
+  const htmlFetchCountByMessage = new Map<string, number>();
+  let lastRemoteHTMLMessageID: string | null = null;
 
   // Intercept proxied remote images with deliberate delay so slow/lazy image
   // re-measurement is tested end-to-end without leaving the local instance.
@@ -875,8 +876,14 @@ test('handles real-world HTML email corpus (long, slow/lazy images, wide tables,
   });
 
   page.on('request', (req) => {
-    if (/\/api\/v1\/mail\/messages\/[^/]+\/html(\?|$)/.test(new URL(req.url()).pathname)) {
-      htmlFetchCount += 1;
+    const url = new URL(req.url());
+    const match = /\/api\/v1\/mail\/messages\/([^/]+)\/html$/.exec(url.pathname);
+    if (match?.[1]) {
+      const msgID = match[1];
+      htmlFetchCountByMessage.set(msgID, (htmlFetchCountByMessage.get(msgID) ?? 0) + 1);
+      if (url.searchParams.get('load_remote') === 'true') {
+        lastRemoteHTMLMessageID = msgID;
+      }
     }
   });
 
@@ -994,7 +1001,9 @@ test('handles real-world HTML email corpus (long, slow/lazy images, wide tables,
 
     await readingPane.getByTestId('mail-load-images').click();
     await expect(readingPane.getByTestId('mail-remote-notice')).toHaveCount(0);
-    const fetchesAfterLoadClick = htmlFetchCount;
+    await expect.poll(() => lastRemoteHTMLMessageID).not.toBeNull();
+    const slowMsgID = lastRemoteHTMLMessageID!;
+    const fetchesAfterLoadClick = htmlFetchCountByMessage.get(slowMsgID) ?? 0;
 
     // Scroll down to trigger lazy image if deferred, wait for both images to decode and stage to grow.
     await page.evaluate(() => {
@@ -1011,7 +1020,8 @@ test('handles real-world HTML email corpus (long, slow/lazy images, wide tables,
           .evaluate((el) => Math.round(el.getBoundingClientRect().height)),
       )
       .toBeGreaterThan(heightBeforeImages + 200);
-    expect(htmlFetchCount).toBe(fetchesAfterLoadClick);
+    // Re-measuring as slow/lazy images decode must not trigger extra /html fetches for this message.
+    expect(htmlFetchCountByMessage.get(slowMsgID)).toBe(fetchesAfterLoadClick);
     await expectSingleScrollAutoSizedHTML(page, { lastLineSelector: '#corpus-slow-img-end' });
 
     // 3. Wide fixed-width table: scaled down to fit pane width with zero horizontal overflow and zero cutoff.
@@ -1131,6 +1141,7 @@ test('handles real-world HTML email corpus (long, slow/lazy images, wide tables,
       lastLineSelector: '#corpus-short-end',
       expectOverflowScroll: false,
     });
+    await expect(readingPane.getByTestId('mail-attachments')).toBeVisible();
     const shortMetrics = await page.evaluate(() => {
       const stage = document.querySelector<HTMLElement>('[data-testid="mail-html-stage"]');
       const attachments = document.querySelector<HTMLElement>('[data-testid="mail-attachments"]');

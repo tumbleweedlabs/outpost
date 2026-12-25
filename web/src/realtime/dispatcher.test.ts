@@ -294,8 +294,13 @@ describe('WorkspaceEventDispatcher — coalescedRefresher cancel-and-rerun seman
 
     dispatcher.start();
     const conn = transport.latest();
-    conn.open();
-    // First open queues a refresh via queueIfStarted because the initial fetch already completed.
+    conn.open({ latestSeq: 1n });
+    // Initial open does NOT fire redundant queueIfStarted refetches.
+    await vi.advanceTimersByTimeAsync(200);
+    expect(callCount).toBe(1);
+
+    // First mail event starts refreshOne.
+    conn.emit('item.changed', { pillar: 'mail' });
     await vi.advanceTimersByTimeAsync(120);
     expect(callCount).toBe(2);
 
@@ -332,7 +337,8 @@ describe('WorkspaceEventDispatcher — coalescedRefresher cancel-and-rerun seman
 
     dispatcher.start();
     const conn = transport.latest();
-    conn.open();
+    conn.open({ latestSeq: 1n });
+    conn.emit('item.changed', { pillar: 'mail' });
     await vi.advanceTimersByTimeAsync(120);
     expect(callCount).toBe(2);
 
@@ -390,11 +396,18 @@ describe('WorkspaceEventDispatcher — coalescedRefresher cancel-and-rerun seman
 
     dispatcher.start();
     const conn = transport.latest();
-    conn.open();
+    conn.open({ latestSeq: 1n });
+    // Initial open fires zero redundant tasks or event-deleted-notices refetches.
+    await vi.advanceTimersByTimeAsync(200);
+    expect(taskListCalls).toBe(1);
+    expect(noticesFetch).toHaveBeenCalledTimes(1);
+    noticesFetch.mockClear();
+
+    // First tasks SSE event starts firstRefresh without touching unflagged event-deleted notices.
+    conn.emit('item.changed', { pillar: 'tasks' });
     await vi.advanceTimersByTimeAsync(120);
     expect(taskListCalls).toBe(2);
-    expect(noticesFetch).toHaveBeenCalledTimes(2);
-    noticesFetch.mockClear();
+    expect(noticesFetch).not.toHaveBeenCalled();
 
     // A second tasks SSE event arrives while the first refresh is still in flight.
     // Because no task is currently flagged follow_event_deleted, noticesFetch must NOT run.
@@ -873,7 +886,7 @@ describe('WorkspaceEventDispatcher — cross-Pillar invalidation, jobs, reconnec
     expect(pages.flatMap((p) => p.items)).toEqual(['p1', 'p2']);
   });
 
-  it('refreshes storage-usage on initial stream open if started and re-runs after overlapping Drive bursts', async () => {
+  it('skips redundant initial-open storage-usage refetch and re-runs cleanly after overlapping Drive bursts', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
     const { userID, queryClient, transport, dispatcher } = setupDispatcher();
 
@@ -890,11 +903,15 @@ describe('WorkspaceEventDispatcher — cross-Pillar invalidation, jobs, reconnec
     await vi.advanceTimersByTimeAsync(0);
     expect(calls).toBe(1);
 
-    // Stream opens after the initial usage query already completed, so queueIfStarted catches any
-    // Drive change that committed before the SSE stream registered on the server.
+    // Initial stream open stays silent when storage-usage is not behind the workspace sequence.
     dispatcher.start();
     const conn = transport.latest();
-    conn.open();
+    conn.open({ latestSeq: 1n });
+    await vi.advanceTimersByTimeAsync(300);
+    expect(calls).toBe(1);
+
+    // First Drive item.changed coalesces over 200ms and starts refreshOne.
+    conn.emit('item.changed', { pillar: 'drive', resource_type: 'item', resource_id: 'itm-0' });
     await vi.advanceTimersByTimeAsync(199);
     expect(calls).toBe(1);
     await vi.advanceTimersByTimeAsync(1);
@@ -1372,7 +1389,7 @@ describe('WorkspaceEventDispatcher — sequence-gated Drive initial SSE catch-up
     expect(activeFetch).toHaveBeenCalledTimes(3);
   });
 
-  it('falls back to queueIfStarted on initial open when X-Outpost-Latest-Seq is absent', async () => {
+  it('falls back to Drive catch-up on initial open when X-Outpost-Latest-Seq is absent', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
     const { userID, queryClient, transport, dispatcher } = setupDispatcher();
 
@@ -1970,7 +1987,7 @@ describe('WorkspaceEventDispatcher — preferences live refresh & sequence-gated
     expect(observer.getCurrentResult().data).toBe('dark-mode');
   });
 
-  it('falls back to queueIfStarted when initial SSE open omits X-Outpost-Latest-Seq', async () => {
+  it('falls back to preferences catch-up when initial SSE open omits X-Outpost-Latest-Seq', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
     const { userID, queryClient, transport, dispatcher } = setupDispatcher();
 
@@ -2063,5 +2080,175 @@ describe('WorkspaceEventDispatcher — push_device targeted invalidation', () =>
     await vi.advanceTimersByTimeAsync(0);
 
     expect(fetchSessions).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('WorkspaceEventDispatcher — SSE storage.usage_changed, quota.warning, drive.watch_changed, and shares', () => {
+  it('patches cached workspace storage-usage in-place on storage.usage_changed and quota.warning with zero HTTP refetches', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
+    const { userID, queryClient, transport, dispatcher } = setupDispatcher();
+
+    const usageFetch = vi.fn(async () => ({
+      total_bytes: 100,
+      threshold_bytes: 1000,
+      status: 'normal' as const,
+      categories: [{ category: 'files' as const, bytes: 100 }],
+    }));
+    observeQuery(queryClient, ['storage-usage', userID], usageFetch);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(usageFetch).toHaveBeenCalledTimes(1);
+
+    dispatcher.start();
+    const conn = transport.latest();
+    conn.open({ latestSeq: 5n });
+    await vi.advanceTimersByTimeAsync(300);
+    expect(usageFetch).toHaveBeenCalledTimes(1);
+
+    conn.emit('storage.usage_changed', {
+      total_bytes: 850,
+      threshold_bytes: 1000,
+      status: 'warning',
+    });
+    await vi.advanceTimersByTimeAsync(300);
+
+    expect(queryClient.getQueryData(['storage-usage', userID])).toEqual({
+      total_bytes: 850,
+      threshold_bytes: 1000,
+      status: 'warning',
+      categories: [{ category: 'files', bytes: 100 }],
+    });
+    expect(usageFetch).toHaveBeenCalledTimes(1);
+
+    conn.emit('quota.warning', {
+      threshold_percent: 100,
+      total_bytes: 1050,
+      threshold_bytes: 1000,
+      status: 'exceeded',
+    });
+    await vi.advanceTimersByTimeAsync(300);
+
+    expect(queryClient.getQueryData(['storage-usage', userID])).toEqual({
+      total_bytes: 1050,
+      threshold_bytes: 1000,
+      status: 'exceeded',
+      categories: [{ category: 'files', bytes: 100 }],
+    });
+    expect(usageFetch).toHaveBeenCalledTimes(1);
+  });
+
+  it('updates drive watch status in-place on drive.watch_changed and refreshes active watch on reconnect', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
+    const { userID, queryClient, transport, dispatcher } = setupDispatcher();
+
+    const watchFetch = vi.fn(async () => ({
+      mode: 'watch' as const,
+      state: 'ready' as const,
+      last_checked: '2027-03-10T09:00:00Z',
+    }));
+    observeQuery(queryClient, ['drive', userID, 'watch'], watchFetch);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(watchFetch).toHaveBeenCalledTimes(1);
+
+    dispatcher.start();
+    const conn1 = transport.latest();
+    conn1.open({ latestSeq: 5n });
+    await vi.advanceTimersByTimeAsync(0);
+
+    // Transition to checking (omits last_checked -> preserves previous last_checked).
+    conn1.emit('drive.watch_changed', { mode: 'polling', state: 'checking' });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(queryClient.getQueryData(['drive', userID, 'watch'])).toEqual({
+      mode: 'polling',
+      state: 'checking',
+      last_checked: '2027-03-10T09:00:00Z',
+    });
+    expect(watchFetch).toHaveBeenCalledTimes(1);
+
+    // Transition to failed with new last_checked.
+    conn1.emit('drive.watch_changed', {
+      mode: 'polling',
+      state: 'failed',
+      last_checked: '2027-03-10T09:05:00Z',
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(queryClient.getQueryData(['drive', userID, 'watch'])).toEqual({
+      mode: 'polling',
+      state: 'failed',
+      last_checked: '2027-03-10T09:05:00Z',
+    });
+    expect(watchFetch).toHaveBeenCalledTimes(1);
+
+    // Reconnect with unchanged seq refreshes non-replayed ephemeral drive watch query.
+    conn1.close();
+    await vi.advanceTimersByTimeAsync(1_000);
+    const conn2 = transport.latest();
+    conn2.open({ latestSeq: 5n });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(watchFetch).toHaveBeenCalledTimes(2);
+  });
+
+  it('invalidates both Drive Shares subview (itemID=undefined) and item-scoped shares on shares SSE', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
+    const { userID, queryClient, transport, dispatcher } = setupDispatcher();
+
+    const subviewFetch = vi.fn(async () => ({ items: [] }));
+    const itemSharesFetch = vi.fn(async () => ({ items: [] }));
+    observeQuery(queryClient, ['shares', userID, undefined, 'current'], subviewFetch);
+    observeQuery(queryClient, ['shares', userID, 'itm_1', 'current'], itemSharesFetch);
+    await vi.advanceTimersByTimeAsync(0);
+
+    dispatcher.start();
+    const conn = transport.latest();
+    conn.open({ latestSeq: 2n });
+    await vi.advanceTimersByTimeAsync(0);
+
+    conn.emit('item.changed', {
+      pillar: 'shares',
+      resource_type: 'share_link',
+      resource_id: 'shr_1',
+      parent_id: 'itm_1',
+      op: 'upsert',
+      seq: 3,
+    }, '3');
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(subviewFetch).toHaveBeenCalledTimes(2);
+    expect(itemSharesFetch).toHaveBeenCalledTimes(2);
+  });
+
+  it('invalidates Drive and Notes when a drive.s3_mutation job transitions to failed or cancelled', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
+    const { userID, queryClient, transport, dispatcher } = setupDispatcher();
+
+    const driveFetch = vi.fn(async () => ({ items: [] }));
+    const notesFetch = vi.fn(async () => ({ items: [] }));
+    observeQuery(queryClient, ['drive', userID, 'list'], driveFetch);
+    observeQuery(queryClient, ['notes', userID, 'list'], notesFetch);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(driveFetch).toHaveBeenCalledTimes(1);
+    expect(notesFetch).toHaveBeenCalledTimes(1);
+
+    dispatcher.start();
+    const conn = transport.latest();
+    conn.open({ latestSeq: 1n });
+    await vi.advanceTimersByTimeAsync(0);
+
+    // Running s3_mutation does not invalidate Drive/Notes.
+    conn.emit('job.updated', { job_id: 'job_1', kind: 'drive.s3_mutation', status: 'running' });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(driveFetch).toHaveBeenCalledTimes(1);
+    expect(notesFetch).toHaveBeenCalledTimes(1);
+
+    // Failed s3_mutation invalidates both Drive and Notes to roll back optimistic mutations.
+    conn.emit('job.updated', { job_id: 'job_1', kind: 'drive.s3_mutation', status: 'failed', last_error: 's3 timeout' });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(driveFetch).toHaveBeenCalledTimes(2);
+    expect(notesFetch).toHaveBeenCalledTimes(2);
+
+    // Cancelled s3_mutation also invalidates both Drive and Notes.
+    conn.emit('job.updated', { job_id: 'job_2', kind: 'drive.s3_mutation', status: 'cancelled' });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(driveFetch).toHaveBeenCalledTimes(3);
+    expect(notesFetch).toHaveBeenCalledTimes(3);
   });
 });

@@ -120,6 +120,7 @@ export {
   fetchTaskStages,
   fetchTaskTags,
   fetchTasksForView,
+  findTaskInQueryClient,
   flushTasksListPreferencesWrites,
   getTasksListPreferences,
   hydrateTasksListPreferences,

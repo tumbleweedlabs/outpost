@@ -19,6 +19,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/pressly/goose/v3"
@@ -33,6 +34,7 @@ import (
 
 const (
 	defaultBusyTimeoutMS = 5000
+	closeOptimizeTimeout = 2 * time.Second
 	dbFileName           = "outpost.db"
 
 	// TimestampFormat is the canonical fixed-width UTC RFC 3339 microsecond
@@ -65,6 +67,7 @@ type Store struct {
 	migrationsFS fs.FS
 	logger       *slog.Logger
 	clock        clock.Clock
+	closed       atomic.Bool
 }
 
 // Open initializes outpost.db with WAL mode, busy_timeout, foreign_keys=ON,
@@ -123,9 +126,8 @@ func Open(ctx context.Context, opts OpenOptions) (*Store, error) {
 	if readerConns < 4 {
 		readerConns = 4
 	}
-	const maxIdleReaderConns = 2
 	reader.SetMaxOpenConns(readerConns)
-	reader.SetMaxIdleConns(maxIdleReaderConns)
+	reader.SetMaxIdleConns(readerConns)
 	reader.SetConnMaxLifetime(0)
 
 	if err := reader.PingContext(ctx); err != nil {
@@ -457,7 +459,39 @@ func (s *Store) ShrinkMemory(ctx context.Context) {
 	}
 }
 
-// Close closes both reader and writer pools.
+// Optimize refreshes SQLite query-planner statistics on the writer pool.
+// Mask 0x10012 combines 0x02 (analyze tables queried on this connection whose
+// row counts shifted significantly), 0x10 (enforce SQLite's automatic temporary
+// analysis limit so large tables never stall the single writer pool), and
+// 0x10000 (check tables queried via the separate query_only reader pool that do
+// not yet have sqlite_stat1 entries).
+func (s *Store) Optimize(ctx context.Context) error {
+	if s.writer == nil {
+		return nil
+	}
+	if _, err := s.writer.ExecContext(ctx, "PRAGMA optimize(0x10012);"); err != nil {
+		return fmt.Errorf("db: pragma optimize: %w", err)
+	}
+	return nil
+}
+
+// Close runs PRAGMA optimize on the writer pool once during clean shutdown,
+// then closes both reader and writer pools.
 func (s *Store) Close() error {
-	return errors.Join(s.reader.Close(), s.writer.Close())
+	var readerErr error
+	if s.reader != nil {
+		readerErr = s.reader.Close()
+	}
+	if s.writer != nil && s.closed.CompareAndSwap(false, true) {
+		ctx, cancel := context.WithTimeout(context.Background(), closeOptimizeTimeout)
+		if _, err := s.writer.ExecContext(ctx, "PRAGMA optimize;"); err != nil && s.logger != nil {
+			s.logger.DebugContext(ctx, "close-time pragma optimize failed", "error", err)
+		}
+		cancel()
+	}
+	var writerErr error
+	if s.writer != nil {
+		writerErr = s.writer.Close()
+	}
+	return errors.Join(readerErr, writerErr)
 }

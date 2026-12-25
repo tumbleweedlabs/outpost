@@ -60,7 +60,7 @@ build-release:
 # Seeded-Workspace load gate (ADR-0017) against this machine's release binary.
 # Release candidates run it in release.yml; this runs it by hand. Pass flags
 # with LOADGATE_ARGS (for example LOADGATE_ARGS=-record).
-.PHONY: load-gate
+.PHONY: load-gate perf-web
 LOADGATE_TAG := v0.0.0-dev.loadgate
 LOADGATE_TARGET = $(shell go env GOOS)-$(shell go env GOARCH)
 load-gate:
@@ -69,6 +69,12 @@ load-gate:
 	CGO_ENABLED=0 go build -trimpath -o bin/loadgate/ ./cmd/outpost-fakemail ./cmd/outpost-seed ./cmd/outpost-loadgate
 	bin/loadgate/outpost-loadgate -outpost bin/loadgate/outpost-$(LOADGATE_TAG)-$(LOADGATE_TARGET)/outpost \
 		-fakemail bin/loadgate/outpost-fakemail -seed bin/loadgate/outpost-seed $(LOADGATE_ARGS)
+
+# Runs the Playwright Reference Workspace idle + throttled (6x CPU / Fast 3G)
+# performance matrix (ADR-0040 / nightly-perf.yml). Override output or seed
+# flags via PERF_OUT and PERF_WEB_ARGS.
+perf-web:
+	scripts/run-web-perf --out "$(or $(PERF_OUT),bin/perf/web-perf-results.json)" $(PERF_WEB_ARGS)
 
 test-smoke: build-binary
 	npm --prefix web run test:e2e
@@ -133,7 +139,7 @@ dev-logs:
 dev-address:
 	@go run ./cmd/outpost-dev address
 
-.PHONY: preflight-setup ci-go ci-go-vet ci-go-rest ci-go-app ci-go-drive ci-contract ci-contract-checks ci-mobile-checks ci-drive-checks ci-drive-macos-checks drive-macos-generate drive-macos-test-unsigned drive-macos-build-signed check-node-version test-check-node-version ci-e2e test-go-test-shard test-interop interop-setup check-interop-scripts check-new-tests check-new-tests-fast test-check-new-tests pre-pr test-pre-pr test-report-flakes test-loaded test-build-release test-ghcr-manifest test-check-vulns test-check-api-break test-release-upgrade test-mobile-compat test-run-mobile-e2e lint-workflows preflight
+.PHONY: preflight-setup ci-go ci-go-vet ci-go-rest ci-go-app ci-go-drive ci-contract ci-contract-checks ci-mobile-checks ci-drive-checks ci-drive-macos-checks drive-macos-generate drive-macos-test-unsigned drive-macos-build-signed check-node-version test-check-node-version ci-e2e test-go-test-shard test-interop interop-setup check-interop-scripts check-new-tests check-new-tests-fast test-check-new-tests pre-pr test-pre-pr test-report-flakes test-report-perf-drift test-loaded test-build-release test-ghcr-manifest test-check-vulns test-check-api-break test-release-upgrade test-mobile-compat test-run-mobile-e2e lint-workflows preflight
 
 # Set PLAYWRIGHT_INSTALL_FLAGS=--with-deps on Linux hosts that need Chromium system libraries.
 preflight-setup:
@@ -230,6 +236,18 @@ test-pre-pr:
 # Lints scripts/report-flakes and runs it against fixture logs and a mocked gh CLI.
 test-report-flakes:
 	scripts/report-flakes.test.sh
+
+# Runs scripts/report-perf-drift and scripts/restore-perf-history unit and mocked-gh CLI tests, and lints scripts/run-web-perf.
+test-report-perf-drift:
+	@if command -v shellcheck >/dev/null 2>&1; then \
+		shellcheck scripts/run-web-perf; \
+	elif [ -n "$$CI" ]; then \
+		echo "shellcheck is required in CI" >&2; exit 1; \
+	else \
+		echo "shellcheck not found; skipping scripts/run-web-perf lint (CI runs it)" >&2; \
+	fi
+	python3 -I scripts/report-perf-drift.test.py
+	python3 -I scripts/restore-perf-history.test.py
 
 # Runs the whole Go suite and every Chromium scenario once while every
 # processor core is kept busy (scripts/under-load), with few cores for each
@@ -329,7 +347,7 @@ ci-contract-checks:
 		test-go-test-shard test-build-release test-ghcr-manifest \
 		test-check-vulns test-check-api-break test-release-upgrade test-check-deploy \
 		test-check-binary test-check-new-tests test-pre-pr test-report-flakes \
-		test-mobile-compat test-run-mobile-e2e
+		test-report-perf-drift test-mobile-compat test-run-mobile-e2e
 	$(MAKE) check-openapi
 	$(MAKE) check-config-docs
 	npm --prefix web test

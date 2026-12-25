@@ -83,8 +83,10 @@ export {
 } from './StorageStartupErrorBanner';
 export {
   COLD_LAUNCH_HYDRATION_TIMEOUT_MS,
+  DELTA_BACKED_QUERY_STALE_TIME_MS,
   OFFLINE_PERSISTED_QUERY_GC_TIME_MS,
   RootProviders,
+  createMobileQueryClient,
   createReactNativeForegroundLifecycleSource,
   createRuntimeApiFetch,
   useAuthSession,
@@ -100,6 +102,10 @@ export {
   type LiveMobileRuntimeConfig,
   type RootProvidersProps,
 } from './root-providers';
+export {
+  useSeedQueryFromCache,
+  type UseSeedQueryFromCacheOptions,
+} from './use-seed-query-from-cache';
 export {
   DEFAULT_PULL_TO_REFRESH_TAIL_RESERVE_MS,
   DEFAULT_PULL_TO_REFRESH_TIMEOUT_MS,

@@ -29,6 +29,7 @@ import {
   shortcutTargetKind,
   type ShortcutTargetKind,
 } from '../shortcuts/use-shortcuts';
+import { hasVisibleElement } from '../lib/overlay-selectors';
 import { shellNavigationProps } from './chrome';
 import { pillars, type Pillar } from './pillars';
 import './pillar-switcher.css';
@@ -544,7 +545,7 @@ function formatHoldModifierLabel(modifiers: readonly HoldModifier[]): string {
 }
 
 function hasBlockingModalDialog(): boolean {
-  return Boolean(document.querySelector('.dialog[data-open], dialog[open]:not([data-draft-editor])'));
+  return hasVisibleElement('.dialog[data-open], dialog[open]:not([data-draft-editor])');
 }
 
 function isShortcutRecordingActive(): boolean {
@@ -556,22 +557,26 @@ export function PillarSwitcher({
   path,
   shortcuts,
   onOpen,
+  onNavigatePillar,
   openManualRef,
 }: {
   userID: string;
   path: string;
   shortcuts: readonly ShortcutDefinition[];
   onOpen: () => void;
+  onNavigatePillar?: (target: PillarPath) => void;
   openManualRef?: MutableRefObject<((direction?: SwitcherDirection) => void) | null>;
 }) {
   const navigate = useNavigate();
   const overlayRef = useRef<HTMLDivElement>(null);
   const onOpenRef = useRef(onOpen);
   const navigateRef = useRef(navigate);
+  const onNavigatePillarRef = useRef(onNavigatePillar);
   useEffect(() => {
     onOpenRef.current = onOpen;
     navigateRef.current = navigate;
-  }, [onOpen, navigate]);
+    onNavigatePillarRef.current = onNavigatePillar;
+  }, [onOpen, navigate, onNavigatePillar]);
 
   const binding = shortcutBinding('nav.switchPillar', shortcuts);
   const otherShortcutMatcher = useMemo(() => {
@@ -589,6 +594,10 @@ export function PillarSwitcher({
       { pathname: path, binding, initialOrder: stored },
       {
         navigate: (target) => {
+          if (onNavigatePillarRef.current) {
+            onNavigatePillarRef.current(target);
+            return;
+          }
           void navigateRef.current({ to: target });
         },
         onOpen: () => onOpenRef.current(),

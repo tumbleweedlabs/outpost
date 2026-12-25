@@ -413,7 +413,7 @@ export interface paths {
         };
         /**
          * Stream live Admin telemetry and log events via Server-Sent Events
-         * @description Dedicated Admin-only SSE stream separate from the per-User Workspace stream. Emits redacted log.entry records, 1-minute system.reading and system.overview snapshots, Instance job events, backup.updated events, and ai.status events plus ': ping' keepalives every 25s.
+         * @description Dedicated Admin-only SSE stream separate from the per-User Workspace stream. Emits redacted log.entry records, 1-minute system.reading and system.overview snapshots, Instance job events, backup.updated events, ai.status events, mobile_push.updated events, and coalesced storage.usage_changed events ({total_bytes, warning_workspaces, exceeded_workspaces, user_ids?, policy_changed?}) plus ': ping' keepalives every 25s. Operational events such as storage.usage_changed carry no SSE id and are not replayed across disconnects; Admin clients should refetch live usage on reconnect.
          */
         get: operations["streamAdminEvents"];
         put?: never;
@@ -1323,6 +1323,46 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/auth/shared-session/activity": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Record interactive user activity and return updated session deadlines
+         * @description Slides the current browser session's inactivity deadline forward on explicit interactive user activity (such as clicking Stay signed in on the Shared Device idle warning) and returns the authoritative session deadlines.
+         */
+        post: operations["touchSharedSessionActivity"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/auth/shared-session/closing": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Schedule 15-second close-grace revocation for a Shared Device Session
+         * @description Invoked via pagehide keepalive/sendBeacon when the last tab of a Shared Device Session closes. Schedules session revocation after 15 seconds unless a reload or sibling tab speaks within the grace window. Personal sessions are untouched.
+         */
+        post: operations["markSharedSessionClosing"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/auth/step-up": {
         parameters: {
             query?: never;
@@ -1352,7 +1392,7 @@ export interface paths {
         };
         /**
          * List read-only Birthdays Calendar occurrences
-         * @description Projects annual all-day occurrences from Contacts in this Workspace. Entries are local to Outpost and excluded from DAV and provider sync. Follow next_cursor even if a page has no matching birthdays.
+         * @description Projects annual all-day occurrences from Contacts in this Workspace. Entries are local to Outpost and excluded from DAV and provider sync. Follow next_cursor while has_more is true.
          */
         get: operations["listBirthdayOccurrences"];
         put?: never;
@@ -2596,7 +2636,7 @@ export interface paths {
         };
         /**
          * Stream live Workspace events via Server-Sent Events
-         * @description Authenticated per-User thin-signal SSE stream emitting item.changed (with monotonic seq as SSE id), job.updated, sync.status, preview.ready, auth.expired, auth.revoked, resync.required, and mail.counts_updated events plus ': ping' keepalives every 25s.
+         * @description Authenticated per-User thin-signal SSE stream emitting item.changed (with monotonic seq as SSE id), job.updated, sync.status, preview.ready, auth.expired, auth.revoked, resync.required, mail.counts_updated, storage.usage_changed (coalesced Workspace storage summary {total_bytes, threshold_bytes, status}), quota.warning (85%/100% soft quota crossings {threshold_percent, total_bytes, threshold_bytes, status}), drive.watch_changed (Drive watch/polling transitions and failures {mode, state, last_checked?}), and browser_cache.invalidated (live cache wipe signal {reason: admin_disabled|user_disabled} instructing open tabs to wipe local browser storage without signing out; also emitted immediately on non-Drive stream connect whenever browser caching is already disabled) events plus ': ping' keepalives every 25s. Ephemeral operational events (including storage.usage_changed, quota.warning, drive.watch_changed, and browser_cache.invalidated) carry no SSE id and are not replayed across disconnects; clients should refetch live usage, watch status, capabilities, and preferences on reconnect.
          */
         get: operations["streamEvents"];
         put?: never;
@@ -3373,7 +3413,7 @@ export interface paths {
         };
         /**
          * Get a mail message's HTML body, sanitized for a sandboxed frame
-         * @description Returns the message's HTML body as a complete, sanitized document for a sandboxed iframe's srcdoc. Remote images, stylesheets and media are removed and counted in blocked_remote_count; cid: references point at getMailMessageInlineImage. With load_remote=true, or when the sender is on the allowed senders, remote images point at signed getMailRemoteImage URLs instead (or at the sender when the Admin has switched the proxy off). Returns 404 when the message has no HTML part.
+         * @description Returns the message's HTML body as a complete, sanitized document for a sandboxed iframe's srcdoc. Remote images, stylesheets and media are removed and counted in blocked_remote_count; cid: references point at getMailMessageInlineImage, or when inline_cid=true (advertised via mail_html_inline_cid), small raster images (<= 128 KiB each, <= 512 KiB total) are embedded directly as base64 data: URLs while larger images stay on /inline URLs. With load_remote=true, or when the sender is on the allowed senders, remote images point at signed getMailRemoteImage URLs instead (or at the sender when the Admin has switched the proxy off). Returns 404 when the message has no HTML part.
          */
         get: operations["getMailMessageHTML"];
         put?: never;
@@ -7215,7 +7255,7 @@ export interface components {
         };
         /**
          * AdminEventEnvelope
-         * @description Union of JSON event data payloads emitted on GET /api/v1/admin/events (event: log.entry, system.overview, system.reading, job.updated, backup.updated, ai.status, auth.expired).
+         * @description Union of JSON event data payloads emitted on GET /api/v1/admin/events (event: log.entry, system.overview, system.reading, job.updated, backup.updated, ai.status, mobile_push.updated, storage.usage_changed, auth.expired).
          */
         AdminEventEnvelope: components["schemas"]["LogEntry"] | components["schemas"]["SystemOverview"] | components["schemas"]["SystemReading"] | components["schemas"]["AdminAuthExpiredEvent"] | components["schemas"]["AdminJobUpdatedEvent"];
         AdminJob: {
@@ -8748,6 +8788,27 @@ export interface components {
             /** @description Wikilink text inside the brackets. */
             target: string;
         };
+        CurrentSessionStatus: {
+            /**
+             * Format: date-time
+             * @description Absolute maximum expiration timestamp (UTC RFC 3339).
+             */
+            absolute_expires_at: string;
+            /** @description Type-prefixed UUIDv7 session identifier (ses_...). */
+            id: string;
+            /**
+             * Format: date-time
+             * @description Effective sliding inactivity expiration timestamp (UTC RFC 3339).
+             */
+            idle_expires_at: string;
+            /**
+             * Format: int64
+             * @description Configured inactivity timeout in seconds governing this session.
+             */
+            idle_timeout_seconds: number;
+            /** @description True when this session is a Shared Device Session with no persistent browser cache, short inactivity timeout, 8-hour absolute cap, and last-tab close revocation. */
+            shared_device: boolean;
+        };
         DAVVirtualCalendar: {
             /**
              * @description Built-in read-only virtual Calendar identifier.
@@ -8923,6 +8984,8 @@ export interface components {
             name: string;
             /** @description Device platform identifier (e.g. ios, android, linux, macos, windows; empty for browser sessions). */
             platform: string;
+            /** @description True when this browser session is a Shared Device Session. */
+            shared_device?: boolean;
             /**
              * @description Device lifecycle status (active for signed-in devices, locked for recently locked Outpost Drive devices pending re-sign-in or remote wipe).
              * @enum {string}
@@ -9256,6 +9319,8 @@ export interface components {
         };
         FeaturesStruct: {
             app_passwords: boolean;
+            /** @description True when persistent local browser caching (IndexedDB, note recovery drafts, and local hints) is allowed on this Instance. */
+            browser_cache: boolean;
             calendar: boolean;
             calendar_subscriptions: boolean;
             contacts: boolean;
@@ -9334,6 +9399,8 @@ export interface components {
             value: unknown;
         };
         GeneralSettingsPatch: {
+            /** @description Allow browsers to persist a per-User local cache (IndexedDB, note recovery drafts, and local hints). Turning off disables local browser caching Instance-wide and immediately wipes open tabs. */
+            browser_cache_enabled?: boolean;
             /** @description One-click opt-out: when true, disables optional external calls Instance-wide (external_lookups_enabled, mail_dkim_dns_verification, web_push_enabled, and mobile_push_enabled) in one atomic update. False is ignored; use the individual settings to turn them back on. */
             disable_optional_external_calls?: boolean;
             /** @description Allow optional external lookups and handoffs across clients (such as opening Calendar event locations in Maps). */
@@ -9355,6 +9422,11 @@ export interface components {
             session_idle_days?: number;
             /** Format: int64 */
             session_max_days?: number;
+            /**
+             * Format: int64
+             * @description Sliding inactivity timeout in minutes for Shared Device Sessions (default 30, allowed range 5-120).
+             */
+            shared_device_idle_minutes?: number;
             shares_enabled?: boolean;
             /**
              * Format: int64
@@ -9888,6 +9960,8 @@ export interface components {
             password: string;
             /** @description Optional single-use recovery code for MFA login. */
             recovery_code?: string;
+            /** @description When true, creates a Shared Device Session with a session-only cookie, short inactivity timeout, 8-hour absolute cap, and last-tab close revocation. */
+            shared_device?: boolean;
             /** @description Optional 6-digit TOTP code for single-step MFA login. */
             totp_code?: string;
         };
@@ -10435,7 +10509,7 @@ export interface components {
             to: components["schemas"]["MailAddress"][] | null;
             /** Format: int64 */
             uid: number;
-            /** @description Mail View IDs this message currently belongs to (union across its active copies). */
+            /** @description Mail View IDs this active message currently belongs to. */
             views?: string[] | null;
         };
         MailConversationSummary: {
@@ -10488,6 +10562,8 @@ export interface components {
             subject: string;
             /** Format: int64 */
             unread_count: number;
+            /** @description Mail View IDs this conversation currently belongs to (union across its active messages). */
+            views?: string[] | null;
         };
         MailDraftAttachment: {
             /** @description True when an image attachment is animated (for example an animated GIF or WebP). */
@@ -11002,7 +11078,7 @@ export interface components {
             blocked_remote_count: number;
             /** @description Content-Security-Policy the document enforces. Apply it to the iframe as well. */
             content_security_policy: string;
-            /** @description Sanitized HTML document, for a sandboxed iframe's srcdoc. Scripts, frames, forms, unsafe URLs and unsafe CSS are removed. Inline images point at inline_images URLs. */
+            /** @description Sanitized HTML document, for a sandboxed iframe's srcdoc. Scripts, frames, forms, unsafe URLs and unsafe CSS are removed. Inline images point at inline_images URLs, or are embedded as base64 data: URLs when inline_cid=true and within size caps. */
             html: string;
             /** @description Message ID. */
             id: string;
@@ -11070,6 +11146,8 @@ export interface components {
             to: components["schemas"]["MailAddress"][] | null;
             /** Format: int64 */
             uid: number;
+            /** @description Mail View IDs this active message currently belongs to. */
+            views?: string[] | null;
         };
         MailMessageUnsubscribe: {
             /** @description True when a validated mailto: target exists and SMTP is configured on the account for manual fallback. */
@@ -11476,6 +11554,8 @@ export interface components {
             to: components["schemas"]["MailAddress"][] | null;
             /** Format: int64 */
             uid: number;
+            /** @description Mail View IDs this active message currently belongs to. */
+            views?: string[] | null;
         };
         MailSearchResults: {
             /** @description True when additional items exist beyond this page. */
@@ -12548,6 +12628,8 @@ export interface components {
              * @enum {string}
              */
             badge_mode?: "count" | "dot" | "off";
+            /** @description User preference to allow persistent local browser caching (IndexedDB, note recovery drafts, and local hints) when permitted by the Instance Admin. */
+            browser_cache_enabled?: boolean;
             calendar_auto_apply_trusted_mail_updates?: boolean;
             calendar_birthdays_dav_exposed?: boolean;
             calendar_birthdays_enabled?: boolean;
@@ -12676,6 +12758,10 @@ export interface components {
              * @enum {string}
              */
             badge_mode: "count" | "dot" | "off";
+            /** @description Effective two-level browser caching policy for this account: true only when both Instance-level caching is allowed by the Admin and browser_cache_enabled is true. Admin toggles change this value without rotating preferences ETag or X-Outpost-Latest-Seq, and clients must additionally disable persistent browser storage on Shared Device Sessions (session.shared_device). */
+            browser_cache_effective: boolean;
+            /** @description User preference to allow persistent local browser caching (IndexedDB, note recovery drafts, and local hints). Takes effect only when Instance-level caching is allowed by the Admin. */
+            browser_cache_enabled: boolean;
             /** @description Automatically apply verified email updates, cancellations, and guest replies to already-saved local Calendar events. */
             calendar_auto_apply_trusted_mail_updates: boolean;
             /** @description Expose the read-only Birthdays Calendar over CalDAV when enabled. */
@@ -13600,7 +13686,7 @@ export interface components {
         };
         /**
          * SSEEventEnvelope
-         * @description Union of JSON event data payloads emitted on GET /api/v1/events (event: item.changed, job.updated, sync.status, preview.ready, auth.expired, auth.revoked, resync.required, mail.counts_updated).
+         * @description Union of JSON event data payloads emitted on GET /api/v1/events (event: item.changed, job.updated, sync.status, preview.ready, auth.expired, auth.revoked, resync.required, mail.counts_updated, storage.usage_changed, quota.warning, drive.watch_changed, browser_cache.invalidated).
          */
         SSEEventEnvelope: components["schemas"]["SSEItemChangedEvent"] | components["schemas"]["SSEJobUpdatedEvent"] | components["schemas"]["SSESyncStatusEvent"] | components["schemas"]["SSEPreviewReadyEvent"] | components["schemas"]["SSEAuthExpiredEvent"] | components["schemas"]["SSEResyncRequiredEvent"] | components["schemas"]["SSEMailCountsUpdatedEvent"];
         SSEItemChangedEvent: {
@@ -13850,6 +13936,8 @@ export interface components {
              * @description Last observed activity timestamp (UTC RFC 3339).
              */
             last_seen_at: string;
+            /** @description True when this session is a Shared Device Session. */
+            shared_device?: boolean;
             /**
              * Format: date-time
              * @description Most recent step-up re-authentication timestamp (UTC RFC 3339).
@@ -15650,6 +15738,8 @@ export interface components {
             is_admin: boolean;
             /** @description Tag of the User's profile photo, present only when a photo is set. It changes with every new photo: read the photo at /api/v1/me/photo?v=<photo_etag>. */
             photo_etag?: string;
+            /** @description Active browser session status and timeout metadata (present for cookie-authenticated web sessions; omitted for OAuth Bearer callers). */
+            session?: components["schemas"]["CurrentSessionStatus"];
             /**
              * @description User status.
              * @enum {string}
@@ -20987,6 +21077,8 @@ export interface operations {
             query?: {
                 /** @description Same-origin path to resume on success. */
                 next?: string;
+                /** @description When true or 1, creates a Shared Device Session on OIDC callback. */
+                shared_device?: string;
             };
             header?: never;
             path?: never;
@@ -21344,6 +21436,67 @@ export interface operations {
             };
         };
     };
+    touchSharedSessionActivity: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CurrentSessionStatus"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    markSharedSessionClosing: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Optional opaque identifier of the closing tab so same-tab pagehide keepalive requests cannot cancel its close beacon. */
+                "X-Outpost-Tab-ID"?: string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description No Content */
+            204: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     stepUpAuth: {
         parameters: {
             query?: never;
@@ -21384,7 +21537,7 @@ export interface operations {
                 limit?: number;
                 /** @description First civil date (inclusive). */
                 from: string;
-                /** @description Last civil date (inclusive), at most 61 days after from. */
+                /** @description Last civil date (inclusive), at most 369 days after from. */
                 to: string;
             };
             header?: never;
@@ -23054,10 +23207,11 @@ export interface operations {
         parameters: {
             query: {
                 after?: string;
+                /** @description Maximum occurrences per page (default 200, max 1000; limits above 200 require the calendar_occurrence_batch capability). */
                 limit?: number;
                 /** @description First date of the Calendar range, as YYYY-MM-DD. */
                 start: string;
-                /** @description Exclusive end date of the Calendar range, at most 93 days after start. */
+                /** @description Exclusive end date of the Calendar range, at most 370 days after start. */
                 end: string;
                 /** @description IANA time zone in which the range dates are interpreted. */
                 timezone?: string;
@@ -23186,7 +23340,7 @@ export interface operations {
                 limit?: number;
                 /** @description Exclusive beginning of the reminder window. */
                 from: string;
-                /** @description Inclusive end, up to one hour after from. */
+                /** @description Inclusive end, up to 48 hours after from. */
                 through: string;
                 /** @description IANA time zone used for all-day and floating Calendar events. */
                 timezone?: string;
@@ -30500,7 +30654,7 @@ export interface operations {
                 pillars?: string;
             };
             header?: {
-                /** @description Last received workspace_changes sequence number for short-gap replay (<=200 events) or resync.required signaling. */
+                /** @description Last received workspace_changes sequence number for short-gap replay (<=500 events) or resync.required signaling. */
                 "Last-Event-ID"?: string;
             };
             path?: never;
@@ -36937,6 +37091,8 @@ export interface operations {
             query?: {
                 /** @description Load the message's remote images this time: through the Instance's image proxy, or straight from the sender with no referrer when the Admin has switched the proxy off. Images from an allowed sender load without it. */
                 load_remote?: boolean;
+                /** @description Embed small cid: raster images (<= 128 KiB each, <= 512 KiB total per message, MIME and magic-byte validated) directly as base64 data: URLs in the returned HTML document while leaving larger images on authenticated /inline URLs. */
+                inline_cid?: boolean;
             };
             header?: never;
             path: {
@@ -55740,7 +55896,7 @@ export interface operations {
             query: {
                 /** @description Exclusive beginning of the reminder window. */
                 from: string;
-                /** @description Inclusive end, up to one hour after from. */
+                /** @description Inclusive end, up to 48 hours after from. */
                 through: string;
                 /** @description Optional browser IANA timezone fallback when calendar_timezone is unset. */
                 timezone?: string;

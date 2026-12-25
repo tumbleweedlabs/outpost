@@ -1,5 +1,5 @@
 import type { Locator, Page } from '@playwright/test';
-import { admin, connectLocalBridgeMailAccount, expect, newTestContext, openUserMenu, post, test } from './instance';
+import { admin, connectLocalBridgeMailAccount, expect, newTestContext, openUserMenu, post, test, visibleApp } from './instance';
 
 test.use({ preSeedAdmin: true });
 
@@ -270,8 +270,10 @@ test.describe('keyboard shortcuts', () => {
     await expect(page).toHaveURL(/\/contacts$/);
     await page.keyboard.press('Alt+Shift+KeyT');
     await expect(page).toHaveURL(/\/tasks$/);
+    // Returning to Drive via Alt+Shift+D restores the last visited Drive folder (Reports).
     await page.keyboard.press('Alt+Shift+KeyD');
-    await expect(page).toHaveURL(/\/drive$/);
+    await expect(page).toHaveURL(/\/drive\?.*folder=/);
+    await expect(reports.getByRole('cell', { name: 'Budget [draft].txt', exact: true })).toBeVisible();
     await page.keyboard.press('Alt+Shift+KeyO');
     await expect(page).toHaveURL(/\/tasks$/);
     await page.keyboard.press('Alt+Shift+KeyS');
@@ -355,7 +357,7 @@ test.describe('keyboard shortcuts', () => {
     await expect(editor).toContainText('Body []');
 
     // Ctrl+[ toggles the Notes App Drawer while focus stays inside CodeMirror.
-    const sidebar = page.getByTestId('pillar-sidebar');
+    const sidebar = visibleApp(page).getByTestId('pillar-sidebar');
     await expect(sidebar).toBeVisible();
     await page.keyboard.press('Control+BracketLeft');
     await expect(sidebar).toBeHidden();
@@ -382,7 +384,7 @@ test.describe('keyboard shortcuts', () => {
     // Inside a text input (header search), Ctrl+[, Ctrl+], and Alt+Shift+<key> all fire.
     await page.goto('/contacts');
     const searchInput = page.getByTestId('header-search-input');
-    const contactsSidebar = page.getByTestId('pillar-sidebar');
+    const contactsSidebar = visibleApp(page).getByTestId('pillar-sidebar');
     await expect(contactsSidebar).toBeVisible();
     await searchInput.click();
     await page.keyboard.press('Control+BracketLeft');

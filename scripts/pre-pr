@@ -469,6 +469,10 @@ while IFS= read -r file; do
                             mobile_selected=1
                         fi
                         ;;
+                    cache)
+                        add_shared_fallback_e2e
+                        add_e2e_patterns 'zero-wait.e2e.ts'
+                        ;;
                     shell | lib | realtime | routing | api)
                         add_shared_fallback_e2e
                         ;;

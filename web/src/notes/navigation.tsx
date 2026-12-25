@@ -1,8 +1,32 @@
 import { Link } from '@tanstack/react-router';
+import { useVirtualizer, useWindowVirtualizer, type Virtualizer } from '@tanstack/react-virtual';
 import { ChevronRight, Ellipsis, Folder, Pin } from 'lucide-react';
-import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState, type DragEvent, type MutableRefObject, type ReactNode } from 'react';
+import {
+  lazy,
+  Suspense,
+  useEffect,
+  useImperativeHandle,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type DragEvent,
+  type MutableRefObject,
+  type ReactNode,
+  type Ref,
+  type RefObject,
+} from 'react';
 import { APIError } from '../api/result';
 import type { SelectionController } from '../components/selection';
+import { hasVisibleElement } from '../lib/overlay-selectors';
+import {
+  buildStickyRangeExtractor,
+  DEFAULT_VIRTUAL_INITIAL_RECT,
+  safeMeasureElement,
+  safeObserveElementRect,
+  useActivityVirtualizerMeasure,
+  useWindowScrollMargin,
+} from '../lib/virtual-list';
 import { ContextMenu, ContextMenuActionList, defineContextMenuActions } from '../components/ui/context-menu';
 import { IconButton, Tip } from '../components/ui/icon-button';
 import { ListEnd, type PagedList } from '../components/ui/list-end';
@@ -11,6 +35,14 @@ import { RelativeTime } from '../components/ui/relative-time';
 import { isIndexing, useListing } from '../drive/listing';
 import type { ListedNote, NoteFolder } from './api';
 import { NoteContextMenu, NoteMenuButton, type NoteMenuActions } from './note-actions';
+import {
+  buildNotesVirtualItems,
+  estimateNoteListItemHeight,
+  resolveNextNoteID,
+  type NoteListHandle,
+  type NotesVirtualItem,
+  type NotesVirtualModel,
+} from './notes-virtual-items';
 
 const NotePreviewText = lazy(() => import('./note-preview'));
 
@@ -92,9 +124,7 @@ function hasFolderMenuActions(target: FolderMenuTarget): boolean {
 }
 
 function hasFolderOverlayOrInput(): boolean {
-  return Boolean(
-    document.querySelector('.notes-rename-folder input, .notes-new-folder-form input, dialog[open], [role="dialog"], [role="alertdialog"]'),
-  );
+  return hasVisibleElement('.notes-rename-folder input, .notes-new-folder-form input, dialog[open], [role="dialog"], [role="alertdialog"]');
 }
 
 function wrapFolderMenuTarget(target: FolderMenuTarget, skipFinalFocus: () => void): FolderMenuTarget {
@@ -440,6 +470,11 @@ export interface NoteListProps {
   selection: SelectionController<ListedNote>;
   view: NotesView;
   comfortable: boolean;
+  phone?: boolean;
+  searching?: boolean;
+  activeNoteID?: string;
+  scrollContainerRef?: RefObject<HTMLElement | null>;
+  handleRef?: Ref<NoteListHandle>;
   canDrag: boolean;
   /** The `in` search value list links carry, so the list stays put when a note opens. */
   linkIn: string;
@@ -456,73 +491,23 @@ export interface NoteListProps {
   onFocused: () => void;
 }
 
-export function NoteRows({
-  notes, pinned, others, isPending, isError, error, hasData, list, pageCount, refetch,
-  selection, view, comfortable, canDrag, linkIn, pin, pinPending, startDrag, endDrag, actions, batchActions,
-  focusID, onFocused,
-}: NoteListProps) {
-  const groups = useRef<HTMLDivElement>(null);
-  // A row that moves into or out of Pinned is a new element, so focus is put
-  // back on its pin button once the list shows it in its new group.
-  const moving = useRef<{ id: string; pinned: boolean } | null>(null);
-  useLayoutEffect(() => {
-    const target = moving.current;
-    if (!target) return;
-    const note = notes.find((item) => item.id === target.id);
-    if (note && note.pinned !== target.pinned) return;
-    moving.current = null;
-    if (!note) return;
-    const button = groups.current?.querySelector<HTMLButtonElement>(`[data-note-id="${CSS.escape(target.id)}"] .notes-pin`);
-    if (button && button !== document.activeElement) button.focus();
-  });
-  useLayoutEffect(() => {
-    if (!focusID) return;
-    const link = groups.current?.querySelector<HTMLElement>(`[data-note-id="${CSS.escape(focusID)}"] .notes-list-link`);
-    if (!link) return;
-    link.focus();
-    onFocused();
-  });
+export function NoteRows(props: NoteListProps) {
+  const {
+    notes, pinned, others, isPending, isError, error, hasData, list, pageCount, refetch,
+    selection, view, phone = false, actions, batchActions,
+  } = props;
+
+  const model = useMemo(
+    () => buildNotesVirtualItems({ viewKind: view.kind, notes, pinned, others }),
+    [view.kind, notes, pinned, others],
+  );
+
   if (isPending) return <p className="notes-list-status">Loading notes…</p>;
   if (isIndexing(error) && !hasData) return <p className="notes-list-status">Indexing notes…</p>;
   if (isError && !hasData) return (
     <button type="button" className="secondary-button" onClick={refetch}>Reload notes</button>
   );
-  const row = (note: ListedNote) => {
-    const itemProps = selection.getItemProps(note);
-    return (
-      <li key={note.id} className="notes-list-row" data-pinned={note.pinned || undefined} data-note-id={note.id} {...itemProps}>
-        <Link to="/notes/$noteId" params={{ noteId: note.id }} search={{ in: linkIn }} className="notes-list-link"
-          aria-labelledby={`note-row-${note.id}`} aria-describedby={`note-row-${note.id}-meta`}
-          activeProps={{ 'aria-current': 'page' }} draggable={canDrag}
-          onClick={() => selection.setSingle(note.id)}
-          onDragStart={(event) => startDrag(event, note)} onDragEnd={endDrag}>
-          <span className="notes-list-title" id={`note-row-${note.id}`}><bdi>{note.title}</bdi></span>
-          <span className="notes-list-meta" id={`note-row-${note.id}-meta`}>
-            <RelativeTime value={note.modified_at} className="notes-list-time" />
-            <Suspense fallback={null}>
-              <NotePreviewText markdown={note.preview_markdown ?? ''} title={note.title} />
-            </Suspense>
-          </span>
-          {(view.kind === 'all' || view.kind === 'recent' || view.kind === 'pinned') && <span className="notes-list-folder">
-            <Folder size={12} strokeWidth={1.75} aria-hidden="true" /><bdi>{folderName(note.path)}</bdi>
-          </span>}
-        </Link>
-        <NoteMenuButton title={note.title} actions={actions(note)} className="notes-row-menu" row=".notes-list-row" />
-        <Tip label={note.pinned ? 'Unpin' : 'Pin'}>
-          <button type="button" className="icon-button notes-pin"
-            aria-label={note.pinned ? `Unpin ${note.title}` : `Pin ${note.title}`}
-            aria-pressed={note.pinned} aria-disabled={pinPending}
-            onClick={(event) => {
-              if (pinPending) return;
-              if (event.currentTarget === document.activeElement) moving.current = { id: note.id, pinned: !note.pinned };
-              pin(note);
-            }}>
-            <Pin size={16} strokeWidth={1.5} aria-hidden="true" fill={note.pinned ? 'currentColor' : 'none'} />
-          </button>
-        </Tip>
-      </li>
-    );
-  };
+
   return (
     <>
       {notes.length > 0 && (
@@ -539,67 +524,11 @@ export function NoteRows({
             return note && { title: note.title, actions: actions(note) };
           }}
         >
-          <div className="notes-list-groups" ref={groups} data-testid="notes-list" data-layout={comfortable ? 'comfortable' : 'compact'}
-            onKeyDown={(event) => {
-              if (event.defaultPrevented || event.nativeEvent.isComposing) return;
-              const target = event.target instanceof HTMLElement ? event.target : null;
-              const onLink = Boolean(target?.matches('.notes-list-link'));
-              const rowEl = target?.closest<HTMLElement>('[data-note-id]') ?? null;
-              const rowID = rowEl?.dataset.noteId;
-
-              // Ctrl/⌘+A selects every note in the list.
-              if (event.key.toLowerCase() === 'a' && (event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey) {
-                if (notes.length === 0) return;
-                event.preventDefault();
-                selection.selectAll(true);
-                return;
-              }
-
-              // Escape clears the active selection unless a menu or dialog is open to claim it.
-              if (event.key === 'Escape' && !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey && selection.hasSelection) {
-                if (document.querySelector('[role="menu"], [role="dialog"], [data-popup-open]')) return;
-                event.preventDefault();
-                selection.clear();
-                return;
-              }
-
-              // ↑ and ↓ move between notes, Home and End to the first and last;
-              // Shift extends selection; Enter opens the focused one, as any link does.
-              const step = { ArrowDown: 1, ArrowUp: -1, Home: -Infinity, End: Infinity }[event.key];
-              if (step !== undefined && !event.altKey && !event.ctrlKey && !event.metaKey && onLink && target) {
-                const links = [...event.currentTarget.querySelectorAll<HTMLElement>('.notes-list-link')];
-                const index = links.indexOf(target);
-                const next = links[Math.max(0, Math.min(links.length - 1, Number.isFinite(step) ? index + step : step < 0 ? 0 : links.length - 1))];
-                event.preventDefault();
-                if (next) {
-                  next.focus();
-                  const nextID = next.closest<HTMLElement>('[data-note-id]')?.dataset.noteId;
-                  if (nextID) {
-                    if (event.shiftKey) {
-                      if (!selection.anchor && rowID) selection.setSingle(rowID);
-                      selection.select(nextID, 'range');
-                    } else {
-                      selection.setSingle(nextID);
-                    }
-                  }
-                }
-                return;
-              }
-
-              // `x` toggles the focused row in selection.
-              if (event.key.toLowerCase() === 'x' && !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey && onLink && rowID) {
-                event.preventDefault();
-                selection.select(rowID, 'toggle');
-                return;
-              }
-            }}>
-            {view.kind === 'pinned' || view.kind === 'recent' ? (
-              <ul className="notes-list">{notes.map(row)}</ul>
-            ) : pinned.length > 0 ? <>
-              <NoteGroup id="notes-group-pinned" label="Pinned">{pinned.map(row)}</NoteGroup>
-              {others.length > 0 && <NoteGroup id="notes-group-others" label="Notes">{others.map(row)}</NoteGroup>}
-            </> : <ul className="notes-list">{others.map(row)}</ul>}
-          </div>
+          {phone ? (
+            <NotesVirtualListWindow key="window" {...props} phone model={model} />
+          ) : (
+            <NotesVirtualListElement key="element" {...props} phone={false} model={model} />
+          )}
         </NoteContextMenu>
       )}
       {notes.length === 0 && !list.hasNextPage && (
@@ -626,12 +555,470 @@ export function NoteRows({
   );
 }
 
-function NoteGroup({ id, label, children }: { id: string; label: string; children: ReactNode }) {
+interface NotesVirtualListProps extends NoteListProps {
+  phone: boolean;
+  model: NotesVirtualModel;
+}
+
+function NotesVirtualListElement(props: NotesVirtualListProps) {
+  const groupsRef = useRef<HTMLDivElement>(null);
+  const [focusedNoteID, setFocusedNoteID] = useState<string | null>(null);
+  const pendingFocusRef = useRef<{ id: string; target: 'link' | 'pin'; notify?: boolean } | null>(null);
+  const { model, comfortable, view, searching, scrollContainerRef } = props;
+  const showFolder = view.kind === 'all' || view.kind === 'recent' || view.kind === 'pinned';
+
+  const focusedIdx = focusedNoteID ? model.indexByNoteID.get(focusedNoteID) : undefined;
+  const pinnedIndices = useMemo(
+    () => (focusedIdx !== undefined ? [focusedIdx] : undefined),
+    [focusedIdx],
+  );
+  const rangeExtractor = useMemo(
+    () => buildStickyRangeExtractor({ stickyIndices: [], pinnedIndices, count: model.items.length }),
+    [pinnedIndices, model.items.length],
+  );
+
+  const virtualizer = useVirtualizer({
+    count: model.items.length,
+    getScrollElement: () => scrollContainerRef?.current ?? groupsRef.current?.closest<HTMLElement>('.notes-list-nav') ?? null,
+    estimateSize: (index) =>
+      estimateNoteListItemHeight(model.items[index], { comfortable, showFolder, phone: false }),
+    getItemKey: (index) => model.items[index]?.key ?? index,
+    measureElement: safeMeasureElement,
+    observeElementRect: safeObserveElementRect,
+    initialRect: DEFAULT_VIRTUAL_INITIAL_RECT,
+    overscan: 6,
+    rangeExtractor,
+    useFlushSync: false,
+  });
+
+  useActivityVirtualizerMeasure(
+    virtualizer,
+    `${comfortable ? 'c' : 'k'}:${showFolder ? 'f' : 'n'}:${searching ? 's' : 'l'}`,
+  );
+
   return (
-    <section className="notes-list-group" aria-labelledby={id}>
-      <h3 className="notes-list-group-heading" id={id}>{label}</h3>
-      <ul className="notes-list">{children}</ul>
-    </section>
+    <NotesVirtualListBody
+      {...props}
+      groupsRef={groupsRef}
+      virtualizer={virtualizer}
+      scrollMargin={0}
+      setFocusedNoteID={setFocusedNoteID}
+      pendingFocusRef={pendingFocusRef}
+    />
+  );
+}
+
+function NotesVirtualListWindow(props: NotesVirtualListProps) {
+  const groupsRef = useRef<HTMLDivElement>(null);
+  const [focusedNoteID, setFocusedNoteID] = useState<string | null>(null);
+  const pendingFocusRef = useRef<{ id: string; target: 'link' | 'pin'; notify?: boolean } | null>(null);
+  const { model, comfortable, view, searching } = props;
+  const showFolder = view.kind === 'all' || view.kind === 'recent' || view.kind === 'pinned';
+
+  const scrollMargin = useWindowScrollMargin(groupsRef, true);
+  const focusedIdx = focusedNoteID ? model.indexByNoteID.get(focusedNoteID) : undefined;
+  const pinnedIndices = useMemo(
+    () => (focusedIdx !== undefined ? [focusedIdx] : undefined),
+    [focusedIdx],
+  );
+  const rangeExtractor = useMemo(
+    () => buildStickyRangeExtractor({ stickyIndices: [], pinnedIndices, count: model.items.length }),
+    [pinnedIndices, model.items.length],
+  );
+
+  const virtualizer = useWindowVirtualizer({
+    count: model.items.length,
+    estimateSize: (index) =>
+      estimateNoteListItemHeight(model.items[index], { comfortable, showFolder, phone: true }),
+    getItemKey: (index) => model.items[index]?.key ?? index,
+    measureElement: safeMeasureElement,
+    overscan: 6,
+    scrollMargin,
+    rangeExtractor,
+    useFlushSync: false,
+  });
+
+  useActivityVirtualizerMeasure(
+    virtualizer,
+    `phone:${comfortable ? 'c' : 'k'}:${showFolder ? 'f' : 'n'}:${searching ? 's' : 'l'}`,
+  );
+
+  return (
+    <NotesVirtualListBody
+      {...props}
+      groupsRef={groupsRef}
+      virtualizer={virtualizer}
+      scrollMargin={scrollMargin}
+      setFocusedNoteID={setFocusedNoteID}
+      pendingFocusRef={pendingFocusRef}
+    />
+  );
+}
+
+function NotesVirtualListBody<TScrollElement extends Element | Window>({
+  notes,
+  pinned,
+  others,
+  selection,
+  view,
+  comfortable,
+  activeNoteID,
+  handleRef,
+  canDrag,
+  linkIn,
+  pin,
+  pinPending,
+  startDrag,
+  endDrag,
+  actions,
+  focusID,
+  onFocused,
+  model,
+  groupsRef,
+  virtualizer,
+  scrollMargin,
+  setFocusedNoteID,
+  pendingFocusRef,
+}: NotesVirtualListProps & {
+  groupsRef: RefObject<HTMLDivElement | null>;
+  virtualizer: Virtualizer<TScrollElement, Element>;
+  scrollMargin: number;
+  setFocusedNoteID: (id: string | null) => void;
+  pendingFocusRef: RefObject<{ id: string; target: 'link' | 'pin'; notify?: boolean } | null>;
+}) {
+  // A row that moves into or out of Pinned is a new element, so focus is put
+  // back on its pin button once the list shows it in its new group.
+  const moving = useRef<{ id: string; pinned: boolean } | null>(null);
+
+  const scrollToNote = useMemo(
+    () => (
+      id: string,
+      options?: {
+        focus?: boolean;
+        focusTarget?: 'link' | 'pin';
+        align?: 'auto' | 'center' | 'start' | 'end';
+        notify?: boolean;
+      },
+    ) => {
+      const idx = model.indexByNoteID.get(id);
+      if (idx === undefined) return;
+      virtualizer.scrollToIndex(idx, { align: options?.align ?? 'auto' });
+      if (options?.focus) {
+        const target = options.focusTarget ?? 'link';
+        const selector = target === 'pin' ? '.notes-pin' : '.notes-list-link';
+        setFocusedNoteID(id);
+        const existing = groupsRef.current?.querySelector<HTMLElement>(
+          `[data-note-id="${CSS.escape(id)}"] ${selector}`,
+        );
+        if (existing) {
+          pendingFocusRef.current = null;
+          if (existing !== document.activeElement) existing.focus({ preventScroll: true });
+          if (options.notify) onFocused();
+        } else {
+          pendingFocusRef.current = { id, target, notify: options.notify };
+        }
+      }
+    },
+    [groupsRef, model.indexByNoteID, onFocused, pendingFocusRef, setFocusedNoteID, virtualizer],
+  );
+
+  useImperativeHandle(
+    handleRef,
+    () => ({
+      scrollToNote: (id, options) => scrollToNote(id, options),
+    }),
+    [scrollToNote],
+  );
+
+  useLayoutEffect(() => {
+    const target = moving.current;
+    if (target) {
+      const note = notes.find((item) => item.id === target.id);
+      if (!note || note.pinned === target.pinned) {
+        moving.current = null;
+        if (note) {
+          scrollToNote(note.id, { focus: true, focusTarget: 'pin', align: 'auto' });
+        }
+      }
+    }
+    if (focusID && model.indexByNoteID.has(focusID)) {
+      scrollToNote(focusID, { focus: true, focusTarget: 'link', align: 'auto', notify: true });
+    }
+    const pending = pendingFocusRef.current;
+    if (!pending) return;
+    const selector = pending.target === 'pin' ? '.notes-pin' : '.notes-list-link';
+    const el = groupsRef.current?.querySelector<HTMLElement>(
+      `[data-note-id="${CSS.escape(pending.id)}"] ${selector}`,
+    );
+    if (!el) return;
+    pendingFocusRef.current = null;
+    if (el !== document.activeElement) el.focus({ preventScroll: true });
+    if (pending.notify) onFocused();
+  });
+
+  const virtualItems = virtualizer.getVirtualItems();
+  const totalSize = virtualizer.getTotalSize();
+  const showFolder = view.kind === 'all' || view.kind === 'recent' || view.kind === 'pinned';
+
+  const renderNoteRow = (
+    vItem: (typeof virtualItems)[number],
+    item: Extract<NotesVirtualItem, { kind: 'note' }>,
+    originOffset = 0,
+  ) => {
+    const { note, rowIndex, isFirstInGroup, prevNoteID } = item;
+    const itemProps = selection.getItemProps(note);
+    const isRowHighlighted = itemProps['data-selected'] === 'true' || activeNoteID === note.id;
+    const isPrevHighlighted = Boolean(
+      prevNoteID && (selection.isSelected(prevNoteID) || activeNoteID === prevNoteID),
+    );
+    const showDivider = !isFirstInGroup && !isRowHighlighted && !isPrevHighlighted;
+    const offsetY = vItem.start - scrollMargin - originOffset;
+
+    return (
+      <li
+        key={note.id}
+        ref={virtualizer.measureElement}
+        data-index={vItem.index}
+        aria-posinset={rowIndex + 1}
+        aria-setsize={notes.length}
+        className="notes-list-row"
+        data-pinned={note.pinned || undefined}
+        data-note-id={note.id}
+        data-divider={showDivider ? 'true' : undefined}
+        style={{
+          position: 'absolute',
+          top: 0,
+          left: 0,
+          width: '100%',
+          transform: `translateY(${offsetY}px)`,
+        }}
+        {...itemProps}
+        onFocus={() => setFocusedNoteID(note.id)}
+        onBlur={(event) => {
+          if (!groupsRef.current?.contains(event.relatedTarget as Node | null)) {
+            setFocusedNoteID(null);
+          }
+        }}
+      >
+        <Link
+          to="/notes/$noteId"
+          params={{ noteId: note.id }}
+          search={{ in: linkIn }}
+          className="notes-list-link"
+          aria-labelledby={`note-row-${note.id}`}
+          aria-describedby={`note-row-${note.id}-meta`}
+          activeProps={{ 'aria-current': 'page' }}
+          draggable={canDrag}
+          onClick={() => selection.setSingle(note.id)}
+          onDragStart={(event) => startDrag(event, note)}
+          onDragEnd={endDrag}
+        >
+          <span className="notes-list-title" id={`note-row-${note.id}`}><bdi>{note.title}</bdi></span>
+          <span className="notes-list-meta" id={`note-row-${note.id}-meta`}>
+            <RelativeTime value={note.modified_at} className="notes-list-time" />
+            <Suspense fallback={null}>
+              <NotePreviewText markdown={note.preview_markdown ?? ''} title={note.title} />
+            </Suspense>
+          </span>
+          {showFolder && (
+            <span className="notes-list-folder">
+              <Folder size={12} strokeWidth={1.75} aria-hidden="true" /><bdi>{folderName(note.path)}</bdi>
+            </span>
+          )}
+        </Link>
+        <NoteMenuButton title={note.title} actions={actions(note)} className="notes-row-menu" row=".notes-list-row" />
+        <Tip label={note.pinned ? 'Unpin' : 'Pin'}>
+          <button
+            type="button"
+            className="icon-button notes-pin"
+            aria-label={note.pinned ? `Unpin ${note.title}` : `Pin ${note.title}`}
+            aria-pressed={note.pinned}
+            aria-disabled={pinPending}
+            onClick={(event) => {
+              if (pinPending) return;
+              if (event.currentTarget === document.activeElement) moving.current = { id: note.id, pinned: !note.pinned };
+              pin(note);
+            }}
+          >
+            <Pin size={16} strokeWidth={1.5} aria-hidden="true" fill={note.pinned ? 'currentColor' : 'none'} />
+          </button>
+        </Tip>
+      </li>
+    );
+  };
+
+  let pinnedHeaderVItem: (typeof virtualItems)[number] | undefined;
+  let othersHeaderVItem: (typeof virtualItems)[number] | undefined;
+  const pinnedRowVItems: Array<{ vItem: (typeof virtualItems)[number]; item: Extract<NotesVirtualItem, { kind: 'note' }> }> = [];
+  const othersRowVItems: Array<{ vItem: (typeof virtualItems)[number]; item: Extract<NotesVirtualItem, { kind: 'note' }> }> = [];
+  const flatRowVItems: Array<{ vItem: (typeof virtualItems)[number]; item: Extract<NotesVirtualItem, { kind: 'note' }> }> = [];
+
+  for (const vItem of virtualItems) {
+    const item = model.items[vItem.index];
+    if (!item) continue;
+    if (item.kind === 'header') {
+      if (item.group === 'pinned') pinnedHeaderVItem = vItem;
+      else othersHeaderVItem = vItem;
+    } else if (item.group === 'pinned') {
+      pinnedRowVItems.push({ vItem, item });
+    } else if (item.group === 'others') {
+      othersRowVItems.push({ vItem, item });
+    } else {
+      flatRowVItems.push({ vItem, item });
+    }
+  }
+
+  // Compute exact section bounds from virtualizer measurements so each ARIA
+  // <section> region (`Pinned` / `Notes`) has real non-zero layout geometry.
+  const othersHeaderIndex = model.grouped && others.length > 0 ? 1 + pinned.length : -1;
+  const othersHeaderCache = othersHeaderIndex >= 0 ? virtualizer.measurementsCache[othersHeaderIndex] : undefined;
+  const pinnedSectionTop = 0;
+  const othersSectionTop =
+    othersHeaderCache !== undefined
+      ? Math.max(0, othersHeaderCache.start - scrollMargin)
+      : totalSize;
+  const pinnedSectionHeight =
+    othersHeaderIndex >= 0 ? Math.max(1, othersSectionTop - pinnedSectionTop) : Math.max(1, totalSize);
+  const othersSectionHeight =
+    othersHeaderIndex >= 0 ? Math.max(1, totalSize - othersSectionTop) : 0;
+
+  return (
+    <div
+      className="notes-list-groups"
+      ref={groupsRef}
+      data-testid="notes-list"
+      data-layout={comfortable ? 'comfortable' : 'compact'}
+      data-virtualized="true"
+      aria-rowcount={notes.length}
+      style={{ height: `${totalSize}px`, position: 'relative' }}
+      onKeyDown={(event) => {
+        if (event.defaultPrevented || event.nativeEvent.isComposing) return;
+        const target = event.target instanceof HTMLElement ? event.target : null;
+        const onLink = Boolean(target?.matches('.notes-list-link'));
+        const rowEl = target?.closest<HTMLElement>('[data-note-id]') ?? null;
+        const rowID = rowEl?.dataset.noteId;
+
+        // Ctrl/⌘+A selects every note in the list.
+        if (event.key.toLowerCase() === 'a' && (event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey) {
+          if (notes.length === 0) return;
+          event.preventDefault();
+          selection.selectAll(true);
+          return;
+        }
+
+        // Escape clears the active selection unless a menu or dialog is open to claim it.
+        if (event.key === 'Escape' && !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey && selection.hasSelection) {
+          if (document.querySelector('[role="menu"], [role="dialog"], [data-popup-open]')) return;
+          event.preventDefault();
+          selection.clear();
+          return;
+        }
+
+        // ↑ and ↓ move between notes, Home and End to the first and last;
+        // Shift extends selection; Enter opens the focused one, as any link does.
+        const step = { ArrowDown: 1, ArrowUp: -1, Home: -Infinity, End: Infinity }[event.key];
+        if (step !== undefined && !event.altKey && !event.ctrlKey && !event.metaKey && onLink) {
+          const nextID = resolveNextNoteID(notes, rowID, step);
+          event.preventDefault();
+          if (nextID) {
+            scrollToNote(nextID, { focus: true, focusTarget: 'link', align: 'auto' });
+            if (event.shiftKey) {
+              if (!selection.anchor && rowID) selection.setSingle(rowID);
+              selection.select(nextID, 'range');
+            } else {
+              selection.setSingle(nextID);
+            }
+          }
+          return;
+        }
+
+        // `x` toggles the focused row in selection.
+        if (event.key.toLowerCase() === 'x' && !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey && onLink && rowID) {
+          event.preventDefault();
+          selection.select(rowID, 'toggle');
+          return;
+        }
+      }}
+    >
+      {model.grouped ? (
+        <>
+          <section
+            className="notes-list-group"
+            aria-labelledby="notes-group-pinned"
+            style={{
+              position: 'absolute',
+              top: `${pinnedSectionTop}px`,
+              left: 0,
+              width: '100%',
+              height: `${pinnedSectionHeight}px`,
+            }}
+          >
+            {pinnedHeaderVItem ? (
+              <h3
+                ref={virtualizer.measureElement}
+                data-index={pinnedHeaderVItem.index}
+                className="notes-list-group-heading"
+                id="notes-group-pinned"
+                style={{
+                  position: 'absolute',
+                  top: 0,
+                  left: 0,
+                  width: '100%',
+                  transform: `translateY(${pinnedHeaderVItem.start - scrollMargin - pinnedSectionTop}px)`,
+                }}
+              >
+                Pinned
+              </h3>
+            ) : (
+              <h3 className="sr-only" id="notes-group-pinned">Pinned</h3>
+            )}
+            <ul className="notes-list" role="list" aria-rowcount={pinned.length}>
+              {pinnedRowVItems.map(({ vItem, item }) => renderNoteRow(vItem, item, pinnedSectionTop))}
+            </ul>
+          </section>
+          {others.length > 0 && (
+            <section
+              className="notes-list-group"
+              aria-labelledby="notes-group-others"
+              style={{
+                position: 'absolute',
+                top: `${othersSectionTop}px`,
+                left: 0,
+                width: '100%',
+                height: `${othersSectionHeight}px`,
+              }}
+            >
+              {othersHeaderVItem ? (
+                <h3
+                  ref={virtualizer.measureElement}
+                  data-index={othersHeaderVItem.index}
+                  className="notes-list-group-heading"
+                  id="notes-group-others"
+                  style={{
+                    position: 'absolute',
+                    top: 0,
+                    left: 0,
+                    width: '100%',
+                    transform: `translateY(${othersHeaderVItem.start - scrollMargin - othersSectionTop}px)`,
+                  }}
+                >
+                  Notes
+                </h3>
+              ) : (
+                <h3 className="sr-only" id="notes-group-others">Notes</h3>
+              )}
+              <ul className="notes-list" role="list" aria-rowcount={others.length}>
+                {othersRowVItems.map(({ vItem, item }) => renderNoteRow(vItem, item, othersSectionTop))}
+              </ul>
+            </section>
+          )}
+        </>
+      ) : (
+        <ul className="notes-list" role="list" aria-rowcount={notes.length}>
+          {flatRowVItems.map(({ vItem, item }) => renderNoteRow(vItem, item, 0))}
+        </ul>
+      )}
+    </div>
   );
 }
 

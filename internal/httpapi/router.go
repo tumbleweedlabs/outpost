@@ -92,6 +92,9 @@ type Dependencies struct {
 	// DriveProtocol supplies the active Outpost Drive protocol revision policy
 	// (current, minimum accepted, warn-below). Nil uses version.DefaultDriveProtocolPolicy.
 	DriveProtocol func() version.DriveProtocolPolicy
+	// ServerVersion overrides version.ServerVersion for weak ETag derivation
+	// in parallel tests. Nil uses version.ServerVersion.
+	ServerVersion func() string
 }
 
 // Router wraps the root chi HTTP handler, the Huma OpenAPI 3.1 API instance,
@@ -193,6 +196,7 @@ func NewRouter(deps Dependencies) (*Router, error) {
 	root.Use(HSTSMiddleware(deps.Config))
 	root.Use(recoverMiddleware(deps.Logger))
 	root.Use(dav.Middleware(deps.DAV))
+	root.Use(gzipMiddleware())
 
 	// Unauthenticated health probes with minimal JSON and zero internal details.
 	root.Get("/healthz", func(w http.ResponseWriter, r *http.Request) {
@@ -260,6 +264,27 @@ func NewRouter(deps Dependencies) (*Router, error) {
 
 	authedAPI := huma.NewGroup(api)
 	authedAPI.UseMiddleware(humaAuthMiddleware(api, deps.Authenticator, deps.Config))
+	authedAPI.UseMiddleware(humaWorkspaceConditionalGETMiddleware(conditionalGETOptions{
+		SyncFn: func() latestSeqReader {
+			if deps.Sync == nil {
+				return nil
+			}
+			if svc := deps.Sync(); svc != nil {
+				return svc
+			}
+			return nil
+		},
+		DriveFn: func() driveConditionalHook {
+			if deps.Drive == nil {
+				return nil
+			}
+			if svc := deps.Drive(); svc != nil {
+				return svc
+			}
+			return nil
+		},
+		ServerVersionFn: deps.ServerVersion,
+	}))
 
 	stepUpAPI := huma.NewGroup(authedAPI)
 	stepUpAPI.UseMiddleware(humaStepUpMiddleware(api, deps.Clock))

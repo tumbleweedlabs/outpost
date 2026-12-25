@@ -356,6 +356,7 @@ describe('static runtime import boundaries', () => {
     const allowedTopFolders = new Set([
       'lib',
       'api',
+      'cache',
       'shortcuts',
       'routing',
       'shell',
@@ -460,7 +461,48 @@ describe('static runtime import boundaries', () => {
       }
     }
 
-    expect(violations, 'components/ui modules may only import shared UI/selection, lib/, api/, shortcuts/, routing/, shell/, and styles.css').toEqual([]);
+    expect(violations, 'components/ui modules may only import shared UI/selection, lib/, api/, cache/, shortcuts/, routing/, shell/, and styles.css').toEqual([]);
+  });
+
+  it('keeps web/src/cache free of App folders, CSS, and heavy vendor bundles', () => {
+    const forbiddenForCache = /^(?:admin|calendar|contacts|drive|mail|notes|settings|shares|shell|tasks|workbench)\//;
+    for (const entry of [
+      'cache/active-store.ts',
+      'cache/types.ts',
+      'cache/budget.ts',
+      'cache/idb-store.ts',
+      'cache/registry.ts',
+      'cache/etag-middleware.ts',
+      'cache/query-persistence.ts',
+      'cache/runtime.ts',
+      'cache/terminal-wipe.ts',
+      'cache/use-cache-hydration.ts',
+      'cache/calendar-range.ts',
+      'cache/warmup-types.ts',
+      'cache/warmup.ts',
+      'cache/prefetch-mail.ts',
+      'cache/prefetch-calendar.ts',
+      'cache/prefetch-contacts.ts',
+      'cache/prefetch-tasks.ts',
+      'cache/prefetch-drive.ts',
+      'cache/prefetch-notes.ts',
+    ]) {
+      const { local, external } = collectGraph(entry);
+      expect(
+        local.filter((f) => forbiddenForCache.test(f) || f.endsWith('.css')),
+        `${entry} imports App or CSS modules`,
+      ).toEqual([]);
+      expect(
+        external.filter(
+          (pkg) =>
+            pkg.startsWith('@codemirror/')
+            || pkg.startsWith('@tiptap/')
+            || pkg.startsWith('@atlaskit/')
+            || pkg === 'pdfjs-dist',
+        ),
+        `${entry} imports heavy vendor packages`,
+      ).toEqual([]);
+    }
   });
 
   it('keeps shared tag helpers free of App imports and Tasks route parser zero-import', () => {

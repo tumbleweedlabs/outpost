@@ -95,13 +95,13 @@ WHERE user_id = ? AND code_hash = ? AND used_at IS NULL;
 
 -- name: InsertMFAChallenge :exec
 INSERT INTO mfa_challenges (
-    id, user_id, token_hash, next_url, client_ip, user_agent, created_at, expires_at
+    id, user_id, token_hash, next_url, client_ip, user_agent, shared_device, created_at, expires_at
 ) VALUES (
-    ?, ?, ?, ?, ?, ?, ?, ?
+    ?, ?, ?, ?, ?, ?, ?, ?, ?
 );
 
 -- name: GetMFAChallengeByTokenHash :one
-SELECT id, user_id, token_hash, next_url, client_ip, user_agent, created_at, expires_at, consumed_at
+SELECT id, user_id, token_hash, next_url, client_ip, user_agent, created_at, expires_at, consumed_at, shared_device
 FROM mfa_challenges
 WHERE token_hash = ?;
 
@@ -117,27 +117,119 @@ WHERE expires_at <= ? OR consumed_at IS NOT NULL;
 -- name: InsertSession :one
 INSERT INTO sessions (
     id, user_id, workspace_id, token_hash, user_agent, client_ip,
-    created_at, last_seen_at, idle_expires_at, absolute_expires_at, step_up_at
+    created_at, last_seen_at, idle_expires_at, absolute_expires_at, step_up_at,
+    shared_device
 ) VALUES (
     ?, ?, ?, ?, ?, ?,
-    ?, ?, ?, ?, ?
+    ?, ?, ?, ?, ?,
+    ?
 )
 RETURNING id, user_id, workspace_id, token_hash, user_agent, client_ip,
-    created_at, last_seen_at, idle_expires_at, absolute_expires_at, step_up_at, revoked_at;
+    created_at, last_seen_at, idle_expires_at, absolute_expires_at, step_up_at, revoked_at,
+    shared_device, closing_deadline_at, closing_tab_id;
 
 -- name: GetActiveSessionWithUserByTokenHash :one
 SELECT s.id, s.user_id, s.workspace_id, s.user_agent, s.client_ip,
     s.created_at, s.last_seen_at, s.idle_expires_at, s.absolute_expires_at,
-    s.step_up_at, s.revoked_at,
+    s.step_up_at, s.revoked_at, s.shared_device, s.closing_deadline_at, s.closing_tab_id,
     u.is_admin, u.status AS user_status
 FROM sessions s
 JOIN users u ON u.id = s.user_id
 WHERE s.token_hash = ? AND s.revoked_at IS NULL;
 
--- name: TouchSession :exec
+-- name: TouchSession :execrows
 UPDATE sessions
-SET last_seen_at = ?, idle_expires_at = ?
-WHERE id = ? AND revoked_at IS NULL;
+SET last_seen_at = ?, idle_expires_at = ?, closing_deadline_at = NULL, closing_tab_id = ''
+WHERE id = ? AND revoked_at IS NULL
+  AND (closing_deadline_at IS NULL OR closing_deadline_at > CAST(sqlc.arg(now) AS TEXT));
+
+-- name: CancelSessionClosing :execrows
+UPDATE sessions
+SET closing_deadline_at = NULL, closing_tab_id = ''
+WHERE id = ? AND revoked_at IS NULL
+  AND closing_deadline_at IS NOT NULL
+  AND closing_deadline_at > CAST(sqlc.arg(now) AS TEXT);
+
+-- name: HasPendingExternalAuthFlow :one
+SELECT CASE WHEN EXISTS (
+    SELECT 1 FROM oidc_flows f
+    WHERE f.session_id = sqlc.arg(session_id)
+      AND f.expires_at > sqlc.arg(now)
+) OR EXISTS (
+    SELECT 1 FROM sync_oauth_grants g
+    WHERE g.workspace_id = sqlc.arg(workspace_id)
+      AND g.token_cipher = ''
+      AND g.state_hash NOT LIKE 'used:%'
+      AND g.expires_at > sqlc.arg(now)
+) THEN 1 ELSE 0 END;
+
+-- name: CancelSessionClosingForce :execrows
+UPDATE sessions
+SET closing_deadline_at = NULL, closing_tab_id = ''
+WHERE id = ? AND revoked_at IS NULL
+  AND closing_deadline_at IS NOT NULL;
+
+-- name: ScheduleSessionClosing :execrows
+UPDATE sessions
+SET closing_deadline_at = sqlc.arg(closing_deadline_at),
+    closing_tab_id = sqlc.arg(closing_tab_id)
+WHERE id = sqlc.arg(id)
+  AND user_id = sqlc.arg(user_id)
+  AND shared_device = 1
+  AND revoked_at IS NULL
+  AND idle_expires_at > CAST(sqlc.arg(now) AS TEXT)
+  AND absolute_expires_at > CAST(sqlc.arg(now) AS TEXT)
+  AND (closing_deadline_at IS NULL OR closing_deadline_at > CAST(sqlc.arg(now) AS TEXT));
+
+-- name: RevokeExpiredClosingSession :execrows
+UPDATE sessions
+SET revoked_at = CAST(sqlc.arg(now) AS TEXT), closing_deadline_at = NULL, closing_tab_id = ''
+WHERE id = sqlc.arg(id)
+  AND revoked_at IS NULL
+  AND closing_deadline_at IS NOT NULL
+  AND closing_deadline_at <= CAST(sqlc.arg(now) AS TEXT);
+
+-- name: RevokeExpiredSession :execrows
+UPDATE sessions
+SET revoked_at = CAST(sqlc.arg(now) AS TEXT), closing_deadline_at = NULL, closing_tab_id = ''
+WHERE id = sqlc.arg(id)
+  AND revoked_at IS NULL
+  AND (
+      idle_expires_at <= CAST(sqlc.arg(now) AS TEXT)
+      OR absolute_expires_at <= CAST(sqlc.arg(now) AS TEXT)
+      OR (closing_deadline_at IS NOT NULL AND closing_deadline_at <= CAST(sqlc.arg(now) AS TEXT))
+      OR (shared_device = 1 AND last_seen_at <= CAST(sqlc.arg(shared_device_cutoff) AS TEXT))
+  );
+
+-- name: ListExpiredClosingSessions :many
+SELECT id, user_id, workspace_id, shared_device, last_seen_at, idle_expires_at, absolute_expires_at, closing_deadline_at
+FROM sessions
+WHERE revoked_at IS NULL
+  AND closing_deadline_at IS NOT NULL
+  AND closing_deadline_at <= CAST(sqlc.arg(now) AS TEXT);
+
+-- name: ListExpiredSharedDeviceSessions :many
+SELECT id, user_id, workspace_id, shared_device, last_seen_at, idle_expires_at, absolute_expires_at, closing_deadline_at
+FROM sessions
+WHERE revoked_at IS NULL
+  AND shared_device = 1
+  AND (
+      idle_expires_at <= CAST(sqlc.arg(now) AS TEXT)
+      OR absolute_expires_at <= CAST(sqlc.arg(now) AS TEXT)
+      OR (closing_deadline_at IS NOT NULL AND closing_deadline_at <= CAST(sqlc.arg(now) AS TEXT))
+      OR last_seen_at <= CAST(sqlc.arg(shared_device_cutoff) AS TEXT)
+  );
+
+-- name: ListExpiredUnrevokedSessions :many
+SELECT id, user_id, workspace_id, shared_device, last_seen_at, idle_expires_at, absolute_expires_at, closing_deadline_at
+FROM sessions
+WHERE revoked_at IS NULL
+  AND (
+      idle_expires_at <= CAST(sqlc.arg(now) AS TEXT)
+      OR absolute_expires_at <= CAST(sqlc.arg(now) AS TEXT)
+      OR (closing_deadline_at IS NOT NULL AND closing_deadline_at <= CAST(sqlc.arg(now) AS TEXT))
+      OR (shared_device = 1 AND last_seen_at <= CAST(sqlc.arg(shared_device_cutoff) AS TEXT))
+  );
 
 -- name: UpdateSessionStepUp :exec
 UPDATE sessions
@@ -161,29 +253,35 @@ WHERE user_id = ? AND id != ? AND revoked_at IS NULL;
 
 -- name: ListActiveSessionsFirstPage :many
 SELECT id, user_id, workspace_id, token_hash, user_agent, client_ip,
-    created_at, last_seen_at, idle_expires_at, absolute_expires_at, step_up_at, revoked_at
+    created_at, last_seen_at, idle_expires_at, absolute_expires_at, step_up_at, revoked_at,
+    shared_device, closing_deadline_at, closing_tab_id
 FROM sessions
-WHERE user_id = ?
+WHERE user_id = sqlc.arg(user_id)
   AND revoked_at IS NULL
-  AND idle_expires_at > ?
-  AND absolute_expires_at > ?
+  AND idle_expires_at > sqlc.arg(now)
+  AND absolute_expires_at > sqlc.arg(now)
+  AND (closing_deadline_at IS NULL OR closing_deadline_at > sqlc.arg(now))
+  AND (shared_device = 0 OR last_seen_at > sqlc.arg(shared_device_cutoff))
 ORDER BY created_at DESC, id DESC
-LIMIT ?;
+LIMIT sqlc.arg(page_limit);
 
 -- name: ListActiveSessionsAfterCursor :many
 SELECT id, user_id, workspace_id, token_hash, user_agent, client_ip,
-    created_at, last_seen_at, idle_expires_at, absolute_expires_at, step_up_at, revoked_at
+    created_at, last_seen_at, idle_expires_at, absolute_expires_at, step_up_at, revoked_at,
+    shared_device, closing_deadline_at, closing_tab_id
 FROM sessions
-WHERE user_id = ?
+WHERE user_id = sqlc.arg(user_id)
   AND revoked_at IS NULL
-  AND idle_expires_at > ?
-  AND absolute_expires_at > ?
-  AND (created_at < ? OR (created_at = ? AND id < ?))
+  AND idle_expires_at > sqlc.arg(now)
+  AND absolute_expires_at > sqlc.arg(now)
+  AND (closing_deadline_at IS NULL OR closing_deadline_at > sqlc.arg(now))
+  AND (shared_device = 0 OR last_seen_at > sqlc.arg(shared_device_cutoff))
+  AND (created_at < sqlc.arg(cursor_created_at) OR (created_at = sqlc.arg(cursor_created_at) AND id < sqlc.arg(cursor_id)))
 ORDER BY created_at DESC, id DESC
-LIMIT ?;
+LIMIT sqlc.arg(page_limit);
 
 -- name: ListActiveDevicesFirstPage :many
-SELECT id, kind, status, name, platform, app_version, client_ip, created_at, last_seen_at, idle_expires_at, absolute_expires_at
+SELECT id, kind, status, name, platform, app_version, client_ip, created_at, last_seen_at, idle_expires_at, absolute_expires_at, shared_device
 FROM (
     SELECT
         id,
@@ -196,7 +294,8 @@ FROM (
         created_at,
         CAST(COALESCE(last_seen_at, created_at) AS TEXT) AS last_seen_at,
         idle_expires_at,
-        absolute_expires_at
+        absolute_expires_at,
+        CAST(0 AS INTEGER) AS shared_device
     FROM oauth_families
     WHERE user_id = CAST(sqlc.arg(user_id) AS TEXT)
       AND purpose = 'api'
@@ -215,7 +314,8 @@ FROM (
         created_at,
         CAST(COALESCE(NULLIF(last_seen_at, ''), created_at) AS TEXT) AS last_seen_at,
         CAST(NULL AS TEXT) AS idle_expires_at,
-        CAST(NULL AS TEXT) AS absolute_expires_at
+        CAST(NULL AS TEXT) AS absolute_expires_at,
+        CAST(0 AS INTEGER) AS shared_device
     FROM oauth_drive_revocations
     WHERE user_id = CAST(sqlc.arg(user_id) AS TEXT)
       AND action = 'lock'
@@ -233,18 +333,21 @@ FROM (
         created_at,
         last_seen_at,
         NULLIF(idle_expires_at, '') AS idle_expires_at,
-        NULLIF(absolute_expires_at, '') AS absolute_expires_at
+        NULLIF(absolute_expires_at, '') AS absolute_expires_at,
+        shared_device
     FROM sessions
     WHERE user_id = CAST(sqlc.arg(user_id) AS TEXT)
       AND revoked_at IS NULL
       AND idle_expires_at > CAST(sqlc.arg(now) AS TEXT)
       AND absolute_expires_at > CAST(sqlc.arg(now) AS TEXT)
+      AND (closing_deadline_at IS NULL OR closing_deadline_at > CAST(sqlc.arg(now) AS TEXT))
+      AND (shared_device = 0 OR last_seen_at > CAST(sqlc.arg(shared_device_cutoff) AS TEXT))
 ) AS devices
 ORDER BY created_at DESC, id DESC
 LIMIT sqlc.arg(page_limit);
 
 -- name: ListActiveDevicesAfterCursor :many
-SELECT id, kind, status, name, platform, app_version, client_ip, created_at, last_seen_at, idle_expires_at, absolute_expires_at
+SELECT id, kind, status, name, platform, app_version, client_ip, created_at, last_seen_at, idle_expires_at, absolute_expires_at, shared_device
 FROM (
     SELECT
         id,
@@ -257,7 +360,8 @@ FROM (
         created_at,
         CAST(COALESCE(last_seen_at, created_at) AS TEXT) AS last_seen_at,
         idle_expires_at,
-        absolute_expires_at
+        absolute_expires_at,
+        CAST(0 AS INTEGER) AS shared_device
     FROM oauth_families
     WHERE user_id = CAST(sqlc.arg(user_id) AS TEXT)
       AND purpose = 'api'
@@ -278,7 +382,8 @@ FROM (
         created_at,
         CAST(COALESCE(NULLIF(last_seen_at, ''), created_at) AS TEXT) AS last_seen_at,
         CAST(NULL AS TEXT) AS idle_expires_at,
-        CAST(NULL AS TEXT) AS absolute_expires_at
+        CAST(NULL AS TEXT) AS absolute_expires_at,
+        CAST(0 AS INTEGER) AS shared_device
     FROM oauth_drive_revocations
     WHERE user_id = CAST(sqlc.arg(user_id) AS TEXT)
       AND action = 'lock'
@@ -298,12 +403,15 @@ FROM (
         created_at,
         last_seen_at,
         NULLIF(idle_expires_at, '') AS idle_expires_at,
-        NULLIF(absolute_expires_at, '') AS absolute_expires_at
+        NULLIF(absolute_expires_at, '') AS absolute_expires_at,
+        shared_device
     FROM sessions
     WHERE user_id = CAST(sqlc.arg(user_id) AS TEXT)
       AND revoked_at IS NULL
       AND idle_expires_at > CAST(sqlc.arg(now) AS TEXT)
       AND absolute_expires_at > CAST(sqlc.arg(now) AS TEXT)
+      AND (closing_deadline_at IS NULL OR closing_deadline_at > CAST(sqlc.arg(now) AS TEXT))
+      AND (shared_device = 0 OR last_seen_at > CAST(sqlc.arg(shared_device_cutoff) AS TEXT))
       AND (created_at < CAST(sqlc.arg(cursor_created_at) AS TEXT)
            OR (created_at = CAST(sqlc.arg(cursor_created_at) AS TEXT) AND id < CAST(sqlc.arg(cursor_id) AS TEXT)))
 ) AS devices
@@ -312,7 +420,9 @@ LIMIT sqlc.arg(page_limit);
 
 -- name: DeleteExpiredOrRevokedSessions :execrows
 DELETE FROM sessions
-WHERE revoked_at IS NOT NULL OR idle_expires_at <= ? OR absolute_expires_at <= ?;
+WHERE revoked_at IS NOT NULL
+   OR idle_expires_at <= sqlc.arg(now)
+   OR absolute_expires_at <= sqlc.arg(now);
 
 -- name: ListUserSecurityActivityFirstPage :many
 SELECT id, workspace_id, actor_type, actor_id, action,

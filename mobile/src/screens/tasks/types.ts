@@ -1,5 +1,11 @@
 import type { components } from '@outpost/api-client';
+import { normalizeTag } from '@outpost/tasks-quick-add';
 
+import { instantToWallClock, resolveTimeZone } from '../../calendar-primitives/timezone';
+import type {
+  CalendarDateTimePreferences,
+  CalendarTimeFormat,
+} from '../../calendar-primitives/types';
 import {
   addCivilDays,
   addCivilMonths,
@@ -7,21 +13,16 @@ import {
   diffCivilDays,
   formatWallDate,
   formatWallTime,
-  instantToWallClock,
   isValidCivilDate,
   parseClockTime,
-  resolveTimeZone,
   weekdayOfCivilDate,
-  type CalendarDateTimePreferences,
-  type CalendarTimeFormat,
-} from '@/calendar-primitives';
+} from '../../calendar-primitives/wall-clock';
 import type {
   SyntheticTask,
   SyntheticTaskColumn,
   SyntheticTaskColumnId,
   SyntheticTaskList,
 } from '@/synthetic';
-import { normalizeTag } from '@/tags';
 
 type SchemaTaskResource = components['schemas']['TaskResource'];
 type SchemaTaskWaitingOnResource = components['schemas']['TaskWaitingOnResource'];

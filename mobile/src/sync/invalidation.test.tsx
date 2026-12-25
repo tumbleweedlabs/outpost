@@ -2,7 +2,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
-import { QueryClient } from '@tanstack/react-query';
+import { QueryClient, QueryClientProvider, useQuery } from '@tanstack/react-query';
 import { act, render, screen, waitFor } from '@testing-library/react-native';
 import React from 'react';
 import { Text } from 'react-native';
@@ -27,13 +27,19 @@ import {
   createMailCacheInvalidationRegistry,
   createPushDeviceInvalidationRegistry,
   defaultQueryKeysForChange,
+  getFocusedTabPillar,
+  getTabPillarForQueryKey,
+  invalidateAllSyncQueries,
   invalidateDefaultQueriesForChange,
   invalidateQueriesForChanges,
   invalidateQueriesForOperationalEvent,
   isPushDeviceSyncChange,
   isTabFocused,
+  refetchInvalidatedQueriesForPillar,
   resetTabFocusState,
+  setPillarSurfaceVisible,
   setTabFocused,
+  subscribeTabFocusChange,
   type SyncPillarInvalidationRegistry,
 } from './invalidation';
 
@@ -600,5 +606,511 @@ describe('push_device SSE invalidation (#1328)', () => {
     expect(notified).toEqual([]);
 
     queryClient.clear();
+  });
+});
+
+describe('Split active vs. inactive tab invalidation (#1406)', () => {
+  afterEach(() => {
+    resetTabFocusState();
+  });
+
+  it('uses refetchType "active" for the focused tab and "none" plus coalesced quiet refresh for inactive mounted tabs', async () => {
+    resetTabFocusState();
+    const queryClient = new QueryClient({
+      defaultOptions: {
+        queries: {
+          retry: false,
+          staleTime: 5 * 60_000,
+          refetchOnWindowFocus: false,
+        },
+      },
+    });
+
+    const fetchCounts = {
+      mail: 0,
+      calendar: 0,
+      drive: 0,
+      tasks: 0,
+      notes: 0,
+      contacts: 0,
+    };
+
+    function MountedTabsProbe() {
+      const mailQ = useQuery({
+        queryKey: ['mail', 'list', 'unified:all_inboxes'],
+        queryFn: async () => {
+          fetchCounts.mail += 1;
+          return `mail-v${fetchCounts.mail}`;
+        },
+      });
+      const calQ = useQuery({
+        queryKey: ['calendar', 'occurrences', '2026-12-01', '2026-12-31'],
+        queryFn: async () => {
+          fetchCounts.calendar += 1;
+          return `cal-v${fetchCounts.calendar}`;
+        },
+      });
+      const driveQ = useQuery({
+        queryKey: ['drive', 'list', 'root'],
+        queryFn: async () => {
+          fetchCounts.drive += 1;
+          return `drive-v${fetchCounts.drive}`;
+        },
+      });
+      const tasksQ = useQuery({
+        queryKey: ['tasks', 'list', 'today'],
+        queryFn: async () => {
+          fetchCounts.tasks += 1;
+          return `tasks-v${fetchCounts.tasks}`;
+        },
+      });
+      const notesQ = useQuery({
+        queryKey: ['notes', 'list', 'all'],
+        queryFn: async () => {
+          fetchCounts.notes += 1;
+          return `notes-v${fetchCounts.notes}`;
+        },
+      });
+      const contactsQ = useQuery({
+        queryKey: ['contacts', 'list', 'all'],
+        queryFn: async () => {
+          fetchCounts.contacts += 1;
+          return `contacts-v${fetchCounts.contacts}`;
+        },
+      });
+
+      return (
+        <Text testID="mounted-tabs">
+          {[mailQ.data, calQ.data, driveQ.data, tasksQ.data, notesQ.data, contactsQ.data].join('|')}
+        </Text>
+      );
+    }
+
+    const view = await render(
+      <QueryClientProvider client={queryClient}>
+        <MountedTabsProbe />
+      </QueryClientProvider>,
+    );
+
+    const quietRefreshes: Record<string, string[][]> = {};
+    const inactiveRegistry = createInactiveTabInvalidationRegistry({
+      pillars: {
+        calendar: {
+          refresh: async ({ changes }) => {
+            quietRefreshes.calendar = [
+              ...(quietRefreshes.calendar ?? []),
+              changes.map((c) => c.resource_id),
+            ];
+          },
+        },
+        drive: {
+          refresh: async ({ changes }) => {
+            quietRefreshes.drive = [
+              ...(quietRefreshes.drive ?? []),
+              changes.map((c) => c.resource_id),
+            ];
+          },
+        },
+        tasks: {
+          refresh: async ({ changes }) => {
+            quietRefreshes.tasks = [
+              ...(quietRefreshes.tasks ?? []),
+              changes.map((c) => c.resource_id),
+            ];
+          },
+        },
+        notes: {
+          refresh: async ({ changes }) => {
+            quietRefreshes.notes = [
+              ...(quietRefreshes.notes ?? []),
+              changes.map((c) => c.resource_id),
+            ];
+          },
+        },
+        contacts: {
+          refresh: async ({ changes }) => {
+            quietRefreshes.contacts = [
+              ...(quietRefreshes.contacts ?? []),
+              changes.map((c) => c.resource_id),
+            ];
+          },
+        },
+      },
+    });
+    const invalidateSpy = jest.spyOn(queryClient, 'invalidateQueries');
+
+    try {
+      await waitFor(() => {
+        expect(screen.getByTestId('mounted-tabs').props.children).toBe(
+          'mail-v1|cal-v1|drive-v1|tasks-v1|notes-v1|contacts-v1',
+        );
+      });
+
+      // Focus Mail tab; all other 5 mounted tabs are inactive.
+      setTabFocused('mail', true);
+      expect(getFocusedTabPillar()).toBe('mail');
+      expect(getTabPillarForQueryKey(['calendar-birthdays', '2026-12-01'])).toBe('calendar');
+      expect(getTabPillarForQueryKey(['push', 'devices'])).toBeNull();
+
+      await act(async () => {
+        await invalidateQueriesForChanges(
+          queryClient,
+          [
+            { seq: 1, pillar: 'mail', resource_type: 'mail_message', resource_id: 'msg_1', op: 'upsert' },
+            { seq: 2, pillar: 'calendar', resource_type: 'event', resource_id: 'evt_1', op: 'upsert' },
+            { seq: 3, pillar: 'calendar', resource_type: 'event', resource_id: 'evt_2', op: 'upsert' },
+            { seq: 4, pillar: 'drive', resource_type: 'item', resource_id: 'fil_1', op: 'upsert' },
+            { seq: 5, pillar: 'tasks', resource_type: 'task', resource_id: 'tsk_1', op: 'upsert' },
+            { seq: 6, pillar: 'notes', resource_type: 'note', resource_id: 'nte_1', op: 'upsert' },
+            { seq: 7, pillar: 'contacts', resource_type: 'contact', resource_id: 'cnt_1', op: 'upsert' },
+          ],
+          inactiveRegistry.registry,
+        );
+        await inactiveRegistry.waitForIdle();
+      });
+
+      // Focused Mail tab refetched immediately with refetchType: 'active'.
+      await waitFor(() => {
+        expect(fetchCounts.mail).toBe(2);
+      });
+
+      // Inactive mounted tabs did NOT fire live observer refetches!
+      expect(fetchCounts.calendar).toBe(1);
+      expect(fetchCounts.drive).toBe(1);
+      expect(fetchCounts.tasks).toBe(1);
+      expect(fetchCounts.notes).toBe(1);
+      expect(fetchCounts.contacts).toBe(1);
+
+      // Inactive queries WERE marked invalidated (refetchType: 'none') so switching tabs reconciles them.
+      expect(
+        queryClient.getQueryState(['calendar', 'occurrences', '2026-12-01', '2026-12-31'])
+          ?.isInvalidated,
+      ).toBe(true);
+      expect(queryClient.getQueryState(['drive', 'list', 'root'])?.isInvalidated).toBe(true);
+      expect(queryClient.getQueryState(['tasks', 'list', 'today'])?.isInvalidated).toBe(true);
+      expect(queryClient.getQueryState(['notes', 'list', 'all'])?.isInvalidated).toBe(true);
+      expect(queryClient.getQueryState(['contacts', 'list', 'all'])?.isInvalidated).toBe(true);
+
+      // Verify exact refetchType arguments passed to queryClient.invalidateQueries.
+      const callsByRoot = new Map(
+        invalidateSpy.mock.calls.map((call) => [JSON.stringify(call[0]?.queryKey), call[0]]),
+      );
+      expect(callsByRoot.get(JSON.stringify(['mail']))).toEqual({
+        queryKey: ['mail'],
+        refetchType: 'active',
+      });
+      expect(callsByRoot.get(JSON.stringify(['mail', 'sender-photos']))).toEqual({
+        queryKey: ['mail', 'sender-photos'],
+        refetchType: 'active',
+      });
+      expect(callsByRoot.get(JSON.stringify(['calendar']))).toEqual({
+        queryKey: ['calendar'],
+        refetchType: 'none',
+      });
+      expect(callsByRoot.get(JSON.stringify(['calendar-birthdays']))).toEqual({
+        queryKey: ['calendar-birthdays'],
+        refetchType: 'none',
+      });
+      expect(callsByRoot.get(JSON.stringify(['drive']))).toEqual({
+        queryKey: ['drive'],
+        refetchType: 'none',
+      });
+      expect(callsByRoot.get(JSON.stringify(['tasks']))).toEqual({
+        queryKey: ['tasks'],
+        refetchType: 'none',
+      });
+      expect(callsByRoot.get(JSON.stringify(['notes']))).toEqual({
+        queryKey: ['notes'],
+        refetchType: 'none',
+      });
+      expect(callsByRoot.get(JSON.stringify(['contacts']))).toEqual({
+        queryKey: ['contacts'],
+        refetchType: 'none',
+      });
+
+      // Coalesced quiet background refreshes ran once per inactive pillar.
+      expect(quietRefreshes).toEqual({
+        calendar: [['evt_1', 'evt_2']],
+        drive: [['fil_1']],
+        tasks: [['tsk_1']],
+        notes: [['nte_1']],
+        contacts: [['cnt_1']],
+      });
+
+      // Switching to Calendar reconciles its invalidated query on focus, without refetching already-fresh tabs.
+      const focusEvents: { pillar: string; active: boolean }[] = [];
+      const unsubFocus = subscribeTabFocusChange((pillar, active) => {
+        focusEvents.push({ pillar, active });
+      });
+      setTabFocused('mail', false);
+      setTabFocused('calendar', true);
+      unsubFocus();
+      expect(focusEvents).toEqual([
+        { pillar: 'mail', active: false },
+        { pillar: 'calendar', active: true },
+      ]);
+
+      await act(async () => {
+        refetchInvalidatedQueriesForPillar(queryClient, 'calendar');
+      });
+      await waitFor(() => {
+        expect(fetchCounts.calendar).toBe(2);
+      });
+      // Re-invoking when Calendar is no longer invalidated fires zero refetches.
+      await act(async () => {
+        refetchInvalidatedQueriesForPillar(queryClient, 'calendar');
+      });
+      expect(fetchCounts.calendar).toBe(2);
+    } finally {
+      invalidateSpy.mockRestore();
+      inactiveRegistry.dispose();
+      await view.unmount();
+      queryClient.clear();
+    }
+  });
+
+  it('refreshes Mail folder badges on mail.counts_updated without refetching hidden Mail lists when Mail is inactive', async () => {
+    resetTabFocusState();
+    const queryClient = new QueryClient({
+      defaultOptions: {
+        queries: {
+          retry: false,
+          staleTime: 5 * 60_000,
+          refetchOnWindowFocus: false,
+        },
+      },
+    });
+    let listFetches = 0;
+    let folderFetches = 0;
+
+    function MailProbe() {
+      const listQ = useQuery({
+        queryKey: ['mail', 'list', 'unified:all_inboxes'],
+        queryFn: async () => {
+          listFetches += 1;
+          return listFetches;
+        },
+      });
+      const foldersQ = useQuery({
+        queryKey: ['mail', 'folders'],
+        queryFn: async () => {
+          folderFetches += 1;
+          return folderFetches;
+        },
+      });
+      return <Text testID="mail-counts-probe">{`${listQ.data}|${foldersQ.data}`}</Text>;
+    }
+
+    const view = await render(
+      <QueryClientProvider client={queryClient}>
+        <MailProbe />
+      </QueryClientProvider>,
+    );
+    try {
+      await waitFor(() => {
+        expect(screen.getByTestId('mail-counts-probe').props.children).toBe('1|1');
+      });
+
+      setTabFocused('calendar', true);
+      await act(async () => {
+        invalidateQueriesForOperationalEvent(queryClient, 'mail.counts_updated', null);
+      });
+
+      await waitFor(() => {
+        expect(folderFetches).toBe(2);
+      });
+      expect(listFetches).toBe(1);
+      expect(
+        queryClient.getQueryState(['mail', 'list', 'unified:all_inboxes'])?.isInvalidated,
+      ).toBe(true);
+    } finally {
+      await view.unmount();
+      queryClient.clear();
+    }
+  });
+
+  it('splits invalidateAllSyncQueries so a 410 rebuild only actively refetches the focused tab and non-tab queries', async () => {
+    resetTabFocusState();
+    const queryClient = new QueryClient({
+      defaultOptions: {
+        queries: {
+          retry: false,
+          staleTime: 5 * 60_000,
+          refetchOnWindowFocus: false,
+        },
+      },
+    });
+    const counts = { mail: 0, calendar: 0, prefs: 0 };
+
+    function RebuildProbe() {
+      const mailQ = useQuery({
+        queryKey: ['mail', 'list', 'unified:all_inboxes'],
+        queryFn: async () => ++counts.mail,
+      });
+      const calQ = useQuery({
+        queryKey: ['calendar', 'occurrences', '2026-12-01', '2026-12-31'],
+        queryFn: async () => ++counts.calendar,
+      });
+      const prefsQ = useQuery({
+        queryKey: ['me', 'preferences'],
+        queryFn: async () => ++counts.prefs,
+      });
+      return <Text testID="rebuild-probe">{`${mailQ.data}|${calQ.data}|${prefsQ.data}`}</Text>;
+    }
+
+    const view = await render(
+      <QueryClientProvider client={queryClient}>
+        <RebuildProbe />
+      </QueryClientProvider>,
+    );
+    try {
+      await waitFor(() => {
+        expect(screen.getByTestId('rebuild-probe').props.children).toBe('1|1|1');
+      });
+
+      setTabFocused('mail', true);
+      await act(async () => {
+        invalidateAllSyncQueries(queryClient);
+      });
+
+      await waitFor(() => {
+        expect(counts.mail).toBe(2);
+        expect(counts.prefs).toBe(2);
+      });
+      expect(counts.calendar).toBe(1);
+      expect(
+        queryClient.getQueryState(['calendar', 'occurrences', '2026-12-01', '2026-12-31'])
+          ?.isInvalidated,
+      ).toBe(true);
+    } finally {
+      await view.unmount();
+      queryClient.clear();
+    }
+  });
+
+  it('supports async shouldRunQuietRefresh gating (e.g. Low Power Mode deferral) while still reconciling delete tombstones', async () => {
+    resetTabFocusState();
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    let allowQuietRefresh = false;
+    const reconciled: string[] = [];
+    const refreshed: string[][] = [];
+
+    const registry = createInactiveTabInvalidationRegistry({
+      shouldRunQuietRefresh: async () => allowQuietRefresh,
+      pillars: {
+        calendar: {
+          reconcile: (change) => {
+            reconciled.push(change.resource_id);
+          },
+          refresh: async ({ changes }) => {
+            refreshed.push(changes.map((c) => c.resource_id));
+          },
+        },
+      },
+    });
+
+    try {
+      setTabFocused('mail', true);
+      await invalidateQueriesForChanges(
+        queryClient,
+        [{ seq: 1, pillar: 'calendar', resource_type: 'event', resource_id: 'evt_del', op: 'delete' }],
+        registry.registry,
+      );
+      await registry.waitForIdle();
+
+      expect(reconciled).toEqual(['evt_del']);
+      expect(refreshed).toEqual([]);
+
+      allowQuietRefresh = true;
+      await invalidateQueriesForChanges(
+        queryClient,
+        [{ seq: 2, pillar: 'calendar', resource_type: 'event', resource_id: 'evt_up', op: 'upsert' }],
+        registry.registry,
+      );
+      await registry.waitForIdle();
+
+      expect(reconciled).toEqual(['evt_del', 'evt_up']);
+      expect(refreshed).toEqual([['evt_up']]);
+    } finally {
+      registry.dispose();
+      queryClient.clear();
+    }
+  });
+
+  it('keeps shell Tasks badge counts fresh when Tasks is inactive and treats Tasks as active when Workbench drawer is open', async () => {
+    resetTabFocusState();
+    const queryClient = new QueryClient({
+      defaultOptions: {
+        queries: {
+          retry: false,
+          staleTime: 5 * 60_000,
+          refetchOnWindowFocus: false,
+        },
+      },
+    });
+    let listFetches = 0;
+    let countsFetches = 0;
+
+    function TasksAndBadgeProbe() {
+      const listQ = useQuery({
+        queryKey: ['tasks', 'list', 'today'],
+        queryFn: async () => ++listFetches,
+      });
+      const countsQ = useQuery({
+        queryKey: ['tasks', 'counts', 'UTC'],
+        queryFn: async () => ++countsFetches,
+      });
+      return <Text testID="tasks-workbench-probe">{`${listQ.data}|${countsQ.data}`}</Text>;
+    }
+
+    const view = await render(
+      <QueryClientProvider client={queryClient}>
+        <TasksAndBadgeProbe />
+      </QueryClientProvider>,
+    );
+    try {
+      await waitFor(() => {
+        expect(screen.getByTestId('tasks-workbench-probe').props.children).toBe('1|1');
+      });
+
+      // Mail is focused and Workbench is closed: Tasks badge refreshes, hidden Tasks list stays quiet.
+      setTabFocused('mail', true);
+      await act(async () => {
+        await invalidateQueriesForChanges(queryClient, [
+          { seq: 1, pillar: 'tasks', resource_type: 'task', resource_id: 'tsk_1', op: 'upsert' },
+        ]);
+      });
+      await waitFor(() => {
+        expect(countsFetches).toBe(2);
+      });
+      expect(listFetches).toBe(1);
+      expect(queryClient.getQueryState(['tasks', 'list', 'today'])?.isInvalidated).toBe(true);
+
+      // Opening Workbench drawer makes Tasks visible on screen -> Tasks deltas actively refresh!
+      const visibilityEvents: { pillar: string; active: boolean }[] = [];
+      const unsub = subscribeTabFocusChange((pillar, active) => {
+        visibilityEvents.push({ pillar, active });
+      });
+      setPillarSurfaceVisible('workbench', 'tasks', true);
+      unsub();
+      expect(visibilityEvents).toEqual([{ pillar: 'tasks', active: true }]);
+
+      await act(async () => {
+        await invalidateQueriesForChanges(queryClient, [
+          { seq: 2, pillar: 'tasks', resource_type: 'task', resource_id: 'tsk_2', op: 'upsert' },
+        ]);
+      });
+      await waitFor(() => {
+        expect(listFetches).toBe(2);
+        expect(countsFetches).toBe(3);
+      });
+
+      setPillarSurfaceVisible('workbench', 'tasks', false);
+    } finally {
+      await view.unmount();
+      queryClient.clear();
+    }
   });
 });

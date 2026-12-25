@@ -6,6 +6,7 @@ import (
 	"errors"
 
 	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
+	"github.com/tumbleweedlabs/outpost/internal/id"
 	"github.com/tumbleweedlabs/outpost/internal/notemeta"
 	wsync "github.com/tumbleweedlabs/outpost/internal/sync"
 )
@@ -47,13 +48,28 @@ func (s *Service) GetNotesBatch(ctx context.Context, workspaceID string, itemIDs
 		return batch, ErrInvalidSelection
 	}
 
+	validIDs := make([]string, 0, len(ids))
+	for _, itemID := range ids {
+		if _, err := id.Parse(id.PrefixItem, itemID); err == nil {
+			validIDs = append(validIDs, itemID)
+		}
+	}
+	var rawIDs string
+	if len(validIDs) > 0 {
+		raw, err := json.Marshal(validIDs)
+		if err != nil {
+			return batch, err
+		}
+		rawIDs = string(raw)
+	}
+
 	s.TouchWorkspace(workspaceID)
-	unlock := s.lockWorkspace(workspaceID)
+	unlock := s.rLockWorkspace(workspaceID)
 	if err := s.workspaceStatus(workspaceID); err != nil {
 		unlock()
 		return batch, err
 	}
-	rows := make(map[string]sqlcgen.DriveItem, len(ids))
+	rows := make(map[string]sqlcgen.DriveItem, len(validIDs))
 	pinned := make(map[string]bool)
 	var folders []sqlcgen.DriveItem
 	err := s.store.ReadTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
@@ -61,20 +77,24 @@ func (s *Service) GetNotesBatch(ctx context.Context, workspaceID string, itemIDs
 		if folders, err = q.ListRegisteredNoteFolders(ctx, workspaceID); err != nil {
 			return err
 		}
-		for _, itemID := range ids {
-			row, err := findVisibleItem(ctx, q, workspaceID, itemID)
-			if errors.Is(err, ErrNotFound) {
-				continue
-			}
+		if len(validIDs) > 0 {
+			fetched, err := q.ListVisibleDriveItemsByIDs(ctx, sqlcgen.ListVisibleDriveItemsByIDsParams{
+				WorkspaceID: workspaceID,
+				IdsJson:     rawIDs,
+			})
 			if err != nil {
 				return err
 			}
-			if row.Kind == "file" && IsMarkdownName(row.Name) && !isTrashPath(row.RelPath) {
-				rows[itemID] = row
+			for _, row := range fetched {
+				if row.Kind == "file" && IsMarkdownName(row.Name) && !isTrashPath(row.RelPath) {
+					rows[row.ID] = row
+				}
 			}
-		}
-		if pinned, err = notePinsTx(ctx, q, workspaceID, ids); err != nil {
-			return err
+			if len(rows) > 0 {
+				if pinned, err = notePinsByJSONTx(ctx, q, workspaceID, rawIDs); err != nil {
+					return err
+				}
+			}
 		}
 		batch.LatestSeq, err = wsync.LatestSeqTx(ctx, q, workspaceID)
 		return err
@@ -161,14 +181,10 @@ func noteBatchItem(doc NoteDocument, pinned bool) NoteBatchItem {
 	return NoteBatchItem{NoteDocument: doc, Pinned: pinned, Title: title, Tags: tags, Headings: headings}
 }
 
-func notePinsTx(ctx context.Context, q *sqlcgen.Queries, workspaceID string, ids []string) (map[string]bool, error) {
-	raw, err := json.Marshal(ids)
-	if err != nil {
-		return nil, err
-	}
+func notePinsByJSONTx(ctx context.Context, q *sqlcgen.Queries, workspaceID, rawIDs string) (map[string]bool, error) {
 	rows, err := q.DB().QueryContext(ctx, `
 		SELECT item_id FROM note_pins
-		WHERE workspace_id = ? AND item_id IN (SELECT value FROM json_each(?))`, workspaceID, string(raw))
+		WHERE workspace_id = ? AND item_id IN (SELECT value FROM json_each(?))`, workspaceID, rawIDs)
 	if err != nil {
 		return nil, err
 	}

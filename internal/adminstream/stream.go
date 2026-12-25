@@ -48,6 +48,9 @@ const (
 	// EventMobilePushUpdated carries a privacy-safe Admin mobile push status
 	// snapshot when enrollment, operator notices, or revocation state changes.
 	EventMobilePushUpdated = "mobile_push.updated"
+	// EventStorageUsageChanged carries a privacy-safe coalesced Admin storage
+	// usage snapshot when Workspace usage or storage thresholds/policy change.
+	EventStorageUsageChanged = "storage.usage_changed"
 	// EventAuthExpired is sent before closing a stream whose credential expired.
 	EventAuthExpired = "auth.expired"
 
@@ -59,6 +62,19 @@ const (
 // whose session or OAuth access token has expired.
 type AdminAuthExpiredEvent struct {
 	Reason string `json:"reason" doc:"Reason the Admin stream closed due to credential expiration."`
+}
+
+// AdminStorageUsageChangedEvent is emitted on EventStorageUsageChanged
+// ("storage.usage_changed") over the dedicated Admin-only SSE stream. All
+// fields are strictly privacy-safe (aggregate Instance totals, threshold
+// warning counts, and opaque affected User IDs — never Workspace titles, file
+// names, paths, or custom folder names).
+type AdminStorageUsageChangedEvent struct {
+	TotalBytes         int64    `json:"total_bytes" doc:"Total indexed storage bytes across all Workspaces."`
+	WarningWorkspaces  int      `json:"warning_workspaces" doc:"Workspaces currently at or above 85% and below 100% of their soft threshold."`
+	ExceededWorkspaces int      `json:"exceeded_workspaces" doc:"Workspaces currently at or above 100% of their soft threshold."`
+	UserIDs            []string `json:"user_ids,omitempty" doc:"Opaque User IDs whose Workspace storage usage or threshold changed in this coalesced batch."`
+	PolicyChanged      bool     `json:"policy_changed,omitempty" doc:"True when an Instance-wide storage policy or default threshold changed."`
 }
 
 // AIStatusEvent is emitted on EventAIStatus ("ai.status") over the dedicated
@@ -120,14 +136,42 @@ type HubOptions struct {
 	PingInterval       time.Duration
 	BufferSize         int
 	SessionStillActive func(context.Context, *authctx.Principal) bool
+	SessionExpiresAt   func(context.Context, *authctx.Principal) (time.Time, bool)
 }
 
 type subscriber struct {
 	workspaceID string
 	tokenID     string
+	eventFilter map[string]struct{}
 	send        chan []byte
 	done        <-chan struct{}
 	cancel      context.CancelFunc
+}
+
+func (s *subscriber) wantsEvent(eventName string) bool {
+	if len(s.eventFilter) == 0 {
+		return true
+	}
+	_, ok := s.eventFilter[eventName]
+	return ok
+}
+
+func parseEventFilter(raw string) map[string]struct{} {
+	if strings.TrimSpace(raw) == "" {
+		return nil
+	}
+	var filter map[string]struct{}
+	for part := range strings.SplitSeq(raw, ",") {
+		name := strings.TrimSpace(part)
+		if name == "" {
+			continue
+		}
+		if filter == nil {
+			filter = make(map[string]struct{})
+		}
+		filter[name] = struct{}{}
+	}
+	return filter
 }
 
 func (s *subscriber) disconnect() {
@@ -142,6 +186,7 @@ type Hub struct {
 	pingInterval       time.Duration
 	bufferSize         int
 	sessionStillActive func(context.Context, *authctx.Principal) bool
+	sessionExpiresAt   func(context.Context, *authctx.Principal) (time.Time, bool)
 
 	mu          sync.RWMutex
 	closed      bool
@@ -171,6 +216,7 @@ func NewHub(opts HubOptions) *Hub {
 		pingInterval:       pingInterval,
 		bufferSize:         bufSize,
 		sessionStillActive: opts.SessionStillActive,
+		sessionExpiresAt:   opts.SessionExpiresAt,
 		subscribers:        make(map[*subscriber]struct{}),
 		byWorkspace:        make(map[string]map[*subscriber]struct{}),
 		byToken:            make(map[string]map[*subscriber]struct{}),
@@ -201,6 +247,7 @@ func (h *Hub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	sub := &subscriber{
 		workspaceID: principal.WorkspaceID,
 		tokenID:     revocationID,
+		eventFilter: parseEventFilter(r.URL.Query().Get("events")),
 		send:        make(chan []byte, h.bufferSize),
 		done:        streamCtx.Done(),
 		cancel:      cancel,
@@ -290,6 +337,14 @@ func (h *Hub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		case <-r.Context().Done():
 			return
 		case <-expiryCh:
+			if principal.AuthKind == authctx.AuthKindSession && h.sessionExpiresAt != nil {
+				if nextExp, active := h.sessionExpiresAt(streamCtx, principal); active {
+					if remaining := nextExp.UTC().Sub(h.clock.Now().UTC()); remaining > 0 {
+						expiryTimer.Reset(remaining)
+						continue
+					}
+				}
+			}
 			if frame, ok := formatEvent("", EventAuthExpired, AdminAuthExpiredEvent{Reason: "token_expired"}); ok {
 				_ = writeFrame(frame)
 			}
@@ -321,9 +376,17 @@ func (h *Hub) Publish(eventName, eventID string, payload any) {
 		return
 	}
 	h.mu.RLock()
-	empty := h.closed || len(h.subscribers) == 0
+	hasTargets := false
+	if !h.closed {
+		for sub := range h.subscribers {
+			if sub.wantsEvent(eventName) {
+				hasTargets = true
+				break
+			}
+		}
+	}
 	h.mu.RUnlock()
-	if empty {
+	if !hasTargets {
 		return
 	}
 
@@ -339,6 +402,9 @@ func (h *Hub) Publish(eventName, eventID string, payload any) {
 	}
 	var stalled []*subscriber
 	for sub := range h.subscribers {
+		if !sub.wantsEvent(eventName) {
+			continue
+		}
 		select {
 		case sub.send <- frame:
 		default:
@@ -388,6 +454,33 @@ func (h *Hub) DisconnectToken(tokenID, _ string) {
 	for _, sub := range toDisconnect {
 		sub.disconnect()
 	}
+}
+
+// HasSubscribersFor reports whether at least one connected Admin SSE stream is
+// subscribed to eventName (either unfiltered or explicitly listing eventName).
+func (h *Hub) HasSubscribersFor(eventName string) bool {
+	if h == nil || strings.TrimSpace(eventName) == "" {
+		return false
+	}
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	for sub := range h.subscribers {
+		if sub.wantsEvent(eventName) {
+			return true
+		}
+	}
+	return false
+}
+
+// HasTokenConnections reports whether at least one live Admin SSE stream is
+// currently open for tokenID.
+func (h *Hub) HasTokenConnections(tokenID string) bool {
+	if h == nil || tokenID == "" {
+		return false
+	}
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	return len(h.byToken[tokenID]) > 0
 }
 
 // DisconnectWorkspace immediately terminates all active Admin SSE streams for

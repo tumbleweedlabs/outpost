@@ -324,19 +324,25 @@ func (q *Queries) GetInviteStorageAssignment(ctx context.Context, inviteID strin
 }
 
 const getPreferences = `-- name: GetPreferences :one
-SELECT document, revision, updated_at FROM user_preferences WHERE workspace_id = ?
+SELECT document, revision, updated_at, browser_cache_enabled FROM user_preferences WHERE workspace_id = ?
 `
 
 type GetPreferencesRow struct {
-	Document  string `json:"document"`
-	Revision  int64  `json:"revision"`
-	UpdatedAt string `json:"updated_at"`
+	Document            string `json:"document"`
+	Revision            int64  `json:"revision"`
+	UpdatedAt           string `json:"updated_at"`
+	BrowserCacheEnabled int64  `json:"browser_cache_enabled"`
 }
 
 func (q *Queries) GetPreferences(ctx context.Context, workspaceID string) (GetPreferencesRow, error) {
 	row := q.db.QueryRowContext(ctx, getPreferences, workspaceID)
 	var i GetPreferencesRow
-	err := row.Scan(&i.Document, &i.Revision, &i.UpdatedAt)
+	err := row.Scan(
+		&i.Document,
+		&i.Revision,
+		&i.UpdatedAt,
+		&i.BrowserCacheEnabled,
+	)
 	return i, err
 }
 
@@ -354,6 +360,50 @@ func (q *Queries) GetResetLinkByID(ctx context.Context, id string) (UserResetLin
 		&i.Source,
 		&i.TokenHash,
 		&i.ExpiresAt,
+	)
+	return i, err
+}
+
+const getUnrevokedSessionForLiveness = `-- name: GetUnrevokedSessionForLiveness :one
+SELECT id, step_up_at, shared_device, last_seen_at, idle_expires_at, absolute_expires_at, closing_deadline_at FROM sessions
+WHERE id = ? AND user_id = ? AND workspace_id = ? AND revoked_at IS NULL
+  AND idle_expires_at > ?4
+  AND absolute_expires_at > ?4
+`
+
+type GetUnrevokedSessionForLivenessParams struct {
+	ID          string `json:"id"`
+	UserID      string `json:"user_id"`
+	WorkspaceID string `json:"workspace_id"`
+	Now         string `json:"now"`
+}
+
+type GetUnrevokedSessionForLivenessRow struct {
+	ID                string         `json:"id"`
+	StepUpAt          sql.NullString `json:"step_up_at"`
+	SharedDevice      int64          `json:"shared_device"`
+	LastSeenAt        string         `json:"last_seen_at"`
+	IdleExpiresAt     string         `json:"idle_expires_at"`
+	AbsoluteExpiresAt string         `json:"absolute_expires_at"`
+	ClosingDeadlineAt sql.NullString `json:"closing_deadline_at"`
+}
+
+func (q *Queries) GetUnrevokedSessionForLiveness(ctx context.Context, arg GetUnrevokedSessionForLivenessParams) (GetUnrevokedSessionForLivenessRow, error) {
+	row := q.db.QueryRowContext(ctx, getUnrevokedSessionForLiveness,
+		arg.ID,
+		arg.UserID,
+		arg.WorkspaceID,
+		arg.Now,
+	)
+	var i GetUnrevokedSessionForLivenessRow
+	err := row.Scan(
+		&i.ID,
+		&i.StepUpAt,
+		&i.SharedDevice,
+		&i.LastSeenAt,
+		&i.IdleExpiresAt,
+		&i.AbsoluteExpiresAt,
+		&i.ClosingDeadlineAt,
 	)
 	return i, err
 }
@@ -385,9 +435,11 @@ func (q *Queries) GetUsableInviteByTokenHash(ctx context.Context, arg GetUsableI
 }
 
 const getUsableSession = `-- name: GetUsableSession :one
-SELECT id, step_up_at FROM sessions
+SELECT id, step_up_at, shared_device, last_seen_at, idle_expires_at, absolute_expires_at, closing_deadline_at FROM sessions
 WHERE id = ? AND user_id = ? AND workspace_id = ? AND revoked_at IS NULL
-AND idle_expires_at > ?4 AND absolute_expires_at > ?4
+  AND idle_expires_at > ?4
+  AND absolute_expires_at > ?4
+  AND (closing_deadline_at IS NULL OR closing_deadline_at > ?4)
 `
 
 type GetUsableSessionParams struct {
@@ -398,8 +450,13 @@ type GetUsableSessionParams struct {
 }
 
 type GetUsableSessionRow struct {
-	ID       string         `json:"id"`
-	StepUpAt sql.NullString `json:"step_up_at"`
+	ID                string         `json:"id"`
+	StepUpAt          sql.NullString `json:"step_up_at"`
+	SharedDevice      int64          `json:"shared_device"`
+	LastSeenAt        string         `json:"last_seen_at"`
+	IdleExpiresAt     string         `json:"idle_expires_at"`
+	AbsoluteExpiresAt string         `json:"absolute_expires_at"`
+	ClosingDeadlineAt sql.NullString `json:"closing_deadline_at"`
 }
 
 func (q *Queries) GetUsableSession(ctx context.Context, arg GetUsableSessionParams) (GetUsableSessionRow, error) {
@@ -410,7 +467,15 @@ func (q *Queries) GetUsableSession(ctx context.Context, arg GetUsableSessionPara
 		arg.Now,
 	)
 	var i GetUsableSessionRow
-	err := row.Scan(&i.ID, &i.StepUpAt)
+	err := row.Scan(
+		&i.ID,
+		&i.StepUpAt,
+		&i.SharedDevice,
+		&i.LastSeenAt,
+		&i.IdleExpiresAt,
+		&i.AbsoluteExpiresAt,
+		&i.ClosingDeadlineAt,
+	)
 	return i, err
 }
 
@@ -926,6 +991,35 @@ func (q *Queries) SavePreferences(ctx context.Context, arg SavePreferencesParams
 		arg.Document,
 		arg.Revision,
 		arg.UpdatedAt,
+	)
+	return err
+}
+
+const savePreferencesWithBrowserCache = `-- name: SavePreferencesWithBrowserCache :exec
+INSERT INTO user_preferences (workspace_id, document, revision, updated_at, browser_cache_enabled)
+VALUES (?, ?, ?, ?, ?)
+ON CONFLICT (workspace_id) DO UPDATE SET
+    document = excluded.document,
+    revision = excluded.revision,
+    updated_at = excluded.updated_at,
+    browser_cache_enabled = excluded.browser_cache_enabled
+`
+
+type SavePreferencesWithBrowserCacheParams struct {
+	WorkspaceID         string `json:"workspace_id"`
+	Document            string `json:"document"`
+	Revision            int64  `json:"revision"`
+	UpdatedAt           string `json:"updated_at"`
+	BrowserCacheEnabled int64  `json:"browser_cache_enabled"`
+}
+
+func (q *Queries) SavePreferencesWithBrowserCache(ctx context.Context, arg SavePreferencesWithBrowserCacheParams) error {
+	_, err := q.db.ExecContext(ctx, savePreferencesWithBrowserCache,
+		arg.WorkspaceID,
+		arg.Document,
+		arg.Revision,
+		arg.UpdatedAt,
+		arg.BrowserCacheEnabled,
 	)
 	return err
 }

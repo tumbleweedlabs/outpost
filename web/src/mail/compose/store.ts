@@ -167,7 +167,7 @@ interface ComposeState {
   // Puts a reply that was docked on leaving its conversation back inline
   // when that conversation shows again, with what was typed meanwhile.
   undock: (threadID: string) => void;
-  // What the docked sheet holds right now. The docked sheet registers this.
+  // What the docked or inline sheet holds right now.
   capture: (() => ComposeSeed) | null;
   setCapture: (capture: (() => ComposeSeed) | null) => void;
   setActiveDraftID: (key: number, draftID: string | null) => void;

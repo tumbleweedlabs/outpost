@@ -208,6 +208,20 @@ test('Workspace badge mode governs Tasks rail and Workbench toggle across Dot (d
 test('Navigation Rail and Workspace Header stay mounted while a delayed Pillar chunk loads', async ({ page, context, origin }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   await post(context, origin, '/auth/setup', admin);
+
+  let releaseChunk!: () => void;
+  const released = new Promise<void>((resolve) => { releaseChunk = resolve; });
+  let onChunkRequested!: () => void;
+  const chunkRequested = new Promise<void>((resolve) => { onChunkRequested = resolve; });
+
+  // Intercept Calendar's chunk before loading /mail so idle chunk preloading
+  // holds the chunk pending until this test releases it.
+  await page.route(/\/assets\/agenda-[^/]+\.js$/, async (route) => {
+    onChunkRequested();
+    await released;
+    await route.continue();
+  });
+
   await page.goto('/mail');
 
   const rail = page.getByTestId('navigation-rail');
@@ -228,17 +242,6 @@ test('Navigation Rail and Workspace Header stay mounted while a delayed Pillar c
     observer.observe(document.body, { childList: true, subtree: true, characterData: true });
     tracker.stop = () => observer.disconnect();
     Reflect.set(window, '__shellContinuity', tracker);
-  });
-
-  let releaseChunk!: () => void;
-  const released = new Promise<void>((resolve) => { releaseChunk = resolve; });
-  let onChunkRequested!: () => void;
-  const chunkRequested = new Promise<void>((resolve) => { onChunkRequested = resolve; });
-
-  await page.route(/\/assets\/agenda-[^/]+\.js$/, async (route) => {
-    onChunkRequested();
-    await released;
-    await route.continue();
   });
 
   try {

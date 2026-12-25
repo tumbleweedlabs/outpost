@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -18,6 +19,7 @@ import (
 	"github.com/tumbleweedlabs/outpost/internal/clock"
 	"github.com/tumbleweedlabs/outpost/internal/db"
 	"github.com/tumbleweedlabs/outpost/internal/db/dbtest"
+	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
 	"github.com/tumbleweedlabs/outpost/internal/jobs"
 	"github.com/tumbleweedlabs/outpost/internal/sse"
 	wsync "github.com/tumbleweedlabs/outpost/internal/sync"
@@ -932,5 +934,699 @@ func TestSSEDriveScopedEnforcesDrivePillarAndFiltersOperationalEvents(t *testing
 			t.Fatalf("frame 4 (%q) = (%+v, %v), want preview.ready itm_live", query, f4, err)
 		}
 		_ = resp.Body.Close()
+	}
+}
+
+func TestSSEDefaultMaxReplay500AgainstDefaultBufferSize(t *testing.T) {
+	t.Parallel()
+
+	if sse.DefaultMaxReplay != 500 {
+		t.Fatalf("DefaultMaxReplay = %d, want 500", sse.DefaultMaxReplay)
+	}
+	if sse.DefaultBufferSize != 64 {
+		t.Fatalf("DefaultBufferSize = %d, want 64", sse.DefaultBufferSize)
+	}
+
+	ctx := t.Context()
+	fc := clock.NewFake(time.Date(2026, 12, 24, 12, 0, 0, 0, time.UTC))
+	store := dbtest.Open(t, db.OpenOptions{DataDir: t.TempDir(), Clock: fc})
+	syncSvc := wsync.NewService(store, fc)
+
+	// Seed 500 changes in one WriteTx so the test stays fast while exercising real SQLite replay.
+	var seqs []int64
+	if err := store.WriteTx(ctx, func(txCtx context.Context, q *sqlcgen.Queries) error {
+		for i := 0; i < sse.DefaultMaxReplay; i++ {
+			ch, err := wsync.AppendChangeTx(txCtx, q, fc, wsync.AppendInput{
+				WorkspaceID:  "ws_replay500",
+				Pillar:       "notes",
+				ResourceType: "note",
+				ResourceID:   "itm_" + strconv.Itoa(i),
+				Op:           wsync.OpUpsert,
+			})
+			if err != nil {
+				return err
+			}
+			seqs = append(seqs, ch.Seq)
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("seed 500 changes: %v", err)
+	}
+
+	// Use default BufferSize (64) and default MaxReplay (500).
+	hub, srv := newTestSSEServer(t, sse.HubOptions{
+		Clock:    fc,
+		Replayer: syncSvc,
+	}, func(_ *http.Request) *authctx.Principal {
+		return &authctx.Principal{
+			UserID:      "usr_replay500",
+			WorkspaceID: "ws_replay500",
+			AuthKind:    authctx.AuthKindSession,
+			TokenID:     "ses_replay500",
+		}
+	})
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, srv.URL, nil)
+	if err != nil {
+		t.Fatalf("NewRequest: %v", err)
+	}
+	req.Header.Set("Last-Event-ID", "0")
+	resp, err := srv.Client().Do(req)
+	if err != nil {
+		t.Fatalf("GET SSE 500-event replay: %v", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("status = %d, want 200", resp.StatusCode)
+	}
+
+	reader := bufio.NewReader(resp.Body)
+	for i, wantSeq := range seqs {
+		frame, err := readNextFrame(t, reader)
+		if err != nil {
+			t.Fatalf("replay frame %d/%d read error: %v", i+1, len(seqs), err)
+		}
+		if frame.Event != sse.EventItemChanged || frame.ID != strconv.FormatInt(wantSeq, 10) {
+			t.Fatalf("replay frame %d = (%+v), want item.changed id=%d", i+1, frame, wantSeq)
+		}
+	}
+
+	// Stream must remain healthy and deliver subsequent live events without buffer eviction.
+	liveSeq := seqs[len(seqs)-1] + 1
+	hub.PublishChange(wsync.Change{
+		Seq:          liveSeq,
+		WorkspaceID:  "ws_replay500",
+		Pillar:       "notes",
+		ResourceType: "note",
+		ResourceID:   "itm_live_after_500",
+		Op:           wsync.OpUpsert,
+	})
+	liveFrame, err := readNextFrame(t, reader)
+	if err != nil || liveFrame.Event != sse.EventItemChanged || liveFrame.ID != strconv.FormatInt(liveSeq, 10) {
+		t.Fatalf("live frame after 500 replay = (%+v, %v), want id=%d", liveFrame, err, liveSeq)
+	}
+	_ = resp.Body.Close()
+
+	// 501st event exceeds DefaultMaxReplay (500) -> emits resync.required (gap_too_large).
+	ch501, err := syncSvc.AppendChange(ctx, wsync.AppendInput{
+		WorkspaceID:  "ws_replay500",
+		Pillar:       "notes",
+		ResourceType: "note",
+		ResourceID:   "itm_501",
+		Op:           wsync.OpUpsert,
+	})
+	if err != nil {
+		t.Fatalf("AppendChange(501): %v", err)
+	}
+	reqOver, err := http.NewRequestWithContext(ctx, http.MethodGet, srv.URL, nil)
+	if err != nil {
+		t.Fatalf("NewRequest(501): %v", err)
+	}
+	reqOver.Header.Set("Last-Event-ID", "0")
+	respOver, err := srv.Client().Do(reqOver)
+	if err != nil {
+		t.Fatalf("GET SSE 501 gap: %v", err)
+	}
+	defer respOver.Body.Close()
+	overFrame, err := readNextFrame(t, bufio.NewReader(respOver.Body))
+	if err != nil || overFrame.Event != sse.EventResyncRequired {
+		t.Fatalf("501-gap frame = (%+v, %v), want resync.required", overFrame, err)
+	}
+	var resyncPayload sse.ResyncRequiredEvent
+	if err := json.Unmarshal([]byte(overFrame.Data), &resyncPayload); err != nil {
+		t.Fatalf("unmarshal resync.required: %v", err)
+	}
+	if resyncPayload.Reason != "gap_too_large" || resyncPayload.LatestSeq != ch501.Seq {
+		t.Fatalf("resync payload = %+v, want reason=gap_too_large latest_seq=%d", resyncPayload, ch501.Seq)
+	}
+}
+
+type hookReplayChanges struct {
+	inner    sse.Replayer
+	onReplay func(workspaceID string)
+}
+
+func (r hookReplayChanges) ReplayChanges(ctx context.Context, workspaceID string, since int64, pillars []string, maxReplay int) (wsync.ReplayResult, error) {
+	res, err := r.inner.ReplayChanges(ctx, workspaceID, since, pillars, maxReplay)
+	if err == nil && r.onReplay != nil {
+		r.onReplay(workspaceID)
+	}
+	return res, err
+}
+
+func TestSSE500EventReplayDeduplicatesConcurrentLiveBurstWithinDefaultBuffer(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+	fc := clock.NewFake(time.Date(2026, 12, 24, 12, 0, 0, 0, time.UTC))
+	store := dbtest.Open(t, db.OpenOptions{DataDir: t.TempDir(), Clock: fc})
+	syncSvc := wsync.NewService(store, fc)
+
+	var maxReplayedSeq int64
+	if err := store.WriteTx(ctx, func(txCtx context.Context, q *sqlcgen.Queries) error {
+		for i := 0; i < sse.DefaultMaxReplay; i++ {
+			ch, err := wsync.AppendChangeTx(txCtx, q, fc, wsync.AppendInput{
+				WorkspaceID:  "ws_replay_live",
+				Pillar:       "notes",
+				ResourceType: "note",
+				ResourceID:   "itm_" + strconv.Itoa(i),
+				Op:           wsync.OpUpsert,
+			})
+			if err != nil {
+				return err
+			}
+			maxReplayedSeq = ch.Seq
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("seed 500 changes: %v", err)
+	}
+
+	var hub *sse.Hub
+	replayer := hookReplayChanges{
+		inner: syncSvc,
+		onReplay: func(workspaceID string) {
+			// Simulate overlapping live publishes arriving during the 500-event replay:
+			// 2 already-replayed seqs (must be deduplicated) + 10 fresh live seqs
+			// (well within DefaultBufferSize = 64, must arrive right after replay).
+			for seq := maxReplayedSeq - 1; seq <= maxReplayedSeq+10; seq++ {
+				hub.PublishChange(wsync.Change{
+					Seq:          seq,
+					WorkspaceID:  workspaceID,
+					Pillar:       "notes",
+					ResourceType: "note",
+					ResourceID:   "itm_overlap_" + strconv.FormatInt(seq, 10),
+					Op:           wsync.OpUpsert,
+				})
+			}
+		},
+	}
+
+	var srv *httptest.Server
+	hub, srv = newTestSSEServer(t, sse.HubOptions{
+		Clock:    fc,
+		Replayer: replayer,
+	}, func(_ *http.Request) *authctx.Principal {
+		return &authctx.Principal{
+			UserID:      "usr_replay_live",
+			WorkspaceID: "ws_replay_live",
+			AuthKind:    authctx.AuthKindSession,
+			TokenID:     "ses_replay_live",
+		}
+	})
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, srv.URL, nil)
+	if err != nil {
+		t.Fatalf("NewRequest: %v", err)
+	}
+	req.Header.Set("Last-Event-ID", "0")
+	resp, err := srv.Client().Do(req)
+	if err != nil {
+		t.Fatalf("GET SSE: %v", err)
+	}
+	defer resp.Body.Close()
+
+	reader := bufio.NewReader(resp.Body)
+	for wantSeq := int64(1); wantSeq <= maxReplayedSeq+10; wantSeq++ {
+		frame, err := readNextFrame(t, reader)
+		if err != nil {
+			t.Fatalf("read frame seq=%d: %v", wantSeq, err)
+		}
+		if frame.Event != sse.EventItemChanged || frame.ID != strconv.FormatInt(wantSeq, 10) {
+			t.Fatalf("frame = %+v, want item.changed id=%d", frame, wantSeq)
+		}
+	}
+}
+
+func TestSSE500EventReplayOverflowReconnectsWithoutMissingSequence(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+	fc := clock.NewFake(time.Date(2026, 12, 24, 12, 0, 0, 0, time.UTC))
+	store := dbtest.Open(t, db.OpenOptions{DataDir: t.TempDir(), Clock: fc})
+	syncSvc := wsync.NewService(store, fc)
+
+	const overflowBurst = sse.DefaultBufferSize + 5 // 69 live events > DefaultBufferSize (64)
+	var maxReplayedSeq int64
+	if err := store.WriteTx(ctx, func(txCtx context.Context, q *sqlcgen.Queries) error {
+		for i := 0; i < sse.DefaultMaxReplay; i++ {
+			ch, err := wsync.AppendChangeTx(txCtx, q, fc, wsync.AppendInput{
+				WorkspaceID:  "ws_overflow",
+				Pillar:       "notes",
+				ResourceType: "note",
+				ResourceID:   "itm_" + strconv.Itoa(i),
+				Op:           wsync.OpUpsert,
+			})
+			if err != nil {
+				return err
+			}
+			maxReplayedSeq = ch.Seq
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("seed 500 changes: %v", err)
+	}
+
+	var hub *sse.Hub
+	var burstPublished atomic.Bool
+	var finalSeq atomic.Int64
+	replayer := hookReplayChanges{
+		inner: syncSvc,
+		onReplay: func(workspaceID string) {
+			if !burstPublished.CompareAndSwap(false, true) {
+				return
+			}
+			// Persist and publish >64 live events while the first 500-event replay
+			// is still running, overflowing sub.send (DefaultBufferSize = 64).
+			var burst []wsync.Change
+			if err := store.WriteTx(ctx, func(txCtx context.Context, q *sqlcgen.Queries) error {
+				for i := 0; i < overflowBurst; i++ {
+					ch, err := wsync.AppendChangeTx(txCtx, q, fc, wsync.AppendInput{
+						WorkspaceID:  workspaceID,
+						Pillar:       "notes",
+						ResourceType: "note",
+						ResourceID:   "itm_burst_" + strconv.Itoa(i),
+						Op:           wsync.OpUpsert,
+					})
+					if err != nil {
+						return err
+					}
+					burst = append(burst, ch)
+				}
+				return nil
+			}); err != nil {
+				t.Errorf("append overflow burst: %v", err)
+				return
+			}
+			finalSeq.Store(burst[len(burst)-1].Seq)
+			for _, ch := range burst {
+				hub.PublishChange(ch)
+			}
+		},
+	}
+
+	var srv *httptest.Server
+	hub, srv = newTestSSEServer(t, sse.HubOptions{
+		Clock:    fc,
+		Replayer: replayer,
+	}, func(_ *http.Request) *authctx.Principal {
+		return &authctx.Principal{
+			UserID:      "usr_overflow",
+			WorkspaceID: "ws_overflow",
+			AuthKind:    authctx.AuthKindSession,
+			TokenID:     "ses_overflow",
+		}
+	})
+
+	// 1. First connection overflows DefaultBufferSize (64) during the 500-event replay
+	// and is cleanly evicted (EOF) without hanging or dropping ordering.
+	req1, err := http.NewRequestWithContext(ctx, http.MethodGet, srv.URL, nil)
+	if err != nil {
+		t.Fatalf("NewRequest 1: %v", err)
+	}
+	req1.Header.Set("Last-Event-ID", "0")
+	resp1, err := srv.Client().Do(req1)
+	if err != nil {
+		t.Fatalf("GET SSE 1: %v", err)
+	}
+	r1 := bufio.NewReader(resp1.Body)
+	var lastSeq int64
+	for {
+		frame, err := readNextFrame(t, r1)
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			_ = resp1.Body.Close()
+			t.Fatalf("read frame on overflowing stream: %v", err)
+		}
+		if frame.Event != sse.EventItemChanged {
+			_ = resp1.Body.Close()
+			t.Fatalf("unexpected frame before eviction: %+v", frame)
+		}
+		seq, err := strconv.ParseInt(frame.ID, 10, 64)
+		if err != nil || seq != lastSeq+1 {
+			_ = resp1.Body.Close()
+			t.Fatalf("non-contiguous seq on first stream: got %q after %d (%v)", frame.ID, lastSeq, err)
+		}
+		lastSeq = seq
+	}
+	_ = resp1.Body.Close()
+
+	wantFinal := finalSeq.Load()
+	if wantFinal != maxReplayedSeq+overflowBurst {
+		t.Fatalf("finalSeq = %d, want %d", wantFinal, maxReplayedSeq+overflowBurst)
+	}
+	if lastSeq >= wantFinal {
+		t.Fatalf("expected buffer overflow eviction before seq %d, but got all up to %d", wantFinal, lastSeq)
+	}
+
+	// 2. Reconnecting with Last-Event-ID = lastSeq catches up every remaining change.
+	// If remaining gap exceeds DefaultMaxReplay (500), reconnect emits resync.required
+	// and client catches up via Sync.ListChanges; otherwise SSE replays directly.
+	req2, err := http.NewRequestWithContext(ctx, http.MethodGet, srv.URL, nil)
+	if err != nil {
+		t.Fatalf("NewRequest 2: %v", err)
+	}
+	req2.Header.Set("Last-Event-ID", strconv.FormatInt(lastSeq, 10))
+	resp2, err := srv.Client().Do(req2)
+	if err != nil {
+		t.Fatalf("GET SSE 2: %v", err)
+	}
+	defer resp2.Body.Close()
+	r2 := bufio.NewReader(resp2.Body)
+
+	if wantFinal-lastSeq > sse.DefaultMaxReplay {
+		frame, err := readNextFrame(t, r2)
+		if err != nil || frame.Event != sse.EventResyncRequired {
+			t.Fatalf("reconnect frame for >500 gap = (%+v, %v), want resync.required", frame, err)
+		}
+		// Verify paginated delta catch-up recovers every single missing sequence.
+		cursor := lastSeq
+		for cursor < wantFinal {
+			page, err := syncSvc.ListChanges(ctx, wsync.ListParams{
+				WorkspaceID: "ws_overflow",
+				Since:       cursor,
+				Limit:       wsync.MaxLimit,
+			})
+			if err != nil {
+				t.Fatalf("ListChanges(since=%d): %v", cursor, err)
+			}
+			for _, ch := range page.Items {
+				if ch.Seq != cursor+1 {
+					t.Fatalf("delta catch-up gap: got seq %d after %d", ch.Seq, cursor)
+				}
+				cursor = ch.Seq
+			}
+			if !page.HasMore {
+				break
+			}
+		}
+		if cursor != wantFinal {
+			t.Fatalf("delta catch-up ended at seq %d, want %d", cursor, wantFinal)
+		}
+		return
+	}
+
+	for wantSeq := lastSeq + 1; wantSeq <= wantFinal; wantSeq++ {
+		frame, err := readNextFrame(t, r2)
+		if err != nil {
+			t.Fatalf("reconnect replay seq=%d: %v", wantSeq, err)
+		}
+		if frame.Event != sse.EventItemChanged || frame.ID != strconv.FormatInt(wantSeq, 10) {
+			t.Fatalf("reconnect frame = %+v, want item.changed id=%d", frame, wantSeq)
+		}
+	}
+}
+
+func TestSSEPollingReplacementEventsAndDriveScope(t *testing.T) {
+	t.Parallel()
+
+	checkedAt := time.Date(2026, 12, 24, 14, 0, 0, 0, time.UTC)
+	hub, srv := newTestSSEServer(t, sse.HubOptions{
+		Clock: clock.NewFake(checkedAt),
+	}, func(r *http.Request) *authctx.Principal {
+		ws := r.Header.Get("X-Workspace")
+		p := &authctx.Principal{
+			UserID:      "usr_" + ws,
+			WorkspaceID: ws,
+			AuthKind:    authctx.AuthKindSession,
+			TokenID:     "ses_" + ws,
+		}
+		if r.Header.Get("X-Drive-Only") == "1" {
+			p.AuthKind = authctx.AuthKindOAuthBearer
+			p.OAuthClientID = "outpost-drive"
+			p.Scopes = []string{"drive:read"}
+		}
+		return p
+	})
+
+	open := func(ws, query string, driveOnly bool) (*http.Response, *bufio.Reader) {
+		t.Helper()
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, srv.URL+query, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("X-Workspace", ws)
+		if driveOnly {
+			req.Header.Set("X-Drive-Only", "1")
+		}
+		resp, err := srv.Client().Do(req)
+		if err != nil {
+			t.Fatalf("GET SSE: %v", err)
+		}
+		t.Cleanup(func() { _ = resp.Body.Close() })
+		return resp, bufio.NewReader(resp.Body)
+	}
+
+	_, rAlice := open("ws_a", "", false)
+	_, rAliceMailOnly := open("ws_a", "?pillars=mail", false)
+	_, rAliceDriveOnly := open("ws_a", "", true)
+	_, rBob := open("ws_b", "", false)
+
+	// Publish all three polling-replacement events to ws_a.
+	hub.PublishStorageUsageChanged("ws_a", sse.StorageUsageChangedEvent{
+		TotalBytes:     4096,
+		ThresholdBytes: 10000,
+		Status:         "normal",
+	})
+	hub.PublishQuotaWarning("ws_a", sse.QuotaWarningEvent{
+		ThresholdPercent: 85,
+		TotalBytes:       8500,
+		ThresholdBytes:   10000,
+		Status:           "warning",
+	})
+	hub.PublishDriveWatchChanged("ws_a", sse.DriveWatchChangedEvent{
+		Mode:        "polling",
+		State:       "failed",
+		LastChecked: &checkedAt,
+	})
+	// Sentinel for Bob so we prove Bob received none of Alice's events.
+	hub.PublishStorageUsageChanged("ws_b", sse.StorageUsageChangedEvent{
+		TotalBytes:     12,
+		ThresholdBytes: 0,
+		Status:         "unlimited",
+	})
+
+	// 1. Unfiltered Alice stream gets all three events in order.
+	f1, err := readNextFrame(t, rAlice)
+	if err != nil || f1.Event != sse.EventStorageUsageChanged {
+		t.Fatalf("alice frame 1 = (%+v, %v), want storage.usage_changed", f1, err)
+	}
+	var usageEv sse.StorageUsageChangedEvent
+	if err := json.Unmarshal([]byte(f1.Data), &usageEv); err != nil || usageEv.TotalBytes != 4096 || usageEv.ThresholdBytes != 10000 || usageEv.Status != "normal" {
+		t.Fatalf("storage.usage_changed payload = (%+v, %v)", usageEv, err)
+	}
+
+	f2, err := readNextFrame(t, rAlice)
+	if err != nil || f2.Event != sse.EventQuotaWarning {
+		t.Fatalf("alice frame 2 = (%+v, %v), want quota.warning", f2, err)
+	}
+	var quotaEv sse.QuotaWarningEvent
+	if err := json.Unmarshal([]byte(f2.Data), &quotaEv); err != nil || quotaEv.ThresholdPercent != 85 || quotaEv.TotalBytes != 8500 || quotaEv.ThresholdBytes != 10000 || quotaEv.Status != "warning" {
+		t.Fatalf("quota.warning payload = (%+v, %v)", quotaEv, err)
+	}
+
+	f3, err := readNextFrame(t, rAlice)
+	if err != nil || f3.Event != sse.EventDriveWatchChanged {
+		t.Fatalf("alice frame 3 = (%+v, %v), want drive.watch_changed", f3, err)
+	}
+	var watchEv sse.DriveWatchChangedEvent
+	if err := json.Unmarshal([]byte(f3.Data), &watchEv); err != nil || watchEv.Mode != "polling" || watchEv.State != "failed" || watchEv.LastChecked == nil || !watchEv.LastChecked.Equal(checkedAt) {
+		t.Fatalf("drive.watch_changed payload = (%+v, %v)", watchEv, err)
+	}
+
+	// 2. Mail-only subscriber gets operational storage/quota events, skips drive.watch_changed.
+	m1, err := readNextFrame(t, rAliceMailOnly)
+	if err != nil || m1.Event != sse.EventStorageUsageChanged {
+		t.Fatalf("mail-only frame 1 = (%+v, %v), want storage.usage_changed", m1, err)
+	}
+	m2, err := readNextFrame(t, rAliceMailOnly)
+	if err != nil || m2.Event != sse.EventQuotaWarning {
+		t.Fatalf("mail-only frame 2 = (%+v, %v), want quota.warning", m2, err)
+	}
+
+	// 3. Drive-scoped OAuth subscriber receives drive.watch_changed and suppresses non-Drive storage/quota UI events.
+	d1, err := readNextFrame(t, rAliceDriveOnly)
+	if err != nil || d1.Event != sse.EventDriveWatchChanged {
+		t.Fatalf("drive-only frame 1 = (%+v, %v), want drive.watch_changed", d1, err)
+	}
+
+	// 4. Bob only sees Bob's sentinel event, never Alice's.
+	b1, err := readNextFrame(t, rBob)
+	if err != nil || b1.Event != sse.EventStorageUsageChanged || !strings.Contains(b1.Data, `"total_bytes":12`) {
+		t.Fatalf("bob frame 1 = (%+v, %v), want bob's sentinel storage.usage_changed", b1, err)
+	}
+}
+
+func TestSSEBrowserCacheInvalidatedSingleAndMultiWorkspaceFanOut(t *testing.T) {
+	t.Parallel()
+
+	hub, srv := newTestSSEServer(t, sse.HubOptions{
+		Clock: clock.NewFake(time.Date(2026, 12, 24, 15, 0, 0, 0, time.UTC)),
+	}, func(r *http.Request) *authctx.Principal {
+		ws := r.Header.Get("X-Workspace")
+		p := &authctx.Principal{
+			UserID:      "usr_" + ws,
+			WorkspaceID: ws,
+			AuthKind:    authctx.AuthKindSession,
+			TokenID:     "ses_" + ws,
+		}
+		if r.Header.Get("X-Drive-Only") == "1" {
+			p.AuthKind = authctx.AuthKindOAuthBearer
+			p.OAuthClientID = "outpost-drive"
+			p.Scopes = []string{"drive:read"}
+		}
+		return p
+	})
+
+	open := func(ws, query string, driveOnly bool) *bufio.Reader {
+		t.Helper()
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, srv.URL+query, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("X-Workspace", ws)
+		if driveOnly {
+			req.Header.Set("X-Drive-Only", "1")
+		}
+		resp, err := srv.Client().Do(req)
+		if err != nil {
+			t.Fatalf("GET SSE: %v", err)
+		}
+		t.Cleanup(func() { _ = resp.Body.Close() })
+		return bufio.NewReader(resp.Body)
+	}
+
+	rAlice1 := open("ws_a", "", false)
+	rAliceMail := open("ws_a", "?pillars=mail", false)
+	rAliceDriveOnly := open("ws_a", "", true)
+	rBob := open("ws_b", "", false)
+
+	// 1. User-scoped disable delivers to all of Alice's non-Drive streams (ignoring pillars),
+	// never to Drive-only OAuth streams, and never to Bob.
+	hub.PublishBrowserCacheInvalidated("ws_a", sse.BrowserCacheInvalidatedEvent{
+		Reason: sse.BrowserCacheInvalidatedUserDisabled,
+	})
+
+	for name, r := range map[string]*bufio.Reader{"alice1": rAlice1, "aliceMail": rAliceMail} {
+		frame, err := readNextFrame(t, r)
+		if err != nil || frame.Event != sse.EventBrowserCacheInvalidated || frame.ID != "" {
+			t.Fatalf("%s frame = (%+v, %v), want ephemeral browser_cache.invalidated", name, frame, err)
+		}
+		var ev sse.BrowserCacheInvalidatedEvent
+		if err := json.Unmarshal([]byte(frame.Data), &ev); err != nil || ev.Reason != sse.BrowserCacheInvalidatedUserDisabled {
+			t.Fatalf("%s payload = (%+v, %v), want reason=%q", name, ev, err, sse.BrowserCacheInvalidatedUserDisabled)
+		}
+	}
+
+	// 2. Instance-wide Admin disable fans out to ALL connected non-Drive streams (Alice AND Bob),
+	// still skips Drive-only OAuth streams, and leaves all streams open.
+	hub.PublishBrowserCacheInvalidatedAll(sse.BrowserCacheInvalidatedEvent{
+		Reason: sse.BrowserCacheInvalidatedAdminDisabled,
+	})
+
+	// Bob's very first frame must be admin_disabled (proving Bob never saw Alice's user_disabled).
+	for name, r := range map[string]*bufio.Reader{"alice1": rAlice1, "aliceMail": rAliceMail, "bob": rBob} {
+		frame, err := readNextFrame(t, r)
+		if err != nil || frame.Event != sse.EventBrowserCacheInvalidated || frame.ID != "" {
+			t.Fatalf("%s admin-disable frame = (%+v, %v), want ephemeral browser_cache.invalidated", name, frame, err)
+		}
+		var ev sse.BrowserCacheInvalidatedEvent
+		if err := json.Unmarshal([]byte(frame.Data), &ev); err != nil || ev.Reason != sse.BrowserCacheInvalidatedAdminDisabled {
+			t.Fatalf("%s admin-disable payload = (%+v, %v), want reason=%q", name, ev, err, sse.BrowserCacheInvalidatedAdminDisabled)
+		}
+	}
+
+	// Drive-only stream never saw either browser_cache.invalidated frame; its first frame is a Drive sentinel.
+	hub.PublishPreviewReady("ws_a", "itm_sentinel", "thumb")
+	dFrame, err := readNextFrame(t, rAliceDriveOnly)
+	if err != nil || dFrame.Event != sse.EventPreviewReady {
+		t.Fatalf("drive-only first frame = (%+v, %v), want preview.ready sentinel", dFrame, err)
+	}
+
+	// Streams remain connected (users were not signed out).
+	if got := hub.ActiveConnections(); got != 4 {
+		t.Fatalf("ActiveConnections() = %d, want 4", got)
+	}
+}
+
+func TestSSEBrowserCacheInvalidatedOnInitialConnect(t *testing.T) {
+	t.Parallel()
+
+	hub, srv := newTestSSEServer(t, sse.HubOptions{
+		Clock: clock.NewFake(time.Date(2026, 12, 24, 15, 30, 0, 0, time.UTC)),
+		BrowserCacheInvalidatedReason: func(_ context.Context, workspaceID string) string {
+			switch workspaceID {
+			case "ws_admin_off":
+				return sse.BrowserCacheInvalidatedAdminDisabled
+			case "ws_user_off":
+				return sse.BrowserCacheInvalidatedUserDisabled
+			default:
+				return ""
+			}
+		},
+	}, func(r *http.Request) *authctx.Principal {
+		ws := r.Header.Get("X-Workspace")
+		p := &authctx.Principal{
+			UserID:      "usr_" + ws,
+			WorkspaceID: ws,
+			AuthKind:    authctx.AuthKindSession,
+			TokenID:     "ses_" + ws,
+		}
+		if r.Header.Get("X-Drive-Only") == "1" {
+			p.AuthKind = authctx.AuthKindOAuthBearer
+			p.OAuthClientID = "outpost-drive"
+			p.Scopes = []string{"drive:read"}
+		}
+		return p
+	})
+
+	open := func(ws string, driveOnly bool) *bufio.Reader {
+		t.Helper()
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, srv.URL, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("X-Workspace", ws)
+		if driveOnly {
+			req.Header.Set("X-Drive-Only", "1")
+		}
+		resp, err := srv.Client().Do(req)
+		if err != nil {
+			t.Fatalf("GET SSE: %v", err)
+		}
+		t.Cleanup(func() { _ = resp.Body.Close() })
+		return bufio.NewReader(resp.Body)
+	}
+
+	// Non-Drive stream connecting when Admin disabled caching immediately receives admin_disabled.
+	rAdminOff := open("ws_admin_off", false)
+	f1, err := readNextFrame(t, rAdminOff)
+	if err != nil || f1.Event != sse.EventBrowserCacheInvalidated || f1.ID != "" {
+		t.Fatalf("admin_off initial frame = (%+v, %v), want browser_cache.invalidated", f1, err)
+	}
+	var ev1 sse.BrowserCacheInvalidatedEvent
+	if err := json.Unmarshal([]byte(f1.Data), &ev1); err != nil || ev1.Reason != sse.BrowserCacheInvalidatedAdminDisabled {
+		t.Fatalf("admin_off initial payload = (%+v, %v), want %q", ev1, err, sse.BrowserCacheInvalidatedAdminDisabled)
+	}
+
+	// Non-Drive stream connecting when User disabled caching immediately receives user_disabled.
+	rUserOff := open("ws_user_off", false)
+	f2, err := readNextFrame(t, rUserOff)
+	if err != nil || f2.Event != sse.EventBrowserCacheInvalidated || f2.ID != "" {
+		t.Fatalf("user_off initial frame = (%+v, %v), want browser_cache.invalidated", f2, err)
+	}
+	var ev2 sse.BrowserCacheInvalidatedEvent
+	if err := json.Unmarshal([]byte(f2.Data), &ev2); err != nil || ev2.Reason != sse.BrowserCacheInvalidatedUserDisabled {
+		t.Fatalf("user_off initial payload = (%+v, %v), want %q", ev2, err, sse.BrowserCacheInvalidatedUserDisabled)
+	}
+
+	// Drive-only OAuth stream connecting while caching is off does NOT receive browser_cache.invalidated.
+	rDriveOnly := open("ws_admin_off", true)
+	hub.PublishPreviewReady("ws_admin_off", "itm_drive_sentinel", "thumb")
+	f3, err := readNextFrame(t, rDriveOnly)
+	if err != nil || f3.Event != sse.EventPreviewReady {
+		t.Fatalf("drive-only initial frame = (%+v, %v), want preview.ready sentinel", f3, err)
 	}
 }

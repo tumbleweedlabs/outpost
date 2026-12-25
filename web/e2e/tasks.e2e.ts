@@ -1,4 +1,4 @@
-import { admin, connectLocalBridgeMailAccount, expect, post, setPreferences, test } from './instance';
+import { admin, connectLocalBridgeMailAccount, expect, post, setPreferences, test, visibleApp } from './instance';
 
 test.use({ preSeedAdmin: true });
 
@@ -62,8 +62,8 @@ test('Tasks Board renders 4 default Columns, supports quick-add (c/n/+ New), che
   await expect(quickAdd).toHaveCount(0);
 
   // Story 7: pressing `n` also focuses Inbox quick-add, and clicking + New does too.
-  // Hold the POST until the input commits disabled so focus restoration after
-  // re-enabling is exercised deterministically even on a fast machine.
+  // Hold the POST to prove optimistic quick-add inserts immediately while keeping
+  // the input enabled, cleared, and focused for rapid entry.
   await page.keyboard.press('n');
   await expect(quickAdd).toBeFocused();
   await quickAdd.fill('Write weekly notes');
@@ -76,12 +76,15 @@ test('Tasks Board renders 4 default Columns, supports quick-add (c/n/+ New), che
     if (route.request().method() === 'POST') {
       await createGate;
     }
-    await route.continue();
+    await route.continue().catch(() => {});
   };
   await page.route(tasksCreateURL, createRoute);
   try {
     await quickAdd.press('Enter');
-    await expect(quickAdd).toBeDisabled();
+    await expect(inboxCol).toContainText('Write weekly notes');
+    await expect(quickAdd).toBeEnabled();
+    await expect(quickAdd).toHaveValue('');
+    await expect(quickAdd).toBeFocused();
     releaseCreate();
     await expect(inboxCol.getByTestId('task-card-T-02')).toContainText('Write weekly notes');
     await expect(quickAdd).toBeFocused();
@@ -357,8 +360,10 @@ test('Tasks Board bounds viewport height so only Columns scroll on desktop (with
   await page.goto('/tasks');
   const inboxCards = page.getByTestId('tasks-column-inbox').locator('.tasks-column-cards');
   const todoCards = page.getByTestId('tasks-column-to-do').locator('.tasks-column-cards');
-  await expect(inboxCards.locator('.task-card')).toHaveCount(16);
-  await expect(todoCards.locator('.task-card')).toHaveCount(16);
+  await expect(inboxCards.locator('[role="list"]')).toHaveAttribute('aria-rowcount', '16');
+  await expect(todoCards.locator('[role="list"]')).toHaveAttribute('aria-rowcount', '16');
+  await expect(inboxCards.locator('.task-card').first()).toBeVisible();
+  await expect(todoCards.locator('.task-card').first()).toBeVisible();
 
   async function expectBoardSingleScroll(label: string, expectedFlat: boolean) {
     const metrics = await page.evaluate(() => {
@@ -443,7 +448,8 @@ test('Tasks Board bounds viewport height so only Columns scroll on desktop (with
   await page.getByRole('radio', { name: 'List' }).click();
   const list = page.getByTestId('tasks-list');
   await expect(list).toBeVisible();
-  await expect(list.locator('.tasks-row')).toHaveCount(32);
+  await expect(list.locator('.tasks-list-virtual')).toHaveAttribute('aria-rowcount', '32');
+  await expect(list.locator('.tasks-row').first()).toBeVisible();
   const listMetrics = await page.evaluate(() => {
     const doc = document.documentElement;
     const s = document.querySelector<HTMLElement>('[data-testid="tasks-surface"]')!;
@@ -651,7 +657,7 @@ test('Phone look: bar navigation behind leading button, flat rows, full-screen T
     await expect(page).toHaveURL(/\/tasks/);
 
     // 1. No stacked sidebar above the list; per-app bar shows leading Views button + current view title.
-    await expect(page.getByTestId('pillar-sidebar')).toHaveCount(0);
+    await expect(visibleApp(page).getByTestId('pillar-sidebar')).toHaveCount(0);
     await expect(page.getByTestId('tasks-sidebar')).toHaveCount(0);
     await expect(page.getByTestId('tasks-list')).toBeVisible();
     const navBtn = page.getByTestId('tasks-phone-nav-button');
@@ -861,7 +867,7 @@ test('Landscape touch phone (844x390) uses phone look in Tasks with bar navigati
 
     await page.goto(`${origin}/tasks`);
     await expect(page.locator('html')).toHaveAttribute('data-surface', 'phone');
-    await expect(page.getByTestId('pillar-sidebar')).toHaveCount(0);
+    await expect(visibleApp(page).getByTestId('pillar-sidebar')).toHaveCount(0);
     await expect(page.getByTestId('tasks-phone-nav-button')).toBeVisible();
     await expect(page.getByTestId('tasks-list')).toBeVisible();
     await expect(page.getByTestId('tasks-board')).toHaveCount(0);

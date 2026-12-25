@@ -10,6 +10,7 @@ import {
   hasAnyCapability,
   hasCapability,
   mergeCapabilities,
+  supportsCalendarOccurrenceBatch,
   supportsUnifiedContacts,
 } from './capabilities';
 import {
@@ -510,6 +511,9 @@ describe('named capability gating (ADR-0037)', () => {
       MOBILE_CAPABILITIES.DRIVE_MUTATION_PRECONDITIONS,
       MOBILE_CAPABILITIES.DRIVE_DEVICE_ATTRIBUTION,
       MOBILE_CAPABILITIES.DRIVE_CONTENT_SHA256,
+      MOBILE_CAPABILITIES.CALENDAR_OCCURRENCE_BATCH,
+      MOBILE_CAPABILITIES.MAIL_HTML_INLINE_CID,
+      MOBILE_CAPABILITIES.MAIL_VIEW_SUMMARIES,
     ]);
     for (const cap of Object.values(MOBILE_CAPABILITIES)) {
       if (postWave4Capabilities.has(cap)) {
@@ -633,5 +637,39 @@ describe('named capability gating (ADR-0037)', () => {
       MOBILE_CAPABILITIES.DRIVE_FOLDER_SUMMARY,
     ]);
     expect(withoutRecursive.has(MOBILE_CAPABILITIES.DRIVE_RECURSIVE_LIST)).toBe(false);
+  });
+
+  it('registers Spec #1377 Zero-Wait UX calendar_occurrence_batch, mail_html_inline_cid, and mail_view_summaries mapped to Outpost 1.1.0', () => {
+    const zeroWaitCapabilities = [
+      MOBILE_CAPABILITIES.CALENDAR_OCCURRENCE_BATCH,
+      MOBILE_CAPABILITIES.MAIL_HTML_INLINE_CID,
+      MOBILE_CAPABILITIES.MAIL_VIEW_SUMMARIES,
+    ] as const;
+    expect(zeroWaitCapabilities).toEqual([
+      'calendar_occurrence_batch',
+      'mail_html_inline_cid',
+      'mail_view_summaries',
+    ]);
+    for (const cap of zeroWaitCapabilities) {
+      expect(CAPABILITY_MIN_SERVER_VERSION[cap]).toBe('1.1.0');
+      expect(getCapabilityMinServerVersion(cap)).toBe('1.1.0');
+      expect(formatCapabilityGateMessage(cap)).toBe('Needs Outpost server 1.1.0 or later');
+    }
+
+    const withInlineCid = createCapabilityGate([MOBILE_CAPABILITIES.MAIL_HTML_INLINE_CID]);
+    expect(withInlineCid.has(MOBILE_CAPABILITIES.MAIL_HTML_INLINE_CID)).toBe(true);
+
+    const withoutInlineCid = createCapabilityGate([
+      MOBILE_CAPABILITIES.MOBILE_OAUTH,
+      MOBILE_CAPABILITIES.MAIL_VIEW_SUMMARIES,
+    ]);
+    expect(withoutInlineCid.has(MOBILE_CAPABILITIES.MAIL_HTML_INLINE_CID)).toBe(false);
+
+    expect(supportsCalendarOccurrenceBatch([MOBILE_CAPABILITIES.CALENDAR_OCCURRENCE_BATCH])).toBe(
+      true,
+    );
+    expect(supportsCalendarOccurrenceBatch([MOBILE_CAPABILITIES.MOBILE_OAUTH])).toBe(false);
+    expect(supportsCalendarOccurrenceBatch([])).toBe(false);
+    expect(supportsCalendarOccurrenceBatch(undefined)).toBe(false);
   });
 });

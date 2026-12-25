@@ -7,6 +7,7 @@ import {
   post,
   setPreferences,
   test,
+  visibleApp,
 } from './instance';
 
 test.use({ preSeedAdmin: true });
@@ -676,7 +677,7 @@ test.describe('Mail Views on <768px phone Mailboxes', () => {
 
     await page.goto('/mail');
     const listPane = page.getByTestId('mail-list-pane');
-    const sidebar = page.getByTestId('pillar-sidebar');
+    const sidebar = visibleApp(page).getByTestId('pillar-sidebar');
     const readingPane = page.getByTestId('mail-reading-pane');
 
     await listPane.getByRole('button', { name: 'Mailboxes' }).click();

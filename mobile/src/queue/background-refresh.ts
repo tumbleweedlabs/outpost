@@ -1,6 +1,7 @@
 import { AUTH_LOCK_TIMEOUT_ERROR_CODE, type RefreshSessionOptions } from '../auth/store';
 import type { AppTooOldDetails, TerminalWipeReason } from '../core/contracts';
 import type { PendingChangeRecord } from '../storage';
+import { readDevicePowerState } from '../sync/warmup-coordinator';
 import { isPersonalSingleCalendarChange } from './calendar-replay-rules';
 import { CONTACTS_PENDING_ACTIONS } from './contacts-replay-rules';
 import { DRIVE_PENDING_ACTIONS } from './drive-replay-rules';
@@ -13,8 +14,9 @@ import type { BackgroundAuthSession } from './background-mail-send';
  * Unified periodic background refresh (Spec #1132, #1158, #1276, #1318).
  *
  * Driven by Outpost's native iOS (`BGAppRefreshTask` daytime + `BGProcessingTask`
- * overnight/charging) and Android (`PeriodicWorkRequest`) schedulers, routing all
- * SQLite writes through the single headless JS runtime (`ADR-0036`).
+ * overnight/charging) and Android (daytime 15-minute `PeriodicWorkRequest` +
+ * charging-only full `PeriodicWorkRequest`) schedulers, routing all SQLite
+ * writes through the single headless JS runtime (`ADR-0036`, `ADR-0040`).
  *
  * One OS background wakeup runs, in order:
  * 1. `delta_catch_up`: `GET /api/v1/sync/changes` from the saved cursor.
@@ -24,9 +26,10 @@ import type { BackgroundAuthSession } from './background-mail-send';
  *    `read_prefetch` guarantees a long 1-year Mail backfill can never starve queued
  *    email or offline edits when the OS ends the background wakeup (`ADR-0036`).
  * 4. `read_prefetch`: passes `trigger` and `budget` (`short` for daytime ~30s
- *    `BGAppRefreshTask` bursts vs `full` for overnight `BGProcessingTask` /
- *    Android `PeriodicWorkRequest` backfill) to the configured prefetch handler
- *    so prefetch implementations (e.g. #1322) can scope reads to the budget.
+ *    iOS `BGAppRefreshTask` bursts and daytime Android 15-minute `PeriodicWorkRequest`
+ *    wakes vs `full` for overnight/charging iOS `BGProcessingTask` and Android
+ *    charging-only `PeriodicWorkRequest` backfills) to the configured prefetch
+ *    handler so prefetch implementations (e.g. #1322) can scope reads to the budget.
  *
  * Guards: when the app is already open in the foreground (or becomes active
  * between steps), defers immediately to the active foreground sync engine
@@ -48,10 +51,23 @@ export type BackgroundRefreshTrigger =
   | 'unknown';
 export type BackgroundRefreshBudget = 'short' | 'full';
 
+export type PushWakeEventType =
+  | 'mail'
+  | 'mail_followup'
+  | 'calendar_reminder'
+  | 'task_reminder';
+
+export const VISIBLE_PUSH_WAKE_EVENT_TYPES: ReadonlySet<PushWakeEventType> = new Set([
+  'mail',
+  'mail_followup',
+  'calendar_reminder',
+  'task_reminder',
+]);
+
 export interface PushNewMailWakePayload {
   readonly reference: string;
   readonly collapseId: string | null;
-  readonly eventType: 'mail';
+  readonly eventType: PushWakeEventType;
 }
 
 export function parseBackgroundRefreshTrigger(data: unknown): BackgroundRefreshTrigger {
@@ -86,8 +102,11 @@ export function parsePushNewMailWakePayload(data: unknown): PushNewMailWakePaylo
       ? record.eventType.trim().toLowerCase()
       : typeof record.event_type === 'string'
         ? record.event_type.trim().toLowerCase()
-        : 'mail';
-  if (rawEventType && rawEventType !== 'mail') {
+        : '';
+  const eventType: PushWakeEventType = rawEventType === ''
+    ? 'mail'
+    : (rawEventType as PushWakeEventType);
+  if (!VISIBLE_PUSH_WAKE_EVENT_TYPES.has(eventType)) {
     return null;
   }
   const rawCollapseId =
@@ -99,14 +118,18 @@ export function parsePushNewMailWakePayload(data: unknown): PushNewMailWakePaylo
   return {
     reference: rawReference,
     collapseId: rawCollapseId || null,
-    eventType: 'mail',
+    eventType,
   };
 }
 
 export function resolveBackgroundRefreshBudget(
   trigger: BackgroundRefreshTrigger,
 ): BackgroundRefreshBudget {
-  return trigger === 'app_refresh' || trigger === 'push_new_mail' ? 'short' : 'full';
+  return trigger === 'app_refresh' ||
+    trigger === 'periodic' ||
+    trigger === 'push_new_mail'
+    ? 'short'
+    : 'full';
 }
 
 export type BackgroundRefreshStepName =
@@ -410,19 +433,12 @@ interface ExpoNetworkLike {
   getNetworkStateAsync(): Promise<{ isConnected?: boolean | null; isInternetReachable?: boolean | null }>;
 }
 
-interface ExpoBatteryLike {
-  getBatteryLevelAsync(): Promise<number>;
-  getBatteryStateAsync(): Promise<number>;
-  isLowPowerModeEnabledAsync(): Promise<boolean>;
-  BatteryState: { readonly CHARGING: number; readonly FULL: number };
-}
-
 /**
  * Reads network and battery state from `expo-network` and `expo-battery`. Anything
  * that cannot be read counts as unknown, which never blocks the pass on its own.
  */
 export async function readDeviceBackgroundConditions(): Promise<BackgroundRefreshConditions> {
-  const [network, battery] = await Promise.all([
+  const [network, power] = await Promise.all([
     import('expo-network')
       .then(async (mod) => {
         const state = await (mod as unknown as ExpoNetworkLike).getNetworkStateAsync();
@@ -432,28 +448,13 @@ export async function readDeviceBackgroundConditions(): Promise<BackgroundRefres
         return state.isConnected && state.isInternetReachable !== false;
       })
       .catch(() => null),
-    import('expo-battery')
-      .then(async (mod) => {
-        const Battery = mod as unknown as ExpoBatteryLike;
-        const [level, state, lowPowerMode] = await Promise.all([
-          Battery.getBatteryLevelAsync(),
-          Battery.getBatteryStateAsync(),
-          Battery.isLowPowerModeEnabledAsync(),
-        ]);
-        return {
-          // expo-battery reports -1 when the level is unknown (e.g. simulators).
-          batteryLevel: Number.isFinite(level) && level >= 0 ? level : null,
-          charging: state === Battery.BatteryState.CHARGING || state === Battery.BatteryState.FULL,
-          lowPowerMode: Boolean(lowPowerMode),
-        };
-      })
-      .catch(() => null),
+    readDevicePowerState(),
   ]);
   return {
     networkConnected: network,
-    batteryLevel: battery?.batteryLevel ?? null,
-    charging: battery?.charging ?? false,
-    lowPowerMode: battery?.lowPowerMode ?? false,
+    batteryLevel: power.batteryLevel,
+    charging: power.charging,
+    lowPowerMode: power.lowPowerMode,
   };
 }
 

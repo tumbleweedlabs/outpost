@@ -1,9 +1,10 @@
 import { Forward, Reply, ReplyAll } from 'lucide-react';
 import { useQuery } from '@tanstack/react-query';
-import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { preferencesQuery } from '../../api/queries';
 import { useDateTimePreferences } from '../../lib/date-time';
 import { isPhoneViewport, useIsPhone } from '../../lib/phone';
+import { useAppActivityContext } from '../../shell/app-activity-context';
 import { useMailAccounts } from '../accounts-query';
 import { configuredShortcuts, type ShortcutActionId } from '../../shortcuts/registry';
 import { useShortcuts } from '../../shortcuts/use-shortcuts';
@@ -168,6 +169,8 @@ export function useInlineReplyFor(threadID: string) {
 // typed meanwhile.
 export function InlineReply({ userID, threadID }: { userID: string; threadID: string }) {
   const isPhone = useIsPhone();
+  const activity = useAppActivityContext();
+  const activityVisible = activity?.active ?? true;
   const undock = useCompose((s) => s.undock);
   const session = useCompose((s) => s.session);
   const view = useCompose((s) => s.view);
@@ -175,33 +178,29 @@ export function InlineReply({ userID, threadID }: { userID: string; threadID: st
   const handleInlineMount = useCallback((key: number) => {
     mountedKeyRef.current = key;
   }, []);
-  useEffect(() => {
-    if (isPhone) return undefined;
+  useLayoutEffect(() => {
+    if (isPhone || !activityVisible) return undefined;
     // Children's effects run before their parent's, so this slot counts as a
     // host itself before asking for the reply back.
     const release = registerInlineHost(threadID);
     undock(threadID);
     return () => {
       release();
-      // If the user leaves the conversation before the lazy ComposeSheet
-      // finishes mounting, dock the session so the reply does not stay hidden.
-      queueMicrotask(() => {
-        const current = useCompose.getState().session;
-        if (
-          current?.placement === 'inline'
-          && current.seed.reply?.threadID === threadID
-          && mountedKeyRef.current !== current.key
-          && !hasInlineHost(threadID)
-        ) {
-          useCompose.getState().dock(current.key, current.seed);
-        }
-      });
+      const state = useCompose.getState();
+      const current = state.session;
+      if (
+        current?.placement === 'inline'
+        && current.seed.reply?.threadID === threadID
+        && !hasInlineHost(threadID)
+      ) {
+        state.dock(current.key, state.capture?.() ?? current.seed);
+      }
     };
-  }, [isPhone, threadID, undock]);
+  }, [activityVisible, isPhone, threadID, undock]);
   useEffect(() => {
-    if (!isPhone && view === 'docked') undock(threadID);
-  }, [isPhone, threadID, undock, view]);
-  if (isPhone || session?.placement !== 'inline' || session.seed.reply?.threadID !== threadID) return null;
+    if (!isPhone && activityVisible && view === 'docked') undock(threadID);
+  }, [activityVisible, isPhone, threadID, undock, view]);
+  if (!activityVisible || isPhone || session?.placement !== 'inline' || session.seed.reply?.threadID !== threadID) return null;
   return (
     <LazyBoundary
       label="Email composer"

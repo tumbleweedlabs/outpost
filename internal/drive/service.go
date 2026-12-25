@@ -112,6 +112,9 @@ type Service struct {
 	newWatcher          func() (*fsnotify.Watcher, error)
 	hashFile            func(context.Context, *os.Root, foundItem) (string, error)
 	onWatchStatus       func(string, WatchStatus)
+	// Test-only hooks for verifying workspace lock concurrency and exclusion.
+	onWorkspaceLock     atomic.Pointer[func(string)]
+	onWorkspaceRLock    atomic.Pointer[func(string) func()]
 	hasActiveSession    func(string) bool
 	lastActivity        sync.Map // Workspace ID -> time.Time
 	onItemsInvalidated  func(ctx context.Context, q *sqlcgen.Queries, workspaceID string, itemIDs []string, reason string) ([]wsync.Change, error)
@@ -588,6 +591,13 @@ func (s *Service) finishIndexing(workspaceID string) {
 func (s *Service) isIndexing(workspaceID string) bool {
 	_, ok := s.indexing.Load(workspaceID)
 	return ok
+}
+
+// IsWorkspaceReady reports whether workspaceID's storage is neither mid-index
+// nor marked unavailable, so HTTP conditional GET middleware can avoid hiding
+// transient 503/unavailable states behind a 304 Not Modified response.
+func (s *Service) IsWorkspaceReady(workspaceID string) bool {
+	return s.workspaceStatus(workspaceID) == nil
 }
 
 func (s *Service) workspaceStatus(workspaceID string) error {

@@ -11,11 +11,11 @@ export type OutpostBackgroundRefreshStatusCode =
   (typeof OUTPOST_BACKGROUND_REFRESH_STATUS)[keyof typeof OUTPOST_BACKGROUND_REFRESH_STATUS];
 
 export interface OutpostBackgroundRefreshRegisterOptions {
-  /** Daytime iOS `BGAppRefreshTask` and Android `PeriodicWorkRequest` interval (minutes, >= 15). */
+  /** Daytime iOS `BGAppRefreshTask` and Android short-budget `PeriodicWorkRequest` interval (minutes, >= 15). */
   readonly minimumInterval?: number;
-  /** Heavier overnight/charging iOS `BGProcessingTask` interval (minutes, >= 15). */
+  /** Heavier overnight/charging iOS `BGProcessingTask` and Android full-budget `PeriodicWorkRequest` interval (minutes, >= 15). */
   readonly processingInterval?: number;
-  /** Whether iOS `BGProcessingTask` requests external power (default `true`). */
+  /** Whether iOS `BGProcessingTask` and Android full-budget `PeriodicWorkRequest` require external power / charging (default `true`). */
   readonly processingRequiresExternalPower?: boolean;
 }
 

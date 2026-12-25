@@ -51,6 +51,9 @@ const (
 	// older than 30 days post-resolution and unresolved rows older than 30 days
 	// from creation.
 	KindPrunePushNotificationRefs = "maintenance.prune_push_notification_refs"
+	// KindOptimizeDatabase runs SQLite PRAGMA optimize during scheduled daily
+	// maintenance to keep sqlite_stat1 query-planner statistics fresh.
+	KindOptimizeDatabase = "maintenance.optimize_database"
 
 	DailyPruningInterval               = 24 * time.Hour
 	JobRetentionDays                   = 30
@@ -269,6 +272,16 @@ func RegisterMaintenanceJobs(
 		return err
 	}
 
+	if err := mgr.Register(KindOptimizeDatabase, PoolMaintenance, func(ctx context.Context, _ RunContext) error {
+		if err := store.Optimize(ctx); err != nil {
+			return fmt.Errorf("optimize database: %w", err)
+		}
+		logger.InfoContext(ctx, "ran scheduled SQLite PRAGMA optimize")
+		return nil
+	}); err != nil {
+		return err
+	}
+
 	for _, kind := range []string{
 		KindPruneWorkspaceChanges,
 		KindPruneIdempotencyKeys,
@@ -281,6 +294,7 @@ func RegisterMaintenanceJobs(
 		KindPruneNotificationDismissals,
 		KindPruneMailRuleRuns,
 		KindPrunePushNotificationRefs,
+		KindOptimizeDatabase,
 	} {
 		if err := mgr.SchedulePeriodic(PeriodicSpec{
 			Kind:        kind,

@@ -63,6 +63,7 @@ import {
   parseBackgroundRefreshTrigger,
   parsePushNewMailWakePayload,
   readDeviceBackgroundConditions,
+  resolveBackgroundRefreshBudget,
   runBackgroundRefresh,
   type BackgroundRefreshBudget,
   type BackgroundRefreshConditions,
@@ -305,7 +306,7 @@ export function setActiveBackgroundRefreshProvider(
   activeRefreshProvider = provider;
 }
 let inFlightBackgroundPass: Promise<BackgroundTaskResultCode> | null = null;
-let inFlightBackgroundPassKind: 'periodic' | 'push_new_mail' | null = null;
+let inFlightBackgroundPassKind: 'periodic_short' | 'periodic_full' | 'push_new_mail' | null = null;
 let liveStorageOpeningCount = 0;
 let activeHeadlessStorageWork: Promise<void> | null = null;
 
@@ -1758,6 +1759,7 @@ async function prefetchSavedTextHeadless(options: {
         apiClient,
         cacheStore,
         queryClient,
+        capabilities,
         onPersistQueryKey: persistKey,
       }),
       prefetchContacts: createContactsBackgroundPrefetchRunner({
@@ -1796,9 +1798,15 @@ async function prefetchSavedTextHeadless(options: {
         getAccessToken: () => options.authSession.getAccessToken(),
         fetchImpl: options.fetchImpl,
         protocolRevision: DEFAULT_MOBILE_PROTOCOL_REVISION,
+        capabilities,
         onPersistQueryKey: persistKey,
       }),
-      fetcherFor: createBackgroundPrefetchFetchers({ apiClient, cacheStore, queryClient }),
+      fetcherFor: createBackgroundPrefetchFetchers({
+        apiClient,
+        cacheStore,
+        queryClient,
+        capabilities,
+      }),
       onRefreshed: persistKey,
     });
     if (result.stoppedOnDiskFull) {
@@ -1844,13 +1852,16 @@ export interface RunPushNewMailBackgroundWakeResult {
 }
 
 /**
- * Guards and executes one visible new-mail push background wake (`ADR-0026`, `ADR-0036`):
+ * Guards and executes one visible-push piggyback background wake (`mail`,
+ * `mail_followup`, `calendar_reminder`, or `task_reminder` per `ADR-0026`,
+ * `ADR-0036`, `ADR-0040`):
  * - Defers immediately to foreground sync if the app is already open.
  * - Skips cleanly when offline or signed out.
  * - Honors the 3-second shared auth-refresh lock (`BACKGROUND_REFRESH_LOCK_TIMEOUT_MS`),
  *   skipping cleanly (`auth_lock_busy`) if the NSE or foreground app holds the lock.
- * - Runs the lightweight reference-resolution + Inbox/message prefetch without running
- *   unrelated periodic backfill or 20-minute `sweep` cooldown logic.
+ * - Runs targeted reference-resolution + item warming + delta catch-up without
+ *   running unrelated periodic backfill or 20-minute `sweep` cooldown logic,
+ *   and with zero extra silent pushes.
  */
 export async function runPushNewMailBackgroundWake(
   options: RunPushNewMailBackgroundWakeOptions,
@@ -2068,12 +2079,12 @@ async function runHeadlessPushNewMailWake(
           { createOutpostClient },
           { QueryClient },
           persistence,
-          { runPushNewMailPrefetch },
+          { runVisiblePushWarmPrefetch },
         ] = await Promise.all([
           import('@outpost/api-client'),
           import('@tanstack/react-query'),
           import('../storage/query-persistence'),
-          import('../sync/mail-background-prefetch'),
+          import('../sync/visible-push-warm'),
         ]);
 
         if (ctx.isForeground() || ctx.signal.aborted) {
@@ -2138,7 +2149,12 @@ async function runHeadlessPushNewMailWake(
               await persistence.persistQueryToCache(queryClient, cacheStore, queryKey);
             };
 
-            const outcome = await runPushNewMailPrefetch({
+            const cachedCapabilities = queryClient.getQueryData<readonly string[]>([
+              'me',
+              'capabilities',
+            ]);
+            const outcome = await runVisiblePushWarmPrefetch({
+              eventType: ctx.wake.eventType,
               reference: ctx.wake.reference,
               apiClient,
               cacheStore,
@@ -2147,15 +2163,19 @@ async function runHeadlessPushNewMailWake(
               getAccessToken: () => ctx.authSession.getAccessToken(),
               fetchImpl: authAwareFetch,
               protocolRevision: DEFAULT_MOBILE_PROTOCOL_REVISION,
+              capabilities: cachedCapabilities,
               signal: ctx.signal,
               isForeground: ctx.isForeground,
               onPersistQueryKey: persistKey,
+              reconcileHeadlessPillarDelta: true,
             });
 
             if (
               outcome.status === 'completed' ||
               outcome.status === 'deferred_foreground' ||
               outcome.status === 'not_found' ||
+              outcome.status === 'terminal_rejected' ||
+              outcome.status === 'signed_out' ||
               outcome.status === 'app_too_old' ||
               outcome.status === 'disk_full'
             ) {
@@ -2201,12 +2221,25 @@ async function executeBackgroundMailSendTask(
 ): Promise<BackgroundTaskResultCode> {
   const trigger = parseBackgroundRefreshTrigger(taskBody?.data);
   const pushWake = parsePushNewMailWakePayload(taskBody?.data);
-  const passKind: 'periodic' | 'push_new_mail' = pushWake ? 'push_new_mail' : 'periodic';
+  const passKind: 'periodic_short' | 'periodic_full' | 'push_new_mail' = pushWake
+    ? 'push_new_mail'
+    : resolveBackgroundRefreshBudget(trigger) === 'full'
+      ? 'periodic_full'
+      : 'periodic_short';
 
-  // Only coalesce a periodic/app_refresh wake onto another already-running
-  // periodic pass. A periodic wake arriving during a push_new_mail pass MUST
-  // queue behind it so queued mail sends and pending changes are never skipped.
-  if (inFlightBackgroundPass && passKind === 'periodic' && inFlightBackgroundPassKind === 'periodic') {
+  // Only coalesce onto an already-running periodic pass with an equal or larger
+  // budget:
+  // - A `periodic_full` (`processing`) wake arriving while a `periodic_short`
+  //   (`periodic` / `app_refresh`) pass is running MUST queue behind it so deep
+  //   charging backfills are never swallowed by a daytime short pass.
+  // - A periodic wake arriving during a `push_new_mail` pass MUST queue behind
+  //   it so queued mail sends and pending changes are never skipped.
+  const canCoalesceOntoInFlight =
+    inFlightBackgroundPass !== null &&
+    passKind !== 'push_new_mail' &&
+    (inFlightBackgroundPassKind === 'periodic_full' ||
+      (passKind === 'periodic_short' && inFlightBackgroundPassKind === 'periodic_short'));
+  if (canCoalesceOntoInFlight && inFlightBackgroundPass) {
     return inFlightBackgroundPass;
   }
 
@@ -2407,9 +2440,10 @@ export interface RegisterBackgroundMailSendTaskOptions {
 
 /**
  * Idempotently registers Outpost's native background refresh scheduler:
- * - iOS: daytime battery `BGAppRefreshTask` (`minimumInterval`) alongside
- *   overnight/charging `BGProcessingTask` (`processingInterval`).
- * - Android: resilient WorkManager `PeriodicWorkRequest` (`minimumInterval`).
+ * - iOS: daytime battery `BGAppRefreshTask` (`minimumInterval`, `'short'` budget)
+ *   alongside overnight/charging `BGProcessingTask` (`processingInterval`, `'full'` budget).
+ * - Android: daytime `PeriodicWorkRequest` (`minimumInterval`, `'short'` budget)
+ *   alongside charging-only `PeriodicWorkRequest` (`processingInterval`, `'full'` budget).
  * Gracefully no-ops when background tasks are unavailable or restricted
  * (e.g. simulator / Expo Go / web).
  */

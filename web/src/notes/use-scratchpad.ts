@@ -12,6 +12,8 @@ import { newIdempotencyKey } from '../api/idempotency';
 import { APIError } from '../api/result';
 import { showToast } from '../components/ui/toast';
 import { useWorkspaceEventDispatcher } from '../realtime/use-workspace-events';
+import { isWorkspaceSSEHealthy } from '../routing/query-client';
+import { useAppActivitySlotLifecycle } from '../shell/app-activity-context';
 import {
   createNoteCreatedRequest,
   createNoteRequest,
@@ -184,34 +186,102 @@ function createScratchpadRecoveryStorage(userID: string): NoteSessionRecoverySto
   };
 }
 
-export const sharedScratchpadSessionRegistry = createNoteSessionRegistry((userID, itemID, hooks) =>
-  createNoteSession({
+export const sharedScratchpadSessionRegistry = createNoteSessionRegistry((userID, itemID, hooks, seed) => {
+  const initialDoc = seed?.initialDoc ?? null;
+  const seedQC = seed?.queryClient;
+  let allowFreshCacheOnce = Boolean(initialDoc && seed?.skipInitialFetchIfFresh);
+  const scratchpadKey = ['notes', userID, 'scratchpad'] as const;
+
+  const transport: NoteSessionTransport = seedQC
+    ? {
+        async getNote(_id, signal) {
+          if (allowFreshCacheOnce) {
+            allowFreshCacheOnce = false;
+            const q = seedQC.getQueryCache().find<ScratchpadDocument>({ queryKey: scratchpadKey, exact: true });
+            const cached = q?.state.status === 'success' ? q.state.data : undefined;
+            if (cached && q && !q.state.isInvalidated && isWorkspaceSSEHealthy()) {
+              return scratchpadToNoteDocument(cached);
+            }
+          }
+          allowFreshCacheOnce = false;
+          const doc = await getScratchpadRequest(signal);
+          seedQC.setQueryData(scratchpadKey, doc);
+          return scratchpadToNoteDocument(doc);
+        },
+        async saveNote(_id, content, etag) {
+          const saved = await saveScratchpadRequest(content, etag);
+          seedQC.setQueryData(scratchpadKey, saved);
+          return scratchpadToSaveResult(saved);
+        },
+        renameNote: scratchpadTransport.renameNote,
+        createNote: createNoteRequest,
+      }
+    : scratchpadTransport;
+
+  const session = createNoteSession({
     itemID,
-    transport: scratchpadTransport,
+    initialDoc,
+    transport,
     recovery: createScratchpadRecoveryStorage(userID),
     timers: browserTimers,
     connectivity: browserConnectivity,
     subscribeRefresh: hooks.subscribeRefresh,
     onListsChanged: hooks.onListsChanged,
     newIdempotencyKey,
-  }),
-);
+  });
 
-export function useScratchpadSession(userID: string) {
+  if (seedQC) {
+    hooks.onBeforeStart?.(() => {
+      const snap = session.getSnapshot();
+      allowFreshCacheOnce = !snap.problem && !snap.offline;
+    });
+  }
+
+  return session;
+});
+
+export interface UseScratchpadSessionOptions {
+  isPreservedOnHide?: () => boolean;
+}
+
+export function useScratchpadSession(userID: string, options: UseScratchpadSessionOptions = {}) {
+  const queryClient = useQueryClient();
   const dispatcher = useWorkspaceEventDispatcher();
+  const registerSlotResource = useAppActivitySlotLifecycle();
   const matchingDispatcher = dispatcher && dispatcher.userID === userID ? dispatcher : null;
 
   const dispatcherRef = useRef(matchingDispatcher);
   dispatcherRef.current = matchingDispatcher;
 
-  const entry = sharedScratchpadSessionRegistry.getOrCreate(userID, SCRATCHPAD_SESSION_ID);
+  const isPreservedOnHideRef = useRef(options.isPreservedOnHide);
+  isPreservedOnHideRef.current = options.isPreservedOnHide;
+
+  const registerSlotResourceRef = useRef(registerSlotResource);
+  registerSlotResourceRef.current = registerSlotResource;
+
+  const cachedQuery = queryClient.getQueryCache().find<ScratchpadDocument>({
+    queryKey: ['notes', userID, 'scratchpad'],
+    exact: true,
+  });
+  const cachedScratchpad = cachedQuery?.state.status === 'success' ? cachedQuery.state.data : undefined;
+  const skipInitialFetchIfFresh = Boolean(
+    cachedScratchpad && cachedQuery && !cachedQuery.state.isInvalidated && isWorkspaceSSEHealthy(),
+  );
+  const entry = sharedScratchpadSessionRegistry.getOrCreate(userID, SCRATCHPAD_SESSION_ID, {
+    initialDoc: cachedScratchpad ? scratchpadToNoteDocument(cachedScratchpad) : null,
+    queryClient,
+    skipInitialFetchIfFresh,
+  });
   const { session } = entry;
 
   const view = useSyncExternalStore(session.subscribe, session.getSnapshot, session.getSnapshot);
 
   const leaseRef = useRef<NoteSessionLease | null>(null);
+  const hiddenHoldCleanupRef = useRef<(() => void) | null>(null);
 
   useEffect(() => {
+    hiddenHoldCleanupRef.current?.();
+    hiddenHoldCleanupRef.current = null;
     const lease = sharedScratchpadSessionRegistry.retain(entry, {
       dispatcher: dispatcherRef.current,
       readOnly: false,
@@ -219,9 +289,27 @@ export function useScratchpadSession(userID: string) {
     leaseRef.current = lease;
     return () => {
       if (leaseRef.current === lease) leaseRef.current = null;
-      lease.release({ flush: true });
+      const preserveAcrossHide = Boolean(isPreservedOnHideRef.current?.());
+      const holdToken = preserveAcrossHide ? Symbol('scratchpad-activity-hide') : undefined;
+      lease.release({ flush: true, hiddenHoldToken: holdToken });
+      if (holdToken) {
+        let released = false;
+        let unregisterSlot: (() => void) | null = null;
+        const releaseHold = () => {
+          if (released) return;
+          released = true;
+          unregisterSlot?.();
+          unregisterSlot = null;
+          sharedScratchpadSessionRegistry.releasePreservedHidden(userID, SCRATCHPAD_SESSION_ID, holdToken);
+        };
+        unregisterSlot = registerSlotResourceRef.current?.({
+          isAttached: () => Boolean(isPreservedOnHideRef.current?.()),
+          destroy: releaseHold,
+        }) ?? null;
+        hiddenHoldCleanupRef.current = releaseHold;
+      }
     };
-  }, [entry]);
+  }, [entry, userID]);
 
   useEffect(() => {
     leaseRef.current?.update({ dispatcher: matchingDispatcher, readOnly: false });

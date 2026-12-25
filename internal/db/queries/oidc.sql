@@ -1,6 +1,6 @@
 -- name: InsertOIDCFlow :exec
-INSERT INTO oidc_flows (state_hash, browser_hash, config_hash, nonce, verifier, purpose, session_id, next_url, expires_at)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?);
+INSERT INTO oidc_flows (state_hash, browser_hash, config_hash, nonce, verifier, purpose, session_id, next_url, shared_device, expires_at)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
 
 -- name: TakeOIDCFlow :one
 DELETE FROM oidc_flows

@@ -119,6 +119,10 @@ function evictContactPhotoCacheForChange(change: SyncChangeItem): void {
 /**
  * Invalidates the default TanStack Query keys for a single delta change without
  * awaiting active refetch completion, returning the invalidated keys.
+ *
+ * When tab focus state is tracked, focused-tab keys use `refetchType: 'active'`
+ * while inactive mounted-tab keys use `refetchType: 'none'` (reconciled by
+ * coalesced quiet background refreshers or on tab focus).
  */
 export function invalidateDefaultQueriesForChange(
   queryClient: QueryClient,
@@ -127,7 +131,7 @@ export function invalidateDefaultQueriesForChange(
   evictContactPhotoCacheForChange(change);
   const keys = defaultQueryKeysForChange(change);
   for (const queryKey of keys) {
-    void queryClient.invalidateQueries({ queryKey });
+    invalidateQueryKeyForTabFocus(queryClient, queryKey);
   }
   return keys;
 }
@@ -210,26 +214,230 @@ export function createNotesHydratorInvalidationRegistry(
   };
 }
 
+export const APP_TAB_PILLARS: ReadonlySet<string> = new Set([
+  'mail',
+  'calendar',
+  'contacts',
+  'tasks',
+  'drive',
+  'notes',
+]);
+
+/**
+ * Top-level TanStack Query roots kept fresh by `MobileSyncEngine` delta sync
+ * (`/api/v1/sync/changes` + SSE `item.changed`). Non-delta queries (such as
+ * Unified Search results or job polling) keep `staleTime: 0` on mount so they
+ * never serve stale ephemeral search results.
+ */
+export const DELTA_SYNCED_QUERY_ROOTS: ReadonlySet<string> = new Set([
+  'mail',
+  'calendar',
+  'calendar-birthdays',
+  'contacts',
+  'tasks',
+  'drive',
+  'notes',
+  'tags',
+  'shares',
+  'notifications',
+  'settings',
+  'storage-usage',
+]);
+
+/** Returns `true` when `queryKey` is kept fresh by `MobileSyncEngine` delta sync. */
+export function isDeltaSyncedQueryKey(queryKey: QueryKey): boolean {
+  const root = typeof queryKey[0] === 'string' ? queryKey[0].trim().toLowerCase() : '';
+  if (!root) {
+    return false;
+  }
+  if (DELTA_SYNCED_QUERY_ROOTS.has(root)) {
+    return true;
+  }
+  const second = typeof queryKey[1] === 'string' ? queryKey[1].trim().toLowerCase() : '';
+  if (root === 'me' && second === 'preferences') {
+    return true;
+  }
+  if (root === 'push' && second === 'devices') {
+    return true;
+  }
+  return false;
+}
+
+type SplitInvalidationRefetchType = 'active' | 'none';
+export type TabFocusChangeListener = (pillar: string, active: boolean) => void;
+
 const focusedTabsByPillar = new Map<string, boolean>();
+const visibleSurfacesByPillar = new Map<string, Set<string>>();
+const tabFocusListeners = new Set<TabFocusChangeListener>();
 
 function normalizePillarKey(pillar: string): string {
   return pillar.trim().toLowerCase();
 }
 
 /**
+ * Registers or clears an auxiliary on-screen UI surface (such as the Workbench
+ * drawer's Tasks panel) that actively renders a pillar's queries even while
+ * another App tab is focused (#1406).
+ */
+export function setPillarSurfaceVisible(
+  surfaceId: string,
+  pillar: string,
+  visible: boolean,
+): void {
+  const normalizedSurface = surfaceId.trim();
+  const normalizedPillar = normalizePillarKey(pillar);
+  if (!normalizedSurface || !normalizedPillar) {
+    return;
+  }
+  const existing = visibleSurfacesByPillar.get(normalizedPillar);
+  const wasVisible = existing ? existing.size > 0 : false;
+  if (visible) {
+    const set = existing ?? new Set<string>();
+    set.add(normalizedSurface);
+    visibleSurfacesByPillar.set(normalizedPillar, set);
+  } else if (existing) {
+    existing.delete(normalizedSurface);
+    if (existing.size === 0) {
+      visibleSurfacesByPillar.delete(normalizedPillar);
+    }
+  }
+  const isNowVisible = (visibleSurfacesByPillar.get(normalizedPillar)?.size ?? 0) > 0;
+  if (wasVisible !== isNowVisible && !isTabFocused(normalizedPillar)) {
+    for (const listener of [...tabFocusListeners]) {
+      listener(normalizedPillar, isNowVisible);
+    }
+  }
+}
+
+export function isPillarSurfaceVisible(pillar: string): boolean {
+  const key = normalizePillarKey(pillar);
+  if (!key) {
+    return false;
+  }
+  return (visibleSurfacesByPillar.get(key)?.size ?? 0) > 0;
+}
+
+/** Returns `true` when `pillar` is either the focused tab or visibly rendered by an open surface (e.g. Workbench). */
+export function isPillarVisibleOnScreen(pillar: string): boolean {
+  return isTabFocused(pillar) || isPillarSurfaceVisible(pillar);
+}
+
+/**
+ * Maps a TanStack Query key to its owning App tab pillar (`'mail'`, `'calendar'`,
+ * `'contacts'`, `'tasks'`, `'drive'`, or `'notes'`), or `null` for shell/global
+ * queries (`['settings']`, `['me', 'preferences']`, `['push', 'devices']`, etc.).
+ */
+export function getTabPillarForQueryKey(queryKey: QueryKey): string | null {
+  const root = typeof queryKey[0] === 'string' ? normalizePillarKey(queryKey[0]) : '';
+  if (!root) {
+    return null;
+  }
+  if (root === 'calendar-birthdays') {
+    return 'calendar';
+  }
+  return APP_TAB_PILLARS.has(root) ? root : null;
+}
+
+/**
+ * Returns the most recently focused tab pillar, or `null` when no tab focus has
+ * been registered.
+ */
+export function getFocusedTabPillar(): string | null {
+  let focused: string | null = null;
+  for (const [pillar, active] of focusedTabsByPillar.entries()) {
+    if (active) {
+      focused = pillar;
+    }
+  }
+  return focused;
+}
+
+/**
+ * Subscribes to tab-focus transitions emitted by `setTabFocused`.
+ */
+export function subscribeTabFocusChange(listener: TabFocusChangeListener): () => void {
+  tabFocusListeners.add(listener);
+  return () => {
+    tabFocusListeners.delete(listener);
+  };
+}
+
+function resolveRefetchTypeForQueryKey(
+  queryKey: QueryKey,
+): SplitInvalidationRefetchType | undefined {
+  const tabPillar = getTabPillarForQueryKey(queryKey);
+  if (!tabPillar || focusedTabsByPillar.size === 0) {
+    return undefined;
+  }
+  return isPillarVisibleOnScreen(tabPillar) ? 'active' : 'none';
+}
+
+function invalidateQueryKeyForTabFocus(
+  queryClient: QueryClient,
+  queryKey: QueryKey,
+  overrideRefetchType?: SplitInvalidationRefetchType,
+): void {
+  const refetchType = overrideRefetchType ?? resolveRefetchTypeForQueryKey(queryKey);
+  if (refetchType !== undefined) {
+    void queryClient.invalidateQueries({ queryKey, refetchType });
+    // Always keep the shell Tasks due badge fresh when a Tasks delta arrives
+    // while Tasks is inactive (even under Low Power Mode when quiet refresh defers).
+    if (
+      refetchType === 'none' &&
+      queryKey.length === 1 &&
+      typeof queryKey[0] === 'string' &&
+      queryKey[0].trim().toLowerCase() === 'tasks'
+    ) {
+      void queryClient.invalidateQueries({ queryKey: ['tasks', 'counts'], refetchType: 'active' });
+    }
+  } else {
+    void queryClient.invalidateQueries({ queryKey });
+  }
+}
+
+/**
+ * Reconciles active queries belonging to `pillar` that were previously marked
+ * stale via `refetchType: 'none'` while that tab was hidden. Fires zero refetches
+ * when all queries for `pillar` are already fresh.
+ */
+export function refetchInvalidatedQueriesForPillar(
+  queryClient: QueryClient,
+  pillar: string,
+): void {
+  const normalized = normalizePillarKey(pillar);
+  if (!normalized || !APP_TAB_PILLARS.has(normalized)) {
+    return;
+  }
+  void queryClient.refetchQueries({
+    type: 'active',
+    predicate: (query) =>
+      query.state.isInvalidated && getTabPillarForQueryKey(query.queryKey) === normalized,
+  });
+}
+
+/**
  * Tracks whether a given App tab (`'mail'`, `'calendar'`, `'contacts'`, `'tasks'`,
- * `'drive'`, `'notes'`, ...) is currently focused (distinct from mounted-but-hidden
- * Expo Router tab screens, which keep React Query observers active while another tab is open).
+ * `'drive'`, `'notes'`, `'settings'`, ...) is currently focused (distinct from
+ * mounted-but-hidden Expo Router tab screens, which keep React Query observers
+ * active while another tab is open).
  */
 export function setTabFocused(pillar: string, active: boolean): void {
   const key = normalizePillarKey(pillar);
   if (!key) {
     return;
   }
+  const wasActive = focusedTabsByPillar.get(key) === true;
+  if (wasActive === active) {
+    return;
+  }
   if (active) {
+    focusedTabsByPillar.delete(key);
     focusedTabsByPillar.set(key, true);
   } else {
     focusedTabsByPillar.delete(key);
+  }
+  for (const listener of [...tabFocusListeners]) {
+    listener(key, active);
   }
 }
 
@@ -241,9 +449,10 @@ export function isTabFocused(pillar: string): boolean {
   return focusedTabsByPillar.get(key) === true;
 }
 
-/** Clears all tracked tab-focus state (primarily for deterministic unit tests). */
+/** Clears all tracked tab-focus and auxiliary surface visibility state (primarily for deterministic unit tests). */
 export function resetTabFocusState(): void {
   focusedTabsByPillar.clear();
+  visibleSurfacesByPillar.clear();
 }
 
 /**
@@ -392,6 +601,7 @@ export async function reconcileMailBulkCacheForSyncChanges(
                   .filter((fid): fid is string => Boolean(fid && fid.trim())),
               ),
             );
+            const { views: _staleViews, ...detailWithoutStaleViews } = cachedConv.detail;
             await runWithDiskFullGuard(() =>
               upsertCachedMailConversations(cacheStore, [
                 {
@@ -400,7 +610,7 @@ export async function reconcileMailBulkCacheForSyncChanges(
                   primaryFolderId: folderIds[0] ?? '',
                   folderIds,
                   mergeFolderIds: false,
-                  detail: { ...cachedConv.detail, messages: filtered },
+                  detail: { ...detailWithoutStaleViews, messages: filtered },
                 },
               ]),
             ).catch(() => undefined);
@@ -455,10 +665,11 @@ export interface CreateMailCacheInvalidationRegistryOptions {
    */
   readonly isMailTabActive?: (queryClient: QueryClient) => boolean;
   /**
-   * Optional gate to skip quiet foreground refresh while app is backgrounded
-   * (where background refresh's own `read_prefetch` step handles Mail prefetch).
+   * Optional gate to skip quiet foreground refresh (e.g. while app is backgrounded,
+   * where background refresh's own `read_prefetch` step handles Mail prefetch, or
+   * when Low Power Mode / low unplugged battery defers inactive heavy backfills).
    */
-  readonly shouldRunQuietRefresh?: () => boolean;
+  readonly shouldRunQuietRefresh?: (pillar: 'mail') => boolean | Promise<boolean>;
   readonly onInactiveMailRefresh: (input: QuietInactiveMailRefreshInput) => Promise<void>;
 }
 
@@ -514,7 +725,7 @@ export function createMailCacheInvalidationRegistry(
         pendingThreadIds.clear();
         pendingMessageIds.clear();
 
-        if (!shouldRunQuietRefresh() || isMailTabActive(qc)) {
+        if (isMailTabActive(qc) || !(await shouldRunQuietRefresh('mail')) || disposed) {
           continue;
         }
 
@@ -642,9 +853,10 @@ export interface InactiveTabPillarRegistration {
 export interface CreateInactiveTabInvalidationRegistryOptions {
   /**
    * Optional global gate to skip quiet foreground refresh (for example while the
-   * app is backgrounded, where background refresh's own `read_prefetch` runs).
+   * app is backgrounded, where background refresh's own `read_prefetch` runs, or
+   * when Low Power Mode / low unplugged battery defers inactive heavy backfills).
    */
-  readonly shouldRunQuietRefresh?: () => boolean;
+  readonly shouldRunQuietRefresh?: (pillar: string) => boolean | Promise<boolean>;
   /** Initial per-pillar registrations (e.g. `calendar`, `contacts`, `tasks`, `drive`, `notes`). */
   readonly pillars?: Readonly<Record<string, InactiveTabPillarRegistration>>;
 }
@@ -720,8 +932,13 @@ export function createInactiveTabInvalidationRegistry(
 
         const isActive = state.registration.isTabActive
           ? state.registration.isTabActive(qc)
-          : isTabFocused(state.pillar);
-        if (!shouldRunQuietRefresh() || isActive) {
+          : isPillarVisibleOnScreen(state.pillar);
+        if (
+          isActive ||
+          !(await shouldRunQuietRefresh(state.pillar)) ||
+          state.disposed ||
+          registryDisposed
+        ) {
           continue;
         }
 
@@ -999,15 +1216,32 @@ export function composeInvalidationRegistries(
   });
 }
 
-function isSimpleQueryKeyInvalidation(
+function isCoalesceableQueryKeyInvalidation(
   filters: unknown,
   options: unknown,
-): filters is { readonly queryKey: QueryKey } {
+): filters is {
+  readonly queryKey: QueryKey;
+  readonly refetchType?: SplitInvalidationRefetchType;
+} {
   if (options !== undefined || !filters || typeof filters !== 'object') {
     return false;
   }
-  const keys = Object.keys(filters);
-  return keys.length === 1 && keys[0] === 'queryKey' && Array.isArray((filters as { queryKey?: unknown }).queryKey);
+  const record = filters as Record<string, unknown>;
+  if (!Array.isArray(record.queryKey)) {
+    return false;
+  }
+  const keys = Object.keys(record);
+  if (keys.length === 1 && keys[0] === 'queryKey') {
+    return true;
+  }
+  return (
+    keys.length === 2 &&
+    keys.includes('queryKey') &&
+    keys.includes('refetchType') &&
+    (record.refetchType === 'active' ||
+      record.refetchType === 'none' ||
+      record.refetchType === undefined)
+  );
 }
 
 /**
@@ -1015,10 +1249,14 @@ function isSimpleQueryKeyInvalidation(
  * (from `/api/v1/sync/changes` or SSE `item.changed`), and reconciles `cache.db`'s
  * offline FTS5 search index when `options.cacheStore` is supplied.
  *
- * Deduplicates simple `{ queryKey }` invalidations across the entire batch —
- * including those triggered by `customRegistry` handlers — so a large catch-up
- * page (e.g. 200 items) invalidates each affected query prefix once rather than
- * aborting and re-firing active queries hundreds of times in a tight loop.
+ * Splits focused vs. inactive tab invalidations: focused-tab keys use
+ * `refetchType: 'active'` while inactive mounted-tab keys use `refetchType: 'none'`
+ * (reconciled by coalesced quiet background refreshers or on tab focus).
+ *
+ * Deduplicates simple `{ queryKey, refetchType? }` invalidations across the entire
+ * batch — including those triggered by `customRegistry` handlers — so a large
+ * catch-up page (e.g. 200 items) invalidates each affected query prefix once rather
+ * than aborting and re-firing active queries hundreds of times in a tight loop.
  *
  * Marks queries stale synchronously and triggers active refetches without awaiting
  * network refetch completion so slow or failing screens never block catch-up
@@ -1034,23 +1272,58 @@ export async function invalidateQueriesForChanges(
     return;
   }
 
-  const keysToInvalidate = new Map<string, QueryKey>();
-  const flushedKeys = new Set<string>();
-  const recordKey = (key: QueryKey) => {
+  const keysToInvalidate = new Map<
+    string,
+    { readonly queryKey: QueryKey; refetchType: SplitInvalidationRefetchType | undefined }
+  >();
+  const flushedKeys = new Map<string, SplitInvalidationRefetchType | undefined>();
+  const recordKey = (
+    key: QueryKey,
+    explicitRefetchType?: SplitInvalidationRefetchType,
+  ) => {
     const serialized = JSON.stringify(key);
-    if (!flushedKeys.has(serialized)) {
-      keysToInvalidate.set(serialized, key);
+    const resolvedRefetchType = explicitRefetchType ?? resolveRefetchTypeForQueryKey(key);
+    if (flushedKeys.has(serialized)) {
+      const prevFlushed = flushedKeys.get(serialized);
+      if (prevFlushed === 'none' && resolvedRefetchType !== 'none') {
+        keysToInvalidate.set(serialized, { queryKey: key, refetchType: resolvedRefetchType });
+      }
+      return;
+    }
+    const existing = keysToInvalidate.get(serialized);
+    if (!existing) {
+      keysToInvalidate.set(serialized, { queryKey: key, refetchType: resolvedRefetchType });
+    } else if (existing.refetchType === 'none' && resolvedRefetchType !== 'none') {
+      existing.refetchType = resolvedRefetchType;
     }
   };
   const flushRecordedKeys = () => {
-    for (const [serialized, queryKey] of keysToInvalidate.entries()) {
-      flushedKeys.add(serialized);
-      void queryClient.invalidateQueries({ queryKey });
+    for (const [serialized, entry] of keysToInvalidate.entries()) {
+      flushedKeys.set(serialized, entry.refetchType);
+      if (entry.refetchType !== undefined) {
+        void queryClient.invalidateQueries({
+          queryKey: entry.queryKey,
+          refetchType: entry.refetchType,
+        });
+        if (
+          entry.refetchType === 'none' &&
+          entry.queryKey.length === 1 &&
+          typeof entry.queryKey[0] === 'string' &&
+          entry.queryKey[0].trim().toLowerCase() === 'tasks'
+        ) {
+          void queryClient.invalidateQueries({
+            queryKey: ['tasks', 'counts'],
+            refetchType: 'active',
+          });
+        }
+      } else {
+        void queryClient.invalidateQueries({ queryKey: entry.queryKey });
+      }
     }
     keysToInvalidate.clear();
   };
 
-  // Coalesce simple `{ queryKey }` invalidations invoked inside per-pillar
+  // Coalesce simple `{ queryKey, refetchType? }` invalidations invoked inside per-pillar
   // custom handlers (e.g. `invalidateDefaultQueriesForChange`) across the batch.
   const batchQueryClient: QueryClient = customRegistry
     ? new Proxy(queryClient, {
@@ -1060,8 +1333,8 @@ export async function invalidateQueriesForChanges(
               filters?: Parameters<QueryClient['invalidateQueries']>[0],
               invalidateOptions?: Parameters<QueryClient['invalidateQueries']>[1],
             ) => {
-              if (isSimpleQueryKeyInvalidation(filters, invalidateOptions)) {
-                recordKey(filters.queryKey);
+              if (isCoalesceableQueryKeyInvalidation(filters, invalidateOptions)) {
+                recordKey(filters.queryKey, filters.refetchType);
                 return Promise.resolve();
               }
               return target.invalidateQueries(filters, invalidateOptions);
@@ -1116,10 +1389,16 @@ export function invalidateQueriesForOperationalEvent(
       void queryClient.invalidateQueries({ queryKey: ['jobs'] });
       return;
     case 'preview.ready':
-      void queryClient.invalidateQueries({ queryKey: ['drive'] });
+      invalidateQueryKeyForTabFocus(queryClient, ['drive']);
       return;
     case 'mail.counts_updated':
-      void queryClient.invalidateQueries({ queryKey: ['mail'] });
+      if (focusedTabsByPillar.size > 0 && !isTabFocused('mail')) {
+        // Keep shell unread badges fresh without refetching hidden Mail lists.
+        void queryClient.invalidateQueries({ queryKey: ['mail'], refetchType: 'none' });
+        void queryClient.invalidateQueries({ queryKey: ['mail', 'folders'], refetchType: 'active' });
+        return;
+      }
+      invalidateQueryKeyForTabFocus(queryClient, ['mail']);
       return;
     case 'sync.status': {
       const pillar = typeof payload?.pillar === 'string' ? payload.pillar.trim().toLowerCase() : '';
@@ -1132,7 +1411,7 @@ export function invalidateQueriesForOperationalEvent(
           op: 'upsert',
         });
         for (const queryKey of keys) {
-          void queryClient.invalidateQueries({ queryKey });
+          invalidateQueryKeyForTabFocus(queryClient, queryKey);
         }
       }
       return;
@@ -1145,7 +1424,26 @@ export function invalidateQueriesForOperationalEvent(
 /**
  * Marks all cached TanStack Query entries stale after a `410` cache-only rebuild
  * or `resync.required` signal without blocking on active refetch completion.
+ * When tab focus state is tracked, only the focused tab (and non-tab queries)
+ * refetches immediately; hidden tabs stay quiet (`refetchType: 'none'`).
  */
 export function invalidateAllSyncQueries(queryClient: QueryClient): void {
-  void queryClient.invalidateQueries();
+  if (focusedTabsByPillar.size === 0) {
+    void queryClient.invalidateQueries();
+    return;
+  }
+  void queryClient.invalidateQueries({
+    refetchType: 'active',
+    predicate: (query) => {
+      const pillar = getTabPillarForQueryKey(query.queryKey);
+      return pillar === null || isPillarVisibleOnScreen(pillar);
+    },
+  });
+  void queryClient.invalidateQueries({
+    refetchType: 'none',
+    predicate: (query) => {
+      const pillar = getTabPillarForQueryKey(query.queryKey);
+      return pillar !== null && !isPillarVisibleOnScreen(pillar);
+    },
+  });
 }

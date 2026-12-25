@@ -3,6 +3,7 @@ import type { SelectionController } from '../components/selection';
 import { showToast } from '../components/ui/toast';
 import { formatDueDate } from './api/format';
 import type { useBulkTasks, useMoveTask, useToggleTaskDone } from './api/mutations';
+import { isOptimisticTaskID } from './api/optimistic-core';
 import type { Task, TaskColumn } from './api/types';
 import { TASK_PRIORITY_OPTIONS } from './context-menu';
 import { announceTaskAction } from './drag';
@@ -23,66 +24,63 @@ export function useTasksFieldMutations({
 }) {
   const handleToggleDone = useCallback(
     (task: Task, nextDone: boolean, options?: { keepFocus?: boolean }) => {
-      toggleDone.mutate(
-        { task, done: nextDone },
-        {
-          onSuccess: (result) => {
-            if (options?.keepFocus) {
-              selection.setSingle(task.id);
-              focusTaskElement(task.id);
-            }
-            if (!nextDone) return;
-            const cascaded = result.cascaded_subtask_ids ?? [];
-            const details: string[] = [];
-            if (result.return_date) {
-              details.push(`Back ${formatDueDate(result.return_date, today)}`);
-            }
-            if (cascaded.length > 0) {
-              details.push(
-                `Also checked off ${cascaded.length} ${cascaded.length === 1 ? 'subtask' : 'subtasks'}`,
-              );
-            }
-            showToast({
-              id: 'tasks-check-off',
-              message: `Checked off ${task.ref}`,
-              detail: details.length > 0 ? details.join(' · ') : undefined,
-              action: {
-                label: 'Undo',
-                run: () => {
-                  toggleDone.mutate(
-                    {
-                      task: result,
-                      done: false,
-                      restoreSubtaskIDs: cascaded.length > 0 ? cascaded : undefined,
-                      skipIfMatch: true,
+      if (isOptimisticTaskID(task.id)) return;
+      void toggleDone.mutateAsync({ task, done: nextDone }).then(
+        (result) => {
+          if (options?.keepFocus) {
+            selection.setSingle(task.id);
+            focusTaskElement(task.id);
+          }
+          if (!nextDone) return;
+          const cascaded = result.cascaded_subtask_ids ?? [];
+          const details: string[] = [];
+          if (result.return_date) {
+            details.push(`Back ${formatDueDate(result.return_date, today)}`);
+          }
+          if (cascaded.length > 0) {
+            details.push(
+              `Also checked off ${cascaded.length} ${cascaded.length === 1 ? 'subtask' : 'subtasks'}`,
+            );
+          }
+          showToast({
+            id: 'tasks-check-off',
+            message: `Checked off ${task.ref}`,
+            detail: details.length > 0 ? details.join(' · ') : undefined,
+            action: {
+              label: 'Undo',
+              run: () => {
+                void toggleDone
+                  .mutateAsync({
+                    task: result,
+                    done: false,
+                    restoreSubtaskIDs: cascaded.length > 0 ? cascaded : undefined,
+                    skipIfMatch: true,
+                  })
+                  .then(
+                    () => {
+                      if (options?.keepFocus) {
+                        selection.setSingle(task.id);
+                        focusTaskElement(task.id);
+                      }
                     },
-                    {
-                      onSuccess: () => {
-                        if (options?.keepFocus) {
-                          selection.setSingle(task.id);
-                          focusTaskElement(task.id);
-                        }
-                      },
-                      onError: (err) => {
-                        showToast({
-                          message: 'Could not undo check-off',
-                          detail: err instanceof Error ? err.message : undefined,
-                          tone: 'error',
-                        });
-                      },
+                    (err) => {
+                      showToast({
+                        message: 'Could not undo check-off',
+                        detail: err instanceof Error ? err.message : undefined,
+                        tone: 'error',
+                      });
                     },
                   );
-                },
               },
-            });
-          },
-          onError: (err) => {
-            showToast({
-              message: nextDone ? 'Could not check off task' : 'Could not uncheck task',
-              detail: err instanceof Error ? err.message : undefined,
-              tone: 'error',
-            });
-          },
+            },
+          });
+        },
+        (err) => {
+          showToast({
+            message: nextDone ? 'Could not check off task' : 'Could not uncheck task',
+            detail: err instanceof Error ? err.message : undefined,
+            tone: 'error',
+          });
         },
       );
     },
@@ -90,7 +88,8 @@ export function useTasksFieldMutations({
   );
 
   const handleMoveTasks = useCallback(
-    (targets: readonly Task[], column: TaskColumn) => {
+    (rawTargets: readonly Task[], column: TaskColumn) => {
+      const targets = rawTargets.filter((t) => !isOptimisticTaskID(t.id));
       if (targets.length === 0) return;
       const snapshot = targets.map((t) => ({
         task: t,
@@ -99,56 +98,67 @@ export function useTasksFieldMutations({
       if (targets.length === 1) {
         const target = targets[0]!;
         const prevColID = target.column_id;
-        moveTask.mutate(
-          { task: target, column_id: column.id },
-          {
-            onSuccess: (updated) => {
-              const cascaded = updated.cascaded_subtask_ids ?? [];
-              const liveMsg =
-                column.role === 'done' && !target.completed_at
-                  ? `Checked off ${target.ref} and moved to ${column.name}`
-                  : `Moved ${target.ref} to ${column.name}`;
-              announceTaskAction(liveMsg);
-              showToast({
-                id: 'tasks-move',
-                message: `Moved ${target.ref} to ${column.name}`,
-                action: {
-                  label: 'Undo',
-                  run: () => {
-                    if (column.role === 'done' && !target.completed_at) {
-                      toggleDone.mutate({
+        void moveTask.mutateAsync({ task: target, column_id: column.id }).then(
+          (updated) => {
+            const cascaded = updated.cascaded_subtask_ids ?? [];
+            const liveMsg =
+              column.role === 'done' && !target.completed_at
+                ? `Checked off ${target.ref} and moved to ${column.name}`
+                : `Moved ${target.ref} to ${column.name}`;
+            announceTaskAction(liveMsg);
+            showToast({
+              id: 'tasks-move',
+              message: `Moved ${target.ref} to ${column.name}`,
+              action: {
+                label: 'Undo',
+                run: () => {
+                  if (column.role === 'done' && !target.completed_at) {
+                    void toggleDone
+                      .mutateAsync({
                         task: updated,
                         done: false,
                         restoreSubtaskIDs: cascaded.length > 0 ? cascaded : undefined,
                         skipIfMatch: true,
+                      })
+                      .catch((err) => {
+                        showToast({
+                          message: 'Could not undo move',
+                          detail: err instanceof Error ? err.message : undefined,
+                          tone: 'error',
+                        });
                       });
-                    } else {
-                      moveTask.mutate({ task: updated, column_id: prevColID });
-                    }
-                  },
+                  } else {
+                    void moveTask.mutateAsync({ task: updated, column_id: prevColID }).catch((err) => {
+                      showToast({
+                        message: 'Could not undo move',
+                        detail: err instanceof Error ? err.message : undefined,
+                        tone: 'error',
+                      });
+                    });
+                  }
                 },
-              });
-            },
-            onError: (err) => {
-              showToast({
-                message: 'Could not move task',
-                detail: err instanceof Error ? err.message : undefined,
-                tone: 'error',
-              });
-            },
+              },
+            });
+          },
+          (err) => {
+            showToast({
+              message: 'Could not move task',
+              detail: err instanceof Error ? err.message : undefined,
+              tone: 'error',
+            });
           },
         );
         return;
       }
 
-      bulkTasks.mutate(
-        {
+      void bulkTasks
+        .mutateAsync({
           action: 'move',
           task_ids: targets.map((t) => t.id),
           column_id: column.id,
-        },
-        {
-          onSuccess: (result) => {
+        })
+        .then(
+          (result) => {
             const count = result.updated_count;
             if (count === 0) {
               showToast({ message: `Selected tasks are already in ${column.name}` });
@@ -201,32 +211,32 @@ export function useTasksFieldMutations({
               },
             });
           },
-          onError: (err) => {
+          (err) => {
             showToast({
               message: 'Could not move tasks',
               detail: err instanceof Error ? err.message : undefined,
               tone: 'error',
             });
           },
-        },
-      );
+        );
     },
     [bulkTasks, moveTask, toggleDone],
   );
 
   const handleSetPriority = useCallback(
-    (targets: readonly Task[], priority: Task['priority']) => {
+    (rawTargets: readonly Task[], priority: Task['priority']) => {
+      const targets = rawTargets.filter((t) => !isOptimisticTaskID(t.id));
       if (targets.length === 0) return;
       const snapshot = targets.map((t) => ({ id: t.id, prevPriority: t.priority }));
       const label = TASK_PRIORITY_OPTIONS.find((opt) => opt.value === priority)?.label ?? priority;
-      bulkTasks.mutate(
-        {
+      void bulkTasks
+        .mutateAsync({
           action: 'priority',
           task_ids: targets.map((t) => t.id),
           priority,
-        },
-        {
-          onSuccess: (result) => {
+        })
+        .then(
+          (result) => {
             const count = result.updated_count;
             if (count === 0) return;
             showToast({
@@ -260,35 +270,35 @@ export function useTasksFieldMutations({
               },
             });
           },
-          onError: (err) => {
+          (err) => {
             showToast({
               message: 'Could not update priority',
               detail: err instanceof Error ? err.message : undefined,
               tone: 'error',
             });
           },
-        },
-      );
+        );
     },
     [bulkTasks],
   );
 
   const handleSetDueDate = useCallback(
-    (targets: readonly Task[], dueDate: string) => {
+    (rawTargets: readonly Task[], dueDate: string) => {
+      const targets = rawTargets.filter((t) => !isOptimisticTaskID(t.id));
       if (targets.length === 0) return;
       const snapshot = targets.map((t) => ({
         id: t.id,
         prevDueDate: t.due_date ?? '',
         prevDueTime: t.due_time ?? '',
       }));
-      bulkTasks.mutate(
-        {
+      void bulkTasks
+        .mutateAsync({
           action: 'due_date',
           task_ids: targets.map((t) => t.id),
           due_date: dueDate,
-        },
-        {
-          onSuccess: (result) => {
+        })
+        .then(
+          (result) => {
             const count = result.updated_count;
             if (count === 0) return;
             showToast({
@@ -326,32 +336,42 @@ export function useTasksFieldMutations({
               },
             });
           },
-          onError: (err) => {
+          (err) => {
             showToast({
               message: 'Could not update due date',
               detail: err instanceof Error ? err.message : undefined,
               tone: 'error',
             });
           },
-        },
-      );
+        );
     },
     [bulkTasks],
   );
 
   const handleApplyTags = useCallback(
-    async (targets: readonly Task[], addTags: string[], removeTags: string[]) => {
+    async (rawTargets: readonly Task[], addTags: string[], removeTags: string[]) => {
+      const targets = rawTargets.filter((t) => !isOptimisticTaskID(t.id));
       if (targets.length === 0) return;
       const snapshot = targets.map((t) => ({
         id: t.id,
         prevTags: new Set(t.tags ?? []),
       }));
-      const result = await bulkTasks.mutateAsync({
-        action: 'tag',
-        task_ids: targets.map((t) => t.id),
-        ...(addTags.length > 0 ? { add_tags: addTags } : {}),
-        ...(removeTags.length > 0 ? { remove_tags: removeTags } : {}),
-      });
+      let result;
+      try {
+        result = await bulkTasks.mutateAsync({
+          action: 'tag',
+          task_ids: targets.map((t) => t.id),
+          ...(addTags.length > 0 ? { add_tags: addTags } : {}),
+          ...(removeTags.length > 0 ? { remove_tags: removeTags } : {}),
+        });
+      } catch (err) {
+        showToast({
+          message: 'Could not update tags',
+          detail: err instanceof Error ? err.message : undefined,
+          tone: 'error',
+        });
+        return;
+      }
       const count = result.updated_count;
       if (count === 0) return;
       showToast({

@@ -64,10 +64,12 @@ export interface SavedMailView {
 // Preserves the active folder/view and open message per browser history entry so
 // navigating to Mail settings and hitting Back returns to the exact same view.
 const savedMailViews = new Map<string, SavedMailView>();
-// Preserves a view the User explicitly picked during this SPA session so
-// returning to Mail from another pillar (e.g. Mail -> Drive -> Mail) comes back
-// to that view, while fresh arrivals use the configured startup inbox.
+// Preserves a view and open message the User explicitly picked during this SPA
+// session so returning to Mail from another App — even after `<Activity>` slot
+// eviction on phones or low-RAM devices — comes back to that Mail View/thread,
+// while fresh arrivals use the configured startup inbox.
 const sessionMailSelections = new Map<string, MailSelection>();
+const sessionMailSelectedMessages = new Map<string, string | null>();
 
 export function getSavedMailView(key: string): SavedMailView | undefined {
   return savedMailViews.get(key);
@@ -90,8 +92,21 @@ export function setSessionMailSelection(userID: string, selection: MailSelection
   sessionMailSelections.set(userID, selection);
 }
 
+export function getSessionMailSelectedMessage(userID: string): string | null {
+  return sessionMailSelectedMessages.get(userID) ?? null;
+}
+
+export function setSessionMailSelectedMessage(userID: string, messageID: string | null) {
+  if (messageID === null) {
+    sessionMailSelectedMessages.delete(userID);
+  } else {
+    sessionMailSelectedMessages.set(userID, messageID);
+  }
+}
+
 export function clearMailSessionViews(userID: string) {
   sessionMailSelections.delete(userID);
+  sessionMailSelectedMessages.delete(userID);
   const prefix = `${userID}:`;
   for (const key of savedMailViews.keys()) {
     if (key.startsWith(prefix)) savedMailViews.delete(key);

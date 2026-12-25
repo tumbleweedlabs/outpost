@@ -4,6 +4,7 @@ import { useCallback, type ReactNode, type RefObject } from 'react';
 import { shouldBlockOverlayDismiss } from './overlay-dirty-guard';
 import { useOverlayFinalFocus, type OverlayFinalFocus } from './overlay-focus';
 import { usePhoneOverlay } from './overlay-top-layer';
+import { useAppActivityContext } from '../../shell/app-activity-context';
 import './dialog.css';
 
 export type PhoneOverlayForm = 'sheet' | 'page';
@@ -82,9 +83,12 @@ export function Dialog({
     ? (trailing ?? primaryAction ?? null)
     : (trailing ?? defaultCloseButton);
 
+  const activity = useAppActivityContext();
+  const isActivityVisible = activity?.active ?? true;
+
   return (
     <BaseDialog.Root
-      open
+      open={isActivityVisible}
       disablePointerDismissal={isPhonePage || (isPhoneSheet && effectiveDirty)}
       onOpenChange={(open, details) => {
         if (!open) {
@@ -96,29 +100,31 @@ export function Dialog({
         }
       }}
     >
-      <BaseDialog.Portal ref={portalRef} container={portalContainer}>
-        <BaseDialog.Backdrop className="dialog-backdrop" />
-        <BaseDialog.Popup
-          ref={setCombinedPopupRef}
-          className="dialog"
-          data-variant={variant}
-          data-phone-form={phoneForm}
-          data-testid={testID}
-          initialFocus={initialFocus}
-          finalFocus={resolvedFinalFocus}
-          onKeyDown={onPopupKeyDown}
-        >
-          {phoneForm === 'sheet' && (
-            <div className="phone-sheet-handle" aria-hidden="true" data-testid={`${testID}-handle`} />
-          )}
-          <div className="dialog-heading">
-            {headerLeading}
-            <BaseDialog.Title>{title}</BaseDialog.Title>
-            {headerTrailing}
-          </div>
-          {variant === 'account' ? <div className="account-dialog-content">{children}</div> : children}
-        </BaseDialog.Popup>
-      </BaseDialog.Portal>
+      {isActivityVisible && (
+        <BaseDialog.Portal ref={portalRef} container={portalContainer}>
+          <BaseDialog.Backdrop className="dialog-backdrop" />
+          <BaseDialog.Popup
+            ref={setCombinedPopupRef}
+            className="dialog"
+            data-variant={variant}
+            data-phone-form={phoneForm}
+            data-testid={testID}
+            initialFocus={initialFocus}
+            finalFocus={resolvedFinalFocus}
+            onKeyDown={onPopupKeyDown}
+          >
+            {phoneForm === 'sheet' && (
+              <div className="phone-sheet-handle" aria-hidden="true" data-testid={`${testID}-handle`} />
+            )}
+            <div className="dialog-heading">
+              {headerLeading}
+              <BaseDialog.Title>{title}</BaseDialog.Title>
+              {headerTrailing}
+            </div>
+            {variant === 'account' ? <div className="account-dialog-content">{children}</div> : children}
+          </BaseDialog.Popup>
+        </BaseDialog.Portal>
+      )}
     </BaseDialog.Root>
   );
 }

@@ -14,7 +14,7 @@ import (
 type calendarReminderInput struct {
 	CalendarPageInput
 	From     time.Time `query:"from" required:"true" doc:"Exclusive beginning of the reminder window."`
-	Through  time.Time `query:"through" required:"true" doc:"Inclusive end, up to one hour after from."`
+	Through  time.Time `query:"through" required:"true" doc:"Inclusive end, up to 48 hours after from."`
 	Timezone string    `query:"timezone" default:"UTC" maxLength:"128" doc:"IANA time zone used for all-day and floating Calendar events."`
 }
 

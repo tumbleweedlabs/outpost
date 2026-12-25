@@ -54,6 +54,7 @@ export {
   BACKGROUND_REFRESH_LOCK_TIMEOUT_MS,
   BACKGROUND_REFRESH_LOW_BATTERY_LEVEL,
   BACKGROUND_REFRESH_STEP_ORDER,
+  VISIBLE_PUSH_WAKE_EVENT_TYPES,
   createBackgroundReplayGate,
   isSafeBackgroundReplay,
   parseBackgroundRefreshTrigger,
@@ -69,6 +70,7 @@ export {
   type BackgroundRefreshStepName,
   type BackgroundRefreshTrigger,
   type PushNewMailWakePayload,
+  type PushWakeEventType,
 } from './background-refresh';
 export {
   CALENDAR_PENDING_ACTIONS,

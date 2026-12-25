@@ -4,7 +4,8 @@
 -- name: ListCalendarReminderSources :many
 SELECT * FROM calendar_events
 WHERE calendar_events.workspace_id = sqlc.arg(workspace_id)
-    AND (calendar_events.id > sqlc.arg(after_id) OR (calendar_events.id = sqlc.arg(after_id) AND sqlc.arg(resume_series)))
+    AND calendar_events.id >= sqlc.arg(after_id)
+    AND (calendar_events.id > sqlc.arg(after_id) OR sqlc.arg(resume_series))
     AND NOT EXISTS (
         SELECT 1 FROM calendars c
         WHERE c.id = calendar_events.calendar_id AND c.sync_connection_id IS NOT NULL

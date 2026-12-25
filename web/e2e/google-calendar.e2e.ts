@@ -1,4 +1,4 @@
-import { expect, openAddCalendarAccount, openCalendarConnection, openProviderCard, pickCalendarProvider, post, setUpProvider, test } from './instance';
+import { expect, openAddCalendarAccount, openCalendarConnection, openProviderCard, pickCalendarProvider, post, setUpProvider, test, visibleApp } from './instance';
 
 // The smoke Instance and the browser must never reach Google. The real
 // backend starts each sign-in; a page route reads the Google address it chose
@@ -498,7 +498,7 @@ test('shows a warning icon on a Google Calendar account heading only when sync n
   }));
 
   await page.goto('/calendar?view=week&date=2027-03-14');
-  const sidebar = page.getByTestId('pillar-sidebar');
+  const sidebar = visibleApp(page).getByTestId('pillar-sidebar');
   await expect(sidebar.getByRole('heading', { name: 'Google · jane@example.test' })).toBeVisible();
   await expect(sidebar.getByRole('checkbox', { name: 'Show Jane Google' })).toBeChecked();
   await expect(sidebar.getByText(/Two-way sync|Up to date|Following/)).toHaveCount(0);

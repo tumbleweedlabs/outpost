@@ -1,16 +1,15 @@
-import { useQueryClient } from '@tanstack/react-query';
 import { useCallback, useRef } from 'react';
 import type { SelectionController } from '../components/selection';
 import { showToast } from '../components/ui/toast';
 import { formatDueDate } from './api/format';
 import type { useMoveTask, useToggleTaskDone } from './api/mutations';
+import { isOptimisticTaskID } from './api/optimistic-core';
 import { getTaskRequest } from './api/queries';
 import type { Task, TaskColumn } from './api/types';
-import { announceTaskAction, optimisticallyMoveTask } from './drag';
+import { announceTaskAction } from './drag';
 import { focusTaskElement } from './keys';
 
 export function useTasksMoveMutations({
-  userID,
   timezone,
   today,
   tasks,
@@ -26,7 +25,6 @@ export function useTasksMoveMutations({
   moveTask: ReturnType<typeof useMoveTask>;
   toggleDone: ReturnType<typeof useToggleTaskDone>;
 }) {
-  const queryClient = useQueryClient();
   const moveInFlightRef = useRef(false);
 
   const handleDropMoveTask = useCallback(
@@ -36,48 +34,28 @@ export function useTasksMoveMutations({
       neighbor: { before_id?: string; after_id?: string },
       options?: { keepFocus?: boolean; announcement?: string },
     ) => {
+      if (isOptimisticTaskID(task.id)) return;
       const prevColID = task.column_id;
       const wasCompleted = Boolean(task.completed_at);
       const sameColCards = tasks.filter(
-        (t) => !t.parent_id && !t.deleted_at && !t.archived_at && t.column_id === prevColID,
+        (t) => !isOptimisticTaskID(t.id) && !t.parent_id && !t.deleted_at && !t.archived_at && t.column_id === prevColID,
       );
       const prevIndex = sameColCards.findIndex((t) => t.id === task.id);
       const prevBeforeID = prevIndex >= 0 ? sameColCards[prevIndex + 1]?.id : undefined;
       const prevAfterID = prevIndex > 0 ? sameColCards[prevIndex - 1]?.id : undefined;
 
-      // Optimistically apply the new order/column in cached task lists so drops
-      // never snap back while waiting for the server refetch (Findings #1, #7).
+      // Optimistic order/column update + concurrency-safe rollback happen inside useMoveTask.
       moveInFlightRef.current = true;
-      const prevCaches = queryClient.getQueriesData<Task[]>({
-        queryKey: ['tasks', userID, 'list'],
-      });
-      queryClient.setQueriesData<Task[]>(
-        { queryKey: ['tasks', userID, 'list'] },
-        (prev) => (prev ? optimisticallyMoveTask(prev, task.id, destColumn, neighbor) : prev),
-      );
 
-      moveTask.mutate(
-        {
+      void moveTask
+        .mutateAsync({
           task,
           column_id: destColumn.id,
-          ...(neighbor.before_id ? { before_id: neighbor.before_id } : {}),
-          ...(neighbor.after_id ? { after_id: neighbor.after_id } : {}),
-        },
-        {
-          onSettled: () => {
-            moveInFlightRef.current = false;
-          },
-          onSuccess: (updated) => {
-            const { cascaded_subtask_ids: _ignored, ...cleanUpdated } = updated;
-            queryClient.setQueriesData<Task[]>(
-              { queryKey: ['tasks', userID, 'list'] },
-              (prev) =>
-                prev?.map((item) =>
-                  item.id === cleanUpdated.id
-                    ? { ...cleanUpdated, subtasks: cleanUpdated.subtasks ?? item.subtasks }
-                    : item,
-                ),
-            );
+          ...(neighbor.before_id && !isOptimisticTaskID(neighbor.before_id) ? { before_id: neighbor.before_id } : {}),
+          ...(neighbor.after_id && !isOptimisticTaskID(neighbor.after_id) ? { after_id: neighbor.after_id } : {}),
+        })
+        .then(
+          (updated) => {
             if (options?.keepFocus) {
               selection?.setSingle(task.id);
               focusTaskElement(task.id);
@@ -180,25 +158,31 @@ export function useTasksMoveMutations({
               },
             });
           },
-          onError: (err) => {
-            for (const [key, data] of prevCaches) {
-              queryClient.setQueryData(key, data);
-            }
+          (err) => {
             showToast({
               message: 'Could not move task',
               detail: err instanceof Error ? err.message : undefined,
               tone: 'error',
             });
           },
-        },
-      );
+        )
+        .finally(() => {
+          moveInFlightRef.current = false;
+        });
     },
-    [moveTask, queryClient, selection, tasks, timezone, today, toggleDone, userID],
+    [moveTask, selection, tasks, timezone, today, toggleDone],
   );
 
   const handleMakeSubtask = useCallback(
     (source: Task, targetParent: Task) => {
-      if (source.parent_id || source.has_recurrence || targetParent.parent_id || source.id === targetParent.id) {
+      if (
+        isOptimisticTaskID(source.id)
+        || isOptimisticTaskID(targetParent.id)
+        || source.parent_id
+        || source.has_recurrence
+        || targetParent.parent_id
+        || source.id === targetParent.id
+      ) {
         return;
       }
       const prevColID = source.column_id;
@@ -301,7 +285,7 @@ export function useTasksMoveMutations({
       destColumn?: TaskColumn,
       neighbor?: { before_id?: string; after_id?: string },
     ) => {
-      if (!subtask.parent_id) return;
+      if (!subtask.parent_id || isOptimisticTaskID(subtask.id)) return;
       const origParentID = subtask.parent_id;
       const wasCompleted = Boolean(subtask.completed_at);
       const parentTask = tasks.find((t) => t.id === origParentID);

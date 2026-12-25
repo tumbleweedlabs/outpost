@@ -1,11 +1,20 @@
 -- name: GetPreferences :one
-SELECT document, revision, updated_at FROM user_preferences WHERE workspace_id = ?;
+SELECT document, revision, updated_at, browser_cache_enabled FROM user_preferences WHERE workspace_id = ?;
 
 -- name: SavePreferences :exec
 INSERT INTO user_preferences (workspace_id, document, revision, updated_at)
 VALUES (?, ?, ?, ?)
 ON CONFLICT (workspace_id) DO UPDATE SET
     document = excluded.document, revision = excluded.revision, updated_at = excluded.updated_at;
+
+-- name: SavePreferencesWithBrowserCache :exec
+INSERT INTO user_preferences (workspace_id, document, revision, updated_at, browser_cache_enabled)
+VALUES (?, ?, ?, ?, ?)
+ON CONFLICT (workspace_id) DO UPDATE SET
+    document = excluded.document,
+    revision = excluded.revision,
+    updated_at = excluded.updated_at,
+    browser_cache_enabled = excluded.browser_cache_enabled;
 
 -- name: InsertAppPassword :one
 INSERT INTO app_passwords (id, user_id, prefix, secret_mac, key_id, label, access, created_at)
@@ -181,9 +190,17 @@ DELETE FROM user_reset_links WHERE expires_at <= ?;
 UPDATE sessions SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL;
 
 -- name: GetUsableSession :one
-SELECT id, step_up_at FROM sessions
+SELECT id, step_up_at, shared_device, last_seen_at, idle_expires_at, absolute_expires_at, closing_deadline_at FROM sessions
 WHERE id = ? AND user_id = ? AND workspace_id = ? AND revoked_at IS NULL
-AND idle_expires_at > sqlc.arg(now) AND absolute_expires_at > sqlc.arg(now);
+  AND idle_expires_at > sqlc.arg(now)
+  AND absolute_expires_at > sqlc.arg(now)
+  AND (closing_deadline_at IS NULL OR closing_deadline_at > sqlc.arg(now));
+
+-- name: GetUnrevokedSessionForLiveness :one
+SELECT id, step_up_at, shared_device, last_seen_at, idle_expires_at, absolute_expires_at, closing_deadline_at FROM sessions
+WHERE id = ? AND user_id = ? AND workspace_id = ? AND revoked_at IS NULL
+  AND idle_expires_at > sqlc.arg(now)
+  AND absolute_expires_at > sqlc.arg(now);
 
 -- name: HasBootstrapRecord :one
 SELECT count(*) FROM instance_bootstrap WHERE id = 1;

@@ -84,8 +84,8 @@ Outpost eliminates perceived waiting across all six **App**s (Email — includin
 
 - **Seeder & loadgate coverage**: Extend `cmd/outpost-seed` with deterministic Tasks, **Mail View**s/Rules, **Mail VIP**s, and Calendar `VALARM`s; extend `internal/loadgate/load.go` `listPaths` to cover all hot endpoints.
 - **Two-tier verification**:
-  - *Hard per-PR CI gates (zero timing flakiness)*: Go SQL `EXPLAIN QUERY PLAN` + HTTP page-count + gzip/304 tests, and Playwright `web/e2e/zero-wait.e2e.ts` asserting 0 blocking warm-switch requests, 0 focus-storm refetches, 0 duplicate root Drive fetches, 0 idle polling loops, and DOM node ceilings on virtualized lists.
-  - *Non-blocking nightly drift tracking (`nightly-perf.yml`)*: Runs extended `outpost-loadgate` + Playwright Reference Workspace throttled matrix nightly on `main` (plus `workflow_dispatch`), stores structured JSON history, and files/updates a single `Performance drift: <metric>` GitHub issue only after **2 consecutive runs exceed `1.5×` the runner baseline** (auto-closing after 2 consecutive recoveries).
+  - *Hard per-PR CI gates (zero timing flakiness)*: Go SQL `EXPLAIN QUERY PLAN` + HTTP page-count + gzip/304 tests, and Playwright `web/e2e/zero-wait.e2e.ts` asserting 0 blocking warm-switch requests, 0 focus-storm refetches, 0 duplicate root Drive fetches, 0 idle polling loops, and DOM node ceilings on virtualized lists (allowing explicitly non-blocking secondary requests such as `GET /api/v1/tasks/linked?...` on thread open and first-mount non-blocking metadata fetches).
+  - *Non-blocking nightly drift tracking (`nightly-perf.yml`)*: Runs extended `outpost-loadgate` + Playwright Reference Workspace throttled matrix nightly on `main` (plus `workflow_dispatch`), stores structured JSON history, and files/updates a single `Performance drift: <metric>` GitHub issue only after **2 consecutive runs exceed `max(1.5× baseline, baseline + 10 ms)`** (`--min-headroom-ms 10`, preventing sub-millisecond jitter alerts; auto-closing after 2 consecutive recoveries).
 
 ## Considered Options
 

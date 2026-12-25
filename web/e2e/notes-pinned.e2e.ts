@@ -243,8 +243,9 @@ test.describe('Recent Notes view', () => {
     await expect(list.locator('#notes-group-pinned')).toHaveCount(0);
     await expect(list.locator('#notes-group-others')).toHaveCount(0);
 
+    const listGroup = list.getByTestId('notes-list');
     // Page 1 returns 50 notes starting with the newest unpinned notes, not pinned notes.
-    await expect(list.locator('.notes-list-title')).toHaveCount(50);
+    await expect(listGroup).toHaveAttribute('aria-rowcount', '50');
     await expect(list.locator('.notes-list-title').nth(0)).toHaveText('Newest Unpinned');
     await expect(list.locator('.notes-list-title').nth(1)).toHaveText('Second Newest Unpinned');
     await expect(list.locator('.notes-list-title').nth(2)).toHaveText('Pinned 30');
@@ -272,9 +273,44 @@ test.describe('Recent Notes view', () => {
     await list.evaluate((el) => {
       el.scrollTop = el.scrollHeight;
     });
-    await expect(list.locator('.notes-list-title')).toHaveCount(54);
+    await expect(listGroup).toHaveAttribute('aria-rowcount', '54');
     await expect(page.getByTestId('notes-list-end')).toContainText('No more notes');
-    await expect(list.locator('.notes-list-title')).toHaveText(expectedOrder);
+    const collectRecentOrder = async () => {
+      const byPos = new Map<number, string>();
+      const { scrollHeight, clientHeight } = await list.evaluate((el) => ({
+        scrollHeight: el.scrollHeight,
+        clientHeight: el.clientHeight,
+      }));
+      const maxScroll = Math.max(0, scrollHeight - clientHeight);
+      const step = Math.max(180, Math.floor(clientHeight * 0.6));
+      const readBatch = async () => {
+        const batch = await list.locator('li.notes-list-row').evaluateAll((els) =>
+          els.map((el) => ({
+            pos: Number(el.getAttribute('aria-posinset') ?? '0'),
+            title: el.querySelector('.notes-list-title')?.textContent?.trim() ?? '',
+          })),
+        );
+        for (const item of batch) if (item.pos > 0) byPos.set(item.pos, item.title);
+      };
+      await list.evaluate((el) => { el.scrollTop = 0; });
+      await expect(list.locator('li.notes-list-row[aria-posinset="1"]')).toBeAttached();
+      await readBatch();
+      for (let top = step; top <= maxScroll + step; top += step) {
+        const target = Math.min(top, maxScroll);
+        const prevFirst = await list.locator('li.notes-list-row').first().getAttribute('aria-posinset');
+        const prevLast = await list.locator('li.notes-list-row').last().getAttribute('aria-posinset');
+        await list.evaluate((el, y) => { el.scrollTop = y; }, target);
+        await expect.poll(async () => {
+          const curFirst = await list.locator('li.notes-list-row').first().getAttribute('aria-posinset');
+          const curLast = await list.locator('li.notes-list-row').last().getAttribute('aria-posinset');
+          return curFirst !== prevFirst || curLast !== prevLast || curLast === '54';
+        }).toBe(true);
+        await readBatch();
+        if (target >= maxScroll) break;
+      }
+      return [...byPos.entries()].sort((a, b) => a[0] - b[0]).map(([, title]) => title);
+    };
+    expect(await collectRecentOrder()).toEqual(expectedOrder);
     expect(recentRequests.some((url) => Boolean(url.searchParams.get('cursor')))).toBe(true);
 
     // Pinning/unpinning inside Recent updates pin state in place without introducing Pinned groups.
@@ -389,8 +425,9 @@ test.describe('Recent Notes view', () => {
     const heading = page.getByTestId('notes-list-pane').getByRole('heading', { level: 2 });
     const list = page.getByRole('navigation', { name: 'Notes list' });
 
+    const listGroup = list.getByTestId('notes-list');
     await expect(heading).toHaveText('Recent');
-    await expect(list.locator('.notes-list-title')).toHaveCount(50);
+    await expect(listGroup).toHaveAttribute('aria-rowcount', '50');
     await expect(list.locator('#notes-group-pinned')).toHaveCount(0);
     await expect(page.locator('.drive-error')).toHaveCount(0);
 
@@ -398,8 +435,40 @@ test.describe('Recent Notes view', () => {
     await list.evaluate((el) => {
       el.scrollTop = el.scrollHeight;
     });
-    await expect(list.locator('.notes-list-title')).toHaveCount(54);
-    await expect(list.locator('.notes-list-title')).toHaveText(expectedOrder);
+    await expect(listGroup).toHaveAttribute('aria-rowcount', '54');
+    const byPos = new Map<number, string>();
+    const { scrollHeight, clientHeight } = await list.evaluate((el) => ({
+      scrollHeight: el.scrollHeight,
+      clientHeight: el.clientHeight,
+    }));
+    const maxScroll = Math.max(0, scrollHeight - clientHeight);
+    const step = Math.max(180, Math.floor(clientHeight * 0.6));
+    const readBatch = async () => {
+      const batch = await list.locator('li.notes-list-row').evaluateAll((els) =>
+        els.map((el) => ({
+          pos: Number(el.getAttribute('aria-posinset') ?? '0'),
+          title: el.querySelector('.notes-list-title')?.textContent?.trim() ?? '',
+        })),
+      );
+      for (const item of batch) if (item.pos > 0) byPos.set(item.pos, item.title);
+    };
+    await list.evaluate((el) => { el.scrollTop = 0; });
+    await expect(list.locator('li.notes-list-row[aria-posinset="1"]')).toBeAttached();
+    await readBatch();
+    for (let top = step; top <= maxScroll + step; top += step) {
+      const target = Math.min(top, maxScroll);
+      const prevFirst = await list.locator('li.notes-list-row').first().getAttribute('aria-posinset');
+      const prevLast = await list.locator('li.notes-list-row').last().getAttribute('aria-posinset');
+      await list.evaluate((el, y) => { el.scrollTop = y; }, target);
+      await expect.poll(async () => {
+        const curFirst = await list.locator('li.notes-list-row').first().getAttribute('aria-posinset');
+        const curLast = await list.locator('li.notes-list-row').last().getAttribute('aria-posinset');
+        return curFirst !== prevFirst || curLast !== prevLast || curLast === '54';
+      }).toBe(true);
+      await readBatch();
+      if (target >= maxScroll) break;
+    }
+    expect([...byPos.entries()].sort((a, b) => a[0] - b[0]).map(([, title]) => title)).toEqual(expectedOrder);
 
     expect(fallbackNoteURLs.length).toBeGreaterThanOrEqual(2);
     for (const url of fallbackNoteURLs) {

@@ -44,6 +44,10 @@ export const MOBILE_CAPABILITIES = {
   DRIVE_MUTATION_PRECONDITIONS: 'drive_mutation_preconditions',
   DRIVE_DEVICE_ATTRIBUTION: 'drive_device_attribution',
   DRIVE_CONTENT_SHA256: 'drive_content_sha256',
+  // Spec #1377 Zero-Wait UX additive server capabilities
+  CALENDAR_OCCURRENCE_BATCH: 'calendar_occurrence_batch',
+  MAIL_HTML_INLINE_CID: 'mail_html_inline_cid',
+  MAIL_VIEW_SUMMARIES: 'mail_view_summaries',
 } as const;
 
 export type KnownMobileCapability =
@@ -88,6 +92,9 @@ export const CAPABILITY_MIN_SERVER_VERSION: Readonly<Record<KnownMobileCapabilit
   [MOBILE_CAPABILITIES.DRIVE_MUTATION_PRECONDITIONS]: '1.1.0',
   [MOBILE_CAPABILITIES.DRIVE_DEVICE_ATTRIBUTION]: '1.1.0',
   [MOBILE_CAPABILITIES.DRIVE_CONTENT_SHA256]: '1.1.0',
+  [MOBILE_CAPABILITIES.CALENDAR_OCCURRENCE_BATCH]: '1.1.0',
+  [MOBILE_CAPABILITIES.MAIL_HTML_INLINE_CID]: '1.1.0',
+  [MOBILE_CAPABILITIES.MAIL_VIEW_SUMMARIES]: '1.1.0',
 } as const;
 
 /**
@@ -233,6 +240,16 @@ export function createCapabilityGate(capabilities: CapabilitySource): Capability
  */
 export function supportsUnifiedContacts(caps: readonly string[]): boolean {
   return caps.length === 0 || caps.includes(MOBILE_CAPABILITIES.UNIFIED_CONTACTS);
+}
+
+/**
+ * Returns whether the server advertises `calendar_occurrence_batch` (370-day
+ * occurrence/birthday windows and `limit` up to 1000 on `/api/v1/calendar/occurrences`).
+ * Strictly false when the capability is absent so legacy servers stay within their
+ * 93-day / 61-day bounds.
+ */
+export function supportsCalendarOccurrenceBatch(capabilities: CapabilitySource): boolean {
+  return hasCapability(capabilities, MOBILE_CAPABILITIES.CALENDAR_OCCURRENCE_BATCH);
 }
 
 /**

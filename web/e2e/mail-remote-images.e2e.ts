@@ -354,3 +354,206 @@ test('shows verified BIMI logos in Comfortable rows only when the sender is allo
   expect(externalRequests).toEqual([]);
   expect(cspViolations).toEqual([]);
 });
+
+// Builds a valid 24-bit uncompressed BMP exceeding the 128 KiB inline-cid cap (256x256 = ~192 KiB).
+function oversizedBMP(width = 256, height = 256): Buffer {
+  const pixelBytes = width * height * 3;
+  const fileSize = 54 + pixelBytes;
+  const buf = Buffer.alloc(fileSize);
+  buf.write('BM', 0, 'ascii');
+  buf.writeUInt32LE(fileSize, 2);
+  buf.writeUInt32LE(54, 10);
+  buf.writeUInt32LE(40, 14);
+  buf.writeInt32LE(width, 18);
+  buf.writeInt32LE(height, 22);
+  buf.writeUInt16LE(1, 26);
+  buf.writeUInt16LE(24, 28);
+  buf.fill(0x55, 54);
+  return buf;
+}
+
+function mixedInlineAndRemoteMessage(): string {
+  const boundary = '----outpost-cid-1396-boundary';
+  const filler = Array.from({ length: 12 }, (_, i) => `<p style="margin:0 0 120px">Section ${i + 1}</p>`).join('');
+  const html =
+    `<html><body><h1>Mixed inline and remote</h1>` +
+    `<img src="cid:small-logo" alt="Small inline logo">` +
+    `<img src="cid:big-banner" alt="Oversized inline banner">` +
+    `${filler}` +
+    `<img src="${photoURL}" alt="Ridge photo">` +
+    `</body></html>`;
+  return [
+    'From: Samira Chen <samira@studio.example>',
+    'To: alice@example.test',
+    'Subject: Mixed inline and remote',
+    'Date: Mon, 30 Nov 2026 12:30:00 +0000',
+    'Message-ID: <mixed-inline-remote@studio.example>',
+    'MIME-Version: 1.0',
+    `Content-Type: multipart/related; boundary="${boundary}"`,
+    '',
+    `--${boundary}`,
+    'Content-Type: text/html; charset=utf-8',
+    '',
+    html,
+    `--${boundary}`,
+    'Content-Type: image/png',
+    'Content-Transfer-Encoding: base64',
+    'Content-ID: <small-logo>',
+    '',
+    photoPNG.toString('base64'),
+    `--${boundary}`,
+    'Content-Type: image/bmp',
+    'Content-Transfer-Encoding: base64',
+    'Content-ID: <big-banner>',
+    '',
+    oversizedBMP().toString('base64'),
+    `--${boundary}--`,
+    '',
+  ].join('\r\n');
+}
+
+test('skips small cid: fetches via inline_cid=true, falls back for oversized cid:, and upgrades scrolled/allowed messages smoothly (#1396)', async ({
+  page,
+  context,
+  origin,
+  fakeMail,
+}) => {
+  await post(context, origin, '/auth/setup', admin);
+  await fakeMail.deliverMessage({
+    subject: 'Mixed inline and remote',
+    body: '',
+    raw: mixedInlineAndRemoteMessage(),
+  });
+  await fakeMail.deliverMessage({
+    subject: 'Other thread',
+    body: 'Plain text sibling message',
+  });
+  const account = await connectLocalBridgeMailAccount(context, origin, fakeMail, { name: 'Personal' });
+  await post(context, origin, `/mail/accounts/${account.id}/sync`);
+  await expect
+    .poll(async () => {
+      const response = await context.request.get(origin + '/api/v1/mail/messages');
+      const body = (await response.json()) as { items?: { subject: string }[] };
+      return (body.items ?? []).map((m) => m.subject);
+    })
+    .toEqual(expect.arrayContaining(['Mixed inline and remote', 'Other thread']));
+
+  const externalRequests = await blockExternalRequests(context, origin);
+  const cspViolations = trackCSPViolations(page);
+
+  await page.route('**/api/v1/mail/remote-image?*', async (route) => {
+    await route.fulfill({
+      status: 200,
+      body: photoPNG,
+      headers: {
+        'Content-Type': 'image/png',
+        'Cross-Origin-Resource-Policy': 'cross-origin',
+        'X-Content-Type-Options': 'nosniff',
+      },
+    });
+  });
+
+  const htmlRequests: URL[] = [];
+  const inlineRequests: URL[] = [];
+  const gate: { hold: boolean; release: (() => void) | null; onHit: (() => void) | null } = {
+    hold: false,
+    release: null,
+    onHit: null,
+  };
+  const releaseGate = () => {
+    gate.hold = false;
+    const fn = gate.release;
+    gate.release = null;
+    fn?.();
+  };
+
+  await page.route('**/api/v1/mail/messages/*/html*', async (route) => {
+    const reqURL = new URL(route.request().url());
+    htmlRequests.push(reqURL);
+    if (gate.hold) {
+      gate.onHit?.();
+      await new Promise<void>((resolve) => {
+        gate.release = resolve;
+      });
+    }
+    await route.continue();
+  });
+  await page.route('**/api/v1/mail/messages/*/inline*', async (route) => {
+    inlineRequests.push(new URL(route.request().url()));
+    await route.continue();
+  });
+
+  await page.goto('/mail');
+  const listPane = page.getByTestId('mail-list-pane');
+  const readingPane = page.getByTestId('mail-reading-pane');
+  await listPane.getByRole('button', { name: /Mixed inline and remote/ }).click();
+
+  const frame = page.frameLocator('[data-testid=mail-html-frame]');
+  await expect(frame.getByRole('heading', { name: 'Mixed inline and remote' })).toBeVisible();
+  const smallImg = frame.getByRole('img', { name: 'Small inline logo' });
+  const bigImg = frame.getByRole('img', { name: 'Oversized inline banner' });
+  await expect(smallImg).toHaveAttribute('src', /^data:image\/png;base64,/);
+  await expect.poll(() => naturalWidth(smallImg)).toBe(3);
+  await expect(bigImg).toHaveAttribute('src', /^data:image\/bmp;base64,/);
+  await expect.poll(() => naturalWidth(bigImg)).toBe(256);
+
+  // Server advertised mail_html_inline_cid: small-logo was inlined (0 /inline requests for it),
+  // while big-banner (> 128 KiB) fell back to /inline?cid=big-banner.
+  expect(htmlRequests.some((u) => u.searchParams.get('inline_cid') === 'true')).toBe(true);
+  expect(inlineRequests.length).toBeGreaterThan(0);
+  expect(inlineRequests.every((u) => u.searchParams.get('cid') === 'big-banner')).toBe(true);
+
+  // Upgrade via "Load images" while scrolled down: safe HTML remains painted during flight and
+  // scrollTop does not collapse back to 0 when the remote HTML resolves.
+  gate.hold = true;
+  const remoteHit = new Promise<void>((resolve) => {
+    gate.onHit = resolve;
+  });
+  await readingPane.getByTestId('mail-load-images').click();
+  await remoteHit;
+
+  const readerBody = readingPane.locator('.mail-reader-body');
+  await readerBody.evaluate((el) => {
+    el.scrollTop = 420;
+  });
+  const scrollBeforeUpgrade = await readerBody.evaluate((el) => el.scrollTop);
+  expect(scrollBeforeUpgrade).toBeGreaterThanOrEqual(300);
+  // Safe HTML stays visible (no "Loading message…" flash).
+  await expect(frame.getByRole('heading', { name: 'Mixed inline and remote' })).toBeVisible();
+
+  releaseGate();
+
+  const remotePhoto = frame.getByRole('img', { name: 'Ridge photo' });
+  await expect(readingPane.getByTestId('mail-remote-notice')).toHaveCount(0);
+  await expect.poll(() => naturalWidth(remotePhoto)).toBe(3);
+  const scrollAfterUpgrade = await readerBody.evaluate((el) => el.scrollTop);
+  expect(scrollAfterUpgrade).toBeGreaterThanOrEqual(scrollBeforeUpgrade - 80);
+
+  // Warm open of an always-allowed sender: paints safe frame-1 preview with zero blocked-banner
+  // flash and upgrades cleanly once live HTML resolves.
+  await post(context, origin, '/mail/remote-image-senders', { address: 'samira@studio.example' });
+  // Open once so the cache holds the always-allowed doc, switch away, then reopen with live fetch gated.
+  await listPane.getByRole('button', { name: /Other thread/ }).click();
+  await expect(readingPane).toContainText('Plain text sibling message');
+  await listPane.getByRole('button', { name: /Mixed inline and remote/ }).click();
+  await expect.poll(() => naturalWidth(remotePhoto)).toBe(3);
+  await listPane.getByRole('button', { name: /Other thread/ }).click();
+  await expect(readingPane).toContainText('Plain text sibling message');
+
+  gate.hold = true;
+  const warmHit = new Promise<void>((resolve) => {
+    gate.onHit = resolve;
+  });
+  await listPane.getByRole('button', { name: /Mixed inline and remote/ }).click();
+  await warmHit;
+  // Frame 1 safe preview is already visible while live verification is pending, with no blocked notice.
+  await expect(frame.getByRole('heading', { name: 'Mixed inline and remote' })).toBeVisible();
+  await expect(readingPane.getByTestId('mail-remote-notice')).toHaveCount(0);
+
+  releaseGate();
+  await expect.poll(() => naturalWidth(remotePhoto)).toBe(3);
+  await expect(readingPane.getByTestId('mail-remote-notice')).toHaveCount(0);
+
+  expect(externalRequests).toEqual([]);
+  expect(cspViolations).toEqual([]);
+});

@@ -12,7 +12,7 @@
  * draining so an immediate reopen reattaches to the same active session).
  */
 import type { NoteRefreshSubscribe, WorkspaceEventDispatcher } from '../realtime/dispatcher';
-import type { NoteSession } from './note-session';
+import type { NoteDocument, NoteSession } from './note-session';
 
 export interface NoteSessionConsumer {
   onListsChanged?: () => void;
@@ -23,6 +23,11 @@ export interface NoteSessionConsumer {
 export interface NoteSessionRegistryHooks {
   subscribeRefresh: NoteRefreshSubscribe;
   onListsChanged: () => void;
+  /**
+   * Registers a callback invoked right before `session.start()` transitions an
+   * idle, warm, or preserved-hidden entry from `refCount === 0` to active.
+   */
+  onBeforeStart?: (callback: () => void) => void;
 }
 
 export interface SharedNoteSessionEntry {
@@ -32,19 +37,38 @@ export interface SharedNoteSessionEntry {
   readonly session: NoteSession;
 }
 
+export interface NoteSessionReleaseOptions {
+  flush?: boolean;
+  /**
+   * Caller-owned token keeping an already-loaded session warm across React
+   * `<Activity mode="hidden">` (even if dirty, conflicted, offline, or large,
+   * or if another surface like Workbench opens and closes the same note in the
+   * meantime) until released via `releasePreservedHidden(userID, itemID, token)`,
+   * evicted, or cleared.
+   */
+  hiddenHoldToken?: symbol;
+}
+
 export interface NoteSessionLease {
   readonly entry: SharedNoteSessionEntry;
   update: (next: NoteSessionConsumer) => void;
-  release: (options?: { flush?: boolean }) => void;
+  release: (options?: NoteSessionReleaseOptions) => void;
+}
+
+export interface NoteSessionSeed {
+  readonly initialDoc?: NoteDocument | null;
+  readonly queryClient?: import('@tanstack/react-query').QueryClient;
+  readonly skipInitialFetchIfFresh?: boolean;
 }
 
 export interface NoteSessionRegistry {
-  getOrCreate: (userID: string, itemID: string) => SharedNoteSessionEntry;
+  getOrCreate: (userID: string, itemID: string, seed?: NoteSessionSeed) => SharedNoteSessionEntry;
   peek: (userID: string, itemID: string) => SharedNoteSessionEntry | undefined;
   retain: (entry: SharedNoteSessionEntry, consumer?: NoteSessionConsumer) => NoteSessionLease;
   acquire: (userID: string, itemID: string, consumer?: NoteSessionConsumer) => NoteSessionLease;
   refCount: (userID: string, itemID: string) => number;
   has: (userID: string, itemID: string) => boolean;
+  releasePreservedHidden: (userID: string, itemID: string, token?: symbol) => void;
   evict: (userID: string, itemID: string) => void;
   evictMatching: (userID: string, predicate: (entry: SharedNoteSessionEntry) => boolean) => void;
   clear: () => void;
@@ -103,7 +127,9 @@ interface ConsumerRecord {
 
 interface InternalEntry extends SharedNoteSessionEntry {
   consumers: Set<ConsumerRecord>;
+  hiddenHolds: Set<symbol>;
   refreshBridge: RefreshBridge;
+  beforeStart?: () => void;
   lastOnListsChanged?: () => void;
   refCount: number;
   drainToken: number;
@@ -115,7 +141,12 @@ const MAX_WARM_ENTRIES = 6;
 const MAX_WARM_DOC_CHARS = 1024 * 1024;
 
 export function createNoteSessionRegistry(
-  factory: (userID: string, itemID: string, hooks: NoteSessionRegistryHooks) => NoteSession,
+  factory: (
+    userID: string,
+    itemID: string,
+    hooks: NoteSessionRegistryHooks,
+    seed?: NoteSessionSeed,
+  ) => NoteSession,
 ): NoteSessionRegistry {
   // Active (refCount > 0) and draining entries.
   const entries = new Map<string, InternalEntry>();
@@ -126,13 +157,22 @@ export function createNoteSessionRegistry(
   // their last consumer unmounts so switching back to an active note renders
   // immediately without flashing "Opening note..." while still revalidating.
   const warm = new Map<string, InternalEntry>();
+  // Sessions kept alive while their consumer stays mounted inside `<Activity mode="hidden">`.
+  const preservedHidden = new Map<string, InternalEntry>();
 
   function parkWarm(entry: InternalEntry) {
     if (entry.evicted) {
       warm.delete(entry.key);
+      preservedHidden.delete(entry.key);
+      entry.hiddenHolds.clear();
       return;
     }
     const snap = entry.session.getSnapshot();
+    if (entry.hiddenHolds.size > 0 && snap.doc) {
+      preservedHidden.set(entry.key, entry);
+    } else {
+      preservedHidden.delete(entry.key);
+    }
     if (
       !snap.doc
       || snap.loading !== 'ready'
@@ -188,10 +228,13 @@ export function createNoteSessionRegistry(
     return snap.doc !== null && !snap.problem && !snap.offline;
   }
 
-  function getOrCreate(userID: string, itemID: string): InternalEntry {
+  function getOrCreate(userID: string, itemID: string, seed?: NoteSessionSeed): InternalEntry {
     const key = noteSessionKey(userID, itemID);
     const active = entries.get(key);
     if (active) return active;
+
+    const hidden = preservedHidden.get(key);
+    if (hidden) return hidden;
 
     const cached = warm.get(key);
     if (cached) return cached;
@@ -206,16 +249,25 @@ export function createNoteSessionRegistry(
       itemID,
       session: null as unknown as NoteSession,
       consumers: new Set(),
+      hiddenHolds: new Set(),
       refreshBridge,
       refCount: 0,
       drainToken: 0,
       evicted: false,
     };
 
-    const session = factory(userID, itemID, {
-      subscribeRefresh: refreshBridge.subscribe,
-      onListsChanged: () => notifyListsChanged(internal),
-    });
+    const session = factory(
+      userID,
+      itemID,
+      {
+        subscribeRefresh: refreshBridge.subscribe,
+        onListsChanged: () => notifyListsChanged(internal),
+        onBeforeStart: (callback) => {
+          internal.beforeStart = callback;
+        },
+      },
+      seed,
+    );
 
     Object.assign(internal, { session });
     staging.set(key, internal);
@@ -230,6 +282,8 @@ export function createNoteSessionRegistry(
     const key = noteSessionKey(userID, itemID);
     const active = entries.get(key);
     if (active && !active.evicted) return active;
+    const hidden = preservedHidden.get(key);
+    if (hidden && !hidden.evicted) return hidden;
     return warm.get(key);
   }
 
@@ -237,6 +291,9 @@ export function createNoteSessionRegistry(
     const internal = entry as InternalEntry;
     if (staging.get(internal.key) === internal) {
       staging.delete(internal.key);
+    }
+    if (preservedHidden.get(internal.key) === internal) {
+      preservedHidden.delete(internal.key);
     }
     if (warm.get(internal.key) === internal) {
       warm.delete(internal.key);
@@ -254,10 +311,14 @@ export function createNoteSessionRegistry(
       internal.lastOnListsChanged = record.onListsChanged;
     }
 
+    const startingFromIdle = internal.refCount === 0;
     internal.consumers.add(record);
     internal.refCount += 1;
     internal.drainToken += 1;
     syncConsumers(internal);
+    if (startingFromIdle) {
+      internal.beforeStart?.();
+    }
     internal.session.start();
 
     let released = false;
@@ -288,6 +349,10 @@ export function createNoteSessionRegistry(
         syncConsumers(internal);
 
         const shouldFlush = options?.flush !== false && !wasReadOnly;
+        const hiddenHoldToken = options?.hiddenHoldToken;
+        if (hiddenHoldToken && !internal.evicted) {
+          internal.hiddenHolds.add(hiddenHoldToken);
+        }
         const canFlush = shouldFlush && hasFlushableWork(internal.session);
 
         if (internal.refCount > 0) {
@@ -334,10 +399,32 @@ export function createNoteSessionRegistry(
     return entries.has(noteSessionKey(userID, itemID));
   }
 
+  function releasePreservedHidden(userID: string, itemID: string, token?: symbol) {
+    const key = noteSessionKey(userID, itemID);
+    const active = entries.get(key);
+    const hidden = preservedHidden.get(key);
+    const target = active ?? hidden;
+    if (!target) return;
+    if (token !== undefined) {
+      target.hiddenHolds.delete(token);
+    } else {
+      target.hiddenHolds.clear();
+    }
+    if (target.hiddenHolds.size === 0) {
+      preservedHidden.delete(key);
+    }
+  }
+
   function evict(userID: string, itemID: string) {
     const key = noteSessionKey(userID, itemID);
     const active = entries.get(key);
-    if (active) active.evicted = true;
+    if (active) {
+      active.evicted = true;
+      active.hiddenHolds.clear();
+    }
+    const hidden = preservedHidden.get(key);
+    if (hidden) hidden.hiddenHolds.clear();
+    preservedHidden.delete(key);
     warm.delete(key);
     staging.delete(key);
   }
@@ -346,6 +433,13 @@ export function createNoteSessionRegistry(
     for (const entry of entries.values()) {
       if (entry.userID === userID && predicate(entry)) {
         entry.evicted = true;
+        entry.hiddenHolds.clear();
+      }
+    }
+    for (const [key, entry] of preservedHidden.entries()) {
+      if (entry.userID === userID && predicate(entry)) {
+        entry.hiddenHolds.clear();
+        preservedHidden.delete(key);
       }
     }
     for (const [key, entry] of warm.entries()) {
@@ -365,12 +459,17 @@ export function createNoteSessionRegistry(
       entry.drainToken += 1;
       entry.refCount = 0;
       entry.consumers.clear();
+      entry.hiddenHolds.clear();
       entry.refreshBridge.setDispatcher(null);
       entry.session.dispose();
+    }
+    for (const entry of preservedHidden.values()) {
+      entry.hiddenHolds.clear();
     }
     entries.clear();
     staging.clear();
     warm.clear();
+    preservedHidden.clear();
   }
 
   return {
@@ -380,6 +479,7 @@ export function createNoteSessionRegistry(
     acquire,
     refCount,
     has,
+    releasePreservedHidden,
     evict,
     evictMatching,
     clear,

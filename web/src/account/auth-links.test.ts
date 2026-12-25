@@ -18,6 +18,8 @@ describe('standalone authentication links', () => {
     expect(oidcLoginURL(start, '//elsewhere.example', origin)).toBe(start + '?next=%2F');
     expect(oidcLoginURL(origin + start, '/notes', origin)).toBe(start + '?next=%2Fnotes');
     expect(oidcLoginURL(origin + start, '/notes', 'http://127.0.0.1:5173')).toBe(origin + start + '?next=%2Fnotes');
+    expect(oidcLoginURL(start, '/notes', origin, true)).toBe(start + '?next=%2Fnotes&shared_device=1');
+    expect(oidcLoginURL(start, '/notes', origin, false)).toBe(start + '?next=%2Fnotes');
     expect(oidcLoginURL('https://elsewhere.example/start', '/notes', origin)).toBeNull();
   });
 });

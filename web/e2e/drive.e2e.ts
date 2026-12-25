@@ -1,7 +1,7 @@
 import { mkdir, readFile, readdir, rename, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { Locator, Page } from '@playwright/test';
-import { admin, driveMenuItem, expect, openUserMenu, post, previewPDF, searchableMultiPagePDF, searchIn, test, trackCSPViolations } from './instance';
+import { admin, driveMenuItem, expect, openUserMenu, post, previewPDF, searchableMultiPagePDF, searchIn, setPreferences, test, trackCSPViolations } from './instance';
 import type { components } from '../src/api/schema';
 
 test.describe('Drive downloads', () => {
@@ -112,8 +112,9 @@ test.describe('Drive', () => {
     await expect(row).toHaveCount(0);
 
     await page.getByRole('link', { name: 'Drive', exact: true }).click();
-    await reports();
+    // Navigation Rail returns directly to the last open Drive folder (Reports).
     const table = page.getByRole('table', { name: 'Reports list' });
+    await expect(table).toBeVisible();
     await expect(table.getByRole('cell', { name: 'Launch.txt', exact: true })).toBeVisible();
     await page.getByRole('region', { name: 'Reports', exact: true }).dispatchEvent('drop', { dataTransfer });
     await tray.getByRole('button', { name: 'Keep both', exact: true }).click();
@@ -456,7 +457,7 @@ test.describe('Drive', () => {
       const longName = 'Quarterly planning notes for the whole team and everyone else.txt';
       await writeFile(join(reportsDir, longName), 'long');
       await writeFile(join(reportsDir, 'Budget 2027.xlsx'), 'budget');
-      await expect(root.getByRole('link', { name: 'Trip 16', exact: true })).toBeAttached();
+      await expect(root).toHaveAttribute('aria-rowcount', '22');
 
       // Drive opens on the files: no sidebar, no page heading, at least six whole rows, nothing wider than the screen.
       await page.reload();
@@ -468,8 +469,10 @@ test.describe('Drive', () => {
       // Folder rows carry the same second line as file rows: how many items, then the newest item's date.
       const rootRow = (name: string) => root.getByRole('row').filter({ has: page.getByRole('link', { name, exact: true }) });
       await expect(rootRow('Music').locator('.drive-row-meta')).toHaveText('Empty');
-      await expect(rootRow('Videos').locator('.drive-row-meta')).toHaveText(/^1 item · (Today|Yesterday), /);
       const folderRowHeight = (await rootRow('Music').boundingBox())!.height;
+      await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+      await expect(rootRow('Videos').locator('.drive-row-meta')).toHaveText(/^1 item · (Today|Yesterday), /);
+      await page.evaluate(() => window.scrollTo(0, 0));
 
       // Recent, Starred, Shared, Trash and Drive settings are in a sheet; choosing one closes it.
       await page.getByRole('button', { name: 'Drive views', exact: true }).tap();
@@ -484,7 +487,9 @@ test.describe('Drive', () => {
       await expect(root).toBeVisible();
 
       // Going back restores the parent's scroll and focuses the folder just left.
+      await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
       const videos = root.getByRole('link', { name: 'Videos', exact: true });
+      await expect(videos).toBeVisible();
       await videos.scrollIntoViewIfNeeded();
       const scrolled = await page.evaluate(() => document.scrollingElement!.scrollTop);
       expect(scrolled).toBeGreaterThan(0);
@@ -2537,6 +2542,23 @@ test.describe('Drive', () => {
     const folderID = new URL(page.url()).searchParams.get('folder');
     expect(folderID).toBeTruthy();
 
+    // Clear IndexedDB cache on a clean same-origin route (no open IDB handles)
+    // before reloading so the missing-target test exercises cold 2-page server pagination.
+    await page.goto('/readyz');
+    await page.evaluate(async () => {
+      const dbs = await indexedDB.databases?.();
+      await Promise.all(
+        (dbs ?? [])
+          .filter((d) => d.name?.startsWith('outpost-cache-v1-'))
+          .map((d) => new Promise<void>((resolve) => {
+            const req = indexedDB.deleteDatabase(d.name!);
+            req.onsuccess = () => resolve();
+            req.onerror = () => resolve();
+            req.onblocked = () => resolve();
+          })),
+      );
+    });
+
     let listRequests = 0;
     const onRequest = (req: { url: () => string }) => {
       const url = new URL(req.url());
@@ -2552,7 +2574,7 @@ test.describe('Drive', () => {
     await page.goto(`/drive?folder=${encodeURIComponent(folderID!)}&select=itm_missing_target`);
 
     // Pages through both pages, clears `select=` once exhausted, selects nothing, and stops fetching.
-    await expect(table.getByRole('link', { name: 'Zebra Summary.txt', exact: true })).toBeVisible();
+    await expect(table).toHaveAttribute('aria-rowcount', '57');
     await expect(page).not.toHaveURL(/select=/);
     await expect(page.getByRole('button', { name: 'Load more', exact: true })).toHaveCount(0);
     await expect(selection).toHaveCount(0);
@@ -2631,8 +2653,9 @@ test.describe('Drive', () => {
     const listEnd = page.getByTestId('drive-list-end');
     const selection = page.getByRole('group', { name: 'Selection actions' });
 
-    // Initial page loads 50 rows without eagerly fetching page 2 or rendering a Load more button.
-    await expect(rows).toHaveCount(50);
+    // Initial page loads 50 rows (+ 1 header row) without eagerly fetching page 2 or rendering a Load more button.
+    await expect(table).toHaveAttribute('aria-rowcount', '51');
+    await expect(rows.first()).toBeVisible();
     await expect(page.getByRole('button', { name: 'Load more' })).toHaveCount(0);
     await expect(listEnd).toHaveText('Loading more files…');
     expect(listRequestCount).toBe(1);
@@ -2644,12 +2667,10 @@ test.describe('Drive', () => {
     await row002.getByRole('cell').nth(1).click({ modifiers: ['ControlOrMeta'] });
     await expect(selection.getByText('2 selected', { exact: true })).toBeVisible();
 
-    // Scrolling to the end auto-loads page 2 (50 -> 100 rows) while preserving active multi-selection.
+    // Scrolling to the end auto-loads page 2 (50 -> 100 rows + 1 header row) while preserving active multi-selection.
     await listEnd.scrollIntoViewIfNeeded();
-    await expect(rows).toHaveCount(100);
+    await expect(table).toHaveAttribute('aria-rowcount', '101');
     await expect(selection.getByText('2 selected', { exact: true })).toBeVisible();
-    await expect(row001).toHaveAttribute('data-selected', 'true');
-    await expect(row002).toHaveAttribute('data-selected', 'true');
     expect(page3Cursor).toBeTruthy();
     expect(page3FailureCount).toBe(0);
 
@@ -2657,15 +2678,18 @@ test.describe('Drive', () => {
     await listEnd.scrollIntoViewIfNeeded();
     await expect(listEnd).toContainText('Could not load more files.');
     await expect(listEnd.getByRole('button', { name: 'Try again' })).toBeVisible();
-    await expect(rows).toHaveCount(100);
+    await expect(table).toHaveAttribute('aria-rowcount', '101');
     expect(page3FailureCount).toBe(2);
 
     // Clicking Try again after recovery loads the remaining 2 files and keeps the active selection intact.
     failPage3 = false;
     await listEnd.getByRole('button', { name: 'Try again' }).click();
-    await expect(rows).toHaveCount(102);
+    await expect(table).toHaveAttribute('aria-rowcount', '103');
     await expect(listEnd).toHaveText('No more files');
     await expect(selection.getByText('2 selected', { exact: true })).toBeVisible();
+    await page.evaluate(() => window.scrollTo(0, 0));
+    await expect(row001).toHaveAttribute('data-selected', 'true');
+    await expect(row002).toHaveAttribute('data-selected', 'true');
 
     // Drive search results also auto-load on scroll without a manual Load more button.
     await searchIn(page, 'drive', 'ScrollDoc');
@@ -2710,17 +2734,15 @@ test.describe('Drive', () => {
     const table = page.getByRole('table', { name: 'SseGate list' });
 
     // 1. Quiet initial load: when nothing changed before SSE opens, Drive must not refetch.
-    // Hold /api/v1/events until both the initial listing and the first /api/v1/me/storage/usage
-    // response have completed, then release SSE and wait for storage-usage's 200ms queueIfStarted
-    // refetch (strictly past Drive's 120ms coalesced refresh delay).
+    // Hold /api/v1/events until the initial listing completes, release SSE, wait for
+    // SSE to open, and then trigger an unrelated preferences SSE event (whose 120ms
+    // coalesced refresh matches Drive's delay) as a deterministic barrier proving no
+    // Drive refetch was queued on initial SSE open.
     let quietListRequests = 0;
     let quietListSeq: string | null = null;
     let quietSSESeq: string | null = null;
-    let storageUsageResponses = 0;
-    let markFirstStorageDone!: () => void;
-    const firstStorageDone = new Promise<void>((resolve) => { markFirstStorageDone = resolve; });
-    let resolveStorageBarrier!: () => void;
-    const storageBarrier = new Promise<void>((resolve) => { resolveStorageBarrier = resolve; });
+    let markQuietSSEOpened!: () => void;
+    const quietSSEOpened = new Promise<void>((resolve) => { markQuietSSEOpened = resolve; });
     let releaseQuietSSE!: () => void;
     const quietSSEGate = new Promise<void>((resolve) => { releaseQuietSSE = resolve; });
 
@@ -2733,10 +2755,7 @@ test.describe('Drive', () => {
         quietListSeq = res.headers()['x-outpost-latest-seq'] ?? null;
       } else if (url.pathname === '/api/v1/events') {
         quietSSESeq = res.headers()['x-outpost-latest-seq'] ?? null;
-      } else if (url.pathname === '/api/v1/me/storage/usage') {
-        storageUsageResponses += 1;
-        if (storageUsageResponses >= 1) markFirstStorageDone();
-        if (storageUsageResponses >= 2) resolveStorageBarrier();
+        markQuietSSEOpened();
       }
     };
     page.on('request', onQuietRequest);
@@ -2749,9 +2768,13 @@ test.describe('Drive', () => {
     try {
       await page.goto('/drive?folder=' + encodeURIComponent(folderID));
       await expect(table.getByRole('link', { name: 'Initial.txt', exact: true })).toBeVisible();
-      await firstStorageDone;
       releaseQuietSSE();
-      await storageBarrier;
+      await quietSSEOpened;
+      const prefRefresh = page.waitForResponse(
+        (res) => new URL(res.url()).pathname === '/api/v1/me/preferences' && res.request().method() === 'GET' && res.ok(),
+      );
+      await setPreferences(context, origin, { calendar_week_start: 'monday' });
+      await prefRefresh;
     } finally {
       releaseQuietSSE();
       page.off('request', onQuietRequest);

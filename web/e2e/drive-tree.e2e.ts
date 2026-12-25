@@ -1,7 +1,7 @@
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { Locator, Page } from '@playwright/test';
-import { admin, driveMenuItem, expect, post, test } from './instance';
+import { admin, driveMenuItem, expect, post, test, visibleApp } from './instance';
 
 /**
  * Fires a dragstart on `source` and dragover on `target` to check whether
@@ -13,6 +13,11 @@ async function checkDropHighlight(page: Page, source: Locator, target: Locator):
   try {
     await source.dispatchEvent('dragstart', { dataTransfer: transfer });
     await target.dispatchEvent('dragover', { dataTransfer: transfer });
+    // React 19 schedules continuous `dragover` state updates asynchronously;
+    // wait for the browser paint commit before reading the DOM attribute.
+    await page.evaluate(
+      () => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))),
+    );
     const value = await target.getAttribute('data-drive-drop');
     await target.dispatchEvent('dragleave', { dataTransfer: transfer });
     await source.dispatchEvent('dragend', { dataTransfer: transfer });
@@ -32,11 +37,27 @@ test.describe('Drive sidebar folder tree', () => {
 
     await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
 
+    // Keep recursive background tree prewarm and background warmup fetches out of
+    // this lazy per-branch expansion assertion.
+    await page.route(
+      (url) => url.pathname === '/api/v1/drive/items' && url.searchParams.get('recursive') === 'true',
+      async (route) => {
+        await route.abort();
+      },
+    );
+
+    const rootListingRequests: Array<string | null> = [];
     const folderTreeRequests: Array<string | null> = [];
     page.on('request', (request) => {
       if (request.method() !== 'GET') return;
+      if (request.headers()['x-outpost-activity'] === 'background') return;
       const url = new URL(request.url());
-      if (url.pathname === '/api/v1/drive/items' && url.searchParams.get('folders_only') === 'true') {
+      if (url.pathname !== '/api/v1/drive/items') return;
+      if (url.searchParams.get('recursive') === 'true') return;
+      if (url.searchParams.get('parent_id') === null && !url.searchParams.get('view')) {
+        rootListingRequests.push(url.searchParams.get('folders_only'));
+      }
+      if (url.searchParams.get('folders_only') === 'true') {
         folderTreeRequests.push(url.searchParams.get('parent_id'));
       }
     });
@@ -44,8 +65,10 @@ test.describe('Drive sidebar folder tree', () => {
     await page.goto('/drive');
 
     // Storage usage and category breakdowns are removed from the Drive sidebar.
+    const driveSidebar = visibleApp(page).locator('#pillar-sidebar-drive');
+    await expect(driveSidebar).toBeVisible();
     await expect(page.getByTestId('drive-storage-usage')).toHaveCount(0);
-    await expect(page.locator('#pillar-sidebar').getByText('Usage by category')).toHaveCount(0);
+    await expect(driveSidebar.getByText('Usage by category')).toHaveCount(0);
 
     // Collapsible My files folder tree loads top-level folders only (lazy-loading subfolders).
     const tree = page.getByTestId('drive-folder-tree');
@@ -56,9 +79,10 @@ test.describe('Drive sidebar folder tree', () => {
       await expect(tree.getByRole('link', { name, exact: true })).toBeVisible();
     }
     await expect(tree.getByRole('link', { name: 'Reports', exact: true })).toHaveCount(0);
-    // Only the root folders_only request ran; no subfolder parent_id was eagerly fetched.
-    expect(folderTreeRequests.some((parentID) => parentID === null)).toBe(true);
-    expect(folderTreeRequests.filter((parentID) => parentID !== null)).toEqual([]);
+    // Opening Drive root issues a single root listing request (`folders_only=false`),
+    // no duplicate `folders_only=true` root request, and no eager subfolder fetches.
+    expect(rootListingRequests).toEqual(['false']);
+    expect(folderTreeRequests).toEqual([]);
 
     // Collapsing and expanding the My files section hides and restores the tree.
     await sectionToggle.click();
@@ -545,12 +569,25 @@ test.describe('Drive sidebar folder tree', () => {
     let failFilesPage2 = true;
     let filesPage2Failures = 0;
 
+    // Keep recursive background tree prewarm from short-circuiting this branch-pagination test
+    // (mirrors large Drive trees where recursive prewarm does not pre-seed every branch).
+    await page.route(
+      (url) => url.pathname === '/api/v1/drive/items' && url.searchParams.get('recursive') === 'true',
+      async (route) => {
+        await route.abort();
+      },
+    );
+
     await page.route(
       (url) => url.pathname === '/api/v1/drive/items' && url.searchParams.get('folders_only') === 'true',
       async (route) => {
         const url = new URL(route.request().url());
         const parentID = url.searchParams.get('parent_id');
-        fetchedParents.push(parentID);
+        // Ignore background cross-App warmup (e.g. Notes folder-tree prewarm), which
+        // always tags requests with `X-Outpost-Activity: background`.
+        if (route.request().headers()['x-outpost-activity'] !== 'background') {
+          fetchedParents.push(parentID);
+        }
         if (parentID === filesID && url.searchParams.has('cursor') && failFilesPage2) {
           filesPage2Failures += 1;
           await route.fulfill({

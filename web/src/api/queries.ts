@@ -1,4 +1,5 @@
 import { queryOptions, useQuery, type QueryClient } from '@tanstack/react-query';
+import { clearActiveUserCacheStore, observeServerDateHeader } from '../cache/active-store';
 import { recordQuerySeq } from './query-seq';
 import { apiClient } from './client';
 import { requireData } from './result';
@@ -8,7 +9,19 @@ export const profileQuery = queryOptions({
   staleTime: 30_000,
   queryFn: async ({ signal }) => {
     const { data, response } = await apiClient.GET('/api/v1/me', { signal });
-    if (response.status === 401 || response.status === 403) return null;
+    observeServerDateHeader(response.headers.get('Date'));
+    if (response.status === 401 || response.status === 403) {
+      if (response.status === 401) {
+        void import('../cache/runtime')
+          .then((rt) =>
+            rt.wipeAllCachedUsersOnColdUnauthorized({
+              wipePersistentStore: (uid) => rt.wipeUserCacheStore(uid, { terminal: true }),
+            }),
+          )
+          .catch(() => {});
+      }
+      return null;
+    }
     if (!data) throw new Error('Could not load your Outpost session.');
     return data;
   },
@@ -26,7 +39,6 @@ export const instanceQuery = queryOptions({
 
 export const preferencesQuery = (userID: string) => queryOptions({
   queryKey: ['settings', 'preferences', userID],
-  staleTime: 30_000,
   queryFn: async ({ client, queryKey, signal }) => {
     const { data, response } = await apiClient.GET('/api/v1/me/preferences', { signal });
     if (!data) throw new Error('Could not load appearance preferences.');
@@ -37,6 +49,7 @@ export const preferencesQuery = (userID: string) => queryOptions({
 
 export const capabilitiesQuery = (userID: string) => queryOptions({
   queryKey: ['capabilities', userID],
+  staleTime: 60_000,
   queryFn: async ({ signal }) => requireData(await apiClient.GET('/api/v1/me/capabilities', { signal })),
 });
 
@@ -55,6 +68,7 @@ export async function endSession(queryClient: QueryClient, signedOutUserID: stri
   await queryClient.cancelQueries(authQuery);
   const user = queryClient.getQueryData(profileQuery.queryKey);
   if (user && user.id !== signedOutUserID) return;
+  clearActiveUserCacheStore(signedOutUserID);
   queryClient.removeQueries({
     predicate: ({ queryKey }) => queryKey[0] !== 'instance' && queryKey[0] !== 'session',
   });

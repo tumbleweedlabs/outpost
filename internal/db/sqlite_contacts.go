@@ -12,7 +12,20 @@ import (
 // supported embedded raster photo.
 type ContactHasEmbeddedPhotoFunc func(card string) bool
 
-var contactHasEmbeddedPhotoFn atomic.Pointer[ContactHasEmbeddedPhotoFunc]
+// ContactBirthdayProjectionFunc projects a Contact's birthday into a JSON
+// object {"month":M,"day":D,"summary":"..."} or returns ok=false when the
+// vCard has no usable BDAY.
+type ContactBirthdayProjectionFunc func(firstName, lastName, organization, card string) (string, bool, error)
+
+// ContactEmailsFunc projects a Contact's canonical vCard into a JSON array of
+// deduplicated normalized lowercase valid email addresses.
+type ContactEmailsFunc func(card string) (string, error)
+
+var (
+	contactHasEmbeddedPhotoFn   atomic.Pointer[ContactHasEmbeddedPhotoFunc]
+	contactBirthdayProjectionFn atomic.Pointer[ContactBirthdayProjectionFunc]
+	contactEmailsFn             atomic.Pointer[ContactEmailsFunc]
+)
 
 // RegisterContactHasEmbeddedPhoto installs the vCard embedded-photo check used
 // by the outpost_contact_has_embedded_photo SQLite scalar function. It is
@@ -26,6 +39,30 @@ func RegisterContactHasEmbeddedPhoto(fn ContactHasEmbeddedPhotoFunc) {
 	contactHasEmbeddedPhotoFn.Store(&fn)
 }
 
+// RegisterContactBirthdayProjection installs the vCard birthday projection
+// used by the outpost_contact_birthday SQLite scalar function during migration
+// backfill. It is called from internal/contacts's init so internal/db does not
+// import internal/contacts.
+func RegisterContactBirthdayProjection(fn ContactBirthdayProjectionFunc) {
+	if fn == nil {
+		contactBirthdayProjectionFn.Store(nil)
+		return
+	}
+	contactBirthdayProjectionFn.Store(&fn)
+}
+
+// RegisterContactEmails installs the vCard email extraction used by the
+// outpost_contact_emails SQLite scalar function during migration backfill. It
+// is called from internal/contacts's init so internal/db does not import
+// internal/contacts.
+func RegisterContactEmails(fn ContactEmailsFunc) {
+	if fn == nil {
+		contactEmailsFn.Store(nil)
+		return
+	}
+	contactEmailsFn.Store(&fn)
+}
+
 func init() {
 	// Keep the list's photo availability check consistent with the photo
 	// endpoint without returning whole vCards with list results.
@@ -37,5 +74,33 @@ func init() {
 			}
 			card, _ := args[0].(string)
 			return (*fn)(card), nil
+		})
+	sqlite.MustRegisterDeterministicScalarFunction("outpost_contact_birthday", 4,
+		func(_ *sqlite.FunctionContext, args []driver.Value) (driver.Value, error) {
+			fn := contactBirthdayProjectionFn.Load()
+			if fn == nil {
+				return nil, errors.New("db: contact birthday projection function not registered; import internal/contacts")
+			}
+			firstName, _ := args[0].(string)
+			lastName, _ := args[1].(string)
+			organization, _ := args[2].(string)
+			card, _ := args[3].(string)
+			raw, ok, err := (*fn)(firstName, lastName, organization, card)
+			if err != nil {
+				return nil, err
+			}
+			if !ok {
+				return nil, nil
+			}
+			return raw, nil
+		})
+	sqlite.MustRegisterDeterministicScalarFunction("outpost_contact_emails", 1,
+		func(_ *sqlite.FunctionContext, args []driver.Value) (driver.Value, error) {
+			fn := contactEmailsFn.Load()
+			if fn == nil {
+				return nil, errors.New("db: contact emails function not registered; import internal/contacts")
+			}
+			card, _ := args[0].(string)
+			return (*fn)(card)
 		})
 }

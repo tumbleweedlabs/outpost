@@ -507,6 +507,136 @@ describe('mail html-pipeline: MIME allowlist, 48 MiB budget, and cid: substituti
     );
     expect(prepared.contentSecurityPolicy).toContain('img-src data: https://mail.outpost.test;');
   });
+
+  it('requests inline_cid=true when enabled and skips sequential cid: fetches for server-inlined small raster images (#1403)', async () => {
+    const requestedUrls: string[] = [];
+    const pngBase64 = 'iVBORw0KGgoAAAAN'; // 12 raw bytes (PNG_BYTES)
+    const gifBase64 = 'R0lGODlhAQABAA=='; // 10 raw bytes (GIF_BYTES)
+
+    const resource: MailMessageHtmlResource = {
+      id: 'msg_inlined_cid',
+      html:
+        '<!DOCTYPE html><html><head>' +
+        '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; img-src data:; script-src \'none\'"/>' +
+        '</head><body>' +
+        `<img src="data:image/png;base64,${pngBase64}"/>` +
+        `<img src="data:image/gif;base64,${gifBase64}"/>` +
+        `<div style="background:url(&#34;data:image/png;base64,${pngBase64}&#34;)"></div>` +
+        '</body></html>',
+      content_security_policy: "default-src 'none'; img-src data:; script-src 'none'",
+      remote_content_blocked: false,
+      blocked_remote_count: 0,
+      inline_images: [],
+      remote_images_loaded: false,
+      remote_image_count: 0,
+      sender_address: 'sender@example.com',
+      sender_always_loads: false,
+    };
+
+    const fetchImpl: typeof fetch = jest.fn(async (input: RequestInfo | URL) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      requestedUrls.push(url);
+      return makeJsonResponse(resource);
+    }) as unknown as typeof fetch;
+
+    const prepared = await fetchAndPrepareMailHtml({
+      instanceUrl: 'https://mail.outpost.test',
+      messageId: 'msg_inlined_cid',
+      accessToken: 'tok',
+      loadRemote: false,
+      inlineCid: true,
+      fetchImpl,
+    });
+
+    // Exactly 1 HTTP request with ?inline_cid=true and zero sequential /inline?cid= fetches.
+    expect(requestedUrls).toEqual([
+      'https://mail.outpost.test/api/v1/mail/messages/msg_inlined_cid/html?inline_cid=true',
+    ]);
+    expect(prepared.html).toContain(`src="data:image/png;base64,${pngBase64}"`);
+    expect(prepared.html).toContain(`src="data:image/gif;base64,${gifBase64}"`);
+    expect(prepared.inlineImagesEmbedded).toBe(2);
+    expect(prepared.inlineImageBytesUsed).toBe(12 + 10 + 12);
+
+    // Combined loadRemote + inlineCid emits both query flags cleanly.
+    requestedUrls.length = 0;
+    await fetchAndPrepareMailHtml({
+      instanceUrl: 'https://mail.outpost.test',
+      messageId: 'msg_inlined_cid',
+      accessToken: 'tok',
+      loadRemote: true,
+      inlineCid: true,
+      fetchImpl,
+    });
+    expect(requestedUrls).toEqual([
+      'https://mail.outpost.test/api/v1/mail/messages/msg_inlined_cid/html?load_remote=true&inline_cid=true',
+    ]);
+  });
+
+  it('keeps the fallback fetch and byte budget for larger cid: images alongside server-inlined small images (#1403)', async () => {
+    const requestedUrls: string[] = [];
+    const pngBase64 = 'iVBORw0KGgoAAAAN'; // 12 raw bytes already inlined by server
+    const largeJpeg = new Uint8Array(20);
+    largeJpeg.set(JPEG_BYTES, 0);
+    const overBudgetBmp = new Uint8Array(24);
+    overBudgetBmp.set(BMP_BYTES, 0);
+
+    const resource: MailMessageHtmlResource = {
+      id: 'msg_mixed_cid',
+      html:
+        '<!DOCTYPE html><html><head></head><body>' +
+        `<img src="data:image/png;base64,${pngBase64}"/>` +
+        '<img src="/api/v1/mail/messages/msg_mixed_cid/inline?cid=large-hero"/>' +
+        '<img src="/api/v1/mail/messages/msg_mixed_cid/inline?cid=over-budget"/>' +
+        '</body></html>',
+      content_security_policy: "default-src 'none'; img-src data:; script-src 'none'",
+      remote_content_blocked: false,
+      blocked_remote_count: 0,
+      inline_images: [
+        // Already inlined (not present in HTML anymore) -> must be skipped with 0 fetches.
+        { content_id: 'small-logo', url: '/api/v1/mail/messages/msg_mixed_cid/inline?cid=small-logo' },
+        // Larger images still served on /inline URLs -> use existing fallback & remaining budget.
+        { content_id: 'large-hero', url: '/api/v1/mail/messages/msg_mixed_cid/inline?cid=large-hero' },
+        { content_id: 'over-budget', url: '/api/v1/mail/messages/msg_mixed_cid/inline?cid=over-budget' },
+      ],
+      remote_images_loaded: false,
+      remote_image_count: 0,
+      sender_address: 'sender@example.com',
+      sender_always_loads: false,
+    };
+
+    const fetchImpl: typeof fetch = jest.fn(async (input: RequestInfo | URL) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      requestedUrls.push(url);
+      if (url.endsWith('/html?inline_cid=true')) return makeJsonResponse(resource);
+      if (url.endsWith('cid=large-hero')) return makeBinaryResponse(largeJpeg, 'image/jpeg');
+      if (url.endsWith('cid=over-budget')) return makeBinaryResponse(overBudgetBmp, 'image/bmp');
+      throw new Error(`Unexpected URL ${url}`);
+    }) as unknown as typeof fetch;
+
+    const prepared = await fetchAndPrepareMailHtml({
+      instanceUrl: 'https://mail.outpost.test',
+      messageId: 'msg_mixed_cid',
+      accessToken: 'tok',
+      loadRemote: false,
+      inlineCid: true,
+      // 12 bytes server-inlined + 20 bytes large-hero = 32 bytes (<= 36); 24-byte BMP exceeds remaining 4 bytes.
+      maxInlineImageBytes: 36,
+      fetchImpl,
+    });
+
+    // Small server-inlined image was NOT fetched; large fallback image WAS fetched.
+    expect(requestedUrls).not.toContain(
+      'https://mail.outpost.test/api/v1/mail/messages/msg_mixed_cid/inline?cid=small-logo',
+    );
+    expect(requestedUrls).toContain(
+      'https://mail.outpost.test/api/v1/mail/messages/msg_mixed_cid/inline?cid=large-hero',
+    );
+    expect(prepared.html).toContain(`src="data:image/png;base64,${pngBase64}"`);
+    expect(prepared.html).toContain('data:image/jpeg;base64,');
+    expect(prepared.html).not.toContain('data:image/bmp;base64,');
+    expect(prepared.inlineImagesEmbedded).toBe(2);
+    expect(prepared.inlineImageBytesUsed).toBe(12 + 20);
+  });
 });
 
 describe('mail html-pipeline: load_remote=false-only offline cache helper', () => {

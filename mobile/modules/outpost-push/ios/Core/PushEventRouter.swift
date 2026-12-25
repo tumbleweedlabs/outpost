@@ -93,9 +93,10 @@ private final class OnceTokenCompletion: @unchecked Sendable {
   }
 }
 
-/// Payload extracted from a visible new-mail `op: "notify"` APNs wake
-/// (`"content-available": 1`) to hand off to the headless JS background mail
-/// sync runner (`ADR-0026`, `ADR-0036`).
+/// Payload extracted from a visible `op: "notify"` APNs wake
+/// (`"content-available": 1`) for `mail`, `mail_followup`,
+/// `calendar_reminder`, or `task_reminder` to hand off to the headless JS
+/// background cache-warming runner (`ADR-0026`, `ADR-0036`, `ADR-0040`).
 public struct PushNewMailWakeRequest: Equatable, Sendable {
   public static let taskTrigger = "push_new_mail"
 
@@ -542,20 +543,21 @@ public final class PushEventRouter: @unchecked Sendable {
     return op
   }
 
-  /// Extracts a headless JS background mail sync wake request strictly for
-  /// visible new-mail `op: "notify"` APNs payloads carrying a valid `prf_...`
-  /// `reference`. Distinct from `ADR-0026`'s 20-minute `sweep` cooldown and
-  /// never triggered for follow-up, calendar, or task reminders.
+  /// Extracts a headless JS background cache-warming wake request for visible
+  /// `op: "notify"` APNs payloads carrying a valid `prf_...` `reference` and a
+  /// supported visible push event type (`mail`, `mail_followup`,
+  /// `calendar_reminder`, or `task_reminder`). Distinct from `ADR-0026`'s
+  /// 20-minute `sweep` cooldown and triggers zero extra silent pushes.
   public static func newMailWakeRequest(from userInfo: [AnyHashable: Any]) -> PushNewMailWakeRequest? {
     guard let op = (userInfo["op"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
           op == "notify" else {
       return nil
     }
-    let rawEventType =
+    guard let rawEventType =
       ((userInfo["event_type"] as? String) ?? (userInfo["eventType"] as? String))?
         .trimmingCharacters(in: .whitespacesAndNewlines)
-        .lowercased()
-    guard rawEventType == PushEventType.mail.rawValue else {
+        .lowercased(),
+      let parsedEventType = PushEventType(rawValue: rawEventType) else {
       return nil
     }
     guard let reference = (userInfo["reference"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
@@ -569,7 +571,7 @@ public final class PushEventRouter: @unchecked Sendable {
     return PushNewMailWakeRequest(
       reference: reference,
       collapseId: collapseId,
-      eventType: PushEventType.mail.rawValue
+      eventType: parsedEventType.rawValue
     )
   }
 

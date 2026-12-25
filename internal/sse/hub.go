@@ -29,10 +29,22 @@ const (
 	EventResyncRequired = "resync.required"
 	// EventMailCountsUpdated carries a Mail Account's folder counts, never message content.
 	EventMailCountsUpdated = "mail.counts_updated"
+	// EventStorageUsageChanged carries a coalesced Workspace storage usage and threshold snapshot.
+	EventStorageUsageChanged = "storage.usage_changed"
+	// EventQuotaWarning notifies a Workspace when storage usage crosses 85% or 100% of its soft threshold.
+	EventQuotaWarning = "quota.warning"
+	// EventDriveWatchChanged carries live Drive filesystem watch/polling state transitions and failures.
+	EventDriveWatchChanged = "drive.watch_changed"
+	// EventBrowserCacheInvalidated instructs open browser tabs to immediately
+	// wipe persistent local browser storage without signing out.
+	EventBrowserCacheInvalidated = "browser_cache.invalidated"
+
+	BrowserCacheInvalidatedAdminDisabled = "admin_disabled"
+	BrowserCacheInvalidatedUserDisabled  = "user_disabled"
 
 	DefaultPingInterval = 25 * time.Second
 	DefaultBufferSize   = 64
-	DefaultMaxReplay    = 200
+	DefaultMaxReplay    = 500
 )
 
 // ItemChangedEvent is the thin-signal SSE payload for event: item.changed.
@@ -101,6 +113,39 @@ type PreviewReadyEvent struct {
 	DisplayPreview bool   `json:"display_preview,omitempty" doc:"True when the 1920 px display preview is ready. Otherwise the grid thumbnail is ready."`
 }
 
+// StorageUsageChangedEvent is the coalesced operational SSE payload for
+// event: storage.usage_changed on a Workspace's /api/v1/events stream.
+type StorageUsageChangedEvent struct {
+	TotalBytes     int64  `json:"total_bytes" doc:"Total indexed storage bytes for this Workspace."`
+	ThresholdBytes int64  `json:"threshold_bytes" doc:"Effective soft storage threshold in bytes (0 means unlimited)."`
+	Status         string `json:"status" enum:"unlimited,normal,warning,exceeded" doc:"Current Workspace soft quota status."`
+}
+
+// QuotaWarningEvent is emitted on event: quota.warning when a Workspace
+// crosses its 85% or 100% soft storage threshold.
+type QuotaWarningEvent struct {
+	ThresholdPercent int    `json:"threshold_percent" enum:"85,100" doc:"Soft storage threshold percentage crossed (85 or 100)."`
+	TotalBytes       int64  `json:"total_bytes" doc:"Total indexed storage bytes for this Workspace."`
+	ThresholdBytes   int64  `json:"threshold_bytes" doc:"Effective soft storage threshold in bytes."`
+	Status           string `json:"status" enum:"warning,exceeded" doc:"Current Workspace soft quota status (warning or exceeded)."`
+}
+
+// DriveWatchChangedEvent is emitted on event: drive.watch_changed when a
+// Workspace's Drive filesystem watch/polling state changes or fails.
+type DriveWatchChangedEvent struct {
+	Mode        string     `json:"mode" enum:"watch,polling" doc:"Active Drive change detection mode (watch or polling)."`
+	State       string     `json:"state" enum:"checking,ready,failed" doc:"Current Drive watch/scan health state."`
+	LastChecked *time.Time `json:"last_checked,omitempty" doc:"Timestamp of the most recent completed Drive check, if any."`
+}
+
+// BrowserCacheInvalidatedEvent is emitted on event: browser_cache.invalidated
+// whenever an Admin disables Instance-wide browser caching or a User disables
+// browser caching in their preferences, so open tabs wipe local persistent
+// storage immediately without signing out.
+type BrowserCacheInvalidatedEvent struct {
+	Reason string `json:"reason" enum:"admin_disabled,user_disabled" doc:"Why local browser caching was disabled (admin_disabled or user_disabled)."`
+}
+
 // AuthExpiredEvent is emitted right before closing an SSE stream whose Bearer
 // access token has expired so clients can refresh cleanly instead of blind-retrying 401.
 type AuthExpiredEvent struct {
@@ -131,13 +176,15 @@ type latestSeqProvider interface {
 
 // HubOptions configures the per-User thin-signal SSE Hub.
 type HubOptions struct {
-	Clock              clock.Clock
-	Logger             *slog.Logger
-	Replayer           Replayer
-	PingInterval       time.Duration
-	BufferSize         int
-	MaxReplay          int
-	SessionStillActive func(context.Context, *authctx.Principal) bool
+	Clock                         clock.Clock
+	Logger                        *slog.Logger
+	Replayer                      Replayer
+	PingInterval                  time.Duration
+	BufferSize                    int
+	MaxReplay                     int
+	SessionStillActive            func(context.Context, *authctx.Principal) bool
+	SessionExpiresAt              func(context.Context, *authctx.Principal) (time.Time, bool)
+	BrowserCacheInvalidatedReason func(ctx context.Context, workspaceID string) string
 }
 
 type outboundMessage struct {
@@ -182,13 +229,15 @@ func (s *subscriber) matchesPillar(pillar string) bool {
 // streams with bounded send buffers, clock-driven pings and token expiry,
 // Last-Event-ID replay, targeted disconnect, and clean shutdown.
 type Hub struct {
-	clock              clock.Clock
-	logger             *slog.Logger
-	replayer           Replayer
-	pingInterval       time.Duration
-	bufferSize         int
-	maxReplay          int
-	sessionStillActive func(context.Context, *authctx.Principal) bool
+	clock                         clock.Clock
+	logger                        *slog.Logger
+	replayer                      Replayer
+	pingInterval                  time.Duration
+	bufferSize                    int
+	maxReplay                     int
+	sessionStillActive            func(context.Context, *authctx.Principal) bool
+	sessionExpiresAt              func(context.Context, *authctx.Principal) (time.Time, bool)
+	browserCacheInvalidatedReason func(ctx context.Context, workspaceID string) string
 
 	mu               sync.RWMutex
 	closed           bool
@@ -226,16 +275,18 @@ func NewHub(opts HubOptions) *Hub {
 		maxReplay = DefaultMaxReplay
 	}
 	return &Hub{
-		clock:              clk,
-		logger:             logger,
-		replayer:           opts.Replayer,
-		pingInterval:       pingInterval,
-		bufferSize:         bufSize,
-		maxReplay:          maxReplay,
-		sessionStillActive: opts.SessionStillActive,
-		byWorkspace:        make(map[string]map[*subscriber]struct{}),
-		byToken:            make(map[string]map[*subscriber]struct{}),
-		lastDisconnected:   make(map[string]time.Time),
+		clock:                         clk,
+		logger:                        logger,
+		replayer:                      opts.Replayer,
+		pingInterval:                  pingInterval,
+		bufferSize:                    bufSize,
+		maxReplay:                     maxReplay,
+		sessionStillActive:            opts.SessionStillActive,
+		sessionExpiresAt:              opts.SessionExpiresAt,
+		browserCacheInvalidatedReason: opts.BrowserCacheInvalidatedReason,
+		byWorkspace:                   make(map[string]map[*subscriber]struct{}),
+		byToken:                       make(map[string]map[*subscriber]struct{}),
+		lastDisconnected:              make(map[string]time.Time),
 	}
 }
 
@@ -440,6 +491,22 @@ func (h *Hub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	// Emit an initial browser_cache.invalidated signal after registration whenever
+	// caching is already disabled for the Instance or Workspace so a loading tab
+	// that fetched capabilities/preferences right before a disable toggle cannot
+	// miss the live broadcast while connecting.
+	if !sub.driveOnly && h.browserCacheInvalidatedReason != nil {
+		if reason := h.browserCacheInvalidatedReason(streamCtx, principal.WorkspaceID); reason != "" {
+			if err := writeEvent(formatEvent("", EventBrowserCacheInvalidated, BrowserCacheInvalidatedEvent{Reason: reason})); err != nil {
+				if errors.Is(err, context.Canceled) {
+					emitRevokedIfNeeded()
+				}
+				return
+			}
+			wroteAnyFrame = true
+		}
+	}
+
 	if !wroteAnyFrame {
 		// Check revocation before emitting the initial comment so streams revoked
 		// during replay close cleanly without extra frames.
@@ -480,9 +547,21 @@ func (h *Hub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		case <-r.Context().Done():
 			return
 		case <-expiryCh:
+			if principal.AuthKind == authctx.AuthKindSession && h.sessionExpiresAt != nil {
+				if nextExp, active := h.sessionExpiresAt(streamCtx, principal); active {
+					if remaining := nextExp.UTC().Sub(h.clock.Now().UTC()); remaining > 0 {
+						expiryTimer.Reset(remaining)
+						continue
+					}
+				}
+			}
 			_ = writeEvent(formatEvent("", EventAuthExpired, AuthExpiredEvent{Reason: "token_expired"}))
 			return
 		case <-pingTicker.C():
+			if principal.SharedDevice && h.sessionStillActive != nil && !h.sessionStillActive(streamCtx, principal) {
+				_ = writeEvent(formatEvent("", EventAuthExpired, AuthExpiredEvent{Reason: "token_expired"}))
+				return
+			}
 			if err := writeEvent([]byte(": ping\n\n")); err != nil {
 				if errors.Is(err, context.Canceled) {
 					emitRevokedIfNeeded()
@@ -565,6 +644,67 @@ func (h *Hub) PublishPreviewReady(workspaceID, itemID, variant string) {
 	h.deliver(workspaceID, wsync.PillarDrive, true, outboundMessage{
 		frame: formatEvent("", EventPreviewReady, PreviewReadyEvent{ItemID: itemID, Variant: "thumb", DisplayPreview: variant == "preview"}),
 	})
+}
+
+// PublishStorageUsageChanged sends a coalesced Workspace storage usage update.
+func (h *Hub) PublishStorageUsageChanged(workspaceID string, ev StorageUsageChangedEvent) {
+	if workspaceID == "" {
+		return
+	}
+	h.deliver(workspaceID, "", false, outboundMessage{
+		frame: formatEvent("", EventStorageUsageChanged, ev),
+	})
+}
+
+// PublishQuotaWarning notifies a Workspace that storage crossed 85% or 100%.
+func (h *Hub) PublishQuotaWarning(workspaceID string, ev QuotaWarningEvent) {
+	if workspaceID == "" {
+		return
+	}
+	h.deliver(workspaceID, "", false, outboundMessage{
+		frame: formatEvent("", EventQuotaWarning, ev),
+	})
+}
+
+// PublishDriveWatchChanged notifies Drive subscribers of watch mode/state transitions and failures.
+func (h *Hub) PublishDriveWatchChanged(workspaceID string, ev DriveWatchChangedEvent) {
+	if workspaceID == "" {
+		return
+	}
+	h.deliver(workspaceID, wsync.PillarDrive, true, outboundMessage{
+		frame: formatEvent("", EventDriveWatchChanged, ev),
+	})
+}
+
+// PublishBrowserCacheInvalidated notifies all active non-Drive SSE streams for
+// workspaceID to wipe persistent local browser storage immediately without signing out.
+func (h *Hub) PublishBrowserCacheInvalidated(workspaceID string, ev BrowserCacheInvalidatedEvent) {
+	if workspaceID == "" {
+		return
+	}
+	h.deliver(workspaceID, "", false, outboundMessage{
+		frame: formatEvent("", EventBrowserCacheInvalidated, ev),
+	})
+}
+
+// PublishBrowserCacheInvalidatedAll fans out browser_cache.invalidated to all
+// active non-Drive SSE streams across every connected Workspace (for example
+// when an Admin disables Instance-wide browser caching).
+func (h *Hub) PublishBrowserCacheInvalidatedAll(ev BrowserCacheInvalidatedEvent) {
+	h.deliverAll("", false, outboundMessage{
+		frame: formatEvent("", EventBrowserCacheInvalidated, ev),
+	})
+}
+
+// HasTokenConnections reports whether at least one live SSE stream is currently
+// open for tokenID (e.g. a browser session ID or OAuth family ID).
+func (h *Hub) HasTokenConnections(tokenID string) bool {
+	if tokenID == "" {
+		return false
+	}
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	return len(h.byToken[tokenID]) > 0
 }
 
 // DisconnectWorkspace immediately terminates all active SSE streams for workspaceID.
@@ -813,6 +953,43 @@ func (h *Hub) deliver(workspaceID, pillar string, driveAllowed bool, msg outboun
 	h.notifyPresence(emptied...)
 }
 
+func (h *Hub) deliverAll(pillar string, driveAllowed bool, msg outboundMessage) {
+	h.mu.Lock()
+	if len(h.byWorkspace) == 0 {
+		h.mu.Unlock()
+		return
+	}
+
+	var stalled []*subscriber
+	for _, wsSet := range h.byWorkspace {
+		for sub := range wsSet {
+			if sub.driveOnly && !driveAllowed {
+				continue
+			}
+			if pillar != "" && !sub.matchesPillar(pillar) {
+				continue
+			}
+			select {
+			case sub.send <- msg:
+			default:
+				stalled = append(stalled, sub)
+			}
+		}
+	}
+	var emptied []string
+	for _, sub := range stalled {
+		if h.removeLocked(sub) {
+			emptied = append(emptied, sub.workspaceID)
+		}
+	}
+	h.mu.Unlock()
+
+	for _, sub := range stalled {
+		sub.disconnect()
+	}
+	h.notifyPresence(emptied...)
+}
+
 func formatItemChanged(ch wsync.Change) []byte {
 	payload := ItemChangedEvent{
 		Seq:          ch.Seq,
@@ -823,7 +1000,11 @@ func formatItemChanged(ch wsync.Change) []byte {
 		ETag:         ch.ETag,
 		Op:           string(ch.Op),
 	}
-	return formatEvent(strconv.FormatInt(ch.Seq, 10), EventItemChanged, payload)
+	eventID := ""
+	if ch.Seq > 0 {
+		eventID = strconv.FormatInt(ch.Seq, 10)
+	}
+	return formatEvent(eventID, EventItemChanged, payload)
 }
 
 func formatEvent(eventID, eventName string, payload any) []byte {

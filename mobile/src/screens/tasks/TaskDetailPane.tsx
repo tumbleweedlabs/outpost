@@ -862,6 +862,11 @@ export function TaskDetailPane({
   );
   const markdownSheetRef = useRef<MarkdownEditorSheetHandle | null>(null);
   const liveEditorMarkdownRef = useRef<string>('');
+  const descriptionEditSessionRef = useRef<{
+    readonly taskId: string;
+    readonly baseDescription: string;
+    readonly baseEtag: string | null;
+  } | null>(null);
 
   const rootTargetId = externalTask?.id ?? taskIdOrRef ?? null;
 
@@ -1042,6 +1047,7 @@ export function TaskDetailPane({
   // When transitioning from `__draft__` -> newly created task, preserve any user-typed title
   // or description edited while create was in flight (S5)!
   const [syncedTaskId, setSyncedTaskId] = useState(activeTaskId);
+  const [syncedServerTitle, setSyncedServerTitle] = useState(activeTask?.title ?? '');
   const [syncedServerDescription, setSyncedServerDescription] = useState(
     activeTask?.description ?? '',
   );
@@ -1053,6 +1059,7 @@ export function TaskDetailPane({
         setTitleDraft(activeTask.title);
         setDescriptionDraft(activeTask.description ?? '');
       }
+      setSyncedServerTitle(activeTask.title);
       setSyncedServerDescription(activeTask.description ?? '');
       setReturnLeadDaysText(
         activeTask.recurrence?.show_days_before_due !== undefined
@@ -1063,33 +1070,46 @@ export function TaskDetailPane({
       setActiveConflict(null);
       setConflictModalVisible(false);
     }
-  } else if (
-    activeTask &&
-    !markdownEditorOpen &&
-    !activeConflict &&
-    (activeTask.description ?? '') !== syncedServerDescription
-  ) {
-    setSyncedServerDescription(activeTask.description ?? '');
-    setDescriptionDraft(activeTask.description ?? '');
+  } else if (activeTask && activeTask.id !== '__draft__') {
+    if (activeTask.title !== syncedServerTitle) {
+      if (titleDraft === syncedServerTitle) {
+        setTitleDraft(activeTask.title);
+      }
+      setSyncedServerTitle(activeTask.title);
+    }
+    if (
+      !markdownEditorOpen &&
+      !activeConflict &&
+      (activeTask.description ?? '') !== syncedServerDescription
+    ) {
+      setSyncedServerDescription(activeTask.description ?? '');
+      setDescriptionDraft(activeTask.description ?? '');
+    }
   }
 
   // Keep per-task latest refs seeded without overwriting newer in-flight response ETags
   useEffect(() => {
     if (!activeTask || activeTask.id === '__draft__') return;
     const existing = latestTaskByIdRef.current.get(activeTask.id);
+    const isNewerServerVersion = Boolean(existing && activeTask.version > existing.version);
     if (!existing || activeTask.version >= existing.version) {
       latestTaskByIdRef.current.set(activeTask.id, {
         ...activeTask,
         subtasks: activeTask.subtasks ?? existing?.subtasks,
       });
     }
-    if (!lastSavedTitleByIdRef.current.has(activeTask.id)) {
+    if (!lastSavedTitleByIdRef.current.has(activeTask.id) || isNewerServerVersion) {
       lastSavedTitleByIdRef.current.set(activeTask.id, activeTask.title);
     }
-    if (!lastSavedDescriptionByIdRef.current.has(activeTask.id)) {
+    if (
+      !lastSavedDescriptionByIdRef.current.has(activeTask.id) ||
+      (!markdownEditorOpen &&
+        !activeConflict &&
+        (isNewerServerVersion || descriptionDraft === (activeTask.description ?? '')))
+    ) {
       lastSavedDescriptionByIdRef.current.set(activeTask.id, activeTask.description ?? '');
     }
-  }, [activeTask]);
+  }, [activeConflict, activeTask, descriptionDraft, markdownEditorOpen]);
 
   // Check durable.db for an existing persisted Task description 412 conflict snapshot (#1117)
   useEffect(() => {
@@ -1744,7 +1764,15 @@ export function TaskDetailPane({
   );
 
   const saveDescription = useCallback(
-    async (nextMarkdown: string, ifMatchOverride?: string | null) => {
+    async (
+      nextMarkdown: string,
+      ifMatchOverride?: string | null,
+      editSession?: {
+        readonly taskId: string;
+        readonly baseDescription: string;
+        readonly baseEtag: string | null;
+      } | null,
+    ) => {
       if (!activeTask) return;
       setDescriptionDraft(nextMarkdown);
       if (activeTask.id === '__draft__') {
@@ -1762,11 +1790,24 @@ export function TaskDetailPane({
       }
       const target = activeTask;
       await enqueueSerialized(target, async (latest) => {
-        const lastSaved =
-          lastSavedDescriptionByIdRef.current.get(latest.id) ?? latest.description ?? '';
-        if (nextMarkdown === lastSaved && ifMatchOverride === undefined) {
+        const matchingSession =
+          editSession && editSession.taskId === latest.id ? editSession : null;
+        const baseDescription =
+          matchingSession?.baseDescription ??
+          lastSavedDescriptionByIdRef.current.get(latest.id) ??
+          latest.description ??
+          '';
+        if (nextMarkdown === baseDescription && ifMatchOverride === undefined) {
+          // User closed the editor without making edits: reconcile draft & baseline to latest server text.
+          const latestDesc = latest.description ?? '';
+          lastSavedDescriptionByIdRef.current.set(latest.id, latestDesc);
+          if (latest.id === activeTaskIdRef.current) {
+            setDescriptionDraft(latestDesc);
+          }
           return;
         }
+        const resolvedIfMatch =
+          ifMatchOverride !== undefined ? ifMatchOverride : matchingSession?.baseEtag;
         const res = await executeTaskDescriptionUpdate({
           apiClient,
           queueEngine,
@@ -1774,8 +1815,8 @@ export function TaskDetailPane({
           isOffline,
           task: latest,
           description: nextMarkdown,
-          baseDescription: lastSaved,
-          ifMatchOverride,
+          baseDescription,
+          ifMatchOverride: resolvedIfMatch,
           timezone,
           queryClient,
         });
@@ -2964,9 +3005,19 @@ export function TaskDetailPane({
     // CodeMirror WebView so iOS transfers focus cleanly in a single tap without hiding the keyboard.
     titleInputRef.current?.blur();
     liveEditorMarkdownRef.current = descriptionDraft;
+    if (activeTask && activeTask.id !== '__draft__') {
+      const latestAtOpen = latestTaskByIdRef.current.get(activeTask.id) ?? activeTask;
+      descriptionEditSessionRef.current = {
+        taskId: activeTask.id,
+        baseDescription: descriptionDraft,
+        baseEtag: latestAtOpen.etag ?? null,
+      };
+    } else {
+      descriptionEditSessionRef.current = null;
+    }
     setMarkdownEditorRevision((r) => r + 1);
     setMarkdownEditorOpen(true);
-  }, [descriptionDraft]);
+  }, [activeTask, descriptionDraft]);
 
   /**
    * Autosaves any edited Markdown whenever the in-tree editor exits via
@@ -2974,6 +3025,8 @@ export function TaskDetailPane({
    */
   const closeMarkdownEditorAndSave = useCallback(
     async (explicitMarkdown?: string, afterClose?: () => void) => {
+      const session = descriptionEditSessionRef.current;
+      descriptionEditSessionRef.current = null;
       let finalMarkdown = explicitMarkdown;
       if (finalMarkdown === undefined) {
         try {
@@ -2986,7 +3039,7 @@ export function TaskDetailPane({
       }
       setMarkdownEditorOpen(false);
       if (finalMarkdown !== undefined) {
-        await saveDescription(finalMarkdown);
+        await saveDescription(finalMarkdown, undefined, session);
       }
       afterClose?.();
     },

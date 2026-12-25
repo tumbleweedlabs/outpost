@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 
 import { createOutpostClient } from '@outpost/api-client';
-import { focusManager, onlineManager, QueryClient, useQueryClient } from '@tanstack/react-query';
+import { focusManager, onlineManager, QueryClient, useQuery, useQueryClient } from '@tanstack/react-query';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react-native';
 import React, { useEffect } from 'react';
 import { Appearance, AppState, StyleSheet, Text, View } from 'react-native';
@@ -46,6 +46,11 @@ import {
   createNodeStorageFilesystem,
   createNodeTextFileStore,
 } from '../storage/node-sqlite-adapter';
+import {
+  resetTabFocusState,
+  setTabFocused,
+  type DevicePowerState,
+} from '../sync';
 import { useTheme } from '../theme';
 import { useDesktopSurfaceSync } from '../theme/desktop-surface-sync';
 import { AuthGate } from './auth-gate';
@@ -61,8 +66,10 @@ import {
 import { useOptionalMobileRuntime } from './mobile-runtime-context';
 import {
   COLD_LAUNCH_HYDRATION_TIMEOUT_MS,
+  DELTA_BACKED_QUERY_STALE_TIME_MS,
   OFFLINE_PERSISTED_QUERY_GC_TIME_MS,
   RootProviders,
+  createMobileQueryClient,
   resolveNativeTransferStorageDirs,
   useAuthSession,
   useForegroundEffect,
@@ -3206,6 +3213,909 @@ describe('Live RootProviders wiring & AuthGate (#1047)', () => {
       jest.useRealTimers();
       consoleErrorSpy.mockRestore();
       queryClient.clear();
+      await rm(tempDir, { recursive: true, force: true, maxRetries: 3 });
+    }
+  });
+});
+
+describe('Storm-free foreground resume, 6-App sign-in hydration, and Low Power Mode deferral (#1406)', () => {
+  afterEach(() => {
+    resetTabFocusState();
+  });
+
+  function makeSseResponse(signal?: AbortSignal | null): Response {
+    const body = new ReadableStream({
+      start(controller) {
+        if (signal?.aborted) {
+          controller.close();
+          return;
+        }
+        signal?.addEventListener(
+          'abort',
+          () => {
+            try {
+              controller.close();
+            } catch {
+              // Stream already closed.
+            }
+          },
+          { once: true },
+        );
+      },
+    });
+    return new Response(body, {
+      status: 200,
+      headers: { 'Content-Type': 'text/event-stream' },
+    });
+  }
+
+  function resolveRequestUrl(input: RequestInfo | URL): string {
+    return typeof input === 'string'
+      ? input
+      : input instanceof URL
+        ? input.toString()
+        : input.url;
+  }
+
+  function makeMetaResponse(): Response {
+    return new Response(
+      JSON.stringify({
+        server_version: '1.0.4',
+        mobile_protocol_revision: 1,
+        min_mobile_protocol_revision: 1,
+        capabilities: ['mobile_oauth', 'calendar_occurrence_batch', 'drive_recursive_list'],
+      }),
+      { status: 200, headers: { 'Content-Type': 'application/json' } },
+    );
+  }
+
+  function makeStorageRoots(tempDir: string) {
+    return {
+      persistentBaseDir: path.join(tempDir, 'persistent'),
+      cacheBaseDir: path.join(tempDir, 'cache'),
+    };
+  }
+
+  it('configures default QueryClient with refetchOnWindowFocus: false and delta-backed staleTime so empty foreground resume fires zero tab query refetches', async () => {
+    const tempDir = await mkdtemp(path.join(tmpdir(), 'outpost-storm-free-resume-'));
+    const roots = makeStorageRoots(tempDir);
+    const driver = createNodeSqliteDriver();
+    const filesystem = createNodeStorageFilesystem();
+    const textFileStore = createNodeTextFileStore();
+    const binaryFileStore = createNodeBinaryFileStore();
+    const bridge = createMemoryAuthStoreBridge({
+      initialRecord: makeAuthRecord(),
+      initialInstallMarker: true,
+    });
+    const fakeLifecycle = createFakeForegroundSource('foreground');
+
+    const defaultClient = createMobileQueryClient();
+    const defaultStaleTime = defaultClient.getDefaultOptions().queries?.staleTime;
+    expect(defaultClient.getDefaultOptions().queries?.refetchOnWindowFocus).toBe(false);
+    expect(typeof defaultStaleTime).toBe('function');
+    if (typeof defaultStaleTime === 'function') {
+      expect(
+        defaultStaleTime({ queryKey: ['mail', 'list', 'unified:all_inboxes'] } as never),
+      ).toBe(DELTA_BACKED_QUERY_STALE_TIME_MS);
+      expect(defaultStaleTime({ queryKey: ['unified-search', 'online', 'invoice'] } as never)).toBe(
+        0,
+      );
+    }
+    defaultClient.clear();
+
+    let syncChangesCalls = 0;
+    let nextSyncChanges: {
+      readonly seq: number;
+      readonly pillar: string;
+      readonly resource_type: string;
+      readonly resource_id: string;
+      readonly op: 'upsert' | 'delete';
+    }[] = [];
+
+    const fetchImpl = jest.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = resolveRequestUrl(input);
+      if (url.endsWith('/api/v1/meta')) {
+        return makeMetaResponse();
+      }
+      if (url.includes('/api/v1/events')) {
+        return makeSseResponse(init?.signal);
+      }
+      if (url.includes('/api/v1/sync/changes')) {
+        syncChangesCalls += 1;
+        const items = nextSyncChanges;
+        nextSyncChanges = [];
+        return new Response(
+          JSON.stringify({
+            items,
+            latest_seq: 100 + syncChangesCalls,
+            has_more: false,
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.endsWith('/api/v1/me')) {
+        return new Response(
+          JSON.stringify({
+            id: 'usr_live_1',
+            username: 'alex',
+            email: 'alex@example.test',
+            display_name: 'Alex',
+            role: 'member',
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      return new Response(JSON.stringify({ items: [] }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }) as unknown as typeof fetch;
+
+    const queryFetches = { mail: 0, calendar: 0, tasks: 0, drive: 0, notes: 0, contacts: 0 };
+    const captured: { client: QueryClient | null } = { client: null };
+
+    function SixMountedTabsProbe() {
+      const qc = useQueryClient();
+      captured.client = qc;
+      const mailQ = useQuery({
+        queryKey: ['mail', 'list', 'unified:all_inboxes'],
+        staleTime: 0,
+        queryFn: async () => ++queryFetches.mail,
+      });
+      const calQ = useQuery({
+        queryKey: ['calendar', 'occurrences', '2026-12-01', '2026-12-31'],
+        staleTime: 0,
+        queryFn: async () => ++queryFetches.calendar,
+      });
+      const tasksQ = useQuery({
+        queryKey: ['tasks', 'list', 'today'],
+        staleTime: 0,
+        queryFn: async () => ++queryFetches.tasks,
+      });
+      const driveQ = useQuery({
+        queryKey: ['drive', 'list', 'root'],
+        staleTime: 0,
+        queryFn: async () => ++queryFetches.drive,
+      });
+      const notesQ = useQuery({
+        queryKey: ['notes', 'list', 'all'],
+        staleTime: 0,
+        queryFn: async () => ++queryFetches.notes,
+      });
+      const contactsQ = useQuery({
+        queryKey: ['contacts', 'list', 'all'],
+        staleTime: 0,
+        queryFn: async () => ++queryFetches.contacts,
+      });
+      return (
+        <Text testID="six-tabs-probe">
+          {[mailQ.data, calQ.data, tasksQ.data, driveQ.data, notesQ.data, contactsQ.data].join('|')}
+        </Text>
+      );
+    }
+
+    setTabFocused('mail', true);
+
+    const view = await render(
+      <SafeAreaProvider initialMetrics={initialMetrics}>
+        <RootProviders
+          foregroundLifecycleSource={fakeLifecycle.source}
+          liveRuntime={{
+            authBridge: bridge,
+            storageRoots: roots,
+            sqliteDriver: driver,
+            filesystem,
+            textFileStore,
+            binaryFileStore,
+            fetchImpl,
+            enableNetworkListener: false,
+            enableBackgroundMailTask: false,
+            enablePushManager: false,
+            enableBadgeSync: false,
+            enableSignInHydration: false,
+          }}
+        >
+          <SixMountedTabsProbe />
+        </RootProviders>
+      </SafeAreaProvider>,
+    );
+
+    try {
+      await waitFor(() => {
+        expect(screen.getByTestId('six-tabs-probe').props.children).toBe('1|1|1|1|1|1');
+        expect(syncChangesCalls).toBeGreaterThanOrEqual(1);
+      });
+      expect(captured.client?.getDefaultOptions().queries?.refetchOnWindowFocus).toBe(false);
+      const wiredStaleTime = captured.client?.getDefaultOptions().queries?.staleTime;
+      expect(typeof wiredStaleTime).toBe('function');
+      if (typeof wiredStaleTime === 'function') {
+        expect(wiredStaleTime({ queryKey: ['calendar', 'occurrences'] } as never)).toBe(
+          DELTA_BACKED_QUERY_STALE_TIME_MS,
+        );
+        expect(wiredStaleTime({ queryKey: ['unified-search', 'online', 'q'] } as never)).toBe(0);
+      }
+
+      // 1. Background -> foreground with ZERO server deltas: delta catch-up runs, ZERO tab queries refetch!
+      const syncCallsBeforeEmptyResume = syncChangesCalls;
+      await act(async () => {
+        fakeLifecycle.emit('background');
+      });
+      expect(focusManager.isFocused()).toBe(false);
+
+      await act(async () => {
+        fakeLifecycle.emit('foreground');
+      });
+      expect(focusManager.isFocused()).toBe(true);
+
+      await waitFor(() => {
+        expect(syncChangesCalls).toBeGreaterThan(syncCallsBeforeEmptyResume);
+      });
+      expect(queryFetches).toEqual({
+        mail: 1,
+        calendar: 1,
+        tasks: 1,
+        drive: 1,
+        notes: 1,
+        contacts: 1,
+      });
+
+      // 2. Background -> foreground with Mail (focused) + Calendar (inactive) deltas:
+      //    only focused Mail refetches immediately; inactive Calendar stays quiet until focused.
+      const syncCallsBeforeDeltaResume = syncChangesCalls;
+      nextSyncChanges = [
+        { seq: 201, pillar: 'mail', resource_type: 'mail_message', resource_id: 'msg_1', op: 'upsert' },
+        { seq: 202, pillar: 'calendar', resource_type: 'event', resource_id: 'evt_1', op: 'upsert' },
+      ];
+      await act(async () => {
+        fakeLifecycle.emit('background');
+      });
+      await act(async () => {
+        fakeLifecycle.emit('foreground');
+      });
+
+      await waitFor(() => {
+        expect(syncChangesCalls).toBeGreaterThan(syncCallsBeforeDeltaResume);
+        expect(queryFetches.mail).toBe(2);
+      });
+      expect(queryFetches.calendar).toBe(1);
+      expect(
+        captured.client?.getQueryState(['calendar', 'occurrences', '2026-12-01', '2026-12-31'])
+          ?.isInvalidated,
+      ).toBe(true);
+
+      // Switching focus to Calendar reconciles its invalidated query without refetching other tabs.
+      await act(async () => {
+        setTabFocused('mail', false);
+        setTabFocused('calendar', true);
+      });
+      await waitFor(() => {
+        expect(queryFetches.calendar).toBe(2);
+      });
+      expect(queryFetches.tasks).toBe(1);
+      expect(queryFetches.drive).toBe(1);
+      expect(queryFetches.notes).toBe(1);
+      expect(queryFetches.contacts).toBe(1);
+    } finally {
+      await view.unmount();
+      await rm(tempDir, { recursive: true, force: true, maxRetries: 3 });
+    }
+  });
+
+  it('eagerly hydrates all six Apps on sign-in including Mail Views page 1, Calendar, Tasks, Contacts, Drive, and Notes', async () => {
+    const tempDir = await mkdtemp(path.join(tmpdir(), 'outpost-six-app-hydration-'));
+    const roots = makeStorageRoots(tempDir);
+    const driver = createNodeSqliteDriver();
+    const filesystem = createNodeStorageFilesystem();
+    const textFileStore = createNodeTextFileStore();
+    const binaryFileStore = createNodeBinaryFileStore();
+    const bridge = createMemoryAuthStoreBridge({
+      initialRecord: makeAuthRecord(),
+      initialInstallMarker: true,
+    });
+    const fakeLifecycle = createFakeForegroundSource('foreground');
+    const requestedUrls: string[] = [];
+
+    const fetchImpl = jest.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = resolveRequestUrl(input);
+      requestedUrls.push(url);
+      if (url.endsWith('/api/v1/meta')) {
+        return makeMetaResponse();
+      }
+      if (url.includes('/api/v1/events')) {
+        return makeSseResponse(init?.signal);
+      }
+      if (url.includes('/api/v1/sync/changes')) {
+        return new Response(
+          JSON.stringify({ items: [], latest_seq: 1, has_more: false }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.endsWith('/api/v1/me')) {
+        return new Response(
+          JSON.stringify({
+            id: 'usr_live_1',
+            username: 'alex',
+            email: 'alex@example.test',
+            display_name: 'Alex',
+            role: 'member',
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.includes('/api/v1/mail/accounts')) {
+        return new Response(
+          JSON.stringify({
+            items: [{ id: 'acc_1', email: 'alex@example.test', display_name: 'Alex', local_copy_window: '90d' }],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.includes('/api/v1/mail/folders')) {
+        return new Response(
+          JSON.stringify({
+            items: [{ id: 'fld_inbox', account_id: 'acc_1', name: 'Inbox', role: 'inbox', unread_count: 1 }],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.endsWith('/api/v1/mail/views')) {
+        return new Response(
+          JSON.stringify({
+            items: [
+              { id: 'newsletters', name: 'Newsletters', kind: 'builtin', hidden: false, unread_count: 1 },
+            ],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.includes('/api/v1/mail/views/newsletters/conversations')) {
+        return new Response(
+          JSON.stringify({
+            items: [
+              {
+                id: 'thr_nl_1',
+                account_id: 'acc_1',
+                subject: 'Weekly Digest',
+                latest_at: '2026-12-24T12:00:00Z',
+                sort_at: '2026-12-24T12:00:00Z',
+                is_read: false,
+                is_flagged: false,
+                is_pinned: false,
+                message_count: 1,
+                views: ['newsletters'],
+              },
+            ],
+            has_more: false,
+            next_cursor: null,
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.includes('/api/v1/mail/conversations')) {
+        return new Response(
+          JSON.stringify({ items: [], has_more: false, next_cursor: null }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.includes('/api/v1/tasks/columns')) {
+        return new Response(
+          JSON.stringify({ items: [{ id: 'col_todo', name: 'To Do', role: 'todo', position: 0 }] }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.includes('/api/v1/tasks/counts')) {
+        return new Response(
+          JSON.stringify({ today: 0, upcoming: 0, overdue: 0, all: 0, archive: 0 }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.includes('/api/v1/tasks/tags')) {
+        return new Response(JSON.stringify({ items: [] }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.includes('/api/v1/tasks')) {
+        return new Response(
+          JSON.stringify({ items: [], has_more: false, next_cursor: null }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.includes('/api/v1/calendars')) {
+        return new Response(
+          JSON.stringify({ items: [{ id: 'cal_1', name: 'Personal', color: '#2563eb' }] }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.includes('/api/v1/calendar/occurrences') || url.includes('/api/v1/calendar/birthdays')) {
+        return new Response(
+          JSON.stringify({ items: [], next_cursor: null, incomplete: false }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.includes('/api/v1/address-books')) {
+        return new Response(
+          JSON.stringify({ items: [{ id: 'ab_1', name: 'Contacts', is_default: true }], has_more: false }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.includes('/api/v1/contacts')) {
+        return new Response(
+          JSON.stringify({ items: [], has_more: false, next_cursor: null, groups: [], letters: [] }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.includes('/api/v1/drive/items') || url.includes('/api/v1/drive/tags')) {
+        return new Response(
+          JSON.stringify({ items: [], has_more: false, next_cursor: null }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.includes('/api/v1/notes/scratchpad')) {
+        return new Response(
+          JSON.stringify({ content: 'Scratchpad text', version: 1, updated_at: '2026-12-24T12:00:00Z' }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.includes('/api/v1/notes')) {
+        return new Response(
+          JSON.stringify({ items: [], has_more: false, next_cursor: null }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      return new Response(JSON.stringify({ items: [] }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }) as unknown as typeof fetch;
+
+    setTabFocused('mail', true);
+
+    const view = await render(
+      <SafeAreaProvider initialMetrics={initialMetrics}>
+        <RootProviders
+          foregroundLifecycleSource={fakeLifecycle.source}
+          liveRuntime={{
+            authBridge: bridge,
+            storageRoots: roots,
+            sqliteDriver: driver,
+            filesystem,
+            textFileStore,
+            binaryFileStore,
+            fetchImpl,
+            enableNetworkListener: false,
+            enableBackgroundMailTask: false,
+            enablePushManager: false,
+            enableBadgeSync: false,
+            readPowerState: async () => ({
+              batteryLevel: 0.85,
+              charging: false,
+              lowPowerMode: false,
+            }),
+          }}
+        >
+          <Text testID="six-app-hydrated">ok</Text>
+        </RootProviders>
+      </SafeAreaProvider>,
+    );
+
+    try {
+      await waitFor(
+        () => {
+          expect(requestedUrls).toEqual(
+            expect.arrayContaining([
+              // Mail + Mail Views page 1
+              expect.stringContaining('/api/v1/mail/views/newsletters/conversations'),
+              // Tasks
+              expect.stringContaining('/api/v1/tasks/columns'),
+              // Calendar
+              expect.stringContaining('/api/v1/calendars'),
+              expect.stringContaining('/api/v1/calendar/occurrences'),
+              // Contacts
+              expect.stringContaining('/api/v1/address-books'),
+              expect.stringContaining('/api/v1/contacts'),
+              // Drive
+              expect.stringContaining('/api/v1/drive/items'),
+              // Notes
+              expect.stringContaining('/api/v1/notes/folders'),
+              expect.stringContaining('/api/v1/notes/scratchpad'),
+            ]),
+          );
+        },
+        { timeout: 4000 },
+      );
+    } finally {
+      await view.unmount();
+      await rm(tempDir, { recursive: true, force: true, maxRetries: 3 });
+    }
+  });
+
+  it('always runs delta catch-up and warms the active App on foreground resume while deferring heavy inactive-App body backfills in Low Power Mode or <20% unplugged battery', async () => {
+    const tempDir = await mkdtemp(path.join(tmpdir(), 'outpost-lpm-deferral-'));
+    const roots = makeStorageRoots(tempDir);
+    const driver = createNodeSqliteDriver();
+    const filesystem = createNodeStorageFilesystem();
+    const textFileStore = createNodeTextFileStore();
+    const binaryFileStore = createNodeBinaryFileStore();
+    const bridge = createMemoryAuthStoreBridge({
+      initialRecord: makeAuthRecord(),
+      initialInstallMarker: true,
+    });
+    const fakeLifecycle = createFakeForegroundSource('foreground');
+
+    let powerState: DevicePowerState = {
+      batteryLevel: 0.14,
+      charging: false,
+      lowPowerMode: false,
+    };
+    let syncChangesCalls = 0;
+    let nextSyncChanges: {
+      readonly seq: number;
+      readonly pillar: string;
+      readonly resource_type: string;
+      readonly resource_id: string;
+      readonly op: 'upsert' | 'delete';
+    }[] = [];
+    const requestedUrls: string[] = [];
+
+    const fetchImpl = jest.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = resolveRequestUrl(input);
+      requestedUrls.push(url);
+      if (url.endsWith('/api/v1/meta')) {
+        return makeMetaResponse();
+      }
+      if (url.includes('/api/v1/events')) {
+        return makeSseResponse(init?.signal);
+      }
+      if (url.includes('/api/v1/sync/changes')) {
+        syncChangesCalls += 1;
+        const items = nextSyncChanges;
+        nextSyncChanges = [];
+        return new Response(
+          JSON.stringify({
+            items,
+            latest_seq: 10 + syncChangesCalls,
+            has_more: false,
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.endsWith('/api/v1/me')) {
+        return new Response(
+          JSON.stringify({
+            id: 'usr_live_1',
+            username: 'alex',
+            email: 'alex@example.test',
+            display_name: 'Alex',
+            role: 'member',
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.includes('/api/v1/calendars')) {
+        return new Response(
+          JSON.stringify({ items: [{ id: 'cal_1', name: 'Personal', color: '#2563eb' }] }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.includes('/api/v1/calendar/occurrences') || url.includes('/api/v1/calendar/birthdays')) {
+        return new Response(
+          JSON.stringify({ items: [], next_cursor: null, incomplete: false }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.includes('/api/v1/mail/accounts')) {
+        return new Response(
+          JSON.stringify({
+            items: [{ id: 'acc_1', email: 'alex@example.test', display_name: 'Alex', local_copy_window: '90d' }],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.includes('/api/v1/mail/folders')) {
+        return new Response(
+          JSON.stringify({ items: [{ id: 'fld_inbox', account_id: 'acc_1', name: 'Inbox', role: 'inbox' }] }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.includes('/api/v1/notes/scratchpad')) {
+        return new Response(
+          JSON.stringify({ content: 'Scratchpad', version: 1, updated_at: '2026-12-24T12:00:00Z' }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.includes('/api/v1/address-books')) {
+        return new Response(
+          JSON.stringify({ items: [{ id: 'ab_1', name: 'Contacts', is_default: true }], has_more: false }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      return new Response(
+        JSON.stringify({ items: [], has_more: false, next_cursor: null }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    }) as unknown as typeof fetch;
+
+    let calendarActiveFetches = 0;
+    function ActiveCalendarProbe() {
+      const calQ = useQuery({
+        queryKey: ['calendar', 'occurrences', '2026-12-01', '2026-12-31'],
+        queryFn: async () => ++calendarActiveFetches,
+      });
+      return <Text testID="lpm-cal-probe">{String(calQ.data ?? '')}</Text>;
+    }
+
+    setTabFocused('calendar', true);
+
+    const view = await render(
+      <SafeAreaProvider initialMetrics={initialMetrics}>
+        <RootProviders
+          foregroundLifecycleSource={fakeLifecycle.source}
+          liveRuntime={{
+            authBridge: bridge,
+            storageRoots: roots,
+            sqliteDriver: driver,
+            filesystem,
+            textFileStore,
+            binaryFileStore,
+            fetchImpl,
+            enableNetworkListener: false,
+            enableBackgroundMailTask: false,
+            enablePushManager: false,
+            enableBadgeSync: false,
+            readPowerState: async () => powerState,
+          }}
+        >
+          <ActiveCalendarProbe />
+        </RootProviders>
+      </SafeAreaProvider>,
+    );
+
+    try {
+      // 1. At 14% unplugged: delta catch-up and active Calendar warm-up run; inactive Apps defer.
+      await waitFor(
+        () => {
+          expect(syncChangesCalls).toBeGreaterThanOrEqual(1);
+          expect(requestedUrls).toEqual(
+            expect.arrayContaining([expect.stringContaining('/api/v1/calendars')]),
+          );
+          expect(calendarActiveFetches).toBe(1);
+        },
+        { timeout: 4000 },
+      );
+      expect(requestedUrls.some((u) => u.includes('/api/v1/mail/'))).toBe(false);
+      expect(requestedUrls.some((u) => u.includes('/api/v1/notes/'))).toBe(false);
+      expect(
+        requestedUrls.some(
+          (u) =>
+            u.includes('recursive=true') ||
+            u.includes('view=recent') ||
+            u.includes('/api/v1/drive/tags'),
+        ),
+      ).toBe(false);
+      expect(requestedUrls.some((u) => u.includes('/api/v1/tasks'))).toBe(false);
+      expect(requestedUrls.some((u) => u.includes('/api/v1/address-books'))).toBe(false);
+      expect(requestedUrls.some((u) => u.includes('/api/v1/contacts'))).toBe(false);
+
+      // 2. Foreground resume under Low Power Mode (even while plugged in at 90%):
+      //    delta catch-up + active Calendar refresh run, while inactive Mail/Notes quiet body backfills stay deferred.
+      powerState = { batteryLevel: 0.9, charging: true, lowPowerMode: true };
+      const syncCallsBeforeLpmResume = syncChangesCalls;
+      nextSyncChanges = [
+        { seq: 51, pillar: 'calendar', resource_type: 'event', resource_id: 'evt_lpm', op: 'upsert' },
+        { seq: 52, pillar: 'mail', resource_type: 'mail_message', resource_id: 'msg_lpm', op: 'upsert' },
+        { seq: 53, pillar: 'notes', resource_type: 'note_metadata', resource_id: 'nte_lpm', op: 'upsert' },
+      ];
+      await act(async () => {
+        fakeLifecycle.emit('background');
+      });
+      await act(async () => {
+        fakeLifecycle.emit('foreground');
+      });
+
+      await waitFor(() => {
+        expect(syncChangesCalls).toBeGreaterThan(syncCallsBeforeLpmResume);
+        expect(calendarActiveFetches).toBe(2);
+      });
+      expect(requestedUrls.some((u) => u.includes('/api/v1/mail/'))).toBe(false);
+      expect(requestedUrls.some((u) => u.includes('/api/v1/notes/'))).toBe(false);
+
+      // 3. Turning off Low Power Mode while plugged in (even at 14% charge) resumes deferred inactive Apps.
+      powerState = { batteryLevel: 0.14, charging: true, lowPowerMode: false };
+      await act(async () => {
+        fakeLifecycle.emit('background');
+      });
+      await act(async () => {
+        fakeLifecycle.emit('foreground');
+      });
+
+      await waitFor(
+        () => {
+          expect(requestedUrls.some((u) => u.includes('/api/v1/mail/accounts'))).toBe(true);
+          expect(requestedUrls.some((u) => u.includes('/api/v1/tasks/columns'))).toBe(true);
+          expect(
+            requestedUrls.some(
+              (u) =>
+                u.includes('recursive=true') ||
+                u.includes('view=recent') ||
+                u.includes('/api/v1/drive/tags'),
+            ),
+          ).toBe(true);
+          expect(requestedUrls.some((u) => u.includes('/api/v1/notes/folders'))).toBe(true);
+          expect(requestedUrls.some((u) => u.includes('/api/v1/address-books'))).toBe(true);
+          expect(requestedUrls.some((u) => u.includes('/api/v1/contacts'))).toBe(true);
+        },
+        { timeout: 4000 },
+      );
+
+      // 4. Verify that under normal power (LPM off, charging), an inactive Mail delta DOES run quiet refresh.
+      const mailAccountsCallsBeforeDelta = requestedUrls.filter((u) =>
+        u.includes('/api/v1/mail/accounts'),
+      ).length;
+      const syncCallsBeforeNormalDelta = syncChangesCalls;
+      nextSyncChanges = [
+        { seq: 54, pillar: 'mail', resource_type: 'mail_message', resource_id: 'msg_normal', op: 'upsert' },
+      ];
+      await act(async () => {
+        fakeLifecycle.emit('background');
+      });
+      await act(async () => {
+        fakeLifecycle.emit('foreground');
+      });
+      await waitFor(
+        () => {
+          expect(syncChangesCalls).toBeGreaterThan(syncCallsBeforeNormalDelta);
+          expect(
+            requestedUrls.filter((u) => u.includes('/api/v1/mail/accounts')).length,
+          ).toBeGreaterThan(mailAccountsCallsBeforeDelta);
+        },
+        { timeout: 4000 },
+      );
+    } finally {
+      await view.unmount();
+      await rm(tempDir, { recursive: true, force: true, maxRetries: 3 });
+    }
+  });
+
+  it('restarts 6-App sign-in hydration when reachability recovers from offline to online', async () => {
+    const tempDir = await mkdtemp(path.join(tmpdir(), 'outpost-reconnect-hydration-'));
+    const roots = makeStorageRoots(tempDir);
+    const driver = createNodeSqliteDriver();
+    const filesystem = createNodeStorageFilesystem();
+    const textFileStore = createNodeTextFileStore();
+    const binaryFileStore = createNodeBinaryFileStore();
+    const bridge = createMemoryAuthStoreBridge({
+      initialRecord: makeAuthRecord(),
+      initialInstallMarker: true,
+    });
+    const fakeLifecycle = createFakeForegroundSource('foreground');
+    let serverReachable = false;
+    const requestedUrls: string[] = [];
+
+    const fetchImpl = jest.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = resolveRequestUrl(input);
+      requestedUrls.push(url);
+      if (url.endsWith('/api/v1/meta')) {
+        return makeMetaResponse();
+      }
+      if (url.endsWith('/api/v1/me')) {
+        return new Response(
+          JSON.stringify({
+            id: 'usr_live_1',
+            username: 'alex',
+            email: 'alex@example.test',
+            display_name: 'Alex',
+            role: 'member',
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (!serverReachable) {
+        throw new TypeError('Network request failed');
+      }
+      if (url.includes('/api/v1/events')) {
+        return makeSseResponse(init?.signal);
+      }
+      if (url.includes('/api/v1/sync/changes')) {
+        return new Response(
+          JSON.stringify({ items: [], latest_seq: 1, has_more: false }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.includes('/api/v1/calendars')) {
+        return new Response(
+          JSON.stringify({ items: [{ id: 'cal_1', name: 'Personal', color: '#2563eb' }] }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.includes('/api/v1/tasks/columns')) {
+        return new Response(
+          JSON.stringify({ items: [{ id: 'col_todo', name: 'To Do', role: 'todo', position: 0 }] }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.includes('/api/v1/address-books')) {
+        return new Response(
+          JSON.stringify({ items: [], has_more: false }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.includes('/api/v1/notes/scratchpad')) {
+        return new Response(
+          JSON.stringify({ content: 'Scratchpad', version: 1, updated_at: '2026-12-24T12:00:00Z' }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      return new Response(
+        JSON.stringify({ items: [], has_more: false, next_cursor: null }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    }) as unknown as typeof fetch;
+
+    const captured: { runtime: ReturnType<typeof useOptionalMobileRuntime> } = { runtime: null };
+    function RuntimeCapture() {
+      captured.runtime = useOptionalMobileRuntime();
+      return <Text testID="reconnect-probe">{captured.runtime?.ready ? 'ready' : 'booting'}</Text>;
+    }
+
+    setTabFocused('mail', true);
+
+    const view = await render(
+      <SafeAreaProvider initialMetrics={initialMetrics}>
+        <RootProviders
+          foregroundLifecycleSource={fakeLifecycle.source}
+          liveRuntime={{
+            authBridge: bridge,
+            storageRoots: roots,
+            sqliteDriver: driver,
+            filesystem,
+            textFileStore,
+            binaryFileStore,
+            fetchImpl,
+            enableNetworkListener: false,
+            enableBackgroundMailTask: false,
+            enablePushManager: false,
+            enableBadgeSync: false,
+            readPowerState: async () => ({
+              batteryLevel: 0.85,
+              charging: false,
+              lowPowerMode: false,
+            }),
+          }}
+        >
+          <RuntimeCapture />
+        </RootProviders>
+      </SafeAreaProvider>,
+    );
+
+    try {
+      await waitFor(
+        () => {
+          expect(screen.getByTestId('reconnect-probe').props.children).toBe('ready');
+          expect(captured.runtime?.syncEngine).toBeTruthy();
+        },
+        { timeout: 4000 },
+      );
+
+      // Server comes back online and syncEngine triggers reachability -> 'online', restarting 6-App hydration.
+      serverReachable = true;
+      await act(async () => {
+        captured.runtime?.syncEngine?.triggerSyncNow();
+      });
+
+      await waitFor(
+        () => {
+          expect(requestedUrls.some((u) => u.includes('/api/v1/mail/accounts'))).toBe(true);
+          expect(requestedUrls.some((u) => u.includes('/api/v1/tasks/columns'))).toBe(true);
+          expect(requestedUrls.some((u) => u.includes('/api/v1/calendars'))).toBe(true);
+          expect(requestedUrls.some((u) => u.includes('/api/v1/address-books'))).toBe(true);
+          expect(requestedUrls.some((u) => u.includes('/api/v1/drive/items'))).toBe(true);
+          expect(requestedUrls.some((u) => u.includes('/api/v1/notes/folders'))).toBe(true);
+        },
+        { timeout: 4000 },
+      );
+    } finally {
+      await view.unmount();
       await rm(tempDir, { recursive: true, force: true, maxRetries: 3 });
     }
   });

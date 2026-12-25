@@ -60,6 +60,16 @@ type OIDCResult struct {
 }
 
 func (s *Service) BeginOIDC(ctx context.Context, purpose OIDCPurpose, p *authctx.Principal, next string) (OIDCStart, error) {
+	return s.beginOIDC(ctx, purpose, p, next, false)
+}
+
+// BeginOIDCLogin starts an external OIDC sign-in flow, preserving the caller's
+// sharedDevice choice server-side in oidc_flows through the provider round trip.
+func (s *Service) BeginOIDCLogin(ctx context.Context, next string, sharedDevice bool) (OIDCStart, error) {
+	return s.beginOIDC(ctx, OIDCLogin, nil, next, sharedDevice)
+}
+
+func (s *Service) beginOIDC(ctx context.Context, purpose OIDCPurpose, p *authctx.Principal, next string, sharedDevice bool) (OIDCStart, error) {
 	cfg := s.cfgFn()
 	if !oidcAvailableFor(cfg, purpose) || !s.IsInitialized(ctx) {
 		return OIDCStart{}, ErrOIDCDisabled
@@ -128,7 +138,9 @@ func (s *Service) BeginOIDC(ctx context.Context, purpose OIDCPurpose, p *authctx
 	err = s.store.WriteQueries().InsertOIDCFlow(ctx, sqlcgen.InsertOIDCFlowParams{
 		StateHash: hashOpaqueToken("oidc.state", state), BrowserHash: hashOpaqueToken("oidc.browser", browserToken),
 		ConfigHash: s.oidcFlowConfigHash(cfg, purpose), Nonce: nonce, Verifier: verifier,
-		Purpose: string(purpose), SessionID: sessionID, NextUrl: next, ExpiresAt: db.FormatTime(expires),
+		Purpose: string(purpose), SessionID: sessionID, NextUrl: next,
+		SharedDevice: boolToInt64(purpose == OIDCLogin && sharedDevice),
+		ExpiresAt:    db.FormatTime(expires),
 	})
 	if err != nil {
 		return OIDCStart{}, err
@@ -199,7 +211,7 @@ func (s *Service) finishOIDCFlow(ctx context.Context, input OIDCCallback, flow s
 	var prepared *preparedSession
 	var logoutHint string
 	if purpose == OIDCLogin {
-		prepared, err = s.prepareSession(now, input.ClientIP, input.UserAgent)
+		prepared, err = s.prepareSession(now, input.ClientIP, input.UserAgent, flow.SharedDevice != 0)
 		if err != nil {
 			return OIDCResult{}, err
 		}
@@ -268,9 +280,13 @@ func (s *Service) finishOIDCFlow(ctx context.Context, input OIDCCallback, flow s
 				profile := user.toPublic()
 				result.Session = &LoginResult{User: &profile, Session: &session, SessionToken: prepared.rawToken,
 					SessionExpires: prepared.absExp, RedirectTo: flow.NextUrl}
+				meta := map[string]any{"method": "oidc"}
+				if prepared.sharedDevice {
+					meta["shared_device"] = true
+				}
 				return insertAuditLog(ctx, q, prepared.nowStr, auditEntry{
 					WorkspaceID: user.WorkspaceID, ActorType: "user", ActorID: user.ID, ClientIP: input.ClientIP,
-					Action: "auth.login", TargetType: "session", TargetID: session.ID, Metadata: map[string]any{"method": "oidc"},
+					Action: "auth.login", TargetType: "session", TargetID: session.ID, Metadata: meta,
 				})
 			default:
 				return ErrOIDCFlow

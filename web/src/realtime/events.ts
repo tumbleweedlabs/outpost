@@ -4,6 +4,7 @@ import { LATEST_SEQ_HEADER, parseLatestSeq } from '../api/query-seq';
 export { LATEST_SEQ_HEADER, parseLatestSeq };
 
 export type ConnectionStatus = 'connecting' | 'connected' | 'reconnecting' | 'closed';
+export type StreamEndReason = 'auth.expired' | 'auth.revoked' | 'stream_auth_error';
 
 export interface EventStreamOpenInfo {
   readonly latestSeq?: bigint;
@@ -22,7 +23,13 @@ export interface EventStreamListener {
   status: (status: ConnectionStatus) => void;
   opened: (reconnected: boolean, info?: EventStreamOpenInfo) => void;
   event: (event: EventSourceMessage) => void;
-  ended: () => void;
+  ended: (reason?: StreamEndReason) => void;
+}
+
+export interface StartEventStreamOptions {
+  readonly initialLastEventID?: string;
+  readonly initialReconnected?: boolean;
+  readonly lastEventIDRef?: { current: string | undefined };
 }
 
 export interface SSEConnectorOptions {
@@ -114,12 +121,19 @@ export const connectEvents: EventStreamConnect = createEventStreamConnector({
   sendLastEventID: true,
 });
 
-export function startEventStream(connect: EventStreamConnect, listener: EventStreamListener): () => void {
+export function startEventStream(
+  connect: EventStreamConnect,
+  listener: EventStreamListener,
+  options?: StartEventStreamOptions,
+): () => void {
   const controller = new AbortController();
   let timer: ReturnType<typeof setTimeout> | undefined;
   let delay = initialDelay;
-  let status: ConnectionStatus = 'connecting';
-  let lastEventID: string | undefined;
+  let status: ConnectionStatus = options?.initialReconnected ? 'reconnecting' : 'connecting';
+  const lastEventIDRef = options?.lastEventIDRef ?? { current: undefined as string | undefined };
+  if (options?.initialLastEventID && /^\d+$/u.test(options.initialLastEventID)) {
+    lastEventIDRef.current = options.initialLastEventID;
+  }
 
   function setStatus(next: ConnectionStatus) {
     if (status === next) return;
@@ -133,10 +147,10 @@ export function startEventStream(connect: EventStreamConnect, listener: EventStr
     timer = undefined;
   }
 
-  function expire() {
+  function expire(reason: StreamEndReason) {
     stop();
     setStatus('closed');
-    listener.ended();
+    listener.ended(reason);
   }
 
   async function run() {
@@ -144,7 +158,7 @@ export function startEventStream(connect: EventStreamConnect, listener: EventStr
     try {
       await connect({
         signal: controller.signal,
-        lastEventID,
+        lastEventID: lastEventIDRef.current,
         onOpen(info) {
           if (controller.signal.aborted) return;
           const reconnected = status === 'reconnecting';
@@ -158,19 +172,19 @@ export function startEventStream(connect: EventStreamConnect, listener: EventStr
         },
         onEvent(event) {
           if (controller.signal.aborted) return;
-          if (event.event === 'auth.expired') {
-            expire();
+          if (event.event === 'auth.expired' || event.event === 'auth.revoked') {
+            expire(event.event);
             return;
           }
-          if (event.event === 'resync.required') lastEventID = undefined;
-          else if (event.id !== undefined && /^\d+$/u.test(event.id)) lastEventID = event.id;
+          if (event.event === 'resync.required') lastEventIDRef.current = undefined;
+          else if (event.id !== undefined && /^\d+$/u.test(event.id)) lastEventIDRef.current = event.id;
           listener.event(event);
         },
       });
     } catch (error) {
       if (controller.signal.aborted) return;
       if (error instanceof StreamAuthError) {
-        expire();
+        expire('stream_auth_error');
         return;
       }
     }

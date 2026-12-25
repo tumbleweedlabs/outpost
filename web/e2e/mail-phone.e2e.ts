@@ -1,5 +1,5 @@
 import type { Page } from '@playwright/test';
-import { admin, connectLocalBridgeMailAccount, expect, hoursAgo, post, searchIn, setPreferences, test, type FakeMailServer } from './instance';
+import { admin, connectLocalBridgeMailAccount, expect, hoursAgo, post, searchIn, setPreferences, test, visibleApp, type FakeMailServer } from './instance';
 
 test.use({ preSeedAdmin: true });
 
@@ -46,7 +46,7 @@ async function touch(page: Page, selector: string) {
 
 test('goes Mailboxes, list, message and back, keeping the list where it was', async ({ page, context, origin, fakeMail }) => {
   await openMail(page, context, origin, fakeMail, 30);
-  const sidebar = page.getByTestId('pillar-sidebar');
+  const sidebar = visibleApp(page).getByTestId('pillar-sidebar');
   const listPane = page.getByTestId('mail-list-pane');
   const readingPane = page.getByTestId('mail-reading-pane');
   // On a phone the page scrolls, not the list.
@@ -72,8 +72,20 @@ test('goes Mailboxes, list, message and back, keeping the list where it was', as
   await expect(listPane.getByRole('heading', { name: 'Inbox' })).toBeVisible();
 
   // A message far down the list fills the screen, with its actions along
-  // the bottom and no tab bar.
+  // the bottom and no tab bar. With virtualization active on phone, scroll the
+  // window step-by-step and wait for newly mounted rows until the far row mounts.
   const far = listPane.getByRole('button', { name: /Trail note 24/ });
+  for (let y = 300; y <= 3600; y += 300) {
+    if ((await far.count()) > 0) break;
+    await page.evaluate((top) => window.scrollTo(0, top), y);
+    await expect.poll(async () => {
+      const maxPos = await listPane.locator('li.mail-row-item').evaluateAll((els) =>
+        Math.max(0, ...els.map((el) => Number(el.getAttribute('aria-posinset') ?? '0'))),
+      );
+      return (await far.count()) > 0 || maxPos > Math.min(30, Math.floor(y / 90));
+    }).toBe(true);
+  }
+  await expect(far).toBeAttached();
   await far.scrollIntoViewIfNeeded();
   const scrolled = await scrollY();
   expect(scrolled).toBeGreaterThan(0);

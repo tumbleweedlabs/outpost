@@ -65,6 +65,7 @@ func execute(ctx context.Context, args []string, env map[string]string, stdout, 
 	fs.IntVar(&opts.Notes, "notes", defaults.Notes, "Number of Notes to seed (0 to skip)")
 	fs.IntVar(&opts.Events, "events", defaults.Events, "Number of Calendar events to seed (0 to skip)")
 	fs.IntVar(&opts.Contacts, "contacts", defaults.Contacts, "Number of Contacts to seed (0 to skip)")
+	fs.IntVar(&opts.Tasks, "tasks", defaults.Tasks, "Number of Tasks to seed (0 to skip)")
 
 	fs.Int64Var(&opts.Seed, "seed", defaults.Seed, "Deterministic PRNG seed")
 	fs.IntVar(&opts.MailSpanDays, "mail-span-days", defaults.MailSpanDays, "Number of days across which seeded emails are spread")
@@ -103,7 +104,7 @@ func execute(ctx context.Context, args []string, env map[string]string, stdout, 
 	)
 	if showcase {
 		for _, refOnly := range []string{
-			"emails", "files", "notes", "events", "contacts",
+			"emails", "files", "notes", "events", "contacts", "tasks",
 			"seed", "mail-span-days", "mail-local-copy-window",
 			"imap-addr", "smtp-addr", "mail-user", "mail-password", "mail-control-url",
 		} {
@@ -205,17 +206,20 @@ func execute(ctx context.Context, args []string, env map[string]string, stdout, 
 			"User: %s (%s, workspace %s)\n"+
 			"Drive: %d files in %d folders (%d drive_fts rows)\n"+
 			"Notes: %d notes (%d notes_fts rows)\n"+
-			"Calendar: %d events across %d calendars (%d calendar_fts rows)\n"+
+			"Calendar: %d events (%d with VALARM) across %d calendars (%d calendar_fts rows)\n"+
 			"Contacts: %d contacts across %d address books and %d groups (%d contacts_fts rows)\n"+
-			"Email: %d messages in %d threads across %d folders (%d mail_fts rows, %d cached blobs)\n"+
+			"Tasks: %d tasks (%d tasks_fts rows)\n"+
+			"Email: %d messages in %d threads across %d folders (%d mail_fts rows, %d cached blobs, %d rules, %d VIPs, %d view memberships)\n"+
 			"SQLite busy logs: %d | Peak heap: %.1f MiB | Peak sys: %.1f MiB | Total: %dms\n",
 		res.DataDir,
 		res.Email, res.Username, res.WorkspaceID,
 		res.Counts.DriveFiles, res.Counts.DriveFolders, res.Counts.DriveFTSRows,
 		res.Counts.Notes, res.Counts.NotesFTSRows,
-		res.Counts.CalendarEvents, res.Counts.Calendars, res.Counts.CalendarFTS,
+		res.Counts.CalendarEvents, res.Counts.CalendarAlarms, res.Counts.Calendars, res.Counts.CalendarFTS,
 		res.Counts.Contacts, res.Counts.AddressBooks, res.Counts.ContactGroups, res.Counts.ContactsFTS,
+		res.Counts.Tasks, res.Counts.TasksFTSRows,
 		res.Counts.MailMessages, res.Counts.MailThreads, res.Counts.MailFolders, res.Counts.MailFTSRows, res.Counts.MailBlobs,
+		res.Counts.MailRules, res.Counts.MailVIPs, res.Counts.MailViewMembers,
 		res.SQLiteBusyLogs,
 		float64(res.PeakHeapBytes)/(1024*1024),
 		float64(res.PeakSysBytes)/(1024*1024),

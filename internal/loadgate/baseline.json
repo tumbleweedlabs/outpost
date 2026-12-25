@@ -1,6 +1,26 @@
 {
   "headroom": 1.5,
   "min_headroom_ms": 10,
+  "tracked_endpoints": [
+    "/api/v1/calendar/birthdays",
+    "/api/v1/calendar/events",
+    "/api/v1/calendar/occurrences[1m]",
+    "/api/v1/calendar/occurrences[6m]",
+    "/api/v1/calendar/reminders",
+    "/api/v1/contacts/index",
+    "/api/v1/drive/items",
+    "/api/v1/drive/items?recursive=true",
+    "/api/v1/mail/conversations",
+    "/api/v1/mail/messages",
+    "/api/v1/mail/views",
+    "/api/v1/mail/views/notifications/conversations",
+    "/api/v1/mail/views/vip/conversations",
+    "/api/v1/mail/views/{rule}/conversations",
+    "/api/v1/notes?preview=true",
+    "/api/v1/tasks/counts",
+    "/api/v1/tasks?view=board",
+    "POST /api/v1/notes/batch"
+  ],
   "runners": {
     "local-darwin-arm64": {
       "recorded_at": "2026-12-03T09:05:30Z",

@@ -1067,7 +1067,7 @@
         "type": "object"
       },
       "AdminEventEnvelope": {
-        "description": "Union of JSON event data payloads emitted on GET /api/v1/admin/events (event: log.entry, system.overview, system.reading, job.updated, backup.updated, ai.status, auth.expired).",
+        "description": "Union of JSON event data payloads emitted on GET /api/v1/admin/events (event: log.entry, system.overview, system.reading, job.updated, backup.updated, ai.status, mobile_push.updated, storage.usage_changed, auth.expired).",
         "oneOf": [
           {
             "$ref": "#/components/schemas/LogEntry"
@@ -5540,6 +5540,42 @@
         ],
         "type": "object"
       },
+      "CurrentSessionStatus": {
+        "additionalProperties": false,
+        "properties": {
+          "absolute_expires_at": {
+            "description": "Absolute maximum expiration timestamp (UTC RFC 3339).",
+            "format": "date-time",
+            "type": "string"
+          },
+          "id": {
+            "description": "Type-prefixed UUIDv7 session identifier (ses_...).",
+            "type": "string"
+          },
+          "idle_expires_at": {
+            "description": "Effective sliding inactivity expiration timestamp (UTC RFC 3339).",
+            "format": "date-time",
+            "type": "string"
+          },
+          "idle_timeout_seconds": {
+            "description": "Configured inactivity timeout in seconds governing this session.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "shared_device": {
+            "description": "True when this session is a Shared Device Session with no persistent browser cache, short inactivity timeout, 8-hour absolute cap, and last-tab close revocation.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "id",
+          "shared_device",
+          "idle_expires_at",
+          "absolute_expires_at",
+          "idle_timeout_seconds"
+        ],
+        "type": "object"
+      },
       "DAVVirtualCalendar": {
         "additionalProperties": false,
         "properties": {
@@ -6028,6 +6064,10 @@
           "platform": {
             "description": "Device platform identifier (e.g. ios, android, linux, macos, windows; empty for browser sessions).",
             "type": "string"
+          },
+          "shared_device": {
+            "description": "True when this browser session is a Shared Device Session.",
+            "type": "boolean"
           },
           "status": {
             "description": "Device lifecycle status (active for signed-in devices, locked for recently locked Outpost Drive devices pending re-sign-in or remote wipe).",
@@ -6972,6 +7012,10 @@
           "app_passwords": {
             "type": "boolean"
           },
+          "browser_cache": {
+            "description": "True when persistent local browser caching (IndexedDB, note recovery drafts, and local hints) is allowed on this Instance.",
+            "type": "boolean"
+          },
           "calendar": {
             "type": "boolean"
           },
@@ -7034,7 +7078,8 @@
           "mail",
           "web_push",
           "mobile_push",
-          "external_lookups"
+          "external_lookups",
+          "browser_cache"
         ],
         "type": "object"
       },
@@ -7199,6 +7244,10 @@
       "GeneralSettingsPatch": {
         "additionalProperties": false,
         "properties": {
+          "browser_cache_enabled": {
+            "description": "Allow browsers to persist a per-User local cache (IndexedDB, note recovery drafts, and local hints). Turning off disables local browser caching Instance-wide and immediately wipes open tabs.",
+            "type": "boolean"
+          },
           "disable_optional_external_calls": {
             "description": "One-click opt-out: when true, disables optional external calls Instance-wide (external_lookups_enabled, mail_dkim_dns_verification, web_push_enabled, and mobile_push_enabled) in one atomic update. False is ignored; use the individual settings to turn them back on.",
             "type": "boolean"
@@ -7249,6 +7298,13 @@
           "session_max_days": {
             "format": "int64",
             "minimum": 1,
+            "type": "integer"
+          },
+          "shared_device_idle_minutes": {
+            "description": "Sliding inactivity timeout in minutes for Shared Device Sessions (default 30, allowed range 5-120).",
+            "format": "int64",
+            "maximum": 120,
+            "minimum": 5,
             "type": "integer"
           },
           "shares_enabled": {
@@ -8693,6 +8749,10 @@
           "recovery_code": {
             "description": "Optional single-use recovery code for MFA login.",
             "type": "string"
+          },
+          "shared_device": {
+            "description": "When true, creates a Shared Device Session with a session-only cookie, short inactivity timeout, 8-hour absolute cap, and last-tab close revocation.",
+            "type": "boolean"
           },
           "totp_code": {
             "description": "Optional 6-digit TOTP code for single-step MFA login.",
@@ -10218,7 +10278,7 @@
             "type": "integer"
           },
           "views": {
-            "description": "Mail View IDs this message currently belongs to (union across its active copies).",
+            "description": "Mail View IDs this active message currently belongs to.",
             "items": {
               "type": "string"
             },
@@ -10354,6 +10414,16 @@
           "unread_count": {
             "format": "int64",
             "type": "integer"
+          },
+          "views": {
+            "description": "Mail View IDs this conversation currently belongs to (union across its active messages).",
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
           }
         },
         "required": [
@@ -11933,7 +12003,7 @@
             "type": "string"
           },
           "html": {
-            "description": "Sanitized HTML document, for a sandboxed iframe's srcdoc. Scripts, frames, forms, unsafe URLs and unsafe CSS are removed. Inline images point at inline_images URLs.",
+            "description": "Sanitized HTML document, for a sandboxed iframe's srcdoc. Scripts, frames, forms, unsafe URLs and unsafe CSS are removed. Inline images point at inline_images URLs, or are embedded as base64 data: URLs when inline_cid=true and within size caps.",
             "type": "string"
           },
           "id": {
@@ -12124,6 +12194,16 @@
           "uid": {
             "format": "int64",
             "type": "integer"
+          },
+          "views": {
+            "description": "Mail View IDs this active message currently belongs to.",
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
           }
         },
         "required": [
@@ -13194,6 +13274,16 @@
           "uid": {
             "format": "int64",
             "type": "integer"
+          },
+          "views": {
+            "description": "Mail View IDs this active message currently belongs to.",
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
           }
         },
         "required": [
@@ -16589,6 +16679,10 @@
             ],
             "type": "string"
           },
+          "browser_cache_enabled": {
+            "description": "User preference to allow persistent local browser caching (IndexedDB, note recovery drafts, and local hints) when permitted by the Instance Admin.",
+            "type": "boolean"
+          },
           "calendar_auto_apply_trusted_mail_updates": {
             "type": "boolean"
           },
@@ -16977,6 +17071,14 @@
               "off"
             ],
             "type": "string"
+          },
+          "browser_cache_effective": {
+            "description": "Effective two-level browser caching policy for this account: true only when both Instance-level caching is allowed by the Admin and browser_cache_enabled is true. Admin toggles change this value without rotating preferences ETag or X-Outpost-Latest-Seq, and clients must additionally disable persistent browser storage on Shared Device Sessions (session.shared_device).",
+            "type": "boolean"
+          },
+          "browser_cache_enabled": {
+            "description": "User preference to allow persistent local browser caching (IndexedDB, note recovery drafts, and local hints). Takes effect only when Instance-level caching is allowed by the Admin.",
+            "type": "boolean"
           },
           "calendar_auto_apply_trusted_mail_updates": {
             "description": "Automatically apply verified email updates, cancellations, and guest replies to already-saved local Calendar events.",
@@ -17406,6 +17508,8 @@
           "workbench_task_tags",
           "show_hidden_files",
           "external_lookups_enabled",
+          "browser_cache_enabled",
+          "browser_cache_effective",
           "shortcuts",
           "etag"
         ],
@@ -19402,7 +19506,7 @@
         "type": "object"
       },
       "SSEEventEnvelope": {
-        "description": "Union of JSON event data payloads emitted on GET /api/v1/events (event: item.changed, job.updated, sync.status, preview.ready, auth.expired, auth.revoked, resync.required, mail.counts_updated).",
+        "description": "Union of JSON event data payloads emitted on GET /api/v1/events (event: item.changed, job.updated, sync.status, preview.ready, auth.expired, auth.revoked, resync.required, mail.counts_updated, storage.usage_changed, quota.warning, drive.watch_changed, browser_cache.invalidated).",
         "oneOf": [
           {
             "$ref": "#/components/schemas/SSEItemChangedEvent"
@@ -20020,6 +20124,10 @@
             "description": "Last observed activity timestamp (UTC RFC 3339).",
             "format": "date-time",
             "type": "string"
+          },
+          "shared_device": {
+            "description": "True when this session is a Shared Device Session.",
+            "type": "boolean"
           },
           "step_up_at": {
             "description": "Most recent step-up re-authentication timestamp (UTC RFC 3339).",
@@ -24537,6 +24645,10 @@
             "description": "Tag of the User's profile photo, present only when a photo is set. It changes with every new photo: read the photo at /api/v1/me/photo?v=\u003cphoto_etag\u003e.",
             "type": "string"
           },
+          "session": {
+            "$ref": "#/components/schemas/CurrentSessionStatus",
+            "description": "Active browser session status and timeout metadata (present for cookie-authenticated web sessions; omitted for OAuth Bearer callers)."
+          },
           "status": {
             "description": "User status.",
             "enum": [
@@ -28453,7 +28565,7 @@
     },
     "/api/v1/admin/events": {
       "get": {
-        "description": "Dedicated Admin-only SSE stream separate from the per-User Workspace stream. Emits redacted log.entry records, 1-minute system.reading and system.overview snapshots, Instance job events, backup.updated events, and ai.status events plus ': ping' keepalives every 25s.",
+        "description": "Dedicated Admin-only SSE stream separate from the per-User Workspace stream. Emits redacted log.entry records, 1-minute system.reading and system.overview snapshots, Instance job events, backup.updated events, ai.status events, mobile_push.updated events, and coalesced storage.usage_changed events ({total_bytes, warning_workspaces, exceeded_workspaces, user_ids?, policy_changed?}) plus ': ping' keepalives every 25s. Operational events such as storage.usage_changed carry no SSE id and are not replayed across disconnects; Admin clients should refetch live usage on reconnect.",
         "operationId": "streamAdminEvents",
         "responses": {
           "200": {
@@ -32981,6 +33093,14 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "description": "When true or 1, creates a Shared Device Session on OIDC callback.",
+            "in": "query",
+            "name": "shared_device",
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -33477,6 +33597,105 @@
         ]
       }
     },
+    "/api/v1/auth/shared-session/activity": {
+      "post": {
+        "description": "Slides the current browser session's inactivity deadline forward on explicit interactive user activity (such as clicking Stay signed in on the Shared Device idle warning) and returns the authoritative session deadlines.",
+        "operationId": "touchSharedSessionActivity",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CurrentSessionStatus"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "security": [
+          {
+            "hostSessionCookie": []
+          },
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "Record interactive user activity and return updated session deadlines",
+        "tags": [
+          "Auth"
+        ]
+      }
+    },
+    "/api/v1/auth/shared-session/closing": {
+      "post": {
+        "description": "Invoked via pagehide keepalive/sendBeacon when the last tab of a Shared Device Session closes. Schedules session revocation after 15 seconds unless a reload or sibling tab speaks within the grace window. Personal sessions are untouched.",
+        "operationId": "markSharedSessionClosing",
+        "parameters": [
+          {
+            "description": "Optional opaque identifier of the closing tab so same-tab pagehide keepalive requests cannot cancel its close beacon.",
+            "in": "header",
+            "name": "X-Outpost-Tab-ID",
+            "schema": {
+              "description": "Optional opaque identifier of the closing tab so same-tab pagehide keepalive requests cannot cancel its close beacon.",
+              "maxLength": 128,
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "No Content",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "security": [
+          {
+            "hostSessionCookie": []
+          },
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "Schedule 15-second close-grace revocation for a Shared Device Session",
+        "tags": [
+          "Auth"
+        ]
+      }
+    },
     "/api/v1/auth/step-up": {
       "post": {
         "description": "Verifies the User's current password (and TOTP/recovery code if MFA is enabled) to unlock step-up-gated security mutations for 15 minutes.",
@@ -33532,7 +33751,7 @@
     },
     "/api/v1/calendar/birthdays": {
       "get": {
-        "description": "Projects annual all-day occurrences from Contacts in this Workspace. Entries are local to Outpost and excluded from DAV and provider sync. Follow next_cursor even if a page has no matching birthdays.",
+        "description": "Projects annual all-day occurrences from Contacts in this Workspace. Entries are local to Outpost and excluded from DAV and provider sync. Follow next_cursor while has_more is true.",
         "operationId": "listBirthdayOccurrences",
         "parameters": [
           {
@@ -33569,13 +33788,13 @@
             }
           },
           {
-            "description": "Last civil date (inclusive), at most 61 days after from.",
+            "description": "Last civil date (inclusive), at most 369 days after from.",
             "explode": false,
             "in": "query",
             "name": "to",
             "required": true,
             "schema": {
-              "description": "Last civil date (inclusive), at most 61 days after from.",
+              "description": "Last civil date (inclusive), at most 369 days after from.",
               "format": "date",
               "type": "string"
             }
@@ -35996,13 +36215,15 @@
             }
           },
           {
+            "description": "Maximum occurrences per page (default 200, max 1000; limits above 200 require the calendar_occurrence_batch capability).",
             "explode": false,
             "in": "query",
             "name": "limit",
             "schema": {
-              "default": 50,
+              "default": 200,
+              "description": "Maximum occurrences per page (default 200, max 1000; limits above 200 require the calendar_occurrence_batch capability).",
               "format": "int64",
-              "maximum": 200,
+              "maximum": 1000,
               "minimum": 1,
               "type": "integer"
             }
@@ -36020,13 +36241,13 @@
             }
           },
           {
-            "description": "Exclusive end date of the Calendar range, at most 93 days after start.",
+            "description": "Exclusive end date of the Calendar range, at most 370 days after start.",
             "explode": false,
             "in": "query",
             "name": "end",
             "required": true,
             "schema": {
-              "description": "Exclusive end date of the Calendar range, at most 93 days after start.",
+              "description": "Exclusive end date of the Calendar range, at most 370 days after start.",
               "maxLength": 10,
               "type": "string"
             }
@@ -36228,13 +36449,13 @@
             }
           },
           {
-            "description": "Inclusive end, up to one hour after from.",
+            "description": "Inclusive end, up to 48 hours after from.",
             "explode": false,
             "in": "query",
             "name": "through",
             "required": true,
             "schema": {
-              "description": "Inclusive end, up to one hour after from.",
+              "description": "Inclusive end, up to 48 hours after from.",
               "format": "date-time",
               "type": "string"
             }
@@ -47296,7 +47517,7 @@
     },
     "/api/v1/events": {
       "get": {
-        "description": "Authenticated per-User thin-signal SSE stream emitting item.changed (with monotonic seq as SSE id), job.updated, sync.status, preview.ready, auth.expired, auth.revoked, resync.required, and mail.counts_updated events plus ': ping' keepalives every 25s.",
+        "description": "Authenticated per-User thin-signal SSE stream emitting item.changed (with monotonic seq as SSE id), job.updated, sync.status, preview.ready, auth.expired, auth.revoked, resync.required, mail.counts_updated, storage.usage_changed (coalesced Workspace storage summary {total_bytes, threshold_bytes, status}), quota.warning (85%/100% soft quota crossings {threshold_percent, total_bytes, threshold_bytes, status}), drive.watch_changed (Drive watch/polling transitions and failures {mode, state, last_checked?}), and browser_cache.invalidated (live cache wipe signal {reason: admin_disabled|user_disabled} instructing open tabs to wipe local browser storage without signing out; also emitted immediately on non-Drive stream connect whenever browser caching is already disabled) events plus ': ping' keepalives every 25s. Ephemeral operational events (including storage.usage_changed, quota.warning, drive.watch_changed, and browser_cache.invalidated) carry no SSE id and are not replayed across disconnects; clients should refetch live usage, watch status, capabilities, and preferences on reconnect.",
         "operationId": "streamEvents",
         "parameters": [
           {
@@ -47308,7 +47529,7 @@
             }
           },
           {
-            "description": "Last received workspace_changes sequence number for short-gap replay (\u003c=200 events) or resync.required signaling.",
+            "description": "Last received workspace_changes sequence number for short-gap replay (\u003c=500 events) or resync.required signaling.",
             "in": "header",
             "name": "Last-Event-ID",
             "schema": {
@@ -56284,7 +56505,7 @@
     },
     "/api/v1/mail/messages/{id}/html": {
       "get": {
-        "description": "Returns the message's HTML body as a complete, sanitized document for a sandboxed iframe's srcdoc. Remote images, stylesheets and media are removed and counted in blocked_remote_count; cid: references point at getMailMessageInlineImage. With load_remote=true, or when the sender is on the allowed senders, remote images point at signed getMailRemoteImage URLs instead (or at the sender when the Admin has switched the proxy off). Returns 404 when the message has no HTML part.",
+        "description": "Returns the message's HTML body as a complete, sanitized document for a sandboxed iframe's srcdoc. Remote images, stylesheets and media are removed and counted in blocked_remote_count; cid: references point at getMailMessageInlineImage, or when inline_cid=true (advertised via mail_html_inline_cid), small raster images (\u003c= 128 KiB each, \u003c= 512 KiB total) are embedded directly as base64 data: URLs while larger images stay on /inline URLs. With load_remote=true, or when the sender is on the allowed senders, remote images point at signed getMailRemoteImage URLs instead (or at the sender when the Admin has switched the proxy off). Returns 404 when the message has no HTML part.",
         "operationId": "getMailMessageHTML",
         "parameters": [
           {
@@ -56304,6 +56525,16 @@
             "name": "load_remote",
             "schema": {
               "description": "Load the message's remote images this time: through the Instance's image proxy, or straight from the sender with no referrer when the Admin has switched the proxy off. Images from an allowed sender load without it.",
+              "type": "boolean"
+            }
+          },
+          {
+            "description": "Embed small cid: raster images (\u003c= 128 KiB each, \u003c= 512 KiB total per message, MIME and magic-byte validated) directly as base64 data: URLs in the returned HTML document while leaving larger images on authenticated /inline URLs.",
+            "explode": false,
+            "in": "query",
+            "name": "inline_cid",
+            "schema": {
+              "description": "Embed small cid: raster images (\u003c= 128 KiB each, \u003c= 512 KiB total per message, MIME and magic-byte validated) directly as base64 data: URLs in the returned HTML document while leaving larger images on authenticated /inline URLs.",
               "type": "boolean"
             }
           }
@@ -84202,13 +84433,13 @@
             }
           },
           {
-            "description": "Inclusive end, up to one hour after from.",
+            "description": "Inclusive end, up to 48 hours after from.",
             "explode": false,
             "in": "query",
             "name": "through",
             "required": true,
             "schema": {
-              "description": "Inclusive end, up to one hour after from.",
+              "description": "Inclusive end, up to 48 hours after from.",
               "format": "date-time",
               "type": "string"
             }

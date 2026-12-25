@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -317,6 +318,121 @@ func TestExternalLookupsEnabledPrecedenceAndRuntimeLock(t *testing.T) {
 		t.Fatalf("env setting = %+v, want source=env locked=true", s)
 	}
 	if _, err := envCfg.WithOperationalSettings(map[string]string{config.ExternalLookupsEnabledKey: "false"}); !errors.Is(err, config.ErrSettingLocked) {
+		t.Fatalf("WithOperationalSettings(locked) = %v, want ErrSettingLocked", err)
+	}
+}
+
+func TestSharedDeviceIdleMinutesValidationAndPrecedence(t *testing.T) {
+	t.Parallel()
+
+	defCfg, err := config.Resolve(config.Input{})
+	if err != nil {
+		t.Fatalf("Resolve(default): %v", err)
+	}
+	if defCfg.AuthSharedDeviceIdleMinutes != config.DefaultSharedDeviceIdleMinutes {
+		t.Fatalf("default AuthSharedDeviceIdleMinutes = %d, want %d", defCfg.AuthSharedDeviceIdleMinutes, config.DefaultSharedDeviceIdleMinutes)
+	}
+
+	for _, valid := range []int{5, 30, 120} {
+		cfg, err := config.Resolve(config.Input{
+			DBSettings: map[string]string{config.AuthSharedDeviceIdleMinutesKey: strconv.Itoa(valid)},
+		})
+		if err != nil {
+			t.Fatalf("Resolve(%d): %v", valid, err)
+		}
+		if cfg.AuthSharedDeviceIdleMinutes != valid {
+			t.Fatalf("AuthSharedDeviceIdleMinutes = %d, want %d", cfg.AuthSharedDeviceIdleMinutes, valid)
+		}
+	}
+
+	for _, invalid := range []string{"-1", "0", "4", "121", "999"} {
+		if _, err := config.Resolve(config.Input{
+			DBSettings: map[string]string{config.AuthSharedDeviceIdleMinutesKey: invalid},
+		}); err == nil {
+			t.Fatalf("Resolve(%s) succeeded, want validation error", invalid)
+		}
+	}
+
+	envCfg, err := config.Resolve(config.Input{
+		Env:        map[string]string{"OUTPOST_AUTH_SHARED_DEVICE_IDLE_MINUTES": "15"},
+		DBSettings: map[string]string{config.AuthSharedDeviceIdleMinutesKey: "45"},
+	})
+	if err != nil {
+		t.Fatalf("Resolve(env): %v", err)
+	}
+	if envCfg.AuthSharedDeviceIdleMinutes != 15 {
+		t.Fatalf("env AuthSharedDeviceIdleMinutes = %d, want 15", envCfg.AuthSharedDeviceIdleMinutes)
+	}
+	if _, err := envCfg.WithOperationalSettings(map[string]string{config.AuthSharedDeviceIdleMinutesKey: "20"}); !errors.Is(err, config.ErrSettingLocked) {
+		t.Fatalf("WithOperationalSettings(locked) = %v, want ErrSettingLocked", err)
+	}
+}
+
+func TestBrowserCacheEnabledPrecedenceAndLock(t *testing.T) {
+	t.Parallel()
+
+	defCfg, err := config.Resolve(config.Input{})
+	if err != nil {
+		t.Fatalf("Resolve(default): %v", err)
+	}
+	if !defCfg.BrowserCacheEnabled {
+		t.Fatal("default BrowserCacheEnabled = false, want true")
+	}
+	setting, ok := defCfg.Setting(config.BrowserCacheEnabledKey)
+	if !ok || setting.Scope != config.ScopeRuntime || setting.Source != config.SourceDefault || setting.Locked || setting.RestartRequired {
+		t.Fatalf("default %s metadata = %+v, want runtime/default/unlocked/no-restart", config.BrowserCacheEnabledKey, setting)
+	}
+
+	dbCfg, err := config.Resolve(config.Input{
+		DBSettings: map[string]string{config.BrowserCacheEnabledKey: "false"},
+	})
+	if err != nil {
+		t.Fatalf("Resolve(db): %v", err)
+	}
+	if dbCfg.BrowserCacheEnabled {
+		t.Fatal("db BrowserCacheEnabled = true, want false")
+	}
+	if s, _ := dbCfg.Setting(config.BrowserCacheEnabledKey); s.Source != config.SourceDB || s.Locked {
+		t.Fatalf("db setting = %+v, want source=db locked=false", s)
+	}
+
+	updated, err := dbCfg.WithOperationalSettings(map[string]string{config.BrowserCacheEnabledKey: "true"})
+	if err != nil {
+		t.Fatalf("WithOperationalSettings(true): %v", err)
+	}
+	if !updated.BrowserCacheEnabled {
+		t.Fatal("updated BrowserCacheEnabled = false, want true")
+	}
+
+	tomlCfg, err := config.Resolve(config.Input{
+		TOMLBytes:  []byte("[browser_cache]\nenabled = false\n"),
+		DBSettings: map[string]string{config.BrowserCacheEnabledKey: "true"},
+	})
+	if err != nil {
+		t.Fatalf("Resolve(toml): %v", err)
+	}
+	if tomlCfg.BrowserCacheEnabled {
+		t.Fatal("toml BrowserCacheEnabled = true, want false")
+	}
+	if s, _ := tomlCfg.Setting(config.BrowserCacheEnabledKey); s.Source != config.SourceTOML || !s.Locked {
+		t.Fatalf("toml setting = %+v, want source=toml locked=true", s)
+	}
+
+	envCfg, err := config.Resolve(config.Input{
+		Env:        map[string]string{"OUTPOST_BROWSER_CACHE_ENABLED": "true"},
+		TOMLBytes:  []byte("[browser_cache]\nenabled = false\n"),
+		DBSettings: map[string]string{config.BrowserCacheEnabledKey: "false"},
+	})
+	if err != nil {
+		t.Fatalf("Resolve(env): %v", err)
+	}
+	if !envCfg.BrowserCacheEnabled {
+		t.Fatal("env BrowserCacheEnabled = false, want true")
+	}
+	if s, _ := envCfg.Setting(config.BrowserCacheEnabledKey); s.Source != config.SourceEnv || !s.Locked {
+		t.Fatalf("env setting = %+v, want source=env locked=true", s)
+	}
+	if _, err := envCfg.WithOperationalSettings(map[string]string{config.BrowserCacheEnabledKey: "false"}); !errors.Is(err, config.ErrSettingLocked) {
 		t.Fatalf("WithOperationalSettings(locked) = %v, want ErrSettingLocked", err)
 	}
 }

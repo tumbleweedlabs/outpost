@@ -2,7 +2,7 @@ import { readdir, utimes, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import type { BrowserContext, Page } from '@playwright/test';
-import { admin, connectLocalBridgeMailAccount, expect, openUserMenu, pickTime, post, regularUser, searchableMultiPagePDF, setPreferences, test, type FakeMailServer } from './instance';
+import { admin, connectLocalBridgeMailAccount, expect, openUserMenu, pickTime, post, regularUser, searchableMultiPagePDF, setPreferences, test, visibleApp, type FakeMailServer } from './instance';
 import {
   phoneLandmarksForRow, phoneRowProblems, surfaceRowProblems, surfaceStyles, surfaceWalks,
   type LandmarkReadings, type PhoneLandmarkReading, type PhoneLandmarkReadings, type SurfaceRow, type SurfaceSeed, type SurfaceStyle,
@@ -39,14 +39,23 @@ async function setSurfaceInPage(page: Page, style: SurfaceStyle) {
  * style and reads in one step, then puts the page's own style back.
  */
 async function readInEverySurfaceStyle<Key extends string>(page: Page, selectors: Record<Key, string>): Promise<Record<Key, LandmarkReadings>> {
+  const active = visibleApp(page);
   for (const selector of Object.values<string>(selectors)) {
-    await expect(page.locator(selector).first(), `${selector} on ${new URL(page.url()).pathname}`).toBeVisible();
+    await expect(active.locator(selector).first(), `${selector} on ${new URL(page.url()).pathname}`).toBeVisible();
   }
   return page.evaluate(([wanted, styles]) => {
     const root = document.documentElement;
     const saved = root.dataset.surface;
+    const activeSlot = document.querySelector('[data-activity-state="visible"]');
+    const queryVisible = (selector: string): Element => {
+      const scoped = activeSlot?.querySelector(selector);
+      if (scoped) return scoped;
+      const fallback = Array.from(document.querySelectorAll(selector)).find((el) => !el.closest('[data-activity-state="hidden"]'));
+      if (!fallback) throw new Error(`Visible landmark not found for selector: ${selector}`);
+      return fallback;
+    };
     const read = (selector: string) => {
-      const style = getComputedStyle(document.querySelector(selector)!);
+      const style = getComputedStyle(queryVisible(selector));
       const sides = ['top', 'right', 'bottom', 'left'].map((side) => {
         const width = style.getPropertyValue(`border-${side}-width`);
         const line = style.getPropertyValue(`border-${side}-style`);
@@ -138,9 +147,13 @@ async function walkSurfaceRows(page: Page, rows: SurfaceRow[], ids: Partial<Reco
 
 /** Reads the computed style snapshot for one visible landmark selector on phone. */
 async function readPhoneLandmark(page: Page, selector: string): Promise<PhoneLandmarkReading> {
-  await expect(page.locator(selector).first(), `${selector} on ${new URL(page.url()).pathname}`).toBeVisible();
+  await expect(visibleApp(page).locator(selector).first(), `${selector} on ${new URL(page.url()).pathname}`).toBeVisible();
   return page.evaluate((wanted) => {
-    const style = getComputedStyle(document.querySelector(wanted)!);
+    const activeSlot = document.querySelector('[data-activity-state="visible"]');
+    const target = activeSlot?.querySelector(wanted)
+      ?? Array.from(document.querySelectorAll(wanted)).find((el) => !el.closest('[data-activity-state="hidden"]'));
+    if (!target) throw new Error(`Visible phone landmark not found for selector: ${wanted}`);
+    const style = getComputedStyle(target);
     const sides = ['top', 'right', 'bottom', 'left'].map((side) => {
       const width = style.getPropertyValue(`border-${side}-width`);
       const line = style.getPropertyValue(`border-${side}-style`);
@@ -771,6 +784,8 @@ test.describe('Settings at desktop size', () => {
       try {
         database.exec('PRAGMA busy_timeout = 5000; BEGIN IMMEDIATE');
         database.prepare('UPDATE calendars SET read_only = 1 WHERE id = ?').run(id);
+        database.prepare(`INSERT INTO workspace_changes (workspace_id, pillar, resource_type, resource_id, op, changed_at)
+          SELECT workspace_id, 'calendar', 'calendar', id, 'upsert', strftime('%Y-%m-%dT%H:%M:%SZ', 'now') FROM calendars WHERE id = ?`).run(id);
         database.exec('COMMIT');
       } finally {
         database.close();
@@ -816,6 +831,8 @@ test.describe('Settings at desktop size', () => {
     const database = new DatabaseSync(join(dataDir, 'outpost.db'));
     try {
       database.exec('PRAGMA busy_timeout = 5000; BEGIN IMMEDIATE');
+      database.prepare(`INSERT INTO workspace_changes (workspace_id, pillar, resource_type, resource_id, op, changed_at)
+        SELECT workspace_id, 'calendar', 'calendar', id, 'delete', strftime('%Y-%m-%dT%H:%M:%SZ', 'now') FROM calendars WHERE id = ?`).run(work.id);
       database.prepare('DELETE FROM calendars WHERE id = ?').run(work.id);
       database.exec('COMMIT');
     } finally {
@@ -1269,7 +1286,12 @@ test.describe('Settings at desktop size', () => {
     await expect(briefRel).toHaveText('15 Jan');
     await expect(briefRel).toHaveAttribute('title', 'Thursday, 15 January 2026, 23:30');
     await briefRow.click();
-    await page.getByRole('button', { name: 'Details', exact: true }).click();
+    await expect(briefRow).toHaveAttribute('data-selected', 'true');
+    const detailsBtn = page.getByRole('button', { name: 'Details', exact: true });
+    await expect(detailsBtn).toBeVisible();
+    if ((await detailsBtn.getAttribute('aria-expanded')) !== 'true') {
+      await detailsBtn.click();
+    }
     await expect(page.getByRole('complementary', { name: 'Details' })).toContainText('15 Jan 2026, 23:30');
 
     // Notes: RelativeTime switches to 15 Jan and tooltip shifts to Tokyo 24h.
@@ -1328,8 +1350,8 @@ test.describe('Settings at desktop size', () => {
     expect(flat.wsRadius).toBe(0);
     expect(flat.wsShadow).toBe('none');
     expect(flat.overflowY).toBeLessThanOrEqual(1);
-    const sidebarBar = (await page.locator('.pillar-sidebar-bar').boundingBox())!;
-    const listBar = (await page.locator('.contacts-list-bar').boundingBox())!;
+    const sidebarBar = (await visibleApp(page).locator('.pillar-sidebar-bar').boundingBox())!;
+    const listBar = (await visibleApp(page).locator('.contacts-list-bar').boundingBox())!;
     expect(Math.abs(listBar.y - sidebarBar.y)).toBeLessThanOrEqual(1);
   });
 
@@ -2325,5 +2347,184 @@ test('Settings -> Notifications device-list attention pills render distinctly ac
     }
   } finally {
     await page.unroute(devicesURL);
+  }
+});
+
+test('Admin -> General Shared Device idle timeout & browser cache controls and User Settings -> Security browser cache toggle, manual clear, and live SSE wipe work across Surface styles, Light/Dark, and Phone look', async ({
+  page,
+  context,
+  origin,
+}) => {
+  await turnMotionOff(page);
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await post(context, origin, '/auth/setup', admin);
+
+  // 1. Ctrl+K jumps directly to User Settings -> Security #browser-cache.
+  await page.goto('/settings/profile');
+  await expect(page.getByTestId('profile-settings')).toBeVisible();
+  await page.keyboard.press('Control+k');
+  await page.getByTestId('header-search-input').fill('clear browser cache');
+  await page.getByTestId('header-search-dropdown').getByRole('option', { name: /Clear browser cache on this device/ }).click();
+  await expect(page).toHaveURL(`${origin}/settings/security#clear-browser-cache`);
+
+  const cacheSection = page.getByTestId('browser-cache-settings');
+  const cacheSwitch = cacheSection.getByRole('switch', { name: 'Keep a local cache in this browser' });
+  const clearBtn = cacheSection.getByTestId('clear-browser-cache-button');
+  await expect(cacheSwitch).toBeVisible();
+  await expect(cacheSwitch).toBeChecked();
+  await expect(clearBtn).toBeVisible();
+
+  // Verify User Settings Browser cache section across all 3 Surface styles (Light & Dark) and Phone look.
+  const userCacheReadings = await readInEverySurfaceStyle(page, { cache: '[data-testid="browser-cache-settings"]' });
+  expect(userCacheReadings.cache.inset).not.toBe(userCacheReadings.cache.hybrid);
+  for (const surface of surfaceStyles) {
+    for (const mode of ['light', 'dark'] as const) {
+      await page.evaluate(([s, m]) => {
+        document.documentElement.dataset.surface = s;
+        document.documentElement.dataset.mode = m;
+      }, [surface, mode] as const);
+      await expect(cacheSection).toBeVisible();
+      const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+      expect(overflow, `/settings/security browser-cache ${surface}/${mode} overflow`).toBeLessThanOrEqual(1);
+    }
+  }
+  await page.evaluate(() => { delete document.documentElement.dataset.mode; });
+
+  // 2. Seed a user-identifying localStorage key, then click "Clear browser cache on this device".
+  const me = await (await context.request.get(`${origin}/api/v1/me`)).json() as { id: string };
+  await page.evaluate((uid) => {
+    localStorage.setItem(`outpost.notes.last.${uid}`, JSON.stringify({ note: 'note_test' }));
+  }, me.id);
+  await clearBtn.click();
+  await expect(page.getByText('Browser cache cleared on this device')).toBeVisible();
+  await expect.poll(() =>
+    page.evaluate((uid) => localStorage.getItem(`outpost.notes.last.${uid}`), me.id),
+  ).toBeNull();
+  // User stays signed in and toggle remains checked.
+  await expect(cacheSwitch).toBeChecked();
+
+  // 3. Toggle user browser_cache_enabled OFF -> persists across reload and live-wipes sibling tab without signing out!
+  const siblingPage = await context.newPage();
+  try {
+    await siblingPage.goto('/notes');
+    await expect(siblingPage.getByRole('heading', { level: 1, name: 'Notes', exact: true })).toBeVisible();
+    await siblingPage.evaluate((uid) => {
+      localStorage.setItem(`outpost.recent.items.${uid}`, JSON.stringify([{ kind: 'note', id: 'n1', title: 'Test', openedAt: 1 }]));
+    }, me.id);
+
+    const saveOff = page.waitForResponse(
+      (r) => r.url().endsWith('/api/v1/me/preferences') && r.request().method() === 'PATCH' && r.ok(),
+    );
+    await cacheSwitch.click();
+    await saveOff;
+    await expect(cacheSwitch).not.toBeChecked();
+
+    // Sibling tab live-wipes via SSE/BroadcastChannel without signing out.
+    await expect.poll(() =>
+      siblingPage.evaluate((uid) => localStorage.getItem(`outpost.recent.items.${uid}`), me.id),
+    ).toBeNull();
+    await expect(siblingPage.getByTestId('workspace-shell')).toBeVisible();
+
+    // Turn back ON.
+    const saveOn = page.waitForResponse(
+      (r) => r.url().endsWith('/api/v1/me/preferences') && r.request().method() === 'PATCH' && r.ok(),
+    );
+    await cacheSwitch.click();
+    await saveOn;
+    await expect(cacheSwitch).toBeChecked();
+
+    // 4. Admin -> General: configure Shared device idle timeout (5–120 min) & disable browser cache Instance-wide.
+    await page.goto('/admin/general');
+    const idleRow = page.getByTestId('shared-device-idle-row');
+    await expect(idleRow).toContainText('30 minutes');
+    await idleRow.getByRole('button', { name: 'Edit shared device idle timeout' }).click();
+    const idleDialog = page.getByTestId('shared-device-idle-dialog');
+    await idleDialog.getByLabel('Idle timeout (minutes)').fill('15');
+    await idleDialog.getByRole('button', { name: 'Save' }).click();
+    await expect(idleDialog).toHaveCount(0);
+    await expect(idleRow).toContainText('15 minutes');
+
+    // Seed sibling localStorage, IndexedDB snapshot, and outpost-note-recovery draft,
+    // then disable browser caching Instance-wide from Admin -> General.
+    await siblingPage.evaluate(async (uid) => {
+      localStorage.setItem(`outpost.search.recent.${uid}`, JSON.stringify([{ query: 'secret' }]));
+      await new Promise<void>((resolve, reject) => {
+        const req = indexedDB.open('outpost-note-recovery', 1);
+        req.onupgradeneeded = () => {
+          if (!req.result.objectStoreNames.contains('drafts')) {
+            req.result.createObjectStore('drafts').createIndex('expiresAt', 'expiresAt');
+          }
+        };
+        req.onerror = () => reject(req.error);
+        req.onsuccess = () => {
+          const db = req.result;
+          const tx = db.transaction('drafts', 'readwrite');
+          tx.objectStore('drafts').put({ content: 'Private draft', expiresAt: Date.now() + 60_000 }, ['draft', uid, 'tab1', 'note1']);
+          tx.oncomplete = () => { db.close(); resolve(); };
+          tx.onabort = () => { db.close(); reject(tx.error); };
+        };
+      });
+    }, me.id);
+    const adminCacheSwitch = page.getByTestId('browser-cache-switch');
+    await expect(adminCacheSwitch).toBeChecked();
+    await adminCacheSwitch.click();
+    await expect(page.getByText('Browser caching is off for this Instance')).toBeVisible();
+    await expect(adminCacheSwitch).not.toBeChecked();
+
+    // Sibling tab receives live SSE browser_cache.invalidated and wipes localStorage, IDB snapshots, and outpost-note-recovery without signing out.
+    await expect.poll(() =>
+      siblingPage.evaluate(async (uid) => {
+        const ls = localStorage.getItem(`outpost.search.recent.${uid}`);
+        const countStore = (dbName: string, storeName: string) => new Promise<number>((resolve) => {
+          const req = indexedDB.open(dbName, 1);
+          req.onerror = () => resolve(-1);
+          req.onsuccess = () => {
+            const db = req.result;
+            if (!db.objectStoreNames.contains(storeName)) { db.close(); resolve(0); return; }
+            const tx = db.transaction(storeName, 'readonly');
+            const c = tx.objectStore(storeName).getAllKeys();
+            c.onsuccess = () => {
+              const keys = (c.result as unknown[]).filter((k) => !Array.isArray(k) || k[0] !== 'logout');
+              db.close();
+              resolve(keys.length);
+            };
+            c.onerror = () => { db.close(); resolve(-1); };
+          };
+        });
+        const cacheSnaps = await countStore(`outpost-cache-v1-${encodeURIComponent(uid)}`, 'snapshots');
+        const draftCount = await countStore('outpost-note-recovery', 'drafts');
+        return { ls, cacheSnaps, draftCount };
+      }, me.id),
+    ).toEqual({ ls: null, cacheSnaps: 0, draftCount: 0 });
+    await expect(siblingPage.getByTestId('workspace-shell')).toBeVisible();
+
+    // User Settings -> Security reflects Admin-disabled state clearly.
+    await page.goto('/settings/security');
+    await expect(cacheSection).toHaveAttribute('data-admin-disabled', 'true');
+    await expect(cacheSection).toContainText('Disabled by your Admin for this Instance.');
+    await expect(cacheSwitch).toBeDisabled();
+    await expect(cacheSwitch).not.toBeChecked();
+
+    // Phone look check for both User Settings Browser cache and Admin -> General Privacy in Light & Dark modes.
+    await page.setViewportSize({ width: 390, height: 844 });
+    await expect(page.locator('html')).toHaveAttribute('data-surface', 'phone');
+    for (const mode of ['light', 'dark'] as const) {
+      await page.evaluate((m) => { document.documentElement.dataset.mode = m; }, mode);
+      await expect(cacheSection).toBeVisible();
+      const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+      expect(overflow, `/settings/security phone/${mode} overflow`).toBeLessThanOrEqual(1);
+    }
+
+    await page.goto('/admin/general');
+    await expect(page.locator('html')).toHaveAttribute('data-surface', 'phone');
+    for (const mode of ['light', 'dark'] as const) {
+      await page.evaluate((m) => { document.documentElement.dataset.mode = m; }, mode);
+      await expect(page.getByTestId('browser-cache-enabled-row')).toBeVisible();
+      await expect(page.getByTestId('shared-device-idle-row')).toBeVisible();
+      const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+      expect(overflow, `/admin/general phone/${mode} overflow`).toBeLessThanOrEqual(1);
+    }
+  } finally {
+    await siblingPage.close();
   }
 });

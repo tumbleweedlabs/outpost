@@ -1,6 +1,7 @@
 import { AlertDialog } from '@base-ui/react/alert-dialog';
 import { useCallback, useId, useRef, useState, type ReactNode } from 'react';
 import './confirm-dialog.css';
+import { useAppActivityContext } from '../../shell/app-activity-context';
 import './dialog.css';
 import { shouldBlockOverlayDismiss, type OverlayCloseReason } from './overlay-dirty-guard';
 import { useOverlayFinalFocus, type OverlayFinalFocus } from './overlay-focus';
@@ -133,17 +134,20 @@ export function ConfirmDialog({
     }
   }
 
+  const activity = useAppActivityContext();
+  const isActivityVisible = activity?.active ?? true;
   const shownError = error ?? failure;
   return (
     <AlertDialog.Root
-      open
+      open={isActivityVisible}
       onOpenChange={(open, details) => {
         if (!open && canDismissConfirmDialog({ busy, dirty: effectiveDirty, reason: details?.reason, isPhone })) {
           close();
         }
       }}
     >
-      <AlertDialog.Portal ref={portalRef} container={portalContainer}>
+      {isActivityVisible && (
+        <AlertDialog.Portal ref={portalRef} container={portalContainer}>
         <AlertDialog.Backdrop
           className="dialog-backdrop"
           onClick={
@@ -189,7 +193,8 @@ export function ConfirmDialog({
             </div>
           </form>
         </AlertDialog.Popup>
-      </AlertDialog.Portal>
+        </AlertDialog.Portal>
+      )}
     </AlertDialog.Root>
   );
 }

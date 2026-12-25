@@ -53,6 +53,7 @@ export interface BackgroundPrefetchFetcherDeps {
   readonly apiClient: OutpostApiClient;
   readonly cacheStore?: CacheStore | null;
   readonly queryClient?: QueryClient;
+  readonly capabilities?: CapabilitySource;
 }
 
 const MAIL_SORTS: ReadonlySet<string> = new Set<MailListSort>(['default', 'newest']);
@@ -61,7 +62,7 @@ const TASK_VIEWS: ReadonlySet<string> = new Set(['all', 'today', 'upcoming']);
 export function createBackgroundPrefetchFetchers(
   deps: BackgroundPrefetchFetcherDeps,
 ): (queryKey: QueryKey) => BackgroundPrefetchFetcher | null {
-  const { apiClient, cacheStore, queryClient } = deps;
+  const { apiClient, cacheStore, queryClient, capabilities } = deps;
   return (queryKey) => {
     const [root, kind, a, b, c, ...rest] = queryKey as readonly unknown[];
 
@@ -79,6 +80,7 @@ export function createBackgroundPrefetchFetchers(
           signal,
           cacheStore,
           queryClient,
+          capabilities,
         });
         const data: InfiniteData<MailListPageResult, string | undefined> = {
           pages: [page],
@@ -93,7 +95,14 @@ export function createBackgroundPrefetchFetchers(
         return null;
       }
       return (signal) =>
-        fetchCalendarOccurrencesRange(apiClient, { start: a, end: b, timezone: c, signal, cacheStore });
+        fetchCalendarOccurrencesRange(apiClient, {
+          start: a,
+          end: b,
+          timezone: c,
+          signal,
+          capabilities,
+          cacheStore,
+        });
     }
 
     if (root === 'tasks' && kind === 'list') {
@@ -113,6 +122,7 @@ export interface CreateCalendarBackgroundPrefetchRunnerDeps {
   readonly apiClient: OutpostApiClient;
   readonly cacheStore: CacheStore;
   readonly queryClient?: QueryClient;
+  readonly capabilities?: CapabilitySource;
   readonly timezone?: string | null;
   readonly onPersistQueryKey?: (queryKey: QueryKey) => Promise<void>;
 }
@@ -129,6 +139,7 @@ export function createCalendarBackgroundPrefetchRunner(
       apiClient: deps.apiClient,
       cacheStore: deps.cacheStore,
       queryClient: deps.queryClient,
+      capabilities: deps.capabilities,
       timezone: deps.timezone,
       budget: ctx.budget,
       signal: ctx.signal,
@@ -272,6 +283,7 @@ export interface CreateMailBackgroundPrefetchRunnerDeps {
     | undefined;
   readonly fetchImpl?: typeof fetch;
   readonly protocolRevision?: number;
+  readonly capabilities?: CapabilitySource;
   readonly onPersistQueryKey?: (queryKey: QueryKey) => Promise<void>;
 }
 
@@ -291,6 +303,7 @@ export function createMailBackgroundPrefetchRunner(
       getAccessToken: deps.getAccessToken,
       fetchImpl: deps.fetchImpl,
       protocolRevision: deps.protocolRevision,
+      capabilities: deps.capabilities,
       budget: ctx.budget,
       signal: ctx.signal,
       now: () => ctx.nowMs,

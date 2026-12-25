@@ -11,6 +11,7 @@ import {
   pickDate,
   pickTime,
   post,
+  recordWorkspaceChangeInDB,
   setPreferences,
   test,
 } from './instance';
@@ -482,12 +483,16 @@ test('preserves dirty Calendar drafts, works from phone More menu, and reports w
   try {
     database.exec('PRAGMA busy_timeout = 5000; BEGIN IMMEDIATE');
     database.prepare('UPDATE calendars SET read_only = TRUE').run();
+    const calRow = database.prepare('SELECT id FROM calendars LIMIT 1').get() as { id: string } | undefined;
+    recordWorkspaceChangeInDB(database, { pillar: 'calendar', resourceType: 'calendar', resourceID: calRow?.id ?? 'cal_all' });
     database.exec('COMMIT');
   } finally {
     database.close();
   }
 
+  const catchUp = page.waitForResponse((res) => res.url().includes('/api/v1/sync/changes') && res.ok());
   await page.goto('/mail');
+  await catchUp;
   await listPane.locator('.mail-message-row', { hasText: 'Project kickoff' }).click();
   await readingPane.getByTestId('mail-add-to-calendar').click();
   await expect(page).toHaveURL(/\/calendar/);
@@ -734,6 +739,8 @@ test('shows inline notice when no local writable calendar exists and surfaces sk
   try {
     db.exec('PRAGMA busy_timeout = 5000; BEGIN IMMEDIATE');
     db.prepare('UPDATE calendars SET read_only = TRUE').run();
+    const calRow = db.prepare('SELECT id FROM calendars LIMIT 1').get() as { id: string } | undefined;
+    recordWorkspaceChangeInDB(db, { pillar: 'calendar', resourceType: 'calendar', resourceID: calRow?.id ?? 'cal_all' });
     db.exec('COMMIT');
   } finally {
     db.close();
@@ -743,6 +750,19 @@ test('shows inline notice when no local writable calendar exists and surfaces sk
   await expect(notice).toContainText('no calendar event was saved');
   await expect(notice.locator('[data-calendar-event-state="skipped"]')).toBeVisible();
   await expect.poll(async () => (await fakeMail.smtpMessages()).length).toBe(1);
+
+  // `send-now` emitted a live Mail change whose SSE event advanced this tab's
+  // sync_seq past the direct-SQLite calendar write above; record a calendar
+  // workspace_change after send completes so the reload catches it up cleanly.
+  const dbAfterSend = new DatabaseSync(join(dataDir, 'outpost.db'));
+  try {
+    dbAfterSend.exec('PRAGMA busy_timeout = 5000; BEGIN IMMEDIATE');
+    const calRow = dbAfterSend.prepare('SELECT id FROM calendars LIMIT 1').get() as { id: string } | undefined;
+    recordWorkspaceChangeInDB(dbAfterSend, { pillar: 'calendar', resourceType: 'calendar', resourceID: calRow?.id ?? 'cal_all' });
+    dbAfterSend.exec('COMMIT');
+  } finally {
+    dbAfterSend.close();
+  }
 
   // Opening Compose -> Add invite now also displays the inline no-local-writable-calendar notice.
   await page.reload();

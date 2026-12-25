@@ -10,9 +10,10 @@ import (
 )
 
 type calendarOccurrenceInput struct {
-	CalendarPageInput
+	After    string `query:"after" maxLength:"256"`
+	Limit    int    `query:"limit" minimum:"1" maximum:"1000" default:"200" doc:"Maximum occurrences per page (default 200, max 1000; limits above 200 require the calendar_occurrence_batch capability)."`
 	Start    string `query:"start" required:"true" maxLength:"10" doc:"First date of the Calendar range, as YYYY-MM-DD."`
-	End      string `query:"end" required:"true" maxLength:"10" doc:"Exclusive end date of the Calendar range, at most 93 days after start."`
+	End      string `query:"end" required:"true" maxLength:"10" doc:"Exclusive end date of the Calendar range, at most 370 days after start."`
 	Timezone string `query:"timezone" maxLength:"128" default:"UTC" doc:"IANA time zone in which the range dates are interpreted."`
 }
 

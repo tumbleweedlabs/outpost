@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -43,12 +44,12 @@ type Config struct {
 
 // SeedSize is the Reference Workspace size handed to outpost-seed.
 type SeedSize struct {
-	Emails, Files, Notes, Events, Contacts int
+	Emails, Files, Notes, Events, Contacts, Tasks int
 }
 
-// DefaultSeedSize is ADR-0017's Reference Workspace, as outpost-seed builds it.
+// DefaultSeedSize is ADR-0017 / ADR-0040's Reference Workspace, as outpost-seed builds it.
 func DefaultSeedSize() SeedSize {
-	return SeedSize{Emails: 10000, Files: 5000, Notes: 1000, Events: 1000, Contacts: 1000}
+	return SeedSize{Emails: 10000, Files: 5000, Notes: 1000, Events: 1000, Contacts: 1000, Tasks: 550}
 }
 
 // Run builds the seeded Workspace, measures cold starts and idle memory, runs
@@ -86,7 +87,7 @@ func Run(ctx context.Context, cfg Config) (*Results, error) {
 		StartedAt: time.Now().UTC(),
 		Seed: map[string]int{
 			"emails": cfg.Seed.Emails, "files": cfg.Seed.Files, "notes": cfg.Seed.Notes,
-			"events": cfg.Seed.Events, "contacts": cfg.Seed.Contacts,
+			"events": cfg.Seed.Events, "contacts": cfg.Seed.Contacts, "tasks": cfg.Seed.Tasks,
 		},
 	}
 
@@ -209,7 +210,7 @@ func Run(ctx context.Context, cfg Config) (*Results, error) {
 	say("idle after %s: RSS %.1f MB", time.Duration(r.IdleWaitMS*float64(time.Millisecond)).Round(time.Millisecond), r.IdleRSSMB)
 
 	say("running mail sync, a resumable upload, search and event fan-out together")
-	runLoad(ctx, client, fm, cfg.Load, cfg.Limits.MinLatencySamples, r, say)
+	runLoad(ctx, client, fm, cfg.Load, cfg.Limits.MinLatencySamples, cfg.Limits.MinEndpointSamples, r, say)
 
 	if err := client.WaitIdle(ctx); err != nil {
 		return nil, fmt.Errorf("after load: %w", err)
@@ -235,17 +236,28 @@ func Run(ctx context.Context, cfg Config) (*Results, error) {
 	r.HTTPErrors, r.HTTPErrorLines = client.Errors()
 
 	r.FinishedAt = time.Now().UTC()
+	var endpointP95 map[string]float64
+	if len(r.List.EndpointP95) > 0 {
+		endpointP95 = maps.Clone(r.List.EndpointP95)
+	}
 	r.BaselineEntry = RunnerBaseline{
-		RecordedAt:  r.FinishedAt.Format(time.RFC3339),
-		Commit:      cfg.Commit,
-		ListP95MS:   r.List.P95MS,
-		SearchP95MS: r.Search.P95MS,
+		RecordedAt:    r.FinishedAt.Format(time.RFC3339),
+		Commit:        cfg.Commit,
+		ListP95MS:     r.List.P95MS,
+		SearchP95MS:   r.Search.P95MS,
+		EndpointP95MS: endpointP95,
 	}
 	r.Budgets = cfg.Budgets
 	if cfg.BudgetErr != nil {
 		r.BudgetError = cfg.BudgetErr.Error()
 	}
-	Evaluate(r, cfg.Limits, cfg.Budgets, cfg.BudgetErr)
+	limits := cfg.Limits
+	if len(limits.RequiredEndpoints) == 0 &&
+		cfg.Seed.Emails > 0 && cfg.Seed.Files > 0 && cfg.Seed.Notes > 0 &&
+		cfg.Seed.Events > 0 && cfg.Seed.Contacts > 0 && cfg.Seed.Tasks > 0 {
+		limits.RequiredEndpoints = HotEndpointKeys()
+	}
+	Evaluate(r, limits, cfg.Budgets, cfg.BudgetErr)
 	return r, nil
 }
 
@@ -265,6 +277,7 @@ func runSeed(ctx context.Context, cfg Config, dataDir string, fm *fakeMail, logP
 		"-notes", fmt.Sprint(cfg.Seed.Notes),
 		"-events", fmt.Sprint(cfg.Seed.Events),
 		"-contacts", fmt.Sprint(cfg.Seed.Contacts),
+		"-tasks", fmt.Sprint(cfg.Seed.Tasks),
 	)
 	cmd.Env = serverEnv(nil)
 	cmd.Stdout = logFile

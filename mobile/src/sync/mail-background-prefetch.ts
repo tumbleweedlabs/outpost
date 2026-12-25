@@ -1,6 +1,11 @@
 import { recordQuerySeq, type OutpostApiClient } from '@outpost/api-client';
 import type { InfiniteData, QueryClient, QueryKey } from '@tanstack/react-query';
 
+import {
+  MOBILE_CAPABILITIES,
+  hasCapability,
+  type CapabilitySource,
+} from '../auth/capabilities';
 import type { AppTooOldDetails } from '../core/contracts';
 import { parseAppTooOldResponse } from '../core/http';
 import {
@@ -14,6 +19,18 @@ import {
   MAIL_QUERY_KEYS,
   fetchMailListPage,
   hydrateMailListIntoSearchIndex,
+  normalizeConversationSummary,
+  normalizeMessageSummary,
+  orderMailViews,
+  writeCachedMailAccounts,
+  writeCachedMailDraftsView,
+  writeCachedMailFollowUpCounts,
+  writeCachedMailFollowUps,
+  writeCachedMailFolders,
+  writeCachedMailScheduled,
+  writeCachedMailSnoozeCounts,
+  writeCachedMailViews,
+  writeCachedMailVips,
   type MailAccountResource,
   type MailConversation,
   type MailConversationSummary,
@@ -21,6 +38,8 @@ import {
   type MailListPageResult,
   type MailListSort,
   type MailMessageDetail,
+  type MailMessageSummary,
+  type MailViewResource,
 } from '../screens/email/mail-queries';
 import {
   containsRemoteImageProxyUrl,
@@ -32,7 +51,9 @@ import {
   getCachedMailMessage,
   isSafeBlockedMailHtmlDocument,
   pruneCachedMailBefore,
+  reconcileCachedMailConversationViewLinks,
   reconcileCachedMailFolderLinks,
+  reconcileCachedMailMessageViewLinks,
   saveCachedMailSafeHtml,
   upsertCachedMailConversations,
   upsertCachedMailMessages,
@@ -167,28 +188,111 @@ function resolveGroupingPreference(
   return true;
 }
 
+function readHiddenMailViewsPreference(
+  queryClient: QueryClient | undefined,
+): readonly string[] {
+  const prefs = queryClient?.getQueryData<{ readonly mail_hidden_views?: readonly string[] }>(
+    ME_PREFERENCES_QUERY_KEY,
+  );
+  if (prefs && Array.isArray(prefs.mail_hidden_views)) {
+    return prefs.mail_hidden_views.filter((v): v is string => typeof v === 'string');
+  }
+  return [];
+}
+
 function conversationToCacheInput(
   conv: MailConversationSummary,
   folderId: string,
   mergeFolderIds: boolean,
+  options?: {
+    readonly viewId?: string;
+    readonly hasMailViewSummaries?: boolean;
+    readonly skipAuthoritativeEmptyViews?: boolean;
+  },
 ): MailCachedConversationInput {
   const latestMs = parseTimestampMs(conv.latest_at);
   const sortMs = parseTimestampMs(conv.sort_at);
   const effectiveLatestAtMs = Math.max(latestMs, sortMs);
   const latestAt =
     sortMs > latestMs && conv.sort_at ? conv.sort_at : conv.latest_at || conv.sort_at || '';
+  const activeViewId = options?.viewId?.trim() || '';
+  const hasSummaryViews = Array.isArray(conv.views);
+  let viewIds: readonly string[] | undefined;
+  let mergeViewIds: boolean | undefined;
+  if (activeViewId) {
+    if (hasSummaryViews) {
+      viewIds = Array.from(new Set([activeViewId, ...(conv.views ?? [])]));
+      mergeViewIds = false;
+    } else {
+      viewIds = [activeViewId];
+      mergeViewIds = true;
+    }
+  } else if (hasSummaryViews) {
+    viewIds = conv.views ?? [];
+    mergeViewIds = false;
+  } else if (options?.hasMailViewSummaries && !options?.skipAuthoritativeEmptyViews) {
+    viewIds = [];
+    mergeViewIds = false;
+  }
   return {
     threadId: conv.id,
     accountId: conv.account_id,
     primaryFolderId: folderId || undefined,
     folderIds: folderId ? [folderId] : undefined,
     mergeFolderIds,
+    ...(viewIds !== undefined ? { viewIds, mergeViewIds } : {}),
     subject: conv.subject || '',
     latestAt,
     latestAtMs: effectiveLatestAtMs,
     isRead: conv.is_read,
     isFlagged: conv.is_flagged,
     summary: conv,
+  };
+}
+
+function messageSummaryToCacheInput(
+  msg: MailMessageSummary,
+  options?: {
+    readonly viewId?: string;
+    readonly hasMailViewSummaries?: boolean;
+    readonly skipAuthoritativeEmptyViews?: boolean;
+  },
+): MailCachedMessageInput {
+  const receivedMs = parseTimestampMs(msg.received_at);
+  const sortMs = parseTimestampMs(msg.sort_at);
+  const effectiveDateMs = Math.max(receivedMs, sortMs);
+  const dateIso =
+    sortMs > receivedMs && msg.sort_at ? msg.sort_at : msg.received_at || msg.sort_at || '';
+  const activeViewId = options?.viewId?.trim() || '';
+  const hasSummaryViews = Array.isArray(msg.views);
+  let viewIds: readonly string[] | undefined;
+  let mergeViewIds: boolean | undefined;
+  if (activeViewId) {
+    if (hasSummaryViews) {
+      viewIds = Array.from(new Set([activeViewId, ...(msg.views ?? [])]));
+      mergeViewIds = false;
+    } else {
+      viewIds = [activeViewId];
+      mergeViewIds = true;
+    }
+  } else if (hasSummaryViews) {
+    viewIds = msg.views ?? [];
+    mergeViewIds = false;
+  } else if (options?.hasMailViewSummaries && !options?.skipAuthoritativeEmptyViews) {
+    viewIds = [];
+    mergeViewIds = false;
+  }
+  return {
+    messageId: msg.id,
+    threadId: msg.thread_id,
+    accountId: msg.account_id,
+    folderId: msg.folder_id,
+    dateIso,
+    dateMs: effectiveDateMs,
+    isRead: msg.is_read,
+    isFlagged: msg.is_flagged,
+    ...(viewIds !== undefined ? { viewIds, mergeViewIds } : {}),
+    summary: msg,
   };
 }
 
@@ -243,6 +347,8 @@ export interface RunMailBackgroundPrefetchOptions {
   readonly now?: () => number;
   readonly diskFullGuard?: DiskFullGuard;
   readonly isGrouped?: boolean;
+  /** Optional server capability list (used to detect `mail_view_summaries`). */
+  readonly capabilities?: CapabilitySource;
   /** Optional targeted thread IDs to refresh immediately (e.g. from foreground delta catch-up). */
   readonly targetThreadIds?: readonly string[];
   /** Optional targeted message IDs to refresh immediately (e.g. from foreground delta catch-up). */
@@ -255,6 +361,7 @@ export interface MailBackgroundPrefetchResult {
   readonly budget: MailPrefetchBudget;
   readonly accountsProcessed: number;
   readonly foldersScanned: number;
+  readonly mailViewsPrefetched: number;
   readonly conversationsCached: number;
   readonly messagesCached: number;
   readonly safeHtmlCached: number;
@@ -297,6 +404,14 @@ export async function runMailBackgroundPrefetch(
     onPersistQueryKey,
   } = options;
   const budget: MailPrefetchBudget = options.budget ?? 'full';
+  const hasMailViewSummaries = hasCapability(
+    options.capabilities,
+    MOBILE_CAPABILITIES.MAIL_VIEW_SUMMARIES,
+  );
+  const supportsInlineCid = hasCapability(
+    options.capabilities,
+    MOBILE_CAPABILITIES.MAIL_HTML_INLINE_CID,
+  );
   const nowMs = (options.now ?? Date.now)();
   const nowIso = new Date(nowMs).toISOString();
   const diskFullGuard: DiskFullGuard = options.diskFullGuard ?? createDiskFullGuard();
@@ -304,6 +419,7 @@ export async function runMailBackgroundPrefetch(
 
   let accountsProcessed = 0;
   let foldersScanned = 0;
+  let mailViewsPrefetched = 0;
   let conversationsCached = 0;
   let messagesCached = 0;
   let safeHtmlCached = 0;
@@ -317,6 +433,7 @@ export async function runMailBackgroundPrefetch(
     budget,
     accountsProcessed,
     foldersScanned,
+    mailViewsPrefetched,
     conversationsCached,
     messagesCached,
     safeHtmlCached,
@@ -385,6 +502,7 @@ export async function runMailBackgroundPrefetch(
             messageId,
             accessToken: token,
             loadRemote: false,
+            inlineCid: supportsInlineCid,
             protocolRevision,
             signal,
             fetchImpl,
@@ -402,7 +520,9 @@ export async function runMailBackgroundPrefetch(
       const res = await apiClient.GET('/api/v1/mail/messages/{id}/html', {
         params: {
           path: { id: messageId },
-          query: { load_remote: false },
+          query: supportsInlineCid
+            ? { load_remote: false, inline_cid: true }
+            : { load_remote: false },
         },
         signal,
       });
@@ -509,6 +629,11 @@ export async function runMailBackgroundPrefetch(
           if (accountCutoffMs !== null && dateMs > 0 && dateMs < accountCutoffMs) {
             return { threadId: resolvedThreadId, hadError: false };
           }
+          const msgViewIds = Array.isArray(res.data.views)
+            ? res.data.views
+            : hasMailViewSummaries
+              ? []
+              : undefined;
           const msgInput: MailCachedMessageInput = {
             messageId: res.data.id,
             threadId: res.data.thread_id || knownMeta.threadId || '',
@@ -518,6 +643,7 @@ export async function runMailBackgroundPrefetch(
             dateMs,
             isRead: res.data.is_read,
             isFlagged: res.data.is_flagged,
+            ...(msgViewIds !== undefined ? { viewIds: msgViewIds, mergeViewIds: false } : {}),
             detail: res.data,
           };
           const writeRes = await upsertCachedMailMessages(cacheStore, [msgInput], {
@@ -680,6 +806,11 @@ export async function runMailBackgroundPrefetch(
           ? summary.sort_at
           : summary?.latest_at || newestMsg?.received_at || undefined;
 
+      const convViewIds = Array.isArray(conv.views)
+        ? conv.views
+        : hasMailViewSummaries
+          ? []
+          : undefined;
       const convWrite = await upsertCachedMailConversations(
         cacheStore,
         [
@@ -689,6 +820,7 @@ export async function runMailBackgroundPrefetch(
             primaryFolderId: convFolderIds[0] ?? '',
             folderIds: convFolderIds,
             mergeFolderIds: false,
+            ...(convViewIds !== undefined ? { viewIds: convViewIds, mergeViewIds: false } : {}),
             subject: conv.subject || summary?.subject || '',
             latestAt: effectiveLatestAt,
             isRead:
@@ -718,17 +850,25 @@ export async function runMailBackgroundPrefetch(
       });
 
       if (inWindowMessages.length > 0 && !shouldStop()) {
-        const msgInputs: MailCachedMessageInput[] = inWindowMessages.map((msg) => ({
-          messageId: msg.id,
-          threadId: msg.thread_id || conv.id,
-          accountId: msg.account_id || conv.account_id,
-          folderId: msg.folder_id,
-          dateIso: msg.received_at,
-          dateMs: parseTimestampMs(msg.received_at),
-          isRead: msg.is_read,
-          isFlagged: msg.is_flagged,
-          summary: msg,
-        }));
+        const msgInputs: MailCachedMessageInput[] = inWindowMessages.map((msg) => {
+          const msgViewIds = Array.isArray(msg.views)
+            ? msg.views
+            : hasMailViewSummaries
+              ? []
+              : undefined;
+          return {
+            messageId: msg.id,
+            threadId: msg.thread_id || conv.id,
+            accountId: msg.account_id || conv.account_id,
+            folderId: msg.folder_id,
+            dateIso: msg.received_at,
+            dateMs: parseTimestampMs(msg.received_at),
+            isRead: msg.is_read,
+            isFlagged: msg.is_flagged,
+            ...(msgViewIds !== undefined ? { viewIds: msgViewIds, mergeViewIds: false } : {}),
+            summary: msg,
+          };
+        });
         const msgWrite = await upsertCachedMailMessages(cacheStore, msgInputs, {
           priority: 'background',
           diskFullGuard,
@@ -779,12 +919,14 @@ export async function runMailBackgroundPrefetch(
   //    in BOTH 'short' and 'full' budgets — even when the Mail tab has never been visited.
   let accounts: MailAccountResource[] = [];
   let folders: MailFolderResource[] = [];
+  let mailViews: MailViewResource[] = [];
 
   try {
     const accountsRes = await apiClient.GET('/api/v1/mail/accounts', { signal });
     if (shouldStop()) return makeResult();
     if (accountsRes.response.ok && accountsRes.data?.items) {
       accounts = accountsRes.data.items;
+      await writeCachedMailAccounts(cacheStore, accounts, { diskFullGuard, now: nowIso });
       await setAndPersistQuery(MAIL_QUERY_KEYS.accounts, accounts);
     } else if (!accountsRes.response.ok) {
       failedSteps.push('mail:accounts');
@@ -801,6 +943,7 @@ export async function runMailBackgroundPrefetch(
     if (shouldStop()) return makeResult();
     if (foldersRes.response.ok && foldersRes.data?.items) {
       folders = foldersRes.data.items;
+      await writeCachedMailFolders(cacheStore, folders, { diskFullGuard, now: nowIso });
       await setAndPersistQuery(MAIL_QUERY_KEYS.folders, folders);
     } else if (!foldersRes.response.ok) {
       failedSteps.push('mail:folders');
@@ -812,13 +955,18 @@ export async function runMailBackgroundPrefetch(
 
   if (shouldStop()) return makeResult();
 
-  // Best-effort parallel refresh of Mail Views, VIPs, Follow-up counts, and Snooze counts.
+  const isTargetedDeltaRefresh =
+    (options.targetThreadIds?.length ?? 0) > 0 || (options.targetMessageIds?.length ?? 0) > 0;
+
+  // Best-effort parallel refresh of Mail Views, VIPs, counts (and Follow-ups/Drafts/Scheduled on non-targeted runs).
   await Promise.all([
     apiClient
       .GET('/api/v1/mail/views', { signal })
       .then(async (res) => {
         if (!shouldStop() && res.response.ok && res.data?.items) {
-          await setAndPersistQuery(MAIL_QUERY_KEYS.views, res.data.items);
+          mailViews = res.data.items;
+          await writeCachedMailViews(cacheStore, mailViews, { diskFullGuard, now: nowIso });
+          await setAndPersistQuery(MAIL_QUERY_KEYS.views, mailViews);
         }
       })
       .catch(() => undefined),
@@ -826,6 +974,7 @@ export async function runMailBackgroundPrefetch(
       .GET('/api/v1/mail/follow-ups/counts', { signal })
       .then(async (res) => {
         if (!shouldStop() && res.response.ok && res.data) {
+          await writeCachedMailFollowUpCounts(cacheStore, res.data, { diskFullGuard, now: nowIso });
           await setAndPersistQuery(MAIL_QUERY_KEYS.followUpCounts, res.data);
         }
       })
@@ -834,6 +983,7 @@ export async function runMailBackgroundPrefetch(
       .GET('/api/v1/mail/snoozes/counts', { signal })
       .then(async (res) => {
         if (!shouldStop() && res.response.ok && res.data) {
+          await writeCachedMailSnoozeCounts(cacheStore, res.data, { diskFullGuard, now: nowIso });
           await setAndPersistQuery(MAIL_QUERY_KEYS.snoozeCounts, res.data);
         }
       })
@@ -842,10 +992,48 @@ export async function runMailBackgroundPrefetch(
       .GET('/api/v1/mail/vips', { signal })
       .then(async (res) => {
         if (!shouldStop() && res.response.ok && res.data) {
+          await writeCachedMailVips(cacheStore, res.data, { diskFullGuard, now: nowIso });
           await setAndPersistQuery(MAIL_QUERY_KEYS.vips, res.data);
         }
       })
       .catch(() => undefined),
+    ...(isTargetedDeltaRefresh
+      ? []
+      : [
+          apiClient
+            .GET('/api/v1/mail/follow-ups', { signal })
+            .then(async (res) => {
+              if (!shouldStop() && res.response.ok && res.data) {
+                await writeCachedMailFollowUps(cacheStore, res.data, { diskFullGuard, now: nowIso });
+                if (queryClient?.getQueryData(MAIL_QUERY_KEYS.followUps) !== undefined) {
+                  queryClient.setQueryData(MAIL_QUERY_KEYS.followUps, res.data);
+                }
+              }
+            })
+            .catch(() => undefined),
+          apiClient
+            .GET('/api/v1/mail/drafts/view', { signal })
+            .then(async (res) => {
+              if (!shouldStop() && res.response.ok && res.data) {
+                await writeCachedMailDraftsView(cacheStore, res.data, { diskFullGuard, now: nowIso });
+                if (queryClient?.getQueryData(MAIL_QUERY_KEYS.draftsView) !== undefined) {
+                  queryClient.setQueryData(MAIL_QUERY_KEYS.draftsView, res.data);
+                }
+              }
+            })
+            .catch(() => undefined),
+          apiClient
+            .GET('/api/v1/mail/scheduled', { signal })
+            .then(async (res) => {
+              if (!shouldStop() && res.response.ok && res.data) {
+                await writeCachedMailScheduled(cacheStore, res.data, { diskFullGuard, now: nowIso });
+                if (queryClient?.getQueryData(MAIL_QUERY_KEYS.scheduled) !== undefined) {
+                  queryClient.setQueryData(MAIL_QUERY_KEYS.scheduled, res.data);
+                }
+              }
+            })
+            .catch(() => undefined),
+        ]),
   ]);
 
   if (shouldStop()) return makeResult();
@@ -906,6 +1094,221 @@ export async function runMailBackgroundPrefetch(
     } catch {
       if (shouldStop()) return makeResult();
       failedSteps.push('mail:all_inboxes');
+    }
+  }
+
+  if (shouldStop()) return makeResult();
+
+  // 2b. Prefetch page 1 of every visible Mail View (built-in and Mail Rule-backed)
+  //     during daytime ('short') and 'full' background prefetch runs so switching to any
+  //     Mail View renders immediately from `mail_cached_conversation_views` / `mail_cached_message_views` (#1402).
+  //     Skip this full fan-out on targeted quiet inactive-tab delta refreshes (which refresh
+  //     the specific changed thread(s)/message(s) in step 3 and update their views directly).
+  const visibleMailViews = isTargetedDeltaRefresh
+    ? []
+    : orderMailViews(
+        mailViews,
+        readHiddenMailViewsPreference(queryClient),
+      );
+  for (const view of visibleMailViews) {
+    if (shouldStop()) return makeResult();
+    try {
+      if (grouping) {
+        const viewKey = MAIL_QUERY_KEYS.list(`mail_view:${view.id}`, true, 'default');
+        const beforeUpdatedAt = queryClient?.getQueryState(viewKey)?.dataUpdatedAt ?? 0;
+        const viewRes = await apiClient.GET('/api/v1/mail/views/{id}/conversations', {
+          params: {
+            path: { id: view.id },
+            query: { limit: MAIL_PREFETCH_PAGE_SIZE },
+          },
+          signal,
+        });
+        if (shouldStop()) return makeResult();
+        if (viewRes.response.status === 404) {
+          await reconcileCachedMailConversationViewLinks(cacheStore, view.id, [], {
+            minLatestAtMs: null,
+            priority: 'background',
+            diskFullGuard,
+          });
+          continue;
+        }
+        if (!viewRes.response.ok || !viewRes.data) {
+          failedSteps.push(`mail:view:${view.id}`);
+          continue;
+        }
+        const rawItems = viewRes.data.items ?? [];
+        let minNonPinnedMs: number | null = null;
+        for (const conv of rawItems) {
+          if (conv.is_pinned) continue;
+          const ms = Math.max(parseTimestampMs(conv.latest_at), parseTimestampMs(conv.sort_at));
+          if (ms > 0) {
+            minNonPinnedMs = minNonPinnedMs === null ? ms : Math.min(minNonPinnedMs, ms);
+          }
+        }
+        if (rawItems.length > 0) {
+          const inputs = rawItems.map((conv) =>
+            conversationToCacheInput(conv, '', true, {
+              viewId: view.id,
+              hasMailViewSummaries,
+            }),
+          );
+          const writeRes = await upsertCachedMailConversations(cacheStore, inputs, {
+            priority: 'background',
+            diskFullGuard,
+            now: nowIso,
+          });
+          if (writeRes.stoppedOnDiskFull) return makeResult();
+          conversationsCached += writeRes.writtenCount;
+          const searchRes = await diskFullGuard.run(() =>
+            hydrateMailListIntoSearchIndex(cacheStore, {
+              mode: 'grouped',
+              folderId: '',
+              conversations: rawItems,
+            }),
+          );
+          if (!searchRes.ok) return makeResult();
+        }
+        if (!viewRes.data.has_more || minNonPinnedMs !== null) {
+          const reconcileRes = await reconcileCachedMailConversationViewLinks(
+            cacheStore,
+            view.id,
+            rawItems.map((c) => c.id),
+            {
+              minLatestAtMs: viewRes.data.has_more ? minNonPinnedMs : null,
+              priority: 'background',
+              diskFullGuard,
+            },
+          );
+          if (reconcileRes.stoppedOnDiskFull) return makeResult();
+        }
+        mailViewsPrefetched += 1;
+
+        if (queryClient && !shouldStop()) {
+          const currentUpdatedAt = queryClient.getQueryState(viewKey)?.dataUpdatedAt ?? 0;
+          const existingView = queryClient.getQueryData<
+            InfiniteData<MailListPageResult, string | undefined>
+          >(viewKey);
+          if (
+            existingView &&
+            existingView.pages.length <= 1 &&
+            currentUpdatedAt === beforeUpdatedAt
+          ) {
+            queryClient.setQueryData<InfiniteData<MailListPageResult, string | undefined>>(
+              viewKey,
+              {
+                pages: [
+                  {
+                    items: rawItems.map((c) => normalizeConversationSummary(c)),
+                    nextCursor: viewRes.data.next_cursor ?? null,
+                    hasMore: Boolean(viewRes.data.has_more),
+                    totalCount: rawItems.length,
+                  },
+                ],
+                pageParams: [undefined],
+              },
+            );
+          }
+        }
+      } else {
+        const viewKey = MAIL_QUERY_KEYS.list(`mail_view:${view.id}`, false, 'default');
+        const beforeUpdatedAt = queryClient?.getQueryState(viewKey)?.dataUpdatedAt ?? 0;
+        const viewRes = await apiClient.GET('/api/v1/mail/views/{id}/messages', {
+          params: {
+            path: { id: view.id },
+            query: { limit: MAIL_PREFETCH_PAGE_SIZE },
+          },
+          signal,
+        });
+        if (shouldStop()) return makeResult();
+        if (viewRes.response.status === 404) {
+          await reconcileCachedMailMessageViewLinks(cacheStore, view.id, [], {
+            minDateMs: null,
+            priority: 'background',
+            diskFullGuard,
+          });
+          continue;
+        }
+        if (!viewRes.response.ok || !viewRes.data) {
+          failedSteps.push(`mail:view:${view.id}`);
+          continue;
+        }
+        const rawItems = viewRes.data.items ?? [];
+        let minNonPinnedMs: number | null = null;
+        for (const msg of rawItems) {
+          if (msg.is_pinned) continue;
+          const ms = Math.max(parseTimestampMs(msg.received_at), parseTimestampMs(msg.sort_at));
+          if (ms > 0) {
+            minNonPinnedMs = minNonPinnedMs === null ? ms : Math.min(minNonPinnedMs, ms);
+          }
+        }
+        if (rawItems.length > 0) {
+          const inputs = rawItems.map((msg) =>
+            messageSummaryToCacheInput(msg, {
+              viewId: view.id,
+              hasMailViewSummaries,
+            }),
+          );
+          const writeRes = await upsertCachedMailMessages(cacheStore, inputs, {
+            priority: 'background',
+            diskFullGuard,
+            now: nowIso,
+          });
+          if (writeRes.stoppedOnDiskFull) return makeResult();
+          messagesCached += writeRes.writtenCount;
+          const searchRes = await diskFullGuard.run(() =>
+            hydrateMailListIntoSearchIndex(cacheStore, {
+              mode: 'flat',
+              folderId: '',
+              messages: rawItems,
+            }),
+          );
+          if (!searchRes.ok) return makeResult();
+        }
+        if (!viewRes.data.has_more || minNonPinnedMs !== null) {
+          const reconcileRes = await reconcileCachedMailMessageViewLinks(
+            cacheStore,
+            view.id,
+            rawItems.map((m) => m.id),
+            {
+              minDateMs: viewRes.data.has_more ? minNonPinnedMs : null,
+              priority: 'background',
+              diskFullGuard,
+            },
+          );
+          if (reconcileRes.stoppedOnDiskFull) return makeResult();
+        }
+        mailViewsPrefetched += 1;
+
+        if (queryClient && !shouldStop()) {
+          const currentUpdatedAt = queryClient.getQueryState(viewKey)?.dataUpdatedAt ?? 0;
+          const existingView = queryClient.getQueryData<
+            InfiniteData<MailListPageResult, string | undefined>
+          >(viewKey);
+          if (
+            existingView &&
+            existingView.pages.length <= 1 &&
+            currentUpdatedAt === beforeUpdatedAt
+          ) {
+            queryClient.setQueryData<InfiniteData<MailListPageResult, string | undefined>>(
+              viewKey,
+              {
+                pages: [
+                  {
+                    items: rawItems.map((m) => normalizeMessageSummary(m)),
+                    nextCursor: viewRes.data.next_cursor ?? null,
+                    hasMore: Boolean(viewRes.data.has_more),
+                    totalCount: rawItems.length,
+                  },
+                ],
+                pageParams: [undefined],
+              },
+            );
+          }
+        }
+      }
+    } catch {
+      if (shouldStop()) return makeResult();
+      failedSteps.push(`mail:view:${view.id}`);
     }
   }
 
@@ -1118,8 +1521,16 @@ export async function runMailBackgroundPrefetch(
             }
           }
 
+          const folderRoleLower = (folder.role ?? '').trim().toLowerCase();
+          const skipAuthoritativeEmptyViews =
+            folderRoleLower === 'drafts' ||
+            folderRoleLower === 'trash' ||
+            folderRoleLower === 'spam';
           const cacheInputs = inWindowItems.map((conv) =>
-            conversationToCacheInput(conv, folder.id, true),
+            conversationToCacheInput(conv, folder.id, true, {
+              hasMailViewSummaries,
+              skipAuthoritativeEmptyViews,
+            }),
           );
           const writeRes = await upsertCachedMailConversations(cacheStore, cacheInputs, {
             priority: 'background',
@@ -1311,6 +1722,8 @@ export interface RunPushNewMailPrefetchOptions {
   readonly now?: () => number;
   readonly diskFullGuard?: DiskFullGuard;
   readonly isGrouped?: boolean;
+  /** Optional server capabilities (used to detect `mail_view_summaries`). */
+  readonly capabilities?: CapabilitySource;
   /** When `true`, the app is open in the foreground; stop cleanly and defer to foreground sync. */
   readonly isForeground?: () => boolean;
   /** Persists updated compact launch query keys (e.g. headless `query_snapshots`). */
@@ -1345,6 +1758,354 @@ export interface PushNewMailPrefetchResult {
   readonly failedSteps: readonly string[];
 }
 
+interface PushMailTargetWarmResult {
+  readonly resolvedMessageId: string | null;
+  readonly resolvedThreadId: string | null;
+  readonly conversationsCached: number;
+  readonly messagesCached: number;
+  readonly safeHtmlCached: number;
+  readonly skippedUnsafeHtmlCount: number;
+}
+
+async function warmPushMailTarget(options: {
+  readonly apiClient: OutpostApiClient;
+  readonly cacheStore: CacheStore;
+  readonly queryClient?: QueryClient;
+  readonly instanceUrl?: string | null;
+  readonly getAccessToken?: RunPushNewMailPrefetchOptions['getAccessToken'];
+  readonly fetchImpl?: typeof fetch;
+  readonly protocolRevision?: number;
+  readonly signal?: AbortSignal;
+  readonly hasMailViewSummaries: boolean;
+  readonly supportsInlineCid: boolean;
+  readonly nowIso: string;
+  readonly diskFullGuard: DiskFullGuard;
+  readonly shouldStop: () => boolean;
+  readonly failedSteps: string[];
+  readonly initialMessageId: string | null;
+  readonly initialThreadId: string | null;
+}): Promise<PushMailTargetWarmResult> {
+  const {
+    apiClient,
+    cacheStore,
+    queryClient,
+    instanceUrl,
+    getAccessToken,
+    fetchImpl,
+    protocolRevision,
+    signal,
+    hasMailViewSummaries,
+    supportsInlineCid,
+    nowIso,
+    diskFullGuard,
+    shouldStop,
+    failedSteps,
+  } = options;
+
+  let resolvedMessageId = options.initialMessageId;
+  let resolvedThreadId = options.initialThreadId;
+  let conversationsCached = 0;
+  let messagesCached = 0;
+  let safeHtmlCached = 0;
+  let skippedUnsafeHtmlCount = 0;
+
+  const fetchSafeBlockedHtml = async (
+    messageId: string,
+  ): Promise<{ readonly doc: PreparedMailHtml | null; readonly transientError: boolean }> => {
+    if (shouldStop()) {
+      return { doc: null, transientError: false };
+    }
+    const resolvedInstanceUrl = instanceUrl?.trim() || 'https://outpost.local';
+    let prepared: PreparedMailHtml | null = null;
+
+    if (instanceUrl && getAccessToken) {
+      const token = await Promise.resolve(getAccessToken()).catch(() => null);
+      if (token && !shouldStop()) {
+        try {
+          prepared = await fetchAndPrepareMailHtml({
+            instanceUrl,
+            messageId,
+            accessToken: token,
+            loadRemote: false,
+            inlineCid: supportsInlineCid,
+            protocolRevision,
+            signal,
+            fetchImpl,
+          });
+        } catch {
+          if (shouldStop()) {
+            return { doc: null, transientError: false };
+          }
+          prepared = null;
+        }
+      }
+    }
+
+    if (!prepared && !shouldStop()) {
+      const res = await apiClient.GET('/api/v1/mail/messages/{id}/html', {
+        params: {
+          path: { id: messageId },
+          query: supportsInlineCid
+            ? { load_remote: false, inline_cid: true }
+            : { load_remote: false },
+        },
+        signal,
+      });
+      if (shouldStop()) {
+        return { doc: null, transientError: false };
+      }
+      if (!res.response.ok || !res.data) {
+        return { doc: null, transientError: res.response.status !== 404 };
+      }
+      const rawDoc = res.data as unknown as MailMessageHtmlResource;
+      prepared = prepareMailHtmlDocument(
+        {
+          ...rawDoc,
+          inline_images: rawDoc.inline_images ?? [],
+        },
+        { instanceUrl: resolvedInstanceUrl },
+      );
+    }
+
+    if (!prepared) {
+      return { doc: null, transientError: false };
+    }
+
+    // ADR-0034 hard invariant: NEVER persist remote-loaded HTML or signed remote-image proxy URLs.
+    if (
+      prepared.remoteImagesLoaded !== false ||
+      prepared.securityPolicy.mode !== 'blocked' ||
+      containsRemoteImageProxyUrl(prepared.html) ||
+      !isSafeBlockedMailHtmlDocument(prepared)
+    ) {
+      skippedUnsafeHtmlCount += 1;
+      return { doc: null, transientError: false };
+    }
+
+    return { doc: prepared, transientError: false };
+  };
+
+  const prefetchMessageAndSafeHtml = async (messageId: string): Promise<string | null> => {
+    if (shouldStop()) {
+      return null;
+    }
+    let detail: MailMessageDetail | null = null;
+    try {
+      const msgRes = await apiClient.GET('/api/v1/mail/messages/{id}', {
+        params: { path: { id: messageId } },
+        signal,
+      });
+      if (shouldStop()) {
+        return null;
+      }
+      if (msgRes.response.status === 404) {
+        await diskFullGuard.run(() => deleteCachedMailMessages(cacheStore, [messageId]));
+        return null;
+      }
+      if (msgRes.response.ok && msgRes.data) {
+        detail = msgRes.data;
+        const detailViewIds = Array.isArray(detail.views)
+          ? detail.views
+          : hasMailViewSummaries
+            ? []
+            : undefined;
+        const msgWrite = await upsertCachedMailMessages(
+          cacheStore,
+          [
+            {
+              messageId: detail.id,
+              threadId: detail.thread_id || resolvedThreadId || '',
+              accountId: detail.account_id || '',
+              folderId: detail.folder_id || '',
+              dateIso: detail.received_at,
+              dateMs: parseTimestampMs(detail.received_at),
+              isRead: detail.is_read,
+              isFlagged: detail.is_flagged,
+              ...(detailViewIds !== undefined ? { viewIds: detailViewIds, mergeViewIds: false } : {}),
+              detail,
+            },
+          ],
+          { priority: 'background', diskFullGuard, now: nowIso },
+        );
+        if (msgWrite.stoppedOnDiskFull) {
+          return detail.thread_id || null;
+        }
+        messagesCached += msgWrite.writtenCount;
+        if (queryClient && !shouldStop()) {
+          const msgKey = MAIL_QUERY_KEYS.message(detail.id);
+          queryClient.setQueryData(msgKey, detail);
+          if (typeof msgRes.response?.headers?.get === 'function') {
+            recordQuerySeq(msgRes.response, { client: queryClient, queryKey: msgKey });
+          }
+        }
+      } else {
+        failedSteps.push(`mail:message:${messageId}`);
+      }
+    } catch {
+      if (shouldStop()) {
+        return null;
+      }
+      failedSteps.push(`mail:message:${messageId}`);
+    }
+
+    if (shouldStop()) {
+      return detail?.thread_id || null;
+    }
+
+    const shouldFetchHtml = detail ? Boolean(detail.has_html) : true;
+    if (shouldFetchHtml) {
+      try {
+        const htmlRes = await fetchSafeBlockedHtml(messageId);
+        if (htmlRes.transientError) {
+          failedSteps.push(`mail:html:${messageId}`);
+        } else if (htmlRes.doc && !shouldStop()) {
+          const saved = await saveCachedMailSafeHtml(
+            cacheStore,
+            messageId,
+            htmlRes.doc as unknown as CachedSafeMailHtmlDocument,
+            { priority: 'background', diskFullGuard, now: nowIso },
+          );
+          if (saved) {
+            safeHtmlCached += 1;
+            if (queryClient && !shouldStop()) {
+              queryClient.setQueryData(MAIL_QUERY_KEYS.messageHtml(messageId, false), htmlRes.doc);
+            }
+          }
+        }
+      } catch {
+        if (shouldStop()) {
+          return detail?.thread_id || null;
+        }
+        failedSteps.push(`mail:html:${messageId}`);
+      }
+    }
+
+    return detail?.thread_id || null;
+  };
+
+  const prefetchConversation = async (threadId: string): Promise<MailConversation | null> => {
+    if (shouldStop()) {
+      return null;
+    }
+    try {
+      const convRes = await apiClient.GET('/api/v1/mail/conversations/{id}', {
+        params: { path: { id: threadId } },
+        signal,
+      });
+      if (shouldStop()) {
+        return null;
+      }
+      if (convRes.response.status === 404) {
+        await diskFullGuard.run(() => deleteCachedMailConversations(cacheStore, [threadId]));
+        await diskFullGuard.run(() => deleteCachedMailMessagesByThread(cacheStore, threadId));
+        return null;
+      }
+      if (!convRes.response.ok || !convRes.data) {
+        failedSteps.push(`mail:conversation:${threadId}`);
+        return null;
+      }
+      const conv = convRes.data;
+      const convMessages = conv.messages ?? [];
+      const convFolderIds = Array.from(
+        new Set(
+          convMessages
+            .map((m) => m.folder_id)
+            .filter((fid): fid is string => Boolean(fid && fid.trim())),
+        ),
+      );
+      const newestMsg = convMessages.reduce<NonNullable<MailConversation['messages']>[number] | null>(
+        (best, cur) => {
+          if (!best) return cur;
+          return parseTimestampMs(cur.received_at) >= parseTimestampMs(best.received_at)
+            ? cur
+            : best;
+        },
+        null,
+      );
+      const convViewIds = Array.isArray(conv.views)
+        ? conv.views
+        : hasMailViewSummaries
+          ? []
+          : undefined;
+      const convWrite = await upsertCachedMailConversations(
+        cacheStore,
+        [
+          {
+            threadId: conv.id,
+            accountId: conv.account_id,
+            primaryFolderId: convFolderIds[0] ?? '',
+            folderIds: convFolderIds,
+            mergeFolderIds: false,
+            ...(convViewIds !== undefined ? { viewIds: convViewIds, mergeViewIds: false } : {}),
+            subject: conv.subject || '',
+            latestAt: newestMsg?.received_at || undefined,
+            isRead:
+              convMessages.length > 0 ? convMessages.every((m) => m.is_read) : undefined,
+            isFlagged:
+              convMessages.length > 0 ? convMessages.some((m) => m.is_flagged) : undefined,
+            detail: conv,
+          },
+        ],
+        { priority: 'background', diskFullGuard, now: nowIso },
+      );
+      if (convWrite.stoppedOnDiskFull) {
+        return conv;
+      }
+      conversationsCached += convWrite.writtenCount;
+      if (queryClient && !shouldStop()) {
+        const convKey = MAIL_QUERY_KEYS.conversation(conv.id);
+        queryClient.setQueryData(convKey, conv);
+        if (typeof convRes.response?.headers?.get === 'function') {
+          recordQuerySeq(convRes.response, { client: queryClient, queryKey: convKey });
+        }
+      }
+      return conv;
+    } catch {
+      if (shouldStop()) {
+        return null;
+      }
+      failedSteps.push(`mail:conversation:${threadId}`);
+      return null;
+    }
+  };
+
+  if (resolvedMessageId) {
+    const discoveredThreadId = await prefetchMessageAndSafeHtml(resolvedMessageId);
+    const threadToPrefetch = discoveredThreadId || resolvedThreadId;
+    if (threadToPrefetch) {
+      resolvedThreadId = threadToPrefetch;
+      if (!shouldStop()) {
+        await prefetchConversation(threadToPrefetch);
+      }
+    }
+  } else if (resolvedThreadId) {
+    const conv = await prefetchConversation(resolvedThreadId);
+    const convMessages = conv?.messages ?? [];
+    const newestMsg = convMessages.reduce<NonNullable<MailConversation['messages']>[number] | null>(
+      (best, cur) => {
+        if (!best) return cur;
+        return parseTimestampMs(cur.received_at) >= parseTimestampMs(best.received_at)
+          ? cur
+          : best;
+      },
+      null,
+    );
+    if (newestMsg?.id && !shouldStop()) {
+      resolvedMessageId = newestMsg.id;
+      await prefetchMessageAndSafeHtml(newestMsg.id);
+    }
+  }
+
+  return {
+    resolvedMessageId,
+    resolvedThreadId,
+    conversationsCached,
+    messagesCached,
+    safeHtmlCached,
+    skippedUnsafeHtmlCount,
+  };
+}
+
 /**
  * Lightweight background new-mail push wake prefetch (Spec #1276, #1333, ADR-0026, ADR-0034, ADR-0036):
  * 1. Resolves the opaque push `reference` via `GET /api/v1/push/notifications/{reference}`
@@ -1372,6 +2133,14 @@ export async function runPushNewMailPrefetch(
     onAppTooOld,
   } = options;
   const reference = options.reference.trim();
+  const hasMailViewSummaries = hasCapability(
+    options.capabilities,
+    MOBILE_CAPABILITIES.MAIL_VIEW_SUMMARIES,
+  );
+  const supportsInlineCid = hasCapability(
+    options.capabilities,
+    MOBILE_CAPABILITIES.MAIL_HTML_INLINE_CID,
+  );
   const nowMs = (options.now ?? Date.now)();
   const nowIso = new Date(nowMs).toISOString();
   const diskFullGuard: DiskFullGuard = options.diskFullGuard ?? createDiskFullGuard();
@@ -1435,79 +2204,6 @@ export async function runPushNewMailPrefetch(
     if (onPersistQueryKey) {
       await diskFullGuard.run(() => onPersistQueryKey(queryKey));
     }
-  };
-
-  const fetchSafeBlockedHtml = async (
-    messageId: string,
-  ): Promise<{ readonly doc: PreparedMailHtml | null; readonly transientError: boolean }> => {
-    if (shouldStop()) {
-      return { doc: null, transientError: false };
-    }
-    const resolvedInstanceUrl = instanceUrl?.trim() || 'https://outpost.local';
-    let prepared: PreparedMailHtml | null = null;
-
-    if (instanceUrl && getAccessToken) {
-      const token = await Promise.resolve(getAccessToken()).catch(() => null);
-      if (token && !shouldStop()) {
-        try {
-          prepared = await fetchAndPrepareMailHtml({
-            instanceUrl,
-            messageId,
-            accessToken: token,
-            loadRemote: false,
-            protocolRevision,
-            signal,
-            fetchImpl,
-          });
-        } catch {
-          if (shouldStop()) {
-            return { doc: null, transientError: false };
-          }
-          prepared = null;
-        }
-      }
-    }
-
-    if (!prepared && !shouldStop()) {
-      const res = await apiClient.GET('/api/v1/mail/messages/{id}/html', {
-        params: {
-          path: { id: messageId },
-          query: { load_remote: false },
-        },
-        signal,
-      });
-      if (shouldStop()) {
-        return { doc: null, transientError: false };
-      }
-      if (!res.response.ok || !res.data) {
-        return { doc: null, transientError: res.response.status !== 404 };
-      }
-      const rawDoc = res.data as unknown as MailMessageHtmlResource;
-      prepared = prepareMailHtmlDocument(
-        {
-          ...rawDoc,
-          inline_images: rawDoc.inline_images ?? [],
-        },
-        { instanceUrl: resolvedInstanceUrl },
-      );
-    }
-
-    if (!prepared) {
-      return { doc: null, transientError: false };
-    }
-
-    // ADR-0034 hard invariant: NEVER persist remote-loaded HTML or signed remote-image proxy URLs.
-    if (
-      prepared.remoteImagesLoaded !== false ||
-      prepared.securityPolicy.mode !== 'blocked' ||
-      containsRemoteImageProxyUrl(prepared.html) ||
-      !isSafeBlockedMailHtmlDocument(prepared)
-    ) {
-      skippedUnsafeHtmlCount += 1;
-      return { doc: null, transientError: false };
-    }
-
-    return { doc: prepared, transientError: false };
   };
 
   // 1. Resolve opaque push reference to identify the notified message or thread.
@@ -1624,6 +2320,7 @@ export async function runPushNewMailPrefetch(
           signal,
           cacheStore,
           queryClient,
+          capabilities: options.capabilities,
         }),
       );
       if (!pageRes.ok || shouldStop()) {
@@ -1668,203 +2365,329 @@ export async function runPushNewMailPrefetch(
   }
 
   // 3. Prefetch target message JSON, parent conversation JSON, and safe load_remote=false HTML.
-  const prefetchMessageAndSafeHtml = async (messageId: string): Promise<string | null> => {
-    if (shouldStop()) {
-      return null;
-    }
-    let detail: MailMessageDetail | null = null;
-    try {
-      const msgRes = await apiClient.GET('/api/v1/mail/messages/{id}', {
-        params: { path: { id: messageId } },
-        signal,
-      });
-      if (shouldStop()) {
-        return null;
-      }
-      if (msgRes.response.status === 404) {
-        await diskFullGuard.run(() => deleteCachedMailMessages(cacheStore, [messageId]));
-        return null;
-      }
-      if (msgRes.response.ok && msgRes.data) {
-        detail = msgRes.data;
-        const msgWrite = await upsertCachedMailMessages(
-          cacheStore,
-          [
-            {
-              messageId: detail.id,
-              threadId: detail.thread_id || resolvedThreadId || '',
-              accountId: detail.account_id || '',
-              folderId: detail.folder_id || '',
-              dateIso: detail.received_at,
-              dateMs: parseTimestampMs(detail.received_at),
-              isRead: detail.is_read,
-              isFlagged: detail.is_flagged,
-              detail,
-            },
-          ],
-          { priority: 'background', diskFullGuard, now: nowIso },
-        );
-        if (msgWrite.stoppedOnDiskFull) {
-          return detail.thread_id || null;
-        }
-        messagesCached += msgWrite.writtenCount;
-        if (queryClient && !shouldStop()) {
-          const msgKey = MAIL_QUERY_KEYS.message(detail.id);
-          queryClient.setQueryData(msgKey, detail);
-          if (typeof msgRes.response?.headers?.get === 'function') {
-            recordQuerySeq(msgRes.response, { client: queryClient, queryKey: msgKey });
-          }
-        }
-      } else {
-        failedSteps.push(`mail:message:${messageId}`);
-      }
-    } catch {
-      if (shouldStop()) {
-        return null;
-      }
-      failedSteps.push(`mail:message:${messageId}`);
-    }
+  const warmed = await warmPushMailTarget({
+    apiClient,
+    cacheStore,
+    queryClient,
+    instanceUrl,
+    getAccessToken,
+    fetchImpl,
+    protocolRevision,
+    signal,
+    hasMailViewSummaries,
+    supportsInlineCid,
+    nowIso,
+    diskFullGuard,
+    shouldStop,
+    failedSteps,
+    initialMessageId: resolvedMessageId,
+    initialThreadId: resolvedThreadId,
+  });
+  resolvedMessageId = warmed.resolvedMessageId;
+  resolvedThreadId = warmed.resolvedThreadId;
+  conversationsCached = warmed.conversationsCached;
+  messagesCached = warmed.messagesCached;
+  safeHtmlCached = warmed.safeHtmlCached;
+  skippedUnsafeHtmlCount = warmed.skippedUnsafeHtmlCount;
 
-    if (shouldStop()) {
-      return detail?.thread_id || null;
-    }
+  return makeResult();
+}
 
-    const shouldFetchHtml = detail ? Boolean(detail.has_html) : true;
-    if (shouldFetchHtml) {
-      try {
-        const htmlRes = await fetchSafeBlockedHtml(messageId);
-        if (htmlRes.transientError) {
-          failedSteps.push(`mail:html:${messageId}`);
-        } else if (htmlRes.doc && !shouldStop()) {
-          const saved = await saveCachedMailSafeHtml(
-            cacheStore,
-            messageId,
-            htmlRes.doc as unknown as CachedSafeMailHtmlDocument,
-            { priority: 'background', diskFullGuard, now: nowIso },
-          );
-          if (saved) {
-            safeHtmlCached += 1;
-            if (queryClient && !shouldStop()) {
-              queryClient.setQueryData(MAIL_QUERY_KEYS.messageHtml(messageId, false), htmlRes.doc);
-            }
-          }
-        }
-      } catch {
-        if (shouldStop()) {
-          return detail?.thread_id || null;
-        }
-        failedSteps.push(`mail:html:${messageId}`);
-      }
-    }
+export interface PushMailFollowUpPrefetchResult {
+  readonly status: PushNewMailPrefetchStatus;
+  readonly reference: string;
+  readonly resolvedFollowUpId: string | null;
+  readonly resolvedMessageId: string | null;
+  readonly resolvedThreadId: string | null;
+  readonly notificationResolved: boolean;
+  readonly followUpsSynced: boolean;
+  readonly conversationsCached: number;
+  readonly messagesCached: number;
+  readonly safeHtmlCached: number;
+  readonly skippedUnsafeHtmlCount: number;
+  readonly stoppedOnDiskFull: boolean;
+  readonly aborted: boolean;
+  readonly failedSteps: readonly string[];
+}
 
-    return detail?.thread_id || null;
+/**
+ * Lightweight background Follow-up Reminder (`mail_followup`) visible-push
+ * piggyback warm (#1407, ADR-0026, ADR-0034, ADR-0040):
+ * 1. Resolves the opaque push `reference` via `GET /api/v1/push/notifications/{reference}?type=mail_followup`.
+ * 2. Refreshes Follow-ups list (`/api/v1/mail/follow-ups`) and counts (`/api/v1/mail/follow-ups/counts`)
+ *    into `cache.db` (and `QueryClient` if provided).
+ * 3. When the follow-up references a sent message or thread, prefetches that message JSON,
+ *    parent conversation JSON, and strictly blocked safe `load_remote=false` HTML into `cache.db`
+ *    (never persisting signed remote-image proxy URLs or downloading attachments).
+ */
+export async function runPushMailFollowUpPrefetch(
+  options: RunPushNewMailPrefetchOptions,
+): Promise<PushMailFollowUpPrefetchResult> {
+  const {
+    apiClient,
+    cacheStore,
+    queryClient,
+    instanceUrl,
+    getAccessToken,
+    fetchImpl,
+    protocolRevision,
+    signal,
+    isForeground,
+    onPersistQueryKey,
+    onAppTooOld,
+  } = options;
+  const reference = options.reference.trim();
+  const hasMailViewSummaries = hasCapability(
+    options.capabilities,
+    MOBILE_CAPABILITIES.MAIL_VIEW_SUMMARIES,
+  );
+  const supportsInlineCid = hasCapability(
+    options.capabilities,
+    MOBILE_CAPABILITIES.MAIL_HTML_INLINE_CID,
+  );
+  const nowMs = (options.now ?? Date.now)();
+  const nowIso = new Date(nowMs).toISOString();
+  const diskFullGuard: DiskFullGuard = options.diskFullGuard ?? createDiskFullGuard();
+  const failedSteps: string[] = [];
+
+  let resolvedFollowUpId: string | null = null;
+  let resolvedMessageId: string | null = null;
+  let resolvedThreadId: string | null = null;
+  let notificationResolved = false;
+  let referenceNotFound = false;
+  let followUpsSynced = false;
+  let conversationsCached = 0;
+  let messagesCached = 0;
+  let safeHtmlCached = 0;
+  let skippedUnsafeHtmlCount = 0;
+
+  const isForegroundActive = (): boolean => Boolean(isForeground?.());
+  const shouldStop = (): boolean =>
+    Boolean(signal?.aborted) || diskFullGuard.isDiskFull() || isForegroundActive();
+
+  const makeResult = (overrideStatus?: PushNewMailPrefetchStatus): PushMailFollowUpPrefetchResult => {
+    const status: PushNewMailPrefetchStatus =
+      overrideStatus ??
+      (isForegroundActive()
+        ? 'deferred_foreground'
+        : signal?.aborted
+          ? 'aborted'
+          : diskFullGuard.isDiskFull()
+            ? 'disk_full'
+            : failedSteps.length > 0
+              ? 'failed'
+              : 'completed');
+    return {
+      status,
+      reference,
+      resolvedFollowUpId,
+      resolvedMessageId,
+      resolvedThreadId,
+      notificationResolved,
+      followUpsSynced,
+      conversationsCached,
+      messagesCached,
+      safeHtmlCached,
+      skippedUnsafeHtmlCount,
+      stoppedOnDiskFull: diskFullGuard.isDiskFull(),
+      aborted: Boolean(signal?.aborted),
+      failedSteps,
+    };
   };
 
-  const prefetchConversation = async (threadId: string): Promise<MailConversation | null> => {
-    if (shouldStop()) {
-      return null;
+  if (!reference || /[\s\r\n#?/]/.test(reference)) {
+    return makeResult('not_found');
+  }
+  if (shouldStop()) {
+    return makeResult();
+  }
+
+  const setAndPersistQuery = async (queryKey: QueryKey, data: unknown): Promise<void> => {
+    if (!queryClient || shouldStop()) {
+      return;
     }
-    try {
-      const convRes = await apiClient.GET('/api/v1/mail/conversations/{id}', {
-        params: { path: { id: threadId } },
-        signal,
-      });
-      if (shouldStop()) {
-        return null;
-      }
-      if (convRes.response.status === 404) {
-        await diskFullGuard.run(() => deleteCachedMailConversations(cacheStore, [threadId]));
-        await diskFullGuard.run(() => deleteCachedMailMessagesByThread(cacheStore, threadId));
-        return null;
-      }
-      if (!convRes.response.ok || !convRes.data) {
-        failedSteps.push(`mail:conversation:${threadId}`);
-        return null;
-      }
-      const conv = convRes.data;
-      const convMessages = conv.messages ?? [];
-      const convFolderIds = Array.from(
-        new Set(
-          convMessages
-            .map((m) => m.folder_id)
-            .filter((fid): fid is string => Boolean(fid && fid.trim())),
-        ),
-      );
-      const newestMsg = convMessages.reduce<NonNullable<MailConversation['messages']>[number] | null>(
-        (best, cur) => {
-          if (!best) return cur;
-          return parseTimestampMs(cur.received_at) >= parseTimestampMs(best.received_at)
-            ? cur
-            : best;
-        },
-        null,
-      );
-      const convWrite = await upsertCachedMailConversations(
-        cacheStore,
-        [
-          {
-            threadId: conv.id,
-            accountId: conv.account_id,
-            primaryFolderId: convFolderIds[0] ?? '',
-            folderIds: convFolderIds,
-            mergeFolderIds: false,
-            subject: conv.subject || '',
-            latestAt: newestMsg?.received_at || undefined,
-            isRead:
-              convMessages.length > 0 ? convMessages.every((m) => m.is_read) : undefined,
-            isFlagged:
-              convMessages.length > 0 ? convMessages.some((m) => m.is_flagged) : undefined,
-            detail: conv,
-          },
-        ],
-        { priority: 'background', diskFullGuard, now: nowIso },
-      );
-      if (convWrite.stoppedOnDiskFull) {
-        return conv;
-      }
-      conversationsCached += convWrite.writtenCount;
-      if (queryClient && !shouldStop()) {
-        const convKey = MAIL_QUERY_KEYS.conversation(conv.id);
-        queryClient.setQueryData(convKey, conv);
-        if (typeof convRes.response?.headers?.get === 'function') {
-          recordQuerySeq(convRes.response, { client: queryClient, queryKey: convKey });
-        }
-      }
-      return conv;
-    } catch {
-      if (shouldStop()) {
-        return null;
-      }
-      failedSteps.push(`mail:conversation:${threadId}`);
-      return null;
+    queryClient.setQueryData(queryKey, data);
+    if (onPersistQueryKey) {
+      await diskFullGuard.run(() => onPersistQueryKey(queryKey));
     }
   };
 
-  if (resolvedMessageId) {
-    const discoveredThreadId = await prefetchMessageAndSafeHtml(resolvedMessageId);
-    const threadToPrefetch = discoveredThreadId || resolvedThreadId;
-    if (threadToPrefetch) {
-      resolvedThreadId = threadToPrefetch;
-      if (!shouldStop()) {
-        await prefetchConversation(threadToPrefetch);
-      }
-    }
-  } else if (resolvedThreadId) {
-    const conv = await prefetchConversation(resolvedThreadId);
-    const convMessages = conv?.messages ?? [];
-    const newestMsg = convMessages.reduce<NonNullable<MailConversation['messages']>[number] | null>(
-      (best, cur) => {
-        if (!best) return cur;
-        return parseTimestampMs(cur.received_at) >= parseTimestampMs(best.received_at)
-          ? cur
-          : best;
+  // 1. Resolve opaque push reference to identify the follow-up and its message/thread.
+  try {
+    const refRes = await apiClient.GET('/api/v1/push/notifications/{id}', {
+      params: {
+        path: { id: reference },
+        query: { type: 'mail_followup' },
       },
-      null,
-    );
-    if (newestMsg?.id && !shouldStop()) {
-      resolvedMessageId = newestMsg.id;
-      await prefetchMessageAndSafeHtml(newestMsg.id);
+      signal,
+    });
+    if (shouldStop()) {
+      return makeResult();
     }
+    if (refRes.response.status === 426) {
+      const details = await parseAppTooOldResponse(refRes.response);
+      onAppTooOld?.(details);
+      return makeResult('app_too_old');
+    }
+    if (refRes.response.status === 401) {
+      return makeResult('unauthorized');
+    }
+    if (refRes.response.status === 404 || refRes.response.status === 410) {
+      referenceNotFound = true;
+    } else if (!refRes.response.ok || !refRes.data) {
+      failedSteps.push('push:reference');
+      return makeResult('failed');
+    } else {
+      const detail = refRes.data;
+      notificationResolved = Boolean(detail.resolved);
+      if (typeof detail.id === 'string' && detail.id.trim().startsWith('mfu_')) {
+        resolvedFollowUpId = detail.id.trim();
+      } else if (typeof detail.target_id === 'string' && detail.target_id.trim().startsWith('mfu_')) {
+        resolvedFollowUpId = detail.target_id.trim();
+      }
+      const resolvedTarget = resolvePushTargetFields({
+        url: detail.url,
+        target_kind: detail.target_kind,
+        target_id: detail.target_id,
+        event_type: detail.event_type ?? detail.type ?? 'mail_followup',
+      });
+      if (resolvedTarget?.kind === 'email-message') {
+        resolvedMessageId = resolvedTarget.id;
+      } else if (resolvedTarget?.kind === 'email-thread') {
+        resolvedThreadId = resolvedTarget.id;
+      }
+    }
+  } catch {
+    if (shouldStop()) {
+      return makeResult();
+    }
+    failedSteps.push('push:reference');
+    return makeResult('failed');
+  }
+
+  if (shouldStop()) {
+    return makeResult();
+  }
+
+  const warmResolvedMailTarget = async (): Promise<void> => {
+    if (shouldStop() || referenceNotFound || notificationResolved) {
+      return;
+    }
+    if (!resolvedMessageId && !resolvedThreadId) {
+      return;
+    }
+    const warmed = await warmPushMailTarget({
+      apiClient,
+      cacheStore,
+      queryClient,
+      instanceUrl,
+      getAccessToken,
+      fetchImpl,
+      protocolRevision,
+      signal,
+      hasMailViewSummaries,
+      supportsInlineCid,
+      nowIso,
+      diskFullGuard,
+      shouldStop,
+      failedSteps,
+      initialMessageId: resolvedMessageId,
+      initialThreadId: resolvedThreadId,
+    });
+    resolvedMessageId = warmed.resolvedMessageId;
+    resolvedThreadId = warmed.resolvedThreadId;
+    conversationsCached += warmed.conversationsCached;
+    messagesCached += warmed.messagesCached;
+    safeHtmlCached += warmed.safeHtmlCached;
+    skippedUnsafeHtmlCount += warmed.skippedUnsafeHtmlCount;
+  };
+
+  // 2. When the push reference already identifies a sent message or thread, warm
+  //    that exact target FIRST before refreshing follow-ups lists and counts so
+  //    an immediate tap or wake expiry still lands on a hot SQLite record.
+  let warmedTarget = false;
+  if (!referenceNotFound && !notificationResolved && (resolvedMessageId || resolvedThreadId)) {
+    await warmResolvedMailTarget();
+    warmedTarget = true;
+  }
+
+  if (shouldStop()) {
+    return makeResult();
+  }
+
+  // 3. Refresh Follow-ups list into cache.db + QueryClient.
+  let followUpItems: readonly {
+    readonly id?: string;
+    readonly sent_message_id?: string;
+    readonly thread_id?: string;
+  }[] = [];
+  try {
+    const followUpsRes = await apiClient.GET('/api/v1/mail/follow-ups', { signal });
+    if (shouldStop()) {
+      return makeResult();
+    }
+    if (followUpsRes.response.ok && followUpsRes.data) {
+      await writeCachedMailFollowUps(cacheStore, followUpsRes.data, {
+        diskFullGuard,
+        now: nowIso,
+      });
+      if (diskFullGuard.isDiskFull()) {
+        return makeResult();
+      }
+      followUpsSynced = true;
+      followUpItems = [
+        ...(followUpsRes.data.due ?? []),
+        ...(followUpsRes.data.waiting ?? []),
+      ];
+      await setAndPersistQuery(MAIL_QUERY_KEYS.followUps, followUpsRes.data);
+    } else if (followUpsRes.response.status !== 404) {
+      failedSteps.push('mail:follow_ups');
+    }
+  } catch {
+    if (shouldStop()) {
+      return makeResult();
+    }
+    failedSteps.push('mail:follow_ups');
+  }
+
+  // If the push detail only carried `mfu_...`, locate its sent message / thread from
+  // the refreshed list and warm it immediately before badge counts.
+  if (!warmedTarget && !referenceNotFound && !notificationResolved && !shouldStop()) {
+    if (!resolvedMessageId && !resolvedThreadId && resolvedFollowUpId) {
+      const matched = followUpItems.find((item) => item.id === resolvedFollowUpId);
+      if (matched?.sent_message_id?.trim()) {
+        resolvedMessageId = matched.sent_message_id.trim();
+      }
+      if (matched?.thread_id?.trim()) {
+        resolvedThreadId = matched.thread_id.trim();
+      }
+    }
+    await warmResolvedMailTarget();
+  }
+
+  if (!shouldStop()) {
+    try {
+      const countsRes = await apiClient.GET('/api/v1/mail/follow-ups/counts', { signal });
+      if (!shouldStop() && countsRes.response.ok && countsRes.data) {
+        await writeCachedMailFollowUpCounts(cacheStore, countsRes.data, {
+          diskFullGuard,
+          now: nowIso,
+        });
+        await setAndPersistQuery(MAIL_QUERY_KEYS.followUpCounts, countsRes.data);
+      }
+    } catch {
+      if (shouldStop()) {
+        return makeResult();
+      }
+      // Best-effort badge counts refresh; never blocks item warming.
+    }
+  }
+
+  if (shouldStop()) {
+    return makeResult();
+  }
+  if (referenceNotFound) {
+    return makeResult('not_found');
   }
 
   return makeResult();

@@ -6,9 +6,8 @@ import { todayKey, useDateTimePreferences } from '../lib/date-time';
 
 export function WorkbenchMiniCalendar({ userID }: { userID: string }) {
   const navigate = useNavigate();
-  const { pathname, searchStr } = useLocation({
-    select: (location) => ({ pathname: location.pathname, searchStr: location.searchStr }),
-  });
+  const pathname = useLocation({ select: (location) => location.pathname });
+  const searchStr = useLocation({ select: (location) => location.searchStr });
   const dateTimePrefs = useDateTimePreferences(userID);
 
   const [instant, setInstant] = useState(() => new Date());

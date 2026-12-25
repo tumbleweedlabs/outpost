@@ -1,23 +1,23 @@
 import { Compartment, EditorSelection, Text } from '@codemirror/state';
 import type { EditorView, ViewUpdate } from '@codemirror/view';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { apiClient } from '../api/client';
 import { APIError } from '../api/result';
+import { createWebQueryClient, setWorkspaceSSETokenHealthy } from '../routing/query-client';
 import * as notesApi from './api';
 import {
   concealedFrontmatterMinPos,
   createMarkdownEditorState,
   defaultEditorAnchor,
 } from './editor-buffer';
-import { createEditorPositionController, SAVE_POSITION_DEBOUNCE_MS } from './editor-position';
+import { createEditorActivityScrollPreserver } from './editor-position';
 import { createStandaloneMarkdownState } from './markdown-editor';
 import {
   clampEditorSelection,
   clampSelectionOffset,
-  editorPositionKey,
-  MAX_EDITOR_POSITIONS,
-  readEditorPosition,
+  noteToResume,
   resolveInitialEditorPosition,
-  saveEditorPosition,
+  retireLegacyEditorPositions,
   validateWarmNote,
 } from './resume';
 
@@ -144,6 +144,8 @@ function createFakeEditorView(options: {
 
   const dom = {
     isConnected: true,
+    clientHeight: options.clientHeight ?? 600,
+    clientWidth: 800,
     ownerDocument: fakeDoc,
     closest: (selector: string) => (
       options.phonePageScroll && selector === '.notes-workspace[data-phone-screen="note"]' ? {} : null
@@ -202,7 +204,7 @@ function createFakeEditorView(options: {
   };
 }
 
-describe('editor position resume store', () => {
+describe('retired localStorage editor positions cleanup', () => {
   let storage: ReturnType<typeof createMemoryStorage>;
 
   beforeEach(() => {
@@ -211,112 +213,33 @@ describe('editor position resume store', () => {
   });
 
   afterEach(() => {
-    vi.useRealTimers();
     vi.unstubAllGlobals();
   });
 
-  it('saves and reads per-user, per-item positions including reversed selections and scroll offsets', () => {
-    const keyA = editorPositionKey('notes', 'note-a');
-    const keyB = editorPositionKey('notes', 'note-b');
+  it('removes legacy outpost.notes.positions.<userID> without disturbing outpost.notes.last.<userID> or other users', () => {
+    storage.setItem('outpost.notes.positions.user-1', JSON.stringify({ v: 1, entries: [{ key: 'note:a', anchor: 50, head: 50, scrollTop: 900, scrollLeft: 0 }] }));
+    storage.setItem('outpost.notes.positions.user-2', JSON.stringify({ v: 1, entries: [] }));
+    storage.setItem('outpost.notes.last.user-1', JSON.stringify({ note: 'itm_1' }));
 
-    saveEditorPosition('user-1', keyA, { anchor: 420, head: 380, scrollTop: 1245.5, scrollLeft: 18 });
-    saveEditorPosition('user-1', keyB, { anchor: 90, head: 90, scrollTop: 300, scrollLeft: 0 });
-    saveEditorPosition('user-2', keyA, { anchor: 12, head: 12, scrollTop: 50, scrollLeft: 0 });
+    retireLegacyEditorPositions('user-1');
 
-    expect(readEditorPosition('user-1', keyA)).toEqual({
-      anchor: 420,
-      head: 380,
-      scrollTop: 1245.5,
-      scrollLeft: 18,
-    });
-    expect(readEditorPosition('user-1', keyB)).toEqual({
-      anchor: 90,
-      head: 90,
-      scrollTop: 300,
-      scrollLeft: 0,
-    });
-    expect(readEditorPosition('user-2', keyA)).toEqual({
-      anchor: 12,
-      head: 12,
-      scrollTop: 50,
-      scrollLeft: 0,
-    });
-    expect(readEditorPosition('user-2', keyB)).toBeUndefined();
+    expect(storage.getItem('outpost.notes.positions.user-1')).toBeNull();
+    expect(storage.getItem('outpost.notes.positions.user-2')).not.toBeNull();
+    expect(storage.getItem('outpost.notes.last.user-1')).toBe(JSON.stringify({ note: 'itm_1' }));
   });
 
-  it('keeps full-pane Scratchpad, Workbench Scratchpad, and regular Notes under separate keys', () => {
-    const paneKey = editorPositionKey('scratchpad');
-    const workbenchKey = editorPositionKey('workbench');
-    const noteNamedScratchpad = editorPositionKey('notes', 'scratchpad');
-
-    expect(new Set([paneKey, workbenchKey, noteNamedScratchpad]).size).toBe(3);
-
-    saveEditorPosition('user-1', paneKey, { anchor: 600, head: 600, scrollTop: 950, scrollLeft: 0 });
-    saveEditorPosition('user-1', workbenchKey, { anchor: 120, head: 120, scrollTop: 140, scrollLeft: 0 });
-    saveEditorPosition('user-1', noteNamedScratchpad, { anchor: 25, head: 25, scrollTop: 0, scrollLeft: 0 });
-
-    expect(readEditorPosition('user-1', paneKey)).toEqual({ anchor: 600, head: 600, scrollTop: 950, scrollLeft: 0 });
-    expect(readEditorPosition('user-1', workbenchKey)).toEqual({ anchor: 120, head: 120, scrollTop: 140, scrollLeft: 0 });
-    expect(readEditorPosition('user-1', noteNamedScratchpad)).toEqual({ anchor: 25, head: 25, scrollTop: 0, scrollLeft: 0 });
-  });
-
-  it('enforces bounded LRU eviction at MAX_EDITOR_POSITIONS (100), preserving recency even for numeric IDs', () => {
-    expect(MAX_EDITOR_POSITIONS).toBe(100);
-
-    // Save 100 numeric-like note IDs (`1`..`100`).
-    for (let i = 1; i <= 100; i++) {
-      saveEditorPosition('user-1', String(i), { anchor: i * 10, head: i * 10, scrollTop: i * 20, scrollLeft: 0 });
-    }
-    // Revisit `1` so it becomes the most recently used entry.
-    saveEditorPosition('user-1', '1', { anchor: 999, head: 999, scrollTop: 888, scrollLeft: 0 });
-
-    // Save 15 more entries (`101`..`115`): `2`..`16` should be evicted while `1` and `17`..`115` remain.
-    for (let i = 101; i <= 115; i++) {
-      saveEditorPosition('user-1', String(i), { anchor: i * 10, head: i * 10, scrollTop: i * 20, scrollLeft: 0 });
-    }
-
-    expect(readEditorPosition('user-1', '1')).toEqual({ anchor: 999, head: 999, scrollTop: 888, scrollLeft: 0 });
-    for (let i = 2; i <= 16; i++) {
-      expect(readEditorPosition('user-1', String(i))).toBeUndefined();
-    }
-    expect(readEditorPosition('user-1', '17')).toEqual({ anchor: 170, head: 170, scrollTop: 340, scrollLeft: 0 });
-    expect(readEditorPosition('user-1', '115')).toEqual({ anchor: 1150, head: 1150, scrollTop: 2300, scrollLeft: 0 });
-
-    const stored = JSON.parse(storage.getItem('outpost.notes.positions.user-1') ?? '{}') as { entries: unknown[] };
-    expect(stored.entries).toHaveLength(100);
-  });
-
-  it('handles corrupt JSON and blocked localStorage without throwing', () => {
-    storage.setItem('outpost.notes.positions.user-1', '{not valid json');
-    expect(readEditorPosition('user-1', 'note:a')).toBeUndefined();
-
-    storage.setItem(
-      'outpost.notes.positions.user-1',
-      JSON.stringify({
-        v: 1,
-        entries: [
-          { key: 'note:bad', anchor: 'oops', head: 1, scrollTop: 0, scrollLeft: 0 },
-          { key: 'note:good', anchor: 50, head: 60, scrollTop: 200, scrollLeft: 5 },
-        ],
-      }),
-    );
-    expect(readEditorPosition('user-1', 'note:bad')).toBeUndefined();
-    expect(readEditorPosition('user-1', 'note:good')).toEqual({ anchor: 50, head: 60, scrollTop: 200, scrollLeft: 5 });
-
+  it('ignores empty userID and blocked localStorage without throwing', () => {
     vi.stubGlobal('localStorage', {
-      getItem: () => {
+      removeItem: () => {
         throw new Error('blocked');
       },
-      setItem: () => {
-        throw new Error('quota exceeded');
-      },
     });
-    expect(() => saveEditorPosition('user-1', 'note:a', { anchor: 1, head: 1, scrollTop: 10, scrollLeft: 0 })).not.toThrow();
-    expect(readEditorPosition('user-1', 'note:a')).toBeUndefined();
+    expect(() => retireLegacyEditorPositions('')).not.toThrow();
+    expect(() => retireLegacyEditorPositions('user-1')).not.toThrow();
   });
 });
 
-describe('selection clamping, frontmatter skipping, and opening precedence', () => {
+describe('selection clamping, frontmatter skipping, and fresh-open precedence', () => {
   it('clamps out-of-bounds and non-finite offsets safely after external edits', () => {
     expect(clampSelectionOffset(500, 120)).toBe(120);
     expect(clampSelectionOffset(-10, 120)).toBe(0);
@@ -340,7 +263,6 @@ describe('selection clamping, frontmatter skipping, and opening precedence', () 
     expect(defaultEditorAnchor(text, 'styled')).toBe(afterTitle);
     expect(defaultEditorAnchor(text, 'raw')).toBe(0);
 
-    // Restoring a selection that fell inside YAML frontmatter clamps past frontmatter in Styled mode.
     const styledState = createMarkdownEditorState({
       doc,
       mode: 'styled',
@@ -350,7 +272,6 @@ describe('selection clamping, frontmatter skipping, and opening precedence', () 
     expect(styledState.selection.main.anchor).toBe(bodyStart);
     expect(styledState.selection.main.head).toBe(bodyStart);
 
-    // In Raw mode, offsets inside frontmatter are preserved verbatim.
     const rawState = createMarkdownEditorState({
       doc,
       mode: 'raw',
@@ -360,11 +281,9 @@ describe('selection clamping, frontmatter skipping, and opening precedence', () 
     expect(rawState.selection.main.anchor).toBe(8);
     expect(rawState.selection.main.head).toBe(14);
 
-    // Frontmatter-only document has no concealed body line, so minOffset is 0.
     const fmOnly = Text.of(['---', 'title: Only', '---']);
     expect(concealedFrontmatterMinPos(fmOnly, 'styled')).toBe(0);
 
-    // CRLF document clamps cleanly using CodeMirror internal LF offsets.
     const crlfDoc = '---\r\ntitle: CRLF\r\n---\r\nBody line\r\nSecond line';
     const crlfState = createMarkdownEditorState({
       doc: crlfDoc,
@@ -375,22 +294,20 @@ describe('selection clamping, frontmatter skipping, and opening precedence', () 
     expect(crlfState.selection.main.anchor).toBe(crlfState.doc.line(4).from);
   });
 
-  it('clamps initialSelection cleanly in createStandaloneMarkdownState', () => {
+  it('starts createStandaloneMarkdownState cleanly at offset 0 on fresh opens', () => {
     const state = createStandaloneMarkdownState({
-      doc: 'Short scratchpad',
+      doc: 'Long scratchpad content\nLine 2\nLine 3',
       surface: 'scratchpad',
-      initialSelection: { anchor: 500, head: 6 },
     });
-    expect(state.selection.main.anchor).toBe('Short scratchpad'.length);
-    expect(state.selection.main.head).toBe(6);
+    expect(state.selection.main.anchor).toBe(0);
+    expect(state.selection.main.head).toBe(0);
   });
 
-  it('enforces strict precedence: autoFocusTitle > jumpLine > remembered > default Styled caret', () => {
+  it('enforces fresh-open precedence: autoFocusTitle > jumpLine > default top of note (no remembered position)', () => {
     const doc = '---\ntitle: Spec\n---\n# Spec\n\nLine 6\nLine 7\nLine 8';
     const text = Text.of(doc.split('\n'));
     const minOffset = concealedFrontmatterMinPos(text, 'styled');
     const defaultAnchor = defaultEditorAnchor(text, 'styled');
-    const remembered = { anchor: text.line(8).from, head: text.line(8).to, scrollTop: 640, scrollLeft: 12 };
 
     const base = {
       docLength: text.length,
@@ -400,49 +317,17 @@ describe('selection clamping, frontmatter skipping, and opening precedence', () 
       defaultAnchor,
     };
 
-    // 1. autoFocusTitle beats jumpLine, remembered, and default.
-    expect(resolveInitialEditorPosition({
-      ...base,
-      autoFocusTitle: true,
-      jumpLine: 7,
-      remembered,
-    })).toEqual({ kind: 'title' });
-
-    // 2. Explicit jumpLine beats remembered and default.
-    expect(resolveInitialEditorPosition({
-      ...base,
-      jumpLine: 7,
-      remembered,
-    })).toEqual({ kind: 'jump', anchor: text.line(7).from, head: text.line(7).from });
-
-    // Out-of-range jumpLine falls through to remembered.
-    expect(resolveInitialEditorPosition({
-      ...base,
-      jumpLine: 99,
-      remembered,
-    })).toEqual({
-      kind: 'remembered',
-      anchor: text.line(8).from,
-      head: text.line(8).to,
-      scrollTop: 640,
-      scrollLeft: 12,
+    expect(resolveInitialEditorPosition({ ...base, autoFocusTitle: true, jumpLine: 7 })).toEqual({ kind: 'title' });
+    expect(resolveInitialEditorPosition({ ...base, jumpLine: 7 })).toEqual({
+      kind: 'jump',
+      anchor: text.line(7).from,
+      head: text.line(7).from,
     });
-
-    // 3. Remembered beats default, and clamps past concealed frontmatter and doc length (including topPos).
-    expect(resolveInitialEditorPosition({
-      ...base,
-      remembered: { anchor: 4, head: 9999, scrollTop: 420, scrollLeft: 0, topPos: 2, topOffset: 9 },
-    })).toEqual({
-      kind: 'remembered',
-      anchor: minOffset,
-      head: text.length,
-      scrollTop: 420,
-      scrollLeft: 0,
-      topPos: minOffset,
-      topOffset: 9,
+    expect(resolveInitialEditorPosition({ ...base, jumpLine: 99 })).toEqual({
+      kind: 'default',
+      anchor: text.line(5).from,
+      head: text.line(5).from,
     });
-
-    // 4. Default Styled initial caret skips frontmatter and leading `# Title`.
     expect(resolveInitialEditorPosition(base)).toEqual({
       kind: 'default',
       anchor: text.line(5).from,
@@ -451,165 +336,19 @@ describe('selection clamping, frontmatter skipping, and opening precedence', () 
   });
 });
 
-describe('editor position persistence controller', () => {
+describe('in-memory Activity scroll preserver', () => {
   let storage: ReturnType<typeof createMemoryStorage>;
 
   beforeEach(() => {
-    vi.useFakeTimers();
     storage = createMemoryStorage();
     vi.stubGlobal('localStorage', storage);
   });
 
   afterEach(() => {
-    vi.useRealTimers();
     vi.unstubAllGlobals();
   });
 
-  it('saves debounced on scroll/selection and flushes synchronously on dispose, pagehide, and visibilitychange', () => {
-    const fake = createFakeEditorView({ anchor: 10, head: 10, scrollTop: 0 });
-    const key = editorPositionKey('notes', 'note-1');
-    const controller = createEditorPositionController(fake.view, { userID: 'u1', itemKey: key });
-
-    // Scroll + move selection; debounced save should not write immediately.
-    fake.setSelection(240, 260);
-    fake.scrollDOM.scrollTop = 780;
-    fake.scrollDOMTarget.dispatch('scroll');
-    expect(readEditorPosition('u1', key)).toBeUndefined();
-
-    // After debounce interval, position is saved.
-    vi.advanceTimersByTime(SAVE_POSITION_DEBOUNCE_MS);
-    expect(readEditorPosition('u1', key)).toEqual({ anchor: 240, head: 260, scrollTop: 780, scrollLeft: 0 });
-
-    // Visibility hidden flushes synchronously before debounce expires.
-    fake.setSelection(500, 500);
-    fake.scrollDOM.scrollTop = 1200;
-    fake.scrollDOMTarget.dispatch('scroll');
-    fake.fakeDoc.visibilityState = 'hidden';
-    fake.docTarget.dispatch('visibilitychange');
-    expect(readEditorPosition('u1', key)).toEqual({ anchor: 500, head: 500, scrollTop: 1200, scrollLeft: 0 });
-
-    // pagehide flushes synchronously too.
-    fake.setSelection(610, 610);
-    fake.scrollDOM.scrollTop = 1450;
-    fake.winTarget.dispatch('pagehide');
-    expect(readEditorPosition('u1', key)).toEqual({ anchor: 610, head: 610, scrollTop: 1450, scrollLeft: 0 });
-
-    // Dispose flushes latest state synchronously even without waiting for debounce.
-    fake.setSelection(700, 725);
-    fake.scrollDOM.scrollTop = 1700;
-    controller.dispose();
-    expect(readEditorPosition('u1', key)).toEqual({ anchor: 700, head: 725, scrollTop: 1700, scrollLeft: 0 });
-  });
-
-  it('does not overwrite saved scroll if disposed before restore settles (e.g. StrictMode double mount)', () => {
-    const key = editorPositionKey('notes', 'note-strict');
-    saveEditorPosition('u1', key, { anchor: 900, head: 900, scrollTop: 1400, scrollLeft: 0 });
-
-    // Simulate mount where initial scrollHeight hasn't expanded yet (0 -> clamped).
-    const fake = createFakeEditorView({ anchor: 900, head: 900, scrollTop: 0, scrollHeight: 600, clientHeight: 600 });
-    const controller = createEditorPositionController(fake.view, { userID: 'u1', itemKey: key });
-    controller.restore(1400, 0);
-
-    // Immediate cleanup before any animation frame runs must NOT clobber 1400 with 0.
-    controller.dispose();
-    expect(readEditorPosition('u1', key)).toEqual({ anchor: 900, head: 900, scrollTop: 1400, scrollLeft: 0 });
-  });
-
-  it('re-applies scroll across measurement growth frames and cancels immediately on user input or explicit jump', () => {
-    const key = editorPositionKey('notes', 'note-long');
-    // Start with underestimated scrollHeight (like CodeMirror before wrapped lines measure).
-    const fake = createFakeEditorView({ anchor: 800, head: 800, scrollTop: 0, scrollHeight: 1000, clientHeight: 600 });
-    const controller = createEditorPositionController(fake.view, { userID: 'u1', itemKey: key });
-
-    controller.restore(1600, 0);
-    // Clamped initially to maxTop = 400.
-    expect(fake.scrollDOM.scrollTop).toBe(400);
-
-    // CodeMirror finishes measuring wrapped paragraphs -> scrollHeight expands to 3000.
-    fake.scrollDOM.scrollHeight = 3000;
-    fake.flushFrames();
-    expect(fake.scrollDOM.scrollTop).toBe(1600);
-    expect(fake.measureCalls).toBeGreaterThan(1);
-
-    // Now test user wheel cancelling an active restore immediately.
-    const fake2 = createFakeEditorView({ anchor: 800, head: 800, scrollTop: 0, scrollHeight: 3000, clientHeight: 600 });
-    const controller2 = createEditorPositionController(fake2.view, { userID: 'u1', itemKey: key });
-    controller2.restore(1600, 0);
-    fake2.domTarget.dispatch('wheel');
-    fake2.scrollDOM.scrollTop = 250;
-    fake2.scrollDOMTarget.dispatch('scroll');
-    fake2.flushFrames();
-    // Restore was cancelled, so scroll stays at user's 250 rather than snapping back to 1600.
-    expect(fake2.scrollDOM.scrollTop).toBe(250);
-    controller2.dispose();
-    expect(readEditorPosition('u1', key)?.scrollTop).toBe(250);
-    controller.dispose();
-  });
-
-  it('preserves existing saved position when opened with autoFocusTitle even if programmatic scroll events fire', () => {
-    const key = editorPositionKey('notes', 'note-rename');
-    saveEditorPosition('u1', key, { anchor: 500, head: 500, scrollTop: 1100, scrollLeft: 0 });
-
-    const fake = createFakeEditorView({ anchor: 0, head: 0, scrollTop: 0, phonePageScroll: true });
-    const controller = createEditorPositionController(fake.view, {
-      userID: 'u1',
-      itemKey: key,
-      suppressSaveUntilInteraction: true,
-    });
-    // Programmatic scroll (e.g. phone router scrolling window to 0 after Rename) must NOT lift suppression.
-    fake.fakeWin.scrollTo(0, 0);
-    fake.winTarget.dispatch('scroll');
-    vi.advanceTimersByTime(SAVE_POSITION_DEBOUNCE_MS);
-    controller.dispose();
-    expect(readEditorPosition('u1', key)).toEqual({ anchor: 500, head: 500, scrollTop: 1100, scrollLeft: 0 });
-
-    // An explicit jump (e.g. Outline click) lifts suppression and saves the jumped position.
-    const fake2 = createFakeEditorView({ anchor: 0, head: 0, scrollTop: 0 });
-    const controller2 = createEditorPositionController(fake2.view, {
-      userID: 'u1',
-      itemKey: key,
-      suppressSaveUntilInteraction: true,
-    });
-    controller2.onExplicitJump();
-    fake2.setSelection(120, 120);
-    fake2.scrollDOM.scrollTop = 320;
-    controller2.onEditorUpdate({
-      docChanged: false,
-      selectionSet: true,
-      transactions: [],
-    } as unknown as ViewUpdate);
-    controller2.dispose();
-    expect(readEditorPosition('u1', key)).toEqual({ anchor: 120, head: 120, scrollTop: 320, scrollLeft: 0 });
-  });
-
-  it('does not cancel an active restore on non-editing keydown (e.g. modifier keys or shortcuts)', () => {
-    const key = editorPositionKey('notes', 'note-keydown');
-    const fake = createFakeEditorView({ anchor: 800, head: 800, scrollTop: 0, scrollHeight: 1000, clientHeight: 600 });
-    const controller = createEditorPositionController(fake.view, { userID: 'u1', itemKey: key });
-
-    controller.restore(1600, 0);
-    expect(fake.scrollDOM.scrollTop).toBe(400);
-
-    // Modifier/shortcut keydown on editor DOM must not stop the restore loop.
-    fake.domTarget.dispatch('keydown');
-    fake.scrollDOM.scrollHeight = 3000;
-    fake.flushFrames();
-    expect(fake.scrollDOM.scrollTop).toBe(1600);
-    controller.dispose();
-  });
-
-  it('saves and restores document-anchored topPos + topOffset across height changes', () => {
-    const key = editorPositionKey('notes', 'note-anchored');
-    saveEditorPosition('u1', key, { anchor: 900, head: 900, scrollTop: 1500, scrollLeft: 12, topPos: 820, topOffset: 14 });
-    expect(readEditorPosition('u1', key)).toEqual({
-      anchor: 900,
-      head: 900,
-      scrollTop: 1500,
-      scrollLeft: 12,
-      topPos: 820,
-      topOffset: 14,
-    });
-
+  it('keeps scroll and document-anchored topPos strictly in memory, survives display: none reset, and calls view.requestMeasure() on reveal', () => {
     const dispatched: unknown[] = [];
     const fake = createFakeEditorView({ anchor: 900, head: 900, scrollTop: 0, scrollHeight: 3000, clientHeight: 600 });
     const viewWithAnchor = fake.view as unknown as {
@@ -622,49 +361,136 @@ describe('editor position persistence controller', () => {
     viewWithAnchor.state.doc = { length: 2000 };
     viewWithAnchor.documentPadding = { top: 4 };
     viewWithAnchor.lineBlockAt = (pos: number) => ({ from: pos, top: pos * 2 });
-    viewWithAnchor.lineBlockAtHeight = (height: number) => ({ from: Math.floor(height / 2), top: Math.floor(height / 2) * 2 });
+    viewWithAnchor.lineBlockAtHeight = (height: number) => ({
+      from: Math.floor(height / 2),
+      top: Math.floor(height / 2) * 2,
+    });
     viewWithAnchor.dispatch = (spec: unknown) => {
       dispatched.push(spec);
-      fake.scrollDOM.scrollTop = 1654;
+      fake.scrollDOM.scrollTop = 1600;
     };
 
-    const controller = createEditorPositionController(fake.view, { userID: 'u1', itemKey: key });
-    controller.restore(1500, 0, { topPos: 820, topOffset: 14 });
+    const preserver = createEditorActivityScrollPreserver(fake.view);
+    preserver.attach();
+
+    // User scrolls to 1600.
+    fake.scrollDOM.scrollTop = 1600;
+    fake.scrollDOMTarget.dispatch('scroll');
+    expect(preserver.getSnapshot()).toEqual({
+      scrollTop: 1600,
+      scrollLeft: 0,
+      anchor: { topPos: 798, topOffset: 0 },
+    });
+    // Zero localStorage writes.
+    expect(storage.length).toBe(0);
+
+    // Simulate Chromium applying `display: none` BEFORE captureAndDetach runs:
+    // clientHeight/clientWidth drop to 0 and scrollTop resets to 0.
+    fake.scrollDOM.clientHeight = 0;
+    fake.scrollDOM.clientWidth = 0;
+    fake.scrollDOM.scrollTop = 0;
+    preserver.captureAndDetach();
+
+    // Saved snapshot must NOT be clobbered by the display: none reset!
+    expect(preserver.getSnapshot()?.scrollTop).toBe(1600);
+
+    // Simulate Activity reveal: layout box returns, scrollTop starts at 0.
+    fake.scrollDOM.clientHeight = 600;
+    fake.scrollDOM.clientWidth = 800;
+    fake.scrollDOM.scrollTop = 0;
+    const measuresBefore = fake.measureCalls;
+
+    preserver.restoreOnReveal();
+    expect(fake.measureCalls).toBeGreaterThan(measuresBefore);
     fake.flushFrames();
     expect(dispatched.length).toBeGreaterThanOrEqual(1);
-    expect(fake.scrollDOM.scrollTop).toBe(1654);
+    expect(fake.scrollDOM.scrollTop).toBe(1600);
+    expect(storage.length).toBe(0);
 
-    // Dispose records updated topPos/topOffset alongside scrollTop.
-    controller.dispose();
-    const saved = readEditorPosition('u1', key);
-    expect(saved?.scrollTop).toBe(1654);
-    expect(saved?.topPos).toBe(825);
-    expect(saved?.topOffset).toBe(0);
+    preserver.dispose();
   });
 
-  it('flushes the previous document before switching targets and tracks window scroll on phone note screens', () => {
-    const keyA = editorPositionKey('notes', 'note-phone-a');
-    const keyB = editorPositionKey('notes', 'note-phone-b');
+  it('calls view.requestMeasure() on reveal even when scrolled at top, and cancels active restore on user wheel or user edit', () => {
+    const fake = createFakeEditorView({ anchor: 0, head: 0, scrollTop: 0, scrollHeight: 1000, clientHeight: 600 });
+    const preserver = createEditorActivityScrollPreserver(fake.view);
+    preserver.attach();
+    preserver.captureAndDetach();
+    preserver.restoreOnReveal();
+    expect(fake.measureCalls).toBeGreaterThanOrEqual(1);
+
+    // Scroll deep, hide, reveal with underestimated initial height, then expand height.
+    fake.scrollDOM.scrollHeight = 3000;
+    fake.scrollDOM.scrollTop = 1600;
+    fake.scrollDOMTarget.dispatch('scroll');
+    preserver.captureAndDetach();
+
+    fake.scrollDOM.scrollHeight = 1000;
+    fake.scrollDOM.scrollTop = 0;
+    preserver.restoreOnReveal();
+    expect(fake.scrollDOM.scrollTop).toBe(400);
+
+    fake.scrollDOM.scrollHeight = 3000;
+    fake.flushFrames();
+    expect(fake.scrollDOM.scrollTop).toBe(1600);
+
+    // User wheel cancels an active restore immediately.
+    preserver.captureAndDetach();
+    fake.scrollDOM.scrollTop = 0;
+    preserver.restoreOnReveal();
+    fake.domTarget.dispatch('wheel');
+    fake.scrollDOM.scrollTop = 250;
+    fake.scrollDOMTarget.dispatch('scroll');
+    fake.flushFrames();
+    expect(fake.scrollDOM.scrollTop).toBe(250);
+
+    // User-triggered editor update cancels active restore too.
+    preserver.captureAndDetach();
+    fake.scrollDOM.scrollTop = 0;
+    preserver.restoreOnReveal();
+    preserver.onEditorUpdate({
+      docChanged: true,
+      selectionSet: true,
+      transactions: [{ isUserEvent: (kind: string) => kind === 'input' }],
+    } as unknown as ViewUpdate);
+    fake.scrollDOM.scrollTop = 100;
+    fake.flushFrames();
+    expect(fake.scrollDOM.scrollTop).toBe(100);
+
+    // Reset clears saved snapshot (for switching documents inside one view).
+    preserver.reset();
+    expect(preserver.getSnapshot()).toBeNull();
+    preserver.dispose();
+  });
+
+  it('preserves window scroll on phone page-scroll editors across Activity hide and reveal', () => {
     const fake = createFakeEditorView({
       anchor: 333,
       head: 333,
-      scrollTop: 840,
+      scrollTop: 920,
       scrollHeight: 3000,
       clientHeight: 700,
       phonePageScroll: true,
     });
 
-    const controller = createEditorPositionController(fake.view, { userID: 'u1', itemKey: keyA });
+    const preserver = createEditorActivityScrollPreserver(fake.view);
+    preserver.attach();
     fake.fakeWin.scrollTo(0, 920);
     fake.winTarget.dispatch('scroll');
-    controller.switchTarget('u1', keyB);
-    expect(readEditorPosition('u1', keyA)).toEqual({ anchor: 333, head: 333, scrollTop: 920, scrollLeft: 0 });
 
-    controller.restore(450, 0);
+    // Simulate display: none hide on phone.
+    fake.dom.clientHeight = 0;
+    fake.dom.clientWidth = 0;
+    fake.fakeWin.scrollTo(0, 0);
+    preserver.captureAndDetach();
+    expect(preserver.getSnapshot()?.scrollTop).toBe(920);
+
+    // Reveal restores window scroll.
+    fake.dom.clientHeight = 700;
+    fake.dom.clientWidth = 390;
+    preserver.restoreOnReveal();
     fake.flushFrames();
-    expect(fake.fakeWin.scrollY).toBe(450);
-    controller.dispose();
-    expect(readEditorPosition('u1', keyB)).toEqual({ anchor: 333, head: 333, scrollTop: 450, scrollLeft: 0 });
+    expect(fake.fakeWin.scrollY).toBe(920);
+    preserver.dispose();
   });
 });
 
@@ -693,5 +519,77 @@ describe('validateWarmNote', () => {
 
     vi.spyOn(notesApi, 'getNoteRequest').mockRejectedValueOnce(new TypeError('Failed to fetch'));
     await expect(validateWarmNote('itm_offline', signal)).rejects.toThrow('Failed to fetch');
+  });
+});
+
+describe('noteToResume cache fast path', () => {
+  let storage: ReturnType<typeof createMemoryStorage>;
+
+  beforeEach(() => {
+    storage = createMemoryStorage();
+    vi.stubGlobal('localStorage', storage);
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+
+  it('resolves the newest note from fresh prewarmed QueryClient data with healthy SSE and falls back when stale, SSE-down, or empty', async () => {
+    const qc = createWebQueryClient();
+    const userID = 'usr_notes_warm';
+    const sseToken = Symbol('notes-resume-sse');
+    const getSpy = vi.spyOn(apiClient, 'GET');
+    const getNoteSpy = vi.spyOn(notesApi, 'getNoteRequest');
+    const allListKey = ['notes', userID, 'list', { view: 'all', parentID: null, sort: 'modified', direct: false, preview: true, pinned: false, serverRecent: false }] as const;
+
+    try {
+      setWorkspaceSSETokenHealthy(sseToken, true);
+      qc.setQueryData(allListKey, {
+        pages: [
+          {
+            items: [
+              { id: 'itm_older', modified_at: '2026-12-20T10:00:00Z' },
+              { id: 'itm_newest', modified_at: '2026-12-24T15:00:00Z' },
+            ],
+          },
+        ],
+        pageParams: [undefined],
+      });
+
+      const picked = await noteToResume(userID, new AbortController().signal, qc);
+      expect(picked).toEqual({ note: 'itm_newest' });
+      expect(getSpy).not.toHaveBeenCalled();
+
+      // Remembered last note prewarmed in QueryClient resolves with 0 HTTP requests while fresh & SSE healthy.
+      storage.setItem(`outpost.notes.last.${userID}`, JSON.stringify({ note: 'itm_saved', in: 'all' }));
+      qc.setQueryData(['notes', userID, 'note', 'itm_saved'], { id: 'itm_saved', in_note_folder: true });
+      const remembered = await noteToResume(userID, new AbortController().signal, qc);
+      expect(remembered).toEqual({ note: 'itm_saved', in: 'all' });
+      expect(getNoteSpy).not.toHaveBeenCalled();
+      expect(getSpy).not.toHaveBeenCalled();
+
+      // When SSE is unhealthy (e.g. cold reload before SSE connects), cached data is stale -> falls back to server!
+      setWorkspaceSSETokenHealthy(sseToken, false);
+      getNoteSpy.mockResolvedValueOnce({ id: 'itm_saved', in_note_folder: true } as notesApi.NoteDocument);
+      const validated = await noteToResume(userID, new AbortController().signal, qc);
+      expect(validated).toEqual({ note: 'itm_saved', in: 'all' });
+      expect(getNoteSpy).toHaveBeenCalledTimes(1);
+
+      // Empty cached list also falls back to server even when SSE is healthy.
+      setWorkspaceSSETokenHealthy(sseToken, true);
+      storage.removeItem(`outpost.notes.last.${userID}`);
+      qc.setQueryData(allListKey, { pages: [{ items: [] }], pageParams: [undefined] });
+      getSpy.mockResolvedValueOnce({
+        data: { items: [{ id: 'itm_server', modified_at: '2026-12-24T16:00:00Z' }] },
+        response: new Response(null, { status: 200 }),
+      } as never);
+      const fromServer = await noteToResume(userID, new AbortController().signal, qc);
+      expect(fromServer).toEqual({ note: 'itm_server' });
+      expect(getSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      setWorkspaceSSETokenHealthy(sseToken, false);
+      qc.clear();
+    }
   });
 });

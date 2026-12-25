@@ -117,6 +117,7 @@ import { TagPicker } from '@/tags/TagPicker';
 import { TagPillList } from '@/tags/TagPillList';
 import { useTheme } from '@/theme';
 
+import { setPillarSurfaceVisible } from '../sync/invalidation';
 import type { ShellRouteId } from './apps';
 import {
   DRAWER_CLOSE_SPRING_CONFIG,
@@ -984,8 +985,20 @@ function WorkbenchDrawerInner({
     [queryClient],
   );
 
+  // Keep Tasks delta invalidations active whenever the Workbench Tasks panel is
+  // visibly on screen (even while another App tab is focused or Low Power Mode is on).
+  useEffect(() => {
+    setPillarSurfaceVisible('workbench', 'tasks', showTasksPanel);
+    return () => {
+      setPillarSurfaceVisible('workbench', 'tasks', false);
+    };
+  }, [showTasksPanel]);
+
   // Live Tasks queries (disabled inside Tasks App to avoid duplicate fetches)
-  const stagesQuery = useTaskStagesQuery(apiClient, timezone, showTasksPanel);
+  const stagesQuery = useTaskStagesQuery(apiClient, timezone, {
+    enabled: showTasksPanel,
+    cacheStore,
+  });
   const allStages = useMemo(() => stagesQuery.data ?? [], [stagesQuery.data]);
   const activeStages = useMemo(() => activeWorkbenchStages(allStages), [allStages]);
   const doneStageIds = useMemo(
@@ -1015,7 +1028,10 @@ function WorkbenchDrawerInner({
     stageMetaById,
     enabled: showTasksPanel,
   });
-  const taskTagsQuery = useTaskTagsQuery(apiClient, showTasksPanel);
+  const taskTagsQuery = useTaskTagsQuery(apiClient, {
+    enabled: showTasksPanel,
+    cacheStore,
+  });
   const taskTags = useMemo(() => taskTagsQuery.data ?? [], [taskTagsQuery.data]);
 
   const selectedStageIds = useMemo(

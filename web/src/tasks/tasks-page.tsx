@@ -1,11 +1,14 @@
-import { Outlet, useParams } from '@tanstack/react-router';
+import { useQueryClient } from '@tanstack/react-query';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { MenuItem, MenuSeparator } from '../components/ui/menu';
 import { SidebarSettingsLink } from '../components/ui/sidebar-settings-link';
 import { useOverlayHistory } from '../lib/overlay-history';
 import { useIsPhone } from '../lib/phone';
+import { useAppActivityContext } from '../shell/app-activity-context';
+import { publishTaskNotifications } from '../shell/notifications';
 import { pillars } from '../shell/pillars';
 import { PillarLayout } from '../shell/pillar-frame';
+import { buildEventDeletedTaskNotices } from './follow';
 import { useTaskColumns } from './api/columns';
 import { useTaskCounts } from './api/counts';
 import {
@@ -60,13 +63,16 @@ const tasksPillar = () => pillars.find((p) => p.path === '/tasks')!;
 export function TasksPage({
   userID,
   search,
+  taskRef,
   extensions,
 }: {
   userID: string;
   search: TasksSearch;
+  taskRef?: string;
   extensions?: TasksPageExtensionSlots;
 }) {
-  const { taskRef: routeTaskRef } = useParams({ strict: false });
+  const activity = useAppActivityContext();
+  const routeTaskRef = taskRef ?? activity?.params.taskRef;
   const isPhone = useIsPhone();
   const [phoneNavOpen, setPhoneNavOpen] = useState(false);
   const phoneScrollYRef = useRef<number | null>(null);
@@ -112,12 +118,42 @@ export function TasksPage({
     [effectiveView, search.tags],
   );
 
+  const queryClient = useQueryClient();
   const { data: columns = [], isLoading: columnsLoading } = useTaskColumns(userID);
   const taskTagsQuery = useTaskTags(userID);
-  const { data: tasks = [], isLoading: tasksLoading } = useTasksList(userID, effectiveView, {
+  const tasksQuery = useTasksList(userID, effectiveView, {
     enabled: !isArchiveOrTrash,
     tags: activeTags,
   });
+  const { data: tasks = [], isLoading: tasksLoading } = tasksQuery;
+
+  // Publish externally deleted followed-event/birthday notices from already-loaded
+  // active Tasks data (instead of running a full-Tasks boot fetch on /mail).
+  useEffect(() => {
+    const isCompleteActiveList =
+      (effectiveView === 'board' || effectiveView === 'list') && activeTags.length === 0;
+    if (isCompleteActiveList) {
+      if (!tasksQuery.isSuccess) return;
+      publishTaskNotifications(userID, 'event-deleted', buildEventDeletedTaskNotices(tasks));
+      return;
+    }
+    const cachedLists = queryClient.getQueriesData<Task[]>({
+      queryKey: ['tasks', userID, 'list'],
+    });
+    const byID = new Map<string, Task>();
+    for (const [qk, list] of cachedLists) {
+      if (!Array.isArray(list)) continue;
+      if ((qk[3] === 'board' || qk[3] === 'list') && qk.length === 5) {
+        for (const t of list) byID.set(t.id, t);
+      }
+    }
+    if (!isArchiveOrTrash && tasksQuery.isSuccess) {
+      for (const t of tasks) byID.set(t.id, t);
+    }
+    if (byID.size > 0) {
+      publishTaskNotifications(userID, 'event-deleted', buildEventDeletedTaskNotices([...byID.values()]));
+    }
+  }, [activeTags.length, effectiveView, isArchiveOrTrash, queryClient, tasks, tasksQuery.isSuccess, userID]);
   const archiveQuery = usePagedTasksList(userID, 'archive', {
     enabled: effectiveView === 'archive',
   });
@@ -459,7 +495,6 @@ export function TasksPage({
     target?.focus({ preventScroll: true });
   }, [effectiveAddingColumnID, inboxColumn?.id]);
   const pendingToggle =
-    mutations.pending.toggleDone ||
     mutations.pending.dismissDeletedBlocker ||
     mutations.pending.keepAfterEventDeleted;
 
@@ -578,7 +613,6 @@ export function TasksPage({
         slots={mergedDialogSlots}
         actionExtensions={actionExtensions}
       />
-      <Outlet />
       <TasksPageDialogs
         userID={userID}
         today={today}

@@ -801,3 +801,73 @@ func TestDailyTasksAutoArchiveAndTrashPurgeJobs(t *testing.T) {
 		t.Fatalf("ws2w task changes = %+v, want 4 (1 auto-archive + 3 purge)", changes2w.Items)
 	}
 }
+
+func TestScheduledMaintenanceOptimizesSQLite(t *testing.T) {
+	t.Parallel()
+
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+
+	t0 := time.Date(2026, 11, 26, 12, 0, 0, 0, time.UTC)
+	fc := clock.NewFake(t0)
+	dataDir := filepath.Join(t.TempDir(), "data")
+	store := openJobsStore(t, dataDir, fc)
+	t.Cleanup(func() { _ = store.Close() })
+
+	// Seed rows so PRAGMA optimize writes sqlite_stat1 entries.
+	for i := range 50 {
+		if err := store.SetOperationalSetting(ctx, "maint.opt."+id.MustNew(id.PrefixJob), string(rune('a'+(i%26)))); err != nil {
+			t.Fatalf("SetOperationalSetting(%d): %v", i, err)
+		}
+	}
+
+	cfg, err := config.Resolve(config.Input{})
+	if err != nil {
+		t.Fatalf("config.Resolve: %v", err)
+	}
+	syncSvc := wsync.NewService(store, fc)
+
+	mgr, err := jobs.NewManager(jobs.Options{
+		Store: store,
+		Clock: fc,
+	})
+	if err != nil {
+		t.Fatalf("NewManager: %v", err)
+	}
+	updates := make(chan jobs.Job, 256)
+	mgr.SetOnAdminJobUpdated(func(j jobs.Job) {
+		select {
+		case updates <- j:
+		default:
+		}
+	})
+	if err := jobs.RegisterMaintenanceJobs(mgr, store, syncSvc, fc, func() *config.Config { return cfg }, nil); err != nil {
+		t.Fatalf("RegisterMaintenanceJobs: %v", err)
+	}
+	if err := mgr.Start(ctx); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	t.Cleanup(func() { _ = mgr.Shutdown(context.Background()) })
+
+	fc.Advance(jobs.DailyPruningInterval)
+
+	for {
+		select {
+		case j := <-updates:
+			if j.Kind == jobs.KindOptimizeDatabase && j.Status == jobs.StatusSucceeded {
+				var statCount int
+				if err := store.Reader().QueryRowContext(ctx,
+					"SELECT COUNT(*) FROM sqlite_stat1 WHERE tbl = 'instance_settings'",
+				).Scan(&statCount); err != nil {
+					t.Fatalf("query sqlite_stat1 after maintenance: %v", err)
+				}
+				if statCount == 0 {
+					t.Fatal("expected sqlite_stat1 entry for instance_settings after scheduled maintenance optimize")
+				}
+				return
+			}
+		case <-ctx.Done():
+			t.Fatalf("timed out waiting for %s to succeed: %v", jobs.KindOptimizeDatabase, ctx.Err())
+		}
+	}
+}

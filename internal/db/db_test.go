@@ -347,3 +347,154 @@ func TestSavepointCommitRollbackAndAfterCommit(t *testing.T) {
 		t.Fatalf("AfterCommit callbacks = %v, want %v", fired, wantFired)
 	}
 }
+
+func TestStoreReaderPoolMaxIdleMatchesMaxOpen(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+	store := dbtest.Open(t, db.OpenOptions{
+		DataDir: t.TempDir(),
+		Clock:   clock.NewFake(time.Date(2026, 11, 26, 12, 0, 0, 0, time.UTC)),
+	})
+
+	maxOpen := store.Reader().Stats().MaxOpenConnections
+	if maxOpen < 4 {
+		t.Fatalf("reader MaxOpenConnections = %d, want >= 4", maxOpen)
+	}
+
+	// Hold maxOpen concurrent reader connections simultaneously, then release
+	// them all at once. With SetMaxIdleConns == MaxOpenConns, every opened
+	// connection stays warm in the idle pool instead of being closed down to 2.
+	conns := make([]*sql.Conn, 0, maxOpen)
+	for i := range maxOpen {
+		conn, err := store.Reader().Conn(ctx)
+		if err != nil {
+			t.Fatalf("acquire reader conn %d: %v", i, err)
+		}
+		var one int
+		if err := conn.QueryRowContext(ctx, "SELECT 1").Scan(&one); err != nil {
+			_ = conn.Close()
+			t.Fatalf("query reader conn %d: %v", i, err)
+		}
+		conns = append(conns, conn)
+	}
+	for _, conn := range conns {
+		if err := conn.Close(); err != nil {
+			t.Fatalf("release reader conn: %v", err)
+		}
+	}
+
+	stats := store.Reader().Stats()
+	if stats.Idle != maxOpen {
+		t.Fatalf("reader Idle = %d, want %d (MaxOpenConnections=%d, MaxIdleClosed=%d)",
+			stats.Idle, maxOpen, stats.MaxOpenConnections, stats.MaxIdleClosed)
+	}
+	if stats.MaxIdleClosed != 0 {
+		t.Fatalf("reader MaxIdleClosed = %d, want 0", stats.MaxIdleClosed)
+	}
+}
+
+func TestStoreOptimizeAndCloseRunPragmaOptimize(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+	dataDir := t.TempDir()
+	fc := clock.NewFake(time.Date(2026, 11, 26, 12, 0, 0, 0, time.UTC))
+	dbtest.SeedMigratedDB(t, dataDir)
+
+	// Open an unclosed Store directly so we can verify both Optimize() and Close().
+	store, err := db.Open(ctx, db.OpenOptions{DataDir: dataDir, Clock: fc})
+	if err != nil {
+		t.Fatalf("db.Open: %v", err)
+	}
+
+	// Populate enough rows in an indexed table so ANALYZE / PRAGMA optimize writes sqlite_stat1.
+	for i := range 50 {
+		if err := store.SetOperationalSetting(ctx, fmt.Sprintf("opt.key.%03d", i), "v"); err != nil {
+			_ = store.Close()
+			t.Fatalf("SetOperationalSetting(%d): %v", i, err)
+		}
+	}
+
+	// Scheduled maintenance calls Store.Optimize(ctx) even when queries ran on
+	// the read-only reader pool rather than the writer connection.
+	if _, err := store.LoadOperationalSettings(ctx); err != nil {
+		_ = store.Close()
+		t.Fatalf("LoadOperationalSettings: %v", err)
+	}
+	if err := store.Optimize(ctx); err != nil {
+		_ = store.Close()
+		t.Fatalf("store.Optimize: %v", err)
+	}
+
+	var statCount int
+	if err := store.Reader().QueryRowContext(ctx,
+		"SELECT COUNT(*) FROM sqlite_stat1 WHERE tbl = 'instance_settings'",
+	).Scan(&statCount); err != nil {
+		_ = store.Close()
+		t.Fatalf("query sqlite_stat1 after Optimize: %v", err)
+	}
+	if statCount == 0 {
+		_ = store.Close()
+		t.Fatal("expected sqlite_stat1 entry for instance_settings after Optimize()")
+	}
+	if err := store.Close(); err != nil {
+		t.Fatalf("store.Close(1): %v", err)
+	}
+
+	// Open a fresh Store where sqlite_stat1 has no entry for jobs, seed rows
+	// and execute an indexed non-unique lookup on the writer connection so
+	// SQLite's plain PRAGMA optimize on Close() analyzes the jobs table.
+	closeDir := t.TempDir()
+	dbtest.SeedMigratedDB(t, closeDir)
+	closeStore, err := db.Open(ctx, db.OpenOptions{DataDir: closeDir, Clock: fc})
+	if err != nil {
+		t.Fatalf("db.Open(closeStore): %v", err)
+	}
+	nowStr := db.FormatTime(fc.Now())
+	for i := range 50 {
+		if _, err := closeStore.Writer().ExecContext(ctx, `
+			INSERT INTO jobs (id, pool, kind, payload_json, status, attempts, max_attempts, run_at, created_at, updated_at)
+			VALUES (?, 'maintenance', 'test.opt', '{}', 'queued', 0, 3, ?, ?, ?)`,
+			fmt.Sprintf("job_opt_%03d", i), nowStr, nowStr, nowStr,
+		); err != nil {
+			_ = closeStore.Close()
+			t.Fatalf("insert job %d: %v", i, err)
+		}
+	}
+	var queued int
+	if err := closeStore.Writer().QueryRowContext(ctx,
+		"SELECT COUNT(*) FROM jobs WHERE pool = 'maintenance' AND status = 'queued'",
+	).Scan(&queued); err != nil {
+		_ = closeStore.Close()
+		t.Fatalf("writer query jobs: %v", err)
+	}
+	if queued != 50 {
+		_ = closeStore.Close()
+		t.Fatalf("queued = %d, want 50", queued)
+	}
+	if err := closeStore.Close(); err != nil {
+		t.Fatalf("closeStore.Close: %v", err)
+	}
+	// Closing a second time must remain safe and idempotent.
+	if err := closeStore.Close(); err != nil {
+		t.Fatalf("second closeStore.Close: %v", err)
+	}
+
+	// Reopen and verify clean Close() populated sqlite_stat1 via PRAGMA optimize.
+	reopened, err := db.Open(ctx, db.OpenOptions{DataDir: closeDir, Clock: fc})
+	if err != nil {
+		t.Fatalf("reopen db: %v", err)
+	}
+	defer reopened.Close()
+
+	var afterClose int
+	if err := reopened.Reader().QueryRowContext(ctx,
+		"SELECT COUNT(*) FROM sqlite_stat1 WHERE tbl = 'jobs'",
+	).Scan(&afterClose); err != nil {
+		t.Fatalf("query sqlite_stat1 after Close: %v", err)
+	}
+	if afterClose == 0 {
+		t.Fatal("expected sqlite_stat1 entry for jobs after clean Close()")
+	}
+}

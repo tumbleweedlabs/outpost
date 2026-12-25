@@ -2,8 +2,10 @@ import { useEffect, useRef, useSyncExternalStore } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { newIdempotencyKey } from '../api/idempotency';
 import { useWorkspaceEventDispatcher } from '../realtime/use-workspace-events';
+import { isWorkspaceSSEHealthy } from '../routing/query-client';
+import { useAppActivitySlotLifecycle } from '../shell/app-activity-context';
 import {
-  createNoteRequest, getNoteRequest, renameNoteRequest, saveNoteRequest,
+  createNoteRequest, getNoteRequest, renameNoteRequest, saveNoteRequest, type NoteDocument,
 } from './api';
 import { noteDraftAccess, readNoteDraft, writeNoteDraft } from './note-recovery';
 import {
@@ -60,26 +62,80 @@ function createBrowserRecoveryStorage(userID: string, itemID: string): NoteSessi
   };
 }
 
-export const sharedNoteSessionRegistry = createNoteSessionRegistry((userID, itemID, hooks) =>
-  createNoteSession({
+export const sharedNoteSessionRegistry = createNoteSessionRegistry((userID, itemID, hooks, seed) => {
+  const initialDoc = seed?.initialDoc ?? null;
+  const seedQC = seed?.queryClient;
+  let allowFreshCacheOnce = Boolean(initialDoc && seed?.skipInitialFetchIfFresh);
+  const noteKey = ['notes', userID, 'note', itemID] as const;
+
+  const transport: NoteSessionTransport = seedQC
+    ? {
+        async getNote(id, signal) {
+          if (allowFreshCacheOnce && id === itemID) {
+            allowFreshCacheOnce = false;
+            const q = seedQC.getQueryCache().find<NoteDocument>({ queryKey: noteKey, exact: true });
+            const cached = q?.state.status === 'success' ? q.state.data : undefined;
+            if (cached && q && !q.state.isInvalidated && isWorkspaceSSEHealthy()) {
+              return cached;
+            }
+          }
+          allowFreshCacheOnce = false;
+          const fresh = await getNoteRequest(id, signal);
+          seedQC.setQueryData(noteKey, fresh);
+          return fresh;
+        },
+        async saveNote(id, content, etag) {
+          const saved = await saveNoteRequest(id, content, etag);
+          seedQC.setQueryData<NoteDocument>(noteKey, { ...saved, content });
+          return saved;
+        },
+        async renameNote(id, name, etag) {
+          const renamed = await renameNoteRequest(id, name, etag);
+          const prev = seedQC.getQueryData<NoteDocument>(noteKey);
+          if (renamed.content !== undefined || prev) {
+            seedQC.setQueryData<NoteDocument>(noteKey, {
+              ...renamed,
+              content: renamed.content ?? prev?.content ?? '',
+            });
+          }
+          return renamed;
+        },
+        createNote: createNoteRequest,
+      }
+    : browserTransport;
+
+  const session = createNoteSession({
     itemID,
-    transport: browserTransport,
+    initialDoc,
+    transport,
     recovery: createBrowserRecoveryStorage(userID, itemID),
     timers: browserTimers,
     connectivity: browserConnectivity,
     subscribeRefresh: hooks.subscribeRefresh,
     onListsChanged: hooks.onListsChanged,
     newIdempotencyKey,
-  }),
-);
+  });
+
+  if (seedQC) {
+    hooks.onBeforeStart?.(() => {
+      const snap = session.getSnapshot();
+      allowFreshCacheOnce = !snap.problem && !snap.offline;
+    });
+  }
+
+  return session;
+});
 
 export interface UseNoteSessionOptions {
   readOnly?: boolean;
+  /** Returns true when cleanup is caused by `<Activity mode="hidden">` rather than true unmount. */
+  isPreservedOnHide?: () => boolean;
 }
 
 export function useNoteSession(userID: string, itemID: string, options: UseNoteSessionOptions = {}) {
   const queryClient = useQueryClient();
   const dispatcher = useWorkspaceEventDispatcher();
+  const registerSlotResource = useAppActivitySlotLifecycle();
   const matchingDispatcher = dispatcher && dispatcher.userID === userID ? dispatcher : null;
   const readOnly = Boolean(options.readOnly);
 
@@ -92,14 +148,35 @@ export function useNoteSession(userID: string, itemID: string, options: UseNoteS
   const readOnlyRef = useRef(readOnly);
   readOnlyRef.current = readOnly;
 
-  const entry = sharedNoteSessionRegistry.getOrCreate(userID, itemID);
+  const isPreservedOnHideRef = useRef(options.isPreservedOnHide);
+  isPreservedOnHideRef.current = options.isPreservedOnHide;
+
+  const registerSlotResourceRef = useRef(registerSlotResource);
+  registerSlotResourceRef.current = registerSlotResource;
+
+  const cachedQuery = queryClient.getQueryCache().find<NoteDocument>({
+    queryKey: ['notes', userID, 'note', itemID],
+    exact: true,
+  });
+  const cachedDoc = cachedQuery?.state.status === 'success' ? cachedQuery.state.data : undefined;
+  const skipInitialFetchIfFresh = Boolean(
+    cachedDoc && cachedQuery && !cachedQuery.state.isInvalidated && isWorkspaceSSEHealthy(),
+  );
+  const entry = sharedNoteSessionRegistry.getOrCreate(userID, itemID, {
+    initialDoc: cachedDoc ?? null,
+    queryClient,
+    skipInitialFetchIfFresh,
+  });
   const { session } = entry;
 
   const view = useSyncExternalStore(session.subscribe, session.getSnapshot, session.getSnapshot);
 
   const leaseRef = useRef<NoteSessionLease | null>(null);
+  const hiddenHoldCleanupRef = useRef<(() => void) | null>(null);
 
   useEffect(() => {
+    hiddenHoldCleanupRef.current?.();
+    hiddenHoldCleanupRef.current = null;
     const lease = sharedNoteSessionRegistry.retain(entry, {
       dispatcher: dispatcherRef.current,
       readOnly: readOnlyRef.current,
@@ -111,9 +188,27 @@ export function useNoteSession(userID: string, itemID: string, options: UseNoteS
     leaseRef.current = lease;
     return () => {
       if (leaseRef.current === lease) leaseRef.current = null;
-      lease.release({ flush: !readOnlyRef.current });
+      const preserveAcrossHide = Boolean(isPreservedOnHideRef.current?.());
+      const holdToken = preserveAcrossHide ? Symbol('note-activity-hide') : undefined;
+      lease.release({ flush: !readOnlyRef.current, hiddenHoldToken: holdToken });
+      if (holdToken) {
+        let released = false;
+        let unregisterSlot: (() => void) | null = null;
+        const releaseHold = () => {
+          if (released) return;
+          released = true;
+          unregisterSlot?.();
+          unregisterSlot = null;
+          sharedNoteSessionRegistry.releasePreservedHidden(userID, itemID, holdToken);
+        };
+        unregisterSlot = registerSlotResourceRef.current?.({
+          isAttached: () => Boolean(isPreservedOnHideRef.current?.()),
+          destroy: releaseHold,
+        }) ?? null;
+        hiddenHoldCleanupRef.current = releaseHold;
+      }
     };
-  }, [entry, userID]);
+  }, [entry, itemID, userID]);
 
   useEffect(() => {
     leaseRef.current?.update({ dispatcher: matchingDispatcher, readOnly });

@@ -13,6 +13,7 @@
 import { useSyncExternalStore } from 'react';
 import { apiClient } from '../api/client';
 import { checkResponse } from '../api/result';
+import { getLocalTabID } from '../cache/active-store';
 import { showToast } from '../components/ui/toast';
 import { formatSeriesTrashToast, formatSingleTrashToast } from '../components/ui/trash-toast';
 import { heldDeleteCoordinator, type HeldDeleteCoordinator } from '../shell/held-deletes';
@@ -107,7 +108,11 @@ const defaultTransport: CalendarDeleteTransport = {
       method: 'DELETE',
       keepalive: true,
       credentials: 'same-origin',
-      headers: { 'If-Match': item.etag },
+      headers: {
+        'If-Match': item.etag,
+        'X-Outpost-Tab-ID': getLocalTabID(),
+        'X-Outpost-Activity': 'background',
+      },
     }).catch(() => {});
   },
 };

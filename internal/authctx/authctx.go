@@ -64,7 +64,9 @@ type Principal struct {
 	MCPCredentialID        string
 	MCPRequired            MCPPermissionRequirement
 	ExpiresAt              *time.Time
+	SessionIdleExpiresAt   *time.Time
 	SessionCookieExpiresAt *time.Time
+	SharedDevice           bool
 	StepUpAt               *time.Time
 	Scopes                 []string
 }
@@ -152,6 +154,23 @@ func FromContext(ctx context.Context) (*Principal, bool) {
 		return nil, false
 	}
 	return p, true
+}
+
+type backgroundActivityCtxKey struct{}
+
+// WithBackgroundActivity marks ctx as originating from a background client
+// warm-up or prefetch request (`X-Outpost-Activity: background`).
+func WithBackgroundActivity(ctx context.Context) context.Context {
+	return context.WithValue(ctx, backgroundActivityCtxKey{}, true)
+}
+
+// IsBackgroundActivity reports whether ctx was tagged as background activity.
+func IsBackgroundActivity(ctx context.Context) bool {
+	if ctx == nil {
+		return false
+	}
+	v, _ := ctx.Value(backgroundActivityCtxKey{}).(bool)
+	return v
 }
 
 const maxDeviceNameBytes = 128

@@ -68,6 +68,7 @@ export function createCalendarSearchAdapter(
           path: hit.calendar + ' · ' + formatDate(date, { dateStyle: 'medium' }),
           highlight: hit.summary_highlight.text ? hit.summary_highlight : undefined,
           snippet: hit.snippet,
+          dedupeKeys: ['calendar-event:' + hit.id],
           run: () => navigate({
             to: '/calendar',
             search: calendarResultLocation(hit, { view: 'agenda', date }),

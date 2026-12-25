@@ -1,7 +1,7 @@
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { Locator, Page } from '@playwright/test';
-import { admin, expect, post, test } from './instance';
+import { admin, expect, post, test, visibleApp } from './instance';
 
 function makeLongNote(
   prefix: string,
@@ -122,10 +122,10 @@ async function openNotesPillar(page: Page) {
   await expect(page.locator('[data-testid="pillar-frame"][data-pillar="notes"]')).toBeVisible();
 }
 
-test.describe('Notes editor cursor and scroll resume', () => {
+test.describe('Notes CodeMirror keep-alive, lastUrlByApp return, and fresh-open rule', () => {
   test.use({ driveSeed: admin });
 
-  test('restores scroll and cursor across Pillar switches, Note switches, Cmd/Ctrl+E, rich headings/code, and Drive Markdown', async ({
+  test('preserves EditorView, cursor, selection, undo history, and scroll across App switches with zero loading flash, while fresh Note/Drive opens and cold reloads start at top', async ({
     page,
     context,
     origin,
@@ -148,33 +148,62 @@ test.describe('Notes editor cursor and scroll resume', () => {
     );
     await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
     await post(context, origin, '/drive/rescan');
+    const meRes = await context.request.get(`${origin}/api/v1/me`);
+    await expect(meRes).toBeOK();
+    const me = (await meRes.json()) as { id: string };
+
+    // Pre-seed the real logged-in user's legacy outpost.notes.positions.<userID> key
+    // before opening the workspace to prove boot cleanup retires it in the browser.
+    await page.goto('/login');
+    await page.evaluate((userID) => {
+      localStorage.setItem(
+        `outpost.notes.positions.${userID}`,
+        JSON.stringify({ v: 1, entries: [{ key: 'note:any', anchor: 500, head: 500, scrollTop: 1800, scrollLeft: 0 }] }),
+      );
+    }, me.id);
 
     await page.setViewportSize({ width: 1440, height: 860 });
     await page.goto('/notes');
 
-    const list = page.getByRole('navigation', { name: 'Notes list' });
+    const list = visibleApp(page).getByRole('navigation', { name: 'Notes list' });
     await list.getByRole('link', { name: /^Alpha/ }).click();
 
-    const editorHost = page.getByTestId('markdown-editor');
-    const editor = page.getByRole('textbox', { name: 'Note editor' });
+    const editorHost = visibleApp(page).getByTestId('markdown-editor');
+    const editor = visibleApp(page).getByRole('textbox', { name: 'Note editor' });
     const scroller = editorHost.locator('.cm-scroller');
-    await expect(page.getByTestId('note-title-input')).toHaveValue('Alpha');
+    await expect(visibleApp(page).getByTestId('note-title-input')).toHaveValue('Alpha');
     await expect(editor).toBeVisible();
-    // YAML frontmatter starts concealed in Styled mode.
+    // YAML frontmatter starts concealed in Styled mode and fresh open starts at top.
     await expect(editor).not.toContainText('tags: [resume-test]');
+    expect(await readScrollTop(scroller)).toBe(0);
 
-    // Scroll deep past multiple H1 headings, blockquotes, and code blocks, then place cursor.
+    // Scroll deep past multiple H1 headings, blockquotes, and code blocks, type an edit (building undo history),
+    // and select a range so we prove exact cursor, selection, undo history, and scroll survive App switches.
     await expect.poll(() => scroller.evaluate((el) => el.scrollHeight - el.clientHeight)).toBeGreaterThan(2000);
     await scrollEditorTo(scroller, 2200);
     const alphaMarker = await clickVisibleParagraph(scroller, editor, 'Alpha');
+    await page.keyboard.type(' [BEFORE-SWITCH]');
+    await expect(editor.locator('.cm-line', { hasText: alphaMarker })).toContainText('[BEFORE-SWITCH]');
+    await expect(visibleApp(page).getByTestId('note-save-status')).toContainText('Saved');
+
+    // Create an active text selection of 6 characters ("SWITCH") to verify selection preservation too.
+    await page.keyboard.press('ArrowLeft'); // step before "]"
+    for (let i = 0; i < 6; i++) {
+      await page.keyboard.press('Shift+ArrowLeft');
+    }
     const savedAlphaOffset = await getLineViewportOffset(scroller, alphaMarker);
     expect(savedAlphaOffset).not.toBeNull();
     expect(await readScrollTop(scroller)).toBeGreaterThan(1500);
 
-    // Switch to Mail (another Pillar) immediately — unmount flushes synchronously.
+    // Stamp the CodeMirror root DOM element to prove EditorView is kept alive (never destroyed/recreated).
+    await editorHost.locator('.cm-editor').evaluate((el) => {
+      (el as unknown as { __cmKeepAliveToken?: string }).__cmKeepAliveToken = 'alpha-cm-alive';
+    });
+
+    // Switch to Mail via Navigation Rail.
     await openEmailPillar(page);
 
-    // Watch the DOM while returning to Notes to ensure the warm in-memory note never flashes "Opening note…".
+    // Watch the DOM while returning to Notes to ensure the kept-alive note never flashes "Opening note…".
     await page.evaluate(() => {
       const w = window as unknown as { __sawOpeningNote?: boolean; __openingObserver?: MutationObserver };
       w.__sawOpeningNote = false;
@@ -188,15 +217,23 @@ test.describe('Notes editor cursor and scroll resume', () => {
       w.__openingObserver.observe(document.body, { childList: true, subtree: true, characterData: true });
     });
 
-    // Return to Notes: Alpha auto-resumes with the exact paragraph at the same viewport offset and cursor intact.
+    // Return to Notes via Navigation Rail (lastUrlByApp returns directly to /notes/<alphaId>).
     await openNotesPillar(page);
-    await expect(page.getByTestId('note-title-input')).toHaveValue('Alpha');
+    await expect(page).toHaveURL(/\/notes\/[^/]+/);
+    await expect(visibleApp(page).getByTestId('note-title-input')).toHaveValue('Alpha');
     const sawOpeningNote = await page.evaluate(() => {
       const w = window as unknown as { __sawOpeningNote?: boolean; __openingObserver?: MutationObserver };
       w.__openingObserver?.disconnect();
       return Boolean(w.__sawOpeningNote);
     });
     expect(sawOpeningNote).toBe(false);
+
+    // Same CodeMirror EditorView DOM instance is still mounted (detached from useLayoutEffect teardown).
+    const cmToken = await editorHost.locator('.cm-editor').evaluate(
+      (el) => (el as unknown as { __cmKeepAliveToken?: string }).__cmKeepAliveToken ?? null,
+    );
+    expect(cmToken).toBe('alpha-cm-alive');
+
     await expect
       .poll(async () => {
         const offset = await getLineViewportOffset(scroller, alphaMarker);
@@ -204,88 +241,221 @@ test.describe('Notes editor cursor and scroll resume', () => {
       })
       .toBeLessThanOrEqual(24);
     await expect.poll(() => readScrollTop(scroller)).toBeGreaterThan(1000);
-    // Frontmatter remains concealed after restore.
     await expect(editor).not.toContainText('tags: [resume-test]');
 
-    // Focus the editor without clicking (preserves restored selection) and type to prove exact caret placement.
+    // Focus without clicking and type: replaces the preserved 6-char selection "SWITCH" -> proves selection stayed intact!
     await editor.focus();
-    await page.keyboard.type(' [PILLAR-RESUME]');
-    await expect(editor.locator('.cm-line', { hasText: alphaMarker })).toContainText('[PILLAR-RESUME]');
+    await page.keyboard.type('KEPT');
+    await expect(editor.locator('.cm-line', { hasText: alphaMarker })).toContainText('[BEFORE-KEPT]');
 
-    // Switching between Styled and Raw mode (Cmd/Ctrl+E) preserves cursor and keeps the active line visible.
-    const styledTopBeforeToggle = await readScrollTop(scroller);
+    // Undo (Cmd/Ctrl+Z) twice: first undoes "KEPT" back to "[BEFORE-SWITCH]", second undoes "[BEFORE-SWITCH]"!
+    // Proves CodeMirror undo history survived the App switch intact.
+    await editor.press('ControlOrMeta+z');
+    await expect(editor.locator('.cm-line', { hasText: alphaMarker })).toContainText('[BEFORE-SWITCH]');
+    await editor.press('ControlOrMeta+z');
+    await expect(editor.locator('.cm-line', { hasText: alphaMarker })).not.toContainText('[BEFORE-SWITCH]');
+
+    // Redo back and verify Styled <-> Raw toggle still preserves cursor & keeps the active line visible.
+    await editor.press('ControlOrMeta+Shift+z');
+    await expect(editor.locator('.cm-line', { hasText: alphaMarker })).toContainText('[BEFORE-SWITCH]');
     await editor.press('ControlOrMeta+e');
     await expect(editorHost).toHaveAttribute('data-mode', 'raw');
-    await expect(editor.locator('.cm-activeLine')).toContainText('[PILLAR-RESUME]');
-    await expect.poll(() => isTextVisibleInScroller(scroller, '[PILLAR-RESUME]')).toBe(true);
+    await expect(editor.locator('.cm-activeLine')).toContainText('[BEFORE-SWITCH]');
+    await expect.poll(() => isTextVisibleInScroller(scroller, '[BEFORE-SWITCH]')).toBe(true);
 
     await editor.press('ControlOrMeta+e');
     await expect(editorHost).toHaveAttribute('data-mode', 'styled');
     await expect.poll(() => isTextVisibleInScroller(scroller, alphaMarker)).toBe(true);
-    expect(Math.abs((await readScrollTop(scroller)) - styledTopBeforeToggle)).toBeLessThanOrEqual(150);
     await editor.focus();
     await page.keyboard.type(' [AFTER-TOGGLE]');
     await expect(editor.locator('.cm-line', { hasText: alphaMarker })).toContainText('[AFTER-TOGGLE]');
-    await expect(page.getByTestId('note-save-status')).toContainText('Saved');
-    const alphaOffsetAfterEdit = await getLineViewportOffset(scroller, alphaMarker);
-    expect(alphaOffsetAfterEdit).not.toBeNull();
+    await expect(visibleApp(page).getByTestId('note-save-status')).toContainText('Saved');
 
-    // Switch to Beta, scroll to a distinct deep spot, and place cursor there.
+    // Fresh-open rule: switching to Beta and back to Alpha ALWAYS starts cleanly at the top (scrollTop === 0).
     await list.getByRole('link', { name: /^Beta/ }).click();
-    await expect(page.getByTestId('note-title-input')).toHaveValue('Beta');
+    await expect(visibleApp(page).getByTestId('note-title-input')).toHaveValue('Beta');
     await expect.poll(() => scroller.evaluate((el) => el.scrollHeight - el.clientHeight)).toBeGreaterThan(1000);
+    expect(await readScrollTop(scroller)).toBe(0);
     await scrollEditorTo(scroller, 2000);
-    const betaMarker = await clickVisibleParagraph(scroller, editor, 'Beta');
-    const savedBetaOffset = await getLineViewportOffset(scroller, betaMarker);
-    expect(savedBetaOffset).not.toBeNull();
+    await clickVisibleParagraph(scroller, editor, 'Beta');
     expect(await readScrollTop(scroller)).toBeGreaterThan(1500);
 
-    // Switch back to Alpha -> restores Alpha's exact paragraph at the same viewport offset.
     await list.getByRole('link', { name: /^Alpha/ }).click();
-    await expect(page.getByTestId('note-title-input')).toHaveValue('Alpha');
-    await expect
-      .poll(async () => {
-        const offset = await getLineViewportOffset(scroller, alphaMarker);
-        return offset === null ? Infinity : Math.abs(offset - alphaOffsetAfterEdit!);
-      })
-      .toBeLessThanOrEqual(24);
-    await expect(editor.locator('.cm-line', { hasText: alphaMarker })).toContainText('[AFTER-TOGGLE]');
+    await expect(visibleApp(page).getByTestId('note-title-input')).toHaveValue('Alpha');
+    await expect.poll(() => readScrollTop(scroller)).toBe(0);
+    await expect(editor).not.toContainText('tags: [resume-test]');
 
-    // Switch back to Beta -> restores Beta's exact paragraph at the same viewport offset and caret.
-    await list.getByRole('link', { name: /^Beta/ }).click();
-    await expect(page.getByTestId('note-title-input')).toHaveValue('Beta');
-    await expect
-      .poll(async () => {
-        const offset = await getLineViewportOffset(scroller, betaMarker);
-        return offset === null ? Infinity : Math.abs(offset - savedBetaOffset!);
-      })
-      .toBeLessThanOrEqual(24);
-    await editor.focus();
-    await page.keyboard.type(' [BETA-OK]');
-    await expect(editor.locator('.cm-line', { hasText: betaMarker })).toContainText('[BETA-OK]');
-    await expect(page.getByTestId('note-save-status')).toContainText('Saved');
+    // Cold F5 reload on a deep-scrolled note ALWAYS starts cleanly at the top, and writes no outpost.notes.positions.* key.
+    await scrollEditorTo(scroller, 2000);
+    await clickVisibleParagraph(scroller, editor, 'Alpha');
+    expect(await readScrollTop(scroller)).toBeGreaterThan(1500);
+    const positionKeysForUser = await page.evaluate(() =>
+      Object.keys(localStorage).filter((k) => k.startsWith('outpost.notes.positions.')),
+    );
+    expect(positionKeysForUser).toEqual([]);
 
-    // Standalone Drive Markdown also remembers its document-anchored scroll and cursor.
+    await page.reload();
+    await expect(visibleApp(page).getByTestId('note-title-input')).toHaveValue('Alpha');
+    await expect(visibleApp(page).getByRole('textbox', { name: 'Note editor' })).toBeVisible();
+    await expect.poll(() => readScrollTop(visibleApp(page).getByTestId('markdown-editor').locator('.cm-scroller'))).toBe(0);
+
+    // Standalone Drive Markdown: App switch preserves EditorView/cursor/scroll/undo via lastUrlByApp,
+    // while closing back to folder and reopening starts fresh at the top.
     await page.goto('/drive');
-    await page.getByTestId('drive-folder-tree').getByRole('link', { name: 'Documents' }).click();
-    await page.getByRole('link', { name: 'StandaloneLong.md' }).click();
-    await expect(editor).toBeVisible();
-    await expect.poll(() => scroller.evaluate((el) => el.scrollHeight - el.clientHeight)).toBeGreaterThan(1500);
-    await scrollEditorTo(scroller, 1600);
-    const driveMarker = await clickVisibleParagraph(scroller, editor, 'DriveDoc');
-    expect(await readScrollTop(scroller)).toBeGreaterThan(1200);
+    await visibleApp(page).getByTestId('drive-folder-tree').getByRole('link', { name: 'Documents' }).click();
+    await visibleApp(page).getByRole('link', { name: 'StandaloneLong.md' }).click();
+    const driveEditorHost = visibleApp(page).getByTestId('markdown-editor');
+    const driveEditor = visibleApp(page).getByRole('textbox', { name: 'Note editor' });
+    const driveScroller = driveEditorHost.locator('.cm-scroller');
+    await expect(driveEditor).toBeVisible();
+    await expect.poll(() => driveScroller.evaluate((el) => el.scrollHeight - el.clientHeight)).toBeGreaterThan(1500);
+    await scrollEditorTo(driveScroller, 1600);
+    const driveMarker = await clickVisibleParagraph(driveScroller, driveEditor, 'DriveDoc');
+    await page.keyboard.type(' [DRIVE-KEEP]');
+    await expect(visibleApp(page).getByTestId('note-save-status')).toContainText('Saved');
+    const savedDriveTop = await readScrollTop(driveScroller);
+    expect(savedDriveTop).toBeGreaterThan(1200);
 
-    await page.getByRole('link', { name: 'Back to folder' }).click();
-    await expect(page.getByRole('link', { name: 'StandaloneLong.md' })).toBeVisible();
-    await page.getByRole('link', { name: 'StandaloneLong.md' }).click();
-    await expect(editor).toBeVisible();
-    await expect.poll(() => isTextVisibleInScroller(scroller, driveMarker)).toBe(true);
-    await editor.focus();
-    await page.keyboard.type(' [DRIVE-OK]');
-    await expect(editor.locator('.cm-line', { hasText: driveMarker })).toContainText('[DRIVE-OK]');
+    // Switch to Mail and back to Drive via Navigation Rail -> returns directly to StandaloneLong.md with scroll & undo intact!
+    await openEmailPillar(page);
+    await page.getByTestId('nav-drive').click();
+    await expect(page).toHaveURL(/\/drive\?.*file=/);
+    await expect(driveEditor).toBeVisible();
+    await expect.poll(() => isTextVisibleInScroller(driveScroller, driveMarker)).toBe(true);
+    await driveEditor.focus();
+    await driveEditor.press('ControlOrMeta+z');
+    await expect(driveEditor.locator('.cm-line', { hasText: driveMarker })).not.toContainText('[DRIVE-KEEP]');
+    await expect(visibleApp(page).getByTestId('note-save-status')).toContainText('Saved');
+
+    // Close Drive Markdown back to Documents and reopen -> fresh open starts at top (scrollTop === 0).
+    await visibleApp(page).getByRole('link', { name: 'Back to folder' }).click();
+    await expect(visibleApp(page).getByRole('link', { name: 'StandaloneLong.md' })).toBeVisible();
+    await visibleApp(page).getByRole('link', { name: 'StandaloneLong.md' }).click();
+    await expect(driveEditor).toBeVisible();
+    await expect.poll(() => readScrollTop(driveScroller)).toBe(0);
   });
 
-  test('enforces precedence: autoFocusTitle > explicit Outline/wikilink jump > remembered position, and skips concealed frontmatter', async ({
+  test('tracks lastUrlByApp across Navigation Rail, Alt+Shift+<letter>, and Ctrl+`, while re-clicking the active App icon resets to root', async ({
+    page,
+    context,
+    origin,
+    dataDir,
+  }) => {
+    const userRoot = join(dataDir, 'storage', 'users', 'drive-smoke');
+    await mkdir(join(userRoot, 'Notes'), { recursive: true });
+    await mkdir(join(userRoot, 'Projects'), { recursive: true });
+    await writeFile(join(userRoot, 'Notes', 'ActiveNote.md'), 'Body text without leading heading.\n');
+    await writeFile(join(userRoot, 'Projects', 'Spec.txt'), 'Spec contents');
+    await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
+    await post(context, origin, '/drive/rescan');
+
+    await page.setViewportSize({ width: 1440, height: 860 });
+
+    // 1. Open a Drive subfolder (/drive?folder=...).
+    await page.goto('/drive');
+    await visibleApp(page).getByTestId('drive-folder-tree').getByRole('link', { name: 'Projects' }).click();
+    await expect(page).toHaveURL(/\/drive\?.*folder=/);
+    await expect(visibleApp(page).getByRole('link', { name: 'Spec.txt' })).toBeVisible();
+    const driveFolderUrl = page.url();
+
+    // 2. Open Calendar in Month view on a specific date (/calendar?view=month&date=...).
+    await page.getByTestId('nav-calendar').click();
+    await expect(page).toHaveURL(/\/calendar/);
+    await expect(visibleApp(page).getByRole('button', { name: 'Today', exact: true })).toBeVisible();
+    await page.keyboard.press('m');
+    await expect(page).toHaveURL(/view=month/);
+    await visibleApp(page).getByRole('button', { name: 'Next period', exact: true }).click();
+    await expect(page).toHaveURL(/date=/);
+    const calendarRangeUrl = page.url();
+
+    // 3. Open Notes on ActiveNote (/notes/<id>).
+    await page.getByTestId('nav-notes').click();
+    await expect(page).toHaveURL(/\/notes\/[^/]+/);
+    await expect(visibleApp(page).getByTestId('note-title-input')).toHaveValue('ActiveNote');
+    const activeNoteUrl = page.url();
+
+    // 4. Switch to Drive via Alt+Shift+D -> returns directly to Projects folder.
+    await page.keyboard.press('Alt+Shift+KeyD');
+    await expect(page).toHaveURL(driveFolderUrl);
+    await expect(visibleApp(page).getByRole('link', { name: 'Spec.txt' })).toBeVisible();
+
+    // 5. Switch to Calendar via Navigation Rail -> returns directly to saved Month range.
+    await page.getByTestId('nav-calendar').click();
+    await expect(page).toHaveURL(calendarRangeUrl);
+
+    // 6. Switch back to Notes via Ctrl+` (MRU switcher) -> returns directly to ActiveNote!
+    await page.keyboard.down('Control');
+    await page.keyboard.press('Backquote');
+    await expect(page.getByTestId('pillar-switcher')).toBeVisible();
+    // Index 1 is Drive (most recently visited before Calendar); tap Backquote once more for Notes.
+    await page.keyboard.press('Backquote');
+    await page.keyboard.up('Control');
+    await expect(page).toHaveURL(activeNoteUrl);
+    await expect(visibleApp(page).getByTestId('note-title-input')).toHaveValue('ActiveNote');
+
+    // 7. Re-clicking the already-active Drive icon resets /drive?folder=... back to /drive (All files).
+    await page.getByTestId('nav-drive').click();
+    await expect(page).toHaveURL(driveFolderUrl);
+    await page.getByTestId('nav-drive').click();
+    await expect(page).toHaveURL(/\/drive$/);
+    await expect(visibleApp(page).getByRole('table', { name: 'All files list' })).toBeVisible();
+
+    // 8. Re-clicking the already-active Calendar icon resets /calendar?view=month&date=... back to /calendar.
+    await page.getByTestId('nav-calendar').click();
+    await expect(page).toHaveURL(calendarRangeUrl);
+    await page.getByTestId('nav-calendar').click();
+    await expect(page).toHaveURL(/\/calendar$/);
+
+    // 9. Clearing a note's title and choosing "Discard and leave" clears the Notes Rail unsaved-draft dot.
+    await page.getByTestId('nav-notes').click();
+    await expect(visibleApp(page).getByTestId('note-title-input')).toHaveValue('ActiveNote');
+    await visibleApp(page).getByTestId('note-title-input').fill('');
+    await expect(page.getByTestId('nav-notes-draft-dot')).toBeVisible();
+    await page.getByTestId('nav-calendar').click();
+    const leaveDialog = page.getByTestId('leave-unsaved-dialog');
+    await expect(leaveDialog).toBeVisible();
+    await leaveDialog.getByRole('button', { name: 'Discard and leave' }).click();
+    await expect(page).toHaveURL(/\/calendar/);
+    await expect(page.getByTestId('nav-notes-draft-dot')).toHaveCount(0);
+  });
+
+  test('discards an untouched blank new note on reload after switching Apps while keeping it alive on App return', async ({
+    page,
+    context,
+    origin,
+    dataDir,
+  }) => {
+    const notesDir = join(dataDir, 'storage', 'users', 'drive-smoke', 'Notes');
+    await mkdir(notesDir, { recursive: true });
+    await writeFile(join(notesDir, 'Seeded.md'), '# Seeded\n\nExisting content.\n');
+    await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
+    await post(context, origin, '/drive/rescan');
+
+    await page.setViewportSize({ width: 1440, height: 860 });
+    await page.goto('/notes');
+    await expect(visibleApp(page).getByTestId('note-title-input')).toHaveValue('Seeded');
+
+    // Create a brand-new blank untitled note via the Workspace Header primary create button.
+    await page.getByTestId('header-new-primary').click();
+    await expect(visibleApp(page).getByTestId('note-title-input')).toHaveValue('');
+    const blankNoteURL = page.url();
+
+    // Switching briefly to Mail and back keeps the untouched blank note open so the user can paste into it.
+    await openEmailPillar(page);
+    await openNotesPillar(page);
+    await expect(page).toHaveURL(blankNoteURL);
+    await expect(visibleApp(page).getByTestId('note-title-input')).toHaveValue('');
+
+    // Switching to Mail and reloading discards the untouched blank note via pagehide keepalive.
+    await openEmailPillar(page);
+    await page.reload();
+    await expect(page).toHaveURL(/\/mail/);
+    await page.getByTestId('nav-notes').click();
+    await expect(visibleApp(page).getByTestId('note-title-input')).toHaveValue('Seeded');
+    await expect(visibleApp(page).getByRole('navigation', { name: 'Notes list' }).getByRole('link', { name: /^Untitled/ })).toHaveCount(0);
+  });
+
+  test('enforces fresh-open precedence (autoFocusTitle > Outline/wikilink ?line=N > top of note) without re-jumping on Activity reveal', async ({
     page,
     context,
     origin,
@@ -299,7 +469,7 @@ test.describe('Notes editor cursor and scroll resume', () => {
     );
     await writeFile(
       join(notesDir, 'Hub.md'),
-      'Jump to [[Target#Target Early Heading|Early section]].\n',
+      'Jump to [[Target#Target Deep Heading|Deep section]] or [[Target|Plain link]].\n',
     );
     await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
     await post(context, origin, '/drive/rescan');
@@ -307,87 +477,67 @@ test.describe('Notes editor cursor and scroll resume', () => {
     await page.setViewportSize({ width: 1440, height: 860 });
     await page.goto('/notes');
 
-    const list = page.getByRole('navigation', { name: 'Notes list' });
-    const editorHost = page.getByTestId('markdown-editor');
-    const editor = page.getByRole('textbox', { name: 'Note editor' });
+    const list = visibleApp(page).getByRole('navigation', { name: 'Notes list' });
+    const editorHost = visibleApp(page).getByTestId('markdown-editor');
+    const editor = visibleApp(page).getByRole('textbox', { name: 'Note editor' });
     const scroller = editorHost.locator('.cm-scroller');
 
-    // Open Target and save a deep position.
+    // Open Target, scroll deep, then switch to Hub.
     await list.getByRole('link', { name: /^Target/ }).click();
-    await expect(page.getByTestId('note-title-input')).toHaveValue('Target');
+    await expect(visibleApp(page).getByTestId('note-title-input')).toHaveValue('Target');
     await expect.poll(() => scroller.evaluate((el) => el.scrollHeight - el.clientHeight)).toBeGreaterThan(1000);
     await scrollEditorTo(scroller, 2000);
     await clickVisibleParagraph(scroller, editor, 'Target');
     expect(await readScrollTop(scroller)).toBeGreaterThan(1500);
 
-    // 1. Outline click overrides the deep spot and jumps near the top.
-    await page.getByRole('button', { name: 'Note info' }).click();
+    // 1. Outline click jumps directly to Target Early Heading near the top.
+    await visibleApp(page).getByRole('button', { name: 'Note info' }).click();
     await page.getByText('Outline & links', { exact: true }).click();
     await page.locator('.notes-outline-list').getByRole('button', { name: 'Target Early Heading' }).click();
     await expect.poll(() => readScrollTop(scroller)).toBeLessThan(700);
     await expect(editor.locator('.cm-activeLine')).toContainText('Target Early Heading');
 
-    // Scroll deep again, then switch to Hub so Target has a saved deep position in localStorage.
-    await scrollEditorTo(scroller, 2000);
-    await clickVisibleParagraph(scroller, editor, 'Target');
-    expect(await readScrollTop(scroller)).toBeGreaterThan(1500);
-
+    // 2. Wikilink WITH ?line=N jumps directly to Target Deep Heading.
     await list.getByRole('link', { name: /^Hub/ }).click();
-    await expect(page.getByTestId('note-title-input')).toHaveValue('Hub');
-
-    // 2. Explicit wikilink ?line=N jump beats the remembered deep position.
-    await editor.getByRole('link', { name: 'Early section' }).click();
-    await expect(page.getByTestId('note-title-input')).toHaveValue('Target');
+    await expect(visibleApp(page).getByTestId('note-title-input')).toHaveValue('Hub');
+    await editor.getByRole('link', { name: 'Deep section' }).click();
+    await expect(visibleApp(page).getByTestId('note-title-input')).toHaveValue('Target');
     await expect(page).toHaveURL(/[?&]line=\d+/);
-    await expect.poll(() => readScrollTop(scroller)).toBeLessThan(700);
-    await expect(editor.locator('.cm-activeLine')).toContainText('Target Early Heading');
+    await expect.poll(() => readScrollTop(scroller)).toBeGreaterThan(1000);
+    await expect(editor.locator('.cm-activeLine')).toContainText('Target Deep Heading');
 
-    // Scroll deep again and switch back to Hub.
+    // After jumping to ?line=N, scrolling back near the top, switching to Mail, and returning to Notes
+    // must keep our new scroll spot (must NOT re-jump back to ?line=N!).
+    await scrollEditorTo(scroller, 120);
+    await expect.poll(() => readScrollTop(scroller)).toBeLessThan(200);
+    await openEmailPillar(page);
+    await openNotesPillar(page);
+    await expect(visibleApp(page).getByTestId('note-title-input')).toHaveValue('Target');
+    await expect.poll(() => readScrollTop(scroller)).toBeLessThan(200);
+
+    // 3. Wikilink WITHOUT ?line=N starts cleanly at the top (scrollTop === 0) with frontmatter concealed.
     await scrollEditorTo(scroller, 2000);
-    await clickVisibleParagraph(scroller, editor, 'Target');
+    expect(await readScrollTop(scroller)).toBeGreaterThan(1500);
     await list.getByRole('link', { name: /^Hub/ }).click();
-    await expect(page.getByTestId('note-title-input')).toHaveValue('Hub');
+    await expect(visibleApp(page).getByTestId('note-title-input')).toHaveValue('Hub');
+    await editor.getByRole('link', { name: 'Plain link' }).click();
+    await expect(visibleApp(page).getByTestId('note-title-input')).toHaveValue('Target');
+    await expect.poll(() => readScrollTop(scroller)).toBe(0);
+    await expect(editor).not.toContainText('tags: [resume-test]');
 
-    // 3. autoFocusTitle (Rename from list row menu) beats the remembered deep position.
+    // 4. autoFocusTitle (Rename from list row menu) focuses the title and starts at top.
+    await list.getByRole('link', { name: /^Hub/ }).click();
     const targetRow = list.locator('.notes-list-row', { hasText: 'Target' });
     await targetRow.hover();
     await targetRow.locator('.notes-row-menu').click();
     await page.getByRole('menuitem', { name: 'Rename' }).click();
-    const titleInput = page.getByTestId('note-title-input');
+    const titleInput = visibleApp(page).getByTestId('note-title-input');
     await expect(titleInput).toHaveValue('Target');
     await expect(titleInput).toBeFocused();
     await expect.poll(() => readScrollTop(scroller)).toBe(0);
-
-    // 4. Stored caret inside frontmatter is clamped past concealed frontmatter in Styled mode.
-    await list.getByRole('link', { name: /^Hub/ }).click();
-    await expect(titleInput).toHaveValue('Hub');
-    await page.evaluate(() => {
-      const posKey = Object.keys(localStorage).find((k) => k.startsWith('outpost.notes.positions.'));
-      if (!posKey) throw new Error('Expected outpost.notes.positions.* entry in localStorage');
-      const payload = JSON.parse(localStorage.getItem(posKey) ?? '{}') as {
-        v: number;
-        entries: Array<{ key: string; anchor: number; head: number; scrollTop: number; scrollLeft: number; topPos?: number }>;
-      };
-      for (const entry of payload.entries) {
-        entry.anchor = 4;
-        entry.head = 4;
-        entry.scrollTop = 500;
-        delete entry.topPos;
-      }
-      localStorage.setItem(posKey, JSON.stringify(payload));
-    });
-    await list.getByRole('link', { name: /^Target/ }).click();
-    await expect(titleInput).toHaveValue('Target');
-    await expect.poll(() => readScrollTop(scroller)).toBeGreaterThan(400);
-    // Frontmatter stays hidden (not revealed by anchor: 4) and caret was clamped to the first body line.
-    await expect(editor).not.toContainText('tags: [resume-test]');
-    await editor.focus();
-    await page.keyboard.type('[AFTER-FM] ');
-    await expect(editor).toContainText('[AFTER-FM] Target paragraph 001:');
-    await expect(editor).not.toContainText('tags: [resume-test]');
   });
 
-  test('keeps full-pane Scratchpad and Workbench Scratchpad scroll and cursor positions independent', async ({
+  test('preserves full-pane Scratchpad across App switches via Activity and starts fresh Scratchpad opens at top', async ({
     page,
     context,
     origin,
@@ -410,19 +560,26 @@ test.describe('Notes editor cursor and scroll resume', () => {
     await page.setViewportSize({ width: 1440, height: 860 });
     await page.goto('/notes?view=scratchpad');
 
-    const fullHost = page.getByTestId('notes-scratchpad-editor');
+    const fullHost = visibleApp(page).getByTestId('notes-scratchpad-editor');
     const fullScroller = fullHost.locator('.cm-scroller');
     const fullEditor = fullHost.locator('.cm-content');
     await expect(fullEditor).toBeVisible();
     await expect.poll(() => fullScroller.evaluate((el) => el.scrollHeight - el.clientHeight)).toBeGreaterThan(1000);
+    expect(await readScrollTop(fullScroller)).toBe(0);
 
-    // Scroll full-pane Scratchpad deep down and place cursor there.
+    // Scroll full-pane Scratchpad deep down, place cursor, and type an edit for undo history.
     await scrollEditorTo(fullScroller, 1300);
     const fullMarker = await clickVisibleParagraph(fullScroller, fullEditor, 'Scratch');
+    await page.keyboard.type(' [SP-KEEP]');
+    await expect(visibleApp(page).getByTestId('notes-scratchpad-status')).toContainText('Saved');
     const savedFullTop = await readScrollTop(fullScroller);
     expect(savedFullTop).toBeGreaterThan(1000);
 
-    // Open Workbench Scratchpad alongside full-pane Scratchpad.
+    await fullHost.locator('.cm-editor').evaluate((el) => {
+      (el as unknown as { __spKeepAlive?: string }).__spKeepAlive = 'scratchpad-alive';
+    });
+
+    // Open Workbench Scratchpad alongside full-pane Scratchpad: starts cleanly at top independently.
     await page.getByTestId('workbench-toggle').click();
     await expect(page.getByTestId('workbench-drawer')).toBeVisible();
     await page.getByTestId('workbench-tab-scratchpad').click();
@@ -431,48 +588,47 @@ test.describe('Notes editor cursor and scroll resume', () => {
     const wbEditor = wbHost.locator('.cm-content');
     await expect(wbEditor).toBeVisible();
     await expect.poll(() => wbScroller.evaluate((el) => el.scrollHeight - el.clientHeight)).toBeGreaterThan(1000);
-
-    // Workbench Scratchpad starts at top (does NOT inherit full-pane Scratchpad's scroll).
     expect(await readScrollTop(wbScroller)).toBe(0);
 
-    // Scroll Workbench Scratchpad to a distinct mid-level offset and place cursor there.
+    // Scrolling Workbench Scratchpad does NOT move full-pane Scratchpad.
     await scrollEditorTo(wbScroller, 360);
-    const wbMarker = await clickVisibleParagraph(wbScroller, wbEditor, 'Scratch');
-    const savedWbTop = await readScrollTop(wbScroller);
-    expect(savedWbTop).toBeGreaterThan(250);
-    expect(savedWbTop).toBeLessThan(savedFullTop - 400);
-
-    // Full-pane Scratchpad was NOT jumped by scrolling Workbench Scratchpad.
     expect(Math.abs((await readScrollTop(fullScroller)) - savedFullTop)).toBeLessThanOrEqual(40);
 
-    // Close Workbench drawer, switch to Mail, then return to full-pane Scratchpad via the Pillar rail.
+    // Close Workbench drawer, switch to Mail, then return to Notes via Rail ->
+    // lastUrlByApp returns directly to /notes?view=scratchpad with EditorView, scroll, cursor, and undo intact!
     await page.getByTestId('workbench-toggle').click();
     await expect(page.getByTestId('workbench-drawer')).toBeHidden();
     await openEmailPillar(page);
 
     await openNotesPillar(page);
-    await page.getByRole('navigation', { name: 'Note Folders' }).getByRole('button', { name: 'Scratchpad' }).click();
+    await expect(page).toHaveURL(/\/notes\?.*view=scratchpad/);
     await expect(fullEditor).toBeVisible();
+    const spToken = await fullHost.locator('.cm-editor').evaluate(
+      (el) => (el as unknown as { __spKeepAlive?: string }).__spKeepAlive ?? null,
+    );
+    expect(spToken).toBe('scratchpad-alive');
     await expect.poll(() => isTextVisibleInScroller(fullScroller, fullMarker)).toBe(true);
     await expect.poll(async () => Math.abs((await readScrollTop(fullScroller)) - savedFullTop)).toBeLessThanOrEqual(80);
-    await fullEditor.focus();
-    await page.keyboard.type(' [FULL-SP]');
-    await expect(fullEditor.locator('.cm-line', { hasText: fullMarker })).toContainText('[FULL-SP]');
 
-    // Reopen Workbench Scratchpad -> restores its own independent scroll & cursor!
+    // Undo works on the preserved StandaloneMarkdownEditor instance.
+    await fullEditor.focus();
+    await fullEditor.press('ControlOrMeta+z');
+    await expect(fullEditor.locator('.cm-line', { hasText: fullMarker })).not.toContainText('[SP-KEEP]');
+
+    // Reopening Workbench Scratchpad is a fresh open -> starts cleanly at top (scrollTop === 0).
     await page.getByTestId('workbench-toggle').click();
     await expect(page.getByTestId('workbench-drawer')).toBeVisible();
     await page.getByTestId('workbench-tab-scratchpad').click();
     await expect(wbEditor).toBeVisible();
-    await expect.poll(() => isTextVisibleInScroller(wbScroller, wbMarker)).toBe(true);
-    await expect.poll(() => readScrollTop(wbScroller)).toBeGreaterThan(savedWbTop - 80);
-    await expect.poll(() => isTextVisibleInScroller(fullScroller, fullMarker)).toBe(true);
-    await wbEditor.focus();
-    await page.keyboard.type(' [WB-SP]');
-    await expect(wbEditor.locator('.cm-line', { hasText: wbMarker })).toContainText('[WB-SP]');
+    await expect.poll(() => readScrollTop(wbScroller)).toBe(0);
+
+    // Cold F5 reload on /notes?view=scratchpad also starts cleanly at top.
+    await page.reload();
+    await expect(visibleApp(page).getByTestId('notes-scratchpad-editor').locator('.cm-content')).toBeVisible();
+    await expect.poll(() => readScrollTop(visibleApp(page).getByTestId('notes-scratchpad-editor').locator('.cm-scroller'))).toBe(0);
   });
 
-  test('restores window scroll position on a phone viewport when returning to a long note', async ({
+  test('preserves phone window scroll on App switch and starts cleanly at top on fresh Note open from list', async ({
     page,
     context,
     origin,
@@ -490,10 +646,10 @@ test.describe('Notes editor cursor and scroll resume', () => {
     await page.setViewportSize({ width: 390, height: 844 });
     await page.goto('/notes');
 
-    const list = page.getByRole('navigation', { name: 'Notes list' });
+    const list = visibleApp(page).getByRole('navigation', { name: 'Notes list' });
     await list.getByRole('link', { name: /^PhoneLong/ }).click();
 
-    const editor = page.getByRole('textbox', { name: 'Note editor' });
+    const editor = visibleApp(page).getByRole('textbox', { name: 'Note editor' });
     await expect(editor).toBeVisible();
     await expect.poll(() => page.evaluate(() => document.documentElement.scrollHeight - window.innerHeight)).toBeGreaterThan(1500);
 
@@ -509,7 +665,7 @@ test.describe('Notes editor cursor and scroll resume', () => {
           const midY = window.innerHeight / 2;
           let bestText: string | null = null;
           let bestDist = Infinity;
-          for (const line of document.querySelectorAll<HTMLElement>('.cm-line')) {
+          for (const line of document.querySelectorAll<HTMLElement>('[data-activity-state="visible"] .cm-line')) {
             const text = line.textContent ?? '';
             if (!text.startsWith('Phone paragraph ')) continue;
             const lr = line.getBoundingClientRect();
@@ -529,28 +685,24 @@ test.describe('Notes editor cursor and scroll resume', () => {
     const savedWindowY = await page.evaluate(() => Math.round(window.scrollY));
     expect(savedWindowY).toBeGreaterThan(1200);
 
-    // Navigate back to the notes list and reopen PhoneLong -> restores the page scroll and visible paragraph.
-    await page.getByRole('button', { name: 'Back to Notes' }).click();
+    // Switch Apps (Notes -> Mail -> Notes via Alt+Shift+M / Alt+Shift+N):
+    // returns directly to PhoneLong with exact window scroll preserved in memory.
+    await page.keyboard.press('Alt+Shift+KeyM');
+    await expect(page).toHaveURL(/\/mail/);
+    await page.keyboard.press('Alt+Shift+KeyN');
+    await expect(page).toHaveURL(/\/notes\/[^/]+/);
+    await expect(editor).toBeVisible();
+    await expect.poll(() => page.evaluate(() => Math.round(window.scrollY))).toBeGreaterThan(1000);
+
+    // Navigate back to the notes list and reopen PhoneLong -> fresh open starts cleanly at the top!
+    await visibleApp(page).getByRole('button', { name: 'Back to Notes' }).click();
     await expect(list).toBeVisible();
     await list.getByRole('link', { name: /^PhoneLong/ }).click();
     await expect(editor).toBeVisible();
-
-    await expect
-      .poll(() =>
-        page.evaluate((needle) => {
-          for (const line of document.querySelectorAll<HTMLElement>('.cm-line')) {
-            if (!(line.textContent ?? '').includes(needle)) continue;
-            const lr = line.getBoundingClientRect();
-            if (lr.bottom > 80 && lr.top < window.innerHeight - 10) return true;
-          }
-          return false;
-        }, phoneMarker!),
-      )
-      .toBe(true);
-    await expect.poll(() => page.evaluate(() => Math.round(window.scrollY))).toBeGreaterThan(1000);
+    await expect.poll(() => page.evaluate(() => Math.round(window.scrollY))).toBe(0);
   });
 
-  test('resumes the last note when returning to Notes while a sibling Pillar chunk is still suspended', async ({
+  test('preserves the active note and EditorView when returning to Notes while a sibling Pillar chunk is still suspended', async ({
     page,
     context,
     origin,
@@ -566,20 +718,6 @@ test.describe('Notes editor cursor and scroll resume', () => {
     await post(context, origin, '/drive/rescan');
 
     await page.setViewportSize({ width: 1440, height: 860 });
-    await page.goto('/notes');
-
-    const editorHost = page.getByTestId('markdown-editor');
-    const editor = page.getByRole('textbox', { name: 'Note editor' });
-    const scroller = editorHost.locator('.cm-scroller');
-    await expect(page.getByTestId('note-title-input')).toHaveValue('Alpha');
-    await expect(editor).toBeVisible();
-
-    await expect.poll(() => scroller.evaluate((el) => el.scrollHeight - el.clientHeight)).toBeGreaterThan(2000);
-    await scrollEditorTo(scroller, 2200);
-    const alphaMarker = await clickVisibleParagraph(scroller, editor, 'Alpha');
-    const savedAlphaOffset = await getLineViewportOffset(scroller, alphaMarker);
-    expect(savedAlphaOffset).not.toBeNull();
-    expect(await readScrollTop(scroller)).toBeGreaterThan(1500);
 
     let releaseChunk!: () => void;
     const released = new Promise<void>((resolve) => { releaseChunk = resolve; });
@@ -602,19 +740,34 @@ test.describe('Notes editor cursor and scroll resume', () => {
     });
 
     try {
+      await page.goto('/notes');
+
+      const editorHost = visibleApp(page).getByTestId('markdown-editor');
+      const editor = visibleApp(page).getByRole('textbox', { name: 'Note editor' });
+      const scroller = editorHost.locator('.cm-scroller');
+      await expect(visibleApp(page).getByTestId('note-title-input')).toHaveValue('Alpha');
+      await expect(editor).toBeVisible();
+
+      await expect.poll(() => scroller.evaluate((el) => el.scrollHeight - el.clientHeight)).toBeGreaterThan(2000);
+      await scrollEditorTo(scroller, 2200);
+      const alphaMarker = await clickVisibleParagraph(scroller, editor, 'Alpha');
+      const savedAlphaOffset = await getLineViewportOffset(scroller, alphaMarker);
+      expect(savedAlphaOffset).not.toBeNull();
+      expect(await readScrollTop(scroller)).toBeGreaterThan(1500);
+
       const rail = page.getByRole('navigation', { name: 'Workspace navigation' });
       await rail.getByRole('link', { name: 'Mail' }).click();
       await chunkRequested;
       await expect(page.getByTestId('workspace-pending')).toBeVisible();
-      // Confirm React <Suspense> kept NotesPage mounted-but-hidden instead of unmounting it.
+      // Confirm React <Activity> kept NotesPage mounted-but-hidden instead of unmounting it.
       const hiddenNotesFrame = page.locator('[data-testid="pillar-frame"][data-pillar="notes"]');
       await expect(hiddenNotesFrame).toHaveCount(1);
       await expect(hiddenNotesFrame).toBeHidden();
 
       // Return to Notes before Mail finishes loading: React unhides the existing
-      // NotesPage instance instead of remounting it, and Alpha must still resume.
+      // NotesPage & EditorView intact and restores the exact scroll offset.
       await openNotesPillar(page);
-      await expect(page.getByTestId('note-title-input')).toHaveValue('Alpha');
+      await expect(visibleApp(page).getByTestId('note-title-input')).toHaveValue('Alpha');
       await expect(page).toHaveURL(/\/notes\/[^/]+/);
       await expect
         .poll(async () => {

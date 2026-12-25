@@ -145,6 +145,12 @@ Both commands read the database without changing it, and run while Outpost is ru
 | --- | --- | --- | --- | --- | --- | --- |
 | `external_lookups.enabled` | `OUTPOST_EXTERNAL_LOOKUPS_ENABLED` | `bool` | `true` | `runtime` | No | Allow optional external lookups and handoffs across clients (such as opening Calendar event locations in Maps). Turn off to enforce an Instance-wide opt-out while keeping core Mail Accounts and Sync Connections working. |
 
+## Browser Cache
+
+| Key | Environment variable | Type | Default | Scope | Restart | Description |
+| --- | --- | --- | --- | --- | --- | --- |
+| `browser_cache.enabled` | `OUTPOST_BROWSER_CACHE_ENABLED` | `bool` | `true` | `runtime` | No | Allow browsers to persist a per-User local cache (IndexedDB, note recovery drafts, and local hints) for instant switching and reloads. Turn off to disable persistent browser storage Instance-wide and immediately wipe open tabs. |
+
 ## Authentication & OIDC
 
 | Key | Environment variable | Type | Default | Scope | Restart | Description |
@@ -153,6 +159,7 @@ Both commands read the database without changing it, and run while Outpost is ru
 | `auth.registration_mode` | `OUTPOST_AUTH_REGISTRATION_MODE` | `string` | `invite_only` | `runtime` | No | User registration policy: invite_only (default) or open. |
 | `auth.session_idle_days` | `OUTPOST_AUTH_SESSION_IDLE_DAYS` | `int` | `30` | `runtime` | No | Sliding web session idle timeout in days (default 30). |
 | `auth.session_max_days` | `OUTPOST_AUTH_SESSION_MAX_DAYS` | `int` | `90` | `runtime` | No | Absolute maximum web session lifetime in days (default 90). |
+| `auth.shared_device_idle_minutes` | `OUTPOST_AUTH_SHARED_DEVICE_IDLE_MINUTES` | `int` | `30` | `runtime` | No | Sliding inactivity timeout in minutes for Shared Device Sessions (default 30, allowed range 5-120). |
 | `auth.refresh_idle_days` | `OUTPOST_AUTH_REFRESH_IDLE_DAYS` | `int` | `30` | `runtime` | No | Sliding OAuth refresh lifetime in days (default 30). |
 | `auth.refresh_max_days` | `OUTPOST_AUTH_REFRESH_MAX_DAYS` | `int` | `90` | `runtime` | No | Absolute OAuth refresh lifetime in days (default 90). |
 | `auth.oidc.issuer` | `OUTPOST_OIDC_ISSUER` | `string` | `""` | `runtime` | No | Exact HTTPS OpenID Connect issuer URL. |

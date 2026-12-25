@@ -56,9 +56,11 @@ func TestThemeValidationMatchesOpenAPIEnum(t *testing.T) {
 }
 
 type prefTestEnv struct {
-	store *db.Store
-	svc   *Service
-	clock *clock.FakeClock
+	store                   *db.Store
+	svc                     *Service
+	clock                   *clock.FakeClock
+	cfg                     *config.Config
+	browserCacheDisabledWSs []string
 }
 
 func newPrefTestEnv(t *testing.T) *prefTestEnv {
@@ -88,17 +90,22 @@ func newPrefTestEnv(t *testing.T) *prefTestEnv {
 	if err := cryptoSvc.EnsureInstanceDEK(ctx); err != nil {
 		t.Fatalf("EnsureInstanceDEK: %v", err)
 	}
+	env := &prefTestEnv{store: store, clock: fc, cfg: cfg}
 	svc, err := NewService(Options{
 		Store:             store,
 		Crypto:            cryptoSvc,
 		Clock:             fc,
-		Config:            func() *config.Config { return cfg },
+		Config:            func() *config.Config { return env.cfg },
 		AuthorizeMutation: func(context.Context, *sqlcgen.Queries, *authctx.Principal, bool, bool) error { return nil },
+		OnWorkspaceBrowserCacheDisabled: func(workspaceID string) {
+			env.browserCacheDisabledWSs = append(env.browserCacheDisabledWSs, workspaceID)
+		},
 	})
 	if err != nil {
 		t.Fatalf("NewService: %v", err)
 	}
-	return &prefTestEnv{store: store, svc: svc, clock: fc}
+	env.svc = svc
+	return env
 }
 
 func (e *prefTestEnv) createWorkspace(t *testing.T, slug string) *authctx.Principal {
@@ -1678,5 +1685,143 @@ func TestExternalLookupsEnabledPreferenceDefaultPatchAndDeltaSync(t *testing.T) 
 	}
 	if !legacy.ExternalLookupsEnabled {
 		t.Fatal("legacy ExternalLookupsEnabled = false, want true")
+	}
+}
+
+func TestBrowserCachePreferenceMigrationColumnAdminOverrideAndCallback(t *testing.T) {
+	t.Parallel()
+
+	env := newPrefTestEnv(t)
+	ctx := t.Context()
+	alice := env.createWorkspace(t, "alice-bcache")
+
+	// 1. Fresh workspace defaults to browser_cache_enabled=true and browser_cache_effective=true.
+	initial, err := env.svc.Preferences(ctx, alice.WorkspaceID)
+	if err != nil {
+		t.Fatalf("Preferences(initial): %v", err)
+	}
+	if !initial.BrowserCacheEnabled || !initial.BrowserCacheEffective {
+		t.Fatalf("initial browser cache = (enabled=%v effective=%v), want (true, true)",
+			initial.BrowserCacheEnabled, initial.BrowserCacheEffective)
+	}
+
+	// 2. Disabling browser_cache_enabled persists to the dedicated SQL column,
+	// rotates ETag, advances LatestSeq, and triggers OnWorkspaceBrowserCacheDisabled once.
+	disabled := false
+	updated, err := env.svc.UpdatePreferences(ctx, alice, initial.ETag, PreferencePatch{
+		BrowserCacheEnabled: &disabled,
+	}, nil)
+	if err != nil {
+		t.Fatalf("UpdatePreferences(false): %v", err)
+	}
+	if updated.BrowserCacheEnabled || updated.BrowserCacheEffective {
+		t.Fatalf("updated browser cache = (enabled=%v effective=%v), want (false, false)",
+			updated.BrowserCacheEnabled, updated.BrowserCacheEffective)
+	}
+	if updated.ETag == initial.ETag || updated.LatestSeq <= initial.LatestSeq {
+		t.Fatalf("ETag/LatestSeq did not advance: etag=%q->%q seq=%d->%d",
+			initial.ETag, updated.ETag, initial.LatestSeq, updated.LatestSeq)
+	}
+	if !slices.Equal(env.browserCacheDisabledWSs, []string{alice.WorkspaceID}) {
+		t.Fatalf("browserCacheDisabledWSs = %v, want [%s]", env.browserCacheDisabledWSs, alice.WorkspaceID)
+	}
+	row, err := env.store.Queries().GetPreferences(ctx, alice.WorkspaceID)
+	if err != nil {
+		t.Fatalf("GetPreferences: %v", err)
+	}
+	if row.BrowserCacheEnabled != 0 {
+		t.Fatalf("SQL user_preferences.browser_cache_enabled = %d, want 0", row.BrowserCacheEnabled)
+	}
+	if strings.Contains(row.Document, "browser_cache_enabled") || strings.Contains(row.Document, "browser_cache_effective") {
+		t.Fatalf("user_preferences.document unexpectedly stored browser_cache fields: %s", row.Document)
+	}
+
+	// 3. Non-settings SavePreferences callers (e.g. calendar/trash.go) preserve browser_cache_enabled=0.
+	env.saveRawPreferences(t, alice.WorkspaceID, `{"theme":"stone","browser_cache_enabled":true}`, row.Revision+1)
+	preserved, err := env.svc.Preferences(ctx, alice.WorkspaceID)
+	if err != nil {
+		t.Fatalf("Preferences(after SavePreferences): %v", err)
+	}
+	if preserved.BrowserCacheEnabled || preserved.BrowserCacheEffective {
+		t.Fatalf("SavePreferences clobbered SQL browser_cache_enabled column: enabled=%v effective=%v",
+			preserved.BrowserCacheEnabled, preserved.BrowserCacheEffective)
+	}
+
+	// 4. Patching an unrelated preference while disabled does not refire callback.
+	cobalt := "cobalt"
+	afterTheme, err := env.svc.UpdatePreferences(ctx, alice, preserved.ETag, PreferencePatch{
+		Theme: &cobalt,
+	}, nil)
+	if err != nil {
+		t.Fatalf("UpdatePreferences(theme): %v", err)
+	}
+	if afterTheme.BrowserCacheEnabled || len(env.browserCacheDisabledWSs) != 1 {
+		t.Fatalf("afterTheme = (enabled=%v callbacks=%d), want (false, 1)",
+			afterTheme.BrowserCacheEnabled, len(env.browserCacheDisabledWSs))
+	}
+
+	// 5. Re-enabling sets SQL column back to 1 without firing disable callback.
+	enabled := true
+	reEnabled, err := env.svc.UpdatePreferences(ctx, alice, afterTheme.ETag, PreferencePatch{
+		BrowserCacheEnabled: &enabled,
+	}, nil)
+	if err != nil {
+		t.Fatalf("UpdatePreferences(true): %v", err)
+	}
+	if !reEnabled.BrowserCacheEnabled || !reEnabled.BrowserCacheEffective || len(env.browserCacheDisabledWSs) != 1 {
+		t.Fatalf("reEnabled = (enabled=%v effective=%v callbacks=%d), want (true, true, 1)",
+			reEnabled.BrowserCacheEnabled, reEnabled.BrowserCacheEffective, len(env.browserCacheDisabledWSs))
+	}
+	row, err = env.store.Queries().GetPreferences(ctx, alice.WorkspaceID)
+	if err != nil || row.BrowserCacheEnabled != 1 {
+		t.Fatalf("SQL browser_cache_enabled after re-enable = (%d, %v), want (1, nil)", row.BrowserCacheEnabled, err)
+	}
+
+	// 6. Admin override precedence: when Instance browser_cache.enabled=false,
+	// User's saved browser_cache_enabled=true stays preserved while browser_cache_effective=false.
+	adminDisabledCfg, err := env.cfg.WithOperationalSettings(map[string]string{
+		config.BrowserCacheEnabledKey: "false",
+	})
+	if err != nil {
+		t.Fatalf("WithOperationalSettings(false): %v", err)
+	}
+	env.cfg = adminDisabledCfg
+	overridden, err := env.svc.Preferences(ctx, alice.WorkspaceID)
+	if err != nil {
+		t.Fatalf("Preferences(admin disabled): %v", err)
+	}
+	if !overridden.BrowserCacheEnabled || overridden.BrowserCacheEffective {
+		t.Fatalf("admin-overridden prefs = (enabled=%v effective=%v), want (true, false)",
+			overridden.BrowserCacheEnabled, overridden.BrowserCacheEffective)
+	}
+
+	// Even if User saves browser_cache_enabled=true while Admin has disabled it,
+	// browser_cache_effective remains false.
+	stillOverridden, err := env.svc.UpdatePreferences(ctx, alice, overridden.ETag, PreferencePatch{
+		BrowserCacheEnabled: &enabled,
+	}, nil)
+	if err != nil {
+		t.Fatalf("UpdatePreferences(true while admin disabled): %v", err)
+	}
+	if !stillOverridden.BrowserCacheEnabled || stillOverridden.BrowserCacheEffective {
+		t.Fatalf("stillOverridden = (enabled=%v effective=%v), want (true, false)",
+			stillOverridden.BrowserCacheEnabled, stillOverridden.BrowserCacheEffective)
+	}
+
+	// When Admin re-enables, Alice's saved preference takes effect immediately.
+	adminEnabledCfg, err := env.cfg.WithOperationalSettings(map[string]string{
+		config.BrowserCacheEnabledKey: "true",
+	})
+	if err != nil {
+		t.Fatalf("WithOperationalSettings(true): %v", err)
+	}
+	env.cfg = adminEnabledCfg
+	restored, err := env.svc.Preferences(ctx, alice.WorkspaceID)
+	if err != nil {
+		t.Fatalf("Preferences(admin re-enabled): %v", err)
+	}
+	if !restored.BrowserCacheEnabled || !restored.BrowserCacheEffective {
+		t.Fatalf("restored = (enabled=%v effective=%v), want (true, true)",
+			restored.BrowserCacheEnabled, restored.BrowserCacheEffective)
 	}
 }

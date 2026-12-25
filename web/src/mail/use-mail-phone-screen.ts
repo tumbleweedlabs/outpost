@@ -22,6 +22,10 @@ export function useMailPhoneScreen({
   const pushedScreen = useRef<MailPhoneScreen | null>(null);
   const lastPhoneScreen = useRef(phoneScreen);
 
+  useEffect(() => () => {
+    pushedScreen.current = null;
+  }, []);
+
   function showPhoneScreen(screen: MailPhoneScreen) {
     pushedScreen.current = screen;
     onPhoneScreen(screen, phoneScreen ? 'replace' : 'push');

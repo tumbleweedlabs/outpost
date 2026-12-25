@@ -362,3 +362,77 @@ func TestAdminStreamRechecksSessionStillActive(t *testing.T) {
 		t.Fatalf("inactive session status = %d, want 401", rec.Code)
 	}
 }
+
+func TestAdminStreamEventFilterAndHasSubscribersFor(t *testing.T) {
+	t.Parallel()
+
+	hub := adminstream.NewHub(adminstream.HubOptions{})
+	t.Cleanup(hub.Shutdown)
+
+	filteredCtx, cancelFiltered := context.WithCancel(t.Context())
+	defer cancelFiltered()
+	filteredRec := &blockingResponseWriter{
+		header:  make(http.Header),
+		flushed: make(chan struct{}),
+		unblock: make(chan struct{}),
+	}
+	close(filteredRec.unblock)
+	filteredReq := httptest.NewRequest(
+		http.MethodGet,
+		"/api/v1/admin/events?events=storage.usage_changed,mobile_push.updated",
+		nil,
+	).WithContext(authctx.WithPrincipal(filteredCtx, &authctx.Principal{
+		UserID:      "usr_admin",
+		WorkspaceID: "ws_admin",
+		TokenID:     "ses_filtered",
+		IsAdmin:     true,
+	}))
+	filteredDone := make(chan struct{})
+	go func() {
+		defer close(filteredDone)
+		hub.ServeHTTP(filteredRec, filteredReq)
+	}()
+	<-filteredRec.flushed
+
+	if !hub.HasSubscribersFor(adminstream.EventStorageUsageChanged) {
+		t.Fatal("expected filtered subscriber to match storage.usage_changed")
+	}
+	if !hub.HasSubscribersFor(adminstream.EventMobilePushUpdated) {
+		t.Fatal("expected filtered subscriber to match mobile_push.updated")
+	}
+	if hub.HasSubscribersFor(adminstream.EventSystemOverview) {
+		t.Fatal("filtered storage/mobile_push subscriber must not trigger system.overview")
+	}
+
+	// Opening an unfiltered subscriber enables EventSystemOverview.
+	fullCtx, cancelFull := context.WithCancel(t.Context())
+	defer cancelFull()
+	fullRec := &blockingResponseWriter{
+		header:  make(http.Header),
+		flushed: make(chan struct{}),
+		unblock: make(chan struct{}),
+	}
+	close(fullRec.unblock)
+	fullReq := httptest.NewRequest(http.MethodGet, "/api/v1/admin/events", nil).
+		WithContext(authctx.WithPrincipal(fullCtx, &authctx.Principal{
+			UserID:      "usr_admin",
+			WorkspaceID: "ws_admin",
+			TokenID:     "ses_full",
+			IsAdmin:     true,
+		}))
+	fullDone := make(chan struct{})
+	go func() {
+		defer close(fullDone)
+		hub.ServeHTTP(fullRec, fullReq)
+	}()
+	<-fullRec.flushed
+
+	if !hub.HasSubscribersFor(adminstream.EventSystemOverview) {
+		t.Fatal("expected unfiltered subscriber to match system.overview")
+	}
+
+	cancelFull()
+	<-fullDone
+	cancelFiltered()
+	<-filteredDone
+}

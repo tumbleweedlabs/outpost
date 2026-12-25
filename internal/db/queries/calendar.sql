@@ -54,9 +54,18 @@ DELETE FROM calendar_events WHERE workspace_id = ? AND id = ?;
 -- name: ListCalendarOccurrenceSources :many
 SELECT * FROM calendar_events
 WHERE workspace_id = sqlc.arg(workspace_id)
-    AND (id > sqlc.arg(after_id) OR (id = sqlc.arg(after_id) AND sqlc.arg(resume_series)))
+    AND id >= sqlc.arg(after_id)
+    AND (id > sqlc.arg(after_id) OR sqlc.arg(resume_series))
     AND (recurring = 1 OR (starts_at < sqlc.arg(latest_start) AND (ends_at >= sqlc.arg(earliest_end) OR ends_at = '')))
 ORDER BY id LIMIT sqlc.arg(page_size);
+
+-- name: ListWorkspaceCalendarOccurrenceMeta :many
+SELECT c.id, c.read_only, c.sync_connection_id,
+    CAST(COALESCE(d.account_label, '') AS TEXT) AS account_address
+FROM calendars c
+LEFT JOIN dav_collections dc ON dc.workspace_id = c.workspace_id AND dc.calendar_id = c.id
+LEFT JOIN dav_connections d ON d.connection_id = dc.connection_id
+WHERE c.workspace_id = ?;
 
 -- name: GetCalendarEventByUID :one
 SELECT * FROM calendar_events WHERE workspace_id = ? AND calendar_id = ? AND uid = ?;

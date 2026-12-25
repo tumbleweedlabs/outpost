@@ -46,9 +46,10 @@ type MailConversationSummary struct {
 	CanMoveToInbox bool   `json:"can_move_to_inbox,omitempty" doc:"True in mixed unified views (All Mail, Starred) and Rule-backed Mail Views when the conversation has at least one in-scope message outside the Inbox eligible for move_to_inbox."`
 	HasDraft       bool   `json:"has_draft,omitempty" doc:"True when the conversation has at least one saved draft linked to it."`
 	DraftCount     int64  `json:"draft_count,omitempty" doc:"Number of deduplicated saved drafts linked to the conversation."`
-	DraftID        string `json:"draft_id,omitempty" doc:"Newest saved draft linked to the conversation (drf_... or msg_...)."`
-	DraftSnippet   string `json:"draft_snippet,omitempty" doc:"Preview of the newest saved draft linked to the conversation."`
-	DraftUpdatedAt string `json:"draft_updated_at,omitempty" doc:"When the newest saved draft linked to the conversation was last edited."`
+	DraftID        string   `json:"draft_id,omitempty" doc:"Newest saved draft linked to the conversation (drf_... or msg_...)."`
+	DraftSnippet   string   `json:"draft_snippet,omitempty" doc:"Preview of the newest saved draft linked to the conversation."`
+	DraftUpdatedAt string   `json:"draft_updated_at,omitempty" doc:"When the newest saved draft linked to the conversation was last edited."`
+	Views          []string `json:"views,omitempty" doc:"Mail View IDs this conversation currently belongs to (union across its active messages)."`
 }
 
 // MailThreadDraftResource is one draft linked to a conversation: either an
@@ -87,7 +88,6 @@ type MailConversationMessage struct {
 	MailMessageSummary
 	CopyIDs []string `json:"copy_ids" doc:"Every stored copy of this message (msg_...), one per folder it is in."`
 	IsSent  bool     `json:"is_sent" doc:"True when any stored copy sits in Sent, or when From matches a Mail Account email or Sending Identity in the Workspace and the message does not exist exclusively in Spam."`
-	Views   []string `json:"views,omitempty" doc:"Mail View IDs this message currently belongs to (union across its active copies)."`
 }
 
 // ListConversationsParams filters and paginates GET /api/v1/mail/conversations.
@@ -117,6 +117,7 @@ func (s *Service) ListConversations(ctx context.Context, workspaceID string, par
 		byThread       = map[string][]sqlcgen.ListMailConversationStatsRow{}
 		draftByThread  map[string]threadDraftSummary
 		canMoveToInbox map[string]bool
+		viewsByThread  map[string][]string
 	)
 	checkMoveToInbox := f.folderID == "" && (f.view == ViewAllMail || f.view == ViewFlagged)
 	attachDrafts := f.folderRole != RoleDrafts && f.view != ViewDrafts && !showsHidden(f.folderRole)
@@ -144,6 +145,12 @@ func (s *Service) ListConversations(ctx context.Context, workspaceID string, par
 			}
 			for _, r := range rows {
 				byThread[r.ThreadID] = append(byThread[r.ThreadID], r)
+			}
+		}
+		if len(threadIDs) > 0 && f.folderRole != RoleDrafts && f.view != ViewDrafts && !showsHidden(f.folderRole) {
+			viewsByThread, err = viewsForConversationStatsTx(ctx, q, workspaceID, byThread)
+			if err != nil {
+				return err
 			}
 		}
 		if attachDrafts && len(threadIDs) > 0 {
@@ -179,6 +186,9 @@ func (s *Service) ListConversations(ctx context.Context, workspaceID string, par
 	for _, h := range heads {
 		stats := byThread[h.row.ThreadID]
 		item := conversationSummary(h.row, stats)
+		if vids := viewsByThread[h.row.ThreadID]; len(vids) > 0 {
+			item.Views = vids
+		}
 		if checkMoveToInbox {
 			item.CanMoveToInbox = canMoveToInbox[h.row.ThreadID]
 		}
@@ -222,6 +232,7 @@ func (s *Service) GetConversation(ctx context.Context, workspaceID, threadID str
 		draftAccountID string
 		activeFollowUp *MailActiveFollowUp
 		viewsByMsg     map[string][]string
+		ruleRank       map[string]int
 	)
 	err := s.store.ReadTxSQL(ctx, func(ctx context.Context, tx *sql.Tx) error {
 		q := sqlcgen.New(tx)
@@ -278,11 +289,11 @@ func (s *Service) GetConversation(ctx context.Context, workspaceID, threadID str
 					isDraft:     r.MailMessage.IsDraft != 0,
 				})
 			}
-			viewsByMsg, err = activeViewsForMessagesTx(ctx, q, workspaceID, msgIDs)
+			viewsByMsg, ruleRank, err = activeViewsForMessagesTx(ctx, q, workspaceID, msgIDs)
 			if err != nil {
 				return err
 			}
-			if err := appendLiveVIPViewsTx(ctx, q, workspaceID, viewsByMsg, vipCandidates); err != nil {
+			if err := appendLiveVIPViewsTx(ctx, q, workspaceID, viewsByMsg, vipCandidates, ruleRank); err != nil {
 				return err
 			}
 		}
@@ -374,16 +385,16 @@ func (s *Service) GetConversation(ctx context.Context, workspaceID, threadID str
 		for _, copyID := range g.copies {
 			msgViews = append(msgViews, viewsByMsg[copyID]...)
 		}
-		msgViews = sortMailViewIDs(msgViews)
+		msgViews = sortMailViewIDsWithRuleRank(msgViews, ruleRank)
+		sum.Views = msgViews
 		convViews = append(convViews, msgViews...)
 		conv.Messages = append(conv.Messages, MailConversationMessage{
 			MailMessageSummary: sum,
 			CopyIDs:            g.copies,
 			IsSent:             g.hasSentCopy || g.ownNonSpam,
-			Views:              msgViews,
 		})
 	}
-	conv.Views = sortMailViewIDs(convViews)
+	conv.Views = sortMailViewIDsWithRuleRank(convViews, ruleRank)
 	if len(conv.Messages) > 0 {
 		conv.Subject = conv.Messages[len(conv.Messages)-1].Subject
 	} else if len(conv.Drafts) > 0 {

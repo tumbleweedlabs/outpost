@@ -1,5 +1,6 @@
 import { infiniteQueryOptions, useInfiniteQuery, useQuery, type InfiniteData, type QueryKey } from '@tanstack/react-query';
 import { apiClient } from '../api/client';
+import { recordQuerySeq } from '../api/query-seq';
 import { APIError, requireData } from '../api/result';
 import type { components, operations } from '../api/schema';
 import { isIndexing } from '../drive/listing';
@@ -57,7 +58,12 @@ export function useNoteFolderStatus(userID: string, enabled = true) {
     enabled,
     retry: (failureCount, error) => !isIndexing(error) && failureCount < 1,
     refetchInterval: (query) => (isIndexing(query.state.error) ? 1000 : false),
-    queryFn: ({ signal }) => getNoteFoldersRequest(signal),
+    queryFn: async ({ client, queryKey, signal }) => {
+      const result = await apiClient.GET('/api/v1/notes/folders', { signal });
+      const data = requireData(result);
+      recordQuerySeq(result.response, { client, queryKey, signal });
+      return data;
+    },
   });
 }
 
@@ -82,9 +88,14 @@ export function useNoteTags(
     retry: (failureCount, error) => !isIndexing(error) && failureCount < 1,
     refetchInterval: (query) => (isIndexing(query.state.error) ? 1000 : false),
     getNextPageParam: (page) => page.next_cursor ?? undefined,
-    queryFn: async ({ signal, pageParam }) => requireData(await apiClient.GET('/api/v1/notes/tags', {
-      signal, params: { query: { sort, cursor: pageParam, ...(limit !== undefined ? { limit } : {}) } },
-    })),
+    queryFn: async ({ client, queryKey, signal, pageParam }) => {
+      const result = await apiClient.GET('/api/v1/notes/tags', {
+        signal, params: { query: { sort, cursor: pageParam, ...(limit !== undefined ? { limit } : {}) } },
+      });
+      const data = requireData(result);
+      recordQuerySeq(result.response, { client, queryKey, signal, isNextPage: pageParam !== undefined });
+      return data;
+    },
   });
 }
 
@@ -240,14 +251,17 @@ export function notesListInfiniteQueryOptions(userID: string, options: UseNotesL
     retry: (failureCount, error) => !isIndexing(error) && failureCount < 1,
     refetchInterval: (query) => (isIndexing(query.state.error) ? 1000 : false),
     getNextPageParam: (page) => page.next_cursor ?? undefined,
-    queryFn: async ({ signal, pageParam }): Promise<NoteList> => requireData(
-      await apiClient.GET('/api/v1/notes', {
+    queryFn: async ({ client, queryKey, signal, pageParam }): Promise<NoteList> => {
+      const result = await apiClient.GET('/api/v1/notes', {
         signal,
         params: {
           query: buildNotesListQuery({ view, sort, parentID, direct, preview, pinned, serverRecent }, pageParam),
         },
-      }),
-    ),
+      });
+      const data = requireData(result);
+      recordQuerySeq(result.response, { client, queryKey, signal, isNextPage: pageParam !== undefined });
+      return data;
+    },
   });
 }
 

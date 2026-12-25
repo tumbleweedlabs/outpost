@@ -2,7 +2,7 @@
  * Recently deleted: the notes deleted from the Notes folder, still in Drive's
  * Trash. Restore puts one back in its folder; Delete permanently asks first.
  */
-import { useInfiniteQuery, useMutation, useQueryClient, type InfiniteData, type QueryKey } from '@tanstack/react-query';
+import { useInfiniteQuery, useMutation, useQueryClient, type InfiniteData, type QueryClient, type QueryKey } from '@tanstack/react-query';
 import { Folder, RotateCcw, Trash2 } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { apiClient } from '../api/client';
@@ -30,6 +30,25 @@ function daysLeft(expiresAt: string, now: number) {
 
 export function deletedNotesKey(userID: string) {
   return ['notes', userID, 'deleted'] as const;
+}
+
+/**
+ * Strictly server-confirmed permanent deletion for a Note or Note folder in Trash.
+ * Never mutates the Notes Trash cache until the server responds.
+ */
+export async function executeNotePermanentDelete(
+  queryClient: QueryClient,
+  userID: string,
+  itemID: string,
+): Promise<boolean> {
+  const result = await apiClient.DELETE('/api/v1/drive/trash/{id}', { params: { path: { id: itemID } } });
+  checkResponse(result);
+  const queued = result.response.status === 202;
+  await Promise.all([
+    queryClient.invalidateQueries({ queryKey: ['notes', userID] }),
+    queryClient.invalidateQueries({ queryKey: ['drive', userID] }),
+  ]);
+  return queued;
 }
 
 /** Notes and note folders, without attachments that were deleted alongside them. */
@@ -140,14 +159,9 @@ export function RecentlyDeletedList({ userID, notesPath, canDelete, onRestored }
   });
 
   const purge = useMutation({
-    mutationFn: async (item: TrashItem) => {
-      const result = await apiClient.DELETE('/api/v1/drive/trash/{id}', { params: { path: { id: item.id } } });
-      checkResponse(result);
-      return result.response.status === 202;
-    },
+    mutationFn: (item: TrashItem) => executeNotePermanentDelete(queryClient, userID, item.id),
     onSuccess: (queued, item) => {
       setPurging(undefined);
-      void refresh();
       showToast({ message: queued ? `Deleting “${displayName(item)}” permanently…` : `Deleted “${displayName(item)}” permanently` });
     },
   });

@@ -1,6 +1,6 @@
 import { mkdir, readFile, readdir, rename, rm, utimes, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { admin, expect, newTestContext, openUserMenu, post, regularUser, searchIn, test } from './instance';
+import { admin, expect, newTestContext, openUserMenu, post, regularUser, searchIn, test, visibleApp } from './instance';
 import type { components } from '../src/api/schema';
 
 test.describe('Notes and standalone Drive Markdown', () => {
@@ -58,7 +58,7 @@ test.describe('Notes and standalone Drive Markdown', () => {
     await move.getByRole('button', { name: 'Move', exact: true }).click();
     await expect(page.getByTestId('note-path')).toHaveText('Notes/Projects/Zulu.md');
     const notePath = new URL(page.url()).pathname;
-    expect(await readFile(join(vault, 'Zulu.md'), 'utf8')).toBe(zuluContent);
+    await expect.poll(() => readFile(join(vault, 'Zulu.md'), 'utf8').catch(() => null)).toBe(zuluContent);
 
     // New folder is named in place, in the selected folder, and opens.
     await page.getByRole('button', { name: 'New folder', exact: true }).click();
@@ -71,7 +71,7 @@ test.describe('Notes and standalone Drive Markdown', () => {
     await list.getByRole('link', { name: /^Alpha/ }).dragTo(drafts);
     await drafts.click();
     await expect(list.getByRole('link', { name: /^Alpha/ })).toBeVisible();
-    expect(await readFile(join(vault, 'Ideas', 'Drafts', 'Alpha.md'), 'utf8')).toBe('# Alpha\n');
+    await expect.poll(() => readFile(join(vault, 'Ideas', 'Drafts', 'Alpha.md'), 'utf8').catch(() => null)).toBe('# Alpha\n');
 
     await page.goto('/drive');
     await page.getByRole('table', { name: 'All files list' }).getByRole('link', { name: 'Notes', exact: true }).click();
@@ -119,7 +119,7 @@ test.describe('Notes and standalone Drive Markdown', () => {
     }));
     expect(sizes.scroll).toBe(sizes.client);
     expect(sizes.editor).toBeGreaterThanOrEqual(640);
-    await expect(page.getByTestId('pillar-sidebar')).toBeVisible();
+    await expect(visibleApp(page).getByTestId('pillar-sidebar')).toBeVisible();
     await expect(page.getByTestId('notes-list-pane').getByRole('searchbox')).toHaveCount(0);
 
     await page.reload();
@@ -132,7 +132,7 @@ test.describe('Notes and standalone Drive Markdown', () => {
     await expect(page.getByTestId('note-editor-pane')).toBeVisible();
 
     await page.setViewportSize({ width: 1024, height: 768 });
-    await expect(page.getByTestId('pillar-sidebar')).toHaveCount(0);
+    await expect(visibleApp(page).getByTestId('pillar-sidebar')).toHaveCount(0);
     await page.getByRole('button', { name: 'Folders: Work' }).click();
     const picker = page.getByTestId('notes-folder-picker');
     await picker.getByRole('button', { name: 'Notes', exact: true }).click();
@@ -596,8 +596,15 @@ test.describe('Notes and standalone Drive Markdown', () => {
     await folders.getByRole('button', { name: 'Work', exact: true }).click();
 
     // The list, scrolled down; one tap opens a note over the whole screen.
+    // Virtualized phone lists render rows on demand as the window scrolls.
     const list = page.getByRole('navigation', { name: 'Notes list' });
     const row = list.getByRole('link', { name: /^Note 20/ });
+    await expect(list.getByRole('link').first()).toBeVisible();
+    await expect.poll(async () => {
+      if ((await row.count()) > 0) return true;
+      await page.evaluate(() => window.scrollBy(0, 480));
+      return (await row.count()) > 0;
+    }).toBe(true);
     await row.scrollIntoViewIfNeeded();
     await expect.poll(() => page.evaluate(() => window.scrollY)).toBeGreaterThan(0);
     const listY = await page.evaluate(() => window.scrollY);
@@ -874,7 +881,7 @@ test.describe('Notes and standalone Drive Markdown', () => {
     await page.keyboard.type(' again');
     await page.getByRole('navigation', { name: 'Notes list' }).click({ position: { x: 5, y: 5 } });
     await expect(page.getByTestId('note-path')).toHaveText('Notes/Same name again.md');
-    await expect.poll(() => readFile(join(root, 'Same name again.md'), 'utf8')).toBe(sameSource.replace('# Same name', '# Same name again'));
+    await expect.poll(() => readFile(join(root, 'Same name again.md'), 'utf8').catch(() => '')).toBe(sameSource.replace('# Same name', '# Same name again'));
   });
 
   test('searches registered Notes, filters by a tag, and reopens a matched note', async ({ page, context, origin, dataDir }) => {
@@ -929,7 +936,15 @@ test.describe('Notes and standalone Drive Markdown', () => {
     const tree = page.getByRole('navigation', { name: 'Note Folders' });
     const list = page.getByRole('navigation', { name: 'Notes list' });
     await tree.getByRole('button', { name: 'Many', exact: true }).click();
-    await list.getByRole('link', { name: /^Note 01/ }).click();
+    await expect(list.getByRole('link').first()).toBeVisible();
+    // Scroll the virtualized list down until Note 01 (oldest of 30) mounts.
+    const note01 = list.getByRole('link', { name: /^Note 01/ });
+    await expect.poll(async () => {
+      if ((await note01.count()) > 0) return true;
+      await list.evaluate((element) => { element.scrollTop += 480; });
+      return (await note01.count()) > 0;
+    }).toBe(true);
+    await note01.click();
     await expect(page.getByTestId('note-path')).toHaveText('Notes/Many/Note 01.md');
     const noteURL = page.url().split('?')[0];
     await list.evaluate((element) => { element.scrollTop = 240; });
@@ -1171,7 +1186,7 @@ test.describe('Notes and standalone Drive Markdown', () => {
     await editorContent.click();
     await page.keyboard.type('? [ \\ / i g d');
     await expect(page.getByTestId('shortcut-guide')).toHaveCount(0);
-    await expect(page.getByTestId('pillar-sidebar')).toBeVisible();
+    await expect(visibleApp(page).getByTestId('pillar-sidebar')).toBeVisible();
     await expect(page).toHaveURL(/\/notes\/itm_/);
     await expect(page.getByTestId('note-save-status')).toHaveText('Saved', { timeout: 5_000 });
     expect(await readFile(join(workspaceRoot, 'Notes', 'Untitled 2.md'), 'utf8')).toBe('? [ \\ / i g d');
@@ -1318,7 +1333,7 @@ test.describe('Notes and standalone Drive Markdown', () => {
     await page.getByRole('button', { name: 'Raw', exact: true }).click();
     await editor.press('ControlOrMeta+End');
     await page.keyboard.insertText(' DRAFT');
-    await expect(page.getByTestId('note-save-status')).toHaveText(/saved locally/i);
+    await expect(visibleApp(page).getByTestId('note-save-status')).toHaveText(/saved locally/i);
     expect(await readFile(moved, 'utf8')).toBe(external);
     await writeFile(moved, 'a newer external version\r\n');
     await page.unroute('**/api/v1/notes/itm_*', disconnect);
@@ -1747,6 +1762,7 @@ test.describe('Notes and standalone Drive Markdown', () => {
 
     // Contacts still keeps its own persisted width after Notes reset.
     await page.getByTestId('nav-contacts').click();
+    await expect(contactsSeparator).toBeVisible();
     await expect.poll(async () => Math.round((await box(contactsList)).width)).toBe(288);
 
     // Phone viewport hides the separator.
@@ -2104,7 +2120,7 @@ test.describe('Notes and standalone Drive Markdown', () => {
     await expect(selectionBar.getByText('1 selected', { exact: true })).toBeVisible();
     await expect(bravoLink).toBeFocused();
     await expect(page.getByTestId('drive-lightbox')).toHaveCount(0);
-    await expect(page.getByTestId('note-editor-pane')).toHaveCount(0);
+    await expect(visibleApp(page).getByTestId('note-editor-pane')).toHaveCount(0);
     await expect(page).not.toHaveURL(/select=|preview=|file=/);
 
     // One-shot reveal stays consumed: clicking another row selects it cleanly without snapping back.
@@ -2125,7 +2141,7 @@ test.describe('Notes and standalone Drive Markdown', () => {
     await expect(smallTable.getByRole('row').filter({ has: page.getByRole('link', { name: 'Charlie.md', exact: true }) })).toHaveAttribute('data-selected', 'true');
     await expect(charlieLink).toBeFocused();
     await expect(page.getByTestId('drive-lightbox')).toHaveCount(0);
-    await expect(page.getByTestId('note-editor-pane')).toHaveCount(0);
+    await expect(visibleApp(page).getByTestId('note-editor-pane')).toHaveCount(0);
     await expect(page).not.toHaveURL(/select=|preview=|file=/);
 
     // 3. Past the first Drive page: right-click Show in Drive auto-pages until found, selects, and scrolls into view.
@@ -2144,7 +2160,7 @@ test.describe('Notes and standalone Drive Markdown', () => {
     await expect(selectionBar.getByText('1 selected', { exact: true })).toBeVisible();
     await expect(zuluDriveLink).toBeFocused();
     await expect(page.getByTestId('drive-lightbox')).toHaveCount(0);
-    await expect(page.getByTestId('note-editor-pane')).toHaveCount(0);
+    await expect(visibleApp(page).getByTestId('note-editor-pane')).toHaveCount(0);
     await expect(page).not.toHaveURL(/select=|preview=|file=/);
 
     // The row on page 2 is actually scrolled into the visible viewport below the sticky header/bar.
@@ -2173,12 +2189,16 @@ test.describe('Notes and standalone Drive Markdown', () => {
 
     // Present the Instance as OIDC-enabled so sign-out uses the browser form navigation path.
     await page.route('**/api/v1/meta', async (route) => {
-      const response = await route.fetch();
-      const body = await response.json() as components['schemas']['MetaResponseBody'];
-      await route.fulfill({
-        response,
-        json: { ...body, oidc: { ...body.oidc, available: true, button_label: 'Example ID' } },
-      });
+      try {
+        const response = await route.fetch();
+        const body = await response.json() as components['schemas']['MetaResponseBody'];
+        await route.fulfill({
+          response,
+          json: { ...body, oidc: { ...body.oidc, available: true, button_label: 'Example ID' } },
+        });
+      } catch {
+        // Ignore in-flight requests aborted when OIDC logout navigates away.
+      }
     });
 
     // Reject note PUT saves so the edited Note deterministically remains dirty.
@@ -2561,7 +2581,7 @@ test.describe('Notes and standalone Drive Markdown', () => {
     await expect(results.getByRole('status')).toHaveText('1 result');
     await expect(results.getByRole('button', { name: 'Remove tag #work/alpha', exact: true })).toBeVisible();
     await tagBrowser.locator('summary').click();
-    const rarePill = pillGroup.getByRole('button', { name: '#work/alpha', exact: true });
+    const rarePill = pillGroup.getByRole('button', { name: /^#work\/alpha(?:\s+1)?$/ });
     await expect(rarePill).toBeVisible();
     await expect(rarePill).toHaveAttribute('aria-pressed', 'true');
   });
