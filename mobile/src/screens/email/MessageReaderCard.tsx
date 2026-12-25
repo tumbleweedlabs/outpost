@@ -46,6 +46,7 @@ import {
   formatEmailTimestamp,
   invalidateMailSenderPhotos,
   normalizeSenderEmail,
+  readCachedMailMessageDetail,
   resolveRowAvatar,
   type MailActiveFollowUp,
   type MailAddress,
@@ -55,6 +56,7 @@ import {
   type MailMessageUnsubscribe,
   type SenderPhotoRecord,
 } from './mail-queries';
+import { useSeedQueryFromCache } from './use-mail-cache-seed';
 
 const UNSUBSCRIBE_UNDO_DELAY_MS = 5000;
 const DAY_MS = 86_400_000;
@@ -246,11 +248,20 @@ export function MessageReaderCard({
     [cacheStore],
   );
 
-  // Fetch full message detail when expanded (reads indexed cache.db offline unless preloaded via initialDetail)
+  // Seed message detail from `cache.db` immediately even while online (`{ updatedAt: 0 }`)
+  // so expanded messages paint from SQLite without waiting on HTTP and reconcile quietly (#1402).
+  useSeedQueryFromCache<MailMessageDetail | null>({
+    enabled: expanded && !initialDetail && Boolean(messageId) && Boolean(cacheStore),
+    queryKey: MAIL_QUERY_KEYS.message(messageId),
+    queryClient,
+    read: () => readCachedMailMessageDetail(cacheStore, messageId),
+  });
+
+  // Fetch full message detail when expanded (SQLite-first online & offline unless preloaded via initialDetail)
   const detailQuery = useQuery({
     queryKey: MAIL_QUERY_KEYS.message(messageId),
     networkMode: 'always',
-    refetchOnReconnect: true,
+    refetchOnReconnect: 'always',
     enabled: expanded && !initialDetail && (Boolean(apiClient) || Boolean(cacheStore)),
     staleTime: 30_000,
     queryFn: async ({ signal }) => {
@@ -259,6 +270,7 @@ export function MessageReaderCard({
         signal,
         cacheStore,
         isOffline,
+        capabilities,
       });
       if (!result && isOffline) {
         return queryClient.getQueryData<MailMessageDetail | null>(

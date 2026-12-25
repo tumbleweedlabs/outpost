@@ -2,7 +2,7 @@ import type { CacheOperationPriority, CacheStore } from './cache-db';
 import type { SqliteBindValue, SqliteTransaction } from './types';
 
 /**
- * Indexed on-demand bulk cache helpers (`cache.db` schema v5, ADR-0036 / #1313).
+ * Indexed on-demand bulk cache helpers (`cache.db` schema v6, ADR-0036 / #1313 / #1402).
  *
  * Background refresh and quiet inactive-tab prefetch write multi-month / full-tree
  * datasets here instead of inflating `query_snapshots`, so cold launches stay fast
@@ -229,6 +229,17 @@ function dedupeStrings(values: readonly string[]): string[] {
   return out;
 }
 
+function extractViewsFromPayload(payload: unknown): readonly string[] | undefined {
+  if (!payload || typeof payload !== 'object' || !('views' in payload)) {
+    return undefined;
+  }
+  const raw = (payload as { readonly views?: unknown }).views;
+  if (!Array.isArray(raw)) {
+    return undefined;
+  }
+  return raw.filter((entry): entry is string => typeof entry === 'string');
+}
+
 function normalizeChunkSize(raw: number | undefined): number {
   if (raw === undefined || !Number.isFinite(raw)) {
     return DEFAULT_BULK_CACHE_CHUNK_SIZE;
@@ -377,6 +388,19 @@ export interface MailCachedConversationInput {
    * background backfill so threads present in multiple folders retain every link).
    */
   readonly mergeFolderIds?: boolean;
+  /**
+   * Mail View IDs this conversation belongs to (`mail_cached_conversation_views`).
+   * When omitted, automatically extracted from `detail.views` or `summary.views`
+   * if present as an array (e.g. `mail_view_summaries`). Pass `[]` with
+   * `mergeViewIds: false` (default) to clear all view links authoritatively.
+   */
+  readonly viewIds?: readonly string[];
+  /**
+   * When `true`, merges `viewIds` into existing `mail_cached_conversation_views`
+   * links for this thread instead of replacing them (used on Mail View fetches
+   * against older servers that omit `summary.views`).
+   */
+  readonly mergeViewIds?: boolean;
   readonly subject?: string | null;
   readonly latestAt?: string | null;
   readonly latestAtMs?: number;
@@ -406,6 +430,7 @@ export interface ListCachedMailConversationsOptions {
   readonly folderId?: string;
   readonly folderIds?: readonly string[];
   readonly excludeFolderIds?: readonly string[];
+  readonly viewId?: string;
   readonly isFlagged?: boolean;
   readonly beforeMs?: number;
   readonly limit?: number;
@@ -561,16 +586,43 @@ export async function upsertCachedMailConversations(
         ],
       );
 
-      if (hasFolderUpdate) {
-        const effectiveRow = await tx.getFirst<{
+      const explicitViewIds = item.viewIds;
+      const payloadDetailViews =
+        explicitViewIds === undefined ? extractViewsFromPayload(item.detail) : undefined;
+      const payloadSummaryViews =
+        explicitViewIds === undefined && payloadDetailViews === undefined
+          ? extractViewsFromPayload(item.summary)
+          : undefined;
+      const resolvedViewIds =
+        explicitViewIds !== undefined
+          ? dedupeStrings(explicitViewIds)
+          : payloadDetailViews !== undefined
+            ? dedupeStrings(payloadDetailViews)
+            : payloadSummaryViews !== undefined
+              ? dedupeStrings(payloadSummaryViews)
+              : undefined;
+      const shouldMergeViews = explicitViewIds !== undefined ? Boolean(item.mergeViewIds) : false;
+
+      let effectiveRow:
+        | {
+            readonly account_id: string;
+            readonly latest_at_ms: number;
+          }
+        | null
+        | undefined;
+      if (hasFolderUpdate || resolvedViewIds !== undefined) {
+        effectiveRow = await tx.getFirst<{
           readonly account_id: string;
           readonly latest_at_ms: number;
         }>(
           'SELECT account_id, latest_at_ms FROM mail_cached_conversations WHERE thread_id = ?',
           [threadId],
         );
-        const effectiveAccountId = effectiveRow?.account_id ?? accountId;
-        const effectiveLatestMs = Number(effectiveRow?.latest_at_ms ?? latestAtMs);
+      }
+      const effectiveAccountId = effectiveRow?.account_id ?? accountId;
+      const effectiveLatestMs = Number(effectiveRow?.latest_at_ms ?? latestAtMs);
+
+      if (hasFolderUpdate) {
         await tx.run('DELETE FROM mail_cached_conversation_folders WHERE thread_id = ?', [
           threadId,
         ]);
@@ -591,6 +643,35 @@ export async function upsertCachedMailConversations(
       } else if (latestAtMs > 0) {
         await tx.run(
           `UPDATE mail_cached_conversation_folders
+           SET account_id = ?, latest_at_ms = ?
+           WHERE thread_id = ?`,
+          [accountId, latestAtMs, threadId],
+        );
+      }
+
+      if (resolvedViewIds !== undefined) {
+        if (!shouldMergeViews) {
+          await tx.run('DELETE FROM mail_cached_conversation_views WHERE thread_id = ?', [
+            threadId,
+          ]);
+        }
+        for (const viewId of resolvedViewIds) {
+          await tx.run(
+            `INSERT INTO mail_cached_conversation_views (
+              view_id,
+              thread_id,
+              account_id,
+              latest_at_ms
+            ) VALUES (?, ?, ?, ?)
+            ON CONFLICT(view_id, thread_id) DO UPDATE SET
+              account_id = excluded.account_id,
+              latest_at_ms = excluded.latest_at_ms`,
+            [viewId, threadId, effectiveAccountId, effectiveLatestMs],
+          );
+        }
+      } else if (latestAtMs > 0) {
+        await tx.run(
+          `UPDATE mail_cached_conversation_views
            SET account_id = ?, latest_at_ms = ?
            WHERE thread_id = ?`,
           [accountId, latestAtMs, threadId],
@@ -631,6 +712,7 @@ export async function listCachedMailConversations<TSummary = unknown, TDetail = 
     ...(options?.folderIds ?? []),
   ]);
   const excludeFolderIds = dedupeStrings(options?.excludeFolderIds ?? []);
+  const viewIdFilter = options?.viewId?.trim() || null;
   const accountIdFilter = options?.accountId?.trim() || null;
   const isFlaggedFilter = options?.isFlagged;
   const beforeMsFilter =
@@ -641,6 +723,43 @@ export async function listCachedMailConversations<TSummary = unknown, TDetail = 
   const offset = normalizeOffset(options?.offset);
 
   return cache.withDatabase(async (db) => {
+    if (viewIdFilter) {
+      const whereClauses: string[] = ['cv.view_id = ?'];
+      const params: SqliteBindValue[] = [viewIdFilter];
+      if (accountIdFilter) {
+        whereClauses.push('cv.account_id = ?');
+        params.push(accountIdFilter);
+      }
+      if (isFlaggedFilter !== undefined) {
+        whereClauses.push('c.is_flagged = ?');
+        params.push(isFlaggedFilter ? 1 : 0);
+      }
+      if (excludeFolderIds.length > 0) {
+        const placeholders = excludeFolderIds.map(() => '?').join(', ');
+        whereClauses.push(
+          `(c.primary_folder_id NOT IN (${placeholders}) OR EXISTS (SELECT 1 FROM mail_cached_conversation_folders ok WHERE ok.thread_id = c.thread_id AND ok.folder_id NOT IN (${placeholders})))`,
+        );
+        params.push(...excludeFolderIds, ...excludeFolderIds);
+      }
+      if (beforeMsFilter !== null) {
+        whereClauses.push('cv.latest_at_ms < ?');
+        params.push(beforeMsFilter);
+      }
+      params.push(limit, offset);
+      const rows = await db.getAll<RawMailCachedConversationRow>(
+        `SELECT c.thread_id, c.account_id, c.primary_folder_id, c.folder_ids_json, c.subject,
+                c.latest_at, c.latest_at_ms, c.is_read, c.is_flagged,
+                c.summary_json, c.detail_json, c.cached_at
+         FROM mail_cached_conversation_views cv
+         JOIN mail_cached_conversations c ON c.thread_id = cv.thread_id
+         WHERE ${whereClauses.join(' AND ')}
+         ORDER BY cv.latest_at_ms DESC, cv.thread_id ASC
+         LIMIT ? OFFSET ?`,
+        params,
+      );
+      return rows.map((row) => mapMailConversationRow<TSummary, TDetail>(row));
+    }
+
     if (includeFolderIds.length === 1) {
       const whereClauses: string[] = ['cf.folder_id = ?'];
       const params: SqliteBindValue[] = [includeFolderIds[0]!];
@@ -752,6 +871,7 @@ export async function deleteCachedMailConversations(
     let deleted = 0;
     for (const id of ids) {
       await tx.run('DELETE FROM mail_cached_conversation_folders WHERE thread_id = ?', [id]);
+      await tx.run('DELETE FROM mail_cached_conversation_views WHERE thread_id = ?', [id]);
       const res = await tx.run('DELETE FROM mail_cached_conversations WHERE thread_id = ?', [id]);
       deleted += res.changes;
     }
@@ -769,6 +889,7 @@ export async function deleteCachedMailConversationsByAccount(
   }
   return cache.withTransaction(async (tx) => {
     await tx.run('DELETE FROM mail_cached_conversation_folders WHERE account_id = ?', [trimmed]);
+    await tx.run('DELETE FROM mail_cached_conversation_views WHERE account_id = ?', [trimmed]);
     const res = await tx.run('DELETE FROM mail_cached_conversations WHERE account_id = ?', [
       trimmed,
     ]);
@@ -804,6 +925,9 @@ export async function deleteCachedMailConversationsByFolder(
         [row.thread_id],
       );
       if (remaining.length === 0) {
+        await tx.run('DELETE FROM mail_cached_conversation_views WHERE thread_id = ?', [
+          row.thread_id,
+        ]);
         const res = await tx.run('DELETE FROM mail_cached_conversations WHERE thread_id = ?', [
           row.thread_id,
         ]);
@@ -920,6 +1044,154 @@ export async function reconcileCachedMailFolderLinks(
   return { removedLinks: await runTx(), stoppedOnDiskFull: false };
 }
 
+/**
+ * Reconciles `mail_cached_conversation_views` links for `viewId` across a scanned
+ * timestamp range (`latest_at_ms >= minLatestAtMs`, or the entire view when
+ * `minLatestAtMs` is null): any previously cached thread in `viewId` within that
+ * range that is NOT in `observedThreadIds` has left `viewId` and is removed.
+ */
+export async function reconcileCachedMailConversationViewLinks(
+  cache: CacheStore,
+  viewId: string,
+  observedThreadIds: readonly string[],
+  options?: {
+    readonly minLatestAtMs?: number | null;
+    readonly priority?: CacheOperationPriority;
+    readonly diskFullGuard?: DiskFullGuard;
+  },
+): Promise<{ readonly removedLinks: number; readonly stoppedOnDiskFull: boolean }> {
+  const trimmed = viewId.trim();
+  if (!trimmed) {
+    return { removedLinks: 0, stoppedOnDiskFull: false };
+  }
+  if (options?.diskFullGuard?.isDiskFull()) {
+    return { removedLinks: 0, stoppedOnDiskFull: true };
+  }
+
+  const keepSet = new Set(dedupeStrings(observedThreadIds));
+  const minMs =
+    options?.minLatestAtMs !== undefined &&
+    options.minLatestAtMs !== null &&
+    Number.isFinite(options.minLatestAtMs)
+      ? Math.floor(options.minLatestAtMs)
+      : null;
+
+  const runTx = () =>
+    cache.withTransaction(
+      async (tx) => {
+        const existingRows =
+          minMs !== null
+            ? await tx.getAll<{ readonly thread_id: string }>(
+                `SELECT thread_id FROM mail_cached_conversation_views
+                 WHERE view_id = ? AND latest_at_ms > ?`,
+                [trimmed, minMs],
+              )
+            : await tx.getAll<{ readonly thread_id: string }>(
+                'SELECT thread_id FROM mail_cached_conversation_views WHERE view_id = ?',
+                [trimmed],
+              );
+
+        const staleThreadIds = existingRows
+          .map((row) => row.thread_id)
+          .filter((id) => !keepSet.has(id));
+        if (staleThreadIds.length === 0) {
+          return 0;
+        }
+
+        for (const threadId of staleThreadIds) {
+          await tx.run(
+            'DELETE FROM mail_cached_conversation_views WHERE view_id = ? AND thread_id = ?',
+            [trimmed, threadId],
+          );
+        }
+        return staleThreadIds.length;
+      },
+      { priority: options?.priority ?? 'background' },
+    );
+
+  if (options?.diskFullGuard) {
+    const guarded = await options.diskFullGuard.run(runTx);
+    return guarded.ok
+      ? { removedLinks: guarded.value, stoppedOnDiskFull: false }
+      : { removedLinks: 0, stoppedOnDiskFull: true };
+  }
+  return { removedLinks: await runTx(), stoppedOnDiskFull: false };
+}
+
+/**
+ * Reconciles `mail_cached_message_views` links for `viewId` across a scanned
+ * timestamp range (`date_ms >= minDateMs`, or the entire view when `minDateMs`
+ * is null): any previously cached message in `viewId` within that range that is
+ * NOT in `observedMessageIds` has left `viewId` and is removed.
+ */
+export async function reconcileCachedMailMessageViewLinks(
+  cache: CacheStore,
+  viewId: string,
+  observedMessageIds: readonly string[],
+  options?: {
+    readonly minDateMs?: number | null;
+    readonly priority?: CacheOperationPriority;
+    readonly diskFullGuard?: DiskFullGuard;
+  },
+): Promise<{ readonly removedLinks: number; readonly stoppedOnDiskFull: boolean }> {
+  const trimmed = viewId.trim();
+  if (!trimmed) {
+    return { removedLinks: 0, stoppedOnDiskFull: false };
+  }
+  if (options?.diskFullGuard?.isDiskFull()) {
+    return { removedLinks: 0, stoppedOnDiskFull: true };
+  }
+
+  const keepSet = new Set(dedupeStrings(observedMessageIds));
+  const minMs =
+    options?.minDateMs !== undefined &&
+    options.minDateMs !== null &&
+    Number.isFinite(options.minDateMs)
+      ? Math.floor(options.minDateMs)
+      : null;
+
+  const runTx = () =>
+    cache.withTransaction(
+      async (tx) => {
+        const existingRows =
+          minMs !== null
+            ? await tx.getAll<{ readonly message_id: string }>(
+                `SELECT message_id FROM mail_cached_message_views
+                 WHERE view_id = ? AND date_ms > ?`,
+                [trimmed, minMs],
+              )
+            : await tx.getAll<{ readonly message_id: string }>(
+                'SELECT message_id FROM mail_cached_message_views WHERE view_id = ?',
+                [trimmed],
+              );
+
+        const staleMessageIds = existingRows
+          .map((row) => row.message_id)
+          .filter((id) => !keepSet.has(id));
+        if (staleMessageIds.length === 0) {
+          return 0;
+        }
+
+        for (const messageId of staleMessageIds) {
+          await tx.run(
+            'DELETE FROM mail_cached_message_views WHERE view_id = ? AND message_id = ?',
+            [trimmed, messageId],
+          );
+        }
+        return staleMessageIds.length;
+      },
+      { priority: options?.priority ?? 'background' },
+    );
+
+  if (options?.diskFullGuard) {
+    const guarded = await options.diskFullGuard.run(runTx);
+    return guarded.ok
+      ? { removedLinks: guarded.value, stoppedOnDiskFull: false }
+      : { removedLinks: 0, stoppedOnDiskFull: true };
+  }
+  return { removedLinks: await runTx(), stoppedOnDiskFull: false };
+}
+
 export interface MailCachedMessageInput {
   readonly messageId: string;
   readonly threadId: string;
@@ -929,6 +1201,18 @@ export interface MailCachedMessageInput {
   readonly dateMs?: number;
   readonly isRead?: boolean;
   readonly isFlagged?: boolean;
+  /**
+   * Mail View IDs this message belongs to (`mail_cached_message_views`).
+   * When omitted, automatically extracted from `detail.views` or `summary.views`
+   * if present as an array. Pass `[]` with `mergeViewIds: false` (default) to
+   * clear all view links authoritatively.
+   */
+  readonly viewIds?: readonly string[];
+  /**
+   * When `true`, merges `viewIds` into existing `mail_cached_message_views`
+   * links for this message instead of replacing them.
+   */
+  readonly mergeViewIds?: boolean;
   readonly summary?: unknown;
   readonly detail?: unknown;
   /** Strictly `load_remote=false` (`securityPolicy.mode === 'blocked'`) HTML document. */
@@ -955,6 +1239,7 @@ export interface ListCachedMailMessagesOptions {
   readonly folderId?: string;
   readonly folderIds?: readonly string[];
   readonly excludeFolderIds?: readonly string[];
+  readonly viewId?: string;
   readonly threadId?: string;
   readonly isFlagged?: boolean;
   readonly beforeMs?: number;
@@ -1099,6 +1384,63 @@ export async function upsertCachedMailMessages(
           clearSafeHtml ? 1 : 0,
         ],
       );
+
+      const explicitViewIds = item.viewIds;
+      const payloadDetailViews =
+        explicitViewIds === undefined ? extractViewsFromPayload(item.detail) : undefined;
+      const payloadSummaryViews =
+        explicitViewIds === undefined && payloadDetailViews === undefined
+          ? extractViewsFromPayload(item.summary)
+          : undefined;
+      const resolvedViewIds =
+        explicitViewIds !== undefined
+          ? dedupeStrings(explicitViewIds)
+          : payloadDetailViews !== undefined
+            ? dedupeStrings(payloadDetailViews)
+            : payloadSummaryViews !== undefined
+              ? dedupeStrings(payloadSummaryViews)
+              : undefined;
+      const shouldMergeViews = explicitViewIds !== undefined ? Boolean(item.mergeViewIds) : false;
+
+      if (resolvedViewIds !== undefined) {
+        const effectiveRow = await tx.getFirst<{
+          readonly thread_id: string;
+          readonly account_id: string;
+          readonly date_ms: number;
+        }>(
+          'SELECT thread_id, account_id, date_ms FROM mail_cached_messages WHERE message_id = ?',
+          [messageId],
+        );
+        const effectiveThreadId = effectiveRow?.thread_id ?? threadId;
+        const effectiveAccountId = effectiveRow?.account_id ?? accountId;
+        const effectiveDateMs = Number(effectiveRow?.date_ms ?? dateMs);
+        if (!shouldMergeViews) {
+          await tx.run('DELETE FROM mail_cached_message_views WHERE message_id = ?', [messageId]);
+        }
+        for (const viewId of resolvedViewIds) {
+          await tx.run(
+            `INSERT INTO mail_cached_message_views (
+              view_id,
+              message_id,
+              thread_id,
+              account_id,
+              date_ms
+            ) VALUES (?, ?, ?, ?, ?)
+            ON CONFLICT(view_id, message_id) DO UPDATE SET
+              thread_id = excluded.thread_id,
+              account_id = excluded.account_id,
+              date_ms = excluded.date_ms`,
+            [viewId, messageId, effectiveThreadId, effectiveAccountId, effectiveDateMs],
+          );
+        }
+      } else if (dateMs > 0) {
+        await tx.run(
+          `UPDATE mail_cached_message_views
+           SET thread_id = ?, account_id = ?, date_ms = ?
+           WHERE message_id = ?`,
+          [threadId, accountId, dateMs, messageId],
+        );
+      }
       count += 1;
     }
     return count;
@@ -1188,6 +1530,63 @@ export async function listCachedMailMessages<TSummary = unknown, TDetail = unkno
   cache: CacheStore,
   options?: ListCachedMailMessagesOptions,
 ): Promise<MailCachedMessageRecord<TSummary, TDetail>[]> {
+  const viewIdFilter = options?.viewId?.trim() || null;
+  const includeFolderIds = dedupeStrings([
+    ...(options?.folderId ? [options.folderId] : []),
+    ...(options?.folderIds ?? []),
+  ]);
+  const excludeFolderIds = dedupeStrings(options?.excludeFolderIds ?? []);
+  const direction = options?.order === 'asc' ? 'ASC' : 'DESC';
+  const limit = normalizeLimit(options?.limit, 100);
+  const offset = normalizeOffset(options?.offset);
+
+  if (viewIdFilter) {
+    const whereClauses: string[] = ['mv.view_id = ?'];
+    const params: SqliteBindValue[] = [viewIdFilter];
+    if (options?.accountId?.trim()) {
+      whereClauses.push('mv.account_id = ?');
+      params.push(options.accountId.trim());
+    }
+    if (includeFolderIds.length === 1) {
+      whereClauses.push('m.folder_id = ?');
+      params.push(includeFolderIds[0]!);
+    } else if (includeFolderIds.length > 1) {
+      whereClauses.push(`m.folder_id IN (${includeFolderIds.map(() => '?').join(', ')})`);
+      params.push(...includeFolderIds);
+    }
+    if (excludeFolderIds.length > 0) {
+      whereClauses.push(`m.folder_id NOT IN (${excludeFolderIds.map(() => '?').join(', ')})`);
+      params.push(...excludeFolderIds);
+    }
+    if (options?.threadId?.trim()) {
+      whereClauses.push('mv.thread_id = ?');
+      params.push(options.threadId.trim());
+    }
+    if (options?.isFlagged !== undefined) {
+      whereClauses.push('m.is_flagged = ?');
+      params.push(options.isFlagged ? 1 : 0);
+    }
+    if (options?.beforeMs !== undefined && Number.isFinite(options.beforeMs)) {
+      whereClauses.push('mv.date_ms < ?');
+      params.push(Math.floor(options.beforeMs));
+    }
+    params.push(limit, offset);
+
+    return cache.withDatabase(async (db) => {
+      const rows = await db.getAll<RawMailCachedMessageRow>(
+        `SELECT m.message_id, m.thread_id, m.account_id, m.folder_id, m.date_iso, m.date_ms,
+                m.is_read, m.is_flagged, m.summary_json, m.detail_json, m.safe_html_json, m.cached_at
+         FROM mail_cached_message_views mv
+         JOIN mail_cached_messages m ON m.message_id = mv.message_id
+         WHERE ${whereClauses.join(' AND ')}
+         ORDER BY mv.date_ms ${direction}, mv.message_id ASC
+         LIMIT ? OFFSET ?`,
+        params,
+      );
+      return rows.map((row) => mapMailMessageRow<TSummary, TDetail>(row));
+    });
+  }
+
   const whereClauses: string[] = [];
   const params: SqliteBindValue[] = [];
 
@@ -1195,10 +1594,6 @@ export async function listCachedMailMessages<TSummary = unknown, TDetail = unkno
     whereClauses.push('account_id = ?');
     params.push(options.accountId.trim());
   }
-  const includeFolderIds = dedupeStrings([
-    ...(options?.folderId ? [options.folderId] : []),
-    ...(options?.folderIds ?? []),
-  ]);
   if (includeFolderIds.length === 1) {
     whereClauses.push('folder_id = ?');
     params.push(includeFolderIds[0]!);
@@ -1206,7 +1601,6 @@ export async function listCachedMailMessages<TSummary = unknown, TDetail = unkno
     whereClauses.push(`folder_id IN (${includeFolderIds.map(() => '?').join(', ')})`);
     params.push(...includeFolderIds);
   }
-  const excludeFolderIds = dedupeStrings(options?.excludeFolderIds ?? []);
   if (excludeFolderIds.length > 0) {
     whereClauses.push(`folder_id NOT IN (${excludeFolderIds.map(() => '?').join(', ')})`);
     params.push(...excludeFolderIds);
@@ -1225,9 +1619,6 @@ export async function listCachedMailMessages<TSummary = unknown, TDetail = unkno
   }
 
   const whereSql = whereClauses.length > 0 ? `WHERE ${whereClauses.join(' AND ')}` : '';
-  const direction = options?.order === 'asc' ? 'ASC' : 'DESC';
-  const limit = normalizeLimit(options?.limit, 100);
-  const offset = normalizeOffset(options?.offset);
   params.push(limit, offset);
 
   return cache.withDatabase(async (db) => {
@@ -1255,6 +1646,7 @@ export async function deleteCachedMailMessages(
   return cache.withTransaction(async (tx) => {
     let deleted = 0;
     for (const id of ids) {
+      await tx.run('DELETE FROM mail_cached_message_views WHERE message_id = ?', [id]);
       const res = await tx.run('DELETE FROM mail_cached_messages WHERE message_id = ?', [id]);
       deleted += res.changes;
     }
@@ -1271,6 +1663,7 @@ export async function deleteCachedMailMessagesByAccount(
     return 0;
   }
   return cache.withTransaction(async (tx) => {
+    await tx.run('DELETE FROM mail_cached_message_views WHERE account_id = ?', [trimmed]);
     const res = await tx.run('DELETE FROM mail_cached_messages WHERE account_id = ?', [trimmed]);
     return res.changes;
   });
@@ -1285,6 +1678,11 @@ export async function deleteCachedMailMessagesByFolder(
     return 0;
   }
   return cache.withTransaction(async (tx) => {
+    await tx.run(
+      `DELETE FROM mail_cached_message_views
+       WHERE message_id IN (SELECT message_id FROM mail_cached_messages WHERE folder_id = ?)`,
+      [trimmed],
+    );
     const res = await tx.run('DELETE FROM mail_cached_messages WHERE folder_id = ?', [trimmed]);
     return res.changes;
   });
@@ -1299,6 +1697,7 @@ export async function deleteCachedMailMessagesByThread(
     return 0;
   }
   return cache.withTransaction(async (tx) => {
+    await tx.run('DELETE FROM mail_cached_message_views WHERE thread_id = ?', [trimmed]);
     const res = await tx.run('DELETE FROM mail_cached_messages WHERE thread_id = ?', [trimmed]);
     return res.changes;
   });
@@ -1321,12 +1720,28 @@ export async function pruneCachedMailBefore(
   const cutoff = Math.floor(cutoffMs);
   return cache.withTransaction(
     async (tx) => {
+      await tx.run(
+        `DELETE FROM mail_cached_message_views
+         WHERE message_id IN (
+           SELECT message_id FROM mail_cached_messages
+           WHERE account_id = ? AND date_ms > 0 AND date_ms < ?
+         )`,
+        [trimmed, cutoff],
+      );
       const msgRes = await tx.run(
         'DELETE FROM mail_cached_messages WHERE account_id = ? AND date_ms > 0 AND date_ms < ?',
         [trimmed, cutoff],
       );
       await tx.run(
         `DELETE FROM mail_cached_conversation_folders
+         WHERE thread_id IN (
+           SELECT thread_id FROM mail_cached_conversations
+           WHERE account_id = ? AND latest_at_ms > 0 AND latest_at_ms < ?
+         )`,
+        [trimmed, cutoff],
+      );
+      await tx.run(
+        `DELETE FROM mail_cached_conversation_views
          WHERE thread_id IN (
            SELECT thread_id FROM mail_cached_conversations
            WHERE account_id = ? AND latest_at_ms > 0 AND latest_at_ms < ?

@@ -7,7 +7,7 @@ import type {
   SqliteTransaction,
 } from './types';
 
-export const CACHE_SCHEMA_VERSION = 5;
+export const CACHE_SCHEMA_VERSION = 6;
 /**
  * Maximum FTS5 rows written per SQLite transaction during bulk catch-up/hydration
  * bursts so foreground UI reads (`normal` priority) can interleave immediately
@@ -42,10 +42,14 @@ const REQUIRED_CACHE_TABLES = [
   'recent_opened_items',
   'mail_cached_conversations',
   'mail_cached_conversation_folders',
+  'mail_cached_conversation_views',
   'mail_cached_messages',
+  'mail_cached_message_views',
   'calendar_cached_occurrences',
   'calendar_cached_events',
   'contacts_cached_items',
+  'tasks_cached_items',
+  'tasks_cached_view_order',
   'drive_cached_items',
 ] as const;
 
@@ -645,6 +649,23 @@ CREATE INDEX IF NOT EXISTS idx_mail_cached_conv_folders_lookup
 CREATE INDEX IF NOT EXISTS idx_mail_cached_conv_folders_account
   ON mail_cached_conversation_folders (account_id, folder_id, latest_at_ms DESC, thread_id ASC);
 
+CREATE TABLE IF NOT EXISTS mail_cached_conversation_views (
+  view_id TEXT NOT NULL,
+  thread_id TEXT NOT NULL,
+  account_id TEXT NOT NULL,
+  latest_at_ms INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (view_id, thread_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_mail_cached_conv_views_lookup
+  ON mail_cached_conversation_views (view_id, latest_at_ms DESC, thread_id ASC);
+
+CREATE INDEX IF NOT EXISTS idx_mail_cached_conv_views_thread
+  ON mail_cached_conversation_views (thread_id);
+
+CREATE INDEX IF NOT EXISTS idx_mail_cached_conv_views_account
+  ON mail_cached_conversation_views (account_id, view_id, latest_at_ms DESC, thread_id ASC);
+
 CREATE TABLE IF NOT EXISTS mail_cached_messages (
   message_id TEXT PRIMARY KEY,
   thread_id TEXT NOT NULL,
@@ -671,6 +692,27 @@ CREATE INDEX IF NOT EXISTS idx_mail_cached_messages_folder_date
 
 CREATE INDEX IF NOT EXISTS idx_mail_cached_messages_date
   ON mail_cached_messages (date_ms DESC, message_id ASC);
+
+CREATE TABLE IF NOT EXISTS mail_cached_message_views (
+  view_id TEXT NOT NULL,
+  message_id TEXT NOT NULL,
+  thread_id TEXT NOT NULL,
+  account_id TEXT NOT NULL,
+  date_ms INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (view_id, message_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_mail_cached_msg_views_lookup
+  ON mail_cached_message_views (view_id, date_ms DESC, message_id ASC);
+
+CREATE INDEX IF NOT EXISTS idx_mail_cached_msg_views_message
+  ON mail_cached_message_views (message_id);
+
+CREATE INDEX IF NOT EXISTS idx_mail_cached_msg_views_thread
+  ON mail_cached_message_views (thread_id);
+
+CREATE INDEX IF NOT EXISTS idx_mail_cached_msg_views_account
+  ON mail_cached_message_views (account_id, view_id, date_ms DESC, message_id ASC);
 
 CREATE TABLE IF NOT EXISTS calendar_cached_occurrences (
   occurrence_key TEXT PRIMARY KEY,
@@ -739,6 +781,51 @@ CREATE INDEX IF NOT EXISTS idx_contacts_cached_items_first
 
 CREATE INDEX IF NOT EXISTS idx_contacts_cached_items_last
   ON contacts_cached_items (sort_last ASC, contact_id ASC);
+
+CREATE TABLE IF NOT EXISTS tasks_cached_items (
+  task_id TEXT PRIMARY KEY,
+  task_ref TEXT NOT NULL DEFAULT '',
+  task_ref_lower TEXT NOT NULL DEFAULT '',
+  parent_id TEXT,
+  column_id TEXT NOT NULL DEFAULT '',
+  position TEXT NOT NULL DEFAULT '',
+  due_date TEXT,
+  start_date TEXT,
+  completed_at TEXT,
+  archived_at TEXT,
+  deleted_at TEXT,
+  tags_json TEXT NOT NULL DEFAULT '[]',
+  payload_json TEXT NOT NULL,
+  etag TEXT,
+  updated_at TEXT NOT NULL DEFAULT '',
+  cached_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_tasks_cached_items_ref
+  ON tasks_cached_items (task_ref_lower);
+
+CREATE INDEX IF NOT EXISTS idx_tasks_cached_items_parent
+  ON tasks_cached_items (parent_id, position ASC, task_id ASC);
+
+CREATE INDEX IF NOT EXISTS idx_tasks_cached_items_column
+  ON tasks_cached_items (column_id, position ASC, task_id ASC);
+
+CREATE INDEX IF NOT EXISTS idx_tasks_cached_items_lifecycle
+  ON tasks_cached_items (deleted_at, archived_at, due_date, task_id ASC);
+
+CREATE TABLE IF NOT EXISTS tasks_cached_view_order (
+  view_name TEXT NOT NULL,
+  task_id TEXT NOT NULL,
+  ordinal INTEGER NOT NULL,
+  cached_at TEXT NOT NULL,
+  PRIMARY KEY (view_name, task_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_tasks_cached_view_order_lookup
+  ON tasks_cached_view_order (view_name, ordinal ASC, task_id ASC);
+
+CREATE INDEX IF NOT EXISTS idx_tasks_cached_view_order_task
+  ON tasks_cached_view_order (task_id);
 
 CREATE TABLE IF NOT EXISTS drive_cached_items (
   item_id TEXT PRIMARY KEY,

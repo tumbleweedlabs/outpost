@@ -5536,3 +5536,574 @@ describe('Mobile Email delete-safety and unowned remote draft Discard (#1330)', 
     }
   });
 });
+
+describe('Online SQLite-first Email lists, Mail Views, Follow-ups, Drafts, and Scheduled (#1402)', () => {
+  let tempDir: string;
+
+  beforeEach(async () => {
+    tempDir = await mkdtemp(path.join(tmpdir(), 'outpost-email-online-sqlite-'));
+    resetMailPreferences();
+    resetToastStore();
+    onlineManager.setOnline(true);
+  });
+
+  afterEach(async () => {
+    await rm(tempDir, { recursive: true, force: true });
+  });
+
+  it('paints Mail Views, Follow-ups, Drafts, and Scheduled immediately from cache.db while online and reconciles quietly once HTTP resolves', async () => {
+    const { store } = await openCacheDatabase({
+      dbPath: path.join(tempDir, 'email-online-first.db'),
+      driver: createNodeSqliteDriver(),
+    });
+
+    const accounts = [
+      { id: 'mac_1', email: 'alex@example.com', include_in_all_inboxes: true },
+    ] as components['schemas']['MailAccountResource'][];
+    const folders = [
+      {
+        id: 'mfl_inbox_1',
+        account_id: 'mac_1',
+        role: 'inbox',
+        display_name: 'Inbox',
+        selectable: true,
+        unread_count: 1,
+        total_count: 1,
+      },
+      {
+        id: 'mfl_drafts_1',
+        account_id: 'mac_1',
+        role: 'drafts',
+        display_name: 'Drafts',
+        selectable: true,
+        unread_count: 0,
+        total_count: 1,
+      },
+    ] as components['schemas']['MailFolderResource'][];
+    const views = [
+      {
+        id: 'vip',
+        kind: 'builtin',
+        name: 'VIP',
+        hidden: false,
+        supports_overrides: false,
+        unread_conversations: 1,
+        unread_messages: 1,
+      },
+      {
+        id: 'mrl_finance',
+        kind: 'rule',
+        name: 'Finance',
+        hidden: false,
+        supports_overrides: true,
+        unread_conversations: 1,
+        unread_messages: 1,
+      },
+    ] as components['schemas']['MailViewResource'][];
+
+    await mailQueries.writeCachedMailAccounts(store, accounts);
+    await mailQueries.writeCachedMailFolders(store, folders);
+    await mailQueries.writeCachedMailViews(store, views);
+    await mailQueries.writeCachedMailFollowUps(store, {
+      due: [
+        {
+          id: 'mfu_cached_1',
+          account_id: 'mac_1',
+          thread_id: 'thr_fu_1',
+          sent_message_id: 'msg_fu_1',
+          subject: 'Cached Follow-up Subject',
+          to: [{ name: 'Jordan', address: 'jordan@example.com' }],
+          snippet: 'Checking in',
+          remind_at: '2026-12-19T09:00:00Z',
+          status: 'due',
+        } as components['schemas']['MailFollowUpResource'],
+      ],
+      waiting: [],
+      due_count: 1,
+      waiting_count: 0,
+    });
+    await mailQueries.writeCachedMailDraftsView(store, {
+      items: [
+        {
+          id: 'drf_cached_1',
+          kind: 'draft',
+          account_id: 'mac_1',
+          subject: 'Cached Draft Subject',
+          snippet: 'Draft body preview',
+          to: [{ name: 'Sam', address: 'sam@example.com' }],
+          date: '2026-12-19T12:00:00Z',
+        },
+      ],
+      has_more: false,
+      next_cursor: null,
+      total_count: 1,
+    });
+    await mailQueries.writeCachedMailScheduled(store, {
+      items: [
+        {
+          id: 'out_sched_1',
+          account_id: 'mac_1',
+          subject: 'Cached Scheduled Subject',
+          to: [{ name: 'Pat', address: 'pat@example.com' }],
+          deliver_at: '2026-12-20T15:00:00Z',
+          status: 'scheduled',
+          attempts: 0,
+          created_at: '2026-12-19T12:00:00Z',
+          updated_at: '2026-12-19T12:00:00Z',
+        } as unknown as components['schemas']['MailOutboxResource'],
+      ],
+      has_more: false,
+      next_cursor: null,
+      total_count: 1,
+    });
+    await upsertCachedMailConversations(store, [
+      {
+        threadId: 'thr_vip_cached',
+        accountId: 'mac_1',
+        primaryFolderId: 'mfl_inbox_1',
+        latestAt: '2026-12-19T13:00:00Z',
+        viewIds: ['vip'],
+        summary: makeConversation({
+          id: 'thr_vip_cached',
+          latest_message_id: 'msg_vip_cached',
+          subject: 'Cached VIP Subject',
+          views: ['vip'],
+        }),
+      },
+      {
+        threadId: 'thr_inbox_cached',
+        accountId: 'mac_1',
+        primaryFolderId: 'mfl_inbox_1',
+        latestAt: '2026-12-19T14:00:00Z',
+        summary: makeConversation({
+          id: 'thr_inbox_cached',
+          latest_message_id: 'msg_inbox_cached',
+          subject: 'Cached Inbox Subject',
+        }),
+      },
+    ]);
+
+    type Deferred<T> = { promise: Promise<T>; resolve: (value: T) => void };
+    const makeDeferred = <T,>(): Deferred<T> => {
+      let resolve!: (value: T) => void;
+      const promise = new Promise<T>((r) => {
+        resolve = r;
+      });
+      return { promise, resolve };
+    };
+
+    const vipDeferred = makeDeferred<{ response: Response; data: unknown }>();
+    const followUpsDeferred = makeDeferred<{ response: Response; data: unknown }>();
+    const draftsDeferred = makeDeferred<{ response: Response; data: unknown }>();
+    const scheduledDeferred = makeDeferred<{ response: Response; data: unknown }>();
+
+    const apiClient = {
+      GET: jest.fn(async (route: string, opts?: { params?: { path?: { id?: string } } }) => {
+        if (route === '/api/v1/me/preferences') {
+          return {
+            response: new Response(null, { status: 200 }),
+            data: { mail_conversation_grouping: true },
+          };
+        }
+        if (route === '/api/v1/mail/accounts') {
+          return { response: new Response(null, { status: 200 }), data: { items: accounts } };
+        }
+        if (route === '/api/v1/mail/folders') {
+          return { response: new Response(null, { status: 200 }), data: { items: folders } };
+        }
+        if (route === '/api/v1/mail/views') {
+          return { response: new Response(null, { status: 200 }), data: { items: views } };
+        }
+        if (route === '/api/v1/mail/follow-ups/counts') {
+          return { response: new Response(null, { status: 200 }), data: { due_count: 1, waiting_count: 0 } };
+        }
+        if (route === '/api/v1/mail/snoozes/counts') {
+          return { response: new Response(null, { status: 200 }), data: { conversation_count: 0, message_count: 0 } };
+        }
+        if (route === '/api/v1/mail/vips') {
+          return { response: new Response(null, { status: 200 }), data: { items: [], resolved_emails: [] } };
+        }
+        if (route === '/api/v1/mail/outbox') {
+          return { response: new Response(null, { status: 200 }), data: { items: [] } };
+        }
+        if (route === '/api/v1/mail/conversations') {
+          return new Promise(() => undefined); // Hold Inbox HTTP open to prove cache paints first
+        }
+        if (route === '/api/v1/mail/views/{id}/conversations' && opts?.params?.path?.id === 'vip') {
+          return vipDeferred.promise;
+        }
+        if (route === '/api/v1/mail/follow-ups') {
+          return followUpsDeferred.promise;
+        }
+        if (route === '/api/v1/mail/drafts/view') {
+          return draftsDeferred.promise;
+        }
+        if (route === '/api/v1/mail/scheduled') {
+          return scheduledDeferred.promise;
+        }
+        return { response: new Response(null, { status: 200 }), data: { items: [] } };
+      }),
+      POST: jest.fn(async () => ({ response: new Response(null, { status: 200 }), data: { items: [] } })),
+    } as unknown as OutpostApiClient;
+
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false, gcTime: Infinity } },
+    });
+
+    const view = await render(
+      <QueryClientProvider client={queryClient}>
+        <SafeAreaProvider
+          initialMetrics={{
+            frame: { x: 0, y: 0, width: 390, height: 844 },
+            insets: { top: 0, right: 0, bottom: 0, left: 0 },
+          }}
+        >
+          <ThemeProvider initialPaletteId="graphite" initialMode="light">
+            <AppShell activeRoute="email" onNavigate={jest.fn()}>
+              <EmailScreen
+                apiClient={apiClient}
+                cacheStore={store}
+                queryClient={queryClient}
+                isOffline={false}
+              />
+            </AppShell>
+            <ToastHost />
+          </ThemeProvider>
+        </SafeAreaProvider>
+      </QueryClientProvider>,
+    );
+
+    try {
+      // 0. Standard Inbox list paints immediately from cache.db while Inbox HTTP stays pending!
+      expect(await screen.findByText('Cached Inbox Subject')).toBeTruthy();
+
+      // 1. VIP Mail View paints immediately from mail_cached_conversation_views while HTTP is still pending!
+      await fireEvent.press(screen.getByTestId('email-drawer-toggle'));
+      await fireEvent.press(await screen.findByTestId('email-drawer-view-vip'));
+      expect(await screen.findByText('Cached VIP Subject')).toBeTruthy();
+
+      // Reconciles quietly when live HTTP resolves with updated server subject.
+      await act(async () => {
+        vipDeferred.resolve({
+          response: new Response(null, { status: 200 }),
+          data: {
+            items: [
+              makeConversation({
+                id: 'thr_vip_cached',
+                latest_message_id: 'msg_vip_cached',
+                subject: 'Live VIP Subject',
+                views: ['vip'],
+              }),
+            ],
+            has_more: false,
+            next_cursor: null,
+          },
+        });
+      });
+      expect(await screen.findByText('Live VIP Subject')).toBeTruthy();
+
+      // 2. Follow-ups paints immediately from cache.db while online HTTP is pending, then reconciles.
+      await fireEvent.press(screen.getByTestId('email-drawer-toggle'));
+      await fireEvent.press(await screen.findByTestId('email-drawer-unified-follow_ups'));
+      expect(await screen.findByText('Cached Follow-up Subject')).toBeTruthy();
+
+      await act(async () => {
+        followUpsDeferred.resolve({
+          response: new Response(null, { status: 200 }),
+          data: {
+            due: [
+              {
+                id: 'mfu_cached_1',
+                account_id: 'mac_1',
+                thread_id: 'thr_fu_1',
+                sent_message_id: 'msg_fu_1',
+                subject: 'Live Follow-up Subject',
+                to: [{ name: 'Jordan', address: 'jordan@example.com' }],
+                snippet: 'Updated check-in',
+                remind_at: '2026-12-19T09:00:00Z',
+                status: 'due',
+              },
+            ],
+            waiting: [],
+            due_count: 1,
+            waiting_count: 0,
+          },
+        });
+      });
+      expect(await screen.findByText('Live Follow-up Subject')).toBeTruthy();
+
+      // 3. Drafts view paints immediately from cache.db while online HTTP is pending, then reconciles.
+      await fireEvent.press(screen.getByTestId('email-drawer-toggle'));
+      await fireEvent.press(await screen.findByTestId('email-drawer-unified-drafts'));
+      expect(await screen.findByText('Cached Draft Subject')).toBeTruthy();
+
+      await act(async () => {
+        draftsDeferred.resolve({
+          response: new Response(null, { status: 200 }),
+          data: {
+            items: [
+              {
+                id: 'drf_cached_1',
+                kind: 'draft',
+                account_id: 'mac_1',
+                subject: 'Live Draft Subject',
+                snippet: 'Updated draft preview',
+                to: [{ name: 'Sam', address: 'sam@example.com' }],
+                updated_at: '2026-12-19T12:05:00Z',
+              },
+            ],
+            has_more: false,
+            next_cursor: null,
+            total_count: 1,
+          },
+        });
+      });
+      expect(await screen.findByText('Live Draft Subject')).toBeTruthy();
+
+      // 4. Scheduled view paints immediately from cache.db while online HTTP is pending, then reconciles.
+      await fireEvent.press(screen.getByTestId('email-drawer-toggle'));
+      await fireEvent.press(await screen.findByTestId('email-drawer-unified-scheduled'));
+      expect(await screen.findByText('Cached Scheduled Subject')).toBeTruthy();
+
+      await act(async () => {
+        scheduledDeferred.resolve({
+          response: new Response(null, { status: 200 }),
+          data: {
+            items: [
+              {
+                id: 'out_sched_1',
+                account_id: 'mac_1',
+                subject: 'Live Scheduled Subject',
+                to: [{ name: 'Pat', address: 'pat@example.com' }],
+                deliver_at: '2026-12-20T15:00:00Z',
+                status: 'scheduled',
+              },
+            ],
+            has_more: false,
+            next_cursor: null,
+            total_count: 1,
+          },
+        });
+      });
+      expect(await screen.findByText('Live Scheduled Subject')).toBeTruthy();
+    } finally {
+      queryClient.clear();
+      await view.unmount();
+      await store.close();
+    }
+  });
+
+  it('refetches live accounts and folders on reconnect after an empty offline read and fetches full live thread before online triage on a partial seeded conversation (#1402)', async () => {
+    const { store } = await openCacheDatabase({
+      dbPath: path.join(tempDir, 'email-reconnect-triage.db'),
+      driver: createNodeSqliteDriver(),
+    });
+
+    const accounts = [
+      { id: 'mac_1', email: 'alex@example.com', include_in_all_inboxes: true },
+    ] as components['schemas']['MailAccountResource'][];
+    const folders = [
+      {
+        id: 'mfl_inbox_1',
+        account_id: 'mac_1',
+        role: 'inbox',
+        display_name: 'Inbox',
+        selectable: true,
+        unread_count: 1,
+        total_count: 1,
+      },
+      {
+        id: 'mfl_archive_1',
+        account_id: 'mac_1',
+        role: 'archive',
+        display_name: 'Archive',
+        selectable: true,
+        unread_count: 0,
+        total_count: 0,
+      },
+    ] as components['schemas']['MailFolderResource'][];
+
+    let accountCalls = 0;
+    let convFetchCalls = 0;
+    const actionPosts: unknown[] = [];
+
+    const apiClient = {
+      GET: jest.fn(async (route: string) => {
+        if (route === '/api/v1/me/preferences') {
+          return {
+            response: new Response(null, { status: 200 }),
+            data: { mail_conversation_grouping: true },
+          };
+        }
+        if (route === '/api/v1/mail/accounts') {
+          accountCalls += 1;
+          return { response: new Response(null, { status: 200 }), data: { items: accounts } };
+        }
+        if (route === '/api/v1/mail/folders') {
+          return { response: new Response(null, { status: 200 }), data: { items: folders } };
+        }
+        if (route === '/api/v1/mail/views') {
+          return { response: new Response(null, { status: 200 }), data: { items: [] } };
+        }
+        if (route === '/api/v1/mail/follow-ups/counts') {
+          return { response: new Response(null, { status: 200 }), data: { due_count: 0, waiting_count: 0 } };
+        }
+        if (route === '/api/v1/mail/snoozes/counts') {
+          return { response: new Response(null, { status: 200 }), data: { conversation_count: 0, message_count: 0 } };
+        }
+        if (route === '/api/v1/mail/vips') {
+          return { response: new Response(null, { status: 200 }), data: { items: [], resolved_emails: [] } };
+        }
+        if (route === '/api/v1/mail/drafts/view' || route === '/api/v1/mail/scheduled') {
+          return { response: new Response(null, { status: 200 }), data: { items: [], has_more: false, next_cursor: null, total_count: 0 } };
+        }
+        if (route === '/api/v1/mail/outbox') {
+          return { response: new Response(null, { status: 200 }), data: { items: [] } };
+        }
+        if (route === '/api/v1/mail/conversations') {
+          return {
+            response: new Response(null, { status: 200 }),
+            data: {
+              items: [
+                makeConversation({
+                  id: 'thr_partial_6',
+                  latest_message_id: 'msg_6',
+                  subject: 'Six-Message Thread',
+                  message_count: 6,
+                }),
+              ],
+              has_more: false,
+              next_cursor: null,
+            },
+          };
+        }
+        if (route === '/api/v1/mail/conversations/{id}') {
+          convFetchCalls += 1;
+          return {
+            response: new Response(null, { status: 200 }),
+            data: {
+              id: 'thr_partial_6',
+              account_id: 'mac_1',
+              subject: 'Six-Message Thread',
+              drafts: [],
+              messages: ['msg_1', 'msg_2', 'msg_3', 'msg_4', 'msg_5', 'msg_6'].map((id) => ({
+                id,
+                thread_id: 'thr_partial_6',
+                account_id: 'mac_1',
+                folder_id: 'mfl_inbox_1',
+              })),
+            },
+          };
+        }
+        return { response: new Response(null, { status: 200 }), data: { items: [] } };
+      }),
+      POST: jest.fn(async (route: string, opts?: { body?: unknown }) => {
+        if (route === '/api/v1/mail/messages/actions') {
+          actionPosts.push(opts?.body);
+        }
+        return { response: new Response(null, { status: 200 }), data: { items: [] } };
+      }),
+    } as unknown as OutpostApiClient;
+
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false, gcTime: Infinity } },
+    });
+
+    // 1. Mount offline with empty cache.db (e.g. immediately after v5->v6 rebuild).
+    onlineManager.setOnline(false);
+    const view = await render(
+      <QueryClientProvider client={queryClient}>
+        <SafeAreaProvider
+          initialMetrics={{
+            frame: { x: 0, y: 0, width: 390, height: 844 },
+            insets: { top: 0, right: 0, bottom: 0, left: 0 },
+          }}
+        >
+          <ThemeProvider initialPaletteId="graphite" initialMode="light">
+            <AppShell activeRoute="email" onNavigate={jest.fn()}>
+              <EmailScreen
+                apiClient={apiClient}
+                cacheStore={store}
+                queryClient={queryClient}
+                isOffline
+              />
+            </AppShell>
+            <ToastHost />
+          </ThemeProvider>
+        </SafeAreaProvider>
+      </QueryClientProvider>,
+    );
+
+    try {
+      await waitFor(() => {
+        expect(queryClient.getQueryData(MAIL_QUERY_KEYS.accounts)).toEqual([]);
+      });
+      expect(accountCalls).toBe(0);
+
+      // Reconnect within staleTime -> refetchOnReconnect: 'always' MUST fetch live accounts & list!
+      await view.rerender(
+        <QueryClientProvider client={queryClient}>
+          <SafeAreaProvider
+            initialMetrics={{
+              frame: { x: 0, y: 0, width: 390, height: 844 },
+              insets: { top: 0, right: 0, bottom: 0, left: 0 },
+            }}
+          >
+            <ThemeProvider initialPaletteId="graphite" initialMode="light">
+              <AppShell activeRoute="email" onNavigate={jest.fn()}>
+                <EmailScreen
+                  apiClient={apiClient}
+                  cacheStore={store}
+                  queryClient={queryClient}
+                  isOffline={false}
+                />
+              </AppShell>
+              <ToastHost />
+            </ThemeProvider>
+          </SafeAreaProvider>
+        </QueryClientProvider>,
+      );
+      await act(async () => {
+        onlineManager.setOnline(true);
+      });
+
+      expect(await screen.findByText('Six-Message Thread')).toBeTruthy();
+      expect(accountCalls).toBeGreaterThanOrEqual(1);
+
+      // 2. Seed QueryClient with a partial (2 of 6 messages) cache-seeded conversation (`updatedAt: 0`)
+      //    and trigger Archive triage online -> MUST fetch full 6-message conversation instead of archiving only 2!
+      queryClient.setQueryData(
+        MAIL_QUERY_KEYS.conversation('thr_partial_6'),
+        {
+          id: 'thr_partial_6',
+          account_id: 'mac_1',
+          subject: 'Six-Message Thread',
+          drafts: [],
+          messages: [{ id: 'msg_5' }, { id: 'msg_6' }],
+        },
+        { updatedAt: 0 },
+      );
+
+      await simulateRowPan('email-swipe-pan-thr_partial_6', {
+        beginX: 350,
+        translationX: -310,
+        velocityX: -120,
+      });
+
+      await waitFor(() => {
+        expect(convFetchCalls).toBe(1);
+        expect(actionPosts).toHaveLength(1);
+      });
+      expect(actionPosts[0]).toEqual(
+        expect.objectContaining({
+          message_ids: ['msg_1', 'msg_2', 'msg_3', 'msg_4', 'msg_5', 'msg_6'],
+        }),
+      );
+    } finally {
+      onlineManager.setOnline(true);
+      queryClient.clear();
+      await view.unmount();
+      await store.close();
+    }
+  });
+});

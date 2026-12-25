@@ -510,6 +510,7 @@ describe('named capability gating (ADR-0037)', () => {
       MOBILE_CAPABILITIES.DRIVE_MUTATION_PRECONDITIONS,
       MOBILE_CAPABILITIES.DRIVE_DEVICE_ATTRIBUTION,
       MOBILE_CAPABILITIES.DRIVE_CONTENT_SHA256,
+      MOBILE_CAPABILITIES.MAIL_VIEW_SUMMARIES,
     ]);
     for (const cap of Object.values(MOBILE_CAPABILITIES)) {
       if (postWave4Capabilities.has(cap)) {

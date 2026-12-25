@@ -35,6 +35,8 @@ import {
   listCachedMailMessages,
   pruneCachedMailBefore,
   reconcileCachedContacts,
+  reconcileCachedMailConversationViewLinks,
+  reconcileCachedMailMessageViewLinks,
   removeGroupFromCachedContacts,
   replaceCachedCalendarOccurrencesInRange,
   replaceCachedDriveTree,
@@ -1043,6 +1045,189 @@ describe('Indexed on-demand bulk cache tables & disk-full guards (cache.db v5, #
       expect(stripped).toEqual({ updatedCount: 1, stoppedOnDiskFull: false });
       expect((await getCachedContact(store, 'cnt_keep'))?.groupIds).toEqual(['grp_vip']);
       expect((await getCachedContact(store, 'cnt_other_book'))?.groupIds).toEqual(['grp_2']);
+    } finally {
+      await store.close();
+    }
+  });
+
+  it('indexes and reconciles mail_cached_conversation_views and mail_cached_message_views across upserts, view fetches, deletes, and pruning (#1402)', async () => {
+    const driver = createNodeSqliteDriver();
+    const { store } = await openCacheDatabase({
+      dbPath: path.join(tempDir, 'mail-views.db'),
+      driver,
+    });
+
+    try {
+      // 1. Populate conversation views from additive summary.views, explicit viewIds, and mergeViewIds.
+      await upsertCachedMailConversations(store, [
+        {
+          threadId: 'thr_vip_1',
+          accountId: 'acc_1',
+          primaryFolderId: 'fld_inbox',
+          latestAt: '2026-12-22T12:00:00.000Z',
+          summary: { id: 'thr_vip_1', subject: 'VIP One', views: ['vip', 'mrl_finance'] },
+        },
+        {
+          threadId: 'thr_vip_2',
+          accountId: 'acc_1',
+          primaryFolderId: '',
+          latestAt: '2026-12-21T12:00:00.000Z',
+          viewIds: ['vip'],
+          mergeViewIds: true,
+          summary: { id: 'thr_vip_2', subject: 'VIP Two (no folder yet)' },
+        },
+        {
+          threadId: 'thr_trash_vip',
+          accountId: 'acc_1',
+          primaryFolderId: 'fld_trash',
+          latestAt: '2026-12-23T12:00:00.000Z',
+          viewIds: ['vip'],
+          summary: { id: 'thr_trash_vip', subject: 'Trashed VIP' },
+        },
+      ]);
+
+      // Merging another view preserves prior view membership.
+      await upsertCachedMailConversations(store, [
+        {
+          threadId: 'thr_vip_2',
+          accountId: 'acc_1',
+          viewIds: ['purchases'],
+          mergeViewIds: true,
+        },
+      ]);
+
+      const vipConvs = await listCachedMailConversations(store, {
+        viewId: 'vip',
+        excludeFolderIds: ['fld_trash'],
+      });
+      expect(vipConvs.map((c) => c.threadId)).toEqual(['thr_vip_1', 'thr_vip_2']);
+
+      const financeConvs = await listCachedMailConversations(store, { viewId: 'mrl_finance' });
+      expect(financeConvs.map((c) => c.threadId)).toEqual(['thr_vip_1']);
+
+      const purchasesConvs = await listCachedMailConversations(store, { viewId: 'purchases' });
+      expect(purchasesConvs.map((c) => c.threadId)).toEqual(['thr_vip_2']);
+
+      // Authoritative empty viewIds replaces and clears prior view memberships.
+      await upsertCachedMailConversations(store, [
+        {
+          threadId: 'thr_vip_2',
+          accountId: 'acc_1',
+          viewIds: [],
+          mergeViewIds: false,
+        },
+      ]);
+      expect(
+        (await listCachedMailConversations(store, { viewId: 'vip', excludeFolderIds: ['fld_trash'] })).map(
+          (c) => c.threadId,
+        ),
+      ).toEqual(['thr_vip_1']);
+      expect(await listCachedMailConversations(store, { viewId: 'purchases' })).toEqual([]);
+
+      // Reconcile view links removes stale head entries while keeping older entries below minLatestAtMs.
+      await upsertCachedMailConversations(store, [
+        {
+          threadId: 'thr_old_vip',
+          accountId: 'acc_1',
+          primaryFolderId: 'fld_inbox',
+          latestAt: '2026-12-10T12:00:00.000Z',
+          viewIds: ['vip'],
+        },
+      ]);
+      const reconciledConv = await reconcileCachedMailConversationViewLinks(
+        store,
+        'vip',
+        ['thr_vip_1'],
+        { minLatestAtMs: Date.parse('2026-12-20T00:00:00.000Z') },
+      );
+      expect(reconciledConv).toEqual({ removedLinks: 1, stoppedOnDiskFull: false });
+      expect((await listCachedMailConversations(store, { viewId: 'vip' })).map((c) => c.threadId)).toEqual([
+        'thr_vip_1',
+        'thr_old_vip',
+      ]);
+
+      // 2. Populate message views from additive summary.views / detail.views and query in flat mode.
+      await upsertCachedMailMessages(store, [
+        {
+          messageId: 'msg_v1',
+          threadId: 'thr_vip_1',
+          accountId: 'acc_1',
+          folderId: 'fld_inbox',
+          dateIso: '2026-12-22T12:00:00.000Z',
+          summary: { id: 'msg_v1', views: ['vip', 'mrl_finance'] },
+        },
+        {
+          messageId: 'msg_v2',
+          threadId: 'thr_vip_1',
+          accountId: 'acc_1',
+          folderId: 'fld_inbox',
+          dateIso: '2026-12-21T12:00:00.000Z',
+          viewIds: ['vip'],
+          mergeViewIds: true,
+        },
+      ]);
+
+      expect(
+        (await listCachedMailMessages(store, { viewId: 'vip' })).map((m) => m.messageId),
+      ).toEqual(['msg_v1', 'msg_v2']);
+      expect(
+        (await listCachedMailMessages(store, { viewId: 'mrl_finance' })).map((m) => m.messageId),
+      ).toEqual(['msg_v1']);
+
+      // Reconcile message view links across the full view (minDateMs: null) removes omitted items.
+      const reconciledMsg = await reconcileCachedMailMessageViewLinks(store, 'vip', ['msg_v1'], {
+        minDateMs: null,
+      });
+      expect(reconciledMsg).toEqual({ removedLinks: 1, stoppedOnDiskFull: false });
+      expect(
+        (await listCachedMailMessages(store, { viewId: 'vip' })).map((m) => m.messageId),
+      ).toEqual(['msg_v1']);
+
+      // Verify SQLite uses indexed lookups on both join tables (no full table scans).
+      const convPlan = await store.withDatabase((db) =>
+        db.getAll<{ detail: string }>(
+          `EXPLAIN QUERY PLAN
+           SELECT c.thread_id
+           FROM mail_cached_conversation_views cv
+           JOIN mail_cached_conversations c ON c.thread_id = cv.thread_id
+           WHERE cv.view_id = ?
+           ORDER BY cv.latest_at_ms DESC, cv.thread_id ASC
+           LIMIT 50`,
+          ['vip'],
+        ),
+      );
+      expect(convPlan.map((r) => r.detail).join('\n')).toContain('idx_mail_cached_conv_views_lookup');
+
+      const msgPlan = await store.withDatabase((db) =>
+        db.getAll<{ detail: string }>(
+          `EXPLAIN QUERY PLAN
+           SELECT m.message_id
+           FROM mail_cached_message_views mv
+           JOIN mail_cached_messages m ON m.message_id = mv.message_id
+           WHERE mv.view_id = ?
+           ORDER BY mv.date_ms DESC, mv.message_id ASC
+           LIMIT 50`,
+          ['vip'],
+        ),
+      );
+      expect(msgPlan.map((r) => r.detail).join('\n')).toContain('idx_mail_cached_msg_views_lookup');
+
+      // 3. Delete and prune cascade cleanly remove join rows without leaving orphans.
+      await pruneCachedMailBefore(store, 'acc_1', Date.parse('2026-12-15T00:00:00.000Z'));
+      expect(
+        (await listCachedMailConversations(store, { viewId: 'vip' })).map((c) => c.threadId),
+      ).toEqual(['thr_vip_1']);
+
+      await deleteCachedMailConversations(store, ['thr_vip_1']);
+      await deleteCachedMailMessages(store, ['msg_v1']);
+      const orphanConvViews = await store.withDatabase((db) =>
+        db.getAll<{ thread_id: string }>('SELECT thread_id FROM mail_cached_conversation_views'),
+      );
+      const orphanMsgViews = await store.withDatabase((db) =>
+        db.getAll<{ message_id: string }>('SELECT message_id FROM mail_cached_message_views'),
+      );
+      expect(orphanConvViews).toEqual([]);
+      expect(orphanMsgViews).toEqual([]);
     } finally {
       await store.close();
     }
