@@ -1,5 +1,6 @@
 import type { Middleware } from 'openapi-fetch';
 import { LATEST_SEQ_HEADER, parseLatestSeq } from '../api/query-seq';
+import { isSyncLeaderForUser } from './active-store';
 import { ETAG_LOOKUP_TIMEOUT_MS, type ETagEntry, type UserCacheStore } from './types';
 
 const EXCLUDED_PATH_RE = /^\/api\/v1\/(?:auth|admin|meta|me|events|sync|jobs|shares)(?:\/|$)/;
@@ -97,12 +98,14 @@ export function createConditionalETagMiddleware(
 
       if (response.status === 304) {
         if (pending && store && store.userID === pending.userID && store.getGeneration() === pending.generation) {
-          void store.touchETag(
-            pending.requestKey,
-            pending.entry.etag,
-            { etag: isWeakETag(response.headers.get('ETag')) ?? pending.entry.etag, seq },
-            pending.generation,
-          );
+          if (isSyncLeaderForUser(store.userID)) {
+            void store.touchETag(
+              pending.requestKey,
+              pending.entry.etag,
+              { etag: isWeakETag(response.headers.get('ETag')) ?? pending.entry.etag, seq },
+              pending.generation,
+            );
+          }
           const headers = new Headers(response.headers);
           headers.delete('Content-Length');
           headers.delete('Content-Encoding');
@@ -120,7 +123,7 @@ export function createConditionalETagMiddleware(
         return undefined;
       }
 
-      if (response.status !== 200 || !store || (reqOpts.parseAs && reqOpts.parseAs !== 'json')) return undefined;
+      if (response.status !== 200 || !store || !isSyncLeaderForUser(store.userID) || (reqOpts.parseAs && reqOpts.parseAs !== 'json')) return undefined;
       const requestKey = canonicalRequestKey(request.url);
       if (!isEligibleConditionalPath(requestKey)) return undefined;
 

@@ -4,6 +4,7 @@ import { ChevronRight, Clock, ExternalLink, HardDrive, Monitor, RefreshCw, Smart
 import { type RefObject, useEffect, useMemo, useRef, useState } from 'react';
 import { apiClient } from '../api/client';
 import { endSession, instanceQuery, profileQuery } from '../api/queries';
+import { triggerRegisteredSessionWipe } from '../cache/active-store';
 import { checkResponse, requireData } from '../api/result';
 import type { components } from '../api/schema';
 import { ActionError, PasswordField, submit, SubmitButton, useAction, value, VerificationField } from '../account/controls';
@@ -604,8 +605,10 @@ export function SignedInDevices({ userID }: { userID: string }) {
                     await queryClient.invalidateQueries({ queryKey });
                   }
                   checkResponse(res);
-                  if (device.is_current) await endSession(queryClient, userID);
-                  else {
+                  if (device.is_current) {
+                    const wiped = await triggerRegisteredSessionWipe(userID, 'sign_out');
+                    if (!wiped) await endSession(queryClient, userID);
+                  } else {
                     await queryClient.invalidateQueries({ queryKey });
                     await queryClient.invalidateQueries({ queryKey: securityActivityKey(userID) });
                   }

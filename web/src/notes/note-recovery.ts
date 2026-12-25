@@ -1,4 +1,5 @@
 import { newIdempotencyKey } from '../api/idempotency';
+import { registerExternalHandleCloser } from '../cache/active-store';
 import type { createNoteRequest, NoteDocument } from './api';
 
 export type RecoveryAction = 'copy' | 'recreate';
@@ -22,20 +23,38 @@ const lifetime = 24 * 60 * 60 * 1000;
 const storeName = 'drafts';
 const sessionKey = 'outpost:note-draft-tab';
 let database: Promise<IDBDatabase> | undefined;
+let openDatabaseRef: IDBDatabase | null = null;
 let tabID: Promise<string> | undefined;
+let releaseTabLock: (() => void) | null = null;
+let tabBroadcastChannel: BroadcastChannel | null = null;
+let handleEpoch = 0;
 
-function claimLock(id: string): Promise<boolean> {
+function claimLock(id: string, epoch: number): Promise<boolean> {
   return new Promise((resolve, reject) => {
     void navigator.locks.request(sessionKey + ':' + id, { ifAvailable: true }, (lock) => {
-      resolve(Boolean(lock));
-      // The browser releases the lock when the document is destroyed.
-      if (lock) return new Promise<void>(() => {});
+      if (!lock || epoch !== handleEpoch) {
+        resolve(false);
+        return;
+      }
+      resolve(true);
+      return new Promise<void>((release) => {
+        if (epoch !== handleEpoch) {
+          release();
+          return;
+        }
+        releaseTabLock = release;
+      });
     }).catch(reject);
   });
 }
 
-async function claimWithBroadcast(id: string) {
+async function claimWithBroadcast(id: string, epoch: number) {
   const channel = new BroadcastChannel(sessionKey);
+  if (epoch !== handleEpoch) {
+    try { channel.close(); } catch { /* ignore */ }
+    return id;
+  }
+  tabBroadcastChannel = channel;
   const token = newIdempotencyKey();
   let claimed = false;
   let occupied = false;
@@ -48,30 +67,47 @@ async function claimWithBroadcast(id: string) {
   };
   channel.postMessage({ id, type: 'claim', token });
   await new Promise<void>((resolve) => setTimeout(resolve, 80));
+  if (epoch !== handleEpoch) {
+    try { channel.close(); } catch { /* ignore */ }
+    return id;
+  }
   if (occupied) id = newIdempotencyKey();
   claimed = true;
   return id;
 }
 
 async function claimTab() {
+  const epoch = handleEpoch;
   // Opening or duplicating a tab can clone sessionStorage. Reserve the ID
   // before reading any draft, and mint a different ID for the second editor.
   let id = sessionStorage.getItem(sessionKey) ?? newIdempotencyKey();
   if (navigator.locks) {
-    if (!await claimLock(id)) {
+    if (!await claimLock(id, epoch)) {
+      if (epoch !== handleEpoch) return id;
       id = newIdempotencyKey();
-      await claimLock(id);
+      await claimLock(id, epoch);
     }
   } else {
     // Web Locks require a secure context. Plain HTTP self-hosts still coordinate
     // active tabs on the same origin without copying any draft bytes.
-    id = await claimWithBroadcast(id);
+    id = await claimWithBroadcast(id, epoch);
   }
-  sessionStorage.setItem(sessionKey, id);
+  if (epoch === handleEpoch) {
+    sessionStorage.setItem(sessionKey, id);
+  }
   return id;
 }
 
+function ensureTabClaimed(): Promise<string> {
+  tabID ??= claimTab().catch((error: unknown) => {
+    tabID = undefined;
+    throw error;
+  });
+  return tabID;
+}
+
 function openDrafts() {
+  const epoch = handleEpoch;
   database ??= new Promise<IDBDatabase>((resolve, reject) => {
     const request = indexedDB.open('outpost-note-recovery', 1);
     let blocked = false;
@@ -85,11 +121,14 @@ function openDrafts() {
     };
     request.onsuccess = () => {
       const db = request.result;
-      if (blocked) {
+      if (blocked || epoch !== handleEpoch) {
         db.close();
+        if (epoch !== handleEpoch) reject(new Error('Draft storage suspended.'));
         return;
       }
+      openDatabaseRef = db;
       db.onversionchange = () => {
+        if (openDatabaseRef === db) openDatabaseRef = null;
         db.close();
         database = undefined;
       };
@@ -104,7 +143,7 @@ function openDrafts() {
       resolve(db);
     };
   }).catch((error: unknown) => {
-    database = undefined;
+    if (epoch === handleEpoch) database = undefined;
     throw error;
   });
   return database;
@@ -115,11 +154,7 @@ function generationKey(userID: string) {
 }
 
 export async function noteDraftAccess(userID: string, itemID: string): Promise<DraftAccess> {
-  tabID ??= claimTab().catch((error: unknown) => {
-    tabID = undefined;
-    throw error;
-  });
-  const [tab, db] = await Promise.all([tabID, openDrafts()]);
+  const [tab, db] = await Promise.all([ensureTabClaimed(), openDrafts()]);
   return new Promise((resolve, reject) => {
     const request = db.transaction(storeName).objectStore(storeName).get(generationKey(userID));
     request.onsuccess = () => {
@@ -142,7 +177,12 @@ export async function readNoteDraft({ key }: DraftAccess): Promise<NoteDraft | u
 }
 
 export async function writeNoteDraft(access: DraftAccess, draft?: NoteDraft) {
-  const db = await openDrafts();
+  // Re-claim the tab lock lazily if it was released during `freeze` / `pagehide`
+  // so a duplicated tab can never overwrite this editor's draft key.
+  const [tab, db] = await Promise.all([ensureTabClaimed(), openDrafts()]);
+  if (access.key[2] !== tab) {
+    access.key[2] = tab;
+  }
   return new Promise<void>((resolve, reject) => {
     const transaction = db.transaction(storeName, 'readwrite');
     const store = transaction.objectStore(storeName);
@@ -164,6 +204,7 @@ export async function writeNoteDraft(access: DraftAccess, draft?: NoteDraft) {
 }
 
 export async function clearNoteDrafts(userID: string) {
+  if (typeof indexedDB === 'undefined' || !indexedDB) return;
   const db = await openDrafts();
   return new Promise<void>((resolve, reject) => {
     const transaction = db.transaction(storeName, 'readwrite');
@@ -177,6 +218,38 @@ export async function clearNoteDrafts(userID: string) {
     transaction.onabort = () => reject(transaction.error);
   });
 }
+
+/**
+ * Releases any open `outpost-note-recovery` IndexedDB connection, tab Web Lock,
+ * and fallback BroadcastChannel on `freeze` / `pagehide` so the document remains
+ * bfcache-eligible. Subsequent draft reads/writes re-acquire them lazily.
+ */
+export function closeNoteRecoveryHandles(): void {
+  handleEpoch += 1;
+  if (openDatabaseRef) {
+    try { openDatabaseRef.close(); } catch { /* ignore */ }
+    openDatabaseRef = null;
+  }
+  const pendingDb = database;
+  database = undefined;
+  if (pendingDb) {
+    void pendingDb.then((db) => {
+      try { db.close(); } catch { /* ignore */ }
+    }).catch(() => {});
+  }
+  if (releaseTabLock) {
+    const release = releaseTabLock;
+    releaseTabLock = null;
+    release();
+  }
+  tabID = undefined;
+  if (tabBroadcastChannel) {
+    try { tabBroadcastChannel.close(); } catch { /* ignore */ }
+    tabBroadcastChannel = null;
+  }
+}
+
+registerExternalHandleCloser(closeNoteRecoveryHandles);
 
 const retiredPositionsKey = (userID: string) => `outpost.notes.positions.${userID}`;
 

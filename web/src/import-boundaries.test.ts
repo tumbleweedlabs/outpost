@@ -475,6 +475,7 @@ describe('static runtime import boundaries', () => {
       'cache/etag-middleware.ts',
       'cache/query-persistence.ts',
       'cache/runtime.ts',
+      'cache/terminal-wipe.ts',
       'cache/use-cache-hydration.ts',
     ]) {
       const { local, external } = collectGraph(entry);

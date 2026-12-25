@@ -134,6 +134,9 @@ export interface CacheStoreStats {
   readonly totalBytes: number;
   readonly entryCount: number;
   readonly generation: number;
+  readonly generationSynced: boolean;
+  readonly terminalWipeGeneration: number;
+  readonly cacheDisabledGeneration: number;
   readonly syncSeq?: bigint;
 }
 
@@ -167,6 +170,25 @@ export interface WipeCacheOptions {
    * and atomically rejects stale writes from sibling tabs (B1).
    */
   readonly deleteDatabase?: boolean;
+  /**
+   * When true, records `meta['terminal_wipe_generation']` atomically in the same
+   * transaction and disables this store instance so stale sibling tabs permanently
+   * lock out writes and detect session termination on wake from freeze/bfcache.
+   */
+  readonly terminal?: boolean;
+  /**
+   * When true, records `meta['cache_disabled_generation']` atomically in the same
+   * transaction so sibling tabs waking from freeze/bfcache disable persistent caching
+   * without signing out (distinguishing live cache disable from manual clear).
+   */
+  readonly disableCache?: boolean;
+}
+
+export interface PersistedCacheMeta {
+  readonly generation: number;
+  readonly terminalWipeGeneration: number;
+  readonly cacheDisabledGeneration: number;
+  readonly syncSeq?: bigint;
 }
 
 export interface UserCacheStore {
@@ -192,7 +214,7 @@ export interface UserCacheStore {
   deleteRecord(app: CacheApp, entityType: string, id: string, expectedGeneration?: number): Promise<void>;
   listRecords<T = unknown>(app: CacheApp, entityType?: string): Promise<CacheRecord<T>[]>;
 
-  getSnapshot<T = unknown>(queryHash: string): Promise<QuerySnapshot<T> | undefined>;
+  getSnapshot<T = unknown>(queryHash: string, options?: { readonly bypassRam?: boolean }): Promise<QuerySnapshot<T> | undefined>;
   putSnapshot<T = unknown>(input: QuerySnapshotInput<T>, expectedGeneration?: number): Promise<boolean>;
   deleteSnapshot(queryHash: string, expectedGeneration?: number): Promise<void>;
   listSnapshots(app?: CacheApp): Promise<QuerySnapshot[]>;
@@ -209,6 +231,9 @@ export interface UserCacheStore {
   deleteETag(requestKey: string, expectedGeneration?: number): Promise<void>;
 
   readAppHydrationBundle(app: CacheApp): Promise<AppHydrationBundle>;
+  readPersistedMeta(): Promise<PersistedCacheMeta>;
+  markTerminallyWiped(generation?: number): void;
+  subscribeTerminalWipe(listener: (generation: number) => void): () => void;
   flush(): Promise<void>;
   wipe(options?: WipeCacheOptions): Promise<number>;
 }

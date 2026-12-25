@@ -17,14 +17,29 @@ import { pushDevicesQueryKey, pushSubscriptionsQueryKey } from '../notifications
 import { storageUsageKey } from '../settings/storage-queries';
 import { syncConnectionsKey } from '../settings/sync-queries';
 import { hasFlaggedEventDeletedNotices } from '../tasks/api/cache';
-import { getQuerySeq, subscribeQuerySeq } from '../api/query-seq';
+import { getQuerySeq, parseLatestSeq, recordQuerySeqValue, subscribeQuerySeq } from '../api/query-seq';
+import {
+  getActiveUserCacheStore,
+  withoutQueryPersistence,
+  type BroadcastChannelFactory,
+} from '../cache/active-store';
+import type { TerminalWipeReason } from '../cache/terminal-wipe';
+import type { UserCacheStore } from '../cache/types';
 import {
   connectEvents,
-  startEventStream,
   type ConnectionStatus,
   type EventStreamConnect,
   type EventStreamOpenInfo,
 } from './events';
+import {
+  createSyncLeaderCoordinator,
+  type CachePatchNotice,
+  type LockManagerLike,
+  type PageLifecycleDocumentTarget,
+  type PageLifecycleWindowTarget,
+  type SyncLeaderCoordinator,
+  type SyncRole,
+} from './sync-leader';
 
 export interface NoteRefreshSignal {
   readonly itemID?: string;
@@ -66,18 +81,39 @@ export type PillarChangeHandler = (
 
 export type PillarEventHandlerRegistry = Record<string, PillarChangeHandler>;
 
+export interface SessionEndedInfo {
+  readonly reason: TerminalWipeReason;
+  readonly fromSiblingTab: boolean;
+  readonly remoteGeneration?: number;
+}
+
 export interface WorkspaceEventDispatcherOptions {
   userID: string;
+  tabID?: string;
   queryClient: QueryClient;
   connect?: EventStreamConnect;
-  onSessionEnded?: () => void;
+  onSessionEnded?: (info: SessionEndedInfo) => void;
+  onCacheDisabledWipe?: (generation: number, disableCache: boolean) => void;
+  onCloseExternalHandles?: () => void;
   pillarHandlers?: PillarEventHandlerRegistry;
+  locks?: LockManagerLike | null;
+  createBroadcastChannel?: BroadcastChannelFactory;
+  windowTarget?: PageLifecycleWindowTarget | null;
+  documentTarget?: PageLifecycleDocumentTarget | null;
+  getCacheStore?: () => UserCacheStore | null;
 }
 
 export interface WorkspaceEventDispatcher {
   readonly userID: string;
   getStatus: () => ConnectionStatus;
   subscribeStatus: (listener: () => void) => () => void;
+  getRole: () => SyncRole;
+  isLeader: () => boolean;
+  subscribeRole: (listener: () => void) => () => void;
+  broadcastCachePatch: (patch: CachePatchNotice) => void;
+  subscribeCachePatch: (listener: (patch: CachePatchNotice) => void) => () => void;
+  broadcastCacheDisabledWipe: (generation: number, disableCache?: boolean) => void;
+  subscribeCacheDisabledWipe: (listener: (generation: number, disableCache: boolean) => void) => () => void;
   subscribeNoteRefresh: NoteRefreshSubscribe;
   start: () => void;
   stop: () => void;
@@ -308,15 +344,28 @@ export function createWorkspaceEventDispatcher(
 ): WorkspaceEventDispatcher {
   const {
     userID,
+    tabID,
     queryClient,
     connect = connectEvents,
     onSessionEnded,
+    onCacheDisabledWipe,
+    onCloseExternalHandles,
     pillarHandlers = createDefaultPillarHandlers(),
+    locks,
+    createBroadcastChannel,
+    windowTarget,
+    documentTarget,
+    getCacheStore = getActiveUserCacheStore,
   } = options;
 
   let status: ConnectionStatus = 'connecting';
+  let role: SyncRole = 'follower';
   const statusListeners = new Set<() => void>();
+  const roleListeners = new Set<() => void>();
+  const cachePatchListeners = new Set<(patch: CachePatchNotice) => void>();
+  const cacheDisabledWipeListeners = new Set<(generation: number, disableCache: boolean) => void>();
   const noteRefreshListeners = new Set<{ itemID: string; onRefresh: (reconnect: boolean) => void }>();
+  let activeCoordinator: SyncLeaderCoordinator | null = null;
   let stopActiveRun: (() => void) | null = null;
 
   function setStatus(next: ConnectionStatus) {
@@ -324,6 +373,14 @@ export function createWorkspaceEventDispatcher(
     status = next;
     for (const listener of [...statusListeners]) {
       if (statusListeners.has(listener)) listener();
+    }
+  }
+
+  function setRole(next: SyncRole) {
+    if (role === next) return;
+    role = next;
+    for (const listener of [...roleListeners]) {
+      if (roleListeners.has(listener)) listener();
     }
   }
 
@@ -603,54 +660,139 @@ export function createWorkspaceEventDispatcher(
       }
     }
 
+    async function applyFollowerCachePatch(patch: CachePatchNotice) {
+      if (!active) return;
+      const store = getCacheStore();
+      if (patch.queryHashes && patch.queryHashes.length > 0 && store && store.userID === userID && !store.isDisabled()) {
+        const startGen = store.getGeneration();
+        const snapshots = await Promise.all(
+          patch.queryHashes.map((h) => store.getSnapshot(h, { bypassRam: true }).catch(() => undefined)),
+        );
+        if (active && !store.isDisabled() && store.getGeneration() === startGen) {
+          withoutQueryPersistence(queryClient, () => {
+            for (const snap of snapshots) {
+              if (!snap) continue;
+              const existingSeq = getQuerySeq(queryClient, snap.queryHash);
+              const incomingSeq = parseLatestSeq(snap.seq ?? null);
+              if (existingSeq !== undefined && incomingSeq !== undefined && incomingSeq < existingSeq) {
+                continue;
+              }
+              const existingState = queryClient.getQueryState(snap.queryKey);
+              if (
+                existingState
+                && existingState.dataUpdatedAt > snap.dataUpdatedAt
+                && (incomingSeq === undefined || existingSeq === undefined || incomingSeq <= existingSeq)
+              ) {
+                continue;
+              }
+              queryClient.setQueryData(snap.queryKey, snap.data, { updatedAt: snap.dataUpdatedAt });
+              if (incomingSeq !== undefined) {
+                recordQuerySeqValue(queryClient, snap.queryKey, incomingSeq);
+              }
+            }
+          });
+        }
+      }
+      if (active && patch.kind === 'invalidate' && patch.queryKeys) {
+        for (const queryKey of patch.queryKeys) {
+          void queryClient.invalidateQueries({ queryKey });
+        }
+      }
+      if (!active) return;
+      for (const listener of [...cachePatchListeners]) {
+        if (cachePatchListeners.has(listener)) listener(patch);
+      }
+    }
+
     setStatus('connecting');
-    const stopStream = startEventStream(connect, {
-      status(next) {
-        if (!active) return;
-        if (next !== 'connected') {
-          initialOpenSeq = undefined;
-        }
-        setStatus(next);
-      },
-      opened(reconnected, info?: EventStreamOpenInfo) {
-        if (!active) return;
-        if (reconnected) {
-          initialOpenSeq = undefined;
-          refreshAll();
-        } else {
-          // Only refetch Drive and preferences on initial open if a query
-          // observed an older Workspace change sequence than the newly
-          // registered SSE stream. If the stream omitted X-Outpost-Latest-Seq
-          // (degraded server or header-stripping proxy), fall back to
-          // queueIfStarted so changes in the startup window are never missed.
-          if (info?.latestSeq !== undefined) {
-            catchUpOnInitialOpen(info.latestSeq);
-          } else {
-            drive.queueIfStarted();
-            preferences.queueIfStarted();
+    const coordinator = createSyncLeaderCoordinator({
+      userID,
+      tabID,
+      connect,
+      locks,
+      createBroadcastChannel,
+      windowTarget,
+      documentTarget,
+      getCacheStore: options.getCacheStore,
+      onCloseExternalHandles,
+      listener: {
+        status(next) {
+          if (!active) return;
+          if (next !== 'connected') {
+            initialOpenSeq = undefined;
           }
-          // A query that already started may have missed a change before the stream opened.
-          birthdays.queueIfStarted();
-          mail.queueIfStarted();
-          tasks.queueIfStarted();
-          eventDeletedNotices.queueIfStarted();
-          storageUsage.queueIfStarted();
-        }
-        notifyNoteRefresh({ reconnect: reconnected });
-      },
-      event: handleEvent,
-      ended() {
-        if (!active) return;
-        cleanupResources();
-        stopActiveRun = null;
-        onSessionEnded?.();
+          setStatus(next);
+        },
+        roleChanged(nextRole) {
+          setRole(nextRole);
+        },
+        opened(reconnected, info?: EventStreamOpenInfo) {
+          if (!active) return;
+          if (reconnected) {
+            initialOpenSeq = undefined;
+            refreshAll();
+          } else {
+            // Only refetch Drive and preferences on initial open if a query
+            // observed an older Workspace change sequence than the newly
+            // registered SSE stream. If the stream omitted X-Outpost-Latest-Seq
+            // (degraded server or header-stripping proxy), fall back to
+            // queueIfStarted so changes in the startup window are never missed.
+            if (info?.latestSeq !== undefined) {
+              catchUpOnInitialOpen(info.latestSeq);
+            } else {
+              drive.queueIfStarted();
+              preferences.queueIfStarted();
+            }
+            // A query that already started may have missed a change before the stream opened.
+            birthdays.queueIfStarted();
+            mail.queueIfStarted();
+            tasks.queueIfStarted();
+            eventDeletedNotices.queueIfStarted();
+            storageUsage.queueIfStarted();
+          }
+          notifyNoteRefresh({ reconnect: reconnected });
+        },
+        event(ev, eventRole) {
+          if (eventRole === 'follower') {
+            withoutQueryPersistence(queryClient, () => handleEvent(ev));
+          } else {
+            handleEvent(ev);
+          }
+        },
+        cachePatched(patch) {
+          void applyFollowerCachePatch(patch);
+        },
+        cacheDisabledWipe(generation, disableCache) {
+          if (!active) return;
+          const store = getCacheStore();
+          if (store && store.userID === userID && disableCache) {
+            store.setDisabled(true);
+          }
+          onCacheDisabledWipe?.(generation, disableCache);
+          for (const listener of [...cacheDisabledWipeListeners]) {
+            if (cacheDisabledWipeListeners.has(listener)) listener(generation, disableCache);
+          }
+        },
+        ended(reason, fromSiblingTab, remoteGeneration) {
+          if (!active) return;
+          cleanupResources();
+          activeCoordinator = null;
+          stopActiveRun = null;
+          setRole('suspended');
+          onSessionEnded?.({ reason, fromSiblingTab, remoteGeneration });
+        },
       },
     });
+
+    activeCoordinator = coordinator;
+    coordinator.start();
 
     if (active) {
       stopActiveRun = () => {
         cleanupResources();
-        stopStream();
+        activeCoordinator = null;
+        coordinator.stop();
+        setRole('suspended');
       };
     }
   }
@@ -669,6 +811,32 @@ export function createWorkspaceEventDispatcher(
       statusListeners.add(listener);
       return () => {
         statusListeners.delete(listener);
+      };
+    },
+    getRole: () => role,
+    isLeader: () => role === 'leader',
+    subscribeRole(listener) {
+      roleListeners.add(listener);
+      return () => {
+        roleListeners.delete(listener);
+      };
+    },
+    broadcastCachePatch(patch) {
+      activeCoordinator?.broadcastCachePatch(patch);
+    },
+    subscribeCachePatch(listener) {
+      cachePatchListeners.add(listener);
+      return () => {
+        cachePatchListeners.delete(listener);
+      };
+    },
+    broadcastCacheDisabledWipe(generation, disableCache = true) {
+      activeCoordinator?.broadcastCacheDisabledWipe(generation, disableCache);
+    },
+    subscribeCacheDisabledWipe(listener) {
+      cacheDisabledWipeListeners.add(listener);
+      return () => {
+        cacheDisabledWipeListeners.delete(listener);
       };
     },
     subscribeNoteRefresh(itemID, onRefresh) {
