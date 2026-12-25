@@ -124,7 +124,7 @@ export function SettingsScreen({
       },
       {
         id: 'security',
-        label: 'Security',
+        label: 'Sign-in & security',
         subtitle: 'Signed-in devices & sign out',
         icon: Shield,
       },

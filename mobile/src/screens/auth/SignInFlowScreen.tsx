@@ -702,7 +702,7 @@ export function SignInFlowScreen({
               Already signed in on the web?
             </Text>
             <Text style={[typography.secondary, { color: colors.textSecondary }]}>
-              Open User Settings → Security → Connect mobile app and scan the QR code to pair
+              Open User Settings → Sign-in &amp; security → Connect mobile app and scan the QR code to pair
               without typing your address.
             </Text>
             <Pressable

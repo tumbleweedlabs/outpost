@@ -1025,12 +1025,12 @@ export function CalendarSettingsScreen({
               ]}
             >
               {externalLookups.enabled
-                ? 'Tapping an event address or venue opens Maps (or a maps app chooser when more than one is installed). Controlled by Allow optional external lookups in Security settings.'
+                ? 'Tapping an event address or venue opens Maps (or a maps app chooser when more than one is installed). Controlled by Allow optional external lookups in Sign-in & security.'
                 : externalLookups.reason === 'admin_disabled'
                   ? 'Disabled by your Admin. Event addresses and venues stay plain text. Controlled by Allow optional external lookups.'
                   : externalLookups.reason === 'user_opted_out'
-                    ? 'Off because Allow optional external lookups is turned off in Security settings. Event addresses and venues stay plain text.'
-                    : 'Off while server settings are unavailable. Event addresses and venues stay plain text. Controlled by Allow optional external lookups in Security settings.'}
+                    ? 'Off because Allow optional external lookups is turned off in Sign-in & security. Event addresses and venues stay plain text.'
+                    : 'Off while server settings are unavailable. Event addresses and venues stay plain text. Controlled by Allow optional external lookups in Sign-in & security.'}
             </Text>
           </SurfaceCard>
         </SurfaceSection>

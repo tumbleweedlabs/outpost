@@ -90,7 +90,7 @@ export function SecurityActivity({ userID }: { userID: string }) {
   return (
     <div className="settings-subpage">
       <Link to="/settings/security" className="settings-back" data-testid="security-back">
-        <ChevronLeft size={17} aria-hidden="true" />Security
+        <ChevronLeft size={17} aria-hidden="true" />Sign-in &amp; security
       </Link>
       <section className="settings-group" aria-labelledby="activity-title" data-testid="security-activity">
         <h2 id="activity-title">Security activity</h2>

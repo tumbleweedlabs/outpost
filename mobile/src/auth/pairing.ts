@@ -98,7 +98,7 @@ export function parseMobilePairingPayload(
       ok: false,
       reason: 'not_json',
       message:
-        'That QR code is not an Outpost Mobile Pairing code. Open User Settings → Security → Connect mobile app on the web to show a pairing QR code.',
+        'That QR code is not an Outpost Mobile Pairing code. Open User Settings → Sign-in & security → Connect mobile app on the web to show a pairing QR code.',
     };
   }
 
@@ -191,7 +191,7 @@ export function parseMobilePairingPayload(
       ok: false,
       reason: 'expired',
       message:
-        'This Mobile Pairing QR code has expired. Generate a fresh code in User Settings → Security on the web.',
+        'This Mobile Pairing QR code has expired. Generate a fresh code in User Settings → Sign-in & security on the web.',
     };
   }
 
@@ -518,7 +518,7 @@ export async function redeemMobilePairingPayload(
       httpStatus: response.status,
       ...(errorCode ? { code: errorCode } : {}),
       message:
-        'That pairing code is no longer valid. It may have expired or already been used — generate a fresh code in User Settings → Security on the web.',
+        'That pairing code is no longer valid. It may have expired or already been used — generate a fresh code in User Settings → Sign-in & security on the web.',
     };
   }
 
