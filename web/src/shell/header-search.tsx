@@ -13,7 +13,7 @@
  *   the header bar; subsequent edits refine results live in place.
  */
 import { Combobox } from '@base-ui/react/combobox';
-import { keepPreviousData, skipToken, useQueries, useQuery } from '@tanstack/react-query';
+import { keepPreviousData, skipToken, useQueries, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useLocation, useNavigate, useParams } from '@tanstack/react-router';
 import {
   AlarmClock,
@@ -72,6 +72,7 @@ import {
   SEARCH_PILLAR_SCOPE_TOKENS,
   activePillarForPath,
   isSearchPillar,
+  isTaskRefQuery,
   matchPromotedAppEntries,
   orderPillarGroups,
   shouldPromoteTasksGroup,
@@ -80,6 +81,7 @@ import {
   type SearchGroup,
   type SearchPillar,
 } from './search-entries';
+import type { LocalSearchResults, PillarMergeInput, SearchMergeAnchor } from './local-search';
 import { hasCanonicalOperator, type SearchMailAccount, type SearchTagSuggestion } from './search-operators';
 import { ShellShortcutActions } from './shortcut-actions';
 import { useShellState } from './state';
@@ -87,6 +89,24 @@ import { createActionIcons, useCreateActions } from './use-create-actions';
 import './header-search.css';
 
 const SEARCH_RESULT_LIMIT = 5;
+
+type LocalSearchModule = typeof import('./local-search');
+let cachedLocalSearchModule: LocalSearchModule | null = null;
+let localSearchModulePromise: Promise<LocalSearchModule> | null = null;
+
+function loadLocalSearchModule(): Promise<LocalSearchModule> {
+  if (cachedLocalSearchModule) return Promise.resolve(cachedLocalSearchModule);
+  return (localSearchModulePromise ??= import('./local-search').then(
+    (mod) => {
+      cachedLocalSearchModule = mod;
+      return mod;
+    },
+    (err) => {
+      localSearchModulePromise = null;
+      throw err;
+    },
+  ));
+}
 
 const TASK_FILTER_CHIPS = [
   { operator: 'due:today', label: 'Due today' },
@@ -127,6 +147,7 @@ function useAdapterExternalTick(adapters: readonly AnyPillarSearchAdapter[]): nu
 
 export function HeaderSearch({ user, path, pillar: currentPillar }: HeaderSlotProps) {
   const navigate = useNavigate();
+  const queryClient = useQueryClient();
   const locationSearch = useLocation({ select: (location) => location.search as Record<string, unknown> });
   const { noteId: routeNoteID } = useParams({ strict: false });
   const runAction = useContext(ShellShortcutActions);
@@ -158,8 +179,11 @@ export function HeaderSearch({ user, path, pillar: currentPillar }: HeaderSlotPr
 
   const inputRef = useRef<HTMLInputElement>(null);
   const fieldRef = useRef<HTMLDivElement>(null);
-  // Base UI owns the active highlight state; we only read its latest callback value for Tab/Enter.
+  // Base UI owns the active highlight state; we only read its latest callback value for Tab/Enter
+  // and pass it into `mergeSearchGroups` so streaming server results never shift the active row.
   const highlightedEntryRef = useRef<SearchEntry | null>(null);
+  const userMovedHighlightRef = useRef(false);
+  const mergeAnchorRef = useRef<SearchMergeAnchor | null>(null);
 
   const executeNavigation = useCallback((descriptor: SearchNavigationDescriptor) => {
     void navigate({
@@ -274,16 +298,88 @@ export function HeaderSearch({ user, path, pillar: currentPillar }: HeaderSlotPr
   const adapterExternalTick = useAdapterExternalTick(pillarSearchAdapters);
   void adapterExternalTick;
 
-  const queriedPillars = useMemo(
-    () => (ready
+  const activePillars = useMemo(
+    () => (searching
       ? pillarSearchAdapters
         .filter((adapter) => shouldQueryPillar(parsed, adapter.pillar, searchablePillars))
         .map((adapter) => adapter.pillar)
       : []),
-    [parsed, ready, searchablePillars],
+    [parsed, searching, searchablePillars],
+  );
+  const queriedPillars = useMemo(
+    () => (ready ? activePillars : []),
+    [activePillars, ready],
   );
   const browserTimezone = useMemo(() => getBrowserTimeZone(), []);
   const effectiveTimezone = resolveTimeZone(prefs?.calendar_timezone, browserTimezone);
+
+  const [localSearchMod, setLocalSearchMod] = useState<LocalSearchModule | null>(cachedLocalSearchModule);
+
+  // Preload the lazy local-search + non-jumping merge chunk as soon as Unified Search opens,
+  // and release the per-session IDB record cache whenever the dropdown closes or user changes.
+  useEffect(() => {
+    if (!open) {
+      cachedLocalSearchModule?.clearLocalSearchSessionCache();
+      return;
+    }
+    if (!localSearchMod) {
+      let cancelled = false;
+      void loadLocalSearchModule()
+        .then((mod) => { if (!cancelled) setLocalSearchMod(mod); })
+        .catch(() => undefined);
+      return () => { cancelled = true; };
+    }
+  }, [localSearchMod, open, user.id]);
+
+  useEffect(() => () => {
+    cachedLocalSearchModule?.clearLocalSearchSessionCache();
+  }, [user.id]);
+
+  const localQueryKey = searching && activePillars.length > 0
+    ? JSON.stringify([user.id, q, effectiveScope ?? '', activePillars.join(','), effectiveTimezone])
+    : '';
+  const [localSearchState, setLocalSearchState] = useState<{
+    key: string;
+    results: LocalSearchResults | null;
+  }>({ key: '', results: null });
+
+  useEffect(() => {
+    if (!localQueryKey) {
+      setLocalSearchState((prev) => (prev.key === '' ? prev : { key: '', results: null }));
+      return;
+    }
+    let cancelled = false;
+    void loadLocalSearchModule()
+      .then((mod) => {
+        if (cancelled) return null;
+        setLocalSearchMod((prev) => prev ?? mod);
+        return mod.searchLocalCache({
+          userID: user.id,
+          query: q,
+          pillars: activePillars,
+          limit: SEARCH_RESULT_LIMIT,
+          scopedPillar: effectiveScope,
+          timezone: effectiveTimezone,
+          mailAccounts,
+          queryClient,
+        });
+      })
+      .then((results) => {
+        if (!cancelled && results) {
+          setLocalSearchState({ key: localQueryKey, results });
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setLocalSearchState({ key: localQueryKey, results: null });
+        }
+      });
+    return () => { cancelled = true; };
+  }, [activePillars, effectiveScope, effectiveTimezone, localQueryKey, mailAccounts, q, queryClient, user.id]);
+
+  const activeLocalResults = localQueryKey && localSearchState.key === localQueryKey
+    ? localSearchState.results
+    : null;
 
   const pillarQueryResults = useQueries({
     queries: pillarSearchAdapters.map((adapter) => {
@@ -465,63 +561,92 @@ export function HeaderSearch({ user, path, pillar: currentPillar }: HeaderSlotPr
     run: () => controller.navigateToPillarResults(targetPillar, q, { recordRecent: true }),
   }), [controller, q]);
 
-  // Build per-Pillar hit groups uniformly through the six Pillar search adapters.
-  const rawPillarGroups: (SearchGroup & { pillar: SearchPillar })[] = pillarResultGroupOrder.map((pillar) => {
+  // Build per-Pillar local + server candidate inputs uniformly through the six Pillar search adapters.
+  const rawPillarInputs: PillarMergeInput[] = pillarResultGroupOrder.map((pillar) => {
     const adapter = getPillarSearchAdapter(pillar);
     const index = indexByPillar.get(pillar)!;
     const coordinatedPending = isCoordinatedPending(adapter);
-    const rawHits = coordinatedPending ? [] : (pillarQueryResults[index]?.data?.items ?? []);
+    const rawServerHits = coordinatedPending ? [] : (pillarQueryResults[index]?.data?.items ?? []);
+    const rawLocalHits = activeLocalResults ? activeLocalResults[pillar] : [];
 
     let excludedIds: Set<string> | undefined;
-    if (!coordinatedPending && adapter.dedupeWithPillars?.length) {
+    if (adapter.dedupeWithPillars?.length) {
       excludedIds = new Set<string>();
       for (const otherPillar of adapter.dedupeWithPillars) {
         const otherAdapter = getPillarSearchAdapter(otherPillar);
         const otherIndex = indexByPillar.get(otherPillar)!;
-        const otherHits = isCoordinatedPending(otherAdapter)
+        const otherServerHits = isCoordinatedPending(otherAdapter)
           ? []
           : (pillarQueryResults[otherIndex]?.data?.items ?? []);
-        for (const hit of otherHits) {
+        for (const hit of otherServerHits) {
+          const id = otherAdapter.getHitId?.(hit);
+          if (id) excludedIds.add(id);
+        }
+        const otherLocalHits = activeLocalResults ? activeLocalResults[otherPillar] : [];
+        for (const hit of otherLocalHits) {
           const id = otherAdapter.getHitId?.(hit);
           if (id) excludedIds.add(id);
         }
       }
     }
 
-    const entries = adapter.mapHits(rawHits, {
+    const mapContext = {
       query: q,
       limit: SEARCH_RESULT_LIMIT,
       excludedIds,
-      supplemental: supplementalResults[index]?.data,
+      supplemental: supplementalResults[index]?.data ?? (pillar === 'drive' ? activeLocalResults?.noteFolders : undefined),
       externalState: adapter.getExternalState?.(),
       calendarTimezone: prefs?.calendar_timezone,
       browserTimezone,
       navigate: executeNavigation,
-    });
+    };
+
+    const localEntries = rawLocalHits.length > 0 ? adapter.mapHits(rawLocalHits, mapContext) : [];
+    const serverEntries = rawServerHits.length > 0 ? adapter.mapHits(rawServerHits, mapContext) : [];
 
     const supportsFullResults = adapter.supportsFullResults !== false;
-    const hasMatches = adapter.hasMatchesForSeeAll
-      ? adapter.hasMatchesForSeeAll(rawHits, entries)
-      : entries.length > 0;
-    if (supportsFullResults) {
-      if (seeAllPillar === pillar) {
-        entries.unshift(makeSeeAllEntry(pillar));
-      } else if (!coordinatedPending && hasMatches) {
-        entries.push(makeSeeAllEntry(pillar));
-      }
-    }
+    const hasServerMatches = adapter.hasMatchesForSeeAll
+      ? adapter.hasMatchesForSeeAll(rawServerHits, serverEntries)
+      : serverEntries.length > 0;
+    const hasLocalMatches = adapter.hasMatchesForSeeAll
+      ? adapter.hasMatchesForSeeAll(rawLocalHits, localEntries)
+      : localEntries.length > 0;
+
+    const seeAllTop = supportsFullResults && seeAllPillar === pillar ? makeSeeAllEntry(pillar) : undefined;
+    const seeAllBottom = supportsFullResults && seeAllPillar !== pillar && (hasLocalMatches || (!coordinatedPending && hasServerMatches))
+      ? makeSeeAllEntry(pillar)
+      : undefined;
+
+    const queryLimit = adapter.queryLimit
+      ? adapter.queryLimit(SEARCH_RESULT_LIMIT, queriedPillars)
+      : SEARCH_RESULT_LIMIT;
+    const serverSettled = queriedPillars.includes(pillar)
+      && !coordinatedPending
+      && Boolean(pillarQueryResults[index]?.isSuccess);
+    const serverReturnedFullPage = serverSettled && rawServerHits.length >= queryLimit;
+    const excludedEntryIds = excludedIds && excludedIds.size > 0
+      ? new Set([...excludedIds].map((id) => `${pillar}-${id}`))
+      : undefined;
 
     return {
       id: 'pillar-' + pillar,
       title: adapter.label,
       pillar,
-      entries,
+      seeAllTop,
+      seeAllBottom,
+      localEntries,
+      serverEntries,
+      serverSettled,
+      serverReturnedFullPage,
+      excludedEntryIds,
+      hasPinned: pillar === 'tasks' && (
+        localEntries.some((entry) => entry.pinned)
+        || serverEntries.some((entry) => entry.pinned)
+      ),
     };
   });
 
-  const hasPinnedTaskHit = rawPillarGroups.some(
-    (group) => group.pillar === 'tasks' && group.entries.some((entry) => entry.pinned),
-  );
+  const hasPinnedTaskHit = rawPillarInputs.some((group) => group.pillar === 'tasks' && group.hasPinned);
 
   const matchesQuery = (entry: SearchEntry) =>
     (!entry.searchOnly || lowerQ !== '')
@@ -577,7 +702,8 @@ export function HeaderSearch({ user, path, pillar: currentPillar }: HeaderSlotPr
   // - Typed query: Spotlight top-level Apps (strict prefix match when unscoped),
   //   Scoped / Active Pillar (or Tasks for `T-<digits>`), other matching Pillars,
   //   partial-key Filters, Go to / Settings, Commands
-  const groups: SearchGroup[] = [];
+  let groups: SearchGroup[] = [];
+  let nextMergeAnchor: SearchMergeAnchor | null = null;
   if (commandsOnly) {
     const matchedCommands = commandEntries.filter(matchesQuery);
     if (matchedCommands.length) {
@@ -612,21 +738,21 @@ export function HeaderSearch({ user, path, pillar: currentPillar }: HeaderSlotPr
       groups.push({ id: 'commands', title: 'Commands', entries: commandEntries });
     }
   } else {
+    const prefixGroups: SearchGroup[] = [];
     const promotedApps = matchPromotedAppEntries(parsed, navigationEntries);
     if (promotedApps.length) {
-      groups.push({ id: 'apps', title: 'Apps', entries: promotedApps });
+      prefixGroups.push({ id: 'apps', title: 'Apps', entries: promotedApps });
     }
     if (operatorEntries.length && (operatorSuggestions.mode === 'value' || operatorSuggestions.mode === 'starter')) {
-      groups.push({ id: 'operators', title: 'Filters', entries: operatorEntries });
+      prefixGroups.push({ id: 'operators', title: 'Filters', entries: operatorEntries });
     }
     const primaryPillar = shouldPromoteTasksGroup(parsed, hasPinnedTaskHit)
       ? 'tasks'
       : (seeAllPillar ?? effectiveScope ?? activePillar);
-    for (const group of orderPillarGroups(rawPillarGroups, primaryPillar)) {
-      if (group.entries.length) groups.push(group);
-    }
+    const orderedPillarInputs = orderPillarGroups(rawPillarInputs, primaryPillar);
+    const suffixGroups: SearchGroup[] = [];
     if (operatorEntries.length && operatorSuggestions.mode === 'key') {
-      groups.push({ id: 'operators', title: 'Filters', entries: operatorEntries });
+      suffixGroups.push({ id: 'operators', title: 'Filters', entries: operatorEntries });
     }
     if (!typedPillar && !effectiveScope) {
       const promotedIds = promotedApps.length
@@ -636,14 +762,62 @@ export function HeaderSearch({ user, path, pillar: currentPillar }: HeaderSlotPr
         (entry) => !promotedIds?.has(entry.id) && matchesQuery(entry),
       );
       if (matchedNav.length) {
-        groups.push({ id: 'navigation', title: 'Go to', entries: matchedNav });
+        suffixGroups.push({ id: 'navigation', title: 'Go to', entries: matchedNav });
       }
       const matchedCommands = commandEntries.filter(matchesQuery);
       if (matchedCommands.length) {
-        groups.push({ id: 'commands', title: 'Commands', entries: matchedCommands });
+        suffixGroups.push({ id: 'commands', title: 'Commands', entries: matchedCommands });
       }
     }
+
+    const anchorKey = open
+      ? JSON.stringify([user.id, q, effectiveScope ?? '', activePillar ?? '', operatorSuggestions.mode])
+      : '';
+    if (localSearchMod) {
+      const merged = localSearchMod.mergeSearchGroups({
+        anchorKey,
+        prevAnchor: open ? mergeAnchorRef.current : null,
+        prefixGroups,
+        pillarGroups: orderedPillarInputs,
+        suffixGroups,
+        highlightedEntryId: highlightedEntryRef.current?.id ?? null,
+        userMovedHighlight: userMovedHighlightRef.current,
+        allowPinnedTasksPromotion: isTaskRefQuery(q) && !typedPillar && !effectiveScope,
+        tasksIsPrimary: primaryPillar === 'tasks',
+      });
+      groups = merged.groups;
+      nextMergeAnchor = open ? merged.nextAnchor : null;
+    } else {
+      const fallbackPillars: SearchGroup[] = [];
+      for (const pg of orderedPillarInputs) {
+        const entries: SearchEntry[] = [
+          ...(pg.seeAllTop ? [pg.seeAllTop] : []),
+          ...pg.serverEntries,
+          ...(!pg.seeAllTop && pg.seeAllBottom && pg.serverEntries.length > 0 ? [pg.seeAllBottom] : []),
+        ];
+        if (entries.length) fallbackPillars.push({ id: pg.id, title: pg.title, pillar: pg.pillar, entries });
+      }
+      groups = [...prefixGroups, ...fallbackPillars, ...suffixGroups];
+      nextMergeAnchor = open
+        ? {
+          key: anchorKey,
+          groupOrder: groups.map((g) => g.id),
+          entriesByGroup: Object.fromEntries(groups.map((g) => [g.id, g.entries])),
+          flatEntryIds: groups.flatMap((g) => g.entries.map((e) => e.id)),
+          hasPillarEntries: fallbackPillars.length > 0,
+        }
+        : null;
+    }
   }
+
+  useLayoutEffect(() => {
+    const prevKey = mergeAnchorRef.current?.key ?? null;
+    const nextKey = nextMergeAnchor?.key ?? null;
+    if (prevKey !== nextKey) {
+      userMovedHighlightRef.current = false;
+    }
+    mergeAnchorRef.current = nextMergeAnchor;
+  }, [nextMergeAnchor]);
 
   const visible = groups.flatMap((group) => group.entries);
   const hasResultEntries = visible.some((entry) => entry.kind === 'result');
@@ -706,12 +880,16 @@ export function HeaderSearch({ user, path, pillar: currentPillar }: HeaderSlotPr
         inputValue={search}
         isItemEqualToValue={(a, b) => Boolean(a && b && a.id === b.id)}
         itemToStringLabel={(entry) => entry.label}
-        onItemHighlighted={(entry) => {
+        onItemHighlighted={(entry, details) => {
           highlightedEntryRef.current = entry ?? null;
+          if (details.reason === 'keyboard' || details.reason === 'pointer') {
+            userMovedHighlightRef.current = true;
+          }
         }}
         onInputValueChange={(next, details) => {
           if (details.reason === 'input-change') {
             highlightedEntryRef.current = null;
+            userMovedHighlightRef.current = false;
           }
           controller.handleInputValueChange(next, details.reason);
         }}

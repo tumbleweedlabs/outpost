@@ -64,6 +64,7 @@ export function createMailSearchAdapter(
       path: [hit.from?.name || hit.from?.address, hit.folder_name].filter(Boolean).join(' · '),
       highlight: hit.subject_highlight.text ? hit.subject_highlight : undefined,
       snippet: hit.excerpt,
+      dedupeKeys: hit.thread_id ? ['mail-thread:' + hit.thread_id] : undefined,
       run: () => {
         if (hit.id.startsWith('drf_')) {
           navigate({ to: '/mail' });
