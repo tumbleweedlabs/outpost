@@ -210,6 +210,159 @@ final class AppRuntimeAndURLRoutingTests: XCTestCase {
     harness.runtime.cancelBrowserSignIn()
     XCTAssertFalse(harness.runtime.browserSignInState.isSigningIn)
   }
+
+  @MainActor
+  func testSystemWorkspaceOpenerBracketsSecurityScopeAndRefusesUnreadableUnscopedFallback() {
+    let mountURL = tempDir.appendingPathComponent("OutpostDrive-OutpostDrive", isDirectory: true)
+    let scopedEvents = LockedEventRecorder()
+
+    // 1. Security-scoped File Provider URL: startAccessing before open, stopAccessing after, propagate Bool.
+    let scopedAccessor = RecordingSecurityAccessor(grantAccess: true) { event in
+      scopedEvents.append(event)
+    }
+    let scopedOpener = SystemDriveWorkspaceOpener(
+      securityAccessor: scopedAccessor,
+      workspaceOpen: { url in
+        scopedEvents.append("open:\(url.lastPathComponent)")
+        return true
+      },
+      isReadable: { _ in false }
+    )
+    XCTAssertTrue(scopedOpener.openInFinder(url: mountURL))
+    XCTAssertEqual(
+      scopedEvents.snapshot(),
+      ["start:OutpostDrive-OutpostDrive", "open:OutpostDrive-OutpostDrive", "stop:OutpostDrive-OutpostDrive"]
+    )
+
+    // 2. Unscoped but readable folder (e.g. App Group preserved-dirty folder): opens directly.
+    let readableEvents = LockedEventRecorder()
+    let unscopedAccessor = RecordingSecurityAccessor(grantAccess: false) { event in
+      readableEvents.append(event)
+    }
+    let readableOpener = SystemDriveWorkspaceOpener(
+      securityAccessor: unscopedAccessor,
+      workspaceOpen: { url in
+        readableEvents.append("open:\(url.lastPathComponent)")
+        return true
+      },
+      isReadable: { _ in true }
+    )
+    XCTAssertTrue(readableOpener.openInFinder(url: mountURL))
+    XCTAssertEqual(readableEvents.snapshot(), ["open:OutpostDrive-OutpostDrive"])
+
+    // 3. Unscoped AND unreadable fallback (stale cached mountpoint outside sandbox): returns false without calling open.
+    let deniedEvents = LockedEventRecorder()
+    let deniedOpener = SystemDriveWorkspaceOpener(
+      securityAccessor: unscopedAccessor,
+      workspaceOpen: { url in
+        deniedEvents.append("open:\(url.lastPathComponent)")
+        return true
+      },
+      isReadable: { _ in false }
+    )
+    XCTAssertFalse(deniedOpener.openInFinder(url: mountURL))
+    XCTAssertTrue(deniedEvents.snapshot().isEmpty)
+  }
+
+  @MainActor
+  func testAttemptRestorePreservedDirtyFilesBalancesSecurityScopedAccessOnPendingAndRestoredPaths() async throws {
+    let missingMount = tempDir.appendingPathComponent("MissingMount", isDirectory: true)
+    let events = LockedEventRecorder()
+    let accessor = RecordingSecurityAccessor(grantAccess: true) { event in
+      events.append(event)
+    }
+    let harness = try TestRuntimeHarness.make(
+      tempDir: tempDir,
+      signedIn: true,
+      mountpointURL: missingMount,
+      createMountpointDirectory: false,
+      securityAccessor: accessor
+    )
+    defer { harness.runtime.stop() }
+
+    // Seed a preserved-dirty folder + unlocked ControlState pointer.
+    let preservedDir = harness.layout.preservedDirtyDirectoryURL
+      .appendingPathComponent("batch-1", isDirectory: true)
+    try FileManager.default.createDirectory(at: preservedDir, withIntermediateDirectories: true)
+    try Data("unsaved-note".utf8).write(to: preservedDir.appendingPathComponent("Draft.md"))
+    try harness.controlStateStore.setLockState(
+      DriveAccountLockState(
+        isLocked: false,
+        preservedDirtyPath: preservedDir.path
+      ),
+      now: "2026-12-24T12:00:00Z"
+    )
+
+    // 1. Mountpoint does not exist yet -> pending banner, balanced start/stop on MissingMount.
+    let pendingBanner = await harness.runtime.attemptRestorePreservedDirtyFiles()
+    XCTAssertEqual(pendingBanner?.isPending, true)
+    XCTAssertEqual(
+      events.snapshot(),
+      ["start:MissingMount", "stop:MissingMount"]
+    )
+
+    // 2. Mountpoint exists -> restores file and balances every start/stop cleanly.
+    try FileManager.default.createDirectory(at: missingMount, withIntermediateDirectories: true)
+    events.clear()
+    let restoredBanner = await harness.runtime.attemptRestorePreservedDirtyFiles()
+    XCTAssertEqual(restoredBanner?.isPending, false)
+    XCTAssertEqual(restoredBanner?.restoredCount, 1)
+    XCTAssertTrue(FileManager.default.fileExists(atPath: missingMount.appendingPathComponent("Draft.md").path))
+    let recorded = events.snapshot()
+    XCTAssertEqual(recorded.first, "start:MissingMount")
+    XCTAssertEqual(recorded.last, "stop:MissingMount")
+    XCTAssertEqual(
+      recorded.filter { $0 == "start:MissingMount" }.count,
+      recorded.filter { $0 == "stop:MissingMount" }.count
+    )
+  }
+}
+
+private final class LockedEventRecorder: @unchecked Sendable {
+  private let lock = NSLock()
+  private var events: [String] = []
+
+  func append(_ event: String) {
+    lock.withLock { events.append(event) }
+  }
+
+  func clear() {
+    lock.withLock { events.removeAll() }
+  }
+
+  func snapshot() -> [String] {
+    lock.withLock { events }
+  }
+}
+
+private final class RecordingSecurityAccessor: SecurityScopedResourceAccessing, @unchecked Sendable {
+  private let grantAccess: Bool
+  private let onEvent: @Sendable (String) -> Void
+
+  init(grantAccess: Bool, onEvent: @escaping @Sendable (String) -> Void) {
+    self.grantAccess = grantAccess
+    self.onEvent = onEvent
+  }
+
+  func startAccessing(_ url: URL) -> Bool {
+    if grantAccess {
+      onEvent("start:\(url.lastPathComponent)")
+      return true
+    }
+    return false
+  }
+
+  func stopAccessing(_ url: URL) {
+    onEvent("stop:\(url.lastPathComponent)")
+  }
+
+  func createBookmarkData(for url: URL) -> Data? {
+    nil
+  }
+
+  func resolveBookmarkData(_ data: Data) -> URL? {
+    nil
+  }
 }
 
 // MARK: - Deterministic Shared Test Doubles
@@ -240,6 +393,8 @@ final class TestRuntimeHarness {
     instanceUrl: String = "https://outpost.example.com",
     userId: String = "user-1",
     mountpointURL: URL? = nil,
+    createMountpointDirectory: Bool = true,
+    securityAccessor: SecurityScopedResourceAccessing = SystemSecurityScopedResourceAccessor(),
     httpClientOverride: FileProviderHttpClient? = nil
   ) throws -> TestRuntimeHarness {
     let config = OutpostDriveMacConfig(
@@ -283,7 +438,9 @@ final class TestRuntimeHarness {
     let openUIStore = OpenUIRequestStore(layout: layout)
 
     let resolvedMount = mountpointURL ?? tempDir.appendingPathComponent("Mount-OutpostDrive", isDirectory: true)
-    try FileManager.default.createDirectory(at: resolvedMount, withIntermediateDirectories: true)
+    if createMountpointDirectory {
+      try FileManager.default.createDirectory(at: resolvedMount, withIntermediateDirectories: true)
+    }
 
     let domainClient = StubDomainManagerClient(mountpointURL: resolvedMount)
     let materializedClient = StubMaterializedClient()
@@ -314,6 +471,7 @@ final class TestRuntimeHarness {
       workspaceOpener: workspace,
       filePanelPresenter: filePanels,
       urlOpener: NoOpDriveURLOpener(),
+      securityAccessor: securityAccessor,
       httpClientOverride: httpClientOverride,
       sessionFactoryOverride: offlineSessionFactory,
       revokeHttpClientOverride: StubAuthHttpClient(),
