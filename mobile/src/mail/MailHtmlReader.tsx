@@ -56,7 +56,11 @@ export function MailHtmlReader(props: MailHtmlReaderProps) {
     [props.document.html.length, props.document.messageId, props.document.securityPolicy.mode],
   );
 
-  return <MailHtmlReaderInner key={documentId} documentId={documentId} {...props} />;
+  // Key strictly by `messageId` (not `documentId`) so in-place upgrades of the same
+  // message (e.g. cached `blocked` safe HTML -> `proxy` or `direct` remote-image HTML)
+  // reuse the mounted WebView and preserve `measuredHeight` instead of remount-collapsing
+  // back to `MIN_MAIL_HTML_HEIGHT` and jumping scroll position (#1403).
+  return <MailHtmlReaderInner key={props.document.messageId} documentId={documentId} {...props} />;
 }
 
 interface MailHtmlReaderInnerProps extends MailHtmlReaderProps {
@@ -84,6 +88,19 @@ function MailHtmlReaderInner({
   const [fullModalOpen, setFullModalOpen] = useState<boolean>(false);
   const [modalResetZoomToken, setModalResetZoomToken] = useState<number>(0);
   const [isModalZoomed, setIsModalZoomed] = useState<boolean>(false);
+  const [lastDocumentId, setLastDocumentId] = useState<string>(documentId);
+
+  if (lastDocumentId !== documentId) {
+    setLastDocumentId(documentId);
+    // Native `loadDocument` resets zoom scale to 1x when swapping to an upgraded document;
+    // keep `measuredHeight` intact so the reading pane never collapses or jumps scroll.
+    if (isZoomed) {
+      setIsZoomed(false);
+    }
+    if (isModalZoomed) {
+      setIsModalZoomed(false);
+    }
+  }
 
   const handleContentSizeChange = useCallback(
     (event: MailHtmlContentSizeEvent) => {

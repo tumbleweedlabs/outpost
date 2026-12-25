@@ -4169,4 +4169,171 @@ describe('Mail Views join-table population and prefetch (#1402)', () => {
       await store.close();
     }
   });
+
+  it('requests inline_cid=true during mail background prefetch when mail_html_inline_cid is advertised and caches server-inlined safe HTML with zero cid: fetches (#1403)', async () => {
+    const { store } = await openCacheDatabase({
+      dbPath: path.join(tempDir, 'mail-inline-cid-prefetch.db'),
+      driver: createNodeSqliteDriver(),
+    });
+    const pngBase64 = 'iVBORw0KGgoAAAAN';
+    const seenFetchUrls: string[] = [];
+
+    const apiClient = {
+      GET: jest.fn(async (route: string) => {
+        if (route === '/api/v1/mail/accounts') {
+          return {
+            response: new Response(null, { status: 200 }),
+            data: {
+              items: [
+                {
+                  id: 'acc_1',
+                  email: 'alex@example.com',
+                  include_in_all_inboxes: true,
+                  local_copy_window: '90d',
+                  state: 'connected',
+                },
+              ],
+            },
+          };
+        }
+        if (route === '/api/v1/mail/folders') {
+          return {
+            response: new Response(null, { status: 200 }),
+            data: {
+              items: [
+                {
+                  id: 'fld_inbox',
+                  account_id: 'acc_1',
+                  display_name: 'Inbox',
+                  role: 'inbox',
+                  selectable: true,
+                  unread_count: 1,
+                  total_count: 1,
+                },
+              ],
+            },
+          };
+        }
+        if (route === '/api/v1/mail/views') {
+          return { response: new Response(null, { status: 200 }), data: { items: [] } };
+        }
+        if (route === '/api/v1/mail/conversations') {
+          return {
+            response: new Response(null, { status: 200 }),
+            data: {
+              items: [
+                {
+                  id: 'thr_cid_1',
+                  account_id: 'acc_1',
+                  latest_message_id: 'msg_cid_1',
+                  subject: 'Inline CID Mail',
+                  snippet: 'Logo attached',
+                  latest_at: '2026-12-23T10:00:00Z',
+                  sort_at: '2026-12-23T10:00:00Z',
+                  is_read: false,
+                  is_flagged: false,
+                  is_pinned: false,
+                  has_attachments: false,
+                  message_count: 1,
+                  unread_count: 1,
+                },
+              ],
+              has_more: false,
+            },
+          };
+        }
+        if (route === '/api/v1/mail/conversations/{id}') {
+          return {
+            response: new Response(null, { status: 200 }),
+            data: {
+              id: 'thr_cid_1',
+              account_id: 'acc_1',
+              subject: 'Inline CID Mail',
+              drafts: [],
+              messages: [
+                {
+                  id: 'msg_cid_1',
+                  thread_id: 'thr_cid_1',
+                  account_id: 'acc_1',
+                  folder_id: 'fld_inbox',
+                  subject: 'Inline CID Mail',
+                  snippet: 'Logo attached',
+                  received_at: '2026-12-23T10:00:00Z',
+                  sort_at: '2026-12-23T10:00:00Z',
+                  has_html: true,
+                },
+              ],
+            },
+          };
+        }
+        if (route === '/api/v1/mail/messages/{id}') {
+          return {
+            response: new Response(null, { status: 200 }),
+            data: {
+              id: 'msg_cid_1',
+              thread_id: 'thr_cid_1',
+              account_id: 'acc_1',
+              folder_id: 'fld_inbox',
+              subject: 'Inline CID Mail',
+              received_at: '2026-12-23T10:00:00Z',
+              has_html: true,
+              body_fetched: true,
+            },
+          };
+        }
+        return { response: new Response(null, { status: 404 }) };
+      }),
+    } as unknown as OutpostApiClient;
+
+    const fetchImpl = jest.fn(async (input: RequestInfo | URL) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      seenFetchUrls.push(url);
+      if (url === 'https://mail.outpost.test/api/v1/mail/messages/msg_cid_1/html?inline_cid=true') {
+        return {
+          ok: true,
+          status: 200,
+          headers: new Headers({ 'Content-Type': 'application/json' }),
+          json: async () => ({
+            id: 'msg_cid_1',
+            html: `<!DOCTYPE html><html><head></head><body><img src="data:image/png;base64,${pngBase64}"/></body></html>`,
+            content_security_policy: "default-src 'none'; img-src data:; script-src 'none'",
+            remote_content_blocked: false,
+            blocked_remote_count: 0,
+            inline_images: [],
+            remote_images_loaded: false,
+            remote_image_count: 0,
+            sender_address: 'sender@example.com',
+            sender_always_loads: false,
+          }),
+        } as unknown as Response;
+      }
+      throw new Error(`Unexpected fetch URL: ${url}`);
+    }) as unknown as typeof fetch;
+
+    try {
+      const result = await runMailBackgroundPrefetch({
+        apiClient,
+        cacheStore: store,
+        instanceUrl: 'https://mail.outpost.test',
+        getAccessToken: async () => 'tok-1',
+        fetchImpl,
+        capabilities: [MOBILE_CAPABILITIES.MAIL_HTML_INLINE_CID],
+        budget: 'short',
+        now: () => Date.parse('2026-12-24T12:00:00Z'),
+      });
+
+      expect(result.safeHtmlCached).toBe(1);
+      expect(seenFetchUrls).toEqual([
+        'https://mail.outpost.test/api/v1/mail/messages/msg_cid_1/html?inline_cid=true',
+      ]);
+      const cachedSafeHtml = (await getCachedMailSafeHtml(store, 'msg_cid_1')) as {
+        html?: string;
+        inlineImagesEmbedded?: number;
+      } | null;
+      expect(cachedSafeHtml?.html).toContain(`src="data:image/png;base64,${pngBase64}"`);
+      expect(cachedSafeHtml?.inlineImagesEmbedded).toBe(1);
+    } finally {
+      await store.close();
+    }
+  });
 });

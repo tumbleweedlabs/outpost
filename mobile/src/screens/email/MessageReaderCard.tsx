@@ -17,7 +17,11 @@ import {
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 
-import type { CapabilitySource } from '@/auth/capabilities';
+import {
+  MOBILE_CAPABILITIES,
+  hasCapability,
+  type CapabilitySource,
+} from '@/auth/capabilities';
 import type { CalendarDateTimePreferences, CalendarResource } from '@/calendar-primitives';
 import {
   MailHtmlReader,
@@ -216,6 +220,12 @@ export function MessageReaderCard({
   const [loadRemote, setLoadRemote] = useState(false);
   const [allowingSender, setAllowingSender] = useState(false);
   const [remoteError, setRemoteError] = useState<string | null>(null);
+  const [prevMessageId, setPrevMessageId] = useState(messageId);
+  if (prevMessageId !== messageId) {
+    setPrevMessageId(messageId);
+    setLoadRemote(false);
+    setRemoteError(null);
+  }
 
   // Unsubscribe state
   const [unsubOverride, setUnsubOverride] = useState<{
@@ -283,25 +293,42 @@ export function MessageReaderCard({
 
   const detail: MailMessageDetail | null = initialDetail ?? detailQuery.data ?? null;
 
-  // Fetch prepared HTML document (respecting offline load_remote=false cache contract)
+  // Fetch prepared HTML document: paint cached `load_remote=false` safe HTML on frame 1
+  // online AND offline (preserving ADR-0034 invariants) and upgrade smoothly when remote
+  // images are enabled without unmounting `MailHtmlReader` or collapsing its height (#1403).
   const hasHtml = detail?.has_html ?? summary?.has_html ?? false;
+  const mayHaveHtml = detail
+    ? Boolean(detail.has_html)
+    : summary
+      ? Boolean(summary.has_html)
+      : true;
   const effectiveLoadRemote = !isOffline && loadRemote;
-  const htmlQuery = useQuery<PreparedMailHtml | null>({
-    queryKey: MAIL_QUERY_KEYS.messageHtml(messageId, effectiveLoadRemote),
-    // Offline it reads the on-device HTML cache, so it must run while TanStack is offline.
-    networkMode: 'always',
-    enabled: expanded && hasHtml && (Boolean(apiClient) || Boolean(offlineHtmlCache)),
-    staleTime: effectiveLoadRemote ? 60_000 : 300_000,
-    queryFn: async ({ signal }) => {
-      if (isOffline) {
-        if (offlineHtmlCache) {
-          return offlineHtmlCache.read(workspaceId, messageId);
-        }
-        return null;
-      }
+  const hasLiveHtmlTransport = Boolean(apiClient) || Boolean(instanceUrl && getAccessToken);
+  const supportsInlineCid = useMemo(
+    () => hasCapability(capabilities, MOBILE_CAPABILITIES.MAIL_HTML_INLINE_CID),
+    [capabilities],
+  );
 
+  useSeedQueryFromCache<PreparedMailHtml | null>({
+    enabled: expanded && mayHaveHtml && Boolean(messageId) && Boolean(offlineHtmlCache),
+    queryKey: MAIL_QUERY_KEYS.messageHtml(messageId, false),
+    queryClient,
+    seedVersion: workspaceId,
+    read: () => offlineHtmlCache!.read(workspaceId, messageId),
+  });
+
+  const fetchLiveMailHtml = useCallback(
+    async (
+      requestLoadRemote: boolean,
+      signal?: AbortSignal,
+    ): Promise<{
+      readonly doc: PreparedMailHtml | null;
+      readonly notFound: boolean;
+      readonly hasUnresolvedInlineImages: boolean;
+    }> => {
       const resolvedInstanceUrl = instanceUrl || 'https://outpost.local';
       let prepared: PreparedMailHtml | null = null;
+      let hasUnresolvedInlineImages = false;
 
       if (instanceUrl && getAccessToken) {
         const token = await getAccessToken();
@@ -311,7 +338,8 @@ export function MessageReaderCard({
               instanceUrl,
               messageId,
               accessToken: token,
-              loadRemote: effectiveLoadRemote,
+              loadRemote: requestLoadRemote,
+              inlineCid: supportsInlineCid,
               signal,
               fetchImpl,
             });
@@ -323,36 +351,111 @@ export function MessageReaderCard({
       }
 
       if (!prepared && apiClient) {
+        const query: { load_remote?: boolean; inline_cid?: boolean } = {};
+        if (requestLoadRemote) {
+          query.load_remote = true;
+        }
+        if (supportsInlineCid) {
+          query.inline_cid = true;
+        }
         const res = await apiClient.GET('/api/v1/mail/messages/{id}/html', {
           signal,
           params: {
             path: { id: messageId },
-            query: effectiveLoadRemote ? { load_remote: true } : undefined,
+            ...(Object.keys(query).length > 0 ? { query } : {}),
           },
         });
+        if (res.response.status === 404) {
+          return { doc: null, notFound: true, hasUnresolvedInlineImages: false };
+        }
         if (res.response.ok && res.data) {
           const rawDoc = res.data as unknown as MailMessageHtmlResource;
+          const inlineImages = rawDoc.inline_images ?? [];
+          hasUnresolvedInlineImages = inlineImages.length > 0;
           prepared = prepareMailHtmlDocument(
             {
               ...rawDoc,
-              inline_images: rawDoc.inline_images ?? [],
+              inline_images: inlineImages,
             },
             { instanceUrl: resolvedInstanceUrl },
           );
         }
       }
 
-      // ADR-0034: strictly cache ONLY load_remote=false prepared HTML.
-      if (prepared && offlineHtmlCache && !effectiveLoadRemote) {
+      return { doc: prepared, notFound: false, hasUnresolvedInlineImages };
+    },
+    [apiClient, fetchImpl, getAccessToken, instanceUrl, messageId, supportsInlineCid],
+  );
+
+  const blockedHtmlQuery = useQuery<PreparedMailHtml | null>({
+    queryKey: MAIL_QUERY_KEYS.messageHtml(messageId, false),
+    // Offline it reads the on-device HTML cache, so it must run while TanStack is offline.
+    networkMode: 'always',
+    enabled:
+      expanded &&
+      hasHtml &&
+      !effectiveLoadRemote &&
+      (hasLiveHtmlTransport || Boolean(offlineHtmlCache)),
+    staleTime: 300_000,
+    queryFn: async ({ signal }) => {
+      if (isOffline || !hasLiveHtmlTransport) {
+        if (offlineHtmlCache) {
+          return offlineHtmlCache.read(workspaceId, messageId);
+        }
+        return null;
+      }
+
+      const {
+        doc: prepared,
+        notFound,
+        hasUnresolvedInlineImages,
+      } = await fetchLiveMailHtml(false, signal);
+
+      if (notFound) {
+        return null;
+      }
+      if (!prepared) {
+        // Throw on non-404 failures so any seeded cached safe HTML remains on screen
+        // without caching the failure as a fresh 5-minute success.
+        throw new Error('Failed to load message HTML');
+      }
+
+      // ADR-0034: strictly cache ONLY load_remote=false prepared HTML, and never overwrite
+      // a complete cached document with an apiClient fallback missing inline images.
+      if (offlineHtmlCache && !hasUnresolvedInlineImages) {
         await offlineHtmlCache.save(workspaceId, prepared, {
           loadRemoteRequested: false,
         });
       }
+
       return prepared;
     },
   });
 
-  const preparedHtml = htmlQuery.data ?? null;
+  const remoteHtmlQuery = useQuery<PreparedMailHtml | null>({
+    queryKey: MAIL_QUERY_KEYS.messageHtml(messageId, true),
+    networkMode: 'always',
+    enabled: expanded && hasHtml && effectiveLoadRemote && hasLiveHtmlTransport,
+    staleTime: 60_000,
+    queryFn: async ({ signal }) => {
+      const { doc: prepared, notFound } = await fetchLiveMailHtml(true, signal);
+      if (notFound) {
+        return null;
+      }
+      if (!prepared) {
+        throw new Error('Failed to load message HTML with remote images');
+      }
+      // ADR-0034: NEVER persist load_remote=true HTML into offlineHtmlCache.
+      return prepared;
+    },
+  });
+
+  const refetchRemoteHtml = remoteHtmlQuery.refetch;
+
+  const preparedHtml = effectiveLoadRemote
+    ? (remoteHtmlQuery.data ?? blockedHtmlQuery.data ?? null)
+    : (blockedHtmlQuery.data ?? null);
+  const activeHtmlQuery = effectiveLoadRemote ? remoteHtmlQuery : blockedHtmlQuery;
 
   useEffect(() => {
     onPreparedHtmlChange?.(messageId, preparedHtml?.html ?? null);
@@ -512,7 +615,11 @@ export function MessageReaderCard({
           return;
         }
       }
-      setLoadRemote(true);
+      if (effectiveLoadRemote) {
+        void refetchRemoteHtml();
+      } else {
+        setLoadRemote(true);
+      }
       void queryClient.invalidateQueries({ queryKey: MAIL_QUERY_KEYS.remoteImageSenders });
       void invalidateMailSenderPhotos(queryClient);
     } catch {
@@ -520,7 +627,16 @@ export function MessageReaderCard({
     } finally {
       setAllowingSender(false);
     }
-  }, [allowingSender, apiClient, isOffline, preparedHtml?.senderAddress, queryClient, senderEmail]);
+  }, [
+    allowingSender,
+    apiClient,
+    effectiveLoadRemote,
+    isOffline,
+    preparedHtml?.senderAddress,
+    queryClient,
+    refetchRemoteHtml,
+    senderEmail,
+  ]);
 
   const handleUndoUnsubscribe = useCallback(async () => {
     if (isMountedRef.current) {
@@ -876,12 +992,28 @@ export function MessageReaderCard({
   }
 
   const isHydratingBody =
-    (!initialDetail && detailQuery.isPending) ||
-    detail?.body_fetched === false ||
-    (hasHtml && !preparedHtml && htmlQuery.isPending && !isOffline);
+    (detail?.body_fetched === false && !preparedHtml) ||
+    (hasHtml
+      ? !preparedHtml &&
+        ((!initialDetail && detailQuery.isPending) ||
+          (activeHtmlQuery.isPending && !isOffline))
+      : !initialDetail && detailQuery.isPending);
+
+  // Hold the "Remote images blocked" bar while reconciling seeded frame-1 safe HTML
+  // (`dataUpdatedAt === 0`) so always-allowed senders upgrade in-place without a banner flash
+  // shifting the body vertically (#1403).
+  const isAwaitingInitialLiveHtml =
+    !effectiveLoadRemote && blockedHtmlQuery.isFetching && blockedHtmlQuery.dataUpdatedAt === 0;
+
+  const remoteUpgradeFailed =
+    effectiveLoadRemote &&
+    !remoteHtmlQuery.isFetching &&
+    (remoteHtmlQuery.isError || (remoteHtmlQuery.isFetched && !remoteHtmlQuery.data));
 
   const showRemoteBlockedOnline = Boolean(
     !isOffline &&
+      !isAwaitingInitialLiveHtml &&
+      (!effectiveLoadRemote || remoteUpgradeFailed) &&
       preparedHtml &&
       !preparedHtml.remoteImagesLoaded &&
       (preparedHtml.remoteContentBlocked || preparedHtml.remoteImageCount > 0),
@@ -1248,7 +1380,13 @@ export function MessageReaderCard({
           </Text>
           <Pressable
             testID="remote-images-load"
-            onPress={() => setLoadRemote(true)}
+            onPress={() => {
+              if (effectiveLoadRemote) {
+                void refetchRemoteHtml();
+              } else {
+                setLoadRemote(true);
+              }
+            }}
             accessibilityRole="button"
             style={styles.inlineBarAction}
           >

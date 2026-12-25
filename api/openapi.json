@@ -7012,6 +7012,10 @@
           "app_passwords": {
             "type": "boolean"
           },
+          "browser_cache": {
+            "description": "True when persistent local browser caching (IndexedDB, note recovery drafts, and local hints) is allowed on this Instance.",
+            "type": "boolean"
+          },
           "calendar": {
             "type": "boolean"
           },
@@ -7074,7 +7078,8 @@
           "mail",
           "web_push",
           "mobile_push",
-          "external_lookups"
+          "external_lookups",
+          "browser_cache"
         ],
         "type": "object"
       },
@@ -7239,6 +7244,10 @@
       "GeneralSettingsPatch": {
         "additionalProperties": false,
         "properties": {
+          "browser_cache_enabled": {
+            "description": "Allow browsers to persist a per-User local cache (IndexedDB, note recovery drafts, and local hints). Turning off disables local browser caching Instance-wide and immediately wipes open tabs.",
+            "type": "boolean"
+          },
           "disable_optional_external_calls": {
             "description": "One-click opt-out: when true, disables optional external calls Instance-wide (external_lookups_enabled, mail_dkim_dns_verification, web_push_enabled, and mobile_push_enabled) in one atomic update. False is ignored; use the individual settings to turn them back on.",
             "type": "boolean"
@@ -16670,6 +16679,10 @@
             ],
             "type": "string"
           },
+          "browser_cache_enabled": {
+            "description": "User preference to allow persistent local browser caching (IndexedDB, note recovery drafts, and local hints) when permitted by the Instance Admin.",
+            "type": "boolean"
+          },
           "calendar_auto_apply_trusted_mail_updates": {
             "type": "boolean"
           },
@@ -17058,6 +17071,14 @@
               "off"
             ],
             "type": "string"
+          },
+          "browser_cache_effective": {
+            "description": "Effective two-level browser caching policy for this account: true only when both Instance-level caching is allowed by the Admin and browser_cache_enabled is true. Admin toggles change this value without rotating preferences ETag or X-Outpost-Latest-Seq, and clients must additionally disable persistent browser storage on Shared Device Sessions (session.shared_device).",
+            "type": "boolean"
+          },
+          "browser_cache_enabled": {
+            "description": "User preference to allow persistent local browser caching (IndexedDB, note recovery drafts, and local hints). Takes effect only when Instance-level caching is allowed by the Admin.",
+            "type": "boolean"
           },
           "calendar_auto_apply_trusted_mail_updates": {
             "description": "Automatically apply verified email updates, cancellations, and guest replies to already-saved local Calendar events.",
@@ -17487,6 +17508,8 @@
           "workbench_task_tags",
           "show_hidden_files",
           "external_lookups_enabled",
+          "browser_cache_enabled",
+          "browser_cache_effective",
           "shortcuts",
           "etag"
         ],
@@ -19483,7 +19506,7 @@
         "type": "object"
       },
       "SSEEventEnvelope": {
-        "description": "Union of JSON event data payloads emitted on GET /api/v1/events (event: item.changed, job.updated, sync.status, preview.ready, auth.expired, auth.revoked, resync.required, mail.counts_updated, storage.usage_changed, quota.warning, drive.watch_changed).",
+        "description": "Union of JSON event data payloads emitted on GET /api/v1/events (event: item.changed, job.updated, sync.status, preview.ready, auth.expired, auth.revoked, resync.required, mail.counts_updated, storage.usage_changed, quota.warning, drive.watch_changed, browser_cache.invalidated).",
         "oneOf": [
           {
             "$ref": "#/components/schemas/SSEItemChangedEvent"
@@ -47494,7 +47517,7 @@
     },
     "/api/v1/events": {
       "get": {
-        "description": "Authenticated per-User thin-signal SSE stream emitting item.changed (with monotonic seq as SSE id), job.updated, sync.status, preview.ready, auth.expired, auth.revoked, resync.required, mail.counts_updated, storage.usage_changed (coalesced Workspace storage summary {total_bytes, threshold_bytes, status}), quota.warning (85%/100% soft quota crossings {threshold_percent, total_bytes, threshold_bytes, status}), and drive.watch_changed (Drive watch/polling transitions and failures {mode, state, last_checked?}) events plus ': ping' keepalives every 25s. Ephemeral operational events (including storage.usage_changed, quota.warning, and drive.watch_changed) carry no SSE id and are not replayed across disconnects; clients should refetch live usage and watch status on reconnect.",
+        "description": "Authenticated per-User thin-signal SSE stream emitting item.changed (with monotonic seq as SSE id), job.updated, sync.status, preview.ready, auth.expired, auth.revoked, resync.required, mail.counts_updated, storage.usage_changed (coalesced Workspace storage summary {total_bytes, threshold_bytes, status}), quota.warning (85%/100% soft quota crossings {threshold_percent, total_bytes, threshold_bytes, status}), drive.watch_changed (Drive watch/polling transitions and failures {mode, state, last_checked?}), and browser_cache.invalidated (live cache wipe signal {reason: admin_disabled|user_disabled} instructing open tabs to wipe local browser storage without signing out; also emitted immediately on non-Drive stream connect whenever browser caching is already disabled) events plus ': ping' keepalives every 25s. Ephemeral operational events (including storage.usage_changed, quota.warning, drive.watch_changed, and browser_cache.invalidated) carry no SSE id and are not replayed across disconnects; clients should refetch live usage, watch status, capabilities, and preferences on reconnect.",
         "operationId": "streamEvents",
         "parameters": [
           {

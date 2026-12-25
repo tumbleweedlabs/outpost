@@ -408,6 +408,10 @@ export async function runMailBackgroundPrefetch(
     options.capabilities,
     MOBILE_CAPABILITIES.MAIL_VIEW_SUMMARIES,
   );
+  const supportsInlineCid = hasCapability(
+    options.capabilities,
+    MOBILE_CAPABILITIES.MAIL_HTML_INLINE_CID,
+  );
   const nowMs = (options.now ?? Date.now)();
   const nowIso = new Date(nowMs).toISOString();
   const diskFullGuard: DiskFullGuard = options.diskFullGuard ?? createDiskFullGuard();
@@ -498,6 +502,7 @@ export async function runMailBackgroundPrefetch(
             messageId,
             accessToken: token,
             loadRemote: false,
+            inlineCid: supportsInlineCid,
             protocolRevision,
             signal,
             fetchImpl,
@@ -515,7 +520,9 @@ export async function runMailBackgroundPrefetch(
       const res = await apiClient.GET('/api/v1/mail/messages/{id}/html', {
         params: {
           path: { id: messageId },
-          query: { load_remote: false },
+          query: supportsInlineCid
+            ? { load_remote: false, inline_cid: true }
+            : { load_remote: false },
         },
         signal,
       });
@@ -1782,6 +1789,10 @@ export async function runPushNewMailPrefetch(
     options.capabilities,
     MOBILE_CAPABILITIES.MAIL_VIEW_SUMMARIES,
   );
+  const supportsInlineCid = hasCapability(
+    options.capabilities,
+    MOBILE_CAPABILITIES.MAIL_HTML_INLINE_CID,
+  );
   const nowMs = (options.now ?? Date.now)();
   const nowIso = new Date(nowMs).toISOString();
   const diskFullGuard: DiskFullGuard = options.diskFullGuard ?? createDiskFullGuard();
@@ -1865,6 +1876,7 @@ export async function runPushNewMailPrefetch(
             messageId,
             accessToken: token,
             loadRemote: false,
+            inlineCid: supportsInlineCid,
             protocolRevision,
             signal,
             fetchImpl,
@@ -1882,7 +1894,9 @@ export async function runPushNewMailPrefetch(
       const res = await apiClient.GET('/api/v1/mail/messages/{id}/html', {
         params: {
           path: { id: messageId },
-          query: { load_remote: false },
+          query: supportsInlineCid
+            ? { load_remote: false, inline_cid: true }
+            : { load_remote: false },
         },
         signal,
       });

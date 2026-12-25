@@ -324,19 +324,25 @@ func (q *Queries) GetInviteStorageAssignment(ctx context.Context, inviteID strin
 }
 
 const getPreferences = `-- name: GetPreferences :one
-SELECT document, revision, updated_at FROM user_preferences WHERE workspace_id = ?
+SELECT document, revision, updated_at, browser_cache_enabled FROM user_preferences WHERE workspace_id = ?
 `
 
 type GetPreferencesRow struct {
-	Document  string `json:"document"`
-	Revision  int64  `json:"revision"`
-	UpdatedAt string `json:"updated_at"`
+	Document            string `json:"document"`
+	Revision            int64  `json:"revision"`
+	UpdatedAt           string `json:"updated_at"`
+	BrowserCacheEnabled int64  `json:"browser_cache_enabled"`
 }
 
 func (q *Queries) GetPreferences(ctx context.Context, workspaceID string) (GetPreferencesRow, error) {
 	row := q.db.QueryRowContext(ctx, getPreferences, workspaceID)
 	var i GetPreferencesRow
-	err := row.Scan(&i.Document, &i.Revision, &i.UpdatedAt)
+	err := row.Scan(
+		&i.Document,
+		&i.Revision,
+		&i.UpdatedAt,
+		&i.BrowserCacheEnabled,
+	)
 	return i, err
 }
 
@@ -941,6 +947,35 @@ func (q *Queries) SavePreferences(ctx context.Context, arg SavePreferencesParams
 		arg.Document,
 		arg.Revision,
 		arg.UpdatedAt,
+	)
+	return err
+}
+
+const savePreferencesWithBrowserCache = `-- name: SavePreferencesWithBrowserCache :exec
+INSERT INTO user_preferences (workspace_id, document, revision, updated_at, browser_cache_enabled)
+VALUES (?, ?, ?, ?, ?)
+ON CONFLICT (workspace_id) DO UPDATE SET
+    document = excluded.document,
+    revision = excluded.revision,
+    updated_at = excluded.updated_at,
+    browser_cache_enabled = excluded.browser_cache_enabled
+`
+
+type SavePreferencesWithBrowserCacheParams struct {
+	WorkspaceID         string `json:"workspace_id"`
+	Document            string `json:"document"`
+	Revision            int64  `json:"revision"`
+	UpdatedAt           string `json:"updated_at"`
+	BrowserCacheEnabled int64  `json:"browser_cache_enabled"`
+}
+
+func (q *Queries) SavePreferencesWithBrowserCache(ctx context.Context, arg SavePreferencesWithBrowserCacheParams) error {
+	_, err := q.db.ExecContext(ctx, savePreferencesWithBrowserCache,
+		arg.WorkspaceID,
+		arg.Document,
+		arg.Revision,
+		arg.UpdatedAt,
+		arg.BrowserCacheEnabled,
 	)
 	return err
 }

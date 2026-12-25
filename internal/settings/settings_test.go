@@ -142,26 +142,27 @@ func (l *countingLocker) WithOperationalSettingsLock(fn func() error) error {
 }
 
 type settingsHarness struct {
-	t              *testing.T
-	store          *db.Store
-	crypto         *crypto.Service
-	clock          *clock.FakeClock
-	sync           *wsync.Service
-	jobs           *jobs.Manager
-	jobErrCh       chan error
-	mailer         *fakeMailer
-	drive          *stubDriveStorage
-	cfg            atomic.Pointer[config.Config]
-	auth           *auth.Service
-	settings       *settings.Service
-	locker         *countingLocker
-	lockInFlight   atomic.Int32
-	lockOverlap    atomic.Bool
-	trackAuthInMut atomic.Bool
-	admin          auth.User
-	adminPrin      *authctx.Principal
-	alice          auth.User
-	alicePrin      *authctx.Principal
+	t                            *testing.T
+	store                        *db.Store
+	crypto                       *crypto.Service
+	clock                        *clock.FakeClock
+	sync                         *wsync.Service
+	jobs                         *jobs.Manager
+	jobErrCh                     chan error
+	mailer                       *fakeMailer
+	drive                        *stubDriveStorage
+	cfg                          atomic.Pointer[config.Config]
+	auth                         *auth.Service
+	settings                     *settings.Service
+	locker                       *countingLocker
+	lockInFlight                 atomic.Int32
+	lockOverlap                  atomic.Bool
+	trackAuthInMut               atomic.Bool
+	instanceBrowserCacheDisabled atomic.Int64
+	admin                        auth.User
+	adminPrin                    *authctx.Principal
+	alice                        auth.User
+	alicePrin                    *authctx.Principal
 }
 
 func newSettingsHarness(t *testing.T, env map[string]string, withJobs bool) *settingsHarness {
@@ -235,7 +236,10 @@ func newSettingsHarness(t *testing.T, env map[string]string, withJobs bool) *set
 			return h.auth.AuthorizeMutation(ctx, q, p, admin, stepUp)
 		},
 		OnWorkspaceChange: syncSvc.NotifyChange,
-		Mailer:            fm,
+		OnInstanceBrowserCacheDisabled: func() {
+			h.instanceBrowserCacheDisabled.Add(1)
+		},
+		Mailer: fm,
 	})
 	if err != nil {
 		t.Fatalf("settings.NewService: %v", err)
@@ -998,5 +1002,109 @@ func TestGeneralSettingsSharedDeviceIdleMinutes(t *testing.T) {
 	idx = slices.IndexFunc(rows, func(s settings.GeneralSetting) bool { return s.Key == config.AuthSharedDeviceIdleMinutesKey })
 	if idx < 0 || rows[idx].Value != 15 {
 		t.Fatalf("returned general settings missing updated %s: %+v", config.AuthSharedDeviceIdleMinutesKey, rows)
+	}
+}
+
+func TestGeneralSettingsBrowserCacheEnabledAuditAndCallback(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+
+	h := newSettingsHarness(t, nil, false)
+	general := settings.GeneralSettings(h.cfg.Load())
+	idx := slices.IndexFunc(general, func(s settings.GeneralSetting) bool { return s.Key == config.BrowserCacheEnabledKey })
+	if idx < 0 || general[idx].Value != true || general[idx].Locked {
+		t.Fatalf("initial %s metadata = %+v, want value=true unlocked", config.BrowserCacheEnabledKey, general)
+	}
+
+	// Disabling browser_cache_enabled persists, logs audit entry, and fires callback once.
+	rows, err := h.settings.UpdateGeneralSettings(ctx, h.adminPrin, settings.GeneralSettingsPatch{
+		BrowserCacheEnabled: ptr(false),
+	}, "127.0.0.1")
+	if err != nil {
+		t.Fatalf("UpdateGeneralSettings(browser_cache_enabled=false): %v", err)
+	}
+	if h.cfg.Load().BrowserCacheEnabled {
+		t.Fatal("live BrowserCacheEnabled = true, want false")
+	}
+	if idx := slices.IndexFunc(rows, func(s settings.GeneralSetting) bool { return s.Key == config.BrowserCacheEnabledKey }); idx < 0 || rows[idx].Value != false {
+		t.Fatalf("returned general settings missing browser_cache.enabled=false: %+v", rows)
+	}
+	if got := h.instanceBrowserCacheDisabled.Load(); got != 1 {
+		t.Fatalf("instanceBrowserCacheDisabled calls = %d, want 1", got)
+	}
+
+	// Repeated disable or unrelated General setting patch while already disabled does NOT refire callback.
+	if _, err := h.settings.UpdateGeneralSettings(ctx, h.adminPrin, settings.GeneralSettingsPatch{
+		BrowserCacheEnabled: ptr(false),
+	}, "127.0.0.1"); err != nil {
+		t.Fatalf("UpdateGeneralSettings(repeat false): %v", err)
+	}
+	if _, err := h.settings.UpdateGeneralSettings(ctx, h.adminPrin, settings.GeneralSettingsPatch{
+		InstanceName: ptr("Cache Off Instance"),
+	}, "127.0.0.1"); err != nil {
+		t.Fatalf("UpdateGeneralSettings(instance_name): %v", err)
+	}
+	if got := h.instanceBrowserCacheDisabled.Load(); got != 1 {
+		t.Fatalf("instanceBrowserCacheDisabled after repeat/unrelated = %d, want 1", got)
+	}
+
+	// Re-enabling updates config and audit log without firing the disable callback.
+	rows, err = h.settings.UpdateGeneralSettings(ctx, h.adminPrin, settings.GeneralSettingsPatch{
+		BrowserCacheEnabled: ptr(true),
+	}, "127.0.0.1")
+	if err != nil {
+		t.Fatalf("UpdateGeneralSettings(browser_cache_enabled=true): %v", err)
+	}
+	if !h.cfg.Load().BrowserCacheEnabled {
+		t.Fatal("live BrowserCacheEnabled = false, want true")
+	}
+	if idx := slices.IndexFunc(rows, func(s settings.GeneralSetting) bool { return s.Key == config.BrowserCacheEnabledKey }); idx < 0 || rows[idx].Value != true {
+		t.Fatalf("returned general settings missing browser_cache.enabled=true: %+v", rows)
+	}
+	if got := h.instanceBrowserCacheDisabled.Load(); got != 1 {
+		t.Fatalf("instanceBrowserCacheDisabled after re-enable = %d, want 1", got)
+	}
+
+	// One-click DisableOptionalExternalCalls does NOT turn off local browser caching.
+	if _, err := h.settings.UpdateGeneralSettings(ctx, h.adminPrin, settings.GeneralSettingsPatch{
+		DisableOptionalExternalCalls: ptr(true),
+	}, "127.0.0.1"); err != nil {
+		t.Fatalf("UpdateGeneralSettings(disable_optional_external_calls): %v", err)
+	}
+	if !h.cfg.Load().BrowserCacheEnabled {
+		t.Fatal("disable_optional_external_calls unexpectedly disabled BrowserCacheEnabled")
+	}
+
+	// Audit log contains both admin.browser_cache_disabled and admin.browser_cache_enabled.
+	var actions []string
+	auditRows, err := h.store.Reader().QueryContext(ctx, `SELECT action FROM audit_logs ORDER BY id ASC`)
+	if err != nil {
+		t.Fatalf("query audit_logs: %v", err)
+	}
+	defer auditRows.Close()
+	for auditRows.Next() {
+		var action string
+		if err := auditRows.Scan(&action); err != nil {
+			t.Fatalf("scan audit_logs: %v", err)
+		}
+		actions = append(actions, action)
+	}
+	for _, want := range []string{"admin.browser_cache_disabled", "admin.browser_cache_enabled"} {
+		if !slices.Contains(actions, want) {
+			t.Fatalf("audit_log actions %v missing %q", actions, want)
+		}
+	}
+
+	// Config-locked browser_cache.enabled rejects live mutation with ErrSettingLocked.
+	locked := newSettingsHarness(t, map[string]string{
+		"OUTPOST_BROWSER_CACHE_ENABLED": "true",
+	}, false)
+	if _, err := locked.settings.UpdateGeneralSettings(ctx, locked.adminPrin, settings.GeneralSettingsPatch{
+		BrowserCacheEnabled: ptr(false),
+	}, "127.0.0.1"); !errors.Is(err, config.ErrSettingLocked) {
+		t.Fatalf("UpdateGeneralSettings(locked browser_cache_enabled) err = %v, want ErrSettingLocked", err)
+	}
+	if got := locked.instanceBrowserCacheDisabled.Load(); got != 0 {
+		t.Fatalf("locked instanceBrowserCacheDisabled = %d, want 0", got)
 	}
 }

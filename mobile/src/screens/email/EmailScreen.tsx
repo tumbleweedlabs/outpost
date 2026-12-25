@@ -83,7 +83,11 @@ import {
   showToast,
   showTrashToast,
 } from '@/surfaces';
-import type { CapabilitySource } from '@/auth/capabilities';
+import {
+  MOBILE_CAPABILITIES,
+  hasCapability,
+  type CapabilitySource,
+} from '@/auth/capabilities';
 import { useTheme } from '@/theme';
 
 import { APPEARANCE_PREFERENCES_QUERY_KEY } from '../settings/appearance-sync';
@@ -402,12 +406,13 @@ function EmailScreenInner({
       queueEngine,
       cacheStore,
       instanceUrl,
+      capabilities,
       isOffline,
     });
     return () => {
       unregisterOverlay();
     };
-  }, [apiClient, cacheStore, instanceUrl, isOffline, queueEngine]);
+  }, [apiClient, cacheStore, capabilities, instanceUrl, isOffline, queueEngine]);
 
   // Consume both live and buffered "Open in Email" target promotions
   useOpenInAppTarget('email', (target) => {
@@ -2016,6 +2021,10 @@ function EmailScreenInner({
             prepared = null;
           }
         }
+        const supportsInlineCid = hasCapability(
+          capabilities,
+          MOBILE_CAPABILITIES.MAIL_HTML_INLINE_CID,
+        );
         if (!prepared && !isOffline && instanceUrl && getAccessToken) {
           try {
             const token = await getAccessToken();
@@ -2025,6 +2034,7 @@ function EmailScreenInner({
                 messageId,
                 accessToken: token,
                 loadRemote: false,
+                inlineCid: supportsInlineCid,
               });
             }
           } catch {
@@ -2034,7 +2044,10 @@ function EmailScreenInner({
         if (!prepared && !isOffline && apiClient) {
           try {
             const htmlRes = await apiClient.GET('/api/v1/mail/messages/{id}/html', {
-              params: { path: { id: messageId } },
+              params: {
+                path: { id: messageId },
+                ...(supportsInlineCid ? { query: { inline_cid: true } } : {}),
+              },
             });
             if (htmlRes.response?.ok && htmlRes.data) {
               const rawDoc = htmlRes.data as unknown as MailMessageHtmlResource;
@@ -2101,6 +2114,7 @@ function EmailScreenInner({
       apiClient,
       authState,
       cacheStore,
+      capabilities,
       getAccessToken,
       instanceUrl,
       isOffline,
@@ -2608,6 +2622,7 @@ function EmailScreenInner({
             queueEngine={queueEngine}
             cacheStore={cacheStore}
             instanceUrl={instanceUrl}
+            capabilities={capabilities}
             isOffline={isOffline}
             onTriageAction={(actionKind, extra) => {
               const target =
@@ -2645,6 +2660,7 @@ function EmailScreenInner({
             queueEngine={queueEngine}
             cacheStore={cacheStore}
             instanceUrl={instanceUrl}
+            capabilities={capabilities}
             isOffline={isOffline}
             onClose={() => {
               setExplicitDetailTarget(null);
