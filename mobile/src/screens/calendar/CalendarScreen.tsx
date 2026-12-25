@@ -1228,6 +1228,7 @@ function CalendarScreenInner({
     start: queryRange.from,
     end: queryRange.endExclusive,
     timezone: dualTimeZone.deviceZone,
+    capabilities: effectiveCapabilities,
     cacheStore,
     calendarNameById,
     isOffline,
@@ -1237,6 +1238,7 @@ function CalendarScreenInner({
   const birthdaysQuery = useCalendarBirthdaysQuery(apiClient, {
     from: queryRange.from,
     to: queryRange.to,
+    capabilities: effectiveCapabilities,
     cacheStore,
     isOffline,
     enabled: showBirthdays && !inTrash,

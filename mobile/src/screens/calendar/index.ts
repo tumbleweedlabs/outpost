@@ -246,6 +246,8 @@ export {
 } from './calendar-event-guests';
 
 export {
+  CALENDAR_CACHED_BIRTHDAYS_KEY,
+  CALENDAR_CACHED_CALENDARS_KEY,
   CALENDAR_QUERY_KEYS,
   CALENDAR_VIEW_PREFERENCES_FILENAME,
   DEFAULT_CALENDAR_VIEW_PREFERENCES,
@@ -283,6 +285,7 @@ export {
   mergeCalendarOccurrences,
   mergeCalendarTrashEntries,
   patchCalendarBuiltInVisibility,
+  readCachedBirthdaysFromDb,
   readCachedCalendarTasksFromDb,
   readCachedCalendarsFromDb,
   readCachedOccurrencesFromDb,
@@ -309,6 +312,8 @@ export {
   useCalendarTasksQuery,
   useCalendarTrashQuery,
   useCalendarViewPreference,
+  writeCachedBirthdaysToDb,
+  writeCachedCalendarsToDb,
   type CalendarCollectionTrashDetailResource,
   type CalendarCollectionTrashListBody,
   type CalendarCollectionTrashRestoreOutputBody,

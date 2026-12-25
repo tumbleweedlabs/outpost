@@ -1758,6 +1758,7 @@ async function prefetchSavedTextHeadless(options: {
         apiClient,
         cacheStore,
         queryClient,
+        capabilities,
         onPersistQueryKey: persistKey,
       }),
       prefetchContacts: createContactsBackgroundPrefetchRunner({
