@@ -1911,10 +1911,11 @@ type UserPhoto struct {
 }
 
 type UserPreference struct {
-	WorkspaceID string `json:"workspace_id"`
-	Document    string `json:"document"`
-	Revision    int64  `json:"revision"`
-	UpdatedAt   string `json:"updated_at"`
+	WorkspaceID         string `json:"workspace_id"`
+	Document            string `json:"document"`
+	Revision            int64  `json:"revision"`
+	UpdatedAt           string `json:"updated_at"`
+	BrowserCacheEnabled int64  `json:"browser_cache_enabled"`
 }
 
 type UserRecoveryCode struct {

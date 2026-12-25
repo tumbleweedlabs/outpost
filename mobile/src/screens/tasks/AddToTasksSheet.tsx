@@ -267,11 +267,11 @@ export const AddToTasksSheet = memo(function AddToTasksSheet({
     }
   }, [initialMode, visible]);
 
-  const stagesQuery = useTaskStagesQuery(
-    apiClient,
-    timezone,
-    visible && !explicitStages && !isOffline,
-  );
+  const stagesQuery = useTaskStagesQuery(apiClient, timezone, {
+    enabled: visible && !explicitStages && (!isOffline || Boolean(cacheStore)),
+    cacheStore,
+    isOffline,
+  });
   const effectiveStages = explicitStages ?? stagesQuery.data ?? EMPTY_STAGES;
   const stageNameById = useMemo(() => {
     const map = new Map<string, string>();
@@ -293,14 +293,16 @@ export const AddToTasksSheet = memo(function AddToTasksSheet({
     view: 'today',
     timezone,
     cacheStore,
-    enabled: pickerActive && !isOffline,
+    isOffline,
+    enabled: pickerActive && (!isOffline || Boolean(cacheStore)),
   });
 
   const allQuery = useTasksViewQuery(apiClient, {
     view: 'all',
     timezone,
     cacheStore,
-    enabled: pickerActive && !isOffline,
+    isOffline,
+    enabled: pickerActive && (!isOffline || Boolean(cacheStore)),
   });
 
   const recentOpenedQuery = useQuery<readonly RecentOpenedItemRecord[]>({

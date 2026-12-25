@@ -392,6 +392,7 @@ export async function reconcileMailBulkCacheForSyncChanges(
                   .filter((fid): fid is string => Boolean(fid && fid.trim())),
               ),
             );
+            const { views: _staleViews, ...detailWithoutStaleViews } = cachedConv.detail;
             await runWithDiskFullGuard(() =>
               upsertCachedMailConversations(cacheStore, [
                 {
@@ -400,7 +401,7 @@ export async function reconcileMailBulkCacheForSyncChanges(
                   primaryFolderId: folderIds[0] ?? '',
                   folderIds,
                   mergeFolderIds: false,
-                  detail: { ...cachedConv.detail, messages: filtered },
+                  detail: { ...detailWithoutStaleViews, messages: filtered },
                 },
               ]),
             ).catch(() => undefined);

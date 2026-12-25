@@ -621,7 +621,15 @@ func (i *Instance) ReloadConfig(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	prev := i.Config()
 	i.applyConfig(resolved)
+	if prev != nil && resolved != nil && prev.BrowserCacheEnabled && !resolved.BrowserCacheEnabled {
+		if hub := i.SSE(); hub != nil {
+			hub.PublishBrowserCacheInvalidatedAll(sse.BrowserCacheInvalidatedEvent{
+				Reason: sse.BrowserCacheInvalidatedAdminDisabled,
+			})
+		}
+	}
 	return nil
 }
 

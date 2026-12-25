@@ -35,6 +35,7 @@ import {
 import { prepareMailHtmlDocument } from '@/mail';
 import {
   createDurableMailStagingStore,
+  getCachedMailSafeHtml,
   openCacheDatabase,
   openDurableDatabase,
   upsertCachedMailConversations,
@@ -2783,6 +2784,668 @@ describe('EmailThreadView & EmailScreen integration (grouped vs flat, phone 5-sl
     } finally {
       qc.clear();
       await view.unmount();
+    }
+  });
+});
+
+describe('Online SQLite-first EmailThreadView & MessageReaderCard reads (#1402)', () => {
+  let tempDir: string;
+
+  beforeEach(async () => {
+    tempDir = await mkdtemp(path.join(tmpdir(), 'outpost-reader-online-sqlite-'));
+    onlineManager.setOnline(true);
+  });
+
+  afterEach(async () => {
+    await rm(tempDir, { recursive: true, force: true });
+  });
+
+  it('paints grouped threads, flat messages, and message details immediately from cache.db while online and reconciles quietly once HTTP resolves', async () => {
+    const { store } = await openCacheDatabase({
+      dbPath: path.join(tempDir, 'reader-online-first.db'),
+      driver: createNodeSqliteDriver(),
+    });
+
+    const cachedDetail = makeMessageDetail({
+      id: 'msg_online_1',
+      thread_id: 'thr_online_1',
+      account_id: 'mac_1',
+      folder_id: 'mfl_inbox_1',
+      subject: 'Cached Thread Subject',
+      text_body: 'Cached message body from SQLite',
+      has_html: false,
+    });
+    const liveDetail = makeMessageDetail({
+      id: 'msg_online_1',
+      thread_id: 'thr_online_1',
+      account_id: 'mac_1',
+      folder_id: 'mfl_inbox_1',
+      subject: 'Live Reconciled Subject',
+      text_body: 'Live updated body from server',
+      has_html: false,
+    });
+
+    await upsertCachedMailConversations(store, [
+      {
+        threadId: 'thr_online_1',
+        accountId: 'mac_1',
+        primaryFolderId: 'mfl_inbox_1',
+        latestAt: '2026-12-20T10:00:00Z',
+        detail: {
+          id: 'thr_online_1',
+          account_id: 'mac_1',
+          subject: 'Cached Thread Subject',
+          drafts: [],
+          messages: [
+            {
+              id: 'msg_online_1',
+              thread_id: 'thr_online_1',
+              account_id: 'mac_1',
+              folder_id: 'mfl_inbox_1',
+              etag: '"e1"',
+              uid: 1,
+              subject: 'Cached Thread Subject',
+              snippet: 'Cached message body from SQLite',
+              from: { name: 'Maya Lin', address: 'maya@example.com' },
+              to: [{ name: 'Alex', address: 'alex@example.com' }],
+              received_at: '2026-12-20T10:00:00Z',
+              sort_at: '2026-12-20T10:00:00Z',
+              size_bytes: 512,
+              is_read: true,
+              is_flagged: false,
+              is_pinned: false,
+              is_answered: false,
+              is_draft: false,
+              is_sent: false,
+              has_attachments: false,
+              has_html: false,
+              copy_ids: ['msg_online_1'],
+            },
+          ],
+        },
+      },
+    ]);
+    await upsertCachedMailMessages(store, [
+      {
+        messageId: 'msg_online_1',
+        threadId: 'thr_online_1',
+        accountId: 'mac_1',
+        folderId: 'mfl_inbox_1',
+        dateIso: '2026-12-20T10:00:00Z',
+        detail: cachedDetail,
+      },
+    ]);
+
+    type Deferred<T> = { promise: Promise<T>; resolve: (value: T) => void };
+    const makeDeferred = <T,>(): Deferred<T> => {
+      let resolve!: (value: T) => void;
+      const promise = new Promise<T>((r) => {
+        resolve = r;
+      });
+      return { promise, resolve };
+    };
+
+    const convDeferred = makeDeferred<{ response: Response; data: unknown }>();
+    const msgDeferred = makeDeferred<{ response: Response; data: unknown }>();
+    let flatMsgDeferred = makeDeferred<{ response: Response; data: unknown }>();
+    let messageCalls = 0;
+
+    const apiClient = {
+      GET: jest.fn(async (route: string) => {
+        if (route === '/api/v1/mail/conversations/{id}') {
+          return convDeferred.promise;
+        }
+        if (route === '/api/v1/mail/messages/{id}') {
+          messageCalls += 1;
+          return messageCalls === 1 ? msgDeferred.promise : flatMsgDeferred.promise;
+        }
+        if (route === '/api/v1/mail/vips') {
+          return { response: new Response(null, { status: 200 }), data: { items: [], resolved_emails: [] } };
+        }
+        if (route === '/api/v1/mail/messages/{id}/invitation') {
+          return { response: new Response(null, { status: 200 }), data: {} };
+        }
+        return { response: new Response(null, { status: 404 }) };
+      }),
+    } as unknown as OutpostApiClient;
+
+    const qc = new QueryClient({
+      defaultOptions: { queries: { retry: false, gcTime: Infinity } },
+    });
+
+    const view = await render(
+      <QueryClientProvider client={qc}>
+        <SafeAreaProvider initialMetrics={SAFE_AREA_METRICS}>
+          <ThemeProvider initialMode="light">
+            <EmailThreadView
+              mode="grouped"
+              threadId="thr_online_1"
+              apiClient={apiClient}
+              cacheStore={store}
+              isOffline={false}
+              markReadDelay="manual"
+              instanceUrl="https://mail.outpost.test"
+            />
+          </ThemeProvider>
+        </SafeAreaProvider>
+      </QueryClientProvider>,
+    );
+
+    try {
+      // 1. Grouped EmailThreadView AND expanded MessageReaderCard paint from cache.db while HTTP is pending!
+      expect(await screen.findByText('Cached Thread Subject')).toBeTruthy();
+      expect(await screen.findByText('Cached message body from SQLite')).toBeTruthy();
+
+      // Reconciles quietly once live HTTP resolves.
+      await act(async () => {
+        convDeferred.resolve({
+          response: new Response(null, { status: 200 }),
+          data: {
+            id: 'thr_online_1',
+            account_id: 'mac_1',
+            subject: 'Live Reconciled Subject',
+            drafts: [],
+            messages: [
+              {
+                ...liveDetail,
+                copy_ids: ['msg_online_1'],
+                is_sent: false,
+                sort_at: liveDetail.received_at,
+              },
+            ],
+          },
+        });
+        msgDeferred.resolve({
+          response: new Response(null, { status: 200 }),
+          data: liveDetail,
+        });
+      });
+      expect(await screen.findByText('Live Reconciled Subject')).toBeTruthy();
+      expect(await screen.findByText('Live updated body from server')).toBeTruthy();
+
+      // 2. Fresh QueryClient + flat mode paints immediately from cache.db while online HTTP is pending!
+      qc.clear();
+      await upsertCachedMailMessages(store, [
+        {
+          messageId: 'msg_online_1',
+          threadId: 'thr_online_1',
+          accountId: 'mac_1',
+          folderId: 'mfl_inbox_1',
+          dateIso: '2026-12-20T10:00:00Z',
+          detail: cachedDetail,
+        },
+      ]);
+      flatMsgDeferred = makeDeferred<{ response: Response; data: unknown }>();
+
+      await view.rerender(
+        <QueryClientProvider client={qc}>
+          <SafeAreaProvider initialMetrics={SAFE_AREA_METRICS}>
+            <ThemeProvider initialMode="light">
+              <EmailThreadView
+                mode="flat"
+                messageId="msg_online_1"
+                apiClient={apiClient}
+                cacheStore={store}
+                isOffline={false}
+                markReadDelay="manual"
+                instanceUrl="https://mail.outpost.test"
+              />
+            </ThemeProvider>
+          </SafeAreaProvider>
+        </QueryClientProvider>,
+      );
+
+      expect(await screen.findByText('Cached message body from SQLite')).toBeTruthy();
+      await act(async () => {
+        flatMsgDeferred.resolve({
+          response: new Response(null, { status: 200 }),
+          data: liveDetail,
+        });
+      });
+      expect(await screen.findByText('Live updated body from server')).toBeTruthy();
+    } finally {
+      qc.clear();
+      await view.unmount();
+      await store.close();
+    }
+  });
+});
+
+describe('Online frame-1 safe-HTML paint, smooth remote-image upgrade, and mail_html_inline_cid (#1403)', () => {
+  let tempDir: string;
+
+  beforeEach(async () => {
+    tempDir = await mkdtemp(path.join(tmpdir(), 'outpost-reader-html-f1-'));
+    onlineManager.setOnline(true);
+  });
+
+  afterEach(async () => {
+    await rm(tempDir, { recursive: true, force: true });
+  });
+
+  it('paints cached load_remote=false safe HTML on frame 1 online, upgrades smoothly to load_remote=true without collapsing height, and never persists remote HTML to cache.db', async () => {
+    const { store } = await openCacheDatabase({
+      dbPath: path.join(tempDir, 'reader-html-f1.db'),
+      driver: createNodeSqliteDriver(),
+    });
+
+    const cachedSafeHtml = prepareMailHtmlDocument(
+      {
+        id: 'msg_f1_1',
+        html: '<!DOCTYPE html><html><head></head><body><p>Cached safe HTML on frame 1</p></body></html>',
+        content_security_policy: "default-src 'none'; img-src data:; script-src 'none'",
+        remote_content_blocked: true,
+        blocked_remote_count: 2,
+        inline_images: [],
+        remote_images_loaded: false,
+        remote_image_count: 2,
+        sender_address: 'digest@news.example',
+        sender_always_loads: false,
+      },
+      { instanceUrl: 'https://mail.outpost.test' },
+    );
+
+    const detail = makeMessageDetail({
+      id: 'msg_f1_1',
+      thread_id: 'thr_f1_1',
+      account_id: 'mac_1',
+      folder_id: 'mfl_inbox_1',
+      subject: 'Newsletter Digest',
+      has_html: true,
+    });
+
+    await upsertCachedMailMessages(store, [
+      {
+        messageId: 'msg_f1_1',
+        threadId: 'thr_f1_1',
+        accountId: 'mac_1',
+        folderId: 'mfl_inbox_1',
+        dateIso: '2026-12-20T10:00:00Z',
+        detail,
+        safeHtml: cachedSafeHtml as unknown as Parameters<
+          typeof upsertCachedMailMessages
+        >[1][number]['safeHtml'],
+      },
+    ]);
+
+    type Deferred<T> = { promise: Promise<T>; resolve: (value: T) => void };
+    const makeDeferred = <T,>(): Deferred<T> => {
+      let resolve!: (value: T) => void;
+      const promise = new Promise<T>((r) => {
+        resolve = r;
+      });
+      return { promise, resolve };
+    };
+
+    const detailDeferred = makeDeferred<{ response: Response; data: unknown }>();
+    let blockedHtmlDeferred = makeDeferred<{ response: Response; data: unknown }>();
+    const remoteHtmlDeferred = makeDeferred<{ response: Response; data: unknown }>();
+
+    const apiClient = {
+      GET: jest.fn(
+        async (
+          route: string,
+          opts?: { params?: { query?: { load_remote?: boolean; inline_cid?: boolean } } },
+        ) => {
+          if (route === '/api/v1/mail/messages/{id}') {
+            return detailDeferred.promise;
+          }
+          if (route === '/api/v1/mail/messages/{id}/html') {
+            if (opts?.params?.query?.load_remote) {
+              return remoteHtmlDeferred.promise;
+            }
+            return blockedHtmlDeferred.promise;
+          }
+          if (route === '/api/v1/mail/messages/{id}/invitation') {
+            return { response: new Response(null, { status: 200 }), data: {} };
+          }
+          return { response: new Response(null, { status: 404 }) };
+        },
+      ),
+    } as unknown as OutpostApiClient;
+
+    const qc = createTestQueryClient();
+    const view = await render(
+      <QueryClientProvider client={qc}>
+        <SafeAreaProvider initialMetrics={SAFE_AREA_METRICS}>
+          <ThemeProvider initialMode="light">
+            <MessageReaderCard
+              messageId="msg_f1_1"
+              expanded
+              apiClient={apiClient}
+              cacheStore={store}
+              instanceUrl="https://mail.outpost.test"
+              isOffline={false}
+            />
+          </ThemeProvider>
+        </SafeAreaProvider>
+      </QueryClientProvider>,
+    );
+
+    try {
+      // 1. Online with pending HTTP: cached load_remote=false safe HTML paints immediately from cache.db,
+      //    and the "Remote images blocked" bar waits until live reconciliation settles (preventing a
+      //    banner-flash layout jump for always-allowed senders).
+      const blockedWebView = await screen.findByTestId('mail-html-webview');
+      expect(blockedWebView.props.policyMode).toBe('blocked');
+      expect(blockedWebView.props.html).toContain('Cached safe HTML on frame 1');
+      expect(screen.queryByTestId('message-loading-hydration')).toBeNull();
+      expect(screen.queryByTestId('remote-images-bar')).toBeNull();
+
+      // Establish measured height before live reconciliation and remote-image upgrade.
+      await fireEvent(blockedWebView, 'contentSizeChange', {
+        nativeEvent: {
+          width: 393,
+          height: 1180,
+          naturalWidth: 393,
+          naturalHeight: 1180,
+          baseScale: 1,
+          isPotentiallyClipped: false,
+        },
+      });
+      expect(StyleSheet.flatten(screen.getByTestId('mail-html-webview').props.style).height).toBe(
+        1180,
+      );
+
+      // Resolve initial blocked live response -> "Remote images blocked" bar now renders cleanly.
+      await act(async () => {
+        blockedHtmlDeferred.resolve({
+          response: new Response(null, { status: 200 }),
+          data: {
+            id: 'msg_f1_1',
+            html: '<!DOCTYPE html><html><head></head><body><p>Cached safe HTML on frame 1</p></body></html>',
+            content_security_policy: "default-src 'none'; img-src data:; script-src 'none'",
+            remote_content_blocked: true,
+            blocked_remote_count: 2,
+            inline_images: [],
+            remote_images_loaded: false,
+            remote_image_count: 2,
+            sender_address: 'digest@news.example',
+            sender_always_loads: false,
+          },
+        });
+      });
+
+      const loadImagesBtn = await screen.findByTestId('remote-images-load');
+
+      // 2. Tap "Load images" while load_remote=true HTTP is still pending:
+      //    WebView stays mounted with cached safe HTML and height preserved at 1180 (zero collapse).
+      await fireEvent.press(loadImagesBtn);
+      expect(screen.queryByTestId('message-loading-hydration')).toBeNull();
+      expect(screen.getByTestId('mail-html-webview').props.policyMode).toBe('blocked');
+      expect(StyleSheet.flatten(screen.getByTestId('mail-html-webview').props.style).height).toBe(
+        1180,
+      );
+
+      // Resolve load_remote=true with proxy HTML: upgrades in-place without collapsing height.
+      await act(async () => {
+        remoteHtmlDeferred.resolve({
+          response: new Response(null, { status: 200 }),
+          data: {
+            id: 'msg_f1_1',
+            html:
+              '<!DOCTYPE html><html><head></head><body><p>Cached safe HTML on frame 1</p>' +
+              '<img src="/api/v1/mail/remote-image?u=https%3A%2F%2Fcdn.example%2Fa.png&amp;sig=expiring"/></body></html>',
+            content_security_policy: "default-src 'none'; img-src data: 'self'; script-src 'none'",
+            remote_content_blocked: false,
+            blocked_remote_count: 0,
+            inline_images: [],
+            remote_images_loaded: true,
+            remote_image_count: 2,
+            sender_address: 'digest@news.example',
+            sender_always_loads: false,
+          },
+        });
+      });
+
+      await waitFor(() => {
+        expect(screen.getByTestId('mail-html-webview').props.policyMode).toBe('proxy');
+      });
+      // Still 1180 before the upgraded WebView reports its new content height!
+      expect(StyleSheet.flatten(screen.getByTestId('mail-html-webview').props.style).height).toBe(
+        1180,
+      );
+      expect(screen.getByTestId('mail-html-webview').props.html).toContain(
+        'https://mail.outpost.test/api/v1/mail/remote-image?',
+      );
+
+      await fireEvent(screen.getByTestId('mail-html-webview'), 'contentSizeChange', {
+        nativeEvent: {
+          width: 393,
+          height: 1540,
+          naturalWidth: 393,
+          naturalHeight: 1540,
+          baseScale: 1,
+          isPotentiallyClipped: false,
+        },
+      });
+      expect(StyleSheet.flatten(screen.getByTestId('mail-html-webview').props.style).height).toBe(
+        1540,
+      );
+
+      // ADR-0034 invariant: cache.db MUST still hold ONLY the strictly-blocked load_remote=false safe HTML.
+      const cachedInDb = (await getCachedMailSafeHtml(store, 'msg_f1_1')) as {
+        remoteImagesLoaded?: boolean;
+        securityPolicy?: { mode?: string };
+        html?: string;
+      } | null;
+      expect(cachedInDb?.remoteImagesLoaded).toBe(false);
+      expect(cachedInDb?.securityPolicy?.mode).toBe('blocked');
+      expect(cachedInDb?.html).not.toContain('/api/v1/mail/remote-image?');
+
+      // 3. Cold QueryClient + always-allowed sender (server returns remote_images_loaded=true in direct mode):
+      //    paints cached safe HTML immediately on frame 1 with zero banner flash, upgrades smoothly to
+      //    direct mode without collapsing measuredHeight, and never overwrites cache.db.
+      await view.unmount();
+      qc.clear();
+      blockedHtmlDeferred = makeDeferred<{ response: Response; data: unknown }>();
+
+      const alwaysAllowedView = await render(
+        <QueryClientProvider client={qc}>
+          <SafeAreaProvider initialMetrics={SAFE_AREA_METRICS}>
+            <ThemeProvider initialMode="light">
+              <MessageReaderCard
+                messageId="msg_f1_1"
+                expanded
+                apiClient={apiClient}
+                cacheStore={store}
+                instanceUrl="https://mail.outpost.test"
+                isOffline={false}
+              />
+            </ThemeProvider>
+          </SafeAreaProvider>
+        </QueryClientProvider>,
+      );
+
+      try {
+        const frame1WebView = await screen.findByTestId('mail-html-webview');
+        expect(frame1WebView.props.policyMode).toBe('blocked');
+        expect(frame1WebView.props.html).toContain('Cached safe HTML on frame 1');
+        // No transient "Remote images blocked" bar flash before live reconciliation completes.
+        expect(screen.queryByTestId('remote-images-bar')).toBeNull();
+
+        await fireEvent(frame1WebView, 'contentSizeChange', {
+          nativeEvent: {
+            width: 393,
+            height: 960,
+            naturalWidth: 393,
+            naturalHeight: 960,
+            baseScale: 1,
+            isPotentiallyClipped: false,
+          },
+        });
+        expect(StyleSheet.flatten(screen.getByTestId('mail-html-webview').props.style).height).toBe(
+          960,
+        );
+
+        await act(async () => {
+          blockedHtmlDeferred.resolve({
+            response: new Response(null, { status: 200 }),
+            data: {
+              id: 'msg_f1_1',
+              html:
+                '<!DOCTYPE html><html><head></head><body><p>Cached safe HTML on frame 1</p>' +
+                '<img src="https://cdn.example/direct.jpg"/></body></html>',
+              content_security_policy:
+                "default-src 'none'; img-src data: https: http:; script-src 'none'",
+              remote_content_blocked: false,
+              blocked_remote_count: 0,
+              inline_images: [],
+              remote_images_loaded: true,
+              remote_image_count: 2,
+              sender_address: 'digest@news.example',
+              sender_always_loads: true,
+            },
+          });
+        });
+
+        await waitFor(() => {
+          expect(screen.getByTestId('mail-html-webview').props.policyMode).toBe('direct');
+        });
+        expect(StyleSheet.flatten(screen.getByTestId('mail-html-webview').props.style).height).toBe(
+          960,
+        );
+        expect(screen.queryByTestId('remote-images-bar')).toBeNull();
+
+        // Still strictly blocked in cache.db even after an always-allowed sender response (ADR-0034).
+        const afterAllowedInDb = (await getCachedMailSafeHtml(store, 'msg_f1_1')) as {
+          remoteImagesLoaded?: boolean;
+          securityPolicy?: { mode?: string };
+        } | null;
+        expect(afterAllowedInDb?.remoteImagesLoaded).toBe(false);
+        expect(afterAllowedInDb?.securityPolicy?.mode).toBe('blocked');
+      } finally {
+        await alwaysAllowedView.unmount();
+      }
+    } finally {
+      detailDeferred.resolve({ response: new Response(null, { status: 200 }), data: detail });
+      blockedHtmlDeferred.resolve({ response: new Response(null, { status: 404 }), data: null });
+      qc.clear();
+      await store.close();
+    }
+  });
+
+  it('requests inline_cid=true and skips cid: waterfall when mail_html_inline_cid is supported, falling back on older servers', async () => {
+    const pngBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d]);
+    const pngBase64 = 'iVBORw0KGgoAAAAN';
+    const seenUrls: string[] = [];
+
+    const fetchImpl = jest.fn(async (input: RequestInfo | URL) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      seenUrls.push(url);
+      if (url === 'https://mail.outpost.test/api/v1/mail/messages/msg_cid_cap/html?inline_cid=true') {
+        return {
+          ok: true,
+          status: 200,
+          headers: new Headers({ 'Content-Type': 'application/json' }),
+          json: async () => ({
+            id: 'msg_cid_cap',
+            html: `<!DOCTYPE html><html><head></head><body><img src="data:image/png;base64,${pngBase64}"/></body></html>`,
+            content_security_policy: "default-src 'none'; img-src data:; script-src 'none'",
+            remote_content_blocked: false,
+            blocked_remote_count: 0,
+            inline_images: [],
+            remote_images_loaded: false,
+            remote_image_count: 0,
+            sender_address: 'sender@example.com',
+            sender_always_loads: false,
+          }),
+        } as unknown as Response;
+      }
+      if (url === 'https://mail.outpost.test/api/v1/mail/messages/msg_cid_legacy/html') {
+        return {
+          ok: true,
+          status: 200,
+          headers: new Headers({ 'Content-Type': 'application/json' }),
+          json: async () => ({
+            id: 'msg_cid_legacy',
+            html: '<!DOCTYPE html><html><head></head><body><img src="/api/v1/mail/messages/msg_cid_legacy/inline?cid=logo"/></body></html>',
+            content_security_policy: "default-src 'none'; img-src data:; script-src 'none'",
+            remote_content_blocked: false,
+            blocked_remote_count: 0,
+            inline_images: [
+              { content_id: 'logo', url: '/api/v1/mail/messages/msg_cid_legacy/inline?cid=logo' },
+            ],
+            remote_images_loaded: false,
+            remote_image_count: 0,
+            sender_address: 'sender@example.com',
+            sender_always_loads: false,
+          }),
+        } as unknown as Response;
+      }
+      if (url === 'https://mail.outpost.test/api/v1/mail/messages/msg_cid_legacy/inline?cid=logo') {
+        return {
+          ok: true,
+          status: 200,
+          headers: new Headers({ 'Content-Type': 'image/png' }),
+          arrayBuffer: async () =>
+            pngBytes.buffer.slice(pngBytes.byteOffset, pngBytes.byteOffset + pngBytes.byteLength),
+        } as unknown as Response;
+      }
+      throw new Error(`Unexpected fetch URL: ${url}`);
+    }) as unknown as typeof fetch;
+
+    const qc = createTestQueryClient();
+    const withCapView = await render(
+      <QueryClientProvider client={qc}>
+        <SafeAreaProvider initialMetrics={SAFE_AREA_METRICS}>
+          <ThemeProvider initialMode="light">
+            <MessageReaderCard
+              messageId="msg_cid_cap"
+              initialDetail={makeMessageDetail({ id: 'msg_cid_cap', has_html: true })}
+              initialInvitation={null}
+              expanded
+              instanceUrl="https://mail.outpost.test"
+              getAccessToken={async () => 'test-token'}
+              capabilities={[MOBILE_CAPABILITIES.MAIL_HTML_INLINE_CID]}
+              fetchImpl={fetchImpl}
+            />
+          </ThemeProvider>
+        </SafeAreaProvider>
+      </QueryClientProvider>,
+    );
+
+    try {
+      const webView = await screen.findByTestId('mail-html-webview');
+      expect(webView.props.html).toContain(`src="data:image/png;base64,${pngBase64}"`);
+      expect(seenUrls).toEqual([
+        'https://mail.outpost.test/api/v1/mail/messages/msg_cid_cap/html?inline_cid=true',
+      ]);
+    } finally {
+      await withCapView.unmount();
+    }
+
+    // Without mail_html_inline_cid capability: omits inline_cid=true and runs legacy /inline fallback.
+    seenUrls.length = 0;
+    const legacyView = await render(
+      <QueryClientProvider client={qc}>
+        <SafeAreaProvider initialMetrics={SAFE_AREA_METRICS}>
+          <ThemeProvider initialMode="light">
+            <MessageReaderCard
+              messageId="msg_cid_legacy"
+              initialDetail={makeMessageDetail({ id: 'msg_cid_legacy', has_html: true })}
+              initialInvitation={null}
+              expanded
+              instanceUrl="https://mail.outpost.test"
+              getAccessToken={async () => 'test-token'}
+              capabilities={[MOBILE_CAPABILITIES.MOBILE_OAUTH]}
+              fetchImpl={fetchImpl}
+            />
+          </ThemeProvider>
+        </SafeAreaProvider>
+      </QueryClientProvider>,
+    );
+
+    try {
+      const webView = await screen.findByTestId('mail-html-webview');
+      expect(webView.props.html).toContain(`src="data:image/png;base64,${pngBase64}"`);
+      expect(seenUrls).toEqual([
+        'https://mail.outpost.test/api/v1/mail/messages/msg_cid_legacy/html',
+        'https://mail.outpost.test/api/v1/mail/messages/msg_cid_legacy/inline?cid=logo',
+      ]);
+    } finally {
+      await legacyView.unmount();
+      qc.clear();
     }
   });
 });

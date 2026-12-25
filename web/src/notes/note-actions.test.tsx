@@ -38,6 +38,7 @@ function createClientWithCapabilities(userID: string, shareLinksEnabled: boolean
     capabilities: [],
     features: {
       app_passwords: false,
+      browser_cache: true,
       calendar: false,
       calendar_subscriptions: false,
       contacts: false,

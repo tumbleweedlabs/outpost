@@ -1,26 +1,23 @@
 import type { OutpostApiClient } from '@outpost/api-client';
 import type { InfiniteData, QueryClient, QueryKey } from '@tanstack/react-query';
 
-import { getDeviceTimeZone, resolveTimeZone } from '../calendar-primitives';
+import { getDeviceTimeZone, resolveTimeZone } from '../calendar-primitives/timezone';
 import {
   DEFAULT_PAGED_TASKS_LIMIT,
-  TASKS_QUERY_KEYS,
   fetchPagedTasksPage,
   fetchTaskCounts,
   fetchTaskStages,
   fetchTaskTags,
   fetchTasksForView,
-  readCachedArchivedTasksPage1FromDb,
   readCachedTaskStagesFromDb,
-  readCachedTasksForViewFromDb,
-  writeCachedArchivedTasksPage1ToDb,
   writeCachedTaskStagesToDb,
-  writeCachedTasksForViewToDb,
   type TasksStageMetaMap,
-} from '../screens/tasks/tasks-queries';
+} from '../screens/tasks/tasks-cache';
+import { TASKS_QUERY_KEYS } from '../screens/tasks/query-keys';
 import type { TaskColumnResource, TasksPageResource } from '../screens/tasks/types';
 import {
   createDiskFullGuard,
+  deleteCachedTaskItems,
   isDiskFullError,
   type DiskFullGuard,
 } from '../storage/bulk-cache';
@@ -70,8 +67,9 @@ export interface TasksBackgroundPrefetchResult {
 /**
  * Prefetches `Stage`s, counts, tags, Today (`view=today`), Upcoming (`view=upcoming`),
  * All Tasks (`view=board`), and recently completed archived Tasks (`view=archive` page 1)
- * into `cache.db` (`cache_values` + FTS5) and `QueryClient`, even when the Tasks tab
- * has never been visited (#1326). Stops cleanly on disk-full errors.
+ * into `cache.db` (`tasks_cached_items`, `tasks_cached_view_order`, compact metadata in
+ * `cache_values`, and FTS5) and `QueryClient`, even when the Tasks tab has never been
+ * visited (#1326 / #1404). Stops cleanly on disk-full errors.
  */
 export async function runTasksBackgroundPrefetch(
   options: RunTasksBackgroundPrefetchOptions,
@@ -275,16 +273,14 @@ export async function runTasksBackgroundPrefetch(
 
 /**
  * Reconciles `tasks` delete tombstones from `/api/v1/sync/changes` or SSE
- * `item.changed` against cached Tasks view lists, archive page 1, and Stages
- * in `cache_values`. Stops cleanly on disk-full errors without throwing.
+ * `item.changed` against `tasks_cached_items`, `tasks_cached_view_order`, and
+ * cached Stages in `cache_values` (#1404). Stops cleanly on disk-full errors
+ * without throwing.
  */
 export async function reconcileTasksCacheForSyncChanges(
   cacheStore: CacheStore,
   changes: readonly SyncChangeItem[],
 ): Promise<void> {
-  if (typeof cacheStore.getValue !== 'function' || typeof cacheStore.setValue !== 'function') {
-    return;
-  }
   const deletedTaskIds = new Set<string>();
   const deletedStageIds = new Set<string>();
 
@@ -311,51 +307,17 @@ export async function reconcileTasksCacheForSyncChanges(
     }
   }
 
-  if (deletedTaskIds.size > 0) {
-    const pruneDeletedTasks = <T extends { readonly id: string; readonly subtasks?: readonly T[] | null }>(
-      list: readonly T[],
-    ): { readonly next: T[]; readonly changed: boolean } => {
-      let changed = false;
-      const next: T[] = [];
-      for (const task of list) {
-        if (deletedTaskIds.has(task.id)) {
-          changed = true;
-          continue;
-        }
-        if (Array.isArray(task.subtasks) && task.subtasks.length > 0) {
-          const subRes = pruneDeletedTasks(task.subtasks);
-          if (subRes.changed) {
-            changed = true;
-            next.push({ ...task, subtasks: subRes.next });
-            continue;
-          }
-        }
-        next.push(task);
-      }
-      return { next, changed };
-    };
-
-    for (const view of ['all', 'today', 'upcoming'] as const) {
-      const existing = await readCachedTasksForViewFromDb(cacheStore, view).catch(() => []);
-      const pruned = pruneDeletedTasks(existing);
-      if (pruned.changed) {
-        await writeCachedTasksForViewToDb(cacheStore, view, '', pruned.next).catch(() => undefined);
-      }
-    }
-    const archived = await readCachedArchivedTasksPage1FromDb(cacheStore).catch(() => null);
-    const archivedItems = archived?.items ?? [];
-    if (archived && archivedItems.length > 0) {
-      const pruned = pruneDeletedTasks(archivedItems);
-      if (pruned.changed) {
-        await writeCachedArchivedTasksPage1ToDb(cacheStore, '', {
-          ...archived,
-          items: pruned.next,
-        }).catch(() => undefined);
-      }
-    }
+  if (deletedTaskIds.size > 0 && typeof cacheStore.withTransaction === 'function') {
+    await deleteCachedTaskItems(cacheStore, [...deletedTaskIds], {
+      diskFullGuard: createDiskFullGuard(),
+    }).catch(() => undefined);
   }
 
-  if (deletedStageIds.size > 0) {
+  if (
+    deletedStageIds.size > 0 &&
+    typeof cacheStore.getValue === 'function' &&
+    typeof cacheStore.setValue === 'function'
+  ) {
     const existingStages = await readCachedTaskStagesFromDb(cacheStore).catch(() => []);
     const filteredStages = existingStages.filter((stage) => !deletedStageIds.has(stage.id));
     if (filteredStages.length !== existingStages.length) {

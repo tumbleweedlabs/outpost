@@ -16,6 +16,8 @@ import {
   deleteCachedMailConversations,
   deleteCachedMailConversationsByFolder,
   deleteCachedMailMessages,
+  deleteCachedTaskItems,
+  deleteCachedTaskViewOrder,
   getCachedCalendarEvent,
   getCachedContact,
   getCachedDriveBreadcrumbs,
@@ -24,6 +26,7 @@ import {
   getCachedMailConversation,
   getCachedMailMessage,
   getCachedMailSafeHtml,
+  getCachedTaskItem,
   isDiskFullError,
   isSafeBlockedMailHtmlDocument,
   listCachedCalendarOccurrences,
@@ -33,11 +36,17 @@ import {
   listCachedDriveStarred,
   listCachedMailConversations,
   listCachedMailMessages,
+  listCachedSubtasks,
+  listCachedTasksByColumn,
+  listCachedTasksForView,
   pruneCachedMailBefore,
   reconcileCachedContacts,
+  reconcileCachedMailConversationViewLinks,
+  reconcileCachedMailMessageViewLinks,
   removeGroupFromCachedContacts,
   replaceCachedCalendarOccurrencesInRange,
   replaceCachedDriveTree,
+  replaceCachedTaskViewOrder,
   runWithDiskFullGuard,
   saveCachedMailSafeHtml,
   setCachedContactGroupMembers,
@@ -47,6 +56,7 @@ import {
   upsertCachedDriveItems,
   upsertCachedMailConversations,
   upsertCachedMailMessages,
+  upsertCachedTaskItems,
 } from './bulk-cache';
 import { openCacheDatabase } from './cache-db';
 import { createNodeSqliteDriver } from './node-sqlite-adapter';
@@ -1043,6 +1053,430 @@ describe('Indexed on-demand bulk cache tables & disk-full guards (cache.db v5, #
       expect(stripped).toEqual({ updatedCount: 1, stoppedOnDiskFull: false });
       expect((await getCachedContact(store, 'cnt_keep'))?.groupIds).toEqual(['grp_vip']);
       expect((await getCachedContact(store, 'cnt_other_book'))?.groupIds).toEqual(['grp_2']);
+    } finally {
+      await store.close();
+    }
+  });
+
+  it('indexes and reconciles mail_cached_conversation_views and mail_cached_message_views across upserts, view fetches, deletes, and pruning (#1402)', async () => {
+    const driver = createNodeSqliteDriver();
+    const { store } = await openCacheDatabase({
+      dbPath: path.join(tempDir, 'mail-views.db'),
+      driver,
+    });
+
+    try {
+      // 1. Populate conversation views from additive summary.views, explicit viewIds, and mergeViewIds.
+      await upsertCachedMailConversations(store, [
+        {
+          threadId: 'thr_vip_1',
+          accountId: 'acc_1',
+          primaryFolderId: 'fld_inbox',
+          latestAt: '2026-12-22T12:00:00.000Z',
+          summary: { id: 'thr_vip_1', subject: 'VIP One', views: ['vip', 'mrl_finance'] },
+        },
+        {
+          threadId: 'thr_vip_2',
+          accountId: 'acc_1',
+          primaryFolderId: '',
+          latestAt: '2026-12-21T12:00:00.000Z',
+          viewIds: ['vip'],
+          mergeViewIds: true,
+          summary: { id: 'thr_vip_2', subject: 'VIP Two (no folder yet)' },
+        },
+        {
+          threadId: 'thr_trash_vip',
+          accountId: 'acc_1',
+          primaryFolderId: 'fld_trash',
+          latestAt: '2026-12-23T12:00:00.000Z',
+          viewIds: ['vip'],
+          summary: { id: 'thr_trash_vip', subject: 'Trashed VIP' },
+        },
+      ]);
+
+      // Merging another view preserves prior view membership.
+      await upsertCachedMailConversations(store, [
+        {
+          threadId: 'thr_vip_2',
+          accountId: 'acc_1',
+          viewIds: ['purchases'],
+          mergeViewIds: true,
+        },
+      ]);
+
+      const vipConvs = await listCachedMailConversations(store, {
+        viewId: 'vip',
+        excludeFolderIds: ['fld_trash'],
+      });
+      expect(vipConvs.map((c) => c.threadId)).toEqual(['thr_vip_1', 'thr_vip_2']);
+
+      const financeConvs = await listCachedMailConversations(store, { viewId: 'mrl_finance' });
+      expect(financeConvs.map((c) => c.threadId)).toEqual(['thr_vip_1']);
+
+      const purchasesConvs = await listCachedMailConversations(store, { viewId: 'purchases' });
+      expect(purchasesConvs.map((c) => c.threadId)).toEqual(['thr_vip_2']);
+
+      // Authoritative empty viewIds replaces and clears prior view memberships.
+      await upsertCachedMailConversations(store, [
+        {
+          threadId: 'thr_vip_2',
+          accountId: 'acc_1',
+          viewIds: [],
+          mergeViewIds: false,
+        },
+      ]);
+      expect(
+        (await listCachedMailConversations(store, { viewId: 'vip', excludeFolderIds: ['fld_trash'] })).map(
+          (c) => c.threadId,
+        ),
+      ).toEqual(['thr_vip_1']);
+      expect(await listCachedMailConversations(store, { viewId: 'purchases' })).toEqual([]);
+
+      // Reconcile view links removes stale head entries while keeping older entries below minLatestAtMs.
+      await upsertCachedMailConversations(store, [
+        {
+          threadId: 'thr_old_vip',
+          accountId: 'acc_1',
+          primaryFolderId: 'fld_inbox',
+          latestAt: '2026-12-10T12:00:00.000Z',
+          viewIds: ['vip'],
+        },
+      ]);
+      const reconciledConv = await reconcileCachedMailConversationViewLinks(
+        store,
+        'vip',
+        ['thr_vip_1'],
+        { minLatestAtMs: Date.parse('2026-12-20T00:00:00.000Z') },
+      );
+      expect(reconciledConv).toEqual({ removedLinks: 1, stoppedOnDiskFull: false });
+      expect((await listCachedMailConversations(store, { viewId: 'vip' })).map((c) => c.threadId)).toEqual([
+        'thr_vip_1',
+        'thr_old_vip',
+      ]);
+
+      // 2. Populate message views from additive summary.views / detail.views and query in flat mode.
+      await upsertCachedMailMessages(store, [
+        {
+          messageId: 'msg_v1',
+          threadId: 'thr_vip_1',
+          accountId: 'acc_1',
+          folderId: 'fld_inbox',
+          dateIso: '2026-12-22T12:00:00.000Z',
+          summary: { id: 'msg_v1', views: ['vip', 'mrl_finance'] },
+        },
+        {
+          messageId: 'msg_v2',
+          threadId: 'thr_vip_1',
+          accountId: 'acc_1',
+          folderId: 'fld_inbox',
+          dateIso: '2026-12-21T12:00:00.000Z',
+          viewIds: ['vip'],
+          mergeViewIds: true,
+        },
+      ]);
+
+      expect(
+        (await listCachedMailMessages(store, { viewId: 'vip' })).map((m) => m.messageId),
+      ).toEqual(['msg_v1', 'msg_v2']);
+      expect(
+        (await listCachedMailMessages(store, { viewId: 'mrl_finance' })).map((m) => m.messageId),
+      ).toEqual(['msg_v1']);
+
+      // Reconcile message view links across the full view (minDateMs: null) removes omitted items.
+      const reconciledMsg = await reconcileCachedMailMessageViewLinks(store, 'vip', ['msg_v1'], {
+        minDateMs: null,
+      });
+      expect(reconciledMsg).toEqual({ removedLinks: 1, stoppedOnDiskFull: false });
+      expect(
+        (await listCachedMailMessages(store, { viewId: 'vip' })).map((m) => m.messageId),
+      ).toEqual(['msg_v1']);
+
+      // Verify SQLite uses indexed lookups on both join tables (no full table scans).
+      const convPlan = await store.withDatabase((db) =>
+        db.getAll<{ detail: string }>(
+          `EXPLAIN QUERY PLAN
+           SELECT c.thread_id
+           FROM mail_cached_conversation_views cv
+           JOIN mail_cached_conversations c ON c.thread_id = cv.thread_id
+           WHERE cv.view_id = ?
+           ORDER BY cv.latest_at_ms DESC, cv.thread_id ASC
+           LIMIT 50`,
+          ['vip'],
+        ),
+      );
+      expect(convPlan.map((r) => r.detail).join('\n')).toContain('idx_mail_cached_conv_views_lookup');
+
+      const msgPlan = await store.withDatabase((db) =>
+        db.getAll<{ detail: string }>(
+          `EXPLAIN QUERY PLAN
+           SELECT m.message_id
+           FROM mail_cached_message_views mv
+           JOIN mail_cached_messages m ON m.message_id = mv.message_id
+           WHERE mv.view_id = ?
+           ORDER BY mv.date_ms DESC, mv.message_id ASC
+           LIMIT 50`,
+          ['vip'],
+        ),
+      );
+      expect(msgPlan.map((r) => r.detail).join('\n')).toContain('idx_mail_cached_msg_views_lookup');
+
+      // 3. Delete and prune cascade cleanly remove join rows without leaving orphans.
+      await pruneCachedMailBefore(store, 'acc_1', Date.parse('2026-12-15T00:00:00.000Z'));
+      expect(
+        (await listCachedMailConversations(store, { viewId: 'vip' })).map((c) => c.threadId),
+      ).toEqual(['thr_vip_1']);
+
+      await deleteCachedMailConversations(store, ['thr_vip_1']);
+      await deleteCachedMailMessages(store, ['msg_v1']);
+      const orphanConvViews = await store.withDatabase((db) =>
+        db.getAll<{ thread_id: string }>('SELECT thread_id FROM mail_cached_conversation_views'),
+      );
+      const orphanMsgViews = await store.withDatabase((db) =>
+        db.getAll<{ message_id: string }>('SELECT message_id FROM mail_cached_message_views'),
+      );
+      expect(orphanConvViews).toEqual([]);
+      expect(orphanMsgViews).toEqual([]);
+    } finally {
+      await store.close();
+    }
+  });
+
+  it('stores, queries, filters, and reconciles tasks_cached_items and tasks_cached_view_order with indexed plans and disk-full protection (#1404)', async () => {
+    const driver = createNodeSqliteDriver();
+    const { store } = await openCacheDatabase({
+      dbPath: path.join(tempDir, 'tasks-bulk.db'),
+      driver,
+    });
+
+    interface FakeTask {
+      readonly id: string;
+      readonly ref: string;
+      readonly parent_id?: string | null;
+      readonly column_id: string;
+      readonly title: string;
+      readonly position: string;
+      readonly due_date?: string | null;
+      readonly start_date?: string | null;
+      readonly archived_at?: string | null;
+      readonly tags?: readonly string[];
+      readonly subtasks?: readonly FakeTask[];
+    }
+
+    try {
+      const subDrop: FakeTask = {
+        id: 'sub_drop',
+        ref: 'T-11',
+        parent_id: 'tsk_1',
+        column_id: 'col_inbox',
+        title: 'Subtask to delete',
+        position: 'a0',
+        tags: ['work/q4'],
+      };
+      const subKeep: FakeTask = {
+        id: 'sub_keep',
+        ref: 'T-12',
+        parent_id: 'tsk_1',
+        column_id: 'col_inbox',
+        title: 'Subtask to keep',
+        position: 'a1',
+        tags: ['home'],
+      };
+      const task1: FakeTask = {
+        id: 'tsk_1',
+        ref: 'T-10',
+        column_id: 'col_inbox',
+        title: 'Prepare board deck',
+        position: 'a0',
+        due_date: '2026-12-24',
+        tags: ['exec'],
+        subtasks: [subDrop, subKeep],
+      };
+      const task2: FakeTask = {
+        id: 'tsk_2',
+        ref: 'T-20',
+        column_id: 'col_next',
+        title: 'Ship zero-wait cache',
+        position: 'a1',
+        due_date: '2026-12-25',
+        tags: ['work/mobile'],
+      };
+      const archivedTask: FakeTask = {
+        id: 'tsk_arch',
+        ref: 'T-30',
+        column_id: 'col_done',
+        title: 'Legacy migration',
+        position: 'z0',
+        archived_at: '2026-12-20T12:00:00Z',
+        tags: ['ops'],
+      };
+
+      const toInput = (task: FakeTask) => ({
+        taskId: task.id,
+        taskRef: task.ref,
+        parentId: task.parent_id ?? null,
+        columnId: task.column_id,
+        position: task.position,
+        dueDate: task.due_date ?? null,
+        startDate: task.start_date ?? null,
+        archivedAt: task.archived_at ?? null,
+        tags: task.tags ?? [],
+        payload: task,
+        etag: `"e-${task.id}"`,
+        updatedAt: '2026-12-24T12:00:00.000Z',
+      });
+
+      // Replace 'all' view order with task2 first, task1 second, plus nested subtasks as extraItems.
+      const replaceRes = await replaceCachedTaskViewOrder(
+        store,
+        'all',
+        [toInput(task2), toInput(task1)],
+        { extraItems: [toInput(subDrop), toInput(subKeep)] },
+      );
+      expect(replaceRes).toEqual({ writtenCount: 4, stoppedOnDiskFull: false });
+
+      await replaceCachedTaskViewOrder(store, 'today', [toInput(task1)]);
+      await replaceCachedTaskViewOrder(store, 'archive', [toInput(archivedTask)]);
+
+      // Ordered view reads preserve server view ordinal exactly.
+      const allRows = await listCachedTasksForView<FakeTask>(store, { viewName: 'all' });
+      expect(allRows.map((r) => r.taskId)).toEqual(['tsk_2', 'tsk_1']);
+      expect(allRows[1]!.payload.subtasks?.map((s) => s.id)).toEqual(['sub_drop', 'sub_keep']);
+
+      // Hierarchical tag filter matches parent tag OR nested subtask tag (`work` matches `work/mobile` and `work/q4`).
+      const workRows = await listCachedTasksForView<FakeTask>(store, {
+        viewName: 'all',
+        tags: ['Work'],
+      });
+      expect(workRows.map((r) => r.taskId)).toEqual(['tsk_2', 'tsk_1']);
+
+      const execRows = await listCachedTasksForView<FakeTask>(store, {
+        viewName: 'all',
+        tags: ['exec'],
+      });
+      expect(execRows.map((r) => r.taskId)).toEqual(['tsk_1']);
+
+      // O(1) lookups by task_id and case-insensitive task_ref (including nested subtasks).
+      expect((await getCachedTaskItem<FakeTask>(store, 'tsk_1'))?.payload.title).toBe(
+        'Prepare board deck',
+      );
+      expect((await getCachedTaskItem<FakeTask>(store, 't-20'))?.taskId).toBe('tsk_2');
+      expect((await getCachedTaskItem<FakeTask>(store, 'T-11'))?.taskId).toBe('sub_drop');
+      expect(await getCachedTaskItem<FakeTask>(store, 'T-999')).toBeNull();
+
+      // Column and subtask indexed reads.
+      const inboxItems = await listCachedTasksByColumn<FakeTask>(store, 'col_inbox');
+      expect(inboxItems.map((r) => r.taskId)).toEqual(['sub_drop', 'tsk_1', 'sub_keep']);
+      const subtasks = await listCachedSubtasks<FakeTask>(store, 'tsk_1');
+      expect(subtasks.map((r) => r.taskId)).toEqual(['sub_drop', 'sub_keep']);
+
+      // Verify SQLite uses dedicated indexes (no full table scans).
+      const viewPlan = await store.withDatabase((db) =>
+        db.getAll<{ detail: string }>(
+          `EXPLAIN QUERY PLAN
+           SELECT t.payload_json
+           FROM tasks_cached_view_order vo
+           JOIN tasks_cached_items t ON t.task_id = vo.task_id
+           WHERE vo.view_name = ?
+           ORDER BY vo.ordinal ASC, vo.task_id ASC`,
+          ['all'],
+        ),
+      );
+      expect(viewPlan.map((r) => r.detail).join('\n')).toContain(
+        'idx_tasks_cached_view_order_lookup',
+      );
+
+      const refPlan = await store.withDatabase((db) =>
+        db.getAll<{ detail: string }>(
+          `EXPLAIN QUERY PLAN
+           SELECT task_id FROM tasks_cached_items WHERE task_ref_lower = ?`,
+          ['t-20'],
+        ),
+      );
+      expect(refPlan.map((r) => r.detail).join('\n')).toContain('idx_tasks_cached_items_ref');
+
+      // Deleting a subtask removes its row AND prunes it from its surviving parent's payload_json.subtasks.
+      const delSub = await deleteCachedTaskItems(store, ['sub_drop']);
+      expect(delSub).toEqual({ deletedCount: 1, stoppedOnDiskFull: false });
+      expect(await getCachedTaskItem(store, 'sub_drop')).toBeNull();
+      const updatedParent = await getCachedTaskItem<FakeTask>(store, 'tsk_1');
+      expect(updatedParent?.payload.subtasks?.map((s) => s.id)).toEqual(['sub_keep']);
+
+      // Deleting a parent task removes the parent, cascades its remaining subtask, and cleans all view orders.
+      const delParent = await deleteCachedTaskItems(store, ['tsk_1']);
+      expect(delParent.deletedCount).toBe(2);
+      expect(await getCachedTaskItem(store, 'tsk_1')).toBeNull();
+      expect(await getCachedTaskItem(store, 'sub_keep')).toBeNull();
+      expect((await listCachedTasksForView(store, { viewName: 'today' })).map((r) => r.taskId)).toEqual(
+        [],
+      );
+      expect((await listCachedTasksForView(store, { viewName: 'all' })).map((r) => r.taskId)).toEqual(
+        ['tsk_2'],
+      );
+
+      // Single upsert updates payload in place without disturbing view order.
+      await upsertCachedTaskItems(store, [
+        toInput({ ...task2, title: 'Ship zero-wait cache v2' }),
+      ]);
+      expect((await listCachedTasksForView<FakeTask>(store, { viewName: 'all' }))[0]?.payload.title).toBe(
+        'Ship zero-wait cache v2',
+      );
+
+      // Older updatedAt upsert must NOT overwrite a newer row in tasks_cached_items (#1404).
+      await upsertCachedTaskItems(store, [
+        {
+          ...toInput({ ...task2, title: 'Stale older list response' }),
+          updatedAt: '2026-12-23T00:00:00.000Z',
+        },
+      ]);
+      expect((await getCachedTaskItem<FakeTask>(store, 'tsk_2'))?.payload.title).toBe(
+        'Ship zero-wait cache v2',
+      );
+
+      // Un-archived task (`archivedAt: null`) is excluded from Archive view reads immediately.
+      await upsertCachedTaskItems(store, [
+        {
+          ...toInput({ ...archivedTask, archived_at: null }),
+          updatedAt: '2026-12-24T13:00:00.000Z',
+        },
+      ]);
+      expect(await listCachedTasksForView(store, { viewName: 'archive' })).toEqual([]);
+      // Restore archived_at so deleteCachedTaskViewOrder assertion below still sees 1 row.
+      await upsertCachedTaskItems(store, [
+        {
+          ...toInput(archivedTask),
+          updatedAt: '2026-12-24T14:00:00.000Z',
+        },
+      ]);
+
+      // Disk-full guard stops cleanly without wiping existing view order.
+      const diskFullGuard = createDiskFullGuard();
+      const failingStore = {
+        ...store,
+        withTransaction: jest.fn(async () => {
+          throw Object.assign(new Error('SQLITE_FULL: database or disk is full'), {
+            code: 'SQLITE_FULL',
+          });
+        }),
+      };
+      const diskFullRes = await replaceCachedTaskViewOrder(
+        failingStore,
+        'all',
+        [toInput(task1)],
+        { diskFullGuard },
+      );
+      expect(diskFullRes).toEqual({ writtenCount: 0, stoppedOnDiskFull: true });
+      expect(diskFullGuard.isDiskFull()).toBe(true);
+      // Original 'all' view order remains intact on disk.
+      expect((await listCachedTasksForView(store, { viewName: 'all' })).map((r) => r.taskId)).toEqual(
+        ['tsk_2'],
+      );
+
+      // Clear a single view order cleanly.
+      const cleared = await deleteCachedTaskViewOrder(store, 'archive');
+      expect(cleared).toBe(1);
+      expect(await listCachedTasksForView(store, { viewName: 'archive' })).toEqual([]);
+      // Clearing view order does not delete the underlying cached item row itself.
+      expect(await getCachedTaskItem(store, 'tsk_arch')).not.toBeNull();
     } finally {
       await store.close();
     }

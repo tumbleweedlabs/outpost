@@ -510,6 +510,8 @@ describe('named capability gating (ADR-0037)', () => {
       MOBILE_CAPABILITIES.DRIVE_MUTATION_PRECONDITIONS,
       MOBILE_CAPABILITIES.DRIVE_DEVICE_ATTRIBUTION,
       MOBILE_CAPABILITIES.DRIVE_CONTENT_SHA256,
+      MOBILE_CAPABILITIES.MAIL_HTML_INLINE_CID,
+      MOBILE_CAPABILITIES.MAIL_VIEW_SUMMARIES,
     ]);
     for (const cap of Object.values(MOBILE_CAPABILITIES)) {
       if (postWave4Capabilities.has(cap)) {
@@ -633,5 +635,30 @@ describe('named capability gating (ADR-0037)', () => {
       MOBILE_CAPABILITIES.DRIVE_FOLDER_SUMMARY,
     ]);
     expect(withoutRecursive.has(MOBILE_CAPABILITIES.DRIVE_RECURSIVE_LIST)).toBe(false);
+  });
+
+  it('registers Spec #1377 Zero-Wait UX mail_html_inline_cid and mail_view_summaries mapped to Outpost 1.1.0', () => {
+    const zeroWaitMailCapabilities = [
+      MOBILE_CAPABILITIES.MAIL_HTML_INLINE_CID,
+      MOBILE_CAPABILITIES.MAIL_VIEW_SUMMARIES,
+    ] as const;
+    expect(zeroWaitMailCapabilities).toEqual([
+      'mail_html_inline_cid',
+      'mail_view_summaries',
+    ]);
+    for (const cap of zeroWaitMailCapabilities) {
+      expect(CAPABILITY_MIN_SERVER_VERSION[cap]).toBe('1.1.0');
+      expect(getCapabilityMinServerVersion(cap)).toBe('1.1.0');
+      expect(formatCapabilityGateMessage(cap)).toBe('Needs Outpost server 1.1.0 or later');
+    }
+
+    const withInlineCid = createCapabilityGate([MOBILE_CAPABILITIES.MAIL_HTML_INLINE_CID]);
+    expect(withInlineCid.has(MOBILE_CAPABILITIES.MAIL_HTML_INLINE_CID)).toBe(true);
+
+    const withoutInlineCid = createCapabilityGate([
+      MOBILE_CAPABILITIES.MOBILE_OAUTH,
+      MOBILE_CAPABILITIES.MAIL_VIEW_SUMMARIES,
+    ]);
+    expect(withoutInlineCid.has(MOBILE_CAPABILITIES.MAIL_HTML_INLINE_CID)).toBe(false);
   });
 });

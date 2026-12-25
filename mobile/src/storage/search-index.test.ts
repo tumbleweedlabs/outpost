@@ -1,4 +1,4 @@
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
@@ -82,51 +82,56 @@ describe('Wave 2 offline FTS5 search index & recent activity (cache.db v3)', () 
     await rm(tempDir, { recursive: true, force: true });
   });
 
-  it('bumps CACHE_SCHEMA_VERSION to 5 and triggers clean cache-only rebuild from v4 without touching durable.db', async () => {
-    expect(CACHE_SCHEMA_VERSION).toBe(5);
+  it('bumps CACHE_SCHEMA_VERSION to 6 and triggers clean cache-only rebuild from v5 without touching durable.db or available-offline/', async () => {
+    expect(CACHE_SCHEMA_VERSION).toBe(6);
 
     const driver = createNodeSqliteDriver();
     const filesystem = createNodeStorageFilesystem();
     const scope = { instanceUrl: 'https://outpost.example.test', userId: 'usr_maya' };
-
-    const v4 = await openMobileStorage({
-      roots,
-      scope,
-      driver,
-      filesystem,
-      cacheSchemaVersion: 4,
-    });
-    try {
-      await v4.durable.enqueuePendingChange({
-        id: 'chg_durable_v4_survives',
-        itemKey: 'mail:draft_1',
-        entityType: 'mail_draft',
-        entityId: 'draft_1',
-        action: 'mail.send',
-        payload: { subject: 'Must survive cache v4->v5 rebuild' },
-        idempotencyKey: 'idem-v4-v5',
-      });
-      await v4.cache.setSyncCursor('55');
-    } finally {
-      await v4.close();
-    }
 
     const v5 = await openMobileStorage({
       roots,
       scope,
       driver,
       filesystem,
+      cacheSchemaVersion: 5,
+    });
+    const offlineSentinelPath = path.join(v5.layout.availableOfflineDir, 'keep-me.bin');
+    try {
+      await v5.durable.enqueuePendingChange({
+        id: 'chg_durable_v5_survives',
+        itemKey: 'mail:draft_1',
+        entityType: 'mail_draft',
+        entityId: 'draft_1',
+        action: 'mail.send',
+        payload: { subject: 'Must survive cache v5->v6 rebuild' },
+        idempotencyKey: 'idem-v5-v6',
+      });
+      await v5.cache.setSyncCursor('55');
+      await mkdir(v5.layout.availableOfflineDir, { recursive: true });
+      await writeFile(offlineSentinelPath, 'available-offline-payload');
+    } finally {
+      await v5.close();
+    }
+
+    const v6 = await openMobileStorage({
+      roots,
+      scope,
+      driver,
+      filesystem,
     });
     try {
-      expect(v5.cacheRebuiltOnOpen).toBe(true);
-      expect(v5.previousCacheSchemaVersion).toBe(4);
-      expect(v5.cache.schemaVersion).toBe(5);
-      expect(await v5.cache.getSyncCursor()).toBeNull();
-      expect((await v5.durable.getPendingChangeById('chg_durable_v4_survives'))?.id).toBe(
-        'chg_durable_v4_survives',
+      expect(v6.cacheRebuiltOnOpen).toBe(true);
+      expect(v6.previousCacheSchemaVersion).toBe(5);
+      expect(v6.cache.schemaVersion).toBe(6);
+      expect(await v6.cache.getSyncCursor()).toBeNull();
+      expect((await v6.durable.getPendingChangeById('chg_durable_v5_survives'))?.id).toBe(
+        'chg_durable_v5_survives',
       );
+      expect(await filesystem.exists(offlineSentinelPath)).toBe(true);
+      expect(await readFile(offlineSentinelPath, 'utf8')).toBe('available-offline-payload');
 
-      const tables = await v5.cache.withDatabase(async (db) => {
+      const tables = await v6.cache.withDatabase(async (db) => {
         const rows = await db.getAll<{ name: string }>(
           `SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'`,
         );
@@ -151,10 +156,14 @@ describe('Wave 2 offline FTS5 search index & recent activity (cache.db v3)', () 
           'recent_opened_items',
           'mail_cached_conversations',
           'mail_cached_conversation_folders',
+          'mail_cached_conversation_views',
           'mail_cached_messages',
+          'mail_cached_message_views',
           'calendar_cached_occurrences',
           'calendar_cached_events',
           'contacts_cached_items',
+          'tasks_cached_items',
+          'tasks_cached_view_order',
           'drive_cached_items',
         ]),
       );
@@ -162,7 +171,7 @@ describe('Wave 2 offline FTS5 search index & recent activity (cache.db v3)', () 
       // Verify `last_opened_ms` column exists on `notes_offline_text`, persists across
       // re-upserts, and governs LRU eviction (never-opened oldest-modified first, then
       // least-recently-opened first).
-      await upsertNotesOfflineText(v5.cache, [
+      await upsertNotesOfflineText(v6.cache, [
         {
           noteId: 'nte_old_opened',
           title: 'Old Opened',
@@ -189,12 +198,12 @@ describe('Wave 2 offline FTS5 search index & recent activity (cache.db v3)', () 
         },
       ]);
 
-      expect(await touchOfflineNoteOpened(v5.cache, 'nte_old_opened', 2_000)).toBe(true);
-      expect(await touchOfflineNoteOpened(v5.cache, 'nte_new_opened_earlier', 1_000)).toBe(true);
-      expect(await touchOfflineNoteOpened(v5.cache, 'nte_missing', 3_000)).toBe(false);
+      expect(await touchOfflineNoteOpened(v6.cache, 'nte_old_opened', 2_000)).toBe(true);
+      expect(await touchOfflineNoteOpened(v6.cache, 'nte_new_opened_earlier', 1_000)).toBe(true);
+      expect(await touchOfflineNoteOpened(v6.cache, 'nte_missing', 3_000)).toBe(false);
 
       // Re-upserting without lastOpenedMs preserves existing last_opened_ms.
-      await upsertNotesOfflineText(v5.cache, [
+      await upsertNotesOfflineText(v6.cache, [
         {
           noteId: 'nte_old_opened',
           title: 'Old Opened Updated',
@@ -204,15 +213,15 @@ describe('Wave 2 offline FTS5 search index & recent activity (cache.db v3)', () 
           modifiedAt: '2026-01-02T00:00:00.000Z',
         },
       ]);
-      expect((await getOfflineNoteText(v5.cache, 'nte_old_opened'))?.lastOpenedMs).toBe(2_000);
+      expect((await getOfflineNoteText(v6.cache, 'nte_old_opened'))?.lastOpenedMs).toBe(2_000);
 
       // Evicting to 100 bytes drops never-opened first (`nte_mid_never`), then least-recently-opened
       // (`nte_new_opened_earlier`), protecting the most recently opened note (`nte_old_opened`).
-      const evicted = await upsertNotesOfflineText(v5.cache, [], { maxBytes: 100 });
+      const evicted = await upsertNotesOfflineText(v6.cache, [], { maxBytes: 100 });
       expect(evicted.evictedIds).toEqual(['nte_mid_never', 'nte_new_opened_earlier']);
-      expect(await getOfflineNoteText(v5.cache, 'nte_old_opened')).not.toBeNull();
+      expect(await getOfflineNoteText(v6.cache, 'nte_old_opened')).not.toBeNull();
     } finally {
-      await v5.close();
+      await v6.close();
     }
   });
 
