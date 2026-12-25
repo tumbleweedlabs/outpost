@@ -91,6 +91,7 @@ type MailMessageSummary struct {
 	HasAttachments bool          `json:"has_attachments"`
 	HasHTML        bool          `json:"has_html"`
 	SizeBytes      int64         `json:"size_bytes"`
+	Views          []string      `json:"views,omitempty" doc:"Mail View IDs this active message currently belongs to."`
 	ETag           string        `json:"etag"`
 }
 
@@ -107,7 +108,6 @@ type MailMessageDetail struct {
 	ListID      string                 `json:"list_id,omitempty" doc:"Normalized RFC 2919 List-Id header when present on the message."`
 	Unsubscribe MailMessageUnsubscribe `json:"unsubscribe" doc:"Server-evaluated unsubscribe capability and current per-Mail Account unsubscribe state."`
 	FollowUp    *MailActiveFollowUp    `json:"follow_up,omitempty" doc:"Active (pending or due) Follow-up Reminder on this sent message or its conversation, if any."`
-	Views       []string               `json:"views,omitempty" doc:"Mail View IDs this active message currently belongs to."`
 	Flags       []string               `json:"flags"`
 	TextBody    string               `json:"text_body"`
 	Attachments []MailAttachmentMeta `json:"attachments"`
@@ -200,6 +200,7 @@ func (s *Service) ListMessages(ctx context.Context, workspaceID string, params L
 	var (
 		rows          []sqlcgen.MailMessage
 		draftByThread map[string]threadDraftSummary
+		viewsByMsg    map[string][]string
 	)
 	attachDrafts := f.folderRole != RoleDrafts && f.view != ViewDrafts && !showsHidden(f.folderRole)
 	err = s.store.ReadTxSQL(ctx, func(ctx context.Context, tx *sql.Tx) error {
@@ -208,6 +209,12 @@ func (s *Service) ListMessages(ctx context.Context, workspaceID string, params L
 		rows, err = s.listMessageRows(ctx, q, workspaceID, f, int64(normLimit+1))
 		if err != nil {
 			return err
+		}
+		if len(rows) > 0 && f.folderRole != RoleDrafts && f.view != ViewDrafts && !showsHidden(f.folderRole) {
+			viewsByMsg, err = viewsForMessageRowsTx(ctx, q, workspaceID, f.accountID, f.folderRole, rows)
+			if err != nil {
+				return err
+			}
 		}
 		if attachDrafts {
 			var draftThreads []string
@@ -232,6 +239,9 @@ func (s *Service) ListMessages(ctx context.Context, workspaceID string, params L
 	items := make([]MailMessageSummary, 0, len(rows))
 	for _, r := range rows {
 		sum := messageSummaryFromRow(r)
+		if vids := viewsByMsg[r.ID]; len(vids) > 0 {
+			sum.Views = vids
+		}
 		if attachDrafts && r.IsDraft == 0 && r.DraftBumpedAt != "" {
 			if ds, ok := draftByThread[r.ThreadID]; ok {
 				sum.HasDraft = true
@@ -418,7 +428,7 @@ func (s *Service) enrichMessageDetail(ctx context.Context, workspaceID string, r
 	} else {
 		detail.FollowUp = activeFU
 	}
-	if viewMap, verr := activeViewsForMessagesTx(ctx, s.store.Queries(), workspaceID, []string{row.ID}); verr != nil {
+	if viewMap, ruleRank, verr := activeViewsForMessagesTx(ctx, s.store.Queries(), workspaceID, []string{row.ID}); verr != nil {
 		return verr
 	} else {
 		folderRole := ""
@@ -430,7 +440,7 @@ func (s *Service) enrichMessageDetail(ctx context.Context, workspaceID string, r
 			fromAddress: row.FromAddress,
 			folderRole:  folderRole,
 			isDraft:     row.IsDraft != 0,
-		}}); verr != nil {
+		}}, ruleRank); verr != nil {
 			return verr
 		}
 		if len(viewMap[row.ID]) > 0 {

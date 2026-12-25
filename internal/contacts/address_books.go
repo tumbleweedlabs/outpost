@@ -735,7 +735,8 @@ func (s *Service) SetAddressBookReadOnlyTx(ctx context.Context, q *sqlcgen.Queri
 }
 
 // DetachSyncedAddressBookTx turns a mirrored Address Book into a local writable
-// Address Book and records the Workspace change.
+// Address Book, reconciles projected Birthdays DAV + ContactFollowHook state
+// for its Contacts, and records the Workspace change.
 func (s *Service) DetachSyncedAddressBookTx(ctx context.Context, q *sqlcgen.Queries, origin Origin, workspaceID, bookID string) error {
 	if err := origin.Validate(); err != nil {
 		return err
@@ -751,6 +752,20 @@ func (s *Service) DetachSyncedAddressBookTx(ctx context.Context, q *sqlcgen.Quer
 	}
 	if err := s.syncAddressBookBirthdaysDAVTx(ctx, q, workspaceID, bookID); err != nil {
 		return err
+	}
+	if hook := s.getContactFollowHook(); hook != nil {
+		rows, err := q.ListAddressBookContacts(ctx, sqlcgen.ListAddressBookContactsParams{
+			WorkspaceID:   workspaceID,
+			AddressBookID: bookID,
+		})
+		if err != nil {
+			return err
+		}
+		for _, row := range rows {
+			if err := hook.OnContactUpsertTx(ctx, q, origin, row); err != nil {
+				return err
+			}
+		}
 	}
 	return s.RecordAddressBookChangeTx(ctx, q, workspaceID, bookID, wsync.OpUpsert)
 }

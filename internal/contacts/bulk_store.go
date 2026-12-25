@@ -195,6 +195,11 @@ func (s *Service) moveContactTx(ctx context.Context, q *sqlcgen.Queries, origin 
 		return err
 	}
 	if !origin.PushesToProvider() {
+		if hook := s.getContactFollowHook(); hook != nil {
+			if err := hook.OnContactUpsertTx(ctx, q, origin, row); err != nil {
+				return err
+			}
+		}
 		return nil
 	}
 	card, err := NativeContactCardTx(ctx, q, row.WorkspaceID, row.AddressBookID, row.Card)
@@ -202,8 +207,13 @@ func (s *Service) moveContactTx(ctx context.Context, q *sqlcgen.Queries, origin 
 		return err
 	}
 	if card != row.Card {
-		_, err = s.ReplaceContactTx(ctx, q, origin, row, card) // Records the upload too.
+		_, err = s.ReplaceContactTx(ctx, q, origin, row, card) // Records the upload and notifies follow hooks too.
 		return err
+	}
+	if hook := s.getContactFollowHook(); hook != nil {
+		if err := hook.OnContactUpsertTx(ctx, q, origin, row); err != nil {
+			return err
+		}
 	}
 	return s.outbox.OnContactUpsertTx(ctx, q, row)
 }

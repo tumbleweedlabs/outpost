@@ -1160,23 +1160,25 @@ type MailRemoteImageSender struct {
 }
 
 type MailRule struct {
-	ID             string         `json:"id"`
-	WorkspaceID    string         `json:"workspace_id"`
-	MailAccountID  string         `json:"mail_account_id"`
-	Name           string         `json:"name"`
-	Enabled        bool           `json:"enabled"`
-	Position       int64          `json:"position"`
-	MatchMode      string         `json:"match_mode"`
-	ConditionsJson string         `json:"conditions_json"`
-	ActionsJson    string         `json:"actions_json"`
-	StopProcessing bool           `json:"stop_processing"`
-	MatchCount     int64          `json:"match_count"`
-	LastMatchedAt  sql.NullString `json:"last_matched_at"`
-	Version        int64          `json:"version"`
-	CreatedAt      string         `json:"created_at"`
-	UpdatedAt      string         `json:"updated_at"`
-	ShowAsView     int64          `json:"show_as_view"`
-	ViewName       string         `json:"view_name"`
+	ID                string         `json:"id"`
+	WorkspaceID       string         `json:"workspace_id"`
+	MailAccountID     string         `json:"mail_account_id"`
+	Name              string         `json:"name"`
+	Enabled           bool           `json:"enabled"`
+	Position          int64          `json:"position"`
+	MatchMode         string         `json:"match_mode"`
+	ConditionsJson    string         `json:"conditions_json"`
+	ActionsJson       string         `json:"actions_json"`
+	StopProcessing    bool           `json:"stop_processing"`
+	MatchCount        int64          `json:"match_count"`
+	LastMatchedAt     sql.NullString `json:"last_matched_at"`
+	Version           int64          `json:"version"`
+	CreatedAt         string         `json:"created_at"`
+	UpdatedAt         string         `json:"updated_at"`
+	ShowAsView        int64          `json:"show_as_view"`
+	ViewName          string         `json:"view_name"`
+	ViewScopeFolderID string         `json:"view_scope_folder_id"`
+	ViewScopeArchive  int64          `json:"view_scope_archive"`
 }
 
 type MailRuleRun struct {
@@ -1268,6 +1270,7 @@ type MailViewMembership struct {
 	Source      string `json:"source"`
 	CreatedAt   string `json:"created_at"`
 	UpdatedAt   string `json:"updated_at"`
+	SortAt      string `json:"sort_at"`
 }
 
 type MailViewOverride struct {
@@ -1295,6 +1298,12 @@ type MailVip struct {
 	ContactID    sql.NullString `json:"contact_id"`
 	EmailAddress sql.NullString `json:"email_address"`
 	CreatedAt    string         `json:"created_at"`
+}
+
+type MailVipEmail struct {
+	WorkspaceID  string `json:"workspace_id"`
+	VipID        string `json:"vip_id"`
+	EmailAddress string `json:"email_address"`
 }
 
 type McpAccessToken struct {

@@ -779,3 +779,142 @@ aliceReconciled:
 		t.Fatalf("Bob Purchases after Alice reset-learning = %d items, want 2 (%s and %s)", len(bobAfterAliceReset.Items), bobMsg1, bobMsg2)
 	}
 }
+
+func TestMailViewsSummariesOnMessagesAndConversationsHTTP(t *testing.T) {
+	t.Parallel()
+	f := newSingleUserFixture(t)
+	ctx := t.Context()
+
+	acct := createMailAccountHTTP(t, f, f.aliceCookie, map[string]any{
+		"provider":      "pop3",
+		"name":          "Summaries Mail",
+		"email":         "alice-sum@example.test",
+		"imap_host":     "pop.example.test",
+		"imap_port":     995,
+		"imap_security": "tls",
+		"imap_username": "alice-sum@example.test",
+		"imap_password": "secret",
+	})
+	acctID := acct.ID
+	folders := listMailFoldersHTTP(t, f, f.aliceCookie, acctID)
+	inboxID := folders["INBOX"].ID
+	sentID := folders["Sent"].ID
+	if inboxID == "" || sentID == "" {
+		t.Fatalf("missing Inbox or Sent folder: %+v", folders)
+	}
+
+	// Create a raw email VIP and a Rule-backed view matching subject "Roadmap".
+	resp, raw := doJSONReq(t, f.ti, http.MethodPost, mailVIPsAPIPath, map[string]any{
+		"email_address": "ceo@acme.test",
+	}, f.aliceCookie, sameOriginHeaders(f.ti))
+	assertAccountStatus(t, resp, raw, http.StatusCreated, "")
+
+	resp, raw = doJSONReq(t, f.ti, http.MethodPost, "/api/v1/mail/rules", map[string]any{
+		"name":         "Roadmap Rule",
+		"enabled":      true,
+		"match_mode":   "all",
+		"show_as_view": true,
+		"view_name":    "Roadmap",
+		"conditions":   []map[string]any{{"field": "subject", "operator": "contains", "value": "Roadmap"}},
+		"actions":      []map[string]any{},
+	}, f.aliceCookie, sameOriginHeaders(f.ti))
+	assertAccountStatus(t, resp, raw, http.StatusCreated, "")
+	rule := decodeIsolation[mail.MailRuleResource](t, raw)
+
+	now := time.Date(2026, 12, 20, 10, 0, 0, 0, time.UTC)
+	nowStr := db.FormatTime(now)
+	thrMulti := id.MustNew(id.PrefixThread)
+	thrPlain := id.MustNew(id.PrefixThread)
+
+	insertMsg := func(folderID, threadID, fromAddr, subject string, offset time.Duration) string {
+		t.Helper()
+		mid := id.MustNew(id.PrefixMessage)
+		ts := db.FormatTime(now.Add(offset))
+		if _, err := f.ti.DB.Writer().ExecContext(ctx, `
+			INSERT INTO mail_messages (
+				id, workspace_id, mail_account_id, folder_id, uidvalidity, uid, thread_id,
+				message_id_header, view_override_key, subject, from_name, from_address,
+				from_json, to_json, sent_at, received_at, sort_at, is_read, is_draft,
+				body_fetched, created_at, updated_at
+			) VALUES (?, ?, ?, ?, 1, ABS(RANDOM()) % 1000000 + 1, ?, ?, ?, ?, 'Sender', ?, '[]', '[]', ?, ?, ?, 0, 0, 1, ?, ?)`,
+			mid, f.alice.WorkspaceID, acctID, folderID, threadID,
+			"<"+mid+"@test>", mid+"@test", subject, fromAddr, ts, ts, ts, nowStr, nowStr,
+		); err != nil {
+			t.Fatalf("insertMsg(%s): %v", subject, err)
+		}
+		return mid
+	}
+
+	// Conversation 1 has:
+	//   - msgA (Inbox, from store sender, in purchases + rule view)
+	//   - msgB (Inbox, from VIP ceo@acme.test, no "Roadmap" in subject so only vip)
+	//   - msgC (Sent, reply from Alice — no views)
+	msgA := insertMsg(inboxID, thrMulti, "orders@store.test", "Roadmap invoice", -3*time.Minute)
+	msgB := insertMsg(inboxID, thrMulti, "ceo@acme.test", "Re: Q1 update", -2*time.Minute)
+	_ = insertMsg(sentID, thrMulti, "alice-sum@example.test", "Re: Q1 update", -1*time.Minute)
+	// Conversation 2 has no view memberships at all.
+	msgPlain := insertMsg(inboxID, thrPlain, "friend@example.test", "Coffee?", -4*time.Minute)
+
+	for _, pair := range []struct {
+		viewID, msgID string
+	}{
+		{mail.MailViewPurchases, msgA},
+		{rule.ID, msgA},
+	} {
+		if _, err := f.ti.DB.Writer().ExecContext(ctx, `
+			INSERT OR REPLACE INTO mail_view_memberships (workspace_id, view_id, message_id, source, created_at, updated_at)
+			VALUES (?, ?, ?, 'auto', ?, ?)`,
+			f.alice.WorkspaceID, pair.viewID, pair.msgID, nowStr, nowStr,
+		); err != nil {
+			t.Fatalf("insert view membership: %v", err)
+		}
+	}
+
+	// 1. GET /api/v1/mail/messages carries additive per-message views (VIP + built-in + rule).
+	resp, raw = doJSONReq(t, f.ti, http.MethodGet, mailMessagesPath+"?view=all_inboxes", nil, f.aliceCookie, nil)
+	assertAccountStatus(t, resp, raw, http.StatusOK, "")
+	msgPage := decodeIsolation[pagination.Page[mail.MailMessageSummary]](t, raw)
+	byMsgID := map[string]mail.MailMessageSummary{}
+	for _, m := range msgPage.Items {
+		byMsgID[m.ID] = m
+	}
+	if !slices.Equal(byMsgID[msgA].Views, []string{mail.MailViewPurchases, rule.ID}) {
+		t.Fatalf("msgA summary views = %v, want [purchases %s]", byMsgID[msgA].Views, rule.ID)
+	}
+	if !slices.Equal(byMsgID[msgB].Views, []string{mail.MailViewVIP}) {
+		t.Fatalf("msgB summary views = %v, want [vip]", byMsgID[msgB].Views)
+	}
+	if len(byMsgID[msgPlain].Views) != 0 {
+		t.Fatalf("msgPlain summary views = %v, want empty", byMsgID[msgPlain].Views)
+	}
+
+	// 2. GET /api/v1/mail/conversations carries additive unioned views across the conversation.
+	resp, raw = doJSONReq(t, f.ti, http.MethodGet, "/api/v1/mail/conversations?view=all_inboxes", nil, f.aliceCookie, nil)
+	assertAccountStatus(t, resp, raw, http.StatusOK, "")
+	convPage := decodeIsolation[pagination.Page[mail.MailConversationSummary]](t, raw)
+	byThreadID := map[string]mail.MailConversationSummary{}
+	for _, c := range convPage.Items {
+		byThreadID[c.ID] = c
+	}
+	wantUnion := []string{mail.MailViewVIP, mail.MailViewPurchases, rule.ID}
+	if !slices.Equal(byThreadID[thrMulti].Views, wantUnion) {
+		t.Fatalf("thrMulti conversation summary views = %v, want %v", byThreadID[thrMulti].Views, wantUnion)
+	}
+	if len(byThreadID[thrPlain].Views) != 0 {
+		t.Fatalf("thrPlain conversation summary views = %v, want empty", byThreadID[thrPlain].Views)
+	}
+
+	// 3. GET /api/v1/mail/views/vip/conversations and /messages also carry additive views.
+	resp, raw = doJSONReq(t, f.ti, http.MethodGet, mailViewsAPIPath+"/vip/conversations", nil, f.aliceCookie, nil)
+	assertAccountStatus(t, resp, raw, http.StatusOK, "")
+	vipConvPage := decodeIsolation[pagination.Page[mail.MailConversationSummary]](t, raw)
+	if len(vipConvPage.Items) != 1 || !slices.Equal(vipConvPage.Items[0].Views, wantUnion) {
+		t.Fatalf("vip view conversation summary = %+v, want single item with views %v", vipConvPage.Items, wantUnion)
+	}
+	resp, raw = doJSONReq(t, f.ti, http.MethodGet, mailViewsAPIPath+"/"+rule.ID+"/messages", nil, f.aliceCookie, nil)
+	assertAccountStatus(t, resp, raw, http.StatusOK, "")
+	ruleMsgPage := decodeIsolation[pagination.Page[mail.MailMessageSummary]](t, raw)
+	if len(ruleMsgPage.Items) != 1 || !slices.Equal(ruleMsgPage.Items[0].Views, []string{mail.MailViewPurchases, rule.ID}) {
+		t.Fatalf("rule view message summary = %+v, want [purchases %s]", ruleMsgPage.Items, rule.ID)
+	}
+}

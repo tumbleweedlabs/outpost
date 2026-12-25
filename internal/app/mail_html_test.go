@@ -150,4 +150,19 @@ func TestMailMessageHTMLAndInlineImagesHTTP(t *testing.T) {
 			t.Fatalf("GET %s: %d %s, want a generic 404", path, resp.StatusCode, body)
 		}
 	}
+
+	// Additive inline_cid=true embeds the small raster logo directly as a data: URL
+	// and omits it from inline_images so Web and Mobile skip follow-up /inline fetches.
+	resp, body = doJSONReq(t, f.ti, http.MethodGet, mailMessagesPath+"/"+msgID+"/html?inline_cid=true", nil, f.aliceCookie, nil)
+	assertAccountStatus(t, resp, body, http.StatusOK, "")
+	inlinedDoc := decodeIsolation[mail.MailMessageHTMLResource](t, body)
+	if len(inlinedDoc.InlineImages) != 0 {
+		t.Fatalf("inline_cid=true inline_images = %+v, want empty (logo already inlined)", inlinedDoc.InlineImages)
+	}
+	if !strings.Contains(inlinedDoc.HTML, `src="data:image/png;base64,`) {
+		t.Fatalf("inline_cid=true did not embed small PNG as data: URL: %s", inlinedDoc.HTML)
+	}
+	if strings.Contains(inlinedDoc.HTML, "/inline?cid=") {
+		t.Fatalf("inline_cid=true left small PNG on /inline URL: %s", inlinedDoc.HTML)
+	}
 }

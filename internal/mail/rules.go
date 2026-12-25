@@ -90,18 +90,20 @@ func mailRuleETag(ruleID string, version int64) string {
 }
 
 type validatedRuleFields struct {
-	mailAccountID  string
-	name           string
-	enabled        bool
-	matchMode      string
-	conditions     []MailRuleCondition
-	actions        []MailRuleAction
-	stopProcessing bool
-	showAsView     bool
-	viewName       string
-	conditionsJSON string
-	actionsJSON    string
-	moveFolderID   string
+	mailAccountID     string
+	name              string
+	enabled           bool
+	matchMode         string
+	conditions        []MailRuleCondition
+	actions           []MailRuleAction
+	stopProcessing    bool
+	showAsView        bool
+	viewName          string
+	viewScopeFolderID string
+	viewScopeArchive  bool
+	conditionsJSON    string
+	actionsJSON       string
+	moveFolderID      string
 }
 
 func validateRuleStructure(
@@ -200,6 +202,9 @@ func validateRuleStructure(
 		return out, fmt.Errorf("%w: choose a specific mail account when using move_to_folder", ErrInvalidRule)
 	}
 	out.actions = normActions
+	scope := ruleViewScopeFromActions(normActions)
+	out.viewScopeFolderID = scope.moveFolderID
+	out.viewScopeArchive = scope.archive
 
 	condBytes, err := json.Marshal(out.conditions)
 	if err != nil {
@@ -481,20 +486,22 @@ func (s *Service) CreateRule(ctx context.Context, workspaceID, userID string, in
 		}
 		now := db.FormatTime(s.clock.Now().UTC())
 		row, err := q.CreateMailRule(ctx, sqlcgen.CreateMailRuleParams{
-			ID:             ruleID,
-			WorkspaceID:    workspaceID,
-			MailAccountID:  fields.mailAccountID,
-			Name:           fields.name,
-			Enabled:        fields.enabled,
-			Position:       pos,
-			MatchMode:      fields.matchMode,
-			ConditionsJson: fields.conditionsJSON,
-			ActionsJson:    fields.actionsJSON,
-			StopProcessing: fields.stopProcessing,
-			ShowAsView:     boolToInt64(fields.showAsView),
-			ViewName:       fields.viewName,
-			CreatedAt:      now,
-			UpdatedAt:      now,
+			ID:                ruleID,
+			WorkspaceID:       workspaceID,
+			MailAccountID:     fields.mailAccountID,
+			Name:              fields.name,
+			Enabled:           fields.enabled,
+			Position:          pos,
+			MatchMode:         fields.matchMode,
+			ConditionsJson:    fields.conditionsJSON,
+			ActionsJson:       fields.actionsJSON,
+			StopProcessing:    fields.stopProcessing,
+			ShowAsView:        boolToInt64(fields.showAsView),
+			ViewName:          fields.viewName,
+			ViewScopeFolderID: fields.viewScopeFolderID,
+			ViewScopeArchive:  boolToInt64(fields.viewScopeArchive),
+			CreatedAt:         now,
+			UpdatedAt:         now,
 		})
 		if err != nil {
 			return err
@@ -639,19 +646,21 @@ func (s *Service) UpdateRule(ctx context.Context, workspaceID, userID, ruleID, i
 
 		nowStr := db.FormatTime(s.clock.Now().UTC())
 		row, err := q.UpdateMailRule(ctx, sqlcgen.UpdateMailRuleParams{
-			MailAccountID:  fields.mailAccountID,
-			Name:           fields.name,
-			Enabled:        fields.enabled,
-			MatchMode:      fields.matchMode,
-			ConditionsJson: fields.conditionsJSON,
-			ActionsJson:    fields.actionsJSON,
-			StopProcessing: fields.stopProcessing,
-			ShowAsView:     boolToInt64(fields.showAsView),
-			ViewName:       fields.viewName,
-			UpdatedAt:      nowStr,
-			WorkspaceID:    workspaceID,
-			ID:             current.ID,
-			Version:        current.Version,
+			MailAccountID:     fields.mailAccountID,
+			Name:              fields.name,
+			Enabled:           fields.enabled,
+			MatchMode:         fields.matchMode,
+			ConditionsJson:    fields.conditionsJSON,
+			ActionsJson:       fields.actionsJSON,
+			StopProcessing:    fields.stopProcessing,
+			ShowAsView:        boolToInt64(fields.showAsView),
+			ViewName:          fields.viewName,
+			ViewScopeFolderID: fields.viewScopeFolderID,
+			ViewScopeArchive:  boolToInt64(fields.viewScopeArchive),
+			UpdatedAt:         nowStr,
+			WorkspaceID:       workspaceID,
+			ID:                current.ID,
+			Version:           current.Version,
 		})
 		if errors.Is(err, sql.ErrNoRows) {
 			return &VersionConflictError{CurrentETag: currentETag}

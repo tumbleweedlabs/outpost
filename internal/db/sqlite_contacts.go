@@ -17,9 +17,14 @@ type ContactHasEmbeddedPhotoFunc func(card string) bool
 // vCard has no usable BDAY.
 type ContactBirthdayProjectionFunc func(firstName, lastName, organization, card string) (string, bool, error)
 
+// ContactEmailsFunc projects a Contact's canonical vCard into a JSON array of
+// deduplicated normalized lowercase valid email addresses.
+type ContactEmailsFunc func(card string) (string, error)
+
 var (
 	contactHasEmbeddedPhotoFn   atomic.Pointer[ContactHasEmbeddedPhotoFunc]
 	contactBirthdayProjectionFn atomic.Pointer[ContactBirthdayProjectionFunc]
+	contactEmailsFn             atomic.Pointer[ContactEmailsFunc]
 )
 
 // RegisterContactHasEmbeddedPhoto installs the vCard embedded-photo check used
@@ -44,6 +49,18 @@ func RegisterContactBirthdayProjection(fn ContactBirthdayProjectionFunc) {
 		return
 	}
 	contactBirthdayProjectionFn.Store(&fn)
+}
+
+// RegisterContactEmails installs the vCard email extraction used by the
+// outpost_contact_emails SQLite scalar function during migration backfill. It
+// is called from internal/contacts's init so internal/db does not import
+// internal/contacts.
+func RegisterContactEmails(fn ContactEmailsFunc) {
+	if fn == nil {
+		contactEmailsFn.Store(nil)
+		return
+	}
+	contactEmailsFn.Store(&fn)
 }
 
 func init() {
@@ -76,5 +93,14 @@ func init() {
 				return nil, nil
 			}
 			return raw, nil
+		})
+	sqlite.MustRegisterDeterministicScalarFunction("outpost_contact_emails", 1,
+		func(_ *sqlite.FunctionContext, args []driver.Value) (driver.Value, error) {
+			fn := contactEmailsFn.Load()
+			if fn == nil {
+				return nil, errors.New("db: contact emails function not registered; import internal/contacts")
+			}
+			card, _ := args[0].(string)
+			return (*fn)(card)
 		})
 }

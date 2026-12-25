@@ -132,6 +132,7 @@ func TestMailVIPsLiveContactResolutionTrashRestoreEditAndDelete(t *testing.T) {
 	if err != nil {
 		t.Fatalf("contacts.NewService: %v", err)
 	}
+	contactsSvc.SetContactFollowHook(h.svc)
 	principal := &authctx.Principal{
 		UserID:      h.userID,
 		WorkspaceID: h.wsID,
@@ -580,8 +581,9 @@ func TestMailVIPsQueryUsesFromIndex(t *testing.T) {
 		joined := strings.Join(plans, "\n")
 		usedFromSort := strings.Contains(joined, "idx_mail_messages_workspace_from_sort")
 		usedFromNorm := strings.Contains(joined, "idx_mail_messages_workspace_from_norm")
+		usedFromUnread := strings.Contains(joined, "idx_mail_messages_workspace_from_unread")
 		if name == "CountUnreadVIPMail" {
-			if !usedFromSort && !usedFromNorm {
+			if !usedFromSort && !usedFromNorm && !usedFromUnread {
 				t.Fatalf("%s did not use a normalized from_address index; plan:\n%s", name, joined)
 			}
 		} else if !usedFromSort {
@@ -607,6 +609,7 @@ func TestMailVIPsSurviveContactMerge(t *testing.T) {
 	if err != nil {
 		t.Fatalf("contacts.NewService: %v", err)
 	}
+	contactsSvc.SetContactFollowHook(h.svc)
 	principal := &authctx.Principal{
 		UserID:      h.userID,
 		WorkspaceID: h.wsID,
@@ -638,7 +641,8 @@ func TestMailVIPsSurviveContactMerge(t *testing.T) {
 		return out
 	}
 
-	// Case 1: duplicate is VIP, survivor is not -> survivor inherits the VIP row after merge.
+	// Case 1: duplicate is VIP, survivor is not -> survivor inherits the VIP row after merge,
+	// and materialized mail_vip_emails contains BOTH survivor's and duplicate's merged emails.
 	survivor := createContact("Ada", "Lovelace", "ada.survivor@vip.test")
 	dupVIP := createContact("Ada", "Dup", "ada.dup@vip.test")
 	if _, err := h.svc.CreateVIP(ctx, h.wsID, h.userID, CreateMailVIPParams{ContactID: dupVIP.ID}); err != nil {
@@ -655,6 +659,13 @@ func TestMailVIPsSurviveContactMerge(t *testing.T) {
 	if err != nil {
 		t.Fatalf("MergeContacts (dup VIP -> non-VIP survivor): %v", err)
 	}
+	mat1, err := h.store.Queries().ListResolvedMailVIPEmails(ctx, h.wsID)
+	if err != nil {
+		t.Fatalf("ListResolvedMailVIPEmails after first merge: %v", err)
+	}
+	if !slices.Equal(mat1, []string{"ada.dup@vip.test", "ada.survivor@vip.test"}) {
+		t.Fatalf("materialized mail_vip_emails after first merge = %v, want [ada.dup@vip.test ada.survivor@vip.test]", mat1)
+	}
 	list1, err := h.svc.ListVIPs(ctx, h.wsID)
 	if err != nil {
 		t.Fatalf("ListVIPs after first merge: %v", err)
@@ -666,7 +677,8 @@ func TestMailVIPsSurviveContactMerge(t *testing.T) {
 		t.Fatalf("expected both merged emails in ResolvedEmails, got %v", list1.ResolvedEmails)
 	}
 
-	// Case 2: both survivor and another duplicate are VIPs -> merge succeeds with 1 VIP row on survivor.
+	// Case 2: both survivor and another duplicate are VIPs -> merge succeeds with 1 VIP row on survivor
+	// and all three emails materialized with zero stale rows.
 	dupVIP2 := createContact("Ada", "Third", "ada.third@vip.test")
 	if _, err := h.svc.CreateVIP(ctx, h.wsID, h.userID, CreateMailVIPParams{ContactID: dupVIP2.ID}); err != nil {
 		t.Fatalf("CreateVIP(dupVIP2): %v", err)
@@ -682,6 +694,13 @@ func TestMailVIPsSurviveContactMerge(t *testing.T) {
 	if err != nil {
 		t.Fatalf("MergeContacts (both VIP): %v", err)
 	}
+	mat2, err := h.store.Queries().ListResolvedMailVIPEmails(ctx, h.wsID)
+	if err != nil {
+		t.Fatalf("ListResolvedMailVIPEmails after second merge: %v", err)
+	}
+	if !slices.Equal(mat2, []string{"ada.dup@vip.test", "ada.survivor@vip.test", "ada.third@vip.test"}) {
+		t.Fatalf("materialized mail_vip_emails after second merge = %v, want all 3 emails", mat2)
+	}
 	list2, err := h.svc.ListVIPs(ctx, h.wsID)
 	if err != nil {
 		t.Fatalf("ListVIPs after second merge: %v", err)
@@ -691,6 +710,22 @@ func TestMailVIPsSurviveContactMerge(t *testing.T) {
 	}
 	if !slices.Contains(list2.ResolvedEmails, "ada.third@vip.test") {
 		t.Fatalf("expected third merged email in ResolvedEmails, got %v", list2.ResolvedEmails)
+	}
+
+	// Case 3: shared email owned by BOTH a Contact VIP and a raw email VIP —
+	// trashing the Contact removes only its own addresses and preserves the shared raw VIP email.
+	if _, err := h.svc.CreateVIP(ctx, h.wsID, h.userID, CreateMailVIPParams{EmailAddress: "ada.survivor@vip.test"}); err != nil {
+		t.Fatalf("CreateVIP(shared raw): %v", err)
+	}
+	if err := contactsSvc.DeleteContact(ctx, principal, origin, merged2.ID, contacts.ContactETag(merged2.ID, merged2.Version)); err != nil {
+		t.Fatalf("DeleteContact(merged2): %v", err)
+	}
+	matAfterTrash, err := h.store.Queries().ListResolvedMailVIPEmails(ctx, h.wsID)
+	if err != nil {
+		t.Fatalf("ListResolvedMailVIPEmails after trash: %v", err)
+	}
+	if !slices.Equal(matAfterTrash, []string{"ada.survivor@vip.test"}) {
+		t.Fatalf("materialized mail_vip_emails after trashing merged contact = %v, want only shared raw [ada.survivor@vip.test]", matAfterTrash)
 	}
 }
 
@@ -711,6 +746,7 @@ func TestMailVIPsPreservedAcrossAddressBookBundleTrashRestoreAndCleanedOnPurge(t
 	if err != nil {
 		t.Fatalf("contacts.NewService: %v", err)
 	}
+	contactsSvc.SetContactFollowHook(h.svc)
 	principal := &authctx.Principal{UserID: h.userID, WorkspaceID: h.wsID}
 	origin := contacts.OriginUser(h.userID)
 
@@ -822,5 +858,141 @@ func TestMailVIPsPreservedAcrossAddressBookBundleTrashRestoreAndCleanedOnPurge(t
 	}
 	if err := h.store.Reader().QueryRowContext(ctx, `SELECT COUNT(*) FROM mail_vips WHERE id = ?`, vip.ID).Scan(&vipRows); err != nil || vipRows != 0 {
 		t.Fatalf("expected mail_vips row deleted after permanent Address Book bundle purge, got count=%d err=%v", vipRows, err)
+	}
+}
+
+func TestMailVIPsMaterializationOnAddressBookDetachAndZeroPerRequestVCardParse(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 12, 17, 10, 0, 0, 0, time.UTC)
+	h := newViewsTestHarness(t, now, nil)
+	ctx := t.Context()
+
+	contactsSvc, err := contacts.NewService(contacts.Options{
+		Store:             h.store,
+		Jobs:              nopContactsJobQueue{},
+		Clock:             h.clk,
+		AuthorizeMutation: func(context.Context, *sqlcgen.Queries, *authctx.Principal, bool, bool) error { return nil },
+		ProviderOutbox:    contacts.NopProviderOutbox{},
+		OnWorkspaceChange: h.svc.syncSvc.NotifyChange,
+	})
+	if err != nil {
+		t.Fatalf("contacts.NewService: %v", err)
+	}
+	contactsSvc.SetContactFollowHook(h.svc)
+	originMirror := contacts.OriginProviderMirror()
+
+	acct, err := h.svc.CreateAccount(ctx, h.wsID, h.userID, CreateAccountParams{
+		Provider:     ProviderPOP3,
+		Name:         "Detach VIP Account",
+		Email:        "detach@example.test",
+		IMAPHost:     "pop.example.test",
+		IMAPPort:     995,
+		IMAPSecurity: SecurityTLS,
+		IMAPUsername: "detach@example.test",
+		IMAPPassword: "secret",
+	})
+	if err != nil {
+		t.Fatalf("CreateAccount: %v", err)
+	}
+	nowStr := db.FormatTime(now)
+	var inboxID string
+	if err := h.store.Reader().QueryRowContext(ctx,
+		`SELECT id FROM mail_folders WHERE workspace_id = ? AND mail_account_id = ? AND role = ? LIMIT 1`,
+		h.wsID, acct.ID, RoleInbox,
+	).Scan(&inboxID); err != nil {
+		t.Fatalf("lookup inbox: %v", err)
+	}
+	msgTS := db.FormatTime(now.Add(-time.Minute))
+	msgID := id.MustNew(id.PrefixMessage)
+	if _, err := h.store.Writer().ExecContext(ctx,
+		`INSERT INTO mail_messages (
+			id, workspace_id, mail_account_id, folder_id, uidvalidity, uid, thread_id,
+			message_id_header, view_override_key, subject, from_name, from_address,
+			from_json, to_json, sent_at, received_at, sort_at, is_read, is_draft,
+			body_fetched, created_at, updated_at
+		) VALUES (?, ?, ?, ?, 1, 1, ?, '<detach-1@test>', 'detach-1@test', 'Synced VIP', 'Ada', 'synced.ada@vip.test', '[]', '[]', ?, ?, ?, 0, 0, 1, ?, ?)`,
+		msgID, h.wsID, acct.ID, inboxID, id.MustNew(id.PrefixThread),
+		msgTS, msgTS, msgTS, nowStr, nowStr,
+	); err != nil {
+		t.Fatalf("seed message: %v", err)
+	}
+
+	// Create a synced Address Book and a synced Contact VIP.
+	syncConnID := id.MustNew(id.PrefixSyncConnection)
+	syncedBookID := id.MustNew(id.PrefixAddressBook)
+	var ada sqlcgen.Contact
+	if err := h.store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
+		if _, err := q.DB().ExecContext(ctx,
+			`INSERT INTO sync_connections (id, workspace_id, kind, state)
+			 VALUES (?, ?, 'carddav', 'ready')`,
+			syncConnID, h.wsID); err != nil {
+			return err
+		}
+		if _, err := q.DB().ExecContext(ctx,
+			`INSERT INTO address_books (id, workspace_id, name, slug, sync_connection_id, read_only)
+			 VALUES (?, ?, 'Synced Book', 'synced-book', ?, 1)`,
+			syncedBookID, h.wsID, syncConnID); err != nil {
+			return err
+		}
+		var cerr error
+		ada, cerr = contactsSvc.CreateContactTx(ctx, q, originMirror, h.wsID, syncedBookID, contacts.Edit{
+			FirstName: ptrString("Ada"),
+			LastName:  ptrString("Synced"),
+			Details:   []contacts.Detail{{Kind: "EMAIL", Line: -1, Value: "synced.ada@vip.test"}},
+		})
+		return cerr
+	}); err != nil {
+		t.Fatalf("seed synced book + contact: %v", err)
+	}
+
+	vip, err := h.svc.CreateVIP(ctx, h.wsID, h.userID, CreateMailVIPParams{ContactID: ada.ID})
+	if err != nil {
+		t.Fatalf("CreateVIP: %v", err)
+	}
+
+	// Clear mail_vip_emails out-of-band to prove DetachSyncedAddressBookTx invokes
+	// ContactFollowHook and re-materializes the detached book's VIP contacts.
+	if _, err := h.store.Writer().ExecContext(ctx, `DELETE FROM mail_vip_emails WHERE workspace_id = ?`, h.wsID); err != nil {
+		t.Fatalf("clear mail_vip_emails: %v", err)
+	}
+	if err := h.store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
+		return contactsSvc.DetachSyncedAddressBookTx(ctx, q, originMirror, h.wsID, syncedBookID)
+	}); err != nil {
+		t.Fatalf("DetachSyncedAddressBookTx: %v", err)
+	}
+	resolved, err := h.store.Queries().ListResolvedMailVIPEmails(ctx, h.wsID)
+	if err != nil {
+		t.Fatalf("ListResolvedMailVIPEmails after detach: %v", err)
+	}
+	if !slices.Equal(resolved, []string{"synced.ada@vip.test"}) {
+		t.Fatalf("materialized emails after Address Book detach = %v, want [synced.ada@vip.test]", resolved)
+	}
+
+	// Prove hot VIP queries read from mail_vip_emails with zero per-request vCard parsing:
+	// corrupt contacts.card directly in SQL (bypassing hooks) and confirm ListViews,
+	// ListViewMessages("vip"), and ListViewConversations("vip") still match from mail_vip_emails.
+	if _, err := h.store.Writer().ExecContext(ctx, `UPDATE contacts SET card = 'NOT-A-VCARD' WHERE id = ?`, ada.ID); err != nil {
+		t.Fatalf("overwrite contacts.card: %v", err)
+	}
+	viewsResp, err := h.svc.ListViews(ctx, h.wsID, false)
+	if err != nil || len(viewsResp.Items) == 0 || viewsResp.Items[0].ID != MailViewVIP || viewsResp.Items[0].UnreadMessages != 1 {
+		t.Fatalf("ListViews with materialized mail_vip_emails = %+v err=%v, want vip unread=1", viewsResp.Items, err)
+	}
+	vipMsgs, err := h.svc.ListViewMessages(ctx, h.wsID, ListViewMessagesParams{ViewID: MailViewVIP})
+	if err != nil || len(vipMsgs.Items) != 1 || vipMsgs.Items[0].ID != msgID {
+		t.Fatalf("ListViewMessages(vip) = %+v err=%v, want [%s]", vipMsgs.Items, err, msgID)
+	}
+	vipConvs, err := h.svc.ListViewConversations(ctx, h.wsID, ListViewConversationsParams{ViewID: MailViewVIP})
+	if err != nil || len(vipConvs.Items) != 1 || vipConvs.Items[0].LatestID != msgID {
+		t.Fatalf("ListViewConversations(vip) = %+v err=%v, want [%s]", vipConvs.Items, err, msgID)
+	}
+
+	// Deleting the VIP removes its materialized rows via ON DELETE CASCADE.
+	if err := h.svc.DeleteVIP(ctx, h.wsID, h.userID, vip.ID); err != nil {
+		t.Fatalf("DeleteVIP: %v", err)
+	}
+	resolvedAfterDelete, err := h.store.Queries().ListResolvedMailVIPEmails(ctx, h.wsID)
+	if err != nil || len(resolvedAfterDelete) != 0 {
+		t.Fatalf("ListResolvedMailVIPEmails after DeleteVIP = %v err=%v, want empty", resolvedAfterDelete, err)
 	}
 }

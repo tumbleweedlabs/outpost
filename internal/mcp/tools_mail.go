@@ -1092,7 +1092,7 @@ func handleGetMailMessage(ctx context.Context, deps Dependencies, in GetMailMess
 	bodyText := detail.TextBody
 	bodySource := "plain_text"
 	if strings.TrimSpace(bodyText) == "" && detail.HasHTML {
-		if htmlRes, herr := mailSvc.GetMessageHTML(ctx, principal.WorkspaceID, msgID, false); herr == nil {
+		if htmlRes, herr := mailSvc.GetMessageHTML(ctx, principal.WorkspaceID, msgID, false, false); herr == nil {
 			if stripped := stripHTMLToText(htmlRes.HTML); stripped != "" {
 				bodyText = stripped
 				bodySource = "html_stripped"

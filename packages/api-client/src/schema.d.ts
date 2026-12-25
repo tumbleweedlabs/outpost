@@ -3373,7 +3373,7 @@ export interface paths {
         };
         /**
          * Get a mail message's HTML body, sanitized for a sandboxed frame
-         * @description Returns the message's HTML body as a complete, sanitized document for a sandboxed iframe's srcdoc. Remote images, stylesheets and media are removed and counted in blocked_remote_count; cid: references point at getMailMessageInlineImage. With load_remote=true, or when the sender is on the allowed senders, remote images point at signed getMailRemoteImage URLs instead (or at the sender when the Admin has switched the proxy off). Returns 404 when the message has no HTML part.
+         * @description Returns the message's HTML body as a complete, sanitized document for a sandboxed iframe's srcdoc. Remote images, stylesheets and media are removed and counted in blocked_remote_count; cid: references point at getMailMessageInlineImage, or when inline_cid=true (advertised via mail_html_inline_cid), small raster images (<= 128 KiB each, <= 512 KiB total) are embedded directly as base64 data: URLs while larger images stay on /inline URLs. With load_remote=true, or when the sender is on the allowed senders, remote images point at signed getMailRemoteImage URLs instead (or at the sender when the Admin has switched the proxy off). Returns 404 when the message has no HTML part.
          */
         get: operations["getMailMessageHTML"];
         put?: never;
@@ -10435,7 +10435,7 @@ export interface components {
             to: components["schemas"]["MailAddress"][] | null;
             /** Format: int64 */
             uid: number;
-            /** @description Mail View IDs this message currently belongs to (union across its active copies). */
+            /** @description Mail View IDs this active message currently belongs to. */
             views?: string[] | null;
         };
         MailConversationSummary: {
@@ -10488,6 +10488,8 @@ export interface components {
             subject: string;
             /** Format: int64 */
             unread_count: number;
+            /** @description Mail View IDs this conversation currently belongs to (union across its active messages). */
+            views?: string[] | null;
         };
         MailDraftAttachment: {
             /** @description True when an image attachment is animated (for example an animated GIF or WebP). */
@@ -11002,7 +11004,7 @@ export interface components {
             blocked_remote_count: number;
             /** @description Content-Security-Policy the document enforces. Apply it to the iframe as well. */
             content_security_policy: string;
-            /** @description Sanitized HTML document, for a sandboxed iframe's srcdoc. Scripts, frames, forms, unsafe URLs and unsafe CSS are removed. Inline images point at inline_images URLs. */
+            /** @description Sanitized HTML document, for a sandboxed iframe's srcdoc. Scripts, frames, forms, unsafe URLs and unsafe CSS are removed. Inline images point at inline_images URLs, or are embedded as base64 data: URLs when inline_cid=true and within size caps. */
             html: string;
             /** @description Message ID. */
             id: string;
@@ -11070,6 +11072,8 @@ export interface components {
             to: components["schemas"]["MailAddress"][] | null;
             /** Format: int64 */
             uid: number;
+            /** @description Mail View IDs this active message currently belongs to. */
+            views?: string[] | null;
         };
         MailMessageUnsubscribe: {
             /** @description True when a validated mailto: target exists and SMTP is configured on the account for manual fallback. */
@@ -11476,6 +11480,8 @@ export interface components {
             to: components["schemas"]["MailAddress"][] | null;
             /** Format: int64 */
             uid: number;
+            /** @description Mail View IDs this active message currently belongs to. */
+            views?: string[] | null;
         };
         MailSearchResults: {
             /** @description True when additional items exist beyond this page. */
@@ -36938,6 +36944,8 @@ export interface operations {
             query?: {
                 /** @description Load the message's remote images this time: through the Instance's image proxy, or straight from the sender with no referrer when the Admin has switched the proxy off. Images from an allowed sender load without it. */
                 load_remote?: boolean;
+                /** @description Embed small cid: raster images (<= 128 KiB each, <= 512 KiB total per message, MIME and magic-byte validated) directly as base64 data: URLs in the returned HTML document while leaving larger images on authenticated /inline URLs. */
+                inline_cid?: boolean;
             };
             header?: never;
             path: {
