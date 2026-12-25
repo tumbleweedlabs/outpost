@@ -95,8 +95,16 @@ jest.mock('@/markdown-editor/MarkdownEditorDom', () => {
       setReadOnly: () => undefined,
       setKeyboardInset: () => undefined,
       focusEditor: () => undefined,
-      setPlaceholder: () => undefined,
-      respondHostRequest: () => undefined,
+      blurEditor: () => undefined,
+      requestDiagnostics: () => undefined,
+      simulateComposition: () => undefined,
+      triggerAutocompleteProbe: () => undefined,
+      deliverHostResponse: () => undefined,
+      completeAttachment: () => undefined,
+      beginAttachmentAtCursor: () => undefined,
+      insertItemLink: () => undefined,
+      openItemLinkPicker: () => undefined,
+      revealSourceAt: () => undefined,
     }));
     return ReactMod.createElement(RNView, { testID: 'mock-markdown-dom' });
   });
