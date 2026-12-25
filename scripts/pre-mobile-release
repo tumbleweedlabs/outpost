@@ -1,13 +1,15 @@
 #!/usr/bin/env bash
-# Local pre-tag verification gate for Outpost mobile releases (`mobile-v*`).
+# Local macOS pre-tag verification gate for Outpost mobile releases (`mobile-v*`).
 #
-# Runs the same checks that gate TestFlight / Google Play Internal Testing
-# uploads before pushing a `mobile-v*` tag to GitHub:
-#   1. Mobile JS checks (`make ci-mobile-checks`)
-#   2. All iOS Swift native unit test packages (macOS only)
-#   3. ADR-0037 app-edge Node integration suite against the oldest supported server floor
-#   4. Local iOS Simulator Showcase + ADR-0037 compat-smoke Maestro E2E on one pinned UDID
-#      (macOS only; skip with `--skip-e2e`)
+# Runs the local checks that correspond to the macOS and JS/compat gates in
+# `.github/workflows/mobile-release.yml` before pushing a `mobile-v*` tag:
+#   1. Mobile JS checks (`make ci-mobile-checks`) and vulnerability scan (`make check-vulns`)
+#   2. All macOS-testable iOS Swift native unit test packages + production iOS prebuilt manifest guard (macOS)
+#   3. Live TLS mobile integration suite against the current server + ADR-0037 app-edge Node compat against the oldest supported server floor
+#   4. Local iOS Simulator Showcase + ADR-0037 compat-smoke Maestro E2E on one pinned UDID (macOS; skip with `--skip-e2e`)
+#
+# Android Gradle JVM tests, Android manifest guard, and Android KVM Maestro E2E
+# continue to run in `.github/workflows/mobile-release.yml` on GitHub Actions.
 #
 # Run with `make pre-mobile-release`.
 set -euo pipefail
@@ -17,14 +19,16 @@ usage() {
 Usage: scripts/pre-mobile-release [--skip-e2e] [--device <ios-sim-udid>]
 
 Runs local pre-tag verification for a `mobile-v*` release:
-  1. make ci-mobile-checks
-  2. swift test across every mobile/modules/*/ios/Package.swift (macOS)
-  3. scripts/test-mobile-compat.sh --edge app
+  1. make ci-mobile-checks and make check-vulns
+  2. swift test across macOS-testable mobile/modules/*/ios/Package.swift + iOS production manifest guard (macOS)
+  3. Current-server live TLS mobile integration suite + ADR-0037 server-floor Node compat
   4. iOS Simulator Showcase + compat-smoke Maestro E2E on one pinned simulator (macOS)
+
+Android Gradle/KVM gates are not run by this script; they run in mobile-release.yml.
 
 Options:
   --skip-e2e      Skip building OutpostDev.app and running iOS Simulator Maestro flows.
-  --device <udid> Explicit iOS Simulator UDID to use for Showcase and compat-smoke.
+  --device <udid> Explicit iOS Simulator UDID (must exist; shut down at exit).
   -h, --help      Show this help text and exit.
 EOF
 }
@@ -32,6 +36,22 @@ EOF
 die() {
     printf 'pre-mobile-release: %s\n' "$*" >&2
     exit 1
+}
+
+require_cmd() {
+    command -v "$1" >/dev/null 2>&1 || die "required command not found: $1"
+}
+
+find_maestro() {
+    if command -v maestro >/dev/null 2>&1; then
+        command -v maestro
+        return 0
+    fi
+    if [[ -x "${HOME:-}/.maestro/bin/maestro" ]]; then
+        printf '%s\n' "${HOME}/.maestro/bin/maestro"
+        return 0
+    fi
+    die "maestro CLI not found in PATH or ~/.maestro/bin/maestro"
 }
 
 skip_e2e=0
@@ -63,80 +83,110 @@ done
 repo_root=$(git rev-parse --show-toplevel) || die "not inside a git repository"
 cd -- "$repo_root"
 
-tmp_dir=""
+# Pre-flight required tools up front so missing prerequisites fail immediately.
+require_cmd go
+require_cmd npm
+require_cmd node
+is_darwin=0
+if [[ $(uname -s) == "Darwin" ]]; then
+    is_darwin=1
+    require_cmd swift
+    if ((!skip_e2e)); then
+        require_cmd xcrun
+        require_cmd xcodebuild
+        require_cmd pod
+        require_cmd java
+        find_maestro >/dev/null
+    fi
+fi
+
+if [[ -n $device_arg ]]; then
+    ((is_darwin && !skip_e2e)) || die "--device is only valid on macOS without --skip-e2e"
+    xcrun simctl list devices | grep -q "$device_arg" || die "requested iOS Simulator UDID not found: $device_arg"
+fi
+
+# Verify an ADR-0037 server floor tag is present locally before burning time on builds.
+floor_tag=$(scripts/test-mobile-compat.sh --edge app --resolve-only)
+[[ -n $floor_tag ]] || die "no local server floor tag resolved by scripts/test-mobile-compat.sh (run 'git fetch --tags')"
+
+tmp_dir=$(mktemp -d "${TMPDIR:-/tmp}/outpost-pre-mobile-release.XXXXXX")
+tmp_dir=$(cd -- "$tmp_dir" && pwd -P)
+artifacts_dir="$repo_root/tmp/pre-mobile-release-$(date +%Y%m%d-%H%M%S)"
 sim_udid=""
+used_sim=0
 
 cleanup() {
-    if [[ -n $sim_udid ]] && command -v xcrun >/dev/null 2>&1; then
+    local exit_code=$?
+    if ((used_sim)) && [[ -n $sim_udid ]] && command -v xcrun >/dev/null 2>&1; then
         xcrun simctl shutdown "$sim_udid" >/dev/null 2>&1 || true
     fi
     if [[ -n $tmp_dir ]]; then
         rm -rf -- "$tmp_dir"
     fi
+    if ((exit_code != 0)) && [[ -d $artifacts_dir ]]; then
+        printf 'pre-mobile-release: failure logs and artifacts kept at %s\n' "$artifacts_dir" >&2
+    fi
 }
 trap cleanup EXIT
 
-printf '\n=== [1/4] make ci-mobile-checks\n'
-if [[ ! -d mobile/node_modules ]]; then
-    npm --prefix mobile ci
-fi
+printf '\n=== [1/4] Mobile JS checks and vulnerability scan\n'
+npm --prefix mobile ci
 make ci-mobile-checks
+make check-vulns
 
-printf '\n=== [2/4] iOS Swift native unit tests\n'
-if [[ $(uname -s) == "Darwin" ]] && command -v swift >/dev/null 2>&1; then
+printf '\n=== [2/4] iOS Swift native unit tests and production manifest guard\n'
+if ((is_darwin)); then
     swift_pkgs=()
+    skipped_swift_pkgs=()
     shopt -s nullglob
     for manifest in mobile/modules/*/ios/Package.swift; do
-        swift_pkgs+=("${manifest%/Package.swift}")
+        pkg_dir="${manifest%/Package.swift}"
+        if grep -q '\.macOS(' "$manifest"; then
+            swift_pkgs+=("$pkg_dir")
+        else
+            skipped_swift_pkgs+=("$pkg_dir")
+        fi
     done
     shopt -u nullglob
-    ((${#swift_pkgs[@]} > 0)) || die "no Swift packages found under mobile/modules/*/ios"
+    ((${#swift_pkgs[@]} > 0)) || die "no macOS-testable Swift packages found under mobile/modules/*/ios"
+    for skipped in "${skipped_swift_pkgs[@]+"${skipped_swift_pkgs[@]}"}"; do
+        printf 'pre-mobile-release: skipping iOS-only Swift package %s (no .macOS platform)\n' "$skipped"
+    done
     for pkg in "${swift_pkgs[@]}"; do
         printf 'pre-mobile-release: swift test --package-path %s\n' "$pkg"
         swift test --package-path "$pkg"
     done
+    printf 'pre-mobile-release: verifying production iOS prebuilt Info.plist and entitlements\n'
+    (cd mobile && APP_VARIANT=production npx expo prebuild --platform ios --clean --no-install)
+    node mobile/scripts/check-prebuilt-manifest.mjs --platform ios --variant production
 else
-    printf 'pre-mobile-release: skipping Swift native tests (requires macOS with swift)\n'
+    printf 'pre-mobile-release: skipping Swift native tests and iOS manifest guard (requires macOS)\n'
 fi
 
-printf '\n=== [3/4] ADR-0037 app-edge compatibility (Node integration)\n'
-scripts/test-mobile-compat.sh --edge app
-
-if ((skip_e2e)); then
-    printf '\n=== [4/4] iOS Simulator Maestro E2E skipped (--skip-e2e)\n'
-    exit 0
-fi
-
-if [[ $(uname -s) != "Darwin" ]]; then
-    printf '\n=== [4/4] iOS Simulator Maestro E2E skipped (requires macOS)\n'
-    exit 0
-fi
-
-printf '\n=== [4/4] Local iOS Simulator Showcase + compat-smoke Maestro E2E\n'
-if [[ -n $device_arg ]]; then
-    sim_udid=$device_arg
-else
-    sim_udid=$(xcrun simctl list devices available | sed -nE 's/.*iPhone (16|17|18)[^()]*\(([0-9A-Fa-f-]{36})\) \(Shutdown\).*/\2/p' | head -n 1 || true)
-    if [[ -z $sim_udid ]]; then
-        sim_udid=$(xcrun simctl list devices available | sed -nE 's/.*iPhone[^()]*\(([0-9A-Fa-f-]{36})\) \(Shutdown\).*/\2/p' | head -n 1 || true)
-    fi
-    [[ -n $sim_udid ]] || die "no available shutdown iPhone Simulator found (pass --device <udid>)"
-fi
-
-tmp_dir=$(mktemp -d "${TMPDIR:-/tmp}/outpost-pre-mobile-release.XXXXXX")
-tmp_dir=$(cd -- "$tmp_dir" && pwd -P)
-
-if [[ ! -d web/build ]]; then
-    if [[ ! -d web/node_modules ]]; then
-        npm --prefix web ci
-    fi
-    npm --prefix web run build
-fi
-
+printf '\n=== [3/4] Live TLS mobile integration (current server + ADR-0037 floor %s)\n' "$floor_tag"
+npm --prefix web ci
+npm --prefix web run build
 outpost_bin="$tmp_dir/outpost"
 seed_bin="$tmp_dir/outpost-seed"
 CGO_ENABLED=0 go build -tags webui -o "$outpost_bin" ./cmd/outpost
 go build -o "$seed_bin" ./cmd/outpost-seed
+OUTPOST_BIN="$outpost_bin" npm --prefix mobile run test:integration
+scripts/test-mobile-compat.sh --edge app
+
+if ((skip_e2e)); then
+    printf '\n=== [4/4] iOS Simulator Maestro E2E skipped (--skip-e2e)\n'
+    printf '\npre-mobile-release: PARTIAL PASS (iOS Simulator Maestro E2E skipped; Android gates run in CI)\n'
+    exit 0
+fi
+
+if ((!is_darwin)); then
+    printf '\n=== [4/4] iOS Simulator Maestro E2E skipped (requires macOS)\n'
+    printf '\npre-mobile-release: PARTIAL PASS (iOS Swift/manifest/Maestro skipped on non-macOS; Android gates run in CI)\n'
+    exit 0
+fi
+
+printf '\n=== [4/4] Local iOS Simulator Showcase + compat-smoke Maestro E2E\n'
+mkdir -p "$artifacts_dir"
 
 derived_data="$tmp_dir/ios-derived-data"
 (cd mobile && APP_VARIANT=development npx expo prebuild --platform ios --clean --no-install)
@@ -146,22 +196,34 @@ xcodebuild \
     -scheme OutpostDev \
     -configuration Release \
     -sdk iphonesimulator \
-    -destination "id=${sim_udid}" \
+    -destination "generic/platform=iOS Simulator" \
     -derivedDataPath "$derived_data" \
     ONLY_ACTIVE_ARCH=YES \
     CODE_SIGN_IDENTITY="-" \
     CODE_SIGNING_REQUIRED=NO \
     DEVELOPMENT_TEAM="" \
-    build >"$tmp_dir/ios-xcodebuild.log" 2>&1 || {
-        tail -n 60 "$tmp_dir/ios-xcodebuild.log" >&2 || true
-        die "xcodebuild failed (full log: $tmp_dir/ios-xcodebuild.log)"
+    build >"$artifacts_dir/ios-xcodebuild.log" 2>&1 || {
+        tail -n 60 "$artifacts_dir/ios-xcodebuild.log" >&2 || true
+        die "xcodebuild failed (full log: $artifacts_dir/ios-xcodebuild.log)"
     }
 
 app_bundle="$derived_data/Build/Products/Release-iphonesimulator/OutpostDev.app"
 [[ -d $app_bundle ]] || die "expected simulator app bundle not found at $app_bundle"
 
-artifacts_dir="$tmp_dir/artifacts"
-mkdir -p "$artifacts_dir"
+# Select a shutdown iPhone Simulator right before Maestro runs so no other
+# session's booted simulator is disturbed during the build phase.
+if [[ -n $device_arg ]]; then
+    sim_udid=$device_arg
+else
+    sim_udid=$(xcrun simctl list devices available | sed -nE 's/.*iPhone (16|17|18)[^()]*\(([0-9A-Fa-f-]{36})\) \(Shutdown\).*/\2/p' | head -n 1 || true)
+    if [[ -z $sim_udid ]]; then
+        sim_udid=$(xcrun simctl list devices available | sed -nE 's/.*iPhone[^()]*\(([0-9A-Fa-f-]{36})\) \(Shutdown\).*/\2/p' | head -n 1 || true)
+    fi
+    [[ -n $sim_udid ]] || die "no available shutdown iPhone Simulator found (pass --device <udid>)"
+fi
+used_sim=1
+
+export MAESTRO_DRIVER_STARTUP_TIMEOUT=300000
 
 scripts/run-mobile-e2e.sh \
     --platform ios \
@@ -182,4 +244,5 @@ scripts/test-mobile-compat.sh \
     --maestro-artifacts-dir "$artifacts_dir/compat-smoke" \
     --maestro-junit-out "$artifacts_dir/compat-smoke-junit.xml"
 
-printf '\npre-mobile-release: PASS\n'
+rm -rf -- "$artifacts_dir"
+printf '\npre-mobile-release: PASS (macOS/iOS + JS + ADR-0037 gates passed; Android gates run in CI)\n'

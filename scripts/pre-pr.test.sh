@@ -1157,10 +1157,12 @@ test_mobile_swift_selection_and_execution() {
     mkdir -p \
         mobile/modules/outpost-auth-store/ios/Core \
         mobile/modules/outpost-file-provider/ios/Core \
-        mobile/modules/outpost-push/ios/Core
-    printf '// swift-tools-version: 5.9\n' >mobile/modules/outpost-auth-store/ios/Package.swift
-    printf '// swift-tools-version: 5.9\n' >mobile/modules/outpost-file-provider/ios/Package.swift
-    printf '// swift-tools-version: 5.9\n' >mobile/modules/outpost-push/ios/Package.swift
+        mobile/modules/outpost-push/ios/Core \
+        mobile/modules/mail-html-webview/ios/Core
+    printf '// swift-tools-version: 5.9\nplatforms: [.macOS(.v13), .iOS(.v16)]\n' >mobile/modules/outpost-auth-store/ios/Package.swift
+    printf '// swift-tools-version: 5.9\nplatforms: [.macOS(.v13), .iOS(.v16)]\n' >mobile/modules/outpost-file-provider/ios/Package.swift
+    printf '// swift-tools-version: 5.9\nplatforms: [.macOS(.v13), .iOS(.v16)]\n' >mobile/modules/outpost-push/ios/Package.swift
+    printf '// swift-tools-version: 5.9\nplatforms: [.iOS(.v16)]\n' >mobile/modules/mail-html-webview/ios/Package.swift
     printf '{"name":"mobile"}\n' >mobile/package.json
     commit "add mobile swift packages"
     git checkout -q -B branch main
@@ -1176,6 +1178,13 @@ test_mobile_swift_selection_and_execution() {
 
     stub_tools
 
+    # iOS-only Swift package (no .macOS platform) is skipped cleanly.
+    printf 'import UIKit\n' >mobile/modules/mail-html-webview/ios/Core/Web.swift
+    out=$(STUB_UNAME_S=Darwin PATH="$t/bin:$PATH" "$script" --list main 2>&1)
+    swift_line=$(plan_line "$out" "mob-swift")
+    assert_contains "$swift_line" "(skip: no affected iOS Swift packages)"
+    rm -f mobile/modules/mail-html-webview/ios/Core/Web.swift
+
     # Leaf module edit selects only that Swift package on Darwin.
     printf 'let x = 1\n' >mobile/modules/outpost-file-provider/ios/Core/Foo.swift
     out=$(STUB_UNAME_S=Darwin PATH="$t/bin:$PATH" "$script" --list main 2>&1)
@@ -1188,13 +1197,14 @@ test_mobile_swift_selection_and_execution() {
     swift_line=$(plan_line "$out" "mob-swift")
     assert_contains "$swift_line" "(skip: Swift native tests require macOS with swift)"
 
-    # Shared Swift core change fans out to all mobile/modules/*/ios packages.
+    # Shared Swift core change fans out to all macOS-testable packages (excluding iOS-only).
     printf 'let y = 2\n' >mobile/modules/outpost-auth-store/ios/Core/Bar.swift
     out=$(STUB_UNAME_S=Darwin PATH="$t/bin:$PATH" "$script" --list main 2>&1)
     swift_line=$(plan_line "$out" "mob-swift")
     assert_contains "$swift_line" "mobile/modules/outpost-auth-store/ios"
     assert_contains "$swift_line" "mobile/modules/outpost-file-provider/ios"
     assert_contains "$swift_line" "mobile/modules/outpost-push/ios"
+    assert_not_contains "$swift_line" "mobile/modules/mail-html-webview/ios"
 
     # Execution runs swift test for every selected package and records PASS.
     mkdir -p mobile/node_modules

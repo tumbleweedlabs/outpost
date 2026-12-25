@@ -343,7 +343,8 @@ while IFS= read -r file; do
                 mobile/modules/*/ios/*)
                     mod_rest=${file#mobile/modules/}
                     mod_name=${mod_rest%%/*}
-                    if [[ -f "mobile/modules/${mod_name}/ios/Package.swift" ]]; then
+                    swift_manifest="mobile/modules/${mod_name}/ios/Package.swift"
+                    if [[ -f $swift_manifest ]] && grep -q '\.macOS(' "$swift_manifest"; then
                         raw_mobile_swift_pkgs+=("mobile/modules/${mod_name}/ios")
                     fi
                     ;;
@@ -534,7 +535,9 @@ if ((mobile_swift_all)); then
     shopt -q nullglob && had_swift_nullglob=1
     shopt -s nullglob
     for swift_manifest in mobile/modules/*/ios/Package.swift; do
-        raw_mobile_swift_pkgs+=("${swift_manifest%/Package.swift}")
+        if grep -q '\.macOS(' "$swift_manifest"; then
+            raw_mobile_swift_pkgs+=("${swift_manifest%/Package.swift}")
+        fi
     done
     ((had_swift_nullglob)) || shopt -u nullglob
 fi
