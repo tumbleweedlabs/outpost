@@ -19,10 +19,13 @@ tags:
           text: "Open"
           optional: true
 
+# Wait generously on the first custom-scheme open: on freshly booted iOS 26+ CI
+# simulators, LaunchServices (`lsd`) can pause ~20-25s indexing `mapdb` after
+# "Open" is tapped before dispatching `UIOpenURLAction` to the app.
 - extendedWaitUntil:
     visible:
       id: "tasks-screen"
-    timeout: 20000
+    timeout: 45000
 - extendedWaitUntil:
     visible: ".*Order pocket Wi-Fi for Terminal 1 pickup.*"
     timeout: 20000
@@ -43,6 +46,6 @@ tags:
 - openLink: "${OUTPOST_DEEP_LINK_MISMATCH_URL}"
 - extendedWaitUntil:
     visible: ".*different Outpost Instance.*"
-    timeout: 10000
+    timeout: 20000
 - assertVisible:
     id: "email-screen"
