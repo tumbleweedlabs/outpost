@@ -17,7 +17,7 @@ lint() {
         echo "shellcheck not found; skipping lint (CI runs it)" >&2
         return
     fi
-    shellcheck "$script" "${BASH_SOURCE[0]}"
+    shellcheck "$script" "$root/scripts/pre-mobile-release" "${BASH_SOURCE[0]}"
 }
 
 scratch=$(mktemp -d "${TMPDIR:-/tmp}/pre-pr-test.XXXXXX")
@@ -262,6 +262,24 @@ fi
 exit 0
 EOF
 
+    cat >"$t/bin/swift" <<EOF
+#!/usr/bin/env bash
+echo "swift \$*" >>"$t/calls.log"
+if [[ -n \${FAIL_SWIFT_PKG:-} && "\$*" == *"\${FAIL_SWIFT_PKG}"* ]]; then
+    exit 1
+fi
+exit 0
+EOF
+
+    cat >"$t/bin/uname" <<EOF
+#!/usr/bin/env bash
+if [[ -n \${STUB_UNAME_S:-} ]]; then
+    printf '%s\n' "\$STUB_UNAME_S"
+    exit 0
+fi
+exec /usr/bin/uname "\$@"
+EOF
+
     cat >"$t/bin/npm" <<EOF
 #!/usr/bin/env bash
 if [[ -n \${OUTPOST_BIN:-} ]]; then
@@ -287,7 +305,7 @@ fi
 exit 0
 EOF
 
-    chmod +x "$t/bin/make" "$t/bin/go" "$t/bin/npm" "$t/scripts/check-new-tests"
+    chmod +x "$t/bin/make" "$t/bin/go" "$t/bin/npm" "$t/bin/swift" "$t/bin/uname" "$t/scripts/check-new-tests"
 }
 
 # Extracts the single plan line for a bracketed step tag like [go-test].
@@ -1133,6 +1151,79 @@ test_drive_selection_and_execution() {
     assert_contains "$(cat "$t/calls.log")" "check-new-tests --fast --no-build main"
 }
 
+test_mobile_swift_selection_and_execution() {
+    new_repo
+    git checkout -q main
+    mkdir -p \
+        mobile/modules/outpost-auth-store/ios/Core \
+        mobile/modules/outpost-file-provider/ios/Core \
+        mobile/modules/outpost-push/ios/Core \
+        mobile/modules/mail-html-webview/ios/Core
+    printf '// swift-tools-version: 5.9\nplatforms: [.macOS(.v13), .iOS(.v16)]\n' >mobile/modules/outpost-auth-store/ios/Package.swift
+    printf '// swift-tools-version: 5.9\nplatforms: [.macOS(.v13), .iOS(.v16)]\n' >mobile/modules/outpost-file-provider/ios/Package.swift
+    printf '// swift-tools-version: 5.9\nplatforms: [.macOS(.v13), .iOS(.v16)]\n' >mobile/modules/outpost-push/ios/Package.swift
+    printf '// swift-tools-version: 5.9\nplatforms: [.iOS(.v16)]\n' >mobile/modules/mail-html-webview/ios/Package.swift
+    printf '{"name":"mobile"}\n' >mobile/package.json
+    commit "add mobile swift packages"
+    git checkout -q -B branch main
+
+    local out swift_line calls status
+
+    # Unrelated change skips [mob-swift].
+    printf 'docs tweak\n' >>README.md
+    out=$("$script" --list main 2>&1)
+    swift_line=$(plan_line "$out" "mob-swift")
+    assert_contains "$swift_line" "(skip: no affected iOS Swift packages)"
+    git checkout -q -- README.md
+
+    stub_tools
+
+    # iOS-only Swift package (no .macOS platform) is skipped cleanly.
+    printf 'import UIKit\n' >mobile/modules/mail-html-webview/ios/Core/Web.swift
+    out=$(STUB_UNAME_S=Darwin PATH="$t/bin:$PATH" "$script" --list main 2>&1)
+    swift_line=$(plan_line "$out" "mob-swift")
+    assert_contains "$swift_line" "(skip: no affected iOS Swift packages)"
+    rm -f mobile/modules/mail-html-webview/ios/Core/Web.swift
+
+    # Leaf module edit selects only that Swift package on Darwin.
+    printf 'let x = 1\n' >mobile/modules/outpost-file-provider/ios/Core/Foo.swift
+    out=$(STUB_UNAME_S=Darwin PATH="$t/bin:$PATH" "$script" --list main 2>&1)
+    swift_line=$(plan_line "$out" "mob-swift")
+    assert_contains "$swift_line" "mobile/modules/outpost-file-provider/ios"
+    assert_not_contains "$swift_line" "mobile/modules/outpost-push/ios"
+
+    # Non-Darwin skips cleanly in plan.
+    out=$(STUB_UNAME_S=Linux PATH="$t/bin:$PATH" "$script" --list main 2>&1)
+    swift_line=$(plan_line "$out" "mob-swift")
+    assert_contains "$swift_line" "(skip: Swift native tests require macOS with swift)"
+
+    # Shared Swift core change fans out to all macOS-testable packages (excluding iOS-only).
+    printf 'let y = 2\n' >mobile/modules/outpost-auth-store/ios/Core/Bar.swift
+    out=$(STUB_UNAME_S=Darwin PATH="$t/bin:$PATH" "$script" --list main 2>&1)
+    swift_line=$(plan_line "$out" "mob-swift")
+    assert_contains "$swift_line" "mobile/modules/outpost-auth-store/ios"
+    assert_contains "$swift_line" "mobile/modules/outpost-file-provider/ios"
+    assert_contains "$swift_line" "mobile/modules/outpost-push/ios"
+    assert_not_contains "$swift_line" "mobile/modules/mail-html-webview/ios"
+
+    # Execution runs swift test for every selected package and records PASS.
+    mkdir -p mobile/node_modules
+    out=$(STUB_UNAME_S=Darwin PATH="$t/bin:$PATH" "$script" main 2>&1)
+    calls=$(cat "$t/calls.log")
+    assert_contains "$calls" "swift test --package-path mobile/modules/outpost-auth-store/ios"
+    assert_contains "$calls" "swift test --package-path mobile/modules/outpost-file-provider/ios"
+    assert_contains "$calls" "swift test --package-path mobile/modules/outpost-push/ios"
+    assert_contains "$out" "PASS  mobile-swift  (3 package(s))"
+
+    # Failure in one Swift package fails mobile-swift without skipping remaining packages.
+    : >"$t/calls.log"
+    status=0
+    out=$(STUB_UNAME_S=Darwin FAIL_SWIFT_PKG=outpost-file-provider PATH="$t/bin:$PATH" "$script" main 2>&1) || status=$?
+    ((status != 0)) || fail "expected non-zero exit when swift test fails; got: $out"
+    assert_contains "$out" "FAIL  mobile-swift  (1 of 3 package(s) failed)"
+    assert_contains "$(cat "$t/calls.log")" "swift test --package-path mobile/modules/outpost-push/ios"
+}
+
 lint
 run test_go_changes_and_direct_reverse_deps
 run test_test_only_reverse_deps
@@ -1148,6 +1239,7 @@ run test_usage_unknown_ref_and_subdirectory
 run test_packages_and_mobile_mappings
 run test_mobile_integration_selection_and_binary_reuse
 run test_drive_selection_and_execution
+run test_mobile_swift_selection_and_execution
 wait_all
 
 if ((failures > 0)); then

@@ -127,6 +127,36 @@ against the baseline for `local-<os>-<arch>`, and
 `baseline.json`. Record a new baseline only for a change that is meant to
 make Outpost slower, and say why in the commit.
 
+## Cut a mobile release (`mobile-v*`)
+
+The **Mobile Release** workflow (`.github/workflows/mobile-release.yml`) builds,
+verifies, signs, and uploads Outpost mobile internal betas to **TestFlight
+Internal** (iOS / iPadOS) and **Google Play Internal Testing** (Android) from a
+`mobile-v*` tag.
+
+Before pushing a `mobile-v*` tag from `main`, run the local pre-tag gate on
+macOS so mobile JS checks, vulnerability scans, all macOS-testable iOS Swift
+native test packages, the iOS production prebuilt manifest guard, live TLS
+integration against both the current server and the oldest supported ADR-0037
+server floor, and both iOS Simulator Maestro passes (Showcase + `compat-smoke`)
+fail fast locally instead of burning an hour on GitHub's macOS runner:
+
+```sh
+make pre-mobile-release
+```
+
+Android Gradle JVM tests, Android manifest guard, and Android KVM Maestro E2E
+continue to run in `.github/workflows/mobile-release.yml` on GitHub Actions.
+Pass `PRE_MOBILE_RELEASE_ARGS="--skip-e2e"` when iterating on JS, Swift, or
+Node compatibility before running the full iOS Simulator pass (prints
+`PARTIAL PASS`). Once the full `make pre-mobile-release` run passes, tag and
+push from `main`:
+
+```sh
+git tag -a mobile-vX.Y.Z-beta.N -m "Outpost Mobile vX.Y.Z-beta.N"
+git push origin mobile-vX.Y.Z-beta.N
+```
+
 ## Restore from an Outpost backup
 
 The release workflow's drill restores archives on a throwaway machine. This
