@@ -1000,7 +1000,11 @@ func formatItemChanged(ch wsync.Change) []byte {
 		ETag:         ch.ETag,
 		Op:           string(ch.Op),
 	}
-	return formatEvent(strconv.FormatInt(ch.Seq, 10), EventItemChanged, payload)
+	eventID := ""
+	if ch.Seq > 0 {
+		eventID = strconv.FormatInt(ch.Seq, 10)
+	}
+	return formatEvent(eventID, EventItemChanged, payload)
 }
 
 func formatEvent(eventID, eventName string, payload any) []byte {

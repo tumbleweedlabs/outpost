@@ -132,7 +132,11 @@ export function MobilePushSection({
   const queryClient = useQueryClient();
   const stepUp = useStepUp();
   const { data: profile } = useQuery(profileQuery);
-  const liveQuery = useAdminMobilePush(userID ?? '', controlledState === undefined && Boolean(userID));
+  const liveQuery = useAdminMobilePush(
+    userID ?? '',
+    controlledState === undefined && Boolean(userID),
+    { refetchOnMount: 'always' },
+  );
   const prefilledEmail = defaultContactEmail ?? profile?.email ?? '';
 
   const [emailInput, setEmailInput] = useState<string | null>(null);

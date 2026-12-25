@@ -36449,13 +36449,13 @@
             }
           },
           {
-            "description": "Inclusive end, up to one hour after from.",
+            "description": "Inclusive end, up to 48 hours after from.",
             "explode": false,
             "in": "query",
             "name": "through",
             "required": true,
             "schema": {
-              "description": "Inclusive end, up to one hour after from.",
+              "description": "Inclusive end, up to 48 hours after from.",
               "format": "date-time",
               "type": "string"
             }
@@ -84433,13 +84433,13 @@
             }
           },
           {
-            "description": "Inclusive end, up to one hour after from.",
+            "description": "Inclusive end, up to 48 hours after from.",
             "explode": false,
             "in": "query",
             "name": "through",
             "required": true,
             "schema": {
-              "description": "Inclusive end, up to one hour after from.",
+              "description": "Inclusive end, up to 48 hours after from.",
               "format": "date-time",
               "type": "string"
             }

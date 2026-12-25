@@ -22,6 +22,10 @@ import {
   useRespondOpenNotificationTargets,
   useWebPushState,
 } from '../notifications/web-push';
+import {
+  REMINDER_MAX_CATCH_UP_MS,
+  useScheduledReminders,
+} from '../notifications/reminder-scheduler';
 import './reminder-toasts.css';
 
 type Reminder = components['schemas']['CalendarReminderResource'];
@@ -31,9 +35,7 @@ export interface CalendarReminderEntry {
   due: number;
 }
 type Toast = CalendarReminderEntry;
-const pollInterval = 15_000;
-const overlap = 2 * 60_000;
-const maxCatchUp = 60 * 60_000;
+const maxCatchUp = REMINDER_MAX_CATCH_UP_MS;
 
 const emptyReminders: readonly CalendarReminderEntry[] = [];
 const activeRemindersByUser = new Map<string, readonly CalendarReminderEntry[]>();
@@ -136,7 +138,6 @@ export function CalendarReminderToasts({ userID, timezone, desktop }: {
   const [blockedByModal, setBlockedByModal] = useState(false);
   const tray = useRef<HTMLElement>(null);
   const returnFocus = useRef<HTMLElement | null>(null);
-  const lastCheck = useRef<number | undefined>(undefined);
   const notifications = useRef(new Map<string, Notification>());
 
   const dismissalsQuery = useQuery(notificationDismissalsQuery(userID));
@@ -147,39 +148,6 @@ export function CalendarReminderToasts({ userID, timezone, desktop }: {
   );
   const dismissedMapRef = useRef(dismissedMap);
   dismissedMapRef.current = dismissedMap;
-
-  const { data } = useQuery({
-    queryKey: ['calendar', userID, 'reminders', timezone],
-    refetchInterval: pollInterval,
-    refetchIntervalInBackground: true,
-    refetchOnWindowFocus: 'always',
-    queryFn: async ({ signal }) => {
-      const now = Date.now();
-      // Overlap polls to cover newly written events, catch up after a reload or
-      // suspended tab, and reconcile active reminders if the event is edited/deleted.
-      let from = Math.min(lastCheck.current ?? now, now) - overlap;
-      for (const due of seen.values()) {
-        from = Math.min(from, due - 1);
-      }
-      const since = Math.max(now - maxCatchUp, Math.min(from, now - 1000));
-      const toasts: Toast[] = [];
-      let after: string | undefined;
-      do {
-        const page = requireData(await apiClient.GET('/api/v1/calendar/reminders', {
-          signal, params: { query: { from: new Date(since).toISOString(), through: new Date(now).toISOString(), timezone, after } },
-        }));
-        for (const reminder of page.items ?? []) {
-          for (const at of reminder.due_at ?? []) {
-            const key = JSON.stringify([reminder.event_id, reminder.recurrence_id, at]);
-            toasts.push({ reminder, key, due: Date.parse(at) });
-          }
-        }
-        after = page.next_cursor ?? undefined;
-      } while (after);
-      lastCheck.current = now;
-      return { toasts: toasts.sort((a, b) => a.due - b.due), since, through: now };
-    },
-  });
 
   const clearLocal = useCallback((key: string, restoreFocus = false) => {
     const target = activeRef.current.find((toast) => toast.key === key);
@@ -209,9 +177,42 @@ export function CalendarReminderToasts({ userID, timezone, desktop }: {
     return { target, tag };
   }, [seen, seenStorageKey, userID]);
 
+  const fetchWindow = useCallback(async ({ from, through, signal }: {
+    readonly from: string;
+    readonly through: string;
+    readonly signal?: AbortSignal;
+  }): Promise<Toast[]> => {
+    const toasts: Toast[] = [];
+    let after: string | undefined;
+    do {
+      const page = requireData(await apiClient.GET('/api/v1/calendar/reminders', {
+        signal, params: { query: { from, through, timezone, after } },
+      }));
+      for (const reminder of page.items ?? []) {
+        for (const at of reminder.due_at ?? []) {
+          const key = JSON.stringify([reminder.event_id, reminder.recurrence_id, at]);
+          toasts.push({ reminder, key, due: Date.parse(at) });
+        }
+      }
+      after = page.next_cursor ?? undefined;
+    } while (after);
+    return toasts;
+  }, [timezone]);
+
+  const { snapshot: data, broadcastDismissed } = useScheduledReminders<Toast>({
+    userID,
+    kind: 'calendar',
+    timezone,
+    queryKey: ['calendar', userID, 'reminders', timezone],
+    seen,
+    fetchWindow,
+    onRemoteDismiss: clearLocal,
+  });
+
   const dismiss = useCallback((key: string, restoreFocus = false) => {
     const due = activeRef.current.find((toast) => toast.key === key)?.due ?? seen.get(key);
     const { tag } = clearLocal(key, restoreFocus);
+    broadcastDismissed(key);
     if (due !== undefined) {
       void upsertNotificationDismissals(queryClient, userID, [{
         item_id: calendarReminderDismissalID(key),
@@ -219,7 +220,7 @@ export function CalendarReminderToasts({ userID, timezone, desktop }: {
         ...(tag ? { notification_tag: tag } : {}),
       }]);
     }
-  }, [clearLocal, queryClient, seen, userID]);
+  }, [broadcastDismissed, clearLocal, queryClient, seen, userID]);
 
   useEffect(() => {
     clearLocalHandlersByUser.set(userID, (key) => { clearLocal(key); });
@@ -278,7 +279,7 @@ export function CalendarReminderToasts({ userID, timezone, desktop }: {
 
   useEffect(() => {
     if (!data || !dismissalsReady) return;
-    const { toasts, since, through } = data;
+    const { toasts, since, through, deliverDesktop } = data;
     const cutoff = Date.now() - maxCatchUp;
     const fresh: Toast[] = [];
     const desktopAlerts: Toast[] = [];
@@ -299,7 +300,7 @@ export function CalendarReminderToasts({ userID, timezone, desktop }: {
       if (due < cutoff || isDismissed || presented.current.has(key)) continue;
       if (!seen.has(key)) {
         seen.set(key, due);
-        desktopAlerts.push(toast);
+        if (deliverDesktop) desktopAlerts.push(toast);
         seenChanged = true;
       }
       fresh.push(toast);

@@ -13,6 +13,7 @@ import (
 const (
 	reminderSourceFetchBatch  = 256
 	maxReminderSourcesPerPage = 2048
+	maxReminderWindowLength   = 48 * time.Hour
 )
 
 // ReminderItem pairs a due Reminder with its owning event ID.
@@ -28,8 +29,8 @@ func (s *Service) ListReminders(ctx context.Context, workspaceID string, from, t
 	if zoneErr != nil || timezone == "Local" {
 		return pagination.Page[ReminderItem]{}, httpx.NewProblem(422, "invalid_calendar_range", "Supply an IANA Calendar time zone.")
 	}
-	if !from.Before(through) || through.Sub(from) > time.Hour || from.Year() < 2 || through.Year() > 9998 {
-		return pagination.Page[ReminderItem]{}, httpx.NewProblem(422, "invalid_calendar_range", "Supply a nonempty reminder window of at most one hour.")
+	if !from.Before(through) || through.Sub(from) > maxReminderWindowLength || from.Year() < 2 || through.Year() > 9998 {
+		return pagination.Page[ReminderItem]{}, httpx.NewProblem(422, "invalid_calendar_range", "Supply a nonempty reminder window of at most 48 hours.")
 	}
 	cursor, err := ReadCursor(after, id.PrefixEvent)
 	if err != nil {

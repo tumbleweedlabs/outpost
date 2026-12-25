@@ -1,7 +1,7 @@
 import { mkdir, readFile, readdir, rename, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { Locator, Page } from '@playwright/test';
-import { admin, driveMenuItem, expect, openUserMenu, post, previewPDF, searchableMultiPagePDF, searchIn, test, trackCSPViolations } from './instance';
+import { admin, driveMenuItem, expect, openUserMenu, post, previewPDF, searchableMultiPagePDF, searchIn, setPreferences, test, trackCSPViolations } from './instance';
 import type { components } from '../src/api/schema';
 
 test.describe('Drive downloads', () => {
@@ -2710,17 +2710,15 @@ test.describe('Drive', () => {
     const table = page.getByRole('table', { name: 'SseGate list' });
 
     // 1. Quiet initial load: when nothing changed before SSE opens, Drive must not refetch.
-    // Hold /api/v1/events until both the initial listing and the first /api/v1/me/storage/usage
-    // response have completed, then release SSE and wait for storage-usage's 200ms queueIfStarted
-    // refetch (strictly past Drive's 120ms coalesced refresh delay).
+    // Hold /api/v1/events until the initial listing completes, release SSE, wait for
+    // SSE to open, and then trigger an unrelated preferences SSE event (whose 120ms
+    // coalesced refresh matches Drive's delay) as a deterministic barrier proving no
+    // Drive refetch was queued on initial SSE open.
     let quietListRequests = 0;
     let quietListSeq: string | null = null;
     let quietSSESeq: string | null = null;
-    let storageUsageResponses = 0;
-    let markFirstStorageDone!: () => void;
-    const firstStorageDone = new Promise<void>((resolve) => { markFirstStorageDone = resolve; });
-    let resolveStorageBarrier!: () => void;
-    const storageBarrier = new Promise<void>((resolve) => { resolveStorageBarrier = resolve; });
+    let markQuietSSEOpened!: () => void;
+    const quietSSEOpened = new Promise<void>((resolve) => { markQuietSSEOpened = resolve; });
     let releaseQuietSSE!: () => void;
     const quietSSEGate = new Promise<void>((resolve) => { releaseQuietSSE = resolve; });
 
@@ -2733,10 +2731,7 @@ test.describe('Drive', () => {
         quietListSeq = res.headers()['x-outpost-latest-seq'] ?? null;
       } else if (url.pathname === '/api/v1/events') {
         quietSSESeq = res.headers()['x-outpost-latest-seq'] ?? null;
-      } else if (url.pathname === '/api/v1/me/storage/usage') {
-        storageUsageResponses += 1;
-        if (storageUsageResponses >= 1) markFirstStorageDone();
-        if (storageUsageResponses >= 2) resolveStorageBarrier();
+        markQuietSSEOpened();
       }
     };
     page.on('request', onQuietRequest);
@@ -2749,9 +2744,13 @@ test.describe('Drive', () => {
     try {
       await page.goto('/drive?folder=' + encodeURIComponent(folderID));
       await expect(table.getByRole('link', { name: 'Initial.txt', exact: true })).toBeVisible();
-      await firstStorageDone;
       releaseQuietSSE();
-      await storageBarrier;
+      await quietSSEOpened;
+      const prefRefresh = page.waitForResponse(
+        (res) => new URL(res.url()).pathname === '/api/v1/me/preferences' && res.request().method() === 'GET' && res.ok(),
+      );
+      await setPreferences(context, origin, { calendar_week_start: 'monday' });
+      await prefRefresh;
     } finally {
       releaseQuietSSE();
       page.off('request', onQuietRequest);

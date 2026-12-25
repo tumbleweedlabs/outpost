@@ -29,6 +29,19 @@ interface TreeContext {
   folders: Map<string, Item>;
 }
 
+export function extractRootTreeFolders(
+  pages: ReadonlyArray<{ readonly items?: readonly Item[] | null }> | undefined,
+  hasNextPage: boolean,
+): { readonly folders: Item[]; readonly hasMoreRootFolders: boolean } {
+  const rootItems = pages?.flatMap((page) => page.items ?? []) ?? [];
+  const folders = rootItems.filter((item) => item.kind === 'folder');
+  // Root listings are ordered folders-first; once any non-folder appears, no
+  // subsequent page can contain additional root folders.
+  const hasMoreRootFolders =
+    Boolean(hasNextPage) && rootItems.every((item) => item.kind === 'folder');
+  return { folders, hasMoreRootFolders };
+}
+
 /**
  * Collapsible, lazy-loaded "My files" folder tree for the Drive sidebar.
  * Root folders load when the section is open; subfolders load only when their
@@ -91,14 +104,27 @@ export function DriveFolderTree({
     });
   }, [activeFolderID, ancestorKey, ancestorSet]);
 
+  // Share Drive's canonical root listing (`folders_only: false`, sorted by name
+  // ascending — folders first on the server) so opening Drive root issues a
+  // single `/api/v1/drive/items` request instead of duplicate `false` + `true` fetches.
   const rootQuery = useListing(
     userID,
     undefined,
-    true,
+    false,
     { sort: 'name', order: 'asc', show_hidden: showHidden },
     sectionOpen,
   );
-  const folders = rootQuery.data?.pages.flatMap((page) => page.items ?? []) ?? [];
+  const { folders, hasMoreRootFolders } = extractRootTreeFolders(
+    rootQuery.data?.pages,
+    Boolean(rootQuery.hasNextPage),
+  );
+  const rootTreeList = {
+    hasNextPage: hasMoreRootFolders,
+    isFetching: rootQuery.isFetching,
+    isFetchingNextPage: rootQuery.isFetchingNextPage,
+    isFetchNextPageError: rootQuery.isFetchNextPageError,
+    fetchNextPage: rootQuery.fetchNextPage,
+  };
   const indexing = isIndexing(rootQuery.error);
 
   const ctx: TreeContext = {
@@ -139,7 +165,7 @@ export function DriveFolderTree({
               Reload folders
             </button>
           )}
-          {rootQuery.isSuccess && folders.length === 0 && !rootQuery.hasNextPage && (
+          {rootQuery.isSuccess && folders.length === 0 && !hasMoreRootFolders && (
             <p className="drive-tree-status">No folders yet.</p>
           )}
           {folders.length > 0 && (
@@ -151,7 +177,7 @@ export function DriveFolderTree({
           )}
           {rootQuery.data && (
             <ListEnd
-              list={rootQuery}
+              list={rootTreeList}
               loading="Loading more folders…"
               error="Could not load more folders."
               compact

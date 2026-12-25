@@ -37,7 +37,7 @@ export function DriveTrash({ userID, title, readOnly = false, compact = false }:
     initialPageParam: undefined,
     enabled: !readOnly,
     retry: (failureCount, error) => !isIndexing(error) && failureCount < 1,
-    refetchInterval: (query) => isIndexing(query.state.error) ? 1000 : 60_000,
+    refetchInterval: (query) => isIndexing(query.state.error) ? 1000 : false,
     getNextPageParam: (page) => page.next_cursor ?? undefined,
     queryFn: async ({ client, queryKey, signal, pageParam }) => requireDriveData(
       await apiClient.GET('/api/v1/drive/trash', {
