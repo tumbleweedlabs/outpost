@@ -1,16 +1,22 @@
 import { ListPlus, Mail, Plus } from 'lucide-react';
-import { useEffect, useMemo, type MutableRefObject } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, type MutableRefObject } from 'react';
 import { MenuItem } from '../components/ui/menu';
 import { PillarBar, PillarBarLead } from '../shell/pillar-frame';
 import { AddToTasksMenu, type AddToTasksTarget, type useAddToTasksController } from '../tasks/add-to-tasks';
 import { LinkedTasksList } from '../tasks/linked-tasks';
 import { useAddMailToCalendar } from './add-to-calendar';
 import { useMailConversation } from './api';
-import { MailAttachments } from './attachments';
+const LazyMailAttachments = lazy(() =>
+  import('./attachments').then((mod) => ({ default: mod.MailAttachments })),
+);
 import { MailBackButton } from './back-button';
 import { InlineReply, MessageReplyButtons, ReplyShortcuts, type ReplySource } from './compose/reply';
 import { ConversationReader, ThreadDraftCards } from './conversation-reader';
-import { MailFollowUpControl, type FollowUpControlHandle } from './follow-up-control';
+import type { FollowUpControlHandle } from './follow-up-control';
+
+const LazyMailFollowUpControl = lazy(() =>
+  import('./follow-up-control').then((mod) => ({ default: mod.MailFollowUpControl })),
+);
 import { isSentMessageEligibleForFollowUp } from './follow-ups-api';
 import { senderInitial } from './format';
 import { MailHTMLBody } from './html-body';
@@ -100,6 +106,39 @@ export function MailReadingPane({
         ownAddresses,
       }),
   );
+  // Queue a keyboard Follow-up shortcut fired while the lazy control chunk is still loading.
+  const innerFollowUpRef = useRef<FollowUpControlHandle | null>(null);
+  const pendingFollowUpOpenRef = useRef(false);
+  useEffect(() => {
+    pendingFollowUpOpenRef.current = false;
+  }, [activeMessage?.id]);
+  useEffect(() => {
+    if (!followUpControlRef) return;
+    if (!canFollowUpActiveMessage || readingConversation) {
+      if (!readingConversation) followUpControlRef.current = null;
+      return;
+    }
+    const proxy: FollowUpControlHandle = {
+      open: () => {
+        if (innerFollowUpRef.current) {
+          innerFollowUpRef.current.open();
+        } else {
+          pendingFollowUpOpenRef.current = true;
+        }
+      },
+    };
+    followUpControlRef.current = proxy;
+    return () => {
+      if (followUpControlRef.current === proxy) followUpControlRef.current = null;
+    };
+  }, [followUpControlRef, canFollowUpActiveMessage, readingConversation]);
+  const attachInnerFollowUpRef = useCallback((handle: FollowUpControlHandle | null) => {
+    innerFollowUpRef.current = handle;
+    if (handle && pendingFollowUpOpenRef.current) {
+      pendingFollowUpOpenRef.current = false;
+      handle.open();
+    }
+  }, []);
   const flatDraftThreadID =
     !readingConversation &&
     activeMessage &&
@@ -432,14 +471,16 @@ export function MailReadingPane({
                   </div>
                   <div className="mail-message-head-actions">
                     {canFollowUpActiveMessage && (
-                      <MailFollowUpControl
-                        ref={followUpControlRef}
-                        userID={userID}
-                        messageID={activeMessage.id}
-                        followUp={activeMessage.follow_up ?? null}
-                        zone={view.zone}
-                        shortcut={shortcutBindings['mail.followUp']}
-                      />
+                      <Suspense fallback={null}>
+                        <LazyMailFollowUpControl
+                          ref={attachInnerFollowUpRef}
+                          userID={userID}
+                          messageID={activeMessage.id}
+                          followUp={activeMessage.follow_up ?? null}
+                          zone={view.zone}
+                          shortcut={shortcutBindings['mail.followUp']}
+                        />
+                      </Suspense>
                     )}
                     <MessageReplyButtons userID={userID} threadID={selectedSummary.id} message={activeMessage} />
                   </div>
@@ -473,7 +514,11 @@ export function MailReadingPane({
                   (Empty message body)
                 </div>
               )}
-              <MailAttachments userID={userID} messageID={activeMessage.id} attachments={activeMessage.attachments} />
+              {activeMessage.attachments && activeMessage.attachments.length > 0 && (
+                <Suspense fallback={null}>
+                  <LazyMailAttachments userID={userID} messageID={activeMessage.id} attachments={activeMessage.attachments} />
+                </Suspense>
+              )}
             </div>
           )}
         </article>

@@ -45,6 +45,11 @@ import { NotesFolderPane } from './folder-pane';
 import { RecentlyDeletedList } from './recently-deleted';
 import { moveFolderWithUndo, moveNotesWithUndo, NoteMoveDialog, type MovableFolder, type MovableNote } from './move-dialog';
 import { NoteRows, type FolderNavigation, type NotesView } from './navigation';
+import {
+  resolveNeighborNoteID,
+  resolveNextNoteID,
+  type NoteListHandle,
+} from './notes-virtual-items';
 import { NoteEditorPane, type NoteEditorHandle } from './note-editor-pane';
 import { NotesViewMenu, useNotesPreferences } from './preferences';
 import { discardIfBlank, noteToResume, readLastNote, rememberLastNote, validateWarmNote } from './resume';
@@ -297,6 +302,7 @@ export function NotesPage({
   // The list stays mounted under the results, and Escape brings back the same
   // scroll position it had when the search began.
   const listNav = useRef<HTMLElement>(null);
+  const noteListHandleRef = useRef<NoteListHandle | null>(null);
   const listScroll = useRef(0);
   useLayoutEffect(() => {
     if (!searching && listNav.current) listNav.current.scrollTop = listScroll.current;
@@ -540,12 +546,10 @@ export function NotesPage({
     if (!container) return false;
 
     const openerRow = opener?.closest<HTMLElement>('[data-note-id]') ?? null;
-    const openerRowInList = openerRow && container.contains(openerRow) ? openerRow : null;
+    const openerID = openerRow && container.contains(openerRow) ? openerRow.dataset.noteId : undefined;
     const singleSelectedID = selection.count === 1 ? selection.selectedItems[0]?.id : undefined;
-    const activeRow = openerRowInList
-      ?? (singleSelectedID ? container.querySelector<HTMLElement>(`[data-note-id="${CSS.escape(singleSelectedID)}"]`) : null)
-      ?? (noteID ? container.querySelector<HTMLElement>(`[data-note-id="${CSS.escape(noteID)}"]`) : null);
-    const activeID = activeRow?.dataset.noteId;
+    const listedNoteID = noteID && orderedNotes.some((item) => item.id === noteID) ? noteID : undefined;
+    const activeID = openerID ?? singleSelectedID ?? listedNoteID;
 
     if (event.key.toLowerCase() === 'a' && (event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey) {
       if (orderedNotes.length === 0) return false;
@@ -556,18 +560,10 @@ export function NotesPage({
 
     const step = { ArrowDown: 1, ArrowUp: -1, Home: -Infinity, End: Infinity }[event.key];
     if (step !== undefined && !event.altKey && !event.ctrlKey && !event.metaKey) {
-      const links = [...container.querySelectorAll<HTMLElement>('.notes-list-link')];
-      if (links.length === 0) return false;
-      const currentLink = activeRow?.querySelector<HTMLElement>('.notes-list-link') ?? null;
-      const index = currentLink ? links.indexOf(currentLink) : -1;
-      const next = index >= 0
-        ? links[Math.max(0, Math.min(links.length - 1, Number.isFinite(step) ? index + step : step < 0 ? 0 : links.length - 1))]
-        : step < 0 ? links[0] : links[0];
-      const nextID = next?.closest<HTMLElement>('[data-note-id]')?.dataset.noteId;
-      if (!next || !nextID) return false;
+      const nextID = resolveNextNoteID(orderedNotes, activeID, step);
+      if (!nextID) return false;
       event.preventDefault();
-      next.focus();
-      next.scrollIntoView({ block: 'nearest' });
+      noteListHandleRef.current?.scrollToNote(nextID, { focus: true, focusTarget: 'link', align: 'auto' });
       if (event.shiftKey) {
         if (!selection.anchor && activeID) selection.setSingle(activeID);
         selection.select(nextID, 'range');
@@ -597,14 +593,7 @@ export function NotesPage({
 
   function nextPinnedFocusAfterUnpin(targetIDs: ReadonlySet<string>): string | undefined {
     if (view.kind !== 'pinned' || targetIDs.size === 0) return undefined;
-    const allIDs = [...document.querySelectorAll<HTMLElement>('[data-testid="notes-list"] [data-note-id]')]
-      .map((row) => row.dataset.noteId)
-      .filter((id): id is string => Boolean(id));
-    const lastIdx = allIDs.reduce((last, id, idx) => (targetIDs.has(id) ? idx : last), -1);
-    const firstIdx = allIDs.findIndex((id) => targetIDs.has(id));
-    if (firstIdx < 0) return undefined;
-    return allIDs.slice(lastIdx + 1).find((id) => !targetIDs.has(id))
-      ?? allIDs.slice(0, firstIdx).reverse().find((id) => !targetIDs.has(id));
+    return resolveNeighborNoteID(orderedNotes, targetIDs);
   }
 
   const pin = useMutation({
@@ -827,10 +816,7 @@ export function NotesPage({
 
   /** The note after this one in the list, or the one before it when it is last. */
   function neighbour(id: string) {
-    const ids = [...document.querySelectorAll<HTMLElement>('[data-testid="notes-list"] [data-note-id]')]
-      .map((row) => row.dataset.noteId);
-    const index = ids.indexOf(id);
-    return index < 0 ? undefined : ids[index + 1] ?? ids[index - 1];
+    return resolveNeighborNoteID(orderedNotes, new Set([id]));
   }
 
   /** The list's copy of a note, which knows whether it is pinned. */
@@ -867,15 +853,7 @@ export function NotesPage({
     try {
       const targetIDs = new Set(pendingNotes.map((note) => note.id));
       const includesOpen = Boolean(noteID && targetIDs.has(noteID));
-      const allIDs = [...document.querySelectorAll<HTMLElement>('[data-testid="notes-list"] [data-note-id]')]
-        .map((row) => row.dataset.noteId)
-        .filter((id): id is string => Boolean(id));
-      const lastSelectedIdx = allIDs.reduce((last, id, idx) => (targetIDs.has(id) ? idx : last), -1);
-      const firstSelectedIdx = allIDs.findIndex((id) => targetIDs.has(id));
-      const next = searching ? undefined : (
-        allIDs.slice(lastSelectedIdx + 1).find((id) => !targetIDs.has(id))
-        ?? allIDs.slice(0, Math.max(0, firstSelectedIdx)).reverse().find((id) => !targetIDs.has(id))
-      );
+      const next = searching ? undefined : resolveNeighborNoteID(orderedNotes, targetIDs);
       fresh.current = fresh.current.filter((made) => !targetIDs.has(made.id));
       if (includesOpen) {
         if (editor.current && !(await editor.current.flush())) {
@@ -1416,6 +1394,11 @@ export function NotesPage({
             selection={selection}
             view={view}
             comfortable={prefs.layout === 'comfortable'}
+            phone={phone}
+            searching={searching}
+            activeNoteID={noteID}
+            scrollContainerRef={listNav}
+            handleRef={noteListHandleRef}
             canDrag={canDelete}
             linkIn={linkIn}
             pin={(note) => pin.mutate({

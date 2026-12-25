@@ -1,3 +1,4 @@
+import { useVirtualizer, useWindowVirtualizer, type Virtualizer } from '@tanstack/react-virtual';
 import { Link } from '@tanstack/react-router';
 import {
   AlertTriangle,
@@ -11,7 +12,19 @@ import {
   RefreshCw,
   Star,
 } from 'lucide-react';
-import { Fragment, useMemo, useRef, type CSSProperties, type ReactNode, type RefObject } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useImperativeHandle,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type CSSProperties,
+  type ReactNode,
+  type Ref,
+  type RefObject,
+} from 'react';
 import type { SelectionController } from '../components/selection';
 import { ContextMenu, ContextMenuActionList } from '../components/ui/context-menu';
 import { IconButton } from '../components/ui/icon-button';
@@ -19,6 +32,18 @@ import { showToast } from '../components/ui/toast';
 import { PillarBar, PillarBarLead } from '../shell/pillar-frame';
 import { hasCanonicalOperator, toggleOperatorToken } from '../shell/search-operators';
 import { useDateTimePreferences } from '../lib/date-time';
+import {
+  buildStickyRangeExtractor,
+  computeStickyPush,
+  DEFAULT_VIRTUAL_INITIAL_RECT,
+  findActiveStickyIndexAtOffset,
+  readStickyTopInset,
+  safeMeasureElement,
+  safeObserveElementRect,
+  useActivityVirtualizerMeasure,
+  useStickyTopInset,
+  useWindowScrollMargin,
+} from '../lib/virtual-list';
 import type { useAddToTasksController } from '../tasks/add-to-tasks';
 import { useAddMailToCalendar } from './add-to-calendar';
 import { openReply } from './compose/reply';
@@ -28,6 +53,13 @@ import { formatShortDate } from './format';
 import { MailListEnd } from './list-end';
 import type { MailListSectionKind } from './mail-list-groups';
 import type { ListRow } from './mail-list-rows';
+import {
+  buildMailVirtualItems,
+  estimateMailItemHeight,
+  type MailListHandle,
+  type MailVirtualItem,
+  type MailVirtualModel,
+} from './mail-virtual-items';
 import { MailDensityMenu, MailLayoutPicker, type useMailDensity, type useMailLayout } from './reading-layout';
 import {
   formatPOP3StorageBytes,
@@ -56,6 +88,7 @@ interface MailListPaneProps {
   userID: string;
   phone: boolean;
   listPaneRef: RefObject<HTMLElement | null>;
+  listHandleRef?: Ref<MailListHandle>;
   readerSolePane: boolean;
   selecting: boolean;
   mailboxesButton: ReactNode;
@@ -82,6 +115,7 @@ export function MailListPane({
   userID,
   phone,
   listPaneRef,
+  listHandleRef,
   readerSolePane,
   selecting,
   mailboxesButton,
@@ -314,6 +348,179 @@ export function MailListPane({
       },
     };
   }
+
+  const virtualModel = useMemo(
+    () =>
+      buildMailVirtualItems({
+        grouped,
+        sections,
+        collapsedSectionKeys,
+        visibleRows,
+      }),
+    [grouped, sections, collapsedSectionKeys, visibleRows],
+  );
+
+  const searchListHandleRef = useRef<MailListHandle | null>(null);
+  const mainListHandleRef = useRef<MailListHandle | null>(null);
+
+  useImperativeHandle(
+    listHandleRef,
+    () => ({
+      scrollToRow: (id, options) => {
+        if (search.active) {
+          searchListHandleRef.current?.scrollToRow(id, options);
+        } else {
+          mainListHandleRef.current?.scrollToRow(id, options);
+        }
+      },
+    }),
+    [search.active],
+  );
+
+  const renderMailRowContent = useCallback(
+    (row: ListRow) => {
+      const isCurrent = reading.selectedSummary?.id === row.id;
+      const msgAccount = accountsByID.get(row.accountID);
+      const senderPhoto =
+        density === 'comfortable'
+          ? resolveSenderPhoto(senderPhotos, row.primarySender?.address, row.messageID)
+          : undefined;
+      const draftTimeMs = row.draftUpdatedAt ? Date.parse(row.draftUpdatedAt) : Number.NaN;
+      const receivedTimeMs = Date.parse(row.receivedAt);
+      const draftIsNewer =
+        row.hasDraft &&
+        Boolean(row.draftUpdatedAt) &&
+        (Number.isFinite(draftTimeMs) && Number.isFinite(receivedTimeMs)
+          ? draftTimeMs > receivedTimeMs
+          : (row.draftUpdatedAt ?? '') > row.receivedAt);
+      const displayTime = draftIsNewer ? row.draftUpdatedAt! : row.receivedAt;
+      const hasDraftSnippet = Boolean(row.hasDraft && row.draftSnippet);
+      const displaySnippet = hasDraftSnippet ? row.draftSnippet : row.snippet;
+      const draftIndicator = row.hasDraft ? (
+        <span className="mail-row-draft-indicator">
+          , {row.draftCount && row.draftCount > 1 ? `Draft (${row.draftCount})` : 'Draft'}
+        </span>
+      ) : null;
+      const rowMeta = (
+        <span className="mail-row-meta">
+          {row.isPinned && <Pin size={13} strokeWidth={1.75} className="mail-pin-icon" aria-label="Pinned" />}
+          {row.isFlagged && <Star size={13} strokeWidth={1.75} className="mail-flag-icon" aria-label="Starred" />}
+          {row.hasAttachments && <Paperclip size={13} strokeWidth={1.75} aria-label="Has attachment" />}
+          {row.snoozedUntil && <SnoozedUntil at={row.snoozedUntil} zone={zone} />}
+          <time dateTime={displayTime}>{formatShortDate(displayTime, dateTimePrefs)}</time>
+        </span>
+      );
+      const rowCount = row.count > 1 && (
+        <span className="mail-row-count" title={`${row.count} messages`}>
+          {row.count}
+        </span>
+      );
+      const rowIsVIP =
+        triage.actionScopeRole !== 'drafts' &&
+        triage.actionScopeRole !== 'sent' &&
+        isRowVIPSender(row, vipEmailSet);
+      const vipIndicator = rowIsVIP ? (
+        <Crown
+          size={12}
+          strokeWidth={1.75}
+          className="mail-vip-indicator"
+          data-testid="mail-vip-indicator"
+          aria-label="VIP sender"
+        />
+      ) : null;
+
+      return (
+        <button
+          type="button"
+          className="mail-message-row"
+          data-selection-row=""
+          data-message-id={row.messageID}
+          data-conversation-id={grouping ? row.id : undefined}
+          data-unread={row.isRead ? 'false' : 'true'}
+          data-pinned={row.isPinned ? 'true' : undefined}
+          data-has-draft={row.hasDraft ? 'true' : undefined}
+          aria-current={isCurrent ? 'true' : undefined}
+          onClick={() => {
+            // Mouse and touch clicks are handled in capture by rowSelection.getItemProps;
+            // keyboard Enter/Space arrives here with detail === 0.
+            if (rowSelection.touchMode) rowSelection.select(row.id, 'toggle');
+            else rowSelection.select(row.id, 'replace');
+          }}
+        >
+          {showAccountTag && msgAccount && (
+            <>
+              <span
+                className="mail-account-tag"
+                style={{ '--mail-account-color': msgAccount.color } as CSSProperties}
+                title={msgAccount.name}
+                aria-hidden="true"
+              />
+              <span className="sr-only">{msgAccount.name}, </span>
+            </>
+          )}
+          {density === 'comfortable' ? (
+            <>
+              <span className="mail-row-lead">
+                <MailSenderAvatar sender={row.primarySender} photo={senderPhoto} />
+              </span>
+              <span className="mail-row-body">
+                <span className="mail-row-top">
+                  <span className="mail-row-sender">
+                    <span className="mail-row-sender-group">
+                      {vipIndicator}
+                      <span className="mail-row-senders">{row.senders}</span>
+                      {draftIndicator}
+                    </span>
+                    {rowCount}
+                  </span>
+                  {rowMeta}
+                </span>
+                <span className="mail-row-subject">{row.subject || '(No subject)'}</span>
+                {displaySnippet && (
+                  <span className="mail-row-snippet" data-draft-snippet={hasDraftSnippet ? 'true' : undefined}>
+                    {displaySnippet}
+                  </span>
+                )}
+              </span>
+            </>
+          ) : (
+            <>
+              <span className="mail-row-top">
+                <span className="mail-row-sender">
+                  <span className="mail-row-sender-group">
+                    {vipIndicator}
+                    <span className="mail-row-senders">{row.senders}</span>
+                    {draftIndicator}
+                  </span>
+                  {rowCount}
+                </span>
+                {rowMeta}
+              </span>
+              <span className="mail-row-subject">{row.subject || '(No subject)'}</span>
+              {displaySnippet && (
+                <span className="mail-row-snippet" data-draft-snippet={hasDraftSnippet ? 'true' : undefined}>
+                  {displaySnippet}
+                </span>
+              )}
+            </>
+          )}
+        </button>
+      );
+    },
+    [
+      accountsByID,
+      dateTimePrefs,
+      density,
+      grouping,
+      reading.selectedSummary?.id,
+      rowSelection,
+      senderPhotos,
+      showAccountTag,
+      triage.actionScopeRole,
+      vipEmailSet,
+      zone,
+    ],
+  );
 
   return (
     <section ref={listPaneRef} tabIndex={-1} className="mail-list-pane" aria-label="Message list" data-testid="mail-list-pane">
@@ -552,12 +759,14 @@ export function MailListPane({
           <MailSearchResults
             search={search}
             scope={filtersOnList ? 'list' : filterOnly ? 'all mail' : 'all'}
+            phone={phone}
             selectedID={reading.selectedSummary?.id ?? null}
             selecting={selecting}
             density={density}
             showAccountTag={filtersOnList && showAccountTag}
             accountsByID={accountsByID}
             senderPhotos={senderPhotos}
+            listHandleRef={searchListHandleRef}
             getRowProps={(hit) => {
               const row = selectableRowsByID.get(hit.id);
               if (!row) return {};
@@ -629,212 +838,456 @@ export function MailListPane({
             </div>
           )
         ) : (
-          <div className="mail-message-list-scroll">
-            <ul
-              className="mail-message-list"
-              role="list"
-              data-density={density}
-              data-selecting={selecting ? '' : undefined}
-            >
-              {(() => {
-                const renderRow = (row: ListRow, sectionKind?: MailListSectionKind) => {
-                  const isCurrent = reading.selectedSummary?.id === row.id;
-                  const msgAccount = accountsByID.get(row.accountID);
-                  const senderPhoto =
-                    density === 'comfortable'
-                      ? resolveSenderPhoto(senderPhotos, row.primarySender?.address, row.messageID)
-                      : undefined;
-                  const canSwipe =
-                    phone &&
-                    !rowSelection.touchMode &&
-                    availableActions(row.folderRole ?? triage.actionScopeRole).has('archive');
-                  const draftTimeMs = row.draftUpdatedAt ? Date.parse(row.draftUpdatedAt) : Number.NaN;
-                  const receivedTimeMs = Date.parse(row.receivedAt);
-                  const draftIsNewer =
-                    row.hasDraft &&
-                    Boolean(row.draftUpdatedAt) &&
-                    (Number.isFinite(draftTimeMs) && Number.isFinite(receivedTimeMs)
-                      ? draftTimeMs > receivedTimeMs
-                      : (row.draftUpdatedAt ?? '') > row.receivedAt);
-                  const displayTime = draftIsNewer ? row.draftUpdatedAt! : row.receivedAt;
-                  const hasDraftSnippet = Boolean(row.hasDraft && row.draftSnippet);
-                  const displaySnippet = hasDraftSnippet ? row.draftSnippet : row.snippet;
-                  const draftIndicator = row.hasDraft ? (
-                    <span className="mail-row-draft-indicator">
-                      , {row.draftCount && row.draftCount > 1 ? `Draft (${row.draftCount})` : 'Draft'}
-                    </span>
-                  ) : null;
-                  const rowMeta = (
-                    <span className="mail-row-meta">
-                      {row.isPinned && <Pin size={13} strokeWidth={1.75} className="mail-pin-icon" aria-label="Pinned" />}
-                      {row.isFlagged && <Star size={13} strokeWidth={1.75} className="mail-flag-icon" aria-label="Starred" />}
-                      {row.hasAttachments && <Paperclip size={13} strokeWidth={1.75} aria-label="Has attachment" />}
-                      {row.snoozedUntil && <SnoozedUntil at={row.snoozedUntil} zone={zone} />}
-                      <time dateTime={displayTime}>{formatShortDate(displayTime, dateTimePrefs)}</time>
-                    </span>
-                  );
-                  const rowCount = row.count > 1 && (
-                    <span className="mail-row-count" title={`${row.count} messages`}>
-                      {row.count}
-                    </span>
-                  );
-                  const rowIsVIP =
-                    triage.actionScopeRole !== 'drafts' &&
-                    triage.actionScopeRole !== 'sent' &&
-                    isRowVIPSender(row, vipEmailSet);
-                  const vipIndicator = rowIsVIP ? (
-                    <Crown
-                      size={12}
-                      strokeWidth={1.75}
-                      className="mail-vip-indicator"
-                      data-testid="mail-vip-indicator"
-                      aria-label="VIP sender"
-                    />
-                  ) : null;
-                  return (
-                    <li
-                      key={row.id}
-                      className="mail-row-item"
-                      data-row-id={row.id}
-                      data-section-kind={sectionKind}
-                      data-dragging={triage.dragRowIDs.has(row.id) ? 'true' : undefined}
-                      {...rowSelection.getItemProps(row)}
-                      {...rowGestures(row.id, canSwipe)}
-                      draggable={!phone}
-                      onDragStart={(e) => {
-                        // The row item is what drags: Chromium starts no drag from a
-                        // button. Dragging a selected row moves every selected row.
-                        triage.startMailDrag(e, row);
-                      }}
-                      onDragEnd={triage.clearMailDrag}
-                    >
-                      <button
-                        type="button"
-                        className="mail-message-row"
-                        data-selection-row=""
-                        data-message-id={row.messageID}
-                        data-conversation-id={grouping ? row.id : undefined}
-                        data-unread={row.isRead ? 'false' : 'true'}
-                        data-pinned={row.isPinned ? 'true' : undefined}
-                        data-has-draft={row.hasDraft ? 'true' : undefined}
-                        aria-current={isCurrent ? 'true' : undefined}
-                        onClick={() => {
-                          // Mouse and touch clicks are handled in capture by rowSelection.getItemProps;
-                          // keyboard Enter/Space arrives here with detail === 0.
-                          if (rowSelection.touchMode) rowSelection.select(row.id, 'toggle');
-                          else rowSelection.select(row.id, 'replace');
-                        }}
-                      >
-                        {showAccountTag && msgAccount && (
-                          <>
-                            <span
-                              className="mail-account-tag"
-                              style={{ '--mail-account-color': msgAccount.color } as CSSProperties}
-                              title={msgAccount.name}
-                              aria-hidden="true"
-                            />
-                            <span className="sr-only">{msgAccount.name}, </span>
-                          </>
-                        )}
-                        {density === 'comfortable' ? (
-                          <>
-                            <span className="mail-row-lead">
-                              <MailSenderAvatar sender={row.primarySender} photo={senderPhoto} />
-                            </span>
-                            <span className="mail-row-body">
-                              <span className="mail-row-top">
-                                <span className="mail-row-sender">
-                                  <span className="mail-row-sender-group">
-                                    {vipIndicator}
-                                    <span className="mail-row-senders">{row.senders}</span>
-                                    {draftIndicator}
-                                  </span>
-                                  {rowCount}
-                                </span>
-                                {rowMeta}
-                              </span>
-                              <span className="mail-row-subject">{row.subject || '(No subject)'}</span>
-                              {displaySnippet && (
-                                <span className="mail-row-snippet" data-draft-snippet={hasDraftSnippet ? 'true' : undefined}>
-                                  {displaySnippet}
-                                </span>
-                              )}
-                            </span>
-                          </>
-                        ) : (
-                          <>
-                            <span className="mail-row-top">
-                              <span className="mail-row-sender">
-                                <span className="mail-row-sender-group">
-                                  {vipIndicator}
-                                  <span className="mail-row-senders">{row.senders}</span>
-                                  {draftIndicator}
-                                </span>
-                                {rowCount}
-                              </span>
-                              {rowMeta}
-                            </span>
-                            <span className="mail-row-subject">{row.subject || '(No subject)'}</span>
-                            {displaySnippet && (
-                              <span className="mail-row-snippet" data-draft-snippet={hasDraftSnippet ? 'true' : undefined}>
-                                {displaySnippet}
-                              </span>
-                            )}
-                          </>
-                        )}
-                      </button>
-                    </li>
-                  );
-                };
-
-                if (!grouped) {
-                  return visibleRows.map((row) => renderRow(row));
-                }
-
-                return sections.map((section) => {
-                  const collapsed = collapsedSectionKeys.has(section.key);
-                  return (
-                    <Fragment key={section.key}>
-                      <li
-                        className="mail-group-header-item"
-                        data-section-kind={section.kind}
-                        data-section-key={section.key}
-                        data-collapsed={collapsed ? 'true' : undefined}
-                      >
-                        <h3 className="mail-group-heading">
-                          <button
-                            type="button"
-                            className="mail-group-toggle"
-                            aria-expanded={!collapsed}
-                            data-testid={`mail-group-toggle-${section.key}`}
-                            onClick={() => onToggleSection(section.key)}
-                          >
-                            {collapsed ? (
-                              <ChevronRight size={14} strokeWidth={1.75} className="mail-group-chevron" aria-hidden="true" />
-                            ) : (
-                              <ChevronDown size={14} strokeWidth={1.75} className="mail-group-chevron" aria-hidden="true" />
-                            )}
-                            {section.kind === 'pinned' && (
-                              <Pin size={12} strokeWidth={1.75} className="mail-group-pin-icon" aria-hidden="true" />
-                            )}
-                            <span className="mail-group-label">{section.label}</span>
-                          </button>
-                        </h3>
-                      </li>
-                      {!collapsed && section.rows.map((row) => renderRow(row, section.kind))}
-                    </Fragment>
-                  );
-                });
-              })()}
-            </ul>
-            <MailListEnd
-              list={pagedList}
-              loading="Loading older mail…"
-              end={!allDateSectionsCollapsed && (listQuery.data?.pages.length ?? 0) > 1 ? 'No more mail' : undefined}
-            />
-          </div>
+          <MailVirtualMessageList
+            key={phone ? 'window' : 'element'}
+            phone={phone}
+            model={virtualModel}
+            totalRowCount={visibleRows.length}
+            grouped={grouped}
+            density={density}
+            selecting={selecting}
+            rowSelection={rowSelection}
+            rowGestures={rowGestures}
+            triage={triage}
+            onToggleSection={onToggleSection}
+            renderRowContent={renderMailRowContent}
+            handleRef={mainListHandleRef}
+            footer={
+              <MailListEnd
+                list={pagedList}
+                loading="Loading older mail…"
+                end={!allDateSectionsCollapsed && (listQuery.data?.pages.length ?? 0) > 1 ? 'No more mail' : undefined}
+              />
+            }
+          />
         )}
       </ContextMenu>
     </section>
+  );
+}
+
+interface MailVirtualMessageListProps {
+  phone: boolean;
+  model: MailVirtualModel;
+  totalRowCount: number;
+  grouped: boolean;
+  density: ReturnType<typeof useMailDensity>['density'];
+  selecting: boolean;
+  rowSelection: SelectionController<ListRow>;
+  rowGestures: ReturnType<typeof useRowGestures>;
+  triage: MailTriageController;
+  onToggleSection: (sectionKey: string) => void;
+  renderRowContent: (row: ListRow) => ReactNode;
+  handleRef: Ref<MailListHandle>;
+  footer: ReactNode;
+}
+
+function MailVirtualMessageList(props: MailVirtualMessageListProps) {
+  if (props.phone) {
+    return <MailVirtualMessageListWindow {...props} />;
+  }
+  return <MailVirtualMessageListElement {...props} />;
+}
+
+function MailVirtualMessageListElement(props: MailVirtualMessageListProps) {
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const listRef = useRef<HTMLUListElement>(null);
+  const [focusedRowID, setFocusedRowID] = useState<string | null>(null);
+  const pendingFocusIDRef = useRef<string | null>(null);
+  const { model, density, grouped } = props;
+
+  const focusedItemIndex = focusedRowID ? model.indexByRowID.get(focusedRowID) : undefined;
+  const pinnedIndices = useMemo(
+    () => (focusedItemIndex !== undefined ? [focusedItemIndex] : undefined),
+    [focusedItemIndex],
+  );
+
+  const rangeExtractor = useMemo(
+    () =>
+      buildStickyRangeExtractor({
+        stickyIndices: model.stickyIndices,
+        pinnedIndices,
+        count: model.items.length,
+      }),
+    [model.stickyIndices, pinnedIndices, model.items.length],
+  );
+
+  const stickyHeaderHeight = grouped ? 33 : 0;
+
+  const virtualizer = useVirtualizer({
+    count: model.items.length,
+    getScrollElement: () => scrollRef.current,
+    estimateSize: (index) => estimateMailItemHeight(model.items[index], density, false),
+    getItemKey: (index) => model.items[index]?.key ?? index,
+    measureElement: safeMeasureElement,
+    observeElementRect: safeObserveElementRect,
+    initialRect: DEFAULT_VIRTUAL_INITIAL_RECT,
+    overscan: 6,
+    scrollPaddingStart: stickyHeaderHeight,
+    rangeExtractor,
+    useFlushSync: false,
+  });
+
+  useActivityVirtualizerMeasure(virtualizer, `${density}:${grouped ? 'g' : 'f'}`);
+
+  return (
+    <MailVirtualMessageListBody
+      {...props}
+      scrollRef={scrollRef}
+      listRef={listRef}
+      virtualizer={virtualizer}
+      scrollMargin={0}
+      stickyTopInset={0}
+      setFocusedRowID={setFocusedRowID}
+      pendingFocusIDRef={pendingFocusIDRef}
+    />
+  );
+}
+
+function MailVirtualMessageListWindow(props: MailVirtualMessageListProps) {
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const listRef = useRef<HTMLUListElement>(null);
+  const [focusedRowID, setFocusedRowID] = useState<string | null>(null);
+  const pendingFocusIDRef = useRef<string | null>(null);
+  const { model, density, grouped } = props;
+
+  const scrollMargin = useWindowScrollMargin(listRef, true);
+  const stickyTopInset = useStickyTopInset(listRef, grouped, 44);
+  const focusedItemIndex = focusedRowID ? model.indexByRowID.get(focusedRowID) : undefined;
+  const pinnedIndices = useMemo(
+    () => (focusedItemIndex !== undefined ? [focusedItemIndex] : undefined),
+    [focusedItemIndex],
+  );
+
+  const rangeExtractor = useMemo(
+    () =>
+      buildStickyRangeExtractor({
+        stickyIndices: model.stickyIndices,
+        pinnedIndices,
+        count: model.items.length,
+      }),
+    [model.stickyIndices, pinnedIndices, model.items.length],
+  );
+
+  const stickyHeaderHeight = grouped ? 44 : 0;
+
+  const virtualizer = useWindowVirtualizer({
+    count: model.items.length,
+    estimateSize: (index) => estimateMailItemHeight(model.items[index], density, true),
+    getItemKey: (index) => model.items[index]?.key ?? index,
+    measureElement: safeMeasureElement,
+    overscan: 6,
+    scrollMargin,
+    scrollPaddingStart: stickyHeaderHeight + stickyTopInset,
+    rangeExtractor,
+    useFlushSync: false,
+  });
+
+  useActivityVirtualizerMeasure(virtualizer, `phone:${density}:${grouped ? 'g' : 'f'}`);
+
+  return (
+    <MailVirtualMessageListBody
+      {...props}
+      scrollRef={scrollRef}
+      listRef={listRef}
+      virtualizer={virtualizer}
+      scrollMargin={scrollMargin}
+      stickyTopInset={stickyTopInset}
+      setFocusedRowID={setFocusedRowID}
+      pendingFocusIDRef={pendingFocusIDRef}
+    />
+  );
+}
+
+function MailVirtualMessageListBody<TScrollElement extends Element | Window>({
+  phone,
+  model,
+  totalRowCount,
+  grouped,
+  density,
+  selecting,
+  rowSelection,
+  rowGestures,
+  triage,
+  onToggleSection,
+  renderRowContent,
+  handleRef,
+  footer,
+  scrollRef,
+  listRef,
+  virtualizer,
+  scrollMargin,
+  stickyTopInset,
+  setFocusedRowID,
+  pendingFocusIDRef,
+}: MailVirtualMessageListProps & {
+  scrollRef: RefObject<HTMLDivElement | null>;
+  listRef: RefObject<HTMLUListElement | null>;
+  virtualizer: Virtualizer<TScrollElement, Element>;
+  scrollMargin: number;
+  stickyTopInset: number;
+  setFocusedRowID: (id: string | null) => void;
+  pendingFocusIDRef: RefObject<string | null>;
+}) {
+  const virtualItems = virtualizer.getVirtualItems();
+  const totalSize = virtualizer.getTotalSize();
+  const scrollOffset = virtualizer.scrollOffset ?? 0;
+  const effectiveScrollOffset = scrollOffset + stickyTopInset;
+  const firstVisibleIndex = virtualizer.range?.startIndex ?? 0;
+  const [scrollActiveSticky, setScrollActiveSticky] = useState<number | null>(null);
+  const computedActiveSticky = grouped
+    ? findActiveStickyIndexAtOffset({
+        stickyIndices: model.stickyIndices,
+        getStart: (idx) => virtualizer.measurementsCache[idx]?.start,
+        offset: effectiveScrollOffset,
+        fallbackStartIndex: firstVisibleIndex,
+      })
+    : -1;
+  const activeStickyIndex =
+    grouped && scrollActiveSticky !== null && model.stickyIndices.includes(scrollActiveSticky)
+      ? scrollActiveSticky
+      : computedActiveSticky;
+
+  const stickySyncRef = useRef({
+    activeStickyIndex,
+    stickyIndices: model.stickyIndices,
+    virtualizer,
+    stickyTopInset,
+    phone,
+  });
+  stickySyncRef.current = {
+    activeStickyIndex,
+    stickyIndices: model.stickyIndices,
+    virtualizer,
+    stickyTopInset,
+    phone,
+  };
+
+  useEffect(() => {
+    setScrollActiveSticky(null);
+  }, [model.stickyIndices, grouped]);
+
+  // Keep sticky section push-up, data-stuck, and active-section swaps locked to
+  // live scroll frames even when virtual-core skips re-rendering within a row.
+  useEffect(() => {
+    if (!grouped || model.stickyIndices.length === 0) return;
+    const target: EventTarget | null = phone ? window : scrollRef.current;
+    if (!target) return;
+
+    const syncStickyHeader = () => {
+      const {
+        activeStickyIndex: currentActive,
+        stickyIndices,
+        virtualizer: v,
+        stickyTopInset: insetFallback,
+        phone: isPhone,
+      } = stickySyncRef.current;
+      const listEl = listRef.current;
+      const rawOffset = isPhone ? window.scrollY : (scrollRef.current?.scrollTop ?? 0);
+      const inset = isPhone ? readStickyTopInset(listEl, insetFallback) : 0;
+      const effOffset = rawOffset + inset;
+      const getStart = (idx: number) => v.measurementsCache[idx]?.start;
+      const nextActive = findActiveStickyIndexAtOffset({
+        stickyIndices,
+        getStart,
+        offset: effOffset,
+        fallbackStartIndex: v.range?.startIndex ?? 0,
+      });
+      if (nextActive !== currentActive) {
+        setScrollActiveSticky(nextActive);
+      }
+      if (!listEl || nextActive < 0) return;
+      const stickyEl = listEl.querySelector<HTMLElement>(
+        `li.mail-group-header-item[data-index="${nextActive}"][data-sticky="true"]`,
+      );
+      if (!stickyEl) return;
+      const activeMeasurement = v.measurementsCache[nextActive];
+      const activeStart = activeMeasurement?.start ?? 0;
+      const activeSize = activeMeasurement?.size ?? Math.round(stickyEl.getBoundingClientRect().height);
+      const stuck = effOffset > activeStart;
+      const push = computeStickyPush({
+        activeStickyIndex: nextActive,
+        stickyIndices,
+        getStart,
+        scrollOffset: effOffset,
+        activeHeaderSize: activeSize,
+      });
+      if (stuck) stickyEl.dataset.stuck = 'true';
+      else delete stickyEl.dataset.stuck;
+      stickyEl.style.transform = push !== 0 ? `translateY(${push}px)` : '';
+    };
+
+    syncStickyHeader();
+    target.addEventListener('scroll', syncStickyHeader, { passive: true });
+    return () => target.removeEventListener('scroll', syncStickyHeader);
+  }, [grouped, model.stickyIndices, phone, scrollRef, listRef]);
+
+  useImperativeHandle(
+    handleRef,
+    () => ({
+      scrollToRow: (id, options) => {
+        const index = model.indexByRowID.get(id);
+        if (index === undefined) return;
+        virtualizer.scrollToIndex(index, { align: options?.align ?? 'auto' });
+        if (options?.focus) {
+          pendingFocusIDRef.current = id;
+          setFocusedRowID(id);
+          const existing = listRef.current?.querySelector<HTMLElement>(
+            `li.mail-row-item[data-row-id="${CSS.escape(id)}"] .mail-message-row`,
+          );
+          if (existing) {
+            pendingFocusIDRef.current = null;
+            existing.focus({ preventScroll: true });
+          }
+        }
+      },
+    }),
+    [listRef, model.indexByRowID, pendingFocusIDRef, setFocusedRowID, virtualizer],
+  );
+
+  useLayoutEffect(() => {
+    const targetID = pendingFocusIDRef.current;
+    if (!targetID) return;
+    const button = listRef.current?.querySelector<HTMLElement>(
+      `li.mail-row-item[data-row-id="${CSS.escape(targetID)}"] .mail-message-row`,
+    );
+    if (!button) return;
+    pendingFocusIDRef.current = null;
+    button.focus({ preventScroll: true });
+  });
+
+  const renderVirtualItem = (vItem: (typeof virtualItems)[number]) => {
+    const item: MailVirtualItem | undefined = model.items[vItem.index];
+    if (!item) return null;
+    const offsetY = vItem.start - scrollMargin;
+
+    if (item.kind === 'header') {
+      const isActiveSticky = vItem.index === activeStickyIndex;
+      const isStuck = isActiveSticky && effectiveScrollOffset > vItem.start;
+      const push = isActiveSticky
+        ? computeStickyPush({
+            activeStickyIndex,
+            stickyIndices: model.stickyIndices,
+            getStart: (idx) => virtualizer.measurementsCache[idx]?.start,
+            scrollOffset: effectiveScrollOffset,
+            activeHeaderSize: vItem.size,
+          })
+        : 0;
+      const headerStyle: CSSProperties = isActiveSticky
+        ? {
+            position: 'sticky',
+            zIndex: 2,
+            transform: push !== 0 ? `translateY(${push}px)` : undefined,
+          }
+        : {
+            position: 'absolute',
+            top: 0,
+            left: 0,
+            width: '100%',
+            zIndex: 1,
+            transform: `translateY(${offsetY}px)`,
+          };
+      return (
+        <li
+          key={item.key}
+          ref={virtualizer.measureElement}
+          data-index={vItem.index}
+          className="mail-group-header-item"
+          data-section-kind={item.sectionKind}
+          data-section-key={item.sectionKey}
+          data-collapsed={item.collapsed ? 'true' : undefined}
+          data-after-pinned={item.afterPinned ? 'true' : undefined}
+          data-sticky={isActiveSticky ? 'true' : undefined}
+          data-stuck={isStuck ? 'true' : undefined}
+          style={headerStyle}
+        >
+          <h3 className="mail-group-heading">
+            <button
+              type="button"
+              className="mail-group-toggle"
+              aria-expanded={!item.collapsed}
+              data-testid={`mail-group-toggle-${item.sectionKey}`}
+              onClick={() => onToggleSection(item.sectionKey)}
+            >
+              {item.collapsed ? (
+                <ChevronRight size={14} strokeWidth={1.75} className="mail-group-chevron" aria-hidden="true" />
+              ) : (
+                <ChevronDown size={14} strokeWidth={1.75} className="mail-group-chevron" aria-hidden="true" />
+              )}
+              {item.sectionKind === 'pinned' && (
+                <Pin size={12} strokeWidth={1.75} className="mail-group-pin-icon" aria-hidden="true" />
+              )}
+              <span className="mail-group-label">{item.label}</span>
+            </button>
+          </h3>
+        </li>
+      );
+    }
+
+    const { row } = item;
+    const canSwipe =
+      phone &&
+      !rowSelection.touchMode &&
+      availableActions(row.folderRole ?? triage.actionScopeRole).has('archive');
+
+    return (
+      <li
+        key={item.key}
+        ref={virtualizer.measureElement}
+        data-index={vItem.index}
+        aria-posinset={item.rowIndex + 1}
+        aria-setsize={totalRowCount}
+        className="mail-row-item"
+        data-row-id={row.id}
+        data-section-kind={item.sectionKind}
+        data-dragging={triage.dragRowIDs.has(row.id) ? 'true' : undefined}
+        style={{
+          position: 'absolute',
+          top: 0,
+          left: 0,
+          width: '100%',
+          transform: `translateY(${offsetY}px)`,
+        }}
+        {...rowSelection.getItemProps(row)}
+        {...rowGestures(row.id, canSwipe)}
+        draggable={!phone}
+        onDragStart={(e) => {
+          // The row item is what drags: Chromium starts no drag from a
+          // button. Dragging a selected row moves every selected row.
+          triage.startMailDrag(e, row);
+        }}
+        onDragEnd={triage.clearMailDrag}
+        onFocus={() => setFocusedRowID(row.id)}
+        onBlur={(e) => {
+          if (!listRef.current?.contains(e.relatedTarget as Node | null)) {
+            setFocusedRowID(null);
+          }
+        }}
+      >
+        {renderRowContent(row)}
+      </li>
+    );
+  };
+
+  return (
+    <div
+      ref={scrollRef}
+      className="mail-message-list-scroll"
+      data-grouped={grouped ? 'true' : undefined}
+    >
+      <ul
+        ref={listRef}
+        className="mail-message-list"
+        role="list"
+        aria-rowcount={totalRowCount}
+        data-density={density}
+        data-selecting={selecting ? '' : undefined}
+        data-virtualized="true"
+        style={{ height: `${totalSize}px`, position: 'relative' }}
+      >
+        {virtualItems.map(renderVirtualItem)}
+      </ul>
+      {footer}
+    </div>
   );
 }

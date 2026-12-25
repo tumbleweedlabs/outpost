@@ -15,6 +15,7 @@
   :root:not([data-surface="phone"]) .notes-list-nav {
     overflow-y: auto;
     overscroll-behavior: contain;
+    overflow-anchor: none;
   }
 
   /* The list and editor share the SplitPane grid (components/ui/split-pane.css). */
@@ -492,16 +493,31 @@
     @apply grid min-w-0 content-start gap-3;
   }
 
+  .notes-list-groups[data-virtualized="true"] {
+    display: block;
+    position: relative;
+  }
+
+  .notes-list-groups[data-virtualized="true"] .notes-list-group,
+  .notes-list-groups[data-virtualized="true"] .notes-list {
+    display: block;
+  }
+
   .notes-list-group-heading {
     @apply px-3 pb-1 text-xs font-semibold;
     color: var(--text-secondary);
+  }
+
+  :root:not([data-surface="phone"]) .notes-list-groups[data-virtualized="true"] #notes-group-others {
+    padding-block-start: 0.75rem;
   }
 
   .notes-list-row {
     @apply relative flex min-w-0 items-start rounded-lg;
   }
 
-  .notes-list-row + .notes-list-row::before {
+  .notes-list-groups:not([data-virtualized="true"]) .notes-list-row + .notes-list-row::before,
+  .notes-list-groups[data-virtualized="true"] .notes-list-row[data-divider="true"]::before {
     content: "";
     position: absolute;
     inset-block-start: 0;
@@ -509,10 +525,10 @@
     border-block-start: 1px solid var(--border-hairline);
   }
 
-  .notes-list-row:has([aria-current="page"])::before,
-  .notes-list-row:has([aria-current="page"]) + .notes-list-row::before,
-  .notes-list-row[data-selected="true"]::before,
-  .notes-list-row[data-selected="true"] + .notes-list-row::before {
+  .notes-list-groups:not([data-virtualized="true"]) .notes-list-row:has([aria-current="page"])::before,
+  .notes-list-groups:not([data-virtualized="true"]) .notes-list-row:has([aria-current="page"]) + .notes-list-row::before,
+  .notes-list-groups:not([data-virtualized="true"]) .notes-list-row[data-selected="true"]::before,
+  .notes-list-groups:not([data-virtualized="true"]) .notes-list-row[data-selected="true"] + .notes-list-row::before {
     border-color: transparent;
   }
 
@@ -1536,7 +1552,8 @@
     border-block-end: 1px solid var(--border-hairline);
   }
 
-  :root[data-surface="phone"] .notes-list-row + .notes-list-row::before {
+  :root[data-surface="phone"] .notes-list-row + .notes-list-row::before,
+  :root[data-surface="phone"] .notes-list-groups[data-virtualized="true"] .notes-list-row[data-divider="true"]::before {
     display: none;
   }
 

@@ -2,13 +2,13 @@ import { describe, expect, it } from 'vitest';
 import type { RecentItem } from '../shell/recent-items';
 import type { Task } from './api/types';
 import { cleanPrefilledWaitingTitle, resolveQuickAddCreateExtras } from './quick-add';
+import { buildAddToTasksPrefill } from './add-to-tasks';
 import {
   appendTaskLink,
-  buildAddToTasksPrefill,
   buildTaskPickerEmptyState,
   isTaskPickerSearchSettled,
   removeTaskLink,
-} from './add-to-tasks';
+} from './add-to-task-picker-dialog';
 
 function makeTask(overrides: Partial<Task> = {}): Task {
   return {

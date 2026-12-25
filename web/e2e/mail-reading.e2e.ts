@@ -203,9 +203,10 @@ test('loads older Inbox mail on scroll without skipping or repeating rows when n
   await page.goto('/mail');
   const listPane = page.getByTestId('mail-list-pane');
   const listEnd = listPane.locator('.mail-list-end');
+  const messageList = listPane.locator('ul.mail-message-list');
   await expect(listPane.getByRole('heading', { name: 'Inbox', level: 2, exact: true })).toBeVisible();
   await expect(listEnd).toHaveText('Loading older mail…');
-  await expect(listPane.locator('.mail-message-row')).toHaveCount(50);
+  await expect(messageList).toHaveAttribute('aria-rowcount', '50');
   await expect(listPane.getByRole('button', { name: /Load more/ })).toHaveCount(0);
 
   // Hold the first request for the second page, so new mail arrives while
@@ -241,20 +242,55 @@ test('loads older Inbox mail on scroll without skipping or repeating rows when n
   await expect(syncResp).toBeOK();
   // Wait for the list to show it: a refresh that lands while the next page
   // is loading drops that page, and the end of the list asks for it again.
-  await expect(listPane.getByRole('button', { name: /Arrived mid-scroll/ })).toBeVisible();
+  await expect(messageList).toHaveAttribute('aria-rowcount', '53');
 
   // The list asks again by itself and reaches the end, with no click.
   await expect(listEnd).toHaveText('No more mail');
   releaseNextPage();
-  await expect(listPane.locator('.mail-message-row')).toHaveCount(53);
 
-  // Every originally paginated message is present with zero duplicates.
-  const ids = await listPane.locator('.mail-message-row').evaluateAll((els) =>
-    els.map((el) => el.getAttribute('data-message-id')),
-  );
-  expect(new Set(ids).size).toBe(ids.length);
-  await expect(listPane.getByRole('button', { name: /Paged message 01/ })).toBeVisible();
-  await expect(listPane.getByRole('button', { name: /Paged message 02/ })).toBeVisible();
+  // Sweep the virtualized list from top to bottom and verify all 53 unique
+  // messages (including Paged message 01, 02, and Arrived mid-scroll) render
+  // with zero duplicates.
+  const scrollBox = listPane.locator('.mail-message-list-scroll');
+  const seen = new Map<string, string>();
+  const { scrollHeight, clientHeight } = await scrollBox.evaluate((el) => ({
+    scrollHeight: el.scrollHeight,
+    clientHeight: el.clientHeight,
+  }));
+  const maxScroll = Math.max(0, scrollHeight - clientHeight);
+  const step = Math.max(200, Math.floor(clientHeight * 0.6));
+  const collectVisible = async () => {
+    const batch = await listPane.locator('.mail-message-row').evaluateAll((els) =>
+      els.map((el) => ({
+        id: el.getAttribute('data-message-id') ?? '',
+        text: el.textContent ?? '',
+      })),
+    );
+    for (const entry of batch) {
+      if (entry.id) seen.set(entry.id, entry.text);
+    }
+  };
+  await scrollBox.evaluate((el) => { el.scrollTop = 0; });
+  await expect(listPane.locator('li.mail-row-item[aria-posinset="1"]')).toBeAttached();
+  await collectVisible();
+  for (let top = step; top <= maxScroll + step; top += step) {
+    const target = Math.min(top, maxScroll);
+    const prevFirst = await listPane.locator('li.mail-row-item').first().getAttribute('aria-posinset');
+    const prevLast = await listPane.locator('li.mail-row-item').last().getAttribute('aria-posinset');
+    await scrollBox.evaluate((el, y) => { el.scrollTop = y; }, target);
+    await expect.poll(async () => {
+      const currentFirst = await listPane.locator('li.mail-row-item').first().getAttribute('aria-posinset');
+      const currentLast = await listPane.locator('li.mail-row-item').last().getAttribute('aria-posinset');
+      return currentFirst !== prevFirst || currentLast !== prevLast || currentLast === '53';
+    }).toBe(true);
+    await collectVisible();
+    if (target >= maxScroll) break;
+  }
+  expect(seen.size).toBe(53);
+  const allTexts = [...seen.values()];
+  expect(allTexts.some((t) => t.includes('Paged message 01'))).toBe(true);
+  expect(allTexts.some((t) => t.includes('Paged message 02'))).toBe(true);
+  expect(allTexts.some((t) => t.includes('Arrived mid-scroll'))).toBe(true);
 });
 
 test('keeps the loaded Inbox rows when older mail fails to load, and loads it on Try again', async ({ page, context, origin, fakeMail }) => {
@@ -274,9 +310,10 @@ test('keeps the loaded Inbox rows when older mail fails to load, and loads it on
   await page.goto('/mail');
   const listPane = page.getByTestId('mail-list-pane');
   const listEnd = listPane.locator('.mail-list-end');
+  const messageList = listPane.locator('ul.mail-message-list');
   await expect(listPane.getByRole('heading', { name: 'Inbox', level: 2, exact: true })).toBeVisible();
   await expect(listEnd).toHaveText('Loading older mail…');
-  await expect(listPane.locator('.mail-message-row')).toHaveCount(50);
+  await expect(messageList).toHaveAttribute('aria-rowcount', '50');
 
   // Every request for the second page fails until the test lets it through.
   let failing = true;
@@ -290,11 +327,11 @@ test('keeps the loaded Inbox rows when older mail fails to load, and loads it on
 
   await listEnd.scrollIntoViewIfNeeded();
   await expect(listEnd).toContainText('Older mail could not be loaded.');
-  await expect(listPane.locator('.mail-message-row')).toHaveCount(50);
+  await expect(messageList).toHaveAttribute('aria-rowcount', '50');
 
   failing = false;
   await listEnd.getByRole('button', { name: 'Try again' }).click();
-  await expect(listPane.locator('.mail-message-row')).toHaveCount(52);
+  await expect(messageList).toHaveAttribute('aria-rowcount', '52');
   await expect(listEnd).toHaveText('No more mail');
 });
 
