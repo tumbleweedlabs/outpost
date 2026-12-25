@@ -100,6 +100,31 @@ that ship.
    gh workflow run publish-release.yml -f tag=v1.0.0
    ```
 
+## Cut a mobile release (`mobile-v*`)
+
+The **Mobile Release** workflow (`.github/workflows/mobile-release.yml`) builds,
+verifies, signs, and uploads Outpost mobile internal betas to **TestFlight
+Internal** (iOS / iPadOS) and **Google Play Internal Testing** (Android) from a
+`mobile-v*` tag.
+
+Before pushing a `mobile-v*` tag from `main`, run the local pre-tag gate on
+macOS so JS, Swift native tests, ADR-0037 server-floor compatibility, and both
+iOS Simulator Maestro passes (Showcase + `compat-smoke`) fail fast locally
+instead of burning an hour on GitHub's macOS runner:
+
+```sh
+make pre-mobile-release
+```
+
+Pass `PRE_MOBILE_RELEASE_ARGS="--skip-e2e"` when iterating on JS, Swift, or
+Node compatibility before running the full iOS Simulator pass. Once
+`make pre-mobile-release` passes, tag and push from `main`:
+
+```sh
+git tag -a mobile-v0.1.0-beta.6 -m "Outpost Mobile v0.1.0-beta.6"
+git push origin mobile-v0.1.0-beta.6
+```
+
    Running it for an older tag moves `:release` back to that tag and triggers
    any configured downstream release dispatch, so only re-run it for the
    release you intend to publish.
