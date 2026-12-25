@@ -56,6 +56,7 @@ import {
   readCachedArchivedTasksPage1FromDb,
   readCachedTaskStagesFromDb,
   readCachedTasksForViewFromDb,
+  writeCachedTasksForViewToDb,
 } from '../screens/tasks/tasks-queries';
 import { DEFAULT_INBOX_SELECTION_KEY } from './background-prefetch';
 import {
@@ -1953,20 +1954,63 @@ describe('Calendar (±1y), Contacts, and Tasks background prefetch (#1326)', () 
       expect(widened.rangeEnd).toBe('2027-12-21');
 
       // 3. Tasks: deleting a nested subtask removes it from cached parent subtasks.
-      await store.setValue('tasks:cached:view:all', {
-        timezone: 'UTC',
-        items: [
+      await writeCachedTasksForViewToDb(
+        store,
+        'all',
+        'UTC',
+        [
           {
             id: 't_parent',
+            task_number: 1,
+            ref: 'T-1',
+            column_id: 'col_inbox',
             title: 'Parent',
+            description: '',
+            priority: 'none',
+            position: 'a0',
+            has_recurrence: false,
+            created_at: new Date(NOW).toISOString(),
+            updated_at: new Date(NOW).toISOString(),
+            version: 1,
+            etag: '"e-parent"',
             subtasks: [
-              { id: 't_sub_drop', title: 'Removed Sub' },
-              { id: 't_sub_keep', title: 'Kept Sub' },
+              {
+                id: 't_sub_drop',
+                task_number: 2,
+                ref: 'T-2',
+                parent_id: 't_parent',
+                column_id: 'col_inbox',
+                title: 'Removed Sub',
+                description: '',
+                priority: 'none',
+                position: 'a0',
+                has_recurrence: false,
+                created_at: new Date(NOW).toISOString(),
+                updated_at: new Date(NOW).toISOString(),
+                version: 1,
+                etag: '"e-sub-drop"',
+              },
+              {
+                id: 't_sub_keep',
+                task_number: 3,
+                ref: 'T-3',
+                parent_id: 't_parent',
+                column_id: 'col_inbox',
+                title: 'Kept Sub',
+                description: '',
+                priority: 'none',
+                position: 'a1',
+                has_recurrence: false,
+                created_at: new Date(NOW).toISOString(),
+                updated_at: new Date(NOW).toISOString(),
+                version: 1,
+                etag: '"e-sub-keep"',
+              },
             ],
           },
         ],
-        cachedAt: new Date(NOW).toISOString(),
-      });
+        { now: new Date(NOW).toISOString() },
+      );
       await reconcileTasksCacheForSyncChanges(store, [
         { seq: 99, pillar: 'tasks', resource_type: 'task', resource_id: 't_sub_drop', op: 'delete' },
       ]);
