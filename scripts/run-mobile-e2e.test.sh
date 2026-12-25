@@ -297,6 +297,7 @@ test_ios_runner_e2e_certs_and_teardown() {
     log_text=$(cat "$log_file")
     assert_contains "$log_text" "outpost-seed -showcase"
     assert_contains "$log_text" "xcrun simctl keychain 021BC9B0-4670-4400-8F15-18876077AEF4 add-root-cert"
+    assert_contains "$log_text" "xcrun simctl spawn 021BC9B0-4670-4400-8F15-18876077AEF4 defaults write com.apple.launchservices.schemeapproval com.apple.CoreSimulator.CoreSimulatorBridge-->com.tumbleweedlabs.outpost.dev -string com.tumbleweedlabs.outpost.dev"
     assert_contains "$log_text" "maestro test"
     assert_contains "$log_text" "--udid 021BC9B0-4670-4400-8F15-18876077AEF4"
     assert_contains "$log_text" "--format JUNIT"
@@ -424,11 +425,104 @@ PY
     local log_text
     log_text=$(cat "$log_file")
     assert_contains "$log_text" "xcrun simctl boot $udid"
+    local boot_line approve_line
+    boot_line=$(grep -n "xcrun simctl boot $udid" "$log_file" | tail -n 1 | cut -d: -f1)
+    approve_line=$(grep -n "xcrun simctl spawn $udid defaults write com.apple.launchservices.schemeapproval" "$log_file" | head -n 1 | cut -d: -f1)
+    [[ -n $boot_line && -n $approve_line && $approve_line -gt $boot_line ]] ||
+        fail "URL scheme pre-approval (line ${approve_line:-none}) must run after simulator boot (line ${boot_line:-none})"
+}
+
+test_ios_scheme_approval_plist_fallback() {
+    local case_dir="$scratch/ios-scheme-fallback-case"
+    local fake_bin="$case_dir/bin"
+    local fake_home="$case_dir/home"
+    local log_file="$case_dir/calls.log"
+    local state_dir="$case_dir/state"
+    local artifacts_dir="$case_dir/artifacts"
+    local junit_out="$case_dir/ios.junit.xml"
+    local flow_file="$case_dir/smoke.yaml"
+    local udid="021BC9B0-4670-4400-8F15-18876077AEF4"
+    mkdir -p "$case_dir" "$fake_home/Library/Developer/CoreSimulator/Devices/$udid/data/Library/Preferences"
+    printf 'appId: com.tumbleweedlabs.outpost.dev\n---\n- launchApp\n' >"$flow_file"
+    make_fake_binaries "$fake_bin" "$state_dir"
+
+    local plist="$fake_home/Library/Developer/CoreSimulator/Devices/$udid/data/Library/Preferences/com.apple.launchservices.schemeapproval.plist"
+    python3 - "$plist" <<'PY'
+import plistlib, sys
+with open(sys.argv[1], "wb") as f:
+    plistlib.dump({"com.example.caller-->other": "com.example.other"}, f, fmt=plistlib.FMT_BINARY)
+PY
+
+    cat >"$fake_bin/xcrun" <<EOF
+#!/usr/bin/env bash
+printf 'xcrun %s\n' "\$*" >>"\$FAKE_LOG"
+if [[ \${1:-} == simctl && \${2:-} == list && \${3:-} == devices && \${4:-} == booted ]]; then
+    printf '== Devices ==\n-- iOS 26.2 --\n    iPhone 17 Pro ($udid) (Booted)\n'
+    exit 0
+fi
+if [[ \${1:-} == simctl && \${2:-} == spawn ]]; then
+    echo "simulated spawn failure" >&2
+    exit 1
+fi
+exit 0
+EOF
+    chmod +x "$fake_bin/xcrun"
+
+    local out=""
+    out=$(HOME="$fake_home" \
+    PATH="$fake_bin:$PATH" \
+    FAKE_LOG="$log_file" \
+    FAKE_STATE_DIR="$state_dir" \
+    "$script" \
+        --platform ios \
+        --skip-build \
+        --outpost-bin "$fake_bin/outpost" \
+        --seed-bin "$fake_bin/outpost-seed" \
+        --flows "$flow_file" \
+        --artifacts-dir "$artifacts_dir" \
+        --junit-out "$junit_out" 2>&1)
+
+    assert_contains "$out" "simulated spawn failure"
+    assert_contains "$out" "Pre-approved iOS Simulator URL scheme com.tumbleweedlabs.outpost.dev:// via plist"
+    [[ -f $plist ]] || fail "expected fallback schemeapproval plist at $plist"
+    local vals
+    vals=$(python3 - "$plist" <<'PY'
+import plistlib, sys
+with open(sys.argv[1], "rb") as f:
+    d = plistlib.load(f)
+print(d.get("com.apple.CoreSimulator.CoreSimulatorBridge-->com.tumbleweedlabs.outpost.dev", ""))
+print(d.get("com.example.caller-->other", ""))
+PY
+    )
+    assert_contains "$vals" "com.tumbleweedlabs.outpost.dev"
+    assert_contains "$vals" "com.example.other"
+
+    # Also verify that if the plist write itself fails (e.g. target path is a
+    # directory), the helper logs a warning instead of falsely reporting success.
+    rm -f "$plist"
+    mkdir -p "$plist"
+    local warn_out=""
+    warn_out=$(HOME="$fake_home" \
+    PATH="$fake_bin:$PATH" \
+    FAKE_LOG="$log_file" \
+    FAKE_STATE_DIR="$state_dir" \
+    "$script" \
+        --platform ios \
+        --skip-build \
+        --outpost-bin "$fake_bin/outpost" \
+        --seed-bin "$fake_bin/outpost-seed" \
+        --flows "$flow_file" \
+        --artifacts-dir "$artifacts_dir" \
+        --junit-out "$junit_out" 2>&1)
+
+    assert_contains "$warn_out" "Warning: failed to pre-approve iOS Simulator URL scheme"
+    assert_not_contains "$warn_out" "Pre-approved iOS Simulator URL scheme com.tumbleweedlabs.outpost.dev:// via plist"
 }
 
 run_case "cli_validation" test_cli_validation
 run_case "ios_runner_e2e_certs_and_teardown" test_ios_runner_e2e_certs_and_teardown
 run_case "ios_autofill_profile_disabled_before_boot" test_ios_autofill_profile_disabled_before_boot
+run_case "ios_scheme_approval_plist_fallback" test_ios_scheme_approval_plist_fallback
 run_case "android_runner_device_selection_tags_and_failure_teardown" test_android_runner_device_selection_tags_and_failure_teardown
 run_case "shellcheck_and_syntax" lint
 

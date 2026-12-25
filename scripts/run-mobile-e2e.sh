@@ -394,6 +394,54 @@ PY
     return 1
 }
 
+# Pre-approve APP_ID's custom URL scheme for CoreSimulatorBridge so
+# `xcrun simctl openurl` / Maestro `openLink` skips LaunchServices'
+# out-of-process `CFUserNotification` ("Open in Outpost Dev?"), which on
+# fresh iOS 26+ CI simulators intermittently stalls or drops `UIOpenURLAction`
+# even after "Open" is tapped.
+preapprove_ios_url_scheme() {
+    local udid=$1
+    local scheme_key="com.apple.CoreSimulator.CoreSimulatorBridge-->${APP_ID}"
+    local spawn_err=""
+
+    if spawn_err=$(xcrun simctl spawn "$udid" defaults write com.apple.launchservices.schemeapproval "$scheme_key" -string "$APP_ID" 2>&1); then
+        log_info "Pre-approved iOS Simulator URL scheme ${APP_ID}:// on $udid"
+        return 0
+    fi
+    if [[ -n $spawn_err ]]; then
+        log_info "Note: simctl spawn defaults write failed for ${APP_ID}:// on $udid (${spawn_err}); falling back to plist write"
+    else
+        log_info "Note: simctl spawn defaults write failed for ${APP_ID}:// on $udid; falling back to plist write"
+    fi
+
+    local plist="$HOME/Library/Developer/CoreSimulator/Devices/$udid/data/Library/Preferences/com.apple.launchservices.schemeapproval.plist"
+    mkdir -p "$(dirname -- "$plist")"
+    if command -v python3 >/dev/null 2>&1; then
+        if python3 - "$plist" "$scheme_key" "$APP_ID" <<'PY'
+import os, plistlib, sys
+p, key, val = sys.argv[1], sys.argv[2], sys.argv[3]
+data = {}
+if os.path.exists(p):
+    try:
+        with open(p, "rb") as f:
+            loaded = plistlib.load(f)
+        if isinstance(loaded, dict):
+            data = loaded
+    except Exception:
+        data = {}
+data[key] = val
+with open(p, "wb") as f:
+    plistlib.dump(data, f, fmt=plistlib.FMT_BINARY)
+PY
+        then
+            log_info "Pre-approved iOS Simulator URL scheme ${APP_ID}:// via plist on $udid"
+            return 0
+        fi
+    fi
+    log_info "Warning: failed to pre-approve iOS Simulator URL scheme ${APP_ID}:// on $udid"
+    return 1
+}
+
 resolve_ios_simulator() {
     require_cmd xcrun
 
@@ -454,6 +502,8 @@ prepare_ios_device_and_app() {
 
     log_info "Trusting throwaway ECDSA CA on iOS Simulator $device_id..."
     xcrun simctl keychain "$device_id" add-root-cert "$cert_dir/ca.crt"
+
+    preapprove_ios_url_scheme "$device_id" || true
 
     if ((skip_build == 1)); then
         log_info "Skipping iOS app build/install (--skip-build)"
