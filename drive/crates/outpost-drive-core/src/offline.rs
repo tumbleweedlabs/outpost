@@ -897,9 +897,66 @@ impl OfflineWriteEngine {
     /// independent subtrees behind a paused conflict, Trash-impact hold, or failed item.
     pub fn next_runnable_op(&self) -> Result<Option<PendingChangeRecord>> {
         let ops = self.storage.list_pending_changes()?;
+        if ops.is_empty() {
+            return Ok(None);
+        }
         let conflicts = self.storage.list_conflicts()?;
-        let remote_items = self.storage.list_remote_items()?;
-        Ok(select_next_runnable_op(&ops, &conflicts, &remote_items))
+
+        // Load only the remote items referenced by pending ops / conflicts plus their
+        // ancestor chains via indexed primary-key lookups instead of scanning the full
+        // `remote_items` table on every sync wake / replay step.
+        let mut seed_ids: Vec<&str> = Vec::new();
+        for op in &ops {
+            if let Some(id) = op.item_id.as_deref().filter(|s| !s.is_empty()) {
+                seed_ids.push(id);
+            }
+            if let Some(pid) = op.parent_id.as_deref().filter(|s| !s.is_empty()) {
+                seed_ids.push(pid);
+            }
+            if let Some(dpid) = op
+                .destination_parent_id
+                .as_deref()
+                .filter(|s| !s.is_empty())
+            {
+                seed_ids.push(dpid);
+            }
+        }
+        for c in &conflicts {
+            if !c.item_id.is_empty() {
+                seed_ids.push(c.item_id.as_str());
+            }
+            if let Some(sid) = c.server_item_id.as_deref().filter(|s| !s.is_empty()) {
+                seed_ids.push(sid);
+            }
+            if let Some(spid) = c.server_parent_id.as_deref().filter(|s| !s.is_empty()) {
+                seed_ids.push(spid);
+            }
+        }
+
+        let mut visited: BTreeSet<String> = BTreeSet::new();
+        let mut relevant_remote_items: Vec<RemoteDriveItem> = Vec::new();
+        for seed in seed_ids {
+            let mut cur = seed.to_string();
+            let mut depth = 0usize;
+            while !cur.is_empty() && depth < 128 && visited.insert(cur.clone()) {
+                depth += 1;
+                if is_local_temp_id(&cur) {
+                    break;
+                }
+                let Some(item) = self.storage.get_remote_item(&cur)? else {
+                    break;
+                };
+                let next_parent = item.parent_id.clone();
+                relevant_remote_items.push(item);
+                cur = next_parent;
+            }
+        }
+
+        Ok(select_next_runnable_op(
+            &ops,
+            &conflicts,
+            &relevant_remote_items,
+        ))
     }
 
     /// Replays the next causally runnable `Pending Change` against Outpost.

@@ -80,5 +80,5 @@ pub use trash::{
 };
 pub use tree::{
     bytes_to_stat_blocks, compute_synced_st_blocks, EffectiveSyncedItem, EffectiveTree,
-    POSIX_STAT_BLOCK_BYTES,
+    RemoteBaseTree, POSIX_STAT_BLOCK_BYTES,
 };
