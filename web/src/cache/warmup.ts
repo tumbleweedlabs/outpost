@@ -441,7 +441,10 @@ export function createWarmupScheduler(options: WarmupSchedulerOptions): WarmupSc
       try {
         if (!getCapabilities()) {
           const caps = await runGatedRequest(signal, async (reqSignal) =>
-            requireData(await apiClient.GET('/api/v1/me/capabilities', { signal: reqSignal })),
+            requireData(await apiClient.GET('/api/v1/me/capabilities', {
+              signal: reqSignal,
+              headers: { 'X-Outpost-Activity': 'background' },
+            })),
           );
           if (!signal.aborted && runEpoch === epoch) {
             queryClient.setQueryData(['capabilities', userID], caps);
@@ -449,7 +452,10 @@ export function createWarmupScheduler(options: WarmupSchedulerOptions): WarmupSc
         }
         if (!getPreferences()) {
           const prefs = await runGatedRequest(signal, async (reqSignal) => {
-            const res = await apiClient.GET('/api/v1/me/preferences', { signal: reqSignal });
+            const res = await apiClient.GET('/api/v1/me/preferences', {
+              signal: reqSignal,
+              headers: { 'X-Outpost-Activity': 'background' },
+            });
             return requireData(res);
           });
           if (!signal.aborted && runEpoch === epoch) {

@@ -3,6 +3,7 @@ import { Link, useNavigate } from '@tanstack/react-router';
 import { X } from 'lucide-react';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { apiClient } from '../api/client';
+import { isPersistentBrowserStorageAllowed } from '../cache/active-store';
 import { hasVisibleElement } from '../lib/overlay-selectors';
 import { requireData } from '../api/result';
 import type { components } from '../api/schema';
@@ -89,7 +90,8 @@ function title(reminder: Reminder) {
 }
 
 // Per-browser reload & new-tab catch-up only (stores key -> due timestamp; never stores dismissals).
-function readSeenReminders(key: string): Map<string, number> {
+function readSeenReminders(key: string, userID: string): Map<string, number> {
+  if (!isPersistentBrowserStorageAllowed(userID)) return new Map();
   try {
     const parsed: unknown = JSON.parse(localStorage.getItem(key) ?? '[]');
     if (!Array.isArray(parsed)) return new Map();
@@ -105,7 +107,8 @@ function readSeenReminders(key: string): Map<string, number> {
   }
 }
 
-function writeSeenReminders(key: string, seen: Map<string, number>) {
+function writeSeenReminders(key: string, seen: Map<string, number>, userID: string) {
+  if (!isPersistentBrowserStorageAllowed(userID)) return;
   try {
     if (seen.size === 0) localStorage.removeItem(key);
     else localStorage.setItem(key, JSON.stringify([...seen]));
@@ -129,7 +132,7 @@ export function CalendarReminderToasts({ userID, timezone, desktop }: {
   const webPush = useWebPushState(userID, 'calendar');
   const inTabDesktop = desktop && webPush.ready && !webPush.active;
   const seenStorageKey = 'outpost.calendar.reminder-seen.' + userID;
-  const [seen] = useState(() => readSeenReminders(seenStorageKey));
+  const [seen] = useState(() => readSeenReminders(seenStorageKey, userID));
   const presented = useRef(new Set<string>());
   const pendingDesktop = useRef<Toast[]>([]);
   const [active, setActive] = useState<Toast[]>([]);
@@ -153,7 +156,7 @@ export function CalendarReminderToasts({ userID, timezone, desktop }: {
     const target = activeRef.current.find((toast) => toast.key === key);
     const tag = target ? calendarNotificationTag(target.reminder.event_id, target.reminder.recurrence_id) : null;
     if (seen.delete(key)) {
-      writeSeenReminders(seenStorageKey, seen);
+      writeSeenReminders(seenStorageKey, seen, userID);
     }
     presented.current.delete(key);
     pendingDesktop.current = pendingDesktop.current.filter((toast) => toast.key !== key);
@@ -266,7 +269,7 @@ export function CalendarReminderToasts({ userID, timezone, desktop }: {
         seenChanged = true;
       }
     }
-    if (seenChanged) writeSeenReminders(seenStorageKey, seen);
+    if (seenChanged) writeSeenReminders(seenStorageKey, seen, userID);
     if (clearedKeys.size > 0) {
       pendingDesktop.current = pendingDesktop.current.filter((t) => !clearedKeys.has(t.key));
       activeRef.current = kept;
@@ -340,7 +343,7 @@ export function CalendarReminderToasts({ userID, timezone, desktop }: {
     if (clearedKeys.size > 0) {
       pendingDesktop.current = pendingDesktop.current.filter((t) => !clearedKeys.has(t.key));
     }
-    if (seenChanged) writeSeenReminders(seenStorageKey, seen);
+    if (seenChanged) writeSeenReminders(seenStorageKey, seen, userID);
     if (activeChanged) {
       const nextActive = [...kept, ...fresh];
       activeRef.current = nextActive;

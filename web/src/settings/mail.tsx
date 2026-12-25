@@ -6,6 +6,7 @@ import { apiClient } from '../api/client';
 import { preferencesQuery } from '../api/queries';
 import { requireData } from '../api/result';
 import type { components } from '../api/schema';
+import { isPersistentBrowserStorageAllowed } from '../cache/active-store';
 import { EmptyState } from '../components/ui/empty-state';
 import { RelativeTime } from '../components/ui/relative-time';
 import { SwitchRow, useSavedMarks } from '../components/ui/switch-row';
@@ -246,6 +247,7 @@ type NavigatorWithUnregister = Navigator & {
 type MailtoHandlerState = 'idle' | 'remembered' | 'requested' | 'removed' | 'blocked' | 'unregister_failed';
 
 function readMailtoHandlerStored(): boolean {
+  if (!isPersistentBrowserStorageAllowed()) return false;
   try {
     return window.localStorage.getItem(MAILTO_HANDLER_STORAGE_KEY) === 'requested';
   } catch {
@@ -254,6 +256,7 @@ function readMailtoHandlerStored(): boolean {
 }
 
 function writeMailtoHandlerStored(requested: boolean): void {
+  if (!isPersistentBrowserStorageAllowed()) return;
   try {
     if (requested) window.localStorage.setItem(MAILTO_HANDLER_STORAGE_KEY, 'requested');
     else window.localStorage.removeItem(MAILTO_HANDLER_STORAGE_KEY);

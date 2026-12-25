@@ -1,6 +1,7 @@
 import { Link } from '@tanstack/react-router';
 import { ChevronDown, ChevronRight, Settings } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
+import { isPersistentBrowserStorageAllowed } from '../cache/active-store';
 import { isMailRowsDrag, type MailDropState, type MailDropVerdict } from './mail-drag';
 import type { MailBadgeMode } from './shell-slots';
 import {
@@ -17,7 +18,7 @@ export function mailViewsExpandedStorageKey(userID: string): string {
 }
 
 export function readMailViewsExpanded(userID: string): boolean {
-  if (typeof window === 'undefined') return true;
+  if (typeof window === 'undefined' || !isPersistentBrowserStorageAllowed(userID)) return true;
   try {
     const raw = window.localStorage.getItem(mailViewsExpandedStorageKey(userID));
     if (raw === 'false') return false;
@@ -29,7 +30,7 @@ export function readMailViewsExpanded(userID: string): boolean {
 }
 
 export function writeMailViewsExpanded(userID: string, expanded: boolean): void {
-  if (typeof window === 'undefined') return;
+  if (typeof window === 'undefined' || !isPersistentBrowserStorageAllowed(userID)) return;
   try {
     window.localStorage.setItem(mailViewsExpandedStorageKey(userID), expanded ? 'true' : 'false');
   } catch {

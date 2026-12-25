@@ -1,6 +1,7 @@
 import { ArrowLeft, ChevronRight, File as FileIcon, Folder } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { APIError } from '../api/result';
+import { isPersistentBrowserStorageAllowed } from '../cache/active-store';
 import { ListEnd } from '../components/ui/list-end';
 import { isIndexing, useListing, type Item } from './listing';
 import { formatSize } from './views';
@@ -11,6 +12,7 @@ function lastFolderKey(rememberAs: string, userID: string) {
 }
 
 function readLastFolder(rememberAs: string, userID: string) {
+  if (!isPersistentBrowserStorageAllowed(userID)) return undefined;
   try {
     return localStorage.getItem(lastFolderKey(rememberAs, userID)) || undefined;
   } catch {
@@ -19,6 +21,7 @@ function readLastFolder(rememberAs: string, userID: string) {
 }
 
 function storeLastFolder(rememberAs: string, userID: string, folder?: string) {
+  if (!isPersistentBrowserStorageAllowed(userID)) return;
   try {
     localStorage.setItem(lastFolderKey(rememberAs, userID), folder ?? '');
   } catch {

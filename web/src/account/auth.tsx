@@ -1,6 +1,6 @@
 import { useSuspenseQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
-import { useState } from 'react';
+import { useId, useState } from 'react';
 import { apiClient } from '../api/client';
 import { instanceQuery } from '../api/queries';
 import { APIError, checkResponse, requireData } from '../api/result';
@@ -10,6 +10,7 @@ import { AccountFields, ActionError, Field, newAccount, PasswordField, submit, S
 import { HTTPSRefusalScreen } from './https-refusal';
 import { Standalone } from './standalone';
 import { forgetHiddenNotices } from '../admin/hidden-notices';
+import './auth.css';
 
 function finishSignIn(destination: string) {
   forgetHiddenNotices();
@@ -45,22 +46,67 @@ export function Setup({ next }: { next: string }) {
   );
 }
 
+function SharedDeviceOption({
+  checked,
+  disabled,
+  onChange,
+}: {
+  checked: boolean;
+  disabled: boolean;
+  onChange: (checked: boolean) => void;
+}) {
+  const id = useId();
+  const hintId = id + '-hint';
+  return (
+    <div
+      className="shared-device-option"
+      data-testid="shared-device-option"
+      data-checked={checked ? 'true' : undefined}
+    >
+      <label className="check-field shared-device-label" htmlFor={id}>
+        <input
+          id={id}
+          type="checkbox"
+          name="shared_device"
+          data-testid="shared-device-checkbox"
+          checked={checked}
+          disabled={disabled}
+          aria-describedby={hintId}
+          onChange={(event) => onChange(event.currentTarget.checked)}
+        />
+        <span className="shared-device-copy">
+          <strong>Shared device</strong>
+          <small id={hintId}>
+            Don’t store local cache or drafts in this browser, and sign out automatically when idle or closed.
+          </small>
+        </span>
+      </label>
+    </div>
+  );
+}
+
 export function Login({ next }: { next: string }) {
   const { data: instance } = useSuspenseQuery(instanceQuery);
   const action = useAction();
   const [challenge, setChallenge] = useState<string>();
   const [recovery, setRecovery] = useState(false);
+  const [sharedDevice, setSharedDevice] = useState(false);
   if (instance.sign_in_refused_reason) {
     return <HTTPSRefusalScreen reason={instance.sign_in_refused_reason} httpsURL={instance.https_url} />;
   }
   const builtIn = instance.login_modes?.includes('built_in');
   const oidcURL = instance.oidc.available && instance.oidc.start_endpoint
-    ? oidcLoginURL(instance.oidc.start_endpoint, next, window.location.origin)
+    ? oidcLoginURL(instance.oidc.start_endpoint, next, window.location.origin, sharedDevice)
     : null;
 
   if (challenge) {
     return (
       <Standalone title="Verify your sign-in">
+        {sharedDevice && (
+          <p className="shared-device-mfa-note" role="status" data-testid="shared-device-mfa-note">
+            Signing in on a shared device. Local browser caching is off and this session will sign out automatically when idle or closed.
+          </p>
+        )}
         <form key="mfa" className="account-form" method="post" action="/api/v1/auth/login/totp" data-testid="mfa-form"
           onSubmit={submit((form) => void action.run(async () => {
             const result = requireData(await apiClient.POST('/api/v1/auth/login/totp', {
@@ -91,7 +137,12 @@ export function Login({ next }: { next: string }) {
         <form key="password" className="account-form" method="post" action="/api/v1/auth/login" data-testid="login-form"
           onSubmit={submit((form, element) => void action.run(async () => {
             const result = requireData(await apiClient.POST('/api/v1/auth/login', {
-              body: { identifier: value(form, 'identifier').trim(), password: value(form, 'password'), next },
+              body: {
+                identifier: value(form, 'identifier').trim(),
+                password: value(form, 'password'),
+                next,
+                shared_device: sharedDevice || undefined,
+              },
             }));
             element.reset();
             if (result.mfa_required) {
@@ -104,9 +155,13 @@ export function Login({ next }: { next: string }) {
           <Field label="Email or username" id="identifier" name="identifier" autoComplete="username"
             autoCapitalize="none" autoCorrect="off" spellCheck={false} required />
           <PasswordField />
+          <SharedDeviceOption checked={sharedDevice} disabled={action.pending} onChange={setSharedDevice} />
           <ActionError error={action.error} />
           <SubmitButton pending={action.pending}>Sign in</SubmitButton>
         </form>
+      )}
+      {!builtIn && (
+        <SharedDeviceOption checked={sharedDevice} disabled={action.pending} onChange={setSharedDevice} />
       )}
       {builtIn && instance.forgot_password_enabled && (
         <Link to="/forgot-password" search={{ next }}>Forgot password?</Link>

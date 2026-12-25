@@ -1,11 +1,14 @@
 import {
   AUTH_BROADCAST_CHANNEL,
   clearActiveUserCacheStore,
+  clearUserLocalStorage,
   closeExternalHandles,
   createTabID,
   defaultCreateBroadcastChannel,
   getActiveUserCacheStore,
   getLocalTabID,
+  isPersistentBrowserStorageAllowed,
+  setBrowserCachePolicy,
   syncBroadcastChannelName,
   syncLeaderLockName,
   type BroadcastChannelFactory,
@@ -105,8 +108,16 @@ function awaitBounded<T>(promise: Promise<T>, timeoutMs: number): Promise<{ valu
   });
 }
 
-function clearNoteRecoveryDirectly(idbFactory: IDBFactory | null, userID: string): Promise<void> {
-  if (!idbFactory || typeof IDBKeyRange === 'undefined') return Promise.resolve();
+async function clearNoteRecoveryDirectly(idbFactory: IDBFactory | null, userID: string, skipIfAbsent = false): Promise<void> {
+  if (!idbFactory || typeof IDBKeyRange === 'undefined') return;
+  if (skipIfAbsent && typeof idbFactory.databases === 'function') {
+    try {
+      const dbs = await idbFactory.databases();
+      if (!dbs.some((d) => d.name === 'outpost-note-recovery')) return;
+    } catch {
+      // Fall through when enumeration is unavailable.
+    }
+  }
   return new Promise<void>((resolve) => {
     try {
       const req = idbFactory.open('outpost-note-recovery', 1);
@@ -161,7 +172,9 @@ export function performTerminalWipe(options: PerformTerminalWipeOptions): Promis
     const store = options.store !== undefined ? options.store : getActiveUserCacheStore();
     const matchingStore = store && store.userID === userID ? store : null;
 
+    const includeSharedKeys = !isPersistentBrowserStorageAllowed(userID);
     clearActiveUserCacheStore(userID);
+    clearUserLocalStorage(userID, { includeSharedKeys, clearMemoryDrafts: true });
     try { options.onLocalCleanup?.(); } catch { /* ignore */ }
 
     let generation: number | undefined = options.remoteGeneration;
@@ -181,7 +194,7 @@ export function performTerminalWipe(options: PerformTerminalWipeOptions): Promis
       const defaultIdb = typeof indexedDB !== 'undefined' && indexedDB ? indexedDB : null;
       const draftsWipeP = (options.clearNoteDrafts
         ? options.clearNoteDrafts(userID)
-        : clearNoteRecoveryDirectly(defaultIdb, userID)
+        : clearNoteRecoveryDirectly(defaultIdb, userID, includeSharedKeys)
       ).catch(() => undefined);
 
       const settled = await awaitBounded(
@@ -251,8 +264,13 @@ export async function performCacheDisabledWipe(
   const matchingStore = store && store.userID === userID ? store : null;
 
   if (disableCache) {
+    setBrowserCachePolicy(userID, false);
     matchingStore?.setDisabled(true);
   }
+  // Live cache-disabled wipes (SSE / Admin / User disable) scrub disk storage only,
+  // preserving in-memory note drafts so editing continues without data loss; manual
+  // "Clear browser cache on this device" (disableCache === false) clears memory drafts too.
+  clearUserLocalStorage(userID, { includeSharedKeys: true, clearMemoryDrafts: !disableCache });
 
   const idbWipeP: Promise<number | undefined> = matchingStore
     ? matchingStore.wipe({ terminal: false, disableCache })
@@ -263,7 +281,7 @@ export async function performCacheDisabledWipe(
   const defaultIdb = typeof indexedDB !== 'undefined' && indexedDB ? indexedDB : null;
   const draftsWipeP = (options.clearNoteDrafts
     ? options.clearNoteDrafts(userID)
-    : clearNoteRecoveryDirectly(defaultIdb, userID)
+    : clearNoteRecoveryDirectly(defaultIdb, userID, true)
   ).catch(() => undefined);
 
   const settled = await awaitBounded(
@@ -281,6 +299,40 @@ export async function performCacheDisabledWipe(
   });
 
   return { generation, timedOut: settled.timedOut };
+}
+
+/**
+ * Enforces disabled browser cache policy on disk: wipes immediately when
+ * transitioning from enabled -> disabled, or only when an existing Outpost
+ * database is already present on disk (avoiding creating empty DBs on a clean
+ * Shared Device browser).
+ */
+export async function wipeDisabledCacheIfPresent(
+  options: Omit<PerformCacheDisabledWipeOptions, 'disableCache'> & {
+    readonly transitionedOff: boolean;
+    readonly indexedDB?: IDBFactory | null;
+  },
+): Promise<void> {
+  if (options.transitionedOff) {
+    await performCacheDisabledWipe({ ...options, disableCache: true });
+    return;
+  }
+  const idbFactory =
+    options.indexedDB !== undefined
+      ? options.indexedDB
+      : typeof indexedDB !== 'undefined' && indexedDB
+        ? indexedDB
+        : null;
+  if (!idbFactory || typeof idbFactory.databases !== 'function') return;
+  try {
+    const dbs = await idbFactory.databases();
+    const userDbName = `${CACHE_DB_PREFIX}${encodeURIComponent(options.userID)}`;
+    if (dbs.some((d) => d.name === userDbName || d.name === 'outpost-note-recovery')) {
+      await performCacheDisabledWipe({ ...options, disableCache: true });
+    }
+  } catch {
+    // Ignore restricted IDB enumeration.
+  }
 }
 
 export interface ColdUnauthorizedWipeOptions {

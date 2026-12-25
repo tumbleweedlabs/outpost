@@ -7,6 +7,7 @@
  * Tasks UI, CodeMirror, or drag-and-drop into the initial bundle.
  */
 import { create } from 'zustand';
+import { isPersistentBrowserStorageAllowed } from '../cache/active-store';
 import { readStoredSplitSize, writeStoredSplitSize } from '../components/ui/split-pane-math';
 import { isPhoneViewport, PHONE_MEDIA_QUERY } from '../lib/phone';
 import type { CreateActionSeed } from '../shell/create-actions';
@@ -99,7 +100,7 @@ export function readStoredWorkbenchPinned(
   userID: string,
   storage: Pick<Storage, 'getItem'> | null = defaultStorage(),
 ): boolean {
-  if (!userID || !storage) return false;
+  if (!userID || !storage || !isPersistentBrowserStorageAllowed(userID)) return false;
   try {
     return storage.getItem(workbenchPinnedStorageKey(userID)) === '1';
   } catch {
@@ -111,7 +112,7 @@ export function readStoredWorkbenchPinnedOpen(
   userID: string,
   storage: Pick<Storage, 'getItem'> | null = defaultStorage(),
 ): boolean {
-  if (!userID || !storage) return false;
+  if (!userID || !storage || !isPersistentBrowserStorageAllowed(userID)) return false;
   try {
     return storage.getItem(workbenchPinnedOpenStorageKey(userID)) === '1';
   } catch {
@@ -124,7 +125,7 @@ export function writeStoredWorkbenchPinned(
   pinned: boolean,
   storage: Pick<Storage, 'setItem' | 'removeItem'> | null = defaultStorage(),
 ): void {
-  if (!userID || !storage) return;
+  if (!userID || !storage || !isPersistentBrowserStorageAllowed(userID)) return;
   try {
     if (pinned) {
       storage.setItem(workbenchPinnedStorageKey(userID), '1');
@@ -141,7 +142,7 @@ export function writeStoredWorkbenchPinnedOpen(
   open: boolean | null,
   storage: Pick<Storage, 'setItem' | 'removeItem'> | null = defaultStorage(),
 ): void {
-  if (!userID || !storage) return;
+  if (!userID || !storage || !isPersistentBrowserStorageAllowed(userID)) return;
   try {
     if (open === null) {
       storage.removeItem(workbenchPinnedOpenStorageKey(userID));
@@ -198,7 +199,7 @@ export function readStoredWorkbenchWidth(
   userID: string,
   storage?: Pick<Storage, 'getItem'> | null,
 ): number {
-  if (!userID) return WORKBENCH_DEFAULT_WIDTH;
+  if (!userID || !isPersistentBrowserStorageAllowed(userID)) return WORKBENCH_DEFAULT_WIDTH;
   const stored = readStoredSplitSize(workbenchWidthStorageKey(userID), storage);
   if (stored === null) return WORKBENCH_DEFAULT_WIDTH;
   return Math.min(Math.max(Math.round(stored), WORKBENCH_MIN_WIDTH), WORKBENCH_MAX_WIDTH);
@@ -209,7 +210,7 @@ export function writeStoredWorkbenchWidth(
   width: number | null,
   storage?: Pick<Storage, 'setItem' | 'removeItem'> | null,
 ): void {
-  if (!userID) return;
+  if (!userID || !isPersistentBrowserStorageAllowed(userID)) return;
   writeStoredSplitSize(workbenchWidthStorageKey(userID), width, storage);
 }
 

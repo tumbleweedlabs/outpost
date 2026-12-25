@@ -1,10 +1,12 @@
 import type { Query, QueryClient } from '@tanstack/react-query';
 import type { EventSourceMessage } from 'eventsource-parser/stream';
-import { preferencesQuery } from '../api/queries';
+import { capabilitiesQuery, preferencesQuery } from '../api/queries';
 import { getQuerySeq, parseLatestSeq, subscribeQuerySeq } from '../api/query-seq';
 import {
+  clearUserLocalStorage,
   consumePreOpenApiSeq,
   getActiveUserCacheStore,
+  setBrowserCachePolicy,
   withoutQueryPersistence,
   type BroadcastChannelFactory,
 } from '../cache/active-store';
@@ -420,11 +422,13 @@ export function createWorkspaceEventDispatcher(
 
     function refreshEphemeralOperationalQueries() {
       // Ephemeral operational SSE events (job.updated, preview.ready, sync.status,
-      // storage.usage_changed, quota.warning, drive.watch_changed) carry no SSE id
-      // and are never replayed across disconnects.
+      // storage.usage_changed, quota.warning, drive.watch_changed, browser_cache.invalidated)
+      // carry no SSE id and are never replayed across disconnects.
       void queryClient.invalidateQueries({ queryKey: ['jobs'], refetchType: 'active' });
       void queryClient.invalidateQueries({ queryKey: syncConnectionsKey(userID), refetchType: 'active' });
       void queryClient.invalidateQueries({ queryKey: ['drive', userID, 'watch'], refetchType: 'active' });
+      void queryClient.invalidateQueries({ queryKey: capabilitiesQuery(userID).queryKey, refetchType: 'active' });
+      preferences.queue();
       storageUsage.queue();
       for (const variant of ['thumbnail', 'preview'] as const) {
         void queryClient.invalidateQueries({
@@ -768,6 +772,21 @@ export function createWorkspaceEventDispatcher(
         case 'drive.watch_changed':
           handleDriveWatchChanged(data);
           break;
+        case 'browser_cache.invalidated': {
+          const store = getCacheStore();
+          const matchingStore = store && store.userID === userID ? store : null;
+          setBrowserCachePolicy(userID, false);
+          matchingStore?.setDisabled(true);
+          clearUserLocalStorage(userID, { includeSharedKeys: true, clearMemoryDrafts: false });
+          void queryClient.invalidateQueries({ queryKey: capabilitiesQuery(userID).queryKey });
+          preferences.queue();
+          const gen = matchingStore?.getGeneration() ?? 0;
+          onCacheDisabledWipe?.(gen, true);
+          for (const listener of [...cacheDisabledWipeListeners]) {
+            if (cacheDisabledWipeListeners.has(listener)) listener(gen, true);
+          }
+          break;
+        }
         case 'item.changed':
         case 'sync.status':
           handlePillarChange(event, data, id, eventRole);
@@ -924,7 +943,13 @@ export function createWorkspaceEventDispatcher(
         cacheDisabledWipe(generation, disableCache) {
           if (!active) return;
           const store = getCacheStore();
-          if (store && store.userID === userID && disableCache) store.setDisabled(true);
+          if (disableCache) {
+            setBrowserCachePolicy(userID, false);
+            if (store && store.userID === userID) store.setDisabled(true);
+            void queryClient.invalidateQueries({ queryKey: capabilitiesQuery(userID).queryKey });
+            preferences.queue();
+          }
+          clearUserLocalStorage(userID, { includeSharedKeys: true, clearMemoryDrafts: !disableCache });
           onCacheDisabledWipe?.(generation, disableCache);
           for (const listener of [...cacheDisabledWipeListeners]) {
             if (cacheDisabledWipeListeners.has(listener)) listener(generation, disableCache);

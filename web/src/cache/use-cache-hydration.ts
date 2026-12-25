@@ -3,10 +3,15 @@ import { useEffect, useState } from 'react';
 import {
   AUTH_BROADCAST_CHANNEL,
   clearActiveUserCacheStore,
+  clearBrowserCachePolicy,
+  clearUserLocalStorage,
   defaultCreateBroadcastChannel,
   getActiveUserCacheStore,
   getLocalTabID,
+  isPersistentBrowserStorageAllowed,
+  registerLocalStorageClearHook,
   registerSessionWipeTrigger,
+  setBrowserCachePolicy,
   syncBroadcastChannelName,
   triggerRegisteredSessionWipe,
 } from './active-store';
@@ -22,7 +27,17 @@ import {
   type CacheApp,
 } from './types';
 
-export { registerSessionWipeTrigger, triggerRegisteredSessionWipe };
+export {
+  clearBrowserCachePolicy,
+  clearUserLocalStorage,
+  getActiveUserCacheStore,
+  getLocalTabID,
+  isPersistentBrowserStorageAllowed,
+  registerLocalStorageClearHook,
+  registerSessionWipeTrigger,
+  setBrowserCachePolicy,
+  triggerRegisteredSessionWipe,
+};
 export type { TerminalWipeReason, TerminalWipeResult };
 
 export type CacheRuntime = typeof import('./runtime');
@@ -38,7 +53,7 @@ function hasIndexedDB(): boolean {
 }
 
 export function isHydrationInstantReady(userID: string, app: CacheApp | null): boolean {
-  if (app === null || hydratedUsers.has(userID)) return true;
+  if (app === null || hydratedUsers.has(userID) || !isPersistentBrowserStorageAllowed(userID)) return true;
   const existing = getActiveUserCacheStore();
   if (existing && existing.userID === userID) {
     if (existing.isDisabled()) return true;
@@ -101,7 +116,9 @@ export function startWorkspaceCacheHydration(options: RunHydrationLifecycleOptio
   void loadRuntime()
     .then(async (rt) => {
       if (signal.aborted) return;
-      const store = rt.setActiveUserCacheStore(userID);
+      const disabledByPolicy = !isPersistentBrowserStorageAllowed(userID);
+      const store = rt.setActiveUserCacheStore(userID, disabledByPolicy ? { disabled: true } : undefined);
+      if (disabledByPolicy) store.setDisabled(true);
       detachPersistence = rt.attachQueryPersistence(queryClient, store);
 
       const scheduleBg = (excludeApp: CacheApp | null) => {
@@ -227,8 +244,10 @@ export async function runWorkspaceTerminalWipe(
   const { loadRuntime = () => import('./runtime'), ...rest } = options;
   const timeoutMs = rest.timeoutMs ?? SIGN_OUT_WIPE_TIMEOUT_MS;
   hydratedUsers.delete(rest.userID);
+  const includeSharedKeys = !isPersistentBrowserStorageAllowed(rest.userID);
   const existing = rest.store !== undefined ? rest.store : getActiveUserCacheStore();
   clearActiveUserCacheStore(rest.userID);
+  clearUserLocalStorage(rest.userID, { includeSharedKeys, clearMemoryDrafts: true });
   try { rest.onLocalCleanup?.(); } catch { /* ignore */ }
 
   const startedAt = Date.now();
@@ -270,6 +289,8 @@ export async function runWorkspaceCacheDisabledWipe(
   const { loadRuntime = () => import('./runtime'), ...rest } = options;
   const disableCache = rest.disableCache ?? true;
   hydratedUsers.delete(rest.userID);
+  if (disableCache) setBrowserCachePolicy(rest.userID, false);
+  clearUserLocalStorage(rest.userID, { includeSharedKeys: true, clearMemoryDrafts: !disableCache });
   const existing = rest.store !== undefined ? rest.store : getActiveUserCacheStore();
   if (disableCache && existing?.userID === rest.userID) existing.setDisabled(true);
   const rt = await raceRuntime(loadRuntime, rest.timeoutMs ?? SIGN_OUT_WIPE_TIMEOUT_MS);
@@ -278,6 +299,26 @@ export async function runWorkspaceCacheDisabledWipe(
     ...rest,
     store: existing,
     wipePersistentStore: (uid) => rt.wipeUserCacheStore(uid, { terminal: false, disableCache }),
+  });
+}
+
+export async function syncDisabledBrowserCacheOnDisk(
+  userID: string,
+  transitionedOff: boolean,
+  loadRuntime: () => Promise<CacheRuntime> = () => import('./runtime'),
+): Promise<void> {
+  hydratedUsers.delete(userID);
+  setBrowserCachePolicy(userID, false);
+  clearUserLocalStorage(userID, { includeSharedKeys: true, clearMemoryDrafts: false });
+  const existing = getActiveUserCacheStore();
+  if (existing?.userID === userID) existing.setDisabled(true);
+  const rt = await raceRuntime(loadRuntime, SIGN_OUT_WIPE_TIMEOUT_MS);
+  if (!rt) return;
+  await rt.wipeDisabledCacheIfPresent({
+    userID,
+    transitionedOff,
+    store: existing,
+    wipePersistentStore: (uid) => rt.wipeUserCacheStore(uid, { terminal: false, disableCache: true }),
   });
 }
 
