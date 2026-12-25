@@ -59,6 +59,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) (int, err
 	fs.IntVar(&seed.Notes, "notes", seed.Notes, "Seeded Notes")
 	fs.IntVar(&seed.Events, "events", seed.Events, "Seeded Calendar events")
 	fs.IntVar(&seed.Contacts, "contacts", seed.Contacts, "Seeded Contacts")
+	fs.IntVar(&seed.Tasks, "tasks", seed.Tasks, "Seeded Tasks")
 	limits := loadgate.DefaultLimits()
 	fs.IntVar(&limits.MinLatencySamples, "min-samples", limits.MinLatencySamples, "Fewest list and fewest search requests, each, made while mail sync and the upload run")
 	if err := fs.Parse(args); err != nil {

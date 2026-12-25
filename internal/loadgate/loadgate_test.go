@@ -14,6 +14,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/tumbleweedlabs/outpost/internal/mail"
 )
 
 func ms(n float64) time.Duration { return time.Duration(n * float64(time.Millisecond)) }
@@ -75,7 +77,12 @@ func TestBaselineBudgetsAndRecord(t *testing.T) {
 		t.Fatalf("missing runner error = %v, want ErrNoBaseline", err)
 	}
 
-	b.Record("laptop", RunnerBaseline{RecordedAt: "2026-12-02T00:00:00Z", ListP95MS: 5, SearchP95MS: 7})
+	b.Record("laptop", RunnerBaseline{
+		RecordedAt:    "2026-12-02T00:00:00Z",
+		ListP95MS:     5,
+		SearchP95MS:   7,
+		EndpointP95MS: map[string]float64{"/api/v1/calendar/occurrences[1m]": 20, "POST /api/v1/notes/batch": 4},
+	})
 	if err := b.Save(path); err != nil {
 		t.Fatal(err)
 	}
@@ -83,11 +90,26 @@ func TestBaselineBudgetsAndRecord(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := reloaded.Budgets("laptop"); err != nil {
+	laptopBudgets, err := reloaded.Budgets("laptop")
+	if err != nil {
 		t.Fatalf("recorded runner has no budget: %v", err)
+	}
+	// 20 * 1.5 = 30; 4 + 10 = 14 (min_headroom_ms applies).
+	if laptopBudgets.EndpointP95MS["/api/v1/calendar/occurrences[1m]"] != 30 || laptopBudgets.EndpointP95MS["POST /api/v1/notes/batch"] != 14 {
+		t.Fatalf("endpoint budgets = %+v, want occurrences=30 batch=14", laptopBudgets.EndpointP95MS)
 	}
 	if _, err := reloaded.Budgets("ci"); err != nil {
 		t.Fatalf("recording one runner dropped another: %v", err)
+	}
+
+	b.Record("bad-ep", RunnerBaseline{
+		RecordedAt:    "2026-12-02T00:00:00Z",
+		ListP95MS:     5,
+		SearchP95MS:   7,
+		EndpointP95MS: map[string]float64{"/api/v1/tasks?view=board": 0},
+	})
+	if _, err := b.Budgets("bad-ep"); err == nil {
+		t.Fatal("zero endpoint P95 was accepted")
 	}
 
 	if err := os.WriteFile(path, []byte(`{"headroom": 0.9, "runners": {}}`), 0o644); err != nil {
@@ -110,6 +132,10 @@ func TestRepoBaselineLoads(t *testing.T) {
 		if _, err := b.Budgets(name); err != nil {
 			t.Fatalf("runner %q: %v", name, err)
 		}
+	}
+	wantEndpoints := HotEndpointKeys()
+	if !slices.Equal(b.TrackedEndpoints, wantEndpoints) {
+		t.Fatalf("baseline.json tracked_endpoints = %v, want %v", b.TrackedEndpoints, wantEndpoints)
 	}
 }
 
@@ -444,5 +470,171 @@ func TestJobRetries(t *testing.T) {
 	}
 	if lines := retries.Lines(); len(lines) != 3 || !strings.Contains(lines[0], "job_1") {
 		t.Fatalf("lines = %v", lines)
+	}
+}
+
+func TestBuildListRequestsCoversAllHotEndpoints(t *testing.T) {
+	t.Parallel()
+
+	var (
+		mu             sync.Mutex
+		batchItemCount int
+	)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/mail/views":
+			_ = json.NewEncoder(w).Encode(mail.MailViewListResponse{
+				Items: []mail.MailViewResource{
+					{ID: mail.MailViewVIP, Kind: mail.MailViewKindBuiltIn, Name: "VIP"},
+					{ID: "mrl_rule1", Kind: mail.MailViewKindRule, Name: "Projects"},
+				},
+			})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/notes":
+			_, _ = io.WriteString(w, `{"items":[{"id":"itm_note1"},{"id":"itm_note2"}]}`)
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/notes/batch":
+			var body struct {
+				ItemIDs []string `json:"item_ids"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+			mu.Lock()
+			batchItemCount = len(body.ItemIDs)
+			mu.Unlock()
+			_, _ = io.WriteString(w, `{"items":[]}`)
+		default:
+			_, _ = io.WriteString(w, `{"items":[]}`)
+		}
+	}))
+	defer srv.Close()
+
+	client, err := NewClient(srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, 6, 15, 12, 0, 0, 0, time.UTC)
+	reqs := buildListRequests(t.Context(), client, now)
+
+	var gotKeys []string
+	var lat latencies
+	for _, req := range reqs {
+		gotKeys = append(gotKeys, req.MetricKey)
+		d, err := client.TimedRequest(t.Context(), req.Method, req.Path, req.Body)
+		if err != nil {
+			t.Fatalf("TimedRequest(%s %s): %v", req.Method, req.Path, err)
+		}
+		lat.addKey(req.MetricKey, d)
+	}
+	slices.Sort(gotKeys)
+	wantKeys := HotEndpointKeys()
+	if !slices.Equal(gotKeys, wantKeys) {
+		t.Fatalf("built metric keys = %v, want %v", gotKeys, wantKeys)
+	}
+
+	mu.Lock()
+	gotBatchCount := batchItemCount
+	mu.Unlock()
+	if gotBatchCount != 2 {
+		t.Fatalf("POST /api/v1/notes/batch item_ids count = %d, want 2", gotBatchCount)
+	}
+
+	summary := lat.summary()
+	if summary.Samples != len(wantKeys) {
+		t.Fatalf("summary.Samples = %d, want %d", summary.Samples, len(wantKeys))
+	}
+	for _, k := range wantKeys {
+		if summary.EndpointSamples[k] != 1 {
+			t.Errorf("EndpointSamples[%q] = %d, want 1", k, summary.EndpointSamples[k])
+		}
+		if _, ok := summary.EndpointP50[k]; !ok {
+			t.Errorf("missing EndpointP50[%q]", k)
+		}
+		if _, ok := summary.EndpointP95[k]; !ok {
+			t.Errorf("missing EndpointP95[%q]", k)
+		}
+		if _, ok := summary.EndpointMax[k]; !ok {
+			t.Errorf("missing EndpointMax[%q]", k)
+		}
+	}
+}
+
+func TestEvaluateHotEndpointsAndPerEndpointBudgets(t *testing.T) {
+	t.Parallel()
+
+	limits := DefaultLimits()
+	limits.RequiredEndpoints = []string{
+		"/api/v1/calendar/occurrences[1m]",
+		"/api/v1/calendar/birthdays",
+		"POST /api/v1/notes/batch",
+	}
+	budgets := &Budgets{
+		Runner:      "ci",
+		ListP95MS:   60,
+		SearchP95MS: 80,
+		EndpointP95MS: map[string]float64{
+			"/api/v1/calendar/occurrences[1m]": 25,
+			"/api/v1/calendar/birthdays":       15,
+			"POST /api/v1/notes/batch":         20,
+		},
+	}
+
+	r := passingResults()
+	r.List.EndpointP95 = map[string]float64{
+		"/api/v1/calendar/occurrences[1m]": 18,
+		"/api/v1/calendar/birthdays":       9,
+		"POST /api/v1/notes/batch":         14,
+	}
+	r.List.EndpointSamples = map[string]int{
+		"/api/v1/calendar/occurrences[1m]": 25,
+		"/api/v1/calendar/birthdays":       25,
+		"POST /api/v1/notes/batch":         25,
+	}
+	Evaluate(&r, limits, budgets, nil)
+	if !r.Pass {
+		t.Fatalf("expected pass, failed=%v", failedChecks(r))
+	}
+
+	// Over-budget endpoint fails endpoint_p95, but is excluded from FailedBesidesLatency.
+	over := r
+	over.List.EndpointP95 = map[string]float64{
+		"/api/v1/calendar/occurrences[1m]": 30,
+		"/api/v1/calendar/birthdays":       9,
+		"POST /api/v1/notes/batch":         14,
+	}
+	Evaluate(&over, limits, budgets, nil)
+	if over.Pass || !slices.Equal(failedChecks(over), []string{"endpoint_p95"}) {
+		t.Fatalf("over-budget failed=%v, want [endpoint_p95]", failedChecks(over))
+	}
+	if nonLat := over.FailedBesidesLatency(); len(nonLat) != 0 {
+		t.Fatalf("FailedBesidesLatency = %v, want empty for latency-only failure", nonLat)
+	}
+
+	// Under-sampled required hot endpoint fails hot_endpoints AND blocks recording.
+	undersampled := r
+	undersampled.List.EndpointSamples = map[string]int{
+		"/api/v1/calendar/occurrences[1m]": 25,
+		"/api/v1/calendar/birthdays":       25,
+		"POST /api/v1/notes/batch":         10,
+	}
+	Evaluate(&undersampled, limits, budgets, nil)
+	if undersampled.Pass || !slices.Equal(failedChecks(undersampled), []string{"hot_endpoints"}) {
+		t.Fatalf("under-sampled endpoint failed=%v, want [hot_endpoints]", failedChecks(undersampled))
+	}
+	if nonLat := undersampled.FailedBesidesLatency(); !slices.Equal(nonLat, []string{"hot_endpoints"}) {
+		t.Fatalf("FailedBesidesLatency = %v, want [hot_endpoints]", nonLat)
+	}
+
+	// Unsampled budgeted endpoint fails endpoint_p95 even when RequiredEndpoints is empty.
+	unsampledBudget := r
+	unsampledBudget.List.EndpointP95 = map[string]float64{
+		"/api/v1/calendar/occurrences[1m]": 18,
+		"/api/v1/calendar/birthdays":       9,
+	}
+	noReqLimits := DefaultLimits()
+	Evaluate(&unsampledBudget, noReqLimits, budgets, nil)
+	if unsampledBudget.Pass || !slices.Equal(failedChecks(unsampledBudget), []string{"endpoint_p95"}) {
+		t.Fatalf("unsampled budgeted endpoint failed=%v, want [endpoint_p95]", failedChecks(unsampledBudget))
 	}
 }
