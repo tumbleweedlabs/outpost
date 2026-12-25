@@ -25,6 +25,7 @@ import { RecentMail } from './contact-mail';
 import { ContactMailVIPToggle } from './contact-mail-vip';
 import { avatarLook, displayName } from './contact-list';
 import { ContactAvatar } from './contact-photo';
+import { isOptimisticContactID } from './optimistic';
 
 type Card = components['schemas']['ContactOutputBody'];
 type Detail = components['schemas']['Detail'];
@@ -206,6 +207,8 @@ export function ContactCard({ userID, card, readOnly, busy, trashed = false, bac
 }) {
   const dateTimePrefs = useDateTimePreferences(userID);
   const externalLookupsAllowed = useExternalLookupsAllowed(userID);
+  const optimistic = isOptimisticContactID(card.id);
+  const effectiveBusy = busy || optimistic;
   const name = displayName(card);
   const more = useRef<HTMLButtonElement>(null);
   const [dialog, setDialog] = useState<'vcard' | 'groups'>();
@@ -230,17 +233,17 @@ export function ContactCard({ userID, card, readOnly, busy, trashed = false, bac
   return (
     <article className="contact-card-pane" aria-labelledby="contact-card-name">
       <PillarBar className="contacts-detail-bar" replaced={barReplaced}>
-        {back && <IconButton icon={ChevronLeft} label="Back to Contacts" className="contacts-back" disabled={busy} onClick={back} />}
+        {back && <IconButton icon={ChevronLeft} label="Back to Contacts" className="contacts-back" onClick={back} />}
         <div className="pillar-bar-actions">
-          {!readOnly && <IconButton icon={Pencil} label="Edit" shortcut={editShortcut} disabled={busy} onClick={edit} />}
+          {!readOnly && <IconButton icon={Pencil} label="Edit" shortcut={editShortcut} disabled={effectiveBusy} onClick={edit} />}
           <Menu side="bottom" align="end" trigger={<MenuTrigger render={<IconButton ref={more} icon={Ellipsis} label="Actions for this contact" />} />}>
             <MenuLinkItem className="menu-item" href={`/api/v1/contacts/${card.id}/export`} download>Export vCard</MenuLinkItem>
-            <MenuItem className="menu-item" onClick={() => setDialog('vcard')}>View raw vCard</MenuItem>
-            {!readOnly && <MenuItem className="menu-item" disabled={busy} onClick={() => setDialog('groups')}>Add to group…</MenuItem>}
-            {move && <MenuItem className="menu-item" disabled={busy} onClick={move}>Move to address book…</MenuItem>}
+            <MenuItem className="menu-item" disabled={optimistic} onClick={() => setDialog('vcard')}>View raw vCard</MenuItem>
+            {!readOnly && <MenuItem className="menu-item" disabled={effectiveBusy} onClick={() => setDialog('groups')}>Add to group…</MenuItem>}
+            {move && <MenuItem className="menu-item" disabled={effectiveBusy} onClick={move}>Move to address book…</MenuItem>}
             {!readOnly && <>
               <MenuSeparator className="menu-separator" />
-              <MenuItem className="menu-item" data-tone="danger" disabled={busy} onClick={remove}>Move to Trash</MenuItem>
+              <MenuItem className="menu-item" data-tone="danger" disabled={effectiveBusy} onClick={remove}>Move to Trash</MenuItem>
             </>}
           </Menu>
         </div>
@@ -266,18 +269,20 @@ export function ContactCard({ userID, card, readOnly, busy, trashed = false, bac
               align="start"
               testID="contact-add-to-tasks"
             />
-            {!trashed && (
+            {!trashed && !optimistic && (
               <ContactMailVIPToggle
                 key={'vip:' + card.id}
                 userID={userID}
                 contactID={card.id}
                 contactName={name}
-                disabled={busy}
+                disabled={effectiveBusy}
               />
             )}
           </div>
-          <ContactGroupChips key={card.id} scope={{ userID, bookID: card.address_book_id }} contactID={card.id} readOnly={readOnly}
-            assigning={dialog === 'groups'} doneAssigning={() => setDialog(undefined)} finalFocus={more} />
+          {!optimistic && (
+            <ContactGroupChips key={card.id} scope={{ userID, bookID: card.address_book_id }} contactID={card.id} readOnly={readOnly}
+              assigning={dialog === 'groups'} doneAssigning={() => setDialog(undefined)} finalFocus={more} />
+          )}
           {fields.length > 0 && <dl className="contact-fields">{fields.map((detail) => {
             const label = detailName(detail);
             const { node, text } = formatContactFieldValue(detail, name, dateTimePrefs, externalLookupsAllowed);
@@ -297,26 +302,30 @@ export function ContactCard({ userID, card, readOnly, busy, trashed = false, bac
               {notes.map((note) => <p key={note.line}>{note.value}</p>)}
             </section>
           )}
-          <LinkedTasksList
-            key={'tasks:' + card.id}
-            userID={userID}
-            kind="contact"
-            targetID={card.id}
-            contactName={name}
-            hideWhenEmpty={false}
-            emptyText="No linked tasks."
-            testID="contact-linked-tasks"
-            headerAction={
-              <AddToTasksMenu
+          {!optimistic && (
+            <>
+              <LinkedTasksList
+                key={'tasks:' + card.id}
                 userID={userID}
-                target={{ kind: 'contact', id: card.id, title: name }}
-                variant="compact"
-                testID="contact-tasks-add-to-tasks"
+                kind="contact"
+                targetID={card.id}
+                contactName={name}
+                hideWhenEmpty={false}
+                emptyText="No linked tasks."
+                testID="contact-linked-tasks"
+                headerAction={
+                  <AddToTasksMenu
+                    userID={userID}
+                    target={{ kind: 'contact', id: card.id, title: name }}
+                    variant="compact"
+                    testID="contact-tasks-add-to-tasks"
+                  />
+                }
               />
-            }
-          />
-          <RecentMail key={'mail:' + card.id} userID={userID} name={name}
-            emails={details.flatMap(({ kind, value }) => kind === 'EMAIL' ? [value.replace(/^mailto:/i, '')] : [])} />
+              <RecentMail key={'mail:' + card.id} userID={userID} name={name}
+                emails={details.flatMap(({ kind, value }) => kind === 'EMAIL' ? [value.replace(/^mailto:/i, '')] : [])} />
+            </>
+          )}
         </div>
       </div>
       {dialog === 'vcard' && <RawVCardDialog userID={userID} contactID={card.id} finalFocus={more} close={() => setDialog(undefined)} />}

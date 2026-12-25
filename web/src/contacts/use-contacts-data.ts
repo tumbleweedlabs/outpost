@@ -8,6 +8,7 @@ import { displayName, type ContactSort } from './contact-list';
 import { contactsQueryRoot } from './contacts-types';
 import { useHeldCount, useHeldDeletes } from './held-deletes';
 import { useContactsWindow } from './use-contacts-window';
+import { isOptimisticContactID } from './optimistic';
 
 export interface UseContactsDataOptions {
   userID: string;
@@ -54,13 +55,13 @@ export function useContactsData({
 
   const detail = useQuery({
     queryKey: [...root, 'card', contactID],
-    enabled: !!contactID,
+    enabled: !!contactID && !isOptimisticContactID(contactID),
     queryFn: async ({ signal }) => {
       const result = await apiClient.GET('/api/v1/contacts/{id}', { params: { path: { id: contactID } }, signal });
       return { card: requireData(result), etag: result.response.headers.get('ETag') ?? '' };
     },
   });
-  const card = detail.isSuccess ? detail.data.card : undefined;
+  const card = (detail.isSuccess || isOptimisticContactID(contactID)) ? detail.data?.card : undefined;
 
   useEffect(() => {
     if (!card) return;
