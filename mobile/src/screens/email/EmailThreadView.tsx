@@ -2169,6 +2169,7 @@ export interface RegisterEmailOverlayDetailOptions {
   readonly queueEngine?: PendingChangesEngine | null;
   readonly cacheStore?: CacheStore | null;
   readonly instanceUrl?: string | null;
+  readonly capabilities?: CapabilitySource;
   readonly isOffline?: boolean;
 }
 
@@ -2191,6 +2192,7 @@ export function registerEmailOverlayDetailRenderers(
         queueEngine={options.queueEngine}
         cacheStore={options.cacheStore}
         instanceUrl={options.instanceUrl}
+        capabilities={options.capabilities}
         isOffline={options.isOffline}
         onOverlayStatus={onUpdateStatus}
         onClose={onClose}
@@ -2210,6 +2212,7 @@ export function registerEmailOverlayDetailRenderers(
         queueEngine={options.queueEngine}
         cacheStore={options.cacheStore}
         instanceUrl={options.instanceUrl}
+        capabilities={options.capabilities}
         isOffline={options.isOffline}
         onOverlayStatus={onUpdateStatus}
         onClose={onClose}

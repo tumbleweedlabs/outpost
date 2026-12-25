@@ -342,6 +342,10 @@ public final class MailHtmlWebViewCore: UIView, WKNavigationDelegate, WKUIDelega
   }
 
   public func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+    let nsError = error as NSError
+    if nsError.domain == NSURLErrorDomain && nsError.code == NSURLErrorCancelled {
+      return
+    }
     delegate?.mailHtmlWebView(self, didFailWithError: error.localizedDescription)
   }
 
