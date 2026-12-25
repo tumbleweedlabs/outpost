@@ -253,7 +253,6 @@ private final class ProcessLineWatcher: @unchecked Sendable {
     matching predicate: @escaping @Sendable (String) -> Bool
   ) async throws -> String {
     try await withCheckedThrowingContinuation { continuation in
-      let timer = DispatchSource.makeTimerSource(queue: DispatchQueue(label: "com.tumbleweedlabs.outpost.integration.line-timeout"))
       let gate = IntegrationOnceGate()
 
       lock.lock()
@@ -273,6 +272,7 @@ private final class ProcessLineWatcher: @unchecked Sendable {
         return
       }
 
+      let timer = DispatchSource.makeTimerSource(queue: DispatchQueue(label: "com.tumbleweedlabs.outpost.integration.line-timeout"))
       let wrappedPredicate: @Sendable (String) -> Bool = { line in
         predicate(line)
       }
@@ -1031,16 +1031,13 @@ final class IntegrationSSEEventCollector: @unchecked Sendable {
   ) async throws -> DriveSSEEvent {
     let matched: DriveSSEEvent? = await withCheckedContinuation { continuation in
       let gate = IntegrationOnceGate()
-      let timer = DispatchSource.makeTimerSource(queue: DispatchQueue(label: "com.tumbleweedlabs.outpost.integration.sse-wait"))
       lock.lock()
       if let existing = events.first(where: predicate) {
         lock.unlock()
         gate.runOnce { continuation.resume(returning: existing) }
         return
       }
-      waiters.append((predicate: predicate, gate: gate, timer: timer, cont: continuation))
-      lock.unlock()
-
+      let timer = DispatchSource.makeTimerSource(queue: DispatchQueue(label: "com.tumbleweedlabs.outpost.integration.sse-wait"))
       timer.schedule(deadline: .now() + timeoutSeconds)
       timer.setEventHandler { [weak self] in
         timer.cancel()
@@ -1050,6 +1047,8 @@ final class IntegrationSSEEventCollector: @unchecked Sendable {
         gate.runOnce { continuation.resume(returning: nil) }
       }
       timer.resume()
+      waiters.append((predicate: predicate, gate: gate, timer: timer, cont: continuation))
+      lock.unlock()
     }
     guard let matched else {
       throw LiveOutpostIntegrationError.timeout("Timed out waiting for matching live SSE event")
@@ -1092,7 +1091,6 @@ final class IntegrationSignalCounter: @unchecked Sendable {
   func wait(above threshold: Int, timeoutSeconds: TimeInterval = 15.0) async throws -> Int {
     let result: Int? = await withCheckedContinuation { continuation in
       let gate = IntegrationOnceGate()
-      let timer = DispatchSource.makeTimerSource(queue: DispatchQueue(label: "com.tumbleweedlabs.outpost.integration.signal-counter"))
       lock.lock()
       if count > threshold {
         let current = count
@@ -1100,9 +1098,7 @@ final class IntegrationSignalCounter: @unchecked Sendable {
         gate.runOnce { continuation.resume(returning: current) }
         return
       }
-      waiters.append((threshold: threshold, gate: gate, timer: timer, cont: continuation))
-      lock.unlock()
-
+      let timer = DispatchSource.makeTimerSource(queue: DispatchQueue(label: "com.tumbleweedlabs.outpost.integration.signal-counter"))
       timer.schedule(deadline: .now() + timeoutSeconds)
       timer.setEventHandler { [weak self] in
         timer.cancel()
@@ -1112,6 +1108,8 @@ final class IntegrationSignalCounter: @unchecked Sendable {
         gate.runOnce { continuation.resume(returning: nil) }
       }
       timer.resume()
+      waiters.append((threshold: threshold, gate: gate, timer: timer, cont: continuation))
+      lock.unlock()
     }
     guard let result else {
       throw LiveOutpostIntegrationError.timeout("Timed out waiting for signal count > \(threshold) (current=\(value()))")
