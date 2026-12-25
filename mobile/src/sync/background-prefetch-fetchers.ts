@@ -95,7 +95,14 @@ export function createBackgroundPrefetchFetchers(
         return null;
       }
       return (signal) =>
-        fetchCalendarOccurrencesRange(apiClient, { start: a, end: b, timezone: c, signal, cacheStore });
+        fetchCalendarOccurrencesRange(apiClient, {
+          start: a,
+          end: b,
+          timezone: c,
+          signal,
+          capabilities,
+          cacheStore,
+        });
     }
 
     if (root === 'tasks' && kind === 'list') {
@@ -115,6 +122,7 @@ export interface CreateCalendarBackgroundPrefetchRunnerDeps {
   readonly apiClient: OutpostApiClient;
   readonly cacheStore: CacheStore;
   readonly queryClient?: QueryClient;
+  readonly capabilities?: CapabilitySource;
   readonly timezone?: string | null;
   readonly onPersistQueryKey?: (queryKey: QueryKey) => Promise<void>;
 }
@@ -131,6 +139,7 @@ export function createCalendarBackgroundPrefetchRunner(
       apiClient: deps.apiClient,
       cacheStore: deps.cacheStore,
       queryClient: deps.queryClient,
+      capabilities: deps.capabilities,
       timezone: deps.timezone,
       budget: ctx.budget,
       signal: ctx.signal,

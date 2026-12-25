@@ -727,8 +727,13 @@ export function ContactsScreen({
     [anchorCursor, contacts.length, isOffline],
   );
 
-  // Translate local `cache:<offset>` anchor cursors back to server cursors on reconnect.
+  // Translate local `cache:<offset>` anchor cursors back to server cursors on reconnect,
+  // or when the live server index finishes loading after an online letter jump on a seeded cache index.
   const [prevOfflineForCursor, setPrevOfflineForCursor] = useState(isOffline);
+  const liveSections = indexQuery.data?.sections;
+  const hasLiveIndexCursors = Boolean(
+    liveSections && liveSections.some((s) => !isCacheContactsCursor(s.start_cursor)),
+  );
   if (prevOfflineForCursor !== isOffline) {
     setPrevOfflineForCursor(isOffline);
     if (!isOffline && isCacheContactsCursor(anchorCursor)) {
@@ -736,18 +741,39 @@ export function ContactsScreen({
         anchorCursor!.slice(CACHE_CONTACTS_CURSOR_PREFIX.length),
         10,
       );
-      const matched = Number.isFinite(offset)
-        ? indexQuery.data?.sections.find(
-            (s) => s.offset === offset && !isCacheContactsCursor(s.start_cursor),
-          )
-        : undefined;
+      const matched =
+        (activeLetter
+          ? liveSections?.find(
+              (s) => s.letter === activeLetter && !isCacheContactsCursor(s.start_cursor),
+            )
+          : undefined) ??
+        (Number.isFinite(offset)
+          ? liveSections?.find(
+              (s) => s.offset === offset && !isCacheContactsCursor(s.start_cursor),
+            )
+          : undefined);
       setAnchorCursor(matched?.start_cursor ?? null);
     } else if (isOffline && anchorCursor && !isCacheContactsCursor(anchorCursor)) {
-      const matched = indexQuery.data?.sections.find((s) => s.start_cursor === anchorCursor);
+      const matched = liveSections?.find((s) => s.start_cursor === anchorCursor);
       if (matched) {
         setAnchorCursor(`${CACHE_CONTACTS_CURSOR_PREFIX}${matched.offset}`);
       }
     }
+  } else if (!isOffline && isCacheContactsCursor(anchorCursor) && hasLiveIndexCursors) {
+    const offset = Number.parseInt(
+      anchorCursor!.slice(CACHE_CONTACTS_CURSOR_PREFIX.length),
+      10,
+    );
+    const matched =
+      (activeLetter
+        ? liveSections?.find(
+            (s) => s.letter === activeLetter && !isCacheContactsCursor(s.start_cursor),
+          )
+        : undefined) ??
+      (Number.isFinite(offset)
+        ? liveSections?.find((s) => s.offset === offset && !isCacheContactsCursor(s.start_cursor))
+        : undefined);
+    setAnchorCursor(matched?.start_cursor ?? null);
   }
 
   const handleJumpToTop = useCallback(() => {

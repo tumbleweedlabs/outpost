@@ -4,7 +4,7 @@ import { ChevronRight, FolderOpen, WifiOff } from 'lucide-react-native';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native';
 
-import { useOptionalCoreRuntime, useOptionalMobileRuntime } from '@/core';
+import { useOptionalCoreRuntime, useOptionalMobileRuntime, useSeedQueryFromCache } from '@/core';
 import {
   canQueueOfflineDriveStructuralMutation,
   enqueueDriveItemMove,
@@ -46,10 +46,14 @@ import {
   flattenDrivePages,
   indexDriveItems,
   invalidateDriveQueries,
+  isCacheDriveCursor,
+  markCachedDriveFolderListed,
+  readCachedDriveListingWithMetaFromDb,
   renameDriveItem,
   setDriveItemTags,
   setDriveStars,
   transferDriveItems,
+  upsertDriveItemsToBulkCache,
 } from './drive-queries';
 import { executeDriveMoveToTrash, useLiveDriveConnection } from './drive-trash-actions';
 import { DrivePreviewHost, type DrivePreviewItemActions } from './preview-host';
@@ -129,13 +133,92 @@ async function listCachedFolderChildren(
   }
 }
 
+const OVERLAY_FOLDER_PAGE_LIMIT = 100;
+
+async function readCachedOverlayFolderChildren(
+  cacheStore: CacheStore | null | undefined,
+  folderId: string,
+  showHidden: boolean,
+  cursor?: string | null,
+  loadedItemCount?: number,
+): Promise<{ readonly listing: DriveListing; readonly hasCachedData: boolean }> {
+  if (!cacheStore) {
+    return {
+      listing: { items: [], breadcrumbs: [], has_more: false, next_cursor: null },
+      hasCachedData: false,
+    };
+  }
+  // Load all cached children across both `drive_cached_items` and `drive_search_items`,
+  // deduplicate, and paginate cleanly by cursor/offset so "Load more" advances past 100
+  // items and terminates with `has_more: false` without duplicating page 1.
+  const [bulk, searchFallback] = await Promise.all([
+    readCachedDriveListingWithMetaFromDb(cacheStore, {
+      view: 'folder',
+      folderId,
+      sort: 'name',
+      order: 'asc',
+      showHidden,
+      limit: 1_000_000,
+    }).catch(() => ({
+      listing: { items: [], breadcrumbs: [], has_more: false, next_cursor: null } as DriveListing,
+      hasCachedData: false,
+    })),
+    listCachedFolderChildren(cacheStore, folderId, showHidden),
+  ]);
+
+  const seen = new Set<string>();
+  const merged: DriveItem[] = [];
+  for (const child of bulk.listing.items ?? []) {
+    if (!seen.has(child.id)) {
+      seen.add(child.id);
+      merged.push(child);
+    }
+  }
+  for (const child of searchFallback) {
+    if (!seen.has(child.id)) {
+      seen.add(child.id);
+      merged.push(child);
+    }
+  }
+
+  let offset = 0;
+  if (cursor && isCacheDriveCursor(cursor)) {
+    const parsed = Number.parseInt(cursor.slice('cache:'.length), 10);
+    if (Number.isFinite(parsed) && parsed > 0) {
+      offset = parsed;
+    }
+  } else if (
+    cursor &&
+    cursor.trim().length > 0 &&
+    loadedItemCount !== undefined &&
+    Number.isFinite(loadedItemCount) &&
+    loadedItemCount > 0
+  ) {
+    offset = Math.floor(loadedItemCount);
+  }
+
+  const sorted = sortDriveItems(merged, 'name', 'asc');
+  const pageItems = sorted.slice(offset, offset + OVERLAY_FOLDER_PAGE_LIMIT);
+  const hasMore = offset + OVERLAY_FOLDER_PAGE_LIMIT < sorted.length;
+
+  return {
+    listing: {
+      ...bulk.listing,
+      items: pageItems,
+      has_more: hasMore,
+      next_cursor: hasMore ? `cache:${offset + OVERLAY_FOLDER_PAGE_LIMIT}` : null,
+    },
+    hasCachedData: bulk.hasCachedData || sorted.length > 0,
+  };
+}
+
 /**
  * Embedded Drive file and folder preview rendered inside `OverlayDetailHost`.
  * - Files render inline through `DrivePreviewHost` (`embedded: true`) so they stay inside
  *   the phone full-screen overlay or tablet centered sheet with `"Open in Drive"`.
- * - Folders render a paginated scrollable child list (backed by `GET /api/v1/drive/items`
- *   online and `cache.db` `drive_search_items` offline with `networkMode: 'always'`) where
- *   tapping any child stacks a nested overlay.
+ * - Folders render a paginated scrollable child list (SQLite-first from `drive_cached_items`
+ *   with `drive_search_items` fallback, reconciling online against `GET /api/v1/drive/items`
+ *   with `networkMode: 'always'`) where tapping any child stacks a nested overlay.
  */
 export function DriveOverlayPreview({
   item,
@@ -249,6 +332,42 @@ export function DriveOverlayPreview({
   }
 
   const isFolder = item.kind === 'folder';
+  const overlayFolderQueryKey = useMemo(
+    () => ['drive', 'overlay-folder', item.id, showHidden] as const,
+    [item.id, showHidden],
+  );
+
+  const prevOverlayOfflineRef = useRef(isOffline);
+  useEffect(() => {
+    const wasOffline = prevOverlayOfflineRef.current;
+    prevOverlayOfflineRef.current = isOffline;
+    if (wasOffline && !isOffline && isFolder && apiClient) {
+      void queryClient.invalidateQueries({ queryKey: overlayFolderQueryKey, exact: true });
+    }
+  }, [apiClient, isFolder, isOffline, overlayFolderQueryKey, queryClient]);
+
+  useSeedQueryFromCache<{
+    readonly pages: readonly DriveListing[];
+    readonly pageParams: readonly (string | null)[];
+  }>({
+    enabled: isFolder && Boolean(cacheStore),
+    queryKey: overlayFolderQueryKey,
+    queryClient,
+    read: async () => {
+      const cached = await readCachedOverlayFolderChildren(cacheStore, item.id, showHidden);
+      if (!cached.hasCachedData) {
+        return null;
+      }
+      const online = !isOffline && apiClient !== null;
+      const listing: DriveListing = online
+        ? { ...cached.listing, has_more: false, next_cursor: null }
+        : cached.listing;
+      return {
+        pages: [listing],
+        pageParams: [null],
+      };
+    },
+  });
 
   // Local SQLite fallback requires `networkMode: 'always'` so offline folder views resolve
   // immediately instead of pausing in React Query's online-only queue.
@@ -256,16 +375,29 @@ export function DriveOverlayPreview({
     DriveListing,
     Error,
     { readonly pages: readonly DriveListing[]; readonly pageParams: readonly (string | null)[] },
-    readonly ['drive', 'overlay-folder', string, boolean, boolean],
+    readonly ['drive', 'overlay-folder', string, boolean],
     string | null
   >({
-    queryKey: ['drive', 'overlay-folder', item.id, showHidden, isOffline],
+    queryKey: overlayFolderQueryKey,
     enabled: isFolder,
     initialPageParam: null,
     networkMode: 'always',
+    refetchOnReconnect: 'always',
     staleTime: 15_000,
     queryFn: async ({ signal, pageParam }) => {
-      if (!isOffline && apiClient) {
+      const existingData = queryClient.getQueryData<{
+        readonly pages: readonly DriveListing[];
+        readonly pageParams: readonly (string | null)[];
+      }>(overlayFolderQueryKey);
+      let loadedItemCount = 0;
+      if (existingData && pageParam !== null) {
+        const paramIndex = existingData.pageParams.findIndex((p) => p === pageParam);
+        const pagesBefore =
+          paramIndex >= 0 ? existingData.pages.slice(0, paramIndex) : existingData.pages;
+        loadedItemCount = pagesBefore.reduce((sum, p) => sum + (p.items?.length ?? 0), 0);
+      }
+
+      if (!isOffline && apiClient && !isCacheDriveCursor(pageParam)) {
         try {
           const listing = await fetchDriveListing(apiClient, {
             view: 'folder',
@@ -274,11 +406,15 @@ export function DriveOverlayPreview({
             order: 'asc',
             showHidden,
             cursor: pageParam,
-            limit: 100,
+            limit: OVERLAY_FOLDER_PAGE_LIMIT,
             signal,
           });
           const loaded = listing.items ?? [];
           indexDriveItems(cacheStore, loaded);
+          upsertDriveItemsToBulkCache(cacheStore, loaded);
+          if (cacheStore && pageParam === null) {
+            void markCachedDriveFolderListed(cacheStore, item.id).catch(() => undefined);
+          }
           for (const child of loaded) {
             queryClient.setQueryData(driveQueryKeys.item(child.id), child);
           }
@@ -292,25 +428,27 @@ export function DriveOverlayPreview({
           ) {
             throw err;
           }
-          if (!pageParam) {
-            const fallback = await listCachedFolderChildren(cacheStore, item.id, showHidden);
-            if (fallback.length > 0) {
-              return {
-                items: fallback,
-                has_more: false,
-                next_cursor: null,
-              } as DriveListing;
-            }
+          const fallback = await readCachedOverlayFolderChildren(
+            cacheStore,
+            item.id,
+            showHidden,
+            pageParam,
+            loadedItemCount,
+          );
+          if (fallback.hasCachedData) {
+            return fallback.listing;
           }
           throw err;
         }
       }
-      const cached = await listCachedFolderChildren(cacheStore, item.id, showHidden);
-      return {
-        items: cached,
-        has_more: false,
-        next_cursor: null,
-      } as DriveListing;
+      const cached = await readCachedOverlayFolderChildren(
+        cacheStore,
+        item.id,
+        showHidden,
+        pageParam,
+        loadedItemCount,
+      );
+      return cached.listing;
     },
     getNextPageParam: (page) => (page.has_more && page.next_cursor ? page.next_cursor : undefined),
   });

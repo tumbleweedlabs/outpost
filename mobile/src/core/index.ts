@@ -101,6 +101,10 @@ export {
   type RootProvidersProps,
 } from './root-providers';
 export {
+  useSeedQueryFromCache,
+  type UseSeedQueryFromCacheOptions,
+} from './use-seed-query-from-cache';
+export {
   DEFAULT_PULL_TO_REFRESH_TAIL_RESERVE_MS,
   DEFAULT_PULL_TO_REFRESH_TIMEOUT_MS,
   DEFAULT_QUEUE_FLUSH_WAIT_MS,
