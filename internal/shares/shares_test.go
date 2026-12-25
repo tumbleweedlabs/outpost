@@ -730,7 +730,13 @@ func TestShareLinkActivityBatchingAndFlushOnClose(t *testing.T) {
 	}
 
 	// Close stops the background flusher and synchronously flushes pending counts.
+	h.resetChanges()
 	h.closeShares()
+
+	changes := h.recordedChanges()
+	if len(changes) != 1 || changes[0].Pillar != "shares" || changes[0].ResourceType != "share_activity" || changes[0].Seq != 0 || changes[0].Op != wsync.OpUpsert {
+		t.Fatalf("expected share activity flush to emit coalesced live-only shares change, got %+v", changes)
+	}
 
 	var views, downloads int64
 	var accessed sql.NullString

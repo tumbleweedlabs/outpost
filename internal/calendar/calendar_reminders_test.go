@@ -169,6 +169,12 @@ func TestCalendarRemindersHTTP(t *testing.T) {
 	if got := read(reminderPath("2027-03-14T12:30:00Z", "2027-03-14T12:31:00Z", "UTC"), f.AliceCookie); len(got) != 0 {
 		t.Fatalf("already passed reminders leaked over the range edge: %+v", got)
 	}
+	// 25-hour lookahead window succeeds (for single-boot local timer scheduling), while >48h is rejected.
+	if got := read(reminderPath("2027-03-13T12:00:00Z", "2027-03-14T13:00:00Z", "America/New_York"), f.AliceCookie); len(got) < 2 {
+		t.Fatalf("25-hour reminder lookahead returned %+v, want at least 2 reminders", got)
+	}
+	resp, body = apiclient.DoJSON(t, f.TI, http.MethodGet, reminderPath("2027-03-13T12:00:00Z", "2027-03-15T13:00:00Z", "UTC"), nil, f.AliceCookie, nil)
+	apiclient.AssertStatus(t, resp, body, 422, "invalid_calendar_range")
 }
 
 func TestCalendarNotificationPreferenceHTTP(t *testing.T) {

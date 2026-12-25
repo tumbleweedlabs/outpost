@@ -57,30 +57,9 @@ function taskReminderPoll(page: Page) {
 }
 
 async function advanceToReminder(page: Page, milliseconds: number) {
-  // Only a poll that asked the server about the time after the jump counts.
-  // A poll that started before the jump (a focus or live-update refetch) can
-  // answer after it, and its window ends before the reminder is due.
-  const target = await page.evaluate(() => Date.now()) + milliseconds;
-  let polled = false;
-  const onResponse = (response: { url: () => string; ok: () => boolean }) => {
-    const url = new URL(response.url());
-    if (!url.pathname.endsWith('/api/v1/tasks/reminders') || !response.ok()) return;
-    if (Date.parse(url.searchParams.get('through') ?? '') >= target) {
-      polled = true;
-    }
-  };
-  page.on('response', onResponse);
-  try {
-    await page.clock.fastForward(milliseconds);
-    // Playwright fast-forward fires each existing timer once. Advance a poll
-    // period until a fresh reminder poll actually completes after the jump.
-    await expect.poll(async () => {
-      if (!polled) await page.clock.runFor(16_000);
-      return polled;
-    }).toBe(true);
-  } finally {
-    page.off('response', onResponse);
-  }
+  // Upcoming reminders for the next 24 hours are fetched once at boot and
+  // triggered locally on exact timers in the leader tab with zero polling.
+  await page.clock.fastForward(milliseconds);
 }
 
 test('shows in-tab task reminder toasts and Notification Bell Tasks group with Open task and persistent dismiss', async ({

@@ -165,7 +165,7 @@ function useShareLinks(userID: string, lifecycle: 'current' | 'archived', itemID
   return useInfiniteQuery({
     queryKey: ['shares', userID, itemID, lifecycle],
     initialPageParam: '',
-    refetchInterval: 5_000,
+    refetchOnMount: 'always',
     queryFn: async ({ signal, pageParam }) => requireData(await apiClient.GET('/api/v1/shares', {
       signal,
       params: { query: { item_id: itemID, lifecycle, cursor: pageParam || undefined } },
@@ -506,6 +506,55 @@ export function ShareLinkList({ userID, item, onManage }: { userID: string; item
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const refresh = () => queryClient.invalidateQueries({ queryKey: ['shares', userID] });
+
+  // Schedule a single exact timer for the earliest expiring current Share Link
+  // so expired links transition cleanly into Archive without idle polling.
+  // Caps long timers at 24h and re-arms; if the client clock is slightly ahead
+  // of the server, retries up to 3 times spaced 2s apart and then stops.
+  const earliestExpiryMs = (() => {
+    let minMs = Infinity;
+    for (const page of current.data?.pages ?? []) {
+      for (const link of page.items ?? []) {
+        if (!link.expires_at) continue;
+        const ms = Date.parse(link.expires_at);
+        if (Number.isFinite(ms) && ms < minMs) minMs = ms;
+      }
+    }
+    return Number.isFinite(minMs) ? minMs : null;
+  })();
+  const [expiryTick, setExpiryTick] = useState(0);
+  const skewRetriesRef = useRef<{ target: number | null; attempts: number }>({ target: null, attempts: 0 });
+
+  useEffect(() => {
+    if (earliestExpiryMs === null) {
+      skewRetriesRef.current = { target: null, attempts: 0 };
+      return;
+    }
+    if (skewRetriesRef.current.target !== earliestExpiryMs) {
+      skewRetriesRef.current = { target: earliestExpiryMs, attempts: 0 };
+    }
+    const maxSliceMs = 24 * 60 * 60_000;
+    const remaining = earliestExpiryMs - Date.now();
+    if (remaining > maxSliceMs) {
+      const timer = setTimeout(() => setExpiryTick((n) => n + 1), maxSliceMs);
+      return () => clearTimeout(timer);
+    }
+    if (remaining <= 0 && skewRetriesRef.current.attempts >= 3) {
+      return;
+    }
+    const delay = remaining > 0 ? remaining + 150 : 2_000;
+    const timer = setTimeout(() => {
+      if (Date.now() >= earliestExpiryMs) {
+        skewRetriesRef.current = {
+          target: earliestExpiryMs,
+          attempts: skewRetriesRef.current.attempts + 1,
+        };
+        void queryClient.invalidateQueries({ queryKey: ['shares', userID] });
+      }
+      setExpiryTick((n) => n + 1);
+    }, delay);
+    return () => clearTimeout(timer);
+  }, [earliestExpiryMs, expiryTick, queryClient, userID]);
 
   async function handleRevoke(link: ShareLink) {
     if (revokingID) return;

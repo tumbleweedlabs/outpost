@@ -111,7 +111,7 @@ export function UsageMeter({ usage }: { usage: Usage }) {
 }
 
 export function UserStorageSettings({ userID }: { userID: string }) {
-  const query = useStorageUsage(userID);
+  const query = useStorageUsage(userID, { liveCategories: true });
   const { data: capabilities } = useCapabilities(userID);
   const { data: preferences } = useQuery(preferencesQuery(userID));
   const usage = query.data;

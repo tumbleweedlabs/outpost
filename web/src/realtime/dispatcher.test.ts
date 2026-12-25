@@ -2082,3 +2082,137 @@ describe('WorkspaceEventDispatcher — push_device targeted invalidation', () =>
     expect(fetchSessions).toHaveBeenCalledTimes(2);
   });
 });
+
+describe('WorkspaceEventDispatcher — SSE storage.usage_changed, quota.warning, drive.watch_changed, and shares', () => {
+  it('patches cached workspace storage-usage in-place on storage.usage_changed and quota.warning with zero HTTP refetches', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
+    const { userID, queryClient, transport, dispatcher } = setupDispatcher();
+
+    const usageFetch = vi.fn(async () => ({
+      total_bytes: 100,
+      threshold_bytes: 1000,
+      status: 'normal' as const,
+      categories: [{ category: 'files' as const, bytes: 100 }],
+    }));
+    observeQuery(queryClient, ['storage-usage', userID], usageFetch);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(usageFetch).toHaveBeenCalledTimes(1);
+
+    dispatcher.start();
+    const conn = transport.latest();
+    conn.open({ latestSeq: 5n });
+    await vi.advanceTimersByTimeAsync(300);
+    expect(usageFetch).toHaveBeenCalledTimes(1);
+
+    conn.emit('storage.usage_changed', {
+      total_bytes: 850,
+      threshold_bytes: 1000,
+      status: 'warning',
+    });
+    await vi.advanceTimersByTimeAsync(300);
+
+    expect(queryClient.getQueryData(['storage-usage', userID])).toEqual({
+      total_bytes: 850,
+      threshold_bytes: 1000,
+      status: 'warning',
+      categories: [{ category: 'files', bytes: 100 }],
+    });
+    expect(usageFetch).toHaveBeenCalledTimes(1);
+
+    conn.emit('quota.warning', {
+      threshold_percent: 100,
+      total_bytes: 1050,
+      threshold_bytes: 1000,
+      status: 'exceeded',
+    });
+    await vi.advanceTimersByTimeAsync(300);
+
+    expect(queryClient.getQueryData(['storage-usage', userID])).toEqual({
+      total_bytes: 1050,
+      threshold_bytes: 1000,
+      status: 'exceeded',
+      categories: [{ category: 'files', bytes: 100 }],
+    });
+    expect(usageFetch).toHaveBeenCalledTimes(1);
+  });
+
+  it('updates drive watch status in-place on drive.watch_changed and refreshes active watch on reconnect', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
+    const { userID, queryClient, transport, dispatcher } = setupDispatcher();
+
+    const watchFetch = vi.fn(async () => ({
+      mode: 'watch' as const,
+      state: 'ready' as const,
+      last_checked: '2027-03-10T09:00:00Z',
+    }));
+    observeQuery(queryClient, ['drive', userID, 'watch'], watchFetch);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(watchFetch).toHaveBeenCalledTimes(1);
+
+    dispatcher.start();
+    const conn1 = transport.latest();
+    conn1.open({ latestSeq: 5n });
+    await vi.advanceTimersByTimeAsync(0);
+
+    // Transition to checking (omits last_checked -> preserves previous last_checked).
+    conn1.emit('drive.watch_changed', { mode: 'polling', state: 'checking' });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(queryClient.getQueryData(['drive', userID, 'watch'])).toEqual({
+      mode: 'polling',
+      state: 'checking',
+      last_checked: '2027-03-10T09:00:00Z',
+    });
+    expect(watchFetch).toHaveBeenCalledTimes(1);
+
+    // Transition to failed with new last_checked.
+    conn1.emit('drive.watch_changed', {
+      mode: 'polling',
+      state: 'failed',
+      last_checked: '2027-03-10T09:05:00Z',
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(queryClient.getQueryData(['drive', userID, 'watch'])).toEqual({
+      mode: 'polling',
+      state: 'failed',
+      last_checked: '2027-03-10T09:05:00Z',
+    });
+    expect(watchFetch).toHaveBeenCalledTimes(1);
+
+    // Reconnect with unchanged seq refreshes non-replayed ephemeral drive watch query.
+    conn1.close();
+    await vi.advanceTimersByTimeAsync(1_000);
+    const conn2 = transport.latest();
+    conn2.open({ latestSeq: 5n });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(watchFetch).toHaveBeenCalledTimes(2);
+  });
+
+  it('invalidates both Drive Shares subview (itemID=undefined) and item-scoped shares on shares SSE', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
+    const { userID, queryClient, transport, dispatcher } = setupDispatcher();
+
+    const subviewFetch = vi.fn(async () => ({ items: [] }));
+    const itemSharesFetch = vi.fn(async () => ({ items: [] }));
+    observeQuery(queryClient, ['shares', userID, undefined, 'current'], subviewFetch);
+    observeQuery(queryClient, ['shares', userID, 'itm_1', 'current'], itemSharesFetch);
+    await vi.advanceTimersByTimeAsync(0);
+
+    dispatcher.start();
+    const conn = transport.latest();
+    conn.open({ latestSeq: 2n });
+    await vi.advanceTimersByTimeAsync(0);
+
+    conn.emit('item.changed', {
+      pillar: 'shares',
+      resource_type: 'share_link',
+      resource_id: 'shr_1',
+      parent_id: 'itm_1',
+      op: 'upsert',
+      seq: 3,
+    }, '3');
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(subviewFetch).toHaveBeenCalledTimes(2);
+    expect(itemSharesFetch).toHaveBeenCalledTimes(2);
+  });
+});

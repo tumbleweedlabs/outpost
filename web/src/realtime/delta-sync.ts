@@ -551,7 +551,14 @@ function buildUpsertTargets(
         return { app: 'calendar', prefixes: [['calendar', userID, 'sync-connections']] };
       }
       if (rt === 'preferences') {
-        return { app: 'shared', prefixes: [['settings', 'preferences', userID]] };
+        return {
+          app: 'shared',
+          prefixes: [
+            ['settings', 'preferences', userID],
+            ['calendar', userID, 'reminders'],
+            ['tasks', userID, 'reminders'],
+          ],
+        };
       }
       return { app: 'calendar', prefixes: [['calendar', userID]] };
 
@@ -792,10 +799,26 @@ function buildUpsertTargets(
       return { app: 'mail', prefixes: [['mail', userID]] };
 
     case 'notifications':
-      return { app: 'shared', prefixes: [['notifications', 'dismissals', userID]] };
+      return {
+        app: 'shared',
+        prefixes: [
+          ['notifications', 'dismissals', userID],
+          ['calendar', userID, 'reminders'],
+          ['tasks', userID, 'reminders'],
+        ],
+      };
 
     case 'settings':
-      if (rt === 'preferences') return { app: 'shared', prefixes: [['settings', 'preferences', userID]] };
+      if (rt === 'preferences') {
+        return {
+          app: 'shared',
+          prefixes: [
+            ['settings', 'preferences', userID],
+            ['calendar', userID, 'reminders'],
+            ['tasks', userID, 'reminders'],
+          ],
+        };
+      }
       if (rt === 'push_device') {
         return {
           app: 'shared',
@@ -805,7 +828,7 @@ function buildUpsertTargets(
       return { app: 'shared', prefixes: [], settingsUserScoped: true };
 
     case 'shares':
-      return { app: 'shared', prefixes: parentID ? [['shares', userID, parentID]] : [['shares', userID]] };
+      return { app: 'shared', prefixes: [['shares', userID]] };
 
     default:
       return { prefixes: [[pillar, userID]] };
@@ -1673,6 +1696,8 @@ export function dispatchLivePillarEvent(
         }
         if (rt === 'preferences') {
           ctx.queuePreferencesRefresh();
+          invalidateScoped(['calendar', userID, 'reminders']);
+          invalidateScoped(['tasks', userID, 'reminders']);
           break;
         }
       }
@@ -1732,6 +1757,8 @@ export function dispatchLivePillarEvent(
 
     case 'notifications':
       invalidateScoped(notificationDismissalsQueryKey(userID));
+      invalidateScoped(['calendar', userID, 'reminders']);
+      invalidateScoped(['tasks', userID, 'reminders']);
       break;
 
     case 'drive':
@@ -1854,6 +1881,8 @@ export function dispatchLivePillarEvent(
     case 'settings':
       if (eventName === 'item.changed' && rt === 'preferences') {
         ctx.queuePreferencesRefresh();
+        invalidateScoped(['calendar', userID, 'reminders']);
+        invalidateScoped(['tasks', userID, 'reminders']);
         break;
       }
       if (eventName === 'item.changed' && rt === 'push_device') {
@@ -1865,7 +1894,7 @@ export function dispatchLivePillarEvent(
       break;
 
     case 'shares':
-      invalidateScoped(parentID ? ['shares', userID, parentID] : ['shares', userID]);
+      invalidateScoped(['shares', userID]);
       break;
 
     default:

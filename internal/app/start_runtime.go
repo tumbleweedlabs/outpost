@@ -117,7 +117,7 @@ func (i *Instance) newSystemMonitoring(
 			adminStream.Publish(adminstream.EventSystemReading, "", r)
 		},
 		OnTick: func(tickCtx context.Context) {
-			if adminStream.ActiveConnections() == 0 {
+			if !adminStream.HasSubscribersFor(adminstream.EventSystemOverview) {
 				return
 			}
 			overviewCtx, cancel := context.WithTimeout(tickCtx, 15*time.Second)

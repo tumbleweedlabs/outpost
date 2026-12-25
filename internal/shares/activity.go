@@ -3,11 +3,13 @@ package shares
 import (
 	"context"
 	"database/sql"
+	"strings"
 	"sync"
 	"time"
 
 	"github.com/tumbleweedlabs/outpost/internal/db"
 	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
+	wsync "github.com/tumbleweedlabs/outpost/internal/sync"
 )
 
 const activityFlushInterval = 5 * time.Second
@@ -89,6 +91,29 @@ func (s *Service) flushActivity(ctx context.Context) error {
 	s.activity.pending = make(map[string]shareActivity)
 	s.activity.mu.Unlock()
 
+	// Batch-resolve affected Workspace IDs in a single read query so live SSE
+	// subscribers refresh view/download counts without bloating workspace_changes
+	// or consuming SSE replay slots on busy public Share Links.
+	var affectedWorkspaces []string
+	if s.sync != nil {
+		ids := make([]any, 0, len(batch))
+		placeholders := make([]string, 0, len(batch))
+		for id := range batch {
+			ids = append(ids, id)
+			placeholders = append(placeholders, "?")
+		}
+		query := "SELECT DISTINCT workspace_id FROM share_links WHERE id IN (" + strings.Join(placeholders, ",") + ")"
+		if rows, qErr := s.store.Reader().QueryContext(ctx, query, ids...); qErr == nil {
+			for rows.Next() {
+				var wsID string
+				if err := rows.Scan(&wsID); err == nil && wsID != "" {
+					affectedWorkspaces = append(affectedWorkspaces, wsID)
+				}
+			}
+			_ = rows.Close()
+		}
+	}
+
 	err := s.store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
 		for id, activity := range batch {
 			if err := q.AddShareActivity(ctx, sqlcgen.AddShareActivityParams{
@@ -104,6 +129,17 @@ func (s *Service) flushActivity(ctx context.Context) error {
 		for id, activity := range batch {
 			s.addActivity(id, activity)
 		}
+		return err
 	}
-	return err
+	if s.sync != nil {
+		for _, wsID := range affectedWorkspaces {
+			s.sync.NotifyChange(wsync.Change{
+				WorkspaceID:  wsID,
+				Pillar:       "shares",
+				ResourceType: "share_activity",
+				Op:           wsync.OpUpsert,
+			})
+		}
+	}
+	return nil
 }
