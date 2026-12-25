@@ -41,9 +41,10 @@ interface PushMailSyncWakeRunner {
 
 /**
  * Pure-JVM execution core for `OutpostPushMailSyncWakeWorker`.
- * Routes lightweight one-time new-mail wakes through `expo-task-manager` to
+ * Routes lightweight one-time visible-push wakes (`mail`, `mail_followup`,
+ * `calendar_reminder`, `task_reminder`) through `expo-task-manager` to
  * Outpost's single headless JS runner (`background-mail-send.ts`) and never
- * opens `cache.db` or `durable.db` in Kotlin (`ADR-0036`).
+ * opens `cache.db` or `durable.db` in Kotlin (`ADR-0036`, `ADR-0040`).
  */
 class OutpostPushMailSyncWakeCore {
   suspend fun runWake(
@@ -55,12 +56,18 @@ class OutpostPushMailSyncWakeCore {
     if (appScopeKey.isNullOrBlank() || request == null) {
       return WorkerExecutionOutcome.SUCCESS
     }
-    if (request.reference.isBlank() || request.eventType != OutpostPushExtras.EVENT_MAIL) {
+    val normalizedEventType = OutpostPushExtras.normalizeEventType(request.eventType)
+      ?: return WorkerExecutionOutcome.SUCCESS
+    if (request.reference.isBlank()) {
       return WorkerExecutionOutcome.SUCCESS
     }
+    val normalizedRequest = request.copy(
+      reference = request.reference.trim(),
+      eventType = normalizedEventType
+    )
 
     val outcome = try {
-      runner.executeNewMailWake(appScopeKey = appScopeKey, request = request)
+      runner.executeNewMailWake(appScopeKey = appScopeKey, request = normalizedRequest)
     } catch (e: CancellationException) {
       throw e
     } catch (e: Throwable) {
@@ -156,10 +163,11 @@ private class TaskServicePushMailSyncWakeRunner(
 
 /**
  * Lightweight one-time WorkManager `CoroutineWorker` enqueued by
- * `OutpostFirebaseMessagingService` on visible new-mail `op: "notify"` pushes.
- * Invokes Outpost's single headless JS background sync handler via
- * `expo-task-manager` so Inbox + the notified message's JSON & safe HTML are
- * prefetched into `cache.db` before the user taps (never touching SQLite in Kotlin).
+ * `OutpostFirebaseMessagingService` on visible `op: "notify"` pushes (`mail`,
+ * `mail_followup`, `calendar_reminder`, `task_reminder`). Invokes Outpost's
+ * single headless JS background sync handler via `expo-task-manager` so the
+ * referenced item + pillar delta catch-up warm into `cache.db` before the user
+ * taps (never touching SQLite in Kotlin).
  */
 class OutpostPushMailSyncWakeWorker(
   context: Context,
@@ -189,7 +197,10 @@ class OutpostPushMailSyncWakeWorker(
         WorkerExecutionOutcome.SUCCESS -> Result.success()
       }
     } catch (e: CancellationException) {
-      OutpostBackgroundRefreshEventBus.emitExpired(OutpostPushExtras.TRIGGER_PUSH_NEW_MAIL)
+      OutpostBackgroundRefreshEventBus.emitExpired(
+        trigger = OutpostPushExtras.TRIGGER_PUSH_NEW_MAIL,
+        reference = reference,
+      )
       throw e
     }
   }
@@ -210,13 +221,14 @@ class WorkManagerMailSyncWakeScheduler(context: Context) : PushMailSyncWakeSched
 
   override fun enqueueNewMailWake(request: PushMailSyncWakeRequest) {
     val trimmedRef = request.reference.trim()
-    if (trimmedRef.isEmpty() || request.eventType != OutpostPushExtras.EVENT_MAIL) {
+    val normalizedEventType = OutpostPushExtras.normalizeEventType(request.eventType)
+    if (trimmedRef.isEmpty() || normalizedEventType == null) {
       return
     }
     val input = Data.Builder()
       .putString(OutpostPushMailSyncWakeWorker.KEY_APP_SCOPE_KEY, appContext.packageName)
       .putString(OutpostPushMailSyncWakeWorker.KEY_REFERENCE, trimmedRef)
-      .putString(OutpostPushMailSyncWakeWorker.KEY_EVENT_TYPE, request.eventType)
+      .putString(OutpostPushMailSyncWakeWorker.KEY_EVENT_TYPE, normalizedEventType)
       .apply {
         request.collapseId?.trim()?.takeIf { it.isNotEmpty() }?.let {
           putString(OutpostPushMailSyncWakeWorker.KEY_COLLAPSE_ID, it)

@@ -31,11 +31,12 @@ private final class FinishOnceFlag: @unchecked Sendable {
 /// - Registers for APNs device tokens and caches token + `aps-environment`.
 /// - Handles silent background pushes (`op: "challenge"` and `op: "sweep"`)
 ///   within a bounded 25-second cooperative cancellation budget.
-/// - Wakes Outpost's headless JS background mail sync runner on visible
-///   new-mail `op: "notify"` APNs payloads carrying `"content-available": 1`
-///   (distinct from `ADR-0026`'s 20-minute `sweep` cooldown, honoring the 3s
-///   auth-refresh lock in JS, and never opening SQLite in native code or the
-///   Notification Service Extension per `ADR-0036`).
+/// - Wakes Outpost's headless JS background cache-warming runner on visible
+///   `op: "notify"` APNs payloads (`mail`, `mail_followup`, `calendar_reminder`,
+///   `task_reminder`) carrying `"content-available": 1` (distinct from
+///   `ADR-0026`'s 20-minute `sweep` cooldown, honoring the 3s auth-refresh lock
+///   in JS, and never opening SQLite in native code or the Notification Service
+///   Extension per `ADR-0036` and `ADR-0040`).
 /// - Installs a `UNUserNotificationCenterDelegate` (preserving and chaining any
 ///   existing delegate such as `expo-notifications`) to suppress redundant OS
 ///   banners for remote Outpost pushes when JS is listening for
@@ -190,6 +191,7 @@ public final class OutpostPushAppDelegateSubscriber: ExpoAppDelegateSubscriber, 
           userInfo: [
             "trigger": PushNewMailWakeRequest.taskTrigger,
             "reference": expiredRequest.reference,
+            "eventType": expiredRequest.eventType,
           ]
         )
       },

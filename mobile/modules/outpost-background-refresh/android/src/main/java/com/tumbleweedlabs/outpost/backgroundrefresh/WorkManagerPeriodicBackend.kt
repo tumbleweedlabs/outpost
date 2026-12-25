@@ -17,16 +17,16 @@ internal class WorkManagerPeriodicBackend(context: Context) : PeriodicWorkBacken
   override fun enqueueUniquePeriodicWork(spec: PeriodicWorkSpec) {
     val input = Data.Builder()
       .putString(OutpostBackgroundRefreshConstants.KEY_APP_SCOPE_KEY, spec.appScopeKey)
-      .putString(
-        OutpostBackgroundRefreshConstants.KEY_TRIGGER,
-        OutpostBackgroundRefreshConstants.TRIGGER_PERIODIC,
-      )
+      .putString(OutpostBackgroundRefreshConstants.KEY_TRIGGER, spec.trigger)
       .build()
 
     val constraints = Constraints.Builder()
       .apply {
         if (spec.requiresConnectedNetwork) {
           setRequiredNetworkType(NetworkType.CONNECTED)
+        }
+        if (spec.requiresCharging) {
+          setRequiresCharging(true)
         }
       }
       .build()

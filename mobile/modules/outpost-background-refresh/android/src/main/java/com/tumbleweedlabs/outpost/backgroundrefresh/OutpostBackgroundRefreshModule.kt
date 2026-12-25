@@ -16,7 +16,7 @@ class OutpostBackgroundRefreshModule : Module() {
     get() = appContext.legacyModule<TaskManagerInterface>()
       ?: throw TaskManagerUnavailableException()
 
-  private var expirationListener: ((String) -> Unit)? = null
+  private var expirationListener: ((BackgroundRefreshExpirationEvent) -> Unit)? = null
 
   override fun definition() = ModuleDefinition {
     Name("OutpostBackgroundRefresh")
@@ -24,8 +24,12 @@ class OutpostBackgroundRefreshModule : Module() {
     Events(ON_TASKS_EXPIRED_EVENT)
 
     OnStartObserving(ON_TASKS_EXPIRED_EVENT) {
-      val listener: (String) -> Unit = { trigger ->
-        sendEvent(ON_TASKS_EXPIRED_EVENT, mapOf("trigger" to trigger))
+      val listener: (BackgroundRefreshExpirationEvent) -> Unit = { event ->
+        val payload = buildMap<String, Any> {
+          put("trigger", event.trigger)
+          event.reference?.let { put("reference", it) }
+        }
+        sendEvent(ON_TASKS_EXPIRED_EVENT, payload)
       }
       expirationListener?.let { OutpostBackgroundRefreshEventBus.removeExpirationListener(it) }
       expirationListener = listener

@@ -37,11 +37,12 @@ class OutpostBackgroundRefreshConsumer(
   override fun didRegister(task: TaskInterface) {
     this.task = task
     val ctx = context ?: return
-    val intervalMinutes = extractIntervalMinutes(task.options)
     OutpostBackgroundRefreshRuntime.scheduler(ctx).onTaskRegistered(
       appScopeKey = task.appScopeKey,
       taskName = task.name,
-      intervalMinutes = intervalMinutes,
+      intervalMinutes = extractIntervalMinutes(task.options),
+      processingIntervalMinutes = extractProcessingIntervalMinutes(task.options),
+      processingRequiresCharging = extractProcessingRequiresCharging(task.options),
     )
   }
 
@@ -53,6 +54,8 @@ class OutpostBackgroundRefreshConsumer(
       appScopeKey = activeTask.appScopeKey,
       taskName = activeTask.name,
       intervalMinutes = extractIntervalMinutes(options),
+      processingIntervalMinutes = extractProcessingIntervalMinutes(options),
+      processingRequiresCharging = extractProcessingRequiresCharging(options),
     )
   }
 
@@ -70,5 +73,13 @@ class OutpostBackgroundRefreshConsumer(
 
   private fun extractIntervalMinutes(options: Map<String, Any?>?): Long? {
     return (options?.get("minimumInterval") as? Number)?.toLong()
+  }
+
+  private fun extractProcessingIntervalMinutes(options: Map<String, Any?>?): Long? {
+    return (options?.get("processingInterval") as? Number)?.toLong()
+  }
+
+  private fun extractProcessingRequiresCharging(options: Map<String, Any?>?): Boolean {
+    return (options?.get("processingRequiresExternalPower") as? Boolean) ?: true
   }
 }
