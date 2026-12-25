@@ -423,6 +423,7 @@ export function createWorkspaceEventDispatcher(
             void runSyncChangesCatchUp(earliestBehind, latestSeq);
           } else {
             void activeStore.setSyncSeq(latestSeq);
+            catchUpStaleQueriesAtSeq(latestSeq);
           }
         } else if (storedSeq !== undefined) {
           syncedSeq = storedSeq;
@@ -943,7 +944,6 @@ export function createWorkspaceEventDispatcher(
           if (info?.latestSeq !== undefined) {
             initialOpenSeq = info.latestSeq;
             advanceSyncedSeq(info.latestSeq);
-            catchUpStaleQueriesAtSeq(info.latestSeq);
             if (openRole === 'leader' && activeStore) {
               runLeaderStoreCatchUp(activeStore, info.latestSeq, minPreOpenSeq);
             } else if (openRole === 'leader') {
@@ -954,7 +954,11 @@ export function createWorkspaceEventDispatcher(
                 syncedSeq = minPreOpenSeq;
                 lastKnownSeq = maxSeq(lastKnownSeq, minPreOpenSeq);
                 void runSyncChangesCatchUp(minPreOpenSeq, info.latestSeq);
+              } else {
+                catchUpStaleQueriesAtSeq(info.latestSeq);
               }
+            } else {
+              catchUpStaleQueriesAtSeq(info.latestSeq);
             }
           } else if (openRole === 'leader' && activeStore) {
             runLeaderStoreCatchUp(activeStore, undefined, minPreOpenSeq);

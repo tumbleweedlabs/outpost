@@ -298,6 +298,19 @@ test.describe('Zero-Wait warm switches, prewarmed opens, and Calendar ranges', (
     const tz = middaySafeTimeZone();
     await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
     await post(context, origin, '/drive/rescan');
+    await expect
+      .poll(async () => {
+        const [notesRes, watchRes] = await Promise.all([
+          context.request.get(`${origin}/api/v1/notes`),
+          context.request.get(`${origin}/api/v1/drive/watch`),
+        ]);
+        if (!notesRes.ok() || !watchRes.ok()) return false;
+        const notesBody = (await notesRes.json()) as { items?: Array<{ title?: string }> };
+        const watchBody = (await watchRes.json()) as { state?: string };
+        const titles = new Set((notesBody.items ?? []).map((n) => n.title));
+        return titles.has('ZeroAlpha') && titles.has('ZeroBeta') && watchBody.state !== 'scanning';
+      })
+      .toBe(true);
     await setPreferences(context, origin, {
       calendar_timezone: tz,
       calendar_tasks_enabled: true,

@@ -246,6 +246,11 @@ test('coalesces Contact changes and refreshes Birthdays during the initial read'
   const releaseSnapshot = new Promise<void>((resolve) => { release = resolve; });
   let reads = 0;
   await page.route('**/api/v1/calendar/birthdays?*', async (route) => {
+    // Keep background Calendar warmup from pre-filling Birthdays before clicking Calendar.
+    if (route.request().headers()['x-outpost-activity'] === 'background') {
+      await route.abort();
+      return;
+    }
     reads++;
     if (reads !== 1) {
       await route.continue();

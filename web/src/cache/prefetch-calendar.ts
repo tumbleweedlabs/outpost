@@ -69,6 +69,7 @@ export function createCalendarWarmupTasks(nowProvider: () => Date = () => new Da
             throwIfAborted(reqSignal);
             const res = await apiClient.GET('/api/v1/calendars', {
               signal: reqSignal,
+              headers: { 'X-Outpost-Activity': 'background' },
               params: { query: { after } },
             });
             const page = requireData(res);
@@ -121,6 +122,7 @@ export function createCalendarWarmupTasks(nowProvider: () => Date = () => new Da
             const page = await ctx.runRequest(async (reqSignal) => {
               const res = await apiClient.GET('/api/v1/calendar/occurrences', {
                 signal: reqSignal,
+                headers: { 'X-Outpost-Activity': 'background' },
                 params: {
                   query: {
                     start: rangeStart,
@@ -200,6 +202,7 @@ export function createCalendarWarmupTasks(nowProvider: () => Date = () => new Da
           const page = await ctx.runRequest(async (reqSignal) => {
             const res = await apiClient.GET('/api/v1/calendar/birthdays', {
               signal: reqSignal,
+              headers: { 'X-Outpost-Activity': 'background' },
               params: { query: { from: start, to: birthdayTo, ...(after ? { after } : {}) } },
             });
             const data = requireData(res);
@@ -239,6 +242,7 @@ export function createCalendarWarmupTasks(nowProvider: () => Date = () => new Da
           const page = await ctx.runRequest(async (reqSignal) => {
             const res = await apiClient.GET('/api/v1/tasks', {
               signal: reqSignal,
+              headers: { 'X-Outpost-Activity': 'background' },
               params: {
                 query: {
                   due_from: start,
