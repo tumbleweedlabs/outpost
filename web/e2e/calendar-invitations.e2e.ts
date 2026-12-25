@@ -518,7 +518,10 @@ test('proposes a new time for a recurring occurrence from Calendar and shows blo
 
   // Open occurrence 1 in Calendar and propose a new time for "This event only".
   await page.goto('/calendar?view=agenda&date=2027-03-15');
-  await page.getByRole('button', { name: 'Design sync', exact: true }).first().click();
+  const mar15Day = page.locator('.calendar-agenda > div', {
+    has: page.locator('h3 time[datetime="2027-03-15"]'),
+  });
+  await mar15Day.getByRole('button', { name: 'Design sync', exact: true }).click();
   const details = page.getByRole('dialog', { name: 'Design sync' });
   const proposeBtn = details.getByRole('button', { name: 'Propose new time', exact: true });
   await expect(proposeBtn).toBeVisible();
@@ -553,7 +556,10 @@ test('proposes a new time for a recurring occurrence from Calendar and shows blo
 
   // Next week's occurrence stays Accepted.
   await page.goto('/calendar?view=agenda&date=2027-03-22');
-  await page.getByRole('button', { name: 'Design sync', exact: true }).first().click();
+  const mar22Day = page.locator('.calendar-agenda > div', {
+    has: page.locator('h3 time[datetime="2027-03-22"]'),
+  });
+  await mar22Day.getByRole('button', { name: 'Design sync', exact: true }).click();
   const occ2 = page.getByRole('dialog', { name: 'Design sync' });
   await expect(occ2.getByRole('group', { name: 'Your answer' }).getByRole('button', { name: 'Accept' }))
     .toHaveAttribute('aria-pressed', 'true');
@@ -569,7 +575,7 @@ test('proposes a new time for a recurring occurrence from Calendar and shows blo
   }
 
   await page.reload();
-  await page.getByRole('button', { name: 'Design sync', exact: true }).first().click();
+  await mar22Day.getByRole('button', { name: 'Design sync', exact: true }).click();
   const blockedDetails = page.getByRole('dialog', { name: 'Design sync' });
   const blockedBtn = blockedDetails.getByRole('button', { name: 'Propose new time', exact: true });
   await expect(blockedBtn).toHaveAttribute('aria-disabled', 'true');

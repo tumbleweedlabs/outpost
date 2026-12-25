@@ -92,10 +92,12 @@ import {
   closeAllOverlayDetails,
 } from '../navigation/link-router';
 import {
+  createCoalescedDriveSnapshotRefresher,
   createDriveFolderSnapshotPublisher,
   createShareHandoffIngestor,
   createShareHandoffStore,
   resolveShareHandoffRootDir,
+  type CoalescedDriveSnapshotRefresher,
   type DriveFolderSnapshotPublisher,
   type ShareHandoffIngestor,
 } from '../share-handoff';
@@ -2825,6 +2827,7 @@ export function RootProviders({
     let localReminders: LocalRemindersControllerHandle | null = null;
     let mailCacheInvalidation: MailCacheInvalidationHandle | null = null;
     let inactiveTabInvalidation: InactiveTabInvalidationRegistryHandle | null = null;
+    let driveSnapshotRefresher: CoalescedDriveSnapshotRefresher | null = null;
     const syncChangeListeners = new Set<(changes: readonly SyncChangeItem[]) => void>();
     let persistenceHandle: QueryCachePersistenceHandle | null = null;
     let syncEngine: MobileSyncEngine | null = null;
@@ -2963,6 +2966,9 @@ export function RootProviders({
       const pushDeviceRegistry = createPushDeviceInvalidationRegistry((change) => {
         void livePushManagerRef.current?.onPushDeviceSyncChange(change).catch(() => undefined);
       });
+      driveSnapshotRefresher = createCoalescedDriveSnapshotRefresher({
+        getPublisher: () => liveDriveFolderSnapshotPublisherRef.current,
+      });
       const handleNotesOrDriveDelta = (qc: QueryClient, change: SyncChangeItem) => {
         invalidateDefaultQueriesForChange(qc, change);
         const hydrator = liveNotesHydratorRef.current;
@@ -2996,16 +3002,14 @@ export function RootProviders({
         }
         // Signal iOS File Provider (.workingSet) / Android DocumentsProvider when enabled (#1246).
         void liveFilesProviderRef.current?.notifyDriveChanges([change]).catch(() => undefined);
-        if (change.pillar.trim().toLowerCase() === 'drive' && wiredApiClientRef.current) {
+        if (change.pillar.trim().toLowerCase() === 'drive' && wiredApiClientRef.current && !cancelled) {
           const authState = liveAuthStore.getState();
           const userId = liveStorageRef.current?.layout.scope.userId ?? signedInUserId;
           if (authState.status === 'signed_in' && userId) {
-            void liveDriveFolderSnapshotPublisherRef.current
-              ?.refreshFromApi(
-                { instanceUrl: authState.instanceUrl, userId },
-                wiredApiClientRef.current,
-              )
-              .catch(() => undefined);
+            driveSnapshotRefresher?.schedule(
+              { instanceUrl: authState.instanceUrl, userId },
+              wiredApiClientRef.current,
+            );
           }
         }
       };
@@ -3456,12 +3460,10 @@ export function RootProviders({
           liveDriveTransferManagerRef.current = driveTransferManager;
           setLiveDriveTransferManager(driveTransferManager);
           void driveTransferManager.reconcileNativeTransfers().catch(() => undefined);
-          void liveDriveFolderSnapshotPublisherRef.current
-            ?.refreshFromApi(
-              { instanceUrl: signedInInstanceUrl, userId: signedInUserId },
-              wiredApiClient,
-            )
-            .catch(() => undefined);
+          driveSnapshotRefresher?.schedule(
+            { instanceUrl: signedInInstanceUrl, userId: signedInUserId },
+            wiredApiClient,
+          );
         } else {
           nativeTransport?.dispose?.();
         }
@@ -3958,6 +3960,8 @@ export function RootProviders({
       detachHeldBackResume = null;
       detachAuthImageRebuild?.();
       detachAuthImageRebuild = null;
+      driveSnapshotRefresher?.cancel();
+      driveSnapshotRefresher = null;
       detachWaitingReminder?.();
       detachWaitingReminder = null;
       unregisterTaskRules?.();
@@ -4075,6 +4079,8 @@ export function RootProviders({
 
     const teardownSession = (): Promise<void> => {
       cancelled = true;
+      driveSnapshotRefresher?.cancel();
+      driveSnapshotRefresher = null;
       if (teardownPromise) {
         return teardownPromise;
       }

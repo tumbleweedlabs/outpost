@@ -117,6 +117,17 @@ export async function hydrateRemainingAppsInBackground({
     if (!bundle || signal?.aborted || store.isDisabled() || store.getGeneration() !== bundle.generation) {
       break;
     }
+    // Drain any surgical deletions or syncSeq advances queued while this IDB
+    // read was in flight, then skip applying pre-catch-up snapshots so live
+    // queries fetch fresh server state instead of resurrecting stale cache.
+    await store.flush().catch(() => undefined);
+    if (signal?.aborted || store.isDisabled() || store.getGeneration() !== bundle.generation) {
+      break;
+    }
+    const currentSeq = store.getStats().syncSeq;
+    if (currentSeq !== undefined && (bundle.syncSeq === undefined || currentSeq > bundle.syncSeq)) {
+      continue;
+    }
     total += applySnapshots(queryClient, bundle.snapshots);
   }
   return total;

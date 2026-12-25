@@ -206,7 +206,7 @@ test('reloads a stale Contact before saving or deleting it', async ({ page, cont
   await page.getByLabel('First name').fill('Draft');
   await updateElsewhere('Augusta');
   await page.getByRole('button', { name: 'Save', exact: true }).click();
-  await expect(page.getByRole('alert')).toContainText('changed');
+  await expect(page.locator('.contact-stale-notice [role="alert"]')).toContainText('This Contact changed. Reload');
   await expect(page.getByLabel('First name')).toHaveValue('Draft');
   await expect(page.getByRole('button', { name: 'Save', exact: true })).toBeDisabled();
   await page.getByRole('button', { name: 'Reload Contact' }).click();

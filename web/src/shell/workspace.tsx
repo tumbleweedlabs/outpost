@@ -149,6 +149,9 @@ function WorkspaceChrome({ user }: { user: User }) {
       }),
     [queryClient, user.id],
   );
+  const cacheWipedRef = useRef(false);
+  const cacheWasOnRef = useRef(false);
+  const pendingDisableWipeRef = useRef<Promise<unknown> | null>(null);
   const [cachePolicySyncTick, setCachePolicySyncTick] = useState(0);
   const { status, dispatcher } = useWorkspaceEvents(user.id, {
     onSessionEnded: ({ reason, fromSiblingTab, remoteGeneration }) => {
@@ -156,15 +159,25 @@ function WorkspaceChrome({ user }: { user: User }) {
     },
     onCacheDisabledWipe: (_generation, disableCache) => {
       if (disableCache) {
+        cacheWipedRef.current = true;
         setBrowserCachePolicy(user.id, false);
         setCachePolicySyncTick((n) => n + 1);
       }
       clearUserLocalStorage(user.id, { includeSharedKeys: true, clearMemoryDrafts: !disableCache });
       if (dispatcherRef.current?.isLeader()) {
-        void runWorkspaceCacheDisabledWipe({
+        const wipePromise = runWorkspaceCacheDisabledWipe({
           userID: user.id,
           disableCache,
-        });
+        }).catch(() => undefined);
+        if (disableCache) {
+          pendingDisableWipeRef.current = wipePromise;
+          void wipePromise.finally(() => {
+            if (pendingDisableWipeRef.current === wipePromise) {
+              pendingDisableWipeRef.current = null;
+            }
+            setCachePolicySyncTick((n) => n + 1);
+          });
+        }
       }
     },
   });
@@ -263,8 +276,6 @@ function WorkspaceChrome({ user }: { user: User }) {
   useNotificationDismissalSync(user.id);
   const { data: prefs } = useQuery(preferencesQuery(user.id));
 
-  const cacheWipedRef = useRef(false);
-  const cacheWasOnRef = useRef(false);
   const cacheOff =
     isSharedDevice
     || capabilities?.features.browser_cache === false
@@ -286,16 +297,32 @@ function WorkspaceChrome({ user }: { user: User }) {
         cacheWipedRef.current = true;
         const transitioned = cacheWasOnRef.current;
         cacheWasOnRef.current = false;
-        void syncDisabledBrowserCacheOnDisk(user.id, transitioned);
+        const syncWipe = syncDisabledBrowserCacheOnDisk(user.id, transitioned).catch(() => undefined);
+        pendingDisableWipeRef.current = syncWipe;
+        void syncWipe.finally(() => {
+          if (pendingDisableWipeRef.current === syncWipe) {
+            pendingDisableWipeRef.current = null;
+          }
+        });
       }
       return;
     }
     if (!cacheBothConfirmedOn) return;
-    const wasOff = cacheWipedRef.current;
+    const pendingWipe = pendingDisableWipeRef.current;
+    const store = getActiveUserCacheStore();
+    const wasOff = cacheWipedRef.current || Boolean(store?.userID === user.id && store.isDisabled());
+    if (pendingWipe) {
+      let cancelled = false;
+      void pendingWipe.finally(() => {
+        if (!cancelled) setCachePolicySyncTick((n) => n + 1);
+      });
+      return () => {
+        cancelled = true;
+      };
+    }
     cacheWipedRef.current = false;
     cacheWasOnRef.current = true;
     setBrowserCachePolicy(user.id, true);
-    const store = getActiveUserCacheStore();
     if (store?.userID === user.id && store.isDisabled()) store.setDisabled(false);
     if (wasOff) {
       let cancelled = false;

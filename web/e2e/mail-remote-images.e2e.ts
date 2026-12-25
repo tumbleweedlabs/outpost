@@ -46,8 +46,20 @@ async function openMessage(page: Page) {
   return { readingPane: page.getByTestId('mail-reading-pane'), photo: frame.getByRole('img', { name: 'Ridge photo' }) };
 }
 
-function naturalWidth(photo: ReturnType<Page['locator']>) {
-  return photo.evaluate((img: HTMLImageElement) => img.complete ? img.naturalWidth : 0);
+function isTransientFrameDetachError(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error);
+  return /Frame was detached|Execution context was destroyed|Cannot find context with specified id/i.test(message);
+}
+
+async function naturalWidth(photo: ReturnType<Page['locator']>): Promise<number> {
+  try {
+    return await photo.evaluate((img: HTMLImageElement) => (img.complete ? img.naturalWidth : 0));
+  } catch (error) {
+    // srcDoc swaps (e.g. safe preview -> full HTML upgrade) transiently detach
+    // the iframe mid-evaluate; return 0 so expect.poll retries cleanly.
+    if (isTransientFrameDetachError(error)) return 0;
+    throw error;
+  }
 }
 
 test('loads remote images through the image proxy on request and for allowed senders', async ({
