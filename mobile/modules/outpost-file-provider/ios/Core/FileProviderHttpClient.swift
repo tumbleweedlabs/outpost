@@ -146,7 +146,7 @@ private final class SyncResultBox<T>: @unchecked Sendable {
 private final class StreamingTransferTaskState: @unchecked Sendable {
   enum Kind {
     case download(destinationURL: URL)
-    case upload
+    case upload(expectedByteCount: Int64?)
   }
 
   let kind: Kind
@@ -282,6 +282,22 @@ private final class StreamingTransferSessionDelegate: NSObject, URLSessionDownlo
         try fileManager.removeItem(at: destinationURL)
       }
       try fileManager.moveItem(at: location, to: destinationURL)
+      // URLSession may complete a fast download without firing a final didWriteData
+      // at totalBytesExpectedToWrite; finalize Progress before signaling completion.
+      if let progress = state.progress {
+        let finalTotal: Int64
+        if progress.totalUnitCount > 0 {
+          finalTotal = progress.totalUnitCount
+        } else if let size = (try? fileManager.attributesOfItem(atPath: destinationURL.path)[.size] as? NSNumber)?.int64Value, size > 0 {
+          progress.totalUnitCount = size
+          finalTotal = size
+        } else {
+          finalTotal = 0
+        }
+        if finalTotal > 0 && progress.completedUnitCount < finalTotal {
+          progress.completedUnitCount = finalTotal
+        }
+      }
       state.lock.lock()
       state.downloadResult = .success(
         FileProviderDownloadResponse(
@@ -366,15 +382,39 @@ private final class StreamingTransferSessionDelegate: NSObject, URLSessionDownlo
           state.downloadResult = .failure(URLError(.badServerResponse))
         }
       }
-    case .upload:
+    case .upload(let expectedByteCount):
       if let http = task.response as? HTTPURLResponse {
+        let headers = Self.extractHeaders(http)
+        let body = state.responseBody
         state.uploadResult = .success(
           FileProviderHttpResponse(
             statusCode: http.statusCode,
-            headers: Self.extractHeaders(http),
-            body: state.responseBody
+            headers: headers,
+            body: body
           )
         )
+        // URLSession is not guaranteed to deliver a final didSendBodyData callback
+        // at totalBytesExpectedToSend before didCompleteWithError(nil) on fast
+        // servers; finalize Progress outside state.lock before signaling completion.
+        if (200...299).contains(http.statusCode), let progress = state.progress {
+          state.lock.unlock()
+          let finalTotal: Int64
+          if progress.totalUnitCount > 0 {
+            finalTotal = progress.totalUnitCount
+          } else if let expectedByteCount, expectedByteCount > 0 {
+            progress.totalUnitCount = expectedByteCount
+            finalTotal = expectedByteCount
+          } else if task.countOfBytesSent > 0 {
+            progress.totalUnitCount = task.countOfBytesSent
+            finalTotal = task.countOfBytesSent
+          } else {
+            finalTotal = 0
+          }
+          if finalTotal > 0 && progress.completedUnitCount < finalTotal {
+            progress.completedUnitCount = finalTotal
+          }
+          state.lock.lock()
+        }
       } else {
         state.uploadResult = .failure(URLError(.badServerResponse))
       }
@@ -638,7 +678,11 @@ public final class URLSessionFileProviderHttpClient: FileProviderHttpClient, @un
     }
 
     let urlRequest = Self.buildURLRequest(request, includeBody: false)
-    let state = StreamingTransferTaskState(kind: .upload, progress: progress)
+    let expectedByteCount = (try? FileManager.default.attributesOfItem(atPath: fileURL.path)[.size] as? NSNumber)?.int64Value
+    let state = StreamingTransferTaskState(
+      kind: .upload(expectedByteCount: expectedByteCount),
+      progress: progress
+    )
     let (activeSession, activeDelegate) = activeTransferSession()
     let task = activeSession.uploadTask(with: urlRequest, fromFile: fileURL)
     activeDelegate.register(state, for: task)
