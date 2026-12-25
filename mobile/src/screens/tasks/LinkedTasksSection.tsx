@@ -318,11 +318,11 @@ export const LinkedTasksSection = memo(function LinkedTasksSection({
     liveRuntimeRef.current = { apiClient, queueEngine, stagingStore, isOffline };
   }, [apiClient, isOffline, queueEngine, stagingStore]);
 
-  const stagesQuery = useTaskStagesQuery(
-    apiClient,
-    timezone,
-    Boolean(activeSheetTask) && !explicitStages && !isOffline,
-  );
+  const stagesQuery = useTaskStagesQuery(apiClient, timezone, {
+    enabled: Boolean(activeSheetTask) && !explicitStages && (!isOffline || Boolean(cacheStore)),
+    cacheStore,
+    isOffline,
+  });
   const effectiveStages = explicitStages ?? stagesQuery.data ?? EMPTY_STAGES;
 
   const tasks = useMemo(() => linkedQuery.data ?? EMPTY_TASKS, [linkedQuery.data]);

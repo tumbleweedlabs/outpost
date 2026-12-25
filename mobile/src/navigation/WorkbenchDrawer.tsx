@@ -985,7 +985,10 @@ function WorkbenchDrawerInner({
   );
 
   // Live Tasks queries (disabled inside Tasks App to avoid duplicate fetches)
-  const stagesQuery = useTaskStagesQuery(apiClient, timezone, showTasksPanel);
+  const stagesQuery = useTaskStagesQuery(apiClient, timezone, {
+    enabled: showTasksPanel,
+    cacheStore,
+  });
   const allStages = useMemo(() => stagesQuery.data ?? [], [stagesQuery.data]);
   const activeStages = useMemo(() => activeWorkbenchStages(allStages), [allStages]);
   const doneStageIds = useMemo(
@@ -1015,7 +1018,10 @@ function WorkbenchDrawerInner({
     stageMetaById,
     enabled: showTasksPanel,
   });
-  const taskTagsQuery = useTaskTagsQuery(apiClient, showTasksPanel);
+  const taskTagsQuery = useTaskTagsQuery(apiClient, {
+    enabled: showTasksPanel,
+    cacheStore,
+  });
   const taskTags = useMemo(() => taskTagsQuery.data ?? [], [taskTagsQuery.data]);
 
   const selectedStageIds = useMemo(
