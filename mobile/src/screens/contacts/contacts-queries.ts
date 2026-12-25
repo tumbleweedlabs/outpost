@@ -2810,6 +2810,8 @@ export interface PrefetchAllContactsResult {
   readonly summariesCached: number;
   readonly detailsHydrated: number;
   readonly detailsSkippedFresh: number;
+  /** Present and `true` when Address Books, Groups, or directory pagination encountered an error. */
+  readonly hadError?: boolean;
 }
 
 /**
@@ -2839,7 +2841,13 @@ export async function prefetchAllContactsToCache(
   try {
     books = await fetchAddressBooks(apiClient, { signal, cacheStore });
   } catch {
-    return { booksCount: 0, summariesCached: 0, detailsHydrated: 0, detailsSkippedFresh: 0 };
+    return {
+      booksCount: 0,
+      summariesCached: 0,
+      detailsHydrated: 0,
+      detailsSkippedFresh: 0,
+      ...(signal?.aborted ? {} : { hadError: true }),
+    };
   }
   if (signal?.aborted) {
     return { booksCount: books.length, summariesCached: 0, detailsHydrated: 0, detailsSkippedFresh: 0 };
@@ -2851,11 +2859,17 @@ export async function prefetchAllContactsToCache(
     return { booksCount: 0, summariesCached: 0, detailsHydrated: 0, detailsSkippedFresh: 0 };
   }
 
+  let hadError = false;
   const bookIdsKey = books.map((b) => b.id).join(',');
   const groupsByBook = await fetchAllContactGroups(apiClient, books, {
     signal,
     cacheStore,
-  }).catch(() => null);
+  }).catch(() => {
+    if (!signal?.aborted) {
+      hadError = true;
+    }
+    return null;
+  });
   if (signal?.aborted) {
     return { booksCount: books.length, summariesCached: 0, detailsHydrated: 0, detailsSkippedFresh: 0 };
   }
@@ -2920,6 +2934,9 @@ export async function prefetchAllContactsToCache(
         }
         cursor = page.next_cursor;
       } catch {
+        if (!signal?.aborted) {
+          hadError = true;
+        }
         break;
       }
     }
@@ -2981,6 +2998,7 @@ export async function prefetchAllContactsToCache(
     summariesCached: summariesById.size,
     detailsHydrated,
     detailsSkippedFresh,
+    ...(hadError ? { hadError: true } : {}),
   };
 }
 

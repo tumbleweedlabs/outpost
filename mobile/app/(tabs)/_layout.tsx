@@ -26,6 +26,7 @@ import {
   openUnifiedSearch,
   subscribeUnifiedSearchRequests,
 } from '../../src/screens/search';
+import { setTabFocused } from '../../src/sync';
 import { useTheme } from '../../src/theme';
 
 type TabsComponentProps = React.ComponentProps<typeof Tabs>;
@@ -94,6 +95,16 @@ function TabsShellHost({
   useLayoutEffect(() => {
     latestRef.current = { activeRoute, stateKey, dispatch };
   }, [activeRoute, stateKey, dispatch]);
+
+  useEffect(() => {
+    const isSettingsActive = activeRoute === 'settings';
+    setTabFocused('settings', isSettingsActive);
+    return () => {
+      if (isSettingsActive) {
+        setTabFocused('settings', false);
+      }
+    };
+  }, [activeRoute]);
 
   // Register Email, Contacts, lazy Calendar/Tasks, and lazy Notes/Drive overlay detail
   // renderers eagerly at AppShell level so cross-App links work across all six Apps before
