@@ -183,23 +183,36 @@ test('System screen renders live overview, degraded backends, missing tools, a l
   }
 
   // Verify the Missing media tool state renders cleanly even on hosts where all tools are installed.
-  await page.route(origin + '/api/v1/admin/system/overview', async (route) => {
-    const upstream = await route.fetch();
-    const json = await upstream.json() as {
-      media_tools: { name: string; found: boolean; active: boolean; detail: string }[];
-    };
-    json.media_tools = json.media_tools.map((tool) =>
-      tool.name === 'poppler'
-        ? { ...tool, found: false, active: false, detail: 'Not found on PATH — PDF cover thumbnails and PDF text search unavailable' }
-        : tool,
-    );
-    await route.fulfill({ response: upstream, json });
-  });
-  await system.getByRole('button', { name: 'Refresh' }).click();
+  const overviewRoute = async (route: import('@playwright/test').Route) => {
+    try {
+      const upstream = await route.fetch();
+      const json = await upstream.json() as {
+        media_tools: { name: string; found: boolean; active: boolean; detail: string }[];
+      };
+      json.media_tools = json.media_tools.map((tool) =>
+        tool.name === 'poppler'
+          ? { ...tool, found: false, active: false, detail: 'Not found on PATH — PDF cover thumbnails and PDF text search unavailable' }
+          : tool,
+      );
+      await route.fulfill({ response: upstream, json });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (/Target page, context or browser has been closed|Route is already handled|net::ERR_ABORTED|Request context disposed/i.test(msg)) {
+        return;
+      }
+      throw err;
+    }
+  };
+  await page.route(origin + '/api/v1/admin/system/overview', overviewRoute);
+  const refreshBtn = system.getByRole('button', { name: 'Refresh' });
+  await expect(refreshBtn).toBeEnabled();
+  await refreshBtn.click();
   await expect(mediaCard.getByTestId('media-tool-poppler')).toContainText('Missing');
-  await page.unroute(origin + '/api/v1/admin/system/overview');
+  await expect(refreshBtn).toBeEnabled();
+  await page.unroute(origin + '/api/v1/admin/system/overview', overviewRoute);
 
   // The link opens Users & invites, where each User's storage shows.
+  await storageLink.scrollIntoViewIfNeeded();
   await storageLink.click();
   await expect(page).toHaveURL(origin + '/admin/users');
   await expect(page.getByRole('row', { name: /Samira Patel/ })).toBeVisible();
@@ -290,9 +303,11 @@ test('System screen shows failed scheduled backup warning, links to Backups, and
 
     // Narrow viewport keeps the warning free of horizontal overflow.
     await page.setViewportSize({ width: 390, height: 844 });
+    await expect(page.locator(':root')).toHaveAttribute('data-surface', 'phone');
     await expect(alert).toBeVisible();
-    const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
-    expect(overflow).toBeLessThanOrEqual(1);
+    await expect
+      .poll(() => page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth))
+      .toBeLessThanOrEqual(1);
     await page.setViewportSize({ width: 1280, height: 720 });
 
     // Clicking the warning's link navigates to the Backups screen.

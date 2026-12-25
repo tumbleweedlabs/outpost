@@ -162,6 +162,11 @@ func (i *Instance) startCoreServices(
 			adminStream.DisconnectToken(tokenID, string(reason))
 			i.MCP().DisconnectOAuthFamily(tokenID)
 		},
+		OnSessionExpired: func(tokenID string, reason string) {
+			sseHub.ExpireToken(tokenID, reason)
+			adminStream.DisconnectToken(tokenID, reason)
+			i.MCP().DisconnectOAuthFamily(tokenID)
+		},
 		HasLiveSessionStream: func(sessionID string) bool {
 			return sseHub.HasTokenConnections(sessionID) || adminStream.HasTokenConnections(sessionID)
 		},

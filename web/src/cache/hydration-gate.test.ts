@@ -396,4 +396,50 @@ describe('150 ms cold-reload hydration gate & query persistence', () => {
 
     detach();
   });
+
+  it('does not resurrect stale inactive-App snapshots deleted by concurrent delta catch-up during background hydration', async () => {
+    const idb = createFakeIndexedDB();
+    const seedStore = createUserCacheStore({
+      userID: 'usr_cal_race',
+      indexedDB: idb.factory,
+      estimateStorage: async () => ({ quota: 10 * 1024 * MiB }),
+    });
+    const calendarsKey = ['calendar', 'usr_cal_race', 'calendars'] as const;
+    await seedStore.putSnapshot({
+      queryHash: hashKey(calendarsKey),
+      queryKey: calendarsKey,
+      app: 'calendar',
+      tier: 'core_metadata',
+      data: [{ id: 'cal_1', read_only: false }],
+      dataUpdatedAt: Date.now() - 10_000,
+      seq: 10n,
+    });
+    await seedStore.setSyncSeq(10n);
+    await seedStore.flush();
+    seedStore.close();
+
+    const reloadedStore = createUserCacheStore({
+      userID: 'usr_cal_race',
+      indexedDB: idb.factory,
+      estimateStorage: async () => ({ quota: 10 * 1024 * MiB }),
+    });
+    await reloadedStore.open();
+    const queryClient = new QueryClient();
+
+    // Queue a surgical catch-up delete + syncSeq advance (without awaiting flush yet),
+    // then immediately kick off background hydration. readAppHydrationBundle must drain
+    // writeQueue so the deleted pre-catch-up snapshot is never hydrated into QueryClient.
+    void reloadedStore.deleteSnapshot(hashKey(calendarsKey));
+    void reloadedStore.setSyncSeq(11n);
+
+    const hydrated = await hydrateRemainingAppsInBackground({
+      store: reloadedStore,
+      queryClient,
+      excludeApp: 'mail',
+    });
+
+    expect(hydrated).toBe(0);
+    expect(queryClient.getQueryData(calendarsKey)).toBeUndefined();
+    reloadedStore.close();
+  });
 });

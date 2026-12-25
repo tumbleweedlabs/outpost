@@ -546,6 +546,7 @@ function buildUpsertTargets(
             ['calendar', userID, 'occurrences'],
             ['calendar', userID, 'reminders'],
           ],
+          staleEtagPaths: ['/api/v1/calendars'],
         };
       }
       if (rt === 'calendar_trash') {

@@ -605,7 +605,22 @@ fi
 if ((e2e_all)); then
     printf '  [e2e]        npm --prefix web run test:e2e (all specs)\n'
 elif ((${#e2e_specs[@]} > 0)); then
-    printf '  [e2e]        npm --prefix web run test:e2e -- %s\n' "${e2e_specs[*]}"
+    e2e_repeat="${PRE_PR_E2E_REPEAT:-}"
+    if [[ -z $e2e_repeat ]]; then
+        if ((${#e2e_specs[@]} <= 12)); then
+            e2e_repeat=2
+        else
+            e2e_repeat=1
+        fi
+    fi
+    if ! [[ $e2e_repeat =~ ^[1-9][0-9]*$ ]]; then
+        die "PRE_PR_E2E_REPEAT must be a positive integer, got '$e2e_repeat'"
+    fi
+    if ((e2e_repeat > 1)); then
+        printf '  [e2e]        npm --prefix web run test:e2e -- --repeat-each=%s --retries=0 %s\n' "$e2e_repeat" "${e2e_specs[*]}"
+    else
+        printf '  [e2e]        npm --prefix web run test:e2e -- %s\n' "${e2e_specs[*]}"
+    fi
 else
     printf '  [e2e]        (skip: no affected E2E specs)\n'
 fi
@@ -768,11 +783,16 @@ if ((e2e_all)); then
         record_fail "e2e  (all specs)"
     fi
 elif ((${#e2e_specs[@]} > 0)); then
-    printf '\n=== [e2e] npm --prefix web run test:e2e -- %s\n' "${e2e_specs[*]}"
+    e2e_cmd_args=()
+    if ((e2e_repeat > 1)); then
+        e2e_cmd_args+=(--repeat-each="$e2e_repeat" --retries=0)
+    fi
+    e2e_cmd_args+=("${e2e_specs[@]}")
+    printf '\n=== [e2e] npm --prefix web run test:e2e -- %s\n' "${e2e_cmd_args[*]}"
     if ((!e2e_binary_ready)); then
         printf 'pre-pr: skipping E2E because fallback make build-binary failed\n' >&2
         record_fail "e2e  (${#e2e_specs[@]} spec(s); make build-binary failed)"
-    elif npm --prefix web run test:e2e -- "${e2e_specs[@]}"; then
+    elif npm --prefix web run test:e2e -- "${e2e_cmd_args[@]}"; then
         record_pass "e2e  (${#e2e_specs[@]} spec(s))"
     else
         record_fail "e2e  (${#e2e_specs[@]} spec(s))"

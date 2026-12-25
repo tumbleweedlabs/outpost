@@ -1474,3 +1474,15 @@ func (s *Service) disconnectCredential(id string, reason OAuthTeardownReason) {
 		s.onSessionRevoked(id, reason)
 	}
 }
+
+func (s *Service) expireCredential(id, reason string) {
+	if id == "" {
+		return
+	}
+	if s.onSessionExpired != nil {
+		s.onSessionExpired(id, reason)
+		return
+	}
+	// Fallback when a caller only wired OnSessionRevoked.
+	s.disconnectCredential(id, OAuthTeardownReasonSessionRevoked)
+}

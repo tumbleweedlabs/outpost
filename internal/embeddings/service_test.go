@@ -1176,8 +1176,7 @@ func TestServiceBuiltInHelperLifecycle(t *testing.T) {
 	prov := newFakeProvider(embeddings.ItemKindNote)
 	prov.setItem("ws_1", "note_h1", "Built-in llama-server helper test note", true)
 
-	readyCh := make(chan struct{}, 1)
-	stoppedCh := make(chan struct{}, 1)
+	obs := newHelperObserver()
 
 	mgr, updates := newTestJobsManager(t, f, 0)
 	svc, err := embeddings.NewService(embeddings.ServiceOptions{
@@ -1194,20 +1193,7 @@ func TestServiceBuiltInHelperLifecycle(t *testing.T) {
 			cfg.GOOS = "darwin" // Skip Linux prlimit wrapper in unit test.
 			cfg.DisableNice = true
 			cfg.StartupPollInterval = 10 * time.Millisecond
-			cfg.OnEvent = func(ev aihelper.Event) {
-				switch ev.Kind {
-				case aihelper.EventReady:
-					select {
-					case readyCh <- struct{}{}:
-					default:
-					}
-				case aihelper.EventStopped:
-					select {
-					case stoppedCh <- struct{}{}:
-					default:
-					}
-				}
-			}
+			cfg.OnEvent = obs.onEvent
 		},
 	})
 	if err != nil {
@@ -1223,12 +1209,7 @@ func TestServiceBuiltInHelperLifecycle(t *testing.T) {
 		t.Fatalf("svc.Start: %v", err)
 	}
 
-	ctx := t.Context()
-	select {
-	case <-readyCh:
-	case <-ctx.Done():
-		t.Fatalf("context cancelled waiting for built-in helper EventReady (status=%+v)", svc.HelperStatus())
-	}
+	obs.waitReady(t, f.clk, "built-in helper EventReady")
 
 	if st := svc.HelperStatus(); st.State != aihelper.StateReady || st.Port <= 0 {
 		t.Fatalf("unexpected ready HelperStatus: %+v", st)
@@ -1249,11 +1230,7 @@ func TestServiceBuiltInHelperLifecycle(t *testing.T) {
 	if err := svc.Close(stopCtx); err != nil {
 		t.Fatalf("svc.Close: %v", err)
 	}
-	select {
-	case <-stoppedCh:
-	case <-ctx.Done():
-		t.Fatal("timed out waiting for EventStopped")
-	}
+	obs.waitStopped(t, "EventStopped")
 	if st := svc.HelperStatus(); st.State != aihelper.StateStopped {
 		t.Fatalf("HelperStatus after Close = %+v, want stopped", st)
 	}
@@ -1728,7 +1705,7 @@ func TestServiceBuiltIn512ContextHelperSizingChunkCapAndFloor(t *testing.T) {
 			prov.setItem("ws_1", "note_long", longDoc, true)
 
 			var gotCtx, gotBatch, gotUBatch int
-			readyCh := make(chan struct{}, 1)
+			obs := newHelperObserver()
 
 			mgr, updates := newTestJobsManager(t, f, 0)
 			svc, err := embeddings.NewService(embeddings.ServiceOptions{
@@ -1746,14 +1723,7 @@ func TestServiceBuiltIn512ContextHelperSizingChunkCapAndFloor(t *testing.T) {
 					cfg.GOOS = "darwin"
 					cfg.DisableNice = true
 					cfg.StartupPollInterval = 10 * time.Millisecond
-					cfg.OnEvent = func(ev aihelper.Event) {
-						if ev.Kind == aihelper.EventReady {
-							select {
-							case readyCh <- struct{}{}:
-							default:
-							}
-						}
-					}
+					cfg.OnEvent = obs.onEvent
 				},
 			})
 			if err != nil {
@@ -1775,11 +1745,7 @@ func TestServiceBuiltIn512ContextHelperSizingChunkCapAndFloor(t *testing.T) {
 				t.Fatalf("svc.Start: %v", err)
 			}
 
-			select {
-			case <-readyCh:
-			case <-t.Context().Done():
-				t.Fatalf("timed out waiting for helper EventReady (status=%+v)", svc.HelperStatus())
-			}
+			obs.waitReady(t, f.clk, "helper EventReady")
 
 			waitJobStatus(t, updates, embeddings.JobKindBackfill, jobs.StatusSucceeded)
 
@@ -1981,7 +1947,7 @@ func TestServiceModeAwareBatchingAndLiveModeSwitch(t *testing.T) {
 		prov.setItem("ws_1", id, fmt.Sprintf("Built-in short note body number %02d for batch cap testing.", i), true)
 	}
 
-	readyCh := make(chan struct{}, 4)
+	obs := newHelperObserver()
 	mgr, updates := newTestJobsManager(t, f, 0)
 
 	// External endpoint records every non-probe batch size and verifies external
@@ -2041,14 +2007,7 @@ func TestServiceModeAwareBatchingAndLiveModeSwitch(t *testing.T) {
 			cfg.GOOS = "darwin"
 			cfg.DisableNice = true
 			cfg.StartupPollInterval = 10 * time.Millisecond
-			cfg.OnEvent = func(ev aihelper.Event) {
-				if ev.Kind == aihelper.EventReady {
-					select {
-					case readyCh <- struct{}{}:
-					default:
-					}
-				}
-			}
+			cfg.OnEvent = obs.onEvent
 		},
 	})
 	if err != nil {
@@ -2071,11 +2030,7 @@ func TestServiceModeAwareBatchingAndLiveModeSwitch(t *testing.T) {
 
 	waitHelperReady := func() int {
 		t.Helper()
-		select {
-		case <-readyCh:
-		case <-t.Context().Done():
-			t.Fatalf("timed out waiting for built-in helper ready (status=%+v)", svc.HelperStatus())
-		}
+		obs.waitReady(t, f.clk, "built-in helper ready")
 		st := svc.HelperStatus()
 		if st.State != aihelper.StateReady || st.Port <= 0 {
 			t.Fatalf("unexpected helper status: %+v", st)
