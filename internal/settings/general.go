@@ -41,6 +41,7 @@ type GeneralSettingsPatch struct {
 	WebPushEnabled               *bool   `json:"web_push_enabled,omitempty" doc:"Send desktop notifications through browser push services when no Outpost tab is open."`
 	MobilePushEnabled            *bool   `json:"mobile_push_enabled,omitempty" doc:"Enable or pause mobile push notifications for an already-enrolled Instance. Turning off pauses weekly Push Relay heartbeats; turning back on requires an existing non-revoked enrollment."`
 	ExternalLookupsEnabled       *bool   `json:"external_lookups_enabled,omitempty" doc:"Allow optional external lookups and handoffs across clients (such as opening Calendar event locations in Maps)."`
+	BrowserCacheEnabled          *bool   `json:"browser_cache_enabled,omitempty" doc:"Allow browsers to persist a per-User local cache (IndexedDB, note recovery drafts, and local hints). Turning off disables local browser caching Instance-wide and immediately wipes open tabs."`
 	DisableOptionalExternalCalls *bool   `json:"disable_optional_external_calls,omitempty" doc:"One-click opt-out: when true, disables optional external calls Instance-wide (external_lookups_enabled, mail_dkim_dns_verification, web_push_enabled, and mobile_push_enabled) in one atomic update. False is ignored; use the individual settings to turn them back on."`
 	RegistrationMode             *string `json:"registration_mode,omitempty" enum:"invite_only,open"`
 	SessionIdleDays              *int    `json:"session_idle_days,omitempty" minimum:"1"`
@@ -61,7 +62,7 @@ type GeneralSetting struct {
 
 func GeneralSettings(cfg *config.Config) []GeneralSetting {
 	keys := []string{
-		"instance.name", "shares.enabled", config.SharesMaxLifetimeHoursKey, config.MailRemoteImageProxyKey, config.MailDKIMDNSVerificationKey, config.WebPushEnabledKey, config.MobilePushEnabledKey, config.ExternalLookupsEnabledKey, "server.public_url", "auth.login_mode", "auth.registration_mode",
+		"instance.name", "shares.enabled", config.SharesMaxLifetimeHoursKey, config.MailRemoteImageProxyKey, config.MailDKIMDNSVerificationKey, config.WebPushEnabledKey, config.MobilePushEnabledKey, config.ExternalLookupsEnabledKey, config.BrowserCacheEnabledKey, "server.public_url", "auth.login_mode", "auth.registration_mode",
 		"auth.session_idle_days", "auth.session_max_days", config.AuthSharedDeviceIdleMinutesKey, "auth.refresh_idle_days", "auth.refresh_max_days", "api.docs_enabled", "storage.local_root",
 	}
 	settings := make([]GeneralSetting, 0, len(keys))
@@ -122,6 +123,9 @@ func (s *Service) UpdateGeneralSettings(ctx context.Context, p *authctx.Principa
 	if patch.ExternalLookupsEnabled != nil {
 		baseChanges[config.ExternalLookupsEnabledKey] = strconv.FormatBool(*patch.ExternalLookupsEnabled)
 	}
+	if patch.BrowserCacheEnabled != nil {
+		baseChanges[config.BrowserCacheEnabledKey] = strconv.FormatBool(*patch.BrowserCacheEnabled)
+	}
 	if patch.RegistrationMode != nil {
 		baseChanges["auth.registration_mode"] = *patch.RegistrationMode
 	}
@@ -144,8 +148,9 @@ func (s *Service) UpdateGeneralSettings(ctx context.Context, p *authctx.Principa
 	s.settingsMu.Lock()
 	defer s.settingsMu.Unlock()
 	var (
-		resolved          *config.Config
-		mobilePushChanged bool
+		resolved             *config.Config
+		mobilePushChanged    bool
+		browserCacheDisabled bool
 	)
 	err := s.store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
 		if err := s.authorizeMutation(ctx, q, p, true, true); err != nil {
@@ -259,6 +264,20 @@ func (s *Service) UpdateGeneralSettings(ctx context.Context, p *authctx.Principa
 				return err
 			}
 		}
+		if resolved.BrowserCacheEnabled != previous.BrowserCacheEnabled {
+			browserCacheDisabled = previous.BrowserCacheEnabled && !resolved.BrowserCacheEnabled
+			action := "admin.browser_cache_disabled"
+			if resolved.BrowserCacheEnabled {
+				action = "admin.browser_cache_enabled"
+			}
+			if err := insertAuditLog(ctx, q, now, auditEntry{
+				WorkspaceID: p.WorkspaceID, ActorType: "user", ActorID: p.UserID,
+				Action: action, TargetType: "instance", ClientIP: clientIP,
+				Metadata: map[string]any{"browser_cache_enabled": resolved.BrowserCacheEnabled},
+			}); err != nil {
+				return err
+			}
+		}
 		var generalMeta map[string]any
 		if disableOptionalCalls {
 			generalMeta = map[string]any{
@@ -276,6 +295,9 @@ func (s *Service) UpdateGeneralSettings(ctx context.Context, p *authctx.Principa
 		return nil, err
 	}
 	s.applyConfig(resolved)
+	if browserCacheDisabled && s.onInstanceBrowserCacheDisabled != nil {
+		s.onInstanceBrowserCacheDisabled()
+	}
 	if mobilePushChanged && s.onMobilePushEnabledChanged != nil {
 		s.onMobilePushEnabledChanged(ctx)
 	}

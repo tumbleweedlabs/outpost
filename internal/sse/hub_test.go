@@ -1458,3 +1458,175 @@ func TestSSEPollingReplacementEventsAndDriveScope(t *testing.T) {
 		t.Fatalf("bob frame 1 = (%+v, %v), want bob's sentinel storage.usage_changed", b1, err)
 	}
 }
+
+func TestSSEBrowserCacheInvalidatedSingleAndMultiWorkspaceFanOut(t *testing.T) {
+	t.Parallel()
+
+	hub, srv := newTestSSEServer(t, sse.HubOptions{
+		Clock: clock.NewFake(time.Date(2026, 12, 24, 15, 0, 0, 0, time.UTC)),
+	}, func(r *http.Request) *authctx.Principal {
+		ws := r.Header.Get("X-Workspace")
+		p := &authctx.Principal{
+			UserID:      "usr_" + ws,
+			WorkspaceID: ws,
+			AuthKind:    authctx.AuthKindSession,
+			TokenID:     "ses_" + ws,
+		}
+		if r.Header.Get("X-Drive-Only") == "1" {
+			p.AuthKind = authctx.AuthKindOAuthBearer
+			p.OAuthClientID = "outpost-drive"
+			p.Scopes = []string{"drive:read"}
+		}
+		return p
+	})
+
+	open := func(ws, query string, driveOnly bool) *bufio.Reader {
+		t.Helper()
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, srv.URL+query, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("X-Workspace", ws)
+		if driveOnly {
+			req.Header.Set("X-Drive-Only", "1")
+		}
+		resp, err := srv.Client().Do(req)
+		if err != nil {
+			t.Fatalf("GET SSE: %v", err)
+		}
+		t.Cleanup(func() { _ = resp.Body.Close() })
+		return bufio.NewReader(resp.Body)
+	}
+
+	rAlice1 := open("ws_a", "", false)
+	rAliceMail := open("ws_a", "?pillars=mail", false)
+	rAliceDriveOnly := open("ws_a", "", true)
+	rBob := open("ws_b", "", false)
+
+	// 1. User-scoped disable delivers to all of Alice's non-Drive streams (ignoring pillars),
+	// never to Drive-only OAuth streams, and never to Bob.
+	hub.PublishBrowserCacheInvalidated("ws_a", sse.BrowserCacheInvalidatedEvent{
+		Reason: sse.BrowserCacheInvalidatedUserDisabled,
+	})
+
+	for name, r := range map[string]*bufio.Reader{"alice1": rAlice1, "aliceMail": rAliceMail} {
+		frame, err := readNextFrame(t, r)
+		if err != nil || frame.Event != sse.EventBrowserCacheInvalidated || frame.ID != "" {
+			t.Fatalf("%s frame = (%+v, %v), want ephemeral browser_cache.invalidated", name, frame, err)
+		}
+		var ev sse.BrowserCacheInvalidatedEvent
+		if err := json.Unmarshal([]byte(frame.Data), &ev); err != nil || ev.Reason != sse.BrowserCacheInvalidatedUserDisabled {
+			t.Fatalf("%s payload = (%+v, %v), want reason=%q", name, ev, err, sse.BrowserCacheInvalidatedUserDisabled)
+		}
+	}
+
+	// 2. Instance-wide Admin disable fans out to ALL connected non-Drive streams (Alice AND Bob),
+	// still skips Drive-only OAuth streams, and leaves all streams open.
+	hub.PublishBrowserCacheInvalidatedAll(sse.BrowserCacheInvalidatedEvent{
+		Reason: sse.BrowserCacheInvalidatedAdminDisabled,
+	})
+
+	// Bob's very first frame must be admin_disabled (proving Bob never saw Alice's user_disabled).
+	for name, r := range map[string]*bufio.Reader{"alice1": rAlice1, "aliceMail": rAliceMail, "bob": rBob} {
+		frame, err := readNextFrame(t, r)
+		if err != nil || frame.Event != sse.EventBrowserCacheInvalidated || frame.ID != "" {
+			t.Fatalf("%s admin-disable frame = (%+v, %v), want ephemeral browser_cache.invalidated", name, frame, err)
+		}
+		var ev sse.BrowserCacheInvalidatedEvent
+		if err := json.Unmarshal([]byte(frame.Data), &ev); err != nil || ev.Reason != sse.BrowserCacheInvalidatedAdminDisabled {
+			t.Fatalf("%s admin-disable payload = (%+v, %v), want reason=%q", name, ev, err, sse.BrowserCacheInvalidatedAdminDisabled)
+		}
+	}
+
+	// Drive-only stream never saw either browser_cache.invalidated frame; its first frame is a Drive sentinel.
+	hub.PublishPreviewReady("ws_a", "itm_sentinel", "thumb")
+	dFrame, err := readNextFrame(t, rAliceDriveOnly)
+	if err != nil || dFrame.Event != sse.EventPreviewReady {
+		t.Fatalf("drive-only first frame = (%+v, %v), want preview.ready sentinel", dFrame, err)
+	}
+
+	// Streams remain connected (users were not signed out).
+	if got := hub.ActiveConnections(); got != 4 {
+		t.Fatalf("ActiveConnections() = %d, want 4", got)
+	}
+}
+
+func TestSSEBrowserCacheInvalidatedOnInitialConnect(t *testing.T) {
+	t.Parallel()
+
+	hub, srv := newTestSSEServer(t, sse.HubOptions{
+		Clock: clock.NewFake(time.Date(2026, 12, 24, 15, 30, 0, 0, time.UTC)),
+		BrowserCacheInvalidatedReason: func(_ context.Context, workspaceID string) string {
+			switch workspaceID {
+			case "ws_admin_off":
+				return sse.BrowserCacheInvalidatedAdminDisabled
+			case "ws_user_off":
+				return sse.BrowserCacheInvalidatedUserDisabled
+			default:
+				return ""
+			}
+		},
+	}, func(r *http.Request) *authctx.Principal {
+		ws := r.Header.Get("X-Workspace")
+		p := &authctx.Principal{
+			UserID:      "usr_" + ws,
+			WorkspaceID: ws,
+			AuthKind:    authctx.AuthKindSession,
+			TokenID:     "ses_" + ws,
+		}
+		if r.Header.Get("X-Drive-Only") == "1" {
+			p.AuthKind = authctx.AuthKindOAuthBearer
+			p.OAuthClientID = "outpost-drive"
+			p.Scopes = []string{"drive:read"}
+		}
+		return p
+	})
+
+	open := func(ws string, driveOnly bool) *bufio.Reader {
+		t.Helper()
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, srv.URL, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("X-Workspace", ws)
+		if driveOnly {
+			req.Header.Set("X-Drive-Only", "1")
+		}
+		resp, err := srv.Client().Do(req)
+		if err != nil {
+			t.Fatalf("GET SSE: %v", err)
+		}
+		t.Cleanup(func() { _ = resp.Body.Close() })
+		return bufio.NewReader(resp.Body)
+	}
+
+	// Non-Drive stream connecting when Admin disabled caching immediately receives admin_disabled.
+	rAdminOff := open("ws_admin_off", false)
+	f1, err := readNextFrame(t, rAdminOff)
+	if err != nil || f1.Event != sse.EventBrowserCacheInvalidated || f1.ID != "" {
+		t.Fatalf("admin_off initial frame = (%+v, %v), want browser_cache.invalidated", f1, err)
+	}
+	var ev1 sse.BrowserCacheInvalidatedEvent
+	if err := json.Unmarshal([]byte(f1.Data), &ev1); err != nil || ev1.Reason != sse.BrowserCacheInvalidatedAdminDisabled {
+		t.Fatalf("admin_off initial payload = (%+v, %v), want %q", ev1, err, sse.BrowserCacheInvalidatedAdminDisabled)
+	}
+
+	// Non-Drive stream connecting when User disabled caching immediately receives user_disabled.
+	rUserOff := open("ws_user_off", false)
+	f2, err := readNextFrame(t, rUserOff)
+	if err != nil || f2.Event != sse.EventBrowserCacheInvalidated || f2.ID != "" {
+		t.Fatalf("user_off initial frame = (%+v, %v), want browser_cache.invalidated", f2, err)
+	}
+	var ev2 sse.BrowserCacheInvalidatedEvent
+	if err := json.Unmarshal([]byte(f2.Data), &ev2); err != nil || ev2.Reason != sse.BrowserCacheInvalidatedUserDisabled {
+		t.Fatalf("user_off initial payload = (%+v, %v), want %q", ev2, err, sse.BrowserCacheInvalidatedUserDisabled)
+	}
+
+	// Drive-only OAuth stream connecting while caching is off does NOT receive browser_cache.invalidated.
+	rDriveOnly := open("ws_admin_off", true)
+	hub.PublishPreviewReady("ws_admin_off", "itm_drive_sentinel", "thumb")
+	f3, err := readNextFrame(t, rDriveOnly)
+	if err != nil || f3.Event != sse.EventPreviewReady {
+		t.Fatalf("drive-only initial frame = (%+v, %v), want preview.ready sentinel", f3, err)
+	}
+}

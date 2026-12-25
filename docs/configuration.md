@@ -145,6 +145,12 @@ Both commands read the database without changing it, and run while Outpost is ru
 | --- | --- | --- | --- | --- | --- | --- |
 | `external_lookups.enabled` | `OUTPOST_EXTERNAL_LOOKUPS_ENABLED` | `bool` | `true` | `runtime` | No | Allow optional external lookups and handoffs across clients (such as opening Calendar event locations in Maps). Turn off to enforce an Instance-wide opt-out while keeping core Mail Accounts and Sync Connections working. |
 
+## Browser Cache
+
+| Key | Environment variable | Type | Default | Scope | Restart | Description |
+| --- | --- | --- | --- | --- | --- | --- |
+| `browser_cache.enabled` | `OUTPOST_BROWSER_CACHE_ENABLED` | `bool` | `true` | `runtime` | No | Allow browsers to persist a per-User local cache (IndexedDB, note recovery drafts, and local hints) for instant switching and reloads. Turn off to disable persistent browser storage Instance-wide and immediately wipe open tabs. |
+
 ## Authentication & OIDC
 
 | Key | Environment variable | Type | Default | Scope | Restart | Description |

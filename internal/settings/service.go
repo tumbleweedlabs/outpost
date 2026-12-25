@@ -59,63 +59,67 @@ type PreferencesChangedHook func(ctx context.Context, q *sqlcgen.Queries, worksp
 
 // Options configures the Instance operational settings Service.
 type Options struct {
-	Store                   *db.Store
-	Crypto                  *crypto.Service
-	Drive                   DriveStorage
-	Clock                   clock.Clock
-	Config                  func() *config.Config
-	ApplyConfig             func(*config.Config)
-	ApplyAIEmbeddingsConfig func(context.Context, *config.Config, embeddings.ReconfigureOptions) error
-	Embeddings              func() *embeddings.Service
-	ProviderNetwork         outbound.Network
-	Logger                  *slog.Logger
-	AuthorizeMutation         httpx.AuthorizeMutationFunc
-	OnWorkspaceChange         func(wsync.Change)
-	OnPreferencesChanged      PreferencesChangedHook
-	OnMCPPolicyChanged        func()
-	OnMCPDisabled             func()
-	OnMCPAccessTokensDisabled  func()
-	ValidateMobilePushEnable     func(ctx context.Context, q *sqlcgen.Queries) error
-	OnMobilePushEnabledChanged   func(ctx context.Context)
-	OnStorageUsageChanged        func(WorkspaceStorageUsageEvent)
-	OnQuotaWarning               func(QuotaWarningEvent)
-	OnAdminStorageUsageChanged   func(AdminStorageUsageEvent)
-	HasWorkspaceStorageListeners func(workspaceID string) bool
-	HasAdminStorageListeners     func() bool
-	StorageUsageCoalesceWindow   time.Duration
-	Mailer                       Mailer
+	Store                           *db.Store
+	Crypto                          *crypto.Service
+	Drive                           DriveStorage
+	Clock                           clock.Clock
+	Config                          func() *config.Config
+	ApplyConfig                     func(*config.Config)
+	ApplyAIEmbeddingsConfig         func(context.Context, *config.Config, embeddings.ReconfigureOptions) error
+	Embeddings                      func() *embeddings.Service
+	ProviderNetwork                 outbound.Network
+	Logger                          *slog.Logger
+	AuthorizeMutation               httpx.AuthorizeMutationFunc
+	OnWorkspaceChange               func(wsync.Change)
+	OnPreferencesChanged            PreferencesChangedHook
+	OnMCPPolicyChanged              func()
+	OnMCPDisabled                   func()
+	OnMCPAccessTokensDisabled       func()
+	ValidateMobilePushEnable        func(ctx context.Context, q *sqlcgen.Queries) error
+	OnMobilePushEnabledChanged      func(ctx context.Context)
+	OnInstanceBrowserCacheDisabled  func()
+	OnWorkspaceBrowserCacheDisabled func(workspaceID string)
+	OnStorageUsageChanged           func(WorkspaceStorageUsageEvent)
+	OnQuotaWarning                  func(QuotaWarningEvent)
+	OnAdminStorageUsageChanged      func(AdminStorageUsageEvent)
+	HasWorkspaceStorageListeners    func(workspaceID string) bool
+	HasAdminStorageListeners        func() bool
+	StorageUsageCoalesceWindow      time.Duration
+	Mailer                          Mailer
 }
 
 // Service coordinates Instance operational settings, User preferences, storage
 // usage accounting, and storage threshold warning notifications.
 type Service struct {
-	store                        *db.Store
-	crypto                       *crypto.Service
-	drive                        DriveStorage
-	clock                        clock.Clock
-	cfgFn                        func() *config.Config
-	applyConfig                  func(*config.Config)
-	applyAIEmbeddingsConfig      func(context.Context, *config.Config, embeddings.ReconfigureOptions) error
-	embeddingsFn                 func() *embeddings.Service
-	providerNetwork              outbound.Network
-	logger                       *slog.Logger
-	authorize                    httpx.AuthorizeMutationFunc
-	onWorkspaceChange            func(wsync.Change)
-	onPreferencesChangedMu       sync.RWMutex
-	onPreferencesChanged         []PreferencesChangedHook
-	onMCPPolicyChanged           func()
-	onMCPDisabled                func()
-	onMCPAccessTokensDisabled    func()
-	validateMobilePushEnable     func(ctx context.Context, q *sqlcgen.Queries) error
-	onMobilePushEnabledChanged   func(ctx context.Context)
-	onStorageUsageChanged        func(WorkspaceStorageUsageEvent)
-	onQuotaWarning               func(QuotaWarningEvent)
-	onAdminStorageUsageChanged   func(AdminStorageUsageEvent)
-	hasWorkspaceStorageListeners func(workspaceID string) bool
-	hasAdminStorageListeners     func() bool
-	mailer                       Mailer
-	jobs                         atomic.Pointer[jobs.Manager]
-	settingsMu                   sync.Mutex
+	store                           *db.Store
+	crypto                          *crypto.Service
+	drive                           DriveStorage
+	clock                           clock.Clock
+	cfgFn                           func() *config.Config
+	applyConfig                     func(*config.Config)
+	applyAIEmbeddingsConfig         func(context.Context, *config.Config, embeddings.ReconfigureOptions) error
+	embeddingsFn                    func() *embeddings.Service
+	providerNetwork                 outbound.Network
+	logger                          *slog.Logger
+	authorize                       httpx.AuthorizeMutationFunc
+	onWorkspaceChange               func(wsync.Change)
+	onPreferencesChangedMu          sync.RWMutex
+	onPreferencesChanged            []PreferencesChangedHook
+	onMCPPolicyChanged              func()
+	onMCPDisabled                   func()
+	onMCPAccessTokensDisabled       func()
+	validateMobilePushEnable        func(ctx context.Context, q *sqlcgen.Queries) error
+	onMobilePushEnabledChanged      func(ctx context.Context)
+	onInstanceBrowserCacheDisabled  func()
+	onWorkspaceBrowserCacheDisabled func(workspaceID string)
+	onStorageUsageChanged           func(WorkspaceStorageUsageEvent)
+	onQuotaWarning                  func(QuotaWarningEvent)
+	onAdminStorageUsageChanged      func(AdminStorageUsageEvent)
+	hasWorkspaceStorageListeners    func(workspaceID string) bool
+	hasAdminStorageListeners        func() bool
+	mailer                          Mailer
+	jobs                            atomic.Pointer[jobs.Manager]
+	settingsMu                      sync.Mutex
 
 	coalesceMu            sync.Mutex
 	coalesceCtx           context.Context
@@ -163,32 +167,34 @@ func NewService(opts Options) (*Service, error) {
 	}
 	coalesceCtx, coalesceCancel := context.WithCancel(context.Background())
 	svc := &Service{
-		store:                        opts.Store,
-		crypto:                       opts.Crypto,
-		drive:                        opts.Drive,
-		clock:                        clk,
-		cfgFn:                        cfgFn,
-		applyConfig:                  opts.ApplyConfig,
-		applyAIEmbeddingsConfig:      opts.ApplyAIEmbeddingsConfig,
-		embeddingsFn:                 opts.Embeddings,
-		providerNetwork:              opts.ProviderNetwork,
-		logger:                       logger,
-		authorize:                    opts.AuthorizeMutation,
-		onWorkspaceChange:            opts.OnWorkspaceChange,
-		onMCPPolicyChanged:           opts.OnMCPPolicyChanged,
-		onMCPDisabled:                opts.OnMCPDisabled,
-		onMCPAccessTokensDisabled:    opts.OnMCPAccessTokensDisabled,
-		validateMobilePushEnable:     opts.ValidateMobilePushEnable,
-		onMobilePushEnabledChanged:   opts.OnMobilePushEnabledChanged,
-		onStorageUsageChanged:        opts.OnStorageUsageChanged,
-		onQuotaWarning:               opts.OnQuotaWarning,
-		onAdminStorageUsageChanged:   opts.OnAdminStorageUsageChanged,
-		hasWorkspaceStorageListeners: opts.HasWorkspaceStorageListeners,
-		hasAdminStorageListeners:     opts.HasAdminStorageListeners,
-		mailer:                       opts.Mailer,
-		coalesceCtx:                  coalesceCtx,
-		coalesceCancel:               coalesceCancel,
-		coalesceWindow:               opts.StorageUsageCoalesceWindow,
+		store:                           opts.Store,
+		crypto:                          opts.Crypto,
+		drive:                           opts.Drive,
+		clock:                           clk,
+		cfgFn:                           cfgFn,
+		applyConfig:                     opts.ApplyConfig,
+		applyAIEmbeddingsConfig:         opts.ApplyAIEmbeddingsConfig,
+		embeddingsFn:                    opts.Embeddings,
+		providerNetwork:                 opts.ProviderNetwork,
+		logger:                          logger,
+		authorize:                       opts.AuthorizeMutation,
+		onWorkspaceChange:               opts.OnWorkspaceChange,
+		onMCPPolicyChanged:              opts.OnMCPPolicyChanged,
+		onMCPDisabled:                   opts.OnMCPDisabled,
+		onMCPAccessTokensDisabled:       opts.OnMCPAccessTokensDisabled,
+		validateMobilePushEnable:        opts.ValidateMobilePushEnable,
+		onMobilePushEnabledChanged:      opts.OnMobilePushEnabledChanged,
+		onInstanceBrowserCacheDisabled:  opts.OnInstanceBrowserCacheDisabled,
+		onWorkspaceBrowserCacheDisabled: opts.OnWorkspaceBrowserCacheDisabled,
+		onStorageUsageChanged:           opts.OnStorageUsageChanged,
+		onQuotaWarning:                  opts.OnQuotaWarning,
+		onAdminStorageUsageChanged:      opts.OnAdminStorageUsageChanged,
+		hasWorkspaceStorageListeners:    opts.HasWorkspaceStorageListeners,
+		hasAdminStorageListeners:        opts.HasAdminStorageListeners,
+		mailer:                          opts.Mailer,
+		coalesceCtx:                     coalesceCtx,
+		coalesceCancel:                  coalesceCancel,
+		coalesceWindow:                  opts.StorageUsageCoalesceWindow,
 	}
 	if opts.OnPreferencesChanged != nil {
 		svc.onPreferencesChanged = []PreferencesChangedHook{opts.OnPreferencesChanged}
