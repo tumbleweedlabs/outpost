@@ -9,7 +9,18 @@ export const profileQuery = queryOptions({
   staleTime: 30_000,
   queryFn: async ({ signal }) => {
     const { data, response } = await apiClient.GET('/api/v1/me', { signal });
-    if (response.status === 401 || response.status === 403) return null;
+    if (response.status === 401 || response.status === 403) {
+      if (response.status === 401) {
+        void import('../cache/runtime')
+          .then((rt) =>
+            rt.wipeAllCachedUsersOnColdUnauthorized({
+              wipePersistentStore: (uid) => rt.wipeUserCacheStore(uid, { terminal: true }),
+            }),
+          )
+          .catch(() => {});
+      }
+      return null;
+    }
     if (!data) throw new Error('Could not load your Outpost session.');
     return data;
   },

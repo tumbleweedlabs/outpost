@@ -1,6 +1,8 @@
 import type { QueryClient } from '@tanstack/react-query';
 import { getQuerySeq, recordQuerySeqValue } from '../api/query-seq';
+import { isQueryPersistenceSuppressed, isSyncLeaderForUser, withoutQueryPersistence } from './active-store';
 import { classifyQuerySnapshot } from './budget';
+export { withoutQueryPersistence };
 import {
   HYDRATION_GATE_TIMEOUT_MS,
   type CacheApp,
@@ -24,13 +26,9 @@ export interface HydrateActiveAppResult {
   readonly syncSeq?: bigint;
 }
 
-const hydratingDepth = new WeakMap<QueryClient, number>();
-
 function applySnapshots(queryClient: QueryClient, snapshots: readonly QuerySnapshot[]): number {
-  const prev = hydratingDepth.get(queryClient) ?? 0;
-  hydratingDepth.set(queryClient, prev + 1);
-  let count = 0;
-  try {
+  return withoutQueryPersistence(queryClient, () => {
+    let count = 0;
     for (const snap of snapshots) {
       if (queryClient.getQueryData(snap.queryKey) !== undefined) continue;
       queryClient.setQueryData(snap.queryKey, snap.data, { updatedAt: snap.dataUpdatedAt });
@@ -39,11 +37,8 @@ function applySnapshots(queryClient: QueryClient, snapshots: readonly QuerySnaps
       }
       count += 1;
     }
-  } finally {
-    if (prev === 0) hydratingDepth.delete(queryClient);
-    else hydratingDepth.set(queryClient, prev);
-  }
-  return count;
+    return count;
+  });
 }
 
 /**
@@ -129,7 +124,7 @@ export async function hydrateRemainingAppsInBackground({
 
 export function attachQueryPersistence(queryClient: QueryClient, store: UserCacheStore): () => void {
   return queryClient.getQueryCache().subscribe((event) => {
-    if (store.isDisabled() || (hydratingDepth.get(queryClient) ?? 0) > 0) return;
+    if (store.isDisabled() || isQueryPersistenceSuppressed(queryClient) || !isSyncLeaderForUser(store.userID)) return;
     if (event.type !== 'updated' || event.action.type !== 'success') return;
     const { query } = event;
     const data = query.state.data;

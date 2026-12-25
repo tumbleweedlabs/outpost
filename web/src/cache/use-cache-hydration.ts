@@ -1,11 +1,29 @@
 import type { QueryClient } from '@tanstack/react-query';
 import { useEffect, useState } from 'react';
-import { clearActiveUserCacheStore, getActiveUserCacheStore } from './active-store';
+import {
+  AUTH_BROADCAST_CHANNEL,
+  clearActiveUserCacheStore,
+  defaultCreateBroadcastChannel,
+  getActiveUserCacheStore,
+  getLocalTabID,
+  registerSessionWipeTrigger,
+  syncBroadcastChannelName,
+  triggerRegisteredSessionWipe,
+} from './active-store';
+import type {
+  PerformCacheDisabledWipeOptions,
+  PerformTerminalWipeOptions,
+  TerminalWipeReason,
+  TerminalWipeResult,
+} from './terminal-wipe';
 import {
   HYDRATION_GATE_TIMEOUT_MS,
   SIGN_OUT_WIPE_TIMEOUT_MS,
   type CacheApp,
 } from './types';
+
+export { registerSessionWipeTrigger, triggerRegisteredSessionWipe };
+export type { TerminalWipeReason, TerminalWipeResult };
 
 export type CacheRuntime = typeof import('./runtime');
 
@@ -192,6 +210,75 @@ export async function wipeUserCacheBounded(
 
 export function clearHydratedUser(userID: string): void {
   hydratedUsers.delete(userID);
+}
+
+function raceRuntime(loadRuntime: () => Promise<CacheRuntime>, ms: number): Promise<CacheRuntime | null> {
+  return new Promise((res) => {
+    let done = false;
+    const fin = (v: CacheRuntime | null) => { if (!done) { done = true; clearTimeout(t); res(v); } };
+    const t = setTimeout(() => fin(null), Math.max(0, ms));
+    void loadRuntime().then(fin, () => fin(null));
+  });
+}
+
+export async function runWorkspaceTerminalWipe(
+  options: Omit<PerformTerminalWipeOptions, 'wipePersistentStore'> & { readonly loadRuntime?: () => Promise<CacheRuntime> },
+): Promise<TerminalWipeResult> {
+  const { loadRuntime = () => import('./runtime'), ...rest } = options;
+  const timeoutMs = rest.timeoutMs ?? SIGN_OUT_WIPE_TIMEOUT_MS;
+  hydratedUsers.delete(rest.userID);
+  const existing = rest.store !== undefined ? rest.store : getActiveUserCacheStore();
+  clearActiveUserCacheStore(rest.userID);
+  try { rest.onLocalCleanup?.(); } catch { /* ignore */ }
+
+  const startedAt = Date.now();
+  const rt = await raceRuntime(loadRuntime, timeoutMs);
+  if (rt) {
+    const res = await rt.performTerminalWipe({
+      ...rest,
+      timeoutMs: Math.max(0, timeoutMs - Math.max(0, Date.now() - startedAt)),
+      store: existing,
+      onLocalCleanup: undefined,
+      wipePersistentStore: (uid) => rt.wipeUserCacheStore(uid, { terminal: true }),
+    });
+    rt.evictUserCacheStore(rest.userID);
+    return res;
+  }
+
+  const store = existing?.userID === rest.userID ? existing : null;
+  if (rest.fromSiblingTab) {
+    store?.markTerminallyWiped(rest.remoteGeneration);
+  } else {
+    void store?.wipe({ terminal: true }).catch(() => undefined);
+    void rest.clearNoteDrafts?.(rest.userID).catch(() => undefined);
+    const payload = { type: 'auth.terminal_wipe', tabID: rest.tabID ?? getLocalTabID(), userID: rest.userID, reason: rest.reason } as const;
+    for (const name of [syncBroadcastChannelName(rest.userID), AUTH_BROADCAST_CHANNEL]) {
+      const ch = (rest.createBroadcastChannel ?? defaultCreateBroadcastChannel)(name);
+      if (!ch) continue;
+      try { ch.postMessage(payload); } catch { /* ignore */ }
+      try { ch.close(); } catch { /* ignore */ }
+    }
+  }
+  try { rest.closeNoteRecovery?.(); } catch { /* ignore */ }
+  await rest.onEndSession?.();
+  return { timedOut: true };
+}
+
+export async function runWorkspaceCacheDisabledWipe(
+  options: Omit<PerformCacheDisabledWipeOptions, 'wipePersistentStore'> & { readonly loadRuntime?: () => Promise<CacheRuntime> },
+): Promise<TerminalWipeResult> {
+  const { loadRuntime = () => import('./runtime'), ...rest } = options;
+  const disableCache = rest.disableCache ?? true;
+  hydratedUsers.delete(rest.userID);
+  const existing = rest.store !== undefined ? rest.store : getActiveUserCacheStore();
+  if (disableCache && existing?.userID === rest.userID) existing.setDisabled(true);
+  const rt = await raceRuntime(loadRuntime, rest.timeoutMs ?? SIGN_OUT_WIPE_TIMEOUT_MS);
+  if (!rt) return { timedOut: true };
+  return rt.performCacheDisabledWipe({
+    ...rest,
+    store: existing,
+    wipePersistentStore: (uid) => rt.wipeUserCacheStore(uid, { terminal: false, disableCache }),
+  });
 }
 
 export function resetHydratedUsersForTesting(): void {

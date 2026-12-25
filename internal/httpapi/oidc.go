@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"net/url"
+	"strings"
 
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/go-chi/chi/v5"
@@ -61,7 +62,12 @@ func registerOIDCRoutes(root chi.Router, authedAPI, stepUpAPI, adminAPI, adminSt
 			WriteProblem(w, r, mapAuthError(r.Context(), deps.Logger, auth.ErrOIDCFlow))
 			return
 		}
-		start, err := svc.BeginOIDC(r.Context(), auth.OIDCLogin, nil, query.Get("next"))
+		sharedDevice, ok := parseOptionalBoolQueryParam(query.Get("shared_device"))
+		if !ok {
+			WriteProblem(w, r, mapAuthError(r.Context(), deps.Logger, auth.ErrOIDCFlow))
+			return
+		}
+		start, err := svc.BeginOIDCLogin(r.Context(), query.Get("next"), sharedDevice)
 		if err != nil {
 			WriteProblem(w, r, mapAuthError(r.Context(), deps.Logger, err))
 			return
@@ -110,7 +116,8 @@ func registerOIDCRoutes(root chi.Router, authedAPI, stepUpAPI, adminAPI, adminSt
 			return
 		}
 		if result.Session != nil {
-			http.SetCookie(w, buildSessionCookie(secureCookies, deps.Clock, result.Session.SessionToken, result.Session.SessionExpires))
+			sharedDevice := result.Session.Session != nil && result.Session.Session.SharedDevice
+			http.SetCookie(w, buildSessionCookie(secureCookies, deps.Clock, result.Session.SessionToken, result.Session.SessionExpires, sharedDevice))
 		} else if p != nil {
 			reissueLegacySessionCookieWithClock(w, r, p, deps.Config(), deps.Clock)
 		}
@@ -214,5 +221,16 @@ func oidcStateCookie(secure bool, state, value string, maxAge int) *http.Cookie 
 	return &http.Cookie{
 		Name: auth.OIDCStateCookiePrefix + state, Value: value, Path: auth.OIDCCallbackPath,
 		MaxAge: maxAge, HttpOnly: true, Secure: secure, SameSite: http.SameSiteLaxMode,
+	}
+}
+
+func parseOptionalBoolQueryParam(raw string) (bool, bool) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "", "0", "false":
+		return false, true
+	case "1", "true":
+		return true, true
+	default:
+		return false, false
 	}
 }

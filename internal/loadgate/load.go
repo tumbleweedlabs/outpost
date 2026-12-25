@@ -13,6 +13,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -47,12 +48,179 @@ func DefaultLoadSize() LoadSize {
 	}
 }
 
+// listPaths covers the static hot read endpoints exercised during the load
+// phase. Date-anchored Calendar/Birthdays/Reminders routes and discovered
+// dynamic endpoints (Rule-backed Mail View, POST /api/v1/notes/batch) are added
+// alongside listPaths by buildListRequests.
 var listPaths = []string{
 	"/api/v1/drive/items?limit=100",
+	"/api/v1/drive/items?recursive=true&limit=500",
 	"/api/v1/mail/conversations?limit=50",
 	"/api/v1/mail/messages?limit=50",
-	"/api/v1/notes?limit=50",
+	"/api/v1/mail/views",
+	"/api/v1/mail/views/notifications/conversations?limit=50",
+	"/api/v1/mail/views/vip/conversations?limit=50",
+	"/api/v1/notes?preview=true&limit=50",
 	"/api/v1/calendar/events?limit=100",
+	"/api/v1/contacts/index",
+	"/api/v1/tasks?view=board&limit=200",
+	"/api/v1/tasks/counts",
+}
+
+const (
+	metricCalendarOccurrences1M  = "/api/v1/calendar/occurrences[1m]"
+	metricCalendarOccurrences6M  = "/api/v1/calendar/occurrences[6m]"
+	metricCalendarReminders      = "/api/v1/calendar/reminders"
+	metricCalendarBirthdays      = "/api/v1/calendar/birthdays"
+	metricMailRuleViewConvs      = "/api/v1/mail/views/{rule}/conversations"
+	metricNotesBatch             = "POST /api/v1/notes/batch"
+	maxLoadGateNotesBatchRequest = 50
+)
+
+type timedRequest struct {
+	MetricKey string
+	Method    string
+	Path      string
+	Body      []byte
+}
+
+func listMetricKey(rawPath string) string {
+	base, rawQuery, hasQuery := strings.Cut(rawPath, "?")
+	if !hasQuery {
+		return base
+	}
+	q, err := url.ParseQuery(rawQuery)
+	if err != nil {
+		return base
+	}
+	switch base {
+	case "/api/v1/drive/items":
+		if q.Get("recursive") == "true" {
+			return base + "?recursive=true"
+		}
+	case "/api/v1/notes":
+		if q.Get("preview") == "true" {
+			return base + "?preview=true"
+		}
+	case "/api/v1/tasks":
+		if view := q.Get("view"); view != "" {
+			return base + "?view=" + view
+		}
+	}
+	return base
+}
+
+// HotEndpointKeys returns the canonical sorted list of hot read endpoint metric
+// keys exercised by the load phase on a fully seeded Reference Workspace.
+func HotEndpointKeys() []string {
+	keys := make([]string, 0, len(listPaths)+6)
+	for _, p := range listPaths {
+		keys = append(keys, listMetricKey(p))
+	}
+	keys = append(keys,
+		metricCalendarOccurrences1M,
+		metricCalendarOccurrences6M,
+		metricCalendarReminders,
+		metricCalendarBirthdays,
+		metricMailRuleViewConvs,
+		metricNotesBatch,
+	)
+	slices.Sort(keys)
+	return slices.Compact(keys)
+}
+
+func buildListRequests(ctx context.Context, c *Client, now time.Time) []timedRequest {
+	reqs := make([]timedRequest, 0, len(listPaths)+6)
+	for _, p := range listPaths {
+		reqs = append(reqs, timedRequest{
+			MetricKey: listMetricKey(p),
+			Method:    http.MethodGet,
+			Path:      p,
+		})
+	}
+
+	nowUTC := now.UTC()
+	monthStart := time.Date(nowUTC.Year(), nowUTC.Month(), 1, 0, 0, 0, 0, time.UTC)
+	nextMonthStart := monthStart.AddDate(0, 1, 0)
+	monthEndInclusive := nextMonthStart.AddDate(0, 0, -1)
+	sixMonthStart := nowUTC.AddDate(0, 0, -183)
+	sixMonthEnd := nowUTC.AddDate(0, 0, 183) // 366 days <= 370-day cap
+
+	reqs = append(reqs,
+		timedRequest{
+			MetricKey: metricCalendarOccurrences1M,
+			Method:    http.MethodGet,
+			Path: fmt.Sprintf("/api/v1/calendar/occurrences?start=%s&end=%s&timezone=UTC&limit=200",
+				monthStart.Format(time.DateOnly), nextMonthStart.Format(time.DateOnly)),
+		},
+		timedRequest{
+			MetricKey: metricCalendarOccurrences6M,
+			Method:    http.MethodGet,
+			Path: fmt.Sprintf("/api/v1/calendar/occurrences?start=%s&end=%s&timezone=UTC&limit=1000",
+				sixMonthStart.Format(time.DateOnly), sixMonthEnd.Format(time.DateOnly)),
+		},
+		timedRequest{
+			MetricKey: metricCalendarReminders,
+			Method:    http.MethodGet,
+			Path: fmt.Sprintf("/api/v1/calendar/reminders?from=%s&through=%s&timezone=UTC",
+				url.QueryEscape(nowUTC.Add(-15*time.Minute).Format(time.RFC3339)),
+				url.QueryEscape(nowUTC.Add(45*time.Minute).Format(time.RFC3339))),
+		},
+		timedRequest{
+			MetricKey: metricCalendarBirthdays,
+			Method:    http.MethodGet,
+			Path: fmt.Sprintf("/api/v1/calendar/birthdays?from=%s&to=%s&limit=200",
+				monthStart.Format(time.DateOnly), monthEndInclusive.Format(time.DateOnly)),
+		},
+	)
+
+	// Discover a seeded Rule-backed Mail View so hot view list coverage includes
+	// rule-view scope queries.
+	var viewsResp struct {
+		Items []struct {
+			ID   string `json:"id"`
+			Kind string `json:"kind"`
+		} `json:"items"`
+	}
+	if err := c.GetJSON(ctx, "/api/v1/mail/views", &viewsResp); err == nil {
+		for _, v := range viewsResp.Items {
+			if v.Kind == "rule" && v.ID != "" {
+				reqs = append(reqs, timedRequest{
+					MetricKey: metricMailRuleViewConvs,
+					Method:    http.MethodGet,
+					Path:      "/api/v1/mail/views/" + url.PathEscape(v.ID) + "/conversations?limit=50",
+				})
+				break
+			}
+		}
+	}
+
+	// Discover up to 50 Note IDs to benchmark POST /api/v1/notes/batch.
+	var notesResp struct {
+		Items []struct {
+			ID string `json:"id"`
+		} `json:"items"`
+	}
+	if err := c.GetJSON(ctx, fmt.Sprintf("/api/v1/notes?limit=%d", maxLoadGateNotesBatchRequest), &notesResp); err == nil && len(notesResp.Items) > 0 {
+		ids := make([]string, 0, len(notesResp.Items))
+		for _, item := range notesResp.Items {
+			if item.ID != "" {
+				ids = append(ids, item.ID)
+			}
+		}
+		if len(ids) > 0 {
+			if body, err := json.Marshal(map[string]any{"item_ids": ids}); err == nil {
+				reqs = append(reqs, timedRequest{
+					MetricKey: metricNotesBatch,
+					Method:    http.MethodPost,
+					Path:      "/api/v1/notes/batch",
+					Body:      body,
+				})
+			}
+		}
+	}
+
+	return reqs
 }
 
 var searchPaths = []string{
@@ -62,27 +230,32 @@ var searchPaths = []string{
 	"/api/v1/notes/search?q=",
 	"/api/v1/calendar/search?q=",
 	"/api/v1/contacts/search?q=",
+	"/api/v1/tasks/search?q=",
 }
 
 // Words that occur throughout the seeded Reference Workspace.
 var searchTerms = []string{"roadmap", "invoice", "deployment", "harbor", "apollo", "checklist", "meridian", "retention"}
 
-// latencies collects timed requests by endpoint path.
+// latencies collects timed requests by stable metric key.
 type latencies struct {
 	mu     sync.Mutex
 	byPath map[string][]time.Duration
+}
+
+func (l *latencies) addKey(key string, d time.Duration) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.byPath == nil {
+		l.byPath = make(map[string][]time.Duration)
+	}
+	l.byPath[key] = append(l.byPath[key], d)
 }
 
 func (l *latencies) add(path string, d time.Duration) {
 	if i := strings.IndexByte(path, '?'); i >= 0 {
 		path = path[:i]
 	}
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	if l.byPath == nil {
-		l.byPath = make(map[string][]time.Duration)
-	}
-	l.byPath[path] = append(l.byPath[path], d)
+	l.addKey(path, d)
 }
 
 func (l *latencies) count() int {
@@ -95,14 +268,38 @@ func (l *latencies) count() int {
 	return n
 }
 
+func (l *latencies) minSamplesFor(keys []string) int {
+	if len(keys) == 0 {
+		return 0
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	lowest := -1
+	for _, k := range keys {
+		n := len(l.byPath[k])
+		if lowest < 0 || n < lowest {
+			lowest = n
+		}
+	}
+	return max(0, lowest)
+}
+
 func (l *latencies) summary() LatencySummary {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	var all []time.Duration
-	s := LatencySummary{EndpointP95: make(map[string]float64)}
+	s := LatencySummary{
+		EndpointP50:     make(map[string]float64, len(l.byPath)),
+		EndpointP95:     make(map[string]float64, len(l.byPath)),
+		EndpointMax:     make(map[string]float64, len(l.byPath)),
+		EndpointSamples: make(map[string]int, len(l.byPath)),
+	}
 	for path, samples := range l.byPath {
 		all = append(all, samples...)
+		s.EndpointP50[path] = millis(Percentile(samples, 50))
 		s.EndpointP95[path] = millis(Percentile(samples, 95))
+		s.EndpointMax[path] = millis(Percentile(samples, 100))
+		s.EndpointSamples[path] = len(samples)
 	}
 	s.Samples = len(all)
 	s.P50MS = millis(Percentile(all, 50))
@@ -118,7 +315,7 @@ func (l *latencies) summary() LatencySummary {
 // and mail sync rounds keep going until the upload is done and the latency
 // workers have minSamples each, so the two always overlap. A latency sample
 // counts only when its request started while that load was running.
-func runLoad(ctx context.Context, c *Client, fm *fakeMail, size LoadSize, minSamples int, r *Results, say func(string, ...any)) {
+func runLoad(ctx context.Context, c *Client, fm *fakeMail, size LoadSize, minSamples, minEndpointSamples int, r *Results, say func(string, ...any)) {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	token := "lg" + randomHex(5)
@@ -131,32 +328,43 @@ func runLoad(ctx context.Context, c *Client, fm *fakeMail, size LoadSize, minSam
 		}
 	}
 
+	listReqs := buildListRequests(ctx, c, time.Now().UTC())
+	listKeys := make([]string, 0, len(listReqs))
+	for _, req := range listReqs {
+		listKeys = append(listKeys, req.MetricKey)
+	}
+
 	var listLat, searchLat latencies
 	var loading atomic.Bool
 	loading.Store(true)
 	var workers sync.WaitGroup
-	worker := func(lat *latencies, path func(n int) string) {
+	for i := range size.ListWorkers {
 		workers.Go(func() {
 			for n := 0; ctx.Err() == nil && loading.Load(); n++ {
-				p := path(n)
-				if d, err := c.Timed(ctx, p); err == nil {
-					lat.add(p, d)
+				req := listReqs[(i+n)%len(listReqs)]
+				if d, err := c.TimedRequest(ctx, req.Method, req.Path, req.Body); err == nil {
+					listLat.addKey(req.MetricKey, d)
 				}
 			}
 		})
 	}
-	for i := range size.ListWorkers {
-		worker(&listLat, func(n int) string { return listPaths[(i+n)%len(listPaths)] })
-	}
 	for i := range size.SearchWorkers {
-		worker(&searchLat, func(n int) string {
-			return searchPaths[(i+n)%len(searchPaths)] + searchTerms[(i*3+n)%len(searchTerms)]
+		workers.Go(func() {
+			for n := 0; ctx.Err() == nil && loading.Load(); n++ {
+				p := searchPaths[(i+n)%len(searchPaths)] + searchTerms[(i*3+n)%len(searchTerms)]
+				if d, err := c.Timed(ctx, p); err == nil {
+					searchLat.add(p, d)
+				}
+			}
 		})
 	}
 
 	var uploadDone atomic.Bool
 	more := func() bool {
-		return !uploadDone.Load() || listLat.count() < minSamples || searchLat.count() < minSamples
+		if !uploadDone.Load() || listLat.count() < minSamples || searchLat.count() < minSamples {
+			return true
+		}
+		return minEndpointSamples > 0 && listLat.minSamplesFor(listKeys) < minEndpointSamples
 	}
 	syncAccepted := make(chan struct{})
 	mailDone := make(chan struct{})

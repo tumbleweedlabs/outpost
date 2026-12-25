@@ -206,6 +206,7 @@ type Options struct {
 	ResetRedeemRateLimit           IPRateLimitConfig
 	MobilePairingExchangeRateLimit IPRateLimitConfig
 	OnSessionRevoked               func(sessionID string, reason OAuthTeardownReason)
+	HasLiveSessionStream           func(sessionID string) bool
 	OnWorkspaceRevoked             func(workspaceID string)
 	OnAdminRevoked                 func(workspaceID string)
 	OnWorkspaceChange              func(wsync.Change)
@@ -273,6 +274,7 @@ type Service struct {
 	mcpLastTouchMu         sync.Mutex
 	mcpLastTouch           map[string]time.Time
 	onSessionRevoked       func(sessionID string, reason OAuthTeardownReason)
+	hasLiveSessionStream   func(sessionID string) bool
 	onWorkspaceRevoked     func(workspaceID string)
 	onAdminRevoked         func(workspaceID string)
 	onWorkspaceChange      func(wsync.Change)
@@ -363,6 +365,7 @@ func NewService(opts Options) (*Service, error) {
 		cimdFetcher:            cimdFetcher,
 		mcpLastTouch:           make(map[string]time.Time),
 		onSessionRevoked:       opts.OnSessionRevoked,
+		hasLiveSessionStream:   opts.HasLiveSessionStream,
 		onWorkspaceRevoked:     opts.OnWorkspaceRevoked,
 		onAdminRevoked:         opts.OnAdminRevoked,
 		onWorkspaceChange:      opts.OnWorkspaceChange,
@@ -505,12 +508,23 @@ func (s *Service) ListSecurityActivity(ctx context.Context, workspaceID, rawCurs
 func (s *Service) PruneExpiredAuthState(ctx context.Context) (int64, error) {
 	now := s.clock.Now().UTC()
 	nowStr := db.FormatTime(now)
+	sharedCutoff := db.FormatTime(now.Add(-s.SharedDeviceIdleDuration()))
+
+	// Run unified session teardown (push subscriptions, session OAuth families,
+	// pending OAuth, mobile pairing codes, and close-grace audit logs) before
+	// deleting expired or closed session rows.
+	if rows, lerr := s.store.Queries().ListExpiredUnrevokedSessions(ctx, sqlcgen.ListExpiredUnrevokedSessionsParams{
+		Now:                nowStr,
+		SharedDeviceCutoff: sharedCutoff,
+	}); lerr == nil {
+		for _, row := range rows {
+			s.reapExpiredSessionRow(ctx, row, now)
+		}
+	}
+
 	var total int64
 	err := s.store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
-		n1, err := q.DeleteExpiredOrRevokedSessions(ctx, sqlcgen.DeleteExpiredOrRevokedSessionsParams{
-			IdleExpiresAt:     nowStr,
-			AbsoluteExpiresAt: nowStr,
-		})
+		n1, err := q.DeleteExpiredOrRevokedSessions(ctx, nowStr)
 		if err != nil {
 			return err
 		}

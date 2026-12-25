@@ -136,6 +136,7 @@ type HubOptions struct {
 	PingInterval       time.Duration
 	BufferSize         int
 	SessionStillActive func(context.Context, *authctx.Principal) bool
+	SessionExpiresAt   func(context.Context, *authctx.Principal) (time.Time, bool)
 }
 
 type subscriber struct {
@@ -158,6 +159,7 @@ type Hub struct {
 	pingInterval       time.Duration
 	bufferSize         int
 	sessionStillActive func(context.Context, *authctx.Principal) bool
+	sessionExpiresAt   func(context.Context, *authctx.Principal) (time.Time, bool)
 
 	mu          sync.RWMutex
 	closed      bool
@@ -187,6 +189,7 @@ func NewHub(opts HubOptions) *Hub {
 		pingInterval:       pingInterval,
 		bufferSize:         bufSize,
 		sessionStillActive: opts.SessionStillActive,
+		sessionExpiresAt:   opts.SessionExpiresAt,
 		subscribers:        make(map[*subscriber]struct{}),
 		byWorkspace:        make(map[string]map[*subscriber]struct{}),
 		byToken:            make(map[string]map[*subscriber]struct{}),
@@ -306,6 +309,14 @@ func (h *Hub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		case <-r.Context().Done():
 			return
 		case <-expiryCh:
+			if principal.AuthKind == authctx.AuthKindSession && h.sessionExpiresAt != nil {
+				if nextExp, active := h.sessionExpiresAt(streamCtx, principal); active {
+					if remaining := nextExp.UTC().Sub(h.clock.Now().UTC()); remaining > 0 {
+						expiryTimer.Reset(remaining)
+						continue
+					}
+				}
+			}
 			if frame, ok := formatEvent("", EventAuthExpired, AdminAuthExpiredEvent{Reason: "token_expired"}); ok {
 				_ = writeFrame(frame)
 			}
@@ -404,6 +415,17 @@ func (h *Hub) DisconnectToken(tokenID, _ string) {
 	for _, sub := range toDisconnect {
 		sub.disconnect()
 	}
+}
+
+// HasTokenConnections reports whether at least one live Admin SSE stream is
+// currently open for tokenID.
+func (h *Hub) HasTokenConnections(tokenID string) bool {
+	if h == nil || tokenID == "" {
+		return false
+	}
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	return len(h.byToken[tokenID]) > 0
 }
 
 // DisconnectWorkspace immediately terminates all active Admin SSE streams for

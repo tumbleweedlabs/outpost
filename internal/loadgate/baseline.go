@@ -17,23 +17,26 @@ type Baseline struct {
 	Headroom float64 `json:"headroom"`
 	// MinHeadroomMS is the least a budget may sit above its recorded P95, so
 	// a very fast baseline is not failed by a millisecond of scheduler noise.
-	MinHeadroomMS float64                   `json:"min_headroom_ms"`
-	Runners       map[string]RunnerBaseline `json:"runners"`
+	MinHeadroomMS    float64                   `json:"min_headroom_ms"`
+	TrackedEndpoints []string                  `json:"tracked_endpoints,omitempty"`
+	Runners          map[string]RunnerBaseline `json:"runners"`
 }
 
 // RunnerBaseline is one runner type's recorded latencies.
 type RunnerBaseline struct {
-	RecordedAt  string  `json:"recorded_at"`
-	Commit      string  `json:"commit,omitempty"`
-	ListP95MS   float64 `json:"list_p95_ms"`
-	SearchP95MS float64 `json:"search_p95_ms"`
+	RecordedAt    string             `json:"recorded_at"`
+	Commit        string             `json:"commit,omitempty"`
+	ListP95MS     float64            `json:"list_p95_ms"`
+	SearchP95MS   float64            `json:"search_p95_ms"`
+	EndpointP95MS map[string]float64 `json:"endpoint_p95_ms,omitempty"`
 }
 
 // Budgets are the P95 limits a gate run is held to.
 type Budgets struct {
-	Runner      string  `json:"runner"`
-	ListP95MS   float64 `json:"list_p95_ms"`
-	SearchP95MS float64 `json:"search_p95_ms"`
+	Runner        string             `json:"runner"`
+	ListP95MS     float64            `json:"list_p95_ms"`
+	SearchP95MS   float64            `json:"search_p95_ms"`
+	EndpointP95MS map[string]float64 `json:"endpoint_p95_ms,omitempty"`
 }
 
 // ErrNoBaseline reports that the runner type has no recorded baseline yet.
@@ -67,10 +70,21 @@ func (b Baseline) Budgets(runner string) (Budgets, error) {
 	if rb.ListP95MS <= 0 || rb.SearchP95MS <= 0 {
 		return Budgets{}, fmt.Errorf("latency baseline for %q has a zero or negative P95", runner)
 	}
+	var endpointBudgets map[string]float64
+	if len(rb.EndpointP95MS) > 0 {
+		endpointBudgets = make(map[string]float64, len(rb.EndpointP95MS))
+		for ep, recorded := range rb.EndpointP95MS {
+			if recorded <= 0 {
+				return Budgets{}, fmt.Errorf("latency baseline for %q endpoint %q has a zero or negative P95", runner, ep)
+			}
+			endpointBudgets[ep] = b.budget(recorded)
+		}
+	}
 	return Budgets{
-		Runner:      runner,
-		ListP95MS:   b.budget(rb.ListP95MS),
-		SearchP95MS: b.budget(rb.SearchP95MS),
+		Runner:        runner,
+		ListP95MS:     b.budget(rb.ListP95MS),
+		SearchP95MS:   b.budget(rb.SearchP95MS),
+		EndpointP95MS: endpointBudgets,
 	}, nil
 }
 

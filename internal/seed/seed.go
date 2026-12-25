@@ -26,12 +26,13 @@ import (
 )
 
 const (
-	// Default ADR-0017 Reference Workspace counts.
+	// Default ADR-0017 / ADR-0040 Reference Workspace counts.
 	DefaultEmails   = 10000
 	DefaultFiles    = 5000
 	DefaultNotes    = 1000
 	DefaultEvents   = 1000
 	DefaultContacts = 1000
+	DefaultTasks    = 550
 
 	DefaultUserEmail    = "seed@example.test"
 	DefaultUsername     = "seed"
@@ -62,6 +63,7 @@ type Options struct {
 	Notes    int
 	Events   int
 	Contacts int
+	Tasks    int
 
 	// Deterministic generation parameters.
 	Seed                int64
@@ -98,6 +100,7 @@ func DefaultOptions() Options {
 		Notes:               DefaultNotes,
 		Events:              DefaultEvents,
 		Contacts:            DefaultContacts,
+		Tasks:               DefaultTasks,
 		Seed:                1,
 		MailSpanDays:        365,
 		MailLocalCopyWindow: "90d",
@@ -107,27 +110,31 @@ func DefaultOptions() Options {
 
 // PillarCounts records verified SQLite row counts after seeding completes.
 type PillarCounts struct {
-	DriveFiles     int64 `json:"drive_files"`
-	DriveFolders   int64 `json:"drive_folders"`
-	DriveFTSRows   int64 `json:"drive_fts_rows"`
-	Notes          int64 `json:"notes"`
-	NotesFTSRows   int64 `json:"notes_fts_rows"`
-	Calendars      int64 `json:"calendars"`
-	CalendarEvents int64 `json:"calendar_events"`
-	CalendarFTS    int64 `json:"calendar_fts_rows"`
-	AddressBooks   int64 `json:"address_books"`
-	ContactGroups  int64 `json:"contact_groups"`
-	Contacts       int64 `json:"contacts"`
-	ContactsFTS    int64 `json:"contacts_fts_rows"`
-	MailAccounts   int64 `json:"mail_accounts"`
-	MailFolders    int64 `json:"mail_folders"`
-	MailMessages   int64 `json:"mail_messages"`
-	MailThreads    int64 `json:"mail_threads"`
-	MailFTSRows    int64 `json:"mail_fts_rows"`
-	MailBlobs      int64 `json:"mail_blobs"`
-	Tasks          int64 `json:"tasks,omitempty"`
-	TasksFTSRows   int64 `json:"tasks_fts_rows,omitempty"`
-	ShareLinks     int64 `json:"share_links,omitempty"`
+	DriveFiles      int64 `json:"drive_files"`
+	DriveFolders    int64 `json:"drive_folders"`
+	DriveFTSRows    int64 `json:"drive_fts_rows"`
+	Notes           int64 `json:"notes"`
+	NotesFTSRows    int64 `json:"notes_fts_rows"`
+	Calendars       int64 `json:"calendars"`
+	CalendarEvents  int64 `json:"calendar_events"`
+	CalendarAlarms  int64 `json:"calendar_alarms,omitempty"`
+	CalendarFTS     int64 `json:"calendar_fts_rows"`
+	AddressBooks    int64 `json:"address_books"`
+	ContactGroups   int64 `json:"contact_groups"`
+	Contacts        int64 `json:"contacts"`
+	ContactsFTS     int64 `json:"contacts_fts_rows"`
+	MailAccounts    int64 `json:"mail_accounts"`
+	MailFolders     int64 `json:"mail_folders"`
+	MailMessages    int64 `json:"mail_messages"`
+	MailThreads     int64 `json:"mail_threads"`
+	MailFTSRows     int64 `json:"mail_fts_rows"`
+	MailBlobs       int64 `json:"mail_blobs"`
+	MailRules       int64 `json:"mail_rules,omitempty"`
+	MailVIPs        int64 `json:"mail_vips,omitempty"`
+	MailViewMembers int64 `json:"mail_view_memberships,omitempty"`
+	Tasks           int64 `json:"tasks,omitempty"`
+	TasksFTSRows    int64 `json:"tasks_fts_rows,omitempty"`
+	ShareLinks      int64 `json:"share_links,omitempty"`
 }
 
 // Result summarizes a completed seed run.
@@ -246,17 +253,31 @@ func Run(ctx context.Context, opts Options) (Result, error) {
 	}
 
 	// 3. Contacts & Contact Groups (db.IndexContacts populates contacts_fts).
+	var seededContactIDs []string
 	if opts.Contacts > 0 {
 		t0 := time.Now()
-		if err := seedContacts(ctx, inst.DB(), user.WorkspaceID, opts.Contacts, opts.Seed, opts.Now); err != nil {
+		contactIDs, err := seedContacts(ctx, inst.DB(), user.WorkspaceID, opts.Contacts, opts.Seed, opts.Now)
+		if err != nil {
 			return Result{}, fmt.Errorf("seed: contacts: %w", err)
 		}
+		seededContactIDs = contactIDs
 		durations["contacts"] = time.Since(t0).Milliseconds()
 		progressf(opts.Progress, "seeded %d contacts (%dms)\n", opts.Contacts, durations["contacts"])
 		sampleMem()
 	}
 
-	// 4. Email: connect Mail Account to fakemail (external or ephemeral) and sync.
+	// 4. Tasks (Board Stages, Subtasks, Archived Tasks, Tags, Priorities, Reminders).
+	if opts.Tasks > 0 {
+		t0 := time.Now()
+		if err := seedTasks(ctx, inst, user.WorkspaceID, opts.Tasks, opts.Seed, opts.Now); err != nil {
+			return Result{}, fmt.Errorf("seed: tasks: %w", err)
+		}
+		durations["tasks"] = time.Since(t0).Milliseconds()
+		progressf(opts.Progress, "seeded %d tasks (%dms)\n", opts.Tasks, durations["tasks"])
+		sampleMem()
+	}
+
+	// 5. Email: connect Mail Account to fakemail (external or ephemeral) and sync.
 	var mailAccountID string
 	if opts.Emails > 0 {
 		t0 := time.Now()
@@ -270,7 +291,7 @@ func Run(ctx context.Context, opts Options) (Result, error) {
 		sampleMem()
 	}
 
-	// 5. Wait event-driven for all workspace background jobs (mail sync, drive
+	// 6. Wait event-driven for all workspace background jobs (mail sync, drive
 	// search extraction, thread backfill) to finish.
 	tWait := time.Now()
 	if err := waitForWorkspaceJobsIdle(ctx, inst, user.WorkspaceID, db.FormatTime(started.UTC())); err != nil {
@@ -279,6 +300,22 @@ func Run(ctx context.Context, opts Options) (Result, error) {
 	durations["jobs_drain"] = time.Since(tWait).Milliseconds()
 	progressf(opts.Progress, "all background jobs idle (%dms)\n", durations["jobs_drain"])
 	sampleMem()
+
+	// 7. Mail Rules (Rule-backed Mail Views) and Mail VIPs (Contact-backed + raw),
+	// created after initial mail sync so target folders exist and rule-view
+	// backfill jobs run against the synced messages.
+	if opts.Emails > 0 && mailAccountID != "" {
+		t0 := time.Now()
+		if err := seedMailRulesAndVIPs(ctx, inst, user.WorkspaceID, user.ID, mailAccountID, seededContactIDs); err != nil {
+			return Result{}, fmt.Errorf("seed: mail rules and vips: %w", err)
+		}
+		if err := waitForWorkspaceJobsIdle(ctx, inst, user.WorkspaceID, db.FormatTime(started.UTC())); err != nil {
+			return Result{}, fmt.Errorf("seed: wait for mail rule backfill jobs: %w", err)
+		}
+		durations["mail_rules_vips"] = time.Since(t0).Milliseconds()
+		progressf(opts.Progress, "seeded mail rules, rule views, and VIPs (%dms)\n", durations["mail_rules_vips"])
+		sampleMem()
+	}
 
 	// Checkpoint WAL so the data directory is compact and ready for immediate
 	// cold-start measurement.
@@ -310,7 +347,7 @@ func Run(ctx context.Context, opts Options) (Result, error) {
 }
 
 func validateOptions(opts *Options) error {
-	if opts.Emails < 0 || opts.Files < 0 || opts.Notes < 0 || opts.Events < 0 || opts.Contacts < 0 {
+	if opts.Emails < 0 || opts.Files < 0 || opts.Notes < 0 || opts.Events < 0 || opts.Contacts < 0 || opts.Tasks < 0 {
 		return errors.New("seed: item counts must be non-negative")
 	}
 	if strings.TrimSpace(opts.Email) == "" {
@@ -506,6 +543,7 @@ func collectCounts(ctx context.Context, store *db.Store, workspaceID string) (Pi
 		{&c.NotesFTSRows, `SELECT COUNT(*) FROM notes_fts_entries WHERE workspace_id = ?`},
 		{&c.Calendars, `SELECT COUNT(*) FROM calendars WHERE workspace_id = ?`},
 		{&c.CalendarEvents, `SELECT COUNT(*) FROM calendar_events WHERE workspace_id = ?`},
+		{&c.CalendarAlarms, `SELECT COUNT(*) FROM calendar_events WHERE workspace_id = ? AND ical LIKE '%BEGIN:VALARM%'`},
 		{&c.AddressBooks, `SELECT COUNT(*) FROM address_books WHERE workspace_id = ?`},
 		{&c.ContactGroups, `SELECT COUNT(*) FROM contact_groups WHERE workspace_id = ?`},
 		{&c.Contacts, `SELECT COUNT(*) FROM contacts WHERE workspace_id = ?`},
@@ -514,6 +552,9 @@ func collectCounts(ctx context.Context, store *db.Store, workspaceID string) (Pi
 		{&c.MailMessages, `SELECT COUNT(*) FROM mail_messages WHERE workspace_id = ?`},
 		{&c.MailThreads, `SELECT COUNT(DISTINCT thread_id) FROM mail_messages WHERE workspace_id = ? AND thread_id <> ''`},
 		{&c.MailBlobs, `SELECT COUNT(*) FROM mail_blobs WHERE workspace_id = ?`},
+		{&c.MailRules, `SELECT COUNT(*) FROM mail_rules WHERE workspace_id = ?`},
+		{&c.MailVIPs, `SELECT COUNT(*) FROM mail_vips WHERE workspace_id = ?`},
+		{&c.MailViewMembers, `SELECT COUNT(*) FROM mail_view_memberships WHERE workspace_id = ?`},
 		{&c.Tasks, `SELECT COUNT(*) FROM tasks WHERE workspace_id = ? AND deleted_at IS NULL`},
 		{&c.ShareLinks, `SELECT COUNT(*) FROM share_links WHERE workspace_id = ? AND revoked_at IS NULL`},
 	}

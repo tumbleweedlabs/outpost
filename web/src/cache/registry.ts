@@ -31,16 +31,26 @@ export function setActiveUserCacheStore(
   return store;
 }
 
+export function evictUserCacheStore(userID: string): void {
+  const store = storesByUser.get(userID);
+  if (store) {
+    store.close();
+    storesByUser.delete(userID);
+  }
+  clearActiveUserCacheStore(userID);
+}
+
 export async function wipeUserCacheStore(
   userID: string,
   options?: WipeCacheOptions,
-): Promise<void> {
+): Promise<number> {
   const store = storesByUser.get(userID) ?? createUserCacheStore({ userID });
   clearActiveUserCacheStore(userID);
-  await store.wipe(options);
-  if (options?.deleteDatabase) {
+  const generation = await store.wipe(options);
+  if (options?.deleteDatabase || options?.terminal) {
     storesByUser.delete(userID);
   }
+  return generation;
 }
 
 export function resetCacheRegistryForTesting(): void {

@@ -385,9 +385,11 @@ func (q *Queries) GetUsableInviteByTokenHash(ctx context.Context, arg GetUsableI
 }
 
 const getUsableSession = `-- name: GetUsableSession :one
-SELECT id, step_up_at FROM sessions
+SELECT id, step_up_at, shared_device, last_seen_at, idle_expires_at, absolute_expires_at, closing_deadline_at FROM sessions
 WHERE id = ? AND user_id = ? AND workspace_id = ? AND revoked_at IS NULL
-AND idle_expires_at > ?4 AND absolute_expires_at > ?4
+  AND idle_expires_at > ?4
+  AND absolute_expires_at > ?4
+  AND (closing_deadline_at IS NULL OR closing_deadline_at > ?4)
 `
 
 type GetUsableSessionParams struct {
@@ -398,8 +400,13 @@ type GetUsableSessionParams struct {
 }
 
 type GetUsableSessionRow struct {
-	ID       string         `json:"id"`
-	StepUpAt sql.NullString `json:"step_up_at"`
+	ID                string         `json:"id"`
+	StepUpAt          sql.NullString `json:"step_up_at"`
+	SharedDevice      int64          `json:"shared_device"`
+	LastSeenAt        string         `json:"last_seen_at"`
+	IdleExpiresAt     string         `json:"idle_expires_at"`
+	AbsoluteExpiresAt string         `json:"absolute_expires_at"`
+	ClosingDeadlineAt sql.NullString `json:"closing_deadline_at"`
 }
 
 func (q *Queries) GetUsableSession(ctx context.Context, arg GetUsableSessionParams) (GetUsableSessionRow, error) {
@@ -410,7 +417,15 @@ func (q *Queries) GetUsableSession(ctx context.Context, arg GetUsableSessionPara
 		arg.Now,
 	)
 	var i GetUsableSessionRow
-	err := row.Scan(&i.ID, &i.StepUpAt)
+	err := row.Scan(
+		&i.ID,
+		&i.StepUpAt,
+		&i.SharedDevice,
+		&i.LastSeenAt,
+		&i.IdleExpiresAt,
+		&i.AbsoluteExpiresAt,
+		&i.ClosingDeadlineAt,
+	)
 	return i, err
 }
 

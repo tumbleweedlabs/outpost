@@ -354,6 +354,7 @@ func instanceCapabilities() []string {
 		"notes_recent_view",
 		"pop3_trash_usage",
 		"scratchpad_append",
+		"shared_device_sessions",
 		"task_waiting_on_email",
 		"unified_contacts",
 		"unified_devices",
