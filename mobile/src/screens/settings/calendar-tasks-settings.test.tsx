@@ -1275,7 +1275,7 @@ describe('Settings -> SettingsScreen Calendar & Tasks wiring and Surface parity'
     );
     await waitFor(() => {
       expect(screen.getByTestId('calendar-settings-maps-note')).toHaveTextContent(
-        /Allow optional external lookups/i,
+        /Allow optional external lookups in Sign-in & security/i,
       );
     });
     expect(screen.getByTestId('calendar-settings-maps-status')).toHaveTextContent(/On/i);
@@ -1296,6 +1296,9 @@ describe('Settings -> SettingsScreen Calendar & Tasks wiring and Surface parity'
     );
     await waitFor(() => {
       expect(screen.getByTestId('calendar-settings-maps-status')).toHaveTextContent(/Off/i);
+      expect(screen.getByTestId('calendar-settings-maps-note')).toHaveTextContent(
+        /turned off in Sign-in & security/i,
+      );
     });
     await view2.unmount();
 

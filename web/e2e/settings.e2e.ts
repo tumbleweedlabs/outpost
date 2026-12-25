@@ -244,7 +244,7 @@ test.describe('Settings at desktop size', () => {
       await expect(nav.getByRole('heading', { name: group, exact: true })).toBeVisible();
     }
     await expect(nav.getByRole('link')).toHaveText([
-      'Profile & Appearance', 'Security', 'Connected apps', 'Mail', 'Calendar', 'Calendar & Contacts', 'Tasks', 'Notes', 'Date & time', 'Notifications', 'Storage', 'Keyboard shortcuts',
+      'Profile & Appearance', 'Sign-in & security', 'Connected apps', 'Mail', 'Calendar', 'Calendar & Contacts', 'Tasks', 'Notes', 'Date & time', 'Notifications', 'Storage', 'Keyboard shortcuts',
     ]);
     // The list route shows Profile beside the list on desktop.
     await expect(page.getByTestId('profile-settings')).toBeVisible();
@@ -279,10 +279,10 @@ test.describe('Settings at desktop size', () => {
     await expect(page.getByRole('button', { name: 'Create app password' })).toBeFocused();
     await page.goto('/settings/security/activity');
     await expect(page.getByTestId('security-activity')).toBeVisible();
-    await expect(nav.getByRole('link', { name: 'Security' })).toHaveAttribute('aria-current', 'page');
+    await expect(nav.getByRole('link', { name: 'Sign-in & security' })).toHaveAttribute('aria-current', 'page');
     for (const [path, heading] of [
       ['/settings/storage', 'Storage'], ['/settings/mail', 'Mail'], ['/settings/calendar', 'Calendar'], ['/settings/tasks', 'Tasks'], ['/settings/notes', 'Notes'],
-      ['/settings/date-time', 'Date & time'], ['/settings/notifications', 'Notifications'], ['/settings/security', 'Security'], ['/settings/connected-apps', 'Connected apps'], ['/settings/shortcuts', 'Keyboard shortcuts'],
+      ['/settings/date-time', 'Date & time'], ['/settings/notifications', 'Notifications'], ['/settings/security', 'Sign-in & security'], ['/settings/connected-apps', 'Connected apps'], ['/settings/shortcuts', 'Keyboard shortcuts'],
     ] as const) {
       await page.goto(path);
       await expect(page.getByRole('heading', { level: 1, name: heading, exact: true })).toBeVisible();

@@ -145,6 +145,7 @@ describe('Admin General Privacy & optional external calls', () => {
     expect(html).toContain('data-testid="browser-cache-enabled-row"');
     expect(html).toContain('data-testid="browser-cache-switch"');
     expect(html).toContain('Local browser cache');
+    expect(html).toContain('On. Users can still turn it off in Sign-in &amp; security.');
     expect(html).toContain('data-testid="shared-device-idle-row"');
     expect(html).toContain('Shared device idle timeout');
     expect(html).toContain('30 minutes');

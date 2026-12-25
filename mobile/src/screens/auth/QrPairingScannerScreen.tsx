@@ -184,7 +184,7 @@ export function QrPairingScannerScreen({
             Camera access needed
           </Text>
           <Text style={[typography.body, { color: colors.textSecondary }]}>
-            Outpost uses the camera to scan Mobile Pairing QR codes from User Settings → Security on
+            Outpost uses the camera to scan Mobile Pairing QR codes from User Settings → Sign-in &amp; security on
             the web. The pairing code stays inside Outpost and is redeemed directly over HTTPS.
           </Text>
           <Pressable
@@ -276,7 +276,7 @@ export function QrPairingScannerScreen({
           <View style={styles.statusRow}>
             <QrCode size={17} color={colors.textSecondary} strokeWidth={1.85} />
             <Text style={[typography.secondary, { color: colors.textSecondary, flex: 1 }]}>
-              Point at the QR code under User Settings → Security → Connect mobile app.
+              Point at the QR code under User Settings → Sign-in &amp; security → Connect mobile app.
             </Text>
           </View>
         )}
