@@ -210,6 +210,7 @@ CN = Outpost Local E2E CA ${ca_suffix}
 basicConstraints = critical, CA:TRUE
 keyUsage = critical, keyCertSign, cRLSign
 subjectKeyIdentifier = hash
+authorityKeyIdentifier = keyid:always,issuer
 EOF
 
     cat >"$cert_dir/leaf.cnf" <<'EOF'
@@ -225,6 +226,14 @@ CN = localhost
 basicConstraints = critical, CA:FALSE
 keyUsage = critical, digitalSignature
 extendedKeyUsage = serverAuth
+subjectAltName = DNS:localhost, IP:127.0.0.1, IP:10.0.2.2
+
+[v3_leaf]
+basicConstraints = critical, CA:FALSE
+keyUsage = critical, digitalSignature
+extendedKeyUsage = serverAuth
+subjectKeyIdentifier = hash
+authorityKeyIdentifier = keyid,issuer
 subjectAltName = DNS:localhost, IP:127.0.0.1, IP:10.0.2.2
 EOF
 
@@ -246,7 +255,7 @@ EOF
         -CAkey "$cert_dir/ca.key" \
         -CAcreateserial \
         -extfile "$cert_dir/leaf.cnf" \
-        -extensions v3_req \
+        -extensions v3_leaf \
         -out "$cert_dir/server.crt"
 
     cat "$cert_dir/server.crt" "$cert_dir/ca.crt" >"$cert_dir/server-chain.crt"
@@ -311,13 +320,14 @@ seed_and_start_https_server() {
     server_pid=$!
 
     local attempts=0
+    local curl_err=""
     while ((attempts < 60)); do
         if ! kill -0 "$server_pid" 2>/dev/null; then
             printf 'run-mobile-e2e: outpost server exited prematurely. Server log:\n' >&2
             cat "$server_log" >&2 || true
             die "outpost server failed to start"
         fi
-        if curl --cacert "$cert_dir/ca.crt" --connect-timeout 2 --max-time 3 -fsS "https://localhost:${port}/readyz" >/dev/null 2>&1; then
+        if curl_err=$(curl --cacert "$cert_dir/ca.crt" --connect-timeout 2 --max-time 3 -fsS "https://localhost:${port}/readyz" 2>&1 >/dev/null); then
             log_info "Outpost HTTPS server is ready at https://localhost:${port}"
             return 0
         fi
@@ -325,7 +335,7 @@ seed_and_start_https_server() {
         attempts=$((attempts + 1))
     done
 
-    printf 'run-mobile-e2e: timed out waiting for https://localhost:%s/readyz. Server log:\n' "$port" >&2
+    printf 'run-mobile-e2e: timed out waiting for https://localhost:%s/readyz (last curl error: %s). Server log:\n' "$port" "$curl_err" >&2
     cat "$server_log" >&2 || true
     die "outpost HTTPS server did not become ready"
 }

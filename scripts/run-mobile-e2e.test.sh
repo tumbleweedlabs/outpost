@@ -49,7 +49,12 @@ assert_not_contains() {
 run_case() {
     current=$1
     shift
-    if (set -e; "$@"); then
+    local rc=0
+    set +e
+    (set -euo pipefail; "$@")
+    rc=$?
+    set -e
+    if ((rc == 0)); then
         printf 'PASS %s\n' "$current"
     else
         failures=$((failures + 1))
@@ -270,9 +275,10 @@ test_ios_runner_e2e_certs_and_teardown() {
     [[ -f "$state_dir/ios-ca.pem" ]] || fail "iOS CA cert was not added to simulator keychain"
     [[ -f "$state_dir/server-cert.pem" ]] || fail "server cert was not passed to outpost"
 
-    # Verify ECDSA CA + leaf cert chain and required SANs / EKU with real openssl.
-    openssl verify -CAfile "$state_dir/ios-ca.pem" "$state_dir/server-cert.pem" >/dev/null ||
-        fail "leaf cert did not verify against CA"
+    # Verify ECDSA CA + leaf cert chain (including OpenSSL 3 strict AKI/SKI checks)
+    # and required SANs / EKU with real openssl.
+    openssl verify -x509_strict -CAfile "$state_dir/ios-ca.pem" "$state_dir/server-cert.pem" >/dev/null ||
+        fail "leaf cert did not pass strict verification against CA"
     local leaf_text
     leaf_text=$(openssl x509 -in "$state_dir/server-cert.pem" -noout -text)
     assert_contains "$leaf_text" "id-ecPublicKey"
