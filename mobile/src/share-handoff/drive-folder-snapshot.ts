@@ -22,10 +22,6 @@ function createAbortError(message = 'Drive folder snapshot refresh aborted'): Er
   return err;
 }
 
-function isAbortError(err: unknown): boolean {
-  return err instanceof Error && err.name === 'AbortError';
-}
-
 function scopeKey(scope: { readonly instanceUrl: string; readonly userId: string }): string {
   return `${scope.instanceUrl}\0${scope.userId}`;
 }
@@ -193,6 +189,8 @@ export interface PublishDriveFoldersOptions {
   readonly refreshedParentId?: string | null;
   /** Optional explicit last-used folder ID update. */
   readonly lastUsedFolderId?: string | null;
+  /** Optional abort signal checked before persisting so late sign-out aborts never commit stale data. */
+  readonly signal?: AbortSignal;
 }
 
 export interface RefreshDriveFoldersApiOptions {
@@ -345,7 +343,7 @@ export function createDriveFolderSnapshotPublisher(
     activeController: AbortController;
     activeNonAbortableCount: number;
     activeSignals: Set<AbortSignal>;
-    activeDetach: Array<() => void>;
+    activeDetach: (() => void)[];
     trailing: TrailingRefreshState | null;
   }
 
@@ -471,7 +469,9 @@ export function createDriveFolderSnapshotPublisher(
           throw createAbortError();
         }
         if (!listingResp.response.ok || !listingResp.data) {
-          break;
+          throw new Error(
+            `Drive folder snapshot refresh failed with HTTP ${listingResp.response.status}`,
+          );
         }
         const data = listingResp.data as {
           readonly items?: readonly DriveFolderLikeItem[] | null;
@@ -500,14 +500,20 @@ export function createDriveFolderSnapshotPublisher(
     if (signal.aborted) {
       throw createAbortError();
     }
-    return publish(scope, collected, { mode: 'replace' });
+    return publish(scope, collected, { mode: 'replace', signal });
   }
 
   const publisher: DriveFolderSnapshotPublisher = {
     publishFoldersFromItems(scopeInput, items, publishOptions = {}) {
       return enqueue(async () => {
+        if (publishOptions.signal?.aborted) {
+          throw createAbortError();
+        }
         const scope = normalizeScope(scopeInput);
         const base = await loadScopedBase(scope);
+        if (publishOptions.signal?.aborted) {
+          throw createAbortError();
+        }
         const extracted = extractFolderEntries(items);
         const mode = publishOptions.mode ?? 'merge';
 
@@ -581,7 +587,12 @@ export function createDriveFolderSnapshotPublisher(
       if (callerSignal?.aborted) {
         return Promise.reject(createAbortError());
       }
-      const scope = normalizeScope(scopeInput);
+      let scope: { readonly instanceUrl: string; readonly userId: string };
+      try {
+        scope = normalizeScope(scopeInput);
+      } catch (err) {
+        return Promise.reject(err);
+      }
       const key = scopeKey(scope);
       const { signal: _ignoredSignal, ...baseOptions } = refreshOptions;
 
@@ -661,7 +672,7 @@ export function createDriveFolderSnapshotPublisher(
           },
           (err) => {
             detachAbortWatchers(flight);
-            next.reject(isAbortError(err) ? err : err);
+            next.reject(err);
             pumpTrailing();
           },
         );

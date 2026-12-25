@@ -195,8 +195,12 @@ test('System screen renders live overview, degraded backends, missing tools, a l
           : tool,
       );
       await route.fulfill({ response: upstream, json });
-    } catch {
-      // Ignore in-flight route errors if unrouted during navigation.
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (/Target page, context or browser has been closed|Route is already handled|net::ERR_ABORTED|Request context disposed/i.test(msg)) {
+        return;
+      }
+      throw err;
     }
   };
   await page.route(origin + '/api/v1/admin/system/overview', overviewRoute);
@@ -299,9 +303,11 @@ test('System screen shows failed scheduled backup warning, links to Backups, and
 
     // Narrow viewport keeps the warning free of horizontal overflow.
     await page.setViewportSize({ width: 390, height: 844 });
+    await expect(page.locator(':root')).toHaveAttribute('data-surface', 'phone');
     await expect(alert).toBeVisible();
-    const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
-    expect(overflow).toBeLessThanOrEqual(1);
+    await expect
+      .poll(() => page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth))
+      .toBeLessThanOrEqual(1);
     await page.setViewportSize({ width: 1280, height: 720 });
 
     // Clicking the warning's link navigates to the Backups screen.

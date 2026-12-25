@@ -1760,16 +1760,16 @@ func TestSupervisorRecoversFromOccupiedLoopbackPort(t *testing.T) {
 	if evExited.Port != occupiedPort {
 		t.Fatalf("attempt 1 exited port = %d, want occupied port %d", evExited.Port, occupiedPort)
 	}
-	if evExited.Err == nil || !strings.Contains(strings.ToLower(evExited.Err.Error()), "address already in use") {
-		t.Fatalf("attempt 1 exited err = %v, want bind/address already in use diagnostic", evExited.Err)
+	if evExited.Err == nil || !strings.Contains(strings.ToLower(evExited.StderrTail), "address already in use") {
+		t.Fatalf("attempt 1 exited (err=%v stderr=%q), want bind/address already in use diagnostic in StderrTail", evExited.Err, evExited.StderrTail)
 	}
 
 	evBackoff := waitEvent(t, events, func(ev Event) bool { return ev.Kind == EventBackoff }, "EventBackoff after occupied port")
 	if evBackoff.Attempt != 1 || evBackoff.Backoff != 1*time.Second {
 		t.Fatalf("backoff = (attempt=%d dur=%v), want (1, 1s)", evBackoff.Attempt, evBackoff.Backoff)
 	}
-	if evBackoff.Err == nil || !strings.Contains(strings.ToLower(evBackoff.Err.Error()), "address already in use") {
-		t.Fatalf("backoff err = %v, want address already in use diagnostic", evBackoff.Err)
+	if evBackoff.Err == nil || !strings.Contains(strings.ToLower(evBackoff.StderrTail), "address already in use") {
+		t.Fatalf("backoff (err=%v stderr=%q), want address already in use diagnostic in StderrTail", evBackoff.Err, evBackoff.StderrTail)
 	}
 
 	// Advancing FakeClock wakes attempt 2, which allocates a fresh port and becomes ready.

@@ -452,4 +452,41 @@ describe('Drive folder-tree snapshot publisher (#1241)', () => {
       jest.useRealTimers();
     }
   });
+
+  it('rejects asynchronously on invalid scope and preserves existing folders on non-OK HTTP response', async () => {
+    let persisted: SharedDriveFolderSnapshot | null = {
+      instanceUrl: 'https://outpost.example.com',
+      userId: 'usr_alice',
+      folders: [{ id: 'fld_keep', name: 'Keep', parentId: null, path: '/Keep' }],
+      updatedAt: '2026-12-25T00:00:00.000Z',
+    };
+    const publisher = createDriveFolderSnapshotPublisher({
+      readSnapshot: async () => persisted,
+      writeSnapshot: async (snapshot) => {
+        persisted = snapshot;
+      },
+      now: () => '2026-12-25T12:00:00.000Z',
+    });
+
+    const failingApi = {
+      GET: jest.fn(async () => ({
+        response: new Response(null, { status: 503 }),
+        data: undefined,
+      })),
+    } as unknown as OutpostApiClient;
+
+    // Invalid scope must reject asynchronously rather than throwing synchronously past .catch().
+    await expect(
+      publisher.refreshFromApi({ instanceUrl: 'not-a-url', userId: 'usr_alice' }, failingApi),
+    ).rejects.toThrow();
+
+    // Non-OK HTTP listing must reject instead of overwriting saved folders with an empty list.
+    await expect(
+      publisher.refreshFromApi(
+        { instanceUrl: 'https://outpost.example.com', userId: 'usr_alice' },
+        failingApi,
+      ),
+    ).rejects.toThrow(/HTTP 503/);
+    expect(persisted?.folders.map((f) => f.id)).toEqual(['fld_keep']);
+  });
 });

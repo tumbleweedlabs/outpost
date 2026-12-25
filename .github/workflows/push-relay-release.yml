@@ -195,12 +195,22 @@ jobs:
           # Verify GHCR accepts a push-scoped bearer token for this package
           # before spending minutes compiling multi-arch Docker images.
           auth_header=$(printf '%s:%s' "$GITHUB_ACTOR" "$GITHUB_TOKEN" | base64 -w 0)
-          token_json=$(curl -fsSL \
+          token_status=$(curl -sS -o /tmp/ghcr-token.out -w '%{http_code}' \
             -H "Authorization: Basic ${auth_header}" \
             "https://ghcr.io/token?service=ghcr.io&scope=repository:${GHCR_REPO}:pull,push")
-          bearer=$(printf '%s' "$token_json" | jq -r '.token // empty')
+          if [[ "$token_status" == "401" || "$token_status" == "403" ]]; then
+            echo "::error::GHCR rejected token exchange for ${GHCR_REPO} (HTTP ${token_status}). Grant ${GITHUB_REPOSITORY} Write access under Package settings -> Manage Actions access on ghcr.io/${GHCR_REPO}." >&2
+            cat /tmp/ghcr-token.out >&2 || true
+            exit 1
+          fi
+          if [[ "$token_status" != "200" ]]; then
+            echo "::error::Failed to obtain a GHCR push token for ${GHCR_REPO} (HTTP ${token_status})." >&2
+            cat /tmp/ghcr-token.out >&2 || true
+            exit 1
+          fi
+          bearer=$(jq -r '.token // empty' /tmp/ghcr-token.out)
           if [[ -z $bearer ]]; then
-            echo "::error::Failed to obtain a GHCR push token for ${GHCR_REPO}." >&2
+            echo "::error::Failed to parse GHCR push token for ${GHCR_REPO}." >&2
             exit 1
           fi
           status=$(curl -sS -o /tmp/ghcr-preflight.out -w '%{http_code}' \

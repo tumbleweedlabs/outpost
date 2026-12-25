@@ -75,8 +75,17 @@ on:
         type: boolean
 
 concurrency:
-  group: mobile-e2e-${{ github.workflow }}-${{ github.ref }}
+  group: >-
+    mobile-e2e-${{ github.workflow }}-${{ github.ref }}${{
+      github.event_name == 'pull_request' &&
+      github.event.action == 'labeled' &&
+      github.event.label.name != 'mobile-e2e' &&
+      format('-noop-{0}', github.run_id) || ''
+    }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  MAESTRO_VERSION: "2.14.0"
 
 permissions:
   contents: read
@@ -88,6 +97,10 @@ defaults:
 jobs:
   detect:
     name: Detect Mobile Maestro E2E trigger
+    if: >-
+      github.event_name != 'pull_request' ||
+      github.event.action != 'labeled' ||
+      github.event.label.name == 'mobile-e2e'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
@@ -105,7 +118,7 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - name: Detect mobile native, Maestro, or E2E harness PR changes
+      - name: Detect mobile app, native, Maestro, or E2E harness PR changes
         id: check
         env:
           FAST_RUN: ${{ steps.fast.outputs.run }}
@@ -124,21 +137,25 @@ jobs:
           fi
 
           changed="$(git diff --name-only "$base" HEAD -- \
+            mobile/src/ \
             mobile/modules/ \
             mobile/plugins/ \
             mobile/maestro/ \
             'mobile/app.config.*' \
             mobile/identity.manifest.json \
+            mobile/package.json \
+            mobile/package-lock.json \
             scripts/run-mobile-e2e.sh \
             scripts/test-mobile-compat.sh \
+            scripts/write-maestro-flake-status.py \
             .github/workflows/mobile-e2e.yml)"
           if [[ -n "$changed" ]]; then
             echo "run=true" >> "$GITHUB_OUTPUT"
-            echo "Detected mobile native/Maestro/E2E harness changes:"
+            echo "Detected mobile app/native/Maestro/E2E harness changes:"
             printf '%s\n' "$changed"
           else
             echo "run=false" >> "$GITHUB_OUTPUT"
-            echo "No mobile native/Maestro/E2E harness changes and no mobile-e2e label; skipping."
+            echo "No mobile app/native/Maestro/E2E harness changes and no mobile-e2e label; skipping."
           fi
 
   maestro-android:
@@ -188,11 +205,11 @@ jobs:
         uses: actions/cache@v6
         with:
           path: ~/.maestro
-          key: maestro-cli-${{ runner.os }}-v1
+          key: maestro-cli-${{ runner.os }}-${{ env.MAESTRO_VERSION }}
       - name: Install Maestro CLI
         run: |
           if [[ ! -x "${HOME}/.maestro/bin/maestro" ]]; then
-            curl -fsSL "https://get.maestro.mobile.dev" | bash
+            curl -fsSL "https://get.maestro.mobile.dev" | MAESTRO_VERSION="${MAESTRO_VERSION}" bash
           fi
           echo "${HOME}/.maestro/bin" >> "$GITHUB_PATH"
           "${HOME}/.maestro/bin/maestro" --version
@@ -341,11 +358,11 @@ jobs:
         uses: actions/cache@v6
         with:
           path: ~/.maestro
-          key: maestro-cli-${{ runner.os }}-v1
+          key: maestro-cli-${{ runner.os }}-${{ env.MAESTRO_VERSION }}
       - name: Install Maestro CLI
         run: |
           if [[ ! -x "${HOME}/.maestro/bin/maestro" ]]; then
-            curl -fsSL "https://get.maestro.mobile.dev" | bash
+            curl -fsSL "https://get.maestro.mobile.dev" | MAESTRO_VERSION="${MAESTRO_VERSION}" bash
           fi
           echo "${HOME}/.maestro/bin" >> "$GITHUB_PATH"
           "${HOME}/.maestro/bin/maestro" --version
@@ -465,7 +482,7 @@ jobs:
   report-flakes:
     name: report-flakes
     if: ${{ always() && (github.event_name == 'schedule' || inputs.enable_flake_reporting == true) }}
-    needs: [maestro-android, maestro-ios]
+    needs: [detect, maestro-android, maestro-ios]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -489,6 +506,7 @@ jobs:
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           SHA: ${{ github.sha }}
           REF: ${{ github.ref }}
+          DETECT_RESULT: ${{ needs.detect.result }}
           ANDROID_RESULT: ${{ needs.maestro-android.result }}
           IOS_RESULT: ${{ needs.maestro-ios.result }}
         run: |
@@ -500,6 +518,9 @@ jobs:
             --run-url "$RUN_URL"
             --sha "$SHA"
           )
+          if [[ $DETECT_RESULT != "success" && $DETECT_RESULT != "skipped" ]]; then
+            args+=(--job-result "mobile-e2e-detect=${DETECT_RESULT}")
+          fi
           if [[ $ANDROID_RESULT != "skipped" ]]; then
             args+=(--job-result "mobile-e2e-android=${ANDROID_RESULT}")
           fi

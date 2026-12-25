@@ -540,12 +540,12 @@ jobs:
           mkdir -p "$ARTIFACT_DIR"
           status=0
           {
-            make ci-mobile-checks
-            go build -o "${RUNNER_TEMP}/outpost" ./cmd/outpost
-            go build -o "${RUNNER_TEMP}/outpost-fakemail" ./cmd/outpost-fakemail
-            go build -o "${RUNNER_TEMP}/outpost-push-relay" ./cmd/outpost-push-relay
-            go build -o "${RUNNER_TEMP}/outpost-fakepush" ./cmd/outpost-fakepush
-            go build -o "${RUNNER_TEMP}/outpost-fakes3" ./cmd/outpost-fakes3
+            make ci-mobile-checks &&
+            go build -o "${RUNNER_TEMP}/outpost" ./cmd/outpost &&
+            go build -o "${RUNNER_TEMP}/outpost-fakemail" ./cmd/outpost-fakemail &&
+            go build -o "${RUNNER_TEMP}/outpost-push-relay" ./cmd/outpost-push-relay &&
+            go build -o "${RUNNER_TEMP}/outpost-fakepush" ./cmd/outpost-fakepush &&
+            go build -o "${RUNNER_TEMP}/outpost-fakes3" ./cmd/outpost-fakes3 &&
             OUTPOST_BIN="${RUNNER_TEMP}/outpost" \
             OUTPOST_FAKEMAIL_BIN="${RUNNER_TEMP}/outpost-fakemail" \
             OUTPOST_PUSH_RELAY_BIN="${RUNNER_TEMP}/outpost-push-relay" \

@@ -152,20 +152,20 @@ Node compatibility before running the full iOS Simulator pass (prints
 `PARTIAL PASS`).
 
 Once the full `make pre-mobile-release` run passes, run an unsigned dry run of
-`.github/workflows/mobile-release.yml` on the exact `main` commit you intend to
-tag so both Android KVM and iOS Simulator gates are verified before cutting a
-public tag:
+`.github/workflows/mobile-release.yml` on `main` and note the exact commit SHA
+that workflow checks out so both Android KVM and iOS Simulator gates are
+verified before cutting a public tag:
 
 ```sh
 gh workflow run mobile-release.yml --ref main -f publish=false
 ```
 
 Wait until that dry run passes every check (JS, Swift, Android Gradle, live TLS,
-ADR-0037 compatibility, Android KVM Maestro, and iOS Simulator Maestro). Only
-then tag and push from that verified `main` commit:
+ADR-0037 compatibility, Android KVM Maestro, and iOS Simulator Maestro), grab
+its verified `headSha`, and tag that exact commit:
 
 ```sh
-git tag -a mobile-vX.Y.Z-beta.N -m "Outpost Mobile vX.Y.Z-beta.N"
+git tag -a mobile-vX.Y.Z-beta.N <verified-sha> -m "Outpost Mobile vX.Y.Z-beta.N"
 git push origin mobile-vX.Y.Z-beta.N
 ```
 

@@ -92,13 +92,14 @@ func (k EventKind) String() string { return string(k) }
 
 // Event captures a single supervisor lifecycle or health transition.
 type Event struct {
-	Kind    EventKind
-	State   State
-	Attempt int
-	PID     int
-	Port    int
-	Backoff time.Duration
-	Err     error
+	Kind       EventKind
+	State      State
+	Attempt    int
+	PID        int
+	Port       int
+	Backoff    time.Duration
+	Err        error
+	StderrTail string
 }
 
 // Endpoint describes the active loopback endpoint and per-start API key of a
@@ -707,7 +708,7 @@ func (s *Supervisor) run(ctx context.Context, binaryPath, prlimitPath, nicePath 
 			return
 		}
 		attempt++
-		wasStable, runErr := s.runAttempt(ctx, attempt, binaryPath, prlimitPath, nicePath)
+		wasStable, runErr, stderrTail := s.runAttempt(ctx, attempt, binaryPath, prlimitPath, nicePath)
 		if ctx.Err() != nil {
 			return
 		}
@@ -740,11 +741,12 @@ func (s *Supervisor) run(ctx context.Context, binaryPath, prlimitPath, nicePath 
 		// advancing a FakeClock on receipt of EventBackoff never race.
 		timer := s.clock.NewTimer(waitDur)
 		s.emit(Event{
-			Kind:    EventBackoff,
-			State:   StateBackoff,
-			Attempt: attempt,
-			Backoff: waitDur,
-			Err:     runErr,
+			Kind:       EventBackoff,
+			State:      StateBackoff,
+			Attempt:    attempt,
+			Backoff:    waitDur,
+			Err:        runErr,
+			StderrTail: stderrTail,
 		})
 
 		select {
@@ -763,19 +765,19 @@ func (s *Supervisor) run(ctx context.Context, binaryPath, prlimitPath, nicePath 
 	}
 }
 
-func (s *Supervisor) runAttempt(ctx context.Context, attempt int, binaryPath, prlimitPath, nicePath string) (wasStable bool, retErr error) {
+func (s *Supervisor) runAttempt(ctx context.Context, attempt int, binaryPath, prlimitPath, nicePath string) (wasStable bool, retErr error, stderrTail string) {
 	allocPort := s.allocatePort
 	if allocPort == nil {
 		allocPort = allocateLoopbackPort
 	}
 	port, err := allocPort()
 	if err != nil {
-		return false, fmt.Errorf("allocate loopback port: %w", err)
+		return false, fmt.Errorf("allocate loopback port: %w", err), ""
 	}
 
 	runDir, apiKeyPath, apiKey, err := createRuntimeDirAndKey(s.cfg.TempDir)
 	if err != nil {
-		return false, fmt.Errorf("prepare helper runtime dir: %w", err)
+		return false, fmt.Errorf("prepare helper runtime dir: %w", err), ""
 	}
 	defer func() {
 		_ = os.RemoveAll(runDir)
@@ -805,7 +807,7 @@ func (s *Supervisor) runAttempt(ctx context.Context, attempt int, binaryPath, pr
 		Getenv:           s.cfg.Getenv,
 	})
 	if err != nil {
-		return false, err
+		return false, err, ""
 	}
 
 	cmd := exec.Command(spec.Path, spec.Args...)
@@ -832,7 +834,7 @@ func (s *Supervisor) runAttempt(ctx context.Context, attempt int, binaryPath, pr
 		exitCh <- cmd.Wait()
 	}()
 	if err := <-startCh; err != nil {
-		return false, fmt.Errorf("start llama-server: %w", err)
+		return false, fmt.Errorf("start llama-server: %w", err), ""
 	}
 
 	pid := cmd.Process.Pid
@@ -928,23 +930,22 @@ func (s *Supervisor) runAttempt(ctx context.Context, attempt int, binaryPath, pr
 	if !ready || ctx.Err() != nil {
 		terminate()
 		if ctx.Err() != nil {
-			return false, ctx.Err()
+			return false, ctx.Err(), ""
 		}
 		if startErr == nil {
 			startErr = normalizeUnexpectedExit(exitErr)
 		}
-		if tail := logFailureOutput("startup_failed", startErr); tail != "" {
-			startErr = fmt.Errorf("%w: %s", startErr, tail)
-		}
+		tail := logFailureOutput("startup_failed", startErr)
 		s.emit(Event{
-			Kind:    EventExited,
-			State:   StateUnhealthy,
-			Attempt: attempt,
-			PID:     pid,
-			Port:    port,
-			Err:     startErr,
+			Kind:       EventExited,
+			State:      StateUnhealthy,
+			Attempt:    attempt,
+			PID:        pid,
+			Port:       port,
+			Err:        startErr,
+			StderrTail: tail,
 		})
-		return false, startErr
+		return false, startErr, tail
 	}
 
 	readyAt := s.clock.Now()
@@ -981,22 +982,23 @@ func (s *Supervisor) runAttempt(ctx context.Context, attempt int, binaryPath, pr
 		case <-ctx.Done():
 			s.clearEndpoint()
 			terminate()
-			return s.clock.Now().Sub(readyAt) >= s.cfg.StableResetDuration, ctx.Err()
+			return s.clock.Now().Sub(readyAt) >= s.cfg.StableResetDuration, ctx.Err(), ""
 
 		case err := <-exitCh:
 			exited = true
 			exitErr = normalizeUnexpectedExit(err)
 			s.clearEndpoint()
-			logFailureOutput("unexpected_exit", exitErr)
+			tail := logFailureOutput("unexpected_exit", exitErr)
 			s.emit(Event{
-				Kind:    EventExited,
-				State:   StateUnhealthy,
-				Attempt: attempt,
-				PID:     pid,
-				Port:    port,
-				Err:     exitErr,
+				Kind:       EventExited,
+				State:      StateUnhealthy,
+				Attempt:    attempt,
+				PID:        pid,
+				Port:       port,
+				Err:        exitErr,
+				StderrTail: tail,
 			})
-			return s.clock.Now().Sub(readyAt) >= s.cfg.StableResetDuration, exitErr
+			return s.clock.Now().Sub(readyAt) >= s.cfg.StableResetDuration, exitErr, tail
 
 		case <-healthTicker.C():
 			probeErr := s.probeHealth(ctx, port)
@@ -1017,23 +1019,24 @@ func (s *Supervisor) runAttempt(ctx context.Context, attempt int, binaryPath, pr
 			if ctx.Err() != nil {
 				s.clearEndpoint()
 				terminate()
-				return s.clock.Now().Sub(readyAt) >= s.cfg.StableResetDuration, ctx.Err()
+				return s.clock.Now().Sub(readyAt) >= s.cfg.StableResetDuration, ctx.Err(), ""
 			}
 			select {
 			case err := <-exitCh:
 				exited = true
 				exitErr = normalizeUnexpectedExit(err)
 				s.clearEndpoint()
-				logFailureOutput("unexpected_exit", exitErr)
+				tail := logFailureOutput("unexpected_exit", exitErr)
 				s.emit(Event{
-					Kind:    EventExited,
-					State:   StateUnhealthy,
-					Attempt: attempt,
-					PID:     pid,
-					Port:    port,
-					Err:     exitErr,
+					Kind:       EventExited,
+					State:      StateUnhealthy,
+					Attempt:    attempt,
+					PID:        pid,
+					Port:       port,
+					Err:        exitErr,
+					StderrTail: tail,
 				})
-				return s.clock.Now().Sub(readyAt) >= s.cfg.StableResetDuration, exitErr
+				return s.clock.Now().Sub(readyAt) >= s.cfg.StableResetDuration, exitErr, tail
 			default:
 			}
 
@@ -1054,16 +1057,17 @@ func (s *Supervisor) runAttempt(ctx context.Context, attempt int, binaryPath, pr
 				)
 				s.clearEndpoint()
 				terminate()
-				logFailureOutput("health_check_failed", probeErr)
+				tail := logFailureOutput("health_check_failed", probeErr)
 				s.emit(Event{
-					Kind:    EventExited,
-					State:   StateUnhealthy,
-					Attempt: attempt,
-					PID:     pid,
-					Port:    port,
-					Err:     probeErr,
+					Kind:       EventExited,
+					State:      StateUnhealthy,
+					Attempt:    attempt,
+					PID:        pid,
+					Port:       port,
+					Err:        probeErr,
+					StderrTail: tail,
 				})
-				return s.clock.Now().Sub(readyAt) >= s.cfg.StableResetDuration, probeErr
+				return s.clock.Now().Sub(readyAt) >= s.cfg.StableResetDuration, probeErr, tail
 			}
 		}
 	}

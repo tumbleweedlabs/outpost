@@ -1228,7 +1228,7 @@ test_targeted_e2e_repeat_and_override() {
     new_repo
     local out e2e_line calls
 
-    # Small targeted E2E selection (<=6 specs) defaults to --repeat-each=2 --retries=0.
+    # Small targeted E2E selection (<=12 specs) defaults to --repeat-each=2 --retries=0.
     printf '// change\n' >>web/src/tasks/tasks.tsx
     out=$("$script" --list main 2>&1)
     e2e_line=$(plan_line "$out" "e2e")

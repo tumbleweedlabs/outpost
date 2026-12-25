@@ -420,8 +420,25 @@ def extract_timeout_excerpt(
 
     pre_lines = lines[:panic_idx]
     pre_budget = 60
+    pre_char_budget = 8000
     pre_cut = len(pre_lines) > pre_budget
-    kept_pre = pre_lines[-pre_budget:] if pre_cut else pre_lines
+    kept_pre = pre_lines[-pre_budget:] if pre_cut else list(pre_lines)
+    # Also bound pre-panic context by characters so very long log lines can never
+    # push the `panic: test timed out` header and implicated stacks past MAX_OUTPUT_CHARS.
+    pre_chars = sum(len(l) for l in kept_pre)
+    if pre_chars > pre_char_budget:
+        pre_cut = True
+        trimmed_pre: list[str] = []
+        used = 0
+        for line in reversed(kept_pre):
+            if len(line) > pre_char_budget and not trimmed_pre:
+                trimmed_pre.append(line[: pre_char_budget - 16] + "... (truncated)\n")
+                break
+            if used + len(line) > pre_char_budget:
+                break
+            trimmed_pre.append(line)
+            used += len(line)
+        kept_pre = list(reversed(trimmed_pre))
 
     post_lines = lines[panic_idx:]
     first_goroutine = len(post_lines)

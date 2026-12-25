@@ -131,47 +131,6 @@ jobs:
           total=$(printf '%s\n' "$jobs" | grep -c . || true)
           [ "$green" -eq "$EXPECTED" ] && [ "$total" -eq "$EXPECTED" ]
 
-  # Reports Playwright retry-only flakes and failures observed on pushes to main
-  # immediately via scripts/report-flakes, so hidden retries never go unnoticed
-  # between nightly sweeps. Never runs on pull_request (including fork PRs).
-  report-main-flakes:
-    name: report-main-flakes
-    if: ${{ always() && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
-    needs: [e2e]
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    permissions:
-      contents: read
-      issues: write
-      actions: read
-    steps:
-      - uses: actions/checkout@v7
-      - name: Download Playwright shard reports
-        uses: actions/download-artifact@v8
-        with:
-          pattern: ci-e2e-report-*
-          path: ${{ runner.temp }}/ci-e2e-reports
-          merge-multiple: false
-      - name: Report main E2E flakes
-        env:
-          GH_TOKEN: ${{ github.token }}
-          ARTIFACTS_DIR: ${{ runner.temp }}/ci-e2e-reports
-          REPO: ${{ github.repository }}
-          RUN_ID: ${{ github.run_id }}
-          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-          SHA: ${{ github.sha }}
-          E2E_RESULT: ${{ needs.e2e.result }}
-        run: |
-          mkdir -p "$ARTIFACTS_DIR"
-          scripts/report-flakes \
-            --artifacts-dir "$ARTIFACTS_DIR" \
-            --repo "$REPO" \
-            --run-id "$RUN_ID" \
-            --run-url "$RUN_URL" \
-            --sha "$SHA" \
-            --job-result "e2e=${E2E_RESULT}" \
-            --expect-shards "e2e=10"
-
   contract-checks:
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -262,6 +221,7 @@ jobs:
           echo "exit_code=${status}" >> "$GITHUB_OUTPUT"
           exit "$status"
       - name: Summarize flaky retries and write shard status
+        id: summarize
         if: ${{ always() }}
         env:
           REPORT_DIR: ${{ runner.temp }}/ci-e2e-reports
@@ -329,6 +289,11 @@ jobs:
                   for top_suite in data.get("suites") or []:
                       walk(top_suite, "", [])
 
+          github_output = os.environ.get("GITHUB_OUTPUT", "")
+          if github_output:
+              with open(github_output, "a", encoding="utf-8") as ofh:
+                  ofh.write(f"has_flaky={'true' if flaky_tests else 'false'}\n")
+
           if flaky_tests:
               for key in flaky_tests:
                   print(f"::warning::Flaky Playwright test passed only on retry (e2e {slice_id}/10): {key}")
@@ -349,7 +314,7 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
       - name: Upload browser diagnostics
-        if: failure()
+        if: ${{ failure() || steps.summarize.outputs.has_flaky == 'true' }}
         uses: actions/upload-artifact@v7
         with:
           name: chromium-smoke-diagnostics-${{ matrix.slice }}

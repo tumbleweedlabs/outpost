@@ -92,11 +92,11 @@ func (o *helperObserver) onEvent(ev aihelper.Event) {
 	}
 }
 
-func isLoopbackBindCollision(err error) bool {
-	if err == nil {
-		return false
+func isLoopbackBindCollision(err error, stderrTail string) bool {
+	msg := strings.ToLower(stderrTail)
+	if err != nil {
+		msg += "\n" + strings.ToLower(err.Error())
 	}
-	msg := strings.ToLower(err.Error())
 	return strings.Contains(msg, "address already in use") || strings.Contains(msg, "eaddrinuse")
 }
 
@@ -114,15 +114,15 @@ func (o *helperObserver) waitReady(t *testing.T, clk *clock.FakeClock, desc stri
 		case ev := <-o.readyCh:
 			return ev
 		case ev := <-o.backoffCh:
-			if clk != nil && isLoopbackBindCollision(ev.Err) && bindRetries < maxBindRetries {
+			if clk != nil && isLoopbackBindCollision(ev.Err, ev.StderrTail) && bindRetries < maxBindRetries {
 				bindRetries++
-				t.Logf("built-in helper hit loopback port bind collision on attempt %d (%v); advancing FakeClock by %v for retry %d/%d",
-					ev.Attempt, ev.Err, ev.Backoff, bindRetries, maxBindRetries)
+				t.Logf("built-in helper hit loopback port bind collision on attempt %d (err=%v stderr=%q); advancing FakeClock by %v for retry %d/%d",
+					ev.Attempt, ev.Err, ev.StderrTail, ev.Backoff, bindRetries, maxBindRetries)
 				clk.Advance(ev.Backoff)
 				continue
 			}
-			t.Fatalf("built-in helper entered backoff waiting for %s (attempt=%d backoff=%v err=%v)",
-				desc, ev.Attempt, ev.Backoff, ev.Err)
+			t.Fatalf("built-in helper entered backoff waiting for %s (attempt=%d backoff=%v err=%v stderr=%q)",
+				desc, ev.Attempt, ev.Backoff, ev.Err, ev.StderrTail)
 		case <-ctx.Done():
 			t.Fatalf("timed out waiting for %s: %v", desc, ctx.Err())
 		}
