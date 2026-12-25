@@ -3,6 +3,10 @@ import { requireData } from '@outpost/api-client';
 import type { QueryClient, QueryKey } from '@tanstack/react-query';
 
 import {
+  supportsCalendarOccurrenceBatch,
+  type CapabilitySource,
+} from '../auth/capabilities';
+import {
   addCivilDays,
   fetchCalendars,
   getDeviceTimeZone,
@@ -17,6 +21,7 @@ import {
 } from '../screens/calendar/calendar-projection';
 import {
   CALENDAR_QUERY_KEYS,
+  fetchBirthdayOccurrencesRange,
   fetchCalendarEventDetail,
   readCachedCalendarsFromDb,
   toCalendarCachedOccurrenceInput,
@@ -49,8 +54,11 @@ export const CALENDAR_PREFETCH_FUTURE_DAYS = 365;
 /** Short daytime `BGAppRefreshTask` / quiet delta burst covers the near window. */
 export const CALENDAR_SHORT_BUDGET_PAST_DAYS = 45;
 export const CALENDAR_SHORT_BUDGET_FUTURE_DAYS = 45;
-/** Max days per `/api/v1/calendar/occurrences` request (API limit is 93). */
+/** Max days per legacy `/api/v1/calendar/occurrences` request (API limit is 93). */
 const CALENDAR_PREFETCH_CHUNK_DAYS = 90;
+/** Max days per batched `/api/v1/calendar/occurrences` request (`calendar_occurrence_batch`). */
+const CALENDAR_BATCHED_PREFETCH_CHUNK_DAYS = 370;
+const CALENDAR_BATCHED_PREFETCH_LIMIT = 1000;
 const MAX_DELTA_EVENT_DETAIL_FETCHES = 10;
 const ME_PREFERENCES_QUERY_KEY = ['me', 'preferences'] as const;
 
@@ -113,6 +121,7 @@ export function resolveCalendarPrefetchRange(
 function buildChunks(
   start: string,
   end: string,
+  maxChunkDays: number = CALENDAR_PREFETCH_CHUNK_DAYS,
 ): readonly { readonly start: string; readonly end: string }[] {
   if (!isValidCivilDate(start) || !isValidCivilDate(end) || start >= end) {
     return [];
@@ -120,7 +129,7 @@ function buildChunks(
   const chunks: { readonly start: string; readonly end: string }[] = [];
   let cursor = start;
   while (cursor < end) {
-    const candidateEnd = addCivilDays(cursor, CALENDAR_PREFETCH_CHUNK_DAYS);
+    const candidateEnd = addCivilDays(cursor, maxChunkDays);
     const chunkEnd = candidateEnd && candidateEnd < end ? candidateEnd : end;
     chunks.push({ start: cursor, end: chunkEnd });
     if (chunkEnd === end) {
@@ -163,6 +172,7 @@ async function fetchOccurrencesChunk(
   chunk: { readonly start: string; readonly end: string },
   timezone: string,
   signal: AbortSignal | undefined,
+  useBatched: boolean,
 ): Promise<{ readonly items: CalendarEventResource[]; readonly incomplete: boolean }> {
   const seen = new Set<string>();
   const items: CalendarEventResource[] = [];
@@ -177,6 +187,7 @@ async function fetchOccurrencesChunk(
           start: chunk.start,
           end: chunk.end,
           timezone,
+          ...(useBatched ? { limit: CALENDAR_BATCHED_PREFETCH_LIMIT } : {}),
           ...(after ? { after } : {}),
         },
       },
@@ -200,6 +211,7 @@ export interface RunCalendarBackgroundPrefetchOptions {
   readonly apiClient: OutpostApiClient;
   readonly cacheStore: CacheStore;
   readonly queryClient?: QueryClient;
+  readonly capabilities?: CapabilitySource;
   readonly timezone?: string | null;
   readonly budget?: CalendarPrefetchBudget;
   readonly signal?: AbortSignal;
@@ -231,7 +243,11 @@ export interface CalendarBackgroundPrefetchResult {
 export async function runCalendarBackgroundPrefetch(
   options: RunCalendarBackgroundPrefetchOptions,
 ): Promise<CalendarBackgroundPrefetchResult> {
-  const { apiClient, cacheStore, queryClient, signal, onPersistQueryKey } = options;
+  const { apiClient, cacheStore, queryClient, capabilities, signal, onPersistQueryKey } = options;
+  const useBatched = supportsCalendarOccurrenceBatch(capabilities);
+  const chunkDays = useBatched
+    ? CALENDAR_BATCHED_PREFETCH_CHUNK_DAYS
+    : CALENDAR_PREFETCH_CHUNK_DAYS;
   const nowMs = (options.now ?? Date.now)();
   const nowIso = new Date(nowMs).toISOString();
   const requestedBudget: CalendarPrefetchBudget = options.budget ?? 'full';
@@ -319,7 +335,7 @@ export async function runCalendarBackgroundPrefetch(
   }> => {
     const runGeneration = nextCalendarRunGeneration(nowIso);
     const collected: CalendarEventResource[] = [];
-    const chunks = buildChunks(targetRange.start, targetRange.end);
+    const chunks = buildChunks(targetRange.start, targetRange.end, chunkDays);
     let completedAllChunks = true;
     let anyIncomplete = false;
 
@@ -329,7 +345,7 @@ export async function runCalendarBackgroundPrefetch(
         break;
       }
       try {
-        const chunkRes = await fetchOccurrencesChunk(apiClient, chunk, timezone, signal);
+        const chunkRes = await fetchOccurrencesChunk(apiClient, chunk, timezone, signal, useBatched);
         if (signal?.aborted) {
           completedAllChunks = false;
           break;
@@ -475,7 +491,7 @@ export async function runCalendarBackgroundPrefetch(
       }
       const candidateStart = addCivilDays(eventDay, -15);
       const chunkStart = candidateStart < fullRange.start ? fullRange.start : candidateStart;
-      const candidateEnd = addCivilDays(chunkStart, CALENDAR_PREFETCH_CHUNK_DAYS);
+      const candidateEnd = addCivilDays(chunkStart, chunkDays);
       const chunkEnd = candidateEnd > fullRange.end ? fullRange.end : candidateEnd;
       try {
         const chunkRes = await fetchOccurrencesChunk(
@@ -483,6 +499,7 @@ export async function runCalendarBackgroundPrefetch(
           { start: chunkStart, end: chunkEnd },
           timezone,
           signal,
+          useBatched,
         );
         if (signal?.aborted) {
           break;
@@ -562,6 +579,33 @@ export async function runCalendarBackgroundPrefetch(
         if (!persisted.ok) {
           return makeResult(true);
         }
+      }
+    }
+  }
+
+  // When the server supports batched 370-day windows (`calendar_occurrence_batch`),
+  // also warm Birthdays across the active prefetch range in 1–2 calls so Birthdays
+  // render immediately from `cache.db` on frame 1 while online or offline.
+  if (useBatched && !signal?.aborted && !diskFullGuard.isDiskFull()) {
+    const inclusiveEnd = addCivilDays(range.end, -1);
+    if (inclusiveEnd >= range.start) {
+      try {
+        await fetchBirthdayOccurrencesRange(apiClient, {
+          from: range.start,
+          to: inclusiveEnd,
+          signal,
+          capabilities,
+          cacheStore,
+          diskFullGuard,
+        });
+        if (diskFullGuard.isDiskFull()) {
+          return makeResult(true);
+        }
+      } catch (error) {
+        if (isDiskFullError(error) || diskFullGuard.isDiskFull()) {
+          return makeResult(true);
+        }
+        // Best-effort birthdays prefetch; keep occurrences & calendars green.
       }
     }
   }

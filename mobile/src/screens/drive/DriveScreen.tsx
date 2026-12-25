@@ -1,5 +1,5 @@
 import type { OutpostApiClient } from '@outpost/api-client';
-import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { useQueryClient } from '@tanstack/react-query';
 import {
   ArrowDownToLine,
   Copy,
@@ -57,7 +57,6 @@ import {
   type TrashImpactWarning,
 } from '@/shares';
 import {
-  getCachedDriveItem,
   recordRecentOpenedItem,
   type CacheStore,
   type DurableDriveStagingStore,
@@ -134,6 +133,7 @@ import {
   setDriveFolderLayout,
   setDriveStars,
   transferDriveItems,
+  useDriveItemDetailQuery,
   useDriveListingQuery,
   useDrivePreferencesQuery,
   useDriveTaggedQuery,
@@ -559,6 +559,7 @@ export function DriveScreen({
     sort,
     order,
     cacheStore,
+    isOffline,
   });
   const trashQuery = useDriveTrashQuery(apiClient, scope.kind === 'trash');
   const sharedQuery = useShareLinksQuery({ apiClient, enabled: scope.kind === 'shared' && !isOffline });
@@ -643,35 +644,14 @@ export function DriveScreen({
   const detailsTargetId =
     detailsId ?? (selectedIds.size === 1 ? [...selectedIds][0]! : isWide ? currentFolderId : null);
   const detailsFromList = detailsTargetId ? itemsById.get(detailsTargetId) : undefined;
-  const detailsQuery = useQuery<DriveItem | null>({
-    queryKey: driveQueryKeys.item(detailsTargetId ?? ''),
-    enabled:
-      Boolean(detailsTargetId) &&
-      (apiClient !== null || Boolean(cacheStore)) &&
-      (isWide ? detailsPanelOpen : detailsSheetOpen),
-    networkMode: 'always',
-    placeholderData: detailsFromList,
-    staleTime: 10_000,
-    queryFn: async ({ signal }) => {
-      if (!detailsTargetId) {
-        return null;
-      }
-      if (isOffline || !apiClient) {
-        if (detailsFromList) {
-          return detailsFromList;
-        }
-        if (cacheStore && typeof cacheStore.withDatabase === 'function') {
-          const cached = await getCachedDriveItem<DriveItem>(cacheStore, detailsTargetId).catch(
-            () => null,
-          );
-          if (cached?.item) {
-            return cached.item;
-          }
-        }
-        return null;
-      }
-      return fetchDriveItem(apiClient, detailsTargetId, { showHidden: true, signal });
-    },
+  const detailsQuery = useDriveItemDetailQuery({
+    apiClient,
+    itemId: detailsTargetId,
+    placeholderItem: detailsFromList,
+    showHidden: true,
+    cacheStore,
+    isOffline,
+    enabled: Boolean(detailsTargetId) && (isWide ? detailsPanelOpen : detailsSheetOpen),
   });
   const detailsItem = detailsQuery.data ?? detailsFromList ?? null;
 

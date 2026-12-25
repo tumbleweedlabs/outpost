@@ -3002,10 +3002,13 @@ export function RootProviders({
               const { runCalendarBackgroundPrefetch } = await import(
                 '../sync/calendar-background-prefetch'
               );
+              const authState = liveAuthStore.getState();
+              const caps = authState.status === 'signed_in' ? authState.capabilities : [];
               await runCalendarBackgroundPrefetch({
                 apiClient,
                 cacheStore: storage.cache,
                 queryClient,
+                capabilities: caps,
                 budget: 'short',
                 signal,
                 targetEventIds,
@@ -3705,6 +3708,7 @@ export function RootProviders({
                       apiClient,
                       cacheStore: storage.cache,
                       queryClient,
+                      capabilities: caps,
                     })
                   : undefined,
                 prefetchContacts: apiClient
