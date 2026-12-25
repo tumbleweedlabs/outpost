@@ -19,7 +19,7 @@ on:
     # 10:00 UTC nightly (staggered 1 hour after nightly-flake.yml).
     - cron: "0 10 * * *"
   pull_request:
-    types: [labeled, synchronize, reopened]
+    types: [opened, labeled, synchronize, reopened]
   workflow_dispatch:
     inputs:
       platform:
@@ -86,10 +86,66 @@ defaults:
     shell: bash
 
 jobs:
+  detect:
+    name: Detect Mobile Maestro E2E trigger
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      run: ${{ steps.check.outputs.run }}
+    steps:
+      - name: Always run outside pull_request or when mobile-e2e label is present
+        id: fast
+        if: >-
+          github.event_name != 'pull_request' ||
+          contains(github.event.pull_request.labels.*.name, 'mobile-e2e')
+        run: |
+          echo "run=true" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v7
+        if: steps.fast.outputs.run != 'true'
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Detect mobile native, Maestro, or E2E harness PR changes
+        id: check
+        env:
+          FAST_RUN: ${{ steps.fast.outputs.run }}
+        run: |
+          if [[ "$FAST_RUN" == "true" ]]; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+            echo "Running Mobile Maestro E2E (non-PR trigger or mobile-e2e label)."
+            exit 0
+          fi
+
+          base="$(git rev-parse HEAD^1 2>/dev/null || true)"
+          if [[ -z "$base" ]]; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+            echo "Unable to determine PR base commit; running Mobile Maestro E2E."
+            exit 0
+          fi
+
+          changed="$(git diff --name-only "$base" HEAD -- \
+            mobile/modules/ \
+            mobile/plugins/ \
+            mobile/maestro/ \
+            'mobile/app.config.*' \
+            mobile/identity.manifest.json \
+            scripts/run-mobile-e2e.sh \
+            scripts/test-mobile-compat.sh \
+            .github/workflows/mobile-e2e.yml)"
+          if [[ -n "$changed" ]]; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+            echo "Detected mobile native/Maestro/E2E harness changes:"
+            printf '%s\n' "$changed"
+          else
+            echo "run=false" >> "$GITHUB_OUTPUT"
+            echo "No mobile native/Maestro/E2E harness changes and no mobile-e2e label; skipping."
+          fi
+
   maestro-android:
     name: Maestro E2E (Android KVM)
+    needs: [detect]
     if: >-
-      (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'mobile-e2e')) &&
+      needs.detect.outputs.run == 'true' &&
       (inputs.platform == '' || inputs.platform == 'all' || inputs.platform == 'both' || inputs.platform == 'android')
     runs-on: ubuntu-latest
     # APK build + emulator boot take ~33m on ubuntu-latest; leave headroom for
@@ -128,9 +184,16 @@ jobs:
           npm --prefix web run build
           CGO_ENABLED=0 go build -tags webui -o "${RUNNER_TEMP}/outpost" ./cmd/outpost
           go build -o "${RUNNER_TEMP}/outpost-seed" ./cmd/outpost-seed
+      - name: Cache Maestro CLI
+        uses: actions/cache@v6
+        with:
+          path: ~/.maestro
+          key: maestro-cli-${{ runner.os }}-v1
       - name: Install Maestro CLI
         run: |
-          curl -fsSL "https://get.maestro.mobile.dev" | bash
+          if [[ ! -x "${HOME}/.maestro/bin/maestro" ]]; then
+            curl -fsSL "https://get.maestro.mobile.dev" | bash
+          fi
           echo "${HOME}/.maestro/bin" >> "$GITHUB_PATH"
           "${HOME}/.maestro/bin/maestro" --version
       - name: Build Android development variant APK
@@ -243,8 +306,9 @@ jobs:
 
   maestro-ios:
     name: Maestro E2E (iOS Simulator)
+    needs: [detect]
     if: >-
-      (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'mobile-e2e')) &&
+      needs.detect.outputs.run == 'true' &&
       (inputs.platform == '' || inputs.platform == 'all' || inputs.platform == 'both' || inputs.platform == 'ios')
     runs-on: macos-26
     timeout-minutes: 90
@@ -273,9 +337,16 @@ jobs:
           npm --prefix web run build
           CGO_ENABLED=0 go build -tags webui -o "${RUNNER_TEMP}/outpost" ./cmd/outpost
           go build -o "${RUNNER_TEMP}/outpost-seed" ./cmd/outpost-seed
+      - name: Cache Maestro CLI
+        uses: actions/cache@v6
+        with:
+          path: ~/.maestro
+          key: maestro-cli-${{ runner.os }}-v1
       - name: Install Maestro CLI
         run: |
-          curl -fsSL "https://get.maestro.mobile.dev" | bash
+          if [[ ! -x "${HOME}/.maestro/bin/maestro" ]]; then
+            curl -fsSL "https://get.maestro.mobile.dev" | bash
+          fi
           echo "${HOME}/.maestro/bin" >> "$GITHUB_PATH"
           "${HOME}/.maestro/bin/maestro" --version
       - name: Build iOS Simulator development variant app

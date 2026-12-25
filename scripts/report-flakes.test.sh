@@ -1349,6 +1349,51 @@ EOF
     assert_contains "$(py_eval 'by_title["Flaky test: infra/mobile-e2e-android"]["body"]')" "cancelled"
 }
 
+test_go_timeout_preserves_helper_stderr_and_implicated_stacks() {
+    init_case
+    local log="$t/go-timeout.jsonl"
+    python3 - "$log" <<'PY'
+import json, sys
+
+pkg = "github.com/tumbleweedlabs/outpost/internal/embeddings"
+events = [
+    {"Action": "start", "Package": pkg},
+    {"Action": "run", "Package": pkg, "Test": "TestServiceReconfigureLiveTransitions"},
+    {"Action": "output", "Package": pkg, "Test": "TestServiceReconfigureLiveTransitions", "Output": "=== RUN   TestServiceReconfigureLiveTransitions\n"},
+    {"Action": "output", "Package": pkg, "Test": "TestServiceReconfigureLiveTransitions", "Output": "time=2026-12-25T10:00:01Z level=WARN msg=\"helper exited\" exit_code=3 stderr_tail=\"bind: address already in use\"\n"},
+    {"Action": "output", "Package": pkg, "Test": "TestServiceReconfigureLiveTransitions", "Output": "time=2026-12-25T10:00:01Z level=INFO msg=\"scheduling restart\" backoff_ms=1000\n"},
+    {"Action": "output", "Package": pkg, "Output": "panic: test timed out after 30m0s\n\trunning tests:\n\t\tTestServiceReconfigureLiveTransitions (29m23s)\n\n"},
+    {"Action": "output", "Package": pkg, "Output": "goroutine 42 [select, 29 minutes]:\ngithub.com/tumbleweedlabs/outpost/internal/aihelper.(*Supervisor).runLoop(0xc0001)\n\t/src/internal/aihelper/supervisor.go:748 +0x123\n\n"},
+    {"Action": "output", "Package": pkg, "Output": "goroutine 99 [chan receive, 29 minutes]:\ngithub.com/tumbleweedlabs/outpost/internal/embeddings.TestServiceReconfigureLiveTransitions(0xc0002)\n\t/src/internal/embeddings/reconfigure_test.go:412 +0x456\n\n"},
+]
+# Add 120 unrelated runtime/net idle goroutines (> 250 lines) that previously pushed
+# the helper stderr and implicated stacks out of the 250-line tail window.
+for gid in range(200, 320):
+    events.append({
+        "Action": "output",
+        "Package": pkg,
+        "Output": f"goroutine {gid} [IO wait]:\ninternal/poll.runtime_pollWait(0x1, 0x72)\n\t/usr/local/go/src/runtime/netpoll.go:345 +0x89\nnet/http.(*persistConn).readLoop(0xc000)\n\t/usr/local/go/src/net/http/transport.go:2200 +0x111\n\n",
+    })
+events.append({"Action": "fail", "Package": pkg, "Elapsed": 1800.0})
+
+with open(sys.argv[1], "w", encoding="utf-8") as fh:
+    for ev in events:
+        fh.write(json.dumps(ev) + "\n")
+PY
+
+    run_report --run-id 1203 --go-log "$log" >/dev/null
+
+    assert_eq "$(py_eval '"Flaky test: internal/embeddings.TestServiceReconfigureLiveTransitions" in by_title')" "True"
+    local body
+    body=$(py_eval 'by_title["Flaky test: internal/embeddings.TestServiceReconfigureLiveTransitions"]["body"]')
+    assert_contains "$body" "bind: address already in use"
+    assert_contains "$body" "scheduling restart"
+    assert_contains "$body" "panic: test timed out after 30m0s"
+    assert_contains "$body" "supervisor.go:748"
+    assert_contains "$body" "reconfigure_test.go:412"
+    assert_contains "$body" "additional goroutine stack(s) omitted"
+}
+
 run_case() {
     current=$1
     local rc=0
@@ -1386,6 +1431,7 @@ run_case test_gh_write_failure_exits_nonzero
 run_case test_playwright_cross_shard_repeat_aggregation
 run_case test_maestro_junit_parsing_and_repeat_aggregation
 run_case test_maestro_malformed_cancelled_and_missing_reports
+run_case test_go_timeout_preserves_helper_stderr_and_implicated_stacks
 
 if ((failures > 0)); then
     printf '%d test(s) failed\n' "$failures" >&2

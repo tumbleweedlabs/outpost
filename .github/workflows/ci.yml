@@ -7,8 +7,9 @@ name: CI
 # side across several runners so a run waits for the slowest slice instead of
 # the sum. On pull_request, GitHub checks out the merge of the PR into its base
 # branch; on push and workflow_dispatch, it tests the pushed or chosen ref as
-# it stands. All jobs use read-only token permissions so fork pull requests run
-# without write access.
+# it stands. Required PR jobs use read-only token permissions so fork pull
+# requests run without write access; report-main-flakes runs only on pushes to
+# main with issues: write.
 on:
   pull_request:
   push:
@@ -130,6 +131,47 @@ jobs:
           total=$(printf '%s\n' "$jobs" | grep -c . || true)
           [ "$green" -eq "$EXPECTED" ] && [ "$total" -eq "$EXPECTED" ]
 
+  # Reports Playwright retry-only flakes and failures observed on pushes to main
+  # immediately via scripts/report-flakes, so hidden retries never go unnoticed
+  # between nightly sweeps. Never runs on pull_request (including fork PRs).
+  report-main-flakes:
+    name: report-main-flakes
+    if: ${{ always() && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+    needs: [e2e]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      issues: write
+      actions: read
+    steps:
+      - uses: actions/checkout@v7
+      - name: Download Playwright shard reports
+        uses: actions/download-artifact@v8
+        with:
+          pattern: ci-e2e-report-*
+          path: ${{ runner.temp }}/ci-e2e-reports
+          merge-multiple: false
+      - name: Report main E2E flakes
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARTIFACTS_DIR: ${{ runner.temp }}/ci-e2e-reports
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          SHA: ${{ github.sha }}
+          E2E_RESULT: ${{ needs.e2e.result }}
+        run: |
+          mkdir -p "$ARTIFACTS_DIR"
+          scripts/report-flakes \
+            --artifacts-dir "$ARTIFACTS_DIR" \
+            --repo "$REPO" \
+            --run-id "$RUN_ID" \
+            --run-url "$RUN_URL" \
+            --sha "$SHA" \
+            --job-result "e2e=${E2E_RESULT}" \
+            --expect-shards "e2e=10"
+
   contract-checks:
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -205,10 +247,107 @@ jobs:
       # Each worker runs both Chromium and an outpost serve process. Pinned
       # explicitly to 2 for 4-vCPU ubuntu-latest runners (matching
       # playwright.config.ts's default on 4 CPUs); raise if moving to larger
-      # runners.
-      - run: make ci-e2e SHARD=${{ matrix.slice }}/10
+      # runners. Emit a JSON report alongside the line reporter so passing runs
+      # still surface retry-only flakes in PR summaries and on main pushes.
+      - name: Run Playwright E2E shard
+        id: test
         env:
           PLAYWRIGHT_WORKERS: 2
+          REPORT_DIR: ${{ runner.temp }}/ci-e2e-reports
+          PLAYWRIGHT_JSON_OUTPUT_FILE: ${{ runner.temp }}/ci-e2e-reports/e2e-${{ matrix.slice }}.playwright.json
+        run: |
+          mkdir -p "$REPORT_DIR"
+          status=0
+          make ci-e2e SHARD=${{ matrix.slice }}/10 || status=$?
+          echo "exit_code=${status}" >> "$GITHUB_OUTPUT"
+          exit "$status"
+      - name: Summarize flaky retries and write shard status
+        if: ${{ always() }}
+        env:
+          REPORT_DIR: ${{ runner.temp }}/ci-e2e-reports
+          SLICE: ${{ matrix.slice }}
+          JOB_STATUS: ${{ job.status }}
+          TEST_OUTCOME: ${{ steps.test.outcome }}
+          TEST_EXIT_CODE: ${{ steps.test.outputs.exit_code }}
+        run: |
+          mkdir -p "$REPORT_DIR"
+          python3 -I - <<'PY'
+          import json
+          import os
+
+          report_dir = os.environ["REPORT_DIR"]
+          slice_id = os.environ["SLICE"]
+          report_name = f"e2e-{slice_id}.playwright.json"
+          report_path = os.path.join(report_dir, report_name)
+          job_status = os.environ.get("JOB_STATUS", "").strip()
+          test_outcome = os.environ.get("TEST_OUTCOME", "").strip()
+          exit_code_raw = os.environ.get("TEST_EXIT_CODE", "").strip()
+          exit_code = int(exit_code_raw) if exit_code_raw.lstrip("-").isdigit() else None
+
+          if test_outcome in ("success", "failure", "cancelled"):
+              status = test_outcome
+          elif job_status in ("failure", "cancelled"):
+              status = job_status
+          else:
+              status = test_outcome or job_status or "failure"
+
+          payload = {
+              "suite": "e2e",
+              "shard": f"{slice_id}/10",
+              "status": status,
+              "exit_code": exit_code,
+              "report": report_name,
+              "kind": "playwright",
+          }
+          with open(os.path.join(report_dir, "status.json"), "w", encoding="utf-8") as fh:
+              json.dump(payload, fh, indent=2)
+              fh.write("\n")
+
+          flaky_tests = []
+          if os.path.isfile(report_path):
+              try:
+                  with open(report_path, "r", encoding="utf-8", errors="replace") as fh:
+                      data = json.load(fh)
+              except Exception:
+                  data = None
+              if isinstance(data, dict):
+                  def walk(suite, inherited_file, describes):
+                      raw_file = suite.get("file") or inherited_file or ""
+                      title = (suite.get("title") or "").strip()
+                      next_desc = list(describes)
+                      if title and raw_file and title != raw_file and title != os.path.basename(raw_file):
+                          next_desc.append(title)
+                      for spec in suite.get("specs") or []:
+                          spec_file = spec.get("file") or raw_file
+                          spec_title = (spec.get("title") or "").strip()
+                          for test in spec.get("tests") or []:
+                              if (test.get("status") or "").strip() == "flaky":
+                                  key = " › ".join([spec_file] + next_desc + [spec_title])
+                                  flaky_tests.append(key)
+                      for child in suite.get("suites") or []:
+                          walk(child, raw_file, next_desc)
+                  for top_suite in data.get("suites") or []:
+                      walk(top_suite, "", [])
+
+          if flaky_tests:
+              for key in flaky_tests:
+                  print(f"::warning::Flaky Playwright test passed only on retry (e2e {slice_id}/10): {key}")
+              summary_path = os.environ.get("GITHUB_STEP_SUMMARY", "")
+              if summary_path:
+                  with open(summary_path, "a", encoding="utf-8") as sfh:
+                      sfh.write(f"### Flaky Playwright retries in e2e ({slice_id}/10)\n\n")
+                      for key in flaky_tests:
+                          sfh.write(f"- `{key}` (passed on retry)\n")
+                      sfh.write("\n")
+          PY
+      - name: Upload Playwright shard report
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: ci-e2e-report-${{ matrix.slice }}
+          path: ${{ runner.temp }}/ci-e2e-reports/
+          if-no-files-found: ignore
+          retention-days: 7
       - name: Upload browser diagnostics
         if: failure()
         uses: actions/upload-artifact@v7
@@ -287,14 +426,22 @@ jobs:
             exit 0
           fi
 
-          changed="$(git diff --name-only "$base" HEAD -- mobile/modules/ mobile/plugins/)"
+          changed="$(git diff --name-only "$base" HEAD -- \
+            mobile/modules/ \
+            mobile/plugins/ \
+            'mobile/app.config.*' \
+            mobile/identity.manifest.json \
+            mobile/package.json \
+            mobile/package-lock.json \
+            mobile/scripts/check-prebuilt-manifest.mjs \
+            'mobile/scripts/release-*.sh')"
           if [ -n "$changed" ]; then
             echo "run_native=true" >> "$GITHUB_OUTPUT"
-            echo "Detected changes in mobile/modules/ or mobile/plugins/:"
+            echo "Detected mobile native, plugin, config, or manifest changes:"
             printf '%s\n' "$changed"
           else
             echo "run_native=false" >> "$GITHUB_OUTPUT"
-            echo "No changes in mobile/modules/ or mobile/plugins/; exiting early."
+            echo "No mobile native, plugin, config, or manifest changes; exiting early."
           fi
       - uses: actions/setup-node@v6
         if: steps.changes.outputs.run_native == 'true'
@@ -583,3 +730,44 @@ jobs:
           green=$(printf '%s\n' "$jobs" | grep -c '^success ' || true)
           total=$(printf '%s\n' "$jobs" | grep -c . || true)
           [ "$green" -eq "$EXPECTED" ] && [ "$total" -eq "$EXPECTED" ]
+
+  # Reports Playwright retry-only flakes and failures observed on pushes to main
+  # immediately via scripts/report-flakes, so hidden retries never go unnoticed
+  # between nightly sweeps. Never runs on pull_request (including fork PRs).
+  report-main-flakes:
+    name: report-main-flakes
+    if: ${{ always() && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+    needs: [e2e]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      issues: write
+      actions: read
+    steps:
+      - uses: actions/checkout@v7
+      - name: Download Playwright shard reports
+        uses: actions/download-artifact@v8
+        with:
+          pattern: ci-e2e-report-*
+          path: ${{ runner.temp }}/ci-e2e-reports
+          merge-multiple: false
+      - name: Report main E2E flakes
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARTIFACTS_DIR: ${{ runner.temp }}/ci-e2e-reports
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          SHA: ${{ github.sha }}
+          E2E_RESULT: ${{ needs.e2e.result }}
+        run: |
+          mkdir -p "$ARTIFACTS_DIR"
+          scripts/report-flakes \
+            --artifacts-dir "$ARTIFACTS_DIR" \
+            --repo "$REPO" \
+            --run-id "$RUN_ID" \
+            --run-url "$RUN_URL" \
+            --sha "$SHA" \
+            --job-result "e2e=${E2E_RESULT}" \
+            --expect-shards "e2e=10"
