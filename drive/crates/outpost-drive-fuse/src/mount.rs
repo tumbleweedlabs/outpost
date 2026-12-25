@@ -206,8 +206,8 @@ impl OsSyncAdapter for FuseOsSyncAdapter {
         }
         if batch.full_snapshot {
             let _ = self.notifier.inval_inode(fuser::INodeNo::ROOT, 0, 0);
-            if let Ok(items) = self.storage.list_remote_items() {
-                for item in items.iter().filter(|i| i.parent_id.is_empty()) {
+            if let Ok(items) = self.storage.list_remote_children("") {
+                for item in &items {
                     let _ = self
                         .notifier
                         .inval_entry(fuser::INodeNo::ROOT, OsStr::new(&item.name));

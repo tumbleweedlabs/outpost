@@ -12,9 +12,11 @@
 //!   `Available Offline` file bytes (immune to cache wipes), `staged/` for unsent
 //!   payloads, and `conflicts/` for read-only server copies.
 
+use std::collections::VecDeque;
 use std::ffi::OsStr;
 use std::fs::{self, OpenOptions};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -483,12 +485,99 @@ pub struct PendingRevocation {
     pub reason: Option<String>,
 }
 
+/// Maximum number of incremental `remote_items` mutations retained in memory for
+/// O(delta) tree projection updates before requiring a full SQLite reload.
+const MAX_REMOTE_CHANGE_LOG_ENTRIES: usize = 4096;
+
+/// One incremental mutation applied to `remote_items` in `cache.sqlite`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RemoteChangeEntry {
+    Upsert(Box<RemoteDriveItem>),
+    Delete(String),
+}
+
+/// Result of querying in-memory `remote_items` changes since a cached version.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RemoteChangesSince {
+    /// No `remote_items` mutations occurred since `since_version`.
+    UpToDate { version: u64 },
+    /// Bounded list of incremental upserts/deletes to apply in order.
+    Delta {
+        version: u64,
+        entries: Vec<RemoteChangeEntry>,
+    },
+    /// Cache was reset, replaced wholesale, or fell behind the retained delta window.
+    FullReloadRequired { version: u64 },
+}
+
+#[derive(Debug)]
+struct RemoteChangeLog {
+    version: u64,
+    base_version: u64,
+    entries: VecDeque<(u64, RemoteChangeEntry)>,
+}
+
+impl RemoteChangeLog {
+    fn new() -> Self {
+        Self {
+            version: 1,
+            base_version: 1,
+            entries: VecDeque::new(),
+        }
+    }
+
+    fn record_full_reset(&mut self) -> u64 {
+        self.version = self.version.saturating_add(1);
+        self.base_version = self.version;
+        self.entries.clear();
+        self.version
+    }
+
+    fn record_delta(&mut self, upserts: &[RemoteDriveItem], deletes: &[String]) -> u64 {
+        let delta_len = upserts.len().saturating_add(deletes.len());
+        self.version = self.version.saturating_add(1);
+        let ver = self.version;
+        if delta_len == 0 {
+            return ver;
+        }
+        if delta_len > MAX_REMOTE_CHANGE_LOG_ENTRIES {
+            self.base_version = ver;
+            self.entries.clear();
+            return ver;
+        }
+        for item in upserts {
+            self.entries
+                .push_back((ver, RemoteChangeEntry::Upsert(Box::new(item.clone()))));
+        }
+        for id in deletes {
+            self.entries
+                .push_back((ver, RemoteChangeEntry::Delete(id.clone())));
+        }
+        while self.entries.len() > MAX_REMOTE_CHANGE_LOG_ENTRIES {
+            if let Some((evicted_ver, _)) = self.entries.pop_front() {
+                if evicted_ver > self.base_version {
+                    self.base_version = evicted_ver;
+                }
+                while self.entries.front().is_some_and(|(v, _)| *v == evicted_ver) {
+                    self.entries.pop_front();
+                }
+            } else {
+                break;
+            }
+        }
+        ver
+    }
+}
+
 /// Thread-safe facade over both the disposable cache tier and forward-only durable tier
 /// for one `(instance_url, user_id)` account.
 pub struct AccountStorage {
     paths: AccountStoragePaths,
     cache_conn: Mutex<Option<Connection>>,
     durable_conn: Mutex<Option<Connection>>,
+    remote_version: AtomicU64,
+    temp_id_version: AtomicU64,
+    remote_change_log: Mutex<RemoteChangeLog>,
 }
 
 impl AccountStorage {
@@ -511,7 +600,68 @@ impl AccountStorage {
             paths,
             cache_conn: Mutex::new(Some(cache)),
             durable_conn: Mutex::new(Some(durable)),
+            remote_version: AtomicU64::new(1),
+            temp_id_version: AtomicU64::new(1),
+            remote_change_log: Mutex::new(RemoteChangeLog::new()),
         })
+    }
+
+    /// Returns the monotonic in-memory version counter for `remote_items` mutations
+    /// performed through this [`AccountStorage`] instance.
+    pub fn remote_tree_version(&self) -> u64 {
+        self.remote_version.load(Ordering::Acquire)
+    }
+
+    /// Returns the monotonic in-memory version counter for `temp_id_mappings` writes
+    /// performed through this [`AccountStorage`] instance.
+    pub fn temp_id_version(&self) -> u64 {
+        self.temp_id_version.load(Ordering::Acquire)
+    }
+
+    /// Returns all in-memory `remote_items` mutations recorded strictly after
+    /// `since_version`, or signals that a full SQLite reload is required.
+    pub fn remote_changes_since(&self, since_version: u64) -> RemoteChangesSince {
+        let current = self.remote_version.load(Ordering::Acquire);
+        if since_version == current {
+            return RemoteChangesSince::UpToDate { version: current };
+        }
+        let Ok(log) = self.remote_change_log.lock() else {
+            return RemoteChangesSince::FullReloadRequired { version: current };
+        };
+        if since_version == log.version {
+            return RemoteChangesSince::UpToDate {
+                version: log.version,
+            };
+        }
+        if since_version < log.base_version || since_version > log.version {
+            return RemoteChangesSince::FullReloadRequired {
+                version: log.version,
+            };
+        }
+        let entries = log
+            .entries
+            .iter()
+            .filter(|(ver, _)| *ver > since_version)
+            .map(|(_, entry)| entry.clone())
+            .collect();
+        RemoteChangesSince::Delta {
+            version: log.version,
+            entries,
+        }
+    }
+
+    fn record_remote_full_reset(&self) {
+        if let Ok(mut log) = self.remote_change_log.lock() {
+            let ver = log.record_full_reset();
+            self.remote_version.store(ver, Ordering::Release);
+        }
+    }
+
+    fn record_remote_delta(&self, upserts: &[RemoteDriveItem], deletes: &[String]) {
+        if let Ok(mut log) = self.remote_change_log.lock() {
+            let ver = log.record_delta(upserts, deletes);
+            self.remote_version.store(ver, Ordering::Release);
+        }
     }
 
     /// Returns the account's resolved storage paths.
@@ -548,6 +698,7 @@ impl AccountStorage {
                 params![cursor_seq, now],
             )
             .map_err(map_db_err)?;
+            self.record_remote_delta(&[], &[]);
             Ok(())
         })
     }
@@ -596,6 +747,7 @@ impl AccountStorage {
             )
             .map_err(map_db_err)?;
             tx.commit().map_err(map_db_err)?;
+            self.record_remote_full_reset();
             Ok(())
         })
     }
@@ -655,6 +807,7 @@ impl AccountStorage {
             )
             .map_err(map_db_err)?;
             tx.commit().map_err(map_db_err)?;
+            self.record_remote_delta(upserts, deletes);
             Ok(())
         })
     }
@@ -700,6 +853,7 @@ impl AccountStorage {
                 .map_err(map_db_err)?;
             }
             tx.commit().map_err(map_db_err)?;
+            self.record_remote_delta(std::slice::from_ref(item), &[]);
             Ok(())
         })
     }
@@ -719,6 +873,7 @@ impl AccountStorage {
                 .map_err(map_db_err)?;
             }
             tx.commit().map_err(map_db_err)?;
+            self.record_remote_delta(&[], &[item_id.to_string()]);
             Ok(())
         })
     }
@@ -1051,7 +1206,14 @@ impl AccountStorage {
 
     /// Lists all remote Drive items ordered by `id`.
     pub fn list_remote_items(&self) -> Result<Vec<RemoteDriveItem>> {
+        self.list_remote_items_with_version().map(|(_, rows)| rows)
+    }
+
+    /// Lists all remote Drive items ordered by `id` alongside the consistent
+    /// `remote_tree_version()` captured under the same `cache_conn` lock.
+    pub fn list_remote_items_with_version(&self) -> Result<(u64, Vec<RemoteDriveItem>)> {
         self.with_cache(|conn| {
+            let version = self.remote_version.load(Ordering::Acquire);
             let mut stmt = conn
                 .prepare(
                     "SELECT id, parent_id, name, kind, size_bytes, modified_at, rel_path,
@@ -1065,7 +1227,7 @@ impl AccountStorage {
                 .map_err(map_db_err)?
                 .collect::<std::result::Result<Vec<_>, _>>()
                 .map_err(map_db_err)?;
-            Ok(rows)
+            Ok((version, rows))
         })
     }
 
@@ -1099,6 +1261,7 @@ impl AccountStorage {
         ensure_cache_dirs_and_tags(&self.paths)?;
         let fresh = open_or_rebuild_cache_db(&self.paths)?;
         *guard = Some(fresh);
+        self.record_remote_full_reset();
         Ok(())
     }
 
@@ -1107,7 +1270,9 @@ impl AccountStorage {
     pub fn delete_cache_tier(&self) -> Result<()> {
         let mut guard = lock_mutex(&self.cache_conn, "cache_conn")?;
         *guard = None;
-        remove_dir_if_exists(&self.paths.cache_dir)
+        let res = remove_dir_if_exists(&self.paths.cache_dir);
+        self.record_remote_full_reset();
+        res
     }
 
     /// Closes `durable.sqlite` and completely removes this account's durable directory
@@ -2047,6 +2212,9 @@ impl AccountStorage {
             }
 
             tx.commit().map_err(map_db_err)?;
+            if temp_to_server_id.is_some() {
+                self.temp_id_version.fetch_add(1, Ordering::Release);
+            }
             Ok(())
         })
     }
@@ -3537,5 +3705,79 @@ mod tests {
             op4_after.expected_write_etag.as_deref(),
             Some("\"etag-v2\"")
         );
+    }
+
+    #[test]
+    fn remote_change_log_tracks_deltas_resets_and_temp_id_version() {
+        let tmp = tempfile::tempdir().unwrap();
+        let roots = StorageRoots::from_xdg_dirs(tmp.path().join("cache"), tmp.path().join("data"));
+        let key = AccountKey::new(
+            InstanceUrl::parse("https://cloud.example.test").unwrap(),
+            "usr_delta",
+        )
+        .unwrap();
+        let store = AccountStorage::open(&roots, &key).unwrap();
+
+        let item = |id: &str, name: &str| RemoteDriveItem {
+            id: id.to_string(),
+            parent_id: String::new(),
+            name: name.to_string(),
+            kind: "file".to_string(),
+            size_bytes: 10,
+            modified_at: None,
+            path: name.to_string(),
+            mime_type: None,
+            write_etag: None,
+            content_sha256: None,
+            last_modified_device_name: None,
+            last_modified_source: None,
+            starred: false,
+            hidden: false,
+        };
+
+        store
+            .replace_remote_tree(&[item("i1", "a.txt")], 1)
+            .unwrap();
+        let (v0, rows) = store.list_remote_items_with_version().unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(
+            store.remote_changes_since(v0),
+            RemoteChangesSince::UpToDate { version: v0 }
+        );
+
+        let i2 = item("i2", "b.txt");
+        store.upsert_remote_item(&i2, Some(2)).unwrap();
+        store.delete_remote_item("i1", Some(3)).unwrap();
+        match store.remote_changes_since(v0) {
+            RemoteChangesSince::Delta { version, entries } => {
+                assert!(version > v0);
+                assert_eq!(
+                    entries,
+                    vec![
+                        RemoteChangeEntry::Upsert(Box::new(i2)),
+                        RemoteChangeEntry::Delete("i1".to_string()),
+                    ]
+                );
+            }
+            other => panic!("expected Delta, got {other:?}"),
+        }
+
+        // Full snapshot replacement forces FullReloadRequired for older versions.
+        let v_before_replace = store.remote_tree_version();
+        store
+            .replace_remote_tree(&[item("i3", "c.txt")], 10)
+            .unwrap();
+        assert!(matches!(
+            store.remote_changes_since(v_before_replace),
+            RemoteChangesSince::FullReloadRequired { .. }
+        ));
+
+        // Cache reset also forces FullReloadRequired.
+        let v_before_reset = store.remote_tree_version();
+        store.reset_disposable_cache().unwrap();
+        assert!(matches!(
+            store.remote_changes_since(v_before_reset),
+            RemoteChangesSince::FullReloadRequired { .. }
+        ));
     }
 }
