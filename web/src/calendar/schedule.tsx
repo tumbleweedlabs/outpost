@@ -19,6 +19,7 @@ import { layoutDayStrips, layoutMonthWeeks, layoutTimedEvents, scheduleItemKey }
 import { calendarEventContextActions, calendarSlotContextActions, getCalendarEventActionRules } from './event-actions';
 import { getCalendarEvent } from './event-mutation';
 import type { GridCreateTime, GridTimeChange } from './event-timing';
+import { isOptimisticCalendarEventID } from './optimistic';
 import { formatNextDayMidnight, wallTime } from './quick-time';
 import { timeSlotAtPointer, useMonthTaskDrag, useTimeGridDrag } from './time-grid-drag';
 import { viewerWall } from './time-zones';
@@ -262,12 +263,13 @@ function EventButton({ userID, birthdayAddToTasksExtra, item, format, busy, onEv
       content={content}
     />
   );
-  return <button {...props} type="button" disabled={busy} aria-label={name} aria-description={description}
+  const isOptimistic = isOptimisticCalendarEventID(item.event.id);
+  return <button {...props} type="button" disabled={busy || isOptimistic} aria-label={name} aria-description={description}
     data-event-key={occurrenceKey(item)}
-    data-draggable={!!onDrag || undefined} onPointerDown={onDrag}
-    onClick={() => onEvent(item.event)}
-    onDoubleClick={readOnly ? undefined : () => onEvent(item.event, { edit: true })}>{content}
-    {onDrag && <span className="calendar-resize-handle" aria-hidden="true" />}
+    data-draggable={(!isOptimistic && !!onDrag) || undefined} onPointerDown={isOptimistic ? undefined : onDrag}
+    onClick={isOptimistic ? undefined : () => onEvent(item.event)}
+    onDoubleClick={readOnly || isOptimistic ? undefined : () => onEvent(item.event, { edit: true })}>{content}
+    {!isOptimistic && onDrag && <span className="calendar-resize-handle" aria-hidden="true" />}
   </button>;
 }
 
@@ -345,7 +347,7 @@ export function TimeGrid({ userID, birthdayAddToTasksExtra, days, events, today,
         startDrag(event, { kind: 'snooze', item });
       };
     }
-    if ('contactID' in item || item.calendar.read_only || item.event.start_zone || item.event.end_zone ||
+    if ('contactID' in item || isOptimisticCalendarEventID(item.event.id) || item.calendar.read_only || item.event.start_zone || item.event.end_zone ||
       (item.event.recurring && !item.event.recurrence_id)) return;
     return (event: PointerEvent<HTMLButtonElement>) => {
       const resize = event.target instanceof Element && event.target.closest('.calendar-resize-handle');
@@ -961,14 +963,15 @@ export function CalendarScheduleContextMenu({
           const key = eventButton.dataset.eventKey;
           if (!key) return null;
           const item = eventsByKey.get(key);
-          return item ? { id: key, element: eventButton, target: { kind: 'event', item } } : null;
+          if (!item || isOptimisticCalendarEventID(item.event.id)) return null;
+          return { id: key, element: eventButton, target: { kind: 'event', item } };
         }
 
         const agendaRow = el.closest<HTMLElement>('[data-event-key]');
         if (agendaRow) {
           const key = agendaRow.dataset.eventKey;
           const item = key ? eventsByKey.get(key) : undefined;
-          if (!key || !item) return null;
+          if (!key || !item || isOptimisticCalendarEventID(item.event.id)) return null;
           const button = agendaRow.querySelector<HTMLElement>('.calendar-event') ?? agendaRow;
           return { id: key, element: button, target: { kind: 'event', item } };
         }

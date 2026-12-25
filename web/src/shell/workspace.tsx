@@ -3,13 +3,18 @@ import { Outlet, useLocation, useNavigate } from '@tanstack/react-router';
 import { WifiOff } from 'lucide-react';
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { forgetHiddenNotices } from '../admin/hidden-notices';
-import { AdminNotices } from '../admin/notices';
 import { StepUpProvider } from '../account/step-up';
 import { apiClient, registerUnauthorizedHandler } from '../api/client';
 import { endSession, instanceQuery, preferencesQuery, profileQuery, useCapabilities } from '../api/queries';
 import {
+  clearBrowserCachePolicy,
+  clearUserLocalStorage,
+  getActiveUserCacheStore,
   registerSessionWipeTrigger,
+  runWorkspaceCacheDisabledWipe,
   runWorkspaceTerminalWipe,
+  setBrowserCachePolicy,
+  syncDisabledBrowserCacheOnDisk,
   useWorkspaceCacheHydration,
   type TerminalWipeReason,
 } from '../cache/use-cache-hydration';
@@ -47,7 +52,6 @@ import { pillars } from './pillars';
 import { Rail } from './rail';
 import { activePillarForPath } from './search-entries';
 import { ShellShortcutActions, ShellShortcuts } from './shortcut-actions';
-import { ShortcutCard } from './shortcut-card';
 import { useShellState } from './state';
 import { setUnloadGuardSuppressed } from './unload-guard';
 import { WorkspaceHeader } from './workspace-header';
@@ -57,6 +61,18 @@ type User = components['schemas']['UserProfileResponse'];
 
 const LazyMobileHandoffBar = lazy(() =>
   import('./mobile-handoff-bar').then((m) => ({ default: m.MobileHandoffBar })),
+);
+
+const LazySharedDeviceMonitor = lazy(() =>
+  import('./shared-device-monitor').then((m) => ({ default: m.SharedDeviceMonitor })),
+);
+
+const LazyShortcutCard = lazy(() =>
+  import('./shortcut-card').then((m) => ({ default: m.ShortcutCard })),
+);
+
+const LazyAdminNotices = lazy(() =>
+  import('../admin/notices').then((m) => ({ default: m.AdminNotices })),
 );
 
 export function Workspace() {
@@ -78,6 +94,10 @@ export function Workspace() {
 }
 
 function WorkspaceChrome({ user }: { user: User }) {
+  const isSharedDevice = Boolean(user.session?.shared_device);
+  if (isSharedDevice) {
+    setBrowserCachePolicy(user.id, false);
+  }
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const path = useLocation({ select: (location) => location.pathname });
@@ -125,9 +145,23 @@ function WorkspaceChrome({ user }: { user: User }) {
       }),
     [queryClient, user.id],
   );
+  const [cachePolicySyncTick, setCachePolicySyncTick] = useState(0);
   const { status, dispatcher } = useWorkspaceEvents(user.id, {
     onSessionEnded: ({ reason, fromSiblingTab, remoteGeneration }) => {
       void runTerminalWipe(reason, { fromSiblingTab, remoteGeneration });
+    },
+    onCacheDisabledWipe: (_generation, disableCache) => {
+      if (disableCache) {
+        setBrowserCachePolicy(user.id, false);
+        setCachePolicySyncTick((n) => n + 1);
+      }
+      clearUserLocalStorage(user.id, { includeSharedKeys: true, clearMemoryDrafts: !disableCache });
+      if (dispatcherRef.current?.isLeader()) {
+        void runWorkspaceCacheDisabledWipe({
+          userID: user.id,
+          disableCache,
+        });
+      }
     },
   });
   dispatcherRef.current = dispatcher;
@@ -223,6 +257,41 @@ function WorkspaceChrome({ user }: { user: User }) {
   useSyncWebPushSubscription(user.id);
   useNotificationDismissalSync(user.id);
   const { data: prefs } = useQuery(preferencesQuery(user.id));
+
+  const cacheWipedRef = useRef(false);
+  const cacheWasOnRef = useRef(false);
+  const cacheOff =
+    isSharedDevice
+    || capabilities?.features.browser_cache === false
+    || prefs?.browser_cache_effective === false
+    || prefs?.browser_cache_enabled === false;
+  const cacheBothConfirmedOn =
+    !isSharedDevice
+    && capabilities !== undefined
+    && prefs !== undefined
+    && capabilities.features.browser_cache !== false
+    && prefs.browser_cache_effective !== false
+    && prefs.browser_cache_enabled !== false;
+  useEffect(() => {
+    if (cacheOff) {
+      setBrowserCachePolicy(user.id, false);
+      const store = getActiveUserCacheStore();
+      if (store?.userID === user.id) store.setDisabled(true);
+      if (!cacheWipedRef.current) {
+        cacheWipedRef.current = true;
+        const transitioned = cacheWasOnRef.current;
+        cacheWasOnRef.current = false;
+        void syncDisabledBrowserCacheOnDisk(user.id, transitioned);
+      }
+      return;
+    }
+    if (!cacheBothConfirmedOn) return;
+    cacheWipedRef.current = false;
+    cacheWasOnRef.current = true;
+    setBrowserCachePolicy(user.id, true);
+    const store = getActiveUserCacheStore();
+    if (store?.userID === user.id && store.isDisabled()) store.setDisabled(false);
+  }, [cacheBothConfirmedOn, cacheOff, cachePolicySyncTick, user.id]);
   const shortcuts = useMemo(() => {
     const all = configuredShortcuts(prefs?.shortcuts);
     return user.is_admin ? all : all.filter(({ id }) => id !== 'nav.admin');
@@ -251,6 +320,7 @@ function WorkspaceChrome({ user }: { user: User }) {
     return () => {
       setUnloadGuardSuppressed(false);
       setShortcutCardOpen(false);
+      clearBrowserCachePolicy(user.id);
       useMailShellSlots.getState().resetMailShellSlots();
       useWorkbenchStore.getState().reset(user.id);
       clearAllDraftsForUser(user.id);
@@ -378,7 +448,11 @@ function WorkspaceChrome({ user }: { user: User }) {
                       <LazyMobileHandoffBar />
                     </Suspense>
                   )}
-                  {user.is_admin && <AdminNotices userID={user.id} />}
+                  {user.is_admin && (
+                    <Suspense fallback={null}>
+                      <LazyAdminNotices userID={user.id} />
+                    </Suspense>
+                  )}
                   {cacheHydrationReady && (
                     <AppActivityHost userID={user.id} activeMatch={activeCoreAppMatch} />
                   )}
@@ -406,6 +480,17 @@ function WorkspaceChrome({ user }: { user: User }) {
               timezone={resolveTimeZone(prefs.calendar_timezone)}
               desktop={prefs.tasks_desktop_notifications} />}
             <ToastHost shortcuts={shortcuts} />
+            {user.session?.shared_device && (
+              <Suspense fallback={null}>
+                <LazySharedDeviceMonitor
+                  userID={user.id}
+                  session={user.session}
+                  signingOut={signOut.isPending}
+                  onSignOutNow={() => signOut.mutate()}
+                  onExpired={() => runTerminalWipe('auth.expired')}
+                />
+              </Suspense>
+            )}
             <PillarSwitcher
               userID={user.id}
               path={path}
@@ -414,7 +499,11 @@ function WorkspaceChrome({ user }: { user: User }) {
               onNavigatePillar={navigateFromPillarSwitcher}
               openManualRef={openPillarSwitcherRef}
             />
-            {shortcutCardOpen && <ShortcutCard shortcuts={shortcuts} path={path} close={() => setShortcutCardOpen(false)} />}
+            {shortcutCardOpen && (
+              <Suspense fallback={null}>
+                <LazyShortcutCard shortcuts={shortcuts} path={path} close={() => setShortcutCardOpen(false)} />
+              </Suspense>
+            )}
           </div>
         </DriveUploads>
       </StepUpProvider>

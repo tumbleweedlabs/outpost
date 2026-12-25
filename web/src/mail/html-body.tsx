@@ -1,103 +1,63 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { ImageOff } from 'lucide-react';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { apiClient } from '../api/client';
 import { requireData } from '../api/result';
 import type { components } from '../api/schema';
 import {
+  captureScrollUpgradeAnchor,
   clampPanX,
   computePinchTransform,
+  computePreservedScrollTop,
   computeStageHeight,
+  hasPendingFrameImages,
   measureHTMLFrame,
   MIN_HTML_FRAME_HEIGHT,
   prepareFullMessageHTML,
+  readStageTopInScroll,
+  stripRemoteImagesForSafePreview,
   ZOOM_RESET_THRESHOLD,
   type HTMLFrameLayout,
+  type ScrollUpgradeAnchor,
 } from './html-body-layout';
+import {
+  fetchMailMessageHTML,
+  getSafePlaceholderMailHTML,
+  mailMessageHTMLQueryKey,
+  supportsMailHTMLInlineCid,
+} from './html-body-loader';
 import { mailSenderPhotosPrefix } from './sender-avatar';
 import './html-body.css';
 
 export type MailMessageHTML = components['schemas']['MailMessageHTMLResource'];
 
-export const mailMessageHTMLKey = (userID: string, messageID: string, loadRemote = false) =>
-  ['mail', userID, 'message-html', messageID, loadRemote ? 'remote' : 'blocked'] as const;
+export const mailMessageHTMLKey = mailMessageHTMLQueryKey;
 
 /** Every message's HTML for one User, to refetch after the allowed senders change. */
 export const mailMessageHTMLPrefix = (userID: string) => ['mail', userID, 'message-html'] as const;
 
 export const mailRemoteImageSendersKey = (userID: string) => ['mail', userID, 'remote-image-senders'] as const;
 
-// Raster types an inline image may become. The server already refuses
-// anything else; this keeps a data: URL from ever carrying SVG or HTML.
-const inlineImageTypes = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp', 'image/avif', 'image/bmp']);
-
-// Most text the inline images may add to one document. A message that
-// repeats a large image past this shows it as a broken image instead of
-// making the tab build a document hundreds of megabytes long.
-const maxInlineDataChars = 48 * 1024 * 1024;
-
-function blobToDataURL(blob: Blob): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => resolve(String(reader.result));
-    reader.onerror = () => reject(reader.error ?? new Error('Could not read inline image'));
-    reader.readAsDataURL(blob);
-  });
-}
-
-// Keep inline cid: images embedded as data: URLs so DefaultCSP keeps
-// `img-src data:` with zero network access while remote images are blocked.
-async function inlineImages(doc: MailMessageHTML, signal: AbortSignal): Promise<string> {
-  let html = doc.html;
-  const images = doc.inline_images ?? [];
-  const resolved = await Promise.all(
-    images.map(async (image) => {
-      try {
-        const response = await fetch(image.url, { credentials: 'same-origin', signal });
-        if (!response.ok) return null;
-        const blob = await response.blob();
-        if (!inlineImageTypes.has(blob.type)) return null;
-        return { url: image.url, dataURL: await blobToDataURL(blob) };
-      } catch (error) {
-        if (signal.aborted) throw error;
-        return null;
-      }
-    }),
-  );
-  let budget = maxInlineDataChars;
-  for (const image of resolved) {
-    if (!image || !image.dataURL.startsWith('data:image/')) continue;
-    // The sanitizer writes each inline URL inside quotes: "…" in src
-    // attributes and <style>, &#34;…&#34; in style attributes. Matching the
-    // quotes keeps one URL from rewriting another it is a prefix of.
-    for (const quote of ['"', '&#34;']) {
-      const needle = quote + image.url + quote;
-      const parts = html.split(needle);
-      const cost = (parts.length - 1) * image.dataURL.length;
-      if (parts.length === 1 || cost > budget) continue;
-      budget -= cost;
-      html = parts.join(quote + image.dataURL + quote);
-    }
-  }
-  return html;
-}
-
 export function useMailMessageHTML(userID: string, messageID: string | null, enabled = true, loadRemote = false) {
+  const queryClient = useQueryClient();
   return useQuery<MailMessageHTML>({
     queryKey: mailMessageHTMLKey(userID, messageID ?? '', loadRemote),
     enabled: enabled && Boolean(messageID),
-    // Keep showing the message, images blocked, while the copy with images
-    // loads, instead of flashing back to "Loading message…".
-    placeholderData: (previous) => (previous?.id === messageID ? previous : undefined),
-    queryFn: async ({ signal }) => {
-      const data = requireData(
-        await apiClient.GET('/api/v1/mail/messages/{id}/html', {
-          signal,
-          params: { path: { id: messageID as string }, query: loadRemote ? { load_remote: true } : {} },
-        }),
-      );
-      return { ...data, html: await inlineImages(data, signal) };
-    },
+    // Paint prewarmed `load_remote=false` safe HTML immediately on frame 1
+    // while `load_remote=true` resolves, instead of flashing "Loading message…".
+    placeholderData: (previous) =>
+      loadRemote
+        ? getSafePlaceholderMailHTML(queryClient, userID, messageID, previous)
+        : previous?.id === messageID && !previous.remote_images_loaded
+          ? previous
+          : undefined,
+    queryFn: ({ signal }) =>
+      fetchMailMessageHTML(
+        messageID as string,
+        loadRemote,
+        supportsMailHTMLInlineCid(queryClient, userID),
+        signal,
+      ),
   });
 }
 
@@ -127,6 +87,11 @@ function RemoteImagesNotice({ userID, doc, loading, onLoad }: RemoteImagesNotice
       requireData(
         await apiClient.POST('/api/v1/mail/remote-image-senders', { body: { address: doc.sender_address } }),
       );
+      if (doc.sender_address) {
+        client.setQueriesData<MailMessageHTML>({ queryKey: mailMessageHTMLPrefix(userID) }, (old) =>
+          old && old.sender_address === doc.sender_address ? { ...old, sender_always_loads: true } : old,
+        );
+      }
       await Promise.all([
         client.invalidateQueries({ queryKey: mailMessageHTMLPrefix(userID) }),
         client.invalidateQueries({ queryKey: mailRemoteImageSendersKey(userID) }),
@@ -275,6 +240,7 @@ interface MailHTMLBodyProps {
  * if measurement fails or detects clipping.
  */
 export function MailHTMLBody({ userID, messageID, subject, textBody }: MailHTMLBodyProps) {
+  const queryClient = useQueryClient();
   // Loading images is a choice for one message at a time: opening another
   // message starts with its images blocked again.
   const [loadRemoteFor, setLoadRemoteFor] = useState<string | null>(null);
@@ -286,17 +252,50 @@ export function MailHTMLBody({ userID, messageID, subject, textBody }: MailHTMLB
   const frameCleanupRef = useRef<(() => void) | null>(null);
   const measureRafRef = useRef<number | null>(null);
   const measuringRef = useRef(false);
+  const prevFrameRef = useRef<{ messageID: string; frameKey: string } | null>(null);
+  const lastScrollAnchorRef = useRef<ScrollUpgradeAnchor | null>(null);
+  const upgradeFloorRef = useRef<number>(0);
 
   const [measurementFailed, setMeasurementFailed] = useState(false);
   const [isZoomed, setIsZoomed] = useState(false);
 
   const loadRemote = loadRemoteFor === messageID;
   const query = useMailMessageHTML(userID, messageID, true, loadRemote);
-  const doc = query.data;
+  const rawDoc = query.data;
+  const remoteVerified = query.isSuccess && query.isFetchedAfterMount && !query.isPlaceholderData;
+  const needsSafePreview = Boolean(rawDoc && rawDoc.remote_images_loaded && !remoteVerified);
+
+  // A cached document that loads remote images was built under the image
+  // settings of its day. Until a fresh post-mount fetch succeeds, never load
+  // remote URLs from it; paint prewarmed safe HTML (or a stripped `img-src data:`
+  // preview) on frame 1 instead of a loading flash, and keep visible safe HTML
+  // if a remote upgrade request fails.
+  const doc = useMemo(() => {
+    if (!rawDoc) {
+      return loadRemote && query.isError
+        ? getSafePlaceholderMailHTML(queryClient, userID, messageID)
+        : undefined;
+    }
+    if (!needsSafePreview) return rawDoc;
+    return (
+      getSafePlaceholderMailHTML(queryClient, userID, messageID) ??
+      stripRemoteImagesForSafePreview(rawDoc) ??
+      undefined
+    );
+  }, [loadRemote, messageID, needsSafePreview, query.isError, queryClient, rawDoc, userID]);
+
   const frameKey = doc ? `${messageID}\n${doc.content_security_policy}` : '';
   const docHTML = doc?.html ?? '';
 
   useEffect(() => attachHTMLFrameFocusReclaim(() => frameRef.current), []);
+
+  const captureAnchor = (measuredStageHeight?: number) => {
+    const stage = stageRef.current;
+    if (!stage) return;
+    const scrollEl = stage.closest<HTMLElement>('.mail-reader-body');
+    const h = measuredStageHeight ?? (Math.max(stage.clientHeight, layoutRef.current?.stageHeight ?? 0) || undefined);
+    lastScrollAnchorRef.current = captureScrollUpgradeAnchor(scrollEl, stage, h);
+  };
 
   const applyFrameTransform = useCallback(() => {
     const stage = stageRef.current;
@@ -312,7 +311,7 @@ export function MailHTMLBody({ userID, messageID, subject, textBody }: MailHTMLB
       : 0;
     zoomRef.current.panX = panX;
 
-    const stageHeight = computeStageHeight(layout.unscaledHeight, effectiveScale);
+    const stageHeight = Math.max(computeStageHeight(layout.unscaledHeight, effectiveScale), upgradeFloorRef.current);
     stage.style.height = `${stageHeight}px`;
     stage.dataset.scale = effectiveScale.toFixed(4);
     stage.dataset.zoom = userZoom.toFixed(4);
@@ -327,6 +326,7 @@ export function MailHTMLBody({ userID, messageID, subject, textBody }: MailHTMLB
     } else {
       frame.style.transform = 'none';
     }
+    captureAnchor(stageHeight);
   }, []);
 
   const resetZoom = useCallback(() => {
@@ -349,6 +349,7 @@ export function MailHTMLBody({ userID, messageID, subject, textBody }: MailHTMLB
       if (result.status === 'skipped') return;
 
       if (result.status === 'failed') {
+        upgradeFloorRef.current = 0;
         if (result.layout) {
           layoutRef.current = result.layout;
           applyFrameTransform();
@@ -360,6 +361,13 @@ export function MailHTMLBody({ userID, messageID, subject, textBody }: MailHTMLB
         return;
       }
 
+      if (
+        upgradeFloorRef.current > 0 &&
+        frame.contentDocument?.readyState === 'complete' &&
+        !hasPendingFrameImages(frame.contentDocument)
+      ) {
+        upgradeFloorRef.current = 0;
+      }
       layoutRef.current = result.layout;
       delete stage.dataset.cutoff;
       setMeasurementFailed(false);
@@ -616,10 +624,50 @@ export function MailHTMLBody({ userID, messageID, subject, textBody }: MailHTMLB
   }, [applyFrameTransform, scheduleMeasure]);
 
   const handleFrameLoad = useCallback(() => {
+    upgradeFloorRef.current = 0;
     attachFrameListeners();
     measureNow();
     scheduleMeasure();
   }, [attachFrameListeners, measureNow, scheduleMeasure]);
+
+  // Hold stage height and preserve reader scroll position synchronously before
+  // paint when upgrading the same message in-place from safe HTML to remote HTML.
+  useLayoutEffect(() => {
+    const stage = stageRef.current;
+    const prev = prevFrameRef.current;
+    prevFrameRef.current = frameKey ? { messageID, frameKey } : null;
+
+    if (!stage || !frameKey) {
+      upgradeFloorRef.current = 0;
+      lastScrollAnchorRef.current = null;
+      return;
+    }
+
+    const scrollEl = stage.closest<HTMLElement>('.mail-reader-body');
+    if (prev?.messageID === messageID && prev.frameKey !== frameKey && lastScrollAnchorRef.current) {
+      const anchor = lastScrollAnchorRef.current;
+      upgradeFloorRef.current = anchor.minStageHeight;
+      stage.style.height = `${anchor.minStageHeight}px`;
+      if (scrollEl) {
+        const targetScrollTop = computePreservedScrollTop(anchor, readStageTopInScroll(stage, scrollEl));
+        if (Math.abs(scrollEl.scrollTop - targetScrollTop) >= 1) {
+          scrollEl.scrollTop = targetScrollTop;
+        }
+      }
+    } else if (prev && prev.messageID !== messageID) {
+      upgradeFloorRef.current = 0;
+      lastScrollAnchorRef.current = null;
+      stage.style.height = '';
+    }
+    captureAnchor();
+
+    if (!scrollEl) return;
+    const onScroll = () => captureAnchor();
+    scrollEl.addEventListener('scroll', onScroll, { passive: true });
+    return () => {
+      scrollEl.removeEventListener('scroll', onScroll);
+    };
+  }, [frameKey, messageID]);
 
   // Observe reading-pane width changes and clean up on frame replacement/unmount.
   useEffect(() => {
@@ -694,30 +742,18 @@ export function MailHTMLBody({ userID, messageID, subject, textBody }: MailHTMLB
     window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
   }, [doc, subject]);
 
-  if (query.isPending) {
-    return (
-      <div className="mail-html-status" role="status" data-testid="mail-message-body">
-        <p className="muted">Loading message…</p>
-      </div>
-    );
-  }
-  if (query.isError) {
-    return textBody ? (
-      <div className="mail-message-prose" data-testid="mail-message-body">
-        {textBody}
-      </div>
-    ) : (
-      <div className="mail-html-status" role="alert" data-testid="mail-message-body">
-        <p className="inline-error">Could not show this message.</p>
-      </div>
-    );
-  }
-
-  // A cached document that loads remote images was built under the image
-  // settings of its day. Until it is fetched again, the Admin may have
-  // switched the proxy back on since, so showing it could send the reader
-  // straight to the sender.
-  if (!doc || (doc.remote_images_loaded && !query.isFetchedAfterMount)) {
+  if (!doc) {
+    if (query.isError) {
+      return textBody ? (
+        <div className="mail-message-prose" data-testid="mail-message-body">
+          {textBody}
+        </div>
+      ) : (
+        <div className="mail-html-status" role="alert" data-testid="mail-message-body">
+          <p className="inline-error">Could not show this message.</p>
+        </div>
+      );
+    }
     return (
       <div className="mail-html-status" role="status" data-testid="mail-message-body">
         <p className="muted">Loading message…</p>
@@ -729,12 +765,16 @@ export function MailHTMLBody({ userID, messageID, subject, textBody }: MailHTMLB
   const frameCSP = { csp: doc.content_security_policy } as Record<string, string>;
   return (
     <div className="mail-html-body" data-testid="mail-message-body">
-      {doc.remote_content_blocked && !doc.remote_images_loaded && (
+      {doc.remote_content_blocked && !doc.remote_images_loaded && !doc.sender_always_loads && (
         <RemoteImagesNotice
           userID={userID}
           doc={doc}
-          loading={query.isPlaceholderData}
-          onLoad={() => setLoadRemoteFor(messageID)}
+          loading={query.isPlaceholderData || needsSafePreview || (loadRemote && query.isFetching)}
+          onLoad={() => {
+            captureAnchor();
+            if (loadRemote) void query.refetch();
+            else setLoadRemoteFor(messageID);
+          }}
         />
       )}
       <div className="mail-html-frame-shell" data-testid="mail-html-frame-shell">

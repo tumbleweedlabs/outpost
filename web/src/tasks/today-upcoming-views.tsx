@@ -3,6 +3,7 @@ import { useMemo, type ReactNode } from 'react';
 import type { TimeFormat } from '../calendar/dates';
 import type { SelectionController } from '../components/selection';
 import { effectiveShowDate, formatDueDate, isTaskEffectivelyDone } from './api/format';
+import { isOptimisticTaskID } from './api/optimistic-core';
 import type { Task, TaskWaitingOn } from './api/types';
 import { DueChip, EventDeletedBanner, TaskCheck } from './card';
 import { isTaskBlocked, WaitingLine } from './waiting-picker';
@@ -40,6 +41,7 @@ export function TaskRow({
   onDeleteTask?: (task: Task) => void;
   extra?: ReactNode;
 }) {
+  const isOptimistic = isOptimisticTaskID(task.id);
   const done = isTaskEffectivelyDone(task, today);
   const blocked = isTaskBlocked(task);
   return (
@@ -59,7 +61,7 @@ export function TaskRow({
         onDoubleClick: () => onOpen(task),
       })}
     >
-      <TaskCheck task={task} today={today} disabled={pending} onToggle={onToggleDone} />
+      <TaskCheck task={task} today={today} disabled={pending || isOptimistic} onToggle={onToggleDone} />
       <span className="tasks-row-title">
         {task.title}
         {task.parent_title && <span className="tasks-row-parent"> · {task.parent_title}</span>}

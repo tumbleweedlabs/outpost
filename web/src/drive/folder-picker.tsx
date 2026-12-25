@@ -3,6 +3,7 @@ import { ArrowLeft, ChevronRight, Folder, FolderPlus, HardDrive } from 'lucide-r
 import { useEffect, useId, useMemo, useRef, useState, type FormEvent, type KeyboardEvent } from 'react';
 import { apiClient } from '../api/client';
 import { APIError, requireData } from '../api/result';
+import { isPersistentBrowserStorageAllowed } from '../cache/active-store';
 import { Dialog } from '../components/ui/dialog';
 import { HighlightedTextView, type HighlightedText } from '../components/ui/highlighted-text';
 import { ListEnd } from '../components/ui/list-end';
@@ -154,6 +155,7 @@ function lastFolderKey(rememberAs: string, userID: string) {
 }
 
 function readLastFolder(rememberAs: string, userID: string) {
+  if (!isPersistentBrowserStorageAllowed(userID)) return undefined;
   try {
     return localStorage.getItem(lastFolderKey(rememberAs, userID)) || undefined;
   } catch {
@@ -162,6 +164,7 @@ function readLastFolder(rememberAs: string, userID: string) {
 }
 
 function storeLastFolder(rememberAs: string, userID: string, folder?: string) {
+  if (!isPersistentBrowserStorageAllowed(userID)) return;
   try {
     localStorage.setItem(lastFolderKey(rememberAs, userID), folder ?? '');
   } catch {

@@ -15,6 +15,7 @@ import {
   type useRestoreTask,
   type useUnarchiveTask,
 } from './api/mutations';
+import { isOptimisticTaskID } from './api/optimistic-core';
 import type { Task, TaskColumn } from './api/types';
 import { partitionUndoTargets, runBatchedRequests } from './archive-trash-views';
 
@@ -116,7 +117,7 @@ export function useTasksLifecycleMutations({
 
   const handleArchiveTasks = useCallback(
     async (targets: readonly Task[]): Promise<boolean> => {
-      const eligible = targets.filter((t) => !t.archived_at && !t.deleted_at);
+      const eligible = targets.filter((t) => !isOptimisticTaskID(t.id) && !t.archived_at && !t.deleted_at);
       if (eligible.length === 0) return false;
       if (eligible.length > 100) {
         showToast({ message: 'Select up to 100 tasks to archive', tone: 'error' });
@@ -223,7 +224,7 @@ export function useTasksLifecycleMutations({
 
   const handleDeleteTasks = useCallback(
     async (targets: readonly Task[]): Promise<boolean> => {
-      const eligible = targets.filter((t) => !t.deleted_at);
+      const eligible = targets.filter((t) => !isOptimisticTaskID(t.id) && !t.deleted_at);
       if (eligible.length === 0) return false;
       if (eligible.length > 100) {
         showToast({ message: 'Select up to 100 tasks to delete', tone: 'error' });
@@ -296,40 +297,32 @@ export function useTasksLifecycleMutations({
 
   const handleRestoreTask = useCallback(
     (task: Task) => {
-      restoreTask.mutate(
-        { taskID: task.id, etag: task.etag },
-        {
-          onSuccess: (restored) => {
-            const promoted = Boolean(task.parent_id && !restored.parent_id);
-            showToast({
-              id: 'tasks-restore',
-              message: promoted ? `Restored ${task.ref} to Inbox` : `Restored ${task.ref}`,
-              action: {
-                label: 'Undo',
-                run: () => {
-                  deleteTask.mutate(
-                    { task: restored, skipIfMatch: true },
-                    {
-                      onError: (err) => {
-                        showToast({
-                          message: 'Could not undo restore',
-                          detail: err instanceof Error ? err.message : undefined,
-                          tone: 'error',
-                        });
-                      },
-                    },
-                  );
-                },
+      void restoreTask.mutateAsync({ taskID: task.id, etag: task.etag }).then(
+        (restored) => {
+          const promoted = Boolean(task.parent_id && !restored.parent_id);
+          showToast({
+            id: 'tasks-restore',
+            message: promoted ? `Restored ${task.ref} to Inbox` : `Restored ${task.ref}`,
+            action: {
+              label: 'Undo',
+              run: () => {
+                void deleteTask.mutateAsync({ task: restored, skipIfMatch: true }).catch((err) => {
+                  showToast({
+                    message: 'Could not undo restore',
+                    detail: err instanceof Error ? err.message : undefined,
+                    tone: 'error',
+                  });
+                });
               },
-            });
-          },
-          onError: (err) => {
-            showToast({
-              message: 'Could not restore task',
-              detail: err instanceof Error ? err.message : undefined,
-              tone: 'error',
-            });
-          },
+            },
+          });
+        },
+        (err) => {
+          showToast({
+            message: 'Could not restore task',
+            detail: err instanceof Error ? err.message : undefined,
+            tone: 'error',
+          });
         },
       );
     },
@@ -357,8 +350,8 @@ export function useTasksLifecycleMutations({
 
   const handleArchiveAllDone = useCallback(
     (column: TaskColumn) => {
-      archiveColumnDone.mutate(column.id, {
-        onSuccess: (result) => {
+      void archiveColumnDone.mutateAsync(column.id).then(
+        (result) => {
           const ids = result.archived_task_ids ?? [];
           const count = result.archived_count;
           if (count === 0 || ids.length === 0) {
@@ -379,14 +372,14 @@ export function useTasksLifecycleMutations({
             },
           });
         },
-        onError: (err) => {
+        (err) => {
           showToast({
             message: 'Could not archive finished tasks',
             detail: err instanceof Error ? err.message : undefined,
             tone: 'error',
           });
         },
-      });
+      );
     },
     [archiveColumnDone, selection, undoArchiveTargets],
   );

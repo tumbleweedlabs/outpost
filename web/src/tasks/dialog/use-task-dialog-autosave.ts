@@ -4,6 +4,7 @@ import { APIError } from '../../api/result';
 import { showToast } from '../../components/ui/toast';
 import { removeRecentItem } from '../../shell/recent-items';
 import { patchTaskRequest } from '../api/mutations';
+import { applyOptimisticTaskPatch } from '../api/optimistic';
 import { getTaskRequest } from '../api/queries';
 import type { Task, TaskLink, TaskPatch, TaskReminder } from '../api/types';
 import { AUTOSAVE_DELAY_MS, resolveTitleForSave } from './helpers';
@@ -158,6 +159,14 @@ export function useTaskDialogAutosave({
         if (currentBatch.title !== undefined) {
           inFlightTitleRef.current = currentBatch.title;
         }
+        const tx = applyOptimisticTaskPatch(
+          queryClient,
+          userID,
+          timezone,
+          taskID,
+          currentBatch,
+          latestTaskRef.current,
+        );
         try {
           const updated = await patchTaskRequest(taskID, latestEtagRef.current, currentBatch, timezone);
           latestEtagRef.current = updated.etag;
@@ -168,8 +177,10 @@ export function useTaskDialogAutosave({
           if (currentBatch.links !== undefined) {
             lastAddedLinkRef.current = null;
           }
+          tx.commit(updated);
           updateCaches(updated);
         } catch (err) {
+          tx.rollback();
           inFlightTitleRef.current = null;
           if (err instanceof APIError && err.status === 412) {
             // Stop autosave on version conflict instead of overwriting another device's edit.
@@ -213,7 +224,7 @@ export function useTaskDialogAutosave({
         currentBatch = followUp;
       }
     });
-  }, [timezone, updateCaches, userID]);
+  }, [queryClient, timezone, updateCaches, userID]);
 
   const queuePatch = useCallback(
     (patch: TaskPatch, immediate = false) => {

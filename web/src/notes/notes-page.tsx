@@ -6,6 +6,7 @@ import { apiClient } from '../api/client';
 import { newIdempotencyKey } from '../api/idempotency';
 import { preferencesQuery, useCapabilities } from '../api/queries';
 import { APIError, requireData } from '../api/result';
+import { getLocalTabID } from '../cache/active-store';
 import { SelectionCount, useSelectionController } from '../components/selection';
 import { Dialog } from '../components/ui/dialog';
 import { EmptyState } from '../components/ui/empty-state';
@@ -713,7 +714,11 @@ export function NotesPage({
         method: 'POST',
         credentials: 'same-origin',
         keepalive: true,
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Outpost-Tab-ID': getLocalTabID(),
+          'X-Outpost-Activity': 'background',
+        },
         body: JSON.stringify({ item_ids: blankIDs }),
       }).catch(() => undefined);
     };

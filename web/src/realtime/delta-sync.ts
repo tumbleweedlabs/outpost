@@ -106,6 +106,7 @@ export const defaultFetchSyncChanges: FetchSyncChangesFn = async ({ since, limit
     : (since.toString(10) as unknown as number);
   const { data, error, response } = await apiClient.GET('/api/v1/sync/changes', {
     signal,
+    headers: { 'X-Outpost-Activity': 'background' },
     params: { query: { since: sinceParam, limit } },
   });
 

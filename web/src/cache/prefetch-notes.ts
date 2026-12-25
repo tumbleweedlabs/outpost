@@ -379,6 +379,7 @@ async function runNotesBatchChunk(
   const fetched = await ctx.runRequest(async (reqSignal) => {
     const res = await apiClient.POST('/api/v1/notes/batch', {
       signal: reqSignal,
+      headers: { 'X-Outpost-Activity': 'background' },
       body: { item_ids: missingOrStale },
     });
     return { batch: requireData(res), response: res.response };

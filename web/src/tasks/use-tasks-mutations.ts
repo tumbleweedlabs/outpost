@@ -1,5 +1,5 @@
 import { useQueryClient } from '@tanstack/react-query';
-import { useCallback } from 'react';
+import { useCallback, useRef } from 'react';
 import { APIError } from '../api/result';
 import type { TimeFormat } from '../calendar/dates';
 import type { SelectionController } from '../components/selection';
@@ -28,6 +28,7 @@ import {
   useToggleTaskDone,
   useUnarchiveTask,
 } from './api/mutations';
+import { applyOptimisticTaskPatch, isOptimisticTaskID } from './api/optimistic';
 import type { Task, TaskColumn, TaskWaitingOn } from './api/types';
 import { announceTaskAction } from './drag';
 import type { QuickAddSubmitPayload } from './quick-add';
@@ -55,6 +56,8 @@ export function useTasksMutations({
   onColumnDeleted: (columnID: string) => void;
 }) {
   const queryClient = useQueryClient();
+  const selectionRef = useRef(selection);
+  selectionRef.current = selection;
   const createTask = useCreateTask(userID);
   const toggleDone = useToggleTaskDone(userID);
   const moveTask = useMoveTask(userID);
@@ -107,12 +110,13 @@ export function useTasksMutations({
 
   const handleSnoozeTask = useCallback(
     (task: Task, dueDate: string, dueTime?: string) => {
+      if (isOptimisticTaskID(task.id)) return;
       const prevDueDate = task.due_date ?? '';
       const prevDueTime = task.due_time ?? '';
-      snoozeTask.mutate(
-        { task, due_date: dueDate, due_time: dueTime },
-        {
-          onSuccess: (updated) => {
+      void snoozeTask
+        .mutateAsync({ task, due_date: dueDate, due_time: dueTime })
+        .then(
+          (updated) => {
             const labelTime = updated.due_time ? ` ${formatTaskTime(updated.due_time, timeFormat)}` : '';
             showToast({
               id: 'tasks-snooze',
@@ -121,27 +125,33 @@ export function useTasksMutations({
                 label: 'Undo',
                 run: () => {
                   if (prevDueDate) {
-                    snoozeTask.mutate(
-                      {
+                    void snoozeTask
+                      .mutateAsync({
                         task: updated,
                         due_date: prevDueDate,
                         due_time: prevDueTime,
                         skipIfMatch: true,
-                      },
-                      {
-                        onError: (err) => {
-                          showToast({
-                            message: 'Could not undo snooze',
-                            detail: err instanceof Error ? err.message : undefined,
-                            tone: 'error',
-                          });
-                        },
-                      },
-                    );
-                  } else {
-                    void patchTaskRequest(updated.id, updated.etag, { due_date: '', due_time: '' })
-                      .then(() => queryClient.invalidateQueries({ queryKey: ['tasks', userID] }))
+                      })
                       .catch((err) => {
+                        showToast({
+                          message: 'Could not undo snooze',
+                          detail: err instanceof Error ? err.message : undefined,
+                          tone: 'error',
+                        });
+                      });
+                  } else {
+                    const tx = applyOptimisticTaskPatch(
+                      queryClient,
+                      userID,
+                      timezone,
+                      updated.id,
+                      { due_date: '', due_time: '' },
+                      updated,
+                    );
+                    void patchTaskRequest(updated.id, updated.etag, { due_date: '', due_time: '' }, timezone)
+                      .then((restored) => tx.commit(restored, {}))
+                      .catch((err) => {
+                        tx.rollback();
                         showToast({
                           message: 'Could not undo snooze',
                           detail: err instanceof Error ? err.message : undefined,
@@ -153,60 +163,66 @@ export function useTasksMutations({
               },
             });
           },
-          onError: (err) => {
+          (err) => {
             showToast({
               message: 'Could not snooze task',
               detail: err instanceof Error ? err.message : undefined,
               tone: 'error',
             });
           },
-        },
-      );
+        );
     },
-    [queryClient, snoozeTask, timeFormat, today, userID],
+    [queryClient, snoozeTask, timeFormat, timezone, today, userID],
   );
 
   const handleShowTaskNow = useCallback(
     (task: Task) => {
+      if (isOptimisticTaskID(task.id)) return;
       const prevStartDate = task.start_date ?? '';
       const wasCompleted = Boolean(task.completed_at);
-      showTaskNow.mutate(
-        { task },
-        {
-          onSuccess: (updated) => {
-            showToast({
-              id: 'tasks-show-now',
-              message: `Moved ${task.ref} to Board`,
-              action:
-                !wasCompleted && prevStartDate
-                  ? {
-                      label: 'Undo',
-                      run: () => {
-                        void patchTaskRequest(updated.id, updated.etag, { start_date: prevStartDate })
-                          .then(() => queryClient.invalidateQueries({ queryKey: ['tasks', userID] }))
-                          .catch((err) => {
-                            showToast({
-                              message: 'Could not undo Show now',
-                              detail: err instanceof Error ? err.message : undefined,
-                              tone: 'error',
-                            });
+      void showTaskNow.mutateAsync({ task }).then(
+        (updated) => {
+          showToast({
+            id: 'tasks-show-now',
+            message: `Moved ${task.ref} to Board`,
+            action:
+              !wasCompleted && prevStartDate
+                ? {
+                    label: 'Undo',
+                    run: () => {
+                      const tx = applyOptimisticTaskPatch(
+                        queryClient,
+                        userID,
+                        timezone,
+                        updated.id,
+                        { start_date: prevStartDate },
+                        updated,
+                      );
+                      void patchTaskRequest(updated.id, updated.etag, { start_date: prevStartDate }, timezone)
+                        .then((restored) => tx.commit(restored, {}))
+                        .catch((err) => {
+                          tx.rollback();
+                          showToast({
+                            message: 'Could not undo Show now',
+                            detail: err instanceof Error ? err.message : undefined,
+                            tone: 'error',
                           });
-                      },
-                    }
-                  : undefined,
-            });
-          },
-          onError: (err) => {
-            showToast({
-              message: 'Could not show task on Board',
-              detail: err instanceof Error ? err.message : undefined,
-              tone: 'error',
-            });
-          },
+                        });
+                    },
+                  }
+                : undefined,
+          });
+        },
+        (err) => {
+          showToast({
+            message: 'Could not show task on Board',
+            detail: err instanceof Error ? err.message : undefined,
+            tone: 'error',
+          });
         },
       );
     },
-    [queryClient, showTaskNow, userID],
+    [queryClient, showTaskNow, timezone, userID],
   );
 
   const handleDismissDeletedBlocker = useCallback(
@@ -357,27 +373,44 @@ export function useTasksMutations({
     async (columnID: string, payload: QuickAddSubmitPayload) => {
       const trimmed = payload.title.trim();
       if (!trimmed) return false;
-      try {
-        const created = await createTask.mutateAsync({
-          title: trimmed,
-          column_id: columnID,
-          ...(payload.tags.length > 0 ? { tags: payload.tags } : {}),
-          ...(payload.resolvedLinks.length > 0 ? { links: payload.resolvedLinks } : {}),
-          ...(payload.dueDate ? { due_date: payload.dueDate } : {}),
-          ...(payload.dueTime ? { due_time: payload.dueTime } : {}),
-        });
-        selection.setSingle(created.id);
-        return true;
-      } catch (err) {
-        showToast({
-          message: 'Could not add task',
-          detail: err instanceof Error ? err.message : undefined,
-          tone: 'error',
-        });
-        return false;
-      }
+      const body = {
+        title: trimmed,
+        column_id: columnID,
+        ...(payload.tags.length > 0 ? { tags: payload.tags } : {}),
+        ...(payload.resolvedLinks.length > 0 ? { links: payload.resolvedLinks } : {}),
+        ...(payload.dueDate ? { due_date: payload.dueDate } : {}),
+        ...(payload.dueTime ? { due_time: payload.dueTime } : {}),
+      };
+      const priorAnchor = selectionRef.current.anchor;
+      const priorSize = selectionRef.current.selectedIds.size;
+      const submitCreate = () => {
+        void createTask.mutateAsync(body).then(
+          (created) => {
+            // Only focus/select the newly created task if the user hasn't picked another task meanwhile (M8).
+            if (
+              selectionRef.current.anchor === priorAnchor &&
+              selectionRef.current.selectedIds.size === priorSize
+            ) {
+              selectionRef.current.setSingle(created.id);
+            }
+          },
+          (err) => {
+            showToast({
+              message: `Could not add "${trimmed}"`,
+              detail: err instanceof Error ? err.message : undefined,
+              tone: 'error',
+              action: {
+                label: 'Retry',
+                run: submitCreate,
+              },
+            });
+          },
+        );
+      };
+      submitCreate();
+      return true;
     },
-    [createTask, selection],
+    [createTask],
   );
 
   return {

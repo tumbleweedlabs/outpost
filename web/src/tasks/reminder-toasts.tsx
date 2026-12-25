@@ -3,6 +3,7 @@ import { Link, useNavigate } from '@tanstack/react-router';
 import { ChevronRight, X } from 'lucide-react';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { useCapabilities } from '../api/queries';
+import { isPersistentBrowserStorageAllowed } from '../cache/active-store';
 import { hasVisibleElement } from '../lib/overlay-selectors';
 import {
   dismissalsToRevisionMap,
@@ -93,7 +94,8 @@ function title(reminder: TaskReminderItem): string {
 }
 
 // Per-browser reload & new-tab catch-up only (stores key -> due timestamp; never stores dismissals).
-function readSeenReminders(key: string): Map<string, number> {
+function readSeenReminders(key: string, userID: string): Map<string, number> {
+  if (!isPersistentBrowserStorageAllowed(userID)) return new Map();
   try {
     const parsed: unknown = JSON.parse(localStorage.getItem(key) ?? '[]');
     if (!Array.isArray(parsed)) return new Map();
@@ -109,7 +111,8 @@ function readSeenReminders(key: string): Map<string, number> {
   }
 }
 
-function writeSeenReminders(key: string, seen: Map<string, number>) {
+function writeSeenReminders(key: string, seen: Map<string, number>, userID: string) {
+  if (!isPersistentBrowserStorageAllowed(userID)) return;
   try {
     if (seen.size === 0) localStorage.removeItem(key);
     else localStorage.setItem(key, JSON.stringify([...seen]));
@@ -145,7 +148,7 @@ export function TaskReminderToasts({ userID, timezone, desktop }: {
   const webPush = useTaskWebPushState(userID);
   const inTabDesktop = desktop && webPush.ready && !webPush.active;
   const seenStorageKey = 'outpost.tasks.reminder-seen.' + userID;
-  const [seen] = useState(() => readSeenReminders(seenStorageKey));
+  const [seen] = useState(() => readSeenReminders(seenStorageKey, userID));
   const presented = useRef(new Set<string>());
   const pendingDesktop = useRef<Toast[]>([]);
   const [active, setActive] = useState<Toast[]>([]);
@@ -169,7 +172,7 @@ export function TaskReminderToasts({ userID, timezone, desktop }: {
     const target = activeRef.current.find((toast) => toast.key === key);
     const tag = target ? taskNotificationTag(target.reminder.task_id) : null;
     if (seen.delete(key)) {
-      writeSeenReminders(seenStorageKey, seen);
+      writeSeenReminders(seenStorageKey, seen, userID);
     }
     presented.current.delete(key);
     pendingDesktop.current = pendingDesktop.current.filter((toast) => toast.key !== key);
@@ -313,7 +316,7 @@ export function TaskReminderToasts({ userID, timezone, desktop }: {
         seenChanged = true;
       }
     }
-    if (seenChanged) writeSeenReminders(seenStorageKey, seen);
+    if (seenChanged) writeSeenReminders(seenStorageKey, seen, userID);
     if (clearedKeys.size > 0) {
       pendingDesktop.current = pendingDesktop.current.filter((t) => !clearedKeys.has(t.key));
       activeRef.current = kept;
@@ -391,7 +394,7 @@ export function TaskReminderToasts({ userID, timezone, desktop }: {
     if (clearedKeys.size > 0) {
       pendingDesktop.current = pendingDesktop.current.filter((t) => !clearedKeys.has(t.key));
     }
-    if (seenChanged) writeSeenReminders(seenStorageKey, seen);
+    if (seenChanged) writeSeenReminders(seenStorageKey, seen, userID);
     if (activeChanged) {
       const nextActive = [...kept, ...fresh];
       activeRef.current = nextActive;

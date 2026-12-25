@@ -33,10 +33,28 @@ export function createTabID(): string {
   return `tab-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
 }
 
-const LOCAL_TAB_ID = createTabID();
+let localTabID = createTabID();
 
 export function getLocalTabID(): string {
-  return LOCAL_TAB_ID;
+  return localTabID;
+}
+
+export function setLocalTabID(next: string): void {
+  if (next) localTabID = next;
+}
+
+let serverClockOffsetMs = 0;
+
+export function observeServerDateHeader(rawDate: string | null | undefined, nowMs = Date.now()): void {
+  if (!rawDate) return;
+  const parsed = Date.parse(rawDate);
+  if (Number.isFinite(parsed)) {
+    serverClockOffsetMs = parsed - nowMs;
+  }
+}
+
+export function getServerClockOffsetMs(): number {
+  return serverClockOffsetMs;
 }
 
 let activeStore: UserCacheStore | null = null;
@@ -46,6 +64,104 @@ const syncRoleByUser = new Map<string, 'leader' | 'follower' | 'suspended'>();
 const sessionWipeTriggers = new Map<string, (reason: string) => Promise<void>>();
 const externalHandleClosers = new Set<() => void>();
 const preOpenMinSeqByUser = new Map<string, bigint>();
+const browserCacheAllowedByUser = new Map<string, boolean>();
+let activeCachePolicyUserID: string | null = null;
+const localStorageClearHooks = new Set<(userID: string) => void>();
+const memoryDraftClearHooks = new Set<(userID: string) => void>();
+
+export function setBrowserCachePolicy(userID: string, allowed: boolean): void {
+  activeCachePolicyUserID = userID;
+  browserCacheAllowedByUser.set(userID, allowed);
+}
+
+export function clearBrowserCachePolicy(userID?: string): void {
+  if (userID === undefined) {
+    browserCacheAllowedByUser.clear();
+    activeCachePolicyUserID = null;
+  } else {
+    browserCacheAllowedByUser.delete(userID);
+    if (activeCachePolicyUserID === userID) activeCachePolicyUserID = null;
+  }
+}
+
+/**
+ * Reports whether persistent browser storage (IndexedDB, on-disk note recovery
+ * drafts, and localStorage hints) is allowed for `userID` (or the active User
+ * when omitted). Returns false whenever disabled by Admin, User preference, or
+ * an active Shared Device Session.
+ */
+export function isPersistentBrowserStorageAllowed(userID?: string): boolean {
+  if (userID !== undefined && userID !== '') {
+    const explicit = browserCacheAllowedByUser.get(userID);
+    if (explicit !== undefined) return explicit;
+    if (activeStore?.userID === userID && activeStore.isDisabled()) return false;
+    return true;
+  }
+  if (activeCachePolicyUserID !== null) {
+    const explicit = browserCacheAllowedByUser.get(activeCachePolicyUserID);
+    if (explicit !== undefined) return explicit;
+  }
+  if (activeStore?.isDisabled()) return false;
+  return true;
+}
+
+export function registerLocalStorageClearHook(hook: (userID: string) => void): () => void {
+  localStorageClearHooks.add(hook);
+  return () => { localStorageClearHooks.delete(hook); };
+}
+
+export function registerMemoryDraftClearHook(hook: (userID: string) => void): () => void {
+  memoryDraftClearHooks.add(hook);
+  return () => { memoryDraftClearHooks.delete(hook); };
+}
+
+const SHARED_KEYS = new Set([
+  'outpost.emoji.recents.v1',
+  'outpost.emoji.skinTone.v1',
+  'outpost.notes.split',
+  'outpost.contacts.split',
+  'outpost.shell',
+]);
+
+export function isUserIdentifyingStorageKey(key: string, userID: string, includeSharedKeys = true): boolean {
+  if (Boolean(userID) && (key.endsWith(`.${userID}`) || key.endsWith(`:${userID}`)) && (key.startsWith('outpost.') || key.startsWith('outpost:'))) {
+    return true;
+  }
+  if (!includeSharedKeys) return false;
+  return SHARED_KEYS.has(key) || key.startsWith('outpost.mail.split.');
+}
+
+export interface ClearUserLocalStorageOptions {
+  /** Also remove shared browser-wide layout/emoji keys (default true). Set false on personal-device sign-out. */
+  readonly includeSharedKeys?: boolean;
+  /** Also clear in-memory note recovery drafts (default false; true on sign-out and manual cache clear). */
+  readonly clearMemoryDrafts?: boolean;
+}
+
+/** Removes user-identifying `localStorage` keys for `userID` and notifies in-memory mirrors. */
+export function clearUserLocalStorage(userID: string, options?: ClearUserLocalStorageOptions): void {
+  const includeSharedKeys = options?.includeSharedKeys ?? true;
+  try {
+    if (typeof localStorage !== 'undefined' && localStorage) {
+      for (let i = localStorage.length - 1; i >= 0; i -= 1) {
+        const k = localStorage.key(i);
+        if (k !== null && isUserIdentifyingStorageKey(k, userID, includeSharedKeys)) localStorage.removeItem(k);
+      }
+    }
+  } catch { /* ignore */ }
+  for (const hook of [...localStorageClearHooks]) {
+    if (localStorageClearHooks.has(hook)) {
+      try { hook(userID); } catch { /* ignore */ }
+    }
+  }
+  if (options?.clearMemoryDrafts) {
+    for (const hook of [...memoryDraftClearHooks]) {
+      if (memoryDraftClearHooks.has(hook)) {
+        try { hook(userID); } catch { /* ignore */ }
+      }
+    }
+  }
+}
 
 export function observePreOpenApiSeq(userID: string, seq: bigint): void {
   const prev = preOpenMinSeqByUser.get(userID);

@@ -105,6 +105,104 @@ export function computeStageHeight(unscaledHeight: number, effectiveScale: numbe
   return Math.max(MIN_HTML_FRAME_HEIGHT, Math.ceil(unscaledHeight * effectiveScale));
 }
 
+export interface ScrollUpgradeAnchor {
+  readonly scrollTop: number;
+  readonly stageTopInScroll: number;
+  readonly minStageHeight: number;
+}
+
+export function readStageTopInScroll(
+  stage: Pick<HTMLElement, 'getBoundingClientRect'>,
+  scrollEl: Pick<HTMLElement, 'scrollTop' | 'getBoundingClientRect'>,
+): number {
+  return stage.getBoundingClientRect().top - scrollEl.getBoundingClientRect().top + scrollEl.scrollTop;
+}
+
+/**
+ * Captures the reader's scroll position and stage geometry so an in-place
+ * safe-HTML -> remote-HTML upgrade of the same message preserves height and
+ * never jumps the reader's scroll position.
+ */
+export function captureScrollUpgradeAnchor(
+  scrollEl: Pick<HTMLElement, 'scrollTop' | 'getBoundingClientRect'> | null,
+  stage: Pick<HTMLElement, 'clientHeight' | 'getBoundingClientRect'>,
+  measuredStageHeight?: number,
+): ScrollUpgradeAnchor {
+  const minStageHeight = Math.max(
+    MIN_HTML_FRAME_HEIGHT,
+    Math.ceil(measuredStageHeight ?? stage.clientHeight ?? 0),
+  );
+  return scrollEl
+    ? { scrollTop: scrollEl.scrollTop, stageTopInScroll: readStageTopInScroll(stage, scrollEl), minStageHeight }
+    : { scrollTop: 0, stageTopInScroll: 0, minStageHeight };
+}
+
+/**
+ * Computes the compensated `scrollTop` after an in-place HTML upgrade so the
+ * email content stays pinned to the same visual position when a notice banner
+ * above the stage disappears or the browser clamps scroll during iframe swap.
+ */
+export function computePreservedScrollTop(
+  anchor: ScrollUpgradeAnchor,
+  currentStageTopInScroll: number,
+): number {
+  if (anchor.scrollTop <= 0) return 0;
+  return anchor.stageTopInScroll <= anchor.scrollTop
+    ? Math.max(0, Math.round(anchor.scrollTop + currentStageTopInScroll - anchor.stageTopInScroll))
+    : anchor.scrollTop;
+}
+
+export function hasPendingFrameImages(doc: Document): boolean {
+  for (const img of doc.querySelectorAll('img[src]')) {
+    if (!(img as HTMLImageElement).complete) return true;
+  }
+  return false;
+}
+
+export const MAIL_HTML_INLINE_CID_CAPABILITY = 'mail_html_inline_cid';
+
+const DATA_IMG_RE = /^data:image\//i;
+const stripRemoteCSS = (css: string) =>
+  css.replace(/url\(\s*(["']?)(.*?)\1\s*\)/gi, (m, _q, u: string) => (DATA_IMG_RE.test(u.trim()) ? m : 'none'));
+
+/**
+ * Strips remote image references from an already server-sanitized cached HTML
+ * document and locks its CSP to `img-src data:` so frame-1 rendering of a
+ * cached remote-image document never fires network requests or CSP violations
+ * before a fresh post-mount fetch confirms current Admin proxy settings.
+ */
+export function stripRemoteImagesForSafePreview<
+  T extends {
+    readonly html: string;
+    readonly content_security_policy: string;
+    readonly remote_images_loaded: boolean;
+  },
+>(doc: T): T | null {
+  if (!doc.remote_images_loaded) return doc;
+  if (typeof DOMParser === 'undefined' || !/\bimg-src\b/i.test(doc.content_security_policy)) return null;
+  const safeCSP = doc.content_security_policy.replace(/\bimg-src\s+[^;]*/gi, 'img-src data:');
+  const parsed = new DOMParser().parseFromString(doc.html, 'text/html');
+  for (const el of parsed.querySelectorAll('img[src],[background],[srcset],[style],style,meta[http-equiv]')) {
+    for (const attr of ['src', 'background']) {
+      const value = el.getAttribute(attr);
+      if (value !== null && !DATA_IMG_RE.test(value.trim())) el.removeAttribute(attr);
+    }
+    el.removeAttribute('srcset');
+    const style = el.getAttribute('style');
+    if (style) el.setAttribute('style', stripRemoteCSS(style));
+    if (el.tagName === 'STYLE' && el.textContent) el.textContent = stripRemoteCSS(el.textContent);
+    if (el.getAttribute('http-equiv')?.toLowerCase() === 'content-security-policy') {
+      el.setAttribute('content', safeCSP);
+    }
+  }
+  return {
+    ...doc,
+    html: `<!DOCTYPE html>${parsed.documentElement.outerHTML}`,
+    content_security_policy: safeCSP,
+    remote_images_loaded: false,
+  };
+}
+
 export function hasVisibleEmailContent(doc: Document): boolean {
   const body = doc.body;
   if (!body) return false;

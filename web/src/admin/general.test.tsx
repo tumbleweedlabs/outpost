@@ -3,7 +3,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
 import { APIError } from '../api/result';
 import type { components } from '../api/schema';
-import { formatOptionalExternalCallsError, General } from './general';
+import { formatOptionalExternalCallsError, General, minutesText } from './general';
 
 vi.mock('@tanstack/react-router', () => ({
   Link: ({ to, children, className }: { to: string; children: React.ReactNode; className?: string }) => (
@@ -132,5 +132,37 @@ describe('Admin General Privacy & optional external calls', () => {
     const genericMsg = formatOptionalExternalCallsError(genericErr);
     expect(genericMsg).toContain('managed by config');
     expect(genericMsg).toContain('config file or environment');
+  });
+
+  it('renders Local browser cache switch and Shared device idle timeout controls in Admin General Privacy', () => {
+    const html = renderGeneral([
+      makeSetting('instance.name', 'Outpost'),
+      makeSetting('browser_cache.enabled', true),
+      makeSetting('auth.shared_device_idle_minutes', 30),
+      makeSetting('external_lookups.enabled', true),
+    ]);
+
+    expect(html).toContain('data-testid="browser-cache-enabled-row"');
+    expect(html).toContain('data-testid="browser-cache-switch"');
+    expect(html).toContain('Local browser cache');
+    expect(html).toContain('data-testid="shared-device-idle-row"');
+    expect(html).toContain('Shared device idle timeout');
+    expect(html).toContain('30 minutes');
+    expect(minutesText(1)).toBe('1 minute');
+    expect(minutesText(45)).toBe('45 minutes');
+  });
+
+  it('shows read-only Managed by config state when browser cache or shared device idle timeout is locked', () => {
+    const html = renderGeneral([
+      makeSetting('instance.name', 'Outpost'),
+      makeSetting('browser_cache.enabled', false, { locked: true, managed_by_config: true }),
+      makeSetting('auth.shared_device_idle_minutes', 15, { locked: true, managed_by_config: true }),
+    ]);
+
+    expect(html).toContain('data-testid="browser-cache-enabled-row"');
+    expect(html).not.toContain('data-testid="browser-cache-switch"');
+    expect(html).toContain('Off. Browsers do not store local caches or drafts on disk');
+    expect(html).toContain('15 minutes');
+    expect(html).toContain('Managed by config');
   });
 });
