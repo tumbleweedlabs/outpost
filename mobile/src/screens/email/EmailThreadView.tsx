@@ -83,8 +83,12 @@ import {
   lookupSenderPhotosForTargets,
   MAIL_QUERY_KEYS,
   normalizeSenderEmail,
+  readCachedMailConversation,
+  readCachedMailMessageDetail,
+  readCachedMailVips,
   resolveRowAvatar,
   undoKindForMailAction,
+  writeCachedMailVips,
   type EmailListItem,
   type MailAccountResource,
   type MailAddress,
@@ -98,6 +102,7 @@ import {
   type SenderPhotoRecord,
   type SenderPhotoTarget,
 } from './mail-queries';
+import { useSeedQueryFromCache } from './use-mail-cache-seed';
 
 /** Tablet dwell delay before auto-marking an unread selection read when `mail_mark_read_delay === 'short_pause'`. */
 export const SHORT_PAUSE_READ_DELAY_MS = 1500;
@@ -304,11 +309,35 @@ export function EmailThreadView({
   const targetMessageId = messageId ?? item?.latestMessageId ?? (mode === 'flat' ? (item?.id ?? '') : '');
   const selectionScopeKey = `${mode}:${targetThreadId || targetMessageId}`;
 
-  // Fetch conversation in grouped mode (reads indexed cache.db offline so unvisited threads open instantaneously)
+  // Seed grouped thread, flat message, and VIPs from `cache.db` immediately even while
+  // online (`{ updatedAt: 0 }`) so opening any cached thread paints immediately and
+  // reconciles quietly with the live server in the background (#1402).
+  useSeedQueryFromCache<MailConversation | null>({
+    enabled: mode === 'grouped' && Boolean(targetThreadId) && Boolean(cacheStore),
+    queryKey: MAIL_QUERY_KEYS.conversation(targetThreadId),
+    queryClient,
+    read: () => readCachedMailConversation(cacheStore, targetThreadId),
+  });
+
+  useSeedQueryFromCache<MailMessageDetail | null>({
+    enabled: mode === 'flat' && Boolean(targetMessageId) && Boolean(cacheStore),
+    queryKey: MAIL_QUERY_KEYS.message(targetMessageId),
+    queryClient,
+    read: () => readCachedMailMessageDetail(cacheStore, targetMessageId),
+  });
+
+  useSeedQueryFromCache({
+    enabled: Boolean(cacheStore),
+    queryKey: MAIL_QUERY_KEYS.vips,
+    queryClient,
+    read: () => readCachedMailVips(cacheStore),
+  });
+
+  // Fetch conversation in grouped mode (SQLite-first online & offline)
   const conversationQuery = useQuery<MailConversation | null>({
     queryKey: MAIL_QUERY_KEYS.conversation(targetThreadId),
     networkMode: 'always',
-    refetchOnReconnect: true,
+    refetchOnReconnect: 'always',
     enabled:
       mode === 'grouped' &&
       Boolean(targetThreadId) &&
@@ -323,6 +352,7 @@ export function EmailThreadView({
         signal,
         cacheStore,
         isOffline,
+        capabilities,
         includeTrash: folderRole === 'trash' || folderRole === 'spam',
         onNotFound: () => {
           onOverlayStatus?.({
@@ -344,7 +374,7 @@ export function EmailThreadView({
   const flatMessageQuery = useQuery<MailMessageDetail | null>({
     queryKey: MAIL_QUERY_KEYS.message(targetMessageId),
     networkMode: 'always',
-    refetchOnReconnect: true,
+    refetchOnReconnect: 'always',
     enabled:
       mode === 'flat' &&
       Boolean(targetMessageId) &&
@@ -359,6 +389,7 @@ export function EmailThreadView({
         signal,
         cacheStore,
         isOffline,
+        capabilities,
         onNotFound: () => {
           onOverlayStatus?.({
             status: 'deleted',
@@ -375,17 +406,38 @@ export function EmailThreadView({
     },
   });
 
-  // VIP list query
+  // VIP list query (SQLite-first online & offline)
   const vipsQuery = useQuery({
     queryKey: MAIL_QUERY_KEYS.vips,
-    enabled: Boolean(apiClient),
+    networkMode: 'always',
+    refetchOnReconnect: 'always',
+    enabled: Boolean(apiClient) || Boolean(cacheStore),
     staleTime: 60_000,
     queryFn: async ({ signal }) => {
-      if (!apiClient) {
-        return { items: [], resolved_emails: [] };
+      const empty = { items: [], resolved_emails: [] };
+      if (!apiClient || isOffline) {
+        return (
+          (await readCachedMailVips(cacheStore)) ??
+          queryClient.getQueryData<typeof empty>(MAIL_QUERY_KEYS.vips) ??
+          empty
+        );
       }
-      const res = await apiClient.GET('/api/v1/mail/vips', { signal });
-      return res.response.ok && res.data ? res.data : { items: [], resolved_emails: [] };
+      try {
+        const res = await apiClient.GET('/api/v1/mail/vips', { signal });
+        if (res.response.ok && res.data) {
+          void writeCachedMailVips(cacheStore, res.data).catch(() => undefined);
+          return res.data;
+        }
+        return (await readCachedMailVips(cacheStore)) ?? empty;
+      } catch (err) {
+        if (queryClient.getQueryData(MAIL_QUERY_KEYS.vips) === undefined) {
+          const cached = await readCachedMailVips(cacheStore).catch(() => null);
+          if (cached) {
+            queryClient.setQueryData(MAIL_QUERY_KEYS.vips, cached, { updatedAt: 0 });
+          }
+        }
+        throw err;
+      }
     },
   });
 

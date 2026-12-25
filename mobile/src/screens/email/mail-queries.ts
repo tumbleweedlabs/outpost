@@ -9,8 +9,8 @@ import type { QueryClient } from '@tanstack/react-query';
 import {
   personAvatarHue,
   personAvatarSwatch,
-} from '../../surfaces/PersonAvatar';
-import { APP_DRAWER_EDGE_SWIPE_WIDTH } from '../../navigation/AppDrawer';
+} from '../../surfaces/person-avatar-color';
+import { APP_DRAWER_EDGE_SWIPE_WIDTH } from '../../navigation/drawer-motion-math';
 import {
   MAIL_PENDING_ACTIONS,
   MAIL_QUEUE_ERROR_CODES,
@@ -29,16 +29,24 @@ import {
   getCachedMailMessage,
   listCachedMailConversations,
   listCachedMailMessages,
+  reconcileCachedMailConversationViewLinks,
+  reconcileCachedMailMessageViewLinks,
   runWithDiskFullGuard,
   upsertCachedMailConversations,
   upsertCachedMailMessages,
   upsertMailConversationsFromSummaries,
   upsertMailMessagesFromSummaries,
   type CacheStore,
+  type DiskFullGuard,
   type MailCachedConversationRecord,
   type MailCachedMessageRecord,
   type PendingChangeRecord,
 } from '../../storage';
+import {
+  MOBILE_CAPABILITIES,
+  hasCapability,
+  type CapabilitySource,
+} from '../../auth/capabilities';
 import {
   runUpstreamSyncAndWaitForJobs,
   type MobileSyncEngine,
@@ -1585,6 +1593,211 @@ function parseCacheOffsetCursor(cursor?: string, loadedItemCount?: number): numb
   return 0;
 }
 
+function isCacheValueStore(cache: CacheStore | null | undefined): cache is CacheStore {
+  return Boolean(
+    cache &&
+      typeof cache.getValue === 'function' &&
+      typeof cache.setValue === 'function',
+  );
+}
+
+export const MAIL_CACHED_ACCOUNTS_KEY = 'mail:cached:accounts';
+export const MAIL_CACHED_FOLDERS_KEY = 'mail:cached:folders';
+export const MAIL_CACHED_VIEWS_KEY = 'mail:cached:views';
+export const MAIL_CACHED_FOLLOW_UP_COUNTS_KEY = 'mail:cached:follow-ups:counts';
+export const MAIL_CACHED_SNOOZE_COUNTS_KEY = 'mail:cached:snoozes:counts';
+export const MAIL_CACHED_VIPS_KEY = 'mail:cached:vips';
+export const MAIL_CACHED_FOLLOW_UPS_KEY = 'mail:cached:follow-ups';
+export const MAIL_CACHED_DRAFTS_VIEW_KEY = 'mail:cached:drafts:view';
+export const MAIL_CACHED_SCHEDULED_KEY = 'mail:cached:scheduled';
+export const MAIL_CACHED_OUTBOX_KEY = 'mail:cached:outbox';
+
+async function writeCachedMailValue(
+  cacheStore: CacheStore | null | undefined,
+  key: string,
+  value: unknown,
+  options?: { readonly diskFullGuard?: DiskFullGuard; readonly now?: string },
+): Promise<boolean> {
+  if (!isCacheValueStore(cacheStore)) {
+    return true;
+  }
+  const now = options?.now ?? new Date().toISOString();
+  const write = () => cacheStore.setValue(key, value, now);
+  if (options?.diskFullGuard) {
+    const res = await options.diskFullGuard.run(write);
+    return res.ok;
+  }
+  const res = await runWithDiskFullGuard(write);
+  return res.ok;
+}
+
+async function readCachedMailValue<T>(
+  cacheStore: CacheStore | null | undefined,
+  key: string,
+): Promise<T | null> {
+  if (!isCacheValueStore(cacheStore)) {
+    return null;
+  }
+  const stored = await cacheStore.getValue<T>(key).catch(() => null);
+  return stored ?? null;
+}
+
+export function writeCachedMailAccounts(
+  cacheStore: CacheStore | null | undefined,
+  items: readonly MailAccountResource[],
+  options?: { readonly diskFullGuard?: DiskFullGuard; readonly now?: string },
+): Promise<boolean> {
+  return writeCachedMailValue(cacheStore, MAIL_CACHED_ACCOUNTS_KEY, items, options);
+}
+
+export async function readCachedMailAccounts(
+  cacheStore: CacheStore | null | undefined,
+): Promise<readonly MailAccountResource[] | null> {
+  const stored = await readCachedMailValue<readonly MailAccountResource[]>(
+    cacheStore,
+    MAIL_CACHED_ACCOUNTS_KEY,
+  );
+  return Array.isArray(stored) ? stored : null;
+}
+
+export function writeCachedMailFolders(
+  cacheStore: CacheStore | null | undefined,
+  items: readonly MailFolderResource[],
+  options?: { readonly diskFullGuard?: DiskFullGuard; readonly now?: string },
+): Promise<boolean> {
+  return writeCachedMailValue(cacheStore, MAIL_CACHED_FOLDERS_KEY, items, options);
+}
+
+export async function readCachedMailFolders(
+  cacheStore: CacheStore | null | undefined,
+): Promise<readonly MailFolderResource[] | null> {
+  const stored = await readCachedMailValue<readonly MailFolderResource[]>(
+    cacheStore,
+    MAIL_CACHED_FOLDERS_KEY,
+  );
+  return Array.isArray(stored) ? stored : null;
+}
+
+export function writeCachedMailViews(
+  cacheStore: CacheStore | null | undefined,
+  items: readonly MailViewResource[],
+  options?: { readonly diskFullGuard?: DiskFullGuard; readonly now?: string },
+): Promise<boolean> {
+  return writeCachedMailValue(cacheStore, MAIL_CACHED_VIEWS_KEY, items, options);
+}
+
+export async function readCachedMailViews(
+  cacheStore: CacheStore | null | undefined,
+): Promise<readonly MailViewResource[] | null> {
+  const stored = await readCachedMailValue<readonly MailViewResource[]>(
+    cacheStore,
+    MAIL_CACHED_VIEWS_KEY,
+  );
+  return Array.isArray(stored) ? stored : null;
+}
+
+export function writeCachedMailFollowUpCounts(
+  cacheStore: CacheStore | null | undefined,
+  counts: MailFollowUpCounts,
+  options?: { readonly diskFullGuard?: DiskFullGuard; readonly now?: string },
+): Promise<boolean> {
+  return writeCachedMailValue(cacheStore, MAIL_CACHED_FOLLOW_UP_COUNTS_KEY, counts, options);
+}
+
+export function readCachedMailFollowUpCounts(
+  cacheStore: CacheStore | null | undefined,
+): Promise<MailFollowUpCounts | null> {
+  return readCachedMailValue<MailFollowUpCounts>(cacheStore, MAIL_CACHED_FOLLOW_UP_COUNTS_KEY);
+}
+
+export function writeCachedMailSnoozeCounts(
+  cacheStore: CacheStore | null | undefined,
+  counts: MailSnoozeCounts,
+  options?: { readonly diskFullGuard?: DiskFullGuard; readonly now?: string },
+): Promise<boolean> {
+  return writeCachedMailValue(cacheStore, MAIL_CACHED_SNOOZE_COUNTS_KEY, counts, options);
+}
+
+export function readCachedMailSnoozeCounts(
+  cacheStore: CacheStore | null | undefined,
+): Promise<MailSnoozeCounts | null> {
+  return readCachedMailValue<MailSnoozeCounts>(cacheStore, MAIL_CACHED_SNOOZE_COUNTS_KEY);
+}
+
+export function writeCachedMailVips(
+  cacheStore: CacheStore | null | undefined,
+  vips: MailVIPListResponse,
+  options?: { readonly diskFullGuard?: DiskFullGuard; readonly now?: string },
+): Promise<boolean> {
+  return writeCachedMailValue(cacheStore, MAIL_CACHED_VIPS_KEY, vips, options);
+}
+
+export function readCachedMailVips(
+  cacheStore: CacheStore | null | undefined,
+): Promise<MailVIPListResponse | null> {
+  return readCachedMailValue<MailVIPListResponse>(cacheStore, MAIL_CACHED_VIPS_KEY);
+}
+
+export function writeCachedMailFollowUps(
+  cacheStore: CacheStore | null | undefined,
+  followUps: MailFollowUpListResponse,
+  options?: { readonly diskFullGuard?: DiskFullGuard; readonly now?: string },
+): Promise<boolean> {
+  return writeCachedMailValue(cacheStore, MAIL_CACHED_FOLLOW_UPS_KEY, followUps, options);
+}
+
+export function readCachedMailFollowUps(
+  cacheStore: CacheStore | null | undefined,
+): Promise<MailFollowUpListResponse | null> {
+  return readCachedMailValue<MailFollowUpListResponse>(cacheStore, MAIL_CACHED_FOLLOW_UPS_KEY);
+}
+
+export function writeCachedMailDraftsView(
+  cacheStore: CacheStore | null | undefined,
+  page: MailDraftsViewPage,
+  options?: { readonly diskFullGuard?: DiskFullGuard; readonly now?: string },
+): Promise<boolean> {
+  return writeCachedMailValue(cacheStore, MAIL_CACHED_DRAFTS_VIEW_KEY, page, options);
+}
+
+export function readCachedMailDraftsView(
+  cacheStore: CacheStore | null | undefined,
+): Promise<MailDraftsViewPage | null> {
+  return readCachedMailValue<MailDraftsViewPage>(cacheStore, MAIL_CACHED_DRAFTS_VIEW_KEY);
+}
+
+export function writeCachedMailScheduled(
+  cacheStore: CacheStore | null | undefined,
+  page: MailScheduledPage,
+  options?: { readonly diskFullGuard?: DiskFullGuard; readonly now?: string },
+): Promise<boolean> {
+  return writeCachedMailValue(cacheStore, MAIL_CACHED_SCHEDULED_KEY, page, options);
+}
+
+export function readCachedMailScheduled(
+  cacheStore: CacheStore | null | undefined,
+): Promise<MailScheduledPage | null> {
+  return readCachedMailValue<MailScheduledPage>(cacheStore, MAIL_CACHED_SCHEDULED_KEY);
+}
+
+export function writeCachedMailOutbox(
+  cacheStore: CacheStore | null | undefined,
+  items: readonly MailOutboxResource[],
+  options?: { readonly diskFullGuard?: DiskFullGuard; readonly now?: string },
+): Promise<boolean> {
+  return writeCachedMailValue(cacheStore, MAIL_CACHED_OUTBOX_KEY, items, options);
+}
+
+export async function readCachedMailOutbox(
+  cacheStore: CacheStore | null | undefined,
+): Promise<readonly MailOutboxResource[] | null> {
+  const stored = await readCachedMailValue<readonly MailOutboxResource[]>(
+    cacheStore,
+    MAIL_CACHED_OUTBOX_KEY,
+  );
+  return Array.isArray(stored) ? stored : null;
+}
+
 function isBulkCacheStore(cache: CacheStore | null | undefined): cache is CacheStore {
   return Boolean(
     cache &&
@@ -1719,14 +1932,20 @@ function resolveCachedFolderFilters(
     return { folderId: selection.id };
   }
 
-  // Unified views and Mail Views require folder roles to exclude Trash/Spam/Sent reliably.
+  const trashAndSpamIds = (folders ?? [])
+    .filter((f) => f.role === 'trash' || f.role === 'spam')
+    .map((f) => f.id);
+
+  // Mail Views query indexed `mail_cached_conversation_views` / `mail_cached_message_views`
+  // directly and therefore render immediately even before folder metadata finishes loading.
+  if (selection.kind === 'mail_view') {
+    return { excludeFolderIds: trashAndSpamIds };
+  }
+
+  // Unified views require folder roles to resolve Inbox/Sent/Snoozed and exclude Trash/Spam reliably.
   if (!folders || folders.length === 0) {
     return { emptyResult: true };
   }
-
-  const trashAndSpamIds = folders
-    .filter((f) => f.role === 'trash' || f.role === 'spam')
-    .map((f) => f.id);
 
   if (selection.kind === 'unified') {
     switch (selection.id) {
@@ -1761,10 +1980,6 @@ function resolveCachedFolderFilters(
       default:
         return { emptyResult: true };
     }
-  }
-
-  if (selection.kind === 'mail_view') {
-    return { excludeFolderIds: trashAndSpamIds };
   }
 
   return { emptyResult: true };
@@ -1821,57 +2036,51 @@ export async function readCachedMailListPage(
   const pinnedFirst = isPinnedFirstSelection(selection, folderRole, sort);
 
   if (selection.kind === 'mail_view') {
-    const allRows = await listCachedMailConversations<MailConversationSummary, MailConversation>(
-      cacheStore,
-      {
-        excludeFolderIds: filters.excludeFolderIds,
-        limit: 5000,
-        offset: 0,
-      },
-    );
-    const matchedConvs = allRows.filter((row) =>
-      Array.isArray(row.detail?.views) && row.detail.views.includes(selection.id),
-    );
     if (grouping) {
-      const normalized = sortOfflineEmailItems(
-        matchedConvs.map((row) => normalizeCachedConversationRecord(row, '')),
+      const rows = await listCachedMailConversations<MailConversationSummary, MailConversation>(
+        cacheStore,
+        {
+          viewId: selection.id,
+          excludeFolderIds: filters.excludeFolderIds,
+          limit: limit + 1,
+          offset,
+        },
+      );
+      const hasMore = rows.length > limit;
+      const pageRows = hasMore ? rows.slice(0, limit) : rows;
+      const items = sortOfflineEmailItems(
+        pageRows.map((row) => normalizeCachedConversationRecord(row, '')),
         pinnedFirst,
       );
-      const slice = normalized.slice(offset, offset + limit);
-      const hasMore = normalized.length > offset + limit;
       return {
-        items: slice,
+        items,
         nextCursor: hasMore ? `${CACHE_MAIL_CURSOR_PREFIX}${offset + limit}` : null,
         hasMore,
-        totalCount: normalized.length,
+        totalCount: items.length,
       };
     }
-    const matchedThreadIds = new Set(matchedConvs.map((c) => c.threadId));
-    if (matchedThreadIds.size === 0) {
-      return { items: [], nextCursor: null, hasMore: false, totalCount: 0 };
-    }
-    const allMsgs = await listCachedMailMessages<
+
+    const rows = await listCachedMailMessages<
       MailMessageSummary | MailConversationMessage,
       MailMessageDetail
     >(cacheStore, {
+      viewId: selection.id,
       excludeFolderIds: filters.excludeFolderIds,
       order: 'desc',
-      limit: 5000,
-      offset: 0,
+      limit: limit + 1,
+      offset,
     });
-    const normalizedMsgs = sortOfflineEmailItems(
-      allMsgs
-        .filter((m) => matchedThreadIds.has(m.threadId))
-        .map((m) => normalizeCachedMessageRecord(m)),
+    const hasMore = rows.length > limit;
+    const pageRows = hasMore ? rows.slice(0, limit) : rows;
+    const items = sortOfflineEmailItems(
+      pageRows.map((row) => normalizeCachedMessageRecord(row)),
       pinnedFirst,
     );
-    const slice = normalizedMsgs.slice(offset, offset + limit);
-    const hasMore = normalizedMsgs.length > offset + limit;
     return {
-      items: slice,
+      items,
       nextCursor: hasMore ? `${CACHE_MAIL_CURSOR_PREFIX}${offset + limit}` : null,
       hasMore,
-      totalCount: normalizedMsgs.length,
+      totalCount: items.length,
     };
   }
 
@@ -2007,6 +2216,8 @@ export interface FetchMailConversationOptions {
   readonly signal?: AbortSignal;
   readonly cacheStore?: CacheStore | null;
   readonly isOffline?: boolean;
+  /** Optional server capabilities (used to detect `mail_view_summaries`). */
+  readonly capabilities?: CapabilitySource;
   /** Also return messages whose only copies are in Trash or Spam. */
   readonly includeTrash?: boolean;
   readonly onNotFound?: () => void;
@@ -2021,13 +2232,17 @@ export async function fetchMailConversation(
   apiClient: OutpostApiClient | null | undefined,
   options: FetchMailConversationOptions,
 ): Promise<MailConversation | null> {
-  const { threadId, signal, cacheStore, isOffline, includeTrash, onNotFound } = options;
+  const { threadId, signal, cacheStore, isOffline, capabilities, includeTrash, onNotFound } = options;
   if (!threadId.trim()) {
     return null;
   }
   if (isOffline || !apiClient) {
     return readCachedMailConversation(cacheStore, threadId);
   }
+  const hasMailViewSummaries = hasCapability(
+    capabilities,
+    MOBILE_CAPABILITIES.MAIL_VIEW_SUMMARIES,
+  );
   try {
     const res = await apiClient.GET('/api/v1/mail/conversations/{id}', {
       signal,
@@ -2065,6 +2280,11 @@ export async function fetchMailConversation(
         ),
       );
       const newestMsg = convMsgs[0];
+      const convViewIds = Array.isArray(conv.views)
+        ? conv.views
+        : hasMailViewSummaries
+          ? []
+          : undefined;
       await runWithDiskFullGuard(() =>
         upsertCachedMailConversations(cacheStore, [
           {
@@ -2073,6 +2293,7 @@ export async function fetchMailConversation(
             primaryFolderId: folderIds[0] ?? '',
             folderIds,
             mergeFolderIds: false,
+            ...(convViewIds !== undefined ? { viewIds: convViewIds, mergeViewIds: false } : {}),
             subject: conv.subject,
             latestAt: newestMsg?.received_at,
             isRead: convMsgs.length > 0 ? convMsgs.every((m) => m.is_read) : undefined,
@@ -2085,16 +2306,24 @@ export async function fetchMailConversation(
         await runWithDiskFullGuard(() =>
           upsertCachedMailMessages(
             cacheStore,
-            convMsgs.map((msg) => ({
-              messageId: msg.id,
-              threadId: msg.thread_id || conv.id,
-              accountId: msg.account_id || conv.account_id,
-              folderId: msg.folder_id,
-              dateIso: msg.received_at,
-              isRead: msg.is_read,
-              isFlagged: msg.is_flagged,
-              summary: msg,
-            })),
+            convMsgs.map((msg) => {
+              const msgViewIds = Array.isArray(msg.views)
+                ? msg.views
+                : hasMailViewSummaries
+                  ? []
+                  : undefined;
+              return {
+                messageId: msg.id,
+                threadId: msg.thread_id || conv.id,
+                accountId: msg.account_id || conv.account_id,
+                folderId: msg.folder_id,
+                dateIso: msg.received_at,
+                isRead: msg.is_read,
+                isFlagged: msg.is_flagged,
+                ...(msgViewIds !== undefined ? { viewIds: msgViewIds, mergeViewIds: false } : {}),
+                summary: msg,
+              };
+            }),
           ),
         ).catch(() => undefined);
       }
@@ -2114,6 +2343,8 @@ export interface FetchMailMessageDetailOptions {
   readonly signal?: AbortSignal;
   readonly cacheStore?: CacheStore | null;
   readonly isOffline?: boolean;
+  /** Optional server capabilities (used to detect `mail_view_summaries`). */
+  readonly capabilities?: CapabilitySource;
   readonly onNotFound?: () => void;
 }
 
@@ -2125,13 +2356,17 @@ export async function fetchMailMessageDetail(
   apiClient: OutpostApiClient | null | undefined,
   options: FetchMailMessageDetailOptions,
 ): Promise<MailMessageDetail | null> {
-  const { messageId, signal, cacheStore, isOffline, onNotFound } = options;
+  const { messageId, signal, cacheStore, isOffline, capabilities, onNotFound } = options;
   if (!messageId.trim()) {
     return null;
   }
   if (isOffline || !apiClient) {
     return readCachedMailMessageDetail(cacheStore, messageId);
   }
+  const hasMailViewSummaries = hasCapability(
+    capabilities,
+    MOBILE_CAPABILITIES.MAIL_VIEW_SUMMARIES,
+  );
   try {
     const res = await apiClient.GET('/api/v1/mail/messages/{id}', {
       signal,
@@ -2154,6 +2389,11 @@ export async function fetchMailMessageDetail(
     }
     const detail = res.data ?? null;
     if (detail && isBulkCacheStore(cacheStore)) {
+      const detailViewIds = Array.isArray(detail.views)
+        ? detail.views
+        : hasMailViewSummaries
+          ? []
+          : undefined;
       await runWithDiskFullGuard(() =>
         upsertCachedMailMessages(cacheStore, [
           {
@@ -2164,6 +2404,7 @@ export async function fetchMailMessageDetail(
             dateIso: detail.received_at,
             isRead: detail.is_read,
             isFlagged: detail.is_flagged,
+            ...(detailViewIds !== undefined ? { viewIds: detailViewIds, mergeViewIds: false } : {}),
             detail,
           },
         ]),
@@ -2192,6 +2433,7 @@ export interface FetchMailListPageOptions {
   readonly isOffline?: boolean;
   readonly accounts?: readonly MailAccountResource[];
   readonly folders?: readonly MailFolderResource[];
+  readonly capabilities?: CapabilitySource;
 }
 
 export interface MailListPageResult {
@@ -2201,13 +2443,57 @@ export interface MailListPageResult {
   readonly totalCount: number;
 }
 
+function parseMailTimestampMs(raw?: string | null): number {
+  if (!raw) {
+    return 0;
+  }
+  const parsed = Date.parse(raw);
+  return Number.isFinite(parsed) ? parsed : 0;
+}
+
+function resolveEffectiveMailLatestAt(
+  primary?: string | null,
+  sortAt?: string | null,
+): { readonly iso: string; readonly ms: number } {
+  const primaryMs = parseMailTimestampMs(primary);
+  const sortMs = parseMailTimestampMs(sortAt);
+  if (sortMs > primaryMs && sortAt) {
+    return { iso: sortAt, ms: sortMs };
+  }
+  return { iso: primary || sortAt || '', ms: Math.max(primaryMs, sortMs) };
+}
+
+function computeMinNonPinnedTimestampMs(
+  items: readonly { readonly is_pinned?: boolean; readonly latest_at?: string; readonly received_at?: string; readonly sort_at?: string }[],
+): number | null {
+  let minMs: number | null = null;
+  for (const item of items) {
+    if (item.is_pinned) {
+      continue;
+    }
+    const { ms } = resolveEffectiveMailLatestAt(
+      item.latest_at ?? item.received_at,
+      item.sort_at,
+    );
+    if (ms > 0) {
+      minMs = minMs === null ? ms : Math.min(minMs, ms);
+    }
+  }
+  return minMs;
+}
+
 async function persistMailListSummariesToBulkCache(
   cacheStore: CacheStore | null | undefined,
-  input: HydrateMailSearchInput,
+  input: HydrateMailSearchInput & {
+    readonly viewId?: string;
+    readonly hasMailViewSummaries?: boolean;
+    readonly skipAuthoritativeEmptyViews?: boolean;
+  },
 ): Promise<void> {
   if (!isBulkCacheStore(cacheStore)) {
     return;
   }
+  const activeViewId = input.viewId?.trim() || '';
   if (input.mode === 'grouped') {
     if (input.conversations.length === 0) {
       return;
@@ -2215,18 +2501,41 @@ async function persistMailListSummariesToBulkCache(
     await runWithDiskFullGuard(() =>
       upsertCachedMailConversations(
         cacheStore,
-        input.conversations.map((conv) => ({
-          threadId: conv.id,
-          accountId: conv.account_id,
-          primaryFolderId: input.folderId || undefined,
-          folderIds: input.folderId ? [input.folderId] : undefined,
-          mergeFolderIds: true,
-          subject: conv.subject || '',
-          latestAt: conv.latest_at || conv.sort_at || '',
-          isRead: conv.is_read,
-          isFlagged: conv.is_flagged,
-          summary: conv,
-        })),
+        input.conversations.map((conv) => {
+          const effective = resolveEffectiveMailLatestAt(conv.latest_at, conv.sort_at);
+          const hasSummaryViews = Array.isArray(conv.views);
+          let viewIds: readonly string[] | undefined;
+          let mergeViewIds: boolean | undefined;
+          if (activeViewId) {
+            if (hasSummaryViews) {
+              viewIds = Array.from(new Set([activeViewId, ...(conv.views ?? [])]));
+              mergeViewIds = false;
+            } else {
+              viewIds = [activeViewId];
+              mergeViewIds = true;
+            }
+          } else if (hasSummaryViews) {
+            viewIds = conv.views ?? [];
+            mergeViewIds = false;
+          } else if (input.hasMailViewSummaries && !input.skipAuthoritativeEmptyViews) {
+            viewIds = [];
+            mergeViewIds = false;
+          }
+          return {
+            threadId: conv.id,
+            accountId: conv.account_id,
+            primaryFolderId: input.folderId || undefined,
+            folderIds: input.folderId ? [input.folderId] : undefined,
+            mergeFolderIds: true,
+            ...(viewIds !== undefined ? { viewIds, mergeViewIds } : {}),
+            subject: conv.subject || '',
+            latestAt: effective.iso,
+            latestAtMs: effective.ms,
+            isRead: conv.is_read,
+            isFlagged: conv.is_flagged,
+            summary: conv,
+          };
+        }),
       ),
     ).catch(() => undefined);
     return;
@@ -2237,16 +2546,39 @@ async function persistMailListSummariesToBulkCache(
   await runWithDiskFullGuard(() =>
     upsertCachedMailMessages(
       cacheStore,
-      input.messages.map((msg) => ({
-        messageId: msg.id,
-        threadId: msg.thread_id,
-        accountId: msg.account_id,
-        folderId: msg.folder_id || input.folderId,
-        dateIso: msg.received_at || msg.sort_at || '',
-        isRead: msg.is_read,
-        isFlagged: msg.is_flagged,
-        summary: msg,
-      })),
+      input.messages.map((msg) => {
+        const effective = resolveEffectiveMailLatestAt(msg.received_at, msg.sort_at);
+        const hasSummaryViews = Array.isArray(msg.views);
+        let viewIds: readonly string[] | undefined;
+        let mergeViewIds: boolean | undefined;
+        if (activeViewId) {
+          if (hasSummaryViews) {
+            viewIds = Array.from(new Set([activeViewId, ...(msg.views ?? [])]));
+            mergeViewIds = false;
+          } else {
+            viewIds = [activeViewId];
+            mergeViewIds = true;
+          }
+        } else if (hasSummaryViews) {
+          viewIds = msg.views ?? [];
+          mergeViewIds = false;
+        } else if (input.hasMailViewSummaries && !input.skipAuthoritativeEmptyViews) {
+          viewIds = [];
+          mergeViewIds = false;
+        }
+        return {
+          messageId: msg.id,
+          threadId: msg.thread_id,
+          accountId: msg.account_id,
+          folderId: msg.folder_id || input.folderId,
+          dateIso: effective.iso,
+          dateMs: effective.ms,
+          isRead: msg.is_read,
+          isFlagged: msg.is_flagged,
+          ...(viewIds !== undefined ? { viewIds, mergeViewIds } : {}),
+          summary: msg,
+        };
+      }),
     ),
   ).catch(() => undefined);
 }
@@ -2267,8 +2599,17 @@ export async function fetchMailListPage(
     isOffline,
     accounts,
     folders,
+    capabilities,
   } = options;
   const folderId = selection.kind === 'folder' ? selection.id : '';
+  const hasMailViewSummaries = hasCapability(capabilities, MOBILE_CAPABILITIES.MAIL_VIEW_SUMMARIES);
+  const folderRole = resolveFolderRole(selection, folders ?? []);
+  const skipAuthoritativeEmptyViews =
+    (selection.kind === 'unified' && selection.id === 'drafts') ||
+    (selection.kind === 'folder' && !folderRole) ||
+    folderRole === 'drafts' ||
+    folderRole === 'trash' ||
+    folderRole === 'spam';
 
   if (isOffline) {
     return readCachedMailListPage(cacheStore, {
@@ -2299,7 +2640,20 @@ export async function fetchMailListPage(
         signal,
       });
       if (!res.response.ok || !res.data) {
+        if (res.response.status === 404 && isBulkCacheStore(cacheStore)) {
+          await runWithDiskFullGuard(() =>
+            reconcileCachedMailConversationViewLinks(cacheStore, selection.id, [], {
+              minLatestAtMs: null,
+            }),
+          ).catch(() => undefined);
+        }
         throw new Error(`Could not load Mail View (${res.response.status}).`);
+      }
+      if (options.queryClient && typeof res.response?.headers?.get === 'function') {
+        recordQuerySeq(res.response, {
+          client: options.queryClient,
+          queryKey: MAIL_QUERY_KEYS.list(serializeMailSelection(selection), true, sort),
+        });
       }
       const raw = res.data.items ?? [];
       await hydrateMailListIntoSearchIndex(cacheStore, {
@@ -2310,8 +2664,23 @@ export async function fetchMailListPage(
       await persistMailListSummariesToBulkCache(cacheStore, {
         mode: 'grouped',
         folderId: '',
+        viewId: selection.id,
+        hasMailViewSummaries,
         conversations: raw,
       });
+      if (!serverCursor && isBulkCacheStore(cacheStore)) {
+        const minLatestAtMs = res.data.has_more ? computeMinNonPinnedTimestampMs(raw) : null;
+        if (!res.data.has_more || minLatestAtMs !== null) {
+          await runWithDiskFullGuard(() =>
+            reconcileCachedMailConversationViewLinks(
+              cacheStore,
+              selection.id,
+              raw.map((c) => c.id),
+              { minLatestAtMs },
+            ),
+          ).catch(() => undefined);
+        }
+      }
       return {
         items: raw.map((c) => normalizeConversationSummary(c)),
         nextCursor: res.data.next_cursor ?? null,
@@ -2331,7 +2700,20 @@ export async function fetchMailListPage(
       signal,
     });
     if (!res.response.ok || !res.data) {
+      if (res.response.status === 404 && isBulkCacheStore(cacheStore)) {
+        await runWithDiskFullGuard(() =>
+          reconcileCachedMailMessageViewLinks(cacheStore, selection.id, [], {
+            minDateMs: null,
+          }),
+        ).catch(() => undefined);
+      }
       throw new Error(`Could not load Mail View (${res.response.status}).`);
+    }
+    if (options.queryClient && typeof res.response?.headers?.get === 'function') {
+      recordQuerySeq(res.response, {
+        client: options.queryClient,
+        queryKey: MAIL_QUERY_KEYS.list(serializeMailSelection(selection), false, sort),
+      });
     }
     const raw = res.data.items ?? [];
     await hydrateMailListIntoSearchIndex(cacheStore, {
@@ -2342,8 +2724,23 @@ export async function fetchMailListPage(
     await persistMailListSummariesToBulkCache(cacheStore, {
       mode: 'flat',
       folderId: '',
+      viewId: selection.id,
+      hasMailViewSummaries,
       messages: raw,
     });
+    if (!serverCursor && isBulkCacheStore(cacheStore)) {
+      const minDateMs = res.data.has_more ? computeMinNonPinnedTimestampMs(raw) : null;
+      if (!res.data.has_more || minDateMs !== null) {
+        await runWithDiskFullGuard(() =>
+          reconcileCachedMailMessageViewLinks(
+            cacheStore,
+            selection.id,
+            raw.map((m) => m.id),
+            { minDateMs },
+          ),
+        ).catch(() => undefined);
+      }
+    }
     return {
       items: raw.map((m) => normalizeMessageSummary(m)),
       nextCursor: res.data.next_cursor ?? null,
@@ -2384,6 +2781,8 @@ export async function fetchMailListPage(
     await persistMailListSummariesToBulkCache(cacheStore, {
       mode: 'grouped',
       folderId,
+      hasMailViewSummaries,
+      skipAuthoritativeEmptyViews,
       conversations: raw,
     });
     return {
@@ -2423,6 +2822,8 @@ export async function fetchMailListPage(
   await persistMailListSummariesToBulkCache(cacheStore, {
     mode: 'flat',
     folderId,
+    hasMailViewSummaries,
+    skipAuthoritativeEmptyViews,
     messages: raw,
   });
   return {

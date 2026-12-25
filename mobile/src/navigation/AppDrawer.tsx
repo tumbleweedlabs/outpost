@@ -27,6 +27,7 @@ import { useResponsiveLayout } from '../layout';
 import { shadowTokenToStyle } from '../surfaces';
 import { chromeMetrics as designChromeMetrics, useTheme } from '../theme';
 import {
+  APP_DRAWER_EDGE_SWIPE_WIDTH,
   DRAWER_CLOSE_SPRING_CONFIG,
   DRAWER_DOCK_SPRING_CONFIG,
   DRAWER_OPEN_SPRING_CONFIG,
@@ -45,8 +46,7 @@ export type AppDrawerMode = 'overlay' | 'persistent';
 
 /** Minimum window width where the shared App Drawer docks as a collapsible persistent sidebar. */
 export const APP_DRAWER_PERSISTENT_MIN_WIDTH = 1024;
-/** Width of the left-edge swipe bezel reserved for opening the App Drawer (~20pt). */
-export const APP_DRAWER_EDGE_SWIPE_WIDTH = 20;
+export { APP_DRAWER_EDGE_SWIPE_WIDTH };
 /** Default tablet sidebar width in points. */
 export const APP_DRAWER_DEFAULT_WIDTH = 272;
 /** Maximum overlay drawer width on phones so the scrim remains easily tappable. */

@@ -2953,6 +2953,8 @@ export function RootProviders({
             return;
           }
           const { runMailBackgroundPrefetch } = await import('../sync/mail-background-prefetch');
+          const currentAuthState = liveAuthStore.getState();
+          const caps = currentAuthState.status === 'signed_in' ? currentAuthState.capabilities : [];
           await runMailBackgroundPrefetch({
             apiClient,
             cacheStore: storage.cache,
@@ -2961,6 +2963,7 @@ export function RootProviders({
             getAccessToken: () => engineAuthSession.getAccessToken(),
             fetchImpl,
             protocolRevision,
+            capabilities: caps,
             budget: 'short',
             signal,
             targetThreadIds: threadIds,
@@ -3612,6 +3615,9 @@ export function RootProviders({
               return 'success';
             }
             const { runPushNewMailPrefetch } = await import('../sync/mail-background-prefetch');
+            const currentAuthState = liveAuthStore.getState();
+            const caps =
+              currentAuthState.status === 'signed_in' ? currentAuthState.capabilities : [];
             const outcome = await runPushNewMailPrefetch({
               reference: wake.reference,
               apiClient,
@@ -3621,6 +3627,7 @@ export function RootProviders({
               getAccessToken: () => engineAuthSession.getAccessToken(),
               fetchImpl,
               protocolRevision,
+              capabilities: caps,
               signal,
               isForeground,
               onAppTooOld: (details) => {
@@ -3753,10 +3760,16 @@ export function RootProviders({
                       getAccessToken: () => engineAuthSession.getAccessToken(),
                       fetchImpl,
                       protocolRevision,
+                      capabilities: caps,
                     })
                   : undefined,
                 fetcherFor: apiClient
-                  ? createBackgroundPrefetchFetchers({ apiClient, cacheStore: storage.cache, queryClient })
+                  ? createBackgroundPrefetchFetchers({
+                      apiClient,
+                      cacheStore: storage.cache,
+                      queryClient,
+                      capabilities: caps,
+                    })
                   : undefined,
                 waitForNotesText: async () => {
                   await liveNotesHydratorRef.current?.waitForIdle();

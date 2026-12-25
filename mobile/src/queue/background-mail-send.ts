@@ -1796,9 +1796,15 @@ async function prefetchSavedTextHeadless(options: {
         getAccessToken: () => options.authSession.getAccessToken(),
         fetchImpl: options.fetchImpl,
         protocolRevision: DEFAULT_MOBILE_PROTOCOL_REVISION,
+        capabilities,
         onPersistQueryKey: persistKey,
       }),
-      fetcherFor: createBackgroundPrefetchFetchers({ apiClient, cacheStore, queryClient }),
+      fetcherFor: createBackgroundPrefetchFetchers({
+        apiClient,
+        cacheStore,
+        queryClient,
+        capabilities,
+      }),
       onRefreshed: persistKey,
     });
     if (result.stoppedOnDiskFull) {
@@ -2138,6 +2144,10 @@ async function runHeadlessPushNewMailWake(
               await persistence.persistQueryToCache(queryClient, cacheStore, queryKey);
             };
 
+            const cachedCapabilities = queryClient.getQueryData<readonly string[]>([
+              'me',
+              'capabilities',
+            ]);
             const outcome = await runPushNewMailPrefetch({
               reference: ctx.wake.reference,
               apiClient,
@@ -2147,6 +2157,7 @@ async function runHeadlessPushNewMailWake(
               getAccessToken: () => ctx.authSession.getAccessToken(),
               fetchImpl: authAwareFetch,
               protocolRevision: DEFAULT_MOBILE_PROTOCOL_REVISION,
+              capabilities: cachedCapabilities,
               signal: ctx.signal,
               isForeground: ctx.isForeground,
               onPersistQueryKey: persistKey,
