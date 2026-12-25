@@ -1021,4 +1021,119 @@ final class FileProviderStreamingHTTPTests: XCTestCase {
       "Switching users mid-upload must return nil instead of leaking the new user's token"
     )
   }
+
+  func testFastUploadAndDownloadFinalizeProgressOn2xxCompletion() throws {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent(
+      "fp-progress-\(UUID().uuidString)",
+      isDirectory: true
+    )
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: dir) }
+
+    let payload = Data(repeating: 0x5A, count: 16_384)
+    let srcURL = dir.appendingPathComponent("fast-upload.bin")
+    let dstURL = dir.appendingPathComponent("fast-download.bin")
+    try payload.write(to: srcURL)
+
+    let server = try ControllableLocalServer { conn in
+      func readUpload(_ acc: Data, headerEnd: Data.Index?, expectedLen: Int) {
+        conn.receive(minimumIncompleteLength: 1, maximumLength: 65_536) { data, _, isComplete, error in
+          var next = acc
+          if let data { next.append(data) }
+          var hEnd = headerEnd
+          var expLen = expectedLen
+          if hEnd == nil, let sep = next.range(of: Data("\r\n\r\n".utf8)) {
+            hEnd = sep.upperBound
+            let headerText = String(decoding: next[..<sep.lowerBound], as: UTF8.self)
+            if headerText.hasPrefix("GET ") {
+              // Omit Content-Length so URLSession leaves totalUnitCount indeterminate (-1),
+              // exercising finalizeProgressOnSuccess on 2xx download completion.
+              let raw = "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n"
+              var out = Data(raw.utf8)
+              out.append(payload)
+              conn.send(content: out, isComplete: true, completion: .contentProcessed { _ in conn.cancel() })
+              return
+            }
+            for line in headerText.split(separator: "\r\n") {
+              if line.lowercased().hasPrefix("content-length:") {
+                expLen = Int(line.split(separator: ":", maxSplits: 1)[1].trimmingCharacters(in: .whitespaces)) ?? 0
+              }
+            }
+          }
+          if let hEnd, next.distance(from: hEnd, to: next.endIndex) >= expLen {
+            let respBody = Data("{\"ok\":true}".utf8)
+            let raw = "HTTP/1.1 200 OK\r\nContent-Length: \(respBody.count)\r\nConnection: close\r\n\r\n"
+            var out = Data(raw.utf8)
+            out.append(respBody)
+            conn.send(content: out, isComplete: true, completion: .contentProcessed { _ in conn.cancel() })
+            return
+          }
+          if isComplete || error != nil {
+            conn.cancel()
+            return
+          }
+          readUpload(next, headerEnd: hEnd, expectedLen: expLen)
+        }
+      }
+      readUpload(Data(), headerEnd: nil, expectedLen: 0)
+    }
+    defer { server.stop() }
+
+    let client = URLSessionFileProviderHttpClient(mode: .drive, transferIdleTimeoutSeconds: 10.0)
+
+    let uploadProgress = Progress(totalUnitCount: -1)
+    let uploadResp = try client.uploadFile(
+      FileProviderHttpRequest(
+        method: "POST",
+        url: URL(string: "\(server.baseURL)/upload")!,
+        headers: ["Content-Type": "application/octet-stream"]
+      ),
+      fileURL: srcURL,
+      progress: uploadProgress
+    )
+    XCTAssertEqual(uploadResp.statusCode, 200)
+    XCTAssertEqual(uploadProgress.totalUnitCount, Int64(payload.count))
+    XCTAssertEqual(uploadProgress.completedUnitCount, Int64(payload.count))
+
+    let downloadProgress = Progress(totalUnitCount: -1)
+    let downloadResp = try client.downloadToFile(
+      FileProviderHttpRequest(
+        method: "GET",
+        url: URL(string: "\(server.baseURL)/download")!
+      ),
+      destinationURL: dstURL,
+      progress: downloadProgress
+    )
+    XCTAssertEqual(downloadResp.statusCode, 200)
+    XCTAssertEqual(downloadProgress.totalUnitCount, Int64(payload.count))
+    XCTAssertEqual(downloadProgress.completedUnitCount, Int64(payload.count))
+    XCTAssertEqual(try Data(contentsOf: dstURL), payload)
+
+    // Directly verify the stalled-progress case observed in CI where URLSession
+    // completes with 200 OK after delivering only a partial didSendBodyData callback.
+    let partialUpload = Progress(totalUnitCount: 6_291_456)
+    partialUpload.completedUnitCount = 3_145_728
+    URLSessionFileProviderHttpClient.finalizeProgressOnSuccess(
+      partialUpload,
+      fallbackByteCount: 6_291_456
+    )
+    XCTAssertEqual(partialUpload.totalUnitCount, 6_291_456)
+    XCTAssertEqual(partialUpload.completedUnitCount, 6_291_456)
+
+    let indeterminate = Progress(totalUnitCount: -1)
+    URLSessionFileProviderHttpClient.finalizeProgressOnSuccess(
+      indeterminate,
+      fallbackByteCount: 16_384
+    )
+    XCTAssertEqual(indeterminate.totalUnitCount, 16_384)
+    XCTAssertEqual(indeterminate.completedUnitCount, 16_384)
+
+    let empty = Progress(totalUnitCount: -1)
+    URLSessionFileProviderHttpClient.finalizeProgressOnSuccess(
+      empty,
+      fallbackByteCount: 0
+    )
+    XCTAssertEqual(empty.totalUnitCount, -1)
+    XCTAssertEqual(empty.completedUnitCount, 0)
+  }
 }

@@ -208,6 +208,7 @@ func (t *downloadTransport) RoundTrip(req *http.Request) (*http.Response, error)
 
 	resp.Body = &idleTimeoutReadCloser{
 		rc:          resp.Body,
+		reqCtx:      req.Context(),
 		idleTimeout: t.readIdleTimeout,
 		abort:       abort,
 		cancel:      cancelStream,
@@ -217,6 +218,7 @@ func (t *downloadTransport) RoundTrip(req *http.Request) (*http.Response, error)
 
 type idleTimeoutReadCloser struct {
 	rc          io.ReadCloser
+	reqCtx      context.Context
 	idleTimeout time.Duration
 	abort       func()
 	cancel      context.CancelFunc
@@ -225,6 +227,9 @@ type idleTimeoutReadCloser struct {
 }
 
 func (r *idleTimeoutReadCloser) Read(p []byte) (int, error) {
+	if ctxErr := r.reqCtx.Err(); ctxErr != nil {
+		return 0, ctxErr
+	}
 	var timer *time.Timer
 	if r.idleTimeout > 0 {
 		timer = time.AfterFunc(r.idleTimeout, func() {
@@ -241,6 +246,11 @@ func (r *idleTimeoutReadCloser) Read(p []byte) (int, error) {
 	}
 	if r.timedOut.Load() && err != nil && !errors.Is(err, io.EOF) {
 		return n, ErrDownloadIdleTimeout
+	}
+	if errors.Is(err, io.EOF) {
+		if ctxErr := r.reqCtx.Err(); ctxErr != nil {
+			return n, ctxErr
+		}
 	}
 	return n, err
 }

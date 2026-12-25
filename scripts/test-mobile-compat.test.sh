@@ -789,8 +789,12 @@ test_maestro_and_ci_workflows_wire_e2e_flakes_and_fakes3() {
     assert_contains "$android_job" "script: bash -euo pipefail \"\${RUNNER_TEMP}/run-android-e2e.sh\""
 
     assert_contains "$ios_job" "runs-on: macos-26"
+    assert_contains "$ios_job" "timeout-minutes: 90"
     assert_contains "$ios_job" "ref: \${{ inputs.ref }}"
     assert_contains "$ios_job" "scripts/run-mobile-e2e.sh"
+    assert_contains "$ios_job" "--device \"\$SIM_UDID\""
+    assert_contains "$ios_job" "--maestro-device \"\$SIM_UDID\""
+    assert_contains "$ios_job" "--maestro-skip-build"
     assert_contains "$ios_job" "scripts/write-maestro-flake-status.py"
     assert_contains "$ios_job" "retention-days: 7"
     assert_contains "$ios_job" "failure()"

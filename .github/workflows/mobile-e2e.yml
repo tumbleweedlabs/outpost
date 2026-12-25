@@ -247,7 +247,7 @@ jobs:
       (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'mobile-e2e')) &&
       (inputs.platform == '' || inputs.platform == 'all' || inputs.platform == 'both' || inputs.platform == 'ios')
     runs-on: macos-26
-    timeout-minutes: 60
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v7
         with:
@@ -315,11 +315,20 @@ jobs:
           APP_BUNDLE: ${{ runner.temp }}/ios-derived-data/Build/Products/Release-iphonesimulator/OutpostDev.app
           INCLUDE_TAGS: ${{ inputs.include_tags }}
           RUN_COMPAT_SMOKE: ${{ inputs.run_compat_smoke }}
+          MAESTRO_DRIVER_STARTUP_TIMEOUT: "300000"
         run: |
           set -euo pipefail
           mkdir -p "$ARTIFACTS_DIR"
+          # Pin one simulator UDID across Showcase and compat-smoke so --maestro-skip-build
+          # always reuses the exact simulator where OutpostDev.app was installed.
+          SIM_UDID=$(xcrun simctl list devices available | sed -nE 's/.*iPhone (16|17|18)[^()]*\(([0-9A-Fa-f-]{36})\) \(Shutdown\).*/\2/p' | head -n 1 || true)
+          if [[ -z "${SIM_UDID:-}" ]]; then
+            SIM_UDID=$(xcrun simctl list devices available | sed -nE 's/.*iPhone[^()]*\(([0-9A-Fa-f-]{36})\) \(Shutdown\).*/\2/p' | head -n 1 || true)
+          fi
+          test -n "${SIM_UDID:-}"
           args=(
             --platform ios
+            --device "$SIM_UDID"
             --outpost-bin "${RUNNER_TEMP}/outpost"
             --seed-bin "${RUNNER_TEMP}/outpost-seed"
             --app-path "$APP_BUNDLE"
@@ -338,7 +347,8 @@ jobs:
                 --edge app \
                 --maestro-platform ios \
                 --maestro-only \
-                --maestro-app-path "$APP_BUNDLE" \
+                --maestro-device "$SIM_UDID" \
+                --maestro-skip-build \
                 --maestro-artifacts-dir "${ARTIFACTS_DIR}/compat-smoke" \
                 --maestro-junit-out "${ARTIFACTS_DIR}/compat-smoke-junit.xml"
             fi
