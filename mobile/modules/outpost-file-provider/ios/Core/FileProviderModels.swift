@@ -12,6 +12,7 @@ public enum FileProviderConstants {
   public static let conflictHandoffDirectoryName = "outpost-files-provider-conflicts"
   public static let conflictHandoffSchemaVersion = 1
   public static let conflictHandoffSource = "ios_file_provider"
+  public static let driveConflictHandoffSource = "macos_file_provider"
   public static let conflictTextPreviewMaxBytes: Int64 = 512 * 1024
   public static let defaultDomainIdentifier = "outpost-drive"
   public static let defaultDomainDisplayName = "Outpost Drive"
@@ -451,6 +452,124 @@ public struct FileProviderDownloadOutcome: Equatable, Sendable {
   }
 }
 
+public struct FileProviderByteRange: Equatable, Sendable {
+  public let location: Int64
+  public let length: Int64
+
+  public init(location: Int64, length: Int64) {
+    self.location = max(0, location)
+    self.length = max(0, length)
+  }
+
+  /// Inclusive end byte index (`location + length - 1`), or `nil` when `length == 0`.
+  public var inclusiveEnd: Int64? {
+    guard length > 0 else { return nil }
+    return location + length - 1
+  }
+
+  public var exclusiveEnd: Int64 {
+    location + length
+  }
+
+  public var httpRangeHeaderValue: String? {
+    guard let end = inclusiveEnd else { return nil }
+    return "bytes=\(location)-\(end)"
+  }
+
+  /// Aligns `requested` outward to multiples of `alignment`, clamped cleanly at `totalSize`.
+  /// Returns `nil` when `requested.location >= totalSize` for a non-empty file.
+  public static func aligned(
+    requested: FileProviderByteRange,
+    minimalRange: FileProviderByteRange? = nil,
+    alignment: Int64 = 1,
+    totalSize: Int64
+  ) -> FileProviderByteRange? {
+    guard totalSize >= 0 else { return nil }
+    if totalSize == 0 {
+      return requested.location == 0 ? FileProviderByteRange(location: 0, length: 0) : nil
+    }
+    let effectiveStart: Int64
+    let effectiveEnd: Int64
+    if let minimal = minimalRange, minimal.length > 0 {
+      effectiveStart = min(requested.location, minimal.location)
+      effectiveEnd = max(requested.exclusiveEnd, minimal.exclusiveEnd)
+    } else {
+      effectiveStart = requested.location
+      effectiveEnd = requested.exclusiveEnd
+    }
+    guard effectiveStart < totalSize else {
+      return nil
+    }
+    let safeAlignment = max(1, alignment)
+    let alignedStart = (effectiveStart / safeAlignment) * safeAlignment
+    let desiredLength = max(effectiveEnd - effectiveStart, 1)
+    let rawEnd = min(totalSize, effectiveStart + desiredLength)
+    let roundedEnd: Int64
+    let rem = rawEnd % safeAlignment
+    if rem == 0 {
+      roundedEnd = rawEnd
+    } else {
+      let candidate = rawEnd + (safeAlignment - rem)
+      roundedEnd = min(totalSize, candidate)
+    }
+    let finalEnd = max(alignedStart + 1, min(totalSize, roundedEnd))
+    return FileProviderByteRange(location: alignedStart, length: finalEnd - alignedStart)
+  }
+
+  /// Parses `Content-Range: bytes <start>-<end>/<total|*>` into inclusive byte bounds and optional total size.
+  public static func parseContentRange(_ raw: String) -> (start: Int64, end: Int64, totalSize: Int64?)? {
+    let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard trimmed.lowercased().hasPrefix("bytes ") else { return nil }
+    let rest = trimmed.dropFirst("bytes ".count).trimmingCharacters(in: .whitespacesAndNewlines)
+    let slashParts = rest.split(separator: "/", omittingEmptySubsequences: false)
+    guard slashParts.count == 2 else { return nil }
+    let rangePart = String(slashParts[0]).trimmingCharacters(in: .whitespacesAndNewlines)
+    let totalPart = String(slashParts[1]).trimmingCharacters(in: .whitespacesAndNewlines)
+    let dashParts = rangePart.split(separator: "-", omittingEmptySubsequences: false)
+    guard dashParts.count == 2,
+          let start = Int64(dashParts[0]),
+          let end = Int64(dashParts[1]),
+          start >= 0,
+          end >= start else {
+      return nil
+    }
+    let totalSize: Int64?
+    if totalPart == "*" {
+      totalSize = nil
+    } else if let parsedTotal = Int64(totalPart), parsedTotal > end {
+      totalSize = parsedTotal
+    } else {
+      return nil
+    }
+    return (start, end, totalSize)
+  }
+}
+
+public struct FileProviderPartialDownloadOutcome: Equatable, Sendable {
+  public let fileURL: URL
+  public let item: FileProviderItemMetadata
+  public let retrievedRange: FileProviderByteRange
+  public let writeETag: String?
+  public let contentETag: String?
+  public let wasFullResponseFallback: Bool
+
+  public init(
+    fileURL: URL,
+    item: FileProviderItemMetadata,
+    retrievedRange: FileProviderByteRange,
+    writeETag: String?,
+    contentETag: String?,
+    wasFullResponseFallback: Bool
+  ) {
+    self.fileURL = fileURL
+    self.item = item
+    self.retrievedRange = retrievedRange
+    self.writeETag = writeETag
+    self.contentETag = contentETag
+    self.wasFullResponseFallback = wasFullResponseFallback
+  }
+}
+
 public enum FileProviderConflictResolution: Equatable, Sendable {
   case matchedRemoteNoDuplicate(item: FileProviderItemMetadata)
   case handedOffConflict(conflictId: String, envelopePath: String)
@@ -517,17 +636,29 @@ public enum FileProviderError: Error, Equatable, LocalizedError, Sendable {
   case notAuthenticated
   case readOnlyServer
   case offlineMutationNotSupported(operation: String)
-  case activeShareLinkHold(activeShareCount: Int)
+  /// Held deletion due to active Share Links.
+  ///
+  /// Platform adapter contract:
+  /// - On macOS `NSFileProviderReplicatedExtension.deleteItem`, adapters MUST map this to
+  ///   `NSError.fileProviderErrorForRejectedDeletion(of: existingItem)` (when `existingItem`
+  ///   is present) or `NSFileProviderError.cannotSynchronize` — NEVER a retryable Cocoa error,
+  ///   otherwise `fileproviderd` will retry `deleteItem` in a loop.
+  case activeShareLinkHold(activeShareCount: Int, holdId: String? = nil, existingItem: FileProviderItemMetadata? = nil)
   case serverUnreachable(String)
   case noSuchItem(String)
-  case filenameCollision(existingName: String?)
+  case filenameCollision(existingName: String?, existingItem: FileProviderItemMetadata? = nil)
   case syncAnchorExpired
   case versionConflict(currentETag: String?)
+  case appTooOld(minProtocolRevision: Int?, serverVersion: String?, message: String)
+  case insufficientQuota(String)
+  case cannotSynchronize(reason: String, conflictId: String? = nil)
+  case versionNoLongerAvailable(currentETag: String?)
   case invalidName(String)
   case invalidOperation(String)
   case jobFailed(String)
   case httpError(statusCode: Int, code: String?, message: String)
   case localIOError(String)
+  case configurationError(String)
 
   public var errorDescription: String? {
     switch self {
@@ -537,21 +668,30 @@ public enum FileProviderError: Error, Equatable, LocalizedError, Sendable {
       return "Needs Outpost server 1.0.5 or later to edit files in the Files app."
     case .offlineMutationNotSupported(let operation):
       return "Cannot \(operation) while offline. Needs Outpost server 1.1.0 or later, or connect to your Outpost server and try again."
-    case .activeShareLinkHold(let count):
+    case .activeShareLinkHold(let count, _, _):
       return "This item has \(count) active Share Link\(count == 1 ? "" : "s"). Open Outpost to confirm moving it to Trash."
     case .serverUnreachable(let message):
       return message
     case .noSuchItem(let id):
       return "Drive item not found (\(id))."
-    case .filenameCollision(let existingName):
-      if let existingName, !existingName.isEmpty {
-        return "An item named \"\(existingName)\" already exists in this folder."
+    case .filenameCollision(let existingName, let existingItem):
+      let resolvedName = existingItem?.filename ?? existingName
+      if let resolvedName, !resolvedName.isEmpty {
+        return "An item named \"\(resolvedName)\" already exists in this folder."
       }
       return "An item with that name already exists in this folder."
     case .syncAnchorExpired:
       return "Sync cursor expired; a full refresh is required."
     case .versionConflict:
       return "The file changed on your Outpost server."
+    case .appTooOld(_, _, let message):
+      return message.isEmpty ? "Update Outpost to connect to this Outpost server." : message
+    case .insufficientQuota(let message):
+      return message.isEmpty ? "Your Outpost storage quota has been exceeded." : message
+    case .cannotSynchronize(let reason, _):
+      return reason.isEmpty ? "This item cannot be synchronized right now." : reason
+    case .versionNoLongerAvailable:
+      return "The requested file version is no longer available on the server."
     case .invalidName(let message):
       return message
     case .invalidOperation(let message):
@@ -561,6 +701,8 @@ public enum FileProviderError: Error, Equatable, LocalizedError, Sendable {
     case .httpError(let statusCode, _, let message):
       return message.isEmpty ? "Outpost server returned HTTP \(statusCode)." : message
     case .localIOError(let message):
+      return message
+    case .configurationError(let message):
       return message
     }
   }
@@ -671,6 +813,43 @@ struct DriveTrashImpactDTO: Decodable {
   }
 }
 
+struct DriveShareLinkDTO: Decodable {
+  let id: String
+  let itemId: String
+  let itemPath: String?
+  let label: String?
+  let status: String?
+  let expiresAt: String?
+
+  private enum CodingKeys: String, CodingKey {
+    case id
+    case itemId = "item_id"
+    case itemPath = "item_path"
+    case label
+    case status
+    case expiresAt = "expires_at"
+  }
+}
+
+struct DriveShareLinksPageDTO: Decodable {
+  let items: [DriveShareLinkDTO]
+  let nextCursor: String?
+  let hasMore: Bool
+
+  private enum CodingKeys: String, CodingKey {
+    case items
+    case nextCursor = "next_cursor"
+    case hasMore = "has_more"
+  }
+
+  init(from decoder: Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    items = try c.decodeIfPresent([DriveShareLinkDTO].self, forKey: .items) ?? []
+    nextCursor = try c.decodeIfPresent(String.self, forKey: .nextCursor)
+    hasMore = try c.decodeIfPresent(Bool.self, forKey: .hasMore) ?? false
+  }
+}
+
 struct DriveTransferResultDTO: Decodable {
   let items: [FileProviderDriveItem]
 }
@@ -738,6 +917,9 @@ struct ProblemDetailsDTO: Decodable {
   let etag: String?
   let currentETag: String?
   let latestSeq: Int64?
+  let minDriveProtocolRevision: Int?
+  let minMobileProtocolRevision: Int?
+  let serverVersion: String?
 
   private enum CodingKeys: String, CodingKey {
     case status
@@ -748,6 +930,9 @@ struct ProblemDetailsDTO: Decodable {
     case etag
     case currentETag = "current_etag"
     case latestSeq = "latest_seq"
+    case minDriveProtocolRevision = "min_drive_protocol_revision"
+    case minMobileProtocolRevision = "min_mobile_protocol_revision"
+    case serverVersion = "server_version"
   }
 
   var bestMessage: String {

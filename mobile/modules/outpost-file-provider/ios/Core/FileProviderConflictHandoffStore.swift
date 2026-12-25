@@ -1,12 +1,19 @@
 import CryptoKit
 import Foundation
 
+#if canImport(OutpostAuthStoreCore)
+import OutpostAuthStoreCore
+#elseif canImport(OutpostAuthStore)
+import OutpostAuthStore
+#endif
+
 public enum FileProviderConflictKind: String, Codable, Equatable, Sendable {
   case versionConflict = "version_conflict"
   case editVsRemoteDelete = "edit_vs_remote_delete"
   case nameCollision = "name_collision"
   case moveConflict = "move_conflict"
   case trashConflict = "trash_conflict"
+  case trashImpactHold = "trash_impact_hold"
 }
 
 public enum FileProviderConflictMutationKind: String, Codable, Equatable, Sendable {
@@ -104,6 +111,8 @@ public struct FileProviderConflictEnvelope: Codable, Equatable, Sendable {
   public let createdAt: String
   public let localVersion: FileProviderConflictLocalVersion
   public let serverVersion: FileProviderConflictServerVersion?
+  public let activeShareCount: Int?
+  public let affectedItemCount: Int?
 
   public init(
     schemaVersion: Int = FileProviderConstants.conflictHandoffSchemaVersion,
@@ -124,7 +133,9 @@ public struct FileProviderConflictEnvelope: Codable, Equatable, Sendable {
     idempotencyKey: String,
     createdAt: String,
     localVersion: FileProviderConflictLocalVersion,
-    serverVersion: FileProviderConflictServerVersion? = nil
+    serverVersion: FileProviderConflictServerVersion? = nil,
+    activeShareCount: Int? = nil,
+    affectedItemCount: Int? = nil
   ) {
     self.schemaVersion = schemaVersion
     self.conflictId = conflictId
@@ -145,6 +156,8 @@ public struct FileProviderConflictEnvelope: Codable, Equatable, Sendable {
     self.createdAt = createdAt
     self.localVersion = localVersion
     self.serverVersion = serverVersion
+    self.activeShareCount = activeShareCount
+    self.affectedItemCount = affectedItemCount
   }
 }
 
@@ -152,6 +165,7 @@ public struct FileProviderConflictWriteInput: Sendable {
   public let conflictId: String
   public let instanceUrl: String
   public let userId: String
+  public let source: String
   public let conflictKind: FileProviderConflictKind
   public let mutationKind: FileProviderConflictMutationKind
   public let itemId: String
@@ -176,11 +190,14 @@ public struct FileProviderConflictWriteInput: Sendable {
   public let serverModifiedAt: String?
   public let serverLastModifiedDeviceName: String?
   public let serverLastModifiedSource: String?
+  public let activeShareCount: Int?
+  public let affectedItemCount: Int?
 
   public init(
     conflictId: String,
     instanceUrl: String,
     userId: String,
+    source: String = FileProviderConstants.conflictHandoffSource,
     conflictKind: FileProviderConflictKind,
     mutationKind: FileProviderConflictMutationKind,
     itemId: String,
@@ -204,11 +221,14 @@ public struct FileProviderConflictWriteInput: Sendable {
     serverByteSize: Int64? = nil,
     serverModifiedAt: String? = nil,
     serverLastModifiedDeviceName: String? = nil,
-    serverLastModifiedSource: String? = nil
+    serverLastModifiedSource: String? = nil,
+    activeShareCount: Int? = nil,
+    affectedItemCount: Int? = nil
   ) {
     self.conflictId = conflictId
     self.instanceUrl = instanceUrl
     self.userId = userId
+    self.source = source
     self.conflictKind = conflictKind
     self.mutationKind = mutationKind
     self.itemId = itemId
@@ -233,6 +253,8 @@ public struct FileProviderConflictWriteInput: Sendable {
     self.serverModifiedAt = serverModifiedAt
     self.serverLastModifiedDeviceName = serverLastModifiedDeviceName
     self.serverLastModifiedSource = serverLastModifiedSource
+    self.activeShareCount = activeShareCount
+    self.affectedItemCount = affectedItemCount
   }
 }
 
@@ -284,13 +306,13 @@ public final class FileProviderConflictHandoffStore: @unchecked Sendable {
 
   public static func fromBundle(
     _ bundle: Bundle = .main,
+    profile: OutpostClientProfile = .mobile,
     fileManager: FileManager = .default
   ) -> FileProviderConflictHandoffStore {
-    let rawGroup = (bundle.object(forInfoDictionaryKey: "OutpostAppGroup") as? String)?
-      .trimmingCharacters(in: .whitespacesAndNewlines)
+    let appGroup = OutpostAppGroupProbe.resolveAppGroupIdentifier(in: bundle, profile: profile)
     let base: URL
-    if let rawGroup, !rawGroup.isEmpty,
-       let groupURL = fileManager.containerURL(forSecurityApplicationGroupIdentifier: rawGroup) {
+    if let appGroup,
+       let groupURL = fileManager.containerURL(forSecurityApplicationGroupIdentifier: appGroup) {
       base = groupURL
     } else {
       base = fileManager.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
@@ -306,8 +328,8 @@ public final class FileProviderConflictHandoffStore: @unchecked Sendable {
     guard !cleanConflictId.isEmpty else {
       throw FileProviderError.localIOError("Conflict ID must not be empty.")
     }
-    guard let normalizedOrigin = Self.normalizeHttpsOrigin(input.instanceUrl) else {
-      throw FileProviderError.localIOError("Conflict hand-off requires a valid https:// instanceUrl.")
+    guard let normalizedOrigin = FileProviderInstanceURLResolver.normalizeOrigin(input.instanceUrl) else {
+      throw FileProviderError.localIOError("Conflict hand-off requires a valid https:// or loopback http:// instanceUrl.")
     }
     let cleanUserId = input.userId.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !cleanUserId.isEmpty else {
@@ -352,17 +374,17 @@ public final class FileProviderConflictHandoffStore: @unchecked Sendable {
     var localByteSize: Int64?
     var localPreviewText: String?
 
+    let localStagedFileName = "local-\(sanitizedName)"
     if let localSourceURL = input.localSourceURL {
       try ensureDirectoryLocked(filesDirectoryURL)
       try ensureDirectoryLocked(conflictFilesDir)
-      let fileName = "local-\(sanitizedName)"
-      let destURL = conflictFilesDir.appendingPathComponent(fileName, isDirectory: false)
+      let destURL = conflictFilesDir.appendingPathComponent(localStagedFileName, isDirectory: false)
       let staged = try stageFileAtomicallyWithSHA256(
         from: localSourceURL,
         to: destURL,
         expectedSha256: input.localExpectedSha256
       )
-      localRelPath = "\(Self.filesSubdir)/\(cleanConflictId)/\(fileName)"
+      localRelPath = "\(Self.filesSubdir)/\(cleanConflictId)/\(localStagedFileName)"
       localSha256 = staged.sha256Hex
       localByteSize = staged.byteSize
       localPreviewText = Self.readTextPreviewIfEligible(
@@ -370,6 +392,11 @@ public final class FileProviderConflictHandoffStore: @unchecked Sendable {
         byteSize: staged.byteSize,
         mimeType: input.mimeType,
         fileName: cleanItemName
+      )
+      removeStaleStagedFilesLocked(
+        in: conflictFilesDir,
+        prefix: "local-",
+        keeping: localStagedFileName
       )
     }
 
@@ -379,17 +406,18 @@ public final class FileProviderConflictHandoffStore: @unchecked Sendable {
     var serverByteSize = input.serverByteSize
     var serverPreviewText: String?
 
+    let serverStagedFileName = "server-\(sanitizedName)"
     if let serverSourceURL = input.serverSourceURL {
       try ensureDirectoryLocked(filesDirectoryURL)
       try ensureDirectoryLocked(conflictFilesDir)
-      let fileName = "server-\(sanitizedName)"
-      let destURL = conflictFilesDir.appendingPathComponent(fileName, isDirectory: false)
+      let destURL = conflictFilesDir.appendingPathComponent(serverStagedFileName, isDirectory: false)
       let staged = try stageFileAtomicallyWithSHA256(
         from: serverSourceURL,
         to: destURL,
-        expectedSha256: nil
+        expectedSha256: nil,
+        readOnly: true
       )
-      serverRelPath = "\(Self.filesSubdir)/\(cleanConflictId)/\(fileName)"
+      serverRelPath = "\(Self.filesSubdir)/\(cleanConflictId)/\(serverStagedFileName)"
       if serverSha256 == nil {
         serverSha256 = staged.sha256Hex
       }
@@ -401,6 +429,11 @@ public final class FileProviderConflictHandoffStore: @unchecked Sendable {
         byteSize: staged.byteSize,
         mimeType: input.mimeType,
         fileName: cleanItemName
+      )
+      removeStaleStagedFilesLocked(
+        in: conflictFilesDir,
+        prefix: "server-",
+        keeping: serverStagedFileName
       )
     }
 
@@ -448,6 +481,7 @@ public final class FileProviderConflictHandoffStore: @unchecked Sendable {
       conflictId: cleanConflictId,
       instanceUrl: normalizedOrigin,
       userId: cleanUserId,
+      source: Self.cleanOptional(input.source) ?? FileProviderConstants.conflictHandoffSource,
       conflictKind: input.conflictKind,
       mutationKind: input.mutationKind,
       itemId: cleanItemId,
@@ -461,7 +495,9 @@ public final class FileProviderConflictHandoffStore: @unchecked Sendable {
       idempotencyKey: cleanKey,
       createdAt: input.createdAt,
       localVersion: localVersion,
-      serverVersion: serverVersion
+      serverVersion: serverVersion,
+      activeShareCount: input.activeShareCount,
+      affectedItemCount: input.affectedItemCount
     )
 
     // 3. Atomic JSON hand-off: write to `conflicts/<conflictId>.json.tmp` and POSIX rename
@@ -501,6 +537,53 @@ public final class FileProviderConflictHandoffStore: @unchecked Sendable {
     }
   }
 
+  public func listConflictEnvelopes(
+    forItemId itemId: String,
+    instanceUrl: String? = nil,
+    userId: String? = nil
+  ) -> [FileProviderConflictEnvelope] {
+    let normalizedOrigin = instanceUrl.flatMap(FileProviderInstanceURLResolver.normalizeOrigin)
+    let cleanUser = userId?.trimmingCharacters(in: .whitespacesAndNewlines)
+    return listConflictEnvelopes().filter { env in
+      guard env.itemId == itemId else { return false }
+      if let normalizedOrigin, env.instanceUrl != normalizedOrigin {
+        return false
+      }
+      if let cleanUser, !cleanUser.isEmpty, env.userId != cleanUser {
+        return false
+      }
+      return true
+    }
+  }
+
+  @discardableResult
+  public func removeConflict(conflictId: String) throws -> Bool {
+    let cleanConflictId = Self.sanitizeConflictId(conflictId)
+    guard !cleanConflictId.isEmpty else {
+      return false
+    }
+
+    lock.lock()
+    defer { lock.unlock() }
+
+    let fm = FileManager.default
+    let envelopeURL = conflictsDirectoryURL.appendingPathComponent("\(cleanConflictId).json", isDirectory: false)
+    let tmpURL = conflictsDirectoryURL.appendingPathComponent("\(cleanConflictId).json.tmp", isDirectory: false)
+    let conflictFilesDir = filesDirectoryURL.appendingPathComponent(cleanConflictId, isDirectory: true)
+
+    var removedAny = false
+    for target in [envelopeURL, tmpURL, conflictFilesDir] {
+      guard fm.fileExists(atPath: target.path) else { continue }
+      do {
+        try fm.removeItem(at: target)
+        removedAny = true
+      } catch let error as NSError where error.domain == NSCocoaErrorDomain && error.code == NSFileNoSuchFileError {
+        continue
+      }
+    }
+    return removedAny
+  }
+
   public func clearAll() throws {
     lock.lock()
     defer { lock.unlock() }
@@ -520,7 +603,8 @@ public final class FileProviderConflictHandoffStore: @unchecked Sendable {
   private func stageFileAtomicallyWithSHA256(
     from sourceURL: URL,
     to destinationURL: URL,
-    expectedSha256: String?
+    expectedSha256: String?,
+    readOnly: Bool = false
   ) throws -> (byteSize: Int64, sha256Hex: String) {
     let fm = FileManager.default
     let tmpURL = destinationURL.appendingPathExtension("tmp")
@@ -567,6 +651,9 @@ public final class FileProviderConflictHandoffStore: @unchecked Sendable {
     }
 
     FileProviderStateStore.excludeFromBackup(tmpURL)
+    if readOnly {
+      _ = Foundation.chmod(tmpURL.path, 0o444)
+    }
     try atomicRename(from: tmpURL, to: destinationURL)
     FileProviderStateStore.excludeFromBackup(destinationURL)
     succeeded = true
@@ -579,6 +666,27 @@ public final class FileProviderConflictHandoffStore: @unchecked Sendable {
       let errCode = errno
       let message = String(cString: strerror(errCode))
       throw FileProviderError.localIOError("Atomic rename failed: \(message)")
+    }
+  }
+
+  private func removeStaleStagedFilesLocked(
+    in directoryURL: URL,
+    prefix: String,
+    keeping currentFileName: String
+  ) {
+    let fm = FileManager.default
+    guard let entries = try? fm.contentsOfDirectory(
+      at: directoryURL,
+      includingPropertiesForKeys: nil,
+      options: []
+    ) else {
+      return
+    }
+    for entry in entries {
+      let name = entry.lastPathComponent
+      if name.hasPrefix(prefix) && name != currentFileName {
+        try? fm.removeItem(at: entry)
+      }
     }
   }
 
@@ -639,18 +747,6 @@ public final class FileProviderConflictHandoffStore: @unchecked Sendable {
       filtered = String(filtered.prefix(128))
     }
     return filtered
-  }
-
-  private static func normalizeHttpsOrigin(_ raw: String) -> String? {
-    guard let normalized = FileProviderInstanceURLResolver.normalizeOrigin(raw) else {
-      return nil
-    }
-    // `parseFilesProviderConflictEnvelope` in mobile/src/files-provider/conflict-handoff-schema.ts
-    // requires an `https://` origin.
-    if normalized.hasPrefix("https://") {
-      return normalized
-    }
-    return nil
   }
 
   private static func readTextPreviewIfEligible(

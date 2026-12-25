@@ -171,7 +171,7 @@ public enum PushAuthHelper {
     switch authStore.readCredentials() {
     case .empty, .unreadable:
       return .unauthenticated
-    case .temporarilyUnavailable(_, let message):
+    case .temporarilyUnavailable(_, let message), .configurationError(_, let message):
       return .transientFailure(message)
     case .ok(let record):
       let hasPendingAttempt = !(record.pendingAttemptId?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
@@ -219,9 +219,9 @@ public enum PushAuthHelper {
     switch result {
     case .ok(let accessToken, _, _):
       return .ready(instanceUrl: fallbackInstanceUrl, accessToken: accessToken)
-    case .noCredentials, .terminalRejected:
+    case .noCredentials, .terminalRejected, .revoked:
       return .unauthenticated
-    case .transientError(let message, _, _):
+    case .transientError(let message, _, _), .configurationError(_, let message):
       return .transientFailure(message)
     case .appTooOld:
       return .transientFailure("Outpost app version requires update.")

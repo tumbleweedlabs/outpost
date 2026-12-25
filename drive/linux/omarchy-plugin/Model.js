@@ -19,11 +19,14 @@ var VALID_TABS = {
   shares: true
 }
 
+// Material Design Nerd Font drive & status glyphs (unified with macOS/Strata/Folio drive icon):
+// idle: nf-md-harddisk (U+F02CA), syncing: nf-md-sync (U+F04E6),
+// paused/offline/signed-out: nf-md-harddisk_remove (U+F104C), conflict/error: nf-md-alert (U+F0026).
 var BAR_ICON_GLYPHS = {
-  idle: "\udb80\udd5f",
-  syncing: "\udb81\ude3f",
-  paused: "\udb80\udd64",
-  conflict: "\udb82\udde0"
+  idle: "\udb80\udeca",
+  syncing: "\udb81\udce6",
+  paused: "\udb84\udc4c",
+  conflict: "\udb80\udc26"
 }
 
 var SUPPORTED_FILE_MANAGERS = [

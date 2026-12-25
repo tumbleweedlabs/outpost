@@ -165,6 +165,8 @@ final class AuthRefreshHelperViewController: UIViewController {
         summary = "Status: Temporarily unavailable (\(code))\n\(message)"
       case .unreadable(let code, let message):
         summary = "Status: Unreadable (\(code))\n\(message)\nPlease sign in again in Outpost."
+      case .configurationError(let code, let message):
+        summary = "Status: Configuration error (\(code))\n\(message)"
       case .ok(let record):
         // Never display raw access/refresh token secrets in UI or logs.
         summary = [
@@ -193,6 +195,10 @@ final class AuthRefreshHelperViewController: UIViewController {
       return "APP_TOO_OLD minRevision=\(minRev.map(String.init) ?? "unknown")"
     case .terminalRejected(let reason, let code, _):
       return "TERMINAL_REJECTED reason=\(reason.rawValue) code=\(code ?? "none")"
+    case .revoked(let action):
+      return "REVOKED action=\(action.rawValue)"
+    case .configurationError(let code, let message):
+      return "CONFIGURATION_ERROR code=\(code) \(message)"
     case .transientError(let message, let httpStatus, _):
       return "TRANSIENT_ERROR http=\(httpStatus.map(String.init) ?? "none") \(message)"
     }
