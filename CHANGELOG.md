@@ -2,6 +2,48 @@
 
 ## [Unreleased]
 
+## v1.0.5-beta.3
+
+Third beta release for `v1.0.5`, shipping **Zero-Wait UX** across the Go
+server, Web, and Mobile (#1377, PR #1414), **Outpost Drive Wave 2 for macOS**
+(#1345, PR #1411, PR #1413), **Mobile Reliability, Recoverable Trash, and the
+Shared Web File Previewer** (#1276, PR #1342), plus S3 Drive, Notes undo, and
+CI stability fixes (PRs #1359, #1360, #1372, #1374). Applies 8 additive
+migrations (`138 → 146`) when upgrading from `v1.0.5-beta.2` (11 additive
+migrations `135 → 146` from `v1.0.4` or `v1.0.5-beta.1`). See the
+[v1.0.5-beta.3 release notes](docs/releases/v1.0.5-beta.3.md) for full details
+and upgrade steps.
+
+- **Zero-Wait UX (#1377, #1379–#1409, PR #1414):** Adds Go HTTP gzip
+  compression, privacy-safe weak `ETag`/`304`, separated SQLite reader/writer
+  pools, 500-event SSE replay, `storage.usage_changed` and
+  `mobile_push.updated` SSE events, single-pass Calendar/Birthday batching with
+  370-day windows, Drive/Notes `RWMutex` read concurrency and batched Notes
+  lookups, materialized Mail VIPs and Rule view scopes with small `cid:` HTML
+  inlining, `content-available: 1` non-Mail iOS push wakes, Shared Device
+  Sessions with 30-minute idle / 30-second close-beacon auto sign-out, and
+  two-level Admin/User browser cache controls with live cross-tab wipes. On
+  Web, adds React 19 `<Activity>` App keep-alive with CodeMirror 6 preservation,
+  per-User IndexedDB read-through caching and single-leader SSE delta sync,
+  zero idle polling loops, frame-1 Email safe HTML, instant local-first Unified
+  Search, optimistic mutations with rollback across all Apps, and
+  `@tanstack/react-virtual` list/board/table virtualization. On Mobile, upgrades
+  `cache.db` to v6, enables online SQLite-first reads across all six Apps,
+  paints Email safe HTML on frame 1, eliminates foreground refetch storms, and
+  adds Low Power Mode deferral and Android WorkManager split cadence.
+- **Outpost Drive Wave 2 — macOS (#1345, PR #1411, PR #1413):** Ships the
+  native macOS File Provider extension, menu-bar app, SwiftUI Offline Manager,
+  and `outpost-drive` CLI with security-scoped Finder/restore access.
+- **Mobile Reliability, Recoverable Trash & Shared Web File Previewer (#1276, PR #1342):**
+  Adds soft Trash and restore for Contacts, Address Books, and Calendars
+  (`00139`–`00141`), consolidates Web previews onto one shared File Previewer,
+  upgrades Notes conflict handling to 3-way merge, and hardens Mobile offline
+  prefetch and sync reliability.
+- **Fixes & Stability (PRs #1359, #1360, #1372, #1374):** Fixes S3
+  dotfile/ghost-prefix issues, Drive job dismissal, Notes undo history
+  isolation across auto-merges, web Mail triage/undo races, iOS
+  `OutpostPushModule` compilation, and flaky CI test suites.
+
 ## v1.0.5-beta.2
 
 Second beta release for `v1.0.5`, shipping **Outpost Drive Wave 1** (#1277,
