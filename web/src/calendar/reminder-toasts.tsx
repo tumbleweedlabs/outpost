@@ -48,7 +48,16 @@ export function calendarReminderDismissalID(key: string): string {
 }
 
 function publishActiveReminders(userID: string, entries: readonly CalendarReminderEntry[]) {
-  activeRemindersByUser.set(userID, entries.length === 0 ? emptyReminders : entries);
+  const next = entries.length === 0 ? emptyReminders : entries;
+  const previous = activeRemindersByUser.get(userID) ?? emptyReminders;
+  if (
+    previous === next
+    || (previous.length === next.length
+      && previous.every((entry, i) => entry.key === next[i]!.key && entry.due === next[i]!.due && entry.reminder === next[i]!.reminder))
+  ) {
+    return;
+  }
+  activeRemindersByUser.set(userID, next);
   reminderListeners.forEach((listener) => listener());
 }
 

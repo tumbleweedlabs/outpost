@@ -1007,22 +1007,24 @@ test('Workbench Scratchpad uses private on-disk storage, exposes rich-text toolb
   await post(context, origin, '/auth/setup', admin);
 
   const conflicts: string[] = [];
+  let sawScratchpadGet = false;
   page.on('response', (res) => {
     if (res.url().includes('/api/v1/notes/') && res.status() === 412) {
       conflicts.push(`${res.request().method()} ${res.url()}`);
     }
+    if (res.url().endsWith('/api/v1/notes/scratchpad') && res.request().method() === 'GET' && res.ok()) {
+      sawScratchpadGet = true;
+    }
   });
 
   // On desktop /tasks, opening Workbench opens Scratchpad directly (Tasks tab hidden)
-  // via GET /api/v1/notes/scratchpad without creating any Drive file in Notes/.
+  // via GET /api/v1/notes/scratchpad (either during background warmup or on open)
+  // without creating any Drive file in Notes/.
   await page.goto('/tasks');
   await expect(page.getByTestId('workbench-toggle')).toBeVisible();
 
-  const openScratchpadResp = page.waitForResponse(
-    (r) => r.url().endsWith('/api/v1/notes/scratchpad') && r.request().method() === 'GET' && r.ok(),
-  );
   await page.getByTestId('workbench-toggle').click();
-  await openScratchpadResp;
+  await expect.poll(() => sawScratchpadGet).toBe(true);
 
   await expect(page.getByTestId('workbench-tab-tasks')).toHaveCount(0);
   await expect(page.getByTestId('workbench-panel-scratchpad')).toBeVisible();
@@ -1169,15 +1171,19 @@ test('Workbench Scratchpad Save as Note flushes first, sends Idempotency-Key, pr
   await page.setViewportSize({ width: 1440, height: 900 });
   await post(context, origin, '/auth/setup', admin);
 
+  let sawScratchpadGet = false;
+  page.on('response', (res) => {
+    if (res.url().endsWith('/api/v1/notes/scratchpad') && res.request().method() === 'GET' && res.ok()) {
+      sawScratchpadGet = true;
+    }
+  });
+
   await page.goto('/calendar?view=month');
   await expect(page.getByRole('button', { name: 'Today', exact: true })).toBeVisible();
 
-  const openResp = page.waitForResponse(
-    (r) => r.url().endsWith('/api/v1/notes/scratchpad') && r.request().method() === 'GET' && r.ok(),
-  );
   await page.getByTestId('workbench-toggle').click();
   await page.getByTestId('workbench-tab-scratchpad').click();
-  await openResp;
+  await expect.poll(() => sawScratchpadGet).toBe(true);
 
   const wbEditor = page.getByTestId('workbench-scratchpad-editor').locator('.cm-content');
   const saveAsNoteBtn = page.getByTestId('workbench-scratchpad-save-as-note');

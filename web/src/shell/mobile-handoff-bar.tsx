@@ -26,9 +26,8 @@ interface MobileHandoffBarProps {
  * Updates its Chrome `intent://` link live as the router navigates.
  */
 export function MobileHandoffBar({ userAgent, origin, storage }: MobileHandoffBarProps = {}) {
-  const { pathname, searchStr } = useLocation({
-    select: (location) => ({ pathname: location.pathname, searchStr: location.searchStr }),
-  });
+  const pathname = useLocation({ select: (location) => location.pathname });
+  const searchStr = useLocation({ select: (location) => location.searchStr });
   const [dismissed, setDismissed] = useState<boolean>(() => isAndroidHandoffDismissed(storage));
 
   if (dismissed) return null;

@@ -583,7 +583,11 @@ test.describe('Drive sidebar folder tree', () => {
       async (route) => {
         const url = new URL(route.request().url());
         const parentID = url.searchParams.get('parent_id');
-        fetchedParents.push(parentID);
+        // Ignore background cross-App warmup (e.g. Notes folder-tree prewarm), which
+        // always tags requests with `X-Outpost-Activity: background`.
+        if (route.request().headers()['x-outpost-activity'] !== 'background') {
+          fetchedParents.push(parentID);
+        }
         if (parentID === filesID && url.searchParams.has('cursor') && failFilesPage2) {
           filesPage2Failures += 1;
           await route.fulfill({

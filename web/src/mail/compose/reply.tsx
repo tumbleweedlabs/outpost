@@ -4,14 +4,20 @@ import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useSta
 import { preferencesQuery } from '../../api/queries';
 import { useDateTimePreferences } from '../../lib/date-time';
 import { isPhoneViewport, useIsPhone } from '../../lib/phone';
+import { useAppActivityContext } from '../../shell/app-activity-context';
 import { useMailAccounts } from '../accounts-query';
 import { configuredShortcuts, type ShortcutActionId } from '../../shortcuts/registry';
 import { useShortcuts } from '../../shortcuts/use-shortcuts';
 import { IconButton } from '../../components/ui/icon-button';
+import { LazyBoundary, lazyComponent } from '../../components/ui/lazy-boundary';
 import { fromAddress, getReplySeed } from './drafts';
-import { openCompose, registerInlineHost, useCompose, type ReplyKind } from './store';
+import { hasInlineHost, openCompose, registerInlineHost, useCompose, type ReplyKind } from './store';
 import '../conversation-reader.css';
 import '../mail.css';
+
+const LazyComposeSheet = lazyComponent(() =>
+  import('./compose-sheet').then((m) => ({ default: m.ComposeSheet })),
+);
 
 const replyShortcuts: Partial<Record<ShortcutActionId, ReplyKind>> = {
   'email.reply': 'reply',
@@ -160,31 +166,48 @@ export function useInlineReplyFor(threadID: string) {
 
 // The reply being written to this conversation, inline above the message it
 // answers. A reply docked when the User left comes back here, with what was
-// typed meanwhile. The actual ComposeSheet is portaled here by ComposeHost
-// (outside Mail's <Activity> boundary) so hiding Mail unmounts the inline
-// composer cleanly without leaving a duplicate hidden .compose-sheet in DOM.
-export function InlineReply({ userID: _userID, threadID }: { userID: string; threadID: string }) {
+// typed meanwhile.
+export function InlineReply({ userID, threadID }: { userID: string; threadID: string }) {
   const isPhone = useIsPhone();
-  const hostRef = useRef<HTMLDivElement>(null);
+  const activity = useAppActivityContext();
+  const activityVisible = activity?.active ?? true;
   const undock = useCompose((s) => s.undock);
+  const session = useCompose((s) => s.session);
   const view = useCompose((s) => s.view);
+  const mountedKeyRef = useRef<number | null>(null);
+  const handleInlineMount = useCallback((key: number) => {
+    mountedKeyRef.current = key;
+  }, []);
   useLayoutEffect(() => {
-    if (isPhone) return undefined;
-    const el = hostRef.current;
-    if (!el) return undefined;
+    if (isPhone || !activityVisible) return undefined;
     // Children's effects run before their parent's, so this slot counts as a
     // host itself before asking for the reply back.
     const release = registerInlineHost(threadID);
-    useCompose.getState().setInlinePortal(threadID, el);
     undock(threadID);
     return () => {
       release();
-      useCompose.getState().clearInlinePortal(threadID, el);
+      const state = useCompose.getState();
+      const current = state.session;
+      if (
+        current?.placement === 'inline'
+        && current.seed.reply?.threadID === threadID
+        && !hasInlineHost(threadID)
+      ) {
+        state.dock(current.key, state.capture?.() ?? current.seed);
+      }
     };
-  }, [isPhone, threadID, undock]);
+  }, [activityVisible, isPhone, threadID, undock]);
   useEffect(() => {
-    if (!isPhone && view === 'docked') undock(threadID);
-  }, [isPhone, threadID, undock, view]);
-  if (isPhone) return null;
-  return <div ref={hostRef} className="mail-inline-reply-host" />;
+    if (!isPhone && activityVisible && view === 'docked') undock(threadID);
+  }, [activityVisible, isPhone, threadID, undock, view]);
+  if (!activityVisible || isPhone || session?.placement !== 'inline' || session.seed.reply?.threadID !== threadID) return null;
+  return (
+    <LazyBoundary
+      label="Email composer"
+      resetKey={session.key}
+      onError={() => useCompose.getState().close(session.key)}
+    >
+      <LazyComposeSheet key={session.key} userID={userID} session={session} mode="inline" onInlineMount={handleInlineMount} />
+    </LazyBoundary>
+  );
 }

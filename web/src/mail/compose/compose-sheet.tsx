@@ -2,7 +2,6 @@ import { ArrowLeft, CalendarPlus, Clock, ExternalLink, Maximize2, Minimize2, Min
 import { useQueries, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useLocation } from '@tanstack/react-router';
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent as ReactPointerEvent } from 'react';
-import { createPortal } from 'react-dom';
 import { apiClient } from '../../api/client';
 import { preferencesQuery, useCapabilities } from '../../api/queries';
 import { requireData } from '../../api/result';
@@ -2325,26 +2324,16 @@ export function ComposeSheet({
   );
 }
 
-// ComposeHost lives in the workspace shell (outside Mail's <Activity> slot)
-// and owns rendering the open message whether docked or portaled inline into
-// its conversation host. The unified `c` shortcut is owned by the shell.
+// ComposeHost lives in the workspace shell and renders the open message when
+// it is docked. An inline reply is rendered by its conversation (reply.tsx).
+// The unified `c` shortcut is owned by the workspace shell (`shell.create`).
 export function ComposeHost({ userID }: { userID: string }) {
   const session = useCompose((s) => s.session);
   const sending = useCompose((s) => s.sending);
-  const inlinePortal = useCompose((s) => s.inlinePortal);
-  const showInline =
-    session?.placement === 'inline'
-    && inlinePortal !== null
-    && inlinePortal.threadID === session.seed.reply?.threadID
-    && inlinePortal.element.isConnected;
 
   return (
     <>
       {session?.placement === 'docked' && <ComposeSheet key={session.key} userID={userID} session={session} />}
-      {showInline && createPortal(
-        <ComposeSheet key={session.key} userID={userID} session={session} mode="inline" />,
-        inlinePortal.element,
-      )}
       {sending && (
         <SendToast
           key={

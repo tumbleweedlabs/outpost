@@ -499,11 +499,40 @@ const taskNoticeSourcesByUser = new Map<string, Map<string, readonly TaskNotific
 const taskNoticeSnapshotCache = new Map<string, TaskNotificationsSnapshot>();
 const taskNoticeListeners = new Set<() => void>();
 
-function rebuildTaskNotificationsSnapshot(userID: string) {
+function sameTaskNotice(a: TaskNotificationNotice, b: TaskNotificationNotice): boolean {
+  return (
+    a.id === b.id
+    && a.revision === b.revision
+    && a.taskID === b.taskID
+    && a.taskRef === b.taskRef
+    && a.title === b.title
+    && a.detail === b.detail
+    && a.tone === b.tone
+    && a.actionLabel === b.actionLabel
+    && a.testID === b.testID
+  );
+}
+
+function sameTaskNotificationsSnapshot(a: TaskNotificationsSnapshot, b: TaskNotificationsSnapshot): boolean {
+  if (a.loadedPrefixes.length !== b.loadedPrefixes.length || a.notices.length !== b.notices.length) {
+    return false;
+  }
+  for (let i = 0; i < a.loadedPrefixes.length; i += 1) {
+    if (a.loadedPrefixes[i] !== b.loadedPrefixes[i]) return false;
+  }
+  for (let i = 0; i < a.notices.length; i += 1) {
+    if (!sameTaskNotice(a.notices[i]!, b.notices[i]!)) return false;
+  }
+  return true;
+}
+
+function rebuildTaskNotificationsSnapshot(userID: string): boolean {
+  const previous = taskNoticeSnapshotCache.get(userID) ?? emptyTaskNoticesSnapshot;
   const bySource = taskNoticeSourcesByUser.get(userID);
   if (!bySource || bySource.size === 0) {
+    if (previous === emptyTaskNoticesSnapshot) return false;
     taskNoticeSnapshotCache.set(userID, emptyTaskNoticesSnapshot);
-    return;
+    return true;
   }
   const notices: TaskNotificationNotice[] = [];
   const loadedPrefixes: string[] = [];
@@ -511,7 +540,10 @@ function rebuildTaskNotificationsSnapshot(userID: string) {
     loadedPrefixes.push(`tasks:${sourceID}:`);
     notices.push(...entries);
   }
-  taskNoticeSnapshotCache.set(userID, { notices, loadedPrefixes });
+  const next: TaskNotificationsSnapshot = { notices, loadedPrefixes };
+  if (sameTaskNotificationsSnapshot(previous, next)) return false;
+  taskNoticeSnapshotCache.set(userID, next);
+  return true;
 }
 
 export function readTaskNotificationsSnapshot(userID: string): TaskNotificationsSnapshot {
@@ -549,8 +581,9 @@ export function publishTaskNotifications(
     id: normalizeTaskNoticeID(sourceID, notice.id),
   }));
   bySource.set(sourceID, normalized);
-  rebuildTaskNotificationsSnapshot(userID);
-  taskNoticeListeners.forEach((listener) => listener());
+  if (rebuildTaskNotificationsSnapshot(userID)) {
+    taskNoticeListeners.forEach((listener) => listener());
+  }
 }
 
 /** Unregisters a previously published Tasks notification source. */
@@ -559,8 +592,9 @@ export function clearTaskNotifications(userID: string, sourceID: string) {
   if (!bySource || !bySource.has(sourceID)) return;
   bySource.delete(sourceID);
   if (bySource.size === 0) taskNoticeSourcesByUser.delete(userID);
-  rebuildTaskNotificationsSnapshot(userID);
-  taskNoticeListeners.forEach((listener) => listener());
+  if (rebuildTaskNotificationsSnapshot(userID)) {
+    taskNoticeListeners.forEach((listener) => listener());
+  }
 }
 
 function useTaskNotificationsSnapshot(userID: string): TaskNotificationsSnapshot {
