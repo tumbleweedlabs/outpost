@@ -1447,6 +1447,34 @@ impl ContentCache {
             });
         }
 
+        let marks_list = self.storage.list_available_offline_marks()?;
+        let exclusions: BTreeSet<String> = self
+            .storage
+            .list_available_offline_exclusions()?
+            .into_iter()
+            .collect();
+        let stored_offline_db = self.storage.list_offline_files()?;
+        let stored_offline_disk = self.local_store.list_offline_item_ids()?;
+
+        // Fast path: when nothing is marked Available Offline and there are no stored
+        // offline files or exclusions to prune, avoid scanning the entire `remote_items`
+        // table on every sync replay / delta tick.
+        if marks_list.is_empty()
+            && exclusions.is_empty()
+            && stored_offline_db.is_empty()
+            && stored_offline_disk.is_empty()
+        {
+            if let Some(raw) = priority_path {
+                let normalized = normalize_rel_path(raw);
+                if self.storage.get_remote_item_by_path(&normalized)?.is_none() {
+                    return Err(DriveError::ItemNotFound {
+                        item_id: normalized,
+                    });
+                }
+            }
+            return Ok(OfflineSyncReport::default());
+        }
+
         let all_items = self.storage.list_remote_items()?;
         let items_by_id: BTreeMap<String, RemoteDriveItem> = all_items
             .iter()
@@ -1469,15 +1497,9 @@ impl ContentCache {
             None => BTreeSet::new(),
         };
 
-        let marks_list = self.storage.list_available_offline_marks()?;
         let marks_map: BTreeMap<String, AvailableOfflineMark> = marks_list
             .iter()
             .map(|m| (m.item_id.clone(), m.clone()))
-            .collect();
-        let exclusions: BTreeSet<String> = self
-            .storage
-            .list_available_offline_exclusions()?
-            .into_iter()
             .collect();
 
         let mut effective_files: Vec<RemoteDriveItem> = Vec::new();
@@ -1499,12 +1521,9 @@ impl ContentCache {
         // Prune stale/deleted offline files (including items deleted during a 410 gap)
         // once a complete snapshot exists.
         if self.storage.sync_state()?.snapshot_complete {
-            let mut stored_offline_ids: BTreeSet<String> = self
-                .local_store
-                .list_offline_item_ids()?
-                .into_iter()
-                .collect();
-            for rec in self.storage.list_offline_files()? {
+            let mut stored_offline_ids: BTreeSet<String> =
+                stored_offline_disk.into_iter().collect();
+            for rec in stored_offline_db {
                 stored_offline_ids.insert(rec.item_id);
             }
 

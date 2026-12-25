@@ -301,24 +301,30 @@ fn insert_path_and_ancestors(raw_path: &str, out: &mut HashSet<String>) {
     }
 }
 
-fn insert_item_and_ancestors(
+fn insert_item_and_ancestors_from_storage(
+    storage: &AccountStorage,
     item_id: &str,
-    remote_by_id: &HashMap<String, RemoteDriveItem>,
+    remote_cache: &mut HashMap<String, Option<RemoteDriveItem>>,
     out_ids: &mut HashSet<String>,
     out_paths: &mut HashSet<String>,
 ) {
-    let mut cur = item_id;
+    let mut cur = item_id.to_string();
     let mut visited = 0usize;
     while !cur.is_empty() && visited < 128 {
-        if !out_ids.insert(cur.to_string()) {
+        if !out_ids.insert(cur.clone()) {
             break;
         }
         visited += 1;
-        let Some(node) = remote_by_id.get(cur) else {
+        let node_opt = remote_cache
+            .entry(cur.clone())
+            .or_insert_with(|| storage.get_remote_item(&cur).ok().flatten());
+        let Some(node) = node_opt.as_ref() else {
             break;
         };
-        insert_path_and_ancestors(&node.path, out_paths);
-        cur = node.parent_id.as_str();
+        let path = node.path.clone();
+        let parent_id = node.parent_id.clone();
+        insert_path_and_ancestors(&path, out_paths);
+        cur = parent_id;
     }
 }
 
@@ -330,26 +336,41 @@ impl BatchLookupContext {
     fn load_from_storage(storage: &AccountStorage) -> Self {
         let pending = storage.list_pending_changes().unwrap_or_default();
         let conflicts = storage.list_conflicts().unwrap_or_default();
-        let remote_items = storage.list_remote_items().unwrap_or_default();
-        let remote_by_id: HashMap<String, RemoteDriveItem> = remote_items
-            .into_iter()
-            .map(|item| (item.id.clone(), item))
-            .collect();
+        if pending.is_empty() && conflicts.is_empty() {
+            return Self {
+                has_any_conflict: false,
+                has_any_error: false,
+                has_any_uploading: false,
+                has_any_pending: false,
+                conflict_paths: HashSet::new(),
+                conflict_item_ids: HashSet::new(),
+                error_paths: HashSet::new(),
+                error_item_ids: HashSet::new(),
+                uploading_paths: HashSet::new(),
+                uploading_item_ids: HashSet::new(),
+                pending_paths: HashSet::new(),
+                pending_item_ids: HashSet::new(),
+            };
+        }
+
+        let mut remote_cache: HashMap<String, Option<RemoteDriveItem>> = HashMap::new();
 
         let mut conflict_paths = HashSet::with_capacity(conflicts.len());
         let mut conflict_item_ids = HashSet::with_capacity(conflicts.len());
         for c in &conflicts {
             let resolved_id = resolve_temp_id_chain(storage, &c.item_id);
-            insert_item_and_ancestors(
+            insert_item_and_ancestors_from_storage(
+                storage,
                 &resolved_id,
-                &remote_by_id,
+                &mut remote_cache,
                 &mut conflict_item_ids,
                 &mut conflict_paths,
             );
             if resolved_id != c.item_id {
-                insert_item_and_ancestors(
+                insert_item_and_ancestors_from_storage(
+                    storage,
                     &c.item_id,
-                    &remote_by_id,
+                    &mut remote_cache,
                     &mut conflict_item_ids,
                     &mut conflict_paths,
                 );
@@ -384,9 +405,21 @@ impl BatchLookupContext {
 
             if let Some(ref raw_id) = p.item_id {
                 let resolved_id = resolve_temp_id_chain(storage, raw_id);
-                insert_item_and_ancestors(&resolved_id, &remote_by_id, target_ids, target_paths);
+                insert_item_and_ancestors_from_storage(
+                    storage,
+                    &resolved_id,
+                    &mut remote_cache,
+                    target_ids,
+                    target_paths,
+                );
                 if resolved_id != *raw_id {
-                    insert_item_and_ancestors(raw_id, &remote_by_id, target_ids, target_paths);
+                    insert_item_and_ancestors_from_storage(
+                        storage,
+                        raw_id,
+                        &mut remote_cache,
+                        target_ids,
+                        target_paths,
+                    );
                 }
             }
             if let Some(ref lp) = p.local_path {

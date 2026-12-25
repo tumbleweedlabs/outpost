@@ -399,8 +399,7 @@ fn is_file_locally_available(
             Ok(ItemHydrationState::AvailableOffline)
         );
     }
-    tree.items_by_id
-        .get(resolved_id)
+    tree.get_item(resolved_id)
         .is_some_and(|item| is_file_cached_complete(storage, item, resolved_id))
 }
 
@@ -451,8 +450,7 @@ fn is_effectively_offline_in_tree(
         return true;
     }
     let mut cur = tree
-        .items_by_id
-        .get(item_id)
+        .get_item(item_id)
         .map(|i| i.parent_id.as_str())
         .unwrap_or("");
     let mut depth = 0usize;
@@ -466,8 +464,7 @@ fn is_effectively_offline_in_tree(
             }
         }
         cur = tree
-            .items_by_id
-            .get(cur)
+            .get_item(cur)
             .map(|i| i.parent_id.as_str())
             .unwrap_or("");
         depth += 1;
@@ -518,7 +515,7 @@ fn insert_item_and_ancestors(
             break;
         }
         visited += 1;
-        let Some(node) = tree.items_by_id.get(cur) else {
+        let Some(node) = tree.get_item(cur) else {
             break;
         };
         insert_path_and_ancestors(&node.rel_path, out_paths);
