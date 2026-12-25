@@ -227,6 +227,7 @@ import {
   type TextFileStore,
 } from '../storage';
 import {
+  ALL_WARMUP_PILLARS,
   DEFAULT_HEALTH_PROBE_INTERVAL_MS,
   classifyReachabilityFailure,
   composeInvalidationRegistries,
@@ -235,19 +236,28 @@ import {
   createInstanceReachabilityTracker,
   createMailCacheInvalidationRegistry,
   createMobileSyncEngine,
+  createMobileWarmupCoordinator,
   createPreferencesInvalidationRegistry,
   createPushDeviceInvalidationRegistry,
   invalidateDefaultQueriesForChange,
+  isDeltaSyncedQueryKey,
+  isTabFocused,
+  isWarmupPillar,
+  refetchInvalidatedQueriesForPillar,
   runBackgroundReadPrefetch,
   runDeltaCatchUp,
+  subscribeTabFocusChange,
+  type DevicePowerState,
   type InactiveTabInvalidationRegistryHandle,
   type InstanceHealthProbe,
   type InstanceReachabilityTracker,
   type MailCacheInvalidationHandle,
   type MobileSyncEngine,
+  type MobileWarmupCoordinator,
   type SyncChangeItem,
   type SyncClock,
   type SyncTimerHandle,
+  type WarmupPillar,
 } from '../sync';
 import { ToastHost, closeToast } from '../surfaces';
 import {
@@ -299,6 +309,41 @@ import {
 import { StorageStartupErrorBanner } from './StorageStartupErrorBanner';
 
 const MAX_STARTUP_STORAGE_ERRORS = 10;
+
+function loadMailBackgroundPrefetch() {
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  return require('../sync/mail-background-prefetch') as typeof import('../sync/mail-background-prefetch');
+}
+
+function loadCalendarBackgroundPrefetch() {
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  return require('../sync/calendar-background-prefetch') as typeof import('../sync/calendar-background-prefetch');
+}
+
+function loadContactsBackgroundPrefetch() {
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  return require('../sync/contacts-background-prefetch') as typeof import('../sync/contacts-background-prefetch');
+}
+
+function loadTasksBackgroundPrefetch() {
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  return require('../sync/tasks-background-prefetch') as typeof import('../sync/tasks-background-prefetch');
+}
+
+function loadDriveBackgroundPrefetch() {
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  return require('../sync/drive-background-prefetch') as typeof import('../sync/drive-background-prefetch');
+}
+
+function loadNotesBackgroundPrefetch() {
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  return require('../sync/notes-background-prefetch') as typeof import('../sync/notes-background-prefetch');
+}
+
+function loadScratchpadSessionModule() {
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  return require('../notes/scratchpad-session') as typeof import('../notes/scratchpad-session');
+}
 
 function formatStartupStorageError(
   error: unknown,
@@ -549,10 +594,14 @@ export interface LiveMobileRuntimeConfig {
   readonly enableNetworkListener?: boolean;
   /** Register Outpost's native background refresh & 24h queued-mail flush worker when signed in (default `true`). */
   readonly enableBackgroundMailTask?: boolean;
+  /** Eagerly hydrate all six Apps (Mail + Mail Views page 1, Tasks, Calendar, Contacts, Drive, Notes) on sign-in (default `true`). */
+  readonly enableSignInHydration?: boolean;
   /** Eagerly pre-cache all Contacts (list + full detail records) on sign-in (default `true`). */
   readonly enableContactsPrefetch?: boolean;
   /** Eagerly hydrate offline Markdown note text (`500 MiB` store) on sign-in & cache rebuilds (default `true`). */
   readonly enableNotesPrefetch?: boolean;
+  /** Injectable OS battery / Low Power Mode reader for foreground-resume deferral tests. */
+  readonly readPowerState?: () => Promise<DevicePowerState>;
   /** Injectable `outpost-background-refresh` / `expo-task-manager` adapter for tests. */
   readonly backgroundTaskAdapter?: BackgroundMailSendTaskAdapter;
   /** Injectable `expo-notifications` adapter for contextual ~2h waiting-mail reminders. */
@@ -1014,6 +1063,28 @@ export const OFFLINE_PERSISTED_QUERY_GC_TIME_MS = 24 * 60 * 60 * 1000;
 export const COLD_LAUNCH_HYDRATION_TIMEOUT_MS = 1_500;
 
 /**
+ * Delta-backed default `staleTime` for mobile TanStack Query entries (#1406 / ADR-0040).
+ * Paired with `refetchOnWindowFocus: false` so `MobileSyncEngine` delta catch-up
+ * (`/api/v1/sync/changes`) is the sole foreground-resume trigger — returning to the
+ * foreground with zero server changes fires zero duplicate App query refetches.
+ */
+export const DELTA_BACKED_QUERY_STALE_TIME_MS = 5 * 60_000;
+
+/** Creates the default mobile `QueryClient` with storm-free foreground-resume defaults. */
+export function createMobileQueryClient(): QueryClient {
+  return new QueryClient({
+    defaultOptions: {
+      queries: {
+        gcTime: OFFLINE_PERSISTED_QUERY_GC_TIME_MS,
+        staleTime: (query) =>
+          isDeltaSyncedQueryKey(query.queryKey) ? DELTA_BACKED_QUERY_STALE_TIME_MS : 0,
+        refetchOnWindowFocus: false,
+      },
+    },
+  });
+}
+
+/**
  * Root composition boundary for Stage B mobile adapters.
  * Keeps auth (#1042/#1043), storage & TanStack Query (#1044), sync & offline
  * reachability (#1045), Pending Changes (#1046), and final Settings/wipe wiring (#1047)
@@ -1034,16 +1105,7 @@ export function RootProviders({
   liveRuntime,
 }: RootProvidersProps) {
   const isLiveMode = enableLiveRuntime || liveRuntime !== undefined;
-  const [defaultQueryClient] = useState(
-    () =>
-      new QueryClient({
-        defaultOptions: {
-          queries: {
-            gcTime: OFFLINE_PERSISTED_QUERY_GC_TIME_MS,
-          },
-        },
-      }),
-  );
+  const [defaultQueryClient] = useState(() => createMobileQueryClient());
   const queryClient = providedQueryClient ?? defaultQueryClient;
 
   // Release any pending TanStack Query GC timers owned by the internal default
@@ -1302,8 +1364,10 @@ export function RootProviders({
   const liveStorageRef = useRef<MobileStorage | null>(null);
   const liveAutomaticFileCacheRef = useRef<AutomaticFileCache | null>(null);
   const liveNotesHydratorRef = useRef<OfflineNotesHydrator | null>(null);
-  // The signed-in API client for background refresh steps (set once it exists).
+  const liveWarmupCoordinatorRef = useRef<MobileWarmupCoordinator | null>(null);
+  // The signed-in API clients for background refresh & quiet inactive-tab steps (set once they exist).
   const wiredApiClientRef = useRef<OutpostApiClient | null>(null);
+  const backgroundApiClientRef = useRef<OutpostApiClient | null>(null);
   const liveDriveTransferManagerRef = useRef<DriveTransferManager | null>(null);
   const [liveDriveTransferManager, setLiveDriveTransferManager] =
     useState<DriveTransferManager | null>(null);
@@ -2231,7 +2295,8 @@ export function RootProviders({
 
   useEffect(() => {
     wiredApiClientRef.current = wiredApiClient;
-  }, [wiredApiClient]);
+    backgroundApiClientRef.current = backgroundApiClient;
+  }, [wiredApiClient, backgroundApiClient]);
 
   // L2: Retry credential unlock when phone booted before first unlock
   // (`temporarily_unavailable`), both on manual tap and automatically on foreground resume.
@@ -2900,7 +2965,31 @@ export function RootProviders({
       });
       const handleNotesOrDriveDelta = (qc: QueryClient, change: SyncChangeItem) => {
         invalidateDefaultQueriesForChange(qc, change);
-        liveNotesHydratorRef.current?.queueSyncChanges([change]);
+        const hydrator = liveNotesHydratorRef.current;
+        if (hydrator) {
+          if (isTabFocused('notes')) {
+            hydrator.queueSyncChanges([change]);
+          } else {
+            const coordinator = liveWarmupCoordinatorRef.current;
+            if (!coordinator) {
+              hydrator.queueSyncChanges([change]);
+            } else {
+              void coordinator.shouldDeferInactiveBackfill().then((defer) => {
+                if (cancelled || liveStorageRef.current !== storage) {
+                  return;
+                }
+                if (defer && !isTabFocused('notes')) {
+                  const normalizedResource = change.resource_type.trim().toLowerCase();
+                  if (normalizedResource !== 'storage' && normalizedResource !== 'trash_item') {
+                    coordinator.markPillarDeferred('notes');
+                  }
+                } else {
+                  liveNotesHydratorRef.current?.queueSyncChanges([change]);
+                }
+              });
+            }
+          }
+        }
         // A Note edited elsewhere inside an Available Offline folder refreshes too.
         if (isAvailableOfflineSyncChange(change)) {
           void liveDriveTransferManagerRef.current?.syncFromDriveChanges([change]).catch(() => undefined);
@@ -2938,21 +3027,34 @@ export function RootProviders({
           emitSyncChange(change);
         },
       };
-      const shouldRunQuietForegroundRefresh = () =>
-        !cancelled &&
-        foregroundLifecycleSource.getState() === 'foreground' &&
-        liveStorageRef.current === storage &&
-        Boolean(wiredApiClientRef.current);
+      const shouldRunQuietForegroundRefresh = async (pillar?: string): Promise<boolean> => {
+        if (
+          cancelled ||
+          foregroundLifecycleSource.getState() !== 'foreground' ||
+          liveStorageRef.current !== storage ||
+          !wiredApiClientRef.current
+        ) {
+          return false;
+        }
+        const coordinator = liveWarmupCoordinatorRef.current;
+        if (coordinator && (await coordinator.shouldDeferInactiveBackfill())) {
+          if (isWarmupPillar(pillar)) {
+            coordinator.markPillarDeferred(pillar);
+          }
+          return false;
+        }
+        return true;
+      };
 
       mailCacheInvalidation = createMailCacheInvalidationRegistry({
         cacheStore: storage.cache,
         shouldRunQuietRefresh: shouldRunQuietForegroundRefresh,
         onInactiveMailRefresh: async ({ threadIds, messageIds, signal }) => {
-          const apiClient = wiredApiClientRef.current;
+          const apiClient = backgroundApiClientRef.current ?? wiredApiClientRef.current;
           if (!apiClient || cancelled || liveStorageRef.current !== storage) {
             return;
           }
-          const { runMailBackgroundPrefetch } = await import('../sync/mail-background-prefetch');
+          const { runMailBackgroundPrefetch } = loadMailBackgroundPrefetch();
           const currentAuthState = liveAuthStore.getState();
           const caps = currentAuthState.status === 'signed_in' ? currentAuthState.capabilities : [];
           await runMailBackgroundPrefetch({
@@ -2980,13 +3082,12 @@ export function RootProviders({
               if (op !== 'delete' && op !== 'upsert') {
                 return;
               }
-              const { reconcileCalendarBulkCacheForSyncChanges } = await import(
-                '../sync/calendar-background-prefetch'
-              );
+              const { reconcileCalendarBulkCacheForSyncChanges } =
+                loadCalendarBackgroundPrefetch();
               await reconcileCalendarBulkCacheForSyncChanges(storage.cache, [change]);
             },
             refresh: async ({ changes, signal }) => {
-              const apiClient = wiredApiClientRef.current;
+              const apiClient = backgroundApiClientRef.current ?? wiredApiClientRef.current;
               if (!apiClient || cancelled || liveStorageRef.current !== storage) {
                 return;
               }
@@ -2999,9 +3100,7 @@ export function RootProviders({
                     c.resource_id.trim().length > 0,
                 )
                 .map((c) => c.resource_id.trim());
-              const { runCalendarBackgroundPrefetch } = await import(
-                '../sync/calendar-background-prefetch'
-              );
+              const { runCalendarBackgroundPrefetch } = loadCalendarBackgroundPrefetch();
               const authState = liveAuthStore.getState();
               const caps = authState.status === 'signed_in' ? authState.capabilities : [];
               await runCalendarBackgroundPrefetch({
@@ -3020,13 +3119,12 @@ export function RootProviders({
               if (change.op.trim().toLowerCase() !== 'delete') {
                 return;
               }
-              const { reconcileContactsBulkCacheForSyncChanges } = await import(
-                '../sync/contacts-background-prefetch'
-              );
+              const { reconcileContactsBulkCacheForSyncChanges } =
+                loadContactsBackgroundPrefetch();
               await reconcileContactsBulkCacheForSyncChanges(storage.cache, [change]);
             },
             refresh: async ({ changes, signal }) => {
-              const apiClient = wiredApiClientRef.current;
+              const apiClient = backgroundApiClientRef.current ?? wiredApiClientRef.current;
               if (!apiClient || cancelled || liveStorageRef.current !== storage) {
                 return;
               }
@@ -3041,9 +3139,7 @@ export function RootProviders({
                     c.resource_id.trim().length > 0,
                 )
                 .map((c) => c.resource_id.trim());
-              const { runContactsBackgroundPrefetch } = await import(
-                '../sync/contacts-background-prefetch'
-              );
+              const { runContactsBackgroundPrefetch } = loadContactsBackgroundPrefetch();
               await runContactsBackgroundPrefetch({
                 apiClient,
                 cacheStore: storage.cache,
@@ -3060,19 +3156,15 @@ export function RootProviders({
               if (change.op.trim().toLowerCase() !== 'delete') {
                 return;
               }
-              const { reconcileTasksCacheForSyncChanges } = await import(
-                '../sync/tasks-background-prefetch'
-              );
+              const { reconcileTasksCacheForSyncChanges } = loadTasksBackgroundPrefetch();
               await reconcileTasksCacheForSyncChanges(storage.cache, [change]);
             },
             refresh: async ({ signal }) => {
-              const apiClient = wiredApiClientRef.current;
+              const apiClient = backgroundApiClientRef.current ?? wiredApiClientRef.current;
               if (!apiClient || cancelled || liveStorageRef.current !== storage) {
                 return;
               }
-              const { runTasksBackgroundPrefetch } = await import(
-                '../sync/tasks-background-prefetch'
-              );
+              const { runTasksBackgroundPrefetch } = loadTasksBackgroundPrefetch();
               await runTasksBackgroundPrefetch({
                 apiClient,
                 cacheStore: storage.cache,
@@ -3091,13 +3183,11 @@ export function RootProviders({
               if (change.op.trim().toLowerCase() !== 'delete') {
                 return;
               }
-              const { reconcileDriveBulkCacheForSyncChanges } = await import(
-                '../sync/drive-background-prefetch'
-              );
+              const { reconcileDriveBulkCacheForSyncChanges } = loadDriveBackgroundPrefetch();
               await reconcileDriveBulkCacheForSyncChanges(storage.cache, [change]);
             },
             refresh: async ({ changes, signal }) => {
-              const apiClient = wiredApiClientRef.current;
+              const apiClient = backgroundApiClientRef.current ?? wiredApiClientRef.current;
               if (!apiClient || cancelled || liveStorageRef.current !== storage) {
                 return;
               }
@@ -3114,9 +3204,7 @@ export function RootProviders({
                   );
                 })
                 .map((c) => c.resource_id.trim());
-              const { runDriveBackgroundPrefetch } = await import(
-                '../sync/drive-background-prefetch'
-              );
+              const { runDriveBackgroundPrefetch } = loadDriveBackgroundPrefetch();
               await runDriveBackgroundPrefetch({
                 apiClient,
                 cacheStore: storage.cache,
@@ -3130,7 +3218,7 @@ export function RootProviders({
           },
           notes: {
             refresh: async ({ changes, signal }) => {
-              const apiClient = wiredApiClientRef.current;
+              const apiClient = backgroundApiClientRef.current ?? wiredApiClientRef.current;
               if (!apiClient || cancelled || liveStorageRef.current !== storage) {
                 return;
               }
@@ -3147,10 +3235,8 @@ export function RootProviders({
                   );
                 })
                 .map((c) => c.resource_id.trim());
-              const [{ runNotesBackgroundPrefetch }, scratchpad] = await Promise.all([
-                import('../sync/notes-background-prefetch'),
-                import('../notes/scratchpad-session'),
-              ]);
+              const { runNotesBackgroundPrefetch } = loadNotesBackgroundPrefetch();
+              const scratchpad = loadScratchpadSessionModule();
               const activeQueue = liveQueueEngineRef.current;
               const stagingStore = liveNotesStagingStoreRef.current;
               await runNotesBackgroundPrefetch({
@@ -4028,77 +4114,6 @@ export function RootProviders({
 
   const effectiveReachability = providedReachability ?? liveReachabilityState;
 
-  // Eagerly cache all Contacts (books, groups, paginated directory, FTS5 search index,
-  // and full detail cards) right after sign-in so opening any Contact never flashes a
-  // loading spinner. Re-attempts automatically if initial boot happened offline.
-  useEffect(() => {
-    if (
-      !isLiveMode ||
-      !liveReady ||
-      !liveStorage ||
-      !wiredApiClient ||
-      !signedInUserId ||
-      liveRuntimeConfigRef.current?.enableContactsPrefetch === false
-    ) {
-      return;
-    }
-
-    const controller = new AbortController();
-    let completed = false;
-    let inFlight = false;
-
-    const runPrefetch = () => {
-      if (completed || inFlight || controller.signal.aborted) {
-        return;
-      }
-      if (reachabilityTracker?.getState().status === 'offline') {
-        return;
-      }
-      inFlight = true;
-      const authState = liveAuthStore?.getState();
-      const caps = authState?.status === 'signed_in' ? authState.capabilities : [];
-      const hasUnifiedContacts = supportsUnifiedContacts(caps);
-      void prefetchAllContactsToCache({
-        apiClient: backgroundApiClient ?? wiredApiClient,
-        queryClient,
-        cacheStore: liveStorage.cache,
-        hasUnifiedContacts,
-        concurrency: 2,
-        signal: controller.signal,
-      })
-        .then((res) => {
-          if (res.booksCount > 0 || res.summariesCached > 0) {
-            completed = true;
-          }
-        })
-        .catch(() => undefined)
-        .finally(() => {
-          inFlight = false;
-        });
-    };
-
-    runPrefetch();
-
-    const unsubNetwork = reachabilityTracker?.subscribeNetworkHintOnline(() => {
-      runPrefetch();
-    });
-
-    return () => {
-      controller.abort();
-      unsubNetwork?.();
-    };
-  }, [
-    isLiveMode,
-    liveReady,
-    liveStorage,
-    wiredApiClient,
-    backgroundApiClient,
-    signedInUserId,
-    liveAuthStore,
-    reachabilityTracker,
-    queryClient,
-  ]);
-
   // Memoize the 500 MiB offline note text hydrator bound to the active storage
   // and signed-in API client so no synchronous setState happens in effects.
   const liveNotesHydrator = useMemo<OfflineNotesHydrator | null>(() => {
@@ -4124,94 +4139,253 @@ export function RootProviders({
     liveAuthStore,
   ]);
 
-  // Hydrate the 500 MiB offline note text store (`notes_offline_text` + `notes_search_fts`)
-  // on sign-in, on reconnect if initial boot happened offline, and automatically after
-  // every `cache.db` rebuild (`410` resync or schema bump 3->4).
   useEffect(() => {
+    if (!liveNotesHydrator || liveRuntimeConfigRef.current?.enableNotesPrefetch === false) {
+      liveNotesHydratorRef.current = null;
+      return;
+    }
     liveNotesHydratorRef.current = liveNotesHydrator;
-    if (!liveNotesHydrator || !liveStorage) {
-      return () => {
-        if (liveNotesHydratorRef.current === liveNotesHydrator) {
-          liveNotesHydratorRef.current = null;
-        }
-      };
-    }
-
-    if (liveRuntimeConfigRef.current?.enableNotesPrefetch === false) {
-      return () => {
-        if (liveNotesHydratorRef.current === liveNotesHydrator) {
-          liveNotesHydratorRef.current = null;
-        }
-      };
-    }
-
-    const controller = new AbortController();
-    let completed = false;
-    let inFlight = false;
-    let pendingForcedRerun = false;
-    let rebuildEpoch = 0;
-
-    const runNotesHydration = (force = false) => {
-      if (controller.signal.aborted) {
-        return;
-      }
-      if (inFlight) {
-        if (force) {
-          pendingForcedRerun = true;
-        }
-        return;
-      }
-      if (!force && completed) {
-        return;
-      }
-      if (reachabilityTracker?.getState().status === 'offline') {
-        if (force) {
-          pendingForcedRerun = true;
-        }
-        return;
-      }
-      inFlight = true;
-      pendingForcedRerun = false;
-      const runEpoch = rebuildEpoch;
-      void liveNotesHydrator
-        .hydrateAll({ signal: controller.signal })
-        .then((res) => {
-          // Only mark completed if no cache rebuild invalidated this run and it wasn't aborted.
-          if (runEpoch === rebuildEpoch && !res.aborted) {
-            completed = true;
-          }
-        })
-        .catch(() => undefined)
-        .finally(() => {
-          inFlight = false;
-          if (pendingForcedRerun && !controller.signal.aborted) {
-            pendingForcedRerun = false;
-            runNotesHydration(true);
-          }
-        });
-    };
-
-    const detachRebuild = liveStorage.onCacheRebuild(() => {
-      rebuildEpoch += 1;
-      completed = false;
-      runNotesHydration(true);
-    });
-
-    runNotesHydration(liveStorage.cacheRebuiltOnOpen);
-
-    const unsubNetwork = reachabilityTracker?.subscribeNetworkHintOnline(() => {
-      runNotesHydration(pendingForcedRerun);
-    });
-
     return () => {
-      controller.abort();
-      detachRebuild();
-      unsubNetwork?.();
       if (liveNotesHydratorRef.current === liveNotesHydrator) {
         liveNotesHydratorRef.current = null;
       }
     };
-  }, [liveNotesHydrator, liveStorage, reachabilityTracker]);
+  }, [liveNotesHydrator]);
+
+  // Unified 6-App eager sign-in hydration and battery-aware foreground-resume
+  // warm-up coordinator (#1406 / ADR-0040):
+  // - Warms active App first regardless of battery state.
+  // - Hydrates all six Apps (Email + Mail Views page 1, Tasks, Calendar, Contacts,
+  //   Drive, and Notes) on sign-in, reconnect, and post-`410` cache rebuilds.
+  // - Defers heavy inactive-App body backfills when Low Power Mode is enabled or
+  //   battery is `< 20%` and unplugged, catching up once power recovers or a tab focuses.
+  useEffect(() => {
+    if (!isLiveMode || !liveReady || !liveStorage || !wiredApiClient || !signedInUserId) {
+      return;
+    }
+
+    const cfg = liveRuntimeConfigRef.current;
+    const bgClient = backgroundApiClient ?? wiredApiClient;
+    const disabledPillars = new Set<WarmupPillar>();
+    if (cfg?.enableSignInHydration === false) {
+      for (const pillar of ALL_WARMUP_PILLARS) {
+        disabledPillars.add(pillar);
+      }
+    } else {
+      if (cfg?.enableContactsPrefetch === false) {
+        disabledPillars.add('contacts');
+      }
+      if (cfg?.enableNotesPrefetch === false) {
+        disabledPillars.add('notes');
+      }
+    }
+
+    const coordinator = createMobileWarmupCoordinator({
+      isOnline: () => reachabilityTracker?.getState().status !== 'offline',
+      isForeground: () => foregroundLifecycleSource.getState() === 'foreground',
+      readPowerState: cfg?.readPowerState,
+      disabledPillars,
+      runners: {
+        mail: async ({ signal }) => {
+          const { runMailBackgroundPrefetch } = loadMailBackgroundPrefetch();
+          const authState = liveAuthStore?.getState();
+          const caps = authState?.status === 'signed_in' ? authState.capabilities : [];
+          const res = await runMailBackgroundPrefetch({
+            apiClient: bgClient,
+            cacheStore: liveStorage.cache,
+            queryClient,
+            instanceUrl: signedInInstanceUrl,
+            getAccessToken: () => liveAuthStore?.getAccessToken() ?? null,
+            fetchImpl: wiredFetchImpl,
+            protocolRevision: wiredProtocolRevision,
+            capabilities: caps,
+            budget: 'short',
+            signal,
+          });
+          return {
+            ok: !res.stoppedOnDiskFull && res.failedSteps.length === 0,
+            stoppedOnDiskFull: res.stoppedOnDiskFull,
+          };
+        },
+        tasks: async ({ signal }) => {
+          const { runTasksBackgroundPrefetch } = loadTasksBackgroundPrefetch();
+          const res = await runTasksBackgroundPrefetch({
+            apiClient: bgClient,
+            cacheStore: liveStorage.cache,
+            queryClient,
+            budget: 'full',
+            signal,
+          });
+          return {
+            ok: !res.stoppedOnDiskFull && res.failedSteps.length === 0,
+            stoppedOnDiskFull: res.stoppedOnDiskFull,
+          };
+        },
+        calendar: async ({ signal }) => {
+          const { runCalendarBackgroundPrefetch } = loadCalendarBackgroundPrefetch();
+          const authState = liveAuthStore?.getState();
+          const caps = authState?.status === 'signed_in' ? authState.capabilities : [];
+          const res = await runCalendarBackgroundPrefetch({
+            apiClient: bgClient,
+            cacheStore: liveStorage.cache,
+            queryClient,
+            capabilities: caps,
+            budget: 'full',
+            signal,
+          });
+          return {
+            ok: !res.stoppedOnDiskFull && res.failedSteps.length === 0,
+            stoppedOnDiskFull: res.stoppedOnDiskFull,
+          };
+        },
+        contacts: async ({ signal }) => {
+          const authState = liveAuthStore?.getState();
+          const caps = authState?.status === 'signed_in' ? authState.capabilities : [];
+          const hasUnifiedContacts = supportsUnifiedContacts(caps);
+          const res = await prefetchAllContactsToCache({
+            apiClient: bgClient,
+            queryClient,
+            cacheStore: liveStorage.cache,
+            hasUnifiedContacts,
+            concurrency: 2,
+            signal,
+          });
+          return { ok: !res.hadError };
+        },
+        drive: async ({ signal }) => {
+          const { runDriveBackgroundPrefetch } = loadDriveBackgroundPrefetch();
+          const authState = liveAuthStore?.getState();
+          const caps = authState?.status === 'signed_in' ? authState.capabilities : [];
+          const res = await runDriveBackgroundPrefetch({
+            apiClient: bgClient,
+            cacheStore: liveStorage.cache,
+            queryClient,
+            capabilities: caps,
+            budget: 'full',
+            signal,
+          });
+          return {
+            ok: !res.stoppedOnDiskFull && res.failedSteps.length === 0,
+            stoppedOnDiskFull: res.stoppedOnDiskFull,
+          };
+        },
+        notes: async ({ signal }) => {
+          const { runNotesBackgroundPrefetch } = loadNotesBackgroundPrefetch();
+          const scratchpad = loadScratchpadSessionModule();
+          const authState = liveAuthStore?.getState();
+          const caps = authState?.status === 'signed_in' ? authState.capabilities : [];
+          const activeQueue = liveQueueEngineRef.current;
+          const stagingStore = liveNotesStagingStoreRef.current;
+          const res = await runNotesBackgroundPrefetch({
+            apiClient: bgClient,
+            cacheStore: liveStorage.cache,
+            queryClient,
+            hydrator: liveNotesHydrator ?? undefined,
+            capabilities: caps,
+            budget: 'full',
+            hydrateAllBodies: true,
+            signal,
+            refreshScratchpad:
+              activeQueue && stagingStore
+                ? async () => {
+                    await scratchpad
+                      .getSharedScratchpadSession({
+                        engine: activeQueue,
+                        stagingStore,
+                        transport: scratchpad.createApiScratchpadTransport(bgClient),
+                        cache: scratchpad.createCacheScratchpadOfflineCache(liveStorage.cache),
+                      })
+                      .refresh({ throwOnError: true });
+                  }
+                : undefined,
+          });
+          return {
+            ok: !res.stoppedOnDiskFull && res.failedSteps.length === 0,
+            stoppedOnDiskFull: res.stoppedOnDiskFull,
+          };
+        },
+      },
+    });
+
+    liveWarmupCoordinatorRef.current = coordinator;
+
+    const detachRebuild = liveStorage.onCacheRebuild(() => {
+      void coordinator.handleCacheRebuild();
+    });
+
+    let lastReachability = reachabilityTracker?.getState().status ?? 'unknown';
+    const unsubReachability = reachabilityTracker?.subscribe((next) => {
+      const prev = lastReachability;
+      lastReachability = next.status;
+      if (prev !== 'online' && next.status === 'online') {
+        void coordinator.handleOnline();
+      }
+    });
+
+    const unsubNetwork = reachabilityTracker?.subscribeNetworkHintOnline(() => {
+      if (reachabilityTracker.getState().status !== 'offline') {
+        void coordinator.handleOnline();
+      }
+    });
+
+    const unsubForeground = foregroundBridge.subscribe((next) => {
+      if (next === 'foreground') {
+        void coordinator.handleForegroundResume();
+      } else {
+        coordinator.handleBackground();
+      }
+    });
+
+    if (liveStorage.cacheRebuiltOnOpen) {
+      void coordinator.handleCacheRebuild();
+    } else {
+      void coordinator.runSignInHydration();
+    }
+
+    return () => {
+      detachRebuild();
+      unsubReachability?.();
+      unsubNetwork?.();
+      unsubForeground();
+      coordinator.dispose();
+      if (liveWarmupCoordinatorRef.current === coordinator) {
+        liveWarmupCoordinatorRef.current = null;
+      }
+    };
+  }, [
+    isLiveMode,
+    liveReady,
+    liveStorage,
+    wiredApiClient,
+    backgroundApiClient,
+    signedInInstanceUrl,
+    signedInUserId,
+    liveAuthStore,
+    reachabilityTracker,
+    queryClient,
+    foregroundLifecycleSource,
+    foregroundBridge,
+    wiredFetchImpl,
+    wiredProtocolRevision,
+    liveNotesHydrator,
+  ]);
+
+  // When a previously inactive tab becomes focused, reconcile any queries marked
+  // stale with `refetchType: 'none'` (fires zero refetches if already fresh) and
+  // immediately warm the newly active App if it was deferred under Low Power Mode.
+  useEffect(() => {
+    return subscribeTabFocusChange((pillar, active) => {
+      if (!active) {
+        return;
+      }
+      if (reachabilityTracker?.getState().status !== 'offline') {
+        refetchInvalidatedQueriesForPillar(queryClient, pillar);
+      }
+      if (isWarmupPillar(pillar)) {
+        void liveWarmupCoordinatorRef.current?.warmActivePillar(pillar);
+      }
+    });
+  }, [queryClient, reachabilityTracker]);
 
   const wiredOfflineIndicatorRenderer = useMemo<OfflineIndicatorRenderer>(() => {
     if (!isLiveMode) {
@@ -4249,7 +4423,8 @@ export function RootProviders({
     providedRenderOfflineIndicator ?? wiredOfflineIndicatorRenderer;
 
   // Wire TanStack Query focus & online managers to React Native foreground
-  // lifecycle and Instance reachability so queries refetch on resume/reconnect.
+  // lifecycle and Instance reachability (focus refetches stay disabled by default
+  // so MobileSyncEngine delta catch-up is the sole foreground-resume trigger).
   useEffect(() => {
     focusManager.setFocused(foregroundState === 'foreground');
   }, [foregroundState]);

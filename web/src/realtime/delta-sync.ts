@@ -1085,6 +1085,10 @@ export async function applySurgicalChangesBatch(
         if (canWriteStore) {
           recordKeySet.add(`${spec.app}:${spec.entityType}:${id}`);
           void store!.deleteRecord(spec.app, spec.entityType, id, expectedGen);
+          if (spec.app === 'mail' && spec.entityType === 'mail_message' && change.parent_id) {
+            recordKeySet.add(`mail:mail_conversation:${change.parent_id}`);
+            void store!.deleteRecord('mail', 'mail_conversation', change.parent_id, expectedGen);
+          }
           for (const etagPath of spec.etagPaths) {
             void store!.deleteETag(etagPath, expectedGen);
           }
@@ -1158,6 +1162,16 @@ export async function applySurgicalChangesBatch(
 
     // Clear stale detail snapshots & detail ETags in IndexedDB so cold hydration never paints pre-edit detail.
     if (canWriteStore) {
+      if (pillar === 'mail' && rt === 'mail_message') {
+        if (id) {
+          recordKeySet.add(`mail:mail_message:${id}`);
+          void store!.deleteRecord('mail', 'mail_message', id, expectedGen);
+        }
+        if (change.parent_id) {
+          recordKeySet.add(`mail:mail_conversation:${change.parent_id}`);
+          void store!.deleteRecord('mail', 'mail_conversation', change.parent_id, expectedGen);
+        }
+      }
       for (const etagPath of targets.staleEtagPaths ?? []) {
         void store!.deleteETag(etagPath, expectedGen);
       }

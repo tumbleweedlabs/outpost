@@ -1,6 +1,7 @@
 import { AUTH_LOCK_TIMEOUT_ERROR_CODE, type RefreshSessionOptions } from '../auth/store';
 import type { AppTooOldDetails, TerminalWipeReason } from '../core/contracts';
 import type { PendingChangeRecord } from '../storage';
+import { readDevicePowerState } from '../sync/warmup-coordinator';
 import { isPersonalSingleCalendarChange } from './calendar-replay-rules';
 import { CONTACTS_PENDING_ACTIONS } from './contacts-replay-rules';
 import { DRIVE_PENDING_ACTIONS } from './drive-replay-rules';
@@ -410,19 +411,12 @@ interface ExpoNetworkLike {
   getNetworkStateAsync(): Promise<{ isConnected?: boolean | null; isInternetReachable?: boolean | null }>;
 }
 
-interface ExpoBatteryLike {
-  getBatteryLevelAsync(): Promise<number>;
-  getBatteryStateAsync(): Promise<number>;
-  isLowPowerModeEnabledAsync(): Promise<boolean>;
-  BatteryState: { readonly CHARGING: number; readonly FULL: number };
-}
-
 /**
  * Reads network and battery state from `expo-network` and `expo-battery`. Anything
  * that cannot be read counts as unknown, which never blocks the pass on its own.
  */
 export async function readDeviceBackgroundConditions(): Promise<BackgroundRefreshConditions> {
-  const [network, battery] = await Promise.all([
+  const [network, power] = await Promise.all([
     import('expo-network')
       .then(async (mod) => {
         const state = await (mod as unknown as ExpoNetworkLike).getNetworkStateAsync();
@@ -432,28 +426,13 @@ export async function readDeviceBackgroundConditions(): Promise<BackgroundRefres
         return state.isConnected && state.isInternetReachable !== false;
       })
       .catch(() => null),
-    import('expo-battery')
-      .then(async (mod) => {
-        const Battery = mod as unknown as ExpoBatteryLike;
-        const [level, state, lowPowerMode] = await Promise.all([
-          Battery.getBatteryLevelAsync(),
-          Battery.getBatteryStateAsync(),
-          Battery.isLowPowerModeEnabledAsync(),
-        ]);
-        return {
-          // expo-battery reports -1 when the level is unknown (e.g. simulators).
-          batteryLevel: Number.isFinite(level) && level >= 0 ? level : null,
-          charging: state === Battery.BatteryState.CHARGING || state === Battery.BatteryState.FULL,
-          lowPowerMode: Boolean(lowPowerMode),
-        };
-      })
-      .catch(() => null),
+    readDevicePowerState(),
   ]);
   return {
     networkConnected: network,
-    batteryLevel: battery?.batteryLevel ?? null,
-    charging: battery?.charging ?? false,
-    lowPowerMode: battery?.lowPowerMode ?? false,
+    batteryLevel: power.batteryLevel,
+    charging: power.charging,
+    lowPowerMode: power.lowPowerMode,
   };
 }
 

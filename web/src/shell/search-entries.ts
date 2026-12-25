@@ -58,6 +58,8 @@ export interface SearchEntry {
   disabled?: boolean;
   /** True when this hit matched an exact `T-` ref (or bare number in Tasks scope) and should pin to the very top. */
   pinned?: boolean;
+  /** Secondary keys used to deduplicate local vs. server hits in place (e.g. Mail thread ID or Calendar event ID). */
+  dedupeKeys?: readonly string[];
   /** Normalized tags without leading `#` attached to this search hit (Notes, Tasks, Drive). */
   tags?: readonly string[];
   run: () => void;

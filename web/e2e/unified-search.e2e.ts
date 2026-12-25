@@ -1075,6 +1075,89 @@ test.describe('Unified Workspace Header search on desktop', () => {
     await searchInput.press('Space');
     await expect(headerPills).toHaveCount(0);
   });
+
+  test('renders instant local results while server search is pending, preserves highlighted row on merge, and places Pillar hits above Go to on Settings', async ({ page, context, origin, dataDir }) => {
+    await seedCrossPillarBeacon(context, origin, dataDir);
+    const root = join(dataDir, 'storage', 'users', 'drive-smoke');
+    await writeFile(join(root, 'Notes', 'Theme Notes.md'), '# Theme Notes\nColor scheme ideas.\n');
+    await writeFile(join(root, 'Beacon Root.txt'), 'Root Drive file for local-first search.');
+    await writeFile(join(root, 'Files', 'Reports', 'Quarterly Summary.txt'), 'Contains hidden beacon fulltext only on server.');
+    await post(context, origin, '/drive/rescan');
+
+    // Wait for FTS index to include the server-only full-text Drive file.
+    await expect.poll(async () => {
+      const res = await context.request.get(`${origin}/api/v1/drive/search?q=beacon`);
+      if (!res.ok()) return false;
+      const items = ((await res.json()).items ?? []) as { name: string }[];
+      return items.some((item) => item.name === 'Quarterly Summary.txt');
+    }).toBe(true);
+
+    // Visit Notes and Drive so both local caches are warm before searching.
+    await page.goto('/notes');
+    await expect(page.getByRole('link', { name: /Beacon Guide/ })).toBeVisible();
+    await page.goto('/drive');
+    await expect(page.getByRole('heading', { level: 1, name: 'Drive', exact: true })).toBeVisible();
+    await expect(page.getByRole('row', { name: /Beacon Root\.txt/ })).toBeVisible();
+
+    const searchInput = page.getByTestId('header-search-input');
+    const dropdown = page.getByTestId('header-search-dropdown');
+
+    // Hold all server search responses behind a deterministic Promise gate.
+    let releaseServer!: () => void;
+    const serverGate = new Promise<void>((resolve) => { releaseServer = resolve; });
+    let heldRequests = 0;
+    await page.route(/\/api\/v1\/(?:drive|notes|mail|calendar|contacts|tasks)\/search/, async (route) => {
+      heldRequests += 1;
+      await serverGate;
+      await route.continue();
+    });
+
+    // Type `beacon` on /drive: local hits must render immediately while server search is still blocked.
+    await page.keyboard.press('ControlOrMeta+k');
+    await searchInput.fill('beacon');
+    await expect(dropdown.getByRole('group', { name: 'Drive', exact: true }).getByRole('option', { name: /Beacon Root\.txt/ })).toBeVisible();
+    const beaconGuideOption = dropdown.getByRole('group', { name: 'Notes', exact: true }).getByRole('option', { name: /Beacon Guide/ });
+    await expect(beaconGuideOption).toBeVisible();
+    await expect(dropdown.getByRole('option', { name: /Quarterly Summary\.txt/ })).toHaveCount(0);
+
+    // Move keyboard highlight down onto `Beacon Guide` before server responds.
+    const options = dropdown.getByRole('option');
+    const totalBefore = await options.count();
+    let foundHighlight = false;
+    for (let step = 0; step < totalBefore; step += 1) {
+      if ((await beaconGuideOption.getAttribute('data-highlighted')) !== null) {
+        foundHighlight = true;
+        break;
+      }
+      await searchInput.press('ArrowDown');
+    }
+    expect(foundHighlight).toBe(true);
+    await expect(beaconGuideOption).toHaveAttribute('data-highlighted', '');
+
+    // Wait until at least one server search request is in flight, then release the server gate.
+    await expect.poll(() => heldRequests).toBeGreaterThan(0);
+    releaseServer();
+
+    // Server-only full-text match appears cleanly underneath, while `Beacon Guide` stays highlighted!
+    await expect(dropdown.getByRole('option', { name: /Quarterly Summary\.txt/ })).toBeVisible();
+    await expect(beaconGuideOption).toHaveAttribute('data-highlighted', '');
+
+    // Pressing Enter opens the highlighted Note (never a shifted server hit).
+    await searchInput.press('Enter');
+    await expect(page.getByTestId('note-path')).toHaveText('Notes/Beacon Guide.md');
+
+    await page.unroute(/\/api\/v1\/(?:drive|notes|mail|calendar|contacts|tasks)\/search/);
+
+    // On a page with no active Pillar (/settings/profile), Pillar hits must still appear ABOVE `Go to`.
+    await page.goto('/settings/profile');
+    await expect(page.getByTestId('profile-settings')).toBeVisible();
+    await page.keyboard.press('ControlOrMeta+k');
+    await searchInput.fill('theme');
+    await expect(dropdown.getByRole('group', { name: 'Notes', exact: true }).getByRole('option', { name: /Theme Notes/ })).toBeVisible();
+    await expect(dropdown.getByRole('group', { name: 'Go to', exact: true })).toBeVisible();
+    const settingsOrder = await dropdown.locator('.header-search-group-label').allTextContents();
+    expect(settingsOrder.indexOf('Notes')).toBeLessThan(settingsOrder.indexOf('Go to'));
+  });
 });
 
 test.describe('Unified Workspace Header search on phone', () => {

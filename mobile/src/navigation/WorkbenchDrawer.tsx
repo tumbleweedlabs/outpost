@@ -117,6 +117,7 @@ import { TagPicker } from '@/tags/TagPicker';
 import { TagPillList } from '@/tags/TagPillList';
 import { useTheme } from '@/theme';
 
+import { setPillarSurfaceVisible } from '../sync/invalidation';
 import type { ShellRouteId } from './apps';
 import {
   DRAWER_CLOSE_SPRING_CONFIG,
@@ -983,6 +984,15 @@ function WorkbenchDrawerInner({
     },
     [queryClient],
   );
+
+  // Keep Tasks delta invalidations active whenever the Workbench Tasks panel is
+  // visibly on screen (even while another App tab is focused or Low Power Mode is on).
+  useEffect(() => {
+    setPillarSurfaceVisible('workbench', 'tasks', showTasksPanel);
+    return () => {
+      setPillarSurfaceVisible('workbench', 'tasks', false);
+    };
+  }, [showTasksPanel]);
 
   // Live Tasks queries (disabled inside Tasks App to avoid duplicate fetches)
   const stagesQuery = useTaskStagesQuery(apiClient, timezone, {
