@@ -477,6 +477,15 @@ describe('static runtime import boundaries', () => {
       'cache/runtime.ts',
       'cache/terminal-wipe.ts',
       'cache/use-cache-hydration.ts',
+      'cache/calendar-range.ts',
+      'cache/warmup-types.ts',
+      'cache/warmup.ts',
+      'cache/prefetch-mail.ts',
+      'cache/prefetch-calendar.ts',
+      'cache/prefetch-contacts.ts',
+      'cache/prefetch-tasks.ts',
+      'cache/prefetch-drive.ts',
+      'cache/prefetch-notes.ts',
     ]) {
       const { local, external } = collectGraph(entry);
       expect(

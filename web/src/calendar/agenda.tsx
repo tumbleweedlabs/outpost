@@ -31,6 +31,10 @@ import type { Task, TaskActionExtensions } from '../tasks/api/types';
 import { TaskSnoozeDialog, TaskSnoozeSubmenu } from '../tasks/snooze-menu';
 import { TaskDialogHost } from '../tasks/task-dialog';
 import { EventDialog, type CreateDetails } from './event-dialog';
+import {
+  findCoveringCalendarBirthdays,
+  findCoveringCalendarOccurrences,
+} from '../cache/calendar-range';
 import { calendarsQuery } from './calendars-query';
 import { getDefaultCalendarID, getWritableCalendars, type EventStartAction } from './event-actions';
 import {
@@ -234,8 +238,18 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
   const monthButton = useRef<HTMLButtonElement>(null);
   const rangeStart = days[0]!;
   const rangeEnd = addDays(days.at(-1)!, 1);
+  const coveringEvents = useMemo(
+    () => findCoveringCalendarOccurrences(client, userID, rangeStart, rangeEnd, clock.zone),
+    [client, userID, rangeStart, rangeEnd, clock.zone],
+  );
   const events = useQuery({
     queryKey: ['calendar', userID, 'occurrences', rangeStart, rangeEnd, clock.zone],
+    ...(coveringEvents
+      ? {
+          initialData: coveringEvents.data,
+          initialDataUpdatedAt: coveringEvents.dataUpdatedAt,
+        }
+      : {}),
     queryFn: async ({ signal }) => {
       let incomplete = false;
       const items = await loadPages<Event>(async (after) => {
@@ -254,9 +268,19 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
   const showTasks = Boolean(prefs?.calendar_tasks_enabled && prefs?.calendar_tasks_visible);
   const from = days[0]!;
   const to = days.at(-1)!;
+  const coveringBirthdays = useMemo(
+    () => (showBirthdays ? findCoveringCalendarBirthdays(client, userID, from, to) : undefined),
+    [client, userID, showBirthdays, from, to],
+  );
   const birthdays = useQuery({
     queryKey: ['calendar-birthdays', userID, from, to],
     enabled: showBirthdays,
+    ...(coveringBirthdays
+      ? {
+          initialData: coveringBirthdays.data,
+          initialDataUpdatedAt: coveringBirthdays.dataUpdatedAt,
+        }
+      : {}),
     queryFn: ({ signal }) => loadPages<BirthdayOccurrence>(async (after) =>
       requireData(await apiClient.GET('/api/v1/calendar/birthdays', { signal, params: { query: { from, to, after } } }))),
   });

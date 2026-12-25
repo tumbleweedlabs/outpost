@@ -183,6 +183,59 @@ export function MailPage({
     setSessionMailSelectedMessage(userID, reading.selectedMessageID);
   }, [userID, reading.selectedMessageID]);
 
+  // Adjacent-row (`j`/`k` neighbor) prefetch on selection, lazy-loaded so the
+  // warm-up adapter stays outside the static /mail bundle. Depends only on the
+  // resolved neighbor IDs (not the full rows array) and yields a frame so the
+  // selected message's own fetch always wins connection slots first.
+  const adjacentNeighborIDs = useMemo(() => {
+    const selectedID = reading.selectedMessageID;
+    if (!selectedID) return '';
+    const idx = view.visibleRows.findIndex((row) => row.id === selectedID);
+    if (idx < 0) return '';
+    const next = view.visibleRows[idx + 1]?.id ?? '';
+    const prev = view.visibleRows[idx - 1]?.id ?? '';
+    return `${next}\0${prev}`;
+  }, [reading.selectedMessageID, view.visibleRows]);
+  useEffect(() => {
+    const selectedID = reading.selectedMessageID;
+    if (!selectedID || !adjacentNeighborIDs) return;
+    const [nextID, prevID] = adjacentNeighborIDs.split('\0');
+    const neighborIDs = [nextID, prevID].filter((id): id is string => typeof id === 'string' && id.length > 0 && !id.startsWith('drf_'));
+    if (neighborIDs.length === 0) return;
+    const controller = new AbortController();
+    const caps = queryClient.getQueryData<{ capabilities?: readonly string[] }>(['capabilities', userID]);
+    const supportsInlineCid = Boolean(caps?.capabilities?.includes('mail_html_inline_cid'));
+    let rafId: number | null = null;
+    const start = () => {
+      rafId = null;
+      if (controller.signal.aborted) return;
+      void import('../cache/prefetch-mail')
+        .then(({ prefetchAdjacentMailRows }) =>
+          prefetchAdjacentMailRows({
+            userID,
+            queryClient,
+            visibleRowIDs: [prevID ?? '', selectedID, nextID ?? ''].filter(Boolean),
+            selectedID,
+            includeTrash: view.includeTrash,
+            supportsInlineCid,
+            signal: controller.signal,
+          }),
+        )
+        .catch(() => undefined);
+    };
+    if (typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function') {
+      rafId = window.requestAnimationFrame(start);
+    } else {
+      start();
+    }
+    return () => {
+      if (rafId !== null && typeof window !== 'undefined' && typeof window.cancelAnimationFrame === 'function') {
+        window.cancelAnimationFrame(rafId);
+      }
+      controller.abort();
+    };
+  }, [adjacentNeighborIDs, queryClient, reading.selectedMessageID, userID, view.includeTrash]);
+
   useEffect(() => {
     if (!openFolderID) return;
     const next: MailSelection = { kind: 'folder', id: openFolderID };
