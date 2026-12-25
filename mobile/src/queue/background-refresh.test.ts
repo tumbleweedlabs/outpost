@@ -266,7 +266,7 @@ describe('runBackgroundRefresh', () => {
       skippedReason: 'foreground_active',
       lowPower: false,
       trigger: 'periodic',
-      budget: 'full',
+      budget: 'short',
     });
     expect(onDeferToForeground).toHaveBeenCalledTimes(1);
     expect(ran).toEqual([]);
@@ -351,16 +351,35 @@ describe('runBackgroundRefresh', () => {
       budget: 'full',
     });
 
+    const androidPeriodicResult = await runBackgroundRefresh({
+      authSession: session,
+      trigger: parseBackgroundRefreshTrigger({ trigger: 'periodic', platform: 'android' }),
+      readConditions: async () => GOOD_CONDITIONS,
+      steps: {
+        read_prefetch: async (ctx) => {
+          observed.push({ step: 'read_prefetch', trigger: ctx.trigger, budget: ctx.budget });
+        },
+      },
+    });
+    expect(androidPeriodicResult).toMatchObject({
+      taskResult: 'success',
+      trigger: 'periodic',
+      budget: 'short',
+    });
+
     expect(resolveBackgroundRefreshBudget('app_refresh')).toBe('short');
+    expect(resolveBackgroundRefreshBudget('periodic')).toBe('short');
+    expect(resolveBackgroundRefreshBudget('push_new_mail')).toBe('short');
     expect(resolveBackgroundRefreshBudget('processing')).toBe('full');
-    expect(resolveBackgroundRefreshBudget('periodic')).toBe('full');
     expect(resolveBackgroundRefreshBudget('unknown')).toBe('full');
     expect(parseBackgroundRefreshTrigger(null)).toBe('unknown');
     expect(parseBackgroundRefreshTrigger({ trigger: 'periodic' })).toBe('periodic');
+    expect(parseBackgroundRefreshTrigger({ trigger: 'processing' })).toBe('processing');
     expect(observed).toEqual([
       { step: 'delta_catch_up', trigger: 'app_refresh', budget: 'short' },
       { step: 'read_prefetch', trigger: 'app_refresh', budget: 'short' },
       { step: 'read_prefetch', trigger: 'processing', budget: 'full' },
+      { step: 'read_prefetch', trigger: 'periodic', budget: 'short' },
     ]);
   });
 });

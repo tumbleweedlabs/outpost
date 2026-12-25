@@ -22,7 +22,7 @@ private class FakePeriodicWorkBackend : PeriodicWorkBackend {
 
 class OutpostBackgroundRefreshSchedulerCoreTest {
   @Test
-  fun schedulesNetworkConstrainedPeriodicWorkWithKeepPolicyAndCancelsLegacyOneShotWorker() {
+  fun schedulesDaytimeShortAndChargingOnlyFullPeriodicWorkWithKeepPolicyAndCancelsLegacyOneShotWorker() {
     val backend = FakePeriodicWorkBackend()
     val core = OutpostBackgroundRefreshSchedulerCore(backend)
 
@@ -30,9 +30,11 @@ class OutpostBackgroundRefreshSchedulerCoreTest {
       appScopeKey = "com.tumbleweedlabs.outpost",
       taskName = "outpost-background-mail-send",
       intervalMinutes = 5L, // below Android's 15-minute minimum
+      processingIntervalMinutes = 10L, // below Android's 15-minute minimum
+      processingRequiresCharging = true,
     )
 
-    assertEquals(1, backend.enqueuedSpecs.size)
+    assertEquals(2, backend.enqueuedSpecs.size)
     assertEquals(
       PeriodicWorkSpec(
         uniqueWorkName = OutpostBackgroundRefreshConstants.UNIQUE_PERIODIC_WORK_NAME,
@@ -40,8 +42,22 @@ class OutpostBackgroundRefreshSchedulerCoreTest {
         requiresConnectedNetwork = true,
         appScopeKey = "com.tumbleweedlabs.outpost",
         policy = PeriodicWorkPolicyChoice.KEEP,
+        requiresCharging = false,
+        trigger = OutpostBackgroundRefreshConstants.TRIGGER_PERIODIC,
       ),
       backend.enqueuedSpecs[0],
+    )
+    assertEquals(
+      PeriodicWorkSpec(
+        uniqueWorkName = OutpostBackgroundRefreshConstants.UNIQUE_PROCESSING_WORK_NAME,
+        repeatIntervalMinutes = 15L,
+        requiresConnectedNetwork = true,
+        appScopeKey = "com.tumbleweedlabs.outpost",
+        policy = PeriodicWorkPolicyChoice.KEEP,
+        requiresCharging = true,
+        trigger = OutpostBackgroundRefreshConstants.TRIGGER_PROCESSING,
+      ),
+      backend.enqueuedSpecs[1],
     )
     assertEquals(
       listOf(OutpostBackgroundRefreshConstants.LEGACY_EXPO_BACKGROUND_WORK_NAME),
@@ -50,23 +66,51 @@ class OutpostBackgroundRefreshSchedulerCoreTest {
   }
 
   @Test
-  fun usesKeepOnColdRestoreWithSameIntervalAndUpdateOnlyWhenIntervalChanges() {
+  fun defaultsProcessingWorkTo60MinutesChargingOnlyAndUpdatesIndependentlyWhenConfigChanges() {
     val backend = FakePeriodicWorkBackend()
     val core = OutpostBackgroundRefreshSchedulerCore(backend)
 
+    // Initial registration: daytime 15m (no charging) + processing 60m (charging-only), both KEEP.
     core.onTaskRegistered("com.tumbleweedlabs.outpost", "outpost-background-mail-send", 15L)
-    core.onTaskRegistered("com.tumbleweedlabs.outpost", "outpost-background-mail-send", 15L)
-    core.onTaskRegistered("com.tumbleweedlabs.outpost", "outpost-background-mail-send", 30L)
+    // Cold restore / duplicate registration with identical config: both stay KEEP.
+    core.onTaskRegistered("com.tumbleweedlabs.outpost", "outpost-background-mail-send", 15L, 60L, true)
+    // Change daytime interval only: daytime uses UPDATE, processing stays KEEP.
+    core.onTaskRegistered("com.tumbleweedlabs.outpost", "outpost-background-mail-send", 30L, 60L, true)
+    // Change processing interval only: daytime stays KEEP, processing uses UPDATE.
+    core.onTaskRegistered("com.tumbleweedlabs.outpost", "outpost-background-mail-send", 30L, 120L, true)
 
-    assertEquals(3, backend.enqueuedSpecs.size)
+    assertEquals(8, backend.enqueuedSpecs.size)
+
+    // Registration 1
     assertEquals(PeriodicWorkPolicyChoice.KEEP, backend.enqueuedSpecs[0].policy)
+    assertEquals(15L, backend.enqueuedSpecs[0].repeatIntervalMinutes)
+    assertFalse(backend.enqueuedSpecs[0].requiresCharging)
+    assertEquals(OutpostBackgroundRefreshConstants.TRIGGER_PERIODIC, backend.enqueuedSpecs[0].trigger)
+
     assertEquals(PeriodicWorkPolicyChoice.KEEP, backend.enqueuedSpecs[1].policy)
-    assertEquals(PeriodicWorkPolicyChoice.UPDATE, backend.enqueuedSpecs[2].policy)
-    assertEquals(30L, backend.enqueuedSpecs[2].repeatIntervalMinutes)
+    assertEquals(60L, backend.enqueuedSpecs[1].repeatIntervalMinutes)
+    assertTrue(backend.enqueuedSpecs[1].requiresCharging)
+    assertEquals(OutpostBackgroundRefreshConstants.TRIGGER_PROCESSING, backend.enqueuedSpecs[1].trigger)
+
+    // Registration 2 (unchanged)
+    assertEquals(PeriodicWorkPolicyChoice.KEEP, backend.enqueuedSpecs[2].policy)
+    assertEquals(PeriodicWorkPolicyChoice.KEEP, backend.enqueuedSpecs[3].policy)
+
+    // Registration 3 (daytime interval changed 15 -> 30)
+    assertEquals(PeriodicWorkPolicyChoice.UPDATE, backend.enqueuedSpecs[4].policy)
+    assertEquals(30L, backend.enqueuedSpecs[4].repeatIntervalMinutes)
+    assertEquals(PeriodicWorkPolicyChoice.KEEP, backend.enqueuedSpecs[5].policy)
+    assertEquals(60L, backend.enqueuedSpecs[5].repeatIntervalMinutes)
+
+    // Registration 4 (processing interval changed 60 -> 120)
+    assertEquals(PeriodicWorkPolicyChoice.KEEP, backend.enqueuedSpecs[6].policy)
+    assertEquals(30L, backend.enqueuedSpecs[6].repeatIntervalMinutes)
+    assertEquals(PeriodicWorkPolicyChoice.UPDATE, backend.enqueuedSpecs[7].policy)
+    assertEquals(120L, backend.enqueuedSpecs[7].repeatIntervalMinutes)
   }
 
   @Test
-  fun cancelsPeriodicWorkWhenLastTaskUnregisters() {
+  fun cancelsBothPeriodicAndProcessingWorkWhenLastTaskUnregisters() {
     val backend = FakePeriodicWorkBackend()
     val core = OutpostBackgroundRefreshSchedulerCore(backend)
 
@@ -80,33 +124,52 @@ class OutpostBackgroundRefreshSchedulerCoreTest {
         OutpostBackgroundRefreshConstants.UNIQUE_PERIODIC_WORK_NAME,
       ),
     )
+    assertTrue(
+      backend.cancelledWorkNames.contains(
+        OutpostBackgroundRefreshConstants.UNIQUE_PROCESSING_WORK_NAME,
+      ),
+    )
   }
 
   @Test
-  fun coldWakeExecutesRegisteredTasksEvenWhenInMemoryRegistryIsEmpty() = runTest {
+  fun coldWakeExecutesRegisteredTasksWithForwardedTriggerEvenWhenInMemoryRegistryIsEmpty() = runTest {
     val backend = FakePeriodicWorkBackend()
     val coldProcessCore = OutpostBackgroundRefreshSchedulerCore(backend)
     assertFalse(coldProcessCore.hasRegisteredTasks())
 
-    var invokedWith: Pair<String, String>? = null
+    val invoked = mutableListOf<Pair<String, String>>()
     val runner = object : BackgroundTaskRunner {
       override suspend fun executeRegisteredTasks(
         appScopeKey: String,
         trigger: String,
       ): BackgroundTaskRunOutcome {
-        invokedWith = appScopeKey to trigger
+        invoked.add(appScopeKey to trigger)
         return BackgroundTaskRunOutcome.CompletedSuccess
       }
     }
 
-    val outcome = coldProcessCore.runWorker(
+    val periodicOutcome = coldProcessCore.runWorker(
       appScopeKey = "com.tumbleweedlabs.outpost",
       runAttemptCount = 0,
       runner = runner,
+      trigger = OutpostBackgroundRefreshConstants.TRIGGER_PERIODIC,
+    )
+    val processingOutcome = coldProcessCore.runWorker(
+      appScopeKey = "com.tumbleweedlabs.outpost",
+      runAttemptCount = 0,
+      runner = runner,
+      trigger = OutpostBackgroundRefreshConstants.TRIGGER_PROCESSING,
     )
 
-    assertEquals(WorkerExecutionOutcome.SUCCESS, outcome)
-    assertEquals("com.tumbleweedlabs.outpost" to "periodic", invokedWith)
+    assertEquals(WorkerExecutionOutcome.SUCCESS, periodicOutcome)
+    assertEquals(WorkerExecutionOutcome.SUCCESS, processingOutcome)
+    assertEquals(
+      listOf(
+        "com.tumbleweedlabs.outpost" to "periodic",
+        "com.tumbleweedlabs.outpost" to "processing",
+      ),
+      invoked,
+    )
   }
 
   @Test
@@ -174,6 +237,26 @@ class OutpostBackgroundRefreshSchedulerCoreTest {
       OutpostBackgroundRefreshSchedulerCore.classifyTaskResponse(
         mapOf("result" to null, "error" to mapOf("code" to "ERR_TASK_NOT_DELIVERED", "message" to "timeout")),
       ) is BackgroundTaskRunOutcome.CompletedFailed,
+    )
+  }
+
+  @Test
+  fun expirationEventBusForwardsScopedReferenceAlongsideTrigger() {
+    val observed = mutableListOf<BackgroundRefreshExpirationEvent>()
+    val listener: (BackgroundRefreshExpirationEvent) -> Unit = { observed.add(it) }
+    OutpostBackgroundRefreshEventBus.addExpirationListener(listener)
+    try {
+      OutpostBackgroundRefreshEventBus.emitExpired("push_new_mail", "prf_scoped_123")
+      OutpostBackgroundRefreshEventBus.emitExpired("periodic")
+    } finally {
+      OutpostBackgroundRefreshEventBus.removeExpirationListener(listener)
+    }
+    assertEquals(
+      listOf(
+        BackgroundRefreshExpirationEvent(trigger = "push_new_mail", reference = "prf_scoped_123"),
+        BackgroundRefreshExpirationEvent(trigger = "periodic", reference = null),
+      ),
+      observed,
     )
   }
 }

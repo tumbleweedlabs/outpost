@@ -1,28 +1,32 @@
 import type { components } from '@outpost/api-client';
 
 import {
+  getDeviceTimeZone,
+  instantToWallClock,
+  isValidTimeZone,
+  normalizeTimeZone,
+  projectToViewerWallClock,
+  wallClockToInstant,
+  zoneCity,
+} from '../../calendar-primitives/timezone';
+import type {
+  CalendarDateTimePreferences,
+  CalendarResource,
+  CalendarTimeFormat,
+  CalendarWeekStart,
+} from '../../calendar-primitives/types';
+import {
   addCivilDays,
   addCivilMonths,
   firstOfWeek,
   formatCivilDateKey,
   formatWallDate,
   formatWallTime,
-  getDeviceTimeZone,
-  instantToWallClock,
   isValidCivilDate,
-  isValidTimeZone,
   monthGridDays,
-  normalizeTimeZone,
   parseCivilDate,
-  projectToViewerWallClock,
-  wallClockToInstant,
   weekdayOfCivilDate,
-  zoneCity,
-  type CalendarDateTimePreferences,
-  type CalendarResource,
-  type CalendarTimeFormat,
-  type CalendarWeekStart,
-} from '@/calendar-primitives';
+} from '../../calendar-primitives/wall-clock';
 
 export type CalendarEventResource = components['schemas']['CalendarEventResource'];
 export type BirthdayOccurrence = components['schemas']['BirthdayOccurrence'];

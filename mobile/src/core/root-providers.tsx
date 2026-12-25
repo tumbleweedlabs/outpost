@@ -3698,16 +3698,17 @@ export function RootProviders({
             backgroundGate.end();
             liveAuthStore.setDefaultLockTimeout?.(null);
           },
-          runPushNewMailWake: async ({ signal, wake, isForeground }) => {
+          runPushNewMailWake: async ({ signal, authSession, wake, isForeground }) => {
             const apiClient = wiredApiClientRef.current;
             if (!apiClient || isForeground()) {
               return 'success';
             }
-            const { runPushNewMailPrefetch } = await import('../sync/mail-background-prefetch');
+            const { runVisiblePushWarmPrefetch } = await import('../sync/visible-push-warm');
             const currentAuthState = liveAuthStore.getState();
             const caps =
               currentAuthState.status === 'signed_in' ? currentAuthState.capabilities : [];
-            const outcome = await runPushNewMailPrefetch({
+            const outcome = await runVisiblePushWarmPrefetch({
+              eventType: wake.eventType,
               reference: wake.reference,
               apiClient,
               cacheStore: storage.cache,
@@ -3722,11 +3723,37 @@ export function RootProviders({
               onAppTooOld: (details) => {
                 liveAuthStore.markAppTooOld(details);
               },
+              runDeltaCatchUp: () =>
+                runDeltaCatchUp({
+                  instanceUrl: signedInInstanceUrl,
+                  cacheStore: storage.cache,
+                  queryClient,
+                  authSession: {
+                    ...engineAuthSession,
+                    refreshSession: authSession.refreshSession,
+                  },
+                  fetchImpl,
+                  scheduler: httpScheduler,
+                  protocolRevision,
+                  signal,
+                  reachability: reachabilityTracker,
+                  invalidationRegistry: syncInvalidationRegistry,
+                  onTimeoutProbe: instanceHealthProbe
+                    ? () => instanceHealthProbe.probe()
+                    : undefined,
+                  onRebuildCache: () => storage.rebuildCache(),
+                  onAppTooOld: (details) => {
+                    liveAuthStore.markAppTooOld(details);
+                  },
+                  onTerminalAuthRejection: handleTerminalRejection,
+                }),
             });
             if (
               outcome.status === 'completed' ||
               outcome.status === 'deferred_foreground' ||
               outcome.status === 'not_found' ||
+              outcome.status === 'terminal_rejected' ||
+              outcome.status === 'signed_out' ||
               outcome.status === 'app_too_old' ||
               outcome.status === 'disk_full'
             ) {

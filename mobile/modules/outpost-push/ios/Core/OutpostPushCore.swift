@@ -187,7 +187,8 @@ public final class OutpostPushCore: @unchecked Sendable {
   }
 
   /// Routes incoming APNs background wakes (`challenge`, `sweep`, or visible
-  /// new-mail `notify` carrying `"content-available": 1`).
+  /// `notify` alerts for `mail`, `mail_followup`, `calendar_reminder`, and
+  /// `task_reminder` carrying `"content-available": 1`).
   public func routeRemoteNotification(
     userInfo: [AnyHashable: Any]
   ) -> PushRemoteNotificationRoute {

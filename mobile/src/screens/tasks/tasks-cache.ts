@@ -676,6 +676,7 @@ export async function fetchTaskDetail(
     readonly signal?: AbortSignal;
     readonly cacheStore?: CacheStore | null;
     readonly stageMetaById?: TasksStageMetaMap;
+    readonly diskFullGuard?: DiskFullGuard;
     readonly backgroundCacheWrite?: boolean;
   },
 ): Promise<TaskResource> {
@@ -715,19 +716,37 @@ export async function fetchTaskDetail(
       `detail:${task.id}`,
       options.backgroundCacheWrite,
       async () => {
+        if (options.diskFullGuard?.isDiskFull()) {
+          return;
+        }
         if (typeof cacheStore.withTransaction === 'function') {
           const { topLevel, subtasks } = collectTaskCachedInputs([task]);
-          await runWithDiskFullGuard(() =>
+          const writeItems = () =>
             upsertCachedTaskItems(cacheStore, [...subtasks, ...topLevel], {
               priority: 'normal',
-            }),
-          );
+              diskFullGuard: options.diskFullGuard,
+            });
+          if (options.diskFullGuard) {
+            const res = await options.diskFullGuard.run(writeItems);
+            if (!res.ok) {
+              return;
+            }
+          } else {
+            await runWithDiskFullGuard(writeItems);
+          }
         }
-        await runWithDiskFullGuard(() =>
+        if (options.diskFullGuard?.isDiskFull()) {
+          return;
+        }
+        const writeFts = () =>
           upsertTasksFromResources(cacheStore, [task], {
             columnMetaById: options.stageMetaById,
-          }),
-        );
+          });
+        if (options.diskFullGuard) {
+          await options.diskFullGuard.run(writeFts);
+        } else {
+          await runWithDiskFullGuard(writeFts);
+        }
       },
     );
   }

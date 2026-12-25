@@ -14,8 +14,9 @@ import type { BackgroundAuthSession } from './background-mail-send';
  * Unified periodic background refresh (Spec #1132, #1158, #1276, #1318).
  *
  * Driven by Outpost's native iOS (`BGAppRefreshTask` daytime + `BGProcessingTask`
- * overnight/charging) and Android (`PeriodicWorkRequest`) schedulers, routing all
- * SQLite writes through the single headless JS runtime (`ADR-0036`).
+ * overnight/charging) and Android (daytime 15-minute `PeriodicWorkRequest` +
+ * charging-only full `PeriodicWorkRequest`) schedulers, routing all SQLite
+ * writes through the single headless JS runtime (`ADR-0036`, `ADR-0040`).
  *
  * One OS background wakeup runs, in order:
  * 1. `delta_catch_up`: `GET /api/v1/sync/changes` from the saved cursor.
@@ -25,9 +26,10 @@ import type { BackgroundAuthSession } from './background-mail-send';
  *    `read_prefetch` guarantees a long 1-year Mail backfill can never starve queued
  *    email or offline edits when the OS ends the background wakeup (`ADR-0036`).
  * 4. `read_prefetch`: passes `trigger` and `budget` (`short` for daytime ~30s
- *    `BGAppRefreshTask` bursts vs `full` for overnight `BGProcessingTask` /
- *    Android `PeriodicWorkRequest` backfill) to the configured prefetch handler
- *    so prefetch implementations (e.g. #1322) can scope reads to the budget.
+ *    iOS `BGAppRefreshTask` bursts and daytime Android 15-minute `PeriodicWorkRequest`
+ *    wakes vs `full` for overnight/charging iOS `BGProcessingTask` and Android
+ *    charging-only `PeriodicWorkRequest` backfills) to the configured prefetch
+ *    handler so prefetch implementations (e.g. #1322) can scope reads to the budget.
  *
  * Guards: when the app is already open in the foreground (or becomes active
  * between steps), defers immediately to the active foreground sync engine
@@ -49,10 +51,23 @@ export type BackgroundRefreshTrigger =
   | 'unknown';
 export type BackgroundRefreshBudget = 'short' | 'full';
 
+export type PushWakeEventType =
+  | 'mail'
+  | 'mail_followup'
+  | 'calendar_reminder'
+  | 'task_reminder';
+
+export const VISIBLE_PUSH_WAKE_EVENT_TYPES: ReadonlySet<PushWakeEventType> = new Set([
+  'mail',
+  'mail_followup',
+  'calendar_reminder',
+  'task_reminder',
+]);
+
 export interface PushNewMailWakePayload {
   readonly reference: string;
   readonly collapseId: string | null;
-  readonly eventType: 'mail';
+  readonly eventType: PushWakeEventType;
 }
 
 export function parseBackgroundRefreshTrigger(data: unknown): BackgroundRefreshTrigger {
@@ -87,8 +102,11 @@ export function parsePushNewMailWakePayload(data: unknown): PushNewMailWakePaylo
       ? record.eventType.trim().toLowerCase()
       : typeof record.event_type === 'string'
         ? record.event_type.trim().toLowerCase()
-        : 'mail';
-  if (rawEventType && rawEventType !== 'mail') {
+        : '';
+  const eventType: PushWakeEventType = rawEventType === ''
+    ? 'mail'
+    : (rawEventType as PushWakeEventType);
+  if (!VISIBLE_PUSH_WAKE_EVENT_TYPES.has(eventType)) {
     return null;
   }
   const rawCollapseId =
@@ -100,14 +118,18 @@ export function parsePushNewMailWakePayload(data: unknown): PushNewMailWakePaylo
   return {
     reference: rawReference,
     collapseId: rawCollapseId || null,
-    eventType: 'mail',
+    eventType,
   };
 }
 
 export function resolveBackgroundRefreshBudget(
   trigger: BackgroundRefreshTrigger,
 ): BackgroundRefreshBudget {
-  return trigger === 'app_refresh' || trigger === 'push_new_mail' ? 'short' : 'full';
+  return trigger === 'app_refresh' ||
+    trigger === 'periodic' ||
+    trigger === 'push_new_mail'
+    ? 'short'
+    : 'full';
 }
 
 export type BackgroundRefreshStepName =

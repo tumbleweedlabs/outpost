@@ -4,7 +4,7 @@ Manual verification checklist for a physical **iPhone**, a physical **iPad**, an
 
 The automated suites cover the relay wire contract, Outpost push coordinator, native Swift/Kotlin unit logic, RNTL screens, and live loopback TLS flows (`npm --prefix mobile test`, `swift test --package-path mobile/modules/outpost-push/ios`, Gradle JVM unit tests, and `wave4-push.test.ts`). This checklist covers what only physical hardware against real Apple APNs, Google FCM, and the live `Push Relay` can prove.
 
-Run Checks 1–7 across all three devices unless a step says otherwise, then paste the completed report template at the bottom into `#1187` and apply `on-spec-branch`. Keep `#1187` open until the Wave 4 spec PR merges.
+Run Checks 1–8 across all three devices unless a step says otherwise, then paste the completed report template at the bottom into `#1187` and apply `on-spec-branch`. Keep `#1187` open until the Wave 4 spec PR merges.
 
 ---
 
@@ -213,6 +213,37 @@ Run Checks 1–7 across all three devices unless a step says otherwise, then pas
 
 ---
 
+## Check 8: Cross-App visible-push piggyback cache warming & Android WorkManager short/full split (`#1407`, `ADR-0040`)
+
+**Goal:** Confirm visible `mail`, `mail_followup`, `calendar_reminder`, and `task_reminder` pushes warm the referenced item plus delta catch-up into `cache.db` before tap (with zero extra silent pushes), and confirm Android `WorkManager` schedules both daytime short-budget (`outpost_background_refresh_periodic`, 15 min) and charging-only full-budget (`outpost_background_refresh_processing`, 60 min, `requiresCharging=true`) periodic work.
+
+### Procedure
+
+1. **Cross-App visible-push piggyback warming (iPhone, iPad & Galaxy S10+):**
+   - Put Outpost in the background (not force-quit on iOS, since Apple skips `content-available: 1` after a force-quit).
+   - Trigger all four visible notifications while the devices stay online:
+     - New Inbox mail (`mail`)
+     - Due `Follow-up Reminder` (`mail_followup`)
+     - Due Calendar reminder (`calendar_reminder`)
+     - Due Task reminder (`task_reminder`)
+   - Wait ~5 seconds after each banner arrives so the piggybacked background wake completes, then toggle Airplane Mode ON (or pause Tailscale so the Instance is unreachable) before tapping each banner.
+   - Tap each banner one by one and confirm the target email thread (with safe `load_remote=false` HTML), follow-up sent message, Calendar event detail, and Task detail render immediately from `cache.db` with zero blocking network spinners.
+   - Inspect `Push Relay` logs/metrics and confirm zero extra silent pushes (`apns-push-type: background` / `op: "sweep"`) were sent for any of the four visible alerts.
+2. **Android `WorkManager` daytime short vs. charging-only full split (Galaxy S10+ / Android 11):**
+   - With Outpost signed in on Android, inspect scheduled WorkManager jobs via `adb shell dumpsys jobscheduler | grep -A 25 com.tumbleweedlabs.outpost` (or `adb shell dumpsys activity service androidx.work.impl.background.systemjob.SystemJobService`).
+   - Confirm TWO distinct periodic jobs are registered:
+     - Daytime short-budget periodic work (`outpost_background_refresh_periodic`, `NetworkType.CONNECTED`, **no** charging constraint, 15-minute repeat interval).
+     - Charging-only full-budget periodic work (`outpost_background_refresh_processing`, `NetworkType.CONNECTED`, **`requiresCharging=true`**, 60-minute repeat interval).
+   - Sign out of Outpost on Android and re-check `dumpsys jobscheduler`: confirm both periodic jobs are cancelled cleanly.
+
+### Expected results
+
+- [ ] All four visible push types (`mail`, `mail_followup`, `calendar_reminder`, `task_reminder`) piggyback cache warming on iPhone, iPad, and Android so tapping opens the warmed item immediately from `cache.db` even if the device goes offline before tap.
+- [ ] Zero extra silent pushes are emitted on APNs or FCM for visible-push cache warming.
+- [ ] Android registers both the daytime 15-minute `short`-budget `PeriodicWorkRequest` and the charging-only `full`-budget `PeriodicWorkRequest`, and cancels both on sign-out.
+
+---
+
 ## Report Template for `#1187`
 
 Copy this into a comment on `#1187`:
@@ -235,4 +266,5 @@ Copy this into a comment on `#1187`:
 | 5 | Local reminder alerts with mobile push off (category switches, cancel on dismiss, no mail polling, zero duplicates on re-enable) | PASS / FAIL | PASS / FAIL | PASS / FAIL | |
 | 6 | `badge_mode` (`Count`, `Dot` + iPhone help text, `Off`) | PASS / FAIL | PASS / FAIL | PASS / FAIL | |
 | 7 | OS permission off, per-device switch, local sign-out & remote revocation wipe, iPad Flat Architectural Light/Dark appearance | PASS / FAIL | PASS / FAIL | PASS / FAIL | |
+| 8 | Cross-App visible-push piggyback warming (4 triggers, zero extra silent pushes) & Android WorkManager short/full split | PASS / FAIL | PASS / FAIL | PASS / FAIL | |
 ```

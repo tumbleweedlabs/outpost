@@ -2,20 +2,29 @@ package com.tumbleweedlabs.outpost.backgroundrefresh
 
 import java.util.concurrent.CopyOnWriteArraySet
 
-object OutpostBackgroundRefreshEventBus {
-  private val expirationListeners = CopyOnWriteArraySet<(String) -> Unit>()
+data class BackgroundRefreshExpirationEvent(
+  val trigger: String,
+  val reference: String? = null,
+)
 
-  fun addExpirationListener(listener: (String) -> Unit) {
+object OutpostBackgroundRefreshEventBus {
+  private val expirationListeners = CopyOnWriteArraySet<(BackgroundRefreshExpirationEvent) -> Unit>()
+
+  fun addExpirationListener(listener: (BackgroundRefreshExpirationEvent) -> Unit) {
     expirationListeners.add(listener)
   }
 
-  fun removeExpirationListener(listener: (String) -> Unit) {
+  fun removeExpirationListener(listener: (BackgroundRefreshExpirationEvent) -> Unit) {
     expirationListeners.remove(listener)
   }
 
-  fun emitExpired(trigger: String) {
+  fun emitExpired(trigger: String, reference: String? = null) {
+    val event = BackgroundRefreshExpirationEvent(
+      trigger = trigger,
+      reference = reference?.trim()?.takeIf { it.isNotEmpty() },
+    )
     for (listener in expirationListeners) {
-      runCatching { listener(trigger) }
+      runCatching { listener(event) }
     }
   }
 }

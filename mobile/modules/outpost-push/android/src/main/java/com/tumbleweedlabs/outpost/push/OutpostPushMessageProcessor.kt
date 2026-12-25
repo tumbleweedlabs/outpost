@@ -269,14 +269,12 @@ class OutpostPushMessageProcessor(
     collapseId: String,
     eventType: String?
   ) {
-    if (eventType != OutpostPushExtras.EVENT_MAIL) {
-      return
-    }
+    val normalizedEventType = OutpostPushExtras.normalizeEventType(eventType) ?: return
     mailSyncWakeScheduler?.enqueueNewMailWake(
       PushMailSyncWakeRequest(
         reference = reference,
         collapseId = collapseId,
-        eventType = OutpostPushExtras.EVENT_MAIL
+        eventType = normalizedEventType
       )
     )
   }

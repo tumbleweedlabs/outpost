@@ -87,7 +87,7 @@ class OutpostBackgroundRefreshWorker(
     val runner = TaskServiceBackgroundTaskRunner(applicationContext)
 
     return try {
-      when (scheduler.runWorker(appScopeKey, runAttemptCount, runner)) {
+      when (scheduler.runWorker(appScopeKey, runAttemptCount, runner, trigger)) {
         WorkerExecutionOutcome.RETRY -> Result.retry()
         WorkerExecutionOutcome.SUCCESS -> Result.success()
       }

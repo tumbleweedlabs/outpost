@@ -1758,19 +1758,33 @@ export interface PushNewMailPrefetchResult {
   readonly failedSteps: readonly string[];
 }
 
-/**
- * Lightweight background new-mail push wake prefetch (Spec #1276, #1333, ADR-0026, ADR-0034, ADR-0036):
- * 1. Resolves the opaque push `reference` via `GET /api/v1/push/notifications/{reference}`
- *    to identify the notified message/thread.
- * 2. Syncs the Inbox list (`unified:all_inboxes` + folder metadata) into `cache.db` (and `QueryClient` if provided).
- * 3. Prefetches the notified message's JSON, parent conversation JSON, and strictly blocked
- *    safe `load_remote=false` HTML into `cache.db` (never persisting signed remote-image proxy URLs
- *    and never downloading attachments).
- * 4. Defers immediately to foreground sync if the app is open or returns to the foreground mid-wake.
- */
-export async function runPushNewMailPrefetch(
-  options: RunPushNewMailPrefetchOptions,
-): Promise<PushNewMailPrefetchResult> {
+interface PushMailTargetWarmResult {
+  readonly resolvedMessageId: string | null;
+  readonly resolvedThreadId: string | null;
+  readonly conversationsCached: number;
+  readonly messagesCached: number;
+  readonly safeHtmlCached: number;
+  readonly skippedUnsafeHtmlCount: number;
+}
+
+async function warmPushMailTarget(options: {
+  readonly apiClient: OutpostApiClient;
+  readonly cacheStore: CacheStore;
+  readonly queryClient?: QueryClient;
+  readonly instanceUrl?: string | null;
+  readonly getAccessToken?: RunPushNewMailPrefetchOptions['getAccessToken'];
+  readonly fetchImpl?: typeof fetch;
+  readonly protocolRevision?: number;
+  readonly signal?: AbortSignal;
+  readonly hasMailViewSummaries: boolean;
+  readonly supportsInlineCid: boolean;
+  readonly nowIso: string;
+  readonly diskFullGuard: DiskFullGuard;
+  readonly shouldStop: () => boolean;
+  readonly failedSteps: string[];
+  readonly initialMessageId: string | null;
+  readonly initialThreadId: string | null;
+}): Promise<PushMailTargetWarmResult> {
   const {
     apiClient,
     cacheStore,
@@ -1780,83 +1794,20 @@ export async function runPushNewMailPrefetch(
     fetchImpl,
     protocolRevision,
     signal,
-    isForeground,
-    onPersistQueryKey,
-    onAppTooOld,
+    hasMailViewSummaries,
+    supportsInlineCid,
+    nowIso,
+    diskFullGuard,
+    shouldStop,
+    failedSteps,
   } = options;
-  const reference = options.reference.trim();
-  const hasMailViewSummaries = hasCapability(
-    options.capabilities,
-    MOBILE_CAPABILITIES.MAIL_VIEW_SUMMARIES,
-  );
-  const supportsInlineCid = hasCapability(
-    options.capabilities,
-    MOBILE_CAPABILITIES.MAIL_HTML_INLINE_CID,
-  );
-  const nowMs = (options.now ?? Date.now)();
-  const nowIso = new Date(nowMs).toISOString();
-  const diskFullGuard: DiskFullGuard = options.diskFullGuard ?? createDiskFullGuard();
-  const failedSteps: string[] = [];
 
-  let resolvedMessageId: string | null = null;
-  let resolvedThreadId: string | null = null;
-  let notificationResolved = false;
-  let referenceNotFound = false;
-  let inboxSynced = false;
+  let resolvedMessageId = options.initialMessageId;
+  let resolvedThreadId = options.initialThreadId;
   let conversationsCached = 0;
   let messagesCached = 0;
   let safeHtmlCached = 0;
   let skippedUnsafeHtmlCount = 0;
-
-  const isForegroundActive = (): boolean => Boolean(isForeground?.());
-  const shouldStop = (): boolean =>
-    Boolean(signal?.aborted) || diskFullGuard.isDiskFull() || isForegroundActive();
-
-  const makeResult = (overrideStatus?: PushNewMailPrefetchStatus): PushNewMailPrefetchResult => {
-    const status: PushNewMailPrefetchStatus =
-      overrideStatus ??
-      (isForegroundActive()
-        ? 'deferred_foreground'
-        : signal?.aborted
-          ? 'aborted'
-          : diskFullGuard.isDiskFull()
-            ? 'disk_full'
-            : failedSteps.length > 0
-              ? 'failed'
-              : 'completed');
-    return {
-      status,
-      reference,
-      resolvedMessageId,
-      resolvedThreadId,
-      notificationResolved,
-      inboxSynced,
-      conversationsCached,
-      messagesCached,
-      safeHtmlCached,
-      skippedUnsafeHtmlCount,
-      stoppedOnDiskFull: diskFullGuard.isDiskFull(),
-      aborted: Boolean(signal?.aborted),
-      failedSteps,
-    };
-  };
-
-  if (!reference || /[\s\r\n#?/]/.test(reference)) {
-    return makeResult('not_found');
-  }
-  if (shouldStop()) {
-    return makeResult();
-  }
-
-  const setAndPersistQuery = async (queryKey: QueryKey, data: unknown): Promise<void> => {
-    if (!queryClient || shouldStop()) {
-      return;
-    }
-    queryClient.setQueryData(queryKey, data);
-    if (onPersistQueryKey) {
-      await diskFullGuard.run(() => onPersistQueryKey(queryKey));
-    }
-  };
 
   const fetchSafeBlockedHtml = async (
     messageId: string,
@@ -1934,165 +1885,6 @@ export async function runPushNewMailPrefetch(
     return { doc: prepared, transientError: false };
   };
 
-  // 1. Resolve opaque push reference to identify the notified message or thread.
-  try {
-    const refRes = await apiClient.GET('/api/v1/push/notifications/{id}', {
-      params: {
-        path: { id: reference },
-        query: { type: 'mail' },
-      },
-      signal,
-    });
-    if (shouldStop()) {
-      return makeResult();
-    }
-    if (refRes.response.status === 426) {
-      const details = await parseAppTooOldResponse(refRes.response);
-      onAppTooOld?.(details);
-      return makeResult('app_too_old');
-    }
-    if (refRes.response.status === 401) {
-      return makeResult('unauthorized');
-    }
-    if (refRes.response.status === 404 || refRes.response.status === 410) {
-      // Push still signaled new mail even if the ref expired/was pruned; keep
-      // going to refresh the Inbox list, then report `not_found`.
-      referenceNotFound = true;
-    } else if (!refRes.response.ok || !refRes.data) {
-      failedSteps.push('push:reference');
-      return makeResult('failed');
-    } else {
-      const detail = refRes.data;
-      notificationResolved = Boolean(detail.resolved);
-      const resolvedTarget = resolvePushTargetFields({
-        url: detail.url,
-        target_kind: detail.target_kind,
-        target_id: detail.target_id,
-        event_type: detail.event_type ?? detail.type ?? 'mail',
-      });
-      if (resolvedTarget?.kind === 'email-message') {
-        resolvedMessageId = resolvedTarget.id;
-      } else if (resolvedTarget?.kind === 'email-thread') {
-        resolvedThreadId = resolvedTarget.id;
-      } else if (typeof detail.id === 'string' && detail.id.trim()) {
-        const fallbackId = detail.id.trim();
-        if (fallbackId.startsWith('thr_')) {
-          resolvedThreadId = fallbackId;
-        } else {
-          resolvedMessageId = fallbackId;
-        }
-      }
-    }
-  } catch {
-    if (shouldStop()) {
-      return makeResult();
-    }
-    failedSteps.push('push:reference');
-    return makeResult('failed');
-  }
-
-  if (shouldStop()) {
-    return makeResult();
-  }
-
-  // 2. Sync Inbox list + folder counts into cache.db (and QueryClient when mounted).
-  try {
-    const foldersRes = await apiClient.GET('/api/v1/mail/folders', { signal });
-    if (shouldStop()) {
-      return makeResult();
-    }
-    if (foldersRes.response.ok && foldersRes.data?.items) {
-      await setAndPersistQuery(MAIL_QUERY_KEYS.folders, foldersRes.data.items);
-    }
-  } catch {
-    if (shouldStop()) {
-      return makeResult();
-    }
-    // Folder metadata refresh is best-effort and never blocks Inbox/message prefetch.
-  }
-
-  if (shouldStop()) {
-    return makeResult();
-  }
-
-  const grouping = resolveGroupingPreference(queryClient, options.isGrouped);
-  const existingInboxKeys: QueryKey[] = queryClient
-    ? queryClient
-        .getQueryCache()
-        .findAll({
-          predicate: (q) => {
-            const [root, kind, sel] = q.queryKey as readonly unknown[];
-            return root === 'mail' && kind === 'list' && sel === DEFAULT_INBOX_KEY;
-          },
-        })
-        .map((q) => q.queryKey)
-    : [];
-  const targetInboxKeys: QueryKey[] =
-    existingInboxKeys.length > 0
-      ? existingInboxKeys
-      : [MAIL_QUERY_KEYS.list(DEFAULT_INBOX_KEY, grouping, 'default')];
-
-  for (const inboxKey of targetInboxKeys) {
-    if (shouldStop()) {
-      return makeResult();
-    }
-    const [, , , modeRaw, sortRaw] = inboxKey as readonly unknown[];
-    const keyGrouping = modeRaw === 'flat' ? false : true;
-    const keySort: MailListSort = sortRaw === 'newest' ? 'newest' : 'default';
-    try {
-      const pageRes = await diskFullGuard.run(() =>
-        fetchMailListPage(apiClient, {
-          selection: { kind: 'unified', id: 'all_inboxes' },
-          grouping: keyGrouping,
-          sort: keySort,
-          signal,
-          cacheStore,
-          queryClient,
-          capabilities: options.capabilities,
-        }),
-      );
-      if (!pageRes.ok || shouldStop()) {
-        return makeResult();
-      }
-      inboxSynced = true;
-      const existingInbox = queryClient?.getQueryData<
-        InfiniteData<MailListPageResult, string | undefined>
-      >(inboxKey);
-      if (existingInbox && existingInbox.pages.length > 1) {
-        // User scrolled past page 1 before backgrounding: preserve their loaded
-        // pages in memory (marking stale for next focus) while page 1 is already
-        // persisted into cache.db above.
-        void queryClient?.invalidateQueries({
-          queryKey: inboxKey,
-          exact: true,
-          refetchType: 'none',
-        });
-      } else {
-        const infiniteData: InfiniteData<MailListPageResult, string | undefined> = {
-          pages: [pageRes.value],
-          pageParams: [undefined],
-        };
-        await setAndPersistQuery(inboxKey, infiniteData);
-      }
-    } catch {
-      if (shouldStop()) {
-        return makeResult();
-      }
-      failedSteps.push('mail:all_inboxes');
-    }
-  }
-
-  if (shouldStop()) {
-    return makeResult();
-  }
-  if (referenceNotFound) {
-    return makeResult('not_found');
-  }
-  if (notificationResolved) {
-    return makeResult();
-  }
-
-  // 3. Prefetch target message JSON, parent conversation JSON, and safe load_remote=false HTML.
   const prefetchMessageAndSafeHtml = async (messageId: string): Promise<string | null> => {
     if (shouldStop()) {
       return null;
@@ -2302,6 +2094,600 @@ export async function runPushNewMailPrefetch(
       resolvedMessageId = newestMsg.id;
       await prefetchMessageAndSafeHtml(newestMsg.id);
     }
+  }
+
+  return {
+    resolvedMessageId,
+    resolvedThreadId,
+    conversationsCached,
+    messagesCached,
+    safeHtmlCached,
+    skippedUnsafeHtmlCount,
+  };
+}
+
+/**
+ * Lightweight background new-mail push wake prefetch (Spec #1276, #1333, ADR-0026, ADR-0034, ADR-0036):
+ * 1. Resolves the opaque push `reference` via `GET /api/v1/push/notifications/{reference}`
+ *    to identify the notified message/thread.
+ * 2. Syncs the Inbox list (`unified:all_inboxes` + folder metadata) into `cache.db` (and `QueryClient` if provided).
+ * 3. Prefetches the notified message's JSON, parent conversation JSON, and strictly blocked
+ *    safe `load_remote=false` HTML into `cache.db` (never persisting signed remote-image proxy URLs
+ *    and never downloading attachments).
+ * 4. Defers immediately to foreground sync if the app is open or returns to the foreground mid-wake.
+ */
+export async function runPushNewMailPrefetch(
+  options: RunPushNewMailPrefetchOptions,
+): Promise<PushNewMailPrefetchResult> {
+  const {
+    apiClient,
+    cacheStore,
+    queryClient,
+    instanceUrl,
+    getAccessToken,
+    fetchImpl,
+    protocolRevision,
+    signal,
+    isForeground,
+    onPersistQueryKey,
+    onAppTooOld,
+  } = options;
+  const reference = options.reference.trim();
+  const hasMailViewSummaries = hasCapability(
+    options.capabilities,
+    MOBILE_CAPABILITIES.MAIL_VIEW_SUMMARIES,
+  );
+  const supportsInlineCid = hasCapability(
+    options.capabilities,
+    MOBILE_CAPABILITIES.MAIL_HTML_INLINE_CID,
+  );
+  const nowMs = (options.now ?? Date.now)();
+  const nowIso = new Date(nowMs).toISOString();
+  const diskFullGuard: DiskFullGuard = options.diskFullGuard ?? createDiskFullGuard();
+  const failedSteps: string[] = [];
+
+  let resolvedMessageId: string | null = null;
+  let resolvedThreadId: string | null = null;
+  let notificationResolved = false;
+  let referenceNotFound = false;
+  let inboxSynced = false;
+  let conversationsCached = 0;
+  let messagesCached = 0;
+  let safeHtmlCached = 0;
+  let skippedUnsafeHtmlCount = 0;
+
+  const isForegroundActive = (): boolean => Boolean(isForeground?.());
+  const shouldStop = (): boolean =>
+    Boolean(signal?.aborted) || diskFullGuard.isDiskFull() || isForegroundActive();
+
+  const makeResult = (overrideStatus?: PushNewMailPrefetchStatus): PushNewMailPrefetchResult => {
+    const status: PushNewMailPrefetchStatus =
+      overrideStatus ??
+      (isForegroundActive()
+        ? 'deferred_foreground'
+        : signal?.aborted
+          ? 'aborted'
+          : diskFullGuard.isDiskFull()
+            ? 'disk_full'
+            : failedSteps.length > 0
+              ? 'failed'
+              : 'completed');
+    return {
+      status,
+      reference,
+      resolvedMessageId,
+      resolvedThreadId,
+      notificationResolved,
+      inboxSynced,
+      conversationsCached,
+      messagesCached,
+      safeHtmlCached,
+      skippedUnsafeHtmlCount,
+      stoppedOnDiskFull: diskFullGuard.isDiskFull(),
+      aborted: Boolean(signal?.aborted),
+      failedSteps,
+    };
+  };
+
+  if (!reference || /[\s\r\n#?/]/.test(reference)) {
+    return makeResult('not_found');
+  }
+  if (shouldStop()) {
+    return makeResult();
+  }
+
+  const setAndPersistQuery = async (queryKey: QueryKey, data: unknown): Promise<void> => {
+    if (!queryClient || shouldStop()) {
+      return;
+    }
+    queryClient.setQueryData(queryKey, data);
+    if (onPersistQueryKey) {
+      await diskFullGuard.run(() => onPersistQueryKey(queryKey));
+    }
+  };
+
+  // 1. Resolve opaque push reference to identify the notified message or thread.
+  try {
+    const refRes = await apiClient.GET('/api/v1/push/notifications/{id}', {
+      params: {
+        path: { id: reference },
+        query: { type: 'mail' },
+      },
+      signal,
+    });
+    if (shouldStop()) {
+      return makeResult();
+    }
+    if (refRes.response.status === 426) {
+      const details = await parseAppTooOldResponse(refRes.response);
+      onAppTooOld?.(details);
+      return makeResult('app_too_old');
+    }
+    if (refRes.response.status === 401) {
+      return makeResult('unauthorized');
+    }
+    if (refRes.response.status === 404 || refRes.response.status === 410) {
+      // Push still signaled new mail even if the ref expired/was pruned; keep
+      // going to refresh the Inbox list, then report `not_found`.
+      referenceNotFound = true;
+    } else if (!refRes.response.ok || !refRes.data) {
+      failedSteps.push('push:reference');
+      return makeResult('failed');
+    } else {
+      const detail = refRes.data;
+      notificationResolved = Boolean(detail.resolved);
+      const resolvedTarget = resolvePushTargetFields({
+        url: detail.url,
+        target_kind: detail.target_kind,
+        target_id: detail.target_id,
+        event_type: detail.event_type ?? detail.type ?? 'mail',
+      });
+      if (resolvedTarget?.kind === 'email-message') {
+        resolvedMessageId = resolvedTarget.id;
+      } else if (resolvedTarget?.kind === 'email-thread') {
+        resolvedThreadId = resolvedTarget.id;
+      } else if (typeof detail.id === 'string' && detail.id.trim()) {
+        const fallbackId = detail.id.trim();
+        if (fallbackId.startsWith('thr_')) {
+          resolvedThreadId = fallbackId;
+        } else {
+          resolvedMessageId = fallbackId;
+        }
+      }
+    }
+  } catch {
+    if (shouldStop()) {
+      return makeResult();
+    }
+    failedSteps.push('push:reference');
+    return makeResult('failed');
+  }
+
+  if (shouldStop()) {
+    return makeResult();
+  }
+
+  // 2. Sync Inbox list + folder counts into cache.db (and QueryClient when mounted).
+  try {
+    const foldersRes = await apiClient.GET('/api/v1/mail/folders', { signal });
+    if (shouldStop()) {
+      return makeResult();
+    }
+    if (foldersRes.response.ok && foldersRes.data?.items) {
+      await setAndPersistQuery(MAIL_QUERY_KEYS.folders, foldersRes.data.items);
+    }
+  } catch {
+    if (shouldStop()) {
+      return makeResult();
+    }
+    // Folder metadata refresh is best-effort and never blocks Inbox/message prefetch.
+  }
+
+  if (shouldStop()) {
+    return makeResult();
+  }
+
+  const grouping = resolveGroupingPreference(queryClient, options.isGrouped);
+  const existingInboxKeys: QueryKey[] = queryClient
+    ? queryClient
+        .getQueryCache()
+        .findAll({
+          predicate: (q) => {
+            const [root, kind, sel] = q.queryKey as readonly unknown[];
+            return root === 'mail' && kind === 'list' && sel === DEFAULT_INBOX_KEY;
+          },
+        })
+        .map((q) => q.queryKey)
+    : [];
+  const targetInboxKeys: QueryKey[] =
+    existingInboxKeys.length > 0
+      ? existingInboxKeys
+      : [MAIL_QUERY_KEYS.list(DEFAULT_INBOX_KEY, grouping, 'default')];
+
+  for (const inboxKey of targetInboxKeys) {
+    if (shouldStop()) {
+      return makeResult();
+    }
+    const [, , , modeRaw, sortRaw] = inboxKey as readonly unknown[];
+    const keyGrouping = modeRaw === 'flat' ? false : true;
+    const keySort: MailListSort = sortRaw === 'newest' ? 'newest' : 'default';
+    try {
+      const pageRes = await diskFullGuard.run(() =>
+        fetchMailListPage(apiClient, {
+          selection: { kind: 'unified', id: 'all_inboxes' },
+          grouping: keyGrouping,
+          sort: keySort,
+          signal,
+          cacheStore,
+          queryClient,
+          capabilities: options.capabilities,
+        }),
+      );
+      if (!pageRes.ok || shouldStop()) {
+        return makeResult();
+      }
+      inboxSynced = true;
+      const existingInbox = queryClient?.getQueryData<
+        InfiniteData<MailListPageResult, string | undefined>
+      >(inboxKey);
+      if (existingInbox && existingInbox.pages.length > 1) {
+        // User scrolled past page 1 before backgrounding: preserve their loaded
+        // pages in memory (marking stale for next focus) while page 1 is already
+        // persisted into cache.db above.
+        void queryClient?.invalidateQueries({
+          queryKey: inboxKey,
+          exact: true,
+          refetchType: 'none',
+        });
+      } else {
+        const infiniteData: InfiniteData<MailListPageResult, string | undefined> = {
+          pages: [pageRes.value],
+          pageParams: [undefined],
+        };
+        await setAndPersistQuery(inboxKey, infiniteData);
+      }
+    } catch {
+      if (shouldStop()) {
+        return makeResult();
+      }
+      failedSteps.push('mail:all_inboxes');
+    }
+  }
+
+  if (shouldStop()) {
+    return makeResult();
+  }
+  if (referenceNotFound) {
+    return makeResult('not_found');
+  }
+  if (notificationResolved) {
+    return makeResult();
+  }
+
+  // 3. Prefetch target message JSON, parent conversation JSON, and safe load_remote=false HTML.
+  const warmed = await warmPushMailTarget({
+    apiClient,
+    cacheStore,
+    queryClient,
+    instanceUrl,
+    getAccessToken,
+    fetchImpl,
+    protocolRevision,
+    signal,
+    hasMailViewSummaries,
+    supportsInlineCid,
+    nowIso,
+    diskFullGuard,
+    shouldStop,
+    failedSteps,
+    initialMessageId: resolvedMessageId,
+    initialThreadId: resolvedThreadId,
+  });
+  resolvedMessageId = warmed.resolvedMessageId;
+  resolvedThreadId = warmed.resolvedThreadId;
+  conversationsCached = warmed.conversationsCached;
+  messagesCached = warmed.messagesCached;
+  safeHtmlCached = warmed.safeHtmlCached;
+  skippedUnsafeHtmlCount = warmed.skippedUnsafeHtmlCount;
+
+  return makeResult();
+}
+
+export interface PushMailFollowUpPrefetchResult {
+  readonly status: PushNewMailPrefetchStatus;
+  readonly reference: string;
+  readonly resolvedFollowUpId: string | null;
+  readonly resolvedMessageId: string | null;
+  readonly resolvedThreadId: string | null;
+  readonly notificationResolved: boolean;
+  readonly followUpsSynced: boolean;
+  readonly conversationsCached: number;
+  readonly messagesCached: number;
+  readonly safeHtmlCached: number;
+  readonly skippedUnsafeHtmlCount: number;
+  readonly stoppedOnDiskFull: boolean;
+  readonly aborted: boolean;
+  readonly failedSteps: readonly string[];
+}
+
+/**
+ * Lightweight background Follow-up Reminder (`mail_followup`) visible-push
+ * piggyback warm (#1407, ADR-0026, ADR-0034, ADR-0040):
+ * 1. Resolves the opaque push `reference` via `GET /api/v1/push/notifications/{reference}?type=mail_followup`.
+ * 2. Refreshes Follow-ups list (`/api/v1/mail/follow-ups`) and counts (`/api/v1/mail/follow-ups/counts`)
+ *    into `cache.db` (and `QueryClient` if provided).
+ * 3. When the follow-up references a sent message or thread, prefetches that message JSON,
+ *    parent conversation JSON, and strictly blocked safe `load_remote=false` HTML into `cache.db`
+ *    (never persisting signed remote-image proxy URLs or downloading attachments).
+ */
+export async function runPushMailFollowUpPrefetch(
+  options: RunPushNewMailPrefetchOptions,
+): Promise<PushMailFollowUpPrefetchResult> {
+  const {
+    apiClient,
+    cacheStore,
+    queryClient,
+    instanceUrl,
+    getAccessToken,
+    fetchImpl,
+    protocolRevision,
+    signal,
+    isForeground,
+    onPersistQueryKey,
+    onAppTooOld,
+  } = options;
+  const reference = options.reference.trim();
+  const hasMailViewSummaries = hasCapability(
+    options.capabilities,
+    MOBILE_CAPABILITIES.MAIL_VIEW_SUMMARIES,
+  );
+  const supportsInlineCid = hasCapability(
+    options.capabilities,
+    MOBILE_CAPABILITIES.MAIL_HTML_INLINE_CID,
+  );
+  const nowMs = (options.now ?? Date.now)();
+  const nowIso = new Date(nowMs).toISOString();
+  const diskFullGuard: DiskFullGuard = options.diskFullGuard ?? createDiskFullGuard();
+  const failedSteps: string[] = [];
+
+  let resolvedFollowUpId: string | null = null;
+  let resolvedMessageId: string | null = null;
+  let resolvedThreadId: string | null = null;
+  let notificationResolved = false;
+  let referenceNotFound = false;
+  let followUpsSynced = false;
+  let conversationsCached = 0;
+  let messagesCached = 0;
+  let safeHtmlCached = 0;
+  let skippedUnsafeHtmlCount = 0;
+
+  const isForegroundActive = (): boolean => Boolean(isForeground?.());
+  const shouldStop = (): boolean =>
+    Boolean(signal?.aborted) || diskFullGuard.isDiskFull() || isForegroundActive();
+
+  const makeResult = (overrideStatus?: PushNewMailPrefetchStatus): PushMailFollowUpPrefetchResult => {
+    const status: PushNewMailPrefetchStatus =
+      overrideStatus ??
+      (isForegroundActive()
+        ? 'deferred_foreground'
+        : signal?.aborted
+          ? 'aborted'
+          : diskFullGuard.isDiskFull()
+            ? 'disk_full'
+            : failedSteps.length > 0
+              ? 'failed'
+              : 'completed');
+    return {
+      status,
+      reference,
+      resolvedFollowUpId,
+      resolvedMessageId,
+      resolvedThreadId,
+      notificationResolved,
+      followUpsSynced,
+      conversationsCached,
+      messagesCached,
+      safeHtmlCached,
+      skippedUnsafeHtmlCount,
+      stoppedOnDiskFull: diskFullGuard.isDiskFull(),
+      aborted: Boolean(signal?.aborted),
+      failedSteps,
+    };
+  };
+
+  if (!reference || /[\s\r\n#?/]/.test(reference)) {
+    return makeResult('not_found');
+  }
+  if (shouldStop()) {
+    return makeResult();
+  }
+
+  const setAndPersistQuery = async (queryKey: QueryKey, data: unknown): Promise<void> => {
+    if (!queryClient || shouldStop()) {
+      return;
+    }
+    queryClient.setQueryData(queryKey, data);
+    if (onPersistQueryKey) {
+      await diskFullGuard.run(() => onPersistQueryKey(queryKey));
+    }
+  };
+
+  // 1. Resolve opaque push reference to identify the follow-up and its message/thread.
+  try {
+    const refRes = await apiClient.GET('/api/v1/push/notifications/{id}', {
+      params: {
+        path: { id: reference },
+        query: { type: 'mail_followup' },
+      },
+      signal,
+    });
+    if (shouldStop()) {
+      return makeResult();
+    }
+    if (refRes.response.status === 426) {
+      const details = await parseAppTooOldResponse(refRes.response);
+      onAppTooOld?.(details);
+      return makeResult('app_too_old');
+    }
+    if (refRes.response.status === 401) {
+      return makeResult('unauthorized');
+    }
+    if (refRes.response.status === 404 || refRes.response.status === 410) {
+      referenceNotFound = true;
+    } else if (!refRes.response.ok || !refRes.data) {
+      failedSteps.push('push:reference');
+      return makeResult('failed');
+    } else {
+      const detail = refRes.data;
+      notificationResolved = Boolean(detail.resolved);
+      if (typeof detail.id === 'string' && detail.id.trim().startsWith('mfu_')) {
+        resolvedFollowUpId = detail.id.trim();
+      } else if (typeof detail.target_id === 'string' && detail.target_id.trim().startsWith('mfu_')) {
+        resolvedFollowUpId = detail.target_id.trim();
+      }
+      const resolvedTarget = resolvePushTargetFields({
+        url: detail.url,
+        target_kind: detail.target_kind,
+        target_id: detail.target_id,
+        event_type: detail.event_type ?? detail.type ?? 'mail_followup',
+      });
+      if (resolvedTarget?.kind === 'email-message') {
+        resolvedMessageId = resolvedTarget.id;
+      } else if (resolvedTarget?.kind === 'email-thread') {
+        resolvedThreadId = resolvedTarget.id;
+      }
+    }
+  } catch {
+    if (shouldStop()) {
+      return makeResult();
+    }
+    failedSteps.push('push:reference');
+    return makeResult('failed');
+  }
+
+  if (shouldStop()) {
+    return makeResult();
+  }
+
+  const warmResolvedMailTarget = async (): Promise<void> => {
+    if (shouldStop() || referenceNotFound || notificationResolved) {
+      return;
+    }
+    if (!resolvedMessageId && !resolvedThreadId) {
+      return;
+    }
+    const warmed = await warmPushMailTarget({
+      apiClient,
+      cacheStore,
+      queryClient,
+      instanceUrl,
+      getAccessToken,
+      fetchImpl,
+      protocolRevision,
+      signal,
+      hasMailViewSummaries,
+      supportsInlineCid,
+      nowIso,
+      diskFullGuard,
+      shouldStop,
+      failedSteps,
+      initialMessageId: resolvedMessageId,
+      initialThreadId: resolvedThreadId,
+    });
+    resolvedMessageId = warmed.resolvedMessageId;
+    resolvedThreadId = warmed.resolvedThreadId;
+    conversationsCached += warmed.conversationsCached;
+    messagesCached += warmed.messagesCached;
+    safeHtmlCached += warmed.safeHtmlCached;
+    skippedUnsafeHtmlCount += warmed.skippedUnsafeHtmlCount;
+  };
+
+  // 2. When the push reference already identifies a sent message or thread, warm
+  //    that exact target FIRST before refreshing follow-ups lists and counts so
+  //    an immediate tap or wake expiry still lands on a hot SQLite record.
+  let warmedTarget = false;
+  if (!referenceNotFound && !notificationResolved && (resolvedMessageId || resolvedThreadId)) {
+    await warmResolvedMailTarget();
+    warmedTarget = true;
+  }
+
+  if (shouldStop()) {
+    return makeResult();
+  }
+
+  // 3. Refresh Follow-ups list into cache.db + QueryClient.
+  let followUpItems: readonly {
+    readonly id?: string;
+    readonly sent_message_id?: string;
+    readonly thread_id?: string;
+  }[] = [];
+  try {
+    const followUpsRes = await apiClient.GET('/api/v1/mail/follow-ups', { signal });
+    if (shouldStop()) {
+      return makeResult();
+    }
+    if (followUpsRes.response.ok && followUpsRes.data) {
+      await writeCachedMailFollowUps(cacheStore, followUpsRes.data, {
+        diskFullGuard,
+        now: nowIso,
+      });
+      if (diskFullGuard.isDiskFull()) {
+        return makeResult();
+      }
+      followUpsSynced = true;
+      followUpItems = [
+        ...(followUpsRes.data.due ?? []),
+        ...(followUpsRes.data.waiting ?? []),
+      ];
+      await setAndPersistQuery(MAIL_QUERY_KEYS.followUps, followUpsRes.data);
+    } else if (followUpsRes.response.status !== 404) {
+      failedSteps.push('mail:follow_ups');
+    }
+  } catch {
+    if (shouldStop()) {
+      return makeResult();
+    }
+    failedSteps.push('mail:follow_ups');
+  }
+
+  // If the push detail only carried `mfu_...`, locate its sent message / thread from
+  // the refreshed list and warm it immediately before badge counts.
+  if (!warmedTarget && !referenceNotFound && !notificationResolved && !shouldStop()) {
+    if (!resolvedMessageId && !resolvedThreadId && resolvedFollowUpId) {
+      const matched = followUpItems.find((item) => item.id === resolvedFollowUpId);
+      if (matched?.sent_message_id?.trim()) {
+        resolvedMessageId = matched.sent_message_id.trim();
+      }
+      if (matched?.thread_id?.trim()) {
+        resolvedThreadId = matched.thread_id.trim();
+      }
+    }
+    await warmResolvedMailTarget();
+  }
+
+  if (!shouldStop()) {
+    try {
+      const countsRes = await apiClient.GET('/api/v1/mail/follow-ups/counts', { signal });
+      if (!shouldStop() && countsRes.response.ok && countsRes.data) {
+        await writeCachedMailFollowUpCounts(cacheStore, countsRes.data, {
+          diskFullGuard,
+          now: nowIso,
+        });
+        await setAndPersistQuery(MAIL_QUERY_KEYS.followUpCounts, countsRes.data);
+      }
+    } catch {
+      if (shouldStop()) {
+        return makeResult();
+      }
+      // Best-effort badge counts refresh; never blocks item warming.
+    }
+  }
+
+  if (shouldStop()) {
+    return makeResult();
+  }
+  if (referenceNotFound) {
+    return makeResult('not_found');
   }
 
   return makeResult();
