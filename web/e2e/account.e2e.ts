@@ -171,7 +171,7 @@ test('/login requests no Workspace or Pillar chunks', async ({ page, context, or
     'Unauthenticated /login must not fetch Workspace, Pillar, Settings, Admin, or heavy vendor chunks',
   ).toEqual([]);
   expect(
-    assetRequests.filter((path) => path.endsWith('.css') && !/^\/assets\/(index|controls|https-refusal|icon-button|key-chips)-[^/]+\.css$/.test(path)),
+    assetRequests.filter((path) => path.endsWith('.css') && !/^\/assets\/(index|auth|controls|https-refusal|icon-button|key-chips)-[^/]+\.css$/.test(path)),
     'Unauthenticated /login must not fetch Pillar, Settings, or Admin stylesheets',
   ).toEqual([]);
 
@@ -473,5 +473,230 @@ test('standalone /setup and /login render full width without card framing on pho
     await expect(loadingPage.locator('.standalone-panel')).toBeVisible();
   } finally {
     await loadingContext.close();
+  }
+});
+
+test('Shared device checkbox on /login preserves shared_device across password, TOTP MFA, and OIDC start, skips local storage, shows 2-minute idle warning, and sends pagehide close beacon', async ({
+  page,
+  context,
+  browser,
+  origin,
+}) => {
+  await post(context, origin, '/auth/setup', admin);
+  const enrollment = await post<{ secret: string }>(context, origin, '/me/security/totp/enroll');
+  const enrollmentStep = timeStep();
+  await post(context, origin, '/me/security/totp/confirm', {
+    code: totp(enrollment.secret, enrollmentStep),
+  });
+
+  // 1. Always-visible "Shared device" checkbox on /login updates OIDC URL and renders across Surface styles & Phone look.
+  await context.clearCookies();
+  const metaURL = (url: URL) => url.pathname === '/api/v1/meta';
+  await page.route(metaURL, async (route) => {
+    const response = await route.fetch();
+    const meta = (await response.json()) as Record<string, unknown>;
+    await route.fulfill({
+      response,
+      json: {
+        ...meta,
+        oidc: { available: true, display_name: 'Acme SSO', start_endpoint: `${origin}/api/v1/auth/oidc/start` },
+      },
+    });
+  });
+
+  await page.goto('/login?next=%2Fnotes');
+  const checkbox = page.getByTestId('shared-device-checkbox');
+  const option = page.getByTestId('shared-device-option');
+  const oidcLink = page.getByTestId('oidc-login');
+  await expect(checkbox).toBeVisible();
+  await expect(checkbox).not.toBeChecked();
+  await expect(oidcLink).toHaveAttribute('href', /\/api\/v1\/auth\/oidc\/start\?next=%2Fnotes$/);
+
+  await checkbox.check();
+  await expect(checkbox).toBeChecked();
+  await expect(oidcLink).toHaveAttribute('href', /shared_device=1/);
+
+  // Verify checkbox option across all 3 desktop Surface styles (Light & Dark) and Phone look.
+  for (const mode of ['light', 'dark'] as const) {
+    const stylesBySurface: Record<string, string> = {};
+    for (const surface of ['inset', 'hybrid', 'flat'] as const) {
+      await page.evaluate(([s, m]) => {
+        document.documentElement.dataset.surface = s;
+        document.documentElement.dataset.mode = m;
+      }, [surface, mode] as const);
+      await expect(option).toBeVisible();
+      stylesBySurface[surface] = await option.evaluate((el) => {
+        const cs = getComputedStyle(el);
+        return JSON.stringify({ radius: cs.borderRadius, border: cs.borderColor, bg: cs.backgroundColor });
+      });
+      const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+      expect(overflow, `/login shared-device ${surface}/${mode} overflow`).toBeLessThanOrEqual(1);
+    }
+    expect(stylesBySurface.inset, `/login ${mode}: inset vs hybrid`).not.toBe(stylesBySurface.hybrid);
+    expect(stylesBySurface.hybrid, `/login ${mode}: hybrid vs flat`).not.toBe(stylesBySurface.flat);
+  }
+  await page.evaluate(() => {
+    delete document.documentElement.dataset.surface;
+    delete document.documentElement.dataset.mode;
+  });
+
+  await page.unroute(metaURL);
+
+  // 2. Complete password + TOTP MFA sign-in with "Shared device" checked.
+  await page.getByLabel('Email or username', { exact: true }).fill(admin.email);
+  await page.getByLabel('Password', { exact: true }).fill(admin.password);
+  await page.getByRole('button', { name: 'Sign in', exact: true }).click();
+  await expect(page.getByTestId('shared-device-mfa-note')).toBeVisible();
+  const codeField = page.getByLabel('Authenticator code', { exact: true });
+  const loginStep = Math.max(timeStep(), enrollmentStep + 1);
+  await codeField.fill(totp(enrollment.secret, loginStep));
+  await page.getByRole('button', { name: 'Verify code', exact: true }).click();
+  await expect(page).toHaveURL(origin + '/notes');
+
+  const me = await profile(page) as { id: string; session?: { shared_device: boolean; idle_timeout_seconds: number } };
+  expect(me.session?.shared_device).toBe(true);
+
+  // 3. Shared Device Session skips IndexedDB, outpost-note-recovery, and user-identifying localStorage keys.
+  await page.goto('/settings/security');
+  await expect(page.getByTestId('browser-cache-settings')).toHaveAttribute('data-shared-device', 'true');
+  await expect(page.getByTestId('device-shared-badge').first()).toBeVisible();
+
+  const storageAudit = await page.evaluate(async (uid) => {
+    const keys: string[] = [];
+    for (let i = 0; i < localStorage.length; i += 1) {
+      const k = localStorage.key(i);
+      if (k && (k.includes(uid) || k.startsWith('outpost.emoji.') || k === 'outpost.shell')) keys.push(k);
+    }
+    const dbs = typeof indexedDB.databases === 'function'
+      ? (await indexedDB.databases()).map((d) => d.name).filter(Boolean)
+      : [];
+    return { keys, dbs };
+  }, me.id);
+  expect(storageAudit.keys).toEqual([]);
+  expect(storageAudit.dbs).not.toContain(`outpost-cache-v1-${encodeURIComponent(me.id)}`);
+  expect(storageAudit.dbs).not.toContain('outpost-note-recovery');
+
+  // 4. Verify quiet 2-minute idle warning banner with "Stay signed in" across Surface styles + Phone look,
+  //    plus interactive activity headers and last-tab pagehide close beacon.
+  const warnCtx = await newTestContext(browser, { baseURL: origin, serviceWorkers: 'block' });
+  try {
+    const cookies = await context.cookies();
+    await warnCtx.addCookies(cookies);
+    const warnPage = await warnCtx.newPage();
+
+    let interceptMeWarning = true;
+    await warnPage.route('**/api/v1/me', async (route) => {
+      const response = await route.fetch();
+      const body = (await response.json()) as { session?: Record<string, unknown> };
+      if (interceptMeWarning && body.session) {
+        const soon = new Date(Date.now() + 90_000).toISOString();
+        body.session = { ...body.session, shared_device: true, idle_expires_at: soon };
+      }
+      await route.fulfill({ response, json: body });
+    });
+
+    let activityHeaders: Record<string, string> | null = null;
+    warnPage.on('request', (req) => {
+      if (new URL(req.url()).pathname === '/api/v1/auth/shared-session/activity') {
+        activityHeaders = req.headers();
+      }
+    });
+
+    await warnPage.goto('/settings/security');
+    const warning = warnPage.getByTestId('shared-device-idle-warning');
+    await expect(warning).toBeVisible();
+    await expect(warnPage.getByTestId('shared-device-countdown')).toBeVisible();
+    // Native top-layer modal (<dialog>.showModal()) so it stays usable even above another open dialog.
+    expect(await warning.evaluate((el) => el.matches(':modal'))).toBe(true);
+
+    // Check 2-minute idle warning across all 3 desktop Surfaces (Light & Dark) and Phone look.
+    for (const mode of ['light', 'dark'] as const) {
+      const warnStyles: Record<string, string> = {};
+      for (const surface of ['inset', 'hybrid', 'flat'] as const) {
+        await warnPage.evaluate(([s, m]) => {
+          document.documentElement.dataset.surface = s;
+          document.documentElement.dataset.mode = m;
+        }, [surface, mode] as const);
+        await expect(warning).toBeVisible();
+        warnStyles[surface] = await warning.evaluate((el) => {
+          const cs = getComputedStyle(el);
+          return JSON.stringify({ radius: cs.borderRadius, border: cs.borderColor, bg: cs.backgroundColor, shadow: cs.boxShadow });
+        });
+        const overflow = await warnPage.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+        expect(overflow, `idle warning ${surface}/${mode} overflow`).toBeLessThanOrEqual(1);
+      }
+      expect(warnStyles.inset, `idle warning ${mode}: inset vs hybrid`).not.toBe(warnStyles.hybrid);
+      expect(warnStyles.hybrid, `idle warning ${mode}: hybrid vs flat`).not.toBe(warnStyles.flat);
+    }
+
+    await warnPage.setViewportSize({ width: 390, height: 844 });
+    await expect(warnPage.locator('html')).toHaveAttribute('data-surface', 'phone');
+    await expect(warning).toBeVisible();
+    const phoneWarnOverflow = await warnPage.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+    expect(phoneWarnOverflow).toBeLessThanOrEqual(1);
+
+    // Clicking "Stay signed in" slides the session with X-Outpost-Activity: interactive + X-Outpost-Tab-ID and dismisses warning.
+    interceptMeWarning = false;
+    const activityResp = warnPage.waitForResponse(
+      (r) => new URL(r.url()).pathname === '/api/v1/auth/shared-session/activity' && r.ok(),
+    );
+    await warnPage.getByTestId('shared-device-stay-signed-in').click();
+    await activityResp;
+    await expect(warning).toHaveCount(0);
+    expect(activityHeaders?.['x-outpost-activity']).toBe('interactive');
+    expect(activityHeaders?.['x-outpost-tab-id']).toBeTruthy();
+
+    // Sibling tab keeps session alive by sending non-sliding GET /api/v1/me when Tab 1 fires pagehide close beacon.
+    const siblingWarnPage = await warnCtx.newPage();
+    try {
+      await siblingWarnPage.goto('/settings/security');
+      await expect(siblingWarnPage.locator('html')).toHaveAttribute('data-shared-device-monitor', 'ready');
+      const siblingCancelReqPromise = siblingWarnPage.waitForRequest(
+        (req) =>
+          new URL(req.url()).pathname === '/api/v1/me'
+          && req.headers()['x-outpost-activity'] === 'background'
+          && Boolean(req.headers()['x-outpost-tab-id']),
+      );
+      const closingPromise = warnPage.waitForRequest(
+        (req) => new URL(req.url()).pathname === '/api/v1/auth/shared-session/closing' && req.method() === 'POST',
+      );
+      await warnPage.evaluate(() => {
+        window.dispatchEvent(new PageTransitionEvent('pagehide', { persisted: false }));
+      });
+      const [closingReq, siblingCancelReq] = await Promise.all([closingPromise, siblingCancelReqPromise]);
+      expect(closingReq.headers()['x-outpost-tab-id']).toBeTruthy();
+      expect(siblingCancelReq.headers()['x-outpost-tab-id']).not.toBe(closingReq.headers()['x-outpost-tab-id']);
+    } finally {
+      await siblingWarnPage.close();
+    }
+
+    // Idle expiry at t=0 verifies via non-sliding GET /api/v1/me and signs out to /login.
+    const expPage = await warnCtx.newPage();
+    try {
+      let meCalls = 0;
+      await expPage.route('**/api/v1/me', async (route) => {
+        meCalls += 1;
+        if (meCalls === 1) {
+          const response = await route.fetch();
+          const body = (await response.json()) as { session?: Record<string, unknown> };
+          if (body.session) {
+            body.session = {
+              ...body.session,
+              shared_device: true,
+              idle_expires_at: new Date(Date.now() + 250).toISOString(),
+            };
+          }
+          await route.fulfill({ response, json: body });
+          return;
+        }
+        await route.fulfill({ status: 401, contentType: 'application/problem+json', body: JSON.stringify({ code: 'unauthenticated' }) });
+      });
+      await expPage.goto('/settings/security');
+      await expect(expPage).toHaveURL((url) => url.pathname === '/login');
+    } finally {
+      await expPage.close();
+    }
+  } finally {
+    await warnCtx.close();
   }
 });

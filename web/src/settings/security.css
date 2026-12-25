@@ -37,11 +37,23 @@
   }
 
   .security-device-kind,
+  .security-device-shared,
   .security-device-status {
     @apply inline-flex shrink-0 items-center rounded-full px-2 py-0.5 text-xs font-medium;
     background: var(--bg-subtle);
     border: 1px solid var(--border-hairline);
     color: var(--text-secondary);
+  }
+
+  .security-device-shared {
+    background: color-mix(in oklab, var(--status-warn) 10%, var(--bg-canvas));
+    border-color: color-mix(in oklab, var(--status-warn) 38%, var(--border-hairline));
+    color: var(--status-warn);
+  }
+
+  .security-cache-clear-row {
+    @apply mt-2 pt-3;
+    border-block-start: 1px solid var(--border-hairline);
   }
 
   .security-device-kind[data-kind="mobile"],
@@ -111,13 +123,23 @@
   }
 
   :root[data-surface="hybrid"] .security-device-kind,
+  :root[data-surface="hybrid"] .security-device-shared,
   :root[data-surface="hybrid"] .security-device-status {
     border-radius: 0.5rem;
   }
 
   :root[data-surface="flat"] .security-device-kind,
+  :root[data-surface="flat"] .security-device-shared,
   :root[data-surface="flat"] .security-device-status {
     border-radius: 0.25rem;
+  }
+
+  :root[data-surface="inset"] .security-device-shared {
+    background: color-mix(in oklab, var(--status-warn) 10%, var(--bg-elevated));
+  }
+
+  :root[data-surface="flat"] .security-device-shared {
+    background: color-mix(in oklab, var(--status-warn) 7%, var(--bg-canvas));
   }
 
   :root[data-surface="flat"] .security-device-kind:not([data-kind="mobile"]):not([data-kind="drive"]) {
@@ -248,8 +270,18 @@
     align-items: flex-start;
   }
 
-  :root[data-surface="phone"] .security-device-row > button {
+  :root[data-surface="phone"] .security-device-row > button,
+  :root[data-surface="phone"] .security-cache-clear-row > button {
     min-block-size: var(--phone-row-min-height);
+  }
+
+  :root[data-surface="phone"] .security-cache-clear-row {
+    align-items: stretch;
+    flex-direction: column;
+  }
+
+  :root[data-surface="phone"] .security-cache-clear-row > button {
+    inline-size: 100%;
   }
 
   :root[data-surface="phone"] .mobile-pairing-stage {
@@ -281,6 +313,7 @@
   @media (forced-colors: active) {
     .security-device-icon,
     .security-device-kind,
+    .security-device-shared,
     .security-device-status,
     .mobile-pairing-stage,
     .mobile-pairing-store-link {

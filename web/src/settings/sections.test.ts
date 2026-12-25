@@ -96,11 +96,25 @@ describe('settings search index', () => {
     expect(tasks?.keywords).not.toContain('columns');
   });
 
-  it('indexes Allow optional external lookups under Security', () => {
+  it('indexes Allow optional external lookups and Browser cache controls under Security', () => {
+    const security = settingsSection('security');
+    expect(security?.keywords).toContain('browser cache');
+    expect(security?.keywords).toContain('shared device');
+
     const control = settingsControls.find((entry) => entry.hash === 'external-lookups');
     expect(control).toBeDefined();
     expect(control?.section).toBe('security');
     expect(settingsSearchText(control!)).toContain('external lookups');
     expect(settingsSearchText(control!)).toContain('privacy');
+
+    const browserCache = settingsControls.find((entry) => entry.hash === 'browser-cache');
+    expect(browserCache).toBeDefined();
+    expect(browserCache?.section).toBe('security');
+    expect(settingsSearchText(browserCache!)).toContain('browser cache');
+
+    const clearCache = settingsControls.find((entry) => entry.hash === 'clear-browser-cache');
+    expect(clearCache).toBeDefined();
+    expect(clearCache?.section).toBe('security');
+    expect(settingsSearchText(clearCache!)).toContain('clear browser cache');
   });
 });

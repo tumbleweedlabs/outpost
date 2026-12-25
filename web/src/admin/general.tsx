@@ -7,7 +7,7 @@ import { Link } from '@tanstack/react-router';
 import { useQueryClient, useSuspenseQuery } from '@tanstack/react-query';
 import { useId, useState } from 'react';
 import { apiClient } from '../api/client';
-import { instanceQuery } from '../api/queries';
+import { instanceQuery, profileQuery } from '../api/queries';
 import { APIError, requireData } from '../api/result';
 import type { components } from '../api/schema';
 import { ActionError, Field, useAction } from '../account/controls';
@@ -42,6 +42,12 @@ function useGeneralSettings(userID: string) {
     await queryClient.invalidateQueries({ queryKey: ['shares'] });
     if (patch.disable_optional_external_calls !== undefined || patch.mobile_push_enabled !== undefined) {
       await queryClient.invalidateQueries({ queryKey: adminMobilePushKey(userID) });
+    }
+    if (patch.browser_cache_enabled !== undefined) {
+      await queryClient.invalidateQueries({ queryKey: ['settings', 'preferences'] });
+    }
+    if (patch.shared_device_idle_minutes !== undefined) {
+      await queryClient.invalidateQueries({ queryKey: profileQuery.queryKey });
     }
     if (patch.mail_remote_image_proxy !== undefined) {
       // Messages built under the old image setting are fetched again.
@@ -82,7 +88,7 @@ export function formatOptionalExternalCallsError(err: unknown): string {
 
 export function General({ userID }: { userID: string }) {
   const { settings, httpsProxyDiagnostic, save } = useGeneralSettings(userID);
-  const [dialog, setDialog] = useState<'name' | 'lifetime'>();
+  const [dialog, setDialog] = useState<'name' | 'lifetime' | 'shared-device-idle'>();
   const name = settings.get('instance.name');
   const sharesEnabled = settings.get('shares.enabled');
   const shareLifetime = settings.get('shares.max_lifetime_hours');
@@ -91,6 +97,8 @@ export function General({ userID }: { userID: string }) {
   const webPush = settings.get('web_push.enabled');
   const mobilePush = settings.get('mobile_push.enabled');
   const externalLookups = settings.get('external_lookups.enabled');
+  const browserCache = settings.get('browser_cache.enabled');
+  const sharedDeviceIdle = settings.get('auth.shared_device_idle_minutes');
   const publicURL = settings.get('server.public_url');
   const docs = settings.get('api.docs_enabled');
   const loginMode = settings.get('auth.login_mode');
@@ -163,27 +171,45 @@ export function General({ userID }: { userID: string }) {
 
       <MobilePushSection userID={userID} />
 
-      {externalLookups && (
+      {(externalLookups || browserCache || sharedDeviceIdle) && (
         <SettingRows title="Privacy" testID="admin-general-privacy">
-          <SettingRow label="Optional external lookups" testID="external-lookups-enabled-row" {...badges(externalLookups)}
-            value={externalLookups.value ? 'On' : 'Off. Clients cannot open optional external lookups such as Maps.'}
-            hint="Allows Maps and other optional external handoffs across clients. Users can also opt out."
-            action={editable(externalLookups) && <ExternalLookupsSwitch on={Boolean(externalLookups.value)} save={save} />} />
-          <SettingRow label="Optional external calls" testID="disable-optional-external-calls-row"
-            value={lockedOnOptionalCalls.length > 0
-              ? `Locked on by server config: ${lockedOnOptionalCalls.join(', ')}.`
-              : anyOptionalExternalCallOn
-                ? 'Turns off optional external lookups, DKIM DNS checks, Web Push, and mobile push together.'
-                : 'All optional external calls are off.'}
-            hint={lockedOnOptionalCalls.length > 0
-              ? 'Update your server config file or environment variables to disable locked settings, or toggle unlocked settings individually.'
-              : 'Mail Accounts, Sync Connections, and the mail picture proxy keep working.'}
-            action={
-              <DisableOptionalExternalCallsButton
-                disabled={!anyOptionalExternalCallOn || lockedOnOptionalCalls.length > 0}
-                save={save}
-              />
-            } />
+          {browserCache && (
+            <SettingRow label="Local browser cache" testID="browser-cache-enabled-row" {...badges(browserCache)}
+              value={browserCache.value
+                ? 'On. Users can still turn it off in Security settings.'
+                : 'Off. Browsers do not store local caches or drafts on disk, and open tabs wipe immediately.'}
+              hint="Allows per-User IndexedDB caching, local note recovery drafts, and local hints in browsers. Shared device sessions never cache locally."
+              action={editable(browserCache) && <BrowserCacheSwitch on={Boolean(browserCache.value)} save={save} />} />
+          )}
+          {sharedDeviceIdle && (
+            <SettingRow label="Shared device idle timeout" testID="shared-device-idle-row" {...badges(sharedDeviceIdle)}
+              value={minutesText(Number(sharedDeviceIdle.value))}
+              hint="Signs out shared device sessions after this long without interactive activity (5–120 minutes). Maximum session length is 8 hours."
+              action={editable(sharedDeviceIdle) && <EditButton label="Shared device idle timeout" onClick={() => setDialog('shared-device-idle')} />} />
+          )}
+          {externalLookups && (
+            <>
+              <SettingRow label="Optional external lookups" testID="external-lookups-enabled-row" {...badges(externalLookups)}
+                value={externalLookups.value ? 'On' : 'Off. Clients cannot open optional external lookups such as Maps.'}
+                hint="Allows Maps and other optional external handoffs across clients. Users can also opt out."
+                action={editable(externalLookups) && <ExternalLookupsSwitch on={Boolean(externalLookups.value)} save={save} />} />
+              <SettingRow label="Optional external calls" testID="disable-optional-external-calls-row"
+                value={lockedOnOptionalCalls.length > 0
+                  ? `Locked on by server config: ${lockedOnOptionalCalls.join(', ')}.`
+                  : anyOptionalExternalCallOn
+                    ? 'Turns off optional external lookups, DKIM DNS checks, Web Push, and mobile push together.'
+                    : 'All optional external calls are off.'}
+                hint={lockedOnOptionalCalls.length > 0
+                  ? 'Update your server config file or environment variables to disable locked settings, or toggle unlocked settings individually.'
+                  : 'Mail Accounts, Sync Connections, and the mail picture proxy keep working.'}
+                action={
+                  <DisableOptionalExternalCallsButton
+                    disabled={!anyOptionalExternalCallOn || lockedOnOptionalCalls.length > 0}
+                    save={save}
+                  />
+                } />
+            </>
+          )}
         </SettingRows>
       )}
 
@@ -204,6 +230,31 @@ export function General({ userID }: { userID: string }) {
             await save({ shares_max_lifetime_hours: hours });
             showToast({ message: 'Share link expiry saved' });
           }} />
+      )}
+      {dialog === 'shared-device-idle' && sharedDeviceIdle && (
+        <EditSettingDialog title="Shared device idle timeout" testID="shared-device-idle-dialog" close={() => setDialog(undefined)}
+          save={async (form) => {
+            const next = Number(form.get('shared_device_idle_minutes'));
+            if (!Number.isInteger(next) || next < 5 || next > 120) {
+              throw new Error('Enter a whole number of minutes between 5 and 120.');
+            }
+            if (next === Number(sharedDeviceIdle.value)) return;
+            await save({ shared_device_idle_minutes: next });
+            showToast({ message: 'Shared device idle timeout saved' });
+          }}>
+          <Field
+            label="Idle timeout (minutes)"
+            name="shared_device_idle_minutes"
+            type="number"
+            min={5}
+            max={120}
+            step={1}
+            defaultValue={String(sharedDeviceIdle.value)}
+            hint="Between 5 and 120 minutes. Shared device sessions always sign out after 8 hours."
+            required
+            autoFocus
+          />
+        </EditSettingDialog>
       )}
     </div>
   );
@@ -367,6 +418,27 @@ function WebPushSwitch({ on, save }: { on: boolean; save: (patch: Patch) => Prom
   );
 }
 
+function BrowserCacheSwitch({ on, save }: { on: boolean; save: (patch: Patch) => Promise<unknown> }) {
+  const action = useAction();
+  const errorID = useId();
+  return (
+    <>
+      <label className="admin-switch">
+        <input type="checkbox" role="switch" data-testid="browser-cache-switch" checked={on} disabled={action.pending} aria-describedby={errorID}
+          onChange={(event) => {
+            const next = event.currentTarget.checked;
+            void action.run(async () => {
+              await save({ browser_cache_enabled: next });
+              showToast({ message: next ? 'Browser caching is on for this Instance' : 'Browser caching is off for this Instance' });
+            });
+          }} />
+        <span className="sr-only">Local browser cache</span>
+      </label>
+      <span id={errorID}><ActionError error={action.error} /></span>
+    </>
+  );
+}
+
 function ExternalLookupsSwitch({ on, save }: { on: boolean; save: (patch: Patch) => Promise<unknown> }) {
   const action = useAction();
   const errorID = useId();
@@ -464,6 +536,10 @@ function LifetimeDialog({ hours, close, save }: { hours: number; close: () => vo
 
 function days(count: number) {
   return count === 1 ? '1 day' : `${count} days`;
+}
+
+export function minutesText(count: number) {
+  return count === 1 ? '1 minute' : `${count} minutes`;
 }
 
 /** Hours in plain words: whole days when they divide evenly. */

@@ -1,4 +1,8 @@
 import { useSyncExternalStore } from 'react';
+import {
+  isPersistentBrowserStorageAllowed,
+  registerLocalStorageClearHook,
+} from '../cache/use-cache-hydration';
 
 export const MAX_RECENT_ITEMS = 15;
 const MAX_ID_LENGTH = 256;
@@ -133,14 +137,25 @@ export function removeRecentItemEntry(
 
 const listeners = new Map<string, Set<() => void>>();
 const cache = new Map<string, { raw: string | null; entries: RecentItem[] }>();
+const memoryEntries = new Map<string, RecentItem[]>();
 const EMPTY: RecentItem[] = [];
 
 function notify(userID: string) {
   listeners.get(userID)?.forEach((listener) => listener());
 }
 
+registerLocalStorageClearHook((userID) => {
+  cache.delete(recentItemsStorageKey(userID));
+  memoryEntries.delete(userID);
+  notify(userID);
+});
+
 export function readRecentItems(userID: string): RecentItem[] {
-  if (!userID || typeof localStorage === 'undefined') return EMPTY;
+  if (!userID) return EMPTY;
+  if (!isPersistentBrowserStorageAllowed(userID)) {
+    return memoryEntries.get(userID) ?? EMPTY;
+  }
+  if (typeof localStorage === 'undefined') return EMPTY;
   const key = recentItemsStorageKey(userID);
   let raw: string | null = null;
   try {
@@ -163,7 +178,14 @@ export function readRecentItems(userID: string): RecentItem[] {
 }
 
 function writeRecentItems(userID: string, entries: RecentItem[]) {
-  if (!userID || typeof localStorage === 'undefined') return;
+  if (!userID) return;
+  if (!isPersistentBrowserStorageAllowed(userID)) {
+    if (entries.length) memoryEntries.set(userID, entries);
+    else memoryEntries.delete(userID);
+    notify(userID);
+    return;
+  }
+  if (typeof localStorage === 'undefined') return;
   const key = recentItemsStorageKey(userID);
   const raw = entries.length ? JSON.stringify(entries) : null;
   try {

@@ -1,4 +1,5 @@
 import { useEffect, useSyncExternalStore } from 'react';
+import { isPersistentBrowserStorageAllowed } from '../cache/active-store';
 import { isPhoneViewport, PHONE_MEDIA_QUERY } from '../lib/phone';
 import { syncDocumentFavicon } from './favicon';
 import {
@@ -75,14 +76,16 @@ export function isAppearanceSyncEnabled(): boolean {
 
 export function setAppearanceSyncEnabled(enabled: boolean) {
   currentSyncEnabled = enabled;
-  try {
-    if (enabled) {
-      localStorage.removeItem(appearanceSyncKey);
-    } else {
-      localStorage.setItem(appearanceSyncKey, '0');
+  if (isPersistentBrowserStorageAllowed()) {
+    try {
+      if (enabled) {
+        localStorage.removeItem(appearanceSyncKey);
+      } else {
+        localStorage.setItem(appearanceSyncKey, '0');
+      }
+    } catch {
+      // Keep the in-memory preference even when caching is disabled.
     }
-  } catch {
-    // Keep the in-memory preference even when caching is disabled.
   }
   notifyListeners(syncListeners);
 }
@@ -122,10 +125,12 @@ export function applyAppearance(appearance: Record<keyof Appearance, string>) {
   const saved = bootstrapAppearance({ dataset: {} }, () => JSON.stringify(appearance), false, themeIDs);
   currentValue = JSON.stringify(saved);
   cachedAppearanceSnapshot = { raw: currentValue, value: saved };
-  try {
-    localStorage.setItem(appearanceKey, currentValue);
-  } catch {
-    // Apply the current preference even when caching is disabled.
+  if (isPersistentBrowserStorageAllowed()) {
+    try {
+      localStorage.setItem(appearanceKey, currentValue);
+    } catch {
+      // Apply the current preference even when caching is disabled.
+    }
   }
   applyCurrentAppearance();
   notifyListeners(appearanceListeners);

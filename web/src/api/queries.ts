@@ -1,5 +1,5 @@
 import { queryOptions, useQuery, type QueryClient } from '@tanstack/react-query';
-import { clearActiveUserCacheStore } from '../cache/active-store';
+import { clearActiveUserCacheStore, observeServerDateHeader } from '../cache/active-store';
 import { recordQuerySeq } from './query-seq';
 import { apiClient } from './client';
 import { requireData } from './result';
@@ -9,6 +9,7 @@ export const profileQuery = queryOptions({
   staleTime: 30_000,
   queryFn: async ({ signal }) => {
     const { data, response } = await apiClient.GET('/api/v1/me', { signal });
+    observeServerDateHeader(response.headers.get('Date'));
     if (response.status === 401 || response.status === 403) {
       if (response.status === 401) {
         void import('../cache/runtime')

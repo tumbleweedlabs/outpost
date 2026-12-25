@@ -1,3 +1,5 @@
+import { isPersistentBrowserStorageAllowed } from '../../cache/active-store';
+
 export const SPLIT_KEY_STEP_PX = 16;
 export const SPLIT_KEY_BIG_STEP_PX = 64;
 export const SPLIT_SEPARATOR_PX = 1;
@@ -82,7 +84,7 @@ export function readStoredSplitSize(
   storageKey: string,
   storage: Pick<Storage, 'getItem'> | null = defaultStorage(),
 ): number | null {
-  if (!storage) return null;
+  if (!storage || !isPersistentBrowserStorageAllowed()) return null;
   try {
     return parseStoredSplitSize(storage.getItem(storageKey));
   } catch {
@@ -95,7 +97,7 @@ export function writeStoredSplitSize(
   size: number | null,
   storage: Pick<Storage, 'setItem' | 'removeItem'> | null = defaultStorage(),
 ): void {
-  if (!storage) return;
+  if (!storage || !isPersistentBrowserStorageAllowed()) return;
   try {
     if (size === null) storage.removeItem(storageKey);
     else storage.setItem(storageKey, String(Math.round(size)));

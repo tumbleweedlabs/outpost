@@ -6,6 +6,7 @@ import {
 import { ChevronDown, ChevronRight, Repeat } from 'lucide-react';
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import type { TimeFormat } from '../calendar/dates';
+import { isPersistentBrowserStorageAllowed } from '../cache/active-store';
 import type { SelectionController } from '../components/selection';
 import { formatDueDate, isTaskEffectivelyDone } from './api/format';
 import type { Task, TaskColumn, TaskWaitingOn } from './api/types';
@@ -64,6 +65,7 @@ function listPrefsStorageKey(userID: string): string {
 }
 
 export function loadListPrefs(userID: string, storage?: StorageLike | null): ListPrefs {
+  if (!isPersistentBrowserStorageAllowed(userID)) return DEFAULT_LIST_PREFS;
   const target = storage ?? (typeof window !== 'undefined' ? window.localStorage : null);
   if (!target) return DEFAULT_LIST_PREFS;
   try {
@@ -83,6 +85,7 @@ export function loadListPrefs(userID: string, storage?: StorageLike | null): Lis
 }
 
 export function saveListPrefs(userID: string, prefs: ListPrefs, storage?: StorageLike | null): void {
+  if (!isPersistentBrowserStorageAllowed(userID)) return;
   const target = storage ?? (typeof window !== 'undefined' ? window.localStorage : null);
   if (!target) return;
   try {

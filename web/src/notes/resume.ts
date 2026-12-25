@@ -5,6 +5,7 @@
  */
 import { apiClient } from '../api/client';
 import { APIError, checkResponse, requireData } from '../api/result';
+import { isPersistentBrowserStorageAllowed } from '../cache/active-store';
 import { getNoteRequest, type ListedNote } from './api';
 
 export { retireLegacyEditorPositions } from './note-recovery';
@@ -29,6 +30,7 @@ interface LastNote {
 const key = (userID: string) => `outpost.notes.last.${userID}`;
 
 export function rememberLastNote(userID: string, last: LastNote) {
+  if (!isPersistentBrowserStorageAllowed(userID)) return;
   try {
     localStorage.setItem(key(userID), JSON.stringify(last));
   } catch {
@@ -37,6 +39,7 @@ export function rememberLastNote(userID: string, last: LastNote) {
 }
 
 export function readLastNote(userID: string): LastNote | undefined {
+  if (!isPersistentBrowserStorageAllowed(userID)) return undefined;
   try {
     const value: unknown = JSON.parse(localStorage.getItem(key(userID)) ?? 'null');
     if (value && typeof value === 'object' && typeof (value as LastNote).note === 'string') return value as LastNote;
