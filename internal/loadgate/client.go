@@ -135,9 +135,22 @@ func (c *Client) PostJSON(ctx context.Context, path string, in, out any, wantSta
 
 // Timed performs a GET, reads the whole body and returns how long it took.
 func (c *Client) Timed(ctx context.Context, path string) (time.Duration, error) {
-	req, err := c.newRequest(ctx, http.MethodGet, path, nil)
+	return c.TimedRequest(ctx, http.MethodGet, path, nil)
+}
+
+// TimedRequest performs one HTTP request with an optional JSON body, reads the
+// whole response body, and returns how long it took.
+func (c *Client) TimedRequest(ctx context.Context, method, path string, body []byte) (time.Duration, error) {
+	var r io.Reader
+	if len(body) > 0 {
+		r = bytes.NewReader(body)
+	}
+	req, err := c.newRequest(ctx, method, path, r)
 	if err != nil {
 		return 0, err
+	}
+	if len(body) > 0 {
+		req.Header.Set("Content-Type", "application/json")
 	}
 	start := time.Now()
 	_, _, err = c.Send(req)

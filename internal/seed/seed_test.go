@@ -33,6 +33,7 @@ func TestRunSmallSeedAllPillars(t *testing.T) {
 	opts.Notes = 10
 	opts.Events = 12
 	opts.Contacts = 12
+	opts.Tasks = 24
 	opts.Seed = 7
 	opts.Now = anchor
 	opts.MailLocalCopyWindow = "all"
@@ -72,6 +73,9 @@ func TestRunSmallSeedAllPillars(t *testing.T) {
 	if c.CalendarEvents != 12 {
 		t.Errorf("CalendarEvents = %d, want 12", c.CalendarEvents)
 	}
+	if c.CalendarAlarms == 0 {
+		t.Errorf("CalendarAlarms = 0, want > 0")
+	}
 	if c.CalendarFTS < 12 {
 		t.Errorf("CalendarFTS = %d, want >= 12", c.CalendarFTS)
 	}
@@ -106,6 +110,22 @@ func TestRunSmallSeedAllPillars(t *testing.T) {
 	if c.MailBlobs != 25 {
 		t.Errorf("MailBlobs = %d, want 25 (local_copy_window=all)", c.MailBlobs)
 	}
+	if c.MailRules != 4 {
+		t.Errorf("MailRules = %d, want 4", c.MailRules)
+	}
+	if c.MailVIPs != 17 {
+		// 12 Contact-backed VIPs + 5 raw-email VIPs.
+		t.Errorf("MailVIPs = %d, want 17", c.MailVIPs)
+	}
+	if c.MailViewMembers == 0 {
+		t.Errorf("MailViewMembers = 0, want > 0")
+	}
+	if c.Tasks != 24 {
+		t.Errorf("Tasks = %d, want 24", c.Tasks)
+	}
+	if c.TasksFTSRows != 24 {
+		t.Errorf("TasksFTSRows = %d, want 24", c.TasksFTSRows)
+	}
 
 	// Open the resulting database directly and verify FTS5 search hits, wikilinks,
 	// and zero active or failed background jobs.
@@ -126,6 +146,7 @@ func TestRunSmallSeedAllPillars(t *testing.T) {
 		{"calendar_fts desc", `SELECT COUNT(*) FROM calendar_fts WHERE calendar_fts MATCH ?`, `ws_token:` + wsTok + ` AND "ref-event-0001"`},
 		{"contacts_fts note", `SELECT COUNT(*) FROM contacts_fts WHERE contacts_fts MATCH ?`, `ws_token:` + wsTok + ` AND "ref-contact-0001"`},
 		{"mail_fts body", `SELECT COUNT(*) FROM mail_fts WHERE mail_fts MATCH ?`, `ws_token:` + wsTok + ` AND "ref-mail-00001"`},
+		{"tasks_fts desc", `SELECT COUNT(*) FROM tasks_fts WHERE tasks_fts MATCH ?`, `ws_token:` + wsTok + ` AND "ref-task-0001"`},
 	}
 	for _, tc := range ftsChecks {
 		var n int
@@ -151,6 +172,52 @@ func TestRunSmallSeedAllPillars(t *testing.T) {
 	}
 	if pinnedNotes == 0 {
 		t.Errorf("note_pins = 0, want > 0")
+	}
+
+	// Verify built-in Mail Views (invites, notifications, newsletters, purchases),
+	// materialized VIP emails, active/subtask/archived/reminder Tasks, and
+	// non-empty default Contacts Address Book.
+	for _, viewID := range []string{"invites", "notifications", "newsletters", "purchases"} {
+		var n int
+		if err := store.Reader().QueryRowContext(t.Context(),
+			`SELECT COUNT(*) FROM mail_view_memberships WHERE workspace_id = ? AND view_id = ?`,
+			res.WorkspaceID, viewID,
+		).Scan(&n); err != nil {
+			t.Fatalf("count view %s: %v", viewID, err)
+		}
+		if n == 0 {
+			t.Errorf("mail_view_memberships for built-in view %q = 0, want > 0", viewID)
+		}
+	}
+	var materializedVIPEmails int
+	if err := store.Reader().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM mail_vip_emails WHERE workspace_id = ?`, res.WorkspaceID).Scan(&materializedVIPEmails); err != nil {
+		t.Fatalf("count mail_vip_emails: %v", err)
+	}
+	if materializedVIPEmails < 12 {
+		t.Errorf("mail_vip_emails = %d, want >= 12", materializedVIPEmails)
+	}
+	var archivedTasks, subtasks, taskReminders int
+	if err := store.Reader().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM tasks WHERE workspace_id = ? AND archived_at IS NOT NULL`, res.WorkspaceID).Scan(&archivedTasks); err != nil {
+		t.Fatalf("count archived tasks: %v", err)
+	}
+	if err := store.Reader().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM tasks WHERE workspace_id = ? AND parent_id IS NOT NULL`, res.WorkspaceID).Scan(&subtasks); err != nil {
+		t.Fatalf("count subtasks: %v", err)
+	}
+	if err := store.Reader().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM tasks WHERE workspace_id = ? AND reminder_kind <> 'none'`, res.WorkspaceID).Scan(&taskReminders); err != nil {
+		t.Fatalf("count task reminders: %v", err)
+	}
+	if archivedTasks == 0 || subtasks == 0 || taskReminders == 0 {
+		t.Errorf("tasks breakdown: archived=%d subtasks=%d reminders=%d, want all > 0", archivedTasks, subtasks, taskReminders)
+	}
+	var defaultBookContacts int
+	if err := store.Reader().QueryRowContext(t.Context(),
+		`SELECT COUNT(*) FROM contacts c JOIN address_books ab ON ab.id = c.address_book_id WHERE c.workspace_id = ? AND ab.slug = 'contacts'`,
+		res.WorkspaceID,
+	).Scan(&defaultBookContacts); err != nil {
+		t.Fatalf("count default address book contacts: %v", err)
+	}
+	if defaultBookContacts == 0 {
+		t.Errorf("default 'contacts' address book has 0 contacts, want > 0")
 	}
 
 	var unfinishedJobs int
@@ -216,6 +283,7 @@ func TestRunWithExternalFakeMail(t *testing.T) {
 	opts.Notes = 3
 	opts.Events = 4
 	opts.Contacts = 4
+	opts.Tasks = 6
 	opts.IMAPAddr = srv.PlainAddr()
 	opts.SMTPAddr = srv.SMTPPlainAddr()
 	opts.MailUser = "ext@example.test"
@@ -292,6 +360,7 @@ func TestRunWithExternalFakeMailControlBulkSeed(t *testing.T) {
 	opts.Notes = 2
 	opts.Events = 2
 	opts.Contacts = 2
+	opts.Tasks = 4
 	opts.IMAPAddr = srv.PlainAddr()
 	opts.SMTPAddr = srv.SMTPPlainAddr()
 	opts.MailUser = "ctrl@example.test"
@@ -316,6 +385,13 @@ func TestRunRejectsInvalidOptions(t *testing.T) {
 	opts.Files = -1
 	if _, err := seed.Run(t.Context(), opts); err == nil {
 		t.Fatal("expected error for negative Files count")
+	}
+
+	opts = seed.DefaultOptions()
+	opts.DataDir = t.TempDir()
+	opts.Tasks = -1
+	if _, err := seed.Run(t.Context(), opts); err == nil {
+		t.Fatal("expected error for negative Tasks count")
 	}
 
 	opts = seed.DefaultOptions()
@@ -351,7 +427,7 @@ func TestRunRefusesWorkspaceWithCollectionsItsUserMade(t *testing.T) {
 			opts := seed.DefaultOptions()
 			opts.DataDir = t.TempDir()
 			dbtest.SeedMigratedDB(t, opts.DataDir)
-			opts.Emails, opts.Files, opts.Notes, opts.Events, opts.Contacts = 0, 0, 0, 0, 0
+			opts.Emails, opts.Files, opts.Notes, opts.Events, opts.Contacts, opts.Tasks = 0, 0, 0, 0, 0, 0
 			opts.Argon2Params = &fastArgon
 
 			// A seed of nothing makes the account, which starts with one

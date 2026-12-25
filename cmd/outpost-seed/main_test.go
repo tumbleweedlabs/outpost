@@ -26,6 +26,7 @@ func TestOutpostSeedCLISmallRunJSON(t *testing.T) {
 		"--notes", "6",
 		"--events", "8",
 		"--contacts", "8",
+		"--tasks", "12",
 		"--mail-local-copy-window", "all",
 		"--json",
 		"--quiet",
@@ -42,7 +43,9 @@ func TestOutpostSeedCLISmallRunJSON(t *testing.T) {
 		t.Fatalf("unmarshal JSON output: %v\n%s", err, stdout.String())
 	}
 	if res.Counts.MailMessages != 15 || res.Counts.DriveFiles != 12 || res.Counts.Notes != 6 ||
-		res.Counts.CalendarEvents != 8 || res.Counts.Contacts != 8 {
+		res.Counts.CalendarEvents != 8 || res.Counts.Contacts != 8 || res.Counts.Tasks != 12 ||
+		res.Counts.CalendarAlarms == 0 || res.Counts.MailRules != 4 || res.Counts.MailVIPs == 0 ||
+		res.Counts.MailViewMembers == 0 {
 		t.Fatalf("unexpected seeded counts: %+v", res.Counts)
 	}
 	if res.SQLiteBusyLogs != 0 {
@@ -65,6 +68,7 @@ func TestOutpostSeedCLITextOutput(t *testing.T) {
 		"--notes", "3",
 		"--events", "4",
 		"--contacts", "4",
+		"--tasks", "6",
 	}, map[string]string{}, &stdout, &stderr, &fastArgon)
 	if code != 0 {
 		t.Fatalf("outpost-seed exit=%d stderr=%q stdout=%q", code, stderr.String(), stdout.String())
@@ -74,8 +78,11 @@ func TestOutpostSeedCLITextOutput(t *testing.T) {
 		"Drive: 4 files",
 		"Notes: 3 notes",
 		"Calendar: 4 events",
+		"with VALARM",
 		"Contacts: 4 contacts",
+		"Tasks: 6 tasks",
 		"Email: 5 messages",
+		"4 rules",
 		"SQLite busy logs: 0",
 	} {
 		if !strings.Contains(stdout.String(), want) {
@@ -194,6 +201,7 @@ func TestOutpostSeedCLIShowcaseFlagErrors(t *testing.T) {
 		{"invalid anchor", []string{"-showcase", "-anchor", "not-a-date"}, "invalid anchor"},
 		{"anchor without showcase", []string{"-anchor", "2026-12-08"}, "-anchor requires -showcase"},
 		{"reference flag with showcase", []string{"-showcase", "-emails", "10"}, "cannot be combined with -showcase"},
+		{"tasks flag with showcase", []string{"-showcase", "-tasks", "10"}, "cannot be combined with -showcase"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
