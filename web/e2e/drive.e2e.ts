@@ -456,7 +456,7 @@ test.describe('Drive', () => {
       const longName = 'Quarterly planning notes for the whole team and everyone else.txt';
       await writeFile(join(reportsDir, longName), 'long');
       await writeFile(join(reportsDir, 'Budget 2027.xlsx'), 'budget');
-      await expect(root.getByRole('link', { name: 'Trip 16', exact: true })).toBeAttached();
+      await expect(root).toHaveAttribute('aria-rowcount', '21');
 
       // Drive opens on the files: no sidebar, no page heading, at least six whole rows, nothing wider than the screen.
       await page.reload();
@@ -468,8 +468,10 @@ test.describe('Drive', () => {
       // Folder rows carry the same second line as file rows: how many items, then the newest item's date.
       const rootRow = (name: string) => root.getByRole('row').filter({ has: page.getByRole('link', { name, exact: true }) });
       await expect(rootRow('Music').locator('.drive-row-meta')).toHaveText('Empty');
-      await expect(rootRow('Videos').locator('.drive-row-meta')).toHaveText(/^1 item · (Today|Yesterday), /);
       const folderRowHeight = (await rootRow('Music').boundingBox())!.height;
+      await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+      await expect(rootRow('Videos').locator('.drive-row-meta')).toHaveText(/^1 item · (Today|Yesterday), /);
+      await page.evaluate(() => window.scrollTo(0, 0));
 
       // Recent, Starred, Shared, Trash and Drive settings are in a sheet; choosing one closes it.
       await page.getByRole('button', { name: 'Drive views', exact: true }).tap();
@@ -484,7 +486,9 @@ test.describe('Drive', () => {
       await expect(root).toBeVisible();
 
       // Going back restores the parent's scroll and focuses the folder just left.
+      await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
       const videos = root.getByRole('link', { name: 'Videos', exact: true });
+      await expect(videos).toBeVisible();
       await videos.scrollIntoViewIfNeeded();
       const scrolled = await page.evaluate(() => document.scrollingElement!.scrollTop);
       expect(scrolled).toBeGreaterThan(0);
@@ -2552,7 +2556,7 @@ test.describe('Drive', () => {
     await page.goto(`/drive?folder=${encodeURIComponent(folderID!)}&select=itm_missing_target`);
 
     // Pages through both pages, clears `select=` once exhausted, selects nothing, and stops fetching.
-    await expect(table.getByRole('link', { name: 'Zebra Summary.txt', exact: true })).toBeVisible();
+    await expect(table).toHaveAttribute('aria-rowcount', '56');
     await expect(page).not.toHaveURL(/select=/);
     await expect(page.getByRole('button', { name: 'Load more', exact: true })).toHaveCount(0);
     await expect(selection).toHaveCount(0);
@@ -2632,7 +2636,8 @@ test.describe('Drive', () => {
     const selection = page.getByRole('group', { name: 'Selection actions' });
 
     // Initial page loads 50 rows without eagerly fetching page 2 or rendering a Load more button.
-    await expect(rows).toHaveCount(50);
+    await expect(table).toHaveAttribute('aria-rowcount', '50');
+    await expect(rows.first()).toBeVisible();
     await expect(page.getByRole('button', { name: 'Load more' })).toHaveCount(0);
     await expect(listEnd).toHaveText('Loading more files…');
     expect(listRequestCount).toBe(1);
@@ -2646,10 +2651,8 @@ test.describe('Drive', () => {
 
     // Scrolling to the end auto-loads page 2 (50 -> 100 rows) while preserving active multi-selection.
     await listEnd.scrollIntoViewIfNeeded();
-    await expect(rows).toHaveCount(100);
+    await expect(table).toHaveAttribute('aria-rowcount', '100');
     await expect(selection.getByText('2 selected', { exact: true })).toBeVisible();
-    await expect(row001).toHaveAttribute('data-selected', 'true');
-    await expect(row002).toHaveAttribute('data-selected', 'true');
     expect(page3Cursor).toBeTruthy();
     expect(page3FailureCount).toBe(0);
 
@@ -2657,15 +2660,18 @@ test.describe('Drive', () => {
     await listEnd.scrollIntoViewIfNeeded();
     await expect(listEnd).toContainText('Could not load more files.');
     await expect(listEnd.getByRole('button', { name: 'Try again' })).toBeVisible();
-    await expect(rows).toHaveCount(100);
+    await expect(table).toHaveAttribute('aria-rowcount', '100');
     expect(page3FailureCount).toBe(2);
 
     // Clicking Try again after recovery loads the remaining 2 files and keeps the active selection intact.
     failPage3 = false;
     await listEnd.getByRole('button', { name: 'Try again' }).click();
-    await expect(rows).toHaveCount(102);
+    await expect(table).toHaveAttribute('aria-rowcount', '102');
     await expect(listEnd).toHaveText('No more files');
     await expect(selection.getByText('2 selected', { exact: true })).toBeVisible();
+    await page.evaluate(() => window.scrollTo(0, 0));
+    await expect(row001).toHaveAttribute('data-selected', 'true');
+    await expect(row002).toHaveAttribute('data-selected', 'true');
 
     // Drive search results also auto-load on scroll without a manual Load more button.
     await searchIn(page, 'drive', 'ScrollDoc');

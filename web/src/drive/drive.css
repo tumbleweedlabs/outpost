@@ -189,6 +189,54 @@
   .drive-table thead th { @apply font-medium; background: var(--bg-subtle); }
   .drive-table td:nth-child(n+2) { @apply whitespace-nowrap; color: var(--text-secondary); }
   .drive-table:not(.drive-search-table, .drive-trash-table) td:nth-child(3) { font-variant-numeric: tabular-nums; }
+
+  /* Virtualized Drive Desktop & Compact Table (#1401): keep semantic ARIA table
+     roles while positioning only visible rows inside <tbody> with locked column tracks. */
+  .drive-table[data-virtualized="true"] {
+    --drive-table-cols: minmax(12rem, 1fr) minmax(6rem, 8.5rem) minmax(5.5rem, 6.75rem) minmax(8.5rem, 10.5rem) 5.5rem;
+    display: block;
+    inline-size: 100%;
+    min-inline-size: max(100%, 36rem);
+  }
+  .drive-table[data-virtualized="true"][data-compact] {
+    --drive-table-cols: minmax(0, 1fr) calc(2.75rem + var(--phone-gutter) - 0.5rem);
+    min-inline-size: 100%;
+  }
+  .drive-table[data-virtualized="true"] thead,
+  .drive-table[data-virtualized="true"] tbody {
+    display: block;
+    inline-size: 100%;
+  }
+  .drive-table[data-virtualized="true"] tbody {
+    position: relative;
+  }
+  .drive-table[data-virtualized="true"] tr {
+    display: grid;
+    grid-template-columns: var(--drive-table-cols);
+    align-items: stretch;
+    inline-size: 100%;
+  }
+  .drive-table[data-virtualized="true"] tbody tr {
+    position: absolute;
+    inset-block-start: 0;
+    inset-inline-start: 0;
+  }
+  .drive-table[data-virtualized="true"] :is(th, td) {
+    display: flex;
+    align-items: center;
+    min-inline-size: 0;
+  }
+  .drive-table[data-virtualized="true"] td:last-child {
+    justify-content: flex-end;
+  }
+  .drive-table[data-virtualized="true"][data-compact] td.drive-compact-cell {
+    display: block;
+  }
+  .drive-table[data-virtualized="true"][data-compact] td.drive-compact-end {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+  }
   .drive-trash-table :is(th, td):nth-child(2) { white-space: nowrap; font-variant-numeric: tabular-nums; }
   .drive-trash-table tbody th { background: transparent; }
   .drive-trash-table .drive-item-name { overflow-wrap: anywhere; }
@@ -239,6 +287,10 @@
   .drive-table th[aria-sort] .drive-sort-icon { color: var(--accent-text); }
   @container (max-width: 44rem) {
     .drive-table:not([data-compact], .drive-search-table, .drive-trash-table) :is(th, td):nth-child(2) { display: none; }
+    .drive-table[data-virtualized="true"]:not([data-compact]) {
+      --drive-table-cols: minmax(10rem, 1fr) minmax(5.25rem, 6.5rem) minmax(7.5rem, 9.5rem) 5.5rem;
+      min-inline-size: max(100%, 28rem);
+    }
     .drive-search-table:not([data-compact]) :is(th, td):nth-child(3) { display: none; }
   }
   .drive-sort select { @apply min-h-9 rounded-md px-2; background: var(--bg-subtle); color: var(--text-primary); }
@@ -255,6 +307,21 @@
   .drive-star[aria-pressed="true"] svg { fill: currentColor; }
   .drive-star[aria-disabled="true"] { cursor: wait; }
   .drive-grid { @apply grid w-full gap-3; grid-template-columns: repeat(auto-fill, minmax(min(100%, 10rem), 1fr)); }
+  .drive-grid[data-virtualized="true"] {
+    display: block;
+    position: relative;
+    inline-size: 100%;
+    --drive-grid-gutter: 0px;
+    --drive-grid-top: 0px;
+  }
+  .drive-grid-row {
+    position: absolute;
+    inset-block-start: var(--drive-grid-top, 0px);
+    inset-inline: var(--drive-grid-gutter, 0px);
+    display: grid;
+    gap: 0.75rem;
+    align-items: stretch;
+  }
   .drive-card {
     @apply relative grid min-w-0 content-start gap-2 rounded-lg p-2;
     border: 1px solid var(--border-hairline);
@@ -768,7 +835,8 @@
     border: 1px solid var(--border-hairline);
     background: var(--bg-elevated);
   }
-  :root[data-surface="inset"] .drive-table tbody tr:last-child :is(th, td) {
+  :root[data-surface="inset"] .drive-table:not([data-virtualized="true"]) tbody tr:last-child :is(th, td),
+  :root[data-surface="inset"] .drive-table[data-virtualized="true"] tbody tr[data-last-row="true"] :is(th, td) {
     border-block-end: 0;
   }
   :root:is([data-surface="hybrid"], [data-surface="flat"]) .drive-table-scroll {
@@ -929,6 +997,14 @@
   }
   /* The column headers stay for the column widths only; sorting is in the header menu. */
   :root[data-surface="phone"] .drive-compact-head tr { visibility: collapse; }
+  :root[data-surface="phone"] .drive-table[data-virtualized="true"] .drive-compact-head {
+    position: absolute;
+    inline-size: 1px;
+    block-size: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
   :root[data-surface="phone"] .drive-table[data-compact] :is(th, td) {
     border-block-end: 1px solid var(--border-hairline);
   }
@@ -1008,6 +1084,11 @@
     padding-block-start: 0.5rem;
     gap: 0.75rem;
     grid-template-columns: repeat(auto-fill, minmax(min(100%, 9.5rem), 1fr));
+  }
+  :root[data-surface="phone"] .drive-grid[data-virtualized="true"] {
+    --drive-grid-gutter: var(--phone-gutter);
+    --drive-grid-top: 0.5rem;
+    padding-block-start: 0;
   }
   :root[data-surface="phone"] .drive-card {
     border: 1px solid var(--border-hairline);

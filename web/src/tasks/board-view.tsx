@@ -1,11 +1,23 @@
 import { Plus } from 'lucide-react';
-import { useMemo, useRef, useState, type ReactNode } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useImperativeHandle,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+  type RefObject,
+} from 'react';
 import type { TimeFormat } from '../calendar/dates';
 import type { SelectionController } from '../components/selection';
+import { useAppActivityContext } from '../shell/app-activity-context';
 import type { Task, TaskCardSlots, TaskColumn, TaskWaitingOn } from './api/types';
-import { BoardColumn } from './board-column';
+import { BoardColumn, type ColumnCardScroller } from './board-column';
 import { dropLines } from './drag';
+import { registerTaskFocusScroller } from './keys';
 import type { QuickAddSubmitPayload } from './quick-add';
+import type { TasksVirtualHandle } from './tasks-virtual-items';
 import { useBoardDrag } from './use-board-drag';
 import './board.css';
 
@@ -41,6 +53,7 @@ export function Board({
   onDeleteTask,
   cardSlots,
   columnMenuExtra,
+  handleRef,
 }: {
   userID: string;
   columns: readonly TaskColumn[];
@@ -79,7 +92,17 @@ export function Board({
   onDeleteTask?: (task: Task) => void;
   cardSlots?: TaskCardSlots;
   columnMenuExtra?: (column: TaskColumn) => ReactNode;
+  handleRef?: RefObject<TasksVirtualHandle | null>;
 }) {
+  const activity = useAppActivityContext();
+  const active = activity ? activity.active : true;
+  const activeRef = useRef(active);
+  activeRef.current = active;
+  const columnScrollersRef = useRef(new Map<string, ColumnCardScroller>());
+  const registerColumnScroller = useCallback((columnID: string, scroller: ColumnCardScroller | null) => {
+    if (scroller) columnScrollersRef.current.set(columnID, scroller);
+    else columnScrollersRef.current.delete(columnID);
+  }, []);
   const [renamingColumnID, setRenamingColumnID] = useState<string | null>(null);
   const [renameValue, setRenameValue] = useState('');
   const renameSettledRef = useRef(false);
@@ -100,6 +123,44 @@ export function Board({
     }
     return map;
   }, [columns, tasks]);
+
+  const cardLocationByID = useMemo(() => {
+    const map = new Map<string, { columnID: string; index: number }>();
+    for (const [columnID, cards] of tasksByColumn) {
+      for (let i = 0; i < cards.length; i += 1) {
+        map.set(cards[i]!.id, { columnID, index: i });
+      }
+    }
+    return map;
+  }, [tasksByColumn]);
+
+  const cardLocationRef = useRef(cardLocationByID);
+  cardLocationRef.current = cardLocationByID;
+
+  const scrollToTask = useCallback(
+    (id: string, options?: { focus?: boolean; align?: 'auto' | 'center' | 'start' | 'end' }): boolean => {
+      if (!activeRef.current) return false;
+      const loc = cardLocationRef.current.get(id);
+      if (!loc) return false;
+      const scroller = columnScrollersRef.current.get(loc.columnID);
+      if (!scroller) return false;
+      scroller(loc.index, id, options);
+      return true;
+    },
+    [],
+  );
+
+  useImperativeHandle(
+    handleRef,
+    () => ({
+      scrollToTask: (id, options) => {
+        scrollToTask(id, options);
+      },
+    }),
+    [scrollToTask],
+  );
+
+  useEffect(() => registerTaskFocusScroller(scrollToTask), [scrollToTask]);
 
   const taskByID = useMemo(() => {
     const map = new Map<string, Task>();
@@ -227,6 +288,7 @@ export function Board({
             onDeleteTask={onDeleteTask}
             cardSlots={cardSlots}
             columnMenuExtra={columnMenuExtra}
+            registerColumnScroller={registerColumnScroller}
           />
         );
       })}

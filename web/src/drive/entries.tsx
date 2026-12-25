@@ -1,10 +1,36 @@
+import { useWindowVirtualizer } from '@tanstack/react-virtual';
 import { ArrowDown, ArrowUp, Ellipsis, Star } from 'lucide-react';
-import { useRef, type DragEvent, type ReactNode } from 'react';
+import {
+  useCallback,
+  useImperativeHandle,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type DragEvent,
+  type ReactNode,
+  type RefObject,
+} from 'react';
 import type { SelectionController } from '../components/selection';
 import { ContextMenu } from '../components/ui/context-menu';
 import { IconButton, Tip } from '../components/ui/icon-button';
 import { Menu, MenuTrigger } from '../components/ui/menu';
 import { TagPillList } from '../components/ui/tag-pill-list';
+import {
+  buildStickyRangeExtractor,
+  DEFAULT_VIRTUAL_INITIAL_RECT,
+  safeMeasureElement,
+  useActivityVirtualizerMeasure,
+  useWindowScrollMargin,
+} from '../lib/virtual-list';
+import {
+  buildDriveGridVirtualModel,
+  buildDriveTableVirtualModel,
+  computeDriveGridColumns,
+  estimateDriveGridRowHeight,
+  estimateDriveTableRowHeight,
+  type DriveEntriesHandle,
+} from './drive-virtual-items';
 import { fileKind, fileKindLabel } from './file-kind';
 import type { DriveOrder, DriveSort, Item } from './listing';
 import { nameEditorFocus } from './name-editor';
@@ -13,6 +39,7 @@ import type { Layout } from './view-state';
 import { defaultOrder, listTime, sizeLabel } from './views';
 
 export type DropTarget = (folder?: string, ancestors?: readonly string[], scope?: string) => DropTargetProps;
+export type { DriveEntriesHandle };
 
 export type DriveEntrySelection = Pick<
   SelectionController<Item>,
@@ -39,7 +66,12 @@ type EntryProps = {
   releaseAfterMenu?: (id: string) => void;
   /** Optional handler invoked when a user clicks a compact tag pill on a row or card. */
   onTagClick?: (tag: string) => void;
+  /** Optional imperative handle for scrolling off-screen virtualized rows/cards into view. */
+  handleRef?: RefObject<DriveEntriesHandle | null>;
 };
+
+const DRIVE_GRID_GAP_PX = 12;
+const DRIVE_PHONE_GRID_TOP_OFFSET_PX = 8;
 
 /**
  * The ⋯ button on a row or card: the same actions as its right-click menu.
@@ -73,106 +105,326 @@ export function DriveRowMenu({ item, selectedIds, setSingle, actions, release }:
   );
 }
 
-export function DriveEntries({
-  items, label, layout, sort, order, selection, contextActions, toggleStar, starsPending,
-  startDrag, endDrag, dropTarget, ancestors, readOnly = false, renderName, setSort, editingID, draft, compact = false, releaseAfterMenu, onTagClick,
-}: EntryProps) {
-  function rejectDrop(event: DragEvent) {
-    // A drop over an unwritable folder must not fall through to the containing folder.
-    event.preventDefault();
-    event.stopPropagation();
-    event.dataTransfer.dropEffect = 'none';
-  }
+function rejectDrop(event: DragEvent) {
+  // A drop over an unwritable folder must not fall through to the containing folder.
+  event.preventDefault();
+  event.stopPropagation();
+  event.dataTransfer.dropEffect = 'none';
+}
 
-  function entryProps(item: Item) {
-    const folderTarget = item.kind === 'folder' && !readOnly
-      ? (item.hidden ? { onDragOver: rejectDrop, onDrop: rejectDrop } : dropTarget(item.id, ancestors))
-      : {};
-    return {
-      ...folderTarget,
-      draggable: !readOnly && !item.hidden && item.id !== editingID,
-      'data-drive-item': item.id,
-      ...selection.getItemProps(item),
-      ...(readOnly ? {} : {
-        onDragStart: (event: DragEvent) => startDrag(event, item),
-        onDragEnd: endDrag,
-      }),
-    };
-  }
+export function DriveEntries(props: EntryProps) {
+  const {
+    selection,
+    contextActions,
+    compact = false,
+    layout,
+    readOnly = false,
+    dropTarget,
+    ancestors,
+    editingID,
+    startDrag,
+    endDrag,
+    toggleStar,
+    starsPending,
+  } = props;
+  const [draggingID, setDraggingID] = useState<string | null>(null);
 
-  function star(item: Item) {
-    return (
+  const entryProps = useCallback(
+    (item: Item) => {
+      const folderTarget = item.kind === 'folder' && !readOnly
+        ? (item.hidden ? { onDragOver: rejectDrop, onDrop: rejectDrop } : dropTarget(item.id, ancestors))
+        : {};
+      return {
+        ...folderTarget,
+        draggable: !readOnly && !item.hidden && item.id !== editingID,
+        'data-drive-item': item.id,
+        ...selection.getItemProps(item),
+        ...(readOnly ? {} : {
+          onDragStart: (event: DragEvent) => {
+            setDraggingID(item.id);
+            startDrag(event, item);
+          },
+          onDragEnd: () => {
+            setDraggingID(null);
+            endDrag();
+          },
+        }),
+      };
+    },
+    [ancestors, dropTarget, editingID, endDrag, readOnly, selection, startDrag],
+  );
+
+  const star = useCallback(
+    (item: Item) => (
       <Tip label={item.starred ? 'Unstar' : 'Star'}>
         <button type="button" className="icon-button drive-star" aria-label={'Star ' + item.name}
           aria-pressed={item.starred} aria-disabled={starsPending} onClick={() => { if (!starsPending) toggleStar(item); }}>
           <Star size={16} strokeWidth={1.5} aria-hidden="true" />
         </button>
       </Tip>
+    ),
+    [starsPending, toggleStar],
+  );
+
+  return (
+    <DriveEntryContextMenu
+      selectedIds={selection.selectedIds}
+      setSingle={selection.setSingle}
+      actions={contextActions}
+      suppressTouch={compact}
+    >
+      {layout === 'grid' ? (
+        <VirtualizedDriveGrid
+          {...props}
+          compact={compact}
+          draggingID={draggingID}
+          entryProps={entryProps}
+          star={star}
+        />
+      ) : (
+        <VirtualizedDriveTable
+          {...props}
+          compact={compact}
+          draggingID={draggingID}
+          entryProps={entryProps}
+          star={star}
+        />
+      )}
+    </DriveEntryContextMenu>
+  );
+}
+
+type SharedVirtualProps = EntryProps & {
+  compact: boolean;
+  draggingID: string | null;
+  entryProps: (item: Item) => Record<string, unknown>;
+  star: (item: Item) => ReactNode;
+};
+
+function VirtualizedDriveTable({
+  items,
+  label,
+  sort,
+  order,
+  selection,
+  contextActions,
+  renderName,
+  setSort,
+  editingID,
+  draft,
+  compact,
+  releaseAfterMenu,
+  onTagClick,
+  handleRef,
+  draggingID,
+  entryProps,
+  star,
+}: SharedVirtualProps) {
+  const tbodyRef = useRef<HTMLTableSectionElement | null>(null);
+  const [focusedID, setFocusedID] = useState<string | null>(null);
+  const pendingFocusIDRef = useRef<string | null>(null);
+
+  const model = useMemo(
+    () => buildDriveTableVirtualModel(items, Boolean(draft)),
+    [draft, items],
+  );
+
+  const scrollMargin = useWindowScrollMargin(tbodyRef, true);
+  const scrollPaddingStart = compact ? 96 : 104;
+
+  const pinnedIndices = useMemo(() => {
+    const pinned = new Set<number>();
+    if (draft) pinned.add(0);
+    const addID = (id: string | null | undefined) => {
+      if (!id) return;
+      const idx = model.indexByItemID.get(id);
+      if (idx !== undefined) pinned.add(idx);
+    };
+    addID(focusedID);
+    addID(editingID);
+    addID(draggingID);
+    return [...pinned].sort((a, b) => a - b);
+  }, [draft, draggingID, editingID, focusedID, model.indexByItemID]);
+
+  const rangeExtractor = useMemo(
+    () => buildStickyRangeExtractor({ stickyIndices: [], pinnedIndices, count: model.items.length }),
+    [model.items.length, pinnedIndices],
+  );
+
+  const virtualizer = useWindowVirtualizer({
+    count: model.items.length,
+    estimateSize: (index) => estimateDriveTableRowHeight(model.items[index], compact),
+    getItemKey: (index) => model.items[index]?.key ?? index,
+    measureElement: safeMeasureElement,
+    overscan: 4,
+    initialRect: DEFAULT_VIRTUAL_INITIAL_RECT,
+    scrollMargin,
+    scrollPaddingStart,
+    rangeExtractor,
+    useFlushSync: false,
+  });
+
+  useActivityVirtualizerMeasure(
+    virtualizer,
+    `table:${compact ? 'c' : 'd'}:${draft ? 1 : 0}:${editingID ?? ''}`,
+  );
+
+  const modelRef = useRef(model);
+  modelRef.current = model;
+  const virtualizerRef = useRef(virtualizer);
+  virtualizerRef.current = virtualizer;
+
+  useImperativeHandle(
+    handleRef,
+    () => ({
+      getColumnCount: () => 1,
+      scrollToItem: (id, options) => {
+        const idx = modelRef.current.indexByItemID.get(id);
+        if (idx === undefined) return;
+        virtualizerRef.current.scrollToIndex(idx, { align: options?.align ?? 'auto' });
+        if (options?.focus) {
+          setFocusedID(id);
+          const existing = tbodyRef.current?.querySelector<HTMLElement>(
+            `[data-drive-item="${CSS.escape(id)}"] .drive-item-name`,
+          );
+          if (existing) {
+            pendingFocusIDRef.current = null;
+            existing.focus({ preventScroll: true });
+          } else {
+            pendingFocusIDRef.current = id;
+          }
+        }
+      },
+    }),
+    [],
+  );
+
+  useLayoutEffect(() => {
+    const pendingID = pendingFocusIDRef.current;
+    if (!pendingID) return;
+    const link = tbodyRef.current?.querySelector<HTMLElement>(
+      `[data-drive-item="${CSS.escape(pendingID)}"] .drive-item-name`,
+    );
+    if (!link) return;
+    pendingFocusIDRef.current = null;
+    link.focus({ preventScroll: true });
+  });
+
+  const virtualItems = virtualizer.getVirtualItems();
+  const totalSize = virtualizer.getTotalSize();
+
+  function sortState(column: DriveSort) {
+    if (sort === column) return order === 'asc' ? 'ascending' as const : 'descending' as const;
+  }
+
+  function header(column: DriveSort, text: string) {
+    return (
+      <th scope="col" role="columnheader" aria-sort={sortState(column)} className="drive-sort-header">
+        <button type="button" aria-description="Sortable"
+          onClick={() => setSort(column, sort === column ? (order === 'asc' ? 'desc' : 'asc') : defaultOrder(column))}>
+          {text}
+          <span className="drive-sort-icon" aria-hidden="true">
+            {sort === column && (order === 'asc' ? <ArrowUp size={14} strokeWidth={1.75} /> : <ArrowDown size={14} strokeWidth={1.75} />)}
+          </span>
+        </button>
+      </th>
     );
   }
 
-  function renderEntries() {
-    if (layout === 'grid') {
-      return (
-        <ul className="drive-grid" aria-label={label + ' grid'}>
-          {draft && <li className="drive-card drive-draft">{draft}</li>}
-          {items.map((item) => (
-            <li key={item.id} className="drive-card" {...entryProps(item)}>
-              <div className="drive-card-actions">
-                {star(item)}
-                <DriveRowMenu item={item} selectedIds={selection.selectedIds} setSingle={selection.setSingle} actions={contextActions} release={releaseAfterMenu} />
-              </div>
-              {renderName(item)}
-              {item.id !== editingID && item.tags && item.tags.length > 0 && (
-                <TagPillList
-                  tags={item.tags}
-                  maxVisible={2}
-                  onTagClick={onTagClick}
-                  className="drive-card-tags"
-                  testID={`drive-item-tags-${item.id}`}
-                />
-              )}
-            </li>
-          ))}
-        </ul>
-      );
-    }
+  return (
+    <div className="drive-table-scroll" role="region" aria-label={label + ' contents'} tabIndex={0}>
+      <table
+        className="drive-table"
+        role="table"
+        aria-label={label + ' list'}
+        aria-rowcount={items.length}
+        data-virtualized="true"
+        data-compact={compact ? '' : undefined}
+        data-selecting={compact && selection.touchMode ? true : undefined}
+      >
+        <caption className="sr-only">{label} list</caption>
+        <thead role="rowgroup" className={compact ? 'drive-compact-head' : undefined}>
+          {compact ? (
+            <tr role="row" aria-rowindex={1}>
+              <th scope="col" role="columnheader">Name</th>
+              <th scope="col" role="columnheader"><span className="sr-only">Actions</span></th>
+            </tr>
+          ) : (
+            <tr role="row" aria-rowindex={1}>
+              {header('name', 'Name')}
+              {header('type', 'Kind')}
+              {header('size', 'Size')}
+              {header('modified', 'Modified')}
+              <th scope="col" role="columnheader"><span className="sr-only">Actions</span></th>
+            </tr>
+          )}
+        </thead>
+        <tbody
+          ref={tbodyRef}
+          role="rowgroup"
+          style={{ height: `${totalSize}px` }}
+          onBlur={(event) => {
+            if (!tbodyRef.current?.contains(event.relatedTarget as Node | null)) {
+              setFocusedID(null);
+            }
+          }}
+        >
+          {virtualItems.map((vItem) => {
+            const entry = model.items[vItem.index];
+            if (!entry) return null;
+            const offsetY = vItem.start - scrollMargin;
 
-    function sortState(column: DriveSort) {
-      if (sort === column) return order === 'asc' ? 'ascending' as const : 'descending' as const;
-    }
+            if (entry.kind === 'draft') {
+              return compact ? (
+                <tr
+                  key={entry.key}
+                  ref={virtualizer.measureElement}
+                  data-index={vItem.index}
+                  role="row"
+                  className="drive-draft"
+                  style={{ transform: `translateY(${offsetY}px)` }}
+                >
+                  <td role="cell" className="drive-compact-cell">{draft}</td>
+                  <td role="cell" className="drive-compact-end" />
+                </tr>
+              ) : (
+                <tr
+                  key={entry.key}
+                  ref={virtualizer.measureElement}
+                  data-index={vItem.index}
+                  role="row"
+                  className="drive-draft"
+                  style={{ transform: `translateY(${offsetY}px)` }}
+                >
+                  <td role="cell">{draft}</td>
+                  <td role="cell" className="drive-kind-cell">{fileKindLabel('folder')}</td>
+                  <td role="cell" />
+                  <td role="cell" />
+                  <td role="cell" />
+                </tr>
+              );
+            }
 
-    function header(column: DriveSort, text: string) {
-      return (
-        <th scope="col" aria-sort={sortState(column)} className="drive-sort-header">
-          <button type="button" aria-description="Sortable"
-            onClick={() => setSort(column, sort === column ? (order === 'asc' ? 'desc' : 'asc') : defaultOrder(column))}>
-            {text}
-            <span className="drive-sort-icon" aria-hidden="true">
-              {sort === column && (order === 'asc' ? <ArrowUp size={14} strokeWidth={1.75} /> : <ArrowDown size={14} strokeWidth={1.75} />)}
-            </span>
-          </button>
-        </th>
-      );
-    }
+            const { item, itemIndex } = entry;
+            const isLast = itemIndex === items.length - 1;
+            const rowStyle = { transform: `translateY(${offsetY}px)` };
 
-    if (compact) {
-      // One column of two-line rows: sorting lives in the header's menu, so the column headers are for screen readers only.
-      return (
-        <div className="drive-table-scroll" role="region" aria-label={label + ' contents'} tabIndex={0}>
-          <table className="drive-table" data-compact="" data-selecting={selection.touchMode || undefined}>
-            <caption className="sr-only">{label} list</caption>
-            <thead className="drive-compact-head">
-              <tr>
-                <th scope="col">Name</th>
-                <th scope="col"><span className="sr-only">Actions</span></th>
-              </tr>
-            </thead>
-            <tbody>
-              {draft && <tr className="drive-draft"><td>{draft}</td><td /></tr>}
-              {items.map((item) => (
-                <tr key={item.id} {...entryProps(item)}>
-                  <td className="drive-compact-cell">
+            if (compact) {
+              return (
+                <tr
+                  key={item.id}
+                  ref={virtualizer.measureElement}
+                  data-index={vItem.index}
+                  data-last-row={isLast ? 'true' : undefined}
+                  role="row"
+                  aria-rowindex={itemIndex + 2}
+                  aria-posinset={itemIndex + 1}
+                  aria-setsize={items.length}
+                  style={rowStyle}
+                  {...entryProps(item)}
+                  onFocus={() => setFocusedID(item.id)}
+                >
+                  <td role="cell" className="drive-compact-cell">
                     {renderName(item)}
                     <span className="drive-row-meta">
                       {sizeLabel(item)}{sizeLabel(item) && item.modified_at && ' · '}
@@ -188,41 +440,28 @@ export function DriveEntries({
                       />
                     )}
                   </td>
-                  <td className="drive-compact-end">
+                  <td role="cell" className="drive-compact-end">
                     <DriveRowMenu item={item} selectedIds={selection.selectedIds} setSingle={selection.setSingle} actions={contextActions} release={releaseAfterMenu} />
                   </td>
                 </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      );
-    }
+              );
+            }
 
-    return (
-      <div className="drive-table-scroll" role="region" aria-label={label + ' contents'} tabIndex={0}>
-        <table className="drive-table">
-          <caption className="sr-only">{label} list</caption>
-          <thead>
-            <tr>
-              {header('name', 'Name')}
-              {header('type', 'Kind')}
-              {header('size', 'Size')}
-              {header('modified', 'Modified')}
-              <th scope="col"><span className="sr-only">Actions</span></th>
-            </tr>
-          </thead>
-          <tbody>
-            {draft && (
-              <tr className="drive-draft">
-                <td>{draft}</td>
-                <td className="drive-kind-cell">{fileKindLabel('folder')}</td>
-                <td /><td /><td />
-              </tr>
-            )}
-            {items.map((item) => (
-              <tr key={item.id} {...entryProps(item)}>
-                <td>
+            return (
+              <tr
+                key={item.id}
+                ref={virtualizer.measureElement}
+                data-index={vItem.index}
+                data-last-row={isLast ? 'true' : undefined}
+                role="row"
+                aria-rowindex={itemIndex + 2}
+                aria-posinset={itemIndex + 1}
+                aria-setsize={items.length}
+                style={rowStyle}
+                {...entryProps(item)}
+                onFocus={() => setFocusedID(item.id)}
+              >
+                <td role="cell">
                   <div className="drive-row-name-cell">
                     {renderName(item)}
                     {item.id !== editingID && item.tags && item.tags.length > 0 && (
@@ -236,30 +475,230 @@ export function DriveEntries({
                     )}
                   </div>
                 </td>
-                <td className="drive-kind-cell">{fileKindLabel(fileKind(item))}</td>
-                <td>{sizeLabel(item)}</td>
-                <td>{listTime(item.modified_at)}</td>
-                <td><div className="drive-row-end">
-                  {star(item)}
-                  <DriveRowMenu item={item} selectedIds={selection.selectedIds} setSingle={selection.setSingle} actions={contextActions} />
-                </div></td>
+                <td role="cell" className="drive-kind-cell">{fileKindLabel(fileKind(item))}</td>
+                <td role="cell">{sizeLabel(item)}</td>
+                <td role="cell">{listTime(item.modified_at)}</td>
+                <td role="cell">
+                  <div className="drive-row-end">
+                    {star(item)}
+                    <DriveRowMenu item={item} selectedIds={selection.selectedIds} setSingle={selection.setSingle} actions={contextActions} />
+                  </div>
+                </td>
               </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
+            );
+          })}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+function VirtualizedDriveGrid({
+  items,
+  label,
+  selection,
+  contextActions,
+  renderName,
+  editingID,
+  draft,
+  compact,
+  releaseAfterMenu,
+  onTagClick,
+  handleRef,
+  draggingID,
+  entryProps,
+  star,
+}: SharedVirtualProps) {
+  const gridRef = useRef<HTMLDivElement | null>(null);
+  const [columnCount, setColumnCount] = useState<number>(() => (compact ? 2 : 4));
+  const columnCountRef = useRef(columnCount);
+  columnCountRef.current = columnCount;
+  const [focusedID, setFocusedID] = useState<string | null>(null);
+  const pendingFocusIDRef = useRef<string | null>(null);
+
+  useLayoutEffect(() => {
+    const el = gridRef.current;
+    if (!el || typeof window === 'undefined') return;
+    const updateColumns = (inlineWidth?: number) => {
+      const style = window.getComputedStyle(el);
+      const padInline = (Number.parseFloat(style.paddingLeft) || 0) + (Number.parseFloat(style.paddingRight) || 0);
+      const rawWidth = inlineWidth !== undefined ? inlineWidth : el.getBoundingClientRect().width - padInline;
+      // Ignore 0px collapses under `<Activity mode="hidden">` or jsdom layout.
+      if (rawWidth <= 0) return;
+      const rootFontSize = Number.parseFloat(window.getComputedStyle(document.documentElement).fontSize) || 16;
+      const next = computeDriveGridColumns(rawWidth, { compact, rootFontSize });
+      setColumnCount((prev) => (prev === next ? prev : next));
+    };
+    updateColumns();
+    if (typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver((entries) => {
+      const entry = entries[0];
+      const contentInline = entry?.contentBoxSize?.[0]?.inlineSize;
+      if (typeof contentInline === 'number' && contentInline > 0) {
+        updateColumns(contentInline);
+      } else {
+        updateColumns();
+      }
+    });
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [compact]);
+
+  const model = useMemo(
+    () => buildDriveGridVirtualModel(items, Boolean(draft), columnCount),
+    [columnCount, draft, items],
+  );
+
+  const scrollMargin = useWindowScrollMargin(gridRef, true);
+  const scrollPaddingStart = compact ? 96 : 104;
+
+  const pinnedIndices = useMemo(() => {
+    const pinned = new Set<number>();
+    if (draft) pinned.add(0);
+    const addID = (id: string | null | undefined) => {
+      if (!id) return;
+      const rowIdx = model.rowIndexByItemID.get(id);
+      if (rowIdx !== undefined) pinned.add(rowIdx);
+    };
+    addID(focusedID);
+    addID(editingID);
+    addID(draggingID);
+    return [...pinned].sort((a, b) => a - b);
+  }, [draft, draggingID, editingID, focusedID, model.rowIndexByItemID]);
+
+  const rangeExtractor = useMemo(
+    () => buildStickyRangeExtractor({ stickyIndices: [], pinnedIndices, count: model.rows.length }),
+    [model.rows.length, pinnedIndices],
+  );
+
+  const virtualizer = useWindowVirtualizer({
+    count: model.rows.length,
+    estimateSize: (rowIdx) => estimateDriveGridRowHeight(model.rows[rowIdx], compact),
+    getItemKey: (rowIdx) => model.rows[rowIdx]?.key ?? rowIdx,
+    gap: DRIVE_GRID_GAP_PX,
+    overscan: 3,
+    initialRect: DEFAULT_VIRTUAL_INITIAL_RECT,
+    measureElement: safeMeasureElement,
+    scrollMargin,
+    scrollPaddingStart,
+    rangeExtractor,
+    useFlushSync: false,
+  });
+
+  useActivityVirtualizerMeasure(
+    virtualizer,
+    `grid:${columnCount}:${compact ? 'c' : 'd'}:${draft ? 1 : 0}:${editingID ?? ''}`,
+  );
+
+  const modelRef = useRef(model);
+  modelRef.current = model;
+  const virtualizerRef = useRef(virtualizer);
+  virtualizerRef.current = virtualizer;
+
+  useImperativeHandle(
+    handleRef,
+    () => ({
+      getColumnCount: () => columnCountRef.current,
+      scrollToItem: (id, options) => {
+        const rowIdx = modelRef.current.rowIndexByItemID.get(id);
+        if (rowIdx === undefined) return;
+        virtualizerRef.current.scrollToIndex(rowIdx, { align: options?.align ?? 'auto' });
+        if (options?.focus) {
+          setFocusedID(id);
+          const existing = gridRef.current?.querySelector<HTMLElement>(
+            `[data-drive-item="${CSS.escape(id)}"] .drive-item-name`,
+          );
+          if (existing) {
+            pendingFocusIDRef.current = null;
+            existing.focus({ preventScroll: true });
+          } else {
+            pendingFocusIDRef.current = id;
+          }
+        }
+      },
+    }),
+    [],
+  );
+
+  useLayoutEffect(() => {
+    const pendingID = pendingFocusIDRef.current;
+    if (!pendingID) return;
+    const link = gridRef.current?.querySelector<HTMLElement>(
+      `[data-drive-item="${CSS.escape(pendingID)}"] .drive-item-name`,
     );
-  }
+    if (!link) return;
+    pendingFocusIDRef.current = null;
+    link.focus({ preventScroll: true });
+  });
+
+  const virtualItems = virtualizer.getVirtualItems();
+  const totalSize = virtualizer.getTotalSize() + (compact ? DRIVE_PHONE_GRID_TOP_OFFSET_PX : 0);
 
   return (
-    <DriveEntryContextMenu
-      selectedIds={selection.selectedIds}
-      setSingle={selection.setSingle}
-      actions={contextActions}
-      suppressTouch={compact}
+    <div
+      ref={gridRef}
+      role="list"
+      className="drive-grid"
+      aria-label={label + ' grid'}
+      aria-rowcount={items.length}
+      data-virtualized="true"
+      style={{ height: `${totalSize}px` }}
+      onBlur={(event) => {
+        if (!gridRef.current?.contains(event.relatedTarget as Node | null)) {
+          setFocusedID(null);
+        }
+      }}
     >
-      {renderEntries()}
-    </DriveEntryContextMenu>
+      {virtualItems.map((vRow) => {
+        const row = model.rows[vRow.index];
+        if (!row) return null;
+        const offsetY = vRow.start - scrollMargin;
+        return (
+          <div
+            key={row.key}
+            ref={virtualizer.measureElement}
+            data-index={vRow.index}
+            role="presentation"
+            className="drive-grid-row"
+            style={{
+              transform: `translateY(${offsetY}px)`,
+              gridTemplateColumns: `repeat(${model.columnCount}, minmax(0, 1fr))`,
+            }}
+          >
+            {row.cells.map((cell) =>
+              cell.kind === 'draft' ? (
+                <div key={cell.key} role="listitem" className="drive-card drive-draft">{draft}</div>
+              ) : (
+                <div
+                  key={cell.item.id}
+                  role="listitem"
+                  aria-posinset={cell.itemIndex + 1}
+                  aria-setsize={items.length}
+                  className="drive-card"
+                  {...entryProps(cell.item)}
+                  onFocus={() => setFocusedID(cell.item.id)}
+                >
+                  <div className="drive-card-actions">
+                    {star(cell.item)}
+                    <DriveRowMenu item={cell.item} selectedIds={selection.selectedIds} setSingle={selection.setSingle} actions={contextActions} release={releaseAfterMenu} />
+                  </div>
+                  {renderName(cell.item)}
+                  {cell.item.id !== editingID && cell.item.tags && cell.item.tags.length > 0 && (
+                    <TagPillList
+                      tags={cell.item.tags}
+                      maxVisible={2}
+                      onTagClick={onTagClick}
+                      className="drive-card-tags"
+                      testID={`drive-item-tags-${cell.item.id}`}
+                    />
+                  )}
+                </div>
+              ),
+            )}
+          </div>
+        );
+      })}
+    </div>
   );
 }
 
