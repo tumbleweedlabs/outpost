@@ -154,11 +154,12 @@ export function throwIfAborted(signal: AbortSignal): void {
 
 /**
  * Returns true when `queryClient` already holds a successful, non-invalidated
- * entry for `queryKey` so warm-up does not redundantly re-fetch data the active
- * App already loaded on frame 1.
+ * entry for `queryKey` or has an active non-invalidated fetch in flight so
+ * warm-up never duplicates data the active App is already loading on frame 1.
  */
 export function hasFreshCachedQuery(queryClient: QueryClient, queryKey: readonly unknown[]): boolean {
   const query = queryClient.getQueryCache().find({ queryKey, exact: true });
-  if (!query) return false;
-  return query.state.status === 'success' && query.state.data !== undefined && !query.state.isInvalidated;
+  if (!query || query.state.isInvalidated) return false;
+  if (query.state.fetchStatus === 'fetching') return true;
+  return query.state.status === 'success' && query.state.data !== undefined;
 }

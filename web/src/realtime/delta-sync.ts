@@ -6,6 +6,7 @@ import { classifyQuerySnapshot } from '../cache/budget';
 import type { CacheApp, QuerySnapshot, UserCacheStore } from '../cache/types';
 import { mailAccountsKey } from '../mail/accounts-query';
 import { mailFoldersKey, mailRulesKey } from '../mail/api';
+import { mailIdentitiesKey } from '../mail/identities';
 import { invalidateFollowUpQueries } from '../mail/follow-ups-api';
 import { mailRuleRunsKey } from '../mail/rule-runs-query';
 import {
@@ -799,7 +800,7 @@ function buildUpsertTargets(
         };
       }
       if (rt === 'mail_outbox') return { app: 'mail', prefixes: [['mail', userID, 'outbox']] };
-      if (rt === 'mail_identity') return { app: 'mail', prefixes: [['mail', userID, 'identities'], ['mail', userID, 'accounts']] };
+      if (rt === 'mail_identity') return { app: 'mail', prefixes: [mailIdentitiesKey(userID), ['mail', userID, 'accounts']] };
       return { app: 'mail', prefixes: [['mail', userID]] };
 
     case 'notifications':
@@ -1654,7 +1655,7 @@ export function dispatchLivePillarEvent(
           break;
         }
         if (rt === 'mail_identity') {
-          invalidateScoped(['mail', userID, 'identities']);
+          invalidateScoped(mailIdentitiesKey(userID));
           invalidateScoped(mailAccountsKey(userID));
           break;
         }

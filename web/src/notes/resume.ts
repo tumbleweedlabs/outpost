@@ -3,10 +3,11 @@
  * retirement of legacy per-item localStorage cursor/scroll positions, and
  * clean-up for a new note that was left empty.
  */
+import type { InfiniteData, QueryClient } from '@tanstack/react-query';
 import { apiClient } from '../api/client';
 import { APIError, checkResponse, requireData } from '../api/result';
 import { isPersistentBrowserStorageAllowed } from '../cache/active-store';
-import { getNoteRequest, type ListedNote } from './api';
+import { getNoteRequest, type ListedNote, type NoteDocument, type NoteList } from './api';
 
 export { retireLegacyEditorPositions } from './note-recovery';
 
@@ -67,19 +68,80 @@ export async function validateWarmNote(itemID: string, signal: AbortSignal): Pro
   }
 }
 
+function pickNewestNote(items: readonly ListedNote[]): ListedNote | undefined {
+  return items.reduce<ListedNote | undefined>(
+    (newest, item) => (!newest || Date.parse(item.modified_at) > Date.parse(newest.modified_at) ? item : newest),
+    undefined,
+  );
+}
+
+function isFreshQuery(
+  queryClient: QueryClient,
+  query: {
+    readonly queryKey: readonly unknown[];
+    readonly state: { readonly status: string; readonly isInvalidated: boolean; readonly dataUpdatedAt: number };
+    isStaleByTime(staleTime?: number): boolean;
+  },
+): boolean {
+  if (query.state.status !== 'success' || query.state.isInvalidated || query.state.dataUpdatedAt <= 0) {
+    return false;
+  }
+  const rawStale = queryClient.defaultQueryOptions({ queryKey: query.queryKey }).staleTime;
+  const staleTime = typeof rawStale === 'function' ? rawStale(query as never) : (rawStale ?? 0);
+  if (staleTime === 'static') return true;
+  return !query.isStaleByTime(staleTime);
+}
+
 /** The note to open on arrival: the last one open, if it is still a note, else the most recently edited. */
-export async function noteToResume(userID: string, signal: AbortSignal): Promise<LastNote | undefined> {
+export async function noteToResume(
+  userID: string,
+  signal: AbortSignal,
+  queryClient?: QueryClient,
+): Promise<LastNote | undefined> {
   const last = readLastNote(userID);
   if (last) {
+    if (queryClient) {
+      const noteQuery = queryClient.getQueryCache().find<NoteDocument>({
+        queryKey: ['notes', userID, 'note', last.note],
+        exact: true,
+      });
+      if (noteQuery && isFreshQuery(queryClient, noteQuery) && noteQuery.state.data?.in_note_folder) {
+        return last;
+      }
+    }
     const doc = await getNoteRequest(last.note, signal).catch(() => undefined);
     if (doc?.in_note_folder) return last;
+  }
+  if (queryClient) {
+    const cachedLists = queryClient.getQueryCache().findAll({ queryKey: ['notes', userID, 'list'] });
+    for (const query of cachedLists) {
+      if (!isFreshQuery(queryClient, query)) continue;
+      const params = query.queryKey[3] as
+        | { view?: string; parentID?: string | null; sort?: string; direct?: boolean; pinned?: boolean }
+        | undefined;
+      if (
+        !params
+        || params.view !== 'all'
+        || params.parentID !== null
+        || params.sort !== 'modified'
+        || params.direct
+        || params.pinned
+      ) {
+        continue;
+      }
+      const data = query.state.data as InfiniteData<NoteList> | undefined;
+      const firstPageItems = data?.pages?.[0]?.items;
+      if (firstPageItems && firstPageItems.length > 0) {
+        const note = pickNewestNote(firstPageItems);
+        if (note) return { note: note.id };
+      }
+    }
   }
   // Pinned notes come first in the list, so take the newest of the first page.
   const recent = requireData(await apiClient.GET('/api/v1/notes', {
     signal, params: { query: { sort: 'modified', limit: 100 } },
   }));
-  const note = (recent.items ?? []).reduce<ListedNote | undefined>(
-    (newest, item) => !newest || Date.parse(item.modified_at) > Date.parse(newest.modified_at) ? item : newest, undefined);
+  const note = pickNewestNote(recent.items ?? []);
   return note ? { note: note.id } : undefined;
 }
 

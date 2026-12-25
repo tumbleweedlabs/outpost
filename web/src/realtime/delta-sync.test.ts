@@ -4,7 +4,14 @@ import { recordQuerySeqValue } from '../api/query-seq';
 import { setSyncLeaderRole } from '../cache/active-store';
 import { createUserCacheStore } from '../cache/idb-store';
 import { createFakeIndexedDB } from '../cache/test-idb';
-import { createWebQueryClient, isDeltaSyncedQueryKey, setWorkspaceSSETokenHealthy } from '../routing/query-client';
+import { mailIdentitiesKey } from '../mail/identities';
+import {
+  createWebQueryClient,
+  defaultQueryStaleTime,
+  DELTA_SYNCED_STALE_TIME_MS,
+  isDeltaSyncedQueryKey,
+  setWorkspaceSSETokenHealthy,
+} from '../routing/query-client';
 import {
   applySurgicalChangesBatch,
   catchUpFromSyncChanges,
@@ -1022,6 +1029,7 @@ describe('QueryClient refetchOnWindowFocus policy for delta-synced queries', () 
 
     const deltaKeys: ReadonlyArray<readonly unknown[]> = [
       ['mail', userID, 'messages', 'inbox'],
+      ['mail-identities', userID, 'acc_1'],
       ['calendar', userID, 'occurrences', '2026-12-01', '2026-12-31', 'UTC'],
       ['calendar-birthdays', userID, '2026-12-01', '2026-12-31'],
       ['contacts', userID, 'list'],
@@ -1208,6 +1216,53 @@ describe('reconnect zero-gap silence, cursor_expired rebuild, and transient erro
     expect(loads).toBe(2);
     expect(realStart).toHaveBeenCalledTimes(1);
     expect(proxy.getStatus()).toBe('connected');
+  });
+
+  it('invalidates mailIdentitiesKey on mail_identity SSE/delta-sync changes and preserves 30s preferences fallback when SSE is down', async () => {
+    const userID = 'usr_identities';
+    const qc = createWebQueryClient();
+    cleanups.push(() => qc.clear());
+
+    // 1. defaultQueryStaleTime: preferences keep 30s dedupe window when SSE is unhealthy and switch to 5m when healthy.
+    const sseToken = Symbol('prefs-stale-sse');
+    cleanups.push(() => setWorkspaceSSETokenHealthy(sseToken, false));
+    setWorkspaceSSETokenHealthy(sseToken, false);
+    expect(
+      defaultQueryStaleTime({ queryKey: ['settings', 'preferences', userID], state: {} as never }),
+    ).toBe(30_000);
+    expect(
+      defaultQueryStaleTime({ queryKey: ['mail', userID, 'folders'], state: {} as never }),
+    ).toBe(0);
+
+    setWorkspaceSSETokenHealthy(sseToken, true);
+    expect(
+      defaultQueryStaleTime({ queryKey: ['settings', 'preferences', userID], state: {} as never }),
+    ).toBe(DELTA_SYNCED_STALE_TIME_MS);
+    expect(
+      defaultQueryStaleTime({ queryKey: [...mailIdentitiesKey(userID), 'acc_1'], state: {} as never }),
+    ).toBe(DELTA_SYNCED_STALE_TIME_MS);
+
+    // 2. Live mail_identity change invalidates the real ['mail-identities', userID, ...] query key.
+    const identityKey = [...mailIdentitiesKey(userID), 'acc_1'] as const;
+    const identityFetch = vi.fn(async () => [{ id: 'id_1', email: 'alice@example.test' }]);
+    observe(qc, identityKey, identityFetch);
+    await flushMicrotasks();
+    expect(identityFetch).toHaveBeenCalledTimes(1);
+
+    await applySurgicalChangesBatch(
+      [
+        {
+          seq: 10n,
+          pillar: 'mail',
+          resource_type: 'mail_identity',
+          resource_id: 'id_1',
+          op: 'upsert',
+        },
+      ],
+      { userID, queryClient: qc, store: null, isLeader: true },
+    );
+    await flushMicrotasks();
+    expect(identityFetch).toHaveBeenCalledTimes(2);
   });
 });
 

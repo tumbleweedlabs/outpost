@@ -5,6 +5,7 @@ import {
   calendarOccurrenceOverlapsRange,
   findCoveringCalendarBirthdays,
   findCoveringCalendarOccurrences,
+  findCoveringCalendarTasks,
 } from './calendar-range';
 import { createUserCacheStore } from './idb-store';
 import {
@@ -13,6 +14,7 @@ import {
   calendarBirthdaysQueryKey,
   calendarOccurrencesQueryKey,
   calendarsListQueryKey,
+  calendarTasksQueryKey,
   computeCalendarWarmWindow,
   createCalendarWarmupTasks,
 } from './prefetch-calendar';
@@ -43,6 +45,7 @@ import {
   mailConversationDetailQueryKey,
   mailConversationsQueryKey,
   mailFoldersQueryKey,
+  mailMessageDetailQueryKey,
   mailMessageHTMLQueryKey,
   mailViewConversationsQueryKey,
   mailViewsListQueryKey,
@@ -235,6 +238,16 @@ describe('Zero-Wait prefetch adapters across all 6 Apps', () => {
           messages: [{ id: `msg_${id}`, has_html: true, is_read: false, text_body: 'Hello' }],
         });
       }
+      if (path === '/api/v1/mail/messages/{id}') {
+        const id = init?.params?.path?.id ?? '';
+        return jsonOK({
+          id,
+          subject: `Subject ${id}`,
+          has_html: true,
+          is_read: false,
+          text_body: 'Hello',
+        });
+      }
       if (path === '/api/v1/mail/messages/{id}/html') {
         const id = init?.params?.path?.id ?? '';
         htmlCalls.push({ id, query: (init?.params?.query ?? {}) as Record<string, unknown> });
@@ -288,11 +301,39 @@ describe('Zero-Wait prefetch adapters across all 6 Apps', () => {
     for (const call of htmlCalls) {
       expect(call.query).toEqual({ load_remote: false, inline_cid: true });
     }
+    expect(qc.getQueryData(mailMessageDetailQueryKey(userID, 'msg_thr_059'))).toBeDefined();
     expect(qc.getQueryData(mailMessageHTMLQueryKey(userID, 'msg_thr_059', false))).toBeDefined();
 
     // IDB structured records populated for local search.
     const stored = await store.listRecords('mail', 'mail_conversation');
     expect(stored.length).toBeGreaterThanOrEqual(MAIL_PREWARM_CONVERSATIONS_LIMIT);
+
+    // hasFreshCachedQuery treats an active in-flight non-invalidated fetch as already running
+    // so warm-up never duplicates an active App's frame-1 fetch (e.g. Drive root open).
+    let releaseInFlight!: () => void;
+    const inFlightDone = new Promise<void>((resolve) => { releaseInFlight = resolve; });
+    const inFlightKey = driveRootListingQueryKey(userID, false);
+    const inFlightFetch = qc.fetchQuery({
+      queryKey: inFlightKey,
+      queryFn: async () => {
+        await inFlightDone;
+        return { pages: [{ items: [], breadcrumbs: [], has_more: false, next_cursor: null }], pageParams: [undefined] };
+      },
+    });
+    const inFlightQuery = qc.getQueryCache().find({ queryKey: inFlightKey, exact: true });
+    expect(inFlightQuery?.state.fetchStatus).toBe('fetching');
+    const driveRootTask = createDriveWarmupTasks().find((t) => t.id === 'drive:root')!;
+    const callsBefore = getSpy.mock.calls.length;
+    await runTasksToCompletion({
+      userID,
+      queryClient: qc,
+      store,
+      activeApp: 'drive',
+      tasks: [driveRootTask],
+    });
+    expect(getSpy.mock.calls.length).toBe(callsBefore);
+    releaseInFlight();
+    await inFlightFetch;
 
     // Adjacent-row (j/k neighbor) prefetch on selection (skipping drafts).
     convCalls.length = 0;
@@ -311,6 +352,7 @@ describe('Zero-Wait prefetch adapters across all 6 Apps', () => {
     expect(convCalls).toEqual(['thr_prev']);
     expect(htmlCalls).toEqual([{ id: 'msg_thr_prev', query: { load_remote: false } }]);
     expect(qc.getQueryData(mailConversationDetailQueryKey(userID, 'thr_prev', false))).toBeDefined();
+    expect(qc.getQueryData(mailMessageDetailQueryKey(userID, 'msg_thr_prev'))).toBeDefined();
   });
 
   it('Calendar: warms Calendars list, ±6m occurrences (370-day batch when supported, 90-day chunks fallback), Birthdays, and slices sub-ranges cleanly', async () => {
@@ -354,6 +396,16 @@ describe('Zero-Wait prefetch adapters across all 6 Apps', () => {
           next_cursor: null,
         });
       }
+      if (path === '/api/v1/tasks') {
+        return jsonOK({
+          items: [
+            { id: 'tsk_jun', title: 'June deadline', due_date: '2026-06-18' },
+            { id: 'tsk_sep', title: 'Sept deadline', due_date: '2026-09-01' },
+          ],
+          has_more: false,
+          next_cursor: null,
+        });
+      }
       throw new Error(`Unexpected GET ${path}`);
     }) as never);
 
@@ -380,6 +432,10 @@ describe('Zero-Wait prefetch adapters across all 6 Apps', () => {
 
     const bdaySlice = findCoveringCalendarBirthdays(qcBatch, userID, '2026-06-14', '2026-06-20');
     expect(bdaySlice?.data.map((b) => b.contact_id)).toEqual(['c1']);
+
+    expect(qcBatch.getQueryData(calendarTasksQueryKey(userID, win.start, win.end, 'UTC'))).toHaveLength(2);
+    const taskSlice = findCoveringCalendarTasks(qcBatch, userID, '2026-06-14', '2026-06-20', 'UTC');
+    expect(taskSlice?.data.map((t) => t.id)).toEqual(['tsk_jun']);
 
     // Once invalidated by SSE, covering lookup refuses to serve stale data.
     await qcBatch.invalidateQueries({ queryKey: ['calendar', userID, 'occurrences'], refetchType: 'none' });
