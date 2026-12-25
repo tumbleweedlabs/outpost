@@ -295,11 +295,11 @@ public final class DriveDomainLifecycleController: Sendable {
   @discardableResult
   public func registerDomain(
     testingModes: NSFileProviderDomain.TestingModes? = nil
-  ) async throws -> NSFileProviderDomain {
+  ) async throws -> DriveDomainSummary {
     let resolvedModes = testingModes ?? DriveFileProviderDomainFactory.defaultTestingModesForCurrentProcess()
     let domain = makeDomain(testingModes: resolvedModes)
     try await client.addDomain(domain)
-    return domain
+    return DriveDomainSummary(domain: domain)
   }
 
   public func disconnectDomain(

@@ -184,7 +184,7 @@ final class DriveDomainLifecycleControllerTests: XCTestCase {
 
     let registered = try await controller.registerDomain()
     XCTAssertFalse(registered.supportsSyncingTrash)
-    XCTAssertEqual(registered.identifier.rawValue, config.domainIdentifier)
+    XCTAssertEqual(registered.identifier, config.domainIdentifier)
     XCTAssertEqual(registered.displayName, config.domainDisplayName)
 
     let mountURL = try await controller.mountpointURL()
