@@ -516,13 +516,235 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
+  # Nightly Mobile JS checks + live TLS integration suite (matches ci.yml).
+  mobile-checks:
+    name: mobile-checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-node@v6
+        with:
+          node-version-file: .node-version
+          cache: npm
+          cache-dependency-path: mobile/package-lock.json
+      - run: npm --prefix mobile ci
+      - name: Run mobile JS checks and live TLS integration suite
+        id: test
+        env:
+          ARTIFACT_DIR: ${{ runner.temp }}/flake-artifacts
+        run: |
+          mkdir -p "$ARTIFACT_DIR"
+          status=0
+          {
+            make ci-mobile-checks &&
+            go build -o "${RUNNER_TEMP}/outpost" ./cmd/outpost &&
+            go build -o "${RUNNER_TEMP}/outpost-fakemail" ./cmd/outpost-fakemail &&
+            go build -o "${RUNNER_TEMP}/outpost-push-relay" ./cmd/outpost-push-relay &&
+            go build -o "${RUNNER_TEMP}/outpost-fakepush" ./cmd/outpost-fakepush &&
+            go build -o "${RUNNER_TEMP}/outpost-fakes3" ./cmd/outpost-fakes3 &&
+            OUTPOST_BIN="${RUNNER_TEMP}/outpost" \
+            OUTPOST_FAKEMAIL_BIN="${RUNNER_TEMP}/outpost-fakemail" \
+            OUTPOST_PUSH_RELAY_BIN="${RUNNER_TEMP}/outpost-push-relay" \
+            OUTPOST_FAKEPUSH_BIN="${RUNNER_TEMP}/outpost-fakepush" \
+            OUTPOST_FAKES3_BIN="${RUNNER_TEMP}/outpost-fakes3" \
+              npm --prefix mobile run test:integration
+          } >"${ARTIFACT_DIR}/mobile-checks.log" 2>&1 || status=$?
+          tail -n 120 "${ARTIFACT_DIR}/mobile-checks.log" || true
+          echo "exit_code=${status}" >> "$GITHUB_OUTPUT"
+          exit "$status"
+      - name: Write shard status
+        if: ${{ always() }}
+        env:
+          ARTIFACT_DIR: ${{ runner.temp }}/flake-artifacts
+          JOB_STATUS: ${{ job.status }}
+          TEST_OUTCOME: ${{ steps.test.outcome }}
+          TEST_EXIT_CODE: ${{ steps.test.outputs.exit_code }}
+        run: |
+          mkdir -p "$ARTIFACT_DIR"
+          python3 -I - <<'PY'
+          import json
+          import os
+          artifact_dir = os.environ["ARTIFACT_DIR"]
+          job_status = os.environ.get("JOB_STATUS", "").strip()
+          test_outcome = os.environ.get("TEST_OUTCOME", "").strip()
+          exit_code_raw = os.environ.get("TEST_EXIT_CODE", "").strip()
+          exit_code = int(exit_code_raw) if exit_code_raw.lstrip("-").isdigit() else None
+          status = test_outcome if test_outcome in ("success", "failure", "cancelled") else (job_status or "failure")
+          with open(os.path.join(artifact_dir, "status.json"), "w", encoding="utf-8") as fh:
+              json.dump({"suite": "mobile-checks", "shard": "1/1", "status": status, "exit_code": exit_code, "log": "mobile-checks.log", "kind": "infra"}, fh, indent=2)
+              fh.write("\n")
+          PY
+      - name: Upload shard artifacts
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: flake-mobile-checks
+          path: ${{ runner.temp }}/flake-artifacts/
+          if-no-files-found: warn
+          retention-days: 7
+
+  # Nightly Outpost Drive Linux checks (matches ci.yml).
+  drive-checks:
+    name: drive-checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.100.1"
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: drive -> target
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-deny@0.22.3
+      - name: Install Linux FUSE3, Qt6/KF6, Python GI, and Tauri dependencies
+        run: |
+          sudo apt-get update
+          pkgs=(
+            cmake
+            extra-cmake-modules
+            fuse3
+            gir1.2-glib-2.0
+            gir1.2-gtk-4.0
+            libayatana-appindicator3-dev
+            libdbus-1-dev
+            libfuse3-dev
+            libgtk-3-dev
+            librsvg2-dev
+            libsecret-1-dev
+            libssl-dev
+            libwebkit2gtk-4.1-dev
+            ninja-build
+            patchelf
+            pkg-config
+            python3-gi
+            python3-pytest
+            qml6-module-qtquick
+            qt6-base-dev
+            qt6-declarative-dev
+            qt6-declarative-dev-tools
+          )
+          for kf6_pkg in libkf6coreaddons-dev libkf6kio-dev libkf6widgetsaddons-dev; do
+            if apt-cache show "$kf6_pkg" >/dev/null 2>&1; then
+              pkgs+=("$kf6_pkg")
+            fi
+          done
+          sudo apt-get install -y --no-install-recommends "${pkgs[@]}"
+      - name: Run Outpost Drive CI checks
+        id: test
+        env:
+          ARTIFACT_DIR: ${{ runner.temp }}/flake-artifacts
+        run: |
+          mkdir -p "$ARTIFACT_DIR"
+          status=0
+          make ci-drive-checks >"${ARTIFACT_DIR}/drive-checks.log" 2>&1 || status=$?
+          tail -n 120 "${ARTIFACT_DIR}/drive-checks.log" || true
+          echo "exit_code=${status}" >> "$GITHUB_OUTPUT"
+          exit "$status"
+      - name: Write shard status
+        if: ${{ always() }}
+        env:
+          ARTIFACT_DIR: ${{ runner.temp }}/flake-artifacts
+          JOB_STATUS: ${{ job.status }}
+          TEST_OUTCOME: ${{ steps.test.outcome }}
+          TEST_EXIT_CODE: ${{ steps.test.outputs.exit_code }}
+        run: |
+          mkdir -p "$ARTIFACT_DIR"
+          python3 -I - <<'PY'
+          import json
+          import os
+          artifact_dir = os.environ["ARTIFACT_DIR"]
+          job_status = os.environ.get("JOB_STATUS", "").strip()
+          test_outcome = os.environ.get("TEST_OUTCOME", "").strip()
+          exit_code_raw = os.environ.get("TEST_EXIT_CODE", "").strip()
+          exit_code = int(exit_code_raw) if exit_code_raw.lstrip("-").isdigit() else None
+          status = test_outcome if test_outcome in ("success", "failure", "cancelled") else (job_status or "failure")
+          with open(os.path.join(artifact_dir, "status.json"), "w", encoding="utf-8") as fh:
+              json.dump({"suite": "drive-checks", "shard": "1/1", "status": status, "exit_code": exit_code, "log": "drive-checks.log", "kind": "infra"}, fh, indent=2)
+              fh.write("\n")
+          PY
+      - name: Upload shard artifacts
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: flake-drive-checks
+          path: ${{ runner.temp }}/flake-artifacts/
+          if-no-files-found: warn
+          retention-days: 7
+
+  # Nightly Outpost Drive macOS checks (matches ci.yml).
+  drive-macos-checks:
+    name: drive-macos-checks
+    runs-on: macos-15
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+      - uses: actions/cache@v6
+        with:
+          path: ~/.cache/outpost-xcodegen
+          key: xcodegen-macos-${{ hashFiles('drive/macos/scripts/ensure-xcodegen.sh') }}
+      - name: Run Outpost Drive macOS CI checks
+        id: test
+        env:
+          ARTIFACT_DIR: ${{ runner.temp }}/flake-artifacts
+        run: |
+          mkdir -p "$ARTIFACT_DIR"
+          status=0
+          make ci-drive-macos-checks >"${ARTIFACT_DIR}/drive-macos-checks.log" 2>&1 || status=$?
+          tail -n 120 "${ARTIFACT_DIR}/drive-macos-checks.log" || true
+          echo "exit_code=${status}" >> "$GITHUB_OUTPUT"
+          exit "$status"
+      - name: Write shard status
+        if: ${{ always() }}
+        env:
+          ARTIFACT_DIR: ${{ runner.temp }}/flake-artifacts
+          JOB_STATUS: ${{ job.status }}
+          TEST_OUTCOME: ${{ steps.test.outcome }}
+          TEST_EXIT_CODE: ${{ steps.test.outputs.exit_code }}
+        run: |
+          mkdir -p "$ARTIFACT_DIR"
+          python3 -I - <<'PY'
+          import json
+          import os
+          artifact_dir = os.environ["ARTIFACT_DIR"]
+          job_status = os.environ.get("JOB_STATUS", "").strip()
+          test_outcome = os.environ.get("TEST_OUTCOME", "").strip()
+          exit_code_raw = os.environ.get("TEST_EXIT_CODE", "").strip()
+          exit_code = int(exit_code_raw) if exit_code_raw.lstrip("-").isdigit() else None
+          status = test_outcome if test_outcome in ("success", "failure", "cancelled") else (job_status or "failure")
+          with open(os.path.join(artifact_dir, "status.json"), "w", encoding="utf-8") as fh:
+              json.dump({"suite": "drive-macos-checks", "shard": "1/1", "status": status, "exit_code": exit_code, "log": "drive-macos-checks.log", "kind": "infra"}, fh, indent=2)
+              fh.write("\n")
+          PY
+      - name: Upload shard artifacts
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: flake-drive-macos-checks
+          path: ${{ runner.temp }}/flake-artifacts/
+          if-no-files-found: warn
+          retention-days: 7
+
   # Aggregates every shard report and status file into deduplicated
   # "Flaky test: <key>" issues. Runs in --dry-run mode off main so branch
   # workflow_dispatch tests never create or comment on real issues.
   report-flakes:
     name: report-flakes
     if: ${{ always() }}
-    needs: [go-app, go-drive, go-rest, e2e]
+    needs: [go-app, go-drive, go-rest, e2e, mobile-checks, drive-checks, drive-macos-checks]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -550,6 +772,9 @@ jobs:
           GO_DRIVE_RESULT: ${{ needs.go-drive.result }}
           GO_REST_RESULT: ${{ needs.go-rest.result }}
           E2E_RESULT: ${{ needs.e2e.result }}
+          MOBILE_CHECKS_RESULT: ${{ needs.mobile-checks.result }}
+          DRIVE_CHECKS_RESULT: ${{ needs.drive-checks.result }}
+          DRIVE_MACOS_CHECKS_RESULT: ${{ needs.drive-macos-checks.result }}
         run: |
           mkdir -p "$ARTIFACTS_DIR"
           args=(
@@ -562,10 +787,16 @@ jobs:
             --job-result "go-drive=${GO_DRIVE_RESULT}"
             --job-result "go-rest=${GO_REST_RESULT}"
             --job-result "e2e=${E2E_RESULT}"
+            --job-result "mobile-checks=${MOBILE_CHECKS_RESULT}"
+            --job-result "drive-checks=${DRIVE_CHECKS_RESULT}"
+            --job-result "drive-macos-checks=${DRIVE_MACOS_CHECKS_RESULT}"
             --expect-shards "go-app=4"
             --expect-shards "go-drive=2"
             --expect-shards "go-rest=4"
             --expect-shards "e2e=10"
+            --expect-shards "mobile-checks=1"
+            --expect-shards "drive-checks=1"
+            --expect-shards "drive-macos-checks=1"
           )
           if [[ $REF != "refs/heads/main" ]]; then
             args+=(--dry-run)

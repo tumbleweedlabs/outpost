@@ -1224,6 +1224,28 @@ test_mobile_swift_selection_and_execution() {
     assert_contains "$(cat "$t/calls.log")" "swift test --package-path mobile/modules/outpost-push/ios"
 }
 
+test_targeted_e2e_repeat_and_override() {
+    new_repo
+    local out e2e_line calls
+
+    # Small targeted E2E selection (<=12 specs) defaults to --repeat-each=2 --retries=0.
+    printf '// change\n' >>web/src/tasks/tasks.tsx
+    out=$("$script" --list main 2>&1)
+    e2e_line=$(plan_line "$out" "e2e")
+    assert_contains "$e2e_line" "--repeat-each=2 --retries=0"
+
+    # Explicit PRE_PR_E2E_REPEAT=1 disables repeat for fast local loops.
+    out=$(PRE_PR_E2E_REPEAT=1 "$script" --list main 2>&1)
+    e2e_line=$(plan_line "$out" "e2e")
+    assert_not_contains "$e2e_line" "--repeat-each="
+
+    stub_tools
+    out=$(PATH="$t/bin:$PATH" "$script" main 2>&1)
+    calls=$(cat "$t/calls.log")
+    assert_contains "$calls" "npm --prefix web run test:e2e -- --repeat-each=2 --retries=0"
+    assert_contains "$out" "PASS  e2e"
+}
+
 lint
 run test_go_changes_and_direct_reverse_deps
 run test_test_only_reverse_deps
@@ -1240,6 +1262,7 @@ run test_packages_and_mobile_mappings
 run test_mobile_integration_selection_and_binary_reuse
 run test_drive_selection_and_execution
 run test_mobile_swift_selection_and_execution
+run test_targeted_e2e_repeat_and_override
 wait_all
 
 if ((failures > 0)); then

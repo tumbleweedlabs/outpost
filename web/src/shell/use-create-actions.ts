@@ -128,7 +128,7 @@ export function clearStalePendingCreateOnPillarChange(
 
 export function useCreateActions(path: string) {
   const navigate = useNavigate();
-  const { canWrite, limit, readOnly } = useDriveUploads();
+  const { canWrite, limit, loading: uploadsLoading, readOnly } = useDriveUploads();
   const activePillar = createPillarForPath(path);
   const availabilityByPillar = useCreateRegistry((s) => s.availabilityByPillar);
   const queuePendingCreate = useCreateRegistry((s) => s.queuePendingCreate);
@@ -142,8 +142,8 @@ export function useCreateActions(path: string) {
 
   const availability = useMemo<Partial<Record<CreateActionId, CreateActionAvailability>>>(() => {
     const pillarOverrides = mergeCreateAvailability(availabilityByPillar);
-    const driveUploadUnavailable = readOnly || !canWrite || !limit;
-    const driveWriteUnavailable = readOnly || !canWrite;
+    const driveUploadUnavailable = readOnly || uploadsLoading || !canWrite || !limit;
+    const driveWriteUnavailable = readOnly || uploadsLoading || !canWrite;
     return {
       'drive.upload': { disabled: driveUploadUnavailable },
       'drive.uploadFolder': { disabled: driveUploadUnavailable },
@@ -153,7 +153,7 @@ export function useCreateActions(path: string) {
       'notes.fromTemplate': { hidden: true, disabled: driveWriteUnavailable },
       ...pillarOverrides,
     };
-  }, [availabilityByPillar, canWrite, limit, readOnly]);
+  }, [availabilityByPillar, canWrite, limit, readOnly, uploadsLoading]);
 
   const triggerAction = useCallback((action: CreateActionDefinition, seed?: CreateActionSeed) => {
     dispatchCreateAction(action, seed, {

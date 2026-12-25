@@ -821,11 +821,19 @@ test.describe('contextual ? shortcuts card', () => {
     await page.keyboard.press('n');
     const titleInput = page.getByTestId('note-title-input');
     await expect(titleInput).toBeVisible();
+    // Wait for the lazy CodeMirror editor chunk to mount so its initial mount
+    // effect cannot steal focus later right before `?` is pressed.
+    await expect(page.getByRole('textbox', { name: 'Note editor' })).toBeVisible();
     await titleInput.fill('Custom Trash Note');
+    const renameDone = page.waitForResponse(
+      (res) => res.request().method() === 'PATCH' && res.url().includes('/api/v1/notes/') && res.ok(),
+    );
     await titleInput.press('Enter');
+    await renameDone;
     const noteLink = list.getByRole('link', { name: /^Custom Trash Note/ });
     await expect(noteLink).toBeVisible();
     await noteLink.focus();
+    await expect(noteLink).toBeFocused();
 
     // Confirm custom shortcut preferences loaded before testing default fallbacks.
     const card = page.getByTestId('shortcut-guide');

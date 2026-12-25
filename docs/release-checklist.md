@@ -149,11 +149,23 @@ Android Gradle JVM tests, Android manifest guard, and Android KVM Maestro E2E
 continue to run in `.github/workflows/mobile-release.yml` on GitHub Actions.
 Pass `PRE_MOBILE_RELEASE_ARGS="--skip-e2e"` when iterating on JS, Swift, or
 Node compatibility before running the full iOS Simulator pass (prints
-`PARTIAL PASS`). Once the full `make pre-mobile-release` run passes, tag and
-push from `main`:
+`PARTIAL PASS`).
+
+Once the full `make pre-mobile-release` run passes, run an unsigned dry run of
+`.github/workflows/mobile-release.yml` on `main` and note the exact commit SHA
+that workflow checks out so both Android KVM and iOS Simulator gates are
+verified before cutting a public tag:
 
 ```sh
-git tag -a mobile-vX.Y.Z-beta.N -m "Outpost Mobile vX.Y.Z-beta.N"
+gh workflow run mobile-release.yml --ref main -f publish=false
+```
+
+Wait until that dry run passes every check (JS, Swift, Android Gradle, live TLS,
+ADR-0037 compatibility, Android KVM Maestro, and iOS Simulator Maestro), grab
+its verified `headSha`, and tag that exact commit:
+
+```sh
+git tag -a mobile-vX.Y.Z-beta.N <verified-sha> -m "Outpost Mobile vX.Y.Z-beta.N"
 git push origin mobile-vX.Y.Z-beta.N
 ```
 

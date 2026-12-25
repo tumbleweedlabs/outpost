@@ -1,7 +1,7 @@
 import { skipToken, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, useRouter } from '@tanstack/react-router';
 import { ChevronLeft, Clock, Download, Ellipsis, HardDrive, FolderInput, Library, Link2, Star, Tag, Trash2, X } from 'lucide-react';
-import { Fragment, useEffect, useId, useRef, useState, type DragEvent, type KeyboardEvent, type ReactNode, type Ref } from 'react';
+import { Fragment, useEffect, useId, useLayoutEffect, useRef, useState, type DragEvent, type KeyboardEvent, type ReactNode, type Ref } from 'react';
 import { apiClient } from '../api/client';
 import { APIError, checkResponse, requireData } from '../api/result';
 import { requireDriveData } from '../realtime/drive-seq';
@@ -1064,15 +1064,15 @@ export function DriveBrowser({ userID, folder, view, file, preview, select: sele
       else setDestinationPrompt({ kind: 'new-folder', initialName });
     },
   };
-  useEffect(() => registerCreateHandlers({
+  useLayoutEffect(() => registerCreateHandlers({
     'drive.upload': () => driveCreateRef.current.uploadFiles(),
     'drive.uploadFolder': () => driveCreateRef.current.uploadFolder(),
     'drive.newFolder': (seed) => driveCreateRef.current.newFolder(seed),
   }), []);
 
-  useEffect(() => {
-    const uploadDisabled = readOnly || !canWrite || !limit;
-    const writeDisabled = readOnly || !canWrite || busy;
+  useLayoutEffect(() => {
+    const uploadDisabled = readOnly || uploadsLoading || !canWrite || !limit;
+    const writeDisabled = readOnly || uploadsLoading || !canWrite || busy;
     const uploadHint = !uploadDisabled && needsDestination ? 'Choose destination folder' : undefined;
     const folderHint = !writeDisabled && needsDestination ? 'Choose destination folder' : undefined;
     useCreateRegistry.getState().setPillarAvailability('drive', {
@@ -1080,8 +1080,8 @@ export function DriveBrowser({ userID, folder, view, file, preview, select: sele
       'drive.uploadFolder': { disabled: uploadDisabled, hint: uploadHint },
       'drive.newFolder': { disabled: writeDisabled, hint: folderHint },
     });
-  }, [readOnly, canWrite, limit, busy, needsDestination]);
-  useEffect(() => () => useCreateRegistry.getState().clearPillarAvailability('drive'), []);
+  }, [readOnly, uploadsLoading, canWrite, limit, busy, needsDestination]);
+  useLayoutEffect(() => () => useCreateRegistry.getState().clearPillarAvailability('drive'), []);
 
   // Cross-Pillar create requests landing on Drive prompt for the destination folder
   // so browser file-chooser activation runs inside the user's confirm click.
