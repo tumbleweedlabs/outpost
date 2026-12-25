@@ -16,6 +16,7 @@ func init() {
 	})
 	db.RegisterContactBirthdayProjection(BirthdayProjectionJSON)
 	db.RegisterContactEmails(ContactEmailsJSON)
+	db.RegisterContactAddresses(ContactAddressesJSON)
 }
 
 // NormalizedCardEmails extracts all deduplicated, normalized lowercase valid
