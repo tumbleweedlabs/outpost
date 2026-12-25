@@ -233,6 +233,20 @@ var startupColumns = []startupColumn{
 		tableFrom: "local_drive", columnFrom: "drive_content_sha256_and_attribution"},
 	{table: "drive_items", column: "last_modified_source", definition: "TEXT CHECK (last_modified_source IS NULL OR last_modified_source IN ('drive', 'mobile', 'desktop', 'web', 'mcp', 'server', 'external'))",
 		tableFrom: "local_drive", columnFrom: "drive_content_sha256_and_attribution"},
+	// Shared Device Session lifecycle columns read/written during setup, login, MFA, OIDC, and auth pruning.
+	{table: "sessions", column: "shared_device", definition: "INTEGER NOT NULL DEFAULT 0 CHECK (shared_device IN (0, 1))",
+		tableFrom: "auth_users_sessions", columnFrom: "shared_device_sessions"},
+	{table: "sessions", column: "closing_deadline_at", definition: "TEXT",
+		tableFrom: "auth_users_sessions", columnFrom: "shared_device_sessions"},
+	{table: "sessions", column: "closing_tab_id", definition: "TEXT NOT NULL DEFAULT ''",
+		tableFrom: "auth_users_sessions", columnFrom: "shared_device_sessions"},
+	{table: "mfa_challenges", column: "shared_device", definition: "INTEGER NOT NULL DEFAULT 0 CHECK (shared_device IN (0, 1))",
+		tableFrom: "auth_users_sessions", columnFrom: "shared_device_sessions"},
+	{table: "oidc_flows", column: "shared_device", definition: "INTEGER NOT NULL DEFAULT 0 CHECK (shared_device IN (0, 1))",
+		tableFrom: "oidc_oauth", columnFrom: "shared_device_sessions"},
+	// Per-User browser cache opt-out preference read/written on preferences and setup.
+	{table: "user_preferences", column: "browser_cache_enabled", definition: "INTEGER NOT NULL DEFAULT 1 CHECK (browser_cache_enabled IN (0, 1))",
+		tableFrom: "account_lifecycle", columnFrom: "browser_cache_preference"},
 }
 
 // startupTables is the same loan for whole tables. Creating an account gives

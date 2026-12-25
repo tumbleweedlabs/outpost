@@ -95,8 +95,10 @@ web,@tanstack/query-core,5.108.4,MIT
 web,@tanstack/react-query,5.108.4,MIT
 web,@tanstack/react-router,1.170.46,MIT
 web,@tanstack/react-store,0.11.4,MIT
+web,@tanstack/react-virtual,3.15.4,MIT
 web,@tanstack/router-core,1.171.39,MIT
 web,@tanstack/store,0.11.3,MIT
+web,@tanstack/virtual-core,3.22.2,MIT
 web,@tiptap/core,3.34.0,MIT
 web,@tiptap/extension-blockquote,3.34.0,MIT
 web,@tiptap/extension-bold,3.34.0,MIT
