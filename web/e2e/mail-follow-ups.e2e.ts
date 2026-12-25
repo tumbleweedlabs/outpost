@@ -9,6 +9,7 @@ import {
   expect,
   hoursAgo,
   post,
+  recordWorkspaceChangeInDB,
   setPreferences,
   test,
 } from './instance';
@@ -24,6 +25,11 @@ function markFollowUpDueInDB(dataDir: string, followUpID: string) {
     database
       .prepare("UPDATE mail_follow_ups SET status = 'due', remind_at = ?, updated_at = ? WHERE id = ?")
       .run(past, past, followUpID);
+    recordWorkspaceChangeInDB(database, {
+      pillar: 'mail',
+      resourceType: 'mail_follow_up',
+      resourceID: followUpID,
+    });
   } finally {
     database.close();
   }

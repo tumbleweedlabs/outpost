@@ -103,7 +103,7 @@ export function MailRailBadge() {
 export function MailDockedComposerMount({ userID }: { userID: string }) {
   const composerContent = useMailShellSlots((s) => s.composerContent);
   const sessionKey = useCompose((s) => s.session?.key ?? null);
-  const needsComposeHost = useCompose((s) => s.session?.placement === 'docked' || s.sending !== null);
+  const needsComposeHost = useCompose((s) => s.session !== null || s.sending !== null);
 
   return (
     <div
@@ -119,7 +119,7 @@ export function MailDockedComposerMount({ userID }: { userID: string }) {
           resetKey={sessionKey}
           onError={() => {
             const current = useCompose.getState().session;
-            if (current?.placement === 'docked') {
+            if (current) {
               useCompose.getState().close(current.key);
             }
           }}

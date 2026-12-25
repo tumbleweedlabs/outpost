@@ -464,18 +464,31 @@ export function NotesPage({
   });
   notesCreateRef.current = {
     newNote: (seed?: CreateActionSeed) => {
-      if (canWrite && noteTargetParent && !createNote.isPending && !indexing) {
+      if (createNote.isPending) return;
+      if (foldersQuery.isPending || capabilitiesQuery.isPending) {
+        useCreateRegistry.getState().queuePendingCreate('notes.newNote', seed);
+        return;
+      }
+      if (canWrite && noteTargetParent && !indexing) {
         const title = seed?.title?.trim();
         createNote.mutate({ parentID: noteTargetParent.id, title: title || undefined });
       }
     },
     newFolder: (seed?: CreateActionSeed) => {
+      if (foldersQuery.isPending || capabilitiesQuery.isPending) {
+        useCreateRegistry.getState().queuePendingCreate('notes.newFolder', seed);
+        return;
+      }
       if (canWrite && folderTargetParent && !indexing) {
         setNewFolderSeed(seed?.title?.trim() ?? '');
         setNewFolderDialog({ parent: folderTargetParent, title: 'New folder' });
       }
     },
     fromTemplate: () => {
+      if (foldersQuery.isPending || capabilitiesQuery.isPending) {
+        useCreateRegistry.getState().queuePendingCreate('notes.fromTemplate');
+        return;
+      }
       if (canWrite && prefs.templatesFolderID && noteTargetParent && !indexing) {
         setTemplateParent(noteTargetParent.id);
       }
@@ -488,20 +501,21 @@ export function NotesPage({
   }), []);
 
   useLayoutEffect(() => {
+    const initialLoading = foldersQuery.isPending || capabilitiesQuery.isPending;
     useCreateRegistry.getState().setPillarAvailability('notes', {
-      'notes.newNote': { disabled: !canWrite || !noteTargetParent || createNote.isPending || indexing },
-      'notes.newFolder': { disabled: !canWrite || !folderTargetParent || indexing },
+      'notes.newNote': { disabled: !canWrite || (!initialLoading && !noteTargetParent) || createNote.isPending || indexing },
+      'notes.newFolder': { disabled: !canWrite || (!initialLoading && !folderTargetParent) || indexing },
       'notes.fromTemplate': {
         hidden: !prefs.templatesFolderID,
-        disabled: !canWrite || !noteTargetParent || indexing,
+        disabled: !canWrite || (!initialLoading && !noteTargetParent) || indexing,
       },
     });
-  }, [canWrite, noteTargetParent, folderTargetParent, createNote.isPending, indexing, prefs.templatesFolderID]);
+  }, [canWrite, foldersQuery.isPending, capabilitiesQuery.isPending, noteTargetParent, folderTargetParent, createNote.isPending, indexing, prefs.templatesFolderID]);
   useEffect(() => () => useCreateRegistry.getState().clearPillarAvailability('notes'), []);
 
   const pendingCreate = useCreateRegistry((s) => s.pendingRequest);
   useEffect(() => {
-    if (!pendingCreate || !foldersQuery.isSuccess) return;
+    if (!pendingCreate || !foldersQuery.isSuccess || capabilitiesQuery.isPending || indexing) return;
     if (pendingCreate.action === 'notes.newNote') {
       useCreateRegistry.getState().clearPendingCreate(pendingCreate.id);
       notesCreateRef.current.newNote(pendingCreate.seed);
@@ -512,7 +526,7 @@ export function NotesPage({
       useCreateRegistry.getState().clearPendingCreate(pendingCreate.id);
       notesCreateRef.current.fromTemplate();
     }
-  }, [pendingCreate, foldersQuery.isSuccess]);
+  }, [pendingCreate, foldersQuery.isSuccess, capabilitiesQuery.isPending, indexing, canWrite, noteTargetParent, folderTargetParent, prefs.templatesFolderID]);
 
   const dialogOpen = Boolean(moving) || Boolean(movingFolder) || Boolean(renamingFolder) || Boolean(templateParent) || Boolean(newFolderDialog);
 

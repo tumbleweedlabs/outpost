@@ -3,6 +3,7 @@ package mail
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/base64"
 	"errors"
 	"io"
@@ -13,6 +14,7 @@ import (
 	"github.com/emersion/go-message"
 	gomail "github.com/emersion/go-message/mail"
 
+	"github.com/tumbleweedlabs/outpost/internal/authctx"
 	"github.com/tumbleweedlabs/outpost/internal/db"
 	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
 	"github.com/tumbleweedlabs/outpost/internal/mail/imageproxy"
@@ -210,6 +212,21 @@ func (s *Service) messageRaw(ctx context.Context, workspaceID, messageID string)
 // messageRow loads a message and its stored raw source, scoped to the
 // Workspace.
 func (s *Service) messageRow(ctx context.Context, workspaceID, messageID string) (sqlcgen.MailMessage, []byte, error) {
+	if authctx.IsBackgroundActivity(ctx) {
+		existing, err := s.store.Queries().GetMailMessage(ctx, sqlcgen.GetMailMessageParams{
+			WorkspaceID: workspaceID,
+			ID:          messageID,
+		})
+		if errors.Is(err, sql.ErrNoRows) {
+			return sqlcgen.MailMessage{}, nil, ErrMessageNotFound
+		}
+		if err != nil {
+			return sqlcgen.MailMessage{}, nil, err
+		}
+		if existing.BodyFetched == 0 || existing.RawBlobSha256 == "" {
+			return sqlcgen.MailMessage{}, nil, ErrMessageNotFound
+		}
+	}
 	// The body downloads when it is older than the local-copy window or
 	// was evicted from the cache, and stays held while it is read.
 	row, release, err := s.ensureMessageBodyHeld(ctx, workspaceID, messageID)

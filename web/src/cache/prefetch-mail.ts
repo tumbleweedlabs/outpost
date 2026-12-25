@@ -30,6 +30,7 @@ export const MAIL_RECENT_RESERVED_SLOTS = 25;
 export const MAIL_LIST_PAGE_LIMIT = 50;
 export const MAIL_HTML_INLINE_CID_CAPABILITY = 'mail_html_inline_cid';
 const MAX_HTML_MESSAGES_PER_CONVERSATION = 3;
+const BACKGROUND_HEADERS = { 'X-Outpost-Activity': 'background' } as const;
 
 const INLINE_IMAGE_TYPES = new Set([
   'image/png',
@@ -292,6 +293,7 @@ async function fetchAndCacheSafeHTML(params: {
   const result = await exec(async (reqSignal) => {
     const res = await apiClient.GET('/api/v1/mail/messages/{id}/html', {
       signal: reqSignal,
+      headers: BACKGROUND_HEADERS,
       params: {
         path: { id: messageID },
         query: supportsInlineCid ? { load_remote: false, inline_cid: true } : { load_remote: false },
@@ -699,12 +701,15 @@ async function warmMessageAndHTML(
     const fetched = await ctx.runRequest(async (reqSignal) => {
       const res = await apiClient.GET('/api/v1/mail/messages/{id}', {
         signal: reqSignal,
+        headers: BACKGROUND_HEADERS,
         params: { path: { id: messageID } },
       });
       return { data: requireData(res), response: res.response };
     });
     throwIfAborted(signal);
     msg = fetched.data;
+    // Skip caching headers-only (>90-day) messages so an interactive open still triggers on-demand IMAP download.
+    if (msg.body_fetched === false) return;
     if (ctx.commitQueryData('mail', msgKey, msg, { response: fetched.response })) {
       const store = ctx.getStore();
       if (store && !store.isDisabled()) {
@@ -816,15 +821,18 @@ export async function prefetchAdjacentMailRows(options: AdjacentMailPrefetchOpti
               const fetched = await runRequest(async (reqSignal) => {
                 const res = await apiClient.GET('/api/v1/mail/messages/{id}', {
                   signal: reqSignal,
+                  headers: BACKGROUND_HEADERS,
                   params: { path: { id: openMsg.id } },
                 });
                 return { data: requireData(res), response: res.response };
               });
               if (signal.aborted) return;
               msg = fetched.data;
+              if (msg.body_fetched === false) continue;
               queryClient.setQueryData(msgKey, msg);
               recordQuerySeq(fetched.response, { client: queryClient, queryKey: msgKey, signal });
             }
+            if (msg.body_fetched === false) continue;
             if (!signal.aborted && (openMsg.has_html || msg.has_html)) {
               await fetchAndCacheSafeHTML({
                 userID,
@@ -855,15 +863,18 @@ export async function prefetchAdjacentMailRows(options: AdjacentMailPrefetchOpti
           const fetched = await runRequest(async (reqSignal) => {
             const res = await apiClient.GET('/api/v1/mail/messages/{id}', {
               signal: reqSignal,
+              headers: BACKGROUND_HEADERS,
               params: { path: { id: rowID } },
             });
             return { data: requireData(res), response: res.response };
           });
           if (signal.aborted) return;
           msg = fetched.data;
+          if (msg.body_fetched === false) continue;
           queryClient.setQueryData(msgKey, msg);
           recordQuerySeq(fetched.response, { client: queryClient, queryKey: msgKey, signal });
         }
+        if (msg.body_fetched === false) continue;
         if (!signal.aborted && msg.has_html && isBodyPrewarmAllowed()) {
           await fetchAndCacheSafeHTML({
             userID,

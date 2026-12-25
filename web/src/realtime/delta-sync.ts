@@ -255,6 +255,9 @@ function driveListingMatchesParentOrItem(
   if (isRecord(opts) && typeof opts.view === 'string' && opts.view !== 'folder') return true;
   // For moves out of a previously listed folder, match any cached listing still containing resourceID.
   if (resourceID && containsItemInQueryData(data, (item) => item.id === resourceID)) return true;
+  // When a child is created/updated/deleted inside parentID, also refresh any cached listing
+  // that displays parentID itself so its `has_subfolders` / `item_count` update live.
+  if (parentID && containsItemInQueryData(data, (item) => item.id === parentID)) return true;
   return false;
 }
 
@@ -734,6 +737,7 @@ function buildUpsertTargets(
       return { app: 'contacts', prefixes: [['contacts', userID]] };
 
     case 'mail':
+      if (rt === 'mail_rule') return { app: 'mail', prefixes: [['mail', userID, 'rules']] };
       if (rt === 'mail_rule_run') return { app: 'mail', prefixes: [['mail', userID, 'rule-runs'], ['mail', userID, 'rules']] };
       if (rt === 'mail_unsubscribe') return { app: 'mail', prefixes: [['mail', userID, 'unsubscribes'], ['mail', userID, 'message']] };
       if (rt === 'mail_follow_up') {
@@ -796,7 +800,17 @@ function buildUpsertTargets(
       if (rt === 'mail_draft') {
         return {
           app: 'mail',
-          prefixes: [['mail', userID, 'drafts-view'], ...(id ? [['mail', 'drafts', id]] : [])],
+          prefixes: [
+            ['mail', userID, 'drafts-view'],
+            ...(id ? [['mail', 'drafts', id]] : []),
+            ...(parentID ? [['mail', userID, 'conversation', parentID]] : [['mail', userID, 'conversation']]),
+            ['mail', userID, 'conversations'],
+            ['mail', userID, 'messages'],
+            ['mail', userID, 'message'],
+            ['mail', userID, 'views'],
+            ['mail', userID, 'folders'],
+            ['mail', userID, 'search'],
+          ],
         };
       }
       if (rt === 'mail_outbox') return { app: 'mail', prefixes: [['mail', userID, 'outbox']] };
@@ -990,7 +1004,7 @@ async function runSurgicalChangesBatch(
         refreshEventDeletedNotices = true;
       }
     } else if (pillar === 'mail') {
-      if (rt !== 'mail_rule_run' && rt !== 'mail_unsubscribe' && rt !== 'mail_view' && rt !== 'mail_vip') {
+      if (rt !== 'mail_rule' && rt !== 'mail_rule_run' && rt !== 'mail_unsubscribe' && rt !== 'mail_view' && rt !== 'mail_vip') {
         osSweepPillars.add('mail');
       }
     } else if (pillar === 'drive') {
@@ -1162,9 +1176,24 @@ async function runSurgicalChangesBatch(
           }
         }
 
-        // Queue any lightweight dependent prefixes (e.g. task counts/tags, calendar reminders).
-        for (const extra of spec.extraInvalidatePrefixes ?? []) {
+        // Queue any lightweight dependent prefixes (e.g. task counts/tags, calendar reminders)
+        // and evict matching stale IndexedDB snapshots so off-screen apps don't hydrate pre-delete counts.
+        const extraPrefixes = spec.extraInvalidatePrefixes ?? [];
+        for (const extra of extraPrefixes) {
           addInvalidateKey(extra, seq);
+        }
+        if (canWriteStore && extraPrefixes.length > 0) {
+          for (const scanApp of appsToScan) {
+            const snaps = await loadAppSnapshots(scanApp);
+            for (let i = snaps.length - 1; i >= 0; i -= 1) {
+              const snap = snaps[i]!;
+              if (isSnapshotAtOrAfterSeq(snap.seq, seq)) continue;
+              if (matchesAnyPrefix(snap.queryKey, extraPrefixes)) {
+                snaps.splice(i, 1);
+                void store!.deleteSnapshot(snap.queryHash, expectedGen);
+              }
+            }
+          }
         }
         continue;
       }
@@ -1200,7 +1229,11 @@ async function runSurgicalChangesBatch(
       for (const etagPath of targets.staleEtagPaths ?? []) {
         void store!.deleteETag(etagPath, expectedGen);
       }
-      if (targets.staleDetailPrefixes && targets.staleDetailPrefixes.length > 0 && targets.app) {
+      const prefixesToClear = [
+        ...targets.prefixes,
+        ...(targets.staleDetailPrefixes ?? []),
+      ];
+      if ((prefixesToClear.length > 0 || targets.driveParentCheck || targets.settingsUserScoped) && targets.app) {
         const appsToScan: CacheApp[] =
           targets.app === 'drive' ? ['drive', 'notes']
             : targets.app === 'notes' ? ['notes', 'drive']
@@ -1210,7 +1243,23 @@ async function runSurgicalChangesBatch(
           for (let i = snaps.length - 1; i >= 0; i -= 1) {
             const snap = snaps[i]!;
             if (isSnapshotAtOrAfterSeq(snap.seq, seq)) continue;
-            if (matchesAnyPrefix(snap.queryKey, targets.staleDetailPrefixes)) {
+            const matchesPrefix = prefixesToClear.length > 0 && matchesAnyPrefix(snap.queryKey, prefixesToClear);
+            const matchesDriveParent = Boolean(
+              targets.driveParentCheck
+              && driveListingMatchesParentOrItem(
+                snap.queryKey,
+                snap.data,
+                userID,
+                targets.driveParentCheck.resourceID,
+                targets.driveParentCheck.parentID,
+              ),
+            );
+            const matchesSettings = Boolean(
+              targets.settingsUserScoped
+              && snap.queryKey[0] === 'settings'
+              && (snap.queryKey[1] === userID || snap.queryKey[2] === userID),
+            );
+            if (matchesPrefix || matchesDriveParent || matchesSettings) {
               snaps.splice(i, 1);
               void store!.deleteSnapshot(snap.queryHash, expectedGen);
             }
@@ -1640,6 +1689,10 @@ export function dispatchLivePillarEvent(
   switch (pillar) {
     case 'mail':
       if (eventName === 'item.changed') {
+        if (rt === 'mail_rule') {
+          invalidateScoped(mailRulesKey(userID));
+          break;
+        }
         if (rt === 'mail_rule_run') {
           invalidateScoped(mailRuleRunsKey(userID));
           invalidateScoped(mailRulesKey(userID));
@@ -1672,6 +1725,13 @@ export function dispatchLivePillarEvent(
         if (rt === 'mail_draft') {
           invalidateScoped(['mail', userID, 'drafts-view']);
           if (resID) invalidateScoped(['mail', 'drafts', resID]);
+          invalidateScoped(parentID ? ['mail', userID, 'conversation', parentID] : ['mail', userID, 'conversation']);
+          invalidateScoped(['mail', userID, 'conversations']);
+          invalidateScoped(['mail', userID, 'messages']);
+          invalidateScoped(['mail', userID, 'message']);
+          invalidateScoped(['mail', userID, 'views']);
+          invalidateScoped(mailFoldersKey(userID));
+          invalidateScoped(['mail', userID, 'search']);
           break;
         }
         if (rt === 'mail_outbox') {
@@ -1949,9 +2009,16 @@ export function dispatchLivePillarEvent(
   }
 
   // Clear stale list/detail snapshots & detail ETags in IndexedDB on live upserts
-  // so advancing sync_seq never strands stale snapshots for off-screen Apps or Views.
+  // BEFORE advancing sync_seq so a reload mid-eviction can never leave IndexedDB
+  // with sync_seq >= eventSeq alongside an un-evicted pre-change snapshot.
   if (isLeader && store && store.userID === userID && !store.isDisabled()) {
     const gen = store.getGeneration();
+    const shouldAdvanceSeq = eventSeq !== undefined && !ctx.suppressSyncSeqAdvance;
+    const enqueueStoreUpdate = (work: () => Promise<void>) => {
+      const prev = surgicalBatchQueues.get(queryClient) ?? Promise.resolve();
+      const tail = prev.catch(() => {}).then(work).catch(() => {});
+      surgicalBatchQueues.set(queryClient, tail);
+    };
     if (eventName === 'item.changed' && rt) {
       const targets = buildUpsertTargets(userID, {
         seq: eventSeq ?? 0n,
@@ -1961,20 +2028,22 @@ export function dispatchLivePillarEvent(
         ...(parentID ? { parent_id: parentID } : {}),
         op: 'upsert',
       });
-      for (const etagPath of targets.staleEtagPaths ?? []) {
-        void store.deleteETag(etagPath, gen);
-      }
-      const prefixesToClear = [
-        ...targets.prefixes,
-        ...(targets.staleDetailPrefixes ?? []),
-      ];
-      if ((prefixesToClear.length > 0 || targets.driveParentCheck) && targets.app) {
-        const appsToScan: CacheApp[] =
-          targets.app === 'drive' ? ['drive', 'notes']
-            : targets.app === 'notes' ? ['notes', 'drive']
-              : [targets.app];
-        for (const scanApp of appsToScan) {
-          void store.listSnapshots(scanApp).then((snaps) => {
+      enqueueStoreUpdate(async () => {
+        if (store.isDisabled() || store.getGeneration() !== gen) return;
+        for (const etagPath of targets.staleEtagPaths ?? []) {
+          void store.deleteETag(etagPath, gen);
+        }
+        const prefixesToClear = [
+          ...targets.prefixes,
+          ...(targets.staleDetailPrefixes ?? []),
+        ];
+        if ((prefixesToClear.length > 0 || targets.driveParentCheck) && targets.app) {
+          const appsToScan: CacheApp[] =
+            targets.app === 'drive' ? ['drive', 'notes']
+              : targets.app === 'notes' ? ['notes', 'drive']
+                : [targets.app];
+          for (const scanApp of appsToScan) {
+            const snaps = await store.listSnapshots(scanApp).catch(() => []);
             if (store.isDisabled() || store.getGeneration() !== gen) return;
             for (const snap of snaps) {
               if (isSnapshotAtOrAfterSeq(snap.seq, eventSeq)) continue;
@@ -1993,12 +2062,18 @@ export function dispatchLivePillarEvent(
                 void store.deleteSnapshot(snap.queryHash, gen);
               }
             }
-          }).catch(() => {});
+          }
         }
-      }
-    }
-    if (eventSeq !== undefined && !ctx.suppressSyncSeqAdvance) {
-      void store.setSyncSeq(eventSeq, gen);
+        if (shouldAdvanceSeq && !store.isDisabled() && store.getGeneration() === gen) {
+          void store.setSyncSeq(eventSeq, gen);
+        }
+      });
+    } else if (shouldAdvanceSeq) {
+      enqueueStoreUpdate(async () => {
+        if (!store.isDisabled() && store.getGeneration() === gen) {
+          void store.setSyncSeq(eventSeq, gen);
+        }
+      });
     }
   }
 }

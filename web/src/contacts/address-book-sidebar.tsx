@@ -1,4 +1,4 @@
-import { useMutation, useQueryClient } from '@tanstack/react-query';
+import { type InfiniteData, useMutation, useQueryClient } from '@tanstack/react-query';
 import { BookUser, Check, Ellipsis, Plus, Trash2 } from 'lucide-react';
 import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
 import { apiClient } from '../api/client';
@@ -82,8 +82,35 @@ export function AddressBookSidebar({ userID, books, activeBook, groupID, trashAc
     })),
     onSuccess: async (_, book) => {
       setDialog(undefined);
+      // Drop the trashed Address Book from the cached books list and remove its
+      // scoped queries before invalidating so still-mounted hooks never refetch
+      // /address-books/{id}/contacts|index|groups -> 404 before switching books.
+      cache.setQueryData<InfiniteData<{ items?: AddressBook[] | null; next_cursor?: string | null }>>(
+        [...root, 'books'],
+        (prev) => {
+          if (!prev) return prev;
+          return {
+            ...prev,
+            pages: prev.pages.map((page) => ({
+              ...page,
+              items: (page.items ?? []).filter((entry) => entry.id !== book.id),
+            })),
+          };
+        },
+      );
+      void cache.cancelQueries({ queryKey: [...root, 'list', book.id] });
+      void cache.cancelQueries({ queryKey: [...root, 'groups', book.id] });
+      void cache.cancelQueries({ queryKey: [...root, 'memberships', book.id] });
+      cache.removeQueries({ queryKey: [...root, 'list', book.id] });
+      cache.removeQueries({ queryKey: [...root, 'groups', book.id] });
+      cache.removeQueries({ queryKey: [...root, 'memberships', book.id] });
       deleted(book.id);
-      await cache.invalidateQueries({ queryKey: root });
+      await Promise.all([
+        cache.invalidateQueries({ queryKey: [...root, 'books'] }),
+        cache.invalidateQueries({ queryKey: [...root, 'trash-books'] }),
+        cache.invalidateQueries({ queryKey: [...root, 'trash'] }),
+        cache.invalidateQueries({ queryKey: [...root, 'search'] }),
+      ]);
       showToast({
         ...formatSingleTrashToast(book.name, 'address book'),
         action: {

@@ -108,7 +108,11 @@ func humaAuthMiddleware(api huma.API, authFn func() authctx.Authenticator, cfgFn
 			return
 		}
 		reissueLegacySessionCookie(w, r, p, authFn, cfgFn)
-		next(huma.WithContext(ctx, authctx.WithPrincipal(ctx.Context(), p)))
+		reqCtx := authctx.WithPrincipal(ctx.Context(), p)
+		if r != nil && strings.EqualFold(strings.TrimSpace(r.Header.Get(auth.HeaderActivity)), auth.ActivityBackground) {
+			reqCtx = authctx.WithBackgroundActivity(reqCtx)
+		}
+		next(huma.WithContext(ctx, reqCtx))
 	}
 }
 

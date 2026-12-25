@@ -1498,3 +1498,30 @@ export async function pickTime(locator: Locator, hhmm: string): Promise<void> {
 export function visibleApp(page: Page): Locator {
   return page.locator('[data-activity-state="visible"]');
 }
+
+/**
+ * Appends a `workspace_changes` row inside a test's direct SQLite fixture
+ * mutation so Zero-Wait delta-sync and weak collection ETags observe the
+ * out-of-band DB change just like a real server mutation.
+ */
+export function recordWorkspaceChangeInDB(
+  database: DatabaseSync,
+  change: {
+    pillar: string;
+    resourceType: string;
+    resourceID: string;
+    op?: 'upsert' | 'delete';
+    workspaceID?: string;
+  },
+) {
+  const wsID =
+    change.workspaceID
+    ?? (database.prepare('SELECT id FROM workspaces LIMIT 1').get() as { id: string } | undefined)?.id;
+  if (!wsID) return;
+  database
+    .prepare(
+      `INSERT INTO workspace_changes (workspace_id, pillar, resource_type, resource_id, op, changed_at)
+       VALUES (?, ?, ?, ?, ?, ?)`,
+    )
+    .run(wsID, change.pillar, change.resourceType, change.resourceID, change.op ?? 'upsert', new Date().toISOString());
+}

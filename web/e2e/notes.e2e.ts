@@ -881,7 +881,7 @@ test.describe('Notes and standalone Drive Markdown', () => {
     await page.keyboard.type(' again');
     await page.getByRole('navigation', { name: 'Notes list' }).click({ position: { x: 5, y: 5 } });
     await expect(page.getByTestId('note-path')).toHaveText('Notes/Same name again.md');
-    await expect.poll(() => readFile(join(root, 'Same name again.md'), 'utf8')).toBe(sameSource.replace('# Same name', '# Same name again'));
+    await expect.poll(() => readFile(join(root, 'Same name again.md'), 'utf8').catch(() => '')).toBe(sameSource.replace('# Same name', '# Same name again'));
   });
 
   test('searches registered Notes, filters by a tag, and reopens a matched note', async ({ page, context, origin, dataDir }) => {

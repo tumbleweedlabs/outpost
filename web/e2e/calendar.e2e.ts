@@ -1,6 +1,6 @@
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { admin, expect, newTestContext, openCalendarConnection, openSubscribeToCalendar, pickDate, pickTime, post, profile, regularUser, searchIn, setPreferences, test, visibleApp } from './instance';
+import { admin, expect, newTestContext, openCalendarConnection, openSubscribeToCalendar, pickDate, pickTime, post, profile, recordWorkspaceChangeInDB, regularUser, searchIn, setPreferences, test, visibleApp } from './instance';
 import type { components } from '../src/api/schema';
 import type { Page } from '@playwright/test';
 
@@ -880,6 +880,7 @@ test('manages a read-only Calendar subscription from Sync & DAV', async ({ page,
   try {
     errorDB.exec('PRAGMA busy_timeout = 5000; BEGIN IMMEDIATE');
     errorDB.prepare("UPDATE sync_connections SET state = 'error' WHERE id = ?").run(connection);
+    recordWorkspaceChangeInDB(errorDB, { pillar: 'calendar', resourceType: 'sync_connection', resourceID: connection });
     errorDB.exec('COMMIT');
   } finally {
     errorDB.close();
@@ -895,11 +896,14 @@ test('manages a read-only Calendar subscription from Sync & DAV', async ({ page,
   try {
     readyDB.exec('PRAGMA busy_timeout = 5000; BEGIN IMMEDIATE');
     readyDB.prepare("UPDATE sync_connections SET state = 'ready' WHERE id = ?").run(connection);
+    recordWorkspaceChangeInDB(readyDB, { pillar: 'calendar', resourceType: 'sync_connection', resourceID: connection });
     readyDB.exec('COMMIT');
   } finally {
     readyDB.close();
   }
   await page.getByTestId('sync-back').click();
+  await expect(page).toHaveURL(/\/settings\/calendar-contacts$/);
+  await page.reload();
   await expect(page.getByRole('heading', { name: 'Calendar & Contacts' })).toBeVisible();
   await expect(page.getByRole('link', { name: 'See your app passwords' })).toBeVisible();
   await expect(page.getByText('Server URL', { exact: true })).toBeVisible();
@@ -2432,6 +2436,7 @@ test('supports right-click on empty time slots, Month days, sidebar calendars, a
   try {
     database.exec('PRAGMA busy_timeout = 5000; BEGIN IMMEDIATE');
     database.prepare('UPDATE calendars SET read_only = TRUE').run();
+    recordWorkspaceChangeInDB(database, { pillar: 'calendar', resourceType: 'calendar', resourceID: work.id });
     database.exec('COMMIT');
   } finally {
     database.close();
@@ -2622,6 +2627,7 @@ test('pre-selects Default Calendar in quick-create and event editor while keepin
   try {
     database.exec('PRAGMA busy_timeout = 5000; BEGIN IMMEDIATE');
     database.prepare('DELETE FROM calendars WHERE id = ?').run(work.id);
+    recordWorkspaceChangeInDB(database, { pillar: 'calendar', resourceType: 'calendar', resourceID: work.id, op: 'delete' });
     database.exec('COMMIT');
   } finally {
     database.close();
