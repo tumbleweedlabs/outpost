@@ -45,6 +45,18 @@ const storeListeners = new Set<(store: UserCacheStore | null) => void>();
 const syncRoleByUser = new Map<string, 'leader' | 'follower' | 'suspended'>();
 const sessionWipeTriggers = new Map<string, (reason: string) => Promise<void>>();
 const externalHandleClosers = new Set<() => void>();
+const preOpenMinSeqByUser = new Map<string, bigint>();
+
+export function observePreOpenApiSeq(userID: string, seq: bigint): void {
+  const prev = preOpenMinSeqByUser.get(userID);
+  if (prev === undefined || seq < prev) preOpenMinSeqByUser.set(userID, seq);
+}
+
+export function consumePreOpenApiSeq(userID: string): bigint | undefined {
+  const seq = preOpenMinSeqByUser.get(userID);
+  preOpenMinSeqByUser.delete(userID);
+  return seq;
+}
 
 export function registerExternalHandleCloser(closer: () => void): () => void {
   externalHandleClosers.add(closer);

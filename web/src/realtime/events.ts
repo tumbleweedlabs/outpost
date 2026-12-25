@@ -29,6 +29,7 @@ export interface EventStreamListener {
 export interface StartEventStreamOptions {
   readonly initialLastEventID?: string;
   readonly initialReconnected?: boolean;
+  readonly lastEventIDRef?: { current: string | undefined };
 }
 
 export interface SSEConnectorOptions {
@@ -129,10 +130,10 @@ export function startEventStream(
   let timer: ReturnType<typeof setTimeout> | undefined;
   let delay = initialDelay;
   let status: ConnectionStatus = options?.initialReconnected ? 'reconnecting' : 'connecting';
-  let lastEventID: string | undefined =
-    options?.initialLastEventID && /^\d+$/u.test(options.initialLastEventID)
-      ? options.initialLastEventID
-      : undefined;
+  const lastEventIDRef = options?.lastEventIDRef ?? { current: undefined as string | undefined };
+  if (options?.initialLastEventID && /^\d+$/u.test(options.initialLastEventID)) {
+    lastEventIDRef.current = options.initialLastEventID;
+  }
 
   function setStatus(next: ConnectionStatus) {
     if (status === next) return;
@@ -157,7 +158,7 @@ export function startEventStream(
     try {
       await connect({
         signal: controller.signal,
-        lastEventID,
+        lastEventID: lastEventIDRef.current,
         onOpen(info) {
           if (controller.signal.aborted) return;
           const reconnected = status === 'reconnecting';
@@ -175,8 +176,8 @@ export function startEventStream(
             expire(event.event);
             return;
           }
-          if (event.event === 'resync.required') lastEventID = undefined;
-          else if (event.id !== undefined && /^\d+$/u.test(event.id)) lastEventID = event.id;
+          if (event.event === 'resync.required') lastEventIDRef.current = undefined;
+          else if (event.id !== undefined && /^\d+$/u.test(event.id)) lastEventIDRef.current = event.id;
           listener.event(event);
         },
       });

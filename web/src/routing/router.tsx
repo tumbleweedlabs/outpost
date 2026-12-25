@@ -11,7 +11,7 @@ import {
   type ErrorComponentProps,
   type RouteComponent,
 } from '@tanstack/react-router';
-import { QueryClient, useQuery } from '@tanstack/react-query';
+import { type QueryClient, useQuery } from '@tanstack/react-query';
 import { Suspense, useEffect, useRef, useSyncExternalStore } from 'react';
 import { accountLinkToken } from '../account/auth-links';
 import { Standalone } from '../account/standalone';
@@ -45,8 +45,9 @@ import {
   wrapChunkLoadError,
 } from './chunk-reload';
 import { validateNext } from './next';
+import { createWebQueryClient } from './query-client';
 
-export const queryClient = new QueryClient({ defaultOptions: { queries: { retry: 1 } } });
+export const queryClient = createWebQueryClient();
 bindDateTimePreferencesQueryClient(queryClient);
 
 function lazyPage<T extends Record<string, unknown>, TKey extends keyof T>(
