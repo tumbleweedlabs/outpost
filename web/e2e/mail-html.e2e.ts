@@ -115,7 +115,16 @@ test('shows HTML mail sanitized in a sandboxed frame with inline images and remo
   // The cid: logo arrives as a data: URL and really decodes.
   const logo = frame.getByRole('img', { name: 'Studio logo' });
   await expect(logo).toHaveAttribute('src', /^data:image\/png;base64,/);
-  await expect.poll(() => logo.evaluate((img: HTMLImageElement) => img.naturalWidth)).toBe(3);
+  await expect.poll(async () => {
+    try {
+      return await logo.evaluate((img: HTMLImageElement) => (img.complete ? img.naturalWidth : 0));
+    } catch (error) {
+      if (error instanceof Error && /Frame was detached|Execution context was destroyed|Cannot find context with specified id/i.test(error.message)) {
+        return 0;
+      }
+      throw error;
+    }
+  }).toBe(3);
 
   // The tracking pixel's URL never reaches the document.
   await expect(frame.locator('img[src*="tracker.example"]')).toHaveCount(0);
@@ -1011,8 +1020,18 @@ test('handles real-world HTML email corpus (long, slow/lazy images, wide tables,
       if (body) body.scrollTop = body.scrollHeight;
     });
     const slowFrame = page.frameLocator('[data-testid=mail-html-frame]');
-    await expect.poll(() => slowFrame.locator('img').nth(0).evaluate((img: HTMLImageElement) => img.naturalHeight)).toBe(360);
-    await expect.poll(() => slowFrame.locator('img').nth(1).evaluate((img: HTMLImageElement) => img.naturalHeight)).toBe(360);
+    const safeNaturalHeight = async (index: number) => {
+      try {
+        return await slowFrame.locator('img').nth(index).evaluate((img: HTMLImageElement) => (img.complete ? img.naturalHeight : 0));
+      } catch (error) {
+        if (error instanceof Error && /Frame was detached|Execution context was destroyed|Cannot find context with specified id/i.test(error.message)) {
+          return 0;
+        }
+        throw error;
+      }
+    };
+    await expect.poll(() => safeNaturalHeight(0)).toBe(360);
+    await expect.poll(() => safeNaturalHeight(1)).toBe(360);
     await expect
       .poll(() =>
         readingPane

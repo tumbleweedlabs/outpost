@@ -228,12 +228,17 @@ async function waitForAllAppsWarmed(
   page: Page,
   monitor: ApiTrafficMonitor,
   userID: string,
-  options: { requireMailHtml?: boolean; minNoteBodies?: number; requireDriveRecursive?: boolean } = {},
+  options: { requireMailHtml?: boolean; minNoteBodies?: number; requireDriveRecursive?: boolean; tickFakeClock?: boolean } = {},
 ) {
   await expect.poll(() => monitor.isSSEConnected(), { message: 'SSE /api/v1/events stream opens' }).toBe(true);
   await expect
     .poll(
       async () => {
+        if (options.tickFakeClock) {
+          // Advance Playwright's fake rAF/setTimeout clock so warmup boot,
+          // hydration gate timers, and retry timers never stall under CI load.
+          await page.clock.runFor(250);
+        }
         const audit = await readWarmupAudit(page, userID);
         const coreApps = ['calendar', 'contacts', 'drive', 'mail', 'notes', 'tasks'];
         const hasAllApps = coreApps.every((app) => audit.appsWithSnapshots.includes(app));
@@ -246,7 +251,10 @@ async function waitForAllAppsWarmed(
           inFlight: monitor.inFlightCount(),
         };
       },
-      { message: 'Background warm-up finishes populating all 6 Apps with 0 in-flight requests', timeout: 20_000 },
+      {
+        message: 'Background warm-up finishes populating all 6 Apps with 0 in-flight requests',
+        timeout: options.tickFakeClock ? 30_000 : 20_000,
+      },
     )
     .toEqual({
       hasAllApps: true,
@@ -679,7 +687,7 @@ test.describe('Zero-Wait focus storm, Drive root dedupe, and idle polling gates'
       await expect(visibleApp(page).getByTestId('tasks-board')).toBeVisible();
 
       // Mount all 6 Apps once so every kept-alive App's queries are active before focus & idle checks.
-      await waitForAllAppsWarmed(page, monitor, me.id, { minNoteBodies: 0 });
+      await waitForAllAppsWarmed(page, monitor, me.id, { minNoteBodies: 0, tickFakeClock: true });
       const navRail = page.getByRole('navigation', { name: 'Workspace navigation' });
       await navRail.getByRole('link', { name: 'Drive' }).click();
       await expect(visibleApp(page).getByRole('table', { name: 'All files list' })).toBeVisible();

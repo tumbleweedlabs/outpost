@@ -13,6 +13,160 @@ import { normalizeInstanceOrigin } from '../storage/paths';
 export const MAX_SHARED_DRIVE_FOLDERS = 500;
 const MAX_API_REFRESH_DEPTH = 6;
 const MAX_API_PAGES_PER_PARENT = 10;
+const DEFAULT_COALESCE_DEBOUNCE_MS = 150;
+const DEFAULT_COALESCE_MAX_WAIT_MS = 1000;
+
+function createAbortError(message = 'Drive folder snapshot refresh aborted'): Error {
+  const err = new Error(message);
+  err.name = 'AbortError';
+  return err;
+}
+
+function isAbortError(err: unknown): boolean {
+  return err instanceof Error && err.name === 'AbortError';
+}
+
+function scopeKey(scope: { readonly instanceUrl: string; readonly userId: string }): string {
+  return `${scope.instanceUrl}\0${scope.userId}`;
+}
+
+function raceWithCallerSignal<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
+  if (!signal) return promise;
+  if (signal.aborted) return Promise.reject(createAbortError());
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => {
+      cleanup();
+      reject(createAbortError());
+    };
+    const cleanup = () => {
+      signal.removeEventListener('abort', onAbort);
+    };
+    signal.addEventListener('abort', onAbort, { once: true });
+    promise.then(
+      (value) => {
+        cleanup();
+        resolve(value);
+      },
+      (err) => {
+        cleanup();
+        reject(err);
+      },
+    );
+  });
+}
+
+function mergeRefreshOptions(
+  current: RefreshDriveFoldersApiOptions,
+  incoming: RefreshDriveFoldersApiOptions,
+): RefreshDriveFoldersApiOptions {
+  return {
+    ...(current.showHidden || incoming.showHidden ? { showHidden: true } : {}),
+    ...(incoming.maxDepth !== undefined
+      ? { maxDepth: incoming.maxDepth }
+      : current.maxDepth !== undefined
+        ? { maxDepth: current.maxDepth }
+        : {}),
+    ...(incoming.maxFolders !== undefined
+      ? { maxFolders: incoming.maxFolders }
+      : current.maxFolders !== undefined
+        ? { maxFolders: current.maxFolders }
+        : {}),
+  };
+}
+
+export interface CreateCoalescedDriveSnapshotRefresherOptions {
+  readonly getPublisher: () => DriveFolderSnapshotPublisher | null | undefined;
+  readonly debounceMs?: number;
+  readonly maxWaitMs?: number;
+}
+
+export interface CoalescedDriveSnapshotRefresher {
+  schedule(scope: DriveFolderSnapshotScope, apiClient: OutpostApiClient): void;
+  cancel(): void;
+}
+
+/**
+ * Coalesces bursts of Drive sync delta changes (e.g. initial catch-up with 80+
+ * changes) into a single trailing `refreshFromApi` call and aborts/cancels
+ * cleanly on sign-out or session teardown.
+ */
+export function createCoalescedDriveSnapshotRefresher(
+  options: CreateCoalescedDriveSnapshotRefresherOptions,
+): CoalescedDriveSnapshotRefresher {
+  const debounceMs = Math.max(0, Math.floor(options.debounceMs ?? DEFAULT_COALESCE_DEBOUNCE_MS));
+  const maxWaitMs = Math.max(debounceMs, Math.floor(options.maxWaitMs ?? DEFAULT_COALESCE_MAX_WAIT_MS));
+
+  let disposed = false;
+  let debounceTimer: ReturnType<typeof setTimeout> | null = null;
+  let maxWaitTimer: ReturnType<typeof setTimeout> | null = null;
+  let pendingScope: DriveFolderSnapshotScope | null = null;
+  let pendingApiClient: OutpostApiClient | null = null;
+  const activeAbortControllers = new Set<AbortController>();
+
+  function clearTimers() {
+    if (debounceTimer !== null) {
+      clearTimeout(debounceTimer);
+      debounceTimer = null;
+    }
+    if (maxWaitTimer !== null) {
+      clearTimeout(maxWaitTimer);
+      maxWaitTimer = null;
+    }
+  }
+
+  function flush() {
+    clearTimers();
+    if (disposed) {
+      pendingScope = null;
+      pendingApiClient = null;
+      return;
+    }
+    const scope = pendingScope;
+    const apiClient = pendingApiClient;
+    pendingScope = null;
+    pendingApiClient = null;
+    if (!scope || !apiClient) {
+      return;
+    }
+    const publisher = options.getPublisher();
+    if (!publisher) {
+      return;
+    }
+    const controller = new AbortController();
+    activeAbortControllers.add(controller);
+    void publisher
+      .refreshFromApi(scope, apiClient, { signal: controller.signal })
+      .catch(() => undefined)
+      .finally(() => {
+        activeAbortControllers.delete(controller);
+      });
+  }
+
+  return {
+    schedule(scope, apiClient) {
+      if (disposed) return;
+      pendingScope = scope;
+      pendingApiClient = apiClient;
+      if (debounceTimer !== null) {
+        clearTimeout(debounceTimer);
+      }
+      debounceTimer = setTimeout(flush, debounceMs);
+      if (maxWaitTimer === null) {
+        maxWaitTimer = setTimeout(flush, maxWaitMs);
+      }
+    },
+    cancel() {
+      disposed = true;
+      clearTimers();
+      pendingScope = null;
+      pendingApiClient = null;
+      for (const controller of activeAbortControllers) {
+        controller.abort();
+      }
+      activeAbortControllers.clear();
+    },
+  };
+}
 
 export interface DriveFolderSnapshotScope {
   readonly instanceUrl: string;
@@ -176,6 +330,27 @@ export function createDriveFolderSnapshotPublisher(
   let cached: SharedDriveFolderSnapshot | null = null;
   let tail: Promise<unknown> = Promise.resolve();
 
+  interface TrailingRefreshState {
+    scope: { readonly instanceUrl: string; readonly userId: string };
+    apiClient: OutpostApiClient;
+    options: RefreshDriveFoldersApiOptions;
+    promise: Promise<SharedDriveFolderSnapshot>;
+    resolve: (snapshot: SharedDriveFolderSnapshot) => void;
+    reject: (err: unknown) => void;
+    nonAbortableCount: number;
+    signals: Set<AbortSignal>;
+  }
+
+  interface ScopeRefreshFlight {
+    activeController: AbortController;
+    activeNonAbortableCount: number;
+    activeSignals: Set<AbortSignal>;
+    activeDetach: Array<() => void>;
+    trailing: TrailingRefreshState | null;
+  }
+
+  const inFlightRefreshes = new Map<string, ScopeRefreshFlight>();
+
   function enqueue<T>(fn: () => Promise<T>): Promise<T> {
     const run = tail.then(fn, fn);
     tail = run.then(
@@ -206,7 +381,129 @@ export function createDriveFolderSnapshotPublisher(
     return snapshot;
   }
 
-  return {
+  function hasLiveCaller(nonAbortableCount: number, signals: ReadonlySet<AbortSignal>): boolean {
+    if (nonAbortableCount > 0) return true;
+    for (const sig of signals) {
+      if (!sig.aborted) return true;
+    }
+    return false;
+  }
+
+  function attachAbortWatchers(flight: ScopeRefreshFlight, signals: ReadonlySet<AbortSignal>): void {
+    for (const sig of signals) {
+      if (sig.aborted) continue;
+      const onAbort = () => {
+        if (!hasLiveCaller(flight.activeNonAbortableCount, flight.activeSignals)) {
+          flight.activeController.abort();
+        }
+      };
+      sig.addEventListener('abort', onAbort, { once: true });
+      flight.activeDetach.push(() => sig.removeEventListener('abort', onAbort));
+    }
+    if (!hasLiveCaller(flight.activeNonAbortableCount, flight.activeSignals)) {
+      flight.activeController.abort();
+    }
+  }
+
+  function detachAbortWatchers(flight: ScopeRefreshFlight): void {
+    for (const detach of flight.activeDetach) {
+      detach();
+    }
+    flight.activeDetach.length = 0;
+  }
+
+  async function executeRefreshFromApi(
+    scope: { readonly instanceUrl: string; readonly userId: string },
+    apiClient: OutpostApiClient,
+    refreshOptions: RefreshDriveFoldersApiOptions,
+    signal: AbortSignal,
+    publish: DriveFolderSnapshotPublisher['publishFoldersFromItems'],
+  ): Promise<SharedDriveFolderSnapshot> {
+    if (signal.aborted) {
+      throw createAbortError();
+    }
+    const maxDepth = Math.max(1, Math.floor(refreshOptions.maxDepth ?? MAX_API_REFRESH_DEPTH));
+    const limitCap = Math.min(
+      maxFolders,
+      Math.max(1, Math.floor(refreshOptions.maxFolders ?? maxFolders)),
+    );
+    const showHidden = Boolean(refreshOptions.showHidden);
+
+    const collected: DriveFolderLikeItem[] = [];
+    const visitedParents = new Set<string>();
+    const queue: { readonly parentId: string | null; readonly depth: number }[] = [
+      { parentId: null, depth: 0 },
+    ];
+
+    while (queue.length > 0 && collected.length < limitCap) {
+      if (signal.aborted) {
+        throw createAbortError();
+      }
+      const current = queue.shift()!;
+      const key = current.parentId ?? '__root__';
+      if (visitedParents.has(key)) continue;
+      visitedParents.add(key);
+
+      let cursor: string | null = null;
+      for (let page = 0; page < MAX_API_PAGES_PER_PARENT && collected.length < limitCap; page += 1) {
+        if (signal.aborted) {
+          throw createAbortError();
+        }
+        const listingResp: Awaited<ReturnType<OutpostApiClient['GET']>> = await apiClient.GET(
+          '/api/v1/drive/items',
+          {
+            signal,
+            params: {
+              query: {
+                view: 'folder',
+                ...(current.parentId ? { parent_id: current.parentId } : {}),
+                folders_only: true,
+                sort: 'name',
+                order: 'asc',
+                ...(showHidden ? { show_hidden: true } : {}),
+                ...(cursor ? { cursor } : {}),
+                limit: 200,
+              },
+            },
+          },
+        );
+        if (signal.aborted) {
+          throw createAbortError();
+        }
+        if (!listingResp.response.ok || !listingResp.data) {
+          break;
+        }
+        const data = listingResp.data as {
+          readonly items?: readonly DriveFolderLikeItem[] | null;
+          readonly has_more?: boolean;
+          readonly next_cursor?: string | null;
+        };
+        const pageItems = data.items ?? [];
+        for (const item of pageItems) {
+          if (item.kind !== 'folder') continue;
+          if (typeof item.trashed_at === 'string' && item.trashed_at.trim().length > 0) continue;
+          collected.push(item);
+          if (current.depth + 1 < maxDepth && typeof item.id === 'string' && item.id.trim()) {
+            queue.push({ parentId: item.id.trim(), depth: current.depth + 1 });
+          }
+          if (collected.length >= limitCap) {
+            break;
+          }
+        }
+        if (!data.has_more || !data.next_cursor) {
+          break;
+        }
+        cursor = data.next_cursor;
+      }
+    }
+
+    if (signal.aborted) {
+      throw createAbortError();
+    }
+    return publish(scope, collected, { mode: 'replace' });
+  }
+
+  const publisher: DriveFolderSnapshotPublisher = {
     publishFoldersFromItems(scopeInput, items, publishOptions = {}) {
       return enqueue(async () => {
         const scope = normalizeScope(scopeInput);
@@ -279,78 +576,109 @@ export function createDriveFolderSnapshotPublisher(
       });
     },
 
-    async refreshFromApi(scopeInput, apiClient, refreshOptions = {}) {
+    refreshFromApi(scopeInput, apiClient, refreshOptions = {}) {
+      const callerSignal = refreshOptions.signal;
+      if (callerSignal?.aborted) {
+        return Promise.reject(createAbortError());
+      }
       const scope = normalizeScope(scopeInput);
-      const maxDepth = Math.max(1, Math.floor(refreshOptions.maxDepth ?? MAX_API_REFRESH_DEPTH));
-      const limitCap = Math.min(
-        maxFolders,
-        Math.max(1, Math.floor(refreshOptions.maxFolders ?? maxFolders)),
-      );
-      const showHidden = Boolean(refreshOptions.showHidden);
+      const key = scopeKey(scope);
+      const { signal: _ignoredSignal, ...baseOptions } = refreshOptions;
 
-      const collected: DriveFolderLikeItem[] = [];
-      const visitedParents = new Set<string>();
-      const queue: { readonly parentId: string | null; readonly depth: number }[] = [
-        { parentId: null, depth: 0 },
-      ];
-
-      while (queue.length > 0 && collected.length < limitCap) {
-        if (refreshOptions.signal?.aborted) {
-          break;
-        }
-        const current = queue.shift()!;
-        const key = current.parentId ?? '__root__';
-        if (visitedParents.has(key)) continue;
-        visitedParents.add(key);
-
-        let cursor: string | null = null;
-        for (let page = 0; page < MAX_API_PAGES_PER_PARENT && collected.length < limitCap; page += 1) {
-          const listingResp: Awaited<ReturnType<OutpostApiClient['GET']>> = await apiClient.GET(
-            '/api/v1/drive/items',
-            {
-              signal: refreshOptions.signal,
-              params: {
-                query: {
-                  view: 'folder',
-                  ...(current.parentId ? { parent_id: current.parentId } : {}),
-                  folders_only: true,
-                  sort: 'name',
-                  order: 'asc',
-                  ...(showHidden ? { show_hidden: true } : {}),
-                  ...(cursor ? { cursor } : {}),
-                  limit: 200,
-                },
-              },
-            },
-          );
-          if (!listingResp.response.ok || !listingResp.data) {
-            break;
-          }
-          const data = listingResp.data as {
-            readonly items?: readonly DriveFolderLikeItem[] | null;
-            readonly has_more?: boolean;
-            readonly next_cursor?: string | null;
+      const existing = inFlightRefreshes.get(key);
+      if (existing) {
+        let trailing = existing.trailing;
+        if (!trailing) {
+          let resolveTrailing!: (snapshot: SharedDriveFolderSnapshot) => void;
+          let rejectTrailing!: (err: unknown) => void;
+          const trailingPromise = new Promise<SharedDriveFolderSnapshot>((resolve, reject) => {
+            resolveTrailing = resolve;
+            rejectTrailing = reject;
+          });
+          // Prevent unhandled rejection when all trailing callers abort before promotion.
+          void trailingPromise.catch(() => undefined);
+          trailing = {
+            scope,
+            apiClient,
+            options: baseOptions,
+            promise: trailingPromise,
+            resolve: resolveTrailing,
+            reject: rejectTrailing,
+            nonAbortableCount: 0,
+            signals: new Set<AbortSignal>(),
           };
-          const pageItems = data.items ?? [];
-          for (const item of pageItems) {
-            if (item.kind !== 'folder') continue;
-            if (typeof item.trashed_at === 'string' && item.trashed_at.trim().length > 0) continue;
-            collected.push(item);
-            if (current.depth + 1 < maxDepth && typeof item.id === 'string' && item.id.trim()) {
-              queue.push({ parentId: item.id.trim(), depth: current.depth + 1 });
-            }
-            if (collected.length >= limitCap) {
-              break;
-            }
-          }
-          if (!data.has_more || !data.next_cursor) {
-            break;
-          }
-          cursor = data.next_cursor;
+          existing.trailing = trailing;
+        } else {
+          trailing.apiClient = apiClient;
+          trailing.options = mergeRefreshOptions(trailing.options, baseOptions);
         }
+        if (callerSignal) {
+          trailing.signals.add(callerSignal);
+        } else {
+          trailing.nonAbortableCount += 1;
+        }
+        return raceWithCallerSignal(trailing.promise, callerSignal);
       }
 
-      return this.publishFoldersFromItems(scope, collected, { mode: 'replace' });
+      const flight: ScopeRefreshFlight = {
+        activeController: new AbortController(),
+        activeNonAbortableCount: callerSignal ? 0 : 1,
+        activeSignals: new Set<AbortSignal>(callerSignal ? [callerSignal] : []),
+        activeDetach: [],
+        trailing: null,
+      };
+      inFlightRefreshes.set(key, flight);
+      attachAbortWatchers(flight, flight.activeSignals);
+
+      const pumpTrailing = () => {
+        const next = flight.trailing;
+        flight.trailing = null;
+        if (!next) {
+          inFlightRefreshes.delete(key);
+          return;
+        }
+        if (!hasLiveCaller(next.nonAbortableCount, next.signals)) {
+          next.reject(createAbortError());
+          pumpTrailing();
+          return;
+        }
+        flight.activeController = new AbortController();
+        flight.activeNonAbortableCount = next.nonAbortableCount;
+        flight.activeSignals = next.signals;
+        attachAbortWatchers(flight, flight.activeSignals);
+
+        void executeRefreshFromApi(
+          next.scope,
+          next.apiClient,
+          next.options,
+          flight.activeController.signal,
+          publisher.publishFoldersFromItems,
+        ).then(
+          (snapshot) => {
+            detachAbortWatchers(flight);
+            next.resolve(snapshot);
+            pumpTrailing();
+          },
+          (err) => {
+            detachAbortWatchers(flight);
+            next.reject(isAbortError(err) ? err : err);
+            pumpTrailing();
+          },
+        );
+      };
+
+      const initialPromise = executeRefreshFromApi(
+        scope,
+        apiClient,
+        baseOptions,
+        flight.activeController.signal,
+        publisher.publishFoldersFromItems,
+      ).finally(() => {
+        detachAbortWatchers(flight);
+        pumpTrailing();
+      });
+
+      return raceWithCallerSignal(initialPromise, callerSignal);
     },
 
     getLastPublished(): SharedDriveFolderSnapshot | null {
@@ -361,4 +689,6 @@ export function createDriveFolderSnapshotPublisher(
       cached = null;
     },
   };
+
+  return publisher;
 }

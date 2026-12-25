@@ -1343,6 +1343,10 @@ test.describe('Notes and standalone Drive Markdown', () => {
     await expect(conflict).toBeVisible();
     await conflict.getByRole('button', { name: 'Save as Conflict Copy', exact: true }).click();
     await expect(conflict).toHaveCount(0);
+    // Wait for saveRecovery('copy') to finish committing the draft deletion in
+    // outpost-note-recovery and navigating to the newly created conflict copy
+    // before navigating back to the original note URL.
+    await expect(page.getByTestId('note-title-input')).toHaveValue(/^Moved \(conflict /);
     const names = await readdir(join(root, 'Files'));
     const copied = names.find((name) => /^Moved \(conflict .+\)\.md$/.test(name));
     expect(copied).toBeDefined();

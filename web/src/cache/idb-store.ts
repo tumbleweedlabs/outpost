@@ -750,6 +750,8 @@ export function createUserCacheStore(options: UserCacheStoreOptions): UserCacheS
     // until demanded (I9).
     async readAppHydrationBundle(app): Promise<AppHydrationBundle> {
       if (isOff()) return { snapshots: [], etags: [], syncSeq: undefined, generation };
+      await writeQueue;
+      if (isOff()) return { snapshots: [], etags: [], syncSeq: undefined, generation };
       const startGen = generation;
       const wasSynced = genSynced;
       const database = await openDatabase();

@@ -1,4 +1,4 @@
-import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { hashKey, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, useBlocker, useNavigate } from '@tanstack/react-router';
 import type { EditorView } from '@codemirror/view';
 import { AlertTriangle, ArrowLeft, Check, ChevronLeft, Copy, Folder, RotateCcw, Trash2 } from 'lucide-react';
@@ -6,6 +6,7 @@ import {
   lazy, Suspense, useCallback, useEffect, useEffectEvent, useId, useImperativeHandle, useLayoutEffect, useRef, useState,
   type FormEvent, type KeyboardEvent, type RefObject,
 } from 'react';
+import { getActiveUserCacheStore } from '../cache/active-store';
 import { APIError } from '../api/result';
 import { ConfirmDialog } from '../components/ui/confirm-dialog';
 import { IconButton, Tip } from '../components/ui/icon-button';
@@ -19,7 +20,7 @@ import { useUnloadBlocker } from '../shell/unload-guard';
 import { AddToTasksMenu } from '../tasks/add-to-tasks';
 import { toMarkdownFilename, type NoteDocument } from './api';
 import { useNotesDraft } from './note-draft-store';
-import { useNoteSession } from './use-note-session';
+import { sharedNoteSessionRegistry, useNoteSession } from './use-note-session';
 import { NoteConflictDiff } from './note-conflict-diff';
 import { leadingHeading, leadingHeadingRange } from './frontmatter';
 import { NoteMenuButton, type NoteMenuActions } from './note-actions';
@@ -376,7 +377,10 @@ export function NoteEditorPane({
       setOptimisticMeta((curr) => (curr?.id === doc.id ? null : curr));
       if (renamed) {
         tx.commit({ onIdle: refreshLocations });
-        if (focusBodyAfter) editorViewRef.current?.focus();
+        const activeEl = document.activeElement;
+        if (focusBodyAfter && (!activeEl || activeEl === document.body || activeEl === titleInputRef.current)) {
+          editorViewRef.current?.focus();
+        }
         return true;
       }
       tx.rollback();
@@ -507,7 +511,16 @@ export function NoteEditorPane({
 
   async function saveRecovery(action: 'copy' | 'recreate') {
     const created = await session.createRecovery(action);
-    if (created) void navigateToNote(created);
+    if (created) {
+      sharedNoteSessionRegistry.evict(userID, itemID);
+      const noteKey = ['notes', userID, 'note', itemID] as const;
+      queryClient.removeQueries({ queryKey: noteKey, exact: true });
+      const store = getActiveUserCacheStore();
+      if (store?.userID === userID) {
+        await store.deleteSnapshot(hashKey(noteKey)).catch(() => undefined);
+      }
+      void navigateToNote(created);
+    }
   }
 
   function closeNote() {

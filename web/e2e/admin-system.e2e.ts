@@ -183,23 +183,32 @@ test('System screen renders live overview, degraded backends, missing tools, a l
   }
 
   // Verify the Missing media tool state renders cleanly even on hosts where all tools are installed.
-  await page.route(origin + '/api/v1/admin/system/overview', async (route) => {
-    const upstream = await route.fetch();
-    const json = await upstream.json() as {
-      media_tools: { name: string; found: boolean; active: boolean; detail: string }[];
-    };
-    json.media_tools = json.media_tools.map((tool) =>
-      tool.name === 'poppler'
-        ? { ...tool, found: false, active: false, detail: 'Not found on PATH — PDF cover thumbnails and PDF text search unavailable' }
-        : tool,
-    );
-    await route.fulfill({ response: upstream, json });
-  });
-  await system.getByRole('button', { name: 'Refresh' }).click();
+  const overviewRoute = async (route: import('@playwright/test').Route) => {
+    try {
+      const upstream = await route.fetch();
+      const json = await upstream.json() as {
+        media_tools: { name: string; found: boolean; active: boolean; detail: string }[];
+      };
+      json.media_tools = json.media_tools.map((tool) =>
+        tool.name === 'poppler'
+          ? { ...tool, found: false, active: false, detail: 'Not found on PATH — PDF cover thumbnails and PDF text search unavailable' }
+          : tool,
+      );
+      await route.fulfill({ response: upstream, json });
+    } catch {
+      // Ignore in-flight route errors if unrouted during navigation.
+    }
+  };
+  await page.route(origin + '/api/v1/admin/system/overview', overviewRoute);
+  const refreshBtn = system.getByRole('button', { name: 'Refresh' });
+  await expect(refreshBtn).toBeEnabled();
+  await refreshBtn.click();
   await expect(mediaCard.getByTestId('media-tool-poppler')).toContainText('Missing');
-  await page.unroute(origin + '/api/v1/admin/system/overview');
+  await expect(refreshBtn).toBeEnabled();
+  await page.unroute(origin + '/api/v1/admin/system/overview', overviewRoute);
 
   // The link opens Users & invites, where each User's storage shows.
+  await storageLink.scrollIntoViewIfNeeded();
   await storageLink.click();
   await expect(page).toHaveURL(origin + '/admin/users');
   await expect(page.getByRole('row', { name: /Samira Patel/ })).toBeVisible();

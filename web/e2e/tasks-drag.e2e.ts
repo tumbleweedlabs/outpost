@@ -303,6 +303,8 @@ test('Keyboard Shift+Arrow moves, Make subtask of… / Make task menus, and poli
 
   await kbToast.getByRole('button', { name: 'Undo' }).click();
   await expect(inbox.locator('.task-card .task-number')).toHaveText(['T-02', 'T-03', 'T-01']);
+  await expect(liveRegion).toContainText('Undid move of T-03');
+  await expect(inbox.getByTestId('task-card-T-03')).toHaveAttribute('data-selected', 'true');
 
   // Shift+ArrowRight moves T-03 into To Do and keeps it selected.
   await page.keyboard.press('Shift+ArrowRight');
@@ -325,6 +327,73 @@ test('Keyboard Shift+Arrow moves, Make subtask of… / Make task menus, and poli
   await page.getByRole('menuitem', { name: 'Make task' }).click();
   await expect(inbox.locator('.task-card .task-number')).toHaveText(['T-02', 'T-01']);
   await expect(liveRegion).toContainText('Promoted T-01 to a task');
+});
+
+test('Keyboard Shift+Arrow suppresses overlapping moves while a move request is still in flight', async ({ page, context, origin }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await post(context, origin, '/auth/setup', admin);
+
+  const colsRes = await context.request.get(origin + '/api/v1/tasks/columns');
+  const cols = (await colsRes.json() as { items: { id: string; name: string; role?: string }[] }).items;
+  const inboxCol = cols.find((c) => c.role === 'inbox')!;
+
+  await post(context, origin, '/tasks', { title: 'In-flight guard task', column_id: inboxCol.id });
+
+  await page.goto('/tasks');
+  const inbox = page.getByTestId('tasks-column-inbox');
+  const todo = page.getByTestId('tasks-column-to-do');
+  const inProgress = page.getByTestId('tasks-column-in-progress');
+  const liveRegion = page.locator('body > [role="status"][aria-live="polite"]');
+
+  await expect(inbox.getByTestId('task-card-T-01')).toBeVisible();
+  await page.keyboard.press('ArrowDown');
+  await expect(inbox.getByTestId('task-card-T-01')).toHaveAttribute('data-selected', 'true');
+
+  let moveCount = 0;
+  let notifyMoveStarted!: () => void;
+  const moveStarted = new Promise<void>((resolve) => {
+    notifyMoveStarted = resolve;
+  });
+  let releaseFirstMove!: () => void;
+  const holdFirstMove = new Promise<void>((resolve) => {
+    releaseFirstMove = resolve;
+  });
+
+  await page.route('**/api/v1/tasks/*/move*', async (route) => {
+    if (route.request().method() !== 'POST') {
+      await route.continue();
+      return;
+    }
+    moveCount += 1;
+    if (moveCount === 1) {
+      notifyMoveStarted();
+      await holdFirstMove;
+    }
+    await route.continue();
+  });
+
+  try {
+    await page.keyboard.press('Shift+ArrowRight');
+    await moveStarted;
+    await expect(todo.getByTestId('task-card-T-01')).toBeVisible();
+
+    // A second Shift+ArrowRight while the first move request is still in flight
+    // must be suppressed cleanly instead of issuing a conflicting move to In Progress.
+    await page.keyboard.press('Shift+ArrowRight');
+    expect(moveCount).toBe(1);
+    await expect(inProgress.getByTestId('task-card-T-01')).toHaveCount(0);
+
+    releaseFirstMove();
+    await expect(liveRegion).toContainText('Moved T-01 to To Do');
+    await expect(todo.getByTestId('task-card-T-01')).toBeVisible();
+    await expect(todo.getByTestId('task-card-T-01')).toHaveAttribute('data-selected', 'true');
+    await expect(inProgress.getByTestId('task-card-T-01')).toHaveCount(0);
+    await expect(page.getByTestId('toast').filter({ hasText: 'Could not move task' })).toHaveCount(0);
+    expect(moveCount).toBe(1);
+  } finally {
+    releaseFirstMove();
+    await page.unrouteAll({ behavior: 'ignoreErrors' });
+  }
 });
 
 test('List view grouping/sorting persistence, row drag into collapsed Done, and phone <768px List-only view (Stories 26, 30, 89)', async ({ page, context, origin }) => {
