@@ -1,0 +1,322 @@
+name: Nightly Performance Drift
+
+# Tracks real-world Reference Workspace latency budgets over time without making
+# PR CI flaky (ADR-0040 / #1409). Runs extended outpost-loadgate and the
+# Playwright Reference Workspace idle + throttled (6x CPU / Fast 3G) matrix
+# once a night on main (and on manual workflow_dispatch), persists rolling
+# structured JSON run history across runs, and feeds metrics into
+# scripts/report-perf-drift.
+#
+# Runs in --dry-run mode whenever github.ref != refs/heads/main, inputs.dry_run
+# is true, or inputs.runner overrides the default github-ubuntu-latest runner so
+# branch tests and custom-runner dispatches never mutate GitHub issues or main's
+# persisted performance history.
+on:
+  schedule:
+    # 11:00 UTC nightly (staggered 2 hours after nightly-flake.yml at 09:00 UTC).
+    - cron: '0 11 * * *'
+  workflow_dispatch:
+    inputs:
+      runner:
+        description: 'Runner baseline key (default: github-ubuntu-latest; non-default forces dry-run)'
+        required: false
+        default: 'github-ubuntu-latest'
+        type: string
+      dry_run:
+        description: 'Preview drift actions without mutating GitHub issues or main history'
+        required: false
+        default: false
+        type: boolean
+
+# Never cancel an active nightly run mid-flight so history stays contiguous.
+concurrency:
+  group: nightly-perf-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  loadgate:
+    name: Extended loadgate (Reference Workspace)
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - name: Validate inputs
+        env:
+          RUNNER: ${{ inputs.runner || 'github-ubuntu-latest' }}
+        run: |
+          if [[ ! $RUNNER =~ ^[A-Za-z0-9._-]+$ ]]; then
+            echo "Invalid runner key '$RUNNER': must match ^[A-Za-z0-9._-]+$" >&2
+            exit 2
+          fi
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-node@v6
+        with:
+          node-version-file: .node-version
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: Build web UI and loadgate binaries
+        run: |
+          npm --prefix web ci
+          npm --prefix web run build
+          tools="$RUNNER_TEMP/perf-bin"
+          mkdir -p "$tools"
+          CGO_ENABLED=0 go build -trimpath -tags webui -o "$tools/outpost" ./cmd/outpost
+          CGO_ENABLED=0 go build -trimpath -o "$tools/" ./cmd/outpost-fakemail ./cmd/outpost-seed ./cmd/outpost-loadgate
+      - name: Run extended outpost-loadgate
+        env:
+          RUNNER: ${{ inputs.runner || 'github-ubuntu-latest' }}
+          SHA: ${{ github.sha }}
+        run: |
+          tools="$RUNNER_TEMP/perf-bin"
+          out_dir="$RUNNER_TEMP/perf-artifacts"
+          results_file="$out_dir/loadgate-results.json"
+          mkdir -p "$out_dir"
+          status=0
+          "$tools/outpost-loadgate" \
+            -outpost "$tools/outpost" \
+            -fakemail "$tools/outpost-fakemail" \
+            -seed "$tools/outpost-seed" \
+            -work "$RUNNER_TEMP/loadgate" \
+            -runner "$RUNNER" \
+            -baseline internal/loadgate/baseline.json \
+            -results "$results_file" \
+            -commit "$SHA" || status=$?
+          if [[ ! -f $results_file ]]; then
+            echo "outpost-loadgate exited ($status) without writing $results_file" >&2
+            exit $(( status != 0 ? status : 1 ))
+          fi
+          # In the non-blocking nightly drift workflow, single-run latency
+          # exceedances are evaluated by report-perf-drift's 2-consecutive-run
+          # rule; fail here only on non-latency correctness failures.
+          python3 -I - "$results_file" "$status" <<'PY'
+          import json
+          import sys
+
+          results_path, raw_status = sys.argv[1], int(sys.argv[2])
+          with open(results_path, "r", encoding="utf-8") as fh:
+              data = json.load(fh)
+
+          latency_checks = {"list_p95", "search_p95", "endpoint_p95"}
+          failed_non_latency = [
+              c["name"]
+              for c in (data.get("checks") or [])
+              if isinstance(c, dict) and not c.get("pass") and c.get("name") not in latency_checks
+          ]
+          if failed_non_latency:
+              print(
+                  f"::error::outpost-loadgate failed non-latency checks: {', '.join(failed_non_latency)}",
+                  file=sys.stderr,
+              )
+              sys.exit(raw_status or 1)
+          if raw_status != 0:
+              print(
+                  "::notice::outpost-loadgate exceeded a single-run latency budget; deferring alert decision to 2-consecutive-run drift evaluator."
+              )
+          PY
+      - name: Upload loadgate results and logs
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: perf-loadgate
+          path: |
+            ${{ runner.temp }}/perf-artifacts/loadgate-results.json
+            ${{ runner.temp }}/loadgate/logs/
+          if-no-files-found: warn
+          retention-days: 14
+
+  web-perf:
+    name: Playwright Reference Workspace matrix
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - name: Validate inputs
+        env:
+          RUNNER: ${{ inputs.runner || 'github-ubuntu-latest' }}
+        run: |
+          if [[ ! $RUNNER =~ ^[A-Za-z0-9._-]+$ ]]; then
+            echo "Invalid runner key '$RUNNER': must match ^[A-Za-z0-9._-]+$" >&2
+            exit 2
+          fi
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-node@v6
+        with:
+          node-version-file: .node-version
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - uses: actions/cache@v6
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ hashFiles('web/package-lock.json') }}
+      - run: make preflight-setup PLAYWRIGHT_INSTALL_FLAGS=--with-deps
+      - name: Build web UI and benchmark binaries
+        run: |
+          npm --prefix web run build
+          tools="$RUNNER_TEMP/perf-bin"
+          mkdir -p "$tools"
+          CGO_ENABLED=0 go build -trimpath -tags webui -o "$tools/outpost" ./cmd/outpost
+          CGO_ENABLED=0 go build -trimpath -o "$tools/" ./cmd/outpost-fakemail ./cmd/outpost-seed
+      - name: Run Playwright Reference Workspace throttled matrix
+        env:
+          RUNNER: ${{ inputs.runner || 'github-ubuntu-latest' }}
+          SHA: ${{ github.sha }}
+        run: |
+          tools="$RUNNER_TEMP/perf-bin"
+          out_dir="$RUNNER_TEMP/perf-artifacts"
+          mkdir -p "$out_dir"
+          scripts/run-web-perf \
+            --out "$out_dir/web-perf-results.json" \
+            --runner "$RUNNER" \
+            --commit "$SHA" \
+            --outpost "$tools/outpost" \
+            --seed "$tools/outpost-seed" \
+            --fakemail "$tools/outpost-fakemail"
+      - name: Upload Playwright perf results
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: perf-web
+          path: ${{ runner.temp }}/perf-artifacts/web-perf-results.json
+          if-no-files-found: warn
+          retention-days: 14
+
+  report-perf-drift:
+    name: Evaluate drift and update history
+    if: ${{ always() }}
+    needs: [loadgate, web-perf]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      issues: write
+      actions: read
+    steps:
+      - name: Validate inputs and compute mode
+        id: mode
+        env:
+          REF: ${{ github.ref }}
+          RUNNER: ${{ inputs.runner || 'github-ubuntu-latest' }}
+          INPUT_DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          if [[ ! $RUNNER =~ ^[A-Za-z0-9._-]+$ ]]; then
+            echo "Invalid runner key '$RUNNER': must match ^[A-Za-z0-9._-]+$" >&2
+            exit 2
+          fi
+          live="true"
+          if [[ $REF != "refs/heads/main" || $INPUT_DRY_RUN == "true" || $RUNNER != "github-ubuntu-latest" ]]; then
+            live="false"
+          fi
+          echo "live=${live}" >> "$GITHUB_OUTPUT"
+          echo "runner=${RUNNER}" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v7
+      - name: Download benchmark artifacts
+        uses: actions/download-artifact@v8
+        with:
+          pattern: perf-*
+          path: ${{ runner.temp }}/perf-downloads
+          merge-multiple: false
+      - name: Restore rolling perf history from cache
+        id: history-cache
+        uses: actions/cache/restore@v6
+        with:
+          path: ${{ runner.temp }}/perf-history-in/perf-history.json
+          key: perf-history-v1-main-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            perf-history-v1-main-
+      - name: Fallback restore perf history from latest main artifact
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          HISTORY_IN: ${{ runner.temp }}/perf-history-in/perf-history.json
+        run: |
+          scripts/restore-perf-history --repo "$REPO" --dest "$HISTORY_IN"
+      - name: Evaluate performance drift
+        id: evaluate
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DOWNLOADS_DIR: ${{ runner.temp }}/perf-downloads
+          HISTORY_IN: ${{ runner.temp }}/perf-history-in/perf-history.json
+          HISTORY_OUT: ${{ runner.temp }}/perf-history/perf-history.json
+          REPORT_FILE: ${{ runner.temp }}/perf-history/drift-report.json
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          SHA: ${{ github.sha }}
+          RUNNER: ${{ steps.mode.outputs.runner }}
+          LIVE: ${{ steps.mode.outputs.live }}
+        run: |
+          mkdir -p "$(dirname "$HISTORY_OUT")"
+          loadgate_json="$DOWNLOADS_DIR/perf-loadgate/loadgate-results.json"
+          web_perf_json="$DOWNLOADS_DIR/perf-web/web-perf-results.json"
+          # Reuse internal/loadgate/baseline.json's 10ms min_headroom_ms floor
+          # so sub-20ms metrics do not alert on 1-3ms timer noise while every
+          # metric >= 20ms uses pure 1.5x.
+          args=(
+            --baseline-file internal/loadgate/baseline.json
+            --history-file "$HISTORY_IN"
+            --write-history "$HISTORY_OUT"
+            --report-out "$REPORT_FILE"
+            --summary-out "$GITHUB_STEP_SUMMARY"
+            --min-headroom-ms 10
+            --runner "$RUNNER"
+            --repo "$REPO"
+            --run-id "$RUN_ID"
+            --run-url "$RUN_URL"
+            --sha "$SHA"
+          )
+          found_input=0
+          if [[ -f $loadgate_json ]]; then
+            args+=(--loadgate-json "$loadgate_json")
+            found_input=1
+          else
+            echo "::warning::loadgate-results.json missing; evaluating without loadgate metrics"
+          fi
+          if [[ -f $web_perf_json ]]; then
+            args+=(--web-perf-json "$web_perf_json")
+            found_input=1
+          else
+            echo "::warning::web-perf-results.json missing; evaluating without Playwright perf metrics"
+          fi
+          if ((found_input == 0)); then
+            echo "::error::Neither loadgate-results.json nor web-perf-results.json was produced." >&2
+            exit 1
+          fi
+          if [[ $LIVE != "true" ]]; then
+            args+=(--dry-run)
+          fi
+          status=0
+          scripts/report-perf-drift "${args[@]}" || status=$?
+          if [[ -f $HISTORY_OUT ]]; then
+            echo "history_written=true" >> "$GITHUB_OUTPUT"
+          fi
+          exit "$status"
+      # Save updated history whenever report-perf-drift wrote it on a live main
+      # run — even if a transient GitHub issue API call failed — so history never
+      # freezes; per-run idempotency markers prevent duplicate comments on retry.
+      # Copy to perf-history-in so the cache path matches actions/cache/restore.
+      - name: Save updated perf history to cache (main live runs only)
+        if: ${{ always() && steps.mode.outputs.live == 'true' && steps.evaluate.outputs.history_written == 'true' }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/perf-history-in"
+          cp "$RUNNER_TEMP/perf-history/perf-history.json" "$RUNNER_TEMP/perf-history-in/perf-history.json"
+      - name: Commit perf history cache entry
+        if: ${{ always() && steps.mode.outputs.live == 'true' && steps.evaluate.outputs.history_written == 'true' }}
+        uses: actions/cache/save@v6
+        with:
+          path: ${{ runner.temp }}/perf-history-in/perf-history.json
+          key: perf-history-v1-main-${{ github.run_id }}-${{ github.run_attempt }}
+      - name: Upload perf history and drift report
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ steps.mode.outputs.live == 'true' && 'perf-history' || 'perf-history-dry-run' }}
+          path: ${{ runner.temp }}/perf-history/
+          if-no-files-found: warn
+          retention-days: 90

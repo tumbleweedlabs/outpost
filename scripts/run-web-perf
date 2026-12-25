@@ -1,0 +1,236 @@
+#!/usr/bin/env bash
+# Runs the Playwright Reference Workspace throttled performance matrix
+# (web/playwright.perf.config.ts -> web/e2e/perf/matrix.ts) against throwaway
+# binaries and a fresh Reference Workspace, writing structured JSON metrics.
+set -euo pipefail
+
+die() {
+    printf 'run-web-perf: %s\n' "$*" >&2
+    exit 1
+}
+
+usage() {
+    cat >&2 <<'EOF'
+Usage: scripts/run-web-perf [options]
+
+Builds throwaway outpost, outpost-seed, and outpost-fakemail binaries (unless
+pre-built paths are provided via --outpost / --seed / --fakemail), seeds a
+Reference Workspace, and runs the Playwright idle + throttled (6x CPU / Fast
+3G) matrix.
+
+Options:
+  --out <file>         Path to write structured JSON results (required).
+  --runner <name>      Runner label for results JSON (default: local-<os>-<arch>).
+  --commit <sha>       Commit SHA recorded in results JSON (default: git rev-parse HEAD).
+  --outpost <bin>      Pre-built outpost binary (skips rebuilding web/outpost).
+  --seed <bin>         Pre-built outpost-seed binary.
+  --fakemail <bin>     Pre-built outpost-fakemail binary.
+  --emails <n>         Seeded email count (default: 10000).
+  --files <n>          Seeded Drive file count (default: 5000).
+  --notes <n>          Seeded Note count (default: 1000).
+  --events <n>         Seeded Calendar event count (default: 1000).
+  --contacts <n>       Seeded Contact count (default: 1000).
+  --tasks <n>          Seeded Task count (default: 550).
+  -h, --help           Show this help text and exit.
+EOF
+}
+
+resolve_abs() {
+    local input=$1
+    if [[ $input == /* ]]; then
+        printf '%s\n' "$input"
+    else
+        printf '%s/%s\n' "$PWD" "$input"
+    fi
+}
+
+require_arg() {
+    local opt=$1 count=$2
+    if ((count < 2)); then
+        printf 'run-web-perf: %s requires a value\n' "$opt" >&2
+        usage
+        exit 2
+    fi
+}
+
+out_file=""
+runner=""
+commit=""
+outpost_bin=""
+seed_bin=""
+fakemail_bin=""
+emails=""
+files=""
+notes=""
+events=""
+contacts=""
+tasks=""
+
+while (($# > 0)); do
+    case "$1" in
+        --out)
+            require_arg "$1" "$#"
+            out_file=$2
+            shift 2
+            ;;
+        --out=*)
+            out_file=${1#--out=}
+            shift
+            ;;
+        --runner)
+            require_arg "$1" "$#"
+            runner=$2
+            shift 2
+            ;;
+        --runner=*)
+            runner=${1#--runner=}
+            shift
+            ;;
+        --commit)
+            require_arg "$1" "$#"
+            commit=$2
+            shift 2
+            ;;
+        --commit=*)
+            commit=${1#--commit=}
+            shift
+            ;;
+        --outpost)
+            require_arg "$1" "$#"
+            outpost_bin=$2
+            shift 2
+            ;;
+        --seed)
+            require_arg "$1" "$#"
+            seed_bin=$2
+            shift 2
+            ;;
+        --fakemail)
+            require_arg "$1" "$#"
+            fakemail_bin=$2
+            shift 2
+            ;;
+        --emails)
+            require_arg "$1" "$#"
+            emails=$2
+            shift 2
+            ;;
+        --files)
+            require_arg "$1" "$#"
+            files=$2
+            shift 2
+            ;;
+        --notes)
+            require_arg "$1" "$#"
+            notes=$2
+            shift 2
+            ;;
+        --events)
+            require_arg "$1" "$#"
+            events=$2
+            shift 2
+            ;;
+        --contacts)
+            require_arg "$1" "$#"
+            contacts=$2
+            shift 2
+            ;;
+        --tasks)
+            require_arg "$1" "$#"
+            tasks=$2
+            shift 2
+            ;;
+        -h | --help)
+            usage
+            exit 0
+            ;;
+        *)
+            printf 'run-web-perf: unknown option: %s\n' "$1" >&2
+            usage
+            exit 2
+            ;;
+    esac
+done
+
+[[ -n $out_file ]] || {
+    printf 'run-web-perf: --out is required\n' >&2
+    usage
+    exit 2
+}
+out_file=$(resolve_abs "$out_file")
+
+repo_root=$(git rev-parse --show-toplevel) || die "not inside a git repository"
+
+if [[ -n $outpost_bin ]]; then
+    outpost_bin=$(resolve_abs "$outpost_bin")
+    [[ -x $outpost_bin ]] || die "outpost binary not executable: $outpost_bin"
+fi
+if [[ -n $seed_bin ]]; then
+    seed_bin=$(resolve_abs "$seed_bin")
+    [[ -x $seed_bin ]] || die "outpost-seed binary not executable: $seed_bin"
+fi
+if [[ -n $fakemail_bin ]]; then
+    fakemail_bin=$(resolve_abs "$fakemail_bin")
+    [[ -x $fakemail_bin ]] || die "outpost-fakemail binary not executable: $fakemail_bin"
+fi
+
+for pair in "emails:$emails" "files:$files" "notes:$notes" "events:$events" "contacts:$contacts" "tasks:$tasks"; do
+    k=${pair%%:*}
+    v=${pair#*:}
+    if [[ -n $v && ! $v =~ ^[1-9][0-9]*$ ]]; then
+        die "--$k must be a positive integer, got '$v'"
+    fi
+done
+
+cd -- "$repo_root"
+[[ -d web/node_modules ]] || die "web/node_modules is missing; run 'npm --prefix web ci' first"
+
+if [[ -z $commit ]]; then
+    commit=${GITHUB_SHA:-$(git rev-parse HEAD)}
+fi
+
+if [[ -z $runner ]]; then
+    goos=$(go env GOOS)
+    goarch=$(go env GOARCH)
+    runner="local-${goos}-${goarch}"
+fi
+
+tmp_work=$(mktemp -d "${TMPDIR:-/tmp}/outpost-web-perf.XXXXXX")
+trap 'rm -rf -- "$tmp_work"' EXIT
+mkdir -p "$tmp_work/bin" "$tmp_work/data"
+
+if [[ -z $outpost_bin ]]; then
+    printf 'run-web-perf: building web UI and outpost binary...\n' >&2
+    npm --prefix web run build
+    CGO_ENABLED=0 go build -tags webui -o "$tmp_work/bin/outpost" ./cmd/outpost
+    outpost_bin="$tmp_work/bin/outpost"
+fi
+if [[ -z $seed_bin ]]; then
+    printf 'run-web-perf: building outpost-seed binary...\n' >&2
+    CGO_ENABLED=0 go build -o "$tmp_work/bin/outpost-seed" ./cmd/outpost-seed
+    seed_bin="$tmp_work/bin/outpost-seed"
+fi
+if [[ -z $fakemail_bin ]]; then
+    printf 'run-web-perf: building outpost-fakemail binary...\n' >&2
+    CGO_ENABLED=0 go build -o "$tmp_work/bin/outpost-fakemail" ./cmd/outpost-fakemail
+    fakemail_bin="$tmp_work/bin/outpost-fakemail"
+fi
+
+env_args=(
+    "OUTPOST_PERF_BIN=$outpost_bin"
+    "OUTPOST_PERF_SEED_BIN=$seed_bin"
+    "OUTPOST_PERF_FAKEMAIL_BIN=$fakemail_bin"
+    "OUTPOST_PERF_DATA_DIR=$tmp_work/data"
+    "OUTPOST_PERF_RESULTS_PATH=$out_file"
+    "OUTPOST_PERF_RUNNER=$runner"
+    "OUTPOST_PERF_COMMIT=$commit"
+)
+[[ -n $emails ]] && env_args+=("OUTPOST_PERF_EMAILS=$emails")
+[[ -n $files ]] && env_args+=("OUTPOST_PERF_FILES=$files")
+[[ -n $notes ]] && env_args+=("OUTPOST_PERF_NOTES=$notes")
+[[ -n $events ]] && env_args+=("OUTPOST_PERF_EVENTS=$events")
+[[ -n $contacts ]] && env_args+=("OUTPOST_PERF_CONTACTS=$contacts")
+[[ -n $tasks ]] && env_args+=("OUTPOST_PERF_TASKS=$tasks")
+
+env "${env_args[@]}" \
+    "$repo_root/web/node_modules/.bin/playwright" test -c "$repo_root/web/playwright.perf.config.ts"
