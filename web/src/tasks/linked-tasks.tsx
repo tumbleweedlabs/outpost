@@ -1,11 +1,12 @@
+import { useQueryClient } from '@tanstack/react-query';
 import { Hourglass, ListTodo, Repeat } from 'lucide-react';
-import { useCallback, useMemo, type ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, useRef, type ReactNode } from 'react';
 import { showToast } from '../components/ui/toast';
 import { formatDueDate, isTaskEffectivelyDone } from './api/format';
 import { useLinkedTasks, useMultiLinkedTasks } from './api/links';
-import { useToggleTaskDone } from './api/mutations';
 import { useLocalToday, useTasksCalendarPrefs } from './api/queries';
-import type { Task, TaskLinkKind } from './api/types';
+import type { ToggleTaskDoneVariables } from './api/toggle-mutation';
+import type { CompleteTaskResult, Task, TaskLinkKind } from './api/types';
 import { DueChip, TaskCheck } from './card-primitives';
 import type { TaskSurfaceNotice } from './add-to-tasks';
 import { openTaskDialog } from '../workbench/workbench-store';
@@ -129,7 +130,27 @@ export function LinkedTasksList({
 }: LinkedTasksListProps) {
   const { timezone, timeFormat } = useTasksCalendarPrefs(userID);
   const today = useLocalToday(userID, timezone);
-  const toggleDone = useToggleTaskDone(userID);
+  const queryClient = useQueryClient();
+  const toggleModuleRef = useRef<typeof import('./api/toggle-mutation') | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    void import('./api/toggle-mutation').then((mod) => {
+      if (active) toggleModuleRef.current = mod;
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const runToggleMutation = useCallback(
+    async (vars: ToggleTaskDoneVariables): Promise<CompleteTaskResult> => {
+      const mod = toggleModuleRef.current ?? (await import('./api/toggle-mutation'));
+      toggleModuleRef.current = mod;
+      return mod.executeToggleTaskDone(queryClient, userID, timezone, vars);
+    },
+    [queryClient, timezone, userID],
+  );
 
   const useMulti = Boolean(targetIDs && targetIDs.length > 0);
   const singleQuery = useLinkedTasks(userID, kind, targetID, { enabled: !useMulti });
@@ -148,69 +169,61 @@ export function LinkedTasksList({
 
   const handleToggleDone = useCallback(
     (task: Task, nextDone: boolean) => {
-      toggleDone.mutate(
-        { task, done: nextDone },
-        {
-          onSuccess: (result) => {
-            if (!nextDone) return;
-            const cascaded = result.cascaded_subtask_ids ?? [];
-            const details: string[] = [];
-            if (result.return_date) {
-              details.push(`Back ${formatDueDate(result.return_date, today)}`);
-            }
-            if (cascaded.length > 0) {
-              details.push(
-                `Also checked off ${cascaded.length} ${cascaded.length === 1 ? 'subtask' : 'subtasks'}`,
-              );
-            }
-            const undoCheckOff = () => {
-              toggleDone.mutate(
-                {
-                  task: result,
-                  done: false,
-                  restoreSubtaskIDs: cascaded.length > 0 ? cascaded : undefined,
-                  skipIfMatch: true,
-                },
-                {
-                  onError: (err) => {
-                    showToast({
-                      message: 'Could not undo check-off',
-                      detail: err instanceof Error ? err.message : undefined,
-                      tone: 'error',
-                    });
-                  },
-                },
-              );
-            };
-            if (onNotice) {
-              onNotice({
-                message: `Checked off ${task.ref}`,
-                detail: details.length > 0 ? details.join(' · ') : undefined,
-                undo: undoCheckOff,
-              });
-            } else {
+      void runToggleMutation({ task, done: nextDone }).then(
+        (result) => {
+          if (!nextDone) return;
+          const cascaded = result.cascaded_subtask_ids ?? [];
+          const details: string[] = [];
+          if (result.return_date) {
+            details.push(`Back ${formatDueDate(result.return_date, today)}`);
+          }
+          if (cascaded.length > 0) {
+            details.push(
+              `Also checked off ${cascaded.length} ${cascaded.length === 1 ? 'subtask' : 'subtasks'}`,
+            );
+          }
+          const undoCheckOff = () => {
+            void runToggleMutation({
+              task: result,
+              done: false,
+              restoreSubtaskIDs: cascaded.length > 0 ? cascaded : undefined,
+              skipIfMatch: true,
+            }).catch((err) => {
               showToast({
-                id: 'tasks-check-off',
-                message: `Checked off ${task.ref}`,
-                detail: details.length > 0 ? details.join(' · ') : undefined,
-                action: {
-                  label: 'Undo',
-                  run: undoCheckOff,
-                },
+                message: 'Could not undo check-off',
+                detail: err instanceof Error ? err.message : undefined,
+                tone: 'error',
               });
-            }
-          },
-          onError: (err) => {
-            showToast({
-              message: nextDone ? 'Could not check off task' : 'Could not uncheck task',
-              detail: err instanceof Error ? err.message : undefined,
-              tone: 'error',
             });
-          },
+          };
+          if (onNotice) {
+            onNotice({
+              message: `Checked off ${task.ref}`,
+              detail: details.length > 0 ? details.join(' · ') : undefined,
+              undo: undoCheckOff,
+            });
+          } else {
+            showToast({
+              id: 'tasks-check-off',
+              message: `Checked off ${task.ref}`,
+              detail: details.length > 0 ? details.join(' · ') : undefined,
+              action: {
+                label: 'Undo',
+                run: undoCheckOff,
+              },
+            });
+          }
+        },
+        (err) => {
+          showToast({
+            message: nextDone ? 'Could not check off task' : 'Could not uncheck task',
+            detail: err instanceof Error ? err.message : undefined,
+            tone: 'error',
+          });
         },
       );
     },
-    [onNotice, today, toggleDone],
+    [onNotice, runToggleMutation, today],
   );
 
   const handleOpen = useCallback(
@@ -259,7 +272,7 @@ export function LinkedTasksList({
                 task={task}
                 today={today}
                 timeFormat={timeFormat}
-                pendingToggle={toggleDone.isPending}
+                pendingToggle={false}
                 onToggleDone={handleToggleDone}
                 onOpen={handleOpen}
               />
@@ -289,7 +302,7 @@ export function LinkedTasksList({
                   task={task}
                   today={today}
                   timeFormat={timeFormat}
-                  pendingToggle={toggleDone.isPending}
+                  pendingToggle={false}
                   onToggleDone={handleToggleDone}
                   onOpen={handleOpen}
                 />

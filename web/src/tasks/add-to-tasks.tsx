@@ -10,7 +10,7 @@ import { useRecentItems, type RecentItem } from '../shell/recent-items';
 import { requestWorkbenchQuickAdd, useWorkbenchStore } from '../workbench/workbench-store';
 import { formatDueDate, formatTaskTime, isTaskEffectivelyDone } from './api/format';
 import { toTaskLinkInputs, useLinkedTasks } from './api/links';
-import { patchTaskRequest } from './api/mutations';
+import { patchTaskRequest } from './api/patch';
 import {
   getTaskRequest,
   searchTasksRequest,

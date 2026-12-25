@@ -4,6 +4,7 @@ import { useSelectionController } from '../components/selection';
 import { readOverlayHistoryStack } from '../lib/overlay-history';
 import { toggleTagSelection } from '../lib/tags';
 import { isTaskEffectivelyDone } from './api/format';
+import { isOptimisticTaskID } from './api/optimistic-core';
 import type { Task, TaskColumn } from './api/types';
 import { focusTaskElement } from './keys';
 import {
@@ -140,7 +141,9 @@ export function useTasksSelection({
 
   const openTask = useCallback(
     (taskOrRef: Task | string) => {
+      if (typeof taskOrRef !== 'string' && isOptimisticTaskID(taskOrRef.id)) return;
       const ref = typeof taskOrRef === 'string' ? taskOrRef : taskOrRef.ref;
+      if (!ref) return;
       if (!routeTaskRef) {
         openedFromListRef.current = true;
       }
@@ -159,8 +162,13 @@ export function useTasksSelection({
     [navigate, onClearDraftColumn, routeTaskRef, search.tags, search.view],
   );
 
+  const selectableTasks = useMemo(
+    () => visibleTasks.filter((t) => !isOptimisticTaskID(t.id)),
+    [visibleTasks],
+  );
+
   const selection = useSelectionController<Task>({
-    items: visibleTasks,
+    items: selectableTasks,
     getKey: (task) => task.id,
     resetKey: effectiveView,
     enabled: !isPhone && !isArchiveOrTrash,
