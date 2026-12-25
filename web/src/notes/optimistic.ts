@@ -932,7 +932,26 @@ export async function executeOptimisticNotesTrash(
   const optimisticCopy = single
     ? formatSingleTrashToast(single.title, 'note')
     : formatBulkTrashToast(notes.length, 'note');
-  showToast({ id: toastID, ...optimisticCopy });
+  let undoTriggered = false;
+  let resolveDone!: (canUndo: boolean) => void;
+  const donePromise = new Promise<boolean>((resolve) => {
+    resolveDone = resolve;
+  });
+  showToast({
+    id: toastID,
+    ...optimisticCopy,
+    action: onUndo
+      ? {
+          label: 'Undo',
+          run: () => {
+            undoTriggered = true;
+            void donePromise.then((canUndo) => {
+              if (canUndo) onUndo();
+            });
+          },
+        }
+      : undefined,
+  });
 
   const reconcile = () => (onRefresh ? onRefresh() : invalidateNotesAndDrive(queryClient, userID));
   try {
@@ -943,7 +962,8 @@ export async function executeOptimisticNotesTrash(
     const queued = response.response.status === 202;
     tx.commit({ onIdle: queued ? undefined : reconcile });
     onConfirmed?.(queued);
-    if (isLatestSharedToastToken(toastID, toastToken)) {
+    resolveDone(!queued);
+    if (!undoTriggered && isLatestSharedToastToken(toastID, toastToken)) {
       if (queued) {
         const singleTitle = single?.title.trim() ?? '';
         showToast({
@@ -963,6 +983,7 @@ export async function executeOptimisticNotesTrash(
     }
     return true;
   } catch (reason) {
+    resolveDone(false);
     tx.rollback({ onIdle: reconcile });
     if (isLatestSharedToastToken(toastID, toastToken)) {
       closeToast(toastID);
@@ -998,7 +1019,26 @@ export async function executeOptimisticNoteFolderTrash(
   const tx = beginNotesOptimistic(queryClient, userID, createNoteFolderTrashTransform(userID, folder));
   const toastToken = claimSharedToastToken(toastID);
   const optimisticCopy = formatSingleTrashToast(folder.name, 'folder');
-  showToast({ id: toastID, ...optimisticCopy });
+  let undoTriggered = false;
+  let resolveDone!: (canUndo: boolean) => void;
+  const donePromise = new Promise<boolean>((resolve) => {
+    resolveDone = resolve;
+  });
+  showToast({
+    id: toastID,
+    ...optimisticCopy,
+    action: onUndo
+      ? {
+          label: 'Undo',
+          run: () => {
+            undoTriggered = true;
+            void donePromise.then((canUndo) => {
+              if (canUndo) onUndo();
+            });
+          },
+        }
+      : undefined,
+  });
 
   const reconcile = () => (onRefresh ? onRefresh() : invalidateNotesAndDrive(queryClient, userID));
   try {
@@ -1009,7 +1049,8 @@ export async function executeOptimisticNoteFolderTrash(
     const queued = response.response.status === 202;
     tx.commit({ onIdle: queued ? undefined : reconcile });
     onConfirmed?.(queued);
-    if (isLatestSharedToastToken(toastID, toastToken)) {
+    resolveDone(!queued);
+    if (!undoTriggered && isLatestSharedToastToken(toastID, toastToken)) {
       if (queued) {
         const folderName = folder.name.trim();
         showToast({
@@ -1027,6 +1068,7 @@ export async function executeOptimisticNoteFolderTrash(
     }
     return true;
   } catch (reason) {
+    resolveDone(false);
     tx.rollback({ onIdle: reconcile });
     if (isLatestSharedToastToken(toastID, toastToken)) {
       closeToast(toastID);

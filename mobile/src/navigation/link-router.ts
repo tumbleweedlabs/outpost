@@ -1636,6 +1636,8 @@ export interface ResolveCalendarEventOverlayParams {
   readonly cacheStore?: CacheStore | null;
   readonly isOffline?: boolean;
   readonly signal?: AbortSignal;
+  /** Optional online SQLite-first callback fired immediately when a cached copy exists before server reconciliation completes. */
+  readonly onCachedHit?: (hit: Extract<CalendarEventOverlayResolution, { kind: 'cached-offline' }>) => void;
 }
 
 export interface ResolveTaskOverlayParams {
@@ -1646,6 +1648,8 @@ export interface ResolveTaskOverlayParams {
   readonly timezone?: string;
   readonly isOffline?: boolean;
   readonly signal?: AbortSignal;
+  /** Optional online SQLite-first callback fired immediately when a cached copy exists before server reconciliation completes. */
+  readonly onCachedHit?: (hit: Extract<TaskOverlayResolution, { kind: 'cached-offline' }>) => void;
 }
 
 function isAbortError(error: unknown): boolean {
@@ -1992,10 +1996,18 @@ async function findEventInCalendarTrash(
 export async function resolveCalendarEventOverlayTarget(
   params: ResolveCalendarEventOverlayParams,
 ): Promise<CalendarEventOverlayResolution> {
-  const { target, apiClient, queryClient, cacheStore, isOffline = false, signal } = params;
+  const { target, apiClient, queryClient, cacheStore, isOffline = false, signal, onCachedHit } = params;
 
   if (isOffline || !apiClient) {
     return lookupCalendarEventOffline(target, queryClient, cacheStore);
+  }
+
+  // Online SQLite-first paint: surface cached copy immediately, then reconcile quietly with server.
+  if (onCachedHit) {
+    const cachedHit = await lookupCalendarEventOffline(target, queryClient, cacheStore);
+    if (cachedHit.kind === 'cached-offline' && !signal?.aborted) {
+      onCachedHit(cachedHit);
+    }
   }
 
   try {
@@ -2404,10 +2416,19 @@ export async function resolveTaskOverlayTarget(
     timezone,
     isOffline = false,
     signal,
+    onCachedHit,
   } = params;
 
   if (isOffline || !apiClient) {
     return lookupTaskOffline(target, queryClient, cacheStore);
+  }
+
+  // Online SQLite-first paint: surface non-deleted cached copy immediately, then reconcile quietly with server.
+  if (onCachedHit) {
+    const cachedHit = await lookupTaskOffline(target, queryClient, cacheStore);
+    if (cachedHit.kind === 'cached-offline' && !signal?.aborted) {
+      onCachedHit(cachedHit);
+    }
   }
 
   try {
@@ -2665,6 +2686,8 @@ export interface ResolveNoteOverlayParams {
   readonly notesStagingStore?: DurableNotesStagingStore | null;
   readonly isOffline?: boolean;
   readonly signal?: AbortSignal;
+  /** Optional online SQLite-first callback fired immediately when a cached copy exists before server reconciliation completes. */
+  readonly onCachedHit?: (hit: Extract<NoteOverlayResolution, { kind: 'cached-offline' }>) => void;
 }
 
 export interface ResolveDriveOverlayParams {
@@ -2674,6 +2697,8 @@ export interface ResolveDriveOverlayParams {
   readonly cacheStore?: CacheStore | null;
   readonly isOffline?: boolean;
   readonly signal?: AbortSignal;
+  /** Optional online SQLite-first callback fired immediately when a cached copy exists before server reconciliation completes. */
+  readonly onCachedHit?: (hit: Extract<DriveOverlayResolution, { kind: 'cached-offline' }>) => void;
 }
 
 function enrichNoteTarget(
@@ -3046,6 +3071,7 @@ export async function resolveNoteOverlayTarget(
     notesStagingStore,
     isOffline = false,
     signal,
+    onCachedHit,
   } = params;
 
   if (isOffline || !apiClient) {
@@ -3078,6 +3104,19 @@ export async function resolveNoteOverlayTarget(
           }),
         };
       }
+    }
+  }
+
+  // Online SQLite-first paint: surface cached Note immediately, then reconcile quietly with server.
+  if (onCachedHit) {
+    const cacheTarget = effectiveId === target.id ? target : { ...target, id: effectiveId };
+    const cachedHit = await lookupNoteOffline(cacheTarget, cacheStore);
+    if (
+      cachedHit.kind === 'cached-offline' &&
+      cachedHit.resolvedTarget.inNoteFolder !== false &&
+      !signal?.aborted
+    ) {
+      onCachedHit(cachedHit);
     }
   }
 
@@ -3298,10 +3337,18 @@ export async function resolveNoteOverlayTarget(
 export async function resolveDriveOverlayTarget(
   params: ResolveDriveOverlayParams,
 ): Promise<DriveOverlayResolution> {
-  const { target, apiClient, queryClient, cacheStore, isOffline = false, signal } = params;
+  const { target, apiClient, queryClient, cacheStore, isOffline = false, signal, onCachedHit } = params;
 
   if (isOffline || !apiClient) {
     return lookupDriveItemOffline(target, queryClient, cacheStore);
+  }
+
+  // Online SQLite-first paint: surface cached Drive item immediately, then reconcile quietly with server.
+  if (onCachedHit) {
+    const cachedHit = await lookupDriveItemOffline(target, queryClient, cacheStore);
+    if (cachedHit.kind === 'cached-offline' && !signal?.aborted) {
+      onCachedHit(cachedHit);
+    }
   }
 
   let resolved: OverlayItemLinkResolution;

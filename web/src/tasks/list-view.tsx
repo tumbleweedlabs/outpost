@@ -492,7 +492,7 @@ export function ListView({
 
   const model = useMemo(() => buildTasksListVirtualModel(groups, doneOpen), [doneOpen, groups]);
   const scrollMargin = useWindowScrollMargin(listContainerRef, true);
-  const scrollPaddingStart = useStickyTopInset(listContainerRef, isPhone, 96);
+  const scrollPaddingStart = useStickyTopInset(listContainerRef, true, isPhone ? 96 : 100);
 
   const pinnedIndices = useMemo(
     () =>
@@ -686,7 +686,6 @@ export function ListView({
                 scrollMargin={scrollMargin}
                 headerVItem={mounted?.header}
                 rowVItems={mounted?.rows ?? []}
-                totalVisibleTasks={model.totalVisibleTasks}
                 measureElement={virtualizer.measureElement}
                 columnNameByID={columnNameByID}
                 showColumnPill={prefs.groupBy !== 'column'}
@@ -728,7 +727,6 @@ function ListGroupSection({
   scrollMargin,
   headerVItem,
   rowVItems,
-  totalVisibleTasks,
   measureElement,
   columnNameByID,
   showColumnPill,
@@ -761,7 +759,6 @@ function ListGroupSection({
   scrollMargin: number;
   headerVItem?: VirtualItem;
   rowVItems: ReadonlyArray<{ vItem: VirtualItem; item: Extract<TasksListVirtualItem, { kind: 'task' }> }>;
-  totalVisibleTasks: number;
   measureElement: (node: Element | null) => void;
   columnNameByID: ReadonlyMap<string, string>;
   showColumnPill: boolean;
@@ -797,42 +794,28 @@ function ListGroupSection({
   useEffect(() => {
     const el = sectionRef.current;
     if (!el || !canDrag) return;
+    const handleDrag: NonNullable<Parameters<typeof dropTargetForElements>[0]['onDrag']> = ({ source, location }) => {
+      if (!isTaskCardDrag(source.data)) return;
+      const { group: cur, manualSort: isManual, collapsed: isCollapsed, onUpdateDrop: setNext } = latestRef.current;
+      if (!isManual) {
+        if (source.data.columnID === cur.key) {
+          setNext(null);
+          return;
+        }
+        setNext({ group: cur.key, before: null });
+        return;
+      }
+      const before = isCollapsed
+        ? null
+        : dropPoint(el, location.current.input.clientY, source.data.taskID, '.tasks-row');
+      setNext({ group: cur.key, before });
+    };
     return dropTargetForElements({
       element: el,
       canDrop: ({ source }) => isTaskCardDrag(source.data) && source.data.surface === 'list',
       getData: () => ({ kind: 'tasks-list-group', groupKey: latestRef.current.group.key }),
-      onDragEnter: ({ source, location }) => {
-        if (!isTaskCardDrag(source.data)) return;
-        const { group: cur, manualSort: isManual, collapsed: isCollapsed, onUpdateDrop: setNext } = latestRef.current;
-        if (!isManual) {
-          if (source.data.columnID === cur.key) {
-            setNext(null);
-            return;
-          }
-          setNext({ group: cur.key, before: null });
-          return;
-        }
-        const before = isCollapsed
-          ? null
-          : dropPoint(el, location.current.input.clientY, source.data.taskID, '.tasks-row');
-        setNext({ group: cur.key, before });
-      },
-      onDrag: ({ source, location }) => {
-        if (!isTaskCardDrag(source.data)) return;
-        const { group: cur, manualSort: isManual, collapsed: isCollapsed, onUpdateDrop: setNext } = latestRef.current;
-        if (!isManual) {
-          if (source.data.columnID === cur.key) {
-            setNext(null);
-            return;
-          }
-          setNext({ group: cur.key, before: null });
-          return;
-        }
-        const before = isCollapsed
-          ? null
-          : dropPoint(el, location.current.input.clientY, source.data.taskID, '.tasks-row');
-        setNext({ group: cur.key, before });
-      },
+      onDragEnter: handleDrag,
+      onDrag: handleDrag,
     });
   }, [canDrag]);
 
@@ -902,8 +885,8 @@ function ListGroupSection({
             key={item.task.id}
             task={item.task}
             virtualIndex={vItem.index}
-            posInSet={item.rowIndex + 1}
-            setSize={totalVisibleTasks}
+            posInSet={item.groupRowIndex + 1}
+            setSize={visibleRows.length}
             measureElement={measureElement}
             style={{
               position: 'absolute',

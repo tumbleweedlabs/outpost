@@ -475,15 +475,17 @@ function LazyCalendarEventOverlayHost({
     recurrenceId: props.target.occurrence ?? null,
   });
 
+  const [resolvedOnce, setResolvedOnce] = useState(false);
+
   const onUpdateStatusRef = useRef(props.onUpdateStatus);
   useLayoutEffect(() => {
     onUpdateStatusRef.current = props.onUpdateStatus;
   }, [props.onUpdateStatus]);
 
-  // Run on initial mount, and only re-run if previously offline-blocked and now back online.
+  // Run on initial mount (keeping the effect alive across an immediate online cache paint
+  // so quiet server reconciliation is not aborted), and re-run if offline-blocked -> online.
   const shouldFetch =
-    resolvedState.phase === 'loading' ||
-    (resolvedState.phase === 'offline-blocked' && !isOffline);
+    !resolvedOnce || (resolvedState.phase === 'offline-blocked' && !isOffline);
 
   useEffect(() => {
     if (!shouldFetch) {
@@ -499,11 +501,27 @@ function LazyCalendarEventOverlayHost({
       cacheStore,
       isOffline,
       signal: controller.signal,
+      onCachedHit: (cached) => {
+        if (!active || controller.signal.aborted) {
+          return;
+        }
+        setResolvedState({
+          phase: 'resolved',
+          doc: cached.document,
+          eventId: cached.resolvedTarget.id,
+          recurrenceId: cached.resolvedTarget.occurrence ?? null,
+        });
+        onUpdateStatusRef.current({
+          status: 'ready',
+          resolvedTarget: cached.resolvedTarget,
+        });
+      },
     })
       .then((res) => {
         if (!active || controller.signal.aborted) {
           return;
         }
+        setResolvedOnce(true);
         if (res.kind === 'live') {
           setResolvedState({
             phase: 'resolved',
@@ -583,6 +601,7 @@ function LazyCalendarEventOverlayHost({
         if (!active || controller.signal.aborted) {
           return;
         }
+        setResolvedOnce(true);
         setResolvedState((prev) => ({ ...prev, phase: 'offline-blocked' }));
         onUpdateStatusRef.current({
           status: 'offline',
@@ -663,15 +682,17 @@ function LazyTaskOverlayHost({
     task: null,
   });
 
+  const [resolvedOnce, setResolvedOnce] = useState(false);
+
   const onUpdateStatusRef = useRef(props.onUpdateStatus);
   useLayoutEffect(() => {
     onUpdateStatusRef.current = props.onUpdateStatus;
   }, [props.onUpdateStatus]);
 
-  // Run on initial mount, and only re-run if previously offline-blocked and now back online.
+  // Run on initial mount (keeping the effect alive across an immediate online cache paint
+  // so quiet server reconciliation is not aborted), and re-run if offline-blocked -> online.
   const shouldFetch =
-    resolvedState.phase === 'loading' ||
-    (resolvedState.phase === 'offline-blocked' && !isOffline);
+    !resolvedOnce || (resolvedState.phase === 'offline-blocked' && !isOffline);
 
   useEffect(() => {
     if (!shouldFetch) {
@@ -688,11 +709,22 @@ function LazyTaskOverlayHost({
       timezone,
       isOffline,
       signal: controller.signal,
+      onCachedHit: (cached) => {
+        if (!active || controller.signal.aborted) {
+          return;
+        }
+        setResolvedState({ phase: 'resolved', task: cached.task });
+        onUpdateStatusRef.current({
+          status: 'ready',
+          resolvedTarget: cached.resolvedTarget,
+        });
+      },
     })
       .then((res) => {
         if (!active || controller.signal.aborted) {
           return;
         }
+        setResolvedOnce(true);
         if (res.kind === 'live') {
           setResolvedState({ phase: 'resolved', task: res.task });
           onUpdateStatusRef.current({
@@ -749,6 +781,7 @@ function LazyTaskOverlayHost({
         if (!active || controller.signal.aborted) {
           return;
         }
+        setResolvedOnce(true);
         setResolvedState((prev) => ({ ...prev, phase: 'offline-blocked' }));
         onUpdateStatusRef.current({
           status: 'offline',
@@ -931,14 +964,15 @@ function LazyNoteOverlayHost({
     | { readonly phase: 'drive'; readonly item: OverlayDriveItem; readonly showHidden: boolean }
   >({ phase: 'loading' });
 
+  const [resolvedOnce, setResolvedOnce] = useState(false);
+
   const onUpdateStatusRef = useRef(props.onUpdateStatus);
   useLayoutEffect(() => {
     onUpdateStatusRef.current = props.onUpdateStatus;
   }, [props.onUpdateStatus]);
 
   const shouldFetch =
-    resolvedState.phase === 'loading' ||
-    (resolvedState.phase === 'offline-blocked' && !isOffline);
+    !resolvedOnce || (resolvedState.phase === 'offline-blocked' && !isOffline);
 
   useEffect(() => {
     if (!shouldFetch) {
@@ -955,11 +989,22 @@ function LazyNoteOverlayHost({
       notesStagingStore,
       isOffline,
       signal: controller.signal,
+      onCachedHit: (cached) => {
+        if (!active || controller.signal.aborted) {
+          return;
+        }
+        setResolvedState({ phase: 'note', noteId: cached.noteId, title: cached.title });
+        onUpdateStatusRef.current({
+          status: 'ready',
+          resolvedTarget: cached.resolvedTarget,
+        });
+      },
     })
       .then((res) => {
         if (!active || controller.signal.aborted) {
           return;
         }
+        setResolvedOnce(true);
         if (res.kind === 'live') {
           setResolvedState({ phase: 'note', noteId: res.noteId, title: res.title });
           onUpdateStatusRef.current({
@@ -1050,6 +1095,7 @@ function LazyNoteOverlayHost({
         if (!active || controller.signal.aborted) {
           return;
         }
+        setResolvedOnce(true);
         setResolvedState({ phase: 'offline-blocked' });
         onUpdateStatusRef.current({
           status: 'offline',
@@ -1172,14 +1218,15 @@ function LazyDriveOverlayHost({
     | { readonly phase: 'note'; readonly noteId: string; readonly title: string }
   >({ phase: 'loading' });
 
+  const [resolvedOnce, setResolvedOnce] = useState(false);
+
   const onUpdateStatusRef = useRef(props.onUpdateStatus);
   useLayoutEffect(() => {
     onUpdateStatusRef.current = props.onUpdateStatus;
   }, [props.onUpdateStatus]);
 
   const shouldFetch =
-    resolvedState.phase === 'loading' ||
-    (resolvedState.phase === 'offline-blocked' && !isOffline);
+    !resolvedOnce || (resolvedState.phase === 'offline-blocked' && !isOffline);
 
   useEffect(() => {
     if (!shouldFetch) {
@@ -1195,11 +1242,26 @@ function LazyDriveOverlayHost({
       cacheStore,
       isOffline,
       signal: controller.signal,
+      onCachedHit: (cached) => {
+        if (!active || controller.signal.aborted) {
+          return;
+        }
+        setResolvedState({
+          phase: 'drive',
+          item: cached.item,
+          showHidden: cached.item.hidden,
+        });
+        onUpdateStatusRef.current({
+          status: 'ready',
+          resolvedTarget: cached.resolvedTarget,
+        });
+      },
     })
       .then((res) => {
         if (!active || controller.signal.aborted) {
           return;
         }
+        setResolvedOnce(true);
         if (res.kind === 'live') {
           setResolvedState({
             phase: 'drive',
@@ -1289,6 +1351,7 @@ function LazyDriveOverlayHost({
         if (!active || controller.signal.aborted) {
           return;
         }
+        setResolvedOnce(true);
         setResolvedState({ phase: 'offline-blocked' });
         onUpdateStatusRef.current({
           status: 'offline',

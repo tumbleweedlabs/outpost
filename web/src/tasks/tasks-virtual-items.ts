@@ -27,8 +27,10 @@ export type TasksListVirtualItem =
       task: Task;
       groupKey: string;
       groupIndex: number;
-      /** 0-based index across all visible tasks (used for `aria-posinset = rowIndex + 1`). */
+      /** 0-based index across all visible tasks. */
       rowIndex: number;
+      /** 0-based index within the task's group (used for per-group `aria-posinset = groupRowIndex + 1`). */
+      groupRowIndex: number;
     };
 
 export interface TasksListVirtualGroupSpan {
@@ -87,7 +89,8 @@ export function buildTasksListVirtualModel(
       });
     }
 
-    for (const task of visibleRows) {
+    for (let groupRowIndex = 0; groupRowIndex < visibleRows.length; groupRowIndex += 1) {
+      const task = visibleRows[groupRowIndex]!;
       indexByTaskID.set(task.id, items.length);
       items.push({
         kind: 'task',
@@ -96,6 +99,7 @@ export function buildTasksListVirtualModel(
         groupKey: group.key,
         groupIndex,
         rowIndex,
+        groupRowIndex,
       });
       rowIndex += 1;
     }

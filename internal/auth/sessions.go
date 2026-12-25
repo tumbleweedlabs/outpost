@@ -186,7 +186,8 @@ func (s *Service) AuthenticateSession(ctx context.Context, r *http.Request) (*au
 			return nil, authctx.ErrUnauthenticated
 		}
 		if !now.Before(cd) {
-			if s.hasLiveSessionStream != nil && s.hasLiveSessionStream(row.ID) {
+			if (s.hasLiveSessionStream != nil && s.hasLiveSessionStream(row.ID)) ||
+				s.hasPendingExternalAuthFlow(ctx, row.ID, row.WorkspaceID, now) {
 				_, _ = s.store.WriteQueries().CancelSessionClosingForce(ctx, row.ID)
 			} else {
 				s.revokeExpiredSession(ctx, row.ID, row.UserID, row.WorkspaceID, now, "shared_device_closed")
@@ -383,17 +384,31 @@ func (s *Service) reapExpiredSessionRow(ctx context.Context, row sqlcgen.ListExp
 			closedByGrace = true
 		}
 	}
-	if closedByGrace && !expiredByTime && s.hasLiveSessionStream != nil && s.hasLiveSessionStream(row.ID) {
-		_, _ = s.store.WriteQueries().CancelSessionClosingForce(ctx, row.ID)
-		return false
+	if closedByGrace && !expiredByTime {
+		if s.hasLiveSessionStream != nil && s.hasLiveSessionStream(row.ID) {
+			_, _ = s.store.WriteQueries().CancelSessionClosingForce(ctx, row.ID)
+			return false
+		}
+		if s.hasPendingExternalAuthFlow(ctx, row.ID, row.WorkspaceID, now) {
+			return false
+		}
 	}
 	reason := "session_expired"
-	if closedByGrace {
+	if closedByGrace && !expiredByTime {
 		reason = "shared_device_closed"
 	} else if row.SharedDevice != 0 {
 		reason = "shared_device_expired"
 	}
 	return s.revokeExpiredSession(ctx, row.ID, row.UserID, row.WorkspaceID, now, reason)
+}
+
+func (s *Service) hasPendingExternalAuthFlow(ctx context.Context, sessionID, workspaceID string, now time.Time) bool {
+	has, err := s.store.Queries().HasPendingExternalAuthFlow(ctx, sqlcgen.HasPendingExternalAuthFlowParams{
+		SessionID:   nullStr(sessionID),
+		WorkspaceID: workspaceID,
+		Now:         db.FormatTime(now),
+	})
+	return err == nil && has != 0
 }
 
 func (s *Service) revokeExpiredSession(ctx context.Context, sessionID, userID, workspaceID string, now time.Time, reason string) bool {

@@ -865,3 +865,306 @@ func TestSharedDeviceSSERearmsOnInteractiveSlideAndExpiresWhenIdle(t *testing.T)
 		t.Fatal("SSE stream did not close after emitting auth.expired")
 	}
 }
+
+func TestSharedDeviceSSELiveStreamSurvivesPassedCloseDeadlineAndStillExpiresOnIdleAndCap(t *testing.T) {
+	t.Parallel()
+
+	ti := testutil.NewTestInstance(t, testutil.WithEnv(map[string]string{
+		"OUTPOST_AUTH_SHARED_DEVICE_IDLE_MINUTES": "10",
+	}))
+	_, _ = setupAdminHTTP(t, ti, "admin@example.test", "admin", isolationPassword)
+	headers := sameOriginHeaders(ti)
+
+	sharedCookie, sharedSess := loginCookieWithSharedDevice(t, ti, "admin@example.test", isolationPassword, true)
+
+	// Sibling tab calls GET /me and opens SSE BEFORE the closing tab's delayed
+	// beacon commits closing_deadline_at.
+	_ = fetchMeWithSession(t, ti, sharedCookie)
+
+	streamCtx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	req, err := http.NewRequestWithContext(streamCtx, http.MethodGet, ti.URL+"/api/v1/events", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.AddCookie(sharedCookie)
+	resp, err := ti.Client.Do(req)
+	if err != nil {
+		t.Fatalf("GET /api/v1/events: %v", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /api/v1/events status = %d, want 200", resp.StatusCode)
+	}
+
+	lines := make(chan string, 64)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		sc := bufio.NewScanner(resp.Body)
+		for sc.Scan() {
+			lines <- sc.Text()
+		}
+	}()
+
+	waitForLine := func(wantSubstr string) {
+		t.Helper()
+		deadline := time.NewTimer(5 * time.Second)
+		defer deadline.Stop()
+		for {
+			select {
+			case line := <-lines:
+				if strings.Contains(line, wantSubstr) {
+					return
+				}
+			case <-done:
+				t.Fatalf("SSE stream closed before seeing %q", wantSubstr)
+			case <-deadline.C:
+				t.Fatalf("timed out waiting for SSE line containing %q", wantSubstr)
+			}
+		}
+	}
+
+	waitForLine(": connected")
+
+	// Delayed close beacon from closing sibling commits AFTER SSE is open.
+	closeResp, closeBody := doJSONReq(t, ti, http.MethodPost, "/api/v1/auth/shared-session/closing", nil, sharedCookie, headers)
+	assertAccountStatus(t, closeResp, closeBody, http.StatusNoContent, "")
+
+	// Advance +25s (past BOTH the 15s closing_deadline_at AND the 25s SSE ping check).
+	// The live SSE stream must NOT emit auth.expired; it must clear the stale
+	// closing_deadline_at and emit a keepalive ping.
+	ti.Clock.Advance(25 * time.Second)
+	deadline := time.NewTimer(5 * time.Second)
+	for sawPing := false; !sawPing; {
+		select {
+		case line := <-lines:
+			if strings.Contains(line, "auth.expired") {
+				deadline.Stop()
+				t.Fatalf("live SSE stream emitted %q past passed closing_deadline_at", line)
+			}
+			if strings.Contains(line, ": ping") {
+				sawPing = true
+			}
+		case <-done:
+			deadline.Stop()
+			t.Fatal("live SSE stream closed past passed closing_deadline_at")
+		case <-deadline.C:
+			t.Fatal("timed out waiting for SSE ping past passed closing_deadline_at")
+		}
+	}
+	deadline.Stop()
+
+	// Stale closing_deadline_at was cleared and session remains active.
+	var closingDeadline string
+	if err := ti.DB.Reader().QueryRowContext(t.Context(),
+		`SELECT COALESCE(closing_deadline_at, '') FROM sessions WHERE id = ?`, sharedSess.ID,
+	).Scan(&closingDeadline); err != nil {
+		t.Fatalf("query closing_deadline_at: %v", err)
+	}
+	if closingDeadline != "" {
+		t.Fatalf("closing_deadline_at = %q after live SSE ping, want cleared", closingDeadline)
+	}
+	_ = fetchMeWithSession(t, ti, sharedCookie)
+
+	// Idle expiry at +10m MUST still terminate the live SSE stream!
+	ti.Clock.Advance(10 * time.Minute)
+	waitForLine("event: auth.expired")
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("SSE stream did not close after idle expiry")
+	}
+
+	// 8-hour absolute cap MUST still terminate a live SSE stream even with active pings/activity.
+	capCookie, _ := loginCookieWithSharedDevice(t, ti, "admin@example.test", isolationPassword, true)
+	capCtx, capCancel := context.WithCancel(t.Context())
+	defer capCancel()
+	capReq, err := http.NewRequestWithContext(capCtx, http.MethodGet, ti.URL+"/api/v1/events", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	capReq.AddCookie(capCookie)
+	capResp, err := ti.Client.Do(capReq)
+	if err != nil {
+		t.Fatalf("GET /api/v1/events (cap): %v", err)
+	}
+	defer capResp.Body.Close()
+	capLines := make(chan string, 64)
+	capDone := make(chan struct{})
+	go func() {
+		defer close(capDone)
+		sc := bufio.NewScanner(capResp.Body)
+		for sc.Scan() {
+			capLines <- sc.Text()
+		}
+	}()
+	waitCap := func(wantSubstr string) {
+		t.Helper()
+		dl := time.NewTimer(5 * time.Second)
+		defer dl.Stop()
+		for {
+			select {
+			case line := <-capLines:
+				if strings.Contains(line, wantSubstr) {
+					return
+				}
+			case <-capDone:
+				t.Fatalf("cap SSE stream closed before seeing %q", wantSubstr)
+			case <-dl.C:
+				t.Fatalf("timed out waiting for cap SSE line containing %q", wantSubstr)
+			}
+		}
+	}
+	waitCap(": connected")
+
+	// Slide interactively every 8 minutes up to 7h52m, then advance to 8h00m.
+	for step := 0; step < 59; step++ {
+		ti.Clock.Advance(8 * time.Minute)
+		r, b := doJSONReq(t, ti, http.MethodPost, "/api/v1/auth/shared-session/activity", nil, capCookie, headers)
+		assertAccountStatus(t, r, b, http.StatusOK, "")
+	}
+	ti.Clock.Advance(8 * time.Minute) // now +8h00m
+	waitCap("event: auth.expired")
+	select {
+	case <-capDone:
+	case <-time.After(5 * time.Second):
+		t.Fatal("cap SSE stream did not close at 8h absolute cap")
+	}
+}
+
+func TestSharedDevicePendingOIDCAndProviderOAuthSurvivesCloseBeacon(t *testing.T) {
+	t.Parallel()
+
+	idp := newOIDCProvider(t)
+	ti := testutil.NewTestInstance(t,
+		testutil.WithOIDCHTTPClient(idp.server.Client()),
+		testutil.WithEnv(map[string]string{
+			"OUTPOST_AUTH_SHARED_DEVICE_IDLE_MINUTES": "10",
+		}),
+	)
+	const password = "correct horse battery staple"
+	adminUser, adminCookie := setupAdminHTTP(t, ti, "admin@example.test", "admin", password)
+	headers := sameOriginHeaders(ti)
+
+	// Configure OIDC and link admin account.
+	patchResp, patchBody := doJSONReq(t, ti, http.MethodPatch, oidcSettings, map[string]any{
+		"login_mode":    "hybrid",
+		"issuer":        idp.server.URL,
+		"client_id":     "outpost",
+		"client_secret": oidcClientSecret,
+		"display_name":  "Test IdP",
+	}, adminCookie, headers)
+	assertAccountStatus(t, patchResp, patchBody, http.StatusOK, "")
+	markOIDCTested(t, ti)
+
+	claims := map[string]any{"sub": "shared-redirect-sub", "email": "admin@example.test", "email_verified": true}
+	linkFlow := idp.start(t, ti, oidcLink+"/link", adminCookie)
+	linkResp, linkBody := idp.finish(t, ti, linkFlow, adminCookie, claims)
+	assertAccountStatus(t, linkResp, linkBody, http.StatusFound, "")
+
+	// 1. OIDC step-up redirect: browser navigates away -> pagehide sends closing beacon ->
+	// user spends 30s at IdP (>15s grace) -> sweep & prune defer revocation -> callback succeeds!
+	oidcSharedCookie, _ := loginCookieWithSharedDevice(t, ti, "admin@example.test", password, true)
+	stepUpFlow := idp.start(t, ti, "/api/v1/auth/oidc/step-up", oidcSharedCookie)
+
+	closeResp, closeBody := doJSONReq(t, ti, http.MethodPost, "/api/v1/auth/shared-session/closing", nil, oidcSharedCookie, headers)
+	assertAccountStatus(t, closeResp, closeBody, http.StatusNoContent, "")
+
+	ti.Clock.Advance(30 * time.Second)
+	swept, err := ti.Instance.Auth().SweepExpiredSharedDeviceSessions(t.Context())
+	if err != nil || swept != 0 {
+		t.Fatalf("SweepExpiredSharedDeviceSessions during active OIDC step-up = (%d, %v), want (0, nil)", swept, err)
+	}
+	if _, err := ti.Instance.Auth().PruneExpiredAuthState(t.Context()); err != nil {
+		t.Fatalf("PruneExpiredAuthState during active OIDC step-up: %v", err)
+	}
+
+	stepUpClaims := map[string]any{
+		"sub":            "shared-redirect-sub",
+		"email":          "admin@example.test",
+		"email_verified": true,
+		"auth_time":      ti.Clock.Now().UTC().Unix(),
+	}
+	cbResp, cbBody := idp.finish(t, ti, stepUpFlow, oidcSharedCookie, stepUpClaims)
+	assertAccountStatus(t, cbResp, cbBody, http.StatusFound, "")
+	_ = fetchMeWithSession(t, ti, oidcSharedCookie)
+	logoutResp, logoutBody := doJSONReq(t, ti, http.MethodPost, "/api/v1/auth/logout", nil, oidcSharedCookie, headers)
+	assertAccountStatus(t, logoutResp, logoutBody, http.StatusNoContent, "")
+
+	// 2. Abandoned OIDC flow: once the 5m OIDC flow expires, normal close revocation resumes!
+	abandonedCookie, _ := loginCookieWithSharedDevice(t, ti, "admin@example.test", password, true)
+	_ = idp.start(t, ti, "/api/v1/auth/oidc/step-up", abandonedCookie)
+	rAb, bAb := doJSONReq(t, ti, http.MethodPost, "/api/v1/auth/shared-session/closing", nil, abandonedCookie, headers)
+	assertAccountStatus(t, rAb, bAb, http.StatusNoContent, "")
+
+	ti.Clock.Advance(6 * time.Minute) // past 5m OIDC flow lifetime, still inside 10m idle timeout
+	swept, err = ti.Instance.Auth().SweepExpiredSharedDeviceSessions(t.Context())
+	if err != nil || swept != 1 {
+		t.Fatalf("SweepExpiredSharedDeviceSessions after abandoned OIDC flow expired = (%d, %v), want (1, nil)", swept, err)
+	}
+	deadResp, deadBody := doJSONReq(t, ti, http.MethodGet, "/api/v1/me", nil, abandonedCookie, nil)
+	assertAccountStatus(t, deadResp, deadBody, http.StatusUnauthorized, "unauthenticated")
+
+	// 3. Pending Sync/Mail provider OAuth grant protects session >15s past pagehide,
+	// while idle timeout STILL revokes the session even if the 15m grant hasn't expired.
+	if _, err := ti.DB.Writer().ExecContext(t.Context(),
+		`INSERT INTO sync_oauth_applications (id, provider, name, authorization_url, token_url, client_id)
+		 VALUES ('soa_test_1', 'google', 'Google Test', 'https://accounts.google.com/o/oauth2/v2/auth', 'https://oauth2.googleapis.com/token', 'cid')`,
+	); err != nil {
+		t.Fatalf("seed sync_oauth_applications: %v", err)
+	}
+
+	oauthSharedCookie, _ := loginCookieWithSharedDevice(t, ti, "admin@example.test", password, true)
+	grantExpires := ti.Clock.Now().UTC().Add(15 * time.Minute).Format(time.RFC3339Nano)
+	if _, err := ti.DB.Writer().ExecContext(t.Context(),
+		`INSERT INTO sync_oauth_grants (id, workspace_id, application_id, state_hash, verifier_cipher, token_cipher, expires_at, purpose)
+		 VALUES ('sog_test_1', ?, 'soa_test_1', 'pending_state_hash_1', 'ver', '', ?, 'mail')`,
+		adminUser.WorkspaceID, grantExpires,
+	); err != nil {
+		t.Fatalf("seed sync_oauth_grants: %v", err)
+	}
+
+	rOAuthClose, bOAuthClose := doJSONReq(t, ti, http.MethodPost, "/api/v1/auth/shared-session/closing", nil, oauthSharedCookie, headers)
+	assertAccountStatus(t, rOAuthClose, bOAuthClose, http.StatusNoContent, "")
+
+	ti.Clock.Advance(45 * time.Second)
+	swept, err = ti.Instance.Auth().SweepExpiredSharedDeviceSessions(t.Context())
+	if err != nil || swept != 0 {
+		t.Fatalf("SweepExpiredSharedDeviceSessions during pending Mail OAuth grant = (%d, %v), want (0, nil)", swept, err)
+	}
+	// Session survives callback return and cancels closing_deadline_at.
+	_ = fetchMeWithSession(t, ti, oauthSharedCookie)
+
+	// Once grant is completed (token_cipher non-empty, state_hash='used:...'), closing beacon revokes at +15s.
+	if _, err := ti.DB.Writer().ExecContext(t.Context(),
+		`UPDATE sync_oauth_grants SET token_cipher = 'sealed', state_hash = 'used:sog_test_1' WHERE id = 'sog_test_1'`,
+	); err != nil {
+		t.Fatalf("mark grant used: %v", err)
+	}
+	rDoneClose, bDoneClose := doJSONReq(t, ti, http.MethodPost, "/api/v1/auth/shared-session/closing", nil, oauthSharedCookie, headers)
+	assertAccountStatus(t, rDoneClose, bDoneClose, http.StatusNoContent, "")
+	ti.Clock.Advance(auth.SharedDeviceCloseGraceDuration)
+	swept, err = ti.Instance.Auth().SweepExpiredSharedDeviceSessions(t.Context())
+	if err != nil || swept != 1 {
+		t.Fatalf("SweepExpiredSharedDeviceSessions after completed OAuth grant = (%d, %v), want (1, nil)", swept, err)
+	}
+
+	// Idle timeout (10m) MUST still revoke even when a 15m provider OAuth grant is still pending.
+	idleCookie, _ := loginCookieWithSharedDevice(t, ti, "admin@example.test", password, true)
+	grantExpires2 := ti.Clock.Now().UTC().Add(15 * time.Minute).Format(time.RFC3339Nano)
+	if _, err := ti.DB.Writer().ExecContext(t.Context(),
+		`INSERT INTO sync_oauth_grants (id, workspace_id, application_id, state_hash, verifier_cipher, token_cipher, expires_at, purpose)
+		 VALUES ('sog_test_2', ?, 'soa_test_1', 'pending_state_hash_2', 'ver', '', ?, 'sync')`,
+		adminUser.WorkspaceID, grantExpires2,
+	); err != nil {
+		t.Fatalf("seed sync_oauth_grants 2: %v", err)
+	}
+	rIdleClose, bIdleClose := doJSONReq(t, ti, http.MethodPost, "/api/v1/auth/shared-session/closing", nil, idleCookie, headers)
+	assertAccountStatus(t, rIdleClose, bIdleClose, http.StatusNoContent, "")
+	ti.Clock.Advance(10 * time.Minute)
+	swept, err = ti.Instance.Auth().SweepExpiredSharedDeviceSessions(t.Context())
+	if err != nil || swept != 1 {
+		t.Fatalf("SweepExpiredSharedDeviceSessions on idle expiry with pending grant = (%d, %v), want (1, nil)", swept, err)
+	}
+}

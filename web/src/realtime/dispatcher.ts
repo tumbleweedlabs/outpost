@@ -591,6 +591,13 @@ export function createWorkspaceEventDispatcher(
         mailAccounts.queue();
       }
       if (
+        job.kind === 'drive.s3_mutation'
+        && (job.status === 'failed' || job.status === 'cancelled')
+      ) {
+        void queryClient.invalidateQueries({ queryKey: ['drive', userID] });
+        void queryClient.invalidateQueries({ queryKey: ['notes', userID] });
+      }
+      if (
         job.status === 'succeeded'
         && (job.kind === 'drive.search.extract' || job.kind === 'drive.search.rebuild')
       ) {

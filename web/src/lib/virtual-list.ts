@@ -276,15 +276,24 @@ export function useElementScrollMargin(
 
 /**
  * Tracks a list container's document-top offset (`scrollMargin`) for
- * `useWindowVirtualizer` on phone layouts where the window scrolls the list.
+ * `useWindowVirtualizer` on layouts where the window scrolls the list.
  * Observes the parent plus enclosing pane/main ancestors so banners appearing
- * above the list keep `scrollMargin` accurate.
+ * above the list keep `scrollMargin` accurate, and re-attaches automatically
+ * when a list container mounts after an initial empty state.
  */
 export function useWindowScrollMargin(
   listRef: RefObject<HTMLElement | null>,
   enabled: boolean,
 ): number {
   const [margin, setMargin] = useState(0);
+  const [observedNode, setObservedNode] = useState<HTMLElement | null>(null);
+
+  useLayoutEffect(() => {
+    const nextNode = enabled ? listRef.current : null;
+    if (nextNode !== observedNode) {
+      setObservedNode(nextNode);
+    }
+  });
 
   useLayoutEffect(() => {
     if (!enabled || typeof window === 'undefined') {
@@ -303,12 +312,12 @@ export function useWindowScrollMargin(
     read();
     window.addEventListener('resize', read, { passive: true });
     let observer: ResizeObserver | undefined;
-    const node = listRef.current;
+    const node = observedNode ?? listRef.current;
     if (typeof ResizeObserver !== 'undefined' && node) {
       observer = new ResizeObserver(read);
       const targets = new Set<Element>();
       if (node.parentElement) targets.add(node.parentElement);
-      const pane = node.closest('[data-testid="mail-list-pane"], [data-testid="notes-list-pane"], section, aside');
+      const pane = node.closest('[data-testid="mail-list-pane"], [data-testid="notes-list-pane"], [data-testid="tasks-list"], section, aside');
       if (pane) targets.add(pane);
       const main = node.closest('main');
       if (main) targets.add(main);
@@ -318,14 +327,41 @@ export function useWindowScrollMargin(
       window.removeEventListener('resize', read);
       observer?.disconnect();
     };
-  }, [enabled, listRef]);
+  }, [enabled, listRef, observedNode]);
 
   return margin;
 }
 
+function parseCSSLengthPx(
+  raw: string,
+  rootStyle: CSSStyleDeclaration,
+  rootFontSize: number,
+  depth = 0,
+): number | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  if (trimmed.startsWith('var(') && trimmed.endsWith(')') && depth < 4) {
+    const inner = trimmed.slice(4, -1);
+    const commaIdx = inner.indexOf(',');
+    const propName = (commaIdx >= 0 ? inner.slice(0, commaIdx) : inner).trim();
+    const fallback = commaIdx >= 0 ? inner.slice(commaIdx + 1).trim() : '';
+    const resolved = rootStyle.getPropertyValue(propName);
+    const fromProp = parseCSSLengthPx(resolved, rootStyle, rootFontSize, depth + 1);
+    if (fromProp !== null) return fromProp;
+    return fallback ? parseCSSLengthPx(fallback, rootStyle, rootFontSize, depth + 1) : null;
+  }
+  const match = /^(-?\d+(?:\.\d+)?|\.\d+)(px|rem|em)?$/i.exec(trimmed);
+  if (!match) return null;
+  const value = Number.parseFloat(match[1]!);
+  if (!Number.isFinite(value)) return null;
+  const unit = (match[2] ?? 'px').toLowerCase();
+  if (unit === 'rem' || unit === 'em') return value * rootFontSize;
+  return value;
+}
+
 /**
- * Reads the resolved pixel top inset for a sticky section header inside `listEl`
- * (e.g. `calc(var(--workspace-sticky-top) + var(--pillar-bar-size))` on phone).
+ * Reads the resolved pixel top inset for a sticky section header or persistent
+ * top chrome above `listEl` (e.g. `--workspace-sticky-top` + `.pillar-bar`).
  */
 export function readStickyTopInset(listEl: HTMLElement | null, fallback = 0): number {
   if (typeof window === 'undefined' || !listEl) return fallback;
@@ -335,17 +371,43 @@ export function readStickyTopInset(listEl: HTMLElement | null, fallback = 0): nu
     if (Number.isFinite(top) && top >= 0) return Math.round(top);
   }
   const rootStyle = window.getComputedStyle(document.documentElement);
-  const workspaceTop = Number.parseFloat(rootStyle.getPropertyValue('--workspace-sticky-top')) || 0;
-  const barEl = listEl.closest('[data-testid="mail-list-pane"]')?.querySelector<HTMLElement>('.pillar-bar');
-  const barHeight = barEl ? Math.round(barEl.getBoundingClientRect().height) : 0;
-  const computed = Math.round(workspaceTop + barHeight);
+  const rootFontSize = Number.parseFloat(rootStyle.fontSize) || 16;
+
+  let workspaceTop = parseCSSLengthPx(
+    rootStyle.getPropertyValue('--workspace-sticky-top'),
+    rootStyle,
+    rootFontSize,
+  );
+  if (workspaceTop === null) {
+    const headerEl = document.querySelector<HTMLElement>('.workspace-header');
+    const headerRectHeight = headerEl ? Math.round(headerEl.getBoundingClientRect().height) : 0;
+    workspaceTop = headerRectHeight;
+  }
+
+  const scope =
+    listEl.closest('[data-testid="mail-list-pane"], [data-activity-state="visible"], .work-surface, main')
+    ?? document.documentElement;
+  const barEl = scope.querySelector<HTMLElement>('.pillar-bar');
+  let barHeight = 0;
+  if (barEl) {
+    const rectHeight = Math.round(barEl.getBoundingClientRect().height);
+    if (rectHeight > 0) {
+      barHeight = rectHeight;
+    } else {
+      barHeight = Math.round(
+        parseCSSLengthPx(rootStyle.getPropertyValue('--pillar-bar-size'), rootStyle, rootFontSize) ?? 0,
+      );
+    }
+  }
+
+  const computed = Math.round(Math.max(0, workspaceTop) + Math.max(0, barHeight));
   return computed > 0 ? computed : fallback;
 }
 
 /**
- * Tracks the resolved sticky top inset (in pixels) for phone window-virtualized
- * lists so `scrollPaddingStart` and sticky section transitions account for the
- * persistent bar above the list.
+ * Tracks the resolved sticky top inset (in pixels) for window-virtualized
+ * lists so `scrollPaddingStart` and sticky section transitions account for
+ * persistent top chrome without querying layout on scroll events.
  */
 export function useStickyTopInset(
   listRef: RefObject<HTMLElement | null>,
@@ -353,6 +415,14 @@ export function useStickyTopInset(
   fallback = 0,
 ): number {
   const [inset, setInset] = useState(enabled ? fallback : 0);
+  const [observedNode, setObservedNode] = useState<HTMLElement | null>(null);
+
+  useLayoutEffect(() => {
+    const nextNode = enabled ? listRef.current : null;
+    if (nextNode !== observedNode) {
+      setObservedNode(nextNode);
+    }
+  });
 
   useLayoutEffect(() => {
     if (!enabled || typeof window === 'undefined') {
@@ -365,12 +435,35 @@ export function useStickyTopInset(
     };
     read();
     window.addEventListener('resize', read, { passive: true });
-    window.addEventListener('scroll', read, { passive: true });
+    let resizeObserver: ResizeObserver | undefined;
+    const node = observedNode ?? listRef.current;
+    if (typeof ResizeObserver !== 'undefined') {
+      resizeObserver = new ResizeObserver(read);
+      const targets = new Set<Element>([document.documentElement]);
+      const headerEl = document.querySelector<HTMLElement>('.workspace-header');
+      if (headerEl) targets.add(headerEl);
+      if (node) {
+        targets.add(node);
+        const scope = node.closest('[data-testid="mail-list-pane"], [data-activity-state="visible"], .work-surface, main');
+        const barEl = scope?.querySelector<HTMLElement>('.pillar-bar');
+        if (barEl) targets.add(barEl);
+      }
+      for (const target of targets) resizeObserver.observe(target);
+    }
+    let mutationObserver: MutationObserver | undefined;
+    if (typeof MutationObserver !== 'undefined') {
+      mutationObserver = new MutationObserver(read);
+      mutationObserver.observe(document.documentElement, {
+        attributes: true,
+        attributeFilter: ['style', 'data-surface', 'data-header-hidden'],
+      });
+    }
     return () => {
       window.removeEventListener('resize', read);
-      window.removeEventListener('scroll', read);
+      resizeObserver?.disconnect();
+      mutationObserver?.disconnect();
     };
-  }, [enabled, fallback, listRef]);
+  }, [enabled, fallback, listRef, observedNode]);
 
   return inset;
 }

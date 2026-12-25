@@ -143,7 +143,6 @@ DELETE FROM sessions
 WHERE revoked_at IS NOT NULL
    OR idle_expires_at <= ?1
    OR absolute_expires_at <= ?1
-   OR (closing_deadline_at IS NOT NULL AND closing_deadline_at <= ?1)
 `
 
 func (q *Queries) DeleteExpiredOrRevokedSessions(ctx context.Context, now string) (int64, error) {
@@ -404,6 +403,33 @@ func (q *Queries) GetUserWithWorkspaceByIdentifier(ctx context.Context, arg GetU
 		&i.WorkspaceID,
 	)
 	return i, err
+}
+
+const hasPendingExternalAuthFlow = `-- name: HasPendingExternalAuthFlow :one
+SELECT CASE WHEN EXISTS (
+    SELECT 1 FROM oidc_flows f
+    WHERE f.session_id = ?1
+      AND f.expires_at > ?2
+) OR EXISTS (
+    SELECT 1 FROM sync_oauth_grants g
+    WHERE g.workspace_id = ?3
+      AND g.token_cipher = ''
+      AND g.state_hash NOT LIKE 'used:%'
+      AND g.expires_at > ?2
+) THEN 1 ELSE 0 END
+`
+
+type HasPendingExternalAuthFlowParams struct {
+	SessionID   sql.NullString `json:"session_id"`
+	Now         string         `json:"now"`
+	WorkspaceID string         `json:"workspace_id"`
+}
+
+func (q *Queries) HasPendingExternalAuthFlow(ctx context.Context, arg HasPendingExternalAuthFlowParams) (int64, error) {
+	row := q.db.QueryRowContext(ctx, hasPendingExternalAuthFlow, arg.SessionID, arg.Now, arg.WorkspaceID)
+	var column_1 int64
+	err := row.Scan(&column_1)
+	return column_1, err
 }
 
 const insertInstanceBootstrap = `-- name: InsertInstanceBootstrap :exec

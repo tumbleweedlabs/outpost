@@ -165,6 +165,13 @@ describe('Tasks Board & List virtualization, ARIA, DOM ceiling, and keyboard/mul
     expect(collapsedModel.totalVisibleTasks).toBe(350);
     expect(collapsedModel.indexByTaskID.has('tsk_0')).toBe(true);
     expect(collapsedModel.indexByTaskID.has('tsk_350')).toBe(false);
+    // Per-group row index resets to 0 for each group's own <ul>.
+    const firstTodoIdx = collapsedModel.indexByTaskID.get('tsk_200')!;
+    const firstTodoItem = collapsedModel.items[firstTodoIdx];
+    expect(firstTodoItem?.kind).toBe('task');
+    if (firstTodoItem?.kind === 'task') {
+      expect(firstTodoItem.groupRowIndex).toBe(0);
+    }
 
     const expandedModel = buildTasksListVirtualModel(groups, true);
     expect(expandedModel.totalVisibleTasks).toBe(400);
@@ -195,7 +202,7 @@ describe('Tasks Board & List virtualization, ARIA, DOM ceiling, and keyboard/mul
     expect(html).toContain('data-testid="tasks-list-group-done"');
     expect(html).toContain('aria-rowcount="350"');
     expect(html).toContain('aria-posinset="1"');
-    expect(html).toContain('aria-setsize="350"');
+    expect(html).toContain('aria-setsize="200"');
     expect(html).toContain('data-selected="true"');
 
     const renderedRows = (html.match(/class="tasks-row"/g) ?? []).length;

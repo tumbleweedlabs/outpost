@@ -95,13 +95,13 @@ func (s *Service) SessionExpiresAt(ctx context.Context, p *authctx.Principal) (t
 		return time.Time{}, false
 	}
 	now := s.clock.Now().UTC()
-	session, err := s.store.Queries().GetUsableSession(ctx, sqlcgen.GetUsableSessionParams{
+	session, err := s.store.Queries().GetUnrevokedSessionForLiveness(ctx, sqlcgen.GetUnrevokedSessionForLivenessParams{
 		ID: p.TokenID, UserID: p.UserID, WorkspaceID: p.WorkspaceID, Now: db.FormatTime(now),
 	})
 	if err != nil {
 		return time.Time{}, false
 	}
-	return s.usableSessionExpiry(session, now)
+	return s.usableSessionExpiryForLiveStream(ctx, p, session, now)
 }
 
 // AdminSessionStillActive rechecks both session validity and current active
@@ -130,25 +130,38 @@ func (s *Service) AdminSessionExpiresAt(ctx context.Context, p *authctx.Principa
 	return s.SessionExpiresAt(ctx, p)
 }
 
-func (s *Service) usableSessionExpiry(session sqlcgen.GetUsableSessionRow, now time.Time) (time.Time, bool) {
-	idleExp, err := parseTimestamp(session.IdleExpiresAt)
-	if err != nil {
+func (s *Service) usableSessionExpiryForLiveStream(ctx context.Context, p *authctx.Principal, session sqlcgen.GetUnrevokedSessionForLivenessRow, now time.Time) (time.Time, bool) {
+	timeEffective, active := s.sessionTimeExpiry(session.SharedDevice, session.LastSeenAt, session.IdleExpiresAt, session.AbsoluteExpiresAt, now)
+	if !active {
 		return time.Time{}, false
 	}
-	absExp, err := parseTimestamp(session.AbsoluteExpiresAt)
-	if err != nil {
-		return time.Time{}, false
-	}
-	effective := idleExp
-	if session.SharedDevice != 0 {
-		if lastSeen, lerr := parseTimestamp(session.LastSeenAt); lerr == nil {
-			if policyCap := lastSeen.Add(s.SharedDeviceIdleDuration()); policyCap.Before(effective) {
-				effective = policyCap
+	effective := timeEffective
+	if session.ClosingDeadlineAt.Valid && session.ClosingDeadlineAt.String != "" {
+		cd, cerr := parseTimestamp(session.ClosingDeadlineAt.String)
+		if cerr != nil {
+			return time.Time{}, false
+		}
+		if !now.Before(cd) {
+			if s.hasLiveSessionStream != nil && s.hasLiveSessionStream(p.TokenID) {
+				_, _ = s.store.WriteQueries().CancelSessionClosingForce(ctx, p.TokenID)
+				return timeEffective, true
 			}
+			if s.hasPendingExternalAuthFlow(ctx, p.TokenID, p.WorkspaceID, now) {
+				return timeEffective, true
+			}
+			return time.Time{}, false
+		}
+		if cd.Before(effective) {
+			effective = cd
 		}
 	}
-	if absExp.Before(effective) {
-		effective = absExp
+	return effective, true
+}
+
+func (s *Service) usableSessionExpiry(session sqlcgen.GetUsableSessionRow, now time.Time) (time.Time, bool) {
+	effective, active := s.sessionTimeExpiry(session.SharedDevice, session.LastSeenAt, session.IdleExpiresAt, session.AbsoluteExpiresAt, now)
+	if !active {
+		return time.Time{}, false
 	}
 	if session.ClosingDeadlineAt.Valid && session.ClosingDeadlineAt.String != "" {
 		cd, cerr := parseTimestamp(session.ClosingDeadlineAt.String)
@@ -158,6 +171,32 @@ func (s *Service) usableSessionExpiry(session sqlcgen.GetUsableSessionRow, now t
 		if cd.Before(effective) {
 			effective = cd
 		}
+	}
+	if !now.Before(effective) {
+		return time.Time{}, false
+	}
+	return effective, true
+}
+
+func (s *Service) sessionTimeExpiry(sharedDevice int64, lastSeenRaw, idleRaw, absRaw string, now time.Time) (time.Time, bool) {
+	idleExp, err := parseTimestamp(idleRaw)
+	if err != nil {
+		return time.Time{}, false
+	}
+	absExp, err := parseTimestamp(absRaw)
+	if err != nil {
+		return time.Time{}, false
+	}
+	effective := idleExp
+	if sharedDevice != 0 {
+		if lastSeen, lerr := parseTimestamp(lastSeenRaw); lerr == nil {
+			if policyCap := lastSeen.Add(s.SharedDeviceIdleDuration()); policyCap.Before(effective) {
+				effective = policyCap
+			}
+		}
+	}
+	if absExp.Before(effective) {
+		effective = absExp
 	}
 	if !now.Before(effective) {
 		return time.Time{}, false

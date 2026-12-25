@@ -112,8 +112,9 @@ test.describe('Drive', () => {
     await expect(row).toHaveCount(0);
 
     await page.getByRole('link', { name: 'Drive', exact: true }).click();
-    await reports();
+    // Navigation Rail returns directly to the last open Drive folder (Reports).
     const table = page.getByRole('table', { name: 'Reports list' });
+    await expect(table).toBeVisible();
     await expect(table.getByRole('cell', { name: 'Launch.txt', exact: true })).toBeVisible();
     await page.getByRole('region', { name: 'Reports', exact: true }).dispatchEvent('drop', { dataTransfer });
     await tray.getByRole('button', { name: 'Keep both', exact: true }).click();
@@ -456,7 +457,7 @@ test.describe('Drive', () => {
       const longName = 'Quarterly planning notes for the whole team and everyone else.txt';
       await writeFile(join(reportsDir, longName), 'long');
       await writeFile(join(reportsDir, 'Budget 2027.xlsx'), 'budget');
-      await expect(root).toHaveAttribute('aria-rowcount', '21');
+      await expect(root).toHaveAttribute('aria-rowcount', '22');
 
       // Drive opens on the files: no sidebar, no page heading, at least six whole rows, nothing wider than the screen.
       await page.reload();
@@ -2541,6 +2542,23 @@ test.describe('Drive', () => {
     const folderID = new URL(page.url()).searchParams.get('folder');
     expect(folderID).toBeTruthy();
 
+    // Clear IndexedDB cache on a clean same-origin route (no open IDB handles)
+    // before reloading so the missing-target test exercises cold 2-page server pagination.
+    await page.goto('/readyz');
+    await page.evaluate(async () => {
+      const dbs = await indexedDB.databases?.();
+      await Promise.all(
+        (dbs ?? [])
+          .filter((d) => d.name?.startsWith('outpost-cache-v1-'))
+          .map((d) => new Promise<void>((resolve) => {
+            const req = indexedDB.deleteDatabase(d.name!);
+            req.onsuccess = () => resolve();
+            req.onerror = () => resolve();
+            req.onblocked = () => resolve();
+          })),
+      );
+    });
+
     let listRequests = 0;
     const onRequest = (req: { url: () => string }) => {
       const url = new URL(req.url());
@@ -2556,7 +2574,7 @@ test.describe('Drive', () => {
     await page.goto(`/drive?folder=${encodeURIComponent(folderID!)}&select=itm_missing_target`);
 
     // Pages through both pages, clears `select=` once exhausted, selects nothing, and stops fetching.
-    await expect(table).toHaveAttribute('aria-rowcount', '56');
+    await expect(table).toHaveAttribute('aria-rowcount', '57');
     await expect(page).not.toHaveURL(/select=/);
     await expect(page.getByRole('button', { name: 'Load more', exact: true })).toHaveCount(0);
     await expect(selection).toHaveCount(0);
@@ -2635,8 +2653,8 @@ test.describe('Drive', () => {
     const listEnd = page.getByTestId('drive-list-end');
     const selection = page.getByRole('group', { name: 'Selection actions' });
 
-    // Initial page loads 50 rows without eagerly fetching page 2 or rendering a Load more button.
-    await expect(table).toHaveAttribute('aria-rowcount', '50');
+    // Initial page loads 50 rows (+ 1 header row) without eagerly fetching page 2 or rendering a Load more button.
+    await expect(table).toHaveAttribute('aria-rowcount', '51');
     await expect(rows.first()).toBeVisible();
     await expect(page.getByRole('button', { name: 'Load more' })).toHaveCount(0);
     await expect(listEnd).toHaveText('Loading more files…');
@@ -2649,9 +2667,9 @@ test.describe('Drive', () => {
     await row002.getByRole('cell').nth(1).click({ modifiers: ['ControlOrMeta'] });
     await expect(selection.getByText('2 selected', { exact: true })).toBeVisible();
 
-    // Scrolling to the end auto-loads page 2 (50 -> 100 rows) while preserving active multi-selection.
+    // Scrolling to the end auto-loads page 2 (50 -> 100 rows + 1 header row) while preserving active multi-selection.
     await listEnd.scrollIntoViewIfNeeded();
-    await expect(table).toHaveAttribute('aria-rowcount', '100');
+    await expect(table).toHaveAttribute('aria-rowcount', '101');
     await expect(selection.getByText('2 selected', { exact: true })).toBeVisible();
     expect(page3Cursor).toBeTruthy();
     expect(page3FailureCount).toBe(0);
@@ -2660,13 +2678,13 @@ test.describe('Drive', () => {
     await listEnd.scrollIntoViewIfNeeded();
     await expect(listEnd).toContainText('Could not load more files.');
     await expect(listEnd.getByRole('button', { name: 'Try again' })).toBeVisible();
-    await expect(table).toHaveAttribute('aria-rowcount', '100');
+    await expect(table).toHaveAttribute('aria-rowcount', '101');
     expect(page3FailureCount).toBe(2);
 
     // Clicking Try again after recovery loads the remaining 2 files and keeps the active selection intact.
     failPage3 = false;
     await listEnd.getByRole('button', { name: 'Try again' }).click();
-    await expect(table).toHaveAttribute('aria-rowcount', '102');
+    await expect(table).toHaveAttribute('aria-rowcount', '103');
     await expect(listEnd).toHaveText('No more files');
     await expect(selection.getByText('2 selected', { exact: true })).toBeVisible();
     await page.evaluate(() => window.scrollTo(0, 0));

@@ -595,9 +595,25 @@ export async function executeOptimisticDriveMove(
   );
   const toastToken = claimSharedToastToken(toastID);
   const label = items.length === 1 ? items[0]!.name : `${items.length} items`;
+  let undoTriggered = false;
+  let resolveDone!: (undo?: () => Promise<string | void>) => void;
+  const donePromise = new Promise<(() => Promise<string | void>) | undefined>((resolve) => {
+    resolveDone = resolve;
+  });
   showToast({
     id: toastID,
     message: `${label} moved to ${destInfo.name}`,
+    action: runUndo
+      ? {
+          label: 'Undo',
+          run: () => {
+            undoTriggered = true;
+            void donePromise.then((undo) => {
+              if (undo) runUndo(undo);
+            });
+          },
+        }
+      : undefined,
   });
 
   const invalidateDrive = () => queryClient.invalidateQueries({ queryKey: ['drive', userID] });
@@ -607,7 +623,8 @@ export async function executeOptimisticDriveMove(
     tx.commit({
       onIdle: queued ? undefined : invalidateDrive,
     });
-    if (isLatestSharedToastToken(toastID, toastToken)) {
+    resolveDone(outcome.undo);
+    if (!undoTriggered && isLatestSharedToastToken(toastID, toastToken)) {
       const undo = outcome.undo;
       showToast({
         id: toastID,
@@ -619,6 +636,7 @@ export async function executeOptimisticDriveMove(
     }
     return true;
   } catch (error) {
+    resolveDone(undefined);
     tx.rollback({ onIdle: invalidateDrive });
     if (isLatestSharedToastToken(toastID, toastToken)) {
       closeToast(toastID);
@@ -656,10 +674,26 @@ export async function executeOptimisticDriveTrash(
   const optimisticCopy = items.length === 1
     ? formatSingleTrashToast(items[0]!.name, 'item')
     : formatBulkTrashToast(items.length, 'item');
+  let undoTriggered = false;
+  let resolveDone!: (undo?: () => Promise<string | void>) => void;
+  const donePromise = new Promise<(() => Promise<string | void>) | undefined>((resolve) => {
+    resolveDone = resolve;
+  });
   showToast({
     id: toastID,
     message: optimisticCopy.message,
     titleParts: optimisticCopy.titleParts,
+    action: runUndo
+      ? {
+          label: 'Undo',
+          run: () => {
+            undoTriggered = true;
+            void donePromise.then((undo) => {
+              if (undo) runUndo(undo);
+            });
+          },
+        }
+      : undefined,
   });
 
   const invalidateDriveAndShares = async () => {
@@ -675,7 +709,8 @@ export async function executeOptimisticDriveTrash(
       onIdle: queued ? undefined : invalidateDriveAndShares,
     });
     onConfirmed?.();
-    if (isLatestSharedToastToken(toastID, toastToken)) {
+    resolveDone(outcome.undo);
+    if (!undoTriggered && isLatestSharedToastToken(toastID, toastToken)) {
       const undo = outcome.undo;
       showToast({
         id: toastID,
@@ -687,6 +722,7 @@ export async function executeOptimisticDriveTrash(
     }
     return true;
   } catch (error) {
+    resolveDone(undefined);
     tx.rollback({ onIdle: invalidateDriveAndShares });
     if (isLatestSharedToastToken(toastID, toastToken)) {
       closeToast(toastID);

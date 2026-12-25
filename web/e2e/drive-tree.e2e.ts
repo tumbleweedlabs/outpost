@@ -13,6 +13,11 @@ async function checkDropHighlight(page: Page, source: Locator, target: Locator):
   try {
     await source.dispatchEvent('dragstart', { dataTransfer: transfer });
     await target.dispatchEvent('dragover', { dataTransfer: transfer });
+    // React 19 schedules continuous `dragover` state updates asynchronously;
+    // wait for the browser paint commit before reading the DOM attribute.
+    await page.evaluate(
+      () => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))),
+    );
     const value = await target.getAttribute('data-drive-drop');
     await target.dispatchEvent('dragleave', { dataTransfer: transfer });
     await source.dispatchEvent('dragend', { dataTransfer: transfer });
@@ -32,12 +37,23 @@ test.describe('Drive sidebar folder tree', () => {
 
     await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
 
+    // Keep recursive background tree prewarm and background warmup fetches out of
+    // this lazy per-branch expansion assertion.
+    await page.route(
+      (url) => url.pathname === '/api/v1/drive/items' && url.searchParams.get('recursive') === 'true',
+      async (route) => {
+        await route.abort();
+      },
+    );
+
     const rootListingRequests: Array<string | null> = [];
     const folderTreeRequests: Array<string | null> = [];
     page.on('request', (request) => {
       if (request.method() !== 'GET') return;
+      if (request.headers()['x-outpost-activity'] === 'background') return;
       const url = new URL(request.url());
       if (url.pathname !== '/api/v1/drive/items') return;
+      if (url.searchParams.get('recursive') === 'true') return;
       if (url.searchParams.get('parent_id') === null && !url.searchParams.get('view')) {
         rootListingRequests.push(url.searchParams.get('folders_only'));
       }
@@ -552,6 +568,15 @@ test.describe('Drive sidebar folder tree', () => {
     const fetchedParents: Array<string | null> = [];
     let failFilesPage2 = true;
     let filesPage2Failures = 0;
+
+    // Keep recursive background tree prewarm from short-circuiting this branch-pagination test
+    // (mirrors large Drive trees where recursive prewarm does not pre-seed every branch).
+    await page.route(
+      (url) => url.pathname === '/api/v1/drive/items' && url.searchParams.get('recursive') === 'true',
+      async (route) => {
+        await route.abort();
+      },
+    );
 
     await page.route(
       (url) => url.pathname === '/api/v1/drive/items' && url.searchParams.get('folders_only') === 'true',

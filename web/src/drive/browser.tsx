@@ -1573,7 +1573,7 @@ export function DriveBrowser({ userID, folder, view, file, preview, select: sele
             {showListing && (items.length > 0 || draftFolder ? (
               <DriveEntries items={items} label={label} layout={layout} sort={sort} order={order}
                 selection={selection} contextActions={itemActions} startDrag={startDrag} endDrag={endDrag} readOnly={readOnly}
-                starsPending={false} toggleStar={(item) => stars.mutate({ items: [item], starred: !item.starred })}
+                toggleStar={(item) => stars.mutate({ items: [item], starred: !item.starred })}
                 dropTarget={dropTarget} ancestors={[...trail]} renderName={(item) => renderItemName(item, <ItemName name={item.name} kind={item.kind} />, entryIcon(item))}
                 setSort={changeSort} editingID={editingID}
                 compact={phone} releaseAfterMenu={phone ? releaseAfterMenu : undefined}

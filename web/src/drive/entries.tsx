@@ -50,7 +50,7 @@ type EntryProps = {
   selection: DriveEntrySelection;
   items: Item[]; label: string; layout: Layout; sort: DriveSort; order: DriveOrder;
   contextActions: ReactNode;
-  toggleStar: (item: Item) => void; starsPending: boolean;
+  toggleStar: (item: Item) => void;
   startDrag: (event: DragEvent, item: Item) => void; endDrag: () => void;
   dropTarget: DropTarget; ancestors: readonly string[];
   readOnly?: boolean;
@@ -125,7 +125,6 @@ export function DriveEntries(props: EntryProps) {
     startDrag,
     endDrag,
     toggleStar,
-    starsPending,
   } = props;
   const [draggingID, setDraggingID] = useState<string | null>(null);
 
@@ -158,12 +157,12 @@ export function DriveEntries(props: EntryProps) {
     (item: Item) => (
       <Tip label={item.starred ? 'Unstar' : 'Star'}>
         <button type="button" className="icon-button drive-star" aria-label={'Star ' + item.name}
-          aria-pressed={item.starred} aria-disabled={starsPending} onClick={() => { if (!starsPending) toggleStar(item); }}>
+          aria-pressed={item.starred} onClick={() => toggleStar(item)}>
           <Star size={16} strokeWidth={1.5} aria-hidden="true" />
         </button>
       </Tip>
     ),
-    [starsPending, toggleStar],
+    [toggleStar],
   );
 
   return (
@@ -337,7 +336,7 @@ function VirtualizedDriveTable({
         className="drive-table"
         role="table"
         aria-label={label + ' list'}
-        aria-rowcount={items.length}
+        aria-rowcount={items.length + 1 + (draft ? 1 : 0)}
         data-virtualized="true"
         data-compact={compact ? '' : undefined}
         data-selecting={compact && selection.touchMode ? true : undefined}
@@ -381,6 +380,7 @@ function VirtualizedDriveTable({
                   ref={virtualizer.measureElement}
                   data-index={vItem.index}
                   role="row"
+                  aria-rowindex={2}
                   className="drive-draft"
                   style={{ transform: `translateY(${offsetY}px)` }}
                 >
@@ -393,6 +393,7 @@ function VirtualizedDriveTable({
                   ref={virtualizer.measureElement}
                   data-index={vItem.index}
                   role="row"
+                  aria-rowindex={2}
                   className="drive-draft"
                   style={{ transform: `translateY(${offsetY}px)` }}
                 >
@@ -407,6 +408,7 @@ function VirtualizedDriveTable({
 
             const { item, itemIndex } = entry;
             const isLast = itemIndex === items.length - 1;
+            const rowIndex = itemIndex + (draft ? 3 : 2);
             const rowStyle = { transform: `translateY(${offsetY}px)` };
 
             if (compact) {
@@ -417,7 +419,7 @@ function VirtualizedDriveTable({
                   data-index={vItem.index}
                   data-last-row={isLast ? 'true' : undefined}
                   role="row"
-                  aria-rowindex={itemIndex + 2}
+                  aria-rowindex={rowIndex}
                   aria-posinset={itemIndex + 1}
                   aria-setsize={items.length}
                   style={rowStyle}
@@ -454,7 +456,7 @@ function VirtualizedDriveTable({
                 data-index={vItem.index}
                 data-last-row={isLast ? 'true' : undefined}
                 role="row"
-                aria-rowindex={itemIndex + 2}
+                aria-rowindex={rowIndex}
                 aria-posinset={itemIndex + 1}
                 aria-setsize={items.length}
                 style={rowStyle}

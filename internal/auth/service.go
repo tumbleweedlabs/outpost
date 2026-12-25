@@ -513,17 +513,19 @@ func (s *Service) PruneExpiredAuthState(ctx context.Context) (int64, error) {
 	// Run unified session teardown (push subscriptions, session OAuth families,
 	// pending OAuth, mobile pairing codes, and close-grace audit logs) before
 	// deleting expired or closed session rows.
-	if rows, lerr := s.store.Queries().ListExpiredUnrevokedSessions(ctx, sqlcgen.ListExpiredUnrevokedSessionsParams{
+	rows, err := s.store.Queries().ListExpiredUnrevokedSessions(ctx, sqlcgen.ListExpiredUnrevokedSessionsParams{
 		Now:                nowStr,
 		SharedDeviceCutoff: sharedCutoff,
-	}); lerr == nil {
-		for _, row := range rows {
-			s.reapExpiredSessionRow(ctx, row, now)
-		}
+	})
+	if err != nil {
+		return 0, err
+	}
+	for _, row := range rows {
+		s.reapExpiredSessionRow(ctx, row, now)
 	}
 
 	var total int64
-	err := s.store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
+	err = s.store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
 		n1, err := q.DeleteExpiredOrRevokedSessions(ctx, nowStr)
 		if err != nil {
 			return err

@@ -62,8 +62,8 @@ test('Tasks Board renders 4 default Columns, supports quick-add (c/n/+ New), che
   await expect(quickAdd).toHaveCount(0);
 
   // Story 7: pressing `n` also focuses Inbox quick-add, and clicking + New does too.
-  // Hold the POST until the input commits disabled so focus restoration after
-  // re-enabling is exercised deterministically even on a fast machine.
+  // Hold the POST to prove optimistic quick-add inserts immediately while keeping
+  // the input enabled, cleared, and focused for rapid entry.
   await page.keyboard.press('n');
   await expect(quickAdd).toBeFocused();
   await quickAdd.fill('Write weekly notes');
@@ -76,12 +76,15 @@ test('Tasks Board renders 4 default Columns, supports quick-add (c/n/+ New), che
     if (route.request().method() === 'POST') {
       await createGate;
     }
-    await route.continue();
+    await route.continue().catch(() => {});
   };
   await page.route(tasksCreateURL, createRoute);
   try {
     await quickAdd.press('Enter');
-    await expect(quickAdd).toBeDisabled();
+    await expect(inboxCol).toContainText('Write weekly notes');
+    await expect(quickAdd).toBeEnabled();
+    await expect(quickAdd).toHaveValue('');
+    await expect(quickAdd).toBeFocused();
     releaseCreate();
     await expect(inboxCol.getByTestId('task-card-T-02')).toContainText('Write weekly notes');
     await expect(quickAdd).toBeFocused();

@@ -18,7 +18,9 @@ import { CalendarScreen } from '../screens/calendar/CalendarScreen';
 import { TasksScreen } from '../screens/tasks/TasksScreen';
 import {
   openCacheDatabase,
+  upsertCalendarSearchItems,
   upsertDriveSearchItems,
+  upsertNotesOfflineText,
   upsertTaskSearchItems,
 } from '../storage';
 import { createNodeSqliteDriver } from '../storage/node-sqlite-adapter';
@@ -2603,5 +2605,284 @@ describe('OverlayDetailHost & DeletedAppLinkChip', () => {
 
     expect(visited.size).toBeGreaterThan(10);
     expect(forbiddenHits).toEqual([]);
+  });
+
+  it('paints cached Calendar Event, Task, Note, and Drive overlays SQLite-first while online without offline banner and reconciles quietly in the background', async () => {
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false, gcTime: 0 } },
+    });
+    const dir = await mkdtemp(path.join(tmpdir(), 'outpost-overlay-sqlite-first-'));
+    const opened = await openCacheDatabase({
+      driver: createNodeSqliteDriver(),
+      dbPath: path.join(dir, 'cache.db'),
+    });
+
+    // Seed all 4 items in cache.db.
+    await upsertCalendarSearchItems(opened.store, [
+      {
+        eventId: 'evt_warm_1',
+        calendarId: 'cal_work',
+        calendarName: 'Work',
+        summary: 'Cached Event Title',
+        location: '',
+        description: '',
+        attendees: [],
+        start: '2026-12-20T10:00:00Z',
+        end: '2026-12-20T11:00:00Z',
+        wallStart: '2026-12-20T10:00:00',
+        wallEnd: '2026-12-20T11:00:00',
+        timezone: 'UTC',
+        allDay: false,
+        recurring: false,
+        etag: '"e1"',
+      },
+    ]);
+    await upsertTaskSearchItems(opened.store, [
+      {
+        taskId: 'tsk_warm_1',
+        taskNumber: 77,
+        ref: 'T-77',
+        columnId: 'col_inbox',
+        columnName: 'Inbox',
+        title: 'Cached Task Title',
+        description: '',
+        priority: 'medium',
+        tags: [],
+        hasRecurrence: false,
+        isBlocked: false,
+        etag: '"t77"',
+        updatedAt: '2026-12-20T09:00:00Z',
+      },
+    ]);
+    await upsertNotesOfflineText(opened.store, [
+      {
+        noteId: 'nte_warm_1',
+        title: 'Cached Note Title',
+        name: 'Cached Note.md',
+        path: '/Notes/Cached Note.md',
+        relPath: 'Notes/Cached Note.md',
+        parentId: 'fld_notes',
+        noteFolderId: 'fld_notes',
+        inNoteFolder: true,
+        pinned: false,
+        tags: [],
+        content: '# Cached Note Title',
+        etag: '"n1"',
+        modifiedAt: '2026-12-20T09:00:00Z',
+      },
+    ]);
+    await upsertDriveSearchItems(opened.store, [
+      {
+        itemId: 'drv_warm_1',
+        parentId: null,
+        kind: 'file',
+        name: 'Cached Spec.pdf',
+        path: '/Cached Spec.pdf',
+        mediaType: 'application/pdf',
+        sizeBytes: 1024,
+        starred: false,
+        hidden: false,
+        tags: [],
+        modifiedAt: '2026-12-20T09:00:00Z',
+        etag: '"d1"',
+      },
+    ]);
+
+    // Hold each live server response on a deferred gate so we prove frame-1 paint happens BEFORE network resolves.
+    let releaseEvent!: () => void;
+    let releaseTask!: () => void;
+    let releaseNote!: () => void;
+    let releaseDrive!: () => void;
+    const eventGate = new Promise<void>((r) => { releaseEvent = r; });
+    const taskGate = new Promise<void>((r) => { releaseTask = r; });
+    const noteGate = new Promise<void>((r) => { releaseNote = r; });
+    const driveGate = new Promise<void>((r) => { releaseDrive = r; });
+
+    const fakeApiClient = {
+      GET: jest.fn(async (routePath: string) => {
+        if (routePath === '/api/v1/calendar/events/{id}') {
+          await eventGate;
+          return {
+            response: { status: 200, ok: true },
+            data: {
+              id: 'evt_warm_1',
+              calendar_id: 'cal_work',
+              summary: 'Fresh Server Event Title',
+              start: '2026-12-20T10:00:00Z',
+              end: '2026-12-20T11:00:00Z',
+              all_day: false,
+            },
+          };
+        }
+        if (routePath === '/api/v1/tasks/{id}') {
+          await taskGate;
+          return {
+            response: { status: 200, ok: true },
+            data: {
+              id: 'tsk_warm_1',
+              task_number: 77,
+              ref: 'T-77',
+              column_id: 'col_inbox',
+              title: 'Fresh Server Task Title',
+              description: '',
+              priority: 'normal',
+              position: '1',
+              has_recurrence: false,
+              created_at: '2026-12-20T00:00:00Z',
+              updated_at: '2026-12-20T10:00:00Z',
+              version: 2,
+              etag: '"t77-v2"',
+            },
+          };
+        }
+        if (routePath === '/api/v1/drive/items/{id}') {
+          return {
+            response: { status: 200, ok: true },
+            data: {
+              id: 'drv_warm_1',
+              name: 'Fresh Server Spec.pdf',
+              path: '/Fresh Server Spec.pdf',
+              kind: 'file',
+              media_type: 'application/pdf',
+              size_bytes: 2048,
+              starred: false,
+              hidden: false,
+            },
+          };
+        }
+        return { response: { status: 404, ok: false }, error: { status: 404 } };
+      }),
+      POST: jest.fn(async (routePath: string, init?: { body?: { kind?: string; target_id?: string } }) => {
+        if (routePath === '/api/v1/notes/resolve-item-link' && init?.body?.kind === 'note') {
+          await noteGate;
+          return {
+            response: { status: 200, ok: true },
+            data: {
+              kind: 'note',
+              target_id: 'nte_warm_1',
+              status: 'live',
+              title: 'Fresh Server Note Title',
+              in_note_folder: true,
+              rel_path: 'Fresh Server Note Title.md',
+            },
+          };
+        }
+        if (routePath === '/api/v1/notes/resolve-item-link' && init?.body?.kind === 'file') {
+          await driveGate;
+          return {
+            response: { status: 200, ok: true },
+            data: {
+              kind: 'file',
+              target_id: 'drv_warm_1',
+              status: 'live',
+              title: 'Fresh Server Spec.pdf',
+              is_folder: false,
+              rel_path: 'Fresh Server Spec.pdf',
+            },
+          };
+        }
+        return { response: { status: 404, ok: false }, error: { status: 404 } };
+      }),
+    } as unknown as OutpostApiClient;
+
+    const unregisterWave2 = registerLazyWave2OverlayRenderers({
+      loadCalendarEventDetailPane: async () => ({
+        default: ({ eventDocument }) => (
+          <Text testID="warm-event-pane">{eventDocument?.summary ?? ''}</Text>
+        ),
+      }),
+      loadTaskDetailPane: async () => ({
+        default: ({ task }) => <Text testID="warm-task-pane">{task?.title ?? ''}</Text>,
+      }),
+      apiClient: fakeApiClient,
+      cacheStore: opened.store,
+      getIsOffline: () => false,
+    });
+    const unregisterWave3 = registerLazyWave3OverlayRenderers({
+      loadNoteOverlayPane: async () => ({
+        default: ({ initialTitle }) => <Text testID="warm-note-pane">{initialTitle ?? ''}</Text>,
+      }),
+      loadDriveOverlayPreview: async () => ({
+        default: ({ item }) => <Text testID="warm-drive-pane">{item.name}</Text>,
+      }),
+      apiClient: fakeApiClient,
+      cacheStore: opened.store,
+      getIsOffline: () => false,
+    });
+
+    try {
+      const phoneMetrics = mockViewport(390, 844);
+      await render(
+        <QueryClientProvider client={queryClient}>
+          <SafeAreaProvider initialMetrics={phoneMetrics}>
+            <ThemeProvider initialPaletteId="graphite" initialMode="light">
+              <OverlayDetailHost />
+            </ThemeProvider>
+          </SafeAreaProvider>
+        </QueryClientProvider>,
+      );
+
+      // 1. Calendar Event: paints cached SQLite copy immediately while server request is still pending.
+      await act(async () => {
+        openInAppLink('/calendar/events/evt_warm_1', { label: 'Event' });
+      });
+      await waitFor(() => {
+        expect(screen.getByTestId('warm-event-pane').props.children).toBe('Cached Event Title');
+      });
+      expect(screen.queryByText('Showing cached copy offline')).toBeNull();
+      await act(async () => { releaseEvent(); });
+      await waitFor(() => {
+        expect(screen.getByTestId('warm-event-pane').props.children).toBe('Fresh Server Event Title');
+      });
+      await fireEvent.press(screen.getByTestId('overlay-detail-back-button'));
+
+      // 2. Task: paints cached SQLite copy immediately while server request is still pending.
+      await act(async () => {
+        openInAppLink('/tasks/tsk_warm_1', { label: 'Task' });
+      });
+      await waitFor(() => {
+        expect(screen.getByTestId('warm-task-pane').props.children).toBe('Cached Task Title');
+      });
+      expect(screen.queryByText('Showing cached copy offline')).toBeNull();
+      await act(async () => { releaseTask(); });
+      await waitFor(() => {
+        expect(screen.getByTestId('warm-task-pane').props.children).toBe('Fresh Server Task Title');
+      });
+      await fireEvent.press(screen.getByTestId('overlay-detail-back-button'));
+
+      // 3. Note: paints cached SQLite copy immediately while resolve-item-link is still pending.
+      await act(async () => {
+        openInAppLink('/notes/nte_warm_1', { label: 'Note' });
+      });
+      await waitFor(() => {
+        expect(screen.getByTestId('warm-note-pane').props.children).toBe('Cached Note Title');
+      });
+      expect(screen.queryByText('Showing cached copy offline')).toBeNull();
+      await act(async () => { releaseNote(); });
+      await waitFor(() => {
+        expect(screen.getByTestId('warm-note-pane').props.children).toBe('Fresh Server Note Title');
+      });
+      await fireEvent.press(screen.getByTestId('overlay-detail-back-button'));
+
+      // 4. Drive: paints cached SQLite copy immediately while resolve-item-link is still pending.
+      await act(async () => {
+        openInAppLink('/drive/files/drv_warm_1', { label: 'File' });
+      });
+      await waitFor(() => {
+        expect(screen.getByTestId('warm-drive-pane').props.children).toBe('Cached Spec.pdf');
+      });
+      expect(screen.queryByText('Showing cached copy offline')).toBeNull();
+      await act(async () => { releaseDrive(); });
+      await waitFor(() => {
+        expect(screen.getByTestId('warm-drive-pane').props.children).toBe('Fresh Server Spec.pdf');
+      });
+    } finally {
+      await cleanup();
+      unregisterWave2();
+      unregisterWave3();
+      await opened.store.close();
+      await rm(dir, { recursive: true, force: true });
+      queryClient.clear();
+    }
   });
 });

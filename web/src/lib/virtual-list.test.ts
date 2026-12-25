@@ -5,6 +5,7 @@ import {
   computeStickyPush,
   findActiveStickyIndex,
   findActiveStickyIndexAtOffset,
+  readStickyTopInset,
   safeMeasureElement,
 } from './virtual-list';
 
@@ -188,5 +189,42 @@ describe('virtual-list helpers', () => {
       indexFromElement: vi.fn(() => 2),
     } as unknown as Virtualizer<Element, Element>;
     expect(safeMeasureElement(hiddenEl, undefined, uncachedInstance)).toBe(72);
+  });
+
+  it('resolves rem custom properties and pillar bar height in readStickyTopInset without turning rem into raw px', () => {
+    const barEl = {
+      getBoundingClientRect: () => ({ height: 44.2, width: 800, top: 56, left: 0, bottom: 100.2, right: 800 }),
+    } as unknown as HTMLElement;
+    const scopeEl = {
+      querySelector: (sel: string) => (sel === '.pillar-bar' ? barEl : null),
+    } as unknown as HTMLElement;
+    const listEl = {
+      querySelector: () => null,
+      closest: () => scopeEl,
+    } as unknown as HTMLElement;
+
+    const origWindow = globalThis.window;
+    const origDocument = globalThis.document;
+    try {
+      (globalThis as Record<string, unknown>).document = {
+        documentElement: {},
+        querySelector: () => null,
+      };
+      (globalThis as Record<string, unknown>).window = {
+        getComputedStyle: () => ({
+          fontSize: '16px',
+          getPropertyValue: (name: string) => {
+            if (name === '--workspace-sticky-top') return '3.5rem';
+            if (name === '--pillar-bar-size') return '2.75rem';
+            return '';
+          },
+        }),
+      };
+      // 3.5rem * 16px = 56px + 44px bar = 100px (never 3.5 + 44 = 48px!).
+      expect(readStickyTopInset(listEl, 0)).toBe(100);
+    } finally {
+      (globalThis as Record<string, unknown>).window = origWindow;
+      (globalThis as Record<string, unknown>).document = origDocument;
+    }
   });
 });

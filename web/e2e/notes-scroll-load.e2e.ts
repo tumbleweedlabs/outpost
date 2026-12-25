@@ -98,6 +98,12 @@ test.describe('Notes scroll auto-load', () => {
     await page.route(
       (url) => url.pathname === '/api/v1/notes',
       async (route) => {
+        // Keep background warmup from pre-filling all 75 notes into the same
+        // query key while this test exercises scroll-to-load pagination + Try again.
+        if (route.request().headers()['x-outpost-activity'] === 'background') {
+          await route.abort();
+          return;
+        }
         const url = new URL(route.request().url());
         const cursor = url.searchParams.get('cursor');
         url.searchParams.set('limit', '35');
