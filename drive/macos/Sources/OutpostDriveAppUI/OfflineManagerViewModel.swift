@@ -278,7 +278,9 @@ public final class OfflineManagerViewModel {
   public func revealPreservedDirtyFolder() {
     guard let path = preservedDirtyBanner?.preservedPath, !path.isEmpty else { return }
     let url = URL(fileURLWithPath: path, isDirectory: true)
-    _ = runtime.workspaceOpener.openInFinder(url: url)
+    if !runtime.workspaceOpener.openInFinder(url: url) {
+      setNotice(.warn, "Could not open the preserved unsaved files folder in Finder.")
+    }
   }
 
   public func applySignInState(_ state: DriveBrowserSignInState) {

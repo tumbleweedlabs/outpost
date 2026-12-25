@@ -106,19 +106,36 @@ private final class NotificationTokenBox: @unchecked Sendable {
 public final class SystemDriveWorkspaceOpener: NSObject, DriveWorkspaceOpening {
   private let quickLookDataSource = QuickLookPreviewDataSource()
   private let panelCloseToken = NotificationTokenBox()
+  private let securityAccessor: SecurityScopedResourceAccessing
+  private let workspaceOpen: (URL) -> Bool
+  private let isReadable: (URL) -> Bool
 
-  public override init() {
+  public init(
+    securityAccessor: SecurityScopedResourceAccessing = SystemSecurityScopedResourceAccessor(),
+    workspaceOpen: @escaping (URL) -> Bool = { NSWorkspace.shared.open($0) },
+    isReadable: @escaping (URL) -> Bool = { FileManager.default.isReadableFile(atPath: $0.path) }
+  ) {
+    self.securityAccessor = securityAccessor
+    self.workspaceOpen = workspaceOpen
+    self.isReadable = isReadable
     super.init()
   }
 
   @discardableResult
   public func openInFinder(url: URL) -> Bool {
-    NSWorkspace.shared.open(url)
+    let scoped = securityAccessor.startAccessing(url)
+    defer { if scoped { securityAccessor.stopAccessing(url) } }
+    if scoped || isReadable(url) {
+      return workspaceOpen(url)
+    }
+    return false
   }
 
   @discardableResult
   public func openFile(_ url: URL) -> Bool {
-    NSWorkspace.shared.open(url)
+    let scoped = securityAccessor.startAccessing(url)
+    defer { if scoped { securityAccessor.stopAccessing(url) } }
+    return workspaceOpen(url)
   }
 
   @discardableResult
@@ -881,6 +898,12 @@ public final class OutpostDriveAppRuntime {
 
     let preservedPath = lock.preservedDirtyPath
     let mountURL = try? await domainController.mountpointURL()
+    let scopedMount = mountURL.map { securityAccessor.startAccessing($0) } ?? false
+    defer {
+      if scopedMount, let mountURL {
+        securityAccessor.stopAccessing(mountURL)
+      }
+    }
     var isDir: ObjCBool = false
     guard let mountURL,
           FileManager.default.fileExists(atPath: mountURL.path, isDirectory: &isDir),
