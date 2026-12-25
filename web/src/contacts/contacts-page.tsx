@@ -45,7 +45,7 @@ const pillar = pillars.find(({ path }) => path === '/contacts')!;
 
 export function ContactsPage({ userID, contactID: routeContactID, trashBookID = '', onSelectContact, onSelectTrashBook, query, onQueryChange, allBooks, onAllBooksTaken, reveal = false, onRevealTaken, trashView = false, onTrashViewChange }: {
   userID: string; contactID: string; trashBookID?: string;
-  onSelectContact: (contact: string) => void;
+  onSelectContact: (contact: string, options?: { push?: boolean }) => void;
   onSelectTrashBook?: (bookID: string) => void;
   query: string; onQueryChange: (query: string) => void;
   /** A link asks the search to cover every Address Book. */
@@ -193,8 +193,11 @@ export function ContactsPage({ userID, contactID: routeContactID, trashBookID = 
     if (activeContactStateRef.current.contactID !== tempID) return;
     if (savedBookID) setBookID(savedBookID);
     markTrashed([realID], false);
-    onSelectContact(realID);
-  }, [markTrashed, onSelectContact]);
+    // On a phone, the full-screen editor already closed back to `/contacts` when
+    // optimistic save started, so push the confirmed card on top of `/contacts`
+    // rather than replacing `/contacts` in browser history.
+    onSelectContact(realID, { push: phone && !activeContactStateRef.current.mode });
+  }, [markTrashed, onSelectContact, phone]);
 
   const handleRestoreFailedSave = useCallback((savedDraft: ContactDraftSession | undefined, tempID?: string) => {
     const current = activeContactStateRef.current;
@@ -489,6 +492,10 @@ export function ContactsPage({ userID, contactID: routeContactID, trashBookID = 
   });
   contactsCreateRef.current = {
     newContact: (seed?: CreateActionSeed) => {
+      if (books.isPending) {
+        useCreateRegistry.getState().queuePendingCreate('contacts.newContact', seed);
+        return;
+      }
       if (readOnlySource || !activeBook || busy) return;
       if (draft.mode === 'new' && !seed?.title?.trim()) return;
       startNewContact(seed);
@@ -504,12 +511,12 @@ export function ContactsPage({ userID, contactID: routeContactID, trashBookID = 
     'contacts.newContact': (seed) => contactsCreateRef.current.newContact(seed),
     'contacts.newAddressBook': (seed) => contactsCreateRef.current.newAddressBook(seed),
   }), []);
-  useEffect(() => {
+  useLayoutEffect(() => {
     useCreateRegistry.getState().setPillarAvailability('contacts', {
-      'contacts.newContact': { disabled: readOnlySource || !activeBook || busy },
+      'contacts.newContact': { disabled: (!books.isPending && (readOnlySource || !activeBook)) || busy },
       'contacts.newAddressBook': { disabled: busy },
     });
-  }, [readOnlySource, activeBook, busy]);
+  }, [books.isPending, readOnlySource, activeBook, busy]);
   useEffect(() => () => useCreateRegistry.getState().clearPillarAvailability('contacts'), []);
 
   const pendingCreate = useCreateRegistry((s) => s.pendingRequest);

@@ -1405,5 +1405,35 @@ describe('reconnect zero-gap silence, cursor_expired rebuild, and transient erro
     expect(remaining.find((s) => s.queryHash === purchasesHash)).toBeUndefined();
     expect(await store.getSyncSeq()).toBe(11n);
   });
+
+  it('evicts stale off-screen list snapshots from IndexedDB during surgical catch-up batches', async () => {
+    const userID = 'usr_cal_catchup_idb';
+    const qc = createWebQueryClient();
+    const store = createUserCacheStore({ userID, indexedDB: createFakeIndexedDB().factory });
+    await store.open();
+    cleanups.push(() => qc.clear(), () => store.close());
+
+    const calendarsKey = ['calendar', userID, 'calendars'] as const;
+    const calendarsHash = hashKey(calendarsKey);
+    await store.putSnapshot({
+      queryHash: calendarsHash,
+      queryKey: calendarsKey,
+      app: 'calendar',
+      tier: 'core_metadata',
+      data: [{ id: 'cal_1', name: 'Personal', read_only: false }],
+      dataUpdatedAt: Date.now(),
+      seq: '10',
+    });
+
+    await applySurgicalChangesBatch(
+      [{ seq: 12n, pillar: 'calendar', resource_type: 'calendar', resource_id: 'cal_1', op: 'upsert' }],
+      { userID, queryClient: qc, store, isLeader: true },
+      { syncSeq: 12n, advanceSyncSeq: true },
+    );
+
+    const remaining = await store.listSnapshots('calendar');
+    expect(remaining.find((s) => s.queryHash === calendarsHash)).toBeUndefined();
+    expect(await store.getSyncSeq()).toBe(12n);
+  });
 });
 

@@ -36,6 +36,7 @@ test('creates, reads, edits and deletes a local Contact', async ({ page, context
   await page.getByLabel('Note', { exact: true }).fill('Literal <strong>text</strong>');
   await page.getByRole('button', { name: 'Save', exact: true }).click();
   await expect(page.getByRole('heading', { name: 'Ada Lovelace' })).toBeVisible();
+  await expect(page).toHaveURL(/[?&]contact=cnt_/);
   await page.reload();
   await page.getByRole('button', { name: 'Ada Lovelace' }).click();
   await page.setViewportSize({ width: 640, height: 900 });
@@ -1472,10 +1473,12 @@ test.describe('on a phone', () => {
     await page.goBack();
     await expect(page).toHaveURL(/\/settings/);
 
-    // Return to Contacts and verify persistence across reload.
+    // Return to Contacts (nav-contacts restores the last opened card) and verify persistence across reload.
     await page.getByTestId('nav-contacts').click();
     await expect(page).toHaveURL(/\/contacts/);
     await page.reload();
+    await expect(page.getByRole('heading', { name: 'Augusta Lovelace' })).toBeVisible();
+    await page.getByRole('button', { name: 'Back to Contacts', exact: true }).click();
     await expect(page.locator('.contacts-list-scroll').getByRole('button', { name: /Augusta Lovelace/ })).toBeVisible();
 
     // 3. New contact full-screen page auto-saves valid input on Back without leaking history.
@@ -1749,6 +1752,14 @@ test('supports shared multi-selection, keyboard controls, stale-ETag bulk confli
   await post(context, origin, '/address-books/' + work.id + '/contacts', { first_name: 'Pat', last_name: 'Work' });
 
   await page.setViewportSize({ width: 1440, height: 900 });
+  // Keep background directory warmup from preloading page 2 before this scroll-load assertion runs.
+  await page.route('**/api/v1/address-books/' + friends.id + '/contacts?*', async (route) => {
+    if (route.request().headers()['x-outpost-activity'] === 'background') {
+      await route.abort();
+      return;
+    }
+    await route.continue();
+  });
   await page.goto('/contacts');
   const list = page.locator('.contacts-list-scroll');
   const rowOf = (name: string) => list.locator('li[data-contact-id]', {
@@ -1794,6 +1805,10 @@ test('supports shared multi-selection, keyboard controls, stale-ETag bulk confli
   let failNextPage = true;
   let failedFetches = 0;
   await page.route('**/api/v1/address-books/' + friends.id + '/contacts?*', async (route) => {
+    if (route.request().headers()['x-outpost-activity'] === 'background') {
+      await route.abort();
+      return;
+    }
     const url = route.request().url();
     if (failNextPage && url.includes('cursor=') && url.includes('direction=after')) {
       failedFetches++;
@@ -2359,6 +2374,14 @@ test('scrubs A–Z + # rail on desktop and phone past page 1, loads bidirectiona
   });
 
   await page.setViewportSize({ width: 1440, height: 900 });
+  // Keep background directory warmup from preloading past page 1 so the A–Z jump exercises server cursor loading.
+  await page.route('**/api/v1/address-books/' + book.id + '/contacts?*', async (route) => {
+    if (route.request().headers()['x-outpost-activity'] === 'background') {
+      await route.abort();
+      return;
+    }
+    await route.continue();
+  });
   await page.goto('/contacts');
   const list = page.locator('.contacts-list-scroll');
   const rail = page.getByRole('navigation', { name: 'Jump to letter' });
@@ -2502,6 +2525,14 @@ test('follows selected contact from universal search and cold deep links across 
   });
 
   await page.setViewportSize({ width: 1440, height: 900 });
+  // Keep background warmup from pre-caching ghostContact before the 404 reveal check installs its stub.
+  await page.route('**/api/v1/contacts/' + ghostContact.id, async (route) => {
+    if (route.request().headers()['x-outpost-activity'] === 'background') {
+      await route.abort();
+      return;
+    }
+    await route.continue();
+  });
   await page.goto('/contacts');
   const sidebar = page.getByRole('complementary', { name: 'Contacts sidebar' });
   const list = page.locator('.contacts-list-scroll');

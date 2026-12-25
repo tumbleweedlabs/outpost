@@ -614,9 +614,15 @@ export function createWarmupScheduler(options: WarmupSchedulerOptions): WarmupSc
             return;
           }
           runningTasks.delete(task.id);
+          const status =
+            error !== null && typeof error === 'object' && 'status' in error && typeof (error as { status?: unknown }).status === 'number'
+              ? (error as { status: number }).status
+              : undefined;
+          const nonRetryableClientError =
+            status !== undefined && status >= 400 && status < 500 && status !== 408 && status !== 429;
           const attempts = (failureCounts.get(task.id) ?? 0) + 1;
           failureCounts.set(task.id, attempts);
-          if (attempts <= MAX_TRANSIENT_RETRIES && !stopped) {
+          if (!nonRetryableClientError && attempts <= MAX_TRANSIENT_RETRIES && !stopped) {
             const delay = RETRY_BASE_DELAY_MS * Math.pow(4, attempts - 1);
             const timer = (win ? win.setTimeout : setTimeout)(() => {
               retryTimers.delete(task.id);

@@ -239,7 +239,10 @@ test('on a phone the header and inline notice hide on downward scroll and reveal
     await expect(notice).toBeVisible();
     await expect(pillarBar).toBeVisible();
     await expect(tabBar).toBeVisible();
-    await expect(page.getByTestId('mail-list-pane').locator('.mail-message-row')).toHaveCount(24);
+    // Mail list is virtualized: verify the top row rendered and enough windowed rows exist for scrolling.
+    const mailRows = page.getByTestId('mail-list-pane').locator('.mail-message-row');
+    await expect(mailRows.first()).toBeVisible();
+    await expect.poll(() => mailRows.count()).toBeGreaterThanOrEqual(8);
 
     // At the top: header at y=0, sticky-top = 56px, inline notice below header, bottom bar anchored at bottom.
     const stickyTopPx = () => page.evaluate(() => {

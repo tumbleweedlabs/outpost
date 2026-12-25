@@ -1,4 +1,4 @@
-import { admin, connectLocalBridgeMailAccount, expect, post, previewPDF, raceKitMessage, test } from './instance';
+import { admin, connectLocalBridgeMailAccount, expect, post, previewPDF, raceKitMessage, test, visibleApp } from './instance';
 
 test.use({ preSeedAdmin: true });
 
@@ -88,5 +88,5 @@ test('saves one attachment or all of them to a Drive folder chosen in a picker',
   // The notice links to where the files went.
   await saved.getByRole('link', { name: 'Open in Drive', exact: true }).click();
   await expect(page).toHaveURL(new RegExp(`/drive.*${raceDay!.id}`));
-  await expect(page.getByText('trail.png', { exact: true }).first()).toBeVisible();
+  await expect(visibleApp(page).getByText('trail.png', { exact: true }).first()).toBeVisible();
 });

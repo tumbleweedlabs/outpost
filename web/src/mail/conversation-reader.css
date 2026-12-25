@@ -25,7 +25,8 @@
   }
 
   /* A reply sits directly above the message it answers. */
-  .mail-conversation > li > .compose-sheet[data-view="inline"] {
+  .mail-conversation > li > .compose-sheet[data-view="inline"],
+  .mail-conversation > li > .mail-inline-reply-host > .compose-sheet[data-view="inline"] {
     margin-block-end: 0.5rem;
   }
 

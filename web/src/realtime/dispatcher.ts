@@ -7,6 +7,7 @@ import {
   consumePreOpenApiSeq,
   getActiveUserCacheStore,
   setBrowserCachePolicy,
+  subscribeActiveUserCacheStore,
   withoutQueryPersistence,
   type BroadcastChannelFactory,
 } from '../cache/active-store';
@@ -331,6 +332,7 @@ export function createWorkspaceEventDispatcher(
     let syncedSeq: bigint | undefined;
     let lastKnownSeq: bigint | undefined;
     let catchUpAbort: AbortController | null = null;
+    let pendingStoreCatchUp: { readonly latestSeq?: bigint; readonly minPreOpenSeq?: bigint } | null = null;
     let active = true;
 
     const maxSeq = (a: bigint | undefined, b: bigint | undefined): bigint | undefined =>
@@ -402,12 +404,59 @@ export function createWorkspaceEventDispatcher(
       }
     }
 
+    const runLeaderStoreCatchUp = (
+      activeStore: UserCacheStore,
+      latestSeq: bigint | undefined,
+      minPreOpenSeq: bigint | undefined,
+    ) => {
+      pendingStoreCatchUp = null;
+      void activeStore.getSyncSeq().then((storedSeq) => {
+        if (!active || !activeCoordinator?.isLeader() || activeStore.isDisabled()) return;
+        if (latestSeq !== undefined) {
+          const earliestBehind =
+            storedSeq !== undefined && minPreOpenSeq !== undefined
+              ? (storedSeq <= minPreOpenSeq ? storedSeq : minPreOpenSeq)
+              : (storedSeq ?? minPreOpenSeq);
+          if (earliestBehind !== undefined && earliestBehind < latestSeq) {
+            syncedSeq = earliestBehind;
+            lastKnownSeq = maxSeq(lastKnownSeq, earliestBehind);
+            void runSyncChangesCatchUp(earliestBehind, latestSeq);
+          } else {
+            void activeStore.setSyncSeq(latestSeq);
+          }
+        } else if (storedSeq !== undefined) {
+          syncedSeq = storedSeq;
+          lastKnownSeq = maxSeq(lastKnownSeq, storedSeq);
+          void runSyncChangesCatchUp(storedSeq);
+        }
+      }).catch(() => {});
+    };
+
+    const unsubActiveStore = options.getCacheStore === undefined
+      ? subscribeActiveUserCacheStore((nextStore) => {
+          if (
+            !active
+            || !pendingStoreCatchUp
+            || !activeCoordinator?.isLeader()
+            || !nextStore
+            || nextStore.userID !== userID
+            || nextStore.isDisabled()
+          ) {
+            return;
+          }
+          const pending = pendingStoreCatchUp;
+          runLeaderStoreCatchUp(nextStore, pending.latestSeq, pending.minPreOpenSeq);
+        })
+      : undefined;
+
     function cleanupResources() {
       active = false;
       initialOpenSeq = undefined;
+      pendingStoreCatchUp = null;
       setWorkspaceSSETokenHealthy(sseHealthToken, false);
       abortCatchUp();
       unsubQuerySeq();
+      unsubActiveStore?.();
       clearTimeout(searchRefresh);
       searchRefresh = undefined;
       birthdays.stop();
@@ -896,35 +945,23 @@ export function createWorkspaceEventDispatcher(
             advanceSyncedSeq(info.latestSeq);
             catchUpStaleQueriesAtSeq(info.latestSeq);
             if (openRole === 'leader' && activeStore) {
-              void activeStore.getSyncSeq().then((storedSeq) => {
-                if (!active || !activeCoordinator?.isLeader()) return;
-                const earliestBehind =
-                  storedSeq !== undefined && minPreOpenSeq !== undefined
-                    ? (storedSeq <= minPreOpenSeq ? storedSeq : minPreOpenSeq)
-                    : (storedSeq ?? minPreOpenSeq);
-                if (earliestBehind !== undefined && earliestBehind < info.latestSeq!) {
-                  syncedSeq = earliestBehind;
-                  lastKnownSeq = maxSeq(lastKnownSeq, earliestBehind);
-                  void runSyncChangesCatchUp(earliestBehind, info.latestSeq);
-                } else {
-                  void activeStore.setSyncSeq(info.latestSeq);
-                }
-              }).catch(() => {});
-            } else if (openRole === 'leader' && minPreOpenSeq !== undefined && minPreOpenSeq < info.latestSeq) {
-              syncedSeq = minPreOpenSeq;
-              lastKnownSeq = maxSeq(lastKnownSeq, minPreOpenSeq);
-              void runSyncChangesCatchUp(minPreOpenSeq, info.latestSeq);
+              runLeaderStoreCatchUp(activeStore, info.latestSeq, minPreOpenSeq);
+            } else if (openRole === 'leader') {
+              if (!store || store.userID !== userID) {
+                pendingStoreCatchUp = { latestSeq: info.latestSeq, minPreOpenSeq };
+              }
+              if (minPreOpenSeq !== undefined && minPreOpenSeq < info.latestSeq) {
+                syncedSeq = minPreOpenSeq;
+                lastKnownSeq = maxSeq(lastKnownSeq, minPreOpenSeq);
+                void runSyncChangesCatchUp(minPreOpenSeq, info.latestSeq);
+              }
             }
           } else if (openRole === 'leader' && activeStore) {
-            void activeStore.getSyncSeq().then((storedSeq) => {
-              if (!active || !activeCoordinator?.isLeader()) return;
-              if (storedSeq !== undefined) {
-                syncedSeq = storedSeq;
-                lastKnownSeq = maxSeq(lastKnownSeq, storedSeq);
-                void runSyncChangesCatchUp(storedSeq);
-              }
-            }).catch(() => {});
+            runLeaderStoreCatchUp(activeStore, undefined, minPreOpenSeq);
           } else {
+            if (openRole === 'leader' && (!store || store.userID !== userID)) {
+              pendingStoreCatchUp = { minPreOpenSeq };
+            }
             // Degraded header-stripping proxy without X-Outpost-Latest-Seq or stored cursor:
             // preserve startup-window fallback for already-started Drive & preferences only.
             const hasStarted = (key: readonly unknown[]) =>

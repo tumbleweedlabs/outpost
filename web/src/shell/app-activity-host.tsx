@@ -473,10 +473,10 @@ const ContactsSlot = memo(function ContactsSlot({
   const onAllBooksTaken = useCallback(() => {
     void navigate({ search: (current) => ({ ...current, books: undefined }), replace: true, resetScroll: false });
   }, [navigate]);
-  const onSelectContact = useCallback((id: string) => {
+  const onSelectContact = useCallback((id: string, options?: { push?: boolean }) => {
     void navigate({
       search: (current) => ({ ...current, contact: id || undefined, book: id ? undefined : current.book, reveal: undefined }),
-      replace: true,
+      replace: !options?.push,
       resetScroll: false,
     });
   }, [navigate]);

@@ -14,6 +14,7 @@ import (
 
 	"github.com/emersion/go-imap/v2"
 
+	"github.com/tumbleweedlabs/outpost/internal/authctx"
 	"github.com/tumbleweedlabs/outpost/internal/db"
 	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
 	"github.com/tumbleweedlabs/outpost/internal/id"
@@ -392,6 +393,12 @@ func (s *Service) GetMessage(ctx context.Context, workspaceID, messageID string)
 		return MailMessageDetail{}, err
 	}
 	if row.BodyFetched == 0 {
+		if authctx.IsBackgroundActivity(ctx) {
+			// Background warm-up / adjacent-row prefetch must never pull >90-day
+			// headers-only bodies from IMAP behind the user's back.
+			detail := messageDetailFromRow(row)
+			return detail, nil
+		}
 		// Older than the local-copy window: download the body now.
 		if row, err = s.EnsureMessageBody(ctx, workspaceID, messageID); err != nil {
 			return MailMessageDetail{}, err

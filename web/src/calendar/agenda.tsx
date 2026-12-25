@@ -965,6 +965,10 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
   });
   calendarCreateRef.current = {
     newEvent: (seed?: CreateActionSeed) => {
+      if (calendars.isPending || (calendars.isStale && calendars.isFetching) || !prefsSettled) {
+        useCreateRegistry.getState().queuePendingCreate('calendar.newEvent', seed);
+        return;
+      }
       if (!canCreate) {
         showToast({
           id: 'calendar-no-writable',
@@ -1024,15 +1028,16 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
 
   useLayoutEffect(() => {
     useCreateRegistry.getState().setPillarAvailability('calendar', {
-      'calendar.newEvent': { disabled: !canCreate || pending || (narrow && !!draft) },
+      'calendar.newEvent': { disabled: (!calendars.isPending && !canCreate) || pending || (narrow && !!draft) },
       'calendar.newCalendar': { disabled: pending },
     });
-  }, [canCreate, pending, narrow, draft]);
+  }, [calendars.isPending, canCreate, pending, narrow, draft]);
   useEffect(() => () => useCreateRegistry.getState().clearPillarAvailability('calendar'), []);
 
   const pendingCreate = useCreateRegistry((s) => s.pendingRequest);
+  const calendarsSettled = calendars.isSuccess && !(calendars.isStale && calendars.isFetching);
   useEffect(() => {
-    if (!pendingCreate || !calendars.isSuccess || !prefsSettled) return;
+    if (!pendingCreate || !calendarsSettled || !prefsSettled) return;
     if (pendingCreate.action === 'calendar.newEvent') {
       useCreateRegistry.getState().clearPendingCreate(pendingCreate.id);
       calendarCreateRef.current.newEvent(pendingCreate.seed);
@@ -1040,7 +1045,7 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
       useCreateRegistry.getState().clearPendingCreate(pendingCreate.id);
       calendarCreateRef.current.newCalendar(pendingCreate.seed);
     }
-  }, [pendingCreate, calendars.isSuccess, prefsSettled]);
+  }, [pendingCreate, calendarsSettled, prefsSettled]);
 
   const onShortcut = useCallback((action: ShortcutActionId) => {
     if (action === 'shell.focusFilter' && (eventForm || calendarForm || openTaskRef || confirmReplaceDraftSeed)) return;

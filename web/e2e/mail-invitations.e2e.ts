@@ -2,7 +2,7 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import type { BrowserContext, Page } from '@playwright/test';
 import type { components } from '../src/api/schema';
-import { admin, connectLocalBridgeMailAccount, expect, pickDate, pickTime, post, test, type FakeMailServer } from './instance';
+import { admin, connectLocalBridgeMailAccount, expect, pickDate, pickTime, post, recordWorkspaceChangeInDB, test, type FakeMailServer } from './instance';
 
 test.use({ preSeedAdmin: true });
 
@@ -346,6 +346,7 @@ test('uses Default Calendar for email invites, keeps default on one-off picks, a
   try {
     database.exec('PRAGMA busy_timeout = 5000; BEGIN IMMEDIATE');
     database.prepare('DELETE FROM calendars WHERE id = ?').run(work.id);
+    recordWorkspaceChangeInDB(database, { pillar: 'calendar', resourceType: 'calendar', resourceID: work.id, op: 'delete' });
     database.exec('COMMIT');
   } finally {
     database.close();

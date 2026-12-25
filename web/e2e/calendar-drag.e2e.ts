@@ -211,7 +211,9 @@ test('drags to create, move and resize Calendar events in 15-minute steps', asyn
 
   // The new event is zoned. Moving it 30 minutes writes 14:30 New York time.
   writes.length = 0;
-  let reviewBox = (await wednesday.getByRole('button', { name: 'Review' }).boundingBox())!;
+  const reviewButton = wednesday.getByRole('button', { name: 'Review' });
+  await expect(reviewButton).toHaveAttribute('data-draggable', 'true');
+  let reviewBox = (await reviewButton.boundingBox())!;
   const reviewGrab = { x: reviewBox.x + reviewBox.width / 2, y: reviewBox.y + 10 };
   await dragBy(page, reviewGrab, { x: reviewGrab.x, y: reviewGrab.y + 30 * minute });
   await expect.poll(async () => (await readEvent(context, origin, review!.id)).start).toBe('2027-03-10T19:30:00Z');
@@ -364,10 +366,14 @@ test('keeps read-only Calendar events out of drag and edit actions', async ({ pa
   let everyCalendarReadOnly = false;
   await page.route((url) => url.pathname === '/api/v1/calendars', async (route) => {
     if (route.request().method() !== 'GET') return route.continue();
-    const response = await route.fetch();
-    const page = await response.json() as { items: components['schemas']['CalendarResource'][] };
-    for (const item of page.items) item.read_only = everyCalendarReadOnly || readOnly.has(item.id);
-    await route.fulfill({ response, json: page });
+    const headers = { ...route.request().headers() };
+    delete headers['if-none-match'];
+    const response = await route.fetch({ headers });
+    const body = await response.json() as { items: components['schemas']['CalendarResource'][] };
+    for (const item of body.items) item.read_only = everyCalendarReadOnly || readOnly.has(item.id);
+    const respHeaders = { ...response.headers() };
+    delete respHeaders.etag;
+    await route.fulfill({ response, headers: respHeaders, json: body });
   });
   const writes: string[] = [];
   page.on('request', (request) => { if (['PATCH', 'POST', 'DELETE'].includes(request.method())) writes.push(request.url()); });
@@ -412,6 +418,14 @@ test('keeps read-only Calendar events out of drag and edit actions', async ({ pa
   // With every Calendar read-only, empty slots no longer start an event.
   // The Workspace's starting Calendar counts too.
   everyCalendarReadOnly = true;
+  // Clear client IndexedDB cache because the route stub flipped without a server mutation.
+  await page.evaluate(async () => {
+    const dbs = await indexedDB.databases?.();
+    await Promise.all((dbs ?? []).map((db) => db.name ? new Promise<void>((resolve) => {
+      const req = indexedDB.deleteDatabase(db.name!);
+      req.onsuccess = req.onerror = req.onblocked = () => resolve();
+    }) : Promise.resolve()));
+  });
   await page.reload();
   await expect(page.getByRole('button', { name: 'New event', exact: true })).toBeDisabled();
   const lunch = wednesday.getByRole('button', { name: 'Lunch' });
