@@ -7,6 +7,19 @@ tags:
 - launchApp:
     clearState: true
 
+# Dismiss stray Android emulator system ANR dialogs (e.g. "Pixel Launcher isn't responding")
+- runFlow:
+    when:
+      platform: Android
+      visible: ".*isn't responding.*"
+    commands:
+      - tapOn:
+          text: "Wait"
+          optional: true
+      - tapOn:
+          text: "Close app"
+          optional: true
+
 # 1. Wait for Instance address screen
 - extendedWaitUntil:
     visible:

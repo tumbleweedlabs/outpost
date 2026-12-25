@@ -210,6 +210,7 @@ CN = Outpost Local E2E CA ${ca_suffix}
 basicConstraints = critical, CA:TRUE
 keyUsage = critical, keyCertSign, cRLSign
 subjectKeyIdentifier = hash
+authorityKeyIdentifier = keyid:always,issuer
 EOF
 
     cat >"$cert_dir/leaf.cnf" <<'EOF'
@@ -225,6 +226,14 @@ CN = localhost
 basicConstraints = critical, CA:FALSE
 keyUsage = critical, digitalSignature
 extendedKeyUsage = serverAuth
+subjectAltName = DNS:localhost, IP:127.0.0.1, IP:10.0.2.2
+
+[v3_leaf]
+basicConstraints = critical, CA:FALSE
+keyUsage = critical, digitalSignature
+extendedKeyUsage = serverAuth
+subjectKeyIdentifier = hash
+authorityKeyIdentifier = keyid,issuer
 subjectAltName = DNS:localhost, IP:127.0.0.1, IP:10.0.2.2
 EOF
 
@@ -246,7 +255,7 @@ EOF
         -CAkey "$cert_dir/ca.key" \
         -CAcreateserial \
         -extfile "$cert_dir/leaf.cnf" \
-        -extensions v3_req \
+        -extensions v3_leaf \
         -out "$cert_dir/server.crt"
 
     cat "$cert_dir/server.crt" "$cert_dir/ca.crt" >"$cert_dir/server-chain.crt"
@@ -311,13 +320,14 @@ seed_and_start_https_server() {
     server_pid=$!
 
     local attempts=0
+    local curl_err=""
     while ((attempts < 60)); do
         if ! kill -0 "$server_pid" 2>/dev/null; then
             printf 'run-mobile-e2e: outpost server exited prematurely. Server log:\n' >&2
             cat "$server_log" >&2 || true
             die "outpost server failed to start"
         fi
-        if curl --cacert "$cert_dir/ca.crt" --connect-timeout 2 --max-time 3 -fsS "https://localhost:${port}/readyz" >/dev/null 2>&1; then
+        if curl_err=$(curl --cacert "$cert_dir/ca.crt" --connect-timeout 2 --max-time 3 -fsS "https://localhost:${port}/readyz" 2>&1 >/dev/null); then
             log_info "Outpost HTTPS server is ready at https://localhost:${port}"
             return 0
         fi
@@ -325,9 +335,63 @@ seed_and_start_https_server() {
         attempts=$((attempts + 1))
     done
 
-    printf 'run-mobile-e2e: timed out waiting for https://localhost:%s/readyz. Server log:\n' "$port" >&2
+    printf 'run-mobile-e2e: timed out waiting for https://localhost:%s/readyz (last curl error: %s). Server log:\n' "$port" "$curl_err" >&2
     cat "$server_log" >&2 || true
     die "outpost HTTPS server did not become ready"
+}
+
+disable_ios_password_autofill() {
+    local udid=$1
+    local sim_data="$HOME/Library/Developer/CoreSimulator/Devices/$udid/data"
+    local changed=0
+    local found=0
+    local plist
+    for plist in \
+        "$sim_data/Containers/Shared/SystemGroup/systemgroup.com.apple.configurationprofiles/Library/ConfigurationProfiles/UserSettings.plist" \
+        "$sim_data/Library/UserConfigurationProfiles/EffectiveUserSettings.plist" \
+        "$sim_data/Library/UserConfigurationProfiles/PublicInfo/PublicEffectiveUserSettings.plist"; do
+        if [[ -f $plist ]]; then
+            found=1
+            if command -v python3 >/dev/null 2>&1; then
+                local status
+                status=$(python3 - "$plist" <<'PY' 2>/dev/null || echo "err"
+import plistlib, sys
+p = sys.argv[1]
+with open(p, "rb") as f:
+    data = plistlib.load(f)
+rb = data.setdefault("restrictedBool", {})
+ap = rb.setdefault("allowPasswordAutoFill", {})
+if ap.get("value") is False:
+    print("unchanged")
+else:
+    ap["value"] = False
+    with open(p, "wb") as f:
+        plistlib.dump(data, f, fmt=plistlib.FMT_BINARY)
+    print("changed")
+PY
+                )
+                if [[ $status == "changed" ]]; then
+                    changed=1
+                elif [[ $status == "err" ]]; then
+                    log_info "Warning: failed to update allowPasswordAutoFill in $plist"
+                fi
+            else
+                local current
+                current=$(plutil -extract restrictedBool.allowPasswordAutoFill.value raw "$plist" 2>/dev/null || true)
+                if [[ $current != "false" ]]; then
+                    plutil -replace restrictedBool.allowPasswordAutoFill.value -bool NO "$plist" >/dev/null 2>&1 && changed=1 || true
+                fi
+            fi
+        fi
+    done
+    if ((changed == 1)); then
+        log_info "Disabled iOS Simulator Password AutoFill profile on $udid"
+        return 0
+    fi
+    if ((found == 0)); then
+        log_info "Note: iOS Simulator configuration profile plists not yet present for $udid"
+    fi
+    return 1
 }
 
 resolve_ios_simulator() {
@@ -336,10 +400,17 @@ resolve_ios_simulator() {
     if [[ -n $device_arg ]]; then
         device_id=$device_arg
         if ! xcrun simctl list devices booted | grep -q "$device_id"; then
+            disable_ios_password_autofill "$device_id" || true
             log_info "Booting requested iOS Simulator $device_id..."
             xcrun simctl boot "$device_id"
             xcrun simctl bootstatus "$device_id" -b
             booted_by_script=1
+            if disable_ios_password_autofill "$device_id"; then
+                log_info "Rebooting iOS Simulator $device_id to apply disabled Password AutoFill profile..."
+                xcrun simctl shutdown "$device_id" >/dev/null 2>&1 || true
+                xcrun simctl boot "$device_id"
+                xcrun simctl bootstatus "$device_id" -b
+            fi
         fi
         return 0
     fi
@@ -363,10 +434,17 @@ resolve_ios_simulator() {
     [[ -n $candidate_udid ]] || die "no available iPhone Simulator found"
 
     device_id=$candidate_udid
+    disable_ios_password_autofill "$device_id" || true
     log_info "Booting iOS Simulator: $device_id"
     xcrun simctl boot "$device_id"
     xcrun simctl bootstatus "$device_id" -b
     booted_by_script=1
+    if disable_ios_password_autofill "$device_id"; then
+        log_info "Rebooting iOS Simulator $device_id to apply disabled Password AutoFill profile..."
+        xcrun simctl shutdown "$device_id" >/dev/null 2>&1 || true
+        xcrun simctl boot "$device_id"
+        xcrun simctl bootstatus "$device_id" -b
+    fi
 }
 
 prepare_ios_device_and_app() {
@@ -506,6 +584,9 @@ prepare_android_device_and_app() {
     adb -s "$device_id" shell "am force-stop com.android.chrome" >/dev/null 2>&1 || true
     # Release any competing UiAutomation instrumentation (e.g. agent-device snapshot helper).
     adb -s "$device_id" shell "am force-stop com.callstack.agentdevice.snapshothelper" >/dev/null 2>&1 || true
+    # Suppress Android system ANR/error dialogs (e.g. "Pixel Launcher isn't responding")
+    # that can obscure Maestro assertions on cold KVM emulators.
+    adb -s "$device_id" shell "settings put secure anr_show_background 0; settings put global hide_error_dialogs 1; am broadcast -a android.intent.action.CLOSE_SYSTEM_DIALOGS" >/dev/null 2>&1 || true
 
     # Ensure a test device PIN is enrolled so Android App Lock can verify & unlock end-to-end.
     local lock_disabled

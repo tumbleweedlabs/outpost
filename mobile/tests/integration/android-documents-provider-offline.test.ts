@@ -272,15 +272,23 @@ describe('Android DocumentsProvider unified offline Drive contract & conflict ha
     });
 
     // 1. Capabilities parity check (drive_write_etag + drive_mutation_preconditions + content_sha256 + device_attribution)
+    //    Skip cleanly on ADR-0037 older-server floor runs before Wave 1.
     const meta = requireData(await session.apiClient.GET('/api/v1/meta'));
     const caps = requireData(await session.apiClient.GET('/api/v1/me/capabilities'));
-    for (const cap of [
+    const requiredCaps = [
       MOBILE_CAPABILITIES.DRIVE_WRITE_ETAG,
       MOBILE_CAPABILITIES.DRIVE_MUTATION_PRECONDITIONS,
       MOBILE_CAPABILITIES.DRIVE_CONTENT_SHA256,
       MOBILE_CAPABILITIES.DRIVE_DEVICE_ATTRIBUTION,
-    ]) {
-      assert.ok(hasCapability(meta.capabilities, cap), `/api/v1/meta missing ${cap}`);
+    ] as const;
+    const missingMetaCap = requiredCaps.find((cap) => !hasCapability(meta.capabilities, cap));
+    if (missingMetaCap) {
+      t.skip(
+        `Server does not advertise ${missingMetaCap} capability (ADR-0037 v1.0.4 floor compatibility)`,
+      );
+      return;
+    }
+    for (const cap of requiredCaps) {
       assert.ok(hasCapability(caps.capabilities, cap), `/api/v1/me/capabilities missing ${cap}`);
     }
 
@@ -829,6 +837,17 @@ describe('Android DocumentsProvider unified offline Drive contract & conflict ha
       email: 'android-docs-s3@example.test',
       username: 'androiddocss3',
     });
+
+    const meta = requireData(await session.apiClient.GET('/api/v1/meta'));
+    if (
+      !hasCapability(meta.capabilities, MOBILE_CAPABILITIES.DRIVE_WRITE_ETAG) ||
+      !hasCapability(meta.capabilities, MOBILE_CAPABILITIES.DRIVE_MUTATION_PRECONDITIONS)
+    ) {
+      t.skip(
+        'Server does not advertise drive_write_etag / drive_mutation_preconditions capabilities (ADR-0037 v1.0.4 floor compatibility)',
+      );
+      return;
+    }
 
     fakeS3 = await startTestFakeS3Server({ buckets: ['outpost-android-docs-s3'] });
     await attachWorkspaceS3(server, session, fakeS3, {
