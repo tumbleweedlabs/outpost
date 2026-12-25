@@ -1,4 +1,5 @@
 import { queryOptions, useQuery, type QueryClient } from '@tanstack/react-query';
+import { clearActiveUserCacheStore } from '../cache/active-store';
 import { recordQuerySeq } from './query-seq';
 import { apiClient } from './client';
 import { requireData } from './result';
@@ -55,6 +56,7 @@ export async function endSession(queryClient: QueryClient, signedOutUserID: stri
   await queryClient.cancelQueries(authQuery);
   const user = queryClient.getQueryData(profileQuery.queryKey);
   if (user && user.id !== signedOutUserID) return;
+  clearActiveUserCacheStore(signedOutUserID);
   queryClient.removeQueries({
     predicate: ({ queryKey }) => queryKey[0] !== 'instance' && queryKey[0] !== 'session',
   });
