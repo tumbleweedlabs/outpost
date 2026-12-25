@@ -368,6 +368,13 @@ final class OutpostTusCoreTests: XCTestCase {
     )
 
     try appPaths.ensureProcessDirectories()
+    // Main app bootstrap must not eagerly create the App Group shared transfer
+    // folder before any extension or sign-out epoch uses it; otherwise fresh
+    // installs look like leftover signed-in data to hasLeftoverLocalData().
+    XCTAssertFalse(
+      FileManager.default.fileExists(atPath: try XCTUnwrap(appPaths.sharedTransfersRoot).path),
+      "Main app ensureProcessDirectories should not eagerly create sharedTransfersRoot"
+    )
     try sharePaths.ensureProcessDirectories()
     try fpPaths.ensureProcessDirectories()
 

@@ -116,8 +116,13 @@ public struct TransferPaths: Sendable {
   }
 
   /// Creates and backup-excludes the directories required by this process.
+  ///
+  /// Only extension processes eagerly create `sharedTransfersRoot` (`AppGroup/outpost-transfers`);
+  /// the main app keeps its own transfers under `appTransfersRoot` so launching on a fresh
+  /// install does not leave an empty App Group `outpost-transfers` folder that looks like
+  /// leftover signed-in data to `hasLeftoverLocalData()`.
   public func ensureProcessDirectories() throws {
-    if let sharedTransfersRoot {
+    if process.isExtension, let sharedTransfersRoot {
       try Self.ensureDirectory(sharedTransfersRoot)
     }
     try Self.ensureDirectory(processRoot(for: process))
