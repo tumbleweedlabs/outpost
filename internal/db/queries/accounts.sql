@@ -1,11 +1,20 @@
 -- name: GetPreferences :one
-SELECT document, revision, updated_at FROM user_preferences WHERE workspace_id = ?;
+SELECT document, revision, updated_at, browser_cache_enabled FROM user_preferences WHERE workspace_id = ?;
 
 -- name: SavePreferences :exec
 INSERT INTO user_preferences (workspace_id, document, revision, updated_at)
 VALUES (?, ?, ?, ?)
 ON CONFLICT (workspace_id) DO UPDATE SET
     document = excluded.document, revision = excluded.revision, updated_at = excluded.updated_at;
+
+-- name: SavePreferencesWithBrowserCache :exec
+INSERT INTO user_preferences (workspace_id, document, revision, updated_at, browser_cache_enabled)
+VALUES (?, ?, ?, ?, ?)
+ON CONFLICT (workspace_id) DO UPDATE SET
+    document = excluded.document,
+    revision = excluded.revision,
+    updated_at = excluded.updated_at,
+    browser_cache_enabled = excluded.browser_cache_enabled;
 
 -- name: InsertAppPassword :one
 INSERT INTO app_passwords (id, user_id, prefix, secret_mac, key_id, label, access, created_at)

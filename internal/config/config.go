@@ -36,10 +36,11 @@ const (
 	MailDKIMDNSVerificationKey = "mail.dkim_dns_verification"
 	WebPushEnabledKey          = "web_push.enabled"
 	ExternalLookupsEnabledKey  = "external_lookups.enabled"
+	BrowserCacheEnabledKey     = "browser_cache.enabled"
 	// WebPushVAPIDKeySetting is the instance_settings key holding the Instance's
 	// encrypted Web Push VAPID private key envelope.
-	WebPushVAPIDKeySetting    = "internal.web_push.vapid_key"
-	MaxShareLifetimeHours     = int((1<<63 - 1) / time.Hour)
+	WebPushVAPIDKeySetting = "internal.web_push.vapid_key"
+	MaxShareLifetimeHours  = int((1<<63 - 1) / time.Hour)
 
 	HTTPSEnforcementKey     = "security.https_enforcement"
 	HTTPSEnforcementWarn    = "warn"
@@ -450,6 +451,15 @@ func Schema() []FieldSpec {
 			Description:     "Allow optional external lookups and handoffs across clients (such as opening Calendar event locations in Maps). Turn off to enforce an Instance-wide opt-out while keeping core Mail Accounts and Sync Connections working.",
 		},
 		{
+			Key:             BrowserCacheEnabledKey,
+			EnvVar:          "OUTPOST_BROWSER_CACHE_ENABLED",
+			Type:            TypeBool,
+			Default:         true,
+			Scope:           ScopeRuntime,
+			RestartRequired: false,
+			Description:     "Allow browsers to persist a per-User local cache (IndexedDB, note recovery drafts, and local hints) for instant switching and reloads. Turn off to disable persistent browser storage Instance-wide and immediately wipe open tabs.",
+		},
+		{
 			Key:         SharesMaxLifetimeHoursKey,
 			EnvVar:      "OUTPOST_SHARES_MAX_LIFETIME_HOURS",
 			Type:        TypeInt,
@@ -569,59 +579,60 @@ type Input struct {
 
 // Config is the validated, resolved configuration snapshot for an Instance.
 type Config struct {
-	ListenAddr                 string
-	DataDir                    string
-	StorageBackend             string
-	StorageLocalRoot           string
-	StorageS3                  S3Settings
-	DriveTrashRetentionDays    int
-	DriveArchiveMaxEntries     int
-	DriveArchiveMaxBytes       int64
-	DriveMaxSimpleUploadBytes  int64
-	DriveTUSChunkBytes         int64
-	DrivePreviewCacheBytes     int64
-	DrivePreviewWorkers        int
-	MailCacheLimitBytes        int64
-	PublicURL                  string
-	TrustedProxies             []string
-	TLSCertFile                string
-	TLSKeyFile                 string
-	MasterKey                  string
-	MasterKeyFile              string
-	HTTPSEnforcement           string
-	LogLevel                   string
-	LogFormat                  string
-	APIDocsEnabled             bool
-	DevMode                    bool
-	SyncChangeLogRetentionDays int
-	AuditRetentionDays         int
-	InstanceName               string
-	SharesEnabled              bool
-	MailRemoteImageProxy       bool
-	MailDKIMDNSVerification    bool
-	WebPushEnabled             bool
-	ExternalLookupsEnabled     bool
-	StorageThresholdBytes      int64
-	workspaceThresholds        map[string]WorkspaceThreshold
-	SharesMaxLifetimeHours     int
-	AuthLoginMode              string
-	OIDC                       OIDCSettings
-	SMTP                       SMTPSettings
-	Backup                     BackupSettings
-	Metrics                    MetricsSettings
-	AI                         AISettings
-	MCP                        MCPSettings
-	MobilePush                 MobilePushSettings
-	AuthRegistrationMode       string
+	ListenAddr                  string
+	DataDir                     string
+	StorageBackend              string
+	StorageLocalRoot            string
+	StorageS3                   S3Settings
+	DriveTrashRetentionDays     int
+	DriveArchiveMaxEntries      int
+	DriveArchiveMaxBytes        int64
+	DriveMaxSimpleUploadBytes   int64
+	DriveTUSChunkBytes          int64
+	DrivePreviewCacheBytes      int64
+	DrivePreviewWorkers         int
+	MailCacheLimitBytes         int64
+	PublicURL                   string
+	TrustedProxies              []string
+	TLSCertFile                 string
+	TLSKeyFile                  string
+	MasterKey                   string
+	MasterKeyFile               string
+	HTTPSEnforcement            string
+	LogLevel                    string
+	LogFormat                   string
+	APIDocsEnabled              bool
+	DevMode                     bool
+	SyncChangeLogRetentionDays  int
+	AuditRetentionDays          int
+	InstanceName                string
+	SharesEnabled               bool
+	MailRemoteImageProxy        bool
+	MailDKIMDNSVerification     bool
+	WebPushEnabled              bool
+	ExternalLookupsEnabled      bool
+	BrowserCacheEnabled         bool
+	StorageThresholdBytes       int64
+	workspaceThresholds         map[string]WorkspaceThreshold
+	SharesMaxLifetimeHours      int
+	AuthLoginMode               string
+	OIDC                        OIDCSettings
+	SMTP                        SMTPSettings
+	Backup                      BackupSettings
+	Metrics                     MetricsSettings
+	AI                          AISettings
+	MCP                         MCPSettings
+	MobilePush                  MobilePushSettings
+	AuthRegistrationMode        string
 	AuthSessionIdleDays         int
 	AuthSessionMaxDays          int
 	AuthSharedDeviceIdleMinutes int
 	OAuthRefreshIdleDays        int
-	OAuthRefreshMaxDays        int
-	BootstrapAdminEmail        string
-	BootstrapAdminUsername     string
-	BootstrapAdminPassword     string
-	BootstrapAdminDisplayName  string
+	OAuthRefreshMaxDays         int
+	BootstrapAdminEmail         string
+	BootstrapAdminUsername      string
+	BootstrapAdminPassword      string
+	BootstrapAdminDisplayName   string
 
 	parsedPublicURL      *url.URL
 	oidcAwaitingTest     bool
@@ -1061,6 +1072,8 @@ func assignField(cfg *Config, key string, val any) {
 		cfg.WebPushEnabled = val.(bool)
 	case ExternalLookupsEnabledKey:
 		cfg.ExternalLookupsEnabled = val.(bool)
+	case BrowserCacheEnabledKey:
+		cfg.BrowserCacheEnabled = val.(bool)
 	case StorageDefaultThresholdKey:
 		cfg.StorageThresholdBytes = val.(int64)
 	case SharesMaxLifetimeHoursKey:

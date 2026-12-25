@@ -159,6 +159,15 @@ func (i *Instance) startStreams(syncSvc *wsync.Service) (*sse.Hub, *adminstream.
 			}
 			return svc.SessionExpiresAt(ctx, principal)
 		},
+		BrowserCacheInvalidatedReason: func(ctx context.Context, workspaceID string) string {
+			if svc := i.Settings(); svc != nil {
+				return svc.BrowserCacheInvalidationReason(ctx, workspaceID)
+			}
+			if cfg := i.Config(); cfg != nil && !cfg.BrowserCacheEnabled {
+				return sse.BrowserCacheInvalidatedAdminDisabled
+			}
+			return ""
+		},
 	})
 	adminStream := adminstream.NewHub(adminstream.HubOptions{
 		Clock:      i.clock,

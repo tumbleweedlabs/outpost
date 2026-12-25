@@ -54,6 +54,7 @@ type capabilityOutput struct {
 			WebPush               bool `json:"web_push" doc:"True when background desktop notifications (Web Push) are enabled on this Instance."`
 			MobilePush            bool `json:"mobile_push" doc:"True when mobile push notifications are enabled, enrolled with the Push Relay, and not revoked on this Instance."`
 			ExternalLookups       bool `json:"external_lookups" doc:"True when optional external lookups and handoffs (such as opening Calendar event locations in Maps) are allowed on this Instance."`
+			BrowserCache          bool `json:"browser_cache" doc:"True when persistent local browser caching (IndexedDB, note recovery drafts, and local hints) is allowed on this Instance."`
 		} `json:"features"`
 		Drive struct {
 			Backend      string                         `json:"backend" enum:"local,s3"`
@@ -128,11 +129,13 @@ func registerPreferences(api huma.API, deps Dependencies) {
 		sharesEnabled := true
 		webPushEnabled := true
 		externalLookupsEnabled := true
+		browserCacheEnabled := true
 		if deps.Config != nil {
 			if cfg := deps.Config(); cfg != nil {
 				sharesEnabled = cfg.SharesEnabled
 				webPushEnabled = cfg.WebPushEnabled
 				externalLookupsEnabled = cfg.ExternalLookupsEnabled
+				browserCacheEnabled = cfg.BrowserCacheEnabled
 				out.Body.Limits.ShareMaxLifetimeHours = cfg.SharesMaxLifetimeHours
 			}
 		}
@@ -140,6 +143,7 @@ func registerPreferences(api huma.API, deps Dependencies) {
 		out.Body.Features.WebPush = deps.WebPush != nil && deps.WebPush() != nil && webPushEnabled
 		out.Body.Features.MobilePush = deps.MobilePush != nil && deps.MobilePush() != nil && deps.MobilePush().IsActive(ctx)
 		out.Body.Features.ExternalLookups = externalLookupsEnabled
+		out.Body.Features.BrowserCache = browserCacheEnabled
 		out.Body.Capabilities = instanceCapabilities()
 		return out, nil
 	})

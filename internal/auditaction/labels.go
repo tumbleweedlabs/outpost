@@ -14,6 +14,8 @@ var labels = map[string]string{
 	"admin.ai_embeddings_tested":                "Tested semantic search connection",
 	"admin.ai_model_deleted":                    "Deleted an AI model file",
 	"admin.ai_model_download_started":           "Started downloading an AI model",
+	"admin.browser_cache_disabled":              "Turned off local browser caching",
+	"admin.browser_cache_enabled":               "Turned on local browser caching",
 	"admin.external_lookups_disabled":           "Turned off optional external lookups",
 	"admin.external_lookups_enabled":            "Turned on optional external lookups",
 	"admin.general_settings_updated":            "Changed general settings",
