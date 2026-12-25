@@ -2,6 +2,7 @@ package contacts
 
 import (
 	"encoding/json"
+	netmail "net/mail"
 	"strings"
 
 	"github.com/tumbleweedlabs/outpost/internal/db"
@@ -14,6 +15,46 @@ func init() {
 		return photo != nil
 	})
 	db.RegisterContactBirthdayProjection(BirthdayProjectionJSON)
+	db.RegisterContactEmails(ContactEmailsJSON)
+}
+
+// NormalizedCardEmails extracts all deduplicated, normalized lowercase valid
+// EMAIL addresses from a canonical vCard in document order.
+func NormalizedCardEmails(card string) []string {
+	_, details := Project(card)
+	seen := make(map[string]struct{}, len(details))
+	out := make([]string, 0, len(details))
+	for _, d := range details {
+		if d.Kind != "EMAIL" {
+			continue
+		}
+		addr := strings.ToLower(strings.TrimSpace(d.Value))
+		if addr == "" || len(addr) > 320 || strings.ContainsAny(addr, " <>,;\"()") {
+			continue
+		}
+		parsed, err := netmail.ParseAddress(addr)
+		if err != nil || !strings.EqualFold(parsed.Address, addr) {
+			continue
+		}
+		if _, dup := seen[addr]; dup {
+			continue
+		}
+		seen[addr] = struct{}{}
+		out = append(out, addr)
+	}
+	return out
+}
+
+// ContactEmailsJSON projects a Contact's canonical vCard into a JSON array of
+// deduplicated normalized lowercase valid email addresses for the
+// outpost_contact_emails SQLite scalar function used during migration backfill.
+func ContactEmailsJSON(card string) (string, error) {
+	emails := NormalizedCardEmails(card)
+	data, err := json.Marshal(emails)
+	if err != nil {
+		return "", err
+	}
+	return string(data), nil
 }
 
 // BirthdayProjectionJSON projects a Contact's vCard birthday into a compact

@@ -37,15 +37,15 @@ type Options struct {
 // action, FTS5 search, vCard import/export, workspace change recording, and
 // Contact import job registration.
 type Service struct {
-	store             *db.Store
-	jobs              JobQueue
-	clock             clock.Clock
-	logger            *slog.Logger
-	authorize         httpx.AuthorizeMutationFunc
-	outbox            ProviderOutbox
-	onWorkspaceChange func(wsync.Change)
-	hookMu            sync.RWMutex
-	contactFollowHook ContactFollowHook
+	store              *db.Store
+	jobs               JobQueue
+	clock              clock.Clock
+	logger             *slog.Logger
+	authorize          httpx.AuthorizeMutationFunc
+	outbox             ProviderOutbox
+	onWorkspaceChange  func(wsync.Change)
+	hookMu             sync.RWMutex
+	contactFollowHooks []ContactFollowHook
 }
 
 // NewService constructs a Contacts Service with explicit typed dependencies.
@@ -94,20 +94,85 @@ func (s *Service) Clock() clock.Clock {
 	return s.clock
 }
 
-// SetContactFollowHook registers a transactional hook notified on every
-// canonical Contact insert, replace, or delete (and consulted for
-// following-task counts on Contact reads).
+// SetContactFollowHook replaces any registered hooks with hook (or clears all
+// hooks when hook is nil). Registered hooks are notified transactionally on
+// every canonical Contact insert, replace, merge, delete, or Address Book
+// detach (and consulted for following-task counts on Contact reads).
 func (s *Service) SetContactFollowHook(hook ContactFollowHook) {
 	s.hookMu.Lock()
-	s.contactFollowHook = hook
+	if hook == nil {
+		s.contactFollowHooks = nil
+	} else {
+		s.contactFollowHooks = []ContactFollowHook{hook}
+	}
+	s.hookMu.Unlock()
+}
+
+// AddContactFollowHook appends a transactional hook alongside any already
+// registered ContactFollowHook listeners.
+func (s *Service) AddContactFollowHook(hook ContactFollowHook) {
+	if hook == nil {
+		return
+	}
+	s.hookMu.Lock()
+	s.contactFollowHooks = append(s.contactFollowHooks, hook)
 	s.hookMu.Unlock()
 }
 
 func (s *Service) getContactFollowHook() ContactFollowHook {
 	s.hookMu.RLock()
-	h := s.contactFollowHook
-	s.hookMu.RUnlock()
-	return h
+	defer s.hookMu.RUnlock()
+	switch len(s.contactFollowHooks) {
+	case 0:
+		return nil
+	case 1:
+		return s.contactFollowHooks[0]
+	default:
+		cp := make([]ContactFollowHook, len(s.contactFollowHooks))
+		copy(cp, s.contactFollowHooks)
+		return fanoutContactFollowHook(cp)
+	}
+}
+
+type fanoutContactFollowHook []ContactFollowHook
+
+func (hooks fanoutContactFollowHook) OnContactUpsertTx(ctx context.Context, q *sqlcgen.Queries, origin Origin, row sqlcgen.Contact) error {
+	for _, h := range hooks {
+		if err := h.OnContactUpsertTx(ctx, q, origin, row); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (hooks fanoutContactFollowHook) OnContactsMergedTx(ctx context.Context, q *sqlcgen.Queries, origin Origin, survivor sqlcgen.Contact, duplicates []sqlcgen.Contact) error {
+	for _, h := range hooks {
+		if err := h.OnContactsMergedTx(ctx, q, origin, survivor, duplicates); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (hooks fanoutContactFollowHook) OnContactDeleteTx(ctx context.Context, q *sqlcgen.Queries, origin Origin, row sqlcgen.Contact, action ContactFollowAction) error {
+	for _, h := range hooks {
+		if err := h.OnContactDeleteTx(ctx, q, origin, row, action); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (hooks fanoutContactFollowHook) CountBirthdayFollowingTasksTx(ctx context.Context, q *sqlcgen.Queries, workspaceID, contactID string) (int64, error) {
+	var total int64
+	for _, h := range hooks {
+		n, err := h.CountBirthdayFollowingTasksTx(ctx, q, workspaceID, contactID)
+		if err != nil {
+			return 0, err
+		}
+		total += n
+	}
+	return total, nil
 }
 
 // writeTx authorizes p inside a SQLite write transaction and executes work.

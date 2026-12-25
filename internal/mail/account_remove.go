@@ -357,7 +357,7 @@ func (s *Service) DeleteAccount(ctx context.Context, workspaceID, userID, accoun
 		if verr != nil {
 			return verr
 		}
-		_, vipEmails, _, vipErr := resolveWorkspaceVIPsTx(ctx, q, workspaceID)
+		vipEmails, vipErr := q.ListResolvedMailVIPEmails(ctx, workspaceID)
 		if vipErr != nil {
 			return vipErr
 		}

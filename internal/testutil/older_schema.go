@@ -120,6 +120,12 @@ var startupColumns = []startupColumn{
 		tableFrom: "mail_rules", columnFrom: "mail_rule_views"},
 	{table: "mail_rules", column: "view_name", definition: "TEXT NOT NULL DEFAULT ''",
 		tableFrom: "mail_rules", columnFrom: "mail_rule_views"},
+	{table: "mail_rules", column: "view_scope_folder_id", definition: "TEXT NOT NULL DEFAULT ''",
+		tableFrom: "mail_rules", columnFrom: "mail_vip_materialization_and_rule_view_scopes"},
+	{table: "mail_rules", column: "view_scope_archive", definition: "INTEGER NOT NULL DEFAULT 0 CHECK (view_scope_archive IN (0, 1))",
+		tableFrom: "mail_rules", columnFrom: "mail_vip_materialization_and_rule_view_scopes"},
+	{table: "mail_view_memberships", column: "sort_at", definition: "TEXT NOT NULL DEFAULT ''",
+		tableFrom: "mail_views", columnFrom: "mail_vip_materialization_and_rule_view_scopes"},
 	// Every Contact read sorts or returns by them. A plain stand-in is
 	// enough while an older schema is populated; the real keys come with
 	// the upgrade.
@@ -254,11 +260,11 @@ var startupTables = []startupTable{
 	{table: "mail_signatures", from: "mail_signatures",
 		definition: "(id TEXT PRIMARY KEY, workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE, name TEXT NOT NULL, body_html TEXT NOT NULL DEFAULT '', body_text TEXT NOT NULL DEFAULT '', version INTEGER NOT NULL DEFAULT 1, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, UNIQUE (workspace_id, id))"},
 	{table: "mail_rules", from: "mail_rules",
-		definition: "(id TEXT PRIMARY KEY, workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE, mail_account_id TEXT NOT NULL DEFAULT '', name TEXT NOT NULL, enabled BOOLEAN NOT NULL DEFAULT TRUE, position INTEGER NOT NULL, match_mode TEXT NOT NULL CHECK (match_mode IN ('all', 'any')), conditions_json TEXT NOT NULL, actions_json TEXT NOT NULL, stop_processing BOOLEAN NOT NULL DEFAULT FALSE, match_count INTEGER NOT NULL DEFAULT 0, last_matched_at TEXT, version INTEGER NOT NULL DEFAULT 1, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, show_as_view INTEGER NOT NULL DEFAULT 0 CHECK (show_as_view IN (0, 1)), view_name TEXT NOT NULL DEFAULT '')"},
+		definition: "(id TEXT PRIMARY KEY, workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE, mail_account_id TEXT NOT NULL DEFAULT '', name TEXT NOT NULL, enabled BOOLEAN NOT NULL DEFAULT TRUE, position INTEGER NOT NULL, match_mode TEXT NOT NULL CHECK (match_mode IN ('all', 'any')), conditions_json TEXT NOT NULL, actions_json TEXT NOT NULL, stop_processing BOOLEAN NOT NULL DEFAULT FALSE, match_count INTEGER NOT NULL DEFAULT 0, last_matched_at TEXT, version INTEGER NOT NULL DEFAULT 1, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, show_as_view INTEGER NOT NULL DEFAULT 0 CHECK (show_as_view IN (0, 1)), view_name TEXT NOT NULL DEFAULT '', view_scope_folder_id TEXT NOT NULL DEFAULT '', view_scope_archive INTEGER NOT NULL DEFAULT 0 CHECK (view_scope_archive IN (0, 1)))"},
 	{table: "mail_unsubscribes", from: "mail_unsubscribes", resourceType: "mail_unsubscribe",
 		definition: "(id TEXT PRIMARY KEY, workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE, mail_account_id TEXT NOT NULL REFERENCES mail_accounts(id) ON DELETE CASCADE, list_key TEXT NOT NULL, display_label TEXT NOT NULL DEFAULT '', method TEXT NOT NULL CHECK (method IN ('one_click_post', 'mailto', 'manual_web')), status TEXT NOT NULL CHECK (status IN ('pending', 'completed', 'failed')), unsubscribed_at TEXT NOT NULL DEFAULT '', target_url TEXT NOT NULL DEFAULT '', outbox_id TEXT NOT NULL DEFAULT '', job_id TEXT NOT NULL DEFAULT '', last_error TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL, updated_at TEXT NOT NULL, UNIQUE (workspace_id, mail_account_id, list_key))"},
 	{table: "mail_view_memberships", from: "mail_views", resourceType: "mail_view",
-		definition: "(workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE, view_id TEXT NOT NULL, message_id TEXT NOT NULL REFERENCES mail_messages(id) ON DELETE CASCADE, source TEXT NOT NULL CHECK (source IN ('auto', 'manual_add', 'manual_remove')), created_at TEXT NOT NULL, updated_at TEXT NOT NULL, PRIMARY KEY (workspace_id, view_id, message_id))"},
+		definition: "(workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE, view_id TEXT NOT NULL, message_id TEXT NOT NULL REFERENCES mail_messages(id) ON DELETE CASCADE, source TEXT NOT NULL CHECK (source IN ('auto', 'manual_add', 'manual_remove')), created_at TEXT NOT NULL, updated_at TEXT NOT NULL, sort_at TEXT NOT NULL DEFAULT '', PRIMARY KEY (workspace_id, view_id, message_id))"},
 	{table: "mail_view_overrides", from: "mail_views",
 		definition: "(workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE, mail_account_id TEXT NOT NULL REFERENCES mail_accounts(id) ON DELETE CASCADE, view_id TEXT NOT NULL, view_override_key TEXT NOT NULL, action TEXT NOT NULL CHECK (action IN ('manual_add', 'manual_remove')), updated_at TEXT NOT NULL, PRIMARY KEY (workspace_id, mail_account_id, view_id, view_override_key))"},
 	{table: "mail_views_backfill_state", from: "mail_views",
@@ -271,6 +277,8 @@ var startupTables = []startupTable{
 		definition: "(id TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE, workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE, session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE, auth_generation INTEGER NOT NULL, code_hash TEXT NOT NULL UNIQUE, created_at TEXT NOT NULL, expires_at TEXT NOT NULL)"},
 	{table: "contact_birthdays", from: "calendar_and_birthday_indexes",
 		definition: "(contact_id TEXT PRIMARY KEY REFERENCES contacts(id) ON DELETE CASCADE, workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE, birth_month INTEGER NOT NULL CHECK (birth_month BETWEEN 1 AND 12), birth_day INTEGER NOT NULL CHECK (birth_day BETWEEN 1 AND 31), birth_mmdd INTEGER NOT NULL CHECK (birth_mmdd BETWEEN 101 AND 1231), summary TEXT NOT NULL)"},
+	{table: "mail_vip_emails", from: "mail_vip_materialization_and_rule_view_scopes",
+		definition: "(workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE, vip_id TEXT NOT NULL REFERENCES mail_vips(id) ON DELETE CASCADE, email_address TEXT NOT NULL CHECK (email_address <> '' AND email_address = lower(trim(email_address))), PRIMARY KEY (workspace_id, email_address, vip_id))"},
 }
 
 type startupTable struct {

@@ -8,38 +8,8 @@ package sqlcgen
 import (
 	"context"
 	"database/sql"
+	"strings"
 )
-
-const countUnreadVIPMail = `-- name: CountUnreadVIPMail :one
-SELECT
-    CAST(COUNT(DISTINCT m.id) AS INTEGER) AS unread_messages,
-    CAST(COUNT(DISTINCT CASE WHEN m.thread_id <> '' THEN m.thread_id ELSE m.id END) AS INTEGER) AS unread_conversations
-FROM mail_messages m
-JOIN mail_folders f ON f.id = m.folder_id AND f.workspace_id = m.workspace_id
-WHERE m.workspace_id = ?1
-  AND m.is_read = 0
-  AND m.is_draft = 0
-  AND m.from_address <> ''
-  AND f.role = 'inbox'
-  AND lower(trim(m.from_address)) IN (SELECT value FROM json_each(CAST(?2 AS TEXT)))
-`
-
-type CountUnreadVIPMailParams struct {
-	WorkspaceID   string `json:"workspace_id"`
-	VipEmailsJson string `json:"vip_emails_json"`
-}
-
-type CountUnreadVIPMailRow struct {
-	UnreadMessages      int64 `json:"unread_messages"`
-	UnreadConversations int64 `json:"unread_conversations"`
-}
-
-func (q *Queries) CountUnreadVIPMail(ctx context.Context, arg CountUnreadVIPMailParams) (CountUnreadVIPMailRow, error) {
-	row := q.db.QueryRowContext(ctx, countUnreadVIPMail, arg.WorkspaceID, arg.VipEmailsJson)
-	var i CountUnreadVIPMailRow
-	err := row.Scan(&i.UnreadMessages, &i.UnreadConversations)
-	return i, err
-}
 
 const deleteMailVIP = `-- name: DeleteMailVIP :execrows
 DELETE FROM mail_vips
@@ -74,6 +44,41 @@ type DeleteMailVIPByContactParams struct {
 func (q *Queries) DeleteMailVIPByContact(ctx context.Context, arg DeleteMailVIPByContactParams) error {
 	_, err := q.db.ExecContext(ctx, deleteMailVIPByContact, arg.WorkspaceID, arg.ContactID)
 	return err
+}
+
+const deleteMailVIPEmailsByVIP = `-- name: DeleteMailVIPEmailsByVIP :exec
+DELETE FROM mail_vip_emails
+WHERE workspace_id = ?1
+  AND vip_id = ?2
+`
+
+type DeleteMailVIPEmailsByVIPParams struct {
+	WorkspaceID string `json:"workspace_id"`
+	VipID       string `json:"vip_id"`
+}
+
+func (q *Queries) DeleteMailVIPEmailsByVIP(ctx context.Context, arg DeleteMailVIPEmailsByVIPParams) error {
+	_, err := q.db.ExecContext(ctx, deleteMailVIPEmailsByVIP, arg.WorkspaceID, arg.VipID)
+	return err
+}
+
+const getMailVIPIDByContact = `-- name: GetMailVIPIDByContact :one
+SELECT id
+FROM mail_vips
+WHERE workspace_id = ?1
+  AND contact_id = ?2
+`
+
+type GetMailVIPIDByContactParams struct {
+	WorkspaceID string         `json:"workspace_id"`
+	ContactID   sql.NullString `json:"contact_id"`
+}
+
+func (q *Queries) GetMailVIPIDByContact(ctx context.Context, arg GetMailVIPIDByContactParams) (string, error) {
+	row := q.db.QueryRowContext(ctx, getMailVIPIDByContact, arg.WorkspaceID, arg.ContactID)
+	var id string
+	err := row.Scan(&id)
+	return id, err
 }
 
 const getMailVIPRowWithContact = `-- name: GetMailVIPRowWithContact :one
@@ -182,6 +187,25 @@ func (q *Queries) InsertMailVIP(ctx context.Context, arg InsertMailVIPParams) er
 	return err
 }
 
+const insertMailVIPEmail = `-- name: InsertMailVIPEmail :exec
+INSERT OR IGNORE INTO mail_vip_emails (
+    workspace_id, vip_id, email_address
+) VALUES (
+    ?1, ?2, ?3
+)
+`
+
+type InsertMailVIPEmailParams struct {
+	WorkspaceID  string `json:"workspace_id"`
+	VipID        string `json:"vip_id"`
+	EmailAddress string `json:"email_address"`
+}
+
+func (q *Queries) InsertMailVIPEmail(ctx context.Context, arg InsertMailVIPEmailParams) error {
+	_, err := q.db.ExecContext(ctx, insertMailVIPEmail, arg.WorkspaceID, arg.VipID, arg.EmailAddress)
+	return err
+}
+
 const listMailVIPRowsWithContacts = `-- name: ListMailVIPRowsWithContacts :many
 
 SELECT
@@ -253,16 +277,92 @@ func (q *Queries) ListMailVIPRowsWithContacts(ctx context.Context, workspaceID s
 	return items, nil
 }
 
-const listVIPMailConversationHeadsBefore = `-- name: ListVIPMailConversationHeadsBefore :many
-SELECT m.id, m.workspace_id, m.mail_account_id, m.folder_id, m.uidvalidity, m.uid, m.thread_id, m.message_id_header, m.in_reply_to, m.references_json, m.subject, m.from_name, m.from_address, m.from_json, m.to_json, m.cc_json, m.bcc_json, m.reply_to_json, m.sent_at, m.received_at, m.size_bytes, m.flags_json, m.is_read, m.is_flagged, m.is_answered, m.is_draft, m.has_attachments, m.body_structure_json, m.attachments_json, m.snippet, m.text_body, m.has_html, m.raw_blob_sha256, m.body_fetched, m.version, m.created_at, m.updated_at, m.modseq, m.resurfaced_at, m.sort_at, m.pre_move_modseq, m.move_modseq_json, m.auth_dmarc_pass, m.auth_bimi_selector, m.pinned_at, m.draft_bumped_at, m.list_id, m.list_unsubscribe, m.auth_sender_verified, m.archived_text, m.list_unsubscribe_post, m.list_unsubscribe_dkim_ok, m.list_key, m.auto_submitted_kind, m.has_calendar_invite, m.view_override_key, m.purchase_base_score, m.shipping_base_score, m.purchase_kind
+const listResolvedMailVIPEmails = `-- name: ListResolvedMailVIPEmails :many
+SELECT DISTINCT email_address
+FROM mail_vip_emails
+WHERE workspace_id = ?1
+ORDER BY email_address ASC
+`
+
+func (q *Queries) ListResolvedMailVIPEmails(ctx context.Context, workspaceID string) ([]string, error) {
+	rows, err := q.db.QueryContext(ctx, listResolvedMailVIPEmails, workspaceID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []string{}
+	for rows.Next() {
+		var email_address string
+		if err := rows.Scan(&email_address); err != nil {
+			return nil, err
+		}
+		items = append(items, email_address)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listUnreadVIPMailMessageThreads = `-- name: ListUnreadVIPMailMessageThreads :many
+SELECT
+    m.id AS message_id,
+    m.thread_id
+FROM mail_vip_emails ve
+JOIN mail_messages m
+  ON m.workspace_id = ve.workspace_id
+ AND lower(trim(m.from_address)) = ve.email_address
+JOIN mail_folders f
+  ON f.id = m.folder_id
+ AND f.workspace_id = m.workspace_id
+WHERE ve.workspace_id = ?1
+  AND m.is_read = 0
+  AND m.is_draft = 0
+  AND m.from_address <> ''
+  AND f.role = 'inbox'
+`
+
+type ListUnreadVIPMailMessageThreadsRow struct {
+	MessageID string `json:"message_id"`
+	ThreadID  string `json:"thread_id"`
+}
+
+func (q *Queries) ListUnreadVIPMailMessageThreads(ctx context.Context, workspaceID string) ([]ListUnreadVIPMailMessageThreadsRow, error) {
+	rows, err := q.db.QueryContext(ctx, listUnreadVIPMailMessageThreads, workspaceID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListUnreadVIPMailMessageThreadsRow{}
+	for rows.Next() {
+		var i ListUnreadVIPMailMessageThreadsRow
+		if err := rows.Scan(&i.MessageID, &i.ThreadID); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listVIPMailConversationHeadsForEmailBefore = `-- name: ListVIPMailConversationHeadsForEmailBefore :many
+SELECT m.id, m.sort_at
 FROM mail_messages m
 JOIN mail_folders f ON f.id = m.folder_id AND f.workspace_id = m.workspace_id
 WHERE m.workspace_id = ?1
   AND (?2 = '' OR m.mail_account_id = ?2)
   AND m.is_draft = 0
   AND m.from_address <> ''
+  AND lower(trim(m.from_address)) = ?3
   AND f.role = 'inbox'
-  AND lower(trim(m.from_address)) IN (SELECT value FROM json_each(CAST(?3 AS TEXT)))
   AND (CAST(?4 AS INTEGER) = 0 OR m.is_read = 0)
   AND (CAST(?5 AS INTEGER) = 0 OR m.is_flagged = 1)
   AND (CAST(?6 AS INTEGER) = 0 OR m.has_attachments = 1)
@@ -271,6 +371,9 @@ WHERE m.workspace_id = ?1
       SELECT 1
       FROM mail_messages n
       JOIN mail_folders nf ON nf.id = n.folder_id AND nf.workspace_id = n.workspace_id
+      JOIN mail_vip_emails nve
+        ON nve.workspace_id = n.workspace_id
+       AND nve.email_address = lower(trim(n.from_address))
       WHERE n.workspace_id = m.workspace_id
         AND m.thread_id <> ''
         AND n.thread_id = m.thread_id
@@ -278,7 +381,6 @@ WHERE m.workspace_id = ?1
         AND n.is_draft = 0
         AND n.from_address <> ''
         AND nf.role = 'inbox'
-        AND lower(trim(n.from_address)) IN (SELECT value FROM json_each(CAST(?3 AS TEXT)))
         AND (CAST(?4 AS INTEGER) = 0 OR n.is_read = 0)
         AND (CAST(?5 AS INTEGER) = 0 OR n.is_flagged = 1)
         AND (CAST(?6 AS INTEGER) = 0 OR n.has_attachments = 1)
@@ -288,10 +390,10 @@ ORDER BY m.sort_at DESC, m.id DESC
 LIMIT ?9
 `
 
-type ListVIPMailConversationHeadsBeforeParams struct {
+type ListVIPMailConversationHeadsForEmailBeforeParams struct {
 	WorkspaceID       string      `json:"workspace_id"`
 	AccountID         interface{} `json:"account_id"`
-	VipEmailsJson     string      `json:"vip_emails_json"`
+	VipEmail          string      `json:"vip_email"`
 	OnlyUnread        int64       `json:"only_unread"`
 	OnlyStarred       int64       `json:"only_starred"`
 	OnlyHasAttachment int64       `json:"only_has_attachment"`
@@ -300,11 +402,16 @@ type ListVIPMailConversationHeadsBeforeParams struct {
 	PageSize          int64       `json:"page_size"`
 }
 
-func (q *Queries) ListVIPMailConversationHeadsBefore(ctx context.Context, arg ListVIPMailConversationHeadsBeforeParams) ([]MailMessage, error) {
-	rows, err := q.db.QueryContext(ctx, listVIPMailConversationHeadsBefore,
+type ListVIPMailConversationHeadsForEmailBeforeRow struct {
+	ID     string `json:"id"`
+	SortAt string `json:"sort_at"`
+}
+
+func (q *Queries) ListVIPMailConversationHeadsForEmailBefore(ctx context.Context, arg ListVIPMailConversationHeadsForEmailBeforeParams) ([]ListVIPMailConversationHeadsForEmailBeforeRow, error) {
+	rows, err := q.db.QueryContext(ctx, listVIPMailConversationHeadsForEmailBefore,
 		arg.WorkspaceID,
 		arg.AccountID,
-		arg.VipEmailsJson,
+		arg.VipEmail,
 		arg.OnlyUnread,
 		arg.OnlyStarred,
 		arg.OnlyHasAttachment,
@@ -312,6 +419,52 @@ func (q *Queries) ListVIPMailConversationHeadsBefore(ctx context.Context, arg Li
 		arg.BeforeID,
 		arg.PageSize,
 	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListVIPMailConversationHeadsForEmailBeforeRow{}
+	for rows.Next() {
+		var i ListVIPMailConversationHeadsForEmailBeforeRow
+		if err := rows.Scan(&i.ID, &i.SortAt); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listVIPMailMessagesByIDs = `-- name: ListVIPMailMessagesByIDs :many
+SELECT m.id, m.workspace_id, m.mail_account_id, m.folder_id, m.uidvalidity, m.uid, m.thread_id, m.message_id_header, m.in_reply_to, m.references_json, m.subject, m.from_name, m.from_address, m.from_json, m.to_json, m.cc_json, m.bcc_json, m.reply_to_json, m.sent_at, m.received_at, m.size_bytes, m.flags_json, m.is_read, m.is_flagged, m.is_answered, m.is_draft, m.has_attachments, m.body_structure_json, m.attachments_json, m.snippet, m.text_body, m.has_html, m.raw_blob_sha256, m.body_fetched, m.version, m.created_at, m.updated_at, m.modseq, m.resurfaced_at, m.sort_at, m.pre_move_modseq, m.move_modseq_json, m.auth_dmarc_pass, m.auth_bimi_selector, m.pinned_at, m.draft_bumped_at, m.list_id, m.list_unsubscribe, m.auth_sender_verified, m.archived_text, m.list_unsubscribe_post, m.list_unsubscribe_dkim_ok, m.list_key, m.auto_submitted_kind, m.has_calendar_invite, m.view_override_key, m.purchase_base_score, m.shipping_base_score, m.purchase_kind
+FROM mail_messages m
+WHERE m.workspace_id = ?1
+  AND m.id IN (/*SLICE:ids*/?)
+`
+
+type ListVIPMailMessagesByIDsParams struct {
+	WorkspaceID string   `json:"workspace_id"`
+	Ids         []string `json:"ids"`
+}
+
+func (q *Queries) ListVIPMailMessagesByIDs(ctx context.Context, arg ListVIPMailMessagesByIDsParams) ([]MailMessage, error) {
+	query := listVIPMailMessagesByIDs
+	var queryParams []interface{}
+	queryParams = append(queryParams, arg.WorkspaceID)
+	if len(arg.Ids) > 0 {
+		for _, v := range arg.Ids {
+			queryParams = append(queryParams, v)
+		}
+		query = strings.Replace(query, "/*SLICE:ids*/?", strings.Repeat(",?", len(arg.Ids))[1:], 1)
+	} else {
+		query = strings.Replace(query, "/*SLICE:ids*/?", "NULL", 1)
+	}
+	rows, err := q.db.QueryContext(ctx, query, queryParams...)
 	if err != nil {
 		return nil, err
 	}
@@ -393,16 +546,16 @@ func (q *Queries) ListVIPMailConversationHeadsBefore(ctx context.Context, arg Li
 	return items, nil
 }
 
-const listVIPMailMessagesBefore = `-- name: ListVIPMailMessagesBefore :many
-SELECT m.id, m.workspace_id, m.mail_account_id, m.folder_id, m.uidvalidity, m.uid, m.thread_id, m.message_id_header, m.in_reply_to, m.references_json, m.subject, m.from_name, m.from_address, m.from_json, m.to_json, m.cc_json, m.bcc_json, m.reply_to_json, m.sent_at, m.received_at, m.size_bytes, m.flags_json, m.is_read, m.is_flagged, m.is_answered, m.is_draft, m.has_attachments, m.body_structure_json, m.attachments_json, m.snippet, m.text_body, m.has_html, m.raw_blob_sha256, m.body_fetched, m.version, m.created_at, m.updated_at, m.modseq, m.resurfaced_at, m.sort_at, m.pre_move_modseq, m.move_modseq_json, m.auth_dmarc_pass, m.auth_bimi_selector, m.pinned_at, m.draft_bumped_at, m.list_id, m.list_unsubscribe, m.auth_sender_verified, m.archived_text, m.list_unsubscribe_post, m.list_unsubscribe_dkim_ok, m.list_key, m.auto_submitted_kind, m.has_calendar_invite, m.view_override_key, m.purchase_base_score, m.shipping_base_score, m.purchase_kind
+const listVIPMailMessagesForEmailBefore = `-- name: ListVIPMailMessagesForEmailBefore :many
+SELECT m.id, m.sort_at
 FROM mail_messages m
 JOIN mail_folders f ON f.id = m.folder_id AND f.workspace_id = m.workspace_id
 WHERE m.workspace_id = ?1
   AND (?2 = '' OR m.mail_account_id = ?2)
   AND m.is_draft = 0
   AND m.from_address <> ''
+  AND lower(trim(m.from_address)) = ?3
   AND f.role = 'inbox'
-  AND lower(trim(m.from_address)) IN (SELECT value FROM json_each(CAST(?3 AS TEXT)))
   AND (CAST(?4 AS INTEGER) = 0 OR m.is_read = 0)
   AND (CAST(?5 AS INTEGER) = 0 OR m.is_flagged = 1)
   AND (CAST(?6 AS INTEGER) = 0 OR m.has_attachments = 1)
@@ -411,10 +564,10 @@ ORDER BY m.sort_at DESC, m.id DESC
 LIMIT ?9
 `
 
-type ListVIPMailMessagesBeforeParams struct {
+type ListVIPMailMessagesForEmailBeforeParams struct {
 	WorkspaceID       string      `json:"workspace_id"`
 	AccountID         interface{} `json:"account_id"`
-	VipEmailsJson     string      `json:"vip_emails_json"`
+	VipEmail          string      `json:"vip_email"`
 	OnlyUnread        int64       `json:"only_unread"`
 	OnlyStarred       int64       `json:"only_starred"`
 	OnlyHasAttachment int64       `json:"only_has_attachment"`
@@ -423,11 +576,16 @@ type ListVIPMailMessagesBeforeParams struct {
 	PageSize          int64       `json:"page_size"`
 }
 
-func (q *Queries) ListVIPMailMessagesBefore(ctx context.Context, arg ListVIPMailMessagesBeforeParams) ([]MailMessage, error) {
-	rows, err := q.db.QueryContext(ctx, listVIPMailMessagesBefore,
+type ListVIPMailMessagesForEmailBeforeRow struct {
+	ID     string `json:"id"`
+	SortAt string `json:"sort_at"`
+}
+
+func (q *Queries) ListVIPMailMessagesForEmailBefore(ctx context.Context, arg ListVIPMailMessagesForEmailBeforeParams) ([]ListVIPMailMessagesForEmailBeforeRow, error) {
+	rows, err := q.db.QueryContext(ctx, listVIPMailMessagesForEmailBefore,
 		arg.WorkspaceID,
 		arg.AccountID,
-		arg.VipEmailsJson,
+		arg.VipEmail,
 		arg.OnlyUnread,
 		arg.OnlyStarred,
 		arg.OnlyHasAttachment,
@@ -439,70 +597,10 @@ func (q *Queries) ListVIPMailMessagesBefore(ctx context.Context, arg ListVIPMail
 		return nil, err
 	}
 	defer rows.Close()
-	items := []MailMessage{}
+	items := []ListVIPMailMessagesForEmailBeforeRow{}
 	for rows.Next() {
-		var i MailMessage
-		if err := rows.Scan(
-			&i.ID,
-			&i.WorkspaceID,
-			&i.MailAccountID,
-			&i.FolderID,
-			&i.Uidvalidity,
-			&i.Uid,
-			&i.ThreadID,
-			&i.MessageIDHeader,
-			&i.InReplyTo,
-			&i.ReferencesJson,
-			&i.Subject,
-			&i.FromName,
-			&i.FromAddress,
-			&i.FromJson,
-			&i.ToJson,
-			&i.CcJson,
-			&i.BccJson,
-			&i.ReplyToJson,
-			&i.SentAt,
-			&i.ReceivedAt,
-			&i.SizeBytes,
-			&i.FlagsJson,
-			&i.IsRead,
-			&i.IsFlagged,
-			&i.IsAnswered,
-			&i.IsDraft,
-			&i.HasAttachments,
-			&i.BodyStructureJson,
-			&i.AttachmentsJson,
-			&i.Snippet,
-			&i.TextBody,
-			&i.HasHtml,
-			&i.RawBlobSha256,
-			&i.BodyFetched,
-			&i.Version,
-			&i.CreatedAt,
-			&i.UpdatedAt,
-			&i.Modseq,
-			&i.ResurfacedAt,
-			&i.SortAt,
-			&i.PreMoveModseq,
-			&i.MoveModseqJson,
-			&i.AuthDmarcPass,
-			&i.AuthBimiSelector,
-			&i.PinnedAt,
-			&i.DraftBumpedAt,
-			&i.ListID,
-			&i.ListUnsubscribe,
-			&i.AuthSenderVerified,
-			&i.ArchivedText,
-			&i.ListUnsubscribePost,
-			&i.ListUnsubscribeDkimOk,
-			&i.ListKey,
-			&i.AutoSubmittedKind,
-			&i.HasCalendarInvite,
-			&i.ViewOverrideKey,
-			&i.PurchaseBaseScore,
-			&i.ShippingBaseScore,
-			&i.PurchaseKind,
-		); err != nil {
+		var i ListVIPMailMessagesForEmailBeforeRow
+		if err := rows.Scan(&i.ID, &i.SortAt); err != nil {
 			return nil, err
 		}
 		items = append(items, i)

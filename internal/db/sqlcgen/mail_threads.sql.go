@@ -735,7 +735,8 @@ func (q *Queries) ListMailConversationMessages(ctx context.Context, arg ListMail
 
 const listMailConversationStats = `-- name: ListMailConversationStats :many
 SELECT m.id, m.thread_id, m.message_id_header, m.subject, m.from_name, m.from_address,
-       m.is_read, m.is_flagged, m.has_attachments, m.received_at, m.pinned_at
+       m.is_read, m.is_flagged, m.has_attachments, m.received_at, m.pinned_at,
+       f.role AS folder_role
 FROM mail_messages m
 JOIN mail_folders f ON f.id = m.folder_id AND f.workspace_id = m.workspace_id
 WHERE m.workspace_id = ?1
@@ -764,6 +765,7 @@ type ListMailConversationStatsRow struct {
 	HasAttachments  int64  `json:"has_attachments"`
 	ReceivedAt      string `json:"received_at"`
 	PinnedAt        string `json:"pinned_at"`
+	FolderRole      string `json:"folder_role"`
 }
 
 // The few columns a conversation row needs from each non-draft message, oldest
@@ -801,6 +803,7 @@ func (q *Queries) ListMailConversationStats(ctx context.Context, arg ListMailCon
 			&i.HasAttachments,
 			&i.ReceivedAt,
 			&i.PinnedAt,
+			&i.FolderRole,
 		); err != nil {
 			return nil, err
 		}
