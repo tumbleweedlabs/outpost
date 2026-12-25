@@ -13,6 +13,7 @@ import {
   type EmojiStorage,
   type SkinTone,
 } from '@outpost/notes-editor-core/emoji';
+import { isPersistentBrowserStorageAllowed } from '../../cache/active-store';
 
 export {
   applyShortcodeReplacement,
@@ -46,6 +47,7 @@ export {
 } from '@outpost/notes-editor-core/emoji';
 
 export function browserEmojiStorage(): EmojiStorage | null {
+  if (!isPersistentBrowserStorageAllowed()) return null;
   try {
     return typeof globalThis.localStorage !== 'undefined' ? globalThis.localStorage : null;
   } catch {

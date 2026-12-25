@@ -1,3 +1,5 @@
+import { isPersistentBrowserStorageAllowed } from '../cache/active-store';
+
 /**
  * Official Outpost mobile app identifiers, store links, and Android Chrome
  * `intent://` handoff helpers.
@@ -73,6 +75,7 @@ function resolveLocalStorage(storage?: KeyValueStorage | null): KeyValueStorage 
 }
 
 export function isAndroidHandoffDismissed(storage?: KeyValueStorage | null): boolean {
+  if (!isPersistentBrowserStorageAllowed()) return false;
   const store = resolveLocalStorage(storage);
   if (!store) return false;
   try {
@@ -83,6 +86,7 @@ export function isAndroidHandoffDismissed(storage?: KeyValueStorage | null): boo
 }
 
 export function dismissAndroidHandoff(storage?: KeyValueStorage | null): void {
+  if (!isPersistentBrowserStorageAllowed()) return;
   const store = resolveLocalStorage(storage);
   if (!store) return;
   try {

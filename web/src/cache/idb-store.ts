@@ -865,10 +865,22 @@ export function createUserCacheStore(options: UserCacheStoreOptions): UserCacheS
           if (wipeOpts?.terminal) closeHandle();
           return generation;
         }
-        // Always wipe IndexedDB on disk even when currently disabled or RAM-only (I2).
+        // Wipe IndexedDB on disk even when currently disabled or RAM-only (I2),
+        // but avoid creating a brand-new User-ID-named database during non-terminal
+        // cache-disabled wipes when the database does not exist on disk.
         let targetDb = db;
         let temporaryHandle = false;
         if (!targetDb) {
+          if (wipeOpts?.disableCache && !wipeOpts?.terminal && typeof idbFactory.databases === 'function') {
+            try {
+              const dbs = await idbFactory.databases();
+              if (!dbs.some((d) => d.name === dbName)) {
+                return generation;
+              }
+            } catch {
+              // Fall through when enumeration is unavailable.
+            }
+          }
           targetDb = await openRawDatabase(idbFactory, dbName, (d) => d.close());
           temporaryHandle = true;
         }

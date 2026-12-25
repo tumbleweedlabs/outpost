@@ -9,4 +9,5 @@ export {
   performCacheDisabledWipe,
   performTerminalWipe,
   wipeAllCachedUsersOnColdUnauthorized,
+  wipeDisabledCacheIfPresent,
 } from './terminal-wipe';
