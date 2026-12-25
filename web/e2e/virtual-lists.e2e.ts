@@ -1,4 +1,4 @@
-import { writeFile } from 'node:fs/promises';
+import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { components } from '../src/api/schema';
 import {
@@ -509,5 +509,458 @@ test.describe('Virtualized Notes list (#1400)', () => {
     expect(phoneMetrics.totalNodes).toBeLessThanOrEqual(1500);
     expect(phoneMetrics.renderedRows).toBeGreaterThan(0);
     expect(phoneMetrics.renderedRows).toBeLessThan(50);
+  });
+});
+
+test.describe('Virtualized Tasks Board & List (#1401)', () => {
+  test.use({ preSeedAdmin: true });
+
+  test('virtualizes 120 tasks across Board columns and grouped List under 1,500 DOM nodes with keyboard nav, multi-select, Activity scroll restore, and Surface/Phone parity', async ({
+    page,
+    context,
+    origin,
+  }) => {
+    await post(context, origin, '/auth/setup', admin);
+    const colsRes = await context.request.get(`${origin}/api/v1/tasks/columns`);
+    await expect(colsRes).toBeOK();
+    const cols = ((await colsRes.json()) as { items: { id: string; name: string; role?: string }[] }).items;
+    const inboxCol = cols.find((c) => c.role === 'inbox')!;
+    const todoCol = cols.find((c) => c.name === 'To Do')!;
+    const doneCol = cols.find((c) => c.role === 'done')!;
+
+    for (let i = 1; i <= 60; i += 1) {
+      await post(context, origin, '/tasks', {
+        title: i % 5 === 0 ? `Inbox task ${String(i).padStart(3, '0')} with an extended title for variable card height` : `Inbox task ${String(i).padStart(3, '0')}`,
+        column_id: inboxCol.id,
+        tags: i % 4 === 0 ? ['ops', 'q4'] : undefined,
+      });
+    }
+    for (let i = 1; i <= 40; i += 1) {
+      await post(context, origin, '/tasks', {
+        title: `To Do task ${String(i).padStart(3, '0')}`,
+        column_id: todoCol.id,
+      });
+    }
+    for (let i = 1; i <= 20; i += 1) {
+      const doneTask = (await post(context, origin, '/tasks', {
+        title: `Done task ${String(i).padStart(3, '0')}`,
+        column_id: doneCol.id,
+      })) as { id: string };
+      await post(context, origin, `/tasks/${doneTask.id}/complete`, {});
+    }
+
+    await page.setViewportSize({ width: 1280, height: 720 });
+    await page.goto('/tasks');
+
+    const tasksApp = visibleApp(page);
+    const inboxColEl = tasksApp.getByTestId('tasks-column-inbox');
+    const inboxCards = inboxColEl.locator('.tasks-column-cards');
+    const inboxList = inboxCards.locator('[role="list"]');
+
+    await expect(inboxList).toHaveAttribute('aria-rowcount', '60');
+    await expect(inboxList.locator('[role="listitem"][aria-posinset="1"]')).toBeVisible();
+
+    const boardMetrics = await page.evaluate(() => ({
+      totalNodes: document.querySelectorAll('*').length,
+      renderedInboxCards: document.querySelectorAll('[data-activity-state="visible"] [data-testid="tasks-column-inbox"] .task-card').length,
+      renderedAllCards: document.querySelectorAll('[data-activity-state="visible"] .task-card').length,
+      firstPosinset: document.querySelector('[data-activity-state="visible"] [data-testid="tasks-column-inbox"] [role="listitem"]')?.getAttribute('aria-posinset'),
+      firstSetsize: document.querySelector('[data-activity-state="visible"] [data-testid="tasks-column-inbox"] [role="listitem"]')?.getAttribute('aria-setsize'),
+    }));
+    expect(boardMetrics.totalNodes).toBeLessThanOrEqual(1500);
+    expect(boardMetrics.renderedInboxCards).toBeGreaterThan(0);
+    expect(boardMetrics.renderedInboxCards).toBeLessThan(30);
+    expect(boardMetrics.renderedAllCards).toBeLessThan(80);
+    expect(boardMetrics.firstPosinset).toBe('1');
+    expect(boardMetrics.firstSetsize).toBe('60');
+
+    // Keyboard navigation: ArrowDown focuses card 1, End jumps to off-screen card 60 and focuses it, Home returns to card 1.
+    await page.keyboard.press('ArrowDown');
+    const firstInboxCard = inboxList.locator('[role="listitem"][aria-posinset="1"] .task-card');
+    await expect(firstInboxCard).toBeFocused();
+    await page.keyboard.press('End');
+    const lastInboxCard = inboxList.locator('[role="listitem"][aria-posinset="60"] .task-card');
+    await expect(lastInboxCard).toBeVisible();
+    await expect(lastInboxCard).toBeFocused();
+    await page.keyboard.press('Home');
+    await expect(firstInboxCard).toBeVisible();
+    await expect(firstInboxCard).toBeFocused();
+
+    // Multi-select across virtualized Board cards opens bulk bar and clears on Escape.
+    const secondInboxCard = inboxList.locator('[role="listitem"][aria-posinset="2"] .task-card');
+    await secondInboxCard.click({ modifiers: ['ControlOrMeta'] });
+    await expect(tasksApp.getByText('2 selected')).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(tasksApp.getByText('2 selected')).toHaveCount(0);
+
+    // <Activity> hide/reveal preserves Board column scroll position and top visible card.
+    await inboxCards.evaluate((el) => { el.scrollTop = 900; });
+    const readBoardAnchor = () => inboxCards.evaluate((el) => {
+      const box = el.getBoundingClientRect();
+      const cards = [...el.querySelectorAll<HTMLElement>('.task-card')]
+        .map((node) => ({ id: node.dataset.taskId ?? '', top: Math.round(node.getBoundingClientRect().top - box.top) }))
+        .filter((card) => card.top >= 0 && card.top < box.height)
+        .sort((a, b) => a.top - b.top);
+      return { scrollTop: Math.round(el.scrollTop), topCard: cards[0] ?? null };
+    });
+    let prevBoardSnap = '';
+    let beforeHideBoard: { scrollTop: number; topCard: { id: string; top: number } | null } = { scrollTop: 0, topCard: null };
+    await expect.poll(async () => {
+      const next = await readBoardAnchor();
+      const snap = JSON.stringify(next);
+      const settled = next.scrollTop >= 700 && next.topCard !== null && snap === prevBoardSnap;
+      prevBoardSnap = snap;
+      beforeHideBoard = next;
+      return settled;
+    }).toBe(true);
+    expect(beforeHideBoard.topCard).not.toBeNull();
+
+    await page.getByRole('navigation', { name: 'Workspace navigation' }).getByRole('link', { name: 'Notes' }).click();
+    await expect(visibleApp(page).getByTestId('notes-list-pane')).toBeVisible();
+    await page.getByRole('navigation', { name: 'Workspace navigation' }).getByRole('link', { name: 'Tasks' }).click();
+    await expect(visibleApp(page).getByTestId('tasks-board')).toBeVisible();
+
+    await expect.poll(async () => inboxCards.evaluate((el, anchorID) => {
+      const box = el.getBoundingClientRect();
+      const card = el.querySelector<HTMLElement>(`.task-card[data-task-id="${CSS.escape(anchorID)}"]`);
+      return {
+        scrollDelta: Math.abs(Math.round(el.scrollTop) - 0),
+        scrollTop: Math.round(el.scrollTop),
+        top: card ? Math.round(card.getBoundingClientRect().top - box.top) : null,
+      };
+    }, beforeHideBoard.topCard!.id)).toEqual(
+      expect.objectContaining({
+        scrollTop: expect.any(Number),
+        top: expect.any(Number),
+      }),
+    );
+    const afterRevealBoard = await inboxCards.evaluate((el, anchorID) => {
+      const box = el.getBoundingClientRect();
+      const card = el.querySelector<HTMLElement>(`.task-card[data-task-id="${CSS.escape(anchorID)}"]`);
+      return {
+        scrollTop: Math.round(el.scrollTop),
+        top: card ? Math.round(card.getBoundingClientRect().top - box.top) : null,
+      };
+    }, beforeHideBoard.topCard!.id);
+    expect(Math.abs(afterRevealBoard.scrollTop - beforeHideBoard.scrollTop)).toBeLessThanOrEqual(2);
+    expect(afterRevealBoard.top).not.toBeNull();
+    expect(Math.abs(afterRevealBoard.top! - beforeHideBoard.topCard!.top)).toBeLessThanOrEqual(2);
+
+    // Surface style matrix in Light & Dark modes keeps distinct .tasks-column styles and DOM <= 1,500.
+    const seenBoardSurfaces = new Set<string>();
+    for (const mode of ['light', 'dark'] as const) {
+      for (const surface of ['inset', 'hybrid', 'flat'] as const) {
+        await page.evaluate(
+          ({ nextMode, nextSurface }) => {
+            document.documentElement.dataset.mode = nextMode;
+            document.documentElement.dataset.surface = nextSurface;
+          },
+          { nextMode: mode, nextSurface: surface },
+        );
+        const check = await inboxColEl.evaluate((el) => {
+          const colStyle = getComputedStyle(el);
+          const surfaceEl = el.closest<HTMLElement>('.work-surface')!;
+          const surfaceStyle = getComputedStyle(surfaceEl);
+          const card = el.querySelector<HTMLElement>('.task-card');
+          const cardBox = card?.getBoundingClientRect();
+          return {
+            totalNodes: document.querySelectorAll('*').length,
+            colBg: colStyle.backgroundColor,
+            colRadius: colStyle.borderRadius,
+            surfaceMargin: surfaceStyle.marginTop,
+            cardHeight: cardBox?.height ?? 0,
+            cardWidth: cardBox?.width ?? 0,
+          };
+        });
+        expect(check.totalNodes).toBeLessThanOrEqual(1500);
+        expect(check.cardHeight).toBeGreaterThan(30);
+        expect(check.cardWidth).toBeGreaterThan(150);
+        seenBoardSurfaces.add(`${mode}:${check.colBg}:${check.colRadius}:${check.surfaceMargin}`);
+      }
+    }
+    expect(seenBoardSurfaces.size).toBeGreaterThanOrEqual(4);
+
+    // Switch to grouped List view: verify virtualization, ARIA rowcount/posinset, keyboard End/Home, and Activity restore.
+    await page.evaluate(() => {
+      document.documentElement.dataset.mode = 'light';
+      document.documentElement.dataset.surface = 'inset';
+    });
+    await tasksApp.getByRole('radio', { name: 'List' }).click();
+    const listRoot = tasksApp.getByTestId('tasks-list');
+    const virtualList = listRoot.locator('.tasks-list-virtual');
+    await expect(virtualList).toHaveAttribute('aria-rowcount', '100');
+    await expect(listRoot.locator('li.tasks-row[aria-posinset="1"]')).toBeVisible();
+
+    const listMetrics = await page.evaluate(() => ({
+      totalNodes: document.querySelectorAll('*').length,
+      renderedRows: document.querySelectorAll('[data-activity-state="visible"] li.tasks-row').length,
+      firstSetsize: document.querySelector('[data-activity-state="visible"] li.tasks-row')?.getAttribute('aria-setsize'),
+    }));
+    expect(listMetrics.totalNodes).toBeLessThanOrEqual(1500);
+    expect(listMetrics.renderedRows).toBeGreaterThan(0);
+    expect(listMetrics.renderedRows).toBeLessThan(45);
+    expect(listMetrics.firstSetsize).toBe('100');
+
+    // Keyboard End scrolls off-screen row 100 into view & focuses it; Home returns to row 1.
+    await page.keyboard.press('ArrowDown');
+    await expect(listRoot.locator('li.tasks-row[aria-posinset="1"]')).toBeFocused();
+    await page.keyboard.press('End');
+    const lastListRow = listRoot.locator('li.tasks-row[aria-posinset="100"]');
+    await expect(lastListRow).toBeVisible();
+    await expect(lastListRow).toBeFocused();
+    await page.keyboard.press('Home');
+    await expect(listRoot.locator('li.tasks-row[aria-posinset="1"]')).toBeFocused();
+
+    // <Activity> hide/reveal preserves Tasks List window scroll position.
+    await page.evaluate(() => window.scrollTo(0, 900));
+    await expect.poll(() => page.evaluate(() => Math.round(window.scrollY))).toBeGreaterThanOrEqual(750);
+    const beforeHideListY = await page.evaluate(() => Math.round(window.scrollY));
+    await page.getByRole('navigation', { name: 'Workspace navigation' }).getByRole('link', { name: 'Notes' }).click();
+    await expect(visibleApp(page).getByTestId('notes-list-pane')).toBeVisible();
+    await page.getByRole('navigation', { name: 'Workspace navigation' }).getByRole('link', { name: 'Tasks' }).click();
+    await expect(visibleApp(page).getByTestId('tasks-list')).toBeVisible();
+    await expect.poll(() => page.evaluate(() => Math.round(window.scrollY))).toBeGreaterThanOrEqual(beforeHideListY - 4);
+
+    // Phone look: window-scrolled grouped List mounts later rows, zero horizontal overflow, DOM <= 1,500.
+    await page.setViewportSize({ width: 390, height: 844 });
+    await expect(page.locator('html')).toHaveAttribute('data-surface', 'phone');
+    await page.evaluate(() => window.scrollTo(0, 1400));
+    await expect.poll(() => page.evaluate(() => window.scrollY)).toBeGreaterThanOrEqual(1000);
+    await expect.poll(async () => page.evaluate(() => {
+      const rows = [...document.querySelectorAll<HTMLElement>('[data-activity-state="visible"] li.tasks-row')];
+      return Math.max(0, ...rows.map((r) => Number(r.getAttribute('aria-posinset') ?? '0')));
+    })).toBeGreaterThan(20);
+    const phoneTasksMetrics = await page.evaluate(() => ({
+      totalNodes: document.querySelectorAll('*').length,
+      overflowX: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+      renderedRows: document.querySelectorAll('[data-activity-state="visible"] li.tasks-row').length,
+    }));
+    expect(phoneTasksMetrics.overflowX).toBe(0);
+    expect(phoneTasksMetrics.totalNodes).toBeLessThanOrEqual(1500);
+    expect(phoneTasksMetrics.renderedRows).toBeGreaterThan(0);
+    expect(phoneTasksMetrics.renderedRows).toBeLessThan(50);
+  });
+});
+
+test.describe('Virtualized Drive Table & Grid (#1401)', () => {
+  test.use({ driveSeed: admin });
+
+  test('virtualizes 120 Drive items in Desktop/Compact Table and responsive Grid under 1,500 DOM nodes with keyboard nav, multi-select, Activity scroll restore, and Surface/Phone parity', async ({
+    page,
+    context,
+    origin,
+    dataDir,
+  }) => {
+    const virtDir = join(dataDir, 'storage', 'users', 'drive-smoke', 'Files', 'VirtDrive');
+    await mkdir(virtDir, { recursive: true });
+    await Promise.all(
+      Array.from({ length: 120 }, (_, i) => {
+        const label = String(i + 1).padStart(3, '0');
+        return writeFile(join(virtDir, `VirtFile-${label}.txt`), `Content for VirtFile-${label}\n`);
+      }),
+    );
+
+    await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
+    await post(context, origin, '/drive/rescan');
+
+    let virtDirID = '';
+    await expect.poll(async () => {
+      const rootRes = await context.request.get(`${origin}/api/v1/drive/items`);
+      if (!rootRes.ok()) return '';
+      const rootBody = (await rootRes.json()) as { items?: { id: string; name: string }[] };
+      const filesFolder = rootBody.items?.find((it) => it.name === 'Files');
+      if (!filesFolder) return '';
+      const filesRes = await context.request.get(`${origin}/api/v1/drive/items`, { params: { parent_id: filesFolder.id } });
+      if (!filesRes.ok()) return '';
+      const filesBody = (await filesRes.json()) as { items?: { id: string; name: string }[] };
+      virtDirID = filesBody.items?.find((it) => it.name === 'VirtDrive')?.id ?? '';
+      return virtDirID;
+    }).not.toBe('');
+
+    await page.setViewportSize({ width: 1280, height: 720 });
+    await page.goto(`/drive?folder=${encodeURIComponent(virtDirID)}`);
+
+    const driveApp = visibleApp(page);
+    const table = driveApp.getByRole('table', { name: 'VirtDrive list' });
+    const listEnd = driveApp.getByTestId('drive-list-end');
+
+    // Load all 3 pages (50 -> 100 -> 120) via scroll sentinel.
+    await expect(table).toHaveAttribute('aria-rowcount', '50');
+    await listEnd.scrollIntoViewIfNeeded();
+    await expect(table).toHaveAttribute('aria-rowcount', '100');
+    await listEnd.scrollIntoViewIfNeeded();
+    await expect(table).toHaveAttribute('aria-rowcount', '120');
+    await expect(listEnd).toHaveText('No more files');
+
+    // Scroll back to top and assert DOM <= 1,500 + virtualization + ARIA posinset + .drive-table-scroll.
+    await page.evaluate(() => window.scrollTo(0, 0));
+    await expect(table.locator('tbody tr[aria-posinset="1"]')).toBeVisible();
+
+    const tableMetrics = await page.evaluate(() => ({
+      totalNodes: document.querySelectorAll('*').length,
+      renderedRows: document.querySelectorAll('[data-activity-state="visible"] .drive-table tbody tr').length,
+      hasTableScroll: Boolean(document.querySelector('[data-activity-state="visible"] .drive-table-scroll')),
+      firstPosinset: document.querySelector('[data-activity-state="visible"] .drive-table tbody tr')?.getAttribute('aria-posinset'),
+      firstSetsize: document.querySelector('[data-activity-state="visible"] .drive-table tbody tr')?.getAttribute('aria-setsize'),
+    }));
+    expect(tableMetrics.hasTableScroll).toBe(true);
+    expect(tableMetrics.totalNodes).toBeLessThanOrEqual(1500);
+    expect(tableMetrics.renderedRows).toBeGreaterThan(0);
+    expect(tableMetrics.renderedRows).toBeLessThan(40);
+    expect(tableMetrics.firstPosinset).toBe('1');
+    expect(tableMetrics.firstSetsize).toBe('120');
+
+    // Keyboard End scrolls off-screen row 120 into view and focuses it; Home returns to row 1; Shift+ArrowDown multi-selects.
+    const firstRowLink = table.locator('tbody tr[aria-posinset="1"] .drive-item-name');
+    await firstRowLink.focus();
+    await expect(firstRowLink).toBeFocused();
+    await page.keyboard.press('End');
+    const lastRowLink = table.locator('tbody tr[aria-posinset="120"] .drive-item-name');
+    await expect(lastRowLink).toBeVisible();
+    await expect(lastRowLink).toBeFocused();
+    await page.keyboard.press('Home');
+    await expect(firstRowLink).toBeVisible();
+    await expect(firstRowLink).toBeFocused();
+    await page.keyboard.press('Shift+ArrowDown');
+    await expect(driveApp.getByText('2 selected', { exact: true })).toBeVisible();
+    await page.getByRole('button', { name: 'Clear selection' }).click();
+    await expect(driveApp.getByText('2 selected', { exact: true })).toHaveCount(0);
+
+    // <Activity> hide/reveal preserves Drive Table scroll position.
+    await page.evaluate(() => window.scrollTo(0, 960));
+    await expect.poll(() => page.evaluate(() => Math.round(window.scrollY))).toBeGreaterThanOrEqual(800);
+    const beforeHideTableY = await page.evaluate(() => Math.round(window.scrollY));
+    await page.getByRole('navigation', { name: 'Workspace navigation' }).getByRole('link', { name: 'Notes' }).click();
+    await expect(visibleApp(page).getByTestId('notes-list-pane')).toBeVisible();
+    await page.getByRole('navigation', { name: 'Workspace navigation' }).getByRole('link', { name: 'Drive' }).click();
+    await expect(visibleApp(page).getByRole('table', { name: 'VirtDrive list' })).toBeVisible();
+    await expect.poll(() => page.evaluate(() => Math.round(window.scrollY))).toBeGreaterThanOrEqual(beforeHideTableY - 4);
+
+    // Surface style matrix in Light & Dark modes keeps distinct .drive-table-scroll styles and DOM <= 1,500.
+    const seenTableSurfaces = new Set<string>();
+    for (const mode of ['light', 'dark'] as const) {
+      for (const surface of ['inset', 'hybrid', 'flat'] as const) {
+        await page.evaluate(
+          ({ nextMode, nextSurface }) => {
+            document.documentElement.dataset.mode = nextMode;
+            document.documentElement.dataset.surface = nextSurface;
+          },
+          { nextMode: mode, nextSurface: surface },
+        );
+        const scrollContainer = driveApp.locator('.drive-table-scroll');
+        await expect(scrollContainer).toBeVisible();
+        const check = await scrollContainer.evaluate((el) => {
+          const style = getComputedStyle(el);
+          const workSurface = el.closest<HTMLElement>('.work-surface')!;
+          const surfaceStyle = getComputedStyle(workSurface);
+          const row = el.querySelector<HTMLElement>('tbody tr');
+          const rowBox = row?.getBoundingClientRect();
+          return {
+            totalNodes: document.querySelectorAll('*').length,
+            bg: style.backgroundColor,
+            radius: style.borderRadius,
+            surfaceMargin: surfaceStyle.marginTop,
+            rowHeight: rowBox?.height ?? 0,
+            rowWidth: rowBox?.width ?? 0,
+          };
+        });
+        expect(check.totalNodes).toBeLessThanOrEqual(1500);
+        expect(check.rowHeight).toBeGreaterThan(28);
+        expect(check.rowWidth).toBeGreaterThan(300);
+        seenTableSurfaces.add(`${mode}:${check.bg}:${check.radius}:${check.surfaceMargin}`);
+      }
+    }
+    expect(seenTableSurfaces.size).toBeGreaterThanOrEqual(4);
+
+    // Switch to responsive Grid view: verify virtualization, ARIA posinset, 2D keyboard nav, and Activity restore.
+    await page.evaluate(() => {
+      document.documentElement.dataset.mode = 'light';
+      document.documentElement.dataset.surface = 'inset';
+      window.scrollTo(0, 0);
+    });
+    await driveApp.getByRole('button', { name: 'View' }).click();
+    await page.getByRole('group', { name: 'This folder' }).getByRole('menuitemradio', { name: 'Grid', exact: true }).click();
+
+    const grid = driveApp.getByRole('list', { name: 'VirtDrive grid' });
+    await expect(grid).toBeVisible();
+    await expect(grid).toHaveAttribute('aria-rowcount', '120');
+    await expect(grid.locator('.drive-card[aria-posinset="1"]')).toBeVisible();
+
+    const gridMetrics = await page.evaluate(() => ({
+      totalNodes: document.querySelectorAll('*').length,
+      renderedCards: document.querySelectorAll('[data-activity-state="visible"] .drive-card').length,
+      firstSetsize: document.querySelector('[data-activity-state="visible"] .drive-card')?.getAttribute('aria-setsize'),
+    }));
+    expect(gridMetrics.totalNodes).toBeLessThanOrEqual(1500);
+    expect(gridMetrics.renderedCards).toBeGreaterThan(0);
+    expect(gridMetrics.renderedCards).toBeLessThan(70);
+    expect(gridMetrics.firstSetsize).toBe('120');
+
+    // Keyboard End jumps to off-screen card 120 in Grid and focuses it; ArrowLeft moves to 119; Home returns to 1.
+    const firstCardLink = grid.locator('.drive-card[aria-posinset="1"] .drive-item-name');
+    await firstCardLink.focus();
+    await expect(firstCardLink).toBeFocused();
+    await page.keyboard.press('End');
+    const lastCardLink = grid.locator('.drive-card[aria-posinset="120"] .drive-item-name');
+    await expect(lastCardLink).toBeVisible();
+    await expect(lastCardLink).toBeFocused();
+    await page.keyboard.press('ArrowLeft');
+    await expect(grid.locator('.drive-card[aria-posinset="119"] .drive-item-name')).toBeFocused();
+    await page.keyboard.press('Home');
+    await expect(firstCardLink).toBeFocused();
+    await page.getByRole('button', { name: 'Clear selection' }).click();
+    await expect(driveApp.getByText('1 selected', { exact: true })).toHaveCount(0);
+
+    // <Activity> hide/reveal preserves Drive Grid scroll position.
+    await page.evaluate(() => window.scrollTo(0, 900));
+    await expect.poll(() => page.evaluate(() => Math.round(window.scrollY))).toBeGreaterThanOrEqual(750);
+    const beforeHideGridY = await page.evaluate(() => Math.round(window.scrollY));
+    await page.getByRole('navigation', { name: 'Workspace navigation' }).getByRole('link', { name: 'Notes' }).click();
+    await expect(visibleApp(page).getByTestId('notes-list-pane')).toBeVisible();
+    await page.getByRole('navigation', { name: 'Workspace navigation' }).getByRole('link', { name: 'Drive' }).click();
+    await expect(visibleApp(page).getByRole('list', { name: 'VirtDrive grid' })).toBeVisible();
+    await expect.poll(() => page.evaluate(() => Math.round(window.scrollY))).toBeGreaterThanOrEqual(beforeHideGridY - 4);
+
+    // Phone look: Grid & Compact Table both stay under 1,500 DOM nodes with zero horizontal overflow.
+    await page.setViewportSize({ width: 390, height: 844 });
+    await expect(page.locator('html')).toHaveAttribute('data-surface', 'phone');
+    await page.evaluate(() => window.scrollTo(0, 1400));
+    await expect.poll(() => page.evaluate(() => window.scrollY)).toBeGreaterThanOrEqual(1000);
+    await expect.poll(async () => page.evaluate(() => {
+      const cards = [...document.querySelectorAll<HTMLElement>('[data-activity-state="visible"] .drive-card')];
+      return Math.max(0, ...cards.map((c) => Number(c.getAttribute('aria-posinset') ?? '0')));
+    })).toBeGreaterThan(10);
+    const phoneGridMetrics = await page.evaluate(() => ({
+      totalNodes: document.querySelectorAll('*').length,
+      overflowX: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+      renderedCards: document.querySelectorAll('[data-activity-state="visible"] .drive-card').length,
+    }));
+    expect(phoneGridMetrics.overflowX).toBe(0);
+    expect(phoneGridMetrics.totalNodes).toBeLessThanOrEqual(1500);
+    expect(phoneGridMetrics.renderedCards).toBeGreaterThan(0);
+    expect(phoneGridMetrics.renderedCards).toBeLessThan(50);
+
+    // Switch back to List (Compact Table) on phone and verify window-scrolled virtualization + zero overflow.
+    await page.evaluate(() => window.scrollTo(0, 0));
+    await driveApp.getByRole('button', { name: 'Folder options' }).click();
+    await page.getByRole('group', { name: 'This folder' }).getByRole('menuitemradio', { name: 'List', exact: true }).click();
+    const compactTable = driveApp.getByRole('table', { name: 'VirtDrive list' });
+    await expect(compactTable).toHaveAttribute('data-compact', '');
+    await expect(compactTable).toHaveAttribute('aria-rowcount', '120');
+    await page.evaluate(() => window.scrollTo(0, 1400));
+    await expect.poll(() => page.evaluate(() => window.scrollY)).toBeGreaterThanOrEqual(1000);
+    await expect.poll(async () => page.evaluate(() => {
+      const rows = [...document.querySelectorAll<HTMLElement>('[data-activity-state="visible"] .drive-table tbody tr')];
+      return Math.max(0, ...rows.map((r) => Number(r.getAttribute('aria-posinset') ?? '0')));
+    })).toBeGreaterThan(18);
+    const phoneTableMetrics = await page.evaluate(() => ({
+      totalNodes: document.querySelectorAll('*').length,
+      overflowX: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+      renderedRows: document.querySelectorAll('[data-activity-state="visible"] .drive-table tbody tr').length,
+    }));
+    expect(phoneTableMetrics.overflowX).toBe(0);
+    expect(phoneTableMetrics.totalNodes).toBeLessThanOrEqual(1500);
+    expect(phoneTableMetrics.renderedRows).toBeGreaterThan(0);
+    expect(phoneTableMetrics.renderedRows).toBeLessThan(45);
   });
 });

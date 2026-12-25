@@ -91,6 +91,7 @@ export function dropPoint(
     const box = el.getBoundingClientRect();
     rects.push({ id, top: box.top, height: box.height });
   }
+  rects.sort((a, b) => a.top - b.top);
   return dropPointFromRects(rects, clientY, draggingID);
 }
 

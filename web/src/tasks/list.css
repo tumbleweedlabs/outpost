@@ -50,6 +50,26 @@
     padding-block-end: 0.25rem;
   }
 
+  .tasks-list-virtual {
+    position: relative;
+  }
+
+  .tasks-list-virtual section {
+    position: absolute;
+    inset-inline: 0;
+    padding-block-end: 0;
+  }
+
+  .tasks-list-virtual .tasks-group-heading {
+    margin: 0;
+    padding: 1rem 0 0.3rem;
+  }
+
+  .tasks-list-virtual section > ul {
+    position: absolute;
+    inset-inline: 0;
+  }
+
   .tasks-list ul {
     position: relative;
     list-style: none;
@@ -313,6 +333,11 @@
 
   :root[data-surface="phone"] .tasks-list section {
     padding-block-end: 0;
+  }
+
+  :root[data-surface="phone"] .tasks-list-virtual .tasks-group-heading {
+    margin: 0;
+    padding: 0.625rem var(--phone-gutter) 0.375rem;
   }
 
   :root[data-surface="phone"] .tasks-group-heading {

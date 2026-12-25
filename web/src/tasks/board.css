@@ -232,6 +232,19 @@
     min-block-size: 3rem;
   }
 
+  .tasks-column-cards-inner {
+    flex: none;
+    position: relative;
+    inline-size: 100%;
+  }
+
+  .tasks-board-virtual-item {
+    position: absolute;
+    inset-block-start: 0;
+    inset-inline-start: 0;
+    inline-size: 100%;
+  }
+
   .tasks-column-cards[data-drop-end]::after {
     content: "";
     position: absolute;

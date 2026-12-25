@@ -25,7 +25,8 @@ import { shortcutBinding } from '../shortcuts/registry';
 import { useFixedKeys } from '../shortcuts/fixed-keys';
 import { useShortcuts } from '../shortcuts/use-shortcuts';
 import { downloadItemURL, downloadSelectionURL, useDriveDownload } from './download';
-import { DriveEntries, type DropTarget } from './entries';
+import { resolveDriveKeyboardStep } from './drive-virtual-items';
+import { DriveEntries, type DriveEntriesHandle, type DropTarget } from './entries';
 import { DriveFolderDialog, DriveMoveFilterDialog } from './folder-picker';
 import { arrowDirections, nearestInDirection } from './list-keys';
 import { DriveFilePreviewer } from './drive-previewer';
@@ -305,6 +306,7 @@ export function DriveBrowser({ userID, folder, view, file, preview, select: sele
   }
 
   const listContainerRef = useRef<HTMLDivElement>(null);
+  const entriesHandleRef = useRef<DriveEntriesHandle | null>(null);
 
   function isDriveListFocusForTrash() {
     const container = listContainerRef.current;
@@ -348,8 +350,29 @@ export function DriveBrowser({ userID, folder, view, file, preview, select: sele
       ?? (singleItem ? container.querySelector<HTMLElement>(`[data-drive-item="${CSS.escape(singleItem.id)}"]`) : null);
     const activeItem = activeRow ? items.find(({ id }) => id === activeRow.dataset.driveItem) : singleItem;
 
-    const direction = arrowDirections[event.key];
+    const direction = event.key === 'Home'
+      ? 'home' as const
+      : event.key === 'End'
+        ? 'end' as const
+        : arrowDirections[event.key];
     if (direction && !event.altKey && !event.ctrlKey && !event.metaKey) {
+      if (!searchActive && entriesHandleRef.current) {
+        const nextID = resolveDriveKeyboardStep({
+          items,
+          activeID: activeRow?.dataset.driveItem ?? singleItem?.id,
+          direction,
+          layout,
+          columnCount: entriesHandleRef.current.getColumnCount(),
+          hasDraft: Boolean(draftFolder),
+          selectedIDs: selected,
+        });
+        if (!nextID) return false;
+        event.preventDefault();
+        entriesHandleRef.current.scrollToItem(nextID, { focus: true, align: 'auto' });
+        if (selectableList) selection.select(nextID, event.shiftKey ? 'range' : 'replace');
+        return 'keep-focus';
+      }
+      if (direction === 'home' || direction === 'end') return false;
       const rows = [...container.querySelectorAll<HTMLElement>('[data-drive-item]')].filter((each) => each.checkVisibility());
       let next: HTMLElement | undefined;
       if (activeRow) {
@@ -522,8 +545,29 @@ export function DriveBrowser({ userID, folder, view, file, preview, select: sele
     const onRow = !!row && target.matches('.drive-item-name');
     if (!onList && !onRow) return;
     const rowItem = row ? items.find(({ id }) => id === row.dataset.driveItem) : undefined;
-    const direction = arrowDirections[event.key];
+    const direction = event.key === 'Home'
+      ? 'home' as const
+      : event.key === 'End'
+        ? 'end' as const
+        : arrowDirections[event.key];
     if (direction && !event.altKey && !event.ctrlKey && !event.metaKey) {
+      if (!searchActive && entriesHandleRef.current) {
+        const nextID = resolveDriveKeyboardStep({
+          items,
+          activeID: row?.dataset.driveItem ?? singleItem?.id,
+          direction,
+          layout,
+          columnCount: entriesHandleRef.current.getColumnCount(),
+          hasDraft: Boolean(draftFolder),
+          selectedIDs: selected,
+        });
+        if (!nextID) return;
+        event.preventDefault();
+        entriesHandleRef.current.scrollToItem(nextID, { focus: true, align: 'auto' });
+        if (selectableList) selection.select(nextID, event.shiftKey ? 'range' : 'replace');
+        return;
+      }
+      if (direction === 'home' || direction === 'end') return;
       const rows = [...event.currentTarget.querySelectorAll<HTMLElement>('[data-drive-item]')].filter((each) => each.checkVisibility());
       let next: HTMLElement | undefined;
       if (row) {
@@ -627,6 +671,13 @@ export function DriveBrowser({ userID, folder, view, file, preview, select: sele
     if (focusTimer.current !== undefined) {
       clearTimeout(focusTimer.current);
       focusTimer.current = undefined;
+    }
+    if (!searchActive && entriesHandleRef.current && items.some((item) => item.id === id)) {
+      entriesHandleRef.current.scrollToItem(id, {
+        focus: true,
+        align: scroll === 'center' ? 'center' : 'auto',
+      });
+      return;
     }
     const selector = `[data-drive-item="${CSS.escape(id)}"]`;
     const row = listContainerRef.current?.querySelector<HTMLElement>(selector)
@@ -1527,6 +1578,7 @@ export function DriveBrowser({ userID, folder, view, file, preview, select: sele
                 setSort={changeSort} editingID={editingID}
                 compact={phone} releaseAfterMenu={phone ? releaseAfterMenu : undefined}
                 onTagClick={filterByTag}
+                handleRef={entriesHandleRef}
                 draft={draftFolder ? (
                   <div className="drive-item-edit"><FileIcon item={{ kind: 'folder', name: '' }} size={layout === 'grid' ? 36 : 18} />
                     <DriveNameEditor kind="folder" label="New folder name" initialValue={editing?.initialName}

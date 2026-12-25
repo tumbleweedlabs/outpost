@@ -3,11 +3,33 @@ import {
   dropTargetForElements,
   monitorForElements,
 } from '@atlaskit/pragmatic-drag-and-drop/adapter/element-adapter';
+import { autoScrollWindowForElements } from '@atlaskit/pragmatic-drag-and-drop-auto-scroll/element';
+import { useWindowVirtualizer, type VirtualItem } from '@tanstack/react-virtual';
 import { ChevronDown, ChevronRight, Repeat } from 'lucide-react';
-import { useEffect, useId, useMemo, useRef, useState } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useId,
+  useImperativeHandle,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type CSSProperties,
+  type RefObject,
+} from 'react';
 import type { TimeFormat } from '../calendar/dates';
 import { isPersistentBrowserStorageAllowed } from '../cache/active-store';
 import type { SelectionController } from '../components/selection';
+import {
+  buildStickyRangeExtractor,
+  DEFAULT_VIRTUAL_INITIAL_RECT,
+  safeMeasureElement,
+  useActivityVirtualizerMeasure,
+  useStickyTopInset,
+  useWindowScrollMargin,
+} from '../lib/virtual-list';
+import { useAppActivityContext } from '../shell/app-activity-context';
 import { formatDueDate, isTaskEffectivelyDone } from './api/format';
 import { isOptimisticTaskID } from './api/optimistic-core';
 import type { Task, TaskColumn, TaskWaitingOn } from './api/types';
@@ -23,6 +45,15 @@ import {
   type DropSpot,
   type TaskCardDragData,
 } from './drag';
+import { isTaskKeyBlockedTarget, isTaskKeyOverlayOpen, registerTaskFocusScroller } from './keys';
+import {
+  buildTasksListVirtualModel,
+  collectTasksListPinnedIndices,
+  estimateTasksListItemHeight,
+  type TasksListVirtualGroupSpan,
+  type TasksListVirtualItem,
+  type TasksVirtualHandle,
+} from './tasks-virtual-items';
 import './list.css';
 import './tasks.css';
 
@@ -319,6 +350,7 @@ export function ListView({
   onKeepAfterEventDeleted,
   onDeleteTask,
   onDropMove,
+  handleRef,
 }: {
   columns: readonly TaskColumn[];
   groups: readonly ListGroup[];
@@ -338,9 +370,16 @@ export function ListView({
   onKeepAfterEventDeleted?: (task: Task) => void;
   onDeleteTask?: (task: Task) => void;
   onDropMove: (task: Task, destColumn: TaskColumn, neighbor: { before_id?: string; after_id?: string }) => void;
+  handleRef?: RefObject<TasksVirtualHandle | null>;
 }) {
+  const activity = useAppActivityContext();
+  const active = activity ? activity.active : true;
+  const activeRef = useRef(active);
+  activeRef.current = active;
   const groupSelectID = useId();
   const sortSelectID = useId();
+  const listContainerRef = useRef<HTMLDivElement | null>(null);
+  const pendingFocusIDRef = useRef<string | null>(null);
 
   const [draggingID, setDraggingID] = useState<string | null>(null);
   const [drop, setDrop] = useState<DropSpot | null>(null);
@@ -366,7 +405,7 @@ export function ListView({
 
   useEffect(() => {
     if (!canDragRows) return;
-    return monitorForElements({
+    const stopMonitor = monitorForElements({
       canMonitor: ({ source }) => isTaskCardDrag(source.data) && source.data.surface === 'list',
       onDragStart: ({ source }) => {
         if (!isTaskCardDrag(source.data)) return;
@@ -432,6 +471,13 @@ export function ListView({
         onDropMoveRef.current(draggedTask, targetColumn, neighbor);
       },
     });
+    const stopAutoScroll = autoScrollWindowForElements({
+      canScroll: ({ source }) => isTaskCardDrag(source.data) && source.data.surface === 'list',
+    });
+    return () => {
+      stopMonitor();
+      stopAutoScroll();
+    };
   }, [canDragRows]);
 
   const columnNameByID = useMemo(() => {
@@ -443,6 +489,130 @@ export function ListView({
   const flatVisible = useMemo(() => visibleListTasks(groups, doneOpen), [doneOpen, groups]);
   const firstID = flatVisible[0]?.id ?? null;
   const anySelected = activeID !== null && flatVisible.some((t) => t.id === activeID);
+
+  const model = useMemo(() => buildTasksListVirtualModel(groups, doneOpen), [doneOpen, groups]);
+  const scrollMargin = useWindowScrollMargin(listContainerRef, true);
+  const scrollPaddingStart = useStickyTopInset(listContainerRef, isPhone, 96);
+
+  const pinnedIndices = useMemo(
+    () =>
+      collectTasksListPinnedIndices({
+        indexByTaskID: model.indexByTaskID,
+        activeID,
+        anySelected,
+        firstID,
+        draggingID,
+      }),
+    [activeID, anySelected, draggingID, firstID, model.indexByTaskID],
+  );
+
+  const rangeExtractor = useMemo(
+    () => buildStickyRangeExtractor({ stickyIndices: [], pinnedIndices, count: model.items.length }),
+    [model.items.length, pinnedIndices],
+  );
+
+  const virtualizer = useWindowVirtualizer({
+    count: model.items.length,
+    estimateSize: (idx) => estimateTasksListItemHeight(model.items[idx], isPhone),
+    getItemKey: (idx) => model.items[idx]?.key ?? idx,
+    measureElement: safeMeasureElement,
+    overscan: 5,
+    initialRect: DEFAULT_VIRTUAL_INITIAL_RECT,
+    scrollMargin,
+    scrollPaddingStart,
+    rangeExtractor,
+    useFlushSync: false,
+  });
+
+  useActivityVirtualizerMeasure(
+    virtualizer,
+    `${isPhone ? 'p' : 'd'}:${prefs.groupBy}:${prefs.sortBy}:${doneOpen ? 1 : 0}`,
+  );
+
+  const modelRef = useRef(model);
+  modelRef.current = model;
+  const virtualizerRef = useRef(virtualizer);
+  virtualizerRef.current = virtualizer;
+
+  const scrollToTask = useCallback(
+    (id: string, options?: { focus?: boolean; align?: 'auto' | 'center' | 'start' | 'end' }): boolean => {
+      if (!activeRef.current) return false;
+      const idx = modelRef.current.indexByTaskID.get(id);
+      if (idx === undefined) return false;
+      virtualizerRef.current.scrollToIndex(idx, { align: options?.align ?? 'auto' });
+      if (options?.focus) {
+        if (isTaskKeyBlockedTarget(document.activeElement) || isTaskKeyOverlayOpen()) return true;
+        const existing = listContainerRef.current?.querySelector<HTMLElement>(
+          `.tasks-row[data-task-id="${CSS.escape(id)}"]`,
+        );
+        if (existing) {
+          pendingFocusIDRef.current = null;
+          existing.focus({ preventScroll: true });
+        } else {
+          pendingFocusIDRef.current = id;
+        }
+      }
+      return true;
+    },
+    [],
+  );
+
+  useImperativeHandle(
+    handleRef,
+    () => ({
+      scrollToTask: (id, options) => {
+        scrollToTask(id, options);
+      },
+    }),
+    [scrollToTask],
+  );
+
+  useEffect(() => registerTaskFocusScroller(scrollToTask), [scrollToTask]);
+
+  useLayoutEffect(() => {
+    const pendingID = pendingFocusIDRef.current;
+    if (!pendingID) return;
+    if (isTaskKeyBlockedTarget(document.activeElement) || isTaskKeyOverlayOpen()) {
+      pendingFocusIDRef.current = null;
+      return;
+    }
+    const el = listContainerRef.current?.querySelector<HTMLElement>(
+      `.tasks-row[data-task-id="${CSS.escape(pendingID)}"]`,
+    );
+    if (!el) return;
+    pendingFocusIDRef.current = null;
+    el.focus({ preventScroll: true });
+  });
+
+  const virtualItems = virtualizer.getVirtualItems();
+  const totalSize = virtualizer.getTotalSize();
+
+  const virtualByGroup = useMemo(() => {
+    const map = new Map<
+      number,
+      {
+        header?: VirtualItem;
+        rows: Array<{ vItem: VirtualItem; item: Extract<TasksListVirtualItem, { kind: 'task' }> }>;
+      }
+    >();
+    for (const vItem of virtualItems) {
+      const entry = model.items[vItem.index];
+      if (!entry) continue;
+      let bucket = map.get(entry.groupIndex);
+      if (!bucket) {
+        bucket = { rows: [] };
+        map.set(entry.groupIndex, bucket);
+      }
+      if (entry.kind === 'header') {
+        bucket.header = vItem;
+      } else {
+        bucket.rows.push({ vItem, item: entry });
+      }
+    }
+    return map;
+  }, [model.items, virtualItems]);
+
+  const keepAllSectionShells = groups.length <= 20;
 
   return (
     <div className="tasks-list" data-testid="tasks-list">
@@ -481,41 +651,85 @@ export function ListView({
       {groups.length === 0 || (groups.length === 1 && groups[0]!.hideHeading && groups[0]!.tasks.length === 0) ? (
         <p className="tasks-empty" data-testid="tasks-list-empty">No tasks yet.</p>
       ) : (
-        groups.map((group) => (
-          <ListGroupSection
-            key={group.key}
-            group={group}
-            columnNameByID={columnNameByID}
-            showColumnPill={prefs.groupBy !== 'column'}
-            manualSort={prefs.sortBy === 'manual'}
-            canDrag={canDragRows && Boolean(group.column)}
-            today={today}
-            timeFormat={timeFormat}
-            isPhone={isPhone}
-            doneOpen={doneOpen}
-            onToggleDoneOpen={onToggleDoneOpen}
-            activeID={activeID}
-            anySelected={anySelected}
-            firstID={firstID}
-            selection={selection}
-            pendingToggle={pendingToggle}
-            draggingID={draggingID}
-            drop={drop}
-            onUpdateDrop={updateDrop}
-            onOpen={onOpen}
-            onToggleDone={onToggleDone}
-            onDismissDeletedBlocker={onDismissDeletedBlocker}
-            onKeepAfterEventDeleted={onKeepAfterEventDeleted}
-            onDeleteTask={onDeleteTask}
-          />
-        ))
+        <div
+          ref={listContainerRef}
+          className="tasks-list-virtual"
+          data-virtualized="true"
+          aria-rowcount={model.totalVisibleTasks}
+          style={{ height: `${totalSize}px` }}
+        >
+          {model.spans.map((span) => {
+            if (span.firstIndex < 0) return null;
+            const mounted = virtualByGroup.get(span.groupIndex);
+            if (!keepAllSectionShells && !mounted) return null;
+
+            const firstCache = virtualizer.measurementsCache[span.firstIndex];
+            const lastCache = virtualizer.measurementsCache[span.lastIndex];
+            const sectionTop = Math.max(0, (firstCache?.start ?? 0) - scrollMargin);
+            const sectionBottom = Math.max(sectionTop, (lastCache?.end ?? sectionTop) - scrollMargin);
+            const sectionHeight = Math.max(1, sectionBottom - sectionTop);
+            const headerHeight =
+              span.headerIndex !== null
+                ? (virtualizer.measurementsCache[span.headerIndex]?.size ??
+                  estimateTasksListItemHeight(model.items[span.headerIndex], isPhone))
+                : 0;
+            const ulTop = sectionTop + headerHeight;
+
+            return (
+              <ListGroupSection
+                key={span.group.key}
+                span={span}
+                sectionTop={sectionTop}
+                sectionHeight={sectionHeight}
+                headerHeight={headerHeight}
+                ulTop={ulTop}
+                scrollMargin={scrollMargin}
+                headerVItem={mounted?.header}
+                rowVItems={mounted?.rows ?? []}
+                totalVisibleTasks={model.totalVisibleTasks}
+                measureElement={virtualizer.measureElement}
+                columnNameByID={columnNameByID}
+                showColumnPill={prefs.groupBy !== 'column'}
+                manualSort={prefs.sortBy === 'manual'}
+                canDrag={canDragRows && Boolean(span.group.column)}
+                today={today}
+                timeFormat={timeFormat}
+                isPhone={isPhone}
+                doneOpen={doneOpen}
+                onToggleDoneOpen={onToggleDoneOpen}
+                activeID={activeID}
+                anySelected={anySelected}
+                firstID={firstID}
+                selection={selection}
+                pendingToggle={pendingToggle}
+                draggingID={draggingID}
+                drop={drop}
+                onUpdateDrop={updateDrop}
+                onOpen={onOpen}
+                onToggleDone={onToggleDone}
+                onDismissDeletedBlocker={onDismissDeletedBlocker}
+                onKeepAfterEventDeleted={onKeepAfterEventDeleted}
+                onDeleteTask={onDeleteTask}
+              />
+            );
+          })}
+        </div>
       )}
     </div>
   );
 }
 
 function ListGroupSection({
-  group,
+  span,
+  sectionTop,
+  sectionHeight,
+  headerHeight,
+  ulTop,
+  scrollMargin,
+  headerVItem,
+  rowVItems,
+  totalVisibleTasks,
+  measureElement,
   columnNameByID,
   showColumnPill,
   manualSort,
@@ -539,7 +753,16 @@ function ListGroupSection({
   onKeepAfterEventDeleted,
   onDeleteTask,
 }: {
-  group: ListGroup;
+  span: TasksListVirtualGroupSpan;
+  sectionTop: number;
+  sectionHeight: number;
+  headerHeight: number;
+  ulTop: number;
+  scrollMargin: number;
+  headerVItem?: VirtualItem;
+  rowVItems: ReadonlyArray<{ vItem: VirtualItem; item: Extract<TasksListVirtualItem, { kind: 'task' }> }>;
+  totalVisibleTasks: number;
+  measureElement: (node: Element | null) => void;
   columnNameByID: ReadonlyMap<string, string>;
   showColumnPill: boolean;
   manualSort: boolean;
@@ -563,6 +786,7 @@ function ListGroupSection({
   onKeepAfterEventDeleted?: (task: Task) => void;
   onDeleteTask?: (task: Task) => void;
 }) {
+  const { group, slug } = span;
   const sectionRef = useRef<HTMLElement | null>(null);
   const collapsed = Boolean(group.collapsible && !doneOpen);
   const visibleRows = collapsed ? [] : group.tasks;
@@ -625,9 +849,7 @@ function ListGroupSection({
     return dropLines(visibleRows, drop, group.key, draggingID);
   }, [canDrag, draggingID, drop, group.key, group.tasks, manualSort, visibleRows]);
 
-  const slug = group.column
-    ? (group.column.role || group.column.name.toLowerCase().replace(/\s+/g, '-'))
-    : group.key;
+  const ulHeight = Math.max(0, sectionHeight - headerHeight);
 
   return (
     <section
@@ -636,9 +858,22 @@ function ListGroupSection({
       data-list-group={group.key}
       data-testid={`tasks-list-group-${slug}`}
       data-drop-end={end ? 'true' : undefined}
+      style={{ top: `${sectionTop}px`, height: `${sectionHeight}px` }}
     >
-      {!group.hideHeading && (
-        <h2 className="tasks-group-heading" data-tone={group.tone}>
+      {!group.hideHeading && headerVItem && (
+        <h2
+          ref={measureElement}
+          data-index={headerVItem.index}
+          className="tasks-group-heading"
+          data-tone={group.tone}
+          style={{
+            position: 'absolute',
+            top: 0,
+            left: 0,
+            width: '100%',
+            transform: `translateY(${headerVItem.start - scrollMargin - sectionTop}px)`,
+          }}
+        >
           {group.collapsible ? (
             <button
               type="button"
@@ -657,22 +892,37 @@ function ListGroupSection({
           )}
         </h2>
       )}
-      <ul>
-        {visibleRows.map((task) => (
+      <ul
+        role="list"
+        aria-rowcount={visibleRows.length}
+        style={{ top: `${headerHeight}px`, height: `${ulHeight}px` }}
+      >
+        {rowVItems.map(({ vItem, item }) => (
           <DraggableListRow
-            key={task.id}
-            task={task}
+            key={item.task.id}
+            task={item.task}
+            virtualIndex={vItem.index}
+            posInSet={item.rowIndex + 1}
+            setSize={totalVisibleTasks}
+            measureElement={measureElement}
+            style={{
+              position: 'absolute',
+              top: 0,
+              left: 0,
+              width: '100%',
+              transform: `translateY(${vItem.start - scrollMargin - ulTop}px)`,
+            }}
             today={today}
             timeFormat={timeFormat}
             isPhone={isPhone}
             canDrag={canDrag}
-            dragging={draggingID === task.id}
-            dropLine={lines.get(task.id) ?? null}
-            columnName={showColumnPill ? columnNameByID.get(task.column_id) : undefined}
-            selected={selection.isSelected(task.id)}
-            tabbable={anySelected ? activeID === task.id : task.id === firstID}
+            dragging={draggingID === item.task.id}
+            dropLine={lines.get(item.task.id) ?? null}
+            columnName={showColumnPill ? columnNameByID.get(item.task.column_id) : undefined}
+            selected={selection.isSelected(item.task.id)}
+            tabbable={anySelected ? activeID === item.task.id : item.task.id === firstID}
             pending={pendingToggle}
-            selectionProps={isPhone ? undefined : selection.getItemProps(task)}
+            selectionProps={isPhone ? undefined : selection.getItemProps(item.task)}
             onOpen={onOpen}
             onToggleDone={onToggleDone}
             onDismissDeletedBlocker={onDismissDeletedBlocker}
@@ -687,6 +937,11 @@ function ListGroupSection({
 
 function DraggableListRow({
   task,
+  virtualIndex,
+  posInSet,
+  setSize,
+  measureElement,
+  style,
   today,
   timeFormat,
   isPhone,
@@ -705,6 +960,11 @@ function DraggableListRow({
   onDeleteTask,
 }: {
   task: Task;
+  virtualIndex: number;
+  posInSet: number;
+  setSize: number;
+  measureElement: (node: Element | null) => void;
+  style: CSSProperties;
   today: string;
   timeFormat: TimeFormat;
   isPhone: boolean;
@@ -723,6 +983,13 @@ function DraggableListRow({
   onDeleteTask?: (task: Task) => void;
 }) {
   const rowRef = useRef<HTMLLIElement | null>(null);
+  const setRowRef = useCallback(
+    (node: HTMLLIElement | null) => {
+      rowRef.current = node;
+      measureElement(node);
+    },
+    [measureElement],
+  );
   const isOptimistic = isOptimisticTaskID(task.id);
   const done = isTaskEffectivelyDone(task, today);
   const blocked = isTaskBlocked(task);
@@ -742,11 +1009,15 @@ function DraggableListRow({
         surface: 'list',
       }),
     });
-  }, [canDrag, task.column_id, task.has_recurrence, task.id, task.ref, task.title]);
+  }, [canDrag, isOptimistic, task.column_id, task.has_recurrence, task.id, task.ref, task.title]);
 
   return (
     <li
-      ref={rowRef}
+      ref={setRowRef}
+      data-index={virtualIndex}
+      aria-posinset={posInSet}
+      aria-setsize={setSize}
+      style={style}
       className="tasks-row"
       data-task-id={task.id}
       data-task-ref={task.ref}

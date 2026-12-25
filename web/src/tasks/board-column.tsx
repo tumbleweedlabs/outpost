@@ -6,11 +6,19 @@ import { combine } from '@atlaskit/pragmatic-drag-and-drop/combine';
 import { autoScrollForElements } from '@atlaskit/pragmatic-drag-and-drop-auto-scroll/element';
 import { attachClosestEdge } from '@atlaskit/pragmatic-drag-and-drop-hitbox/closest-edge/attach-closest-edge';
 import { extractClosestEdge } from '@atlaskit/pragmatic-drag-and-drop-hitbox/closest-edge/extract-closest-edge';
+import { useVirtualizer } from '@tanstack/react-virtual';
 import { MoreHorizontal, Plus } from 'lucide-react';
-import { useEffect, useRef, type ReactNode } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, type ReactNode } from 'react';
 import type { TimeFormat } from '../calendar/dates';
 import type { SelectionController } from '../components/selection';
 import { Menu, MenuItem, MenuSeparator, MenuTrigger } from '../components/ui/menu';
+import {
+  buildStickyRangeExtractor,
+  DEFAULT_VIRTUAL_INITIAL_RECT,
+  safeMeasureElement,
+  safeObserveElementRect,
+  useActivityVirtualizerMeasure,
+} from '../lib/virtual-list';
 import type { Task, TaskCardSlots, TaskColumn, TaskWaitingOn } from './api/types';
 import { Card } from './card';
 import {
@@ -27,13 +35,23 @@ import {
   type DropSpot,
   type TaskColumnDragData,
 } from './drag';
+import { isTaskKeyBlockedTarget, isTaskKeyOverlayOpen } from './keys';
 import { TaskQuickAdd, type QuickAddSubmitPayload } from './quick-add';
+import {
+  collectBoardPinnedIndices,
+  estimateTaskCardHeight,
+  taskColumnSlug,
+} from './tasks-virtual-items';
 import './board.css';
 import type { ColumnDropState } from './use-board-drag';
 
-function columnSlug(column: TaskColumn): string {
-  return column.role || column.name.toLowerCase().replace(/\s+/g, '-');
-}
+export type ColumnCardScroller = (
+  cardIndex: number,
+  taskID: string,
+  options?: { focus?: boolean; align?: 'auto' | 'center' | 'start' | 'end' },
+) => void;
+
+const BOARD_CARD_GAP_PX = 6;
 
 export function BoardColumn({
   userID,
@@ -84,6 +102,7 @@ export function BoardColumn({
   onDeleteTask,
   cardSlots,
   columnMenuExtra,
+  registerColumnScroller,
 }: {
   userID: string;
   column: TaskColumn;
@@ -133,11 +152,104 @@ export function BoardColumn({
   onDeleteTask?: (task: Task) => void;
   cardSlots?: TaskCardSlots;
   columnMenuExtra?: (column: TaskColumn) => ReactNode;
+  registerColumnScroller?: (columnID: string, scroller: ColumnCardScroller | null) => void;
 }) {
   const columnRef = useRef<HTMLElement | null>(null);
   const headerRef = useRef<HTMLElement | null>(null);
   const cardsRef = useRef<HTMLDivElement | null>(null);
-  const slug = columnSlug(column);
+  const pendingFocusIDRef = useRef<string | null>(null);
+  const slug = taskColumnSlug(column);
+
+  const draggingSubtaskParentID = draggingSubtaskID
+    ? (taskByID.get(draggingSubtaskID)?.parent_id ?? null)
+    : null;
+
+  const pinnedIndices = useMemo(
+    () =>
+      collectBoardPinnedIndices({
+        cards,
+        activeID,
+        anySelected,
+        firstID,
+        draggingCardID,
+        draggingSubtaskParentID,
+      }),
+    [activeID, anySelected, cards, draggingCardID, draggingSubtaskParentID, firstID],
+  );
+
+  const rangeExtractor = useMemo(
+    () => buildStickyRangeExtractor({ stickyIndices: [], pinnedIndices, count: cards.length }),
+    [cards.length, pinnedIndices],
+  );
+
+  const virtualizer = useVirtualizer({
+    count: cards.length,
+    getScrollElement: () => cardsRef.current,
+    estimateSize: (cardIdx) => estimateTaskCardHeight(cards[cardIdx]),
+    getItemKey: (cardIdx) => cards[cardIdx]?.id ?? cardIdx,
+    gap: BOARD_CARD_GAP_PX,
+    overscan: 4,
+    initialRect: DEFAULT_VIRTUAL_INITIAL_RECT,
+    observeElementRect: safeObserveElementRect,
+    measureElement: safeMeasureElement,
+    rangeExtractor,
+    useFlushSync: false,
+  });
+
+  useActivityVirtualizerMeasure(virtualizer, column.id);
+
+  const virtualizerRef = useRef(virtualizer);
+  virtualizerRef.current = virtualizer;
+
+  useEffect(() => {
+    if (!registerColumnScroller) return;
+    const scroller: ColumnCardScroller = (cardIndex, taskID, options) => {
+      const colEl = columnRef.current;
+      const surface = colEl?.closest<HTMLElement>('.tasks-surface');
+      if (colEl && surface && surface.scrollWidth > surface.clientWidth) {
+        const colRect = colEl.getBoundingClientRect();
+        const surfRect = surface.getBoundingClientRect();
+        if (colRect.left < surfRect.left) {
+          surface.scrollLeft -= surfRect.left - colRect.left + 12;
+        } else if (colRect.right > surfRect.right) {
+          surface.scrollLeft += colRect.right - surfRect.right + 12;
+        }
+      }
+      virtualizerRef.current.scrollToIndex(cardIndex, { align: options?.align ?? 'auto' });
+      if (options?.focus) {
+        if (isTaskKeyBlockedTarget(document.activeElement) || isTaskKeyOverlayOpen()) return;
+        const existing = cardsRef.current?.querySelector<HTMLElement>(
+          `.task-card[data-task-id="${CSS.escape(taskID)}"]`,
+        );
+        if (existing) {
+          pendingFocusIDRef.current = null;
+          existing.focus({ preventScroll: true });
+        } else {
+          pendingFocusIDRef.current = taskID;
+        }
+      }
+    };
+    registerColumnScroller(column.id, scroller);
+    return () => registerColumnScroller(column.id, null);
+  }, [column.id, registerColumnScroller]);
+
+  useLayoutEffect(() => {
+    const pendingID = pendingFocusIDRef.current;
+    if (!pendingID) return;
+    if (isTaskKeyBlockedTarget(document.activeElement) || isTaskKeyOverlayOpen()) {
+      pendingFocusIDRef.current = null;
+      return;
+    }
+    const el = cardsRef.current?.querySelector<HTMLElement>(
+      `.task-card[data-task-id="${CSS.escape(pendingID)}"]`,
+    );
+    if (!el) return;
+    pendingFocusIDRef.current = null;
+    el.focus({ preventScroll: true });
+  });
+
+  const virtualItems = virtualizer.getVirtualItems();
+  const totalSize = virtualizer.getTotalSize();
 
   const latestRef = useRef({
     column,
@@ -406,30 +518,55 @@ export function BoardColumn({
         className="tasks-column-cards"
         data-drop-end={dropEnd ? 'true' : undefined}
       >
-        {cards.map((task) => (
-          <Card
-            key={task.id}
-            task={task}
-            today={today}
-            timeFormat={timeFormat}
-            selected={selection.isSelected(task.id)}
-            tabbable={anySelected ? activeID === task.id : task.id === firstID}
-            pending={pendingToggle}
-            draggableEnabled
-            showNestSlot={draggingCardID !== null && draggingCardID !== task.id}
-            armed={armedID === task.id}
-            dragging={draggingCardID === task.id}
-            dropLine={dropLinesMap.get(task.id) ?? null}
-            draggingSubtaskID={draggingSubtaskID}
-            selectionProps={selection.getItemProps(task)}
-            onOpen={onOpen}
-            onToggleDone={onToggleDone}
-            onDismissDeletedBlocker={onDismissDeletedBlocker}
-            onKeepAfterEventDeleted={onKeepAfterEventDeleted}
-            onDeleteTask={onDeleteTask}
-            slots={cardSlots}
-          />
-        ))}
+        {cards.length > 0 && (
+          <div
+            className="tasks-column-cards-inner"
+            role="list"
+            aria-label={`${column.name} tasks`}
+            aria-rowcount={cards.length}
+            data-virtualized="true"
+            style={{ height: `${totalSize}px` }}
+          >
+            {virtualItems.map((vItem) => {
+              const task = cards[vItem.index];
+              if (!task) return null;
+              return (
+                <div
+                  key={task.id}
+                  ref={virtualizer.measureElement}
+                  data-index={vItem.index}
+                  role="listitem"
+                  aria-posinset={vItem.index + 1}
+                  aria-setsize={cards.length}
+                  className="tasks-board-virtual-item"
+                  style={{ transform: `translateY(${vItem.start}px)` }}
+                >
+                  <Card
+                    task={task}
+                    today={today}
+                    timeFormat={timeFormat}
+                    selected={selection.isSelected(task.id)}
+                    tabbable={anySelected ? activeID === task.id : task.id === firstID}
+                    pending={pendingToggle}
+                    draggableEnabled
+                    showNestSlot={draggingCardID !== null && draggingCardID !== task.id}
+                    armed={armedID === task.id}
+                    dragging={draggingCardID === task.id}
+                    dropLine={dropLinesMap.get(task.id) ?? null}
+                    draggingSubtaskID={draggingSubtaskID}
+                    selectionProps={selection.getItemProps(task)}
+                    onOpen={onOpen}
+                    onToggleDone={onToggleDone}
+                    onDismissDeletedBlocker={onDismissDeletedBlocker}
+                    onKeepAfterEventDeleted={onKeepAfterEventDeleted}
+                    onDeleteTask={onDeleteTask}
+                    slots={cardSlots}
+                  />
+                </div>
+              );
+            })}
+          </div>
+        )}
       </div>
     </section>
   );

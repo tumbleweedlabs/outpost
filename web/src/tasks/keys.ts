@@ -30,6 +30,7 @@ export interface TaskKeyEventLike {
 export type TaskKeyCommand =
   | { type: 'step-vertical'; direction: 'next' | 'previous' }
   | { type: 'step-horizontal'; direction: 'left' | 'right' }
+  | { type: 'step-edge'; edge: 'first' | 'last' }
   | { type: 'open' }
   | { type: 'clear-selection' };
 
@@ -95,6 +96,26 @@ export function stepHorizontal(
 }
 
 /**
+ * Jumps to the first or last task in the active Column (Board) or full visible
+ * list (List/Today) for `Home` / `End` keyboard navigation.
+ */
+export function stepEdge(
+  groups: readonly (readonly Task[])[],
+  currentID: string | null,
+  edge: 'first' | 'last',
+): Task | undefined {
+  if (currentID) {
+    const bucket = groups.find((group) => group.some((t) => t.id === currentID));
+    if (bucket && bucket.length > 0) {
+      return edge === 'first' ? bucket[0] : bucket[bucket.length - 1];
+    }
+  }
+  const flat = groups.flat();
+  if (flat.length === 0) return undefined;
+  return edge === 'first' ? flat[0] : flat[flat.length - 1];
+}
+
+/**
  * Maps a raw keyboard event on the Tasks surface to a navigation/open/clear
  * command. Letter shortcuts (`j`/`k`/`x`/`n`/`e`/`#`/`b`/`w`) are dispatched
  * through the customizable `useShortcuts` coordinator so User Settings overrides
@@ -122,6 +143,10 @@ export function resolveTaskKeyCommand(
       return options.enableHorizontal ? { type: 'step-horizontal', direction: 'left' } : null;
     case 'ArrowRight':
       return options.enableHorizontal ? { type: 'step-horizontal', direction: 'right' } : null;
+    case 'Home':
+      return { type: 'step-edge', edge: 'first' };
+    case 'End':
+      return { type: 'step-edge', edge: 'last' };
     case 'Enter':
       if (!options.hasActiveTask || event.isInteractiveTarget) return null;
       return { type: 'open' };
@@ -165,11 +190,32 @@ export function resolveTaskReorderCommand(
   }
 }
 
+export type TaskFocusScroller = (
+  id: string,
+  options?: { focus?: boolean; align?: 'auto' | 'center' | 'start' | 'end' },
+) => boolean;
+
+const activeTaskScrollers = new Set<TaskFocusScroller>();
+
+/** Registers an active virtualized Tasks view scroller so `focusTaskElement` can mount off-screen rows. */
+export function registerTaskFocusScroller(scroller: TaskFocusScroller): () => void {
+  activeTaskScrollers.add(scroller);
+  return () => {
+    activeTaskScrollers.delete(scroller);
+  };
+}
+
 /** Focuses a task Card or row inside `.tasks-surface` and scrolls it cleanly into view. */
 export function focusTaskElement(id: string): void {
+  for (const scroller of activeTaskScrollers) {
+    if (scroller(id, { focus: true, align: 'auto' })) return;
+  }
   requestAnimationFrame(() => {
     if (isTaskKeyBlockedTarget(document.activeElement) || isTaskKeyOverlayOpen()) return;
-    const el = document.querySelector<HTMLElement>(`.tasks-surface [data-task-id="${CSS.escape(id)}"]`);
+    const visible = document.querySelector<HTMLElement>(
+      `[data-activity-state="visible"] .tasks-surface [data-task-id="${CSS.escape(id)}"]`,
+    );
+    const el = visible ?? document.querySelector<HTMLElement>(`.tasks-surface [data-task-id="${CSS.escape(id)}"]`);
     el?.focus({ preventScroll: true });
     el?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
   });
@@ -329,7 +375,9 @@ export function useTaskKeys(options: UseTaskKeysOptions): void {
       }
       const next = command.type === 'step-vertical'
         ? stepVertical(latest.groups, latest.activeID, command.direction)
-        : stepHorizontal(latest.groups, latest.activeID, command.direction);
+        : command.type === 'step-horizontal'
+          ? stepHorizontal(latest.groups, latest.activeID, command.direction)
+          : stepEdge(latest.groups, latest.activeID, command.edge);
       event.preventDefault();
       if (next) {
         latest.onSelect(next.id);
