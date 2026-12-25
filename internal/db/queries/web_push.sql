@@ -12,7 +12,20 @@ WHERE workspace_id = ? AND id = ?;
 SELECT ps.id, ps.user_id, ps.workspace_id, ps.session_id, ps.endpoint, ps.keys_cipher, ps.device_label, ps.created_at, ps.last_used_at, ps.timezone
 FROM push_subscriptions ps
 JOIN users u ON u.id = ps.user_id
-WHERE ps.workspace_id = ? AND ps.id = ? AND u.status = 'active';
+LEFT JOIN sessions s ON s.id = ps.session_id
+WHERE ps.workspace_id = sqlc.arg(workspace_id)
+  AND ps.id = sqlc.arg(id)
+  AND u.status = 'active'
+  AND (
+      s.id IS NULL
+      OR (
+          s.revoked_at IS NULL
+          AND s.idle_expires_at > CAST(sqlc.arg(now) AS TEXT)
+          AND s.absolute_expires_at > CAST(sqlc.arg(now) AS TEXT)
+          AND (s.closing_deadline_at IS NULL OR s.closing_deadline_at > CAST(sqlc.arg(now) AS TEXT))
+          AND (s.shared_device = 0 OR s.last_seen_at > CAST(sqlc.arg(shared_device_cutoff) AS TEXT))
+      )
+  );
 
 -- name: InsertPushSubscription :one
 INSERT INTO push_subscriptions (

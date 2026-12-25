@@ -27,6 +27,7 @@ type DeviceResponse struct {
 	LastSeenAt        time.Time  `json:"last_seen_at" doc:"Last observed activity timestamp (UTC RFC 3339)."`
 	IdleExpiresAt     *time.Time `json:"idle_expires_at" doc:"Sliding idle expiration timestamp (UTC RFC 3339), or null for non-expiring mobile/Drive sign-ins and locked entries."`
 	AbsoluteExpiresAt *time.Time `json:"absolute_expires_at" doc:"Absolute maximum expiration timestamp (UTC RFC 3339), or null for non-expiring mobile/Drive sign-ins and locked entries."`
+	SharedDevice      bool       `json:"shared_device,omitempty" doc:"True when this browser session is a Shared Device Session."`
 	IsCurrent         bool       `json:"is_current" doc:"True when this device matches the caller's active browser session or long-lived OAuth token family."`
 }
 
@@ -179,6 +180,7 @@ func toDeviceResponse(d auth.Device) DeviceResponse {
 		LastSeenAt:        d.LastSeenAt,
 		IdleExpiresAt:     d.IdleExpiresAt,
 		AbsoluteExpiresAt: d.AbsoluteExpiresAt,
+		SharedDevice:      d.SharedDevice,
 		IsCurrent:         d.IsCurrent,
 	}
 }

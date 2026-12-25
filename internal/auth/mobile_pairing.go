@@ -233,17 +233,22 @@ func (s *Service) ExchangeMobilePairingCode(ctx context.Context, in ExchangeMobi
 			return ErrInvalidMobilePairingCode
 		}
 
-		// Creator browser session must remain active, unrevoked, and unexpired.
-		if _, err := q.GetUsableSession(ctx, sqlcgen.GetUsableSessionParams{
+		// Creator browser session must remain active, unrevoked, and unexpired
+		// (including any Admin-tightened Shared Device idle timeout).
+		sess, err := q.GetUsableSession(ctx, sqlcgen.GetUsableSessionParams{
 			ID:          row.SessionID,
 			UserID:      row.UserID,
 			WorkspaceID: row.WorkspaceID,
 			Now:         nowStr,
-		}); err != nil {
+		})
+		if err != nil {
 			if errors.Is(err, sql.ErrNoRows) {
 				return ErrInvalidMobilePairingCode
 			}
 			return err
+		}
+		if _, active := s.usableSessionExpiry(sess, now); !active {
+			return ErrInvalidMobilePairingCode
 		}
 
 		// User must remain active in the same Workspace with unchanged

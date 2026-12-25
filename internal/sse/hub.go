@@ -169,6 +169,7 @@ type HubOptions struct {
 	BufferSize         int
 	MaxReplay          int
 	SessionStillActive func(context.Context, *authctx.Principal) bool
+	SessionExpiresAt   func(context.Context, *authctx.Principal) (time.Time, bool)
 }
 
 type outboundMessage struct {
@@ -220,6 +221,7 @@ type Hub struct {
 	bufferSize         int
 	maxReplay          int
 	sessionStillActive func(context.Context, *authctx.Principal) bool
+	sessionExpiresAt   func(context.Context, *authctx.Principal) (time.Time, bool)
 
 	mu               sync.RWMutex
 	closed           bool
@@ -264,6 +266,7 @@ func NewHub(opts HubOptions) *Hub {
 		bufferSize:         bufSize,
 		maxReplay:          maxReplay,
 		sessionStillActive: opts.SessionStillActive,
+		sessionExpiresAt:   opts.SessionExpiresAt,
 		byWorkspace:        make(map[string]map[*subscriber]struct{}),
 		byToken:            make(map[string]map[*subscriber]struct{}),
 		lastDisconnected:   make(map[string]time.Time),
@@ -511,9 +514,21 @@ func (h *Hub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		case <-r.Context().Done():
 			return
 		case <-expiryCh:
+			if principal.AuthKind == authctx.AuthKindSession && h.sessionExpiresAt != nil {
+				if nextExp, active := h.sessionExpiresAt(streamCtx, principal); active {
+					if remaining := nextExp.UTC().Sub(h.clock.Now().UTC()); remaining > 0 {
+						expiryTimer.Reset(remaining)
+						continue
+					}
+				}
+			}
 			_ = writeEvent(formatEvent("", EventAuthExpired, AuthExpiredEvent{Reason: "token_expired"}))
 			return
 		case <-pingTicker.C():
+			if principal.SharedDevice && h.sessionStillActive != nil && !h.sessionStillActive(streamCtx, principal) {
+				_ = writeEvent(formatEvent("", EventAuthExpired, AuthExpiredEvent{Reason: "token_expired"}))
+				return
+			}
 			if err := writeEvent([]byte(": ping\n\n")); err != nil {
 				if errors.Is(err, context.Canceled) {
 					emitRevokedIfNeeded()
@@ -626,6 +641,17 @@ func (h *Hub) PublishDriveWatchChanged(workspaceID string, ev DriveWatchChangedE
 	h.deliver(workspaceID, wsync.PillarDrive, true, outboundMessage{
 		frame: formatEvent("", EventDriveWatchChanged, ev),
 	})
+}
+
+// HasTokenConnections reports whether at least one live SSE stream is currently
+// open for tokenID (e.g. a browser session ID or OAuth family ID).
+func (h *Hub) HasTokenConnections(tokenID string) bool {
+	if tokenID == "" {
+		return false
+	}
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	return len(h.byToken[tokenID]) > 0
 }
 
 // DisconnectWorkspace immediately terminates all active SSE streams for workspaceID.

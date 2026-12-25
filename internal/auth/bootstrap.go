@@ -100,7 +100,7 @@ func (s *Service) SetupFirstAdmin(ctx context.Context, in SetupInput) (*SetupRes
 
 	var preparedSess *preparedSession
 	if in.CreateSession {
-		preparedSess, err = s.prepareSession(now, in.ClientIP, in.UserAgent)
+		preparedSess, err = s.prepareSession(now, in.ClientIP, in.UserAgent, false)
 		if err != nil {
 			return nil, err
 		}

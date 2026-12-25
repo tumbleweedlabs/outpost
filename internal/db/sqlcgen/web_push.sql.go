@@ -196,16 +196,36 @@ const getActivePushSubscription = `-- name: GetActivePushSubscription :one
 SELECT ps.id, ps.user_id, ps.workspace_id, ps.session_id, ps.endpoint, ps.keys_cipher, ps.device_label, ps.created_at, ps.last_used_at, ps.timezone
 FROM push_subscriptions ps
 JOIN users u ON u.id = ps.user_id
-WHERE ps.workspace_id = ? AND ps.id = ? AND u.status = 'active'
+LEFT JOIN sessions s ON s.id = ps.session_id
+WHERE ps.workspace_id = ?1
+  AND ps.id = ?2
+  AND u.status = 'active'
+  AND (
+      s.id IS NULL
+      OR (
+          s.revoked_at IS NULL
+          AND s.idle_expires_at > CAST(?3 AS TEXT)
+          AND s.absolute_expires_at > CAST(?3 AS TEXT)
+          AND (s.closing_deadline_at IS NULL OR s.closing_deadline_at > CAST(?3 AS TEXT))
+          AND (s.shared_device = 0 OR s.last_seen_at > CAST(?4 AS TEXT))
+      )
+  )
 `
 
 type GetActivePushSubscriptionParams struct {
-	WorkspaceID string `json:"workspace_id"`
-	ID          string `json:"id"`
+	WorkspaceID        string `json:"workspace_id"`
+	ID                 string `json:"id"`
+	Now                string `json:"now"`
+	SharedDeviceCutoff string `json:"shared_device_cutoff"`
 }
 
 func (q *Queries) GetActivePushSubscription(ctx context.Context, arg GetActivePushSubscriptionParams) (PushSubscription, error) {
-	row := q.db.QueryRowContext(ctx, getActivePushSubscription, arg.WorkspaceID, arg.ID)
+	row := q.db.QueryRowContext(ctx, getActivePushSubscription,
+		arg.WorkspaceID,
+		arg.ID,
+		arg.Now,
+		arg.SharedDeviceCutoff,
+	)
 	var i PushSubscription
 	err := row.Scan(
 		&i.ID,

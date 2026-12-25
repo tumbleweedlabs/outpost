@@ -5540,6 +5540,42 @@
         ],
         "type": "object"
       },
+      "CurrentSessionStatus": {
+        "additionalProperties": false,
+        "properties": {
+          "absolute_expires_at": {
+            "description": "Absolute maximum expiration timestamp (UTC RFC 3339).",
+            "format": "date-time",
+            "type": "string"
+          },
+          "id": {
+            "description": "Type-prefixed UUIDv7 session identifier (ses_...).",
+            "type": "string"
+          },
+          "idle_expires_at": {
+            "description": "Effective sliding inactivity expiration timestamp (UTC RFC 3339).",
+            "format": "date-time",
+            "type": "string"
+          },
+          "idle_timeout_seconds": {
+            "description": "Configured inactivity timeout in seconds governing this session.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "shared_device": {
+            "description": "True when this session is a Shared Device Session with no persistent browser cache, short inactivity timeout, 8-hour absolute cap, and last-tab close revocation.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "id",
+          "shared_device",
+          "idle_expires_at",
+          "absolute_expires_at",
+          "idle_timeout_seconds"
+        ],
+        "type": "object"
+      },
       "DAVVirtualCalendar": {
         "additionalProperties": false,
         "properties": {
@@ -6028,6 +6064,10 @@
           "platform": {
             "description": "Device platform identifier (e.g. ios, android, linux, macos, windows; empty for browser sessions).",
             "type": "string"
+          },
+          "shared_device": {
+            "description": "True when this browser session is a Shared Device Session.",
+            "type": "boolean"
           },
           "status": {
             "description": "Device lifecycle status (active for signed-in devices, locked for recently locked Outpost Drive devices pending re-sign-in or remote wipe).",
@@ -7249,6 +7289,13 @@
           "session_max_days": {
             "format": "int64",
             "minimum": 1,
+            "type": "integer"
+          },
+          "shared_device_idle_minutes": {
+            "description": "Sliding inactivity timeout in minutes for Shared Device Sessions (default 30, allowed range 5-120).",
+            "format": "int64",
+            "maximum": 120,
+            "minimum": 5,
             "type": "integer"
           },
           "shares_enabled": {
@@ -8693,6 +8740,10 @@
           "recovery_code": {
             "description": "Optional single-use recovery code for MFA login.",
             "type": "string"
+          },
+          "shared_device": {
+            "description": "When true, creates a Shared Device Session with a session-only cookie, short inactivity timeout, 8-hour absolute cap, and last-tab close revocation.",
+            "type": "boolean"
           },
           "totp_code": {
             "description": "Optional 6-digit TOTP code for single-step MFA login.",
@@ -20051,6 +20102,10 @@
             "format": "date-time",
             "type": "string"
           },
+          "shared_device": {
+            "description": "True when this session is a Shared Device Session.",
+            "type": "boolean"
+          },
           "step_up_at": {
             "description": "Most recent step-up re-authentication timestamp (UTC RFC 3339).",
             "format": "date-time",
@@ -24566,6 +24621,10 @@
           "photo_etag": {
             "description": "Tag of the User's profile photo, present only when a photo is set. It changes with every new photo: read the photo at /api/v1/me/photo?v=\u003cphoto_etag\u003e.",
             "type": "string"
+          },
+          "session": {
+            "$ref": "#/components/schemas/CurrentSessionStatus",
+            "description": "Active browser session status and timeout metadata (present for cookie-authenticated web sessions; omitted for OAuth Bearer callers)."
           },
           "status": {
             "description": "User status.",
@@ -33011,6 +33070,14 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "description": "When true or 1, creates a Shared Device Session on OIDC callback.",
+            "in": "query",
+            "name": "shared_device",
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -33502,6 +33569,105 @@
           }
         },
         "summary": "Complete one-time first-run Admin setup",
+        "tags": [
+          "Auth"
+        ]
+      }
+    },
+    "/api/v1/auth/shared-session/activity": {
+      "post": {
+        "description": "Slides the current browser session's inactivity deadline forward on explicit interactive user activity (such as clicking Stay signed in on the Shared Device idle warning) and returns the authoritative session deadlines.",
+        "operationId": "touchSharedSessionActivity",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CurrentSessionStatus"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "security": [
+          {
+            "hostSessionCookie": []
+          },
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "Record interactive user activity and return updated session deadlines",
+        "tags": [
+          "Auth"
+        ]
+      }
+    },
+    "/api/v1/auth/shared-session/closing": {
+      "post": {
+        "description": "Invoked via pagehide keepalive/sendBeacon when the last tab of a Shared Device Session closes. Schedules session revocation after 15 seconds unless a reload or sibling tab speaks within the grace window. Personal sessions are untouched.",
+        "operationId": "markSharedSessionClosing",
+        "parameters": [
+          {
+            "description": "Optional opaque identifier of the closing tab so same-tab pagehide keepalive requests cannot cancel its close beacon.",
+            "in": "header",
+            "name": "X-Outpost-Tab-ID",
+            "schema": {
+              "description": "Optional opaque identifier of the closing tab so same-tab pagehide keepalive requests cannot cancel its close beacon.",
+              "maxLength": 128,
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "No Content",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "security": [
+          {
+            "hostSessionCookie": []
+          },
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "Schedule 15-second close-grace revocation for a Shared Device Session",
         "tags": [
           "Auth"
         ]
