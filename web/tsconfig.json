@@ -108,6 +108,7 @@
     "e2e",
     "playwright.config.ts",
     "playwright.docs.config.ts",
+    "playwright.perf.config.ts",
     "../packages/api-client/src",
     "../packages/mail-composer-core/src",
     "../packages/notes-editor-core/src",

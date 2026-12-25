@@ -1,0 +1,1009 @@
+#!/usr/bin/env python3
+"""Evaluates nightly performance metrics against runner baselines, persists
+rolling structured JSON history, and files, updates, or auto-closes
+`Performance drift: <metric>` GitHub issues.
+
+Alerting rules (ADR-0040 / #1409):
+- Open or update a single `Performance drift: <metric>` issue only after N
+  consecutive runs (default: 2) strictly exceed `multiplier * baseline`
+  (default: 1.5x). A single noisy run never opens or comments on an issue.
+- Auto-close the open issue only after M consecutive recoveries (default: 2) at
+  or below the threshold (`value <= threshold`).
+- Metrics without a static entry in `--baseline-file` bootstrap their runner
+  baseline as the median of the first `--min-baseline-runs` runs (default: 3)
+  without emitting false alerts during bootstrap. To override or reset a
+  bootstrapped baseline later, add an explicit entry under
+  `runners.<runner>.metrics.<metric>` (or `endpoint_p95_ms`) in
+  `internal/loadgate/baseline.json`; static entries always take precedence.
+- Consecutive breach/recovery counts evaluate the chronological series of runs
+  that reported that metric (so a partial run where one benchmark suite failed
+  to upload does not reset an active breach streak or falsely recover it).
+- Every GitHub write carries an HTML comment idempotency marker
+  `<!-- perf-drift-run:<run_id>:<metric> -->` and history entries deduplicate
+  by `run_id`, so re-running the evaluator on the same workflow run is strictly
+  idempotent.
+- `--dry-run` previews all create/comment/close actions without mutating GitHub.
+"""
+
+from __future__ import annotations
+
+import argparse
+import datetime
+import json
+import math
+import os
+import re
+import statistics
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+from typing import Any
+
+TITLE_PREFIX = "Performance drift: "
+MAX_TITLE_LEN = 256
+BOUNDARY_SUFFIXES = (" — ",)
+REPO_RE = re.compile(r"^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$")
+HISTORY_SCHEMA_VERSION = 1
+REPORT_SCHEMA_VERSION = 1
+
+
+def die(msg: str, code: int = 1) -> None:
+    print(f"report-perf-drift: {msg}", file=sys.stderr)
+    sys.exit(code)
+
+
+def warn(msg: str) -> None:
+    print(f"report-perf-drift: warning: {msg}", file=sys.stderr)
+
+
+def positive_finite(val: Any) -> float | None:
+    if isinstance(val, bool) or not isinstance(val, (int, float)):
+        return None
+    f = float(val)
+    if not math.isfinite(f) or f <= 0.0:
+        return None
+    return round(f, 3)
+
+
+def make_title(metric: str) -> str:
+    raw = TITLE_PREFIX + metric
+    if len(raw) <= MAX_TITLE_LEN:
+        return raw
+    return raw[: MAX_TITLE_LEN - 1] + "…"
+
+
+def make_marker(run_id: str, metric: str) -> str:
+    safe_metric = metric.replace("-->", "--\\>")
+    return f"<!-- perf-drift-run:{run_id}:{safe_metric} -->"
+
+
+def fmt_val(value: float, unit: str) -> str:
+    if unit == "MB":
+        return f"{value:.2f} MB"
+    if unit:
+        return f"{value:.1f} {unit}"
+    return f"{value:.2f}"
+
+
+def compute_threshold(baseline: float, unit: str, multiplier: float, min_headroom_ms: float) -> float:
+    limit = baseline * multiplier
+    if unit == "ms" and min_headroom_ms > 0.0:
+        limit = max(limit, baseline + min_headroom_ms)
+    return round(limit, 3)
+
+
+def load_json_file(path: Path, label: str) -> Any:
+    if not path.is_file():
+        die(f"{label} not found: {path}")
+    try:
+        with path.open("r", encoding="utf-8") as fh:
+            return json.load(fh)
+    except (OSError, json.JSONDecodeError) as exc:
+        die(f"failed to parse {label} {path}: {exc}")
+
+
+def write_json_atomic(path: Path, payload: Any) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", dir=str(path.parent))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            json.dump(payload, fh, ensure_ascii=False, indent=2, sort_keys=False)
+            fh.write("\n")
+        os.replace(tmp_name, path)
+    except Exception:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
+
+
+def extract_loadgate_metrics(data: Any) -> tuple[str, dict[str, dict[str, Any]]]:
+    if not isinstance(data, dict):
+        die("loadgate JSON must be an object")
+    runner = str(data.get("runner") or "").strip()
+    metrics: dict[str, dict[str, Any]] = {}
+
+    list_obj = data.get("list")
+    if isinstance(list_obj, dict):
+        samples = list_obj.get("samples")
+        has_samples = not isinstance(samples, int) or samples > 0
+        if has_samples:
+            val = positive_finite(list_obj.get("p95_ms"))
+            if val is not None:
+                metrics["loadgate.list_p95_ms"] = {"value": val, "unit": "ms"}
+        ep_map = list_obj.get("endpoint_p95_ms")
+        if isinstance(ep_map, dict):
+            for ep in sorted(ep_map.keys()):
+                if not isinstance(ep, str) or not ep.strip():
+                    continue
+                val = positive_finite(ep_map[ep])
+                if val is not None:
+                    metrics[f"loadgate.endpoint.{ep}"] = {"value": val, "unit": "ms"}
+
+    search_obj = data.get("search")
+    if isinstance(search_obj, dict):
+        samples = search_obj.get("samples")
+        has_samples = not isinstance(samples, int) or samples > 0
+        if has_samples:
+            val = positive_finite(search_obj.get("p95_ms"))
+            if val is not None:
+                metrics["loadgate.search_p95_ms"] = {"value": val, "unit": "ms"}
+
+    cold = positive_finite(data.get("cold_start_median_ms"))
+    if cold is not None:
+        metrics["loadgate.cold_start_median_ms"] = {"value": cold, "unit": "ms"}
+
+    idle_rss = positive_finite(data.get("idle_rss_mb"))
+    if idle_rss is not None:
+        metrics["loadgate.idle_rss_mb"] = {"value": idle_rss, "unit": "MB"}
+
+    return runner, metrics
+
+
+def extract_web_perf_metrics(data: Any) -> tuple[str, dict[str, dict[str, Any]]]:
+    if not isinstance(data, dict):
+        die("web-perf JSON must be an object")
+    runner = str(data.get("runner") or "").strip()
+    metrics: dict[str, dict[str, Any]] = {}
+
+    profiles = data.get("profiles")
+    if not isinstance(profiles, dict):
+        die("web-perf JSON missing 'profiles' object")
+
+    for profile_name in sorted(profiles.keys()):
+        profile = profiles[profile_name]
+        if not isinstance(profile, dict):
+            continue
+        pmetrics = profile.get("metrics")
+        if not isinstance(pmetrics, dict):
+            continue
+        for metric_name in sorted(pmetrics.keys()):
+            raw = pmetrics[metric_name]
+            unit = "ms"
+            if isinstance(raw, dict):
+                val = positive_finite(raw.get("value"))
+                if isinstance(raw.get("unit"), str):
+                    unit = raw["unit"]
+            else:
+                val = positive_finite(raw)
+            if val is not None:
+                metrics[f"web.{profile_name}.{metric_name}"] = {"value": val, "unit": unit}
+
+    return runner, metrics
+
+
+def extract_generic_metrics(data: Any) -> tuple[str, dict[str, dict[str, Any]]]:
+    if not isinstance(data, dict):
+        die("metrics JSON must be an object")
+    runner = str(data.get("runner") or "").strip()
+    raw_metrics = data.get("metrics")
+    if not isinstance(raw_metrics, dict):
+        die("metrics JSON missing 'metrics' object")
+    metrics: dict[str, dict[str, Any]] = {}
+    for key in sorted(raw_metrics.keys()):
+        raw = raw_metrics[key]
+        unit = "ms"
+        if isinstance(raw, dict):
+            val = positive_finite(raw.get("value"))
+            if isinstance(raw.get("unit"), str):
+                unit = raw["unit"]
+        else:
+            val = positive_finite(raw)
+        if val is not None:
+            metrics[str(key)] = {"value": val, "unit": unit}
+    return runner, metrics
+
+
+def load_static_baselines(path: Path, runner: str) -> dict[str, dict[str, Any]]:
+    data = load_json_file(path, "baseline file")
+    if not isinstance(data, dict):
+        die(f"baseline file {path} must be a JSON object")
+    runners = data.get("runners")
+    if not isinstance(runners, dict):
+        return {}
+    entry = runners.get(runner)
+    if not isinstance(entry, dict):
+        return {}
+
+    out: dict[str, dict[str, Any]] = {}
+
+    def put(metric: str, raw_val: Any, unit: str) -> None:
+        val = positive_finite(raw_val)
+        if val is not None:
+            out[metric] = {"value": val, "unit": unit, "source": "baseline_file"}
+
+    put("loadgate.list_p95_ms", entry.get("list_p95_ms"), "ms")
+    put("loadgate.search_p95_ms", entry.get("search_p95_ms"), "ms")
+    put("loadgate.cold_start_median_ms", entry.get("cold_start_median_ms"), "ms")
+    put("loadgate.idle_rss_mb", entry.get("idle_rss_mb"), "MB")
+
+    ep_map = entry.get("endpoint_p95_ms")
+    if isinstance(ep_map, dict):
+        for ep, raw_val in ep_map.items():
+            if isinstance(ep, str) and ep.strip():
+                put(f"loadgate.endpoint.{ep}", raw_val, "ms")
+
+    extra = entry.get("metrics")
+    if isinstance(extra, dict):
+        for key, raw in extra.items():
+            if isinstance(raw, dict):
+                put(str(key), raw.get("value"), str(raw.get("unit") or "ms"))
+            else:
+                put(str(key), raw, "ms")
+
+    return out
+
+
+def load_history(path: Path | None) -> dict[str, Any]:
+    if path is None or not path.exists():
+        return {"schema_version": HISTORY_SCHEMA_VERSION, "runners": {}}
+    data = load_json_file(path, "history file")
+    if not isinstance(data, dict):
+        die(f"history file {path} must be a JSON object")
+    runners = data.get("runners")
+    if not isinstance(runners, dict):
+        data["runners"] = {}
+    data["schema_version"] = HISTORY_SCHEMA_VERSION
+    return data
+
+
+def upsert_run(
+    runs: list[dict[str, Any]],
+    *,
+    run_id: str,
+    timestamp: str,
+    sha: str,
+    run_url: str,
+    metrics: dict[str, dict[str, Any]],
+) -> list[dict[str, Any]]:
+    new_entry = {
+        "run_id": run_id,
+        "timestamp": timestamp,
+        "sha": sha,
+        "run_url": run_url,
+        "metrics": metrics,
+    }
+    updated: list[dict[str, Any]] = []
+    replaced = False
+    for existing in runs:
+        if isinstance(existing, dict) and str(existing.get("run_id") or "") == run_id:
+            # Merge metrics so partial re-runs don't wipe previously recorded suite metrics
+            # while overwriting any metric present in this invocation.
+            merged_metrics = dict(existing.get("metrics") or {})
+            merged_metrics.update(metrics)
+            merged_entry = dict(new_entry)
+            merged_entry["metrics"] = merged_metrics
+            updated.append(merged_entry)
+            replaced = True
+        elif isinstance(existing, dict):
+            updated.append(existing)
+    if not replaced:
+        updated.append(new_entry)
+    return updated
+
+
+def evaluate_metrics(
+    *,
+    runner: str,
+    run_id: str,
+    timestamp: str,
+    current_metrics: dict[str, dict[str, Any]],
+    static_baselines: dict[str, dict[str, Any]],
+    runner_history: dict[str, Any],
+    multiplier: float,
+    min_headroom_ms: float,
+    consecutive_breaches_req: int,
+    consecutive_recoveries_req: int,
+    min_baseline_runs: int,
+) -> dict[str, dict[str, Any]]:
+    runs: list[dict[str, Any]] = runner_history.get("runs") or []
+    boot_baselines: dict[str, dict[str, Any]] = runner_history.setdefault("baselines", {})
+    results: dict[str, dict[str, Any]] = {}
+
+    for metric in sorted(current_metrics.keys()):
+        cur = current_metrics[metric]
+        cur_val = float(cur["value"])
+        unit = str(cur.get("unit") or "ms")
+
+        # Gather chronological series of runs containing this metric.
+        series: list[dict[str, Any]] = []
+        for r in runs:
+            rm = r.get("metrics") if isinstance(r, dict) else None
+            if not isinstance(rm, dict) or metric not in rm:
+                continue
+            entry = rm[metric]
+            v = positive_finite(entry.get("value") if isinstance(entry, dict) else entry)
+            if v is None:
+                continue
+            series.append(
+                {
+                    "run_id": str(r.get("run_id") or ""),
+                    "timestamp": str(r.get("timestamp") or ""),
+                    "sha": str(r.get("sha") or ""),
+                    "run_url": str(r.get("run_url") or ""),
+                    "value": v,
+                }
+            )
+
+        # Resolve runner baseline: static baseline file takes precedence over history bootstrap.
+        baseline_val: float | None = None
+        baseline_source = ""
+        evaluated_series: list[dict[str, Any]] = []
+
+        if metric in static_baselines:
+            baseline_val = float(static_baselines[metric]["value"])
+            baseline_source = "baseline_file"
+            evaluated_series = series
+        else:
+            existing_boot = boot_baselines.get(metric)
+            if isinstance(existing_boot, dict) and positive_finite(existing_boot.get("value")) is not None:
+                baseline_val = float(existing_boot["value"])
+                baseline_source = str(existing_boot.get("source") or "history_bootstrap")
+                boot_ids = set(str(x) for x in (existing_boot.get("sample_run_ids") or []))
+                evaluated_series = [s for s in series if s["run_id"] not in boot_ids]
+            elif len(series) < min_baseline_runs:
+                results[metric] = {
+                    "metric": metric,
+                    "runner": runner,
+                    "unit": unit,
+                    "current_value": cur_val,
+                    "baseline": None,
+                    "baseline_source": "bootstrapping",
+                    "threshold": None,
+                    "ratio": None,
+                    "status": "bootstrapping",
+                    "bootstrap_samples": len(series),
+                    "bootstrap_required": min_baseline_runs,
+                    "consecutive_breaches": 0,
+                    "consecutive_recoveries": 0,
+                    "action": "none",
+                    "recent_runs": series[-5:],
+                }
+                continue
+            else:
+                boot_window = series[:min_baseline_runs]
+                baseline_val = round(float(statistics.median(s["value"] for s in boot_window)), 3)
+                baseline_source = "history_bootstrap"
+                boot_ids_list = [s["run_id"] for s in boot_window]
+                boot_baselines[metric] = {
+                    "value": baseline_val,
+                    "unit": unit,
+                    "source": baseline_source,
+                    "established_at": timestamp,
+                    "sample_run_ids": boot_ids_list,
+                }
+                boot_ids = set(boot_ids_list)
+                evaluated_series = [s for s in series if s["run_id"] not in boot_ids]
+
+        assert baseline_val is not None and baseline_val > 0
+        threshold = compute_threshold(baseline_val, unit, multiplier, min_headroom_ms)
+        ratio = round(cur_val / baseline_val, 3)
+
+        if not evaluated_series:
+            results[metric] = {
+                "metric": metric,
+                "runner": runner,
+                "unit": unit,
+                "current_value": cur_val,
+                "baseline": baseline_val,
+                "baseline_source": baseline_source,
+                "threshold": threshold,
+                "ratio": ratio,
+                "status": "baseline_established",
+                "consecutive_breaches": 0,
+                "consecutive_recoveries": 0,
+                "action": "none",
+                "recent_runs": series[-5:],
+            }
+            continue
+
+        # Count trailing consecutive breaches (value > threshold) and recoveries (value <= threshold).
+        consec_breaches = 0
+        for s in reversed(evaluated_series):
+            if s["value"] > threshold:
+                consec_breaches += 1
+            else:
+                break
+
+        consec_recoveries = 0
+        for s in reversed(evaluated_series):
+            if s["value"] <= threshold:
+                consec_recoveries += 1
+            else:
+                break
+
+        if consec_breaches >= consecutive_breaches_req:
+            status = "drift"
+            action = "open_or_update"
+        elif consec_breaches > 0:
+            status = "breach_pending"
+            action = "none"
+        elif consec_recoveries >= consecutive_recoveries_req:
+            status = "healthy"
+            action = "close_if_open"
+        else:
+            status = "recovery_pending"
+            action = "none"
+
+        recent_annotated = []
+        for s in evaluated_series[-6:]:
+            r_ratio = round(s["value"] / baseline_val, 3)
+            recent_annotated.append(
+                {
+                    **s,
+                    "ratio": r_ratio,
+                    "breached": s["value"] > threshold,
+                }
+            )
+
+        results[metric] = {
+            "metric": metric,
+            "runner": runner,
+            "unit": unit,
+            "current_value": cur_val,
+            "baseline": baseline_val,
+            "baseline_source": baseline_source,
+            "threshold": threshold,
+            "ratio": ratio,
+            "status": status,
+            "consecutive_breaches": consec_breaches,
+            "consecutive_recoveries": consec_recoveries,
+            "action": action,
+            "recent_runs": recent_annotated,
+        }
+
+    return results
+
+
+def match_open_issue(open_issues: list[dict[str, Any]], expected_title: str) -> int | None:
+    exact_matches: list[int] = []
+    prefix_matches: list[int] = []
+    for issue in open_issues:
+        if not isinstance(issue, dict):
+            continue
+        title = issue.get("title")
+        number = issue.get("number")
+        if not isinstance(title, str) or not isinstance(number, int):
+            continue
+        if title == expected_title:
+            exact_matches.append(number)
+        elif title.startswith(expected_title):
+            rest = title[len(expected_title) :]
+            if rest.startswith(BOUNDARY_SUFFIXES):
+                prefix_matches.append(number)
+    if exact_matches:
+        return min(exact_matches)
+    if prefix_matches:
+        return min(prefix_matches)
+    return None
+
+
+def format_recent_table(ev: dict[str, Any]) -> list[str]:
+    unit = ev["unit"]
+    lines = [
+        "| Run | Timestamp | Commit | Value | Ratio | State |",
+        "| --- | --- | --- | ---: | ---: | --- |",
+    ]
+    for r in ev.get("recent_runs") or []:
+        rid = r.get("run_id") or "-"
+        ts = r.get("timestamp") or "-"
+        sha = (r.get("sha") or "")[:10] or "-"
+        val = fmt_val(float(r["value"]), unit)
+        ratio = f"{float(r['ratio']):.2f}×" if r.get("ratio") is not None else "-"
+        state = "breach" if r.get("breached") else "ok"
+        lines.append(f"| `{rid}` | `{ts}` | `{sha}` | {val} | {ratio} | {state} |")
+    return lines
+
+
+def format_drift_body(
+    ev: dict[str, Any],
+    *,
+    multiplier: float,
+    run_id: str,
+    run_url: str,
+    sha: str,
+    is_comment: bool,
+) -> str:
+    unit = ev["unit"]
+    cur = fmt_val(float(ev["current_value"]), unit)
+    base = fmt_val(float(ev["baseline"]), unit)
+    thresh = fmt_val(float(ev["threshold"]), unit)
+    ratio = f"{float(ev['ratio']):.2f}×"
+    breaches = int(ev["consecutive_breaches"])
+
+    lines: list[str] = []
+    if is_comment:
+        lines.append(
+            f"Performance drift continues in nightly run `{run_id}` "
+            f"(**{breaches} consecutive runs** above `{multiplier:g}×` runner baseline)."
+        )
+    else:
+        lines.append(
+            f"> **Sustained performance drift detected:** `{ev['metric']}` exceeded `{multiplier:g}×` "
+            f"its `{ev['runner']}` baseline for **{breaches} consecutive nightly runs**."
+        )
+    lines.append("")
+    lines.append(f"- **Metric:** `{ev['metric']}`")
+    lines.append(f"- **Runner:** `{ev['runner']}`")
+    lines.append(f"- **Current value:** `{cur}` ({ratio} of baseline)")
+    lines.append(f"- **Runner baseline:** `{base}` (source: `{ev['baseline_source']}`)")
+    lines.append(f"- **Threshold (`{multiplier:g}×`):** `{thresh}`")
+    lines.append(f"- **Consecutive breaches:** {breaches}")
+    if sha:
+        lines.append(f"- **Commit:** `{sha}`")
+    if run_url:
+        lines.append(f"- **Run:** {run_url}")
+    lines.append("")
+    lines.extend(format_recent_table(ev))
+    lines.append("")
+    lines.append(make_marker(run_id, ev["metric"]))
+    return "\n".join(lines) + "\n"
+
+
+def format_recovery_comment(
+    ev: dict[str, Any],
+    *,
+    multiplier: float,
+    run_id: str,
+    run_url: str,
+    sha: str,
+) -> str:
+    unit = ev["unit"]
+    cur = fmt_val(float(ev["current_value"]), unit)
+    base = fmt_val(float(ev["baseline"]), unit)
+    thresh = fmt_val(float(ev["threshold"]), unit)
+    ratio = f"{float(ev['ratio']):.2f}×"
+    recoveries = int(ev["consecutive_recoveries"])
+
+    lines = [
+        f"Auto-closing: `{ev['metric']}` has recovered to at or below the `{multiplier:g}×` "
+        f"runner baseline threshold for **{recoveries} consecutive nightly runs**.",
+        "",
+        f"- **Metric:** `{ev['metric']}`",
+        f"- **Runner:** `{ev['runner']}`",
+        f"- **Current value:** `{cur}` ({ratio} of baseline)",
+        f"- **Runner baseline:** `{base}` (source: `{ev['baseline_source']}`)",
+        f"- **Threshold (`{multiplier:g}×`):** `{thresh}`",
+        f"- **Consecutive recoveries:** {recoveries}",
+    ]
+    if sha:
+        lines.append(f"- **Commit:** `{sha}`")
+    if run_url:
+        lines.append(f"- **Run:** {run_url}")
+    lines.append("")
+    lines.extend(format_recent_table(ev))
+    lines.append("")
+    lines.append(make_marker(run_id, ev["metric"]))
+    return "\n".join(lines) + "\n"
+
+
+def format_step_summary(
+    *,
+    runner: str,
+    run_id: str,
+    sha: str,
+    dry_run: bool,
+    multiplier: float,
+    evaluations: dict[str, dict[str, Any]],
+    actions_taken: list[dict[str, Any]],
+) -> str:
+    lines = [
+        "## Nightly Performance Drift Summary",
+        "",
+        f"- **Runner:** `{runner}`",
+        f"- **Run ID:** `{run_id}`",
+    ]
+    if sha:
+        lines.append(f"- **Commit:** `{sha[:12]}`")
+    lines.append(f"- **Mode:** `{'dry-run' if dry_run else 'live'}` (threshold: `{multiplier:g}×`)")
+    lines.append("")
+    lines.append("| Metric | Value | Baseline | Threshold | Ratio | Status |")
+    lines.append("| --- | ---: | ---: | ---: | ---: | --- |")
+    for metric in sorted(evaluations.keys()):
+        ev = evaluations[metric]
+        unit = ev["unit"]
+        val_s = fmt_val(float(ev["current_value"]), unit)
+        if ev["baseline"] is not None:
+            base_s = fmt_val(float(ev["baseline"]), unit)
+            thresh_s = fmt_val(float(ev["threshold"]), unit)
+            ratio_s = f"{float(ev['ratio']):.2f}×"
+        else:
+            base_s = f"bootstrapping ({ev.get('bootstrap_samples', 0)}/{ev.get('bootstrap_required', 0)})"
+            thresh_s = "-"
+            ratio_s = "-"
+        lines.append(f"| `{metric}` | {val_s} | {base_s} | {thresh_s} | {ratio_s} | `{ev['status']}` |")
+
+    if actions_taken:
+        lines.append("")
+        lines.append("### Issue Actions")
+        lines.append("")
+        for act in actions_taken:
+            lines.append(f"- `{act['kind']}`: {act['detail']}")
+
+    lines.append("")
+    return "\n".join(lines)
+
+
+def run_gh(args: list[str]) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(["gh", *args], capture_output=True, text=True, check=False)
+
+
+def issue_has_marker(repo: str, number: int, marker: str) -> tuple[bool, bool]:
+    """Returns (ok, marker_present)."""
+    proc = run_gh(["issue", "view", str(number), "--repo", repo, "--json", "body,comments"])
+    if proc.returncode != 0:
+        warn(f"failed to view issue #{number}: {proc.stderr.strip()}")
+        return False, False
+    try:
+        issue = json.loads(proc.stdout)
+    except json.JSONDecodeError as exc:
+        warn(f"failed to parse gh issue view #{number} output: {exc}")
+        return False, False
+    if not isinstance(issue, dict):
+        return True, False
+    body = issue.get("body") or ""
+    if isinstance(body, str) and marker in body:
+        return True, True
+    for comment in issue.get("comments") or []:
+        if isinstance(comment, dict):
+            cbody = comment.get("body") or ""
+            if isinstance(cbody, str) and marker in cbody:
+                return True, True
+    return True, False
+
+
+def parse_args(argv: list[str]) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(
+        prog="scripts/report-perf-drift",
+        description=(
+            "Evaluate nightly performance metrics against runner baselines, persist "
+            "structured JSON run history, and manage `Performance drift: <metric>` "
+            "GitHub issues."
+        ),
+    )
+    parser.add_argument("--loadgate-json", type=Path, help="Path to outpost-loadgate results JSON")
+    parser.add_argument("--web-perf-json", type=Path, help="Path to Playwright perf matrix JSON")
+    parser.add_argument(
+        "--metrics-json",
+        type=Path,
+        action="append",
+        default=[],
+        help="Path to generic metrics JSON (repeatable)",
+    )
+    parser.add_argument("--baseline-file", type=Path, help="Path to runner baseline JSON (e.g. internal/loadgate/baseline.json)")
+    parser.add_argument("--history-file", type=Path, help="Path to persisted run history JSON (read if present)")
+    parser.add_argument("--write-history", type=Path, help="Path to write updated run history JSON")
+    parser.add_argument("--report-out", type=Path, help="Optional path to write evaluation report JSON")
+    parser.add_argument("--summary-out", type=Path, help="Optional path to append Markdown summary")
+    parser.add_argument("--runner", default="", help="Runner key (e.g. github-ubuntu-latest)")
+    parser.add_argument("--run-id", default=os.environ.get("GITHUB_RUN_ID", ""), help="Workflow run ID for deduplication and idempotency")
+    parser.add_argument("--run-url", default="", help="Workflow run URL")
+    parser.add_argument("--repo", default=os.environ.get("GITHUB_REPOSITORY", ""), help="GitHub repository (owner/name)")
+    parser.add_argument("--sha", default=os.environ.get("GITHUB_SHA", ""), help="Commit SHA under test")
+    parser.add_argument("--timestamp", default="", help="Run timestamp in RFC3339 UTC (default: now)")
+    parser.add_argument("--threshold-multiplier", type=float, default=1.5, help="Drift threshold multiplier vs baseline (default: 1.5)")
+    parser.add_argument("--min-headroom-ms", type=float, default=0.0, help="Minimum absolute ms headroom above baseline (default: 0.0)")
+    parser.add_argument("--consecutive-breaches", type=int, default=2, help="Consecutive breaches required to open/update issue (default: 2)")
+    parser.add_argument("--consecutive-recoveries", type=int, default=2, help="Consecutive recoveries required to auto-close issue (default: 2)")
+    parser.add_argument("--min-baseline-runs", type=int, default=3, help="Initial runs required to bootstrap a runner baseline (default: 3)")
+    parser.add_argument("--max-history", type=int, default=90, help="Maximum historical runs retained per runner (default: 90)")
+    parser.add_argument("--dry-run", action="store_true", help="Print planned GitHub actions without creating, commenting, or closing issues")
+    return parser.parse_args(argv)
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = parse_args(sys.argv[1:] if argv is None else argv)
+
+    if not args.loadgate_json and not args.web_perf_json and not args.metrics_json:
+        die("at least one input (--loadgate-json, --web-perf-json, or --metrics-json) is required")
+
+    run_id = str(args.run_id or "").strip()
+    if not run_id:
+        die("--run-id (or GITHUB_RUN_ID) is required")
+    if any(ch.isspace() for ch in run_id) or ":" in run_id or "-->" in run_id:
+        die(f"invalid --run-id '{run_id}' (must not contain whitespace, ':', or '-->')")
+
+    if not math.isfinite(args.threshold_multiplier) or args.threshold_multiplier < 1.0:
+        die(f"--threshold-multiplier must be >= 1.0, got {args.threshold_multiplier}")
+    if not math.isfinite(args.min_headroom_ms) or args.min_headroom_ms < 0.0:
+        die(f"--min-headroom-ms must be >= 0.0, got {args.min_headroom_ms}")
+    if args.consecutive_breaches < 1:
+        die(f"--consecutive-breaches must be >= 1, got {args.consecutive_breaches}")
+    if args.consecutive_recoveries < 1:
+        die(f"--consecutive-recoveries must be >= 1, got {args.consecutive_recoveries}")
+    if args.min_baseline_runs < 1:
+        die(f"--min-baseline-runs must be >= 1, got {args.min_baseline_runs}")
+    if args.max_history < 1:
+        die(f"--max-history must be >= 1, got {args.max_history}")
+
+    repo = str(args.repo or "").strip()
+    if not args.dry_run and not repo:
+        die("--repo (or GITHUB_REPOSITORY) is required unless --dry-run is set")
+    if repo and not REPO_RE.match(repo):
+        die(f"invalid --repo '{repo}' (expected owner/name)")
+
+    run_url = str(args.run_url or "").strip()
+    if not run_url and os.environ.get("GITHUB_SERVER_URL") and repo and run_id:
+        run_url = f"{os.environ['GITHUB_SERVER_URL'].rstrip('/')}/{repo}/actions/runs/{run_id}"
+
+    timestamp = str(args.timestamp or "").strip()
+    if not timestamp:
+        timestamp = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    sha = str(args.sha or "").strip()
+
+    # 1. Extract metrics from all supplied JSON reports.
+    inferred_runners: list[str] = []
+    current_metrics: dict[str, dict[str, Any]] = {}
+
+    if args.loadgate_json:
+        lg_runner, lg_metrics = extract_loadgate_metrics(load_json_file(args.loadgate_json, "loadgate JSON"))
+        if lg_runner:
+            inferred_runners.append(lg_runner)
+        current_metrics.update(lg_metrics)
+
+    if args.web_perf_json:
+        wp_runner, wp_metrics = extract_web_perf_metrics(load_json_file(args.web_perf_json, "web-perf JSON"))
+        if wp_runner:
+            inferred_runners.append(wp_runner)
+        current_metrics.update(wp_metrics)
+
+    for mpath in args.metrics_json:
+        m_runner, m_metrics = extract_generic_metrics(load_json_file(mpath, "metrics JSON"))
+        if m_runner:
+            inferred_runners.append(m_runner)
+        current_metrics.update(m_metrics)
+
+    if not current_metrics:
+        die("no valid positive numeric metrics extracted from input files")
+
+    runner = str(args.runner or "").strip() or (inferred_runners[0] if inferred_runners else "unknown")
+
+    # 2. Load static baselines and rolling run history, upsert current run, evaluate drift.
+    static_baselines = load_static_baselines(args.baseline_file, runner) if args.baseline_file else {}
+    history = load_history(args.history_file)
+    runner_history = history["runners"].setdefault(runner, {"baselines": {}, "runs": []})
+    runner_history["runs"] = upsert_run(
+        runner_history.get("runs") or [],
+        run_id=run_id,
+        timestamp=timestamp,
+        sha=sha,
+        run_url=run_url,
+        metrics=current_metrics,
+    )
+
+    evaluations = evaluate_metrics(
+        runner=runner,
+        run_id=run_id,
+        timestamp=timestamp,
+        current_metrics=current_metrics,
+        static_baselines=static_baselines,
+        runner_history=runner_history,
+        multiplier=args.threshold_multiplier,
+        min_headroom_ms=args.min_headroom_ms,
+        consecutive_breaches_req=args.consecutive_breaches,
+        consecutive_recoveries_req=args.consecutive_recoveries,
+        min_baseline_runs=args.min_baseline_runs,
+    )
+
+    # Trim rolling history AFTER baseline bootstrapping & evaluation so established baselines persist.
+    if len(runner_history["runs"]) > args.max_history:
+        runner_history["runs"] = runner_history["runs"][-args.max_history :]
+
+    if args.write_history:
+        write_json_atomic(args.write_history, history)
+
+    # 3. Determine whether any GitHub issue lookup is needed.
+    metrics_needing_gh = [
+        m for m, ev in evaluations.items() if ev["action"] in ("open_or_update", "close_if_open")
+    ]
+    open_issues: list[dict[str, Any]] = []
+    if metrics_needing_gh:
+        if repo:
+            proc = run_gh(["issue", "list", "--repo", repo, "--state", "open", "--json", "number,title", "--limit", "500"])
+            if proc.returncode != 0:
+                die(f"failed to list open issues for {repo}: {proc.stderr.strip()}")
+            try:
+                parsed = json.loads(proc.stdout)
+            except json.JSONDecodeError as exc:
+                die(f"failed to parse gh issue list JSON: {exc}")
+            if not isinstance(parsed, list):
+                die("unexpected output from gh issue list (expected JSON array)")
+            if len(parsed) >= 500:
+                warn("gh issue list returned 500 open issues (limit reached); older open issues may not be checked")
+            open_issues = parsed
+        else:
+            warn("--repo not set in --dry-run mode; skipping open-issue deduplication lookup")
+
+    # 4. Execute or preview issue actions.
+    failed_actions = 0
+    actions_taken: list[dict[str, Any]] = []
+
+    with tempfile.TemporaryDirectory(prefix="report-perf-drift-bodies.") as body_tmp:
+        body_dir = Path(body_tmp)
+        for metric in sorted(evaluations.keys()):
+            ev = evaluations[metric]
+            action = ev["action"]
+            if action == "none":
+                continue
+
+            title = make_title(metric)
+            marker = make_marker(run_id, metric)
+            matched_num = match_open_issue(open_issues, title)
+
+            if action == "open_or_update":
+                if matched_num is not None:
+                    if repo:
+                        ok, present = issue_has_marker(repo, matched_num, marker)
+                        if not ok:
+                            failed_actions = 1
+                            continue
+                        if present:
+                            prefix = "[dry-run] " if args.dry_run else ""
+                            msg = f"{prefix}skip #{matched_num}: {title} (marker already present for run {run_id})"
+                            print(msg)
+                            actions_taken.append({"kind": "skip", "metric": metric, "issue": matched_num, "detail": msg})
+                            continue
+
+                    comment_body = format_drift_body(
+                        ev,
+                        multiplier=args.threshold_multiplier,
+                        run_id=run_id,
+                        run_url=run_url,
+                        sha=sha,
+                        is_comment=True,
+                    )
+                    if args.dry_run:
+                        msg = f"[dry-run] comment #{matched_num}: {title} ({ev['consecutive_breaches']} consecutive breaches)"
+                        print(msg)
+                        actions_taken.append({"kind": "dry-run-comment", "metric": metric, "issue": matched_num, "detail": msg})
+                    else:
+                        body_path = body_dir / f"comment-{matched_num}.md"
+                        body_path.write_text(comment_body, encoding="utf-8")
+                        proc = run_gh(["issue", "comment", str(matched_num), "--repo", repo, "--body-file", str(body_path)])
+                        if proc.returncode == 0:
+                            msg = f"commented #{matched_num}: {title} ({ev['consecutive_breaches']} consecutive breaches)"
+                            print(msg)
+                            actions_taken.append({"kind": "comment", "metric": metric, "issue": matched_num, "detail": msg})
+                        else:
+                            warn(f"failed to comment on #{matched_num} ({title}): {proc.stderr.strip()}")
+                            failed_actions = 1
+                else:
+                    create_body = format_drift_body(
+                        ev,
+                        multiplier=args.threshold_multiplier,
+                        run_id=run_id,
+                        run_url=run_url,
+                        sha=sha,
+                        is_comment=False,
+                    )
+                    if args.dry_run:
+                        msg = f"[dry-run] create: {title} ({ev['consecutive_breaches']} consecutive breaches)"
+                        print(msg)
+                        actions_taken.append({"kind": "dry-run-create", "metric": metric, "detail": msg})
+                    else:
+                        body_path = body_dir / f"create-{len(actions_taken)}.md"
+                        body_path.write_text(create_body, encoding="utf-8")
+                        proc = run_gh(
+                            [
+                                "issue",
+                                "create",
+                                "--repo",
+                                repo,
+                                "--title",
+                                title,
+                                "--label",
+                                "bug",
+                                "--label",
+                                "needs-triage",
+                                "--body-file",
+                                str(body_path),
+                            ]
+                        )
+                        if proc.returncode == 0:
+                            created_url = proc.stdout.strip()
+                            msg = f"created: {title} ({ev['consecutive_breaches']} consecutive breaches) {created_url}"
+                            print(msg)
+                            actions_taken.append({"kind": "create", "metric": metric, "url": created_url, "detail": msg})
+                        else:
+                            warn(f"failed to create issue '{title}': {proc.stderr.strip()}")
+                            failed_actions = 1
+
+            elif action == "close_if_open" and matched_num is not None:
+                recovery_body = format_recovery_comment(
+                    ev,
+                    multiplier=args.threshold_multiplier,
+                    run_id=run_id,
+                    run_url=run_url,
+                    sha=sha,
+                )
+                if args.dry_run:
+                    msg = f"[dry-run] close #{matched_num}: {title} ({ev['consecutive_recoveries']} consecutive recoveries)"
+                    print(msg)
+                    actions_taken.append({"kind": "dry-run-close", "metric": metric, "issue": matched_num, "detail": msg})
+                else:
+                    already_commented = False
+                    if repo:
+                        ok, already_commented = issue_has_marker(repo, matched_num, marker)
+                        if not ok:
+                            failed_actions = 1
+                            continue
+                    if not already_commented:
+                        body_path = body_dir / f"recovery-{matched_num}.md"
+                        body_path.write_text(recovery_body, encoding="utf-8")
+                        cproc = run_gh(["issue", "comment", str(matched_num), "--repo", repo, "--body-file", str(body_path)])
+                        if cproc.returncode != 0:
+                            warn(f"failed to post recovery comment on #{matched_num} ({title}): {cproc.stderr.strip()}")
+                            failed_actions = 1
+                            continue
+                    close_proc = run_gh(["issue", "close", str(matched_num), "--repo", repo, "--reason", "completed"])
+                    if close_proc.returncode == 0:
+                        msg = f"closed #{matched_num}: {title} ({ev['consecutive_recoveries']} consecutive recoveries)"
+                        print(msg)
+                        actions_taken.append({"kind": "close", "metric": metric, "issue": matched_num, "detail": msg})
+                    else:
+                        warn(f"failed to close #{matched_num} ({title}): {close_proc.stderr.strip()}")
+                        failed_actions = 1
+
+    if not actions_taken:
+        print(f"report-perf-drift: evaluated {len(evaluations)} metric(s) for {runner}; no GitHub issue actions needed.")
+
+    if args.report_out:
+        report_payload = {
+            "schema_version": REPORT_SCHEMA_VERSION,
+            "runner": runner,
+            "run_id": run_id,
+            "timestamp": timestamp,
+            "sha": sha,
+            "run_url": run_url,
+            "dry_run": bool(args.dry_run),
+            "threshold_multiplier": args.threshold_multiplier,
+            "min_headroom_ms": args.min_headroom_ms,
+            "consecutive_breaches_required": args.consecutive_breaches,
+            "consecutive_recoveries_required": args.consecutive_recoveries,
+            "metrics": evaluations,
+            "actions": actions_taken,
+        }
+        write_json_atomic(args.report_out, report_payload)
+
+    if args.summary_out:
+        summary_md = format_step_summary(
+            runner=runner,
+            run_id=run_id,
+            sha=sha,
+            dry_run=bool(args.dry_run),
+            multiplier=args.threshold_multiplier,
+            evaluations=evaluations,
+            actions_taken=actions_taken,
+        )
+        args.summary_out.parent.mkdir(parents=True, exist_ok=True)
+        with args.summary_out.open("a", encoding="utf-8") as sfh:
+            sfh.write(summary_md)
+
+    return failed_actions
+
+
+if __name__ == "__main__":
+    sys.exit(main())
