@@ -2786,3 +2786,226 @@ describe('EmailThreadView & EmailScreen integration (grouped vs flat, phone 5-sl
     }
   });
 });
+
+describe('Online SQLite-first EmailThreadView & MessageReaderCard reads (#1402)', () => {
+  let tempDir: string;
+
+  beforeEach(async () => {
+    tempDir = await mkdtemp(path.join(tmpdir(), 'outpost-reader-online-sqlite-'));
+    onlineManager.setOnline(true);
+  });
+
+  afterEach(async () => {
+    await rm(tempDir, { recursive: true, force: true });
+  });
+
+  it('paints grouped threads, flat messages, and message details immediately from cache.db while online and reconciles quietly once HTTP resolves', async () => {
+    const { store } = await openCacheDatabase({
+      dbPath: path.join(tempDir, 'reader-online-first.db'),
+      driver: createNodeSqliteDriver(),
+    });
+
+    const cachedDetail = makeMessageDetail({
+      id: 'msg_online_1',
+      thread_id: 'thr_online_1',
+      account_id: 'mac_1',
+      folder_id: 'mfl_inbox_1',
+      subject: 'Cached Thread Subject',
+      text_body: 'Cached message body from SQLite',
+      has_html: false,
+    });
+    const liveDetail = makeMessageDetail({
+      id: 'msg_online_1',
+      thread_id: 'thr_online_1',
+      account_id: 'mac_1',
+      folder_id: 'mfl_inbox_1',
+      subject: 'Live Reconciled Subject',
+      text_body: 'Live updated body from server',
+      has_html: false,
+    });
+
+    await upsertCachedMailConversations(store, [
+      {
+        threadId: 'thr_online_1',
+        accountId: 'mac_1',
+        primaryFolderId: 'mfl_inbox_1',
+        latestAt: '2026-12-20T10:00:00Z',
+        detail: {
+          id: 'thr_online_1',
+          account_id: 'mac_1',
+          subject: 'Cached Thread Subject',
+          drafts: [],
+          messages: [
+            {
+              id: 'msg_online_1',
+              thread_id: 'thr_online_1',
+              account_id: 'mac_1',
+              folder_id: 'mfl_inbox_1',
+              etag: '"e1"',
+              uid: 1,
+              subject: 'Cached Thread Subject',
+              snippet: 'Cached message body from SQLite',
+              from: { name: 'Maya Lin', address: 'maya@example.com' },
+              to: [{ name: 'Alex', address: 'alex@example.com' }],
+              received_at: '2026-12-20T10:00:00Z',
+              sort_at: '2026-12-20T10:00:00Z',
+              size_bytes: 512,
+              is_read: true,
+              is_flagged: false,
+              is_pinned: false,
+              is_answered: false,
+              is_draft: false,
+              is_sent: false,
+              has_attachments: false,
+              has_html: false,
+              copy_ids: ['msg_online_1'],
+            },
+          ],
+        },
+      },
+    ]);
+    await upsertCachedMailMessages(store, [
+      {
+        messageId: 'msg_online_1',
+        threadId: 'thr_online_1',
+        accountId: 'mac_1',
+        folderId: 'mfl_inbox_1',
+        dateIso: '2026-12-20T10:00:00Z',
+        detail: cachedDetail,
+      },
+    ]);
+
+    type Deferred<T> = { promise: Promise<T>; resolve: (value: T) => void };
+    const makeDeferred = <T,>(): Deferred<T> => {
+      let resolve!: (value: T) => void;
+      const promise = new Promise<T>((r) => {
+        resolve = r;
+      });
+      return { promise, resolve };
+    };
+
+    const convDeferred = makeDeferred<{ response: Response; data: unknown }>();
+    const msgDeferred = makeDeferred<{ response: Response; data: unknown }>();
+    let flatMsgDeferred = makeDeferred<{ response: Response; data: unknown }>();
+    let messageCalls = 0;
+
+    const apiClient = {
+      GET: jest.fn(async (route: string) => {
+        if (route === '/api/v1/mail/conversations/{id}') {
+          return convDeferred.promise;
+        }
+        if (route === '/api/v1/mail/messages/{id}') {
+          messageCalls += 1;
+          return messageCalls === 1 ? msgDeferred.promise : flatMsgDeferred.promise;
+        }
+        if (route === '/api/v1/mail/vips') {
+          return { response: new Response(null, { status: 200 }), data: { items: [], resolved_emails: [] } };
+        }
+        if (route === '/api/v1/mail/messages/{id}/invitation') {
+          return { response: new Response(null, { status: 200 }), data: {} };
+        }
+        return { response: new Response(null, { status: 404 }) };
+      }),
+    } as unknown as OutpostApiClient;
+
+    const qc = new QueryClient({
+      defaultOptions: { queries: { retry: false, gcTime: Infinity } },
+    });
+
+    const view = await render(
+      <QueryClientProvider client={qc}>
+        <SafeAreaProvider initialMetrics={SAFE_AREA_METRICS}>
+          <ThemeProvider initialMode="light">
+            <EmailThreadView
+              mode="grouped"
+              threadId="thr_online_1"
+              apiClient={apiClient}
+              cacheStore={store}
+              isOffline={false}
+              markReadDelay="manual"
+              instanceUrl="https://mail.outpost.test"
+            />
+          </ThemeProvider>
+        </SafeAreaProvider>
+      </QueryClientProvider>,
+    );
+
+    try {
+      // 1. Grouped EmailThreadView AND expanded MessageReaderCard paint from cache.db while HTTP is pending!
+      expect(await screen.findByText('Cached Thread Subject')).toBeTruthy();
+      expect(await screen.findByText('Cached message body from SQLite')).toBeTruthy();
+
+      // Reconciles quietly once live HTTP resolves.
+      await act(async () => {
+        convDeferred.resolve({
+          response: new Response(null, { status: 200 }),
+          data: {
+            id: 'thr_online_1',
+            account_id: 'mac_1',
+            subject: 'Live Reconciled Subject',
+            drafts: [],
+            messages: [
+              {
+                ...liveDetail,
+                copy_ids: ['msg_online_1'],
+                is_sent: false,
+                sort_at: liveDetail.received_at,
+              },
+            ],
+          },
+        });
+        msgDeferred.resolve({
+          response: new Response(null, { status: 200 }),
+          data: liveDetail,
+        });
+      });
+      expect(await screen.findByText('Live Reconciled Subject')).toBeTruthy();
+      expect(await screen.findByText('Live updated body from server')).toBeTruthy();
+
+      // 2. Fresh QueryClient + flat mode paints immediately from cache.db while online HTTP is pending!
+      qc.clear();
+      await upsertCachedMailMessages(store, [
+        {
+          messageId: 'msg_online_1',
+          threadId: 'thr_online_1',
+          accountId: 'mac_1',
+          folderId: 'mfl_inbox_1',
+          dateIso: '2026-12-20T10:00:00Z',
+          detail: cachedDetail,
+        },
+      ]);
+      flatMsgDeferred = makeDeferred<{ response: Response; data: unknown }>();
+
+      await view.rerender(
+        <QueryClientProvider client={qc}>
+          <SafeAreaProvider initialMetrics={SAFE_AREA_METRICS}>
+            <ThemeProvider initialMode="light">
+              <EmailThreadView
+                mode="flat"
+                messageId="msg_online_1"
+                apiClient={apiClient}
+                cacheStore={store}
+                isOffline={false}
+                markReadDelay="manual"
+                instanceUrl="https://mail.outpost.test"
+              />
+            </ThemeProvider>
+          </SafeAreaProvider>
+        </QueryClientProvider>,
+      );
+
+      expect(await screen.findByText('Cached message body from SQLite')).toBeTruthy();
+      await act(async () => {
+        flatMsgDeferred.resolve({
+          response: new Response(null, { status: 200 }),
+          data: liveDetail,
+        });
+      });
+      expect(await screen.findByText('Live updated body from server')).toBeTruthy();
+    } finally {
+      qc.clear();
+      await view.unmount();
+      await store.close();
+    }
+  });
+});

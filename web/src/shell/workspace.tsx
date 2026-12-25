@@ -5,16 +5,20 @@ import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } fro
 import { forgetHiddenNotices } from '../admin/hidden-notices';
 import { AdminNotices } from '../admin/notices';
 import { StepUpProvider } from '../account/step-up';
-import { apiClient } from '../api/client';
+import { apiClient, registerUnauthorizedHandler } from '../api/client';
 import { endSession, instanceQuery, preferencesQuery, profileQuery, useCapabilities } from '../api/queries';
-import { useWorkspaceCacheHydration, wipeUserCacheBounded } from '../cache/use-cache-hydration';
+import {
+  registerSessionWipeTrigger,
+  runWorkspaceTerminalWipe,
+  useWorkspaceCacheHydration,
+  type TerminalWipeReason,
+} from '../cache/use-cache-hydration';
 import { CalendarReminderToasts } from '../calendar/reminder-toasts';
 import { applyServerAppearance, useAppearanceSyncEnabled } from '../appearance/use-appearance';
 import { DriveUploads } from '../drive/uploads';
 import { resolveTimeZone } from '../lib/date-time';
 import { MailLiveHost, mailTabTitle } from '../mail/live-mail';
 import { MailDockedComposerMount, useMailShellSlots } from '../mail/shell-slots';
-import { clearNoteDrafts, retireLegacyEditorPositions } from '../notes/note-recovery';
 import { useNotificationDismissalSync } from '../notifications/dismissals';
 import { useSyncWebPushSubscription } from '../notifications/web-push';
 import { useWorkspaceEvents, WorkspaceEventsProvider } from '../realtime/use-workspace-events';
@@ -96,7 +100,51 @@ function WorkspaceChrome({ user }: { user: User }) {
   const activeCoreAppRef = useRef(activeCoreApp);
   activeCoreAppRef.current = activeCoreApp;
   const currentPillar = pillars.find((pillar) => path === pillar.path || path.startsWith(pillar.path + '/'));
-  const { status, dispatcher } = useWorkspaceEvents(user.id);
+  const dispatcherRef = useRef<ReturnType<typeof useWorkspaceEvents>['dispatcher'] | null>(null);
+  const runTerminalWipe = useCallback(
+    (
+      reason: TerminalWipeReason,
+      opts?: {
+        readonly fromSiblingTab?: boolean;
+        readonly remoteGeneration?: number;
+        readonly skipEndSession?: boolean;
+        readonly keepSyncRunning?: boolean;
+      },
+    ) =>
+      runWorkspaceTerminalWipe({
+        userID: user.id,
+        reason,
+        fromSiblingTab: opts?.fromSiblingTab,
+        remoteGeneration: opts?.remoteGeneration,
+        onLocalCleanup: () => {
+          if (!opts?.keepSyncRunning) dispatcherRef.current?.stop();
+          clearAllDraftsForUser(user.id);
+          forgetHiddenNotices();
+        },
+        onEndSession: opts?.skipEndSession ? undefined : () => endSession(queryClient, user.id),
+      }),
+    [queryClient, user.id],
+  );
+  const { status, dispatcher } = useWorkspaceEvents(user.id, {
+    onSessionEnded: ({ reason, fromSiblingTab, remoteGeneration }) => {
+      void runTerminalWipe(reason, { fromSiblingTab, remoteGeneration });
+    },
+  });
+  dispatcherRef.current = dispatcher;
+  useEffect(
+    () =>
+      registerUnauthorizedHandler(() => {
+        void runTerminalWipe('http_401');
+      }),
+    [runTerminalWipe],
+  );
+  useEffect(
+    () =>
+      registerSessionWipeTrigger(user.id, async (reason) => {
+        await runTerminalWipe((reason as TerminalWipeReason) || 'sign_out');
+      }),
+    [runTerminalWipe, user.id],
+  );
   const { data: capabilities } = useCapabilities(user.id);
   useSyncWebPushSubscription(user.id);
   useNotificationDismissalSync(user.id);
@@ -124,7 +172,7 @@ function WorkspaceChrome({ user }: { user: User }) {
   }, [currentPillar, path, titleUnreadCount]);
   useCrossPillarUnloadGuard(user.id);
   useEffect(() => {
-    retireLegacyEditorPositions(user.id);
+    try { localStorage.removeItem(`outpost.notes.positions.${user.id}`); } catch { /* ignore */ }
     setUnloadGuardSuppressed(false);
     return () => {
       setUnloadGuardSuppressed(false);
@@ -197,14 +245,17 @@ function WorkspaceChrome({ user }: { user: User }) {
       await flushHeldDeletes();
       const instance = await queryClient.ensureQueryData(instanceQuery);
       if (instance.oidc.available) {
-        // A browser form follows the provider's logout redirect as a navigation.
-        // Bypass the unload guard for this navigation without wiping drafts if
-        // submission fails; for a 204, the revoked session clears via SSE.
+        // Complete the atomic cross-tab terminal wipe BEFORE submitting the OIDC
+        // logout form-POST so cached data and note-recovery drafts are wiped
+        // before navigation (and sibling tabs wipe immediately). Keep the SSE
+        // stream open briefly so a 204 (non-redirect) logout still ends this tab.
         setUnloadGuardSuppressed(true);
+        await runTerminalWipe('sign_out', { skipEndSession: true, keepSyncRunning: true });
         try {
           signOutForm.current?.requestSubmit();
         } catch (error) {
           setUnloadGuardSuppressed(false);
+          await endSession(queryClient, user.id);
           throw error;
         }
         return false;
@@ -213,18 +264,7 @@ function WorkspaceChrome({ user }: { user: User }) {
       if (!response.ok && response.status !== 401) {
         throw new Error('Could not sign out. Try again.');
       }
-      clearAllDraftsForUser(user.id);
-      forgetHiddenNotices();
-      await Promise.all([
-        new Promise<void>((resolve) => {
-          const timer = setTimeout(resolve, 500);
-          void clearNoteDrafts(user.id).then(
-            () => { clearTimeout(timer); resolve(); },
-            () => { clearTimeout(timer); resolve(); },
-          );
-        }),
-        wipeUserCacheBounded(user.id),
-      ]);
+      await runTerminalWipe('sign_out', { skipEndSession: true });
       return true;
     },
     onSuccess: (sessionEnded) => {

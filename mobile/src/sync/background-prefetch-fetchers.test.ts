@@ -44,7 +44,12 @@ import {
   readCachedDriveViewListingFromDb,
 } from '../screens/drive/drive-queries';
 import type { DriveItem } from '../screens/drive/drive-logic';
-import { MAIL_QUERY_KEYS } from '../screens/email/mail-queries';
+import {
+  MAIL_QUERY_KEYS,
+  fetchMailConversation,
+  fetchMailListPage,
+  readCachedMailListPage,
+} from '../screens/email/mail-queries';
 import {
   DEFAULT_PAGED_TASKS_LIMIT,
   TASKS_QUERY_KEYS,
@@ -89,6 +94,7 @@ import {
   MOBILE_MAIL_PREFETCH_MAX_DAYS,
   resolveMobileMailPrefetchCutoffMs,
   resolveMobileMailPrefetchWindowDays,
+  runMailBackgroundPrefetch,
   runPushNewMailPrefetch,
 } from './mail-background-prefetch';
 import {
@@ -3600,6 +3606,522 @@ describe('Notes background & quiet inactive-tab prefetch (#1331)', () => {
       inactiveReg.dispose();
     } finally {
       queryClient.clear();
+      await store.close();
+    }
+  });
+});
+
+describe('Mail Views join-table population and prefetch (#1402)', () => {
+  let tempDir: string;
+
+  beforeEach(async () => {
+    tempDir = await mkdtemp(path.join(tmpdir(), 'outpost-mail-views-prefetch-'));
+  });
+
+  afterEach(async () => {
+    await rm(tempDir, { recursive: true, force: true });
+  });
+
+  it('prefetches page 1 of every visible built-in and Mail Rule-backed Mail View during short and full Mail prefetch and populates join tables from views summaries (#1402)', async () => {
+    const { store } = await openCacheDatabase({
+      dbPath: path.join(tempDir, 'mail-views-prefetch.db'),
+      driver: createNodeSqliteDriver(),
+    });
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false, gcTime: Infinity } },
+    });
+    queryClient.setQueryData(['me', 'preferences'], {
+      mail_conversation_grouping: true,
+      mail_hidden_views: ['newsletters'],
+    });
+
+    const requestedViews: string[] = [];
+    let vipItems: unknown[] = [
+      {
+        id: 'thr_vip_summary',
+        account_id: 'acc_1',
+        latest_message_id: 'msg_vip_1',
+        subject: 'Board memo',
+        snippet: 'See attached',
+        latest_at: '2026-12-23T09:00:00Z',
+        sort_at: '2026-12-23T09:00:00Z',
+        is_read: false,
+        is_flagged: false,
+        is_pinned: false,
+        has_attachments: false,
+        message_count: 1,
+        unread_count: 1,
+        views: ['vip'],
+      },
+      {
+        id: 'thr_vip_stale',
+        account_id: 'acc_1',
+        latest_message_id: 'msg_vip_stale',
+        subject: 'Will leave VIP',
+        snippet: 'Old VIP thread',
+        latest_at: '2026-12-22T09:00:00Z',
+        sort_at: '2026-12-22T09:00:00Z',
+        is_read: true,
+        is_flagged: false,
+        is_pinned: false,
+        has_attachments: false,
+        message_count: 1,
+        unread_count: 0,
+      },
+    ];
+
+    const apiClient = {
+      GET: jest.fn(async (route: string, opts?: { params?: { path?: { id?: string }; query?: Record<string, unknown> } }) => {
+        if (route === '/api/v1/mail/accounts') {
+          return {
+            response: new Response(null, { status: 200 }),
+            data: { items: [{ id: 'acc_1', email: 'maya@example.test', include_in_all_inboxes: true, local_copy_window: '90d' }] },
+          };
+        }
+        if (route === '/api/v1/mail/folders') {
+          return {
+            response: new Response(null, { status: 200 }),
+            data: {
+              items: [
+                { id: 'fld_inbox', account_id: 'acc_1', role: 'inbox', display_name: 'Inbox', selectable: true, unread_count: 2, total_count: 10 },
+                { id: 'fld_trash', account_id: 'acc_1', role: 'trash', display_name: 'Trash', selectable: true, unread_count: 0, total_count: 0 },
+              ],
+            },
+          };
+        }
+        if (route === '/api/v1/mail/views') {
+          return {
+            response: new Response(null, { status: 200 }),
+            data: {
+              items: [
+                { id: 'vip', kind: 'builtin', name: 'VIP', hidden: false, supports_overrides: false, unread_conversations: 1, unread_messages: 1 },
+                { id: 'newsletters', kind: 'builtin', name: 'Newsletters', hidden: false, supports_overrides: true, unread_conversations: 0, unread_messages: 0 },
+                { id: 'purchases', kind: 'builtin', name: 'Purchases', hidden: true, supports_overrides: true, unread_conversations: 0, unread_messages: 0 },
+                { id: 'mrl_finance', kind: 'rule', name: 'Finance', hidden: false, supports_overrides: true, unread_conversations: 1, unread_messages: 1 },
+              ],
+            },
+          };
+        }
+        if (route === '/api/v1/mail/follow-ups/counts') {
+          return { response: new Response(null, { status: 200 }), data: { due_count: 1, waiting_count: 0 } };
+        }
+        if (route === '/api/v1/mail/snoozes/counts') {
+          return { response: new Response(null, { status: 200 }), data: { conversation_count: 0, message_count: 0 } };
+        }
+        if (route === '/api/v1/mail/vips') {
+          return { response: new Response(null, { status: 200 }), data: { items: [], resolved_emails: ['ceo@example.test'] } };
+        }
+        if (route === '/api/v1/mail/views/{id}/conversations') {
+          const viewId = opts?.params?.path?.id ?? '';
+          requestedViews.push(`grouped:${viewId}`);
+          if (viewId === 'vip') {
+            return {
+              response: new Response(null, { status: 200 }),
+              data: { items: vipItems, has_more: false, next_cursor: null },
+            };
+          }
+          if (viewId === 'mrl_finance') {
+            return {
+              response: new Response(null, { status: 200 }),
+              data: {
+                items: [
+                  {
+                    id: 'thr_rule_1',
+                    account_id: 'acc_1',
+                    latest_message_id: 'msg_rule_1',
+                    subject: 'Q4 Invoice',
+                    snippet: 'Paid in full',
+                    latest_at: '2026-12-23T08:00:00Z',
+                    sort_at: '2026-12-23T08:00:00Z',
+                    is_read: false,
+                    is_flagged: false,
+                    is_pinned: false,
+                    has_attachments: false,
+                    message_count: 1,
+                    unread_count: 1,
+                  },
+                ],
+                has_more: false,
+                next_cursor: null,
+              },
+            };
+          }
+          return { response: new Response(null, { status: 404 }) };
+        }
+        if (route === '/api/v1/mail/views/{id}/messages') {
+          const viewId = opts?.params?.path?.id ?? '';
+          requestedViews.push(`flat:${viewId}`);
+          if (viewId === 'vip') {
+            return {
+              response: new Response(null, { status: 200 }),
+              data: {
+                items: [
+                  {
+                    id: 'msg_flat_vip',
+                    thread_id: 'thr_vip_summary',
+                    account_id: 'acc_1',
+                    folder_id: 'fld_inbox',
+                    etag: 'e_flat',
+                    uid: 11,
+                    subject: 'Flat VIP memo',
+                    snippet: 'Flat snippet',
+                    received_at: '2026-12-23T09:00:00Z',
+                    sort_at: '2026-12-23T09:00:00Z',
+                    size_bytes: 512,
+                    is_read: false,
+                    is_flagged: false,
+                    is_pinned: false,
+                    is_answered: false,
+                    is_draft: false,
+                    has_attachments: false,
+                    has_html: false,
+                    views: ['vip'],
+                  },
+                ],
+                has_more: false,
+                next_cursor: null,
+              },
+            };
+          }
+          return { response: new Response(null, { status: 200 }), data: { items: [], has_more: false, next_cursor: null } };
+        }
+        if (route === '/api/v1/mail/conversations') {
+          return {
+            response: new Response(null, { status: 200 }),
+            data: {
+              items: [
+                {
+                  id: 'thr_from_additive_summary',
+                  account_id: 'acc_1',
+                  latest_message_id: 'msg_add_1',
+                  subject: 'Flight confirmation',
+                  snippet: 'Booked',
+                  latest_at: '2026-12-23T07:00:00Z',
+                  sort_at: '2026-12-23T07:00:00Z',
+                  is_read: true,
+                  is_flagged: false,
+                  is_pinned: false,
+                  has_attachments: false,
+                  message_count: 1,
+                  unread_count: 0,
+                  views: ['invites'],
+                },
+                {
+                  id: 'thr_from_detail',
+                  account_id: 'acc_1',
+                  latest_message_id: 'msg_detail_1',
+                  subject: 'Order shipped',
+                  snippet: 'Tracking #123',
+                  latest_at: '2026-12-23T06:00:00Z',
+                  sort_at: '2026-12-23T06:00:00Z',
+                  is_read: true,
+                  is_flagged: false,
+                  is_pinned: false,
+                  has_attachments: false,
+                  message_count: 1,
+                  unread_count: 0,
+                },
+              ],
+              has_more: false,
+              next_cursor: null,
+            },
+          };
+        }
+        if (route === '/api/v1/mail/conversations/{id}') {
+          const id = opts?.params?.path?.id ?? '';
+          if (id === 'thr_from_detail') {
+            return {
+              response: new Response(null, { status: 200 }),
+              data: {
+                id: 'thr_from_detail',
+                account_id: 'acc_1',
+                subject: 'Order shipped',
+                views: ['purchases'],
+                messages: [
+                  {
+                    id: 'msg_detail_1',
+                    thread_id: 'thr_from_detail',
+                    account_id: 'acc_1',
+                    folder_id: 'fld_inbox',
+                    etag: 'e_det',
+                    uid: 21,
+                    subject: 'Order shipped',
+                    snippet: 'Tracking #123',
+                    received_at: '2026-12-23T06:00:00Z',
+                    sort_at: '2026-12-23T06:00:00Z',
+                    size_bytes: 512,
+                    is_read: true,
+                    is_flagged: false,
+                    is_pinned: false,
+                    is_answered: false,
+                    is_draft: false,
+                    has_attachments: false,
+                    has_html: false,
+                    copy_ids: ['msg_detail_1'],
+                    is_sent: false,
+                    views: ['purchases'],
+                  },
+                ],
+              },
+            };
+          }
+          // Transient 503 on thr_from_additive_summary ensures detail_json stays null,
+          // proving readCachedMailListPage reads mail_cached_conversation_views from
+          // additive summary.views alone without needing detail_json.
+          return { response: new Response(null, { status: 503 }) };
+        }
+        if (route === '/api/v1/mail/messages/{id}') {
+          const id = opts?.params?.path?.id ?? '';
+          if (id === 'msg_detail_1') {
+            return {
+              response: new Response(null, { status: 200 }),
+              data: {
+                id: 'msg_detail_1',
+                thread_id: 'thr_from_detail',
+                account_id: 'acc_1',
+                folder_id: 'fld_inbox',
+                etag: 'e_det',
+                uid: 21,
+                subject: 'Order shipped',
+                snippet: 'Tracking #123',
+                text_body: 'Tracking #123',
+                received_at: '2026-12-23T06:00:00Z',
+                size_bytes: 512,
+                is_read: true,
+                is_flagged: false,
+                is_pinned: false,
+                is_answered: false,
+                is_draft: false,
+                has_attachments: false,
+                has_html: false,
+                views: ['purchases'],
+              },
+            };
+          }
+          return { response: new Response(null, { status: 503 }) };
+        }
+        return { response: new Response(null, { status: 404 }) };
+      }),
+    } as unknown as OutpostApiClient;
+
+    try {
+      const runMailPrefetch = createMailBackgroundPrefetchRunner({
+        apiClient,
+        cacheStore: store,
+        queryClient,
+        instanceUrl: 'https://mail.outpost.test',
+      });
+
+      // Daytime short budget prefetches page 1 of every visible built-in & rule view, skipping hidden ones.
+      const shortRes = await runMailPrefetch({
+        budget: 'short',
+        nowMs: Date.parse('2026-12-23T10:00:00Z'),
+        diskFullGuard: createDiskFullGuard(),
+      });
+      expect(shortRes.stoppedOnDiskFull).toBe(false);
+      expect(requestedViews).toEqual(['grouped:vip', 'grouped:mrl_finance']);
+
+      // Indexed readCachedMailListPage serves VIP, rule view, and additive summary views even without detail_json or folders!
+      const vipPage = await readCachedMailListPage(store, {
+        selection: { kind: 'mail_view', id: 'vip' },
+        grouping: true,
+      });
+      expect(vipPage.items.map((i) => i.id)).toEqual(['thr_vip_summary', 'thr_vip_stale']);
+
+      const rulePage = await readCachedMailListPage(store, {
+        selection: { kind: 'mail_view', id: 'mrl_finance' },
+        grouping: true,
+      });
+      expect(rulePage.items.map((i) => i.id)).toEqual(['thr_rule_1']);
+
+      const additivePage = await readCachedMailListPage(store, {
+        selection: { kind: 'mail_view', id: 'invites' },
+        grouping: true,
+      });
+      expect(additivePage.items.map((i) => i.id)).toEqual(['thr_from_additive_summary']);
+      expect((await getCachedMailConversation(store, 'thr_from_additive_summary'))?.detail).toBeNull();
+
+      // Detail hydration also populates both mail_cached_conversation_views and mail_cached_message_views!
+      const detailViewPage = await readCachedMailListPage(store, {
+        selection: { kind: 'mail_view', id: 'purchases' },
+        grouping: true,
+      });
+      expect(detailViewPage.items.map((i) => i.id)).toEqual(['thr_from_detail']);
+      const detailFlatViewPage = await readCachedMailListPage(store, {
+        selection: { kind: 'mail_view', id: 'purchases' },
+        grouping: false,
+      });
+      expect(detailFlatViewPage.items.map((i) => i.id)).toEqual(['msg_detail_1']);
+
+      // Subsequent full run reconciles removed view memberships cleanly.
+      vipItems = [vipItems[0]!];
+      requestedViews.length = 0;
+      const fullRes = await runMailPrefetch({
+        budget: 'full',
+        nowMs: Date.parse('2026-12-23T10:05:00Z'),
+        diskFullGuard: createDiskFullGuard(),
+      });
+      expect(fullRes.stoppedOnDiskFull).toBe(false);
+      expect(requestedViews).toEqual(['grouped:vip', 'grouped:mrl_finance']);
+
+      const vipAfterReconcile = await readCachedMailListPage(store, {
+        selection: { kind: 'mail_view', id: 'vip' },
+        grouping: true,
+      });
+      expect(vipAfterReconcile.items.map((i) => i.id)).toEqual(['thr_vip_summary']);
+
+      // Flat mode prefetches /views/{id}/messages into mail_cached_message_views.
+      queryClient.setQueryData(['me', 'preferences'], {
+        mail_conversation_grouping: false,
+        mail_hidden_views: ['newsletters'],
+      });
+      requestedViews.length = 0;
+      await runMailPrefetch({
+        budget: 'short',
+        nowMs: Date.parse('2026-12-23T10:10:00Z'),
+        diskFullGuard: createDiskFullGuard(),
+      });
+      expect(requestedViews).toEqual(['flat:vip', 'flat:mrl_finance']);
+
+      const flatVipPage = await readCachedMailListPage(store, {
+        selection: { kind: 'mail_view', id: 'vip' },
+        grouping: false,
+      });
+      expect(flatVipPage.items.map((i) => i.id)).toEqual(['msg_flat_vip']);
+
+      // Targeted quiet inactive-tab delta refresh skips the full Mail View fan-out loop (Finding 5).
+      queryClient.setQueryData(['me', 'preferences'], {
+        mail_conversation_grouping: true,
+        mail_hidden_views: ['newsletters'],
+      });
+      requestedViews.length = 0;
+      const targetedRes = await runMailPrefetch({
+        budget: 'short',
+        nowMs: Date.parse('2026-12-23T10:15:00Z'),
+        diskFullGuard: createDiskFullGuard(),
+      });
+      expect(targetedRes.mailViewsPrefetched).toBe(2);
+      expect(requestedViews).toEqual(['grouped:vip', 'grouped:mrl_finance']);
+
+      requestedViews.length = 0;
+      const targetedDeltaRes = await runMailBackgroundPrefetch({
+        apiClient,
+        cacheStore: store,
+        queryClient,
+        budget: 'short',
+        targetThreadIds: ['thr_from_detail'],
+        now: () => Date.parse('2026-12-23T10:16:00Z'),
+        diskFullGuard: createDiskFullGuard(),
+      });
+      expect(targetedDeltaRes.mailViewsPrefetched).toBe(0);
+      expect(requestedViews).toEqual([]);
+    } finally {
+      queryClient.clear();
+      await store.close();
+    }
+  });
+
+  it('preserves cached Mail View links on older servers without mail_view_summaries and clears them when capability is present (#1402)', async () => {
+    const { store } = await openCacheDatabase({
+      dbPath: path.join(tempDir, 'mail-views-legacy-server.db'),
+      driver: createNodeSqliteDriver(),
+    });
+
+    try {
+      await upsertCachedMailConversations(store, [
+        {
+          threadId: 'thr_legacy_1',
+          accountId: 'acc_1',
+          primaryFolderId: 'fld_inbox',
+          latestAt: '2026-12-23T09:00:00Z',
+          viewIds: ['vip'],
+          summary: { id: 'thr_legacy_1', subject: 'Legacy VIP' },
+        },
+        {
+          threadId: 'thr_page2_deep',
+          accountId: 'acc_1',
+          primaryFolderId: 'fld_inbox',
+          latestAt: '2026-12-10T09:00:00Z',
+          viewIds: ['vip'],
+          summary: { id: 'thr_page2_deep', subject: 'Deep VIP' },
+        },
+      ]);
+
+      const legacyApi = {
+        GET: jest.fn(async (route: string) => {
+          if (route === '/api/v1/mail/conversations/{id}') {
+            // Older server omits `views` on detail payload.
+            return {
+              response: new Response(null, { status: 200 }),
+              data: {
+                id: 'thr_legacy_1',
+                account_id: 'acc_1',
+                subject: 'Legacy VIP',
+                messages: [],
+              },
+            };
+          }
+          if (route === '/api/v1/mail/views/{id}/conversations') {
+            // Page 1 has only pinned items + has_more: true -> must NOT wipe deep page-2 links.
+            return {
+              response: new Response(null, { status: 200 }),
+              data: {
+                items: [
+                  {
+                    id: 'thr_legacy_1',
+                    account_id: 'acc_1',
+                    latest_message_id: 'msg_1',
+                    subject: 'Legacy VIP',
+                    snippet: '',
+                    latest_at: '2026-12-23T09:00:00Z',
+                    sort_at: '2026-12-23T09:00:00Z',
+                    is_read: true,
+                    is_flagged: false,
+                    is_pinned: true,
+                    has_attachments: false,
+                    message_count: 1,
+                    unread_count: 0,
+                  },
+                ],
+                has_more: true,
+                next_cursor: 'cur_2',
+              },
+            };
+          }
+          return { response: new Response(null, { status: 404 }) };
+        }),
+      } as unknown as OutpostApiClient;
+
+      // Without mail_view_summaries, fetching a thread without `views` keeps its cached VIP link.
+      await fetchMailConversation(legacyApi, {
+        threadId: 'thr_legacy_1',
+        cacheStore: store,
+        capabilities: [MOBILE_CAPABILITIES.MOBILE_OAUTH],
+      });
+      expect(
+        (await listCachedMailConversations(store, { viewId: 'vip' })).map((c) => c.threadId),
+      ).toEqual(['thr_legacy_1', 'thr_page2_deep']);
+
+      // All-pinned page 1 with has_more: true keeps deep page-2 view links intact.
+      await fetchMailListPage(legacyApi, {
+        selection: { kind: 'mail_view', id: 'vip' },
+        grouping: true,
+        cacheStore: store,
+      });
+      expect(
+        (await listCachedMailConversations(store, { viewId: 'vip' })).map((c) => c.threadId),
+      ).toEqual(['thr_legacy_1', 'thr_page2_deep']);
+
+      // With mail_view_summaries advertised, omitted `views` authoritatively clears the link.
+      await fetchMailConversation(legacyApi, {
+        threadId: 'thr_legacy_1',
+        cacheStore: store,
+        capabilities: [MOBILE_CAPABILITIES.MAIL_VIEW_SUMMARIES],
+      });
+      expect(
+        (await listCachedMailConversations(store, { viewId: 'vip' })).map((c) => c.threadId),
+      ).toEqual(['thr_page2_deep']);
+    } finally {
       await store.close();
     }
   });

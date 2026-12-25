@@ -7,6 +7,9 @@
 
 export type DrawerSide = 'left' | 'right';
 
+/** Width of the left-edge swipe bezel reserved for opening the App Drawer (~20pt). */
+export const APP_DRAWER_EDGE_SWIPE_WIDTH = 20;
+
 /** Calm critically damped open spring (Fluid Interfaces, damping ratio ζ ≈ 1.01). */
 export const DRAWER_OPEN_SPRING_CONFIG = {
   damping: 36,

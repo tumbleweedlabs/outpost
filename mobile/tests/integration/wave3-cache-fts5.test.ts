@@ -273,7 +273,7 @@ describe('Wave 3 cache.db v5, orphan-free 2 GiB LRU cache, 500 MiB Notes hydrato
     });
 
     assert.equal(storage.cache.schemaVersion, CACHE_SCHEMA_VERSION);
-    assert.equal(CACHE_SCHEMA_VERSION, 5);
+    assert.equal(CACHE_SCHEMA_VERSION, 6);
 
     // 1. Prove 2 GiB LRU cache (configured with 240-byte ceiling for test) + real If-None-Match 304!
     let clockMs = 1_766_000_000_000;
