@@ -209,24 +209,15 @@ describe('parameterized SSE connector and Admin stream', () => {
     stop();
   });
 
-  it('cleanly ignores unknown terminal auth.revoked frames without corrupting lastEventID and closes on 401 reconnect', async () => {
+  it('closes an open stream immediately when auth.revoked arrives without reconnecting', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
-    const seenLastEventIDs: (string | null)[] = [];
-    const fetchImpl = vi.fn<typeof fetch>()
-      .mockImplementationOnce(async (_input, init) => {
-        seenLastEventIDs.push(new Headers(init?.headers).get('Last-Event-ID'));
-        return new Response(
-          sseStream([
-            'id: 105\nevent: item.changed\ndata: {"pillar":"mail"}\n\n',
-            'event: auth.revoked\ndata: {"reason":"token_revoked"}\n\n',
-          ]),
-          { status: 200, headers: { 'Content-Type': 'text/event-stream' } },
-        );
-      })
-      .mockImplementationOnce(async (_input, init) => {
-        seenLastEventIDs.push(new Headers(init?.headers).get('Last-Event-ID'));
-        return new Response(sseStream([]), { status: 401, headers: { 'Content-Type': 'text/event-stream' } });
-      });
+    const fetchImpl = vi.fn<typeof fetch>(async () => new Response(
+      sseStream([
+        'id: 105\nevent: item.changed\ndata: {"pillar":"mail"}\n\n',
+        'event: auth.revoked\ndata: {"reason":"session_revoked"}\n\n',
+      ], true),
+      { status: 200, headers: { 'Content-Type': 'text/event-stream' } },
+    ));
 
     const connect = createEventStreamConnector({ url: '/api/v1/events', sendLastEventID: true, fetchImpl });
     const status = vi.fn();
@@ -240,14 +231,32 @@ describe('parameterized SSE connector and Admin stream', () => {
     });
 
     await vi.advanceTimersByTimeAsync(0);
-    expect(events).toEqual(['item.changed', 'auth.revoked']);
-    expect(ended).not.toHaveBeenCalled();
-
-    // After EOF, reconnect preserves the numeric Last-Event-ID (105) and 401 terminates cleanly.
-    await vi.advanceTimersByTimeAsync(1_000);
-    expect(seenLastEventIDs).toEqual([null, '105']);
-    expect(status.mock.calls.map(([state]) => state)).toEqual(['connected', 'reconnecting', 'closed']);
+    expect(events).toEqual(['item.changed']);
+    expect(status.mock.calls.map(([state]) => state)).toEqual(['connected', 'closed']);
     expect(ended).toHaveBeenCalledOnce();
+    expect(ended).toHaveBeenCalledWith('auth.revoked');
+
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+    stop();
+  });
+
+  it('supports initialLastEventID and initialReconnected for seamless leader failover', async () => {
+    const opened = vi.fn();
+    const seenLastEventIDs: Array<string | undefined> = [];
+    const connect: EventStreamConnect = async ({ lastEventID, onOpen }) => {
+      seenLastEventIDs.push(lastEventID);
+      onOpen();
+      await new Promise(() => {});
+    };
+    const stop = startEventStream(
+      connect,
+      { opened, status: vi.fn(), ended: vi.fn(), event: vi.fn() },
+      { initialLastEventID: '204', initialReconnected: true },
+    );
+    await Promise.resolve();
+    expect(seenLastEventIDs).toEqual(['204']);
+    expect(opened).toHaveBeenCalledWith(true);
     stop();
   });
 

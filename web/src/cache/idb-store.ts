@@ -22,6 +22,7 @@ import {
   type EvictionTier,
   type LruEntry,
   type PayloadStoreName,
+  type PersistedCacheMeta,
   type QuerySnapshot,
   type QuerySnapshotInput,
   type UserCacheStore,
@@ -53,7 +54,10 @@ interface PendingWrite {
 }
 
 class GenMismatch extends Error {
-  constructor(readonly storedGen: number) {
+  constructor(
+    readonly storedGen: number,
+    readonly terminal: boolean,
+  ) {
     super('Cache generation changed');
   }
 }
@@ -131,6 +135,9 @@ export function createUserCacheStore(options: UserCacheStoreOptions): UserCacheS
   let acctP: Promise<void> | null = null;
   let generation = 0;
   let genSynced = false;
+  let baselineTerminalGen = 0;
+  let baselineCacheDisabledGen = 0;
+  let closeEpoch = 0;
   let syncSeq: bigint | undefined;
   let orderCounter = 0;
   let writeQueue: Promise<void> = Promise.resolve();
@@ -139,6 +146,7 @@ export function createUserCacheStore(options: UserCacheStoreOptions): UserCacheS
   // `ram` is bounded by `ramMirrorCap` while `lruMap` tracks full disk totals.
   const ram = new Map<string, PayloadValue>();
   const lruMap = new Map<string, LruEntry>();
+  const terminalWipeListeners = new Set<(generation: number) => void>();
   let totalBytes = 0;
   let ramBytes = 0;
 
@@ -158,6 +166,7 @@ export function createUserCacheStore(options: UserCacheStoreOptions): UserCacheS
         }));
 
   const closeHandle = () => {
+    closeEpoch += 1;
     if (db) { try { db.close(); } catch { /* ignore */ } db = null; }
     openP = acctP = null;
     acctLoaded = false;
@@ -212,6 +221,25 @@ export function createUserCacheStore(options: UserCacheStoreOptions): UserCacheS
     acctP = null;
   };
 
+  const lockOutTerminallyWiped = (storedGen?: number, notify = true) => {
+    clearRam();
+    closeHandle();
+    if (storedGen !== undefined && Number.isFinite(storedGen)) {
+      generation = Math.max(generation, storedGen);
+    }
+    mode = 'disabled';
+    if (notify) {
+      for (const listener of [...terminalWipeListeners]) {
+        if (terminalWipeListeners.has(listener)) listener(generation);
+      }
+    }
+  };
+
+  const handleGenMismatch = (err: GenMismatch) => {
+    if (err.terminal) lockOutTerminallyWiped(err.storedGen, true);
+    else adoptExternalGeneration(err.storedGen);
+  };
+
   /**
    * Selects victims strictly in `EVICTION_TIER_ORDER`, never evicting entries
    * from a tier higher-priority than `maxTierIdx` (so Mail HTML / Drive thumbnail /
@@ -234,33 +262,65 @@ export function createUserCacheStore(options: UserCacheStoreOptions): UserCacheS
     return { victims, freed };
   }
 
-  const applyMeta = (g?: MetaRow, s?: MetaRow) => {
-    if (typeof g?.value === 'number' && Number.isFinite(g.value)) generation = Math.max(generation, g.value);
+  const parseNum = (row?: MetaRow) => (typeof row?.value === 'number' && Number.isFinite(row.value) ? row.value : 0);
+
+  const applyMeta = (g?: MetaRow, s?: MetaRow, t?: MetaRow, d?: MetaRow): boolean => {
+    const storedGen = parseNum(g);
+    const storedTerm = parseNum(t);
+    const storedDisabled = parseNum(d);
+    if (genSynced && storedTerm > baselineTerminalGen) {
+      lockOutTerminallyWiped(Math.max(storedGen, storedTerm), true);
+      return false;
+    }
+    if (!genSynced) {
+      baselineTerminalGen = storedTerm;
+      baselineCacheDisabledGen = storedDisabled;
+      genSynced = true;
+    } else if (storedDisabled > baselineCacheDisabledGen) {
+      baselineCacheDisabledGen = storedDisabled;
+    }
+    if (storedGen > generation) generation = storedGen;
     const seq = parseSeq(s?.value);
     if (seq !== undefined && (syncSeq === undefined || seq > syncSeq)) syncSeq = seq;
+    return true;
   };
 
   function openDatabase(): Promise<IDBDatabase | null> {
     if (mode !== 'idb' || !idbFactory) return resolveBudget().then(() => null);
     if (db) return Promise.resolve(db);
+    const myEpoch = closeEpoch;
     return (openP ??= (async () => {
       await resolveBudget();
-      if (mode !== 'idb') return null;
+      if (mode !== 'idb' || closeEpoch !== myEpoch) return null;
+      let opened: IDBDatabase | null = null;
       try {
-        const opened = await openRawDatabase(idbFactory, dbName, (d) => {
+        opened = await openRawDatabase(idbFactory, dbName, (d) => {
           if (db === d) closeHandle(); else d.close();
         });
-        if (isOff()) { opened.close(); return null; }
-        db = opened;
+        if (isOff() || closeEpoch !== myEpoch) {
+          opened.close();
+          return null;
+        }
         const meta = openTx(opened, [S_META], 'readonly').objectStore(S_META);
-        applyMeta(...(await Promise.all([
+        const [g, s, t, d] = await Promise.all([
           reqP<MetaRow | undefined>(meta.get('generation')),
           reqP<MetaRow | undefined>(meta.get('sync_seq')),
-        ])));
-        genSynced = true;
+          reqP<MetaRow | undefined>(meta.get('terminal_wipe_generation')),
+          reqP<MetaRow | undefined>(meta.get('cache_disabled_generation')),
+        ]);
+        if (isOff() || closeEpoch !== myEpoch) {
+          opened.close();
+          return null;
+        }
+        if (!applyMeta(g, s, t, d)) {
+          opened.close();
+          return null;
+        }
+        db = opened;
         return opened;
       } catch {
-        degrade();
+        if (opened) { try { opened.close(); } catch { /* ignore */ } }
+        if (closeEpoch === myEpoch) degrade();
         return null;
       }
     })());
@@ -291,13 +351,23 @@ export function createUserCacheStore(options: UserCacheStoreOptions): UserCacheS
   async function guardedWrite(database: IDBDatabase, stores: readonly string[], expectedGen: number, fn: (tx: IDBTransaction) => void) {
     const tx = openTx(database, stores.includes(S_META) ? stores : [S_META, ...stores], 'readwrite');
     let mismatchGen: number | null = null;
+    let mismatchTerminal = false;
     let syncErr: unknown;
     const done = txDone(tx);
-    const req = tx.objectStore(S_META).get('generation') as IDBRequest<MetaRow | undefined>;
-    req.onsuccess = () => {
-      const storedGen = typeof req.result?.value === 'number' ? req.result.value : 0;
+    const metaStore = tx.objectStore(S_META);
+    const genReq = metaStore.get('generation') as IDBRequest<MetaRow | undefined>;
+    const termReq = metaStore.get('terminal_wipe_generation') as IDBRequest<MetaRow | undefined>;
+    let genRow: MetaRow | undefined;
+    let termRow: MetaRow | undefined;
+    let loaded = 0;
+    const checkMeta = () => {
+      loaded += 1;
+      if (loaded < 2) return;
+      const storedGen = typeof genRow?.value === 'number' ? genRow.value : 0;
+      const storedTerm = typeof termRow?.value === 'number' ? termRow.value : 0;
       if (storedGen !== expectedGen) {
         mismatchGen = storedGen;
+        mismatchTerminal = storedTerm > expectedGen;
         try { tx.abort(); } catch { /* ignore */ }
         return;
       }
@@ -308,10 +378,12 @@ export function createUserCacheStore(options: UserCacheStoreOptions): UserCacheS
         try { tx.abort(); } catch { /* ignore */ }
       }
     };
+    genReq.onsuccess = () => { genRow = genReq.result; checkMeta(); };
+    termReq.onsuccess = () => { termRow = termReq.result; checkMeta(); };
     try {
       await done;
     } catch (e) {
-      if (mismatchGen !== null) throw new GenMismatch(mismatchGen);
+      if (mismatchGen !== null) throw new GenMismatch(mismatchGen, mismatchTerminal);
       if (syncErr !== undefined) throw syncErr;
       throw e;
     }
@@ -336,15 +408,18 @@ export function createUserCacheStore(options: UserCacheStoreOptions): UserCacheS
     for (const i of items) if (i.store === S_ETAG && ram.get(i.lru.id) === i.value) deleteRamValue(i.lru.id);
   };
 
-  function commitWrites(items: readonly PendingWrite[], g: number): Promise<boolean> {
-    const stale = () => isOff() || g !== generation;
-    if (stale() || items.length === 0) return Promise.resolve(false);
+  function commitWrites(items: readonly PendingWrite[], expectedGen?: number): Promise<boolean> {
+    const pinnedGen = expectedGen ?? (genSynced ? generation : undefined);
+    const isStale = (g: number) => isOff() || g !== generation;
+    if (isOff() || items.length === 0 || (pinnedGen !== undefined && pinnedGen !== generation)) {
+      return Promise.resolve(false);
+    }
     for (const i of items) if (i.store === S_ETAG && i.lru.byteSize <= budgetBytes) setRamValue(i.lru.id, i.value);
 
     return enqueue(async () => {
       const fail = () => (rollbackEtags(items), false);
       await resolveBudget();
-      if (stale()) return fail();
+      if (isOff() || (pinnedGen !== undefined && pinnedGen !== generation)) return fail();
 
       const fitting = items.filter((i) => i.lru.byteSize <= budgetBytes);
       rollbackEtags(items.filter((i) => i.lru.byteSize > budgetBytes));
@@ -355,10 +430,11 @@ export function createUserCacheStore(options: UserCacheStoreOptions): UserCacheS
       const delta = () => fitting.reduce((s, i) => s + i.lru.byteSize - (lruMap.get(i.lru.id)?.byteSize ?? 0), 0);
 
       let database = await openDatabase();
-      if (stale()) return fail();
+      const g = pinnedGen ?? generation;
+      if (isStale(g)) return fail();
       if (database) {
         await ensureAcct(database);
-        if (stale()) return fail();
+        if (isStale(g)) return fail();
       }
 
       const excess = totalBytes + delta() - budgetBytes;
@@ -373,7 +449,7 @@ export function createUserCacheStore(options: UserCacheStoreOptions): UserCacheS
           return await applyTx(targetDb, victims, g, fitting);
         } catch (err) {
           if (err instanceof GenMismatch) {
-            adoptExternalGeneration(err.storedGen);
+            handleGenMismatch(err);
             return fail();
           }
           if (isDataCloneError(err)) {
@@ -384,14 +460,14 @@ export function createUserCacheStore(options: UserCacheStoreOptions): UserCacheS
             // Reopen once after a closed handle (e.g. freeze/pagehide or versionchange) (I6).
             closeHandle();
             const reopened = await openDatabase();
-            if (stale()) return fail();
+            if (isStale(g)) return fail();
             if (reopened) {
               await ensureAcct(reopened);
-              if (stale()) return fail();
+              if (isStale(g)) return fail();
               try {
                 return await applyTx(reopened, victims, g, fitting);
               } catch (e2) {
-                if (e2 instanceof GenMismatch) { adoptExternalGeneration(e2.storedGen); return fail(); }
+                if (e2 instanceof GenMismatch) { handleGenMismatch(e2); return fail(); }
                 if (isDataCloneError(e2)) return fail();
               }
             }
@@ -404,7 +480,7 @@ export function createUserCacheStore(options: UserCacheStoreOptions): UserCacheS
                 await applyTx(targetDb, emerg, g);
                 return await applyTx(targetDb, [], g, fitting);
               } catch (e2) {
-                if (e2 instanceof GenMismatch) { adoptExternalGeneration(e2.storedGen); return fail(); }
+                if (e2 instanceof GenMismatch) { handleGenMismatch(e2); return fail(); }
                 if (isDataCloneError(e2)) return fail();
               }
             }
@@ -430,17 +506,27 @@ export function createUserCacheStore(options: UserCacheStoreOptions): UserCacheS
 
   // Reads stay strictly readonly in IndexedDB and update LRU order in memory
   // so reads never race with queued evictions or spawn extra write transactions (N4).
-  async function readOne<T extends PayloadValue>(store: PayloadStoreName, key: string): Promise<T | undefined> {
+  async function readOne<T extends PayloadValue>(
+    store: PayloadStoreName,
+    key: string,
+    bypassRam = false,
+  ): Promise<T | undefined> {
     if (isOff()) return undefined;
     const id = lruId(store, key);
-    const hit = ram.get(id);
-    if (hit) { bumpLru(id); return hit as T; }
+    if (!bypassRam) {
+      const hit = ram.get(id);
+      if (hit) { bumpLru(id); return hit as T; }
+    }
     const startGen = generation;
+    const wasSynced = genSynced;
     const database = await openDatabase();
-    if (!database || isOff() || generation !== startGen) return undefined;
+    if (!database || isOff() || (wasSynced && generation !== startGen)) {
+      return bypassRam ? (ram.get(id) as T | undefined) : undefined;
+    }
+    const postOpenGen = generation;
     try {
       const row = await reqP<T | undefined>(openTx(database, [store], 'readonly').objectStore(store).get(key));
-      if (!row || isOff() || generation !== startGen) return undefined;
+      if (!row || isOff() || generation !== postOpenGen) return undefined;
       setRamValue(id, row);
       if (!lruMap.has(id)) upsertLru({ id, store, key, tier: row.tier, byteSize: row.byteSize, lastAccessedAt: row.lastAccessedAt, order: nextOrder() });
       bumpLru(id);
@@ -485,7 +571,7 @@ export function createUserCacheStore(options: UserCacheStoreOptions): UserCacheS
           tx.objectStore(S_LRU).delete(id);
         });
       } catch (e) {
-        if (e instanceof GenMismatch) adoptExternalGeneration(e.storedGen);
+        if (e instanceof GenMismatch) handleGenMismatch(e);
       }
     });
   };
@@ -503,7 +589,17 @@ export function createUserCacheStore(options: UserCacheStoreOptions): UserCacheS
     getMode: () => mode,
     getGeneration: () => generation,
     getBudgetBytes: () => budgetBytes,
-    getStats: () => ({ mode, budgetBytes, totalBytes, entryCount: lruMap.size, generation, syncSeq }),
+    getStats: () => ({
+      mode,
+      budgetBytes,
+      totalBytes,
+      entryCount: lruMap.size,
+      generation,
+      generationSynced: genSynced,
+      terminalWipeGeneration: baselineTerminalGen,
+      cacheDisabledGeneration: baselineCacheDisabledGen,
+      syncSeq,
+    }),
 
     async refreshAccounting() {
       const database = await openDatabase();
@@ -524,12 +620,15 @@ export function createUserCacheStore(options: UserCacheStoreOptions): UserCacheS
       }
       return syncSeq;
     },
-    setSyncSeq: (seq, g = generation) =>
-      enqueue(async () => {
-        if (isOff() || g !== generation || (seq !== undefined && syncSeq !== undefined && seq <= syncSeq)) return;
-        syncSeq = seq;
+    setSyncSeq: (seq, expectedGen) => {
+      const pinnedGen = expectedGen ?? (genSynced ? generation : undefined);
+      return enqueue(async () => {
+        if (isOff() || (pinnedGen !== undefined && pinnedGen !== generation) || (seq !== undefined && syncSeq !== undefined && seq <= syncSeq)) return;
         const database = await openDatabase();
-        if (!database || g !== generation || isOff()) return;
+        const g = pinnedGen ?? generation;
+        if (isOff() || g !== generation) return;
+        syncSeq = seq;
+        if (!database) return;
         try {
           await guardedWrite(database, [S_META], g, (tx) => {
             const m = tx.objectStore(S_META);
@@ -537,14 +636,15 @@ export function createUserCacheStore(options: UserCacheStoreOptions): UserCacheS
             else m.put({ key: 'sync_seq', value: seq.toString(10) } satisfies MetaRow);
           });
         } catch (e) {
-          if (e instanceof GenMismatch) adoptExternalGeneration(e.storedGen);
+          if (e instanceof GenMismatch) handleGenMismatch(e);
           else if (seq !== undefined && isQuotaExceededError(e)) degrade();
         }
-      }),
+      });
+    },
 
     getRecord: <T = unknown>(app: CacheApp, type: string, id: string) => readOne<CacheRecord<T>>(S_REC, makeRecordKey(app, type, id)),
-    putRecord: <T = unknown>(i: CacheRecordInput<T>, g = generation) => api.putRecords([i], g),
-    putRecords(inputs, g = generation) {
+    putRecord: <T = unknown>(i: CacheRecordInput<T>, g?: number) => api.putRecords([i], g),
+    putRecords(inputs, g?: number) {
       const stamp = now();
       return commitWrites(
         inputs.map((i) => {
@@ -565,8 +665,9 @@ export function createUserCacheStore(options: UserCacheStoreOptions): UserCacheS
         ? listMany<CacheRecord<T>>(S_REC, (r) => r.key, (r) => r.app === app && r.entityType === type, 'by_app_type', [app, type])
         : listMany<CacheRecord<T>>(S_REC, (r) => r.key, (r) => r.app === app, 'by_app', app),
 
-    getSnapshot: <T = unknown>(h: string) => readOne<QuerySnapshot<T>>(S_SNAP, h),
-    putSnapshot<T = unknown>(i: QuerySnapshotInput<T>, g = generation) {
+    getSnapshot: <T = unknown>(h: string, opts?: { readonly bypassRam?: boolean }) =>
+      readOne<QuerySnapshot<T>>(S_SNAP, h, opts?.bypassRam ?? false),
+    putSnapshot<T = unknown>(i: QuerySnapshotInput<T>, g?: number) {
       const byteSize = i.byteSize ?? estimateByteSize(i.data);
       const lastAccessedAt = i.lastAccessedAt ?? now();
       return commitWrites([mkPending(S_SNAP, i.queryHash, {
@@ -588,7 +689,7 @@ export function createUserCacheStore(options: UserCacheStoreOptions): UserCacheS
       return hit;
     },
     getETag: (key) => readOne<ETagEntry>(S_ETAG, key),
-    putETag(i: ETagEntryInput, g = generation) {
+    putETag(i: ETagEntryInput, g?: number) {
       const existing = ram.get(lruId(S_ETAG, i.requestKey)) as ETagEntry | undefined;
       const incomingSeq = parseSeq(normSeq(i.seq));
       const existingSeq = parseSeq(existing?.seq);
@@ -630,7 +731,7 @@ export function createUserCacheStore(options: UserCacheStoreOptions): UserCacheS
               if (nextLru) tx.objectStore(S_LRU).put(nextLru);
             });
           } catch (e) {
-            if (e instanceof GenMismatch) adoptExternalGeneration(e.storedGen);
+            if (e instanceof GenMismatch) handleGenMismatch(e);
             return;
           }
         }
@@ -670,18 +771,27 @@ export function createUserCacheStore(options: UserCacheStoreOptions): UserCacheS
             app === 'shared' ? Promise.resolve<T[]>([]) : reqP<T[]>(idx.getAll('shared')),
           ]).then(([a, b]) => [...a, ...b].filter((item) => item.tier === 'core_metadata'));
         };
-        const [g, seq, snapshots, etags] = await Promise.all([
+        const [g, t, d, seq, snapshots, etags] = await Promise.all([
           reqP<MetaRow | undefined>(meta.get('generation')),
+          reqP<MetaRow | undefined>(meta.get('terminal_wipe_generation')),
+          reqP<MetaRow | undefined>(meta.get('cache_disabled_generation')),
           reqP<MetaRow | undefined>(meta.get('sync_seq')),
           byApp<QuerySnapshot>(S_SNAP),
           byApp<ETagEntry>(S_ETAG),
         ]);
-        const storedGen = typeof g?.value === 'number' && Number.isFinite(g.value) ? g.value : 0;
+        const storedGen = parseNum(g);
+        const storedTerm = parseNum(t);
+        if (genSynced && storedTerm > baselineTerminalGen) {
+          lockOutTerminallyWiped(Math.max(storedGen, storedTerm), true);
+          return { snapshots: [], etags: [], syncSeq: undefined, generation };
+        }
         // Abort if a wipe occurred before or during the readonly transaction (I3).
         if (isOff() || generation !== postOpenGen || storedGen < generation) {
           return { snapshots: [], etags: [], syncSeq: undefined, generation };
         }
-        applyMeta(g, seq);
+        if (!applyMeta(g, seq, t, d)) {
+          return { snapshots: [], etags: [], syncSeq: undefined, generation };
+        }
         for (const s of snapshots) setRamValue(lruId(S_SNAP, s.queryHash), s);
         for (const e of etags) setRamValue(lruId(S_ETAG, e.requestKey), e);
         return { snapshots, etags, syncSeq, generation };
@@ -690,13 +800,71 @@ export function createUserCacheStore(options: UserCacheStoreOptions): UserCacheS
       }
     },
 
+    async readPersistedMeta(): Promise<PersistedCacheMeta> {
+      if (!idbFactory) {
+        return {
+          generation,
+          terminalWipeGeneration: baselineTerminalGen,
+          cacheDisabledGeneration: baselineCacheDisabledGen,
+          syncSeq,
+        };
+      }
+      let targetDb = db;
+      let temporaryHandle = false;
+      try {
+        if (!targetDb) {
+          targetDb = await openRawDatabase(idbFactory, dbName, (d) => d.close());
+          temporaryHandle = true;
+        }
+        const meta = openTx(targetDb, [S_META], 'readonly').objectStore(S_META);
+        const [g, t, d, s] = await Promise.all([
+          reqP<MetaRow | undefined>(meta.get('generation')),
+          reqP<MetaRow | undefined>(meta.get('terminal_wipe_generation')),
+          reqP<MetaRow | undefined>(meta.get('cache_disabled_generation')),
+          reqP<MetaRow | undefined>(meta.get('sync_seq')),
+        ]);
+        return {
+          generation: parseNum(g),
+          terminalWipeGeneration: parseNum(t),
+          cacheDisabledGeneration: parseNum(d),
+          syncSeq: parseSeq(s?.value),
+        };
+      } catch {
+        return {
+          generation,
+          terminalWipeGeneration: baselineTerminalGen,
+          cacheDisabledGeneration: baselineCacheDisabledGen,
+          syncSeq,
+        };
+      } finally {
+        if (temporaryHandle && targetDb) {
+          try { targetDb.close(); } catch { /* ignore */ }
+        }
+      }
+    },
+
+    markTerminallyWiped(gen?: number) {
+      lockOutTerminallyWiped(gen, false);
+    },
+
+    subscribeTerminalWipe(listener) {
+      terminalWipeListeners.add(listener);
+      return () => { terminalWipeListeners.delete(listener); };
+    },
+
     flush: () => writeQueue,
 
     wipe(wipeOpts?: WipeCacheOptions) {
       clearRam();
       const nextGen = (generation += 1);
+      if (wipeOpts?.terminal || wipeOpts?.disableCache) {
+        mode = 'disabled';
+      }
       return enqueue(async () => {
-        if (!idbFactory) return generation;
+        if (!idbFactory) {
+          if (wipeOpts?.terminal) closeHandle();
+          return generation;
+        }
         // Always wipe IndexedDB on disk even when currently disabled or RAM-only (I2).
         let targetDb = db;
         let temporaryHandle = false;
@@ -710,15 +878,26 @@ export function createUserCacheStore(options: UserCacheStoreOptions): UserCacheS
           const meta = tx.objectStore(S_META);
           const req = meta.get('generation') as IDBRequest<MetaRow | undefined>;
           req.onsuccess = () => {
-            generation = Math.max((typeof req.result?.value === 'number' ? req.result.value : 0) + 1, nextGen);
+            generation = Math.max(parseNum(req.result) + 1, nextGen);
             meta.put({ key: 'generation', value: generation } satisfies MetaRow);
+            if (wipeOpts?.terminal) {
+              baselineTerminalGen = generation;
+              meta.put({ key: 'terminal_wipe_generation', value: generation } satisfies MetaRow);
+            }
+            if (wipeOpts?.disableCache) {
+              baselineCacheDisabledGen = generation;
+              meta.put({ key: 'cache_disabled_generation', value: generation } satisfies MetaRow);
+            }
             meta.delete('sync_seq');
             for (const s of [S_LRU, S_REC, S_SNAP, S_ETAG]) tx.objectStore(s).clear();
           };
           await done;
         } finally {
-          if (temporaryHandle) {
-            try { targetDb.close(); } catch { /* ignore */ }
+          if (temporaryHandle || wipeOpts?.terminal) {
+            if (temporaryHandle) {
+              try { targetDb.close(); } catch { /* ignore */ }
+            }
+            if (wipeOpts?.terminal) closeHandle();
           }
         }
         if (wipeOpts?.deleteDatabase) {

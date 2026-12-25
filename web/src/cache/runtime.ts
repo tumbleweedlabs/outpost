@@ -1,2 +1,12 @@
-export { attachQueryPersistence, hydrateActiveApp, hydrateRemainingAppsInBackground } from './query-persistence';
-export { setActiveUserCacheStore, wipeUserCacheStore } from './registry';
+export {
+  attachQueryPersistence,
+  hydrateActiveApp,
+  hydrateRemainingAppsInBackground,
+  withoutQueryPersistence,
+} from './query-persistence';
+export { evictUserCacheStore, setActiveUserCacheStore, wipeUserCacheStore } from './registry';
+export {
+  performCacheDisabledWipe,
+  performTerminalWipe,
+  wipeAllCachedUsersOnColdUnauthorized,
+} from './terminal-wipe';

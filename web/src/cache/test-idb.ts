@@ -25,9 +25,69 @@ export interface FakeIDBController {
 }
 
 interface StoreBacking {
-  keyPath: string;
+  keyPath: string | null;
   rows: Map<string, unknown>;
+  rawKeys: Map<string, unknown>;
   indexes: Map<string, string | string[]>;
+}
+
+/**
+ * Minimal IndexedDB key ordering (number < string < array) matching the W3C
+ * IndexedDB key comparison algorithm for Vitest Node tests.
+ */
+function compareIDBKeys(a: unknown, b: unknown): number {
+  const rank = (v: unknown) => (typeof v === 'number' ? 0 : typeof v === 'string' ? 1 : Array.isArray(v) ? 2 : 3);
+  const ra = rank(a);
+  const rb = rank(b);
+  if (ra !== rb) return ra - rb;
+  if (typeof a === 'number' && typeof b === 'number') return a - b;
+  if (typeof a === 'string' && typeof b === 'string') return a < b ? -1 : a > b ? 1 : 0;
+  if (Array.isArray(a) && Array.isArray(b)) {
+    const len = Math.min(a.length, b.length);
+    for (let i = 0; i < len; i += 1) {
+      const cmp = compareIDBKeys(a[i], b[i]);
+      if (cmp !== 0) return cmp;
+    }
+    return a.length - b.length;
+  }
+  return String(a) < String(b) ? -1 : String(a) > String(b) ? 1 : 0;
+}
+
+export class FakeIDBKeyRange {
+  constructor(
+    readonly lower: unknown,
+    readonly upper: unknown,
+    readonly lowerOpen = false,
+    readonly upperOpen = false,
+  ) {}
+
+  includes(key: unknown): boolean {
+    if (this.lower !== undefined) {
+      const cmp = compareIDBKeys(key, this.lower);
+      if (cmp < 0 || (this.lowerOpen && cmp === 0)) return false;
+    }
+    if (this.upper !== undefined) {
+      const cmp = compareIDBKeys(key, this.upper);
+      if (cmp > 0 || (this.upperOpen && cmp === 0)) return false;
+    }
+    return true;
+  }
+
+  static bound(lower: unknown, upper: unknown, lowerOpen = false, upperOpen = false): FakeIDBKeyRange {
+    return new FakeIDBKeyRange(lower, upper, lowerOpen, upperOpen);
+  }
+
+  static upperBound(upper: unknown, open = false): FakeIDBKeyRange {
+    return new FakeIDBKeyRange(undefined, upper, false, open);
+  }
+
+  static lowerBound(lower: unknown, open = false): FakeIDBKeyRange {
+    return new FakeIDBKeyRange(lower, undefined, open, false);
+  }
+
+  static only(value: unknown): FakeIDBKeyRange {
+    return new FakeIDBKeyRange(value, value, false, false);
+  }
 }
 
 interface DatabaseBacking {
@@ -115,6 +175,51 @@ class FakeIDBIndex {
     });
     return req as unknown as IDBRequest<unknown[]>;
   }
+
+  openCursor(query?: unknown): IDBRequest<IDBCursorWithValue | null> {
+    const req = new FakeIDBRequest<IDBCursorWithValue | null>();
+    this.tx._enqueueOp(() => {
+      const range = query instanceof FakeIDBKeyRange ? query : null;
+      const matches: Array<{ normKey: string; rawKey: unknown; value: unknown }> = [];
+      for (const [normKey, row] of this.store.rows.entries()) {
+        const idxVal =
+          typeof this.keyPath === 'string'
+            ? (row as Record<string, unknown>)[this.keyPath]
+            : this.keyPath.map((k) => (row as Record<string, unknown>)[k]);
+        if (range ? range.includes(idxVal) : query === undefined || compareIDBKeys(idxVal, query) === 0) {
+          matches.push({ normKey, rawKey: this.store.rawKeys.get(normKey) ?? normKey, value: row });
+        }
+      }
+      let idx = 0;
+      const step = () => {
+        if (idx >= matches.length) {
+          req._succeed(null);
+          return;
+        }
+        const cur = matches[idx]!;
+        const cursor = {
+          key: cur.rawKey,
+          primaryKey: cur.rawKey,
+          value: cloneValue(cur.value),
+          delete: () => {
+            this.tx._recordSnapshot(this.store);
+            this.store.rows.delete(cur.normKey);
+            this.store.rawKeys.delete(cur.normKey);
+            const delReq = new FakeIDBRequest<undefined>();
+            delReq._succeed(undefined);
+            return delReq as unknown as IDBRequest<undefined>;
+          },
+          continue: () => {
+            idx += 1;
+            step();
+          },
+        } as unknown as IDBCursorWithValue;
+        req._succeed(cursor);
+      };
+      step();
+    });
+    return req as unknown as IDBRequest<IDBCursorWithValue | null>;
+  }
 }
 
 class FakeIDBObjectStore {
@@ -138,7 +243,7 @@ class FakeIDBObjectStore {
   get(key: IDBValidKey): IDBRequest<unknown> {
     const req = new FakeIDBRequest<unknown>();
     this.tx!._enqueueOp(() => {
-      const val = this.backing.rows.get(String(key));
+      const val = this.backing.rows.get(normalizeQueryKey(key));
       req._succeed(val === undefined ? undefined : cloneValue(val));
     });
     return req as unknown as IDBRequest<unknown>;
@@ -152,7 +257,7 @@ class FakeIDBObjectStore {
     return req as unknown as IDBRequest<unknown[]>;
   }
 
-  put(value: unknown): IDBRequest<IDBValidKey> {
+  put(value: unknown, explicitKey?: IDBValidKey): IDBRequest<IDBValidKey> {
     const req = new FakeIDBRequest<IDBValidKey>();
     const snapshot = cloneValue(value);
     this.tx!._enqueueOp(() => {
@@ -171,19 +276,37 @@ class FakeIDBObjectStore {
         this.tx!._abortWithError(err);
         return;
       }
-      const key = extractKey(snapshot, this.backing.keyPath);
+      const rawKey =
+        explicitKey !== undefined
+          ? explicitKey
+          : this.backing.keyPath !== null
+            ? extractKey(snapshot, this.backing.keyPath)
+            : String(this.backing.rows.size + 1);
+      const normKey = normalizeQueryKey(rawKey);
       this.tx!._recordSnapshot(this.backing);
-      this.backing.rows.set(key, snapshot);
-      req._succeed(key);
+      this.backing.rows.set(normKey, snapshot);
+      this.backing.rawKeys.set(normKey, rawKey);
+      req._succeed(rawKey as IDBValidKey);
     });
     return req as unknown as IDBRequest<IDBValidKey>;
   }
 
-  delete(key: IDBValidKey): IDBRequest<undefined> {
+  delete(key: IDBValidKey | IDBKeyRange): IDBRequest<undefined> {
     const req = new FakeIDBRequest<undefined>();
     this.tx!._enqueueOp(() => {
       this.tx!._recordSnapshot(this.backing);
-      this.backing.rows.delete(String(key));
+      if (key instanceof FakeIDBKeyRange) {
+        for (const [normKey, rawKey] of [...this.backing.rawKeys.entries()]) {
+          if (key.includes(rawKey)) {
+            this.backing.rows.delete(normKey);
+            this.backing.rawKeys.delete(normKey);
+          }
+        }
+      } else {
+        const normKey = normalizeQueryKey(key);
+        this.backing.rows.delete(normKey);
+        this.backing.rawKeys.delete(normKey);
+      }
       req._succeed(undefined);
     });
     return req as unknown as IDBRequest<undefined>;
@@ -194,6 +317,7 @@ class FakeIDBObjectStore {
     this.tx!._enqueueOp(() => {
       this.tx!._recordSnapshot(this.backing);
       this.backing.rows.clear();
+      this.backing.rawKeys.clear();
       req._succeed(undefined);
     });
     return req as unknown as IDBRequest<undefined>;
@@ -209,7 +333,7 @@ class FakeIDBTransaction {
   private aborted = false;
   private finished = false;
   private readonly ops: Array<() => void> = [];
-  private readonly rollback = new Map<StoreBacking, Map<string, unknown>>();
+  private readonly rollback = new Map<StoreBacking, { rows: Map<string, unknown>; rawKeys: Map<string, unknown> }>();
   private scheduled = false;
 
   constructor(
@@ -230,7 +354,7 @@ class FakeIDBTransaction {
 
   _recordSnapshot(store: StoreBacking): void {
     if (!this.rollback.has(store)) {
-      this.rollback.set(store, new Map(store.rows));
+      this.rollback.set(store, { rows: new Map(store.rows), rawKeys: new Map(store.rawKeys) });
     }
   }
 
@@ -240,7 +364,8 @@ class FakeIDBTransaction {
     this.finished = true;
     this.error = error;
     for (const [store, original] of this.rollback.entries()) {
-      store.rows = original;
+      store.rows = original.rows;
+      store.rawKeys = original.rawKeys;
     }
     queueMicrotask(() => {
       this.onabort?.call(this as unknown as IDBTransaction, new Event('abort'));
@@ -316,8 +441,8 @@ class FakeIDBDatabase {
   }
 
   createObjectStore(name: string, options?: IDBObjectStoreParameters): IDBObjectStore {
-    const keyPath = typeof options?.keyPath === 'string' ? options.keyPath : 'id';
-    const store: StoreBacking = { keyPath, rows: new Map(), indexes: new Map() };
+    const keyPath = typeof options?.keyPath === 'string' ? options.keyPath : null;
+    const store: StoreBacking = { keyPath, rows: new Map(), rawKeys: new Map(), indexes: new Map() };
     this.backing.stores.set(name, store);
     return new FakeIDBObjectStore(null, store, this.controller) as unknown as IDBObjectStore;
   }
