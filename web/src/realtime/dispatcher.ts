@@ -1,30 +1,32 @@
-import type { QueryClient } from '@tanstack/react-query';
+import type { Query, QueryClient } from '@tanstack/react-query';
 import type { EventSourceMessage } from 'eventsource-parser/stream';
 import { preferencesQuery } from '../api/queries';
-import { mailAccountsKey } from '../mail/accounts-query';
-import { applyMailCounts, mailFoldersKey, mailRulesKey, type MailFolder } from '../mail/api';
-import { applyMailFollowUpCounts, invalidateFollowUpQueries } from '../mail/follow-ups-api';
-import { applyMailViewCounts, invalidateMailViewQueries } from '../mail/views-api';
-import { invalidateMailVIPQueries, invalidateMailVIPQueriesOnContactChange } from '../mail/vips-api';
-import { mailRuleRunsKey } from '../mail/rule-runs-query';
+import { getQuerySeq, parseLatestSeq, subscribeQuerySeq } from '../api/query-seq';
 import {
-  mailMessageDetailPrefixKey,
-  mailUnsubscribesKey,
-  notifyMailUnsubscribeEvent,
-} from '../mail/unsubscribe-api';
-import { notificationDismissalsQueryKey, requestOSSweep } from '../notifications/dismissals';
-import { pushDevicesQueryKey, pushSubscriptionsQueryKey } from '../notifications/web-push';
-import { storageUsageKey } from '../settings/storage-queries';
-import { syncConnectionsKey } from '../settings/sync-queries';
-import { hasFlaggedEventDeletedNotices } from '../tasks/api/cache';
-import { getQuerySeq, parseLatestSeq, recordQuerySeqValue, subscribeQuerySeq } from '../api/query-seq';
-import {
+  consumePreOpenApiSeq,
   getActiveUserCacheStore,
   withoutQueryPersistence,
   type BroadcastChannelFactory,
 } from '../cache/active-store';
 import type { TerminalWipeReason } from '../cache/terminal-wipe';
 import type { UserCacheStore } from '../cache/types';
+import { mailAccountsKey } from '../mail/accounts-query';
+import { applyMailCounts, mailFoldersKey, type MailFolder } from '../mail/api';
+import { applyMailFollowUpCounts } from '../mail/follow-ups-api';
+import { applyMailViewCounts } from '../mail/views-api';
+import { requestOSSweep } from '../notifications/dismissals';
+import { setWorkspaceSSETokenHealthy } from '../routing/query-client';
+import { storageUsageKey } from '../settings/storage-queries';
+import { syncConnectionsKey } from '../settings/sync-queries';
+import { hasFlaggedEventDeletedNotices } from '../tasks/api/cache';
+import {
+  applyFollowerPatchNotice,
+  applySurgicalSideEffects,
+  catchUpFromSyncChanges,
+  dispatchLivePillarEvent,
+  rebuildWorkspaceCache,
+  type FetchSyncChangesFn,
+} from './delta-sync';
 import {
   connectEvents,
   type ConnectionStatus,
@@ -40,6 +42,8 @@ import {
   type SyncLeaderCoordinator,
   type SyncRole,
 } from './sync-leader';
+
+export type DeltaSyncModule = typeof import('./delta-sync');
 
 export interface NoteRefreshSignal {
   readonly itemID?: string;
@@ -57,15 +61,21 @@ export interface PillarChangePayload {
   readonly pillar: string;
   readonly resource_type?: unknown;
   readonly resource_id?: unknown;
+  readonly parent_id?: unknown;
+  readonly op?: unknown;
+  readonly seq?: bigint;
 }
+
+export type QueryMatcher = (query: Query) => boolean;
 
 export interface PillarEventContext {
   readonly userID: string;
   readonly queryClient: QueryClient;
-  queueDriveRefresh: () => void;
-  queueMailRefresh: () => void;
+  readonly eventRole: 'leader' | 'follower';
+  queueDriveRefresh: (match?: QueryMatcher) => void;
+  queueMailRefresh: (match?: QueryMatcher) => void;
   queueBirthdayRefresh: () => void;
-  queueTasksRefresh: () => void;
+  queueTasksRefresh: (match?: QueryMatcher) => void;
   queueEventDeletedNoticesRefresh: () => void;
   queueEventDeletedNoticesIfFlagged: () => void;
   queuePreferencesRefresh: () => void;
@@ -101,6 +111,8 @@ export interface WorkspaceEventDispatcherOptions {
   windowTarget?: PageLifecycleWindowTarget | null;
   documentTarget?: PageLifecycleDocumentTarget | null;
   getCacheStore?: () => UserCacheStore | null;
+  fetchSyncChanges?: FetchSyncChangesFn;
+  maxSyncChangesBacklog?: number;
 }
 
 export interface WorkspaceEventDispatcher {
@@ -120,8 +132,7 @@ export interface WorkspaceEventDispatcher {
 }
 
 interface CoalescedRefresher {
-  queue: () => void;
-  queueIfStarted: () => void;
+  queue: (match?: QueryMatcher) => void;
   stop: () => void;
 }
 
@@ -141,132 +152,26 @@ function parseJSONObject(data: string): Record<string, unknown> | null {
   }
 }
 
-export function createDefaultPillarHandlers(): PillarEventHandlerRegistry {
-  return {
-    mail(eventName, payload, context) {
-      if (eventName === 'item.changed' && payload.resource_type === 'mail_rule_run') {
-        void context.queryClient.invalidateQueries({ queryKey: mailRuleRunsKey(context.userID) });
-        void context.queryClient.invalidateQueries({ queryKey: mailRulesKey(context.userID) });
-        return;
-      }
-      if (eventName === 'item.changed' && payload.resource_type === 'mail_unsubscribe') {
-        void context.queryClient.invalidateQueries({ queryKey: mailUnsubscribesKey(context.userID) });
-        void context.queryClient.invalidateQueries({ queryKey: mailMessageDetailPrefixKey(context.userID) });
-        notifyMailUnsubscribeEvent(
-          context.userID,
-          typeof payload.resource_id === 'string' ? payload.resource_id : undefined,
-        );
-        return;
-      }
-      if (eventName === 'item.changed' && payload.resource_type === 'mail_follow_up') {
-        invalidateFollowUpQueries(context.queryClient, context.userID);
-        requestOSSweep(context.userID, ['mail']);
-        return;
-      }
-      if (eventName === 'item.changed' && payload.resource_type === 'mail_view') {
-        invalidateMailViewQueries(
-          context.queryClient,
-          context.userID,
-          typeof payload.resource_id === 'string' && payload.resource_id ? payload.resource_id : undefined,
-        );
-        return;
-      }
-      if (eventName === 'item.changed' && payload.resource_type === 'mail_vip') {
-        invalidateMailVIPQueries(context.queryClient, context.userID);
-        return;
-      }
-      context.queueMailRefresh();
-      requestOSSweep(context.userID, ['mail']);
-    },
-    calendar(_eventName, _payload, context) {
-      void context.queryClient.invalidateQueries({ queryKey: ['calendar'] });
-      context.queueEventDeletedNoticesRefresh();
-      requestOSSweep(context.userID, ['calendar']);
-    },
-    contacts(_eventName, payload, context) {
-      void context.queryClient.invalidateQueries({ queryKey: ['contacts'] });
-      invalidateMailVIPQueriesOnContactChange(context.queryClient, context.userID, payload.resource_type);
-      context.queueBirthdayRefresh();
-      context.queueEventDeletedNoticesRefresh();
-    },
-    notifications(_eventName, _payload, context) {
-      void context.queryClient.invalidateQueries({ queryKey: notificationDismissalsQueryKey(context.userID) });
-    },
-    drive(eventName, payload, context) {
-      context.queueDriveRefresh();
-      // Open Drive lightboxes read etag/change checks from preview-metadata and
-      // preview-version-check keys outside ['drive', userID].
-      void context.queryClient.invalidateQueries({ queryKey: ['drive', 'preview-metadata', context.userID] });
-      void context.queryClient.invalidateQueries({ queryKey: ['drive', 'preview-version-check'] });
-      // Drive mutations (moves, renames, deletes, uploads) affect Notes backed by Drive items.
-      void context.queryClient.invalidateQueries({ queryKey: ['notes'] });
-      void context.queryClient.invalidateQueries({ queryKey: ['tags'] });
-      if (eventName !== 'item.changed') return;
-
-      context.invalidateStorageUsage();
-      void context.queryClient.invalidateQueries({
-        queryKey: ['note-attachments', context.userID],
-        // A note's own autosave does not change the files it links to.
-        predicate: ({ queryKey }) => queryKey[2] !== payload.resource_id,
-      });
-      if (payload.resource_type === 'storage') {
-        void context.queryClient.invalidateQueries({ queryKey: ['capabilities'] });
-        context.notifyNoteRefresh({ reconnect: true });
-      } else if (payload.resource_type === 'item' && typeof payload.resource_id === 'string') {
-        context.notifyNoteRefresh({ itemID: payload.resource_id, reconnect: false });
-      }
-    },
-    notes(eventName, payload, context) {
-      if (eventName === 'item.changed' && payload.resource_type === 'scratchpad') {
-        context.notifyNoteRefresh({ itemID: 'scratchpad', reconnect: false });
-        return;
-      }
-      void context.queryClient.invalidateQueries({ queryKey: ['notes'] });
-      // Note edits and folder changes are backed by Drive files and folders.
-      context.queueDriveRefresh();
-      void context.queryClient.invalidateQueries({ queryKey: ['drive', 'preview-metadata', context.userID] });
-      void context.queryClient.invalidateQueries({ queryKey: ['drive', 'preview-version-check'] });
-      void context.queryClient.invalidateQueries({ queryKey: ['tags'] });
-      if (eventName === 'item.changed' && payload.resource_type === 'note_folder') {
-        context.notifyNoteRefresh({ reconnect: false });
-      }
-    },
-    tasks(_eventName, _payload, context) {
-      context.queueTasksRefresh();
-      context.queueEventDeletedNoticesIfFlagged();
-      void context.queryClient.invalidateQueries({ queryKey: ['tags'] });
-      requestOSSweep(context.userID, ['task']);
-    },
-    settings(eventName, payload, context) {
-      if (eventName === 'item.changed' && payload.resource_type === 'preferences') {
-        context.queuePreferencesRefresh();
-        return;
-      }
-      if (eventName === 'item.changed' && payload.resource_type === 'push_device') {
-        void context.queryClient.invalidateQueries({ queryKey: pushDevicesQueryKey(context.userID) });
-        void context.queryClient.invalidateQueries({ queryKey: pushSubscriptionsQueryKey(context.userID) });
-        return;
-      }
-      void context.queryClient.invalidateQueries({ queryKey: ['settings'] });
-    },
-  };
+function parseSeqField(raw: unknown): bigint | undefined {
+  if (typeof raw === 'bigint') return raw >= 0n ? raw : undefined;
+  if (typeof raw === 'number') return Number.isSafeInteger(raw) && raw >= 0 ? BigInt(raw) : undefined;
+  if (typeof raw === 'string') return parseLatestSeq(raw);
+  return undefined;
 }
 
-// A refetch started before a change can answer with data from before it, and TanStack
-// reuses such an in-flight request instead of starting another one. These refreshers
-// cancel it, refetch once the burst of events settles, and run again if more arrived.
 function coalescedRefresher(
   queryClient: QueryClient,
   queryKey: readonly unknown[],
   options?: { preservePagination?: boolean; delayMs?: number; maxWaitMs?: number },
 ): CoalescedRefresher {
-  const filters = { queryKey };
   const preservePagination = options?.preservePagination ?? false;
   const delayMs = options?.delayMs ?? coalescedRefreshDelayMs;
   const maxWaitMs = options?.maxWaitMs;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let maxTimer: ReturnType<typeof setTimeout> | undefined;
   let needed = false;
+  let matchAll = false;
+  let matchers: QueryMatcher[] = [];
   let refreshing = false;
   let stopped = false;
 
@@ -281,18 +186,21 @@ function coalescedRefresher(
     clearTimers();
     if (refreshing || !needed || stopped) return;
     needed = false;
+    const runAll = matchAll;
+    const runMatchers = matchers;
+    matchAll = false;
+    matchers = [];
+    const predicate: QueryMatcher | undefined = runAll ? undefined : (q) => runMatchers.some((fn) => fn(q));
+    const filters = predicate ? { queryKey, predicate } : { queryKey };
     refreshing = true;
     try {
-      // For manual "Load more" infinite queries (such as Tasks Archive/Trash),
-      // wait for an in-flight fetchNextPage/fetchPreviousPage so an SSE refresh
-      // never cancels the user's click and drops the next page.
       if (preservePagination) {
         const paginating = queryClient
           .getQueryCache()
           .findAll({ ...filters, type: 'active' })
-          .filter((query) => query.state.fetchStatus === 'fetching' && Boolean(query.state.fetchMeta?.fetchMore));
+          .filter((q) => q.state.fetchStatus === 'fetching' && Boolean(q.state.fetchMeta?.fetchMore));
         if (paginating.length > 0) {
-          await Promise.allSettled(paginating.map((query) => query.promise));
+          await Promise.allSettled(paginating.map((q) => q.promise));
           if (stopped) return;
         }
       }
@@ -305,35 +213,33 @@ function coalescedRefresher(
     }
   }
 
-  function queue() {
-    if (stopped) return;
-    needed = true;
-    clearTimeout(timer);
-    timer = setTimeout(() => {
-      timer = undefined;
-      void run();
-    }, delayMs);
-    if (maxWaitMs !== undefined && maxTimer === undefined) {
-      maxTimer = setTimeout(() => {
-        maxTimer = undefined;
-        void run();
-      }, maxWaitMs);
-    }
-  }
-
   return {
-    queue,
-    queueIfStarted() {
+    queue(match?: QueryMatcher) {
       if (stopped) return;
-      const started = queryClient
-        .getQueryCache()
-        .findAll({ ...filters, type: 'active' })
-        .some(({ state }) => state.fetchStatus === 'fetching' || state.dataUpdatedAt > 0);
-      if (started) queue();
+      needed = true;
+      if (!match) {
+        matchAll = true;
+        matchers = [];
+      } else if (!matchAll) {
+        matchers.push(match);
+      }
+      clearTimeout(timer);
+      timer = setTimeout(() => {
+        timer = undefined;
+        void run();
+      }, delayMs);
+      if (maxWaitMs !== undefined && maxTimer === undefined) {
+        maxTimer = setTimeout(() => {
+          maxTimer = undefined;
+          void run();
+        }, maxWaitMs);
+      }
     },
     stop() {
       stopped = true;
       needed = false;
+      matchAll = false;
+      matchers = [];
       clearTimers();
     },
   };
@@ -350,12 +256,14 @@ export function createWorkspaceEventDispatcher(
     onSessionEnded,
     onCacheDisabledWipe,
     onCloseExternalHandles,
-    pillarHandlers = createDefaultPillarHandlers(),
+    pillarHandlers,
     locks,
     createBroadcastChannel,
     windowTarget,
     documentTarget,
     getCacheStore = getActiveUserCacheStore,
+    fetchSyncChanges,
+    maxSyncChangesBacklog,
   } = options;
 
   let status: ConnectionStatus = 'connecting';
@@ -365,10 +273,12 @@ export function createWorkspaceEventDispatcher(
   const cachePatchListeners = new Set<(patch: CachePatchNotice) => void>();
   const cacheDisabledWipeListeners = new Set<(generation: number, disableCache: boolean) => void>();
   const noteRefreshListeners = new Set<{ itemID: string; onRefresh: (reconnect: boolean) => void }>();
+  const sseHealthToken = Symbol('workspace-sse');
   let activeCoordinator: SyncLeaderCoordinator | null = null;
   let stopActiveRun: (() => void) | null = null;
 
   function setStatus(next: ConnectionStatus) {
+    setWorkspaceSSETokenHealthy(sseHealthToken, next === 'connected');
     if (status === next) return;
     status = next;
     for (const listener of [...statusListeners]) {
@@ -402,94 +312,94 @@ export function createWorkspaceEventDispatcher(
     const mailAccounts = coalescedRefresher(queryClient, mailAccountsKey(userID), {
       maxWaitMs: mailArchiveRefreshMaxWaitMs,
     });
-    const tasks = coalescedRefresher(queryClient, ['tasks'], { preservePagination: true });
+    const tasks = coalescedRefresher(queryClient, ['tasks', userID], { preservePagination: true });
     const eventDeletedNotices = coalescedRefresher(queryClient, ['task-event-deleted-notices', userID]);
     const preferencesKey = preferencesQuery(userID).queryKey;
     const preferences = coalescedRefresher(queryClient, preferencesKey);
-    // Reconciliation and folder operations can emit batches of item changes.
     const storageUsage = coalescedRefresher(queryClient, storageUsageKey(userID), { delayMs: storageUsageRefreshDelayMs });
     let searchRefresh: ReturnType<typeof setTimeout> | undefined;
     let initialOpenSeq: bigint | undefined;
+    // `syncedSeq` is the contiguous watermark where every change <= syncedSeq has been applied.
+    // `lastKnownSeq` tracks the highest observed seq (including live events arriving mid-catch-up).
+    let syncedSeq: bigint | undefined;
+    let lastKnownSeq: bigint | undefined;
+    let catchUpAbort: AbortController | null = null;
     let active = true;
 
-    function isPreferencesQueryKey(queryKey: readonly unknown[]) {
-      return (
-        queryKey.length === preferencesKey.length
-        && queryKey[0] === preferencesKey[0]
-        && queryKey[1] === preferencesKey[1]
-        && queryKey[2] === preferencesKey[2]
-      );
-    }
+    const maxSeq = (a: bigint | undefined, b: bigint | undefined): bigint | undefined =>
+      a === undefined ? b : b === undefined ? a : a >= b ? a : b;
 
-    function triggerDriveInitialCatchUp() {
-      drive.queue();
+    const advanceSyncedSeq = (seq: bigint | undefined) => {
+      if (seq === undefined) return;
+      syncedSeq = maxSeq(syncedSeq, seq);
+      lastKnownSeq = maxSeq(lastKnownSeq, seq);
+    };
+
+    const abortCatchUp = () => {
+      if (catchUpAbort) {
+        catchUpAbort.abort();
+        catchUpAbort = null;
+      }
+    };
+
+    const isPreferencesQueryKey = (qk: readonly unknown[]) =>
+      qk.length === preferencesKey.length && qk[0] === preferencesKey[0] && qk[1] === preferencesKey[1] && qk[2] === preferencesKey[2];
+
+    const isUserOwned = (qk: readonly unknown[]) => qk[1] === userID || qk[2] === userID;
+
+    function triggerDriveInitialCatchUp(staleHashes?: ReadonlySet<string>) {
+      drive.queue(staleHashes ? (q) => staleHashes.has(q.queryHash) : undefined);
       void queryClient.invalidateQueries({ queryKey: ['drive', 'preview-metadata', userID] });
       void queryClient.invalidateQueries({ queryKey: ['drive', 'preview-version-check'] });
     }
 
-    // Catches Drive and preferences queries that were still in-flight when the
-    // initial SSE stream opened and resolved with an older Workspace sequence snapshot.
-    const unsubQuerySeq = subscribeQuerySeq(queryClient, (queryKey, observedSeq) => {
-      if (!active || initialOpenSeq === undefined) return;
-      if (observedSeq >= initialOpenSeq) return;
-      if (queryKey[0] === 'drive' && queryKey[1] === userID) {
-        const query = queryClient.getQueryCache().find({ queryKey, exact: true });
-        if (query && query.getObserversCount() === 0) {
-          void queryClient.invalidateQueries({ queryKey, exact: true, refetchType: 'none' });
-        } else {
-          triggerDriveInitialCatchUp();
-        }
+    function catchUpSingleStaleQuery(qk: readonly unknown[], query: Query | undefined) {
+      if (query && query.getObserversCount() === 0) {
+        void queryClient.invalidateQueries({ queryKey: qk, exact: true, refetchType: 'none' });
         return;
       }
-      if (isPreferencesQueryKey(queryKey)) {
-        const query = queryClient.getQueryCache().find({ queryKey, exact: true });
-        if (query && query.getObserversCount() === 0) {
-          void queryClient.invalidateQueries({ queryKey, exact: true, refetchType: 'none' });
-        } else {
-          preferences.queue();
-        }
-      }
+      if (qk[0] === 'drive' && qk[1] === userID) triggerDriveInitialCatchUp(query ? new Set([query.queryHash]) : undefined);
+      else if (isPreferencesQueryKey(qk)) preferences.queue();
+      else if (qk[0] === 'tasks' && qk[1] === userID) tasks.queue(query ? (q) => q.queryHash === query.queryHash : undefined);
+      else if (qk[0] === 'mail' && qk[1] === userID) mail.queue(query ? (q) => q.queryHash === query.queryHash : undefined);
+      else if (qk[0] === 'calendar-birthdays' && qk[1] === userID) birthdays.queue();
+      else if (qk[0] === 'storage-usage' && qk[1] === userID) storageUsage.queue();
+      else void queryClient.invalidateQueries({ queryKey: qk, exact: true });
+    }
+
+    const unsubQuerySeq = subscribeQuerySeq(queryClient, (qk, observedSeq) => {
+      if (!active || initialOpenSeq === undefined || observedSeq >= initialOpenSeq || !isUserOwned(qk)) return;
+      catchUpSingleStaleQuery(qk, queryClient.getQueryCache().find({ queryKey: qk, exact: true }));
     });
 
-    function catchUpOnInitialOpen(latestSeq: bigint) {
-      initialOpenSeq = latestSeq;
-      let hasStaleActiveDrive = false;
-      const staleInactiveDriveHashes = new Set<string>();
-      for (const query of queryClient.getQueryCache().findAll({ queryKey: ['drive', userID] })) {
-        const observedSeq = getQuerySeq(queryClient, query.queryHash);
-        if (observedSeq === undefined || observedSeq >= latestSeq) continue;
-        if (query.getObserversCount() > 0) {
-          hasStaleActiveDrive = true;
-          break;
+    function catchUpStaleQueriesAtSeq(latestSeq: bigint) {
+      const staleActiveDrive = new Set<string>();
+      const staleInactiveDrive = new Set<string>();
+      for (const q of queryClient.getQueryCache().getAll()) {
+        if (!isUserOwned(q.queryKey)) continue;
+        const obs = getQuerySeq(queryClient, q.queryHash);
+        if (obs === undefined || obs >= latestSeq) continue;
+        if (q.queryKey[0] === 'drive' && q.queryKey[1] === userID) {
+          (q.getObserversCount() > 0 ? staleActiveDrive : staleInactiveDrive).add(q.queryHash);
+          continue;
         }
-        staleInactiveDriveHashes.add(query.queryHash);
+        catchUpSingleStaleQuery(q.queryKey, q);
       }
-      if (hasStaleActiveDrive) {
-        triggerDriveInitialCatchUp();
-      } else if (staleInactiveDriveHashes.size > 0) {
+      if (staleActiveDrive.size > 0) triggerDriveInitialCatchUp(staleActiveDrive);
+      if (staleInactiveDrive.size > 0) {
         void queryClient.invalidateQueries({
           queryKey: ['drive', userID],
           refetchType: 'none',
-          predicate: (query) => staleInactiveDriveHashes.has(query.queryHash),
+          predicate: (q) => staleInactiveDrive.has(q.queryHash),
         });
-      }
-
-      const prefQuery = queryClient.getQueryCache().find({ queryKey: preferencesKey, exact: true });
-      if (prefQuery) {
-        const observedSeq = getQuerySeq(queryClient, prefQuery.queryHash);
-        if (observedSeq !== undefined && observedSeq < latestSeq) {
-          if (prefQuery.getObserversCount() > 0) {
-            preferences.queue();
-          } else {
-            void queryClient.invalidateQueries({ queryKey: preferencesKey, exact: true, refetchType: 'none' });
-          }
-        }
       }
     }
 
     function cleanupResources() {
       active = false;
       initialOpenSeq = undefined;
+      setWorkspaceSSETokenHealthy(sseHealthToken, false);
+      abortCatchUp();
       unsubQuerySeq();
       clearTimeout(searchRefresh);
       searchRefresh = undefined;
@@ -501,6 +411,21 @@ export function createWorkspaceEventDispatcher(
       eventDeletedNotices.stop();
       preferences.stop();
       storageUsage.stop();
+    }
+
+    function refreshEphemeralOperationalQueries() {
+      // Ephemeral operational SSE events (job.updated, preview.ready, sync.status,
+      // storage.usage_changed) carry no SSE id and are never replayed across disconnects.
+      void queryClient.invalidateQueries({ queryKey: ['jobs'], refetchType: 'active' });
+      void queryClient.invalidateQueries({ queryKey: syncConnectionsKey(userID), refetchType: 'active' });
+      storageUsage.queue();
+      for (const variant of ['thumbnail', 'preview'] as const) {
+        void queryClient.invalidateQueries({
+          queryKey: ['drive', variant, userID],
+          refetchType: 'active',
+          predicate: ({ state }) => !!state.data && typeof state.data === 'object' && 'retryAfter' in state.data,
+        });
+      }
     }
 
     function refreshAll() {
@@ -516,11 +441,12 @@ export function createWorkspaceEventDispatcher(
         predicate: ({ queryKey }) =>
           queryKey[0] !== 'calendar-birthdays'
           && !(queryKey[0] === 'drive' && queryKey[1] === userID)
-          && queryKey[0] !== 'mail'
-          && queryKey[0] !== 'tasks'
+          && !(queryKey[0] === 'mail' && queryKey[1] === userID)
+          && !(queryKey[0] === 'tasks' && queryKey[1] === userID)
           && queryKey[0] !== 'task-event-deleted-notices'
           && !isPreferencesQueryKey(queryKey)
-          && queryKey[0] !== 'storage-usage',
+          && queryKey[0] !== 'storage-usage'
+          && isUserOwned(queryKey),
       });
       requestOSSweep(userID);
     }
@@ -529,19 +455,113 @@ export function createWorkspaceEventDispatcher(
       if (hasFlaggedEventDeletedNotices(queryClient, userID)) eventDeletedNotices.queue();
     }
 
-    const pillarContext: PillarEventContext = {
-      userID,
-      queryClient,
-      queueDriveRefresh: drive.queue,
-      queueMailRefresh: mail.queue,
-      queueBirthdayRefresh: birthdays.queue,
-      queueTasksRefresh: tasks.queue,
-      queueEventDeletedNoticesRefresh: eventDeletedNotices.queue,
-      queueEventDeletedNoticesIfFlagged,
-      queuePreferencesRefresh: preferences.queue,
-      invalidateStorageUsage: storageUsage.queue,
-      notifyNoteRefresh,
-    };
+    function makeLiveContext(eventRole: 'leader' | 'follower') {
+      const store = getCacheStore();
+      return {
+        userID,
+        queryClient,
+        eventRole,
+        store: store && store.userID === userID ? store : null,
+        isLeader: eventRole === 'leader',
+        suppressSyncSeqAdvance: catchUpAbort !== null,
+        queueDriveRefresh: drive.queue,
+        queueMailRefresh: mail.queue,
+        queueBirthdayRefresh: birthdays.queue,
+        queueTasksRefresh: tasks.queue,
+        queueEventDeletedNoticesRefresh: eventDeletedNotices.queue,
+        queueEventDeletedNoticesIfFlagged,
+        queuePreferencesRefresh: preferences.queue,
+        invalidateStorageUsage: storageUsage.queue,
+        notifyNoteRefresh,
+        broadcastCachePatch: eventRole === 'leader' ? (patch: CachePatchNotice) => activeCoordinator?.broadcastCachePatch(patch) : undefined,
+      };
+    }
+
+    async function runCacheRebuild(latestSeq?: bigint) {
+      if (!active) return;
+      const store = getCacheStore();
+      try {
+        await rebuildWorkspaceCache({
+          userID,
+          store: store && store.userID === userID ? store : null,
+          isLeader: true,
+          latestSeq,
+          refreshAll,
+          notifyNoteRefresh,
+          broadcastCachePatch: (patch) => activeCoordinator?.broadcastCachePatch(patch),
+        });
+      } catch {
+        if (!active) return;
+        refreshAll();
+        notifyNoteRefresh({ reconnect: true });
+        activeCoordinator?.broadcastCachePatch({
+          kind: 'rebuild',
+          ...(latestSeq !== undefined ? { syncSeq: latestSeq.toString(10) } : {}),
+        });
+      }
+      if (active && latestSeq !== undefined) {
+        const nextSeq = maxSeq(latestSeq, lastKnownSeq)!;
+        syncedSeq = nextSeq;
+        lastKnownSeq = nextSeq;
+        activeCoordinator?.setLastEventID(nextSeq.toString(10));
+      }
+    }
+
+    async function runSyncChangesCatchUp(since: bigint, fallbackLatestSeq?: bigint) {
+      if (!active) return;
+      abortCatchUp();
+      const ctrl = new AbortController();
+      catchUpAbort = ctrl;
+      const store = getCacheStore();
+      const activeStore = store && store.userID === userID && !store.isDisabled() ? store : null;
+      try {
+        const res = await catchUpFromSyncChanges({
+          userID,
+          queryClient,
+          store: activeStore,
+          isLeader: true,
+          since,
+          fetchSyncChanges,
+          maxChanges: maxSyncChangesBacklog,
+          signal: ctrl.signal,
+          broadcastCachePatch: (patch) => activeCoordinator?.broadcastCachePatch(patch),
+        });
+        if (!active || ctrl.signal.aborted) return;
+        if (res.outcome === 'patched') {
+          const nextSeq = maxSeq(res.latestSeq, lastKnownSeq)!;
+          syncedSeq = nextSeq;
+          lastKnownSeq = nextSeq;
+          activeCoordinator?.setLastEventID(nextSeq.toString(10));
+          if (activeStore) void activeStore.setSyncSeq(nextSeq);
+          applySurgicalSideEffects(res.result.sideEffects, makeLiveContext('leader'));
+        } else if (res.outcome === 'rebuild') {
+          await runCacheRebuild(res.latestSeq ?? fallbackLatestSeq);
+        } else if (res.outcome === 'error') {
+          refreshAll();
+          notifyNoteRefresh({ reconnect: true });
+          activeCoordinator?.broadcastCachePatch({ kind: 'rebuild' });
+        }
+      } catch {
+        if (!active || ctrl.signal.aborted) return;
+        refreshAll();
+        notifyNoteRefresh({ reconnect: true });
+        activeCoordinator?.broadcastCachePatch({ kind: 'rebuild' });
+      } finally {
+        if (catchUpAbort === ctrl) catchUpAbort = null;
+      }
+    }
+
+    async function runGapTooLargeCatchUp(serverLatestSeq?: bigint) {
+      if (!active) return;
+      const store = getCacheStore();
+      let sinceSeq = syncedSeq;
+      if (sinceSeq === undefined && store && store.userID === userID && !store.isDisabled()) {
+        sinceSeq = await store.getSyncSeq().catch(() => undefined);
+      }
+      if (!active || !activeCoordinator?.isLeader()) return;
+      if (sinceSeq === undefined) await runCacheRebuild(serverLatestSeq);
+      else await runSyncChangesCatchUp(sinceSeq, serverLatestSeq);
+    }
 
     function handleJobUpdated(data: string) {
       void queryClient.invalidateQueries({ queryKey: ['jobs'] });
@@ -566,8 +586,7 @@ export function createWorkspaceEventDispatcher(
         clearTimeout(searchRefresh);
         searchRefresh = setTimeout(() => {
           searchRefresh = undefined;
-          if (!active) return;
-          void queryClient.invalidateQueries({ queryKey: ['drive', userID, 'search'] });
+          if (active) void queryClient.invalidateQueries({ queryKey: ['drive', userID, 'search'] });
         }, searchRefreshDelayMs);
       }
     }
@@ -581,8 +600,7 @@ export function createWorkspaceEventDispatcher(
       if (variant) {
         void queryClient.invalidateQueries({
           queryKey: ['drive', variant, userID, preview.item_id],
-          predicate: ({ state }) =>
-            !!state.data && typeof state.data === 'object' && 'retryAfter' in state.data,
+          predicate: ({ state }) => !!state.data && typeof state.data === 'object' && 'retryAfter' in state.data,
         });
       }
       if (variant === 'thumbnail') {
@@ -591,7 +609,6 @@ export function createWorkspaceEventDispatcher(
           predicate: ({ state }) =>
             !!state.data
             && typeof state.data === 'object'
-            && 'video_metadata_pending' in state.data
             && (state.data as { video_metadata_pending?: unknown }).video_metadata_pending === true,
         });
       }
@@ -606,44 +623,74 @@ export function createWorkspaceEventDispatcher(
       if (!folders && !hasFollowUps && !hasViews) return;
       if (folders && folders.length > 0) {
         try {
-          queryClient.setQueryData<MailFolder[]>(mailFoldersKey(userID), (folders) =>
-            applyMailCounts(
-              folders,
-              update as Parameters<typeof applyMailCounts>[1],
-            ),
+          queryClient.setQueryData<MailFolder[]>(mailFoldersKey(userID), (prev) =>
+            applyMailCounts(prev, update as Parameters<typeof applyMailCounts>[1]),
           );
         } catch {
           // The next folder refetch carries the counts.
         }
       }
-      if ((folders && folders.length > 0) || hasFollowUps) {
-        requestOSSweep(userID, ['mail']);
-      }
+      if ((folders && folders.length > 0) || hasFollowUps) requestOSSweep(userID, ['mail']);
     }
 
-    function handlePillarChange(eventName: PillarChangeEventName, data: string) {
+    function handlePillarChange(
+      eventName: PillarChangeEventName,
+      data: string,
+      eventID: string | undefined,
+      eventRole: 'leader' | 'follower',
+    ) {
       const payload = parseJSONObject(data);
       if (!payload || typeof payload.pillar !== 'string') return;
-      const pillar = payload.pillar;
-      if (Object.hasOwn(pillarHandlers, pillar)) {
-        pillarHandlers[pillar]!(
-          eventName,
-          { pillar, resource_type: payload.resource_type, resource_id: payload.resource_id },
-          pillarContext,
-        );
-      } else {
-        void queryClient.invalidateQueries({ queryKey: [pillar] });
+      const eventSeq = parseSeqField(payload.seq) ?? parseLatestSeq(eventID ?? null);
+      if (eventSeq !== undefined) {
+        lastKnownSeq = maxSeq(lastKnownSeq, eventSeq);
+        // Only advance the contiguous synced watermark when no gap catch-up is in flight.
+        if (catchUpAbort === null) syncedSeq = maxSeq(syncedSeq, eventSeq);
       }
+
+      if (pillarHandlers && Object.hasOwn(pillarHandlers, payload.pillar)) {
+        pillarHandlers[payload.pillar]!(
+          eventName,
+          {
+            pillar: payload.pillar,
+            resource_type: payload.resource_type,
+            resource_id: payload.resource_id,
+            parent_id: payload.parent_id,
+            op: payload.op,
+            seq: eventSeq,
+          },
+          makeLiveContext(eventRole),
+        );
+        return;
+      }
+
+      dispatchLivePillarEvent(eventName, payload, eventSeq, makeLiveContext(eventRole));
     }
 
-    function handleEvent({ event, data }: EventSourceMessage) {
+    function handleEvent({ event, data, id }: EventSourceMessage, eventRole: 'leader' | 'follower') {
       if (!active) return;
       switch (event) {
-        case 'resync.required':
+        case 'resync.required': {
           initialOpenSeq = undefined;
+          const payload = parseJSONObject(data);
+          const reason = typeof payload?.reason === 'string' ? payload.reason : undefined;
+          const serverLatestSeq = parseSeqField(payload?.latest_seq);
+          if (reason === 'gap_too_large') {
+            if (eventRole === 'leader') void runGapTooLargeCatchUp(serverLatestSeq);
+            break;
+          }
+          if (reason === 'cursor_expired') {
+            if (eventRole === 'leader') void runCacheRebuild(serverLatestSeq);
+            break;
+          }
+          if (serverLatestSeq !== undefined) {
+            advanceSyncedSeq(serverLatestSeq);
+            activeCoordinator?.setLastEventID(serverLatestSeq.toString(10));
+          }
           refreshAll();
           notifyNoteRefresh({ reconnect: true });
           break;
+        }
         case 'job.updated':
           handleJobUpdated(data);
           break;
@@ -655,49 +702,25 @@ export function createWorkspaceEventDispatcher(
           break;
         case 'item.changed':
         case 'sync.status':
-          handlePillarChange(event, data);
+          handlePillarChange(event, data, id, eventRole);
           break;
       }
     }
 
     async function applyFollowerCachePatch(patch: CachePatchNotice) {
       if (!active) return;
+      const patchSeq = parseLatestSeq(patch.syncSeq ?? null);
+      if (patchSeq !== undefined) advanceSyncedSeq(patchSeq);
       const store = getCacheStore();
-      if (patch.queryHashes && patch.queryHashes.length > 0 && store && store.userID === userID && !store.isDisabled()) {
-        const startGen = store.getGeneration();
-        const snapshots = await Promise.all(
-          patch.queryHashes.map((h) => store.getSnapshot(h, { bypassRam: true }).catch(() => undefined)),
-        );
-        if (active && !store.isDisabled() && store.getGeneration() === startGen) {
-          withoutQueryPersistence(queryClient, () => {
-            for (const snap of snapshots) {
-              if (!snap) continue;
-              const existingSeq = getQuerySeq(queryClient, snap.queryHash);
-              const incomingSeq = parseLatestSeq(snap.seq ?? null);
-              if (existingSeq !== undefined && incomingSeq !== undefined && incomingSeq < existingSeq) {
-                continue;
-              }
-              const existingState = queryClient.getQueryState(snap.queryKey);
-              if (
-                existingState
-                && existingState.dataUpdatedAt > snap.dataUpdatedAt
-                && (incomingSeq === undefined || existingSeq === undefined || incomingSeq <= existingSeq)
-              ) {
-                continue;
-              }
-              queryClient.setQueryData(snap.queryKey, snap.data, { updatedAt: snap.dataUpdatedAt });
-              if (incomingSeq !== undefined) {
-                recordQuerySeqValue(queryClient, snap.queryKey, incomingSeq);
-              }
-            }
-          });
-        }
-      }
-      if (active && patch.kind === 'invalidate' && patch.queryKeys) {
-        for (const queryKey of patch.queryKeys) {
-          void queryClient.invalidateQueries({ queryKey });
-        }
-      }
+      await applyFollowerPatchNotice({
+        userID,
+        queryClient,
+        store: store && store.userID === userID ? store : null,
+        patch,
+        isActive: () => active,
+        refreshAll,
+        liveContext: makeLiveContext('follower'),
+      });
       if (!active) return;
       for (const listener of [...cachePatchListeners]) {
         if (cachePatchListeners.has(listener)) listener(patch);
@@ -718,45 +741,113 @@ export function createWorkspaceEventDispatcher(
       listener: {
         status(next) {
           if (!active) return;
-          if (next !== 'connected') {
-            initialOpenSeq = undefined;
-          }
+          if (next !== 'connected') initialOpenSeq = undefined;
           setStatus(next);
         },
         roleChanged(nextRole) {
+          if (nextRole !== 'leader') abortCatchUp();
           setRole(nextRole);
         },
-        opened(reconnected, info?: EventStreamOpenInfo) {
+        opened(reconnected, info: EventStreamOpenInfo | undefined, openRole) {
           if (!active) return;
+          const store = getCacheStore();
+          const activeStore = openRole === 'leader' && store && store.userID === userID && !store.isDisabled() ? store : null;
+
           if (reconnected) {
             initialOpenSeq = undefined;
-            refreshAll();
-          } else {
-            // Only refetch Drive and preferences on initial open if a query
-            // observed an older Workspace change sequence than the newly
-            // registered SSE stream. If the stream omitted X-Outpost-Latest-Seq
-            // (degraded server or header-stripping proxy), fall back to
-            // queueIfStarted so changes in the startup window are never missed.
             if (info?.latestSeq !== undefined) {
-              catchUpOnInitialOpen(info.latestSeq);
+              if (syncedSeq !== undefined && info.latestSeq < syncedSeq) {
+                syncedSeq = info.latestSeq;
+                lastKnownSeq = info.latestSeq;
+                if (activeStore) void activeStore.setSyncSeq(undefined);
+                refreshAll();
+                notifyNoteRefresh({ reconnect: true });
+              } else if (syncedSeq !== undefined && info.latestSeq === syncedSeq) {
+                // Zero workspace_changes missed: skip delta-synced App refetches,
+                // refreshing only non-replayed ephemeral operational queries.
+                refreshEphemeralOperationalQueries();
+              } else if (syncedSeq !== undefined && info.latestSeq > syncedSeq) {
+                if (openRole === 'follower') {
+                  advanceSyncedSeq(info.latestSeq);
+                  catchUpStaleQueriesAtSeq(info.latestSeq);
+                  notifyNoteRefresh({ reconnect: true });
+                } else if (!activeCoordinator?.didLastConnectSendEventID()) {
+                  // No Last-Event-ID was sent (e.g. previous resync.required cleared it and
+                  // catch-up failed), so the server will not replay; catch up from syncedSeq.
+                  void runSyncChangesCatchUp(syncedSeq, info.latestSeq);
+                }
+                // Otherwise leader sent Last-Event-ID and waits for <=500 SSE replay or resync.required.
+              } else {
+                advanceSyncedSeq(info.latestSeq);
+                if (activeStore) void activeStore.setSyncSeq(info.latestSeq);
+                if (openRole === 'follower') {
+                  // Late-joining follower whose leader reconnected: catch up only queries
+                  // with older observedSeq and let leader's surgical catch-up patch the rest.
+                  catchUpStaleQueriesAtSeq(info.latestSeq);
+                } else {
+                  refreshAll();
+                  notifyNoteRefresh({ reconnect: true });
+                }
+              }
             } else {
-              drive.queueIfStarted();
-              preferences.queueIfStarted();
+              refreshAll();
+              notifyNoteRefresh({ reconnect: true });
             }
-            // A query that already started may have missed a change before the stream opened.
-            birthdays.queueIfStarted();
-            mail.queueIfStarted();
-            tasks.queueIfStarted();
-            eventDeletedNotices.queueIfStarted();
-            storageUsage.queueIfStarted();
+            return;
           }
-          notifyNoteRefresh({ reconnect: reconnected });
+
+          const minPreOpenSeq = consumePreOpenApiSeq(userID);
+          if (info?.latestSeq !== undefined) {
+            initialOpenSeq = info.latestSeq;
+            advanceSyncedSeq(info.latestSeq);
+            catchUpStaleQueriesAtSeq(info.latestSeq);
+            if (openRole === 'leader' && activeStore) {
+              void activeStore.getSyncSeq().then((storedSeq) => {
+                if (!active || !activeCoordinator?.isLeader()) return;
+                const earliestBehind =
+                  storedSeq !== undefined && minPreOpenSeq !== undefined
+                    ? (storedSeq <= minPreOpenSeq ? storedSeq : minPreOpenSeq)
+                    : (storedSeq ?? minPreOpenSeq);
+                if (earliestBehind !== undefined && earliestBehind < info.latestSeq!) {
+                  syncedSeq = earliestBehind;
+                  lastKnownSeq = maxSeq(lastKnownSeq, earliestBehind);
+                  void runSyncChangesCatchUp(earliestBehind, info.latestSeq);
+                } else {
+                  void activeStore.setSyncSeq(info.latestSeq);
+                }
+              }).catch(() => {});
+            } else if (openRole === 'leader' && minPreOpenSeq !== undefined && minPreOpenSeq < info.latestSeq) {
+              syncedSeq = minPreOpenSeq;
+              lastKnownSeq = maxSeq(lastKnownSeq, minPreOpenSeq);
+              void runSyncChangesCatchUp(minPreOpenSeq, info.latestSeq);
+            }
+          } else if (openRole === 'leader' && activeStore) {
+            void activeStore.getSyncSeq().then((storedSeq) => {
+              if (!active || !activeCoordinator?.isLeader()) return;
+              if (storedSeq !== undefined) {
+                syncedSeq = storedSeq;
+                lastKnownSeq = maxSeq(lastKnownSeq, storedSeq);
+                void runSyncChangesCatchUp(storedSeq);
+              }
+            }).catch(() => {});
+          } else {
+            // Degraded header-stripping proxy without X-Outpost-Latest-Seq or stored cursor:
+            // preserve startup-window fallback for already-started Drive & preferences only.
+            const hasStarted = (key: readonly unknown[]) =>
+              queryClient
+                .getQueryCache()
+                .findAll({ queryKey: key, type: 'active' })
+                .some(({ state }) => state.fetchStatus === 'fetching' || state.dataUpdatedAt > 0);
+            if (hasStarted(['drive', userID])) drive.queue();
+            if (hasStarted(preferencesKey)) preferences.queue();
+          }
+          notifyNoteRefresh({ reconnect: false });
         },
         event(ev, eventRole) {
           if (eventRole === 'follower') {
-            withoutQueryPersistence(queryClient, () => handleEvent(ev));
+            withoutQueryPersistence(queryClient, () => handleEvent(ev, 'follower'));
           } else {
-            handleEvent(ev);
+            handleEvent(ev, 'leader');
           }
         },
         cachePatched(patch) {
@@ -765,9 +856,7 @@ export function createWorkspaceEventDispatcher(
         cacheDisabledWipe(generation, disableCache) {
           if (!active) return;
           const store = getCacheStore();
-          if (store && store.userID === userID && disableCache) {
-            store.setDisabled(true);
-          }
+          if (store && store.userID === userID && disableCache) store.setDisabled(true);
           onCacheDisabledWipe?.(generation, disableCache);
           for (const listener of [...cacheDisabledWipeListeners]) {
             if (cacheDisabledWipeListeners.has(listener)) listener(generation, disableCache);
@@ -809,42 +898,32 @@ export function createWorkspaceEventDispatcher(
     getStatus: () => status,
     subscribeStatus(listener) {
       statusListeners.add(listener);
-      return () => {
-        statusListeners.delete(listener);
-      };
+      return () => { statusListeners.delete(listener); };
     },
     getRole: () => role,
     isLeader: () => role === 'leader',
     subscribeRole(listener) {
       roleListeners.add(listener);
-      return () => {
-        roleListeners.delete(listener);
-      };
+      return () => { roleListeners.delete(listener); };
     },
     broadcastCachePatch(patch) {
       activeCoordinator?.broadcastCachePatch(patch);
     },
     subscribeCachePatch(listener) {
       cachePatchListeners.add(listener);
-      return () => {
-        cachePatchListeners.delete(listener);
-      };
+      return () => { cachePatchListeners.delete(listener); };
     },
     broadcastCacheDisabledWipe(generation, disableCache = true) {
       activeCoordinator?.broadcastCacheDisabledWipe(generation, disableCache);
     },
     subscribeCacheDisabledWipe(listener) {
       cacheDisabledWipeListeners.add(listener);
-      return () => {
-        cacheDisabledWipeListeners.delete(listener);
-      };
+      return () => { cacheDisabledWipeListeners.delete(listener); };
     },
     subscribeNoteRefresh(itemID, onRefresh) {
       const entry = { itemID, onRefresh };
       noteRefreshListeners.add(entry);
-      return () => {
-        noteRefreshListeners.delete(entry);
-      };
+      return () => { noteRefreshListeners.delete(entry); };
     },
     start,
     stop,

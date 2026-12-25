@@ -26,13 +26,24 @@ import {
 
 export type SyncRole = 'leader' | 'follower' | 'suspended';
 
+export interface SerializedSyncChange {
+  readonly seq: string;
+  readonly pillar: string;
+  readonly resource_type: string;
+  readonly resource_id: string;
+  readonly parent_id?: string;
+  readonly op: 'upsert' | 'delete';
+}
+
 export interface CachePatchNotice {
   readonly app?: CacheApp;
   readonly queryKeys?: ReadonlyArray<readonly unknown[]>;
   readonly queryHashes?: readonly string[];
+  readonly removedQueryKeys?: ReadonlyArray<readonly unknown[]>;
   readonly recordKeys?: readonly string[];
+  readonly changes?: readonly SerializedSyncChange[];
   readonly syncSeq?: string;
-  readonly kind?: 'delta' | 'warmup' | 'invalidate';
+  readonly kind?: 'delta' | 'warmup' | 'invalidate' | 'rebuild';
 }
 
 export type SyncChannelMessage =
@@ -93,6 +104,8 @@ export interface SyncLeaderCoordinator {
   getRole(): SyncRole;
   isLeader(): boolean;
   getLastEventID(): string | undefined;
+  setLastEventID(id: string | undefined): void;
+  didLastConnectSendEventID(): boolean;
   broadcastCachePatch(patch: CachePatchNotice): void;
   broadcastCacheDisabledWipe(generation: number, disableCache?: boolean): void;
 }
@@ -134,7 +147,8 @@ export function createSyncLeaderCoordinator(options: SyncLeaderCoordinatorOption
   let epoch = 0;
   let leaderStatus: ConnectionStatus = 'connecting';
   let leaderLatestSeq: string | undefined;
-  let trackedLastEventID: string | undefined;
+  const lastEventIDRef: { current: string | undefined } = { current: undefined };
+  let lastConnectSentEventID = false;
   let hasOpenedOnce = false;
   let needsResumeCatchUp = false;
   let hasPreSuspendSnapshot = false;
@@ -163,8 +177,8 @@ export function createSyncLeaderCoordinator(options: SyncLeaderCoordinatorOption
   };
 
   const trackEventID = (ev: EventSourceMessage) => {
-    if (ev.event === 'resync.required') trackedLastEventID = undefined;
-    else if (isNumericId(ev.id)) trackedLastEventID = ev.id;
+    if (ev.event === 'resync.required') lastEventIDRef.current = undefined;
+    else if (isNumericId(ev.id)) lastEventIDRef.current = ev.id;
   };
 
   const releaseResources = () => {
@@ -212,7 +226,7 @@ export function createSyncLeaderCoordinator(options: SyncLeaderCoordinatorOption
 
     if (msg.type === 'follower.hello') {
       if (role === 'leader') {
-        postSync({ type: 'leader.state', tabID, status: leaderStatus, latestSeq: leaderLatestSeq, lastEventID: trackedLastEventID });
+        postSync({ type: 'leader.state', tabID, status: leaderStatus, latestSeq: leaderLatestSeq, lastEventID: lastEventIDRef.current });
       }
       return;
     }
@@ -227,10 +241,10 @@ export function createSyncLeaderCoordinator(options: SyncLeaderCoordinatorOption
     if (role !== 'follower') return;
 
     if (msg.type === 'leader.state') {
-      const prevId = trackedLastEventID;
+      const prevId = lastEventIDRef.current;
       const prevSeq = leaderLatestSeq;
       const nextId = isNumericId(msg.lastEventID) ? msg.lastEventID : isNumericId(msg.latestSeq) ? msg.latestSeq : undefined;
-      if (nextId !== undefined) trackedLastEventID = nextId;
+      if (nextId !== undefined) lastEventIDRef.current = nextId;
       if (msg.latestSeq !== undefined) leaderLatestSeq = msg.latestSeq;
       if (msg.status === 'connected' || msg.latestSeq !== undefined || nextId !== undefined) hasOpenedOnce = true;
       listener.status(msg.status);
@@ -248,7 +262,7 @@ export function createSyncLeaderCoordinator(options: SyncLeaderCoordinatorOption
       needsResumeCatchUp = false;
       if (msg.latestSeq !== undefined) {
         leaderLatestSeq = msg.latestSeq;
-        if (!trackedLastEventID && isNumericId(msg.latestSeq)) trackedLastEventID = msg.latestSeq;
+        if (!lastEventIDRef.current && isNumericId(msg.latestSeq)) lastEventIDRef.current = msg.latestSeq;
       }
       listener.status('connected');
       const seq = parseLatestSeq(msg.latestSeq ?? null);
@@ -284,8 +298,13 @@ export function createSyncLeaderCoordinator(options: SyncLeaderCoordinatorOption
     listener.status(leaderStatus);
     postSync({ type: 'sse.status', tabID, status: leaderStatus });
 
+    const wrappedConnect: EventStreamConnect = (connection) => {
+      lastConnectSentEventID = Boolean(connection.lastEventID);
+      return connect(connection);
+    };
+
     stopStream = startEventStream(
-      connect,
+      wrappedConnect,
       {
         status(next) {
           if (stale(e)) return;
@@ -298,7 +317,7 @@ export function createSyncLeaderCoordinator(options: SyncLeaderCoordinatorOption
           hasOpenedOnce = true;
           leaderStatus = 'connected';
           leaderLatestSeq = info?.latestSeq !== undefined ? info.latestSeq.toString(10) : undefined;
-          if (!trackedLastEventID && leaderLatestSeq) trackedLastEventID = leaderLatestSeq;
+          if (!lastEventIDRef.current && leaderLatestSeq) lastEventIDRef.current = leaderLatestSeq;
           postSync({ type: 'sse.opened', tabID, reconnected, latestSeq: leaderLatestSeq });
           listener.opened(reconnected, info, 'leader');
         },
@@ -312,7 +331,7 @@ export function createSyncLeaderCoordinator(options: SyncLeaderCoordinatorOption
           if (!stale(e)) terminate(reason ?? 'stream_auth_error', false);
         },
       },
-      { initialLastEventID: trackedLastEventID, initialReconnected: reconnectOnOpen },
+      { initialLastEventID: lastEventIDRef.current, initialReconnected: reconnectOnOpen, lastEventIDRef },
     );
   };
 
@@ -418,7 +437,12 @@ export function createSyncLeaderCoordinator(options: SyncLeaderCoordinatorOption
     },
     getRole: () => role,
     isLeader: () => role === 'leader',
-    getLastEventID: () => trackedLastEventID,
+    getLastEventID: () => lastEventIDRef.current,
+    setLastEventID(id) {
+      if (id === undefined) lastEventIDRef.current = undefined;
+      else if (isNumericId(id)) lastEventIDRef.current = id;
+    },
+    didLastConnectSendEventID: () => lastConnectSentEventID,
     broadcastCachePatch(patch) {
       if (!stopped && !suspended && role === 'leader') postSync({ type: 'cache.patched', tabID, patch });
     },

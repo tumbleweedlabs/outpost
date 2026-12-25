@@ -49,6 +49,7 @@ export const preferencesQuery = (userID: string) => queryOptions({
 
 export const capabilitiesQuery = (userID: string) => queryOptions({
   queryKey: ['capabilities', userID],
+  staleTime: 60_000,
   queryFn: async ({ signal }) => requireData(await apiClient.GET('/api/v1/me/capabilities', { signal })),
 });
 
