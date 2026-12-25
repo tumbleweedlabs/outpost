@@ -802,13 +802,13 @@ export function NotesPage({
     if (pending && pending.action.startsWith('notes.')) return;
     if (!arrivedBare || narrow || !root) return;
     const abort = new AbortController();
-    void noteToResume(userID, abort.signal).then((last) => {
+    void noteToResume(userID, abort.signal, queryClient).then((last) => {
       // Something chosen meanwhile wins over the guess.
       if (!last || router.state.location.pathname !== '/notes' || router.state.location.searchStr) return;
       void navigate({ to: '/notes/$noteId', params: { noteId: last.note }, search: { in: last.in }, replace: true });
     }).catch(() => { /* Stay on the list. */ });
     return () => abort.abort();
-  }, [coldResumeSeq, foldersQuery.isSuccess, narrowReady, arrivedBare, narrow, root, userID, router, navigate]);
+  }, [coldResumeSeq, foldersQuery.isSuccess, narrowReady, arrivedBare, narrow, root, userID, queryClient, router, navigate]);
 
   function openNote(id: string, replace = false) {
     return navigate({ to: '/notes/$noteId', params: { noteId: id }, search: { in: search.in }, replace });

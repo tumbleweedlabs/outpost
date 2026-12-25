@@ -237,22 +237,42 @@ function collectTopMailCandidates(
   return chosen;
 }
 
-function selectConversationHTMLMessageIDs(conv: MailConversation): string[] {
-  const htmlMsgs = (conv.messages ?? []).filter((m) => m.has_html);
-  if (htmlMsgs.length === 0) return [];
-  const chosen: string[] = [];
+function selectConversationInitialOpenMessages(conv: MailConversation): Array<{ id: string; has_html: boolean }> {
+  const msgs = conv.messages ?? [];
+  if (msgs.length === 0) return [];
+  const chosen: Array<{ id: string; has_html: boolean }> = [];
   const seen = new Set<string>();
-  const push = (id: string) => {
-    if (!seen.has(id) && chosen.length < MAX_HTML_MESSAGES_PER_CONVERSATION) {
-      seen.add(id);
-      chosen.push(id);
+  const push = (m: { id: string; has_html: boolean }) => {
+    if (!seen.has(m.id) && chosen.length < MAX_HTML_MESSAGES_PER_CONVERSATION) {
+      seen.add(m.id);
+      chosen.push(m);
     }
   };
-  push(htmlMsgs[0]!.id);
-  for (const msg of htmlMsgs) {
-    if (!msg.is_read) push(msg.id);
+  push(msgs[0]!);
+  for (const msg of msgs) {
+    if (!msg.is_read) push(msg);
   }
   return chosen;
+}
+
+function selectAdditionalConversationHTMLMessageIDs(
+  conv: MailConversation,
+  alreadySelected: ReadonlyArray<{ id: string; has_html: boolean }>,
+): string[] {
+  const htmlAlready = alreadySelected.filter((m) => m.has_html).length;
+  const remainingBudget = MAX_HTML_MESSAGES_PER_CONVERSATION - htmlAlready;
+  if (remainingBudget <= 0) return [];
+  const seen = new Set(alreadySelected.map((m) => m.id));
+  const extra: string[] = [];
+  for (const msg of conv.messages ?? []) {
+    if (!msg.has_html || seen.has(msg.id)) continue;
+    if (extra.length === 0 || !msg.is_read) {
+      seen.add(msg.id);
+      extra.push(msg.id);
+      if (extra.length >= remainingBudget) break;
+    }
+  }
+  return extra;
 }
 
 async function fetchAndCacheSafeHTML(params: {
@@ -646,12 +666,18 @@ async function warmConversationAndHTML(
     }
   }
 
-  for (const msgID of selectConversationHTMLMessageIDs(conv)) {
+  const initialOpen = selectConversationInitialOpenMessages(conv);
+  for (const msg of initialOpen) {
+    throwIfAborted(signal);
+    if (!ctx.isBodyPrewarmAllowed()) break;
+    await warmMessageAndHTML(ctx, msg.id, supportsInlineCid);
+  }
+  for (const extraHtmlID of selectAdditionalConversationHTMLMessageIDs(conv, initialOpen)) {
     throwIfAborted(signal);
     if (!ctx.isBodyPrewarmAllowed()) break;
     await fetchAndCacheSafeHTML({
       userID,
-      messageID: msgID,
+      messageID: extraHtmlID,
       queryClient,
       supportsInlineCid,
       signal,
@@ -781,12 +807,40 @@ export async function prefetchAdjacentMailRows(options: AdjacentMailPrefetchOpti
           recordQuerySeq(fetched.response, { client: queryClient, queryKey: convKey, signal });
         }
         if (!signal.aborted && isBodyPrewarmAllowed()) {
-          const htmlIDs = selectConversationHTMLMessageIDs(conv);
-          for (const msgID of htmlIDs) {
+          const initialOpen = selectConversationInitialOpenMessages(conv);
+          for (const openMsg of initialOpen) {
+            if (signal.aborted) return;
+            const msgKey = mailMessageDetailQueryKey(userID, openMsg.id);
+            let msg = queryClient.getQueryData<MailMessageDetail>(msgKey);
+            if (!hasFreshCachedQuery(queryClient, msgKey) || !msg) {
+              const fetched = await runRequest(async (reqSignal) => {
+                const res = await apiClient.GET('/api/v1/mail/messages/{id}', {
+                  signal: reqSignal,
+                  params: { path: { id: openMsg.id } },
+                });
+                return { data: requireData(res), response: res.response };
+              });
+              if (signal.aborted) return;
+              msg = fetched.data;
+              queryClient.setQueryData(msgKey, msg);
+              recordQuerySeq(fetched.response, { client: queryClient, queryKey: msgKey, signal });
+            }
+            if (!signal.aborted && (openMsg.has_html || msg.has_html)) {
+              await fetchAndCacheSafeHTML({
+                userID,
+                messageID: openMsg.id,
+                queryClient,
+                supportsInlineCid,
+                signal,
+                runRequest,
+              });
+            }
+          }
+          for (const extraHtmlID of selectAdditionalConversationHTMLMessageIDs(conv, initialOpen)) {
             if (signal.aborted) return;
             await fetchAndCacheSafeHTML({
               userID,
-              messageID: msgID,
+              messageID: extraHtmlID,
               queryClient,
               supportsInlineCid,
               signal,

@@ -35,6 +35,7 @@ import { EventDialog, type CreateDetails } from './event-dialog';
 import {
   findCoveringCalendarBirthdays,
   findCoveringCalendarOccurrences,
+  findCoveringCalendarTasks,
 } from '../cache/calendar-range';
 import { calendarsQuery } from './calendars-query';
 import { getDefaultCalendarID, getWritableCalendars, type EventStartAction } from './event-actions';
@@ -292,9 +293,19 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
     queryFn: ({ signal }) => loadPages<BirthdayOccurrence>(async (after) =>
       requireData(await apiClient.GET('/api/v1/calendar/birthdays', { signal, params: { query: { from, to, after } } }))),
   });
+  const coveringTasks = useMemo(
+    () => (showTasks ? findCoveringCalendarTasks(client, userID, from, to, clock.zone) : undefined),
+    [client, userID, showTasks, from, to, clock.zone],
+  );
   const calendarTasks = useQuery({
     queryKey: ['tasks', userID, 'calendar', from, to, clock.zone],
     enabled: showTasks,
+    ...(coveringTasks
+      ? {
+          initialData: coveringTasks.data,
+          initialDataUpdatedAt: coveringTasks.dataUpdatedAt,
+        }
+      : {}),
     queryFn: async ({ signal }) => {
       const items: Task[] = [];
       let after: string | undefined;

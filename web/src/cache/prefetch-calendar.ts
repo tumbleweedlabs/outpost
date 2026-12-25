@@ -15,6 +15,7 @@ import {
 type CalendarResource = components['schemas']['CalendarResource'];
 type CalendarEventResource = components['schemas']['CalendarEventResource'];
 type BirthdayOccurrence = components['schemas']['BirthdayOccurrence'];
+type TaskResource = components['schemas']['TaskResource'];
 
 export const CALENDAR_PREWARM_PAST_DAYS = 180;
 export const CALENDAR_PREWARM_FUTURE_DAYS = 185;
@@ -31,6 +32,8 @@ export const calendarOccurrencesQueryKey = (
 ) => ['calendar', userID, 'occurrences', start, end, timezone] as const;
 export const calendarBirthdaysQueryKey = (userID: string, from: string, to: string) =>
   ['calendar-birthdays', userID, from, to] as const;
+export const calendarTasksQueryKey = (userID: string, from: string, to: string, timezone: string) =>
+  ['tasks', userID, 'calendar', from, to, timezone] as const;
 
 export function computeCalendarWarmWindow(
   timezone: string,
@@ -210,6 +213,54 @@ export function createCalendarWarmupTasks(nowProvider: () => Date = () => new Da
 
         throwIfAborted(signal);
         ctx.commitQueryData('calendar', key, items, { responseSeq: maxSeq });
+      },
+    },
+    {
+      id: 'calendar:tasks',
+      app: 'calendar',
+      kind: 'metadata',
+      order: 3,
+      async run(ctx: WarmupTaskContext) {
+        const { userID, queryClient, signal } = ctx;
+        const prefs = ctx.getPreferences();
+        if (prefs?.calendar_tasks_enabled === false) return;
+
+        const timezone = resolveTimeZone(prefs?.calendar_timezone);
+        const { start, end } = computeCalendarWarmWindow(timezone, nowProvider());
+        const key = calendarTasksQueryKey(userID, start, end, timezone);
+        if (hasFreshCachedQuery(queryClient, key)) return;
+
+        const items: TaskResource[] = [];
+        let after: string | undefined;
+        let maxSeq: bigint | undefined;
+        for (;;) {
+          throwIfAborted(signal);
+          const cursor = after;
+          const page = await ctx.runRequest(async (reqSignal) => {
+            const res = await apiClient.GET('/api/v1/tasks', {
+              signal: reqSignal,
+              params: {
+                query: {
+                  due_from: start,
+                  due_to: end,
+                  timezone,
+                  limit: 200,
+                  ...(cursor ? { after: cursor } : {}),
+                },
+              },
+            });
+            const data = requireData(res);
+            const seq = parseLatestSeq(res.response.headers.get('X-Outpost-Latest-Seq'));
+            if (seq !== undefined && (maxSeq === undefined || seq > maxSeq)) maxSeq = seq;
+            return data;
+          });
+          items.push(...(page.items ?? []));
+          if (!page.has_more || !page.next_cursor) break;
+          after = page.next_cursor;
+        }
+
+        throwIfAborted(signal);
+        ctx.commitQueryData('tasks', key, items, { responseSeq: maxSeq });
       },
     },
   ];

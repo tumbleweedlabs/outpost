@@ -1,7 +1,9 @@
 import { Compartment, EditorSelection, Text } from '@codemirror/state';
 import type { EditorView, ViewUpdate } from '@codemirror/view';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { apiClient } from '../api/client';
 import { APIError } from '../api/result';
+import { createWebQueryClient, setWorkspaceSSETokenHealthy } from '../routing/query-client';
 import * as notesApi from './api';
 import {
   concealedFrontmatterMinPos,
@@ -13,6 +15,7 @@ import { createStandaloneMarkdownState } from './markdown-editor';
 import {
   clampEditorSelection,
   clampSelectionOffset,
+  noteToResume,
   resolveInitialEditorPosition,
   retireLegacyEditorPositions,
   validateWarmNote,
@@ -516,5 +519,77 @@ describe('validateWarmNote', () => {
 
     vi.spyOn(notesApi, 'getNoteRequest').mockRejectedValueOnce(new TypeError('Failed to fetch'));
     await expect(validateWarmNote('itm_offline', signal)).rejects.toThrow('Failed to fetch');
+  });
+});
+
+describe('noteToResume cache fast path', () => {
+  let storage: ReturnType<typeof createMemoryStorage>;
+
+  beforeEach(() => {
+    storage = createMemoryStorage();
+    vi.stubGlobal('localStorage', storage);
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+
+  it('resolves the newest note from fresh prewarmed QueryClient data with healthy SSE and falls back when stale, SSE-down, or empty', async () => {
+    const qc = createWebQueryClient();
+    const userID = 'usr_notes_warm';
+    const sseToken = Symbol('notes-resume-sse');
+    const getSpy = vi.spyOn(apiClient, 'GET');
+    const getNoteSpy = vi.spyOn(notesApi, 'getNoteRequest');
+    const allListKey = ['notes', userID, 'list', { view: 'all', parentID: null, sort: 'modified', direct: false, preview: true, pinned: false, serverRecent: false }] as const;
+
+    try {
+      setWorkspaceSSETokenHealthy(sseToken, true);
+      qc.setQueryData(allListKey, {
+        pages: [
+          {
+            items: [
+              { id: 'itm_older', modified_at: '2026-12-20T10:00:00Z' },
+              { id: 'itm_newest', modified_at: '2026-12-24T15:00:00Z' },
+            ],
+          },
+        ],
+        pageParams: [undefined],
+      });
+
+      const picked = await noteToResume(userID, new AbortController().signal, qc);
+      expect(picked).toEqual({ note: 'itm_newest' });
+      expect(getSpy).not.toHaveBeenCalled();
+
+      // Remembered last note prewarmed in QueryClient resolves with 0 HTTP requests while fresh & SSE healthy.
+      storage.setItem(`outpost.notes.last.${userID}`, JSON.stringify({ note: 'itm_saved', in: 'all' }));
+      qc.setQueryData(['notes', userID, 'note', 'itm_saved'], { id: 'itm_saved', in_note_folder: true });
+      const remembered = await noteToResume(userID, new AbortController().signal, qc);
+      expect(remembered).toEqual({ note: 'itm_saved', in: 'all' });
+      expect(getNoteSpy).not.toHaveBeenCalled();
+      expect(getSpy).not.toHaveBeenCalled();
+
+      // When SSE is unhealthy (e.g. cold reload before SSE connects), cached data is stale -> falls back to server!
+      setWorkspaceSSETokenHealthy(sseToken, false);
+      getNoteSpy.mockResolvedValueOnce({ id: 'itm_saved', in_note_folder: true } as notesApi.NoteDocument);
+      const validated = await noteToResume(userID, new AbortController().signal, qc);
+      expect(validated).toEqual({ note: 'itm_saved', in: 'all' });
+      expect(getNoteSpy).toHaveBeenCalledTimes(1);
+
+      // Empty cached list also falls back to server even when SSE is healthy.
+      setWorkspaceSSETokenHealthy(sseToken, true);
+      storage.removeItem(`outpost.notes.last.${userID}`);
+      qc.setQueryData(allListKey, { pages: [{ items: [] }], pageParams: [undefined] });
+      getSpy.mockResolvedValueOnce({
+        data: { items: [{ id: 'itm_server', modified_at: '2026-12-24T16:00:00Z' }] },
+        response: new Response(null, { status: 200 }),
+      } as never);
+      const fromServer = await noteToResume(userID, new AbortController().signal, qc);
+      expect(fromServer).toEqual({ note: 'itm_server' });
+      expect(getSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      setWorkspaceSSETokenHealthy(sseToken, false);
+      qc.clear();
+    }
   });
 });

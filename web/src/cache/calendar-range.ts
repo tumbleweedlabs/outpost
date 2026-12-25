@@ -4,6 +4,7 @@ import { toWallClock } from '../lib/date-time';
 
 type CalendarEventResource = components['schemas']['CalendarEventResource'];
 type BirthdayOccurrence = components['schemas']['BirthdayOccurrence'];
+type TaskResource = components['schemas']['TaskResource'];
 
 export interface CalendarOccurrencesResult {
   readonly items: CalendarEventResource[];
@@ -129,6 +130,52 @@ export function findCoveringCalendarBirthdays(
       cachedFrom === from && cachedTo === to
         ? data
         : data.filter((item) => item.date >= from && item.date <= to);
+    best = {
+      data: sliced,
+      dataUpdatedAt: updatedAt,
+    };
+  }
+  return best;
+}
+
+/**
+ * Finds a fresh, non-invalidated cached Calendar-Tasks query for `userID` and
+ * `timezone` whose inclusive `[cachedFrom, cachedTo]` covers `[from, to]` and
+ * slices tasks whose `due_date` falls within `[from, to]`.
+ */
+export function findCoveringCalendarTasks(
+  queryClient: QueryClient,
+  userID: string,
+  from: string,
+  to: string,
+  timezone: string,
+): CoveringSlice<TaskResource[]> | undefined {
+  if (!userID || !from || !to || !timezone) return undefined;
+  const queries = queryClient.getQueryCache().findAll({
+    queryKey: ['tasks', userID, 'calendar'],
+  });
+
+  let best: CoveringSlice<TaskResource[]> | undefined;
+  for (const query of queries) {
+    if (query.state.status !== 'success' || query.state.isInvalidated) continue;
+    const key = query.queryKey;
+    if (key.length < 6) continue;
+    const cachedFrom = key[3];
+    const cachedTo = key[4];
+    const cachedZone = key[5];
+    if (typeof cachedFrom !== 'string' || typeof cachedTo !== 'string' || cachedZone !== timezone) {
+      continue;
+    }
+    if (cachedFrom > from || cachedTo < to) continue;
+    const data = query.state.data as TaskResource[] | undefined;
+    if (!Array.isArray(data)) continue;
+    const updatedAt = query.state.dataUpdatedAt;
+    if (best && best.dataUpdatedAt >= updatedAt) continue;
+
+    const sliced =
+      cachedFrom === from && cachedTo === to
+        ? data
+        : data.filter((task) => Boolean(task.due_date) && task.due_date! >= from && task.due_date! <= to);
     best = {
       data: sliced,
       dataUpdatedAt: updatedAt,

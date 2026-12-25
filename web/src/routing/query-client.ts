@@ -13,6 +13,7 @@ import { QueryClient, type Query } from '@tanstack/react-query';
  */
 export const DELTA_SYNCED_QUERY_ROOTS: ReadonlySet<string> = new Set([
   'mail',
+  'mail-identities',
   'calendar',
   'calendar-birthdays',
   'contacts',
@@ -81,7 +82,11 @@ export function shouldRefetchOnWindowFocus(query: Pick<Query, 'queryKey'>): bool
  */
 export function defaultQueryStaleTime(query: Pick<Query, 'queryKey' | 'state'>): number {
   const key = query.queryKey;
-  if (!isDeltaSyncedQueryKey(key) || !isWorkspaceSSEHealthy()) return 0;
+  if (!isDeltaSyncedQueryKey(key)) return 0;
+  if (!isWorkspaceSSEHealthy()) {
+    // Preserve the 30s deduplication window for preferences during pre-SSE boot or SSE drops.
+    return key[0] === 'settings' && key[1] === 'preferences' ? 30_000 : 0;
+  }
   const sub = typeof key[2] === 'string' ? key[2] : '';
   if (sub && ALWAYS_STALE_SUBKEYS.has(sub)) return 0;
   if (key[0] === 'mail' && sub === 'message-html') {
