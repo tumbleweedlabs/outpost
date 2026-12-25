@@ -124,6 +124,36 @@ export interface PreparedMailHtml {
 const RASTER_DATA_URL_RE =
   /^data:image\/(png|jpeg|jpg|gif|webp|avif|bmp)(?:;[a-z0-9=._-]+)*;base64,[A-Za-z0-9+/=\s]*$/i;
 
+const EMBEDDED_RASTER_DATA_URL_RE =
+  /data:image\/(?:png|jpeg|jpg|gif|webp|avif|bmp)(?:;[a-z0-9=._-]+)*;base64,([A-Za-z0-9+/=]+)/gi;
+
+function estimateBase64DecodedBytes(b64: string): number {
+  const len = b64.length;
+  if (len === 0) return 0;
+  let padding = 0;
+  if (b64.endsWith('==')) {
+    padding = 2;
+  } else if (b64.endsWith('=')) {
+    padding = 1;
+  }
+  return Math.max(0, Math.floor((len * 3) / 4) - padding);
+}
+
+function countEmbeddedRasterDataUrls(html: string): {
+  readonly uniqueCount: number;
+  readonly totalBytes: number;
+} {
+  const seen = new Set<string>();
+  let totalBytes = 0;
+  for (const match of html.matchAll(EMBEDDED_RASTER_DATA_URL_RE)) {
+    const full = match[0];
+    const b64 = match[1] ?? '';
+    seen.add(full);
+    totalBytes += estimateBase64DecodedBytes(b64);
+  }
+  return { uniqueCount: seen.size, totalBytes };
+}
+
 /**
  * Classifies a link URL against the exact Outpost mail sanitizer scheme allowlist
  * (`https:`, `http:`, `mailto:`, `tel:` — matching `internal/mail/mailhtml/urls.go`).
@@ -453,6 +483,11 @@ export function prepareMailHtmlDocument(
   html = ensureViewportMeta(html);
   html = replaceMetaCsp(html, effectiveCsp);
 
+  const fallbackEmbedded =
+    options.inlineImagesEmbedded === undefined || options.inlineImageBytesUsed === undefined
+      ? countEmbeddedRasterDataUrls(html)
+      : null;
+
   return {
     messageId: doc.id,
     html,
@@ -464,8 +499,8 @@ export function prepareMailHtmlDocument(
     remoteImageCount: doc.remote_image_count,
     senderAddress: doc.sender_address,
     senderAlwaysLoads: doc.sender_always_loads,
-    inlineImagesEmbedded: options.inlineImagesEmbedded ?? 0,
-    inlineImageBytesUsed: options.inlineImageBytesUsed ?? 0,
+    inlineImagesEmbedded: options.inlineImagesEmbedded ?? fallbackEmbedded?.uniqueCount ?? 0,
+    inlineImageBytesUsed: options.inlineImageBytesUsed ?? fallbackEmbedded?.totalBytes ?? 0,
   };
 }
 
@@ -573,6 +608,13 @@ export interface FetchAndPrepareMailHtmlOptions {
   readonly messageId: string;
   readonly accessToken: string;
   readonly loadRemote?: boolean;
+  /**
+   * When true (server advertises `mail_html_inline_cid`), passes `inline_cid=true`
+   * so the server embeds small raster `cid:` images (`<= 128 KiB` each, `<= 512 KiB`
+   * total) directly as `data:` URLs, skipping sequential `/inline?cid=` fetches while
+   * keeping the client fallback for any larger inline images.
+   */
+  readonly inlineCid?: boolean;
   readonly protocolRevision?: number;
   readonly maxInlineImageBytes?: number;
   readonly signal?: AbortSignal;
@@ -600,7 +642,14 @@ export async function fetchAndPrepareMailHtml(
     Accept: 'application/json',
   };
 
-  const query = options.loadRemote ? '?load_remote=true' : '';
+  const queryParams: string[] = [];
+  if (options.loadRemote) {
+    queryParams.push('load_remote=true');
+  }
+  if (options.inlineCid) {
+    queryParams.push('inline_cid=true');
+  }
+  const query = queryParams.length > 0 ? `?${queryParams.join('&')}` : '';
   const htmlUrl = `${instanceOrigin}/api/v1/mail/messages/${encodeURIComponent(options.messageId)}/html${query}`;
   const htmlResponse = await fetchFn(htmlUrl, {
     method: 'GET',
@@ -616,9 +665,13 @@ export async function fetchAndPrepareMailHtml(
   const inlineImages = doc.inline_images ?? [];
 
   let html = doc.html;
-  let remainingBytes = maxBytes;
-  let embeddedCount = 0;
-  let usedBytes = 0;
+  // Count any raster `data:` URLs already embedded by the server (`inline_cid=true`)
+  // so they count toward the cumulative 48 MiB inline-image budget and metrics while
+  // skipping redundant sequential `/inline?cid=` fetches (#1403).
+  const serverInlined = countEmbeddedRasterDataUrls(html);
+  let embeddedCount = serverInlined.uniqueCount;
+  let usedBytes = serverInlined.totalBytes;
+  let remainingBytes = Math.max(0, maxBytes - usedBytes);
 
   // Enforce the cumulative 48 MiB inline-image budget sequentially BEFORE decoding
   // and base64-encoding each image so peak memory never exceeds the budget.
