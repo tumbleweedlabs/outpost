@@ -12,7 +12,7 @@
  * draining so an immediate reopen reattaches to the same active session).
  */
 import type { NoteRefreshSubscribe, WorkspaceEventDispatcher } from '../realtime/dispatcher';
-import type { NoteSession } from './note-session';
+import type { NoteDocument, NoteSession } from './note-session';
 
 export interface NoteSessionConsumer {
   onListsChanged?: () => void;
@@ -50,8 +50,14 @@ export interface NoteSessionLease {
   release: (options?: NoteSessionReleaseOptions) => void;
 }
 
+export interface NoteSessionSeed {
+  readonly initialDoc?: NoteDocument | null;
+  readonly queryClient?: import('@tanstack/react-query').QueryClient;
+  readonly skipInitialFetchIfFresh?: boolean;
+}
+
 export interface NoteSessionRegistry {
-  getOrCreate: (userID: string, itemID: string) => SharedNoteSessionEntry;
+  getOrCreate: (userID: string, itemID: string, seed?: NoteSessionSeed) => SharedNoteSessionEntry;
   peek: (userID: string, itemID: string) => SharedNoteSessionEntry | undefined;
   retain: (entry: SharedNoteSessionEntry, consumer?: NoteSessionConsumer) => NoteSessionLease;
   acquire: (userID: string, itemID: string, consumer?: NoteSessionConsumer) => NoteSessionLease;
@@ -129,7 +135,12 @@ const MAX_WARM_ENTRIES = 6;
 const MAX_WARM_DOC_CHARS = 1024 * 1024;
 
 export function createNoteSessionRegistry(
-  factory: (userID: string, itemID: string, hooks: NoteSessionRegistryHooks) => NoteSession,
+  factory: (
+    userID: string,
+    itemID: string,
+    hooks: NoteSessionRegistryHooks,
+    seed?: NoteSessionSeed,
+  ) => NoteSession,
 ): NoteSessionRegistry {
   // Active (refCount > 0) and draining entries.
   const entries = new Map<string, InternalEntry>();
@@ -211,7 +222,7 @@ export function createNoteSessionRegistry(
     return snap.doc !== null && !snap.problem && !snap.offline;
   }
 
-  function getOrCreate(userID: string, itemID: string): InternalEntry {
+  function getOrCreate(userID: string, itemID: string, seed?: NoteSessionSeed): InternalEntry {
     const key = noteSessionKey(userID, itemID);
     const active = entries.get(key);
     if (active) return active;
@@ -239,10 +250,15 @@ export function createNoteSessionRegistry(
       evicted: false,
     };
 
-    const session = factory(userID, itemID, {
-      subscribeRefresh: refreshBridge.subscribe,
-      onListsChanged: () => notifyListsChanged(internal),
-    });
+    const session = factory(
+      userID,
+      itemID,
+      {
+        subscribeRefresh: refreshBridge.subscribe,
+        onListsChanged: () => notifyListsChanged(internal),
+      },
+      seed,
+    );
 
     Object.assign(internal, { session });
     staging.set(key, internal);

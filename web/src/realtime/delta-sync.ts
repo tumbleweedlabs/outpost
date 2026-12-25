@@ -458,6 +458,7 @@ function buildDeleteSpec(userID: string, change: SyncChangeItem): DeleteSpec | n
           ['contacts', userID, 'books'],
           ['contacts', userID, 'groups'],
           ['contacts', userID, 'group-members'],
+          ['contacts', userID, 'memberships'],
         ],
       };
     }
@@ -696,6 +697,7 @@ function buildUpsertTargets(
             ['contacts', userID, 'books'],
             ['contacts', userID, 'groups'],
             ['contacts', userID, 'group-members'],
+            ['contacts', userID, 'memberships'],
             ['contacts', userID, 'search'],
           ],
           staleDetailPrefixes: id ? [['contacts', userID, 'card', id]] : undefined,
@@ -718,6 +720,7 @@ function buildUpsertTargets(
           prefixes: [
             ['contacts', userID, 'groups'],
             ['contacts', userID, 'group-members'],
+            ['contacts', userID, 'memberships'],
             ['contacts', userID, 'list'],
           ],
         };
@@ -1717,6 +1720,7 @@ export function dispatchLivePillarEvent(
           invalidateScoped(['contacts', userID, 'books']);
           invalidateScoped(['contacts', userID, 'groups']);
           invalidateScoped(['contacts', userID, 'group-members']);
+          invalidateScoped(['contacts', userID, 'memberships']);
           invalidateScoped(['contacts', userID, 'search']);
           invalidateMailVIPQueriesOnContactChange(queryClient, userID, rt);
           ctx.queueBirthdayRefresh();
@@ -1735,6 +1739,7 @@ export function dispatchLivePillarEvent(
         if (rt === 'contact_group') {
           invalidateScoped(['contacts', userID, 'groups']);
           invalidateScoped(['contacts', userID, 'group-members']);
+          invalidateScoped(['contacts', userID, 'memberships']);
           invalidateScoped(['contacts', userID, 'list']);
           break;
         }
@@ -1821,6 +1826,7 @@ export function dispatchLivePillarEvent(
 
     case 'notes':
       if (eventName === 'item.changed' && rt === 'scratchpad') {
+        invalidateScoped(['notes', userID, 'scratchpad']);
         ctx.notifyNoteRefresh({ itemID: 'scratchpad', reconnect: false });
         break;
       }

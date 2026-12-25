@@ -44,9 +44,52 @@ export function isDeltaSyncedQueryKey(queryKey: readonly unknown[]): boolean {
   return typeof root === 'string' && DELTA_SYNCED_QUERY_ROOTS.has(root);
 }
 
+export const DELTA_SYNCED_STALE_TIME_MS = 5 * 60_000;
+/**
+ * Keep warmed queries retained in memory for 30 minutes even when their App
+ * has not been mounted yet (TanStack Query's 5-minute default gcTime would
+ * evict background-warmed Apps before a user switches to them).
+ */
+export const DEFAULT_QUERY_GC_TIME_MS = 30 * 60_000;
+
+const ALWAYS_STALE_SUBKEYS: ReadonlySet<string> = new Set([
+  'search',
+  'link-search',
+  'folder-picker-search',
+  'trash',
+  'calendar-trash',
+  'deleted',
+  'memberships',
+  'merge-preview',
+  'reminders',
+]);
+
 export function shouldRefetchOnWindowFocus(query: Pick<Query, 'queryKey'>): boolean {
   if (!isDeltaSyncedQueryKey(query.queryKey)) return true;
   return !isWorkspaceSSEHealthy();
+}
+
+/**
+ * Delta-backed `staleTime`: while Workspace SSE is healthy, cached delta-synced
+ * queries stay fresh across warm App switches, Mail View switches, prewarmed
+ * thread/Note opens, and Calendar range switches (0 redundant mount refetches)
+ * until surgically invalidated by SSE/delta-sync or local mutations.
+ *
+ * Excludes search/trash/transient views and any Mail HTML document with
+ * `remote_images_loaded: true` (or `'remote'` key) so Admin proxy changes are
+ * always re-checked on mount.
+ */
+export function defaultQueryStaleTime(query: Pick<Query, 'queryKey' | 'state'>): number {
+  const key = query.queryKey;
+  if (!isDeltaSyncedQueryKey(key) || !isWorkspaceSSEHealthy()) return 0;
+  const sub = typeof key[2] === 'string' ? key[2] : '';
+  if (sub && ALWAYS_STALE_SUBKEYS.has(sub)) return 0;
+  if (key[0] === 'mail' && sub === 'message-html') {
+    if (key[4] === 'remote') return 0;
+    const data = query.state.data as { readonly remote_images_loaded?: boolean } | undefined;
+    if (data?.remote_images_loaded) return 0;
+  }
+  return DELTA_SYNCED_STALE_TIME_MS;
 }
 
 export function createWebQueryClient(): QueryClient {
@@ -54,6 +97,8 @@ export function createWebQueryClient(): QueryClient {
     defaultOptions: {
       queries: {
         retry: 1,
+        gcTime: DEFAULT_QUERY_GC_TIME_MS,
+        staleTime: defaultQueryStaleTime,
         refetchOnWindowFocus: shouldRefetchOnWindowFocus,
       },
     },

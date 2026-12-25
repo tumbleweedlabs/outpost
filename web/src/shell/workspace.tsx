@@ -131,6 +131,80 @@ function WorkspaceChrome({ user }: { user: User }) {
     },
   });
   dispatcherRef.current = dispatcher;
+
+  // Lazy-load the coordinated leader-tab background warm-up scheduler after
+  // first paint so it stays completely out of the initial /mail & entry JS bundles.
+  const warmupRef = useRef<{ stop(): void; notifyNavigation(app: CoreAppId | null): void } | null>(null);
+  useEffect(() => {
+    if (!cacheHydrationReady) return;
+    let cancelled = false;
+    let rafId: number | null = null;
+    let timerId: ReturnType<typeof setTimeout> | null = null;
+    let booted = false;
+    const boot = () => {
+      if (booted || cancelled) return;
+      booted = true;
+      rafId = null;
+      timerId = null;
+      void import('../cache/warmup')
+        .then(({ createWarmupScheduler }) => {
+          if (cancelled) return;
+          const scheduler = createWarmupScheduler({
+            userID: user.id,
+            queryClient,
+            activeApp: activeCoreAppRef.current,
+            dispatcher,
+          });
+          warmupRef.current = scheduler;
+          scheduler.start();
+        })
+        .catch(() => undefined);
+    };
+    const isHidden = typeof document !== 'undefined' && document.hidden;
+    const onVisibilityChange = () => {
+      if (typeof document !== 'undefined' && document.hidden && !booted) {
+        if (rafId !== null && typeof window !== 'undefined' && typeof window.cancelAnimationFrame === 'function') {
+          window.cancelAnimationFrame(rafId);
+          rafId = null;
+        }
+        timerId = setTimeout(boot, 0);
+      }
+    };
+    if (!isHidden && typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function') {
+      rafId = window.requestAnimationFrame(boot);
+      if (typeof document !== 'undefined') {
+        document.addEventListener('visibilitychange', onVisibilityChange);
+      }
+    } else {
+      timerId = setTimeout(boot, 0);
+    }
+    return () => {
+      cancelled = true;
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', onVisibilityChange);
+      }
+      if (rafId !== null && typeof window !== 'undefined' && typeof window.cancelAnimationFrame === 'function') {
+        window.cancelAnimationFrame(rafId);
+      }
+      if (timerId !== null) clearTimeout(timerId);
+      warmupRef.current?.stop();
+      warmupRef.current = null;
+    };
+  }, [cacheHydrationReady, dispatcher, queryClient, user.id]);
+
+  // Immediately yield/abort in-flight background warm-up fetches on navigation
+  // and re-prioritize the newly active App after frame 1.
+  const prevWarmupNavRef = useRef<string | null>(null);
+  useEffect(() => {
+    const navKey = `${activeCoreApp ?? ''}|${scrollResetKey}`;
+    if (prevWarmupNavRef.current === null) {
+      prevWarmupNavRef.current = navKey;
+      return;
+    }
+    if (prevWarmupNavRef.current === navKey) return;
+    prevWarmupNavRef.current = navKey;
+    warmupRef.current?.notifyNavigation(activeCoreApp);
+  }, [activeCoreApp, scrollResetKey]);
   useEffect(
     () =>
       registerUnauthorizedHandler(() => {
