@@ -3,6 +3,8 @@ package loadgate
 import (
 	"errors"
 	"fmt"
+	"slices"
+	"strings"
 	"time"
 )
 
@@ -15,21 +17,38 @@ type Limits struct {
 	// MinLatencySamples is the fewest list and the fewest search requests,
 	// each, that a P95 is taken from.
 	MinLatencySamples int
+	// MinEndpointSamples is the fewest samples each hot list endpoint must
+	// collect during the load phase so per-endpoint percentiles are not
+	// dominated by a single outlier.
+	MinEndpointSamples int
+	// RequiredEndpoints, when non-empty, names hot list endpoint metric keys
+	// that must each record at least MinEndpointSamples (or 1 if unset) samples
+	// during the load phase.
+	RequiredEndpoints []string
 }
 
 // DefaultLimits returns ADR-0017's targets: 85 MB (decimal) of idle RSS and a
-// sub-second cold start, with P95s taken from at least 200 requests each.
+// sub-second cold start, with P95s taken from at least 200 requests each and
+// at least 25 samples per tracked hot list endpoint.
 func DefaultLimits() Limits {
-	return Limits{IdleRSSBytes: 85 * 1000 * 1000, ColdStartMedian: time.Second, MinLatencySamples: 200}
+	return Limits{
+		IdleRSSBytes:       85 * 1000 * 1000,
+		ColdStartMedian:    time.Second,
+		MinLatencySamples:  200,
+		MinEndpointSamples: 25,
+	}
 }
 
 // LatencySummary describes one group of timed requests.
 type LatencySummary struct {
-	Samples     int                `json:"samples"`
-	P50MS       float64            `json:"p50_ms"`
-	P95MS       float64            `json:"p95_ms"`
-	MaxMS       float64            `json:"max_ms"`
-	EndpointP95 map[string]float64 `json:"endpoint_p95_ms,omitempty"`
+	Samples         int                `json:"samples"`
+	P50MS           float64            `json:"p50_ms"`
+	P95MS           float64            `json:"p95_ms"`
+	MaxMS           float64            `json:"max_ms"`
+	EndpointP50     map[string]float64 `json:"endpoint_p50_ms,omitempty"`
+	EndpointP95     map[string]float64 `json:"endpoint_p95_ms,omitempty"`
+	EndpointMax     map[string]float64 `json:"endpoint_max_ms,omitempty"`
+	EndpointSamples map[string]int     `json:"endpoint_samples,omitempty"`
 }
 
 // ActivityResult records whether one concurrent load activity did its work.
@@ -129,12 +148,56 @@ func Evaluate(r *Results, limits Limits, budgets *Budgets, budgetErr error) {
 		"%d list and %d search requests while the load ran (want at least %d each)",
 		r.List.Samples, r.Search.Samples, limits.MinLatencySamples)
 
+	if len(limits.RequiredEndpoints) > 0 {
+		minPerEndpoint := max(1, limits.MinEndpointSamples)
+		var missing []string
+		for _, ep := range limits.RequiredEndpoints {
+			if len(r.List.EndpointSamples) > 0 {
+				if got := r.List.EndpointSamples[ep]; got < minPerEndpoint {
+					missing = append(missing, fmt.Sprintf("%s (%d<%d)", ep, got, minPerEndpoint))
+				}
+			} else if _, ok := r.List.EndpointP95[ep]; !ok {
+				missing = append(missing, ep)
+			}
+		}
+		slices.Sort(missing)
+		if len(missing) == 0 {
+			add("hot_endpoints", true, "all %d tracked hot endpoints sampled (>= %d each)", len(limits.RequiredEndpoints), minPerEndpoint)
+		} else {
+			add("hot_endpoints", false, "%d of %d tracked hot endpoints under-sampled: %s",
+				len(missing), len(limits.RequiredEndpoints), strings.Join(missing, ", "))
+		}
+	}
+
 	switch {
 	case budgets != nil:
 		add("list_p95", r.List.Samples > 0 && r.List.P95MS <= budgets.ListP95MS,
 			"P95 %.1f ms over %d requests (budget %.1f ms)", r.List.P95MS, r.List.Samples, budgets.ListP95MS)
 		add("search_p95", r.Search.Samples > 0 && r.Search.P95MS <= budgets.SearchP95MS,
 			"P95 %.1f ms over %d requests (budget %.1f ms)", r.Search.P95MS, r.Search.Samples, budgets.SearchP95MS)
+		if len(budgets.EndpointP95MS) > 0 {
+			eps := make([]string, 0, len(budgets.EndpointP95MS))
+			for ep := range budgets.EndpointP95MS {
+				eps = append(eps, ep)
+			}
+			slices.Sort(eps)
+			var failures []string
+			for _, ep := range eps {
+				got, ok := r.List.EndpointP95[ep]
+				if !ok {
+					failures = append(failures, fmt.Sprintf("%s (no samples)", ep))
+					continue
+				}
+				if limit := budgets.EndpointP95MS[ep]; got > limit {
+					failures = append(failures, fmt.Sprintf("%s %.1fms>%.1fms", ep, got, limit))
+				}
+			}
+			if len(failures) == 0 {
+				add("endpoint_p95", true, "all %d budgeted hot endpoints within per-endpoint P95 budgets", len(eps))
+			} else {
+				add("endpoint_p95", false, "%d of %d budgeted endpoints failed: %s", len(failures), len(eps), strings.Join(failures, ", "))
+			}
+		}
 	default:
 		reason := "no latency budget"
 		if budgetErr != nil {
@@ -156,12 +219,12 @@ func Evaluate(r *Results, limits Limits, budgets *Budgets, budgetErr error) {
 	}
 }
 
-// FailedBesidesLatency names the failed checks other than the two P95
+// FailedBesidesLatency names the failed checks other than the latency P95
 // budgets. A run that fails any of them must not become a baseline.
 func (r *Results) FailedBesidesLatency() []string {
 	var names []string
 	for _, c := range r.Checks {
-		if !c.Pass && c.Name != "list_p95" && c.Name != "search_p95" {
+		if !c.Pass && c.Name != "list_p95" && c.Name != "search_p95" && c.Name != "endpoint_p95" {
 			names = append(names, c.Name)
 		}
 	}

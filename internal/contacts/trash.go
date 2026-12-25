@@ -588,14 +588,11 @@ func (s *Service) RestoreTrashContactToBook(ctx context.Context, p *authctx.Prin
 			}
 		}
 
-		restored, err = s.InsertContactTx(ctx, q, origin, workspace, book.ID, contactID, uid, davName, card)
-		if err != nil {
-			return err
-		}
-
 		// Preserve any Mail VIP linked to this Contact when Restore reassigns a
 		// fresh Contact ID (synced Address Book after upstream delete completed).
-		// Inserting into contacts before deleting from contact_trash also keeps
+		// Repointing before InsertContactTx lets ContactFollowHook immediately
+		// see the repointed mail_vips row and re-materialize its emails, while
+		// inserting into contacts before deleting from contact_trash keeps
 		// cleanup_mail_vips_on_contact_trash_delete from dropping the VIP link.
 		if contactID != trashed.ID {
 			if err := q.RepointMailVIPContact(ctx, sqlcgen.RepointMailVIPContactParams{
@@ -605,6 +602,11 @@ func (s *Service) RestoreTrashContactToBook(ctx context.Context, p *authctx.Prin
 			}); err != nil {
 				return err
 			}
+		}
+
+		restored, err = s.InsertContactTx(ctx, q, origin, workspace, book.ID, contactID, uid, davName, card)
+		if err != nil {
+			return err
 		}
 
 		if _, err := q.DeleteContactTrash(ctx, sqlcgen.DeleteContactTrashParams{
@@ -1026,9 +1028,6 @@ func (s *Service) RestoreTrashAddressBook(ctx context.Context, p *authctx.Princi
 				}
 			}
 
-			if _, err := s.InsertContactTx(ctx, q, origin, workspace, restoredBook.ID, contactID, uid, davName, card); err != nil {
-				return err
-			}
 			if contactID != tc.ID {
 				if err := q.RepointMailVIPContact(ctx, sqlcgen.RepointMailVIPContactParams{
 					NewContactID: sql.NullString{String: contactID, Valid: true},
@@ -1037,6 +1036,9 @@ func (s *Service) RestoreTrashAddressBook(ctx context.Context, p *authctx.Princi
 				}); err != nil {
 					return err
 				}
+			}
+			if _, err := s.InsertContactTx(ctx, q, origin, workspace, restoredBook.ID, contactID, uid, davName, card); err != nil {
+				return err
 			}
 			restoredTrashContactIDs = append(restoredTrashContactIDs, tc.ID)
 		}

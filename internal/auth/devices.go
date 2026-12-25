@@ -50,6 +50,7 @@ type Device struct {
 	LastSeenAt        time.Time  `json:"last_seen_at"`
 	IdleExpiresAt     *time.Time `json:"idle_expires_at"`
 	AbsoluteExpiresAt *time.Time `json:"absolute_expires_at"`
+	SharedDevice      bool       `json:"shared_device,omitempty"`
 	IsCurrent         bool       `json:"is_current"`
 }
 
@@ -65,6 +66,7 @@ type rawDeviceRow struct {
 	LastSeenAt        string
 	IdleExpiresAt     sql.NullString
 	AbsoluteExpiresAt sql.NullString
+	SharedDevice      int64
 }
 
 // ListDevices returns keyset-paginated active browser sessions (ses_*),
@@ -83,14 +85,16 @@ func (s *Service) ListDevices(ctx context.Context, p *authctx.Principal, rawCurs
 	now := s.clock.Now().UTC()
 	nowStr := db.FormatTime(now)
 	revCutoff := db.FormatTime(now.Add(-driveRevocationRetention))
+	sharedCutoff := db.FormatTime(now.Add(-s.SharedDeviceIdleDuration()))
 
 	var rows []rawDeviceRow
 	if strings.TrimSpace(rawCursor) == "" {
 		firstRows, qerr := s.store.Queries().ListActiveDevicesFirstPage(ctx, sqlcgen.ListActiveDevicesFirstPageParams{
-			UserID:           p.UserID,
-			Now:              nowStr,
-			RevocationCutoff: revCutoff,
-			PageLimit:        int64(normLimit + 1),
+			UserID:             p.UserID,
+			Now:                nowStr,
+			RevocationCutoff:   revCutoff,
+			SharedDeviceCutoff: sharedCutoff,
+			PageLimit:          int64(normLimit + 1),
 		})
 		if qerr != nil {
 			return pagination.Page[Device]{}, qerr
@@ -109,6 +113,7 @@ func (s *Service) ListDevices(ctx context.Context, p *authctx.Principal, rawCurs
 				LastSeenAt:        r.LastSeenAt,
 				IdleExpiresAt:     r.IdleExpiresAt,
 				AbsoluteExpiresAt: r.AbsoluteExpiresAt,
+				SharedDevice:      r.SharedDevice,
 			})
 		}
 	} else {
@@ -117,12 +122,13 @@ func (s *Service) ListDevices(ctx context.Context, p *authctx.Principal, rawCurs
 			return pagination.Page[Device]{}, cerr
 		}
 		afterRows, qerr := s.store.Queries().ListActiveDevicesAfterCursor(ctx, sqlcgen.ListActiveDevicesAfterCursorParams{
-			UserID:           p.UserID,
-			Now:              nowStr,
-			CursorCreatedAt:  cur.Timestamp,
-			CursorID:         cur.ID,
-			RevocationCutoff: revCutoff,
-			PageLimit:        int64(normLimit + 1),
+			UserID:             p.UserID,
+			Now:                nowStr,
+			CursorCreatedAt:    cur.Timestamp,
+			CursorID:           cur.ID,
+			RevocationCutoff:   revCutoff,
+			SharedDeviceCutoff: sharedCutoff,
+			PageLimit:          int64(normLimit + 1),
 		})
 		if qerr != nil {
 			return pagination.Page[Device]{}, qerr
@@ -141,14 +147,16 @@ func (s *Service) ListDevices(ctx context.Context, p *authctx.Principal, rawCurs
 				LastSeenAt:        r.LastSeenAt,
 				IdleExpiresAt:     r.IdleExpiresAt,
 				AbsoluteExpiresAt: r.AbsoluteExpiresAt,
+				SharedDevice:      r.SharedDevice,
 			})
 		}
 	}
 
+	sharedIdleDur := s.SharedDeviceIdleDuration()
 	items := make([]Device, 0, len(rows))
 	rawByID := make(map[string]string, len(rows))
 	for _, r := range rows {
-		items = append(items, deviceFromRow(r, p))
+		items = append(items, deviceFromRow(r, p, sharedIdleDur))
 		rawByID[r.ID] = r.CreatedAt
 	}
 
@@ -348,9 +356,9 @@ func (s *Service) WipeLockedDriveDevice(ctx context.Context, p *authctx.Principa
 	})
 }
 
-func deviceFromRow(r rawDeviceRow, p *authctx.Principal) Device {
+func deviceFromRow(r rawDeviceRow, p *authctx.Principal, sharedIdleDur time.Duration) Device {
 	createdAt, _ := parseTimestamp(r.CreatedAt)
-	lastSeenAt, _ := parseTimestamp(r.LastSeenAt)
+	lastSeenAt, lastSeenErr := parseTimestamp(r.LastSeenAt)
 
 	var idleExp *time.Time
 	if r.IdleExpiresAt.Valid && r.IdleExpiresAt.String != "" {
@@ -362,6 +370,18 @@ func deviceFromRow(r rawDeviceRow, p *authctx.Principal) Device {
 	if r.AbsoluteExpiresAt.Valid && r.AbsoluteExpiresAt.String != "" {
 		if t, err := parseTimestamp(r.AbsoluteExpiresAt.String); err == nil {
 			absExp = &t
+		}
+	}
+	if r.Kind == DeviceKindBrowser && r.SharedDevice != 0 && idleExp != nil {
+		if sharedIdleDur > 0 && lastSeenErr == nil {
+			if policyCap := lastSeenAt.Add(sharedIdleDur); policyCap.Before(*idleExp) {
+				capped := policyCap
+				idleExp = &capped
+			}
+		}
+		if absExp != nil && absExp.Before(*idleExp) {
+			capped := *absExp
+			idleExp = &capped
 		}
 	}
 
@@ -401,6 +421,7 @@ func deviceFromRow(r rawDeviceRow, p *authctx.Principal) Device {
 		LastSeenAt:        lastSeenAt,
 		IdleExpiresAt:     idleExp,
 		AbsoluteExpiresAt: absExp,
+		SharedDevice:      r.Kind == DeviceKindBrowser && r.SharedDevice != 0,
 		IsCurrent:         isCurrent,
 	}
 }

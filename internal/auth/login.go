@@ -26,6 +26,7 @@ type LoginInput struct {
 	TOTPCode     string
 	RecoveryCode string
 	Next         string
+	SharedDevice bool
 	ClientIP     string
 	UserAgent    string
 }
@@ -58,6 +59,7 @@ type mfaLoginRequest struct {
 	totpCode     string
 	recoveryCode string
 	redirectTo   string
+	sharedDevice bool
 	clientIP     string
 	userAgent    string
 }
@@ -164,20 +166,21 @@ func (s *Service) Login(ctx context.Context, in LoginInput) (*LoginResult, error
 	if userRec.TOTPEnabled {
 		hasInlineMFA := strings.TrimSpace(in.TOTPCode) != "" || strings.TrimSpace(in.RecoveryCode) != ""
 		if !hasInlineMFA {
-			return s.createMFAChallenge(ctx, userRec, redirectTo, in.ClientIP, in.UserAgent)
+			return s.createMFAChallenge(ctx, userRec, redirectTo, in.SharedDevice, in.ClientIP, in.UserAgent)
 		}
 		return s.verifyMFAAndCreateSession(ctx, mfaLoginRequest{
 			user:         userRec,
 			totpCode:     in.TOTPCode,
 			recoveryCode: in.RecoveryCode,
 			redirectTo:   redirectTo,
+			sharedDevice: in.SharedDevice,
 			clientIP:     in.ClientIP,
 			userAgent:    in.UserAgent,
 		})
 	}
 
 	s.limiter.ResetUser(in.ClientIP, userRec.ID, userRec.Email, userRec.Username)
-	return s.issueSessionForUser(ctx, userRec, redirectTo, in.ClientIP, in.UserAgent, "password")
+	return s.issueSessionForUser(ctx, userRec, redirectTo, in.SharedDevice, in.ClientIP, in.UserAgent, "password")
 }
 
 // CompleteMFALogin finishes a two-step TOTP or recovery-code login challenge.
@@ -247,6 +250,7 @@ func (s *Service) CompleteMFALogin(ctx context.Context, in CompleteMFAInput) (*L
 		totpCode:     in.TOTPCode,
 		recoveryCode: in.RecoveryCode,
 		redirectTo:   redirectTo,
+		sharedDevice: ch.SharedDevice != 0,
 		clientIP:     in.ClientIP,
 		userAgent:    in.UserAgent,
 	})
@@ -263,7 +267,9 @@ func (s *Service) requireBuiltInLogin(ctx context.Context, q *sqlcgen.Queries) e
 func (s *Service) createMFAChallenge(
 	ctx context.Context,
 	userRec userRecord,
-	redirectTo, clientIP, userAgent string,
+	redirectTo string,
+	sharedDevice bool,
+	clientIP, userAgent string,
 ) (*LoginResult, error) {
 	rawToken, err := generateOpaqueToken(mfaTokenBytes)
 	if err != nil {
@@ -285,7 +291,8 @@ func (s *Service) createMFAChallenge(
 		return q.InsertMFAChallenge(ctx, sqlcgen.InsertMFAChallengeParams{
 			ID: challengeID, UserID: userRec.ID, TokenHash: hashOpaqueToken("mfa", rawToken),
 			NextUrl: redirectTo, ClientIp: strings.TrimSpace(clientIP), UserAgent: sanitizeUserAgent(userAgent),
-			CreatedAt: db.FormatTime(now), ExpiresAt: db.FormatTime(exp),
+			SharedDevice: boolToInt64(sharedDevice),
+			CreatedAt:    db.FormatTime(now), ExpiresAt: db.FormatTime(exp),
 		})
 	}); err != nil {
 		return nil, fmt.Errorf("auth: store mfa challenge: %w", err)
@@ -317,7 +324,7 @@ func (s *Service) verifyMFAAndCreateSession(ctx context.Context, req mfaLoginReq
 	}
 
 	now := s.clock.Now().UTC()
-	ps, err := s.prepareSession(now, req.clientIP, req.userAgent)
+	ps, err := s.prepareSession(now, req.clientIP, req.userAgent, req.sharedDevice)
 	if err != nil {
 		return nil, err
 	}
@@ -354,6 +361,10 @@ func (s *Service) verifyMFAAndCreateSession(ctx context.Context, req mfaLoginReq
 		}
 		createdSess = sess
 
+		meta := map[string]any{"method": "password+" + string(mfa.method)}
+		if ps.sharedDevice {
+			meta["shared_device"] = true
+		}
 		return insertAuditLog(ctx, q, ps.nowStr, auditEntry{
 			WorkspaceID: req.user.WorkspaceID,
 			ActorType:   "user",
@@ -362,7 +373,7 @@ func (s *Service) verifyMFAAndCreateSession(ctx context.Context, req mfaLoginReq
 			TargetType:  "session",
 			TargetID:    sess.ID,
 			ClientIP:    req.clientIP,
-			Metadata:    map[string]any{"method": "password+" + string(mfa.method)},
+			Metadata:    meta,
 		})
 	})
 	if err != nil {
@@ -396,10 +407,12 @@ func (s *Service) verifyMFAAndCreateSession(ctx context.Context, req mfaLoginReq
 func (s *Service) issueSessionForUser(
 	ctx context.Context,
 	userRec userRecord,
-	redirectTo, clientIP, userAgent, method string,
+	redirectTo string,
+	sharedDevice bool,
+	clientIP, userAgent, method string,
 ) (*LoginResult, error) {
 	now := s.clock.Now().UTC()
-	ps, err := s.prepareSession(now, clientIP, userAgent)
+	ps, err := s.prepareSession(now, clientIP, userAgent, sharedDevice)
 	if err != nil {
 		return nil, err
 	}
@@ -418,6 +431,10 @@ func (s *Service) issueSessionForUser(
 		}
 		createdSess = sess
 
+		meta := map[string]any{"method": method}
+		if ps.sharedDevice {
+			meta["shared_device"] = true
+		}
 		return insertAuditLog(ctx, q, ps.nowStr, auditEntry{
 			WorkspaceID: userRec.WorkspaceID,
 			ActorType:   "user",
@@ -426,7 +443,7 @@ func (s *Service) issueSessionForUser(
 			TargetType:  "session",
 			TargetID:    sess.ID,
 			ClientIP:    clientIP,
-			Metadata:    map[string]any{"method": method},
+			Metadata:    meta,
 		})
 	})
 	if err != nil {

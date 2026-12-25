@@ -118,6 +118,27 @@ func (i *Instance) startJobsManager(
 	}); err != nil {
 		return nil, fmt.Errorf("app: schedule auth pruning job: %w", err)
 	}
+	if err := jobsMgr.Register("maintenance.sweep_shared_device_sessions", jobs.PoolMaintenance, func(jctx context.Context, _ jobs.RunContext) error {
+		revoked, serr := authSvc.SweepExpiredSharedDeviceSessions(jctx)
+		if serr != nil {
+			return fmt.Errorf("sweep expired shared device sessions: %w", serr)
+		}
+		if revoked > 0 {
+			i.logger.InfoContext(jctx, "swept expired shared device sessions", "revoked", revoked)
+		}
+		return nil
+	}); err != nil {
+		return nil, fmt.Errorf("app: register shared device sweep job: %w", err)
+	}
+	if err := jobsMgr.SchedulePeriodic(jobs.PeriodicSpec{
+		Kind:        "maintenance.sweep_shared_device_sessions",
+		Pool:        jobs.PoolMaintenance,
+		Interval:    time.Minute,
+		DedupeKey:   "minute:maintenance.sweep_shared_device_sessions",
+		MaxAttempts: 3,
+	}); err != nil {
+		return nil, fmt.Errorf("app: schedule shared device sweep job: %w", err)
+	}
 	if err := jobsMgr.Register("maintenance.prune_abandoned_uploads", jobs.PoolMaintenance, func(jctx context.Context, _ jobs.RunContext) error {
 		pruned, perr := driveSvc.PruneExpiredUploads(jctx)
 		if perr != nil {

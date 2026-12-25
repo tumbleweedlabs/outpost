@@ -23,20 +23,31 @@ import (
 	"github.com/tumbleweedlabs/outpost/internal/settings"
 )
 
+// CurrentSessionStatus exposes server-authoritative lifecycle metadata for the
+// caller's active browser session on GET /api/v1/me and interactive keepalive calls.
+type CurrentSessionStatus struct {
+	ID                 string    `json:"id" doc:"Type-prefixed UUIDv7 session identifier (ses_...)."`
+	SharedDevice       bool      `json:"shared_device" doc:"True when this session is a Shared Device Session with no persistent browser cache, short inactivity timeout, 8-hour absolute cap, and last-tab close revocation."`
+	IdleExpiresAt      time.Time `json:"idle_expires_at" doc:"Effective sliding inactivity expiration timestamp (UTC RFC 3339)."`
+	AbsoluteExpiresAt  time.Time `json:"absolute_expires_at" doc:"Absolute maximum expiration timestamp (UTC RFC 3339)."`
+	IdleTimeoutSeconds int       `json:"idle_timeout_seconds" doc:"Configured inactivity timeout in seconds governing this session."`
+}
+
 // UserProfileResponse is the public-safe representation of an Outpost User.
 type UserProfileResponse struct {
-	ID              string     `json:"id" doc:"Type-prefixed UUIDv7 User identifier (usr_...)."`
-	WorkspaceID     string     `json:"workspace_id" doc:"Auth-derived Workspace identifier."`
-	Email           string     `json:"email" doc:"User email address."`
-	Username        string     `json:"username" doc:"User username."`
-	DisplayName     string     `json:"display_name" doc:"User display name."`
-	IsAdmin         bool       `json:"is_admin" doc:"True if this User holds Admin privileges."`
-	Status          string     `json:"status" enum:"active,suspended" doc:"User status."`
-	TOTPEnabled     bool       `json:"totp_enabled" doc:"True if TOTP MFA is active for this User."`
-	StepUpExpiresAt *time.Time `json:"step_up_expires_at,omitempty" doc:"UTC RFC 3339 timestamp when current 15-minute step-up re-authentication expires."`
-	PhotoETag       string     `json:"photo_etag,omitempty" doc:"Tag of the User's profile photo, present only when a photo is set. It changes with every new photo: read the photo at /api/v1/me/photo?v=<photo_etag>."`
-	CreatedAt       time.Time  `json:"created_at" doc:"Creation timestamp (UTC RFC 3339)."`
-	UpdatedAt       time.Time  `json:"updated_at" doc:"Last update timestamp (UTC RFC 3339)."`
+	ID              string                `json:"id" doc:"Type-prefixed UUIDv7 User identifier (usr_...)."`
+	WorkspaceID     string                `json:"workspace_id" doc:"Auth-derived Workspace identifier."`
+	Email           string                `json:"email" doc:"User email address."`
+	Username        string                `json:"username" doc:"User username."`
+	DisplayName     string                `json:"display_name" doc:"User display name."`
+	IsAdmin         bool                  `json:"is_admin" doc:"True if this User holds Admin privileges."`
+	Status          string                `json:"status" enum:"active,suspended" doc:"User status."`
+	TOTPEnabled     bool                  `json:"totp_enabled" doc:"True if TOTP MFA is active for this User."`
+	StepUpExpiresAt *time.Time            `json:"step_up_expires_at,omitempty" doc:"UTC RFC 3339 timestamp when current 15-minute step-up re-authentication expires."`
+	Session         *CurrentSessionStatus `json:"session,omitempty" doc:"Active browser session status and timeout metadata (present for cookie-authenticated web sessions; omitted for OAuth Bearer callers)."`
+	PhotoETag       string                `json:"photo_etag,omitempty" doc:"Tag of the User's profile photo, present only when a photo is set. It changes with every new photo: read the photo at /api/v1/me/photo?v=<photo_etag>."`
+	CreatedAt       time.Time             `json:"created_at" doc:"Creation timestamp (UTC RFC 3339)."`
+	UpdatedAt       time.Time             `json:"updated_at" doc:"Last update timestamp (UTC RFC 3339)."`
 }
 
 // SessionResponse represents an active revocable web session for a User.
@@ -49,6 +60,7 @@ type SessionResponse struct {
 	IdleExpiresAt     time.Time  `json:"idle_expires_at" doc:"Sliding idle expiration timestamp (UTC RFC 3339)."`
 	AbsoluteExpiresAt time.Time  `json:"absolute_expires_at" doc:"Absolute maximum expiration timestamp (UTC RFC 3339)."`
 	StepUpAt          *time.Time `json:"step_up_at,omitempty" doc:"Most recent step-up re-authentication timestamp (UTC RFC 3339)."`
+	SharedDevice      bool       `json:"shared_device,omitempty" doc:"True when this session is a Shared Device Session."`
 	Current           bool       `json:"current" doc:"True when this session is the caller's active session."`
 }
 
@@ -96,6 +108,7 @@ type loginRequestBody struct {
 	TOTPCode     string `json:"totp_code,omitempty" doc:"Optional 6-digit TOTP code for single-step MFA login."`
 	RecoveryCode string `json:"recovery_code,omitempty" doc:"Optional single-use recovery code for MFA login."`
 	Next         string `json:"next,omitempty" doc:"Optional same-origin relative redirect path."`
+	SharedDevice bool   `json:"shared_device,omitempty" doc:"When true, creates a Shared Device Session with a session-only cookie, short inactivity timeout, 8-hour absolute cap, and last-tab close revocation."`
 }
 
 type loginInput struct {
@@ -155,6 +168,19 @@ type stepUpResponseBody struct {
 
 type stepUpOutput struct {
 	Body stepUpResponseBody
+}
+
+type sharedSessionClosingInput struct {
+	TabID string `header:"X-Outpost-Tab-ID" required:"false" maxLength:"128" doc:"Optional opaque identifier of the closing tab so same-tab pagehide keepalive requests cannot cancel its close beacon."`
+}
+
+type sharedSessionClosingOutput struct {
+	CacheControl string `header:"Cache-Control"`
+}
+
+type sharedSessionActivityOutput struct {
+	CacheControl string `header:"Cache-Control"`
+	Body         CurrentSessionStatus
 }
 
 type getMeOutput struct {
@@ -280,7 +306,7 @@ func registerAuthRoutes(api huma.API, authedAPI huma.API, stepUpAPI huma.API, de
 		if res.Session != nil {
 			s := toSessionResponse(*res.Session)
 			out.Body.Session = &s
-			out.SetCookie = []string{buildSessionCookie(auth.UseSecureCookiesContext(ctx, deps.Config()), deps.Clock, res.SessionToken, res.SessionExpires).String()}
+			out.SetCookie = []string{buildSessionCookie(auth.UseSecureCookiesContext(ctx, deps.Config()), deps.Clock, res.SessionToken, res.SessionExpires, res.Session.SharedDevice).String()}
 		}
 		return out, nil
 	})
@@ -308,6 +334,7 @@ func registerAuthRoutes(api huma.API, authedAPI huma.API, stepUpAPI huma.API, de
 			TOTPCode:     input.Body.TOTPCode,
 			RecoveryCode: input.Body.RecoveryCode,
 			Next:         nextTarget,
+			SharedDevice: input.Body.SharedDevice,
 			ClientIP:     ci.IP,
 			UserAgent:    ci.UserAgent,
 		})
@@ -398,6 +425,60 @@ func registerAuthRoutes(api huma.API, authedAPI huma.API, stepUpAPI huma.API, de
 	})
 
 	huma.Register(authedAPI, huma.Operation{
+		OperationID:   "markSharedSessionClosing",
+		Method:        http.MethodPost,
+		Path:          "/api/v1/auth/shared-session/closing",
+		DefaultStatus: http.StatusNoContent,
+		Summary:       "Schedule 15-second close-grace revocation for a Shared Device Session",
+		Description:   "Invoked via pagehide keepalive/sendBeacon when the last tab of a Shared Device Session closes. Schedules session revocation after 15 seconds unless a reload or sibling tab speaks within the grace window. Personal sessions are untouched.",
+		Tags:          []string{"Auth"},
+		Security:      sessionSecurity,
+	}, func(ctx context.Context, input *sharedSessionClosingInput) (*sharedSessionClosingOutput, error) {
+		svc, err := resolveAuth(ctx)
+		if err != nil {
+			return nil, err
+		}
+		principal, err := requirePrincipal(ctx)
+		if err != nil {
+			return nil, err
+		}
+		if principal.AuthKind != authctx.AuthKindSession {
+			return nil, mapAuthError(ctx, deps.Logger, authctx.ErrUnauthenticated)
+		}
+		if err := svc.ScheduleSharedSessionClosing(ctx, principal, input.TabID); err != nil {
+			return nil, mapAuthError(ctx, deps.Logger, err)
+		}
+		return &sharedSessionClosingOutput{CacheControl: "no-store"}, nil
+	})
+
+	huma.Register(authedAPI, huma.Operation{
+		OperationID: "touchSharedSessionActivity",
+		Method:      http.MethodPost,
+		Path:        "/api/v1/auth/shared-session/activity",
+		Summary:     "Record interactive user activity and return updated session deadlines",
+		Description: "Slides the current browser session's inactivity deadline forward on explicit interactive user activity (such as clicking Stay signed in on the Shared Device idle warning) and returns the authoritative session deadlines.",
+		Tags:        []string{"Auth"},
+		Security:    sessionSecurity,
+	}, func(ctx context.Context, _ *struct{}) (*sharedSessionActivityOutput, error) {
+		svc, err := resolveAuth(ctx)
+		if err != nil {
+			return nil, err
+		}
+		principal, err := requirePrincipal(ctx)
+		if err != nil {
+			return nil, err
+		}
+		status := currentSessionStatus(svc, principal)
+		if status == nil {
+			return nil, mapAuthError(ctx, deps.Logger, authctx.ErrUnauthenticated)
+		}
+		return &sharedSessionActivityOutput{
+			CacheControl: "no-store",
+			Body:         *status,
+		}, nil
+	})
+
+	huma.Register(authedAPI, huma.Operation{
 		OperationID: "stepUpAuth",
 		Method:      http.MethodPost,
 		Path:        "/api/v1/auth/step-up",
@@ -471,6 +552,7 @@ func registerAuthRoutes(api huma.API, authedAPI huma.API, stepUpAPI huma.API, de
 		if err != nil {
 			return nil, err
 		}
+		profile.Session = currentSessionStatus(svc, principal)
 		return &getMeOutput{Body: profile}, nil
 	})
 
@@ -755,20 +837,13 @@ func buildLoginOutput(ctx context.Context, deps Dependencies, svc *auth.Service,
 	if res.Session != nil {
 		s := toSessionResponse(*res.Session)
 		out.Body.Session = &s
-		out.SetCookie = []string{buildSessionCookie(auth.UseSecureCookiesContext(ctx, deps.Config()), deps.Clock, res.SessionToken, res.SessionExpires).String()}
+		out.SetCookie = []string{buildSessionCookie(auth.UseSecureCookiesContext(ctx, deps.Config()), deps.Clock, res.SessionToken, res.SessionExpires, res.Session.SharedDevice).String()}
 	}
 	return out
 }
 
-func buildSessionCookie(secure bool, clk clock.Clock, rawToken string, expiresAt time.Time) *http.Cookie {
-	if clk == nil {
-		clk = clock.RealClock{}
-	}
-	maxAge := int(expiresAt.Sub(clk.Now().UTC()).Seconds())
-	if maxAge < 1 {
-		maxAge = 1
-	}
-	return &http.Cookie{
+func buildSessionCookie(secure bool, clk clock.Clock, rawToken string, expiresAt time.Time, sharedDevice bool) *http.Cookie {
+	c := &http.Cookie{
 		Name:     auth.SessionCookieNameForHTTPS(secure),
 		Value:    rawToken,
 		Path:     "/",
@@ -776,9 +851,23 @@ func buildSessionCookie(secure bool, clk clock.Clock, rawToken string, expiresAt
 		HttpOnly: true,
 		Secure:   secure,
 		SameSite: http.SameSiteLaxMode,
-		Expires:  expiresAt.UTC(),
-		MaxAge:   maxAge,
 	}
+	if sharedDevice {
+		// Session cookie: omit Expires and Max-Age so browsers without session
+		// restore drop the cookie on exit while server-side close-grace handles
+		// Chromium's "Continue where you left off".
+		return c
+	}
+	if clk == nil {
+		clk = clock.RealClock{}
+	}
+	maxAge := int(expiresAt.Sub(clk.Now().UTC()).Seconds())
+	if maxAge < 1 {
+		maxAge = 1
+	}
+	c.Expires = expiresAt.UTC()
+	c.MaxAge = maxAge
+	return c
 }
 
 func buildClearCookie(name string, secure bool) *http.Cookie {
@@ -845,6 +934,30 @@ func toUserProfile(u auth.User, stepUpExp *time.Time) UserProfileResponse {
 	}
 }
 
+func currentSessionStatus(svc *auth.Service, p *authctx.Principal) *CurrentSessionStatus {
+	if svc == nil || p == nil || p.AuthKind != authctx.AuthKindSession || p.TokenID == "" {
+		return nil
+	}
+	idleExp := p.SessionIdleExpiresAt
+	if idleExp == nil {
+		idleExp = p.ExpiresAt
+	}
+	absExp := p.SessionCookieExpiresAt
+	if absExp == nil {
+		absExp = idleExp
+	}
+	if idleExp == nil || absExp == nil {
+		return nil
+	}
+	return &CurrentSessionStatus{
+		ID:                 p.TokenID,
+		SharedDevice:       p.SharedDevice,
+		IdleExpiresAt:      idleExp.UTC(),
+		AbsoluteExpiresAt:  absExp.UTC(),
+		IdleTimeoutSeconds: svc.SessionIdleTimeoutSeconds(p.SharedDevice),
+	}
+}
+
 func toSessionResponse(s auth.Session) SessionResponse {
 	return SessionResponse{
 		ID:                s.ID,
@@ -855,6 +968,7 @@ func toSessionResponse(s auth.Session) SessionResponse {
 		IdleExpiresAt:     s.IdleExpiresAt,
 		AbsoluteExpiresAt: s.AbsoluteExpiresAt,
 		StepUpAt:          s.StepUpAt,
+		SharedDevice:      s.SharedDevice,
 		Current:           s.Current,
 	}
 }

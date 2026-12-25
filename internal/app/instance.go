@@ -456,6 +456,7 @@ func (i *Instance) Start(ctx context.Context) error {
 	jobsMgr.SetTaskDAVSyncHook(tasksSvc.SyncTaskIDsDAVTx)
 	calendarSvc.SetEventFollowHook(tasksSvc)
 	contactsSvc.SetContactFollowHook(tasksSvc)
+	contactsSvc.AddContactFollowHook(mailSvc)
 
 	syncConnSvc, err := i.startSyncConn(store, cryptoSvc, jobsMgr, providerOAuthSvc, calendarSvc, contactsSvc, sseHub)
 	if err != nil {

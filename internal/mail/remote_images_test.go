@@ -30,7 +30,7 @@ func TestSanitizeMessageHTMLCountsAndRewritesRemoteImages(t *testing.T) {
 		`<img src="https://cdn.example.com/a.png"><img src="http://127.0.0.1/b.png">` +
 		`<img src="https://cdn.example.com/c.png"><link rel="stylesheet" href="https://cdn.example.com/s.css">`)
 
-	blocked, err := sanitizeMessageHTML(raw, "msg_1", remoteImages{})
+	blocked, err := sanitizeMessageHTML(raw, "msg_1", remoteImages{}, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -48,7 +48,7 @@ func TestSanitizeMessageHTMLCountsAndRewritesRemoteImages(t *testing.T) {
 			return "/proxied?u=" + u[len(u)-5:], true
 		},
 		csp: proxyCSP,
-	})
+	}, false)
 	if err != nil {
 		t.Fatal(err)
 	}

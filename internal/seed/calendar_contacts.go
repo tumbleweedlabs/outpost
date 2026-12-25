@@ -16,6 +16,7 @@ import (
 	"github.com/tumbleweedlabs/outpost/internal/db"
 	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
 	"github.com/tumbleweedlabs/outpost/internal/id"
+	"github.com/tumbleweedlabs/outpost/internal/mail/fakemail"
 	wsync "github.com/tumbleweedlabs/outpost/internal/sync"
 )
 
@@ -217,13 +218,20 @@ func seedCalendar(ctx context.Context, store *db.Store, workspaceID string, coun
 			endStr := baseDay.AddDate(0, 0, 1+rng.IntN(3)).Format(time.DateOnly)
 			fields.Start = &startStr
 			fields.End = &endStr
-		case kind < 6: // 15% recurring events
+		case kind < 6: // 15% recurring events (5% with 15m VALARM reminders)
 			hour := 9 + rng.IntN(8)
+			tz := seedEventTimezones[(i-1)%len(seedEventTimezones)]
+			// Anchor event #3 at now's UTC date 09:00Z with a 15-minute VALARM
+			// so reminder queries around anchor 08:45Z always find a due reminder.
+			if i == 3 {
+				baseDay = now.UTC()
+				hour = 9
+				tz = "UTC"
+			}
 			startWall := time.Date(baseDay.Year(), baseDay.Month(), baseDay.Day(), hour, 0, 0, 0, time.UTC)
 			endWall := startWall.Add(time.Duration(30+30*rng.IntN(2)) * time.Minute)
 			startStr := startWall.Format("2006-01-02T15:04:05")
 			endStr := endWall.Format("2006-01-02T15:04:05")
-			tz := seedEventTimezones[(i-1)%len(seedEventTimezones)]
 			fields.Start = &startStr
 			fields.End = &endStr
 			fields.Timezone = &tz
@@ -233,6 +241,7 @@ func seedCalendar(ctx context.Context, store *db.Store, workspaceID string, coun
 					Interval:  1,
 					Count:     12,
 				}
+				fields.AlarmOffsets = []calendar.AlarmOffset{{MinutesBefore: 15}}
 			} else if kind == 4 {
 				fields.Recurrence = &calendar.RecurrenceRule{
 					Frequency: "monthly",
@@ -247,7 +256,7 @@ func seedCalendar(ctx context.Context, store *db.Store, workspaceID string, coun
 					Count:     8,
 				}
 			}
-		default: // 70% timed single events
+		default: // 70% timed single events (10% of total events with 15m VALARM reminders)
 			hour := 8 + rng.IntN(10)
 			minute := 15 * rng.IntN(4)
 			startWall := time.Date(baseDay.Year(), baseDay.Month(), baseDay.Day(), hour, minute, 0, 0, time.UTC)
@@ -258,6 +267,9 @@ func seedCalendar(ctx context.Context, store *db.Store, workspaceID string, coun
 			fields.Start = &startStr
 			fields.End = &endStr
 			fields.Timezone = &tz
+			if kind == 6 || kind == 7 {
+				fields.AlarmOffsets = []calendar.AlarmOffset{{MinutesBefore: 15}}
+			}
 			if rng.IntN(3) == 0 {
 				fields.Attendees = []string{
 					fmt.Sprintf("%s@example.test", seedOwners[(i-1)%len(seedOwners)]),
@@ -297,9 +309,9 @@ func createUniqueCalendar(ctx context.Context, q *sqlcgen.Queries, workspaceID, 
 	}
 }
 
-func seedContacts(ctx context.Context, store *db.Store, workspaceID string, count int, seed int64, now time.Time) error {
+func seedContacts(ctx context.Context, store *db.Store, workspaceID string, count int, seed int64, now time.Time) ([]string, error) {
 	if count <= 0 {
-		return nil
+		return nil, nil
 	}
 	rng := rand.New(rand.NewPCG(uint64(seed)^0x55555555, uint64(seed)^0xaaaaaaaa))
 
@@ -311,7 +323,7 @@ func seedContacts(ctx context.Context, store *db.Store, workspaceID string, coun
 		{"Work", "work"},
 	}
 
-	bookIDs := make([]string, 0, len(bookDefs))
+	bookIDs := make([]string, 0, len(bookDefs)+1)
 	if err := store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
 		existing, err := q.ListAddressBooks(ctx, sqlcgen.ListAddressBooksParams{
 			WorkspaceID: workspaceID,
@@ -324,6 +336,10 @@ func seedContacts(ctx context.Context, store *db.Store, workspaceID string, coun
 		bySlug := make(map[string]string, len(existing))
 		for _, b := range existing {
 			bySlug[b.Slug] = b.ID
+		}
+		// Include the default Workspace Address Book so it is populated alongside Personal and Work.
+		if defaultBookID, ok := bySlug["contacts"]; ok {
+			bookIDs = append(bookIDs, defaultBookID)
 		}
 		for _, def := range bookDefs {
 			if existingID, ok := bySlug[def.slug]; ok {
@@ -351,7 +367,7 @@ func seedContacts(ctx context.Context, store *db.Store, workspaceID string, coun
 		}
 		return nil
 	}); err != nil {
-		return err
+		return nil, err
 	}
 
 	type preparedContact struct {
@@ -413,13 +429,15 @@ func seedContacts(ctx context.Context, store *db.Store, workspaceID string, coun
 		return err
 	}
 
+	mailSenders := fakemail.BulkSeedSenders()
+	createdContactIDs := make([]string, 0, count)
 	for i := 1; i <= count; i++ {
 		if err := ctx.Err(); err != nil {
-			return err
+			return nil, err
 		}
 		contactID, err := id.New(id.PrefixContact)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		bookID := bookIDs[(i-1)%len(bookIDs)]
 		first := seedFirstNames[(i-1)%len(seedFirstNames)]
@@ -432,6 +450,12 @@ func seedContacts(ctx context.Context, store *db.Store, workspaceID string, coun
 			strings.ToLower(strings.ReplaceAll(last, "'", "")),
 			i,
 			strings.ToLower(strings.Fields(org)[0]))
+		if i <= len(mailSenders) {
+			sender := mailSenders[i-1]
+			first = sender.FirstName
+			last = sender.LastName
+			emailAddr = sender.Email
+		}
 		phone := fmt.Sprintf("+1-555-%03d-%04d", 100+(i%899), (i*37)%10000)
 		note := fmt.Sprintf("Reference contact ref-contact-%04d at %s (%s).", i, org, title)
 
@@ -472,7 +496,7 @@ func seedContacts(ctx context.Context, store *db.Store, workspaceID string, coun
 			Details:      details,
 		})
 		if err != nil {
-			return fmt.Errorf("build vCard #%d: %w", i, err)
+			return nil, fmt.Errorf("build vCard #%d: %w", i, err)
 		}
 		fields, _ := contacts.Project(card)
 		batch = append(batch, preparedContact{
@@ -482,6 +506,7 @@ func seedContacts(ctx context.Context, store *db.Store, workspaceID string, coun
 			fields: fields,
 			card:   card,
 		})
+		createdContactIDs = append(createdContactIDs, contactID)
 
 		gIdx := (i - 1) % len(seedGroupNames)
 		gk := groupKey{bookID: bookID, groupIdx: gIdx}
@@ -489,16 +514,16 @@ func seedContacts(ctx context.Context, store *db.Store, workspaceID string, coun
 
 		if len(batch) >= dbSeedBatchSize {
 			if err := flush(); err != nil {
-				return err
+				return nil, err
 			}
 		}
 	}
 	if err := flush(); err != nil {
-		return err
+		return nil, err
 	}
 
 	// Create Contact Groups and refresh contact_search_group_names in FTS5.
-	return store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
+	if err := store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
 		for _, bookID := range bookIDs {
 			var refreshedUIDs []string
 			for gIdx, groupName := range seedGroupNames {
@@ -557,7 +582,10 @@ func seedContacts(ctx context.Context, store *db.Store, workspaceID string, coun
 		}
 		_ = now
 		return nil
-	})
+	}); err != nil {
+		return nil, err
+	}
+	return createdContactIDs, nil
 }
 
 func createUniqueAddressBook(ctx context.Context, q *sqlcgen.Queries, workspaceID, bookID, name, baseSlug string) (sqlcgen.AddressBook, error) {

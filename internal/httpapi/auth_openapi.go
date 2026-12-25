@@ -129,9 +129,12 @@ func registerAuthProtocolOperations(api huma.API) {
 	})
 	oas.AddOperation(&huma.Operation{
 		OperationID: "startOIDCLogin", Method: http.MethodGet, Path: auth.OIDCStartPath, Tags: []string{"Auth"},
-		Summary:    "Start external OIDC sign-in",
-		Parameters: []*huma.Param{authQuery("next", "Same-origin path to resume on success.", false)},
-		Responses:  map[string]*huma.Response{"302": redirect, "400": problem, "403": problem, "422": problem, "500": problem, "502": problem, "503": problem},
+		Summary: "Start external OIDC sign-in",
+		Parameters: []*huma.Param{
+			authQuery("next", "Same-origin path to resume on success.", false),
+			authQuery("shared_device", "When true or 1, creates a Shared Device Session on OIDC callback.", false),
+		},
+		Responses: map[string]*huma.Response{"302": redirect, "400": problem, "403": problem, "422": problem, "500": problem, "502": problem, "503": problem},
 	})
 	oas.AddOperation(&huma.Operation{
 		OperationID: "completeOIDCFlow", Method: http.MethodGet, Path: auth.OIDCCallbackPath, Tags: []string{"Auth"},

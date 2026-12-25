@@ -24,7 +24,7 @@ WHERE workspace_id = sqlc.arg(workspace_id);
 INSERT INTO mail_rules (
     id, workspace_id, mail_account_id, name, enabled, position,
     match_mode, conditions_json, actions_json, stop_processing,
-    show_as_view, view_name,
+    show_as_view, view_name, view_scope_folder_id, view_scope_archive,
     match_count, last_matched_at, version, created_at, updated_at
 ) VALUES (
     sqlc.arg(id),
@@ -39,6 +39,8 @@ INSERT INTO mail_rules (
     sqlc.arg(stop_processing),
     sqlc.arg(show_as_view),
     sqlc.arg(view_name),
+    sqlc.arg(view_scope_folder_id),
+    sqlc.arg(view_scope_archive),
     0,
     NULL,
     1,
@@ -58,6 +60,8 @@ SET mail_account_id = sqlc.arg(mail_account_id),
     stop_processing = sqlc.arg(stop_processing),
     show_as_view = sqlc.arg(show_as_view),
     view_name = sqlc.arg(view_name),
+    view_scope_folder_id = sqlc.arg(view_scope_folder_id),
+    view_scope_archive = sqlc.arg(view_scope_archive),
     version = version + 1,
     updated_at = sqlc.arg(updated_at)
 WHERE workspace_id = sqlc.arg(workspace_id)

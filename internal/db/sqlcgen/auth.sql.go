@@ -10,6 +10,42 @@ import (
 	"database/sql"
 )
 
+const cancelSessionClosing = `-- name: CancelSessionClosing :execrows
+UPDATE sessions
+SET closing_deadline_at = NULL, closing_tab_id = ''
+WHERE id = ? AND revoked_at IS NULL
+  AND closing_deadline_at IS NOT NULL
+  AND closing_deadline_at > CAST(?2 AS TEXT)
+`
+
+type CancelSessionClosingParams struct {
+	ID  string `json:"id"`
+	Now string `json:"now"`
+}
+
+func (q *Queries) CancelSessionClosing(ctx context.Context, arg CancelSessionClosingParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, cancelSessionClosing, arg.ID, arg.Now)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const cancelSessionClosingForce = `-- name: CancelSessionClosingForce :execrows
+UPDATE sessions
+SET closing_deadline_at = NULL, closing_tab_id = ''
+WHERE id = ? AND revoked_at IS NULL
+  AND closing_deadline_at IS NOT NULL
+`
+
+func (q *Queries) CancelSessionClosingForce(ctx context.Context, id string) (int64, error) {
+	result, err := q.db.ExecContext(ctx, cancelSessionClosingForce, id)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
 const consumeMFAChallenge = `-- name: ConsumeMFAChallenge :execrows
 UPDATE mfa_challenges
 SET consumed_at = ?
@@ -104,16 +140,14 @@ func (q *Queries) DeleteExpiredMFAChallenges(ctx context.Context, expiresAt stri
 
 const deleteExpiredOrRevokedSessions = `-- name: DeleteExpiredOrRevokedSessions :execrows
 DELETE FROM sessions
-WHERE revoked_at IS NOT NULL OR idle_expires_at <= ? OR absolute_expires_at <= ?
+WHERE revoked_at IS NOT NULL
+   OR idle_expires_at <= ?1
+   OR absolute_expires_at <= ?1
+   OR (closing_deadline_at IS NOT NULL AND closing_deadline_at <= ?1)
 `
 
-type DeleteExpiredOrRevokedSessionsParams struct {
-	IdleExpiresAt     string `json:"idle_expires_at"`
-	AbsoluteExpiresAt string `json:"absolute_expires_at"`
-}
-
-func (q *Queries) DeleteExpiredOrRevokedSessions(ctx context.Context, arg DeleteExpiredOrRevokedSessionsParams) (int64, error) {
-	result, err := q.db.ExecContext(ctx, deleteExpiredOrRevokedSessions, arg.IdleExpiresAt, arg.AbsoluteExpiresAt)
+func (q *Queries) DeleteExpiredOrRevokedSessions(ctx context.Context, now string) (int64, error) {
+	result, err := q.db.ExecContext(ctx, deleteExpiredOrRevokedSessions, now)
 	if err != nil {
 		return 0, err
 	}
@@ -187,7 +221,7 @@ func (q *Queries) EnableUserTOTP(ctx context.Context, arg EnableUserTOTPParams) 
 const getActiveSessionWithUserByTokenHash = `-- name: GetActiveSessionWithUserByTokenHash :one
 SELECT s.id, s.user_id, s.workspace_id, s.user_agent, s.client_ip,
     s.created_at, s.last_seen_at, s.idle_expires_at, s.absolute_expires_at,
-    s.step_up_at, s.revoked_at,
+    s.step_up_at, s.revoked_at, s.shared_device, s.closing_deadline_at, s.closing_tab_id,
     u.is_admin, u.status AS user_status
 FROM sessions s
 JOIN users u ON u.id = s.user_id
@@ -206,6 +240,9 @@ type GetActiveSessionWithUserByTokenHashRow struct {
 	AbsoluteExpiresAt string         `json:"absolute_expires_at"`
 	StepUpAt          sql.NullString `json:"step_up_at"`
 	RevokedAt         sql.NullString `json:"revoked_at"`
+	SharedDevice      int64          `json:"shared_device"`
+	ClosingDeadlineAt sql.NullString `json:"closing_deadline_at"`
+	ClosingTabID      string         `json:"closing_tab_id"`
 	IsAdmin           int64          `json:"is_admin"`
 	UserStatus        string         `json:"user_status"`
 }
@@ -225,6 +262,9 @@ func (q *Queries) GetActiveSessionWithUserByTokenHash(ctx context.Context, token
 		&i.AbsoluteExpiresAt,
 		&i.StepUpAt,
 		&i.RevokedAt,
+		&i.SharedDevice,
+		&i.ClosingDeadlineAt,
+		&i.ClosingTabID,
 		&i.IsAdmin,
 		&i.UserStatus,
 	)
@@ -232,7 +272,7 @@ func (q *Queries) GetActiveSessionWithUserByTokenHash(ctx context.Context, token
 }
 
 const getMFAChallengeByTokenHash = `-- name: GetMFAChallengeByTokenHash :one
-SELECT id, user_id, token_hash, next_url, client_ip, user_agent, created_at, expires_at, consumed_at
+SELECT id, user_id, token_hash, next_url, client_ip, user_agent, created_at, expires_at, consumed_at, shared_device
 FROM mfa_challenges
 WHERE token_hash = ?
 `
@@ -250,6 +290,7 @@ func (q *Queries) GetMFAChallengeByTokenHash(ctx context.Context, tokenHash stri
 		&i.CreatedAt,
 		&i.ExpiresAt,
 		&i.ConsumedAt,
+		&i.SharedDevice,
 	)
 	return i, err
 }
@@ -383,21 +424,22 @@ func (q *Queries) InsertInstanceBootstrap(ctx context.Context, arg InsertInstanc
 
 const insertMFAChallenge = `-- name: InsertMFAChallenge :exec
 INSERT INTO mfa_challenges (
-    id, user_id, token_hash, next_url, client_ip, user_agent, created_at, expires_at
+    id, user_id, token_hash, next_url, client_ip, user_agent, shared_device, created_at, expires_at
 ) VALUES (
-    ?, ?, ?, ?, ?, ?, ?, ?
+    ?, ?, ?, ?, ?, ?, ?, ?, ?
 )
 `
 
 type InsertMFAChallengeParams struct {
-	ID        string `json:"id"`
-	UserID    string `json:"user_id"`
-	TokenHash string `json:"token_hash"`
-	NextUrl   string `json:"next_url"`
-	ClientIp  string `json:"client_ip"`
-	UserAgent string `json:"user_agent"`
-	CreatedAt string `json:"created_at"`
-	ExpiresAt string `json:"expires_at"`
+	ID           string `json:"id"`
+	UserID       string `json:"user_id"`
+	TokenHash    string `json:"token_hash"`
+	NextUrl      string `json:"next_url"`
+	ClientIp     string `json:"client_ip"`
+	UserAgent    string `json:"user_agent"`
+	SharedDevice int64  `json:"shared_device"`
+	CreatedAt    string `json:"created_at"`
+	ExpiresAt    string `json:"expires_at"`
 }
 
 func (q *Queries) InsertMFAChallenge(ctx context.Context, arg InsertMFAChallengeParams) error {
@@ -408,6 +450,7 @@ func (q *Queries) InsertMFAChallenge(ctx context.Context, arg InsertMFAChallenge
 		arg.NextUrl,
 		arg.ClientIp,
 		arg.UserAgent,
+		arg.SharedDevice,
 		arg.CreatedAt,
 		arg.ExpiresAt,
 	)
@@ -417,13 +460,16 @@ func (q *Queries) InsertMFAChallenge(ctx context.Context, arg InsertMFAChallenge
 const insertSession = `-- name: InsertSession :one
 INSERT INTO sessions (
     id, user_id, workspace_id, token_hash, user_agent, client_ip,
-    created_at, last_seen_at, idle_expires_at, absolute_expires_at, step_up_at
+    created_at, last_seen_at, idle_expires_at, absolute_expires_at, step_up_at,
+    shared_device
 ) VALUES (
     ?, ?, ?, ?, ?, ?,
-    ?, ?, ?, ?, ?
+    ?, ?, ?, ?, ?,
+    ?
 )
 RETURNING id, user_id, workspace_id, token_hash, user_agent, client_ip,
-    created_at, last_seen_at, idle_expires_at, absolute_expires_at, step_up_at, revoked_at
+    created_at, last_seen_at, idle_expires_at, absolute_expires_at, step_up_at, revoked_at,
+    shared_device, closing_deadline_at, closing_tab_id
 `
 
 type InsertSessionParams struct {
@@ -438,6 +484,7 @@ type InsertSessionParams struct {
 	IdleExpiresAt     string         `json:"idle_expires_at"`
 	AbsoluteExpiresAt string         `json:"absolute_expires_at"`
 	StepUpAt          sql.NullString `json:"step_up_at"`
+	SharedDevice      int64          `json:"shared_device"`
 }
 
 func (q *Queries) InsertSession(ctx context.Context, arg InsertSessionParams) (Session, error) {
@@ -453,6 +500,7 @@ func (q *Queries) InsertSession(ctx context.Context, arg InsertSessionParams) (S
 		arg.IdleExpiresAt,
 		arg.AbsoluteExpiresAt,
 		arg.StepUpAt,
+		arg.SharedDevice,
 	)
 	var i Session
 	err := row.Scan(
@@ -468,6 +516,9 @@ func (q *Queries) InsertSession(ctx context.Context, arg InsertSessionParams) (S
 		&i.AbsoluteExpiresAt,
 		&i.StepUpAt,
 		&i.RevokedAt,
+		&i.SharedDevice,
+		&i.ClosingDeadlineAt,
+		&i.ClosingTabID,
 	)
 	return i, err
 }
@@ -599,7 +650,7 @@ func (q *Queries) InsertWorkspace(ctx context.Context, arg InsertWorkspaceParams
 }
 
 const listActiveDevicesAfterCursor = `-- name: ListActiveDevicesAfterCursor :many
-SELECT id, kind, status, name, platform, app_version, client_ip, created_at, last_seen_at, idle_expires_at, absolute_expires_at
+SELECT id, kind, status, name, platform, app_version, client_ip, created_at, last_seen_at, idle_expires_at, absolute_expires_at, shared_device
 FROM (
     SELECT
         id,
@@ -612,7 +663,8 @@ FROM (
         created_at,
         CAST(COALESCE(last_seen_at, created_at) AS TEXT) AS last_seen_at,
         idle_expires_at,
-        absolute_expires_at
+        absolute_expires_at,
+        CAST(0 AS INTEGER) AS shared_device
     FROM oauth_families
     WHERE user_id = CAST(?1 AS TEXT)
       AND purpose = 'api'
@@ -633,7 +685,8 @@ FROM (
         created_at,
         CAST(COALESCE(NULLIF(last_seen_at, ''), created_at) AS TEXT) AS last_seen_at,
         CAST(NULL AS TEXT) AS idle_expires_at,
-        CAST(NULL AS TEXT) AS absolute_expires_at
+        CAST(NULL AS TEXT) AS absolute_expires_at,
+        CAST(0 AS INTEGER) AS shared_device
     FROM oauth_drive_revocations
     WHERE user_id = CAST(?1 AS TEXT)
       AND action = 'lock'
@@ -653,26 +706,30 @@ FROM (
         created_at,
         last_seen_at,
         NULLIF(idle_expires_at, '') AS idle_expires_at,
-        NULLIF(absolute_expires_at, '') AS absolute_expires_at
+        NULLIF(absolute_expires_at, '') AS absolute_expires_at,
+        shared_device
     FROM sessions
     WHERE user_id = CAST(?1 AS TEXT)
       AND revoked_at IS NULL
       AND idle_expires_at > CAST(?2 AS TEXT)
       AND absolute_expires_at > CAST(?2 AS TEXT)
+      AND (closing_deadline_at IS NULL OR closing_deadline_at > CAST(?2 AS TEXT))
+      AND (shared_device = 0 OR last_seen_at > CAST(?6 AS TEXT))
       AND (created_at < CAST(?3 AS TEXT)
            OR (created_at = CAST(?3 AS TEXT) AND id < CAST(?4 AS TEXT)))
 ) AS devices
 ORDER BY created_at DESC, id DESC
-LIMIT ?6
+LIMIT ?7
 `
 
 type ListActiveDevicesAfterCursorParams struct {
-	UserID           string `json:"user_id"`
-	Now              string `json:"now"`
-	CursorCreatedAt  string `json:"cursor_created_at"`
-	CursorID         string `json:"cursor_id"`
-	RevocationCutoff string `json:"revocation_cutoff"`
-	PageLimit        int64  `json:"page_limit"`
+	UserID             string `json:"user_id"`
+	Now                string `json:"now"`
+	CursorCreatedAt    string `json:"cursor_created_at"`
+	CursorID           string `json:"cursor_id"`
+	RevocationCutoff   string `json:"revocation_cutoff"`
+	SharedDeviceCutoff string `json:"shared_device_cutoff"`
+	PageLimit          int64  `json:"page_limit"`
 }
 
 type ListActiveDevicesAfterCursorRow struct {
@@ -687,6 +744,7 @@ type ListActiveDevicesAfterCursorRow struct {
 	LastSeenAt        string         `json:"last_seen_at"`
 	IdleExpiresAt     sql.NullString `json:"idle_expires_at"`
 	AbsoluteExpiresAt sql.NullString `json:"absolute_expires_at"`
+	SharedDevice      int64          `json:"shared_device"`
 }
 
 func (q *Queries) ListActiveDevicesAfterCursor(ctx context.Context, arg ListActiveDevicesAfterCursorParams) ([]ListActiveDevicesAfterCursorRow, error) {
@@ -696,6 +754,7 @@ func (q *Queries) ListActiveDevicesAfterCursor(ctx context.Context, arg ListActi
 		arg.CursorCreatedAt,
 		arg.CursorID,
 		arg.RevocationCutoff,
+		arg.SharedDeviceCutoff,
 		arg.PageLimit,
 	)
 	if err != nil {
@@ -717,6 +776,7 @@ func (q *Queries) ListActiveDevicesAfterCursor(ctx context.Context, arg ListActi
 			&i.LastSeenAt,
 			&i.IdleExpiresAt,
 			&i.AbsoluteExpiresAt,
+			&i.SharedDevice,
 		); err != nil {
 			return nil, err
 		}
@@ -732,7 +792,7 @@ func (q *Queries) ListActiveDevicesAfterCursor(ctx context.Context, arg ListActi
 }
 
 const listActiveDevicesFirstPage = `-- name: ListActiveDevicesFirstPage :many
-SELECT id, kind, status, name, platform, app_version, client_ip, created_at, last_seen_at, idle_expires_at, absolute_expires_at
+SELECT id, kind, status, name, platform, app_version, client_ip, created_at, last_seen_at, idle_expires_at, absolute_expires_at, shared_device
 FROM (
     SELECT
         id,
@@ -745,7 +805,8 @@ FROM (
         created_at,
         CAST(COALESCE(last_seen_at, created_at) AS TEXT) AS last_seen_at,
         idle_expires_at,
-        absolute_expires_at
+        absolute_expires_at,
+        CAST(0 AS INTEGER) AS shared_device
     FROM oauth_families
     WHERE user_id = CAST(?1 AS TEXT)
       AND purpose = 'api'
@@ -764,7 +825,8 @@ FROM (
         created_at,
         CAST(COALESCE(NULLIF(last_seen_at, ''), created_at) AS TEXT) AS last_seen_at,
         CAST(NULL AS TEXT) AS idle_expires_at,
-        CAST(NULL AS TEXT) AS absolute_expires_at
+        CAST(NULL AS TEXT) AS absolute_expires_at,
+        CAST(0 AS INTEGER) AS shared_device
     FROM oauth_drive_revocations
     WHERE user_id = CAST(?1 AS TEXT)
       AND action = 'lock'
@@ -782,22 +844,26 @@ FROM (
         created_at,
         last_seen_at,
         NULLIF(idle_expires_at, '') AS idle_expires_at,
-        NULLIF(absolute_expires_at, '') AS absolute_expires_at
+        NULLIF(absolute_expires_at, '') AS absolute_expires_at,
+        shared_device
     FROM sessions
     WHERE user_id = CAST(?1 AS TEXT)
       AND revoked_at IS NULL
       AND idle_expires_at > CAST(?2 AS TEXT)
       AND absolute_expires_at > CAST(?2 AS TEXT)
+      AND (closing_deadline_at IS NULL OR closing_deadline_at > CAST(?2 AS TEXT))
+      AND (shared_device = 0 OR last_seen_at > CAST(?4 AS TEXT))
 ) AS devices
 ORDER BY created_at DESC, id DESC
-LIMIT ?4
+LIMIT ?5
 `
 
 type ListActiveDevicesFirstPageParams struct {
-	UserID           string `json:"user_id"`
-	Now              string `json:"now"`
-	RevocationCutoff string `json:"revocation_cutoff"`
-	PageLimit        int64  `json:"page_limit"`
+	UserID             string `json:"user_id"`
+	Now                string `json:"now"`
+	RevocationCutoff   string `json:"revocation_cutoff"`
+	SharedDeviceCutoff string `json:"shared_device_cutoff"`
+	PageLimit          int64  `json:"page_limit"`
 }
 
 type ListActiveDevicesFirstPageRow struct {
@@ -812,6 +878,7 @@ type ListActiveDevicesFirstPageRow struct {
 	LastSeenAt        string         `json:"last_seen_at"`
 	IdleExpiresAt     sql.NullString `json:"idle_expires_at"`
 	AbsoluteExpiresAt sql.NullString `json:"absolute_expires_at"`
+	SharedDevice      int64          `json:"shared_device"`
 }
 
 func (q *Queries) ListActiveDevicesFirstPage(ctx context.Context, arg ListActiveDevicesFirstPageParams) ([]ListActiveDevicesFirstPageRow, error) {
@@ -819,6 +886,7 @@ func (q *Queries) ListActiveDevicesFirstPage(ctx context.Context, arg ListActive
 		arg.UserID,
 		arg.Now,
 		arg.RevocationCutoff,
+		arg.SharedDeviceCutoff,
 		arg.PageLimit,
 	)
 	if err != nil {
@@ -840,6 +908,7 @@ func (q *Queries) ListActiveDevicesFirstPage(ctx context.Context, arg ListActive
 			&i.LastSeenAt,
 			&i.IdleExpiresAt,
 			&i.AbsoluteExpiresAt,
+			&i.SharedDevice,
 		); err != nil {
 			return nil, err
 		}
@@ -856,36 +925,37 @@ func (q *Queries) ListActiveDevicesFirstPage(ctx context.Context, arg ListActive
 
 const listActiveSessionsAfterCursor = `-- name: ListActiveSessionsAfterCursor :many
 SELECT id, user_id, workspace_id, token_hash, user_agent, client_ip,
-    created_at, last_seen_at, idle_expires_at, absolute_expires_at, step_up_at, revoked_at
+    created_at, last_seen_at, idle_expires_at, absolute_expires_at, step_up_at, revoked_at,
+    shared_device, closing_deadline_at, closing_tab_id
 FROM sessions
-WHERE user_id = ?
+WHERE user_id = ?1
   AND revoked_at IS NULL
-  AND idle_expires_at > ?
-  AND absolute_expires_at > ?
-  AND (created_at < ? OR (created_at = ? AND id < ?))
+  AND idle_expires_at > ?2
+  AND absolute_expires_at > ?2
+  AND (closing_deadline_at IS NULL OR closing_deadline_at > ?2)
+  AND (shared_device = 0 OR last_seen_at > ?3)
+  AND (created_at < ?4 OR (created_at = ?4 AND id < ?5))
 ORDER BY created_at DESC, id DESC
-LIMIT ?
+LIMIT ?6
 `
 
 type ListActiveSessionsAfterCursorParams struct {
-	UserID            string `json:"user_id"`
-	IdleExpiresAt     string `json:"idle_expires_at"`
-	AbsoluteExpiresAt string `json:"absolute_expires_at"`
-	CreatedAt         string `json:"created_at"`
-	CreatedAt_2       string `json:"created_at_2"`
-	ID                string `json:"id"`
-	Limit             int64  `json:"limit"`
+	UserID             string `json:"user_id"`
+	Now                string `json:"now"`
+	SharedDeviceCutoff string `json:"shared_device_cutoff"`
+	CursorCreatedAt    string `json:"cursor_created_at"`
+	CursorID           string `json:"cursor_id"`
+	PageLimit          int64  `json:"page_limit"`
 }
 
 func (q *Queries) ListActiveSessionsAfterCursor(ctx context.Context, arg ListActiveSessionsAfterCursorParams) ([]Session, error) {
 	rows, err := q.db.QueryContext(ctx, listActiveSessionsAfterCursor,
 		arg.UserID,
-		arg.IdleExpiresAt,
-		arg.AbsoluteExpiresAt,
-		arg.CreatedAt,
-		arg.CreatedAt_2,
-		arg.ID,
-		arg.Limit,
+		arg.Now,
+		arg.SharedDeviceCutoff,
+		arg.CursorCreatedAt,
+		arg.CursorID,
+		arg.PageLimit,
 	)
 	if err != nil {
 		return nil, err
@@ -907,6 +977,9 @@ func (q *Queries) ListActiveSessionsAfterCursor(ctx context.Context, arg ListAct
 			&i.AbsoluteExpiresAt,
 			&i.StepUpAt,
 			&i.RevokedAt,
+			&i.SharedDevice,
+			&i.ClosingDeadlineAt,
+			&i.ClosingTabID,
 		); err != nil {
 			return nil, err
 		}
@@ -923,29 +996,32 @@ func (q *Queries) ListActiveSessionsAfterCursor(ctx context.Context, arg ListAct
 
 const listActiveSessionsFirstPage = `-- name: ListActiveSessionsFirstPage :many
 SELECT id, user_id, workspace_id, token_hash, user_agent, client_ip,
-    created_at, last_seen_at, idle_expires_at, absolute_expires_at, step_up_at, revoked_at
+    created_at, last_seen_at, idle_expires_at, absolute_expires_at, step_up_at, revoked_at,
+    shared_device, closing_deadline_at, closing_tab_id
 FROM sessions
-WHERE user_id = ?
+WHERE user_id = ?1
   AND revoked_at IS NULL
-  AND idle_expires_at > ?
-  AND absolute_expires_at > ?
+  AND idle_expires_at > ?2
+  AND absolute_expires_at > ?2
+  AND (closing_deadline_at IS NULL OR closing_deadline_at > ?2)
+  AND (shared_device = 0 OR last_seen_at > ?3)
 ORDER BY created_at DESC, id DESC
-LIMIT ?
+LIMIT ?4
 `
 
 type ListActiveSessionsFirstPageParams struct {
-	UserID            string `json:"user_id"`
-	IdleExpiresAt     string `json:"idle_expires_at"`
-	AbsoluteExpiresAt string `json:"absolute_expires_at"`
-	Limit             int64  `json:"limit"`
+	UserID             string `json:"user_id"`
+	Now                string `json:"now"`
+	SharedDeviceCutoff string `json:"shared_device_cutoff"`
+	PageLimit          int64  `json:"page_limit"`
 }
 
 func (q *Queries) ListActiveSessionsFirstPage(ctx context.Context, arg ListActiveSessionsFirstPageParams) ([]Session, error) {
 	rows, err := q.db.QueryContext(ctx, listActiveSessionsFirstPage,
 		arg.UserID,
-		arg.IdleExpiresAt,
-		arg.AbsoluteExpiresAt,
-		arg.Limit,
+		arg.Now,
+		arg.SharedDeviceCutoff,
+		arg.PageLimit,
 	)
 	if err != nil {
 		return nil, err
@@ -967,6 +1043,181 @@ func (q *Queries) ListActiveSessionsFirstPage(ctx context.Context, arg ListActiv
 			&i.AbsoluteExpiresAt,
 			&i.StepUpAt,
 			&i.RevokedAt,
+			&i.SharedDevice,
+			&i.ClosingDeadlineAt,
+			&i.ClosingTabID,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listExpiredClosingSessions = `-- name: ListExpiredClosingSessions :many
+SELECT id, user_id, workspace_id, shared_device, last_seen_at, idle_expires_at, absolute_expires_at, closing_deadline_at
+FROM sessions
+WHERE revoked_at IS NULL
+  AND closing_deadline_at IS NOT NULL
+  AND closing_deadline_at <= CAST(?1 AS TEXT)
+`
+
+type ListExpiredClosingSessionsRow struct {
+	ID                string         `json:"id"`
+	UserID            string         `json:"user_id"`
+	WorkspaceID       string         `json:"workspace_id"`
+	SharedDevice      int64          `json:"shared_device"`
+	LastSeenAt        string         `json:"last_seen_at"`
+	IdleExpiresAt     string         `json:"idle_expires_at"`
+	AbsoluteExpiresAt string         `json:"absolute_expires_at"`
+	ClosingDeadlineAt sql.NullString `json:"closing_deadline_at"`
+}
+
+func (q *Queries) ListExpiredClosingSessions(ctx context.Context, now string) ([]ListExpiredClosingSessionsRow, error) {
+	rows, err := q.db.QueryContext(ctx, listExpiredClosingSessions, now)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListExpiredClosingSessionsRow{}
+	for rows.Next() {
+		var i ListExpiredClosingSessionsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.UserID,
+			&i.WorkspaceID,
+			&i.SharedDevice,
+			&i.LastSeenAt,
+			&i.IdleExpiresAt,
+			&i.AbsoluteExpiresAt,
+			&i.ClosingDeadlineAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listExpiredSharedDeviceSessions = `-- name: ListExpiredSharedDeviceSessions :many
+SELECT id, user_id, workspace_id, shared_device, last_seen_at, idle_expires_at, absolute_expires_at, closing_deadline_at
+FROM sessions
+WHERE revoked_at IS NULL
+  AND shared_device = 1
+  AND (
+      idle_expires_at <= CAST(?1 AS TEXT)
+      OR absolute_expires_at <= CAST(?1 AS TEXT)
+      OR (closing_deadline_at IS NOT NULL AND closing_deadline_at <= CAST(?1 AS TEXT))
+      OR last_seen_at <= CAST(?2 AS TEXT)
+  )
+`
+
+type ListExpiredSharedDeviceSessionsParams struct {
+	Now                string `json:"now"`
+	SharedDeviceCutoff string `json:"shared_device_cutoff"`
+}
+
+type ListExpiredSharedDeviceSessionsRow struct {
+	ID                string         `json:"id"`
+	UserID            string         `json:"user_id"`
+	WorkspaceID       string         `json:"workspace_id"`
+	SharedDevice      int64          `json:"shared_device"`
+	LastSeenAt        string         `json:"last_seen_at"`
+	IdleExpiresAt     string         `json:"idle_expires_at"`
+	AbsoluteExpiresAt string         `json:"absolute_expires_at"`
+	ClosingDeadlineAt sql.NullString `json:"closing_deadline_at"`
+}
+
+func (q *Queries) ListExpiredSharedDeviceSessions(ctx context.Context, arg ListExpiredSharedDeviceSessionsParams) ([]ListExpiredSharedDeviceSessionsRow, error) {
+	rows, err := q.db.QueryContext(ctx, listExpiredSharedDeviceSessions, arg.Now, arg.SharedDeviceCutoff)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListExpiredSharedDeviceSessionsRow{}
+	for rows.Next() {
+		var i ListExpiredSharedDeviceSessionsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.UserID,
+			&i.WorkspaceID,
+			&i.SharedDevice,
+			&i.LastSeenAt,
+			&i.IdleExpiresAt,
+			&i.AbsoluteExpiresAt,
+			&i.ClosingDeadlineAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listExpiredUnrevokedSessions = `-- name: ListExpiredUnrevokedSessions :many
+SELECT id, user_id, workspace_id, shared_device, last_seen_at, idle_expires_at, absolute_expires_at, closing_deadline_at
+FROM sessions
+WHERE revoked_at IS NULL
+  AND (
+      idle_expires_at <= CAST(?1 AS TEXT)
+      OR absolute_expires_at <= CAST(?1 AS TEXT)
+      OR (closing_deadline_at IS NOT NULL AND closing_deadline_at <= CAST(?1 AS TEXT))
+      OR (shared_device = 1 AND last_seen_at <= CAST(?2 AS TEXT))
+  )
+`
+
+type ListExpiredUnrevokedSessionsParams struct {
+	Now                string `json:"now"`
+	SharedDeviceCutoff string `json:"shared_device_cutoff"`
+}
+
+type ListExpiredUnrevokedSessionsRow struct {
+	ID                string         `json:"id"`
+	UserID            string         `json:"user_id"`
+	WorkspaceID       string         `json:"workspace_id"`
+	SharedDevice      int64          `json:"shared_device"`
+	LastSeenAt        string         `json:"last_seen_at"`
+	IdleExpiresAt     string         `json:"idle_expires_at"`
+	AbsoluteExpiresAt string         `json:"absolute_expires_at"`
+	ClosingDeadlineAt sql.NullString `json:"closing_deadline_at"`
+}
+
+func (q *Queries) ListExpiredUnrevokedSessions(ctx context.Context, arg ListExpiredUnrevokedSessionsParams) ([]ListExpiredUnrevokedSessionsRow, error) {
+	rows, err := q.db.QueryContext(ctx, listExpiredUnrevokedSessions, arg.Now, arg.SharedDeviceCutoff)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListExpiredUnrevokedSessionsRow{}
+	for rows.Next() {
+		var i ListExpiredUnrevokedSessionsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.UserID,
+			&i.WorkspaceID,
+			&i.SharedDevice,
+			&i.LastSeenAt,
+			&i.IdleExpiresAt,
+			&i.AbsoluteExpiresAt,
+			&i.ClosingDeadlineAt,
 		); err != nil {
 			return nil, err
 		}
@@ -1123,6 +1374,55 @@ func (q *Queries) ListUserSecurityActivityFirstPage(ctx context.Context, arg Lis
 	return items, nil
 }
 
+const revokeExpiredClosingSession = `-- name: RevokeExpiredClosingSession :execrows
+UPDATE sessions
+SET revoked_at = CAST(?1 AS TEXT), closing_deadline_at = NULL, closing_tab_id = ''
+WHERE id = ?2
+  AND revoked_at IS NULL
+  AND closing_deadline_at IS NOT NULL
+  AND closing_deadline_at <= CAST(?1 AS TEXT)
+`
+
+type RevokeExpiredClosingSessionParams struct {
+	Now string `json:"now"`
+	ID  string `json:"id"`
+}
+
+func (q *Queries) RevokeExpiredClosingSession(ctx context.Context, arg RevokeExpiredClosingSessionParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, revokeExpiredClosingSession, arg.Now, arg.ID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const revokeExpiredSession = `-- name: RevokeExpiredSession :execrows
+UPDATE sessions
+SET revoked_at = CAST(?1 AS TEXT), closing_deadline_at = NULL, closing_tab_id = ''
+WHERE id = ?2
+  AND revoked_at IS NULL
+  AND (
+      idle_expires_at <= CAST(?1 AS TEXT)
+      OR absolute_expires_at <= CAST(?1 AS TEXT)
+      OR (closing_deadline_at IS NOT NULL AND closing_deadline_at <= CAST(?1 AS TEXT))
+      OR (shared_device = 1 AND last_seen_at <= CAST(?3 AS TEXT))
+  )
+`
+
+type RevokeExpiredSessionParams struct {
+	Now                string `json:"now"`
+	ID                 string `json:"id"`
+	SharedDeviceCutoff string `json:"shared_device_cutoff"`
+}
+
+func (q *Queries) RevokeExpiredSession(ctx context.Context, arg RevokeExpiredSessionParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, revokeExpiredSession, arg.Now, arg.ID, arg.SharedDeviceCutoff)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
 const revokeOtherSessionsForUser = `-- name: RevokeOtherSessionsForUser :execrows
 UPDATE sessions
 SET revoked_at = ?
@@ -1163,6 +1463,41 @@ func (q *Queries) RevokeSessionByIDForUser(ctx context.Context, arg RevokeSessio
 	return result.RowsAffected()
 }
 
+const scheduleSessionClosing = `-- name: ScheduleSessionClosing :execrows
+UPDATE sessions
+SET closing_deadline_at = ?1,
+    closing_tab_id = ?2
+WHERE id = ?3
+  AND user_id = ?4
+  AND shared_device = 1
+  AND revoked_at IS NULL
+  AND idle_expires_at > CAST(?5 AS TEXT)
+  AND absolute_expires_at > CAST(?5 AS TEXT)
+  AND (closing_deadline_at IS NULL OR closing_deadline_at > CAST(?5 AS TEXT))
+`
+
+type ScheduleSessionClosingParams struct {
+	ClosingDeadlineAt sql.NullString `json:"closing_deadline_at"`
+	ClosingTabID      string         `json:"closing_tab_id"`
+	ID                string         `json:"id"`
+	UserID            string         `json:"user_id"`
+	Now               string         `json:"now"`
+}
+
+func (q *Queries) ScheduleSessionClosing(ctx context.Context, arg ScheduleSessionClosingParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, scheduleSessionClosing,
+		arg.ClosingDeadlineAt,
+		arg.ClosingTabID,
+		arg.ID,
+		arg.UserID,
+		arg.Now,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
 const setUserPendingTOTPSecret = `-- name: SetUserPendingTOTPSecret :exec
 UPDATE users
 SET totp_pending_secret_encrypted = ?, updated_at = ?
@@ -1180,21 +1515,31 @@ func (q *Queries) SetUserPendingTOTPSecret(ctx context.Context, arg SetUserPendi
 	return err
 }
 
-const touchSession = `-- name: TouchSession :exec
+const touchSession = `-- name: TouchSession :execrows
 UPDATE sessions
-SET last_seen_at = ?, idle_expires_at = ?
+SET last_seen_at = ?, idle_expires_at = ?, closing_deadline_at = NULL, closing_tab_id = ''
 WHERE id = ? AND revoked_at IS NULL
+  AND (closing_deadline_at IS NULL OR closing_deadline_at > CAST(?4 AS TEXT))
 `
 
 type TouchSessionParams struct {
 	LastSeenAt    string `json:"last_seen_at"`
 	IdleExpiresAt string `json:"idle_expires_at"`
 	ID            string `json:"id"`
+	Now           string `json:"now"`
 }
 
-func (q *Queries) TouchSession(ctx context.Context, arg TouchSessionParams) error {
-	_, err := q.db.ExecContext(ctx, touchSession, arg.LastSeenAt, arg.IdleExpiresAt, arg.ID)
-	return err
+func (q *Queries) TouchSession(ctx context.Context, arg TouchSessionParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, touchSession,
+		arg.LastSeenAt,
+		arg.IdleExpiresAt,
+		arg.ID,
+		arg.Now,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
 }
 
 const updateSessionStepUp = `-- name: UpdateSessionStepUp :exec

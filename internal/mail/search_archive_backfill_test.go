@@ -801,7 +801,7 @@ func TestSearchArchiveBackfillFTSAndSemanticAndEvictedBodyPath(t *testing.T) {
 	}
 
 	// GetMessageHTML triggers EnsureMessageBody on-demand IMAP download and clears archived_text = 0!
-	htmlRes, err := env.svc.GetMessageHTML(ctx, env.wsID, multiHTMLID, false)
+	htmlRes, err := env.svc.GetMessageHTML(ctx, env.wsID, multiHTMLID, false, false)
 	if err != nil {
 		t.Fatalf("GetMessageHTML: %v", err)
 	}

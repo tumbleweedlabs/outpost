@@ -489,20 +489,61 @@ func (s *Service) syncPurchasesAndNotificationsForMessageTx(
 	return changed, nil
 }
 
+type mailViewUnreadCounts struct {
+	UnreadMessages      int64
+	UnreadConversations int64
+}
+
+func countUnreadMailViewsTx(ctx context.Context, q *sqlcgen.Queries, workspaceID string) (map[string]mailViewUnreadCounts, error) {
+	rows, err := q.ListUnreadMailViewMessageThreads(ctx, workspaceID)
+	if err != nil || len(rows) == 0 {
+		return map[string]mailViewUnreadCounts{}, err
+	}
+	msgsByView := make(map[string]map[string]struct{})
+	threadsByView := make(map[string]map[string]struct{})
+	for _, r := range rows {
+		msgSet := msgsByView[r.ViewID]
+		if msgSet == nil {
+			msgSet = make(map[string]struct{})
+			msgsByView[r.ViewID] = msgSet
+		}
+		msgSet[r.MessageID] = struct{}{}
+
+		threadSet := threadsByView[r.ViewID]
+		if threadSet == nil {
+			threadSet = make(map[string]struct{})
+			threadsByView[r.ViewID] = threadSet
+		}
+		tk := r.ThreadID
+		if tk == "" {
+			tk = r.MessageID
+		}
+		threadSet[tk] = struct{}{}
+	}
+	out := make(map[string]mailViewUnreadCounts, len(msgsByView))
+	for vid, msgSet := range msgsByView {
+		out[vid] = mailViewUnreadCounts{
+			UnreadMessages:      int64(len(msgSet)),
+			UnreadConversations: int64(len(threadsByView[vid])),
+		}
+	}
+	return out, nil
+}
+
 // ListViews returns the Workspace's Mail Views (Built-in Mail Views in fixed
 // order followed by enabled Rule-backed Mail Views in position ASC) with live
 // unread message and conversation counts. When includeHidden is false, built-in
 // views listed in the user's mail_hidden_views preference are omitted.
 func (s *Service) ListViews(ctx context.Context, workspaceID string, includeHidden bool) (MailViewListResponse, error) {
 	var (
-		countRows []sqlcgen.CountUnreadMailViewsRow
+		byView    map[string]mailViewUnreadCounts
 		ruleViews []sqlcgen.ListEnabledRuleViewsRow
-		vipCounts sqlcgen.CountUnreadVIPMailRow
+		vipCounts vipUnreadCounts
 		hidden    map[string]bool
 	)
 	err := s.store.ReadTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
 		var err error
-		countRows, err = q.CountUnreadMailViews(ctx, workspaceID)
+		byView, err = countUnreadMailViewsTx(ctx, q, workspaceID)
 		if err != nil {
 			return err
 		}
@@ -510,29 +551,15 @@ func (s *Service) ListViews(ctx context.Context, workspaceID string, includeHidd
 		if err != nil {
 			return err
 		}
-		_, vipEmails, vipEmailsJSON, err := resolveWorkspaceVIPsTx(ctx, q, workspaceID)
+		vipCounts, err = countUnreadVIPMailTx(ctx, q, workspaceID)
 		if err != nil {
 			return err
-		}
-		if len(vipEmails) > 0 {
-			vipCounts, err = q.CountUnreadVIPMail(ctx, sqlcgen.CountUnreadVIPMailParams{
-				WorkspaceID:   workspaceID,
-				VipEmailsJson: vipEmailsJSON,
-			})
-			if err != nil {
-				return err
-			}
 		}
 		hidden, err = readHiddenMailViewsTx(ctx, q, workspaceID)
 		return err
 	})
 	if err != nil {
 		return MailViewListResponse{}, err
-	}
-
-	byView := make(map[string]sqlcgen.CountUnreadMailViewsRow, len(countRows))
-	for _, r := range countRows {
-		byView[r.ViewID] = r
 	}
 
 	items := make([]MailViewResource, 0, 1+len(builtInMaterializedViewIDs)+len(ruleViews))
@@ -583,13 +610,13 @@ func (s *Service) ListViews(ctx context.Context, workspaceID string, includeHidd
 // zero counts so open clients decrement badges to 0.
 func (s *Service) listViewCounts(ctx context.Context, workspaceID string) ([]sse.MailViewCounts, error) {
 	var (
-		rows      []sqlcgen.CountUnreadMailViewsRow
+		byView    map[string]mailViewUnreadCounts
 		ruleViews []sqlcgen.ListEnabledRuleViewsRow
-		vipCounts sqlcgen.CountUnreadVIPMailRow
+		vipCounts vipUnreadCounts
 	)
 	err := s.store.ReadTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
 		var err error
-		rows, err = q.CountUnreadMailViews(ctx, workspaceID)
+		byView, err = countUnreadMailViewsTx(ctx, q, workspaceID)
 		if err != nil {
 			return err
 		}
@@ -597,27 +624,11 @@ func (s *Service) listViewCounts(ctx context.Context, workspaceID string) ([]sse
 		if err != nil {
 			return err
 		}
-		_, vipEmails, vipEmailsJSON, err := resolveWorkspaceVIPsTx(ctx, q, workspaceID)
-		if err != nil {
-			return err
-		}
-		if len(vipEmails) > 0 {
-			vipCounts, err = q.CountUnreadVIPMail(ctx, sqlcgen.CountUnreadVIPMailParams{
-				WorkspaceID:   workspaceID,
-				VipEmailsJson: vipEmailsJSON,
-			})
-			if err != nil {
-				return err
-			}
-		}
-		return nil
+		vipCounts, err = countUnreadVIPMailTx(ctx, q, workspaceID)
+		return err
 	})
 	if err != nil {
 		return nil, err
-	}
-	byView := make(map[string]sqlcgen.CountUnreadMailViewsRow, len(rows))
-	for _, r := range rows {
-		byView[r.ViewID] = r
 	}
 	out := make([]sse.MailViewCounts, 0, 1+len(builtInMaterializedViewIDs)+len(ruleViews))
 	out = append(out, sse.MailViewCounts{
@@ -727,29 +738,19 @@ func (s *Service) ListViewMessages(ctx context.Context, workspaceID string, para
 	var (
 		rows          []sqlcgen.MailMessage
 		draftByThread map[string]threadDraftSummary
+		viewsByMsg    map[string][]string
 	)
 	err = s.store.ReadTxSQL(ctx, func(ctx context.Context, tx *sql.Tx) error {
 		q := sqlcgen.New(tx)
 		var qerr error
 		if viewID == MailViewVIP {
-			_, vipEmails, vipEmailsJSON, verr := resolveWorkspaceVIPsTx(ctx, q, workspaceID)
-			if verr != nil {
-				return verr
-			}
-			if len(vipEmails) == 0 {
-				return nil
-			}
-			rows, qerr = q.ListVIPMailMessagesBefore(ctx, sqlcgen.ListVIPMailMessagesBeforeParams{
-				WorkspaceID:       workspaceID,
-				AccountID:         accountID,
-				VipEmailsJson:     vipEmailsJSON,
-				OnlyUnread:        boolToInt64(params.Unread),
-				OnlyStarred:       boolToInt64(params.Starred),
-				OnlyHasAttachment: boolToInt64(params.HasAttachment),
-				BeforeSortAt:      beforeSortAt,
-				BeforeID:          beforeID,
-				PageSize:          int64(normLimit + 1),
-			})
+			rows, qerr = listVIPMailMessagesBeforeTx(
+				ctx, q, workspaceID, accountID,
+				boolToInt64(params.Unread),
+				boolToInt64(params.Starred),
+				boolToInt64(params.HasAttachment),
+				beforeSortAt, beforeID, int64(normLimit+1),
+			)
 		} else {
 			rows, qerr = q.ListMailViewMessagesBefore(ctx, sqlcgen.ListMailViewMessagesBeforeParams{
 				ViewID:            viewID,
@@ -765,6 +766,12 @@ func (s *Service) ListViewMessages(ctx context.Context, workspaceID string, para
 		}
 		if qerr != nil {
 			return qerr
+		}
+		if len(rows) > 0 {
+			viewsByMsg, qerr = viewsForMessageRowsTx(ctx, q, workspaceID, accountID, "", rows)
+			if qerr != nil {
+				return qerr
+			}
 		}
 		var draftThreads []string
 		for _, r := range rows {
@@ -787,6 +794,9 @@ func (s *Service) ListViewMessages(ctx context.Context, workspaceID string, para
 	items := make([]MailMessageSummary, 0, len(rows))
 	for _, r := range rows {
 		sum := messageSummaryFromRow(r)
+		if vids := viewsByMsg[r.ID]; len(vids) > 0 {
+			sum.Views = vids
+		}
 		if r.IsDraft == 0 && r.DraftBumpedAt != "" {
 			if ds, ok := draftByThread[r.ThreadID]; ok {
 				sum.HasDraft = true
@@ -822,29 +832,19 @@ func (s *Service) ListViewConversations(ctx context.Context, workspaceID string,
 		byThread       = map[string][]sqlcgen.ListMailConversationStatsRow{}
 		draftByThread  map[string]threadDraftSummary
 		canMoveToInbox map[string]bool
+		viewsByThread  map[string][]string
 	)
 	err = s.store.ReadTxSQL(ctx, func(ctx context.Context, tx *sql.Tx) error {
 		q := sqlcgen.New(tx)
 		var qerr error
 		if viewID == MailViewVIP {
-			_, vipEmails, vipEmailsJSON, verr := resolveWorkspaceVIPsTx(ctx, q, workspaceID)
-			if verr != nil {
-				return verr
-			}
-			if len(vipEmails) == 0 {
-				return nil
-			}
-			headRows, qerr = q.ListVIPMailConversationHeadsBefore(ctx, sqlcgen.ListVIPMailConversationHeadsBeforeParams{
-				WorkspaceID:       workspaceID,
-				AccountID:         accountID,
-				VipEmailsJson:     vipEmailsJSON,
-				OnlyUnread:        boolToInt64(params.Unread),
-				OnlyStarred:       boolToInt64(params.Starred),
-				OnlyHasAttachment: boolToInt64(params.HasAttachment),
-				BeforeSortAt:      beforeSortAt,
-				BeforeID:          beforeID,
-				PageSize:          int64(normLimit + 1),
-			})
+			headRows, qerr = listVIPMailConversationHeadsBeforeTx(
+				ctx, q, workspaceID, accountID,
+				boolToInt64(params.Unread),
+				boolToInt64(params.Starred),
+				boolToInt64(params.HasAttachment),
+				beforeSortAt, beforeID, int64(normLimit+1),
+			)
 		} else {
 			headRows, qerr = q.ListMailViewConversationHeadsBefore(ctx, sqlcgen.ListMailViewConversationHeadsBeforeParams{
 				ViewID:            viewID,
@@ -881,6 +881,10 @@ func (s *Service) ListViewConversations(ctx context.Context, workspaceID string,
 			}
 		}
 		if len(threadIDs) > 0 {
+			viewsByThread, qerr = viewsForConversationStatsTx(ctx, q, workspaceID, byThread)
+			if qerr != nil {
+				return qerr
+			}
 			draftByThread, qerr = listThreadDraftSummariesTx(ctx, tx, workspaceID, threadIDs)
 			if qerr != nil {
 				return qerr
@@ -898,7 +902,10 @@ func (s *Service) ListViewConversations(ctx context.Context, workspaceID string,
 			if rerr != nil {
 				return rerr
 			}
-			viewScope := ruleViewScopeFromActions(decodeRuleActions(ruleRow.ActionsJson))
+			viewScope := ruleViewScope{
+				moveFolderID: ruleRow.ViewScopeFolderID,
+				archive:      ruleRow.ViewScopeArchive != 0,
+			}
 			sc := triageScope{view: ViewAllMail}
 			canMoveToInbox = map[string]bool{}
 			for _, chunk := range chunks(threadIDs) {
@@ -931,6 +938,9 @@ func (s *Service) ListViewConversations(ctx context.Context, workspaceID string,
 		stats := byThread[r.ThreadID]
 		item := conversationSummary(r, stats)
 		item.CanMoveToInbox = canMoveToInbox[r.ThreadID]
+		if vids := viewsByThread[r.ThreadID]; len(vids) > 0 {
+			item.Views = vids
+		}
 		if r.IsDraft == 0 || len(stats) > 0 {
 			if ds, ok := draftByThread[r.ThreadID]; ok {
 				item.HasDraft = true
@@ -1693,11 +1703,12 @@ func resolveThreadIDForOverrideTx(ctx context.Context, q *sqlcgen.Queries, works
 	return target, nil
 }
 
-// activeViewsForMessagesTx loads active Mail View IDs for the given message IDs.
-func activeViewsForMessagesTx(ctx context.Context, q *sqlcgen.Queries, workspaceID string, messageIDs []string) (map[string][]string, error) {
+// activeViewsForMessagesTx loads active Mail View IDs for the given message IDs
+// together with the Workspace's enabled rule-view priority map.
+func activeViewsForMessagesTx(ctx context.Context, q *sqlcgen.Queries, workspaceID string, messageIDs []string) (map[string][]string, map[string]int, error) {
 	out := make(map[string][]string)
 	if len(messageIDs) == 0 {
-		return out, nil
+		return out, nil, nil
 	}
 	unique := slices.Clone(messageIDs)
 	slices.Sort(unique)
@@ -1709,7 +1720,7 @@ func activeViewsForMessagesTx(ctx context.Context, q *sqlcgen.Queries, workspace
 			MessageIds:  chunk,
 		})
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		for _, r := range rows {
 			if id.IsValid(id.PrefixMailRule, r.ViewID) {
@@ -1722,7 +1733,7 @@ func activeViewsForMessagesTx(ctx context.Context, q *sqlcgen.Queries, workspace
 	if hasRuleView {
 		rvRows, err := q.ListEnabledRuleViews(ctx, workspaceID)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		ruleRank = make(map[string]int, len(rvRows))
 		for i, rv := range rvRows {
@@ -1731,6 +1742,116 @@ func activeViewsForMessagesTx(ctx context.Context, q *sqlcgen.Queries, workspace
 	}
 	for mid, vids := range out {
 		out[mid] = sortMailViewIDsWithRuleRank(vids, ruleRank)
+	}
+	return out, ruleRank, nil
+}
+
+// viewsForMessageRowsTx resolves active Mail View IDs (including materialized
+// VIP membership) for a page of message rows in one batched pass.
+func viewsForMessageRowsTx(
+	ctx context.Context,
+	q *sqlcgen.Queries,
+	workspaceID, accountID, knownFolderRole string,
+	rows []sqlcgen.MailMessage,
+) (map[string][]string, error) {
+	if len(rows) == 0 {
+		return nil, nil
+	}
+	msgIDs := make([]string, 0, len(rows))
+	for _, r := range rows {
+		if r.IsDraft == 0 {
+			msgIDs = append(msgIDs, r.ID)
+		}
+	}
+	if len(msgIDs) == 0 {
+		return nil, nil
+	}
+	viewsByMsg, ruleRank, err := activeViewsForMessagesTx(ctx, q, workspaceID, msgIDs)
+	if err != nil {
+		return nil, err
+	}
+	var roleByFolder map[string]string
+	if knownFolderRole == "" {
+		folders, err := q.ListMailFolders(ctx, sqlcgen.ListMailFoldersParams{
+			WorkspaceID: workspaceID,
+			AccountID:   accountID,
+		})
+		if err != nil {
+			return nil, err
+		}
+		roleByFolder = make(map[string]string, len(folders))
+		for _, f := range folders {
+			roleByFolder[f.ID] = f.Role
+		}
+	}
+	vipCandidates := make([]vipMessageCandidate, 0, len(msgIDs))
+	for _, r := range rows {
+		if r.IsDraft != 0 {
+			continue
+		}
+		role := knownFolderRole
+		if role == "" {
+			role = roleByFolder[r.FolderID]
+		}
+		vipCandidates = append(vipCandidates, vipMessageCandidate{
+			messageID:   r.ID,
+			fromAddress: r.FromAddress,
+			folderRole:  role,
+			isDraft:     false,
+		})
+	}
+	if err := appendLiveVIPViewsTx(ctx, q, workspaceID, viewsByMsg, vipCandidates, ruleRank); err != nil {
+		return nil, err
+	}
+	return viewsByMsg, nil
+}
+
+// viewsForConversationStatsTx resolves active Mail View IDs per thread (union
+// across each conversation's active messages, including materialized VIP
+// membership) in one batched pass.
+func viewsForConversationStatsTx(
+	ctx context.Context,
+	q *sqlcgen.Queries,
+	workspaceID string,
+	byThread map[string][]sqlcgen.ListMailConversationStatsRow,
+) (map[string][]string, error) {
+	if len(byThread) == 0 {
+		return nil, nil
+	}
+	var (
+		msgIDs        []string
+		vipCandidates []vipMessageCandidate
+	)
+	for _, stats := range byThread {
+		for _, sr := range stats {
+			msgIDs = append(msgIDs, sr.ID)
+			vipCandidates = append(vipCandidates, vipMessageCandidate{
+				messageID:   sr.ID,
+				fromAddress: sr.FromAddress,
+				folderRole:  sr.FolderRole,
+				isDraft:     false,
+			})
+		}
+	}
+	if len(msgIDs) == 0 {
+		return nil, nil
+	}
+	viewsByMsg, ruleRank, err := activeViewsForMessagesTx(ctx, q, workspaceID, msgIDs)
+	if err != nil {
+		return nil, err
+	}
+	if err := appendLiveVIPViewsTx(ctx, q, workspaceID, viewsByMsg, vipCandidates, ruleRank); err != nil {
+		return nil, err
+	}
+	out := make(map[string][]string, len(byThread))
+	for tid, stats := range byThread {
+		var combined []string
+		for _, sr := range stats {
+			combined = append(combined, viewsByMsg[sr.ID]...)
+		}
+		if len(combined) > 0 {
+			out[tid] = sortMailViewIDsWithRuleRank(combined, ruleRank)
+		}
 	}
 	return out, nil
 }

@@ -1160,23 +1160,25 @@ type MailRemoteImageSender struct {
 }
 
 type MailRule struct {
-	ID             string         `json:"id"`
-	WorkspaceID    string         `json:"workspace_id"`
-	MailAccountID  string         `json:"mail_account_id"`
-	Name           string         `json:"name"`
-	Enabled        bool           `json:"enabled"`
-	Position       int64          `json:"position"`
-	MatchMode      string         `json:"match_mode"`
-	ConditionsJson string         `json:"conditions_json"`
-	ActionsJson    string         `json:"actions_json"`
-	StopProcessing bool           `json:"stop_processing"`
-	MatchCount     int64          `json:"match_count"`
-	LastMatchedAt  sql.NullString `json:"last_matched_at"`
-	Version        int64          `json:"version"`
-	CreatedAt      string         `json:"created_at"`
-	UpdatedAt      string         `json:"updated_at"`
-	ShowAsView     int64          `json:"show_as_view"`
-	ViewName       string         `json:"view_name"`
+	ID                string         `json:"id"`
+	WorkspaceID       string         `json:"workspace_id"`
+	MailAccountID     string         `json:"mail_account_id"`
+	Name              string         `json:"name"`
+	Enabled           bool           `json:"enabled"`
+	Position          int64          `json:"position"`
+	MatchMode         string         `json:"match_mode"`
+	ConditionsJson    string         `json:"conditions_json"`
+	ActionsJson       string         `json:"actions_json"`
+	StopProcessing    bool           `json:"stop_processing"`
+	MatchCount        int64          `json:"match_count"`
+	LastMatchedAt     sql.NullString `json:"last_matched_at"`
+	Version           int64          `json:"version"`
+	CreatedAt         string         `json:"created_at"`
+	UpdatedAt         string         `json:"updated_at"`
+	ShowAsView        int64          `json:"show_as_view"`
+	ViewName          string         `json:"view_name"`
+	ViewScopeFolderID string         `json:"view_scope_folder_id"`
+	ViewScopeArchive  int64          `json:"view_scope_archive"`
 }
 
 type MailRuleRun struct {
@@ -1268,6 +1270,7 @@ type MailViewMembership struct {
 	Source      string `json:"source"`
 	CreatedAt   string `json:"created_at"`
 	UpdatedAt   string `json:"updated_at"`
+	SortAt      string `json:"sort_at"`
 }
 
 type MailViewOverride struct {
@@ -1295,6 +1298,12 @@ type MailVip struct {
 	ContactID    sql.NullString `json:"contact_id"`
 	EmailAddress sql.NullString `json:"email_address"`
 	CreatedAt    string         `json:"created_at"`
+}
+
+type MailVipEmail struct {
+	WorkspaceID  string `json:"workspace_id"`
+	VipID        string `json:"vip_id"`
+	EmailAddress string `json:"email_address"`
 }
 
 type McpAccessToken struct {
@@ -1330,15 +1339,16 @@ type McpConnection struct {
 }
 
 type MfaChallenge struct {
-	ID         string         `json:"id"`
-	UserID     string         `json:"user_id"`
-	TokenHash  string         `json:"token_hash"`
-	NextUrl    string         `json:"next_url"`
-	ClientIp   string         `json:"client_ip"`
-	UserAgent  string         `json:"user_agent"`
-	CreatedAt  string         `json:"created_at"`
-	ExpiresAt  string         `json:"expires_at"`
-	ConsumedAt sql.NullString `json:"consumed_at"`
+	ID           string         `json:"id"`
+	UserID       string         `json:"user_id"`
+	TokenHash    string         `json:"token_hash"`
+	NextUrl      string         `json:"next_url"`
+	ClientIp     string         `json:"client_ip"`
+	UserAgent    string         `json:"user_agent"`
+	CreatedAt    string         `json:"created_at"`
+	ExpiresAt    string         `json:"expires_at"`
+	ConsumedAt   sql.NullString `json:"consumed_at"`
+	SharedDevice int64          `json:"shared_device"`
 }
 
 type MobilePairingCode struct {
@@ -1581,15 +1591,16 @@ type OauthToken struct {
 }
 
 type OidcFlow struct {
-	StateHash   string         `json:"state_hash"`
-	BrowserHash string         `json:"browser_hash"`
-	ConfigHash  string         `json:"config_hash"`
-	Nonce       string         `json:"nonce"`
-	Verifier    string         `json:"verifier"`
-	Purpose     string         `json:"purpose"`
-	SessionID   sql.NullString `json:"session_id"`
-	NextUrl     string         `json:"next_url"`
-	ExpiresAt   string         `json:"expires_at"`
+	StateHash    string         `json:"state_hash"`
+	BrowserHash  string         `json:"browser_hash"`
+	ConfigHash   string         `json:"config_hash"`
+	Nonce        string         `json:"nonce"`
+	Verifier     string         `json:"verifier"`
+	Purpose      string         `json:"purpose"`
+	SessionID    sql.NullString `json:"session_id"`
+	NextUrl      string         `json:"next_url"`
+	ExpiresAt    string         `json:"expires_at"`
+	SharedDevice int64          `json:"shared_device"`
 }
 
 type OidcSession struct {
@@ -1639,6 +1650,9 @@ type Session struct {
 	AbsoluteExpiresAt string         `json:"absolute_expires_at"`
 	StepUpAt          sql.NullString `json:"step_up_at"`
 	RevokedAt         sql.NullString `json:"revoked_at"`
+	SharedDevice      int64          `json:"shared_device"`
+	ClosingDeadlineAt sql.NullString `json:"closing_deadline_at"`
+	ClosingTabID      string         `json:"closing_tab_id"`
 }
 
 type ShareLink struct {

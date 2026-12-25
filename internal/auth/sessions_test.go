@@ -112,3 +112,57 @@ func TestUseSecureCookiesMatrix(t *testing.T) {
 		})
 	}
 }
+
+func TestIsInteractiveSharedDeviceRequestClassification(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name            string
+		method          string
+		path            string
+		activityHeader  string
+		wantInteractive bool
+	}{
+		{name: "SSE events stream", method: http.MethodGet, path: "/api/v1/events", wantInteractive: false},
+		{name: "Admin SSE events stream", method: http.MethodGet, path: "/api/v1/admin/events", wantInteractive: false},
+		{name: "delta sync changes", method: http.MethodGet, path: "/api/v1/sync/changes?since=5", wantInteractive: false},
+		{name: "sync connections poll", method: http.MethodGet, path: "/api/v1/sync/connections", wantInteractive: false},
+		{name: "calendar reminders poll", method: http.MethodGet, path: "/api/v1/calendar/reminders", wantInteractive: false},
+		{name: "task reminders poll", method: http.MethodGet, path: "/api/v1/tasks/reminders", wantInteractive: false},
+		{name: "workspace storage poll", method: http.MethodGet, path: "/api/v1/me/storage/usage", wantInteractive: false},
+		{name: "admin storage poll", method: http.MethodGet, path: "/api/v1/admin/storage/usage", wantInteractive: false},
+		{name: "drive watch poll", method: http.MethodGet, path: "/api/v1/drive/watch", wantInteractive: false},
+		{name: "job poll", method: http.MethodGet, path: "/api/v1/jobs/job_123", wantInteractive: false},
+		{name: "passive session status GET /api/v1/me", method: http.MethodGet, path: "/api/v1/me", wantInteractive: false},
+		{name: "capabilities check", method: http.MethodGet, path: "/api/v1/me/capabilities", wantInteractive: false},
+		{name: "close beacon", method: http.MethodPost, path: "/api/v1/auth/shared-session/closing", wantInteractive: false},
+		{name: "logout", method: http.MethodPost, path: "/api/v1/auth/logout", wantInteractive: false},
+		{name: "push service worker fetch", method: http.MethodGet, path: "/api/v1/push/notifications/pnf_123", wantInteractive: false},
+		{name: "push service worker fetch even if tagged interactive", method: http.MethodGet, path: "/api/v1/push/notifications/pnf_123", activityHeader: auth.ActivityInteractive, wantInteractive: false},
+		{name: "push service worker status sweep", method: http.MethodPost, path: "/api/v1/push/notifications/status", wantInteractive: false},
+		{name: "SSE stream even if tagged interactive", method: http.MethodGet, path: "/api/v1/events", activityHeader: auth.ActivityInteractive, wantInteractive: false},
+		{name: "background-tagged mail list", method: http.MethodGet, path: "/api/v1/mail/conversations", activityHeader: auth.ActivityBackground, wantInteractive: false},
+		{name: "untagged GET mail list (fail-closed)", method: http.MethodGet, path: "/api/v1/mail/conversations", wantInteractive: false},
+		{name: "untagged GET notes read (fail-closed)", method: http.MethodGet, path: "/api/v1/notes", wantInteractive: false},
+		{name: "interactive-tagged GET mail list", method: http.MethodGet, path: "/api/v1/mail/conversations", activityHeader: auth.ActivityInteractive, wantInteractive: true},
+		{name: "interactive-tagged GET notes read", method: http.MethodGet, path: "/api/v1/notes", activityHeader: auth.ActivityInteractive, wantInteractive: true},
+		{name: "explicit stay-signed-in activity", method: http.MethodPost, path: "/api/v1/auth/shared-session/activity", wantInteractive: true},
+		{name: "interactive task write", method: http.MethodPost, path: "/api/v1/tasks", wantInteractive: true},
+		{name: "background-tagged mutation", method: http.MethodPost, path: "/api/v1/tasks", activityHeader: auth.ActivityBackground, wantInteractive: false},
+		{name: "interactive preference write", method: http.MethodPatch, path: "/api/v1/me/preferences", wantInteractive: true},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			req := httptest.NewRequest(tc.method, "https://outpost.example.test"+tc.path, nil)
+			if tc.activityHeader != "" {
+				req.Header.Set(auth.HeaderActivity, tc.activityHeader)
+			}
+			if got := auth.IsInteractiveSharedDeviceRequest(req); got != tc.wantInteractive {
+				t.Fatalf("IsInteractiveSharedDeviceRequest(%s %s hdr=%q) = %v, want %v",
+					tc.method, tc.path, tc.activityHeader, got, tc.wantInteractive)
+			}
+		})
+	}
+}

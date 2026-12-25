@@ -99,15 +99,15 @@ func (s *Service) MergeContacts(ctx context.Context, p *authctx.Principal, origi
 		if err != nil {
 			return err
 		}
+		if err := transferMergedMailVIPsTx(ctx, q, workspace, survivor.ID, duplicates); err != nil {
+			return err
+		}
 		if hook := s.getContactFollowHook(); hook != nil {
 			if err := hook.OnContactsMergedTx(ctx, q, origin, survivor, duplicates); err != nil {
 				return err
 			}
 		}
 		if err := s.transferMergedContactGroupsTx(ctx, q, origin, survivor, duplicates); err != nil {
-			return err
-		}
-		if err := transferMergedMailVIPsTx(ctx, q, workspace, survivor.ID, duplicates); err != nil {
 			return err
 		}
 		for _, duplicate := range duplicates {

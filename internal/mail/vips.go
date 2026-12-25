@@ -3,7 +3,6 @@ package mail
 import (
 	"context"
 	"database/sql"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -15,6 +14,8 @@ import (
 	"github.com/tumbleweedlabs/outpost/internal/id"
 	wsync "github.com/tumbleweedlabs/outpost/internal/sync"
 )
+
+var _ contacts.ContactFollowHook = (*Service)(nil)
 
 const (
 	// MailVIPKindContact identifies a VIP entry linked to an active Outpost Contact.
@@ -69,24 +70,7 @@ func normalizeVIPEmail(raw string) (string, error) {
 }
 
 func extractContactVIPEmails(card string) []string {
-	_, details := contacts.Project(card)
-	seen := make(map[string]struct{})
-	out := make([]string, 0, len(details))
-	for _, d := range details {
-		if d.Kind != "EMAIL" {
-			continue
-		}
-		addr := strings.ToLower(strings.TrimSpace(d.Value))
-		if addr == "" || !validSuggestionAddress(addr) {
-			continue
-		}
-		if _, dup := seen[addr]; dup {
-			continue
-		}
-		seen[addr] = struct{}{}
-		out = append(out, addr)
-	}
-	return out
+	return contacts.NormalizedCardEmails(card)
 }
 
 func resolveContactVIPDisplayName(card, firstName, lastName, org string, emails []string) string {
@@ -152,10 +136,10 @@ func resolveWorkspaceVIPsTx(
 	ctx context.Context,
 	q *sqlcgen.Queries,
 	workspaceID string,
-) (items []MailVIPResource, resolvedEmails []string, emailsJSON string, err error) {
+) (items []MailVIPResource, resolvedEmails []string, err error) {
 	rows, err := q.ListMailVIPRowsWithContacts(ctx, workspaceID)
 	if err != nil {
-		return nil, nil, "", err
+		return nil, nil, err
 	}
 	items = make([]MailVIPResource, 0, len(rows))
 	emailSet := make(map[string]struct{})
@@ -185,14 +169,92 @@ func resolveWorkspaceVIPsTx(
 		resolvedEmails = append(resolvedEmails, em)
 	}
 	slices.Sort(resolvedEmails)
-	if len(resolvedEmails) == 0 {
-		return items, resolvedEmails, "[]", nil
+	return items, resolvedEmails, nil
+}
+
+func replaceMailVIPEmailsTx(ctx context.Context, q *sqlcgen.Queries, workspaceID, vipID string, emails []string) error {
+	if err := q.DeleteMailVIPEmailsByVIP(ctx, sqlcgen.DeleteMailVIPEmailsByVIPParams{
+		WorkspaceID: workspaceID,
+		VipID:       vipID,
+	}); err != nil {
+		return err
 	}
-	raw, err := json.Marshal(resolvedEmails)
+	for _, em := range emails {
+		if em == "" {
+			continue
+		}
+		if err := q.InsertMailVIPEmail(ctx, sqlcgen.InsertMailVIPEmailParams{
+			WorkspaceID:  workspaceID,
+			VipID:        vipID,
+			EmailAddress: em,
+		}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func syncContactVIPEmailsTx(ctx context.Context, q *sqlcgen.Queries, workspaceID, contactID, card string) error {
+	vipID, err := q.GetMailVIPIDByContact(ctx, sqlcgen.GetMailVIPIDByContactParams{
+		WorkspaceID: workspaceID,
+		ContactID:   sql.NullString{String: contactID, Valid: true},
+	})
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
 	if err != nil {
-		return nil, nil, "", err
+		return err
 	}
-	return items, resolvedEmails, string(raw), nil
+	return replaceMailVIPEmailsTx(ctx, q, workspaceID, vipID, extractContactVIPEmails(card))
+}
+
+func clearContactVIPEmailsTx(ctx context.Context, q *sqlcgen.Queries, workspaceID, contactID string) error {
+	vipID, err := q.GetMailVIPIDByContact(ctx, sqlcgen.GetMailVIPIDByContactParams{
+		WorkspaceID: workspaceID,
+		ContactID:   sql.NullString{String: contactID, Valid: true},
+	})
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	return q.DeleteMailVIPEmailsByVIP(ctx, sqlcgen.DeleteMailVIPEmailsByVIPParams{
+		WorkspaceID: workspaceID,
+		VipID:       vipID,
+	})
+}
+
+// OnContactUpsertTx implements contacts.ContactFollowHook and keeps
+// materialized mail_vip_emails synchronized whenever an active Contact is
+// created, edited, moved, restored, or detached with an Address Book.
+func (s *Service) OnContactUpsertTx(ctx context.Context, q *sqlcgen.Queries, _ contacts.Origin, row sqlcgen.Contact) error {
+	return syncContactVIPEmailsTx(ctx, q, row.WorkspaceID, row.ID, row.Card)
+}
+
+// OnContactsMergedTx implements contacts.ContactFollowHook and reconciles the
+// survivor's materialized mail_vip_emails (after MergeContacts transfers any
+// duplicate VIP link onto the survivor) while clearing any duplicate rows.
+func (s *Service) OnContactsMergedTx(ctx context.Context, q *sqlcgen.Queries, _ contacts.Origin, survivor sqlcgen.Contact, duplicates []sqlcgen.Contact) error {
+	for _, dup := range duplicates {
+		if err := clearContactVIPEmailsTx(ctx, q, dup.WorkspaceID, dup.ID); err != nil {
+			return err
+		}
+	}
+	return syncContactVIPEmailsTx(ctx, q, survivor.WorkspaceID, survivor.ID, survivor.Card)
+}
+
+// OnContactDeleteTx implements contacts.ContactFollowHook and removes
+// materialized mail_vip_emails when a Contact is trashed or deleted while
+// leaving preserved mail_vips rows intact for Trash restore.
+func (s *Service) OnContactDeleteTx(ctx context.Context, q *sqlcgen.Queries, _ contacts.Origin, row sqlcgen.Contact, _ contacts.ContactFollowAction) error {
+	return clearContactVIPEmailsTx(ctx, q, row.WorkspaceID, row.ID)
+}
+
+// CountBirthdayFollowingTasksTx implements contacts.ContactFollowHook; Mail
+// does not track birthday-following tasks.
+func (s *Service) CountBirthdayFollowingTasksTx(context.Context, *sqlcgen.Queries, string, string) (int64, error) {
+	return 0, nil
 }
 
 func isVIPUniqueConstraintErr(err error) bool {
@@ -212,7 +274,7 @@ func (s *Service) ListVIPs(ctx context.Context, workspaceID string) (MailVIPList
 	)
 	err := s.store.ReadTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
 		var rerr error
-		items, resolvedEmails, _, rerr = resolveWorkspaceVIPsTx(ctx, q, workspaceID)
+		items, resolvedEmails, rerr = resolveWorkspaceVIPsTx(ctx, q, workspaceID)
 		return rerr
 	})
 	if err != nil {
@@ -313,6 +375,9 @@ func (s *Service) CreateVIP(ctx context.Context, workspaceID, userID string, par
 		if !active {
 			return ErrVIPContactNotFound
 		}
+		if err := replaceMailVIPEmailsTx(ctx, q, workspaceID, vipID, res.Emails); err != nil {
+			return err
+		}
 		created = res
 
 		ch, err := wsync.AppendChangeTx(ctx, q, s.clock, wsync.AppendInput{
@@ -388,19 +453,20 @@ func (s *Service) DeleteVIP(ctx context.Context, workspaceID, userID, vipID stri
 }
 
 // appendLiveVIPViewsTx merges "vip" into viewsByMsg for each non-draft Inbox
-// message whose From address matches a live VIP. Like every built-in Mail
-// View, VIP shows Inbox mail only.
+// message whose From address matches a materialized VIP email address. Like
+// every built-in Mail View, VIP shows Inbox mail only.
 func appendLiveVIPViewsTx(
 	ctx context.Context,
 	q *sqlcgen.Queries,
 	workspaceID string,
 	viewsByMsg map[string][]string,
 	candidates []vipMessageCandidate,
+	ruleRank map[string]int,
 ) error {
 	if len(candidates) == 0 {
 		return nil
 	}
-	_, resolvedEmails, _, err := resolveWorkspaceVIPsTx(ctx, q, workspaceID)
+	resolvedEmails, err := q.ListResolvedMailVIPEmails(ctx, workspaceID)
 	if err != nil || len(resolvedEmails) == 0 {
 		return err
 	}
@@ -414,10 +480,159 @@ func appendLiveVIPViewsTx(
 		}
 		addr := strings.ToLower(strings.TrimSpace(c.fromAddress))
 		if _, ok := vipSet[addr]; ok {
-			viewsByMsg[c.messageID] = sortMailViewIDs(append(viewsByMsg[c.messageID], MailViewVIP))
+			viewsByMsg[c.messageID] = sortMailViewIDsWithRuleRank(append(viewsByMsg[c.messageID], MailViewVIP), ruleRank)
 		}
 	}
 	return nil
+}
+
+type vipUnreadCounts struct {
+	UnreadMessages      int64
+	UnreadConversations int64
+}
+
+func countUnreadVIPMailTx(ctx context.Context, q *sqlcgen.Queries, workspaceID string) (vipUnreadCounts, error) {
+	rows, err := q.ListUnreadVIPMailMessageThreads(ctx, workspaceID)
+	if err != nil || len(rows) == 0 {
+		return vipUnreadCounts{}, err
+	}
+	seenMsgs := make(map[string]struct{}, len(rows))
+	seenThreads := make(map[string]struct{}, len(rows))
+	for _, r := range rows {
+		seenMsgs[r.MessageID] = struct{}{}
+		tk := r.ThreadID
+		if tk == "" {
+			tk = r.MessageID
+		}
+		seenThreads[tk] = struct{}{}
+	}
+	return vipUnreadCounts{
+		UnreadMessages:      int64(len(seenMsgs)),
+		UnreadConversations: int64(len(seenThreads)),
+	}, nil
+}
+
+type vipSortKey struct {
+	id     string
+	sortAt string
+}
+
+func hydrateVIPMessagesByOrderTx(ctx context.Context, q *sqlcgen.Queries, workspaceID string, keys []vipSortKey, limit int) ([]sqlcgen.MailMessage, error) {
+	if len(keys) == 0 {
+		return nil, nil
+	}
+	slices.SortFunc(keys, func(a, b vipSortKey) int {
+		if a.sortAt != b.sortAt {
+			if a.sortAt > b.sortAt {
+				return -1
+			}
+			return 1
+		}
+		if a.id != b.id {
+			if a.id > b.id {
+				return -1
+			}
+			return 1
+		}
+		return 0
+	})
+	if limit > 0 && len(keys) > limit {
+		keys = keys[:limit]
+	}
+	ids := make([]string, len(keys))
+	for i, k := range keys {
+		ids[i] = k.id
+	}
+	byID := make(map[string]sqlcgen.MailMessage, len(ids))
+	for _, chunk := range chunks(ids) {
+		rows, err := q.ListVIPMailMessagesByIDs(ctx, sqlcgen.ListVIPMailMessagesByIDsParams{
+			WorkspaceID: workspaceID,
+			Ids:         chunk,
+		})
+		if err != nil {
+			return nil, err
+		}
+		for _, r := range rows {
+			byID[r.ID] = r
+		}
+	}
+	out := make([]sqlcgen.MailMessage, 0, len(keys))
+	for _, k := range keys {
+		if r, ok := byID[k.id]; ok {
+			out = append(out, r)
+		}
+	}
+	return out, nil
+}
+
+func listVIPMailMessagesBeforeTx(
+	ctx context.Context,
+	q *sqlcgen.Queries,
+	workspaceID, accountID string,
+	onlyUnread, onlyStarred, onlyHasAttachment int64,
+	beforeSortAt, beforeID string,
+	pageSize int64,
+) ([]sqlcgen.MailMessage, error) {
+	emails, err := q.ListResolvedMailVIPEmails(ctx, workspaceID)
+	if err != nil || len(emails) == 0 {
+		return nil, err
+	}
+	var merged []vipSortKey
+	for _, email := range emails {
+		batch, err := q.ListVIPMailMessagesForEmailBefore(ctx, sqlcgen.ListVIPMailMessagesForEmailBeforeParams{
+			WorkspaceID:       workspaceID,
+			AccountID:         accountID,
+			VipEmail:          email,
+			OnlyUnread:        onlyUnread,
+			OnlyStarred:       onlyStarred,
+			OnlyHasAttachment: onlyHasAttachment,
+			BeforeSortAt:      beforeSortAt,
+			BeforeID:          beforeID,
+			PageSize:          pageSize,
+		})
+		if err != nil {
+			return nil, err
+		}
+		for _, r := range batch {
+			merged = append(merged, vipSortKey{id: r.ID, sortAt: r.SortAt})
+		}
+	}
+	return hydrateVIPMessagesByOrderTx(ctx, q, workspaceID, merged, int(pageSize))
+}
+
+func listVIPMailConversationHeadsBeforeTx(
+	ctx context.Context,
+	q *sqlcgen.Queries,
+	workspaceID, accountID string,
+	onlyUnread, onlyStarred, onlyHasAttachment int64,
+	beforeSortAt, beforeID string,
+	pageSize int64,
+) ([]sqlcgen.MailMessage, error) {
+	emails, err := q.ListResolvedMailVIPEmails(ctx, workspaceID)
+	if err != nil || len(emails) == 0 {
+		return nil, err
+	}
+	var merged []vipSortKey
+	for _, email := range emails {
+		batch, err := q.ListVIPMailConversationHeadsForEmailBefore(ctx, sqlcgen.ListVIPMailConversationHeadsForEmailBeforeParams{
+			WorkspaceID:       workspaceID,
+			AccountID:         accountID,
+			VipEmail:          email,
+			OnlyUnread:        onlyUnread,
+			OnlyStarred:       onlyStarred,
+			OnlyHasAttachment: onlyHasAttachment,
+			BeforeSortAt:      beforeSortAt,
+			BeforeID:          beforeID,
+			PageSize:          pageSize,
+		})
+		if err != nil {
+			return nil, err
+		}
+		for _, r := range batch {
+			merged = append(merged, vipSortKey{id: r.ID, sortAt: r.SortAt})
+		}
+	}
+	return hydrateVIPMessagesByOrderTx(ctx, q, workspaceID, merged, int(pageSize))
 }
 
 type vipMessageCandidate struct {

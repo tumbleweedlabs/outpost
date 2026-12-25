@@ -1910,6 +1910,172 @@ func TestSQLMigrationBackfills(t *testing.T) {
 	}
 	_ = s.Close()
 
+	// -------------------------------------------------------------------------
+	// mail_vip_materialization_and_rule_view_scopes: backfills mail_vip_emails
+	// (raw emails + active Contact vCard emails, excluding trashed Contacts),
+	// mail_rules.view_scope_folder_id / view_scope_archive, and
+	// mail_view_memberships.sort_at + triggers.
+	// -------------------------------------------------------------------------
+	s = migrateBefore("mail_vip_materialization_and_rule_view_scopes")
+	vipContactActive := id.MustNew(id.PrefixContact)
+	vipContactTrashed := id.MustNew(id.PrefixContact)
+	vipContactShared := id.MustNew(id.PrefixContact)
+	mustExec(s, `INSERT INTO contacts (id, workspace_id, address_book_id, uid, first_name, last_name, organization, card) VALUES
+		(?, ?, ?, ?, 'Ada', 'VIP', '', ?),
+		(?, ?, ?, ?, 'Shared', 'VIP', '', ?)`,
+		vipContactActive, wsID, bdayBook1, vipContactActive,
+		"BEGIN:VCARD\r\nVERSION:4.0\r\nUID:"+vipContactActive+"\r\nFN:Ada VIP\r\nEMAIL:Ada.Work@VIP.Test\r\nitem1.EMA\r\n IL:ada.folded@vip.test\r\nEMAIL:not an email\r\nEND:VCARD\r\n",
+		vipContactShared, wsID, bdayBook1, vipContactShared,
+		"BEGIN:VCARD\r\nVERSION:4.0\r\nUID:"+vipContactShared+"\r\nFN:Shared VIP\r\nEMAIL:shared@vip.test\r\nEND:VCARD\r\n",
+	)
+	mustExec(s, `INSERT INTO contact_trash (id, workspace_id, address_book_id, address_book_name, uid, first_name, last_name, organization, card, deleted_at) VALUES
+		(?, ?, ?, 'Bday Book 1', ?, 'Trashed', 'VIP', '', ?, ?)`,
+		vipContactTrashed, wsID, bdayBook1, vipContactTrashed,
+		"BEGIN:VCARD\r\nVERSION:4.0\r\nUID:"+vipContactTrashed+"\r\nFN:Trashed VIP\r\nEMAIL:trashed@vip.test\r\nEND:VCARD\r\n",
+		now,
+	)
+	vipRowContact := id.MustNew(id.PrefixMailVIP)
+	vipRowTrashed := id.MustNew(id.PrefixMailVIP)
+	vipRowRaw := id.MustNew(id.PrefixMailVIP)
+	vipRowSharedContact := id.MustNew(id.PrefixMailVIP)
+	vipRowSharedRaw := id.MustNew(id.PrefixMailVIP)
+	mustExec(s, `INSERT INTO mail_vips (id, workspace_id, contact_id, email_address, created_at) VALUES
+		(?, ?, ?, NULL, ?),
+		(?, ?, ?, NULL, ?),
+		(?, ?, NULL, '  CEO@Partner.Test  ', ?),
+		(?, ?, ?, NULL, ?),
+		(?, ?, NULL, 'shared@vip.test', ?)`,
+		vipRowContact, wsID, vipContactActive, now,
+		vipRowTrashed, wsID, vipContactTrashed, now,
+		vipRowRaw, wsID, now,
+		vipRowSharedContact, wsID, vipContactShared, now,
+		vipRowSharedRaw, wsID, now,
+	)
+
+	// Seed mail account, folders, rules, messages, and view memberships.
+	vipMailAcct := id.MustNew(id.PrefixMailAccount)
+	vipInbox := id.MustNew(id.PrefixMailFolder)
+	vipCustomFolder := id.MustNew(id.PrefixMailFolder)
+	mustExec(s, `INSERT INTO mail_accounts (id, workspace_id, provider, name, email, imap_host, imap_port, imap_security, imap_username, created_at, updated_at) VALUES
+		(?, ?, 'pop3', 'VIP Test', 'alice@example.test', 'pop.example.test', 995, 'tls', 'alice@example.test', ?, ?)`,
+		vipMailAcct, wsID, now, now)
+	mustExec(s, `INSERT INTO mail_folders (id, workspace_id, mail_account_id, imap_name, display_name, delimiter, role, selectable, created_at, updated_at) VALUES
+		(?, ?, ?, 'INBOX', 'Inbox', '/', 'inbox', 1, ?, ?),
+		(?, ?, ?, 'Billing', 'Billing', '/', '', 1, ?, ?)`,
+		vipInbox, wsID, vipMailAcct, now, now,
+		vipCustomFolder, wsID, vipMailAcct, now, now)
+
+	ruleMove := id.MustNew(id.PrefixMailRule)
+	ruleArchive := id.MustNew(id.PrefixMailRule)
+	ruleTrash := id.MustNew(id.PrefixMailRule)
+	ruleViewOnly := id.MustNew(id.PrefixMailRule)
+	mustExec(s, `INSERT INTO mail_rules (id, workspace_id, mail_account_id, name, enabled, position, match_mode, conditions_json, actions_json, stop_processing, show_as_view, view_name, created_at, updated_at) VALUES
+		(?, ?, ?, 'Move Billing', 1, 0, 'all', '[]', ?, 0, 1, 'Billing', ?, ?),
+		(?, ?, '', 'Archive Updates', 1, 1, 'all', '[]', '[{"type":"archive"},{"type":"mark_read"}]', 0, 1, 'Updates', ?, ?),
+		(?, ?, '', 'Trash Spam', 1, 2, 'all', '[]', '[{"type":"trash"}]', 0, 1, 'Trash View', ?, ?),
+		(?, ?, '', 'View Only', 1, 3, 'all', '[]', '[]', 0, 1, 'Only View', ?, ?)`,
+		ruleMove, wsID, vipMailAcct, `[{"type":"move_to_folder","folder_id":"`+vipCustomFolder+`"}]`, now, now,
+		ruleArchive, wsID, now, now,
+		ruleTrash, wsID, now, now,
+		ruleViewOnly, wsID, now, now,
+	)
+
+	viewMsgID := id.MustNew(id.PrefixMessage)
+	viewSortAt := "2026-12-01T11:30:00.000000Z"
+	mustExec(s, `INSERT INTO mail_messages (
+		id, workspace_id, mail_account_id, folder_id, uidvalidity, uid, thread_id,
+		message_id_header, subject, from_name, from_address, from_json, to_json,
+		sent_at, received_at, sort_at, created_at, updated_at
+	) VALUES (?, ?, ?, ?, 1, 1, ?, '<m1@test>', 'Invoice', 'Sender', 'sender@test', '[]', '[]', ?, ?, ?, ?, ?)`,
+		viewMsgID, wsID, vipMailAcct, vipInbox, id.MustNew(id.PrefixThread), viewSortAt, viewSortAt, viewSortAt, now, now)
+	mustExec(s, `INSERT INTO mail_view_memberships (workspace_id, view_id, message_id, source, created_at, updated_at) VALUES (?, 'purchases', ?, 'auto', ?, ?)`,
+		wsID, viewMsgID, now, now)
+	_ = s.Close()
+
+	s = migrateThrough("mail_vip_materialization_and_rule_view_scopes")
+	// 1. Verify materialized mail_vip_emails backfill.
+	vipRows, err := s.Reader().QueryContext(ctx,
+		`SELECT vip_id, email_address FROM mail_vip_emails WHERE workspace_id = ? ORDER BY email_address ASC, vip_id ASC`, wsID)
+	if err != nil {
+		t.Fatalf("query mail_vip_emails: %v", err)
+	}
+	gotVIPEmails := map[string][]string{}
+	for vipRows.Next() {
+		var vid, em string
+		if err := vipRows.Scan(&vid, &em); err != nil {
+			t.Fatal(err)
+		}
+		gotVIPEmails[vid] = append(gotVIPEmails[vid], em)
+	}
+	_ = vipRows.Close()
+	if got := strings.Join(gotVIPEmails[vipRowContact], ","); got != "ada.folded@vip.test,ada.work@vip.test" {
+		t.Fatalf("vipRowContact emails = %q, want ada.folded@vip.test,ada.work@vip.test", got)
+	}
+	if got := gotVIPEmails[vipRowTrashed]; len(got) != 0 {
+		t.Fatalf("trashed contact VIP unexpectedly materialized: %v", got)
+	}
+	if got := strings.Join(gotVIPEmails[vipRowRaw], ","); got != "ceo@partner.test" {
+		t.Fatalf("vipRowRaw emails = %q, want ceo@partner.test", got)
+	}
+	if got := strings.Join(gotVIPEmails[vipRowSharedContact], ","); got != "shared@vip.test" {
+		t.Fatalf("vipRowSharedContact emails = %q, want shared@vip.test", got)
+	}
+	if got := strings.Join(gotVIPEmails[vipRowSharedRaw], ","); got != "shared@vip.test" {
+		t.Fatalf("vipRowSharedRaw emails = %q, want shared@vip.test", got)
+	}
+	// ON DELETE CASCADE deletes only the removed VIP's entries, preserving shared email owned by sibling VIP.
+	mustExec(s, `DELETE FROM mail_vips WHERE id = ?`, vipRowSharedContact)
+	var remainingShared int
+	if err := s.Reader().QueryRowContext(ctx, `SELECT COUNT(*) FROM mail_vip_emails WHERE workspace_id = ? AND email_address = 'shared@vip.test'`, wsID).Scan(&remainingShared); err != nil || remainingShared != 1 {
+		t.Fatalf("remaining shared@vip.test count = (%d, %v), want 1", remainingShared, err)
+	}
+
+	// 2. Verify mail_rules view_scope_folder_id / view_scope_archive backfill.
+	for _, want := range []struct {
+		ruleID   string
+		folderID string
+		archive  int
+	}{
+		{ruleMove, vipCustomFolder, 0},
+		{ruleArchive, "", 1},
+		{ruleTrash, "", 0},
+		{ruleViewOnly, "", 0},
+	} {
+		var gotFolder string
+		var gotArchive int
+		if err := s.Reader().QueryRowContext(ctx,
+			`SELECT view_scope_folder_id, view_scope_archive FROM mail_rules WHERE id = ?`, want.ruleID,
+		).Scan(&gotFolder, &gotArchive); err != nil {
+			t.Fatalf("query mail_rules scope %s: %v", want.ruleID, err)
+		}
+		if gotFolder != want.folderID || gotArchive != want.archive {
+			t.Fatalf("mail_rules %s scope = (%q, %d), want (%q, %d)", want.ruleID, gotFolder, gotArchive, want.folderID, want.archive)
+		}
+	}
+
+	// 3. Verify mail_view_memberships.sort_at backfill and update/insert triggers.
+	var gotSortAt string
+	if err := s.Reader().QueryRowContext(ctx,
+		`SELECT sort_at FROM mail_view_memberships WHERE workspace_id = ? AND view_id = 'purchases' AND message_id = ?`, wsID, viewMsgID,
+	).Scan(&gotSortAt); err != nil || gotSortAt != viewSortAt {
+		t.Fatalf("mail_view_memberships.sort_at backfill = (%q, %v), want %q", gotSortAt, err, viewSortAt)
+	}
+	bumpedSortAt := "2026-12-01T12:15:00.000000Z"
+	mustExec(s, `UPDATE mail_messages SET sort_at = ? WHERE id = ?`, bumpedSortAt, viewMsgID)
+	if err := s.Reader().QueryRowContext(ctx,
+		`SELECT sort_at FROM mail_view_memberships WHERE workspace_id = ? AND view_id = 'purchases' AND message_id = ?`, wsID, viewMsgID,
+	).Scan(&gotSortAt); err != nil || gotSortAt != bumpedSortAt {
+		t.Fatalf("mail_view_memberships.sort_at after message update = (%q, %v), want %q", gotSortAt, err, bumpedSortAt)
+	}
+	mustExec(s, `INSERT INTO mail_view_memberships (workspace_id, view_id, message_id, source, created_at, updated_at) VALUES (?, 'notifications', ?, 'manual_add', ?, ?)`,
+		wsID, viewMsgID, now, now)
+	if err := s.Reader().QueryRowContext(ctx,
+		`SELECT sort_at FROM mail_view_memberships WHERE workspace_id = ? AND view_id = 'notifications' AND message_id = ?`, wsID, viewMsgID,
+	).Scan(&gotSortAt); err != nil || gotSortAt != bumpedSortAt {
+		t.Fatalf("mail_view_memberships.sort_at after raw insert trigger = (%q, %v), want %q", gotSortAt, err, bumpedSortAt)
+	}
+	_ = s.Close()
+
 	// Finish walking to HEAD so we also prove the mutated database upgrades cleanly all the way to latest.
 	s = migrateUpTo(len(allMigs))
 	if _, err := filepath.Glob(filepath.Join(s.PreMigrationBackupDir(), "outpost-pre-migration-*.db")); err != nil {

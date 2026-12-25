@@ -36,26 +36,41 @@ type BulkSeedResult struct {
 	Mailboxes map[string]int `json:"mailboxes"`
 }
 
-var bulkSeedSenders = []struct {
-	name  string
-	email string
-}{
-	{"Maya Patel", "maya.patel@northstar.example.test"},
-	{"Liam O'Connor", "liam.oconnor@harborworks.example.test"},
-	{"Elena Rostova", "elena.rostova@cedarlabs.example.test"},
-	{"Marcus Chen", "marcus.chen@riverbend.example.test"},
-	{"Sofia Alvarez", "sofia.alvarez@kestrel.example.test"},
-	{"Noah Brooks", "noah.brooks@pinecrest.example.test"},
-	{"Hana Takahashi", "hana.takahashi@solstice.example.test"},
-	{"David Kim", "david.kim@meridian.example.test"},
-	{"Clara Lindqvist", "clara.lindqvist@fjord.example.test"},
-	{"Omar Hassan", "omar.hassan@atlasops.example.test"},
-	{"Priya Nair", "priya.nair@verve.example.test"},
-	{"Lucas Weber", "lucas.weber@alpen.example.test"},
-	{"Amara Okafor", "amara.okafor@beacon.example.test"},
-	{"Julian Scott", "julian.scott@cobalt.example.test"},
-	{"Nadia Benali", "nadia.benali@horizon.example.test"},
-	{"Owen Murphy", "owen.murphy@summit.example.test"},
+// BulkSeedSender identifies one deterministic sender used by Account.BulkSeed.
+type BulkSeedSender struct {
+	FirstName string
+	LastName  string
+	Email     string
+}
+
+// Name returns the sender's display name.
+func (s BulkSeedSender) Name() string {
+	return s.FirstName + " " + s.LastName
+}
+
+var bulkSeedSenders = []BulkSeedSender{
+	{"Maya", "Patel", "maya.patel@northstar.example.test"},
+	{"Liam", "O'Connor", "liam.oconnor@harborworks.example.test"},
+	{"Elena", "Rostova", "elena.rostova@cedarlabs.example.test"},
+	{"Marcus", "Chen", "marcus.chen@riverbend.example.test"},
+	{"Sofia", "Alvarez", "sofia.alvarez@kestrel.example.test"},
+	{"Noah", "Brooks", "noah.brooks@pinecrest.example.test"},
+	{"Hana", "Takahashi", "hana.takahashi@solstice.example.test"},
+	{"David", "Kim", "david.kim@meridian.example.test"},
+	{"Clara", "Lindqvist", "clara.lindqvist@fjord.example.test"},
+	{"Omar", "Hassan", "omar.hassan@atlasops.example.test"},
+	{"Priya", "Nair", "priya.nair@verve.example.test"},
+	{"Lucas", "Weber", "lucas.weber@alpen.example.test"},
+	{"Amara", "Okafor", "amara.okafor@beacon.example.test"},
+	{"Julian", "Scott", "julian.scott@cobalt.example.test"},
+	{"Nadia", "Benali", "nadia.benali@horizon.example.test"},
+	{"Owen", "Murphy", "owen.murphy@summit.example.test"},
+}
+
+// BulkSeedSenders returns a copy of the deterministic senders used by BulkSeed
+// so Contact and Mail VIP seeders stay in sync with generated mail.
+func BulkSeedSenders() []BulkSeedSender {
+	return slices.Clone(bulkSeedSenders)
 }
 
 var bulkSeedProjects = []string{
@@ -134,7 +149,27 @@ func (a *Account) BulkSeed(opts BulkSeedOptions) (BulkSeedResult, error) {
 	for delivered < opts.Count {
 		threadIdx++
 		remaining := opts.Count - delivered
+		// Assign deterministic built-in Mail View categories to a subset of
+		// incoming threads so Outpost's real mail classifier populates
+		// Notifications, Newsletters, Purchases, and Invites during sync.
+		viewKind := ""
+		switch threadIdx % 20 {
+		case 2, 12:
+			viewKind = "notifications"
+		case 3, 13:
+			viewKind = "newsletters"
+		case 4:
+			viewKind = "purchases"
+		case 5:
+			viewKind = "invites"
+		}
+
+		// Automated notifications, newsletters, receipts, and invites are
+		// single-message incoming threads; regular human threads span 1..4 messages.
 		threadLen := 1 + rng.IntN(4) // 1..4 messages per conversation (avg 2.5)
+		if viewKind != "" {
+			threadLen = 1
+		}
 		if threadLen > remaining {
 			threadLen = remaining
 		}
@@ -142,19 +177,26 @@ func (a *Account) BulkSeed(opts BulkSeedOptions) (BulkSeedResult, error) {
 		project := bulkSeedProjects[rng.IntN(len(bulkSeedProjects))]
 		topic := bulkSeedTopics[rng.IntN(len(bulkSeedTopics))]
 		baseSubject := fmt.Sprintf("[%s] %s #%d", project, topic, threadIdx)
+		if viewKind == "purchases" {
+			baseSubject = fmt.Sprintf("[%s] Order receipt and invoice #%d", project, threadIdx)
+		} else if viewKind == "invites" {
+			baseSubject = fmt.Sprintf("[%s] Calendar invite: %s #%d", project, topic, threadIdx)
+		}
 		peer := bulkSeedSenders[rng.IntN(len(bulkSeedSenders))]
 		var ccPeer string
-		if rng.IntN(4) == 0 {
+		if viewKind == "" && rng.IntN(4) == 0 {
 			other := bulkSeedSenders[rng.IntN(len(bulkSeedSenders))]
-			if other.email != peer.email {
-				ccPeer = fmt.Sprintf("%s <%s>", other.name, other.email)
+			if other.Email != peer.Email {
+				ccPeer = fmt.Sprintf("%s <%s>", other.Name(), other.Email)
 			}
 		}
 
 		// Pick the primary mailbox for received messages in this thread.
+		// Guarantee the first five threads (one regular/VIP plus one of each
+		// built-in Mail View) land in INBOX so small seeds exercise every view.
 		threadBox := opts.Mailbox
 		if threadBox == "" {
-			if delivered == 0 {
+			if threadIdx <= 5 {
 				threadBox = "INBOX"
 			} else {
 				threadBox = pickThreadMailbox(rng)
@@ -203,9 +245,16 @@ func (a *Account) BulkSeed(opts BulkSeedOptions) (BulkSeedResult, error) {
 			var fromHeader, toHeader string
 			if outgoing {
 				fromHeader = a.username
-				toHeader = fmt.Sprintf("%s <%s>", peer.name, peer.email)
+				toHeader = fmt.Sprintf("%s <%s>", peer.Name(), peer.Email)
 			} else {
-				fromHeader = fmt.Sprintf("%s <%s>", peer.name, peer.email)
+				switch viewKind {
+				case "notifications":
+					fromHeader = "Northstar Notifications <notifications@northstar.example.test>"
+				case "purchases":
+					fromHeader = "Northstar Billing <billing@northstar.example.test>"
+				default:
+					fromHeader = fmt.Sprintf("%s <%s>", peer.Name(), peer.Email)
+				}
 				toHeader = a.username
 			}
 
@@ -236,10 +285,45 @@ func (a *Account) BulkSeed(opts BulkSeedOptions) (BulkSeedResult, error) {
 				fmt.Fprintf(&buf, "In-Reply-To: %s\r\n", refs[len(refs)-1])
 				fmt.Fprintf(&buf, "References: %s\r\n", strings.Join(refs, " "))
 			}
+			if !outgoing {
+				switch viewKind {
+				case "notifications":
+					buf.WriteString("Auto-Submitted: auto-generated\r\n")
+				case "newsletters":
+					buf.WriteString("List-Id: Weekly Digest <digest.northstar.example.test>\r\n")
+					buf.WriteString("List-Unsubscribe: <mailto:unsubscribe@northstar.example.test>\r\n")
+				}
+			}
 			buf.WriteString("MIME-Version: 1.0\r\n")
-			buf.WriteString("Content-Type: text/plain; charset=utf-8\r\n")
-			buf.WriteString("\r\n")
-			fmt.Fprintf(&buf, "Reference: ref-mail-%05d (%s)\r\n\r\n%s\r\n\r\n%s\r\n", delivered, project, p1, p2)
+			if !outgoing && viewKind == "invites" {
+				boundary := fmt.Sprintf("outpost-seed-invite-%d-%d", seed, delivered)
+				fmt.Fprintf(&buf, "Content-Type: multipart/mixed; boundary=%q\r\n", boundary)
+				buf.WriteString("\r\n")
+				fmt.Fprintf(&buf, "--%s\r\n", boundary)
+				buf.WriteString("Content-Type: text/plain; charset=utf-8\r\n\r\n")
+				fmt.Fprintf(&buf, "Reference: ref-mail-%05d (%s)\r\n\r\n%s\r\n\r\n%s\r\n", delivered, project, p1, p2)
+				fmt.Fprintf(&buf, "--%s\r\n", boundary)
+				buf.WriteString("Content-Type: text/calendar; method=REQUEST; charset=utf-8\r\n\r\n")
+				inviteStart := msgTime.UTC().Add(24 * time.Hour)
+				inviteEnd := inviteStart.Add(30 * time.Minute)
+				fmt.Fprintf(&buf, "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Outpost//Seed//EN\r\nMETHOD:REQUEST\r\nBEGIN:VEVENT\r\nUID:seed-invite-%d-%d@mail.example.test\r\nDTSTAMP:%s\r\nDTSTART:%s\r\nDTEND:%s\r\nSUMMARY:%s\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n",
+					seed, delivered,
+					msgTime.UTC().Format("20060102T150405Z"),
+					inviteStart.Format("20060102T150405Z"),
+					inviteEnd.Format("20060102T150405Z"),
+					subject,
+				)
+				fmt.Fprintf(&buf, "--%s--\r\n", boundary)
+			} else {
+				buf.WriteString("Content-Type: text/plain; charset=utf-8\r\n")
+				buf.WriteString("\r\n")
+				if !outgoing && viewKind == "purchases" {
+					fmt.Fprintf(&buf, "Reference: ref-mail-%05d (%s)\r\nOrder Total: $%d.00\r\n\r\n%s\r\n\r\n%s\r\n",
+						delivered, project, 49+(threadIdx%200), p1, p2)
+				} else {
+					fmt.Fprintf(&buf, "Reference: ref-mail-%05d (%s)\r\n\r\n%s\r\n\r\n%s\r\n", delivered, project, p1, p2)
+				}
+			}
 
 			var deliverOpts []DeliverOption
 			if len(flags) > 0 {
