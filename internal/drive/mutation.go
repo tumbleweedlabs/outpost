@@ -36,12 +36,15 @@ func (o MutationOutcome[T]) Queued() bool {
 
 // Lock the Workspace from filesystem inspection through index commit so a
 // scan cannot index the storage half of a write before the commit records it.
+// Concurrent read-only paths acquire a shared read lock (rLockWorkspace) so
+// they never serialize against each other while writes still take an exclusive
+// write lock.
 type workspaceMutationLock struct {
-	sync.Mutex
+	sync.RWMutex
 	users int // Holders and waiters, guarded by mutationLocksMu.
 }
 
-func (s *Service) lockWorkspace(workspaceID string) func() {
+func (s *Service) acquireWorkspaceLockRef(workspaceID string) *workspaceMutationLock {
 	s.mutationLocksMu.Lock()
 	lock := s.mutationLocks[workspaceID]
 	if lock == nil {
@@ -50,15 +53,43 @@ func (s *Service) lockWorkspace(workspaceID string) func() {
 	}
 	lock.users++
 	s.mutationLocksMu.Unlock()
+	return lock
+}
+
+func (s *Service) releaseWorkspaceLockRef(workspaceID string, lock *workspaceMutationLock) {
+	s.mutationLocksMu.Lock()
+	lock.users--
+	if lock.users == 0 {
+		delete(s.mutationLocks, workspaceID)
+	}
+	s.mutationLocksMu.Unlock()
+}
+
+func (s *Service) lockWorkspace(workspaceID string) func() {
+	lock := s.acquireWorkspaceLockRef(workspaceID)
 	lock.Lock()
+	if hook := s.onWorkspaceLock.Load(); hook != nil && *hook != nil {
+		(*hook)(workspaceID)
+	}
 	return func() {
 		lock.Unlock()
-		s.mutationLocksMu.Lock()
-		lock.users--
-		if lock.users == 0 {
-			delete(s.mutationLocks, workspaceID)
+		s.releaseWorkspaceLockRef(workspaceID, lock)
+	}
+}
+
+func (s *Service) rLockWorkspace(workspaceID string) func() {
+	lock := s.acquireWorkspaceLockRef(workspaceID)
+	lock.RLock()
+	var onRelease func()
+	if hook := s.onWorkspaceRLock.Load(); hook != nil && *hook != nil {
+		onRelease = (*hook)(workspaceID)
+	}
+	return func() {
+		if onRelease != nil {
+			onRelease()
 		}
-		s.mutationLocksMu.Unlock()
+		lock.RUnlock()
+		s.releaseWorkspaceLockRef(workspaceID, lock)
 	}
 }
 

@@ -12,14 +12,14 @@ import (
 const countNotesByParent = `-- name: CountNotesByParent :many
 SELECT CAST(i.parent_id AS TEXT) AS parent_id, COUNT(*) AS note_count
 FROM drive_items AS i
-WHERE i.workspace_id = ?
+WHERE i.workspace_id = ?1
   AND i.kind = 'file' AND i.classification = 'visible' AND i.missing_since = 0
-  AND (i.rel_path < '.trash/' OR i.rel_path >= '.trash0')
-  AND length(i.name) > 3 AND lower(i.name) LIKE '%.md'
+  AND i.rel_path >= 'Notes/' AND i.rel_path < 'Notes0'
+  AND length(i.name) > 3 AND lower(substr(i.name, -3)) = '.md'
   AND EXISTS (
       SELECT 1 FROM active_note_folders AS folder
-      WHERE folder.workspace_id = i.workspace_id
-        AND i.rel_path >= folder.rel_path || '/' AND i.rel_path < folder.rel_path || '0'
+      WHERE folder.workspace_id = ?1
+        AND folder.rel_path = 'Notes'
   )
 GROUP BY i.parent_id
 `
@@ -56,14 +56,14 @@ const countPinnedNotes = `-- name: CountPinnedNotes :one
 SELECT COUNT(*) AS pinned_count
 FROM note_pins AS p
 JOIN drive_items AS i ON i.workspace_id = p.workspace_id AND i.id = p.item_id
-WHERE p.workspace_id = ?
+WHERE p.workspace_id = ?1
   AND i.kind = 'file' AND i.classification = 'visible' AND i.missing_since = 0
-  AND (i.rel_path < '.trash/' OR i.rel_path >= '.trash0')
-  AND length(i.name) > 3 AND lower(i.name) LIKE '%.md'
+  AND i.rel_path >= 'Notes/' AND i.rel_path < 'Notes0'
+  AND length(i.name) > 3 AND lower(substr(i.name, -3)) = '.md'
   AND EXISTS (
       SELECT 1 FROM active_note_folders AS folder
-      WHERE folder.workspace_id = i.workspace_id
-        AND i.rel_path >= folder.rel_path || '/' AND i.rel_path < folder.rel_path || '0'
+      WHERE folder.workspace_id = ?1
+        AND folder.rel_path = 'Notes'
   )
 `
 
@@ -250,12 +250,12 @@ WITH ranked_notes AS (
     LEFT JOIN note_pins AS p ON p.workspace_id = i.workspace_id AND p.item_id = i.id
     WHERE i.workspace_id = ?1
       AND i.kind = 'file' AND i.classification = 'visible' AND i.missing_since = 0
-      AND (i.rel_path < '.trash/' OR i.rel_path >= '.trash0')
-      AND length(i.name) > 3 AND lower(i.name) LIKE '%.md'
+      AND i.rel_path >= 'Notes/' AND i.rel_path < 'Notes0'
+      AND length(i.name) > 3 AND lower(substr(i.name, -3)) = '.md'
       AND EXISTS (
           SELECT 1 FROM active_note_folders AS folder
-          WHERE folder.workspace_id = i.workspace_id
-            AND i.rel_path >= folder.rel_path || '/' AND i.rel_path < folder.rel_path || '0'
+          WHERE folder.workspace_id = ?1
+            AND folder.rel_path = 'Notes'
       )
       AND (CAST(?11 AS INTEGER) = 0 OR p.item_id IS NOT NULL)
       AND (CAST(?12 AS INTEGER) = 0 OR EXISTS (

@@ -338,7 +338,7 @@ func (s *Service) ListNotes(ctx context.Context, workspaceID string, opts NoteLi
 	var missingPreview []int
 	unlock := func() {}
 	if opts.Preview {
-		unlock = s.lockWorkspace(workspaceID)
+		unlock = s.rLockWorkspace(workspaceID)
 	}
 	err = s.store.ReadTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
 		folders, err := q.ListRegisteredNoteFolders(ctx, workspaceID)
@@ -544,7 +544,7 @@ func readNotePreview(root *os.Root, row sqlcgen.DriveItem) string {
 }
 
 func (s *Service) GetNote(ctx context.Context, workspaceID, itemID string) (NoteDocument, error) {
-	unlock := s.lockWorkspace(workspaceID)
+	unlock := s.rLockWorkspace(workspaceID)
 	row, backend, err := s.resolveBrowsableReadBackend(ctx, workspaceID, itemID, false)
 	if err != nil {
 		unlock()
