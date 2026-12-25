@@ -6,6 +6,7 @@ import { configuredShortcuts, type ShortcutActionId } from '../shortcuts/registr
 import { useShortcuts } from '../shortcuts/use-shortcuts';
 import type { FollowUpControlHandle } from './follow-up-control';
 import type { ListRow } from './mail-list-rows';
+import type { MailListHandle } from './mail-virtual-items';
 import type { ShortcutBindings } from './thread-bar';
 import type { MailReadingController } from './use-mail-reading';
 import type { MailTriageController } from './use-mail-triage';
@@ -63,6 +64,7 @@ interface UseMailKeyboardOptions {
   listKeyActive: boolean;
   shortcutsDisabled: boolean;
   listPaneRef: RefObject<HTMLElement | null>;
+  listHandleRef?: RefObject<MailListHandle | null>;
   view: MailViewData;
   rowSelection: SelectionController<ListRow>;
   reading: MailReadingController;
@@ -77,6 +79,7 @@ export function useMailKeyboard({
   listKeyActive,
   shortcutsDisabled,
   listPaneRef,
+  listHandleRef,
   view,
   rowSelection,
   reading,
@@ -94,6 +97,10 @@ export function useMailKeyboard({
   const { selectedRow, bulkSnoozeRef, readerSnoozeRef } = triage;
 
   function focusListRow(id: string) {
+    if (listHandleRef?.current) {
+      listHandleRef.current.scrollToRow(id, { focus: true, align: 'auto' });
+      return;
+    }
     const rowEl = listPaneRef.current?.querySelector<HTMLElement>(`[data-row-id="${CSS.escape(id)}"]`);
     if (!rowEl) return;
     rowEl.querySelector<HTMLElement>('.mail-message-row')?.focus({ preventScroll: true });
@@ -118,14 +125,27 @@ export function useMailKeyboard({
     if (!listKeyActive || visibleRows.length === 0) return false;
     if (!isMailListKeyContext(targetEl)) return false;
 
-    if ((event.key === 'ArrowDown' || event.key === 'ArrowUp') && !event.altKey && !event.ctrlKey && !event.metaKey) {
+    if (
+      (event.key === 'ArrowDown' || event.key === 'ArrowUp' || event.key === 'Home' || event.key === 'End') &&
+      !event.altKey &&
+      !event.ctrlKey &&
+      !event.metaKey
+    ) {
       event.preventDefault();
       const focusedID = targetEl?.closest<HTMLElement>('[data-row-id]')?.dataset.rowId;
       const currentID = focusedID ?? selectedMessageID ?? rowSelection.anchor;
       const currentIndex = currentID ? visibleRows.findIndex((row) => row.id === currentID) : -1;
-      const step = event.key === 'ArrowDown' ? 1 : -1;
       const nextIndex =
-        currentIndex < 0 ? 0 : Math.max(0, Math.min(visibleRows.length - 1, currentIndex + step));
+        event.key === 'Home'
+          ? 0
+          : event.key === 'End'
+            ? visibleRows.length - 1
+            : currentIndex < 0
+              ? 0
+              : Math.max(
+                  0,
+                  Math.min(visibleRows.length - 1, currentIndex + (event.key === 'ArrowDown' ? 1 : -1)),
+                );
       const targetRow = visibleRows[nextIndex];
       if (!targetRow) return 'keep-focus';
 
