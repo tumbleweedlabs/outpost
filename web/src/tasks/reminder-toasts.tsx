@@ -56,7 +56,16 @@ export function taskReminderDismissalID(key: string): string {
 }
 
 function publishActiveReminders(userID: string, entries: readonly TaskReminderEntry[]) {
-  activeRemindersByUser.set(userID, entries.length === 0 ? emptyReminders : entries);
+  const next = entries.length === 0 ? emptyReminders : entries;
+  const previous = activeRemindersByUser.get(userID) ?? emptyReminders;
+  if (
+    previous === next
+    || (previous.length === next.length
+      && previous.every((entry, i) => entry.key === next[i]!.key && entry.due === next[i]!.due && entry.reminder === next[i]!.reminder))
+  ) {
+    return;
+  }
+  activeRemindersByUser.set(userID, next);
   reminderListeners.forEach((listener) => listener());
 }
 
@@ -268,6 +277,7 @@ export function TaskReminderToasts({ userID, timezone, desktop }: {
 
     syncEventDeletedFromCache();
     const unsubscribe = queryClient.getQueryCache().subscribe((event) => {
+      if (event.type !== 'updated' && event.type !== 'removed') return;
       const qk = event.query.queryKey;
       if (qk[0] === 'tasks' && qk[1] === userID && qk[2] === 'list') {
         syncEventDeletedFromCache();

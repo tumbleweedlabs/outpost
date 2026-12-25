@@ -189,6 +189,31 @@ export function useMailConversation(userID: string, threadID: string | null, inc
   });
 }
 
+function patchCachedConversationReadState(
+  queryClient: ReturnType<typeof useQueryClient>,
+  userID: string,
+  ids: readonly string[],
+  isRead: boolean,
+) {
+  if (ids.length === 0) return;
+  const idSet = new Set(ids);
+  queryClient.setQueriesData<MailConversation>(
+    { queryKey: ['mail', userID, 'conversation'] },
+    (conversation) => {
+      if (!conversation?.messages) return conversation;
+      let changed = false;
+      const nextMessages = conversation.messages.map((message) => {
+        const matches =
+          idSet.has(message.id) || (message.copy_ids?.some((copyID) => idSet.has(copyID)) ?? false);
+        if (!matches || message.is_read === isRead) return message;
+        changed = true;
+        return { ...message, is_read: isRead };
+      });
+      return changed ? { ...conversation, messages: nextMessages } : conversation;
+    },
+  );
+}
+
 /** Marks several stored messages read or unread, such as every copy of every message in a conversation. */
 export function useUpdateMailMessagesRead(userID: string) {
   const queryClient = useQueryClient();
@@ -205,8 +230,11 @@ export function useUpdateMailMessagesRead(userID: string) {
         ),
       );
     },
-    onSettled: (updated) => {
-      for (const message of updated ?? []) queryClient.setQueryData(mailMessageKey(userID, message.id), message);
+    onSettled: (updated, _error, variables) => {
+      if (updated && updated.length > 0) {
+        for (const message of updated) queryClient.setQueryData(mailMessageKey(userID, message.id), message);
+        patchCachedConversationReadState(queryClient, userID, variables.ids, variables.isRead);
+      }
       void queryClient.invalidateQueries({ queryKey: ['mail', userID, 'conversations'] });
       void queryClient.invalidateQueries({ queryKey: ['mail', userID, 'conversation'] });
       void queryClient.invalidateQueries({ queryKey: ['mail', userID, 'messages'] });
@@ -326,8 +354,9 @@ export function useUpdateMailMessageRead(userID: string) {
         }),
       );
     },
-    onSuccess: (updated) => {
+    onSuccess: (updated, variables) => {
       queryClient.setQueryData(mailMessageKey(userID, updated.id), updated);
+      patchCachedConversationReadState(queryClient, userID, [variables.id], variables.isRead);
       void queryClient.invalidateQueries({ queryKey: ['mail', userID, 'messages'] });
       void queryClient.invalidateQueries({ queryKey: ['mail', userID, 'conversations'] });
       void queryClient.invalidateQueries({ queryKey: ['mail', userID, 'conversation'] });

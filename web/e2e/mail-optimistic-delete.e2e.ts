@@ -47,16 +47,22 @@ test('rapid Delete across 10 slow-loading messages lands all 10 in Trash in FIFO
 
   await page.goto('/mail');
   const listPane = page.getByTestId('mail-list-pane');
+  const list = listPane.locator('.mail-message-list');
   const rows = listPane.locator('.mail-message-row');
   const openRow = listPane.locator('.mail-message-row[aria-current="true"]');
-  await expect(rows).toHaveCount(12);
+  await expect(list).toHaveAttribute('aria-rowcount', '12');
+  await expect(rows.first()).toContainText('Rapid message 01');
 
-  // Capture the ordered message IDs before starting rapid deletes.
-  const orderedIDs = await rows.evaluateAll((els) =>
-    els.map((el) => el.getAttribute('data-message-id') ?? ''),
-  );
-  expect(orderedIDs).toHaveLength(12);
-  const expectedTrashedIDs = orderedIDs.slice(0, 10);
+  // Capture the ordered message IDs from the server (the list is virtualized so
+  // a 720px viewport may mount 11 of the 12 rows at once).
+  const inboxRes = await context.request.get(`${origin}/api/v1/mail/messages`, {
+    params: { view: 'all_inboxes', limit: '50' },
+  });
+  expect(inboxRes.ok()).toBe(true);
+  const inboxItems = ((await inboxRes.json()) as { items: Array<{ id: string }> }).items;
+  expect(inboxItems).toHaveLength(12);
+  const expectedTrashedIDs = inboxItems.slice(0, 10).map((item) => item.id);
+  await expect(rows.first()).toHaveAttribute('data-message-id', expectedTrashedIDs[0]!);
 
   // Open the first message before enabling slow message-body responses.
   await rows.first().click();

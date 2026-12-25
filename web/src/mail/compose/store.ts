@@ -170,12 +170,6 @@ interface ComposeState {
   // What the docked or inline sheet holds right now.
   capture: (() => ComposeSeed) | null;
   setCapture: (capture: (() => ComposeSeed) | null) => void;
-  // DOM portal target registered by InlineReply inside Mail's <Activity> slot
-  // so ComposeHost (outside <Activity>) owns mounting/unmounting the inline
-  // sheet cleanly with zero hidden duplicate .compose-sheet in the DOM.
-  inlinePortal: { threadID: string; element: HTMLElement } | null;
-  setInlinePortal: (threadID: string, element: HTMLElement) => void;
-  clearInlinePortal: (threadID: string, element: HTMLElement) => void;
   setActiveDraftID: (key: number, draftID: string | null) => void;
   setDraftStatus: (key: number, hasDraft: boolean, hasUnsavedChanges: boolean) => void;
   // Closes the active compose session immediately without saving when its draft
@@ -203,7 +197,6 @@ export const useCompose = create<ComposeState>((set, get) => ({
   hasUnsavedChanges: false,
   flush: null,
   capture: null,
-  inlinePortal: null,
   sending: null,
   open: async (seed = {}, placement = 'docked') => {
     const { session, flush } = get();
@@ -303,7 +296,6 @@ export const useCompose = create<ComposeState>((set, get) => ({
       hasUnsavedChanges: false,
       flush: null,
       capture: null,
-      inlinePortal: null,
       sending: null,
     });
   },
@@ -311,30 +303,6 @@ export const useCompose = create<ComposeState>((set, get) => ({
   setExpandedHeight: (expandedHeight) => set({ expandedHeight }),
   setFlush: (flush) => set({ flush }),
   setCapture: (capture) => set({ capture }),
-  setInlinePortal: (threadID, element) => set({ inlinePortal: { threadID, element } }),
-  clearInlinePortal: (threadID, element) => {
-    const state = get();
-    if (state.inlinePortal?.element !== element) return;
-    const shouldDock =
-      state.session?.placement === 'inline'
-      && state.session.seed.reply?.threadID === threadID
-      && !hasInlineHost(threadID);
-    if (shouldDock && state.session) {
-      set({
-        inlinePortal: null,
-        session: {
-          key: state.session.key,
-          seed: state.capture?.() ?? state.session.seed,
-          placement: 'docked',
-          movedFromInline: true,
-        },
-        view: 'docked',
-        capture: null,
-      });
-    } else {
-      set({ inlinePortal: null });
-    }
-  },
   setSending: (sending) => set({ sending }),
 }));
 

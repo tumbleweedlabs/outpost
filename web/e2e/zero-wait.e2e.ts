@@ -191,7 +191,9 @@ async function readWarmupAudit(page: Page, userID: string): Promise<WarmupAudit>
             if (s.app) apps.add(s.app);
             if (s.app === 'mail' && s.tier === 'mail_html') mailHtmlCount += 1;
             if (s.app === 'mail' && s.tier === 'detail') mailDetailCount += 1;
-            if (s.app === 'notes' && s.tier === 'note_body') noteBodyCount += 1;
+            if (s.app === 'notes' && s.tier === 'note_body' && Array.isArray(s.queryKey) && s.queryKey[2] === 'note') {
+              noteBodyCount += 1;
+            }
             if (s.app === 'calendar' && Array.isArray(s.queryKey) && s.queryKey[2] === 'occurrences') {
               calendarOccCount += 1;
             }

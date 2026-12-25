@@ -960,7 +960,7 @@ export async function executeOptimisticNotesTrash(
     });
     checkResponse(response);
     const queued = response.response.status === 202;
-    tx.commit({ onIdle: queued ? undefined : reconcile });
+    tx.commit({ onIdle: queued || undoTriggered ? undefined : reconcile });
     onConfirmed?.(queued);
     resolveDone(!queued);
     if (!undoTriggered && isLatestSharedToastToken(toastID, toastToken)) {
@@ -1047,7 +1047,7 @@ export async function executeOptimisticNoteFolderTrash(
     });
     checkResponse(response);
     const queued = response.response.status === 202;
-    tx.commit({ onIdle: queued ? undefined : reconcile });
+    tx.commit({ onIdle: queued || undoTriggered ? undefined : reconcile });
     onConfirmed?.(queued);
     resolveDone(!queued);
     if (!undoTriggered && isLatestSharedToastToken(toastID, toastToken)) {

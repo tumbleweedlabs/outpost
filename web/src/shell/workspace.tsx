@@ -120,6 +120,10 @@ function WorkspaceChrome({ user }: { user: User }) {
   const activeCoreAppRef = useRef(activeCoreApp);
   activeCoreAppRef.current = activeCoreApp;
   const currentPillar = pillars.find((pillar) => path === pillar.path || path.startsWith(pillar.path + '/'));
+  const currentPillarApp = currentPillar ? coreAppForPillarPath(currentPillar.path) : null;
+  const liveActiveCoreApp = activeCoreApp !== null && currentPillarApp === activeCoreApp ? activeCoreApp : null;
+  const liveActiveCoreAppRef = useRef<CoreAppId | null>(liveActiveCoreApp);
+  liveActiveCoreAppRef.current = liveActiveCoreApp;
   const dispatcherRef = useRef<ReturnType<typeof useWorkspaceEvents>['dispatcher'] | null>(null);
   const runTerminalWipe = useCallback(
     (
@@ -330,7 +334,7 @@ function WorkspaceChrome({ user }: { user: User }) {
   const navigateToCoreApp = useCallback((targetApp: CoreAppId) => {
     const resolved = resolveAppNavigationTarget({
       targetApp,
-      activeApp: activeCoreAppRef.current,
+      activeApp: liveActiveCoreAppRef.current,
       lastUrlByApp: lastUrlByAppRef.current,
       allowActiveReset: false,
     });
