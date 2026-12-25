@@ -213,6 +213,7 @@ func TestDownloadClientIdleTimeoutAndContextCancellation(t *testing.T) {
 				flusher.Flush()
 			}
 		case "/stream-stall":
+			w.Header().Set("Content-Length", "1024")
 			w.WriteHeader(http.StatusOK)
 			_, _ = w.Write(chunk1)
 			if flusher != nil {
@@ -221,6 +222,7 @@ func TestDownloadClientIdleTimeoutAndContextCancellation(t *testing.T) {
 			close(stallStarted)
 			<-r.Context().Done()
 		case "/stream-cancel":
+			w.Header().Set("Content-Length", "1024")
 			w.WriteHeader(http.StatusOK)
 			_, _ = w.Write(chunk1)
 			if flusher != nil {
