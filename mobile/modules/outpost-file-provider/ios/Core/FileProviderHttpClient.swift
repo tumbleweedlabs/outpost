@@ -284,20 +284,11 @@ private final class StreamingTransferSessionDelegate: NSObject, URLSessionDownlo
       try fileManager.moveItem(at: location, to: destinationURL)
       // URLSession may complete a fast download without firing a final didWriteData
       // at totalBytesExpectedToWrite; finalize Progress before signaling completion.
-      if let progress = state.progress {
-        let finalTotal: Int64
-        if progress.totalUnitCount > 0 {
-          finalTotal = progress.totalUnitCount
-        } else if let size = (try? fileManager.attributesOfItem(atPath: destinationURL.path)[.size] as? NSNumber)?.int64Value, size > 0 {
-          progress.totalUnitCount = size
-          finalTotal = size
-        } else {
-          finalTotal = 0
-        }
-        if finalTotal > 0 && progress.completedUnitCount < finalTotal {
-          progress.completedUnitCount = finalTotal
-        }
-      }
+      let downloadedSize = (try? fileManager.attributesOfItem(atPath: destinationURL.path)[.size] as? NSNumber)?.int64Value
+      URLSessionFileProviderHttpClient.finalizeProgressOnSuccess(
+        state.progress,
+        fallbackByteCount: downloadedSize
+      )
       state.lock.lock()
       state.downloadResult = .success(
         FileProviderDownloadResponse(
@@ -398,21 +389,11 @@ private final class StreamingTransferSessionDelegate: NSObject, URLSessionDownlo
         // servers; finalize Progress outside state.lock before signaling completion.
         if (200...299).contains(http.statusCode), let progress = state.progress {
           state.lock.unlock()
-          let finalTotal: Int64
-          if progress.totalUnitCount > 0 {
-            finalTotal = progress.totalUnitCount
-          } else if let expectedByteCount, expectedByteCount > 0 {
-            progress.totalUnitCount = expectedByteCount
-            finalTotal = expectedByteCount
-          } else if task.countOfBytesSent > 0 {
-            progress.totalUnitCount = task.countOfBytesSent
-            finalTotal = task.countOfBytesSent
-          } else {
-            finalTotal = 0
-          }
-          if finalTotal > 0 && progress.completedUnitCount < finalTotal {
-            progress.completedUnitCount = finalTotal
-          }
+          let fallbackSize = (expectedByteCount ?? 0) > 0 ? expectedByteCount : task.countOfBytesSent
+          URLSessionFileProviderHttpClient.finalizeProgressOnSuccess(
+            progress,
+            fallbackByteCount: fallbackSize
+          )
           state.lock.lock()
         }
       } else {
@@ -710,6 +691,25 @@ public final class URLSessionFileProviderHttpClient: FileProviderHttpClient, @un
     let result = state.uploadResult
     state.lock.unlock()
     return try Self.unwrap(result)
+  }
+
+  internal static func finalizeProgressOnSuccess(
+    _ progress: Progress?,
+    fallbackByteCount: Int64?
+  ) {
+    guard let progress else { return }
+    let finalTotal: Int64
+    if progress.totalUnitCount > 0 {
+      finalTotal = progress.totalUnitCount
+    } else if let fallbackByteCount, fallbackByteCount > 0 {
+      progress.totalUnitCount = fallbackByteCount
+      finalTotal = fallbackByteCount
+    } else {
+      finalTotal = 0
+    }
+    if finalTotal > 0 && progress.completedUnitCount < finalTotal {
+      progress.completedUnitCount = finalTotal
+    }
   }
 
   private static func buildURLRequest(_ request: FileProviderHttpRequest, includeBody: Bool) -> URLRequest {

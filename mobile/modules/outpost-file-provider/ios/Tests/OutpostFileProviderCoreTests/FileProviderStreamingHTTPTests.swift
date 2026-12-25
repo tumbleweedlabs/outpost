@@ -1046,7 +1046,9 @@ final class FileProviderStreamingHTTPTests: XCTestCase {
             hEnd = sep.upperBound
             let headerText = String(decoding: next[..<sep.lowerBound], as: UTF8.self)
             if headerText.hasPrefix("GET ") {
-              let raw = "HTTP/1.1 200 OK\r\nContent-Length: \(payload.count)\r\nConnection: close\r\n\r\n"
+              // Omit Content-Length so URLSession leaves totalUnitCount indeterminate (-1),
+              // exercising finalizeProgressOnSuccess on 2xx download completion.
+              let raw = "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n"
               var out = Data(raw.utf8)
               out.append(payload)
               conn.send(content: out, isComplete: true, completion: .contentProcessed { _ in conn.cancel() })
@@ -1106,5 +1108,32 @@ final class FileProviderStreamingHTTPTests: XCTestCase {
     XCTAssertEqual(downloadProgress.totalUnitCount, Int64(payload.count))
     XCTAssertEqual(downloadProgress.completedUnitCount, Int64(payload.count))
     XCTAssertEqual(try Data(contentsOf: dstURL), payload)
+
+    // Directly verify the stalled-progress case observed in CI where URLSession
+    // completes with 200 OK after delivering only a partial didSendBodyData callback.
+    let partialUpload = Progress(totalUnitCount: 6_291_456)
+    partialUpload.completedUnitCount = 3_145_728
+    URLSessionFileProviderHttpClient.finalizeProgressOnSuccess(
+      partialUpload,
+      fallbackByteCount: 6_291_456
+    )
+    XCTAssertEqual(partialUpload.totalUnitCount, 6_291_456)
+    XCTAssertEqual(partialUpload.completedUnitCount, 6_291_456)
+
+    let indeterminate = Progress(totalUnitCount: -1)
+    URLSessionFileProviderHttpClient.finalizeProgressOnSuccess(
+      indeterminate,
+      fallbackByteCount: 16_384
+    )
+    XCTAssertEqual(indeterminate.totalUnitCount, 16_384)
+    XCTAssertEqual(indeterminate.completedUnitCount, 16_384)
+
+    let empty = Progress(totalUnitCount: -1)
+    URLSessionFileProviderHttpClient.finalizeProgressOnSuccess(
+      empty,
+      fallbackByteCount: 0
+    )
+    XCTAssertEqual(empty.totalUnitCount, -1)
+    XCTAssertEqual(empty.completedUnitCount, 0)
   }
 }
