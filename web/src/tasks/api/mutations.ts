@@ -1,8 +1,30 @@
-import { useMutation, useQueryClient, type QueryClient } from '@tanstack/react-query';
+import {
+  mutationOptions,
+  useMutation,
+  useQueryClient,
+  type QueryClient,
+} from '@tanstack/react-query';
 import { apiClient } from '../../api/client';
 import { checkResponse, requireData } from '../../api/result';
 import { idempotencyKey, invalidateTaskSurfaces } from './cache';
 import { useTasksTimezone } from './counts';
+import {
+  applyOptimisticTaskArchive,
+  applyOptimisticTaskBulk,
+  applyOptimisticTaskCreate,
+  applyOptimisticTaskDelete,
+  applyOptimisticTaskMove,
+  applyOptimisticTaskRestore,
+  applyOptimisticTaskSnooze,
+  applyOptimisticTaskUnarchive,
+} from './optimistic';
+import { enqueueTaskMutation, mergeTaskSubtasks } from './optimistic-core';
+import { patchTaskRequest } from './patch';
+import {
+  createToggleTaskDoneMutationOptions,
+  useToggleTaskDone,
+  type ToggleTaskDoneVariables,
+} from './toggle-mutation';
 import type {
   BulkTasksInput,
   BulkTasksResult,
@@ -10,12 +32,14 @@ import type {
   CreateTaskInput,
   EmptyTrashResult,
   Task,
-  TaskPatch,
 } from './types';
 
-function mergeTaskSubtasks(prev: Task, updated: Task): Task {
-  return { ...updated, subtasks: updated.subtasks ?? prev.subtasks };
-}
+export {
+  createToggleTaskDoneMutationOptions,
+  patchTaskRequest,
+  useToggleTaskDone,
+  type ToggleTaskDoneVariables,
+};
 
 export function updateDetailTask(queryClient: QueryClient, userID: string, updated: Task): void {
   queryClient.setQueriesData<Task>(
@@ -42,73 +66,12 @@ export function syncRestoredTaskDetail(queryClient: QueryClient, userID: string,
   });
 }
 
-function applyTaskOrSubtaskUpdate(item: Task, updated: Task): Task {
-  if (item.id === updated.id) {
-    return mergeTaskSubtasks(item, updated);
-  }
-  if (updated.parent_id && item.id === updated.parent_id && item.subtasks?.length) {
-    return {
-      ...item,
-      subtasks: item.subtasks.map((sub) => (sub.id === updated.id ? updated : sub)),
-    };
-  }
-  return item;
-}
-
-function applyToggleToTask(
-  item: Task,
-  cleanTask: Task,
-  done: boolean,
-  cascadedSet: ReadonlySet<string>,
-  restoredSet: ReadonlySet<string>,
-): Task {
-  if (item.id === cleanTask.id) {
-    const prevSubs = item.subtasks;
-    if (!prevSubs || prevSubs.length === 0) return cleanTask;
-    const nextSubs = prevSubs.map((sub) => {
-      if (done && cascadedSet.has(sub.id)) {
-        return { ...sub, column_id: cleanTask.column_id, completed_at: cleanTask.completed_at };
-      }
-      if (!done && restoredSet.has(sub.id)) {
-        return { ...sub, column_id: cleanTask.column_id, completed_at: undefined };
-      }
-      if (sub.column_id !== cleanTask.column_id) {
-        return { ...sub, column_id: cleanTask.column_id };
-      }
-      return sub;
-    });
-    return { ...cleanTask, subtasks: nextSubs };
-  }
-  if (cleanTask.parent_id && item.id === cleanTask.parent_id && item.subtasks?.length) {
-    return {
-      ...item,
-      subtasks: item.subtasks.map((sub) => (sub.id === cleanTask.id ? cleanTask : sub)),
-    };
-  }
-  return item;
-}
-
-export async function patchTaskRequest(
-  idOrRef: string,
-  etag: string,
-  patch: TaskPatch,
-  timezone?: string,
-): Promise<Task> {
-  return requireData(
-    await apiClient.PATCH('/api/v1/tasks/{id}', {
-      params: {
-        path: { id: idOrRef },
-        header: { 'If-Match': etag },
-        ...(timezone ? { query: { timezone } } : {}),
-      },
-      body: patch,
-    }),
-  );
-}
-
-export function useCreateTask(userID: string) {
-  const queryClient = useQueryClient();
-  return useMutation({
+export function createCreateTaskMutationOptions(
+  queryClient: QueryClient,
+  userID: string,
+  timezone: string,
+) {
+  return mutationOptions({
     mutationFn: async (input: CreateTaskInput) =>
       requireData(
         await apiClient.POST('/api/v1/tasks', {
@@ -116,11 +79,89 @@ export function useCreateTask(userID: string) {
           body: input,
         }),
       ),
-    onSuccess: (_created, vars) => {
-      invalidateTaskSurfaces(queryClient, userID, {
-        tags: true,
-        followKind: vars.follow?.kind,
-      });
+    onMutate: (input) => applyOptimisticTaskCreate(queryClient, userID, timezone, input),
+    onSuccess: (created, vars, tx) => {
+      if (tx) {
+        tx.commit(created, {
+          tags: true,
+          followKind: vars.follow?.kind,
+        });
+      } else {
+        invalidateTaskSurfaces(queryClient, userID, {
+          tags: true,
+          followKind: vars.follow?.kind,
+        });
+      }
+    },
+    onError: (_err, _vars, tx) => {
+      tx?.rollback();
+    },
+  });
+}
+
+export function useCreateTask(userID: string) {
+  const queryClient = useQueryClient();
+  const timezone = useTasksTimezone(userID);
+  return useMutation(createCreateTaskMutationOptions(queryClient, userID, timezone));
+}
+
+export type MoveTaskVariables = {
+  task: Task;
+  column_id?: string;
+  parent_id?: string;
+  before_id?: string;
+  after_id?: string;
+  etag?: string;
+};
+
+export function createMoveTaskMutationOptions(
+  queryClient: QueryClient,
+  userID: string,
+  timezone: string,
+) {
+  return mutationOptions({
+    mutationFn: ({
+      task,
+      column_id,
+      parent_id,
+      before_id,
+      after_id,
+      etag,
+    }: MoveTaskVariables): Promise<CompleteTaskResult> =>
+      enqueueTaskMutation(queryClient, userID, task.id, async (latestServerTask) => {
+        const updated = requireData(
+          await apiClient.POST('/api/v1/tasks/{id}/move', {
+            params: {
+              path: { id: task.id },
+              query: { timezone },
+              header: {
+                'If-Match': latestServerTask?.etag ?? etag ?? task.etag,
+                'Idempotency-Key': idempotencyKey(),
+              },
+            },
+            body: {
+              ...(column_id !== undefined ? { column_id } : {}),
+              ...(parent_id !== undefined ? { parent_id } : {}),
+              ...(before_id !== undefined ? { before_id } : {}),
+              ...(after_id !== undefined ? { after_id } : {}),
+            },
+          }),
+        );
+        const { cascaded_subtask_ids: _ignored, ...cleanTask } = updated;
+        return { result: updated, settledTask: cleanTask };
+      }),
+    onMutate: (vars) => applyOptimisticTaskMove(queryClient, userID, timezone, vars),
+    onSuccess: (updated, _vars, tx) => {
+      if (tx) {
+        tx.commit(updated);
+      } else {
+        const { cascaded_subtask_ids: _ignored, ...cleanTask } = updated;
+        updateDetailTask(queryClient, userID, cleanTask);
+        invalidateTaskSurfaces(queryClient, userID);
+      }
+    },
+    onError: (_err, _vars, tx) => {
+      tx?.rollback();
     },
   });
 }
@@ -128,162 +169,121 @@ export function useCreateTask(userID: string) {
 export function useMoveTask(userID: string) {
   const queryClient = useQueryClient();
   const timezone = useTasksTimezone(userID);
-  return useMutation({
-    mutationFn: async ({
-      task,
-      column_id,
-      parent_id,
-      before_id,
-      after_id,
-      etag,
-    }: {
-      task: Task;
-      column_id?: string;
-      parent_id?: string;
-      before_id?: string;
-      after_id?: string;
-      etag?: string;
-    }): Promise<CompleteTaskResult> =>
-      requireData(
-        await apiClient.POST('/api/v1/tasks/{id}/move', {
-          params: {
-            path: { id: task.id },
-            query: { timezone },
-            header: {
-              'If-Match': etag ?? task.etag,
-              'Idempotency-Key': idempotencyKey(),
-            },
-          },
-          body: {
-            ...(column_id !== undefined ? { column_id } : {}),
-            ...(parent_id !== undefined ? { parent_id } : {}),
-            ...(before_id !== undefined ? { before_id } : {}),
-            ...(after_id !== undefined ? { after_id } : {}),
-          },
-        }),
-      ),
-    onSuccess: (updated) => {
-      const { cascaded_subtask_ids: _ignored, ...cleanTask } = updated;
-      updateDetailTask(queryClient, userID, cleanTask);
-      invalidateTaskSurfaces(queryClient, userID);
-    },
-  });
+  return useMutation(createMoveTaskMutationOptions(queryClient, userID, timezone));
 }
 
-export function useToggleTaskDone(userID: string) {
-  const queryClient = useQueryClient();
-  const timezone = useTasksTimezone(userID);
-  return useMutation({
-    mutationFn: async ({
-      task,
-      done,
-      restoreSubtaskIDs,
-      skipIfMatch,
-      etag,
-    }: {
-      task: Task;
-      done: boolean;
-      restoreSubtaskIDs?: string[];
-      skipIfMatch?: boolean;
-      etag?: string;
-    }): Promise<CompleteTaskResult> => {
-      const headers: { 'If-Match'?: string; 'Idempotency-Key': string } = {
-        'Idempotency-Key': idempotencyKey(),
-        ...(skipIfMatch ? {} : { 'If-Match': etag ?? task.etag }),
-      };
-      if (done) {
-        return requireData(
-          await apiClient.POST('/api/v1/tasks/{id}/complete', {
-            params: { path: { id: task.id }, query: { timezone }, header: headers },
+export type DeleteTaskVariables = Task | { task: Task; etag?: string; skipIfMatch?: boolean };
+
+export function createDeleteTaskMutationOptions(
+  queryClient: QueryClient,
+  userID: string,
+  timezone: string,
+) {
+  return mutationOptions({
+    mutationFn: (input: DeleteTaskVariables) => {
+      const target = 'task' in input ? input.task : input;
+      const skipIfMatch = 'task' in input ? Boolean(input.skipIfMatch) : false;
+      const explicitETag = 'task' in input ? (input.etag ?? target.etag) : target.etag;
+      return enqueueTaskMutation(queryClient, userID, target.id, async (latestServerTask) => {
+        checkResponse(
+          await apiClient.DELETE('/api/v1/tasks/{id}', {
+            params: {
+              path: { id: target.id },
+              ...(skipIfMatch ? {} : { header: { 'If-Match': latestServerTask?.etag ?? explicitETag } }),
+            },
           }),
         );
-      }
-      return requireData(
-        await apiClient.POST('/api/v1/tasks/{id}/uncomplete', {
-          params: { path: { id: task.id }, query: { timezone }, header: headers },
-          ...(restoreSubtaskIDs?.length ? { body: { restore_subtask_ids: restoreSubtaskIDs } } : {}),
-        }),
-      );
+        return { result: undefined };
+      });
     },
-    onSuccess: (updated, vars) => {
-      const { cascaded_subtask_ids: cascadedIDs, ...cleanTask } = updated;
-      const cascadedSet = new Set(cascadedIDs ?? []);
-      const restoredSet = new Set(vars.restoreSubtaskIDs ?? []);
-      queryClient.setQueriesData<Task[]>(
-        { queryKey: ['tasks', userID, 'list'] },
-        (prev) => prev?.map((item) => applyToggleToTask(item, cleanTask, vars.done, cascadedSet, restoredSet)),
-      );
-      queryClient.setQueriesData<Task>(
-        { queryKey: ['tasks', userID, 'detail'] },
-        (prev) => (prev ? applyToggleToTask(prev, cleanTask, vars.done, cascadedSet, restoredSet) : prev),
-      );
-      invalidateTaskSurfaces(queryClient, userID);
+    onMutate: (vars) => {
+      const target = 'task' in vars ? vars.task : vars;
+      return applyOptimisticTaskDelete(queryClient, userID, timezone, target);
+    },
+    onSuccess: (_result, vars, tx) => {
+      const target = 'task' in vars ? vars.task : vars;
+      if (tx) {
+        tx.commit(undefined, {
+          tags: true,
+          followKind: target.follow?.kind,
+        });
+      } else {
+        queryClient.setQueriesData<Task[]>(
+          { queryKey: ['task-event-deleted-notices', userID] },
+          (prev) => prev?.filter((item) => item.id !== target.id),
+        );
+        invalidateTaskSurfaces(queryClient, userID, {
+          tags: true,
+          followKind: target.follow?.kind,
+        });
+      }
+    },
+    onError: (_err, _vars, tx) => {
+      tx?.rollback();
     },
   });
 }
 
 export function useDeleteTask(userID: string) {
   const queryClient = useQueryClient();
-  return useMutation({
-    mutationFn: async (input: Task | { task: Task; etag?: string; skipIfMatch?: boolean }) => {
-      const target = 'task' in input ? input.task : input;
-      const skipIfMatch = 'task' in input ? Boolean(input.skipIfMatch) : false;
-      const ifMatch = 'task' in input ? (input.etag ?? target.etag) : target.etag;
-      checkResponse(
-        await apiClient.DELETE('/api/v1/tasks/{id}', {
-          params: {
-            path: { id: target.id },
-            ...(skipIfMatch ? {} : { header: { 'If-Match': ifMatch } }),
-          },
-        }),
-      );
+  const timezone = useTasksTimezone(userID);
+  return useMutation(createDeleteTaskMutationOptions(queryClient, userID, timezone));
+}
+
+export type ArchiveTaskVariables = {
+  task: Task;
+  etag?: string;
+  skipIfMatch?: boolean;
+};
+
+export function createArchiveTaskMutationOptions(
+  queryClient: QueryClient,
+  userID: string,
+  timezone: string,
+) {
+  return mutationOptions({
+    mutationFn: ({
+      task,
+      etag,
+      skipIfMatch,
+    }: ArchiveTaskVariables): Promise<Task> =>
+      enqueueTaskMutation(queryClient, userID, task.id, async (latestServerTask) => {
+        const updated = requireData(
+          await apiClient.POST('/api/v1/tasks/{id}/archive', {
+            params: {
+              path: { id: task.id },
+              header: {
+                'Idempotency-Key': idempotencyKey(),
+                ...(skipIfMatch ? {} : { 'If-Match': latestServerTask?.etag ?? etag ?? task.etag }),
+              },
+            },
+          }),
+        );
+        return { result: updated, settledTask: updated };
+      }),
+    onMutate: ({ task }) => applyOptimisticTaskArchive(queryClient, userID, timezone, task),
+    onSuccess: (updated, _vars, tx) => {
+      if (tx) {
+        tx.commit(updated, { tags: true });
+      } else {
+        updateDetailTask(queryClient, userID, updated);
+        queryClient.setQueriesData<Task[]>(
+          { queryKey: ['task-event-deleted-notices', userID] },
+          (prev) => prev?.filter((item) => item.id !== updated.id),
+        );
+        invalidateTaskSurfaces(queryClient, userID, { tags: true });
+      }
     },
-    onSuccess: (_result, vars) => {
-      const target = 'task' in vars ? vars.task : vars;
-      queryClient.setQueriesData<Task[]>(
-        { queryKey: ['task-event-deleted-notices', userID] },
-        (prev) => prev?.filter((item) => item.id !== target.id),
-      );
-      invalidateTaskSurfaces(queryClient, userID, {
-        tags: true,
-        followKind: target.follow?.kind,
-      });
+    onError: (_err, _vars, tx) => {
+      tx?.rollback();
     },
   });
 }
 
 export function useArchiveTask(userID: string) {
   const queryClient = useQueryClient();
-  return useMutation({
-    mutationFn: async ({
-      task,
-      etag,
-      skipIfMatch,
-    }: {
-      task: Task;
-      etag?: string;
-      skipIfMatch?: boolean;
-    }): Promise<Task> =>
-      requireData(
-        await apiClient.POST('/api/v1/tasks/{id}/archive', {
-          params: {
-            path: { id: task.id },
-            header: {
-              'Idempotency-Key': idempotencyKey(),
-              ...(skipIfMatch ? {} : { 'If-Match': etag ?? task.etag }),
-            },
-          },
-        }),
-      ),
-    onSuccess: (updated) => {
-      updateDetailTask(queryClient, userID, updated);
-      queryClient.setQueriesData<Task[]>(
-        { queryKey: ['task-event-deleted-notices', userID] },
-        (prev) => prev?.filter((item) => item.id !== updated.id),
-      );
-      invalidateTaskSurfaces(queryClient, userID, { tags: true });
-    },
-  });
+  const timezone = useTasksTimezone(userID);
+  return useMutation(createArchiveTaskMutationOptions(queryClient, userID, timezone));
 }
 
 export async function unarchiveTaskRequest(
@@ -346,6 +346,7 @@ export async function undoRestoreTask(
 
 export function useUnarchiveTask(userID: string) {
   const queryClient = useQueryClient();
+  const timezone = useTasksTimezone(userID);
   return useMutation({
     mutationFn: async ({
       taskID,
@@ -356,18 +357,30 @@ export function useUnarchiveTask(userID: string) {
       etag?: string;
       skipIfMatch?: boolean;
     }): Promise<Task> => unarchiveTaskRequest(taskID, { etag, skipIfMatch }),
-    onSuccess: (updated) => {
+    onMutate: ({ taskID }) => applyOptimisticTaskUnarchive(queryClient, userID, timezone, taskID),
+    onSuccess: (updated, _vars, tx) => {
       syncRestoredTaskDetail(queryClient, userID, updated);
-      invalidateTaskSurfaces(queryClient, userID, {
-        tags: true,
-        eventDeletedNotices: Boolean(updated.follow_event_deleted),
-      });
+      if (tx) {
+        tx.commit(updated, {
+          tags: true,
+          eventDeletedNotices: Boolean(updated.follow_event_deleted),
+        });
+      } else {
+        invalidateTaskSurfaces(queryClient, userID, {
+          tags: true,
+          eventDeletedNotices: Boolean(updated.follow_event_deleted),
+        });
+      }
+    },
+    onError: (_err, _vars, tx) => {
+      tx?.rollback();
     },
   });
 }
 
 export function useRestoreTask(userID: string) {
   const queryClient = useQueryClient();
+  const timezone = useTasksTimezone(userID);
   return useMutation({
     mutationFn: async ({
       taskID,
@@ -378,19 +391,30 @@ export function useRestoreTask(userID: string) {
       etag?: string;
       skipIfMatch?: boolean;
     }): Promise<Task> => restoreTaskRequest(taskID, { etag, skipIfMatch }),
-    onSuccess: (updated) => {
+    onMutate: ({ taskID }) => applyOptimisticTaskRestore(queryClient, userID, timezone, taskID),
+    onSuccess: (updated, _vars, tx) => {
       syncRestoredTaskDetail(queryClient, userID, updated);
-      invalidateTaskSurfaces(queryClient, userID, {
-        tags: true,
-        eventDeletedNotices: Boolean(updated.follow_event_deleted),
-      });
+      if (tx) {
+        tx.commit(updated, {
+          tags: true,
+          eventDeletedNotices: Boolean(updated.follow_event_deleted),
+        });
+      } else {
+        invalidateTaskSurfaces(queryClient, userID, {
+          tags: true,
+          eventDeletedNotices: Boolean(updated.follow_event_deleted),
+        });
+      }
+    },
+    onError: (_err, _vars, tx) => {
+      tx?.rollback();
     },
   });
 }
 
-export function usePermanentDeleteTask(userID: string) {
-  const queryClient = useQueryClient();
-  return useMutation({
+// Strictly server-confirmed: irreversible permanent deletion never mutates caches optimistically.
+export function createPermanentDeleteTaskMutationOptions(queryClient: QueryClient, userID: string) {
+  return mutationOptions({
     mutationFn: async ({
       task,
       etag,
@@ -415,9 +439,14 @@ export function usePermanentDeleteTask(userID: string) {
   });
 }
 
-export function useEmptyTaskTrash(userID: string) {
+export function usePermanentDeleteTask(userID: string) {
   const queryClient = useQueryClient();
-  return useMutation({
+  return useMutation(createPermanentDeleteTaskMutationOptions(queryClient, userID));
+}
+
+// Strictly server-confirmed: irreversible Empty Trash never mutates caches optimistically.
+export function createEmptyTaskTrashMutationOptions(queryClient: QueryClient, userID: string) {
+  return mutationOptions({
     mutationFn: async (): Promise<EmptyTrashResult> =>
       requireData(
         await apiClient.POST('/api/v1/tasks/trash/empty', {
@@ -430,9 +459,17 @@ export function useEmptyTaskTrash(userID: string) {
   });
 }
 
-export function useBulkTasks(userID: string) {
+export function useEmptyTaskTrash(userID: string) {
   const queryClient = useQueryClient();
-  return useMutation({
+  return useMutation(createEmptyTaskTrashMutationOptions(queryClient, userID));
+}
+
+export function createBulkTasksMutationOptions(
+  queryClient: QueryClient,
+  userID: string,
+  timezone: string,
+) {
+  return mutationOptions({
     mutationFn: async (body: BulkTasksInput): Promise<BulkTasksResult> =>
       requireData(
         await apiClient.POST('/api/v1/tasks/bulk', {
@@ -440,84 +477,83 @@ export function useBulkTasks(userID: string) {
           body,
         }),
       ),
-    onSuccess: (result) => {
-      const updatedByID = new Map((result.tasks ?? []).map((t) => [t.id, t]));
-      if (updatedByID.size > 0) {
-        if (result.action === 'archive' || result.action === 'delete') {
-          queryClient.setQueriesData<Task[]>(
-            { queryKey: ['tasks', userID, 'list'] },
-            (prev) => prev?.filter((item) => !updatedByID.has(item.id)),
-          );
-          queryClient.setQueriesData<Task[]>(
-            { queryKey: ['task-event-deleted-notices', userID] },
-            (prev) => prev?.filter((item) => !updatedByID.has(item.id)),
-          );
-        } else {
-          queryClient.setQueriesData<Task[]>(
-            { queryKey: ['tasks', userID, 'list'] },
-            (prev) => prev?.map((item) => {
-              const next = updatedByID.get(item.id);
-              return next ? mergeTaskSubtasks(item, next) : item;
-            }),
-          );
-        }
-        queryClient.setQueriesData<Task>(
-          { queryKey: ['tasks', userID, 'detail'] },
-          (prev) => {
-            if (!prev) return prev;
-            const next = updatedByID.get(prev.id);
-            return next ? mergeTaskSubtasks(prev, next) : prev;
-          },
-        );
+    onMutate: (body) => applyOptimisticTaskBulk(queryClient, userID, timezone, body),
+    onSuccess: (result, _vars, tx) => {
+      if (tx) {
+        tx.commit(result, { tags: true });
+      } else {
+        invalidateTaskSurfaces(queryClient, userID, { tags: true });
       }
-      invalidateTaskSurfaces(queryClient, userID, { tags: true });
+    },
+    onError: (_err, _vars, tx) => {
+      tx?.rollback();
+    },
+  });
+}
+
+export function useBulkTasks(userID: string) {
+  const queryClient = useQueryClient();
+  const timezone = useTasksTimezone(userID);
+  return useMutation(createBulkTasksMutationOptions(queryClient, userID, timezone));
+}
+
+export type SnoozeTaskVariables = {
+  task: Task;
+  due_date: string;
+  due_time?: string;
+  skipIfMatch?: boolean;
+  etag?: string;
+};
+
+export function createSnoozeTaskMutationOptions(
+  queryClient: QueryClient,
+  userID: string,
+  timezone: string,
+) {
+  return mutationOptions({
+    mutationFn: ({
+      task,
+      due_date,
+      due_time,
+      skipIfMatch,
+      etag,
+    }: SnoozeTaskVariables): Promise<Task> =>
+      enqueueTaskMutation(queryClient, userID, task.id, async (latestServerTask) => {
+        const updated = requireData(
+          await apiClient.POST('/api/v1/tasks/{id}/snooze', {
+            params: {
+              path: { id: task.id },
+              header: {
+                'Idempotency-Key': idempotencyKey(),
+                ...(skipIfMatch ? {} : { 'If-Match': latestServerTask?.etag ?? etag ?? task.etag }),
+              },
+            },
+            body: {
+              due_date,
+              ...(due_time !== undefined ? { due_time } : {}),
+            },
+          }),
+        );
+        return { result: updated, settledTask: updated };
+      }),
+    onMutate: (vars) => applyOptimisticTaskSnooze(queryClient, userID, timezone, vars),
+    onSuccess: (updated, _vars, tx) => {
+      if (tx) {
+        tx.commit(updated);
+      } else {
+        invalidateTaskSurfaces(queryClient, userID);
+      }
+    },
+    onError: (_err, _vars, tx) => {
+      tx?.rollback();
     },
   });
 }
 
 export function useSnoozeTask(userID: string) {
   const queryClient = useQueryClient();
-  return useMutation({
-    mutationFn: async ({
-      task,
-      due_date,
-      due_time,
-      skipIfMatch,
-      etag,
-    }: {
-      task: Task;
-      due_date: string;
-      due_time?: string;
-      skipIfMatch?: boolean;
-      etag?: string;
-    }): Promise<Task> =>
-      requireData(
-        await apiClient.POST('/api/v1/tasks/{id}/snooze', {
-          params: {
-            path: { id: task.id },
-            header: {
-              'Idempotency-Key': idempotencyKey(),
-              ...(skipIfMatch ? {} : { 'If-Match': etag ?? task.etag }),
-            },
-          },
-          body: {
-            due_date,
-            ...(due_time !== undefined ? { due_time } : {}),
-          },
-        }),
-      ),
-    onSuccess: (updated) => {
-      queryClient.setQueriesData<Task[]>(
-        { queryKey: ['tasks', userID, 'list'] },
-        (prev) => prev?.map((item) => applyTaskOrSubtaskUpdate(item, updated)),
-      );
-      queryClient.setQueriesData<Task>(
-        { queryKey: ['tasks', userID, 'detail'] },
-        (prev) => (prev ? applyTaskOrSubtaskUpdate(prev, updated) : prev),
-      );
-      invalidateTaskSurfaces(queryClient, userID);
-    },
-  });
+  const timezone = useTasksTimezone(userID);
+  return useMutation(createSnoozeTaskMutationOptions(queryClient, userID, timezone));
 }
 
 export function useShowTaskNow(userID: string) {

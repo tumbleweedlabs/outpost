@@ -3,6 +3,7 @@ import { apiClient } from '../../api/client';
 import { checkResponse, requireData } from '../../api/result';
 import { idempotencyKey, invalidateTaskSurfaces, taskColumnsKey } from './cache';
 import { useTasksTimezone } from './counts';
+import { applyOptimisticArchiveColumnDone } from './optimistic';
 import type { ArchiveDoneResult, TaskColumn } from './types';
 
 export function taskColumnsQuery(userID: string, timezone: string) {
@@ -102,6 +103,7 @@ export function useDeleteTaskColumn(userID: string) {
 
 export function useArchiveColumnDone(userID: string) {
   const queryClient = useQueryClient();
+  const timezone = useTasksTimezone(userID);
   return useMutation({
     mutationFn: async (columnID: string): Promise<ArchiveDoneResult> =>
       requireData(
@@ -112,8 +114,16 @@ export function useArchiveColumnDone(userID: string) {
           },
         }),
       ),
-    onSuccess: () => {
-      invalidateTaskSurfaces(queryClient, userID);
+    onMutate: (columnID) => applyOptimisticArchiveColumnDone(queryClient, userID, timezone, columnID),
+    onSuccess: (result, _columnID, tx) => {
+      if (tx) {
+        tx.commit(result.archived_task_ids ?? []);
+      } else {
+        invalidateTaskSurfaces(queryClient, userID);
+      }
+    },
+    onError: (_err, _columnID, tx) => {
+      tx?.rollback();
     },
   });
 }

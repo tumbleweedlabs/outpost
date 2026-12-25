@@ -8,6 +8,7 @@ import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import type { TimeFormat } from '../calendar/dates';
 import type { SelectionController } from '../components/selection';
 import { formatDueDate, isTaskEffectivelyDone } from './api/format';
+import { isOptimisticTaskID } from './api/optimistic-core';
 import type { Task, TaskColumn, TaskWaitingOn } from './api/types';
 import { DueChip, EventDeletedBanner, TaskCheck } from './card';
 import { isTaskBlocked, WaitingLine } from './waiting-picker';
@@ -719,12 +720,13 @@ function DraggableListRow({
   onDeleteTask?: (task: Task) => void;
 }) {
   const rowRef = useRef<HTMLLIElement | null>(null);
+  const isOptimistic = isOptimisticTaskID(task.id);
   const done = isTaskEffectivelyDone(task, today);
   const blocked = isTaskBlocked(task);
 
   useEffect(() => {
     const el = rowRef.current;
-    if (!el || !canDrag) return;
+    if (!el || !canDrag || isOptimistic) return;
     return draggable({
       element: el,
       getInitialData: (): TaskCardDragData => ({
@@ -759,7 +761,7 @@ function DraggableListRow({
         onDoubleClick: () => onOpen(task),
       })}
     >
-      <TaskCheck task={task} today={today} disabled={pending} onToggle={onToggleDone} />
+      <TaskCheck task={task} today={today} disabled={pending || isOptimistic} onToggle={onToggleDone} />
       <span className="tasks-row-title">
         {task.title}
         {task.parent_title && <span className="tasks-row-parent"> · {task.parent_title}</span>}

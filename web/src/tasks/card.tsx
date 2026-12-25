@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from 'react';
 import type { TimeFormat } from '../calendar/dates';
 import type { SelectionItemProps } from '../components/selection';
 import { formatDueDate, isTaskEffectivelyDone } from './api/format';
+import { isOptimisticTaskID } from './api/optimistic-core';
 import type { Task, TaskCardSlots, TaskWaitingOn } from './api/types';
 import { DueChip, TaskCheck } from './card-primitives';
 import type { TaskCardDragData, TaskSubtaskDragData } from './drag';
@@ -115,6 +116,7 @@ export function Card({
   slots?: TaskCardSlots;
 }) {
   const cardRef = useRef<HTMLElement | null>(null);
+  const isOptimistic = isOptimisticTaskID(task.id);
   const done = isTaskEffectivelyDone(task, today);
   const blocked = isTaskBlocked(task);
   const [expanded, setExpanded] = useState(false);
@@ -122,7 +124,7 @@ export function Card({
 
   useEffect(() => {
     const el = cardRef.current;
-    if (!el || !draggableEnabled) return;
+    if (!el || !draggableEnabled || isOptimistic) return;
     return draggable({
       element: el,
       getInitialData: (): TaskCardDragData => ({
@@ -169,9 +171,9 @@ export function Card({
         aria-label={`${task.ref} ${task.title}`}
       >
         <div className="task-card-title-row">
-          <TaskCheck task={task} today={today} disabled={pending} onToggle={onToggleDone} />
+          <TaskCheck task={task} today={today} disabled={pending || isOptimistic} onToggle={onToggleDone} />
           <h3 className="task-card-title">{task.title}</h3>
-          {slots?.menu?.(slotCtx)}
+          {!isOptimistic && slots?.menu?.(slotCtx)}
         </div>
         <div className="task-card-meta">
           <DueChip task={task} today={today} timeFormat={timeFormat} />
@@ -333,11 +335,12 @@ function SubtaskLine({
   onToggleDone: (task: Task, nextDone: boolean) => void;
 }) {
   const rowRef = useRef<HTMLLIElement | null>(null);
+  const isOptimistic = isOptimisticTaskID(task.id);
   const done = Boolean(task.completed_at);
 
   useEffect(() => {
     const el = rowRef.current;
-    if (!el || !draggableEnabled) return;
+    if (!el || !draggableEnabled || isOptimistic) return;
     return draggable({
       element: el,
       getInitialData: (): TaskSubtaskDragData => ({
@@ -361,7 +364,7 @@ function SubtaskLine({
       data-done={done || undefined}
       data-dragging={dragging ? 'true' : undefined}
     >
-      <TaskCheck task={task} size="sm" disabled={pending} onToggle={onToggleDone} />
+      <TaskCheck task={task} size="sm" disabled={pending || isOptimistic} onToggle={onToggleDone} />
       <span className="task-subtask-title" onDoubleClick={() => onOpen?.(task)}>
         {task.title}
       </span>

@@ -7,6 +7,7 @@ import { MenuItem, MenuSeparator } from '../components/ui/menu';
 import { useOverlayPortalTopLayer } from '../components/ui/overlay-top-layer';
 import { showToast } from '../components/ui/toast';
 import { useIsPhone } from '../lib/phone';
+import { isOptimisticTaskID } from './api/optimistic-core';
 import type { Task, TaskActionExtensions, TaskColumn, TaskMenuItemSlot } from './api/types';
 import { nextMondayISO } from './dialog/helpers';
 import './tasks.css';
@@ -650,12 +651,13 @@ export function TasksContextMenu({
         const subEl = el.closest<HTMLElement>('[data-subtask-id]');
         if (subEl?.dataset.subtaskId) {
           const subTask = findTaskByID(subEl.dataset.subtaskId);
-          if (subTask) return { id: subTask.id, element: subEl, target: subTask };
+          if (subTask && !isOptimisticTaskID(subTask.id)) return { id: subTask.id, element: subEl, target: subTask };
+          return null;
         }
         const taskEl = el.closest<HTMLElement>('[data-task-id]');
         if (!taskEl?.dataset.taskId) return null;
         const task = findTaskByID(taskEl.dataset.taskId);
-        if (!task) return null;
+        if (!task || isOptimisticTaskID(task.id)) return null;
         return { id: task.id, element: taskEl, target: task };
       }}
       onOpenChange={(open) => onOpenChange?.(open)}

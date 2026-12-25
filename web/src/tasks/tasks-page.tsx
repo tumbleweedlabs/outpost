@@ -495,7 +495,6 @@ export function TasksPage({
     target?.focus({ preventScroll: true });
   }, [effectiveAddingColumnID, inboxColumn?.id]);
   const pendingToggle =
-    mutations.pending.toggleDone ||
     mutations.pending.dismissDeletedBlocker ||
     mutations.pending.keepAfterEventDeleted;
 
