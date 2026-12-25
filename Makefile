@@ -139,7 +139,7 @@ dev-logs:
 dev-address:
 	@go run ./cmd/outpost-dev address
 
-.PHONY: preflight-setup ci-go ci-go-vet ci-go-rest ci-go-app ci-go-drive ci-contract ci-contract-checks ci-mobile-checks ci-drive-checks check-node-version test-check-node-version ci-e2e test-go-test-shard test-interop interop-setup check-interop-scripts check-new-tests check-new-tests-fast test-check-new-tests pre-pr test-pre-pr test-report-flakes test-report-perf-drift test-loaded test-build-release test-ghcr-manifest test-check-vulns test-check-api-break test-release-upgrade test-mobile-compat test-run-mobile-e2e lint-workflows preflight
+.PHONY: preflight-setup ci-go ci-go-vet ci-go-rest ci-go-app ci-go-drive ci-contract ci-contract-checks ci-mobile-checks ci-drive-checks ci-drive-macos-checks drive-macos-generate drive-macos-test-unsigned drive-macos-build-signed check-node-version test-check-node-version ci-e2e test-go-test-shard test-interop interop-setup check-interop-scripts check-new-tests check-new-tests-fast test-check-new-tests pre-pr test-pre-pr test-report-flakes test-report-perf-drift test-loaded test-build-release test-ghcr-manifest test-check-vulns test-check-api-break test-release-upgrade test-mobile-compat test-run-mobile-e2e lint-workflows preflight
 
 # Set PLAYWRIGHT_INSTALL_FLAGS=--with-deps on Linux hosts that need Chromium system libraries.
 preflight-setup:
@@ -395,6 +395,42 @@ ci-drive-checks:
 	else \
 		drive/ci/linux-test-env.sh --ci; \
 	fi
+
+# Outpost Drive macOS CI checks: runs every executable drive/macos/ci/*.sh script.
+ci-drive-macos-checks:
+	@if [ "$$(uname -s)" != "Darwin" ]; then \
+		echo "ci-drive-macos-checks: macOS host required" >&2; \
+		exit 1; \
+	fi
+	@found=0; \
+	for script in drive/macos/ci/*.sh; do \
+		[ -f "$$script" ] || continue; \
+		[ -x "$$script" ] || continue; \
+		found=1; \
+		echo "==> Running $$script"; \
+		"$$script" || exit $$?; \
+	done; \
+	if [ "$$found" -eq 0 ]; then \
+		echo "ci-drive-macos-checks: no executable check scripts found under drive/macos/ci/" >&2; \
+		exit 1; \
+	fi
+
+# Generates drive/macos/OutpostDrive.xcodeproj via the pinned XcodeGen binary.
+drive-macos-generate:
+	drive/macos/scripts/generate-project.sh
+
+# Runs unsigned macOS CI builds/tests (swift test + xcodebuild CODE_SIGNING_ALLOWED=NO).
+drive-macos-test-unsigned:
+	drive/macos/ci/01-macos-build-and-test.sh
+
+# Builds a local Apple Development signed Outpost Drive.app bundle.
+# Example: make drive-macos-build-signed [TEAM_ID=89YC3TME7T] [TESTING_MODE=1]
+drive-macos-build-signed:
+	drive/macos/scripts/build-signed.sh \
+		$(if $(TEAM_ID),--team-id "$(TEAM_ID)") \
+		$(if $(BUNDLE_ID),--bundle-id "$(BUNDLE_ID)") \
+		$(if $(CONFIGURATION),--configuration "$(CONFIGURATION)") \
+		$(if $(filter 1 true yes,$(TESTING_MODE)),--testing-mode)
 
 # One slice of the Chromium scenarios: make ci-e2e SHARD=2/3. With no SHARD it
 # runs them all.

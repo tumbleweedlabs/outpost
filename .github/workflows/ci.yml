@@ -371,9 +371,13 @@ jobs:
 
           changed="$(git diff --name-only "$base" HEAD -- \
             drive/ \
+            ':(exclude)drive/macos/' \
             docs/outpost-drive-install.md \
             api/openapi.json \
+            cmd/outpost/ \
             cmd/outpost-fakes3/ \
+            go.mod \
+            go.sum \
             internal/auth/ \
             internal/db/migrations/ \
             internal/db/queries/ \
@@ -460,11 +464,99 @@ jobs:
         if: steps.changes.outputs.run_drive == 'true'
         run: make ci-drive-checks
 
+  # Always-running PR Outpost Drive macOS gate integrated into all-contract (ADR-0039).
+  # Exits early cleanly when neither drive/macos/, shared Swift mobile packages,
+  # nor Drive-facing server files changed; otherwise pre-installs Go and runs
+  # every executable drive/macos/ci/*.sh script (never duplicating mobile-native-tests).
+  drive-macos-checks:
+    runs-on: macos-15
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: Detect Outpost Drive macOS changes
+        id: changes
+        env:
+          BEFORE_SHA: ${{ github.event.before }}
+        run: |
+          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then
+            echo "run_drive_macos=true" >> "$GITHUB_OUTPUT"
+            echo "Manual workflow_dispatch: running Outpost Drive macOS checks."
+            exit 0
+          fi
+
+          base=""
+          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            base="$(git rev-parse HEAD^1)"
+          elif [ "$GITHUB_EVENT_NAME" = push ]; then
+            if [ -n "$BEFORE_SHA" ] && [ "$BEFORE_SHA" != 0000000000000000000000000000000000000000 ] && git cat-file -e "${BEFORE_SHA}^{commit}" 2>/dev/null; then
+              base="$BEFORE_SHA"
+            elif git rev-parse --verify --quiet HEAD^1 >/dev/null; then
+              base="$(git rev-parse HEAD^1)"
+            fi
+          fi
+
+          if [ -z "$base" ]; then
+            echo "run_drive_macos=true" >> "$GITHUB_OUTPUT"
+            echo "Unable to determine base commit: running Outpost Drive macOS checks."
+            exit 0
+          fi
+
+          changed="$(git diff --name-only "$base" HEAD -- \
+            drive/macos/ \
+            mobile/modules/outpost-auth-store/ \
+            mobile/modules/outpost-tus/ \
+            mobile/modules/outpost-file-provider/ \
+            mobile/modules/Packages/ \
+            api/openapi.json \
+            cmd/outpost/ \
+            cmd/outpost-fakes3/ \
+            go.mod \
+            go.sum \
+            internal/auth/ \
+            internal/db/migrations/ \
+            internal/db/queries/ \
+            internal/drive/ \
+            'internal/httpapi/drive*.go' \
+            'internal/httpapi/devices*.go' \
+            'internal/httpapi/oauth*.go' \
+            'internal/httpapi/mobile_protocol.go' \
+            'internal/httpapi/shares*.go' \
+            internal/httpapi/meta.go \
+            internal/httpapi/preferences.go \
+            internal/httpx/idempotency.go \
+            internal/sse/ \
+            internal/sync/ \
+            internal/version/ \
+            .github/workflows/ci.yml \
+            Makefile)"
+          if [ -n "$changed" ]; then
+            echo "run_drive_macos=true" >> "$GITHUB_OUTPUT"
+            echo "Detected Outpost Drive macOS, shared Swift package, or Drive-facing server changes:"
+            printf '%s\n' "$changed"
+          else
+            echo "run_drive_macos=false" >> "$GITHUB_OUTPUT"
+            echo "No Outpost Drive macOS or Drive-facing changes; exiting early."
+          fi
+      - uses: actions/setup-go@v6
+        if: steps.changes.outputs.run_drive_macos == 'true'
+        with:
+          go-version-file: go.mod
+      - uses: actions/cache@v6
+        if: steps.changes.outputs.run_drive_macos == 'true'
+        with:
+          path: ~/.cache/outpost-xcodegen
+          key: xcodegen-macos-${{ hashFiles('drive/macos/scripts/ensure-xcodegen.sh') }}
+      - name: Run Outpost Drive macOS CI checks
+        if: steps.changes.outputs.run_drive_macos == 'true'
+        run: make ci-drive-macos-checks
+
   # Required check for contract checks, mobile checks, Drive checks, and browser
   # scenarios; see the note on all-go.
   all-contract:
     if: ${{ always() }}
-    needs: [contract-checks, mobile-checks, mobile-native-tests, drive-checks, e2e]
+    needs: [contract-checks, mobile-checks, mobile-native-tests, drive-checks, drive-macos-checks, e2e]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -474,13 +566,13 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           RESULTS: ${{ join(needs.*.result, ' ') }}
-          PATTERN: '^(contract-checks$|mobile-checks$|mobile-native-tests$|drive-checks$|e2e )'
+          PATTERN: '^(contract-checks$|mobile-checks$|mobile-native-tests$|drive-checks$|drive-macos-checks$|e2e )'
           # contract-checks, mobile-checks, mobile-native-tests, drive-checks,
-          # and the ten e2e slices. Change it when the e2e matrix gains or loses
-          # a slice.
-          EXPECTED: 14
+          # drive-macos-checks, and the ten e2e slices. Change it when the e2e
+          # matrix gains or loses a slice.
+          EXPECTED: 15
         run: |
-          echo "contract-checks, mobile-checks, mobile-native-tests, drive-checks, e2e: $RESULTS"
+          echo "contract-checks, mobile-checks, mobile-native-tests, drive-checks, drive-macos-checks, e2e: $RESULTS"
           for result in $RESULTS; do
             [ "$result" = success ] || exit 1
           done

@@ -219,7 +219,12 @@ const Model = require("../Model.js")
   assert.equal(Model.formatShortTimestamp(null, "Unknown time"), "Unknown time")
   assert.equal(Model.formatShortTimestamp("not-a-timestamp"), "not-a-timestamp")
 
-  // Bar icon glyphs map every state to Material Design Cloud Nerd Font glyphs
+  // Bar icon glyphs map every state to Material Design Drive Nerd Font glyphs
+  assert.equal(Model.BAR_ICON_GLYPHS.idle.codePointAt(0), 0xF02CA)
+  assert.equal(Model.BAR_ICON_GLYPHS.syncing.codePointAt(0), 0xF04E6)
+  assert.equal(Model.BAR_ICON_GLYPHS.paused.codePointAt(0), 0xF104C)
+  assert.equal(Model.BAR_ICON_GLYPHS.conflict.codePointAt(0), 0xF0026)
+
   const idleSt = Model.defaultStatus()
   idleSt.account.signedIn = true
   idleSt.sync.online = true

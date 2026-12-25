@@ -163,10 +163,16 @@ private enum FileProviderErrorMapper {
           code: NSFileProviderError.notAuthenticated.rawValue,
           userInfo: [NSLocalizedDescriptionKey: message]
         )
-      case .readOnlyServer, .activeShareLinkHold:
+      case .readOnlyServer:
         return NSError(
           domain: NSCocoaErrorDomain,
           code: NSFileWriteNoPermissionError,
+          userInfo: [NSLocalizedDescriptionKey: message]
+        )
+      case .activeShareLinkHold:
+        return NSError(
+          domain: NSFileProviderErrorDomain,
+          code: NSFileProviderError.cannotSynchronize.rawValue,
           userInfo: [NSLocalizedDescriptionKey: message]
         )
       case .offlineMutationNotSupported, .serverUnreachable:
@@ -181,7 +187,10 @@ private enum FileProviderErrorMapper {
           code: NSFileProviderError.noSuchItem.rawValue,
           userInfo: [NSLocalizedDescriptionKey: message]
         )
-      case .filenameCollision:
+      case .filenameCollision(_, let existingItem):
+        if let existingItem {
+          return NSError.fileProviderErrorForCollision(with: OutpostFileProviderItem(metadata: existingItem))
+        }
         return NSError(
           domain: NSFileProviderErrorDomain,
           code: NSFileProviderError.filenameCollision.rawValue,
@@ -199,6 +208,38 @@ private enum FileProviderErrorMapper {
           code: NSFileWriteUnknownError,
           userInfo: [NSLocalizedDescriptionKey: message]
         )
+      case .appTooOld:
+        return NSError(
+          domain: NSFileProviderErrorDomain,
+          code: NSFileProviderError.cannotSynchronize.rawValue,
+          userInfo: [NSLocalizedDescriptionKey: message]
+        )
+      case .insufficientQuota:
+        return NSError(
+          domain: NSFileProviderErrorDomain,
+          code: NSFileProviderError.insufficientQuota.rawValue,
+          userInfo: [NSLocalizedDescriptionKey: message]
+        )
+      case .cannotSynchronize:
+        return NSError(
+          domain: NSFileProviderErrorDomain,
+          code: NSFileProviderError.cannotSynchronize.rawValue,
+          userInfo: [NSLocalizedDescriptionKey: message]
+        )
+      case .versionNoLongerAvailable:
+        #if os(macOS)
+        return NSError(
+          domain: NSFileProviderErrorDomain,
+          code: NSFileProviderError.versionNoLongerAvailable.rawValue,
+          userInfo: [NSLocalizedDescriptionKey: message]
+        )
+        #else
+        return NSError(
+          domain: NSFileProviderErrorDomain,
+          code: NSFileProviderError.serverUnreachable.rawValue,
+          userInfo: [NSLocalizedDescriptionKey: message]
+        )
+        #endif
       case .jobFailed, .httpError:
         return NSError(
           domain: NSFileProviderErrorDomain,
@@ -215,6 +256,12 @@ private enum FileProviderErrorMapper {
         return NSError(
           domain: NSCocoaErrorDomain,
           code: NSFileReadUnknownError,
+          userInfo: [NSLocalizedDescriptionKey: message]
+        )
+      case .configurationError:
+        return NSError(
+          domain: NSCocoaErrorDomain,
+          code: NSFileReadNoPermissionError,
           userInfo: [NSLocalizedDescriptionKey: message]
         )
       }
@@ -376,7 +423,7 @@ public final class FileProviderExtension: NSObject, NSFileProviderReplicatedExte
       backgroundUploader: uploader,
       onParentRefreshNeeded: { parentId in
         guard let manager = NSFileProviderManager(for: targetDomain) else { return }
-        if let parentId, !parentId.isEmpty {
+        if let parentId, !parentId.isEmpty, parentId != FileProviderConstants.workingSetIdentifier {
           manager.signalEnumerator(for: NSFileProviderItemIdentifier(parentId)) { _ in }
         }
         manager.signalEnumerator(for: .workingSet) { _ in }

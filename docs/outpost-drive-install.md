@@ -1,6 +1,9 @@
-# Install Outpost Drive on Linux
+# Install Outpost Drive
 
-Outpost Drive mounts your Outpost Drive files and `Notes/` folder as a normal folder on your computer (`~/Outpost Drive`) using FUSE3 (Filesystem in Userspace). Files download on demand when you open them, folders you mark **Available Offline** stay synced locally, edits made offline queue as **Pending Changes**, and any **Sync Conflicts** keep your local file intact until you choose how to resolve them.
+Outpost Drive mounts your Outpost Drive files and `Notes/` folder as a normal folder on your computer (`~/Outpost Drive` on Linux via FUSE3, or under **Locations → Outpost Drive** in Finder at `~/Library/CloudStorage/` on macOS 15+ via Apple File Provider). Files download on demand when you open them, folders you mark **Available Offline** stay synced locally, edits made offline queue as **Pending Changes**, and any **Sync Conflicts** keep your local file intact until you choose how to resolve them.
+
+- [Linux (Arch/Omarchy, Debian/Ubuntu, Fedora, Strata, AppImage)](#split-packages-pick-only-what-matches-your-desktop)
+- [macOS 15+ (Developer / Local Build)](#macos-15-developer--local-build)
 
 ## Split packages: pick only what matches your desktop
 
@@ -493,3 +496,97 @@ Outpost Drive intentionally does not ship as a Flatpak. Flatpak's application sa
 - **Host file-manager plugins:** Nautilus, Dolphin, Folio, Nemo, and Caja load extensions from host system paths (`/usr/share/*-python/extensions/`, `/usr/lib*/qt6/plugins/kf6/`, `/usr/share/folio/plugins/`) that Flatpak containers cannot register into.
 
 Native split packages (AUR, `.deb`, `.rpm`) give full desktop integration with minimal dependencies, and the portable AppImage covers distros without native packages.
+
+---
+
+## macOS 15+ (Developer / Local Build)
+
+Outpost Drive for macOS 15+ is a native SwiftUI/AppKit menu-bar app (`Outpost Drive.app`) with an embedded sandboxed File Provider extension (`OutpostDriveFileProvider.appex`) and a full-parity bundled `outpost-drive` CLI.
+
+> **Distribution status:** Public Developer ID distribution signing, Apple notarization (`xcrun notarytool`), stapled DMG installers, the Homebrew Cask, and `drive-v*` macOS release workflows ship in **Wave 4**. Until Wave 4 ships, build and sign `Outpost Drive.app` locally with your Xcode `Apple Development` certificate using the steps below.
+
+### Prerequisites
+
+- **macOS 15.0 (Sequoia) or newer** (Apple Silicon or Intel).
+- **Xcode 16+** signed into an Apple account with a valid **Apple Development** certificate (`security find-identity -v -p codesigning`).
+- Outpost repository checkout (pinned XcodeGen is downloaded automatically on first run by `drive/macos/scripts/ensure-xcodegen.sh`).
+
+### 1. Build, sign, and install `Outpost Drive.app` locally
+
+1. Build a signed `Outpost Drive.app` bundle (replace `TEAM_ID` with your 10-character Apple Team ID):
+
+   ```bash
+   make drive-macos-build-signed TEAM_ID=YOUR_TEAM_ID
+   ```
+
+   (For automated local testing without a System Settings approval prompt on teams whose provisioning profile grants `com.apple.developer.fileprovider.testing-mode`, pass `TESTING_MODE=1`.)
+
+2. Quit any running **Outpost Drive** instance first (`pkill -x "Outpost Drive" || true`), then copy the built bundle into `/Applications` (or `~/Applications`) — macOS `fileproviderd` requires the host `.app` to live in an Applications folder before activating its File Provider extension:
+
+   ```bash
+   rm -rf "$HOME/Applications/Outpost Drive.app"
+   ditto "drive/macos/build/DerivedData-signed/Build/Products/Debug/Outpost Drive.app" \
+     "$HOME/Applications/Outpost Drive.app"
+   ```
+
+3. Open **Outpost Drive** from Applications (or `open "$HOME/Applications/Outpost Drive.app"`). The Outpost icon appears in the macOS menu bar and opens the 5-tab Offline Manager (**Status**, **Offline**, **Conflicts**, **Share Links**, **Preferences**).
+
+4. On standard (non-testing-mode) builds, enable the File Provider extension once in **System Settings → General → Login Items & Extensions → File Providers → Outpost Drive**.
+
+### 2. Set up the `outpost-drive` CLI on your `$PATH`
+
+`Outpost Drive.app` bundles the full-parity `outpost-drive` CLI at `Contents/MacOS/outpost-drive` (backed by `Contents/Helpers/outpost-drive.app` for Data Protection Keychain access).
+
+- **From the app (recommended):** Open the menu-bar Offline Manager → **Preferences** → click **Install CLI…** and pick a folder on your `$PATH` (such as `~/.local/bin` or `/usr/local/bin`).
+- **From Terminal:** Create a symlink to `Contents/MacOS/outpost-drive`:
+
+  ```bash
+  mkdir -p ~/.local/bin
+  ln -sfn "$HOME/Applications/Outpost Drive.app/Contents/MacOS/outpost-drive" ~/.local/bin/outpost-drive
+  ```
+
+  Make sure `~/.local/bin` is on your `$PATH` (for zsh, add `export PATH="$HOME/.local/bin:$PATH"` to `~/.zshrc`), then confirm:
+
+  ```bash
+  outpost-drive --version
+  outpost-drive diagnostics
+  ```
+
+### 3. Sign in and everyday macOS usage
+
+1. **Sign in via browser OAuth 2.0 PKCE** (either from the menu-bar **Status** tab or from Terminal):
+
+   ```bash
+   outpost-drive login --server https://cloud.example.com
+   ```
+
+   For self-hosted private Certificate Authorities, pass `--ca-cert /path/to/ca.pem` (or import the PEM file in **Preferences → Custom CA Certificate**). Outpost Drive never offers an option to ignore TLS errors.
+
+2. **Browse in Finder and editors:** Open **Outpost Drive** in Finder's **Locations** sidebar (mounted under `~/Library/CloudStorage/`). Files start as online-only APFS placeholders and download automatically when opened in Obsidian, VS Code, LibreOffice, Preview, or Quick Look.
+
+3. **Offline files and disk space:** Right-click in Finder and choose **Keep Downloaded** / **Remove Download**, or use the **Offline** tab and CLI (`outpost-drive offline <path>`, `outpost-drive free-up-space [path]`, `outpost-drive cache status`).
+
+4. **Share Links:** Right-click any item in Finder and choose **Copy Share Link** (or run `outpost-drive share create <path> --copy`) to copy an active Share Link directly to the macOS clipboard.
+
+5. **Machine-readable CLI & automation (`--json`):** Every verb supports `--json` for scripts and local coding agents:
+
+   ```bash
+   outpost-drive status --json
+   outpost-drive status --watch --json
+   outpost-drive cache status --json
+   outpost-drive sync now --json
+   outpost-drive conflicts list --json
+   outpost-drive share list --json
+   ```
+
+6. **Safe sign-out and local cleanup:**
+
+   ```bash
+   # Checks for unsent Pending Changes or unresolved Sync Conflicts first
+   outpost-drive logout
+
+   # Export unsent offline copies before signing out
+   outpost-drive logout --export-unsaved
+   ```
+
+   To remove a local developer install completely after signing out, quit **Outpost Drive**, remove `~/Applications/Outpost Drive.app` (or `/Applications/Outpost Drive.app`), remove your `~/.local/bin/outpost-drive` symlink, and optionally remove the App Group state container (`~/Library/Group Containers/<TEAM_ID>.com.tumbleweedlabs.outpost.drive`).
