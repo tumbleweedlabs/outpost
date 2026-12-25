@@ -337,6 +337,8 @@ test_android_runner_device_selection_tags_and_failure_teardown() {
     assert_not_contains "$log_text" "10.0.0.106:42007"
     assert_contains "$log_text" "adb -s emulator-5554 root"
     assert_contains "$log_text" "/data/misc/user/0/cacerts-added/"
+    assert_contains "$log_text" "anr_show_background 0"
+    assert_contains "$log_text" "hide_error_dialogs 1"
     assert_contains "$log_text" "--udid emulator-5554"
     assert_contains "$log_text" "--include-tags compat-smoke"
     # Teardown must run even on Maestro failure.
@@ -350,8 +352,71 @@ test_android_runner_device_selection_tags_and_failure_teardown() {
     fi
 }
 
+test_ios_autofill_profile_disabled_before_boot() {
+    local case_dir="$scratch/ios-autofill-case"
+    local fake_bin="$case_dir/bin"
+    local fake_home="$case_dir/home"
+    local log_file="$case_dir/calls.log"
+    local state_dir="$case_dir/state"
+    local artifacts_dir="$case_dir/artifacts"
+    local junit_out="$case_dir/ios.junit.xml"
+    local flow_file="$case_dir/smoke.yaml"
+    local udid="11111111-2222-3333-4444-555555555555"
+    mkdir -p "$case_dir" "$fake_home/Library/Developer/CoreSimulator/Devices/$udid/data/Library/UserConfigurationProfiles"
+    printf 'appId: com.tumbleweedlabs.outpost.dev\n---\n- launchApp\n' >"$flow_file"
+    make_fake_binaries "$fake_bin" "$state_dir"
+
+    # Override fake xcrun so the simulator starts Shutdown and boots cleanly.
+    cat >"$fake_bin/xcrun" <<EOF
+#!/usr/bin/env bash
+printf 'xcrun %s\n' "\$*" >>"\$FAKE_LOG"
+if [[ "\$*" == *"list devices booted"* ]]; then
+    printf '== Devices ==\n-- iOS 26.0 --\n'
+elif [[ "\$*" == *"list devices available"* ]]; then
+    printf '== Devices ==\n-- iOS 26.0 --\n    iPhone 17 Pro ($udid) (Shutdown)\n'
+fi
+exit 0
+EOF
+    chmod +x "$fake_bin/xcrun"
+
+    local plist="$fake_home/Library/Developer/CoreSimulator/Devices/$udid/data/Library/UserConfigurationProfiles/EffectiveUserSettings.plist"
+    python3 - "$plist" <<'PY'
+import plistlib, sys
+with open(sys.argv[1], "wb") as f:
+    plistlib.dump({}, f, fmt=plistlib.FMT_BINARY)
+PY
+
+    HOME="$fake_home" \
+    PATH="$fake_bin:$PATH" \
+    FAKE_LOG="$log_file" \
+    FAKE_STATE_DIR="$state_dir" \
+    "$script" \
+        --platform ios \
+        --skip-build \
+        --outpost-bin "$fake_bin/outpost" \
+        --seed-bin "$fake_bin/outpost-seed" \
+        --flows "$flow_file" \
+        --artifacts-dir "$artifacts_dir" \
+        --junit-out "$junit_out"
+
+    local val
+    val=$(python3 - "$plist" <<'PY'
+import plistlib, sys
+with open(sys.argv[1], "rb") as f:
+    d = plistlib.load(f)
+print(d.get("restrictedBool", {}).get("allowPasswordAutoFill", {}).get("value"))
+PY
+    )
+    assert_eq "$val" "False" "allowPasswordAutoFill.value must be set to False even when key path was missing"
+
+    local log_text
+    log_text=$(cat "$log_file")
+    assert_contains "$log_text" "xcrun simctl boot $udid"
+}
+
 run_case "cli_validation" test_cli_validation
 run_case "ios_runner_e2e_certs_and_teardown" test_ios_runner_e2e_certs_and_teardown
+run_case "ios_autofill_profile_disabled_before_boot" test_ios_autofill_profile_disabled_before_boot
 run_case "android_runner_device_selection_tags_and_failure_teardown" test_android_runner_device_selection_tags_and_failure_teardown
 run_case "shellcheck_and_syntax" lint
 

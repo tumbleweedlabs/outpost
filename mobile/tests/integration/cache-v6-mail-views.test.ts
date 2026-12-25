@@ -285,14 +285,11 @@ describe('Mobile cache.db v6 schema rebuild, Mail Views join tables, and live se
       username: 'viewsv6',
     });
 
-    // Live server must advertise `mail_view_summaries` (#1383); skip cleanly on ADR-0037 v1.0.4 floor runs.
     const capsData = requireData(await session.apiClient.GET('/api/v1/me/capabilities'));
-    if (!hasCapability(capsData.capabilities, MOBILE_CAPABILITIES.MAIL_VIEW_SUMMARIES)) {
-      t.skip(
-        'Server does not advertise mail_view_summaries capability (ADR-0037 v1.0.4 floor compatibility)',
-      );
-      return;
-    }
+    const hasMailViewSummaries = hasCapability(
+      capsData.capabilities,
+      MOBILE_CAPABILITIES.MAIL_VIEW_SUMMARIES,
+    );
 
     const account = await connectFakeMailAccount(session, fakeMail);
 
@@ -415,53 +412,55 @@ describe('Mobile cache.db v6 schema rebuild, Mail Views join tables, and live se
       'Rule-backed Mail View must be immediately readable from mail_cached_conversation_views',
     );
 
-    // 2. Clear cache.db, then prove additive `mail_view_summaries` on regular Inbox fetch
-    //    populates mail_cached_conversation_views (grouped) and mail_cached_message_views (flat)
-    //    WITHOUT even hitting /api/v1/mail/views/{id}/... first!
-    await storage.cache.rebuild();
+    // 2. When the server advertises `mail_view_summaries` (#1383, post-v1.0.4), clear cache.db
+    //    and prove additive views on regular Inbox fetches populate mail_cached_conversation_views
+    //    (grouped) and mail_cached_message_views (flat) without hitting /api/v1/mail/views/{id}/... first.
+    if (hasMailViewSummaries) {
+      await storage.cache.rebuild();
 
-    await fetchMailListPage(session.apiClient, {
-      selection: { kind: 'unified', id: 'all_inboxes' },
-      grouping: true,
-      cacheStore: storage.cache,
-      capabilities: capsData.capabilities,
-      folders,
-    });
-    const vipFromSummary = await readCachedMailListPage(storage.cache, {
-      selection: { kind: 'mail_view', id: 'vip' },
-      grouping: true,
-      folders,
-    });
-    assert.ok(
-      vipFromSummary.items.some((i) => i.id === vipConv.id),
-      'Additive views on Inbox conversation summaries must populate mail_cached_conversation_views',
-    );
-    const ruleFromSummary = await readCachedMailListPage(storage.cache, {
-      selection: { kind: 'mail_view', id: createdRule.id },
-      grouping: true,
-      folders,
-    });
-    assert.ok(
-      ruleFromSummary.items.some((i) => i.id === ruleConv.id),
-      'Additive views on Inbox conversation summaries must populate rule view membership',
-    );
+      await fetchMailListPage(session.apiClient, {
+        selection: { kind: 'unified', id: 'all_inboxes' },
+        grouping: true,
+        cacheStore: storage.cache,
+        capabilities: capsData.capabilities,
+        folders,
+      });
+      const vipFromSummary = await readCachedMailListPage(storage.cache, {
+        selection: { kind: 'mail_view', id: 'vip' },
+        grouping: true,
+        folders,
+      });
+      assert.ok(
+        vipFromSummary.items.some((i) => i.id === vipConv.id),
+        'Additive views on Inbox conversation summaries must populate mail_cached_conversation_views',
+      );
+      const ruleFromSummary = await readCachedMailListPage(storage.cache, {
+        selection: { kind: 'mail_view', id: createdRule.id },
+        grouping: true,
+        folders,
+      });
+      assert.ok(
+        ruleFromSummary.items.some((i) => i.id === ruleConv.id),
+        'Additive views on Inbox conversation summaries must populate rule view membership',
+      );
 
-    await fetchMailListPage(session.apiClient, {
-      selection: { kind: 'unified', id: 'all_inboxes' },
-      grouping: false,
-      cacheStore: storage.cache,
-      capabilities: capsData.capabilities,
-      folders,
-    });
-    const flatVipFromSummary = await readCachedMailListPage(storage.cache, {
-      selection: { kind: 'mail_view', id: 'vip' },
-      grouping: false,
-      folders,
-    });
-    assert.ok(
-      flatVipFromSummary.items.some((i) => i.id === vipConv.latest_message_id),
-      'Additive views on Inbox message summaries must populate mail_cached_message_views',
-    );
+      await fetchMailListPage(session.apiClient, {
+        selection: { kind: 'unified', id: 'all_inboxes' },
+        grouping: false,
+        cacheStore: storage.cache,
+        capabilities: capsData.capabilities,
+        folders,
+      });
+      const flatVipFromSummary = await readCachedMailListPage(storage.cache, {
+        selection: { kind: 'mail_view', id: 'vip' },
+        grouping: false,
+        folders,
+      });
+      assert.ok(
+        flatVipFromSummary.items.some((i) => i.id === vipConv.latest_message_id),
+        'Additive views on Inbox message summaries must populate mail_cached_message_views',
+      );
+    }
 
     // 3. Thread & message detail fetches write to cache.db and read back immediately via
     //    readCachedMailConversation / readCachedMailMessageDetail.

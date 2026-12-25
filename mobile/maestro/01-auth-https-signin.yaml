@@ -11,7 +11,7 @@ tags:
 - runFlow:
     when:
       platform: Android
-      visible: "isn't responding"
+      visible: ".*isn't responding.*"
     commands:
       - tapOn:
           text: "Wait"

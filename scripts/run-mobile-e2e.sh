@@ -334,20 +334,54 @@ disable_ios_password_autofill() {
     local udid=$1
     local sim_data="$HOME/Library/Developer/CoreSimulator/Devices/$udid/data"
     local changed=0
+    local found=0
     local plist
     for plist in \
         "$sim_data/Containers/Shared/SystemGroup/systemgroup.com.apple.configurationprofiles/Library/ConfigurationProfiles/UserSettings.plist" \
         "$sim_data/Library/UserConfigurationProfiles/EffectiveUserSettings.plist" \
         "$sim_data/Library/UserConfigurationProfiles/PublicInfo/PublicEffectiveUserSettings.plist"; do
         if [[ -f $plist ]]; then
-            local current
-            current=$(plutil -extract restrictedBool.allowPasswordAutoFill.value raw "$plist" 2>/dev/null || true)
-            if [[ $current != "false" ]]; then
-                plutil -replace restrictedBool.allowPasswordAutoFill.value -bool NO "$plist" >/dev/null 2>&1 && changed=1 || true
+            found=1
+            if command -v python3 >/dev/null 2>&1; then
+                local status
+                status=$(python3 - "$plist" <<'PY' 2>/dev/null || echo "err"
+import plistlib, sys
+p = sys.argv[1]
+with open(p, "rb") as f:
+    data = plistlib.load(f)
+rb = data.setdefault("restrictedBool", {})
+ap = rb.setdefault("allowPasswordAutoFill", {})
+if ap.get("value") is False:
+    print("unchanged")
+else:
+    ap["value"] = False
+    with open(p, "wb") as f:
+        plistlib.dump(data, f, fmt=plistlib.FMT_BINARY)
+    print("changed")
+PY
+                )
+                if [[ $status == "changed" ]]; then
+                    changed=1
+                elif [[ $status == "err" ]]; then
+                    log_info "Warning: failed to update allowPasswordAutoFill in $plist"
+                fi
+            else
+                local current
+                current=$(plutil -extract restrictedBool.allowPasswordAutoFill.value raw "$plist" 2>/dev/null || true)
+                if [[ $current != "false" ]]; then
+                    plutil -replace restrictedBool.allowPasswordAutoFill.value -bool NO "$plist" >/dev/null 2>&1 && changed=1 || true
+                fi
             fi
         fi
     done
-    return $((changed == 1 ? 0 : 1))
+    if ((changed == 1)); then
+        log_info "Disabled iOS Simulator Password AutoFill profile on $udid"
+        return 0
+    fi
+    if ((found == 0)); then
+        log_info "Note: iOS Simulator configuration profile plists not yet present for $udid"
+    fi
+    return 1
 }
 
 resolve_ios_simulator() {
