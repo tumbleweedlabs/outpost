@@ -330,16 +330,43 @@ seed_and_start_https_server() {
     die "outpost HTTPS server did not become ready"
 }
 
+disable_ios_password_autofill() {
+    local udid=$1
+    local sim_data="$HOME/Library/Developer/CoreSimulator/Devices/$udid/data"
+    local changed=0
+    local plist
+    for plist in \
+        "$sim_data/Containers/Shared/SystemGroup/systemgroup.com.apple.configurationprofiles/Library/ConfigurationProfiles/UserSettings.plist" \
+        "$sim_data/Library/UserConfigurationProfiles/EffectiveUserSettings.plist" \
+        "$sim_data/Library/UserConfigurationProfiles/PublicInfo/PublicEffectiveUserSettings.plist"; do
+        if [[ -f $plist ]]; then
+            local current
+            current=$(plutil -extract restrictedBool.allowPasswordAutoFill.value raw "$plist" 2>/dev/null || true)
+            if [[ $current != "false" ]]; then
+                plutil -replace restrictedBool.allowPasswordAutoFill.value -bool NO "$plist" >/dev/null 2>&1 && changed=1 || true
+            fi
+        fi
+    done
+    return $((changed == 1 ? 0 : 1))
+}
+
 resolve_ios_simulator() {
     require_cmd xcrun
 
     if [[ -n $device_arg ]]; then
         device_id=$device_arg
         if ! xcrun simctl list devices booted | grep -q "$device_id"; then
+            disable_ios_password_autofill "$device_id" || true
             log_info "Booting requested iOS Simulator $device_id..."
             xcrun simctl boot "$device_id"
             xcrun simctl bootstatus "$device_id" -b
             booted_by_script=1
+            if disable_ios_password_autofill "$device_id"; then
+                log_info "Rebooting iOS Simulator $device_id to apply disabled Password AutoFill profile..."
+                xcrun simctl shutdown "$device_id" >/dev/null 2>&1 || true
+                xcrun simctl boot "$device_id"
+                xcrun simctl bootstatus "$device_id" -b
+            fi
         fi
         return 0
     fi
@@ -363,10 +390,17 @@ resolve_ios_simulator() {
     [[ -n $candidate_udid ]] || die "no available iPhone Simulator found"
 
     device_id=$candidate_udid
+    disable_ios_password_autofill "$device_id" || true
     log_info "Booting iOS Simulator: $device_id"
     xcrun simctl boot "$device_id"
     xcrun simctl bootstatus "$device_id" -b
     booted_by_script=1
+    if disable_ios_password_autofill "$device_id"; then
+        log_info "Rebooting iOS Simulator $device_id to apply disabled Password AutoFill profile..."
+        xcrun simctl shutdown "$device_id" >/dev/null 2>&1 || true
+        xcrun simctl boot "$device_id"
+        xcrun simctl bootstatus "$device_id" -b
+    fi
 }
 
 prepare_ios_device_and_app() {
@@ -506,6 +540,9 @@ prepare_android_device_and_app() {
     adb -s "$device_id" shell "am force-stop com.android.chrome" >/dev/null 2>&1 || true
     # Release any competing UiAutomation instrumentation (e.g. agent-device snapshot helper).
     adb -s "$device_id" shell "am force-stop com.callstack.agentdevice.snapshothelper" >/dev/null 2>&1 || true
+    # Suppress Android system ANR/error dialogs (e.g. "Pixel Launcher isn't responding")
+    # that can obscure Maestro assertions on cold KVM emulators.
+    adb -s "$device_id" shell "settings put secure anr_show_background 0; settings put global hide_error_dialogs 1; am broadcast -a android.intent.action.CLOSE_SYSTEM_DIALOGS" >/dev/null 2>&1 || true
 
     # Ensure a test device PIN is enrolled so Android App Lock can verify & unlock end-to-end.
     local lock_disabled

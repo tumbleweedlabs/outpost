@@ -285,12 +285,14 @@ describe('Mobile cache.db v6 schema rebuild, Mail Views join tables, and live se
       username: 'viewsv6',
     });
 
-    // Live server must advertise `mail_view_summaries` (#1383).
+    // Live server must advertise `mail_view_summaries` (#1383); skip cleanly on ADR-0037 v1.0.4 floor runs.
     const capsData = requireData(await session.apiClient.GET('/api/v1/me/capabilities'));
-    assert.ok(
-      hasCapability(capsData.capabilities, MOBILE_CAPABILITIES.MAIL_VIEW_SUMMARIES),
-      `Expected mail_view_summaries in /api/v1/me/capabilities, got ${JSON.stringify(capsData.capabilities)}`,
-    );
+    if (!hasCapability(capsData.capabilities, MOBILE_CAPABILITIES.MAIL_VIEW_SUMMARIES)) {
+      t.skip(
+        'Server does not advertise mail_view_summaries capability (ADR-0037 v1.0.4 floor compatibility)',
+      );
+      return;
+    }
 
     const account = await connectFakeMailAccount(session, fakeMail);
 

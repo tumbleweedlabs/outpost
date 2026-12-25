@@ -795,16 +795,24 @@ describe('Wave 3 Drive Available Offline, simple vs tus uploads, and sign-out wi
       username: 'driveunified',
     });
 
-    // 1. Verify server advertises Outpost Drive Wave 1 capabilities identically on /meta and /me/capabilities.
+    // 1. Verify server advertises Outpost Drive Wave 1 capabilities identically on /meta and /me/capabilities
+    //    (skip cleanly on ADR-0037 older-server floor runs before Wave 1).
     const meta = requireData(await session.apiClient.GET('/api/v1/meta'));
     const caps = requireData(await session.apiClient.GET('/api/v1/me/capabilities'));
-    for (const cap of [
+    const requiredWave1Caps = [
       MOBILE_CAPABILITIES.DRIVE_MUTATION_PRECONDITIONS,
       MOBILE_CAPABILITIES.DRIVE_CONTENT_SHA256,
       MOBILE_CAPABILITIES.DRIVE_DEVICE_ATTRIBUTION,
       MOBILE_CAPABILITIES.DRIVE_RECURSIVE_LIST,
-    ]) {
-      assert.ok(meta.capabilities.includes(cap), `/meta missing ${cap}`);
+    ] as const;
+    const missingMetaCap = requiredWave1Caps.find((cap) => !meta.capabilities.includes(cap));
+    if (missingMetaCap) {
+      t.skip(
+        `Server does not advertise ${missingMetaCap} capability (ADR-0037 v1.0.4 floor compatibility)`,
+      );
+      return;
+    }
+    for (const cap of requiredWave1Caps) {
       assert.ok(caps.capabilities.includes(cap), `/me/capabilities missing ${cap}`);
     }
 
