@@ -297,6 +297,7 @@ test_ios_runner_e2e_certs_and_teardown() {
     log_text=$(cat "$log_file")
     assert_contains "$log_text" "outpost-seed -showcase"
     assert_contains "$log_text" "xcrun simctl keychain 021BC9B0-4670-4400-8F15-18876077AEF4 add-root-cert"
+    assert_contains "$log_text" "xcrun simctl spawn 021BC9B0-4670-4400-8F15-18876077AEF4 defaults write com.apple.launchservices.schemeapproval com.apple.CoreSimulator.CoreSimulatorBridge-->com.tumbleweedlabs.outpost.dev -string com.tumbleweedlabs.outpost.dev"
     assert_contains "$log_text" "maestro test"
     assert_contains "$log_text" "--udid 021BC9B0-4670-4400-8F15-18876077AEF4"
     assert_contains "$log_text" "--format JUNIT"
@@ -426,9 +427,64 @@ PY
     assert_contains "$log_text" "xcrun simctl boot $udid"
 }
 
+test_ios_scheme_approval_plist_fallback() {
+    local case_dir="$scratch/ios-scheme-fallback-case"
+    local fake_bin="$case_dir/bin"
+    local fake_home="$case_dir/home"
+    local log_file="$case_dir/calls.log"
+    local state_dir="$case_dir/state"
+    local artifacts_dir="$case_dir/artifacts"
+    local junit_out="$case_dir/ios.junit.xml"
+    local flow_file="$case_dir/smoke.yaml"
+    local udid="021BC9B0-4670-4400-8F15-18876077AEF4"
+    mkdir -p "$case_dir" "$fake_home"
+    printf 'appId: com.tumbleweedlabs.outpost.dev\n---\n- launchApp\n' >"$flow_file"
+    make_fake_binaries "$fake_bin" "$state_dir"
+
+    cat >"$fake_bin/xcrun" <<EOF
+#!/usr/bin/env bash
+printf 'xcrun %s\n' "\$*" >>"\$FAKE_LOG"
+if [[ \${1:-} == simctl && \${2:-} == list && \${3:-} == devices && \${4:-} == booted ]]; then
+    printf '== Devices ==\n-- iOS 26.2 --\n    iPhone 17 Pro ($udid) (Booted)\n'
+    exit 0
+fi
+if [[ \${1:-} == simctl && \${2:-} == spawn ]]; then
+    exit 1
+fi
+exit 0
+EOF
+    chmod +x "$fake_bin/xcrun"
+
+    HOME="$fake_home" \
+    PATH="$fake_bin:$PATH" \
+    FAKE_LOG="$log_file" \
+    FAKE_STATE_DIR="$state_dir" \
+    "$script" \
+        --platform ios \
+        --skip-build \
+        --outpost-bin "$fake_bin/outpost" \
+        --seed-bin "$fake_bin/outpost-seed" \
+        --flows "$flow_file" \
+        --artifacts-dir "$artifacts_dir" \
+        --junit-out "$junit_out"
+
+    local plist="$fake_home/Library/Developer/CoreSimulator/Devices/$udid/data/Library/Preferences/com.apple.launchservices.schemeapproval.plist"
+    [[ -f $plist ]] || fail "expected fallback schemeapproval plist at $plist"
+    local val
+    val=$(python3 - "$plist" <<'PY'
+import plistlib, sys
+with open(sys.argv[1], "rb") as f:
+    d = plistlib.load(f)
+print(d.get("com.apple.CoreSimulator.CoreSimulatorBridge-->com.tumbleweedlabs.outpost.dev", ""))
+PY
+    )
+    assert_eq "$val" "com.tumbleweedlabs.outpost.dev" "fallback scheme approval value"
+}
+
 run_case "cli_validation" test_cli_validation
 run_case "ios_runner_e2e_certs_and_teardown" test_ios_runner_e2e_certs_and_teardown
 run_case "ios_autofill_profile_disabled_before_boot" test_ios_autofill_profile_disabled_before_boot
+run_case "ios_scheme_approval_plist_fallback" test_ios_scheme_approval_plist_fallback
 run_case "android_runner_device_selection_tags_and_failure_teardown" test_android_runner_device_selection_tags_and_failure_teardown
 run_case "shellcheck_and_syntax" lint
 
