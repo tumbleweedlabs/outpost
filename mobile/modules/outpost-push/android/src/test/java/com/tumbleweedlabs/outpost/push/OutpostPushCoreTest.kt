@@ -1687,7 +1687,8 @@ class OutpostPushCoreTest {
     assertEquals(2, wakeScheduler.enqueued.size)
     assertEquals("prf_mail_refresh_2", wakeScheduler.enqueued[1].reference)
 
-    // 3. Non-mail event types must NEVER enqueue mail sync wake.
+    // 3. Visible reminder & follow-up event types ALSO enqueue lightweight piggyback sync wakes
+    //    with their exact eventType (zero extra silent pushes), while unknown event types do not.
     cachedToken = CachedTokenCheck.Valid("https://outpost.example.com", "at_valid")
     for (eventType in listOf("mail_followup", "calendar_reminder", "task_reminder")) {
       processor.handleMessage(
@@ -1699,9 +1700,32 @@ class OutpostPushCoreTest {
         )
       )
     }
-    assertEquals(2, wakeScheduler.enqueued.size)
+    assertEquals(5, wakeScheduler.enqueued.size)
+    assertEquals(
+      PushMailSyncWakeRequest("prf_mail_followup", "op_mail_followup", OutpostPushExtras.EVENT_MAIL_FOLLOWUP),
+      wakeScheduler.enqueued[2]
+    )
+    assertEquals(
+      PushMailSyncWakeRequest("prf_calendar_reminder", "op_calendar_reminder", OutpostPushExtras.EVENT_CALENDAR_REMINDER),
+      wakeScheduler.enqueued[3]
+    )
+    assertEquals(
+      PushMailSyncWakeRequest("prf_task_reminder", "op_task_reminder", OutpostPushExtras.EVENT_TASK_REMINDER),
+      wakeScheduler.enqueued[4]
+    )
 
-    // 4. Resolved mail push (already read elsewhere) must NOT enqueue mail sync wake.
+    // Unknown event type never enqueues a wake.
+    processor.handleMessage(
+      mapOf(
+        "op" to "notify",
+        "event_type" to "unknown_event",
+        "reference" to "prf_unknown_1",
+        "collapse_id" to "op_unknown_1"
+      )
+    )
+    assertEquals(5, wakeScheduler.enqueued.size)
+
+    // 4. Resolved push (already read/handled elsewhere) must NOT enqueue sync wake.
     resolved = true
     assertEquals(
       MessageHandlingOutcome.FAST_PATH_SKIPPED_RESOLVED,
@@ -1714,9 +1738,9 @@ class OutpostPushCoreTest {
         )
       )
     )
-    assertEquals(2, wakeScheduler.enqueued.size)
+    assertEquals(5, wakeScheduler.enqueued.size)
 
-    // 5. Signed-out device must NOT enqueue mail sync wake.
+    // 5. Signed-out device must NOT enqueue sync wake.
     resolved = false
     cachedToken = CachedTokenCheck.SignedOut
     assertEquals(
@@ -1724,13 +1748,13 @@ class OutpostPushCoreTest {
       processor.handleMessage(
         mapOf(
           "op" to "notify",
-          "event_type" to "mail",
-          "reference" to "prf_mail_signedout_4",
-          "collapse_id" to "op_mail_signedout_4"
+          "event_type" to "calendar_reminder",
+          "reference" to "prf_cal_signedout_4",
+          "collapse_id" to "op_cal_signedout_4"
         )
       )
     )
-    assertEquals(2, wakeScheduler.enqueued.size)
+    assertEquals(5, wakeScheduler.enqueued.size)
 
     // 6. Foregrounded app emits in-app alert and does NOT enqueue background WorkManager wake.
     cachedToken = CachedTokenCheck.Valid("https://outpost.example.com", "at_valid")
@@ -1741,13 +1765,13 @@ class OutpostPushCoreTest {
       processor.handleMessage(
         mapOf(
           "op" to "notify",
-          "event_type" to "mail",
-          "reference" to "prf_mail_fg_5",
-          "collapse_id" to "op_mail_fg_5"
+          "event_type" to "task_reminder",
+          "reference" to "prf_task_fg_5",
+          "collapse_id" to "op_task_fg_5"
         )
       )
     )
-    assertEquals(2, wakeScheduler.enqueued.size)
+    assertEquals(5, wakeScheduler.enqueued.size)
   }
 
   @Test
@@ -1784,17 +1808,45 @@ class OutpostPushCoreTest {
     assertEquals(1, seen.size)
     assertEquals("com.tumbleweedlabs.outpost" to req, seen[0])
 
-    // Non-mail event types or blank references are ignored without invoking JS.
+    // All three cross-App visible push event types run through the same wake core with their eventType.
+    val crossAppReqs = listOf(
+      PushMailSyncWakeRequest("prf_fu_1", "op_fu_1", OutpostPushExtras.EVENT_MAIL_FOLLOWUP),
+      PushMailSyncWakeRequest("prf_cal_1", "op_cal_1", OutpostPushExtras.EVENT_CALENDAR_REMINDER),
+      PushMailSyncWakeRequest("prf_tsk_1", "op_tsk_1", OutpostPushExtras.EVENT_TASK_REMINDER)
+    )
+    for (crossReq in crossAppReqs) {
+      assertEquals(
+        WorkerExecutionOutcome.SUCCESS,
+        core.runWake("com.tumbleweedlabs.outpost", crossReq, runAttemptCount = 0, runner = okRunner)
+      )
+      val crossPayload = OutpostPushMailSyncWakeCore.buildTaskPayloadMap(crossReq)
+      assertEquals(crossReq.eventType, crossPayload["eventType"])
+    }
+    assertEquals(4, seen.size)
+    assertEquals("com.tumbleweedlabs.outpost" to crossAppReqs[0], seen[1])
+    assertEquals("com.tumbleweedlabs.outpost" to crossAppReqs[1], seen[2])
+    assertEquals("com.tumbleweedlabs.outpost" to crossAppReqs[2], seen[3])
+
+    // Unsupported event types or blank references are ignored without invoking JS.
     assertEquals(
       WorkerExecutionOutcome.SUCCESS,
       core.runWake(
         "com.tumbleweedlabs.outpost",
-        PushMailSyncWakeRequest("prf_cal_1", "op_cal_1", OutpostPushExtras.EVENT_CALENDAR_REMINDER),
+        PushMailSyncWakeRequest("prf_bad_1", "op_bad_1", "unknown_event"),
         runAttemptCount = 0,
         runner = okRunner
       )
     )
-    assertEquals(1, seen.size)
+    assertEquals(
+      WorkerExecutionOutcome.SUCCESS,
+      core.runWake(
+        "com.tumbleweedlabs.outpost",
+        PushMailSyncWakeRequest("   ", "op_blank_1", OutpostPushExtras.EVENT_MAIL),
+        runAttemptCount = 0,
+        runner = okRunner
+      )
+    )
+    assertEquals(4, seen.size)
 
     // Transient failures retry up to MAX_TRANSIENT_RETRIES, then settle cleanly as SUCCESS.
     val failingRunner = object : PushMailSyncWakeRunner {

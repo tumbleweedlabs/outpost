@@ -13,10 +13,26 @@ import { describe, it } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 
 import { requireData, type OutpostApiClient } from '@outpost/api-client';
+import { QueryClient } from '@tanstack/react-query';
 
 import { hasCapability, MOBILE_CAPABILITIES } from '../../src/auth/capabilities';
+import { readCachedMailFollowUps } from '../../src/screens/email/mail-queries';
+import {
+  getCachedCalendarEvent,
+  getCachedMailMessage,
+  getCachedMailSafeHtml,
+  getCachedTaskItem,
+  openMobileStorage,
+} from '../../src/storage';
+import {
+  createNodeSqliteDriver,
+  createNodeStorageFilesystem,
+} from '../../src/storage/node-sqlite-adapter';
+import { runDeltaCatchUp } from '../../src/sync';
+import { runVisiblePushWarmPrefetch } from '../../src/sync/visible-push-warm';
 import {
   connectFakeMailAccount,
+  createTempMobileStorageRoots,
   startTestOutpostServer,
   startTestPushRelayServer,
   waitForMailOutboxTerminal,
@@ -1250,6 +1266,11 @@ describe('Wave 4 live TLS mobile push integration', () => {
       assert.equal(pair.apns.req.headers['apns-priority'], '10');
       assert.equal(pair.apns.req.headers['apns-collapse-id'], pair.apns.body.collapse_id);
       assert.equal(pair.apns.body.aps?.['mutable-content'], 1);
+      assert.equal(
+        pair.apns.body.aps?.['content-available'],
+        1,
+        `${eventType} visible APNs alert must carry content-available: 1 for zero-extra-push piggyback warming`,
+      );
       assert.equal(pair.apns.body.aps?.alert?.title, expectedFallbackTitle);
       assert.equal(pair.apns.body.aps?.alert?.body, 'Open Outpost to view.');
       assert.equal(
@@ -1269,7 +1290,165 @@ describe('Wave 4 live TLS mobile push integration', () => {
         'reference',
       ]);
     }
-    assertZeroWorkspaceContent(await activeRelay.fakePush.requests());
+    const requestsAfterVisibleNotifies = await activeRelay.fakePush.requests();
+    assertZeroWorkspaceContent(requestsAfterVisibleNotifies);
+    assert.equal(
+      requestsAfterVisibleNotifies.filter((req) => {
+        if (req.service === 'apns') {
+          const body = req.body as ApnsNotifyBody | undefined;
+          return req.headers['apns-push-type'] === 'background' && body?.op !== 'challenge';
+        }
+        const data = (req.body as FcmMessageBody | undefined)?.message?.data;
+        return data?.op !== 'notify' && data?.op !== 'challenge';
+      }).length,
+      0,
+      'Visible push triggers must emit ZERO extra silent pushes across APNs and FCM',
+    );
+
+    // 4e. Exercise cross-App visible-push piggyback cache warming (#1407) against
+    //     the live TLS Outpost server for all 4 opaque references (`mail`,
+    //     `mail_followup`, `calendar_reminder`, `task_reminder`) into real SQLite
+    //     `cache.db` + delta catch-up, confirming zero extra pushes are sent.
+    const warmRoots = await createTempMobileStorageRoots();
+    const warmStorage = await openMobileStorage({
+      roots: warmRoots.roots,
+      scope: { instanceUrl: server.baseUrl, userId: 'wave4-push-warm' },
+      driver: createNodeSqliteDriver(),
+      filesystem: createNodeStorageFilesystem(),
+    });
+    const warmQueryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false, gcTime: Infinity } },
+    });
+    const warmAuthSession = {
+      state: {
+        status: 'signed_in' as const,
+        instanceUrl: server.baseUrl,
+        familyId: iosSession.familyId,
+        protocolStatus: 'compatible' as const,
+        capabilities: meta.capabilities ?? [],
+      },
+      getAccessToken: async () => iosSession.accessToken,
+      refreshSession: async () => ({
+        status: 'ok' as const,
+        accessToken: iosSession.accessToken,
+        accessExpiresAt: new Date(Date.now() + 3_600_000).toISOString(),
+        familyId: iosSession.familyId,
+        refreshed: false,
+      }),
+      signOut: async () => undefined,
+    };
+    const runLiveDelta = () =>
+      runDeltaCatchUp({
+        instanceUrl: server.baseUrl,
+        cacheStore: warmStorage.cache,
+        queryClient: warmQueryClient,
+        authSession: warmAuthSession,
+        signal: t.signal,
+      });
+
+    try {
+      const mailWarm = await runVisiblePushWarmPrefetch({
+        eventType: 'mail',
+        reference: mailRef,
+        apiClient: iosSession.apiClient,
+        cacheStore: warmStorage.cache,
+        queryClient: warmQueryClient,
+        instanceUrl: server.baseUrl,
+        getAccessToken: async () => iosSession.accessToken,
+        capabilities: meta.capabilities,
+        signal: t.signal,
+        runDeltaCatchUp: runLiveDelta,
+      });
+      assert.equal(mailWarm.status, 'completed');
+      assert.equal(mailWarm.deltaCatchUpRan, true);
+      assert.ok(await getCachedMailMessage(warmStorage.cache, syncedMailMessage.id));
+
+      const followUpWarm = await runVisiblePushWarmPrefetch({
+        eventType: 'mail_followup',
+        reference: followUpRef,
+        apiClient: iosSession.apiClient,
+        cacheStore: warmStorage.cache,
+        queryClient: warmQueryClient,
+        instanceUrl: server.baseUrl,
+        getAccessToken: async () => iosSession.accessToken,
+        capabilities: meta.capabilities,
+        signal: t.signal,
+        runDeltaCatchUp: runLiveDelta,
+      });
+      assert.equal(followUpWarm.status, 'completed');
+      assert.equal(followUpWarm.deltaCatchUpRan, true);
+      assert.equal(followUpWarm.mailFollowUp?.followUpsSynced, true);
+      const cachedFollowUps = await readCachedMailFollowUps(warmStorage.cache);
+      assert.ok(
+        [...(cachedFollowUps?.due ?? []), ...(cachedFollowUps?.waiting ?? [])].some(
+          (item) => item.id === followUp.id,
+        ),
+        'Follow-up piggyback warm must cache the follow-ups list',
+      );
+      assert.ok(
+        await getCachedMailMessage(warmStorage.cache, sentMsg.id),
+        'Follow-up piggyback warm must cache the referenced sent message',
+      );
+      assert.ok(
+        await getCachedMailSafeHtml(warmStorage.cache, sentMsg.id),
+        'Follow-up piggyback warm must cache safe load_remote=false HTML for the sent message',
+      );
+
+      const calendarWarm = await runVisiblePushWarmPrefetch({
+        eventType: 'calendar_reminder',
+        reference: calendarRef,
+        apiClient: iosSession.apiClient,
+        cacheStore: warmStorage.cache,
+        queryClient: warmQueryClient,
+        capabilities: meta.capabilities,
+        timezone: 'UTC',
+        signal: t.signal,
+        runDeltaCatchUp: runLiveDelta,
+      });
+      assert.equal(calendarWarm.status, 'completed');
+      assert.equal(calendarWarm.deltaCatchUpRan, true);
+      const calendarOccKey = calendarWarm.calendar?.resolvedOccurrence ?? '';
+      assert.ok(
+        await getCachedCalendarEvent(warmStorage.cache, calendarEvent.id, calendarOccKey),
+        'Calendar reminder piggyback warm must cache the exact referenced event/occurrence detail',
+      );
+
+      // Verify headless mode (`reconcileHeadlessPillarDelta: true`) warms the exact
+      // referenced task and reconciles pillar deltas WITHOUT advancing global `sync_cursor`.
+      const cursorBeforeHeadless = (await warmStorage.cache.getSyncCursor())?.lastSeq;
+      assert.ok(cursorBeforeHeadless, 'Expected live delta catch-up to have saved sync_cursor');
+      const taskWarm = await runVisiblePushWarmPrefetch({
+        eventType: 'task_reminder',
+        reference: taskRef,
+        apiClient: iosSession.apiClient,
+        cacheStore: warmStorage.cache,
+        queryClient: warmQueryClient,
+        timezone: 'UTC',
+        signal: t.signal,
+        reconcileHeadlessPillarDelta: true,
+      });
+      assert.equal(taskWarm.status, 'completed');
+      assert.equal(taskWarm.deltaCatchUpRan, true);
+      assert.equal(
+        (await warmStorage.cache.getSyncCursor())?.lastSeq,
+        cursorBeforeHeadless,
+        'Headless visible-push delta reconciliation must not advance global sync_cursor',
+      );
+      assert.ok(
+        await getCachedTaskItem(warmStorage.cache, task.id),
+        'Task reminder piggyback warm must cache the referenced task detail',
+      );
+
+      assert.equal(
+        (await activeRelay.fakePush.requests()).length,
+        requestsAfterVisibleNotifies.length,
+        'Visible-push piggyback warming must trigger ZERO additional pushes',
+      );
+    } finally {
+      warmQueryClient.clear();
+      await warmStorage.close().catch(() => undefined);
+      await warmRoots.cleanup().catch(() => undefined);
+    }
 
     // 5. Mobile hydration via GET /api/v1/push/notifications/{ref} for all 4
     //    references + verify last_seen_at touch and last_push_at stamping.

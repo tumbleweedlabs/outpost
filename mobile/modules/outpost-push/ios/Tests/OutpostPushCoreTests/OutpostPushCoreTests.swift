@@ -1414,17 +1414,52 @@ final class OutpostPushCoreTests: XCTestCase {
     XCTAssertEqual(taskInfo["collapseId"] as? String, collapse1)
     XCTAssertEqual(taskInfo["eventType"] as? String, "mail")
 
-    // 2. Non-mail notify event types must NEVER wake headless background mail sync.
-    for nonMailEvent in ["mail_followup", "calendar_reminder", "task_reminder"] {
+    // 2. Visible reminder and follow-up notify event types piggyback cache warming
+    //    through the same wake route with their exact eventType (zero extra silent pushes).
+    for eventType in ["mail_followup", "calendar_reminder", "task_reminder"] {
       let otherNotify: [AnyHashable: Any] = [
         "op": "notify",
-        "event_type": nonMailEvent,
+        "event_type": eventType,
         "reference": ref1,
         "collapse_id": collapse1,
       ]
-      XCTAssertNil(PushEventRouter.newMailWakeRequest(from: otherNotify))
-      XCTAssertEqual(PushEventRouter.routeRemoteNotification(from: otherNotify), .ignored)
+      let expectedWake = PushNewMailWakeRequest(
+        reference: ref1,
+        collapseId: collapse1,
+        eventType: eventType
+      )
+      XCTAssertEqual(PushEventRouter.newMailWakeRequest(from: otherNotify), expectedWake)
+      XCTAssertEqual(
+        PushEventRouter.routeRemoteNotification(from: otherNotify),
+        .newMailSyncWake(expectedWake)
+      )
+      let wakeInfo = expectedWake.toTaskUserInfo(platform: "ios")
+      XCTAssertEqual(wakeInfo["trigger"] as? String, PushNewMailWakeRequest.taskTrigger)
+      XCTAssertEqual(wakeInfo["platform"] as? String, "ios")
+      XCTAssertEqual(wakeInfo["reference"] as? String, ref1)
+      XCTAssertEqual(wakeInfo["collapseId"] as? String, collapse1)
+      XCTAssertEqual(wakeInfo["eventType"] as? String, eventType)
     }
+
+    // 2b. Unsupported or missing notify event types remain safely ignored.
+    for unsupportedEvent in ["", "unknown_event", "drive_share"] {
+      let unsupportedNotify: [AnyHashable: Any] = [
+        "op": "notify",
+        "event_type": unsupportedEvent,
+        "reference": ref1,
+        "collapse_id": collapse1,
+      ]
+      XCTAssertNil(PushEventRouter.newMailWakeRequest(from: unsupportedNotify))
+      XCTAssertEqual(PushEventRouter.routeRemoteNotification(from: unsupportedNotify), .ignored)
+    }
+    XCTAssertEqual(
+      PushEventRouter.routeRemoteNotification(from: [
+        "op": "notify",
+        "reference": ref1,
+        "collapse_id": collapse1,
+      ]),
+      .ignored
+    )
 
     // 3. Invalid or missing reference is ignored safely.
     XCTAssertNil(

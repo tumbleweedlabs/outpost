@@ -1,0 +1,750 @@
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+
+import type { OutpostApiClient } from '@outpost/api-client';
+import { QueryClient } from '@tanstack/react-query';
+
+import { CALENDAR_QUERY_KEYS } from '../screens/calendar/calendar-queries';
+import {
+  MAIL_QUERY_KEYS,
+  readCachedMailFollowUpCounts,
+  readCachedMailFollowUps,
+} from '../screens/email/mail-queries';
+import { TASKS_QUERY_KEYS } from '../screens/tasks/query-keys';
+import {
+  readCachedTaskCountsFromDb,
+  readCachedTaskStagesFromDb,
+  readCachedTasksForViewFromDb,
+} from '../screens/tasks/tasks-cache';
+import {
+  getCachedCalendarEvent,
+  getCachedMailConversation,
+  getCachedMailMessage,
+  getCachedMailSafeHtml,
+  getCachedTaskItem,
+  openCacheDatabase,
+  upsertCachedCalendarEvents,
+  upsertCachedMailMessages,
+  upsertCachedTaskItems,
+} from '../storage';
+import { createNodeSqliteDriver } from '../storage/node-sqlite-adapter';
+
+import { runVisiblePushWarmPrefetch } from './visible-push-warm';
+
+describe('runVisiblePushWarmPrefetch (#1407)', () => {
+  let tempDir: string;
+
+  beforeEach(async () => {
+    tempDir = await mkdtemp(path.join(tmpdir(), 'outpost-visible-push-warm-'));
+  });
+
+  afterEach(async () => {
+    await rm(tempDir, { recursive: true, force: true });
+  });
+
+  it('warms mail_followup list, counts, referenced sent message/conversation/safe HTML, and reconciles headless mail deltas without moving sync_cursor', async () => {
+    const { store } = await openCacheDatabase({
+      dbPath: path.join(tempDir, 'cache.db'),
+      driver: createNodeSqliteDriver(),
+    });
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false, gcTime: Infinity } },
+    });
+
+    try {
+      await store.setSyncCursor(10n, '2026-12-24T00:00:00Z');
+      await upsertCachedMailMessages(store, [
+        {
+          messageId: 'msg_deleted_delta',
+          threadId: 'thr_deleted_delta',
+          accountId: 'acc_1',
+          folderId: 'fld_inbox',
+          dateIso: '2026-12-20T00:00:00Z',
+          dateMs: Date.parse('2026-12-20T00:00:00Z'),
+          isRead: true,
+          isFlagged: false,
+          detail: { id: 'msg_deleted_delta' },
+        },
+      ]);
+
+      const persistedKeys: (readonly unknown[])[] = [];
+      const seenRoutes: string[] = [];
+
+      const apiClient = {
+        GET: jest.fn(async (route: string, opts?: { params?: Record<string, unknown> }) => {
+          seenRoutes.push(route);
+          if (route === '/api/v1/sync/changes') {
+            expect((opts?.params as { query?: { since?: number; pillars?: string } })?.query).toMatchObject({
+              since: 10,
+              pillars: 'mail',
+            });
+            return {
+              response: new Response(null, { status: 200 }),
+              data: {
+                items: [
+                  {
+                    seq: 11,
+                    pillar: 'mail',
+                    resource_type: 'mail_message',
+                    resource_id: 'msg_deleted_delta',
+                    op: 'delete',
+                  },
+                ],
+                latest_seq: 11,
+                has_more: false,
+              },
+            };
+          }
+          if (route === '/api/v1/push/notifications/{id}') {
+            expect((opts?.params as { query?: { type?: string } })?.query?.type).toBe(
+              'mail_followup',
+            );
+            return {
+              response: new Response(null, { status: 200 }),
+              data: {
+                type: 'mail_followup',
+                event_type: 'mail_followup',
+                id: 'mfu_follow_1',
+                reference: 'prf_followup_001',
+                collapse_id: 'op_followup_001',
+                target_kind: 'mail_followup',
+                target_id: 'mfu_follow_1',
+                title: 'Follow up: Proposal',
+                body: 'No reply yet',
+                url: '/mail?view=follow_ups',
+                tag: 'outpost-mail-followup-mfu_follow_1',
+                resolved: false,
+              },
+            };
+          }
+          if (route === '/api/v1/mail/follow-ups') {
+            return {
+              response: new Response(null, { status: 200 }),
+              data: {
+                due: [
+                  {
+                    id: 'mfu_follow_1',
+                    account_id: 'acc_1',
+                    sent_message_id: 'msg_sent_fu_1',
+                    thread_id: 'thr_fu_1',
+                    subject: 'Proposal',
+                    remind_at: '2026-12-24T10:00:00Z',
+                    created_at: '2026-12-22T10:00:00Z',
+                    status: 'due',
+                    to: [{ address: 'bob@example.test', name: 'Bob' }],
+                  },
+                ],
+                due_count: 1,
+                waiting: [],
+                waiting_count: 0,
+              },
+            };
+          }
+          if (route === '/api/v1/mail/follow-ups/counts') {
+            return {
+              response: new Response(null, { status: 200 }),
+              data: { due: 1, pending: 0, total: 1 },
+            };
+          }
+          if (route === '/api/v1/mail/messages/{id}') {
+            return {
+              response: new Response(null, { status: 200 }),
+              data: {
+                id: 'msg_sent_fu_1',
+                thread_id: 'thr_fu_1',
+                account_id: 'acc_1',
+                folder_id: 'fld_sent',
+                subject: 'Proposal',
+                text_body: 'Checking in on the proposal.',
+                received_at: '2026-12-22T10:00:00Z',
+                is_read: true,
+                is_flagged: false,
+                has_html: true,
+              },
+            };
+          }
+          if (route === '/api/v1/mail/messages/{id}/html') {
+            expect((opts?.params as { query?: { load_remote?: boolean } })?.query?.load_remote).toBe(
+              false,
+            );
+            return {
+              response: new Response(null, { status: 200 }),
+              data: {
+                id: 'msg_sent_fu_1',
+                html: '<!DOCTYPE html><html><head></head><body><p>Checking in on the proposal.</p></body></html>',
+                content_security_policy: "default-src 'none'; img-src data:; script-src 'none'",
+                remote_content_blocked: true,
+                blocked_remote_count: 0,
+                inline_images: [],
+                remote_images_loaded: false,
+                remote_image_count: 0,
+                sender_address: 'me@example.test',
+                sender_always_loads: false,
+              },
+            };
+          }
+          if (route === '/api/v1/mail/conversations/{id}') {
+            return {
+              response: new Response(null, { status: 200 }),
+              data: {
+                id: 'thr_fu_1',
+                account_id: 'acc_1',
+                subject: 'Proposal',
+                messages: [
+                  {
+                    id: 'msg_sent_fu_1',
+                    thread_id: 'thr_fu_1',
+                    account_id: 'acc_1',
+                    folder_id: 'fld_sent',
+                    subject: 'Proposal',
+                    snippet: 'Checking in on the proposal.',
+                    received_at: '2026-12-22T10:00:00Z',
+                    is_read: true,
+                    is_flagged: false,
+                    has_html: true,
+                  },
+                ],
+              },
+            };
+          }
+          return { response: new Response(null, { status: 404 }) };
+        }),
+      } as unknown as OutpostApiClient;
+
+      const result = await runVisiblePushWarmPrefetch({
+        eventType: 'mail_followup',
+        reference: 'prf_followup_001',
+        apiClient,
+        cacheStore: store,
+        queryClient,
+        instanceUrl: 'https://mail.example.test',
+        reconcileHeadlessPillarDelta: true,
+        onPersistQueryKey: async (key) => {
+          persistedKeys.push(key);
+        },
+      });
+
+      expect(result.status).toBe('completed');
+      expect(result.deltaCatchUpRan).toBe(true);
+      expect(result.deltaChangesApplied).toBe(1);
+      expect(result.mailFollowUp?.followUpsSynced).toBe(true);
+      expect(result.mailFollowUp?.resolvedFollowUpId).toBe('mfu_follow_1');
+      expect(result.mailFollowUp?.resolvedMessageId).toBe('msg_sent_fu_1');
+      expect(result.mailFollowUp?.resolvedThreadId).toBe('thr_fu_1');
+      expect(result.mailFollowUp?.safeHtmlCached).toBe(1);
+
+      // Headless delta tombstone reconciled immediately, while global sync_cursor stays unadvanced.
+      expect(await getCachedMailMessage(store, 'msg_deleted_delta')).toBeNull();
+      expect((await store.getSyncCursor())?.lastSeq).toBe('10');
+
+      // Follow-ups list, counts, message, conversation, and safe HTML are all warm in cache.db & QueryClient.
+      const cachedFollowUps = await readCachedMailFollowUps(store);
+      expect(cachedFollowUps?.due).toHaveLength(1);
+      expect(await readCachedMailFollowUpCounts(store)).toEqual({ due: 1, pending: 0, total: 1 });
+      expect(await getCachedMailMessage(store, 'msg_sent_fu_1')).not.toBeNull();
+      expect(await getCachedMailConversation(store, 'thr_fu_1')).not.toBeNull();
+      expect(await getCachedMailSafeHtml(store, 'msg_sent_fu_1')).not.toBeNull();
+      expect(queryClient.getQueryData(MAIL_QUERY_KEYS.followUps)).toBeDefined();
+      expect(queryClient.getQueryData(MAIL_QUERY_KEYS.followUpCounts)).toBeDefined();
+      expect(persistedKeys).toContainEqual(MAIL_QUERY_KEYS.followUps);
+      expect(seenRoutes[0]).toBe('/api/v1/sync/changes');
+    } finally {
+      queryClient.clear();
+      await store.close();
+    }
+  });
+
+  it('warms calendar_reminder event + recurring occurrence + short-window occurrences alongside live delta catch-up', async () => {
+    const { store } = await openCacheDatabase({
+      dbPath: path.join(tempDir, 'cache.db'),
+      driver: createNodeSqliteDriver(),
+    });
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false, gcTime: Infinity } },
+    });
+
+    try {
+      const order: string[] = [];
+      const occurrenceRanges: { readonly start?: string; readonly end?: string }[] = [];
+      const occurrenceId = '2026-12-24T17:00:00Z';
+
+      const apiClient = {
+        GET: jest.fn(async (route: string, opts?: { params?: Record<string, unknown> }) => {
+          order.push(route);
+          if (route === '/api/v1/push/notifications/{id}') {
+            expect((opts?.params as { query?: { type?: string } })?.query?.type).toBe(
+              'calendar_reminder',
+            );
+            return {
+              response: new Response(null, { status: 200 }),
+              data: {
+                type: 'calendar_reminder',
+                event_type: 'calendar_reminder',
+                id: 'evt_standup',
+                reference: 'prf_cal_001',
+                collapse_id: 'op_cal_001',
+                target_kind: 'calendar_event',
+                target_id: 'evt_standup',
+                occurrence: occurrenceId,
+                title: 'Weekly Standup',
+                body: 'Calendar reminder',
+                url: `/calendar?view=agenda&event=evt_standup&occurrence=${encodeURIComponent(occurrenceId)}`,
+                tag: `outpost-calendar-evt_standup-${occurrenceId}`,
+                resolved: false,
+              },
+            };
+          }
+          if (route === '/api/v1/calendars') {
+            return {
+              response: new Response(null, { status: 200 }),
+              data: {
+                items: [{ id: 'cal_work', name: 'Work', color: '#2563eb', read_only: false }],
+              },
+            };
+          }
+          if (route === '/api/v1/calendar/occurrences') {
+            const q = (opts?.params as { query?: { start?: string; end?: string } })?.query;
+            occurrenceRanges.push({ start: q?.start, end: q?.end });
+            return {
+              response: new Response(null, { status: 200 }),
+              data: {
+                items: [
+                  {
+                    id: 'evt_standup',
+                    calendar_id: 'cal_work',
+                    title: 'Weekly Standup',
+                    start: '2026-12-24T17:00:00Z',
+                    end: '2026-12-24T17:30:00Z',
+                    all_day: false,
+                    recurrence_id: occurrenceId,
+                    etag: 'etag_occ_1',
+                  },
+                ],
+                incomplete: false,
+                next_cursor: null,
+              },
+            };
+          }
+          if (route === '/api/v1/calendar/events/{id}') {
+            const recId = (opts?.params as { query?: { recurrence_id?: string } })?.query
+              ?.recurrence_id;
+            return {
+              response: new Response(null, { status: 200 }),
+              data: {
+                id: 'evt_standup',
+                calendar_id: 'cal_work',
+                title: recId ? 'Weekly Standup (Dec 24)' : 'Weekly Standup',
+                start: '2026-12-24T17:00:00Z',
+                end: '2026-12-24T17:30:00Z',
+                all_day: false,
+                recurrence: { freq: 'WEEKLY' },
+                ...(recId ? { recurrence_id: recId } : {}),
+                etag: recId ? 'etag_occ_1' : 'etag_master_1',
+              },
+            };
+          }
+          return { response: new Response(null, { status: 404 }) };
+        }),
+      } as unknown as OutpostApiClient;
+
+      const result = await runVisiblePushWarmPrefetch({
+        eventType: 'calendar_reminder',
+        reference: 'prf_cal_001',
+        apiClient,
+        cacheStore: store,
+        queryClient,
+        timezone: 'UTC',
+        now: () => Date.parse('2026-12-24T16:50:00Z'),
+        runDeltaCatchUp: async () => {
+          order.push('delta_catch_up');
+          return {
+            status: 'caught_up',
+            previousCursor: '10',
+            cursor: '12',
+            changesApplied: 2,
+            pagesFetched: 1,
+            changes: [],
+          };
+        },
+      });
+
+      expect(result.status).toBe('completed');
+      expect(result.deltaCatchUpRan).toBe(true);
+      expect(result.deltaChangesApplied).toBe(2);
+      // Order: delta catch-up -> push ref -> tapped occurrence detail FIRST -> calendars -> short occurrences.
+      expect(order.slice(0, 4)).toEqual([
+        'delta_catch_up',
+        '/api/v1/push/notifications/{id}',
+        '/api/v1/calendar/events/{id}',
+        '/api/v1/calendars',
+      ]);
+      // Even though the event has `recurrence: { freq: 'WEEKLY' }`, the push wake
+      // stays strictly inside the short ±45d window (never widening to ±1 year).
+      expect(occurrenceRanges).toEqual([
+        { start: '2026-11-09', end: '2027-02-07' },
+        { start: '2027-02-07', end: '2027-02-08' },
+      ]);
+      expect(result.calendar?.resolvedEventId).toBe('evt_standup');
+      expect(result.calendar?.resolvedOccurrence).toBe(occurrenceId);
+      expect(result.calendar?.calendarsCount).toBe(1);
+      expect(result.calendar?.occurrencesCached).toBeGreaterThanOrEqual(1);
+
+      const cachedOccurrence = await getCachedCalendarEvent(store, 'evt_standup', occurrenceId);
+      expect(cachedOccurrence).not.toBeNull();
+      expect(
+        queryClient.getQueryData(CALENDAR_QUERY_KEYS.eventDetail('evt_standup', occurrenceId)),
+      ).toMatchObject({ id: 'evt_standup', title: 'Weekly Standup (Dec 24)' });
+    } finally {
+      queryClient.clear();
+      await store.close();
+    }
+  });
+
+  it('warms task_reminder detail, stages, counts, Today/Upcoming views, and reconciles headless tasks delete tombstones', async () => {
+    const { store } = await openCacheDatabase({
+      dbPath: path.join(tempDir, 'cache.db'),
+      driver: createNodeSqliteDriver(),
+    });
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false, gcTime: Infinity } },
+    });
+
+    try {
+      await store.setSyncCursor(20n, '2026-12-24T00:00:00Z');
+      await upsertCachedTaskItems(store, [
+        {
+          taskId: 'tsk_deleted_delta',
+          taskRef: 'T-99',
+          parentId: null,
+          columnId: 'col_todo',
+          position: 'a',
+          dueDate: '2026-12-24',
+          startDate: null,
+          completedAt: null,
+          archivedAt: null,
+          deletedAt: null,
+          tags: [],
+          payload: { id: 'tsk_deleted_delta', ref: 'T-99', title: 'Old deleted task' },
+          etag: 'etag_old',
+          updatedAt: '2026-12-23T00:00:00Z',
+        },
+      ]);
+
+      const taskResource = {
+        id: 'tsk_rem_1',
+        ref: 'T-42',
+        column_id: 'col_todo',
+        position: 'm',
+        title: 'File quarterly taxes',
+        description: 'Submit Q4 estimate',
+        due_date: '2026-12-24',
+        due_time: '15:00',
+        version: 3,
+        etag: 'etag_tsk_42',
+        updated_at: '2026-12-24T14:55:00Z',
+        tags: ['finance'],
+      };
+
+      const taskRoutes: string[] = [];
+      const apiClient = {
+        GET: jest.fn(async (route: string, opts?: { params?: Record<string, unknown> }) => {
+          taskRoutes.push(route);
+          if (route === '/api/v1/sync/changes') {
+            const q = (opts?.params as { query?: { since?: number; pillars?: string } })?.query;
+            expect(q?.pillars).toBe('tasks');
+            if (q?.since === 20) {
+              return {
+                response: new Response(null, { status: 200 }),
+                data: {
+                  items: [
+                    {
+                      seq: 21,
+                      pillar: 'tasks',
+                      resource_type: 'task',
+                      resource_id: 'tsk_deleted_page1',
+                      op: 'delete',
+                    },
+                  ],
+                  latest_seq: 22,
+                  has_more: true,
+                },
+              };
+            }
+            expect(q?.since).toBe(21);
+            return {
+              response: new Response(null, { status: 200 }),
+              data: {
+                items: [
+                  {
+                    seq: 22,
+                    pillar: 'tasks',
+                    resource_type: 'task',
+                    resource_id: 'tsk_deleted_delta',
+                    op: 'delete',
+                  },
+                ],
+                latest_seq: 22,
+                has_more: false,
+              },
+            };
+          }
+          if (route === '/api/v1/push/notifications/{id}') {
+            expect((opts?.params as { query?: { type?: string } })?.query?.type).toBe(
+              'task_reminder',
+            );
+            return {
+              response: new Response(null, { status: 200 }),
+              data: {
+                type: 'task_reminder',
+                event_type: 'task_reminder',
+                id: 'tsk_rem_1',
+                reference: 'prf_task_001',
+                collapse_id: 'op_task_001',
+                target_kind: 'task',
+                target_id: 'tsk_rem_1',
+                title: 'File quarterly taxes',
+                body: 'Task reminder',
+                url: '/tasks/T-42',
+                tag: 'outpost-task-tsk_rem_1',
+                resolved: false,
+              },
+            };
+          }
+          if (route === '/api/v1/tasks/columns') {
+            return {
+              response: new Response(null, { status: 200 }),
+              data: {
+                items: [{ id: 'col_todo', name: 'To Do', role: 'default', position: 'a' }],
+              },
+            };
+          }
+          if (route === '/api/v1/tasks/counts') {
+            return {
+              response: new Response(null, { status: 200 }),
+              data: { today: 1, upcoming: 1, overdue: 0, all: 1 },
+            };
+          }
+          if (route === '/api/v1/tasks') {
+            return {
+              response: new Response(null, { status: 200 }),
+              data: { items: [taskResource], has_more: false, next_cursor: null },
+            };
+          }
+          if (route === '/api/v1/tasks/{id}') {
+            return {
+              response: new Response(null, { status: 200 }),
+              data: taskResource,
+            };
+          }
+          return { response: new Response(null, { status: 404 }) };
+        }),
+      } as unknown as OutpostApiClient;
+
+      const result = await runVisiblePushWarmPrefetch({
+        eventType: 'task_reminder',
+        reference: 'prf_task_001',
+        apiClient,
+        cacheStore: store,
+        queryClient,
+        timezone: 'UTC',
+        reconcileHeadlessPillarDelta: true,
+      });
+
+      expect(result.status).toBe('completed');
+      expect(result.deltaCatchUpRan).toBe(true);
+      // Paginated headless delta applied both page 1 and page 2 without advancing sync_cursor.
+      expect(result.deltaChangesApplied).toBe(2);
+      // Referenced task detail is warmed FIRST (right after push ref) before stages/counts/views.
+      expect(taskRoutes.slice(0, 5)).toEqual([
+        '/api/v1/sync/changes',
+        '/api/v1/sync/changes',
+        '/api/v1/push/notifications/{id}',
+        '/api/v1/tasks/{id}',
+        '/api/v1/tasks/columns',
+      ]);
+      expect(result.task?.resolvedTaskId).toBe('tsk_rem_1');
+      expect(result.task?.taskCached).toBe(true);
+      expect(result.task?.stagesCount).toBe(1);
+      expect(result.task?.todayCount).toBe(1);
+      expect(result.task?.upcomingCount).toBe(1);
+
+      // Deleted tombstone removed, sync_cursor kept unadvanced in headless mode.
+      expect(await getCachedTaskItem(store, 'tsk_deleted_delta')).toBeNull();
+      expect((await store.getSyncCursor())?.lastSeq).toBe('20');
+
+      // Warmed task & views exist in cache.db and QueryClient (both ID and T- ref keys).
+      const cachedTask = await getCachedTaskItem(store, 'tsk_rem_1');
+      expect(cachedTask?.taskRef).toBe('T-42');
+      expect(await readCachedTaskStagesFromDb(store)).toHaveLength(1);
+      expect(await readCachedTaskCountsFromDb(store)).toMatchObject({ today: 1 });
+      expect(await readCachedTasksForViewFromDb(store, 'today')).toHaveLength(1);
+      expect(queryClient.getQueryData(TASKS_QUERY_KEYS.detail('tsk_rem_1'))).toEqual(
+        taskResource,
+      );
+      expect(queryClient.getQueryData(TASKS_QUERY_KEYS.detail('T-42'))).toEqual(
+        taskResource,
+      );
+    } finally {
+      queryClient.clear();
+      await store.close();
+    }
+  });
+
+  it('defers immediately when foregrounded, handles 426 app_too_old, and skips deleted headless calendar events cleanly', async () => {
+    const { store } = await openCacheDatabase({
+      dbPath: path.join(tempDir, 'cache.db'),
+      driver: createNodeSqliteDriver(),
+    });
+    try {
+      const apiClient = {
+        GET: jest.fn(async () => ({ response: new Response(null, { status: 426 }) })),
+      } as unknown as OutpostApiClient;
+
+      const fgRes = await runVisiblePushWarmPrefetch({
+        eventType: 'task_reminder',
+        reference: 'prf_fg',
+        apiClient,
+        cacheStore: store,
+        isForeground: () => true,
+      });
+      expect(fgRes.status).toBe('deferred_foreground');
+      expect(apiClient.GET).not.toHaveBeenCalled();
+
+      // Headless calendar delete tombstone reconciled before reference check.
+      await store.setSyncCursor(5n, '2026-12-24T00:00:00Z');
+      await upsertCachedCalendarEvents(store, [
+        {
+          eventId: 'evt_gone',
+          recurrenceId: '',
+          calendarId: 'cal_1',
+          payload: { id: 'evt_gone', title: 'Cancelled' },
+          etag: 'e1',
+        },
+      ]);
+      const appTooOldSpy = jest.fn();
+      const cal426Client = {
+        GET: jest.fn(async (route: string) => {
+          if (route === '/api/v1/sync/changes') {
+            return {
+              response: new Response(null, { status: 200 }),
+              data: {
+                items: [
+                  {
+                    seq: 6,
+                    pillar: 'calendar',
+                    resource_type: 'calendar_event',
+                    resource_id: 'evt_gone',
+                    op: 'delete',
+                  },
+                ],
+                latest_seq: 6,
+                has_more: false,
+              },
+            };
+          }
+          return {
+            response: new Response(
+              JSON.stringify({ min_mobile_protocol_revision: 2, server_version: '2.0.0' }),
+              { status: 426, headers: { 'Content-Type': 'application/json' } },
+            ),
+          };
+        }),
+      } as unknown as OutpostApiClient;
+
+      const res426 = await runVisiblePushWarmPrefetch({
+        eventType: 'calendar_reminder',
+        reference: 'prf_426',
+        apiClient: cal426Client,
+        cacheStore: store,
+        reconcileHeadlessPillarDelta: true,
+        onAppTooOld: appTooOldSpy,
+      });
+      expect(res426.status).toBe('app_too_old');
+      expect(appTooOldSpy).toHaveBeenCalledTimes(1);
+      expect(await getCachedCalendarEvent(store, 'evt_gone', '')).toBeNull();
+    } finally {
+      await store.close();
+    }
+  });
+
+  it('halts Calendar push warming immediately when the app returns to the foreground mid-window', async () => {
+    const { store } = await openCacheDatabase({
+      dbPath: path.join(tempDir, 'cache.db'),
+      driver: createNodeSqliteDriver(),
+    });
+    try {
+      let foregrounded = false;
+      const seenRoutes: string[] = [];
+
+      const apiClient = {
+        GET: jest.fn(async (route: string) => {
+          seenRoutes.push(route);
+          if (route === '/api/v1/push/notifications/{id}') {
+            return {
+              response: new Response(null, { status: 200 }),
+              data: {
+                type: 'calendar_reminder',
+                event_type: 'calendar_reminder',
+                id: 'evt_fg_mid',
+                reference: 'prf_cal_fg_mid',
+                collapse_id: 'op_cal_fg_mid',
+                target_kind: 'calendar_event',
+                target_id: 'evt_fg_mid',
+                title: 'Dentist',
+                body: 'Calendar reminder',
+                url: '/calendar?event=evt_fg_mid',
+                tag: 'outpost-calendar-evt_fg_mid',
+                resolved: false,
+              },
+            };
+          }
+          if (route === '/api/v1/calendar/events/{id}') {
+            return {
+              response: new Response(null, { status: 200 }),
+              data: {
+                id: 'evt_fg_mid',
+                calendar_id: 'cal_1',
+                title: 'Dentist',
+                start: '2026-12-24T18:00:00Z',
+                end: '2026-12-24T19:00:00Z',
+                all_day: false,
+                etag: 'etag_fg_mid',
+              },
+            };
+          }
+          if (route === '/api/v1/calendars') {
+            // User taps notification and foregrounds app while calendars fetch finishes.
+            foregrounded = true;
+            return {
+              response: new Response(null, { status: 200 }),
+              data: { items: [{ id: 'cal_1', name: 'Personal', color: '#2563eb', read_only: false }] },
+            };
+          }
+          return { response: new Response(null, { status: 200 }), data: { items: [] } };
+        }),
+      } as unknown as OutpostApiClient;
+
+      const res = await runVisiblePushWarmPrefetch({
+        eventType: 'calendar_reminder',
+        reference: 'prf_cal_fg_mid',
+        apiClient,
+        cacheStore: store,
+        timezone: 'UTC',
+        now: () => Date.parse('2026-12-24T17:50:00Z'),
+        isForeground: () => foregrounded,
+      });
+
+      expect(res.status).toBe('deferred_foreground');
+      // Target event was warmed FIRST before foregrounding, and no occurrence chunks ran afterward.
+      expect(await getCachedCalendarEvent(store, 'evt_fg_mid', '')).not.toBeNull();
+      expect(seenRoutes).toEqual([
+        '/api/v1/push/notifications/{id}',
+        '/api/v1/calendar/events/{id}',
+        '/api/v1/calendars',
+      ]);
+    } finally {
+      await store.close();
+    }
+  });
+});

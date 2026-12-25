@@ -1391,7 +1391,7 @@ describe('Background 24-hour queued email send (ADR-0036 / #1089)', () => {
     expect(observedRuns).toEqual([
       { trigger: 'app_refresh', budget: 'short' },
       { trigger: 'processing', budget: 'full' },
-      { trigger: 'periodic', budget: 'full' },
+      { trigger: 'periodic', budget: 'short' },
     ]);
   });
 
@@ -1670,8 +1670,30 @@ describe('Background 24-hour queued email send (ADR-0036 / #1089)', () => {
     expect(
       parsePushNewMailWakePayload({
         trigger: 'push_new_mail',
+        reference: 'prf_fu_1',
+        collapseId: 'op_fu_1',
+        eventType: 'mail_followup',
+      }),
+    ).toEqual({ reference: 'prf_fu_1', collapseId: 'op_fu_1', eventType: 'mail_followup' });
+    expect(
+      parsePushNewMailWakePayload({
+        trigger: 'push_new_mail',
         reference: 'prf_cal_1',
         eventType: 'calendar_reminder',
+      }),
+    ).toEqual({ reference: 'prf_cal_1', collapseId: null, eventType: 'calendar_reminder' });
+    expect(
+      parsePushNewMailWakePayload({
+        trigger: 'push_new_mail',
+        reference: 'prf_tsk_1',
+        event_type: 'task_reminder',
+      }),
+    ).toEqual({ reference: 'prf_tsk_1', collapseId: null, eventType: 'task_reminder' });
+    expect(
+      parsePushNewMailWakePayload({
+        trigger: 'push_new_mail',
+        reference: 'prf_unknown_1',
+        eventType: 'unknown_event',
       }),
     ).toBeNull();
     expect(
@@ -1806,10 +1828,28 @@ describe('Background 24-hour queued email send (ADR-0036 / #1089)', () => {
     await firstWakeStartedPromise;
 
     const secondPromise = executor({
-      data: { trigger: 'push_new_mail', platform: 'android', reference: 'prf_second', eventType: 'mail' },
+      data: {
+        trigger: 'push_new_mail',
+        platform: 'android',
+        reference: 'prf_second',
+        eventType: 'calendar_reminder',
+      },
+    });
+    const thirdPromise = executor({
+      data: {
+        trigger: 'push_new_mail',
+        platform: 'ios',
+        reference: 'prf_third',
+        eventType: 'task_reminder',
+      },
     });
     const expiredQueuedPromise = executor({
-      data: { trigger: 'push_new_mail', platform: 'ios', reference: 'prf_expired_in_queue', eventType: 'mail' },
+      data: {
+        trigger: 'push_new_mail',
+        platform: 'ios',
+        reference: 'prf_expired_in_queue',
+        eventType: 'mail_followup',
+      },
     });
     const periodicDuringPushPromise = executor({
       data: { trigger: 'app_refresh', platform: 'ios' },
@@ -1823,19 +1863,21 @@ describe('Background 24-hour queued email send (ADR-0036 / #1089)', () => {
     expect(wakeOrder).toEqual(['start:prf_first']);
     expect(periodicStepSpy).not.toHaveBeenCalled();
 
-    // Expiry scoped to `prf_expired_in_queue` must NOT abort `prf_first` or `prf_second`,
+    // Expiry scoped to `prf_expired_in_queue` must NOT abort `prf_first`, `prf_second`, or `prf_third`,
     // and must cause `prf_expired_in_queue` to skip when its turn arrives.
     taskAdapter.emitExpired({ trigger: 'push_new_mail', reference: 'prf_expired_in_queue' });
     releaseFirstWake();
 
-    const [res1, res2, resExpired, resPeriodic] = await Promise.all([
+    const [res1, res2, res3, resExpired, resPeriodic] = await Promise.all([
       firstPromise,
       secondPromise,
+      thirdPromise,
       expiredQueuedPromise,
       periodicDuringPushPromise,
     ]);
     expect(res1).toBe(BACKGROUND_TASK_RESULT.Success);
     expect(res2).toBe(BACKGROUND_TASK_RESULT.Success);
+    expect(res3).toBe(BACKGROUND_TASK_RESULT.Success);
     expect(resExpired).toBe(BACKGROUND_TASK_RESULT.Failed);
     expect(resPeriodic).toBe(BACKGROUND_TASK_RESULT.Success);
     expect(maxConcurrentHandlers).toBe(1);
@@ -1844,11 +1886,66 @@ describe('Background 24-hour queued email send (ADR-0036 / #1089)', () => {
       'end:prf_first',
       'start:prf_second',
       'end:prf_second',
+      'start:prf_third',
+      'end:prf_third',
     ]);
     // Periodic refresh queued behind push wake MUST have run (not skipped!).
     expect(periodicStepSpy).toHaveBeenCalledTimes(2);
 
-    // 5. Live storage opening gate toggles cleanly and waitForHeadlessStorageIdle resolves immediately when idle.
+    // 5. A charging-only `processing` (full) wake arriving while a daytime `periodic`
+    //    (short) wake is in flight MUST queue and run its full backfill instead of
+    //    coalescing onto the short pass (#1407).
+    const budgetRuns: { readonly trigger: string; readonly budget: string }[] = [];
+    let releaseShortPeriodic!: () => void;
+    let shortPeriodicStarted!: () => void;
+    const shortPeriodicStartedPromise = new Promise<void>((resolve) => {
+      shortPeriodicStarted = resolve;
+    });
+
+    setActiveBackgroundRefreshProvider(() => ({
+      isForeground: () => false,
+      readConditions: async () => ({
+        networkConnected: true,
+        batteryLevel: 0.9,
+        charging: true,
+        lowPowerMode: false,
+      }),
+      steps: {
+        read_prefetch: async ({ trigger, budget }) => {
+          budgetRuns.push({ trigger, budget });
+          if (trigger === 'periodic') {
+            shortPeriodicStarted();
+            await new Promise<void>((resolve) => {
+              releaseShortPeriodic = resolve;
+            });
+          }
+        },
+      },
+    }));
+
+    const shortPeriodicPromise = executor({
+      data: { trigger: 'periodic', platform: 'android' },
+    });
+    await shortPeriodicStartedPromise;
+
+    const fullProcessingPromise = executor({
+      data: { trigger: 'processing', platform: 'android' },
+    });
+    for (let i = 0; i < 4; i += 1) {
+      await Promise.resolve();
+    }
+    expect(budgetRuns).toEqual([{ trigger: 'periodic', budget: 'short' }]);
+
+    releaseShortPeriodic();
+    const [shortRes, fullRes] = await Promise.all([shortPeriodicPromise, fullProcessingPromise]);
+    expect(shortRes).toBe(BACKGROUND_TASK_RESULT.Success);
+    expect(fullRes).toBe(BACKGROUND_TASK_RESULT.Success);
+    expect(budgetRuns).toEqual([
+      { trigger: 'periodic', budget: 'short' },
+      { trigger: 'processing', budget: 'full' },
+    ]);
+
+    // 6. Live storage opening gate toggles cleanly and waitForHeadlessStorageIdle resolves immediately when idle.
     expect(isLiveStorageOpening()).toBe(false);
     const releaseOpening = markLiveStorageOpening();
     expect(isLiveStorageOpening()).toBe(true);
