@@ -111,14 +111,20 @@ addr = os.environ["OUTPOST_LISTEN_ADDR"]
 host, port_str = addr.rsplit(":", 1)
 
 class Handler(http.server.BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
     def do_GET(self):
         if self.path == "/readyz":
+            body = b'{"status":"ok"}\n'
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Connection", "close")
             self.end_headers()
-            self.wfile.write(b'{"status":"ok"}\n')
+            self.wfile.write(body)
         else:
             self.send_response(404)
+            self.send_header("Content-Length", "0")
+            self.send_header("Connection", "close")
             self.end_headers()
     def log_message(self, format, *args):
         pass
