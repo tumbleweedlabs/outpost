@@ -77,18 +77,31 @@ func TestBuildSessionAndClearCookies(t *testing.T) {
 		t.Fatalf("resolve http config: %v", err)
 	}
 
-	hostCookie := buildSessionCookie(auth.UseSecureCookies(httptest.NewRequest(http.MethodGet, "https://outpost.example.com/", nil), httpsCfg), clk, "tok-https", exp)
+	hostCookie := buildSessionCookie(auth.UseSecureCookies(httptest.NewRequest(http.MethodGet, "https://outpost.example.com/", nil), httpsCfg), clk, "tok-https", exp, false)
 	assertHostSessionCookieAttrs(t, hostCookie, "tok-https")
 	if hostCookie.MaxAge != int((48*time.Hour).Seconds()) || !hostCookie.Expires.Equal(exp) {
 		t.Fatalf("HTTPS cookie expiry = (%v, maxAge=%d), want (%v, %d)", hostCookie.Expires, hostCookie.MaxAge, exp, int((48 * time.Hour).Seconds()))
 	}
 
+	sharedHostCookie := buildSessionCookie(auth.UseSecureCookies(httptest.NewRequest(http.MethodGet, "https://outpost.example.com/", nil), httpsCfg), clk, "tok-shared-https", exp, true)
+	assertHostSessionCookieAttrs(t, sharedHostCookie, "tok-shared-https")
+	if !sharedHostCookie.Expires.IsZero() || sharedHostCookie.MaxAge != 0 {
+		t.Fatalf("Shared Device HTTPS cookie must omit Expires/MaxAge, got (%v, maxAge=%d)", sharedHostCookie.Expires, sharedHostCookie.MaxAge)
+	}
+	if raw := strings.ToLower(sharedHostCookie.String()); strings.Contains(raw, "expires=") || strings.Contains(raw, "max-age=") {
+		t.Fatalf("Shared Device Set-Cookie must omit Expires and Max-Age: %q", sharedHostCookie.String())
+	}
+
 	plainReq := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8080/", nil)
 	plainReq.RemoteAddr = "127.0.0.1:54321"
-	plainCookie := buildSessionCookie(auth.UseSecureCookies(plainReq, httpCfg), clk, "tok-http", exp)
+	plainCookie := buildSessionCookie(auth.UseSecureCookies(plainReq, httpCfg), clk, "tok-http", exp, false)
 	if plainCookie.Name != auth.SessionCookieName || plainCookie.Value != "tok-http" || plainCookie.Secure ||
 		!plainCookie.HttpOnly || plainCookie.SameSite != http.SameSiteLaxMode || plainCookie.Path != "/" || plainCookie.Domain != "" {
 		t.Fatalf("unexpected HTTP session cookie: %+v", plainCookie)
+	}
+	sharedPlainCookie := buildSessionCookie(auth.UseSecureCookies(plainReq, httpCfg), clk, "tok-shared-http", exp, true)
+	if sharedPlainCookie.Name != auth.SessionCookieName || sharedPlainCookie.Secure || !sharedPlainCookie.Expires.IsZero() || sharedPlainCookie.MaxAge != 0 {
+		t.Fatalf("unexpected Shared Device HTTP session cookie: %+v", sharedPlainCookie)
 	}
 
 	httpsClears := buildClearSessionCookies(true)

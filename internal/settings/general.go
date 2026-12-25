@@ -45,6 +45,7 @@ type GeneralSettingsPatch struct {
 	RegistrationMode             *string `json:"registration_mode,omitempty" enum:"invite_only,open"`
 	SessionIdleDays              *int    `json:"session_idle_days,omitempty" minimum:"1"`
 	SessionMaxDays               *int    `json:"session_max_days,omitempty" minimum:"1"`
+	SharedDeviceIdleMinutes      *int    `json:"shared_device_idle_minutes,omitempty" minimum:"5" maximum:"120" doc:"Sliding inactivity timeout in minutes for Shared Device Sessions (default 30, allowed range 5-120)."`
 	RefreshIdleDays              *int    `json:"refresh_idle_days,omitempty" minimum:"1"`
 	RefreshMaxDays               *int    `json:"refresh_max_days,omitempty" minimum:"1"`
 }
@@ -61,7 +62,7 @@ type GeneralSetting struct {
 func GeneralSettings(cfg *config.Config) []GeneralSetting {
 	keys := []string{
 		"instance.name", "shares.enabled", config.SharesMaxLifetimeHoursKey, config.MailRemoteImageProxyKey, config.MailDKIMDNSVerificationKey, config.WebPushEnabledKey, config.MobilePushEnabledKey, config.ExternalLookupsEnabledKey, "server.public_url", "auth.login_mode", "auth.registration_mode",
-		"auth.session_idle_days", "auth.session_max_days", "auth.refresh_idle_days", "auth.refresh_max_days", "api.docs_enabled", "storage.local_root",
+		"auth.session_idle_days", "auth.session_max_days", config.AuthSharedDeviceIdleMinutesKey, "auth.refresh_idle_days", "auth.refresh_max_days", "api.docs_enabled", "storage.local_root",
 	}
 	settings := make([]GeneralSetting, 0, len(keys))
 	for _, key := range keys {
@@ -129,6 +130,9 @@ func (s *Service) UpdateGeneralSettings(ctx context.Context, p *authctx.Principa
 	}
 	if patch.SessionMaxDays != nil {
 		baseChanges["auth.session_max_days"] = strconv.Itoa(*patch.SessionMaxDays)
+	}
+	if patch.SharedDeviceIdleMinutes != nil {
+		baseChanges[config.AuthSharedDeviceIdleMinutesKey] = strconv.Itoa(*patch.SharedDeviceIdleMinutes)
 	}
 	if patch.RefreshIdleDays != nil {
 		baseChanges["auth.refresh_idle_days"] = strconv.Itoa(*patch.RefreshIdleDays)

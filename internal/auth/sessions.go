@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"net/http"
+	"path"
 	"strings"
 	"time"
 
@@ -27,7 +28,28 @@ const (
 	// on HTTPS Instances.
 	HostSessionCookieName = "__Host-outpost_session"
 
+	// SharedDeviceSessionMaxDuration is the fixed 8-hour absolute cap for
+	// Shared Device Sessions (ADR-0002, ADR-0040).
+	SharedDeviceSessionMaxDuration = 8 * time.Hour
+
+	// SharedDeviceCloseGraceDuration is the 15-second grace window between a
+	// last-tab pagehide close beacon and session revocation.
+	SharedDeviceCloseGraceDuration = 15 * time.Second
+
+	// HeaderActivity allows clients to explicitly tag interactive reads
+	// ("interactive") or automated background fetches ("background").
+	HeaderActivity = "X-Outpost-Activity"
+
+	// HeaderTabID carries a per-tab opaque identifier so in-flight keepalive
+	// requests sent by a closing tab during pagehide cannot cancel that same
+	// tab's Shared Device close beacon.
+	HeaderTabID = "X-Outpost-Tab-ID"
+
+	ActivityBackground  = "background"
+	ActivityInteractive = "interactive"
+
 	sessionTokenBytes = 32
+	maxTabIDBytes     = 128
 )
 
 // SessionCookieNameForHTTPS returns the canonical session cookie name for the
@@ -122,18 +144,20 @@ type Session struct {
 	IdleExpiresAt     time.Time  `json:"idle_expires_at"`
 	AbsoluteExpiresAt time.Time  `json:"absolute_expires_at"`
 	StepUpAt          *time.Time `json:"step_up_at,omitempty"`
+	SharedDevice      bool       `json:"shared_device"`
 	Current           bool       `json:"current"`
 }
 
 type preparedSession struct {
-	id       string
-	rawToken string
-	nowStr   string
-	idleExp  time.Time
-	absExp   time.Time
-	clientIP string
-	ua       string
-	stepUpAt sql.NullString
+	id           string
+	rawToken     string
+	nowStr       string
+	idleExp      time.Time
+	absExp       time.Time
+	clientIP     string
+	ua           string
+	stepUpAt     sql.NullString
+	sharedDevice bool
 }
 
 // AuthenticateSession accepts only the browser session cookie.
@@ -152,6 +176,27 @@ func (s *Service) AuthenticateSession(ctx context.Context, r *http.Request) (*au
 	}
 
 	now := s.clock.Now().UTC()
+	nowStr := db.FormatTime(now)
+	sharedDevice := row.SharedDevice != 0
+
+	var closingDeadline *time.Time
+	if row.ClosingDeadlineAt.Valid && row.ClosingDeadlineAt.String != "" {
+		cd, perr := parseTimestamp(row.ClosingDeadlineAt.String)
+		if perr != nil {
+			return nil, authctx.ErrUnauthenticated
+		}
+		if !now.Before(cd) {
+			if s.hasLiveSessionStream != nil && s.hasLiveSessionStream(row.ID) {
+				_, _ = s.store.WriteQueries().CancelSessionClosingForce(ctx, row.ID)
+			} else {
+				s.revokeExpiredSession(ctx, row.ID, row.UserID, row.WorkspaceID, now, "shared_device_closed")
+				return nil, authctx.ErrUnauthenticated
+			}
+		} else {
+			closingDeadline = &cd
+		}
+	}
+
 	idleExp, err := parseTimestamp(row.IdleExpiresAt)
 	if err != nil {
 		return nil, authctx.ErrUnauthenticated
@@ -160,30 +205,77 @@ func (s *Service) AuthenticateSession(ctx context.Context, r *http.Request) (*au
 	if err != nil {
 		return nil, authctx.ErrUnauthenticated
 	}
-	if !now.Before(idleExp) || !now.Before(absExp) {
+	lastSeen, lastSeenErr := parseTimestamp(row.LastSeenAt)
+
+	effectiveIdleExp := idleExp
+	if sharedDevice && lastSeenErr == nil {
+		if policyCap := lastSeen.Add(s.SharedDeviceIdleDuration()); policyCap.Before(effectiveIdleExp) {
+			effectiveIdleExp = policyCap
+		}
+	}
+	if absExp.Before(effectiveIdleExp) {
+		effectiveIdleExp = absExp
+	}
+	if !now.Before(effectiveIdleExp) || !now.Before(absExp) {
+		if sharedDevice {
+			s.revokeExpiredSession(ctx, row.ID, row.UserID, row.WorkspaceID, now, "shared_device_expired")
+		}
 		return nil, authctx.ErrUnauthenticated
 	}
 
 	// Slide idle expiration forward on activity (capped at absolute expiration).
-	lastSeen, _ := parseTimestamp(row.LastSeenAt)
-	idleDur, _ := s.sessionDurations()
-	newIdleExp := now.Add(idleDur)
-	if newIdleExp.After(absExp) {
-		newIdleExp = absExp
-	}
-	if now.After(lastSeen) || newIdleExp.After(idleExp) {
-		if err := s.store.WriteQueries().TouchSession(ctx, sqlcgen.TouchSessionParams{
-			LastSeenAt:    db.FormatTime(now),
-			IdleExpiresAt: db.FormatTime(newIdleExp),
-			ID:            row.ID,
-		}); err == nil {
-			idleExp = newIdleExp
+	// Shared Device Sessions slide strictly on interactive requests — never on
+	// SSE streams, sync/polling endpoints, untagged GETs, service worker push
+	// fetches, or background-tagged requests — while any live non-closing tab's
+	// request within the 15-second close-grace window cancels a pending close
+	// beacon (excluding service worker push fetches and requests from the same
+	// closing tab ID).
+	isClosingOrLogout := isSessionCloseBeaconRequest(r) || isLogoutRequest(r)
+	canCancelClose := canCancelSessionClosing(r, row.ClosingTabID)
+	sameClosingTab := closingDeadline != nil && row.ClosingTabID != "" && requestTabID(r) == row.ClosingTabID
+	shouldSlide := !isClosingOrLogout && !sameClosingTab && (!sharedDevice || IsInteractiveSharedDeviceRequest(r))
+
+	if shouldSlide {
+		var idleDur time.Duration
+		if sharedDevice {
+			idleDur = s.SharedDeviceIdleDuration()
+		} else {
+			idleDur, _ = s.sessionDurations()
+		}
+		newIdleExp := now.Add(idleDur)
+		if newIdleExp.After(absExp) {
+			newIdleExp = absExp
+		}
+		if now.After(lastSeen) || newIdleExp.After(idleExp) || (closingDeadline != nil && canCancelClose) {
+			n, terr := s.store.WriteQueries().TouchSession(ctx, sqlcgen.TouchSessionParams{
+				LastSeenAt:    nowStr,
+				IdleExpiresAt: db.FormatTime(newIdleExp),
+				ID:            row.ID,
+				Now:           nowStr,
+			})
+			if terr == nil {
+				if n == 0 {
+					return nil, authctx.ErrUnauthenticated
+				}
+				effectiveIdleExp = newIdleExp
+				closingDeadline = nil
+			}
+		}
+	} else if closingDeadline != nil && canCancelClose {
+		if _, cerr := s.store.WriteQueries().CancelSessionClosing(ctx, sqlcgen.CancelSessionClosingParams{
+			ID:  row.ID,
+			Now: nowStr,
+		}); cerr == nil {
+			closingDeadline = nil
 		}
 	}
 
-	effectiveExp := idleExp
+	effectiveExp := effectiveIdleExp
 	if absExp.Before(effectiveExp) {
 		effectiveExp = absExp
+	}
+	if closingDeadline != nil && closingDeadline.Before(effectiveExp) {
+		effectiveExp = *closingDeadline
 	}
 
 	var stepUpAt *time.Time
@@ -201,9 +293,183 @@ func (s *Service) AuthenticateSession(ctx context.Context, r *http.Request) (*au
 		TokenID:                row.ID,
 		DeviceName:             authctx.FormatBrowserDeviceLabel(row.UserAgent),
 		ExpiresAt:              &effectiveExp,
+		SessionIdleExpiresAt:   &effectiveIdleExp,
 		SessionCookieExpiresAt: &absExp,
+		SharedDevice:           sharedDevice,
 		StepUpAt:               stepUpAt,
 	}, nil
+}
+
+// ScheduleSharedSessionClosing records a 15-second grace deadline after which a
+// Shared Device Session is treated as revoked unless a reload or sibling tab
+// speaks before the deadline elapses. Personal sessions are left untouched.
+func (s *Service) ScheduleSharedSessionClosing(ctx context.Context, p *authctx.Principal, tabID string) error {
+	if p == nil || p.AuthKind != authctx.AuthKindSession || p.TokenID == "" {
+		return authctx.ErrUnauthenticated
+	}
+	now := s.clock.Now().UTC()
+	nowStr := db.FormatTime(now)
+	deadlineStr := db.FormatTime(now.Add(SharedDeviceCloseGraceDuration))
+	cleanTabID := sanitizeTabID(tabID)
+	return s.store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
+		if err := s.AuthorizeMutation(ctx, q, p, false, false); err != nil {
+			return err
+		}
+		_, err := q.ScheduleSessionClosing(ctx, sqlcgen.ScheduleSessionClosingParams{
+			ClosingDeadlineAt: nullStr(deadlineStr),
+			ClosingTabID:      cleanTabID,
+			ID:                p.TokenID,
+			UserID:            p.UserID,
+			Now:               nowStr,
+		})
+		return err
+	})
+}
+
+// SweepExpiredSharedDeviceSessions revokes and tears down (push subscriptions,
+// session-bound OAuth families, pending approvals, pairing codes, live SSE
+// streams, and close-grace audit entries) any Shared Device Sessions whose
+// close-grace, idle, policy, or 8-hour absolute deadline has elapsed.
+func (s *Service) SweepExpiredSharedDeviceSessions(ctx context.Context) (int64, error) {
+	now := s.clock.Now().UTC()
+	nowStr := db.FormatTime(now)
+	sharedCutoff := db.FormatTime(now.Add(-s.SharedDeviceIdleDuration()))
+
+	closingRows, err := s.store.Queries().ListExpiredClosingSessions(ctx, nowStr)
+	if err != nil {
+		return 0, err
+	}
+	seen := make(map[string]struct{}, len(closingRows))
+	var revoked int64
+	for _, r := range closingRows {
+		seen[r.ID] = struct{}{}
+		if s.reapExpiredSessionRow(ctx, sqlcgen.ListExpiredUnrevokedSessionsRow(r), now) {
+			revoked++
+		}
+	}
+
+	expiredRows, err := s.store.Queries().ListExpiredSharedDeviceSessions(ctx, sqlcgen.ListExpiredSharedDeviceSessionsParams{
+		Now:                nowStr,
+		SharedDeviceCutoff: sharedCutoff,
+	})
+	if err != nil {
+		return revoked, err
+	}
+	for _, r := range expiredRows {
+		if _, ok := seen[r.ID]; ok {
+			continue
+		}
+		if s.reapExpiredSessionRow(ctx, sqlcgen.ListExpiredUnrevokedSessionsRow(r), now) {
+			revoked++
+		}
+	}
+	return revoked, nil
+}
+
+func (s *Service) reapExpiredSessionRow(ctx context.Context, row sqlcgen.ListExpiredUnrevokedSessionsRow, now time.Time) bool {
+	idleExp, idleErr := parseTimestamp(row.IdleExpiresAt)
+	absExp, absErr := parseTimestamp(row.AbsoluteExpiresAt)
+	lastSeen, lastErr := parseTimestamp(row.LastSeenAt)
+
+	expiredByTime := idleErr != nil || absErr != nil || !now.Before(idleExp) || !now.Before(absExp)
+	if !expiredByTime && row.SharedDevice != 0 && lastErr == nil {
+		if !now.Before(lastSeen.Add(s.SharedDeviceIdleDuration())) {
+			expiredByTime = true
+		}
+	}
+	closedByGrace := false
+	if row.ClosingDeadlineAt.Valid && row.ClosingDeadlineAt.String != "" {
+		if cd, err := parseTimestamp(row.ClosingDeadlineAt.String); err == nil && !now.Before(cd) {
+			closedByGrace = true
+		}
+	}
+	if closedByGrace && !expiredByTime && s.hasLiveSessionStream != nil && s.hasLiveSessionStream(row.ID) {
+		_, _ = s.store.WriteQueries().CancelSessionClosingForce(ctx, row.ID)
+		return false
+	}
+	reason := "session_expired"
+	if closedByGrace {
+		reason = "shared_device_closed"
+	} else if row.SharedDevice != 0 {
+		reason = "shared_device_expired"
+	}
+	return s.revokeExpiredSession(ctx, row.ID, row.UserID, row.WorkspaceID, now, reason)
+}
+
+func (s *Service) revokeExpiredSession(ctx context.Context, sessionID, userID, workspaceID string, now time.Time, reason string) bool {
+	nowStr := db.FormatTime(now)
+	sharedCutoff := db.FormatTime(now.Add(-s.SharedDeviceIdleDuration()))
+	var (
+		revoked     bool
+		families    []RevokedOAuthFamily
+		pushChanges []wsync.Change
+	)
+	err := s.store.WriteTxSQL(ctx, func(ctx context.Context, tx *sql.Tx, q *sqlcgen.Queries) error {
+		revoked = false
+		pushChanges = pushChanges[:0]
+		var (
+			n    int64
+			rerr error
+		)
+		if reason == "shared_device_closed" {
+			n, rerr = q.RevokeExpiredClosingSession(ctx, sqlcgen.RevokeExpiredClosingSessionParams{
+				Now: nowStr,
+				ID:  sessionID,
+			})
+		} else {
+			n, rerr = q.RevokeExpiredSession(ctx, sqlcgen.RevokeExpiredSessionParams{
+				Now:                nowStr,
+				ID:                 sessionID,
+				SharedDeviceCutoff: sharedCutoff,
+			})
+		}
+		if rerr != nil || n == 0 {
+			return rerr
+		}
+		revoked = true
+		var err error
+		families, err = teardownSessionOAuthFamiliesTx(ctx, q, userID, sessionID, oauthTeardownParams{
+			WorkspaceID: workspaceID,
+			ActorType:   "user",
+			ActorID:     userID,
+			Reason:      OAuthTeardownReasonSessionRevoked,
+			NowStr:      nowStr,
+			Clock:       s.clock,
+			PushChanges: &pushChanges,
+			TxHook:      s.pushRelayTxHook(),
+		})
+		if err != nil {
+			return err
+		}
+		if err := deletePendingOAuthForSessionTx(ctx, tx, sessionID); err != nil {
+			return err
+		}
+		if err := q.DeleteSessionMobilePairingCodes(ctx, sessionID); err != nil {
+			return err
+		}
+		if err := deletePushSubscriptionsForSessionTx(ctx, q, s.clock, userID, sessionID, &pushChanges); err != nil {
+			return err
+		}
+		if reason == "shared_device_closed" {
+			return insertAuditLog(ctx, q, nowStr, auditEntry{
+				WorkspaceID: workspaceID,
+				ActorType:   "user",
+				ActorID:     userID,
+				Action:      "auth.session_revoked",
+				TargetType:  "session",
+				TargetID:    sessionID,
+				Metadata:    map[string]any{"reason": reason},
+			})
+		}
+		return nil
+	})
+	if err != nil || !revoked {
+		return false
+	}
+	s.disconnectCredential(sessionID, OAuthTeardownReasonSessionRevoked)
+	s.finishOAuthFamilyTeardown(families)
+	s.notifyWorkspaceChanges(pushChanges)
+	return true
 }
 
 // Logout revokes the current session, disconnects any live SSE streams bound to
@@ -274,15 +540,17 @@ func (s *Service) ListSessions(ctx context.Context, userID, currentSessionID, ra
 	if err != nil {
 		return pagination.Page[Session]{}, err
 	}
-	nowStr := db.FormatTime(s.clock.Now())
+	now := s.clock.Now().UTC()
+	nowStr := db.FormatTime(now)
+	sharedCutoff := db.FormatTime(now.Add(-s.SharedDeviceIdleDuration()))
 
 	var rows []sqlcgen.Session
 	if strings.TrimSpace(rawCursor) == "" {
 		rows, err = s.store.Queries().ListActiveSessionsFirstPage(ctx, sqlcgen.ListActiveSessionsFirstPageParams{
-			UserID:            userID,
-			IdleExpiresAt:     nowStr,
-			AbsoluteExpiresAt: nowStr,
-			Limit:             int64(normLimit + 1),
+			UserID:             userID,
+			Now:                nowStr,
+			SharedDeviceCutoff: sharedCutoff,
+			PageLimit:          int64(normLimit + 1),
 		})
 	} else {
 		cur, cerr := pagination.DecodeCursor(rawCursor)
@@ -290,23 +558,23 @@ func (s *Service) ListSessions(ctx context.Context, userID, currentSessionID, ra
 			return pagination.Page[Session]{}, cerr
 		}
 		rows, err = s.store.Queries().ListActiveSessionsAfterCursor(ctx, sqlcgen.ListActiveSessionsAfterCursorParams{
-			UserID:            userID,
-			IdleExpiresAt:     nowStr,
-			AbsoluteExpiresAt: nowStr,
-			CreatedAt:         cur.Timestamp,
-			CreatedAt_2:       cur.Timestamp,
-			ID:                cur.ID,
-			Limit:             int64(normLimit + 1),
+			UserID:             userID,
+			Now:                nowStr,
+			SharedDeviceCutoff: sharedCutoff,
+			CursorCreatedAt:    cur.Timestamp,
+			CursorID:           cur.ID,
+			PageLimit:          int64(normLimit + 1),
 		})
 	}
 	if err != nil {
 		return pagination.Page[Session]{}, err
 	}
 
+	sharedIdleDur := s.SharedDeviceIdleDuration()
 	items := make([]Session, 0, len(rows))
 	rawByID := make(map[string]string, len(rows))
 	for _, r := range rows {
-		items = append(items, sessionFromRow(r, currentSessionID))
+		items = append(items, sessionFromRow(r, currentSessionID, sharedIdleDur))
 		rawByID[r.ID] = r.CreatedAt
 	}
 
@@ -408,7 +676,7 @@ func deletePendingOAuthForSessionTx(ctx context.Context, tx *sql.Tx, sessionID s
 	return nil
 }
 
-func (s *Service) prepareSession(now time.Time, clientIP, userAgent string) (*preparedSession, error) {
+func (s *Service) prepareSession(now time.Time, clientIP, userAgent string, sharedDevice bool) (*preparedSession, error) {
 	rawToken, err := generateOpaqueToken(sessionTokenBytes)
 	if err != nil {
 		return nil, err
@@ -417,16 +685,28 @@ func (s *Service) prepareSession(now time.Time, clientIP, userAgent string) (*pr
 	if err != nil {
 		return nil, err
 	}
-	idleDur, maxDur := s.sessionDurations()
+	var idleDur, maxDur time.Duration
+	if sharedDevice {
+		idleDur = s.SharedDeviceIdleDuration()
+		maxDur = SharedDeviceSessionMaxDuration
+	} else {
+		idleDur, maxDur = s.sessionDurations()
+	}
+	absExp := now.Add(maxDur)
+	idleExp := now.Add(idleDur)
+	if idleExp.After(absExp) {
+		idleExp = absExp
+	}
 	return &preparedSession{
-		id:       sessID,
-		rawToken: rawToken,
-		nowStr:   db.FormatTime(now),
-		idleExp:  now.Add(idleDur),
-		absExp:   now.Add(maxDur),
-		clientIP: strings.TrimSpace(clientIP),
-		ua:       sanitizeUserAgent(userAgent),
-		stepUpAt: nullStr(db.FormatTime(now)),
+		id:           sessID,
+		rawToken:     rawToken,
+		nowStr:       db.FormatTime(now),
+		idleExp:      idleExp,
+		absExp:       absExp,
+		clientIP:     strings.TrimSpace(clientIP),
+		ua:           sanitizeUserAgent(userAgent),
+		stepUpAt:     nullStr(db.FormatTime(now)),
+		sharedDevice: sharedDevice,
 	}, nil
 }
 
@@ -443,11 +723,36 @@ func createSessionInTx(ctx context.Context, q *sqlcgen.Queries, userID, workspac
 		IdleExpiresAt:     db.FormatTime(ps.idleExp),
 		AbsoluteExpiresAt: db.FormatTime(ps.absExp),
 		StepUpAt:          ps.stepUpAt,
+		SharedDevice:      boolToInt64(ps.sharedDevice),
 	})
 	if err != nil {
 		return Session{}, err
 	}
-	return sessionFromRow(sRow, sRow.ID), nil
+	return sessionFromRow(sRow, sRow.ID, 0), nil
+}
+
+// SharedDeviceIdleDuration returns the effective Admin-configured inactivity
+// timeout for Shared Device Sessions (default 30 min, clamped to 5-120 min).
+func (s *Service) SharedDeviceIdleDuration() time.Duration {
+	minutes := config.DefaultSharedDeviceIdleMinutes
+	if s.cfgFn != nil {
+		if cfg := s.cfgFn(); cfg != nil &&
+			cfg.AuthSharedDeviceIdleMinutes >= config.MinSharedDeviceIdleMinutes &&
+			cfg.AuthSharedDeviceIdleMinutes <= config.MaxSharedDeviceIdleMinutes {
+			minutes = cfg.AuthSharedDeviceIdleMinutes
+		}
+	}
+	return time.Duration(minutes) * time.Minute
+}
+
+// SessionIdleTimeoutSeconds returns the configured idle timeout duration in
+// seconds for either a Shared Device Session or a personal browser session.
+func (s *Service) SessionIdleTimeoutSeconds(sharedDevice bool) int {
+	if sharedDevice {
+		return int(s.SharedDeviceIdleDuration().Seconds())
+	}
+	idleDur, _ := s.sessionDurations()
+	return int(idleDur.Seconds())
 }
 
 func (s *Service) sessionDurations() (idle, max time.Duration) {
@@ -467,11 +772,132 @@ func (s *Service) sessionDurations() (idle, max time.Duration) {
 	return time.Duration(idleDays) * 24 * time.Hour, time.Duration(maxDays) * 24 * time.Hour
 }
 
-func sessionFromRow(r sqlcgen.Session, currentSessionID string) Session {
+func boolToInt64(v bool) int64 {
+	if v {
+		return 1
+	}
+	return 0
+}
+
+func isSessionCloseBeaconRequest(r *http.Request) bool {
+	if r == nil || r.URL == nil {
+		return false
+	}
+	return r.Method == http.MethodPost && path.Clean("/"+r.URL.Path) == "/api/v1/auth/shared-session/closing"
+}
+
+func isLogoutRequest(r *http.Request) bool {
+	if r == nil || r.URL == nil {
+		return false
+	}
+	return r.Method == http.MethodPost && path.Clean("/"+r.URL.Path) == "/api/v1/auth/logout"
+}
+
+func sanitizeTabID(raw string) string {
+	s := strings.TrimSpace(raw)
+	if len(s) > maxTabIDBytes {
+		s = s[:maxTabIDBytes]
+	}
+	return s
+}
+
+func requestTabID(r *http.Request) string {
+	if r == nil {
+		return ""
+	}
+	return sanitizeTabID(r.Header.Get(HeaderTabID))
+}
+
+func isServiceWorkerPushRequest(r *http.Request) bool {
+	if r == nil || r.URL == nil {
+		return false
+	}
+	cleanPath := path.Clean("/" + r.URL.Path)
+	return cleanPath == "/api/v1/push/notifications/status" ||
+		strings.HasPrefix(cleanPath, "/api/v1/push/notifications/")
+}
+
+func canCancelSessionClosing(r *http.Request, closingTabID string) bool {
+	if isSessionCloseBeaconRequest(r) || isLogoutRequest(r) || isServiceWorkerPushRequest(r) {
+		return false
+	}
+	if closingTabID != "" && requestTabID(r) == closingTabID {
+		return false
+	}
+	return true
+}
+
+// IsInteractiveSharedDeviceRequest reports whether r represents real
+// interactive user activity that may slide a Shared Device Session's idle
+// deadline forward.
+//
+// Policy (fail-closed for background traffic):
+//   - Any request carrying X-Outpost-Activity: background never slides.
+//   - SSE streams, close beacons, logout, service worker push fetches, delta
+//     sync, reminders, jobs, and passive status endpoints never slide even if
+//     tagged interactive.
+//   - Safe reads (GET/HEAD/OPTIONS) never slide by default (preventing live
+//     SSE refetches, outbox polling, and background warm-up from extending an
+//     unattended session); they slide only when explicitly tagged with
+//     X-Outpost-Activity: interactive.
+//   - State-changing requests (POST/PUT/PATCH/DELETE, including
+//     POST /api/v1/auth/shared-session/activity and /api/v1/auth/step-up) slide
+//     unless excluded above.
+func IsInteractiveSharedDeviceRequest(r *http.Request) bool {
+	if r == nil || r.URL == nil {
+		return false
+	}
+	if strings.EqualFold(strings.TrimSpace(r.Header.Get(HeaderActivity)), ActivityBackground) {
+		return false
+	}
+	cleanPath := path.Clean("/" + r.URL.Path)
+	switch cleanPath {
+	case "/api/v1/auth/shared-session/closing",
+		"/api/v1/auth/logout",
+		"/api/v1/events",
+		"/api/v1/admin/events":
+		return false
+	}
+	if isServiceWorkerPushRequest(r) {
+		return false
+	}
+	if r.Method == http.MethodGet || r.Method == http.MethodHead || r.Method == http.MethodOptions {
+		switch cleanPath {
+		case "/api/v1/sync/changes",
+			"/api/v1/sync/connections",
+			"/api/v1/calendar/reminders",
+			"/api/v1/tasks/reminders",
+			"/api/v1/me",
+			"/api/v1/me/capabilities",
+			"/api/v1/me/storage/usage",
+			"/api/v1/admin/storage/usage",
+			"/api/v1/admin/mobile-push",
+			"/api/v1/drive/watch",
+			"/api/v1/drive/jobs",
+			"/api/v1/admin/jobs":
+			return false
+		}
+		if strings.HasPrefix(cleanPath, "/api/v1/jobs/") || strings.HasPrefix(cleanPath, "/api/v1/admin/jobs/") {
+			return false
+		}
+		return strings.EqualFold(strings.TrimSpace(r.Header.Get(HeaderActivity)), ActivityInteractive)
+	}
+	return true
+}
+
+func sessionFromRow(r sqlcgen.Session, currentSessionID string, sharedIdleDur time.Duration) Session {
 	createdAt, _ := parseTimestamp(r.CreatedAt)
-	lastSeenAt, _ := parseTimestamp(r.LastSeenAt)
+	lastSeenAt, lastSeenErr := parseTimestamp(r.LastSeenAt)
 	idleExp, _ := parseTimestamp(r.IdleExpiresAt)
 	absExp, _ := parseTimestamp(r.AbsoluteExpiresAt)
+	if r.SharedDevice != 0 && sharedIdleDur > 0 && lastSeenErr == nil {
+		if policyCap := lastSeenAt.Add(sharedIdleDur); policyCap.Before(idleExp) {
+			idleExp = policyCap
+		}
+	}
+	if absExp.Before(idleExp) {
+		idleExp = absExp
+	}
 	var stepUp *time.Time
 	if r.StepUpAt.Valid && r.StepUpAt.String != "" {
 		if t, err := parseTimestamp(r.StepUpAt.String); err == nil {
@@ -487,6 +913,7 @@ func sessionFromRow(r sqlcgen.Session, currentSessionID string) Session {
 		IdleExpiresAt:     idleExp,
 		AbsoluteExpiresAt: absExp,
 		StepUpAt:          stepUp,
+		SharedDevice:      r.SharedDevice != 0,
 		Current:           currentSessionID != "" && r.ID == currentSessionID,
 	}
 }

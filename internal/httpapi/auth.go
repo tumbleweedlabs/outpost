@@ -4,6 +4,7 @@ import (
 	"errors"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/danielgtaylor/huma/v2/adapters/humachi"
@@ -140,10 +141,10 @@ func reissueLegacySessionCookieWithClock(w http.ResponseWriter, r *http.Request,
 	if cookieExp == nil {
 		cookieExp = p.ExpiresAt
 	}
-	if cookieExp == nil {
+	if cookieExp == nil && !p.SharedDevice {
 		return
 	}
-	if r.URL != nil && r.URL.Path == "/api/v1/auth/logout" {
+	if r.URL != nil && (r.URL.Path == "/api/v1/auth/logout" || r.URL.Path == "/api/v1/auth/shared-session/closing") {
 		return
 	}
 	if !auth.UseSecureCookies(r, cfg) {
@@ -153,7 +154,11 @@ func reissueLegacySessionCookieWithClock(w http.ResponseWriter, r *http.Request,
 	if !ok || !isLegacy {
 		return
 	}
-	http.SetCookie(w, buildSessionCookie(true, clk, token, *cookieExp))
+	var exp time.Time
+	if cookieExp != nil {
+		exp = *cookieExp
+	}
+	http.SetCookie(w, buildSessionCookie(true, clk, token, exp, p.SharedDevice))
 	http.SetCookie(w, buildClearCookie(auth.SessionCookieName, true))
 }
 

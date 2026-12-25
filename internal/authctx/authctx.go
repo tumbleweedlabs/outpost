@@ -64,7 +64,9 @@ type Principal struct {
 	MCPCredentialID        string
 	MCPRequired            MCPPermissionRequirement
 	ExpiresAt              *time.Time
+	SessionIdleExpiresAt   *time.Time
 	SessionCookieExpiresAt *time.Time
+	SharedDevice           bool
 	StepUpAt               *time.Time
 	Scopes                 []string
 }

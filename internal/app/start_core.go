@@ -127,14 +127,14 @@ func (i *Instance) startCoreServices(
 		return prefs.NotesAutoUpdateLinks, nil
 	})
 	authSvc, err := auth.NewService(auth.Options{
-		Store:          store,
-		Crypto:         cryptoSvc,
-		Drive:          newWorkspaceStorageBridge(driveSvc, settingsSvc),
-		Provisioners:   startingCollections(i.clock),
-		Clock:          i.clock,
-		Config:         i.Config,
-		ReloadConfig:   i.ReloadConfig,
-		ApplyConfig:    i.applyConfig,
+		Store:           store,
+		Crypto:          cryptoSvc,
+		Drive:           newWorkspaceStorageBridge(driveSvc, settingsSvc),
+		Provisioners:    startingCollections(i.clock),
+		Clock:           i.clock,
+		Config:          i.Config,
+		ReloadConfig:    i.ReloadConfig,
+		ApplyConfig:     i.applyConfig,
 		SettingsLock:    settingsSvc,
 		OIDCHTTPClient:  i.oidcHTTPClient,
 		ProviderNetwork: i.opts.ProviderNetwork,
@@ -151,6 +151,9 @@ func (i *Instance) startCoreServices(
 			sseHub.DisconnectToken(tokenID, string(reason))
 			adminStream.DisconnectToken(tokenID, string(reason))
 			i.MCP().DisconnectOAuthFamily(tokenID)
+		},
+		HasLiveSessionStream: func(sessionID string) bool {
+			return sseHub.HasTokenConnections(sessionID) || adminStream.HasTokenConnections(sessionID)
 		},
 		OnWorkspaceRevoked: func(workspaceID string) {
 			sseHub.DisconnectWorkspace(workspaceID)

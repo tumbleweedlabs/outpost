@@ -1323,6 +1323,46 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/auth/shared-session/activity": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Record interactive user activity and return updated session deadlines
+         * @description Slides the current browser session's inactivity deadline forward on explicit interactive user activity (such as clicking Stay signed in on the Shared Device idle warning) and returns the authoritative session deadlines.
+         */
+        post: operations["touchSharedSessionActivity"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/auth/shared-session/closing": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Schedule 15-second close-grace revocation for a Shared Device Session
+         * @description Invoked via pagehide keepalive/sendBeacon when the last tab of a Shared Device Session closes. Schedules session revocation after 15 seconds unless a reload or sibling tab speaks within the grace window. Personal sessions are untouched.
+         */
+        post: operations["markSharedSessionClosing"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/auth/step-up": {
         parameters: {
             query?: never;
@@ -8748,6 +8788,27 @@ export interface components {
             /** @description Wikilink text inside the brackets. */
             target: string;
         };
+        CurrentSessionStatus: {
+            /**
+             * Format: date-time
+             * @description Absolute maximum expiration timestamp (UTC RFC 3339).
+             */
+            absolute_expires_at: string;
+            /** @description Type-prefixed UUIDv7 session identifier (ses_...). */
+            id: string;
+            /**
+             * Format: date-time
+             * @description Effective sliding inactivity expiration timestamp (UTC RFC 3339).
+             */
+            idle_expires_at: string;
+            /**
+             * Format: int64
+             * @description Configured inactivity timeout in seconds governing this session.
+             */
+            idle_timeout_seconds: number;
+            /** @description True when this session is a Shared Device Session with no persistent browser cache, short inactivity timeout, 8-hour absolute cap, and last-tab close revocation. */
+            shared_device: boolean;
+        };
         DAVVirtualCalendar: {
             /**
              * @description Built-in read-only virtual Calendar identifier.
@@ -8923,6 +8984,8 @@ export interface components {
             name: string;
             /** @description Device platform identifier (e.g. ios, android, linux, macos, windows; empty for browser sessions). */
             platform: string;
+            /** @description True when this browser session is a Shared Device Session. */
+            shared_device?: boolean;
             /**
              * @description Device lifecycle status (active for signed-in devices, locked for recently locked Outpost Drive devices pending re-sign-in or remote wipe).
              * @enum {string}
@@ -9355,6 +9418,11 @@ export interface components {
             session_idle_days?: number;
             /** Format: int64 */
             session_max_days?: number;
+            /**
+             * Format: int64
+             * @description Sliding inactivity timeout in minutes for Shared Device Sessions (default 30, allowed range 5-120).
+             */
+            shared_device_idle_minutes?: number;
             shares_enabled?: boolean;
             /**
              * Format: int64
@@ -9888,6 +9956,8 @@ export interface components {
             password: string;
             /** @description Optional single-use recovery code for MFA login. */
             recovery_code?: string;
+            /** @description When true, creates a Shared Device Session with a session-only cookie, short inactivity timeout, 8-hour absolute cap, and last-tab close revocation. */
+            shared_device?: boolean;
             /** @description Optional 6-digit TOTP code for single-step MFA login. */
             totp_code?: string;
         };
@@ -13856,6 +13926,8 @@ export interface components {
              * @description Last observed activity timestamp (UTC RFC 3339).
              */
             last_seen_at: string;
+            /** @description True when this session is a Shared Device Session. */
+            shared_device?: boolean;
             /**
              * Format: date-time
              * @description Most recent step-up re-authentication timestamp (UTC RFC 3339).
@@ -15656,6 +15728,8 @@ export interface components {
             is_admin: boolean;
             /** @description Tag of the User's profile photo, present only when a photo is set. It changes with every new photo: read the photo at /api/v1/me/photo?v=<photo_etag>. */
             photo_etag?: string;
+            /** @description Active browser session status and timeout metadata (present for cookie-authenticated web sessions; omitted for OAuth Bearer callers). */
+            session?: components["schemas"]["CurrentSessionStatus"];
             /**
              * @description User status.
              * @enum {string}
@@ -20993,6 +21067,8 @@ export interface operations {
             query?: {
                 /** @description Same-origin path to resume on success. */
                 next?: string;
+                /** @description When true or 1, creates a Shared Device Session on OIDC callback. */
+                shared_device?: string;
             };
             header?: never;
             path?: never;
@@ -21338,6 +21414,67 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["SetupResponseBody"];
                 };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    touchSharedSessionActivity: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CurrentSessionStatus"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    markSharedSessionClosing: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Optional opaque identifier of the closing tab so same-tab pagehide keepalive requests cannot cancel its close beacon. */
+                "X-Outpost-Tab-ID"?: string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description No Content */
+            204: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description Error */
             default: {

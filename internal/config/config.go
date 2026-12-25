@@ -44,6 +44,11 @@ const (
 	HTTPSEnforcementKey     = "security.https_enforcement"
 	HTTPSEnforcementWarn    = "warn"
 	HTTPSEnforcementEnforce = "enforce"
+
+	AuthSharedDeviceIdleMinutesKey = "auth.shared_device_idle_minutes"
+	DefaultSharedDeviceIdleMinutes = 30
+	MinSharedDeviceIdleMinutes     = 5
+	MaxSharedDeviceIdleMinutes     = 120
 )
 
 // Source records which layer supplied the effective value of a setting.
@@ -489,6 +494,15 @@ func Schema() []FieldSpec {
 			Description:     "Absolute maximum web session lifetime in days (default 90).",
 		},
 		{
+			Key:             AuthSharedDeviceIdleMinutesKey,
+			EnvVar:          "OUTPOST_AUTH_SHARED_DEVICE_IDLE_MINUTES",
+			Type:            TypeInt,
+			Default:         DefaultSharedDeviceIdleMinutes,
+			Scope:           ScopeRuntime,
+			RestartRequired: false,
+			Description:     "Sliding inactivity timeout in minutes for Shared Device Sessions (default 30, allowed range 5-120).",
+		},
+		{
 			Key:         "auth.refresh_idle_days",
 			EnvVar:      "OUTPOST_AUTH_REFRESH_IDLE_DAYS",
 			Type:        TypeInt,
@@ -599,9 +613,10 @@ type Config struct {
 	MCP                        MCPSettings
 	MobilePush                 MobilePushSettings
 	AuthRegistrationMode       string
-	AuthSessionIdleDays        int
-	AuthSessionMaxDays         int
-	OAuthRefreshIdleDays       int
+	AuthSessionIdleDays         int
+	AuthSessionMaxDays          int
+	AuthSharedDeviceIdleMinutes int
+	OAuthRefreshIdleDays        int
 	OAuthRefreshMaxDays        int
 	BootstrapAdminEmail        string
 	BootstrapAdminUsername     string
@@ -1058,6 +1073,8 @@ func assignField(cfg *Config, key string, val any) {
 		cfg.AuthSessionIdleDays = val.(int)
 	case "auth.session_max_days":
 		cfg.AuthSessionMaxDays = val.(int)
+	case AuthSharedDeviceIdleMinutesKey:
+		cfg.AuthSharedDeviceIdleMinutes = val.(int)
 	case "auth.refresh_idle_days":
 		cfg.OAuthRefreshIdleDays = val.(int)
 	case "auth.refresh_max_days":
@@ -1200,6 +1217,9 @@ func (c *Config) validate() error {
 	}
 	if c.AuthSessionMaxDays < c.AuthSessionIdleDays {
 		return fmt.Errorf("config auth.session_max_days (%d) must be >= auth.session_idle_days (%d)", c.AuthSessionMaxDays, c.AuthSessionIdleDays)
+	}
+	if c.AuthSharedDeviceIdleMinutes < MinSharedDeviceIdleMinutes || c.AuthSharedDeviceIdleMinutes > MaxSharedDeviceIdleMinutes {
+		return fmt.Errorf("config %s must be between %d and %d", AuthSharedDeviceIdleMinutesKey, MinSharedDeviceIdleMinutes, MaxSharedDeviceIdleMinutes)
 	}
 	if c.OAuthRefreshIdleDays <= 0 || c.OAuthRefreshMaxDays < c.OAuthRefreshIdleDays || c.OAuthRefreshMaxDays > maxSessionDays {
 		return fmt.Errorf("config OAuth refresh lifetimes must satisfy 1 <= auth.refresh_idle_days <= auth.refresh_max_days <= %d", maxSessionDays)

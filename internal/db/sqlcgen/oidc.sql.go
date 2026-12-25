@@ -113,20 +113,21 @@ func (q *Queries) HasLinkedOIDCAdmin(ctx context.Context, issuer string) (bool, 
 }
 
 const insertOIDCFlow = `-- name: InsertOIDCFlow :exec
-INSERT INTO oidc_flows (state_hash, browser_hash, config_hash, nonce, verifier, purpose, session_id, next_url, expires_at)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+INSERT INTO oidc_flows (state_hash, browser_hash, config_hash, nonce, verifier, purpose, session_id, next_url, shared_device, expires_at)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 `
 
 type InsertOIDCFlowParams struct {
-	StateHash   string         `json:"state_hash"`
-	BrowserHash string         `json:"browser_hash"`
-	ConfigHash  string         `json:"config_hash"`
-	Nonce       string         `json:"nonce"`
-	Verifier    string         `json:"verifier"`
-	Purpose     string         `json:"purpose"`
-	SessionID   sql.NullString `json:"session_id"`
-	NextUrl     string         `json:"next_url"`
-	ExpiresAt   string         `json:"expires_at"`
+	StateHash    string         `json:"state_hash"`
+	BrowserHash  string         `json:"browser_hash"`
+	ConfigHash   string         `json:"config_hash"`
+	Nonce        string         `json:"nonce"`
+	Verifier     string         `json:"verifier"`
+	Purpose      string         `json:"purpose"`
+	SessionID    sql.NullString `json:"session_id"`
+	NextUrl      string         `json:"next_url"`
+	SharedDevice int64          `json:"shared_device"`
+	ExpiresAt    string         `json:"expires_at"`
 }
 
 func (q *Queries) InsertOIDCFlow(ctx context.Context, arg InsertOIDCFlowParams) error {
@@ -139,6 +140,7 @@ func (q *Queries) InsertOIDCFlow(ctx context.Context, arg InsertOIDCFlowParams) 
 		arg.Purpose,
 		arg.SessionID,
 		arg.NextUrl,
+		arg.SharedDevice,
 		arg.ExpiresAt,
 	)
 	return err
@@ -216,7 +218,7 @@ func (q *Queries) ListOIDCIdentitiesForUser(ctx context.Context, userID string) 
 const takeOIDCFlow = `-- name: TakeOIDCFlow :one
 DELETE FROM oidc_flows
 WHERE state_hash = ? AND browser_hash = ? AND expires_at > ?3
-RETURNING state_hash, browser_hash, config_hash, nonce, verifier, purpose, session_id, next_url, expires_at
+RETURNING state_hash, browser_hash, config_hash, nonce, verifier, purpose, session_id, next_url, expires_at, shared_device
 `
 
 type TakeOIDCFlowParams struct {
@@ -238,6 +240,7 @@ func (q *Queries) TakeOIDCFlow(ctx context.Context, arg TakeOIDCFlowParams) (Oid
 		&i.SessionID,
 		&i.NextUrl,
 		&i.ExpiresAt,
+		&i.SharedDevice,
 	)
 	return i, err
 }

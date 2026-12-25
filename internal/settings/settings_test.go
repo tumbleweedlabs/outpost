@@ -966,3 +966,37 @@ func TestGeneralSettingsExternalLookupsAndOneClickDisable(t *testing.T) {
 		t.Fatalf("UpdateGeneralSettings(mobile_push_enabled=true) without enrollment err = %v, want ErrMobilePushEnrollmentRequired", err)
 	}
 }
+
+func TestGeneralSettingsSharedDeviceIdleMinutes(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+
+	h := newSettingsHarness(t, nil, false)
+	general := settings.GeneralSettings(h.cfg.Load())
+	idx := slices.IndexFunc(general, func(s settings.GeneralSetting) bool { return s.Key == config.AuthSharedDeviceIdleMinutesKey })
+	if idx < 0 || general[idx].Value != config.DefaultSharedDeviceIdleMinutes {
+		t.Fatalf("default %s in GeneralSettings = %+v", config.AuthSharedDeviceIdleMinutesKey, general)
+	}
+
+	for _, bad := range []int{0, 4, 121} {
+		if _, err := h.settings.UpdateGeneralSettings(ctx, h.adminPrin, settings.GeneralSettingsPatch{
+			SharedDeviceIdleMinutes: ptr(bad),
+		}, "127.0.0.1"); !errors.Is(err, settings.ErrValidation) {
+			t.Fatalf("UpdateGeneralSettings(shared_device_idle_minutes=%d) err = %v, want ErrValidation", bad, err)
+		}
+	}
+
+	rows, err := h.settings.UpdateGeneralSettings(ctx, h.adminPrin, settings.GeneralSettingsPatch{
+		SharedDeviceIdleMinutes: ptr(15),
+	}, "127.0.0.1")
+	if err != nil {
+		t.Fatalf("UpdateGeneralSettings(15): %v", err)
+	}
+	if h.cfg.Load().AuthSharedDeviceIdleMinutes != 15 {
+		t.Fatalf("live AuthSharedDeviceIdleMinutes = %d, want 15", h.cfg.Load().AuthSharedDeviceIdleMinutes)
+	}
+	idx = slices.IndexFunc(rows, func(s settings.GeneralSetting) bool { return s.Key == config.AuthSharedDeviceIdleMinutesKey })
+	if idx < 0 || rows[idx].Value != 15 {
+		t.Fatalf("returned general settings missing updated %s: %+v", config.AuthSharedDeviceIdleMinutesKey, rows)
+	}
+}
