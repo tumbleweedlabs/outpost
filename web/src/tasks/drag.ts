@@ -1,4 +1,5 @@
 import { announce, cleanup as cleanupLiveRegion } from '@atlaskit/pragmatic-drag-and-drop-live-region';
+import { isOptimisticTaskID } from './api/optimistic-core';
 import type { Task, TaskColumn } from './api/types';
 
 export const NEST_HOLD_MS = 500;
@@ -150,10 +151,19 @@ export function resolveMoveNeighbor(
   dropBefore: string | null,
   draggingID: string,
 ): { before_id?: string; after_id?: string } {
-  if (dropBefore) return { before_id: dropBefore };
-  const others = items.filter((item) => item.id !== draggingID);
-  if (others.length > 0) {
-    return { after_id: others[others.length - 1]!.id };
+  const persisted = items.filter((item) => item.id !== draggingID && !isOptimisticTaskID(item.id));
+  if (dropBefore && !isOptimisticTaskID(dropBefore)) {
+    return { before_id: dropBefore };
+  }
+  if (dropBefore && isOptimisticTaskID(dropBefore)) {
+    const rawIdx = items.findIndex((item) => item.id === dropBefore);
+    const nextReal = rawIdx >= 0
+      ? items.slice(rawIdx + 1).find((item) => item.id !== draggingID && !isOptimisticTaskID(item.id))
+      : undefined;
+    if (nextReal) return { before_id: nextReal.id };
+  }
+  if (persisted.length > 0) {
+    return { after_id: persisted[persisted.length - 1]!.id };
   }
   return {};
 }

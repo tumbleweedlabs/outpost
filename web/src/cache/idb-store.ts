@@ -563,6 +563,8 @@ export function createUserCacheStore(options: UserCacheStoreOptions): UserCacheS
     const id = lruId(store, key);
     removeRamId(id);
     return enqueue(async () => {
+      if (g !== generation || isOff()) return;
+      removeRamId(id);
       const database = await openDatabase();
       if (!database || g !== generation || isOff()) return;
       try {

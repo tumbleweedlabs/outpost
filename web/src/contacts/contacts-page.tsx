@@ -1,7 +1,7 @@
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { apiClient } from '../api/client';
-import { checkResponse, requireData } from '../api/result';
+import { requireData } from '../api/result';
 import type { SelectionController } from '../components/selection';
 import { SidebarSettingsLink } from '../components/ui/sidebar-settings-link';
 import { SplitPane } from '../components/ui/split-pane';
@@ -12,7 +12,13 @@ import { PillarLayout } from '../shell/pillar-frame';
 import { pillars } from '../shell/pillars';
 import { splitName } from './add-contact-sheet';
 import { AddressBookSidebar } from './address-book-sidebar';
-import type { ContactDraftSession } from './contact-draft-store';
+import { useContactDraft, type ContactDraftSession } from './contact-draft-store';
+import {
+  executeContactsBookPermanentDelete,
+  executeContactsEmptyTrash,
+  executeContactsPermanentDelete,
+  isOptimisticContactID,
+} from './optimistic';
 import type { ContactListHandle, ContactRevealTarget, ContactSort } from './contact-list';
 import { useExportSelectedContacts, type ContactImportHandle } from './contact-transfer';
 import { ContactsDetailPane } from './contacts-detail-pane';
@@ -99,7 +105,10 @@ export function ContactsPage({ userID, contactID: routeContactID, trashBookID = 
     });
   }, [routeContactID, trashBookID]);
   const showTrashPanes = trashView && !query.trim();
-  const contactID = !showTrashPanes && trashedIDs.has(routeContactID) ? '' : routeContactID;
+  const [optimisticNewContactID, setOptimisticNewContactID] = useState('');
+  const contactID = !showTrashPanes && trashedIDs.has(routeContactID)
+    ? ''
+    : (routeContactID || (!showTrashPanes ? optimisticNewContactID : ''));
   const [initialDraft] = useState<ContactDraftSession | undefined>(() => readInitialContactDraft(userID, contactID));
   const [bookID, setBookID] = useState(() => initialDraft?.bookID ?? '');
   const [groupID, setGroupID] = useState('');
@@ -158,6 +167,54 @@ export function ContactsPage({ userID, contactID: routeContactID, trashBookID = 
     setBookID,
   });
 
+  const activeContactStateRef = useRef({ contactID, mode: draft.mode });
+  activeContactStateRef.current = { contactID, mode: draft.mode };
+
+  const handleOptimisticSaveStart = useCallback((savedID: string, savedBookID: string) => {
+    setColdRevealID('');
+    setPendingRevealSelection(undefined);
+    setRevealTarget(undefined);
+    setRevealedID('');
+    if (savedBookID) setBookID(savedBookID);
+    if (isOptimisticContactID(savedID)) {
+      setOptimisticNewContactID(savedID);
+    } else {
+      setOptimisticNewContactID('');
+      if (savedID) markTrashed([savedID], false);
+      onSelectContact(savedID);
+    }
+    draft.setRestoredDraft(undefined);
+    draft.setSeedInitial(undefined);
+    draft.setMode(undefined);
+  }, [draft, markTrashed, onSelectContact]);
+
+  const handleOptimisticSaveConfirmed = useCallback((tempID: string, realID: string, savedBookID: string) => {
+    setOptimisticNewContactID((cur) => (cur === tempID ? '' : cur));
+    if (activeContactStateRef.current.contactID !== tempID) return;
+    if (savedBookID) setBookID(savedBookID);
+    markTrashed([realID], false);
+    onSelectContact(realID);
+  }, [markTrashed, onSelectContact]);
+
+  const handleRestoreFailedSave = useCallback((savedDraft: ContactDraftSession | undefined, tempID?: string) => {
+    const current = activeContactStateRef.current;
+    if (tempID) {
+      setOptimisticNewContactID((cur) => (cur === tempID ? '' : cur));
+    }
+    if (!savedDraft) return;
+    // Only reopen the form if the user did not already navigate to a different contact or open another form.
+    const expectedContactID = tempID ?? savedDraft.contactID;
+    if (current.mode || (current.contactID && current.contactID !== expectedContactID)) return;
+    useContactDraft.getState().setSession(savedDraft);
+    draft.setRestoredDraft(savedDraft);
+    if (savedDraft.bookID) setBookID(savedDraft.bookID);
+    if (savedDraft.mode === 'edit' && savedDraft.contactID) {
+      onSelectContact(savedDraft.contactID);
+    }
+    draft.setMode(savedDraft.mode, savedDraft.contactID);
+    draft.trackDirty(savedDraft.dirty);
+  }, [draft, onSelectContact]);
+
   const mutations = useContactsMutations({
     userID,
     activeBook,
@@ -173,6 +230,9 @@ export function ContactsPage({ userID, contactID: routeContactID, trashBookID = 
     recordLocalSaveRef,
     guard: draft.guard,
     clearDraft: draft.clearDraft,
+    onOptimisticSaveStart: handleOptimisticSaveStart,
+    onOptimisticSaveConfirmed: handleOptimisticSaveConfirmed,
+    onRestoreFailedSave: handleRestoreFailedSave,
     setAssignmentGroupID,
     markTrashed,
   });
@@ -183,6 +243,7 @@ export function ContactsPage({ userID, contactID: routeContactID, trashBookID = 
       draft.guard(() => select(id, book));
       return;
     }
+    setOptimisticNewContactID('');
     setColdRevealID('');
     setPendingRevealSelection(undefined);
     setRevealTarget(undefined);
@@ -384,6 +445,7 @@ export function ContactsPage({ userID, contactID: routeContactID, trashBookID = 
       return;
     }
     returnTo.current = contactID;
+    setOptimisticNewContactID('');
     setColdRevealID('');
     setPendingRevealSelection(undefined);
     save.reset();
@@ -621,22 +683,12 @@ export function ContactsPage({ userID, contactID: routeContactID, trashBookID = 
   });
 
   const deleteTrashMutation = useMutation({
-    mutationFn: async (id: string) => {
-      checkResponse(await apiClient.DELETE('/api/v1/contacts/trash/{id}', {
-        params: { path: { id } },
-      }));
-      return id;
-    },
+    mutationFn: (id: string) => executeContactsPermanentDelete(queryClient, userID, id),
     onMutate: (id) => {
       markTrashExited([id], true);
     },
-    onSuccess: async (deletedID) => {
+    onSuccess: (deletedID) => {
       if (contactID === deletedID) onSelectContact('');
-      queryClient.removeQueries({ queryKey: [...contactsRoot, 'trash', 'detail', deletedID] });
-      await Promise.all([
-        queryClient.invalidateQueries({ queryKey: [...contactsRoot, 'trash'] }),
-        queryClient.invalidateQueries({ queryKey: [...contactsRoot, 'search'] }),
-      ]);
       showToast({ message: 'Contact permanently deleted' });
     },
     onError: (failure, id) => {
@@ -650,23 +702,12 @@ export function ContactsPage({ userID, contactID: routeContactID, trashBookID = 
   });
 
   const deleteTrashBookMutation = useMutation({
-    mutationFn: async (id: string) => {
-      checkResponse(await apiClient.DELETE('/api/v1/contacts/trash/address-books/{id}', {
-        params: { path: { id } },
-      }));
-      return id;
-    },
+    mutationFn: (id: string) => executeContactsBookPermanentDelete(queryClient, userID, id),
     onMutate: (id) => {
       markTrashExited([id], true);
     },
-    onSuccess: async (deletedID) => {
+    onSuccess: (deletedID) => {
       if (trashBookID === deletedID) onSelectTrashBook?.('');
-      queryClient.removeQueries({ queryKey: [...contactsRoot, 'trash-books', 'detail', deletedID] });
-      await Promise.all([
-        queryClient.invalidateQueries({ queryKey: [...contactsRoot, 'trash-books'] }),
-        queryClient.invalidateQueries({ queryKey: [...contactsRoot, 'trash'] }),
-        queryClient.invalidateQueries({ queryKey: [...contactsRoot, 'search'] }),
-      ]);
       showToast({ message: 'Address book permanently deleted' });
     },
     onError: (failure, id) => {
@@ -680,7 +721,7 @@ export function ContactsPage({ userID, contactID: routeContactID, trashBookID = 
   });
 
   const emptyTrashMutation = useMutation({
-    mutationFn: async () => requireData(await apiClient.POST('/api/v1/contacts/trash/empty', {})),
+    mutationFn: () => executeContactsEmptyTrash(queryClient, userID),
     onMutate: () => {
       const exited: string[] = [];
       if (showTrashPanes && contactID) exited.push(contactID);
@@ -688,16 +729,9 @@ export function ContactsPage({ userID, contactID: routeContactID, trashBookID = 
       if (exited.length > 0) markTrashExited(exited, true);
       return { exited };
     },
-    onSuccess: async () => {
+    onSuccess: () => {
       onSelectContact('');
       onSelectTrashBook?.('');
-      queryClient.removeQueries({ queryKey: [...contactsRoot, 'trash', 'detail'] });
-      queryClient.removeQueries({ queryKey: [...contactsRoot, 'trash-books', 'detail'] });
-      await Promise.all([
-        queryClient.invalidateQueries({ queryKey: [...contactsRoot, 'trash'] }),
-        queryClient.invalidateQueries({ queryKey: [...contactsRoot, 'trash-books'] }),
-        queryClient.invalidateQueries({ queryKey: [...contactsRoot, 'search'] }),
-      ]);
       showToast({ message: 'Contacts Trash emptied' });
     },
     onError: (failure, _vars, ctx) => {

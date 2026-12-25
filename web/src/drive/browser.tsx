@@ -32,6 +32,12 @@ import { DriveFilePreviewer } from './drive-previewer';
 import { DriveFolderTree } from './folder-tree';
 import { isIndexing, useListing, type Breadcrumb, type DriveOrder, type DriveSort, type DriveView, type Item } from './listing';
 import { DriveOrganizeDialog, runDriveAction, type DriveAction } from './organize';
+import {
+  executeOptimisticDriveMove,
+  executeOptimisticDriveRename,
+  executeOptimisticDriveStar,
+  executeOptimisticDriveTrash,
+} from './optimistic';
 import { DriveSearchFilterMenu, DriveSearchResults, isDriveSearchActive, useDriveSearchResults, type DriveSearchParams, type DriveSearchSort } from './search';
 import { DriveShareDialog, ShareLinkList, TrashRevokeWarningDialog, type TrashImpact } from './shares';
 import { DriveTagActionDialog } from './tag-picker';
@@ -215,12 +221,15 @@ export function DriveBrowser({ userID, folder, view, file, preview, select: sele
   const [notice, setNotice] = useState('');
   const download = useDriveDownload(setNotice);
   const [busy, setBusy] = useState(false);
+  const trashingIDsRef = useRef(new Set<string>());
   const dragItems = useRef<Item[]>([]);
   const [dropHighlight, setDropHighlight] = useState<string>();
   const dialogAction = dialog && dialog.location === selectionLocation ? dialog.action : undefined;
   const movePickerItems = movePicker && movePicker.location === selectionLocation ? movePicker.items : undefined;
   // Names are edited in their row on desktop; a phone gets a small sheet instead.
-  const [editing, setEditing] = useState<{ location?: string; id?: string; initialName?: string }>();
+  const [editing, setEditing] = useState<{ location?: string; id?: string; initialName?: string; initialError?: string }>();
+  const selectionLocationRef = useRef(selectionLocation);
+  selectionLocationRef.current = selectionLocation;
   const phone = useIsPhone();
   const editingID = editing && editing.location === selectionLocation && !searchActive ? editing.id : undefined;
   const draftFolder = editing && editing.location === selectionLocation && !searchActive && !editing.id;
@@ -256,12 +265,12 @@ export function DriveBrowser({ userID, folder, view, file, preview, select: sele
   const canOrganize = selectedItems.every((item) => !item.hidden);
 
   const stars = useMutation({
-    mutationFn: async ({ items, starred, showHidden: includeHidden }: { items: Item[]; starred: boolean; showHidden?: boolean }) => {
-      checkResponse(await apiClient.PUT('/api/v1/drive/items/stars', {
-        body: { item_ids: items.map((item) => item.id), starred, show_hidden: includeHidden ?? (searchActive ? search.hidden : prefs.showHidden) },
-      }));
-    },
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: ['drive', userID] }),
+    mutationFn: ({ items: targetItems, starred, showHidden: includeHidden }: { items: Item[]; starred: boolean; showHidden?: boolean }) =>
+      executeOptimisticDriveStar(queryClient, userID, {
+        items: targetItems,
+        starred,
+        showHidden: includeHidden ?? (searchActive ? search.hidden : prefs.showHidden),
+      }),
   });
 
   function entryIcon(item: Item) {
@@ -416,11 +425,56 @@ export function DriveBrowser({ userID, folder, view, file, preview, select: sele
     }
   }
 
+  function runOptimisticMove(moveItems: Item[], destination?: string): Promise<void> {
+    for (const item of moveItems) selection.deselect(item.id);
+    setNotice('');
+    void executeOptimisticDriveMove(queryClient, userID, {
+      items: moveItems,
+      destination,
+      toastID: driveUndoToast,
+      runUndo: (undo) => void runUndo(undo),
+    });
+    return Promise.resolve();
+  }
+
+  function runOptimisticRename(
+    item: Item,
+    nextName: string,
+    options?: { reopenInline?: boolean; location?: string },
+  ): Promise<void> {
+    setNotice('');
+    void executeOptimisticDriveRename(queryClient, userID, {
+      item,
+      nextName,
+      onNotice: setNotice,
+      onRollback: (detail) => {
+        if (options?.reopenInline && selectionLocationRef.current === options.location) {
+          setEditing((current) => current ?? {
+            location: options.location,
+            id: item.id,
+            initialName: nextName,
+            initialError: detail,
+          });
+        }
+      },
+    });
+    return Promise.resolve();
+  }
+
   async function submit(action: DriveAction, value?: string) {
+    if (action.kind === 'rename') {
+      await runOptimisticRename(action.item, value!);
+      return { message: '', item: { ...action.item, name: value! } };
+    }
+    if (action.kind === 'move') {
+      const fullItems = action.items.map((entry) => items.find((item) => item.id === entry.id) ?? (entry as Item));
+      await runOptimisticMove(fullItems, value);
+      return { message: '', toast: true };
+    }
     const outcome = await runDriveAction(action, value);
     await queryClient.invalidateQueries({ queryKey: ['drive', userID] });
     if (action.kind === 'trash') await queryClient.invalidateQueries({ queryKey: ['shares', userID] });
-    if (action.kind === 'move' || action.kind === 'trash') {
+    if (action.kind === 'trash') {
       for (const item of action.items) selection.deselect(item.id);
     }
     // A toast leaves the list where it is. Each one replaces the last, so an
@@ -535,8 +589,15 @@ export function DriveBrowser({ userID, folder, view, file, preview, select: sele
     else setEditing({ location: selectionLocation, initialName });
   }
 
-  /** Saves an inline edit. A failure throws, so the editor stays open with it. */
+  /** Saves an inline edit. Renames apply optimistically; new-folder failures keep the editor open. */
   async function saveName(action: Extract<DriveAction, { kind: 'rename' | 'new-folder' }>, name: string) {
+    if (action.kind === 'rename') {
+      const locationAtStart = selectionLocation;
+      setEditing(undefined);
+      await runOptimisticRename(action.item, name, { reopenInline: true, location: locationAtStart });
+      requestAnimationFrame(() => focusItem(action.item.id));
+      return;
+    }
     let outcome: Awaited<ReturnType<typeof submit>>;
     try {
       outcome = await submit(action, name);
@@ -612,57 +673,66 @@ export function DriveBrowser({ userID, folder, view, file, preview, select: sele
     }
   }
 
-  async function commitMoveToTrash(targetItems: Item[]) {
-    setBusy(true);
+  function commitMoveToTrash(targetItems: Item[]) {
+    const freshItems = targetItems.filter((item) => !trashingIDsRef.current.has(item.id));
+    if (freshItems.length === 0) return;
+    for (const item of freshItems) trashingIDsRef.current.add(item.id);
+    for (const item of freshItems) selection.deselect(item.id);
+    setTrashWarning(undefined);
     setNotice('');
-    try {
-      await submit({ kind: 'trash', items: targetItems });
-      setTrashWarning(undefined);
-      await leaveTrashedFolder(targetItems);
-      title.current?.focus();
-    } catch (error) {
-      setNotice(error instanceof APIError ? error.message : 'Could not move the selection to Trash.');
-      await queryClient.invalidateQueries({ queryKey: ['drive', userID] });
-    } finally {
-      setBusy(false);
-    }
+    title.current?.focus();
+    void executeOptimisticDriveTrash(queryClient, userID, {
+      items: freshItems,
+      toastID: driveUndoToast,
+      runUndo: (undo) => void runUndo(undo),
+      onConfirmed: () => { void leaveTrashedFolder(freshItems); },
+    }).finally(() => {
+      for (const item of freshItems) trashingIDsRef.current.delete(item.id);
+    });
   }
 
   async function moveItemsToTrash(targetItems: Item[]) {
-    if (targetItems.length === 0) return;
-    setBusy(true);
+    const freshItems = targetItems.filter((item) => !trashingIDsRef.current.has(item.id));
+    if (freshItems.length === 0) return;
+    for (const item of freshItems) trashingIDsRef.current.add(item.id);
     setNotice('');
-    let impact: TrashImpact | undefined;
+    let handedOff = false;
     try {
-      impact = requireData(await apiClient.POST('/api/v1/drive/trash/impact', {
-        body: { item_ids: targetItems.map((item) => item.id) },
-      }));
-    } catch (error) {
-      if (error instanceof APIError && (error.status === 404 || error.status === 422)) {
-        setNotice(error.message);
-        await queryClient.invalidateQueries({ queryKey: ['drive', userID] });
-        setBusy(false);
+      let impact: TrashImpact | undefined;
+      try {
+        impact = requireData(await apiClient.POST('/api/v1/drive/trash/impact', {
+          body: { item_ids: freshItems.map((item) => item.id) },
+        }));
+      } catch (error) {
+        if (error instanceof APIError && (error.status === 404 || error.status === 422)) {
+          showToast({ tone: 'error', message: error.message });
+          await queryClient.invalidateQueries({ queryKey: ['drive', userID] });
+          return;
+        }
+        // Degrade gracefully when the preflight impact check is temporarily unavailable.
+        setTrashWarning({ location: selectionLocation, items: freshItems });
         return;
       }
-      // Degrade gracefully when the preflight impact check is temporarily unavailable.
-      setTrashWarning({ location: selectionLocation, items: targetItems });
-      setBusy(false);
-      return;
-    }
-    if (impact.active_share_count > 0) {
-      setTrashWarning({ location: selectionLocation, items: targetItems, impact });
-      setBusy(false);
-      return;
-    }
-    try {
-      await submit({ kind: 'trash', items: targetItems });
-      await leaveTrashedFolder(targetItems);
+      if (impact.active_share_count > 0) {
+        setTrashWarning({ location: selectionLocation, items: freshItems, impact });
+        return;
+      }
+      handedOff = true;
+      for (const item of freshItems) selection.deselect(item.id);
+      setTrashWarning(undefined);
       title.current?.focus();
-    } catch (error) {
-      setNotice(error instanceof APIError ? error.message : 'Could not move the selection to Trash.');
-      await queryClient.invalidateQueries({ queryKey: ['drive', userID] });
+      void executeOptimisticDriveTrash(queryClient, userID, {
+        items: freshItems,
+        toastID: driveUndoToast,
+        runUndo: (undo) => void runUndo(undo),
+        onConfirmed: () => { void leaveTrashedFolder(freshItems); },
+      }).finally(() => {
+        for (const item of freshItems) trashingIDsRef.current.delete(item.id);
+      });
     } finally {
-      setBusy(false);
+      if (!handedOff) {
+        for (const item of freshItems) trashingIDsRef.current.delete(item.id);
+      }
     }
   }
 
@@ -744,6 +814,10 @@ export function DriveBrowser({ userID, folder, view, file, preview, select: sele
         event.stopPropagation();
         const action = { kind: operation(event), items: dragItems.current } as const;
         endDrag();
+        if (action.kind === 'move') {
+          void runOptimisticMove(action.items, destination);
+          return;
+        }
         setBusy(true);
         setNotice('');
         void submit(action, destination).catch((error: unknown) => {
@@ -997,7 +1071,8 @@ export function DriveBrowser({ userID, folder, view, file, preview, select: sele
     if (item.id === editingID) {
       return (
         <div className="drive-item-edit">{icon}
-          <DriveNameEditor name={item.name} kind={item.kind} label={'Rename ' + item.name}
+          <DriveNameEditor name={item.name} initialValue={editing?.initialName} initialError={editing?.initialError}
+            kind={item.kind} label={'Rename ' + item.name}
             save={(value) => saveName({ kind: 'rename', item }, value)} cancel={() => {
               setEditing(undefined);
               requestAnimationFrame(() => focusItem(item.id));
@@ -1053,7 +1128,6 @@ export function DriveBrowser({ userID, folder, view, file, preview, select: sele
     {
       id: 'star',
       label: ({ target }) => (target.starred ? 'Unstar' : 'Star'),
-      disabled: () => stars.isPending,
       onSelect: ({ target }) => stars.mutate({ items: [target], starred: !target.starred, showHidden: prefs.showHidden }),
     },
     {
@@ -1107,7 +1181,7 @@ export function DriveBrowser({ userID, folder, view, file, preview, select: sele
         selection.enterTouchMode(singleItem?.id);
       }}>Select</MenuItem>
     )}
-    {selectedItems.length > 0 && <MenuItem className="menu-item" disabled={stars.isPending || !withinBulkLimit}
+    {selectedItems.length > 0 && <MenuItem className="menu-item" disabled={!withinBulkLimit}
       onClick={() => stars.mutate({ items: selectedItems, starred: !selectedItems.every((item) => item.starred) })}>
       {selectedItems.every((item) => item.starred) ? 'Unstar' : 'Star'}
     </MenuItem>}
@@ -1224,7 +1298,7 @@ export function DriveBrowser({ userID, folder, view, file, preview, select: sele
           onClick={() => open({ kind: 'move', items: selectedItems })}>Move to…</MenuItem>}
         {canWrite && <MenuItem className="menu-item" disabled={busy || !canOrganize || !withinBulkLimit}
           onClick={() => open({ kind: 'copy', items: selectedItems })}>Copy to…</MenuItem>}
-        <MenuItem className="menu-item" disabled={stars.isPending || !withinBulkLimit}
+        <MenuItem className="menu-item" disabled={!withinBulkLimit}
           onClick={() => stars.mutate({ items: selectedItems, starred: !selectedItems.every((item) => item.starred) })}>
           {selectedItems.every((item) => item.starred) ? 'Unstar selection' : 'Star selection'}
         </MenuItem>
@@ -1409,7 +1483,7 @@ export function DriveBrowser({ userID, folder, view, file, preview, select: sele
           : <p role="status">Could not open this file.</p>)}
         {!inTrash && !inShared && <>
         {selectedItems.length > 100 && <p role="status">Select up to 100 items for a bulk action.</p>}
-        {(prefs.error || stars.error) && <p className="inline-error" role="alert">{(prefs.error ?? stars.error)?.message}</p>}
+        {prefs.error && <p className="inline-error" role="alert">{prefs.error.message}</p>}
         <p className="drive-notice" role="status">{notice}</p>
         </>}
         {searchActive ? (
@@ -1448,7 +1522,7 @@ export function DriveBrowser({ userID, folder, view, file, preview, select: sele
             {showListing && (items.length > 0 || draftFolder ? (
               <DriveEntries items={items} label={label} layout={layout} sort={sort} order={order}
                 selection={selection} contextActions={itemActions} startDrag={startDrag} endDrag={endDrag} readOnly={readOnly}
-                starsPending={stars.isPending} toggleStar={(item) => stars.mutate({ items: [item], starred: !item.starred })}
+                starsPending={false} toggleStar={(item) => stars.mutate({ items: [item], starred: !item.starred })}
                 dropTarget={dropTarget} ancestors={[...trail]} renderName={(item) => renderItemName(item, <ItemName name={item.name} kind={item.kind} />, entryIcon(item))}
                 setSort={changeSort} editingID={editingID}
                 compact={phone} releaseAfterMenu={phone ? releaseAfterMenu : undefined}
