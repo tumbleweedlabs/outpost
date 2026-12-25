@@ -365,10 +365,11 @@ function buildDeleteSpec(userID: string, change: SyncChangeItem): DeleteSpec | n
         listPredicate: (qk) =>
           qk[0] === 'tasks'
           && qk[1] === userID
-          && (qk[2] === 'list' || qk[2] === 'paged' || qk[2] === 'calendar' || qk[2] === 'linked'),
+          && (qk[2] === 'list' || (qk[2] === 'paged' && qk[3] !== 'trash') || qk[2] === 'calendar' || qk[2] === 'linked'),
         itemMatches: (item) => item.id === id,
         etagPaths: [`/api/v1/tasks/${id}`],
         extraInvalidatePrefixes: [
+          ['tasks', userID, 'paged', 'trash'],
           ['tasks', userID, 'counts'],
           ['tasks', userID, 'tags'],
           ['tasks', userID, 'reminders'],

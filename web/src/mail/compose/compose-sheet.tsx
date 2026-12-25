@@ -703,6 +703,20 @@ export function ComposeSheet({
     if (mode === 'inline') inlineRef.current?.scrollIntoView({ block: 'nearest' });
   }, [mode]);
 
+  useLayoutEffect(() => {
+    if (mode !== 'inline') return undefined;
+    const el = inlineRef.current;
+    if (!el) return undefined;
+    el.setAttribute('data-testid', 'compose-sheet');
+    return () => {
+      // React 19 <Activity mode="hidden"> runs layout cleanups synchronously
+      // when Mail hides and docks this reply, while deferring Fiber unmount
+      // inside the hidden Activity to OffscreenLane. Clearing data-testid here
+      // avoids a brief duplicate compose-sheet node while the docked dialog mounts.
+      el.removeAttribute('data-testid');
+    };
+  }, [mode]);
+
   // Docked and inline sheets both expose a live capture hook so transitions
   // between inline <-> docked (including hiding Mail's <Activity> slot) hand
   // over all typed fields, calendar_invite, and editor selection synchronously.
