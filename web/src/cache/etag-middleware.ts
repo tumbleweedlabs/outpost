@@ -1,6 +1,6 @@
 import type { Middleware } from 'openapi-fetch';
 import { LATEST_SEQ_HEADER, parseLatestSeq } from '../api/query-seq';
-import { isSyncLeaderForUser } from './active-store';
+import { isSyncLeaderForUser, observePreOpenApiSeq } from './active-store';
 import { ETAG_LOOKUP_TIMEOUT_MS, type ETagEntry, type UserCacheStore } from './types';
 
 const EXCLUDED_PATH_RE = /^\/api\/v1\/(?:auth|admin|meta|me|events|sync|jobs|shares)(?:\/|$)/;
@@ -95,6 +95,7 @@ export function createConditionalETagMiddleware(
 
       const store = activeStore();
       const seq = parseLatestSeq(response.headers.get(LATEST_SEQ_HEADER));
+      if (seq !== undefined && store) observePreOpenApiSeq(store.userID, seq);
 
       if (response.status === 304) {
         if (pending && store && store.userID === pending.userID && store.getGeneration() === pending.generation) {
