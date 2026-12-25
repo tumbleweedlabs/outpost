@@ -596,8 +596,15 @@ test.describe('Notes and standalone Drive Markdown', () => {
     await folders.getByRole('button', { name: 'Work', exact: true }).click();
 
     // The list, scrolled down; one tap opens a note over the whole screen.
+    // Virtualized phone lists render rows on demand as the window scrolls.
     const list = page.getByRole('navigation', { name: 'Notes list' });
     const row = list.getByRole('link', { name: /^Note 20/ });
+    await expect(list.getByRole('link').first()).toBeVisible();
+    await expect.poll(async () => {
+      if ((await row.count()) > 0) return true;
+      await page.evaluate(() => window.scrollBy(0, 480));
+      return (await row.count()) > 0;
+    }).toBe(true);
     await row.scrollIntoViewIfNeeded();
     await expect.poll(() => page.evaluate(() => window.scrollY)).toBeGreaterThan(0);
     const listY = await page.evaluate(() => window.scrollY);
@@ -929,7 +936,15 @@ test.describe('Notes and standalone Drive Markdown', () => {
     const tree = page.getByRole('navigation', { name: 'Note Folders' });
     const list = page.getByRole('navigation', { name: 'Notes list' });
     await tree.getByRole('button', { name: 'Many', exact: true }).click();
-    await list.getByRole('link', { name: /^Note 01/ }).click();
+    await expect(list.getByRole('link').first()).toBeVisible();
+    // Scroll the virtualized list down until Note 01 (oldest of 30) mounts.
+    const note01 = list.getByRole('link', { name: /^Note 01/ });
+    await expect.poll(async () => {
+      if ((await note01.count()) > 0) return true;
+      await list.evaluate((element) => { element.scrollTop += 480; });
+      return (await note01.count()) > 0;
+    }).toBe(true);
+    await note01.click();
     await expect(page.getByTestId('note-path')).toHaveText('Notes/Many/Note 01.md');
     const noteURL = page.url().split('?')[0];
     await list.evaluate((element) => { element.scrollTop = 240; });

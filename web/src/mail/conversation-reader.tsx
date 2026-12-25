@@ -1,6 +1,6 @@
 import { CalendarPlus, ChevronsDownUp, ChevronsUpDown, Paperclip, Pencil, Pin, Star, Trash2 } from 'lucide-react';
 import { useQueryClient } from '@tanstack/react-query';
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { apiClient } from '../api/client';
 import { requireData } from '../api/result';
 import type { components } from '../api/schema';
@@ -16,14 +16,16 @@ import {
   type MailFolder,
 } from './api';
 import { useAddMailToCalendar } from './add-to-calendar';
-import { MailAttachments } from './attachments';
+const LazyMailAttachments = lazy(() =>
+  import('./attachments').then((mod) => ({ default: mod.MailAttachments })),
+);
 import { MailBackButton } from './back-button';
 import { PillarBar } from '../shell/pillar-frame';
 import { recordRecentItem } from '../shell/recent-items';
 import { useReportOpenNotificationTarget } from '../notifications/web-push';
 import { AddToTasksMenu } from '../tasks/add-to-tasks';
 import { LinkedTasksList } from '../tasks/linked-tasks';
-import { MailFollowUpControl, type FollowUpControlHandle } from './follow-up-control';
+import type { FollowUpControlHandle } from './follow-up-control';
 import {
   followUpOwnerMessageID,
   isSentMessageEligibleForFollowUp,
@@ -37,7 +39,13 @@ import { reopenDraft, useCompose } from './compose/store';
 import { discardMailDrafts } from './drafts/drafts';
 import { formatAddressDisplay, formatFullDate, formatShortDate, senderInitial } from './format';
 import { MailHTMLBody } from './html-body';
-import { MailInvitation } from './invitation';
+const LazyMailFollowUpControl = lazy(() =>
+  import('./follow-up-control').then((mod) => ({ default: mod.MailFollowUpControl })),
+);
+
+const LazyMailInvitation = lazy(() =>
+  import('./invitation').then((mod) => ({ default: mod.MailInvitation })),
+);
 import { printReader } from './thread-bar';
 import { MailUnsubscribeControl, MailUnsubscribedBanner } from './unsubscribe';
 import './conversation-reader.css';
@@ -807,14 +815,16 @@ function ConversationMessageBody({
         />
         <div className="mail-message-head-actions">
           {canFollowUp && (
-            <MailFollowUpControl
-              ref={followUpControlRef}
-              userID={userID}
-              messageID={message.id}
-              followUp={followUp}
-              zone={zone}
-              shortcut={followUpShortcut}
-            />
+            <Suspense fallback={null}>
+              <LazyMailFollowUpControl
+                ref={followUpControlRef}
+                userID={userID}
+                messageID={message.id}
+                followUp={followUp}
+                zone={zone}
+                shortcut={followUpShortcut}
+              />
+            </Suspense>
           )}
           <AddToTasksMenu
             userID={userID}
@@ -833,7 +843,9 @@ function ConversationMessageBody({
           {replies}
         </div>
       </div>
-      <MailInvitation userID={userID} messageID={message.id} />
+      <Suspense fallback={null}>
+        <LazyMailInvitation userID={userID} messageID={message.id} />
+      </Suspense>
       <MailUnsubscribedBanner userID={userID} message={message} />
 
       {message.has_html ? (
@@ -847,7 +859,11 @@ function ConversationMessageBody({
           (Empty message body)
         </div>
       )}
-      <MailAttachments userID={userID} messageID={message.id} attachments={message.attachments} />
+      {message.attachments && message.attachments.length > 0 && (
+        <Suspense fallback={null}>
+          <LazyMailAttachments userID={userID} messageID={message.id} attachments={message.attachments} />
+        </Suspense>
+      )}
     </div>
   );
 }

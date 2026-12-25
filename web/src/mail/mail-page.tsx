@@ -1,7 +1,7 @@
 import { useQueryClient } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
 import { ChevronLeft, Mail } from 'lucide-react';
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { apiClient } from '../api/client';
 import { requireData } from '../api/result';
 import { useSelectionController } from '../components/selection';
@@ -15,7 +15,11 @@ import { useAddToTasksController } from '../tasks/add-to-tasks';
 import { mailConversationKey, mailMessageKey, type MailMessageDetail } from './api';
 import { openDraft } from './compose/store';
 import type { FolderDialogState } from './folder-manage';
-import { FollowUpPickerDialog, type FollowUpControlHandle } from './follow-up-control';
+import type { FollowUpControlHandle } from './follow-up-control';
+
+const LazyFollowUpPickerDialog = lazy(() =>
+  import('./follow-up-control').then((mod) => ({ default: mod.FollowUpPickerDialog })),
+);
 import {
   newestEligibleSentMessageID,
   type MailActiveFollowUp,
@@ -25,6 +29,7 @@ import { MailDialogs } from './mail-dialogs';
 import type { MailListSort } from './mail-list-groups';
 import { MailListPane } from './mail-list-pane';
 import type { ListRow } from './mail-list-rows';
+import type { MailListHandle } from './mail-virtual-items';
 import { MailReadingPane } from './mail-reading-pane';
 import { MailSidebar } from './mail-sidebar';
 import { useMailDensity, useMailLayout } from './reading-layout';
@@ -145,6 +150,7 @@ export function MailPage({
   const followUpRowSeqRef = useRef(0);
   const mountedRef = useRef(true);
   const listPaneRef = useRef<HTMLElement>(null);
+  const listHandleRef = useRef<MailListHandle | null>(null);
   const conversationToggleReadRef = useRef<(() => void) | null>(null);
   const followUpControlRef = useRef<FollowUpControlHandle | null>(null);
 
@@ -524,6 +530,7 @@ export function MailPage({
       triage.viewsPickerRows !== null ||
       triage.snoozeRows !== null,
     listPaneRef,
+    listHandleRef,
     view,
     rowSelection,
     reading,
@@ -790,6 +797,7 @@ export function MailPage({
                     userID={userID}
                     phone={phone}
                     listPaneRef={listPaneRef}
+                    listHandleRef={listHandleRef}
                     readerSolePane={readerSolePane}
                     selecting={selecting}
                     mailboxesButton={mailboxesButton}
@@ -859,13 +867,15 @@ export function MailPage({
         }}
       />
       {followUpDialogTarget && (
-        <FollowUpPickerDialog
-          userID={userID}
-          messageID={followUpDialogTarget.messageID}
-          initialFollowUp={followUpDialogTarget.followUp}
-          zone={view.zone}
-          onClose={() => setFollowUpDialogTarget(null)}
-        />
+        <Suspense fallback={null}>
+          <LazyFollowUpPickerDialog
+            userID={userID}
+            messageID={followUpDialogTarget.messageID}
+            initialFollowUp={followUpDialogTarget.followUp}
+            zone={view.zone}
+            onClose={() => setFollowUpDialogTarget(null)}
+          />
+        </Suspense>
       )}
     </PillarLayout>
   );
