@@ -21,10 +21,15 @@ type ContactBirthdayProjectionFunc func(firstName, lastName, organization, card 
 // deduplicated normalized lowercase valid email addresses.
 type ContactEmailsFunc func(card string) (string, error)
 
+// ContactAddressesFunc projects a Contact's vCard ADR postal addresses into a
+// JSON array of normalized address records for migration backfill.
+type ContactAddressesFunc func(firstName, lastName, organization, card string) (string, error)
+
 var (
 	contactHasEmbeddedPhotoFn   atomic.Pointer[ContactHasEmbeddedPhotoFunc]
 	contactBirthdayProjectionFn atomic.Pointer[ContactBirthdayProjectionFunc]
 	contactEmailsFn             atomic.Pointer[ContactEmailsFunc]
+	contactAddressesFn          atomic.Pointer[ContactAddressesFunc]
 )
 
 // RegisterContactHasEmbeddedPhoto installs the vCard embedded-photo check used
@@ -61,6 +66,18 @@ func RegisterContactEmails(fn ContactEmailsFunc) {
 		return
 	}
 	contactEmailsFn.Store(&fn)
+}
+
+// RegisterContactAddresses installs the vCard ADR postal address projection
+// used by the outpost_contact_addresses SQLite scalar function during
+// migration backfill. It is called from internal/contacts's init so
+// internal/db does not import internal/contacts.
+func RegisterContactAddresses(fn ContactAddressesFunc) {
+	if fn == nil {
+		contactAddressesFn.Store(nil)
+		return
+	}
+	contactAddressesFn.Store(&fn)
 }
 
 func init() {
@@ -102,5 +119,17 @@ func init() {
 			}
 			card, _ := args[0].(string)
 			return (*fn)(card)
+		})
+	sqlite.MustRegisterDeterministicScalarFunction("outpost_contact_addresses", 4,
+		func(_ *sqlite.FunctionContext, args []driver.Value) (driver.Value, error) {
+			fn := contactAddressesFn.Load()
+			if fn == nil {
+				return nil, errors.New("db: contact addresses function not registered; import internal/contacts")
+			}
+			firstName, _ := args[0].(string)
+			lastName, _ := args[1].(string)
+			organization, _ := args[2].(string)
+			card, _ := args[3].(string)
+			return (*fn)(firstName, lastName, organization, card)
 		})
 }
