@@ -160,6 +160,21 @@ func TestCalendarLocationSuggestionsContactsAndDeduplication(t *testing.T) {
 		t.Fatalf("q=123 pine did not deduplicate past event against Contact address: %+v", pineHits.Items)
 	}
 
+	// 3b. Multi-word token matching works across comma punctuation and across
+	//     Contact name + city fields.
+	multiAddrHits := getLocationSuggestionsHTTP(t, f, f.AliceCookie, url.Values{"q": {"123 Pine St Seattle"}})
+	if len(multiAddrHits.Items) != 1 || multiAddrHits.Items[0].Value != "123 Pine St, Seattle, WA 98101" {
+		t.Fatalf("q='123 Pine St Seattle' hits = %+v, want Mom's address", multiAddrHits.Items)
+	}
+	multiMetaHits := getLocationSuggestionsHTTP(t, f, f.AliceCookie, url.Values{"q": {"Mom Seattle"}})
+	if len(multiMetaHits.Items) != 1 || multiMetaHits.Items[0].Value != "123 Pine St, Seattle, WA 98101" {
+		t.Fatalf("q='Mom Seattle' hits = %+v, want Mom's address", multiMetaHits.Items)
+	}
+	multiPastHits := getLocationSuggestionsHTTP(t, f, f.AliceCookie, url.Values{"q": {"Tamarind Seattle"}})
+	if len(multiPastHits.Items) != 1 || multiPastHits.Items[0].Source != "past_event" {
+		t.Fatalf("q='Tamarind Seattle' hits = %+v, want Tamarind Tree past event", multiPastHits.Items)
+	}
+
 	// 4. Trashed event location is excluded.
 	ghostHits := getLocationSuggestionsHTTP(t, f, f.AliceCookie, url.Values{"q": {"Ghost"}})
 	if len(ghostHits.Items) != 0 {
@@ -189,18 +204,23 @@ func TestCalendarLocationSuggestionsExcludesVideoConferenceURLs(t *testing.T) {
 
 	excluded := []string{
 		"https://meet.google.com/abc-defg-hij",
+		"https://g.co/meet/outpost-standup",
 		"https://us04web.zoom.us/j/1234567890?pwd=secret",
 		"http://zoom.us/j/987654321",
 		"zoom.us/j/555444333",
 		"https://teams.microsoft.com/l/meetup-join/19%3ameeting_abc",
+		"https://teams.cloud.microsoft/l/meetup-join/19%3ameeting_cloud",
+		"https://gov.teams.microsoft.us/l/meetup-join/19%3ameeting_gov",
 		"https://acme.webex.com/meet/alice",
 		"https://meet.jit.si/OutpostStandup",
 		"<https://whereby.com/room-1>",
 		"https://facetime.apple.com/join#v=1",
+		"https://discord.gg/outpost-call",
+		"https://discord.com/channels/123456/789012",
+		"https://discordapp.com/invite/outpost-room",
 	}
-	for i, loc := range excluded {
+	for _, loc := range excluded {
 		createTimedEventWithLocation(t, f, cal.ID, "Call", loc, "2027-04-14T10:00:00", "2027-04-14T11:00:00")
-		_ = i
 	}
 
 	kept := []string{
@@ -269,6 +289,61 @@ func TestCalendarLocationSuggestionsRankingAndCasing(t *testing.T) {
 	prefixHits := getLocationSuggestionsHTTP(t, f, f.AliceCookie, url.Values{"q": {"Vic"}})
 	if len(prefixHits.Items) != 2 || prefixHits.Items[0].Value != "Victrola Coffee Roasters" {
 		t.Fatalf("q=Vic expected prefix match first, got %+v", prefixHits.Items)
+	}
+}
+
+func TestCalendarLocationSuggestionsFarFutureAndRecurringRanking(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2027, 4, 15, 12, 0, 0, 0, time.UTC)
+	f := newSingleUserCalendarFixture(t, testutil.WithStartTime(now), noExternalCallsOption(t))
+	cal := createCalendarHTTP(t, f)
+
+	// 1. Far-future event (year 2035) must neither skew past-event decay nor
+	//    outrank recent real visits.
+	createTimedEventWithLocation(t, f, cal.ID, "World Fair", "Far Future Dome", "2035-06-01T10:00:00", "2035-06-01T12:00:00")
+
+	// 2. Recent one-off visit (yesterday) vs stale one-off visit (6 months ago).
+	createTimedEventWithLocation(t, f, cal.ID, "Recent", "Recent Bistro", "2027-04-14T12:00:00", "2027-04-14T13:00:00")
+	createTimedEventWithLocation(t, f, cal.ID, "Stale", "Stale Hall", "2026-10-15T12:00:00", "2026-10-15T13:00:00")
+
+	// 3. Long-running weekly recurring series started 2 years ago with recent
+	//    occurrences up to this week: must outrank both stale and single recent
+	//    one-offs because occurrences up to now drive recency and frequency.
+	weeklyICS := strings.Join([]string{
+		"BEGIN:VCALENDAR",
+		"VERSION:2.0",
+		"PRODID:-//Test//EN",
+		"BEGIN:VEVENT",
+		"UID:weekly-gym@example.test",
+		"DTSTAMP:20250101T000000Z",
+		"DTSTART:20250410T180000Z",
+		"DTEND:20250410T190000Z",
+		"RRULE:FREQ=WEEKLY",
+		"SUMMARY:Climbing Club",
+		"LOCATION:Bouldering Project Seattle",
+		"END:VEVENT",
+		"END:VCALENDAR",
+		"",
+	}, "\r\n")
+	createCalendarEventHTTP(t, f, map[string]any{
+		"calendar_id": cal.ID,
+		"icalendar":   weeklyICS,
+	}, "")
+
+	got := getLocationSuggestionsHTTP(t, f, f.AliceCookie, nil)
+	wantOrder := []string{
+		"Bouldering Project Seattle",
+		"Recent Bistro",
+		"Stale Hall",
+		"Far Future Dome",
+	}
+	if len(got.Items) != len(wantOrder) {
+		t.Fatalf("got %d items (%+v), want %d (%v)", len(got.Items), got.Items, len(wantOrder), wantOrder)
+	}
+	for i, want := range wantOrder {
+		if got.Items[i].Value != want {
+			t.Fatalf("item[%d] = %q, want %q (all=%+v)", i, got.Items[i].Value, want, got.Items)
+		}
 	}
 }
 

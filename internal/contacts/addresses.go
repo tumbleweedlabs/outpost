@@ -4,11 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"strings"
-	"unicode"
-
-	"golang.org/x/text/unicode/norm"
 
 	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
+	"github.com/tumbleweedlabs/outpost/internal/fts"
 )
 
 // ProjectedAddress is one normalized postal address projected from a Contact's
@@ -24,7 +22,9 @@ type ProjectedAddress struct {
 
 // FormatAddress formats a vCard ADR into a clean, single-line postal address
 // suitable for insertion into an iCalendar LOCATION property. It never
-// includes private Contact names or address labels.
+// includes private Contact names or address labels, and requires at least a
+// street/extended/PO box line, locality/city, or postal code so bare
+// country-only or region-only entries are not suggested as street addresses.
 func FormatAddress(addr *Address) string {
 	if addr == nil {
 		return ""
@@ -39,6 +39,10 @@ func FormatAddress(addr *Address) string {
 	region := cleanAddressComponent(addr.Region)
 	postal := cleanAddressComponent(addr.PostalCode)
 	country := cleanAddressComponent(addr.Country)
+
+	if len(streetParts) == 0 && locality == "" && postal == "" {
+		return ""
+	}
 
 	segments := make([]string, 0, 4)
 	if len(streetParts) > 0 {
@@ -75,33 +79,6 @@ func cleanAddressComponent(raw string) string {
 	return strings.Join(cleaned, ", ")
 }
 
-func normalizeAddressKey(s string) string {
-	return strings.ToLower(strings.Join(strings.Fields(strings.TrimSpace(s)), " "))
-}
-
-// foldAddressSearch lowercases, collapses whitespace, and strips combining
-// diacritic marks so queries like "elodie" or "cafe" match "Élodie" or "Café".
-func foldAddressSearch(s string) string {
-	var b strings.Builder
-	b.Grow(len(s))
-	lastSpace := true
-	for _, r := range norm.NFKD.String(s) {
-		if unicode.Is(unicode.Mn, r) {
-			continue
-		}
-		if unicode.IsSpace(r) {
-			if !lastSpace {
-				b.WriteByte(' ')
-				lastSpace = true
-			}
-			continue
-		}
-		b.WriteRune(unicode.ToLower(r))
-		lastSpace = false
-	}
-	return strings.TrimSpace(b.String())
-}
-
 func resolveContactDisplayName(firstName, lastName, organization string, fields Fields) string {
 	if name := strings.TrimSpace(fields.DisplayName); name != "" {
 		return name
@@ -133,7 +110,7 @@ func ProjectContactAddresses(firstName, lastName, organization, card string) []P
 		if formatted == "" {
 			continue
 		}
-		normKey := normalizeAddressKey(formatted)
+		normKey := fts.NormalizeLocationKey(formatted)
 		if normKey == "" {
 			continue
 		}
@@ -150,7 +127,7 @@ func ProjectContactAddresses(firstName, lastName, organization, card string) []P
 		if label != "" {
 			searchParts = append(searchParts, label)
 		}
-		searchText := foldAddressSearch(strings.Join(searchParts, " "))
+		searchText := fts.FoldSearchText(strings.Join(searchParts, " "))
 		if searchText == "" {
 			searchText = normKey
 		}

@@ -66,6 +66,32 @@ func TestFormatAddressAndProjectContactAddresses(t *testing.T) {
 		}
 	})
 
+	t.Run("skips bare country-only and region-only addresses lacking street, city, or postal code", func(t *testing.T) {
+		card := strings.Join([]string{
+			"BEGIN:VCARD",
+			"VERSION:4.0",
+			"UID:bare-country-adr",
+			"FN:Country Only",
+			"ADR:;;;;;;USA",
+			"ADR:;;;;WA;;USA",
+			"ADR:;;;;WA;;",
+			"ADR:;;;;;98101;USA",
+			"ADR:;;;Seattle;;;",
+			"END:VCARD",
+			"",
+		}, "\r\n")
+		got := contacts.ProjectContactAddresses("Country", "Only", "", card)
+		if len(got) != 2 {
+			t.Fatalf("ProjectContactAddresses len = %d, want 2 (postal-only and locality-only): %+v", len(got), got)
+		}
+		if got[0].FormattedAddress != "98101, USA" {
+			t.Fatalf("got[0].FormattedAddress = %q, want %q", got[0].FormattedAddress, "98101, USA")
+		}
+		if got[1].FormattedAddress != "Seattle" {
+			t.Fatalf("got[1].FormattedAddress = %q, want %q", got[1].FormattedAddress, "Seattle")
+		}
+	})
+
 	t.Run("falls back to structured name and organization when FN is absent", func(t *testing.T) {
 		card := "BEGIN:VCARD\r\nVERSION:4.0\r\nUID:org-adr\r\nORG:Tamarind Tree\r\nADR:;;1036 S Jackson St;Seattle;WA;98104;\r\nEND:VCARD\r\n"
 		got := contacts.ProjectContactAddresses("", "", "Tamarind Tree", card)
@@ -397,18 +423,62 @@ func TestContactAddressesSyncLifecycle(t *testing.T) {
 }
 
 // TestEveryContactWritePrimitiveSyncsContactAddresses fails if any non-test
-// function anywhere under internal/ calls CreateContact or UpdateContact on
-// sqlcgen.Queries without routing through SyncContactAddressesTx.
+// function anywhere under internal/ calls sqlcgen.Queries CreateContact or
+// UpdateContact (regardless of receiver variable name) without routing through
+// SyncContactAddressesTx.
 func TestEveryContactWritePrimitiveSyncsContactAddresses(t *testing.T) {
 	t.Parallel()
 
-	rawMutations := map[string]bool{
-		"CreateContact": true,
-		"UpdateContact": true,
+	rawMutations := map[string]string{
+		"CreateContact": "CreateContactParams",
+		"UpdateContact": "UpdateContactParams",
 	}
 	syncHelpers := map[string]bool{
 		"SyncContactAddressesTx": true,
 		"syncContactAddressesTx": true,
+	}
+
+	isSQLCQueriesType := func(expr ast.Expr) bool {
+		if star, ok := expr.(*ast.StarExpr); ok {
+			expr = star.X
+		}
+		sel, ok := expr.(*ast.SelectorExpr)
+		if !ok || sel.Sel.Name != "Queries" {
+			return false
+		}
+		ident, ok := sel.X.(*ast.Ident)
+		return ok && ident.Name == "sqlcgen"
+	}
+
+	isSQLCQueriesExpr := func(expr ast.Expr, queryIdents map[string]bool) bool {
+		switch v := expr.(type) {
+		case *ast.Ident:
+			return queryIdents[v.Name]
+		case *ast.CallExpr:
+			if sel, ok := v.Fun.(*ast.SelectorExpr); ok {
+				if sel.Sel.Name == "Queries" {
+					return true
+				}
+				if sel.Sel.Name == "New" {
+					if ident, ok := sel.X.(*ast.Ident); ok && ident.Name == "sqlcgen" {
+						return true
+					}
+				}
+			}
+		}
+		return false
+	}
+
+	argHasParamsType := func(args []ast.Expr, wantType string) bool {
+		if len(args) != 2 {
+			return false
+		}
+		comp, ok := args[1].(*ast.CompositeLit)
+		if !ok {
+			return false
+		}
+		sel, ok := comp.Type.(*ast.SelectorExpr)
+		return ok && sel.Sel.Name == wantType
 	}
 
 	internalRoot := filepath.Clean("..")
@@ -439,6 +509,50 @@ func TestEveryContactWritePrimitiveSyncsContactAddresses(t *testing.T) {
 			if !ok || fn.Body == nil {
 				continue
 			}
+			// Track every local/parameter identifier typed *sqlcgen.Queries or
+			// initialized from sqlcgen.New(...) / .Queries(), regardless of name.
+			queryIdents := map[string]bool{}
+			if fn.Type != nil && fn.Type.Params != nil {
+				for _, field := range fn.Type.Params.List {
+					if isSQLCQueriesType(field.Type) {
+						for _, ident := range field.Names {
+							queryIdents[ident.Name] = true
+						}
+					}
+				}
+			}
+			ast.Inspect(fn.Body, func(n ast.Node) bool {
+				switch stmt := n.(type) {
+				case *ast.FuncLit:
+					if stmt.Type != nil && stmt.Type.Params != nil {
+						for _, field := range stmt.Type.Params.List {
+							if isSQLCQueriesType(field.Type) {
+								for _, ident := range field.Names {
+									queryIdents[ident.Name] = true
+								}
+							}
+						}
+					}
+				case *ast.AssignStmt:
+					if len(stmt.Lhs) == len(stmt.Rhs) {
+						for i, rhs := range stmt.Rhs {
+							if isSQLCQueriesExpr(rhs, queryIdents) {
+								if ident, ok := stmt.Lhs[i].(*ast.Ident); ok {
+									queryIdents[ident.Name] = true
+								}
+							}
+						}
+					}
+				case *ast.ValueSpec:
+					if isSQLCQueriesType(stmt.Type) {
+						for _, ident := range stmt.Names {
+							queryIdents[ident.Name] = true
+						}
+					}
+				}
+				return true
+			})
+
 			var mutations []string
 			hasSync := false
 			ast.Inspect(fn.Body, func(n ast.Node) bool {
@@ -452,8 +566,8 @@ func TestEveryContactWritePrimitiveSyncsContactAddresses(t *testing.T) {
 						hasSync = true
 					}
 				case *ast.SelectorExpr:
-					if rawMutations[fun.Sel.Name] {
-						if ident, ok := fun.X.(*ast.Ident); ok && ident.Name == "q" {
+					if paramsType, ok := rawMutations[fun.Sel.Name]; ok {
+						if isSQLCQueriesExpr(fun.X, queryIdents) || argHasParamsType(call.Args, paramsType) {
 							mutations = append(mutations, fun.Sel.Name)
 						}
 					}

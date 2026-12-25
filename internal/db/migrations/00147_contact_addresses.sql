@@ -17,9 +17,6 @@ CREATE TABLE contact_addresses (
 CREATE INDEX idx_contact_addresses_workspace_norm
     ON contact_addresses(workspace_id, normalized_address, contact_id, position);
 
-CREATE INDEX idx_contact_addresses_contact
-    ON contact_addresses(contact_id);
-
 -- OFFSET prevents SQLite from flattening the scalar UDF call across projections.
 INSERT INTO contact_addresses (
     workspace_id,
@@ -52,6 +49,5 @@ JOIN json_each(src.addresses_json) addr
 WHERE CAST(addr.value->>'formatted_address' AS TEXT) <> '';
 
 -- +goose Down
-DROP INDEX IF EXISTS idx_contact_addresses_contact;
 DROP INDEX IF EXISTS idx_contact_addresses_workspace_norm;
 DROP TABLE IF EXISTS contact_addresses;
