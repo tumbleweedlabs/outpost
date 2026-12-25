@@ -7,6 +7,7 @@ import { AdminNotices } from '../admin/notices';
 import { StepUpProvider } from '../account/step-up';
 import { apiClient } from '../api/client';
 import { endSession, instanceQuery, preferencesQuery, profileQuery, useCapabilities } from '../api/queries';
+import { useWorkspaceCacheHydration, wipeUserCacheBounded } from '../cache/use-cache-hydration';
 import { CalendarReminderToasts } from '../calendar/reminder-toasts';
 import { applyServerAppearance, useAppearanceSyncEnabled } from '../appearance/use-appearance';
 import { DriveUploads } from '../drive/uploads';
@@ -82,6 +83,7 @@ function WorkspaceChrome({ user }: { user: User }) {
   const phoneHeader = usePhoneHeaderScroll(headerRef, mainRef, scrollResetKey);
   const activeCoreAppMatch = useActiveCoreAppMatch();
   const activeCoreApp = activeCoreAppMatch?.app ?? null;
+  const cacheHydrationReady = useWorkspaceCacheHydration(user.id, activeCoreApp, queryClient);
   const [lastUrlByApp, setLastUrlByApp] = useState<LastUrlByApp>(() =>
     recordLastAppUrl({}, activeCoreAppMatch),
   );
@@ -213,7 +215,16 @@ function WorkspaceChrome({ user }: { user: User }) {
       }
       clearAllDraftsForUser(user.id);
       forgetHiddenNotices();
-      await clearNoteDrafts(user.id).catch(() => undefined);
+      await Promise.all([
+        new Promise<void>((resolve) => {
+          const timer = setTimeout(resolve, 500);
+          void clearNoteDrafts(user.id).then(
+            () => { clearTimeout(timer); resolve(); },
+            () => { clearTimeout(timer); resolve(); },
+          );
+        }),
+        wipeUserCacheBounded(user.id),
+      ]);
       return true;
     },
     onSuccess: (sessionEnded) => {
@@ -254,7 +265,9 @@ function WorkspaceChrome({ user }: { user: User }) {
                     </Suspense>
                   )}
                   {user.is_admin && <AdminNotices userID={user.id} />}
-                  <AppActivityHost userID={user.id} activeMatch={activeCoreAppMatch} />
+                  {cacheHydrationReady && (
+                    <AppActivityHost userID={user.id} activeMatch={activeCoreAppMatch} />
+                  )}
                   {activeCoreAppMatch === null ? (
                     <div className="app-activity-slot" data-activity-state="visible">
                       <Outlet />
