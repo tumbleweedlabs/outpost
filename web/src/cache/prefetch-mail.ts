@@ -83,10 +83,12 @@ async function resolveRemainingInlineImages(
   doc: MailMessageHTML,
   signal: AbortSignal,
 ): Promise<MailMessageHTML> {
-  const images = doc.inline_images ?? [];
+  const images = (doc.inline_images ?? []).filter(
+    (image) => doc.html.includes(`"${image.url}"`) || doc.html.includes(`&#34;${image.url}&#34;`),
+  );
   if (images.length === 0) return doc;
   let html = doc.html;
-  let budget = MAX_INLINE_DATA_CHARS;
+  let budget = Math.max(0, MAX_INLINE_DATA_CHARS - doc.html.length);
   for (const image of images) {
     throwIfAborted(signal);
     try {
