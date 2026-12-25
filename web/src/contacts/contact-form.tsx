@@ -202,10 +202,8 @@ export function ContactForm({ card, etag, pending, saveDisabled = false, changed
       return;
     }
     if (changed || saveDisabled) return false;
-    attemptSave();
-    // Stay mounted and keep the phone Back entry armed until validation passes
-    // and the async save completes (onSuccess unmounts and pops/replaces cleanly).
-    return false;
+    if (!attemptSave()) return false;
+    return;
   }
 
   const cancelButton = (

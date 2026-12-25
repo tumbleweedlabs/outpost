@@ -58,7 +58,7 @@ test.describe('Notes and standalone Drive Markdown', () => {
     await move.getByRole('button', { name: 'Move', exact: true }).click();
     await expect(page.getByTestId('note-path')).toHaveText('Notes/Projects/Zulu.md');
     const notePath = new URL(page.url()).pathname;
-    expect(await readFile(join(vault, 'Zulu.md'), 'utf8')).toBe(zuluContent);
+    await expect.poll(() => readFile(join(vault, 'Zulu.md'), 'utf8').catch(() => null)).toBe(zuluContent);
 
     // New folder is named in place, in the selected folder, and opens.
     await page.getByRole('button', { name: 'New folder', exact: true }).click();
@@ -71,7 +71,7 @@ test.describe('Notes and standalone Drive Markdown', () => {
     await list.getByRole('link', { name: /^Alpha/ }).dragTo(drafts);
     await drafts.click();
     await expect(list.getByRole('link', { name: /^Alpha/ })).toBeVisible();
-    expect(await readFile(join(vault, 'Ideas', 'Drafts', 'Alpha.md'), 'utf8')).toBe('# Alpha\n');
+    await expect.poll(() => readFile(join(vault, 'Ideas', 'Drafts', 'Alpha.md'), 'utf8').catch(() => null)).toBe('# Alpha\n');
 
     await page.goto('/drive');
     await page.getByRole('table', { name: 'All files list' }).getByRole('link', { name: 'Notes', exact: true }).click();

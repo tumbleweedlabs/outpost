@@ -15,6 +15,10 @@ import { openCompose } from '../mail/compose/store';
 import type { AddressBook } from './contact-bulk-dialog';
 import { groupDropKey, type ContactDropController } from './contact-drag';
 import { useHeldCount } from './held-deletes';
+import {
+  executeContactGroupPermanentDelete,
+  executeOptimisticContactGroupToggle,
+} from './optimistic';
 import './contact-groups.css';
 
 type Group = components['schemas']['GroupSummary'];
@@ -76,17 +80,47 @@ function useGroupMutation(scope: Scope) {
           params: { path: { id: scope.bookID } },
           headers: { 'Idempotency-Key': action.key }, body: { name: action.name },
         }));
-        return;
+        return { optimistic: false as const };
+      }
+      // Keep Delete permanently, Create, and Rename strictly server-confirmed;
+      // apply instant optimistic UI with rollback for Contact Group membership toggles.
+      if (action.kind === 'edit') {
+        const addIDs = action.body.add_contact_ids;
+        const removeIDs = action.body.remove_contact_ids;
+        if (addIDs && addIDs.length > 0) {
+          await executeOptimisticContactGroupToggle(cache, scope.userID, {
+            bookID: scope.bookID,
+            group: action.group,
+            contactIDs: addIDs,
+            mode: 'add',
+            onRefresh: () => refreshContactGroups(cache, scope),
+          });
+          return { optimistic: true as const };
+        }
+        if (removeIDs && removeIDs.length > 0) {
+          await executeOptimisticContactGroupToggle(cache, scope.userID, {
+            bookID: scope.bookID,
+            group: action.group,
+            contactIDs: removeIDs,
+            mode: 'remove',
+            onRefresh: () => refreshContactGroups(cache, scope),
+          });
+          return { optimistic: true as const };
+        }
+      }
+      if (action.kind === 'delete') {
+        await executeContactGroupPermanentDelete(cache, scope.userID, scope.bookID, action.group);
+        return { optimistic: true as const };
       }
       const params = { path: { id: action.group.id } };
       const headers = { 'If-Match': action.group.etag };
-      if (action.kind === 'delete') {
-        checkResponse(await apiClient.DELETE('/api/v1/contact-groups/{id}', { params, headers }));
-      } else {
-        requireData(await apiClient.PATCH('/api/v1/contact-groups/{id}', { params, headers, body: action.body }));
-      }
+      requireData(await apiClient.PATCH('/api/v1/contact-groups/{id}', { params, headers, body: action.body }));
+      return { optimistic: false as const };
     },
-    onSuccess: () => refreshContactGroups(cache, scope),
+    onSuccess: (result) => {
+      if (result.optimistic) return;
+      return refreshContactGroups(cache, scope);
+    },
     onError: (error) => {
       if (groupChanged(error)) return refreshContactGroups(cache, scope);
     },
@@ -371,10 +405,10 @@ export function GroupAssignment({ scope, contactIDs, existing, bulk, initialGrou
     <form className="contact-group-assignment" onSubmit={(event) => {
       event.preventDefault();
       if (!selected || !contactIDs.length || pending) return;
-      mutation.mutate({ kind: 'edit', group: selected, body: { add_contact_ids: contactIDs } }, { onSuccess: () => {
-        setGroupID('');
-        complete?.(contactIDs);
-      } });
+      const assigned = [...contactIDs];
+      mutation.mutate({ kind: 'edit', group: selected, body: { add_contact_ids: assigned } });
+      setGroupID('');
+      complete?.(assigned);
     }}>
       {choices.length > 0 && <>
         <label htmlFor={fieldID}>{bulk ? 'Group for selected Contacts' : 'Group for this Contact'}</label>
@@ -400,31 +434,22 @@ export function GroupAssignment({ scope, contactIDs, existing, bulk, initialGrou
   );
 }
 
+const groupToggleToast = 'contacts-group-toggle';
+
 export function useAddContactsToGroup(userID: string) {
   const cache = useQueryClient();
   return useMutation({
-    mutationFn: async ({ group, contactIDs }: { group: Group; contactIDs: string[] }) =>
-      requireData(await apiClient.PATCH('/api/v1/contact-groups/{id}', {
-        params: { path: { id: group.id } },
-        headers: { 'If-Match': group.etag },
-        body: { add_contact_ids: contactIDs },
-      })),
-    onSuccess: async (_, { group, contactIDs }) => {
-      showToast({
-        message: `Added ${contactIDs.length === 1 ? '1 contact' : contactIDs.length + ' contacts'} to ${group.name}`,
-      });
-      await refreshContactGroups(cache, { userID, bookID: group.address_book_id });
-    },
-    onError: async (error, { group }) => {
-      showToast({
-        tone: 'error',
-        message: `Could not add to ${group.name}`,
-        detail: groupChanged(error) ? 'The group changed somewhere else. Try again.' : error.message,
-      });
-      if (groupChanged(error)) {
-        await refreshContactGroups(cache, { userID, bookID: group.address_book_id });
-      }
-    },
+    mutationFn: ({ group, contactIDs }: { group: Group; contactIDs: string[] }) =>
+      executeOptimisticContactGroupToggle(cache, userID, {
+        bookID: group.address_book_id,
+        group,
+        contactIDs,
+        mode: 'add',
+        toastID: groupToggleToast,
+        showSuccessToast: true,
+        rethrow: true,
+        onRefresh: () => refreshContactGroups(cache, { userID, bookID: group.address_book_id }),
+      }),
   });
 }
 
@@ -438,15 +463,14 @@ export function AddToGroupMenu({ scope, contactIDs, disabled, complete }: {
   const { groups, query } = useBookGroups(scope);
   const addMembers = useAddContactsToGroup(scope.userID);
   function add(group: Group) {
-    const ids = contactIDs;
-    addMembers.mutate({ group, contactIDs: ids }, {
-      onSuccess: () => complete(ids),
-    });
+    const ids = [...contactIDs];
+    addMembers.mutate({ group, contactIDs: ids });
+    complete(ids);
   }
   return (
     <Menu side="bottom" align="start" label="Add to group" trigger={
       <MenuTrigger render={<IconButton icon={Users} label="Add to group"
-        disabled={disabled || addMembers.isPending || !contactIDs.length} />} />}>
+        disabled={disabled || !contactIDs.length} />} />}>
       {groups.map((group) => (
         <MenuItem key={group.id} className="menu-item" onClick={() => add(group)}>{group.name}</MenuItem>
       ))}
@@ -491,7 +515,7 @@ export function ContactGroupChips({ scope, contactID, readOnly, assigning, doneA
           <li key={group.id}>
             <span>{group.name}</span>
             {!readOnly && <Tip side="bottom" label={'Remove from ' + group.name}>
-              <button type="button" className="contact-group-chip-remove" aria-label={'Remove from ' + group.name} disabled={mutation.isPending}
+              <button type="button" className="contact-group-chip-remove" aria-label={'Remove from ' + group.name}
                 onClick={() => mutation.mutate({ kind: 'edit', group, body: { remove_contact_ids: [contactID] } })}>
                 <X size={12} strokeWidth={1.75} aria-hidden="true" />
               </button>
@@ -510,13 +534,13 @@ export function ContactGroupChips({ scope, contactID, readOnly, assigning, doneA
             onClick={() => void query.fetchNextPage({ cancelRefetch: false })}>Try again</button>
         </div>
       )}
-      {(mutation.error || (query.error && !query.isFetchNextPageError)) && (
-        <p role="alert">{(mutation.error || query.error)?.message}</p>
+      {query.error && !query.isFetchNextPageError && (
+        <p role="alert">{query.error.message}</p>
       )}
       {assigning && !readOnly && <Dialog title="Add to group" testID="contact-group-dialog" variant="account" finalFocus={finalFocus}
         close={() => doneAssigning?.()}>
         {query.isSuccess
-          ? <GroupAssignment scope={scope} contactIDs={[contactID]} existing={memberships} disabled={mutation.isPending}
+          ? <GroupAssignment scope={scope} contactIDs={[contactID]} existing={memberships}
             complete={() => doneAssigning?.()} empty={<p>This contact is already in every group.</p>} />
           : <p role="status">Loading groups…</p>}
       </Dialog>}

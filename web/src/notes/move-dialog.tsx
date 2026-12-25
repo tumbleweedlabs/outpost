@@ -1,16 +1,23 @@
-import { useQueryClient } from '@tanstack/react-query';
+import { useQueryClient, type QueryClient } from '@tanstack/react-query';
 import { ChevronRight, Folder, FolderPlus } from 'lucide-react';
 import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
 import { apiClient } from '../api/client';
 import { APIError, requireData } from '../api/result';
 import { Dialog } from '../components/ui/dialog';
 import { ListEnd } from '../components/ui/list-end';
-import { showToast } from '../components/ui/toast';
+import { closeToast, showToast } from '../components/ui/toast';
+import { claimSharedToastToken, isLatestSharedToastToken } from '../lib/optimistic';
 import { DriveFolderPicker } from '../drive/folder-picker';
 import { useListing, type Item } from '../drive/listing';
 import { runDriveAction } from '../drive/organize';
 import { canTransferTo } from '../drive/transfer';
 import { useNoteFolders, type NoteFolder } from './api';
+import {
+  beginNotesOptimistic,
+  createNoteFolderMoveTransform,
+  createNotesMoveTransform,
+  resolveCachedNoteFolderInfo,
+} from './optimistic';
 
 /** What a move needs to know about the note. */
 export interface MovableNote {
@@ -43,15 +50,89 @@ function errorMessage(reason: unknown, kind: 'note' | 'folder' = 'note') {
  * refreshes what shows the notes. Rejects when the move fails; an Undo failure
  * is a toast.
  */
-export async function moveNotesWithUndo({ notes, destination, destinationName, after }: {
-  notes: readonly MovableNote[]; destination?: string; destinationName?: string; after: () => Promise<void> | void;
+export async function moveNotesWithUndo({
+  notes,
+  destination,
+  destinationName,
+  after,
+  queryClient,
+  userID,
+  onConfirmed,
+  onError,
+}: {
+  notes: readonly (MovableNote & { name?: string; pinned?: boolean; modified_at?: string; preview_markdown?: string; size_bytes?: number })[];
+  destination?: string;
+  destinationName?: string;
+  after: () => Promise<void> | void;
+  queryClient?: QueryClient;
+  userID?: string;
+  onConfirmed?: () => void;
+  onError?: (error: unknown) => void;
 }) {
   if (notes.length === 0) return;
   const single = notes.length === 1 ? notes[0] : undefined;
+  const label = single ? `“${single.title}”` : `${notes.length} notes`;
+
+  if (queryClient && userID) {
+    const destInfo = resolveCachedNoteFolderInfo(queryClient, userID, destination, destinationName);
+    const destLabel = destinationName || destInfo.name;
+    const tx = beginNotesOptimistic(
+      queryClient,
+      userID,
+      createNotesMoveTransform(userID, notes, destination, destInfo.path, destInfo.inNotes),
+    );
+    const toastToken = claimSharedToastToken(moveToast);
+    showToast({
+      id: moveToast,
+      message: `Moved ${label}${destLabel ? ` to ${destLabel}` : ''}`,
+    });
+
+    void runDriveAction({ kind: 'move', items: [...notes] }, destination).then(
+      (outcome) => {
+        const queued = !outcome.undo;
+        tx.commit({ onIdle: queued ? undefined : after });
+        onConfirmed?.();
+        if (isLatestSharedToastToken(moveToast, toastToken)) {
+          const undo = outcome.undo;
+          showToast({
+            id: moveToast,
+            message: undo ? `Moved ${label}${destLabel ? ` to ${destLabel}` : ''}` : outcome.message,
+            detail: outcome.detail,
+            action: undo && {
+              label: 'Undo',
+              run: () => void (async () => {
+                try {
+                  await undo();
+                  showToast({ id: moveToast, message: `Moved ${label} back` });
+                } catch (reason) {
+                  showToast({ tone: 'error', message: errorMessage(reason) });
+                } finally {
+                  await after();
+                }
+              })(),
+            },
+          });
+        }
+      },
+      (reason: unknown) => {
+        tx.rollback({ onIdle: after });
+        onError?.(reason);
+        if (isLatestSharedToastToken(moveToast, toastToken)) {
+          closeToast(moveToast);
+        }
+        showToast({
+          tone: 'error',
+          message: `Could not move ${label}`,
+          detail: errorMessage(reason),
+        });
+      },
+    );
+    return;
+  }
+
   const outcome = await runDriveAction({ kind: 'move', items: [...notes] }, destination);
   await after();
   const undo = outcome.undo;
-  const label = single ? `“${single.title}”` : `${notes.length} notes`;
   showToast({
     id: moveToast,
     message: undo ? `Moved ${label}${destinationName ? ` to ${destinationName}` : ''}` : outcome.message,
@@ -77,19 +158,111 @@ export async function moveNotesWithUndo({ notes, destination, destinationName, a
  * once. `after` runs once the move, or its Undo, is done: it refreshes what
  * shows the note. Rejects when the move fails; an Undo failure is a toast.
  */
-export async function moveNoteWithUndo({ note, destination, destinationName, after }: {
-  note: MovableNote; destination?: string; destinationName?: string; after: () => Promise<void> | void;
+export async function moveNoteWithUndo({
+  note,
+  destination,
+  destinationName,
+  after,
+  queryClient,
+  userID,
+  onConfirmed,
+  onError,
+}: {
+  note: MovableNote & { name?: string; pinned?: boolean; modified_at?: string; preview_markdown?: string; size_bytes?: number };
+  destination?: string;
+  destinationName?: string;
+  after: () => Promise<void> | void;
+  queryClient?: QueryClient;
+  userID?: string;
+  onConfirmed?: () => void;
+  onError?: (error: unknown) => void;
 }) {
-  return moveNotesWithUndo({ notes: [note], destination, destinationName, after });
+  return moveNotesWithUndo({
+    notes: [note],
+    destination,
+    destinationName,
+    after,
+    queryClient,
+    userID,
+    onConfirmed,
+    onError,
+  });
 }
 
 /**
  * Moves a Notes folder into another folder and says so in one toast, with Undo
  * when the move finished at once.
  */
-export async function moveFolderWithUndo({ folder, destination, destinationName, after }: {
-  folder: MovableFolder; destination?: string; destinationName?: string; after: () => Promise<void> | void;
+export async function moveFolderWithUndo({
+  folder,
+  destination,
+  destinationName,
+  after,
+  queryClient,
+  userID,
+}: {
+  folder: MovableFolder;
+  destination?: string;
+  destinationName?: string;
+  after: () => Promise<void> | void;
+  queryClient?: QueryClient;
+  userID?: string;
 }) {
+  if (queryClient && userID) {
+    const destInfo = resolveCachedNoteFolderInfo(queryClient, userID, destination, destinationName);
+    const destLabel = destinationName || destInfo.name;
+    const tx = beginNotesOptimistic(
+      queryClient,
+      userID,
+      createNoteFolderMoveTransform(userID, folder, destination, destInfo.path, destInfo.inNotes),
+    );
+    const toastToken = claimSharedToastToken(moveToast);
+    showToast({
+      id: moveToast,
+      message: `Moved “${folder.name}”${destLabel ? ` to ${destLabel}` : ''}`,
+    });
+
+    void runDriveAction({ kind: 'move', items: [folder] }, destination).then(
+      (outcome) => {
+        const queued = !outcome.undo;
+        tx.commit({ onIdle: queued ? undefined : after });
+        if (isLatestSharedToastToken(moveToast, toastToken)) {
+          const undo = outcome.undo;
+          showToast({
+            id: moveToast,
+            message: undo ? `Moved “${folder.name}”${destLabel ? ` to ${destLabel}` : ''}` : outcome.message,
+            detail: outcome.detail,
+            action: undo && {
+              label: 'Undo',
+              run: () => void (async () => {
+                try {
+                  await undo();
+                  showToast({ id: moveToast, message: `Moved “${folder.name}” back` });
+                } catch (reason) {
+                  showToast({ tone: 'error', message: errorMessage(reason, 'folder') });
+                } finally {
+                  await after();
+                }
+              })(),
+            },
+          });
+        }
+      },
+      (reason: unknown) => {
+        tx.rollback({ onIdle: after });
+        if (isLatestSharedToastToken(moveToast, toastToken)) {
+          closeToast(moveToast);
+        }
+        showToast({
+          tone: 'error',
+          message: `Could not move “${folder.name}”`,
+          detail: errorMessage(reason, 'folder'),
+        });
+      },
+    );
+    return;
+  }
+
   const outcome = await runDriveAction({ kind: 'move', items: [folder] }, destination);
   await after();
   const undo = outcome.undo;
