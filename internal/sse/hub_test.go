@@ -1630,3 +1630,192 @@ func TestSSEBrowserCacheInvalidatedOnInitialConnect(t *testing.T) {
 		t.Fatalf("drive-only initial frame = (%+v, %v), want preview.ready sentinel", f3, err)
 	}
 }
+
+func TestSSEExpireTokenAndConcurrentCancelFlushTerminalEvent(t *testing.T) {
+	t.Parallel()
+
+	t.Run("ExpireToken emits auth.expired with reason and closes", func(t *testing.T) {
+		t.Parallel()
+		fc := clock.NewFake(time.Date(2026, 12, 25, 12, 0, 0, 0, time.UTC))
+		hub, srv := newTestSSEServer(t, sse.HubOptions{Clock: fc}, func(_ *http.Request) *authctx.Principal {
+			return &authctx.Principal{
+				WorkspaceID: "ws_1",
+				TokenID:     "ses_expire_me",
+				AuthKind:    authctx.AuthKindSession,
+			}
+		})
+
+		resp, err := srv.Client().Get(srv.URL)
+		if err != nil {
+			t.Fatalf("GET SSE: %v", err)
+		}
+		defer resp.Body.Close()
+
+		hub.ExpireToken("ses_expire_me", "shared_device_expired")
+
+		r := bufio.NewReader(resp.Body)
+		var f sseFrame
+		for {
+			next, err := readNextFrame(t, r)
+			if err != nil {
+				t.Fatalf("read terminal frame: %v", err)
+			}
+			if next.Event == "" && next.Comment != "" {
+				continue
+			}
+			f = next
+			break
+		}
+		if f.Event != sse.EventAuthExpired {
+			t.Fatalf("terminal frame = %+v, want event=%q", f, sse.EventAuthExpired)
+		}
+		var payload sse.AuthExpiredEvent
+		if err := json.Unmarshal([]byte(f.Data), &payload); err != nil || payload.Reason != "shared_device_expired" {
+			t.Fatalf("auth.expired payload = (%+v, %v), want reason=shared_device_expired", payload, err)
+		}
+		if _, err := readNextFrame(t, r); err != io.EOF {
+			t.Fatalf("expected EOF after auth.expired, got %v", err)
+		}
+	})
+
+	t.Run("concurrent ExpireToken during SessionExpiresAt check still flushes auth.expired", func(t *testing.T) {
+		t.Parallel()
+		fc := clock.NewFake(time.Date(2026, 12, 25, 12, 0, 0, 0, time.UTC))
+		inCheck := make(chan struct{}, 1)
+		releaseCheck := make(chan struct{})
+		var hub *sse.Hub
+		var srv *httptest.Server
+		hub, srv = newTestSSEServer(t, sse.HubOptions{
+			Clock: fc,
+			SessionExpiresAt: func(_ context.Context, _ *authctx.Principal) (time.Time, bool) {
+				select {
+				case inCheck <- struct{}{}:
+				default:
+				}
+				<-releaseCheck
+				return time.Time{}, false
+			},
+		}, func(_ *http.Request) *authctx.Principal {
+			exp := fc.Now().Add(10 * time.Minute)
+			return &authctx.Principal{
+				WorkspaceID: "ws_1",
+				TokenID:     "ses_race_expire",
+				AuthKind:    authctx.AuthKindSession,
+				ExpiresAt:   &exp,
+			}
+		})
+
+		resp, err := srv.Client().Get(srv.URL)
+		if err != nil {
+			t.Fatalf("GET SSE: %v", err)
+		}
+		defer resp.Body.Close()
+
+		waitUntil(t, func() bool { return fc.ActiveTimers() >= 2 }, "expiry timer + ping ticker")
+		fc.Advance(10 * time.Minute)
+
+		select {
+		case <-inCheck:
+		case <-t.Context().Done():
+			t.Fatal("timed out waiting for SessionExpiresAt check")
+		}
+
+		// Cancel streamCtx via ExpireToken while ServeHTTP is inside the expiryCh branch.
+		hub.ExpireToken("ses_race_expire", "shared_device_expired")
+		close(releaseCheck)
+
+		r := bufio.NewReader(resp.Body)
+		var f sseFrame
+		for {
+			next, err := readNextFrame(t, r)
+			if err != nil {
+				t.Fatalf("read terminal frame: %v", err)
+			}
+			if next.Event == "" && next.Comment != "" {
+				continue
+			}
+			f = next
+			break
+		}
+		if f.Event != sse.EventAuthExpired {
+			t.Fatalf("terminal frame = %+v, want event=%q", f, sse.EventAuthExpired)
+		}
+		var payload sse.AuthExpiredEvent
+		if err := json.Unmarshal([]byte(f.Data), &payload); err != nil || payload.Reason != "shared_device_expired" {
+			t.Fatalf("auth.expired payload = (%+v, %v), want reason=shared_device_expired", payload, err)
+		}
+		if _, err := readNextFrame(t, r); err != io.EOF {
+			t.Fatalf("expected EOF after auth.expired, got %v", err)
+		}
+	})
+
+	t.Run("concurrent DisconnectToken during SessionExpiresAt check still flushes auth.revoked", func(t *testing.T) {
+		t.Parallel()
+		fc := clock.NewFake(time.Date(2026, 12, 25, 12, 0, 0, 0, time.UTC))
+		inCheck := make(chan struct{}, 1)
+		releaseCheck := make(chan struct{})
+		var hub *sse.Hub
+		var srv *httptest.Server
+		hub, srv = newTestSSEServer(t, sse.HubOptions{
+			Clock: fc,
+			SessionExpiresAt: func(_ context.Context, _ *authctx.Principal) (time.Time, bool) {
+				select {
+				case inCheck <- struct{}{}:
+				default:
+				}
+				<-releaseCheck
+				return time.Time{}, false
+			},
+		}, func(_ *http.Request) *authctx.Principal {
+			exp := fc.Now().Add(10 * time.Minute)
+			return &authctx.Principal{
+				WorkspaceID: "ws_1",
+				TokenID:     "ses_race_revoke",
+				AuthKind:    authctx.AuthKindSession,
+				ExpiresAt:   &exp,
+			}
+		})
+
+		resp, err := srv.Client().Get(srv.URL)
+		if err != nil {
+			t.Fatalf("GET SSE: %v", err)
+		}
+		defer resp.Body.Close()
+
+		waitUntil(t, func() bool { return fc.ActiveTimers() >= 2 }, "expiry timer + ping ticker")
+		fc.Advance(10 * time.Minute)
+
+		select {
+		case <-inCheck:
+		case <-t.Context().Done():
+			t.Fatal("timed out waiting for SessionExpiresAt check")
+		}
+
+		hub.DisconnectToken("ses_race_revoke", "session_revoked")
+		close(releaseCheck)
+
+		r := bufio.NewReader(resp.Body)
+		var f sseFrame
+		for {
+			next, err := readNextFrame(t, r)
+			if err != nil {
+				t.Fatalf("read terminal frame: %v", err)
+			}
+			if next.Event == "" && next.Comment != "" {
+				continue
+			}
+			f = next
+			break
+		}
+		if f.Event != sse.EventAuthRevoked {
+			t.Fatalf("terminal frame = %+v, want event=%q", f, sse.EventAuthRevoked)
+		}
+		var payload sse.AuthRevokedEvent
+		if err := json.Unmarshal([]byte(f.Data), &payload); err != nil || payload.Reason != "session_revoked" {
+			t.Fatalf("auth.revoked payload = (%+v, %v), want reason=session_revoked", payload, err)
+		}
+		if _, err := readNextFrame(t, r); err != io.EOF {
+			t.Fatalf("expected EOF after auth.revoked, got %v", err)
+		}
+	})
+}

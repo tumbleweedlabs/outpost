@@ -1706,3 +1706,86 @@ func TestSupervisorStartupWith512And2048ContextModelsAndThreadClamping(t *testin
 		})
 	}
 }
+
+func TestSupervisorRecoversFromOccupiedLoopbackPort(t *testing.T) {
+	t.Parallel()
+
+	// Hold a real loopback TCP listener open to force attempt 1 to hit
+	// bind: address already in use deterministically.
+	occupiedLn, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen occupied loopback port: %v", err)
+	}
+	defer occupiedLn.Close()
+	occupiedPort := occupiedLn.Addr().(*net.TCPAddr).Port
+
+	controlDir := filepath.Join(t.TempDir(), "control")
+	_, modelPath, lookPath := setupFakeHelperEnv(t, fakeHelperSpec{
+		Mode:       "healthy",
+		ControlDir: controlDir,
+	})
+
+	events := make(chan Event, 64)
+	fc := clock.NewFake(time.Date(2026, 12, 25, 12, 0, 0, 0, time.UTC))
+
+	sup, err := New(Config{
+		Enabled:             true,
+		ModelFile:           modelPath,
+		TempDir:             t.TempDir(),
+		Clock:               fc,
+		LookPath:            lookPath,
+		StartupPollInterval: 10 * time.Millisecond,
+		BackoffInitial:      1 * time.Second,
+		BackoffMax:          4 * time.Second,
+		OnEvent:             func(ev Event) { events <- ev },
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	t.Cleanup(func() { _ = sup.Stop(context.Background()) })
+
+	var allocCalls atomic.Int32
+	sup.allocatePort = func() (int, error) {
+		if allocCalls.Add(1) == 1 {
+			return occupiedPort, nil
+		}
+		return allocateLoopbackPort()
+	}
+
+	if err := sup.Start(t.Context()); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+
+	evExited := waitEvent(t, events, func(ev Event) bool { return ev.Kind == EventExited }, "EventExited on occupied port")
+	if evExited.Port != occupiedPort {
+		t.Fatalf("attempt 1 exited port = %d, want occupied port %d", evExited.Port, occupiedPort)
+	}
+	if evExited.Err == nil || !strings.Contains(strings.ToLower(evExited.Err.Error()), "address already in use") {
+		t.Fatalf("attempt 1 exited err = %v, want bind/address already in use diagnostic", evExited.Err)
+	}
+
+	evBackoff := waitEvent(t, events, func(ev Event) bool { return ev.Kind == EventBackoff }, "EventBackoff after occupied port")
+	if evBackoff.Attempt != 1 || evBackoff.Backoff != 1*time.Second {
+		t.Fatalf("backoff = (attempt=%d dur=%v), want (1, 1s)", evBackoff.Attempt, evBackoff.Backoff)
+	}
+	if evBackoff.Err == nil || !strings.Contains(strings.ToLower(evBackoff.Err.Error()), "address already in use") {
+		t.Fatalf("backoff err = %v, want address already in use diagnostic", evBackoff.Err)
+	}
+
+	// Advancing FakeClock wakes attempt 2, which allocates a fresh port and becomes ready.
+	fc.Advance(evBackoff.Backoff)
+
+	evReady := waitEvent(t, events, func(ev Event) bool { return ev.Kind == EventReady }, "EventReady on fresh port")
+	if evReady.Port == 0 || evReady.Port == occupiedPort {
+		t.Fatalf("recovered port = %d, want fresh port != %d", evReady.Port, occupiedPort)
+	}
+	ep, ok := sup.Endpoint()
+	if !ok || ep.Port != evReady.Port {
+		t.Fatalf("Endpoint() = (%+v, %v), want ready on port %d", ep, ok, evReady.Port)
+	}
+
+	if err := sup.Stop(t.Context()); err != nil {
+		t.Fatalf("Stop: %v", err)
+	}
+	waitEvent(t, events, func(ev Event) bool { return ev.Kind == EventStopped }, "EventStopped")
+}

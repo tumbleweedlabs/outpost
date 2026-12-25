@@ -192,16 +192,20 @@ type outboundMessage struct {
 	frame []byte
 }
 
+type terminalSignal struct {
+	event  string
+	reason string
+}
+
 type subscriber struct {
-	workspaceID  string
-	tokenID      string
-	pillars      map[string]struct{} // empty => all pillars
-	driveOnly    bool
-	send         chan outboundMessage
-	done         <-chan struct{}
-	cancel       context.CancelFunc
-	revoked      atomic.Bool
-	revokeReason atomic.Pointer[string]
+	workspaceID string
+	tokenID     string
+	pillars     map[string]struct{} // empty => all pillars
+	driveOnly   bool
+	send        chan outboundMessage
+	done        <-chan struct{}
+	cancel      context.CancelFunc
+	terminal    atomic.Pointer[terminalSignal]
 }
 
 func (s *subscriber) disconnect() {
@@ -212,8 +216,21 @@ func (s *subscriber) revoke(reason string) {
 	if reason == "" {
 		reason = "token_revoked"
 	}
-	s.revokeReason.Store(&reason)
-	s.revoked.Store(true)
+	s.terminal.CompareAndSwap(nil, &terminalSignal{
+		event:  EventAuthRevoked,
+		reason: reason,
+	})
+	s.cancel()
+}
+
+func (s *subscriber) expire(reason string) {
+	if reason == "" {
+		reason = "token_expired"
+	}
+	s.terminal.CompareAndSwap(nil, &terminalSignal{
+		event:  EventAuthExpired,
+		reason: reason,
+	})
 	s.cancel()
 }
 
@@ -367,14 +384,17 @@ func (h *Hub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		seq, err := lsp.LatestSeq(streamCtx, principal.WorkspaceID)
 		if err != nil {
 			if streamCtx.Err() != nil {
-				return
+				if r.Context().Err() != nil || sub.terminal.Load() == nil {
+					return
+				}
+			} else {
+				h.logger.ErrorContext(r.Context(), "sse latest seq failed", "workspace_id", principal.WorkspaceID, "error", err)
 			}
-			h.logger.ErrorContext(r.Context(), "sse latest seq failed", "workspace_id", principal.WorkspaceID, "error", err)
 		} else {
 			latestSeqHeader = strconv.FormatInt(seq, 10)
 		}
 	}
-	if streamCtx.Err() != nil {
+	if streamCtx.Err() != nil && (r.Context().Err() != nil || sub.terminal.Load() == nil) {
 		return
 	}
 
@@ -409,27 +429,44 @@ func (h *Hub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		return writeTerminalEvent(data)
 	}
-	emitRevokedIfNeeded := func() {
-		if sub.revoked.Load() {
-			reason := "token_revoked"
-			if ptr := sub.revokeReason.Load(); ptr != nil && *ptr != "" {
-				reason = *ptr
-			}
-			_ = writeTerminalEvent(formatEvent("", EventAuthRevoked, AuthRevokedEvent{Reason: reason}))
+	emitTerminalIfNeeded := func() bool {
+		sig := sub.terminal.Load()
+		if sig == nil {
+			return false
 		}
+		switch sig.event {
+		case EventAuthExpired:
+			_ = writeTerminalEvent(formatEvent("", EventAuthExpired, AuthExpiredEvent{Reason: sig.reason}))
+		case EventAuthRevoked:
+			_ = writeTerminalEvent(formatEvent("", EventAuthRevoked, AuthRevokedEvent{Reason: sig.reason}))
+		default:
+			return false
+		}
+		return true
+	}
+	emitExpiredOrTerminal := func() {
+		if emitTerminalIfNeeded() {
+			return
+		}
+		if streamCtx.Err() != nil {
+			// Re-check after observing streamCtx cancellation in case ExpireToken
+			// or DisconnectToken stored sub.terminal and cancelled streamCtx
+			// between the first load and this check.
+			emitTerminalIfNeeded()
+			return
+		}
+		_ = writeTerminalEvent(formatEvent("", EventAuthExpired, AuthExpiredEvent{Reason: "token_expired"}))
 	}
 	wroteAnyFrame := false
 	if err := writeEvent(nil); err != nil {
 		if errors.Is(err, context.Canceled) {
-			emitRevokedIfNeeded()
+			emitTerminalIfNeeded()
 		}
 		return
 	}
 
 	if alreadyExpired {
-		if err := writeEvent(formatEvent("", EventAuthExpired, AuthExpiredEvent{Reason: "token_expired"})); errors.Is(err, context.Canceled) {
-			emitRevokedIfNeeded()
-		}
+		emitExpiredOrTerminal()
 		return
 	}
 
@@ -449,7 +486,7 @@ func (h *Hub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				LatestSeq: latestSeq,
 			})); err != nil {
 				if errors.Is(err, context.Canceled) {
-					emitRevokedIfNeeded()
+					emitTerminalIfNeeded()
 				}
 				return
 			}
@@ -459,7 +496,7 @@ func (h *Hub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				if streamCtx.Err() == nil {
 					h.logger.ErrorContext(r.Context(), "sse replay failed", "workspace_id", principal.WorkspaceID, "error", err)
 				} else {
-					emitRevokedIfNeeded()
+					emitTerminalIfNeeded()
 				}
 				return
 			}
@@ -469,7 +506,7 @@ func (h *Hub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 					LatestSeq: replay.LatestSeq,
 				})); err != nil {
 					if errors.Is(err, context.Canceled) {
-						emitRevokedIfNeeded()
+						emitTerminalIfNeeded()
 					}
 					return
 				}
@@ -478,7 +515,7 @@ func (h *Hub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				for _, ch := range replay.Items {
 					if err := writeEvent(formatItemChanged(ch)); err != nil {
 						if errors.Is(err, context.Canceled) {
-							emitRevokedIfNeeded()
+							emitTerminalIfNeeded()
 						}
 						return
 					}
@@ -499,7 +536,7 @@ func (h *Hub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if reason := h.browserCacheInvalidatedReason(streamCtx, principal.WorkspaceID); reason != "" {
 			if err := writeEvent(formatEvent("", EventBrowserCacheInvalidated, BrowserCacheInvalidatedEvent{Reason: reason})); err != nil {
 				if errors.Is(err, context.Canceled) {
-					emitRevokedIfNeeded()
+					emitTerminalIfNeeded()
 				}
 				return
 			}
@@ -512,7 +549,7 @@ func (h *Hub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		// during replay close cleanly without extra frames.
 		select {
 		case <-sub.done:
-			emitRevokedIfNeeded()
+			emitTerminalIfNeeded()
 			return
 		case <-r.Context().Done():
 			return
@@ -523,7 +560,7 @@ func (h *Hub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		// right away instead of waiting 25s for the first keepalive ping.
 		if err := writeEvent([]byte(": connected\n\n")); err != nil {
 			if errors.Is(err, context.Canceled) {
-				emitRevokedIfNeeded()
+				emitTerminalIfNeeded()
 			}
 			return
 		}
@@ -533,7 +570,7 @@ func (h *Hub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		// Prioritize forced disconnect / shutdown / client cancel over buffered events.
 		select {
 		case <-sub.done:
-			emitRevokedIfNeeded()
+			emitTerminalIfNeeded()
 			return
 		case <-r.Context().Done():
 			return
@@ -542,7 +579,7 @@ func (h *Hub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 		select {
 		case <-sub.done:
-			emitRevokedIfNeeded()
+			emitTerminalIfNeeded()
 			return
 		case <-r.Context().Done():
 			return
@@ -555,16 +592,16 @@ func (h *Hub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 					}
 				}
 			}
-			_ = writeEvent(formatEvent("", EventAuthExpired, AuthExpiredEvent{Reason: "token_expired"}))
+			emitExpiredOrTerminal()
 			return
 		case <-pingTicker.C():
 			if principal.SharedDevice && h.sessionStillActive != nil && !h.sessionStillActive(streamCtx, principal) {
-				_ = writeEvent(formatEvent("", EventAuthExpired, AuthExpiredEvent{Reason: "token_expired"}))
+				emitExpiredOrTerminal()
 				return
 			}
 			if err := writeEvent([]byte(": ping\n\n")); err != nil {
 				if errors.Is(err, context.Canceled) {
-					emitRevokedIfNeeded()
+					emitTerminalIfNeeded()
 				}
 				return
 			}
@@ -574,7 +611,7 @@ func (h *Hub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 			if err := writeEvent(msg.frame); err != nil {
 				if errors.Is(err, context.Canceled) {
-					emitRevokedIfNeeded()
+					emitTerminalIfNeeded()
 				}
 				return
 			}
@@ -735,6 +772,22 @@ func (h *Hub) DisconnectWorkspace(workspaceID string) {
 // with tokenID (session ID or OAuth family ID), emitting a terminal auth.revoked
 // frame carrying reason (defaulting to "token_revoked" when empty) before closing.
 func (h *Hub) DisconnectToken(tokenID, reason string) {
+	h.disconnectTokenWith(tokenID, func(sub *subscriber) {
+		sub.revoke(reason)
+	})
+}
+
+// ExpireToken immediately terminates all active SSE streams authenticated with
+// tokenID (session ID or OAuth family ID) due to time-based expiry, emitting a
+// terminal auth.expired frame carrying reason (defaulting to "token_expired"
+// when empty) before closing.
+func (h *Hub) ExpireToken(tokenID, reason string) {
+	h.disconnectTokenWith(tokenID, func(sub *subscriber) {
+		sub.expire(reason)
+	})
+}
+
+func (h *Hub) disconnectTokenWith(tokenID string, notify func(*subscriber)) {
 	if tokenID == "" {
 		return
 	}
@@ -753,7 +806,7 @@ func (h *Hub) DisconnectToken(tokenID, reason string) {
 	h.mu.Unlock()
 
 	for _, sub := range toDisconnect {
-		sub.revoke(reason)
+		notify(sub)
 	}
 	h.notifyPresence(emptied...)
 }

@@ -206,6 +206,7 @@ type Options struct {
 	ResetRedeemRateLimit           IPRateLimitConfig
 	MobilePairingExchangeRateLimit IPRateLimitConfig
 	OnSessionRevoked               func(sessionID string, reason OAuthTeardownReason)
+	OnSessionExpired               func(sessionID string, reason string)
 	HasLiveSessionStream           func(sessionID string) bool
 	OnWorkspaceRevoked             func(workspaceID string)
 	OnAdminRevoked                 func(workspaceID string)
@@ -274,6 +275,7 @@ type Service struct {
 	mcpLastTouchMu         sync.Mutex
 	mcpLastTouch           map[string]time.Time
 	onSessionRevoked       func(sessionID string, reason OAuthTeardownReason)
+	onSessionExpired       func(sessionID string, reason string)
 	hasLiveSessionStream   func(sessionID string) bool
 	onWorkspaceRevoked     func(workspaceID string)
 	onAdminRevoked         func(workspaceID string)
@@ -365,6 +367,7 @@ func NewService(opts Options) (*Service, error) {
 		cimdFetcher:            cimdFetcher,
 		mcpLastTouch:           make(map[string]time.Time),
 		onSessionRevoked:       opts.OnSessionRevoked,
+		onSessionExpired:       opts.OnSessionExpired,
 		hasLiveSessionStream:   opts.HasLiveSessionStream,
 		onWorkspaceRevoked:     opts.OnWorkspaceRevoked,
 		onAdminRevoked:         opts.OnAdminRevoked,
