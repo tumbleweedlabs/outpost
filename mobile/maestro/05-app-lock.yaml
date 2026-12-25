@@ -91,22 +91,36 @@ tags:
           id: "security-app-lock-timeout-row"
 
 # Branch B: iOS Simulator -> LocalAuthentication passcode sheet when available, else unenrolled guard
+# On iOS 26+ simulators, CoreAuthUI presents the passcode sheet in an isolated XPC
+# process whose elements (including "Done") are hidden from XCTest, occluding
+# `security-screen`. Wait for `security-screen` to disappear, retry passcode entry
+# in a bounded loop in case CoreAuthUI focus lags animation end, and verify that
+# relaunch actually stays locked before unlocking.
 - runFlow:
     when:
       true: ${OUTPOST_APP_LOCK_MODE == 'ios-auto'}
     commands:
+      - evalScript: "${output.iosAppLockPrompted = 'false'}"
       - tapOn:
           id: "security-app-lock-switch"
       - waitForAnimationToEnd:
           timeout: 5000
       - runFlow:
           when:
-            visible:
-              id: "Done"
+            notVisible:
+              id: "security-screen"
           commands:
-            - inputText: "${OUTPOST_APP_LOCK_PIN}"
-            - tapOn:
-                id: "Done"
+            - evalScript: "${output.iosAppLockPrompted = 'true'}"
+            - repeat:
+                times: 3
+                while:
+                  notVisible:
+                    id: "security-app-lock-timeout-row"
+                commands:
+                  - waitForAnimationToEnd:
+                      timeout: 3000
+                  - inputText: "${OUTPOST_APP_LOCK_PIN}"
+                  - pressKey: Enter
             - extendedWaitUntil:
                 visible:
                   id: "security-app-lock-timeout-row"
@@ -119,12 +133,24 @@ tags:
             - launchApp:
                 stopApp: false
             - extendedWaitUntil:
-                visible:
-                  id: "Done"
+                notVisible:
+                  id: "security-screen"
                 timeout: 15000
-            - inputText: "${OUTPOST_APP_LOCK_PIN}"
-            - tapOn:
-                id: "Done"
+            - waitForAnimationToEnd:
+                timeout: 5000
+            # Prove the settled app is actually locked/covered by CoreAuthUI before typing PIN
+            - assertNotVisible:
+                id: "security-screen"
+            - repeat:
+                times: 3
+                while:
+                  notVisible:
+                    id: "security-screen"
+                commands:
+                  - waitForAnimationToEnd:
+                      timeout: 3000
+                  - inputText: "${OUTPOST_APP_LOCK_PIN}"
+                  - pressKey: Enter
 
             - extendedWaitUntil:
                 visible:
@@ -140,11 +166,14 @@ tags:
                 id: "security-app-lock-timeout-row"
       - runFlow:
           when:
-            notVisible:
-              id: "Done"
+            true: ${output.iosAppLockPrompted != 'true'}
           commands:
             - assertVisible:
                 id: "security-screen"
+            - extendedWaitUntil:
+                visible:
+                  id: "security-app-lock-notice"
+                timeout: 10000
             - assertNotVisible:
                 id: "security-app-lock-timeout-row"
 
