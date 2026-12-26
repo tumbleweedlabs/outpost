@@ -191,7 +191,7 @@ export function General({ userID }: { userID: string }) {
           {browserCache && (
             <SettingRow label="Local browser cache" testID="browser-cache-enabled-row" {...badges(browserCache)}
               value={browserCache.value
-                ? 'On. Users can still turn it off in Sign-in & security.'
+                ? 'On. Users can still turn it off in User Settings → Sign-in & security.'
                 : 'Off. Browsers do not store local caches or drafts on disk, and open tabs wipe immediately.'}
               hint="Allows per-User IndexedDB caching, local note recovery drafts, and local hints in browsers. Shared device sessions never cache locally."
               action={editable(browserCache) && <BrowserCacheSwitch on={Boolean(browserCache.value)} save={save} />} />

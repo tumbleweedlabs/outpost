@@ -957,6 +957,90 @@ func RSVPCommentForOccurrence(raw, recurrenceID string) string {
 	return ""
 }
 
+// RSVPNotifyForOccurrence returns the internal queued-push notify choice
+// recorded on the matching RECURRENCE-ID override VEVENT in raw.
+func RSVPNotifyForOccurrence(raw, recurrenceID string) (notify bool, ok bool) {
+	want := NormalizeRecurrenceID(recurrenceID)
+	if want == "" {
+		return false, false
+	}
+	normalized := NormalizeRemote(raw)
+	cal, err := decodeCalendar(normalized)
+	if err != nil {
+		return false, false
+	}
+	clocks := newOccurrenceClocks(cal, maxCalendarWall(cal).AddDate(0, 0, 2))
+	for _, ev := range cal.Events() {
+		rid := ev.Props.Get(ical.PropRecurrenceID)
+		if rid == nil || isRange(ev) {
+			continue
+		}
+		key, matched := recurrencePropKey(rid, &clocks)
+		if !matched || key != want {
+			continue
+		}
+		if prop := ev.Props.Get(rsvpNotifyProp); prop != nil {
+			val := strings.TrimSpace(prop.Value)
+			return val == "1" || strings.EqualFold(val, "true"), true
+		}
+	}
+	return false, false
+}
+
+// OccurrenceRSVPOption holds per-occurrence RSVP transport metadata stored on a
+// queued override VEVENT in dav_pushes.ical.
+type OccurrenceRSVPOption struct {
+	Comment   string
+	HasNotify bool
+	Notify    bool
+}
+
+// OccurrenceRSVPOptions returns per-occurrence RSVP comment and notify metadata
+// keyed by normalized RECURRENCE-ID for every override VEVENT carrying either
+// COMMENT;X-OUTPOST-RSVP=1 or X-OUTPOST-RSVP-NOTIFY.
+func OccurrenceRSVPOptions(raw string) map[string]OccurrenceRSVPOption {
+	normalized := NormalizeRemote(raw)
+	cal, err := decodeCalendar(normalized)
+	if err != nil {
+		return nil
+	}
+	clocks := newOccurrenceClocks(cal, maxCalendarWall(cal).AddDate(0, 0, 2))
+	var out map[string]OccurrenceRSVPOption
+	for _, ev := range cal.Events() {
+		rid := ev.Props.Get(ical.PropRecurrenceID)
+		if rid == nil || isRange(ev) {
+			continue
+		}
+		key, matched := recurrencePropKey(rid, &clocks)
+		if !matched || key == "" {
+			continue
+		}
+		var opt OccurrenceRSVPOption
+		for _, prop := range ev.Props.Values(ical.PropComment) {
+			if prop.Params.Get(rsvpCommentParam) != "" {
+				if text, err := prop.Text(); err == nil {
+					opt.Comment = strings.TrimSpace(text)
+				} else {
+					opt.Comment = strings.TrimSpace(prop.Value)
+				}
+				break
+			}
+		}
+		if prop := ev.Props.Get(rsvpNotifyProp); prop != nil {
+			val := strings.TrimSpace(prop.Value)
+			opt.HasNotify = true
+			opt.Notify = val == "1" || strings.EqualFold(val, "true")
+		}
+		if opt.Comment != "" || opt.HasNotify {
+			if out == nil {
+				out = map[string]OccurrenceRSVPOption{}
+			}
+			out[key] = opt
+		}
+	}
+	return out
+}
+
 // RemoteOccurrenceState summarizes how a specific occurrence appears in an
 // incoming remote recurring series.
 type RemoteOccurrenceState struct {

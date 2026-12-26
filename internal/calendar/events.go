@@ -1264,7 +1264,19 @@ func (s *Service) changeEventTx(ctx context.Context, q *sqlcgen.Queries, origin 
 			return updated, "", err
 		}
 		if fields == nil && origin.TrashesOnDelete() && snap != nil {
-			trashID, err := s.insertPartialTrashTx(ctx, q, row, *snap)
+			trashReason := TrashReasonDelete
+			if invited, invErr := q.GetCalendarEventInvitation(ctx, sqlcgen.GetCalendarEventInvitationParams{
+				WorkspaceID: row.WorkspaceID,
+				EventID:     row.ID,
+			}); invErr == nil && ParticipationForOccurrence(row.Ical, invited.AttendeeAddress, scope.RecurrenceID) == ParticipationDeclined {
+				trashReason = TrashReasonDecline
+				if err := s.clearStaleOccurrenceDeclineStateTx(ctx, q, row.WorkspaceID, row.CalendarID, updated.Uid, snap.RecurrenceID); err != nil {
+					return updated, "", err
+				}
+			} else if invErr != nil && !errors.Is(invErr, sql.ErrNoRows) {
+				return updated, "", invErr
+			}
+			trashID, err := s.insertPartialTrashWithReasonTx(ctx, q, updated, *snap, trashReason)
 			if err != nil {
 				return updated, "", err
 			}
@@ -1712,7 +1724,10 @@ func (s *Service) declineLocalInvitationTx(
 		if err != nil {
 			return EventDetail{}, "", true, err
 		}
-		trashID, err := s.insertPartialTrashWithReasonTx(ctx, q, row, *snap, TrashReasonDecline)
+		if err := s.clearStaleOccurrenceDeclineStateTx(ctx, q, row.WorkspaceID, row.CalendarID, updatedParent.Uid, snap.RecurrenceID); err != nil {
+			return EventDetail{}, "", true, err
+		}
+		trashID, err := s.insertPartialTrashWithReasonTx(ctx, q, updatedParent, *snap, TrashReasonDecline)
 		if err != nil {
 			return EventDetail{}, "", true, err
 		}

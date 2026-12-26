@@ -9,6 +9,7 @@ import { addDays, eventRange, formatDate, formatMinutes, wallMinutes, type Calen
 import { ConfirmDialog } from '../components/ui/confirm-dialog';
 import { DatePicker } from '../components/ui/date-picker';
 import { IconButton } from '../components/ui/icon-button';
+import { InvitationAnsweredRow, InvitationDeclineChoices } from '../components/ui/invitation-rsvp';
 import { Menu, MenuItem, MenuLinkItem, MenuSeparator, MenuTrigger } from '../components/ui/menu';
 import { Popover } from '../components/ui/popover';
 import { Sheet } from '../components/ui/sheet';
@@ -362,36 +363,24 @@ function InvitationResponse({
   return <div className="calendar-event-response">
     {answered ? (
       <>
-        <div className="calendar-event-response-summary">
-          <div className="calendar-event-response-status-row">
-            <span
-              id={id}
-              className="calendar-event-response-status"
-              data-status={event.participation}
-              data-testid="calendar-rsvp-status"
-            >
-              {statusLabel}
-            </span>
-            <button
-              ref={(element) => editRSVPButtonRef?.(element)}
-              type="button"
-              className="secondary-button calendar-rsvp-edit-btn"
-              aria-expanded={editingRSVP}
-              aria-controls={editingRSVP ? editPanelID : undefined}
-              data-testid="calendar-edit-rsvp"
-              disabled={pending}
-              onClick={() => {
-                setEditingRSVP((current) => !current);
-                if (proposing) onProposingChange(false);
-              }}
-            >
-              Edit RSVP
-            </button>
-          </div>
-          {proposeButton}
-        </div>
+        <InvitationAnsweredRow
+          status={event.participation}
+          statusLabel={statusLabel}
+          statusID={id}
+          statusTestID="calendar-rsvp-status"
+          editing={editingRSVP}
+          editPanelID={editPanelID}
+          editButtonRef={(element) => editRSVPButtonRef?.(element)}
+          editTestID="calendar-edit-rsvp"
+          pending={pending}
+          onToggleEdit={() => {
+            setEditingRSVP((current) => !current);
+            if (proposing) onProposingChange(false);
+          }}
+          trailing={proposeButton}
+        />
         {editingRSVP && (
-          <div id={editPanelID} className="calendar-event-response-editor" data-testid="calendar-rsvp-editor">
+          <div id={editPanelID} className="ui-rsvp-editor" data-testid="calendar-rsvp-editor">
             {asksScope && (
               <fieldset className="calendar-rsvp-scope" aria-label="Apply RSVP to">
                 {receivedScopeOptions.map(([value, label]) => (
@@ -2170,74 +2159,30 @@ export function EventDialog({ selection, createTime, createDetails, timeChange, 
                     </label>
                   </fieldset>
                 )}
-                {!canNotifyDecline && declineNoSMTPReason && (
-                  <p className="calendar-decline-inline-note" role="note" data-testid="calendar-decline-no-smtp">
-                    {declineNoSMTPReason}
-                  </p>
-                )}
-                <div className="calendar-decline-options" role="group" aria-label="Decline options">
-                  <button
-                    type="button"
-                    className="secondary-button calendar-decline-option-btn"
-                    data-testid="calendar-decline-send"
-                    disabled={pending || !canNotifyDecline}
-                    onClick={() => submitDecline(true)}
-                  >
-                    Decline &amp; send
-                  </button>
-                  <button
-                    type="button"
-                    className="secondary-button calendar-decline-option-btn"
-                    data-testid="calendar-decline-with-note"
-                    aria-expanded={showDeclineNote}
-                    disabled={pending || !canNotifyDecline}
-                    onClick={() => setShowDeclineNote((current) => !current)}
-                  >
-                    Decline with a note…
-                  </button>
-                  {showDeclineNote && canNotifyDecline && (
-                    <div className="calendar-decline-note-box" data-testid="calendar-decline-note-box">
-                      <label htmlFor={`${id}-decline-note`}>
-                        Note to organizer
-                        <textarea
-                          id={`${id}-decline-note`}
-                          ref={declineNoteInput}
-                          rows={3}
-                          maxLength={2000}
-                          placeholder="Add an optional note…"
-                          data-testid="calendar-decline-note-input"
-                          value={declineNote}
-                          onChange={(change) => setDeclineNote(change.currentTarget.value)}
-                        />
-                      </label>
-                      <div className="calendar-decline-note-actions">
-                        <button
-                          type="submit"
-                          className="primary-button"
-                          data-tone="danger"
-                          data-testid="calendar-decline-note-submit"
-                          disabled={pending}
-                        >
-                          Send decline
-                        </button>
-                      </div>
-                    </div>
-                  )}
-                  <button
-                    type="button"
-                    className="secondary-button calendar-decline-option-btn"
-                    data-testid="calendar-decline-silent"
-                    disabled={pending}
-                    onClick={() => submitDecline(false)}
-                  >
-                    Decline without notifying
-                  </button>
-                  {isCalDAVSynced && (
-                    <p className="calendar-decline-inline-note" role="note" data-testid="calendar-decline-caldav-note">
-                      Outpost asks your CalDAV server not to notify the organizer, though some CalDAV servers still send notifications.
-                    </p>
-                  )}
-                </div>
+                <InvitationDeclineChoices
+                  noteID={`${id}-decline-note`}
+                  canNotify={canNotifyDecline}
+                  noSMTPNote={declineNoSMTPReason}
+                  isCalDAVSynced={isCalDAVSynced}
+                  pending={pending}
+                  showNote={showDeclineNote}
+                  note={declineNote}
+                  noteRef={declineNoteInput}
+                  onToggleNote={() => setShowDeclineNote((current) => !current)}
+                  onNoteChange={setDeclineNote}
+                  onDeclineSend={() => submitDecline(true)}
+                  onDeclineSilent={() => submitDecline(false)}
+                  testIDs={{
+                    noSMTP: 'calendar-decline-no-smtp',
+                    send: 'calendar-decline-send',
+                    withNote: 'calendar-decline-with-note',
+                    noteBox: 'calendar-decline-note-box',
+                    noteInput: 'calendar-decline-note-input',
+                    noteSubmit: 'calendar-decline-note-submit',
+                    silent: 'calendar-decline-silent',
+                    caldavNote: 'calendar-decline-caldav-note',
+                  }}
+                />
               </>
             ) : mode === 'respondScope' ? (
               <>

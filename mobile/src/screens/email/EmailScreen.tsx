@@ -2808,6 +2808,8 @@ function EmailScreenInner({
             initialStartTime={singleCalendarSeed.startTime}
             initialEndTime={singleCalendarSeed.endTime}
             initialLocation={singleCalendarSeed.location}
+            initialLocationSuggestion={singleCalendarSeed.locationSuggestion}
+            suppressInitialTitleLocation={singleCalendarSeed.locationSuggestionSuppressed}
             initialUrl={singleCalendarSeed.url}
             initialLinkedEmail={singleCalendarSeed.linkedEmail ?? null}
             defaultCalendarId={prefsQuery.data?.calendar_default_id ?? null}

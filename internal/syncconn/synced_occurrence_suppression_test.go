@@ -1226,4 +1226,195 @@ func TestSyncedOccurrenceDeclineCriticRegressionsHTTP(t *testing.T) {
 			t.Fatalf("expected both masterless dates live after restore, got %v", liveDates)
 		}
 	})
+
+	t.Run("C1: CalDAV quiet occurrence decline preserves notify=false and comment across merged non-decline edit", func(t *testing.T) {
+		t.Parallel()
+		f := newTwoWayFixture(t)
+		f.provider.put("home", "c1-caldav.ics", caldavRecurringReceivedInvite("c1-caldav@other.test", "C1 Standup", "20270405T140000Z", "20270405T143000Z", "ACCEPTED"))
+		f.syncNow(t, "succeeded")
+		series := subscriptionEvents(t, f.syncFixture)["C1 Standup"]
+		if series.ID == "" {
+			t.Fatal("C1 Standup not synced")
+		}
+
+		started := make(chan struct{})
+		release := make(chan struct{})
+		hooked := false
+		f.provider.onWrite(func(member, _ string) {
+			if member != "c1-caldav.ics" || hooked {
+				return
+			}
+			hooked = true
+			close(started)
+			<-release
+		})
+		f.provider.failNext("c1-caldav.ics", http.StatusServiceUnavailable)
+
+		// 1. Quietly decline Apr 12 with a note -> first PUT hits 503 and stays queued.
+		f.change(t, http.MethodPost, calendarEventsPath+"/"+series.ID+"/response", series.ETag, map[string]any{
+			"status":        "declined",
+			"scope":         "occurrence",
+			"recurrence_id": apr12,
+			"notify":        false,
+			"comment":       "Dentist quiet note",
+		}, http.StatusOK, "")
+		<-started
+
+		// 2. While the quiet decline is still queued, perform a non-decline edit
+		//    on the same series (e.g. mark Apr 19 tentative). noteDAVPut merges
+		//    into dav_pushes and MUST preserve notify=false and Apr 12's comment.
+		latest := f.event(t, series.ID)
+		f.change(t, http.MethodPost, calendarEventsPath+"/"+series.ID+"/response", latest.ETag, map[string]any{
+			"status":        "tentative",
+			"scope":         "occurrence",
+			"recurrence_id": apr19,
+		}, http.StatusOK, "")
+
+		close(release)
+		f.awaitIdle(t)
+
+		writes := f.writesTo("c1-caldav.ics")
+		if len(writes) < 2 {
+			t.Fatalf("expected initial 503 + merged retry PUT, got %+v", writes)
+		}
+		last := writes[len(writes)-1]
+		if last.Method != http.MethodPut || last.Status != http.StatusNoContent {
+			t.Fatalf("final CalDAV PUT = %+v, want 204 PUT", last)
+		}
+		if last.ScheduleReply != "F" {
+			t.Fatalf("merged CalDAV PUT flipped Schedule-Reply to %q, want \"F\"", last.ScheduleReply)
+		}
+		if strings.Contains(last.Body, "X-OUTPOST-RSVP-NOTIFY") {
+			t.Fatalf("internal X-OUTPOST-RSVP-NOTIFY leaked onto CalDAV wire:\n%s", last.Body)
+		}
+		assertContains(t, last.Body,
+			"RECURRENCE-ID:20270412T140000Z",
+			"COMMENT;X-OUTPOST-RSVP=1:Dentist quiet note",
+			"RECURRENCE-ID:20270419T140000Z",
+			"ATTENDEE;ROLE=REQ-PARTICIPANT;PARTSTAT=TENTATIVE:mailto:alice@provider.test",
+		)
+	})
+}
+
+func TestGoogleMergedOccurrenceDeclineNotifyAndCommentC1C2HTTP(t *testing.T) {
+	t.Parallel()
+
+	t.Run("C1: quiet occurrence decline keeps sendUpdates=none and comment when merged with non-decline edit before push drains", func(t *testing.T) {
+		t.Parallel()
+		f := newGoogleWriteFixture(t)
+		w := f.twoWay
+
+		f.google.put(googlePrimary, googleRecurringReceivedInvite("rec_c1", "Weekly C1", "2027-04-05T10:00:00-04:00", "accepted"))
+		f.syncNow(t, "succeeded")
+		series := subscriptionEvents(t, f.syncFixture)["Weekly C1"]
+		if series.ID == "" {
+			t.Fatal("Weekly C1 not synced")
+		}
+		apr12 := "2027-04-12T14:00:00Z"
+		apr19 := "2027-04-19T14:00:00Z"
+
+		// Hold the first write attempt so Apr 12's quiet decline stays queued
+		// while a non-decline edit (answering Apr 19 tentative) merges on top.
+		arrived, release := f.google.holdEvents()
+		f.google.fail(googleFailure{status: http.StatusServiceUnavailable, reason: "backendError"})
+
+		w.change(t, http.MethodPost, calendarEventsPath+"/"+series.ID+"/response", series.ETag, map[string]any{
+			"status":        "declined",
+			"scope":         "occurrence",
+			"recurrence_id": apr12,
+			"notify":        false,
+			"comment":       "Quiet dentist note",
+		}, http.StatusOK, "")
+		<-arrived
+
+		// Non-decline edit on the same series before the first push settles.
+		latest := f.event(t, series.ID)
+		w.change(t, http.MethodPost, calendarEventsPath+"/"+series.ID+"/response", latest.ETag, map[string]any{
+			"status":        "tentative",
+			"scope":         "occurrence",
+			"recurrence_id": apr19,
+		}, http.StatusOK, "")
+
+		release()
+		w.awaitIdle(t)
+
+		apr12Path := googleEventPath(googlePrimary, "rec_c1_20270412T140000Z")
+		apr19Path := googleEventPath(googlePrimary, "rec_c1_20270419T140000Z")
+		apr12Writes := googleWritesTo(f.google, apr12Path)
+		apr19Writes := googleWritesTo(f.google, apr19Path)
+		if len(apr12Writes) == 0 || len(apr19Writes) == 0 {
+			t.Fatalf("expected PATCHes for both Apr 12 (%d) and Apr 19 (%d)", len(apr12Writes), len(apr19Writes))
+		}
+		last12 := apr12Writes[len(apr12Writes)-1]
+		last19 := apr19Writes[len(apr19Writes)-1]
+		assertGoogleWriteSendUpdates(t, last12, http.MethodPatch, last12.IfMatch, "none", []string{"attendees"}, []string{"start", "end"})
+		assertGoogleWriteSendUpdates(t, last19, http.MethodPatch, last19.IfMatch, "all", []string{"attendees"}, []string{"start", "end"})
+
+		if me12 := googleAttendee(f.google.get(googlePrimary, "rec_c1_20270412T140000Z"), googlePrimary); me12 == nil || me12["responseStatus"] != "declined" || me12["comment"] != "Quiet dentist note" {
+			t.Fatalf("Google Apr 12 attendee = %+v, want declined + Quiet dentist note", me12)
+		}
+		if me19 := googleAttendee(f.google.get(googlePrimary, "rec_c1_20270419T140000Z"), googlePrimary); me19 == nil || me19["responseStatus"] != "tentative" || me19["comment"] != nil {
+			t.Fatalf("Google Apr 19 attendee = %+v, want tentative with no leaked decline comment", me19)
+		}
+	})
+
+	t.Run("C2: two co-queued occurrence declines keep independent sendUpdates and comments on Google", func(t *testing.T) {
+		t.Parallel()
+		f := newGoogleWriteFixture(t)
+		w := f.twoWay
+
+		f.google.put(googlePrimary, googleRecurringReceivedInvite("rec_c2", "Weekly C2", "2027-04-05T10:00:00-04:00", "accepted"))
+		f.syncNow(t, "succeeded")
+		series := subscriptionEvents(t, f.syncFixture)["Weekly C2"]
+		if series.ID == "" {
+			t.Fatal("Weekly C2 not synced")
+		}
+		apr12 := "2027-04-12T14:00:00Z"
+		apr19 := "2027-04-19T14:00:00Z"
+
+		// Queue notify=true decline on Apr 12 (held + 503), then queue notify=false
+		// decline on Apr 19 before the first push drains.
+		arrived, release := f.google.holdEvents()
+		f.google.fail(googleFailure{status: http.StatusServiceUnavailable, reason: "backendError"})
+
+		w.change(t, http.MethodPost, calendarEventsPath+"/"+series.ID+"/response", series.ETag, map[string]any{
+			"status":        "declined",
+			"scope":         "occurrence",
+			"recurrence_id": apr12,
+			"notify":        true,
+			"comment":       "Notify note week 1",
+		}, http.StatusOK, "")
+		<-arrived
+
+		latest := f.event(t, series.ID)
+		w.change(t, http.MethodPost, calendarEventsPath+"/"+series.ID+"/response", latest.ETag, map[string]any{
+			"status":        "declined",
+			"scope":         "occurrence",
+			"recurrence_id": apr19,
+			"notify":        false,
+			"comment":       "Silent note week 2",
+		}, http.StatusOK, "")
+
+		release()
+		w.awaitIdle(t)
+
+		apr12Path := googleEventPath(googlePrimary, "rec_c2_20270412T140000Z")
+		apr19Path := googleEventPath(googlePrimary, "rec_c2_20270419T140000Z")
+		apr12Writes := googleWritesTo(f.google, apr12Path)
+		apr19Writes := googleWritesTo(f.google, apr19Path)
+		if len(apr12Writes) == 0 || len(apr19Writes) == 0 {
+			t.Fatalf("expected PATCHes for both Apr 12 (%d) and Apr 19 (%d)", len(apr12Writes), len(apr19Writes))
+		}
+		last12 := apr12Writes[len(apr12Writes)-1]
+		last19 := apr19Writes[len(apr19Writes)-1]
+		assertGoogleWriteSendUpdates(t, last12, http.MethodPatch, last12.IfMatch, "all", []string{"attendees"}, []string{"start", "end"})
+		assertGoogleWriteSendUpdates(t, last19, http.MethodPatch, last19.IfMatch, "none", []string{"attendees"}, []string{"start", "end"})
+
+		if me12 := googleAttendee(f.google.get(googlePrimary, "rec_c2_20270412T140000Z"), googlePrimary); me12 == nil || me12["responseStatus"] != "declined" || me12["comment"] != "Notify note week 1" {
+			t.Fatalf("Google Apr 12 attendee = %+v, want declined + Notify note week 1", me12)
+		}
+		if me19 := googleAttendee(f.google.get(googlePrimary, "rec_c2_20270419T140000Z"), googlePrimary); me19 == nil || me19["responseStatus"] != "declined" || me19["comment"] != "Silent note week 2" {
+			t.Fatalf("Google Apr 19 attendee = %+v, want declined + Silent note week 2", me19)
+		}
+	})
 }

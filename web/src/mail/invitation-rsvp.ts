@@ -1,21 +1,17 @@
 import type { QueryClient } from '@tanstack/react-query';
 import { apiClient } from '../api/client';
 import { newIdempotencyKey } from '../api/idempotency';
-import { APIError, requireData } from '../api/result';
-import type { components } from '../api/schema';
-import {
-  buildEventResponseBody,
-  classifyCalendarRestoreOutcome,
-  type CalendarRestoreMetadata,
-  type EventResponseScope,
-  type EventResponseStatus,
+import { requireData } from '../api/result';
+import type {
+  CalendarRestoreMetadata,
+  EventResponseScope,
+  EventResponseStatus,
 } from '../calendar/event-actions';
-import { getCalendarEvent } from '../calendar/event-mutation';
 import {
   calendarRestoreToastID,
   dismissCalendarRestoreToasts,
-  trackCalendarRestoreToast,
-  untrackCalendarRestoreToast,
+  presentCalendarRestoreOutcome,
+  respondToRestoredCalendarEvent,
 } from '../calendar/restore-toast';
 import { closeToast, showToast as showGlobalToast, type ToastOptions } from '../components/ui/toast';
 import { formatSeriesTrashToast, formatSingleTrashToast } from '../components/ui/trash-toast';
@@ -119,116 +115,14 @@ export function presentMailDeclineRestoreOutcome({
   ) => Promise<void>;
   newKey?: () => string;
 }): void {
-  const outcome = classifyCalendarRestoreOutcome(restored, {
+  presentCalendarRestoreOutcome({
+    restored,
     fromUndo: true,
     timezone,
+    showToast,
+    respondToRestored,
+    newKey,
   });
-  if (outcome.kind === 'organizer_cancelled') {
-    showToast({
-      message: 'This event was canceled by the organizer',
-      detail: restored.summary
-        ? `"${restored.summary}" was not restored to your Calendar.`
-        : 'It was not restored to your Calendar.',
-    });
-    return;
-  }
-  if (outcome.kind === 'declined_prompt') {
-    const toastID = restoreToastID(restored.id, outcome.recurrenceID);
-    const acceptKey = newKey();
-    const maybeKey = newKey();
-    trackCalendarRestoreToast(restored.id, toastID);
-    showToast({
-      id: toastID,
-      message: "Restored. You'd declined this.",
-      detail: outcome.reconciliationIncomplete
-        ? 'Could not check all recent emails for organizer updates.'
-        : undefined,
-      duration: 0,
-      onClose: () => untrackCalendarRestoreToast(restored.id, toastID),
-      actions: [
-        {
-          label: 'Accept',
-          run: () => respondToRestored(restored, 'accepted', outcome.scope, outcome.recurrenceID, acceptKey),
-        },
-        {
-          label: 'Maybe',
-          run: () => respondToRestored(restored, 'tentative', outcome.scope, outcome.recurrenceID, maybeKey),
-        },
-        {
-          label: 'Keep private',
-          variant: 'subtle',
-          run: () => {},
-        },
-      ],
-    });
-  }
-}
-
-async function respondToRestoredEventFromMail(
-  queryClient: QueryClient,
-  userID: string,
-  restored: CalendarRestoreMetadata,
-  status: Exclude<EventResponseStatus, 'declined'>,
-  scope: EventResponseScope | undefined,
-  recurrenceID: string | undefined,
-  idempotencyKey: string,
-): Promise<void> {
-  const body = buildEventResponseBody(status, scope, recurrenceID);
-  const sendWithETag = async (etag: string) =>
-    requireData(
-      await apiClient.POST('/api/v1/calendar/events/{id}/response', {
-        params: {
-          path: { id: restored.id },
-          header: {
-            'If-Match': etag,
-            'Idempotency-Key': idempotencyKey,
-          },
-        },
-        body,
-      }),
-    );
-
-  try {
-    const cachedOccurrence = recurrenceID
-      ? queryClient.getQueryData<components['schemas']['CalendarEventDocument']>([
-          'calendar',
-          userID,
-          'event',
-          restored.id,
-          recurrenceID,
-        ])
-      : undefined;
-    const cachedEvent = queryClient.getQueryData<components['schemas']['CalendarEventDocument']>([
-      'calendar',
-      userID,
-      'event',
-      restored.id,
-    ]);
-    const initialETag = cachedOccurrence?.etag ?? cachedEvent?.etag ?? restored.etag;
-
-    try {
-      await sendWithETag(initialETag);
-    } catch (firstFailure) {
-      if (firstFailure instanceof APIError && firstFailure.status === 412) {
-        const latest = await getCalendarEvent(restored.id, undefined, recurrenceID);
-        await sendWithETag(latest.etag);
-      } else {
-        throw firstFailure;
-      }
-    }
-
-    await Promise.all([
-      queryClient.invalidateQueries({ queryKey: ['calendar', userID] }),
-      queryClient.invalidateQueries({ queryKey: ['mail', userID, 'invitation'] }),
-    ]);
-  } catch (failure) {
-    showGlobalToast({
-      message: 'Could not update your RSVP',
-      detail: failure instanceof Error ? failure.message : undefined,
-      tone: 'error',
-    });
-    throw failure;
-  }
 }
 
 /**
@@ -261,8 +155,17 @@ export async function restoreDeclinedMailEvent({
     presentMailDeclineRestoreOutcome({
       restored,
       timezone,
-      respondToRestored: (target, status, scope, recurrenceID, idempotencyKey) =>
-        respondToRestoredEventFromMail(queryClient, userID, target, status, scope, recurrenceID, idempotencyKey),
+      respondToRestored: async (target, status, scope, recurrenceID, idempotencyKey) => {
+        await respondToRestoredCalendarEvent({
+          queryClient,
+          userID,
+          restored: target,
+          status,
+          scope,
+          recurrenceID,
+          idempotencyKey,
+        });
+      },
     });
   } catch (failure) {
     showGlobalToast({

@@ -39,12 +39,9 @@ import {
 } from '../cache/calendar-range';
 import { calendarsQuery } from './calendars-query';
 import {
-  buildEventResponseBody,
-  classifyCalendarRestoreOutcome,
   getDefaultCalendarID,
   getWritableCalendars,
   type EventResponseScope,
-  type EventResponseStatus,
   type EventStartAction,
 } from './event-actions';
 import {
@@ -73,10 +70,9 @@ import { ConfirmDialog } from '../components/ui/confirm-dialog';
 import { showToast } from '../components/ui/toast';
 import { formatSeriesTrashToast, formatSingleTrashToast } from '../components/ui/trash-toast';
 import {
-  calendarRestoreToastID,
   dismissCalendarRestoreToasts,
-  trackCalendarRestoreToast,
-  untrackCalendarRestoreToast,
+  presentCalendarRestoreOutcome,
+  respondToRestoredCalendarEvent,
 } from './restore-toast';
 import { findShellCreateMenuAnchor, findShellPrimaryCreateTrigger } from '../shell/chrome';
 import { deletePending, deleteWithUndo, sendCalendarDeleteImmediate, usePendingDeletes, type PendingDelete } from './pending-deletes';
@@ -1109,7 +1105,14 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
     try {
       await action();
       retry.current = undefined;
-      if (scope !== 'preferences') await client.invalidateQueries({ queryKey: ['calendar', userID] });
+      if (scope !== 'preferences') {
+        await Promise.all([
+          client.invalidateQueries({ queryKey: ['calendar', userID] }),
+          ...(scope === 'response'
+            ? [client.invalidateQueries({ queryKey: ['mail', userID, 'invitation'] })]
+            : []),
+        ]);
+      }
       if (scope === 'editor') {
         useCalendarEventDraft.getState().clear(userID);
         closeForms();
@@ -1345,59 +1348,6 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
     },
   });
 
-  function resolveFreshEventETag(eventID: string, fallbackETag: string, recurrenceID?: string): string {
-    const occurrenceCached = recurrenceID
-      ? client.getQueryData<components['schemas']['CalendarEventDocument']>(['calendar', userID, 'event', eventID, recurrenceID])
-      : undefined;
-    const eventCached = client.getQueryData<components['schemas']['CalendarEventDocument']>(['calendar', userID, 'event', eventID]);
-    return occurrenceCached?.etag ?? eventCached?.etag ?? fallbackETag;
-  }
-
-  async function respondToRestoredEvent(
-    restored: components['schemas']['CalendarTrashRestoreDocument'],
-    status: Exclude<EventResponseStatus, 'declined'>,
-    scope: EventResponseScope | undefined,
-    recurrenceID: string | undefined,
-    idempotencyKey: string,
-  ) {
-    const body = buildEventResponseBody(status, scope, recurrenceID);
-    const sendWithETag = async (etag: string) => requireData(await apiClient.POST('/api/v1/calendar/events/{id}/response', {
-      params: {
-        path: { id: restored.id },
-        header: {
-          'If-Match': etag,
-          'Idempotency-Key': idempotencyKey,
-        },
-      },
-      body,
-    }));
-
-    try {
-      let updated: components['schemas']['CalendarEventDocument'];
-      const initialETag = resolveFreshEventETag(restored.id, restored.etag, recurrenceID);
-      try {
-        updated = await sendWithETag(initialETag);
-      } catch (firstFailure) {
-        if (firstFailure instanceof APIError && firstFailure.status === 412) {
-          const latest = await getCalendarEvent(restored.id, undefined, recurrenceID);
-          updated = await sendWithETag(latest.etag);
-        } else {
-          throw firstFailure;
-        }
-      }
-      retry.current = undefined;
-      eventResponded(updated);
-      await client.invalidateQueries({ queryKey: ['calendar', userID] });
-    } catch (failure) {
-      showToast({
-        message: 'Could not update your RSVP',
-        detail: failure instanceof Error ? failure.message : undefined,
-        tone: 'error',
-      });
-      throw failure;
-    }
-  }
-
   const restoreTrashMutation = useMutation({
     mutationFn: async ({ eventID }: { eventID: string; fromUndo?: boolean }) => requireData(
       await apiClient.POST('/api/v1/calendar/trash/{id}/restore', {
@@ -1409,59 +1359,28 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
       await Promise.all([
         client.invalidateQueries({ queryKey: ['calendar', userID] }),
         client.invalidateQueries({ queryKey: ['tasks', userID] }),
+        client.invalidateQueries({ queryKey: ['mail', userID, 'invitation'] }),
       ]);
-      const outcome = classifyCalendarRestoreOutcome(restored, {
+      presentCalendarRestoreOutcome({
+        restored,
         fromUndo: variables.fromUndo,
         timezone: clock.zone,
+        respondToRestored: async (target, status, scope, recurrenceID, idempotencyKey) => {
+          await respondToRestoredCalendarEvent({
+            queryClient: client,
+            userID,
+            restored: target,
+            status,
+            scope,
+            recurrenceID,
+            idempotencyKey,
+            onResponded: (updated) => {
+              retry.current = undefined;
+              eventResponded(updated);
+            },
+          });
+        },
       });
-      if (outcome.kind === 'organizer_cancelled') {
-        showToast({
-          message: 'This event was canceled by the organizer',
-          detail: restored.summary
-            ? `"${restored.summary}" was not restored to your Calendar.`
-            : 'It was not restored to your Calendar.',
-        });
-        return;
-      }
-      if (outcome.kind === 'declined_prompt') {
-        const toastID = calendarRestoreToastID(restored.id, outcome.recurrenceID);
-        const acceptKey = newIdempotencyKey();
-        const maybeKey = newIdempotencyKey();
-        trackCalendarRestoreToast(restored.id, toastID);
-        showToast({
-          id: toastID,
-          message: "Restored. You'd declined this.",
-          detail: outcome.reconciliationIncomplete
-            ? 'Could not check all recent emails for organizer updates.'
-            : undefined,
-          duration: 0,
-          onClose: () => untrackCalendarRestoreToast(restored.id, toastID),
-          actions: [
-            {
-              label: 'Accept',
-              run: () => respondToRestoredEvent(restored, 'accepted', outcome.scope, outcome.recurrenceID, acceptKey),
-            },
-            {
-              label: 'Maybe',
-              run: () => respondToRestoredEvent(restored, 'tentative', outcome.scope, outcome.recurrenceID, maybeKey),
-            },
-            {
-              label: 'Keep private',
-              variant: 'subtle',
-              run: () => {},
-            },
-          ],
-        });
-        return;
-      }
-      if (!outcome.silent) {
-        showToast({
-          message: 'Event restored',
-          detail: outcome.reconciliationIncomplete
-            ? 'Could not check all recent emails for organizer updates.'
-            : undefined,
-        });
-      }
     },
     onError: (failure) => {
       showToast({
@@ -1501,7 +1420,10 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
     selectedEvent.current = undefined;
     closeForms();
     client.removeQueries({ queryKey: ['calendar', userID, 'event', id] });
-    void client.invalidateQueries({ queryKey: ['tasks', userID] });
+    void Promise.all([
+      client.invalidateQueries({ queryKey: ['tasks', userID] }),
+      client.invalidateQueries({ queryKey: ['mail', userID, 'invitation'] }),
+    ]);
 
     const trashCopy = scope === 'series'
       ? formatSeriesTrashToast(title)
@@ -1528,6 +1450,7 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
       await Promise.all([
         client.invalidateQueries({ queryKey: ['calendar', userID] }),
         client.invalidateQueries({ queryKey: ['tasks', userID] }),
+        client.invalidateQueries({ queryKey: ['mail', userID, 'invitation'] }),
       ]).catch(() => {});
     };
     let trashID = isPartialScope ? '' : item.id;
@@ -1585,8 +1508,11 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
       deleteWithUndo(item, async () => {
         retry.current = undefined;
         client.removeQueries({ queryKey: ['calendar', userID, 'event', item.id] });
-        await client.invalidateQueries({ queryKey: ['calendar', userID] });
-        await client.invalidateQueries({ queryKey: ['tasks', userID] });
+        await Promise.all([
+          client.invalidateQueries({ queryKey: ['calendar', userID] }),
+          client.invalidateQueries({ queryKey: ['tasks', userID] }),
+          client.invalidateQueries({ queryKey: ['mail', userID, 'invitation'] }),
+        ]);
       });
       return;
     }
@@ -1597,6 +1523,7 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
       await Promise.all([
         client.invalidateQueries({ queryKey: ['calendar', userID] }),
         client.invalidateQueries({ queryKey: ['tasks', userID] }),
+        client.invalidateQueries({ queryKey: ['mail', userID, 'invitation'] }),
       ]).catch(() => {});
     };
     void (async () => {

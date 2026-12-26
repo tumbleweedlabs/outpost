@@ -2080,6 +2080,8 @@ export function EmailThreadView({
             initialStartTime={calendarQuickSeed.startTime}
             initialEndTime={calendarQuickSeed.endTime}
             initialLocation={calendarQuickSeed.location}
+            initialLocationSuggestion={calendarQuickSeed.locationSuggestion}
+            suppressInitialTitleLocation={calendarQuickSeed.locationSuggestionSuppressed}
             initialUrl={calendarQuickSeed.url}
             initialLinkedEmail={calendarQuickSeed.linkedEmail ?? null}
             defaultCalendarId={calendarDefaultId}

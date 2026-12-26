@@ -98,12 +98,17 @@ func (s *Service) pushDAV(ctx context.Context, job jobs.Job, session *Session) e
 
 // caldavPushIcal returns the iCalendar body uploaded via CalDAV PUT, adding an
 // RFC 5545 attendee RSVP COMMENT property on ONLY the targeted VEVENT when a
-// queued decline push carries a note.
+// queued decline push carries a note, and stripping internal Outpost queued
+// notify transport properties before writing to the CalDAV server.
 func caldavPushIcal(push sqlcgen.DavPush) string {
-	if push.ItemKind != ItemEvent || strings.TrimSpace(push.Comment) == "" {
+	if push.ItemKind != ItemEvent {
 		return push.Ical
 	}
-	return calendar.WithCommentForOccurrence(push.Ical, push.RecurrenceID, push.Comment)
+	raw := push.Ical
+	if strings.TrimSpace(push.Comment) != "" {
+		raw = calendar.WithCommentForOccurrence(raw, push.RecurrenceID, push.Comment)
+	}
+	return calendar.StripInternalRSVPProps(raw)
 }
 
 // sameSentObject reports whether remoteData already matches the local object
@@ -769,10 +774,13 @@ func (s *Service) keepRemoteDeclineTx(ctx context.Context, q *sqlcgen.Queries, c
 						}
 						pushICal = recomposed
 					}
-					// Preserve any prior unsent occurrence RSVP comments from sent.Ical
-					// on sibling pending occurrences (sent.RecurrenceID's comment is
-					// applied by caldavPushIcal from sent.Comment).
+					// Preserve any prior unsent occurrence RSVP comments and notify
+					// preferences from sent.Ical on pending occurrences (sent.RecurrenceID's
+					// comment is applied by caldavPushIcal from sent.Comment).
 					for _, rid := range existingPending {
+						if prevNotify, hasPrevNotify := calendar.RSVPNotifyForOccurrence(sent.Ical, rid); hasPrevNotify {
+							pushICal = calendar.WithNotifyForOccurrence(pushICal, rid, prevNotify)
+						}
 						if rid == occRID {
 							continue
 						}

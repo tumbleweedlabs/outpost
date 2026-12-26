@@ -251,7 +251,6 @@ export {
   canNotifyOnLocalDecline,
   dismissCalendarRestoreRsvpToast,
   handleCalendarTrashRestoreResult,
-  isLocalInviteSmtpUnavailable,
   needsDeclinePromptForScope,
   type HandleCalendarTrashRestoreOptions,
   type LocalDeclineNotifyCapability,

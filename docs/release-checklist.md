@@ -352,7 +352,7 @@ and Contacts on macOS and iOS, DAVx⁵ on Android, and Thunderbird.
    with one all-day event and one weekly event. In Contacts, create an Address
    Book called `Interop` with two Contacts, one of them with a photo, and a
    Contact Group holding one of them.
-3. In **Settings → Security → App Passwords**, create one App Password per
+3. In **Settings → Connected apps → App passwords**, create one App Password per
    app. Copy the server URL and username shown there.
 4. Note the app and OS versions. They go in the results table.
 

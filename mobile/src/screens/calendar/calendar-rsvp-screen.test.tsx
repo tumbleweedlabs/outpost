@@ -253,7 +253,7 @@ describe('Ticket #1435 — CalendarScreen Trash restore reconciliation & persist
     await fireEvent.press(await screen.findByTestId('calendar-drawer-trash'));
     await fireEvent.press(await screen.findByTestId('calendar-trash-restore-evt_cancelled'));
 
-    expect(await screen.findByText(/organizer canceled/i)).toBeTruthy();
+    expect(await screen.findByText('This event was canceled by the organizer.')).toBeTruthy();
     expect(screen.queryByText("Restored. You'd declined this.")).toBeNull();
     expect(screen.queryByText(/Event restored/i)).toBeNull();
 

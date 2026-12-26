@@ -1131,4 +1131,98 @@ func TestDeclineToTrashCriticRegressions(t *testing.T) {
 			t.Fatalf("Mail METHOD:CANCEL unexpectedly mutated synced calendar Trash row: cancelled_at=%q", syncedTrashAfter.CancelledAt)
 		}
 	})
+
+	t.Run("11_local_single_occurrence_decline_restore_decline_again_leaves_no_duplicate_trash", func(t *testing.T) {
+		t.Parallel()
+		h := newTestHarness(t)
+		ctx := t.Context()
+		wsID := h.principal.WorkspaceID
+		cal := h.createCalendar(t, "Work", false, false)
+		acct := seedMailAccountForCalendarTest(t, h, "alice@example.test", "smtp.example.test")
+
+		const uid = "reg-11-occ@example.test"
+		recurringInvite := strings.Join([]string{
+			"BEGIN:VCALENDAR",
+			"VERSION:2.0",
+			"PRODID:-//Test//EN",
+			"BEGIN:VEVENT",
+			"UID:" + uid,
+			"DTSTAMP:20270301T000000Z",
+			"SEQUENCE:0",
+			"DTSTART:20270315T100000Z",
+			"DTEND:20270315T110000Z",
+			"RRULE:FREQ=WEEKLY;COUNT=4",
+			"SUMMARY:Weekly Local Sync",
+			"ORGANIZER;CN=Ada:mailto:ada@example.org",
+			"ATTENDEE;CN=Alice;PARTSTAT=ACCEPTED;RSVP=TRUE:mailto:alice@example.test",
+			"END:VEVENT",
+			"END:VCALENDAR",
+			"",
+		}, "\r\n")
+		series := seedLocalReceivedInvite(t, h, cal.ID, acct, "alice@example.test", "<reg11@example.org>", recurringInvite)
+		occ2 := "2027-03-22T10:00:00Z"
+
+		// 1. Decline occ2 -> 1 partial decline Trash row.
+		firstDecline, _, err := h.svc.RespondToEventWithOptions(ctx, h.principal, calendar.OriginInvitation(), series.ID, calendar.CollectionETag(series.ID, series.Version), calendar.ParticipationDeclined, calendar.EventScope{
+			Scope:        "occurrence",
+			RecurrenceID: occ2,
+		}, calendar.RespondEventOptions{
+			Decline: calendar.DeclineOptions{Supplied: true, Notify: boolPtr(false)},
+		})
+		if err != nil {
+			t.Fatalf("first decline occ2: %v", err)
+		}
+		trashAfterFirst, err := h.store.Queries().ListCalendarEventTrashByUID(ctx, sqlcgen.ListCalendarEventTrashByUIDParams{
+			WorkspaceID: wsID, Uid: uid, Cutoff: "2000-01-01T00:00:00Z",
+		})
+		if err != nil || len(trashAfterFirst) != 1 || trashAfterFirst[0].TrashReason != calendar.TrashReasonDecline {
+			t.Fatalf("trash after first decline = (%+v, %v), want 1 decline row", trashAfterFirst, err)
+		}
+
+		// 2. Restore occ2 (keeping private as declined) -> 0 Trash rows.
+		restored1, err := h.svc.RestoreTrashEvent(ctx, h.principal, firstDecline.TrashID)
+		if err != nil {
+			t.Fatalf("first restore occ2: %v", err)
+		}
+		if restored1.Row.ID != series.ID || restored1.Participation != calendar.ParticipationDeclined {
+			t.Fatalf("first restore = id:%q part:%q", restored1.Row.ID, restored1.Participation)
+		}
+
+		// 3. Decline occ2 again via RespondToEventWithOptions -> exactly 1 Trash row (no duplicates).
+		secondDecline, _, err := h.svc.RespondToEventWithOptions(ctx, h.principal, calendar.OriginInvitation(), series.ID, calendar.CollectionETag(restored1.Row.ID, restored1.Row.Version), calendar.ParticipationDeclined, calendar.EventScope{
+			Scope:        "occurrence",
+			RecurrenceID: occ2,
+		}, calendar.RespondEventOptions{
+			Decline: calendar.DeclineOptions{Supplied: true, Notify: boolPtr(true), Comment: "Still busy"},
+		})
+		if err != nil {
+			t.Fatalf("second decline occ2: %v", err)
+		}
+		trashAfterSecond, err := h.store.Queries().ListCalendarEventTrashByUID(ctx, sqlcgen.ListCalendarEventTrashByUIDParams{
+			WorkspaceID: wsID, Uid: uid, Cutoff: "2000-01-01T00:00:00Z",
+		})
+		if err != nil || len(trashAfterSecond) != 1 || trashAfterSecond[0].ID != secondDecline.TrashID || trashAfterSecond[0].TrashReason != calendar.TrashReasonDecline {
+			t.Fatalf("trash after second decline = (%+v, %v), want 1 decline row (%q)", trashAfterSecond, err, secondDecline.TrashID)
+		}
+
+		// 4. Restore occ2 again and move it back to Trash via plain DeleteEvent
+		//    (already-declined occurrence) -> still exactly 1 Trash row with trash_reason='decline'.
+		restored2, err := h.svc.RestoreTrashEvent(ctx, h.principal, secondDecline.TrashID)
+		if err != nil {
+			t.Fatalf("second restore occ2: %v", err)
+		}
+		plainDelRes, _, err := h.svc.DeleteEventWithOptions(ctx, h.principal, calendar.OriginUser(h.principal.UserID, calendar.InvitationOptions{}), series.ID, calendar.CollectionETag(restored2.Row.ID, restored2.Row.Version), calendar.EventScope{
+			Scope:        "occurrence",
+			RecurrenceID: occ2,
+		}, calendar.EventFollowActionKeep, calendar.DeleteEventOptions{})
+		if err != nil {
+			t.Fatalf("plain delete of restored already-declined occ2: %v", err)
+		}
+		trashAfterThird, err := h.store.Queries().ListCalendarEventTrashByUID(ctx, sqlcgen.ListCalendarEventTrashByUIDParams{
+			WorkspaceID: wsID, Uid: uid, Cutoff: "2000-01-01T00:00:00Z",
+		})
+		if err != nil || len(trashAfterThird) != 1 || trashAfterThird[0].ID != plainDelRes.TrashID || trashAfterThird[0].TrashReason != calendar.TrashReasonDecline {
+			t.Fatalf("trash after plain delete of already-declined occ2 = (%+v, %v), want 1 decline row (%q)", trashAfterThird, err, plainDelRes.TrashID)
+		}
+	})
 }
