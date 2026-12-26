@@ -246,6 +246,18 @@ export {
 } from './calendar-event-guests';
 
 export {
+  calendarRestoreRsvpToastId,
+  canDeleteAlreadyDeclinedImmediately,
+  canNotifyOnLocalDecline,
+  dismissCalendarRestoreRsvpToast,
+  handleCalendarTrashRestoreResult,
+  isLocalInviteSmtpUnavailable,
+  needsDeclinePromptForScope,
+  type HandleCalendarTrashRestoreOptions,
+  type LocalDeclineNotifyCapability,
+} from './calendar-rsvp';
+
+export {
   CALENDAR_CACHED_BIRTHDAYS_KEY,
   CALENDAR_CACHED_CALENDARS_KEY,
   CALENDAR_QUERY_KEYS,
@@ -272,6 +284,7 @@ export {
   fetchCalendarCollectionTrashList,
   fetchCalendarCollectionTrashListIfSupported,
   fetchCalendarEventDetail,
+  fetchCalendarLocalSmtpStatus,
   fetchCalendarOccurrencesRange,
   fetchCalendarPreferences,
   fetchCalendarSendingIdentities,
@@ -292,6 +305,7 @@ export {
   resetCalendarViewPreferences,
   resolveRecurringDeleteScopeCopy,
   respondToCalendarEvent,
+  respondToCalendarEventWithMeta,
   restoreCalendarCollectionTrashItem,
   restoreCalendarTrashItem,
   setCalendarViewPreferencesTextFileStore,
@@ -305,6 +319,7 @@ export {
   useCalendarCalendarsQuery,
   useCalendarCollectionTrashQuery,
   useCalendarEventDetailQuery,
+  useCalendarLocalSmtpStatusQuery,
   useCalendarOccurrencesQuery,
   useCalendarPreferencesQuery,
   useCalendarSendingIdentitiesQuery,
@@ -318,7 +333,13 @@ export {
   type CalendarCollectionTrashListBody,
   type CalendarCollectionTrashRestoreOutputBody,
   type CalendarCollectionTrashSummaryResource,
+  type CalendarDeleteEventBody,
+  type CalendarLocalSmtpAccountSummary,
+  type CalendarLocalSmtpIdentitySummary,
+  type CalendarLocalSmtpStatus,
+  type CalendarRespondEventResult,
   type CalendarTrashEntry,
+  type CalendarTrashRestoreDocument,
   type RecurringDeleteScopeCopy,
   type UseCalendarCalendarsQueryOptions,
   type CalendarAttendeeStatus,

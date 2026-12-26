@@ -1,4 +1,5 @@
-import { newIdempotencyKey, type OutpostApiClient } from '@outpost/api-client';
+import { newIdempotencyKey, requireData, type OutpostApiClient } from '@outpost/api-client';
+import { QueryClientContext } from '@tanstack/react-query';
 import {
   CalendarCheck,
   CalendarClock,
@@ -11,25 +12,35 @@ import {
   User,
   X,
 } from 'lucide-react-native';
-import React, { useCallback, useMemo, useState } from 'react';
+import React, { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Pressable, StyleSheet, Switch, Text, TextInput, View } from 'react-native';
 
 import {
   hasCapability,
   MOBILE_CAPABILITIES,
+  supportsCalendarRsvpV2,
   type CapabilitySource,
 } from '@/auth/capabilities';
 import {
+  DeclineInvitationSheet,
+  RSVP_CHOICE_BUTTONS,
+  dismissCalendarRestoreRsvpToast,
   filterWritableLocalCalendars,
   formatEventRange,
+  formatRsvpStatusLabel,
   getDeviceTimeZone,
+  handleCalendarTrashRestoreResult,
   instantToWallClock,
+  isAnsweredParticipation,
+  isCalDavSyncConnection,
+  isNoSmtpReplyBlockedReason,
   resolveDefaultInviteCalendarId,
   splitWallDateTime,
   TimeZonePicker,
   WritableCalendarPicker,
   type CalendarDateTimePreferences,
   type CalendarResource,
+  type DeclineChoicePayload,
 } from '@/calendar-primitives';
 import { CapabilityGateNotice } from '@/core';
 import {
@@ -37,6 +48,7 @@ import {
   type MailInvitationResponseStatus,
   type PendingChangesEngine,
 } from '@/queue';
+import { showToast, showTrashToast } from '@/surfaces';
 import { chromeMetrics as designChromeMetrics, useTheme } from '@/theme';
 
 import type { MailInvitation } from './mail-queries';
@@ -48,6 +60,8 @@ export interface InviteCardState {
   readonly choosingCalendar: boolean;
   readonly noCalendar: boolean;
   readonly canAnswer: boolean;
+  readonly noSmtpBlocked: boolean;
+  readonly canDeclineQuietlyOnly: boolean;
   readonly canCounter: boolean;
   readonly showCounterButton: boolean;
   readonly counterBlockedNote?: string;
@@ -63,11 +77,10 @@ export interface InviteCardState {
   readonly untrustedWarning?: string;
 }
 
-const RSVP_OPTIONS: readonly { readonly status: InviteAnswer; readonly label: string }[] = [
-  { status: 'accepted', label: 'Accept' },
-  { status: 'tentative', label: 'Maybe' },
-  { status: 'declined', label: 'Decline' },
-] as const;
+export type InviteSyncConnectionLike = {
+  readonly id: string;
+  readonly kind?: string | null;
+};
 
 const REPLY_VERBS: Readonly<Record<string, string>> = {
   accepted: 'accepted',
@@ -140,10 +153,18 @@ export function deriveInviteCardState(
 ): InviteCardState {
   const { method } = invitation;
   const cancelled = method === 'cancel';
+  const noSmtpBlocked =
+    method === 'request' &&
+    !invitation.can_reply &&
+    !invitation.saved?.synced &&
+    isNoSmtpReplyBlockedReason(invitation.reply_blocked_reason);
   const choosingCalendar =
-    method === 'request' && !invitation.saved && (invitation.can_reply || invitation.can_counter);
+    method === 'request' &&
+    !invitation.saved &&
+    (invitation.can_reply || invitation.can_counter || noSmtpBlocked);
   const noCalendar = choosingCalendar && hasPreloadedCalendars && writableCalendars.length === 0;
   const canAnswer = method === 'request' && invitation.can_reply && !noCalendar;
+  const canDeclineQuietlyOnly = noSmtpBlocked && !noCalendar;
   const canCounter = method === 'request' && invitation.can_counter && !noCalendar;
   const showCounterButton =
     method === 'request' &&
@@ -249,6 +270,8 @@ export function deriveInviteCardState(
     choosingCalendar,
     noCalendar,
     canAnswer,
+    noSmtpBlocked,
+    canDeclineQuietlyOnly,
     canCounter,
     showCounterButton,
     counterBlockedNote,
@@ -271,6 +294,8 @@ export interface InviteCardProps {
   readonly apiClient?: OutpostApiClient | null;
   readonly queueEngine?: PendingChangesEngine | null;
   readonly calendars?: readonly CalendarResource[];
+  /** Optional Sync Connections list used to detect CalDAV calendars for quiet-decline caveat copy. */
+  readonly syncConnections?: readonly InviteSyncConnectionLike[];
   readonly mailInviteCalendarId?: string | null;
   readonly calendarDefaultId?: string | null;
   readonly dateTimePrefs?: Partial<CalendarDateTimePreferences>;
@@ -291,6 +316,7 @@ export function InviteCard({
   apiClient,
   queueEngine,
   calendars,
+  syncConnections: providedSyncConnections,
   mailInviteCalendarId,
   calendarDefaultId,
   dateTimePrefs,
@@ -301,6 +327,7 @@ export function InviteCard({
 }: InviteCardProps) {
   const { theme, effectiveSurface } = useTheme();
   const { colors, radii, spacing, typography } = theme;
+  const queryClient = useContext(QueryClientContext);
 
   const [scopedOverride, setScopedOverride] = useState<{
     readonly messageId: string;
@@ -332,6 +359,38 @@ export function InviteCard({
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [queuedStatus, setQueuedStatus] = useState<InviteAnswer | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [editingRsvpMessageId, setEditingRsvpMessageId] = useState<string | null>(null);
+  const isEditingRsvp = editingRsvpMessageId === messageId;
+  const [declinePromptOpen, setDeclinePromptOpen] = useState(false);
+  const [fetchedSyncConnections, setFetchedSyncConnections] = useState<
+    readonly InviteSyncConnectionLike[]
+  >([]);
+  const retryIdempotencyRef = useRef<{
+    readonly signature: string;
+    readonly key: string;
+  } | null>(null);
+  const resolveRetryIdempotencyKey = useCallback((signature: string): string => {
+    if (retryIdempotencyRef.current?.signature === signature) {
+      return retryIdempotencyRef.current.key;
+    }
+    const key = newIdempotencyKey();
+    retryIdempotencyRef.current = { signature, key };
+    return key;
+  }, []);
+  const liveConnectionRef = useRef<{
+    readonly apiClient: OutpostApiClient | null;
+    readonly isOffline: boolean;
+  }>({
+    apiClient: apiClient ?? null,
+    isOffline,
+  });
+  useLayoutEffect(() => {
+    liveConnectionRef.current = {
+      apiClient: apiClient ?? null,
+      isOffline,
+    };
+  }, [apiClient, isOffline]);
+  const getLiveConnection = useCallback(() => liveConnectionRef.current, []);
 
   // Counter-proposal form state (METHOD:COUNTER, online-only)
   const resolvedZone = dateTimePrefs?.timezone || getDeviceTimeZone();
@@ -364,6 +423,52 @@ export function InviteCard({
     capabilities,
     MOBILE_CAPABILITIES.MAIL_INVITATION_IDEMPOTENCY,
   );
+  const supportsRsvpV2 = supportsCalendarRsvpV2(capabilities);
+
+  useEffect(() => {
+    if (
+      !declinePromptOpen ||
+      !invitation.saved?.synced ||
+      providedSyncConnections !== undefined ||
+      isOffline ||
+      !apiClient ||
+      typeof apiClient.GET !== 'function'
+    ) {
+      return;
+    }
+    let cancelled = false;
+    void apiClient
+      .GET('/api/v1/sync/connections', { params: { query: { limit: 100 } } })
+      .then((res) => {
+        if (cancelled || !res?.response?.ok || !Array.isArray(res.data?.items)) {
+          return;
+        }
+        setFetchedSyncConnections(
+          res.data.items.map((item) => ({ id: item.id, kind: item.kind })),
+        );
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [apiClient, declinePromptOpen, invitation.saved?.synced, isOffline, providedSyncConnections]);
+
+  const effectiveSyncConnections = providedSyncConnections ?? fetchedSyncConnections;
+  const savedCalendar = useMemo(
+    () =>
+      invitation.saved?.calendar_id
+        ? (calendars?.find((c) => c.id === invitation.saved?.calendar_id) ?? null)
+        : null,
+    [calendars, invitation.saved?.calendar_id],
+  );
+  const isCalDavSynced = useMemo(() => {
+    const syncConnId = savedCalendar?.sync_connection_id;
+    if (!invitation.saved?.synced || !syncConnId) {
+      return false;
+    }
+    const conn = effectiveSyncConnections.find((c) => c.id === syncConnId);
+    return isCalDavSyncConnection(conn);
+  }, [effectiveSyncConnections, invitation.saved?.synced, savedCalendar]);
 
   const eventRange = useMemo(
     () =>
@@ -410,12 +515,20 @@ export function InviteCard({
   );
 
   const handleRsvp = useCallback(
-    async (status: InviteAnswer) => {
+    async (status: InviteAnswer, declineChoice?: DeclineChoicePayload) => {
       if (busyAction) {
         return;
       }
       setErrorMessage(null);
       setStatusMessage(null);
+
+      const isV2Decline = status === 'declined' && supportsRsvpV2;
+      const quietDecline = isV2Decline && declineChoice?.notify === false;
+      const trimmedComment =
+        isV2Decline && !quietDecline && declineChoice?.comment?.trim()
+          ? declineChoice.comment.trim()
+          : undefined;
+      const targetCalendarId = !invitation.saved ? (effectiveCalendarId ?? undefined) : undefined;
 
       // Offline handling: queue single events when mail_invitation_idempotency is supported.
       if (isOffline) {
@@ -435,10 +548,15 @@ export function InviteCard({
           await enqueueSingleEventInvitationReply(queueEngine, {
             messageId,
             status,
-            calendarId: effectiveCalendarId ?? undefined,
+            calendarId: targetCalendarId,
+            ...(quietDecline ? { notify: false } : {}),
+            ...(trimmedComment ? { comment: trimmedComment } : {}),
             isRecurring: false,
+            capabilities,
             displayLabel: `${status === 'accepted' ? 'Accept' : status === 'tentative' ? 'Maybe' : 'Decline'} ${invitation.summary}`,
           });
+          setDeclinePromptOpen(false);
+          setEditingRsvpMessageId(null);
           setQueuedStatus(status);
           setStatusMessage('Response queued — will send when online.');
         } catch (err) {
@@ -456,32 +574,100 @@ export function InviteCard({
         return;
       }
       setBusyAction(`rsvp:${status}`);
+      const wasAlreadyTrashed = Boolean(invitation.saved?.trashed);
       try {
+        const requestSignature = JSON.stringify({
+          messageId,
+          status,
+          calendarId: targetCalendarId ?? null,
+          notify: quietDecline ? false : true,
+          comment: trimmedComment ?? '',
+        });
+        const idempotencyKey =
+          hasIdempotencyCapability || isV2Decline
+            ? resolveRetryIdempotencyKey(requestSignature)
+            : undefined;
         const res = await apiClient.POST('/api/v1/mail/messages/{id}/invitation/response', {
           params: {
             path: { id: messageId },
-            ...(hasIdempotencyCapability
-              ? { header: { 'Idempotency-Key': newIdempotencyKey() } }
-              : {}),
+            ...(idempotencyKey ? { header: { 'Idempotency-Key': idempotencyKey } } : {}),
           },
           body: {
             status,
-            ...(effectiveCalendarId ? { calendar_id: effectiveCalendarId } : {}),
+            ...(targetCalendarId ? { calendar_id: targetCalendarId } : {}),
+            ...(quietDecline ? { notify: false } : {}),
+            ...(trimmedComment ? { comment: trimmedComment } : {}),
           },
         });
         if (!res.response.ok) {
           setErrorMessage('Could not send invitation response.');
           return;
         }
+        retryIdempotencyRef.current = null;
+        if (invitation.saved?.event_id) {
+          dismissCalendarRestoreRsvpToast(invitation.saved.event_id);
+        }
+        setDeclinePromptOpen(false);
+        setEditingRsvpMessageId(null);
         setQueuedStatus(null);
-        applyNextInvitation(
-          res.data?.invitation ?? { ...invitation, status },
+        const trashId = res.response.headers?.get?.('X-Outpost-Trash-Id')?.trim() || null;
+        const movedNewlyToTrash = isV2Decline && !wasAlreadyTrashed && Boolean(trashId);
+        const feedback =
           status === 'accepted'
             ? 'Accepted invitation.'
             : status === 'tentative'
               ? 'Responded Maybe.'
-              : 'Declined invitation.',
-        );
+              : isV2Decline
+                ? movedNewlyToTrash
+                  ? 'Declined and moved to Calendar Trash.'
+                  : quietDecline
+                    ? 'Declined.'
+                    : 'Decline sent.'
+                : 'Declined invitation.';
+        applyNextInvitation(res.data?.invitation ?? { ...invitation, status }, feedback);
+        if (movedNewlyToTrash && trashId) {
+          showTrashToast({
+            id: `calendar-delete-${trashId}`,
+            title: invitation.summary,
+            singularLabel: 'event',
+            onUndo: async () => {
+              const live = getLiveConnection();
+              if (!live.apiClient || live.isOffline) {
+                showToast({ message: 'Connect to restore this event.' });
+                return;
+              }
+              const restoreRes = await live.apiClient.POST('/api/v1/calendar/trash/{id}/restore', {
+                params: { path: { id: trashId } },
+              });
+              const restored = requireData(restoreRes);
+              handleCalendarTrashRestoreResult(restored, {
+                capabilities,
+                getLiveConnection,
+                onInvalidate: async () => {
+                  await Promise.all([
+                    queryClient?.invalidateQueries({ queryKey: ['calendar'] }),
+                    queryClient?.invalidateQueries({ queryKey: ['mail'] }),
+                  ]);
+                },
+              });
+              await Promise.all([
+                queryClient?.invalidateQueries({ queryKey: ['calendar'] }),
+                queryClient?.invalidateQueries({ queryKey: ['mail'] }),
+              ]);
+            },
+            onUndoError: (err) => {
+              showToast({
+                message: err instanceof Error && err.message.trim()
+                  ? err.message.trim()
+                  : 'Could not restore event.',
+                tone: 'error',
+              });
+            },
+          });
+        }
+        if (isV2Decline && queryClient) {
+          void queryClient.invalidateQueries({ queryKey: ['calendar'] });
+        }
       } catch (err) {
         setErrorMessage(err instanceof Error ? err.message : 'Could not send response.');
       } finally {
@@ -492,14 +678,38 @@ export function InviteCard({
       apiClient,
       applyNextInvitation,
       busyAction,
+      capabilities,
       effectiveCalendarId,
+      getLiveConnection,
       hasIdempotencyCapability,
       invitation,
       isOffline,
       messageId,
+      queryClient,
       queueEngine,
+      resolveRetryIdempotencyKey,
       state.isRecurring,
+      supportsRsvpV2,
     ],
+  );
+
+  const handlePressRsvp = useCallback(
+    (status: InviteAnswer) => {
+      if (busyAction) {
+        return;
+      }
+      if (status === 'declined' && supportsRsvpV2) {
+        if (isOffline && (state.isRecurring || !hasIdempotencyCapability)) {
+          void handleRsvp(status);
+          return;
+        }
+        setErrorMessage(null);
+        setDeclinePromptOpen(true);
+        return;
+      }
+      void handleRsvp(status);
+    },
+    [busyAction, handleRsvp, hasIdempotencyCapability, isOffline, state.isRecurring, supportsRsvpV2],
   );
 
   const handleApply = useCallback(async () => {
@@ -676,6 +886,10 @@ export function InviteCard({
 
   const clashes = invitation.clashes ?? [];
   const activeStatus = queuedStatus ?? invitation.status;
+  const isAnsweredRsvp = isAnsweredParticipation(activeStatus);
+  const rsvpStatusLabel = formatRsvpStatusLabel(activeStatus);
+  const showRsvpSection = state.canAnswer || (supportsRsvpV2 && state.canDeclineQuietlyOnly);
+  const controlRadius = effectiveSurface === 'flat' ? radii.xs : radii.sm;
 
   return (
     <View
@@ -859,8 +1073,8 @@ export function InviteCard({
         />
       ) : null}
 
-      {/* Request RSVP actions (Accept / Maybe / Decline) */}
-      {state.canAnswer ? (
+      {/* Request RSVP actions (Accept / Maybe / Decline, collapsed behind Edit RSVP when answered) */}
+      {showRsvpSection ? (
         isOffline && !state.isRecurring && !hasIdempotencyCapability ? (
           <CapabilityGateNotice
             capability={MOBILE_CAPABILITIES.MAIL_INVITATION_IDEMPOTENCY}
@@ -869,18 +1083,63 @@ export function InviteCard({
             description="Connect to your Instance to reply, or upgrade your Outpost server to queue single-event replies offline."
             variant="inline"
           />
+        ) : isAnsweredRsvp && !isEditingRsvp && rsvpStatusLabel ? (
+          <View testID="invite-rsvp-collapsed" style={styles.collapsedRsvpRow}>
+            <View style={styles.collapsedRsvpStatus}>
+              {activeStatus === 'accepted' ? (
+                <Check size={14} color={colors.accentText} strokeWidth={2.2} />
+              ) : null}
+              <Text
+                testID="invite-rsvp-status-label"
+                style={[
+                  typography.bodyMedium,
+                  {
+                    color:
+                      activeStatus === 'declined' ? colors.textSecondary : colors.textPrimary,
+                  },
+                ]}
+              >
+                {rsvpStatusLabel}
+              </Text>
+            </View>
+            <Pressable
+              testID="invite-edit-rsvp"
+              disabled={busyAction !== null}
+              onPress={() => setEditingRsvpMessageId(messageId)}
+              accessibilityRole="button"
+              accessibilityLabel="Edit RSVP"
+              accessibilityState={{ disabled: busyAction !== null }}
+              style={({ pressed }) => [
+                styles.actionBtn,
+                {
+                  borderColor: colors.borderHairline,
+                  backgroundColor: pressed ? colors.bgHover : colors.bgElevated,
+                  borderRadius: controlRadius,
+                  opacity: busyAction !== null ? 0.45 : 1,
+                },
+              ]}
+            >
+              <Text style={[typography.caption, { color: colors.textPrimary, fontWeight: '600' }]}>
+                Edit RSVP
+              </Text>
+            </Pressable>
+          </View>
         ) : (
           <View style={styles.buttonRow}>
-            {RSVP_OPTIONS.map((opt) => {
+            {RSVP_CHOICE_BUTTONS.map((opt) => {
               const selected = activeStatus === opt.status;
+              const disabledByNoSmtp =
+                state.canDeclineQuietlyOnly && opt.status !== 'declined';
               const disabled =
-                busyAction !== null || (isOffline && state.isRecurring);
+                busyAction !== null ||
+                disabledByNoSmtp ||
+                (isOffline && state.isRecurring);
               return (
                 <Pressable
                   key={opt.status}
                   testID={`invite-rsvp-${opt.status}`}
                   disabled={disabled}
-                  onPress={() => void handleRsvp(opt.status)}
+                  onPress={() => handlePressRsvp(opt.status)}
                   accessibilityRole="button"
                   accessibilityState={{ selected, disabled }}
                   accessibilityLabel={opt.label}
@@ -893,7 +1152,7 @@ export function InviteCard({
                         : pressed && !disabled
                           ? colors.bgHover
                           : colors.bgElevated,
-                      borderRadius: radii.sm,
+                      borderRadius: controlRadius,
                       opacity: disabled ? 0.45 : 1,
                     },
                   ]}
@@ -915,9 +1174,43 @@ export function InviteCard({
                 </Pressable>
               );
             })}
+            {isEditingRsvp ? (
+              <Pressable
+                testID="invite-edit-rsvp-cancel"
+                onPress={() => setEditingRsvpMessageId(null)}
+                accessibilityRole="button"
+                style={[styles.cancelRsvpBtn]}
+              >
+                <Text style={[typography.caption, { color: colors.textMuted }]}>Cancel</Text>
+              </Pressable>
+            ) : null}
           </View>
         )
       ) : null}
+
+      <DeclineInvitationSheet
+        visible={declinePromptOpen}
+        eventTitle={invitation.summary}
+        subtitle={
+          isOffline
+            ? 'Offline — your decline will be queued and sent when connected.'
+            : invitation.occurrence
+              ? 'This event only'
+              : undefined
+        }
+        notifyDisabled={state.noSmtpBlocked}
+        notifyDisabledReason={invitation.reply_blocked_reason}
+        isCalDav={isCalDavSynced}
+        busy={busyAction === 'rsvp:declined'}
+        errorMessage={errorMessage}
+        onSubmit={(choice) => void handleRsvp('declined', choice)}
+        onDismiss={() => {
+          setErrorMessage(null);
+          setDeclinePromptOpen(false);
+        }}
+        testID="invite-decline-sheet"
+        sheetTestID="invite-decline-modal"
+      />
 
       {isOffline && state.canAnswer && state.isRecurring ? (
         <Text style={[typography.caption, { color: colors.textMuted }]}>
@@ -1387,8 +1680,27 @@ const styles = StyleSheet.create({
   buttonRow: {
     flexDirection: 'row',
     flexWrap: 'wrap',
+    alignItems: 'center',
     gap: 8,
     marginTop: 2,
+  },
+  collapsedRsvpRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 10,
+    marginTop: 2,
+  },
+  collapsedRsvpStatus: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    flex: 1,
+    minWidth: 0,
+  },
+  cancelRsvpBtn: {
+    paddingHorizontal: 6,
+    paddingVertical: 6,
   },
   actionBtn: {
     minHeight: Math.min(38, designChromeMetrics.touchTargetMin),
