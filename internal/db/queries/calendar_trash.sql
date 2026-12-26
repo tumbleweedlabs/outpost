@@ -1,21 +1,31 @@
 -- name: InsertCalendarEventTrash :one
 INSERT INTO calendar_event_trash (
     id, workspace_id, calendar_id, original_calendar_id, calendar_name, calendar_color, calendar_trash_id,
-    trash_kind, parent_event_id, recurrence_id, recurrence_meta_json,
+    trash_kind, trash_reason, parent_event_id, recurrence_id, recurrence_meta_json,
     uid, dav_name, ical, summary,
     starts_at, unresolved_start_zone, ends_at, unresolved_end_zone,
-    editable_start, recurring, email_link_json, invitation_json, deleted_at
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    editable_start, recurring, email_link_json, invitation_json, deleted_at, cancelled_at
+) VALUES (
+    sqlc.arg(id), sqlc.arg(workspace_id), sqlc.arg(calendar_id), sqlc.arg(original_calendar_id),
+    sqlc.arg(calendar_name), sqlc.arg(calendar_color), sqlc.arg(calendar_trash_id),
+    sqlc.arg(trash_kind),
+    CASE WHEN sqlc.arg(trash_reason) <> '' THEN sqlc.arg(trash_reason) ELSE 'delete' END,
+    sqlc.arg(parent_event_id), sqlc.arg(recurrence_id), sqlc.arg(recurrence_meta_json),
+    sqlc.arg(uid), sqlc.arg(dav_name), sqlc.arg(ical), sqlc.arg(summary),
+    sqlc.arg(starts_at), sqlc.arg(unresolved_start_zone), sqlc.arg(ends_at), sqlc.arg(unresolved_end_zone),
+    sqlc.arg(editable_start), sqlc.arg(recurring), sqlc.arg(email_link_json), sqlc.arg(invitation_json),
+    sqlc.arg(deleted_at), sqlc.arg(cancelled_at)
+)
 RETURNING *;
 
 -- name: GetCalendarEventTrash :one
 SELECT t.id, t.workspace_id, t.calendar_id, t.original_calendar_id,
     CAST(COALESCE(c.name, t.calendar_name) AS TEXT) AS resolved_calendar_name,
     CAST(COALESCE(c.color, t.calendar_color) AS TEXT) AS resolved_calendar_color,
-    t.calendar_trash_id, t.trash_kind, t.parent_event_id, t.recurrence_id, t.recurrence_meta_json,
+    t.calendar_trash_id, t.trash_kind, t.trash_reason, t.parent_event_id, t.recurrence_id, t.recurrence_meta_json,
     t.uid, t.dav_name, t.ical, t.summary,
     t.starts_at, t.unresolved_start_zone, t.ends_at, t.unresolved_end_zone,
-    t.editable_start, t.recurring, t.email_link_json, t.invitation_json, t.deleted_at,
+    t.editable_start, t.recurring, t.email_link_json, t.invitation_json, t.deleted_at, t.cancelled_at,
     CAST(COALESCE(c.read_only, 0) AS BOOLEAN) AS calendar_read_only,
     c.sync_connection_id AS calendar_sync_connection_id,
     CAST(COALESCE(sc.kind, '') AS TEXT) AS calendar_sync_kind
@@ -30,10 +40,10 @@ WHERE t.workspace_id = sqlc.arg(workspace_id)
 SELECT t.id, t.workspace_id, t.calendar_id, t.original_calendar_id,
     CAST(COALESCE(c.name, t.calendar_name) AS TEXT) AS resolved_calendar_name,
     CAST(COALESCE(c.color, t.calendar_color) AS TEXT) AS resolved_calendar_color,
-    t.calendar_trash_id, t.trash_kind, t.parent_event_id, t.recurrence_id,
+    t.calendar_trash_id, t.trash_kind, t.trash_reason, t.parent_event_id, t.recurrence_id,
     t.uid, t.dav_name, t.ical, t.summary,
     t.starts_at, t.unresolved_start_zone, t.ends_at, t.unresolved_end_zone,
-    t.editable_start, t.recurring, t.email_link_json, t.invitation_json, t.deleted_at,
+    t.editable_start, t.recurring, t.email_link_json, t.invitation_json, t.deleted_at, t.cancelled_at,
     CAST(COALESCE(c.read_only, 0) AS BOOLEAN) AS calendar_read_only
 FROM calendar_event_trash t
 LEFT JOIN calendars c ON c.workspace_id = t.workspace_id AND c.id = t.calendar_id
@@ -47,6 +57,37 @@ WHERE t.workspace_id = sqlc.arg(workspace_id)
   )
 ORDER BY t.deleted_at DESC, t.id DESC
 LIMIT sqlc.arg(page_limit);
+
+-- name: ListCalendarEventTrashByUID :many
+SELECT *
+FROM calendar_event_trash
+WHERE workspace_id = sqlc.arg(workspace_id)
+  AND uid = sqlc.arg(uid)
+  AND calendar_trash_id IS NULL
+  AND deleted_at > sqlc.arg(cutoff)
+ORDER BY deleted_at DESC, id DESC;
+
+-- name: UpdateCalendarEventTrashPayload :exec
+UPDATE calendar_event_trash
+SET ical = sqlc.arg(ical),
+    summary = sqlc.arg(summary),
+    starts_at = sqlc.arg(starts_at),
+    unresolved_start_zone = sqlc.arg(unresolved_start_zone),
+    ends_at = sqlc.arg(ends_at),
+    unresolved_end_zone = sqlc.arg(unresolved_end_zone),
+    editable_start = sqlc.arg(editable_start),
+    recurring = sqlc.arg(recurring),
+    recurrence_meta_json = CASE WHEN sqlc.arg(recurrence_meta_json) <> '' THEN sqlc.arg(recurrence_meta_json) ELSE recurrence_meta_json END,
+    cancelled_at = sqlc.arg(cancelled_at)
+WHERE workspace_id = sqlc.arg(workspace_id)
+  AND id = sqlc.arg(id);
+
+-- name: MarkCalendarEventTrashCancelled :exec
+UPDATE calendar_event_trash
+SET ical = sqlc.arg(ical),
+    cancelled_at = sqlc.arg(cancelled_at)
+WHERE workspace_id = sqlc.arg(workspace_id)
+  AND id = sqlc.arg(id);
 
 -- name: ListCalendarEventTrashByCalendarTrash :many
 SELECT *

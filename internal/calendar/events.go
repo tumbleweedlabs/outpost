@@ -9,6 +9,7 @@ import (
 	"errors"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/tumbleweedlabs/outpost/internal/authctx"
 	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
@@ -52,6 +53,37 @@ type EventDetail struct {
 	CounterBlockedReason string
 	FollowingTaskCount   int64
 	LinkedEmail          *LinkedEmailResource
+	// TrashID is set when declining a local Received Invitation moved the
+	// event or single occurrence into 30-day Calendar Trash.
+	TrashID string
+}
+
+// DeclineOptions configures Outlook-style decline delivery when declining a
+// Received Invitation via Calendar RSVP, Mail Invite Card RSVP, or DELETE.
+type DeclineOptions struct {
+	// Supplied is true when the caller explicitly passed decline parameters
+	// (distinguishing new decline-aware DELETE from legacy plain DELETE).
+	Supplied bool
+	// Notify controls whether the organizer is notified (default true when nil).
+	// When false, zero iMIP reply emails are queued.
+	Notify *bool
+	// Comment is an optional plain-text note included in the email body and
+	// RFC 5545 COMMENT property on the reply VEVENT when Notify is true.
+	Comment string
+}
+
+func (d DeclineOptions) shouldNotify() bool {
+	if d.Notify == nil {
+		return true
+	}
+	return *d.Notify
+}
+
+func (d DeclineOptions) validate() error {
+	if utf8.RuneCountInString(d.Comment) > 2000 {
+		return httpx.NewProblem(422, "invalid_calendar_event", "Keep your decline note under 2,000 characters.")
+	}
+	return nil
 }
 
 // EventScope identifies the recurrence scope of an event edit or delete.
@@ -357,22 +389,54 @@ func (s *Service) DeleteEventWithAction(ctx context.Context, p *authctx.Principa
 	return err
 }
 
+// DeleteEventOptions carries optional decline parameters and single-transaction
+// pre-ETag idempotency replay/remember hooks for DeleteEventWithOptions.
+type DeleteEventOptions struct {
+	Decline    DeclineOptions
+	LoadReplay func(ctx context.Context, q *sqlcgen.Queries) (replayed bool, err error)
+	Remember   func(ctx context.Context, q *sqlcgen.Queries, res DeleteEventResult) error
+}
+
 // DeleteEventWithResult deletes an event (or one/following occurrences of a
 // recurring series) with ETag matching and returns the created Calendar Trash
 // ID when the deleted event or partial recurrence entered Calendar Trash.
 func (s *Service) DeleteEventWithResult(ctx context.Context, p *authctx.Principal, origin Origin, eventID, ifMatch string, scope EventScope, followAction EventFollowAction) (DeleteEventResult, error) {
-	var res DeleteEventResult
+	res, _, err := s.DeleteEventWithOptions(ctx, p, origin, eventID, ifMatch, scope, followAction, DeleteEventOptions{})
+	return res, err
+}
+
+// DeleteEventWithOptions is DeleteEventWithResult with optional Outlook-style
+// Received Invitation decline parameters and single-transaction pre-ETag
+// idempotency replay/remember hooks.
+func (s *Service) DeleteEventWithOptions(ctx context.Context, p *authctx.Principal, origin Origin, eventID, ifMatch string, scope EventScope, followAction EventFollowAction, opts DeleteEventOptions) (DeleteEventResult, bool, error) {
+	var (
+		res      DeleteEventResult
+		replayed bool
+	)
 	if err := origin.Validate(); err != nil {
-		return res, err
+		return res, false, err
+	}
+	if err := opts.Decline.validate(); err != nil {
+		return res, false, err
 	}
 	switch followAction {
 	case "", EventFollowActionKeep:
 		followAction = EventFollowActionKeep
 	case EventFollowActionDelete:
 	default:
-		return res, httpx.NewProblem(422, "invalid_following_tasks_action", "following_tasks_action must be keep or delete.")
+		return res, false, httpx.NewProblem(422, "invalid_following_tasks_action", "following_tasks_action must be keep or delete.")
 	}
 	err := s.writeTx(ctx, p, func(ctx context.Context, q *sqlcgen.Queries, workspace string) error {
+		if opts.LoadReplay != nil {
+			hit, err := opts.LoadReplay(ctx, q)
+			if err != nil {
+				return err
+			}
+			if hit {
+				replayed = true
+				return nil
+			}
+		}
 		row, err := q.GetCalendarEvent(ctx, sqlcgen.GetCalendarEventParams{WorkspaceID: workspace, ID: eventID})
 		if err != nil {
 			return err
@@ -388,11 +452,90 @@ func (s *Service) DeleteEventWithResult(ctx context.Context, p *authctx.Principa
 		if err := s.checkMCPAttendeesAllowedTx(ctx, q, origin, workspace, row.ID, row.Ical); err != nil {
 			return err
 		}
-		_, trashID, err := s.changeEventTx(ctx, q, origin, row, scope, nil, nil, followAction)
-		res.TrashID = trashID
-		return err
+		if opts.Decline.Supplied {
+			if origin.Kind() == OriginKindMCP {
+				return ErrMCPAttendeesForbidden
+			}
+			if scope.Scope == "following" {
+				return httpx.NewProblem(422, "invalid_recurrence_scope", "Choose this event only or all events when declining a recurring invitation.")
+			}
+			if row.Recurring && scope.Scope == "" {
+				return FieldsError(ErrRecurring)
+			}
+			validatedScope, err := validateResponseScope(scope)
+			if err != nil {
+				return err
+			}
+			address, err := AccountAddressTx(ctx, q, workspace, row.CalendarID)
+			if err != nil {
+				return err
+			}
+			if address != "" {
+				// Synced Calendar declines keep existing behavior in this ticket
+				// (pushing PARTSTAT=DECLINED via ReplaceEventTx with zero
+				// unintended upstream deletes).
+				if validatedScope.Scope == "occurrence" {
+					sel, err := readSeriesSelection(ctx, row.Ical, validatedScope.RecurrenceID)
+					if err != nil {
+						return OccurrenceError(err)
+					}
+					source := sel.master
+					if sel.effective != nil {
+						source = *sel.effective
+					}
+					current := componentParticipation(source.event.Component, address)
+					if current == "" {
+						return httpx.NewProblem(409, "not_invited", "This Calendar's account is not invited to the event.")
+					}
+					if current != ParticipationDeclined {
+						payload, err := respondOccurrence(ctx, row.Ical, address, validatedScope.RecurrenceID, ParticipationDeclined)
+						if errors.Is(err, ErrNotInvited) {
+							return httpx.NewProblem(409, "not_invited", "This Calendar's account is not invited to the event.")
+						}
+						if err != nil {
+							return OccurrenceError(err)
+						}
+						if _, err := s.ReplaceEventTx(ctx, q, OriginInvitation(), row, row.CalendarID, payload); err != nil {
+							return err
+						}
+					}
+				} else {
+					payload, err := Respond(row.Ical, address, ParticipationDeclined)
+					if errors.Is(err, ErrNotInvited) {
+						return httpx.NewProblem(409, "not_invited", "This Calendar's account is not invited to the event.")
+					}
+					if err != nil {
+						return FieldsError(err)
+					}
+					if _, err := s.ReplaceEventTx(ctx, q, OriginInvitation(), row, row.CalendarID, payload); err != nil {
+						return err
+					}
+				}
+			} else {
+				_, trashID, invited, err := s.declineLocalInvitationTx(ctx, q, p.UserID, origin, row, validatedScope, opts.Decline, followAction)
+				if err != nil {
+					return err
+				}
+				if !invited {
+					return httpx.NewProblem(409, "not_invited", "Only invitations on a synced Calendar or received by email can be declined.")
+				}
+				res.TrashID = trashID
+			}
+		} else {
+			_, trashID, err := s.changeEventTx(ctx, q, origin, row, scope, nil, nil, followAction)
+			if err != nil {
+				return err
+			}
+			res.TrashID = trashID
+		}
+		if opts.Remember != nil {
+			if err := opts.Remember(ctx, q, res); err != nil {
+				return err
+			}
+		}
+		return nil
 	})
-	return res, err
+	return res, replayed, err
 }
 
 // DuplicateEventTx duplicates an event or whole series into calendarID inside
@@ -462,10 +605,11 @@ func validateResponseScope(scope EventScope) (EventScope, error) {
 	return scope, nil
 }
 
-// RespondEventOptions carries optional hooks that run inside the same write
-// transaction as RespondToEventWithOptions so callers can check and record
-// idempotency responses atomically with the event mutation.
+// RespondEventOptions carries optional decline options and hooks that run
+// inside the same write transaction as RespondToEventWithOptions so callers can
+// check and record idempotency responses atomically with the event mutation.
 type RespondEventOptions struct {
+	Decline DeclineOptions
 	// LoadReplay runs as the very first step inside the write transaction —
 	// before loading the event or checking If-Match / ETag — so retrying a
 	// queued RSVP with a stale If-Match after a dropped response returns the
@@ -495,6 +639,9 @@ func (s *Service) RespondToEventWithOptions(ctx context.Context, p *authctx.Prin
 	}
 	if origin.Kind() == OriginKindMCP {
 		return EventDetail{}, false, ErrMCPAttendeesForbidden
+	}
+	if err := opts.Decline.validate(); err != nil {
+		return EventDetail{}, false, err
 	}
 	var (
 		out      EventDetail
@@ -536,6 +683,22 @@ func (s *Service) RespondToEventWithOptions(ctx context.Context, p *authctx.Prin
 		}
 		var result sqlcgen.CalendarEvent
 		if address == "" {
+			if status == ParticipationDeclined {
+				declinedDetail, _, invited, err := s.declineLocalInvitationTx(ctx, q, p.UserID, origin, row, scope, opts.Decline, EventFollowActionKeep)
+				if err != nil {
+					return err
+				}
+				if !invited {
+					return httpx.NewProblem(409, "not_invited", "Only invitations on a synced Calendar or received by email can be answered.")
+				}
+				out = declinedDetail
+				if opts.Remember != nil {
+					if err := opts.Remember(ctx, q, out); err != nil {
+						return err
+					}
+				}
+				return nil
+			}
 			var invited bool
 			result, address, invited, err = s.localInvitationAnswerTx(ctx, q, p.UserID, origin, row, scope, status)
 			if err != nil {
@@ -1154,6 +1317,10 @@ func (s *Service) AnswerLocalInvitationTx(ctx context.Context, q *sqlcgen.Querie
 	if inReplyTo != "" && (len(refs) == 0 || refs[len(refs)-1] != inReplyTo) {
 		refs = append(append([]string{}, refs...), inReplyTo)
 	}
+	outboxKey, err := newInvitationReplyOutboxKey(result.ID)
+	if err != nil {
+		return row, err
+	}
 	err = s.mailer.QueueInvitationReplyTx(ctx, q, InvitationReplyMessage{
 		WorkspaceID:    row.WorkspaceID,
 		UserID:         userID,
@@ -1164,7 +1331,7 @@ func (s *Service) AnswerLocalInvitationTx(ctx context.Context, q *sqlcgen.Querie
 		Calendar:       reply,
 		InReplyTo:      inReplyTo,
 		References:     refs,
-		IdempotencyKey: OutboxKeyPrefix + result.ID + ":" + CollectionETag(result.ID, result.Version),
+		IdempotencyKey: outboxKey,
 	})
 	if errors.Is(err, ErrMailUnavailable) {
 		return row, httpx.NewProblem(503, "service_unavailable", "Mail is unavailable.")
@@ -1205,6 +1372,289 @@ func (s *Service) localInvitationAnswerTx(ctx context.Context, q *sqlcgen.Querie
 	_ = json.Unmarshal([]byte(invited.ReferencesJson), &refs)
 	result, err := s.AnswerLocalInvitationTx(ctx, q, origin, userID, row, invited.MailAccountID, invited.AttendeeAddress, status, scope, invited.MessageIDHeader, refs)
 	return result, invited.AttendeeAddress, true, err
+}
+
+func newInvitationReplyOutboxKey(eventID string) (string, error) {
+	nonce, err := id.New(id.PrefixMailOutbox)
+	if err != nil {
+		return "", err
+	}
+	return OutboxKeyPrefix + eventID + ":" + nonce, nil
+}
+
+// queueDeclineReplyTx builds and queues an iMIP METHOD:REPLY (PARTSTAT=DECLINED)
+// with an optional plain-text comment inside the caller's write transaction.
+func (s *Service) queueDeclineReplyTx(
+	ctx context.Context,
+	q *sqlcgen.Queries,
+	workspaceID, userID, eventID, rawICal, summary, accountID, address string,
+	scope EventScope,
+	comment, inReplyTo string,
+	references []string,
+) error {
+	saved, err := SavedInvitation(rawICal)
+	if err != nil {
+		return httpx.NewProblem(409, "not_invited", "This event has no organizer to answer.")
+	}
+	var attendee Party
+	var ok bool
+	if scope.Scope == "occurrence" {
+		attendee, ok = saved.AttendeeForOccurrence(address, scope.RecurrenceID)
+	} else {
+		attendee, ok = saved.Attendee(address)
+	}
+	if !ok {
+		attendee = Party{Address: address}
+	}
+	trimmedComment := strings.TrimSpace(comment)
+	var reply []byte
+	if scope.Scope == "occurrence" {
+		reply, err = BuildOccurrenceReplyWithComment(saved, scope.RecurrenceID, attendee, ParticipationDeclined, trimmedComment, s.clock.Now())
+		if occSummary := saved.OccurrenceSummary(scope.RecurrenceID); occSummary != "" {
+			summary = occSummary
+		}
+	} else {
+		reply, err = BuildReplyWithComment(saved, attendee, ParticipationDeclined, trimmedComment, s.clock.Now())
+	}
+	if err != nil {
+		return FieldsError(err)
+	}
+	refs := references
+	if inReplyTo != "" && (len(refs) == 0 || refs[len(refs)-1] != inReplyTo) {
+		refs = append(append([]string{}, refs...), inReplyTo)
+	}
+	outboxKey, err := newInvitationReplyOutboxKey(eventID)
+	if err != nil {
+		return err
+	}
+	err = s.mailer.QueueInvitationReplyTx(ctx, q, InvitationReplyMessage{
+		WorkspaceID:    workspaceID,
+		UserID:         userID,
+		AccountID:      accountID,
+		To:             saved.Organizer,
+		Status:         ParticipationDeclined,
+		Summary:        summary,
+		Comment:        trimmedComment,
+		Calendar:       reply,
+		InReplyTo:      inReplyTo,
+		References:     refs,
+		IdempotencyKey: outboxKey,
+	})
+	if errors.Is(err, ErrMailUnavailable) {
+		return httpx.NewProblem(503, "service_unavailable", "Mail is unavailable.")
+	}
+	return err
+}
+
+// declineLocalInvitationTx atomically declines a local emailed Received
+// Invitation (whole series or single occurrence), optionally queues an iMIP
+// METHOD:REPLY with optional plain-text comment, and moves the event or
+// occurrence into 30-day Calendar Trash inside the caller's write transaction.
+func (s *Service) declineLocalInvitationTx(
+	ctx context.Context,
+	q *sqlcgen.Queries,
+	userID string,
+	origin Origin,
+	row sqlcgen.CalendarEvent,
+	scope EventScope,
+	decline DeclineOptions,
+	followAction EventFollowAction,
+) (EventDetail, string, bool, error) {
+	invited, err := q.GetCalendarEventInvitation(ctx, sqlcgen.GetCalendarEventInvitationParams{
+		WorkspaceID: row.WorkspaceID,
+		EventID:     row.ID,
+	})
+	if errors.Is(err, sql.ErrNoRows) {
+		return EventDetail{}, "", false, nil
+	}
+	if err != nil {
+		return EventDetail{}, "", false, err
+	}
+	notify := decline.shouldNotify()
+	comment := strings.TrimSpace(decline.Comment)
+	var refs []string
+	_ = json.Unmarshal([]byte(invited.ReferencesJson), &refs)
+
+	if scope.Scope == "occurrence" {
+		sel, err := readSeriesSelection(ctx, row.Ical, scope.RecurrenceID)
+		if err != nil {
+			return EventDetail{}, "", true, OccurrenceError(err)
+		}
+		source := sel.master
+		if sel.effective != nil {
+			source = *sel.effective
+		}
+		current := componentParticipation(source.event.Component, invited.AttendeeAddress)
+		if current == "" {
+			return EventDetail{}, "", true, httpx.NewProblem(409, "not_invited", "This address is not invited to the event.")
+		}
+		// When notify=true is requested on a decline, always send the reply
+		// even if the local status was already declined (for example after an
+		// earlier silent decline); HTTP retries remain deduplicated by
+		// Idempotency-Key and plain DELETE without decline options never calls
+		// declineLocalInvitationTx.
+		sendEmail := notify
+		if sendEmail && strings.TrimSpace(invited.AccountSmtpHost) == "" {
+			return EventDetail{}, "", true, httpx.NewProblem(422, "smtp_not_configured", "Set up sending for "+invited.AccountEmail+" in Mail settings to answer invitations.")
+		}
+		declinedOccPayload, err := respondOccurrence(ctx, row.Ical, invited.AttendeeAddress, scope.RecurrenceID, ParticipationDeclined)
+		if errors.Is(err, ErrNotInvited) {
+			return EventDetail{}, "", true, httpx.NewProblem(409, "not_invited", "This address is not invited to the event.")
+		}
+		if err != nil {
+			return EventDetail{}, "", true, OccurrenceError(err)
+		}
+
+		remainingPayload, changeErr := ChangeOccurrence(ctx, row.Ical, scope.RecurrenceID, nil)
+		if changeErr != nil {
+			if !errors.Is(changeErr, ErrDeleteStandaloneEvent) {
+				return EventDetail{}, "", true, OccurrenceError(changeErr)
+			}
+			// Last remaining occurrence: move the whole event to Calendar Trash.
+			declinedRow := row
+			declinedRow.Ical = declinedOccPayload.Raw
+			declinedRow.Summary = declinedOccPayload.Summary
+			declinedRow.StartsAt = declinedOccPayload.Start
+			declinedRow.UnresolvedStartZone = declinedOccPayload.StartZone
+			declinedRow.EndsAt = declinedOccPayload.End
+			declinedRow.UnresolvedEndZone = declinedOccPayload.EndZone
+			declinedRow.EditableStart = declinedOccPayload.EditableStart
+			declinedRow.Recurring = declinedOccPayload.Recurring
+			declinedRow.Version = row.Version + 1
+
+			detail, err := s.buildDeclinedEventDetailTx(ctx, q, declinedRow, declinedRow, scope.RecurrenceID, row.ID)
+			if err != nil {
+				return EventDetail{}, "", true, err
+			}
+			if err := s.moveLocalEventToDeclineTrashTx(ctx, q, origin, row, declinedRow, followAction); err != nil {
+				return EventDetail{}, "", true, err
+			}
+			if sendEmail {
+				if err := s.queueDeclineReplyTx(ctx, q, row.WorkspaceID, userID, declinedRow.ID, declinedRow.Ical, declinedRow.Summary, invited.MailAccountID, invited.AttendeeAddress, scope, comment, invited.MessageIDHeader, refs); err != nil {
+					return EventDetail{}, "", true, err
+				}
+			}
+			return detail, row.ID, true, nil
+		}
+
+		snap, err := prepareOccurrenceTrashSnapshot(ctx, declinedOccPayload.Raw, scope.RecurrenceID)
+		if err != nil {
+			return EventDetail{}, "", true, OccurrenceError(err)
+		}
+		updatedParent, err := s.ReplaceEventTx(ctx, q, OriginInvitation(), row, row.CalendarID, remainingPayload)
+		if err != nil {
+			return EventDetail{}, "", true, err
+		}
+		trashID, err := s.insertPartialTrashWithReasonTx(ctx, q, row, *snap, TrashReasonDecline)
+		if err != nil {
+			return EventDetail{}, "", true, err
+		}
+		if sendEmail {
+			if err := s.queueDeclineReplyTx(ctx, q, row.WorkspaceID, userID, updatedParent.ID, declinedOccPayload.Raw, updatedParent.Summary, invited.MailAccountID, invited.AttendeeAddress, scope, comment, invited.MessageIDHeader, refs); err != nil {
+				return EventDetail{}, "", true, err
+			}
+		}
+		hydrateRow := updatedParent
+		hydrateRow.Ical = declinedOccPayload.Raw
+		detail, err := s.buildDeclinedEventDetailTx(ctx, q, updatedParent, hydrateRow, scope.RecurrenceID, trashID)
+		if err != nil {
+			return EventDetail{}, "", true, err
+		}
+		return detail, trashID, true, nil
+	}
+
+	// Whole event or whole series decline.
+	declinedPayload, err := Respond(row.Ical, invited.AttendeeAddress, ParticipationDeclined)
+	if errors.Is(err, ErrNotInvited) {
+		return EventDetail{}, "", true, httpx.NewProblem(409, "not_invited", "This address is not invited to the event.")
+	}
+	if err != nil {
+		return EventDetail{}, "", true, FieldsError(err)
+	}
+	sendEmail := notify
+	if sendEmail && strings.TrimSpace(invited.AccountSmtpHost) == "" {
+		return EventDetail{}, "", true, httpx.NewProblem(422, "smtp_not_configured", "Set up sending for "+invited.AccountEmail+" in Mail settings to answer invitations.")
+	}
+	declinedRow := row
+	declinedRow.Ical = declinedPayload.Raw
+	declinedRow.Summary = declinedPayload.Summary
+	declinedRow.StartsAt = declinedPayload.Start
+	declinedRow.UnresolvedStartZone = declinedPayload.StartZone
+	declinedRow.EndsAt = declinedPayload.End
+	declinedRow.UnresolvedEndZone = declinedPayload.EndZone
+	declinedRow.EditableStart = declinedPayload.EditableStart
+	declinedRow.Recurring = declinedPayload.Recurring
+	declinedRow.Version = row.Version + 1
+
+	detail, err := s.buildDeclinedEventDetailTx(ctx, q, declinedRow, declinedRow, "", row.ID)
+	if err != nil {
+		return EventDetail{}, "", true, err
+	}
+	if err := s.moveLocalEventToDeclineTrashTx(ctx, q, origin, row, declinedRow, followAction); err != nil {
+		return EventDetail{}, "", true, err
+	}
+	if sendEmail {
+		if err := s.queueDeclineReplyTx(ctx, q, row.WorkspaceID, userID, declinedRow.ID, declinedRow.Ical, declinedRow.Summary, invited.MailAccountID, invited.AttendeeAddress, EventScope{Scope: "series"}, comment, invited.MessageIDHeader, refs); err != nil {
+			return EventDetail{}, "", true, err
+		}
+	}
+	return detail, row.ID, true, nil
+}
+
+func (s *Service) buildDeclinedEventDetailTx(
+	ctx context.Context,
+	q *sqlcgen.Queries,
+	responseRow sqlcgen.CalendarEvent,
+	guestRow sqlcgen.CalendarEvent,
+	recurrenceID string,
+	trashID string,
+) (EventDetail, error) {
+	out := EventDetail{
+		Row:           responseRow,
+		Participation: ParticipationDeclined,
+		TrashID:       trashID,
+	}
+	var err error
+	out.SyncState, out.SyncDetail, err = s.outbox.EventSyncStateTx(ctx, q, responseRow.WorkspaceID, responseRow.ID)
+	if err != nil {
+		return out, err
+	}
+	if err := s.HydrateEventGuestsTx(ctx, q, guestRow, recurrenceID, &out); err != nil {
+		return out, err
+	}
+	out.LinkedEmail, err = resolveEventEmailLinkTx(ctx, q, responseRow.WorkspaceID, responseRow.ID)
+	return out, err
+}
+
+func (s *Service) moveLocalEventToDeclineTrashTx(
+	ctx context.Context,
+	q *sqlcgen.Queries,
+	origin Origin,
+	originalRow sqlcgen.CalendarEvent,
+	declinedRow sqlcgen.CalendarEvent,
+	followAction EventFollowAction,
+) error {
+	if err := s.snapshotEventTrashWithReasonTx(ctx, q, declinedRow, TrashReasonDecline); err != nil {
+		return err
+	}
+	if err := q.DeleteCalendarEvent(ctx, sqlcgen.DeleteCalendarEventParams{
+		WorkspaceID: originalRow.WorkspaceID,
+		ID:          originalRow.ID,
+	}); err != nil {
+		return err
+	}
+	if err := s.RecordChangeTx(ctx, q, originalRow.WorkspaceID, "event", originalRow.ID, originalRow.CalendarID, "", wsync.OpDelete); err != nil {
+		return err
+	}
+	if err := s.RecordChangeTx(ctx, q, originalRow.WorkspaceID, "calendar_trash", originalRow.ID, "", "", wsync.OpUpsert); err != nil {
+		return err
+	}
+	if hook := s.getEventFollowHook(); hook != nil {
+		if err := hook.OnCalendarEventDeleteTx(ctx, q, origin, originalRow, followAction); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func eventCounterAvailabilityTx(ctx context.Context, q *sqlcgen.Queries, row sqlcgen.CalendarEvent, recurrenceID string) (bool, string, error) {

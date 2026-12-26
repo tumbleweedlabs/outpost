@@ -316,9 +316,12 @@ func TestMailInvitationRSVPByEmailHTTP(t *testing.T) {
 		t.Fatalf("the update's changes do not include the new room: %+v", update.Changes)
 	}
 	applied := postMailInvitation(t, f.isolationFixture, mailInvitationPath(updateID)+"/apply", nil, http.StatusOK, "")
-	if applied.State != "current" || applied.CanApply {
-		t.Fatalf("after applying = %+v", applied)
+	if applied.State != "current" || applied.CanApply || applied.Saved == nil || !applied.Saved.Trashed {
+		t.Fatalf("after applying to trashed copy = %+v", applied)
 	}
+	// Restoring the declined event from Trash brings back the updated details (Room 7, 19:00Z).
+	restoreResp, restoreBody := doJSONReq(t, f.ti, http.MethodPost, "/api/v1/calendar/trash/"+accepted.Saved.EventID+"/restore", nil, f.aliceCookie, sameOriginHeaders(f.ti))
+	assertAccountStatus(t, restoreResp, restoreBody, http.StatusOK, "")
 	if doc := getCalendarEventDoc(t, f.isolationFixture, accepted.Saved.EventID, http.StatusOK); doc.Location != "Room 7" || doc.Start != "2026-12-03T19:00:00Z" {
 		t.Fatalf("the saved copy after the update = location %q, start %q", doc.Location, doc.Start)
 	}
@@ -491,7 +494,7 @@ func TestMailInvitationOccurrenceFlowsHTTP(t *testing.T) {
 	}
 	dec21Ans := postMailInvitation(t, f.isolationFixture, mailInvitationPath(dec21ID)+"/response",
 		map[string]string{"status": "declined"}, http.StatusOK, "")
-	if dec21Ans.Status != "declined" || dec21Ans.State != "current" {
+	if dec21Ans.Status != "declined" || dec21Ans.State != "current" || dec21Ans.Saved == nil || !dec21Ans.Saved.Trashed {
 		t.Fatalf("dec21 answered = %+v", dec21Ans)
 	}
 	waitSendAndFollowupSync(t, f.stream)
@@ -502,11 +505,11 @@ func TestMailInvitationOccurrenceFlowsHTTP(t *testing.T) {
 	dec21Reply, _ := sentCalendarPart(t, sent[1].Data)
 	assertICal(t, "dec21 REPLY", dec21Reply, "METHOD:REPLY", "RECURRENCE-ID:20261221T160000Z",
 		"ATTENDEE;CN=Alice;PARTSTAT=DECLINED:mailto:alice@example.test")
+	// Declining dec21 moved it to partial Calendar Trash, leaving the other 2 occurrences live.
 	occs = listOccs()
-	if len(occs) != 3 ||
+	if len(occs) != 2 ||
 		occs[0].Participation != "needs_action" ||
-		occs[1].Participation != "accepted" ||
-		occs[2].Participation != "declined" {
+		occs[1].Participation != "accepted" {
 		t.Fatalf("occurrences after dec21 decline = %+v", occs)
 	}
 

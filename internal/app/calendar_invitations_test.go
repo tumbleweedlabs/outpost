@@ -435,6 +435,10 @@ func TestCalendarInvitationsSingleOccurrenceRSVPHTTP(t *testing.T) {
 		"status": "declined", "scope": "occurrence", "recurrence_id": mar3,
 	}, f.aliceCookie, headers)
 	assertAccountStatus(t, resp, body, http.StatusOK, "")
+	mar3TrashID := resp.Header.Get("X-Outpost-Trash-Id")
+	if mar3TrashID == "" || mar3TrashID == eventID {
+		t.Fatalf("expected unique partial Trash ID header for declined occurrence, got %q", mar3TrashID)
+	}
 	declinedDoc := decodeIsolation[httpapi.CalendarEventDocument](t, body)
 	if declinedDoc.Participation != "declined" {
 		t.Fatalf("response participation = %q, want declined", declinedDoc.Participation)
@@ -463,11 +467,30 @@ func TestCalendarInvitationsSingleOccurrenceRSVPHTTP(t *testing.T) {
 		t.Fatalf("occurrence reply leaked private params:\n%s", occReply)
 	}
 
-	// GET /events/{id} without recurrence_id stays accepted; with ?recurrence_id=mar3 is declined.
+	// Mar 3 moved to partial Calendar Trash, leaving the other 3 occurrences live as accepted.
 	masterDoc := readScopedEvent(t, f.isolationFixture, eventID)
 	if masterDoc.Participation != "accepted" || len(masterDoc.AttendeeStatuses) != 3 || masterDoc.AttendeeStatuses[1].Status != "accepted" {
 		t.Fatalf("master doc after occurrence decline = participation:%q statuses:%+v", masterDoc.Participation, masterDoc.AttendeeStatuses)
 	}
+	liveAfterDecline := listOccurrences()
+	if len(liveAfterDecline) != 3 {
+		t.Fatalf("live occurrences after declining Mar 3 = %d, want 3", len(liveAfterDecline))
+	}
+	for _, item := range liveAfterDecline {
+		if item.RecurrenceID == mar3 || item.Participation != "accepted" {
+			t.Fatalf("unexpected live occurrence after Mar 3 decline: %+v", item)
+		}
+	}
+
+	// Restoring Mar 3 from partial Calendar Trash re-attaches it with PARTSTAT=DECLINED.
+	restoreResp, restoreBody := doJSONReq(t, f.ti, http.MethodPost, "/api/v1/calendar/trash/"+mar3TrashID+"/restore", nil, f.aliceCookie, sameOriginHeaders(f.ti))
+	assertAccountStatus(t, restoreResp, restoreBody, http.StatusOK, "")
+	restoredDoc := decodeIsolation[httpapi.CalendarEventDocument](t, restoreBody)
+	if restoredDoc.ID != eventID || restoredDoc.Participation != "declined" {
+		t.Fatalf("restored occurrence doc = id:%q part:%q, want %q/declined", restoredDoc.ID, restoredDoc.Participation, eventID)
+	}
+
+	// GET /events/{id}?recurrence_id=mar3 is declined; GET /occurrences shows declined only on Mar 3.
 	resp, body = doJSONReq(t, f.ti, http.MethodGet,
 		calendarEventsPath+"/"+eventID+"?recurrence_id="+url.QueryEscape(mar3),
 		nil, f.aliceCookie, nil)
@@ -476,8 +499,6 @@ func TestCalendarInvitationsSingleOccurrenceRSVPHTTP(t *testing.T) {
 	if occDoc.Participation != "declined" || len(occDoc.AttendeeStatuses) != 3 || occDoc.AttendeeStatuses[1].Status != "declined" {
 		t.Fatalf("occurrence doc = participation:%q statuses:%+v", occDoc.Participation, occDoc.AttendeeStatuses)
 	}
-
-	// GET /occurrences shows declined only on Mar 3 and accepted on the other three dates.
 	for _, item := range listOccurrences() {
 		want := "accepted"
 		if item.RecurrenceID == mar3 {
@@ -488,17 +509,8 @@ func TestCalendarInvitationsSingleOccurrenceRSVPHTTP(t *testing.T) {
 		}
 	}
 
-	// Repeating the same single-occurrence decline is a no-op (no duplicate email).
-	headers["If-Match"] = masterDoc.ETag
-	resp, body = doJSONReq(t, f.ti, http.MethodPost, calendarEventsPath+"/"+eventID+"/response", map[string]any{
-		"status": "declined", "scope": "occurrence", "recurrence_id": mar3,
-	}, f.aliceCookie, headers)
-	assertAccountStatus(t, resp, body, http.StatusOK, "")
-	if n := countOutbox(t, f.isolationFixture); n != 2 {
-		t.Fatalf("redundant occurrence decline queued extra email: outbox=%d", n)
-	}
-
 	// Answering a non-existent occurrence returns 404 occurrence_not_found.
+	headers["If-Match"] = restoredDoc.ETag
 	resp, body = doJSONReq(t, f.ti, http.MethodPost, calendarEventsPath+"/"+eventID+"/response", map[string]any{
 		"status": "declined", "scope": "occurrence", "recurrence_id": "2027-03-10T14:00:00Z",
 	}, f.aliceCookie, headers)
@@ -768,7 +780,7 @@ func TestCalendarInvitationsMailFirstFlowHTTP(t *testing.T) {
 		"LOCATION:Room 5",
 		"DESCRIPTION:Let's align on Q1 goals.",
 		"CONFERENCE;FEATURE=VIDEO;VALUE=URI:https://meet.example.test/q1-plan",
-		"ORGANIZER;CN=" + f.alice.DisplayName + ":mailto:alice@example.test",
+		"ORGANIZER;CN="+f.alice.DisplayName+":mailto:alice@example.test",
 		"ATTENDEE;CN=Bob;PARTSTAT=NEEDS-ACTION;ROLE=REQ-PARTICIPANT;RSVP=TRUE:mailto:bob@example.org",
 		"ATTENDEE;CN=Carol;PARTSTAT=NEEDS-ACTION;ROLE=OPT-PARTICIPANT;RSVP=TRUE:mailto:carol@example.org",
 		"RRULE:FREQ=WEEKLY;COUNT=2",
@@ -1572,17 +1584,17 @@ func TestCalendarEventResponseIdempotencyHTTP(t *testing.T) {
 		t.Fatalf("outbox count after mismatched payload = %d, want 2", got)
 	}
 
-	// 6. Answering with a fresh key2 + current ETag updates the event and sends one new email.
-	_, declinedDoc := postResp(declineBody, firstDoc.ETag, key2, http.StatusOK, "")
-	if declinedDoc.Participation != "declined" || declinedDoc.ETag == firstDoc.ETag {
-		t.Fatalf("declined doc = %+v", declinedDoc)
+	// 6. Answering with a fresh key2 + current ETag updates the live event and sends one new email.
+	_, tentativeDoc := postResp(tentativeBody, firstDoc.ETag, key2, http.StatusOK, "")
+	if tentativeDoc.Participation != "tentative" || tentativeDoc.ETag == firstDoc.ETag {
+		t.Fatalf("tentative doc = %+v", tentativeDoc)
 	}
 	waitSendAndFollowupSync(t, f.stream)
 	if got := countOutbox(t, f.isolationFixture); got != 3 {
-		t.Fatalf("outbox count after key2 decline = %d, want 3", got)
+		t.Fatalf("outbox count after key2 tentative = %d, want 3", got)
 	}
 	if got := len(f.fake.SMTPMessages()); got != 3 {
-		t.Fatalf("SMTP count after key2 decline = %d, want 3", got)
+		t.Fatalf("SMTP count after key2 tentative = %d, want 3", got)
 	}
 
 	// Stale retry of key1 within 24h still returns key1's saved 200 without reverting live state or emailing.
@@ -1591,20 +1603,20 @@ func TestCalendarEventResponseIdempotencyHTTP(t *testing.T) {
 	if staleReplay.Participation != "accepted" || staleReplay.ETag != firstDoc.ETag {
 		t.Fatalf("stale key1 replay = %+v, want saved accepted/%q", staleReplay, firstDoc.ETag)
 	}
-	if live := getEvent(); live.Participation != "declined" {
-		t.Fatalf("live participation after stale key1 replay = %q, want declined", live.Participation)
+	if live := getEvent(); live.Participation != "tentative" {
+		t.Fatalf("live participation after stale key1 replay = %q, want tentative", live.Participation)
 	}
 	if got := countOutbox(t, f.isolationFixture); got != 3 {
 		t.Fatalf("outbox count after stale key1 replay = %d, want 3", got)
 	}
 
 	// 7. Past 24h from key1 creation, key1 expires cleanly: stale If-Match now fails with 412,
-	// and a current If-Match applies the new response and sends a fresh email.
+	// and a current If-Match applies decline-to-Trash, returns 200, and sends one fresh email.
 	f.ti.Clock.Advance(2 * time.Minute)
-	postResp(tentativeBody, initialETag, key1, http.StatusPreconditionFailed, "precondition_failed")
-	_, afterExpiry := postResp(tentativeBody, declinedDoc.ETag, key1, http.StatusOK, "")
-	if afterExpiry.Participation != "tentative" {
-		t.Fatalf("post-expiry response = %+v, want tentative", afterExpiry)
+	postResp(declineBody, initialETag, key1, http.StatusPreconditionFailed, "precondition_failed")
+	_, afterExpiry := postResp(declineBody, tentativeDoc.ETag, key1, http.StatusOK, "")
+	if afterExpiry.Participation != "declined" {
+		t.Fatalf("post-expiry response = %+v, want declined", afterExpiry)
 	}
 	waitSendAndFollowupSync(t, f.stream)
 	if got := countOutbox(t, f.isolationFixture); got != 4 {
@@ -1612,6 +1624,11 @@ func TestCalendarEventResponseIdempotencyHTTP(t *testing.T) {
 	}
 	if got := len(f.fake.SMTPMessages()); got != 4 {
 		t.Fatalf("SMTP count after post-expiry response = %d, want 4", got)
+	}
+	// Replaying key1 after the event moved to Trash still returns the cached 200 without queuing a 5th email.
+	_, trashedReplay := postResp(declineBody, initialETag, key1, http.StatusOK, "")
+	if trashedReplay.Participation != "declined" || countOutbox(t, f.isolationFixture) != 4 {
+		t.Fatalf("replayed decline after moving to Trash = %+v (outbox=%d)", trashedReplay, countOutbox(t, f.isolationFixture))
 	}
 }
 

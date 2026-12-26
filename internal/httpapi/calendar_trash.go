@@ -25,6 +25,7 @@ type CalendarTrashItemResource struct {
 	CalendarColor   string `json:"calendar_color"`
 	CalendarTrashID string `json:"calendar_trash_id,omitempty"`
 	TrashKind       string `json:"trash_kind,omitempty" enum:"event,occurrence,following"`
+	TrashReason     string `json:"trash_reason,omitempty" enum:"delete,decline" doc:"Why this item entered Calendar Trash: delete (default) or decline."`
 	ParentEventID   string `json:"parent_event_id,omitempty"`
 	RecurrenceID    string `json:"recurrence_id,omitempty"`
 	Summary         string `json:"summary"`
@@ -35,6 +36,7 @@ type CalendarTrashItemResource struct {
 	Location        string `json:"location,omitempty"`
 	Description     string `json:"description,omitempty"`
 	DeletedAt       string `json:"deleted_at"`
+	CancelledAt     string `json:"cancelled_at,omitempty" doc:"Set when a trusted organizer cancellation superseded this trashed item."`
 }
 
 type CalendarCollectionTrashSummaryResource struct {
@@ -110,6 +112,7 @@ func calendarTrashItemFromDomain(item agenda.TrashEventItem) CalendarTrashItemRe
 		CalendarColor:   item.CalendarColor,
 		CalendarTrashID: item.CalendarTrashID,
 		TrashKind:       item.TrashKind,
+		TrashReason:     item.TrashReason,
 		ParentEventID:   item.ParentEventID,
 		RecurrenceID:    item.RecurrenceID,
 		Summary:         item.Summary,
@@ -120,6 +123,7 @@ func calendarTrashItemFromDomain(item agenda.TrashEventItem) CalendarTrashItemRe
 		Location:        item.Location,
 		Description:     item.Description,
 		DeletedAt:       item.DeletedAt,
+		CancelledAt:     item.CancelledAt,
 	}
 }
 

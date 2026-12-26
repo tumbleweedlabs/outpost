@@ -896,10 +896,18 @@ var replyProperties = []string{
 // attendee's answer. It covers the series, or each occurrence the
 // invitation names.
 func BuildReply(inv Invitation, attendee Party, status string, now time.Time) ([]byte, error) {
+	return BuildReplyWithComment(inv, attendee, status, "", now)
+}
+
+// BuildReplyWithComment writes the METHOD:REPLY calendar that tells the
+// organizer the attendee's answer, optionally adding an RFC 5545 COMMENT
+// property on each reply VEVENT when comment is non-empty.
+func BuildReplyWithComment(inv Invitation, attendee Party, status, comment string, now time.Time) ([]byte, error) {
 	partstat, ok := participationStatus[status]
 	if !ok || status == ParticipationNeedsAction || !ValidAttendee(attendee.Address) {
 		return nil, errors.New("choose accepted, tentative or declined for a valid address")
 	}
+	trimmedComment := strings.TrimSpace(comment)
 	reply := ical.NewCalendar()
 	reply.Props.SetText(ical.PropProductID, "-//Outpost//Calendar//EN")
 	reply.Props.SetText(ical.PropVersion, "2.0")
@@ -928,6 +936,9 @@ func BuildReply(inv Invitation, attendee Party, status string, now time.Time) ([
 			prop.Params.Set(ical.ParamCommonName, name)
 		}
 		answer.Props.Set(prop)
+		if trimmedComment != "" {
+			answer.Props.SetText(ical.PropComment, trimmedComment)
+		}
 		reply.Children = append(reply.Children, answer)
 	}
 	for _, child := range inv.cal.Children {
@@ -947,6 +958,12 @@ func BuildReply(inv Invitation, attendee Party, status string, now time.Time) ([
 // the matching detached RECURRENCE-ID override when present) along with any
 // required VTIMEZONE components.
 func BuildOccurrenceReply(inv Invitation, recurrenceID string, attendee Party, status string, now time.Time) ([]byte, error) {
+	return BuildOccurrenceReplyWithComment(inv, recurrenceID, attendee, status, "", now)
+}
+
+// BuildOccurrenceReplyWithComment writes an RFC 5546 single-occurrence
+// METHOD:REPLY with an optional RFC 5545 COMMENT property on the reply VEVENT.
+func BuildOccurrenceReplyWithComment(inv Invitation, recurrenceID string, attendee Party, status, comment string, now time.Time) ([]byte, error) {
 	partstat, ok := participationStatus[status]
 	if !ok || status == ParticipationNeedsAction || !ValidAttendee(attendee.Address) {
 		return nil, errors.New("choose accepted, tentative or declined for a valid address")
@@ -1081,6 +1098,9 @@ func BuildOccurrenceReply(inv Invitation, recurrenceID string, attendee Party, s
 		prop.Params.Set(ical.ParamCommonName, name)
 	}
 	answer.Props.Set(prop)
+	if trimmedComment := strings.TrimSpace(comment); trimmedComment != "" {
+		answer.Props.SetText(ical.PropComment, trimmedComment)
+	}
 
 	reply := ical.NewCalendar()
 	reply.Props.SetText(ical.PropProductID, "-//Outpost//Calendar//EN")

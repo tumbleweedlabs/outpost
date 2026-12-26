@@ -39,11 +39,14 @@ type MailInvitationClash struct {
 	AllDay  bool   `json:"all_day"`
 }
 
-// MailInvitationSaved is the copy of the event already in the User's Calendars.
+// MailInvitationSaved is the copy of the event already in the User's Calendars
+// (or in 30-day Calendar Trash after declining).
 type MailInvitationSaved struct {
 	EventID    string `json:"event_id"`
 	CalendarID string `json:"calendar_id"`
 	Synced     bool   `json:"synced" doc:"The copy is on a synced Calendar, so the provider sends answers and applies updates."`
+	Trashed    bool   `json:"trashed,omitempty" doc:"True when the saved copy is currently in Calendar Trash (for example after declining)."`
+	Cancelled  bool   `json:"cancelled,omitempty" doc:"True when a trusted organizer cancellation marked the trashed copy canceled."`
 }
 
 // MailInvitation is what the invite card above a message shows.
@@ -86,6 +89,7 @@ type MailInvitation struct {
 
 type mailInvitationOutput struct {
 	CacheControl string `header:"Cache-Control"`
+	TrashID      string `header:"X-Outpost-Trash-Id" doc:"Calendar Trash entry ID created when declining moved a local Received Invitation to Calendar Trash."`
 	Body         struct {
 		Invitation *MailInvitation `json:"invitation,omitempty" doc:"Absent when the message has no invitation Outpost can read."`
 	}
@@ -119,9 +123,11 @@ func registerMailInvitations(api huma.API, deps Dependencies) {
 		Body           struct {
 			Status     string `json:"status" enum:"accepted,tentative,declined"`
 			CalendarID string `json:"calendar_id,omitempty" maxLength:"64" doc:"The local Calendar to save a new invitation in. Remembered for next time."`
+			Notify     *bool  `json:"notify,omitempty" doc:"For declined answers: whether to notify the organizer (defaults to true). Set false to decline locally into Calendar Trash without emailing the organizer."`
+			Comment    string `json:"comment,omitempty" maxLength:"2000" doc:"Optional plain-text note sent to the organizer when declining with notify=true."`
 		}
 	}) (*mailInvitationOutput, error) {
-		return respondToMailInvitation(ctx, deps, in.ID, in.IdempotencyKey, in.Body.Status, in.Body.CalendarID)
+		return respondToMailInvitation(ctx, deps, in.ID, in.IdempotencyKey, in.Body.Status, in.Body.CalendarID, in.Body.Notify, in.Body.Comment)
 	})
 
 	apply := accountOperation("applyMailInvitation", http.MethodPost, mailInvitationPath+"/apply", "Apply an invitation update, cancellation or reply to the saved event", "Mail")
@@ -272,6 +278,8 @@ func mailInvitationFromView(v calendar.EmailInvitationView) MailInvitation {
 			EventID:    v.Saved.EventID,
 			CalendarID: v.Saved.CalendarID,
 			Synced:     v.Saved.Synced,
+			Trashed:    v.Saved.Trashed,
+			Cancelled:  v.Saved.Cancelled,
 		}
 	}
 	for _, c := range v.Clashes {
@@ -304,7 +312,7 @@ func readMailInvitation(ctx context.Context, deps Dependencies, messageID string
 	return out, nil
 }
 
-func respondToMailInvitation(ctx context.Context, deps Dependencies, messageID, rawIdempotencyKey, status, calendarID string) (*mailInvitationOutput, error) {
+func respondToMailInvitation(ctx context.Context, deps Dependencies, messageID, rawIdempotencyKey, status, calendarID string, notify *bool, comment string) (*mailInvitationOutput, error) {
 	calSvc, p, err := calendarService(ctx, deps)
 	if err != nil {
 		return nil, err
@@ -332,10 +340,14 @@ func respondToMailInvitation(ctx context.Context, deps Dependencies, messageID, 
 		if deps.Store == nil || deps.Store() == nil || deps.Crypto == nil || deps.Crypto() == nil {
 			return nil, NewProblem(http.StatusServiceUnavailable, "service_unavailable", "storage unavailable")
 		}
+		// Omit absent notify and comment so retries spanning an upgrade produce
+		// the exact same hash as pre-upgrade {status, calendar_id}.
 		rawReq, err := json.Marshal(struct {
 			Status     string `json:"status"`
 			CalendarID string `json:"calendar_id"`
-		}{Status: status, CalendarID: calendarID})
+			Notify     *bool  `json:"notify,omitempty"`
+			Comment    string `json:"comment,omitempty"`
+		}{Status: status, CalendarID: calendarID, Notify: notify, Comment: comment})
 		if err != nil {
 			return nil, err
 		}
@@ -367,7 +379,10 @@ func respondToMailInvitation(ctx context.Context, deps Dependencies, messageID, 
 			if replay == nil {
 				return nil, nil
 			}
-			out := &mailInvitationOutput{CacheControl: "private, no-store"}
+			out := &mailInvitationOutput{
+				CacheControl: "private, no-store",
+				TrashID:      replay.Headers.Get("X-Outpost-Trash-Id"),
+			}
 			if err := json.Unmarshal(replay.Body, &out.Body); err != nil {
 				return nil, NewProblem(http.StatusConflict, "idempotency_response_unavailable", "The request completed, but its saved response could not be recovered.")
 			}
@@ -387,9 +402,21 @@ func respondToMailInvitation(ctx context.Context, deps Dependencies, messageID, 
 	if !ok || inv.Method != calendar.MethodRequest {
 		return nil, NewProblem(409, "not_an_invitation", "This message has no invitation to answer.")
 	}
+	trashIDForView := func(view calendar.EmailInvitationView) string {
+		if status == calendar.ParticipationDeclined && view.Saved != nil && view.Saved.Trashed {
+			return view.Saved.EventID
+		}
+		return ""
+	}
 	var (
 		replayedOut *mailInvitationOutput
-		opts        calendar.RespondEmailInvitationOptions
+		opts        = calendar.RespondEmailInvitationOptions{
+			Decline: calendar.DeclineOptions{
+				Supplied: notify != nil || comment != "",
+				Notify:   notify,
+				Comment:  comment,
+			},
+		}
 	)
 	if idemKey != "" {
 		engine := idempotencyEngine(deps)
@@ -412,12 +439,17 @@ func respondToMailInvitation(ctx context.Context, deps Dependencies, messageID, 
 			if err != nil {
 				return err
 			}
+			var hdrs http.Header
+			if tid := trashIDForView(view); tid != "" {
+				hdrs = http.Header{"X-Outpost-Trash-Id": {tid}}
+			}
 			return engine.Remember(ctx, q, httpx.RememberRequest{
 				UserID:             p.UserID,
 				Key:                cacheKey,
 				RequestHash:        requestHash,
 				ProtectRequestHash: true,
 				Status:             http.StatusOK,
+				Headers:            hdrs,
 				Body:               encoded,
 			})
 		}
@@ -433,7 +465,10 @@ func respondToMailInvitation(ctx context.Context, deps Dependencies, messageID, 
 		// Best effort: the answer is saved even when the choice is not.
 		_, _ = deps.Settings().UpdatePreferences(ctx, p, "", settings.PreferencePatch{MailInviteCalendarID: &calendarID}, nil)
 	}
-	out := &mailInvitationOutput{CacheControl: "private, no-store"}
+	out := &mailInvitationOutput{
+		CacheControl: "private, no-store",
+		TrashID:      trashIDForView(postView),
+	}
 	mapped := mailInvitationFromView(postView)
 	out.Body.Invitation = &mapped
 	return out, nil

@@ -36,6 +36,7 @@ type TrashEventItem struct {
 	CalendarColor   string
 	CalendarTrashID string
 	TrashKind       string
+	TrashReason     string
 	ParentEventID   string
 	RecurrenceID    string
 	Summary         string
@@ -46,6 +47,7 @@ type TrashEventItem struct {
 	Location        string
 	Description     string
 	DeletedAt       string
+	CancelledAt     string
 }
 
 // TrashListResult is a cursor-paginated page of individually trashed Calendar
@@ -129,6 +131,24 @@ func (s *Service) insertEventTrashRowTx(
 	calendarTrashID sql.NullString,
 	deletedAt string,
 ) error {
+	return s.insertEventTrashRowWithReasonTx(ctx, q, row, calendarID, originalCalendarID, calendarName, calendarColor, calendarTrashID, TrashReasonDelete, deletedAt)
+}
+
+func (s *Service) insertEventTrashRowWithReasonTx(
+	ctx context.Context,
+	q *sqlcgen.Queries,
+	row sqlcgen.CalendarEvent,
+	calendarID sql.NullString,
+	originalCalendarID string,
+	calendarName string,
+	calendarColor string,
+	calendarTrashID sql.NullString,
+	trashReason string,
+	deletedAt string,
+) error {
+	if trashReason == "" {
+		trashReason = TrashReasonDelete
+	}
 	var emailLinkJSON string
 	if link, err := q.GetCalendarEventEmailLink(ctx, sqlcgen.GetCalendarEventEmailLinkParams{
 		WorkspaceID: row.WorkspaceID,
@@ -184,6 +204,7 @@ func (s *Service) insertEventTrashRowTx(
 		CalendarColor:       calendarColor,
 		CalendarTrashID:     calendarTrashID,
 		TrashKind:           TrashKindEvent,
+		TrashReason:         trashReason,
 		ParentEventID:       "",
 		RecurrenceID:        "",
 		RecurrenceMetaJson:  "",
@@ -200,6 +221,7 @@ func (s *Service) insertEventTrashRowTx(
 		EmailLinkJson:       emailLinkJSON,
 		InvitationJson:      invitationJSON,
 		DeletedAt:           deletedAt,
+		CancelledAt:         "",
 	})
 	return err
 }
@@ -213,6 +235,19 @@ func (s *Service) insertPartialTrashTx(
 	parent sqlcgen.CalendarEvent,
 	snap partialTrashSnapshot,
 ) (string, error) {
+	return s.insertPartialTrashWithReasonTx(ctx, q, parent, snap, TrashReasonDelete)
+}
+
+func (s *Service) insertPartialTrashWithReasonTx(
+	ctx context.Context,
+	q *sqlcgen.Queries,
+	parent sqlcgen.CalendarEvent,
+	snap partialTrashSnapshot,
+	trashReason string,
+) (string, error) {
+	if trashReason == "" {
+		trashReason = TrashReasonDelete
+	}
 	trashID, err := id.New(id.PrefixEvent)
 	if err != nil {
 		return "", err
@@ -256,6 +291,26 @@ func (s *Service) insertPartialTrashTx(
 	} else if !errors.Is(err, sql.ErrNoRows) {
 		return "", err
 	}
+	var invitationJSON string
+	if snap.Kind == TrashKindOccurrence {
+		if inv, err := q.GetCalendarEventInvitationRaw(ctx, sqlcgen.GetCalendarEventInvitationRawParams{
+			WorkspaceID: parent.WorkspaceID,
+			EventID:     parent.ID,
+		}); err == nil {
+			raw, err := json.Marshal(trashedInvitationSnapshot{
+				MailAccountID:   inv.MailAccountID,
+				AttendeeAddress: inv.AttendeeAddress,
+				MessageIDHeader: inv.MessageIDHeader,
+				ReferencesJSON:  inv.ReferencesJson,
+			})
+			if err != nil {
+				return "", err
+			}
+			invitationJSON = string(raw)
+		} else if !errors.Is(err, sql.ErrNoRows) {
+			return "", err
+		}
+	}
 	if _, err := q.InsertCalendarEventTrash(ctx, sqlcgen.InsertCalendarEventTrashParams{
 		ID:                  trashID,
 		WorkspaceID:         parent.WorkspaceID,
@@ -265,6 +320,7 @@ func (s *Service) insertPartialTrashTx(
 		CalendarColor:       calColor,
 		CalendarTrashID:     sql.NullString{},
 		TrashKind:           snap.Kind,
+		TrashReason:         trashReason,
 		ParentEventID:       parent.ID,
 		RecurrenceID:        snap.RecurrenceID,
 		RecurrenceMetaJson:  string(metaRaw),
@@ -279,8 +335,9 @@ func (s *Service) insertPartialTrashTx(
 		EditableStart:       boolToInt64(snap.Payload.EditableStart),
 		Recurring:           boolToInt64(snap.Payload.Recurring),
 		EmailLinkJson:       emailLinkJSON,
-		InvitationJson:      "",
+		InvitationJson:      invitationJSON,
 		DeletedAt:           db.FormatTime(s.clock.Now()),
+		CancelledAt:         "",
 	}); err != nil {
 		return "", err
 	}
@@ -294,6 +351,10 @@ func (s *Service) insertPartialTrashTx(
 // link and local invitation record) into calendar_event_trash inside the delete
 // transaction before the live row is removed.
 func (s *Service) snapshotEventTrashTx(ctx context.Context, q *sqlcgen.Queries, row sqlcgen.CalendarEvent) error {
+	return s.snapshotEventTrashWithReasonTx(ctx, q, row, TrashReasonDelete)
+}
+
+func (s *Service) snapshotEventTrashWithReasonTx(ctx context.Context, q *sqlcgen.Queries, row sqlcgen.CalendarEvent, trashReason string) error {
 	calName := ""
 	calColor := Palette[0]
 	if cal, err := q.GetCalendar(ctx, sqlcgen.GetCalendarParams{
@@ -307,7 +368,7 @@ func (s *Service) snapshotEventTrashTx(ctx context.Context, q *sqlcgen.Queries, 
 	} else if !errors.Is(err, sql.ErrNoRows) {
 		return err
 	}
-	return s.insertEventTrashRowTx(
+	return s.insertEventTrashRowWithReasonTx(
 		ctx,
 		q,
 		row,
@@ -316,16 +377,20 @@ func (s *Service) snapshotEventTrashTx(ctx context.Context, q *sqlcgen.Queries, 
 		calName,
 		calColor,
 		sql.NullString{},
+		trashReason,
 		db.FormatTime(s.clock.Now()),
 	)
 }
 
 func projectTrashEventItem(
-	id, calID, calName, calColor, calTrashID, trashKind, parentEventID, recurrenceID, summary, startsAt, endsAt, ical, deletedAt string,
+	id, calID, calName, calColor, calTrashID, trashKind, trashReason, parentEventID, recurrenceID, summary, startsAt, endsAt, ical, deletedAt, cancelledAt string,
 	recurring int64,
 ) TrashEventItem {
 	if trashKind == "" {
 		trashKind = TrashKindEvent
+	}
+	if trashReason == "" {
+		trashReason = TrashReasonDelete
 	}
 	item := TrashEventItem{
 		ID:              id,
@@ -334,6 +399,7 @@ func projectTrashEventItem(
 		CalendarColor:   calColor,
 		CalendarTrashID: calTrashID,
 		TrashKind:       trashKind,
+		TrashReason:     trashReason,
 		ParentEventID:   parentEventID,
 		RecurrenceID:    recurrenceID,
 		Summary:         summary,
@@ -342,6 +408,7 @@ func projectTrashEventItem(
 		AllDay:          len(startsAt) == 10,
 		Recurring:       recurring != 0,
 		DeletedAt:       deletedAt,
+		CancelledAt:     cancelledAt,
 	}
 	if payload, inspectErr := Inspect(ical); inspectErr == nil {
 		item.Location = payload.Location
@@ -395,6 +462,7 @@ func (s *Service) ListTrash(ctx context.Context, workspaceID, cursorStr string, 
 				row.ResolvedCalendarColor,
 				row.CalendarTrashID.String,
 				row.TrashKind,
+				row.TrashReason,
 				row.ParentEventID,
 				row.RecurrenceID,
 				row.Summary,
@@ -402,6 +470,7 @@ func (s *Service) ListTrash(ctx context.Context, workspaceID, cursorStr string, 
 				row.EndsAt,
 				row.Ical,
 				row.DeletedAt,
+				row.CancelledAt,
 				row.Recurring,
 			))
 		}
@@ -438,173 +507,27 @@ func (s *Service) RestoreTrashEventToCalendar(ctx context.Context, p *authctx.Pr
 			return err
 		}
 
-		cal, sameOriginalCal, err := s.resolveTrashRestoreCalendarTx(ctx, q, workspace, trashed, destinationCalendarID)
+		restored, err := s.restoreTrashEventRowTx(ctx, q, workspace, trashed, destinationCalendarID)
 		if err != nil {
 			return err
 		}
-
-		if trashed.TrashKind == TrashKindOccurrence || trashed.TrashKind == TrashKindFollowing {
-			restored, err := s.restorePartialTrashEventTx(ctx, q, workspace, trashed, cal, sameOriginalCal)
-			if err != nil {
-				return err
-			}
-			out.Row = restored
-			out.SyncState, out.SyncDetail, err = s.outbox.EventSyncStateTx(ctx, q, workspace, restored.ID)
-			if err != nil {
-				return err
-			}
-			out.Participation, err = EventParticipationForOccurrenceTx(ctx, q, restored, "")
-			if err != nil {
-				return err
-			}
-			if err := s.HydrateEventGuestsTx(ctx, q, restored, "", &out); err != nil {
-				return err
-			}
-			out.CanCounter, out.CounterBlockedReason, err = eventCounterAvailabilityTx(ctx, q, restored, "")
-			if err != nil {
-				return err
-			}
-			out.LinkedEmail, err = resolveEventEmailLinkTx(ctx, q, workspace, restored.ID)
-			return err
+		detailRecurrenceID := ""
+		if trashed.TrashKind == TrashKindOccurrence && restored.ID == trashed.ParentEventID {
+			detailRecurrenceID = trashed.RecurrenceID
 		}
-
-		hasPendingDelete := false
-		if sameOriginalCal && cal.SyncConnectionID.Valid {
-			hasPendingDelete, err = s.outbox.HasPendingEventDeleteTx(ctx, q, workspace, cal.ID, trashed.ID)
-			if err != nil {
-				return err
-			}
-		}
-
-		eventID := trashed.ID
-		if !sameOriginalCal {
-			// Allocate a fresh ID when restoring into a different Calendar so
-			// a queued provider delete for the old synced event never leaks a
-			// pending/failed sync badge onto the restored copy.
-			newID, err := id.New(id.PrefixEvent)
-			if err != nil {
-				return err
-			}
-			eventID = newID
-		} else if _, err := q.GetCalendarEvent(ctx, sqlcgen.GetCalendarEventParams{WorkspaceID: workspace, ID: eventID}); err == nil {
-			newID, err := id.New(id.PrefixEvent)
-			if err != nil {
-				return err
-			}
-			eventID = newID
-		} else if !errors.Is(err, sql.ErrNoRows) {
-			return err
-		}
-
-		davName := ""
-		if sameOriginalCal && trashed.DavName.Valid {
-			davName = trashed.DavName.String
-		}
-
-		// Synced Calendars whose delete has already pushed (or when restoring
-		// into a different synced Calendar) get a fresh UID so Google Calendar
-		// and CalDAV servers never reject the recreate as a cancelled/duplicate
-		// UID (especially recurring series with edited or skipped occurrences).
-		needFreshUID := cal.SyncConnectionID.Valid && (!sameOriginalCal || !hasPendingDelete)
-		if !needFreshUID {
-			if _, err := q.GetCalendarEventByUID(ctx, sqlcgen.GetCalendarEventByUIDParams{
-				WorkspaceID: workspace,
-				CalendarID:  cal.ID,
-				Uid:         trashed.Uid,
-			}); err == nil {
-				needFreshUID = true
-			} else if !errors.Is(err, sql.ErrNoRows) {
-				return err
-			}
-		}
-
-		var payload Payload
-		if needFreshUID {
-			if eventID == trashed.ID {
-				newID, err := id.New(id.PrefixEvent)
-				if err != nil {
-					return err
-				}
-				eventID = newID
-			}
-			newUID, err := id.New(id.PrefixEvent)
-			if err != nil {
-				return err
-			}
-			payload, err = Duplicate(trashed.Ical, newUID)
-			if err != nil {
-				return FieldsError(err)
-			}
-			davName = ""
-		} else {
-			payload, err = Inspect(trashed.Ical)
-			if err != nil {
-				return FieldsError(err)
-			}
-		}
-
-		// Ensure the DAV member name is free in the destination Calendar.
-		if davName != "" {
-			inUse, err := q.CalendarEventDAVNameInUse(ctx, sqlcgen.CalendarEventDAVNameInUseParams{
-				CalendarID: cal.ID,
-				Name:       sql.NullString{String: davName, Valid: true},
-			})
-			if err != nil {
-				return err
-			}
-			if inUse {
-				davName = ""
-			}
-		}
-		if davName == "" {
-			inUse, err := q.CalendarEventDAVNameInUse(ctx, sqlcgen.CalendarEventDAVNameInUseParams{
-				CalendarID: cal.ID,
-				Name:       sql.NullString{String: eventID + ".ics", Valid: true},
-			})
-			if err != nil {
-				return err
-			}
-			if inUse {
-				newID, err := id.New(id.PrefixEvent)
-				if err != nil {
-					return err
-				}
-				eventID = newID
-			}
-		}
-
-		if _, err := q.DeleteCalendarEventTrash(ctx, sqlcgen.DeleteCalendarEventTrashParams{
-			WorkspaceID: workspace,
-			ID:          trashed.ID,
-		}); err != nil {
-			return err
-		}
-		if err := s.RecordChangeTx(ctx, q, workspace, "calendar_trash", trashed.ID, "", "", wsync.OpDelete); err != nil {
-			return err
-		}
-
-		restored, err := s.InsertEventTx(ctx, q, OriginRestore(), workspace, cal.ID, eventID, davName, payload)
-		if err != nil {
-			return err
-		}
-
-		if err := s.restoreEventLinksTx(ctx, q, workspace, restored.ID, trashed.EmailLinkJson, trashed.InvitationJson, !needFreshUID); err != nil {
-			return err
-		}
-
 		out.Row = restored
 		out.SyncState, out.SyncDetail, err = s.outbox.EventSyncStateTx(ctx, q, workspace, restored.ID)
 		if err != nil {
 			return err
 		}
-		out.Participation, err = EventParticipationForOccurrenceTx(ctx, q, restored, "")
+		out.Participation, err = EventParticipationForOccurrenceTx(ctx, q, restored, detailRecurrenceID)
 		if err != nil {
 			return err
 		}
-		if err := s.HydrateEventGuestsTx(ctx, q, restored, "", &out); err != nil {
+		if err := s.HydrateEventGuestsTx(ctx, q, restored, detailRecurrenceID, &out); err != nil {
 			return err
 		}
-		out.CanCounter, out.CounterBlockedReason, err = eventCounterAvailabilityTx(ctx, q, restored, "")
+		out.CanCounter, out.CounterBlockedReason, err = eventCounterAvailabilityTx(ctx, q, restored, detailRecurrenceID)
 		if err != nil {
 			return err
 		}
@@ -612,6 +535,150 @@ func (s *Service) RestoreTrashEventToCalendar(ctx context.Context, p *authctx.Pr
 		return err
 	})
 	return out, MapError(err)
+}
+
+// restoreTrashEventRowTx moves a non-expired calendar_event_trash row back into
+// live calendar_events (either re-attaching a partial occurrence/tail or
+// inserting a whole event) inside the caller's write transaction.
+func (s *Service) restoreTrashEventRowTx(
+	ctx context.Context,
+	q *sqlcgen.Queries,
+	workspace string,
+	trashed sqlcgen.GetCalendarEventTrashRow,
+	destinationCalendarID string,
+) (sqlcgen.CalendarEvent, error) {
+	cal, sameOriginalCal, err := s.resolveTrashRestoreCalendarTx(ctx, q, workspace, trashed, destinationCalendarID)
+	if err != nil {
+		return sqlcgen.CalendarEvent{}, err
+	}
+	if trashed.TrashKind == TrashKindOccurrence || trashed.TrashKind == TrashKindFollowing {
+		return s.restorePartialTrashEventTx(ctx, q, workspace, trashed, cal, sameOriginalCal)
+	}
+
+	hasPendingDelete := false
+	if sameOriginalCal && cal.SyncConnectionID.Valid {
+		hasPendingDelete, err = s.outbox.HasPendingEventDeleteTx(ctx, q, workspace, cal.ID, trashed.ID)
+		if err != nil {
+			return sqlcgen.CalendarEvent{}, err
+		}
+	}
+
+	eventID := trashed.ID
+	if !sameOriginalCal {
+		// Allocate a fresh ID when restoring into a different Calendar so
+		// a queued provider delete for the old synced event never leaks a
+		// pending/failed sync badge onto the restored copy.
+		newID, err := id.New(id.PrefixEvent)
+		if err != nil {
+			return sqlcgen.CalendarEvent{}, err
+		}
+		eventID = newID
+	} else if _, err := q.GetCalendarEvent(ctx, sqlcgen.GetCalendarEventParams{WorkspaceID: workspace, ID: eventID}); err == nil {
+		newID, err := id.New(id.PrefixEvent)
+		if err != nil {
+			return sqlcgen.CalendarEvent{}, err
+		}
+		eventID = newID
+	} else if !errors.Is(err, sql.ErrNoRows) {
+		return sqlcgen.CalendarEvent{}, err
+	}
+
+	davName := ""
+	if sameOriginalCal && trashed.DavName.Valid {
+		davName = trashed.DavName.String
+	}
+
+	// Synced Calendars whose delete has already pushed (or when restoring
+	// into a different synced Calendar) get a fresh UID so Google Calendar
+	// and CalDAV servers never reject the recreate as a cancelled/duplicate
+	// UID (especially recurring series with edited or skipped occurrences).
+	needFreshUID := cal.SyncConnectionID.Valid && (!sameOriginalCal || !hasPendingDelete)
+	if !needFreshUID {
+		if _, err := q.GetCalendarEventByUID(ctx, sqlcgen.GetCalendarEventByUIDParams{
+			WorkspaceID: workspace,
+			CalendarID:  cal.ID,
+			Uid:         trashed.Uid,
+		}); err == nil {
+			needFreshUID = true
+		} else if !errors.Is(err, sql.ErrNoRows) {
+			return sqlcgen.CalendarEvent{}, err
+		}
+	}
+
+	var payload Payload
+	if needFreshUID {
+		if eventID == trashed.ID {
+			newID, err := id.New(id.PrefixEvent)
+			if err != nil {
+				return sqlcgen.CalendarEvent{}, err
+			}
+			eventID = newID
+		}
+		newUID, err := id.New(id.PrefixEvent)
+		if err != nil {
+			return sqlcgen.CalendarEvent{}, err
+		}
+		payload, err = Duplicate(trashed.Ical, newUID)
+		if err != nil {
+			return sqlcgen.CalendarEvent{}, FieldsError(err)
+		}
+		davName = ""
+	} else {
+		payload, err = Inspect(trashed.Ical)
+		if err != nil {
+			return sqlcgen.CalendarEvent{}, FieldsError(err)
+		}
+	}
+
+	// Ensure the DAV member name is free in the destination Calendar.
+	if davName != "" {
+		inUse, err := q.CalendarEventDAVNameInUse(ctx, sqlcgen.CalendarEventDAVNameInUseParams{
+			CalendarID: cal.ID,
+			Name:       sql.NullString{String: davName, Valid: true},
+		})
+		if err != nil {
+			return sqlcgen.CalendarEvent{}, err
+		}
+		if inUse {
+			davName = ""
+		}
+	}
+	if davName == "" {
+		inUse, err := q.CalendarEventDAVNameInUse(ctx, sqlcgen.CalendarEventDAVNameInUseParams{
+			CalendarID: cal.ID,
+			Name:       sql.NullString{String: eventID + ".ics", Valid: true},
+		})
+		if err != nil {
+			return sqlcgen.CalendarEvent{}, err
+		}
+		if inUse {
+			newID, err := id.New(id.PrefixEvent)
+			if err != nil {
+				return sqlcgen.CalendarEvent{}, err
+			}
+			eventID = newID
+		}
+	}
+
+	if _, err := q.DeleteCalendarEventTrash(ctx, sqlcgen.DeleteCalendarEventTrashParams{
+		WorkspaceID: workspace,
+		ID:          trashed.ID,
+	}); err != nil {
+		return sqlcgen.CalendarEvent{}, err
+	}
+	if err := s.RecordChangeTx(ctx, q, workspace, "calendar_trash", trashed.ID, "", "", wsync.OpDelete); err != nil {
+		return sqlcgen.CalendarEvent{}, err
+	}
+
+	restored, err := s.InsertEventTx(ctx, q, OriginRestore(), workspace, cal.ID, eventID, davName, payload)
+	if err != nil {
+		return sqlcgen.CalendarEvent{}, err
+	}
+
+	if err := s.restoreEventLinksTx(ctx, q, workspace, restored.ID, trashed.EmailLinkJson, trashed.InvitationJson, !needFreshUID); err != nil {
+		return sqlcgen.CalendarEvent{}, err
+	}
+	return restored, nil
 }
 
 func (s *Service) restorePartialTrashEventTx(
@@ -686,20 +753,93 @@ func (s *Service) restorePartialTrashEventTx(
 		}
 	}
 
+	// For a local Received Invitation partial occurrence whose live parent
+	// series still exists in cal.ID with the same UID (for example after an
+	// organizer renamed or edited the series, changing masterShapeFingerprint),
+	// re-attach the occurrence override onto that live parent instead of
+	// creating a duplicate standalone copy with a fresh UID that would break
+	// organizer RSVP replies.
+	if trashed.TrashKind == TrashKindOccurrence && trashed.InvitationJson != "" && !cal.SyncConnectionID.Valid && trashed.Uid != "" {
+		if liveParent, perr := q.GetCalendarEventByUID(ctx, sqlcgen.GetCalendarEventByUIDParams{
+			WorkspaceID: workspace,
+			CalendarID:  cal.ID,
+			Uid:         trashed.Uid,
+		}); perr == nil && liveParent.Recurring {
+			if reattached, ok, rerr := reattachOccurrenceOntoEditedParent(ctx, liveParent.Ical, trashed.RecurrenceID, trashed.Ical, meta); rerr != nil {
+				return sqlcgen.CalendarEvent{}, rerr
+			} else if ok {
+				if _, err := q.DeleteCalendarEventTrash(ctx, sqlcgen.DeleteCalendarEventTrashParams{
+					WorkspaceID: workspace,
+					ID:          trashed.ID,
+				}); err != nil {
+					return sqlcgen.CalendarEvent{}, err
+				}
+				if err := s.RecordChangeTx(ctx, q, workspace, "calendar_trash", trashed.ID, "", "", wsync.OpDelete); err != nil {
+					return sqlcgen.CalendarEvent{}, err
+				}
+				return s.ReplaceEventTx(ctx, q, OriginRestore(), liveParent, liveParent.CalendarID, reattached)
+			}
+		} else if perr != nil && !errors.Is(perr, sql.ErrNoRows) {
+			return sqlcgen.CalendarEvent{}, perr
+		}
+	}
+
 	// Fallback: restore as a standalone Event (for occurrence) or independent
-	// tail series (for following) with a fresh ID and fresh UID so it never
-	// collides with the live, modified, moved, or deleted parent series.
+	// tail series (for following). When restoring a partial occurrence of a
+	// local Received Invitation and the original UID is free in the destination
+	// local Calendar (for example when the parent series was deleted or moved),
+	// preserve the original UID, RECURRENCE-ID override (if captured or
+	// derived from recurrence_id), and invitation_json metadata so replying
+	// later still emails the organizer for that single occurrence on the
+	// original thread. Otherwise allocate a fresh UID so it never collides
+	// with a live parent series.
 	eventID, err := id.New(id.PrefixEvent)
 	if err != nil {
 		return sqlcgen.CalendarEvent{}, err
 	}
-	newUID, err := id.New(id.PrefixEvent)
-	if err != nil {
-		return sqlcgen.CalendarEvent{}, err
+	preserveInvitationUID := false
+	if trashed.TrashKind == TrashKindOccurrence && trashed.InvitationJson != "" && !cal.SyncConnectionID.Valid && trashed.Uid != "" {
+		if _, err := q.GetCalendarEventByUID(ctx, sqlcgen.GetCalendarEventByUIDParams{
+			WorkspaceID: workspace,
+			CalendarID:  cal.ID,
+			Uid:         trashed.Uid,
+		}); errors.Is(err, sql.ErrNoRows) {
+			preserveInvitationUID = true
+		} else if err != nil {
+			return sqlcgen.CalendarEvent{}, err
+		}
 	}
-	payload, err := Duplicate(trashed.Ical, newUID)
-	if err != nil {
-		return sqlcgen.CalendarEvent{}, FieldsError(err)
+	var payload Payload
+	if preserveInvitationUID {
+		if hasMeta && meta.DetachedOverrideRaw != "" {
+			standaloneRaw := "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Outpost//Calendar//EN\r\n" +
+				meta.ExtraTimezonesRaw + meta.DetachedOverrideRaw + "END:VCALENDAR\r\n"
+			if built, inspectErr := Inspect(standaloneRaw); inspectErr == nil {
+				payload = built
+			}
+		}
+		if payload.Raw == "" && trashed.RecurrenceID != "" {
+			if withRID, ierr := injectRecurrenceIDLine(trashed.Ical, trashed.RecurrenceID, meta.RecurrenceIDLine); ierr == nil {
+				if built, inspectErr := Inspect(withRID); inspectErr == nil {
+					payload = built
+				}
+			}
+		}
+		if payload.Raw == "" {
+			payload, err = Inspect(trashed.Ical)
+			if err != nil {
+				return sqlcgen.CalendarEvent{}, FieldsError(err)
+			}
+		}
+	} else {
+		newUID, err := id.New(id.PrefixEvent)
+		if err != nil {
+			return sqlcgen.CalendarEvent{}, err
+		}
+		payload, err = Duplicate(trashed.Ical, newUID)
+		if err != nil {
+			return sqlcgen.CalendarEvent{}, FieldsError(err)
+		}
 	}
 	if _, err := q.DeleteCalendarEventTrash(ctx, sqlcgen.DeleteCalendarEventTrashParams{
 		WorkspaceID: workspace,
@@ -715,9 +855,9 @@ func (s *Service) restorePartialTrashEventTx(
 		return sqlcgen.CalendarEvent{}, err
 	}
 	// Preserve the parent series' private Outpost email link onto the fallback
-	// standalone Event or independent tail series (matching "following" split
-	// edits), while never copying the organizer invitation onto a fresh UID.
-	if err := s.restoreEventLinksTx(ctx, q, workspace, restored.ID, trashed.EmailLinkJson, "", false); err != nil {
+	// standalone Event or independent tail series, and restore the invitation
+	// reply link when the original UID was preserved.
+	if err := s.restoreEventLinksTx(ctx, q, workspace, restored.ID, trashed.EmailLinkJson, trashed.InvitationJson, preserveInvitationUID); err != nil {
 		return sqlcgen.CalendarEvent{}, err
 	}
 	return restored, nil
@@ -954,6 +1094,7 @@ func (s *Service) GetTrashCalendar(ctx context.Context, workspaceID, trashCalend
 				row.Color,
 				row.ID,
 				ev.TrashKind,
+				ev.TrashReason,
 				ev.ParentEventID,
 				ev.RecurrenceID,
 				ev.Summary,
@@ -961,6 +1102,7 @@ func (s *Service) GetTrashCalendar(ctx context.Context, workspaceID, trashCalend
 				ev.EndsAt,
 				ev.Ical,
 				ev.DeletedAt,
+				ev.CancelledAt,
 				ev.Recurring,
 			))
 		}
