@@ -67,7 +67,8 @@ export function buildMailCalendarSeed(
   const timezone = start && !allDay ? suggestion?.timezone?.trim() || undefined : undefined;
   const url = suggestion?.url?.trim() || undefined;
   const location = suggestion?.location?.trim() || undefined;
-  const inferred = Boolean(suggestion?.inferred && (start || url || location));
+  const locationSuggestion = !location ? suggestion?.location_suggestion?.trim() || undefined : undefined;
+  const inferred = Boolean(suggestion?.inferred && (start || url || location || locationSuggestion));
 
   const suggestionFields: Partial<CreateActionSeed> = {
     ...(start ? { start } : {}),
@@ -76,6 +77,7 @@ export function buildMailCalendarSeed(
     ...(timezone ? { timezone } : {}),
     ...(url ? { url } : {}),
     ...(location ? { location } : {}),
+    ...(locationSuggestion ? { locationSuggestion } : {}),
     ...(inferred ? { inferred: true } : {}),
   };
 

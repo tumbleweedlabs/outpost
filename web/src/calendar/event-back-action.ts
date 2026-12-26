@@ -207,6 +207,8 @@ export function isQuickCreateDirty(draft: CreateDraft, initial: CreateDraft): bo
   return (
     draft.summary.trim() !== '' ||
     draft.summary !== initial.summary ||
+    (draft.location ?? '').trim() !== '' ||
+    (draft.location ?? '') !== (initial.location ?? '') ||
     draft.day !== initial.day ||
     draft.start !== initial.start ||
     draft.end !== initial.end ||

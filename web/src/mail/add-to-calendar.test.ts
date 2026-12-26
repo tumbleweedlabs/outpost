@@ -140,4 +140,30 @@ describe('Mail Add to calendar seed', () => {
     expect(emptySuggestionSeed.inferred).toBeUndefined();
     expect(emptySuggestionSeed.start).toBeUndefined();
   });
+
+  it('carries subject-inferred location_suggestion as an opt-in chip without pre-filling location, while explicit location wins', () => {
+    const subjectOnlySeed = buildMailCalendarSeed(
+      { id: 'msg_subj', subject: 'Coffee @ Victrola' },
+      {
+        location_suggestion: 'Victrola',
+        inferred: true,
+      },
+    );
+    expect(subjectOnlySeed.location).toBeUndefined();
+    expect(subjectOnlySeed.locationSuggestion).toBe('Victrola');
+    expect(subjectOnlySeed.inferred).toBe(true);
+
+    // Explicit body Location: line keeps pre-filling location directly without a suggestion chip.
+    const explicitBodyLocationSeed = buildMailCalendarSeed(
+      { id: 'msg_explicit', subject: 'Coffee @ Victrola' },
+      {
+        location: '411 15th Ave E, Seattle, WA',
+        location_suggestion: 'Victrola',
+        inferred: true,
+      },
+    );
+    expect(explicitBodyLocationSeed.location).toBe('411 15th Ave E, Seattle, WA');
+    expect(explicitBodyLocationSeed.locationSuggestion).toBeUndefined();
+    expect(explicitBodyLocationSeed.inferred).toBe(true);
+  });
 });

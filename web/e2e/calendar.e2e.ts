@@ -312,7 +312,7 @@ test('opens, edits and duplicates Calendar event details with the keyboard', asy
   const full = page.getByRole('dialog', { name: 'Event options' });
   await expect(full.getByLabel('Event title')).toBeFocused();
   await expect(full.getByLabel('Event title')).toHaveValue('Planning');
-  await expect(full.getByLabel('Location')).toHaveValue('Room 3');
+  await expect(full.getByLabel('Location', { exact: true })).toHaveValue('Room 3');
   await pickDate(full.getByTestId('calendar-event-start-date'), '2027-03-14');
   await pickTime(full.getByTestId('calendar-event-start-time'), '09:00');
   const endDate = full.getByTestId('calendar-event-end-date');
@@ -327,7 +327,7 @@ test('opens, edits and duplicates Calendar event details with the keyboard', asy
   await pickDate(endDate, '2027-03-14');
   await pickTime(endTime, '10:00');
   // The matching zones float over the form; the fields below stay where they were.
-  const location = full.getByLabel('Location');
+  const location = full.getByLabel('Location', { exact: true });
   const locationY = (await location.boundingBox())!.y;
   await full.getByRole('combobox', { name: 'Event time zone' }).fill('new york');
   await expect(full.getByRole('option', { name: /Eastern Time — New York/ })).toBeVisible();

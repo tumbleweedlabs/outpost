@@ -96,6 +96,8 @@ export interface CreateActionSeed {
   timezone?: string;
   url?: string;
   location?: string;
+  /** Subject-inferred place suggestion presented as an opt-in chip when location is empty. */
+  locationSuggestion?: string;
   inferred?: boolean;
 }
 
