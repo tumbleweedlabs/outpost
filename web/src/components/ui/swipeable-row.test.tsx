@@ -4,6 +4,7 @@ import {
   SwipeableListProvider,
   SwipeableRow,
   createSwipePointerTracker,
+  createSwipeRemovalRunner,
   resolvePrimaryActionIndex,
   type SwipeableRowAction,
 } from './swipeable-row';
@@ -183,6 +184,173 @@ describe('createSwipePointerTracker', () => {
         baseConfig,
       ),
     ).toBeNull();
+  });
+
+  it('cancels without locking or committing if enabled flips false between pointerDown and pointerMove/Up', () => {
+    const tracker = createSwipePointerTracker();
+    // Touch starts while enabled (e.g. user holds to trigger touch multi-select)
+    expect(
+      tracker.pointerDown(
+        { pointerId: 1, pointerType: 'touch', isPrimary: true, clientX: 300, clientY: 50, timeStamp: 0 },
+        baseConfig,
+      ),
+    ).toBe(true);
+
+    // Long-press fires and flips enabled -> false before the finger slides
+    const disabledConfig = { ...baseConfig, enabled: false };
+    expect(
+      tracker.pointerMove(
+        { pointerId: 1, pointerType: 'touch', isPrimary: true, clientX: 50, clientY: 50, timeStamp: 550 },
+        disabledConfig,
+      ),
+    ).toBeNull();
+    expect(tracker.isSwiping()).toBe(false);
+    expect(
+      tracker.pointerUp(
+        { pointerId: 1, pointerType: 'touch', isPrimary: true, clientX: 50, clientY: 50, timeStamp: 560 },
+        disabledConfig,
+      ),
+    ).toBeNull();
+
+    // Also cancels an already-locked swipe if enabled flips false mid-drag
+    tracker.pointerDown(
+      { pointerId: 2, pointerType: 'touch', isPrimary: true, clientX: 300, clientY: 50, timeStamp: 600 },
+      baseConfig,
+    );
+    const locked = tracker.pointerMove(
+      { pointerId: 2, pointerType: 'touch', isPrimary: true, clientX: 220, clientY: 50, timeStamp: 620 },
+      baseConfig,
+    );
+    expect(locked?.lockedJustNow).toBe(true);
+    const interrupted = tracker.pointerMove(
+      { pointerId: 2, pointerType: 'touch', isPrimary: true, clientX: 150, clientY: 50, timeStamp: 640 },
+      disabledConfig,
+    );
+    expect(interrupted?.cancelled).toBe(true);
+    expect(tracker.isSwiping()).toBe(false);
+  });
+
+  it('reports cancellation when a second finger interrupts mid-swipe so the row recovers cleanly to 0', () => {
+    const tracker = createSwipePointerTracker();
+    tracker.pointerDown(
+      { pointerId: 1, pointerType: 'touch', isPrimary: true, clientX: 320, clientY: 50, timeStamp: 0 },
+      baseConfig,
+    );
+    const step = tracker.pointerMove(
+      { pointerId: 1, pointerType: 'touch', isPrimary: true, clientX: 200, clientY: 50, timeStamp: 30 },
+      baseConfig,
+    );
+    expect(step?.lockedJustNow).toBe(true);
+    expect(tracker.isSwiping()).toBe(true);
+
+    // Second finger arrives -> abort() reports true and clears active swipe so row settles back to 0
+    expect(tracker.abort()).toBe(true);
+    expect(tracker.isSwiping()).toBe(false);
+    expect(
+      tracker.pointerUp(
+        { pointerId: 1, pointerType: 'touch', isPrimary: true, clientX: 180, clientY: 50, timeStamp: 60 },
+        baseConfig,
+      ),
+    ).toBeNull();
+  });
+});
+
+describe('createSwipeRemovalRunner', () => {
+  it('restores when onPress returns false, throws, resolves to false, or rejects', async () => {
+    const runner = createSwipeRemovalRunner();
+    const onRestore = vi.fn();
+
+    // Synchronous false
+    runner.start({ action: { onPress: () => false }, reducedMotion: true, onRestore });
+    expect(onRestore).toHaveBeenCalledTimes(1);
+    expect(runner.isActive()).toBe(false);
+
+    // Synchronous throw
+    runner.start({
+      action: {
+        onPress: () => {
+          throw new Error('boom');
+        },
+      },
+      reducedMotion: true,
+      onRestore,
+    });
+    expect(onRestore).toHaveBeenCalledTimes(2);
+
+    // Async Promise resolving to false
+    runner.start({ action: { onPress: async () => false }, reducedMotion: true, onRestore });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(onRestore).toHaveBeenCalledTimes(3);
+
+    // Async Promise rejecting
+    runner.start({
+      action: { onPress: () => Promise.reject(new Error('network')) },
+      reducedMotion: true,
+      onRestore,
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(onRestore).toHaveBeenCalledTimes(4);
+  });
+
+  it('flushes pending removing onPress once immediately on unmount/resetKey within 220ms', () => {
+    vi.useFakeTimers();
+    try {
+      const runner = createSwipeRemovalRunner();
+      const onPress = vi.fn();
+      const onRestore = vi.fn();
+
+      runner.start({ action: { onPress }, reducedMotion: false, delayMs: 220, onRestore });
+      expect(onPress).not.toHaveBeenCalled();
+
+      // Unmount / resetKey at 50ms flushes onPress immediately without waiting for timer
+      vi.advanceTimersByTime(50);
+      runner.flushPending({ allowRestore: false });
+      expect(onPress).toHaveBeenCalledTimes(1);
+
+      // Advancing past 220ms must NOT double-invoke onPress
+      vi.advanceTimersByTime(300);
+      expect(onPress).toHaveBeenCalledTimes(1);
+      expect(onRestore).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('uses monotonically increasing tokens so a stale async failure cannot restore a newer removal', async () => {
+    const runner = createSwipeRemovalRunner();
+    const restoreFirst = vi.fn();
+    const restoreSecond = vi.fn();
+
+    let rejectFirst!: (err: Error) => void;
+    const firstToken = runner.start({
+      action: {
+        onPress: () =>
+          new Promise<boolean>((_resolve, reject) => {
+            rejectFirst = reject;
+          }),
+      },
+      reducedMotion: true,
+      onRestore: restoreFirst,
+    });
+
+    // Row resets/recycles and starts a second removal before first rejects
+    runner.flushPending({ allowRestore: false });
+    const secondToken = runner.start({
+      action: { onPress: () => true },
+      reducedMotion: true,
+      onRestore: restoreSecond,
+    });
+
+    expect(secondToken).toBeGreaterThan(firstToken);
+    rejectFirst(new Error('stale failure'));
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(restoreFirst).not.toHaveBeenCalled();
+    expect(restoreSecond).not.toHaveBeenCalled();
+    expect(runner.activeToken()).toBe(secondToken);
   });
 });
 

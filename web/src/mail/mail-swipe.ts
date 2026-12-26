@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 import { createElement, type ReactNode } from 'react';
 import type { SwipeActionTone, SwipeableRowAction } from '../components/ui/swipeable-row';
+import { isEntryHiddenInScope } from './action-queue';
 import type { ListRow } from './mail-list-rows';
 import {
   DEFAULT_MAIL_SWIPE_LEFT,
@@ -253,25 +254,28 @@ export function buildMailSwipeTrayActions({
   };
 }
 
+const EMPTY_ROW_ID_SET: ReadonlySet<string> = new Set();
+
 /**
  * Returns `'removing'` strictly when executing `actionKind` removes the row from the
- * currently displayed view (so `SwipeableRow` only slides rows off-screen when they
- * actually leave the list). Interactive pickers (`snooze`, `move`) and confirmation
- * dialogs (`delete`, missing Archive folder) always stay `'in-place'`.
+ * currently displayed view (aligned directly with `action-queue.ts`'s `isEntryHiddenInScope`
+ * so queued moves in Mail Views and Search slide off cleanly instead of springing back
+ * before disappearing). Interactive pickers (`snooze`, `move`) and confirmation dialogs
+ * (`delete`, missing Archive folder) always stay `'in-place'`.
  */
 export function resolveMailSwipeActionKind({
   actionKind,
   selection,
   folderRole,
   searchActive = false,
-  searchScope = 'all',
+  archiveStaysInActiveView = false,
   needsCreateArchive = false,
 }: {
   actionKind: MailSwipeResolvedKind;
   selection?: MailSelection | null;
   folderRole: string | undefined;
   searchActive?: boolean;
-  searchScope?: 'list' | 'all mail' | 'all';
+  archiveStaysInActiveView?: boolean;
   needsCreateArchive?: boolean;
 }): SwipeActionKind {
   if (actionKind === 'snooze' || actionKind === 'move' || actionKind === 'delete') {
@@ -280,74 +284,37 @@ export function resolveMailSwipeActionKind({
   if (actionKind === 'archive' && needsCreateArchive) {
     return 'in-place';
   }
-  if (actionKind === 'trash') {
+
+  if (
+    actionKind === 'trash' ||
+    actionKind === 'archive' ||
+    actionKind === 'not_spam' ||
+    actionKind === 'move_to_inbox'
+  ) {
+    const scopeSelection: MailSelection = selection ?? { kind: 'folder', id: '' };
+    const hidden = isEntryHiddenInScope(
+      {
+        id: 0,
+        action: actionKind,
+        rowIDs: EMPTY_ROW_ID_SET,
+        keepInActiveList: actionKind === 'archive' && archiveStaysInActiveView,
+        sourceScopeKey: 'active',
+      },
+      {
+        selection: scopeSelection,
+        selectedFolderRole: folderRole,
+        searchActive,
+        scopeKey: 'active',
+      },
+    );
+    return hidden ? 'removing' : 'in-place';
+  }
+
+  if (actionKind === 'unflag' && !searchActive && selection?.kind === 'unified' && selection.id === 'flagged') {
     return 'removing';
   }
-  if (searchActive && searchScope !== 'list') {
-    return 'in-place';
-  }
 
-  if (selection) {
-    switch (selection.kind) {
-      case 'unified':
-        switch (selection.id) {
-          case 'all_inboxes':
-            return actionKind === 'archive' ? 'removing' : 'in-place';
-          case 'all_mail':
-            return 'in-place';
-          case 'flagged':
-            return actionKind === 'unflag' ? 'removing' : 'in-place';
-          case 'snoozed':
-            return actionKind === 'archive' || actionKind === 'move_to_inbox'
-              ? 'removing'
-              : 'in-place';
-          case 'sent':
-          case 'drafts':
-            return 'in-place';
-        }
-        break;
-      case 'mail_view':
-        return 'in-place';
-      case 'folder':
-        if (folderRole === 'trash') {
-          return actionKind === 'move_to_inbox' ? 'removing' : 'in-place';
-        }
-        if (folderRole === 'spam') {
-          return actionKind === 'not_spam' || actionKind === 'move_to_inbox'
-            ? 'removing'
-            : 'in-place';
-        }
-        if (folderRole === 'archive') {
-          return actionKind === 'move_to_inbox' ? 'removing' : 'in-place';
-        }
-        if (folderRole === 'sent' || folderRole === 'drafts') {
-          return 'in-place';
-        }
-        if (folderRole === 'snoozed') {
-          return actionKind === 'archive' || actionKind === 'move_to_inbox'
-            ? 'removing'
-            : 'in-place';
-        }
-        // Inbox and custom folders
-        return actionKind === 'archive' ? 'removing' : 'in-place';
-      default:
-        return 'in-place';
-    }
-  }
-
-  if (folderRole === 'trash' || folderRole === 'archive') {
-    return actionKind === 'move_to_inbox' ? 'removing' : 'in-place';
-  }
-  if (folderRole === 'spam') {
-    return actionKind === 'not_spam' || actionKind === 'move_to_inbox' ? 'removing' : 'in-place';
-  }
-  if (folderRole === 'sent' || folderRole === 'drafts') {
-    return 'in-place';
-  }
-  if (folderRole === 'snoozed') {
-    return actionKind === 'archive' || actionKind === 'move_to_inbox' ? 'removing' : 'in-place';
-  }
-  return actionKind === 'archive' ? 'removing' : 'in-place';
+  return 'in-place';
 }
 
 export function mailSwipeActionIcon(actionKind: MailSwipeResolvedKind): ReactNode {
@@ -406,7 +373,7 @@ export function toSwipeableRowActions({
   selection,
   folderRole,
   searchActive,
-  searchScope,
+  archiveStaysInActiveView,
   needsCreateArchive,
   onExecute,
 }: {
@@ -415,9 +382,9 @@ export function toSwipeableRowActions({
   selection: MailSelection;
   folderRole: string | undefined;
   searchActive?: boolean;
-  searchScope?: 'list' | 'all mail' | 'all';
+  archiveStaysInActiveView?: boolean;
   needsCreateArchive?: boolean;
-  onExecute: (actionKind: MailSwipeResolvedKind) => void;
+  onExecute: (actionKind: MailSwipeResolvedKind) => void | boolean | Promise<void | boolean>;
 }): readonly SwipeableRowAction[] {
   return resolved.map((action) => ({
     key: action.actionKind,
@@ -429,7 +396,7 @@ export function toSwipeableRowActions({
       selection,
       folderRole,
       searchActive,
-      searchScope,
+      archiveStaysInActiveView,
       needsCreateArchive,
     }),
     icon: mailSwipeActionIcon(action.actionKind),

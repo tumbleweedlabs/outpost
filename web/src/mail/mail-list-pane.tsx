@@ -216,7 +216,7 @@ export function MailListPane({
   const getSwipePropsForRow = useCallback(
     (
       row: ListRow,
-      options?: { searchActive?: boolean; searchScope?: 'list' | 'all mail' | 'all' },
+      options?: { searchActive?: boolean },
     ): {
       leftActions: readonly SwipeableRowAction[];
       rightActions: readonly SwipeableRowAction[];
@@ -234,7 +234,7 @@ export function MailListPane({
         folderRole,
         rowWidth: listWidth,
       });
-      const onExecute = (actionKind: MailSwipeResolvedKind) => {
+      const onExecute = (actionKind: MailSwipeResolvedKind): void | boolean | Promise<void | boolean> => {
         if (actionKind === 'snooze') {
           triage.setSnoozeRows([row]);
           return;
@@ -255,7 +255,7 @@ export function MailListPane({
             return;
           }
         }
-        triage.runAction(actionKind, [row], allowed);
+        return triage.runAction(actionKind, [row], allowed);
       };
       return {
         leftActions: toSwipeableRowActions({
@@ -264,7 +264,7 @@ export function MailListPane({
           selection,
           folderRole,
           searchActive: options?.searchActive,
-          searchScope: options?.searchScope,
+          archiveStaysInActiveView: triage.archiveStaysInActiveView,
           needsCreateArchive,
           onExecute,
         }),
@@ -274,7 +274,7 @@ export function MailListPane({
           selection,
           folderRole,
           searchActive: options?.searchActive,
-          searchScope: options?.searchScope,
+          archiveStaysInActiveView: triage.archiveStaysInActiveView,
           needsCreateArchive,
           onExecute,
         }),
@@ -878,10 +878,7 @@ export function MailListPane({
             getRowSwipe={(hit) => {
               const row = selectableRowsByID.get(hit.id);
               if (!row) return null;
-              return getSwipePropsForRow(row, {
-                searchActive: true,
-                searchScope: filtersOnList ? 'list' : filterOnly ? 'all mail' : 'all',
-              });
+              return getSwipePropsForRow(row, { searchActive: true });
             }}
             onSelect={(id) => {
               // Keyboard Enter/Space (detail === 0) or Outpost drafts (drf_).

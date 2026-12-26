@@ -220,12 +220,27 @@ describe('mail-swipe resolution', () => {
       }),
     ).toBe('removing');
 
-    // Mail Views: trash removes; archive keeps in-place
+    // Mail Views: trash and archive remove (unless the rule-backed view keeps archived rows); move_to_inbox stays in-place
     expect(
       resolveMailSwipeActionKind({
         actionKind: 'archive',
         selection: { kind: 'mail_view', id: 'vip' },
         folderRole: 'inbox',
+      }),
+    ).toBe('removing');
+    expect(
+      resolveMailSwipeActionKind({
+        actionKind: 'archive',
+        selection: { kind: 'mail_view', id: 'mrl_archive_rule' },
+        folderRole: 'inbox',
+        archiveStaysInActiveView: true,
+      }),
+    ).toBe('in-place');
+    expect(
+      resolveMailSwipeActionKind({
+        actionKind: 'move_to_inbox',
+        selection: { kind: 'mail_view', id: 'vip' },
+        folderRole: 'archive',
       }),
     ).toBe('in-place');
     expect(
@@ -236,33 +251,30 @@ describe('mail-swipe resolution', () => {
       }),
     ).toBe('removing');
 
-    // Search: global search only removes on trash; list-scoped search respects current list
+    // Search: aligned with action-queue isEntryHiddenInScope — queued moves slide off cleanly
     expect(
       resolveMailSwipeActionKind({
         actionKind: 'archive',
         selection: { kind: 'folder', id: 'fld_inbox' },
         folderRole: 'inbox',
         searchActive: true,
-        searchScope: 'all',
       }),
-    ).toBe('in-place');
+    ).toBe('removing');
     expect(
       resolveMailSwipeActionKind({
         actionKind: 'trash',
         selection: { kind: 'folder', id: 'fld_inbox' },
         folderRole: 'inbox',
         searchActive: true,
-        searchScope: 'all',
       }),
     ).toBe('removing');
     expect(
       resolveMailSwipeActionKind({
-        actionKind: 'archive',
+        actionKind: 'mark_read',
         selection: { kind: 'folder', id: 'fld_inbox' },
         folderRole: 'inbox',
         searchActive: true,
-        searchScope: 'list',
       }),
-    ).toBe('removing');
+    ).toBe('in-place');
   });
 });

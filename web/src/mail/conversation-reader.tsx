@@ -39,6 +39,10 @@ import { reopenDraft, useCompose } from './compose/store';
 import { discardMailDrafts } from './drafts/drafts';
 import { formatAddressDisplay, formatFullDate, formatShortDate, senderInitial } from './format';
 import { MailHTMLBody } from './html-body';
+import { printReader } from './thread-bar';
+import './conversation-reader.css';
+import './draft-card.css';
+
 const LazyMailFollowUpControl = lazy(() =>
   import('./follow-up-control').then((mod) => ({ default: mod.MailFollowUpControl })),
 );
@@ -46,15 +50,14 @@ const LazyMailFollowUpControl = lazy(() =>
 const LazyMailInvitation = lazy(() =>
   import('./invitation').then((mod) => ({ default: mod.MailInvitation })),
 );
-import { printReader } from './thread-bar';
+
 const LazyMailUnsubscribeControl = lazy(() =>
   import('./unsubscribe').then((mod) => ({ default: mod.MailUnsubscribeControl })),
 );
+
 const LazyMailUnsubscribedBanner = lazy(() =>
   import('./unsubscribe').then((mod) => ({ default: mod.MailUnsubscribedBanner })),
 );
-import './conversation-reader.css';
-import './draft-card.css';
 
 type MailThreadDraft = components['schemas']['MailThreadDraftResource'];
 

@@ -233,14 +233,10 @@ test('swiping a row left reveals actions on partial swipe and archives on full s
   await expect(swipeRow('Trail note 01').getByRole('button', { name: /Archive Trail note 01/ })).toBeVisible();
   await expect(rows).toHaveCount(3);
 
-  // Tapping outside closes the open tray.
+  // Tapping another row closes the open tray without opening that message.
   await page.locator(item('Trail note 02')).tap();
   await expect(swipeRow('Trail note 01')).not.toHaveAttribute('data-swipe-open', /.*/);
-  // Go back to list if tapping row 2 opened it.
-  if (await page.getByTestId('mail-reading-pane').isVisible()) {
-    await page.getByRole('button', { name: /^Back to / }).click();
-    await expect(listPane).toBeVisible();
-  }
+  await expect(page.getByTestId('mail-reading-pane')).toBeHidden();
 
   // Full swipe past the commit threshold arms and archives on release.
   const full = await touch(page, item('Trail note 01'));

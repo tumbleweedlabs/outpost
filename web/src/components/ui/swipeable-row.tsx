@@ -116,6 +116,7 @@ export function SwipeableListProvider({ children }: { children: ReactNode }) {
       const target = event.target instanceof Element ? event.target : null;
       const rowEl = target?.closest<HTMLElement>('[data-swipe-row-id]');
       if (rowEl?.dataset.swipeRowId === openId) return;
+      swallowNextWindowClick();
       setState((prev) => (prev.rowId === openId ? { rowId: null, side: null } : prev));
     };
 
@@ -211,6 +212,8 @@ export interface SwipeTrackerConfig {
 
 export interface SwipeTrackerMoveResult {
   readonly lockedJustNow: boolean;
+  /** True when an active swipe was interrupted mid-drag (e.g. second finger or disabled). */
+  readonly cancelled?: boolean;
   readonly visualOffset: number;
   readonly activeSide: SwipeSide | null;
   readonly armedSide: SwipeSide | null;
@@ -221,6 +224,8 @@ export interface SwipePointerTracker {
   pointerMove: (sample: SwipePointerSample, config: SwipeTrackerConfig) => SwipeTrackerMoveResult | null;
   pointerUp: (sample: SwipePointerSample, config: SwipeTrackerConfig) => SwipeReleaseResult | null;
   pointerCancel: (pointerId: number) => boolean;
+  /** Aborts any active gesture regardless of pointerId; returns true if a swipe was in progress. */
+  abort: () => boolean;
   isSwiping: () => boolean;
   reset: () => void;
 }
@@ -278,9 +283,12 @@ export function createSwipePointerTracker(): SwipePointerTracker {
 
     pointerMove(sample, config) {
       if (!active || active.pointerId !== sample.pointerId) return null;
-      if (!sample.isPrimary) {
-        active.mode = 'cancelled';
-        return null;
+      if (!config.enabled || !sample.isPrimary) {
+        const wasSwiping = active.mode === 'swiping';
+        active = null;
+        return wasSwiping
+          ? { lockedJustNow: false, cancelled: true, visualOffset: 0, activeSide: null, armedSide: null }
+          : null;
       }
       if (active.mode === 'cancelled') return null;
 
@@ -348,7 +356,7 @@ export function createSwipePointerTracker(): SwipePointerTracker {
       if (!active || active.pointerId !== sample.pointerId) return null;
       const current = active;
       active = null;
-      if (current.mode !== 'swiping') return null;
+      if (!config.enabled || current.mode !== 'swiping') return null;
 
       const dx = sample.clientX - current.startX;
       const stale = sample.timeStamp - current.lastTime > VELOCITY_STALE_MS;
@@ -375,12 +383,133 @@ export function createSwipePointerTracker(): SwipePointerTracker {
       return wasSwiping;
     },
 
+    abort() {
+      const wasSwiping = active?.mode === 'swiping';
+      active = null;
+      return Boolean(wasSwiping);
+    },
+
     isSwiping() {
       return active?.mode === 'swiping';
     },
 
     reset() {
       active = null;
+    },
+  };
+}
+
+export interface SwipeRemovalRunner {
+  readonly isActive: () => boolean;
+  readonly activeToken: () => number;
+  readonly start: (options: {
+    readonly action: Pick<SwipeableRowAction, 'onPress'>;
+    readonly reducedMotion: boolean;
+    readonly delayMs?: number;
+    readonly onRestore: () => void;
+  }) => number;
+  /** Flushes any pending timer-delayed `onPress` immediately (e.g. unmount or `resetKey` change). */
+  readonly flushPending: (options?: { readonly allowRestore?: boolean }) => void;
+  /** Cancels any active/pending removal without invoking a timer-delayed `onPress`. */
+  readonly cancel: () => void;
+}
+
+/**
+ * Pure lifecycle runner for `'removing'` swipe actions:
+ * - Monotonically increasing tokens so a stale async failure can never restore a newer removal.
+ * - Restores cleanly when `onPress` returns `false`, throws, or returns a Promise resolving to `false` / rejecting.
+ * - Flushes any pending timer-delayed `onPress` on unmount or `resetKey` change so committed actions are never dropped.
+ */
+export function createSwipeRemovalRunner(): SwipeRemovalRunner {
+  let seq = 0;
+  let activeToken = 0;
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  let pending: {
+    readonly token: number;
+    readonly action: Pick<SwipeableRowAction, 'onPress'>;
+    readonly onRestore: () => void;
+  } | null = null;
+
+  const clearTimer = () => {
+    if (timer !== null) {
+      clearTimeout(timer);
+      timer = null;
+    }
+  };
+
+  const runPending = (allowRestore: boolean) => {
+    clearTimer();
+    const current = pending;
+    pending = null;
+    if (!current) return;
+
+    const triggerRestoreIfCurrent = () => {
+      if (!allowRestore || activeToken !== current.token) return;
+      activeToken = 0;
+      current.onRestore();
+    };
+
+    try {
+      const result = current.action.onPress();
+      if (result === false) {
+        triggerRestoreIfCurrent();
+        return;
+      }
+      if (
+        result !== null &&
+        result !== undefined &&
+        typeof result === 'object' &&
+        typeof (result as PromiseLike<unknown>).then === 'function'
+      ) {
+        void Promise.resolve(result).then(
+          (resolved) => {
+            if (resolved === false) {
+              triggerRestoreIfCurrent();
+            }
+          },
+          () => {
+            triggerRestoreIfCurrent();
+          },
+        );
+      }
+    } catch {
+      triggerRestoreIfCurrent();
+    }
+  };
+
+  return {
+    isActive: () => activeToken !== 0,
+    activeToken: () => activeToken,
+
+    start({ action, reducedMotion, delayMs = REMOVING_FALLBACK_MS, onRestore }) {
+      clearTimer();
+      const token = ++seq;
+      activeToken = token;
+      pending = { token, action, onRestore };
+      if (reducedMotion) {
+        runPending(true);
+      } else {
+        timer = setTimeout(() => runPending(true), delayMs);
+      }
+      return token;
+    },
+
+    flushPending(options) {
+      const allowRestore = options?.allowRestore ?? false;
+      if (!allowRestore) {
+        activeToken = 0;
+      }
+      if (pending !== null) {
+        runPending(allowRestore);
+      } else {
+        clearTimer();
+      }
+    },
+
+    cancel() {
+      clearTimer();
+      pending = null;
+      activeToken = 0;
     },
   };
 }
@@ -531,9 +660,11 @@ export const SwipeableRow = forwardRef<SwipeableRowHandle, SwipeableRowProps>(fu
   if (!trackerRef.current) {
     trackerRef.current = createSwipePointerTracker();
   }
+  const removalRunnerRef = useRef<SwipeRemovalRunner | null>(null);
+  if (!removalRunnerRef.current) {
+    removalRunnerRef.current = createSwipeRemovalRunner();
+  }
   const currentOffsetRef = useRef<number>(restingOffset);
-  const removingTokenRef = useRef<number>(0);
-  const removingTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const settlingTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const mountedRef = useRef(true);
 
@@ -585,10 +716,6 @@ export const SwipeableRow = forwardRef<SwipeableRowHandle, SwipeableRowProps>(fu
   );
 
   const clearTimers = useCallback(() => {
-    if (removingTimerRef.current !== null) {
-      clearTimeout(removingTimerRef.current);
-      removingTimerRef.current = null;
-    }
     if (settlingTimerRef.current !== null) {
       clearTimeout(settlingTimerRef.current);
       settlingTimerRef.current = null;
@@ -642,7 +769,7 @@ export const SwipeableRow = forwardRef<SwipeableRowHandle, SwipeableRowProps>(fu
   );
 
   const closeRow = useCallback(() => {
-    if (removingTokenRef.current !== 0) return;
+    if (removalRunnerRef.current?.isActive()) return;
     trackerRef.current?.reset();
     setArmedSide(null);
     updateOpenSide(null);
@@ -651,13 +778,20 @@ export const SwipeableRow = forwardRef<SwipeableRowHandle, SwipeableRowProps>(fu
 
   const restoreRow = useCallback(() => {
     clearTimers();
-    removingTokenRef.current = 0;
+    removalRunnerRef.current?.cancel();
     trackerRef.current?.reset();
     setRemovingDisplay(null);
     setArmedSide(null);
     updateOpenSide(null);
     settleToOffset(0, null);
   }, [clearTimers, settleToOffset, updateOpenSide]);
+
+  const cancelActiveDrag = useCallback(() => {
+    swallowNextWindowClick();
+    setArmedSide(null);
+    const fallbackOffset = latestRef.current.restingOffset;
+    settleToOffset(fallbackOffset, latestRef.current.effectiveOpenSide);
+  }, [settleToOffset]);
 
   useImperativeHandle(
     ref,
@@ -673,9 +807,22 @@ export const SwipeableRow = forwardRef<SwipeableRowHandle, SwipeableRowProps>(fu
     return () => {
       mountedRef.current = false;
       clearTimers();
-      removingTokenRef.current = 0;
+      // Flush any timer-pending removing onPress immediately so committed actions are never lost on unmount.
+      removalRunnerRef.current?.flushPending({ allowRestore: false });
     };
   }, [clearTimers]);
+
+  // If swipe becomes disabled (e.g. touch multi-select activates while a finger is down or tray is open),
+  // abort any active gesture and close any open tray immediately.
+  useEffect(() => {
+    if (swipeEnabled || removalRunnerRef.current?.isActive()) return;
+    const wasSwiping = trackerRef.current?.abort() ?? false;
+    if (wasSwiping || effectiveOpenSide !== null || Math.abs(currentOffsetRef.current) > 0.5) {
+      setArmedSide(null);
+      updateOpenSide(null);
+      settleToOffset(0, null);
+    }
+  }, [effectiveOpenSide, settleToOffset, swipeEnabled, updateOpenSide]);
 
   // Reset cleanly whenever `resetKey` changes (e.g. Undo restore or recycled virtual row).
   const prevResetKeyRef = useRef(resetKey);
@@ -683,7 +830,7 @@ export const SwipeableRow = forwardRef<SwipeableRowHandle, SwipeableRowProps>(fu
     if (Object.is(prevResetKeyRef.current, resetKey)) return;
     prevResetKeyRef.current = resetKey;
     clearTimers();
-    removingTokenRef.current = 0;
+    removalRunnerRef.current?.flushPending({ allowRestore: false });
     trackerRef.current?.reset();
     applyVisualOffset(0);
     setDragState('idle');
@@ -701,7 +848,7 @@ export const SwipeableRow = forwardRef<SwipeableRowHandle, SwipeableRowProps>(fu
 
   // Sync visual offset when controlled/context openSide changes externally (e.g. sibling opened, scroll close).
   useLayoutEffect(() => {
-    if (trackerRef.current?.isSwiping() || removingTokenRef.current !== 0) return;
+    if (trackerRef.current?.isSwiping() || removalRunnerRef.current?.isActive()) return;
     if (Math.abs(currentOffsetRef.current - restingOffset) < 0.5) {
       if (effectiveOpenSide === null && dragState === 'idle') {
         setActiveSide(null);
@@ -724,6 +871,7 @@ export const SwipeableRow = forwardRef<SwipeableRowHandle, SwipeableRowProps>(fu
     const handlePointerDown = (event: globalThis.PointerEvent) => {
       const target = event.target instanceof Node ? event.target : null;
       if (target && rootElRef.current?.contains(target)) return;
+      swallowNextWindowClick();
       closeRow();
     };
 
@@ -737,7 +885,8 @@ export const SwipeableRow = forwardRef<SwipeableRowHandle, SwipeableRowProps>(fu
 
   const invokeAction = useCallback(
     (action: SwipeableRowAction, side: SwipeSide, explicitExitTarget?: number) => {
-      if (action.disabled || removingTokenRef.current !== 0) return;
+      const runner = removalRunnerRef.current;
+      if (action.disabled || !runner || runner.isActive()) return;
       const kind = resolveSwipeActionKind(action.kind);
 
       if (kind !== 'removing') {
@@ -748,63 +897,28 @@ export const SwipeableRow = forwardRef<SwipeableRowHandle, SwipeableRowProps>(fu
         return;
       }
 
-      const token = (removingTokenRef.current || 0) + 1;
-      removingTokenRef.current = token;
       clearTimers();
       setArmedSide(null);
       setActiveSide(side);
       setRemovingDisplay({ side, action });
       updateOpenSide(null);
 
-      const finishRemoval = () => {
-        if (!mountedRef.current || removingTokenRef.current !== token) return;
-        removingTimerRef.current = null;
-        try {
-          const result = action.onPress();
-          if (result === false) {
-            restoreRow();
-            return;
-          }
-          if (
-            result !== null &&
-            result !== undefined &&
-            typeof result === 'object' &&
-            typeof (result as PromiseLike<unknown>).then === 'function'
-          ) {
-            void Promise.resolve(result).then(
-              (resolved) => {
-                if (resolved === false && mountedRef.current && removingTokenRef.current === token) {
-                  restoreRow();
-                }
-              },
-              () => {
-                if (mountedRef.current && removingTokenRef.current === token) {
-                  restoreRow();
-                }
-              },
-            );
-          }
-        } catch {
-          restoreRow();
-        }
-      };
-
       const reduced = latestRef.current.reduceMotion ?? prefersReducedMotion();
       const measuredWidth = rootElRef.current?.getBoundingClientRect().width ?? SWIPE_DEFAULT_ROW_WIDTH;
       const exitTarget = explicitExitTarget ?? computeRemovingExitTarget(side, measuredWidth);
 
-      if (reduced) {
-        if (rootElRef.current) rootElRef.current.dataset.swipeState = 'removing';
-        applyVisualOffset(exitTarget);
-        setDragState('removing');
-        finishRemoval();
-        return;
-      }
-
       if (rootElRef.current) rootElRef.current.dataset.swipeState = 'removing';
       setDragState('removing');
       applyVisualOffset(exitTarget);
-      removingTimerRef.current = setTimeout(finishRemoval, REMOVING_FALLBACK_MS);
+
+      runner.start({
+        action,
+        reducedMotion: reduced,
+        delayMs: REMOVING_FALLBACK_MS,
+        onRestore: () => {
+          if (mountedRef.current) restoreRow();
+        },
+      });
     },
     [applyVisualOffset, clearTimers, restoreRow, settleToOffset, updateOpenSide],
   );
@@ -814,7 +928,7 @@ export const SwipeableRow = forwardRef<SwipeableRowHandle, SwipeableRowProps>(fu
     const measuredWidth = rootElRef.current?.getBoundingClientRect().width ?? SWIPE_DEFAULT_ROW_WIDTH;
     const viewportWidth = typeof window !== 'undefined' ? window.innerWidth : measuredWidth;
     return {
-      enabled: latest.swipeEnabled && removingTokenRef.current === 0,
+      enabled: latest.swipeEnabled && !removalRunnerRef.current?.isActive(),
       startOffset: currentOffsetRef.current,
       leftTrayWidth: latest.leftTrayWidth,
       rightTrayWidth: latest.rightTrayWidth,
@@ -831,7 +945,13 @@ export const SwipeableRow = forwardRef<SwipeableRowHandle, SwipeableRowProps>(fu
   const handlePointerDown = useCallback(
     (event: PointerEvent<HTMLElement>) => {
       onPointerDown?.(event);
-      if (event.defaultPrevented || removingTokenRef.current !== 0) return;
+      if (event.defaultPrevented || removalRunnerRef.current?.isActive()) return;
+      if (!event.isPrimary) {
+        if (trackerRef.current?.abort()) {
+          cancelActiveDrag();
+        }
+        return;
+      }
       const target = event.target instanceof Element ? event.target : null;
       if (target?.closest(SWIPE_IGNORE_SELECTOR)) return;
 
@@ -847,7 +967,7 @@ export const SwipeableRow = forwardRef<SwipeableRowHandle, SwipeableRowProps>(fu
         buildTrackerConfig(),
       );
     },
-    [buildTrackerConfig, onPointerDown],
+    [buildTrackerConfig, cancelActiveDrag, onPointerDown],
   );
 
   const handlePointerMove = useCallback(
@@ -865,6 +985,11 @@ export const SwipeableRow = forwardRef<SwipeableRowHandle, SwipeableRowProps>(fu
         buildTrackerConfig(),
       );
       if (!step) return;
+
+      if (step.cancelled) {
+        cancelActiveDrag();
+        return;
+      }
 
       if (step.lockedJustNow) {
         clearTimers();
@@ -884,7 +1009,7 @@ export const SwipeableRow = forwardRef<SwipeableRowHandle, SwipeableRowProps>(fu
       setActiveSide((prev) => (prev === step.activeSide ? prev : step.activeSide));
       setArmedSide((prev) => (prev === step.armedSide ? prev : step.armedSide));
     },
-    [applyVisualOffset, buildTrackerConfig, clearTimers, onPointerMove],
+    [applyVisualOffset, buildTrackerConfig, cancelActiveDrag, clearTimers, onPointerMove],
   );
 
   const handlePointerUp = useCallback(
@@ -901,7 +1026,12 @@ export const SwipeableRow = forwardRef<SwipeableRowHandle, SwipeableRowProps>(fu
         },
         buildTrackerConfig(),
       );
-      if (!release) return;
+      if (!release) {
+        if (dragState === 'dragging') {
+          cancelActiveDrag();
+        }
+        return;
+      }
 
       swallowNextWindowClick();
       setArmedSide(null);
@@ -930,7 +1060,7 @@ export const SwipeableRow = forwardRef<SwipeableRowHandle, SwipeableRowProps>(fu
       updateOpenSide(null);
       settleToOffset(0, null);
     },
-    [buildTrackerConfig, invokeAction, onPointerUp, settleToOffset, updateOpenSide],
+    [buildTrackerConfig, cancelActiveDrag, dragState, invokeAction, onPointerUp, settleToOffset, updateOpenSide],
   );
 
   const handlePointerCancel = useCallback(
@@ -938,12 +1068,9 @@ export const SwipeableRow = forwardRef<SwipeableRowHandle, SwipeableRowProps>(fu
       onPointerCancel?.(event);
       const wasSwiping = trackerRef.current?.pointerCancel(event.pointerId) ?? false;
       if (!wasSwiping) return;
-      swallowNextWindowClick();
-      setArmedSide(null);
-      const fallbackOffset = latestRef.current.restingOffset;
-      settleToOffset(fallbackOffset, latestRef.current.effectiveOpenSide);
+      cancelActiveDrag();
     },
-    [onPointerCancel, settleToOffset],
+    [cancelActiveDrag, onPointerCancel],
   );
 
   const handleClickCapture = useCallback(
@@ -952,7 +1079,7 @@ export const SwipeableRow = forwardRef<SwipeableRowHandle, SwipeableRowProps>(fu
       if (target?.closest('.swipeable-row-tray')) {
         return;
       }
-      if (latestRef.current.effectiveOpenSide !== null && removingTokenRef.current === 0) {
+      if (latestRef.current.effectiveOpenSide !== null && !removalRunnerRef.current?.isActive()) {
         event.preventDefault();
         event.stopPropagation();
         closeRow();
@@ -1015,7 +1142,7 @@ export const SwipeableRow = forwardRef<SwipeableRowHandle, SwipeableRowProps>(fu
   const backdropTone: SwipeActionTone = backdropAction?.tone ?? 'neutral';
 
   const liveOffset =
-    dragState === 'idle' && !trackerRef.current?.isSwiping() && removingTokenRef.current === 0
+    dragState === 'idle' && !trackerRef.current?.isSwiping() && !removalRunnerRef.current?.isActive()
       ? restingOffset
       : currentOffsetRef.current;
 

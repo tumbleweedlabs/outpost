@@ -6,17 +6,10 @@ import { AddToTasksMenu, type AddToTasksTarget, type useAddToTasksController } f
 import { LinkedTasksList } from '../tasks/linked-tasks';
 import { useAddMailToCalendar } from './add-to-calendar';
 import { useMailConversation } from './api';
-const LazyMailAttachments = lazy(() =>
-  import('./attachments').then((mod) => ({ default: mod.MailAttachments })),
-);
 import { MailBackButton } from './back-button';
 import { InlineReply, MessageReplyButtons, ReplyShortcuts, type ReplySource } from './compose/reply';
 import { ConversationReader, ThreadDraftCards } from './conversation-reader';
 import type { FollowUpControlHandle } from './follow-up-control';
-
-const LazyMailFollowUpControl = lazy(() =>
-  import('./follow-up-control').then((mod) => ({ default: mod.MailFollowUpControl })),
-);
 import { isSentMessageEligibleForFollowUp } from './follow-ups-api';
 import { senderInitial } from './format';
 import { MailHTMLBody } from './html-body';
@@ -26,12 +19,6 @@ import { MessageRecipients, MessageSender } from './message-header';
 import type { CreateRuleFromMessageRequest } from './rule-prefill';
 import { MailThreadBar, printReader, type ShortcutBindings } from './thread-bar';
 import type { MailMessageAction } from './triage-api';
-const LazyMailUnsubscribeControl = lazy(() =>
-  import('./unsubscribe').then((mod) => ({ default: mod.MailUnsubscribeControl })),
-);
-const LazyMailUnsubscribedBanner = lazy(() =>
-  import('./unsubscribe').then((mod) => ({ default: mod.MailUnsubscribedBanner })),
-);
 import type { MailReadingController } from './use-mail-reading';
 import type { MailTriageController } from './use-mail-triage';
 import type { MailViewData } from './use-mail-view-data';
@@ -41,6 +28,22 @@ import {
   resolveReadingPaneVIPAddress,
   useToggleMailVIP,
 } from './vips-api';
+
+const LazyMailAttachments = lazy(() =>
+  import('./attachments').then((mod) => ({ default: mod.MailAttachments })),
+);
+
+const LazyMailFollowUpControl = lazy(() =>
+  import('./follow-up-control').then((mod) => ({ default: mod.MailFollowUpControl })),
+);
+
+const LazyMailUnsubscribeControl = lazy(() =>
+  import('./unsubscribe').then((mod) => ({ default: mod.MailUnsubscribeControl })),
+);
+
+const LazyMailUnsubscribedBanner = lazy(() =>
+  import('./unsubscribe').then((mod) => ({ default: mod.MailUnsubscribedBanner })),
+);
 
 interface MailReadingPaneProps {
   userID: string;

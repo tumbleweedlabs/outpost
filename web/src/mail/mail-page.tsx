@@ -16,20 +16,12 @@ import { mailConversationKey, mailMessageKey, type MailMessageDetail } from './a
 import { openDraft } from './compose/store';
 import type { FolderDialogState } from './folder-manage';
 import type { FollowUpControlHandle } from './follow-up-control';
-
-const LazyFollowUpPickerDialog = lazy(() =>
-  import('./follow-up-control').then((mod) => ({ default: mod.FollowUpPickerDialog })),
-);
 import {
   newestEligibleSentMessageID,
   type MailActiveFollowUp,
   type MailFollowUp,
 } from './follow-ups-api';
 import { usePrefetchMailMoveRecents } from './move-suggestions-api';
-
-const LazyMailDialogs = lazy(() =>
-  import('./mail-dialogs').then((mod) => ({ default: mod.MailDialogs })),
-);
 import type { MailListSort } from './mail-list-groups';
 import { MailListPane } from './mail-list-pane';
 import type { ListRow } from './mail-list-rows';
@@ -64,6 +56,14 @@ import { isAddressVIP, resolveVIPTargetAddresses, useToggleMailVIP } from './vip
 import './mail.css';
 
 const mailPillar = pillars.find(({ path }) => path === '/mail')!;
+
+const LazyFollowUpPickerDialog = lazy(() =>
+  import('./follow-up-control').then((mod) => ({ default: mod.FollowUpPickerDialog })),
+);
+
+const LazyMailDialogs = lazy(() =>
+  import('./mail-dialogs').then((mod) => ({ default: mod.MailDialogs })),
+);
 
 const LazyOutboxView = lazyComponent(() =>
   import('./outbox/outbox-view').then((m) => ({ default: m.OutboxView })),

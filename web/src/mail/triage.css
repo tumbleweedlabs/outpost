@@ -9,7 +9,11 @@
 
   .mail-message-list > li.mail-row-item[data-selected="true"] {
     background: var(--selection-bg);
-    --swipe-row-bg: color-mix(in oklab, var(--selection-bg) 100%, var(--bg-canvas));
+    --swipe-row-bg: linear-gradient(var(--selection-bg), var(--selection-bg)), var(--bg-canvas);
+  }
+
+  :root[data-surface="inset"] .mail-message-list > li.mail-row-item[data-selected="true"] {
+    --swipe-row-bg: linear-gradient(var(--selection-bg), var(--selection-bg)), var(--bg-elevated, var(--bg-canvas));
   }
 
   .mail-message-list > li.mail-row-item:not([data-selected="true"]):hover,

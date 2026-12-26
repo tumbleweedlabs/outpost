@@ -603,6 +603,15 @@
 
   .mail-message-list > li.mail-row-item[data-section-kind="pinned"]:not([data-selected="true"]):not([data-menu-target]):not(:hover) {
     background: color-mix(in oklch, var(--accent) 3.5%, transparent);
+    --swipe-row-bg:
+      linear-gradient(color-mix(in oklch, var(--accent) 3.5%, transparent), color-mix(in oklch, var(--accent) 3.5%, transparent)),
+      var(--bg-canvas);
+  }
+
+  :where(:root[data-surface="inset"]) .mail-message-list > li.mail-row-item[data-section-kind="pinned"]:not([data-selected="true"]):not([data-menu-target]):not(:hover) {
+    --swipe-row-bg:
+      linear-gradient(color-mix(in oklch, var(--accent) 3.5%, transparent), color-mix(in oklch, var(--accent) 3.5%, transparent)),
+      var(--bg-elevated, var(--bg-canvas));
   }
 
   /* Threads with a saved draft get a subtle halftone/muted surface tint so they
@@ -615,20 +624,28 @@
       transparent 1px
     );
     background-size: 6px 6px;
+    --swipe-row-bg:
+      linear-gradient(color-mix(in oklab, var(--bg-subtle) 78%, transparent), color-mix(in oklab, var(--bg-subtle) 78%, transparent)),
+      var(--bg-canvas);
   }
 
   :where(:root[data-surface="inset"]) .mail-message-list > li.mail-row-item:has(.mail-message-row[data-has-draft="true"]):not([data-selected="true"]):not([data-menu-target]):not(:hover) {
     background-color: color-mix(in oklab, var(--bg-subtle) 84%, var(--bg-elevated));
+    --swipe-row-bg: color-mix(in oklab, var(--bg-subtle) 84%, var(--bg-elevated));
   }
 
   :where(:root[data-surface="flat"]) .mail-message-list > li.mail-row-item:has(.mail-message-row[data-has-draft="true"]):not([data-selected="true"]):not([data-menu-target]):not(:hover) {
     background-color: color-mix(in oklab, var(--bg-subtle) 70%, transparent);
+    --swipe-row-bg:
+      linear-gradient(color-mix(in oklab, var(--bg-subtle) 70%, transparent), color-mix(in oklab, var(--bg-subtle) 70%, transparent)),
+      var(--bg-canvas);
   }
 
   /* Pinned threads with a saved draft keep both the pinned accent tint and the
      subtle halftone draft texture. */
   .mail-message-list > li.mail-row-item[data-section-kind="pinned"]:has(.mail-message-row[data-has-draft="true"]):not([data-selected="true"]):not([data-menu-target]):not(:hover) {
     background-color: color-mix(in oklab, var(--accent) 5%, var(--bg-subtle));
+    --swipe-row-bg: color-mix(in oklab, var(--accent) 5%, var(--bg-subtle));
   }
 
   .mail-message-list > li[data-section-kind="pinned"] + li.mail-group-header-item[data-section-kind="date"],

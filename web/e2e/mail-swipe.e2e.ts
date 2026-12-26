@@ -48,6 +48,17 @@ async function openMail(
   return account;
 }
 
+async function waitForBox(target: Locator) {
+  let box: Awaited<ReturnType<Locator['boundingBox']>> = null;
+  await expect
+    .poll(async () => {
+      box = await target.boundingBox();
+      return box && box.width > 0 && box.height > 0;
+    })
+    .toBe(true);
+  return box!;
+}
+
 /** Dispatches a realistic multi-step touch swipe on `target` via CDP. */
 async function touchSwipe(
   page: Page,
@@ -66,7 +77,7 @@ async function touchSwipe(
 ) {
   const cdp = await page.context().newCDPSession(page);
   await target.waitFor();
-  const box = (await target.boundingBox())!;
+  const box = await waitForBox(target);
   const x0 = startX ?? box.x + box.width / 2;
   const y0 = box.y + box.height / 2;
   await cdp.send('Input.dispatchTouchEvent', {
@@ -115,7 +126,15 @@ test.describe('phone upright (390x844)', () => {
     await expect(swipeRow('Swipe note 01').getByRole('button', { name: 'Move Swipe note 01 to Trash' })).toBeVisible();
     await expect(swipeRow('Swipe note 01').getByRole('button', { name: 'Snooze Swipe note 01' })).toBeVisible();
 
-    // Single-open-row coordination: opening Row 2 closes Row 1.
+    // Tapping the foreground of an open row closes its tray without opening the message.
+    const row1Box = await waitForBox(rowItem('Swipe note 01'));
+    await page.touchscreen.tap(row1Box.x + 40, row1Box.y + row1Box.height / 2);
+    await expect(swipeRow('Swipe note 01')).not.toHaveAttribute('data-swipe-open', /.*/);
+    await expect(page.getByTestId('mail-reading-pane')).toBeHidden();
+
+    // Re-open Row 1, then open Row 2 -> single-open-row coordination closes Row 1.
+    await touchSwipe(page, rowItem('Swipe note 01'), { startX: 310, dx: -120 });
+    await expect(swipeRow('Swipe note 01')).toHaveAttribute('data-swipe-open', 'left');
     await touchSwipe(page, rowItem('Swipe note 02'), { startX: 310, dx: -120 });
     await expect(swipeRow('Swipe note 02')).toHaveAttribute('data-swipe-open', 'left');
     await expect(swipeRow('Swipe note 01')).not.toHaveAttribute('data-swipe-open', /.*/);
@@ -208,6 +227,11 @@ test.describe('phone upright (390x844)', () => {
     await expect(searchRow).toBeVisible();
     await touchSwipe(page, searchRow, { startX: 310, dx: -120 });
     await expect(searchRow.locator('.swipeable-row')).toHaveAttribute('data-swipe-open', 'left');
+    // Tap the open search row foreground to close it without opening the message, then close search.
+    const searchBox = await waitForBox(searchRow);
+    await page.touchscreen.tap(searchBox.x + 40, searchBox.y + searchBox.height / 2);
+    await expect(searchRow.locator('.swipeable-row')).not.toHaveAttribute('data-swipe-open', /.*/);
+    await expect(page.getByTestId('mail-reading-pane')).toBeHidden();
     await page.getByTestId('header-search-close').click();
 
     // Drafts view supports left-swipe Discard only (no right swipe).
@@ -333,7 +357,7 @@ test.describe('touch tablet (1024x768) across Surface styles and themes', () => 
     await expect(row1).toBeVisible();
 
     // Mouse drag on the same touch-capable tablet viewport MUST NOT open any swipe tray.
-    const box = (await row1.boundingBox())!;
+    const box = await waitForBox(row1);
     await page.mouse.move(box.x + box.width - 40, box.y + box.height / 2);
     await page.mouse.down();
     await page.mouse.move(box.x + 40, box.y + box.height / 2, { steps: 6 });
@@ -355,7 +379,7 @@ test.describe('touch tablet (1024x768) across Surface styles and themes', () => 
       await page.reload();
       await expect.poll(() => page.evaluate(() => document.documentElement.dataset.surface)).toBe(surface);
       await expect(row1).toBeVisible();
-      const rowBox = (await row1.boundingBox())!;
+      const rowBox = await waitForBox(row1);
       // Tablet 2-pane split list row is narrower than 380px -> caps at 2 buttons; wider -> 3 buttons.
       const expectedButtons = rowBox.width < 380 ? 2 : 3;
       await touchSwipe(page, row1, { startX: rowBox.x + rowBox.width - 40, dx: -110 });
