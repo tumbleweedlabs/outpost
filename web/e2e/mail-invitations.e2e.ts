@@ -8,6 +8,14 @@ test.use({ preSeedAdmin: true });
 
 const me = 'alice@example.test';
 
+/** Returns a UTC date helper relative to today so new RSVP E2E fixtures never expire. */
+function relativeDay(daysFromNow: number) {
+  const d = new Date(Date.now() + daysFromNow * 86_400_000);
+  d.setUTCHours(0, 0, 0, 0);
+  const ymd = d.toISOString().slice(0, 10);
+  return { ymd, compact: ymd.replaceAll('-', '') };
+}
+
 // An invitation from Ada, in UTC so the shown time depends only on the
 // User's time zone.
 function invite(options: { method: 'REQUEST' | 'CANCEL'; sequence: number; start: string; end: string; location: string }) {
@@ -112,9 +120,13 @@ test('answers an emailed invitation, then applies the organizer\'s update and ca
   await expect(saveTo.locator('option:checked')).toHaveText('Calendar');
   await saveTo.selectOption({ label: 'Work' });
   await card.getByRole('button', { name: 'Accept', exact: true }).click();
-  await expect(card.getByRole('button', { name: 'Accept', exact: true })).toHaveAttribute('aria-pressed', 'true');
+  await expect(card.getByTestId('mail-invite-rsvp-status')).toHaveText("You're going");
+  await expect(card.getByTestId('mail-invite-edit-rsvp')).toBeVisible();
   await expect(card).toContainText('In your Calendar.');
   await expect(saveTo).toHaveCount(0);
+  await card.getByTestId('mail-invite-edit-rsvp').click();
+  await expect(card.getByRole('button', { name: 'Accept', exact: true })).toHaveAttribute('aria-pressed', 'true');
+  await card.getByTestId('mail-invite-edit-rsvp').click();
 
   // The reply goes to Ada from the account that got the invitation.
   await expect.poll(async () => (await fakeMail.smtpMessages()).length).toBe(1);
@@ -298,7 +310,7 @@ test('uses Default Calendar for email invites, keeps default on one-off picks, a
   const saveTo1 = card1.getByRole('combobox', { name: 'Save to' });
   await saveTo1.selectOption(personal.id);
   await card1.getByRole('button', { name: 'Accept', exact: true }).click();
-  await expect(card1.getByRole('button', { name: 'Accept', exact: true })).toHaveAttribute('aria-pressed', 'true');
+  await expect(card1.getByTestId('mail-invite-rsvp-status')).toHaveText("You're going");
   await expect(saveTo1).toHaveCount(0);
 
   // 2) Setting Default Calendar = Work pre-selects Work even though Personal was last picked.
@@ -416,7 +428,7 @@ test('answers a single-occurrence REQUEST and applies a single-occurrence REPLY 
   }
   await reqCard.getByRole('combobox', { name: 'Save to' }).selectOption(work.id);
   await reqCard.getByRole('button', { name: 'Accept', exact: true }).click();
-  await expect(reqCard.getByRole('button', { name: 'Accept', exact: true })).toHaveAttribute('aria-pressed', 'true');
+  await expect(reqCard.getByTestId('mail-invite-rsvp-status')).toHaveText("You're going");
   await expect(reqCard).toContainText('In your Calendar.');
 
   await expect.poll(async () => (await fakeMail.smtpMessages()).length).toBe(1);
@@ -560,7 +572,7 @@ test('proposes a new time from Mail and handles incoming counter-proposals and d
 
   await expect(form).toHaveCount(0);
   await expect(reqCard.getByTestId('mail-invite-status')).toHaveText('Time proposal sent.');
-  await expect(reqCard.getByRole('button', { name: 'Decline', exact: true })).toHaveAttribute('aria-pressed', 'true');
+  await expect(reqCard.getByTestId('mail-invite-rsvp-status')).toHaveText('You declined');
 
   await expect.poll(async () => (await fakeMail.smtpMessages()).length).toBe(1);
   const [sentCounter] = await fakeMail.smtpMessages();
@@ -1259,4 +1271,289 @@ test('auto-applies verified updates, cancellations, and guest replies when enabl
   const autoReplyCard = await open(page, 'On verified reply: Architecture review');
   await expect(autoReplyCard.getByTestId('mail-invite-auto-applied')).toHaveText('Guest list updated automatically');
   await expect(autoReplyCard.getByRole('button', { name: 'Update guest list', exact: true })).toHaveCount(0);
+});
+
+test('declines from Mail Invite Card into Calendar Trash, routes Undo through declined-restore toast, and brings trashed invite back live on Accept/Maybe', async ({
+  page,
+  context,
+  origin,
+  fakeMail,
+}) => {
+  await post(context, origin, '/auth/setup', admin);
+  await setTimezone(context, origin, 'UTC');
+  const work = await post<components['schemas']['CalendarResource']>(context, origin, '/calendars', { name: 'Work' });
+  const account = await connectLocalBridgeMailAccount(context, origin, fakeMail, {
+    name: 'Personal',
+    smtp_host: fakeMail.smtpHost,
+    smtp_port: fakeMail.smtpPort,
+    smtp_security: 'local_bridge',
+  });
+
+  const future = relativeDay(45);
+  const past = relativeDay(-30);
+  const buildInvite = (uid: string, summary: string, dayCompact: string) =>
+    [
+      'BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Test//EN', 'METHOD:REQUEST',
+      'BEGIN:VEVENT',
+      `UID:${uid}@example.com`,
+      'SEQUENCE:0',
+      'DTSTAMP:20260101T120000Z',
+      `DTSTART:${dayCompact}T150000Z`,
+      `DTEND:${dayCompact}T160000Z`,
+      `SUMMARY:${summary}`,
+      'LOCATION:Summit room',
+      'ORGANIZER;CN=Ada Organizer:mailto:ada@example.com',
+      'ATTENDEE;CN=Ada Organizer;PARTSTAT=ACCEPTED:mailto:ada@example.com',
+      `ATTENDEE;CN=Alice;PARTSTAT=NEEDS-ACTION;RSVP=TRUE:mailto:${me}`,
+      'END:VEVENT', 'END:VCALENDAR', '',
+    ].join('\r\n');
+
+  await deliver(
+    context,
+    origin,
+    fakeMail,
+    account.id,
+    'Invitation: Quarterly planning',
+    message('Invitation: Quarterly planning', 'rsvp-decline-1', 'REQUEST', buildInvite('rsvp-decline-1', 'Quarterly planning', future.compact)),
+  );
+  await deliver(
+    context,
+    origin,
+    fakeMail,
+    account.id,
+    'Invitation: Past retrospective',
+    message('Invitation: Past retrospective', 'rsvp-past-1', 'REQUEST', buildInvite('rsvp-past-1', 'Past retrospective', past.compact)),
+  );
+
+  const responseKeys: string[] = [];
+  page.on('request', (req) => {
+    if (req.method() === 'POST' && req.url().endsWith('/invitation/response')) {
+      const key = req.headers()['idempotency-key'];
+      if (key) responseKeys.push(key);
+    }
+  });
+
+  await page.goto('/mail');
+  const card = await open(page, 'Invitation: Quarterly planning');
+  await card.getByRole('combobox', { name: 'Save to' }).selectOption(work.id);
+
+  // 1. Unanswered invite shows Accept, Maybe, Decline directly. Clicking Decline reveals Outlook-style choices.
+  await expect(card.getByRole('button', { name: 'Accept', exact: true })).toBeVisible();
+  await expect(card.getByRole('button', { name: 'Maybe', exact: true })).toBeVisible();
+  await card.getByRole('button', { name: 'Decline', exact: true }).click();
+
+  const declinePanel = card.getByTestId('mail-invite-rsvp-decline-panel');
+  await expect(declinePanel).toBeVisible();
+  await expect(declinePanel.getByTestId('mail-invite-decline-send')).toBeEnabled();
+  await expect(declinePanel.getByTestId('mail-invite-decline-with-note')).toBeEnabled();
+  await expect(declinePanel.getByTestId('mail-invite-decline-silent')).toBeEnabled();
+
+  // Decline with a note moves the event straight into Calendar Trash (not live grid) and sends note via SMTP.
+  await declinePanel.getByTestId('mail-invite-decline-with-note').click();
+  await declinePanel.getByTestId('mail-invite-decline-note-input').fill('Double booked with clinic');
+  await declinePanel.getByTestId('mail-invite-decline-note-submit').click();
+
+  await expect(declinePanel).toHaveCount(0);
+  await expect(card.getByTestId('mail-invite-rsvp-status')).toHaveText('You declined');
+  await expect(card.getByTestId('mail-invite-edit-rsvp')).toBeVisible();
+  await expect(card.getByTestId('mail-invite-saved-status')).toHaveText('In Calendar Trash.');
+  await expect(card).not.toContainText('In your Calendar.');
+
+  await expect.poll(async () => (await fakeMail.smtpMessages()).length).toBe(1);
+  const [declineMail] = await fakeMail.smtpMessages();
+  expect(declineMail!.data).toContain('METHOD:REPLY');
+  expect(declineMail!.data).toMatch(/PARTSTAT=(3D)?DECLINED/);
+  expect(declineMail!.data).toContain('Double booked with clinic');
+
+  // Live Calendar has 0 copies; Calendar Trash has 1 copy.
+  const liveAfterDecline = (await (await context.request.get(`${origin}/api/v1/calendar/events`)).json()) as {
+    items?: { summary?: string }[];
+  };
+  expect((liveAfterDecline.items ?? []).filter((e) => e.summary === 'Quarterly planning')).toHaveLength(0);
+  const trashAfterDecline = (await (await context.request.get(`${origin}/api/v1/calendar/trash`)).json()) as {
+    items?: { summary?: string }[];
+  };
+  expect((trashAfterDecline.items ?? []).filter((e) => e.summary === 'Quarterly planning')).toHaveLength(1);
+
+  // 2. Clicking Undo on the Trash toast restores the event and shows the persistent declined-restore toast.
+  const trashToast = page.getByTestId('toast').filter({ hasText: 'Moved "Quarterly planning" to Trash' });
+  await expect(trashToast).toBeVisible();
+  await trashToast.getByRole('button', { name: 'Undo', exact: true }).click();
+
+  const restoreToast = page.getByTestId('toast').filter({ hasText: "Restored. You'd declined this." });
+  await expect(restoreToast).toBeVisible();
+  await expect(restoreToast).toHaveAttribute('data-persistent', 'true');
+  await expect(restoreToast.getByRole('button', { name: 'Accept', exact: true })).toBeVisible();
+  await expect(restoreToast.getByRole('button', { name: 'Maybe', exact: true })).toBeVisible();
+  await expect(restoreToast.getByRole('button', { name: 'Keep private', exact: true })).toBeVisible();
+
+  // Keep private closes the toast, sends 0 new emails, and leaves the event live with "You declined".
+  await restoreToast.getByRole('button', { name: 'Keep private', exact: true }).click();
+  await expect(restoreToast).toHaveCount(0);
+  expect((await fakeMail.smtpMessages()).length).toBe(1);
+  await expect(card.getByTestId('mail-invite-rsvp-status')).toHaveText('You declined');
+  await expect(card.getByTestId('mail-invite-saved-status')).toHaveText('In your Calendar.');
+
+  // 3. Re-decline silently via Edit RSVP (new Idempotency-Key, 0 new emails, back in Calendar Trash).
+  await card.getByTestId('mail-invite-edit-rsvp').click();
+  await card.getByRole('button', { name: 'Decline', exact: true }).click();
+  await card.getByTestId('mail-invite-decline-silent').click();
+  await expect(card.getByTestId('mail-invite-saved-status')).toHaveText('In Calendar Trash.');
+  expect((await fakeMail.smtpMessages()).length).toBe(1);
+  expect(responseKeys.length).toBeGreaterThanOrEqual(2);
+  expect(new Set(responseKeys).size).toBe(responseKeys.length);
+
+  // 4. Choosing Maybe directly on the trashed declined invite from Mail brings it back live with zero duplicates.
+  await card.getByTestId('mail-invite-edit-rsvp').click();
+  await card.getByRole('button', { name: 'Maybe', exact: true }).click();
+  await expect(card.getByTestId('mail-invite-rsvp-status')).toHaveText('Maybe');
+  await expect(card.getByTestId('mail-invite-saved-status')).toHaveText('In your Calendar.');
+  await expect(page.getByTestId('toast').filter({ hasText: 'Moved "Quarterly planning" to Trash' })).toHaveCount(0);
+  await expect.poll(async () => (await fakeMail.smtpMessages()).length).toBe(2);
+  const maybeMail = (await fakeMail.smtpMessages())[1]!;
+  expect(maybeMail.data).toMatch(/PARTSTAT=(3D)?TENTATIVE/);
+
+  const liveAfterMaybe = (await (await context.request.get(`${origin}/api/v1/calendar/events`)).json()) as {
+    items?: { summary?: string }[];
+  };
+  expect((liveAfterMaybe.items ?? []).filter((e) => e.summary === 'Quarterly planning')).toHaveLength(1);
+  const trashAfterMaybe = (await (await context.request.get(`${origin}/api/v1/calendar/trash`)).json()) as {
+    items?: { summary?: string }[];
+  };
+  expect((trashAfterMaybe.items ?? []).filter((e) => e.summary === 'Quarterly planning')).toHaveLength(0);
+
+  // 5. Decline & send -> Undo -> Accept on persistent restore toast updates Calendar & Mail cleanly.
+  await card.getByTestId('mail-invite-edit-rsvp').click();
+  await card.getByRole('button', { name: 'Decline', exact: true }).click();
+  await card.getByTestId('mail-invite-decline-send').click();
+  await expect(card.getByTestId('mail-invite-saved-status')).toHaveText('In Calendar Trash.');
+  await expect.poll(async () => (await fakeMail.smtpMessages()).length).toBe(3);
+
+  const secondTrashToast = page.getByTestId('toast').filter({ hasText: 'Moved "Quarterly planning" to Trash' });
+  await secondTrashToast.getByRole('button', { name: 'Undo', exact: true }).click();
+  const secondRestoreToast = page.getByTestId('toast').filter({ hasText: "Restored. You'd declined this." });
+  await expect(secondRestoreToast).toBeVisible();
+  await secondRestoreToast.getByRole('button', { name: 'Accept', exact: true }).click();
+  await expect(secondRestoreToast).toHaveCount(0);
+  await expect(card.getByTestId('mail-invite-rsvp-status')).toHaveText("You're going");
+  await expect(card.getByTestId('mail-invite-saved-status')).toHaveText('In your Calendar.');
+  await expect.poll(async () => (await fakeMail.smtpMessages()).length).toBe(4);
+  const acceptedMail = (await fakeMail.smtpMessages())[3]!;
+  expect(acceptedMail.data).toMatch(/PARTSTAT=(3D)?ACCEPTED/);
+
+  // 6. Past declined invite skips the persistent RSVP restore toast on Undo.
+  const pastCard = await open(page, 'Invitation: Past retrospective');
+  await pastCard.getByRole('button', { name: 'Decline', exact: true }).click();
+  await pastCard.getByTestId('mail-invite-decline-silent').click();
+  await expect(pastCard.getByTestId('mail-invite-saved-status')).toHaveText('In Calendar Trash.');
+  const pastTrashToast = page.getByTestId('toast').filter({ hasText: 'Moved "Past retrospective" to Trash' });
+  await expect(pastTrashToast).toBeVisible();
+  await pastTrashToast.getByRole('button', { name: 'Undo', exact: true }).click();
+  await expect(pastCard.getByTestId('mail-invite-saved-status')).toHaveText('In your Calendar.');
+  await expect(page.getByTestId('toast').filter({ hasText: "Restored. You'd declined this." })).toHaveCount(0);
+
+  // 7. Verify collapsed Edit RSVP and inline decline panel across Inset, Hybrid, Flat x Light/Dark and Phone.
+  const html = page.locator('html');
+  for (const surface of ['inset', 'hybrid', 'flat'] as const) {
+    for (const mode of ['light', 'dark'] as const) {
+      const res = await context.request.patch(`${origin}/api/v1/me/preferences`, {
+        headers: { Origin: origin },
+        data: { surface, mode },
+      });
+      expect(res.ok()).toBe(true);
+      await page.reload();
+      await expect(html).toHaveAttribute('data-surface', surface);
+      await expect(html).toHaveAttribute('data-mode', mode);
+      const checkedCard = await open(page, 'Invitation: Quarterly planning');
+      await expect(checkedCard.getByTestId('mail-invite-rsvp-status')).toHaveText("You're going");
+      await checkedCard.getByTestId('mail-invite-edit-rsvp').click();
+      await checkedCard.getByRole('button', { name: 'Decline', exact: true }).click();
+      await expect(checkedCard.getByTestId('mail-invite-rsvp-decline-panel')).toBeVisible();
+      const metrics = await page.evaluate(() => {
+        const panel = document.querySelector<HTMLElement>('[data-testid="mail-invite-rsvp-decline-panel"]')!;
+        return {
+          panelRadius: parseFloat(getComputedStyle(panel).borderTopLeftRadius),
+          overflowX: document.documentElement.scrollWidth - window.innerWidth,
+        };
+      });
+      expect(metrics.overflowX).toBeLessThanOrEqual(0);
+      if (surface === 'inset') {
+        expect(metrics.panelRadius).toBeGreaterThanOrEqual(7.5);
+      } else if (surface === 'hybrid') {
+        expect(metrics.panelRadius).toBeCloseTo(6, 0);
+      } else {
+        expect(metrics.panelRadius).toBeCloseTo(4, 0);
+      }
+    }
+  }
+
+  // Phone viewport (<768px) check.
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(html).toHaveAttribute('data-surface', 'phone');
+  const phoneOverflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+  expect(phoneOverflow).toBeLessThanOrEqual(0);
+});
+
+test('allows Decline without notifying on a no-SMTP Mail Account while disabling notify choices inline', async ({
+  page,
+  context,
+  origin,
+  fakeMail,
+}) => {
+  await post(context, origin, '/auth/setup', admin);
+  await post(context, origin, '/calendars', { name: 'Personal' });
+  const account = await connectLocalBridgeMailAccount(context, origin, fakeMail, { name: 'Personal' });
+
+  const future = relativeDay(35);
+  const rawInvite = [
+    'BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Test//EN', 'METHOD:REQUEST',
+    'BEGIN:VEVENT',
+    'UID:no-smtp-decline@example.com',
+    'SEQUENCE:0',
+    'DTSTAMP:20260101T120000Z',
+    `DTSTART:${future.compact}T150000Z`,
+    `DTEND:${future.compact}T160000Z`,
+    'SUMMARY:No-SMTP review',
+    'LOCATION:Library',
+    'ORGANIZER;CN=Ada Organizer:mailto:ada@example.com',
+    'ATTENDEE;CN=Ada Organizer;PARTSTAT=ACCEPTED:mailto:ada@example.com',
+    `ATTENDEE;CN=Alice;PARTSTAT=NEEDS-ACTION;RSVP=TRUE:mailto:${me}`,
+    'END:VEVENT', 'END:VCALENDAR', '',
+  ].join('\r\n');
+
+  await deliver(
+    context,
+    origin,
+    fakeMail,
+    account.id,
+    'Invitation: No-SMTP review',
+    message('Invitation: No-SMTP review', 'no-smtp-decline-1', 'REQUEST', rawInvite),
+  );
+
+  await page.goto('/mail');
+  const card = await open(page, 'Invitation: No-SMTP review');
+  await expect(card.getByRole('button', { name: 'Accept', exact: true })).toHaveAttribute('aria-disabled', 'true');
+  await expect(card.getByRole('button', { name: 'Maybe', exact: true })).toHaveAttribute('aria-disabled', 'true');
+  const declineBtn = card.getByRole('button', { name: 'Decline', exact: true });
+  await expect(declineBtn).not.toHaveAttribute('aria-disabled', 'true');
+
+  await declineBtn.click();
+  const panel = card.getByTestId('mail-invite-rsvp-decline-panel');
+  await expect(panel).toBeVisible();
+  await expect(panel.getByTestId('mail-invite-decline-no-smtp')).toContainText(
+    `Set up sending for ${me} in Mail settings to notify the organizer. You can still decline without notifying to move this event to Trash.`,
+  );
+  await expect(panel.getByTestId('mail-invite-decline-send')).toBeDisabled();
+  await expect(panel.getByTestId('mail-invite-decline-with-note')).toBeDisabled();
+  await expect(panel.getByTestId('mail-invite-decline-silent')).toBeEnabled();
+
+  await panel.getByTestId('mail-invite-decline-silent').click();
+  await expect(card.getByTestId('mail-invite-rsvp-status')).toHaveText('You declined');
+  await expect(card.getByTestId('mail-invite-saved-status')).toHaveText('In Calendar Trash.');
+  expect(await fakeMail.smtpMessages()).toEqual([]);
+
+  const trashAfter = (await (await context.request.get(`${origin}/api/v1/calendar/trash`)).json()) as {
+    items?: { summary?: string }[];
+  };
+  expect((trashAfter.items ?? []).filter((e) => e.summary === 'No-SMTP review')).toHaveLength(1);
 });
