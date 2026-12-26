@@ -913,7 +913,7 @@ func TestGeneralSettingsExternalLookupsAndOneClickDisable(t *testing.T) {
 			t.Fatalf("audit actions = %v, missing %q", actions, want)
 		}
 	}
-	for _, wantSubstr := range []string{`"disable_optional_external_calls":true`, config.ExternalLookupsEnabledKey, config.MailDKIMDNSVerificationKey, config.WebPushEnabledKey, config.MobilePushEnabledKey} {
+	for _, wantSubstr := range []string{`"disable_optional_external_calls":true`, config.ExternalLookupsEnabledKey, config.LocationLookupEnabledKey, config.MailDKIMDNSVerificationKey, config.WebPushEnabledKey, config.MobilePushEnabledKey} {
 		if !strings.Contains(oneClickMeta, wantSubstr) {
 			t.Fatalf("one-click audit metadata = %q, missing %q", oneClickMeta, wantSubstr)
 		}
@@ -961,6 +961,20 @@ func TestGeneralSettingsExternalLookupsAndOneClickDisable(t *testing.T) {
 	if !lockedMobile.cfg.Load().MobilePush.Enabled || !lockedMobile.cfg.Load().WebPushEnabled {
 		t.Fatalf("locked-true mobile_push partially mutated live config: mobile=%v web=%v",
 			lockedMobile.cfg.Load().MobilePush.Enabled, lockedMobile.cfg.Load().WebPushEnabled)
+	}
+
+	// location_lookup.enabled locked TRUE also blocks one-click disable atomically.
+	lockedLoc := newSettingsHarness(t, map[string]string{
+		"OUTPOST_LOCATION_LOOKUP_ENABLED": "true",
+	}, false)
+	if _, err := lockedLoc.settings.UpdateGeneralSettings(ctx, lockedLoc.adminPrin, settings.GeneralSettingsPatch{
+		DisableOptionalExternalCalls: ptr(true),
+	}, "127.0.0.1"); !errors.Is(err, config.ErrSettingLocked) {
+		t.Fatalf("one-click disable with locked-true location_lookup err = %v, want ErrSettingLocked", err)
+	}
+	if !lockedLoc.cfg.Load().LocationLookup.Enabled || !lockedLoc.cfg.Load().WebPushEnabled {
+		t.Fatalf("locked-true location_lookup partially mutated live config: loc=%v web=%v",
+			lockedLoc.cfg.Load().LocationLookup.Enabled, lockedLoc.cfg.Load().WebPushEnabled)
 	}
 
 	// Enabling mobile_push_enabled without ValidateMobilePushEnable returns ErrMobilePushEnrollmentRequired.

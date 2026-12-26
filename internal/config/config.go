@@ -153,7 +153,7 @@ func isEmptyValue(v any) bool {
 
 // Schema returns the canonical ordered list of all Outpost configuration fields.
 func Schema() []FieldSpec {
-	return append(append(append(append(append(append(append(append([]FieldSpec{
+	return append(append(append(append(append(append(append(append(append([]FieldSpec{
 		{
 			Key:             "server.listen_addr",
 			EnvVar:          "OUTPOST_LISTEN_ADDR",
@@ -565,7 +565,7 @@ func Schema() []FieldSpec {
 			RestartRequired: true,
 			Description:     "Optional headless first-run Admin display name.",
 		},
-	}, oidcFields()...), s3Fields()...), smtpFields()...), backupFields()...), metricsFields()...), aiFields()...), mcpFields()...), mobilePushFields()...)
+	}, oidcFields()...), s3Fields()...), smtpFields()...), backupFields()...), metricsFields()...), aiFields()...), mcpFields()...), mobilePushFields()...), locationLookupFields()...)
 }
 
 // Input supplies explicit configuration sources so resolution never reads
@@ -611,6 +611,7 @@ type Config struct {
 	MailDKIMDNSVerification     bool
 	WebPushEnabled              bool
 	ExternalLookupsEnabled      bool
+	LocationLookup              LocationLookupSettings
 	BrowserCacheEnabled         bool
 	StorageThresholdBytes       int64
 	workspaceThresholds         map[string]WorkspaceThreshold
@@ -754,6 +755,7 @@ func Resolve(in Input) (*Config, error) {
 	cfg.oidcAwaitingTest = in.DBSettings[OIDCAwaitingTestKey] == "true" && cfg.oidcProviderSavedInAdmin()
 
 	cfg.reconcileAIEmbeddings()
+	cfg.reconcileLocationLookup()
 
 	if err := cfg.validate(); err != nil {
 		return nil, err
@@ -1101,7 +1103,7 @@ func assignField(cfg *Config, key string, val any) {
 	case "bootstrap.admin_display_name":
 		cfg.BootstrapAdminDisplayName = strings.TrimSpace(val.(string))
 	default:
-		if !cfg.StorageS3.assign(key, val) && !cfg.SMTP.assign(key, val) && !cfg.Backup.assign(key, val) && !cfg.Metrics.assign(key, val) && !cfg.AI.assign(key, val) && !cfg.MCP.assign(key, val) && !cfg.MobilePush.assign(key, val) {
+		if !cfg.StorageS3.assign(key, val) && !cfg.SMTP.assign(key, val) && !cfg.Backup.assign(key, val) && !cfg.Metrics.assign(key, val) && !cfg.AI.assign(key, val) && !cfg.MCP.assign(key, val) && !cfg.MobilePush.assign(key, val) && !cfg.LocationLookup.assign(key, val) {
 			cfg.OIDC.assign(key, val)
 		}
 	}
@@ -1263,6 +1265,10 @@ func (c *Config) validate() error {
 	if err := c.MobilePush.validate(); err != nil {
 		return err
 	}
+	locAPIKeySetting, _ := c.Setting(LocationLookupAPIKeyKey)
+	if err := c.LocationLookup.validate(locAPIKeySetting.Source == SourceDB); err != nil {
+		return err
+	}
 	return c.OIDC.validate()
 }
 
@@ -1382,6 +1388,12 @@ func (c *Config) WithOperationalSettings(changes map[string]string) (*Config, er
 		(urlSetting.Source == SourceEnv || urlSetting.Source == SourceTOML) {
 		return nil, fmt.Errorf("config %s cannot be stored in database while %s is managed by %s", AIEmbeddingsAPIKeyKey, AIEmbeddingsURLKey, urlSetting.Source)
 	}
+	locProviderSetting := next.resolved[LocationLookupProviderKey]
+	locAPIKeySetting := next.resolved[LocationLookupAPIKeyKey]
+	if locAPIKeySetting.Source == SourceDB && next.LocationLookup.APIKey != "" &&
+		(locProviderSetting.Source == SourceEnv || locProviderSetting.Source == SourceTOML) {
+		return nil, fmt.Errorf("config %s cannot be stored in database while %s is managed by %s", LocationLookupAPIKeyKey, LocationLookupProviderKey, locProviderSetting.Source)
+	}
 	if err := next.validate(); err != nil {
 		return nil, err
 	}
@@ -1439,6 +1451,8 @@ func (c *Config) EffectiveSettings() []ResolvedSetting {
 		MobilePushContactEmailKey:      c.MobilePush.ContactEmail,
 		MobilePushRelayURLKey:          c.MobilePush.RelayURL,
 		MobilePushRelayCAFileKey:       c.MobilePush.RelayCAFile,
+		LocationLookupProviderKey:      string(c.LocationLookup.Provider),
+		LocationLookupSelfHostedURLKey: c.LocationLookup.SelfHostedURL,
 	}
 	out := c.AllSettings()
 	for i, s := range out {

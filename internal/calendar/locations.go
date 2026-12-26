@@ -3,6 +3,7 @@ package calendar
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"math"
 	"net/url"
@@ -12,8 +13,11 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/tumbleweedlabs/outpost/internal/config"
 	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
 	"github.com/tumbleweedlabs/outpost/internal/fts"
+	"github.com/tumbleweedlabs/outpost/internal/httpx"
+	"github.com/tumbleweedlabs/outpost/internal/locationlookup"
 )
 
 const (
@@ -85,6 +89,23 @@ type LocationSuggestion struct {
 type LocationSuggestionsResult struct {
 	Items               []LocationSuggestion
 	OutsideEnabled      bool
+	ProviderAttribution *LocationAttribution
+}
+
+// LocationRetrieveParams configures RetrieveLocation for two-step outside
+// location providers (such as Google Places and Mapbox).
+type LocationRetrieveParams struct {
+	Provider     string
+	PlaceID      string
+	SessionToken string
+}
+
+// LocationRetrieveResult holds the formatted location returned by
+// RetrieveLocation.
+type LocationRetrieveResult struct {
+	Value               string
+	Label               string
+	Subtitle            string
 	ProviderAttribution *LocationAttribution
 }
 
@@ -379,21 +400,196 @@ WHERE calendar_fts MATCH ?2
 	}
 
 	items := make([]LocationSuggestion, 0, contactCap+pastCap)
+	seenLocalNorm := make(map[string]struct{}, contactCap+pastCap)
 	for i := 0; i < contactCap; i++ {
-		items = append(items, contactHits[i].suggestion)
+		sugg := contactHits[i].suggestion
+		items = append(items, sugg)
+		if key := fts.NormalizeLocationKey(sugg.Value); key != "" {
+			seenLocalNorm[key] = struct{}{}
+		}
 	}
 	for i := 0; i < pastCap; i++ {
+		val := pastHits[i].value
 		items = append(items, LocationSuggestion{
 			Source: LocationSuggestionSourcePastEvent,
-			Value:  pastHits[i].value,
-			Label:  pastHits[i].value,
+			Value:  val,
+			Label:  val,
+		})
+		if key := fts.NormalizeLocationKey(val); key != "" {
+			seenLocalNorm[key] = struct{}{}
+		}
+	}
+
+	result := LocationSuggestionsResult{
+		Items:          items,
+		OutsideEnabled: false,
+	}
+
+	// 4. Optional outside lookup: strictly double-gated by Admin
+	//    (external_lookups.enabled AND location_lookup.enabled) AND User
+	//    (external_lookups_enabled). Zero outbound dials when any gate is off.
+	outsideAllowed, attr := s.outsideLocationAllowed(ctx, workspaceID)
+	if !outsideAllowed {
+		return result, nil
+	}
+	result.OutsideEnabled = true
+	result.ProviderAttribution = attr
+
+	outsideLimit := limit - len(result.Items)
+	if outsideLimit <= 0 {
+		return result, nil
+	}
+
+	outsideHits, _, outsideErr := s.locationLookup.Suggest(ctx, workspaceID, locationlookup.SuggestRequest{
+		Query:        params.Query,
+		Limit:        outsideLimit,
+		SessionToken: params.SessionToken,
+	})
+	if outsideErr != nil {
+		// Never log typed query text or API keys; degrade gracefully to local hits.
+		s.logger.WarnContext(ctx, "outside location lookup failed; returning local suggestions",
+			"provider", attr.Provider,
+			"reason", classifyOutsideLocationLogReason(outsideErr),
+		)
+		return result, nil
+	}
+
+	for _, hit := range outsideHits {
+		if len(result.Items) >= limit {
+			break
+		}
+		normKey := fts.NormalizeLocationKey(hit.Value)
+		if normKey == "" {
+			normKey = fts.NormalizeLocationKey(hit.Label)
+		}
+		if normKey != "" {
+			if _, dup := seenLocalNorm[normKey]; dup {
+				continue
+			}
+			seenLocalNorm[normKey] = struct{}{}
+		}
+		var ret *LocationRetrieve
+		if hit.Retrieve != nil {
+			ret = &LocationRetrieve{
+				Provider:     string(hit.Retrieve.Provider),
+				PlaceID:      hit.Retrieve.PlaceID,
+				SessionToken: hit.Retrieve.SessionToken,
+			}
+		}
+		result.Items = append(result.Items, LocationSuggestion{
+			Source:   LocationSuggestionSourceOutside,
+			Value:    hit.Value,
+			Label:    hit.Label,
+			Subtitle: hit.Subtitle,
+			Retrieve: ret,
 		})
 	}
 
-	return LocationSuggestionsResult{
-		Items:          items,
-		OutsideEnabled: false,
+	return result, nil
+}
+
+// RetrieveLocation resolves a two-step outside location suggestion into a clean
+// formatted address using the active configured provider. Enforces strict
+// Admin + User double-gating with zero outbound dials when disabled.
+func (s *Service) RetrieveLocation(ctx context.Context, workspaceID string, params LocationRetrieveParams) (LocationRetrieveResult, error) {
+	outsideAllowed, _ := s.outsideLocationAllowed(ctx, workspaceID)
+	if !outsideAllowed {
+		return LocationRetrieveResult{}, httpx.NewProblem(403, "outside_location_lookup_disabled", "Outside location lookup is disabled.")
+	}
+
+	prov := config.LocationLookupProvider(strings.ToLower(strings.TrimSpace(params.Provider)))
+	if !prov.Valid() {
+		return LocationRetrieveResult{}, httpx.NewProblem(422, "invalid_location_provider", "Supply a valid outside location provider.")
+	}
+	placeID := strings.TrimSpace(params.PlaceID)
+	if placeID == "" || strings.ContainsFunc(placeID, unicode.IsControl) {
+		return LocationRetrieveResult{}, httpx.NewProblem(422, "invalid_place_id", "Supply a valid place_id.")
+	}
+	sessionToken := strings.TrimSpace(params.SessionToken)
+	if strings.ContainsFunc(sessionToken, unicode.IsControl) {
+		return LocationRetrieveResult{}, httpx.NewProblem(422, "invalid_session_token", "Supply a valid session_token.")
+	}
+
+	res, err := s.locationLookup.Retrieve(ctx, workspaceID, prov, locationlookup.RetrieveRequest{
+		PlaceID:      placeID,
+		SessionToken: sessionToken,
+	})
+	if err != nil {
+		switch {
+		case errors.Is(err, locationlookup.ErrProviderMismatch):
+			return LocationRetrieveResult{}, httpx.NewProblem(422, "location_provider_mismatch", err.Error())
+		case errors.Is(err, locationlookup.ErrRetrieveNotSupported):
+			return LocationRetrieveResult{}, httpx.NewProblem(422, "location_retrieve_not_supported", err.Error())
+		case errors.Is(err, locationlookup.ErrProviderNotImplemented):
+			return LocationRetrieveResult{}, httpx.NewProblem(501, "provider_not_supported", err.Error())
+		case errors.Is(err, locationlookup.ErrRateLimited):
+			return LocationRetrieveResult{}, httpx.NewProblem(429, "rate_limited", "Too many outside location lookups. Try again shortly.")
+		case errors.Is(err, context.Canceled):
+			return LocationRetrieveResult{}, err
+		default:
+			s.logger.WarnContext(ctx, "outside location retrieve failed",
+				"provider", string(prov),
+				"reason", classifyOutsideLocationLogReason(err),
+			)
+			return LocationRetrieveResult{}, httpx.NewProblem(502, "outside_location_unavailable", "Could not retrieve place details from the outside location provider.")
+		}
+	}
+
+	var attr *LocationAttribution
+	if res.Attribution.Provider != "" {
+		attr = &LocationAttribution{
+			Provider: string(res.Attribution.Provider),
+			Label:    res.Attribution.Label,
+		}
+	}
+	return LocationRetrieveResult{
+		Value:               res.Value,
+		Label:               res.Label,
+		Subtitle:            res.Subtitle,
+		ProviderAttribution: attr,
 	}, nil
+}
+
+func (s *Service) outsideLocationAllowed(ctx context.Context, workspaceID string) (bool, *LocationAttribution) {
+	if s.cfgFn == nil || s.locationLookup == nil || s.userExternalLookups == nil {
+		return false, nil
+	}
+	cfg := s.cfgFn()
+	if cfg == nil || !cfg.ExternalLookupsEnabled || !cfg.LocationLookup.Enabled {
+		return false, nil
+	}
+	userAllowed, err := s.userExternalLookups(ctx, workspaceID)
+	if err != nil || !userAllowed {
+		return false, nil
+	}
+	attr := locationlookup.AttributionFor(cfg.LocationLookup.Provider)
+	return true, &LocationAttribution{
+		Provider: string(attr.Provider),
+		Label:    attr.Label,
+	}
+}
+
+func classifyOutsideLocationLogReason(err error) string {
+	switch {
+	case errors.Is(err, locationlookup.ErrRateLimited):
+		return "rate_limited"
+	case errors.Is(err, locationlookup.ErrUnauthorized):
+		return "unauthorized"
+	case errors.Is(err, locationlookup.ErrEndpointStatus):
+		return "endpoint_error"
+	case errors.Is(err, locationlookup.ErrInvalidResponse):
+		return "invalid_response"
+	case errors.Is(err, locationlookup.ErrNotConfigured):
+		return "not_configured"
+	case errors.Is(err, locationlookup.ErrProviderNotImplemented):
+		return "provider_not_supported"
+	case errors.Is(err, context.DeadlineExceeded):
+		return "timeout"
+	case errors.Is(err, context.Canceled):
+		return "canceled"
+	default:
+		return "request_failed"
+	}
 }
 
 func queryContactAddressesTx(

@@ -13,12 +13,14 @@ import (
 
 	"github.com/tumbleweedlabs/outpost/internal/authctx"
 	"github.com/tumbleweedlabs/outpost/internal/clock"
+	"github.com/tumbleweedlabs/outpost/internal/config"
 	"github.com/tumbleweedlabs/outpost/internal/crypto"
 	"github.com/tumbleweedlabs/outpost/internal/db"
 	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
 	"github.com/tumbleweedlabs/outpost/internal/httpx"
 	"github.com/tumbleweedlabs/outpost/internal/id"
 	"github.com/tumbleweedlabs/outpost/internal/jobs"
+	"github.com/tumbleweedlabs/outpost/internal/locationlookup"
 	"github.com/tumbleweedlabs/outpost/internal/outbound"
 	"github.com/tumbleweedlabs/outpost/internal/pagination"
 	wsync "github.com/tumbleweedlabs/outpost/internal/sync"
@@ -42,9 +44,12 @@ type Options struct {
 	ProviderOutbox      ProviderOutbox
 	InvitationMailer    InvitationMailer
 	FeedFetcher         FeedFetcher
-	SelfAddressResolver SelfAddressResolver
-	ProviderNetwork     outbound.Network
-	OnWorkspaceChange   func(wsync.Change)
+	SelfAddressResolver        SelfAddressResolver
+	ProviderNetwork            outbound.Network
+	Config                     func() *config.Config
+	LocationLookup             *locationlookup.Service
+	UserExternalLookupsEnabled func(ctx context.Context, workspaceID string) (bool, error)
+	OnWorkspaceChange          func(wsync.Change)
 	OnSyncStatus        func(workspaceID, connectionID, state, detail string)
 	OnSyncActivity      func(items, errs int64)
 }
@@ -61,9 +66,12 @@ type Service struct {
 	outbox            ProviderOutbox
 	mailer            InvitationMailer
 	feedFetcher       FeedFetcher
-	selfResolver      SelfAddressResolver
-	providerNetwork   outbound.Network
-	onWorkspaceChange func(wsync.Change)
+	selfResolver        SelfAddressResolver
+	providerNetwork     outbound.Network
+	cfgFn               func() *config.Config
+	locationLookup      *locationlookup.Service
+	userExternalLookups func(ctx context.Context, workspaceID string) (bool, error)
+	onWorkspaceChange   func(wsync.Change)
 	onSyncStatus      func(workspaceID, connectionID, state, detail string)
 	onSyncActivity    func(items, errs int64)
 	hookMu            sync.RWMutex
@@ -120,9 +128,12 @@ func NewService(opts Options) (*Service, error) {
 		outbox:            opts.ProviderOutbox,
 		mailer:            opts.InvitationMailer,
 		feedFetcher:       opts.FeedFetcher,
-		selfResolver:      opts.SelfAddressResolver,
-		providerNetwork:   opts.ProviderNetwork,
-		onWorkspaceChange: opts.OnWorkspaceChange,
+		selfResolver:        opts.SelfAddressResolver,
+		providerNetwork:     opts.ProviderNetwork,
+		cfgFn:               opts.Config,
+		locationLookup:      opts.LocationLookup,
+		userExternalLookups: opts.UserExternalLookupsEnabled,
+		onWorkspaceChange:   opts.OnWorkspaceChange,
 		onSyncStatus:      opts.OnSyncStatus,
 		onSyncActivity:    opts.OnSyncActivity,
 	}, nil
