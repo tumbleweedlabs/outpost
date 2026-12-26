@@ -18,6 +18,7 @@ import { showToast } from '../components/ui/toast';
 import { formatSeriesTrashToast, formatSingleTrashToast } from '../components/ui/trash-toast';
 import { heldDeleteCoordinator, type HeldDeleteCoordinator } from '../shell/held-deletes';
 import type { CalendarEvent } from './dates';
+import type { EventDeclineOptions } from './event-actions';
 import type { RecurrenceScope } from './event-mutation';
 
 export type PendingDelete = {
@@ -32,6 +33,10 @@ export type PendingDelete = {
   sendTo?: string[];
   /** Present when the User chose whether to keep or delete tasks following the event. */
   followingTasksAction?: 'keep' | 'delete';
+  /** Present when deleting a non-declined Received Invitation with Outlook-style decline choices. */
+  decline?: EventDeclineOptions;
+  /** Optional UUID Idempotency-Key for decline-on-delete requests. */
+  idempotencyKey?: string;
 };
 
 export interface CalendarDeleteTransport {
@@ -83,6 +88,15 @@ export function calendarDeleteQuery({ scope, recurrenceID, sendFrom, sendTo, fol
   };
 }
 
+export function calendarDeleteBody(item: PendingDelete): { notify: boolean; comment?: string } | undefined {
+  if (!item.decline) return undefined;
+  const trimmed = item.decline.notify ? item.decline.comment?.trim() : '';
+  return {
+    notify: item.decline.notify,
+    ...(trimmed ? { comment: trimmed } : {}),
+  };
+}
+
 export function calendarDeleteURL(item: PendingDelete): string {
   const search = new URLSearchParams();
   for (const [key, value] of Object.entries(calendarDeleteQuery(item))) {
@@ -97,8 +111,17 @@ const defaultTransport: CalendarDeleteTransport = {
     return current.data?.etag;
   },
   async deleteEvent(item, etag) {
+    const body = calendarDeleteBody(item);
     const res = await apiClient.DELETE('/api/v1/calendar/events/{id}', {
-      params: { path: { id: item.id }, query: calendarDeleteQuery(item), header: { 'If-Match': etag } },
+      params: {
+        path: { id: item.id },
+        query: calendarDeleteQuery(item),
+        header: {
+          'If-Match': etag,
+          ...(item.idempotencyKey ? { 'Idempotency-Key': item.idempotencyKey } : {}),
+        },
+      },
+      ...(body ? { body } : {}),
     });
     checkResponse(res);
     return res.response.headers.get('X-Outpost-Trash-Id')?.trim() || undefined;

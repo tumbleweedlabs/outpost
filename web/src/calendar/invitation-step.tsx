@@ -1,5 +1,5 @@
 import { useId } from 'react';
-import { useMailAccounts } from '../mail/accounts-query';
+import { useMailAccounts, type MailAccount } from '../mail/accounts-query';
 import { cannotSendReason, identityLabel, useMailIdentities, useOwnName, type MailIdentity } from '../mail/identities';
 import { attendeeKey, selfAttendeeKey } from './attendees';
 import './invitations.css';
@@ -35,16 +35,31 @@ export function planIsEmpty(plan: InvitationPlan) {
 // organizer goes out from that address only, since attendees turn away
 // updates from any other. senders is undefined until they load, and failed
 // says they couldn't.
-export function useInvitationSenders(userID: string, organizer?: string): { senders?: MailIdentity[]; ownEmails?: string[]; failed: boolean } {
+export function useInvitationSenders(userID: string, organizer?: string): {
+  senders?: MailIdentity[];
+  ownEmails?: string[];
+  accounts?: MailAccount[];
+  identities?: MailIdentity[];
+  failed: boolean;
+} {
   const accounts = useMailAccounts(userID);
   const identities = useMailIdentities(userID);
   const ownEmails = identities.data?.map(({ email }) => email);
-  if (!accounts.data || !identities.data) return { ownEmails, failed: accounts.isError || identities.isError };
+  if (!accounts.data || !identities.data) {
+    return {
+      ownEmails,
+      accounts: accounts.data,
+      identities: identities.data,
+      failed: accounts.isError || identities.isError,
+    };
+  }
   const sending = new Set(accounts.data.filter((account) => cannotSendReason(account) === '').map(({ id }) => id));
   const senders = identities.data.filter(({ account_id }) => sending.has(account_id));
   return {
     senders: organizer ? senders.filter(({ email }) => selfAttendeeKey(email) === selfAttendeeKey(organizer)) : senders,
     ownEmails,
+    accounts: accounts.data,
+    identities: identities.data,
     failed: false,
   };
 }

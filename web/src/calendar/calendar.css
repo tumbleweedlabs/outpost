@@ -903,6 +903,47 @@
     @apply grid gap-2 pt-2;
     border-block-start: 1px solid var(--border-hairline);
   }
+  .calendar-event-response-summary {
+    @apply flex flex-wrap items-center justify-between gap-2;
+  }
+  .calendar-event-response-status-row {
+    @apply flex flex-wrap items-center gap-2;
+  }
+  .calendar-event-response-status {
+    @apply inline-flex items-center rounded-full px-2.5 py-0.5 text-xs font-semibold;
+    border: 1px solid var(--border-hairline);
+    background: var(--bg-subtle);
+    color: var(--text-primary);
+  }
+  .calendar-event-response-status[data-status="accepted"] {
+    background: color-mix(in oklab, var(--status-ok) 14%, transparent);
+    border-color: color-mix(in oklab, var(--status-ok) 32%, transparent);
+    color: var(--status-ok);
+  }
+  .calendar-event-response-status[data-status="tentative"] {
+    background: color-mix(in oklab, var(--status-warn) 14%, transparent);
+    border-color: color-mix(in oklab, var(--status-warn) 32%, transparent);
+    color: var(--status-warn);
+  }
+  .calendar-event-response-status[data-status="declined"] {
+    background: color-mix(in oklab, var(--status-err) 12%, transparent);
+    border-color: color-mix(in oklab, var(--status-err) 28%, transparent);
+    color: var(--status-err);
+  }
+  .calendar-event-response-editor {
+    @apply grid gap-2 rounded-md p-2.5;
+    border: 1px solid var(--border-hairline);
+    border-radius: var(--overlay-radius, 0.5rem);
+    background: var(--bg-subtle);
+  }
+  .calendar-rsvp-scope {
+    @apply m-0 flex flex-wrap items-center gap-3 border-0 p-0 text-xs;
+    color: var(--text-secondary);
+  }
+  .calendar-rsvp-scope label {
+    @apply inline-flex cursor-pointer items-center gap-1.5 font-medium;
+    color: var(--text-primary);
+  }
   .calendar-event-response-label {
     @apply m-0 text-xs font-medium;
     color: var(--text-secondary);
@@ -923,6 +964,36 @@
   .calendar-event-response-actions button[aria-disabled="true"][data-blocked="true"] {
     opacity: 0.55;
     cursor: not-allowed;
+  }
+  .calendar-decline-options {
+    @apply grid gap-2;
+  }
+  .calendar-decline-option-btn {
+    @apply w-full justify-start text-start;
+  }
+  .calendar-decline-option-btn:disabled {
+    opacity: 0.55;
+    cursor: not-allowed;
+  }
+  .calendar-decline-note-box {
+    @apply grid gap-2 rounded-md p-2.5;
+    border: 1px solid var(--border-hairline);
+    border-radius: var(--overlay-radius, 0.5rem);
+    background: var(--bg-subtle);
+  }
+  .calendar-decline-note-box label {
+    @apply grid gap-1 text-xs font-medium;
+    color: var(--text-secondary);
+  }
+  .calendar-decline-note-actions {
+    @apply flex flex-wrap justify-end gap-2;
+  }
+  .calendar-decline-inline-note {
+    @apply m-0 rounded-md px-2.5 py-2 text-xs;
+    border: 1px solid var(--border-hairline);
+    border-radius: var(--overlay-radius, 0.375rem);
+    background: var(--bg-subtle);
+    color: var(--text-secondary);
   }
   .calendar-event-counter-note {
     @apply m-0 text-xs;
