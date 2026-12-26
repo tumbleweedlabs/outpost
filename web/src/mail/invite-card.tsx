@@ -543,11 +543,17 @@ export function InviteCard({
   const showRSVPDeclinePanel = decliningRSVP && state.canDecline;
 
   useLayoutEffect(() => {
-    if (focusEditRSVPAfterDeclineRef.current && state.answered && !showRSVPDeclinePanel && !editingRSVP) {
+    if (
+      focusEditRSVPAfterDeclineRef.current
+      && state.answered
+      && !showRSVPDeclinePanel
+      && !editingRSVP
+      && !pending
+    ) {
       focusEditRSVPAfterDeclineRef.current = false;
       editRSVPButtonRef.current?.focus();
     }
-  }, [state.answered, showRSVPDeclinePanel, editingRSVP]);
+  }, [state.answered, showRSVPDeclinePanel, editingRSVP, pending]);
 
   function closeRSVPDeclinePanel(returnFocus = false) {
     setDecliningRSVP(false);
