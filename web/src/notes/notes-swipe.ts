@@ -12,16 +12,29 @@ export interface NoteRowSwipeConfig {
 }
 
 /**
- * Resolves a Notes Search hit's pinned state from cached list queries, falling
- * back to a local optimistic override when the note wasn't in a cached list query.
+ * Resolves a Notes Search hit's pinned state from the authoritative pinned list
+ * query and cached list queries. Returns `undefined` while the pinned list is
+ * still loading and the note isn't already known from cache so Search never
+ * wrongly offers "Pin" on an already-pinned note.
  */
-export function resolveSearchHitPinned(
-  noteID: string,
-  cachedNote: { readonly pinned: boolean } | undefined,
-  overrides: Readonly<Record<string, boolean>>,
-): boolean {
+export function resolveSearchHitPinned({
+  noteID,
+  cachedNote,
+  pinnedIDs,
+  pinnedReady,
+  override,
+}: {
+  readonly noteID: string;
+  readonly cachedNote: { readonly pinned: boolean } | undefined;
+  readonly pinnedIDs: ReadonlySet<string> | undefined;
+  readonly pinnedReady: boolean;
+  readonly override?: boolean;
+}): boolean | undefined {
+  if (override !== undefined) return override;
   if (cachedNote !== undefined) return cachedNote.pinned;
-  return overrides[noteID] ?? false;
+  if (pinnedIDs?.has(noteID)) return true;
+  if (pinnedReady) return false;
+  return undefined;
 }
 
 /**
@@ -39,7 +52,7 @@ export function buildNoteRowSwipeActions({
   onTrash,
 }: {
   readonly note: { readonly id: string; readonly title: string };
-  readonly pinned: boolean;
+  readonly pinned: boolean | undefined;
   readonly viewKind: NotesSwipeViewKind;
   readonly canDelete: boolean;
   readonly touchSelecting: boolean;
@@ -50,7 +63,7 @@ export function buildNoteRowSwipeActions({
     return { enabled: false, leftActions: [], rightActions: [] };
   }
 
-  const rightActions: SwipeableRowAction[] = onPin
+  const rightActions: SwipeableRowAction[] = onPin && pinned !== undefined
     ? [
         {
           key: pinned ? 'unpin' : 'pin',

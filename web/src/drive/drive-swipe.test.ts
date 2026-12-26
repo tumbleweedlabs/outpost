@@ -3,8 +3,11 @@ import { createSwipeRemovalRunner } from '../components/ui/swipeable-row';
 import type { Item } from './listing';
 import {
   buildDriveRowSwipeActions,
+  clearTrashWarnings,
+  enqueueTrashWarning,
   isDriveItemSwipeEligible,
   runTrashImpactPreflight,
+  shiftTrashWarning,
   type TrashImpactPreflightOutcome,
 } from './drive-swipe';
 
@@ -220,5 +223,34 @@ describe('Drive row swipe mapping & eligibility (#1467)', () => {
       kind: 'confirm',
       impact: undefined,
     });
+  });
+
+  it('queues concurrent Share Link trash warnings FIFO without cancelling earlier dialogs', () => {
+    const resolveA = vi.fn();
+    const resolveB = vi.fn();
+    const resolveC = vi.fn();
+
+    let queue = enqueueTrashWarning<{ id: string; resolve: (v: boolean) => void }>([], { id: 'a', resolve: resolveA });
+    queue = enqueueTrashWarning(queue, { id: 'b', resolve: resolveB });
+    queue = enqueueTrashWarning(queue, { id: 'c', resolve: resolveC });
+    expect(queue.map((e) => e.id)).toEqual(['a', 'b', 'c']);
+
+    // Cancel head (A): resolves A false, advances to B without settling B or C.
+    const afterCancel = shiftTrashWarning(queue, true);
+    expect(afterCancel.head?.id).toBe('a');
+    expect(resolveA).toHaveBeenCalledWith(false);
+    expect(resolveB).not.toHaveBeenCalled();
+    expect(afterCancel.rest.map((e) => e.id)).toEqual(['b', 'c']);
+
+    // Confirm head (B): pops B without resolving false so caller resolves with commit result.
+    const afterConfirm = shiftTrashWarning(afterCancel.rest, false);
+    expect(afterConfirm.head?.id).toBe('b');
+    expect(resolveB).not.toHaveBeenCalled();
+    expect(afterConfirm.rest.map((e) => e.id)).toEqual(['c']);
+
+    // Clearing on view change settles all remaining queued warnings with false.
+    const cleared = clearTrashWarnings(afterConfirm.rest);
+    expect(cleared).toEqual([]);
+    expect(resolveC).toHaveBeenCalledWith(false);
   });
 });

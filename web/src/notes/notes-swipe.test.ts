@@ -140,10 +140,41 @@ describe('Notes row swipe mapping & eligibility (#1467)', () => {
     });
   });
 
-  it('resolves Notes Search hit pinned state from cached list queries with local override fallback', () => {
-    expect(resolveSearchHitPinned('note_1', { pinned: true }, {})).toBe(true);
-    expect(resolveSearchHitPinned('note_1', { pinned: false }, { note_1: true })).toBe(false);
-    expect(resolveSearchHitPinned('note_2', undefined, { note_2: true })).toBe(true);
-    expect(resolveSearchHitPinned('note_3', undefined, {})).toBe(false);
+  it('resolves Notes Search hit pinned state from authoritative pinned list and holds back Pin while unknown', () => {
+    const pinnedIDs = new Set(['note_pinned']);
+
+    // Authoritative pinned set marks notes from other folders as pinned even when absent from cached folder list.
+    expect(
+      resolveSearchHitPinned({ noteID: 'note_pinned', cachedNote: undefined, pinnedIDs, pinnedReady: true }),
+    ).toBe(true);
+    // Known unpinned once pinned list is ready.
+    expect(
+      resolveSearchHitPinned({ noteID: 'note_unpinned', cachedNote: undefined, pinnedIDs, pinnedReady: true }),
+    ).toBe(false);
+    // While pinned list is still loading and note isn't in cache, returns undefined instead of falsely claiming unpinned.
+    expect(
+      resolveSearchHitPinned({ noteID: 'note_unknown', cachedNote: undefined, pinnedIDs: undefined, pinnedReady: false }),
+    ).toBeUndefined();
+    // Cached list note and optimistic override take precedence.
+    expect(
+      resolveSearchHitPinned({ noteID: 'note_cached', cachedNote: { pinned: true }, pinnedIDs: undefined, pinnedReady: false }),
+    ).toBe(true);
+    expect(
+      resolveSearchHitPinned({ noteID: 'note_cached', cachedNote: { pinned: false }, pinnedIDs, pinnedReady: true, override: true }),
+    ).toBe(true);
+
+    // When pinned state is unknown (undefined), right-swipe Pin/Unpin is held back while Trash remains available.
+    const loadingActions = buildNoteRowSwipeActions({
+      note: { id: 'note_unknown', title: 'Loading Note' },
+      pinned: undefined,
+      viewKind: 'search',
+      canDelete: true,
+      touchSelecting: false,
+      onPin: vi.fn(),
+      onTrash: vi.fn(),
+    });
+    expect(loadingActions.enabled).toBe(true);
+    expect(loadingActions.rightActions).toEqual([]);
+    expect(loadingActions.leftActions).toHaveLength(1);
   });
 });

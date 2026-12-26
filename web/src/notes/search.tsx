@@ -43,7 +43,7 @@ export function NoteSearchResultList({ userID, params, folder, noteID, canDelete
   folder?: { id: string; name: string };
   noteID?: string;
   canDelete?: boolean;
-  isPinned?: (id: string) => boolean;
+  isPinned?: (id: string) => boolean | undefined;
   onPin?: (hit: NoteSearchHit) => void | boolean | Promise<void | boolean>;
   onTrash?: (hit: NoteSearchHit) => void | boolean | Promise<void | boolean>;
   onChange: (next: NoteSearchParams, replace?: boolean) => void;
@@ -203,7 +203,7 @@ export function NoteSearchResultList({ userID, params, folder, noteID, canDelete
                 className="notes-search-hit"
                 foregroundClassName="notes-search-hit-body"
                 data-note-id={hit.id}
-                data-pinned={pinned || undefined}
+                data-pinned={pinned ? 'true' : undefined}
                 leftActions={swipe.leftActions}
                 rightActions={swipe.rightActions}
                 enabled={swipe.enabled}

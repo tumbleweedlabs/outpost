@@ -1,4 +1,4 @@
-import { mkdir, writeFile } from 'node:fs/promises';
+import { mkdir, utimes, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { Locator, Page } from '@playwright/test';
 import { admin, expect, post, searchIn, setPreferences, test } from './instance';
@@ -72,6 +72,23 @@ async function touchSwipe(
   });
 }
 
+/** Asserts that an element's computed background color is fully opaque (alpha === 1). */
+async function expectOpaqueBackground(el: Locator) {
+  const bg = await el.evaluate((node) => getComputedStyle(node).backgroundColor);
+  expect(bg).not.toBe('transparent');
+  expect(bg).not.toBe('rgba(0, 0, 0, 0)');
+  const rgbaMatch = bg.match(/^rgba?\(([^)]+)\)$/);
+  if (rgbaMatch) {
+    const parts = rgbaMatch[1]!.split(/[,\s/]+/).filter(Boolean);
+    const alpha = parts.length >= 4 ? Number(parts[3]) : 1;
+    expect(alpha).toBe(1);
+  } else {
+    const slashAlpha = bg.match(/\/\s*([\d.]+)\s*\)$/);
+    const alpha = slashAlpha ? Number(slashAlpha[1]) : 1;
+    expect(alpha).toBe(1);
+  }
+}
+
 test.describe('Drive phone upright (390x844)', () => {
   test.use({ viewport: { width: 390, height: 844 }, hasTouch: true });
 
@@ -86,6 +103,12 @@ test.describe('Drive phone upright (390x844)', () => {
     await writeFile(join(reportsDir, '.hidden-secret.txt'), 'hidden content');
     await writeFile(join(reportsDir, 'Shared Brief.txt'), 'shared brief content');
     await writeFile(join(reportsDir, 'Quarterly Notes.txt'), 'quarterly report notes');
+    const older = new Date('2025-01-01T00:00:00Z');
+    for (let i = 1; i <= 12; i += 1) {
+      const fillerPath = join(reportsDir, `Z-Report-${String(i).padStart(2, '0')}.txt`);
+      await writeFile(fillerPath, `report ${i}`);
+      await utimes(fillerPath, older, older);
+    }
     await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
     await post(context, origin, '/drive/rescan');
 
@@ -157,6 +180,13 @@ test.describe('Drive phone upright (390x844)', () => {
     await page.touchscreen.tap(sharedBox.x + 40, sharedBox.y + sharedBox.height / 2);
     await expect(quarterlyRow).not.toHaveAttribute('data-swipe-open', /.*/);
 
+    // Scrolling closes an open row automatically.
+    await touchSwipe(page, summaryRow, { startX: 310, dx: -100 });
+    await expect(summaryRow).toHaveAttribute('data-swipe-open', 'left');
+    await page.evaluate(() => window.scrollTo(0, 140));
+    await expect(summaryRow).not.toHaveAttribute('data-swipe-open', /.*/);
+    await page.evaluate(() => window.scrollTo(0, 0));
+
     // 4. Right-swipe Star (in-place in folder) -> then verify Recent view -> then Unstar inside Starred view (removing).
     await touchSwipe(page, summaryRow, { startX: 70, dx: 280 });
     await expect(summaryRow).toBeVisible();
@@ -207,7 +237,7 @@ test.describe('Drive phone upright (390x844)', () => {
     await trashToast.getByRole('button', { name: 'Undo' }).click();
     await expect(quarterlyRow).toBeVisible();
 
-    // 7. Drive Search supports touch swipes (Star & Trash).
+    // 7. Drive Search supports touch swipes (Star & Trash + Undo).
     await searchIn(page, 'drive', 'Quarterly Notes');
     const searchRow = page.locator('.drive-search-table tbody tr').filter({ hasText: 'Quarterly Notes.txt' });
     await expect(searchRow).toBeVisible();
@@ -216,6 +246,13 @@ test.describe('Drive phone upright (390x844)', () => {
     await expect(searchRow.getByRole('button', { name: 'Star Quarterly Notes.txt' })).toBeVisible();
     await searchRow.getByRole('button', { name: 'Star Quarterly Notes.txt' }).click();
     await expect(searchRow).not.toHaveAttribute('data-swipe-open', /.*/);
+
+    await touchSwipe(page, searchRow, { startX: 330, dx: -290 });
+    await expect(searchRow).toHaveCount(0);
+    const searchTrashToast = page.locator('[data-testid="toast"]:not([data-ending-style])').filter({ hasText: 'Quarterly Notes.txt' });
+    await expect(searchTrashToast).toBeVisible();
+    await searchTrashToast.getByRole('button', { name: 'Undo' }).click();
+    await expect(searchRow).toBeVisible();
     await page.getByTestId('header-search-close').click();
 
     // 8. Touch multi-select mode disables row swipes; hidden items stay swipe-free.
@@ -324,13 +361,24 @@ test.describe('Drive touch tablet (1024x768) across Surface styles and themes', 
       await expect.poll(() => page.evaluate(() => document.documentElement.dataset.surface)).toBe(surface);
       await expect(summaryRow).toBeVisible();
       const rowBox = await waitForBox(summaryRow);
+      const movingCell = summaryRow.locator('> td:not(.swipeable-row-tray-cell)').first();
       await touchSwipe(page, summaryRow, { startX: rowBox.x + rowBox.width - 60, dx: -110 });
       await expect(summaryRow).toHaveAttribute('data-swipe-open', 'left');
       await expect(summaryRow.getByRole('button', { name: 'Move Summary.txt to Trash' })).toBeVisible();
+      await expectOpaqueBackground(movingCell);
       expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
 
       // Tap outside closes cleanly.
       const budgetBox = await waitForBox(budgetRow);
+      await page.touchscreen.tap(budgetBox.x + 80, budgetBox.y + budgetBox.height / 2);
+      await expect(summaryRow).not.toHaveAttribute('data-swipe-open', /.*/);
+
+      // Selected row moving foreground also stays 100% opaque while swiping.
+      await summaryRow.locator('> td:not(.swipeable-row-tray-cell)').nth(2).click();
+      await expect(summaryRow).toHaveAttribute('data-selected', 'true');
+      await touchSwipe(page, summaryRow, { startX: rowBox.x + rowBox.width - 60, dx: -110 });
+      await expect(summaryRow).toHaveAttribute('data-swipe-open', 'left');
+      await expectOpaqueBackground(movingCell);
       await page.touchscreen.tap(budgetBox.x + 80, budgetBox.y + budgetBox.height / 2);
       await expect(summaryRow).not.toHaveAttribute('data-swipe-open', /.*/);
     }

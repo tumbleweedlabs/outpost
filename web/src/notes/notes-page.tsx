@@ -16,7 +16,12 @@ import { SidebarSettingsLink } from '../components/ui/sidebar-settings-link';
 import { SplitPane } from '../components/ui/split-pane';
 import { showToast } from '../components/ui/toast';
 import { isIndexing, useListing } from '../drive/listing';
-import { runTrashImpactPreflight } from '../drive/drive-swipe';
+import {
+  clearTrashWarnings,
+  enqueueTrashWarning,
+  runTrashImpactPreflight,
+  shiftTrashWarning,
+} from '../drive/drive-swipe';
 import { DriveShareDialog, TrashRevokeWarningDialog, useSharePolicy, type ShareableItem, type TrashImpact } from '../drive/shares';
 import { canTransferTo } from '../drive/transfer';
 import { useDriveUploads } from '../drive/uploads';
@@ -180,22 +185,30 @@ export function NotesPage({
     impact?: TrashImpact;
     resolve?: (trashed: boolean) => void;
   };
-  const [trashWarning, setTrashWarning] = useState<PendingNotesTrashWarning>();
-  const trashWarningRef = useRef(trashWarning);
-  trashWarningRef.current = trashWarning;
-  const replaceTrashWarning = useCallback(
-    (next: PendingNotesTrashWarning | undefined, settlePreviousAsFalse = true) => {
-      if (settlePreviousAsFalse) {
-        trashWarningRef.current?.resolve?.(false);
-      }
-      trashWarningRef.current = next;
-      setTrashWarning(next);
-    },
-    [],
-  );
+  const [trashWarningQueue, setTrashWarningQueue] = useState<readonly PendingNotesTrashWarning[]>([]);
+  const trashWarningQueueRef = useRef(trashWarningQueue);
+  trashWarningQueueRef.current = trashWarningQueue;
+  const trashWarning = trashWarningQueue[0];
+  const enqueueNotesTrashWarning = useCallback((entry: PendingNotesTrashWarning) => {
+    const next = enqueueTrashWarning(trashWarningQueueRef.current, entry);
+    trashWarningQueueRef.current = next;
+    setTrashWarningQueue(next);
+  }, []);
+  const shiftNotesTrashWarning = useCallback((settleHeadAsFalse: boolean): PendingNotesTrashWarning | undefined => {
+    const { head, rest } = shiftTrashWarning(trashWarningQueueRef.current, settleHeadAsFalse);
+    trashWarningQueueRef.current = rest;
+    setTrashWarningQueue(rest);
+    return head;
+  }, []);
+  const clearNotesTrashWarnings = useCallback(() => {
+    if (trashWarningQueueRef.current.length === 0) return;
+    const cleared = clearTrashWarnings(trashWarningQueueRef.current);
+    trashWarningQueueRef.current = cleared;
+    setTrashWarningQueue(cleared);
+  }, []);
   useEffect(() => () => {
-    trashWarningRef.current?.resolve?.(false);
-    trashWarningRef.current = undefined;
+    clearTrashWarnings(trashWarningQueueRef.current);
+    trashWarningQueueRef.current = [];
   }, []);
   const [searchPinOverrides, setSearchPinOverrides] = useState<Record<string, boolean>>({});
   useEffect(() => {
@@ -288,7 +301,31 @@ export function NotesPage({
     [rawNotes, view.kind, serverSupportsRecent],
   );
 
+  // Authoritative pinned set for Notes Search / Tagged results (`NoteSearchHit` has no `pinned` field).
+  const pinnedSearchQuery = useNotesList(userID, {
+    view: 'all',
+    sort: prefs.sort,
+    preview: false,
+    pinned: true,
+    enabled: searching && Boolean(root) && !deletedView,
+  });
+  useEffect(() => {
+    if (!searching || !pinnedSearchQuery.hasNextPage || pinnedSearchQuery.isFetchingNextPage) return;
+    void pinnedSearchQuery.fetchNextPage();
+  }, [searching, pinnedSearchQuery.hasNextPage, pinnedSearchQuery.isFetchingNextPage, pinnedSearchQuery.fetchNextPage]);
+  const pinnedSearchIDs = useMemo(
+    () => new Set(pinnedSearchQuery.data?.pages.flatMap((page) => (page.items ?? []).map((note) => note.id)) ?? []),
+    [pinnedSearchQuery.data],
+  );
+  const pinnedSearchReady =
+    (foldersQuery.isSuccess && pinnedCount === 0) ||
+    (pinnedSearchQuery.isSuccess && !pinnedSearchQuery.hasNextPage);
+
   const selectionResetKey = `${userID}|${deletedView ? 'deleted' : view.kind === 'folder' ? view.folder.id : view.kind}|${view.kind === 'recent' ? 'modified' : prefs.sort}|${searching ? 'search' : 'list'}`;
+  const selectionResetKeyRef = useRef(selectionResetKey);
+  selectionResetKeyRef.current = selectionResetKey;
+  const trashContextRef = useRef({ noteID, searching, orderedNotes, search });
+  trashContextRef.current = { noteID, searching, orderedNotes, search };
   const selection = useSelectionController<ListedNote>({
     items: orderedNotes,
     getKey: (note) => note.id,
@@ -341,8 +378,8 @@ export function NotesPage({
   // Close portaled folder picker when Notes hides under <Activity mode="hidden"> or unmounts.
   useEffect(() => () => setPickerOpen(false), []);
   useEffect(() => {
-    replaceTrashWarning(undefined);
-  }, [replaceTrashWarning, selectionResetKey]);
+    clearNotesTrashWarnings();
+  }, [clearNotesTrashWarnings, selectionResetKey]);
 
   function closePickerForAction(suppressFinalFocus: boolean) {
     if (!pickerOpen) return;
@@ -644,9 +681,9 @@ export function NotesPage({
   }
 
   const pin = useMutation({
-    mutationFn: (note: Pick<ListedNote, 'id' | 'pinned'> & { title?: string; focusNext?: string }) => {
+    mutationFn: (note: Pick<ListedNote, 'id' | 'pinned'> & { title?: string; focusNext?: string; fullNote?: ListedNote }) => {
       if (note.focusNext) setRowFocus(note.focusNext);
-      const full = listed(note.id);
+      const full = listed(note.id) ?? note.fullNote;
       return executeOptimisticNotesPin(queryClient, userID, {
         notes: [note],
         pinned: !note.pinned,
@@ -861,11 +898,6 @@ export function NotesPage({
     return navigate({ to: '/notes/$noteId', params: { noteId: id }, search: { in: search.in }, replace });
   }
 
-  /** The note after this one in the list, or the one before it when it is last. */
-  function neighbour(id: string) {
-    return resolveNeighborNoteID(orderedNotes, new Set([id]));
-  }
-
   /** The list's copy of a note, which knows whether it is pinned. */
   function listed(id: string) {
     for (const [, data] of queryClient.getQueriesData<{ pages: { items?: ListedNote[] }[] }>({ queryKey: ['notes', userID, 'list'] })) {
@@ -875,29 +907,53 @@ export function NotesPage({
     return undefined;
   }
 
-  function isSearchNotePinned(id: string): boolean {
-    return resolveSearchHitPinned(id, listed(id), searchPinOverrides);
+  function isSearchNotePinned(id: string): boolean | undefined {
+    return resolveSearchHitPinned({
+      noteID: id,
+      cachedNote: listed(id),
+      pinnedIDs: pinnedSearchIDs,
+      pinnedReady: pinnedSearchReady,
+      override: searchPinOverrides[id],
+    });
   }
 
   async function toggleSearchHitPin(hit: NoteSearchHit): Promise<boolean> {
     const currentlyPinned = isSearchNotePinned(hit.id);
+    if (currentlyPinned === undefined) return false;
     const nextPinned = !currentlyPinned;
     setSearchPinOverrides((prev) => ({ ...prev, [hit.id]: nextPinned }));
-    const ok = await pin.mutateAsync({
+    const fallbackFullNote: ListedNote = {
       id: hit.id,
-      pinned: currentlyPinned,
+      name: hit.path.slice(hit.path.lastIndexOf('/') + 1) || `${hit.title}.md`,
       title: hit.title,
-    });
-    if (!ok) {
-      setSearchPinOverrides((prev) => ({ ...prev, [hit.id]: currentlyPinned }));
+      path: hit.path,
+      parent_id: hit.note_folder_id,
+      pinned: currentlyPinned,
+      modified_at: hit.modified_at ?? new Date().toISOString(),
+      size_bytes: 0,
+    };
+    try {
+      return await pin.mutateAsync({
+        id: hit.id,
+        pinned: currentlyPinned,
+        title: hit.title,
+        fullNote: fallbackFullNote,
+      });
+    } finally {
+      setSearchPinOverrides((prev) => {
+        if (!(hit.id in prev)) return prev;
+        const next = { ...prev };
+        delete next[hit.id];
+        return next;
+      });
     }
-    return ok;
   }
 
   async function confirmNotesTrashImpact(
     targetNotes: readonly TrashableNote[],
     fromList: boolean,
   ): Promise<'proceed' | 'aborted' | 'confirmed'> {
+    const keyAtStart = selectionResetKeyRef.current;
     const outcome = await runTrashImpactPreflight(async () =>
       requireData(await apiClient.POST('/api/v1/drive/trash/impact', {
         body: { item_ids: targetNotes.map((note) => note.id) },
@@ -910,8 +966,11 @@ export function NotesPage({
     }
     if (outcome.kind === 'confirm') {
       for (const note of targetNotes) deletingIDsRef.current.delete(note.id);
+      if (selectionResetKeyRef.current !== keyAtStart) {
+        return 'aborted';
+      }
       const confirmed = await new Promise<boolean>((resolve) => {
-        replaceTrashWarning({
+        enqueueNotesTrashWarning({
           notes: targetNotes,
           fromList,
           impact: outcome.impact,
@@ -961,17 +1020,20 @@ export function NotesPage({
     for (const note of pendingNotes) deletingIDsRef.current.add(note.id);
     let handedOff = false;
     try {
+      const { noteID: currentNoteID, searching: isSearching, orderedNotes: currentNotes, search: currentSearch } = trashContextRef.current;
       const targetIDs = new Set(pendingNotes.map((note) => note.id));
-      const includesOpen = Boolean(noteID && targetIDs.has(noteID));
-      const next = searching ? undefined : resolveNeighborNoteID(orderedNotes, targetIDs);
+      const includesOpen = Boolean(currentNoteID && targetIDs.has(currentNoteID));
+      const next = isSearching ? undefined : resolveNeighborNoteID(currentNotes, targetIDs);
       fresh.current = fresh.current.filter((made) => !targetIDs.has(made.id));
       if (includesOpen) {
         if (editor.current && !(await editor.current.flush())) {
           showToast({ message: 'Finish saving the note before deleting it.', tone: 'error' });
           return false;
         }
-        await (next ? openNote(next, true) : navigate({ to: '/notes', search, replace: true }));
-        if (noteID && router.state.location.pathname.endsWith('/' + noteID)) return false;
+        await (next
+          ? navigate({ to: '/notes/$noteId', params: { noteId: next }, search: { in: currentSearch.in }, replace: true })
+          : navigate({ to: '/notes', search: currentSearch, replace: true }));
+        if (currentNoteID && router.state.location.pathname.endsWith('/' + currentNoteID)) return false;
       }
 
       const enriched = pendingNotes.map((note) => {
@@ -986,7 +1048,7 @@ export function NotesPage({
       });
       selection.clear();
       if (fromList && next) setRowFocus(next);
-      const reopenID = includesOpen ? noteID : undefined;
+      const reopenID = includesOpen ? currentNoteID : undefined;
       const snapshot = enriched.map((note) => ({ id: note.id, title: note.title }));
       handedOff = true;
       return await executeOptimisticNotesTrash(queryClient, userID, {
@@ -1053,9 +1115,10 @@ export function NotesPage({
   }
 
   async function trashNote(note: TrashableNote, fromList: boolean): Promise<boolean> {
-    const open = note.id === noteID;
+    const { noteID: currentNoteID, searching: isSearching, orderedNotes: currentNotes, search: currentSearch } = trashContextRef.current;
+    const open = note.id === currentNoteID;
     // Search results are not the folder list, so a deleted result has no neighbour to open.
-    const next = searching ? undefined : neighbour(note.id);
+    const next = isSearching ? undefined : resolveNeighborNoteID(currentNotes, new Set([note.id]));
     // Deleting it here is the user's own call, with its own Undo; the
     // empty-note clean-up stays out of the way.
     fresh.current = fresh.current.filter((made) => made.id !== note.id);
@@ -1066,7 +1129,9 @@ export function NotesPage({
       }
       // Leave the note before it goes, through the usual unsaved-edits check,
       // so nothing can be typed into it once it is in Trash.
-      await (next ? openNote(next, true) : navigate({ to: '/notes', search, replace: true }));
+      await (next
+        ? navigate({ to: '/notes/$noteId', params: { noteId: next }, search: { in: currentSearch.in }, replace: true })
+        : navigate({ to: '/notes', search: currentSearch, replace: true }));
       if (router.state.location.pathname.endsWith('/' + note.id)) return false;
     }
 
@@ -1718,11 +1783,11 @@ export function NotesPage({
           items={trashWarning.notes.map((note) => ({ id: note.id, name: note.title }))}
           impact={trashWarning.impact}
           busy={false}
-          close={() => replaceTrashWarning(undefined)}
+          close={() => { shiftNotesTrashWarning(true); }}
           confirm={() => {
-            const { notes: confirmNotes, fromList: confirmFromList, resolve } = trashWarning;
-            replaceTrashWarning(undefined, false);
-            void commitTrashNotes(confirmNotes, confirmFromList).then((ok) => resolve?.(ok));
+            const head = shiftNotesTrashWarning(false);
+            if (!head) return;
+            void commitTrashNotes(head.notes, head.fromList).then((ok) => head.resolve?.(ok));
           }}
         />
       )}

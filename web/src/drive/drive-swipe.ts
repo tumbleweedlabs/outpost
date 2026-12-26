@@ -133,3 +133,38 @@ export async function runTrashImpactPreflight(
     return { kind: 'confirm', impact: undefined };
   }
 }
+
+export interface ResolvableTrashWarning {
+  readonly resolve?: (trashed: boolean) => void;
+}
+
+/**
+ * Pure FIFO queue helpers for Share Link trash confirmations so rapid swipes on
+ * multiple shared items queue cleanly instead of cancelling each other.
+ */
+export function enqueueTrashWarning<T extends ResolvableTrashWarning>(
+  queue: readonly T[],
+  entry: T,
+): readonly T[] {
+  return [...queue, entry];
+}
+
+export function shiftTrashWarning<T extends ResolvableTrashWarning>(
+  queue: readonly T[],
+  settleHeadAsFalse: boolean,
+): { readonly head: T | undefined; readonly rest: readonly T[] } {
+  const [head, ...rest] = queue;
+  if (settleHeadAsFalse) {
+    head?.resolve?.(false);
+  }
+  return { head, rest };
+}
+
+export function clearTrashWarnings<T extends ResolvableTrashWarning>(
+  queue: readonly T[],
+): readonly T[] {
+  for (const entry of queue) {
+    entry.resolve?.(false);
+  }
+  return [];
+}
