@@ -22,9 +22,9 @@ test.describe('Admin settings at desktop size', () => {
     const address = page.getByTestId('public-url-row');
     await expect(address).toContainText('Managed by config');
     await expect(address.getByRole('button')).toHaveCount(0);
-    // The whole page stays compact (includes the Mobile push enrollment section, privacy disclosure, and browser cache / shared device controls).
+    // The whole page stays compact (includes the Mobile push enrollment section, privacy disclosure, location suggestions, and browser cache / shared device controls).
     const box = await general.boundingBox();
-    expect(box!.y + box!.height).toBeLessThanOrEqual(2460);
+    expect(box!.y + box!.height).toBeLessThanOrEqual(2800);
 
     await general.getByRole('button', { name: 'Edit name' }).click();
     const nameDialog = page.getByTestId('instance-name-dialog');
