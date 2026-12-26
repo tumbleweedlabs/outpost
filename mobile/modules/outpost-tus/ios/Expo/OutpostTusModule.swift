@@ -1,6 +1,10 @@
 import ExpoModulesCore
 import Foundation
 
+#if canImport(OutpostTusCore)
+import OutpostTusCore
+#endif
+
 public final class OutpostTusModule: Module {
   private let manager = OutpostTransferManager.shared
   private let workerQueue = DispatchQueue(label: "com.tumbleweedlabs.outpost.tus.module", qos: .userInitiated)

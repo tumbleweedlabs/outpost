@@ -1,8 +1,12 @@
 import Foundation
+#if canImport(OutpostAuthStoreCore)
+import OutpostAuthStoreCore
+#else
 import OutpostAuthStore
+#endif
 import UIKit
 
-/// Test-only iOS helper target wired directly to `OutpostAuthStore/Core`
+/// Test-only iOS helper target wired directly to `OutpostAuthStoreCore`
 /// (zero React Native / ExpoModulesCore runtime, per ADR-0035).
 ///
 /// Used in W0-B6b (#1048) to trigger concurrent two-process token refreshes

@@ -1,5 +1,9 @@
 import Foundation
+#if canImport(OutpostAuthStoreCore)
+import OutpostAuthStoreCore
+#else
 import OutpostAuthStore
+#endif
 
 public enum AccessTokenError: Error, LocalizedError {
   case signedOut

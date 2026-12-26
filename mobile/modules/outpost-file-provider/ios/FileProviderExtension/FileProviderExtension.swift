@@ -398,9 +398,9 @@ private final class OutpostFileProviderEnumerator: NSObject, NSFileProviderEnume
 /// document-group key).
 ///
 /// Inherits `NSObject` (never legacy `NSFileProviderExtension`), links strictly
-/// `OutpostAuthStore/Core`, `OutpostTus/Core`, `OutpostTus/Transfers`, and
-/// `OutpostFileProvider/Core` with zero React Native, Hermes, ExpoModulesCore,
-/// or SQLite dependencies (`ADR-0035` / `ADR-0036`).
+/// `OutpostAuthStoreCore`, `OutpostTusCore`, and `OutpostFileProviderCore`
+/// with zero React Native, Hermes, ExpoModulesCore, or SQLite dependencies
+/// (`ADR-0035` / `ADR-0036`).
 public final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension, NSFileProviderThumbnailing {
   public let domain: NSFileProviderDomain
   private let service: FileProviderService

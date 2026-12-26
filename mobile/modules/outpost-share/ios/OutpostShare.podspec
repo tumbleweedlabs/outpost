@@ -23,7 +23,7 @@ Pod::Spec.new do |s|
   s.subspec 'Core' do |core|
     core.source_files = 'Core/**/*.swift'
     core.frameworks   = 'Foundation', 'LocalAuthentication', 'UniformTypeIdentifiers'
-    core.dependency   'OutpostAuthStore/Core'
-    core.dependency   'OutpostTus/Core'
+    core.dependency   'OutpostAuthStoreCore'
+    core.dependency   'OutpostTusCore'
   end
 end
