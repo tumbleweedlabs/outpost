@@ -39,14 +39,14 @@ func init() {
 				},
 			}
 		}, allowed: http.StatusConflict},
-		{http.MethodPost, calendarImportsPath + "/preview"}:       {target: calendarImportIsolationTarget, allowed: http.StatusOK},
-		{http.MethodPost, calendarImportsPath}:                    {target: calendarImportIsolationTarget, allowed: http.StatusAccepted},
-		{http.MethodGet, calendarsPath + "/{id}/export"}:          {target: calendarIsolationTarget, allowed: http.StatusOK},
-		{http.MethodGet, calendarEventsPath + "/{id}/export"}:     {target: calendarEventIsolationTarget, allowed: http.StatusOK},
-		{http.MethodGet, calendarsPath + "/{id}"}:                 {target: calendarIsolationTarget, allowed: http.StatusOK},
-		{http.MethodPatch, calendarsPath + "/{id}"}:               {target: renameCalendarIsolationTarget, allowed: http.StatusOK},
-		{http.MethodDelete, calendarsPath + "/{id}"}:              {target: calendarIsolationTarget, allowed: http.StatusNoContent},
-		{http.MethodPost, calendarEventsPath}:                     {target: calendarEventCreateIsolationTarget, allowed: http.StatusCreated},
+		{http.MethodPost, calendarImportsPath + "/preview"}:   {target: calendarImportIsolationTarget, allowed: http.StatusOK},
+		{http.MethodPost, calendarImportsPath}:                {target: calendarImportIsolationTarget, allowed: http.StatusAccepted},
+		{http.MethodGet, calendarsPath + "/{id}/export"}:      {target: calendarIsolationTarget, allowed: http.StatusOK},
+		{http.MethodGet, calendarEventsPath + "/{id}/export"}: {target: calendarEventIsolationTarget, allowed: http.StatusOK},
+		{http.MethodGet, calendarsPath + "/{id}"}:             {target: calendarIsolationTarget, allowed: http.StatusOK},
+		{http.MethodPatch, calendarsPath + "/{id}"}:           {target: renameCalendarIsolationTarget, allowed: http.StatusOK},
+		{http.MethodDelete, calendarsPath + "/{id}"}:          {target: calendarIsolationTarget, allowed: http.StatusNoContent},
+		{http.MethodPost, calendarEventsPath}:                 {target: calendarEventCreateIsolationTarget, allowed: http.StatusCreated},
 		{http.MethodGet, calendarEventsPath + "/{id}"}: {target: func(t *testing.T, f isolationFixture) isolationTarget {
 			cal := createCalendarHTTP(t, f)
 			event := createCalendarEventHTTP(t, f, map[string]string{"calendar_id": cal.ID, "icalendar": searchSeries}, "")
@@ -55,10 +55,10 @@ func init() {
 				query: url.Values{"recurrence_id": {"2027-03-10T23:30:00Z"}},
 			}
 		}, allowed: http.StatusOK},
-		{http.MethodPatch, calendarEventsPath + "/{id}"}:          {target: editCalendarEventIsolationTarget, allowed: http.StatusOK},
-		{http.MethodPost, calendarEventsPath + "/{id}/duplicate"}: {target: duplicateCalendarEventIsolationTarget, allowed: http.StatusCreated},
-		{http.MethodDelete, calendarEventsPath + "/{id}"}:         {target: calendarEventIsolationTarget, allowed: http.StatusNoContent},
-		{http.MethodGet, calendarSearchPath}:                      {target: calendarIsolationTarget, queryID: "calendar_id", allowed: http.StatusOK},
+		{http.MethodPatch, calendarEventsPath + "/{id}"}:           {target: editCalendarEventIsolationTarget, allowed: http.StatusOK},
+		{http.MethodPost, calendarEventsPath + "/{id}/duplicate"}:  {target: duplicateCalendarEventIsolationTarget, allowed: http.StatusCreated},
+		{http.MethodDelete, calendarEventsPath + "/{id}"}:          {target: calendarEventIsolationTarget, allowed: http.StatusNoContent},
+		{http.MethodGet, calendarSearchPath}:                       {target: calendarIsolationTarget, queryID: "calendar_id", allowed: http.StatusOK},
 		{http.MethodGet, "/api/v1/calendar/locations/suggestions"}: {target: calendarIsolationTarget, queryID: "calendar_id", allowed: http.StatusOK},
 		{http.MethodGet, "/api/v1/calendar/locations/from-title"}:  {target: calendarIsolationTarget, queryID: "calendar_id", allowed: http.StatusOK},
 		{http.MethodGet, calendarEventsPath + "/{id}/occurrence"}: {

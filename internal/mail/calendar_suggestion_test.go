@@ -1033,6 +1033,14 @@ func TestCalendarSuggestionSubjectLocationFallback(t *testing.T) {
 			wantInferred:           true,
 		},
 		{
+			name:                   "explicit URL-only Location body line still suppresses subject fallback",
+			subject:                "Coffee @ Victrola",
+			textBody:               "Location: https://zoom.us/j/123456789\nSee you soon!",
+			wantLocation:           "",
+			wantLocationSuggestion: "",
+			wantInferred:           true,
+		},
+		{
 			name:                   "non-place subject with clock time infers time only and leaves locations empty",
 			subject:                "Look at Q4 budget at 3pm",
 			textBody:               "Just checking in.",

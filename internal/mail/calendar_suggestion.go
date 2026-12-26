@@ -33,11 +33,11 @@ const (
 // event fields extracted from a mail message. Raw email body text is never
 // returned for description.
 type MailCalendarSuggestionResource struct {
-	Start    string `json:"start,omitempty" doc:"Suggested wall-clock start in YYYY-MM-DDTHH:MM:SS (timed) or YYYY-MM-DD (all-day) in the resolved timezone."`
-	End      string `json:"end,omitempty" doc:"Suggested wall-clock end in YYYY-MM-DDTHH:MM:SS (timed) or exclusive YYYY-MM-DD (all-day) in the resolved timezone."`
-	AllDay   bool   `json:"all_day,omitempty" doc:"True when only a date (no explicit time) was inferred."`
-	Timezone string `json:"timezone,omitempty" doc:"Resolved IANA timezone used for timed start/end values."`
-	URL      string `json:"url,omitempty" doc:"Recognized conferencing link or first clean non-footer body link."`
+	Start              string `json:"start,omitempty" doc:"Suggested wall-clock start in YYYY-MM-DDTHH:MM:SS (timed) or YYYY-MM-DD (all-day) in the resolved timezone."`
+	End                string `json:"end,omitempty" doc:"Suggested wall-clock end in YYYY-MM-DDTHH:MM:SS (timed) or exclusive YYYY-MM-DD (all-day) in the resolved timezone."`
+	AllDay             bool   `json:"all_day,omitempty" doc:"True when only a date (no explicit time) was inferred."`
+	Timezone           string `json:"timezone,omitempty" doc:"Resolved IANA timezone used for timed start/end values."`
+	URL                string `json:"url,omitempty" doc:"Recognized conferencing link or first clean non-footer body link."`
 	URLKind            string `json:"url_kind,omitempty" enum:"conferencing,link" doc:"Classification of url: conferencing or link."`
 	Location           string `json:"location,omitempty" doc:"Explicit labeled location line (Location:, Where:, Venue:), excluding values that only repeat url."`
 	LocationSuggestion string `json:"location_suggestion,omitempty" doc:"Subject-inferred place suggestion extracted deterministically when no explicit labeled Location:/Where:/Venue: body line exists. Clients present this as an opt-in suggestion chip rather than silently pre-filling location."`
@@ -191,11 +191,14 @@ func extractCalendarSuggestion(in calendarSuggestionInput) MailCalendarSuggestio
 
 	// 3. Explicit labeled location extraction (skipping values that only repeat out.URL),
 	// falling back to deterministic subject-to-location extraction in a distinct
-	// opt-in suggestion field only when no explicit labeled body location exists.
-	if location := extractLocationSuggestion(primaryBody, htmlText, out.URL); location != "" {
+	// opt-in suggestion field only when no explicit labeled Location:/Where:/Venue:
+	// body line exists.
+	if location, hasExplicitLine := extractLocationSuggestion(primaryBody, htmlText, out.URL); location != "" {
 		out.Location = location
-	} else if subjectLocation, ok := calendar.ExtractLocationFromTitle(in.Subject); ok && !locationOnlyRepeatsURL(subjectLocation, out.URL) {
-		out.LocationSuggestion = subjectLocation
+	} else if !hasExplicitLine {
+		if subjectLocation, ok := calendar.ExtractLocationFromTitle(in.Subject); ok && !locationOnlyRepeatsURL(subjectLocation, out.URL) {
+			out.LocationSuggestion = subjectLocation
+		}
 	}
 
 	out.Inferred = out.Start != "" || out.URL != "" || out.Location != "" || out.LocationSuggestion != ""
@@ -2194,11 +2197,12 @@ func isCleanBodyLink(c urlCandidate) bool {
 
 var reLabeledLocation = regexp.MustCompile(`(?i)^\s*(?:[-*•▪▸]\s*)?(?:\*\*|__)?(?:location|where|venue)(?:\*\*|__)?\s*:\s*(.+)$`)
 
-func extractLocationSuggestion(primaryBody, htmlText, extractedURL string) string {
+func extractLocationSuggestion(primaryBody, htmlText, extractedURL string) (string, bool) {
 	sources := []string{primaryBody}
 	if htmlText != "" && htmlText != primaryBody {
 		sources = append(sources, htmlText)
 	}
+	hasExplicitLine := false
 	for _, src := range sources {
 		if strings.TrimSpace(src) == "" {
 			continue
@@ -2212,13 +2216,14 @@ func extractLocationSuggestion(primaryBody, htmlText, extractedURL string) strin
 			if val == "" {
 				continue
 			}
+			hasExplicitLine = true
 			if locationOnlyRepeatsURL(val, extractedURL) {
 				continue
 			}
-			return val
+			return val, true
 		}
 	}
-	return ""
+	return "", hasExplicitLine
 }
 
 func cleanLocationLine(raw string) string {
