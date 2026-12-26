@@ -43,6 +43,7 @@ type Options struct {
 	AuthorizeMutation          httpx.AuthorizeMutationFunc
 	ProviderOutbox             ProviderOutbox
 	InvitationMailer           InvitationMailer
+	MailInvitationLookup       MailInvitationLookup
 	FeedFetcher                FeedFetcher
 	SelfAddressResolver        SelfAddressResolver
 	ProviderNetwork            outbound.Network
@@ -65,6 +66,7 @@ type Service struct {
 	authorize           httpx.AuthorizeMutationFunc
 	outbox              ProviderOutbox
 	mailer              InvitationMailer
+	mailLookup          MailInvitationLookup
 	feedFetcher         FeedFetcher
 	selfResolver        SelfAddressResolver
 	providerNetwork     outbound.Network
@@ -127,6 +129,7 @@ func NewService(opts Options) (*Service, error) {
 		authorize:           opts.AuthorizeMutation,
 		outbox:              opts.ProviderOutbox,
 		mailer:              opts.InvitationMailer,
+		mailLookup:          opts.MailInvitationLookup,
 		feedFetcher:         opts.FeedFetcher,
 		selfResolver:        opts.SelfAddressResolver,
 		providerNetwork:     opts.ProviderNetwork,

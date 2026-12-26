@@ -8184,6 +8184,86 @@ export interface components {
              */
             retention_days: number;
         };
+        CalendarTrashRestoreDocument: {
+            alarm_offsets: components["schemas"]["AlarmOffset"][] | null;
+            /** @description Attendee participation statuses for the event or the requested recurrence_id occurrence. */
+            attendee_statuses?: components["schemas"]["AttendeeStatus"][] | null;
+            attendees: string[] | null;
+            /** @enum {string} */
+            availability: "busy" | "free";
+            calendar_id: string;
+            /** @description Whether the User can propose a new time for this invitation. */
+            can_counter: boolean;
+            /** @description HTTP or HTTPS meeting URL from CONFERENCE or X-GOOGLE-CONFERENCE. */
+            conference_url?: string;
+            /** @description Why proposing a new time is unavailable for this invitation. */
+            counter_blocked_reason?: string;
+            description?: string;
+            editable_start: boolean;
+            /** @description Exclusive end as an all-day date, floating wall time, or RFC3339 UTC instant. For a timed event without a duration, equals start. */
+            end: string;
+            end_timezone?: string;
+            /** @description Source time zone if the end could not be converted to an instant. */
+            end_zone?: string;
+            etag: string;
+            /**
+             * Format: int64
+             * @description Number of active Tasks following this event.
+             */
+            following_task_count?: number;
+            /** @description Whether the event or occurrence has at least one attendee other than the User. For a 1-on-1 received invitation whose organizer is not listed as an attendee, has_guests is false while participation is non-empty; clients distinguishing solo Events from Received Invitations must check both has_guests and participation. */
+            has_guests?: boolean;
+            icalendar: string;
+            id: string;
+            /** @description Whether the restored event or occurrence has already ended according to the server clock (future and in-progress events are false). */
+            is_past: boolean;
+            /** @description Optional private Outpost-only link back to a source Mail message. Strictly local to Outpost and never exported or synced externally. */
+            linked_email?: components["schemas"]["LinkedEmailResource"];
+            location?: string;
+            occurrence_details?: components["schemas"]["Details"];
+            /** @description Organizer email address, empty when the event names none. */
+            organizer?: string;
+            /** @description Whether a trusted organizer cancellation superseded this trashed invitation so it was not restored as an active event. */
+            organizer_cancelled: boolean;
+            /**
+             * Format: int64
+             * @description Number of native alarms whose offsets the editor does not change.
+             */
+            other_alarms: number;
+            /**
+             * @description For an invitation on a synced Calendar or received by email: the account's response to the event or occurrence.
+             * @enum {string}
+             */
+            participation?: "accepted" | "tentative" | "declined" | "needs_action";
+            /** @description Whether a newer trusted organizer update from Mail was merged while restoring. */
+            reconciled_update?: boolean;
+            /** @description Whether Mail restore reconciliation hit a lookup cap, timeout, or transient fetch error so newer organizer messages could not all be inspected. */
+            reconciliation_incomplete?: boolean;
+            recurrence?: components["schemas"]["RecurrenceRule"];
+            /** @description Original instance start in the occurrence feed, even for moved exceptions. */
+            recurrence_id?: string;
+            recurrence_summary?: string;
+            recurring: boolean;
+            /** @description All-day date, floating wall time, or RFC3339 UTC instant. */
+            start: string;
+            /** @description Source time zone if the start could not be converted to an instant. */
+            start_zone?: string;
+            summary: string;
+            /** @description Why the last upload failed. */
+            sync_detail?: string;
+            /**
+             * @description On a synced Calendar: the latest local change is waiting to upload, or its last upload failed and will be retried.
+             * @enum {string}
+             */
+            sync_state?: "pending" | "failed";
+            timezone?: string;
+            url?: string;
+            /** @description Exclusive source wall time, empty when no timed end is projected. */
+            wall_end?: string;
+            wall_start: string;
+            /** @description Whether this item entered Calendar Trash via declining a Received Invitation. */
+            was_declined: boolean;
+        };
         CapabilityOutputBody: {
             /** @description Named server-support capabilities advertised by this Instance (ADR-0037). Per-Instance Admin feature toggles remain under features. */
             capabilities: string[];
@@ -25270,7 +25350,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["CalendarEventDocument"];
+                    "application/json": components["schemas"]["CalendarTrashRestoreDocument"];
                 };
             };
             /** @description Bad Request */

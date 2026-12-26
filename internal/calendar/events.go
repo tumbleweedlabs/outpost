@@ -1268,8 +1268,12 @@ func (s *Service) AnswerLocalInvitationTx(ctx context.Context, q *sqlcgen.Querie
 		return row, err
 	}
 	var payload Payload
-	if scope.Scope == "occurrence" {
-		payload, err = respondOccurrence(ctx, row.Ical, address, scope.RecurrenceID, status)
+	effectiveScope := scope
+	if scope.Scope == "occurrence" && !row.Recurring && hasMatchingStandaloneRecurrenceID(row.Ical, scope.RecurrenceID) {
+		effectiveScope = EventScope{Scope: "series"}
+	}
+	if effectiveScope.Scope == "occurrence" {
+		payload, err = respondOccurrence(ctx, row.Ical, address, effectiveScope.RecurrenceID, status)
 	} else {
 		payload, err = Respond(row.Ical, address, status)
 	}
@@ -1277,7 +1281,7 @@ func (s *Service) AnswerLocalInvitationTx(ctx context.Context, q *sqlcgen.Querie
 		return row, httpx.NewProblem(409, "not_invited", "This address is not invited to the event.")
 	}
 	if err != nil {
-		if scope.Scope == "occurrence" {
+		if effectiveScope.Scope == "occurrence" {
 			return row, OccurrenceError(err)
 		}
 		return row, FieldsError(err)
@@ -1292,8 +1296,8 @@ func (s *Service) AnswerLocalInvitationTx(ctx context.Context, q *sqlcgen.Querie
 	}
 	var attendee Party
 	var ok bool
-	if scope.Scope == "occurrence" {
-		attendee, ok = saved.AttendeeForOccurrence(address, scope.RecurrenceID)
+	if effectiveScope.Scope == "occurrence" {
+		attendee, ok = saved.AttendeeForOccurrence(address, effectiveScope.RecurrenceID)
 	} else {
 		attendee, ok = saved.Attendee(address)
 	}
@@ -1302,9 +1306,9 @@ func (s *Service) AnswerLocalInvitationTx(ctx context.Context, q *sqlcgen.Querie
 	}
 	var reply []byte
 	summary := result.Summary
-	if scope.Scope == "occurrence" {
-		reply, err = BuildOccurrenceReply(saved, scope.RecurrenceID, attendee, status, s.clock.Now())
-		if occSummary := saved.OccurrenceSummary(scope.RecurrenceID); occSummary != "" {
+	if effectiveScope.Scope == "occurrence" {
+		reply, err = BuildOccurrenceReply(saved, effectiveScope.RecurrenceID, attendee, status, s.clock.Now())
+		if occSummary := saved.OccurrenceSummary(effectiveScope.RecurrenceID); occSummary != "" {
 			summary = occSummary
 		}
 	} else {
@@ -1351,16 +1355,22 @@ func (s *Service) localInvitationAnswerTx(ctx context.Context, q *sqlcgen.Querie
 		return row, "", false, err
 	}
 	if scope.Scope == "occurrence" {
-		sel, err := readSeriesSelection(ctx, row.Ical, scope.RecurrenceID)
-		if err != nil {
-			return row, "", true, OccurrenceError(err)
-		}
-		source := sel.master
-		if sel.effective != nil {
-			source = *sel.effective
-		}
-		if componentParticipation(source.event.Component, invited.AttendeeAddress) == status {
-			return row, invited.AttendeeAddress, true, nil
+		if !row.Recurring && hasMatchingStandaloneRecurrenceID(row.Ical, scope.RecurrenceID) {
+			if Participation(row.Ical, invited.AttendeeAddress) == status {
+				return row, invited.AttendeeAddress, true, nil
+			}
+		} else {
+			sel, err := readSeriesSelection(ctx, row.Ical, scope.RecurrenceID)
+			if err != nil {
+				return row, "", true, OccurrenceError(err)
+			}
+			source := sel.master
+			if sel.effective != nil {
+				source = *sel.effective
+			}
+			if componentParticipation(source.event.Component, invited.AttendeeAddress) == status {
+				return row, invited.AttendeeAddress, true, nil
+			}
 		}
 	} else if allVEventsHaveParticipation(row.Ical, invited.AttendeeAddress, status) {
 		return row, invited.AttendeeAddress, true, nil

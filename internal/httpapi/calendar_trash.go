@@ -97,6 +97,21 @@ type calendarCollectionTrashRestoreOutput struct {
 	}
 }
 
+type CalendarTrashRestoreDocument struct {
+	CalendarEventDocument
+	WasDeclined              bool `json:"was_declined" doc:"Whether this item entered Calendar Trash via declining a Received Invitation."`
+	IsPast                   bool `json:"is_past" doc:"Whether the restored event or occurrence has already ended according to the server clock (future and in-progress events are false)."`
+	OrganizerCancelled       bool `json:"organizer_cancelled" doc:"Whether a trusted organizer cancellation superseded this trashed invitation so it was not restored as an active event."`
+	ReconciledUpdate         bool `json:"reconciled_update,omitempty" doc:"Whether a newer trusted organizer update from Mail was merged while restoring."`
+	ReconciliationIncomplete bool `json:"reconciliation_incomplete,omitempty" doc:"Whether Mail restore reconciliation hit a lookup cap, timeout, or transient fetch error so newer organizer messages could not all be inspected."`
+}
+
+type calendarTrashRestoreOutput struct {
+	ETag         string `header:"ETag"`
+	CacheControl string `header:"Cache-Control"`
+	Body         CalendarTrashRestoreDocument
+}
+
 type calendarEmptyTrashOutput struct {
 	CacheControl string `header:"Cache-Control"`
 	Body         struct {
@@ -167,16 +182,39 @@ func registerCalendarTrash(api huma.API, deps Dependencies) {
 		}, nil
 	})
 
-	huma.Register(api, calendarOperation("restoreCalendarTrashItem", http.MethodPost, calendarTrashPath+"/{id}/restore", "Restore a trashed Calendar event"), func(ctx context.Context, in *restoreCalendarTrashInput) (*calendarEventOutput, error) {
+	huma.Register(api, calendarOperation("restoreCalendarTrashItem", http.MethodPost, calendarTrashPath+"/{id}/restore", "Restore a trashed Calendar event"), func(ctx context.Context, in *restoreCalendarTrashInput) (*calendarTrashRestoreOutput, error) {
 		svc, p, err := calendarService(ctx, deps)
 		if err != nil {
 			return nil, err
 		}
-		detail, err := svc.RestoreTrashEventToCalendar(ctx, p, in.ID, in.CalendarID)
+		res, err := svc.RestoreTrashEventToCalendar(ctx, p, in.ID, in.CalendarID)
 		if err != nil {
 			return nil, calendarError(ctx, deps, err)
 		}
-		return calendarEventResponseOutput(detail), nil
+		base := calendarEventResponseOutput(res.EventDetail)
+		etag := base.ETag
+		if res.OrganizerCancelled {
+			etag = ""
+			base.Body.ETag = ""
+		}
+		if res.RecurrenceID != "" {
+			base.Body.RecurrenceID = res.RecurrenceID
+		}
+		if res.OccurrenceDetails != nil {
+			base.Body.OccurrenceDetails = res.OccurrenceDetails
+		}
+		return &calendarTrashRestoreOutput{
+			ETag:         etag,
+			CacheControl: base.CacheControl,
+			Body: CalendarTrashRestoreDocument{
+				CalendarEventDocument:    base.Body,
+				WasDeclined:              res.WasDeclined,
+				IsPast:                   res.IsPast,
+				OrganizerCancelled:       res.OrganizerCancelled,
+				ReconciledUpdate:         res.ReconciledUpdate,
+				ReconciliationIncomplete: res.ReconciliationIncomplete,
+			},
+		}, nil
 	})
 
 	delOp := calendarOperation("deleteCalendarTrashItem", http.MethodDelete, calendarTrashPath+"/{id}", "Permanently delete a trashed Calendar event")
