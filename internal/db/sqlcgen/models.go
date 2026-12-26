@@ -200,6 +200,8 @@ type CalendarEventTrash struct {
 	ParentEventID       string         `json:"parent_event_id"`
 	RecurrenceID        string         `json:"recurrence_id"`
 	RecurrenceMetaJson  string         `json:"recurrence_meta_json"`
+	TrashReason         string         `json:"trash_reason"`
+	CancelledAt         string         `json:"cancelled_at"`
 }
 
 type CalendarFt struct {

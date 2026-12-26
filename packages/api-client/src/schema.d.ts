@@ -8151,6 +8151,8 @@ export interface components {
             calendar_id: string;
             calendar_name: string;
             calendar_trash_id?: string;
+            /** @description Set when a trusted organizer cancellation superseded this trashed item. */
+            cancelled_at?: string;
             deleted_at: string;
             description?: string;
             ends_at?: string;
@@ -8163,6 +8165,11 @@ export interface components {
             summary: string;
             /** @enum {string} */
             trash_kind?: "event" | "occurrence" | "following";
+            /**
+             * @description Why this item entered Calendar Trash: delete (default) or decline.
+             * @enum {string}
+             */
+            trash_reason?: "delete" | "decline";
         };
         CalendarTrashListBody: {
             /** @description True when additional items exist beyond this page. */
@@ -9060,6 +9067,12 @@ export interface components {
              * @description Zero means unlimited.
              */
             threshold_bytes: number;
+        };
+        DeleteCalendarEventRequest: {
+            /** @description Optional plain-text note sent to the organizer when declining with notify=true. */
+            comment?: string;
+            /** @description For deleting a Received Invitation: whether to notify the organizer that you declined (defaults to true when decline options are supplied). Set false to decline locally into Calendar Trash without emailing the organizer. */
+            notify?: boolean;
         };
         DeleteNotificationDismissalsInputBody: {
             /** @description Dismissed Notification Bell item IDs to restore. */
@@ -11246,9 +11259,13 @@ export interface components {
         };
         MailInvitationSaved: {
             calendar_id: string;
+            /** @description True when a trusted organizer cancellation marked the trashed copy canceled. */
+            cancelled?: boolean;
             event_id: string;
             /** @description The copy is on a synced Calendar, so the provider sends answers and applies updates. */
             synced: boolean;
+            /** @description True when the saved copy is currently in Calendar Trash (for example after declining). */
+            trashed?: boolean;
         };
         MailMessageActionRequest: {
             /**
@@ -13816,6 +13833,10 @@ export interface components {
             link: components["schemas"]["TaskLinkResource"];
         };
         RespondToCalendarEventRequest: {
+            /** @description Optional plain-text note sent to the organizer when declining with notify=true. */
+            comment?: string;
+            /** @description For declined answers: whether to notify the organizer (defaults to true). Set false to decline locally into Calendar Trash without emailing the organizer. */
+            notify?: boolean;
             /** @description Original occurrence identity from the occurrence list. Required when scope is occurrence. */
             recurrence_id?: string;
             /**
@@ -13832,6 +13853,10 @@ export interface components {
         RespondToMailInvitationRequest: {
             /** @description The local Calendar to save a new invitation in. Remembered for next time. */
             calendar_id?: string;
+            /** @description Optional plain-text note sent to the organizer when declining with notify=true. */
+            comment?: string;
+            /** @description For declined answers: whether to notify the organizer (defaults to true). Set false to decline locally into Calendar Trash without emailing the organizer. */
+            notify?: boolean;
             /** @enum {string} */
             status: "accepted" | "tentative" | "declined";
         };
@@ -22468,13 +22493,19 @@ export interface operations {
             };
             header?: {
                 "If-Match"?: string;
+                /** @description Optional UUID retry key kept for 24 hours. A retry returns the same response (even when If-Match is stale or the event already moved to Trash) and never sends a second email to the organizer. */
+                "Idempotency-Key"?: string;
             };
             path: {
                 id: string;
             };
             cookie?: never;
         };
-        requestBody?: never;
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["DeleteCalendarEventRequest"];
+            };
+        };
         responses: {
             /** @description No Content */
             204: {
@@ -23259,6 +23290,7 @@ export interface operations {
                 headers: {
                     "Cache-Control"?: string;
                     ETag?: string;
+                    "X-Outpost-Trash-Id"?: string;
                     [name: string]: unknown;
                 };
                 content: {
@@ -38142,6 +38174,7 @@ export interface operations {
             200: {
                 headers: {
                     "Cache-Control"?: string;
+                    "X-Outpost-Trash-Id"?: string;
                     [name: string]: unknown;
                 };
                 content: {
@@ -38228,6 +38261,7 @@ export interface operations {
             200: {
                 headers: {
                     "Cache-Control"?: string;
+                    "X-Outpost-Trash-Id"?: string;
                     [name: string]: unknown;
                 };
                 content: {
@@ -38327,6 +38361,7 @@ export interface operations {
             200: {
                 headers: {
                     "Cache-Control"?: string;
+                    "X-Outpost-Trash-Id"?: string;
                     [name: string]: unknown;
                 };
                 content: {
@@ -38422,6 +38457,7 @@ export interface operations {
             200: {
                 headers: {
                     "Cache-Control"?: string;
+                    "X-Outpost-Trash-Id"?: string;
                     [name: string]: unknown;
                 };
                 content: {
@@ -38521,6 +38557,7 @@ export interface operations {
             200: {
                 headers: {
                     "Cache-Control"?: string;
+                    "X-Outpost-Trash-Id"?: string;
                     [name: string]: unknown;
                 };
                 content: {
@@ -38623,6 +38660,7 @@ export interface operations {
             200: {
                 headers: {
                     "Cache-Control"?: string;
+                    "X-Outpost-Trash-Id"?: string;
                     [name: string]: unknown;
                 };
                 content: {

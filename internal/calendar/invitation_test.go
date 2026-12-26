@@ -1532,3 +1532,45 @@ func TestAutoApplyEmailInvitation(t *testing.T) {
 		t.Fatalf("synced calendar event was mutated: version %d -> %d", syncedEvent.Version, syncedAfter.Version)
 	}
 }
+
+func TestBuildReplyWithComment(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+	alice := Party{Name: "Alice", Address: "alice@example.test"}
+
+	seriesInv := parseCorpus(t, "request-recurring.ics")
+	replyBytes, err := BuildReplyWithComment(seriesInv, alice, ParticipationDeclined, "  Out of office this week  ", now)
+	if err != nil {
+		t.Fatalf("BuildReplyWithComment: %v", err)
+	}
+	parsed, err := ParseInvitation(replyBytes)
+	if err != nil {
+		t.Fatalf("ParseInvitation(reply): %v", err)
+	}
+	if parsed.Method != MethodReply || parsed.Comment != "Out of office this week" {
+		t.Fatalf("parsed series reply = method:%q comment:%q", parsed.Method, parsed.Comment)
+	}
+	if got := string(replyBytes); !strings.Contains(got, "COMMENT:Out of office this week") || !strings.Contains(got, "PARTSTAT=DECLINED") {
+		t.Fatalf("series reply missing COMMENT or PARTSTAT=DECLINED:\n%s", got)
+	}
+
+	blankReply, err := BuildReplyWithComment(seriesInv, alice, ParticipationDeclined, "   \n\t  ", now)
+	if err != nil {
+		t.Fatalf("BuildReplyWithComment(blank): %v", err)
+	}
+	if strings.Contains(string(blankReply), "COMMENT:") {
+		t.Fatalf("blank comment should omit COMMENT property:\n%s", blankReply)
+	}
+
+	occReply, err := BuildOccurrenceReplyWithComment(seriesInv, "2026-12-14T16:00:00Z", alice, ParticipationDeclined, "Conflict at 11am", now)
+	if err != nil {
+		t.Fatalf("BuildOccurrenceReplyWithComment: %v", err)
+	}
+	parsedOcc, err := ParseInvitation(occReply)
+	if err != nil {
+		t.Fatalf("ParseInvitation(occReply): %v", err)
+	}
+	if parsedOcc.Method != MethodReply || parsedOcc.RecurrenceID != "2026-12-14T16:00:00Z" || parsedOcc.Comment != "Conflict at 11am" {
+		t.Fatalf("parsed occurrence reply = method:%q rid:%q comment:%q", parsedOcc.Method, parsedOcc.RecurrenceID, parsedOcc.Comment)
+	}
+}

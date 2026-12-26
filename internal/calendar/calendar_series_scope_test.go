@@ -27,7 +27,11 @@ func TestCalendarOccurrenceMutationsHTTP(t *testing.T) {
 	apiclient.AssertStatus(t, resp, body, 428, "precondition_required")
 	headers["If-Match"] = event.ETag
 	for _, method := range []string{http.MethodPatch, http.MethodDelete} {
-		resp, body = apiclient.DoJSON(t, f.TI, method, path, map[string]string{"summary": "Edit this"}, f.BobCookie, headers)
+		var payload any
+		if method == http.MethodPatch {
+			payload = map[string]string{"summary": "Edit this"}
+		}
+		resp, body = apiclient.DoJSON(t, f.TI, method, path, payload, f.BobCookie, headers)
 		apiclient.AssertStatus(t, resp, body, 404, "not_found")
 	}
 	resp, body = apiclient.DoJSON(t, f.TI, http.MethodPatch, path, map[string]string{"summary": "Moved", "start": "2027-03-05"}, f.AliceCookie, headers)

@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"strconv"
 	"strings"
 	"time"
 
@@ -15,6 +16,7 @@ import (
 	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
 	"github.com/tumbleweedlabs/outpost/internal/httpx"
 	"github.com/tumbleweedlabs/outpost/internal/id"
+	wsync "github.com/tumbleweedlabs/outpost/internal/sync"
 )
 
 const maxInvitationClashes = 5
@@ -47,11 +49,13 @@ type EmailInvitationClash struct {
 }
 
 // EmailInvitationSaved identifies the saved copy of an invitation's event in
-// the User's Calendars.
+// the User's Calendars (or in 30-day Calendar Trash after declining).
 type EmailInvitationSaved struct {
 	EventID    string
 	CalendarID string
 	Synced     bool
+	Trashed    bool
+	Cancelled  bool
 }
 
 // EmailInvitationView is the domain projection of an email calendar invitation
@@ -107,18 +111,21 @@ type EmailInvitationView struct {
 // returns the view shown on the email invite card.
 func (s *Service) ReadEmailInvitation(ctx context.Context, workspaceID string, msg EmailInvitationMessage, inv Invitation) (EmailInvitationView, error) {
 	var view EmailInvitationView
+	cutoff := s.trashCutoff()
 	err := s.store.ReadTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
 		var err error
-		view, err = invitationViewTx(ctx, q, workspaceID, msg, inv)
+		view, err = invitationViewTx(ctx, q, workspaceID, cutoff, msg, inv)
 		return err
 	})
 	return view, MapError(err)
 }
 
-// RespondEmailInvitationOptions carries optional hooks that run inside the
-// same write transaction as RespondToEmailInvitationWithOptions so callers can
-// check and record idempotency responses atomically with the event mutation.
+// RespondEmailInvitationOptions carries optional decline parameters and hooks
+// that run inside the same write transaction as
+// RespondToEmailInvitationWithOptions so callers can check and record
+// idempotency responses atomically with the event mutation.
 type RespondEmailInvitationOptions struct {
+	Decline DeclineOptions
 	// LoadReplay runs before any mutation inside the write transaction. When
 	// replayed is true, RespondToEmailInvitationWithOptions returns without
 	// modifying state or invoking Remember.
@@ -142,9 +149,13 @@ func (s *Service) RespondToEmailInvitation(ctx context.Context, p *authctx.Princ
 // caller should remember calendarID, the post-mutation view (empty when
 // replayed), and whether LoadReplay short-circuited the transaction.
 func (s *Service) RespondToEmailInvitationWithOptions(ctx context.Context, p *authctx.Principal, msg EmailInvitationMessage, inv Invitation, status, calendarID string, opts RespondEmailInvitationOptions) (bool, EmailInvitationView, bool, error) {
+	if err := opts.Decline.validate(); err != nil {
+		return false, EmailInvitationView{}, false, err
+	}
 	remember := false
 	replayed := false
 	var postView EmailInvitationView
+	cutoff := s.trashCutoff()
 	err := s.writeTx(ctx, p, func(ctx context.Context, q *sqlcgen.Queries, workspace string) error {
 		if opts.LoadReplay != nil {
 			hit, err := opts.LoadReplay(ctx, q)
@@ -156,11 +167,11 @@ func (s *Service) RespondToEmailInvitationWithOptions(ctx context.Context, p *au
 				return nil
 			}
 		}
-		if err := s.respondToEmailInvitationTx(ctx, q, p, workspace, msg, inv, status, calendarID, &remember); err != nil {
+		if err := s.respondToEmailInvitationTx(ctx, q, p, workspace, cutoff, msg, inv, status, calendarID, opts.Decline, &remember); err != nil {
 			return err
 		}
 		var err error
-		postView, err = invitationViewTx(ctx, q, workspace, msg, inv)
+		postView, err = invitationViewTx(ctx, q, workspace, cutoff, msg, inv)
 		if err != nil {
 			return err
 		}
@@ -174,15 +185,19 @@ func (s *Service) RespondToEmailInvitationWithOptions(ctx context.Context, p *au
 	return remember, postView, replayed, err
 }
 
-func (s *Service) respondToEmailInvitationTx(ctx context.Context, q *sqlcgen.Queries, p *authctx.Principal, workspace string, msg EmailInvitationMessage, inv Invitation, status, calendarID string, remember *bool) error {
+func (s *Service) respondToEmailInvitationTx(ctx context.Context, q *sqlcgen.Queries, p *authctx.Principal, workspace, cutoff string, msg EmailInvitationMessage, inv Invitation, status, calendarID string, decline DeclineOptions, remember *bool) error {
+	if partstat, ok := participationStatus[status]; !ok || status == ParticipationNeedsAction || partstat == "" {
+		return FieldsError(errors.New("choose accepted, tentative or declined"))
+	}
 	synced, local, err := invitationCopiesTx(ctx, q, workspace, inv, msg.AccountEmail)
 	if err != nil {
 		return err
 	}
 	if synced != nil {
-		// The provider tells the organizer.
+		// The provider tells the organizer. Synced Calendar declines keep
+		// existing behavior in this ticket (zero unintended upstream deletes).
 		if inv.RecurrenceID != "" {
-			if allowed, reason := canReplyEmailInvitation(ctx, EmailInvitationView{}, inv, msg, synced, local); !allowed {
+			if allowed, reason := canReplyEmailInvitation(ctx, EmailInvitationView{}, inv, msg, synced, local, nil, false); !allowed {
 				return httpx.NewProblem(409, "cannot_reply", reason)
 			}
 			if ParticipationForOccurrence(synced.row.Ical, synced.address, inv.RecurrenceID) == status {
@@ -205,23 +220,284 @@ func (s *Service) respondToEmailInvitationTx(ctx context.Context, q *sqlcgen.Que
 		_, err = s.ReplaceEventTx(ctx, q, OriginInvitation(), synced.row, synced.row.CalendarID, payload)
 		return err
 	}
+
+	trashed, err := trashedInvitationCopyTx(ctx, q, workspace, cutoff, inv, msg.AccountEmail)
+	if err != nil {
+		return err
+	}
+	useTrashed := shouldUseTrashedInvitationCopy(ctx, local, trashed, inv)
 	view := EmailInvitationView{
 		State:   "new",
 		Trusted: sameInvitationAddress(msg.From, inv.Organizer.Address),
 	}
-	if local != nil {
+	switch {
+	case useTrashed:
+		view.State = map[InvitationOrder]string{
+			InvitationNewer: "newer", InvitationSame: "current", InvitationOlder: "outdated",
+		}[CompareInvitation(trashed.row.Ical, inv)]
+		if (trashed.row.CancelledAt != "" || (inv.RecurrenceID != "" && isOccurrenceCancelledInICal(trashed.row.Ical, inv.RecurrenceID))) && view.State != "newer" {
+			view.cancelled = true
+			view.State = "outdated"
+		}
+	case local != nil:
 		view.State = map[InvitationOrder]string{
 			InvitationNewer: "newer", InvitationSame: "current", InvitationOlder: "outdated",
 		}[CompareInvitation(local.row.Ical, inv)]
-	} else if view.cancelled, err = cancelledInvitationTx(ctx, q, workspace, inv); err != nil {
-		return err
+	default:
+		if view.cancelled, err = cancelledInvitationTx(ctx, q, workspace, inv); err != nil {
+			return err
+		}
 	}
-	if allowed, reason := canReplyEmailInvitation(ctx, view, inv, msg, nil, local); !allowed {
+
+	silentDecline := status == ParticipationDeclined && !decline.shouldNotify()
+	var activeTrashed *trashedInvitationCopy
+	var activeLocal *invitationCopy
+	if useTrashed {
+		activeTrashed = trashed
+	} else {
+		activeLocal = local
+	}
+	if allowed, reason := canReplyEmailInvitation(ctx, view, inv, msg, nil, activeLocal, activeTrashed, silentDecline); !allowed {
 		return httpx.NewProblem(409, "cannot_reply", reason)
 	}
+
+	// Local decline-to-Trash path.
+	if status == ParticipationDeclined {
+		notify := decline.shouldNotify()
+		comment := strings.TrimSpace(decline.Comment)
+
+		// 1. Already declined and sitting in Calendar Trash.
+		if useTrashed {
+			rawICal := trashed.row.Ical
+			summary := trashed.row.Summary
+			metaJSON := trashed.row.RecurrenceMetaJson
+			if view.State == "newer" && view.Trusted {
+				if trashed.row.TrashKind == TrashKindOccurrence && inv.RecurrenceID != "" {
+					updatedPayload, updatedMetaJSON, err := applyOccurrenceRequestToTrashedSnapshot(trashed.row, inv, trashed.address)
+					if err != nil {
+						return FieldsError(err)
+					}
+					if err := q.UpdateCalendarEventTrashPayload(ctx, sqlcgen.UpdateCalendarEventTrashPayloadParams{
+						WorkspaceID:         workspace,
+						ID:                  trashed.row.ID,
+						Ical:                updatedPayload.Raw,
+						Summary:             updatedPayload.Summary,
+						StartsAt:            updatedPayload.Start,
+						UnresolvedStartZone: updatedPayload.StartZone,
+						EndsAt:              updatedPayload.End,
+						UnresolvedEndZone:   updatedPayload.EndZone,
+						EditableStart:       boolToInt64(updatedPayload.EditableStart),
+						Recurring:           boolToInt64(updatedPayload.Recurring),
+						RecurrenceMetaJson:  updatedMetaJSON,
+						CancelledAt:         "",
+					}); err != nil {
+						return err
+					}
+					if err := s.RecordChangeTx(ctx, q, workspace, "calendar_trash", trashed.row.ID, "", "", wsync.OpUpsert); err != nil {
+						return err
+					}
+					rawICal = updatedPayload.Raw
+					summary = updatedPayload.Summary
+					metaJSON = updatedMetaJSON
+				} else {
+					applied, deleted, err := ApplyInvitation(rawICal, inv)
+					if err != nil {
+						return FieldsError(err)
+					}
+					if !deleted {
+						if declinedApplied, derr := Respond(applied.Raw, trashed.address, ParticipationDeclined); derr == nil {
+							applied = declinedApplied
+						}
+						if err := q.UpdateCalendarEventTrashPayload(ctx, sqlcgen.UpdateCalendarEventTrashPayloadParams{
+							WorkspaceID:         workspace,
+							ID:                  trashed.row.ID,
+							Ical:                applied.Raw,
+							Summary:             applied.Summary,
+							StartsAt:            applied.Start,
+							UnresolvedStartZone: applied.StartZone,
+							EndsAt:              applied.End,
+							UnresolvedEndZone:   applied.EndZone,
+							EditableStart:       boolToInt64(applied.EditableStart),
+							Recurring:           boolToInt64(applied.Recurring),
+							RecurrenceMetaJson:  "",
+							CancelledAt:         "",
+						}); err != nil {
+							return err
+						}
+						if err := s.RecordChangeTx(ctx, q, workspace, "calendar_trash", trashed.row.ID, "", "", wsync.OpUpsert); err != nil {
+							return err
+						}
+						rawICal = applied.Raw
+						summary = applied.Summary
+					}
+				}
+			}
+			if notify {
+				replyICal := rawICal
+				scope := EventScope{Scope: "series"}
+				if trashed.row.TrashKind == TrashKindOccurrence && inv.RecurrenceID != "" {
+					replyICal = trashedOccurrenceReplyICal(rawICal, inv.RecurrenceID, metaJSON)
+				} else if inv.RecurrenceID != "" && trashed.row.Recurring != 0 {
+					scope = EventScope{Scope: "occurrence", RecurrenceID: inv.RecurrenceID}
+				}
+				return s.queueDeclineReplyTx(ctx, q, workspace, p.UserID, trashed.row.ID, replyICal, summary, msg.AccountID, trashed.address, scope, comment, msg.MessageIDHeader, msg.References)
+			}
+			return nil
+		}
+
+		// 2. Live local copy exists: decline and move (whole event or single occurrence) to Calendar Trash.
+		if local != nil {
+			row, address := local.row, local.address
+			if view.State == "newer" && view.Trusted {
+				applied, deleted, err := ApplyInvitation(row.Ical, inv)
+				if err != nil {
+					return FieldsError(err)
+				}
+				if !deleted {
+					if inv.RecurrenceID == "" {
+						applied = s.preserveTrashedOccurrenceExclusionsTx(ctx, q, workspace, cutoff, inv.UID, applied)
+					}
+					if row, err = s.ReplaceEventTx(ctx, q, OriginInvitation(), row, row.CalendarID, applied); err != nil {
+						return err
+					}
+				}
+			}
+			if err := s.rememberInvitationTx(ctx, q, row, msg, address); err != nil {
+				return err
+			}
+			scope := EventScope{Scope: "series"}
+			if inv.RecurrenceID != "" && row.Recurring {
+				scope = EventScope{Scope: "occurrence", RecurrenceID: inv.RecurrenceID}
+			}
+			_, _, _, err = s.declineLocalInvitationTx(ctx, q, p.UserID, OriginInvitation(), row, scope, decline, EventFollowActionKeep)
+			return err
+		}
+
+		// 3. Never-saved invite: create ONE Calendar Trash row (zero live rows) and optional ONE reply.
+		cal, err := invitationCalendarTx(ctx, q, workspace, calendarID)
+		if err != nil {
+			return err
+		}
+		declinedPayload, err := Respond(inv.Stored, msg.AccountEmail, ParticipationDeclined)
+		if errors.Is(err, ErrNotInvited) {
+			return httpx.NewProblem(409, "not_invited", "This address is not invited to the event.")
+		}
+		if err != nil {
+			return FieldsError(err)
+		}
+		eventID, err := id.New(id.PrefixEvent)
+		if err != nil {
+			return err
+		}
+		if calendarID != "" {
+			prefs, err := invitationCalendarPreferencesTx(ctx, q, workspace)
+			if err != nil {
+				return err
+			}
+			*remember = calendarID != prefs.CalendarDefaultID
+		}
+		refs := append([]string{}, msg.References...)
+		if msg.MessageIDHeader != "" {
+			refs = append(refs, msg.MessageIDHeader)
+		}
+		refsJSON, err := json.Marshal(refs)
+		if err != nil {
+			return err
+		}
+		invSnapRaw, err := json.Marshal(trashedInvitationSnapshot{
+			MailAccountID:   msg.AccountID,
+			AttendeeAddress: msg.AccountEmail,
+			MessageIDHeader: msg.MessageIDHeader,
+			ReferencesJSON:  string(refsJSON),
+		})
+		if err != nil {
+			return err
+		}
+		calColor := cal.Color
+		if calColor == "" {
+			calColor = Palette[0]
+		}
+		if _, err := q.InsertCalendarEventTrash(ctx, sqlcgen.InsertCalendarEventTrashParams{
+			ID:                  eventID,
+			WorkspaceID:         workspace,
+			CalendarID:          sql.NullString{String: cal.ID, Valid: true},
+			OriginalCalendarID:  cal.ID,
+			CalendarName:        cal.Name,
+			CalendarColor:       calColor,
+			CalendarTrashID:     sql.NullString{},
+			TrashKind:           TrashKindEvent,
+			TrashReason:         TrashReasonDecline,
+			ParentEventID:       "",
+			RecurrenceID:        inv.RecurrenceID,
+			RecurrenceMetaJson:  "",
+			Uid:                 declinedPayload.UID,
+			DavName:             sql.NullString{},
+			Ical:                declinedPayload.Raw,
+			Summary:             declinedPayload.Summary,
+			StartsAt:            declinedPayload.Start,
+			UnresolvedStartZone: declinedPayload.StartZone,
+			EndsAt:              declinedPayload.End,
+			UnresolvedEndZone:   declinedPayload.EndZone,
+			EditableStart:       boolToInt64(declinedPayload.EditableStart),
+			Recurring:           boolToInt64(declinedPayload.Recurring),
+			EmailLinkJson:       "",
+			InvitationJson:      string(invSnapRaw),
+			DeletedAt:           db.FormatTime(s.clock.Now()),
+			CancelledAt:         "",
+		}); err != nil {
+			return err
+		}
+		if err := s.RecordChangeTx(ctx, q, workspace, "calendar_trash", eventID, "", "", wsync.OpUpsert); err != nil {
+			return err
+		}
+		if notify {
+			return s.queueDeclineReplyTx(ctx, q, workspace, p.UserID, eventID, declinedPayload.Raw, declinedPayload.Summary, msg.AccountID, msg.AccountEmail, EventScope{Scope: "series"}, comment, msg.MessageIDHeader, msg.References)
+		}
+		return nil
+	}
+
+	// Local Accept / Maybe path.
 	var row sqlcgen.CalendarEvent
 	var address string
-	if local != nil {
+	switch {
+	case useTrashed:
+		// Validate any explicitly requested destination Calendar as local & writable.
+		restoreCalID := ""
+		if calendarID != "" {
+			if _, err := invitationCalendarTx(ctx, q, workspace, calendarID); err != nil {
+				return err
+			}
+			restoreCalID = calendarID
+		}
+		// Bring the trashed declined copy back live before applying the new answer.
+		trashedFull, err := q.GetCalendarEventTrash(ctx, sqlcgen.GetCalendarEventTrashParams{
+			WorkspaceID: workspace,
+			ID:          trashed.row.ID,
+			Cutoff:      cutoff,
+		})
+		if err != nil {
+			return err
+		}
+		restored, err := s.restoreTrashEventRowTx(ctx, q, workspace, trashedFull, restoreCalID)
+		if err != nil {
+			return err
+		}
+		row, address = restored, trashed.address
+		if view.State == "newer" && view.Trusted {
+			applied, deleted, err := ApplyInvitation(row.Ical, inv)
+			if err != nil {
+				return FieldsError(err)
+			}
+			if !deleted {
+				if inv.RecurrenceID == "" {
+					applied = s.preserveTrashedOccurrenceExclusionsTx(ctx, q, workspace, cutoff, inv.UID, applied)
+				}
+				if row, err = s.ReplaceEventTx(ctx, q, OriginInvitation(), row, row.CalendarID, applied); err != nil {
+					return err
+				}
+			}
+		}
+	case local != nil:
 		row, address = local.row, local.address
 		if view.State == "newer" && view.Trusted {
 			// Answering a newer invitation from the organizer saves it first.
@@ -230,12 +506,15 @@ func (s *Service) respondToEmailInvitationTx(ctx context.Context, q *sqlcgen.Que
 				return FieldsError(err)
 			}
 			if !deleted {
+				if inv.RecurrenceID == "" {
+					applied = s.preserveTrashedOccurrenceExclusionsTx(ctx, q, workspace, cutoff, inv.UID, applied)
+				}
 				if row, err = s.ReplaceEventTx(ctx, q, OriginInvitation(), row, row.CalendarID, applied); err != nil {
 					return err
 				}
 			}
 		}
-	} else {
+	default:
 		cal, err := invitationCalendarTx(ctx, q, workspace, calendarID)
 		if err != nil {
 			return err
@@ -265,7 +544,7 @@ func (s *Service) respondToEmailInvitationTx(ctx context.Context, q *sqlcgen.Que
 		return err
 	}
 	var scope EventScope
-	if inv.RecurrenceID != "" {
+	if inv.RecurrenceID != "" && row.Recurring {
 		scope = EventScope{Scope: "occurrence", RecurrenceID: inv.RecurrenceID}
 		if ParticipationForOccurrence(row.Ical, address, inv.RecurrenceID) == status {
 			return nil
@@ -280,8 +559,9 @@ func (s *Service) respondToEmailInvitationTx(ctx context.Context, q *sqlcgen.Que
 // ApplyEmailInvitation applies an invitation update, cancellation, or attendee
 // reply to the saved local copy inside a single authorized write transaction.
 func (s *Service) ApplyEmailInvitation(ctx context.Context, p *authctx.Principal, msg EmailInvitationMessage, inv Invitation) error {
+	cutoff := s.trashCutoff()
 	return s.writeTx(ctx, p, func(ctx context.Context, q *sqlcgen.Queries, workspace string) error {
-		view, err := invitationViewTx(ctx, q, workspace, msg, inv)
+		view, err := invitationViewTx(ctx, q, workspace, cutoff, msg, inv)
 		if err != nil {
 			return err
 		}
@@ -292,8 +572,18 @@ func (s *Service) ApplyEmailInvitation(ctx context.Context, p *authctx.Principal
 			return httpx.NewProblem(409, "nothing_to_apply", "Your Calendar already has this version or a newer one.")
 		}
 		_, local, err := invitationCopiesTx(ctx, q, workspace, inv, msg.AccountEmail)
-		if err != nil || local == nil {
+		if err != nil {
 			return err
+		}
+		trashed, err := trashedInvitationCopyTx(ctx, q, workspace, cutoff, inv, msg.AccountEmail)
+		if err != nil {
+			return err
+		}
+		if shouldUseTrashedInvitationCopy(ctx, local, trashed, inv) {
+			return s.applyEmailInvitationToTrashedTx(ctx, q, workspace, trashed, inv)
+		}
+		if local == nil {
+			return nil
 		}
 		if inv.Method == MethodReply {
 			payload, _, err := ApplyReply(local.row.Ical, inv)
@@ -314,10 +604,21 @@ func (s *Service) ApplyEmailInvitation(ctx context.Context, p *authctx.Principal
 			if err := s.DeleteEventTx(ctx, q, OriginInvitation(), local.row); err != nil {
 				return err
 			}
+			if err := s.markMatchingTrashedUIDCancelledTx(ctx, q, workspace, cutoff, inv); err != nil {
+				return err
+			}
 			return s.rememberCancellationTx(ctx, q, workspace, inv)
 		}
-		_, err = s.ReplaceEventTx(ctx, q, OriginInvitation(), local.row, local.row.CalendarID, payload)
-		return err
+		if inv.Method == MethodRequest && inv.RecurrenceID == "" {
+			payload = s.preserveTrashedOccurrenceExclusionsTx(ctx, q, workspace, cutoff, inv.UID, payload)
+		}
+		if _, err := s.ReplaceEventTx(ctx, q, OriginInvitation(), local.row, local.row.CalendarID, payload); err != nil {
+			return err
+		}
+		if inv.Method == MethodCancel && inv.RecurrenceID != "" {
+			return s.markMatchingTrashedUIDCancelledTx(ctx, q, workspace, cutoff, inv)
+		}
+		return nil
 	})
 }
 
@@ -327,8 +628,9 @@ func (s *Service) ApplyEmailInvitation(ctx context.Context, p *authctx.Principal
 // UIDs, never auto-applies COUNTER or DECLINECOUNTER messages, and never
 // mutates synced external or read-only calendars. On organizer cancellation it
 // deletes the event directly (skipping Trash, matching manual removal) and
-// records a cancellation tombstone. When applied, it records a move-proof entry
-// in calendar_auto_applied_invitations and returns applied=true.
+// records a cancellation tombstone (or marks a trashed declined copy canceled).
+// When applied, it records a move-proof entry in calendar_auto_applied_invitations
+// and returns applied=true.
 func (s *Service) AutoApplyEmailInvitation(ctx context.Context, workspaceID string, msg EmailInvitationMessage, inv Invitation) (bool, error) {
 	if strings.TrimSpace(workspaceID) == "" {
 		return false, nil
@@ -337,9 +639,10 @@ func (s *Service) AutoApplyEmailInvitation(ctx context.Context, workspaceID stri
 		return false, nil
 	}
 	applied := false
+	cutoff := s.trashCutoff()
 	err := s.store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
 		applied = false
-		view, err := invitationViewTx(ctx, q, workspaceID, msg, inv)
+		view, err := invitationViewTx(ctx, q, workspaceID, cutoff, msg, inv)
 		if err != nil {
 			return err
 		}
@@ -347,8 +650,26 @@ func (s *Service) AutoApplyEmailInvitation(ctx context.Context, workspaceID stri
 			return nil
 		}
 		_, local, err := invitationCopiesTx(ctx, q, workspaceID, inv, msg.AccountEmail)
-		if err != nil || local == nil {
+		if err != nil {
 			return err
+		}
+		trashed, err := trashedInvitationCopyTx(ctx, q, workspaceID, cutoff, inv, msg.AccountEmail)
+		if err != nil {
+			return err
+		}
+		if shouldUseTrashedInvitationCopy(ctx, local, trashed, inv) {
+			if err := s.applyEmailInvitationToTrashedTx(ctx, q, workspaceID, trashed, inv); err != nil {
+				s.logger.Warn("calendar: auto-apply invitation onto trashed copy failed", "workspace_id", workspaceID, "event_uid", inv.UID, "method", inv.Method, "error", err)
+				return nil
+			}
+			if err := s.recordAutoAppliedInvitationTx(ctx, q, workspaceID, inv, msg.From, msg.MessageIDHeader); err != nil {
+				return err
+			}
+			applied = true
+			return nil
+		}
+		if local == nil {
+			return nil
 		}
 		if inv.Method == MethodReply {
 			payload, _, err := ApplyReply(local.row.Ical, inv)
@@ -369,12 +690,23 @@ func (s *Service) AutoApplyEmailInvitation(ctx context.Context, workspaceID stri
 				if err := s.DeleteEventTx(ctx, q, OriginInvitation(), local.row); err != nil {
 					return err
 				}
+				if err := s.markMatchingTrashedUIDCancelledTx(ctx, q, workspaceID, cutoff, inv); err != nil {
+					return err
+				}
 				if err := s.rememberCancellationTx(ctx, q, workspaceID, inv); err != nil {
 					return err
 				}
 			} else {
+				if inv.Method == MethodRequest && inv.RecurrenceID == "" {
+					payload = s.preserveTrashedOccurrenceExclusionsTx(ctx, q, workspaceID, cutoff, inv.UID, payload)
+				}
 				if _, err := s.ReplaceEventTx(ctx, q, OriginInvitation(), local.row, local.row.CalendarID, payload); err != nil {
 					return err
+				}
+				if inv.Method == MethodCancel && inv.RecurrenceID != "" {
+					if err := s.markMatchingTrashedUIDCancelledTx(ctx, q, workspaceID, cutoff, inv); err != nil {
+						return err
+					}
 				}
 			}
 		}
@@ -385,6 +717,312 @@ func (s *Service) AutoApplyEmailInvitation(ctx context.Context, workspaceID stri
 		return nil
 	})
 	return applied, MapError(err)
+}
+
+func (s *Service) applyEmailInvitationToTrashedTx(ctx context.Context, q *sqlcgen.Queries, workspaceID string, trashed *trashedInvitationCopy, inv Invitation) error {
+	if trashed == nil {
+		return nil
+	}
+	if inv.Method == MethodCancel {
+		// Single-occurrence cancellation against a whole declined recurring
+		// series cancels only that occurrence inside the stored iCalendar
+		// (adding a STATUS:CANCELLED exception) without marking the whole
+		// series canceled, so accepting the series still works.
+		if inv.RecurrenceID != "" && trashed.row.TrashKind == TrashKindEvent && trashed.row.Recurring != 0 {
+			applied, deleted, err := ApplyInvitation(trashed.row.Ical, inv)
+			if err != nil {
+				return FieldsError(err)
+			}
+			if !deleted {
+				if err := q.UpdateCalendarEventTrashPayload(ctx, sqlcgen.UpdateCalendarEventTrashPayloadParams{
+					WorkspaceID:         workspaceID,
+					ID:                  trashed.row.ID,
+					Ical:                applied.Raw,
+					Summary:             applied.Summary,
+					StartsAt:            applied.Start,
+					UnresolvedStartZone: applied.StartZone,
+					EndsAt:              applied.End,
+					UnresolvedEndZone:   applied.EndZone,
+					EditableStart:       boolToInt64(applied.EditableStart),
+					Recurring:           boolToInt64(applied.Recurring),
+					RecurrenceMetaJson:  "",
+					CancelledAt:         "",
+				}); err != nil {
+					return err
+				}
+				return s.RecordChangeTx(ctx, q, workspaceID, "calendar_trash", trashed.row.ID, "", "", wsync.OpUpsert)
+			}
+		}
+		cancelledICal := markCancelledICal(trashed.row.Ical, inv)
+		if err := q.MarkCalendarEventTrashCancelled(ctx, sqlcgen.MarkCalendarEventTrashCancelledParams{
+			WorkspaceID: workspaceID,
+			ID:          trashed.row.ID,
+			Ical:        cancelledICal,
+			CancelledAt: db.FormatTime(s.clock.Now()),
+		}); err != nil {
+			return err
+		}
+		if err := s.RecordChangeTx(ctx, q, workspaceID, "calendar_trash", trashed.row.ID, "", "", wsync.OpUpsert); err != nil {
+			return err
+		}
+		if inv.RecurrenceID == "" {
+			return s.rememberCancellationTx(ctx, q, workspaceID, inv)
+		}
+		return nil
+	}
+	if inv.Method == MethodRequest {
+		if trashed.row.TrashKind == TrashKindOccurrence && inv.RecurrenceID != "" {
+			updatedPayload, updatedMetaJSON, err := applyOccurrenceRequestToTrashedSnapshot(trashed.row, inv, trashed.address)
+			if err != nil {
+				return FieldsError(err)
+			}
+			if err := q.UpdateCalendarEventTrashPayload(ctx, sqlcgen.UpdateCalendarEventTrashPayloadParams{
+				WorkspaceID:         workspaceID,
+				ID:                  trashed.row.ID,
+				Ical:                updatedPayload.Raw,
+				Summary:             updatedPayload.Summary,
+				StartsAt:            updatedPayload.Start,
+				UnresolvedStartZone: updatedPayload.StartZone,
+				EndsAt:              updatedPayload.End,
+				UnresolvedEndZone:   updatedPayload.EndZone,
+				EditableStart:       boolToInt64(updatedPayload.EditableStart),
+				Recurring:           boolToInt64(updatedPayload.Recurring),
+				RecurrenceMetaJson:  updatedMetaJSON,
+				CancelledAt:         "",
+			}); err != nil {
+				return err
+			}
+			return s.RecordChangeTx(ctx, q, workspaceID, "calendar_trash", trashed.row.ID, "", "", wsync.OpUpsert)
+		}
+		applied, deleted, err := ApplyInvitation(trashed.row.Ical, inv)
+		if err != nil {
+			return FieldsError(err)
+		}
+		if deleted {
+			return nil
+		}
+		if declinedApplied, derr := Respond(applied.Raw, trashed.address, ParticipationDeclined); derr == nil {
+			applied = declinedApplied
+		}
+		if err := q.UpdateCalendarEventTrashPayload(ctx, sqlcgen.UpdateCalendarEventTrashPayloadParams{
+			WorkspaceID:         workspaceID,
+			ID:                  trashed.row.ID,
+			Ical:                applied.Raw,
+			Summary:             applied.Summary,
+			StartsAt:            applied.Start,
+			UnresolvedStartZone: applied.StartZone,
+			EndsAt:              applied.End,
+			UnresolvedEndZone:   applied.EndZone,
+			EditableStart:       boolToInt64(applied.EditableStart),
+			Recurring:           boolToInt64(applied.Recurring),
+			RecurrenceMetaJson:  "",
+			CancelledAt:         "",
+		}); err != nil {
+			return err
+		}
+		return s.RecordChangeTx(ctx, q, workspaceID, "calendar_trash", trashed.row.ID, "", "", wsync.OpUpsert)
+	}
+	return nil
+}
+
+// applyOccurrenceRequestToTrashedSnapshot updates a partial-occurrence
+// Calendar Trash snapshot (both its standalone display iCalendar and
+// recurrence_meta_json's DetachedOverrideRaw / ExtraTimezonesRaw) from a newer
+// single-occurrence METHOD:REQUEST while preserving PARTSTAT=DECLINED.
+func applyOccurrenceRequestToTrashedSnapshot(trashed sqlcgen.CalendarEventTrash, inv Invitation, address string) (Payload, string, error) {
+	if inv.cal == nil || inv.RecurrenceID == "" {
+		return Payload{}, "", ErrInvitation
+	}
+	comp := savedComponent(inv.cal, inv.RecurrenceID)
+	if comp == nil {
+		events := inv.cal.Events()
+		if len(events) == 0 {
+			return Payload{}, "", ErrInvitation
+		}
+		comp = events[0].Component
+	}
+	overrideCal := ical.NewCalendar()
+	overrideCal.Props.SetText(ical.PropVersion, "2.0")
+	overrideCal.Props.SetText(ical.PropProductID, "-//Outpost//Calendar//EN")
+	for _, child := range inv.cal.Children {
+		if child.Name == ical.CompTimezone {
+			overrideCal.Children = append(overrideCal.Children, child)
+		}
+	}
+	evCopy := ical.NewComponent(ical.CompEvent)
+	for name, props := range comp.Props {
+		evCopy.Props[name] = props
+	}
+	if evCopy.Props.Get(ical.PropDateTimeStart) == nil {
+		if rid := comp.Props.Get(ical.PropRecurrenceID); rid != nil {
+			start := *rid
+			start.Name = ical.PropDateTimeStart
+			evCopy.Props.Set(&start)
+		}
+	}
+	overrideCal.Children = append(overrideCal.Children, evCopy)
+	overrideWithCalRaw, err := encodeCalendar(overrideCal)
+	if err != nil {
+		return Payload{}, "", err
+	}
+	if declined, derr := Respond(overrideWithCalRaw, address, ParticipationDeclined); derr == nil {
+		overrideWithCalRaw = declined.Raw
+	}
+	evComps := calendarComponents(overrideWithCalRaw, ical.CompEvent)
+	if len(evComps) == 0 {
+		return Payload{}, "", ErrInvitation
+	}
+	overrideRaw := evComps[0].raw
+	extraTZ := extractAllTimezonesRaw(overrideWithCalRaw)
+
+	var meta partialTrashMeta
+	if trashed.RecurrenceMetaJson != "" {
+		_ = json.Unmarshal([]byte(trashed.RecurrenceMetaJson), &meta)
+	}
+	meta.DetachedOverrideRaw = overrideRaw
+	if extraTZ != "" {
+		meta.ExtraTimezonesRaw = extraTZ
+	}
+	if meta.ParentUID == "" {
+		meta.ParentUID = inv.UID
+	}
+	metaBytes, err := json.Marshal(meta)
+	if err != nil {
+		return Payload{}, "", err
+	}
+
+	// Build the standalone display snapshot (clearSchedule) for calendar_event_trash.ical.
+	displayCal, err := decodeCalendar(overrideWithCalRaw)
+	if err != nil {
+		return Payload{}, "", err
+	}
+	events := displayCal.Events()
+	if len(events) == 0 {
+		return Payload{}, "", ErrInvitation
+	}
+	displayEvRaw := editComponent(events[0], overrideRaw, clearSchedule())
+	displayRaw := "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Outpost//Calendar//EN\r\n" + extraTZ + displayEvRaw + "END:VCALENDAR\r\n"
+	displayPayload, err := Inspect(displayRaw)
+	if err != nil {
+		return Payload{}, "", err
+	}
+	return displayPayload, string(metaBytes), nil
+}
+
+func trashedOccurrenceReplyICal(displayICal, recurrenceID, metaJSON string) string {
+	var meta partialTrashMeta
+	if metaJSON != "" && json.Unmarshal([]byte(metaJSON), &meta) == nil {
+		if meta.DetachedOverrideRaw != "" {
+			return "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Outpost//Calendar//EN\r\n" +
+				meta.ExtraTimezonesRaw + meta.DetachedOverrideRaw + "END:VCALENDAR\r\n"
+		}
+	}
+	if withRID, err := injectRecurrenceIDLine(displayICal, recurrenceID, meta.RecurrenceIDLine); err == nil {
+		return withRID
+	}
+	return displayICal
+}
+
+// preserveTrashedOccurrenceExclusionsTx re-applies EXDATE exclusions for any
+// active local declined single-occurrence Trash rows of uid when a whole-series
+// METHOD:REQUEST update replaces the live series, so updating the series never
+// resurrects a declined date onto the live Calendar grid.
+func (s *Service) preserveTrashedOccurrenceExclusionsTx(ctx context.Context, q *sqlcgen.Queries, workspaceID, cutoff, uid string, payload Payload) Payload {
+	if !payload.Recurring || uid == "" {
+		return payload
+	}
+	rows, err := q.ListCalendarEventTrashByUID(ctx, sqlcgen.ListCalendarEventTrashByUIDParams{
+		WorkspaceID: workspaceID,
+		Uid:         uid,
+		Cutoff:      cutoff,
+	})
+	if err != nil {
+		return payload
+	}
+	current := payload
+	for _, row := range rows {
+		if row.TrashKind != TrashKindOccurrence || row.TrashReason != TrashReasonDecline || row.CancelledAt != "" || row.RecurrenceID == "" {
+			continue
+		}
+		if row.CalendarID.Valid {
+			if cal, cerr := q.GetCalendar(ctx, sqlcgen.GetCalendarParams{WorkspaceID: workspaceID, ID: row.CalendarID.String}); cerr == nil && (cal.ReadOnly || cal.SyncConnectionID.Valid) {
+				continue
+			}
+		}
+		if updated, cerr := ChangeOccurrence(ctx, current.Raw, row.RecurrenceID, nil); cerr == nil {
+			current = updated
+		}
+	}
+	return current
+}
+
+func (s *Service) markMatchingTrashedUIDCancelledTx(ctx context.Context, q *sqlcgen.Queries, workspaceID, cutoff string, inv Invitation) error {
+	rows, err := q.ListCalendarEventTrashByUID(ctx, sqlcgen.ListCalendarEventTrashByUIDParams{
+		WorkspaceID: workspaceID,
+		Uid:         inv.UID,
+		Cutoff:      cutoff,
+	})
+	if err != nil {
+		return err
+	}
+	nowStr := db.FormatTime(s.clock.Now())
+	for _, row := range rows {
+		if row.CancelledAt != "" {
+			continue
+		}
+		// Never overwrite Trash rows belonging to synced or read-only Calendars
+		// from Mail cancel processing (synced lifecycle is managed by sync).
+		if row.CalendarID.Valid {
+			cal, err := q.GetCalendar(ctx, sqlcgen.GetCalendarParams{
+				WorkspaceID: workspaceID,
+				ID:          row.CalendarID.String,
+			})
+			if err != nil && !errors.Is(err, sql.ErrNoRows) {
+				return err
+			}
+			if err == nil && (cal.ReadOnly || cal.SyncConnectionID.Valid) {
+				continue
+			}
+		}
+		if inv.RecurrenceID != "" && !(row.TrashKind == TrashKindOccurrence && utcInstant(row.RecurrenceID) == inv.RecurrenceID) {
+			continue
+		}
+		if err := q.MarkCalendarEventTrashCancelled(ctx, sqlcgen.MarkCalendarEventTrashCancelledParams{
+			WorkspaceID: workspaceID,
+			ID:          row.ID,
+			Ical:        markCancelledICal(row.Ical, inv),
+			CancelledAt: nowStr,
+		}); err != nil {
+			return err
+		}
+		if err := s.RecordChangeTx(ctx, q, workspaceID, "calendar_trash", row.ID, "", "", wsync.OpUpsert); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func markCancelledICal(stored string, inv Invitation) string {
+	cal, err := decodeCalendar(stored)
+	if err != nil {
+		return stored
+	}
+	for _, ev := range cal.Events() {
+		ev.Props.SetText(ical.PropStatus, "CANCELLED")
+		seq, _ := componentVersion(ev.Component)
+		if inv.Sequence > seq {
+			seq = inv.Sequence
+		}
+		ev.Props.SetText(ical.PropSequence, strconv.Itoa(seq))
+		if !inv.Stamp.IsZero() {
+			ev.Props.SetDateTime(ical.PropDateTimeStamp, inv.Stamp.UTC())
+		}
+	}
+	encoded, err := encodeCalendar(cal)
+	if err != nil {
+		return stored
+	}
+	return encoded
 }
 
 // CounterEmailInvitation saves the event at its original time if unsaved,
@@ -416,30 +1054,91 @@ func (s *Service) CounterEmailInvitation(ctx context.Context, p *authctx.Princip
 	proposal.RecurrenceID = effectiveRID
 
 	remember := false
+	cutoff := s.trashCutoff()
 	err = s.writeTx(ctx, p, func(ctx context.Context, q *sqlcgen.Queries, workspace string) error {
 		synced, local, err := invitationCopiesTx(ctx, q, workspace, inv, msg.AccountEmail)
 		if err != nil {
 			return err
 		}
+		var trashed *trashedInvitationCopy
+		if synced == nil {
+			trashed, err = trashedInvitationCopyTx(ctx, q, workspace, cutoff, inv, msg.AccountEmail)
+			if err != nil {
+				return err
+			}
+		}
+		useTrashed := synced == nil && shouldUseTrashedInvitationCopy(ctx, local, trashed, inv)
 		view := EmailInvitationView{
 			State:   "new",
 			Trusted: sameInvitationAddress(msg.From, inv.Organizer.Address),
 		}
-		if local != nil {
+		switch {
+		case useTrashed:
+			view.State = map[InvitationOrder]string{
+				InvitationNewer: "newer", InvitationSame: "current", InvitationOlder: "outdated",
+			}[CompareInvitation(trashed.row.Ical, inv)]
+			if (trashed.row.CancelledAt != "" || (inv.RecurrenceID != "" && isOccurrenceCancelledInICal(trashed.row.Ical, inv.RecurrenceID))) && view.State != "newer" {
+				view.cancelled = true
+				view.State = "outdated"
+			}
+		case local != nil:
 			view.State = map[InvitationOrder]string{
 				InvitationNewer: "newer", InvitationSame: "current", InvitationOlder: "outdated",
 			}[CompareInvitation(local.row.Ical, inv)]
-		} else if synced == nil {
+		case synced == nil:
 			if view.cancelled, err = cancelledInvitationTx(ctx, q, workspace, inv); err != nil {
 				return err
 			}
 		}
-		if allowed, reason := canCounterEmailInvitation(ctx, view, inv, msg, synced, local); !allowed {
+		var activeLocal *invitationCopy
+		var activeTrashed *trashedInvitationCopy
+		if useTrashed {
+			activeTrashed = trashed
+		} else {
+			activeLocal = local
+		}
+		if allowed, reason := canCounterEmailInvitation(ctx, view, inv, msg, synced, activeLocal, activeTrashed); !allowed {
 			return httpx.NewProblem(409, "cannot_counter", reason)
 		}
 		var row sqlcgen.CalendarEvent
 		var address string
-		if local != nil {
+		switch {
+		case useTrashed:
+			restoreCalID := ""
+			if calendarID != "" {
+				if _, err := invitationCalendarTx(ctx, q, workspace, calendarID); err != nil {
+					return err
+				}
+				restoreCalID = calendarID
+			}
+			trashedFull, err := q.GetCalendarEventTrash(ctx, sqlcgen.GetCalendarEventTrashParams{
+				WorkspaceID: workspace,
+				ID:          trashed.row.ID,
+				Cutoff:      cutoff,
+			})
+			if err != nil {
+				return err
+			}
+			restored, err := s.restoreTrashEventRowTx(ctx, q, workspace, trashedFull, restoreCalID)
+			if err != nil {
+				return err
+			}
+			row, address = restored, trashed.address
+			if view.State == "newer" && view.Trusted {
+				applied, deleted, err := ApplyInvitation(row.Ical, inv)
+				if err != nil {
+					return FieldsError(err)
+				}
+				if !deleted {
+					if inv.RecurrenceID == "" {
+						applied = s.preserveTrashedOccurrenceExclusionsTx(ctx, q, workspace, cutoff, inv.UID, applied)
+					}
+					if row, err = s.ReplaceEventTx(ctx, q, OriginInvitation(), row, row.CalendarID, applied); err != nil {
+						return err
+					}
+				}
+			}
+		case local != nil:
 			row, address = local.row, local.address
 			if view.State == "newer" && view.Trusted {
 				applied, deleted, err := ApplyInvitation(row.Ical, inv)
@@ -447,12 +1146,15 @@ func (s *Service) CounterEmailInvitation(ctx context.Context, p *authctx.Princip
 					return FieldsError(err)
 				}
 				if !deleted {
+					if inv.RecurrenceID == "" {
+						applied = s.preserveTrashedOccurrenceExclusionsTx(ctx, q, workspace, cutoff, inv.UID, applied)
+					}
 					if row, err = s.ReplaceEventTx(ctx, q, OriginInvitation(), row, row.CalendarID, applied); err != nil {
 						return err
 					}
 				}
 			}
-		} else {
+		default:
 			cal, err := invitationCalendarTx(ctx, q, workspace, calendarID)
 			if err != nil {
 				return err
@@ -493,8 +1195,9 @@ func (s *Service) CounterEmailInvitation(ctx context.Context, p *authctx.Princip
 // METHOD:REQUEST to all attendees via the Organize pipeline, and records
 // decision = 'accepted' in calendar_counter_decisions.
 func (s *Service) AcceptCounterProposal(ctx context.Context, p *authctx.Principal, msg EmailInvitationMessage, inv Invitation) error {
+	cutoff := s.trashCutoff()
 	return s.writeTx(ctx, p, func(ctx context.Context, q *sqlcgen.Queries, workspace string) error {
-		view, err := invitationViewTx(ctx, q, workspace, msg, inv)
+		view, err := invitationViewTx(ctx, q, workspace, cutoff, msg, inv)
 		if err != nil {
 			return err
 		}
@@ -559,8 +1262,9 @@ func (s *Service) AcceptCounterProposal(ctx context.Context, p *authctx.Principa
 // METHOD:DECLINECOUNTER to the proposing guest, and records decision =
 // 'declined' in calendar_counter_decisions.
 func (s *Service) DeclineCounterProposal(ctx context.Context, p *authctx.Principal, msg EmailInvitationMessage, inv Invitation, comment string) error {
+	cutoff := s.trashCutoff()
 	return s.writeTx(ctx, p, func(ctx context.Context, q *sqlcgen.Queries, workspace string) error {
-		view, err := invitationViewTx(ctx, q, workspace, msg, inv)
+		view, err := invitationViewTx(ctx, q, workspace, cutoff, msg, inv)
 		if err != nil {
 			return err
 		}
@@ -717,6 +1421,137 @@ func invitationCopiesTx(ctx context.Context, q *sqlcgen.Queries, workspaceID str
 	return synced, local, nil
 }
 
+type trashedInvitationCopy struct {
+	row     sqlcgen.CalendarEventTrash
+	address string
+}
+
+// trashedInvitationCopyTx finds a non-expired local declined (or canceled
+// declined) copy of inv in calendar_event_trash matching accountEmail.
+func trashedInvitationCopyTx(ctx context.Context, q *sqlcgen.Queries, workspaceID, cutoff string, inv Invitation, accountEmail string) (*trashedInvitationCopy, error) {
+	rows, err := q.ListCalendarEventTrashByUID(ctx, sqlcgen.ListCalendarEventTrashByUIDParams{
+		WorkspaceID: workspaceID,
+		Uid:         inv.UID,
+		Cutoff:      cutoff,
+	})
+	if err != nil {
+		return nil, err
+	}
+	var seriesFallback *trashedInvitationCopy
+	for _, row := range rows {
+		if row.CalendarID.Valid {
+			cal, err := q.GetCalendar(ctx, sqlcgen.GetCalendarParams{
+				WorkspaceID: workspaceID,
+				ID:          row.CalendarID.String,
+			})
+			if err != nil && !errors.Is(err, sql.ErrNoRows) {
+				return nil, err
+			}
+			if err == nil && (cal.ReadOnly || cal.SyncConnectionID.Valid) {
+				continue
+			}
+		}
+		// Match strictly against accountEmail so one Mail Account's decline
+		// never leaks onto another Mail Account's invite card or sends a reply
+		// for the wrong attendee address.
+		if row.InvitationJson != "" {
+			var snap trashedInvitationSnapshot
+			if json.Unmarshal([]byte(row.InvitationJson), &snap) == nil && snap.AttendeeAddress != "" {
+				if !sameInvitationAddress(snap.AttendeeAddress, accountEmail) {
+					continue
+				}
+			}
+		}
+		part := Participation(row.Ical, accountEmail)
+		isDeclined := part == ParticipationDeclined ||
+			(row.CancelledAt != "" && part != "") ||
+			(row.TrashReason == TrashReasonDecline && part != "")
+		if !isDeclined {
+			continue
+		}
+		candidate := &trashedInvitationCopy{row: row, address: accountEmail}
+		if inv.RecurrenceID != "" {
+			if row.TrashKind == TrashKindOccurrence && utcInstant(row.RecurrenceID) == inv.RecurrenceID {
+				return candidate, nil
+			}
+			if row.TrashKind == TrashKindEvent {
+				cal, cerr := decodeCalendar(row.Ical)
+				if cerr != nil {
+					continue
+				}
+				if hasExactRecurrenceID(cal, inv.RecurrenceID) {
+					return candidate, nil
+				}
+				if hasMasterEvent(cal) && seriesFallback == nil {
+					seriesFallback = candidate
+				}
+			}
+			continue
+		}
+		if row.TrashKind == TrashKindEvent {
+			cal, cerr := decodeCalendar(row.Ical)
+			if cerr != nil {
+				continue
+			}
+			if hasMasterEvent(cal) {
+				return candidate, nil
+			}
+		}
+	}
+	return seriesFallback, nil
+}
+
+func hasExactRecurrenceID(cal *ical.Calendar, recurrenceID string) bool {
+	if cal == nil || recurrenceID == "" {
+		return false
+	}
+	want := utcInstant(recurrenceID)
+	clocks := newOccurrenceClocks(cal, maxCalendarWall(cal).AddDate(0, 0, 2))
+	for _, ev := range cal.Events() {
+		rid := ev.Props.Get(ical.PropRecurrenceID)
+		if rid == nil {
+			continue
+		}
+		if sameRecurrenceID(rid, want) {
+			return true
+		}
+		if key, ok := recurrencePropKey(rid, &clocks); ok && key == want {
+			return true
+		}
+	}
+	return false
+}
+
+func isOccurrenceCancelledInICal(raw, recurrenceID string) bool {
+	if raw == "" || recurrenceID == "" {
+		return false
+	}
+	cal, err := decodeCalendar(raw)
+	if err != nil {
+		return false
+	}
+	comp := savedComponent(cal, recurrenceID)
+	if comp == nil || comp.Props.Get(ical.PropRecurrenceID) == nil {
+		return false
+	}
+	return cancelled(ical.Event{Component: comp})
+}
+
+func shouldUseTrashedInvitationCopy(ctx context.Context, local *invitationCopy, trashed *trashedInvitationCopy, inv Invitation) bool {
+	if trashed == nil {
+		return false
+	}
+	if local == nil {
+		return true
+	}
+	if inv.RecurrenceID != "" && trashed.row.TrashKind == TrashKindOccurrence {
+		if _, err := readSeriesSelection(ctx, local.row.Ical, inv.RecurrenceID); err != nil {
+			return true
+		}
+	}
+	return false
+}
+
 // cancelledInvitationTx reports whether a cancellation applied from email
 // deleted the event after this invitation was sent.
 func cancelledInvitationTx(ctx context.Context, q *sqlcgen.Queries, workspaceID string, inv Invitation) (bool, error) {
@@ -747,7 +1582,7 @@ func sameInvitationAddress(a, b string) bool {
 	return a != "" && b != "" && AttendeeKey(strings.TrimSpace(a)) == AttendeeKey(strings.TrimSpace(b))
 }
 
-func invitationViewTx(ctx context.Context, q *sqlcgen.Queries, workspaceID string, msg EmailInvitationMessage, inv Invitation) (EmailInvitationView, error) {
+func invitationViewTx(ctx context.Context, q *sqlcgen.Queries, workspaceID, cutoff string, msg EmailInvitationMessage, inv Invitation) (EmailInvitationView, error) {
 	view := EmailInvitationView{
 		Method: inv.Method, UID: inv.UID, Summary: inv.Event.Summary, Start: inv.Event.Start, End: inv.Event.End,
 		AllDay: len(inv.Event.Start) == len(time.DateOnly), Comment: inv.Comment, Location: inv.Event.Location,
@@ -779,7 +1614,15 @@ func invitationViewTx(ctx context.Context, q *sqlcgen.Queries, workspaceID strin
 	if err != nil {
 		return view, err
 	}
-	if synced == nil && local == nil && inv.Method == MethodRequest {
+	var trashed *trashedInvitationCopy
+	if synced == nil {
+		trashed, err = trashedInvitationCopyTx(ctx, q, workspaceID, cutoff, inv, msg.AccountEmail)
+		if err != nil {
+			return view, err
+		}
+	}
+	useTrashed := synced == nil && shouldUseTrashedInvitationCopy(ctx, local, trashed, inv)
+	if synced == nil && local == nil && !useTrashed && inv.Method == MethodRequest {
 		if view.cancelled, err = cancelledInvitationTx(ctx, q, workspaceID, inv); err != nil {
 			return view, err
 		}
@@ -794,7 +1637,53 @@ func invitationViewTx(ctx context.Context, q *sqlcgen.Queries, workspaceID strin
 	if attendee, ok := inv.Attendee(msg.AccountEmail); ok {
 		view.Status = attendee.Status
 	}
-	if saved != nil {
+	var activeLocal *invitationCopy
+	var activeTrashed *trashedInvitationCopy
+	if useTrashed {
+		activeTrashed = trashed
+		calID := trashed.row.CalendarID.String
+		if calID == "" {
+			calID = trashed.row.OriginalCalendarID
+		}
+		isCancelled := trashed.row.CancelledAt != "" ||
+			(inv.RecurrenceID != "" && isOccurrenceCancelledInICal(trashed.row.Ical, inv.RecurrenceID))
+		view.Saved = &EmailInvitationSaved{
+			EventID:    trashed.row.ID,
+			CalendarID: calID,
+			Synced:     false,
+			Trashed:    true,
+			Cancelled:  isCancelled,
+		}
+		if status := Participation(trashed.row.Ical, trashed.address); status != "" {
+			view.Status = status
+		} else if status := savedInvitationParticipation(trashed.row.Ical, trashed.address, inv.RecurrenceID); status != "" {
+			view.Status = status
+		}
+		switch CompareInvitation(trashed.row.Ical, inv) {
+		case InvitationNewer:
+			view.State = "newer"
+		case InvitationSame:
+			view.State = "current"
+		default:
+			view.State = "outdated"
+		}
+		if isCancelled && inv.Method == MethodRequest && view.State != "newer" {
+			view.cancelled = true
+			view.State = "outdated"
+		}
+		if inv.Method == MethodRequest && !view.cancelled && view.State == "newer" {
+			if trashed.row.TrashKind == TrashKindOccurrence && inv.RecurrenceID != "" {
+				if remoteRaw, cerr := occurrenceComparableRaw(inv.cal, inv.RecurrenceID); cerr == nil {
+					view.Changes = ChangedFields(remoteRaw, trashed.row.Ical)
+				}
+			} else if inv.Stored != "" {
+				view.Changes = invitationChangedFields(ctx, inv, trashed.row.Ical)
+			}
+		}
+	} else if saved != nil {
+		if !saved.synced {
+			activeLocal = saved
+		}
 		view.Saved = &EmailInvitationSaved{EventID: saved.row.ID, CalendarID: saved.row.CalendarID, Synced: saved.synced}
 		if status := savedInvitationParticipation(saved.row.Ical, saved.address, inv.RecurrenceID); status != "" {
 			view.Status = status
@@ -860,9 +1749,9 @@ func invitationViewTx(ctx context.Context, q *sqlcgen.Queries, workspaceID strin
 			}
 		}
 	}
-	view.CanReply, view.ReplyBlocked = canReplyEmailInvitation(ctx, view, inv, msg, synced, local)
-	view.CanCounter, view.CounterBlocked = canCounterEmailInvitation(ctx, view, inv, msg, synced, local)
-	view.CanApply = canApplyEmailInvitation(view, inv, local)
+	view.CanReply, view.ReplyBlocked = canReplyEmailInvitation(ctx, view, inv, msg, synced, activeLocal, activeTrashed, false)
+	view.CanCounter, view.CounterBlocked = canCounterEmailInvitation(ctx, view, inv, msg, synced, activeLocal, activeTrashed)
+	view.CanApply = canApplyEmailInvitation(view, inv, activeLocal, activeTrashed)
 	if view.Trusted && (inv.Method == MethodRequest || inv.Method == MethodCancel || inv.Method == MethodReply) {
 		if view.AutoApplied, err = autoAppliedTx(ctx, q, workspaceID, inv, msg.From, msg.MessageIDHeader); err != nil {
 			return view, err
@@ -949,7 +1838,7 @@ func occurrenceComparableRaw(cal *ical.Calendar, recurrenceID string) (string, e
 	return encodeCalendar(shown)
 }
 
-func canReplyEmailInvitation(ctx context.Context, view EmailInvitationView, inv Invitation, msg EmailInvitationMessage, synced, local *invitationCopy) (bool, string) {
+func canReplyEmailInvitation(ctx context.Context, view EmailInvitationView, inv Invitation, msg EmailInvitationMessage, synced, local *invitationCopy, trashed *trashedInvitationCopy, allowWithoutSMTP bool) (bool, string) {
 	switch {
 	case inv.Method != MethodRequest:
 		return false, ""
@@ -966,10 +1855,15 @@ func canReplyEmailInvitation(ctx context.Context, view EmailInvitationView, inv 
 		return false, "The organizer cancelled this event."
 	case view.State == "outdated":
 		return false, "A newer version of this invitation is in your Calendar. Answer it there."
-	case local == nil && inv.Stored == "":
+	case local == nil && trashed == nil && inv.Stored == "":
 		return false, "This message changes one occurrence of an event that isn't in your Calendar."
 	}
-	if local != nil {
+	if trashed != nil {
+		saved, err := SavedInvitation(trashed.row.Ical)
+		if err != nil || !sameInvitationAddress(saved.Organizer.Address, inv.Organizer.Address) {
+			return false, "This invitation's organizer doesn't match the event in your Calendar."
+		}
+	} else if local != nil {
 		saved, err := SavedInvitation(local.row.Ical)
 		if err != nil || !sameInvitationAddress(saved.Organizer.Address, inv.Organizer.Address) {
 			return false, "This invitation's organizer doesn't match the event in your Calendar."
@@ -988,18 +1882,36 @@ func canReplyEmailInvitation(ctx context.Context, view EmailInvitationView, inv 
 	if _, ok := inv.Attendee(msg.AccountEmail); !ok {
 		return false, "You can't answer from here: " + msg.AccountEmail + " isn't on this invitation's guest list."
 	}
-	if !msg.AccountCanSend {
+	if !allowWithoutSMTP && !msg.AccountCanSend {
 		return false, "Set up sending for " + msg.AccountEmail + " in Mail settings to answer invitations."
 	}
 	return true, ""
 }
 
 // canApplyEmailInvitation reports whether an update, cancellation or reply may
-// change the saved local copy: it must come from the organizer (or the replying
-// attendee) and be newer than the copy. A synced copy is updated by its
-// provider.
-func canApplyEmailInvitation(view EmailInvitationView, inv Invitation, local *invitationCopy) bool {
-	if local == nil || view.Saved == nil || view.Saved.Synced || !view.Trusted {
+// change the saved local copy (live or trashed declined): it must come from
+// the organizer (or the replying attendee) and be newer than the copy. A synced
+// copy is updated by its provider.
+func canApplyEmailInvitation(view EmailInvitationView, inv Invitation, local *invitationCopy, trashed *trashedInvitationCopy) bool {
+	if view.Saved == nil || view.Saved.Synced || !view.Trusted {
+		return false
+	}
+	if trashed != nil {
+		if trashed.row.CancelledAt != "" && view.State != "newer" {
+			return false
+		}
+		saved, err := SavedInvitation(trashed.row.Ical)
+		if err != nil || !sameInvitationAddress(saved.Organizer.Address, inv.Organizer.Address) {
+			return false
+		}
+		switch inv.Method {
+		case MethodRequest, MethodCancel:
+			return view.State == "newer"
+		default:
+			return false
+		}
+	}
+	if local == nil {
 		return false
 	}
 	saved, err := SavedInvitation(local.row.Ical)
@@ -1025,7 +1937,7 @@ func canApplyEmailInvitation(view EmailInvitationView, inv Invitation, local *in
 	}
 }
 
-func canCounterEmailInvitation(ctx context.Context, view EmailInvitationView, inv Invitation, msg EmailInvitationMessage, synced, local *invitationCopy) (bool, string) {
+func canCounterEmailInvitation(ctx context.Context, view EmailInvitationView, inv Invitation, msg EmailInvitationMessage, synced, local *invitationCopy, trashed *trashedInvitationCopy) (bool, string) {
 	switch {
 	case inv.Method != MethodRequest:
 		return false, ""
@@ -1037,10 +1949,15 @@ func canCounterEmailInvitation(ctx context.Context, view EmailInvitationView, in
 		return false, "The organizer cancelled this event."
 	case view.State == "outdated":
 		return false, "A newer version of this invitation is in your Calendar. Propose a new time from there."
-	case local == nil && inv.Stored == "":
+	case local == nil && trashed == nil && inv.Stored == "":
 		return false, "This message changes one occurrence of an event that isn't in your Calendar."
 	}
-	if local != nil {
+	if trashed != nil {
+		saved, err := SavedInvitation(trashed.row.Ical)
+		if err != nil || !sameInvitationAddress(saved.Organizer.Address, inv.Organizer.Address) {
+			return false, "This invitation's organizer doesn't match the event in your Calendar."
+		}
+	} else if local != nil {
 		saved, err := SavedInvitation(local.row.Ical)
 		if err != nil || !sameInvitationAddress(saved.Organizer.Address, inv.Organizer.Address) {
 			return false, "This invitation's organizer doesn't match the event in your Calendar."

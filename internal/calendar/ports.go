@@ -98,6 +98,7 @@ type InvitationReplyMessage struct {
 	To             Party
 	Status         string
 	Summary        string
+	Comment        string
 	Calendar       []byte
 	InReplyTo      string
 	References     []string
