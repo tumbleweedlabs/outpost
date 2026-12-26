@@ -104,6 +104,10 @@ function ToastCard({ toast, reduceMotionMode }: ToastCardProps) {
   const progress = useSharedValue(0);
   const lastAnnouncedRevisionRef = useRef(0);
 
+  const actionLabelsSummary = isMultiAction
+    ? `Actions: ${resolvedActions.map((act) => act.label).join(', ')}`
+    : null;
+
   useEffect(() => {
     if (closing) {
       return;
@@ -112,13 +116,13 @@ function ToastCard({ toast, reduceMotionMode }: ToastCardProps) {
       return;
     }
     lastAnnouncedRevisionRef.current = revision;
-    const announcement = [toast.message, toast.detail ?? null]
+    const announcement = [toast.message, toast.detail ?? null, actionLabelsSummary]
       .filter(Boolean)
       .join('. ');
     if (typeof AccessibilityInfo.announceForAccessibility === 'function') {
       AccessibilityInfo.announceForAccessibility(announcement);
     }
-  }, [closing, toast.detail, toast.message, revision]);
+  }, [closing, toast.detail, toast.message, actionLabelsSummary, revision]);
 
   // Depend strictly on primitive lifecycle fields so adding/closing a sibling
   // toast never cancels or restarts this card's spring animation.
@@ -293,7 +297,7 @@ function ToastCard({ toast, reduceMotionMode }: ToastCardProps) {
           </View>
           <View
             testID="toast-actions"
-            style={[styles.actionsRow, { gap: spacing.xs }]}
+            style={[styles.actionsRow, { gap: spacing.sm }]}
           >
             {resolvedActions.map((act, index) => {
               const isSecondary = act.tone === 'secondary';
@@ -306,16 +310,21 @@ function ToastCard({ toast, reduceMotionMode }: ToastCardProps) {
                   testID={actionTestId}
                   accessibilityRole="button"
                   accessibilityLabel={act.label}
+                  accessibilityState={{ disabled: toast.actionPending }}
+                  disabled={toast.actionPending}
+                  hitSlop={4}
                   onPress={() => triggerToastAction(id, index)}
                   style={({ pressed }) => [
                     styles.multiActionButton,
                     {
                       borderRadius: buttonRadius,
-                      backgroundColor: pressed
-                        ? colors.bgHover
-                        : isSecondary
-                          ? 'transparent'
-                          : colors.accentSoft,
+                      opacity: toast.actionPending ? 0.5 : 1,
+                      backgroundColor:
+                        pressed && !toast.actionPending
+                          ? colors.bgHover
+                          : isSecondary
+                            ? 'transparent'
+                            : colors.accentSoft,
                       borderColor: isSecondary ? colors.borderHairline : 'transparent',
                       borderWidth: isSecondary ? 1 : 0,
                     },
@@ -481,9 +490,9 @@ const styles = StyleSheet.create({
     alignItems: 'center',
   },
   multiActionButton: {
-    minHeight: 32,
-    paddingHorizontal: 10,
-    paddingVertical: 5,
+    minHeight: 40,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
     alignItems: 'center',
     justifyContent: 'center',
     flexShrink: 0,

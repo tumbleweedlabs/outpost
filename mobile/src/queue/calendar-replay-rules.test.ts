@@ -16,6 +16,7 @@ import {
   CALENDAR_QUEUE_ERROR_CODES,
   CalendarResponseCapabilityRequiredError,
   CalendarRsvpV2CapabilityRequiredError,
+  MAX_DECLINE_COMMENT_LENGTH,
   ONLINE_ONLY_CALENDAR_ACTIONS,
   OnlineOnlyCalendarActionError,
   assertCalendarActionQueueable,
@@ -1068,8 +1069,8 @@ describe('Wave 2 Calendar Pending Changes replay rules (#1113)', () => {
       }),
     ).rejects.toThrow(OnlineOnlyCalendarActionError);
 
-    // 2. Delete-prompt decline with note queues as calendar.event.respond (NOT calendar.event.delete)
-    // and preserves notify + comment across a 412 ETag retry with the exact same Idempotency-Key.
+    // 2. Delete-prompt decline with note queues as calendar.event.respond (NOT calendar.event.delete),
+    // omits redundant notify: true, and preserves comment across a 412 ETag retry with the exact same Idempotency-Key.
     const deleteDeclineWithNote = await enqueueCalendarEventDelete(engine, stagingStore, {
       serverEventId: 'evt_del_decline_note',
       ifMatch: '"ddn-v1"',
@@ -1080,6 +1081,7 @@ describe('Wave 2 Calendar Pending Changes replay rules (#1113)', () => {
     expect(deleteDeclineWithNote).not.toBeNull();
     expect(deleteDeclineWithNote!.action).toBe(CALENDAR_PENDING_ACTIONS.EVENT_RESPOND);
     expect(isValidUuid(deleteDeclineWithNote!.idempotencyKey)).toBe(true);
+    expect((deleteDeclineWithNote!.payload as CalendarEventRespondPayload).notify).toBeUndefined();
 
     // 3. Delete-prompt quiet decline (notify: false) queues as calendar.event.respond and drops any comment.
     const quietDecline = await enqueueCalendarEventDelete(engine, stagingStore, {
@@ -1154,14 +1156,13 @@ describe('Wave 2 Calendar Pending Changes replay rules (#1113)', () => {
     expect(notePosts[1]!.headers.get('If-Match')).toBe('"resp-v2"');
     expect(notePosts[0]!.body).toEqual({
       status: 'declined',
-      notify: true,
       comment: 'Double-booked with client call',
     });
     expect(notePosts[1]!.body).toEqual({
       status: 'declined',
-      notify: true,
       comment: 'Double-booked with client call',
     });
+    expect('notify' in (notePosts[0]!.body as Record<string, unknown>)).toBe(false);
 
     // Verify quiet decline: 412 -> GET -> retry POST with SAME Idempotency-Key, notify: false, and NO comment.
     const quietPosts = requests.filter(
@@ -1271,5 +1272,110 @@ describe('Wave 2 Calendar Pending Changes replay rules (#1113)', () => {
       '/api/v1/calendar/events/evt_degraded/response',
     );
     expect(requests[0]!.body).toEqual({ status: 'declined' });
+  });
+
+  it('treats 404/410 as clean success on offline declines (direct POST and 412 re-read), rejects decline + followingTasksAction: "delete", and enforces the 2,000-character comment cap (#1434)', async () => {
+    capabilities = [
+      MOBILE_CAPABILITIES.CALENDAR_RESPONSE_IDEMPOTENCY,
+      MOBILE_CAPABILITIES.CALENDAR_RSVP_V2,
+    ];
+
+    // 1. Rejects combining decline with followingTasksAction: 'delete'.
+    await expect(
+      enqueueCalendarEventDelete(engine, stagingStore, {
+        serverEventId: 'evt_follow_del',
+        ifMatch: '"fd-v1"',
+        isRecurring: false,
+        followingTasksAction: 'delete',
+        decline: { notify: false },
+        capabilities,
+      }),
+    ).rejects.toThrow(/followingTasksAction/i);
+
+    // 2. Enforces 2,000 Unicode character comment cap at enqueue.
+    const maxNote = 'a'.repeat(MAX_DECLINE_COMMENT_LENGTH);
+    const overMaxNote = 'a'.repeat(MAX_DECLINE_COMMENT_LENGTH + 1);
+    await expect(
+      enqueueCalendarEventResponse(engine, stagingStore, {
+        serverEventId: 'evt_long_note',
+        status: 'declined',
+        comment: overMaxNote,
+        ifMatch: '"ln-v1"',
+        isRecurring: false,
+        capabilities,
+      }),
+    ).rejects.toThrow(/2,000/);
+
+    // 2,000 chars is accepted cleanly.
+    const okLongNote = await enqueueCalendarEventResponse(engine, stagingStore, {
+      serverEventId: 'evt_ok_note',
+      status: 'declined',
+      comment: maxNote,
+      ifMatch: '"okn-v1"',
+      isRecurring: false,
+      capabilities,
+    });
+    expect((okLongNote.payload as CalendarEventRespondPayload).comment).toBe(maxNote);
+    await engine.discardItem(okLongNote.id);
+
+    // 3. Offline declines hitting 404/410 directly on POST /response or during 412 GET re-read
+    // resolve cleanly as succeeded instead of landing in SyncIssuesSheet, while accepted still fails on 404.
+    responder = (req) => {
+      const pathname = new URL(req.url).pathname;
+      if (req.method === 'POST' && pathname === '/api/v1/calendar/events/evt_dec_404/response') {
+        return jsonResponse({ status: 404, code: 'not_found' }, 404);
+      }
+      if (req.method === 'POST' && pathname === '/api/v1/calendar/events/evt_dec_410/response') {
+        return jsonResponse({ status: 410, code: 'gone' }, 410);
+      }
+      if (req.method === 'POST' && pathname === '/api/v1/calendar/events/evt_dec_412_404/response') {
+        return jsonResponse({ status: 412, code: 'precondition_failed' }, 412);
+      }
+      if (req.method === 'GET' && pathname === '/api/v1/calendar/events/evt_dec_412_404') {
+        return jsonResponse({ status: 404, code: 'not_found' }, 404);
+      }
+      if (req.method === 'POST' && pathname === '/api/v1/calendar/events/evt_acc_404/response') {
+        return jsonResponse({ status: 404, code: 'not_found' }, 404);
+      }
+      throw new Error(`Unexpected request: ${req.method} ${req.url}`);
+    };
+
+    await enqueueCalendarEventResponse(engine, stagingStore, {
+      serverEventId: 'evt_dec_404',
+      status: 'declined',
+      notify: false,
+      ifMatch: '"d404-v1"',
+      isRecurring: false,
+      capabilities,
+    });
+    await enqueueCalendarEventResponse(engine, stagingStore, {
+      serverEventId: 'evt_dec_410',
+      status: 'declined',
+      ifMatch: '"d410-v1"',
+      isRecurring: false,
+      capabilities,
+    });
+    await enqueueCalendarEventResponse(engine, stagingStore, {
+      serverEventId: 'evt_dec_412_404',
+      status: 'declined',
+      ifMatch: '"d412-v1"',
+      isRecurring: false,
+      capabilities,
+    });
+    const accepted404 = await enqueueCalendarEventResponse(engine, stagingStore, {
+      serverEventId: 'evt_acc_404',
+      status: 'accepted',
+      ifMatch: '"a404-v1"',
+      isRecurring: false,
+      capabilities,
+    });
+
+    await engine.start();
+    const snap = await engine.flush();
+
+    // All three declines reconciled cleanly; only the accepted 404 failed.
+    expect(snap.counts.total).toBe(1);
+    expect(snap.counts.failed).toBe(1);
+    expect(snap.items[0]?.id).toBe(accepted404.id);
   });
 });

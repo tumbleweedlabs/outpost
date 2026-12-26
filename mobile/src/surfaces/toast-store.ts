@@ -81,6 +81,8 @@ export interface ToastEntry {
   readonly actions?: readonly ToastAction[];
   readonly duration: number;
   readonly persistent: boolean;
+  /** True while an async action on a persistent multi-action toast is still running. */
+  readonly actionPending: boolean;
   readonly tone: ToastTone;
   readonly priority: ToastPriority;
   readonly sequence: number;
@@ -113,6 +115,7 @@ interface InternalToastRecord {
   timer: ReturnType<typeof setTimeout> | null;
   closedNotified: boolean;
   actionInvoked: boolean;
+  actionPending: boolean;
 }
 
 interface RegisteredToastHost {
@@ -147,6 +150,7 @@ function toPublicEntry(record: InternalToastRecord): ToastEntry {
     ...(record.actions && record.actions.length > 0 ? { actions: record.actions } : {}),
     duration: record.duration,
     persistent: record.duration <= 0,
+    actionPending: record.actionPending,
     tone: record.tone,
     priority: record.priority,
     sequence: record.sequence,
@@ -312,6 +316,7 @@ export function showToast(options: ToastOptions): string {
     existing.onClose = options.onClose;
     existing.closedNotified = false;
     existing.actionInvoked = false;
+    existing.actionPending = false;
     armRecordTimer(existing, duration);
     emit();
     return existing.id;
@@ -337,6 +342,7 @@ export function showToast(options: ToastOptions): string {
     timer: null,
     closedNotified: false,
     actionInvoked: false,
+    actionPending: false,
   };
   records = [...records, created];
   armRecordTimer(created, duration);
@@ -401,12 +407,18 @@ function handleActionError(action: ToastAction, error: unknown): void {
 }
 
 /**
- * Invokes one of a toast's inline actions once, closes the toast immediately,
- * and reports `onClose({ acted: true })`.
+ * Invokes one of a toast's inline actions.
+ *
+ * - For single-action and timed toasts (including Undo), closes the toast immediately
+ *   and reports `onClose({ acted: true })`.
+ * - For persistent multi-action toasts (e.g. `"Restored. You'd declined this."` with
+ *   `Accept` / `Maybe` / `Keep private`), keeps the toast open with buttons disabled
+ *   while an async `run()` is executing, closes it on success, and re-enables the
+ *   buttons on failure (still forwarding the error to `action.onError`).
  */
 export function triggerToastAction(id: string, actionIndex = 0): void {
   const target = records.find((item) => item.id === id);
-  if (!target || target.closing || target.actionInvoked) {
+  if (!target || target.closing || target.actionInvoked || target.actionPending) {
     return;
   }
   const availableActions =
@@ -419,14 +431,62 @@ export function triggerToastAction(id: string, actionIndex = 0): void {
   if (!action) {
     return;
   }
-  target.actionInvoked = true;
-  beginCloseRecord(target, true);
+
+  const isPersistentMultiAction = target.duration <= 0 && availableActions.length > 1;
+  if (!isPersistentMultiAction) {
+    target.actionInvoked = true;
+    beginCloseRecord(target, true);
+    try {
+      const result = action.run();
+      if (result && typeof (result as PromiseLike<unknown>).then === 'function') {
+        void Promise.resolve(result).catch((error) => handleActionError(action, error));
+      }
+    } catch (error) {
+      handleActionError(action, error);
+    }
+    return;
+  }
+
+  const runRevision = target.revision;
+  target.actionPending = true;
+  emit();
+
   try {
     const result = action.run();
     if (result && typeof (result as PromiseLike<unknown>).then === 'function') {
-      void Promise.resolve(result).catch((error) => handleActionError(action, error));
+      void Promise.resolve(result).then(
+        () => {
+          const current = records.find((item) => item.id === id);
+          if (!current || current.revision !== runRevision || current.closing) {
+            return;
+          }
+          current.actionPending = false;
+          current.actionInvoked = true;
+          beginCloseRecord(current, true);
+        },
+        (error) => {
+          const current = records.find((item) => item.id === id);
+          if (current && current.revision === runRevision && !current.closing) {
+            current.actionPending = false;
+            emit();
+          }
+          handleActionError(action, error);
+        },
+      );
+      return;
+    }
+    const current = records.find((item) => item.id === id);
+    if (current && current.revision === runRevision && !current.closing) {
+      current.actionPending = false;
+      current.actionInvoked = true;
+      beginCloseRecord(current, true);
     }
   } catch (error) {
+    const current = records.find((item) => item.id === id);
+    if (current && current.revision === runRevision && !current.closing) {
+      current.actionPending = false;
+      emit();
+    }
     handleActionError(action, error);
   }
 }

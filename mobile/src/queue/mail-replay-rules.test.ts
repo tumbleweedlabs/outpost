@@ -19,6 +19,7 @@ import {
   MAIL_PENDING_ACTIONS,
   MAIL_QUEUE_ERROR_CODES,
   MAIL_SEND_AUTO_REPLAY_WINDOW_MS,
+  MailInvitationRsvpV2CapabilityRequiredError,
   ONLINE_ONLY_MAIL_ACTIONS,
   OnlineOnlyMailActionError,
   assertMailActionQueueable,
@@ -1115,14 +1116,16 @@ describe('Wave 1 Mail Pending Changes replay rules (ADR-0036 / #1088)', () => {
       }),
     ).rejects.toThrow(/recurring/i);
 
-    // 2. Single-event decline with note preserves notify + trimmed comment across 412 retry with SAME Idempotency-Key.
+    // 2. Single-event decline with note omits bare notify: true and preserves trimmed comment across 412 retry with SAME Idempotency-Key.
     const noteRecord = await enqueueSingleEventInvitationReply(engine, {
       messageId: 'msg_decline_note',
       status: 'declined',
       calendarId: 'cal_1',
       notify: true,
       comment: '  Out of office that afternoon  ',
+      capabilities,
     });
+    expect((noteRecord.payload as { notify?: boolean }).notify).toBeUndefined();
 
     // 3. Single-event quiet decline (notify: false) preserves notify: false across 412 retry and omits comment.
     const quietRecord = await enqueueSingleEventInvitationReply(engine, {
@@ -1158,10 +1161,10 @@ describe('Wave 1 Mail Pending Changes replay rules (ADR-0036 / #1088)', () => {
     expect(noteCalls[0]!.body).toEqual({
       status: 'declined',
       calendar_id: 'cal_1',
-      notify: true,
       comment: 'Out of office that afternoon',
     });
     expect(noteCalls[1]!.body).toEqual(noteCalls[0]!.body);
+    expect('notify' in noteCalls[0]!.body).toBe(false);
 
     const quietCalls = recorded.filter((r) => r.url.includes('/msg_decline_quiet/'));
     expect(quietCalls).toHaveLength(2);
@@ -1180,11 +1183,40 @@ describe('Wave 1 Mail Pending Changes replay rules (ADR-0036 / #1088)', () => {
     expect(preCalls[0]!.body).toEqual({ status: 'declined', calendar_id: 'cal_1' });
     expect(Object.keys(preCalls[0]!.body).sort()).toEqual(['calendar_id', 'status']);
 
-    // 5. Older server lacking calendar_rsvp_v2 (only mail_invitation_idempotency present):
-    // holds notify: false and comment in waiting_user with ZERO HTTP requests,
+    // 5. Enqueue-time guards: comment > 2,000 chars rejected, and capabilities check rejects quiet/note declines when calendar_rsvp_v2 is absent.
+    await expect(
+      enqueueSingleEventInvitationReply(engine, {
+        messageId: 'msg_too_long',
+        status: 'declined',
+        comment: 'x'.repeat(2_001),
+        capabilities,
+      }),
+    ).rejects.toThrow(/2,000/);
+
+    // Older server lacking calendar_rsvp_v2 (only mail_invitation_idempotency present):
+    // enqueue-time capability guard rejects quiet and note declines immediately;
+    // already-queued notify: false and comment hold in waiting_user with ZERO HTTP requests,
     // while degrading notify: true (no comment) cleanly to { status: 'declined' }.
     recorded.length = 0;
     capabilities = [MOBILE_CAPABILITIES.MAIL_INVITATION_IDEMPOTENCY];
+
+    await expect(
+      enqueueSingleEventInvitationReply(engine, {
+        messageId: 'msg_old_quiet_enqueue',
+        status: 'declined',
+        notify: false,
+        capabilities,
+      }),
+    ).rejects.toThrow(MailInvitationRsvpV2CapabilityRequiredError);
+
+    await expect(
+      enqueueSingleEventInvitationReply(engine, {
+        messageId: 'msg_old_note_enqueue',
+        status: 'declined',
+        comment: 'Sorry',
+        capabilities,
+      }),
+    ).rejects.toThrow(MailInvitationRsvpV2CapabilityRequiredError);
 
     const heldQuiet = await enqueueSingleEventInvitationReply(engine, {
       messageId: 'msg_old_quiet',
@@ -1201,6 +1233,7 @@ describe('Wave 1 Mail Pending Changes replay rules (ADR-0036 / #1088)', () => {
       messageId: 'msg_old_degraded',
       status: 'declined',
       notify: true,
+      capabilities,
     });
 
     const olderSnap = await engine.flush();

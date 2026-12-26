@@ -4,7 +4,7 @@ import path from 'node:path';
 
 import { act, fireEvent, render, screen } from '@testing-library/react-native';
 import React, { useState } from 'react';
-import { Dimensions, StyleSheet, Text, View } from 'react-native';
+import { AccessibilityInfo, Dimensions, Platform, StyleSheet, Text, View } from 'react-native';
 import * as Reanimated from 'react-native-reanimated';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 
@@ -969,6 +969,97 @@ describe('ToastHost multi-action persistent toasts, effectiveSurface, and Light/
     expect(screen.getByTestId('toast-action')).toBeTruthy();
   });
 
+  it('keeps a persistent multi-action toast open with disabled buttons while async run() is pending, re-enables on error, and closes on success (#1434)', async () => {
+    const announceSpy = jest
+      .spyOn(AccessibilityInfo, 'announceForAccessibility')
+      .mockImplementation(() => undefined);
+
+    await renderWithProviders(<ToastHost />);
+
+    let rejectFirst!: (err: Error) => void;
+    let resolveSecond!: () => void;
+    let attempt = 0;
+    const onAccept = jest.fn(() => {
+      attempt += 1;
+      if (attempt === 1) {
+        return new Promise<void>((_resolve, reject) => {
+          rejectFirst = reject;
+        });
+      }
+      return new Promise<void>((resolve) => {
+        resolveSecond = resolve;
+      });
+    });
+    const onAcceptError = jest.fn();
+    const onMaybe = jest.fn();
+    const onClose = jest.fn();
+
+    await act(async () => {
+      showToast({
+        id: 'restore-async',
+        message: "Restored. You'd declined this.",
+        persistent: true,
+        actions: [
+          { id: 'accept', label: 'Accept', run: onAccept, onError: onAcceptError },
+          { id: 'maybe', label: 'Maybe', run: onMaybe },
+          { id: 'keep-private', label: 'Keep private', tone: 'secondary', run: jest.fn() },
+        ],
+        onClose,
+      });
+    });
+
+    // On iOS, VoiceOver announcement includes the multi-action labels.
+    if (Platform.OS === 'ios') {
+      expect(announceSpy).toHaveBeenCalledWith(
+        "Restored. You'd declined this.. Actions: Accept, Maybe, Keep private",
+      );
+    }
+
+    // 1. Tap Accept: toast stays open and all action buttons disable while the request is in flight.
+    await fireEvent.press(screen.getByTestId('toast-action-accept'));
+    expect(screen.getByTestId('toast-item')).toBeTruthy();
+    expect(screen.getByTestId('toast-action-accept').props.accessibilityState).toEqual({
+      disabled: true,
+    });
+    expect(screen.getByTestId('toast-action-maybe').props.accessibilityState).toEqual({
+      disabled: true,
+    });
+    expect(onClose).not.toHaveBeenCalled();
+
+    // Repeated or sibling taps while pending are ignored.
+    await fireEvent.press(screen.getByTestId('toast-action-accept'));
+    await fireEvent.press(screen.getByTestId('toast-action-maybe'));
+    expect(onAccept).toHaveBeenCalledTimes(1);
+    expect(onMaybe).not.toHaveBeenCalled();
+
+    // 2. Async action fails: toast stays open, onError fires, and buttons re-enable for retry.
+    const failure = new Error('network timeout');
+    await act(async () => {
+      rejectFirst(failure);
+      await Promise.resolve();
+    });
+    expect(onAcceptError).toHaveBeenCalledTimes(1);
+    expect(onAcceptError).toHaveBeenCalledWith(failure);
+    expect(screen.getByTestId('toast-item')).toBeTruthy();
+    expect(onClose).not.toHaveBeenCalled();
+    expect(screen.getByTestId('toast-action-accept').props.accessibilityState).toEqual({
+      disabled: false,
+    });
+
+    // 3. Retry Accept succeeds: toast closes and reports onClose({ acted: true }).
+    await fireEvent.press(screen.getByTestId('toast-action-accept'));
+    expect(onAccept).toHaveBeenCalledTimes(2);
+    expect(screen.getByTestId('toast-item')).toBeTruthy();
+
+    await act(async () => {
+      resolveSecond();
+      await Promise.resolve();
+    });
+    expect(screen.queryByTestId('toast-item')).toBeNull();
+    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(onClose).toHaveBeenCalledWith({ acted: true });
+  });
+
   it('respects effectiveSurface ("phone" vs "flat" tablet) and Light/Dark theme tokens on multi-action toasts', async () => {
     const TABLET_METRICS = {
       frame: { x: 0, y: 0, width: 1024, height: 768 },
@@ -1012,8 +1103,9 @@ describe('ToastHost multi-action persistent toasts, effectiveSurface, and Light/
       screen.getByTestId('toast-action-accept').props.style,
     );
     expect(phoneAcceptStyle.borderRadius).toBe(radii.sm);
+    expect(phoneAcceptStyle.minHeight).toBeGreaterThanOrEqual(40);
     expect(phoneAcceptStyle.backgroundColor).toBe(lightTokens.colors.accentSoft);
-    phoneRender.unmount();
+    await phoneRender.unmount();
 
     // 2. Tablet ("flat" effectiveSurface) + Dark
     jest.spyOn(Dimensions, 'get').mockReturnValue({

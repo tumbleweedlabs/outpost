@@ -1371,7 +1371,7 @@ describe('Wave 2 Calendar Pending Changes integration against live outpost + out
       ],
     );
 
-    // - noteEvt: 412 -> GET -> 200 (dropped) -> 200 (replay) with SAME Idempotency-Key and comment preserved.
+    // - noteEvt: 412 -> GET -> 200 (dropped) -> 200 (replay) with SAME Idempotency-Key and comment preserved (omitting redundant notify: true).
     const notePosts = wireTrace.filter(
       (r) => r.method === 'POST' && r.path === `/api/v1/calendar/events/${noteEvt.eventId}/response`,
     );
@@ -1381,17 +1381,17 @@ describe('Wave 2 Calendar Pending Changes integration against live outpost + out
         {
           status: 412,
           key: noteRecord.idempotencyKey,
-          body: { status: 'declined', notify: true, comment: 'Flight conflict' },
+          body: { status: 'declined', comment: 'Flight conflict' },
         },
         {
           status: 200,
           key: noteRecord.idempotencyKey,
-          body: { status: 'declined', notify: true, comment: 'Flight conflict' },
+          body: { status: 'declined', comment: 'Flight conflict' },
         },
         {
           status: 200,
           key: noteRecord.idempotencyKey,
-          body: { status: 'declined', notify: true, comment: 'Flight conflict' },
+          body: { status: 'declined', comment: 'Flight conflict' },
         },
       ],
     );

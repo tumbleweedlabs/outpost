@@ -24,6 +24,9 @@ import type {
 
 const MAX_LWW_CONFLICT_RETRIES = 2;
 
+/** Maximum Unicode character length allowed for an optional decline note (matches Go server limit). */
+export const MAX_DECLINE_COMMENT_LENGTH = 2_000;
+
 export const CALENDAR_PENDING_ACTIONS = {
   EVENT_CREATE: 'calendar.event.create',
   EVENT_PATCH: 'calendar.event.patch',
@@ -1063,17 +1066,13 @@ export function registerCalendarReplayRules(
           };
         }
 
-        const normalizedNotify =
-          status === 'declined' && typeof payload.notify === 'boolean'
-            ? payload.notify
-            : undefined;
+        const isDecline = status === 'declined';
+        const isQuietDecline = isDecline && payload.notify === false;
         const trimmedComment =
-          status === 'declined' &&
-          normalizedNotify !== false &&
-          typeof payload.comment === 'string'
+          isDecline && !isQuietDecline && typeof payload.comment === 'string'
             ? payload.comment.trim()
             : '';
-        const requiresRsvpV2 = normalizedNotify === false || trimmedComment.length > 0;
+        const requiresRsvpV2 = isQuietDecline || trimmedComment.length > 0;
         const supportsRsvpV2 = supportsCalendarRsvpV2(getCapabilities());
         if (requiresRsvpV2 && !supportsRsvpV2) {
           const gateNotice = capabilityNoticeFor(
@@ -1088,11 +1087,11 @@ export function registerCalendarReplayRules(
         }
 
         const responseBody: Record<string, unknown> = { status };
-        if (status === 'declined' && supportsRsvpV2) {
-          // Omit absent notify and comment so pre-upgrade queued declines keep
-          // the exact wire shape and upgrade-spanning idempotency hash.
-          if (normalizedNotify !== undefined) {
-            responseBody.notify = normalizedNotify;
+        if (isDecline && supportsRsvpV2) {
+          // Only send notify when explicitly false (server defaults omitted notify to true),
+          // and omit absent comment so upgrade-spanning idempotency hashes stay identical.
+          if (isQuietDecline) {
+            responseBody.notify = false;
           }
           if (trimmedComment.length > 0) {
             responseBody.comment = trimmedComment;
@@ -1112,7 +1111,18 @@ export function registerCalendarReplayRules(
             stagingStore,
             resolvedServerId,
             effectiveLocalKey,
+            { treatNotFoundAsDeleted: isDecline },
           );
+          if (fresh.kind === 'already_deleted') {
+            if (effectiveLocalKey) {
+              await stagingStore.deleteEntityLink('calendar_event', effectiveLocalKey);
+            }
+            return {
+              kind: 'succeeded',
+              statusCode: fresh.statusCode,
+              data: { alreadyDeleted: true },
+            };
+          }
           if (fresh.kind === 'failed') {
             return fresh.outcome;
           }
@@ -1138,6 +1148,16 @@ export function registerCalendarReplayRules(
             headers: effectiveEtag ? { 'If-Match': effectiveEtag } : undefined,
             jsonBody: responseBody,
           });
+          if (isDecline && (response.status === 404 || response.status === 410)) {
+            if (effectiveLocalKey) {
+              await stagingStore.deleteEntityLink('calendar_event', effectiveLocalKey);
+            }
+            return {
+              kind: 'succeeded',
+              statusCode: response.status,
+              data: { alreadyDeleted: true },
+            };
+          }
           const outcome = await classifyHttpReplayResponse(response, { nowMs: ctx.nowMs() });
           lastOutcome = outcome;
 
@@ -1165,7 +1185,18 @@ export function registerCalendarReplayRules(
               stagingStore,
               resolvedServerId,
               effectiveLocalKey,
+              { treatNotFoundAsDeleted: isDecline },
             );
+            if (fresh.kind === 'already_deleted') {
+              if (effectiveLocalKey) {
+                await stagingStore.deleteEntityLink('calendar_event', effectiveLocalKey);
+              }
+              return {
+                kind: 'succeeded',
+                statusCode: fresh.statusCode,
+                data: { alreadyDeleted: true },
+              };
+            }
             if (fresh.kind === 'failed') {
               return fresh.outcome;
             }
@@ -1412,6 +1443,11 @@ export async function enqueueCalendarEventDelete(
 ): Promise<PendingChangeRecord | null> {
   assertNotPreconfirmedAtEnqueue(input);
   if (input.decline !== undefined) {
+    if (input.followingTasksAction === 'delete') {
+      throw new Error(
+        'followingTasksAction: "delete" cannot be combined with an offline Received Invitation decline.',
+      );
+    }
     return enqueueCalendarEventResponse(engine, stagingStore, {
       localEventId: input.localEventId,
       serverEventId: input.serverEventId,
@@ -1501,19 +1537,17 @@ export async function enqueueCalendarEventResponse(
     );
   }
 
-  const normalizedNotify =
-    input.status === 'declined' && typeof input.notify === 'boolean'
-      ? input.notify
-      : undefined;
+  const isDecline = input.status === 'declined';
+  const isQuietDecline = isDecline && input.notify === false;
   const trimmedComment =
-    input.status === 'declined' &&
-    normalizedNotify !== false &&
-    typeof input.comment === 'string'
+    isDecline && !isQuietDecline && typeof input.comment === 'string'
       ? input.comment.trim()
       : '';
-  const requiresRsvpV2 = normalizedNotify === false || trimmedComment.length > 0;
+  if ([...trimmedComment].length > MAX_DECLINE_COMMENT_LENGTH) {
+    throw new Error('Keep your decline note under 2,000 characters.');
+  }
+  const requiresRsvpV2 = isQuietDecline || trimmedComment.length > 0;
 
-  let omitNotifyForOlderServer = false;
   if (input.capabilities !== undefined) {
     const notice = getCalendarResponseCapabilityNotice(
       input.capabilities,
@@ -1522,17 +1556,14 @@ export async function enqueueCalendarEventResponse(
     if (notice) {
       throw new CalendarResponseCapabilityRequiredError(notice);
     }
-    if (!supportsCalendarRsvpV2(input.capabilities)) {
-      if (requiresRsvpV2) {
-        const v2Notice = getCalendarRsvpV2CapabilityNotice(
-          input.capabilities,
-          input.capabilityMinServerVersions,
-        );
-        throw new CalendarRsvpV2CapabilityRequiredError(
-          v2Notice ?? formatCapabilityGateMessage(MOBILE_CAPABILITIES.CALENDAR_RSVP_V2),
-        );
-      }
-      omitNotifyForOlderServer = true;
+    if (requiresRsvpV2 && !supportsCalendarRsvpV2(input.capabilities)) {
+      const v2Notice = getCalendarRsvpV2CapabilityNotice(
+        input.capabilities,
+        input.capabilityMinServerVersions,
+      );
+      throw new CalendarRsvpV2CapabilityRequiredError(
+        v2Notice ?? formatCapabilityGateMessage(MOBILE_CAPABILITIES.CALENDAR_RSVP_V2),
+      );
     }
   }
 
@@ -1551,9 +1582,9 @@ export async function enqueueCalendarEventResponse(
       ...(target.localEventId ? { localEventId: target.localEventId } : {}),
       ...(target.serverEventId ? { serverEventId: target.serverEventId } : {}),
       status: input.status,
-      ...(!omitNotifyForOlderServer && normalizedNotify !== undefined
-        ? { notify: normalizedNotify }
-        : {}),
+      // Omit notify unless explicitly false (server defaults omitted notify to true)
+      // so upgrade-spanning idempotency hashes stay identical.
+      ...(isQuietDecline ? { notify: false } : {}),
       ...(trimmedComment.length > 0 ? { comment: trimmedComment } : {}),
       isRecurring: false,
     },
