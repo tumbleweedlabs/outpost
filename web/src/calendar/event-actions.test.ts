@@ -7,15 +7,21 @@ import {
   calendarEventContextActions,
   calendarSlotContextActions,
   canDeleteEventImmediately,
+  canNotifyOnLocalDecline,
   canStartEventAction,
+  classifyCalendarRestoreOutcome,
   duplicateActionLabel,
   getCalendarEventActionRules,
   getDefaultCalendarID,
   getInvitationCalendars,
   getWritableCalendars,
+  isAnsweredParticipation,
   isCalendarEventReadOnly,
+  needsDeclinePromptForScope,
+  needsDeclinePromptOnDelete,
   needsRecurringResponseScope,
   resolveInvitationCalendarID,
+  selfParticipationStatusLabel,
   type CalendarEventMenuTarget,
 } from './event-actions';
 
@@ -303,5 +309,218 @@ describe('calendar event action rules', () => {
     expect(attendeeStatusLabel('tentative')).toBe('Maybe');
     expect(attendeeStatusLabel('declined')).toBe('Declined');
     expect(attendeeStatusLabel('needs_action')).toBe('Pending');
+  });
+
+  it('formats collapsed self participation labels and detects answered invites', () => {
+    expect(selfParticipationStatusLabel('accepted')).toBe("You're going");
+    expect(selfParticipationStatusLabel('tentative')).toBe('Maybe');
+    expect(selfParticipationStatusLabel('declined')).toBe('You declined');
+    expect(selfParticipationStatusLabel('needs_action')).toBe('');
+
+    expect(isAnsweredParticipation('accepted')).toBe(true);
+    expect(isAnsweredParticipation('tentative')).toBe(true);
+    expect(isAnsweredParticipation('declined')).toBe(true);
+    expect(isAnsweredParticipation('needs_action')).toBe(false);
+    expect(isAnsweredParticipation(undefined)).toBe(false);
+  });
+
+  it('builds decline response payloads with notify and trimmed comment only when notifying', () => {
+    expect(buildEventResponseBody('declined', undefined, undefined, { notify: true })).toEqual({
+      status: 'declined',
+      notify: true,
+    });
+    expect(buildEventResponseBody('declined', 'occurrence', '2027-03-16T10:00:00Z', {
+      notify: true,
+      comment: '  Out of office  ',
+    })).toEqual({
+      status: 'declined',
+      scope: 'occurrence',
+      recurrence_id: '2027-03-16T10:00:00Z',
+      notify: true,
+      comment: 'Out of office',
+    });
+    // Quiet declines never attach a comment.
+    expect(buildEventResponseBody('declined', 'series', '2027-03-16T10:00:00Z', {
+      notify: false,
+      comment: 'Should be omitted',
+    })).toEqual({
+      status: 'declined',
+      scope: 'series',
+      notify: false,
+    });
+  });
+
+  it('prompts for decline on non-declined received invite delete and moves already-declined invites straight to Trash', () => {
+    const receivedBase = {
+      recurring: false,
+      has_guests: true,
+      organizer: 'ada@example.com',
+      attendees: ['me@example.com'],
+      attendee_statuses: [{ email: 'me@example.com', is_self: true, status: 'needs_action' as const }],
+    };
+
+    expect(needsDeclinePromptOnDelete({ ...receivedBase, participation: 'needs_action' })).toBe(true);
+    expect(needsDeclinePromptOnDelete({ ...receivedBase, participation: 'accepted' })).toBe(true);
+    expect(needsDeclinePromptOnDelete({ ...receivedBase, participation: 'tentative' })).toBe(true);
+    expect(needsDeclinePromptOnDelete({ ...receivedBase, participation: 'declined' })).toBe(false);
+
+    // Already-declined non-recurring Received Invitation deletes immediately without re-prompting.
+    expect(canDeleteEventImmediately({ ...receivedBase, participation: 'declined' })).toBe(true);
+    // Already-declined recurring Received Invitation still asks 2-way scope (not immediate).
+    expect(canDeleteEventImmediately({ ...receivedBase, recurring: true, participation: 'declined' })).toBe(false);
+    // Non-declined Received Invitation never deletes immediately.
+    expect(canDeleteEventImmediately({ ...receivedBase, participation: 'needs_action' })).toBe(false);
+    expect(canDeleteEventImmediately({ ...receivedBase, participation: 'accepted' })).toBe(false);
+    // Solo events and sent invitations do not prompt to decline.
+    expect(needsDeclinePromptOnDelete({ has_guests: false })).toBe(false);
+    expect(needsDeclinePromptOnDelete({
+      has_guests: true,
+      participation: 'accepted',
+      organizer: 'me@example.com',
+      attendee_statuses: [{ email: 'me@example.com', is_self: true, status: 'accepted' }],
+    })).toBe(false);
+
+    // Scope-aware recurring delete: declined single occurrence switches to decline prompt when selecting "All events" on a non-declined series.
+    const declinedOcc = { ...receivedBase, participation: 'declined' as const };
+    expect(needsDeclinePromptForScope(declinedOcc, {
+      scoped: true,
+      scope: 'occurrence',
+      seriesParticipation: 'accepted',
+    })).toBe(false);
+    expect(needsDeclinePromptForScope(declinedOcc, {
+      scoped: true,
+      scope: 'series',
+      seriesParticipation: 'accepted',
+    })).toBe(true);
+    expect(needsDeclinePromptForScope(declinedOcc, {
+      scoped: true,
+      scope: 'series',
+      seriesParticipation: undefined,
+    })).toBe(true);
+    expect(needsDeclinePromptForScope(declinedOcc, {
+      scoped: true,
+      scope: 'series',
+      seriesParticipation: 'declined',
+    })).toBe(false);
+  });
+
+  it('disables notify decline choices when a local emailed invite has no outbound SMTP Mail Account', () => {
+    // Synced calendars notify via provider, not local SMTP.
+    expect(canNotifyOnLocalDecline({ providerSynced: true, accounts: [] })).toEqual({ canNotify: true });
+
+    // Server's exact receiving-account SMTP block takes precedence even if another account shares the address with SMTP enabled.
+    const blockedByServer = canNotifyOnLocalDecline({
+      providerSynced: false,
+      attendeeStatuses: [{ email: 'alice@example.test', is_self: true, status: 'accepted' }],
+      accounts: [
+        { id: 'acc-no-smtp', email: 'alice@example.test', has_smtp: false, state: 'active' },
+        { id: 'acc-smtp', email: 'alice@example.test', has_smtp: true, state: 'active' },
+      ],
+      identities: [
+        { id: 'id-1', account_id: 'acc-smtp', email: 'alice@example.test' },
+      ],
+      counterBlockedReason: 'Set up sending for alice@example.test in Mail settings to propose a new time.',
+    });
+    expect(blockedByServer.canNotify).toBe(false);
+    expect(blockedByServer.disabledReason).toContain('Set up sending for alice@example.test in Mail settings to notify the organizer.');
+
+    // Local invite with no Mail Accounts at all disables notify choices.
+    const noAccounts = canNotifyOnLocalDecline({ providerSynced: false, accounts: [] });
+    expect(noAccounts.canNotify).toBe(false);
+    expect(noAccounts.disabledReason).toContain('SMTP');
+
+    // Local invite whose receiving Mail Account has has_smtp: false disables notify choices.
+    const noSMTP = canNotifyOnLocalDecline({
+      providerSynced: false,
+      attendeeStatuses: [{ email: 'alice@example.test', is_self: true, status: 'accepted' }],
+      accounts: [{ id: 'acc-1', email: 'alice@example.test', has_smtp: false, state: 'active' }],
+      identities: [{ id: 'id-1', account_id: 'acc-1', email: 'alice@example.test' }],
+    });
+    expect(noSMTP.canNotify).toBe(false);
+    expect(noSMTP.disabledReason).toContain('alice@example.test');
+
+    // Local invite whose receiving Mail Account has SMTP enabled allows notify choices.
+    expect(canNotifyOnLocalDecline({
+      providerSynced: false,
+      attendeeStatuses: [{ email: 'alice@example.test', is_self: true, status: 'accepted' }],
+      accounts: [{ id: 'acc-1', email: 'alice@example.test', has_smtp: true, state: 'active' }],
+      identities: [{ id: 'id-1', account_id: 'acc-1', email: 'alice@example.test' }],
+    })).toEqual({ canNotify: true });
+  });
+
+  it('classifies restore outcomes for organizer-canceled, future declined, partial occurrence, and past events', () => {
+    const base = {
+      id: 'evt-1',
+      etag: '"v2"',
+      summary: 'Weekly sync',
+      start: '2027-03-15T10:00:00Z',
+      end: '2027-03-15T11:00:00Z',
+      recurring: false,
+      was_declined: true,
+      is_past: false,
+      organizer_cancelled: false,
+    };
+
+    // Organizer-canceled takes precedence and skips RSVP toast.
+    expect(classifyCalendarRestoreOutcome({ ...base, organizer_cancelled: true }, { fromUndo: false })).toEqual({
+      kind: 'organizer_cancelled',
+    });
+
+    // Future declined whole event triggers persistent RSVP prompt.
+    expect(classifyCalendarRestoreOutcome(base, {
+      fromUndo: true,
+      nowMs: Date.parse('2027-03-15T09:00:00Z'),
+    })).toEqual({
+      kind: 'declined_prompt',
+      scope: undefined,
+      recurrenceID: undefined,
+      reconciliationIncomplete: false,
+    });
+
+    // Partial declined occurrence carries occurrence scope + recurrenceID.
+    expect(classifyCalendarRestoreOutcome({
+      ...base,
+      recurring: true,
+      recurrence_id: '2027-03-15T10:00:00Z',
+      reconciliation_incomplete: true,
+    }, {
+      fromUndo: false,
+      nowMs: Date.parse('2027-03-15T10:30:00Z'), // in-progress is NOT past
+    })).toEqual({
+      kind: 'declined_prompt',
+      scope: 'occurrence',
+      recurrenceID: '2027-03-15T10:00:00Z',
+      reconciliationIncomplete: true,
+    });
+
+    // Past event via server flag skips RSVP prompt.
+    expect(classifyCalendarRestoreOutcome({ ...base, is_past: true }, {
+      fromUndo: false,
+      nowMs: Date.parse('2027-03-15T09:00:00Z'),
+    })).toEqual({
+      kind: 'restored',
+      silent: false,
+      reconciliationIncomplete: false,
+    });
+
+    // Past event via browser clock (e.g. Playwright page.clock) also skips RSVP prompt.
+    expect(classifyCalendarRestoreOutcome(base, {
+      fromUndo: false,
+      nowMs: Date.parse('2027-03-15T12:00:00Z'),
+    })).toEqual({
+      kind: 'restored',
+      silent: false,
+      reconciliationIncomplete: false,
+    });
+
+    // Non-declined event skips RSVP prompt.
+    expect(classifyCalendarRestoreOutcome({ ...base, was_declined: false }, {
+      fromUndo: true,
+      nowMs: Date.parse('2027-03-15T09:00:00Z'),
+    })).toEqual({
+      kind: 'restored',
+      silent: true,
+      reconciliationIncomplete: false,
+    });
   });
 });

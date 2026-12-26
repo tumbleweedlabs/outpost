@@ -9,6 +9,7 @@ export type EventDialogNonPopoverMode =
   | 'edit'
   | 'editScope'
   | 'respondScope'
+  | 'decline'
   | 'invite'
   | 'duplicate'
   | 'delete';
@@ -35,6 +36,7 @@ export interface EventDialogBackInput {
   hasTimeChange: boolean;
   hasError: boolean;
   startAction?: EventStartAction;
+  declineOrigin?: 'rsvp' | 'delete';
 }
 
 export type EventDialogBackDecision =
@@ -81,6 +83,17 @@ export function resolveEventDialogBackAction(input: EventDialogBackInput): Event
 
   if (input.mode === 'respondScope') {
     return { kind: 'return-to-details', cancelledAction: 'respond', rearmBack: false };
+  }
+
+  if (input.mode === 'decline') {
+    if (input.startAction === 'delete' || input.hasError) {
+      return { kind: 'close-clean', clearDraft: false, rearmBack: false };
+    }
+    return {
+      kind: 'return-to-details',
+      cancelledAction: input.declineOrigin === 'delete' ? 'delete' : 'respond',
+      rearmBack: false,
+    };
   }
 
   if (input.mode === 'delete') {
