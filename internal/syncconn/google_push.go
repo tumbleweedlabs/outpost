@@ -175,6 +175,7 @@ func (s *Service) sendGooglePush(ctx context.Context, session *Session, collecti
 		writeOpts := providersync.GoogleWriteOptions{
 			SuppressUpdates: !push.Notify,
 			AttendeeComment: push.Comment,
+			RecurrenceID:    push.RecurrenceID,
 		}
 		var rejected providersync.RejectedError
 		send := func() error {

@@ -552,13 +552,29 @@ func runPurgeTrashedTasks(
 	return purged, err
 }
 
+func expiredDeclinedOverrideICal(trashICal, recurrenceMetaJSON string) string {
+	if recurrenceMetaJSON != "" {
+		var meta struct {
+			DetachedOverrideRaw string `json:"detached_override_raw"`
+			ExtraTimezonesRaw   string `json:"extra_timezones_raw"`
+		}
+		if json.Unmarshal([]byte(recurrenceMetaJSON), &meta) == nil && meta.DetachedOverrideRaw != "" {
+			return "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Outpost//Calendar//EN\r\n" +
+				meta.ExtraTimezonesRaw + meta.DetachedOverrideRaw + "END:VCALENDAR\r\n"
+		}
+	}
+	return trashICal
+}
+
 func runPurgeTrashedCalendarEvents(
 	ctx context.Context,
 	store *db.Store,
 	syncSvc *wsync.Service,
 	clk clock.Clock,
 ) (int64, error) {
-	cutoff := db.FormatTime(clk.Now().UTC().Add(-CalendarTrashRetentionWindow))
+	now := clk.Now().UTC()
+	nowStr := db.FormatTime(now)
+	cutoff := db.FormatTime(now.Add(-CalendarTrashRetentionWindow))
 	var purged int64
 	err := store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
 		expiredEvents, err := q.ListExpiredCalendarEventTrash(ctx, cutoff)
@@ -571,6 +587,40 @@ func runPurgeTrashedCalendarEvents(
 		}
 		if len(expiredEvents) == 0 && len(expiredCalendars) == 0 {
 			return nil
+		}
+		expiredSyncedDeclines, err := q.ListExpiredSyncedDeclinedTrash(ctx, cutoff)
+		if err != nil {
+			return err
+		}
+		for _, item := range expiredSyncedDeclines {
+			if !item.CalendarID.Valid || item.Uid == "" {
+				continue
+			}
+			var rid, overrideICal string
+			switch item.TrashKind {
+			case "event":
+				rid = ""
+				overrideICal = ""
+			case "occurrence":
+				rid = strings.TrimSpace(item.RecurrenceID)
+				if rid == "" {
+					continue
+				}
+				overrideICal = expiredDeclinedOverrideICal(item.Ical, item.RecurrenceMetaJson)
+			default:
+				continue
+			}
+			if err := q.UpsertCalendarDeclineSuppression(ctx, sqlcgen.UpsertCalendarDeclineSuppressionParams{
+				WorkspaceID:  item.WorkspaceID,
+				CalendarID:   item.CalendarID.String,
+				Uid:          item.Uid,
+				RecurrenceID: rid,
+				OverrideIcal: overrideICal,
+				DavHref:      item.DavHref,
+				SuppressedAt: nowStr,
+			}); err != nil {
+				return err
+			}
 		}
 		if len(expiredCalendars) > 0 {
 			if _, err := q.DeleteExpiredCalendarTrash(ctx, cutoff); err != nil {

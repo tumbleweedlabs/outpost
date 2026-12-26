@@ -136,6 +136,84 @@ func (q *Queries) DeleteCalendar(ctx context.Context, arg DeleteCalendarParams) 
 	return err
 }
 
+const deleteCalendarDeclineSuppression = `-- name: DeleteCalendarDeclineSuppression :exec
+DELETE FROM calendar_decline_suppressions
+WHERE workspace_id = ?1
+  AND calendar_id = ?2
+  AND uid = ?3
+  AND recurrence_id = ?4
+`
+
+type DeleteCalendarDeclineSuppressionParams struct {
+	WorkspaceID  string `json:"workspace_id"`
+	CalendarID   string `json:"calendar_id"`
+	Uid          string `json:"uid"`
+	RecurrenceID string `json:"recurrence_id"`
+}
+
+func (q *Queries) DeleteCalendarDeclineSuppression(ctx context.Context, arg DeleteCalendarDeclineSuppressionParams) error {
+	_, err := q.db.ExecContext(ctx, deleteCalendarDeclineSuppression,
+		arg.WorkspaceID,
+		arg.CalendarID,
+		arg.Uid,
+		arg.RecurrenceID,
+	)
+	return err
+}
+
+const deleteCalendarDeclineSuppressionsByCalendar = `-- name: DeleteCalendarDeclineSuppressionsByCalendar :exec
+DELETE FROM calendar_decline_suppressions
+WHERE workspace_id = ?1
+  AND calendar_id = ?2
+`
+
+type DeleteCalendarDeclineSuppressionsByCalendarParams struct {
+	WorkspaceID string `json:"workspace_id"`
+	CalendarID  string `json:"calendar_id"`
+}
+
+func (q *Queries) DeleteCalendarDeclineSuppressionsByCalendar(ctx context.Context, arg DeleteCalendarDeclineSuppressionsByCalendarParams) error {
+	_, err := q.db.ExecContext(ctx, deleteCalendarDeclineSuppressionsByCalendar, arg.WorkspaceID, arg.CalendarID)
+	return err
+}
+
+const deleteCalendarDeclineSuppressionsByHref = `-- name: DeleteCalendarDeclineSuppressionsByHref :exec
+DELETE FROM calendar_decline_suppressions
+WHERE workspace_id = ?1
+  AND calendar_id = ?2
+  AND dav_href = ?3
+  AND dav_href <> ''
+`
+
+type DeleteCalendarDeclineSuppressionsByHrefParams struct {
+	WorkspaceID string `json:"workspace_id"`
+	CalendarID  string `json:"calendar_id"`
+	DavHref     string `json:"dav_href"`
+}
+
+func (q *Queries) DeleteCalendarDeclineSuppressionsByHref(ctx context.Context, arg DeleteCalendarDeclineSuppressionsByHrefParams) error {
+	_, err := q.db.ExecContext(ctx, deleteCalendarDeclineSuppressionsByHref, arg.WorkspaceID, arg.CalendarID, arg.DavHref)
+	return err
+}
+
+const deleteCalendarDeclineSuppressionsByUID = `-- name: DeleteCalendarDeclineSuppressionsByUID :exec
+DELETE FROM calendar_decline_suppressions
+WHERE workspace_id = ?1
+  AND calendar_id = ?2
+  AND uid = ?3
+`
+
+type DeleteCalendarDeclineSuppressionsByUIDParams struct {
+	WorkspaceID string `json:"workspace_id"`
+	CalendarID  string `json:"calendar_id"`
+	Uid         string `json:"uid"`
+}
+
+func (q *Queries) DeleteCalendarDeclineSuppressionsByUID(ctx context.Context, arg DeleteCalendarDeclineSuppressionsByUIDParams) error {
+	_, err := q.db.ExecContext(ctx, deleteCalendarDeclineSuppressionsByUID, arg.WorkspaceID, arg.CalendarID, arg.Uid)
+	return err
+}
+
 const deleteCalendarEventTrash = `-- name: DeleteCalendarEventTrash :execrows
 DELETE FROM calendar_event_trash WHERE workspace_id = ? AND id = ?
 `
@@ -192,6 +270,93 @@ func (q *Queries) DeleteExpiredCalendarTrash(ctx context.Context, deletedAt stri
 		return 0, err
 	}
 	return result.RowsAffected()
+}
+
+const deleteTrashedDeclinedOccurrenceByCalendarUIDRecurrence = `-- name: DeleteTrashedDeclinedOccurrenceByCalendarUIDRecurrence :many
+DELETE FROM calendar_event_trash
+WHERE workspace_id = ?1
+  AND calendar_id = ?2
+  AND uid = ?3
+  AND recurrence_id = ?4
+  AND trash_kind = 'occurrence'
+  AND trash_reason = 'decline'
+  AND calendar_trash_id IS NULL
+RETURNING id
+`
+
+type DeleteTrashedDeclinedOccurrenceByCalendarUIDRecurrenceParams struct {
+	WorkspaceID  string         `json:"workspace_id"`
+	CalendarID   sql.NullString `json:"calendar_id"`
+	Uid          string         `json:"uid"`
+	RecurrenceID string         `json:"recurrence_id"`
+}
+
+func (q *Queries) DeleteTrashedDeclinedOccurrenceByCalendarUIDRecurrence(ctx context.Context, arg DeleteTrashedDeclinedOccurrenceByCalendarUIDRecurrenceParams) ([]string, error) {
+	rows, err := q.db.QueryContext(ctx, deleteTrashedDeclinedOccurrenceByCalendarUIDRecurrence,
+		arg.WorkspaceID,
+		arg.CalendarID,
+		arg.Uid,
+		arg.RecurrenceID,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []string{}
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const deleteTrashedDeclinedOccurrencesByCalendarUID = `-- name: DeleteTrashedDeclinedOccurrencesByCalendarUID :many
+DELETE FROM calendar_event_trash
+WHERE workspace_id = ?1
+  AND calendar_id = ?2
+  AND uid = ?3
+  AND trash_kind = 'occurrence'
+  AND trash_reason = 'decline'
+  AND calendar_trash_id IS NULL
+RETURNING id
+`
+
+type DeleteTrashedDeclinedOccurrencesByCalendarUIDParams struct {
+	WorkspaceID string         `json:"workspace_id"`
+	CalendarID  sql.NullString `json:"calendar_id"`
+	Uid         string         `json:"uid"`
+}
+
+func (q *Queries) DeleteTrashedDeclinedOccurrencesByCalendarUID(ctx context.Context, arg DeleteTrashedDeclinedOccurrencesByCalendarUIDParams) ([]string, error) {
+	rows, err := q.db.QueryContext(ctx, deleteTrashedDeclinedOccurrencesByCalendarUID, arg.WorkspaceID, arg.CalendarID, arg.Uid)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []string{}
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const emptyCalendarEventTrash = `-- name: EmptyCalendarEventTrash :execrows
@@ -355,6 +520,42 @@ func (q *Queries) FindTrashedDeclinedEventByCalendarUID(ctx context.Context, arg
 	return i, err
 }
 
+const getCalendarDeclineSuppression = `-- name: GetCalendarDeclineSuppression :one
+SELECT workspace_id, calendar_id, uid, recurrence_id, override_ical, dav_href, suppressed_at
+FROM calendar_decline_suppressions
+WHERE workspace_id = ?1
+  AND calendar_id = ?2
+  AND uid = ?3
+  AND recurrence_id = ?4
+`
+
+type GetCalendarDeclineSuppressionParams struct {
+	WorkspaceID  string `json:"workspace_id"`
+	CalendarID   string `json:"calendar_id"`
+	Uid          string `json:"uid"`
+	RecurrenceID string `json:"recurrence_id"`
+}
+
+func (q *Queries) GetCalendarDeclineSuppression(ctx context.Context, arg GetCalendarDeclineSuppressionParams) (CalendarDeclineSuppression, error) {
+	row := q.db.QueryRowContext(ctx, getCalendarDeclineSuppression,
+		arg.WorkspaceID,
+		arg.CalendarID,
+		arg.Uid,
+		arg.RecurrenceID,
+	)
+	var i CalendarDeclineSuppression
+	err := row.Scan(
+		&i.WorkspaceID,
+		&i.CalendarID,
+		&i.Uid,
+		&i.RecurrenceID,
+		&i.OverrideIcal,
+		&i.DavHref,
+		&i.SuppressedAt,
+	)
+	return i, err
+}
+
 const getCalendarEventInvitationRaw = `-- name: GetCalendarEventInvitationRaw :one
 SELECT event_id, workspace_id, mail_account_id, attendee_address, message_id_header, references_json, created_at, updated_at FROM calendar_event_invitations
 WHERE workspace_id = ? AND event_id = ?
@@ -512,6 +713,87 @@ func (q *Queries) GetCalendarEventTrashByIDForLink(ctx context.Context, arg GetC
 		&i.StartsAt,
 		&i.Recurring,
 		&i.DeletedAt,
+	)
+	return i, err
+}
+
+const getCalendarEventTrashForPurge = `-- name: GetCalendarEventTrashForPurge :one
+SELECT t.id, t.workspace_id, t.calendar_id, t.uid, t.trash_kind, t.trash_reason,
+    t.parent_event_id, t.recurrence_id, t.ical, t.recurrence_meta_json,
+    c.sync_connection_id AS calendar_sync_connection_id,
+    CAST(COALESCE(
+        CASE
+            WHEN t.trash_kind = 'event' THEN (
+                SELECT o.href FROM dav_objects o
+                JOIN dav_collections dc ON dc.id = o.collection_id
+                WHERE dc.workspace_id = t.workspace_id
+                  AND dc.calendar_id = t.calendar_id
+                  AND o.trash_event_id = t.id
+                LIMIT 1
+            )
+            WHEN t.trash_kind = 'occurrence' THEN COALESCE(
+                (SELECT o.href FROM dav_objects o
+                 JOIN dav_collections dc ON dc.id = o.collection_id
+                 WHERE dc.workspace_id = t.workspace_id
+                   AND dc.calendar_id = t.calendar_id
+                   AND o.event_id = t.parent_event_id
+                   AND t.parent_event_id <> ''
+                 LIMIT 1),
+                (SELECT o.href FROM dav_objects o
+                 JOIN dav_collections dc ON dc.id = o.collection_id
+                 JOIN calendar_events e ON e.id = o.event_id AND e.workspace_id = t.workspace_id
+                 WHERE dc.workspace_id = t.workspace_id
+                   AND dc.calendar_id = t.calendar_id
+                   AND e.calendar_id = t.calendar_id
+                   AND e.uid = t.uid
+                 LIMIT 1)
+            )
+            ELSE ''
+        END,
+        ''
+    ) AS TEXT) AS dav_href
+FROM calendar_event_trash t
+LEFT JOIN calendars c ON c.workspace_id = t.workspace_id AND c.id = t.calendar_id
+WHERE t.workspace_id = ?1
+  AND t.id = ?2
+`
+
+type GetCalendarEventTrashForPurgeParams struct {
+	WorkspaceID string `json:"workspace_id"`
+	ID          string `json:"id"`
+}
+
+type GetCalendarEventTrashForPurgeRow struct {
+	ID                       string         `json:"id"`
+	WorkspaceID              string         `json:"workspace_id"`
+	CalendarID               sql.NullString `json:"calendar_id"`
+	Uid                      string         `json:"uid"`
+	TrashKind                string         `json:"trash_kind"`
+	TrashReason              string         `json:"trash_reason"`
+	ParentEventID            string         `json:"parent_event_id"`
+	RecurrenceID             string         `json:"recurrence_id"`
+	Ical                     string         `json:"ical"`
+	RecurrenceMetaJson       string         `json:"recurrence_meta_json"`
+	CalendarSyncConnectionID sql.NullString `json:"calendar_sync_connection_id"`
+	DavHref                  string         `json:"dav_href"`
+}
+
+func (q *Queries) GetCalendarEventTrashForPurge(ctx context.Context, arg GetCalendarEventTrashForPurgeParams) (GetCalendarEventTrashForPurgeRow, error) {
+	row := q.db.QueryRowContext(ctx, getCalendarEventTrashForPurge, arg.WorkspaceID, arg.ID)
+	var i GetCalendarEventTrashForPurgeRow
+	err := row.Scan(
+		&i.ID,
+		&i.WorkspaceID,
+		&i.CalendarID,
+		&i.Uid,
+		&i.TrashKind,
+		&i.TrashReason,
+		&i.ParentEventID,
+		&i.RecurrenceID,
+		&i.Ical,
+		&i.RecurrenceMetaJson,
+		&i.CalendarSyncConnectionID,
+		&i.DavHref,
 	)
 	return i, err
 }
@@ -808,6 +1090,173 @@ func (q *Queries) InsertCalendarTrash(ctx context.Context, arg InsertCalendarTra
 		&i.DeletedAt,
 	)
 	return i, err
+}
+
+const listActiveTrashedDeclinedOccurrencesByCalendarUID = `-- name: ListActiveTrashedDeclinedOccurrencesByCalendarUID :many
+SELECT id, workspace_id, calendar_id, original_calendar_id, calendar_name, calendar_color, calendar_trash_id, uid, dav_name, ical, summary, starts_at, unresolved_start_zone, ends_at, unresolved_end_zone, editable_start, recurring, email_link_json, invitation_json, deleted_at, trash_kind, parent_event_id, recurrence_id, recurrence_meta_json, trash_reason, cancelled_at
+FROM calendar_event_trash
+WHERE workspace_id = ?1
+  AND calendar_id = ?2
+  AND uid = ?3
+  AND trash_kind = 'occurrence'
+  AND trash_reason = 'decline'
+  AND cancelled_at = ''
+  AND calendar_trash_id IS NULL
+  AND deleted_at > ?4
+ORDER BY recurrence_id ASC, id ASC
+`
+
+type ListActiveTrashedDeclinedOccurrencesByCalendarUIDParams struct {
+	WorkspaceID string         `json:"workspace_id"`
+	CalendarID  sql.NullString `json:"calendar_id"`
+	Uid         string         `json:"uid"`
+	Cutoff      string         `json:"cutoff"`
+}
+
+func (q *Queries) ListActiveTrashedDeclinedOccurrencesByCalendarUID(ctx context.Context, arg ListActiveTrashedDeclinedOccurrencesByCalendarUIDParams) ([]CalendarEventTrash, error) {
+	rows, err := q.db.QueryContext(ctx, listActiveTrashedDeclinedOccurrencesByCalendarUID,
+		arg.WorkspaceID,
+		arg.CalendarID,
+		arg.Uid,
+		arg.Cutoff,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []CalendarEventTrash{}
+	for rows.Next() {
+		var i CalendarEventTrash
+		if err := rows.Scan(
+			&i.ID,
+			&i.WorkspaceID,
+			&i.CalendarID,
+			&i.OriginalCalendarID,
+			&i.CalendarName,
+			&i.CalendarColor,
+			&i.CalendarTrashID,
+			&i.Uid,
+			&i.DavName,
+			&i.Ical,
+			&i.Summary,
+			&i.StartsAt,
+			&i.UnresolvedStartZone,
+			&i.EndsAt,
+			&i.UnresolvedEndZone,
+			&i.EditableStart,
+			&i.Recurring,
+			&i.EmailLinkJson,
+			&i.InvitationJson,
+			&i.DeletedAt,
+			&i.TrashKind,
+			&i.ParentEventID,
+			&i.RecurrenceID,
+			&i.RecurrenceMetaJson,
+			&i.TrashReason,
+			&i.CancelledAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listCalendarDeclineOccurrenceSuppressions = `-- name: ListCalendarDeclineOccurrenceSuppressions :many
+SELECT workspace_id, calendar_id, uid, recurrence_id, override_ical, dav_href, suppressed_at
+FROM calendar_decline_suppressions
+WHERE workspace_id = ?1
+  AND calendar_id = ?2
+  AND uid = ?3
+  AND recurrence_id <> ''
+ORDER BY recurrence_id ASC
+`
+
+type ListCalendarDeclineOccurrenceSuppressionsParams struct {
+	WorkspaceID string `json:"workspace_id"`
+	CalendarID  string `json:"calendar_id"`
+	Uid         string `json:"uid"`
+}
+
+func (q *Queries) ListCalendarDeclineOccurrenceSuppressions(ctx context.Context, arg ListCalendarDeclineOccurrenceSuppressionsParams) ([]CalendarDeclineSuppression, error) {
+	rows, err := q.db.QueryContext(ctx, listCalendarDeclineOccurrenceSuppressions, arg.WorkspaceID, arg.CalendarID, arg.Uid)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []CalendarDeclineSuppression{}
+	for rows.Next() {
+		var i CalendarDeclineSuppression
+		if err := rows.Scan(
+			&i.WorkspaceID,
+			&i.CalendarID,
+			&i.Uid,
+			&i.RecurrenceID,
+			&i.OverrideIcal,
+			&i.DavHref,
+			&i.SuppressedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listCalendarDeclineSuppressionsByCalendar = `-- name: ListCalendarDeclineSuppressionsByCalendar :many
+SELECT workspace_id, calendar_id, uid, recurrence_id, override_ical, dav_href, suppressed_at
+FROM calendar_decline_suppressions
+WHERE workspace_id = ?1
+  AND calendar_id = ?2
+ORDER BY uid ASC, recurrence_id ASC
+`
+
+type ListCalendarDeclineSuppressionsByCalendarParams struct {
+	WorkspaceID string `json:"workspace_id"`
+	CalendarID  string `json:"calendar_id"`
+}
+
+func (q *Queries) ListCalendarDeclineSuppressionsByCalendar(ctx context.Context, arg ListCalendarDeclineSuppressionsByCalendarParams) ([]CalendarDeclineSuppression, error) {
+	rows, err := q.db.QueryContext(ctx, listCalendarDeclineSuppressionsByCalendar, arg.WorkspaceID, arg.CalendarID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []CalendarDeclineSuppression{}
+	for rows.Next() {
+		var i CalendarDeclineSuppression
+		if err := rows.Scan(
+			&i.WorkspaceID,
+			&i.CalendarID,
+			&i.Uid,
+			&i.RecurrenceID,
+			&i.OverrideIcal,
+			&i.DavHref,
+			&i.SuppressedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const listCalendarEventTrash = `-- name: ListCalendarEventTrash :many
@@ -1420,6 +1869,267 @@ func (q *Queries) ListExpiredCalendarTrash(ctx context.Context, deletedAt string
 	return items, nil
 }
 
+const listExpiredSyncedDeclinedTrash = `-- name: ListExpiredSyncedDeclinedTrash :many
+SELECT t.id, t.workspace_id, t.calendar_id, t.uid, t.trash_kind, t.trash_reason,
+    t.parent_event_id, t.recurrence_id, t.ical, t.recurrence_meta_json,
+    CAST(COALESCE(
+        CASE
+            WHEN t.trash_kind = 'event' THEN (
+                SELECT o.href FROM dav_objects o
+                JOIN dav_collections dc ON dc.id = o.collection_id
+                WHERE dc.workspace_id = t.workspace_id
+                  AND dc.calendar_id = t.calendar_id
+                  AND o.trash_event_id = t.id
+                LIMIT 1
+            )
+            WHEN t.trash_kind = 'occurrence' THEN COALESCE(
+                (SELECT o.href FROM dav_objects o
+                 JOIN dav_collections dc ON dc.id = o.collection_id
+                 WHERE dc.workspace_id = t.workspace_id
+                   AND dc.calendar_id = t.calendar_id
+                   AND o.event_id = t.parent_event_id
+                   AND t.parent_event_id <> ''
+                 LIMIT 1),
+                (SELECT o.href FROM dav_objects o
+                 JOIN dav_collections dc ON dc.id = o.collection_id
+                 JOIN calendar_events e ON e.id = o.event_id AND e.workspace_id = t.workspace_id
+                 WHERE dc.workspace_id = t.workspace_id
+                   AND dc.calendar_id = t.calendar_id
+                   AND e.calendar_id = t.calendar_id
+                   AND e.uid = t.uid
+                 LIMIT 1)
+            )
+            ELSE ''
+        END,
+        ''
+    ) AS TEXT) AS dav_href
+FROM calendar_event_trash t
+JOIN calendars c ON c.workspace_id = t.workspace_id AND c.id = t.calendar_id
+WHERE t.deleted_at <= ?1
+  AND t.calendar_trash_id IS NULL
+  AND t.trash_reason = 'decline'
+  AND t.trash_kind IN ('event', 'occurrence')
+  AND c.sync_connection_id IS NOT NULL
+ORDER BY t.deleted_at ASC, t.id ASC
+`
+
+type ListExpiredSyncedDeclinedTrashRow struct {
+	ID                 string         `json:"id"`
+	WorkspaceID        string         `json:"workspace_id"`
+	CalendarID         sql.NullString `json:"calendar_id"`
+	Uid                string         `json:"uid"`
+	TrashKind          string         `json:"trash_kind"`
+	TrashReason        string         `json:"trash_reason"`
+	ParentEventID      string         `json:"parent_event_id"`
+	RecurrenceID       string         `json:"recurrence_id"`
+	Ical               string         `json:"ical"`
+	RecurrenceMetaJson string         `json:"recurrence_meta_json"`
+	DavHref            string         `json:"dav_href"`
+}
+
+func (q *Queries) ListExpiredSyncedDeclinedTrash(ctx context.Context, cutoff string) ([]ListExpiredSyncedDeclinedTrashRow, error) {
+	rows, err := q.db.QueryContext(ctx, listExpiredSyncedDeclinedTrash, cutoff)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListExpiredSyncedDeclinedTrashRow{}
+	for rows.Next() {
+		var i ListExpiredSyncedDeclinedTrashRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.WorkspaceID,
+			&i.CalendarID,
+			&i.Uid,
+			&i.TrashKind,
+			&i.TrashReason,
+			&i.ParentEventID,
+			&i.RecurrenceID,
+			&i.Ical,
+			&i.RecurrenceMetaJson,
+			&i.DavHref,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listSyncedDeclinedTrashForEmpty = `-- name: ListSyncedDeclinedTrashForEmpty :many
+SELECT t.id, t.workspace_id, t.calendar_id, t.uid, t.trash_kind, t.trash_reason,
+    t.parent_event_id, t.recurrence_id, t.ical, t.recurrence_meta_json,
+    CAST(COALESCE(
+        CASE
+            WHEN t.trash_kind = 'event' THEN (
+                SELECT o.href FROM dav_objects o
+                JOIN dav_collections dc ON dc.id = o.collection_id
+                WHERE dc.workspace_id = t.workspace_id
+                  AND dc.calendar_id = t.calendar_id
+                  AND o.trash_event_id = t.id
+                LIMIT 1
+            )
+            WHEN t.trash_kind = 'occurrence' THEN COALESCE(
+                (SELECT o.href FROM dav_objects o
+                 JOIN dav_collections dc ON dc.id = o.collection_id
+                 WHERE dc.workspace_id = t.workspace_id
+                   AND dc.calendar_id = t.calendar_id
+                   AND o.event_id = t.parent_event_id
+                   AND t.parent_event_id <> ''
+                 LIMIT 1),
+                (SELECT o.href FROM dav_objects o
+                 JOIN dav_collections dc ON dc.id = o.collection_id
+                 JOIN calendar_events e ON e.id = o.event_id AND e.workspace_id = t.workspace_id
+                 WHERE dc.workspace_id = t.workspace_id
+                   AND dc.calendar_id = t.calendar_id
+                   AND e.calendar_id = t.calendar_id
+                   AND e.uid = t.uid
+                 LIMIT 1)
+            )
+            ELSE ''
+        END,
+        ''
+    ) AS TEXT) AS dav_href
+FROM calendar_event_trash t
+JOIN calendars c ON c.workspace_id = t.workspace_id AND c.id = t.calendar_id
+WHERE t.workspace_id = ?1
+  AND t.calendar_trash_id IS NULL
+  AND t.trash_reason = 'decline'
+  AND t.trash_kind IN ('event', 'occurrence')
+  AND c.sync_connection_id IS NOT NULL
+ORDER BY t.id ASC
+`
+
+type ListSyncedDeclinedTrashForEmptyRow struct {
+	ID                 string         `json:"id"`
+	WorkspaceID        string         `json:"workspace_id"`
+	CalendarID         sql.NullString `json:"calendar_id"`
+	Uid                string         `json:"uid"`
+	TrashKind          string         `json:"trash_kind"`
+	TrashReason        string         `json:"trash_reason"`
+	ParentEventID      string         `json:"parent_event_id"`
+	RecurrenceID       string         `json:"recurrence_id"`
+	Ical               string         `json:"ical"`
+	RecurrenceMetaJson string         `json:"recurrence_meta_json"`
+	DavHref            string         `json:"dav_href"`
+}
+
+func (q *Queries) ListSyncedDeclinedTrashForEmpty(ctx context.Context, workspaceID string) ([]ListSyncedDeclinedTrashForEmptyRow, error) {
+	rows, err := q.db.QueryContext(ctx, listSyncedDeclinedTrashForEmpty, workspaceID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListSyncedDeclinedTrashForEmptyRow{}
+	for rows.Next() {
+		var i ListSyncedDeclinedTrashForEmptyRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.WorkspaceID,
+			&i.CalendarID,
+			&i.Uid,
+			&i.TrashKind,
+			&i.TrashReason,
+			&i.ParentEventID,
+			&i.RecurrenceID,
+			&i.Ical,
+			&i.RecurrenceMetaJson,
+			&i.DavHref,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listTrashedDeclinedOccurrencesByCalendarUID = `-- name: ListTrashedDeclinedOccurrencesByCalendarUID :many
+SELECT id, workspace_id, calendar_id, original_calendar_id, calendar_name, calendar_color, calendar_trash_id, uid, dav_name, ical, summary, starts_at, unresolved_start_zone, ends_at, unresolved_end_zone, editable_start, recurring, email_link_json, invitation_json, deleted_at, trash_kind, parent_event_id, recurrence_id, recurrence_meta_json, trash_reason, cancelled_at
+FROM calendar_event_trash
+WHERE workspace_id = ?1
+  AND calendar_id = ?2
+  AND uid = ?3
+  AND trash_kind = 'occurrence'
+  AND trash_reason = 'decline'
+  AND calendar_trash_id IS NULL
+  AND deleted_at > ?4
+ORDER BY recurrence_id ASC, id ASC
+`
+
+type ListTrashedDeclinedOccurrencesByCalendarUIDParams struct {
+	WorkspaceID string         `json:"workspace_id"`
+	CalendarID  sql.NullString `json:"calendar_id"`
+	Uid         string         `json:"uid"`
+	Cutoff      string         `json:"cutoff"`
+}
+
+func (q *Queries) ListTrashedDeclinedOccurrencesByCalendarUID(ctx context.Context, arg ListTrashedDeclinedOccurrencesByCalendarUIDParams) ([]CalendarEventTrash, error) {
+	rows, err := q.db.QueryContext(ctx, listTrashedDeclinedOccurrencesByCalendarUID,
+		arg.WorkspaceID,
+		arg.CalendarID,
+		arg.Uid,
+		arg.Cutoff,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []CalendarEventTrash{}
+	for rows.Next() {
+		var i CalendarEventTrash
+		if err := rows.Scan(
+			&i.ID,
+			&i.WorkspaceID,
+			&i.CalendarID,
+			&i.OriginalCalendarID,
+			&i.CalendarName,
+			&i.CalendarColor,
+			&i.CalendarTrashID,
+			&i.Uid,
+			&i.DavName,
+			&i.Ical,
+			&i.Summary,
+			&i.StartsAt,
+			&i.UnresolvedStartZone,
+			&i.EndsAt,
+			&i.UnresolvedEndZone,
+			&i.EditableStart,
+			&i.Recurring,
+			&i.EmailLinkJson,
+			&i.InvitationJson,
+			&i.DeletedAt,
+			&i.TrashKind,
+			&i.ParentEventID,
+			&i.RecurrenceID,
+			&i.RecurrenceMetaJson,
+			&i.TrashReason,
+			&i.CancelledAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const markCalendarEventTrashCancelled = `-- name: MarkCalendarEventTrashCancelled :exec
 UPDATE calendar_event_trash
 SET ical = ?1,
@@ -1569,6 +2279,42 @@ func (q *Queries) UpdateCalendarEventTrashPayload(ctx context.Context, arg Updat
 		arg.CancelledAt,
 		arg.WorkspaceID,
 		arg.ID,
+	)
+	return err
+}
+
+const upsertCalendarDeclineSuppression = `-- name: UpsertCalendarDeclineSuppression :exec
+INSERT INTO calendar_decline_suppressions (
+    workspace_id, calendar_id, uid, recurrence_id, override_ical, dav_href, suppressed_at
+) VALUES (
+    ?1, ?2, ?3, ?4,
+    ?5, ?6, ?7
+)
+ON CONFLICT (workspace_id, calendar_id, uid, recurrence_id) DO UPDATE SET
+    override_ical = CASE WHEN excluded.override_ical <> '' THEN excluded.override_ical ELSE calendar_decline_suppressions.override_ical END,
+    dav_href = CASE WHEN excluded.dav_href <> '' THEN excluded.dav_href ELSE calendar_decline_suppressions.dav_href END,
+    suppressed_at = excluded.suppressed_at
+`
+
+type UpsertCalendarDeclineSuppressionParams struct {
+	WorkspaceID  string `json:"workspace_id"`
+	CalendarID   string `json:"calendar_id"`
+	Uid          string `json:"uid"`
+	RecurrenceID string `json:"recurrence_id"`
+	OverrideIcal string `json:"override_ical"`
+	DavHref      string `json:"dav_href"`
+	SuppressedAt string `json:"suppressed_at"`
+}
+
+func (q *Queries) UpsertCalendarDeclineSuppression(ctx context.Context, arg UpsertCalendarDeclineSuppressionParams) error {
+	_, err := q.db.ExecContext(ctx, upsertCalendarDeclineSuppression,
+		arg.WorkspaceID,
+		arg.CalendarID,
+		arg.Uid,
+		arg.RecurrenceID,
+		arg.OverrideIcal,
+		arg.DavHref,
+		arg.SuppressedAt,
 	)
 	return err
 }

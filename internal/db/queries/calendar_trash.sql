@@ -298,3 +298,236 @@ SELECT CAST(COALESCE(sc.kind, '') AS TEXT) AS sync_kind
 FROM calendars c
 LEFT JOIN sync_connections sc ON sc.workspace_id = c.workspace_id AND sc.id = c.sync_connection_id
 WHERE c.workspace_id = ? AND c.id = ?;
+
+-- name: ListTrashedDeclinedOccurrencesByCalendarUID :many
+SELECT *
+FROM calendar_event_trash
+WHERE workspace_id = sqlc.arg(workspace_id)
+  AND calendar_id = sqlc.arg(calendar_id)
+  AND uid = sqlc.arg(uid)
+  AND trash_kind = 'occurrence'
+  AND trash_reason = 'decline'
+  AND calendar_trash_id IS NULL
+  AND deleted_at > sqlc.arg(cutoff)
+ORDER BY recurrence_id ASC, id ASC;
+
+-- name: ListActiveTrashedDeclinedOccurrencesByCalendarUID :many
+SELECT *
+FROM calendar_event_trash
+WHERE workspace_id = sqlc.arg(workspace_id)
+  AND calendar_id = sqlc.arg(calendar_id)
+  AND uid = sqlc.arg(uid)
+  AND trash_kind = 'occurrence'
+  AND trash_reason = 'decline'
+  AND cancelled_at = ''
+  AND calendar_trash_id IS NULL
+  AND deleted_at > sqlc.arg(cutoff)
+ORDER BY recurrence_id ASC, id ASC;
+
+-- name: DeleteTrashedDeclinedOccurrencesByCalendarUID :many
+DELETE FROM calendar_event_trash
+WHERE workspace_id = sqlc.arg(workspace_id)
+  AND calendar_id = sqlc.arg(calendar_id)
+  AND uid = sqlc.arg(uid)
+  AND trash_kind = 'occurrence'
+  AND trash_reason = 'decline'
+  AND calendar_trash_id IS NULL
+RETURNING id;
+
+-- name: DeleteTrashedDeclinedOccurrenceByCalendarUIDRecurrence :many
+DELETE FROM calendar_event_trash
+WHERE workspace_id = sqlc.arg(workspace_id)
+  AND calendar_id = sqlc.arg(calendar_id)
+  AND uid = sqlc.arg(uid)
+  AND recurrence_id = sqlc.arg(recurrence_id)
+  AND trash_kind = 'occurrence'
+  AND trash_reason = 'decline'
+  AND calendar_trash_id IS NULL
+RETURNING id;
+
+-- name: GetCalendarEventTrashForPurge :one
+SELECT t.id, t.workspace_id, t.calendar_id, t.uid, t.trash_kind, t.trash_reason,
+    t.parent_event_id, t.recurrence_id, t.ical, t.recurrence_meta_json,
+    c.sync_connection_id AS calendar_sync_connection_id,
+    CAST(COALESCE(
+        CASE
+            WHEN t.trash_kind = 'event' THEN (
+                SELECT o.href FROM dav_objects o
+                JOIN dav_collections dc ON dc.id = o.collection_id
+                WHERE dc.workspace_id = t.workspace_id
+                  AND dc.calendar_id = t.calendar_id
+                  AND o.trash_event_id = t.id
+                LIMIT 1
+            )
+            WHEN t.trash_kind = 'occurrence' THEN COALESCE(
+                (SELECT o.href FROM dav_objects o
+                 JOIN dav_collections dc ON dc.id = o.collection_id
+                 WHERE dc.workspace_id = t.workspace_id
+                   AND dc.calendar_id = t.calendar_id
+                   AND o.event_id = t.parent_event_id
+                   AND t.parent_event_id <> ''
+                 LIMIT 1),
+                (SELECT o.href FROM dav_objects o
+                 JOIN dav_collections dc ON dc.id = o.collection_id
+                 JOIN calendar_events e ON e.id = o.event_id AND e.workspace_id = t.workspace_id
+                 WHERE dc.workspace_id = t.workspace_id
+                   AND dc.calendar_id = t.calendar_id
+                   AND e.calendar_id = t.calendar_id
+                   AND e.uid = t.uid
+                 LIMIT 1)
+            )
+            ELSE ''
+        END,
+        ''
+    ) AS TEXT) AS dav_href
+FROM calendar_event_trash t
+LEFT JOIN calendars c ON c.workspace_id = t.workspace_id AND c.id = t.calendar_id
+WHERE t.workspace_id = sqlc.arg(workspace_id)
+  AND t.id = sqlc.arg(id);
+
+-- name: ListSyncedDeclinedTrashForEmpty :many
+SELECT t.id, t.workspace_id, t.calendar_id, t.uid, t.trash_kind, t.trash_reason,
+    t.parent_event_id, t.recurrence_id, t.ical, t.recurrence_meta_json,
+    CAST(COALESCE(
+        CASE
+            WHEN t.trash_kind = 'event' THEN (
+                SELECT o.href FROM dav_objects o
+                JOIN dav_collections dc ON dc.id = o.collection_id
+                WHERE dc.workspace_id = t.workspace_id
+                  AND dc.calendar_id = t.calendar_id
+                  AND o.trash_event_id = t.id
+                LIMIT 1
+            )
+            WHEN t.trash_kind = 'occurrence' THEN COALESCE(
+                (SELECT o.href FROM dav_objects o
+                 JOIN dav_collections dc ON dc.id = o.collection_id
+                 WHERE dc.workspace_id = t.workspace_id
+                   AND dc.calendar_id = t.calendar_id
+                   AND o.event_id = t.parent_event_id
+                   AND t.parent_event_id <> ''
+                 LIMIT 1),
+                (SELECT o.href FROM dav_objects o
+                 JOIN dav_collections dc ON dc.id = o.collection_id
+                 JOIN calendar_events e ON e.id = o.event_id AND e.workspace_id = t.workspace_id
+                 WHERE dc.workspace_id = t.workspace_id
+                   AND dc.calendar_id = t.calendar_id
+                   AND e.calendar_id = t.calendar_id
+                   AND e.uid = t.uid
+                 LIMIT 1)
+            )
+            ELSE ''
+        END,
+        ''
+    ) AS TEXT) AS dav_href
+FROM calendar_event_trash t
+JOIN calendars c ON c.workspace_id = t.workspace_id AND c.id = t.calendar_id
+WHERE t.workspace_id = sqlc.arg(workspace_id)
+  AND t.calendar_trash_id IS NULL
+  AND t.trash_reason = 'decline'
+  AND t.trash_kind IN ('event', 'occurrence')
+  AND c.sync_connection_id IS NOT NULL
+ORDER BY t.id ASC;
+
+-- name: ListExpiredSyncedDeclinedTrash :many
+SELECT t.id, t.workspace_id, t.calendar_id, t.uid, t.trash_kind, t.trash_reason,
+    t.parent_event_id, t.recurrence_id, t.ical, t.recurrence_meta_json,
+    CAST(COALESCE(
+        CASE
+            WHEN t.trash_kind = 'event' THEN (
+                SELECT o.href FROM dav_objects o
+                JOIN dav_collections dc ON dc.id = o.collection_id
+                WHERE dc.workspace_id = t.workspace_id
+                  AND dc.calendar_id = t.calendar_id
+                  AND o.trash_event_id = t.id
+                LIMIT 1
+            )
+            WHEN t.trash_kind = 'occurrence' THEN COALESCE(
+                (SELECT o.href FROM dav_objects o
+                 JOIN dav_collections dc ON dc.id = o.collection_id
+                 WHERE dc.workspace_id = t.workspace_id
+                   AND dc.calendar_id = t.calendar_id
+                   AND o.event_id = t.parent_event_id
+                   AND t.parent_event_id <> ''
+                 LIMIT 1),
+                (SELECT o.href FROM dav_objects o
+                 JOIN dav_collections dc ON dc.id = o.collection_id
+                 JOIN calendar_events e ON e.id = o.event_id AND e.workspace_id = t.workspace_id
+                 WHERE dc.workspace_id = t.workspace_id
+                   AND dc.calendar_id = t.calendar_id
+                   AND e.calendar_id = t.calendar_id
+                   AND e.uid = t.uid
+                 LIMIT 1)
+            )
+            ELSE ''
+        END,
+        ''
+    ) AS TEXT) AS dav_href
+FROM calendar_event_trash t
+JOIN calendars c ON c.workspace_id = t.workspace_id AND c.id = t.calendar_id
+WHERE t.deleted_at <= sqlc.arg(cutoff)
+  AND t.calendar_trash_id IS NULL
+  AND t.trash_reason = 'decline'
+  AND t.trash_kind IN ('event', 'occurrence')
+  AND c.sync_connection_id IS NOT NULL
+ORDER BY t.deleted_at ASC, t.id ASC;
+
+-- name: UpsertCalendarDeclineSuppression :exec
+INSERT INTO calendar_decline_suppressions (
+    workspace_id, calendar_id, uid, recurrence_id, override_ical, dav_href, suppressed_at
+) VALUES (
+    sqlc.arg(workspace_id), sqlc.arg(calendar_id), sqlc.arg(uid), sqlc.arg(recurrence_id),
+    sqlc.arg(override_ical), sqlc.arg(dav_href), sqlc.arg(suppressed_at)
+)
+ON CONFLICT (workspace_id, calendar_id, uid, recurrence_id) DO UPDATE SET
+    override_ical = CASE WHEN excluded.override_ical <> '' THEN excluded.override_ical ELSE calendar_decline_suppressions.override_ical END,
+    dav_href = CASE WHEN excluded.dav_href <> '' THEN excluded.dav_href ELSE calendar_decline_suppressions.dav_href END,
+    suppressed_at = excluded.suppressed_at;
+
+-- name: GetCalendarDeclineSuppression :one
+SELECT *
+FROM calendar_decline_suppressions
+WHERE workspace_id = sqlc.arg(workspace_id)
+  AND calendar_id = sqlc.arg(calendar_id)
+  AND uid = sqlc.arg(uid)
+  AND recurrence_id = sqlc.arg(recurrence_id);
+
+-- name: ListCalendarDeclineOccurrenceSuppressions :many
+SELECT *
+FROM calendar_decline_suppressions
+WHERE workspace_id = sqlc.arg(workspace_id)
+  AND calendar_id = sqlc.arg(calendar_id)
+  AND uid = sqlc.arg(uid)
+  AND recurrence_id <> ''
+ORDER BY recurrence_id ASC;
+
+-- name: ListCalendarDeclineSuppressionsByCalendar :many
+SELECT *
+FROM calendar_decline_suppressions
+WHERE workspace_id = sqlc.arg(workspace_id)
+  AND calendar_id = sqlc.arg(calendar_id)
+ORDER BY uid ASC, recurrence_id ASC;
+
+-- name: DeleteCalendarDeclineSuppression :exec
+DELETE FROM calendar_decline_suppressions
+WHERE workspace_id = sqlc.arg(workspace_id)
+  AND calendar_id = sqlc.arg(calendar_id)
+  AND uid = sqlc.arg(uid)
+  AND recurrence_id = sqlc.arg(recurrence_id);
+
+-- name: DeleteCalendarDeclineSuppressionsByUID :exec
+DELETE FROM calendar_decline_suppressions
+WHERE workspace_id = sqlc.arg(workspace_id)
+  AND calendar_id = sqlc.arg(calendar_id)
+  AND uid = sqlc.arg(uid);
+
+-- name: DeleteCalendarDeclineSuppressionsByHref :exec
+DELETE FROM calendar_decline_suppressions
+WHERE workspace_id = sqlc.arg(workspace_id)
+  AND calendar_id = sqlc.arg(calendar_id)
+  AND dav_href = sqlc.arg(dav_href)
+  AND dav_href <> '';
+
+-- name: DeleteCalendarDeclineSuppressionsByCalendar :exec
+DELETE FROM calendar_decline_suppressions
+WHERE workspace_id = sqlc.arg(workspace_id)
+  AND calendar_id = sqlc.arg(calendar_id);

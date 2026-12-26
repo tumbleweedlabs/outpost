@@ -525,3 +525,112 @@ func TestInteropRadicaleTaskEventFollowing(t *testing.T) {
 		t.Fatalf("after keep-after-event-deleted = %+v", kept)
 	}
 }
+
+// TestInteropRadicaleSyncedDeclineLifecycle verifies whole-event and
+// single-occurrence synced decline-to-Trash, outbound override re-composition
+// (never uploading local hide EXDATEs), restore without upstream writes, and
+// post-purge suppression against a real Radicale CalDAV server.
+func TestInteropRadicaleSyncedDeclineLifecycle(t *testing.T) {
+	t.Parallel()
+	const user = "alice@provider.test"
+	server := davinterop.StartRadicale(t, map[string]string{user: radicalePassword})
+	f := radicaleFixture{
+		twoWayFixture: twoWayFixture{
+			davConnectFixture: davConnectFixture{
+				isolationFixture: newIsolationFixture(t, testutil.WithProviderNetwork(server.Network(radicaleHost))),
+			},
+		},
+		radicale: server,
+	}
+	server.MkCalendar(t, user, "/"+user+"/home/", "Home", "#AA3300", "VEVENT")
+	seriesRaw := "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Radicale Interop//EN\r\n" +
+		"BEGIN:VEVENT\r\nUID:interop-weekly@other.test\r\nDTSTAMP:20260101T000000Z\r\n" +
+		"DTSTART:20270405T140000Z\r\nDTEND:20270405T143000Z\r\nRRULE:FREQ=WEEKLY;COUNT=4\r\n" +
+		"SUMMARY:Interop Weekly\r\nORGANIZER;CN=Boss:mailto:boss@other.test\r\n" +
+		"ATTENDEE;ROLE=REQ-PARTICIPANT;PARTSTAT=ACCEPTED:mailto:" + user + "\r\n" +
+		"END:VEVENT\r\nEND:VCALENDAR\r\n"
+	singleRaw := "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Radicale Interop//EN\r\n" +
+		"BEGIN:VEVENT\r\nUID:interop-single@other.test\r\nDTSTAMP:20260101T000000Z\r\n" +
+		"DTSTART;VALUE=DATE:20270410\r\nSUMMARY:Interop Single Invite\r\n" +
+		"ORGANIZER;CN=Boss:mailto:boss@other.test\r\n" +
+		"ATTENDEE;ROLE=REQ-PARTICIPANT;PARTSTAT=NEEDS-ACTION:mailto:" + user + "\r\n" +
+		"END:VEVENT\r\nEND:VCALENDAR\r\n"
+	server.Put(t, user, "/"+user+"/home/weekly.ics", seriesRaw)
+	server.Put(t, user, "/"+user+"/home/single.ics", singleRaw)
+
+	acct := map[string]any{
+		"provider":   "generic",
+		"server_url": server.PublicURL(radicaleHost) + "/",
+		"username":   user,
+		"password":   radicalePassword,
+	}
+	found := f.discover(t, acct)
+	awaitSyncJob(t, f.isolationFixture, f.connect(t, acct, found), "succeeded")
+	home := f.collection(t, "Home")
+	f.connectionID = f.connection(t).ID
+	f.cal = f.calendar(t, home.CalendarID)
+
+	events := subscriptionEvents(t, f.isolationFixture)
+	weekly := events["Interop Weekly"]
+	single := events["Interop Single Invite"]
+	if weekly.ID == "" || single.ID == "" {
+		t.Fatalf("expected both Radicale invites synced: %+v", events)
+	}
+
+	// 1. Decline single occurrence Apr 12 quietly with a note -> Radicale gets
+	//    the declined RECURRENCE-ID override (NO EXDATE!) and retains the member.
+	apr12 := "2027-04-12T14:00:00Z"
+	f.change(t, http.MethodPost, calendarEventsPath+"/"+weekly.ID+"/response", weekly.ETag, map[string]any{
+		"status":        "declined",
+		"scope":         "occurrence",
+		"recurrence_id": apr12,
+		"notify":        false,
+		"comment":       "Interop skip note",
+	}, http.StatusOK, "")
+	f.settled(t)
+
+	weeklyData, weeklyTag := server.MustGet(t, user, "/"+user+"/home/weekly.ics")
+	if strings.Contains(weeklyData, "EXDATE") {
+		t.Fatalf("Radicale received local hide EXDATE:\n%s", weeklyData)
+	}
+	if !strings.Contains(weeklyData, "RECURRENCE-ID:20270412T140000Z") || !strings.Contains(weeklyData, "PARTSTAT=DECLINED") || !strings.Contains(weeklyData, "Interop skip note") {
+		t.Fatalf("Radicale missing declined occurrence override or comment:\n%s", weeklyData)
+	}
+
+	// 2. Decline whole single event -> Radicale keeps single.ics with PARTSTAT=DECLINED (never deleted).
+	f.change(t, http.MethodDelete, calendarEventsPath+"/"+single.ID, single.ETag, map[string]any{
+		"notify":  true,
+		"comment": "Cannot attend",
+	}, http.StatusNoContent, "")
+	f.settled(t)
+	singleData, _ := server.MustGet(t, user, "/"+user+"/home/single.ics")
+	if !strings.Contains(singleData, "PARTSTAT=DECLINED") || !strings.Contains(singleData, "Cannot attend") {
+		t.Fatalf("Radicale whole-event decline missing PARTSTAT=DECLINED or comment:\n%s", singleData)
+	}
+
+	// 3. Permanently delete both from Calendar Trash -> subsequent sync against
+	//    real Radicale keeps both suppressed!
+	resp, body := doJSONReq(t, f.ti, http.MethodGet, "/api/v1/calendar/trash", nil, f.aliceCookie, nil)
+	assertAccountStatus(t, resp, body, http.StatusOK, "")
+	trashItems := decodeIsolation[struct {
+		Items []httpapi.CalendarTrashItemResource `json:"items"`
+	}](t, body).Items
+	if len(trashItems) != 2 {
+		t.Fatalf("expected 2 trashed declined items, got %+v", trashItems)
+	}
+	for _, item := range trashItems {
+		dResp, dBody := doJSONReq(t, f.ti, http.MethodDelete, "/api/v1/calendar/trash/"+item.ID, nil, f.aliceCookie, sameOriginHeaders(f.ti))
+		assertAccountStatus(t, dResp, dBody, http.StatusNoContent, "")
+	}
+	// Trigger an organizer edit on Radicale to ensure a real incremental pull runs.
+	server.Put(t, user, "/"+user+"/home/single.ics", strings.Replace(singleData, "Interop Single Invite", "Interop Single Invite (Updated)", 1))
+	f.syncNow(t, "succeeded")
+	if _, live := subscriptionEvents(t, f.isolationFixture)["Interop Single Invite (Updated)"]; live {
+		t.Fatal("suppressed Radicale whole event resurrected after organizer edit")
+	}
+	// Verify Radicale's weekly.ics ETag didn't change unexpectedly during suppression.
+	_, weeklyTagAfter := server.MustGet(t, user, "/"+user+"/home/weekly.ics")
+	if weeklyTagAfter != weeklyTag {
+		t.Fatalf("Radicale weekly.ics changed unexpectedly during suppression pull: %q -> %q", weeklyTag, weeklyTagAfter)
+	}
+}

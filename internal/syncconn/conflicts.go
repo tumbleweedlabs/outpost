@@ -378,9 +378,23 @@ func (s *Service) overwriteRemoteTx(ctx context.Context, q *sqlcgen.Queries, row
 		return calendar.FieldsError(err)
 	}
 	if row.IsDecline {
-		// "Keep mine" for a declined-to-Trash conflict updates the linked Trash
-		// copy in place without inserting a duplicate live event, and re-queues
-		// the decline push preserving notify, comment, and is_decline.
+		// "Keep mine" for a single-occurrence declined-to-Trash conflict keeps
+		// the live series' local hide EXDATE intact (never resurrecting the
+		// declined occurrence live) and re-queues the re-composed decline push
+		// preserving notify, comment, is_decline, and recurrence_id.
+		if calendar.NormalizeRecurrenceID(row.RecurrenceID) != "" {
+			push.Ical, push.Summary = payload.Raw, payload.Summary
+			if event.ID != "" {
+				push.EventID = event.ID
+				if recomposed, rerr := s.recomposeSyncedEventICalTx(ctx, q, event); rerr == nil {
+					push.Ical = recomposed
+				}
+			}
+			return s.savePush(ctx, q, collection, push)
+		}
+		// "Keep mine" for a whole-event declined-to-Trash conflict updates the
+		// linked Trash copy in place without inserting a duplicate live event,
+		// and re-queues the decline push preserving notify, comment, and is_decline.
 		var trashed sqlcgen.CalendarEventTrash
 		hasTrash := false
 		if hasDAVObj && davObj.TrashEventID.Valid {

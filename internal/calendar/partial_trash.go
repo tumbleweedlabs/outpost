@@ -4,6 +4,8 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
+	"errors"
 	"slices"
 	"strings"
 
@@ -662,4 +664,248 @@ func reattachOccurrenceOntoEditedParent(ctx context.Context, parentRaw, recurren
 		return Payload{}, false, nil
 	}
 	return restored, true, nil
+}
+
+// DeclinedOccurrenceOverride holds one locally hidden declined occurrence's
+// normalized RECURRENCE-ID and retained self-contained override VCALENDAR.
+type DeclinedOccurrenceOverride struct {
+	RecurrenceID string
+	OverrideICal string
+}
+
+// DeclinedOccurrenceOverrideFromTrash builds a self-contained VCALENDAR
+// carrying the declined RECURRENCE-ID override VEVENT (and any VTIMEZONEs)
+// from a partial Calendar Trash row's stored payload and recurrence metadata.
+func DeclinedOccurrenceOverrideFromTrash(trashICal, recurrenceID, recurrenceMetaJSON string) string {
+	var meta partialTrashMeta
+	if recurrenceMetaJSON != "" {
+		_ = json.Unmarshal([]byte(recurrenceMetaJSON), &meta)
+	}
+	if meta.DetachedOverrideRaw != "" {
+		return "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Outpost//Calendar//EN\r\n" +
+			meta.ExtraTimezonesRaw + meta.DetachedOverrideRaw + "END:VCALENDAR\r\n"
+	}
+	if trashICal != "" && strings.TrimSpace(recurrenceID) != "" {
+		if withRID, err := injectRecurrenceIDLine(trashICal, recurrenceID, meta.RecurrenceIDLine); err == nil {
+			return withRID
+		}
+	}
+	return trashICal
+}
+
+// RecomposeDeclinedOccurrences removes ONLY the local hide EXDATEs matching
+// overrides from liveSeriesRaw (preserving unrelated organizer EXDATEs) and
+// re-attaches each declined RECURRENCE-ID override VEVENT so outbound provider
+// sync sends declined overrides instead of EXDATEs.
+func RecomposeDeclinedOccurrences(ctx context.Context, liveSeriesRaw string, overrides []DeclinedOccurrenceOverride) (string, error) {
+	if len(overrides) == 0 {
+		return liveSeriesRaw, nil
+	}
+	hideKeys := make(map[string]bool, len(overrides))
+	ordered := make([]DeclinedOccurrenceOverride, 0, len(overrides))
+	for _, ov := range overrides {
+		key := NormalizeRecurrenceID(ov.RecurrenceID)
+		if key == "" || hideKeys[key] {
+			continue
+		}
+		hideKeys[key] = true
+		ov.RecurrenceID = key
+		ordered = append(ordered, ov)
+	}
+	if len(ordered) == 0 {
+		return liveSeriesRaw, nil
+	}
+
+	cal, _, _, err := decode(liveSeriesRaw)
+	if err != nil {
+		return liveSeriesRaw, err
+	}
+	maxThrough := maxCalendarWall(cal)
+	for _, ov := range ordered {
+		if t, perr := recurrenceKeyTime(ov.RecurrenceID); perr == nil && t.After(maxThrough) {
+			maxThrough = t
+		}
+	}
+	sel := &seriesSelection{raw: liveSeriesRaw, cal: cal}
+	sel.clocks = newOccurrenceClocks(cal, maxThrough.AddDate(0, 0, 2))
+	components := calendarComponents(liveSeriesRaw, ical.CompEvent)
+	var matchingOverrideIdxs []int
+	for i, event := range cal.Events() {
+		if i >= len(components) {
+			break
+		}
+		comp := components[i]
+		comp.event = event
+		rid := event.Props.Get(ical.PropRecurrenceID)
+		if rid == nil {
+			sel.master = comp
+		} else {
+			sel.exceptions = append(sel.exceptions, comp)
+			if !isRange(event) {
+				if key, ok := recurrencePropKey(rid, &sel.clocks); ok && hideKeys[key] {
+					matchingOverrideIdxs = append(matchingOverrideIdxs, i)
+				}
+			}
+		}
+		for _, name := range []string{ical.PropDateTimeStart, ical.PropDateTimeEnd, ical.PropRecurrenceID} {
+			if prop := event.Props.Get(name); prop != nil {
+				if wall, werr := recurrenceWall(prop); werr == nil {
+					sel.clocks.through = maxTime(sel.clocks.through, wall)
+				}
+			}
+		}
+	}
+	if sel.master.event.Component == nil {
+		return liveSeriesRaw, nil
+	}
+	sel.includeScheduleDates(sel.master.event)
+	startProp := sel.master.event.Props.Get(ical.PropDateTimeStart)
+	if startProp == nil {
+		return liveSeriesRaw, nil
+	}
+	sel.clock = sel.clocks.forProperty(startProp)
+	if sel.anchor, err = sel.clocks.parse(startProp); err != nil {
+		return liveSeriesRaw, err
+	}
+
+	updatedRaw := liveSeriesRaw
+	for j := len(matchingOverrideIdxs) - 1; j >= 0; j-- {
+		c := components[matchingOverrideIdxs[j]]
+		updatedRaw = updatedRaw[:c.start] + updatedRaw[c.end:]
+	}
+
+	var keptExdateLines []string
+	exdateChanged := false
+	for _, prop := range sel.master.event.Props.Values(ical.PropExceptionDates) {
+		var keptValues []string
+		for _, value := range strings.Split(prop.Value, ",") {
+			trimmed := strings.TrimSpace(value)
+			if trimmed == "" {
+				continue
+			}
+			at, parseErr := sel.parseDateListValue(prop, trimmed)
+			if parseErr == nil && hideKeys[at.key()] {
+				exdateChanged = true
+				continue
+			}
+			keptValues = append(keptValues, trimmed)
+		}
+		if len(keptValues) > 0 {
+			updatedProp := prop
+			updatedProp.Value = strings.Join(keptValues, ",")
+			keptExdateLines = append(keptExdateLines, propertyLine(updatedProp))
+		}
+	}
+	if exdateChanged {
+		if _, masterEv, _, derr := decode(updatedRaw); derr == nil && masterEv.Component != nil {
+			updatedRaw = applyContentEdits(masterEv, updatedRaw, map[string]contentEdit{
+				ical.PropExceptionDates: {lines: keptExdateLines},
+			})
+		}
+	}
+
+	for _, ov := range ordered {
+		if strings.TrimSpace(ov.OverrideICal) == "" {
+			continue
+		}
+		ovNorm := NormalizeRemote(ov.OverrideICal)
+		ovComps := calendarComponents(ovNorm, ical.CompEvent)
+		if len(ovComps) == 0 {
+			continue
+		}
+		extraTZ := extractAllTimezonesRaw(ovNorm)
+		updatedRaw = spliceMissingTimezones(updatedRaw, extraTZ)
+		updatedRaw = appendEventComponents(updatedRaw, ovComps[0].raw)
+	}
+	updatedRaw = refreshMutationTimezones(updatedRaw, true)
+	inspected, err := Inspect(updatedRaw)
+	if err != nil {
+		return liveSeriesRaw, err
+	}
+	return inspected.Raw, nil
+}
+
+// RemoteOccurrenceState summarizes how a specific occurrence appears in an
+// incoming remote recurring series.
+type RemoteOccurrenceState struct {
+	Exists        bool
+	Cancelled     bool
+	Participation string
+}
+
+// InspectRemoteOccurrence checks whether recurrenceID still exists in raw,
+// whether it was cancelled by the organizer, and what self-PARTSTAT
+// accountAddress currently has for that occurrence.
+func InspectRemoteOccurrence(ctx context.Context, raw, recurrenceID, accountAddress string) RemoteOccurrenceState {
+	key := NormalizeRecurrenceID(recurrenceID)
+	if key == "" {
+		return RemoteOccurrenceState{}
+	}
+	if IsEventCancelled(raw) {
+		return RemoteOccurrenceState{Exists: false, Cancelled: true}
+	}
+	sel, err := readSeriesSelection(ctx, raw, key)
+	if err == nil {
+		source := sel.master
+		if sel.effective != nil {
+			source = *sel.effective
+		}
+		return RemoteOccurrenceState{
+			Exists:        true,
+			Cancelled:     false,
+			Participation: componentParticipation(source.event.Component, accountAddress),
+		}
+	}
+	// Distinguish an explicit STATUS:CANCELLED override from an EXDATE/truncation.
+	if cal, derr := decodeCalendar(raw); derr == nil {
+		if through, perr := recurrenceKeyTime(key); perr == nil {
+			clocks := newOccurrenceClocks(cal, through.AddDate(0, 0, 2))
+			overrides, _ := readOverrides(cal, &clocks)
+			if ov, ok := overrides[key]; ok && cancelled(ov.event) {
+				return RemoteOccurrenceState{Exists: false, Cancelled: true}
+			}
+		}
+	}
+	return RemoteOccurrenceState{Exists: false, Cancelled: false}
+}
+
+// DeclinedOccurrenceSnapshot is a refreshed partial Trash and suppression
+// snapshot for one declined occurrence, preserving PARTSTAT=DECLINED.
+type DeclinedOccurrenceSnapshot struct {
+	RecurrenceID string
+	Payload      Payload
+	MetaJSON     string
+	OverrideICal string
+}
+
+// PrepareDeclinedOccurrenceSnapshot materializes a self-contained Trash
+// snapshot, recurrence_meta_json, and declined RECURRENCE-ID override VCALENDAR
+// for recurrenceID in raw while preserving PARTSTAT=DECLINED for accountAddress.
+func PrepareDeclinedOccurrenceSnapshot(ctx context.Context, raw, recurrenceID, accountAddress string) (DeclinedOccurrenceSnapshot, error) {
+	key := NormalizeRecurrenceID(recurrenceID)
+	sourceRaw := raw
+	if strings.TrimSpace(accountAddress) != "" {
+		declined, err := respondOccurrence(ctx, raw, accountAddress, key, ParticipationDeclined)
+		if err != nil && !errors.Is(err, ErrNotInvited) {
+			return DeclinedOccurrenceSnapshot{}, err
+		}
+		if err == nil {
+			sourceRaw = declined.Raw
+		}
+	}
+	snap, err := prepareOccurrenceTrashSnapshot(ctx, sourceRaw, key)
+	if err != nil {
+		return DeclinedOccurrenceSnapshot{}, err
+	}
+	metaRaw, err := json.Marshal(snap.Meta)
+	if err != nil {
+		return DeclinedOccurrenceSnapshot{}, err
+	}
+	metaJSON := string(metaRaw)
+	return DeclinedOccurrenceSnapshot{
+		RecurrenceID: snap.RecurrenceID,
+		Payload:      snap.Payload,
+		MetaJSON:     metaJSON,
+		OverrideICal: DeclinedOccurrenceOverrideFromTrash(snap.Payload.Raw, snap.RecurrenceID, metaJSON),
+	}, nil
 }

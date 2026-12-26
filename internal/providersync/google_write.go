@@ -30,6 +30,10 @@ type GoogleWriteOptions struct {
 	// AttendeeComment sets the synced account's attendees[].comment field when
 	// answering an invitation.
 	AttendeeComment string
+	// RecurrenceID optionally scopes AttendeeComment to a single recurring
+	// occurrence (normalized UTC RFC3339 or YYYY-MM-DD) so sibling overrides
+	// and the series master never receive a single-occurrence decline note.
+	RecurrenceID string
 }
 
 // googleRejection is the body of a Google API error.

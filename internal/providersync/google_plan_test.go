@@ -304,4 +304,19 @@ func TestPlanGoogleWriteDeclineCommentAndUpdates(t *testing.T) {
 	if string(acceptJSON) != wantAccept {
 		t.Fatalf("accept attendees = %s, want %s", acceptJSON, wantAccept)
 	}
+
+	// Re-declining an already-declined single occurrence with a NEW comment and
+	// explicit RecurrenceID patches ONLY that occurrence (never master or siblings).
+	reDeclineSteps, err := PlanGoogleWriteWithOptions(alreadyPieces, "series@google.com", declined.Raw, false,
+		[]GoogleReminder{{Method: "popup", Minutes: 10}}, planAccount, GoogleWriteOptions{
+			AttendeeComment: "Changed note for moved day",
+			RecurrenceID:    "2027-03-03T14:00:00Z",
+		})
+	if err != nil || len(reDeclineSteps) != 1 || reDeclineSteps[0].Op != GooglePatch || reDeclineSteps[0].EventID != "series_20270303T140000Z" {
+		t.Fatalf("reDeclineSteps = %+v, err = %v", reDeclineSteps, err)
+	}
+	reDeclineJSON, _ := json.Marshal(reDeclineSteps[0].Body["attendees"])
+	if !strings.Contains(string(reDeclineJSON), `"comment":"Changed note for moved day"`) {
+		t.Fatalf("re-declined occurrence missing updated comment: %s", reDeclineJSON)
+	}
 }

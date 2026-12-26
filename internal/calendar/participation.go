@@ -45,6 +45,12 @@ func Participation(raw, address string) string {
 	return ParticipationForOccurrence(raw, address, "")
 }
 
+// NormalizeRecurrenceID normalizes a RECURRENCE-ID occurrence key into its
+// canonical UTC RFC3339 (or YYYY-MM-DD all-day) representation.
+func NormalizeRecurrenceID(recurrenceID string) string {
+	return utcInstant(strings.TrimSpace(recurrenceID))
+}
+
 // IsSyncedReceivedInvitation reports whether raw is a Received Invitation for
 // the synced Calendar's account address: someone other than accountAddress is
 // the ORGANIZER and accountAddress is listed as an ATTENDEE. Solo events and
@@ -69,6 +75,33 @@ func IsSyncedReceivedInvitation(raw, accountAddress string) bool {
 		return true
 	}
 	return anyVEventParticipation(raw, accountAddress) != ""
+}
+
+// IsSyncedReceivedInvitationForOccurrence reports whether the named occurrence
+// (falling back to the master) is a Received Invitation for the synced
+// Calendar's account address.
+func IsSyncedReceivedInvitationForOccurrence(raw, accountAddress, recurrenceID string) bool {
+	if strings.TrimSpace(accountAddress) == "" {
+		return false
+	}
+	cal, err := decodeCalendar(raw)
+	if err != nil {
+		return false
+	}
+	comp := componentForOccurrence(cal, recurrenceID)
+	if comp == nil {
+		return false
+	}
+	org := componentOrganizer(comp)
+	if org == "" {
+		if master := componentForOccurrence(cal, ""); master != nil {
+			org = componentOrganizer(master)
+		}
+	}
+	if org == "" || AttendeeKey(org) == AttendeeKey(accountAddress) {
+		return false
+	}
+	return componentParticipation(comp, accountAddress) != ""
 }
 
 // IsEventCancelled reports whether the master (or single) VEVENT in raw has
