@@ -48,6 +48,9 @@ export const MOBILE_CAPABILITIES = {
   CALENDAR_OCCURRENCE_BATCH: 'calendar_occurrence_batch',
   MAIL_HTML_INLINE_CID: 'mail_html_inline_cid',
   MAIL_VIEW_SUMMARIES: 'mail_view_summaries',
+  // Spec #1426 Calendar RSVP v2 & Smart Location Lookup additive server capabilities
+  CALENDAR_RSVP_V2: 'calendar_rsvp_v2',
+  CALENDAR_LOCATION_SUGGESTIONS: 'calendar_location_suggestions',
 } as const;
 
 export type KnownMobileCapability =
@@ -95,6 +98,8 @@ export const CAPABILITY_MIN_SERVER_VERSION: Readonly<Record<KnownMobileCapabilit
   [MOBILE_CAPABILITIES.CALENDAR_OCCURRENCE_BATCH]: '1.1.0',
   [MOBILE_CAPABILITIES.MAIL_HTML_INLINE_CID]: '1.1.0',
   [MOBILE_CAPABILITIES.MAIL_VIEW_SUMMARIES]: '1.1.0',
+  [MOBILE_CAPABILITIES.CALENDAR_RSVP_V2]: '1.1.0',
+  [MOBILE_CAPABILITIES.CALENDAR_LOCATION_SUGGESTIONS]: '1.1.0',
 } as const;
 
 /**
@@ -250,6 +255,25 @@ export function supportsUnifiedContacts(caps: readonly string[]): boolean {
  */
 export function supportsCalendarOccurrenceBatch(capabilities: CapabilitySource): boolean {
   return hasCapability(capabilities, MOBILE_CAPABILITIES.CALENDAR_OCCURRENCE_BATCH);
+}
+
+/**
+ * Returns whether the server advertises `calendar_rsvp_v2` (Outlook-style decline
+ * `notify`/`comment` options, decline-to-Trash, and structured restore reconciliation
+ * metadata). Strictly false when absent so newer Mobile apps degrade cleanly against
+ * older Instances without sending unsupported decline fields or expecting restore
+ * reconciliation metadata.
+ */
+export function supportsCalendarRsvpV2(capabilities: CapabilitySource): boolean {
+  return hasCapability(capabilities, MOBILE_CAPABILITIES.CALENDAR_RSVP_V2);
+}
+
+/**
+ * Returns whether the server advertises `calendar_location_suggestions` (title-to-location
+ * extraction and Smart Location Lookup endpoints). Strictly false when absent.
+ */
+export function supportsCalendarLocationSuggestions(capabilities: CapabilitySource): boolean {
+  return hasCapability(capabilities, MOBILE_CAPABILITIES.CALENDAR_LOCATION_SUGGESTIONS);
 }
 
 /**

@@ -86,12 +86,27 @@ interface ToastCardProps {
 }
 
 function ToastCard({ toast, reduceMotionMode }: ToastCardProps) {
-  const { theme } = useTheme();
+  const { theme, effectiveSurface } = useTheme();
   const { colors, radii, spacing, typography, shadows } = theme;
   const { id, closing, revision } = toast;
+  const isFlatSurface = effectiveSurface === 'flat';
+  const cardRadius = isFlatSurface ? radii.sm : radii.lg;
+  const buttonRadius = isFlatSurface ? radii.xs : radii.sm;
+  const resolvedActions =
+    toast.actions && toast.actions.length > 0
+      ? toast.actions
+      : toast.action
+        ? [toast.action]
+        : [];
+  const isMultiAction = resolvedActions.length > 1;
+  const singleAction = resolvedActions.length === 1 ? resolvedActions[0] : undefined;
 
   const progress = useSharedValue(0);
   const lastAnnouncedRevisionRef = useRef(0);
+
+  const actionLabelsSummary = isMultiAction
+    ? `Actions: ${resolvedActions.map((act) => act.label).join(', ')}`
+    : null;
 
   useEffect(() => {
     if (closing) {
@@ -101,13 +116,13 @@ function ToastCard({ toast, reduceMotionMode }: ToastCardProps) {
       return;
     }
     lastAnnouncedRevisionRef.current = revision;
-    const announcement = [toast.message, toast.detail ?? null]
+    const announcement = [toast.message, toast.detail ?? null, actionLabelsSummary]
       .filter(Boolean)
       .join('. ');
     if (typeof AccessibilityInfo.announceForAccessibility === 'function') {
       AccessibilityInfo.announceForAccessibility(announcement);
     }
-  }, [closing, toast.detail, toast.message, revision]);
+  }, [closing, toast.detail, toast.message, actionLabelsSummary, revision]);
 
   // Depend strictly on primitive lifecycle fields so adding/closing a sibling
   // toast never cancels or restarts this card's spring animation.
@@ -150,6 +165,106 @@ function ToastCard({ toast, reduceMotionMode }: ToastCardProps) {
   const elevationStyle = shadowTokenToStyle(shadows.shadowOverlay);
   const titleParts = toast.titleParts;
 
+  const textBlock = (
+    <View style={styles.textColumn}>
+      {titleParts ? (
+        <View
+          accessible
+          accessibilityLabel={toast.message}
+          testID="toast-message"
+          style={styles.structuredTitleRow}
+        >
+          <Text
+            numberOfLines={1}
+            style={[
+              typography.secondary,
+              styles.titleAffix,
+              { color: colors.textPrimary },
+            ]}
+          >
+            {titleParts.prefix}
+          </Text>
+          <Text
+            numberOfLines={1}
+            ellipsizeMode="tail"
+            style={[
+              typography.secondary,
+              styles.titleTruncate,
+              { color: colors.textPrimary },
+            ]}
+          >
+            {titleParts.truncate}
+          </Text>
+          <Text
+            numberOfLines={1}
+            style={[
+              typography.secondary,
+              styles.titleAffix,
+              { color: colors.textPrimary },
+            ]}
+          >
+            {titleParts.suffix}
+          </Text>
+        </View>
+      ) : (
+        <Text
+          testID="toast-message"
+          numberOfLines={3}
+          style={[
+            typography.secondary,
+            styles.messageText,
+            { color: colors.textPrimary },
+          ]}
+        >
+          {toast.message}
+        </Text>
+      )}
+
+      {toast.detail ? (
+        <Text
+          testID="toast-detail"
+          numberOfLines={2}
+          style={[
+            typography.caption,
+            styles.detailText,
+            { color: colors.textSecondary },
+          ]}
+        >
+          {toast.detail}
+        </Text>
+      ) : null}
+    </View>
+  );
+
+  const errorIcon =
+    toast.tone === 'error' ? (
+      <CircleAlert
+        testID="toast-error-icon"
+        size={17}
+        color={colors.statusErr}
+        strokeWidth={2}
+      />
+    ) : null;
+
+  const dismissButton = (
+    <Pressable
+      testID="toast-dismiss"
+      accessibilityRole="button"
+      accessibilityLabel="Dismiss notice"
+      hitSlop={8}
+      onPress={() => closeToast(id)}
+      style={({ pressed }) => [
+        styles.dismissButton,
+        {
+          borderRadius: buttonRadius,
+          backgroundColor: pressed ? colors.bgHover : 'transparent',
+        },
+      ]}
+    >
+      <X size={15} color={colors.textMuted} strokeWidth={2} />
+    </Pressable>
+  );
+
   return (
     <Animated.View
       testID="toast-item"
@@ -159,140 +274,112 @@ function ToastCard({ toast, reduceMotionMode }: ToastCardProps) {
       onTouchCancel={() => resumeToastTimer(id)}
       style={[
         styles.card,
+        isMultiAction ? styles.cardStacked : styles.cardInline,
         elevationStyle,
         {
           backgroundColor: colors.bgElevated,
           borderColor: colors.borderStrong,
-          borderRadius: radii.lg,
+          borderRadius: cardRadius,
           paddingVertical: spacing.sm,
           paddingLeft: spacing.md,
-          paddingRight: spacing.xs + 2,
+          paddingRight: isMultiAction ? spacing.sm : spacing.xs + 2,
           gap: spacing.sm,
         },
         animatedStyle,
       ]}
     >
-      {toast.tone === 'error' ? (
-        <CircleAlert
-          testID="toast-error-icon"
-          size={17}
-          color={colors.statusErr}
-          strokeWidth={2}
-        />
-      ) : null}
-
-      <View style={styles.textColumn}>
-        {titleParts ? (
-          <View
-            accessible
-            accessibilityLabel={toast.message}
-            testID="toast-message"
-            style={styles.structuredTitleRow}
-          >
-            <Text
-              numberOfLines={1}
-              style={[
-                typography.secondary,
-                styles.titleAffix,
-                { color: colors.textPrimary },
-              ]}
-            >
-              {titleParts.prefix}
-            </Text>
-            <Text
-              numberOfLines={1}
-              ellipsizeMode="tail"
-              style={[
-                typography.secondary,
-                styles.titleTruncate,
-                { color: colors.textPrimary },
-              ]}
-            >
-              {titleParts.truncate}
-            </Text>
-            <Text
-              numberOfLines={1}
-              style={[
-                typography.secondary,
-                styles.titleAffix,
-                { color: colors.textPrimary },
-              ]}
-            >
-              {titleParts.suffix}
-            </Text>
+      {isMultiAction ? (
+        <>
+          <View style={[styles.headerRow, { gap: spacing.sm }]}>
+            {errorIcon}
+            {textBlock}
+            {dismissButton}
           </View>
-        ) : (
-          <Text
-            testID="toast-message"
-            numberOfLines={3}
-            style={[
-              typography.secondary,
-              styles.messageText,
-              { color: colors.textPrimary },
-            ]}
+          <View
+            testID="toast-actions"
+            style={[styles.actionsRow, { gap: spacing.sm }]}
           >
-            {toast.message}
-          </Text>
-        )}
-
-        {toast.detail ? (
-          <Text
-            testID="toast-detail"
-            numberOfLines={2}
-            style={[
-              typography.caption,
-              styles.detailText,
-              { color: colors.textSecondary },
-            ]}
-          >
-            {toast.detail}
-          </Text>
-        ) : null}
-      </View>
-
-      {toast.action ? (
-        <Pressable
-          testID="toast-action"
-          accessibilityRole="button"
-          accessibilityLabel={toast.action.label}
-          onPress={() => triggerToastAction(id)}
-          style={({ pressed }) => [
-            styles.actionButton,
-            {
-              borderRadius: radii.sm,
-              backgroundColor: pressed ? colors.bgHover : 'transparent',
-            },
-          ]}
-        >
-          <Text
-            numberOfLines={1}
-            style={[
-              typography.secondary,
-              styles.actionLabel,
-              { color: colors.accentText },
-            ]}
-          >
-            {toast.action.label}
-          </Text>
-        </Pressable>
-      ) : null}
-
-      <Pressable
-        testID="toast-dismiss"
-        accessibilityRole="button"
-        accessibilityLabel="Dismiss notice"
-        hitSlop={8}
-        onPress={() => closeToast(id)}
-        style={({ pressed }) => [
-          styles.dismissButton,
-          {
-            borderRadius: radii.sm,
-            backgroundColor: pressed ? colors.bgHover : 'transparent',
-          },
-        ]}
-      >
-        <X size={15} color={colors.textMuted} strokeWidth={2} />
-      </Pressable>
+            {resolvedActions.map((act, index) => {
+              const isSecondary = act.tone === 'secondary';
+              const actionTestId = act.id
+                ? `toast-action-${act.id}`
+                : `toast-action-${index}`;
+              return (
+                <Pressable
+                  key={`${actionTestId}-${index}`}
+                  testID={actionTestId}
+                  accessibilityRole="button"
+                  accessibilityLabel={act.label}
+                  accessibilityState={{ disabled: toast.actionPending }}
+                  disabled={toast.actionPending}
+                  hitSlop={4}
+                  onPress={() => triggerToastAction(id, index)}
+                  style={({ pressed }) => [
+                    styles.multiActionButton,
+                    {
+                      borderRadius: buttonRadius,
+                      opacity: toast.actionPending ? 0.5 : 1,
+                      backgroundColor:
+                        pressed && !toast.actionPending
+                          ? colors.bgHover
+                          : isSecondary
+                            ? 'transparent'
+                            : colors.accentSoft,
+                      borderColor: isSecondary ? colors.borderHairline : 'transparent',
+                      borderWidth: isSecondary ? 1 : 0,
+                    },
+                  ]}
+                >
+                  <Text
+                    numberOfLines={1}
+                    style={[
+                      typography.secondary,
+                      styles.actionLabel,
+                      {
+                        color: isSecondary ? colors.textSecondary : colors.accentText,
+                      },
+                    ]}
+                  >
+                    {act.label}
+                  </Text>
+                </Pressable>
+              );
+            })}
+          </View>
+        </>
+      ) : (
+        <>
+          {errorIcon}
+          {textBlock}
+          {singleAction ? (
+            <Pressable
+              testID="toast-action"
+              accessibilityRole="button"
+              accessibilityLabel={singleAction.label}
+              onPress={() => triggerToastAction(id, 0)}
+              style={({ pressed }) => [
+                styles.actionButton,
+                {
+                  borderRadius: buttonRadius,
+                  backgroundColor: pressed ? colors.bgHover : 'transparent',
+                },
+              ]}
+            >
+              <Text
+                numberOfLines={1}
+                style={[
+                  typography.secondary,
+                  styles.actionLabel,
+                  { color: colors.accentText },
+                ]}
+              >
+                {singleAction.label}
+              </Text>
+            </Pressable>
+          ) : null}
+          {dismissButton}
+        </>
+      )}
     </Animated.View>
   );
 }
@@ -384,8 +471,31 @@ const styles = StyleSheet.create({
     maxWidth: 420,
     minHeight: 44,
     borderWidth: 1,
+  },
+  cardInline: {
     flexDirection: 'row',
     alignItems: 'center',
+  },
+  cardStacked: {
+    flexDirection: 'column',
+    alignItems: 'stretch',
+  },
+  headerRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+  },
+  actionsRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    alignItems: 'center',
+  },
+  multiActionButton: {
+    minHeight: 40,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    alignItems: 'center',
+    justifyContent: 'center',
+    flexShrink: 0,
   },
   textColumn: {
     flex: 1,
