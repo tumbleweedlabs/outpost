@@ -50,7 +50,10 @@ cp -a /usr/share/outpost-drive/omarchy-plugin/. ~/.config/omarchy/plugins/com.tu
 omarchy plugin validate ~/.config/omarchy/plugins/com.tumbleweedlabs.outpost-drive
 omarchy plugin rescan
 omarchy plugin enable com.tumbleweedlabs.outpost-drive
+omarchy restart shell
 ```
+
+Whenever you update files in `~/.config/omarchy/plugins/com.tumbleweedlabs.outpost-drive/`, run `omarchy restart shell` so the live bar picks up the changes.
 
 What works automatically on Omarchy:
 

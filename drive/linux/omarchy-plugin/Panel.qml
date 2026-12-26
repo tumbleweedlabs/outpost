@@ -250,12 +250,21 @@ Panel {
     id: button
     anchors.fill: parent
     bar: root.bar
-    text: root.barState.iconGlyph
     active: root.barState.alarming || root.barState.syncing
     activeColor: root.barState.alarming ? root.urgent : Commons.Color.accent
     foreground: root.barState.dimmed ? Qt.darker(root.barForeground, 1.55) : root.barForeground
     opacity: root.barState.dimmed ? 0.65 : 1.0
     tooltipText: root.tooltipString
+    iconComponent: Component {
+      Item {
+        DriveBarIcon {
+          x: (parent.width - width) / 2
+          y: (parent.height - height) / 2
+          iconSize: button.iconSize
+          color: button.active ? button.activeColor : button.foreground
+        }
+      }
+    }
     Behavior on opacity {
       NumberAnimation {
         duration: Style.duration(160)

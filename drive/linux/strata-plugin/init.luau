@@ -1,14 +1,21 @@
 --!strict
 
--- Outpost Drive directory annotation plugin for Strata (api_version = 2).
--- Reads the hidden read-only `.outpost-drive-status.json` virtual file directly
--- via `strata.fs.read_text` with zero subprocesses and fail-closed JSON decoding.
+-- Outpost Drive plugin for Strata (api_version = 3: annotations + sidebar).
+-- - Directory annotations read the hidden read-only `.outpost-drive-status.json`
+--   virtual file exposed inside each mounted folder via `strata.fs.read_text`.
+-- - Sidebar ownership reads the daemon-published `sidebar_state.json` inside the
+--   plugin directory (located via `sidebar_locator.luau`) and claims the local
+--   FUSE mount out of Strata's built-in `DEVICES` section without subprocesses.
 
 local M = {}
 
 local STATUS_FILENAME = ".outpost-drive-status.json"
 local MAX_STATUS_BYTES = 2 * 1024 * 1024
 local STATUS_TTL_MS = 2000
+local MAX_SIDEBAR_STATE_BYTES = 64 * 1024
+local MAX_SIDEBAR_URI_BYTES = 1024
+local MAX_SIDEBAR_SUBTITLE_BYTES = 128
+local SIDEBAR_SECTION_ID = "outpost_drive"
 
 type StateSpec = {
 	tone: AnnotationTone,
@@ -133,6 +140,173 @@ end
 
 local function format_count(template: string, count: number): string
 	return (string.gsub(template, "%%{count}", tostring(math.floor(count))))
+end
+
+local function non_neg_int(value: any): number
+	if type(value) == "number" and value == value then
+		return math.max(0, math.floor(value))
+	end
+	return 0
+end
+
+local function trim_ascii(value: string): string
+	return (string.gsub(value, "^%s*(.-)%s*$", "%1"))
+end
+
+local function is_unreserved_uri_byte(b: number): boolean
+	return (b >= 65 and b <= 90)
+		or (b >= 97 and b <= 122)
+		or (b >= 48 and b <= 57)
+		or b == 45
+		or b == 46
+		or b == 95
+		or b == 126
+		or b == 47
+end
+
+local function path_to_file_uri(raw_path: string): string?
+	if type(raw_path) ~= "string" or #raw_path < 2 or string.sub(raw_path, 1, 1) ~= "/" then
+		return nil
+	end
+
+	local path = raw_path
+	while #path > 1 and string.sub(path, -1) == "/" do
+		path = string.sub(path, 1, #path - 1)
+	end
+	if #path < 2 then
+		return nil
+	end
+
+	local parts: { string } = {}
+	local seg_start = 2
+	local len = #path
+	for i = 1, len do
+		local b = string.byte(path, i)
+		if b == nil or b < 32 or b == 127 or b == 92 then
+			return nil
+		end
+		if i >= 2 then
+			if b == 47 then
+				local seg = string.sub(path, seg_start, i - 1)
+				if seg == ".." then
+					return nil
+				end
+				seg_start = i + 1
+			end
+		end
+		if is_unreserved_uri_byte(b) then
+			table.insert(parts, string.char(b))
+		else
+			table.insert(parts, string.format("%%%02X", b))
+		end
+	end
+	if string.sub(path, seg_start, len) == ".." then
+		return nil
+	end
+
+	local uri = "file://" .. table.concat(parts)
+	if #uri > MAX_SIDEBAR_URI_BYTES then
+		return nil
+	end
+	return uri
+end
+
+local function read_daemon_sidebar_state(): { [string]: any }?
+	local ok_loc, locator = pcall(require, "./sidebar_locator")
+	if not ok_loc or type(locator) ~= "table" then
+		return nil
+	end
+	local state_path = (locator :: any).state_path
+	if type(state_path) ~= "string" or #state_path == 0 then
+		return nil
+	end
+	local ok_read, raw = pcall(strata.fs.read_text, state_path, MAX_SIDEBAR_STATE_BYTES)
+	if not ok_read or type(raw) ~= "string" or #raw == 0 then
+		return nil
+	end
+	local ok_dec, payload = pcall(strata.json.decode, raw)
+	if not ok_dec or type(payload) ~= "table" then
+		return nil
+	end
+	if (payload :: any).version ~= 1 then
+		return nil
+	end
+	return payload :: { [string]: any }
+end
+
+local function build_sidebar_status(
+	state: { [string]: any }?
+): (string, SidebarBadge?)
+	if state == nil then
+		return "drive", nil
+	end
+
+	local sync_state = if type(state.sync_state) == "string" then state.sync_state else "idle"
+	local conflict_count = non_neg_int(state.conflict_count)
+	local pending_count = non_neg_int(state.pending_count)
+	local active_transfers = non_neg_int(state.active_transfers)
+	local locked = state.locked == true or sync_state == "locked"
+
+	local icon = "drive"
+	if conflict_count > 0 or sync_state == "error" then
+		icon = "warning"
+	elseif locked then
+		icon = "lock"
+	end
+
+	if conflict_count > 0 then
+		local text: string
+		if conflict_count == 1 then
+			text = strata.i18n.tr("1 conflict")
+		else
+			text = format_count(strata.i18n.tr("%{count} conflicts"), conflict_count)
+		end
+		return icon, {
+			tone = "danger",
+			text = text,
+			dot = true,
+		}
+	end
+
+	if locked then
+		return icon, {
+			tone = "danger",
+			text = strata.i18n.tr("Locked"),
+			dot = true,
+		}
+	elseif sync_state == "error" then
+		return icon, {
+			tone = "danger",
+			text = strata.i18n.tr("Error"),
+			dot = true,
+		}
+	elseif sync_state == "paused" then
+		return icon, {
+			tone = "warning",
+			text = strata.i18n.tr("Paused"),
+			dot = true,
+		}
+	elseif sync_state == "offline" then
+		return icon, {
+			tone = "muted",
+			text = strata.i18n.tr("Offline"),
+			dot = true,
+		}
+	elseif sync_state == "syncing" or active_transfers > 0 then
+		return icon, {
+			tone = "accent",
+			text = strata.i18n.tr("Syncing"),
+			dot = true,
+		}
+	elseif pending_count > 0 then
+		return icon, {
+			tone = "info",
+			text = strata.i18n.tr("Pending"),
+			dot = true,
+		}
+	end
+
+	return icon, nil
 end
 
 local function build_item_annotation(state_name: string, is_dir: boolean): ItemAnnotation?
@@ -291,6 +465,95 @@ function M.annotate_directory(ctx: DirectoryAnnotateCtx): DirectoryAnnotation?
 		header_badges = header_badges,
 		items = items,
 		ttl_ms = STATUS_TTL_MS,
+	}
+end
+
+function M.sidebar_items(_ctx: SidebarRefreshCtx): SidebarSnapshot?
+	local override_path: string? = nil
+	local ok_cfg, raw_override = pcall(strata.config.get, "mount_path")
+	if ok_cfg and type(raw_override) == "string" then
+		local trimmed = trim_ascii(raw_override)
+		if #trimmed > 0 then
+			override_path = trimmed
+		end
+	end
+
+	local daemon_state = read_daemon_sidebar_state()
+	local mountpoint: string? = nil
+	local status_for_row: { [string]: any }? = nil
+
+	if override_path ~= nil then
+		mountpoint = override_path
+		if daemon_state ~= nil and daemon_state.mountpoint == override_path then
+			status_for_row = daemon_state
+		end
+	elseif daemon_state ~= nil and daemon_state.mounted == true then
+		local mp = daemon_state.mountpoint
+		if type(mp) == "string" and #mp > 0 then
+			mountpoint = mp
+			status_for_row = daemon_state
+		end
+	end
+
+	if mountpoint == nil then
+		return {
+			sections = {
+				{
+					id = SIDEBAR_SECTION_ID,
+					items = {},
+				},
+			},
+		}
+	end
+
+	local mount_uri = path_to_file_uri(mountpoint)
+	if mount_uri == nil then
+		return {
+			sections = {
+				{
+					id = SIDEBAR_SECTION_ID,
+					items = {},
+				},
+			},
+		}
+	end
+
+	local icon, badge = build_sidebar_status(status_for_row)
+	local subtitle: string? = if #mountpoint <= MAX_SIDEBAR_SUBTITLE_BYTES then mountpoint else nil
+	local actions: { SidebarItemAction } = {
+		{
+			id = "open",
+			label = strata.i18n.tr("Open"),
+			icon = "drive",
+			kind = "open_uri",
+			uri = mount_uri,
+		},
+		{
+			id = "refresh",
+			label = strata.i18n.tr("Refresh status"),
+			icon = "refresh",
+			kind = "refresh",
+		},
+	}
+
+	local item: SidebarItem = {
+		id = "mount",
+		label = strata.i18n.tr("Outpost Drive"),
+		subtitle = subtitle,
+		icon = icon,
+		uri = mount_uri,
+		badge = badge,
+		disabled = false,
+		actions = actions,
+	}
+
+	return {
+		sections = {
+			{
+				id = SIDEBAR_SECTION_ID,
+				items = { item },
+			},
+		},
 	}
 end
 

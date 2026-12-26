@@ -25,6 +25,15 @@ plugin liveness lease over `$XDG_RUNTIME_DIR/outpost-drive/ipc.sock`, automatica
 suppressing the generic system tray icon in `tray.mode = "auto"` and restoring it
 immediately if the plugin is disabled or unloaded.
 
+## Updating / Local Development
+
+After editing or re-copying files into `~/.config/omarchy/plugins/com.tumbleweedlabs.outpost-drive/`, restart the Omarchy shell so the live bar and panel pick up the changes:
+
+```bash
+omarchy plugin validate ~/.config/omarchy/plugins/com.tumbleweedlabs.outpost-drive
+omarchy restart shell
+```
+
 ## Removing
 
 ```

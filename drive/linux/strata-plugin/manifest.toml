@@ -1,10 +1,10 @@
 id = "com.tumbleweedlabs.outpost-drive"
 name = "Outpost Drive"
-version = "0.1.0"
-api_version = 2
-description = "Shows Outpost Drive sync status badges, dimmed online-only files, a sortable Sync Status column, and header sync/conflict indicators."
+version = "0.2.0"
+api_version = 3
+description = "Adds an Outpost Drive sidebar section that claims the local FUSE mount out of Devices, plus live sync status badges, dimmed online-only files, a sortable Sync Status column, and header sync/conflict indicators."
 entry = "init.luau"
-kinds = ["annotations"]
+kinds = ["annotations", "sidebar"]
 capabilities = ["fs"]
 
 [annotations]
@@ -24,9 +24,21 @@ default_sort_rank = 10
 auto_show = true
 default_after = "name"
 
+[sidebar]
+priority = 10
+refresh_interval_ms = 5000
+
+[[sidebar.sections]]
+id = "outpost_drive"
+title = "CLOUD"
+default_collapsed = false
+hide_when_empty = true
+claim_mounted_shares = true
+
 [defaults]
 show_header_badge = true
 exclude_paths = []
+mount_path = ""
 
 [[settings_schema]]
 key = "show_header_badge"
@@ -34,6 +46,14 @@ label = "Show header status badge"
 description = "Show an Outpost Drive badge in the header bar while syncing, paused, offline, locked, in error, or when Sync Conflicts exist."
 section = "Display"
 type = "bool"
+
+[[settings_schema]]
+key = "mount_path"
+label = "Drive mount path"
+description = "Optional override for the Outpost Drive mount folder (leave blank to auto-detect from the running daemon)."
+section = "Sidebar"
+type = "string"
+placeholder = "/home/user/Outpost Drive"
 
 [[settings_schema]]
 key = "exclude_paths"

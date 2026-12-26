@@ -82,6 +82,7 @@ use crate::logout::{
 };
 use crate::open_ui::{run_open_ui, OpenUiOptions, OFFLINE_MANAGER_UI_PLUGIN_ID};
 use crate::sd_notify;
+use crate::strata_sidebar::{StrataSidebarPublisher, StrataSidebarState};
 use crate::tray_mode::{
     resolve_configured_tray_mode, CommandOmarchyProbe, OmarchyProbe, TrayModeController,
     DEFAULT_OMARCHY_SHELL_BIN, ENV_TRAY_MODE, OMARCHY_PLUGIN_ID,
@@ -111,6 +112,7 @@ pub struct DaemonOptions {
     pub tray_mode_override: Option<TrayModeName>,
     pub omarchy_shell_json_path: Option<PathBuf>,
     pub omarchy_shell_bin: PathBuf,
+    pub strata_plugin_dir: Option<PathBuf>,
     pub listen_prepare_for_sleep: bool,
 }
 
@@ -133,6 +135,7 @@ impl DaemonOptions {
             tray_mode_override: None,
             omarchy_shell_json_path: crate::config::default_omarchy_shell_json_path(),
             omarchy_shell_bin: PathBuf::from(DEFAULT_OMARCHY_SHELL_BIN),
+            strata_plugin_dir: crate::config::default_strata_plugin_dir(),
             listen_prepare_for_sleep: true,
         }
     }
@@ -246,6 +249,7 @@ struct DaemonState {
     publisher: RwLock<Option<IpcEventPublisher>>,
     tray_snapshot_lock: Mutex<()>,
     tray_state_tx: watch::Sender<TraySnapshot>,
+    strata_sidebar: StrataSidebarPublisher,
     sync_wake: Arc<Notify>,
     delta_pull_requested: AtomicBool,
 }
@@ -496,7 +500,7 @@ impl DaemonState {
             .unwrap_or_else(|p| p.into_inner());
         let (pending_changes_count, conflicts_count, failed_pending_error) = self.storage_summary();
         let mounted = self.mounted.load(Ordering::SeqCst);
-        let snap = self
+        let (snap, strata_state) = self
             .counters
             .read()
             .map(|c| {
@@ -536,13 +540,30 @@ impl DaemonState {
                     cache: None,
                     updates: c.updates.clone(),
                 };
-                TraySnapshot::from(&status)
+                let strata_state = StrataSidebarState::from_daemon_status(&status);
+                (TraySnapshot::from(&status), strata_state)
             })
-            .unwrap_or_else(|_| TraySnapshot {
-                mounted,
-                mountpoint: self.mountpoint.clone(),
-                ..TraySnapshot::default()
+            .unwrap_or_else(|_| {
+                (
+                    TraySnapshot {
+                        mounted,
+                        mountpoint: self.mountpoint.clone(),
+                        ..TraySnapshot::default()
+                    },
+                    StrataSidebarState {
+                        version: 1,
+                        mountpoint: self.mountpoint.display().to_string(),
+                        mounted,
+                        signed_in: false,
+                        locked: false,
+                        sync_state: "error".to_string(),
+                        conflict_count: conflicts_count,
+                        pending_count: pending_changes_count,
+                        active_transfers: 0,
+                    },
+                )
             });
+        self.strata_sidebar.publish(&strata_state);
         self.tray_state_tx.send_if_modified(|cur| {
             if *cur != snap {
                 *cur = snap;
@@ -695,6 +716,7 @@ impl DaemonState {
         }
 
         self.mounted.store(false, Ordering::SeqCst);
+        self.sync_tray_snapshot();
         Ok(())
     }
 
@@ -828,6 +850,8 @@ impl DaemonState {
         guard.adapter = Some(adapter);
         guard.handle = Some(handle);
         self.mounted.store(true, Ordering::SeqCst);
+        drop(guard);
+        self.sync_tray_snapshot();
         Ok(())
     }
 
@@ -2950,6 +2974,7 @@ pub async fn run_daemon(opts: DaemonOptions) -> Result<()> {
         publisher: RwLock::new(None),
         tray_snapshot_lock: Mutex::new(()),
         tray_state_tx,
+        strata_sidebar: StrataSidebarPublisher::new(opts.strata_plugin_dir.clone()),
         sync_wake: Arc::new(Notify::new()),
         delta_pull_requested: AtomicBool::new(false),
     });
@@ -4541,6 +4566,7 @@ mod tests {
             publisher: RwLock::new(None),
             tray_snapshot_lock: Mutex::new(()),
             tray_state_tx,
+            strata_sidebar: StrataSidebarPublisher::disabled(),
             sync_wake: Arc::new(Notify::new()),
             delta_pull_requested: AtomicBool::new(false),
         });

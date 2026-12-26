@@ -205,9 +205,10 @@ Expected:
      - An item marked **Available Offline** → shows `Outpost Drive: Available Offline`
      - `DesktopQA/LocalIgnoredRepo/.DS_Store` and a file outside `~/Outpost Drive` → shows no Outpost Drive row
 - [ ] **Omarchy bar plugin visual audit (`omarchy agent look plugin`):**
-  1. Validate and visually inspect the plugin across all four states (`idle`, `syncing`, `offline`, `conflict`):
+  1. After any edit to `~/.config/omarchy/plugins/com.tumbleweedlabs.outpost-drive/`, validate, restart the Omarchy shell so the live bar reloads the updated plugin, and visually inspect the plugin across all four states (`idle`, `syncing`, `offline`, `conflict`):
      ```bash
      omarchy plugin validate ~/.config/omarchy/plugins/com.tumbleweedlabs.outpost-drive
+     omarchy restart shell
      omarchy agent look plugin ~/.config/omarchy/plugins/com.tumbleweedlabs.outpost-drive
      ```
   2. Trigger each state (`conflict`: active seeded conflict; `offline`: disconnect the machine's network or stop the `--local-dev` server briefly so `sync.online` flips to `false`; `syncing`: mark a folder Available Offline; `idle`: resolve conflict & let sync finish — plus optionally check `paused` via `outpost-drive sync pause` / `resume`) and verify every state renders cleanly in `omarchy-shell` with zero clipping, broken icons, or legacy vocabulary.
