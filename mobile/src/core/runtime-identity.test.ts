@@ -303,6 +303,13 @@ describe('runtime-identity native-first resolver (#1461)', () => {
         expect(resolved.iosAppGroup).toBeNull();
         expect(resolved.oauth).toBeNull();
         expect(resolved.variant).toBeNull();
+        expect(getOAuthIdentityConfig()).toEqual({
+          variant: 'production',
+          clientId: 'outpost-mobile',
+          scopes: ['workspace:read', 'workspace:write', 'offline_access'],
+          scheme: 'com.acme.outpost.bare',
+          redirectUri: 'com.acme.outpost.bare:/oauth/callback',
+        });
         expect(isDevDiagnosticsEnabled({ isDev: false })).toBe(false);
       },
     );

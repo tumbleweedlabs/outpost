@@ -1617,12 +1617,104 @@ export function validateEmbeddedAppConfigFile({
   });
 }
 
+function findIosEmbeddedAppConfigs(rootDir) {
+  const matches = [];
+  const walk = (dir) => {
+    let entries;
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const entry of entries) {
+      const fullPath = path.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        walk(fullPath);
+      } else if (
+        entry.isFile() &&
+        entry.name === 'app.config' &&
+        path.basename(dir) === 'EXConstants.bundle'
+      ) {
+        matches.push(fullPath);
+      }
+    }
+  };
+  walk(rootDir);
+  return matches.sort();
+}
+
+/**
+ * Validates an archived iOS `.app` bundle's embedded `EXConstants.bundle/app.config`
+ * layout (failing if missing or ambiguous) and contents against resolved identity
+ * and host binary metadata.
+ */
+export function validateIosArchivedAppBundle({
+  appBundlePath,
+  identity,
+  hostAppId,
+  hostIdentityVariant,
+}) {
+  if (!appBundlePath || typeof appBundlePath !== 'string' || !fs.existsSync(appBundlePath)) {
+    return [`Archived iOS .app bundle not found at "${String(appBundlePath)}"`];
+  }
+  const matches = findIosEmbeddedAppConfigs(appBundlePath);
+  if (matches.length === 0) {
+    return [`Archived iOS .app bundle at "${appBundlePath}" is missing EXConstants.bundle/app.config`];
+  }
+  if (matches.length > 1) {
+    return [
+      `Archived iOS .app bundle at "${appBundlePath}" contains ambiguous EXConstants.bundle/app.config files (${matches.length}): ${matches.join(', ')}`,
+    ];
+  }
+  return validateEmbeddedAppConfigFile({
+    embeddedConfigPath: matches[0],
+    identity,
+    platform: 'ios',
+    hostAppId,
+    hostIdentityVariant,
+  });
+}
+
+/**
+ * Validates Android `.aab` ZIP entry names for embedded `base/assets/app.config`
+ * (failing if missing or ambiguous across modules) and optionally validates the
+ * extracted `app.config` file.
+ */
+export function validateAndroidAabEmbeddedConfigEntries({
+  entries,
+  embeddedConfigPath,
+  identity,
+  hostAppId,
+}) {
+  const matching = (Array.isArray(entries) ? entries : [])
+    .filter((entry) => typeof entry === 'string' && /(^|\/)assets\/app\.config$/.test(entry))
+    .sort();
+  if (matching.length === 0) {
+    return ['Android .aab archive is missing base/assets/app.config'];
+  }
+  if (matching.length > 1 || matching[0] !== 'base/assets/app.config') {
+    return [
+      `Android .aab archive has ambiguous or unexpected embedded app.config entries (${matching.length}): ${matching.join(', ')}`,
+    ];
+  }
+  if (embeddedConfigPath !== undefined) {
+    return validateEmbeddedAppConfigFile({
+      embeddedConfigPath,
+      identity,
+      platform: 'android',
+      hostAppId,
+    });
+  }
+  return [];
+}
+
 export function checkPrebuiltManifests({
   mobileRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..'),
   iosDir,
   androidDir,
   mergedManifestPath,
   embeddedConfigPath,
+  iosAppBundlePath,
   hostAppId,
   hostIdentityVariant,
   platform = 'all',
@@ -1649,8 +1741,9 @@ export function checkPrebuiltManifests({
   const effectiveExpectMailClient = expectMailClient ?? identity.entitlements.iosMailClient;
 
   const errors = [];
+  const hasEmbeddedOnlyTarget = Boolean(embeddedConfigPath || iosAppBundlePath);
   const runPrebuiltDirChecks =
-    !embeddedConfigPath ||
+    !hasEmbeddedOnlyTarget ||
     iosDir !== undefined ||
     androidDir !== undefined ||
     mergedManifestPath !== undefined;
@@ -1696,6 +1789,17 @@ export function checkPrebuiltManifests({
     );
   }
 
+  if (iosAppBundlePath) {
+    errors.push(
+      ...validateIosArchivedAppBundle({
+        appBundlePath: iosAppBundlePath,
+        identity,
+        hostAppId,
+        hostIdentityVariant,
+      }),
+    );
+  }
+
   if (embeddedConfigPath) {
     errors.push(
       ...validateEmbeddedAppConfigFile({
@@ -1726,6 +1830,7 @@ function usage() {
     '  --android-dir <path>             Path to prebuilt android/ directory',
     '  --merged-manifest <path>         Optional Gradle merged AndroidManifest.xml to validate',
     '  --embedded-config <path>         Validate packaged Expo app.config (EXConstants.bundle/app.config or base/assets/app.config)',
+    '  --ios-app-bundle <path>          Validate archived iOS .app bundle contains exactly one valid EXConstants.bundle/app.config',
     '  --host-app-id <id>               Host app native CFBundleIdentifier / applicationId to cross-check with --embedded-config',
     '  --host-variant <variant>         Optional host Info.plist OutpostIdentityVariant to cross-check with --embedded-config',
     '  --require-team-id                Require Apple Team ID (or OUTPOST_REQUIRE_TEAM_ID=1)',
@@ -1779,6 +1884,10 @@ function parseCliArgs(argv) {
         break;
       case '--embedded-config':
         opts.embeddedConfigPath = path.resolve(requireArgValue(argv, i, arg));
+        i += 1;
+        break;
+      case '--ios-app-bundle':
+        opts.iosAppBundlePath = path.resolve(requireArgValue(argv, i, arg));
         i += 1;
         break;
       case '--host-app-id':

@@ -17,10 +17,12 @@ import {
 import {
   checkPrebuiltManifests,
   parsePlistXml,
+  validateAndroidAabEmbeddedConfigEntries,
   validateAndroidDocumentsProviderModuleManifestXml,
   validateAndroidShareModuleManifestXml,
   validateEmbeddedAppConfig,
   validateEmbeddedAppConfigFile,
+  validateIosArchivedAppBundle,
   validatePrebuiltAndroidDir,
   validatePrebuiltAndroidManifestXml,
   validatePrebuiltIosDir,
@@ -1704,42 +1706,76 @@ describe('mobile/scripts/check-prebuilt-manifest.mjs', () => {
       expect(androidHostMismatch.some((e) => e.includes('host'))).toBe(true);
     });
 
-    it('rejects missing, unreadable, malformed, or incomplete embedded app.config files via validator and CLI', () => {
+    it('rejects missing, unreadable, malformed, ambiguous, or incomplete embedded app.config fixtures for both iOS and Android via validator and CLI', () => {
       const prodIdentity = resolveIdentity(manifest, 'production', {});
       const tmp = makeTempDir('outpost-embedded-cfg-');
 
-      const missingPath = path.join(tmp, 'does-not-exist', 'app.config');
-      const missingErrors = validateEmbeddedAppConfigFile({
-        embeddedConfigPath: missingPath,
-        identity: prodIdentity,
-        platform: 'ios',
-        hostAppId: prodIdentity.ios.bundleIdentifier,
-      });
-      expect(missingErrors.some((e) => /not found|missing/i.test(e))).toBe(true);
+      for (const platform of ['ios', 'android'] as const) {
+        const hostAppId =
+          platform === 'ios'
+            ? prodIdentity.ios.bundleIdentifier
+            : prodIdentity.android.applicationId;
 
-      const malformedPath = path.join(tmp, 'malformed.config');
-      fs.writeFileSync(malformedPath, '{not-valid-json');
-      const malformedErrors = validateEmbeddedAppConfigFile({
-        embeddedConfigPath: malformedPath,
-        identity: prodIdentity,
-        platform: 'android',
-        hostAppId: prodIdentity.android.applicationId,
-      });
-      expect(malformedErrors.some((e) => /parse|malformed|json/i.test(e))).toBe(true);
+        const missingErrors = validateEmbeddedAppConfigFile({
+          embeddedConfigPath: path.join(tmp, `missing-${platform}`, 'app.config'),
+          identity: prodIdentity,
+          platform,
+          hostAppId,
+        });
+        expect(missingErrors.some((e) => /not found|missing/i.test(e))).toBe(true);
 
-      const incompletePath = path.join(tmp, 'incomplete.config');
-      fs.writeFileSync(incompletePath, JSON.stringify({ name: 'Outpost', extra: {} }));
-      const incompleteErrors = validateEmbeddedAppConfigFile({
-        embeddedConfigPath: incompletePath,
-        identity: prodIdentity,
-        platform: 'ios',
-        hostAppId: prodIdentity.ios.bundleIdentifier,
-      });
-      expect(incompleteErrors.some((e) => e.includes('outpostIdentity'))).toBe(true);
+        // Unreadable (directory where a regular file is expected)
+        const dirPath = path.join(tmp, `dir-${platform}`);
+        fs.mkdirSync(dirPath, { recursive: true });
+        const unreadableErrors = validateEmbeddedAppConfigFile({
+          embeddedConfigPath: dirPath,
+          identity: prodIdentity,
+          platform,
+          hostAppId,
+        });
+        expect(unreadableErrors.some((e) => /regular file|read/i.test(e))).toBe(true);
 
-      const validPath = path.join(tmp, 'app.config');
-      fs.writeFileSync(validPath, JSON.stringify(buildValidEmbeddedAppConfig('production')));
-      const cliPass = spawnSync(
+        const malformedPath = path.join(tmp, `malformed-${platform}.config`);
+        fs.writeFileSync(malformedPath, '{not-valid-json');
+        const malformedErrors = validateEmbeddedAppConfigFile({
+          embeddedConfigPath: malformedPath,
+          identity: prodIdentity,
+          platform,
+          hostAppId,
+        });
+        expect(malformedErrors.some((e) => /parse|malformed|json/i.test(e))).toBe(true);
+
+        const incompletePath = path.join(tmp, `incomplete-${platform}.config`);
+        fs.writeFileSync(incompletePath, JSON.stringify({ name: 'Outpost', extra: {} }));
+        const incompleteErrors = validateEmbeddedAppConfigFile({
+          embeddedConfigPath: incompletePath,
+          identity: prodIdentity,
+          platform,
+          hostAppId,
+        });
+        expect(incompleteErrors.some((e) => e.includes('outpostIdentity'))).toBe(true);
+      }
+
+      // iOS archived .app bundle layout: missing (0), valid (1), and ambiguous (2) EXConstants.bundle/app.config
+      const emptyApp = path.join(tmp, 'Empty.app');
+      fs.mkdirSync(emptyApp, { recursive: true });
+      expect(
+        validateIosArchivedAppBundle({
+          appBundlePath: emptyApp,
+          identity: prodIdentity,
+          hostAppId: prodIdentity.ios.bundleIdentifier,
+          hostIdentityVariant: 'production',
+        }).some((e) => /missing/i.test(e)),
+      ).toBe(true);
+
+      const validApp = path.join(tmp, 'Outpost.app');
+      const primaryBundle = path.join(validApp, 'EXConstants.bundle');
+      fs.mkdirSync(primaryBundle, { recursive: true });
+      fs.writeFileSync(
+        path.join(primaryBundle, 'app.config'),
+        JSON.stringify(buildValidEmbeddedAppConfig('production')),
+      );
+      const cliIosBundlePass = spawnSync(
         process.execPath,
         [
           SCRIPT_PATH,
@@ -1747,8 +1783,8 @@ describe('mobile/scripts/check-prebuilt-manifest.mjs', () => {
           'ios',
           '--variant',
           'production',
-          '--embedded-config',
-          validPath,
+          '--ios-app-bundle',
+          validApp,
           '--host-app-id',
           'com.tumbleweedlabs.outpost',
           '--host-variant',
@@ -1756,7 +1792,62 @@ describe('mobile/scripts/check-prebuilt-manifest.mjs', () => {
         ],
         { encoding: 'utf8' },
       );
-      expect(cliPass.status).toBe(0);
+      expect(cliIosBundlePass.status).toBe(0);
+
+      // Add a second EXConstants.bundle/app.config -> ambiguous failure
+      const dupBundle = path.join(validApp, 'Frameworks', 'EXConstants.framework', 'EXConstants.bundle');
+      fs.mkdirSync(dupBundle, { recursive: true });
+      fs.writeFileSync(
+        path.join(dupBundle, 'app.config'),
+        JSON.stringify(buildValidEmbeddedAppConfig('production')),
+      );
+      const cliIosBundleAmbiguous = spawnSync(
+        process.execPath,
+        [
+          SCRIPT_PATH,
+          '--platform',
+          'ios',
+          '--variant',
+          'production',
+          '--ios-app-bundle',
+          validApp,
+          '--host-app-id',
+          'com.tumbleweedlabs.outpost',
+          '--host-variant',
+          'production',
+        ],
+        { encoding: 'utf8' },
+      );
+      expect(cliIosBundleAmbiguous.status).toBe(1);
+      expect(cliIosBundleAmbiguous.stderr).toMatch(/ambiguous/i);
+
+      // Android .aab entry layout: missing, ambiguous, and valid
+      expect(
+        validateAndroidAabEmbeddedConfigEntries({
+          entries: ['base/manifest/AndroidManifest.xml'],
+          identity: prodIdentity,
+          hostAppId: prodIdentity.android.applicationId,
+        }).some((e) => /missing/i.test(e)),
+      ).toBe(true);
+
+      expect(
+        validateAndroidAabEmbeddedConfigEntries({
+          entries: ['base/assets/app.config', 'feature/assets/app.config'],
+          identity: prodIdentity,
+          hostAppId: prodIdentity.android.applicationId,
+        }).some((e) => /ambiguous/i.test(e)),
+      ).toBe(true);
+
+      const validPath = path.join(tmp, 'app.config');
+      fs.writeFileSync(validPath, JSON.stringify(buildValidEmbeddedAppConfig('production')));
+      expect(
+        validateAndroidAabEmbeddedConfigEntries({
+          entries: ['base/manifest/AndroidManifest.xml', 'base/assets/app.config'],
+          embeddedConfigPath: validPath,
+          identity: prodIdentity,
+          hostAppId: prodIdentity.android.applicationId,
+        }),
+      ).toEqual([]);
 
       const devPath = path.join(tmp, 'dev-app.config');
       fs.writeFileSync(devPath, JSON.stringify(buildValidEmbeddedAppConfig('development')));
@@ -1836,6 +1927,11 @@ exec ${JSON.stringify(process.execPath)} "$@"
         const iosScript = fs.readFileSync(path.join(MOBILE_ROOT, 'scripts', 'release-ios.sh'), 'utf8');
         const exportMatch = iosScript.match(/^export APP_VARIANT=.*$/m);
         expect(exportMatch).not.toBeNull();
+        const exportIdx = exportMatch!.index!;
+        expect(exportIdx).toBeLessThan(iosScript.indexOf('compute-build-number.mjs'));
+        expect(exportIdx).toBeLessThan(iosScript.indexOf('expo prebuild'));
+        expect(exportIdx).toBeLessThan(iosScript.indexOf('pod install'));
+        expect(exportIdx).toBeLessThan(iosScript.indexOf('xcodebuild archive'));
         const defaultEnv: NodeJS.ProcessEnv = { ...process.env, PATH: process.env.PATH ?? '' };
         delete defaultEnv.APP_VARIANT;
         const defaultRun = spawnSync(

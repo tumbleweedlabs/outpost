@@ -3066,5 +3066,107 @@ describe('mobile push-manager (#1182)', () => {
         h.manager.dispose();
       }
     });
+
+    it('enforces cooldown when an already-active device rotates its token and POST fails with 502, while allowing manualRetry to bypass it', async () => {
+      const h = buildCooldownHarness({
+        nextPostOutcome: async () => {
+          const device = {
+            id: 'mpd_active_rot_1',
+            platform: 'ios',
+            app_id: 'com.tumbleweedlabs.outpost',
+            device_label: 'Maya iPhone',
+            enabled: true,
+            os_notifications_enabled: true,
+            registration_state: 'active',
+            timezone: 'UTC',
+            created_at: h.clock.nowIso(),
+            current: true,
+          };
+          h.setServerDevice({ ...device, kind: 'ios' });
+          return {
+            response: { ok: true, status: 201 },
+            data: {
+              challenge_pending: false,
+              relay_instance_id_hash: 'ab'.repeat(32),
+              device,
+            },
+          };
+        },
+      });
+
+      try {
+        // 1. Device registers and becomes active on server.
+        await h.manager.start();
+        expect(h.postMock).toHaveBeenCalledTimes(1);
+        expect(h.manager.getSnapshot().registrationState).toBe('active');
+
+        // 2. Token rotates locally while server row stays `active` on the old token; POST fails 502 -> arms 60s cooldown.
+        h.pushBridge.setTokenInfo({
+          platform: 'ios',
+          token: 'apns-rotated-token-502',
+          apnsEnvironment: 'production',
+        });
+        h.setPostHandler(async () => ({
+          response: { ok: false, status: 502 },
+          error: { status: 502, code: 'relay_unavailable' },
+        }));
+        await h.manager.onForegroundResume();
+        expect(h.signSpy).toHaveBeenCalledTimes(2);
+        expect(h.postMock).toHaveBeenCalledTimes(2);
+        expect(h.manager.getSnapshot().lastError).toBe('Push registration failed (502)');
+
+        // 3. Repeated automatic reconnect/foreground check-ins stay suppressed pre-signing (cooldown is NOT wiped by server's `active` row) and preserve lastError.
+        const observedErrors: (string | null)[] = [];
+        const unsub = h.manager.subscribe((s) => observedErrors.push(s.lastError));
+        try {
+          h.clock.advanceMs(30_000);
+          await h.manager.onReconnect();
+          await h.manager.onReconnect();
+          await h.manager.onForegroundResume();
+          expect(h.signSpy).toHaveBeenCalledTimes(2);
+          expect(h.postMock).toHaveBeenCalledTimes(2);
+          expect(h.manager.getSnapshot().lastError).toBe('Push registration failed (502)');
+          expect(observedErrors).not.toContain(null);
+        } finally {
+          unsub();
+        }
+
+        // 4. Manual Retry check-in bypasses the active cooldown on the rotated-active path too.
+        await h.manager.registerOrRetry();
+        expect(h.signSpy).toHaveBeenCalledTimes(3);
+        expect(h.postMock).toHaveBeenCalledTimes(3);
+      } finally {
+        h.manager.dispose();
+      }
+    });
+
+    it('preserves stored lastError across silent status_confirm even after cooldown window elapses', async () => {
+      const h = buildCooldownHarness();
+      h.setServerDevice({
+        id: 'mpd_rereg_1',
+        kind: 'ios',
+        device_label: 'Maya iPhone',
+        enabled: true,
+        os_notifications_enabled: true,
+        registration_state: 'needs_reregister',
+        timezone: 'UTC',
+        created_at: h.clock.nowIso(),
+        current: true,
+      });
+
+      try {
+        await h.manager.start();
+        expect(h.postMock).toHaveBeenCalledTimes(1);
+        expect(h.manager.getSnapshot().lastError).toBe('Push registration failed (502)');
+
+        // Advance past the 60s cooldown window and run a read-only refreshStatus() (status_confirm).
+        h.clock.advanceMs(60_000);
+        await h.manager.refreshStatus();
+        expect(h.postMock).toHaveBeenCalledTimes(1);
+        expect(h.manager.getSnapshot().lastError).toBe('Push registration failed (502)');
+      } finally {
+        h.manager.dispose();
+      }
+    });
   });
 });

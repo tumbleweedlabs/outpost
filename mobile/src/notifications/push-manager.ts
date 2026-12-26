@@ -591,7 +591,6 @@ export function createPushManager(options: CreatePushManagerOptions): PushManage
   let pendingPollTimer: SyncTimerHandle | null = null;
   let pendingPollIndex = 0;
   let registrationCooldown: {
-    readonly key: string;
     readonly tokenHash: string;
     readonly appId: string;
     readonly failureCount: number;
@@ -601,15 +600,15 @@ export function createPushManager(options: CreatePushManagerOptions): PushManage
   const listeners = new Set<PushManagerListener>();
 
   function armRegistrationCooldown(tokenHash: string, appId: string, lastError: string): void {
-    const key = `${tokenHash}:${appId}`;
     const failureCount =
-      registrationCooldown !== null && registrationCooldown.key === key
+      registrationCooldown !== null &&
+      registrationCooldown.tokenHash === tokenHash &&
+      registrationCooldown.appId === appId
         ? registrationCooldown.failureCount + 1
         : 1;
     const delayIdx = Math.min(failureCount - 1, PUSH_REGISTRATION_COOLDOWN_DELAYS_MS.length - 1);
     const delayMs = PUSH_REGISTRATION_COOLDOWN_DELAYS_MS[delayIdx]!;
     registrationCooldown = {
-      key,
       tokenHash,
       appId,
       failureCount,
@@ -960,7 +959,6 @@ export function createPushManager(options: CreatePushManagerOptions): PushManage
     }
 
     const tokenHash = sha256Hex(tokenInfo.token);
-    const cooldownKey = `${tokenHash}:${appId}`;
     if (registrationCooldown !== null && registrationCooldown.tokenHash !== tokenHash) {
       // Genuine push token rotation bypasses and resets any prior cooldown.
       registrationCooldown = null;
@@ -968,7 +966,8 @@ export function createPushManager(options: CreatePushManagerOptions): PushManage
     if (
       !manualRetry &&
       registrationCooldown !== null &&
-      registrationCooldown.key === cooldownKey &&
+      registrationCooldown.tokenHash === tokenHash &&
+      registrationCooldown.appId === appId &&
       clock.now() < registrationCooldown.blockedUntilMs
     ) {
       updateState({
@@ -1121,7 +1120,6 @@ export function createPushManager(options: CreatePushManagerOptions): PushManage
       return;
     }
     if (problemCode === 'stale_key_counter') {
-      registrationCooldown = null;
       updateState({
         initialized: true,
         lastCheckInAt: clock.nowIso(),
@@ -1388,6 +1386,8 @@ export function createPushManager(options: CreatePushManagerOptions): PushManage
       }
 
       const activeCooldownError = !isManualRetry ? getActiveCooldownError() : null;
+      const silentPreservedError =
+        activeCooldownError ?? registrationCooldown?.lastError ?? state.lastError;
 
       // Instance mobile push is enabled and not revoked.
       if (!currentDevice) {
@@ -1404,7 +1404,7 @@ export function createPushManager(options: CreatePushManagerOptions): PushManage
             registrationState: 'unregistered',
             deviceId: null,
             lastCheckInAt: clock.nowIso(),
-            lastError: activeCooldownError,
+            lastError: silentPreservedError,
           });
         }
 
@@ -1529,9 +1529,15 @@ export function createPushManager(options: CreatePushManagerOptions): PushManage
         return updateState({ busy: false });
       }
 
-      if (currentRegState === 'active') {
-        registrationCooldown = null;
-      }
+      // For an already-active device whose local push token rotated and failed
+      // re-registration (e.g. 502/429), the server row remains `active` on the
+      // previous token. Do not wipe `registrationCooldown` or `lastError` here
+      // before inspecting whether the local token actually matches the active row.
+      const preservedErrorForCurrentDevice = isSilentStatusConfirm
+        ? currentRegState === 'active'
+          ? activeCooldownError
+          : silentPreservedError
+        : activeCooldownError;
 
       updateState({
         initialized: true,
@@ -1542,7 +1548,7 @@ export function createPushManager(options: CreatePushManagerOptions): PushManage
         lastPushAt: currentDevice.last_push_at ?? state.lastPushAt,
         lastSeenAt: currentDevice.last_seen_at ?? state.lastSeenAt,
         lastCheckInAt: clock.nowIso(),
-        lastError: currentRegState === 'active' ? null : activeCooldownError,
+        lastError: preservedErrorForCurrentDevice,
         ...(currentRegState === 'active' || currentRegState === 'pending'
           ? { tokenError: null }
           : {}),
@@ -1639,15 +1645,26 @@ export function createPushManager(options: CreatePushManagerOptions): PushManage
               osPermission,
               signal: controller.signal,
               existingDeviceId: currentDevice.id,
-              refreshToken: false,
-              manualRetry: false,
+              refreshToken: isManualRetry,
+              manualRetry: isManualRetry,
             });
             return updateState({ busy: false });
+          }
+          // Active registration on server matches this device's current token:
+          // clear any stale cooldown and error from an earlier pending/failed state.
+          registrationCooldown = null;
+          if (state.lastError !== null) {
+            updateState({ lastError: null });
           }
           if (!lastRegisteredTokenHash) {
             lastRegisteredTokenHash = currentTokenHash;
             persistMetadataQuietly();
           }
+        }
+      } else {
+        registrationCooldown = null;
+        if (state.lastError !== null) {
+          updateState({ lastError: null });
         }
       }
 

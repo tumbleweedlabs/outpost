@@ -1353,6 +1353,9 @@ async function runHeadlessBackgroundMailSend(
       return BACKGROUND_TASK_RESULT.Success;
     }
 
+    // Load native-dependent modules lazily via require() so pure-Node integration
+    // tests can import `src/queue` without Expo native bindings, while Jest CJS
+    // unit tests execute headless wakeups without needing --experimental-vm-modules.
     // eslint-disable-next-line @typescript-eslint/no-require-imports
     const { getRuntimeIosAppGroup } = require('../core/runtime-identity') as typeof import('../core/runtime-identity');
     // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -1973,6 +1976,9 @@ async function runHeadlessPushNewMailWake(
       return BACKGROUND_TASK_RESULT.Success;
     }
 
+    // Load native-dependent modules lazily via require() so pure-Node integration
+    // tests can import `src/queue` without Expo native bindings, while Jest CJS
+    // unit tests execute headless wakeups without needing --experimental-vm-modules.
     // eslint-disable-next-line @typescript-eslint/no-require-imports
     const { getRuntimeIosAppGroup } = require('../core/runtime-identity') as typeof import('../core/runtime-identity');
     // eslint-disable-next-line @typescript-eslint/no-require-imports

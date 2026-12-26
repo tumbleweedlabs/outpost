@@ -229,6 +229,18 @@ export function getOAuthIdentityConfig(
     if (resolved.oauth) {
       return resolved.oauth;
     }
+    if (resolved.source === 'native_custom' && resolved.appId) {
+      // Unrecognized custom/re-signed binary without embedded OAuth config:
+      // preserve its native app ID as the scheme/redirect URI rather than
+      // falling back to Outpost's manifest identifiers.
+      return {
+        variant: 'production',
+        clientId: identityManifest.oauth.clientId,
+        scopes: [...identityManifest.oauth.scopes],
+        scheme: resolved.appId,
+        redirectUri: `${resolved.appId}:${identityManifest.oauth.redirectPath}`,
+      };
+    }
   }
 
   const variant: 'production' | 'development' =

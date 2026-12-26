@@ -398,19 +398,10 @@ if [[ "$ARCHIVED_IDENTITY_VARIANT" != "$APP_VARIANT" ]]; then
   exit 1
 fi
 
-EMBEDDED_APP_CONFIGS=()
-while IFS= read -r cfg_path; do
-  [[ -n "$cfg_path" ]] && EMBEDDED_APP_CONFIGS+=("$cfg_path")
-done < <(find "$ARCHIVED_APP" -type f -path '*/EXConstants.bundle/app.config' | sort)
-if ((${#EMBEDDED_APP_CONFIGS[@]} != 1)); then
-  printf 'release-ios.sh: expected exactly 1 EXConstants.bundle/app.config inside %s, found %d\n' \
-    "$ARCHIVED_APP" "${#EMBEDDED_APP_CONFIGS[@]}" >&2
-  exit 1
-fi
 node "$MOBILE_DIR/scripts/check-prebuilt-manifest.mjs" \
   --platform ios \
   --variant "$APP_VARIANT" \
-  --embedded-config "${EMBEDDED_APP_CONFIGS[0]}" \
+  --ios-app-bundle "$ARCHIVED_APP" \
   --host-app-id "$ARCHIVED_BUNDLE_ID" \
   --host-variant "$ARCHIVED_IDENTITY_VARIANT"
 

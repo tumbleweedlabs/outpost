@@ -87,12 +87,27 @@ export function validateEmbeddedAppConfigFile(options: {
   readonly hostIdentityVariant?: string;
 }): string[];
 
+export function validateIosArchivedAppBundle(options: {
+  readonly appBundlePath: string;
+  readonly identity: ResolvedOutpostIdentity;
+  readonly hostAppId?: string;
+  readonly hostIdentityVariant?: string;
+}): string[];
+
+export function validateAndroidAabEmbeddedConfigEntries(options: {
+  readonly entries: readonly string[];
+  readonly embeddedConfigPath?: string;
+  readonly identity: ResolvedOutpostIdentity;
+  readonly hostAppId?: string;
+}): string[];
+
 export function checkPrebuiltManifests(options?: {
   readonly mobileRoot?: string;
   readonly iosDir?: string;
   readonly androidDir?: string;
   readonly mergedManifestPath?: string;
   readonly embeddedConfigPath?: string;
+  readonly iosAppBundlePath?: string;
   readonly hostAppId?: string;
   readonly hostIdentityVariant?: string;
   readonly platform?: 'all' | 'ios' | 'android';
