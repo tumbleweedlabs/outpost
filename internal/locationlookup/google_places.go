@@ -20,9 +20,12 @@ const (
 	// Production code never accepts a test-only URL override or policy bypass.
 	GooglePlacesBaseURL = "https://places.googleapis.com"
 
-	// Lean field masks keep Google Places billing minimal and payloads tight.
+	// Request only the prediction and place fields needed for autocomplete rows
+	// and "Name, Street Address" formatting (displayName + formattedAddress).
 	googlePlacesAutocompleteFieldMask = "suggestions.placePrediction.placeId,suggestions.placePrediction.text.text,suggestions.placePrediction.structuredFormat.mainText.text,suggestions.placePrediction.structuredFormat.secondaryText.text"
 	googlePlacesDetailsFieldMask      = "displayName,formattedAddress"
+
+	googlePlacesMaxSessionTokenLen = 36
 )
 
 type googlePlacesProvider struct {
@@ -102,9 +105,10 @@ func (p *googlePlacesProvider) Suggest(ctx context.Context, req SuggestRequest) 
 		limit = maxSuggestLimit
 	}
 
-	// Send typed text + optional client session token ONLY. Never attach GPS
-	// coordinates, locationBias, locationRestriction, or origin.
-	sessionToken := strings.TrimSpace(req.SessionToken)
+	// Send typed text + optional validated client session token only. Never
+	// attach GPS coordinates, explicit locationBias/locationRestriction/origin
+	// parameters, or user IP headers (upstream may still apply default egress-IP bias).
+	sessionToken := sanitizeGoogleSessionToken(req.SessionToken)
 	payload, err := json.Marshal(googleAutocompleteRequest{
 		Input:        query,
 		SessionToken: sessionToken,
@@ -212,7 +216,7 @@ func (p *googlePlacesProvider) Retrieve(ctx context.Context, req RetrieveRequest
 	if err != nil {
 		return RetrieveResult{}, ErrRequestFailed
 	}
-	if sessionToken := strings.TrimSpace(req.SessionToken); sessionToken != "" {
+	if sessionToken := sanitizeGoogleSessionToken(req.SessionToken); sessionToken != "" {
 		params := url.Values{}
 		params.Set("sessionToken", sessionToken)
 		targetURL.RawQuery = params.Encode()
@@ -264,6 +268,25 @@ func (p *googlePlacesProvider) Retrieve(ctx context.Context, req RetrieveRequest
 		Subtitle:    subtitle,
 		Attribution: p.Attribution(),
 	}, nil
+}
+
+// sanitizeGoogleSessionToken restricts Google Places (New) session tokens to
+// ASCII URL-safe base64 / UUID characters ([A-Za-z0-9_-]) of length <= 36.
+// Non-matching tokens are omitted rather than forwarded so malformed client
+// values cannot trigger upstream INVALID_ARGUMENT errors.
+func sanitizeGoogleSessionToken(raw string) string {
+	tok := strings.TrimSpace(raw)
+	if tok == "" || len(tok) > googlePlacesMaxSessionTokenLen {
+		return ""
+	}
+	for i := 0; i < len(tok); i++ {
+		c := tok[i]
+		isAlphaNum := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
+		if !isAlphaNum && c != '-' && c != '_' {
+			return ""
+		}
+	}
+	return tok
 }
 
 // checkGooglePlacesHTTPStatus maps upstream error statuses to safe sentinel

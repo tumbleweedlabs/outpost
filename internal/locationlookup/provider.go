@@ -47,9 +47,6 @@ var (
 	// ErrRetrieveNotSupported reports that the active provider is single-step
 	// (such as Photon) and does not use the place-retrieve endpoint.
 	ErrRetrieveNotSupported = errors.New("this location provider returns full addresses directly and does not require place retrieval")
-	// ErrProviderNotImplemented reports a configured provider whose adapter has
-	// not been registered yet.
-	ErrProviderNotImplemented = errors.New("this outside location provider is not yet available on this server")
 	// ErrProviderMismatch reports that a retrieve request named a provider that
 	// does not match the Instance's active configured provider.
 	ErrProviderMismatch = errors.New("requested location provider does not match the active Instance configuration")

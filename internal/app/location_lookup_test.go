@@ -955,12 +955,12 @@ func TestOutsideLocationAdaptersWithProviderNetworkHTTP(t *testing.T) {
 					t.Fatalf("mapbox suggest = %s %s", r.Method, r.URL.Path)
 				}
 				q := r.URL.Query()
-				if q.Get("q") != query || q.Get("session_token") != tok || q.Get("access_token") != apiKey {
+				if q.Get("q") != query || q.Get("types") != "poi,address,place,locality,neighborhood,street,postcode" || q.Get("session_token") != tok || q.Get("access_token") != apiKey {
 					t.Fatalf("mapbox suggest query = %v", q)
 				}
 				for k := range q {
 					switch k {
-					case "q", "session_token", "access_token", "limit":
+					case "q", "types", "session_token", "access_token", "limit":
 					default:
 						t.Fatalf("mapbox sent unexpected param %q (must be typed text only)", k)
 					}

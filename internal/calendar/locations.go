@@ -598,8 +598,6 @@ func (s *Service) RetrieveLocation(ctx context.Context, workspaceID string, para
 			return LocationRetrieveResult{}, httpx.NewProblem(422, "location_provider_mismatch", err.Error())
 		case errors.Is(err, locationlookup.ErrRetrieveNotSupported):
 			return LocationRetrieveResult{}, httpx.NewProblem(422, "location_retrieve_not_supported", err.Error())
-		case errors.Is(err, locationlookup.ErrProviderNotImplemented):
-			return LocationRetrieveResult{}, httpx.NewProblem(501, "provider_not_supported", err.Error())
 		case errors.Is(err, locationlookup.ErrRateLimited):
 			return LocationRetrieveResult{}, httpx.NewProblem(429, "rate_limited", "Too many outside location lookups. Try again shortly.")
 		case errors.Is(err, context.Canceled):
@@ -663,8 +661,6 @@ func classifyOutsideLocationLogReason(err error) string {
 		return "invalid_response"
 	case errors.Is(err, locationlookup.ErrNotConfigured):
 		return "not_configured"
-	case errors.Is(err, locationlookup.ErrProviderNotImplemented):
-		return "provider_not_supported"
 	case errors.Is(err, context.DeadlineExceeded):
 		return "timeout"
 	case errors.Is(err, context.Canceled):

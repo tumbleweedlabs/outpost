@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 
@@ -22,8 +23,12 @@ const (
 	// Production code never accepts a test-only URL override or policy bypass.
 	MapboxSearchBoxBaseURL = "https://api.mapbox.com"
 
-	// Mapbox Search Box /suggest caps limit at 10.
-	mapboxMaxLimit = 10
+	// Mapbox Search Box /suggest caps limit at 10 and queries at 256 characters.
+	mapboxMaxLimit      = 10
+	mapboxMaxQueryRunes = 256
+	// Restrict suggestions to concrete places/addresses so generic category rows
+	// (such as "Coffee") are excluded at the API level as well as defensively.
+	mapboxSuggestTypes = "poi,address,place,locality,neighborhood,street,postcode"
 )
 
 type mapboxProvider struct {
@@ -75,7 +80,7 @@ type mapboxRetrieveResponse struct {
 }
 
 func (p *mapboxProvider) Suggest(ctx context.Context, req SuggestRequest) ([]Suggestion, error) {
-	query := strings.TrimSpace(req.Query)
+	query := clampMapboxQuery(req.Query)
 	if query == "" {
 		return nil, nil
 	}
@@ -100,10 +105,12 @@ func (p *mapboxProvider) Suggest(ctx context.Context, req SuggestRequest) ([]Sug
 	if err != nil {
 		return nil, ErrRequestFailed
 	}
-	// Send typed text + session_token + access_token + limit ONLY.
-	// Never attach GPS coordinates, proximity, or bbox.
+	// Send typed text + types + session_token + access_token + limit only.
+	// Never attach GPS coordinates, proximity, bbox, or user IP headers
+	// (upstream may still apply default server egress-IP bias).
 	params := url.Values{}
 	params.Set("q", query)
+	params.Set("types", mapboxSuggestTypes)
 	params.Set("session_token", sessionToken)
 	params.Set("access_token", p.accessToken)
 	params.Set("limit", strconv.Itoa(limit))
@@ -145,6 +152,9 @@ func (p *mapboxProvider) Suggest(ctx context.Context, req SuggestRequest) ([]Sug
 	seen := make(map[string]struct{}, len(decoded.Suggestions))
 	out := make([]Suggestion, 0, len(decoded.Suggestions))
 	for _, s := range decoded.Suggestions {
+		if strings.EqualFold(strings.TrimSpace(s.FeatureType), "category") {
+			continue
+		}
 		mapboxID, idErr := validatePlaceID(s.MapboxID)
 		if idErr != nil {
 			continue
@@ -249,6 +259,21 @@ func (p *mapboxProvider) Retrieve(ctx context.Context, req RetrieveRequest) (Ret
 		Subtitle:    subtitle,
 		Attribution: p.Attribution(),
 	}, nil
+}
+
+func clampMapboxQuery(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if utf8.RuneCountInString(trimmed) <= mapboxMaxQueryRunes {
+		return trimmed
+	}
+	var count int
+	for idx := range trimmed {
+		if count == mapboxMaxQueryRunes {
+			return strings.TrimSpace(trimmed[:idx])
+		}
+		count++
+	}
+	return trimmed
 }
 
 func formatMapboxAddress(address, fullAddress, placeFormatted string) string {

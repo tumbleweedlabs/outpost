@@ -16,6 +16,7 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/tumbleweedlabs/outpost/internal/clock"
 	"github.com/tumbleweedlabs/outpost/internal/config"
@@ -244,6 +245,41 @@ func TestGooglePlacesAdapterSuggestRetrieveRedirectRedactionAndProbe(t *testing.
 		t.Fatalf("suggest body = %+v, want strictly input + sessionToken (zero coordinates/bias)", sBody)
 	}
 
+	// 1b. Non-matching Google session tokens (invalid chars or >36 bytes) are omitted
+	// rather than sent upstream (preventing INVALID_ARGUMENT / 502).
+	for _, badTok := range []string{"bad token!@#", strings.Repeat("a", 37), "has/slash"} {
+		badItems, _, err := svc.Suggest(t.Context(), "ws_1", locationlookup.SuggestRequest{
+			Query:        "Tamarind Tree",
+			Limit:        5,
+			SessionToken: badTok,
+		})
+		if err != nil {
+			t.Fatalf("Suggest with invalid session token %q error = %v", badTok, err)
+		}
+		mu.Lock()
+		gotBadBody := lastSuggestBody
+		mu.Unlock()
+		if _, present := gotBadBody["sessionToken"]; present {
+			t.Fatalf("invalid Google sessionToken %q was forwarded upstream: %+v", badTok, gotBadBody)
+		}
+		if len(badItems) == 0 || badItems[0].Retrieve == nil || badItems[0].Retrieve.SessionToken != "" {
+			t.Fatalf("invalid Google sessionToken %q leaked into RetrieveRef: %+v", badTok, badItems)
+		}
+
+		if _, err := svc.Retrieve(t.Context(), "ws_1", config.LocationLookupProviderGooglePlaces, locationlookup.RetrieveRequest{
+			PlaceID:      "ChIJ_Tamarind_1",
+			SessionToken: badTok,
+		}); err != nil {
+			t.Fatalf("Retrieve with invalid session token %q error = %v", badTok, err)
+		}
+		mu.Lock()
+		gotBadRetQuery := lastRetrieveQuery
+		mu.Unlock()
+		if gotBadRetQuery != "" {
+			t.Fatalf("invalid Google sessionToken %q was sent on Retrieve query string: %q", badTok, gotBadRetQuery)
+		}
+	}
+
 	// 2. Retrieve resolves Place Details with sessionToken, tight field mask, and "Name, Street Address" formatting.
 	ret, err := svc.Retrieve(t.Context(), "ws_1", config.LocationLookupProviderGooglePlaces, locationlookup.RetrieveRequest{
 		PlaceID:      "ChIJ_Tamarind_1",
@@ -300,6 +336,7 @@ func TestGooglePlacesAdapterSuggestRetrieveRedirectRedactionAndProbe(t *testing.
 	mu.Lock()
 	mode = "redirect"
 	mu.Unlock()
+	fakeClock.Advance(5 * time.Second)
 	if _, _, err := svc.Suggest(t.Context(), "ws_1", locationlookup.SuggestRequest{Query: secretQuery, Limit: 5, SessionToken: sessionToken}); !errors.Is(err, outbound.ErrDestination) {
 		t.Fatalf("redirect Suggest error = %v, want ErrDestination", err)
 	}
@@ -451,6 +488,12 @@ func TestMapboxAdapterSuggestRetrieveRedirectRedactionAndProbe(t *testing.T) {
 			w.Header().Set("Content-Type", "application/json")
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"suggestions": []map[string]any{
+					{
+						// Non-place category rows (e.g. "Coffee") must be skipped defensively.
+						"mapbox_id":    "category_coffee",
+						"name":         "Coffee",
+						"feature_type": "category",
+					},
 					{
 						"mapbox_id":       "dXJuOm1ieHBvaTp0YW1hcmluZA",
 						"name":            "Tamarind Tree",
@@ -658,6 +701,7 @@ func TestMapboxAdapterSuggestRetrieveRedirectRedactionAndProbe(t *testing.T) {
 		t.Fatalf("suggest path = %q", sPath)
 	}
 	if sParams.Get("q") != secretQuery ||
+		sParams.Get("types") != "poi,address,place,locality,neighborhood,street,postcode" ||
 		sParams.Get("access_token") != accessToken ||
 		sParams.Get("session_token") != sessionToken ||
 		sParams.Get("limit") != "10" {
@@ -665,13 +709,29 @@ func TestMapboxAdapterSuggestRetrieveRedirectRedactionAndProbe(t *testing.T) {
 	}
 	for k := range sParams {
 		switch k {
-		case "q", "access_token", "session_token", "limit":
+		case "q", "types", "access_token", "session_token", "limit":
 		default:
 			t.Fatalf("unexpected query param %q sent to Mapbox (must be typed text only)", k)
 		}
 	}
 	if sHdr.Get("Referer") != "" || sHdr.Get("X-Forwarded-For") != "" {
 		t.Fatalf("unexpected privacy-leaking headers: Referer=%q XFF=%q", sHdr.Get("Referer"), sHdr.Get("X-Forwarded-For"))
+	}
+
+	// 1a. Oversize Mapbox query (>256 runes, including multi-byte UTF-8) is clamped cleanly to 256 runes.
+	longQuery := strings.Repeat("é", 270)
+	if _, _, err := svc.Suggest(t.Context(), "ws_1", locationlookup.SuggestRequest{
+		Query:        longQuery,
+		Limit:        5,
+		SessionToken: sessionToken,
+	}); err != nil {
+		t.Fatalf("Mapbox Suggest long query error = %v", err)
+	}
+	mu.Lock()
+	clampedQ := lastSuggestParams.Get("q")
+	mu.Unlock()
+	if !utf8.ValidString(clampedQ) || utf8.RuneCountInString(clampedQ) != 256 {
+		t.Fatalf("clamped Mapbox query runes = %d (valid=%v), want 256", utf8.RuneCountInString(clampedQ), utf8.ValidString(clampedQ))
 	}
 
 	// 1b. When client omits session_token, Mapbox generates a fallback session_token and echoes it in Retrieve.
@@ -761,6 +821,7 @@ func TestMapboxAdapterSuggestRetrieveRedirectRedactionAndProbe(t *testing.T) {
 	mu.Lock()
 	mode = "redirect"
 	mu.Unlock()
+	fakeClock.Advance(5 * time.Second)
 	if _, _, err := svc.Suggest(t.Context(), "ws_1", locationlookup.SuggestRequest{Query: secretQuery, Limit: 5, SessionToken: sessionToken}); !errors.Is(err, outbound.ErrDestination) {
 		t.Fatalf("redirect Suggest error = %v, want ErrDestination", err)
 	}

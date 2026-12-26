@@ -251,17 +251,11 @@ func (s *Service) Probe(ctx context.Context, targetProvider config.LocationLooku
 	prov, err := s.buildProvider(ctx, targetProvider, normalizedURL, apiKey, defaultProbeTimeout)
 	if err != nil {
 		result.LatencyMS = time.Since(start).Milliseconds()
-		switch {
-		case errors.Is(err, ErrProviderNotImplemented):
-			result.ErrorCode = "provider_not_supported"
-			result.Error = "This outside location provider is not yet available on this server."
-		default:
-			result.ErrorCode = "not_configured"
-			if targetProvider.RequiresAPIKey() {
-				result.Error = "Enter an API key or access token before testing."
-			} else {
-				result.Error = "Configure the required provider settings before testing."
-			}
+		result.ErrorCode = "not_configured"
+		if targetProvider.RequiresAPIKey() {
+			result.Error = "Enter an API key or access token before testing."
+		} else {
+			result.Error = "Configure the required provider settings before testing."
 		}
 		return result
 	}
