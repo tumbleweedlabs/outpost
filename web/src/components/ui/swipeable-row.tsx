@@ -105,7 +105,7 @@ export function SwipeableListProvider({ children }: { children: ReactNode }) {
     setState((prev) => (prev.rowId === null ? prev : { rowId: null, side: null }));
   }, []);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (state.rowId === null || typeof window === 'undefined') return;
     const openId = state.rowId;
 
@@ -667,6 +667,7 @@ export const SwipeableRow = forwardRef<SwipeableRowHandle, SwipeableRowProps>(fu
   }
   const currentOffsetRef = useRef<number>(restingOffset);
   const settlingTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const tapCloseRef = useRef<{ readonly pointerId: number; readonly x: number; readonly y: number } | null>(null);
   const mountedRef = useRef(true);
 
   const latestRef = useRef({
@@ -948,12 +949,22 @@ export const SwipeableRow = forwardRef<SwipeableRowHandle, SwipeableRowProps>(fu
       onPointerDown?.(event);
       if (event.defaultPrevented || removalRunnerRef.current?.isActive()) return;
       if (!event.isPrimary) {
+        tapCloseRef.current = null;
         if (trackerRef.current?.abort()) {
           cancelActiveDrag();
         }
         return;
       }
       const target = event.target instanceof Element ? event.target : null;
+      if (latestRef.current.effectiveOpenSide !== null && !target?.closest('.swipeable-row-tray')) {
+        tapCloseRef.current = {
+          pointerId: event.pointerId,
+          x: event.clientX,
+          y: event.clientY,
+        };
+      } else {
+        tapCloseRef.current = null;
+      }
       if (target?.closest(SWIPE_IGNORE_SELECTOR)) return;
 
       trackerRef.current?.pointerDown(
@@ -974,6 +985,14 @@ export const SwipeableRow = forwardRef<SwipeableRowHandle, SwipeableRowProps>(fu
   const handlePointerMove = useCallback(
     (event: PointerEvent<HTMLElement>) => {
       onPointerMove?.(event);
+      if (
+        tapCloseRef.current &&
+        tapCloseRef.current.pointerId === event.pointerId &&
+        Math.hypot(event.clientX - tapCloseRef.current.x, event.clientY - tapCloseRef.current.y) >
+          SWIPE_ACTIVE_OFFSET_X
+      ) {
+        tapCloseRef.current = null;
+      }
       const step = trackerRef.current?.pointerMove(
         {
           pointerId: event.pointerId,
@@ -1016,6 +1035,11 @@ export const SwipeableRow = forwardRef<SwipeableRowHandle, SwipeableRowProps>(fu
   const handlePointerUp = useCallback(
     (event: PointerEvent<HTMLElement>) => {
       onPointerUp?.(event);
+      const pendingTapClose =
+        tapCloseRef.current?.pointerId === event.pointerId ? tapCloseRef.current : null;
+      if (pendingTapClose) {
+        tapCloseRef.current = null;
+      }
       const release = trackerRef.current?.pointerUp(
         {
           pointerId: event.pointerId,
@@ -1030,6 +1054,17 @@ export const SwipeableRow = forwardRef<SwipeableRowHandle, SwipeableRowProps>(fu
       if (!release) {
         if (dragState === 'dragging') {
           cancelActiveDrag();
+          return;
+        }
+        if (
+          pendingTapClose &&
+          Math.hypot(event.clientX - pendingTapClose.x, event.clientY - pendingTapClose.y) <=
+            SWIPE_ACTIVE_OFFSET_X &&
+          latestRef.current.effectiveOpenSide !== null &&
+          !removalRunnerRef.current?.isActive()
+        ) {
+          swallowNextWindowClick();
+          closeRow();
         }
         return;
       }
@@ -1061,12 +1096,15 @@ export const SwipeableRow = forwardRef<SwipeableRowHandle, SwipeableRowProps>(fu
       updateOpenSide(null);
       settleToOffset(0, null);
     },
-    [buildTrackerConfig, cancelActiveDrag, dragState, invokeAction, onPointerUp, settleToOffset, updateOpenSide],
+    [buildTrackerConfig, cancelActiveDrag, closeRow, dragState, invokeAction, onPointerUp, settleToOffset, updateOpenSide],
   );
 
   const handlePointerCancel = useCallback(
     (event: PointerEvent<HTMLElement>) => {
       onPointerCancel?.(event);
+      if (tapCloseRef.current?.pointerId === event.pointerId) {
+        tapCloseRef.current = null;
+      }
       const wasSwiping = trackerRef.current?.pointerCancel(event.pointerId) ?? false;
       if (!wasSwiping) return;
       cancelActiveDrag();

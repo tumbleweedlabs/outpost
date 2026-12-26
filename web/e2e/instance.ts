@@ -1548,21 +1548,25 @@ export async function touchSwipeCoords(
   steps = 4,
 ) {
   const cdp = await page.context().newCDPSession(page);
-  await cdp.send('Input.dispatchTouchEvent', {
-    type: 'touchStart',
-    touchPoints: [{ x: x1, y: y1, id: 1 }],
-  });
-  for (let i = 1; i <= steps; i += 1) {
-    const frac = i / steps;
+  try {
     await cdp.send('Input.dispatchTouchEvent', {
-      type: 'touchMove',
-      touchPoints: [{ x: x1 + (x2 - x1) * frac, y: y1 + (y2 - y1) * frac, id: 1 }],
+      type: 'touchStart',
+      touchPoints: [{ x: x1, y: y1, id: 1 }],
     });
+    for (let i = 1; i <= steps; i += 1) {
+      const frac = i / steps;
+      await cdp.send('Input.dispatchTouchEvent', {
+        type: 'touchMove',
+        touchPoints: [{ x: x1 + (x2 - x1) * frac, y: y1 + (y2 - y1) * frac, id: 1 }],
+      });
+    }
+    await cdp.send('Input.dispatchTouchEvent', {
+      type: 'touchEnd',
+      touchPoints: [],
+    });
+  } finally {
+    await cdp.detach();
   }
-  await cdp.send('Input.dispatchTouchEvent', {
-    type: 'touchEnd',
-    touchPoints: [],
-  });
 }
 
 /** Dispatches a multi-step touch swipe on `target` via CDP. */

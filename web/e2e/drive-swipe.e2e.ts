@@ -309,10 +309,12 @@ test.describe('Drive touch tablet (1024x768) across Surface styles and themes', 
       // Selected row moving foreground also stays 100% opaque while swiping.
       await summaryRow.locator('> td:not(.swipeable-row-tray-cell)').nth(2).click();
       await expect(summaryRow).toHaveAttribute('data-selected', 'true');
-      await touchSwipe(page, summaryRow, { startX: rowBox.x + rowBox.width - 60, dx: -110 });
+      const selectedRowBox = await waitForBox(summaryRow);
+      await touchSwipe(page, summaryRow, { startX: selectedRowBox.x + selectedRowBox.width - 60, dx: -110 });
       await expect(summaryRow).toHaveAttribute('data-swipe-open', 'left');
       await expectOpaqueBackground(movingCell);
-      await page.touchscreen.tap(budgetBox.x + 80, budgetBox.y + budgetBox.height / 2);
+      const selectedBudgetBox = await waitForBox(budgetRow);
+      await page.touchscreen.tap(selectedBudgetBox.x + 80, selectedBudgetBox.y + selectedBudgetBox.height / 2);
       await expect(summaryRow).not.toHaveAttribute('data-swipe-open', /.*/);
     }
   });
