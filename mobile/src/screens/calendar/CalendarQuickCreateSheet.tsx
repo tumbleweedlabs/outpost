@@ -1,6 +1,6 @@
 import { newIdempotencyKey, type OutpostApiClient } from '@outpost/api-client';
 import { QueryClientContext } from '@tanstack/react-query';
-import { Link2, Mail, MapPin, SlidersHorizontal, Users, X } from 'lucide-react-native';
+import { Link2, Mail, SlidersHorizontal, Users, X } from 'lucide-react-native';
 import React, { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Pressable,
@@ -12,8 +12,14 @@ import {
 } from 'react-native';
 
 import {
+  supportsCalendarLocationSuggestions,
+  type CapabilitySource,
+} from '@/auth/capabilities';
+import {
   CalendarDatePickerModal,
   CalendarTimePickerModal,
+  LocationAutocomplete,
+  LocationFromTitleChip,
   WritableCalendarPicker,
   addCivilDays,
   allDayInclusiveEndToExclusive,
@@ -30,12 +36,14 @@ import {
   serializeRecurrenceRuleToApi,
   shiftEndForStartChange,
   splitWallDateTime,
+  useCalendarTitleLocation,
   validateAlarmDrafts,
   validateAllDayRange,
   validateTimedRange,
   type AlarmDraft,
   type CalendarDateTimePreferences,
   type CalendarResource,
+  type LocationAutoOpenQuery,
   type RecurrenceRule,
 } from '@/calendar-primitives';
 import { useOptionalCoreRuntime, useOptionalMobileRuntime } from '@/core';
@@ -86,6 +94,8 @@ export interface CalendarEventEditorDraft {
   readonly description?: string;
   readonly attendees?: readonly string[];
   readonly linkedEmail?: CalendarLinkedEmailSeed | null;
+  /** Normalized title keys whose Location-from-title chip was dismissed (persisted across Quick -> Full). */
+  readonly dismissedLocationTitles?: readonly string[];
 }
 
 /** Resolves the default writable calendar (local or synced) honoring `calendar_default_id`. */
@@ -145,9 +155,15 @@ export interface CalendarQuickCreateSheetProps {
   /** Optional clock override for deterministic next-hour defaults. */
   readonly now?: Date;
   readonly apiClient?: OutpostApiClient | null;
+  /** Optional server capabilities override (defaults to signed-in `CoreRuntime` session capabilities). */
+  readonly capabilities?: CapabilitySource;
   readonly queueEngine?: PendingChangesEngine | null;
   readonly wave2StagingStore?: DurableWave2StagingStore | null;
   readonly isOffline?: boolean;
+  /** Optional controlled dismissed title keys shared with enclosing `CalendarCreateEventSheet`. */
+  readonly dismissedLocationTitles?: readonly string[];
+  /** Optional callback to record a newly dismissed title key in enclosing `CalendarCreateEventSheet`. */
+  readonly onDismissLocationTitle?: (titleKey: string) => void;
   /** Optional pre-populated draft when collapsing back from Full Event Editor. */
   readonly initialDraftOverride?: CalendarEventEditorDraft | null;
   /** Optional Full Event Editor fields carried back when collapsing from Full -> Quick. */
@@ -320,9 +336,12 @@ export function CalendarQuickCreateSheet({
   deviceTimeZone,
   now,
   apiClient: explicitApiClient,
+  capabilities: explicitCapabilities,
   queueEngine: explicitQueueEngine,
   wave2StagingStore: explicitStagingStore,
   isOffline: explicitIsOffline,
+  dismissedLocationTitles: controlledDismissedLocationTitles,
+  onDismissLocationTitle,
   initialDraftOverride,
   fullExtras = null,
   externalDirty = false,
@@ -342,6 +361,12 @@ export function CalendarQuickCreateSheet({
 
   const apiClient =
     explicitApiClient !== undefined ? explicitApiClient : (coreRuntime?.apiClient ?? null);
+  const sessionCapabilities =
+    coreRuntime?.authSession.state.status === 'signed_in'
+      ? coreRuntime.authSession.state.capabilities
+      : undefined;
+  const capabilities =
+    explicitCapabilities !== undefined ? explicitCapabilities : sessionCapabilities;
   const queueEngine =
     explicitQueueEngine !== undefined
       ? explicitQueueEngine
@@ -382,6 +407,11 @@ export function CalendarQuickCreateSheet({
   const [draft, setDraft] = useState<CalendarEventEditorDraft>(
     () => initialDraftOverride ?? baselineDraft,
   );
+  const [localDismissedTitles, setLocalDismissedTitles] = useState<readonly string[]>(
+    () => initialDraftOverride?.dismissedLocationTitles ?? [],
+  );
+  const [locationAutoOpen, setLocationAutoOpen] = useState<LocationAutoOpenQuery | null>(null);
+  const autoOpenSeqRef = useRef(0);
   const [openKey, setOpenKey] = useState('');
   const nextOpenKey = visible
     ? `${initialSummary ?? ''}:${initialAllDay ? '1' : '0'}:${initialDate ?? ''}:${initialEndDate ?? ''}:${initialStartTime ?? ''}:${initialEndTime ?? ''}:${initialDescription ?? ''}:${(initialAttendees ?? []).join(',')}:${initialLinkedEmail?.messageId ?? ''}:${defaultCalendarId ?? ''}`
@@ -391,6 +421,8 @@ export function CalendarQuickCreateSheet({
     const seed = buildSeedDraft();
     setBaselineDraft(seed);
     setDraft(initialDraftOverride ?? seed);
+    setLocalDismissedTitles(initialDraftOverride?.dismissedLocationTitles ?? []);
+    setLocationAutoOpen(null);
   } else if (!visible && openKey !== '') {
     setOpenKey('');
   }
@@ -431,6 +463,41 @@ export function CalendarQuickCreateSheet({
   const selectedCalendar = useMemo(
     () => writableCalendars.find((c) => c.id === effectiveCalendarId) ?? null,
     [effectiveCalendarId, writableCalendars],
+  );
+
+  const activeDismissedTitles = controlledDismissedLocationTitles ?? localDismissedTitles;
+  const handleDismissLocationTitle = useCallback(
+    (titleKey: string) => {
+      if (onDismissLocationTitle) {
+        onDismissLocationTitle(titleKey);
+      } else {
+        setLocalDismissedTitles((prev) => (prev.includes(titleKey) ? prev : [...prev, titleKey]));
+      }
+    },
+    [onDismissLocationTitle],
+  );
+
+  const smartLocationEnabled = Boolean(
+    visible && supportsCalendarLocationSuggestions(capabilities) && !isOffline && apiClient,
+  );
+  const titleLocation = useCalendarTitleLocation({
+    enabled: smartLocationEnabled,
+    title: draft.summary,
+    location: draft.location ?? '',
+    calendarId: effectiveCalendarId || undefined,
+    apiClient,
+    dismissedTitleKeys: activeDismissedTitles,
+    onDismissTitleKey: handleDismissLocationTitle,
+  });
+
+  const handleAcceptTitleLocation = useCallback(
+    (place: string) => {
+      updateDraft((prev) => (prev.location?.trim() ? prev : { ...prev, location: place }));
+      titleLocation.clear();
+      autoOpenSeqRef.current += 1;
+      setLocationAutoOpen({ id: autoOpenSeqRef.current, query: place });
+    },
+    [titleLocation, updateDraft],
   );
 
   const handleStartTimeChange = useCallback(
@@ -630,8 +697,11 @@ export function CalendarQuickCreateSheet({
     onMoreOptions({
       ...draft,
       calendarId: effectiveCalendarId,
+      ...(activeDismissedTitles.length > 0
+        ? { dismissedLocationTitles: activeDismissedTitles }
+        : {}),
     });
-  }, [draft, effectiveCalendarId, onMoreOptions]);
+  }, [activeDismissedTitles, draft, effectiveCalendarId, onMoreOptions]);
 
   // Native mobile framing: single Phone look on phones, Flat Architectural on tablets.
   const metrics = theme.surfaceMetrics;
@@ -653,6 +723,13 @@ export function CalendarQuickCreateSheet({
       calendars={calendars}
       dateTimePrefs={dateTimePrefs}
       metrics={metrics}
+      apiClient={apiClient}
+      capabilities={capabilities}
+      isOffline={isOffline}
+      suggestedTitleLocation={titleLocation.suggestedLocation}
+      locationAutoOpen={locationAutoOpen}
+      onAcceptTitleLocation={handleAcceptTitleLocation}
+      onDismissTitleLocation={titleLocation.dismiss}
       busy={busy}
       errorMessage={errorMessage}
       picker={picker}
@@ -697,6 +774,13 @@ interface QuickCreateSheetContentProps {
   readonly calendars: readonly CalendarResource[];
   readonly dateTimePrefs: Partial<CalendarDateTimePreferences>;
   readonly metrics: SurfaceMetrics;
+  readonly apiClient: OutpostApiClient | null;
+  readonly capabilities: CapabilitySource;
+  readonly isOffline: boolean;
+  readonly suggestedTitleLocation: string | null;
+  readonly locationAutoOpen: LocationAutoOpenQuery | null;
+  readonly onAcceptTitleLocation: (place: string) => void;
+  readonly onDismissTitleLocation: () => void;
   readonly busy: boolean;
   readonly errorMessage: string | null;
   readonly picker: null | 'date' | 'startTime' | 'endTime';
@@ -718,6 +802,13 @@ function QuickCreateSheetContent({
   calendars,
   dateTimePrefs,
   metrics,
+  apiClient,
+  capabilities,
+  isOffline,
+  suggestedTitleLocation,
+  locationAutoOpen,
+  onAcceptTitleLocation,
+  onDismissTitleLocation,
   busy,
   errorMessage,
   picker,
@@ -801,6 +892,12 @@ function QuickCreateSheetContent({
                 borderRadius: radii.sm,
               },
             ]}
+          />
+          <LocationFromTitleChip
+            testID="calendar-quick-location-chip"
+            suggestedLocation={suggestedTitleLocation}
+            onAccept={onAcceptTitleLocation}
+            onDismiss={onDismissTitleLocation}
           />
         </View>
 
@@ -929,39 +1026,32 @@ function QuickCreateSheetContent({
           </View>
         ) : null}
 
-        {draft.location?.trim() ? (
-          <View
-            testID="calendar-quick-location"
-            style={[
-              styles.linkedEmailRow,
-              {
-                backgroundColor: colors.bgSubtle,
-                borderColor: colors.borderHairline,
-                borderRadius: radii.sm,
-              },
-            ]}
-          >
-            <MapPin size={14} color={colors.textSecondary} strokeWidth={1.9} />
-            <View style={styles.linkedEmailTextCol}>
-              <Text style={[typography.micro, { color: colors.textMuted }]}>Location</Text>
-              <Text
-                numberOfLines={1}
-                style={[typography.caption, { color: colors.textPrimary }]}
-              >
-                {draft.location.trim()}
-              </Text>
-            </View>
-            <Pressable
-              testID="calendar-quick-remove-location"
-              onPress={() => updateDraft((prev) => ({ ...prev, location: undefined }))}
-              hitSlop={6}
-              accessibilityRole="button"
-              accessibilityLabel="Remove suggested location"
-            >
-              <X size={14} color={colors.textMuted} strokeWidth={2} />
-            </Pressable>
-          </View>
-        ) : null}
+        <View style={styles.field}>
+          <Text style={[typography.caption, { color: colors.textSecondary }]}>Location</Text>
+          <LocationAutocomplete
+            containerTestID="calendar-quick-location"
+            testID="calendar-quick-create-location"
+            dropdownTestID="calendar-quick-create-location-dropdown"
+            clearButtonTestID="calendar-quick-remove-location"
+            clearButtonAccessibilityLabel="Remove location"
+            value={draft.location ?? ''}
+            onChangeText={(location) =>
+              updateDraft((prev) => ({
+                ...prev,
+                location: location.length > 0 ? location : undefined,
+              }))
+            }
+            placeholder="Add location"
+            calendarId={effectiveCalendarId || undefined}
+            apiClient={apiClient}
+            capabilities={capabilities}
+            isOffline={isOffline}
+            autoOpenQuery={locationAutoOpen}
+            compact
+            showLeadingIcon
+            showClearButton
+          />
+        </View>
 
         {draft.url?.trim() ? (
           <View

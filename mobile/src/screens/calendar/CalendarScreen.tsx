@@ -4137,6 +4137,7 @@ function CalendarScreenInner({
         deviceTimeZone={dualTimeZone.deviceZone}
         now={referenceInstant}
         apiClient={apiClient}
+        capabilities={explicitCapabilities}
         cacheStore={cacheStore}
         instanceUrl={instanceUrl}
         queueEngine={explicitQueueEngine}
@@ -4394,6 +4395,7 @@ function CalendarScreenInner({
         dateTimePrefs={dateTimePrefs}
         deviceTimeZone={dualTimeZone.deviceZone}
         apiClient={apiClient}
+        capabilities={explicitCapabilities}
         cacheStore={cacheStore}
         instanceUrl={instanceUrl}
         queueEngine={explicitQueueEngine}
