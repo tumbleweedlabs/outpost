@@ -387,14 +387,15 @@ func (q *Queries) GetMailMessageThreadByUID(ctx context.Context, arg GetMailMess
 const listCalendarInviteCandidatesFromSender = `-- name: ListCalendarInviteCandidatesFromSender :many
 SELECT m.id, m.mail_account_id, m.from_address, m.message_id_header, m.references_json,
        m.body_fetched, m.raw_blob_sha256, m.attachments_json, m.body_structure_json,
-       m.has_calendar_invite
+       m.has_calendar_invite, m.auth_sender_verified
 FROM mail_messages m
 JOIN mail_folders f ON f.id = m.folder_id AND f.workspace_id = m.workspace_id
 WHERE m.workspace_id = ?1
   AND lower(trim(m.from_address)) = lower(trim(?2))
   AND (?3 = '' OR m.mail_account_id = ?3)
   AND m.is_draft = 0
-  AND f.role NOT IN ('spam', 'trash', 'drafts', 'sent')
+  AND m.auth_sender_verified = 1
+  AND f.role NOT IN ('spam', 'drafts', 'sent')
   AND (m.has_calendar_invite = 1 OR m.body_structure_json = '')
 ORDER BY m.received_at DESC, m.id DESC
 LIMIT ?4
@@ -408,16 +409,17 @@ type ListCalendarInviteCandidatesFromSenderParams struct {
 }
 
 type ListCalendarInviteCandidatesFromSenderRow struct {
-	ID                string `json:"id"`
-	MailAccountID     string `json:"mail_account_id"`
-	FromAddress       string `json:"from_address"`
-	MessageIDHeader   string `json:"message_id_header"`
-	ReferencesJson    string `json:"references_json"`
-	BodyFetched       int64  `json:"body_fetched"`
-	RawBlobSha256     string `json:"raw_blob_sha256"`
-	AttachmentsJson   string `json:"attachments_json"`
-	BodyStructureJson string `json:"body_structure_json"`
-	HasCalendarInvite int64  `json:"has_calendar_invite"`
+	ID                 string `json:"id"`
+	MailAccountID      string `json:"mail_account_id"`
+	FromAddress        string `json:"from_address"`
+	MessageIDHeader    string `json:"message_id_header"`
+	ReferencesJson     string `json:"references_json"`
+	BodyFetched        int64  `json:"body_fetched"`
+	RawBlobSha256      string `json:"raw_blob_sha256"`
+	AttachmentsJson    string `json:"attachments_json"`
+	BodyStructureJson  string `json:"body_structure_json"`
+	HasCalendarInvite  int64  `json:"has_calendar_invite"`
+	AuthSenderVerified int64  `json:"auth_sender_verified"`
 }
 
 func (q *Queries) ListCalendarInviteCandidatesFromSender(ctx context.Context, arg ListCalendarInviteCandidatesFromSenderParams) ([]ListCalendarInviteCandidatesFromSenderRow, error) {
@@ -445,6 +447,7 @@ func (q *Queries) ListCalendarInviteCandidatesFromSender(ctx context.Context, ar
 			&i.AttachmentsJson,
 			&i.BodyStructureJson,
 			&i.HasCalendarInvite,
+			&i.AuthSenderVerified,
 		); err != nil {
 			return nil, err
 		}

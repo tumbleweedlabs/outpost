@@ -371,11 +371,17 @@ func HasUpcomingOccurrence(ctx context.Context, raw string, now time.Time) (bool
 // isRestoredEventPast reports whether the restored event (or the single
 // restored occurrence when recurrenceID is non-empty) has already ended
 // according to now. Future and in-progress events/occurrences return false.
+// Floating and all-day dates are evaluated in loc (defaulting to UTC when nil).
 // When ignoreCancelled is true (used when computing metadata for an
 // organizer-canceled Trash snapshot whose VEVENT carries STATUS:CANCELLED),
 // STATUS:CANCELLED components are still evaluated against their schedule.
-func isRestoredEventPast(ctx context.Context, raw, recurrenceID string, ignoreCancelled bool, now time.Time) (bool, error) {
+func isRestoredEventPast(ctx context.Context, raw, recurrenceID string, ignoreCancelled bool, now time.Time, loc *time.Location) (bool, error) {
+	if loc == nil {
+		loc = time.UTC
+	}
 	from := now.UTC()
+	fromLocal := from.In(loc)
+	fromWall := time.Date(fromLocal.Year(), fromLocal.Month(), fromLocal.Day(), fromLocal.Hour(), fromLocal.Minute(), fromLocal.Second(), fromLocal.Nanosecond(), time.UTC)
 	evalRaw := raw
 	if ignoreCancelled && evalRaw != "" {
 		evalRaw = stripCancelledStatus(evalRaw)
@@ -387,12 +393,12 @@ func isRestoredEventPast(ctx context.Context, raw, recurrenceID string, ignoreCa
 	rid := utcInstant(strings.TrimSpace(recurrenceID))
 	if rid != "" && payload.Recurring {
 		if sel, selErr := readSeriesSelection(ctx, evalRaw, rid); selErr == nil {
-			return occurrenceDateRangeEnded(sel.start, sel.end, from), nil
+			return occurrenceDateRangeEnded(sel.start, sel.end, from, loc), nil
 		}
 	}
 	to := time.Date(10000, 1, 1, 0, 0, 0, 0, time.UTC)
 	window := OccurrenceWindow{
-		Start:        from.Add(-time.Nanosecond),
+		Start:        fromWall.Add(-time.Nanosecond),
 		End:          to,
 		fromInstant:  from.Add(-time.Nanosecond),
 		toInstant:    to,
@@ -402,7 +408,7 @@ func isRestoredEventPast(ctx context.Context, raw, recurrenceID string, ignoreCa
 	clocks := clocksForExpansion(ctx, cal, window)
 	expansion, err := expandCalendar(ctx, cal, master, payload.Recurring, &clocks, window,
 		func(_ ical.Event, start, end occurrenceDate, _ string) bool {
-			return !occurrenceDateRangeEnded(start, end, from)
+			return !occurrenceDateRangeEnded(start, end, from, loc)
 		})
 	if err != nil {
 		if ctx.Err() != nil {
@@ -413,13 +419,21 @@ func isRestoredEventPast(ctx context.Context, raw, recurrenceID string, ignoreCa
 	return len(expansion.Occurrences) == 0, nil
 }
 
-func occurrenceDateRangeEnded(start, end occurrenceDate, nowUTC time.Time) bool {
-	if end.at.After(start.at) {
+func occurrenceDateRangeEnded(start, end occurrenceDate, nowUTC time.Time, loc *time.Location) bool {
+	startAt, endAt := start.at, end.at
+	if !start.absolute {
+		if loc == nil {
+			loc = time.UTC
+		}
+		startAt = time.Date(start.wall.Year(), start.wall.Month(), start.wall.Day(), start.wall.Hour(), start.wall.Minute(), start.wall.Second(), start.wall.Nanosecond(), loc).UTC()
+		endAt = time.Date(end.wall.Year(), end.wall.Month(), end.wall.Day(), end.wall.Hour(), end.wall.Minute(), end.wall.Second(), end.wall.Nanosecond(), loc).UTC()
+	}
+	if endAt.After(startAt) {
 		// Half-open [start, end): in-progress while now < end, ended when now >= end.
-		return !end.at.After(nowUTC)
+		return !endAt.After(nowUTC)
 	}
 	// Zero-duration event: ended strictly after start.
-	return nowUTC.After(start.at)
+	return nowUTC.After(startAt)
 }
 
 func stripCancelledStatus(raw string) string {

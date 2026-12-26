@@ -152,6 +152,7 @@ func (f *fakeFeedFetcher) FetchFeed(_ context.Context, _ outbound.Policy, _ *url
 type fakeMailInvitationLookup struct {
 	mu         sync.Mutex
 	candidates []calendar.MailInvitationCandidate
+	incomplete bool
 	err        error
 }
 
@@ -159,13 +160,23 @@ func (f *fakeMailInvitationLookup) set(cands ...calendar.MailInvitationCandidate
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.candidates = append([]calendar.MailInvitationCandidate(nil), cands...)
+	f.incomplete = false
+	f.err = nil
 }
 
-func (f *fakeMailInvitationLookup) FindInvitationsForEvent(_ context.Context, _, _, _, eventUID string) ([]calendar.MailInvitationCandidate, error) {
+func (f *fakeMailInvitationLookup) setIncomplete(incomplete bool, cands ...calendar.MailInvitationCandidate) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.candidates = append([]calendar.MailInvitationCandidate(nil), cands...)
+	f.incomplete = incomplete
+	f.err = nil
+}
+
+func (f *fakeMailInvitationLookup) FindInvitationsForEvent(_ context.Context, _, _, _, eventUID string) (calendar.MailInvitationLookupResult, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.err != nil {
-		return nil, f.err
+		return calendar.MailInvitationLookupResult{}, f.err
 	}
 	var out []calendar.MailInvitationCandidate
 	for _, c := range f.candidates {
@@ -173,7 +184,10 @@ func (f *fakeMailInvitationLookup) FindInvitationsForEvent(_ context.Context, _,
 			out = append(out, c)
 		}
 	}
-	return out, nil
+	return calendar.MailInvitationLookupResult{
+		Candidates: out,
+		Incomplete: f.incomplete,
+	}, nil
 }
 
 type testHarness struct {

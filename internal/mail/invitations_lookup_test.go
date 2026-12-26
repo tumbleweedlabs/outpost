@@ -57,7 +57,7 @@ func TestFindCalendarInvitationsForEvent(t *testing.T) {
 	}
 
 	var nextUID int64 = 1
-	seedInviteMsg := func(acctID, folderID, from, msgIDHdr, method, uid, seq, summary string, isDraft int64) string {
+	seedInviteMsg := func(acctID, folderID, from, msgIDHdr, method, uid, seq, summary string, isDraft, senderVerified int64) string {
 		ics := strings.Join([]string{
 			"BEGIN:VCALENDAR",
 			"VERSION:2.0",
@@ -106,9 +106,12 @@ func TestFindCalendarInvitationsForEvent(t *testing.T) {
 				CcJson: "[]", BccJson: "[]", ReplyToJson: "[]",
 				SentAt: nowStr, ReceivedAt: nowStr, SizeBytes: meta.RawBytes,
 				FlagsJson: "[]", IsDraft: isDraft, AttachmentsJson: "[]",
-				BodyStructureJson: `{"type":"text","subtype":"calendar","params":{"method":"` + method + `"}}`,
-				RawBlobSha256:     meta.SHA256, BodyFetched: 1, HasCalendarInvite: 1,
-				CreatedAt: nowStr, UpdatedAt: nowStr,
+				BodyStructureJson:  `{"type":"text","subtype":"calendar","params":{"method":"` + method + `"}}`,
+				RawBlobSha256:      meta.SHA256,
+				BodyFetched:        1,
+				AuthSenderVerified: senderVerified,
+				HasCalendarInvite:  1,
+				CreatedAt:          nowStr, UpdatedAt: nowStr,
 			})
 			return err
 		}); err != nil {
@@ -127,34 +130,69 @@ func TestFindCalendarInvitationsForEvent(t *testing.T) {
 	inboxB := seedFolder(acctB, "INBOX", RoleInbox)
 
 	targetUID := "lookup-target@example.org"
-	// Matching messages: Inbox REQUEST + Archive CANCEL on acctA from ada@example.org.
-	reqID := seedInviteMsg(acctA, inboxA, "Ada@Example.Org", "<req1@example.org>", "REQUEST", targetUID, "1", "Updated Sync", 0)
-	canID := seedInviteMsg(acctA, archiveA, "ada@example.org", "<can1@example.org>", "CANCEL", targetUID, "2", "Canceled Sync", 0)
+	// Matching verified messages: Inbox REQUEST, Archive CANCEL, AND Mail Trash CANCEL on acctA.
+	reqID := seedInviteMsg(acctA, inboxA, "Ada@Example.Org", "<req1@example.org>", "REQUEST", targetUID, "1", "Updated Sync", 0, 1)
+	canID := seedInviteMsg(acctA, archiveA, "ada@example.org", "<can1@example.org>", "CANCEL", targetUID, "2", "Canceled Sync", 0, 1)
+	trashCanID := seedInviteMsg(acctA, trashA, "ada@example.org", "<trash-can@example.org>", "CANCEL", targetUID, "3", "Trashed Cancel", 0, 1)
 
-	// Non-matching messages that MUST be excluded:
-	seedInviteMsg(acctA, spamA, "ada@example.org", "<spam@example.org>", "CANCEL", targetUID, "9", "Spam Cancel", 0)
-	seedInviteMsg(acctA, trashA, "ada@example.org", "<trash@example.org>", "CANCEL", targetUID, "9", "Trash Cancel", 0)
-	seedInviteMsg(acctA, sentA, "ada@example.org", "<sent@example.org>", "REQUEST", targetUID, "9", "Sent Copy", 0)
-	seedInviteMsg(acctA, inboxA, "ada@example.org", "<draft@example.org>", "CANCEL", targetUID, "9", "Draft Cancel", 1)
-	seedInviteMsg(acctA, inboxA, "ada@example.org", "<other-uid@example.org>", "REQUEST", "different-uid@example.org", "5", "Other Event", 0)
-	seedInviteMsg(acctA, inboxA, "mallory@evil.test", "<spoof@evil.test>", "CANCEL", targetUID, "99", "Spoofed Cancel", 0)
-	seedInviteMsg(acctB, inboxB, "ada@example.org", "<acctB@example.org>", "CANCEL", targetUID, "50", "Other Account Cancel", 0)
+	// Non-matching / untrusted messages that MUST be excluded:
+	seedInviteMsg(acctA, inboxA, "ada@example.org", "<unverified@example.org>", "CANCEL", targetUID, "99", "Forged Unverified Cancel", 0, 0)
+	seedInviteMsg(acctA, spamA, "ada@example.org", "<spam@example.org>", "CANCEL", targetUID, "9", "Spam Cancel", 0, 1)
+	seedInviteMsg(acctA, sentA, "ada@example.org", "<sent@example.org>", "REQUEST", targetUID, "9", "Sent Copy", 0, 1)
+	seedInviteMsg(acctA, inboxA, "ada@example.org", "<draft@example.org>", "CANCEL", targetUID, "9", "Draft Cancel", 1, 1)
+	seedInviteMsg(acctA, inboxA, "ada@example.org", "<other-uid@example.org>", "REQUEST", "different-uid@example.org", "5", "Other Event", 0, 1)
+	seedInviteMsg(acctA, inboxA, "mallory@evil.test", "<spoof@evil.test>", "CANCEL", targetUID, "99", "Spoofed Cancel", 0, 1)
+	seedInviteMsg(acctB, inboxB, "ada@example.org", "<acctB@example.org>", "CANCEL", targetUID, "50", "Other Account Cancel", 0, 1)
 
 	got, err := h.svc.FindCalendarInvitationsForEvent(ctx, h.wsID, acctA, "ada@example.org", targetUID)
 	if err != nil {
 		t.Fatalf("FindCalendarInvitationsForEvent: %v", err)
 	}
-	if len(got) != 2 {
-		t.Fatalf("got %d candidates, want 2: %+v", len(got), got)
+	if got.Incomplete || len(got.Candidates) != 3 {
+		t.Fatalf("got (incomplete=%v, count=%d), want (false, 3): %+v", got.Incomplete, len(got.Candidates), got.Candidates)
 	}
 	byID := map[string]calendar.MailInvitationCandidate{}
-	for _, c := range got {
+	for _, c := range got.Candidates {
 		byID[c.MessageID] = c
 	}
-	if c, ok := byID[reqID]; !ok || c.Invitation.Method != calendar.MethodRequest || c.Invitation.Sequence != 1 || c.AccountID != acctA {
+	if c, ok := byID[reqID]; !ok || !c.SenderVerified || c.Invitation.Method != calendar.MethodRequest || c.Invitation.Sequence != 1 || c.AccountID != acctA {
 		t.Fatalf("missing or wrong REQUEST candidate: %+v", byID)
 	}
-	if c, ok := byID[canID]; !ok || c.Invitation.Method != calendar.MethodCancel || c.Invitation.Sequence != 2 || c.AccountID != acctA {
-		t.Fatalf("missing or wrong CANCEL candidate: %+v", byID)
+	if c, ok := byID[canID]; !ok || !c.SenderVerified || c.Invitation.Method != calendar.MethodCancel || c.Invitation.Sequence != 2 || c.AccountID != acctA {
+		t.Fatalf("missing or wrong Archive CANCEL candidate: %+v", byID)
+	}
+	if c, ok := byID[trashCanID]; !ok || !c.SenderVerified || c.Invitation.Method != calendar.MethodCancel || c.Invitation.Sequence != 3 || c.AccountID != acctA {
+		t.Fatalf("missing or wrong Mail Trash CANCEL candidate: %+v", byID)
+	}
+
+	// Missing blob marks Incomplete=true while still returning other readable candidates.
+	corruptMsgID := id.MustNew(id.PrefixMessage)
+	nowStr := db.FormatTime(now)
+	if err := h.store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
+		_, err := q.UpsertMailMessage(ctx, sqlcgen.UpsertMailMessageParams{
+			ID: corruptMsgID, WorkspaceID: h.wsID, MailAccountID: acctA, FolderID: inboxA,
+			Uidvalidity: 1, Uid: nextUID, ThreadID: id.MustNew(id.PrefixThread),
+			MessageIDHeader: "<missing-blob@example.org>", ReferencesJson: "[]", Subject: "Missing Blob",
+			FromName: "Ada", FromAddress: "ada@example.org", FromJson: "[]", ToJson: "[]",
+			CcJson: "[]", BccJson: "[]", ReplyToJson: "[]",
+			SentAt: nowStr, ReceivedAt: nowStr, SizeBytes: 128,
+			FlagsJson: "[]", IsDraft: 0, AttachmentsJson: "[]",
+			BodyStructureJson:  `{"type":"text","subtype":"calendar","params":{"method":"REQUEST"}}`,
+			RawBlobSha256:      strings.Repeat("a", 64),
+			BodyFetched:        1,
+			AuthSenderVerified: 1,
+			HasCalendarInvite:  1,
+			CreatedAt:          nowStr, UpdatedAt: nowStr,
+		})
+		return err
+	}); err != nil {
+		t.Fatalf("seed corrupt blob message: %v", err)
+	}
+	gotInc, err := h.svc.FindCalendarInvitationsForEvent(ctx, h.wsID, acctA, "ada@example.org", targetUID)
+	if err != nil {
+		t.Fatalf("FindCalendarInvitationsForEvent(incomplete): %v", err)
+	}
+	if !gotInc.Incomplete || len(gotInc.Candidates) != 3 {
+		t.Fatalf("incomplete lookup = (incomplete=%v, count=%d), want (true, 3)", gotInc.Incomplete, len(gotInc.Candidates))
 	}
 }

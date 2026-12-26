@@ -142,9 +142,21 @@ func TestCalendarRestoreReconcilesNewerMailRequestAndCancelHTTP(t *testing.T) {
 		return strings.Join(lines, "\r\n")
 	}
 
-	// --- Part A: Newer trusted METHOD:REQUEST (auto-apply OFF) merges details while preserving PARTSTAT=DECLINED ---
+	deliverVerified := func(from, subject, msgID, method, ics string) string {
+		t.Helper()
+		raw := invitationMessageWithHeaders(from, subject, msgID, method, ics,
+			"Authentication-Results: mx.example.test; dmarc=pass header.from=example.com")
+		if _, err := f.box.Deliver("INBOX", raw); err != nil {
+			t.Fatal(err)
+		}
+		triggerMailSyncAndWaitSSE(t, f.isolationFixture, f.stream, f.aliceCookie, f.account.ID, "succeeded")
+		return findMessageInFolderBySubject(t, f.isolationFixture, f.account.ID, "INBOX", subject)
+	}
+
+	// --- Part A: Newer verified trusted METHOD:REQUEST (auto-apply OFF) merges details while preserving PARTSTAT=DECLINED,
+	//     and forged/unverified From: messages (auth_sender_verified=0) are NEVER applied! ---
 	const reqUID = "restore-req-http@example.com"
-	reqInviteID := f.deliverInvitation(t, "Ada Organizer <ada@example.com>", "Invitation: Design review v0", "req-v0@example.com", "REQUEST",
+	reqInviteID := deliverVerified("Ada Organizer <ada@example.com>", "Invitation: Design review v0", "req-v0@example.com", "REQUEST",
 		buildICS("REQUEST", reqUID, "0", "20261201T000000Z", "20261215T160000Z", "20261215T170000Z", "Design review", "Room A"))
 	declinedReq := postMailInvitation(t, f.isolationFixture, mailInvitationPath(reqInviteID)+"/response", map[string]any{
 		"status":      "declined",
@@ -152,13 +164,18 @@ func TestCalendarRestoreReconcilesNewerMailRequestAndCancelHTTP(t *testing.T) {
 		"notify":      false,
 	}, http.StatusOK, "")
 
-	// Deliver spoofed untrusted update (higher sequence, wrong From) + trusted update (SEQ 1, moved time & room).
-	f.deliverInvitation(t, "Mallory <mallory@evil.test>", "Invitation: Hijacked", "req-spoof@evil.test", "REQUEST",
+	// Deliver:
+	// 1) Spoofed wrong-From update (even with Authentication-Results) -> ignored.
+	// 2) Forged matching-From update WITHOUT verified Authentication-Results (auth_sender_verified=0) -> MUST be ignored!
+	// 3) Verified trusted update (SEQ 1, moved time & room) -> MUST be applied!
+	deliverVerified("Mallory <mallory@evil.test>", "Invitation: Hijacked", "req-spoof@evil.test", "REQUEST",
 		buildICS("REQUEST", reqUID, "99", "20261209T000000Z", "20261215T210000Z", "20261215T220000Z", "Hijacked Meeting", "Evil Room"))
-	f.deliverInvitation(t, "Ada Organizer <ada@example.com>", "Updated: Design review", "req-v1@example.com", "REQUEST",
+	f.deliverInvitation(t, "Ada Organizer <ada@example.com>", "Forged Unverified Update", "req-forged-unverified@example.com", "REQUEST",
+		buildICS("REQUEST", reqUID, "50", "20261209T000000Z", "20261215T200000Z", "20261215T210000Z", "Forged Unverified", "Forged Room"))
+	deliverVerified("Ada Organizer <ada@example.com>", "Updated: Design review", "req-v1@example.com", "REQUEST",
 		buildICS("REQUEST", reqUID, "1", "20261205T120000Z", "20261215T180000Z", "20261215T190000Z", "Design review (Moved)", "Room Z"))
 
-	// Restore merges trusted SEQ 1 update while keeping PARTSTAT=DECLINED and queuing zero emails.
+	// Restore merges verified SEQ 1 update while ignoring forged/unverified messages, keeping PARTSTAT=DECLINED and queuing zero emails.
 	restoreResp, restored := restoreCalendarTrashHTTP(t, f.isolationFixture, declinedReq.Saved.EventID)
 	if restoreResp.Header.Get("ETag") == "" || !restored.WasDeclined || restored.IsPast || restored.OrganizerCancelled || !restored.ReconciledUpdate {
 		t.Fatalf("reconciled restore meta = {etag:%q declined:%v past:%v cancelled:%v reconciled:%v}",
@@ -174,9 +191,9 @@ func TestCalendarRestoreReconcilesNewerMailRequestAndCancelHTTP(t *testing.T) {
 		t.Fatalf("restore unexpectedly queued email: outbox=%d", countOutbox(t, f.isolationFixture))
 	}
 
-	// --- Part B: Newer trusted METHOD:CANCEL (auto-apply OFF) reports organizer_cancelled without restoring live ---
+	// --- Part B: Newer verified trusted METHOD:CANCEL (auto-apply OFF) reports organizer_cancelled without restoring live ---
 	const cancelUID = "restore-cancel-http@example.com"
-	cancelInviteID := f.deliverInvitation(t, "Ada Organizer <ada@example.com>", "Invitation: Canceled Sync", "can-v0@example.com", "REQUEST",
+	cancelInviteID := deliverVerified("Ada Organizer <ada@example.com>", "Invitation: Canceled Sync", "can-v0@example.com", "REQUEST",
 		buildICS("REQUEST", cancelUID, "0", "20261201T000000Z", "20261216T160000Z", "20261216T170000Z", "Canceled Sync", "Room B"))
 	declinedCan := postMailInvitation(t, f.isolationFixture, mailInvitationPath(cancelInviteID)+"/response", map[string]any{
 		"status":      "declined",
@@ -184,8 +201,8 @@ func TestCalendarRestoreReconcilesNewerMailRequestAndCancelHTTP(t *testing.T) {
 		"notify":      false,
 	}, http.StatusOK, "")
 
-	// Deliver trusted METHOD:CANCEL (auto-apply is OFF, so Trash row does NOT yet have cancelled_at).
-	f.deliverInvitation(t, "Ada Organizer <ada@example.com>", "Canceled: Canceled Sync", "can-v1@example.com", "CANCEL",
+	// Deliver trusted verified METHOD:CANCEL (auto-apply is OFF, so Trash row does NOT yet have cancelled_at).
+	deliverVerified("Ada Organizer <ada@example.com>", "Canceled: Canceled Sync", "can-v1@example.com", "CANCEL",
 		buildICS("CANCEL", cancelUID, "1", "20261206T000000Z", "20261216T160000Z", "20261216T170000Z", "Canceled Sync", "Room B"))
 
 	cancelResp, cancelDoc := restoreCalendarTrashHTTP(t, f.isolationFixture, declinedCan.Saved.EventID)
@@ -246,6 +263,7 @@ func TestCalendarRestoreSingleDeclinedOccurrenceAndReplyFromOriginalAccountHTTP(
 			"Subject: " + subject,
 			"Date: Tue, 01 Dec 2026 10:00:00 +0000",
 			"Message-ID: <" + msgID + ">",
+			"Authentication-Results: mx.example.test; dmarc=pass header.from=example.com",
 			"MIME-Version: 1.0",
 			`Content-Type: multipart/alternative; boundary="alt"`,
 			"",
@@ -303,8 +321,8 @@ func TestCalendarRestoreSingleDeclinedOccurrenceAndReplyFromOriginalAccountHTTP(
 		t.Fatalf("expected partial Trash ID for occ2, got %q", occ2TrashID)
 	}
 
-	// Deliver a CANCEL for the SAME UID to Alice's PRIMARY account (must be ignored for secondary account's invite!)
-	// AND a newer single-occurrence REQUEST for occ2 to Alice's SECONDARY account (Studio B).
+	// Deliver a VERIFIED CANCEL for the SAME UID to Alice's PRIMARY account (must still be ignored for secondary account's invite!)
+	// AND a newer verified single-occurrence REQUEST for occ2 to Alice's SECONDARY account (Studio B).
 	wrongAcctCancelICS := strings.Join([]string{
 		"BEGIN:VCALENDAR",
 		"VERSION:2.0",
@@ -323,7 +341,13 @@ func TestCalendarRestoreSingleDeclinedOccurrenceAndReplyFromOriginalAccountHTTP(
 		"END:VCALENDAR",
 		"",
 	}, "\r\n")
-	f.deliverInvitation(t, "Ada Organizer <ada@example.com>", "Canceled on primary", "wrong-acct-can@example.com", "CANCEL", wrongAcctCancelICS)
+	if _, err := f.box.Deliver("INBOX", invitationMessageWithHeaders(
+		"Ada Organizer <ada@example.com>", "Canceled on primary", "wrong-acct-can@example.com", "CANCEL", wrongAcctCancelICS,
+		"Authentication-Results: mx.example.test; dmarc=pass header.from=example.com",
+	)); err != nil {
+		t.Fatal(err)
+	}
+	triggerMailSyncAndWaitSSE(t, f.isolationFixture, f.stream, f.aliceCookie, f.account.ID, "succeeded")
 
 	occ2UpdateICS := strings.Join([]string{
 		"BEGIN:VCALENDAR",
@@ -436,4 +460,58 @@ func TestCalendarRestoreSingleDeclinedOccurrenceAndReplyFromOriginalAccountHTTP(
 		"RECURRENCE-ID:20261221T160000Z",
 		"ATTENDEE;CN=Alice;PARTSTAT=TENTATIVE:mailto:alice-work@example.test",
 	)
+
+	// Minor #13: End-to-end HTTP test for single-occurrence METHOD:CANCEL on restore
+	// (declined occurrence superseded by a verified single-occurrence CANCEL reports organizer_cancelled=true
+	// with recurrence_id set and does NOT re-attach onto the live series).
+	recCancelICS := strings.ReplaceAll(recICS, "weekly-sync@example.com", "weekly-sync-occ-cancel@example.com")
+	cancelSeriesInviteID := deliverToSecondary("Ada Organizer <ada@example.com>", "Invitation: Weekly cancel occ", "orig-occ-can@example.com", "REQUEST", recCancelICS)
+	accCancelSeries := postMailInvitation(t, f.isolationFixture, mailInvitationPath(cancelSeriesInviteID)+"/response", map[string]any{
+		"status":      "accepted",
+		"calendar_id": cal.ID,
+	}, http.StatusOK, "")
+	waitSendAndFollowupSync(t, f.stream)
+	canSeries := getCalendarEventDoc(t, f.isolationFixture, accCancelSeries.Saved.EventID, http.StatusOK)
+
+	h["If-Match"] = canSeries.ETag
+	resp, body = doJSONReq(t, f.ti, http.MethodPost, calendarEventsPath+"/"+canSeries.ID+"/response", map[string]any{
+		"status":        "declined",
+		"scope":         "occurrence",
+		"recurrence_id": occ2,
+		"notify":        false,
+	}, f.aliceCookie, h)
+	assertAccountStatus(t, resp, body, http.StatusOK, "")
+	canOcc2TrashID := resp.Header.Get("X-Outpost-Trash-Id")
+
+	occ2CancelICS := strings.Join([]string{
+		"BEGIN:VCALENDAR",
+		"VERSION:2.0",
+		"PRODID:-//Test//EN",
+		"METHOD:CANCEL",
+		"BEGIN:VEVENT",
+		"UID:weekly-sync-occ-cancel@example.com",
+		"RECURRENCE-ID:20261214T160000Z",
+		"DTSTAMP:20261205T000000Z",
+		"SEQUENCE:1",
+		"DTSTART:20261214T160000Z",
+		"DTEND:20261214T163000Z",
+		"SUMMARY:Weekly sync",
+		"ORGANIZER;CN=Ada Organizer:mailto:ada@example.com",
+		"ATTENDEE;CN=Alice:mailto:alice-work@example.test",
+		"END:VEVENT",
+		"END:VCALENDAR",
+		"",
+	}, "\r\n")
+	deliverToSecondary("Ada Organizer <ada@example.com>", "Canceled: Dec 14 Weekly sync", "occ2-can-http@example.com", "CANCEL", occ2CancelICS)
+
+	canOcc2Resp, canOcc2Doc := restoreCalendarTrashHTTP(t, f.isolationFixture, canOcc2TrashID)
+	if !canOcc2Doc.OrganizerCancelled || !canOcc2Doc.WasDeclined || canOcc2Doc.IsPast || canOcc2Doc.RecurrenceID != occ2 || canOcc2Resp.Header.Get("ETag") != "" {
+		t.Fatalf("canceled single-occurrence HTTP restore = {cancelled:%v declined:%v past:%v rid:%q etag:%q}",
+			canOcc2Doc.OrganizerCancelled, canOcc2Doc.WasDeclined, canOcc2Doc.IsPast, canOcc2Doc.RecurrenceID, canOcc2Resp.Header.Get("ETag"))
+	}
+	// Verify occ2 was NOT re-attached onto live parent series.
+	liveAfterCanOcc2 := getCalendarEventDoc(t, f.isolationFixture, canSeries.ID, http.StatusOK)
+	if !strings.Contains(liveAfterCanOcc2.ICalendar, "EXDATE") {
+		t.Fatalf("expected live parent series to keep EXDATE excluding canceled occ2:\n%s", liveAfterCanOcc2.ICalendar)
+	}
 }

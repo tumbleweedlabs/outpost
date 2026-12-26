@@ -754,11 +754,13 @@ func (s *Service) applyEmailInvitationToTrashedTx(ctx context.Context, q *sqlcge
 			}
 		}
 		cancelledICal := markCancelledICal(trashed.row.Ical, inv)
+		cancelledMeta := markCancelledRecurrenceMeta(trashed.row.RecurrenceMetaJson, inv)
 		if err := q.MarkCalendarEventTrashCancelled(ctx, sqlcgen.MarkCalendarEventTrashCancelledParams{
-			WorkspaceID: workspaceID,
-			ID:          trashed.row.ID,
-			Ical:        cancelledICal,
-			CancelledAt: db.FormatTime(s.clock.Now()),
+			WorkspaceID:        workspaceID,
+			ID:                 trashed.row.ID,
+			Ical:               cancelledICal,
+			RecurrenceMetaJson: cancelledMeta,
+			CancelledAt:        db.FormatTime(s.clock.Now()),
 		}); err != nil {
 			return err
 		}
@@ -830,6 +832,10 @@ func (s *Service) applyEmailInvitationToTrashedTx(ctx context.Context, q *sqlcge
 // recurrence_meta_json's DetachedOverrideRaw / ExtraTimezonesRaw) from a newer
 // single-occurrence METHOD:REQUEST while preserving PARTSTAT=DECLINED.
 func applyOccurrenceRequestToTrashedSnapshot(trashed sqlcgen.CalendarEventTrash, inv Invitation, address string) (Payload, string, error) {
+	return applyOccurrenceRequestToTrashedSnapshotWithStatus(trashed, inv, address, ParticipationDeclined)
+}
+
+func applyOccurrenceRequestToTrashedSnapshotWithStatus(trashed sqlcgen.CalendarEventTrash, inv Invitation, address, status string) (Payload, string, error) {
 	if inv.cal == nil || inv.RecurrenceID == "" {
 		return Payload{}, "", ErrInvitation
 	}
@@ -865,8 +871,12 @@ func applyOccurrenceRequestToTrashedSnapshot(trashed sqlcgen.CalendarEventTrash,
 	if err != nil {
 		return Payload{}, "", err
 	}
-	if declined, derr := Respond(overrideWithCalRaw, address, ParticipationDeclined); derr == nil {
-		overrideWithCalRaw = declined.Raw
+	if address != "" && (status == ParticipationAccepted || status == ParticipationTentative || status == ParticipationDeclined) {
+		if answered, derr := Respond(overrideWithCalRaw, address, status); derr == nil {
+			overrideWithCalRaw = answered.Raw
+		} else {
+			return Payload{}, "", derr
+		}
 	}
 	evComps := calendarComponents(overrideWithCalRaw, ical.CompEvent)
 	if len(evComps) == 0 {
@@ -988,10 +998,11 @@ func (s *Service) markMatchingTrashedUIDCancelledTx(ctx context.Context, q *sqlc
 			continue
 		}
 		if err := q.MarkCalendarEventTrashCancelled(ctx, sqlcgen.MarkCalendarEventTrashCancelledParams{
-			WorkspaceID: workspaceID,
-			ID:          row.ID,
-			Ical:        markCancelledICal(row.Ical, inv),
-			CancelledAt: nowStr,
+			WorkspaceID:        workspaceID,
+			ID:                 row.ID,
+			Ical:               markCancelledICal(row.Ical, inv),
+			RecurrenceMetaJson: markCancelledRecurrenceMeta(row.RecurrenceMetaJson, inv),
+			CancelledAt:        nowStr,
 		}); err != nil {
 			return err
 		}

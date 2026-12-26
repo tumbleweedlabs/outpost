@@ -7,6 +7,9 @@ import (
 	"errors"
 	"slices"
 	"strings"
+	"time"
+
+	"github.com/emersion/go-ical"
 
 	"github.com/tumbleweedlabs/outpost/internal/authctx"
 	"github.com/tumbleweedlabs/outpost/internal/db"
@@ -15,16 +18,16 @@ import (
 )
 
 // lookupMailCandidatesForTrashRestore inspects the non-expired Trash row in a
-// fast read transaction (holding no SQLite write lock) and, when it is a local
-// emailed invitation, queries MailInvitationLookup for matching iMIP REQUEST
-// and CANCEL messages.
+// fast read transaction (holding no SQLite write lock) and, when its source is
+// a local emailed invitation, queries MailInvitationLookup for verified
+// matching iMIP REQUEST and CANCEL messages.
 func (s *Service) lookupMailCandidatesForTrashRestore(
 	ctx context.Context,
 	p *authctx.Principal,
-	trashID, destinationCalendarID, cutoff string,
-) ([]MailInvitationCandidate, error) {
+	trashID, cutoff string,
+) (MailInvitationLookupResult, error) {
 	if s.mailLookup == nil || p == nil {
-		return nil, nil
+		return MailInvitationLookupResult{}, nil
 	}
 	var (
 		eligible      bool
@@ -44,7 +47,7 @@ func (s *Service) lookupMailCandidatesForTrashRestore(
 		if err != nil {
 			return err
 		}
-		if !isLocalEmailedTrashInvite(ctx, q, p.WorkspaceID, trashed, destinationCalendarID) {
+		if !isLocalEmailedTrashInvite(trashed) {
 			return nil
 		}
 		var snap trashedInvitationSnapshot
@@ -62,18 +65,15 @@ func (s *Service) lookupMailCandidatesForTrashRestore(
 		return nil
 	})
 	if err != nil || !eligible {
-		return nil, err
+		return MailInvitationLookupResult{}, err
 	}
 	return s.mailLookup.FindInvitationsForEvent(ctx, p.WorkspaceID, mailAccountID, organizerAddr, eventUID)
 }
 
-func isLocalEmailedTrashInvite(
-	ctx context.Context,
-	q *sqlcgen.Queries,
-	workspaceID string,
-	trashed sqlcgen.GetCalendarEventTrashRow,
-	destinationCalendarID string,
-) bool {
+// isLocalEmailedTrashInvite reports whether the source Calendar Trash row is a
+// local emailed invitation (regardless of whether the caller restores it to a
+// local or synced destination Calendar).
+func isLocalEmailedTrashInvite(trashed sqlcgen.GetCalendarEventTrashRow) bool {
 	if trashed.InvitationJson == "" || trashed.Uid == "" {
 		return false
 	}
@@ -82,14 +82,6 @@ func isLocalEmailedTrashInvite(
 	}
 	if trashed.CalendarSyncConnectionID.Valid {
 		return false
-	}
-	if destinationCalendarID != "" {
-		if cal, err := q.GetCalendar(ctx, sqlcgen.GetCalendarParams{
-			WorkspaceID: workspaceID,
-			ID:          destinationCalendarID,
-		}); err == nil && cal.SyncConnectionID.Valid {
-			return false
-		}
 	}
 	return true
 }
@@ -102,24 +94,26 @@ type trashReconciliationOutcome struct {
 	cancelWholeSeries  bool
 }
 
-// reconcileTrashedInviteWithMailTx applies any newer trusted Mail REQUEST or
-// CANCEL candidates onto a local emailed invitation Trash row while preserving
-// PARTSTAT=DECLINED. It also honors an already-set cancelled_at or cancellation
-// tombstone unless a strictly newer trusted METHOD:REQUEST supersedes it.
+// reconcileTrashedInviteWithMailTx applies any newer verified trusted Mail
+// REQUEST or CANCEL candidates onto a local emailed invitation Trash row while
+// preserving the Trash row's existing self-PARTSTAT (for example DECLINED,
+// ACCEPTED, or TENTATIVE). It also honors an already-set cancelled_at,
+// STATUS:CANCELLED iCalendar, or cancellation tombstone unless a strictly newer
+// verified METHOD:REQUEST supersedes it.
 func (s *Service) reconcileTrashedInviteWithMailTx(
 	ctx context.Context,
 	q *sqlcgen.Queries,
 	workspaceID string,
 	trashed sqlcgen.GetCalendarEventTrashRow,
-	destinationCalendarID string,
 	wasDeclined bool,
 	candidates []MailInvitationCandidate,
 ) (trashReconciliationOutcome, error) {
+	occRID := utcInstant(strings.TrimSpace(trashed.RecurrenceID))
 	outcome := trashReconciliationOutcome{
 		trashed:            trashed,
-		organizerCancelled: trashed.CancelledAt != "",
+		organizerCancelled: trashed.CancelledAt != "" || isTrashedICalCancelled(trashed),
 	}
-	if !isLocalEmailedTrashInvite(ctx, q, workspaceID, trashed, destinationCalendarID) {
+	if !isLocalEmailedTrashInvite(trashed) {
 		return outcome, nil
 	}
 	var snap trashedInvitationSnapshot
@@ -140,9 +134,18 @@ func (s *Service) reconcileTrashedInviteWithMailTx(
 		}
 	}
 
-	// Filter candidates to trusted, matching organizer + account/attendee scope.
+	// Capture existing self-PARTSTAT so merging a newer REQUEST preserves it
+	// (e.g. DECLINED, ACCEPTED, or TENTATIVE) and never forces DECLINED onto a
+	// never-declined Trash row.
+	attendeeAddr := snap.AttendeeAddress
+	preservedPartstat := existingTrashedSelfPartstat(trashed, attendeeAddr, wasDeclined)
+
+	// Filter candidates to sender-verified, matching organizer + account/attendee scope.
 	filtered := make([]MailInvitationCandidate, 0, len(candidates))
 	for _, c := range candidates {
+		if !c.SenderVerified {
+			continue
+		}
 		inv := c.Invitation
 		if inv.UID != trashed.Uid {
 			continue
@@ -195,18 +198,15 @@ func (s *Service) reconcileTrashedInviteWithMailTx(
 		return 0
 	})
 
-	attendeeAddr := snap.AttendeeAddress
-	occRID := utcInstant(strings.TrimSpace(trashed.RecurrenceID))
-
 	for _, c := range filtered {
 		inv := c.Invitation
 		if outcome.trashed.TrashKind == TrashKindOccurrence && occRID != "" {
-			// Single declined occurrence reconciliation.
+			// Single occurrence partial Trash reconciliation.
+			comparableICal := trashedOccurrenceComparableICal(outcome.trashed)
 			if inv.RecurrenceID != "" {
 				if !invitationTargetsRecurrenceID(inv, occRID) {
 					continue
 				}
-				comparableICal := trashedOccurrenceComparableICal(outcome.trashed)
 				cmp := CompareInvitation(comparableICal, inv)
 				if cmp != InvitationNewer && !(inv.Method == MethodCancel && outcome.reconciledUpdate && !outcome.organizerCancelled && cmp == InvitationSame) {
 					continue
@@ -217,28 +217,23 @@ func (s *Service) reconcileTrashedInviteWithMailTx(
 					outcome.cancelInvitation = &invCopy
 					outcome.cancelWholeSeries = false
 					outcome.trashed.Ical = markCancelledICal(outcome.trashed.Ical, inv)
+					outcome.trashed.RecurrenceMetaJson = markCancelledRecurrenceMeta(outcome.trashed.RecurrenceMetaJson, inv)
 					continue
 				}
-				// Newer single-occurrence METHOD:REQUEST: verify attendee is still invited and merge details while preserving PARTSTAT=DECLINED.
+				// Newer single-occurrence METHOD:REQUEST: verify attendee is still invited and preserve existing self-PARTSTAT.
 				if attendeeAddr != "" {
 					if _, invited := inv.AttendeeForOccurrence(attendeeAddr, occRID); !invited {
 						continue
 					}
 				}
-				updatedPayload, updatedMetaJSON, err := applyOccurrenceRequestToTrashedSnapshot(
+				updatedPayload, updatedMetaJSON, err := applyOccurrenceRequestToTrashedSnapshotWithStatus(
 					trashRowFromGetRow(outcome.trashed),
 					inv,
 					attendeeAddr,
+					preservedPartstat,
 				)
 				if err != nil {
 					continue
-				}
-				if wasDeclined && attendeeAddr != "" {
-					declined, derr := Respond(updatedPayload.Raw, attendeeAddr, ParticipationDeclined)
-					if derr != nil {
-						continue
-					}
-					updatedPayload = declined
 				}
 				outcome.trashed.Ical = updatedPayload.Raw
 				outcome.trashed.Summary = updatedPayload.Summary
@@ -256,9 +251,8 @@ func (s *Service) reconcileTrashedInviteWithMailTx(
 				continue
 			}
 
-			// Whole-series candidate against a single declined occurrence.
-			comparableICal := trashedOccurrenceComparableICal(outcome.trashed)
-			cmp := CompareInvitation(comparableICal, inv)
+			// Whole-series candidate against a single partial occurrence.
+			cmp := compareAgainstStandaloneOrMaster(comparableICal, occRID, inv)
 			if cmp != InvitationNewer && !(inv.Method == MethodCancel && outcome.reconciledUpdate && !outcome.organizerCancelled && cmp == InvitationSame) {
 				continue
 			}
@@ -268,6 +262,7 @@ func (s *Service) reconcileTrashedInviteWithMailTx(
 				outcome.cancelInvitation = &invCopy
 				outcome.cancelWholeSeries = true
 				outcome.trashed.Ical = markCancelledICal(outcome.trashed.Ical, inv)
+				outcome.trashed.RecurrenceMetaJson = markCancelledRecurrenceMeta(outcome.trashed.RecurrenceMetaJson, inv)
 				continue
 			}
 			if inv.Method == MethodRequest && inv.Stored != "" && inv.Event.Recurring {
@@ -277,6 +272,7 @@ func (s *Service) reconcileTrashedInviteWithMailTx(
 					outcome.cancelInvitation = &invCopy
 					outcome.cancelWholeSeries = false
 					outcome.trashed.Ical = markCancelledICal(outcome.trashed.Ical, inv)
+					outcome.trashed.RecurrenceMetaJson = markCancelledRecurrenceMeta(outcome.trashed.RecurrenceMetaJson, inv)
 					continue
 				}
 				if _, selErr := readSeriesSelection(ctx, inv.Stored, occRID); selErr == nil {
@@ -286,12 +282,12 @@ func (s *Service) reconcileTrashedInviteWithMailTx(
 						}
 					}
 					updatedSeriesICal := inv.Stored
-					if wasDeclined && attendeeAddr != "" {
-						declinedSeries, derr := respondOccurrence(ctx, inv.Stored, attendeeAddr, occRID, ParticipationDeclined)
+					if attendeeAddr != "" && isAnsweredPartstat(preservedPartstat) {
+						answeredSeries, derr := respondOccurrence(ctx, inv.Stored, attendeeAddr, occRID, preservedPartstat)
 						if derr != nil {
 							continue
 						}
-						updatedSeriesICal = declinedSeries.Raw
+						updatedSeriesICal = answeredSeries.Raw
 					}
 					if occSnap, serr := prepareOccurrenceTrashSnapshot(ctx, updatedSeriesICal, occRID); serr == nil {
 						var meta partialTrashMeta
@@ -321,20 +317,121 @@ func (s *Service) reconcileTrashedInviteWithMailTx(
 							outcome.reconciledUpdate = true
 						}
 					}
-				} else if errors.Is(selErr, ErrOccurrenceNotFound) {
-					// The organizer's newer series schedule removed this occurrence
-					// (for example via EXDATE or COUNT/UNTIL truncation).
+				} else if errors.Is(selErr, ErrOccurrenceNotFound) && wholeSeriesRequestExplicitlyRemovedOccurrence(ctx, inv.Stored, occRID) {
+					// Only treat the occurrence as canceled when the newer series
+					// explicitly EXDATEd it or shortened UNTIL/COUNT before it —
+					// NOT when a rescheduled DTSTART merely shifted occurrence IDs.
 					outcome.organizerCancelled = true
 					invCopy := inv
 					outcome.cancelInvitation = &invCopy
 					outcome.cancelWholeSeries = false
 					outcome.trashed.Ical = markCancelledICal(outcome.trashed.Ical, inv)
+					outcome.trashed.RecurrenceMetaJson = markCancelledRecurrenceMeta(outcome.trashed.RecurrenceMetaJson, inv)
 				}
 			}
 			continue
 		}
 
-		// Whole-event or whole-series Trash row reconciliation.
+		// Whole-event, whole-series, or standalone single-occurrence (trash_kind='event') reconciliation.
+		standaloneRID, isStandaloneOcc := standaloneEventRecurrenceID(outcome.trashed.Ical)
+		if isStandaloneOcc {
+			if inv.RecurrenceID != "" && !invitationTargetsRecurrenceID(inv, standaloneRID) {
+				continue
+			}
+			cmp := compareAgainstStandaloneOrMaster(outcome.trashed.Ical, standaloneRID, inv)
+			if cmp != InvitationNewer && !(inv.Method == MethodCancel && outcome.reconciledUpdate && !outcome.organizerCancelled && cmp == InvitationSame) {
+				continue
+			}
+			if inv.Method == MethodCancel {
+				outcome.organizerCancelled = true
+				invCopy := inv
+				outcome.cancelInvitation = &invCopy
+				outcome.cancelWholeSeries = inv.RecurrenceID == ""
+				outcome.trashed.Ical = markCancelledICal(outcome.trashed.Ical, inv)
+				continue
+			}
+			// Newer trusted METHOD:REQUEST against standalone single-occurrence invite.
+			if inv.RecurrenceID != "" {
+				if attendeeAddr != "" {
+					if _, invited := inv.AttendeeForOccurrence(attendeeAddr, standaloneRID); !invited {
+						continue
+					}
+				}
+				if inv.Stored == "" {
+					continue
+				}
+				applied, aerr := Inspect(inv.Stored)
+				if aerr != nil {
+					continue
+				}
+				if attendeeAddr != "" && isAnsweredPartstat(preservedPartstat) {
+					answered, derr := Respond(applied.Raw, attendeeAddr, preservedPartstat)
+					if derr != nil {
+						continue
+					}
+					applied = answered
+				}
+				outcome.trashed.Ical = applied.Raw
+				outcome.trashed.Summary = applied.Summary
+				outcome.trashed.StartsAt = applied.Start
+				outcome.trashed.UnresolvedStartZone = applied.StartZone
+				outcome.trashed.EndsAt = applied.End
+				outcome.trashed.UnresolvedEndZone = applied.EndZone
+				outcome.trashed.EditableStart = boolToInt64(applied.EditableStart)
+				outcome.trashed.Recurring = boolToInt64(applied.Recurring)
+				outcome.trashed.CancelledAt = ""
+				outcome.organizerCancelled = false
+				outcome.cancelInvitation = nil
+				outcome.reconciledUpdate = true
+				if c.MessageIDHeader != "" {
+					outcome.trashed.InvitationJson = mergeTrashedInvitationThread(outcome.trashed.InvitationJson, c.MessageIDHeader, c.References)
+				}
+				continue
+			}
+			// Whole-series newer METHOD:REQUEST against standalone single-occurrence invite.
+			if attendeeAddr != "" {
+				if _, invited := inv.AttendeeForOccurrence(attendeeAddr, standaloneRID); !invited {
+					continue
+				}
+			}
+			if inv.Stored != "" && isOccurrenceCancelledInICal(inv.Stored, standaloneRID) {
+				outcome.organizerCancelled = true
+				invCopy := inv
+				outcome.cancelInvitation = &invCopy
+				outcome.cancelWholeSeries = false
+				outcome.trashed.Ical = markCancelledICal(outcome.trashed.Ical, inv)
+				continue
+			}
+			applied, deleted, aerr := ApplyInvitation(outcome.trashed.Ical, inv)
+			if aerr != nil || deleted {
+				continue
+			}
+			if attendeeAddr != "" && isAnsweredPartstat(preservedPartstat) {
+				answered, derr := Respond(applied.Raw, attendeeAddr, preservedPartstat)
+				if derr != nil {
+					continue
+				}
+				applied = answered
+			}
+			outcome.trashed.Ical = applied.Raw
+			outcome.trashed.Summary = applied.Summary
+			outcome.trashed.StartsAt = applied.Start
+			outcome.trashed.UnresolvedStartZone = applied.StartZone
+			outcome.trashed.EndsAt = applied.End
+			outcome.trashed.UnresolvedEndZone = applied.EndZone
+			outcome.trashed.EditableStart = boolToInt64(applied.EditableStart)
+			outcome.trashed.Recurring = boolToInt64(applied.Recurring)
+			outcome.trashed.CancelledAt = ""
+			outcome.organizerCancelled = false
+			outcome.cancelInvitation = nil
+			outcome.reconciledUpdate = true
+			if c.MessageIDHeader != "" {
+				outcome.trashed.InvitationJson = mergeTrashedInvitationThread(outcome.trashed.InvitationJson, c.MessageIDHeader, c.References)
+			}
+			continue
+		}
+
+		// Standard whole-event or whole-recurring-series Trash row.
 		if inv.RecurrenceID != "" && outcome.trashed.Recurring == 0 {
 			continue
 		}
@@ -379,9 +476,9 @@ func (s *Service) reconcileTrashedInviteWithMailTx(
 		if aerr != nil || deleted {
 			continue
 		}
-		if wasDeclined && attendeeAddr != "" {
-			if declinedApplied, derr := Respond(applied.Raw, attendeeAddr, ParticipationDeclined); derr == nil {
-				applied = declinedApplied
+		if attendeeAddr != "" && isAnsweredPartstat(preservedPartstat) {
+			if answered, derr := Respond(applied.Raw, attendeeAddr, preservedPartstat); derr == nil {
+				applied = answered
 			} else {
 				continue
 			}
@@ -398,7 +495,8 @@ func (s *Service) reconcileTrashedInviteWithMailTx(
 		outcome.organizerCancelled = false
 		outcome.cancelInvitation = nil
 		outcome.reconciledUpdate = true
-		if c.MessageIDHeader != "" {
+		// Never overwrite a whole series's reply thread when applying a single-occurrence REQUEST.
+		if c.MessageIDHeader != "" && inv.RecurrenceID == "" {
 			outcome.trashed.InvitationJson = mergeTrashedInvitationThread(outcome.trashed.InvitationJson, c.MessageIDHeader, c.References)
 		}
 	}
@@ -415,10 +513,11 @@ func (s *Service) persistTrashedCancellationTx(
 	if outcome.trashed.CancelledAt == "" {
 		nowStr := db.FormatTime(s.clock.Now())
 		if err := q.MarkCalendarEventTrashCancelled(ctx, sqlcgen.MarkCalendarEventTrashCancelledParams{
-			WorkspaceID: workspaceID,
-			ID:          outcome.trashed.ID,
-			Ical:        outcome.trashed.Ical,
-			CancelledAt: nowStr,
+			WorkspaceID:        workspaceID,
+			ID:                 outcome.trashed.ID,
+			Ical:               outcome.trashed.Ical,
+			RecurrenceMetaJson: outcome.trashed.RecurrenceMetaJson,
+			CancelledAt:        nowStr,
 		}); err != nil {
 			return err
 		}
@@ -427,11 +526,217 @@ func (s *Service) persistTrashedCancellationTx(
 		}
 	}
 	if outcome.cancelWholeSeries && outcome.cancelInvitation != nil {
+		// Never write a series-wide cancellation tombstone on a partial
+		// occurrence restore while a live parent series still exists.
+		if outcome.trashed.TrashKind == TrashKindOccurrence && outcome.trashed.Uid != "" {
+			liveRows, err := q.ListCalendarEventsByUID(ctx, sqlcgen.ListCalendarEventsByUIDParams{
+				WorkspaceID: workspaceID,
+				Uid:         outcome.trashed.Uid,
+			})
+			if err != nil {
+				return err
+			}
+			if len(liveRows) > 0 {
+				return nil
+			}
+		}
 		if err := s.rememberCancellationTx(ctx, q, workspaceID, *outcome.cancelInvitation); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+func isAnsweredPartstat(status string) bool {
+	return status == ParticipationAccepted || status == ParticipationTentative || status == ParticipationDeclined
+}
+
+func existingTrashedSelfPartstat(trashed sqlcgen.GetCalendarEventTrashRow, attendeeAddr string, wasDeclined bool) string {
+	if attendeeAddr != "" {
+		if status := Participation(trashed.Ical, attendeeAddr); isAnsweredPartstat(status) {
+			return status
+		}
+		if trashed.TrashKind == TrashKindOccurrence {
+			if status := Participation(trashedOccurrenceComparableICal(trashed), attendeeAddr); isAnsweredPartstat(status) {
+				return status
+			}
+		}
+	}
+	if wasDeclined {
+		return ParticipationDeclined
+	}
+	return ""
+}
+
+func isTrashedICalCancelled(trashed sqlcgen.GetCalendarEventTrashRow) bool {
+	checkRaw := func(raw string) bool {
+		cal, err := decodeCalendar(raw)
+		if err != nil {
+			return false
+		}
+		events := cal.Events()
+		if len(events) == 0 {
+			return false
+		}
+		if hasMasterEvent(cal) {
+			if master := savedComponent(cal, ""); master != nil {
+				return cancelled(ical.Event{Component: master})
+			}
+			return false
+		}
+		return len(events) == 1 && cancelled(events[0])
+	}
+	if checkRaw(trashed.Ical) {
+		return true
+	}
+	if trashed.TrashKind == TrashKindOccurrence && trashed.RecurrenceMetaJson != "" {
+		var meta partialTrashMeta
+		if json.Unmarshal([]byte(trashed.RecurrenceMetaJson), &meta) == nil && meta.DetachedOverrideRaw != "" {
+			wrapped := "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Outpost//Calendar//EN\r\n" +
+				meta.ExtraTimezonesRaw + meta.DetachedOverrideRaw + "END:VCALENDAR\r\n"
+			if checkRaw(wrapped) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func markCancelledRecurrenceMeta(metaJSON string, inv Invitation) string {
+	if metaJSON == "" {
+		return ""
+	}
+	var meta partialTrashMeta
+	if err := json.Unmarshal([]byte(metaJSON), &meta); err != nil || meta.DetachedOverrideRaw == "" {
+		return ""
+	}
+	wrapped := "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Outpost//Calendar//EN\r\n" +
+		meta.ExtraTimezonesRaw + meta.DetachedOverrideRaw + "END:VCALENDAR\r\n"
+	updated := markCancelledICal(wrapped, inv)
+	comps := calendarComponents(updated, ical.CompEvent)
+	if len(comps) == 0 {
+		return ""
+	}
+	meta.DetachedOverrideRaw = comps[0].raw
+	encoded, err := json.Marshal(meta)
+	if err != nil {
+		return ""
+	}
+	return string(encoded)
+}
+
+func compareAgainstStandaloneOrMaster(stored, fallbackRID string, inv Invitation) InvitationOrder {
+	cal, err := decodeCalendar(stored)
+	if err != nil {
+		return InvitationNewer
+	}
+	comp := savedComponent(cal, inv.RecurrenceID)
+	if comp == nil && fallbackRID != "" {
+		comp = savedComponent(cal, fallbackRID)
+	}
+	if comp == nil {
+		events := cal.Events()
+		if len(events) > 0 {
+			comp = events[0].Component
+		}
+	}
+	if comp == nil {
+		return InvitationNewer
+	}
+	sequence, stamp := componentVersion(comp)
+	switch {
+	case inv.Sequence > sequence:
+		return InvitationNewer
+	case inv.Sequence < sequence:
+		return InvitationOlder
+	case inv.Stamp.After(stamp):
+		return InvitationNewer
+	case inv.Stamp.Before(stamp):
+		return InvitationOlder
+	}
+	return InvitationSame
+}
+
+// wholeSeriesRequestExplicitlyRemovedOccurrence reports whether a newer
+// whole-series METHOD:REQUEST explicitly removed occRID from the series — via
+// an EXDATE matching occRID or by shortening RRULE UNTIL/COUNT before occRID
+// while keeping the recurrence grid intact (not when DTSTART shifted the
+// series's occurrence identities).
+func wholeSeriesRequestExplicitlyRemovedOccurrence(ctx context.Context, seriesRaw, occRID string) bool {
+	if seriesRaw == "" || occRID == "" {
+		return false
+	}
+	cal, _, _, err := decode(seriesRaw)
+	if err != nil {
+		return false
+	}
+	masterComp := savedComponent(cal, "")
+	if masterComp == nil {
+		return false
+	}
+	masterEv := ical.Event{Component: masterComp}
+	through, err := recurrenceKeyTime(occRID)
+	if err != nil {
+		return false
+	}
+	sel := &seriesSelection{raw: seriesRaw, cal: cal}
+	sel.clocks = newOccurrenceClocks(cal, maxTime(maxCalendarWall(cal), through).AddDate(0, 0, 2))
+	startProp := masterEv.Props.Get(ical.PropDateTimeStart)
+	if startProp == nil {
+		return false
+	}
+	sel.clock = sel.clocks.forProperty(startProp)
+
+	// 1. Explicit EXDATE matching occRID.
+	for _, prop := range masterEv.Props.Values(ical.PropExceptionDates) {
+		for _, value := range strings.Split(prop.Value, ",") {
+			trimmed := strings.TrimSpace(value)
+			if trimmed == "" {
+				continue
+			}
+			if at, perr := sel.parseDateListValue(prop, trimmed); perr == nil && at.key() == occRID {
+				return true
+			}
+		}
+	}
+
+	// 2. Shortened UNTIL/COUNT: strip UNTIL and COUNT from RRULEs (keeping
+	// DTSTART/FREQ/INTERVAL/BY* unchanged). If occRID matches the untruncated
+	// rule (and was missing from the truncated rule), the series was truncated
+	// before occRID rather than rescheduled to a different DTSTART grid.
+	rrules := masterEv.Props.Values(ical.PropRecurrenceRule)
+	if len(rrules) == 0 {
+		return false
+	}
+	strippedLines := make([]string, 0, len(rrules))
+	hadBound := false
+	for _, prop := range rrules {
+		parts := strings.Split(prop.Value, ";")
+		kept := make([]string, 0, len(parts))
+		for _, part := range parts {
+			upper := strings.ToUpper(strings.TrimSpace(part))
+			if strings.HasPrefix(upper, "UNTIL=") || strings.HasPrefix(upper, "COUNT=") {
+				hadBound = true
+				continue
+			}
+			if part != "" {
+				kept = append(kept, part)
+			}
+		}
+		if len(kept) > 0 {
+			updated := prop
+			updated.Value = strings.Join(kept, ";")
+			strippedLines = append(strippedLines, propertyLine(updated))
+		}
+	}
+	if !hadBound || len(strippedLines) == 0 {
+		return false
+	}
+	unboundedRaw := applyContentEdits(masterEv, seriesRaw, map[string]contentEdit{
+		ical.PropRecurrenceRule: {lines: strippedLines},
+	})
+	_, err = readSeriesSelection(ctx, unboundedRaw, occRID)
+	return err == nil
 }
 
 func invitationTargetsRecurrenceID(inv Invitation, recurrenceID string) bool {
@@ -447,15 +752,39 @@ func invitationTargetsRecurrenceID(inv Invitation, recurrenceID string) bool {
 	return false
 }
 
+// trashedOccurrenceComparableICal returns whichever of trashed.Ical and
+// meta.DetachedOverrideRaw carries the newer (SEQUENCE, DTSTAMP) version so a
+// stale older override can never allow an older REQUEST to revive a newer
+// canceled occurrence.
 func trashedOccurrenceComparableICal(trashed sqlcgen.GetCalendarEventTrashRow) string {
-	if trashed.RecurrenceMetaJson != "" {
-		var meta partialTrashMeta
-		if json.Unmarshal([]byte(trashed.RecurrenceMetaJson), &meta) == nil && meta.DetachedOverrideRaw != "" {
-			return "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Outpost//Calendar//EN\r\n" +
-				meta.ExtraTimezonesRaw + meta.DetachedOverrideRaw + "END:VCALENDAR\r\n"
-		}
+	best := trashed.Ical
+	if trashed.RecurrenceMetaJson == "" {
+		return best
 	}
-	return trashed.Ical
+	var meta partialTrashMeta
+	if json.Unmarshal([]byte(trashed.RecurrenceMetaJson), &meta) != nil || meta.DetachedOverrideRaw == "" {
+		return best
+	}
+	overrideRaw := "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Outpost//Calendar//EN\r\n" +
+		meta.ExtraTimezonesRaw + meta.DetachedOverrideRaw + "END:VCALENDAR\r\n"
+	bestSeq, bestStamp := icalFirstEventVersion(best)
+	ovSeq, ovStamp := icalFirstEventVersion(overrideRaw)
+	if ovSeq > bestSeq || (ovSeq == bestSeq && ovStamp.After(bestStamp)) {
+		return overrideRaw
+	}
+	return best
+}
+
+func icalFirstEventVersion(raw string) (int, time.Time) {
+	cal, err := decodeCalendar(raw)
+	if err != nil {
+		return 0, time.Time{}
+	}
+	events := cal.Events()
+	if len(events) == 0 {
+		return 0, time.Time{}
+	}
+	return componentVersion(events[0].Component)
 }
 
 func trashRowFromGetRow(row sqlcgen.GetCalendarEventTrashRow) sqlcgen.CalendarEventTrash {

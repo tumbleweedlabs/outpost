@@ -1305,21 +1305,24 @@ func (q *Queries) ListExpiredCalendarTrash(ctx context.Context, deletedAt string
 const markCalendarEventTrashCancelled = `-- name: MarkCalendarEventTrashCancelled :exec
 UPDATE calendar_event_trash
 SET ical = ?1,
-    cancelled_at = ?2
-WHERE workspace_id = ?3
-  AND id = ?4
+    recurrence_meta_json = CASE WHEN ?2 <> '' THEN ?2 ELSE recurrence_meta_json END,
+    cancelled_at = ?3
+WHERE workspace_id = ?4
+  AND id = ?5
 `
 
 type MarkCalendarEventTrashCancelledParams struct {
-	Ical        string `json:"ical"`
-	CancelledAt string `json:"cancelled_at"`
-	WorkspaceID string `json:"workspace_id"`
-	ID          string `json:"id"`
+	Ical               string      `json:"ical"`
+	RecurrenceMetaJson interface{} `json:"recurrence_meta_json"`
+	CancelledAt        string      `json:"cancelled_at"`
+	WorkspaceID        string      `json:"workspace_id"`
+	ID                 string      `json:"id"`
 }
 
 func (q *Queries) MarkCalendarEventTrashCancelled(ctx context.Context, arg MarkCalendarEventTrashCancelledParams) error {
 	_, err := q.db.ExecContext(ctx, markCalendarEventTrashCancelled,
 		arg.Ical,
+		arg.RecurrenceMetaJson,
 		arg.CancelledAt,
 		arg.WorkspaceID,
 		arg.ID,

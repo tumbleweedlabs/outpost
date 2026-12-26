@@ -8237,6 +8237,8 @@ export interface components {
             participation?: "accepted" | "tentative" | "declined" | "needs_action";
             /** @description Whether a newer trusted organizer update from Mail was merged while restoring. */
             reconciled_update?: boolean;
+            /** @description Whether Mail restore reconciliation hit a lookup cap, timeout, or transient fetch error so newer organizer messages could not all be inspected. */
+            reconciliation_incomplete?: boolean;
             recurrence?: components["schemas"]["RecurrenceRule"];
             /** @description Original instance start in the occurrence feed, even for moved exceptions. */
             recurrence_id?: string;

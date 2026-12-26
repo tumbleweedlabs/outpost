@@ -3563,6 +3563,10 @@
             "description": "Whether a newer trusted organizer update from Mail was merged while restoring.",
             "type": "boolean"
           },
+          "reconciliation_incomplete": {
+            "description": "Whether Mail restore reconciliation hit a lookup cap, timeout, or transient fetch error so newer organizer messages could not all be inspected.",
+            "type": "boolean"
+          },
           "recurrence": {
             "$ref": "#/components/schemas/RecurrenceRule"
           },

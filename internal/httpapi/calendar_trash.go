@@ -99,10 +99,11 @@ type calendarCollectionTrashRestoreOutput struct {
 
 type CalendarTrashRestoreDocument struct {
 	CalendarEventDocument
-	WasDeclined        bool `json:"was_declined" doc:"Whether this item entered Calendar Trash via declining a Received Invitation."`
-	IsPast             bool `json:"is_past" doc:"Whether the restored event or occurrence has already ended according to the server clock (future and in-progress events are false)."`
-	OrganizerCancelled bool `json:"organizer_cancelled" doc:"Whether a trusted organizer cancellation superseded this trashed invitation so it was not restored as an active event."`
-	ReconciledUpdate   bool `json:"reconciled_update,omitempty" doc:"Whether a newer trusted organizer update from Mail was merged while restoring."`
+	WasDeclined              bool `json:"was_declined" doc:"Whether this item entered Calendar Trash via declining a Received Invitation."`
+	IsPast                   bool `json:"is_past" doc:"Whether the restored event or occurrence has already ended according to the server clock (future and in-progress events are false)."`
+	OrganizerCancelled       bool `json:"organizer_cancelled" doc:"Whether a trusted organizer cancellation superseded this trashed invitation so it was not restored as an active event."`
+	ReconciledUpdate         bool `json:"reconciled_update,omitempty" doc:"Whether a newer trusted organizer update from Mail was merged while restoring."`
+	ReconciliationIncomplete bool `json:"reconciliation_incomplete,omitempty" doc:"Whether Mail restore reconciliation hit a lookup cap, timeout, or transient fetch error so newer organizer messages could not all be inspected."`
 }
 
 type calendarTrashRestoreOutput struct {
@@ -206,11 +207,12 @@ func registerCalendarTrash(api huma.API, deps Dependencies) {
 			ETag:         etag,
 			CacheControl: base.CacheControl,
 			Body: CalendarTrashRestoreDocument{
-				CalendarEventDocument: base.Body,
-				WasDeclined:           res.WasDeclined,
-				IsPast:                res.IsPast,
-				OrganizerCancelled:    res.OrganizerCancelled,
-				ReconciledUpdate:      res.ReconciledUpdate,
+				CalendarEventDocument:    base.Body,
+				WasDeclined:              res.WasDeclined,
+				IsPast:                   res.IsPast,
+				OrganizerCancelled:       res.OrganizerCancelled,
+				ReconciledUpdate:         res.ReconciledUpdate,
+				ReconciliationIncomplete: res.ReconciliationIncomplete,
 			},
 		}, nil
 	})

@@ -293,23 +293,28 @@ func TestRestoreTrashMailReconciliationAndOccurrenceReplies(t *testing.T) {
 		h.mailLookup.set(
 			calendar.MailInvitationCandidate{
 				MessageID: "msg_spoof", AccountID: acctA, AccountEmail: "alice@example.test",
-				From: "mallory@evil.test", MessageIDHeader: "<spoof@evil.test>",
+				From: "mallory@evil.test", MessageIDHeader: "<spoof@evil.test>", SenderVerified: true,
 				Invitation: mustParse(buildMethodICS("REQUEST", "rec-req-1@example.test", "99", "20270409T000000Z", "20270415T190000Z", "20270415T200000Z", "Hijacked", "Evil Room")),
 			},
 			calendar.MailInvitationCandidate{
+				MessageID: "msg_unverified", AccountID: acctA, AccountEmail: "alice@example.test",
+				From: "ada@example.org", MessageIDHeader: "<forged@example.org>", SenderVerified: false,
+				Invitation: mustParse(buildMethodICS("CANCEL", "rec-req-1@example.test", "88", "20270409T000000Z", "20270415T100000Z", "20270415T110000Z", "Forged Unverified Cancel", "")),
+			},
+			calendar.MailInvitationCandidate{
 				MessageID: "msg_acctB", AccountID: acctB, AccountEmail: "alice-alt@example.test",
-				From: "ada@example.org", MessageIDHeader: "<acctB@example.org>",
+				From: "ada@example.org", MessageIDHeader: "<acctB@example.org>", SenderVerified: true,
 				Invitation: mustParse(buildMethodICS("CANCEL", "rec-req-1@example.test", "50", "20270409T000000Z", "20270415T100000Z", "20270415T110000Z", "Canceled on B", "")),
 			},
 			calendar.MailInvitationCandidate{
 				MessageID: "msg_seq1_later", AccountID: acctA, AccountEmail: "alice@example.test",
-				From: "ada@example.org", MessageIDHeader: "<upd2@example.org>",
+				From: "ada@example.org", MessageIDHeader: "<upd2@example.org>", SenderVerified: true,
 				References: []string{"<orig-req@example.org>"},
 				Invitation: mustParse(buildMethodICS("REQUEST", "rec-req-1@example.test", "1", "20270405T120000Z", "20270415T140000Z", "20270415T150000Z", "Design Review Final", "Room C")),
 			},
 			calendar.MailInvitationCandidate{
 				MessageID: "msg_seq1_early", AccountID: acctA, AccountEmail: "alice@example.test",
-				From: "ada@example.org", MessageIDHeader: "<upd1@example.org>",
+				From: "ada@example.org", MessageIDHeader: "<upd1@example.org>", SenderVerified: true,
 				Invitation: mustParse(buildMethodICS("REQUEST", "rec-req-1@example.test", "1", "20270403T120000Z", "20270415T120000Z", "20270415T130000Z", "Design Review Intermediate", "Room B")),
 			},
 		)
@@ -343,7 +348,7 @@ func TestRestoreTrashMailReconciliationAndOccurrenceReplies(t *testing.T) {
 		}
 		h.mailLookup.set(calendar.MailInvitationCandidate{
 			MessageID: "msg_cancel", AccountID: acctA, AccountEmail: "alice@example.test",
-			From: "ada@example.org", MessageIDHeader: "<can1@example.org>",
+			From: "ada@example.org", MessageIDHeader: "<can1@example.org>", SenderVerified: true,
 			Invitation: mustParse(buildMethodICS("CANCEL", "rec-can-1@example.test", "1", "20270406T000000Z", "20270416T100000Z", "20270416T110000Z", "Canceled Sync", "")),
 		})
 		res, err := h.svc.RestoreTrashEvent(ctx, h.principal, dec.TrashID)
@@ -382,7 +387,7 @@ func TestRestoreTrashMailReconciliationAndOccurrenceReplies(t *testing.T) {
 		}
 		h.mailLookup.set(calendar.MailInvitationCandidate{
 			MessageID: "msg_occ_can", AccountID: acctA, AccountEmail: "alice@example.test",
-			From: "ada@example.org", MessageIDHeader: "<occ-can@example.org>",
+			From: "ada@example.org", MessageIDHeader: "<occ-can@example.org>", SenderVerified: true,
 			Invitation: mustParse(buildMethodICS("CANCEL", "rec-ser-1@example.test", "1", "20270406T000000Z", "20270419T100000Z", "20270419T110000Z", "Weekly Planning", "", "RECURRENCE-ID:20270419T100000Z")),
 		})
 		res, err := h.svc.RestoreTrashEvent(ctx, h.principal, dec.TrashID)
@@ -417,13 +422,13 @@ func TestRestoreTrashMailReconciliationAndOccurrenceReplies(t *testing.T) {
 			// Cancel for a DIFFERENT occurrence (occ3) must NOT cancel occ2!
 			calendar.MailInvitationCandidate{
 				MessageID: "msg_can_occ3", AccountID: acctA, AccountEmail: "alice@example.test",
-				From: "ada@example.org", MessageIDHeader: "<can3@example.org>",
+				From: "ada@example.org", MessageIDHeader: "<can3@example.org>", SenderVerified: true,
 				Invitation: mustParse(buildMethodICS("CANCEL", "rec-occ-1@example.test", "1", "20270405T000000Z", "20270426T100000Z", "20270426T110000Z", "Standup", "", "RECURRENCE-ID:20270426T100000Z")),
 			},
 			// Update for occ2 (Room 99, 15:00-16:00).
 			calendar.MailInvitationCandidate{
 				MessageID: "msg_upd_occ2", AccountID: acctA, AccountEmail: "alice@example.test",
-				From: "ada@example.org", MessageIDHeader: "<upd2@example.org>",
+				From: "ada@example.org", MessageIDHeader: "<upd2@example.org>", SenderVerified: true,
 				Invitation: mustParse(buildMethodICS("REQUEST", "rec-occ-1@example.test", "1", "20270405T000000Z", "20270419T150000Z", "20270419T160000Z", "Standup Moved", "Room 99", "RECURRENCE-ID:20270419T100000Z")),
 			},
 		)
@@ -491,5 +496,235 @@ func TestRestoreTrashMailReconciliationAndOccurrenceReplies(t *testing.T) {
 			t.Fatalf("standalone occurrence reply = %+v", h.mailer.replies)
 		}
 	})
-}
 
+	t.Run("critic_regressions_reschedule_cancel_revival_standalone_occ_partstat_incomplete_and_tz", func(t *testing.T) {
+		// Major #2: Rescheduled whole-series REQUEST (DTSTART shifted from 10:00 to 11:00) must NOT falsely report
+		// a declined single occurrence as canceled, whereas explicit EXDATE or shortened COUNT MUST report canceled.
+		seriesResched := seedLocalReceivedInvite(t, h, cal.ID, acctA, "alice@example.test", "<resched@example.org>",
+			buildMethodICS("", "reg-resched@example.test", "0", "20270401T000000Z", "20270412T100000Z", "20270412T110000Z", "Weekly", "", "RRULE:FREQ=WEEKLY;COUNT=4"))
+		occApr19 := "2027-04-19T10:00:00Z"
+		occApr26 := "2027-04-26T10:00:00Z"
+		occMay03 := "2027-05-03T10:00:00Z"
+
+		decShift, _, err := h.svc.RespondToEventWithOptions(ctx, h.principal, calendar.OriginInvitation(), seriesResched.ID, calendar.CollectionETag(seriesResched.ID, seriesResched.Version), calendar.ParticipationDeclined, calendar.EventScope{
+			Scope: "occurrence", RecurrenceID: occApr19,
+		}, calendar.RespondEventOptions{Decline: calendar.DeclineOptions{Supplied: true, Notify: boolPtr(false)}})
+		if err != nil {
+			t.Fatalf("decline occApr19: %v", err)
+		}
+		h.mailLookup.set(calendar.MailInvitationCandidate{
+			MessageID: "msg_shift", AccountID: acctA, AccountEmail: "alice@example.test",
+			From: "ada@example.org", MessageIDHeader: "<shift@example.org>", SenderVerified: true,
+			Invitation: mustParse(buildMethodICS("REQUEST", "reg-resched@example.test", "1", "20270405T000000Z", "20270412T110000Z", "20270412T120000Z", "Weekly 11am", "", "RRULE:FREQ=WEEKLY;COUNT=4")),
+		})
+		resShift, err := h.svc.RestoreTrashEvent(ctx, h.principal, decShift.TrashID)
+		if err != nil || resShift.OrganizerCancelled || !resShift.WasDeclined {
+			t.Fatalf("rescheduled series falsely canceled occurrence: res=(%+v, err=%v)", resShift, err)
+		}
+
+		// Explicit EXDATE for Apr 26 -> OrganizerCancelled=true!
+		curRS, _ := h.svc.GetEvent(ctx, wsID, seriesResched.ID, "")
+		decExdate, _, err := h.svc.RespondToEventWithOptions(ctx, h.principal, calendar.OriginInvitation(), seriesResched.ID, calendar.CollectionETag(curRS.Row.ID, curRS.Row.Version), calendar.ParticipationDeclined, calendar.EventScope{
+			Scope: "occurrence", RecurrenceID: occApr26,
+		}, calendar.RespondEventOptions{Decline: calendar.DeclineOptions{Supplied: true, Notify: boolPtr(false)}})
+		if err != nil {
+			t.Fatalf("decline occApr26: %v", err)
+		}
+		h.mailLookup.set(calendar.MailInvitationCandidate{
+			MessageID: "msg_exdate", AccountID: acctA, AccountEmail: "alice@example.test",
+			From: "ada@example.org", MessageIDHeader: "<exdate@example.org>", SenderVerified: true,
+			Invitation: mustParse(buildMethodICS("REQUEST", "reg-resched@example.test", "1", "20270405T000000Z", "20270412T100000Z", "20270412T110000Z", "Weekly", "", "RRULE:FREQ=WEEKLY;COUNT=4", "EXDATE:20270426T100000Z")),
+		})
+		resExdate, err := h.svc.RestoreTrashEvent(ctx, h.principal, decExdate.TrashID)
+		if err != nil || !resExdate.OrganizerCancelled {
+			t.Fatalf("explicit EXDATE did not report OrganizerCancelled=true: (%+v, %v)", resExdate, err)
+		}
+
+		// Shortened COUNT=2 (ends Apr 19, removing May 3) -> OrganizerCancelled=true!
+		curRS, _ = h.svc.GetEvent(ctx, wsID, seriesResched.ID, "")
+		decShort, _, err := h.svc.RespondToEventWithOptions(ctx, h.principal, calendar.OriginInvitation(), seriesResched.ID, calendar.CollectionETag(curRS.Row.ID, curRS.Row.Version), calendar.ParticipationDeclined, calendar.EventScope{
+			Scope: "occurrence", RecurrenceID: occMay03,
+		}, calendar.RespondEventOptions{Decline: calendar.DeclineOptions{Supplied: true, Notify: boolPtr(false)}})
+		if err != nil {
+			t.Fatalf("decline occMay03: %v", err)
+		}
+		h.mailLookup.set(calendar.MailInvitationCandidate{
+			MessageID: "msg_short", AccountID: acctA, AccountEmail: "alice@example.test",
+			From: "ada@example.org", MessageIDHeader: "<short@example.org>", SenderVerified: true,
+			Invitation: mustParse(buildMethodICS("REQUEST", "reg-resched@example.test", "1", "20270405T000000Z", "20270412T100000Z", "20270412T110000Z", "Weekly", "", "RRULE:FREQ=WEEKLY;COUNT=2")),
+		})
+		resShort, err := h.svc.RestoreTrashEvent(ctx, h.principal, decShort.TrashID)
+		if err != nil || !resShort.OrganizerCancelled {
+			t.Fatalf("shortened COUNT did not report OrganizerCancelled=true: (%+v, %v)", resShort, err)
+		}
+
+		// Major #3: After canceling an occurrence at SEQUENCE=2, a second restore with only an older REQUEST (SEQUENCE=1)
+		// MUST NOT revive the canceled occurrence! Also verify Minor #10: no series-wide tombstone while live parent exists!
+		seriesRev := seedLocalReceivedInvite(t, h, cal.ID, acctA, "alice@example.test", "<rev@example.org>",
+			buildMethodICS("", "reg-revive@example.test", "0", "20270401T000000Z", "20270412T100000Z", "20270412T110000Z", "Revive Guard", "", "RRULE:FREQ=WEEKLY;COUNT=3"))
+		decRev, _, err := h.svc.RespondToEventWithOptions(ctx, h.principal, calendar.OriginInvitation(), seriesRev.ID, calendar.CollectionETag(seriesRev.ID, seriesRev.Version), calendar.ParticipationDeclined, calendar.EventScope{
+			Scope: "occurrence", RecurrenceID: occApr19,
+		}, calendar.RespondEventOptions{Decline: calendar.DeclineOptions{Supplied: true, Notify: boolPtr(false)}})
+		if err != nil {
+			t.Fatalf("decline rev occ: %v", err)
+		}
+		h.mailLookup.set(calendar.MailInvitationCandidate{
+			MessageID: "msg_rev_can", AccountID: acctA, AccountEmail: "alice@example.test",
+			From: "ada@example.org", MessageIDHeader: "<revcan@example.org>", SenderVerified: true,
+			Invitation: mustParse(buildMethodICS("CANCEL", "reg-revive@example.test", "2", "20270406T000000Z", "20270419T100000Z", "20270419T110000Z", "Revive Guard", "")),
+		})
+		resRev1, err := h.svc.RestoreTrashEvent(ctx, h.principal, decRev.TrashID)
+		if err != nil || !resRev1.OrganizerCancelled {
+			t.Fatalf("first restore of canceled occ = (%+v, %v)", resRev1, err)
+		}
+		// Minor #10: live parent series still exists, so no series-wide cancellation tombstone was written.
+		if _, tombErr := h.store.Queries().GetCalendarInvitationCancellation(ctx, sqlcgen.GetCalendarInvitationCancellationParams{
+			WorkspaceID: wsID, Uid: "reg-revive@example.test",
+		}); tombErr == nil {
+			t.Fatalf("unexpected series-wide cancellation tombstone written while live parent series still exists")
+		}
+		// Second restore with only older SEQUENCE=1 REQUEST MUST NOT revive the SEQUENCE=2 canceled occurrence!
+		h.mailLookup.set(calendar.MailInvitationCandidate{
+			MessageID: "msg_rev_old_req", AccountID: acctA, AccountEmail: "alice@example.test",
+			From: "ada@example.org", MessageIDHeader: "<revold@example.org>", SenderVerified: true,
+			Invitation: mustParse(buildMethodICS("REQUEST", "reg-revive@example.test", "1", "20270404T000000Z", "20270419T140000Z", "20270419T150000Z", "Older Update", "Room Old", "RECURRENCE-ID:20270419T100000Z")),
+		})
+		resRev2, err := h.svc.RestoreTrashEvent(ctx, h.principal, decRev.TrashID)
+		if err != nil || !resRev2.OrganizerCancelled {
+			t.Fatalf("older REQUEST revived canceled occurrence: (%+v, %v)", resRev2, err)
+		}
+
+		// Major #4 & Minor #7: Standalone single-occurrence invite (trash_kind='event', no master VEVENT, only RECURRENCE-ID VEVENT).
+		// 1) Older SEQUENCE=0 whole-series REQUEST/CANCEL must NOT overwrite a newer SEQUENCE=5 standalone occurrence!
+		// 2) Newer SEQUENCE=6 matching RECURRENCE-ID CANCEL cancels the row cleanly (OrganizerCancelled=true, not restored live)!
+		standaloneInv := mustParse(buildMethodICS("REQUEST", "reg-standalone@example.test", "5", "20270405T000000Z", "20270420T100000Z", "20270420T110000Z", "Standalone Occ v5", "Room 5", "RECURRENCE-ID:20270420T100000Z"))
+		msgStandalone := calendar.EmailInvitationMessage{
+			AccountID: acctA, AccountEmail: "alice@example.test", AccountCanSend: true,
+			From: "ada@example.org", MessageIDHeader: "<sa5@example.org>",
+		}
+		if _, _, _, err := h.svc.RespondToEmailInvitationWithOptions(ctx, h.principal, msgStandalone, standaloneInv, calendar.ParticipationDeclined, cal.ID, calendar.RespondEmailInvitationOptions{
+			Decline: calendar.DeclineOptions{Supplied: true, Notify: boolPtr(false)},
+		}); err != nil {
+			t.Fatalf("decline standalone occurrence: %v", err)
+		}
+		saTrashRows, _ := h.store.Queries().ListCalendarEventTrashByUID(ctx, sqlcgen.ListCalendarEventTrashByUIDParams{
+			WorkspaceID: wsID, Uid: "reg-standalone@example.test", Cutoff: "2000-01-01T00:00:00Z",
+		})
+		if len(saTrashRows) != 1 {
+			t.Fatalf("expected 1 standalone Trash row, got %d", len(saTrashRows))
+		}
+		// Older seq-0 series CANCEL + REQUEST must be ignored!
+		h.mailLookup.set(
+			calendar.MailInvitationCandidate{
+				MessageID: "msg_old_ser_req", AccountID: acctA, AccountEmail: "alice@example.test",
+				From: "ada@example.org", MessageIDHeader: "<oldser@example.org>", SenderVerified: true,
+				Invitation: mustParse(buildMethodICS("REQUEST", "reg-standalone@example.test", "0", "20270401T000000Z", "20270413T100000Z", "20270413T110000Z", "Old Series v0", "", "RRULE:FREQ=WEEKLY;COUNT=3")),
+			},
+			calendar.MailInvitationCandidate{
+				MessageID: "msg_sa_can", AccountID: acctA, AccountEmail: "alice@example.test",
+				From: "ada@example.org", MessageIDHeader: "<sacan6@example.org>", SenderVerified: true,
+				Invitation: mustParse(buildMethodICS("CANCEL", "reg-standalone@example.test", "6", "20270407T000000Z", "20270420T100000Z", "20270420T110000Z", "Standalone Occ", "", "RECURRENCE-ID:20270420T100000Z")),
+			},
+		)
+		resSA, err := h.svc.RestoreTrashEvent(ctx, h.principal, saTrashRows[0].ID)
+		if err != nil || !resSA.OrganizerCancelled || resSA.RecurrenceID != "2027-04-20T10:00:00Z" {
+			t.Fatalf("standalone canceled occ restore = (%+v, %v)", resSA, err)
+		}
+		if _, gerr := h.svc.GetEvent(ctx, wsID, saTrashRows[0].ID, ""); gerr == nil {
+			t.Fatalf("canceled standalone occurrence was wrongly restored live")
+		}
+
+		// Verify older seq-0 series REQUEST alone does NOT overwrite seq-5 standalone occurrence!
+		standaloneInv2 := mustParse(buildMethodICS("REQUEST", "reg-standalone-ver@example.test", "5", "20270405T000000Z", "20270421T100000Z", "20270421T110000Z", "Standalone Keep v5", "Room Keep", "RECURRENCE-ID:20270421T100000Z"))
+		if _, _, _, err := h.svc.RespondToEmailInvitationWithOptions(ctx, h.principal, msgStandalone, standaloneInv2, calendar.ParticipationDeclined, cal.ID, calendar.RespondEmailInvitationOptions{
+			Decline: calendar.DeclineOptions{Supplied: true, Notify: boolPtr(false)},
+		}); err != nil {
+			t.Fatalf("decline standalone2: %v", err)
+		}
+		sa2Rows, _ := h.store.Queries().ListCalendarEventTrashByUID(ctx, sqlcgen.ListCalendarEventTrashByUIDParams{
+			WorkspaceID: wsID, Uid: "reg-standalone-ver@example.test", Cutoff: "2000-01-01T00:00:00Z",
+		})
+		h.mailLookup.set(calendar.MailInvitationCandidate{
+			MessageID: "msg_old_ser_req2", AccountID: acctA, AccountEmail: "alice@example.test",
+			From: "ada@example.org", MessageIDHeader: "<oldser2@example.org>", SenderVerified: true,
+			Invitation: mustParse(buildMethodICS("REQUEST", "reg-standalone-ver@example.test", "0", "20270401T000000Z", "20270414T100000Z", "20270414T110000Z", "Old Series v0", "", "RRULE:FREQ=WEEKLY;COUNT=3")),
+		})
+		resSA2, err := h.svc.RestoreTrashEvent(ctx, h.principal, sa2Rows[0].ID)
+		if err != nil || resSA2.OrganizerCancelled || resSA2.ReconciledUpdate || resSA2.Row.Summary != "Standalone Keep v5" || strings.Contains(resSA2.Row.Ical, "RRULE:") || !strings.Contains(resSA2.Row.Ical, "SEQUENCE:5") {
+			t.Fatalf("older series overwrote newer standalone occurrence: (%+v, %v)", resSA2, err)
+		}
+
+		// Major #5: Incomplete Mail lookup surfaces ReconciliationIncomplete=true.
+		incEvt := seedLocalReceivedInvite(t, h, cal.ID, acctA, "alice@example.test", "<inc@example.org>",
+			buildMethodICS("", "reg-incomplete@example.test", "0", "20270401T000000Z", "20270422T100000Z", "20270422T110000Z", "Incomplete Check", ""))
+		decInc, _, err := h.svc.RespondToEventWithOptions(ctx, h.principal, calendar.OriginInvitation(), incEvt.ID, calendar.CollectionETag(incEvt.ID, incEvt.Version), calendar.ParticipationDeclined, calendar.EventScope{}, calendar.RespondEventOptions{
+			Decline: calendar.DeclineOptions{Supplied: true, Notify: boolPtr(false)},
+		})
+		if err != nil {
+			t.Fatalf("decline incEvt: %v", err)
+		}
+		h.mailLookup.setIncomplete(true)
+		resInc, err := h.svc.RestoreTrashEvent(ctx, h.principal, decInc.TrashID)
+		if err != nil || !resInc.ReconciliationIncomplete {
+			t.Fatalf("incomplete lookup flag missing: (%+v, %v)", resInc, err)
+		}
+
+		// Minor #6: Deleting an ACCEPTED occurrence WITHOUT declining, then restoring with a newer REQUEST
+		// preserves PARTSTAT=ACCEPTED (never forces DECLINED or resets to NEEDS-ACTION)!
+		acceptedSeries := seedLocalReceivedInvite(t, h, cal.ID, acctA, "alice@example.test", "<acc-del@example.org>",
+			strings.ReplaceAll(buildMethodICS("", "reg-accepted-del@example.test", "0", "20270401T000000Z", "20270412T100000Z", "20270412T110000Z", "Accepted Weekly", "Room 1", "RRULE:FREQ=WEEKLY;COUNT=3"),
+				"PARTSTAT=NEEDS-ACTION", "PARTSTAT=ACCEPTED"))
+		delAcc, err := h.svc.DeleteEventWithResult(ctx, h.principal, calendar.OriginUser(h.principal.UserID, calendar.InvitationOptions{}), acceptedSeries.ID, calendar.CollectionETag(acceptedSeries.ID, acceptedSeries.Version), calendar.EventScope{
+			Scope: "occurrence", RecurrenceID: occApr19,
+		}, calendar.EventFollowActionKeep)
+		if err != nil {
+			t.Fatalf("plain delete accepted occurrence: %v", err)
+		}
+		h.mailLookup.set(calendar.MailInvitationCandidate{
+			MessageID: "msg_acc_upd", AccountID: acctA, AccountEmail: "alice@example.test",
+			From: "ada@example.org", MessageIDHeader: "<accupd@example.org>", SenderVerified: true,
+			Invitation: mustParse(buildMethodICS("REQUEST", "reg-accepted-del@example.test", "1", "20270405T000000Z", "20270419T140000Z", "20270419T150000Z", "Accepted Weekly Updated", "Room New", "RECURRENCE-ID:20270419T100000Z")),
+		})
+		resAcc, err := h.svc.RestoreTrashEvent(ctx, h.principal, delAcc.TrashID)
+		if err != nil {
+			t.Fatalf("restore deleted accepted occurrence: %v", err)
+		}
+		if resAcc.WasDeclined || !resAcc.ReconciledUpdate || resAcc.Participation != calendar.ParticipationAccepted || !strings.Contains(resAcc.Row.Ical, "LOCATION:Room New") {
+			t.Fatalf("deleted accepted occurrence restore = {declined:%v reconciled:%v part:%q}\n%s",
+				resAcc.WasDeclined, resAcc.ReconciledUpdate, resAcc.Participation, resAcc.Row.Ical)
+		}
+
+		// Minor #12: All-day is_past uses Workspace calendar_timezone (America/Los_Angeles = UTC-7 in April).
+		// At 2027-04-11T02:00:00Z it is 2027-04-10 19:00 PDT, so an all-day event on 2027-04-10 is NOT past!
+		if err := h.store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
+			return q.SavePreferences(ctx, sqlcgen.SavePreferencesParams{
+				WorkspaceID: wsID,
+				Document:    `{"calendar_timezone":"America/Los_Angeles"}`,
+				Revision:    1,
+				UpdatedAt:   "2027-04-10T09:00:00Z",
+			})
+		}); err != nil {
+			t.Fatalf("SavePreferences: %v", err)
+		}
+		h.clk.Set(time.Date(2027, 4, 11, 2, 0, 0, 0, time.UTC))
+		h.mailLookup.set()
+		laAllDay := seedLocalReceivedInvite(t, h, cal.ID, acctA, "alice@example.test", "<la@example.org>",
+			strings.Join([]string{
+				"BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//Test//EN",
+				"BEGIN:VEVENT", "UID:reg-la-tz@example.test", "DTSTAMP:20270401T000000Z", "SEQUENCE:0",
+				"DTSTART;VALUE=DATE:20270410", "DTEND;VALUE=DATE:20270411", "SUMMARY:LA Today",
+				"ORGANIZER:mailto:ada@example.org", "ATTENDEE;PARTSTAT=NEEDS-ACTION:mailto:alice@example.test",
+				"END:VEVENT", "END:VCALENDAR", "",
+			}, "\r\n"))
+		decLA, _, err := h.svc.RespondToEventWithOptions(ctx, h.principal, calendar.OriginInvitation(), laAllDay.ID, calendar.CollectionETag(laAllDay.ID, laAllDay.Version), calendar.ParticipationDeclined, calendar.EventScope{}, calendar.RespondEventOptions{
+			Decline: calendar.DeclineOptions{Supplied: true, Notify: boolPtr(false)},
+		})
+		if err != nil {
+			t.Fatalf("decline LA all-day: %v", err)
+		}
+		resLA, err := h.svc.RestoreTrashEvent(ctx, h.principal, decLA.TrashID)
+		if err != nil || resLA.IsPast {
+			t.Fatalf("all-day event at 19:00 local PDT wrongly marked is_past=true: (%+v, %v)", resLA, err)
+		}
+	})
+}

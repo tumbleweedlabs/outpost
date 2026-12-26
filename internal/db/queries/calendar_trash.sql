@@ -85,6 +85,7 @@ WHERE workspace_id = sqlc.arg(workspace_id)
 -- name: MarkCalendarEventTrashCancelled :exec
 UPDATE calendar_event_trash
 SET ical = sqlc.arg(ical),
+    recurrence_meta_json = CASE WHEN sqlc.arg(recurrence_meta_json) <> '' THEN sqlc.arg(recurrence_meta_json) ELSE recurrence_meta_json END,
     cancelled_at = sqlc.arg(cancelled_at)
 WHERE workspace_id = sqlc.arg(workspace_id)
   AND id = sqlc.arg(id);

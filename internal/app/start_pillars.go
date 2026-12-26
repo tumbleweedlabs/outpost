@@ -276,20 +276,20 @@ func (i *Instance) startCalendar(
 	locationLookupSvc *locationlookup.Service,
 ) (*calendar.Service, error) {
 	calendarSvc, err := calendar.NewService(calendar.Options{
-		Store:               store,
-		Crypto:              cryptoSvc,
-		Jobs:                jobsMgr,
-		Clock:               i.clock,
-		Logger:              logging.WithSubsystem(i.logger, "calendar"),
-		AuthorizeMutation:   i.authorizeMutation,
+		Store:                store,
+		Crypto:               cryptoSvc,
+		Jobs:                 jobsMgr,
+		Clock:                i.clock,
+		Logger:               logging.WithSubsystem(i.logger, "calendar"),
+		AuthorizeMutation:    i.authorizeMutation,
 		ProviderOutbox:       outbox,
 		InvitationMailer:     mailInvitationAdapter{mailFn: i.Mail},
 		MailInvitationLookup: mailInvitationLookupAdapter{mailFn: i.Mail},
 		FeedFetcher:          providerFeedFetcher{},
-		SelfAddressResolver: calendarSelfAddressAdapter{},
-		ProviderNetwork:     i.opts.ProviderNetwork,
-		Config:              i.Config,
-		LocationLookup:      locationLookupSvc,
+		SelfAddressResolver:  calendarSelfAddressAdapter{},
+		ProviderNetwork:      i.opts.ProviderNetwork,
+		Config:               i.Config,
+		LocationLookup:       locationLookupSvc,
 		UserExternalLookupsEnabled: func(prefCtx context.Context, workspaceID string) (bool, error) {
 			if settingsSvc == nil {
 				return false, nil

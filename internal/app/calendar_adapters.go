@@ -123,13 +123,13 @@ type mailInvitationLookupAdapter struct {
 	mailFn func() *mail.Service
 }
 
-func (a mailInvitationLookupAdapter) FindInvitationsForEvent(ctx context.Context, workspaceID, mailAccountID, organizerAddress, eventUID string) ([]calendar.MailInvitationCandidate, error) {
+func (a mailInvitationLookupAdapter) FindInvitationsForEvent(ctx context.Context, workspaceID, mailAccountID, organizerAddress, eventUID string) (calendar.MailInvitationLookupResult, error) {
 	svc := (*mail.Service)(nil)
 	if a.mailFn != nil {
 		svc = a.mailFn()
 	}
 	if svc == nil {
-		return nil, nil
+		return calendar.MailInvitationLookupResult{}, nil
 	}
 	return svc.FindCalendarInvitationsForEvent(ctx, workspaceID, mailAccountID, organizerAddress, eventUID)
 }

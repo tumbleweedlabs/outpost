@@ -114,8 +114,8 @@ type InvitationMailer interface {
 	QueueInvitationReplyTx(ctx context.Context, q *sqlcgen.Queries, msg InvitationReplyMessage) error
 }
 
-// MailInvitationCandidate is one iMIP REQUEST or CANCEL message found in
-// Workspace Mail matching a trashed local invitation's event UID and
+// MailInvitationCandidate is one verified iMIP REQUEST or CANCEL message found
+// in Workspace Mail matching a trashed local invitation's event UID and
 // organizer/account scope.
 type MailInvitationCandidate struct {
 	MessageID       string
@@ -124,16 +124,25 @@ type MailInvitationCandidate struct {
 	From            string
 	MessageIDHeader string
 	References      []string
+	SenderVerified  bool
 	Invitation      Invitation
 }
 
-// MailInvitationLookup searches Workspace Mail for iMIP REQUEST and CANCEL
-// messages matching a local emailed invitation's UID and organizer/account
-// scope during Calendar Trash restore reconciliation. Implemented by
-// internal/app onto internal/mail so internal/calendar never imports
-// internal/mail.
+// MailInvitationLookupResult carries matching verified Mail invitation
+// candidates along with whether the lookup was truncated, timed out, or
+// skipped any unreadable/unfetched candidate.
+type MailInvitationLookupResult struct {
+	Candidates []MailInvitationCandidate
+	Incomplete bool
+}
+
+// MailInvitationLookup searches Workspace Mail for verified iMIP REQUEST and
+// CANCEL messages matching a local emailed invitation's UID and
+// organizer/account scope during Calendar Trash restore reconciliation.
+// Implemented by internal/app onto internal/mail so internal/calendar never
+// imports internal/mail.
 type MailInvitationLookup interface {
-	FindInvitationsForEvent(ctx context.Context, workspaceID, mailAccountID, organizerAddress, eventUID string) ([]MailInvitationCandidate, error)
+	FindInvitationsForEvent(ctx context.Context, workspaceID, mailAccountID, organizerAddress, eventUID string) (MailInvitationLookupResult, error)
 }
 
 // NopInvitationMailer reports Mail as unavailable when no Mail service is wired.

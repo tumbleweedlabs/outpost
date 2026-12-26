@@ -9,6 +9,7 @@ import (
 	"io"
 	"mime"
 	"strings"
+	"time"
 
 	"github.com/emersion/go-message"
 	gomail "github.com/emersion/go-message/mail"
@@ -94,34 +95,61 @@ func (s *Service) MessageInvitation(ctx context.Context, workspaceID, messageID 
 	}, nil
 }
 
-const maxRestoreInvitationCandidates = 200
+const (
+	maxRestoreInvitationCandidates = 200
+	restoreMailLookupTimeout       = 5 * time.Second
+)
 
-// FindCalendarInvitationsForEvent searches non-spam/trash/draft/sent Workspace
-// Mail messages from organizerAddress (scoped to mailAccountID when supplied)
-// for iMIP REQUEST or CANCEL invitations matching eventUID. Cached message
-// bodies are read locally from the blob store; unfetched bodies are fetched on
-// demand via MessageInvitation, skipping individual transient fetch errors so
-// restore reconciliation stays resilient offline.
+// FindCalendarInvitationsForEvent searches verified non-spam/draft/sent
+// Workspace Mail messages from organizerAddress (scoped to mailAccountID when
+// supplied, including Mail Trash so tidying a cancellation email into Trash
+// does not revive a canceled meeting) for iMIP REQUEST or CANCEL invitations
+// matching eventUID. Cached message bodies are read locally from the blob
+// store; unfetched bodies are fetched under a bounded timeout, marking
+// Incomplete=true if the candidate cap is hit, the lookup times out, or any
+// candidate fails to load.
 func (s *Service) FindCalendarInvitationsForEvent(
 	ctx context.Context,
 	workspaceID, mailAccountID, organizerAddress, eventUID string,
-) ([]calendar.MailInvitationCandidate, error) {
+) (calendar.MailInvitationLookupResult, error) {
+	var res calendar.MailInvitationLookupResult
 	if strings.TrimSpace(workspaceID) == "" || strings.TrimSpace(organizerAddress) == "" || strings.TrimSpace(eventUID) == "" {
-		return nil, nil
+		return res, nil
 	}
-	rows, err := s.store.Queries().ListCalendarInviteCandidatesFromSender(ctx, sqlcgen.ListCalendarInviteCandidatesFromSenderParams{
+	lookupCtx, cancel := context.WithTimeout(ctx, restoreMailLookupTimeout)
+	defer cancel()
+
+	rows, err := s.store.Queries().ListCalendarInviteCandidatesFromSender(lookupCtx, sqlcgen.ListCalendarInviteCandidatesFromSenderParams{
 		WorkspaceID:      workspaceID,
 		OrganizerAddress: organizerAddress,
 		MailAccountID:    mailAccountID,
-		MaxRows:          maxRestoreInvitationCandidates,
+		MaxRows:          maxRestoreInvitationCandidates + 1,
 	})
 	if err != nil {
-		return nil, err
+		if ctx.Err() != nil {
+			return res, ctx.Err()
+		}
+		if lookupCtx.Err() != nil {
+			res.Incomplete = true
+			return res, nil
+		}
+		return res, err
 	}
-	candidates := make([]calendar.MailInvitationCandidate, 0, len(rows))
+	if len(rows) > maxRestoreInvitationCandidates {
+		res.Incomplete = true
+		rows = rows[:maxRestoreInvitationCandidates]
+	}
+	res.Candidates = make([]calendar.MailInvitationCandidate, 0, len(rows))
 	for _, row := range rows {
 		if ctx.Err() != nil {
-			return nil, ctx.Err()
+			return res, ctx.Err()
+		}
+		if lookupCtx.Err() != nil {
+			res.Incomplete = true
+			break
+		}
+		if row.AuthSenderVerified != 1 {
+			continue
 		}
 		if row.HasCalendarInvite == 0 {
 			var atts []MailAttachmentMeta
@@ -130,21 +158,23 @@ func (s *Service) FindCalendarInvitationsForEvent(
 				continue
 			}
 		}
-		msgInv, err := s.MessageInvitation(ctx, workspaceID, row.ID)
+		msgInv, err := s.MessageInvitation(lookupCtx, workspaceID, row.ID)
 		if err != nil {
 			if ctx.Err() != nil {
-				return nil, ctx.Err()
+				return res, ctx.Err()
 			}
 			switch {
 			case errors.Is(err, ErrNoInvitation),
 				errors.Is(err, ErrMessageNotFound),
-				errors.Is(err, ErrAccountNotFound),
-				errors.Is(err, ErrBlobNotFound),
-				errors.Is(err, ErrBlobCorrupt):
+				errors.Is(err, ErrAccountNotFound):
 				continue
 			default:
-				s.logger.WarnContext(ctx, "mail: skip calendar invitation candidate during restore reconciliation",
+				res.Incomplete = true
+				s.logger.WarnContext(ctx, "mail: calendar invitation candidate incomplete during restore reconciliation",
 					"workspace_id", workspaceID, "message_id", row.ID, "error", err)
+				if lookupCtx.Err() != nil {
+					return res, nil
+				}
 				continue
 			}
 		}
@@ -158,17 +188,18 @@ func (s *Service) FindCalendarInvitationsForEvent(
 		if inv.Method != calendar.MethodRequest && inv.Method != calendar.MethodCancel {
 			continue
 		}
-		candidates = append(candidates, calendar.MailInvitationCandidate{
+		res.Candidates = append(res.Candidates, calendar.MailInvitationCandidate{
 			MessageID:       msgInv.MessageID,
 			AccountID:       msgInv.AccountID,
 			AccountEmail:    msgInv.AccountEmail,
 			From:            msgInv.From,
 			MessageIDHeader: msgInv.MessageIDHeader,
 			References:      msgInv.References,
+			SenderVerified:  row.AuthSenderVerified == 1,
 			Invitation:      inv,
 		})
 	}
-	return candidates, nil
+	return res, nil
 }
 
 func mapMessageRowError(err error) error {

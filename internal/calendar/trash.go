@@ -101,12 +101,13 @@ type RestoredCalendarBundle struct {
 // when partial).
 type TrashRestoreResult struct {
 	EventDetail
-	WasDeclined        bool
-	IsPast             bool
-	OrganizerCancelled bool
-	ReconciledUpdate   bool
-	RecurrenceID       string
-	OccurrenceDetails  *Details
+	WasDeclined              bool
+	IsPast                   bool
+	OrganizerCancelled       bool
+	ReconciledUpdate         bool
+	ReconciliationIncomplete bool
+	RecurrenceID             string
+	OccurrenceDetails        *Details
 }
 
 type trashedEmailLinkSnapshot struct {
@@ -513,9 +514,13 @@ func (s *Service) RestoreTrashEvent(ctx context.Context, p *authctx.Principal, t
 func (s *Service) RestoreTrashEventToCalendar(ctx context.Context, p *authctx.Principal, trashID, destinationCalendarID string) (TrashRestoreResult, error) {
 	var out TrashRestoreResult
 	cutoff := s.trashCutoff()
-	mailCandidates, err := s.lookupMailCandidatesForTrashRestore(ctx, p, trashID, destinationCalendarID, cutoff)
+	lookupRes, err := s.lookupMailCandidatesForTrashRestore(ctx, p, trashID, cutoff)
 	if err != nil {
-		return out, MapError(err)
+		if ctx.Err() != nil {
+			return out, MapError(err)
+		}
+		s.logger.WarnContext(ctx, "calendar: mail lookup during Trash restore reconciliation failed", "trash_id", trashID, "error", err)
+		lookupRes.Incomplete = true
 	}
 	err = s.writeTx(ctx, p, func(ctx context.Context, q *sqlcgen.Queries, workspace string) error {
 		trashed, err := q.GetCalendarEventTrash(ctx, sqlcgen.GetCalendarEventTrashParams{
@@ -530,8 +535,9 @@ func (s *Service) RestoreTrashEventToCalendar(ctx context.Context, p *authctx.Pr
 			return err
 		}
 
+		wsLoc := workspaceCalendarTimezoneTx(ctx, q, workspace)
 		wasDeclined := isTrashedRowDeclined(trashed)
-		reconciled, err := s.reconcileTrashedInviteWithMailTx(ctx, q, workspace, trashed, destinationCalendarID, wasDeclined, mailCandidates)
+		reconciled, err := s.reconcileTrashedInviteWithMailTx(ctx, q, workspace, trashed, wasDeclined, lookupRes.Candidates)
 		if err != nil {
 			return err
 		}
@@ -540,7 +546,7 @@ func (s *Service) RestoreTrashEventToCalendar(ctx context.Context, p *authctx.Pr
 				return err
 			}
 			var cerr error
-			out, cerr = s.buildCancelledTrashRestoreResult(ctx, reconciled.trashed, wasDeclined)
+			out, cerr = s.buildCancelledTrashRestoreResult(ctx, reconciled.trashed, wasDeclined, lookupRes.Incomplete, wsLoc)
 			return cerr
 		}
 
@@ -553,12 +559,15 @@ func (s *Service) RestoreTrashEventToCalendar(ctx context.Context, p *authctx.Pr
 			if restored.Recurring || hasMatchingStandaloneRecurrenceID(restored.Ical, reconciled.trashed.RecurrenceID) {
 				detailRecurrenceID = utcInstant(reconciled.trashed.RecurrenceID)
 			}
+		} else if standaloneRID, ok := standaloneEventRecurrenceID(restored.Ical); ok {
+			detailRecurrenceID = standaloneRID
 		}
 		out.Row = restored
 		out.WasDeclined = wasDeclined
 		out.ReconciledUpdate = reconciled.reconciledUpdate
+		out.ReconciliationIncomplete = lookupRes.Incomplete
 		out.RecurrenceID = detailRecurrenceID
-		out.IsPast, err = isRestoredEventPast(ctx, restored.Ical, detailRecurrenceID, false, s.clock.Now())
+		out.IsPast, err = isRestoredEventPast(ctx, restored.Ical, detailRecurrenceID, false, s.clock.Now(), wsLoc)
 		if err != nil {
 			return err
 		}
@@ -586,6 +595,28 @@ func (s *Service) RestoreTrashEventToCalendar(ctx context.Context, p *authctx.Pr
 		return err
 	})
 	return out, MapError(err)
+}
+
+func workspaceCalendarTimezoneTx(ctx context.Context, q *sqlcgen.Queries, workspaceID string) *time.Location {
+	row, err := q.GetPreferences(ctx, workspaceID)
+	if err != nil {
+		return time.UTC
+	}
+	var prefs struct {
+		CalendarTimezone string `json:"calendar_timezone"`
+	}
+	if err := json.Unmarshal([]byte(row.Document), &prefs); err != nil {
+		return time.UTC
+	}
+	tz := strings.TrimSpace(prefs.CalendarTimezone)
+	if tz == "" || tz == "Local" {
+		return time.UTC
+	}
+	loc, err := time.LoadLocation(tz)
+	if err != nil {
+		return time.UTC
+	}
+	return loc
 }
 
 func isTrashedRowDeclined(trashed sqlcgen.GetCalendarEventTrashRow) bool {
@@ -646,7 +677,8 @@ func findOccurrenceDetailsForRecurrenceID(ctx context.Context, raw, recurrenceID
 func (s *Service) buildCancelledTrashRestoreResult(
 	ctx context.Context,
 	trashed sqlcgen.GetCalendarEventTrashRow,
-	wasDeclined bool,
+	wasDeclined, reconciliationIncomplete bool,
+	wsLoc *time.Location,
 ) (TrashRestoreResult, error) {
 	calID := trashed.CalendarID.String
 	if calID == "" {
@@ -655,8 +687,10 @@ func (s *Service) buildCancelledTrashRestoreResult(
 	rid := ""
 	if trashed.TrashKind == TrashKindOccurrence && trashed.RecurrenceID != "" {
 		rid = utcInstant(trashed.RecurrenceID)
+	} else if standaloneRID, ok := standaloneEventRecurrenceID(trashed.Ical); ok {
+		rid = standaloneRID
 	}
-	isPast, err := isRestoredEventPast(ctx, trashed.Ical, "", true, s.clock.Now())
+	isPast, err := isRestoredEventPast(ctx, trashed.Ical, "", true, s.clock.Now(), wsLoc)
 	if err != nil {
 		return TrashRestoreResult{}, err
 	}
@@ -689,10 +723,11 @@ func (s *Service) buildCancelledTrashRestoreResult(
 			Participation: participation,
 			HasGuests:     HasGuests(trashed.Ical),
 		},
-		WasDeclined:        wasDeclined,
-		IsPast:             isPast,
-		OrganizerCancelled: true,
-		RecurrenceID:       rid,
+		WasDeclined:              wasDeclined,
+		IsPast:                   isPast,
+		OrganizerCancelled:       true,
+		ReconciliationIncomplete: reconciliationIncomplete,
+		RecurrenceID:             rid,
 	}, nil
 }
 
