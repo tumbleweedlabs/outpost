@@ -2,6 +2,43 @@
 
 ## [Unreleased]
 
+## v1.0.5
+
+Stable release graduating the `v1.0.5-beta.1` through `v1.0.5-beta.3` cycle,
+adding **Mobile Web Touch Swipe Gestures** (#489, PR #1470), **Calendar RSVP v2
+& Smart Location Lookup** (#1426, PR #1452), **Zero-Wait UX** across the Go
+server, Web, and Mobile (#1377, PR #1414), **Outpost Drive** native clients for
+Linux and macOS (#1277, #1345, PRs #1340, #1411, #1413, #1423), **Mobile Wave 5**
+and **Mobile Reliability, Recoverable Trash & Shared File Previewer** (#1231,
+#1276, PRs #1253, #1342), plus Drive, Mobile, and CI stability fixes (PRs
+#1359, #1360, #1372, #1374, #1418–#1421, #1468). Applies 15 additive migrations
+(`135 → 150`) when upgrading from `v1.0.4` (4 additive migrations `146 → 150`
+from `v1.0.5-beta.3`). See the [v1.0.5 release notes](docs/releases/v1.0.5.md)
+for full details and upgrade steps.
+
+- **Mobile Web Touch Swipe Gestures (#489, #1464–#1467, PR #1470):** Extracts
+  shared `@outpost/swipe-math` consumed by both Mobile and Web, adds the shared
+  touch-only `SwipeableRow` primitive across Email (with synced `Swipe left` /
+  `Swipe right` settings in web **User Settings → Mail** and `<380px` 2-button
+  capping), Drafts (`Discard`), Drive List (`Star` / `Trash`), Notes List
+  (`Pin` / `Trash` with shared Share Link confirmation), and Tasks + tablet
+  Workbench (`Complete` / `Reopen`, `Snooze` + outer-edge `Trash`), polishes
+  Calendar touch-tablet period swipes and portrait Week layout, and adds
+  horizontal prev/next + modal swipe-down dismiss to the shared **File
+  Previewer**.
+- **Calendar RSVP v2 & Smart Location Lookup (#1426, #1427–#1443, PR #1452):**
+  Standardizes `Accept` / `Maybe` / `Decline` + **Edit RSVP** across Calendar
+  and Email Invite Cards, adds Outlook-style Decline-to-Trash with persistent
+  restore reconciliation and Google/CalDAV push + occurrence suppression
+  (`00148`–`00150`), adds local Contact address (`00147`) and past-event
+  suggestions with deterministic **Location from Title** chips and optional
+  Admin-configured outside lookup (Photon, Google Places, Mapbox; defaults Off),
+  and renames **Security** to **Sign-in & security**.
+- **Zero-Wait UX, Outpost Drive (Linux & macOS), Mobile Wave 5 & Recoverable Trash:**
+  Graduates all `v1.0.5-beta.1`–`beta.3` capabilities alongside incremental
+  Linux FUSE tree updates (#1423), Strata sidebar mount claiming (#1453), and
+  native-first Mobile identity/push hardening (#1461, PR #1468).
+
 ## v1.0.5-beta.3
 
 Third beta release for `v1.0.5`, shipping **Zero-Wait UX** across the Go
