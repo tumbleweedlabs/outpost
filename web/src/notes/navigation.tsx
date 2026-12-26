@@ -32,9 +32,11 @@ import { IconButton, Tip } from '../components/ui/icon-button';
 import { ListEnd, type PagedList } from '../components/ui/list-end';
 import { Menu, MenuTrigger } from '../components/ui/menu';
 import { RelativeTime } from '../components/ui/relative-time';
+import { SwipeableListProvider, SwipeableRow } from '../components/ui/swipeable-row';
 import { isIndexing, useListing } from '../drive/listing';
 import type { ListedNote, NoteFolder } from './api';
 import { NoteContextMenu, NoteMenuButton, type NoteMenuActions } from './note-actions';
+import { buildNoteRowSwipeActions } from './notes-swipe';
 import {
   buildNotesVirtualItems,
   estimateNoteListItemHeight,
@@ -476,10 +478,15 @@ export interface NoteListProps {
   scrollContainerRef?: RefObject<HTMLElement | null>;
   handleRef?: Ref<NoteListHandle>;
   canDrag: boolean;
+  /** Whether the Workspace permits mutating/trashing notes via touch swipe actions. */
+  canDelete?: boolean;
   /** The `in` search value list links carry, so the list stays put when a note opens. */
   linkIn: string;
-  pin: (note: ListedNote) => void;
+  pin: (note: ListedNote) => void | boolean | Promise<void | boolean>;
+  onTrash?: (note: ListedNote) => void | boolean | Promise<void | boolean>;
   pinPending: boolean;
+  /** Scope key for resetting SwipeableRow state when switching folders or views. */
+  swipeResetScope?: string;
   startDrag: (event: DragEvent, note: ListedNote) => void;
   endDrag: () => void;
   /** The ⋯ and right-click actions for a single row. */
@@ -524,11 +531,13 @@ export function NoteRows(props: NoteListProps) {
             return note && { title: note.title, actions: actions(note) };
           }}
         >
-          {phone ? (
-            <NotesVirtualListWindow key="window" {...props} phone model={model} />
-          ) : (
-            <NotesVirtualListElement key="element" {...props} phone={false} model={model} />
-          )}
+          <SwipeableListProvider>
+            {phone ? (
+              <NotesVirtualListWindow key="window" {...props} phone model={model} />
+            ) : (
+              <NotesVirtualListElement key="element" {...props} phone={false} model={model} />
+            )}
+          </SwipeableListProvider>
         </NoteContextMenu>
       )}
       {notes.length === 0 && !list.hasNextPage && (
@@ -632,6 +641,7 @@ function NotesVirtualListWindow(props: NotesVirtualListProps) {
       estimateNoteListItemHeight(model.items[index], { comfortable, showFolder, phone: true }),
     getItemKey: (index) => model.items[index]?.key ?? index,
     measureElement: safeMeasureElement,
+    initialRect: DEFAULT_VIRTUAL_INITIAL_RECT,
     overscan: 6,
     scrollMargin,
     rangeExtractor,
@@ -662,12 +672,16 @@ function NotesVirtualListBody<TScrollElement extends Element | Window>({
   selection,
   view,
   comfortable,
+  phone,
   activeNoteID,
   handleRef,
   canDrag,
+  canDelete = false,
   linkIn,
   pin,
+  onTrash,
   pinPending,
+  swipeResetScope,
   startDrag,
   endDrag,
   actions,
@@ -773,6 +787,16 @@ function NotesVirtualListBody<TScrollElement extends Element | Window>({
     );
     const showDivider = !isFirstInGroup && !isRowHighlighted && !isPrevHighlighted;
     const offsetY = vItem.start - scrollMargin - originOffset;
+    const swipe = buildNoteRowSwipeActions({
+      note,
+      pinned: note.pinned,
+      viewKind: view.kind,
+      canDelete,
+      touchSelecting: selection.touchMode,
+      onPin: () => pin(note),
+      onTrash: onTrash ? () => onTrash(note) : undefined,
+    });
+    const resetKey = swipeResetScope ? `${swipeResetScope}:${note.id}` : note.id;
 
     return (
       <li
@@ -800,49 +824,58 @@ function NotesVirtualListBody<TScrollElement extends Element | Window>({
           }
         }}
       >
-        <Link
-          to="/notes/$noteId"
-          params={{ noteId: note.id }}
-          search={{ in: linkIn }}
-          className="notes-list-link"
-          aria-labelledby={`note-row-${note.id}`}
-          aria-describedby={`note-row-${note.id}-meta`}
-          activeProps={{ 'aria-current': 'page' }}
-          draggable={canDrag}
-          onClick={() => selection.setSingle(note.id)}
-          onDragStart={(event) => startDrag(event, note)}
-          onDragEnd={endDrag}
+        <SwipeableRow
+          rowId={note.id}
+          resetKey={resetKey}
+          foregroundClassName="notes-list-row-content"
+          leftActions={swipe.leftActions}
+          rightActions={swipe.rightActions}
+          enabled={swipe.enabled}
         >
-          <span className="notes-list-title" id={`note-row-${note.id}`}><bdi>{note.title}</bdi></span>
-          <span className="notes-list-meta" id={`note-row-${note.id}-meta`}>
-            <RelativeTime value={note.modified_at} className="notes-list-time" />
-            <Suspense fallback={null}>
-              <NotePreviewText markdown={note.preview_markdown ?? ''} title={note.title} />
-            </Suspense>
-          </span>
-          {showFolder && (
-            <span className="notes-list-folder">
-              <Folder size={12} strokeWidth={1.75} aria-hidden="true" /><bdi>{folderName(note.path)}</bdi>
-            </span>
-          )}
-        </Link>
-        <NoteMenuButton title={note.title} actions={actions(note)} className="notes-row-menu" row=".notes-list-row" />
-        <Tip label={note.pinned ? 'Unpin' : 'Pin'}>
-          <button
-            type="button"
-            className="icon-button notes-pin"
-            aria-label={note.pinned ? `Unpin ${note.title}` : `Pin ${note.title}`}
-            aria-pressed={note.pinned}
-            aria-disabled={pinPending}
-            onClick={(event) => {
-              if (pinPending) return;
-              if (event.currentTarget === document.activeElement) moving.current = { id: note.id, pinned: !note.pinned };
-              pin(note);
-            }}
+          <Link
+            to="/notes/$noteId"
+            params={{ noteId: note.id }}
+            search={{ in: linkIn }}
+            className="notes-list-link"
+            aria-labelledby={`note-row-${note.id}`}
+            aria-describedby={`note-row-${note.id}-meta`}
+            activeProps={{ 'aria-current': 'page' }}
+            draggable={canDrag && !phone}
+            onClick={() => selection.setSingle(note.id)}
+            onDragStart={(event) => startDrag(event, note)}
+            onDragEnd={endDrag}
           >
-            <Pin size={16} strokeWidth={1.5} aria-hidden="true" fill={note.pinned ? 'currentColor' : 'none'} />
-          </button>
-        </Tip>
+            <span className="notes-list-title" id={`note-row-${note.id}`}><bdi>{note.title}</bdi></span>
+            <span className="notes-list-meta" id={`note-row-${note.id}-meta`}>
+              <RelativeTime value={note.modified_at} className="notes-list-time" />
+              <Suspense fallback={null}>
+                <NotePreviewText markdown={note.preview_markdown ?? ''} title={note.title} />
+              </Suspense>
+            </span>
+            {showFolder && (
+              <span className="notes-list-folder">
+                <Folder size={12} strokeWidth={1.75} aria-hidden="true" /><bdi>{folderName(note.path)}</bdi>
+              </span>
+            )}
+          </Link>
+          <NoteMenuButton title={note.title} actions={actions(note)} className="notes-row-menu" row=".notes-list-row" />
+          <Tip label={note.pinned ? 'Unpin' : 'Pin'}>
+            <button
+              type="button"
+              className="icon-button notes-pin"
+              aria-label={note.pinned ? `Unpin ${note.title}` : `Pin ${note.title}`}
+              aria-pressed={note.pinned}
+              aria-disabled={pinPending}
+              onClick={(event) => {
+                if (pinPending) return;
+                if (event.currentTarget === document.activeElement) moving.current = { id: note.id, pinned: !note.pinned };
+                void pin(note);
+              }}
+            >
+              <Pin size={16} strokeWidth={1.5} aria-hidden="true" fill={note.pinned ? 'currentColor' : 'none'} />
+            </button>
+          </Tip>
+        </SwipeableRow>
       </li>
     );
   };

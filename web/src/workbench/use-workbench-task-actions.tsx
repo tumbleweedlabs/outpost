@@ -20,6 +20,7 @@ import { isOptimisticTaskID } from '../tasks/api/optimistic-core';
 import { useTasksCalendarPrefs } from '../tasks/api/queries';
 import type { Task, TaskActionExtensions } from '../tasks/api/types';
 import { TaskSnoozeSubmenu } from '../tasks/snooze-menu';
+import { usePendingTaskToggleIDs } from '../tasks/use-pending-toggle-ids';
 
 export function useWorkbenchTaskActions(userID: string, today: string) {
   const toggleDone = useToggleTaskDone(userID);
@@ -32,13 +33,15 @@ export function useWorkbenchTaskActions(userID: string, today: string) {
 
   const [snoozeDialog, setSnoozeDialog] = useState<{ task: Task; mode: 'presets' | 'custom' } | null>(null);
   const [tagDialog, setTagDialog] = useState<{ targets: readonly Task[] } | null>(null);
+  const { pendingToggleTaskIDs, runWithPendingToggle } = usePendingTaskToggleIDs();
 
   const handleToggleDone = useCallback(
-    (task: Task, nextDone: boolean) => {
-      if (isOptimisticTaskID(task.id)) return;
-      void toggleDone.mutateAsync({ task, done: nextDone }).then(
-        (result) => {
-          if (!nextDone) return;
+    async (task: Task, nextDone: boolean): Promise<boolean> => {
+      if (isOptimisticTaskID(task.id)) return false;
+      return runWithPendingToggle(task.id, async () => {
+        try {
+          const result = await toggleDone.mutateAsync({ task, done: nextDone });
+          if (!nextDone) return true;
           const cascaded = result.cascaded_subtask_ids ?? [];
           const details: string[] = [];
           if (result.return_date) {
@@ -73,17 +76,18 @@ export function useWorkbenchTaskActions(userID: string, today: string) {
               },
             },
           });
-        },
-        (err) => {
+          return true;
+        } catch (err) {
           showToast({
             message: nextDone ? 'Could not check off task' : 'Could not uncheck task',
             detail: err instanceof Error ? err.message : undefined,
             tone: 'error',
           });
-        },
-      );
+          return false;
+        }
+      });
     },
-    [today, toggleDone],
+    [runWithPendingToggle, today, toggleDone],
   );
 
   const handleArchiveTasks = useCallback(
@@ -186,6 +190,11 @@ export function useWorkbenchTaskActions(userID: string, today: string) {
       }
     },
     [deleteTask, queryClient, userID],
+  );
+
+  const handleDeleteTask = useCallback(
+    (task: Task): Promise<boolean> => handleDeleteTasks([task]),
+    [handleDeleteTasks],
   );
 
   const handleSnoozeTask = useCallback(
@@ -291,9 +300,11 @@ export function useWorkbenchTaskActions(userID: string, today: string) {
 
   return {
     toggleDone,
+    pendingToggleTaskIDs,
     snoozeTask,
     bulkTasks,
     handleToggleDone,
+    handleDeleteTask,
     handleSnoozeTask,
     handleApplyTags,
     snoozeDialog,

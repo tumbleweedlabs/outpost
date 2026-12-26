@@ -1,0 +1,100 @@
+import { Star, StarOff, Trash2 } from 'lucide-react';
+import { createElement } from 'react';
+import type { SwipeableRowAction } from '../components/ui/swipeable-row';
+import type { DriveView, Item } from './listing';
+
+export type DriveSwipeView = DriveView | 'search' | undefined;
+
+export interface DriveSwipeEligibilityOptions {
+  readonly readOnly?: boolean;
+  readonly editingID?: string;
+  readonly inTrash?: boolean;
+  readonly touchSelecting?: boolean;
+}
+
+export interface DriveRowSwipeConfig {
+  readonly enabled: boolean;
+  readonly leftActions: readonly SwipeableRowAction[];
+  readonly rightActions: readonly SwipeableRowAction[];
+}
+
+/** Reports whether a Drive row may accept touch swipe actions. */
+export function isDriveItemSwipeEligible(
+  item: Pick<Item, 'id' | 'kind' | 'path' | 'hidden'>,
+  options: DriveSwipeEligibilityOptions,
+): boolean {
+  if (options.readOnly) return false;
+  if (options.inTrash) return false;
+  if (options.touchSelecting) return false;
+  if (item.hidden) return false;
+  if (item.kind === 'folder' && item.path === 'Notes') return false;
+  if (options.editingID && item.id === options.editingID) return false;
+  return true;
+}
+
+/**
+ * Builds Drive List touch swipe actions matching ADR-0038 Section 5:
+ * - Right swipe: Star / Unstar (`removing` when unstarring inside Starred, `in-place` elsewhere).
+ * - Left swipe: Trash (`removing`, danger, canonical 8s Undo toast + Share Link confirmation).
+ */
+export function buildDriveRowSwipeActions<T extends Item>({
+  item,
+  view,
+  readOnly = false,
+  canDelete = true,
+  editingID,
+  inTrash = false,
+  touchSelecting = false,
+  onToggleStar,
+  onTrash,
+}: {
+  readonly item: T;
+  readonly view?: DriveSwipeView;
+  readonly readOnly?: boolean;
+  readonly canDelete?: boolean;
+  readonly editingID?: string;
+  readonly inTrash?: boolean;
+  readonly touchSelecting?: boolean;
+  readonly onToggleStar?: (item: T) => void | boolean | Promise<void | boolean>;
+  readonly onTrash?: (item: T) => void | boolean | Promise<void | boolean>;
+}): DriveRowSwipeConfig {
+  if (!isDriveItemSwipeEligible(item, { readOnly, editingID, inTrash, touchSelecting })) {
+    return { enabled: false, leftActions: [], rightActions: [] };
+  }
+
+  const rightActions: SwipeableRowAction[] = onToggleStar
+    ? [
+        {
+          key: item.starred ? 'unstar' : 'star',
+          label: item.starred ? 'Unstar' : 'Star',
+          ariaLabel: `${item.starred ? 'Unstar' : 'Star'} ${item.name}`,
+          tone: item.starred ? 'neutral' : 'warn',
+          kind: view === 'starred' && item.starred ? 'removing' : 'in-place',
+          icon: createElement(item.starred ? StarOff : Star, { size: 16, strokeWidth: 1.75, 'aria-hidden': true }),
+          testID: `drive-swipe-star-${item.id}`,
+          onPress: () => onToggleStar(item),
+        },
+      ]
+    : [];
+
+  const leftActions: SwipeableRowAction[] = canDelete && onTrash
+    ? [
+        {
+          key: 'trash',
+          label: 'Trash',
+          ariaLabel: `Move ${item.name} to Trash`,
+          tone: 'danger',
+          kind: 'removing',
+          icon: createElement(Trash2, { size: 16, strokeWidth: 1.75, 'aria-hidden': true }),
+          testID: `drive-swipe-trash-${item.id}`,
+          onPress: () => onTrash(item),
+        },
+      ]
+    : [];
+
+  return {
+    enabled: leftActions.length > 0 || rightActions.length > 0,
+    leftActions,
+    rightActions,
+  };
+}

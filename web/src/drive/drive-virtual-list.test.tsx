@@ -40,12 +40,12 @@ function makeItem(index: number, overrides: Partial<Item> = {}): Item {
   };
 }
 
-function makeSelection(selectedIDs: readonly string[] = []): DriveEntrySelection {
+function makeSelection(selectedIDs: readonly string[] = [], touchMode = false): DriveEntrySelection {
   const set = new Set(selectedIDs);
   return {
     selectedIds: set,
     setSingle: vi.fn(),
-    touchMode: false,
+    touchMode,
     getItemProps: (item) => ({
       'data-selection-item': '',
       'data-selected': set.has(item.id) ? 'true' : undefined,
@@ -65,9 +65,23 @@ function renderDriveEntries(options: {
   layout: 'list' | 'grid';
   compact?: boolean;
   selectedIDs?: readonly string[];
+  touchMode?: boolean;
+  readOnly?: boolean;
+  canDelete?: boolean;
+  editingID?: string;
   draft?: ReactNode;
 }): string {
-  const { items, layout, compact = false, selectedIDs = [], draft } = options;
+  const {
+    items,
+    layout,
+    compact = false,
+    selectedIDs = [],
+    touchMode = false,
+    readOnly = false,
+    canDelete = true,
+    editingID,
+    draft,
+  } = options;
   return renderToStaticMarkup(
     <TooltipProvider>
       <DriveEntries
@@ -76,9 +90,13 @@ function renderDriveEntries(options: {
         layout={layout}
         sort="name"
         order="asc"
-        selection={makeSelection(selectedIDs)}
+        selection={makeSelection(selectedIDs, touchMode)}
         contextActions={null}
         toggleStar={vi.fn()}
+        onTrash={vi.fn()}
+        canDelete={canDelete}
+        readOnly={readOnly}
+        editingID={editingID}
         startDrag={vi.fn()}
         endDrag={vi.fn()}
         dropTarget={() => ({ onDragOver: vi.fn(), onDragLeave: vi.fn(), onDrop: vi.fn() })}
@@ -216,5 +234,54 @@ describe('Drive Table & Grid virtualization, ARIA, DOM ceiling, and keyboard/mul
     // Large grid Home/End jump.
     expect(resolveDriveKeyboardStep({ items, activeID: 'drv_0', direction: 'end', layout: 'grid', columnCount: 5 })).toBe('drv_499');
     expect(resolveDriveKeyboardStep({ items, activeID: 'drv_499', direction: 'home', layout: 'grid', columnCount: 5 })).toBe('drv_0');
+  });
+
+  it('wires table-safe SwipeableRow on Drive List, disables HTML5 draggable on Phone look, and keeps Grid and protected rows swipe-free (#1467)', () => {
+    const normal = makeItem(0, { id: 'drv_normal', name: 'Report.pdf' });
+    const hidden = makeItem(1, { id: 'drv_hidden', name: '.secret', hidden: true });
+    const notesRoot = makeItem(2, { id: 'drv_notes', kind: 'folder', name: 'Notes', path: 'Notes' });
+    const editing = makeItem(3, { id: 'drv_edit', name: 'Renaming.txt' });
+
+    const phoneHtml = renderDriveEntries({
+      items: [normal, hidden, notesRoot, editing],
+      layout: 'list',
+      compact: true,
+      editingID: editing.id,
+      draft: <span>Draft folder</span>,
+    });
+    expect(phoneHtml).toContain('swipeable-row--tr');
+    expect(phoneHtml).toContain('data-swipe-row-id="drv_normal"');
+    expect(phoneHtml).toContain('data-swipe-enabled="true"');
+    expect(phoneHtml).toContain('data-swipe-row-id="drv_hidden" data-swipe-enabled="false"');
+    expect(phoneHtml).toContain('data-swipe-row-id="drv_notes" data-swipe-enabled="false"');
+    expect(phoneHtml).toContain('data-swipe-row-id="drv_edit" data-swipe-enabled="false"');
+    // Phone look turns off HTML5 draggable on all Drive rows.
+    expect(phoneHtml).not.toContain('draggable="true"');
+    expect(phoneHtml).toContain('draggable="false"');
+    // Draft row stays plain non-swipeable <tr>.
+    expect(phoneHtml).toContain('class="drive-draft"');
+
+    // Desktop keeps HTML5 draggable on writable non-hidden rows.
+    const desktopHtml = renderDriveEntries({
+      items: [normal],
+      layout: 'list',
+      compact: false,
+    });
+    expect(desktopHtml).toContain('draggable="true"');
+    expect(desktopHtml).toContain('role="table"');
+    expect(desktopHtml).toContain('role="rowgroup"');
+    expect(desktopHtml).toContain('role="row"');
+    expect(desktopHtml).toContain('role="cell"');
+
+    // Read-only and touch multi-select disable row swipes.
+    const readOnlyHtml = renderDriveEntries({ items: [normal], layout: 'list', compact: true, readOnly: true });
+    expect(readOnlyHtml).toContain('data-swipe-enabled="false"');
+    const selectingHtml = renderDriveEntries({ items: [normal], layout: 'list', compact: true, touchMode: true });
+    expect(selectingHtml).toContain('data-swipe-enabled="false"');
+
+    // Drive Grid tiles stay completely swipe-free.
+    const gridHtml = renderDriveEntries({ items: [normal], layout: 'grid', compact: true });
+    expect(gridHtml).not.toContain('swipeable-row');
+    expect(gridHtml).not.toContain('draggable="true"');
   });
 });

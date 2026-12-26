@@ -724,4 +724,68 @@ describe('Tasks optimistic mutations with QueryClient + IndexedDB sync and rollb
       after_id: 'tsk_real_2',
     });
   });
+
+  it('optimistically removes a completed non-recurring task from Upcoming and decrements upcoming_count', () => {
+    const future = makeTask({
+      id: 'tsk_future',
+      ref: 'T-12',
+      title: 'Start next week',
+      start_date: '2026-12-28',
+    });
+    const upcomingKey = taskListKey(USER_ID, 'upcoming', TZ);
+    const countsKey = taskCountsKey(USER_ID, TZ);
+    queryClient.setQueryData(upcomingKey, [future]);
+    queryClient.setQueryData(countsKey, makeCounts({ upcoming_count: 1 }));
+
+    const tx = applyOptimisticTaskToggle(queryClient, USER_ID, TZ, { task: future, done: true });
+
+    expect(queryClient.getQueryData<Task[]>(upcomingKey)).toEqual([]);
+    expect(queryClient.getQueryData<TaskCounts>(countsKey)).toMatchObject({ upcoming_count: 0 });
+
+    tx.rollback();
+    expect(queryClient.getQueryData<Task[]>(upcomingKey)?.map((t) => t.id)).toEqual(['tsk_future']);
+    expect(queryClient.getQueryData<TaskCounts>(countsKey)).toMatchObject({ upcoming_count: 1 });
+  });
+
+  it('moves active recurring tasks to Done optimistically and keeps recurring Upcoming tasks visible until server return_date arrives', () => {
+    const activeRecurring = makeTask({
+      id: 'tsk_rec_board',
+      ref: 'T-13',
+      title: 'Weekly standup prep',
+      has_recurrence: true,
+      due_date: TODAY,
+    });
+    const upcomingRecurring = makeTask({
+      id: 'tsk_rec_upcoming',
+      ref: 'T-14',
+      title: 'Monthly review',
+      has_recurrence: true,
+      start_date: '2026-12-28',
+      due_date: '2027-01-02',
+    });
+    const boardKey = taskListKey(USER_ID, 'board', TZ);
+    const upcomingKey = taskListKey(USER_ID, 'upcoming', TZ);
+    const countsKey = taskCountsKey(USER_ID, TZ);
+    queryClient.setQueryData(boardKey, [activeRecurring]);
+    queryClient.setQueryData(upcomingKey, [upcomingRecurring]);
+    queryClient.setQueryData(countsKey, makeCounts({ due_today_count: 1, today_count: 1, upcoming_count: 1 }));
+
+    const boardTx = applyOptimisticTaskToggle(queryClient, USER_ID, TZ, { task: activeRecurring, done: true });
+    expect(queryClient.getQueryData<Task[]>(boardKey)?.[0]?.column_id).toBe(columns.done.id);
+    boardTx.rollback();
+    expect(queryClient.getQueryData<Task[]>(boardKey)?.[0]?.column_id).toBe(columns.inbox.id);
+
+    const upcomingTx = applyOptimisticTaskToggle(queryClient, USER_ID, TZ, { task: upcomingRecurring, done: true });
+    expect(queryClient.getQueryData<Task[]>(upcomingKey)?.map((t) => t.id)).toEqual(['tsk_rec_upcoming']);
+    expect(queryClient.getQueryData<TaskCounts>(countsKey)).toMatchObject({ upcoming_count: 1 });
+
+    // Server commits with the next occurrence's return_date -> stays in Upcoming.
+    upcomingTx.commit({
+      ...upcomingRecurring,
+      column_id: columns.done.id,
+      completed_at: '2026-12-24T12:00:00Z',
+      return_date: '2027-01-28',
+    });
+    expect(queryClient.getQueryData<Task[]>(upcomingKey)?.[0]?.return_date).toBe('2027-01-28');
+  });
 });

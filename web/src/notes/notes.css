@@ -514,6 +514,33 @@
 
   .notes-list-row {
     @apply relative flex min-w-0 items-start rounded-lg;
+    --swipe-row-bg: var(--bg-sidebar);
+  }
+
+  .notes-list-row > .swipeable-row {
+    flex: 1 1 auto;
+    min-inline-size: 0;
+    border-radius: inherit;
+  }
+
+  .notes-list-row-content {
+    position: relative;
+    display: flex;
+    min-inline-size: 0;
+    align-items: flex-start;
+    border-radius: inherit;
+  }
+
+  .notes-list-row[data-selected="true"] {
+    --swipe-row-bg: linear-gradient(var(--selection-bg), var(--selection-bg)), var(--bg-sidebar);
+  }
+
+  :root[data-surface="phone"] .notes-list-row {
+    --swipe-row-bg: var(--bg-canvas);
+  }
+
+  :root[data-surface="phone"] .notes-list-row[data-selected="true"] {
+    --swipe-row-bg: linear-gradient(var(--selection-bg), var(--selection-bg)), var(--bg-canvas);
   }
 
   .notes-list-groups:not([data-virtualized="true"]) .notes-list-row + .notes-list-row::before,
@@ -743,10 +770,10 @@
   }
 
   /* Selected rows use the shared --selection-bg full-row highlight without double-tinting the open note. */
-  .notes-list-row[data-selected="true"] > .notes-list-link,
-  .notes-list-row[data-selected="true"] > .notes-list-link:hover,
-  .notes-list-row[data-selected="true"] > .notes-list-link[aria-current="page"],
-  .notes-list-row[data-selected="true"] > .notes-list-link[aria-current="page"]:hover {
+  .notes-list-row[data-selected="true"] .notes-list-link,
+  .notes-list-row[data-selected="true"] .notes-list-link:hover,
+  .notes-list-row[data-selected="true"] .notes-list-link[aria-current="page"],
+  .notes-list-row[data-selected="true"] .notes-list-link[aria-current="page"]:hover {
     background: transparent;
   }
 
@@ -1093,8 +1120,13 @@
   }
 
   .notes-search-hit {
-    @apply relative grid min-w-0 gap-0.5 rounded-lg px-3 py-2;
+    @apply relative min-w-0 rounded-lg;
     overflow-wrap: anywhere;
+    --swipe-row-bg: var(--bg-sidebar);
+  }
+
+  .notes-search-hit-body {
+    @apply relative grid min-w-0 gap-0.5 rounded-lg px-3 py-2;
   }
 
   .notes-search-hit + .notes-search-hit::before {
@@ -1102,7 +1134,9 @@
     position: absolute;
     inset-block-start: 0;
     inset-inline: 0.75rem;
+    z-index: 2;
     border-block-start: 1px solid var(--border-hairline);
+    pointer-events: none;
   }
 
   .notes-search-title {
@@ -1124,13 +1158,21 @@
   }
 
   @media (hover: hover) {
-    .notes-search-hit:hover {
+    .notes-search-hit:hover > .notes-search-hit-body {
       background: var(--bg-hover);
     }
   }
 
   .notes-search-hit:has([aria-current="page"]) {
+    --swipe-row-bg: linear-gradient(var(--selection-bg), var(--selection-bg)), var(--bg-sidebar);
+  }
+
+  .notes-search-hit:has([aria-current="page"]) > .notes-search-hit-body {
     background: var(--selection-bg);
+  }
+
+  .notes-search-hit:has([aria-current="page"]):is([data-swipe-side], [data-swipe-open], [data-swipe-state="dragging"], [data-swipe-state="settling"], [data-swipe-state="removing"]) > .notes-search-hit-body {
+    background: var(--swipe-row-bg);
   }
 
   .notes-search-hit:has([aria-current="page"]) .notes-search-title {
@@ -1636,10 +1678,20 @@
 
   :root[data-surface="phone"] .notes-search-hit {
     min-block-size: var(--phone-row-min-height);
+    border-radius: 0;
+    border-block-end: 1px solid var(--border-hairline);
+    --swipe-row-bg: var(--bg-canvas);
+  }
+
+  :root[data-surface="phone"] .notes-search-hit:has([aria-current="page"]) {
+    --swipe-row-bg: linear-gradient(var(--selection-bg), var(--selection-bg)), var(--bg-canvas);
+  }
+
+  :root[data-surface="phone"] .notes-search-hit-body {
+    min-block-size: var(--phone-row-min-height);
     padding-inline: var(--phone-gutter);
     padding-block: 0.625rem;
     border-radius: 0;
-    border-block-end: 1px solid var(--border-hairline);
   }
 
   :root[data-surface="phone"] .notes-search-hit + .notes-search-hit::before {

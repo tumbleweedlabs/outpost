@@ -233,9 +233,11 @@ export function WorkbenchDrawer({ userID, viewportWidth, isPhone }: WorkbenchDra
   const today = useLocalToday(userID, tasksTimezone);
   const {
     toggleDone,
+    pendingToggleTaskIDs,
     snoozeTask,
     bulkTasks,
     handleToggleDone,
+    handleDeleteTask,
     handleSnoozeTask,
     handleApplyTags,
     snoozeDialog,
@@ -247,6 +249,13 @@ export function WorkbenchDrawer({ userID, viewportWidth, isPhone }: WorkbenchDra
     weekStart,
     timeFormat,
   } = useWorkbenchTaskActions(userID, today);
+
+  const handleOpenSnoozeDialog = useCallback(
+    (task: Task) => {
+      setSnoozeDialog({ task, mode: 'presets' });
+    },
+    [setSnoozeDialog],
+  );
 
   const columnsQuery = useQuery({
     ...taskColumnsQuery(userID, tasksTimezone),
@@ -623,9 +632,11 @@ export function WorkbenchDrawer({ userID, viewportWidth, isPhone }: WorkbenchDra
                     onResetFilters={resetTaskFilters}
                     isLoading={tasksQuery.isLoading || (taskFilter.scope === 'columns' && columnsQuery.isPending)}
                     toggleDone={toggleDone}
-                    pendingToggle={toggleDone.isPending}
+                    pendingToggleTaskIDs={pendingToggleTaskIDs}
                     onOpenTask={handleOpenTask}
                     onToggleDone={handleToggleDone}
+                    onSnoozeTask={handleOpenSnoozeDialog}
+                    onDeleteTask={handleDeleteTask}
                   />
                 </div>
               ) : (

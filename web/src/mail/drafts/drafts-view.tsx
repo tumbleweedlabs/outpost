@@ -6,6 +6,7 @@ import { ConfirmDialog } from '../../components/ui/confirm-dialog';
 import { ContextMenu, ContextMenuActionList, defineContextMenuActions } from '../../components/ui/context-menu';
 import { IconButton } from '../../components/ui/icon-button';
 import { ListEnd } from '../../components/ui/list-end';
+import { SwipeableListProvider, SwipeableRow } from '../../components/ui/swipeable-row';
 import { useDateTimePreferences, type DateTimePrefsInput } from '../../lib/date-time';
 import { PillarBar } from '../../shell/pillar-frame';
 import { configuredShortcuts, type ShortcutActionId } from '../../shortcuts/registry';
@@ -86,24 +87,29 @@ function DraftRow({
   showAccount,
   dateTimePrefs,
   opening,
+  discardPending,
   error,
   touchMode,
   itemProps,
   onToggle,
   onOpen,
+  onDiscard,
 }: {
   item: DraftsViewItem;
   account?: MailAccount;
   showAccount: boolean;
   dateTimePrefs: DateTimePrefsInput;
   opening: boolean;
+  discardPending: boolean;
   error?: string;
   touchMode: boolean;
   itemProps: ReturnType<typeof useSelectionController<DraftsViewItem>>['getItemProps'] extends (arg: DraftsViewItem) => infer R ? R : never;
   onToggle: (id: string) => void;
   onOpen: (item: DraftsViewItem) => void;
+  onDiscard: (item: DraftsViewItem) => Promise<boolean>;
 }) {
   const to = (item.to ?? []).map((a) => formatAddressDisplay(a)).join(', ');
+  const subjectLabel = item.subject || '(no subject)';
   return (
     <li
       className="drafts-row"
@@ -112,33 +118,53 @@ function DraftRow({
       data-kind={item.kind}
       {...itemProps}
     >
-      <button
-        type="button"
-        className="drafts-row-button"
-        data-selection-row=""
-        disabled={opening}
-        onClick={() => {
-          // Mouse and touch clicks are handled in capture by selection.getItemProps;
-          // keyboard Enter/Space arrives here with detail === 0.
-          if (touchMode) onToggle(item.id);
-          else onOpen(item);
-        }}
+      <SwipeableRow
+        rowId={item.id}
+        resetKey={item.id}
+        enabled={!touchMode && !opening && !discardPending}
+        rightActions={[]}
+        leftActions={[
+          {
+            key: 'discard',
+            label: 'Discard',
+            shortLabel: 'Discard',
+            tone: 'danger',
+            kind: 'removing',
+            icon: <Trash2 size={16} strokeWidth={1.85} aria-hidden="true" />,
+            ariaLabel: `Discard ${subjectLabel}`,
+            testID: 'mail-draft-swipe-discard',
+            onPress: () => onDiscard(item),
+          },
+        ]}
       >
-        <span className="drafts-row-top">
-          {showAccount && account && (
-            <span className="mail-account-dot" style={{ background: account.color }} title={account.name} aria-hidden="true" />
-          )}
-          <span className="drafts-row-to">{to ? `To ${to}` : 'No recipients'}</span>
-          <time className="drafts-row-date" dateTime={item.date}>{formatShortDate(item.date, dateTimePrefs)}</time>
-        </span>
-        <span className="drafts-row-subject">{item.subject || '(no subject)'}</span>
-        {(error || item.snippet) && (
-          <span className="drafts-row-snippet" data-error={error ? '' : undefined}>
-            {opening ? <Loader2 size={12} className="outbox-spin" aria-hidden="true" /> : null}
-            {error ?? item.snippet}
+        <button
+          type="button"
+          className="drafts-row-button"
+          data-selection-row=""
+          disabled={opening}
+          onClick={() => {
+            // Mouse and touch clicks are handled in capture by selection.getItemProps;
+            // keyboard Enter/Space arrives here with detail === 0.
+            if (touchMode) onToggle(item.id);
+            else onOpen(item);
+          }}
+        >
+          <span className="drafts-row-top">
+            {showAccount && account && (
+              <span className="mail-account-dot" style={{ background: account.color }} title={account.name} aria-hidden="true" />
+            )}
+            <span className="drafts-row-to">{to ? `To ${to}` : 'No recipients'}</span>
+            <time className="drafts-row-date" dateTime={item.date}>{formatShortDate(item.date, dateTimePrefs)}</time>
           </span>
-        )}
-      </button>
+          <span className="drafts-row-subject">{subjectLabel}</span>
+          {(error || item.snippet) && (
+            <span className="drafts-row-snippet" data-error={error ? '' : undefined}>
+              {opening ? <Loader2 size={12} className="outbox-spin" aria-hidden="true" /> : null}
+              {error ?? item.snippet}
+            </span>
+          )}
+        </button>
+      </SwipeableRow>
     </li>
   );
 }
@@ -260,8 +286,8 @@ export function DraftsView({
   }, []);
 
   const handleDiscard = useCallback(
-    async (targets: DraftsViewItem[]) => {
-      if (targets.length === 0 || discard.isPending) return;
+    async (targets: DraftsViewItem[]): Promise<boolean> => {
+      if (targets.length === 0 || discard.isPending) return false;
       const targetSet = new Set(targets.map((t) => t.id));
       const firstRemovedIndex = items.findIndex((item) => targetSet.has(item.id));
       const remaining = items.filter((item) => !targetSet.has(item.id));
@@ -293,8 +319,10 @@ export function DraftsView({
           if (nextFocusID) focusRow(nextFocusID);
           else paneRef.current?.focus({ preventScroll: true });
         });
+        return true;
       } catch (err) {
         setActionError(errorText(err));
+        return false;
       }
     },
     [discard, focusRow, items, selection],
@@ -575,7 +603,7 @@ export function DraftsView({
             <p>No drafts.</p>
           </div>
         ) : (
-          <>
+          <SwipeableListProvider>
             <ul className="drafts-list" role="list" data-selecting={selecting ? '' : undefined}>
               {items.map((item) => (
                 <DraftRow
@@ -585,11 +613,13 @@ export function DraftsView({
                   showAccount={!accountID && accounts.length > 1}
                   dateTimePrefs={dateTimePrefs}
                   opening={openingID === item.id}
+                  discardPending={discard.isPending}
                   error={rowErrors[item.id]}
                   touchMode={selection.touchMode}
                   itemProps={selection.getItemProps(item)}
                   onToggle={(id) => selection.select(id, 'toggle')}
                   onOpen={(draft) => void open(draft)}
+                  onDiscard={(draft) => handleDiscard([draft])}
                 />
               ))}
             </ul>
@@ -600,7 +630,7 @@ export function DraftsView({
               end={pages.length > 1 ? 'No more drafts' : undefined}
               testID="mail-drafts-list-end"
             />
-          </>
+          </SwipeableListProvider>
         )}
       </ContextMenu>
 

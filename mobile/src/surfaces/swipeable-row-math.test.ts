@@ -3,17 +3,21 @@ import {
   SWIPE_DEFAULT_ACTION_WIDTH,
   SWIPE_DEFAULT_ROW_WIDTH,
   SWIPE_LEFT_BEZEL_EXCLUSION,
+  SWIPE_NARROW_ROW_WIDTH,
   SWIPE_REMOVE_COLLAPSE_SPRING_CONFIG,
   SWIPE_REMOVE_EXIT_SPRING_CONFIG,
   SWIPE_REMOVE_MAX_EXIT_VELOCITY,
   SWIPE_REMOVE_OFFSCREEN_MARGIN,
   SWIPE_SPRING_CONFIG,
+  SWIPE_WEB_EDGE_BEZEL_EXCLUSION,
   applySwipeResistance,
   computeCommitThreshold,
   computeRemovingExitTarget,
   computeRemovingExitVelocity,
   computeSwipeDragStep,
   isTouchInLeftBezel,
+  isTouchInViewportEdgeBezel,
+  resolveMaxSecondarySwipeActions,
   resolvePanActiveOffsetX,
   resolvePanHitSlop,
   resolveSwipeActionKind,
@@ -232,5 +236,18 @@ describe('swipeable-row-math', () => {
       -SWIPE_ACTIVE_OFFSET_X,
       SWIPE_ACTIVE_OFFSET_X,
     ]);
+  });
+
+  it('supports symmetric 24px web viewport-edge exclusion and narrow-row secondary capping', () => {
+    expect(SWIPE_WEB_EDGE_BEZEL_EXCLUSION).toBe(24);
+    expect(isTouchInViewportEdgeBezel(24, 390)).toBe(true);
+    expect(isTouchInViewportEdgeBezel(25, 390)).toBe(false);
+    expect(isTouchInViewportEdgeBezel(365, 390)).toBe(false);
+    expect(isTouchInViewportEdgeBezel(366, 390)).toBe(true);
+
+    expect(SWIPE_NARROW_ROW_WIDTH).toBe(380);
+    expect(resolveMaxSecondarySwipeActions(360)).toBe(1);
+    expect(resolveMaxSecondarySwipeActions(380)).toBe(2);
+    expect(resolveMaxSecondarySwipeActions(0)).toBe(2);
   });
 });

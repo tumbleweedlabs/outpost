@@ -12,6 +12,13 @@ import { RelativeTime } from '../components/ui/relative-time';
 import { SwitchRow, useSavedMarks } from '../components/ui/switch-row';
 import { showToast } from '../components/ui/toast';
 import { type MailAccount, useMailAccounts } from '../mail/accounts-query';
+import {
+  DEFAULT_MAIL_SWIPE_LEFT,
+  DEFAULT_MAIL_SWIPE_RIGHT,
+  MAIL_SWIPE_ACTION_OPTIONS,
+  normalizeMailSwipeAction,
+  type MailSwipeAction,
+} from '../mail/mail-swipe-options';
 import { UndoSendSetting } from '../mail/outbox/undo-send-setting';
 import { MailDensitySetting } from '../mail/reading-layout';
 import { mailtoHandlerTemplate } from '../mail/mailto';
@@ -526,6 +533,108 @@ function MarkReadOnFilingSetting({ userID }: { userID: string }) {
   );
 }
 
+type MailSwipePrefKey = 'mail_swipe_left' | 'mail_swipe_right';
+
+/** Swipe left and Swipe right pickers for User Settings → Mail → Reading & sending. */
+export function MailSwipeActionsSetting({ userID }: { userID: string }) {
+  const queryClient = useQueryClient();
+  const options = preferencesQuery(userID);
+  const { data: prefs } = useQuery(options);
+  const helpID = useId();
+  const [draft, setDraft] = useState<Partial<Record<MailSwipePrefKey, MailSwipeAction>>>({});
+
+  const change = useMutation({
+    scope: { id: `settings:mail-swipe:${userID}` },
+    mutationFn: async (patch: Partial<Record<MailSwipePrefKey, MailSwipeAction>>) => {
+      const current = queryClient.getQueryData(options.queryKey) ?? prefs;
+      if (!current) return;
+      await savePreferences(
+        queryClient,
+        userID,
+        await apiClient.PATCH('/api/v1/me/preferences', {
+          params: { header: { 'If-Match': current.etag } },
+          body: patch,
+        }),
+        'Preferences changed in another session. Try again.',
+      );
+    },
+  });
+
+  const update = (key: MailSwipePrefKey, value: MailSwipeAction) => {
+    setDraft((prev) => ({ ...prev, [key]: value }));
+    change.mutate(
+      { [key]: value },
+      {
+        onSettled: () => {
+          setDraft((prev) => {
+            if (!(key in prev)) return prev;
+            const next = { ...prev };
+            delete next[key];
+            return next;
+          });
+        },
+      },
+    );
+  };
+
+  const swipeLeft = normalizeMailSwipeAction(
+    draft.mail_swipe_left ?? prefs?.mail_swipe_left,
+    DEFAULT_MAIL_SWIPE_LEFT,
+  );
+  const swipeRight = normalizeMailSwipeAction(
+    draft.mail_swipe_right ?? prefs?.mail_swipe_right,
+    DEFAULT_MAIL_SWIPE_RIGHT,
+  );
+
+  return (
+    <div className="border-t border-[var(--border-hairline)] pt-3" data-testid="mail-swipe-actions-setting">
+      <fieldset
+        className="grid min-w-0 gap-1"
+        disabled={!prefs || change.isPending}
+        aria-describedby={helpID}
+      >
+        <legend className="text-sm font-medium text-[var(--text-primary)]">Swipe actions</legend>
+        <p id={helpID} className="muted settings-help pb-1">
+          Applies on touch devices and the Outpost mobile app.
+        </p>
+        <label className="preference">
+          <span>Swipe left</span>
+          <select
+            value={swipeLeft}
+            data-testid="mail-swipe-left-select"
+            onChange={(event) => update('mail_swipe_left', event.currentTarget.value as MailSwipeAction)}
+          >
+            {MAIL_SWIPE_ACTION_OPTIONS.map((opt) => (
+              <option key={opt.value} value={opt.value}>
+                {opt.label}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label className="preference">
+          <span>Swipe right</span>
+          <select
+            value={swipeRight}
+            data-testid="mail-swipe-right-select"
+            onChange={(event) => update('mail_swipe_right', event.currentTarget.value as MailSwipeAction)}
+          >
+            {MAIL_SWIPE_ACTION_OPTIONS.map((opt) => (
+              <option key={opt.value} value={opt.value}>
+                {opt.label}
+              </option>
+            ))}
+          </select>
+        </label>
+      </fieldset>
+      {change.error && (
+        <p role="alert" className="inline-error mt-1">
+          {change.error.message}
+        </p>
+      )}
+    </div>
+  );
+}
+
 /** Send checks toggle for User Settings → Mail → Reading & sending. */
 function SendChecksSetting({ userID }: { userID: string }) {
   const queryClient = useQueryClient();
@@ -711,6 +820,7 @@ export function MailSettings({ userID }: { userID: string }) {
         <div id="mail-send-checks"><SendChecksSetting userID={userID} /></div>
         <div id="mail-suggest-follow-up"><SuggestFollowUpSetting userID={userID} /></div>
         <div id="mark-read-on-filing"><MarkReadOnFilingSetting userID={userID} /></div>
+        <div id="swipe-actions"><MailSwipeActionsSetting userID={userID} /></div>
       </section>
 
       <MailViewsSettings userID={userID} />

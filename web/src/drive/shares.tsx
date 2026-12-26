@@ -42,6 +42,15 @@ export {
   type ExpiryPreset,
   type ResolvedExpiry,
 };
+export {
+  clearTrashWarnings,
+  enqueueTrashWarning,
+  runTrashImpactPreflight,
+  shiftTrashWarning,
+  useTrashWarningQueue,
+  type ResolvableTrashWarning,
+  type TrashImpactPreflightOutcome,
+} from './trash-warning';
 
 export type ShareLink = components['schemas']['ShareLink'];
 export type TrashImpact = components['schemas']['TrashImpact'];
@@ -879,7 +888,7 @@ export function DriveShareDialog({ userID, item, close }: {
 }
 
 export function TrashRevokeWarningDialog({ items, impact, busy, close, confirm }: {
-  items: Item[];
+  items: readonly Pick<Item, 'id' | 'name'>[];
   impact?: TrashImpact;
   busy: boolean;
   close: () => void;

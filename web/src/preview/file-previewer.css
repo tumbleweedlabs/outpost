@@ -222,6 +222,48 @@
   .file-previewer .drive-lightbox-stage {
     @apply relative flex min-h-0 min-w-0 flex-col overflow-hidden;
     background: var(--bg-subtle);
+    overscroll-behavior-x: none;
+  }
+
+  .file-previewer .drive-lightbox-stage[data-swipe-axis] {
+    transform: translate3d(var(--preview-swipe-x, 0px), var(--preview-swipe-y, 0px), 0);
+    will-change: transform;
+    user-select: none;
+  }
+
+  .file-previewer .drive-lightbox-stage[data-swipe-settling="true"] {
+    transform: translate3d(0, 0, 0);
+    transition: transform 220ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  dialog.file-previewer[data-swiping="dismiss"] {
+    background: color-mix(in srgb, var(--bg-chrome) calc(var(--preview-dismiss-opacity, 1) * 100%), transparent);
+  }
+
+  :root:is([data-surface="flat"], [data-surface="phone"]) dialog.file-previewer[data-swiping="dismiss"] {
+    background: color-mix(in srgb, var(--bg-canvas) calc(var(--preview-dismiss-opacity, 1) * 100%), transparent);
+  }
+
+  dialog.file-previewer[data-swiping="dismiss"]::backdrop {
+    opacity: var(--preview-dismiss-opacity, 1);
+  }
+
+  dialog.file-previewer[data-swipe-settling="true"] {
+    transition: background-color 220ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .file-previewer .drive-lightbox-stage[data-swipe-axis],
+    .file-previewer .drive-lightbox-stage[data-swipe-settling="true"] {
+      transform: none;
+      transition: none;
+      will-change: auto;
+    }
+
+    dialog.file-previewer[data-swiping="dismiss"],
+    dialog.file-previewer[data-swipe-settling="true"] {
+      transition: none;
+    }
   }
 
   :root:is([data-surface="inset"], [data-surface="hybrid"]) .file-previewer .drive-lightbox-stage {
@@ -245,6 +287,7 @@
   .file-previewer .drive-lightbox-media {
     @apply grid min-h-0 flex-1 place-items-center overflow-auto p-4;
     overscroll-behavior: contain;
+    overscroll-behavior-x: none;
   }
 
   .file-previewer .drive-lightbox-media[data-zoomed="true"] {
@@ -372,6 +415,7 @@
   .file-previewer .preview-pdf-scroller {
     @apply min-h-0 flex-1 overflow-auto p-4;
     overscroll-behavior: contain;
+    overscroll-behavior-x: none;
   }
 
   .file-previewer .preview-pdf-pages {
@@ -521,6 +565,7 @@
     @apply min-h-0 flex-1 overflow-auto p-6;
     background: var(--bg-canvas);
     overscroll-behavior: contain;
+    overscroll-behavior-x: none;
   }
 
   .file-previewer .drive-lightbox-truncation {
@@ -534,6 +579,7 @@
     @apply min-h-0 flex-1 overflow-auto p-4;
     background: var(--bg-code);
     overscroll-behavior: contain;
+    overscroll-behavior-x: none;
   }
 
   .file-previewer .drive-preview-code {
@@ -595,6 +641,7 @@
     background: var(--bg-canvas);
     container-type: inline-size;
     overscroll-behavior: contain;
+    overscroll-behavior-x: none;
   }
 
   .file-previewer .drive-preview-table {

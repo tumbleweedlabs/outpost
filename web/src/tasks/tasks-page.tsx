@@ -295,6 +295,10 @@ export function TasksPage({
     onColumnDeleted: handleColumnDeleted,
   });
 
+  const handleOpenSnoozeDialog = useCallback((task: Task) => {
+    setSnoozeDialog({ task, mode: 'presets' });
+  }, []);
+
   const actionExtensions = useMemo<TaskActionExtensions>(
     () => ({
       onWaitingOn: (task) => setWaitingDialogTask(task),
@@ -309,7 +313,7 @@ export function TasksPage({
           onPickDate={() => setSnoozeDialog({ task, mode: 'custom' })}
         />
       ),
-      onSnooze: (task) => setSnoozeDialog({ task, mode: 'presets' }),
+      onSnooze: handleOpenSnoozeDialog,
       onAddTag: (targets) => setTagDialog({ targets }),
       onMakeSubtaskOf: (task) => setNestDialogTask(task),
       onArchive: mutations.handleArchiveTasks,
@@ -319,6 +323,7 @@ export function TasksPage({
     }),
     [
       extensions?.actionExtensions,
+      handleOpenSnoozeDialog,
       mutations.handleArchiveTasks,
       mutations.handleDeleteTasks,
       mutations.handleSnoozeTask,
@@ -549,6 +554,7 @@ export function TasksPage({
         quickAddSeed={quickAddSeed}
         quickAddInputRef={quickAddInputRef}
         pendingToggle={pendingToggle}
+        pendingToggleTaskIDs={mutations.pendingToggleTaskIDs}
         pendingShowNow={mutations.pending.showTaskNow}
         pendingUnarchive={mutations.pending.unarchiveTask}
         pendingRestore={mutations.pending.restoreTask}
@@ -580,6 +586,7 @@ export function TasksPage({
         onRequestDeleteColumn={(column, cardCount) => setDeletingColumn({ column, cardCount })}
         onDismissDeletedBlocker={mutations.handleDismissDeletedBlocker}
         onKeepAfterEventDeleted={mutations.handleKeepAfterEventDeleted}
+        onSnoozeTask={handleOpenSnoozeDialog}
         onDeleteTask={mutations.handleDeleteTask}
         onShowTaskNow={mutations.handleShowTaskNow}
         onRetryArchive={() => void archiveQuery.refetch()}

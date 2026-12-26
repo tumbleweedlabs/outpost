@@ -1,6 +1,6 @@
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { admin, expect, newTestContext, openCalendarConnection, openSubscribeToCalendar, pickDate, pickTime, post, profile, recordWorkspaceChangeInDB, regularUser, searchIn, setPreferences, test, visibleApp } from './instance';
+import { admin, connectLocalBridgeMailAccount, expect, newTestContext, openCalendarConnection, openSubscribeToCalendar, pickDate, pickTime, post, profile, recordWorkspaceChangeInDB, regularUser, searchIn, setPreferences, test, touchSwipeCoords, visibleApp } from './instance';
 import type { components } from '../src/api/schema';
 import type { Page } from '@playwright/test';
 
@@ -1479,6 +1479,20 @@ test.describe('on a phone', () => {
     await expect(page.getByRole('group', { name: 'Tuesday, January 5, 2027' })).toBeVisible();
     const grid = (await page.locator('.calendar-time-scroll').boundingBox())!;
     const y = grid.y + grid.height / 2;
+
+    // Swipes starting inside the symmetric 24px left or right viewport-edge bezels do not navigate.
+    const leftEdge = await finger(page, 12, y);
+    await leftEdge.down();
+    await leftEdge.move(140);
+    await leftEdge.up();
+    const rightEdge = await finger(page, 378, y);
+    await rightEdge.down();
+    await rightEdge.move(-140);
+    await rightEdge.up();
+    await page.evaluate(() => new Promise<void>((r) => requestAnimationFrame(() => requestAnimationFrame(() => r()))));
+    await expect(page).toHaveURL((url) => url.searchParams.get('date') === '2027-01-05');
+
+    // Interior horizontal swipe steps to next and previous day cleanly.
     const swipe = await finger(page, 300, y);
     await swipe.down();
     await swipe.move(-100);
@@ -1494,6 +1508,21 @@ test.describe('on a phone', () => {
     await back.move(100);
     await back.move(200);
     await back.up();
+    await expect(page).toHaveURL((url) => url.searchParams.get('date') === '2027-01-05');
+
+    // Multi-touch cancels swipe tracking so pinch-zoom never jumps dates.
+    const cdp = await page.context().newCDPSession(page);
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: 300, y, id: 1 }] });
+    await cdp.send('Input.dispatchTouchEvent', {
+      type: 'touchStart',
+      touchPoints: [{ x: 300, y, id: 1 }, { x: 240, y: y + 40, id: 2 }],
+    });
+    await cdp.send('Input.dispatchTouchEvent', {
+      type: 'touchMove',
+      touchPoints: [{ x: 120, y, id: 1 }, { x: 180, y: y + 40, id: 2 }],
+    });
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+    await page.evaluate(() => new Promise<void>((r) => requestAnimationFrame(() => requestAnimationFrame(() => r()))));
     await expect(page).toHaveURL((url) => url.searchParams.get('date') === '2027-01-05');
   });
 
@@ -3220,4 +3249,231 @@ test('re-clicking the active Calendar view tab snaps back to todayForView while 
     await tab.click();
     await expect(page).toHaveURL((url) => url.searchParams.get('view') === view && url.searchParams.get('date') === '2027-03-14');
   }
+});
+
+test.describe('on a touch tablet', () => {
+  test.use({ viewport: { width: 1024, height: 768 }, hasTouch: true });
+
+  async function swipeHorizontal(page: Page, startX: number, y: number, dx: number) {
+    await touchSwipeCoords(page, startX, y, startX + dx, y, 2);
+  }
+
+  test('keeps Calendar period swipes working after visiting Mail and with a docked Compose draft', async ({ page, context, origin, fakeMail }) => {
+    await post(context, origin, '/auth/setup', admin);
+    await setPreferences(context, origin, { calendar_timezone: 'UTC' });
+    await fakeMail.deliverMessage({
+      from: 'Rowan Park <rowan@grove.example>',
+      to: [fakeMail.username],
+      subject: 'Kickoff agenda',
+      body: 'Let us confirm the launch calendar.',
+    });
+    const account = await connectLocalBridgeMailAccount(context, origin, fakeMail, { name: 'Personal' });
+    await post(context, origin, `/mail/accounts/${account.id}/sync`);
+
+    // Open Calendar first on a known week, then visit Mail via the Navigation Rail so
+    // Mail mounts inside AppActivityHost, open a conversation so Mail's Snooze/Follow-up/Schedule
+    // menus mount in the DOM, and open a docked Compose draft so `.compose-sheet` stays open.
+    await page.goto('/calendar?view=week&date=2027-03-17');
+    const workspace = visibleApp(page).locator('.calendar-workspace');
+    await expect(workspace).toHaveAttribute('data-view', 'week');
+
+    const nav = page.getByRole('navigation', { name: 'Workspace navigation' });
+    await nav.getByRole('link', { name: /^Mail\b/ }).click();
+    await visibleApp(page).getByTestId('mail-list-pane').getByRole('button', { name: /Kickoff agenda/ }).click();
+    await expect(visibleApp(page).getByTestId('mail-reading-pane')).toContainText('Let us confirm the launch calendar.');
+    await page.getByRole('button', { name: 'Compose', exact: true }).click();
+    await expect(page.locator('.compose-sheet')).toBeVisible();
+
+    // Switch back to Calendar via the Navigation Rail so Mail stays mounted inside `<Activity mode="hidden">`
+    // and the docked Compose draft stays open in the corner.
+    await nav.getByRole('link', { name: 'Calendar', exact: true }).click();
+    await expect(workspace).toHaveAttribute('data-view', 'week');
+    await expect(page.locator('.compose-sheet')).toBeVisible();
+    // Confirm Mail's hidden `[role="menu"]` nodes are still in the DOM (the exact regression trigger).
+    await expect.poll(() => page.evaluate(() => document.querySelectorAll('[data-activity-state="hidden"] [role="menu"]').length)).toBeGreaterThan(0);
+
+    const box = (await workspace.boundingBox())!;
+    const composeBox = (await page.locator('.compose-sheet').boundingBox())!;
+    // Pick a horizontal band inside `.calendar-workspace` that is strictly to the left of the docked Compose sheet.
+    const leftEdge = Math.round(box.x + 12);
+    const rightEdge = Math.round(composeBox.x - 12);
+    const clearY = Math.round(box.y + 160);
+    expect(rightEdge - leftEdge).toBeGreaterThanOrEqual(80);
+    const hitInWorkspace = await page.evaluate(({ x, y }) => {
+      const hit = document.elementFromPoint(x, y);
+      return Boolean(hit?.closest('.calendar-workspace')) && !hit?.closest('.compose-sheet');
+    }, { x: rightEdge, y: clearY });
+    expect(hitInWorkspace).toBe(true);
+
+    await swipeHorizontal(page, rightEdge, clearY, -(rightEdge - leftEdge));
+    await expect(page).toHaveURL((url) => url.searchParams.get('date') === '2027-03-24');
+
+    await swipeHorizontal(page, leftEdge, clearY, rightEdge - leftEdge);
+    await expect(page).toHaveURL((url) => url.searchParams.get('date') === '2027-03-17');
+  });
+
+  test('supports touch period swipes across Day, Work Week, Week, Month, and Agenda while respecting 24px edges, mouse drags, Trash, search panel, and dialogs', async ({ page, context, origin }) => {
+    await post(context, origin, '/auth/setup', admin);
+    await setPreferences(context, origin, { calendar_timezone: 'UTC' });
+    const calendar = await post<{ id: string }>(context, origin, '/calendars', { name: 'Personal' });
+    await post(context, origin, '/calendar/events', {
+      calendar_id: calendar.id,
+      summary: 'Tablet Review',
+      start: '2027-03-17T10:00:00',
+      end: '2027-03-17T11:00:00',
+      timezone: 'UTC',
+    });
+
+    const flush = () => page.evaluate(() => new Promise<void>((r) => requestAnimationFrame(() => requestAnimationFrame(() => r()))));
+
+    // Verify all 5 tablet Calendar views step cleanly on interior touch swipes.
+    const viewCases = [
+      { view: 'day', start: '2027-03-17', next: '2027-03-18', prev: '2027-03-17' },
+      { view: 'work-week', start: '2027-03-17', next: '2027-03-24', prev: '2027-03-17' },
+      { view: 'week', start: '2027-03-17', next: '2027-03-24', prev: '2027-03-17' },
+      { view: 'month', start: '2027-03-17', next: '2027-04-17', prev: '2027-03-17' },
+      { view: 'agenda', start: '2027-03-17', next: '2027-03-24', prev: '2027-03-17' },
+    ] as const;
+
+    for (const c of viewCases) {
+      await page.goto(`/calendar?view=${c.view}&date=${c.start}`);
+      const workspace = page.locator('.calendar-workspace');
+      await expect(workspace).toHaveAttribute('data-view', c.view);
+      await expect(workspace).toHaveCSS('overscroll-behavior-x', 'none');
+      const box = (await workspace.boundingBox())!;
+      const midY = box.y + Math.min(260, box.height / 2);
+      const startRight = Math.min(box.x + box.width - 80, 940);
+      const startLeft = Math.max(box.x + 80, 320);
+
+      await swipeHorizontal(page, startRight, midY, -180);
+      await expect(page).toHaveURL((url) => url.searchParams.get('date') === c.next);
+
+      await swipeHorizontal(page, startLeft, midY, 180);
+      await expect(page).toHaveURL((url) => url.searchParams.get('date') === c.prev);
+    }
+
+    // Back in Week view on 2027-03-17: verify edge bezel, mouse drag, dialog, search panel, and Trash guards.
+    await page.goto('/calendar?view=week&date=2027-03-17');
+    const workspace = page.locator('.calendar-workspace');
+    await expect(workspace).toHaveAttribute('data-view', 'week');
+    const box = (await workspace.boundingBox())!;
+    const midY = box.y + Math.min(260, box.height / 2);
+
+    // 1. Symmetric 24px right edge bezel (x = 1012 on 1024px viewport) does not navigate.
+    await swipeHorizontal(page, 1012, midY, -200);
+    await flush();
+    await expect(page).toHaveURL((url) => url.searchParams.get('date') === '2027-03-17');
+
+    // 2. Mouse drag across the workspace does not trigger period swipe navigation.
+    await page.mouse.move(box.x + box.width - 100, midY);
+    await page.mouse.down();
+    await page.mouse.move(box.x + 120, midY, { steps: 5 });
+    await page.mouse.up();
+    await flush();
+    await expect(page).toHaveURL((url) => url.searchParams.get('date') === '2027-03-17');
+
+    // 3. Open event dialog & editable input block swipes.
+    await page.getByRole('button', { name: 'Tablet Review' }).click();
+    const eventDialog = page.getByRole('dialog', { name: 'Tablet Review' });
+    await expect(eventDialog).toBeVisible();
+    const dialogBox = (await eventDialog.boundingBox())!;
+    await swipeHorizontal(page, dialogBox.x + dialogBox.width - 20, dialogBox.y + dialogBox.height / 2, -160);
+    await flush();
+    await expect(page).toHaveURL((url) => url.searchParams.get('date') === '2027-03-17');
+    await eventDialog.getByRole('button', { name: 'Edit event', exact: true }).click();
+    const editDialog = page.getByRole('dialog', { name: 'Edit event' });
+    await expect(editDialog).toBeVisible();
+    const titleInput = editDialog.getByLabel('Event title');
+    const inputBox = (await titleInput.boundingBox())!;
+    await swipeHorizontal(page, inputBox.x + inputBox.width - 20, inputBox.y + inputBox.height / 2, -160);
+    await flush();
+    await expect(page).toHaveURL((url) => url.searchParams.get('date') === '2027-03-17');
+    await editDialog.getByRole('button', { name: 'Cancel', exact: true }).click();
+    await expect(editDialog).toHaveCount(0);
+
+    // 4. Open search panel blocks swipes started inside .calendar-search-panel.
+    await searchIn(page, 'calendar', 'Tablet');
+    const searchPanel = page.locator('.calendar-search-panel');
+    await expect(searchPanel).toBeVisible();
+    const panelBox = (await searchPanel.boundingBox())!;
+    await swipeHorizontal(page, panelBox.x + panelBox.width - 40, panelBox.y + 40, -140);
+    await flush();
+    await expect(page).toHaveURL((url) => url.searchParams.get('date') === '2027-03-17');
+
+    // 5. Calendar Trash view disables horizontal swipes.
+    await page.goto('/calendar?view=week&date=2027-03-17&trash=true');
+    await expect(page.getByRole('heading', { name: 'Calendar Trash', exact: true })).toBeVisible();
+    const trashBox = (await page.locator('.calendar-workspace').boundingBox())!;
+    await swipeHorizontal(page, trashBox.x + trashBox.width - 80, trashBox.y + 180, -180);
+    await flush();
+    await expect(page).toHaveURL((url) => url.searchParams.get('date') === '2027-03-17' && url.searchParams.get('trash') === 'true');
+  });
+});
+
+test.describe('on a portrait touch tablet (768x1024)', () => {
+  test.use({ viewport: { width: 768, height: 1024 }, hasTouch: true });
+
+  test('keeps all 7 Week columns reachable and period swipes working across Surface styles and themes', async ({ page, context, origin }) => {
+    await post(context, origin, '/auth/setup', admin);
+    await setPreferences(context, origin, { calendar_timezone: 'UTC' });
+
+    const surfaceModes = [
+      { surface: 'inset', mode: 'light' },
+      { surface: 'inset', mode: 'dark' },
+      { surface: 'hybrid', mode: 'light' },
+      { surface: 'hybrid', mode: 'dark' },
+      { surface: 'flat', mode: 'light' },
+      { surface: 'flat', mode: 'dark' },
+    ] as const;
+
+    for (const { surface, mode } of surfaceModes) {
+      await setPreferences(context, origin, { surface, mode });
+      await page.goto('/calendar?view=week&date=2027-03-17');
+      await expect.poll(() => page.evaluate(() => ({
+        surface: document.documentElement.dataset.surface,
+        mode: document.documentElement.dataset.mode,
+      }))).toEqual({ surface, mode });
+
+      const scroller = page.locator('.calendar-time-scroll');
+      await expect(scroller).toBeVisible();
+      const dayButtons = scroller.locator('.calendar-day-headings button');
+      await expect(dayButtons).toHaveCount(7);
+
+      // All 7 Week day columns fit cleanly inside the scroller without clipping on 768px portrait tablet with sidebar open.
+      const layout = await scroller.evaluate((el) => {
+        const rect = el.getBoundingClientRect();
+        const buttons = [...el.querySelectorAll<HTMLElement>('.calendar-day-headings button')];
+        const lastRect = buttons.at(-1)!.getBoundingClientRect();
+        return {
+          scrollWidth: el.scrollWidth,
+          clientWidth: el.clientWidth,
+          lastRight: Math.round(lastRect.right),
+          scrollerRight: Math.round(rect.right),
+        };
+      });
+      expect(layout.scrollWidth).toBeLessThanOrEqual(layout.clientWidth + 1);
+      expect(layout.lastRight).toBeLessThanOrEqual(layout.scrollerRight + 1);
+
+      const box = (await scroller.boundingBox())!;
+      const midY = box.y + 220;
+      await touchSwipeCoords(page, box.x + box.width - 40, midY, box.x + 60, midY, 4);
+      await expect(page).toHaveURL((url) => url.searchParams.get('date') === '2027-03-24');
+
+      await touchSwipeCoords(page, box.x + 60, midY, box.x + box.width - 40, midY, 4);
+      await expect(page).toHaveURL((url) => url.searchParams.get('date') === '2027-03-17');
+    }
+
+    // If a narrower horizontal overflow occurs inside `.calendar-time-scroll` (e.g. docked Workbench),
+    // horizontal touch drags scroll the grid instead of hijacking into period navigation.
+    const scroller = page.locator('.calendar-time-scroll');
+    await scroller.evaluate((el) => {
+      el.style.maxInlineSize = '280px';
+    });
+    await expect(scroller).toHaveAttribute('data-scroll-x', 'true');
+    await expect.poll(() => scroller.evaluate((el) => el.scrollWidth > el.clientWidth + 1)).toBe(true);
+    const narrowBox = (await scroller.boundingBox())!;
+    await touchSwipeCoords(page, narrowBox.x + narrowBox.width - 30, narrowBox.y + 220, narrowBox.x + 30, narrowBox.y + 220, 4);
+    await expect.poll(() => scroller.evaluate((el) => el.scrollLeft)).toBeGreaterThan(0);
+    await expect(page).toHaveURL((url) => url.searchParams.get('date') === '2027-03-17');
+  });
 });

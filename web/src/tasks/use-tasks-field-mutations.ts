@@ -8,6 +8,7 @@ import type { Task, TaskColumn } from './api/types';
 import { TASK_PRIORITY_OPTIONS } from './context-menu';
 import { announceTaskAction } from './drag';
 import { focusTaskElement } from './keys';
+import { usePendingTaskToggleIDs } from './use-pending-toggle-ids';
 
 export function useTasksFieldMutations({
   today,
@@ -22,16 +23,19 @@ export function useTasksFieldMutations({
   moveTask: ReturnType<typeof useMoveTask>;
   bulkTasks: ReturnType<typeof useBulkTasks>;
 }) {
+  const { pendingToggleTaskIDs, runWithPendingToggle } = usePendingTaskToggleIDs();
+
   const handleToggleDone = useCallback(
-    (task: Task, nextDone: boolean, options?: { keepFocus?: boolean }) => {
-      if (isOptimisticTaskID(task.id)) return;
-      void toggleDone.mutateAsync({ task, done: nextDone }).then(
-        (result) => {
+    async (task: Task, nextDone: boolean, options?: { keepFocus?: boolean }): Promise<boolean> => {
+      if (isOptimisticTaskID(task.id)) return false;
+      return runWithPendingToggle(task.id, async () => {
+        try {
+          const result = await toggleDone.mutateAsync({ task, done: nextDone });
           if (options?.keepFocus) {
             selection.setSingle(task.id);
             focusTaskElement(task.id);
           }
-          if (!nextDone) return;
+          if (!nextDone) return true;
           const cascaded = result.cascaded_subtask_ids ?? [];
           const details: string[] = [];
           if (result.return_date) {
@@ -74,17 +78,18 @@ export function useTasksFieldMutations({
               },
             },
           });
-        },
-        (err) => {
+          return true;
+        } catch (err) {
           showToast({
             message: nextDone ? 'Could not check off task' : 'Could not uncheck task',
             detail: err instanceof Error ? err.message : undefined,
             tone: 'error',
           });
-        },
-      );
+          return false;
+        }
+      });
     },
-    [selection, today, toggleDone],
+    [runWithPendingToggle, selection, today, toggleDone],
   );
 
   const handleMoveTasks = useCallback(
@@ -417,6 +422,7 @@ export function useTasksFieldMutations({
   );
 
   return {
+    pendingToggleTaskIDs,
     handleToggleDone,
     handleMoveTasks,
     handleSetPriority,

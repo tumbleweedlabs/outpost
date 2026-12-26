@@ -1,4 +1,5 @@
-import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type TouchEvent } from 'react';
+import { isTouchInViewportEdgeBezel } from '@outpost/swipe-math';
+import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent } from 'react';
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
 import { AlertTriangle, Check, ChevronDown, ChevronLeft, ChevronRight, Ellipsis, Lock, Plus, Trash2 } from 'lucide-react';
@@ -8,6 +9,7 @@ import { apiClient } from '../api/client';
 import { APIError, checkResponse, requireData } from '../api/result';
 import type { components } from '../api/schema';
 import { getBrowserTimeZone, useDateTimePreferences, type DateFormat } from '../lib/date-time';
+import { hasVisibleElement } from '../lib/overlay-selectors';
 import { accountKinds } from '../settings/sync-accounts';
 import { useSyncConnections } from '../settings/sync-dav';
 import { registerCreateHandlers, useCreateRegistry, type CreateActionSeed, type LinkedEmailSeed } from '../shell/create-actions';
@@ -20,7 +22,7 @@ import { savePreferences } from '../settings/save-preferences';
 import { useShortcuts } from '../shortcuts/use-shortcuts';
 import { configuredShortcuts, shortcutBinding, type ShortcutActionId } from '../shortcuts/registry';
 import {
-  addDays, birthdaysCalendar, desktopViews, formatDate, isScheduledEvent, isScheduledTask, phoneViews, preferredCalendarClock, resolveCalendarViewTabDate, resolveNarrowSwipeDate, stepDate, tasksCalendar, todayForView, visibleDays, wallMinutes,
+  addDays, birthdaysCalendar, desktopViews, formatDate, isScheduledEvent, isScheduledTask, phoneViews, preferredCalendarClock, resolveCalendarSwipeDate, resolveCalendarViewTabDate, stepDate, tasksCalendar, todayForView, visibleDays, wallMinutes,
   type BirthdayOccurrence, type CalendarEvent as Event, type CalendarResource as Calendar, type CalendarSearch, type CalendarView, type ScheduledEvent,
 } from './dates';
 import { scheduleEvents } from './span-layout';
@@ -125,14 +127,49 @@ function eventFormKey({ selection, timeChange, startAction, formID }: EventForm)
   return selection === 'new' ? `new:${formID ?? 0}` : JSON.stringify([selection.id, selection.recurrence_id, timeChange, startAction]);
 }
 
-// A sideways swipe on a phone changes the period (or steps one day inside
-// `.calendar-month-agenda`); it ignores swipes that start in a field, a menu
-// or a sheet, and mostly-vertical scrolls.
+// A sideways touch swipe on a phone or touch tablet changes the period (or steps
+// one day inside `.calendar-month-agenda`); it ignores mouse pointers, multi-touch,
+// the symmetric 24px viewport-edge bezel, fields, menus, popovers, dialogs, search
+// panels, active drafts, Trash, and mostly-vertical scrolls.
 const swipeDistance = 60;
-function swipeIgnored(target: EventTarget) {
-  return target instanceof Element && !!target.closest('input, textarea, select, [role="dialog"], [role="menu"], .calendar-search-panel');
+const swipeIgnoredSelector = 'input, textarea, select, [contenteditable]:not([contenteditable="false"]), dialog[open], [role="dialog"], [role="alertdialog"], [role="menu"], .compose-sheet, .calendar-search-panel';
+const swipeOverlaySelector = [
+  '.dialog[data-open]',
+  'dialog[open]:not(.compose-sheet)',
+  '[role="dialog"]:not(.compose-sheet)',
+  '[role="alertdialog"]',
+  '[role="menu"]',
+  '.menu-popup',
+  '.popover',
+  '[popover="auto"]:popover-open',
+  '.compose-sheet[data-view="expanded"]:popover-open',
+].join(', ');
+function swipeIgnored(target: EventTarget | null) {
+  if (!(target instanceof Element)) return true;
+  if (target instanceof HTMLElement && target.isContentEditable) return true;
+  if (target.closest(swipeIgnoredSelector)) return true;
+  try {
+    if (target.closest('[popover]:popover-open')) return true;
+  } catch {
+    // Ignore when :popover-open is unsupported in test environments.
+  }
+  return false;
 }
-function isMonthAgendaTarget(target: EventTarget) {
+function isHorizontallyScrollableTarget(target: EventTarget | null, boundary: HTMLElement | null) {
+  let el = target instanceof Element ? target : null;
+  while (el && el !== boundary) {
+    if (el instanceof HTMLElement && el.scrollWidth > el.clientWidth + 1) {
+      const overflowX = getComputedStyle(el).overflowX;
+      if (overflowX === 'auto' || overflowX === 'scroll') return true;
+    }
+    el = el.parentElement;
+  }
+  return false;
+}
+function hasOpenOverlayInDOM() {
+  return hasVisibleElement(swipeOverlaySelector);
+}
+function isMonthAgendaTarget(target: EventTarget | null) {
   return target instanceof Element && !!target.closest('.calendar-month-agenda');
 }
 
@@ -1732,32 +1769,76 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
     });
   }, [date]);
 
-  const swipe = useRef<{ x: number; y: number; inMonthAgenda: boolean } | undefined>(undefined);
-  const swipeHandlers = narrow ? {
-    // Capture phase runs before Base UI's ContextMenu.Trigger stops touchstart propagation.
-    onTouchStartCapture(event: TouchEvent<HTMLElement>) {
-      const touch = event.touches[0];
-      swipe.current = event.touches.length === 1 && touch && !swipeIgnored(event.target)
-        ? { x: touch.clientX, y: touch.clientY, inMonthAgenda: isMonthAgendaTarget(event.target) }
-        : undefined;
+  const swipe = useRef<{ pointerId: number; x: number; y: number; inMonthAgenda: boolean } | undefined>(undefined);
+  const suppressSwipeClick = useRef(false);
+  const swipeBlocked = () => (
+    pending ||
+    !!draft ||
+    formOpen ||
+    !!deleteCalendarConfirm ||
+    !!confirmReplaceDraftSeed ||
+    !!snoozeDialogTask ||
+    calendarsSheet ||
+    !!search.trash ||
+    hasOpenOverlayInDOM()
+  );
+  const swipeHandlers = {
+    // Capture phase runs before Base UI's ContextMenu.Trigger or child controls stop pointerdown propagation.
+    onPointerDownCapture(event: ReactPointerEvent<HTMLElement>) {
+      suppressSwipeClick.current = false;
+      if (event.pointerType === 'mouse') return;
+      if (!event.isPrimary || (swipe.current && swipe.current.pointerId !== event.pointerId)) {
+        swipe.current = undefined;
+        return;
+      }
+      if (
+        swipeBlocked() ||
+        swipeIgnored(event.target) ||
+        isHorizontallyScrollableTarget(event.target, event.currentTarget) ||
+        isTouchInViewportEdgeBezel(event.clientX, window.innerWidth)
+      ) {
+        swipe.current = undefined;
+        return;
+      }
+      swipe.current = {
+        pointerId: event.pointerId,
+        x: event.clientX,
+        y: event.clientY,
+        inMonthAgenda: isMonthAgendaTarget(event.target),
+      };
     },
-    onTouchEnd(event: TouchEvent<HTMLElement>) {
+    onPointerUpCapture(event: ReactPointerEvent<HTMLElement>) {
+      if (event.pointerType === 'mouse') return;
       const from = swipe.current;
-      const touch = event.changedTouches[0];
+      if (!from || event.pointerId !== from.pointerId) return;
       swipe.current = undefined;
-      if (!from || !touch || pending || draft || search.trash) return;
-      const nextDate = resolveNarrowSwipeDate({
+      if (swipeBlocked()) return;
+      const nextDate = resolveCalendarSwipeDate({
         date,
         view,
-        dx: touch.clientX - from.x,
-        dy: touch.clientY - from.y,
+        dx: event.clientX - from.x,
+        dy: event.clientY - from.y,
         inMonthAgenda: from.inMonthAgenda,
+        startX: from.x,
+        viewportWidth: window.innerWidth,
         minDistance: swipeDistance,
       });
-      if (nextDate) goToDate(nextDate);
+      if (nextDate) {
+        suppressSwipeClick.current = true;
+        window.requestAnimationFrame(() => { suppressSwipeClick.current = false; });
+        goToDate(nextDate);
+      }
     },
-    onTouchCancel() { swipe.current = undefined; },
-  } : {};
+    onPointerCancelCapture(event: ReactPointerEvent<HTMLElement>) {
+      if (swipe.current?.pointerId === event.pointerId) swipe.current = undefined;
+    },
+    onClickCapture(event: ReactMouseEvent<HTMLElement>) {
+      if (!suppressSwipeClick.current) return;
+      suppressSwipeClick.current = false;
+      event.preventDefault();
+      event.stopPropagation();
+    },
+  };
 
   // A picked search result moves the grid to its date and highlights it
   // there. Focus stays in the results, so the next match is one key away.

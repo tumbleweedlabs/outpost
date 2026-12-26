@@ -15,6 +15,7 @@ import type { SelectionController } from '../components/selection';
 import { ContextMenu } from '../components/ui/context-menu';
 import { IconButton, Tip } from '../components/ui/icon-button';
 import { Menu, MenuTrigger } from '../components/ui/menu';
+import { SwipeableListProvider, SwipeableRow } from '../components/ui/swipeable-row';
 import { TagPillList } from '../components/ui/tag-pill-list';
 import {
   buildStickyRangeExtractor,
@@ -23,6 +24,7 @@ import {
   useActivityVirtualizerMeasure,
   useWindowScrollMargin,
 } from '../lib/virtual-list';
+import { buildDriveRowSwipeActions } from './drive-swipe';
 import {
   buildDriveGridVirtualModel,
   buildDriveTableVirtualModel,
@@ -32,7 +34,7 @@ import {
   type DriveEntriesHandle,
 } from './drive-virtual-items';
 import { fileKind, fileKindLabel } from './file-kind';
-import type { DriveOrder, DriveSort, Item } from './listing';
+import type { DriveOrder, DriveSort, DriveView, Item } from './listing';
 import { nameEditorFocus } from './name-editor';
 import type { DropTargetProps } from './transfer';
 import type { Layout } from './view-state';
@@ -49,11 +51,14 @@ export type DriveEntrySelection = Pick<
 type EntryProps = {
   selection: DriveEntrySelection;
   items: Item[]; label: string; layout: Layout; sort: DriveSort; order: DriveOrder;
+  view?: DriveView;
   contextActions: ReactNode;
-  toggleStar: (item: Item) => void;
+  toggleStar: (item: Item) => void | boolean | Promise<void | boolean>;
+  onTrash?: (item: Item) => void | boolean | Promise<void | boolean>;
   startDrag: (event: DragEvent, item: Item) => void; endDrag: () => void;
   dropTarget: DropTarget; ancestors: readonly string[];
   readOnly?: boolean;
+  canDelete?: boolean;
   renderName: (item: Item) => ReactNode;
   setSort: (sort: DriveSort, order: DriveOrder) => void;
   /** The item whose name is being edited in place; its row does not drag. */
@@ -66,6 +71,8 @@ type EntryProps = {
   releaseAfterMenu?: (id: string) => void;
   /** Optional handler invoked when a user clicks a compact tag pill on a row or card. */
   onTagClick?: (tag: string) => void;
+  /** Scope key for resetting SwipeableRow state when switching folders or views. */
+  swipeResetScope?: string;
   /** Optional imperative handle for scrolling off-screen virtualized rows/cards into view. */
   handleRef?: RefObject<DriveEntriesHandle | null>;
 };
@@ -135,7 +142,7 @@ export function DriveEntries(props: EntryProps) {
         : {};
       return {
         ...folderTarget,
-        draggable: !readOnly && !item.hidden && item.id !== editingID,
+        draggable: !compact && !readOnly && !item.hidden && item.id !== editingID,
         'data-drive-item': item.id,
         ...selection.getItemProps(item),
         ...(readOnly ? {} : {
@@ -150,7 +157,7 @@ export function DriveEntries(props: EntryProps) {
         }),
       };
     },
-    [ancestors, dropTarget, editingID, endDrag, readOnly, selection, startDrag],
+    [ancestors, compact, dropTarget, editingID, endDrag, readOnly, selection, startDrag],
   );
 
   const star = useCallback(
@@ -205,8 +212,13 @@ function VirtualizedDriveTable({
   label,
   sort,
   order,
+  view,
   selection,
   contextActions,
+  toggleStar,
+  onTrash,
+  readOnly = false,
+  canDelete = false,
   renderName,
   setSort,
   editingID,
@@ -214,6 +226,7 @@ function VirtualizedDriveTable({
   compact,
   releaseAfterMenu,
   onTagClick,
+  swipeResetScope,
   handleRef,
   draggingID,
   entryProps,
@@ -331,91 +344,149 @@ function VirtualizedDriveTable({
   }
 
   return (
-    <div className="drive-table-scroll" role="region" aria-label={label + ' contents'} tabIndex={0}>
-      <table
-        className="drive-table"
-        role="table"
-        aria-label={label + ' list'}
-        aria-rowcount={items.length + 1 + (draft ? 1 : 0)}
-        data-virtualized="true"
-        data-compact={compact ? '' : undefined}
-        data-selecting={compact && selection.touchMode ? true : undefined}
-      >
-        <caption className="sr-only">{label} list</caption>
-        <thead role="rowgroup" className={compact ? 'drive-compact-head' : undefined}>
-          {compact ? (
-            <tr role="row" aria-rowindex={1}>
-              <th scope="col" role="columnheader">Name</th>
-              <th scope="col" role="columnheader"><span className="sr-only">Actions</span></th>
-            </tr>
-          ) : (
-            <tr role="row" aria-rowindex={1}>
-              {header('name', 'Name')}
-              {header('type', 'Kind')}
-              {header('size', 'Size')}
-              {header('modified', 'Modified')}
-              <th scope="col" role="columnheader"><span className="sr-only">Actions</span></th>
-            </tr>
-          )}
-        </thead>
-        <tbody
-          ref={tbodyRef}
-          role="rowgroup"
-          style={{ height: `${totalSize}px` }}
-          onBlur={(event) => {
-            if (!tbodyRef.current?.contains(event.relatedTarget as Node | null)) {
-              setFocusedID(null);
-            }
-          }}
+    <SwipeableListProvider>
+      <div className="drive-table-scroll" role="region" aria-label={label + ' contents'} tabIndex={0}>
+        <table
+          className="drive-table"
+          role="table"
+          aria-label={label + ' list'}
+          aria-rowcount={items.length + 1 + (draft ? 1 : 0)}
+          data-virtualized="true"
+          data-compact={compact ? '' : undefined}
+          data-selecting={compact && selection.touchMode ? true : undefined}
         >
-          {virtualItems.map((vItem) => {
-            const entry = model.items[vItem.index];
-            if (!entry) return null;
-            const offsetY = vItem.start - scrollMargin;
+          <caption className="sr-only">{label} list</caption>
+          <thead role="rowgroup" className={compact ? 'drive-compact-head' : undefined}>
+            {compact ? (
+              <tr role="row" aria-rowindex={1}>
+                <th scope="col" role="columnheader">Name</th>
+                <th scope="col" role="columnheader"><span className="sr-only">Actions</span></th>
+              </tr>
+            ) : (
+              <tr role="row" aria-rowindex={1}>
+                {header('name', 'Name')}
+                {header('type', 'Kind')}
+                {header('size', 'Size')}
+                {header('modified', 'Modified')}
+                <th scope="col" role="columnheader"><span className="sr-only">Actions</span></th>
+              </tr>
+            )}
+          </thead>
+          <tbody
+            ref={tbodyRef}
+            role="rowgroup"
+            style={{ height: `${totalSize}px` }}
+            onBlur={(event) => {
+              if (!tbodyRef.current?.contains(event.relatedTarget as Node | null)) {
+                setFocusedID(null);
+              }
+            }}
+          >
+            {virtualItems.map((vItem) => {
+              const entry = model.items[vItem.index];
+              if (!entry) return null;
+              const offsetY = vItem.start - scrollMargin;
 
-            if (entry.kind === 'draft') {
-              return compact ? (
-                <tr
-                  key={entry.key}
-                  ref={virtualizer.measureElement}
-                  data-index={vItem.index}
-                  role="row"
-                  aria-rowindex={2}
-                  className="drive-draft"
-                  style={{ transform: `translateY(${offsetY}px)` }}
-                >
-                  <td role="cell" className="drive-compact-cell">{draft}</td>
-                  <td role="cell" className="drive-compact-end" />
-                </tr>
-              ) : (
-                <tr
-                  key={entry.key}
-                  ref={virtualizer.measureElement}
-                  data-index={vItem.index}
-                  role="row"
-                  aria-rowindex={2}
-                  className="drive-draft"
-                  style={{ transform: `translateY(${offsetY}px)` }}
-                >
-                  <td role="cell">{draft}</td>
-                  <td role="cell" className="drive-kind-cell">{fileKindLabel('folder')}</td>
-                  <td role="cell" />
-                  <td role="cell" />
-                  <td role="cell" />
-                </tr>
-              );
-            }
+              if (entry.kind === 'draft') {
+                return compact ? (
+                  <tr
+                    key={entry.key}
+                    ref={virtualizer.measureElement}
+                    data-index={vItem.index}
+                    role="row"
+                    aria-rowindex={2}
+                    className="drive-draft"
+                    style={{ transform: `translateY(${offsetY}px)` }}
+                  >
+                    <td role="cell" className="drive-compact-cell">{draft}</td>
+                    <td role="cell" className="drive-compact-end" />
+                  </tr>
+                ) : (
+                  <tr
+                    key={entry.key}
+                    ref={virtualizer.measureElement}
+                    data-index={vItem.index}
+                    role="row"
+                    aria-rowindex={2}
+                    className="drive-draft"
+                    style={{ transform: `translateY(${offsetY}px)` }}
+                  >
+                    <td role="cell">{draft}</td>
+                    <td role="cell" className="drive-kind-cell">{fileKindLabel('folder')}</td>
+                    <td role="cell" />
+                    <td role="cell" />
+                    <td role="cell" />
+                  </tr>
+                );
+              }
 
-            const { item, itemIndex } = entry;
-            const isLast = itemIndex === items.length - 1;
-            const rowIndex = itemIndex + (draft ? 3 : 2);
-            const rowStyle = { transform: `translateY(${offsetY}px)` };
+              const { item, itemIndex } = entry;
+              const isLast = itemIndex === items.length - 1;
+              const rowIndex = itemIndex + (draft ? 3 : 2);
+              const rowStyle = { transform: `translateY(${offsetY}px)` };
+              const swipe = buildDriveRowSwipeActions({
+                item,
+                view,
+                readOnly,
+                canDelete,
+                editingID,
+                touchSelecting: selection.touchMode,
+                onToggleStar: toggleStar,
+                onTrash,
+              });
+              const resetKey = swipeResetScope ? `${swipeResetScope}:${item.id}` : item.id;
 
-            if (compact) {
+              if (compact) {
+                return (
+                  <SwipeableRow
+                    key={item.id}
+                    as="tr"
+                    rowId={item.id}
+                    resetKey={resetKey}
+                    containerRef={virtualizer.measureElement}
+                    data-index={vItem.index}
+                    data-last-row={isLast ? 'true' : undefined}
+                    role="row"
+                    aria-rowindex={rowIndex}
+                    aria-posinset={itemIndex + 1}
+                    aria-setsize={items.length}
+                    style={rowStyle}
+                    leftActions={swipe.leftActions}
+                    rightActions={swipe.rightActions}
+                    enabled={swipe.enabled}
+                    {...entryProps(item)}
+                    onFocus={() => setFocusedID(item.id)}
+                  >
+                    <td role="cell" className="drive-compact-cell">
+                      {renderName(item)}
+                      <span className="drive-row-meta">
+                        {sizeLabel(item)}{sizeLabel(item) && item.modified_at && ' · '}
+                        {listTime(item.modified_at)}
+                      </span>
+                      {item.id !== editingID && item.tags && item.tags.length > 0 && (
+                        <TagPillList
+                          tags={item.tags}
+                          maxVisible={2}
+                          onTagClick={onTagClick}
+                          className="drive-compact-tags"
+                          testID={`drive-item-tags-${item.id}`}
+                        />
+                      )}
+                    </td>
+                    <td role="cell" className="drive-compact-end">
+                      <DriveRowMenu item={item} selectedIds={selection.selectedIds} setSingle={selection.setSingle} actions={contextActions} release={releaseAfterMenu} />
+                    </td>
+                  </SwipeableRow>
+                );
+              }
+
               return (
-                <tr
+                <SwipeableRow
                   key={item.id}
-                  ref={virtualizer.measureElement}
+                  as="tr"
+                  rowId={item.id}
+                  resetKey={resetKey}
+                  containerRef={virtualizer.measureElement}
                   data-index={vItem.index}
                   data-last-row={isLast ? 'true' : undefined}
                   role="row"
@@ -423,75 +494,42 @@ function VirtualizedDriveTable({
                   aria-posinset={itemIndex + 1}
                   aria-setsize={items.length}
                   style={rowStyle}
+                  leftActions={swipe.leftActions}
+                  rightActions={swipe.rightActions}
+                  enabled={swipe.enabled}
                   {...entryProps(item)}
                   onFocus={() => setFocusedID(item.id)}
                 >
-                  <td role="cell" className="drive-compact-cell">
-                    {renderName(item)}
-                    <span className="drive-row-meta">
-                      {sizeLabel(item)}{sizeLabel(item) && item.modified_at && ' · '}
-                      {listTime(item.modified_at)}
-                    </span>
-                    {item.id !== editingID && item.tags && item.tags.length > 0 && (
-                      <TagPillList
-                        tags={item.tags}
-                        maxVisible={2}
-                        onTagClick={onTagClick}
-                        className="drive-compact-tags"
-                        testID={`drive-item-tags-${item.id}`}
-                      />
-                    )}
+                  <td role="cell">
+                    <div className="drive-row-name-cell">
+                      {renderName(item)}
+                      {item.id !== editingID && item.tags && item.tags.length > 0 && (
+                        <TagPillList
+                          tags={item.tags}
+                          maxVisible={3}
+                          onTagClick={onTagClick}
+                          className="drive-row-tags"
+                          testID={`drive-item-tags-${item.id}`}
+                        />
+                      )}
+                    </div>
                   </td>
-                  <td role="cell" className="drive-compact-end">
-                    <DriveRowMenu item={item} selectedIds={selection.selectedIds} setSingle={selection.setSingle} actions={contextActions} release={releaseAfterMenu} />
+                  <td role="cell" className="drive-kind-cell">{fileKindLabel(fileKind(item))}</td>
+                  <td role="cell">{sizeLabel(item)}</td>
+                  <td role="cell">{listTime(item.modified_at)}</td>
+                  <td role="cell">
+                    <div className="drive-row-end">
+                      {star(item)}
+                      <DriveRowMenu item={item} selectedIds={selection.selectedIds} setSingle={selection.setSingle} actions={contextActions} />
+                    </div>
                   </td>
-                </tr>
+                </SwipeableRow>
               );
-            }
-
-            return (
-              <tr
-                key={item.id}
-                ref={virtualizer.measureElement}
-                data-index={vItem.index}
-                data-last-row={isLast ? 'true' : undefined}
-                role="row"
-                aria-rowindex={rowIndex}
-                aria-posinset={itemIndex + 1}
-                aria-setsize={items.length}
-                style={rowStyle}
-                {...entryProps(item)}
-                onFocus={() => setFocusedID(item.id)}
-              >
-                <td role="cell">
-                  <div className="drive-row-name-cell">
-                    {renderName(item)}
-                    {item.id !== editingID && item.tags && item.tags.length > 0 && (
-                      <TagPillList
-                        tags={item.tags}
-                        maxVisible={3}
-                        onTagClick={onTagClick}
-                        className="drive-row-tags"
-                        testID={`drive-item-tags-${item.id}`}
-                      />
-                    )}
-                  </div>
-                </td>
-                <td role="cell" className="drive-kind-cell">{fileKindLabel(fileKind(item))}</td>
-                <td role="cell">{sizeLabel(item)}</td>
-                <td role="cell">{listTime(item.modified_at)}</td>
-                <td role="cell">
-                  <div className="drive-row-end">
-                    {star(item)}
-                    <DriveRowMenu item={item} selectedIds={selection.selectedIds} setSingle={selection.setSingle} actions={contextActions} />
-                  </div>
-                </td>
-              </tr>
-            );
-          })}
-        </tbody>
-      </table>
-    </div>
+            })}
+          </tbody>
+        </table>
+      </div>
+    </SwipeableListProvider>
   );
 }
 

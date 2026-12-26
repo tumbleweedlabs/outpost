@@ -63,14 +63,14 @@ function makeNote(index: number, overrides: Partial<ListedNote> = {}): ListedNot
   };
 }
 
-function makeSelectionController(): SelectionController<ListedNote> {
+function makeSelectionController(touchMode = false): SelectionController<ListedNote> {
   return {
     selectedIds: new Set(),
     selectedItems: [],
     selectedMeta: new Map(),
     count: 0,
     anchor: undefined,
-    touchMode: false,
+    touchMode,
     bulkActive: false,
     hasSelection: false,
     isSelected: () => false,
@@ -197,5 +197,67 @@ describe('Notes virtual list model, data-driven keyboard nav, and DOM ceiling', 
     expect(estimateNoteListItemHeight(sampleItem, { comfortable: true, showFolder: true, phone: false })).toBeGreaterThan(
       estimateNoteListItemHeight(sampleItem, { comfortable: false, showFolder: false, phone: false }),
     );
+  });
+
+  it('wires SwipeableRow on Notes rows, disables HTML5 draggable on Phone look, and gates swipes on canDelete and touchMode (#1467)', () => {
+    const notes = [makeNote(0, { id: 'note_alpha', title: 'Alpha', pinned: true }), makeNote(1, { id: 'note_beta', title: 'Beta' })];
+    const renderNotes = (opts: { phone?: boolean; canDrag?: boolean; canDelete?: boolean; touchMode?: boolean }) => {
+      const qc = new QueryClient();
+      return renderToStaticMarkup(
+        <QueryClientProvider client={qc}>
+          <TooltipProvider>
+            <NoteRows
+              notes={notes}
+              pinned={[notes[0]!]}
+              others={[notes[1]!]}
+              isPending={false}
+              isError={false}
+              error={null}
+              hasData
+              list={{
+                hasNextPage: false,
+                isFetching: false,
+                isFetchingNextPage: false,
+                isFetchNextPageError: false,
+                fetchNextPage: vi.fn(),
+              }}
+              pageCount={1}
+              refetch={vi.fn()}
+              selection={makeSelectionController(opts.touchMode)}
+              view={{ kind: 'all' }}
+              comfortable={false}
+              phone={opts.phone}
+              canDrag={opts.canDrag ?? true}
+              canDelete={opts.canDelete ?? true}
+              linkIn="all"
+              pin={vi.fn()}
+              onTrash={vi.fn()}
+              pinPending={false}
+              startDrag={vi.fn()}
+              endDrag={vi.fn()}
+              actions={() => ({ pinned: false, pin: vi.fn() })}
+              batchActions={() => ({ pinned: false, pin: vi.fn() })}
+              onFocused={vi.fn()}
+            />
+          </TooltipProvider>
+        </QueryClientProvider>,
+      );
+    };
+
+    const phoneHtml = renderNotes({ phone: true, canDrag: true, canDelete: true });
+    expect(phoneHtml).toContain('data-swipe-row-id="note_alpha"');
+    expect(phoneHtml).toContain('data-swipe-enabled="true"');
+    expect(phoneHtml).not.toContain('draggable="true"');
+    expect(phoneHtml).toContain('draggable="false"');
+
+    const desktopHtml = renderNotes({ phone: false, canDrag: true, canDelete: true });
+    expect(desktopHtml).toContain('draggable="true"');
+    expect(desktopHtml).toContain('data-swipe-enabled="true"');
+
+    const readOnlyHtml = renderNotes({ phone: true, canDelete: false });
+    expect(readOnlyHtml).toContain('data-swipe-enabled="false"');
+
+    const selectingHtml = renderNotes({ phone: true, canDelete: true, touchMode: true });
+    expect(selectingHtml).toContain('data-swipe-enabled="false"');
   });
 });

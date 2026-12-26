@@ -677,6 +677,7 @@ test('Phone look: bar navigation behind leading button, flat rows, full-screen T
       if (!surface || !row) return null;
       const surfaceStyle = getComputedStyle(surface);
       const rowStyle = getComputedStyle(row);
+      const contentStyle = getComputedStyle(row.querySelector<HTMLElement>('.tasks-row-content') ?? row);
       const rowRect = row.getBoundingClientRect();
       return {
         surfaceMargin: parseFloat(surfaceStyle.marginTop) + parseFloat(surfaceStyle.marginLeft),
@@ -684,8 +685,8 @@ test('Phone look: bar navigation behind leading button, flat rows, full-screen T
         surfaceShadow: surfaceStyle.boxShadow,
         rowRadius: parseFloat(rowStyle.borderTopLeftRadius),
         rowShadow: rowStyle.boxShadow,
-        rowPadLeft: parseFloat(rowStyle.paddingLeft),
-        rowPadRight: parseFloat(rowStyle.paddingRight),
+        rowPadLeft: parseFloat(contentStyle.paddingLeft),
+        rowPadRight: parseFloat(contentStyle.paddingRight),
         rowHeight: rowRect.height,
         rowLeft: rowRect.left,
         rowWidth: rowRect.width,

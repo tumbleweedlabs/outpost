@@ -205,7 +205,7 @@ describe('Tasks Board & List virtualization, ARIA, DOM ceiling, and keyboard/mul
     expect(html).toContain('aria-setsize="200"');
     expect(html).toContain('data-selected="true"');
 
-    const renderedRows = (html.match(/class="tasks-row"/g) ?? []).length;
+    const renderedRows = (html.match(/class="(?:[^"]*\s)?tasks-row(?:\s[^"]*)?"/g) ?? []).length;
     expect(renderedRows).toBeGreaterThan(0);
     expect(renderedRows).toBeLessThan(40);
     expect(countElements(html)).toBeLessThanOrEqual(1500);

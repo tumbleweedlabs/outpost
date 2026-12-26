@@ -133,6 +133,7 @@ export const settingsControls: SettingsControl[] = [
     keywords: ['follow-up', 'follow up', 'follow-ups', 'suggest follow-up', 'reminder', 'reminders', 'compose', 'deadline'],
   },
   { id: 'mark-read-on-filing', label: 'Mark as read when filing', section: 'mail', hash: 'mark-read-on-filing', keywords: ['mark as read', 'mark read', 'unread', 'filing', 'trash', 'archive', 'move'] },
+  { id: 'swipe-actions', label: 'Swipe actions', section: 'mail', hash: 'swipe-actions', keywords: ['swipe', 'swipe actions', 'swipe left', 'swipe right', 'touch', 'gesture', 'archive', 'trash', 'snooze'] },
   { id: 'remote-images', label: 'Senders whose images always load', section: 'mail', hash: 'remote-images', keywords: ['images', 'remote content', 'pictures', 'senders', 'senders and lists'] },
   { id: 'unsubscribed-lists', label: 'Unsubscribed lists', section: 'mail', hash: 'unsubscribed-lists', keywords: ['unsubscribe', 'unsubscribed', 'mailing lists', 'newsletters', 'resubscribe', 'senders', 'senders and lists'] },
   { id: 'date-time-zone', label: 'Time zone', section: 'date-time', hash: 'date-time-zone', keywords: ['timezone', 'time zone', 'utc', 'calendar', 'clock', 'date'] },

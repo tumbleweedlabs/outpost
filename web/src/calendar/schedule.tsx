@@ -313,6 +313,26 @@ export function TimeGrid({ userID, birthdayAddToTasksExtra, days, events, today,
     scroller.current.scrollTop = scroll.current ?? grid.current.offsetHeight * openingHour(now) / 24;
     // Only the first layout picks the opening hour; later ones keep the user's place.
   }, []);
+  // Enable native horizontal touch panning only while the time grid actually
+  // overflows horizontally (e.g. a docked Workbench squeezing Week view), so
+  // non-overflowing views keep `touch-action: pan-y pinch-zoom` for period swipes.
+  useLayoutEffect(() => {
+    const el = scroller.current;
+    if (!el) return;
+    const syncOverflow = () => {
+      if (el.scrollWidth > el.clientWidth + 1) {
+        el.dataset.scrollX = 'true';
+      } else {
+        delete el.dataset.scrollX;
+      }
+    };
+    syncOverflow();
+    if (typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(syncOverflow);
+    observer.observe(el);
+    if (grid.current) observer.observe(grid.current);
+    return () => observer.disconnect();
+  }, [dayCount]);
   // Keep an active timed draft visible inside the time grid when its start/end moves
   // (e.g. moving QuickCreate Start near midnight) so its anchored popover stays in view.
   useLayoutEffect(() => {

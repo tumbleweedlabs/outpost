@@ -1,3 +1,4 @@
+import { SWIPE_WEB_EDGE_BEZEL_EXCLUSION, isTouchInViewportEdgeBezel } from '@outpost/swipe-math';
 import type { components } from '../api/schema';
 import type { Task } from '../tasks/api/types';
 import {
@@ -93,26 +94,40 @@ export function todayForView(today: string, view: CalendarView) {
 }
 
 /**
- * Resolves the target date for a horizontal swipe on a phone-width Calendar:
- * inside `.calendar-month-agenda` in Month view it steps one day at a time
- * (crossing month boundaries so `<MonthGrid>` follows); everywhere else
- * (including `<MonthGrid>` itself) it steps one period via `stepDate`.
+ * Resolves the target date for a horizontal touch swipe on Calendar (both Phone
+ * look and touch tablets): ignores gestures starting inside the symmetric 24px
+ * viewport-edge bezel, steps one day inside `.calendar-month-agenda` in Month
+ * view (crossing month boundaries so `<MonthGrid>` follows), and steps one
+ * period via `stepDate` everywhere else.
  */
-export function resolveNarrowSwipeDate({
+export function resolveCalendarSwipeDate({
   date,
   view,
   dx,
   dy,
   inMonthAgenda,
+  startX,
+  viewportWidth,
   minDistance = 60,
+  edgeBezelPx = SWIPE_WEB_EDGE_BEZEL_EXCLUSION,
 }: {
   date: string;
   view: CalendarView;
   dx: number;
   dy: number;
   inMonthAgenda: boolean;
+  startX?: number;
+  viewportWidth?: number;
   minDistance?: number;
+  edgeBezelPx?: number;
 }): string | null {
+  if (
+    startX !== undefined &&
+    viewportWidth !== undefined &&
+    isTouchInViewportEdgeBezel(startX, viewportWidth, edgeBezelPx)
+  ) {
+    return null;
+  }
   if (Math.abs(dx) < minDistance || Math.abs(dx) < Math.abs(dy) * 1.5) return null;
   const direction: -1 | 1 = dx < 0 ? 1 : -1;
   if (view === 'month' && inMonthAgenda) return addDays(date, direction);
