@@ -8,9 +8,22 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"strings"
+	"time"
+	"unicode"
 
 	"github.com/tumbleweedlabs/outpost/internal/config"
 	"github.com/tumbleweedlabs/outpost/internal/outbound"
+)
+
+const (
+	providerUserAgent     = "Outpost"
+	maxResponseBytes      = 1 << 20 // 1 MiB
+	defaultSuggestTimeout = 4 * time.Second
+	defaultProbeTimeout   = 8 * time.Second
+	defaultSuggestLimit   = 8
+	maxSuggestLimit       = 15
+	maxPlaceIDBytes       = 512
 )
 
 var (
@@ -25,15 +38,15 @@ var (
 	ErrEndpointStatus = errors.New("outside location provider returned an error status")
 	// ErrInvalidResponse reports malformed or unexpected upstream JSON.
 	ErrInvalidResponse = errors.New("outside location provider returned an unexpected response")
+	// ErrInvalidPlaceID reports an empty or unsafe provider place identifier
+	// rejected before making an upstream HTTP request.
+	ErrInvalidPlaceID = errors.New("invalid outside location place_id")
 	// ErrRequestFailed reports a transport/network failure without echoing any
 	// URL, query string, or credential.
 	ErrRequestFailed = errors.New("outside location provider request failed")
 	// ErrRetrieveNotSupported reports that the active provider is single-step
 	// (such as Photon) and does not use the place-retrieve endpoint.
 	ErrRetrieveNotSupported = errors.New("this location provider returns full addresses directly and does not require place retrieval")
-	// ErrProviderNotImplemented reports a configured provider whose adapter has
-	// not been registered yet.
-	ErrProviderNotImplemented = errors.New("this outside location provider is not yet available on this server")
 	// ErrProviderMismatch reports that a retrieve request named a provider that
 	// does not match the Instance's active configured provider.
 	ErrProviderMismatch = errors.New("requested location provider does not match the active Instance configuration")
@@ -148,4 +161,34 @@ func SanitizeHTTPError(err error) error {
 	default:
 		return ErrRequestFailed
 	}
+}
+
+// validatePlaceID trims and vets an opaque provider place identifier before
+// embedding it in an upstream URL path segment, rejecting path separators,
+// traversal segments, query/fragment delimiters, whitespace, and control chars.
+func validatePlaceID(raw string) (string, error) {
+	id := strings.TrimSpace(raw)
+	if id == "" || len(id) > maxPlaceIDBytes || id == "." || id == ".." {
+		return "", ErrInvalidPlaceID
+	}
+	for _, r := range id {
+		if unicode.IsControl(r) || unicode.IsSpace(r) {
+			return "", ErrInvalidPlaceID
+		}
+		switch r {
+		case '/', '\\', '?', '#':
+			return "", ErrInvalidPlaceID
+		}
+	}
+	return id, nil
+}
+
+// sanitizeSessionToken trims an optional opaque client session token and drops
+// malformed values (control characters or oversize strings).
+func sanitizeSessionToken(raw string) string {
+	tok := strings.TrimSpace(raw)
+	if tok == "" || len(tok) > 128 || strings.ContainsFunc(tok, unicode.IsControl) {
+		return ""
+	}
+	return tok
 }

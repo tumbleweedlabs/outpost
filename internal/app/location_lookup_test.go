@@ -10,6 +10,7 @@ import (
 	"crypto/x509/pkix"
 	"encoding/json"
 	"errors"
+	"io"
 	"math/big"
 	"net"
 	"net/http"
@@ -699,5 +700,579 @@ func TestAdminLocationLookupSettingsSecurityAndAuditHTTP(t *testing.T) {
 	}
 	if strings.Contains(f.ti.Logs.String(), secretKey) {
 		t.Fatal("server logs leaked plaintext api_key")
+	}
+}
+
+func TestOutsideLocationAdaptersWithProviderNetworkHTTP(t *testing.T) {
+	t.Parallel()
+
+	type adapterCase struct {
+		name                 string
+		provider             config.LocationLookupProvider
+		host                 string
+		apiKey               string
+		wantAttributionLabel string
+		twoStep              bool
+		wantPlaceID          string
+		newHandler           func(mode *atomic.Value, hits *atomic.Int32, checkSuggest func(*http.Request, []byte), checkRetrieve func(*http.Request)) http.Handler
+		assertSuggestReq     func(t *testing.T, r *http.Request, body []byte, query, sessionToken, apiKey string)
+		assertRetrieveReq    func(t *testing.T, r *http.Request, placeID, sessionToken, apiKey string)
+	}
+
+	const (
+		sessionToken = "f47ac10b-58cc-4372-a567-0e02b2c3d479"
+		wantBusiness = "Tamarind Tree, 1036 S Jackson St, Seattle, WA 98104"
+	)
+
+	cases := []adapterCase{
+		{
+			name:                 "photon_public",
+			provider:             config.LocationLookupProviderPhotonPublic,
+			host:                 "photon.komoot.io",
+			wantAttributionLabel: "Suggestions from Photon",
+			twoStep:              false,
+			newHandler: func(mode *atomic.Value, hits *atomic.Int32, checkSuggest func(*http.Request, []byte), _ func(*http.Request)) http.Handler {
+				return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					hits.Add(1)
+					if checkSuggest != nil {
+						checkSuggest(r, nil)
+					}
+					switch mode.Load().(string) {
+					case "redirect":
+						http.Redirect(w, r, "https://evil.example.com/steal", http.StatusFound)
+						return
+					case "error_echo":
+						w.WriteHeader(http.StatusBadGateway)
+						_, _ = w.Write([]byte("photon error echo " + r.URL.RawQuery))
+						return
+					}
+					w.Header().Set("Content-Type", "application/json")
+					_ = json.NewEncoder(w).Encode(map[string]any{
+						"type": "FeatureCollection",
+						"features": []map[string]any{
+							{
+								"type": "Feature",
+								"properties": map[string]any{
+									"name":        "Tamarind Tree",
+									"housenumber": "1036",
+									"street":      "S Jackson St",
+									"city":        "Seattle",
+									"state":       "WA",
+									"postcode":    "98104",
+								},
+							},
+						},
+					})
+				})
+			},
+			assertSuggestReq: func(t *testing.T, r *http.Request, _ []byte, query, _, _ string) {
+				t.Helper()
+				if r.URL.Path != "/api" || r.URL.Query().Get("q") != query {
+					t.Fatalf("photon suggest = %s %s?%s", r.Method, r.URL.Path, r.URL.RawQuery)
+				}
+				for k := range r.URL.Query() {
+					if k != "q" && k != "limit" {
+						t.Fatalf("photon sent unexpected param %q (must be typed text only)", k)
+					}
+				}
+				if r.Header.Get("Referer") != "" {
+					t.Fatalf("photon Referer = %q, want empty", r.Header.Get("Referer"))
+				}
+			},
+		},
+		{
+			name:                 "google_places",
+			provider:             config.LocationLookupProviderGooglePlaces,
+			host:                 "places.googleapis.com",
+			apiKey:               "AIza-http-table-secret-google-key-5519",
+			wantAttributionLabel: "Suggestions from Google",
+			twoStep:              true,
+			wantPlaceID:          "ChIJ_TamarindTree_Seattle",
+			newHandler: func(mode *atomic.Value, hits *atomic.Int32, checkSuggest func(*http.Request, []byte), checkRetrieve func(*http.Request)) http.Handler {
+				return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					hits.Add(1)
+					body, _ := io.ReadAll(r.Body)
+					if r.URL.Path == "/v1/places:autocomplete" && checkSuggest != nil {
+						checkSuggest(r, body)
+					}
+					if strings.HasPrefix(r.URL.Path, "/v1/places/") && checkRetrieve != nil {
+						checkRetrieve(r)
+					}
+					switch mode.Load().(string) {
+					case "redirect":
+						http.Redirect(w, r, "https://evil.example.com/steal", http.StatusFound)
+						return
+					case "unauthorized":
+						w.WriteHeader(http.StatusForbidden)
+						_, _ = w.Write([]byte("denied key=" + r.Header.Get("X-Goog-Api-Key")))
+						return
+					case "error_echo":
+						w.WriteHeader(http.StatusBadGateway)
+						_, _ = w.Write([]byte("google error key=" + r.Header.Get("X-Goog-Api-Key") + " body=" + string(body)))
+						return
+					}
+					w.Header().Set("Content-Type", "application/json")
+					if r.Method == http.MethodPost && r.URL.Path == "/v1/places:autocomplete" {
+						_ = json.NewEncoder(w).Encode(map[string]any{
+							"suggestions": []map[string]any{
+								{
+									"placePrediction": map[string]any{
+										"placeId": "ChIJ_TamarindTree_Seattle",
+										"text":    map[string]any{"text": "Tamarind Tree, Seattle, WA"},
+										"structuredFormat": map[string]any{
+											"mainText":      map[string]any{"text": "Tamarind Tree"},
+											"secondaryText": map[string]any{"text": "S Jackson St, Seattle, WA"},
+										},
+									},
+								},
+							},
+						})
+						return
+					}
+					if r.Method == http.MethodGet && r.URL.Path == "/v1/places/ChIJ_TamarindTree_Seattle" {
+						_ = json.NewEncoder(w).Encode(map[string]any{
+							"displayName":      map[string]any{"text": "Tamarind Tree"},
+							"formattedAddress": "1036 S Jackson St, Seattle, WA 98104",
+						})
+						return
+					}
+					w.WriteHeader(http.StatusNotFound)
+				})
+			},
+			assertSuggestReq: func(t *testing.T, r *http.Request, body []byte, query, tok, apiKey string) {
+				t.Helper()
+				if r.Method != http.MethodPost || r.URL.Path != "/v1/places:autocomplete" {
+					t.Fatalf("google suggest = %s %s", r.Method, r.URL.Path)
+				}
+				if r.Header.Get("X-Goog-Api-Key") != apiKey {
+					t.Fatalf("google suggest X-Goog-Api-Key mismatch")
+				}
+				if fm := r.Header.Get("X-Goog-FieldMask"); fm == "" || strings.Contains(fm, "*") {
+					t.Fatalf("google suggest X-Goog-FieldMask must be explicit and lean, got %q", fm)
+				}
+				if r.Header.Get("Referer") != "" {
+					t.Fatalf("google suggest Referer = %q, want empty", r.Header.Get("Referer"))
+				}
+				var parsed map[string]any
+				if err := json.Unmarshal(body, &parsed); err != nil {
+					t.Fatalf("decode google suggest body: %v", err)
+				}
+				if len(parsed) != 2 || parsed["input"] != query || parsed["sessionToken"] != tok {
+					t.Fatalf("google suggest body = %+v, want strictly input + sessionToken (zero GPS/bias)", parsed)
+				}
+			},
+			assertRetrieveReq: func(t *testing.T, r *http.Request, placeID, tok, apiKey string) {
+				t.Helper()
+				if r.Method != http.MethodGet || r.URL.Path != "/v1/places/"+placeID || r.URL.RawQuery != "sessionToken="+tok {
+					t.Fatalf("google retrieve = %s %s?%s", r.Method, r.URL.Path, r.URL.RawQuery)
+				}
+				if r.Header.Get("X-Goog-Api-Key") != apiKey {
+					t.Fatalf("google retrieve X-Goog-Api-Key mismatch")
+				}
+				if r.Header.Get("X-Goog-FieldMask") != "displayName,formattedAddress" {
+					t.Fatalf("google retrieve X-Goog-FieldMask = %q, want displayName,formattedAddress", r.Header.Get("X-Goog-FieldMask"))
+				}
+				if r.Header.Get("Referer") != "" {
+					t.Fatalf("google retrieve Referer = %q, want empty", r.Header.Get("Referer"))
+				}
+			},
+		},
+		{
+			name:                 "mapbox",
+			provider:             config.LocationLookupProviderMapbox,
+			host:                 "api.mapbox.com",
+			apiKey:               "pk.eyJ1IjoiaHR0cC10YWJsZS1tYXBib3gtc2VjcmV0LTg4MjEifQ.fake",
+			wantAttributionLabel: "Suggestions from Mapbox",
+			twoStep:              true,
+			wantPlaceID:          "dXJuOm1ieHBvaTp0YW1hcmluZHRyZWU",
+			newHandler: func(mode *atomic.Value, hits *atomic.Int32, checkSuggest func(*http.Request, []byte), checkRetrieve func(*http.Request)) http.Handler {
+				return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					hits.Add(1)
+					if r.URL.Path == "/search/searchbox/v1/suggest" && checkSuggest != nil {
+						checkSuggest(r, nil)
+					}
+					if strings.HasPrefix(r.URL.Path, "/search/searchbox/v1/retrieve/") && checkRetrieve != nil {
+						checkRetrieve(r)
+					}
+					switch mode.Load().(string) {
+					case "redirect":
+						http.Redirect(w, r, "https://evil.example.com/steal", http.StatusFound)
+						return
+					case "unauthorized":
+						w.WriteHeader(http.StatusUnauthorized)
+						_, _ = w.Write([]byte("invalid token=" + r.URL.Query().Get("access_token")))
+						return
+					case "error_echo":
+						w.WriteHeader(http.StatusBadGateway)
+						_, _ = w.Write([]byte("mapbox error " + r.URL.RawQuery))
+						return
+					}
+					if r.URL.Query().Get("session_token") == "" {
+						w.WriteHeader(http.StatusBadRequest)
+						_, _ = w.Write([]byte(`{"message":"session_token is required"}`))
+						return
+					}
+					w.Header().Set("Content-Type", "application/json")
+					if r.Method == http.MethodGet && r.URL.Path == "/search/searchbox/v1/suggest" {
+						_ = json.NewEncoder(w).Encode(map[string]any{
+							"suggestions": []map[string]any{
+								{
+									"mapbox_id":       "dXJuOm1ieHBvaTp0YW1hcmluZHRyZWU",
+									"name":            "Tamarind Tree",
+									"address":         "1036 S Jackson St",
+									"full_address":    "1036 S Jackson St, Seattle, WA 98104",
+									"place_formatted": "Seattle, WA 98104",
+									"feature_type":    "poi",
+								},
+							},
+						})
+						return
+					}
+					if r.Method == http.MethodGet && r.URL.Path == "/search/searchbox/v1/retrieve/dXJuOm1ieHBvaTp0YW1hcmluZHRyZWU" {
+						_ = json.NewEncoder(w).Encode(map[string]any{
+							"type": "FeatureCollection",
+							"features": []map[string]any{
+								{
+									"type": "Feature",
+									"properties": map[string]any{
+										"name":            "Tamarind Tree",
+										"address":         "1036 S Jackson St",
+										"full_address":    "1036 S Jackson St, Seattle, WA 98104",
+										"place_formatted": "Seattle, WA 98104",
+										"feature_type":    "poi",
+									},
+								},
+							},
+						})
+						return
+					}
+					w.WriteHeader(http.StatusNotFound)
+				})
+			},
+			assertSuggestReq: func(t *testing.T, r *http.Request, _ []byte, query, tok, apiKey string) {
+				t.Helper()
+				if r.Method != http.MethodGet || r.URL.Path != "/search/searchbox/v1/suggest" {
+					t.Fatalf("mapbox suggest = %s %s", r.Method, r.URL.Path)
+				}
+				q := r.URL.Query()
+				if q.Get("q") != query || q.Get("types") != "poi,address,place,locality,neighborhood,street,postcode" || q.Get("session_token") != tok || q.Get("access_token") != apiKey {
+					t.Fatalf("mapbox suggest query = %v", q)
+				}
+				for k := range q {
+					switch k {
+					case "q", "types", "session_token", "access_token", "limit":
+					default:
+						t.Fatalf("mapbox sent unexpected param %q (must be typed text only)", k)
+					}
+				}
+				if r.Header.Get("Referer") != "" {
+					t.Fatalf("mapbox suggest Referer = %q, want empty", r.Header.Get("Referer"))
+				}
+			},
+			assertRetrieveReq: func(t *testing.T, r *http.Request, placeID, tok, apiKey string) {
+				t.Helper()
+				if r.Method != http.MethodGet || r.URL.Path != "/search/searchbox/v1/retrieve/"+placeID {
+					t.Fatalf("mapbox retrieve = %s %s", r.Method, r.URL.Path)
+				}
+				q := r.URL.Query()
+				if q.Get("session_token") != tok || q.Get("access_token") != apiKey || len(q) != 2 {
+					t.Fatalf("mapbox retrieve query = %v", q)
+				}
+				if r.Header.Get("Referer") != "" {
+					t.Fatalf("mapbox retrieve Referer = %q, want empty", r.Header.Get("Referer"))
+				}
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			var (
+				mode          atomic.Value
+				providerHits  atomic.Int32
+				evilHits      atomic.Int32
+				reqMu         sync.Mutex
+				lastSuggestR  *http.Request
+				lastSuggestB  []byte
+				lastRetrieveR *http.Request
+			)
+			mode.Store("ok")
+
+			handler := tc.newHandler(
+				&mode,
+				&providerHits,
+				func(r *http.Request, body []byte) {
+					reqMu.Lock()
+					lastSuggestR = r.Clone(context.Background())
+					lastSuggestB = append([]byte(nil), body...)
+					reqMu.Unlock()
+				},
+				func(r *http.Request) {
+					reqMu.Lock()
+					lastRetrieveR = r.Clone(context.Background())
+					reqMu.Unlock()
+				},
+			)
+			evilHandler := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				evilHits.Add(1)
+				w.WriteHeader(http.StatusOK)
+			})
+
+			// Issue a single CA/cert trusting both the canonical provider host and
+			// evil.example.com so redirect rejection is proven to be policy-enforced,
+			// not a TLS verification error.
+			providerSrv, roots := newLocationCertTLSServer(t, []string{tc.host, "evil.example.com"}, handler)
+			evilSrv := httptest.NewUnstartedServer(evilHandler)
+			evilSrv.TLS = providerSrv.TLS.Clone()
+			evilSrv.StartTLS()
+			t.Cleanup(evilSrv.Close)
+
+			netHook := outbound.Network{
+				RootCAs: roots,
+				LookupIP: func(_ context.Context, _, host string) ([]netip.Addr, error) {
+					switch host {
+					case tc.host + ".":
+						return []netip.Addr{netip.MustParseAddr("93.184.216.34")}, nil
+					case "evil.example.com.":
+						return []netip.Addr{netip.MustParseAddr("198.51.100.42")}, nil
+					default:
+						return nil, errors.New("unexpected host: " + host)
+					}
+				},
+				Dial: func(ctx context.Context, network, address string) (net.Conn, error) {
+					host, _, _ := net.SplitHostPort(address)
+					if host == "198.51.100.42" {
+						return (&net.Dialer{}).DialContext(ctx, network, evilSrv.Listener.Addr().String())
+					}
+					return (&net.Dialer{}).DialContext(ctx, network, providerSrv.Listener.Addr().String())
+				},
+			}
+
+			f := newIsolationFixture(t, testutil.WithProviderNetwork(netHook))
+			stepUpAccount(t, f.ti, f.adminCookie, isolationPassword)
+			headers := sameOriginHeaders(f.ti)
+
+			// Seed one local Calendar event to verify local-first ordering.
+			cal := createCalendarHTTP(t, f)
+			_ = createCalendarEventHTTP(t, f, map[string]any{
+				"calendar_id": cal.ID,
+				"summary":     "Lunch",
+				"location":    "Tamarind Local Kitchen",
+				"start":       "2027-04-01T12:00:00",
+				"end":         "2027-04-01T13:00:00",
+			}, "")
+
+			// 1. Save provider + encrypted API key (when applicable).
+			patchBody := map[string]any{
+				"enabled":  true,
+				"provider": string(tc.provider),
+			}
+			if tc.apiKey != "" {
+				patchBody["api_key"] = tc.apiKey
+			}
+			resp, body := doJSONReq(t, f.ti, http.MethodPatch, adminLocationLookupPath, patchBody, f.adminCookie, headers)
+			assertAccountStatus(t, resp, body, http.StatusOK, "")
+			if tc.apiKey != "" && strings.Contains(string(body), tc.apiKey) {
+				t.Fatalf("PATCH response echoed plaintext api_key")
+			}
+
+			// 2. "Test lookup" probe uses the configured encrypted API key (empty request body).
+			resp, body = doJSONReq(t, f.ti, http.MethodPost, adminLocationLookupTestPath, map[string]any{}, f.adminCookie, headers)
+			assertAccountStatus(t, resp, body, http.StatusOK, "")
+			probe := decodeIsolation[settings.LocationLookupTestResult](t, body)
+			if !probe.OK || probe.Provider != tc.provider || probe.ResultCount != 1 || probe.SampleLocation == "" {
+				t.Fatalf("%s saved-key probe = %+v", tc.name, probe)
+			}
+
+			// 2b. Unauthorized probe (for key-using providers) returns unauthorized and never echoes the key.
+			if tc.apiKey != "" {
+				mode.Store("unauthorized")
+				resp, body = doJSONReq(t, f.ti, http.MethodPost, adminLocationLookupTestPath, map[string]any{}, f.adminCookie, headers)
+				assertAccountStatus(t, resp, body, http.StatusOK, "")
+				badProbe := decodeIsolation[settings.LocationLookupTestResult](t, body)
+				if badProbe.OK || badProbe.ErrorCode != "unauthorized" || strings.Contains(string(body), tc.apiKey) {
+					t.Fatalf("%s unauthorized probe = %+v", tc.name, badProbe)
+				}
+				mode.Store("ok")
+			}
+
+			// 2c. Top-level external_lookups.enabled = false blocks Probe with zero dials.
+			resp, body = doJSONReq(t, f.ti, http.MethodPatch, "/api/v1/admin/settings", map[string]any{
+				"external_lookups_enabled": false,
+			}, f.adminCookie, headers)
+			assertAccountStatus(t, resp, body, http.StatusOK, "")
+			beforeDisabledProbe := providerHits.Load()
+			resp, body = doJSONReq(t, f.ti, http.MethodPost, adminLocationLookupTestPath, map[string]any{}, f.adminCookie, headers)
+			assertAccountStatus(t, resp, body, http.StatusOK, "")
+			disabledProbe := decodeIsolation[settings.LocationLookupTestResult](t, body)
+			if disabledProbe.OK || disabledProbe.ErrorCode != "external_lookups_disabled" || providerHits.Load() != beforeDisabledProbe {
+				t.Fatalf("%s disabled probe = %+v (dials=%d)", tc.name, disabledProbe, providerHits.Load()-beforeDisabledProbe)
+			}
+			resp, body = doJSONReq(t, f.ti, http.MethodPatch, "/api/v1/admin/settings", map[string]any{
+				"external_lookups_enabled": true,
+			}, f.adminCookie, headers)
+			assertAccountStatus(t, resp, body, http.StatusOK, "")
+
+			// 3. Suggest: typed text + session_token, local hit first, outside hit appended with attribution.
+			const suggestQuery = "Tamarind"
+			suggestURL := calendarLocationSuggestionsRoute + "?q=" + url.QueryEscape(suggestQuery) + "&session_token=" + url.QueryEscape(sessionToken)
+			resp, body = doJSONReq(t, f.ti, http.MethodGet, suggestURL, nil, f.aliceCookie, nil)
+			assertAccountStatus(t, resp, body, http.StatusOK, "")
+			sugg := decodeIsolation[httpapi.CalendarLocationSuggestionsResponse](t, body)
+			if !sugg.OutsideEnabled || sugg.ProviderAttribution == nil ||
+				sugg.ProviderAttribution.Provider != string(tc.provider) ||
+				sugg.ProviderAttribution.Label != tc.wantAttributionLabel {
+				t.Fatalf("%s suggestions metadata = (outside=%v attr=%+v)", tc.name, sugg.OutsideEnabled, sugg.ProviderAttribution)
+			}
+			if len(sugg.Items) != 2 || sugg.Items[0].Source != "past_event" || sugg.Items[1].Source != "outside" {
+				t.Fatalf("%s items = %+v, want [past_event, outside]", tc.name, sugg.Items)
+			}
+			reqMu.Lock()
+			gotSuggestR, gotSuggestB := lastSuggestR, append([]byte(nil), lastSuggestB...)
+			reqMu.Unlock()
+			tc.assertSuggestReq(t, gotSuggestR, gotSuggestB, suggestQuery, sessionToken, tc.apiKey)
+
+			// 4. Retrieve contract & clean "Name, Street Address" formatting.
+			outsideItem := sugg.Items[1]
+			if tc.twoStep {
+				if outsideItem.Retrieve == nil ||
+					outsideItem.Retrieve.Provider != string(tc.provider) ||
+					outsideItem.Retrieve.PlaceID != tc.wantPlaceID ||
+					outsideItem.Retrieve.SessionToken != sessionToken {
+					t.Fatalf("%s outside retrieve ref = %+v", tc.name, outsideItem.Retrieve)
+				}
+
+				resp, body = doJSONReq(t, f.ti, http.MethodPost, calendarLocationRetrieveRoute, map[string]any{
+					"provider":      outsideItem.Retrieve.Provider,
+					"place_id":      outsideItem.Retrieve.PlaceID,
+					"session_token": outsideItem.Retrieve.SessionToken,
+				}, f.aliceCookie, headers)
+				assertAccountStatus(t, resp, body, http.StatusOK, "")
+				ret := decodeIsolation[httpapi.CalendarLocationRetrieveResponse](t, body)
+				if ret.Value != wantBusiness || ret.Label != "Tamarind Tree" || ret.Subtitle != "1036 S Jackson St, Seattle, WA 98104" ||
+					ret.ProviderAttribution == nil || ret.ProviderAttribution.Provider != string(tc.provider) ||
+					ret.ProviderAttribution.Label != tc.wantAttributionLabel {
+					t.Fatalf("%s retrieve response = %+v", tc.name, ret)
+				}
+				reqMu.Lock()
+				gotRetrieveR := lastRetrieveR
+				reqMu.Unlock()
+				tc.assertRetrieveReq(t, gotRetrieveR, tc.wantPlaceID, sessionToken, tc.apiKey)
+
+				// Unsafe place_id rejected with 422 invalid_place_id and zero upstream hits.
+				beforeInvalidID := providerHits.Load()
+				resp, body = doJSONReq(t, f.ti, http.MethodPost, calendarLocationRetrieveRoute, map[string]any{
+					"provider":      string(tc.provider),
+					"place_id":      "../etc/passwd",
+					"session_token": sessionToken,
+				}, f.aliceCookie, headers)
+				assertAccountStatus(t, resp, body, http.StatusUnprocessableEntity, "invalid_place_id")
+				if providerHits.Load() != beforeInvalidID {
+					t.Fatalf("%s invalid place_id triggered %d hits, want 0", tc.name, providerHits.Load()-beforeInvalidID)
+				}
+			} else {
+				if outsideItem.Retrieve != nil || outsideItem.Value != wantBusiness {
+					t.Fatalf("%s single-step outside item = %+v", tc.name, outsideItem)
+				}
+				beforePhotonRet := providerHits.Load()
+				resp, body = doJSONReq(t, f.ti, http.MethodPost, calendarLocationRetrieveRoute, map[string]any{
+					"provider": string(tc.provider),
+					"place_id": "any",
+				}, f.aliceCookie, headers)
+				assertAccountStatus(t, resp, body, http.StatusUnprocessableEntity, "location_retrieve_not_supported")
+				if providerHits.Load() != beforePhotonRet {
+					t.Fatalf("%s single-step retrieve triggered upstream hits", tc.name)
+				}
+			}
+
+			// 5. Redirect rejection with ZERO requests / ZERO credentials to redirect target.
+			mode.Store("redirect")
+			f.ti.Clock.Advance(5 * time.Second)
+			secretRedirectQuery := "Tamarind secret-redirect-marker-" + tc.name
+			resp, body = doJSONReq(t, f.ti, http.MethodGet,
+				calendarLocationSuggestionsRoute+"?q="+url.QueryEscape(secretRedirectQuery)+"&session_token="+url.QueryEscape(sessionToken),
+				nil, f.aliceCookie, nil)
+			assertAccountStatus(t, resp, body, http.StatusOK, "")
+			redirSugg := decodeIsolation[httpapi.CalendarLocationSuggestionsResponse](t, body)
+			for _, it := range redirSugg.Items {
+				if it.Source == "outside" {
+					t.Fatalf("%s redirect suggest unexpectedly returned outside hit: %+v", tc.name, it)
+				}
+			}
+			if tc.twoStep {
+				resp, body = doJSONReq(t, f.ti, http.MethodPost, calendarLocationRetrieveRoute, map[string]any{
+					"provider":      string(tc.provider),
+					"place_id":      tc.wantPlaceID,
+					"session_token": sessionToken,
+				}, f.aliceCookie, headers)
+				assertAccountStatus(t, resp, body, http.StatusBadGateway, "outside_location_unavailable")
+				if tc.apiKey != "" && strings.Contains(string(body), tc.apiKey) {
+					t.Fatalf("%s redirect retrieve error body leaked api_key", tc.name)
+				}
+			}
+			if evilHits.Load() != 0 {
+				t.Fatalf("%s redirect target received %d requests, want 0 (credentials must never leak across redirects)", tc.name, evilHits.Load())
+			}
+
+			// 6. Upstream 502 error echoing key + query never leaks into HTTP responses, logs, or audit.
+			mode.Store("error_echo")
+			f.ti.Clock.Advance(5 * time.Second)
+			secretErrorQuery := "Tamarind secret-error-marker-" + tc.name
+			resp, body = doJSONReq(t, f.ti, http.MethodGet,
+				calendarLocationSuggestionsRoute+"?q="+url.QueryEscape(secretErrorQuery)+"&session_token="+url.QueryEscape(sessionToken),
+				nil, f.aliceCookie, nil)
+			assertAccountStatus(t, resp, body, http.StatusOK, "")
+			if strings.Contains(string(body), secretErrorQuery) || (tc.apiKey != "" && strings.Contains(string(body), tc.apiKey)) {
+				t.Fatalf("%s error suggest body leaked sensitive data", tc.name)
+			}
+			if tc.twoStep {
+				resp, body = doJSONReq(t, f.ti, http.MethodPost, calendarLocationRetrieveRoute, map[string]any{
+					"provider":      string(tc.provider),
+					"place_id":      tc.wantPlaceID,
+					"session_token": sessionToken,
+				}, f.aliceCookie, headers)
+				assertAccountStatus(t, resp, body, http.StatusBadGateway, "outside_location_unavailable")
+				if tc.apiKey != "" && strings.Contains(string(body), tc.apiKey) {
+					t.Fatalf("%s error retrieve body leaked api_key", tc.name)
+				}
+			}
+
+			// 7. Zero API-key and zero-query redaction across server logs and SQLite audit_logs.
+			logs := f.ti.Logs.String()
+			for _, secret := range []string{tc.apiKey, secretRedirectQuery, secretErrorQuery} {
+				if secret == "" {
+					continue
+				}
+				if strings.Contains(logs, secret) {
+					t.Fatalf("%s server logs leaked sensitive string %q", tc.name, secret)
+				}
+			}
+
+			rows, err := f.ti.DB.Reader().QueryContext(t.Context(),
+				`SELECT action, metadata_json FROM audit_logs WHERE action LIKE 'admin.location_lookup_%' ORDER BY id ASC`,
+			)
+			if err != nil {
+				t.Fatalf("query audit_logs: %v", err)
+			}
+			defer rows.Close()
+			var auditCount int
+			for rows.Next() {
+				var action, meta string
+				if err := rows.Scan(&action, &meta); err != nil {
+					t.Fatalf("scan audit_logs: %v", err)
+				}
+				auditCount++
+				for _, secret := range []string{tc.apiKey, secretRedirectQuery, secretErrorQuery} {
+					if secret != "" && strings.Contains(meta, secret) {
+						t.Fatalf("%s audit log %s leaked sensitive string %q", tc.name, action, secret)
+					}
+				}
+			}
+			if auditCount == 0 {
+				t.Fatalf("%s expected admin.location_lookup_* audit log entries", tc.name)
+			}
+		})
 	}
 }

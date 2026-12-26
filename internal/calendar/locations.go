@@ -592,12 +592,12 @@ func (s *Service) RetrieveLocation(ctx context.Context, workspaceID string, para
 	})
 	if err != nil {
 		switch {
+		case errors.Is(err, locationlookup.ErrInvalidPlaceID):
+			return LocationRetrieveResult{}, httpx.NewProblem(422, "invalid_place_id", "Supply a valid place_id.")
 		case errors.Is(err, locationlookup.ErrProviderMismatch):
 			return LocationRetrieveResult{}, httpx.NewProblem(422, "location_provider_mismatch", err.Error())
 		case errors.Is(err, locationlookup.ErrRetrieveNotSupported):
 			return LocationRetrieveResult{}, httpx.NewProblem(422, "location_retrieve_not_supported", err.Error())
-		case errors.Is(err, locationlookup.ErrProviderNotImplemented):
-			return LocationRetrieveResult{}, httpx.NewProblem(501, "provider_not_supported", err.Error())
 		case errors.Is(err, locationlookup.ErrRateLimited):
 			return LocationRetrieveResult{}, httpx.NewProblem(429, "rate_limited", "Too many outside location lookups. Try again shortly.")
 		case errors.Is(err, context.Canceled):
@@ -655,12 +655,12 @@ func classifyOutsideLocationLogReason(err error) string {
 		return "unauthorized"
 	case errors.Is(err, locationlookup.ErrEndpointStatus):
 		return "endpoint_error"
+	case errors.Is(err, locationlookup.ErrInvalidPlaceID):
+		return "invalid_place_id"
 	case errors.Is(err, locationlookup.ErrInvalidResponse):
 		return "invalid_response"
 	case errors.Is(err, locationlookup.ErrNotConfigured):
 		return "not_configured"
-	case errors.Is(err, locationlookup.ErrProviderNotImplemented):
-		return "provider_not_supported"
 	case errors.Is(err, context.DeadlineExceeded):
 		return "timeout"
 	case errors.Is(err, context.Canceled):
