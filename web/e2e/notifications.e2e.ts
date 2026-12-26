@@ -288,6 +288,7 @@ test('aggregates Mail reconnect errors, DAV sync errors, and storage warnings wi
   await writeFile(join(userRoot, 'Files', 'archive.bin'), Buffer.alloc(1_050_000, 'a'));
   await bell.click();
   await expect(popover.getByTestId('notification-workspace-storage')).toContainText('reached your storage threshold', { timeout: 10_000 });
+  await expect(popover.getByTestId('notification-admin-storage')).toContainText('1 reached', { timeout: 10_000 });
 
   // Dismiss all clears all active alerts and removes the indicator dot.
   await popover.getByRole('button', { name: 'Dismiss all' }).click();

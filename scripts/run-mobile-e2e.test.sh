@@ -519,10 +519,198 @@ PY
     assert_not_contains "$warn_out" "Pre-approved iOS Simulator URL scheme com.tumbleweedlabs.outpost.dev:// via plist"
 }
 
+test_ios_keep_device_booted_and_driver_cleanup() {
+    local t="$scratch/$current"
+    local fake_bin="$t/bin"
+    local state_dir="$t/state"
+    local log_file="$t/calls.log"
+    local artifacts_dir="$t/artifacts"
+    local junit_out="$t/junit.xml"
+    local flow_file="$t/01-smoke.yaml"
+    mkdir -p "$artifacts_dir"
+    printf 'appId: com.tumbleweedlabs.outpost.dev\n---\n- launchApp\n' >"$flow_file"
+
+    make_fake_binaries "$fake_bin" "$state_dir"
+    cat >"$fake_bin/xcrun" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+printf 'xcrun %s\n' "$*" >>"$FAKE_LOG"
+if [[ ${1:-} == simctl && ${2:-} == list ]]; then
+    cat <<'LIST'
+== Devices ==
+-- iOS 18.2 --
+    iPhone 17 (BBBBBBBB-2222-3333-4444-555555555555) (Shutdown)
+LIST
+    exit 0
+fi
+exit 0
+EOF
+    chmod +x "$fake_bin/xcrun"
+
+    PATH="$fake_bin:$PATH" \
+    FAKE_LOG="$log_file" \
+    FAKE_STATE_DIR="$state_dir" \
+    "$script" \
+        --platform ios \
+        --device "BBBBBBBB-2222-3333-4444-555555555555" \
+        --skip-build \
+        --keep-device-booted \
+        --outpost-bin "$fake_bin/outpost" \
+        --seed-bin "$fake_bin/outpost-seed" \
+        --flows "$flow_file" \
+        --artifacts-dir "$artifacts_dir" \
+        --junit-out "$junit_out" >/dev/null 2>&1
+
+    local calls
+    calls=$(cat "$log_file")
+    assert_contains "$calls" "xcrun simctl terminate BBBBBBBB-2222-3333-4444-555555555555 dev.mobile.maestro-driver-iosUITests.xctrunner"
+    assert_not_contains "$calls" "xcrun simctl shutdown BBBBBBBB-2222-3333-4444-555555555555"
+
+    # Verify process-level cleanup kills a stand-in xcodebuild driver matching the
+    # target UDID while leaving an unrelated simulator's driver untouched.
+    local target_pid="" other_pid=""
+    python3 -c 'import os, time; time.sleep(60)' \
+        "xcodebuild" "test-without-building" \
+        "-xctestrun" "/tmp/maestro-driver-ios-config.xctestrun" \
+        "-destination" "id=BBBBBBBB-2222-3333-4444-555555555555" &
+    target_pid=$!
+    python3 -c 'import os, time; time.sleep(60)' \
+        "xcodebuild" "test-without-building" \
+        "-xctestrun" "/tmp/maestro-driver-ios-config.xctestrun" \
+        "-destination" "id=CCCCCCCC-9999-8888-7777-666666666666" &
+    other_pid=$!
+
+    local rc=0
+    PATH="$fake_bin:$PATH" \
+    FAKE_LOG="$log_file" \
+    FAKE_STATE_DIR="$state_dir" \
+    "$script" \
+        --platform ios \
+        --device "BBBBBBBB-2222-3333-4444-555555555555" \
+        --skip-build \
+        --keep-device-booted \
+        --outpost-bin "$fake_bin/outpost" \
+        --seed-bin "$fake_bin/outpost-seed" \
+        --flows "$flow_file" \
+        --artifacts-dir "$artifacts_dir" \
+        --junit-out "$junit_out" >/dev/null 2>&1 || rc=$?
+
+    local target_alive=0 other_alive=0
+    if kill -0 "$target_pid" 2>/dev/null; then
+        target_alive=1
+        kill -KILL "$target_pid" 2>/dev/null || true
+    fi
+    if kill -0 "$other_pid" 2>/dev/null; then
+        other_alive=1
+        kill -KILL "$other_pid" 2>/dev/null || true
+    fi
+    wait "$target_pid" 2>/dev/null || true
+    wait "$other_pid" 2>/dev/null || true
+
+    assert_eq "$rc" "0" "run-mobile-e2e should succeed"
+    assert_eq "$target_alive" "0" "target UDID xcodebuild driver should be terminated"
+    assert_eq "$other_alive" "1" "other UDID xcodebuild driver should survive"
+}
+
+test_ios_driver_timeout_retries_once_but_flow_failure_does_not() {
+    local t="$scratch/$current"
+    local fake_bin="$t/bin"
+    local state_dir="$t/state"
+    local log_file="$t/calls.log"
+    local artifacts_dir="$t/artifacts"
+    local junit_out="$t/junit.xml"
+    local flow_file="$t/01-smoke.yaml"
+    mkdir -p "$artifacts_dir"
+    printf 'appId: com.tumbleweedlabs.outpost.dev\n---\n- launchApp\n' >"$flow_file"
+
+    make_fake_binaries "$fake_bin" "$state_dir"
+    cat >"$fake_bin/xcrun" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+printf 'xcrun %s\n' "$*" >>"$FAKE_LOG"
+if [[ ${1:-} == simctl && ${2:-} == list ]]; then
+    cat <<'LIST'
+== Devices ==
+-- iOS 18.2 --
+    iPhone 17 (DDDDDDDD-1111-2222-3333-444444444444) (Booted)
+LIST
+    exit 0
+fi
+exit 0
+EOF
+    chmod +x "$fake_bin/xcrun"
+
+    # Attempt 1 fails with IOSDriverTimeoutException; attempt 2 succeeds.
+    cat >"$fake_bin/maestro" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+count_file="$FAKE_STATE_DIR/maestro-attempts"
+n=0
+if [[ -f $count_file ]]; then n=$(cat "$count_file"); fi
+n=$((n + 1))
+printf '%s\n' "$n" >"$count_file"
+printf 'maestro attempt=%s %s\n' "$n" "$*" >>"$FAKE_LOG"
+if [[ ${FAKE_MAESTRO_MODE:-} == timeout-once && $n -eq 1 ]]; then
+    echo "xcuitest.installer.LocalXCTestInstaller\$IOSDriverTimeoutException: iOS driver not ready in time" >&2
+    exit 1
+fi
+if [[ ${FAKE_MAESTRO_MODE:-} == flow-fail ]]; then
+    echo "Assertion is false: id: email-screen is visible" >&2
+    exit 1
+fi
+out_xml=""
+while (($# > 0)); do
+    if [[ $1 == --output ]]; then out_xml=$2; shift 2; else shift; fi
+done
+printf '<testsuites><testsuite name="ok" tests="1" failures="0"/></testsuites>\n' >"$out_xml"
+EOF
+    chmod +x "$fake_bin/maestro"
+
+    local out=""
+    out=$(FAKE_MAESTRO_MODE=timeout-once \
+    PATH="$fake_bin:$PATH" \
+    FAKE_LOG="$log_file" \
+    FAKE_STATE_DIR="$state_dir" \
+    "$script" \
+        --platform ios \
+        --device "DDDDDDDD-1111-2222-3333-444444444444" \
+        --skip-build \
+        --outpost-bin "$fake_bin/outpost" \
+        --seed-bin "$fake_bin/outpost-seed" \
+        --flows "$flow_file" \
+        --artifacts-dir "$artifacts_dir" \
+        --junit-out "$junit_out" 2>&1)
+
+    assert_contains "$out" "cleaning up driver and retrying once"
+    assert_eq "$(cat "$state_dir/maestro-attempts")" "2" "IOSDriverTimeoutException should retry once"
+
+    # Real flow assertion failure must NOT retry.
+    rm -f "$state_dir/maestro-attempts"
+    local rc=0
+    FAKE_MAESTRO_MODE=flow-fail \
+    PATH="$fake_bin:$PATH" \
+    FAKE_LOG="$log_file" \
+    FAKE_STATE_DIR="$state_dir" \
+    "$script" \
+        --platform ios \
+        --device "DDDDDDDD-1111-2222-3333-444444444444" \
+        --skip-build \
+        --outpost-bin "$fake_bin/outpost" \
+        --seed-bin "$fake_bin/outpost-seed" \
+        --flows "$flow_file" \
+        --artifacts-dir "$artifacts_dir" \
+        --junit-out "$junit_out" >/dev/null 2>&1 || rc=$?
+
+    assert_eq "$rc" "1" "flow assertion failure should exit non-zero"
+    assert_eq "$(cat "$state_dir/maestro-attempts")" "1" "flow assertion failure must not retry"
+}
+
 run_case "cli_validation" test_cli_validation
 run_case "ios_runner_e2e_certs_and_teardown" test_ios_runner_e2e_certs_and_teardown
 run_case "ios_autofill_profile_disabled_before_boot" test_ios_autofill_profile_disabled_before_boot
 run_case "ios_scheme_approval_plist_fallback" test_ios_scheme_approval_plist_fallback
+run_case "ios_keep_device_booted_and_driver_cleanup" test_ios_keep_device_booted_and_driver_cleanup
+run_case "ios_driver_timeout_retries_once_but_flow_failure_does_not" test_ios_driver_timeout_retries_once_but_flow_failure_does_not
 run_case "android_runner_device_selection_tags_and_failure_teardown" test_android_runner_device_selection_tags_and_failure_teardown
 run_case "shellcheck_and_syntax" lint
 

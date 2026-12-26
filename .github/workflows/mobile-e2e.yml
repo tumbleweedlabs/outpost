@@ -414,6 +414,7 @@ jobs:
             SIM_UDID=$(xcrun simctl list devices available | sed -nE 's/.*iPhone[^()]*\(([0-9A-Fa-f-]{36})\) \(Shutdown\).*/\2/p' | head -n 1 || true)
           fi
           test -n "${SIM_UDID:-}"
+          trap 'xcrun simctl shutdown "$SIM_UDID" >/dev/null 2>&1 || true' EXIT
           args=(
             --platform ios
             --device "$SIM_UDID"
@@ -423,8 +424,14 @@ jobs:
             --artifacts-dir "$ARTIFACTS_DIR"
             --junit-out "${ARTIFACTS_DIR}/maestro-junit.xml"
             --test-suite-name mobile-e2e-ios
-            --shutdown-device
           )
+          if [[ "${RUN_COMPAT_SMOKE:-false}" == "true" ]]; then
+            # Keep the simulator booted across Showcase -> compat-smoke so pass 2
+            # skips a cold reboot; the EXIT trap above guarantees shutdown.
+            args+=(--keep-device-booted)
+          else
+            args+=(--shutdown-device)
+          fi
           if [[ -n "${INCLUDE_TAGS:-}" ]]; then
             args+=(--include-tags "$INCLUDE_TAGS")
           fi
