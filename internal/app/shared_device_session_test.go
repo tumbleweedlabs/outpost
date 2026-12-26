@@ -3,6 +3,7 @@ package app_test
 import (
 	"bufio"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"net/http"
 	"strings"
@@ -427,10 +428,7 @@ func TestSharedDeviceCloseGraceBeaconAndReloadCancellation(t *testing.T) {
 	rSweep, bSweep := doJSONReq(t, f.ti, http.MethodPost, "/api/v1/auth/shared-session/closing", nil, sweepCookie, headers)
 	assertAccountStatus(t, rSweep, bSweep, http.StatusNoContent, "")
 	f.ti.Clock.Advance(auth.SharedDeviceCloseGraceDuration)
-	swept, err := f.ti.Instance.Auth().SweepExpiredSharedDeviceSessions(t.Context())
-	if err != nil || swept != 1 {
-		t.Fatalf("SweepExpiredSharedDeviceSessions = (%d, %v), want (1, nil)", swept, err)
-	}
+	assertSessionSweptRevoked(t, f.ti, sweepSess.ID, sweepCookie, "closing grace")
 	if err := f.ti.DB.Reader().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM push_subscriptions WHERE session_id = ?`, sweepSess.ID).Scan(&remainingPush); err != nil || remainingPush != 0 {
 		t.Fatalf("swept closing session push_subscriptions count = (%d, %v), want 0", remainingPush, err)
 	}
@@ -1082,18 +1080,13 @@ func TestSharedDevicePendingOIDCAndProviderOAuthSurvivesCloseBeacon(t *testing.T
 	assertAccountStatus(t, logoutResp, logoutBody, http.StatusNoContent, "")
 
 	// 2. Abandoned OIDC flow: once the 5m OIDC flow expires, normal close revocation resumes!
-	abandonedCookie, _ := loginCookieWithSharedDevice(t, ti, "admin@example.test", password, true)
+	abandonedCookie, abandonedSess := loginCookieWithSharedDevice(t, ti, "admin@example.test", password, true)
 	_ = idp.start(t, ti, "/api/v1/auth/oidc/step-up", abandonedCookie)
 	rAb, bAb := doJSONReq(t, ti, http.MethodPost, "/api/v1/auth/shared-session/closing", nil, abandonedCookie, headers)
 	assertAccountStatus(t, rAb, bAb, http.StatusNoContent, "")
 
 	ti.Clock.Advance(6 * time.Minute) // past 5m OIDC flow lifetime, still inside 10m idle timeout
-	swept, err = ti.Instance.Auth().SweepExpiredSharedDeviceSessions(t.Context())
-	if err != nil || swept != 1 {
-		t.Fatalf("SweepExpiredSharedDeviceSessions after abandoned OIDC flow expired = (%d, %v), want (1, nil)", swept, err)
-	}
-	deadResp, deadBody := doJSONReq(t, ti, http.MethodGet, "/api/v1/me", nil, abandonedCookie, nil)
-	assertAccountStatus(t, deadResp, deadBody, http.StatusUnauthorized, "unauthenticated")
+	assertSessionSweptRevoked(t, ti, abandonedSess.ID, abandonedCookie, "after abandoned OIDC flow expired")
 
 	// 3. Pending Sync/Mail provider OAuth grant protects session >15s past pagehide,
 	// while idle timeout STILL revokes the session even if the 15m grant hasn't expired.
@@ -1104,7 +1097,7 @@ func TestSharedDevicePendingOIDCAndProviderOAuthSurvivesCloseBeacon(t *testing.T
 		t.Fatalf("seed sync_oauth_applications: %v", err)
 	}
 
-	oauthSharedCookie, _ := loginCookieWithSharedDevice(t, ti, "admin@example.test", password, true)
+	oauthSharedCookie, oauthSharedSess := loginCookieWithSharedDevice(t, ti, "admin@example.test", password, true)
 	grantExpires := ti.Clock.Now().UTC().Add(15 * time.Minute).Format(time.RFC3339Nano)
 	if _, err := ti.DB.Writer().ExecContext(t.Context(),
 		`INSERT INTO sync_oauth_grants (id, workspace_id, application_id, state_hash, verifier_cipher, token_cipher, expires_at, purpose)
@@ -1134,13 +1127,10 @@ func TestSharedDevicePendingOIDCAndProviderOAuthSurvivesCloseBeacon(t *testing.T
 	rDoneClose, bDoneClose := doJSONReq(t, ti, http.MethodPost, "/api/v1/auth/shared-session/closing", nil, oauthSharedCookie, headers)
 	assertAccountStatus(t, rDoneClose, bDoneClose, http.StatusNoContent, "")
 	ti.Clock.Advance(auth.SharedDeviceCloseGraceDuration)
-	swept, err = ti.Instance.Auth().SweepExpiredSharedDeviceSessions(t.Context())
-	if err != nil || swept != 1 {
-		t.Fatalf("SweepExpiredSharedDeviceSessions after completed OAuth grant = (%d, %v), want (1, nil)", swept, err)
-	}
+	assertSessionSweptRevoked(t, ti, oauthSharedSess.ID, oauthSharedCookie, "after completed OAuth grant")
 
 	// Idle timeout (10m) MUST still revoke even when a 15m provider OAuth grant is still pending.
-	idleCookie, _ := loginCookieWithSharedDevice(t, ti, "admin@example.test", password, true)
+	idleCookie, idleSess := loginCookieWithSharedDevice(t, ti, "admin@example.test", password, true)
 	grantExpires2 := ti.Clock.Now().UTC().Add(15 * time.Minute).Format(time.RFC3339Nano)
 	if _, err := ti.DB.Writer().ExecContext(t.Context(),
 		`INSERT INTO sync_oauth_grants (id, workspace_id, application_id, state_hash, verifier_cipher, token_cipher, expires_at, purpose)
@@ -1152,8 +1142,26 @@ func TestSharedDevicePendingOIDCAndProviderOAuthSurvivesCloseBeacon(t *testing.T
 	rIdleClose, bIdleClose := doJSONReq(t, ti, http.MethodPost, "/api/v1/auth/shared-session/closing", nil, idleCookie, headers)
 	assertAccountStatus(t, rIdleClose, bIdleClose, http.StatusNoContent, "")
 	ti.Clock.Advance(10 * time.Minute)
-	swept, err = ti.Instance.Auth().SweepExpiredSharedDeviceSessions(t.Context())
-	if err != nil || swept != 1 {
-		t.Fatalf("SweepExpiredSharedDeviceSessions on idle expiry with pending grant = (%d, %v), want (1, nil)", swept, err)
+	assertSessionSweptRevoked(t, ti, idleSess.ID, idleCookie, "on idle expiry with pending grant")
+}
+
+// assertSessionSweptRevoked triggers SweepExpiredSharedDeviceSessions and verifies
+// the target session is revoked in the DB and rejected by /api/v1/me. It does not
+// assert swept == 1 because the periodic maintenance.sweep_shared_device_sessions
+// job shares ti.Clock and may already have swept the session when the clock crossed
+// a 1-minute tick boundary.
+func assertSessionSweptRevoked(t *testing.T, ti *testutil.TestInstance, sessionID string, cookie *http.Cookie, label string) {
+	t.Helper()
+	if _, err := ti.Instance.Auth().SweepExpiredSharedDeviceSessions(t.Context()); err != nil {
+		t.Fatalf("SweepExpiredSharedDeviceSessions (%s): %v", label, err)
 	}
+	var revokedAt sql.NullString
+	if err := ti.DB.Reader().QueryRowContext(t.Context(), `SELECT revoked_at FROM sessions WHERE id = ?`, sessionID).Scan(&revokedAt); err != nil {
+		t.Fatalf("query session revoked_at (%s): %v", label, err)
+	}
+	if !revokedAt.Valid || revokedAt.String == "" {
+		t.Fatalf("session %s revoked_at = %q (valid=%v) after sweep (%s), want non-empty", sessionID, revokedAt.String, revokedAt.Valid, label)
+	}
+	deadResp, deadBody := doJSONReq(t, ti, http.MethodGet, "/api/v1/me", nil, cookie, nil)
+	assertAccountStatus(t, deadResp, deadBody, http.StatusUnauthorized, "unauthenticated")
 }
