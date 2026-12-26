@@ -25,23 +25,36 @@ export type TaskSwipeSurface =
 /**
  * Returns `true` only when executing the right-swipe Complete/Reopen action
  * immediately removes `task` from the currently visible surface/view:
- * - Already-done tasks (Reopen) always return `false` (`'in-place'`).
- * - List view: removes only when completing moves the task into a collapsed Done
- *   group (`!doneOpen`, `groupBy !== 'none'`, and for `'column'` grouping only
- *   non-recurring tasks when a Done stage exists).
+ * - Already-done tasks (Reopen): removes only in Upcoming (Tasks or Workbench)
+ *   when reopening clears `return_date` and the task does not have a future
+ *   `start_date > today`; everywhere else Reopen is `'in-place'`.
+ * - List view: removes when completing moves the task into a collapsed Done
+ *   group (`!doneOpen`, `groupBy !== 'none'`, and for `'column'` grouping when
+ *   a Done stage exists — top-level recurring tasks also move to Done on the server).
  * - Today view / Workbench `today`: always `false` (tasks checked off today stay
  *   visible and crossed out until tomorrow).
- * - Upcoming view / Workbench `upcoming`: removes open non-recurring tasks (they
- *   leave Upcoming immediately; recurring tasks return under their next return date).
- * - Workbench `columns`: removes open non-recurring tasks when a Done stage exists
- *   because Workbench excludes the Done stage.
+ * - Upcoming view / Workbench `upcoming`: removes open non-recurring, non-following
+ *   tasks (recurring/following tasks remain in Upcoming pending the next `return_date`).
+ * - Workbench `columns`: removes open tasks when a Done stage exists because
+ *   Workbench excludes the Done stage.
  */
+function isRepeatingTask(task: Pick<Task, 'has_recurrence' | 'follow'>): boolean {
+  return Boolean(task.has_recurrence || task.follow?.kind === 'birthday' || task.follow?.repeating);
+}
+
 export function doesTaskCompleteRemoveRow(
-  task: Pick<Task, 'completed_at' | 'return_date' | 'has_recurrence'>,
+  task: Pick<Task, 'completed_at' | 'return_date' | 'start_date' | 'has_recurrence' | 'follow'>,
   today: string,
   context: TaskSwipeSurface,
 ): boolean {
+  const isUpcomingSurface =
+    context.surface === 'upcoming'
+    || (context.surface === 'workbench' && context.scope === 'upcoming');
+
   if (isTaskEffectivelyDone(task as Task, today)) {
+    if (isUpcomingSurface) {
+      return !(task.start_date && task.start_date > today);
+    }
     return false;
   }
 
@@ -51,7 +64,7 @@ export function doesTaskCompleteRemoveRow(
         return false;
       }
       if (context.groupBy === 'column') {
-        return !task.has_recurrence && context.hasDoneColumn;
+        return context.hasDoneColumn;
       }
       return true;
 
@@ -59,28 +72,27 @@ export function doesTaskCompleteRemoveRow(
       return false;
 
     case 'upcoming':
-      return !task.has_recurrence;
+      return !isRepeatingTask(task);
 
     case 'workbench':
       if (context.scope === 'today') return false;
-      if (context.scope === 'upcoming') return !task.has_recurrence;
-      return !task.has_recurrence && context.hasDoneColumn;
+      if (context.scope === 'upcoming') return !isRepeatingTask(task);
+      return context.hasDoneColumn;
   }
 }
 
 export function isTaskSwipeEnabled(
   task: Pick<Task, 'id'>,
-  touchSelectionActive: boolean,
+  selectionDisablesSwipe: boolean,
 ): boolean {
-  return !touchSelectionActive && !isOptimisticTaskID(task.id);
+  return !selectionDisablesSwipe && !isOptimisticTaskID(task.id);
 }
 
 export function taskSwipeResetKey(
   scopeKey: string,
   task: Pick<Task, 'id'>,
-  done: boolean,
 ): string {
-  return `${scopeKey}:${task.id}:${done ? 1 : 0}`;
+  return `${scopeKey}:${task.id}`;
 }
 
 export function buildTaskSwipeActions({
@@ -88,7 +100,7 @@ export function buildTaskSwipeActions({
   today,
   surface,
   testIdPrefix,
-  disabled = false,
+  completeDisabled = false,
   onToggleDone,
   onSnoozeTask,
   onDeleteTask,
@@ -97,7 +109,7 @@ export function buildTaskSwipeActions({
   today: string;
   surface: TaskSwipeSurface;
   testIdPrefix: 'tasks' | 'workbench';
-  disabled?: boolean;
+  completeDisabled?: boolean;
   onToggleDone: (task: Task, nextDone: boolean) => void | boolean | Promise<void | boolean>;
   onSnoozeTask?: (task: Task) => void;
   onDeleteTask?: (task: Task) => void | boolean | Promise<void | boolean>;
@@ -119,7 +131,7 @@ export function buildTaskSwipeActions({
       icon: done
         ? createElement(RotateCcw, { size: 16, strokeWidth: 2, 'aria-hidden': true })
         : createElement(Check, { size: 16, strokeWidth: 2.2, 'aria-hidden': true }),
-      disabled,
+      disabled: completeDisabled,
       ariaLabel: done ? `Reopen ${title}` : `Complete ${title}`,
       testID: `${testIdPrefix}-swipe-complete-${task.ref}`,
       onPress: () => onToggleDone(task, !done),
@@ -137,7 +149,6 @@ export function buildTaskSwipeActions({
       tone: 'accent',
       kind: 'in-place',
       icon: createElement(Clock, { size: 16, strokeWidth: 1.9, 'aria-hidden': true }),
-      disabled,
       ariaLabel: `Snooze ${title}`,
       testID: `${testIdPrefix}-swipe-snooze-${task.ref}`,
       onPress: () => onSnoozeTask(task),
@@ -151,7 +162,6 @@ export function buildTaskSwipeActions({
       tone: 'danger',
       kind: 'removing',
       icon: createElement(Trash2, { size: 16, strokeWidth: 1.9, 'aria-hidden': true }),
-      disabled,
       ariaLabel: `Move ${title} to Trash`,
       testID: `${testIdPrefix}-swipe-trash-${task.ref}`,
       onPress: () => onDeleteTask(task),

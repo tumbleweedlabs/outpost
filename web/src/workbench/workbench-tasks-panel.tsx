@@ -112,7 +112,7 @@ export interface WorkbenchTasksPanelProps {
   onResetFilters: () => void;
   isLoading: boolean;
   toggleDone: ReturnType<typeof useToggleTaskDone>;
-  pendingToggle: boolean;
+  pendingToggleTaskIDs?: ReadonlySet<string>;
   onOpenTask: (ref: string) => void;
   onToggleDone: (task: Task, nextDone: boolean) => void | boolean | Promise<void | boolean>;
   onSnoozeTask?: (task: Task) => void;
@@ -132,7 +132,7 @@ export function WorkbenchTasksPanel({
   onResetFilters,
   isLoading,
   toggleDone,
-  pendingToggle,
+  pendingToggleTaskIDs,
   onOpenTask,
   onToggleDone,
   onSnoozeTask,
@@ -600,7 +600,7 @@ export function WorkbenchTasksPanel({
                     userID={userID}
                     today={today}
                     timeFormat={timeFormat}
-                    pendingToggle={pendingToggle}
+                    pendingToggleTaskIDs={pendingToggleTaskIDs}
                     swipeSurface={swipeSurface}
                     swipeScopeKey={filter.scope}
                     quickAddKey={quickAddKey}
@@ -662,7 +662,7 @@ export function WorkbenchTasksPanel({
                         canDrag={false}
                         dragging={false}
                         dropLine={null}
-                        pendingToggle={pendingToggle}
+                        completePending={pendingToggleTaskIDs?.has(task.id) ?? false}
                         swipeSurface={swipeSurface}
                         swipeScopeKey={filter.scope}
                         onOpenTask={onOpenTask}
@@ -690,7 +690,7 @@ export function WorkbenchTasksPanel({
                       canDrag={false}
                       dragging={false}
                       dropLine={null}
-                      pendingToggle={pendingToggle}
+                      completePending={pendingToggleTaskIDs?.has(task.id) ?? false}
                       swipeSurface={swipeSurface}
                       swipeScopeKey={filter.scope}
                       onOpenTask={onOpenTask}
@@ -736,7 +736,7 @@ export function WorkbenchTasksPanel({
                         canDrag={false}
                         dragging={false}
                         dropLine={null}
-                        pendingToggle={pendingToggle}
+                        completePending={pendingToggleTaskIDs?.has(task.id) ?? false}
                         swipeSurface={swipeSurface}
                         swipeScopeKey={filter.scope}
                         onOpenTask={onOpenTask}
@@ -839,7 +839,7 @@ function WorkbenchColumnSection({
   userID,
   today,
   timeFormat,
-  pendingToggle,
+  pendingToggleTaskIDs,
   swipeSurface,
   swipeScopeKey,
   quickAddKey,
@@ -867,7 +867,7 @@ function WorkbenchColumnSection({
   userID: string;
   today: string;
   timeFormat: '12h' | '24h';
-  pendingToggle: boolean;
+  pendingToggleTaskIDs?: ReadonlySet<string>;
   swipeSurface: TaskSwipeSurface;
   swipeScopeKey: string;
   quickAddKey: number;
@@ -996,7 +996,7 @@ function WorkbenchColumnSection({
                 canDrag={canDrag}
                 dragging={draggingID === task.id}
                 dropLine={lines.get(task.id) ?? null}
-                pendingToggle={pendingToggle}
+                completePending={pendingToggleTaskIDs?.has(task.id) ?? false}
                 swipeSurface={swipeSurface}
                 swipeScopeKey={swipeScopeKey}
                 onOpenTask={onOpenTask}
@@ -1052,7 +1052,7 @@ function WorkbenchTaskRow({
   canDrag,
   dragging,
   dropLine,
-  pendingToggle,
+  completePending,
   swipeSurface,
   swipeScopeKey,
   onOpenTask,
@@ -1067,7 +1067,7 @@ function WorkbenchTaskRow({
   canDrag: boolean;
   dragging: boolean;
   dropLine: 'before' | 'after' | null;
-  pendingToggle: boolean;
+  completePending: boolean;
   swipeSurface: TaskSwipeSurface;
   swipeScopeKey: string;
   onOpenTask: (ref: string) => void;
@@ -1087,12 +1087,12 @@ function WorkbenchTaskRow({
         today,
         surface: swipeSurface,
         testIdPrefix: 'workbench',
-        disabled: pendingToggle,
+        completeDisabled: completePending,
         onToggleDone,
         onSnoozeTask,
         onDeleteTask,
       }),
-    [onDeleteTask, onSnoozeTask, onToggleDone, pendingToggle, swipeSurface, task, today],
+    [completePending, onDeleteTask, onSnoozeTask, onToggleDone, swipeSurface, task, today],
   );
 
   useEffect(() => {
@@ -1122,7 +1122,7 @@ function WorkbenchTaskRow({
       <SwipeableRow
         className="workbench-task-row-swipe"
         rowId={task.id}
-        resetKey={taskSwipeResetKey(`workbench:${swipeScopeKey}`, task, done)}
+        resetKey={taskSwipeResetKey(`workbench:${swipeScopeKey}`, task)}
         enabled={swipeEnabled}
         fullSwipeLeftTarget="outer-edge"
         rightActions={rightActions}
@@ -1140,7 +1140,7 @@ function WorkbenchTaskRow({
           <TaskCheck
             task={task}
             today={today}
-            disabled={pendingToggle}
+            disabled={completePending}
             onToggle={onToggleDone}
           />
           <button

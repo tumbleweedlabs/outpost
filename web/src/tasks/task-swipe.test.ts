@@ -32,8 +32,9 @@ function makeTask(overrides: Partial<Task> = {}): Task {
 }
 
 describe('doesTaskCompleteRemoveRow', () => {
-  it('returns true in List view when completing moves a non-recurring task into a collapsed Done column', () => {
+  it('returns true in List view when completing moves a task (including recurring) into a collapsed Done column', () => {
     const task = makeTask();
+    const recurring = makeTask({ has_recurrence: true });
     expect(
       doesTaskCompleteRemoveRow(task, TODAY, {
         surface: 'list',
@@ -42,11 +43,18 @@ describe('doesTaskCompleteRemoveRow', () => {
         hasDoneColumn: true,
       }),
     ).toBe(true);
+    expect(
+      doesTaskCompleteRemoveRow(recurring, TODAY, {
+        surface: 'list',
+        groupBy: 'column',
+        doneOpen: false,
+        hasDoneColumn: true,
+      }),
+    ).toBe(true);
   });
 
-  it('returns false in List view when Done is expanded, groupBy is none, no Done column exists, or task is recurring in column grouping', () => {
+  it('returns false in List view when Done is expanded, groupBy is none, or no Done column exists', () => {
     const task = makeTask();
-    const recurring = makeTask({ has_recurrence: true });
 
     expect(
       doesTaskCompleteRemoveRow(task, TODAY, {
@@ -72,15 +80,6 @@ describe('doesTaskCompleteRemoveRow', () => {
         groupBy: 'column',
         doneOpen: false,
         hasDoneColumn: false,
-      }),
-    ).toBe(false);
-
-    expect(
-      doesTaskCompleteRemoveRow(recurring, TODAY, {
-        surface: 'list',
-        groupBy: 'column',
-        doneOpen: false,
-        hasDoneColumn: true,
       }),
     ).toBe(false);
   });
@@ -122,12 +121,27 @@ describe('doesTaskCompleteRemoveRow', () => {
     ).toBe(false);
   });
 
-  it('returns true in Upcoming view and Workbench upcoming scope for open non-recurring tasks, false for recurring', () => {
+  it('returns true in Upcoming view and Workbench upcoming scope for open non-repeating tasks, false for recurring or repeating-follow tasks', () => {
     const future = makeTask({ start_date: '2026-06-20' });
     const recurring = makeTask({ start_date: '2026-06-20', has_recurrence: true });
+    const repeatingEvent = makeTask({
+      start_date: '2026-06-20',
+      follow: { kind: 'event', event_id: 'evt-1', target_title: 'Standup', repeating: true, show_days_before: 1 },
+    });
+    const birthday = makeTask({
+      start_date: '2026-06-20',
+      follow: { kind: 'birthday', contact_id: 'c-1', target_title: 'Alex', show_days_before: 3 },
+    });
+    const oneOffEvent = makeTask({
+      start_date: '2026-06-20',
+      follow: { kind: 'event', event_id: 'evt-2', target_title: 'Launch', repeating: false, show_days_before: 1 },
+    });
 
     expect(doesTaskCompleteRemoveRow(future, TODAY, { surface: 'upcoming' })).toBe(true);
+    expect(doesTaskCompleteRemoveRow(oneOffEvent, TODAY, { surface: 'upcoming' })).toBe(true);
     expect(doesTaskCompleteRemoveRow(recurring, TODAY, { surface: 'upcoming' })).toBe(false);
+    expect(doesTaskCompleteRemoveRow(repeatingEvent, TODAY, { surface: 'upcoming' })).toBe(false);
+    expect(doesTaskCompleteRemoveRow(birthday, TODAY, { surface: 'upcoming' })).toBe(false);
     expect(
       doesTaskCompleteRemoveRow(future, TODAY, {
         surface: 'workbench',
@@ -144,12 +158,19 @@ describe('doesTaskCompleteRemoveRow', () => {
     ).toBe(false);
   });
 
-  it('returns true in Workbench columns scope for open non-recurring tasks when a Done column exists', () => {
+  it('returns true in Workbench columns scope for open tasks (including recurring) when a Done column exists', () => {
     const task = makeTask();
     const recurring = makeTask({ has_recurrence: true });
 
     expect(
       doesTaskCompleteRemoveRow(task, TODAY, {
+        surface: 'workbench',
+        scope: 'columns',
+        hasDoneColumn: true,
+      }),
+    ).toBe(true);
+    expect(
+      doesTaskCompleteRemoveRow(recurring, TODAY, {
         surface: 'workbench',
         scope: 'columns',
         hasDoneColumn: true,
@@ -162,17 +183,22 @@ describe('doesTaskCompleteRemoveRow', () => {
         hasDoneColumn: false,
       }),
     ).toBe(false);
-    expect(
-      doesTaskCompleteRemoveRow(recurring, TODAY, {
-        surface: 'workbench',
-        scope: 'columns',
-        hasDoneColumn: true,
-      }),
-    ).toBe(false);
   });
 
-  it('always returns false for already-completed tasks (Reopen is always in-place)', () => {
+  it('treats Reopen as in-place outside Upcoming, and removing in Upcoming when reopening removes a finished recurring task', () => {
     const doneTask = makeTask({ completed_at: '2026-06-15T10:00:00Z' });
+    const doneRecurringInUpcoming = makeTask({
+      completed_at: '2026-06-15T10:00:00Z',
+      return_date: '2026-06-25',
+      has_recurrence: true,
+    });
+    const doneRecurringWithFutureStart = makeTask({
+      completed_at: '2026-06-15T10:00:00Z',
+      start_date: '2026-06-20',
+      return_date: '2026-06-25',
+      has_recurrence: true,
+    });
+
     expect(
       doesTaskCompleteRemoveRow(doneTask, TODAY, {
         surface: 'list',
@@ -181,11 +207,30 @@ describe('doesTaskCompleteRemoveRow', () => {
         hasDoneColumn: true,
       }),
     ).toBe(false);
-    expect(doesTaskCompleteRemoveRow(doneTask, TODAY, { surface: 'upcoming' })).toBe(false);
     expect(
       doesTaskCompleteRemoveRow(doneTask, TODAY, {
         surface: 'workbench',
         scope: 'columns',
+        hasDoneColumn: true,
+      }),
+    ).toBe(false);
+
+    // Reopening a completed recurring task without a future start_date clears return_date and removes it from Upcoming.
+    expect(doesTaskCompleteRemoveRow(doneRecurringInUpcoming, TODAY, { surface: 'upcoming' })).toBe(true);
+    expect(
+      doesTaskCompleteRemoveRow(doneRecurringInUpcoming, TODAY, {
+        surface: 'workbench',
+        scope: 'upcoming',
+        hasDoneColumn: true,
+      }),
+    ).toBe(true);
+
+    // If start_date > today, reopening keeps it in Upcoming.
+    expect(doesTaskCompleteRemoveRow(doneRecurringWithFutureStart, TODAY, { surface: 'upcoming' })).toBe(false);
+    expect(
+      doesTaskCompleteRemoveRow(doneRecurringWithFutureStart, TODAY, {
+        surface: 'workbench',
+        scope: 'upcoming',
         hasDoneColumn: true,
       }),
     ).toBe(false);
@@ -209,7 +254,7 @@ describe('doesTaskCompleteRemoveRow', () => {
 });
 
 describe('isTaskSwipeEnabled', () => {
-  it('disables swipes during touch multi-select or for optimistic unsaved task IDs', () => {
+  it('disables swipes during multi-select or for optimistic unsaved task IDs', () => {
     expect(isTaskSwipeEnabled(makeTask(), false)).toBe(true);
     expect(isTaskSwipeEnabled(makeTask(), true)).toBe(false);
     expect(isTaskSwipeEnabled(makeTask({ id: 'optimistic-task-123' }), false)).toBe(false);
@@ -239,6 +284,7 @@ describe('buildTaskSwipeActions', () => {
       label: 'Complete',
       tone: 'accent',
       kind: 'removing',
+      disabled: false,
       ariaLabel: 'Complete Ship swipe actions',
       testID: 'tasks-swipe-complete-T-07',
     });
@@ -269,7 +315,25 @@ describe('buildTaskSwipeActions', () => {
     expect(onDeleteTask).toHaveBeenCalledWith(task);
   });
 
-  it('builds Reopen (in-place) for completed tasks and respects Workbench testID prefix', () => {
+  it('disables only Complete/Reopen when completeDisabled is true without disabling Snooze or Trash', () => {
+    const task = makeTask({ ref: 'T-08', title: 'Toggle in flight' });
+    const { rightActions, leftActions } = buildTaskSwipeActions({
+      task,
+      today: TODAY,
+      surface: { surface: 'today' },
+      testIdPrefix: 'tasks',
+      completeDisabled: true,
+      onToggleDone: vi.fn(),
+      onSnoozeTask: vi.fn(),
+      onDeleteTask: vi.fn(),
+    });
+
+    expect(rightActions[0]!.disabled).toBe(true);
+    expect(leftActions[0]!.disabled).toBeUndefined();
+    expect(leftActions[1]!.disabled).toBeUndefined();
+  });
+
+  it('builds Reopen (in-place) for completed tasks in Today and respects Workbench testID prefix', () => {
     const doneTask = makeTask({
       ref: 'T-09',
       title: 'Already finished',
@@ -297,9 +361,9 @@ describe('buildTaskSwipeActions', () => {
     expect(onToggleDone).toHaveBeenCalledWith(doneTask, false);
   });
 
-  it('builds stable reset keys that change when scope or completion state changes', () => {
+  it('keeps reset keys stable across done-state toggles so in-place swipes spring back smoothly', () => {
     const task = makeTask({ id: 'task-42' });
-    expect(taskSwipeResetKey('list:column:0', task, false)).toBe('list:column:0:task-42:0');
-    expect(taskSwipeResetKey('list:column:0', task, true)).toBe('list:column:0:task-42:1');
+    expect(taskSwipeResetKey('list:column:0', task)).toBe('list:column:0:task-42');
+    expect(taskSwipeResetKey('workbench:today', task)).toBe('workbench:today:task-42');
   });
 });

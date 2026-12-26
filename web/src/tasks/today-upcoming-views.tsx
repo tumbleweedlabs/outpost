@@ -25,9 +25,10 @@ export function TaskRow({
   selected,
   tabbable,
   pending,
+  completePending = false,
   swipeSurface,
   swipeScopeKey,
-  touchSelectionActive = false,
+  selectionDisablesSwipe = false,
   selectionProps,
   onOpen,
   onToggleDone,
@@ -44,9 +45,10 @@ export function TaskRow({
   selected: boolean;
   tabbable: boolean;
   pending: boolean;
+  completePending?: boolean;
   swipeSurface?: TaskSwipeSurface;
   swipeScopeKey?: string;
-  touchSelectionActive?: boolean;
+  selectionDisablesSwipe?: boolean;
   selectionProps?: ReturnType<SelectionController<Task>['getItemProps']>;
   onOpen: (task: Task) => void;
   onToggleDone: (task: Task, nextDone: boolean) => void | boolean | Promise<void | boolean>;
@@ -59,7 +61,7 @@ export function TaskRow({
   const isOptimistic = isOptimisticTaskID(task.id);
   const done = isTaskEffectivelyDone(task, today);
   const blocked = isTaskBlocked(task);
-  const swipeEnabled = Boolean(swipeSurface) && isTaskSwipeEnabled(task, touchSelectionActive);
+  const swipeEnabled = Boolean(swipeSurface) && isTaskSwipeEnabled(task, selectionDisablesSwipe);
   const swipeActions = useMemo(
     () =>
       swipeSurface
@@ -68,33 +70,23 @@ export function TaskRow({
             today,
             surface: swipeSurface,
             testIdPrefix: 'tasks',
-            disabled: pending,
+            completeDisabled: completePending,
             onToggleDone,
             onSnoozeTask,
             onDeleteTask,
           })
         : null,
-    [onDeleteTask, onSnoozeTask, onToggleDone, pending, swipeSurface, task, today],
+    [completePending, onDeleteTask, onSnoozeTask, onToggleDone, swipeSurface, task, today],
   );
 
-  const rowBody = (
-    <div
-      className="tasks-row"
-      data-task-id={task.id}
-      data-task-ref={task.ref}
-      data-testid={`tasks-row-${task.ref}`}
-      data-blocked={blocked || undefined}
-      data-done={done || undefined}
-      data-selected={selected ? 'true' : undefined}
-      tabIndex={tabbable ? 0 : -1}
-      {...(selectionProps ?? {
-        onClick: () => {
-          if (isPhone) onOpen(task);
-        },
-        onDoubleClick: () => onOpen(task),
-      })}
-    >
-      <TaskCheck task={task} today={today} disabled={pending || isOptimistic} onToggle={onToggleDone} />
+  const rowChildren = (
+    <>
+      <TaskCheck
+        task={task}
+        today={today}
+        disabled={pending || completePending || isOptimistic}
+        onToggle={onToggleDone}
+      />
       <span className="tasks-row-title">
         {task.title}
         {task.parent_title && <span className="tasks-row-parent"> · {task.parent_title}</span>}
@@ -134,27 +126,52 @@ export function TaskRow({
       <DueChip task={task} today={today} timeFormat={timeFormat} />
       {extra}
       <span className="task-number">{task.ref}</span>
-    </div>
+    </>
   );
 
+  const sharedRowProps = {
+    'data-task-id': task.id,
+    'data-task-ref': task.ref,
+    'data-blocked': blocked || undefined,
+    'data-done': done || undefined,
+    'data-selected': selected ? 'true' : undefined,
+    tabIndex: tabbable ? 0 : -1,
+    ...(selectionProps ?? {
+      onClick: () => {
+        if (isPhone) onOpen(task);
+      },
+      onDoubleClick: () => onOpen(task),
+    }),
+  };
+
   if (!swipeActions) {
-    return <li className="tasks-row-item">{rowBody}</li>;
+    return (
+      <li
+        className="tasks-row"
+        data-testid={`tasks-row-${task.ref}`}
+        {...sharedRowProps}
+      >
+        {rowChildren}
+      </li>
+    );
   }
 
   return (
-    <li className="tasks-row-item">
-      <SwipeableRow
-        className="tasks-row-swipe"
-        rowId={task.id}
-        resetKey={taskSwipeResetKey(swipeScopeKey ?? 'tasks', task, done)}
-        enabled={swipeEnabled}
-        fullSwipeLeftTarget="outer-edge"
-        rightActions={swipeActions.rightActions}
-        leftActions={swipeActions.leftActions}
-      >
-        {rowBody}
-      </SwipeableRow>
-    </li>
+    <SwipeableRow
+      as="li"
+      rowId={task.id}
+      resetKey={taskSwipeResetKey(swipeScopeKey ?? 'tasks', task)}
+      enabled={swipeEnabled}
+      fullSwipeLeftTarget="outer-edge"
+      rightActions={swipeActions.rightActions}
+      leftActions={swipeActions.leftActions}
+      className="tasks-row tasks-row-swipe"
+      foregroundClassName="tasks-row-content"
+      testID={`tasks-row-${task.ref}`}
+      {...sharedRowProps}
+    >
+      {rowChildren}
+    </SwipeableRow>
   );
 }
 
@@ -170,6 +187,7 @@ export function TodayView({
   activeID,
   selection,
   pendingToggle,
+  pendingToggleTaskIDs,
   onOpen,
   onToggleDone,
   onDismissDeletedBlocker,
@@ -185,6 +203,7 @@ export function TodayView({
   activeID: string | null;
   selection: SelectionController<Task>;
   pendingToggle: boolean;
+  pendingToggleTaskIDs?: ReadonlySet<string>;
   onOpen: (task: Task) => void;
   onToggleDone: (task: Task, nextDone: boolean) => void | boolean | Promise<void | boolean>;
   onDismissDeletedBlocker?: (task: Task, blocker: TaskWaitingOn) => void;
@@ -207,6 +226,7 @@ export function TodayView({
 
   const firstID = overdue[0]?.id ?? dueToday[0]?.id ?? null;
   const anySelected = activeID !== null && tasks.some((t) => t.id === activeID);
+  const selectionDisablesSwipe = selection.touchMode || selection.bulkActive;
 
   return (
     <SwipeableListProvider>
@@ -227,9 +247,10 @@ export function TodayView({
                   selected={selection.isSelected(task.id)}
                   tabbable={anySelected ? activeID === task.id : task.id === firstID}
                   pending={pendingToggle}
+                  completePending={pendingToggleTaskIDs?.has(task.id) ?? false}
                   swipeSurface={TODAY_SWIPE_SURFACE}
                   swipeScopeKey="today"
-                  touchSelectionActive={selection.touchMode}
+                  selectionDisablesSwipe={selectionDisablesSwipe}
                   selectionProps={isPhone ? undefined : selection.getItemProps(task)}
                   onOpen={onOpen}
                   onToggleDone={onToggleDone}
@@ -255,9 +276,10 @@ export function TodayView({
                 selected={selection.isSelected(task.id)}
                 tabbable={anySelected ? activeID === task.id : task.id === firstID}
                 pending={pendingToggle}
+                completePending={pendingToggleTaskIDs?.has(task.id) ?? false}
                 swipeSurface={TODAY_SWIPE_SURFACE}
                 swipeScopeKey="today"
-                touchSelectionActive={selection.touchMode}
+                selectionDisablesSwipe={selectionDisablesSwipe}
                 selectionProps={isPhone ? undefined : selection.getItemProps(task)}
                 onOpen={onOpen}
                 onToggleDone={onToggleDone}
@@ -283,6 +305,7 @@ export function UpcomingView({
   activeID,
   selection,
   pendingToggle,
+  pendingToggleTaskIDs,
   pendingShowNow,
   onOpen,
   onToggleDone,
@@ -300,6 +323,7 @@ export function UpcomingView({
   activeID: string | null;
   selection: SelectionController<Task>;
   pendingToggle: boolean;
+  pendingToggleTaskIDs?: ReadonlySet<string>;
   pendingShowNow: boolean;
   onOpen: (task: Task) => void;
   onToggleDone: (task: Task, nextDone: boolean) => void | boolean | Promise<void | boolean>;
@@ -331,6 +355,7 @@ export function UpcomingView({
 
   const firstID = groups[0]?.[1]?.[0]?.id ?? null;
   const anySelected = activeID !== null && tasks.some((t) => t.id === activeID);
+  const selectionDisablesSwipe = selection.touchMode || selection.bulkActive;
 
   return (
     <SwipeableListProvider>
@@ -356,9 +381,10 @@ export function UpcomingView({
                   selected={selection.isSelected(task.id)}
                   tabbable={anySelected ? activeID === task.id : task.id === firstID}
                   pending={pendingToggle}
+                  completePending={pendingToggleTaskIDs?.has(task.id) ?? false}
                   swipeSurface={UPCOMING_SWIPE_SURFACE}
                   swipeScopeKey="upcoming"
-                  touchSelectionActive={selection.touchMode}
+                  selectionDisablesSwipe={selectionDisablesSwipe}
                   selectionProps={isPhone ? undefined : selection.getItemProps(task)}
                   onOpen={onOpen}
                   onToggleDone={onToggleDone}

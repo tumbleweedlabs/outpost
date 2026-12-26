@@ -80,16 +80,24 @@ async function isOpaqueBackground(locator: Locator): Promise<boolean> {
       }
       return true;
     }
-    // oklch / oklab / color(...) without `/ alpha` or with `/ 1` is opaque.
     const slash = bg.match(/\/\s*([0-9.]+)\s*\)$/);
     return slash ? Number(slash[1]) >= 0.99 : true;
   });
 }
 
+const ALL_SURFACE_MODES: readonly { surface: 'inset' | 'hybrid' | 'flat'; mode: 'light' | 'dark' }[] = [
+  { surface: 'inset', mode: 'light' },
+  { surface: 'inset', mode: 'dark' },
+  { surface: 'hybrid', mode: 'light' },
+  { surface: 'hybrid', mode: 'dark' },
+  { surface: 'flat', mode: 'light' },
+  { surface: 'flat', mode: 'dark' },
+];
+
 test.describe('Tasks phone touch swipes (390x844)', () => {
   test.use({ viewport: { width: 390, height: 844 }, hasTouch: true });
 
-  test('List view: 24px bezel exclusion, Snooze + outer-edge Trash + Undo, Complete/Reopen dynamic removing vs in-place, single-open-row, and swipe-free Archive/Trash/Subtasks', async ({
+  test('List view: 24px bezel exclusion, Snooze + outer-edge Trash + Undo, Complete/Reopen (including recurring), opaque phone foreground, single-open-row, and swipe-free Archive/Trash/Subtasks', async ({
     page,
     context,
     origin,
@@ -110,6 +118,12 @@ test.describe('Tasks phone touch swipes (390x844)', () => {
     const t3 = (await post(context, origin, '/tasks', {
       title: 'Prepare sprint demo',
       column_id: todoCol.id,
+    })) as { id: string; ref: string };
+    const recurring = (await post(context, origin, '/tasks', {
+      title: 'Monthly team sync notes',
+      column_id: todoCol.id,
+      due_date: localISO(0),
+      recurrence: { frequency: 'monthly', interval: 1, show_days_before_due: 5 },
     })) as { id: string; ref: string };
     // Subtask under t2 so we can verify dialog Subtasks stay swipe-free.
     await post(context, origin, '/tasks', {
@@ -137,24 +151,26 @@ test.describe('Tasks phone touch swipes (390x844)', () => {
     await expect(trashRes).toBeOK();
 
     await page.goto('/tasks?view=list');
-    const row = (ref: string) => page.getByTestId(`tasks-row-${ref}`);
-    const swipe = (ref: string) => row(ref).locator('xpath=ancestor::div[@data-swipe-row-id][1]');
+    // Each List row is a single <li class="swipeable-row tasks-row tasks-row-swipe"> element.
+    const row = (ref: string) => page.locator(`li.tasks-row[data-testid="tasks-row-${ref}"]`);
     await expect(row(t1.ref)).toBeVisible();
     await expect(row(t2.ref)).toBeVisible();
     await expect(row(t3.ref)).toBeVisible();
+    await expect(row(recurring.ref)).toBeVisible();
 
     // Symmetric 24px edge bezel exclusion: touches starting within 24px of left or right edge do not open trays.
     await touchSwipe(page, row(t1.ref), { startX: 12, dx: 150 });
-    await expect(swipe(t1.ref)).not.toHaveAttribute('data-swipe-open', /.*/);
+    await expect(row(t1.ref)).not.toHaveAttribute('data-swipe-open', /.*/);
     await touchSwipe(page, row(t1.ref), { startX: 378, dx: -150 });
-    await expect(swipe(t1.ref)).not.toHaveAttribute('data-swipe-open', /.*/);
+    await expect(row(t1.ref)).not.toHaveAttribute('data-swipe-open', /.*/);
 
-    // Partial left swipe reveals Snooze (inner) + Trash (outer-edge).
+    // Partial left swipe reveals Snooze (inner) + Trash (outer-edge) with opaque phone foreground.
     await touchSwipe(page, row(t1.ref), { startX: 310, dx: -110 });
-    await expect(swipe(t1.ref)).toHaveAttribute('data-swipe-open', 'left');
-    await expect(swipe(t1.ref).locator('.swipeable-row-action')).toHaveCount(2);
-    const snoozeBtn = swipe(t1.ref).getByTestId(`tasks-swipe-snooze-${t1.ref}`);
-    const trashBtn = swipe(t1.ref).getByTestId(`tasks-swipe-trash-${t1.ref}`);
+    await expect(row(t1.ref)).toHaveAttribute('data-swipe-open', 'left');
+    await expect(row(t1.ref).locator('.swipeable-row-action')).toHaveCount(2);
+    expect(await isOpaqueBackground(row(t1.ref).locator('> .swipeable-row-foreground'))).toBe(true);
+    const snoozeBtn = row(t1.ref).getByTestId(`tasks-swipe-snooze-${t1.ref}`);
+    const trashBtn = row(t1.ref).getByTestId(`tasks-swipe-trash-${t1.ref}`);
     await expect(snoozeBtn).toBeVisible();
     await expect(trashBtn).toBeVisible();
     await expect(snoozeBtn).toHaveAttribute('data-outer-secondary', 'true');
@@ -162,11 +178,11 @@ test.describe('Tasks phone touch swipes (390x844)', () => {
 
     // Single-open-row coordination across sections: opening t3 closes t1.
     await touchSwipe(page, row(t3.ref), { startX: 310, dx: -110 });
-    await expect(swipe(t3.ref)).toHaveAttribute('data-swipe-open', 'left');
-    await expect(swipe(t1.ref)).not.toHaveAttribute('data-swipe-open', /.*/);
+    await expect(row(t3.ref)).toHaveAttribute('data-swipe-open', 'left');
+    await expect(row(t1.ref)).not.toHaveAttribute('data-swipe-open', /.*/);
 
     // Tap Snooze -> opens TaskSnoozeDialog; selecting Tomorrow snoozes the task cleanly.
-    await swipe(t3.ref).getByTestId(`tasks-swipe-snooze-${t3.ref}`).click();
+    await row(t3.ref).getByTestId(`tasks-swipe-snooze-${t3.ref}`).click();
     const snoozeDialog = page.getByTestId('task-snooze-dialog');
     await expect(snoozeDialog).toBeVisible();
     await snoozeDialog.getByRole('button', { name: /Tomorrow/ }).click();
@@ -186,8 +202,8 @@ test.describe('Tasks phone touch swipes (390x844)', () => {
       await touchSwipe(page, row(t1.ref), { startX: 340, dx: -290 });
       await expect(page.getByTestId('toast').filter({ hasText: 'Could not delete task' })).toBeVisible();
       await expect(row(t1.ref)).toBeVisible();
-      await expect(swipe(t1.ref)).toHaveAttribute('data-swipe-state', 'idle');
-      await expect(swipe(t1.ref)).not.toHaveAttribute('data-swipe-open', /.*/);
+      await expect(row(t1.ref)).toHaveAttribute('data-swipe-state', 'idle');
+      await expect(row(t1.ref)).not.toHaveAttribute('data-swipe-open', /.*/);
     } finally {
       await page.unroute(deleteURL);
     }
@@ -202,17 +218,26 @@ test.describe('Tasks phone touch swipes (390x844)', () => {
     await trashToast.getByRole('button', { name: 'Undo' }).click();
     await expect(row(t1.ref)).toBeVisible();
 
-    // Full right swipe in List (groupBy=column, Done collapsed) removes the row and shows Undo toast.
+    // Full right swipe in List (groupBy=column, Done collapsed) removes both normal & recurring tasks into Done.
     await touchSwipe(page, row(t1.ref), { startX: 50, dx: 290 });
     await expect(row(t1.ref)).toHaveCount(0);
     await expect(
       page.locator('[data-testid="toast"]:not([data-ending-style])').filter({ hasText: `Checked off ${t1.ref}` }),
     ).toBeVisible();
 
-    // Expand Done -> completed task appears; right swipe Reopen works in-place and returns it to Inbox.
+    await touchSwipe(page, row(recurring.ref), { startX: 50, dx: 290 });
+    await expect(row(recurring.ref)).toHaveCount(0);
+    await expect(
+      page.locator('[data-testid="toast"]:not([data-ending-style])').filter({ hasText: `Checked off ${recurring.ref}` }),
+    ).toBeVisible();
+
+    // Expand Done -> both completed tasks appear (recurring shows "Back ..."); right swipe Reopen works in-place.
     await page.getByTestId('tasks-list-done-toggle').click();
     await expect(row(t1.ref)).toBeVisible();
     await expect(row(t1.ref)).toHaveAttribute('data-done', 'true');
+    await expect(row(recurring.ref)).toBeVisible();
+    await expect(row(recurring.ref).getByTestId(`task-back-${recurring.ref}`)).toContainText('Back ');
+
     await touchSwipe(page, row(t1.ref), { startX: 50, dx: 290 });
     await expect(row(t1.ref)).toBeVisible();
     await expect(row(t1.ref)).not.toHaveAttribute('data-done', 'true');
@@ -263,8 +288,7 @@ test.describe('Tasks phone touch swipes (390x844)', () => {
 
     // Today view: right-swipe Complete stays visible in-place (crossed out), Reopen unchecks it.
     await page.goto('/tasks?view=today');
-    const todayRow = page.getByTestId(`tasks-row-${dueToday.ref}`);
-    const todaySwipe = todayRow.locator('xpath=ancestor::div[@data-swipe-row-id][1]');
+    const todayRow = page.locator(`li.tasks-row[data-testid="tasks-row-${dueToday.ref}"]`);
     await expect(todayRow).toBeVisible();
 
     await touchSwipe(page, todayRow, { startX: 50, dx: 290 });
@@ -277,8 +301,8 @@ test.describe('Tasks phone touch swipes (390x844)', () => {
 
     // Today view: partial left swipe opens Snooze + Trash; tap Snooze opens dialog.
     await touchSwipe(page, todayRow, { startX: 310, dx: -110 });
-    await expect(todaySwipe).toHaveAttribute('data-swipe-open', 'left');
-    await todaySwipe.getByTestId(`tasks-swipe-snooze-${dueToday.ref}`).click();
+    await expect(todayRow).toHaveAttribute('data-swipe-open', 'left');
+    await todayRow.getByTestId(`tasks-swipe-snooze-${dueToday.ref}`).click();
     await expect(page.getByTestId('task-snooze-dialog')).toBeVisible();
     await page.keyboard.press('Escape');
     await expect(page.getByTestId('task-snooze-dialog')).toBeHidden();
@@ -295,7 +319,7 @@ test.describe('Tasks phone touch swipes (390x844)', () => {
 
     // Upcoming view: right-swipe Complete removes the non-recurring task immediately + Undo restores it.
     await page.goto('/tasks?view=upcoming');
-    const upcomingRow = page.getByTestId(`tasks-row-${upcomingTask.ref}`);
+    const upcomingRow = page.locator(`li.tasks-row[data-testid="tasks-row-${upcomingTask.ref}"]`);
     await expect(upcomingRow).toBeVisible();
 
     await touchSwipe(page, upcomingRow, { startX: 50, dx: 290 });
@@ -319,10 +343,10 @@ test.describe('Tasks phone touch swipes (390x844)', () => {
   });
 });
 
-test.describe('Touch tablet (1024x768) Tasks + Workbench swipes, Surface styles, and mouse safety', () => {
+test.describe('Touch tablet (1024x768) Tasks + Workbench swipes, Surface styles, multi-select, and mouse safety', () => {
   test.use({ viewport: { width: 1024, height: 768 }, hasTouch: true });
 
-  test('Tasks Board stays swipe-free; Tasks List swipes work across inset/hybrid/flat Light & Dark while mouse stays unaffected', async ({
+  test('Tasks Board stays swipe-free; multi-select disables swipes; selected & default List rows keep opaque foreground across all 6 Surface×theme combos while mouse stays unaffected', async ({
     page,
     context,
     origin,
@@ -336,10 +360,10 @@ test.describe('Touch tablet (1024x768) Tasks + Workbench swipes, Surface styles,
       title: 'Audit Surface framing',
       column_id: inboxCol.id,
     })) as { id: string; ref: string };
-    await post(context, origin, '/tasks', {
-      title: 'Sibling task for outside tap',
+    const sibling = (await post(context, origin, '/tasks', {
+      title: 'Sibling task for selection check',
       column_id: inboxCol.id,
-    });
+    })) as { id: string; ref: string };
 
     // Kanban Board must stay completely swipe-free.
     await page.goto('/tasks?view=board');
@@ -348,10 +372,11 @@ test.describe('Touch tablet (1024x768) Tasks + Workbench swipes, Surface styles,
 
     // Switch to List view.
     await page.goto('/tasks?view=list');
-    const row = page.getByTestId(`tasks-row-${task.ref}`);
-    const swipe = row.locator('xpath=ancestor::div[@data-swipe-row-id][1]');
-    const foreground = swipe.locator('> .swipeable-row-foreground');
+    const row = page.locator(`li.tasks-row[data-testid="tasks-row-${task.ref}"]`);
+    const siblingRow = page.locator(`li.tasks-row[data-testid="tasks-row-${sibling.ref}"]`);
+    const foreground = row.locator('> .swipeable-row-foreground');
     await expect(row).toBeVisible();
+    await expect(siblingRow).toBeVisible();
 
     // Mouse drag on the touch-capable tablet MUST NOT open any swipe tray.
     const box = await waitForBox(row);
@@ -359,38 +384,46 @@ test.describe('Touch tablet (1024x768) Tasks + Workbench swipes, Surface styles,
     await page.mouse.down();
     await page.mouse.move(box.x + 40, box.y + box.height / 2, { steps: 6 });
     await page.mouse.up();
-    await expect(swipe).not.toHaveAttribute('data-swipe-open', /.*/);
+    await expect(row).not.toHaveAttribute('data-swipe-open', /.*/);
 
-    const combinations: readonly { surface: 'inset' | 'hybrid' | 'flat'; mode: 'light' | 'dark' }[] = [
-      { surface: 'inset', mode: 'light' },
-      { surface: 'inset', mode: 'dark' },
-      { surface: 'hybrid', mode: 'light' },
-      { surface: 'hybrid', mode: 'dark' },
-      { surface: 'flat', mode: 'light' },
-      { surface: 'flat', mode: 'dark' },
-    ];
+    // Multi-select disables swipes cleanly until selection is cleared.
+    await row.click();
+    await siblingRow.click({ modifiers: ['Shift'] });
+    await expect(row).toHaveAttribute('data-selected', 'true');
+    await expect(siblingRow).toHaveAttribute('data-selected', 'true');
+    await expect(row).toHaveAttribute('data-swipe-enabled', 'false');
+    await touchSwipe(page, row, { startX: box.x + box.width - 40, dx: -110 });
+    await expect(row).not.toHaveAttribute('data-swipe-open', /.*/);
 
-    for (const { surface, mode } of combinations) {
+    await page.keyboard.press('Escape');
+    await expect(row).toHaveAttribute('data-swipe-enabled', 'true');
+
+    // Verify default & selected row opaque foreground across all 6 Surface × Theme combinations.
+    for (const { surface, mode } of ALL_SURFACE_MODES) {
       await setPreferences(context, origin, { surface, mode });
       await page.reload();
       await expect.poll(() => page.evaluate(() => document.documentElement.dataset.surface)).toBe(surface);
       await expect(row).toBeVisible();
-      const rowBox = await waitForBox(row);
 
+      // Single-select the row so `[data-selected="true"]` is active while swipes remain enabled.
+      await row.click();
+      await expect(row).toHaveAttribute('data-selected', 'true');
+
+      const rowBox = await waitForBox(row);
       await touchSwipe(page, row, { startX: rowBox.x + rowBox.width - 40, dx: -110 });
-      await expect(swipe).toHaveAttribute('data-swipe-open', 'left');
-      await expect(swipe.locator('.swipeable-row-action')).toHaveCount(2);
+      await expect(row).toHaveAttribute('data-swipe-open', 'left');
+      await expect(row.locator('.swipeable-row-action')).toHaveCount(2);
       expect(await isOpaqueBackground(foreground)).toBe(true);
       expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
 
       // Tap foreground closes cleanly.
       const fgBox = await waitForBox(row);
       await page.touchscreen.tap(fgBox.x + 60, fgBox.y + fgBox.height / 2);
-      await expect(swipe).not.toHaveAttribute('data-swipe-open', /.*/);
+      await expect(row).not.toHaveAttribute('data-swipe-open', /.*/);
     }
   });
 
-  test('Tablet Workbench Tasks panel supports Complete/Reopen, Snooze picker, outer-edge Trash + Undo, single-open-row, resize handle & Surface framing', async ({
+  test('Tablet Workbench Tasks panel supports Complete/Reopen, Snooze picker, outer-edge Trash + Undo, single-open-row, resize handle & opaque floating/docked Surface framing', async ({
     page,
     context,
     origin,
@@ -517,16 +550,12 @@ test.describe('Touch tablet (1024x768) Tasks + Workbench swipes, Surface styles,
     await upToast.getByRole('button', { name: 'Undo' }).click();
     await expect(wbRow(wbUpcoming.ref)).toBeVisible();
 
-    // Switch back to Columns scope and verify opaque foreground across Surface styles in Light & Dark.
+    // Switch back to Columns scope and verify opaque foreground across all 6 Surface × theme combos (floating).
     await page.getByTestId('workbench-tasks-filter-trigger').click();
     await page.getByTestId('workbench-filter-scope-columns').click();
     await page.keyboard.press('Escape');
 
-    for (const { surface, mode } of [
-      { surface: 'inset', mode: 'dark' },
-      { surface: 'hybrid', mode: 'light' },
-      { surface: 'flat', mode: 'dark' },
-    ] as const) {
+    for (const { surface, mode } of ALL_SURFACE_MODES) {
       await setPreferences(context, origin, { surface, mode });
       await page.reload();
       await page.getByTestId('workbench-toggle').click();
@@ -535,6 +564,29 @@ test.describe('Touch tablet (1024x768) Tasks + Workbench swipes, Surface styles,
       await touchSwipe(page, wbRow(wb1.ref), { startX: box.x + box.width - 40, dx: -110 });
       await expect(wbSwipe(wb1.ref)).toHaveAttribute('data-swipe-open', 'left');
       expect(await isOpaqueBackground(wbSwipe(wb1.ref).locator('> .swipeable-row-foreground'))).toBe(true);
+      await drawer.getByTestId('workbench-tasks-scope-label').tap();
+      await expect(wbSwipe(wb1.ref)).not.toHaveAttribute('data-swipe-open', /.*/);
+    }
+
+    // Also verify docked Workbench (>= 1440px) keeps opaque foreground across inset, hybrid, and flat.
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.getByTestId('workbench-pin').click();
+    await expect(drawer).toHaveAttribute('data-docked', 'true');
+    for (const { surface, mode } of [
+      { surface: 'inset', mode: 'light' },
+      { surface: 'hybrid', mode: 'dark' },
+      { surface: 'flat', mode: 'light' },
+    ] as const) {
+      await setPreferences(context, origin, { surface, mode });
+      await page.reload();
+      await expect(drawer).toHaveAttribute('data-docked', 'true');
+      await expect(wbRow(wb1.ref)).toBeVisible();
+      const box = await waitForBox(wbRow(wb1.ref));
+      await touchSwipe(page, wbRow(wb1.ref), { startX: box.x + box.width - 40, dx: -110 });
+      await expect(wbSwipe(wb1.ref)).toHaveAttribute('data-swipe-open', 'left');
+      expect(await isOpaqueBackground(wbSwipe(wb1.ref).locator('> .swipeable-row-foreground'))).toBe(true);
+      await drawer.getByTestId('workbench-tasks-scope-label').tap();
+      await expect(wbSwipe(wb1.ref)).not.toHaveAttribute('data-swipe-open', /.*/);
     }
   });
 });

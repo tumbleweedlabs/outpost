@@ -139,6 +139,7 @@ export function TasksSurface({
   quickAddSeed,
   quickAddInputRef,
   pendingToggle,
+  pendingToggleTaskIDs,
   pendingShowNow,
   pendingUnarchive,
   pendingRestore,
@@ -221,6 +222,7 @@ export function TasksSurface({
   quickAddSeed: string;
   quickAddInputRef: React.RefObject<HTMLInputElement | null>;
   pendingToggle: boolean;
+  pendingToggleTaskIDs?: ReadonlySet<string>;
   pendingShowNow: boolean;
   pendingUnarchive: boolean;
   pendingRestore: boolean;
@@ -338,6 +340,7 @@ export function TasksSurface({
             activeID={activeID}
             selection={selection}
             pendingToggle={pendingToggle}
+            pendingToggleTaskIDs={pendingToggleTaskIDs}
             onOpen={onOpenTask}
             onToggleDone={onToggleDone}
             onDismissDeletedBlocker={onDismissDeletedBlocker}
@@ -356,6 +359,7 @@ export function TasksSurface({
             activeID={activeID}
             selection={selection}
             pendingToggle={pendingToggle}
+            pendingToggleTaskIDs={pendingToggleTaskIDs}
             onOpen={onOpenTask}
             onToggleDone={onToggleDone}
             onDismissDeletedBlocker={onDismissDeletedBlocker}
@@ -373,6 +377,7 @@ export function TasksSurface({
             activeID={activeID}
             selection={selection}
             pendingToggle={pendingToggle}
+            pendingToggleTaskIDs={pendingToggleTaskIDs}
             pendingShowNow={pendingShowNow}
             onOpen={onOpenTask}
             onToggleDone={onToggleDone}

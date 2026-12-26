@@ -1,4 +1,4 @@
-import { useCallback } from 'react';
+import { useCallback, useRef, useState } from 'react';
 import type { SelectionController } from '../components/selection';
 import { showToast } from '../components/ui/toast';
 import { formatDueDate } from './api/format';
@@ -22,9 +22,17 @@ export function useTasksFieldMutations({
   moveTask: ReturnType<typeof useMoveTask>;
   bulkTasks: ReturnType<typeof useBulkTasks>;
 }) {
+  const pendingToggleCountsRef = useRef<Map<string, number>>(new Map());
+  const [pendingToggleTaskIDs, setPendingToggleTaskIDs] = useState<ReadonlySet<string>>(() => new Set());
+
   const handleToggleDone = useCallback(
     async (task: Task, nextDone: boolean, options?: { keepFocus?: boolean }): Promise<boolean> => {
       if (isOptimisticTaskID(task.id)) return false;
+      const prevCount = pendingToggleCountsRef.current.get(task.id) ?? 0;
+      pendingToggleCountsRef.current.set(task.id, prevCount + 1);
+      if (prevCount === 0) {
+        setPendingToggleTaskIDs(new Set(pendingToggleCountsRef.current.keys()));
+      }
       try {
         const result = await toggleDone.mutateAsync({ task, done: nextDone });
         if (options?.keepFocus) {
@@ -82,6 +90,14 @@ export function useTasksFieldMutations({
           tone: 'error',
         });
         return false;
+      } finally {
+        const nextCount = (pendingToggleCountsRef.current.get(task.id) ?? 1) - 1;
+        if (nextCount <= 0) {
+          pendingToggleCountsRef.current.delete(task.id);
+          setPendingToggleTaskIDs(new Set(pendingToggleCountsRef.current.keys()));
+        } else {
+          pendingToggleCountsRef.current.set(task.id, nextCount);
+        }
       }
     },
     [selection, today, toggleDone],
@@ -417,6 +433,7 @@ export function useTasksFieldMutations({
   );
 
   return {
+    pendingToggleTaskIDs,
     handleToggleDone,
     handleMoveTasks,
     handleSetPriority,

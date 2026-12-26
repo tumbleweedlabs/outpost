@@ -2,26 +2,8 @@
 
 @layer components.tasks {
   /* ------------------------------------------------------------ List, Today & Upcoming views */
-  .tasks-row-item {
-    position: relative;
-  }
-
-  .tasks-row-item[data-dragging],
   .tasks-row[data-dragging] {
     opacity: 0.35;
-  }
-
-  .tasks-row-item[data-dragging] .tasks-row[data-dragging] {
-    opacity: 1;
-  }
-
-  .tasks-row-swipe {
-    border-radius: 0.4rem;
-    --swipe-row-bg: var(--bg-canvas);
-  }
-
-  :root:is([data-surface="flat"], [data-surface="phone"]) .tasks-row-swipe {
-    border-radius: 0;
   }
 
   .tasks-row[data-menu-target] {
@@ -29,7 +11,7 @@
     outline-offset: 1px;
   }
 
-  .tasks-row-swipe .tasks-row[data-menu-target] {
+  .tasks-row-swipe[data-menu-target] {
     outline-offset: -2px;
   }
 
@@ -153,7 +135,23 @@
     cursor: pointer;
   }
 
-  .tasks-row-item[data-drop-line]::before,
+  .tasks-row.tasks-row-swipe {
+    display: block;
+    padding: 0;
+    --swipe-row-bg: var(--bg-canvas);
+  }
+
+  :root:is([data-surface="flat"], [data-surface="phone"]) .tasks-row.tasks-row-swipe {
+    border-radius: 0;
+  }
+
+  .tasks-row-content {
+    display: flex;
+    align-items: center;
+    gap: 0.6rem;
+    padding: 0.45rem 0.6rem;
+  }
+
   .tasks-row[data-drop-line]::before {
     content: "";
     position: absolute;
@@ -165,22 +163,32 @@
     z-index: 4;
   }
 
-  .tasks-row-item[data-drop-line] .tasks-row[data-drop-line]::before {
-    content: none;
-  }
-
-  .tasks-row-item[data-drop-line="before"]::before,
   .tasks-row[data-drop-line="before"]::before {
     inset-block-start: -1px;
   }
 
-  .tasks-row-item[data-drop-line="after"]::before,
   .tasks-row[data-drop-line="after"]::before {
     inset-block-end: -2px;
   }
 
-  .tasks-row:hover {
+  .tasks-row-swipe[data-drop-line="before"]::before {
+    inset-block-start: 0;
+  }
+
+  .tasks-row-swipe[data-drop-line="after"]::before {
+    inset-block-end: 0;
+  }
+
+  .tasks-row:not(.tasks-row-swipe):hover {
     background: var(--bg-hover);
+  }
+
+  .tasks-row-swipe:hover:not([data-selected]):not([data-blocked]) {
+    --swipe-row-bg: linear-gradient(var(--bg-hover), var(--bg-hover)), var(--bg-canvas);
+  }
+
+  .tasks-row-swipe:hover:not([data-selected]):not([data-blocked]) > .tasks-row-content {
+    background: var(--swipe-row-bg);
   }
 
   .tasks-row:focus:not(:focus-visible) {
@@ -192,8 +200,17 @@
     outline-offset: -2px;
   }
 
-  .tasks-row[data-selected] {
+  .tasks-row:not(.tasks-row-swipe)[data-selected] {
     background: var(--selection-bg);
+    box-shadow: inset 0 0 0 1px var(--selection-border);
+  }
+
+  .tasks-row-swipe[data-selected] {
+    --swipe-row-bg: linear-gradient(var(--selection-bg), var(--selection-bg)), var(--bg-canvas);
+  }
+
+  .tasks-row-swipe[data-selected] > .tasks-row-content {
+    background: var(--swipe-row-bg);
     box-shadow: inset 0 0 0 1px var(--selection-border);
   }
 
@@ -327,12 +344,29 @@
   }
 
   /* Sunken waiting surface on rows (ADR-0029, Story 51) */
-  .tasks-row[data-blocked] {
+  .tasks-row:not(.tasks-row-swipe)[data-blocked] {
     background: var(--waiting-surface);
   }
 
-  .tasks-row[data-blocked]:hover {
+  .tasks-row:not(.tasks-row-swipe)[data-blocked]:hover {
     background: color-mix(in oklab, var(--waiting-surface) 96%, var(--text-primary) 4%);
+  }
+
+  .tasks-row-swipe[data-blocked] {
+    --swipe-row-bg: linear-gradient(var(--waiting-surface), var(--waiting-surface)), var(--bg-canvas);
+  }
+
+  .tasks-row-swipe[data-blocked] > .tasks-row-content {
+    background: var(--swipe-row-bg);
+  }
+
+  .tasks-row-swipe[data-blocked]:hover {
+    --swipe-row-bg:
+      linear-gradient(
+        color-mix(in oklab, var(--waiting-surface) 96%, var(--text-primary) 4%),
+        color-mix(in oklab, var(--waiting-surface) 96%, var(--text-primary) 4%)
+      ),
+      var(--bg-canvas);
   }
 
   /* ------------------------------------------------------------ Phone flat List groups & rows (#1059) */
@@ -397,7 +431,19 @@
     line-height: var(--phone-row-title-line-height);
   }
 
-  :root[data-surface="phone"] .tasks-row > .task-check {
+  :root[data-surface="phone"] .tasks-row.tasks-row-swipe {
+    padding: 0;
+  }
+
+  :root[data-surface="phone"] .tasks-row-content {
+    flex-wrap: wrap;
+    min-block-size: var(--phone-row-min-height);
+    gap: 0.25rem 0.5rem;
+    padding: 0.625rem var(--phone-gutter);
+  }
+
+  :root[data-surface="phone"] .tasks-row > .task-check,
+  :root[data-surface="phone"] .tasks-row-content > .task-check {
     inline-size: 1.25rem;
     block-size: 1.25rem;
   }
@@ -453,7 +499,6 @@
       border: 1px dashed CanvasText;
     }
 
-    .tasks-row-item[data-drop-line]::before,
     .tasks-row[data-drop-line]::before,
     .tasks-list section[data-drop-end] ul::after {
       background: Highlight;
