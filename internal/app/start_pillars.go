@@ -14,6 +14,7 @@ import (
 	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
 	"github.com/tumbleweedlabs/outpost/internal/drive"
 	"github.com/tumbleweedlabs/outpost/internal/jobs"
+	"github.com/tumbleweedlabs/outpost/internal/locationlookup"
 	"github.com/tumbleweedlabs/outpost/internal/logging"
 	"github.com/tumbleweedlabs/outpost/internal/mail"
 	"github.com/tumbleweedlabs/outpost/internal/mobilepush"
@@ -271,6 +272,8 @@ func (i *Instance) startCalendar(
 	jobsMgr *jobs.Manager,
 	sseHub *sse.Hub,
 	outbox *syncConnOutboxAdapter,
+	settingsSvc *settings.Service,
+	locationLookupSvc *locationlookup.Service,
 ) (*calendar.Service, error) {
 	calendarSvc, err := calendar.NewService(calendar.Options{
 		Store:               store,
@@ -284,7 +287,19 @@ func (i *Instance) startCalendar(
 		FeedFetcher:         providerFeedFetcher{},
 		SelfAddressResolver: calendarSelfAddressAdapter{},
 		ProviderNetwork:     i.opts.ProviderNetwork,
-		OnWorkspaceChange:   syncSvc.NotifyChange,
+		Config:              i.Config,
+		LocationLookup:      locationLookupSvc,
+		UserExternalLookupsEnabled: func(prefCtx context.Context, workspaceID string) (bool, error) {
+			if settingsSvc == nil {
+				return false, nil
+			}
+			prefs, perr := settingsSvc.Preferences(prefCtx, workspaceID)
+			if perr != nil {
+				return false, perr
+			}
+			return prefs.ExternalLookupsEnabled, nil
+		},
+		OnWorkspaceChange: syncSvc.NotifyChange,
 		OnSyncStatus: func(workspaceID, connectionID, state, detail string) {
 			sseHub.PublishSyncStatus(workspaceID, sse.SyncStatusEvent{
 				Pillar:       "calendar",

@@ -9,7 +9,10 @@ import (
 	agenda "github.com/tumbleweedlabs/outpost/internal/calendar"
 )
 
-const calendarLocationSuggestionsPath = "/api/v1/calendar/locations/suggestions"
+const (
+	calendarLocationSuggestionsPath = "/api/v1/calendar/locations/suggestions"
+	calendarLocationRetrievePath    = "/api/v1/calendar/locations/retrieve"
+)
 
 type calendarLocationSuggestionsInput struct {
 	Query        string `query:"q" maxLength:"512" doc:"Typed location query used to filter local Contacts postal addresses, past Calendar event locations, and (when enabled) outside suggestions."`
@@ -50,12 +53,39 @@ type CalendarLocationSuggestion struct {
 type CalendarLocationSuggestionsResponse struct {
 	Items               []CalendarLocationSuggestion `json:"items" nullable:"false" doc:"Ranked location suggestions with local hits (Contacts and past Calendar events) always ordered before any outside suggestions."`
 	OutsideEnabled      bool                         `json:"outside_enabled" doc:"True when outside location lookup is active for this Workspace and User."`
+	OutsideRateLimited  bool                         `json:"outside_rate_limited,omitempty" doc:"True when outside location lookup was temporarily skipped due to server-side or upstream rate limiting."`
 	ProviderAttribution *CalendarLocationAttribution `json:"provider_attribution,omitempty" doc:"Provider attribution metadata to display in the dropdown footer when outside lookup is active."`
 }
 
 type calendarLocationSuggestionsOutput struct {
 	CacheControl string `header:"Cache-Control"`
 	Body         CalendarLocationSuggestionsResponse
+}
+
+// CalendarLocationRetrieveRequest is the payload for
+// POST /api/v1/calendar/locations/retrieve.
+type CalendarLocationRetrieveRequest struct {
+	Provider     string `json:"provider" enum:"photon_public,photon_self_hosted,google_places,mapbox" doc:"Outside location provider that issued place_id."`
+	PlaceID      string `json:"place_id" minLength:"1" maxLength:"512" doc:"Opaque provider place identifier returned in a suggestion's retrieve metadata."`
+	SessionToken string `json:"session_token,omitempty" maxLength:"128" doc:"Optional opaque client-generated session token matching the autocomplete session for billed two-step providers."`
+}
+
+// CalendarLocationRetrieveResponse is the response body of
+// POST /api/v1/calendar/locations/retrieve.
+type CalendarLocationRetrieveResponse struct {
+	Value               string                       `json:"value" doc:"Clean formatted location string to insert into the event LOCATION field (for businesses: 'Name, Street Address')."`
+	Label               string                       `json:"label" doc:"Primary place label or business name."`
+	Subtitle            string                       `json:"subtitle,omitempty" doc:"Optional secondary street address or locality context."`
+	ProviderAttribution *CalendarLocationAttribution `json:"provider_attribution,omitempty" doc:"Provider attribution metadata for the provider that resolved this place."`
+}
+
+type calendarLocationRetrieveInput struct {
+	Body CalendarLocationRetrieveRequest
+}
+
+type calendarLocationRetrieveOutput struct {
+	CacheControl string `header:"Cache-Control"`
+	Body         CalendarLocationRetrieveResponse
 }
 
 func registerCalendarLocations(api huma.API, deps Dependencies) {
@@ -78,6 +108,40 @@ func registerCalendarLocations(api huma.API, deps Dependencies) {
 		return &calendarLocationSuggestionsOutput{
 			CacheControl: privateCalendar,
 			Body:         calendarLocationSuggestionsFromDomain(res),
+		}, nil
+	})
+
+	retrieveOp := calendarOperation("retrieveCalendarLocation", http.MethodPost, calendarLocationRetrievePath, "Retrieve formatted address for a two-step outside location suggestion")
+	retrieveOp.Description = "Resolves a two-step outside location suggestion (such as Google Places or Mapbox) into a clean formatted address using the active configured provider and optional session token. Enforces Admin and User external lookup gating."
+	retrieveOp.Errors = []int{400, 401, 403, 422, 429, 500, 501, 502, 503}
+	huma.Register(api, retrieveOp, func(ctx context.Context, in *calendarLocationRetrieveInput) (*calendarLocationRetrieveOutput, error) {
+		svc, principal, err := calendarService(ctx, deps)
+		if err != nil {
+			return nil, err
+		}
+		res, err := svc.RetrieveLocation(ctx, principal.WorkspaceID, agenda.LocationRetrieveParams{
+			Provider:     in.Body.Provider,
+			PlaceID:      in.Body.PlaceID,
+			SessionToken: in.Body.SessionToken,
+		})
+		if err != nil {
+			return nil, calendarError(ctx, deps, err)
+		}
+		var attr *CalendarLocationAttribution
+		if res.ProviderAttribution != nil {
+			attr = &CalendarLocationAttribution{
+				Provider: res.ProviderAttribution.Provider,
+				Label:    res.ProviderAttribution.Label,
+			}
+		}
+		return &calendarLocationRetrieveOutput{
+			CacheControl: privateCalendar,
+			Body: CalendarLocationRetrieveResponse{
+				Value:               res.Value,
+				Label:               res.Label,
+				Subtitle:            res.Subtitle,
+				ProviderAttribution: attr,
+			},
 		}, nil
 	})
 }
@@ -114,6 +178,7 @@ func calendarLocationSuggestionsFromDomain(res agenda.LocationSuggestionsResult)
 	return CalendarLocationSuggestionsResponse{
 		Items:               items,
 		OutsideEnabled:      res.OutsideEnabled,
+		OutsideRateLimited:  res.OutsideRateLimited,
 		ProviderAttribution: attribution,
 	}
 }

@@ -332,6 +332,7 @@ func NewRouter(deps Dependencies) (*Router, error) {
 	registerAdminWorkspaceStorage(adminAPI, adminStepUpAPI, deps)
 	registerAdminInvites(adminAPI, deps)
 	registerAdminSettings(adminAPI, adminStepUpAPI, deps)
+	registerAdminLocationLookup(adminAPI, adminStepUpAPI, deps)
 	registerAdminMobilePush(adminAPI, adminStepUpAPI, deps)
 	registerSyncProviderSettings(adminAPI, adminStepUpAPI, deps)
 	registerSyncOAuthApplications(adminAPI, adminStepUpAPI, deps)

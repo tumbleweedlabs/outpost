@@ -2,8 +2,11 @@ package app
 
 import (
 	"context"
+	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/tumbleweedlabs/outpost/internal/adminstream"
 	"github.com/tumbleweedlabs/outpost/internal/auth"
@@ -13,6 +16,7 @@ import (
 	"github.com/tumbleweedlabs/outpost/internal/db"
 	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
 	"github.com/tumbleweedlabs/outpost/internal/drive"
+	"github.com/tumbleweedlabs/outpost/internal/locationlookup"
 	"github.com/tumbleweedlabs/outpost/internal/logging"
 	"github.com/tumbleweedlabs/outpost/internal/mailer"
 	"github.com/tumbleweedlabs/outpost/internal/mobilepush"
@@ -32,6 +36,37 @@ func (i *Instance) authorizeMutation(ctx context.Context, q *sqlcgen.Queries, p 
 	return svc.AuthorizeMutation(ctx, q, p, admin, stepUp)
 }
 
+// startLocationLookup constructs the outside location lookup service backed by
+// the Instance config, Instance DEK decryptor, dynamic Admin PrivateOrigins,
+// and ProviderNetwork.
+func (i *Instance) startLocationLookup(store *db.Store, cryptoSvc *crypto.Service) *locationlookup.Service {
+	return locationlookup.NewService(locationlookup.Options{
+		Config:        i.Config,
+		DecryptAPIKey: cryptoSvc.DecryptForInstance,
+		LoadPrivateOrigins: func(ctx context.Context) ([]string, error) {
+			row, err := store.Queries().GetSyncProviderSettings(ctx)
+			if errors.Is(err, sql.ErrNoRows) {
+				return nil, nil
+			}
+			if err != nil {
+				return nil, err
+			}
+			raw := strings.TrimSpace(row.PrivateOriginsJson)
+			if raw == "" {
+				return nil, nil
+			}
+			var origins []string
+			if err := json.Unmarshal([]byte(raw), &origins); err != nil {
+				return nil, err
+			}
+			return origins, nil
+		},
+		Clock:   i.clock,
+		Logger:  logging.WithSubsystem(i.logger, "locationlookup"),
+		Network: i.opts.ProviderNetwork,
+	})
+}
+
 // startCoreServices constructs the mailer, settings, auth, and provider OAuth
 // services and returns them to Start without assigning Instance fields early.
 func (i *Instance) startCoreServices(
@@ -41,6 +76,7 @@ func (i *Instance) startCoreServices(
 	syncSvc *wsync.Service,
 	sseHub *sse.Hub,
 	adminStream *adminstream.Hub,
+	locationLookupSvc *locationlookup.Service,
 ) (*mailer.Sender, *settings.Service, *auth.Service, *provideroauth.Service, error) {
 	mailerSvc := mailer.New(mailer.Options{
 		Config:          i.Config,
@@ -59,6 +95,7 @@ func (i *Instance) startCoreServices(
 		ApplyConfig:               i.applyConfig,
 		ApplyAIEmbeddingsConfig:   i.applyConfigWithEmbeddings,
 		Embeddings:                i.Embeddings,
+		LocationLookup:            locationLookupSvc,
 		ProviderNetwork:           i.opts.ProviderNetwork,
 		Logger:                    logging.WithSubsystem(i.logger, "settings"),
 		AuthorizeMutation:         i.authorizeMutation,
