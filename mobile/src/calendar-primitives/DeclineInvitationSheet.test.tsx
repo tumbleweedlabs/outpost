@@ -94,10 +94,10 @@ describe('Shared RSVP v2 helpers & DeclineInvitationSheet', () => {
     const input = screen.getByTestId('decline-note-input');
     expect(input).toBeTruthy();
 
-    // Over-limit note shows validation error and disables submit
+    // Over-limit note shows validation error ("2,000 characters or fewer") and disables submit
     const tooLong = 'a'.repeat(MAX_DECLINE_NOTE_LENGTH + 1);
     await fireEvent.changeText(input, tooLong);
-    expect(screen.getByText(/2,000 characters/i)).toBeTruthy();
+    expect(screen.getByText(/2,000 characters or fewer/i)).toBeTruthy();
     expect(
       screen.getByTestId('decline-note-submit').props.accessibilityState?.disabled,
     ).toBe(true);
@@ -150,5 +150,39 @@ describe('Shared RSVP v2 helpers & DeclineInvitationSheet', () => {
 
     expect(screen.getByTestId('decline-caldav-caveat')).toBeTruthy();
     expect(screen.getByText(/Some CalDAV servers still notify/i)).toBeTruthy();
+  });
+
+  it('displays inline errorMessage inside the open sheet while preserving the user typed note', async () => {
+    const onSubmit = jest.fn();
+    const { rerender } = await renderSheet(
+      <DeclineInvitationSheet
+        visible
+        eventTitle="Budget Sync"
+        errorMessage={null}
+        onSubmit={onSubmit}
+        onDismiss={jest.fn()}
+      />,
+    );
+
+    await fireEvent.press(screen.getByTestId('decline-option-note'));
+    await fireEvent.changeText(screen.getByTestId('decline-note-input'), 'Flight delayed');
+
+    await rerender(
+      <SafeAreaProvider initialMetrics={PHONE_METRICS}>
+        <ThemeProvider initialPaletteId="graphite" initialMode="light">
+          <DeclineInvitationSheet
+            visible
+            eventTitle="Budget Sync"
+            errorMessage="Could not send decline."
+            onSubmit={onSubmit}
+            onDismiss={jest.fn()}
+          />
+        </ThemeProvider>
+      </SafeAreaProvider>,
+    );
+
+    expect(screen.getByTestId('decline-sheet-error')).toBeTruthy();
+    expect(screen.getByText('Could not send decline.')).toBeTruthy();
+    expect(screen.getByTestId('decline-note-input').props.value).toBe('Flight delayed');
   });
 });

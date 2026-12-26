@@ -187,3 +187,13 @@ export {
   type DeclineChoicePayload,
   type DeclineInvitationSheetProps,
 } from './DeclineInvitationSheet';
+
+export {
+  calendarRestoreRsvpToastId,
+  dismissCalendarRestoreRsvpToast,
+  handleCalendarTrashRestoreResult,
+  type CalendarEventDocumentLike,
+  type CalendarTrashRestoreDocument as SharedCalendarTrashRestoreDocument,
+  type HandleCalendarTrashRestoreOptions,
+  type LiveCalendarConnectionLike,
+} from './rsvp-restore-toast';

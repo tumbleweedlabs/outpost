@@ -246,10 +246,15 @@ export {
 } from './calendar-event-guests';
 
 export {
+  calendarRestoreRsvpToastId,
   canDeleteAlreadyDeclinedImmediately,
+  canNotifyOnLocalDecline,
+  dismissCalendarRestoreRsvpToast,
   handleCalendarTrashRestoreResult,
   isLocalInviteSmtpUnavailable,
+  needsDeclinePromptForScope,
   type HandleCalendarTrashRestoreOptions,
+  type LocalDeclineNotifyCapability,
 } from './calendar-rsvp';
 
 export {
@@ -330,6 +335,7 @@ export {
   type CalendarCollectionTrashSummaryResource,
   type CalendarDeleteEventBody,
   type CalendarLocalSmtpAccountSummary,
+  type CalendarLocalSmtpIdentitySummary,
   type CalendarLocalSmtpStatus,
   type CalendarRespondEventResult,
   type CalendarTrashEntry,

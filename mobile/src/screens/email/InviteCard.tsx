@@ -1,4 +1,4 @@
-import { newIdempotencyKey, type OutpostApiClient } from '@outpost/api-client';
+import { newIdempotencyKey, requireData, type OutpostApiClient } from '@outpost/api-client';
 import { QueryClientContext } from '@tanstack/react-query';
 import {
   CalendarCheck,
@@ -12,7 +12,7 @@ import {
   User,
   X,
 } from 'lucide-react-native';
-import React, { useCallback, useContext, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Pressable, StyleSheet, Switch, Text, TextInput, View } from 'react-native';
 
 import {
@@ -24,10 +24,12 @@ import {
 import {
   DeclineInvitationSheet,
   RSVP_CHOICE_BUTTONS,
+  dismissCalendarRestoreRsvpToast,
   filterWritableLocalCalendars,
   formatEventRange,
   formatRsvpStatusLabel,
   getDeviceTimeZone,
+  handleCalendarTrashRestoreResult,
   instantToWallClock,
   isAnsweredParticipation,
   isCalDavSyncConnection,
@@ -46,6 +48,7 @@ import {
   type MailInvitationResponseStatus,
   type PendingChangesEngine,
 } from '@/queue';
+import { showToast, showTrashToast } from '@/surfaces';
 import { chromeMetrics as designChromeMetrics, useTheme } from '@/theme';
 
 import type { MailInvitation } from './mail-queries';
@@ -362,6 +365,32 @@ export function InviteCard({
   const [fetchedSyncConnections, setFetchedSyncConnections] = useState<
     readonly InviteSyncConnectionLike[]
   >([]);
+  const retryIdempotencyRef = useRef<{
+    readonly signature: string;
+    readonly key: string;
+  } | null>(null);
+  const resolveRetryIdempotencyKey = useCallback((signature: string): string => {
+    if (retryIdempotencyRef.current?.signature === signature) {
+      return retryIdempotencyRef.current.key;
+    }
+    const key = newIdempotencyKey();
+    retryIdempotencyRef.current = { signature, key };
+    return key;
+  }, []);
+  const liveConnectionRef = useRef<{
+    readonly apiClient: OutpostApiClient | null;
+    readonly isOffline: boolean;
+  }>({
+    apiClient: apiClient ?? null,
+    isOffline,
+  });
+  useLayoutEffect(() => {
+    liveConnectionRef.current = {
+      apiClient: apiClient ?? null,
+      isOffline,
+    };
+  }, [apiClient, isOffline]);
+  const getLiveConnection = useCallback(() => liveConnectionRef.current, []);
 
   // Counter-proposal form state (METHOD:COUNTER, online-only)
   const resolvedZone = dateTimePrefs?.timezone || getDeviceTimeZone();
@@ -545,13 +574,23 @@ export function InviteCard({
         return;
       }
       setBusyAction(`rsvp:${status}`);
+      const wasAlreadyTrashed = Boolean(invitation.saved?.trashed);
       try {
+        const requestSignature = JSON.stringify({
+          messageId,
+          status,
+          calendarId: targetCalendarId ?? null,
+          notify: quietDecline ? false : true,
+          comment: trimmedComment ?? '',
+        });
+        const idempotencyKey =
+          hasIdempotencyCapability || isV2Decline
+            ? resolveRetryIdempotencyKey(requestSignature)
+            : undefined;
         const res = await apiClient.POST('/api/v1/mail/messages/{id}/invitation/response', {
           params: {
             path: { id: messageId },
-            ...(hasIdempotencyCapability || isV2Decline
-              ? { header: { 'Idempotency-Key': newIdempotencyKey() } }
-              : {}),
+            ...(idempotencyKey ? { header: { 'Idempotency-Key': idempotencyKey } } : {}),
           },
           body: {
             status,
@@ -564,19 +603,68 @@ export function InviteCard({
           setErrorMessage('Could not send invitation response.');
           return;
         }
+        retryIdempotencyRef.current = null;
+        if (invitation.saved?.event_id) {
+          dismissCalendarRestoreRsvpToast(invitation.saved.event_id);
+        }
         setDeclinePromptOpen(false);
         setEditingRsvpMessageId(null);
         setQueuedStatus(null);
-        applyNextInvitation(
-          res.data?.invitation ?? { ...invitation, status },
+        const trashId = res.response.headers?.get?.('X-Outpost-Trash-Id')?.trim() || null;
+        const movedNewlyToTrash = isV2Decline && !wasAlreadyTrashed && Boolean(trashId);
+        const feedback =
           status === 'accepted'
             ? 'Accepted invitation.'
             : status === 'tentative'
               ? 'Responded Maybe.'
               : isV2Decline
-                ? 'Declined and moved to Calendar Trash.'
-                : 'Declined invitation.',
-        );
+                ? movedNewlyToTrash
+                  ? 'Declined and moved to Calendar Trash.'
+                  : quietDecline
+                    ? 'Declined.'
+                    : 'Decline sent.'
+                : 'Declined invitation.';
+        applyNextInvitation(res.data?.invitation ?? { ...invitation, status }, feedback);
+        if (movedNewlyToTrash && trashId) {
+          showTrashToast({
+            id: `calendar-delete-${trashId}`,
+            title: invitation.summary,
+            singularLabel: 'event',
+            onUndo: async () => {
+              const live = getLiveConnection();
+              if (!live.apiClient || live.isOffline) {
+                showToast({ message: 'Connect to restore this event.' });
+                return;
+              }
+              const restoreRes = await live.apiClient.POST('/api/v1/calendar/trash/{id}/restore', {
+                params: { path: { id: trashId } },
+              });
+              const restored = requireData(restoreRes);
+              handleCalendarTrashRestoreResult(restored, {
+                capabilities,
+                getLiveConnection,
+                onInvalidate: async () => {
+                  await Promise.all([
+                    queryClient?.invalidateQueries({ queryKey: ['calendar'] }),
+                    queryClient?.invalidateQueries({ queryKey: ['mail'] }),
+                  ]);
+                },
+              });
+              await Promise.all([
+                queryClient?.invalidateQueries({ queryKey: ['calendar'] }),
+                queryClient?.invalidateQueries({ queryKey: ['mail'] }),
+              ]);
+            },
+            onUndoError: (err) => {
+              showToast({
+                message: err instanceof Error && err.message.trim()
+                  ? err.message.trim()
+                  : 'Could not restore event.',
+                tone: 'error',
+              });
+            },
+          });
+        }
         if (isV2Decline && queryClient) {
           void queryClient.invalidateQueries({ queryKey: ['calendar'] });
         }
@@ -592,12 +680,14 @@ export function InviteCard({
       busyAction,
       capabilities,
       effectiveCalendarId,
+      getLiveConnection,
       hasIdempotencyCapability,
       invitation,
       isOffline,
       messageId,
       queryClient,
       queueEngine,
+      resolveRetryIdempotencyKey,
       state.isRecurring,
       supportsRsvpV2,
     ],
@@ -613,6 +703,7 @@ export function InviteCard({
           void handleRsvp(status);
           return;
         }
+        setErrorMessage(null);
         setDeclinePromptOpen(true);
         return;
       }
@@ -1111,8 +1202,12 @@ export function InviteCard({
         notifyDisabledReason={invitation.reply_blocked_reason}
         isCalDav={isCalDavSynced}
         busy={busyAction === 'rsvp:declined'}
+        errorMessage={errorMessage}
         onSubmit={(choice) => void handleRsvp('declined', choice)}
-        onDismiss={() => setDeclinePromptOpen(false)}
+        onDismiss={() => {
+          setErrorMessage(null);
+          setDeclinePromptOpen(false);
+        }}
         testID="invite-decline-sheet"
         sheetTestID="invite-decline-modal"
       />

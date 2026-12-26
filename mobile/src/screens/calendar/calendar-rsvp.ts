@@ -1,30 +1,22 @@
-import { newIdempotencyKey } from '@outpost/api-client';
-
-import {
-  supportsCalendarRsvpV2,
-  type CapabilitySource,
-} from '@/auth/capabilities';
-import { showToast } from '@/surfaces';
-
 import {
   isReceivedInvitation,
   selfAttendeeKey,
+  type AttendeeStatusEntry,
   type EventGuestSummary,
 } from './calendar-event-guests';
-import {
-  respondToCalendarEvent,
-  type CalendarEventDocument,
-  type CalendarLocalSmtpStatus,
-  type CalendarTrashRestoreDocument,
-  type LiveCalendarConnection,
+import type {
+  CalendarEventEditScope,
+  CalendarLocalSmtpAccountSummary,
+  CalendarLocalSmtpIdentitySummary,
+  CalendarLocalSmtpStatus,
 } from './calendar-queries';
 
-function getErrorMessage(error: unknown, fallback: string): string {
-  if (error instanceof Error && error.message.trim()) {
-    return error.message.trim();
-  }
-  return fallback;
-}
+export {
+  calendarRestoreRsvpToastId,
+  dismissCalendarRestoreRsvpToast,
+  handleCalendarTrashRestoreResult,
+  type HandleCalendarTrashRestoreOptions,
+} from '@/calendar-primitives';
 
 /**
  * True when an already-declined non-recurring Received Invitation has no
@@ -47,150 +39,158 @@ export function canDeleteAlreadyDeclinedImmediately(
 }
 
 /**
- * Reports whether a local emailed Received Invitation cannot notify the organizer
- * because no outbound SMTP Mail Account is configured (or the receiving account
- * lacks SMTP). Returns `false` if the accounts check has not completed so callers
- * never block notifications falsely.
+ * Scope-aware check for whether deleting a Received Invitation requires the
+ * Outlook-style decline prompt (matching Web's `needsDeclinePromptForScope`):
+ * - For a recurring occurrence where `"All events"` (`scope === 'series'`) is
+ *   selected, checks `seriesParticipation` (prompting if non-declined or unknown).
+ * - Otherwise checks `event.participation !== 'declined'`.
+ */
+export function needsDeclinePromptForScope(
+  event: EventGuestSummary,
+  options: {
+    readonly scoped?: boolean;
+    readonly scope?: CalendarEventEditScope;
+    readonly seriesParticipation?: string;
+    readonly extraSelfEmails?: readonly string[];
+  } = {},
+): boolean {
+  if (!isReceivedInvitation(event, options.extraSelfEmails)) {
+    return false;
+  }
+  if (options.scoped && options.scope === 'series') {
+    return options.seriesParticipation !== 'declined';
+  }
+  return event.participation !== 'declined';
+}
+
+export interface LocalDeclineNotifyCapability {
+  readonly canNotify: boolean;
+  readonly disabledReason?: string;
+}
+
+/**
+ * Checks whether a local emailed Received Invitation has an outbound SMTP Mail
+ * Account capable of emailing the organizer a decline reply (aligned with Web's
+ * `canNotifyOnLocalDecline`):
+ * - Synced calendars notify through their provider and always allow notify choices.
+ * - Prioritizes server `counter_blocked_reason` (`"Set up sending for ..."` or
+ *   `"Reconnect ..."`) first so a second Mail Account sharing the same address
+ *   never overrides a missing-SMTP guard.
+ * - Matches self emails across both Mail Accounts and Sending Identities (aliases).
+ * - Blocks ONLY when `has_smtp` is false or `state === 'reauthorization_required'`
+ *   (not `pending` or transient error states).
+ */
+export function canNotifyOnLocalDecline(options: {
+  readonly providerSynced: boolean;
+  readonly attendeeStatuses?: readonly AttendeeStatusEntry[] | null;
+  readonly selfEmails?: readonly string[];
+  readonly smtpStatus?: CalendarLocalSmtpStatus | null;
+  readonly identities?: readonly CalendarLocalSmtpIdentitySummary[];
+  readonly counterBlockedReason?: string | null;
+}): LocalDeclineNotifyCapability {
+  if (options.providerSynced) {
+    return { canNotify: true };
+  }
+
+  const counterReason = options.counterBlockedReason?.trim() ?? '';
+  if (/^Set up sending for /i.test(counterReason) || /^Reconnect /i.test(counterReason)) {
+    const normalized = counterReason.replace(
+      /to propose a new time\.?$/i,
+      'to notify the organizer.',
+    );
+    return {
+      canNotify: false,
+      disabledReason: `${normalized} You can still decline without notifying to move this event to Trash.`,
+    };
+  }
+
+  const smtpStatus = options.smtpStatus;
+  if (!smtpStatus || !smtpStatus.checked) {
+    return { canNotify: true };
+  }
+
+  const accounts = smtpStatus.accounts;
+  const identities = options.identities ?? smtpStatus.identities ?? [];
+  const selfKeys = new Set<string>();
+  for (const entry of options.attendeeStatuses ?? []) {
+    if (entry.is_self) {
+      const key = selfAttendeeKey(entry.email);
+      if (key) selfKeys.add(key);
+    }
+  }
+  if (selfKeys.size === 0) {
+    for (const email of options.selfEmails ?? []) {
+      const key = selfAttendeeKey(email);
+      if (key) selfKeys.add(key);
+    }
+  }
+
+  if (selfKeys.size > 0) {
+    const accountById = new Map(accounts.map((acc) => [acc.id, acc]));
+    const matchedAccounts: CalendarLocalSmtpAccountSummary[] = [];
+    const seen = new Set<string>();
+    const pushAccount = (acc: CalendarLocalSmtpAccountSummary | undefined) => {
+      if (!acc || seen.has(acc.id)) return;
+      seen.add(acc.id);
+      matchedAccounts.push(acc);
+    };
+    for (const identity of identities) {
+      if (selfKeys.has(selfAttendeeKey(identity.email))) {
+        pushAccount(accountById.get(identity.account_id));
+      }
+    }
+    for (const acc of accounts) {
+      if (selfKeys.has(selfAttendeeKey(acc.email))) {
+        pushAccount(acc);
+      }
+    }
+
+    if (matchedAccounts.length > 0) {
+      const canSendMatched = matchedAccounts.some(
+        (acc) => acc.has_smtp && acc.state !== 'reauthorization_required',
+      );
+      if (!canSendMatched) {
+        const primary = matchedAccounts[0]!;
+        if (!primary.has_smtp) {
+          return {
+            canNotify: false,
+            disabledReason: `Set up sending for ${primary.email} in Mail settings to notify the organizer. You can still decline without notifying to move this event to Trash.`,
+          };
+        }
+        return {
+          canNotify: false,
+          disabledReason: `Reconnect ${primary.email} in Mail settings to notify the organizer. You can still decline without notifying to move this event to Trash.`,
+        };
+      }
+      return { canNotify: true };
+    }
+  }
+
+  const hasAnySmtp = accounts.some(
+    (acc) => acc.has_smtp && acc.state !== 'reauthorization_required',
+  );
+  if (!hasAnySmtp) {
+    return {
+      canNotify: false,
+      disabledReason:
+        'No outbound SMTP Mail Account is configured to notify the organizer. You can still decline without notifying to move this event to Trash.',
+    };
+  }
+
+  return { canNotify: true };
+}
+
+/**
+ * Convenience boolean wrapper around `canNotifyOnLocalDecline` for callers that
+ * only need a disabled flag.
  */
 export function isLocalInviteSmtpUnavailable(
   smtpStatus: CalendarLocalSmtpStatus | null | undefined,
   selfEmails: readonly string[],
 ): boolean {
-  if (!smtpStatus || !smtpStatus.checked) {
-    return false;
-  }
-  if (!smtpStatus.hasOutboundSmtp) {
-    return true;
-  }
-  const normalizedSelf = new Set(
-    selfEmails.map((email) => selfAttendeeKey(email)).filter(Boolean),
-  );
-  if (normalizedSelf.size === 0) {
-    return false;
-  }
-  const matchingAccounts = smtpStatus.accounts.filter((acc) =>
-    normalizedSelf.has(selfAttendeeKey(acc.email)),
-  );
-  if (matchingAccounts.length === 0) {
-    return false;
-  }
-  return !matchingAccounts.some((acc) => acc.has_smtp && acc.state === 'ready');
-}
-
-export interface HandleCalendarTrashRestoreOptions {
-  readonly capabilities: CapabilitySource;
-  readonly getLiveConnection: () => LiveCalendarConnection;
-  readonly onRsvpUpdated?: (updated: CalendarEventDocument) => void | Promise<void>;
-  readonly onInvalidate?: () => void | Promise<void>;
-}
-
-/**
- * Handles structured restore reconciliation metadata returned by
- * `POST /api/v1/calendar/trash/{id}/restore` (Spec #1426):
- * - Gated cleanly on `calendar_rsvp_v2` so older Instances never emit false notices.
- * - If `organizer_cancelled` is true, displays a clear canceled notice (never
- *   `"Event restored"`) and skips the RSVP prompt toast.
- * - If `was_declined && !is_past && !organizer_cancelled`, displays a persistent
- *   multi-action `ToastHost` toast (`"Restored. You'd declined this."`) with
- *   `Accept`, `Maybe`, and `Keep private`.
- * - If `is_past` is true, restores normally and skips the RSVP toast.
- */
-export function handleCalendarTrashRestoreResult(
-  restored: CalendarTrashRestoreDocument | null | undefined,
-  options: HandleCalendarTrashRestoreOptions,
-): void {
-  if (!restored || !supportsCalendarRsvpV2(options.capabilities)) {
-    return;
-  }
-
-  if (restored.organizer_cancelled) {
-    const cleanTitle = restored.summary?.trim();
-    showToast({
-      id: `calendar-restore-cancelled-${restored.id}`,
-      message: 'The organizer canceled this event.',
-      detail: cleanTitle ? `"${cleanTitle}" was not restored.` : undefined,
-    });
-    return;
-  }
-
-  const incompleteDetail = restored.reconciliation_incomplete
-    ? "Some newer organizer emails couldn't be checked."
-    : undefined;
-
-  if (!restored.was_declined) {
-    return;
-  }
-
-  if (restored.is_past) {
-    if (incompleteDetail) {
-      showToast({
-        id: `calendar-restore-past-${restored.id}`,
-        message: 'Event restored.',
-        detail: incompleteDetail,
-      });
-    }
-    return;
-  }
-
-  const sendUpdatedRsvp = async (status: 'accepted' | 'tentative') => {
-    const live = options.getLiveConnection();
-    if (!live.apiClient || live.isOffline) {
-      throw new Error('Connect to update your RSVP.');
-    }
-    const body = restored.recurrence_id
-      ? {
-          status,
-          scope: 'occurrence' as const,
-          recurrence_id: restored.recurrence_id,
-        }
-      : { status };
-    const updated = await respondToCalendarEvent(live.apiClient, restored.id, body, {
-      ifMatch: restored.etag || undefined,
-      idempotencyKey: newIdempotencyKey(),
-    });
-    await options.onRsvpUpdated?.(updated);
-    await options.onInvalidate?.();
-  };
-
-  showToast({
-    id: `calendar-restore-rsvp-${restored.id}-${restored.recurrence_id || 'all'}`,
-    message: "Restored. You'd declined this.",
-    detail: incompleteDetail,
-    persistent: true,
-    duration: 0,
-    actions: [
-      {
-        id: 'accept',
-        label: 'Accept',
-        tone: 'accent',
-        run: () => sendUpdatedRsvp('accepted'),
-        onError: (err) => {
-          showToast({
-            message: getErrorMessage(err, 'Could not update RSVP.'),
-            tone: 'error',
-          });
-        },
-      },
-      {
-        id: 'maybe',
-        label: 'Maybe',
-        tone: 'accent',
-        run: () => sendUpdatedRsvp('tentative'),
-        onError: (err) => {
-          showToast({
-            message: getErrorMessage(err, 'Could not update RSVP.'),
-            tone: 'error',
-          });
-        },
-      },
-      {
-        id: 'keep-private',
-        label: 'Keep private',
-        tone: 'secondary',
-        run: () => {
-          // Intentionally sends nothing to the organizer and leaves "You declined" beside Edit RSVP.
-        },
-      },
-    ],
-  });
+  return !canNotifyOnLocalDecline({
+    providerSynced: false,
+    selfEmails,
+    smtpStatus,
+  }).canNotify;
 }

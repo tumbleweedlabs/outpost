@@ -46,7 +46,7 @@ import {
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
-import type { CapabilitySource } from '@/auth/capabilities';
+import { supportsCalendarRsvpV2, type CapabilitySource } from '@/auth/capabilities';
 import {
   addCivilDays,
   calendarDateTimePrefsFromServer,
@@ -159,6 +159,7 @@ import {
 } from './calendar-event-guests';
 import {
   canDeleteAlreadyDeclinedImmediately,
+  dismissCalendarRestoreRsvpToast,
   handleCalendarTrashRestoreResult,
 } from './calendar-rsvp';
 import {
@@ -2354,12 +2355,18 @@ function CalendarScreenInner({
         hideEntry,
       ]);
 
+      dismissCalendarRestoreRsvpToast(info.eventId);
       const restoreTargetId = info.trashId ?? info.eventId;
       const restoreOnServer = async () => {
-        restoreOptimisticHideKey(hideEntry.key);
         const live = getLiveConnection();
-        if (!live.apiClient || live.isOffline) return;
+        if (!live.apiClient || live.isOffline) {
+          showToast({ message: 'Connect to restore this event.' });
+          return;
+        }
         const restored = await restoreCalendarTrashItem(live.apiClient, restoreTargetId);
+        if (!restored.organizer_cancelled) {
+          restoreOptimisticHideKey(hideEntry.key);
+        }
         handleCalendarTrashRestoreResult(restored, {
           capabilities: effectiveCapabilities,
           getLiveConnection,
@@ -2627,11 +2634,12 @@ function CalendarScreenInner({
       if (item.readOnly) return;
       try {
         const doc = await resolveEventDocumentForAction(item);
-        if (
-          !doc ||
-          (!canDeleteEventImmediately(doc, ownCalendarEmails) &&
-            !canDeleteAlreadyDeclinedImmediately(doc, ownCalendarEmails))
-        ) {
+        const canImmediateDelete =
+          Boolean(doc) &&
+          (canDeleteEventImmediately(doc!, ownCalendarEmails) ||
+            (supportsCalendarRsvpV2(effectiveCapabilities) &&
+              canDeleteAlreadyDeclinedImmediately(doc!, ownCalendarEmails)));
+        if (!doc || !canImmediateDelete) {
           setPendingDetailAutoDeleteKey(item.key);
           handleSelectEventInternal(item);
           return;
@@ -2680,6 +2688,7 @@ function CalendarScreenInner({
     },
     [
       apiClient,
+      effectiveCapabilities,
       handleEventDeleted,
       handleSelectEventInternal,
       isOffline,
@@ -3274,7 +3283,9 @@ function CalendarScreenInner({
       setTrashError(null);
       try {
         const restored = await restoreCalendarTrashItem(apiClient, item.id);
-        restoreOptimisticallyDeletedEvent(item.id);
+        if (!restored.organizer_cancelled) {
+          restoreOptimisticallyDeletedEvent(item.id);
+        }
         handleCalendarTrashRestoreResult(restored, {
           capabilities: effectiveCapabilities,
           getLiveConnection,

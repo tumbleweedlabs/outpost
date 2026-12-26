@@ -20,6 +20,7 @@ import {
 import { createNodeBinaryFileStore, createNodeSqliteDriver } from '@/storage/node-sqlite-adapter';
 import { createInstanceReachabilityTracker } from '@/sync';
 import { ThemeProvider } from '@/theme';
+import { ToastHost, resetToastStore } from '@/surfaces';
 
 import { InviteCard } from './InviteCard';
 import type { MailInvitation } from './mail-queries';
@@ -92,6 +93,7 @@ async function renderCard(ui: React.ReactElement, width = 390) {
     >
       <ThemeProvider initialPaletteId="graphite" initialMode="light">
         {ui}
+        <ToastHost />
       </ThemeProvider>
     </SafeAreaProvider>,
   );
@@ -100,6 +102,7 @@ async function renderCard(ui: React.ReactElement, width = 390) {
 describe('Ticket #1435 — Email InviteCard RSVP v2, collapsed Edit RSVP & Outlook-style decline', () => {
   afterEach(async () => {
     await cleanup();
+    resetToastStore();
     jest.restoreAllMocks();
   });
 
@@ -384,5 +387,151 @@ describe('Ticket #1435 — Email InviteCard RSVP v2, collapsed Edit RSVP & Outlo
     });
     expect((postCalls[0] as { body?: Record<string, unknown> }).body).not.toHaveProperty('notify');
     expect((postCalls[0] as { body?: Record<string, unknown> }).body).not.toHaveProperty('comment');
+  });
+
+  it('shows inline error inside open sheet preserving note, reuses Idempotency-Key on retry, emits Undo toast on X-Outpost-Trash-Id, and shows already-trashed copy', async () => {
+    const idempotencyKeys: string[] = [];
+    let respondAttempts = 0;
+    const apiClient = {
+      POST: jest.fn(
+        async (
+          reqPath: string,
+          opts: { params?: { header?: Record<string, string> } },
+        ) => {
+          if (reqPath === '/api/v1/mail/messages/{id}/invitation/response') {
+            respondAttempts += 1;
+            const key = opts.params?.header?.['Idempotency-Key'];
+            if (key) idempotencyKeys.push(key);
+            if (respondAttempts === 1) {
+              return { response: { ok: false, status: 503, headers: new Headers() } };
+            }
+            return {
+              response: {
+                ok: true,
+                status: 200,
+                headers: new Headers({ 'X-Outpost-Trash-Id': 'trash_mail_1' }),
+              },
+              data: {
+                invitation: makeInvitation({
+                  status: 'declined',
+                  state: 'current',
+                  saved: {
+                    calendar_id: LOCAL_CAL.id,
+                    event_id: 'evt_mail_1',
+                    synced: false,
+                    trashed: true,
+                  },
+                }),
+              },
+            };
+          }
+          if (reqPath === '/api/v1/calendar/trash/{id}/restore') {
+            return {
+              response: { ok: true, status: 200, headers: new Headers() },
+              data: {
+                id: 'evt_mail_1',
+                calendar_id: LOCAL_CAL.id,
+                summary: 'Architecture Review',
+                start: '2026-12-28T17:00:00Z',
+                end: '2026-12-28T18:00:00Z',
+                wall_start: '2026-12-28T17:00:00',
+                wall_end: '2026-12-28T18:00:00',
+                availability: 'busy',
+                editable_start: true,
+                recurring: false,
+                etag: '"restored-mail-1"',
+                icalendar: '',
+                alarm_offsets: [],
+                other_alarms: 0,
+                attendees: ['me@example.com'],
+                can_counter: false,
+                participation: 'declined',
+                was_declined: true,
+                is_past: false,
+                organizer_cancelled: false,
+              },
+            };
+          }
+          return { response: { ok: false, status: 404, headers: new Headers() } };
+        },
+      ),
+    } as unknown as OutpostApiClient;
+
+    await renderCard(
+      <InviteCard
+        messageId="msg_retry_mail"
+        invitation={makeInvitation({ status: 'needs_action' })}
+        calendars={[LOCAL_CAL]}
+        apiClient={apiClient}
+        capabilities={RSVP_V2_CAPS}
+      />,
+    );
+
+    await fireEvent.press(screen.getByTestId('invite-rsvp-declined'));
+    await fireEvent.press(await screen.findByTestId('decline-option-note'));
+    await fireEvent.changeText(screen.getByTestId('decline-note-input'), 'Busy then');
+    await fireEvent.press(screen.getByTestId('decline-note-submit'));
+
+    // First attempt fails -> inline error inside sheet, note preserved
+    expect(await screen.findByTestId('decline-sheet-error')).toBeTruthy();
+    expect(screen.getByTestId('decline-note-input').props.value).toBe('Busy then');
+
+    // Retry succeeds with exact same Idempotency-Key and shows Undo toast
+    await fireEvent.press(screen.getByTestId('decline-note-submit'));
+    const undoBtn = await screen.findByText('Undo');
+    expect(idempotencyKeys).toHaveLength(2);
+    expect(idempotencyKeys[1]).toBe(idempotencyKeys[0]);
+
+    // Tapping Undo restores and shows persistent "Restored. You'd declined this." toast
+    await fireEvent.press(undoBtn);
+    expect(await screen.findByText("Restored. You'd declined this.")).toBeTruthy();
+
+    await cleanup();
+
+    // Already-trashed invite re-decline shows "Decline sent." instead of "moved to Calendar Trash."
+    const alreadyTrashedClient = {
+      POST: jest.fn(async () => ({
+        response: {
+          ok: true,
+          status: 200,
+          headers: new Headers({ 'X-Outpost-Trash-Id': 'trash_mail_existing' }),
+        },
+        data: {
+          invitation: makeInvitation({
+            status: 'declined',
+            saved: {
+              calendar_id: LOCAL_CAL.id,
+              event_id: 'evt_mail_existing',
+              synced: false,
+              trashed: true,
+            },
+          }),
+        },
+      })),
+    } as unknown as OutpostApiClient;
+
+    await renderCard(
+      <InviteCard
+        messageId="msg_already_trashed"
+        invitation={makeInvitation({
+          status: 'declined',
+          saved: {
+            calendar_id: LOCAL_CAL.id,
+            event_id: 'evt_mail_existing',
+            synced: false,
+            trashed: true,
+          },
+        })}
+        calendars={[LOCAL_CAL]}
+        apiClient={alreadyTrashedClient}
+        capabilities={RSVP_V2_CAPS}
+      />,
+    );
+
+    await fireEvent.press(screen.getByTestId('invite-edit-rsvp'));
+    await fireEvent.press(screen.getByTestId('invite-rsvp-declined'));
+    await fireEvent.press(await screen.findByTestId('decline-option-send'));
+    expect(await screen.findByText('Decline sent.')).toBeTruthy();
+    expect(screen.queryByText(/moved to Calendar Trash/i)).toBeNull();
   });
 });

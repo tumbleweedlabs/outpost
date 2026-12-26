@@ -1126,10 +1126,17 @@ export interface CalendarLocalSmtpAccountSummary {
   readonly state: string;
 }
 
+export interface CalendarLocalSmtpIdentitySummary {
+  readonly id: string;
+  readonly account_id: string;
+  readonly email: string;
+}
+
 export interface CalendarLocalSmtpStatus {
   readonly checked: boolean;
   readonly hasOutboundSmtp: boolean;
   readonly accounts: readonly CalendarLocalSmtpAccountSummary[];
+  readonly identities?: readonly CalendarLocalSmtpIdentitySummary[];
 }
 
 export async function fetchCalendarLocalSmtpStatus(
@@ -1137,9 +1144,12 @@ export async function fetchCalendarLocalSmtpStatus(
   signal?: AbortSignal,
 ): Promise<CalendarLocalSmtpStatus> {
   try {
-    const accountsRes = await apiClient.GET('/api/v1/mail/accounts', { signal });
+    const [accountsRes, identitiesRes] = await Promise.all([
+      apiClient.GET('/api/v1/mail/accounts', { signal }),
+      apiClient.GET('/api/v1/mail/identities', { signal }).catch(() => null),
+    ]);
     if (!accountsRes?.response?.ok || !Array.isArray(accountsRes.data?.items)) {
-      return { checked: false, hasOutboundSmtp: true, accounts: [] };
+      return { checked: false, hasOutboundSmtp: true, accounts: [], identities: [] };
     }
     const accounts: CalendarLocalSmtpAccountSummary[] = accountsRes.data.items.map((acc) => ({
       id: acc.id,
@@ -1147,14 +1157,25 @@ export async function fetchCalendarLocalSmtpStatus(
       has_smtp: Boolean(acc.has_smtp),
       state: acc.state ?? '',
     }));
-    const hasOutboundSmtp = accounts.some((acc) => acc.has_smtp && acc.state === 'ready');
+    const identities: CalendarLocalSmtpIdentitySummary[] =
+      identitiesRes?.response?.ok && Array.isArray(identitiesRes.data?.items)
+        ? identitiesRes.data.items.map((identity) => ({
+            id: identity.id,
+            account_id: identity.account_id,
+            email: identity.email ?? '',
+          }))
+        : [];
+    const hasOutboundSmtp = accounts.some(
+      (acc) => acc.has_smtp && acc.state !== 'reauthorization_required',
+    );
     return {
       checked: true,
       hasOutboundSmtp,
       accounts,
+      identities,
     };
   } catch {
-    return { checked: false, hasOutboundSmtp: true, accounts: [] };
+    return { checked: false, hasOutboundSmtp: true, accounts: [], identities: [] };
   }
 }
 

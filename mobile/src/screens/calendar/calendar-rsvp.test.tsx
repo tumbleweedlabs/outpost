@@ -16,8 +16,11 @@ import {
 } from './calendar-queries';
 import {
   canDeleteAlreadyDeclinedImmediately,
+  canNotifyOnLocalDecline,
+  dismissCalendarRestoreRsvpToast,
   handleCalendarTrashRestoreResult,
   isLocalInviteSmtpUnavailable,
+  needsDeclinePromptForScope,
 } from './calendar-rsvp';
 
 type CalendarTrashRestoreDocument = components['schemas']['CalendarTrashRestoreDocument'];
@@ -330,5 +333,172 @@ describe('Calendar RSVP v2 API helpers & restore reconciliation toast', () => {
         ['me@example.com'],
       ),
     ).toBe(false);
+  });
+
+  it('retries persistent restore toast RSVP once with refreshed ETag and identical Idempotency-Key on HTTP 412, auto-dismisses by event ID, and preserves reconciliation_incomplete on non-declined restores', async () => {
+    await mountToastHost();
+
+    const postHeaders: Record<string, string>[] = [];
+    let attempt = 0;
+    const apiClient = {
+      GET: jest.fn(async () => ({
+        data: makeRestoreDoc({ id: 'evt_412', etag: '"fresh-etag-2"' }),
+        response: { ok: true, status: 200, headers: new Headers() },
+      })),
+      POST: jest.fn(async (_path: string, opts: { params?: { header?: Record<string, string> } }) => {
+        attempt += 1;
+        postHeaders.push(opts.params?.header ?? {});
+        if (attempt === 1) {
+          return {
+            error: { status: 412, title: 'Precondition Failed', detail: 'Stale ETag' },
+            response: { ok: false, status: 412, headers: new Headers() },
+          };
+        }
+        return {
+          data: makeRestoreDoc({ id: 'evt_412', participation: 'accepted', etag: '"fresh-etag-3"' }),
+          response: { ok: true, status: 200, headers: new Headers() },
+        };
+      }),
+    } as unknown as OutpostApiClient;
+
+    await act(async () => {
+      handleCalendarTrashRestoreResult(makeRestoreDoc({ id: 'evt_412', etag: '"stale-etag-1"' }), {
+        capabilities: [MOBILE_CAPABILITIES.CALENDAR_RSVP_V2],
+        getLiveConnection: () => ({ apiClient, isOffline: false }),
+      });
+    });
+
+    await fireEvent.press(await screen.findByTestId('toast-action-accept'));
+    await waitFor(() => {
+      expect(postHeaders).toHaveLength(2);
+    });
+    expect(apiClient.GET).toHaveBeenCalledWith(
+      '/api/v1/calendar/events/{id}',
+      expect.objectContaining({ params: { path: { id: 'evt_412' } } }),
+    );
+    expect(postHeaders[0]?.['If-Match']).toBe('"stale-etag-1"');
+    expect(postHeaders[1]?.['If-Match']).toBe('"fresh-etag-2"');
+    expect(postHeaders[0]?.['Idempotency-Key']).toBeTruthy();
+    expect(postHeaders[1]?.['Idempotency-Key']).toBe(postHeaders[0]?.['Idempotency-Key']);
+
+    // Deterministic dismissal when event is answered or deleted elsewhere
+    await act(async () => {
+      handleCalendarTrashRestoreResult(makeRestoreDoc({ id: 'evt_autodismiss' }), {
+        capabilities: [MOBILE_CAPABILITIES.CALENDAR_RSVP_V2],
+        getLiveConnection: () => ({ apiClient, isOffline: false }),
+      });
+    });
+    expect(await screen.findByText("Restored. You'd declined this.")).toBeTruthy();
+    await act(async () => {
+      dismissCalendarRestoreRsvpToast('evt_autodismiss');
+    });
+    expect(getToastSnapshot().every((t) => t.closing)).toBe(true);
+
+    // Non-declined restore preserves reconciliation_incomplete notice
+    await act(async () => {
+      resetToastStore();
+      handleCalendarTrashRestoreResult(
+        makeRestoreDoc({
+          id: 'evt_non_declined_inc',
+          was_declined: false,
+          reconciliation_incomplete: true,
+        }),
+        {
+          capabilities: [MOBILE_CAPABILITIES.CALENDAR_RSVP_V2],
+          getLiveConnection: () => ({ apiClient, isOffline: false }),
+        },
+      );
+    });
+    expect(await screen.findByText(/Some newer organizer emails/i)).toBeTruthy();
+  });
+
+  it('evaluates scope-aware decline prompts and Web-aligned local SMTP availability (counter_blocked_reason, pending vs reauthorization_required, aliases)', () => {
+    const declinedOcc = {
+      organizer: 'boss@external.org',
+      participation: 'declined',
+    };
+    // Occurrence scope skips prompt when occurrence is already declined
+    expect(
+      needsDeclinePromptForScope(declinedOcc, {
+        scoped: true,
+        scope: 'occurrence',
+        seriesParticipation: 'accepted',
+      }),
+    ).toBe(false);
+    // Series scope prompts when series participation is non-declined or unknown
+    expect(
+      needsDeclinePromptForScope(declinedOcc, {
+        scoped: true,
+        scope: 'series',
+        seriesParticipation: 'accepted',
+      }),
+    ).toBe(true);
+    expect(
+      needsDeclinePromptForScope(declinedOcc, {
+        scoped: true,
+        scope: 'series',
+        seriesParticipation: undefined,
+      }),
+    ).toBe(true);
+    expect(
+      needsDeclinePromptForScope(declinedOcc, {
+        scoped: true,
+        scope: 'series',
+        seriesParticipation: 'declined',
+      }),
+    ).toBe(false);
+
+    // Prioritizes counter_blocked_reason ("Set up sending for ..." / "Reconnect ...")
+    expect(
+      canNotifyOnLocalDecline({
+        providerSynced: false,
+        counterBlockedReason: 'Set up sending for alice@example.com in Mail settings to propose a new time.',
+        smtpStatus: {
+          checked: true,
+          hasOutboundSmtp: true,
+          accounts: [{ id: 'acc_1', email: 'alice@example.com', has_smtp: true, state: 'ready' }],
+        },
+      }),
+    ).toEqual({
+      canNotify: false,
+      disabledReason:
+        'Set up sending for alice@example.com in Mail settings to notify the organizer. You can still decline without notifying to move this event to Trash.',
+    });
+
+    // Pending account with SMTP stays enabled; reauthorization_required is blocked
+    expect(
+      canNotifyOnLocalDecline({
+        providerSynced: false,
+        selfEmails: ['alias@example.com'],
+        smtpStatus: {
+          checked: true,
+          hasOutboundSmtp: true,
+          accounts: [{ id: 'acc_1', email: 'primary@example.com', has_smtp: true, state: 'pending' }],
+          identities: [{ id: 'id_1', account_id: 'acc_1', email: 'alias@example.com' }],
+        },
+      }).canNotify,
+    ).toBe(true);
+    expect(
+      canNotifyOnLocalDecline({
+        providerSynced: false,
+        selfEmails: ['alias@example.com'],
+        smtpStatus: {
+          checked: true,
+          hasOutboundSmtp: false,
+          accounts: [
+            {
+              id: 'acc_1',
+              email: 'primary@example.com',
+              has_smtp: true,
+              state: 'reauthorization_required',
+            },
+          ],
+          identities: [{ id: 'id_1', account_id: 'acc_1', email: 'alias@example.com' }],
+        },
+      }),
+    ).toMatchObject({
+      canNotify: false,
+      disabledReason: expect.stringMatching(/Reconnect primary@example\.com/i),
+    });
   });
 });

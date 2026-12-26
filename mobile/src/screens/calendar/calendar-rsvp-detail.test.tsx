@@ -610,5 +610,154 @@ describe('Ticket #1435 — CalendarEventDetailPane RSVP v2 & Delete Classificati
     });
     expect((postCalls[0] as { body?: Record<string, unknown> }).body).not.toHaveProperty('notify');
     expect((postCalls[0] as { body?: Record<string, unknown> }).body).not.toHaveProperty('comment');
+
+    await cleanup();
+
+    // 3) Already-declined Received Invitation on older server (lacking calendar_rsvp_v2) keeps confirmation dialog
+    const legacyDeleteMock = jest.fn(async () => ({
+      data: undefined,
+      response: { ok: true, status: 204, headers: new Headers() },
+    }));
+    const legacyClient = {
+      GET: jest.fn(async () => ({
+        data: { items: [] },
+        response: { ok: true, status: 200, headers: new Headers() },
+      })),
+      DELETE: legacyDeleteMock,
+    } as unknown as OutpostApiClient;
+
+    await renderDetail(
+      <CalendarEventDetailPane
+        eventDocument={makeReceivedInviteDoc({
+          id: 'evt_legacy_declined',
+          calendar_id: LOCAL_CAL.id,
+          participation: 'declined',
+        })}
+        calendars={[LOCAL_CAL]}
+        apiClient={legacyClient}
+        capabilities={[MOBILE_CAPABILITIES.CALENDAR_RESPONSE_IDEMPOTENCY]}
+      />,
+    );
+    await fireEvent.press(screen.getByTestId('calendar-detail-delete-button'));
+    expect(await screen.findByTestId('calendar-delete-modal')).toBeTruthy();
+    expect(legacyDeleteMock).not.toHaveBeenCalled();
+  });
+
+  it('shows inline error inside open DeclineInvitationSheet preserving the note and reuses the same Idempotency-Key across retries', async () => {
+    const idempotencyKeys: string[] = [];
+    let attempt = 0;
+    const apiClient = {
+      GET: jest.fn(async () => ({
+        data: { items: [] },
+        response: { ok: true, status: 200, headers: new Headers() },
+      })),
+      POST: jest.fn(
+        async (
+          reqPath: string,
+          opts: { params?: { header?: Record<string, string> } },
+        ) => {
+          if (reqPath === '/api/v1/calendar/events/{id}/response') {
+            attempt += 1;
+            const key = opts.params?.header?.['Idempotency-Key'];
+            if (key) idempotencyKeys.push(key);
+            if (attempt === 1) {
+              throw new Error('Temporary network hiccup');
+            }
+            return {
+              data: makeReceivedInviteDoc({ participation: 'declined' }),
+              response: {
+                ok: true,
+                status: 200,
+                headers: new Headers({ 'X-Outpost-Trash-Id': 'evt_retry_1' }),
+              },
+            };
+          }
+          return { data: {}, response: { ok: true, status: 200, headers: new Headers() } };
+        },
+      ),
+    } as unknown as OutpostApiClient;
+
+    await renderDetail(
+      <CalendarEventDetailPane
+        eventDocument={makeReceivedInviteDoc({ id: 'evt_retry_1', participation: 'needs_action' })}
+        calendars={[SYNCED_GOOGLE_CAL]}
+        syncConnections={[GOOGLE_SYNC_CONN]}
+        apiClient={apiClient}
+        capabilities={RSVP_V2_CAPS}
+      />,
+    );
+
+    await fireEvent.press(screen.getByTestId('calendar-rsvp-declined'));
+    await fireEvent.press(await screen.findByTestId('decline-option-note'));
+    await fireEvent.changeText(screen.getByTestId('decline-note-input'), 'Traveling');
+    await fireEvent.press(screen.getByTestId('decline-note-submit'));
+
+    // Error appears inline inside the open sheet and preserves the typed note
+    const declineError = await screen.findByTestId('decline-sheet-error');
+    expect(declineError.props.children).toBe('Temporary network hiccup');
+    expect(screen.getByTestId('decline-note-input').props.value).toBe('Traveling');
+
+    // Retry reuses the exact same Idempotency-Key
+    await fireEvent.press(screen.getByTestId('decline-note-submit'));
+    await waitFor(() => {
+      expect(idempotencyKeys).toHaveLength(2);
+    });
+    expect(idempotencyKeys[1]).toBe(idempotencyKeys[0]);
+  });
+
+  it('checks scope-aware participation when deleting a declined recurring occurrence ("This event only" skips prompt; "All events" prompts)', async () => {
+    const deleteMock = jest.fn(async () => ({
+      data: undefined,
+      response: { ok: true, status: 204, headers: new Headers({ 'X-Outpost-Trash-Id': 'trash_1' }) },
+    }));
+    const apiClient = {
+      GET: jest.fn(async () => ({
+        data: { items: [] },
+        response: { ok: true, status: 200, headers: new Headers() },
+      })),
+      DELETE: deleteMock,
+    } as unknown as OutpostApiClient;
+
+    const declinedOccurrence = makeReceivedInviteDoc({
+      id: 'evt_rec_declined_occ',
+      calendar_id: SYNCED_GOOGLE_CAL.id,
+      recurring: true,
+      recurrence_id: '2026-12-28T17:00:00Z',
+      participation: 'declined',
+    });
+
+    // 1) Picking "All events" prompts for decline because series participation is unknown / non-declined
+    await renderDetail(
+      <CalendarEventDetailPane
+        eventDocument={declinedOccurrence}
+        calendars={[SYNCED_GOOGLE_CAL]}
+        syncConnections={[GOOGLE_SYNC_CONN]}
+        apiClient={apiClient}
+        capabilities={RSVP_V2_CAPS}
+      />,
+    );
+    await fireEvent.press(screen.getByTestId('calendar-detail-delete-button'));
+    await fireEvent.press(await screen.findByTestId('calendar-delete-scope-series'));
+    expect(await screen.findByText('Decline & send')).toBeTruthy();
+    expect(deleteMock).not.toHaveBeenCalled();
+
+    await cleanup();
+
+    // 2) Picking "This event only" on already-declined occurrence skips decline prompt and deletes directly
+    await renderDetail(
+      <CalendarEventDetailPane
+        eventDocument={declinedOccurrence}
+        calendars={[SYNCED_GOOGLE_CAL]}
+        syncConnections={[GOOGLE_SYNC_CONN]}
+        apiClient={apiClient}
+        capabilities={RSVP_V2_CAPS}
+      />,
+    );
+    await fireEvent.press(screen.getByTestId('calendar-detail-delete-button'));
+    await fireEvent.press(await screen.findByTestId('calendar-delete-scope-occurrence'));
+    await waitFor(() => {
+      expect(deleteMock).toHaveBeenCalledTimes(1);
+    });
+    expect(screen.queryByText('Decline & send')).toBeNull();
   });
 });

@@ -26,6 +26,8 @@ export interface DeclineInvitationSheetProps {
   readonly isCalDav?: boolean;
   /** True while a decline submission is in flight. */
   readonly busy?: boolean;
+  /** Optional submission error shown inline inside the open sheet without discarding the typed note. */
+  readonly errorMessage?: string | null;
   readonly onSubmit: (choice: DeclineChoicePayload) => void | Promise<void>;
   readonly onDismiss: () => void;
   readonly testID?: string;
@@ -53,6 +55,7 @@ export function DeclineInvitationSheet({
   notifyDisabledReason,
   isCalDav = false,
   busy = false,
+  errorMessage = null,
   onSubmit,
   onDismiss,
   testID = 'decline-invitation-sheet',
@@ -130,6 +133,16 @@ export function DeclineInvitationSheet({
           </View>
         ) : null}
 
+        {errorMessage ? (
+          <Text
+            testID="decline-sheet-error"
+            accessibilityRole="alert"
+            style={[typography.caption, { color: colors.statusErr }]}
+          >
+            {errorMessage}
+          </Text>
+        ) : null}
+
         {noteOpen && !notifyDisabled ? (
           <View testID="decline-note-composer" style={styles.noteComposer}>
             <Text style={[typography.caption, { color: colors.textSecondary, fontWeight: '600' }]}>
@@ -162,7 +175,7 @@ export function DeclineInvitationSheet({
                   accessibilityRole="alert"
                   style={[typography.caption, { color: colors.statusErr, flex: 1 }]}
                 >
-                  Keep your decline note under 2,000 characters.
+                  Keep your decline note to 2,000 characters or fewer.
                 </Text>
               ) : (
                 <Text style={[typography.caption, { color: colors.textMuted, flex: 1 }]}>
@@ -193,8 +206,8 @@ export function DeclineInvitationSheet({
                   },
                 ]}
               >
-                <Send size={15} color="#FFFFFF" strokeWidth={2} />
-                <Text style={[typography.bodySemibold, { color: '#FFFFFF' }]}>
+                <Send size={15} color={colors.accentFg} strokeWidth={2} />
+                <Text style={[typography.bodySemibold, { color: colors.accentFg }]}>
                   Decline &amp; send
                 </Text>
               </Pressable>

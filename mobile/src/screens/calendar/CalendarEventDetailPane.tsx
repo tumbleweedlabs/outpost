@@ -180,8 +180,10 @@ import {
 } from './calendar-queries';
 import {
   canDeleteAlreadyDeclinedImmediately,
+  canNotifyOnLocalDecline,
+  dismissCalendarRestoreRsvpToast,
   handleCalendarTrashRestoreResult,
-  isLocalInviteSmtpUnavailable,
+  needsDeclinePromptForScope,
 } from './calendar-rsvp';
 
 const EMPTY_SENDING_IDENTITIES: readonly CalendarSendingIdentity[] = [];
@@ -840,10 +842,35 @@ export function CalendarEventDetailPane({
     }
     return out.length > 0 ? out : ownEmails;
   }, [activeDoc?.attendee_statuses, ownEmails]);
-  const localInviteSmtpUnavailable =
-    !isOffline &&
-    !isSyncedCalendar &&
-    isLocalInviteSmtpUnavailable(localSmtpStatusQuery.data, selfAttendeeEmails);
+  const localDeclineNotify = useMemo(
+    () =>
+      canNotifyOnLocalDecline({
+        providerSynced: isSyncedCalendar,
+        attendeeStatuses: activeDoc?.attendee_statuses,
+        selfEmails: selfAttendeeEmails,
+        smtpStatus: localSmtpStatusQuery.data,
+        counterBlockedReason: activeDoc?.counter_blocked_reason,
+      }),
+    [
+      activeDoc?.attendee_statuses,
+      activeDoc?.counter_blocked_reason,
+      isSyncedCalendar,
+      localSmtpStatusQuery.data,
+      selfAttendeeEmails,
+    ],
+  );
+  const retryIdempotencyRef = useRef<{
+    readonly signature: string;
+    readonly key: string;
+  } | null>(null);
+  const resolveRetryIdempotencyKey = useCallback((signature: string): string => {
+    if (retryIdempotencyRef.current?.signature === signature) {
+      return retryIdempotencyRef.current.key;
+    }
+    const key = newIdempotencyKey();
+    retryIdempotencyRef.current = { signature, key };
+    return key;
+  }, []);
 
   const isRecurring = Boolean(activeDoc?.recurring);
   const hasInvitationControls = isReceived;
@@ -855,7 +882,6 @@ export function CalendarEventDetailPane({
     queuedRsvp && queuedRsvp.key === docScopeKey
       ? queuedRsvp.status
       : activeDoc?.participation;
-  const isAlreadyDeclined = activeParticipation === 'declined';
   const isAnsweredRsvp = isAnsweredParticipation(activeParticipation);
   const rsvpStatusLabel = formatRsvpStatusLabel(activeParticipation);
   const [editingRsvpScopeKey, setEditingRsvpScopeKey] = useState<string | null>(null);
@@ -929,7 +955,41 @@ export function CalendarEventDetailPane({
   ]);
   const shouldPromptGuestCancel =
     !isReceived && hasExternalGuests && (isSyncedCalendar || userOrganizesLocalEvent);
-  const shouldPromptGuestDecline = isReceived && !isAlreadyDeclined && supportsRsvpV2;
+  const shouldPromptGuestDeclineForScope = useCallback(
+    (scope?: CalendarEventEditScope): boolean => {
+      if (!supportsRsvpV2 || !activeDoc) {
+        return false;
+      }
+      const scoped = Boolean(isRecurring && resolvedRecurrenceId);
+      const cachedSeriesDoc =
+        scoped && queryClient
+          ? queryClient.getQueryData<CalendarEventDocument>(
+              CALENDAR_QUERY_KEYS.eventDetail(activeDoc.id, null),
+            )
+          : undefined;
+      return needsDeclinePromptForScope(
+        {
+          ...activeDoc,
+          participation: activeParticipation,
+        },
+        {
+          scoped,
+          scope,
+          seriesParticipation: cachedSeriesDoc?.participation,
+          extraSelfEmails: ownEmails,
+        },
+      );
+    },
+    [
+      activeDoc,
+      activeParticipation,
+      isRecurring,
+      ownEmails,
+      queryClient,
+      resolvedRecurrenceId,
+      supportsRsvpV2,
+    ],
+  );
   const effectiveSenderId = useMemo(() => {
     if (selectedSenderId && sendingIdentities.some((s) => s.id === selectedSenderId)) {
       return selectedSenderId;
@@ -1011,6 +1071,7 @@ export function CalendarEventDetailPane({
           setDeclinePrompt(null);
           setEditingRsvpScopeKey(null);
           setQueuedRsvp({ key: docScopeKey, status });
+          dismissCalendarRestoreRsvpToast(activeDoc.id);
           if (isV2Decline) {
             if (!suppressDeleteToast) {
               showOfflineDeleteToast({
@@ -1024,9 +1085,14 @@ export function CalendarEventDetailPane({
                 },
                 onNeedsServerRestore: async () => {
                   const live = getLiveConnection();
-                  if (!live.apiClient || live.isOffline) return;
+                  if (!live.apiClient || live.isOffline) {
+                    showToast({ message: 'Connect to restore this event.' });
+                    return;
+                  }
                   const restored = await restoreCalendarTrashItem(live.apiClient, activeDoc.id);
-                  onRestored?.(activeDoc.id);
+                  if (!restored.organizer_cancelled) {
+                    onRestored?.(activeDoc.id);
+                  }
                   handleCalendarTrashRestoreResult(restored, {
                     capabilities,
                     getLiveConnection,
@@ -1082,17 +1148,30 @@ export function CalendarEventDetailPane({
           ...(quietDecline ? { notify: false } : {}),
           ...(trimmedComment ? { comment: trimmedComment } : {}),
         };
+        const requestSignature = JSON.stringify({
+          kind: 'rsvp',
+          eventId: activeDoc.id,
+          status,
+          scope: scope ?? null,
+          recurrenceId: scope === 'occurrence' ? resolvedRecurrenceId : null,
+          notify: quietDecline ? false : true,
+          comment: trimmedComment ?? '',
+        });
+        const idempotencyKey =
+          hasResponseIdempotency || isV2Decline
+            ? resolveRetryIdempotencyKey(requestSignature)
+            : undefined;
         const { doc: updated, trashId } = await respondToCalendarEventWithMeta(
           apiClient,
           activeDoc.id,
           body,
           {
             ifMatch: activeDoc.etag,
-            ...(hasResponseIdempotency || isV2Decline
-              ? { idempotencyKey: newIdempotencyKey() }
-              : {}),
+            ...(idempotencyKey ? { idempotencyKey } : {}),
           },
         );
+        retryIdempotencyRef.current = null;
+        dismissCalendarRestoreRsvpToast(activeDoc.id);
         setDeclinePrompt(null);
         setEditingRsvpScopeKey(null);
         setQueuedRsvp(null);
@@ -1117,12 +1196,17 @@ export function CalendarEventDetailPane({
               singularLabel: 'event',
               onUndo: async () => {
                 const live = getLiveConnection();
-                if (!live.apiClient || live.isOffline) return;
+                if (!live.apiClient || live.isOffline) {
+                  showToast({ message: 'Connect to restore this event.' });
+                  return;
+                }
                 const restored = await restoreCalendarTrashItem(
                   live.apiClient,
                   resolvedTrashId ?? activeDoc.id,
                 );
-                onRestored?.(activeDoc.id);
+                if (!restored.organizer_cancelled) {
+                  onRestored?.(activeDoc.id);
+                }
                 handleCalendarTrashRestoreResult(restored, {
                   capabilities,
                   getLiveConnection,
@@ -1218,6 +1302,7 @@ export function CalendarEventDetailPane({
       queryClient,
       queueEngine,
       resolvedRecurrenceId,
+      resolveRetryIdempotencyKey,
       supportsRsvpV2,
       suppressDeleteToast,
       wave2StagingStore,
@@ -1247,6 +1332,7 @@ export function CalendarEventDetailPane({
         return;
       }
       if (status === 'declined' && supportsRsvpV2) {
+        setErrorMessage(null);
         setDeclinePrompt({ source: 'rsvp', scope: isRecurring ? 'series' : undefined });
         return;
       }
@@ -1434,6 +1520,7 @@ export function CalendarEventDetailPane({
           );
           setDeletePromptMode(null);
           setDeclinePrompt(null);
+          dismissCalendarRestoreRsvpToast(activeDoc.id);
           if (!suppressDeleteToast) {
             if (queuedRecord?.id) {
               showOfflineDeleteToast({
@@ -1447,9 +1534,14 @@ export function CalendarEventDetailPane({
                 },
                 onNeedsServerRestore: async () => {
                   const live = getLiveConnection();
-                  if (!live.apiClient || live.isOffline) return;
+                  if (!live.apiClient || live.isOffline) {
+                    showToast({ message: 'Connect to restore this event.' });
+                    return;
+                  }
                   const restored = await restoreCalendarTrashItem(live.apiClient, activeDoc.id);
-                  onRestored?.(activeDoc.id);
+                  if (!restored.organizer_cancelled) {
+                    onRestored?.(activeDoc.id);
+                  }
                   handleCalendarTrashRestoreResult(restored, {
                     capabilities,
                     getLiveConnection,
@@ -1491,6 +1583,22 @@ export function CalendarEventDetailPane({
         // N1: Deleting a recurring event without an explicit recurrenceId targets the series.
         const resolvedDeleteScope: CalendarEventEditScope | undefined =
           options.scope ?? (isRecurring ? 'series' : undefined);
+        const deleteDeclineIdempotencyKey = isDeclineDelete
+          ? resolveRetryIdempotencyKey(
+              JSON.stringify({
+                kind: 'delete-decline',
+                eventId: activeDoc.id,
+                scope: resolvedDeleteScope ?? null,
+                recurrenceId:
+                  resolvedDeleteScope && resolvedDeleteScope !== 'series'
+                    ? resolvedRecurrenceId
+                    : null,
+                followingTasksAction: options.followingTasksAction ?? null,
+                notify: options.decline?.notify === false ? false : true,
+                comment: options.decline?.comment?.trim() ?? '',
+              }),
+            )
+          : undefined;
         const deleteResult = await deleteCalendarEvent(apiClient, activeDoc.id, {
           ifMatch: activeDoc.etag,
           scope: resolvedDeleteScope,
@@ -1502,9 +1610,11 @@ export function CalendarEventDetailPane({
               ? externalGuestEmails
               : undefined,
           ...(isDeclineDelete
-            ? { decline: options.decline, idempotencyKey: newIdempotencyKey() }
+            ? { decline: options.decline, idempotencyKey: deleteDeclineIdempotencyKey }
             : {}),
         });
+        retryIdempotencyRef.current = null;
+        dismissCalendarRestoreRsvpToast(activeDoc.id);
         setDeletedDocScopeKey(docScopeKey);
         setDeletePromptMode(null);
         setDeclinePrompt(null);
@@ -1544,12 +1654,17 @@ export function CalendarEventDetailPane({
                 : undefined,
               onUndo: async () => {
                 const live = getLiveConnection();
-                if (!live.apiClient) return;
+                if (!live.apiClient || live.isOffline) {
+                  showToast({ message: 'Connect to restore this event.' });
+                  return;
+                }
                 const restored = await restoreCalendarTrashItem(
                   live.apiClient,
                   resolvedTrashId ?? activeDoc.id,
                 );
-                onRestored?.(activeDoc.id);
+                if (!restored.organizer_cancelled) {
+                  onRestored?.(activeDoc.id);
+                }
                 handleCalendarTrashRestoreResult(restored, {
                   capabilities,
                   getLiveConnection,
@@ -1609,6 +1724,7 @@ export function CalendarEventDetailPane({
       queryClient,
       queueEngine,
       resolvedRecurrenceId,
+      resolveRetryIdempotencyKey,
       suppressDeleteToast,
       wave2StagingStore,
     ],
@@ -1620,18 +1736,20 @@ export function CalendarEventDetailPane({
     (scope?: CalendarEventEditScope, followingAction?: CalendarFollowingTasksDeleteAction) => {
       const effectiveScope = scope ?? (isRecurring ? 'series' : undefined);
       const deletingWholeEvent = !isRecurring || effectiveScope === 'series';
+      const promptDecline = shouldPromptGuestDeclineForScope(effectiveScope);
       if (
         deletingWholeEvent &&
         followingTaskCount > 0 &&
         !followingAction &&
-        !(isOffline && shouldPromptGuestDecline)
+        !(isOffline && promptDecline)
       ) {
         setPendingDeleteScope(effectiveScope);
         setDeletePromptMode('following_tasks');
         return;
       }
-      if (shouldPromptGuestDecline) {
+      if (promptDecline) {
         setDeletePromptMode(null);
+        setErrorMessage(null);
         setDeclinePrompt({
           source: 'delete',
           scope: effectiveScope,
@@ -1653,7 +1771,7 @@ export function CalendarEventDetailPane({
       isRecurring,
       performDelete,
       shouldPromptGuestCancel,
-      shouldPromptGuestDecline,
+      shouldPromptGuestDeclineForScope,
     ],
   );
 
@@ -1669,16 +1787,17 @@ export function CalendarEventDetailPane({
       return;
     }
     const defaultScope: CalendarEventEditScope | undefined = isRecurring ? 'series' : undefined;
-    if (canDeleteAlreadyDeclinedImmediately(activeDoc, ownEmails)) {
+    if (supportsRsvpV2 && canDeleteAlreadyDeclinedImmediately(activeDoc, ownEmails)) {
       void performDelete({ scope: undefined });
       return;
     }
-    if (followingTaskCount > 0 && !(isOffline && shouldPromptGuestDecline)) {
+    const promptDecline = shouldPromptGuestDeclineForScope(defaultScope);
+    if (followingTaskCount > 0 && !(isOffline && promptDecline)) {
       setPendingDeleteScope(defaultScope);
       setDeletePromptMode('following_tasks');
       return;
     }
-    if (shouldPromptGuestDecline) {
+    if (promptDecline) {
       setDeclinePrompt({ source: 'delete', scope: defaultScope });
       return;
     }
@@ -1707,7 +1826,8 @@ export function CalendarEventDetailPane({
     performDelete,
     resolvedRecurrenceId,
     shouldPromptGuestCancel,
-    shouldPromptGuestDecline,
+    shouldPromptGuestDeclineForScope,
+    supportsRsvpV2,
   ]);
 
   const handleSubmitDeclineChoice = useCallback(
@@ -3632,11 +3752,16 @@ export function CalendarEventDetailPane({
                 ? 'All events'
                 : undefined
         }
-        notifyDisabled={localInviteSmtpUnavailable}
+        notifyDisabled={!localDeclineNotify.canNotify}
+        notifyDisabledReason={localDeclineNotify.disabledReason}
         isCalDav={isCalDavSynced}
         busy={busyAction === 'delete' || busyAction === 'rsvp:declined'}
+        errorMessage={errorMessage}
         onSubmit={handleSubmitDeclineChoice}
-        onDismiss={() => setDeclinePrompt(null)}
+        onDismiss={() => {
+          setErrorMessage(null);
+          setDeclinePrompt(null);
+        }}
         testID="calendar-decline-sheet"
         sheetTestID={
           declinePrompt?.source === 'delete' ? 'calendar-delete-modal' : 'calendar-decline-modal'
