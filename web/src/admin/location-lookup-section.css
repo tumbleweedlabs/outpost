@@ -1,0 +1,263 @@
+@reference "../styles.css";
+
+@layer components.admin {
+  .admin-setting-row.admin-location-lookup-row {
+    grid-template-areas:
+      "label action"
+      "value action"
+      "config config";
+  }
+
+  @media (width >= 640px) {
+    .admin-setting-row.admin-location-lookup-row {
+      grid-template-areas:
+        "label value action"
+        "config config config";
+    }
+  }
+
+  .admin-location-lookup-config {
+    grid-area: config;
+    @apply mt-2.5 min-w-0;
+  }
+
+  .admin-location-lookup-unsaved-note {
+    @apply text-xs font-medium;
+    color: var(--accent-text);
+  }
+
+  .admin-location-lookup-form {
+    @apply grid min-w-0 gap-3.5 rounded-lg p-3.5;
+    background: var(--bg-canvas);
+    border: 1px solid var(--border-hairline);
+  }
+
+  .admin-location-lookup-field {
+    @apply grid min-w-0 gap-1.5;
+  }
+
+  .admin-location-lookup-label-row,
+  .admin-location-lookup-lock-row {
+    @apply flex flex-wrap items-center gap-2;
+  }
+
+  .admin-location-lookup-label-row > label {
+    @apply text-sm font-medium;
+    color: var(--text-primary);
+  }
+
+  .admin-location-lookup-field > select {
+    @apply min-h-9 w-full max-w-sm rounded-md px-2.5 text-sm;
+    background: var(--bg-elevated);
+    border: 1px solid var(--border-strong);
+    color: var(--text-primary);
+  }
+
+  .admin-location-lookup-field > select:disabled {
+    @apply cursor-not-allowed opacity-65;
+  }
+
+  .admin-location-lookup-field .account-field {
+    @apply max-w-lg;
+  }
+
+  .admin-location-lookup-hint {
+    @apply text-xs leading-relaxed;
+    overflow-wrap: anywhere;
+  }
+
+  .admin-location-lookup-hint code {
+    @apply rounded px-1 py-0.5 font-mono text-[0.7rem];
+    background: var(--bg-subtle);
+    color: var(--text-primary);
+  }
+
+  .admin-location-lookup-hint a {
+    @apply font-medium underline;
+    color: var(--accent-text);
+  }
+
+  .admin-location-lookup-field-error {
+    @apply m-0 text-xs;
+  }
+
+  .admin-location-lookup-clear-key {
+    @apply mt-0.5;
+  }
+
+  .admin-location-lookup-notice {
+    @apply flex items-start gap-2.5 rounded-lg p-3 text-xs leading-relaxed;
+    background: var(--accent-soft);
+    border: 1px solid var(--selection-border);
+    color: var(--text-primary);
+  }
+
+  .admin-location-lookup-notice > svg {
+    @apply mt-0.5 shrink-0;
+    color: var(--accent-text);
+  }
+
+  .admin-location-lookup-notice[data-tone="ok"] {
+    background: color-mix(in oklab, var(--status-ok) 12%, var(--bg-canvas));
+    border-color: color-mix(in oklab, var(--status-ok) 36%, var(--border-hairline));
+  }
+
+  .admin-location-lookup-notice[data-tone="ok"] > svg {
+    color: var(--status-ok);
+  }
+
+  .admin-location-lookup-notice[data-tone="warn"] {
+    background: color-mix(in oklab, var(--status-warn) 14%, var(--bg-canvas));
+    border-color: color-mix(in oklab, var(--status-warn) 42%, var(--border-hairline));
+  }
+
+  .admin-location-lookup-notice[data-tone="warn"] > svg {
+    color: var(--status-warn);
+  }
+
+  .admin-location-lookup-notice[data-tone="err"] {
+    background: color-mix(in oklab, var(--status-err) 10%, var(--bg-canvas));
+    border-color: color-mix(in oklab, var(--status-err) 38%, var(--border-hairline));
+  }
+
+  .admin-location-lookup-notice[data-tone="err"] > svg {
+    color: var(--status-err);
+  }
+
+  .admin-location-lookup-notice-body {
+    @apply grid min-w-0 flex-1 gap-1;
+    overflow-wrap: anywhere;
+  }
+
+  .admin-location-lookup-notice-body p {
+    @apply m-0;
+  }
+
+  .admin-location-lookup-notice-body a {
+    @apply font-medium underline;
+    color: var(--accent-text);
+  }
+
+  .admin-location-lookup-notice-body code {
+    @apply rounded px-1 py-0.5 font-mono text-[0.7rem];
+    background: var(--bg-subtle);
+    color: var(--text-primary);
+  }
+
+  .admin-location-lookup-sample {
+    color: var(--text-secondary);
+  }
+
+  .admin-location-lookup-actions {
+    @apply flex flex-wrap items-center gap-2;
+  }
+
+  .admin-location-lookup-actions > button {
+    @apply inline-flex items-center gap-1.5;
+  }
+
+  .admin-location-lookup-test-hint {
+    @apply m-0 text-xs leading-relaxed;
+  }
+
+  /* Three Surface styles on tablet & desktop (light and dark modes). */
+  :root[data-surface="inset"] .admin-location-lookup-form {
+    @apply rounded-xl p-4;
+    background: var(--bg-canvas);
+  }
+
+  :root[data-surface="hybrid"] .admin-location-lookup-form {
+    @apply rounded-lg;
+    background: var(--bg-subtle);
+  }
+
+  :root[data-surface="hybrid"] .admin-location-lookup-hint code,
+  :root[data-surface="hybrid"] .admin-location-lookup-notice-body code {
+    background: var(--bg-canvas);
+  }
+
+  :root[data-surface="flat"] .admin-location-lookup-form {
+    border-radius: 0.25rem;
+    background: transparent;
+    border: 1px solid var(--border-hairline);
+  }
+
+  :root[data-surface="flat"] .admin-location-lookup-notice {
+    border-radius: 0.25rem;
+    background: transparent;
+    border: 1px solid var(--border-hairline);
+    border-inline-start-width: 2px;
+    border-inline-start-color: var(--accent);
+  }
+
+  :root[data-surface="flat"] .admin-location-lookup-notice[data-tone="ok"] {
+    border-inline-start-color: var(--status-ok);
+  }
+
+  :root[data-surface="flat"] .admin-location-lookup-notice[data-tone="warn"] {
+    border-inline-start-color: var(--status-warn);
+  }
+
+  :root[data-surface="flat"] .admin-location-lookup-notice[data-tone="err"] {
+    border-inline-start-color: var(--status-err);
+  }
+
+  /* Single Phone look (<768px or touch <500px tall): flat edge-to-edge hairlines, zero nested cards or horizontal overflow. */
+  :root[data-surface="phone"] .admin-location-lookup-form {
+    padding-inline: 0;
+    padding-block: 0.75rem 0.25rem;
+    border: 0;
+    border-block-start: 1px solid var(--border-hairline);
+    border-radius: 0;
+    background: transparent;
+    box-shadow: none;
+  }
+
+  :root[data-surface="phone"] .admin-location-lookup-field > select,
+  :root[data-surface="phone"] .admin-location-lookup-field .account-field {
+    max-inline-size: none;
+  }
+
+  :root[data-surface="phone"] .admin-location-lookup-field > select,
+  :root[data-surface="phone"] .admin-location-lookup-field .account-field input {
+    min-block-size: var(--phone-row-min-height);
+    font-size: max(1rem, 1em);
+  }
+
+  :root[data-surface="phone"] .admin-location-lookup-notice {
+    margin-inline: 0;
+    padding-inline: 0;
+    padding-block: 0.625rem;
+    border-inline: 0;
+    border-block: 1px solid var(--border-hairline);
+    border-radius: 0;
+    background: transparent;
+    box-shadow: none;
+  }
+
+  :root[data-surface="phone"] .admin-location-lookup-actions {
+    @apply grid gap-2;
+  }
+
+  :root[data-surface="phone"] .admin-location-lookup-actions > button {
+    inline-size: 100%;
+    justify-content: center;
+    min-block-size: var(--phone-row-min-height);
+  }
+
+  @media (forced-colors: active) {
+    .admin-location-lookup-form,
+    .admin-location-lookup-notice {
+      border: 1px solid CanvasText;
+    }
+
+    :root[data-surface="phone"] .admin-location-lookup-form {
+      border-inline: 0;
+      border-block-end: 0;
+    }
+
+    :root[data-surface="phone"] .admin-location-lookup-notice {
+      border-inline: 0;
+    }
+  }
+}
