@@ -880,6 +880,9 @@ async function validateEvaluatedVariant(mobileRoot, manifest, variant) {
       if (infoPlist.OutpostKeychainAccessGroup !== expected.ios.keychainAccessGroup) {
         errors.push(`${variant} iOS Info.plist OutpostKeychainAccessGroup mismatch`);
       }
+      if (infoPlist.ITSAppUsesNonExemptEncryption !== false) {
+        errors.push(`${variant} iOS Info.plist must set ITSAppUsesNonExemptEncryption = false`);
+      }
       const urlTypes = Array.isArray(infoPlist.CFBundleURLTypes) ? infoPlist.CFBundleURLTypes : [];
       const hasScheme = urlTypes.some(
         (entry) =>
@@ -1173,9 +1176,13 @@ async function validateEvaluatedVariant(mobileRoot, manifest, variant) {
                 `${variant} iOS ${ext.targetName} Info.plist missing NSExtensionFileProviderSupportsEnumeration`,
               );
             }
-            if (extInfoPlist.includes('NSExtensionFileProviderDocumentGroup')) {
+            if (
+              !extInfoPlist.includes(
+                `<key>NSExtensionFileProviderDocumentGroup</key>\n    <string>${expected.ios.appGroup}</string>`,
+              )
+            ) {
               errors.push(
-                `${variant} iOS ${ext.targetName} Info.plist must omit legacy NSExtensionFileProviderDocumentGroup`,
+                `${variant} iOS ${ext.targetName} Info.plist must set NSExtensionFileProviderDocumentGroup to "${expected.ios.appGroup}"`,
               );
             }
           }

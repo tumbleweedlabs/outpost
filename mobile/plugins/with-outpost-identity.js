@@ -207,6 +207,7 @@ function applyIosIdentityInfoPlist(infoPlist, identity, env = process.env) {
     ...infoPlist,
     CFBundleURLTypes: finalUrlTypes,
     CFBundleDocumentTypes: existingDocTypes,
+    ITSAppUsesNonExemptEncryption: false,
     LSSupportsOpeningDocumentsInPlace: false,
     OutpostIdentityVariant: identity.variant,
     OutpostOAuthClientId: identity.oauth.clientId,
@@ -700,9 +701,11 @@ function buildIosExtensionTargetConfig(identity, extensionKey, env = process.env
     extraInfoPlist.NSFaceIDUsageDescription =
       'Unlock Outpost to choose a Drive folder when sharing.';
   } else if (extensionKey === 'fileProviderExtension') {
-    // Replicated File Provider extension (iOS 16+): NSExtensionFileProviderDocumentGroup
-    // must be omitted.
+    // Replicated File Provider extension (iOS 16+): App Store Connect requires
+    // NSExtensionFileProviderDocumentGroup set to the extension's App Group
+    // (matching Xcode's built-in iOS File Provider Extension template).
     nsExtension = {
+      NSExtensionFileProviderDocumentGroup: target.appGroup,
       NSExtensionFileProviderSupportsEnumeration: true,
       NSExtensionPointIdentifier: definition.extensionPointIdentifier,
       NSExtensionPrincipalClass: definition.principalClass,

@@ -394,8 +394,8 @@ private final class OutpostFileProviderEnumerator: NSObject, NSFileProviderEnume
 /// `mobile/plugins/with-outpost-identity.js`
 /// (`NSExtensionPrincipalClass = $(PRODUCT_MODULE_NAME).FileProviderExtension`,
 /// `NSExtensionPointIdentifier = com.apple.fileprovider-nonui`,
-/// `NSExtensionFileProviderSupportsEnumeration = true`, omitting the legacy
-/// document-group key).
+/// `NSExtensionFileProviderSupportsEnumeration = true`, and
+/// `NSExtensionFileProviderDocumentGroup = <App Group>` required by App Store Connect).
 ///
 /// Inherits `NSObject` (never legacy `NSFileProviderExtension`), links strictly
 /// `OutpostAuthStoreCore`, `OutpostTusCore`, and `OutpostFileProviderCore`

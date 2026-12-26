@@ -392,6 +392,7 @@ describe('iOS identity entitlements and test-only helper target plugin', () => {
     );
 
     const infoPlist = applyIosIdentityInfoPlist({}, dev);
+    expect(infoPlist.ITSAppUsesNonExemptEncryption).toBe(false);
     expect(infoPlist.OutpostOAuthClientId).toBe('outpost-mobile');
     expect(infoPlist.OutpostOAuthRedirectUri).toBe('com.tumbleweedlabs.outpost.dev:/oauth/callback');
     expect(infoPlist.OutpostAppGroup).toBe('group.com.tumbleweedlabs.outpost.dev');
@@ -1039,7 +1040,9 @@ describe('iOS identity entitlements and test-only helper target plugin', () => {
     expect(fpPlist).toContain('<string>com.apple.fileprovider-nonui</string>');
     expect(fpPlist).toContain('<string>$(PRODUCT_MODULE_NAME).FileProviderExtension</string>');
     expect(fpPlist).toContain('<key>NSExtensionFileProviderSupportsEnumeration</key>\n    <true/>');
-    expect(fpPlist).not.toContain('NSExtensionFileProviderDocumentGroup');
+    expect(fpPlist).toContain(
+      '<key>NSExtensionFileProviderDocumentGroup</key>\n    <string>group.com.tumbleweedlabs.outpost</string>',
+    );
     expect(fpPlist).toContain('<key>NSAllowsArbitraryLoads</key>\n    <false/>');
 
     const fpSwift = renderIosExtensionStubSwift(fpExt);

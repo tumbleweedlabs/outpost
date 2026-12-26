@@ -345,11 +345,12 @@ cat >"$EXPORT_OPTIONS_PLIST" <<EOF
 </plist>
 EOF
 
-ARCHIVE_EXTRA_ARGS=()
-if [[ "$KEYCHAIN_PATH" != *[[:space:]]* ]]; then
-  ARCHIVE_EXTRA_ARGS+=("OTHER_CODE_SIGN_FLAGS=--keychain $KEYCHAIN_PATH")
-fi
-
+# Do not pass `OTHER_CODE_SIGN_FLAGS=--keychain $KEYCHAIN_PATH` to `xcodebuild archive`:
+# `--keychain` restricts `codesign` strictly to that single keychain file, which blocks
+# automatic archiving whenever Xcode selects an `Apple Development` cert from another
+# keychain (such as a local Mac's `login.keychain-db`). `security list-keychains` above
+# already puts `$KEYCHAIN_PATH` first in the user search list so `-exportArchive` finds
+# `Apple Distribution` cleanly without blocking `archive`.
 xcodebuild archive \
   -workspace "$MOBILE_DIR/ios/${PROJECT_NAME}.xcworkspace" \
   -scheme "$PROJECT_NAME" \
@@ -363,8 +364,7 @@ xcodebuild archive \
   CODE_SIGN_STYLE=Automatic \
   DEVELOPMENT_TEAM="$TEAM_ID" \
   MARKETING_VERSION="$IOS_MARKETING_VERSION" \
-  CURRENT_PROJECT_VERSION="$BUILD_NUMBER" \
-  "${ARCHIVE_EXTRA_ARGS[@]}"
+  CURRENT_PROJECT_VERSION="$BUILD_NUMBER"
 
 if ((${#ENABLED_EXTENSIONS[@]} > 0)); then
   for ext_name in "${ENABLED_EXTENSIONS[@]}"; do
