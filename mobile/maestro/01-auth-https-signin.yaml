@@ -130,10 +130,17 @@ tags:
 - tapOn:
     text: "^Allow$"
 
-# Handle optional Android notification permission prompt on first sign-in
-- tapOn:
-    text: "Allow"
-    optional: true
+# Handle optional Android notification permission prompt on first sign-in.
+# Scoped to Android + PermissionController's allow button ID so it never runs on
+# iOS and cannot re-match the web /oauth/consent "Allow" button while the browser
+# is closing (which otherwise taps stale coordinates onto the Email Inbox list).
+- runFlow:
+    when:
+      platform: Android
+    commands:
+      - tapOn:
+          id: "com.android.permissioncontroller:id/permission_allow_button"
+          optional: true
 
 # 5. Verify authenticated Showcase Email Inbox is live
 - extendedWaitUntil:
