@@ -333,6 +333,7 @@ func instanceCapabilities() []string {
 		"calendar_location_suggestions",
 		"calendar_occurrence_batch",
 		"calendar_response_idempotency",
+		"calendar_rsvp_v2",
 		"calendar_trash",
 		"drive_content_sha256",
 		"drive_device_attribution",

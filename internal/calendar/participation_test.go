@@ -423,3 +423,126 @@ func TestWithCommentForOccurrenceScopesVEventAndPreservesOrganizerComments(t *te
 		t.Fatalf("series Accept wiped organizer comment:\n%s", acceptedAll.Raw)
 	}
 }
+
+func TestRecomposeDeclinedOccurrencesAndRemoteInspection(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+
+	tzSeries := strings.Join([]string{
+		"BEGIN:VCALENDAR",
+		"VERSION:2.0",
+		"PRODID:-//test//EN",
+		"BEGIN:VEVENT",
+		"UID:tz-series@example.test",
+		"DTSTAMP:20270101T000000Z",
+		"DTSTART;TZID=America/New_York:20270405T090000",
+		"DTEND;TZID=America/New_York:20270405T093000",
+		"RRULE:FREQ=WEEKLY;COUNT=5",
+		"EXDATE;TZID=America/New_York:20270412T090000",
+		"SUMMARY:Weekly Sync",
+		"ORGANIZER;CN=Boss:mailto:boss@example.test",
+		"ATTENDEE;PARTSTAT=ACCEPTED:mailto:me@example.test",
+		"END:VEVENT",
+		"END:VCALENDAR",
+		"",
+	}, "\r\n")
+
+	// 1. IsSyncedReceivedInvitationForOccurrence recognizes received invite.
+	if !IsSyncedReceivedInvitationForOccurrence(tzSeries, "me@example.test", "2027-04-19T13:00:00Z") {
+		t.Fatal("expected received invitation for occurrence")
+	}
+	if IsSyncedReceivedInvitationForOccurrence(tzSeries, "boss@example.test", "2027-04-19T13:00:00Z") {
+		t.Fatal("organizer should not be treated as received invitation")
+	}
+
+	// 2. InspectRemoteOccurrence detects live, organizer-excluded, and cancelled states.
+	liveState, err := InspectRemoteOccurrence(ctx, tzSeries, "2027-04-19T13:00:00Z", "me@example.test")
+	if err != nil || !liveState.Exists || liveState.Cancelled || liveState.Participation != ParticipationAccepted {
+		t.Fatalf("liveState = %+v err = %v", liveState, err)
+	}
+	exState, err := InspectRemoteOccurrence(ctx, tzSeries, "2027-04-12T13:00:00Z", "me@example.test")
+	if err != nil || exState.Exists {
+		t.Fatalf("organizer EXDATE should not exist: %+v err = %v", exState, err)
+	}
+
+	// 3. PrepareDeclinedOccurrenceSnapshot preserves PARTSTAT=DECLINED even when remote is accepted.
+	snap, err := PrepareDeclinedOccurrenceSnapshot(ctx, tzSeries, "2027-04-19T13:00:00Z", "me@example.test")
+	if err != nil {
+		t.Fatalf("PrepareDeclinedOccurrenceSnapshot: %v", err)
+	}
+	if snap.RecurrenceID != "2027-04-19T13:00:00Z" || Participation(snap.Payload.Raw, "me@example.test") != ParticipationDeclined {
+		t.Fatalf("snap = %+v", snap)
+	}
+	if !strings.Contains(snap.OverrideICal, "RECURRENCE-ID") || !strings.Contains(snap.OverrideICal, "PARTSTAT=DECLINED") {
+		t.Fatalf("OverrideICal missing RECURRENCE-ID/DECLINED:\n%s", snap.OverrideICal)
+	}
+
+	// 4. Hide Apr 19 locally via EXDATE, then RecomposeDeclinedOccurrences must:
+	//    - remove ONLY the local hide EXDATE (Apr 19),
+	//    - KEEP the organizer's genuine EXDATE (Apr 12),
+	//    - re-attach the declined Apr 19 RECURRENCE-ID override VEVENT.
+	hidden, err := ChangeOccurrence(ctx, tzSeries, "2027-04-19T13:00:00Z", nil)
+	if err != nil {
+		t.Fatalf("ChangeOccurrence(hide): %v", err)
+	}
+	if !strings.Contains(hidden.Raw, "20270419T090000") {
+		t.Fatalf("expected local hide EXDATE in hidden series:\n%s", hidden.Raw)
+	}
+	recomposed, err := RecomposeDeclinedOccurrences(ctx, hidden.Raw, []DeclinedOccurrenceOverride{
+		{RecurrenceID: snap.RecurrenceID, OverrideICal: snap.OverrideICal},
+	})
+	if err != nil {
+		t.Fatalf("RecomposeDeclinedOccurrences: %v", err)
+	}
+	masterEnd := strings.Index(recomposed, "END:VEVENT\r\n")
+	if strings.Contains(recomposed[:masterEnd], "20270419") {
+		t.Fatalf("recomposed master still contains local hide EXDATE:\n%s", recomposed)
+	}
+	if !strings.Contains(recomposed[:masterEnd], "EXDATE;TZID=America/New_York:20270412T090000") {
+		t.Fatalf("recomposed master dropped genuine organizer EXDATE:\n%s", recomposed)
+	}
+	if got := ParticipationForOccurrence(recomposed, "me@example.test", "2027-04-19T13:00:00Z"); got != ParticipationDeclined {
+		t.Fatalf("recomposed Apr 19 participation = %q, want declined\n%s", got, recomposed)
+	}
+	if got := ParticipationForOccurrence(recomposed, "me@example.test", "2027-04-26T13:00:00Z"); got != ParticipationAccepted {
+		t.Fatalf("recomposed Apr 26 participation = %q, want accepted", got)
+	}
+
+	// 5. All-day recurring series re-composition.
+	allDay := strings.Join([]string{
+		"BEGIN:VCALENDAR",
+		"VERSION:2.0",
+		"PRODID:-//test//EN",
+		"BEGIN:VEVENT",
+		"UID:allday-series@example.test",
+		"DTSTAMP:20270101T000000Z",
+		"DTSTART;VALUE=DATE:20270501",
+		"RRULE:FREQ=DAILY;COUNT=4",
+		"SUMMARY:All-day Retreat",
+		"ORGANIZER:mailto:boss@example.test",
+		"ATTENDEE;PARTSTAT=NEEDS-ACTION:mailto:me@example.test",
+		"END:VEVENT",
+		"END:VCALENDAR",
+		"",
+	}, "\r\n")
+	allDaySnap, err := PrepareDeclinedOccurrenceSnapshot(ctx, allDay, "2027-05-02", "me@example.test")
+	if err != nil {
+		t.Fatalf("PrepareDeclinedOccurrenceSnapshot(allDay): %v", err)
+	}
+	allDayHidden, err := ChangeOccurrence(ctx, allDay, "2027-05-02", nil)
+	if err != nil {
+		t.Fatalf("ChangeOccurrence(allDay): %v", err)
+	}
+	allDayRecomposed, err := RecomposeDeclinedOccurrences(ctx, allDayHidden.Raw, []DeclinedOccurrenceOverride{
+		{RecurrenceID: allDaySnap.RecurrenceID, OverrideICal: allDaySnap.OverrideICal},
+	})
+	if err != nil {
+		t.Fatalf("RecomposeDeclinedOccurrences(allDay): %v", err)
+	}
+	if strings.Contains(allDayRecomposed, "EXDATE") {
+		t.Fatalf("all-day recomposed still has EXDATE:\n%s", allDayRecomposed)
+	}
+	if got := ParticipationForOccurrence(allDayRecomposed, "me@example.test", "2027-05-02"); got != ParticipationDeclined {
+		t.Fatalf("all-day recomposed participation = %q, want declined", got)
+	}
+}

@@ -931,6 +931,76 @@ func (s *Service) restorePartialTrashEventTx(
 	var meta partialTrashMeta
 	hasMeta := trashed.RecurrenceMetaJson != "" && json.Unmarshal([]byte(trashed.RecurrenceMetaJson), &meta) == nil
 
+	// Restoring a synced declined occurrence back into its original synced
+	// Calendar removes the local hide EXDATE, merges the declined RECURRENCE-ID
+	// override back into the live series preserving its UID and provider
+	// identity, clears the partial Trash row, and sends NOTHING upstream until
+	// the user chooses Accept or Maybe.
+	if sameOriginalCal && cal.SyncConnectionID.Valid &&
+		trashed.TrashKind == TrashKindOccurrence && trashed.TrashReason == TrashReasonDecline {
+		var parent sqlcgen.CalendarEvent
+		hasParent := false
+		if trashed.ParentEventID != "" {
+			if row, perr := q.GetCalendarEvent(ctx, sqlcgen.GetCalendarEventParams{
+				WorkspaceID: workspace,
+				ID:          trashed.ParentEventID,
+			}); perr == nil && row.CalendarID == cal.ID && (trashed.Uid == "" || row.Uid == trashed.Uid) {
+				parent, hasParent = row, true
+			} else if perr != nil && !errors.Is(perr, sql.ErrNoRows) {
+				return sqlcgen.CalendarEvent{}, perr
+			}
+		}
+		if !hasParent && trashed.Uid != "" {
+			if row, perr := q.GetCalendarEventByUID(ctx, sqlcgen.GetCalendarEventByUIDParams{
+				WorkspaceID: workspace,
+				CalendarID:  cal.ID,
+				Uid:         trashed.Uid,
+			}); perr == nil && row.Recurring {
+				parent, hasParent = row, true
+			} else if perr != nil && !errors.Is(perr, sql.ErrNoRows) {
+				return sqlcgen.CalendarEvent{}, perr
+			}
+		}
+		if hasParent {
+			reattached, ok, rerr := reattachOccurrence(ctx, parent.Ical, trashed.RecurrenceID, meta)
+			if rerr != nil {
+				return sqlcgen.CalendarEvent{}, rerr
+			}
+			if !ok {
+				reattached, ok, rerr = reattachOccurrenceOntoEditedParent(ctx, parent.Ical, trashed.RecurrenceID, trashed.Ical, meta)
+				if rerr != nil {
+					return sqlcgen.CalendarEvent{}, rerr
+				}
+			}
+			if ok {
+				if _, err := q.DeleteCalendarEventTrash(ctx, sqlcgen.DeleteCalendarEventTrashParams{
+					WorkspaceID: workspace,
+					ID:          trashed.ID,
+				}); err != nil {
+					return sqlcgen.CalendarEvent{}, err
+				}
+				if err := s.RecordChangeTx(ctx, q, workspace, "calendar_trash", trashed.ID, "", "", wsync.OpDelete); err != nil {
+					return sqlcgen.CalendarEvent{}, err
+				}
+				if rid := NormalizeRecurrenceID(trashed.RecurrenceID); rid != "" && parent.Uid != "" {
+					if err := q.DeleteCalendarDeclineSuppression(ctx, sqlcgen.DeleteCalendarDeclineSuppressionParams{
+						WorkspaceID:  workspace,
+						CalendarID:   cal.ID,
+						Uid:          parent.Uid,
+						RecurrenceID: rid,
+					}); err != nil {
+						return sqlcgen.CalendarEvent{}, err
+					}
+				}
+				restoredParent, err := s.replaceEventTxInternal(ctx, q, OriginRestore(), s.newOrganizerSession(workspace, OriginRestore()), parent, parent.CalendarID, reattached, true, false)
+				if err != nil {
+					return sqlcgen.CalendarEvent{}, err
+				}
+				return restoredParent, nil
+			}
+		}
+	}
+
 	// Re-attach into the intact live parent series unless:
 	// - restoring into a different Calendar (or original Calendar was deleted),
 	// - parent was deleted, moved, edited, or truncated, or
@@ -1262,9 +1332,59 @@ func (s *Service) resolveTrashRestoreCalendarTx(
 	return created, false, nil
 }
 
+func (s *Service) recordDeclineSuppressionTx(
+	ctx context.Context,
+	q *sqlcgen.Queries,
+	workspaceID, calendarID, uid, trashKind, recurrenceID, trashICal, recurrenceMetaJSON, davHref string,
+) error {
+	if calendarID == "" || uid == "" {
+		return nil
+	}
+	var rid, overrideICal string
+	switch trashKind {
+	case TrashKindEvent:
+		rid = ""
+		overrideICal = ""
+	case TrashKindOccurrence:
+		rid = NormalizeRecurrenceID(recurrenceID)
+		if rid == "" {
+			return nil
+		}
+		overrideICal = DeclinedOccurrenceOverrideFromTrash(trashICal, rid, recurrenceMetaJSON)
+	default:
+		return nil
+	}
+	return q.UpsertCalendarDeclineSuppression(ctx, sqlcgen.UpsertCalendarDeclineSuppressionParams{
+		WorkspaceID:  workspaceID,
+		CalendarID:   calendarID,
+		Uid:          uid,
+		RecurrenceID: rid,
+		OverrideIcal: overrideICal,
+		DavHref:      davHref,
+		SuppressedAt: db.FormatTime(s.clock.Now()),
+	})
+}
+
 // PermanentDeleteTrashEvent removes one event from Calendar Trash permanently.
 func (s *Service) PermanentDeleteTrashEvent(ctx context.Context, p *authctx.Principal, trashID string) error {
 	err := s.writeTx(ctx, p, func(ctx context.Context, q *sqlcgen.Queries, workspace string) error {
+		row, err := q.GetCalendarEventTrashForPurge(ctx, sqlcgen.GetCalendarEventTrashForPurgeParams{
+			WorkspaceID: workspace,
+			ID:          trashID,
+		})
+		if errors.Is(err, sql.ErrNoRows) {
+			return httpx.NewProblem(404, "not_found", "Trashed event not found.")
+		}
+		if err != nil {
+			return err
+		}
+		if row.TrashReason == TrashReasonDecline && row.CancelledAt == "" &&
+			row.CalendarID.Valid && row.CalendarSyncConnectionID.Valid &&
+			(row.TrashKind == TrashKindEvent || row.TrashKind == TrashKindOccurrence) {
+			if err := s.recordDeclineSuppressionTx(ctx, q, workspace, row.CalendarID.String, row.Uid, row.TrashKind, row.RecurrenceID, row.Ical, row.RecurrenceMetaJson, row.DavHref); err != nil {
+				return err
+			}
+		}
 		deleted, err := q.DeleteCalendarEventTrash(ctx, sqlcgen.DeleteCalendarEventTrashParams{
 			WorkspaceID: workspace,
 			ID:          trashID,
@@ -1757,6 +1877,18 @@ func (s *Service) EmptyTrash(ctx context.Context, p *authctx.Principal) (int64, 
 		calIDs, err := q.ListCalendarTrashIDsInWorkspace(ctx, workspace)
 		if err != nil {
 			return err
+		}
+		syncedDeclined, err := q.ListSyncedDeclinedTrashForEmpty(ctx, workspace)
+		if err != nil {
+			return err
+		}
+		for _, item := range syncedDeclined {
+			if !item.CalendarID.Valid {
+				continue
+			}
+			if err := s.recordDeclineSuppressionTx(ctx, q, workspace, item.CalendarID.String, item.Uid, item.TrashKind, item.RecurrenceID, item.Ical, item.RecurrenceMetaJson, item.DavHref); err != nil {
+				return err
+			}
 		}
 		if _, err := q.EmptyCalendarTrash(ctx, workspace); err != nil {
 			return err

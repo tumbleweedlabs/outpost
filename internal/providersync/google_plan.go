@@ -649,32 +649,41 @@ func PlanGoogleWriteWithOptions(pieces []GoogleEvent, href, local string, deleti
 	var steps []GoogleStep
 	// Determine whether this write changes a specific override's partstat without
 	// changing the master's partstat (e.g., single-occurrence decline). When so,
-	// apply AttendeeComment only to the override(s) whose partstat changed so
-	// unrelated sibling overrides and the master are never tagged with the note.
+	// apply AttendeeComment only to the override(s) whose partstat changed (or
+	// the explicitly targeted opts.RecurrenceID) so unrelated sibling overrides
+	// and the master are never tagged with the note.
 	masterComment := opts.AttendeeComment
 	overrideChangedKeys := map[string]bool{}
 	if len(want.order) > 0 && opts.AttendeeComment != "" {
-		if _, masterAttendeeChanged := googleAttendees(googleRawAttendees(master), have.master.attendees, want.master.attendees, account, ""); !masterAttendeeChanged {
-			for _, key := range want.order {
-				wanted := want.overrides[key]
-				if _, excluded := want.master.exdates[key]; excluded {
-					continue
-				}
-				var baseOverride googleFields
-				var rawOverride []map[string]any
-				if had, ok := have.overrides[key]; ok {
-					baseOverride = had
-					rawOverride = googleRawAttendees(ptr(byOccurrenceForKey(instances, key)))
-				} else {
-					baseOverride = occurrenceBase(*have.master, *wanted.original)
-					rawOverride = googleRawAttendees(master)
-				}
-				if _, ovChanged := googleAttendees(rawOverride, baseOverride.attendees, wanted.attendees, account, ""); ovChanged {
-					overrideChangedKeys[key] = true
-				}
-			}
-			if len(overrideChangedKeys) > 0 {
+		if targetKey := googleOccurrenceKeyFromRecurrenceID(opts.RecurrenceID); targetKey != "" {
+			if _, ok := want.overrides[targetKey]; ok {
+				overrideChangedKeys[targetKey] = true
 				masterComment = ""
+			}
+		}
+		if len(overrideChangedKeys) == 0 {
+			if _, masterAttendeeChanged := googleAttendees(googleRawAttendees(master), have.master.attendees, want.master.attendees, account, ""); !masterAttendeeChanged {
+				for _, key := range want.order {
+					wanted := want.overrides[key]
+					if _, excluded := want.master.exdates[key]; excluded {
+						continue
+					}
+					var baseOverride googleFields
+					var rawOverride []map[string]any
+					if had, ok := have.overrides[key]; ok {
+						baseOverride = had
+						rawOverride = googleRawAttendees(ptr(byOccurrenceForKey(instances, key)))
+					} else {
+						baseOverride = occurrenceBase(*have.master, *wanted.original)
+						rawOverride = googleRawAttendees(master)
+					}
+					if _, ovChanged := googleAttendees(rawOverride, baseOverride.attendees, wanted.attendees, account, ""); ovChanged {
+						overrideChangedKeys[key] = true
+					}
+				}
+				if len(overrideChangedKeys) > 0 {
+					masterComment = ""
+				}
 			}
 		}
 	}
@@ -792,6 +801,20 @@ func byOccurrenceForKey(instances []GoogleEvent, key string) GoogleEvent {
 		}
 	}
 	return GoogleEvent{}
+}
+
+func googleOccurrenceKeyFromRecurrenceID(recurrenceID string) string {
+	rid := strings.TrimSpace(recurrenceID)
+	if rid == "" {
+		return ""
+	}
+	if len(rid) == 10 && rid[4] == '-' && rid[7] == '-' {
+		return "D" + strings.ReplaceAll(rid, "-", "")
+	}
+	if at, err := time.Parse(time.RFC3339, rid); err == nil {
+		return "T" + strconv.FormatInt(at.Unix(), 10)
+	}
+	return ""
 }
 
 func ptr[T any](v T) *T { return &v }

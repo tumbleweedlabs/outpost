@@ -21,9 +21,13 @@ func (s *Service) OnEventUpsertTx(ctx context.Context, q *sqlcgen.Queries, event
 }
 
 // OnEventDeclineTx implements calendar.ProviderOutbox. It durably records a
-// synced Received Invitation decline push (with notify and optional comment),
-// and when opts.ToTrash is true links dav_objects.trash_event_id to event.ID
-// so whole-event Trash sync and restore preserve the provider identity.
+// synced Received Invitation decline push (with notify and optional comment).
+// When opts.ToTrash is true for a whole event (opts.RecurrenceID == ""), it
+// links dav_objects.trash_event_id to event.ID so whole-event Trash sync and
+// restore preserve the provider identity. For single recurring occurrences
+// (opts.RecurrenceID != ""), the parent series stays live and outbound sync
+// re-composes the provider payload with all hidden declined RECURRENCE-ID
+// overrides (removing local hide EXDATEs).
 func (s *Service) OnEventDeclineTx(ctx context.Context, q *sqlcgen.Queries, event sqlcgen.CalendarEvent, opts calendar.EventDeclinePushOptions) error {
 	collection, ok, err := davTarget(ctx, q, event.WorkspaceID, event.CalendarID)
 	if !ok || err != nil {
@@ -33,7 +37,8 @@ func (s *Service) OnEventDeclineTx(ctx context.Context, q *sqlcgen.Queries, even
 	if err != nil {
 		return err
 	}
-	if opts.ToTrash {
+	rid := calendar.NormalizeRecurrenceID(opts.RecurrenceID)
+	if opts.ToTrash && rid == "" {
 		if err := q.LinkDAVObjectTrash(ctx, sqlcgen.LinkDAVObjectTrashParams{
 			CollectionID: collection.ID,
 			Href:         href,
@@ -42,17 +47,48 @@ func (s *Service) OnEventDeclineTx(ctx context.Context, q *sqlcgen.Queries, even
 			return err
 		}
 	}
+	pushICal, err := s.recomposeSyncedEventICalTx(ctx, q, event)
+	if err != nil {
+		return err
+	}
+	notify := opts.Notify
+	if opts.ToTrash && rid != "" {
+		// If another unsent single-occurrence decline is already queued on
+		// this series, preserve its RSVP comment(s) inside the recomposed
+		// payload and never silently downgrade an earlier notify=true request.
+		if existing, perr := q.GetDAVPush(ctx, sqlcgen.GetDAVPushParams{CollectionID: collection.ID, Href: href}); perr == nil && existing.IsDecline {
+			if existing.Notify {
+				notify = true
+			}
+			prevRID := calendar.NormalizeRecurrenceID(existing.RecurrenceID)
+			if prevRID != "" && prevRID != rid && strings.TrimSpace(existing.Comment) != "" {
+				pushICal = calendar.WithCommentForOccurrence(pushICal, prevRID, existing.Comment)
+			}
+			if accountAddress, aerr := calendar.AccountAddressTx(ctx, q, event.WorkspaceID, event.CalendarID); aerr == nil && accountAddress != "" {
+				for _, pendingRID := range calendar.DeclinedOverrideRecurrenceIDs(existing.Ical, accountAddress) {
+					if pendingRID == rid || pendingRID == prevRID {
+						continue
+					}
+					if prevComment := calendar.RSVPCommentForOccurrence(existing.Ical, pendingRID); prevComment != "" {
+						pushICal = calendar.WithCommentForOccurrence(pushICal, pendingRID, prevComment)
+					}
+				}
+			}
+		} else if perr != nil && !errors.Is(perr, sql.ErrNoRows) {
+			return perr
+		}
+	}
 	return s.savePush(ctx, q, collection, davPushSpec{
 		Href:         href,
 		EventID:      event.ID,
 		Op:           PushPut,
 		BaseEtag:     etag,
-		Ical:         event.Ical,
+		Ical:         pushICal,
 		Summary:      event.Summary,
-		Quiet:        !opts.Notify,
+		Quiet:        !notify,
 		Comment:      strings.TrimSpace(opts.Comment),
 		IsDecline:    opts.ToTrash,
-		RecurrenceID: strings.TrimSpace(opts.RecurrenceID),
+		RecurrenceID: rid,
 	})
 }
 
@@ -280,6 +316,20 @@ type davPushSpec struct {
 	RecurrenceID string
 }
 
+// recomposeSyncedEventICalTx builds the outbound provider iCalendar payload for
+// event by removing local hide EXDATEs and merging back every active declined
+// RECURRENCE-ID override retained in Calendar Trash or post-purge suppression.
+func (s *Service) recomposeSyncedEventICalTx(ctx context.Context, q *sqlcgen.Queries, event sqlcgen.CalendarEvent) (string, error) {
+	overrides, err := calendar.LoadHiddenDeclinedOccurrenceOverridesTx(ctx, q, event.WorkspaceID, event.CalendarID, event.Uid)
+	if err != nil {
+		return "", err
+	}
+	if len(overrides) == 0 {
+		return event.Ical, nil
+	}
+	return calendar.RecomposeDeclinedOccurrences(ctx, event.Ical, overrides)
+}
+
 // noteDAVPut records, in the transaction of a local change, that the event
 // must be uploaded to its provider.
 func (s *Service) noteDAVPut(ctx context.Context, q *sqlcgen.Queries, event sqlcgen.CalendarEvent) error {
@@ -291,8 +341,12 @@ func (s *Service) noteDAVPut(ctx context.Context, q *sqlcgen.Queries, event sqlc
 	if err != nil {
 		return err
 	}
+	pushICal, err := s.recomposeSyncedEventICalTx(ctx, q, event)
+	if err != nil {
+		return err
+	}
 	return s.savePush(ctx, q, collection, davPushSpec{
-		Href: href, EventID: event.ID, Op: PushPut, BaseEtag: etag, Ical: event.Ical, Summary: event.Summary,
+		Href: href, EventID: event.ID, Op: PushPut, BaseEtag: etag, Ical: pushICal, Summary: event.Summary,
 	})
 }
 

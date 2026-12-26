@@ -134,6 +134,16 @@ type CalendarDavChange struct {
 	EventID    sql.NullString `json:"event_id"`
 }
 
+type CalendarDeclineSuppression struct {
+	WorkspaceID  string `json:"workspace_id"`
+	CalendarID   string `json:"calendar_id"`
+	Uid          string `json:"uid"`
+	RecurrenceID string `json:"recurrence_id"`
+	OverrideIcal string `json:"override_ical"`
+	DavHref      string `json:"dav_href"`
+	SuppressedAt string `json:"suppressed_at"`
+}
+
 type CalendarEvent struct {
 	ID                  string         `json:"id"`
 	WorkspaceID         string         `json:"workspace_id"`

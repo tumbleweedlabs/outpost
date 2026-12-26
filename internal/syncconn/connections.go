@@ -365,6 +365,15 @@ func (s *Service) DisconnectConnection(ctx context.Context, p *authctx.Principal
 }
 
 func (s *Service) disconnectSubscriptionCalendarTx(ctx context.Context, q *sqlcgen.Queries, workspace, calendarID string, keep bool) error {
+	// Always clear post-purge synced-decline suppression markers for this
+	// Calendar on disconnect or unfollow, even when keep=true detaches the
+	// Calendar as a local copy instead of deleting it.
+	if err := q.DeleteCalendarDeclineSuppressionsByCalendar(ctx, sqlcgen.DeleteCalendarDeclineSuppressionsByCalendarParams{
+		WorkspaceID: workspace,
+		CalendarID:  calendarID,
+	}); err != nil {
+		return err
+	}
 	rows, err := q.ListSubscriptionEvents(ctx, sqlcgen.ListSubscriptionEventsParams{WorkspaceID: workspace, CalendarID: calendarID})
 	if err != nil {
 		return err
