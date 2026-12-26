@@ -8,6 +8,7 @@ import {
   adminLocationLookupKey,
   buildLocationLookupPatch,
   buildLocationLookupTestRequest,
+  createLocationLookupController,
   createLocationLookupDraft,
   getLocationLookupTestDisabledReason,
   hasLocationLookupChanges,
@@ -17,8 +18,9 @@ import {
   saveLocationLookupWithStepUp,
   syncLocationLookupDisabled,
   validateLocationLookupDraft,
+  type LocationLookupTestResult,
 } from './location-lookup-queries';
-import { LocationLookupTestResultBanner } from './location-lookup-section';
+import { LocationLookupSection, LocationLookupTestResultBanner } from './location-lookup-section';
 
 vi.mock('@tanstack/react-router', () => ({
   Link: ({ to, children, className }: { to: string; children: React.ReactNode; className?: string }) => (
@@ -400,8 +402,48 @@ describe('Admin General Privacy & optional external calls', () => {
       lockedKeyProvider,
     );
     expect(htmlKeyLocked).toContain('data-testid="location-lookup-api-key-managed-badge"');
+    expect(htmlKeyLocked).not.toContain('data-testid="location-lookup-api-key-saved"');
     expect(htmlKeyLocked).toMatch(/disabled=""[^>]*data-testid="location-lookup-api-key"|data-testid="location-lookup-api-key"[^>]*disabled=""/);
     expect(htmlKeyLocked).not.toContain('data-testid="location-lookup-clear-api-key"');
+
+    // Config-managed missing URL / API key give accurate config guidance instead of asking to type into disabled inputs.
+    const lockedEmptyURL = makeLocationLookup({
+      provider: 'photon_self_hosted',
+      self_hosted_url: '',
+      managed_fields: ['self_hosted_url'],
+      sources: {
+        enabled: { source: 'default', locked: false, managed_by_config: false },
+        provider: { source: 'db', locked: false, managed_by_config: false },
+        self_hosted_url: { source: 'env', locked: true, managed_by_config: true },
+        api_key: { source: 'default', locked: false, managed_by_config: false },
+      },
+    });
+    const lockedURLHint = getLocationLookupTestDisabledReason(
+      lockedEmptyURL,
+      createLocationLookupDraft(lockedEmptyURL),
+      true,
+    );
+    expect(lockedURLHint).toContain('managed by config');
+    expect(lockedURLHint).toContain('OUTPOST_LOCATION_LOOKUP_SELF_HOSTED_URL');
+
+    const lockedProviderEmptyKey = makeLocationLookup({
+      provider: 'google_places',
+      api_key_set: false,
+      managed_fields: ['provider'],
+      sources: {
+        enabled: { source: 'default', locked: false, managed_by_config: false },
+        provider: { source: 'toml', locked: true, managed_by_config: true },
+        self_hosted_url: { source: 'default', locked: false, managed_by_config: false },
+        api_key: { source: 'default', locked: false, managed_by_config: false },
+      },
+    });
+    const lockedKeyHint = getLocationLookupTestDisabledReason(
+      lockedProviderEmptyKey,
+      createLocationLookupDraft(lockedProviderEmptyKey),
+      true,
+    );
+    expect(lockedKeyHint).toContain('managed by config');
+    expect(lockedKeyHint).toContain('OUTPOST_LOCATION_LOOKUP_API_KEY');
 
     // Patch omits locked fields even if draft somehow differs.
     const attemptedDraft = {
@@ -439,7 +481,7 @@ describe('Admin General Privacy & optional external calls', () => {
       getLocationLookupTestDisabledReason(missingKeySettings, { ...missingKeyDraft, apiKey: 'AIzaTest' }, true),
     ).toBeNull();
     expect(
-      buildLocationLookupTestRequest(missingKeySettings, { ...missingKeyDraft, apiKey: 'AIzaTest' }),
+      buildLocationLookupTestRequest({ ...missingKeyDraft, apiKey: 'AIzaTest' }),
     ).toEqual({
       provider: 'google_places',
       api_key: 'AIzaTest',
@@ -598,5 +640,162 @@ describe('Admin General Privacy & optional external calls', () => {
     );
     expect(afterDisableHtml).toContain('Off. Calendar only suggests local Contacts addresses and past events.');
     expect(afterDisableHtml).not.toMatch(/data-testid="location-lookup-switch"[^>]*checked/);
+  });
+
+  it('exercises interactive switch immediate-save, unsaved-enable staging + Disable-all draft reset, stale Test-lookup race guard, key-removal warning, and aria-invalid field errors', async () => {
+    const queryClient = new QueryClient();
+    const renderController = (
+      controller: ReturnType<typeof createLocationLookupController>,
+      externalLookupsEnabled = true,
+    ) =>
+      renderToStaticMarkup(
+        <QueryClientProvider client={queryClient}>
+          <dl>
+            <LocationLookupSection
+              userID="admin-1"
+              externalLookupsEnabled={externalLookupsEnabled}
+              controller={controller}
+            />
+          </dl>
+        </QueryClientProvider>,
+      );
+
+    // 1. Toggle On saves immediately via Step-up when provider config is ready (photon_public);
+    //    Toggle Off saves immediately via Step-up, and reverts cleanly if Step-up is dismissed.
+    const toasts: string[] = [];
+    const approvedStepUp = vi.fn(async (fn: () => Promise<void>) => {
+      await fn();
+    });
+    const sendPatch = vi.fn(async (body: components['schemas']['LocationLookupPatch']) =>
+      makeLocationLookup({ enabled: Boolean(body.enabled), provider: 'photon_public' }),
+    );
+    const readyController = createLocationLookupController(
+      makeLocationLookup({ enabled: false, provider: 'photon_public' }),
+      true,
+      { queryClient, userID: 'admin-1', stepUp: approvedStepUp, sendPatch, onToast: (m) => toasts.push(m) },
+    );
+
+    await readyController.toggleEnabled(true);
+    expect(sendPatch).toHaveBeenCalledWith({ enabled: true });
+    expect(readyController.getState().settings.enabled).toBe(true);
+    expect(readyController.getState().draft.enabled).toBe(true);
+    expect(readyController.getState().unsavedEnablePending).toBe(false);
+    expect(toasts).toContain('Outside location lookup is on');
+
+    await readyController.toggleEnabled(false);
+    expect(sendPatch).toHaveBeenLastCalledWith({ enabled: false });
+    expect(readyController.getState().settings.enabled).toBe(false);
+    expect(readyController.getState().draft.enabled).toBe(false);
+    expect(toasts).toContain('Outside location lookup is off');
+
+    // Step-up dismissed while toggling Off from On reverts switch back to On cleanly.
+    const dismissedStepUp = vi.fn(async () => {});
+    const dismissOffController = createLocationLookupController(
+      makeLocationLookup({ enabled: true, provider: 'photon_public' }),
+      true,
+      { queryClient, userID: 'admin-1', stepUp: dismissedStepUp, sendPatch },
+    );
+    await dismissOffController.toggleEnabled(false);
+    expect(dismissOffController.getState().draft.enabled).toBe(true);
+    expect(dismissOffController.getState().saveError).toBeNull();
+
+    // 2. Toggle On when required URL/key is missing keeps clearly marked unsaved state,
+    //    inline submit validation sets aria-invalid + aria-describedby, and Disable-all resets draft.enabled even when server was already false.
+    const missingURLPatch = vi.fn();
+    const stagedController = createLocationLookupController(
+      makeLocationLookup({ enabled: false, provider: 'photon_self_hosted', self_hosted_url: '' }),
+      true,
+      { queryClient, userID: 'admin-1', stepUp: approvedStepUp, sendPatch: missingURLPatch },
+    );
+    await stagedController.toggleEnabled(true);
+    expect(missingURLPatch).not.toHaveBeenCalled();
+    expect(stagedController.getState().draft.enabled).toBe(true);
+    expect(stagedController.getState().unsavedEnablePending).toBe(true);
+
+    const stagedHtml = renderController(stagedController);
+    expect(stagedHtml).toContain('data-testid="location-lookup-unsaved-enable-note"');
+    expect(stagedHtml).toMatch(/data-testid="location-lookup-switch"[^>]*checked=""/);
+
+    // Clicking Save with empty URL ties inline validation error to the URL input.
+    await stagedController.submitSave();
+    expect(stagedController.getState().fieldError?.field).toBe('self_hosted_url');
+    const urlErrorHtml = renderController(stagedController);
+    expect(urlErrorHtml).toContain('data-testid="location-lookup-url-error"');
+    expect(urlErrorHtml).toMatch(/aria-invalid="true"[^>]*data-testid="location-lookup-self-hosted-url"|data-testid="location-lookup-self-hosted-url"[^>]*aria-invalid="true"/);
+
+    // "Disable optional external calls" resets draft.enabled back to false even though server was already false.
+    stagedController.resetAfterDisableAll();
+    expect(stagedController.getState().draft.enabled).toBe(false);
+    expect(stagedController.getState().unsavedEnablePending).toBe(false);
+    expect(stagedController.getState().fieldError).toBeNull();
+
+    // 3. Switching from saved SQLite API-key provider to Photon warns that saving will remove the saved key.
+    const savedGoogleController = createLocationLookupController(
+      makeLocationLookup({
+        enabled: true,
+        provider: 'google_places',
+        api_key_set: true,
+        sources: {
+          enabled: { source: 'db', locked: false, managed_by_config: false },
+          provider: { source: 'db', locked: false, managed_by_config: false },
+          self_hosted_url: { source: 'default', locked: false, managed_by_config: false },
+          api_key: { source: 'db', locked: false, managed_by_config: false },
+        },
+      }),
+      true,
+      { queryClient, userID: 'admin-1', stepUp: approvedStepUp },
+    );
+    savedGoogleController.updateDraft({ provider: 'photon_public' });
+    const removalWarnHtml = renderController(savedGoogleController);
+    expect(removalWarnHtml).toContain('data-testid="location-lookup-key-removal-notice"');
+    expect(removalWarnHtml).toContain('Saving will remove your saved');
+    expect(removalWarnHtml).toContain('Google Places (New)');
+
+    // 4. Stale in-flight "Test lookup" race guard: editing draft while test #1 is in flight ignores test #1's late response.
+    let resolveStaleProbe!: (res: LocationLookupTestResult) => void;
+    const staleProbePromise = new Promise<LocationLookupTestResult>((resolve) => {
+      resolveStaleProbe = resolve;
+    });
+    const sendTest = vi
+      .fn<() => Promise<LocationLookupTestResult>>()
+      .mockReturnValueOnce(staleProbePromise)
+      .mockResolvedValueOnce({
+        ok: true,
+        provider: 'photon_self_hosted',
+        latency_ms: 18,
+        result_count: 2,
+        sample_location: 'Fresh Server Result',
+        private_origin_blocked: false,
+      });
+
+    const raceController = createLocationLookupController(
+      makeLocationLookup({ enabled: false, provider: 'photon_self_hosted', self_hosted_url: 'http://old-photon:2322' }),
+      true,
+      { queryClient, userID: 'admin-1', stepUp: approvedStepUp, sendTest },
+    );
+
+    const firstProbe = raceController.runTestLookup();
+    expect(raceController.getState().testPending).toBe(true);
+
+    // Edit draft before probe #1 completes -> cancels/invalidates probe #1.
+    raceController.updateDraft({ selfHostedURL: 'http://new-photon:2322' });
+    expect(raceController.getState().testPending).toBe(false);
+
+    // Run probe #2 for the new URL and let it complete.
+    await raceController.runTestLookup();
+    expect(raceController.getState().testResult?.sample_location).toBe('Fresh Server Result');
+
+    // Now probe #1 resolves late — must NOT overwrite probe #2's result!
+    resolveStaleProbe({
+      ok: false,
+      provider: 'photon_self_hosted',
+      latency_ms: 500,
+      result_count: 0,
+      private_origin_blocked: false,
+      error: 'Stale error from old URL',
+    });
+    await firstProbe;
+    expect(raceController.getState().testResult?.sample_location).toBe('Fresh Server Result');
+    expect(raceController.getState().testError).toBeNull();
   });
 });

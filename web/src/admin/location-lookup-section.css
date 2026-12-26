@@ -1,7 +1,7 @@
 @reference "../styles.css";
 
 @layer components.admin {
-  .admin-location-lookup-row {
+  .admin-setting-row.admin-location-lookup-row {
     grid-template-areas:
       "label action"
       "value action"
@@ -9,7 +9,7 @@
   }
 
   @media (width >= 640px) {
-    .admin-location-lookup-row {
+    .admin-setting-row.admin-location-lookup-row {
       grid-template-areas:
         "label value action"
         "config config config";
@@ -19,6 +19,11 @@
   .admin-location-lookup-config {
     grid-area: config;
     @apply mt-2.5 min-w-0;
+  }
+
+  .admin-location-lookup-unsaved-note {
+    @apply text-xs font-medium;
+    color: var(--accent-text);
   }
 
   .admin-location-lookup-form {
@@ -72,6 +77,10 @@
     color: var(--accent-text);
   }
 
+  .admin-location-lookup-field-error {
+    @apply m-0 text-xs;
+  }
+
   .admin-location-lookup-clear-key {
     @apply mt-0.5;
   }
@@ -95,6 +104,15 @@
 
   .admin-location-lookup-notice[data-tone="ok"] > svg {
     color: var(--status-ok);
+  }
+
+  .admin-location-lookup-notice[data-tone="warn"] {
+    background: color-mix(in oklab, var(--status-warn) 14%, var(--bg-canvas));
+    border-color: color-mix(in oklab, var(--status-warn) 42%, var(--border-hairline));
+  }
+
+  .admin-location-lookup-notice[data-tone="warn"] > svg {
+    color: var(--status-warn);
   }
 
   .admin-location-lookup-notice[data-tone="err"] {
@@ -176,11 +194,15 @@
     border-inline-start-color: var(--status-ok);
   }
 
+  :root[data-surface="flat"] .admin-location-lookup-notice[data-tone="warn"] {
+    border-inline-start-color: var(--status-warn);
+  }
+
   :root[data-surface="flat"] .admin-location-lookup-notice[data-tone="err"] {
     border-inline-start-color: var(--status-err);
   }
 
-  /* Single Phone look (<768px or touch <500px tall): flat edge-to-edge hairlines, zero nested cards. */
+  /* Single Phone look (<768px or touch <500px tall): flat edge-to-edge hairlines, zero nested cards or horizontal overflow. */
   :root[data-surface="phone"] .admin-location-lookup-form {
     padding-inline: 0;
     padding-block: 0.75rem 0.25rem;
@@ -203,10 +225,13 @@
   }
 
   :root[data-surface="phone"] .admin-location-lookup-notice {
-    margin-inline: calc(var(--phone-gutter) * -1);
-    padding-inline: var(--phone-gutter);
+    margin-inline: 0;
+    padding-inline: 0;
+    padding-block: 0.625rem;
     border-inline: 0;
+    border-block: 1px solid var(--border-hairline);
     border-radius: 0;
+    background: transparent;
     box-shadow: none;
   }
 

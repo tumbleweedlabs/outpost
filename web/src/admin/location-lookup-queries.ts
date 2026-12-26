@@ -39,6 +39,11 @@ export interface LocationLookupDraft {
   clearAPIKey: boolean;
 }
 
+export interface LocationLookupValidationError {
+  field: 'self_hosted_url' | 'api_key' | 'provider';
+  message: string;
+}
+
 export function createLocationLookupDraft(settings: LocationLookupSettingsView): LocationLookupDraft {
   return {
     enabled: settings.enabled,
@@ -100,6 +105,25 @@ export function isSwitchingKeyProviderWithSavedKey(
   );
 }
 
+/**
+ * Returns the saved key-using provider label when switching to a Photon
+ * provider will remove a saved SQLite API key on save; otherwise null.
+ */
+export function savedKeyRemovalProviderOnSwitch(
+  settings: LocationLookupSettingsView,
+  draft: LocationLookupDraft,
+): LocationLookupProvider | null {
+  if (
+    settings.api_key_set
+    && providerRequiresAPIKey(settings.provider)
+    && !providerRequiresAPIKey(draft.provider)
+    && !isLocationFieldLocked(settings, 'api_key')
+  ) {
+    return settings.provider;
+  }
+  return null;
+}
+
 export function hasLocationLookupChanges(
   settings: LocationLookupSettingsView,
   draft: LocationLookupDraft,
@@ -123,40 +147,66 @@ export function hasLocationLookupChanges(
   return false;
 }
 
-export function validateLocationLookupDraft(
+export function validateLocationLookupField(
   settings: LocationLookupSettingsView,
   draft: LocationLookupDraft,
-): string | null {
+): LocationLookupValidationError | null {
   const hasEffectiveKey =
     draft.apiKey.trim() !== '' || (hasSavedKeyForDraftProvider(settings, draft) && !draft.clearAPIKey);
 
   if (draft.enabled) {
-    if (
-      draft.provider === 'photon_self_hosted'
-      && !isLocationFieldLocked(settings, 'self_hosted_url')
-      && !draft.selfHostedURL.trim()
-    ) {
-      return 'Enter a self-hosted Photon URL before enabling outside location lookup.';
+    if (draft.provider === 'photon_self_hosted' && !draft.selfHostedURL.trim()) {
+      return {
+        field: 'self_hosted_url',
+        message: isLocationFieldLocked(settings, 'self_hosted_url')
+          ? 'Self-hosted Photon URL is managed by config and not set. Configure it in your server config file or environment variables before enabling.'
+          : 'Enter a self-hosted Photon URL before enabling outside location lookup.',
+      };
     }
-    if (providerRequiresAPIKey(draft.provider) && !isLocationAPIKeyManaged(settings) && !hasEffectiveKey) {
-      return draft.provider === 'mapbox'
-        ? 'Enter a Mapbox access token before enabling outside location lookup.'
-        : 'Enter a Google Places API key before enabling outside location lookup.';
+    if (providerRequiresAPIKey(draft.provider) && !hasEffectiveKey) {
+      if (isLocationAPIKeyManaged(settings)) {
+        return {
+          field: isSwitchingKeyProviderWithSavedKey(settings, draft) ? 'provider' : 'api_key',
+          message:
+            'API key is managed by config and not available for this provider. Update your server config file or environment variables before enabling.',
+        };
+      }
+      return {
+        field: 'api_key',
+        message:
+          draft.provider === 'mapbox'
+            ? 'Enter a Mapbox access token before enabling outside location lookup.'
+            : 'Enter a Google Places API key before enabling outside location lookup.',
+      };
     }
   }
 
   if (isSwitchingKeyProviderWithSavedKey(settings, draft)) {
     if (isLocationAPIKeyManaged(settings)) {
-      return 'Cannot switch between Google Places and Mapbox while the API key is managed by config.';
+      return {
+        field: 'provider',
+        message: 'Cannot switch between Google Places and Mapbox while the API key is managed by config.',
+      };
     }
     if (draft.apiKey.trim() === '' && !draft.clearAPIKey) {
-      return draft.provider === 'mapbox'
-        ? 'Enter a Mapbox access token or check Clear saved key when switching providers.'
-        : 'Enter a Google Places API key or check Clear saved key when switching providers.';
+      return {
+        field: 'api_key',
+        message:
+          draft.provider === 'mapbox'
+            ? 'Enter a Mapbox access token or check Clear saved key when switching providers.'
+            : 'Enter a Google Places API key or check Clear saved key when switching providers.',
+      };
     }
   }
 
   return null;
+}
+
+export function validateLocationLookupDraft(
+  settings: LocationLookupSettingsView,
+  draft: LocationLookupDraft,
+): string | null {
+  return validateLocationLookupField(settings, draft)?.message ?? null;
 }
 
 export function getLocationLookupTestDisabledReason(
@@ -168,12 +218,24 @@ export function getLocationLookupTestDisabledReason(
     return 'Optional external lookups are turned off above. Turn them on before testing outside location lookup.';
   }
   if (draft.provider === 'photon_self_hosted' && !draft.selfHostedURL.trim()) {
+    if (isLocationFieldLocked(settings, 'self_hosted_url')) {
+      return 'Self-hosted Photon URL is managed by config and not set. Configure OUTPOST_LOCATION_LOOKUP_SELF_HOSTED_URL or outpost.toml before testing.';
+    }
     return 'Enter a self-hosted Photon URL before testing.';
   }
   if (providerRequiresAPIKey(draft.provider)) {
     const hasUsableKey =
       draft.apiKey.trim() !== '' || (hasSavedKeyForDraftProvider(settings, draft) && !draft.clearAPIKey);
     if (!hasUsableKey) {
+      if (isLocationAPIKeyManaged(settings)) {
+        if (isSwitchingKeyProviderWithSavedKey(settings, draft)) {
+          return 'API key is managed by config for another provider. Update your server config file or environment variables before testing.';
+        }
+        if (isLocationFieldLocked(settings, 'provider') && !isLocationFieldLocked(settings, 'api_key')) {
+          return 'Provider is managed by config, so the API key must also be set via OUTPOST_LOCATION_LOOKUP_API_KEY or outpost.toml before testing.';
+        }
+        return 'API key is managed by config and not set. Configure OUTPOST_LOCATION_LOOKUP_API_KEY or outpost.toml before testing.';
+      }
       return draft.provider === 'mapbox'
         ? 'Enter a Mapbox access token before testing.'
         : 'Enter a Google Places API key before testing.';
@@ -212,7 +274,6 @@ export function buildLocationLookupPatch(
 }
 
 export function buildLocationLookupTestRequest(
-  _settings: LocationLookupSettingsView,
   draft: LocationLookupDraft,
 ): LocationLookupTestRequest {
   const req: LocationLookupTestRequest = {
@@ -244,7 +305,7 @@ export function useAdminLocationLookup(userID: string, enabled = true) {
   });
 }
 
-type StepUpRunner = (action: () => Promise<void>) => Promise<void>;
+export type StepUpRunner = (action: () => Promise<void>) => Promise<void>;
 
 export async function saveLocationLookupWithStepUp({
   queryClient,
@@ -304,15 +365,346 @@ export async function runLocationLookupTestWithStepUp({
 }
 
 /**
- * Updates the cached outside location lookup query immediately after
- * `disable_optional_external_calls` succeeds and schedules a refetch so UI and
- * backend stay in sync without flicker.
+ * Immediately marks the cached outside location lookup query disabled so the UI
+ * flips Off without waiting on sequential background refetches.
  */
-export async function syncLocationLookupDisabled(queryClient: QueryClient, userID: string) {
+export async function applyLocationLookupDisabledCache(queryClient: QueryClient, userID: string) {
   const key = adminLocationLookupKey(userID);
   await queryClient.cancelQueries({ queryKey: key });
   queryClient.setQueryData<LocationLookupSettingsView>(key, (current) =>
     current ? { ...current, enabled: false } : current,
   );
-  await queryClient.invalidateQueries({ queryKey: key });
+}
+
+/**
+ * Updates the cached outside location lookup query immediately after
+ * `disable_optional_external_calls` succeeds and schedules an authoritative refetch.
+ */
+export async function syncLocationLookupDisabled(queryClient: QueryClient, userID: string) {
+  await applyLocationLookupDisabledCache(queryClient, userID);
+  await queryClient.invalidateQueries({ queryKey: adminLocationLookupKey(userID) });
+}
+
+export interface LocationLookupControllerState {
+  settings: LocationLookupSettingsView;
+  externalLookupsEnabled: boolean;
+  draft: LocationLookupDraft;
+  unsavedEnablePending: boolean;
+  fieldError: LocationLookupValidationError | null;
+  savePending: boolean;
+  saveError: Error | null;
+  testPending: boolean;
+  testError: Error | null;
+  testResult: LocationLookupTestResult | null;
+}
+
+export interface LocationLookupControllerDeps {
+  queryClient: QueryClient;
+  userID?: string;
+  stepUp: StepUpRunner;
+  onToast?: (message: string) => void;
+  sendPatch?: (body: LocationLookupPatch) => Promise<LocationLookupSettingsView>;
+  sendTest?: (body: LocationLookupTestRequest) => Promise<LocationLookupTestResult>;
+  onChange?: () => void;
+}
+
+/**
+ * Stateful controller driving Outside location lookup interactions:
+ * immediate switch-Off/ready switch-On saves via Step-up, unsaved-enable
+ * staging when URL/key is still missing, Disable-all draft resets, inline
+ * field validation, and stale in-flight "Test lookup" cancellation.
+ */
+export function createLocationLookupController(
+  initialSettings: LocationLookupSettingsView,
+  initialExternalLookupsEnabled: boolean,
+  deps: LocationLookupControllerDeps,
+) {
+  let state: LocationLookupControllerState = {
+    settings: initialSettings,
+    externalLookupsEnabled: initialExternalLookupsEnabled,
+    draft: createLocationLookupDraft(initialSettings),
+    unsavedEnablePending: false,
+    fieldError: null,
+    savePending: false,
+    saveError: null,
+    testPending: false,
+    testError: null,
+    testResult: null,
+  };
+  let lastSyncedSig = locationLookupSignature(initialSettings);
+  let testRequestVersion = 0;
+
+  const updateState = (patch: Partial<LocationLookupControllerState>) => {
+    state = { ...state, ...patch };
+    deps.onChange?.();
+  };
+
+  return {
+    getState: () => state,
+
+    syncFromServer(nextSettings: LocationLookupSettingsView, nextExternalLookupsEnabled: boolean) {
+      const sig = locationLookupSignature(nextSettings);
+      if (sig !== lastSyncedSig) {
+        lastSyncedSig = sig;
+        testRequestVersion += 1;
+        updateState({
+          settings: nextSettings,
+          externalLookupsEnabled: nextExternalLookupsEnabled,
+          draft: createLocationLookupDraft(nextSettings),
+          unsavedEnablePending: false,
+          fieldError: null,
+          testPending: false,
+          testError: null,
+          testResult: null,
+        });
+      } else if (
+        nextSettings !== state.settings
+        || nextExternalLookupsEnabled !== state.externalLookupsEnabled
+      ) {
+        updateState({
+          settings: nextSettings,
+          externalLookupsEnabled: nextExternalLookupsEnabled,
+        });
+      }
+    },
+
+    resetAfterDisableAll() {
+      testRequestVersion += 1;
+      updateState({
+        draft: { ...state.draft, enabled: false },
+        unsavedEnablePending: false,
+        fieldError: null,
+        saveError: null,
+        testPending: false,
+        testError: null,
+        testResult: null,
+      });
+    },
+
+    updateDraft(patch: Partial<LocationLookupDraft>) {
+      testRequestVersion += 1;
+      const nextDraft = { ...state.draft, ...patch };
+      updateState({
+        draft: nextDraft,
+        unsavedEnablePending: nextDraft.enabled ? state.unsavedEnablePending : false,
+        fieldError: null,
+        saveError: null,
+        testPending: false,
+        testError: null,
+        testResult: null,
+      });
+    },
+
+    async toggleEnabled(nextEnabled: boolean): Promise<void> {
+      if (isLocationFieldLocked(state.settings, 'enabled') || state.savePending) return;
+      testRequestVersion += 1;
+
+      if (!nextEnabled) {
+        // Server is already Off: just clear the unsaved On toggle without a network call.
+        if (!state.settings.enabled) {
+          updateState({
+            draft: { ...state.draft, enabled: false },
+            unsavedEnablePending: false,
+            fieldError: null,
+            saveError: null,
+            testPending: false,
+            testError: null,
+            testResult: null,
+          });
+          return;
+        }
+
+        // Server is On: flipping Off saves immediately via Step-up.
+        const previousEnabled = state.settings.enabled;
+        updateState({
+          draft: { ...state.draft, enabled: false },
+          unsavedEnablePending: false,
+          fieldError: null,
+          saveError: null,
+          savePending: true,
+          testPending: false,
+          testError: null,
+          testResult: null,
+        });
+        try {
+          const saved = await saveLocationLookupWithStepUp({
+            queryClient: deps.queryClient,
+            userID: deps.userID,
+            stepUp: deps.stepUp,
+            patch: { enabled: false },
+            sendPatch: deps.sendPatch,
+          });
+          if (!saved) {
+            updateState({
+              draft: { ...state.draft, enabled: previousEnabled },
+              savePending: false,
+            });
+            return;
+          }
+          lastSyncedSig = locationLookupSignature(saved);
+          updateState({
+            settings: saved,
+            draft: { ...state.draft, enabled: saved.enabled },
+            unsavedEnablePending: false,
+            savePending: false,
+          });
+          deps.onToast?.('Outside location lookup is off');
+        } catch (cause) {
+          updateState({
+            draft: { ...state.draft, enabled: previousEnabled },
+            savePending: false,
+            saveError: cause instanceof Error ? cause : new Error('Could not update outside location lookup.'),
+          });
+        }
+        return;
+      }
+
+      // Flipping On: save immediately when config is already valid/ready; otherwise keep clearly marked unsaved state.
+      const nextDraft: LocationLookupDraft = { ...state.draft, enabled: true };
+      const validation = validateLocationLookupField(state.settings, nextDraft);
+      if (validation) {
+        updateState({
+          draft: nextDraft,
+          unsavedEnablePending: true,
+          fieldError: null,
+          saveError: null,
+          testPending: false,
+          testError: null,
+          testResult: null,
+        });
+        return;
+      }
+
+      const patch = buildLocationLookupPatch(state.settings, nextDraft);
+      if (Object.keys(patch).length === 0) return;
+
+      const previousEnabled = state.settings.enabled;
+      updateState({
+        draft: nextDraft,
+        unsavedEnablePending: false,
+        fieldError: null,
+        saveError: null,
+        savePending: true,
+        testPending: false,
+        testError: null,
+        testResult: null,
+      });
+      try {
+        const saved = await saveLocationLookupWithStepUp({
+          queryClient: deps.queryClient,
+          userID: deps.userID,
+          stepUp: deps.stepUp,
+          patch,
+          sendPatch: deps.sendPatch,
+        });
+        if (!saved) {
+          updateState({
+            draft: { ...state.draft, enabled: previousEnabled },
+            savePending: false,
+          });
+          return;
+        }
+        lastSyncedSig = locationLookupSignature(saved);
+        updateState({
+          settings: saved,
+          draft: createLocationLookupDraft(saved),
+          unsavedEnablePending: false,
+          savePending: false,
+        });
+        deps.onToast?.('Outside location lookup is on');
+      } catch (cause) {
+        updateState({
+          draft: { ...state.draft, enabled: previousEnabled },
+          savePending: false,
+          saveError: cause instanceof Error ? cause : new Error('Could not enable outside location lookup.'),
+        });
+      }
+    },
+
+    async submitSave(): Promise<void> {
+      if (state.savePending) return;
+      const validation = validateLocationLookupField(state.settings, state.draft);
+      if (validation) {
+        updateState({ fieldError: validation, saveError: null });
+        return;
+      }
+
+      const patch = buildLocationLookupPatch(state.settings, state.draft);
+      if (Object.keys(patch).length === 0) return;
+
+      updateState({ fieldError: null, saveError: null, savePending: true });
+      try {
+        const saved = await saveLocationLookupWithStepUp({
+          queryClient: deps.queryClient,
+          userID: deps.userID,
+          stepUp: deps.stepUp,
+          patch,
+          sendPatch: deps.sendPatch,
+        });
+        if (!saved) {
+          updateState({ savePending: false });
+          return;
+        }
+        lastSyncedSig = locationLookupSignature(saved);
+        testRequestVersion += 1;
+        updateState({
+          settings: saved,
+          draft: createLocationLookupDraft(saved),
+          unsavedEnablePending: false,
+          fieldError: null,
+          savePending: false,
+          testPending: false,
+          testError: null,
+          testResult: null,
+        });
+        deps.onToast?.(
+          patch.enabled !== undefined && Object.keys(patch).length === 1
+            ? saved.enabled
+              ? 'Outside location lookup is on'
+              : 'Outside location lookup is off'
+            : 'Outside location lookup settings saved',
+        );
+      } catch (cause) {
+        updateState({
+          savePending: false,
+          saveError: cause instanceof Error ? cause : new Error('Could not save outside location lookup settings.'),
+        });
+      }
+    },
+
+    async runTestLookup(): Promise<void> {
+      const disabledReason = getLocationLookupTestDisabledReason(
+        state.settings,
+        state.draft,
+        state.externalLookupsEnabled,
+      );
+      if (disabledReason) return;
+
+      const reqVersion = ++testRequestVersion;
+      const request = buildLocationLookupTestRequest(state.draft);
+      updateState({
+        testPending: true,
+        testError: null,
+        testResult: null,
+      });
+      try {
+        const result = await runLocationLookupTestWithStepUp({
+          stepUp: deps.stepUp,
+          request,
+          sendTest: deps.sendTest,
+        });
+        if (testRequestVersion !== reqVersion) return;
+        updateState({
+          testPending: false,
+          ...(result ? { testResult: result } : {}),
+        });
+      } catch (cause) {
+        if (testRequestVersion !== reqVersion) return;
+        updateState({
+          testPending: false,
+          testError: cause instanceof Error ? cause : new Error('Location lookup test failed.'),
+        });
+      }
+    },
+  };
 }

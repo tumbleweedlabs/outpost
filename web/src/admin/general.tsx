@@ -15,7 +15,7 @@ import { useStepUp } from '../account/step-up';
 import { ConfirmDialog } from '../components/ui/confirm-dialog';
 import { showToast } from '../components/ui/toast';
 import { HTTPSProxyDiagnosticNotice } from './notices';
-import { adminLocationLookupKey, syncLocationLookupDisabled } from './location-lookup-queries';
+import { adminLocationLookupKey, applyLocationLookupDisabledCache } from './location-lookup-queries';
 import { LocationLookupSection } from './location-lookup-section';
 import { adminMobilePushKey } from './mobile-push-queries';
 import { MobilePushSection } from './mobile-push-section';
@@ -27,7 +27,7 @@ type Setting = components['schemas']['GeneralSetting'];
 const endpoint = '/api/v1/admin/settings' as const;
 
 /** The settings, a saver that asks for the admin's identity first, and row helpers. */
-function useGeneralSettings(userID: string) {
+function useGeneralSettings(userID: string, onDisableOptionalExternalCalls?: () => void) {
   const queryKey = ['admin', 'general', userID];
   const queryClient = useQueryClient();
   const stepUp = useStepUp();
@@ -39,16 +39,18 @@ function useGeneralSettings(userID: string) {
     const updated = requireData(await apiClient.PATCH(endpoint, { body: patch }));
     await queryClient.cancelQueries({ queryKey });
     queryClient.setQueryData(queryKey, updated);
+    if (patch.disable_optional_external_calls) {
+      await applyLocationLookupDisabledCache(queryClient, userID);
+      onDisableOptionalExternalCalls?.();
+    }
     await queryClient.invalidateQueries({ queryKey: instanceQuery.queryKey });
     await queryClient.invalidateQueries({ queryKey: ['capabilities'] });
     await queryClient.invalidateQueries({ queryKey: ['shares'] });
+    if (patch.disable_optional_external_calls) {
+      await queryClient.invalidateQueries({ queryKey: adminLocationLookupKey(userID) });
+    }
     if (patch.disable_optional_external_calls !== undefined || patch.mobile_push_enabled !== undefined) {
       await queryClient.invalidateQueries({ queryKey: adminMobilePushKey(userID) });
-    }
-    if (patch.disable_optional_external_calls) {
-      await syncLocationLookupDisabled(queryClient, userID);
-    } else if (patch.location_lookup_enabled !== undefined) {
-      await queryClient.invalidateQueries({ queryKey: adminLocationLookupKey(userID) });
     }
     if (patch.browser_cache_enabled !== undefined) {
       await queryClient.invalidateQueries({ queryKey: ['settings', 'preferences'] });
@@ -95,7 +97,10 @@ export function formatOptionalExternalCallsError(err: unknown): string {
 }
 
 export function General({ userID }: { userID: string }) {
-  const { settings, httpsProxyDiagnostic, save } = useGeneralSettings(userID);
+  const [disableAllResetGen, setDisableAllResetGen] = useState(0);
+  const { settings, httpsProxyDiagnostic, save } = useGeneralSettings(userID, () =>
+    setDisableAllResetGen((n) => n + 1),
+  );
   const [dialog, setDialog] = useState<'name' | 'lifetime' | 'shared-device-idle'>();
   const name = settings.get('instance.name');
   const sharesEnabled = settings.get('shares.enabled');
@@ -206,6 +211,7 @@ export function General({ userID }: { userID: string }) {
               <LocationLookupSection
                 userID={userID}
                 externalLookupsEnabled={Boolean(externalLookups.value)}
+                resetGeneration={disableAllResetGen}
               />
               <SettingRow label="Optional external calls" testID="disable-optional-external-calls-row"
                 value={lockedOnOptionalCalls.length > 0

@@ -1,15 +1,13 @@
 import { useQueryClient } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
-import { CheckCircle2, Info, KeyRound, Lock, MapPin, XCircle } from 'lucide-react';
+import { AlertTriangle, CheckCircle2, Info, KeyRound, Lock, MapPin, XCircle } from 'lucide-react';
 import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
-import { ActionError, Field, SecretField, useAction } from '../account/controls';
+import { ActionError, Field, SecretField } from '../account/controls';
 import { useStepUp } from '../account/step-up';
 import { showToast } from '../components/ui/toast';
 import {
   adminLocationLookupEndpoint,
-  buildLocationLookupPatch,
-  buildLocationLookupTestRequest,
-  createLocationLookupDraft,
+  createLocationLookupController,
   getLocationLookupTestDisabledReason,
   hasLocationLookupChanges,
   hasSavedKeyForDraftProvider,
@@ -17,14 +15,10 @@ import {
   isLocationFieldLocked,
   isSwitchingKeyProviderWithSavedKey,
   LOCATION_LOOKUP_PROVIDERS,
-  locationLookupSignature,
   providerLabel,
   providerRequiresAPIKey,
-  runLocationLookupTestWithStepUp,
-  saveLocationLookupWithStepUp,
+  savedKeyRemovalProviderOnSwitch,
   useAdminLocationLookup,
-  validateLocationLookupDraft,
-  type LocationLookupDraft,
   type LocationLookupProvider,
   type LocationLookupSettingsView,
   type LocationLookupTestResult,
@@ -35,6 +29,10 @@ export interface LocationLookupSectionProps {
   userID?: string;
   state?: LocationLookupSettingsView;
   externalLookupsEnabled: boolean;
+  /** Monotonic counter incremented whenever "Disable optional external calls" succeeds. */
+  resetGeneration?: number;
+  /** Optional external controller (primarily for interactive unit tests). */
+  controller?: ReturnType<typeof createLocationLookupController>;
 }
 
 const identifierInputProps = {
@@ -110,35 +108,17 @@ export function LocationLookupSection({
   userID,
   state: controlledState,
   externalLookupsEnabled,
+  resetGeneration = 0,
+  controller: externalController,
 }: LocationLookupSectionProps) {
-  const queryClient = useQueryClient();
-  const stepUp = useStepUp();
-  const liveQuery = useAdminLocationLookup(userID ?? '', controlledState === undefined && Boolean(userID));
-  const current = controlledState ?? liveQuery.data;
-  const sig = current ? locationLookupSignature(current) : '';
-  const lastSyncedSigRef = useRef(sig);
-  const [draft, setDraft] = useState<LocationLookupDraft | null>(() =>
-    current ? createLocationLookupDraft(current) : null,
+  const liveQuery = useAdminLocationLookup(
+    userID ?? '',
+    controlledState === undefined && externalController === undefined && Boolean(userID),
   );
-  const [testResult, setTestResult] = useState<LocationLookupTestResult | null>(null);
-  const saveAction = useAction();
-  const testAction = useAction();
-
-  useEffect(() => {
-    if (!current) return;
-    if (sig !== lastSyncedSigRef.current || !draft) {
-      lastSyncedSigRef.current = sig;
-      setDraft(createLocationLookupDraft(current));
-      setTestResult(null);
-    }
-  }, [current, sig, draft]);
-
+  const current = externalController?.getState().settings ?? controlledState ?? liveQuery.data;
   const headingID = useId();
-  const providerID = useId();
-  const urlHintID = useId();
-  const clearKeyID = useId();
 
-  if (!current || !draft) {
+  if (!current) {
     return (
       <div className="admin-setting-row admin-location-lookup-row" data-testid="location-lookup-row">
         <dt id={headingID}>Outside location lookup</dt>
@@ -153,12 +133,80 @@ export function LocationLookupSection({
     );
   }
 
-  const updateDraft = (patch: Partial<LocationLookupDraft>) => {
-    saveAction.clearError();
-    testAction.clearError();
-    setTestResult(null);
-    setDraft((prev) => (prev ? { ...prev, ...patch } : prev));
-  };
+  return (
+    <LocationLookupLoaded
+      headingID={headingID}
+      userID={userID}
+      settings={current}
+      externalLookupsEnabled={externalLookupsEnabled}
+      resetGeneration={resetGeneration}
+      externalController={externalController}
+    />
+  );
+}
+
+function LocationLookupLoaded({
+  headingID,
+  userID,
+  settings,
+  externalLookupsEnabled,
+  resetGeneration,
+  externalController,
+}: {
+  headingID: string;
+  userID?: string;
+  settings: LocationLookupSettingsView;
+  externalLookupsEnabled: boolean;
+  resetGeneration: number;
+  externalController?: ReturnType<typeof createLocationLookupController>;
+}) {
+  const queryClient = useQueryClient();
+  const stepUp = useStepUp();
+  const [, setTick] = useState(0);
+
+  const depsRef = useRef({ queryClient, userID, stepUp });
+  depsRef.current = { queryClient, userID, stepUp };
+
+  const controllerRef = useRef<ReturnType<typeof createLocationLookupController> | null>(null);
+  if (!externalController && !controllerRef.current) {
+    controllerRef.current = createLocationLookupController(settings, externalLookupsEnabled, {
+      get queryClient() {
+        return depsRef.current.queryClient;
+      },
+      get userID() {
+        return depsRef.current.userID;
+      },
+      stepUp: (action) => depsRef.current.stepUp(action),
+      onToast: (message) => showToast({ message }),
+      onChange: () => setTick((n) => n + 1),
+    });
+  }
+  const controller = externalController ?? controllerRef.current!;
+
+  useEffect(() => {
+    if (!externalController) {
+      controller.syncFromServer(settings, externalLookupsEnabled);
+    }
+  }, [controller, externalController, settings, externalLookupsEnabled]);
+
+  const lastResetGenRef = useRef(resetGeneration);
+  useEffect(() => {
+    if (resetGeneration !== lastResetGenRef.current) {
+      lastResetGenRef.current = resetGeneration;
+      controller.resetAfterDisableAll();
+    }
+  }, [controller, resetGeneration]);
+
+  const providerID = useId();
+  const providerErrorID = useId();
+  const urlHintID = useId();
+  const urlErrorID = useId();
+  const apiKeyErrorID = useId();
+  const clearKeyID = useId();
+
+  const state = controller.getState();
+  const current = state.settings;
+  const draft = state.draft;
 
   const enabledLocked = isLocationFieldLocked(current, 'enabled');
   const providerLocked = isLocationFieldLocked(current, 'provider');
@@ -167,62 +215,24 @@ export function LocationLookupSection({
   const apiKeyManaged = isLocationAPIKeyManaged(current);
   const hasSavedKey = hasSavedKeyForDraftProvider(current, draft);
   const switchingKeyProvider = isSwitchingKeyProviderWithSavedKey(current, draft);
+  const removedKeyProvider = savedKeyRemovalProviderOnSwitch(current, draft);
   const selectedProviderLabel = providerLabel(draft.provider);
   const keyNoun = draft.provider === 'mapbox' ? 'access token' : 'API key';
   const dirty = hasLocationLookupChanges(current, draft);
-  const testDisabledReason = getLocationLookupTestDisabledReason(current, draft, externalLookupsEnabled);
+  const testDisabledReason = getLocationLookupTestDisabledReason(
+    current,
+    draft,
+    state.externalLookupsEnabled,
+  );
+
+  const providerError = state.fieldError?.field === 'provider' ? state.fieldError.message : null;
+  const urlError = state.fieldError?.field === 'self_hosted_url' ? state.fieldError.message : null;
+  const apiKeyError = state.fieldError?.field === 'api_key' ? state.fieldError.message : null;
+  const urlDescribedBy = [urlHintID, urlError ? urlErrorID : undefined].filter(Boolean).join(' ');
 
   const handleSave = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    saveAction.clearError();
-
-    const validationError = validateLocationLookupDraft(current, draft);
-    if (validationError) {
-      void saveAction.run(async () => {
-        throw new Error(validationError);
-      });
-      return;
-    }
-
-    const patch = buildLocationLookupPatch(current, draft);
-    if (Object.keys(patch).length === 0) return;
-
-    void saveAction.run(async () => {
-      const saved = await saveLocationLookupWithStepUp({
-        queryClient,
-        userID,
-        stepUp,
-        patch,
-      });
-      if (!saved) return; // User dismissed Step-up Re-authentication prompt.
-      lastSyncedSigRef.current = locationLookupSignature(saved);
-      setDraft(createLocationLookupDraft(saved));
-      setTestResult(null);
-      showToast({
-        message:
-          patch.enabled !== undefined && Object.keys(patch).length === 1
-            ? saved.enabled
-              ? 'Outside location lookup is on'
-              : 'Outside location lookup is off'
-            : 'Outside location lookup settings saved',
-      });
-    });
-  };
-
-  const handleTestLookup = () => {
-    if (testDisabledReason) return;
-    testAction.clearError();
-    setTestResult(null);
-    const request = buildLocationLookupTestRequest(current, draft);
-    void testAction.run(async () => {
-      const result = await runLocationLookupTestWithStepUp({
-        stepUp,
-        request,
-      });
-      if (result) {
-        setTestResult(result);
-      }
-    });
+    void controller.submitSave();
   };
 
   return (
@@ -234,9 +244,14 @@ export function LocationLookupSection({
             ? `On (${providerLabel(current.provider)}). Calendar suggests outside addresses and businesses through this server.`
             : 'Off. Calendar only suggests local Contacts addresses and past events.'}
         </span>
-        {current.enabled && !externalLookupsEnabled && (
+        {current.enabled && !state.externalLookupsEnabled && (
           <small className="muted" data-testid="location-lookup-paused-note">
             Paused while Optional external lookups is turned off above.
+          </small>
+        )}
+        {state.unsavedEnablePending && (
+          <small className="admin-location-lookup-unsaved-note" role="status" data-testid="location-lookup-unsaved-enable-note">
+            Unsaved — enter the required provider settings below, then click Save changes to turn on.
           </small>
         )}
         {enabledLocked && (
@@ -252,8 +267,8 @@ export function LocationLookupSection({
             role="switch"
             data-testid="location-lookup-switch"
             checked={draft.enabled}
-            disabled={enabledLocked || saveAction.pending}
-            onChange={(event) => updateDraft({ enabled: event.currentTarget.checked })}
+            disabled={enabledLocked || state.savePending}
+            onChange={(event) => void controller.toggleEnabled(event.currentTarget.checked)}
           />
           <span className="sr-only">Outside location lookup</span>
         </label>
@@ -278,9 +293,11 @@ export function LocationLookupSection({
               name="location_lookup_provider"
               data-testid="location-lookup-provider"
               value={draft.provider}
-              disabled={providerLocked || saveAction.pending}
+              disabled={providerLocked || state.savePending}
+              aria-invalid={providerError ? 'true' : undefined}
+              aria-describedby={providerError ? providerErrorID : undefined}
               onChange={(event) =>
-                updateDraft({
+                controller.updateDraft({
                   provider: event.currentTarget.value as LocationLookupProvider,
                   apiKey: '',
                   clearAPIKey: false,
@@ -293,7 +310,35 @@ export function LocationLookupSection({
                 </option>
               ))}
             </select>
+            {providerError && (
+              <p
+                id={providerErrorID}
+                role="alert"
+                className="inline-error admin-location-lookup-field-error"
+                data-testid="location-lookup-provider-error"
+              >
+                {providerError}
+              </p>
+            )}
           </div>
+
+          {removedKeyProvider && (
+            <div
+              className="admin-location-lookup-notice"
+              data-tone="warn"
+              role="note"
+              data-testid="location-lookup-key-removal-notice"
+            >
+              <AlertTriangle size={16} aria-hidden="true" />
+              <div className="admin-location-lookup-notice-body">
+                <p>
+                  Saving will remove your saved{' '}
+                  <strong>{providerLabel(removedKeyProvider)}</strong>{' '}
+                  {removedKeyProvider === 'mapbox' ? 'access token' : 'API key'}.
+                </p>
+              </div>
+            </div>
+          )}
 
           {draft.provider === 'photon_self_hosted' && (
             <div className="admin-location-lookup-field">
@@ -311,10 +356,11 @@ export function LocationLookupSection({
                 enterKeyHint="done"
                 placeholder="http://127.0.0.1:2322"
                 value={draft.selfHostedURL}
-                disabled={selfHostedURLLocked || saveAction.pending}
-                aria-describedby={urlHintID}
+                disabled={selfHostedURLLocked || state.savePending}
+                aria-invalid={urlError ? 'true' : undefined}
+                aria-describedby={urlDescribedBy}
                 {...identifierInputProps}
-                onChange={(event) => updateDraft({ selfHostedURL: event.currentTarget.value })}
+                onChange={(event) => controller.updateDraft({ selfHostedURL: event.currentTarget.value })}
               />
               <small id={urlHintID} className="muted admin-location-lookup-hint">
                 {selfHostedURLLocked ? (
@@ -327,15 +373,25 @@ export function LocationLookupSection({
                   </>
                 )}
               </small>
+              {urlError && (
+                <p
+                  id={urlErrorID}
+                  role="alert"
+                  className="inline-error admin-location-lookup-field-error"
+                  data-testid="location-lookup-url-error"
+                >
+                  {urlError}
+                </p>
+              )}
             </div>
           )}
 
           {providerRequiresAPIKey(draft.provider) && (
             <div className="admin-location-lookup-field">
-              {(apiKeyManaged || hasSavedKey) && (
+              {(apiKeyManaged || (hasSavedKey && !draft.clearAPIKey)) && (
                 <div className="admin-location-lookup-lock-row">
                   {apiKeyManaged && <ManagedBadge testID="location-lookup-api-key-managed-badge" />}
-                  {hasSavedKey && !draft.clearAPIKey && (
+                  {hasSavedKey && !apiKeyManaged && !draft.clearAPIKey && (
                     <span className="admin-setting-badge" data-testid="location-lookup-api-key-saved">
                       <KeyRound size={12} aria-hidden="true" />
                       Saved (encrypted)
@@ -352,7 +408,9 @@ export function LocationLookupSection({
                 autoComplete="off"
                 enterKeyHint="done"
                 value={draft.apiKey}
-                disabled={apiKeyManaged || draft.clearAPIKey || saveAction.pending}
+                disabled={apiKeyManaged || draft.clearAPIKey || state.savePending}
+                aria-invalid={apiKeyError ? 'true' : undefined}
+                aria-describedby={apiKeyError ? apiKeyErrorID : undefined}
                 placeholder={
                   hasSavedKey && !draft.clearAPIKey
                     ? 'Saved'
@@ -371,18 +429,28 @@ export function LocationLookupSection({
                           ? `A ${keyNoun} is saved and encrypted. Leave blank to keep it, enter a new one to replace it, or clear it below.`
                           : `Stored encrypted under the Instance Master Key. Never returned to browsers or logged.`
                 }
-                onChange={(event) => updateDraft({ apiKey: event.currentTarget.value, clearAPIKey: false })}
+                onChange={(event) => controller.updateDraft({ apiKey: event.currentTarget.value, clearAPIKey: false })}
               />
+              {apiKeyError && (
+                <p
+                  id={apiKeyErrorID}
+                  role="alert"
+                  className="inline-error admin-location-lookup-field-error"
+                  data-testid="location-lookup-api-key-error"
+                >
+                  {apiKeyError}
+                </p>
+              )}
               {(hasSavedKey || switchingKeyProvider) && !apiKeyManaged && (
                 <label className="check-field admin-location-lookup-clear-key" htmlFor={clearKeyID}>
                   <input
                     id={clearKeyID}
                     type="checkbox"
                     checked={draft.clearAPIKey}
-                    disabled={saveAction.pending}
+                    disabled={state.savePending}
                     data-testid="location-lookup-clear-api-key"
                     onChange={(event) =>
-                      updateDraft({
+                      controller.updateDraft({
                         clearAPIKey: event.currentTarget.checked,
                         ...(event.currentTarget.checked ? { apiKey: '' } : {}),
                       })
@@ -419,22 +487,22 @@ export function LocationLookupSection({
             <button
               type="submit"
               className="primary-button"
-              disabled={!dirty || saveAction.pending}
-              aria-busy={saveAction.pending || undefined}
+              disabled={!dirty || state.savePending}
+              aria-busy={state.savePending || undefined}
               data-testid="location-lookup-save-button"
             >
-              {saveAction.pending ? 'Saving…' : 'Save changes'}
+              {state.savePending ? 'Saving…' : 'Save changes'}
             </button>
             <button
               type="button"
               className="secondary-button"
-              disabled={testAction.pending || Boolean(testDisabledReason)}
-              aria-busy={testAction.pending || undefined}
+              disabled={state.testPending || Boolean(testDisabledReason)}
+              aria-busy={state.testPending || undefined}
               data-testid="location-lookup-test-button"
-              onClick={handleTestLookup}
+              onClick={() => void controller.runTestLookup()}
             >
               <MapPin size={14} aria-hidden="true" />
-              {testAction.pending ? 'Testing…' : 'Test lookup'}
+              {state.testPending ? 'Testing…' : 'Test lookup'}
             </button>
           </div>
 
@@ -444,9 +512,9 @@ export function LocationLookupSection({
             </p>
           )}
 
-          <ActionError error={saveAction.error} />
-          <ActionError error={testAction.error} />
-          {testResult && <LocationLookupTestResultBanner result={testResult} />}
+          <ActionError error={state.saveError} />
+          <ActionError error={state.testError} />
+          {state.testResult && <LocationLookupTestResultBanner result={state.testResult} />}
         </form>
       </dd>
     </div>
