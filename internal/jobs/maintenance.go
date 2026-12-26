@@ -87,6 +87,22 @@ func (m *Manager) taskDAVSyncHook() func(ctx context.Context, q *sqlcgen.Queries
 	return m.onTasksDAVSyncTx
 }
 
+// SetCalendarDeclinedOverrideBuilder registers the shared Calendar helper
+// (calendar.DeclinedOccurrenceOverrideFromTrash) used by daily Trash expiry so
+// expired declined synced occurrences always retain a valid RECURRENCE-ID
+// override VCALENDAR even when detached_override_raw is absent.
+func (m *Manager) SetCalendarDeclinedOverrideBuilder(fn func(trashICal, recurrenceID, recurrenceMetaJSON string) string) {
+	m.mu.Lock()
+	m.buildCalDeclinedOverride = fn
+	m.mu.Unlock()
+}
+
+func (m *Manager) calendarDeclinedOverrideBuilder() func(trashICal, recurrenceID, recurrenceMetaJSON string) string {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.buildCalDeclinedOverride
+}
+
 // RegisterMaintenanceJobs registers and schedules the real daily pruning jobs
 // for workspace_changes, idempotency_keys, audit_logs, and jobs on PoolMaintenance.
 func RegisterMaintenanceJobs(
@@ -196,7 +212,7 @@ func RegisterMaintenanceJobs(
 	}
 
 	if err := mgr.Register(KindPurgeTrashedCalendarEvents, PoolMaintenance, func(ctx context.Context, _ RunContext) error {
-		purged, err := runPurgeTrashedCalendarEvents(ctx, store, syncSvc, clk)
+		purged, err := runPurgeTrashedCalendarEvents(ctx, store, syncSvc, clk, mgr.calendarDeclinedOverrideBuilder())
 		if err != nil {
 			return fmt.Errorf("purge trashed calendar events: %w", err)
 		}
@@ -552,7 +568,10 @@ func runPurgeTrashedTasks(
 	return purged, err
 }
 
-func expiredDeclinedOverrideICal(trashICal, recurrenceMetaJSON string) string {
+func expiredDeclinedOverrideICal(trashICal, recurrenceID, recurrenceMetaJSON string, builder func(trashICal, recurrenceID, recurrenceMetaJSON string) string) string {
+	if builder != nil {
+		return builder(trashICal, recurrenceID, recurrenceMetaJSON)
+	}
 	if recurrenceMetaJSON != "" {
 		var meta struct {
 			DetachedOverrideRaw string `json:"detached_override_raw"`
@@ -571,6 +590,7 @@ func runPurgeTrashedCalendarEvents(
 	store *db.Store,
 	syncSvc *wsync.Service,
 	clk clock.Clock,
+	overrideBuilder func(trashICal, recurrenceID, recurrenceMetaJSON string) string,
 ) (int64, error) {
 	now := clk.Now().UTC()
 	nowStr := db.FormatTime(now)
@@ -606,7 +626,7 @@ func runPurgeTrashedCalendarEvents(
 				if rid == "" {
 					continue
 				}
-				overrideICal = expiredDeclinedOverrideICal(item.Ical, item.RecurrenceMetaJson)
+				overrideICal = expiredDeclinedOverrideICal(item.Ical, rid, item.RecurrenceMetaJson, overrideBuilder)
 			default:
 				continue
 			}

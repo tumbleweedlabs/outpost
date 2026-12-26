@@ -1211,7 +1211,6 @@ func (s *Service) changeEventTx(ctx context.Context, q *sqlcgen.Queries, origin 
 			}
 			if address != "" && IsSyncedReceivedInvitationForOccurrence(row.Ical, address, scope.RecurrenceID) &&
 				ParticipationForOccurrence(row.Ical, address, scope.RecurrenceID) == ParticipationDeclined {
-				snap, snapErr := prepareOccurrenceTrashSnapshot(ctx, row.Ical, scope.RecurrenceID)
 				payload, err := ChangeOccurrence(ctx, row.Ical, scope.RecurrenceID, nil)
 				if err != nil {
 					if errors.Is(err, ErrDeleteStandaloneEvent) {
@@ -1219,11 +1218,19 @@ func (s *Service) changeEventTx(ctx context.Context, q *sqlcgen.Queries, origin 
 					}
 					return row, "", OccurrenceError(err)
 				}
+				var snap *partialTrashSnapshot
+				if origin.TrashesOnDelete() {
+					var snapErr error
+					snap, snapErr = prepareOccurrenceTrashSnapshot(ctx, row.Ical, scope.RecurrenceID)
+					if snapErr != nil {
+						return row, "", OccurrenceError(snapErr)
+					}
+				}
 				updated, err := s.replaceEventTxInternal(ctx, q, origin, org, row, calendarID, payload, true, false)
 				if err != nil {
 					return updated, "", err
 				}
-				if origin.TrashesOnDelete() && snapErr == nil && snap != nil {
+				if origin.TrashesOnDelete() && snap != nil {
 					if err := s.clearStaleOccurrenceDeclineStateTx(ctx, q, row.WorkspaceID, row.CalendarID, updated.Uid, snap.RecurrenceID); err != nil {
 						return updated, "", err
 					}
@@ -1819,56 +1826,6 @@ func (s *Service) clearStaleOccurrenceDeclineStateTx(ctx context.Context, q *sql
 	return nil
 }
 
-// loadHiddenDeclinedOccurrenceOverridesTx loads all active declined occurrence
-// overrides (from partial Trash and post-purge suppression) for a synced series.
-func (s *Service) loadHiddenDeclinedOccurrenceOverridesTx(ctx context.Context, q *sqlcgen.Queries, workspaceID, calendarID, uid string) ([]DeclinedOccurrenceOverride, error) {
-	if calendarID == "" || uid == "" {
-		return nil, nil
-	}
-	trashedRows, err := q.ListActiveTrashedDeclinedOccurrencesByCalendarUID(ctx, sqlcgen.ListActiveTrashedDeclinedOccurrencesByCalendarUIDParams{
-		WorkspaceID: workspaceID,
-		CalendarID:  sql.NullString{String: calendarID, Valid: true},
-		Uid:         uid,
-		Cutoff:      s.trashCutoff(),
-	})
-	if err != nil {
-		return nil, err
-	}
-	supRows, err := q.ListCalendarDeclineOccurrenceSuppressions(ctx, sqlcgen.ListCalendarDeclineOccurrenceSuppressionsParams{
-		WorkspaceID: workspaceID,
-		CalendarID:  calendarID,
-		Uid:         uid,
-	})
-	if err != nil {
-		return nil, err
-	}
-	seen := make(map[string]bool, len(trashedRows)+len(supRows))
-	out := make([]DeclinedOccurrenceOverride, 0, len(trashedRows)+len(supRows))
-	for _, t := range trashedRows {
-		rid := NormalizeRecurrenceID(t.RecurrenceID)
-		if rid == "" || seen[rid] {
-			continue
-		}
-		seen[rid] = true
-		out = append(out, DeclinedOccurrenceOverride{
-			RecurrenceID: rid,
-			OverrideICal: DeclinedOccurrenceOverrideFromTrash(t.Ical, rid, t.RecurrenceMetaJson),
-		})
-	}
-	for _, sup := range supRows {
-		rid := NormalizeRecurrenceID(sup.RecurrenceID)
-		if rid == "" || seen[rid] || strings.TrimSpace(sup.OverrideIcal) == "" {
-			continue
-		}
-		seen[rid] = true
-		out = append(out, DeclinedOccurrenceOverride{
-			RecurrenceID: rid,
-			OverrideICal: sup.OverrideIcal,
-		})
-	}
-	return out, nil
-}
-
 // declineSyncedOccurrenceTx atomically declines one occurrence of a synced
 // recurring Received Invitation: hides it locally on the live series via
 // EXDATE, stores the declined RECURRENCE-ID override in partial Calendar Trash
@@ -1958,12 +1915,14 @@ func (s *Service) declineSyncedInvitationTx(
 	followAction EventFollowAction,
 ) (EventDetail, string, error) {
 	baseICal := row.Ical
-	if overrides, err := s.loadHiddenDeclinedOccurrenceOverridesTx(ctx, q, row.WorkspaceID, row.CalendarID, row.Uid); err != nil {
+	if overrides, err := LoadHiddenDeclinedOccurrenceOverridesTx(ctx, q, row.WorkspaceID, row.CalendarID, row.Uid); err != nil {
 		return EventDetail{}, "", err
 	} else if len(overrides) > 0 {
-		if recomposed, rerr := RecomposeDeclinedOccurrences(ctx, baseICal, overrides); rerr == nil {
-			baseICal = recomposed
+		recomposed, rerr := RecomposeDeclinedOccurrences(ctx, baseICal, overrides)
+		if rerr != nil {
+			return EventDetail{}, "", FieldsError(rerr)
 		}
+		baseICal = recomposed
 	}
 	declinedPayload, err := Respond(baseICal, address, ParticipationDeclined)
 	if errors.Is(err, ErrNotInvited) {

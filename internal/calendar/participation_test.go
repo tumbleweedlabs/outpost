@@ -456,13 +456,13 @@ func TestRecomposeDeclinedOccurrencesAndRemoteInspection(t *testing.T) {
 	}
 
 	// 2. InspectRemoteOccurrence detects live, organizer-excluded, and cancelled states.
-	liveState := InspectRemoteOccurrence(ctx, tzSeries, "2027-04-19T13:00:00Z", "me@example.test")
-	if !liveState.Exists || liveState.Cancelled || liveState.Participation != ParticipationAccepted {
-		t.Fatalf("liveState = %+v", liveState)
+	liveState, err := InspectRemoteOccurrence(ctx, tzSeries, "2027-04-19T13:00:00Z", "me@example.test")
+	if err != nil || !liveState.Exists || liveState.Cancelled || liveState.Participation != ParticipationAccepted {
+		t.Fatalf("liveState = %+v err = %v", liveState, err)
 	}
-	exState := InspectRemoteOccurrence(ctx, tzSeries, "2027-04-12T13:00:00Z", "me@example.test")
-	if exState.Exists {
-		t.Fatalf("organizer EXDATE should not exist: %+v", exState)
+	exState, err := InspectRemoteOccurrence(ctx, tzSeries, "2027-04-12T13:00:00Z", "me@example.test")
+	if err != nil || exState.Exists {
+		t.Fatalf("organizer EXDATE should not exist: %+v err = %v", exState, err)
 	}
 
 	// 3. PrepareDeclinedOccurrenceSnapshot preserves PARTSTAT=DECLINED even when remote is accepted.

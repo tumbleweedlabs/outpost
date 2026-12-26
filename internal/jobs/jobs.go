@@ -271,18 +271,19 @@ type Manager struct {
 	maxBackoff    time.Duration
 	ownerPrefix   string
 
-	mu                 sync.RWMutex
-	handlers           map[string]handlerEntry
-	onFailed           map[string]OnFailedFunc
-	periodics          []PeriodicSpec
-	periodicsByDedupe  map[string]PeriodicSpec
-	onJobUpdated       func(Job)
-	onAdminJobUpdated  func(Job)
-	onAdminJobsCleared func(Job, int64, time.Time)
-	onTasksDAVSyncTx   func(ctx context.Context, q *sqlcgen.Queries, workspaceID string, taskIDs ...string) error
-	runningCancelFlags map[string]*runningCancelFlag
-	started            bool
-	pools              map[Pool]*poolState
+	mu                       sync.RWMutex
+	handlers                 map[string]handlerEntry
+	onFailed                 map[string]OnFailedFunc
+	periodics                []PeriodicSpec
+	periodicsByDedupe        map[string]PeriodicSpec
+	onJobUpdated             func(Job)
+	onAdminJobUpdated        func(Job)
+	onAdminJobsCleared       func(Job, int64, time.Time)
+	onTasksDAVSyncTx         func(ctx context.Context, q *sqlcgen.Queries, workspaceID string, taskIDs ...string) error
+	buildCalDeclinedOverride func(trashICal, recurrenceID, recurrenceMetaJSON string) string
+	runningCancelFlags       map[string]*runningCancelFlag
+	started                  bool
+	pools                    map[Pool]*poolState
 
 	// notifyMu orders job update callbacks. Each delivery reads the stored row
 	// while holding it so a late notification (for example a queued event whose

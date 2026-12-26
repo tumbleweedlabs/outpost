@@ -20,9 +20,6 @@ CREATE TABLE calendar_decline_suppressions (
     PRIMARY KEY (workspace_id, calendar_id, uid, recurrence_id)
 );
 
-CREATE INDEX idx_calendar_decline_suppressions_calendar
-    ON calendar_decline_suppressions (workspace_id, calendar_id);
-
 CREATE INDEX idx_calendar_decline_suppressions_href
     ON calendar_decline_suppressions (workspace_id, calendar_id, dav_href)
     WHERE dav_href <> '';

@@ -51,6 +51,33 @@ func (s *Service) OnEventDeclineTx(ctx context.Context, q *sqlcgen.Queries, even
 	if err != nil {
 		return err
 	}
+	notify := opts.Notify
+	if opts.ToTrash && rid != "" {
+		// If another unsent single-occurrence decline is already queued on
+		// this series, preserve its RSVP comment(s) inside the recomposed
+		// payload and never silently downgrade an earlier notify=true request.
+		if existing, perr := q.GetDAVPush(ctx, sqlcgen.GetDAVPushParams{CollectionID: collection.ID, Href: href}); perr == nil && existing.IsDecline {
+			if existing.Notify {
+				notify = true
+			}
+			prevRID := calendar.NormalizeRecurrenceID(existing.RecurrenceID)
+			if prevRID != "" && prevRID != rid && strings.TrimSpace(existing.Comment) != "" {
+				pushICal = calendar.WithCommentForOccurrence(pushICal, prevRID, existing.Comment)
+			}
+			if accountAddress, aerr := calendar.AccountAddressTx(ctx, q, event.WorkspaceID, event.CalendarID); aerr == nil && accountAddress != "" {
+				for _, pendingRID := range calendar.DeclinedOverrideRecurrenceIDs(existing.Ical, accountAddress) {
+					if pendingRID == rid || pendingRID == prevRID {
+						continue
+					}
+					if prevComment := calendar.RSVPCommentForOccurrence(existing.Ical, pendingRID); prevComment != "" {
+						pushICal = calendar.WithCommentForOccurrence(pushICal, pendingRID, prevComment)
+					}
+				}
+			}
+		} else if perr != nil && !errors.Is(perr, sql.ErrNoRows) {
+			return perr
+		}
+	}
 	return s.savePush(ctx, q, collection, davPushSpec{
 		Href:         href,
 		EventID:      event.ID,
@@ -58,7 +85,7 @@ func (s *Service) OnEventDeclineTx(ctx context.Context, q *sqlcgen.Queries, even
 		BaseEtag:     etag,
 		Ical:         pushICal,
 		Summary:      event.Summary,
-		Quiet:        !opts.Notify,
+		Quiet:        !notify,
 		Comment:      strings.TrimSpace(opts.Comment),
 		IsDecline:    opts.ToTrash,
 		RecurrenceID: rid,
@@ -293,52 +320,9 @@ type davPushSpec struct {
 // event by removing local hide EXDATEs and merging back every active declined
 // RECURRENCE-ID override retained in Calendar Trash or post-purge suppression.
 func (s *Service) recomposeSyncedEventICalTx(ctx context.Context, q *sqlcgen.Queries, event sqlcgen.CalendarEvent) (string, error) {
-	if event.CalendarID == "" || event.Uid == "" {
-		return event.Ical, nil
-	}
-	trashedRows, err := q.ListActiveTrashedDeclinedOccurrencesByCalendarUID(ctx, sqlcgen.ListActiveTrashedDeclinedOccurrencesByCalendarUIDParams{
-		WorkspaceID: event.WorkspaceID,
-		CalendarID:  sql.NullString{String: event.CalendarID, Valid: true},
-		Uid:         event.Uid,
-		Cutoff:      s.trashCutoff(),
-	})
+	overrides, err := calendar.LoadHiddenDeclinedOccurrenceOverridesTx(ctx, q, event.WorkspaceID, event.CalendarID, event.Uid)
 	if err != nil {
 		return "", err
-	}
-	supRows, err := q.ListCalendarDeclineOccurrenceSuppressions(ctx, sqlcgen.ListCalendarDeclineOccurrenceSuppressionsParams{
-		WorkspaceID: event.WorkspaceID,
-		CalendarID:  event.CalendarID,
-		Uid:         event.Uid,
-	})
-	if err != nil {
-		return "", err
-	}
-	if len(trashedRows) == 0 && len(supRows) == 0 {
-		return event.Ical, nil
-	}
-	seen := make(map[string]bool, len(trashedRows)+len(supRows))
-	overrides := make([]calendar.DeclinedOccurrenceOverride, 0, len(trashedRows)+len(supRows))
-	for _, t := range trashedRows {
-		rid := calendar.NormalizeRecurrenceID(t.RecurrenceID)
-		if rid == "" || seen[rid] {
-			continue
-		}
-		seen[rid] = true
-		overrides = append(overrides, calendar.DeclinedOccurrenceOverride{
-			RecurrenceID: rid,
-			OverrideICal: calendar.DeclinedOccurrenceOverrideFromTrash(t.Ical, rid, t.RecurrenceMetaJson),
-		})
-	}
-	for _, sup := range supRows {
-		rid := calendar.NormalizeRecurrenceID(sup.RecurrenceID)
-		if rid == "" || seen[rid] || strings.TrimSpace(sup.OverrideIcal) == "" {
-			continue
-		}
-		seen[rid] = true
-		overrides = append(overrides, calendar.DeclinedOccurrenceOverride{
-			RecurrenceID: rid,
-			OverrideICal: sup.OverrideIcal,
-		})
 	}
 	if len(overrides) == 0 {
 		return event.Ical, nil

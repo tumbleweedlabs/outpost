@@ -386,9 +386,11 @@ func (s *Service) overwriteRemoteTx(ctx context.Context, q *sqlcgen.Queries, row
 			push.Ical, push.Summary = payload.Raw, payload.Summary
 			if event.ID != "" {
 				push.EventID = event.ID
-				if recomposed, rerr := s.recomposeSyncedEventICalTx(ctx, q, event); rerr == nil {
-					push.Ical = recomposed
+				recomposed, rerr := s.recomposeSyncedEventICalTx(ctx, q, event)
+				if rerr != nil {
+					return rerr
 				}
+				push.Ical = recomposed
 			}
 			return s.savePush(ctx, q, collection, push)
 		}
@@ -402,7 +404,6 @@ func (s *Service) overwriteRemoteTx(ctx context.Context, q *sqlcgen.Queries, row
 				WorkspaceID: row.WorkspaceID,
 				ID:          davObj.TrashEventID.String,
 				CalendarID:  collection.CalendarID,
-				Cutoff:      s.trashCutoff(),
 			}); terr == nil {
 				trashed, hasTrash = tRow, true
 			} else if !errors.Is(terr, sql.ErrNoRows) {
@@ -414,7 +415,6 @@ func (s *Service) overwriteRemoteTx(ctx context.Context, q *sqlcgen.Queries, row
 				WorkspaceID: row.WorkspaceID,
 				ID:          row.EventID,
 				CalendarID:  collection.CalendarID,
-				Cutoff:      s.trashCutoff(),
 			}); terr == nil {
 				trashed, hasTrash = tRow, true
 			} else if !errors.Is(terr, sql.ErrNoRows) {
@@ -426,7 +426,6 @@ func (s *Service) overwriteRemoteTx(ctx context.Context, q *sqlcgen.Queries, row
 				WorkspaceID: row.WorkspaceID,
 				CalendarID:  collection.CalendarID,
 				Uid:         payload.UID,
-				Cutoff:      s.trashCutoff(),
 			}); terr == nil {
 				trashed, hasTrash = tRow, true
 			} else if !errors.Is(terr, sql.ErrNoRows) {
@@ -462,19 +461,27 @@ func (s *Service) overwriteRemoteTx(ctx context.Context, q *sqlcgen.Queries, row
 		push.Ical, push.Summary = payload.Raw, payload.Summary
 		return s.savePush(ctx, q, collection, push)
 	}
+	livePayload, err := s.hideDeclinedOccurrencesOnLocalPayloadTx(ctx, q, row.WorkspaceID, calendarID, payload)
+	if err != nil {
+		return err
+	}
 	if event.ID != "" {
-		event, err = s.calendar.ReplaceEventTx(ctx, q, calendar.OriginProviderMirror(), event, calendarID, payload)
+		event, err = s.calendar.ReplaceEventTx(ctx, q, calendar.OriginProviderMirror(), event, calendarID, livePayload)
 	} else {
 		var eventID string
 		if eventID, err = id.New(id.PrefixEvent); err != nil {
 			return err
 		}
-		event, err = s.calendar.InsertEventTx(ctx, q, calendar.OriginProviderMirror(), row.WorkspaceID, calendarID, eventID, "", payload)
+		event, err = s.calendar.InsertEventTx(ctx, q, calendar.OriginProviderMirror(), row.WorkspaceID, calendarID, eventID, "", livePayload)
 	}
 	if err != nil {
 		return err
 	}
-	push.EventID, push.Ical, push.Summary = event.ID, event.Ical, event.Summary
+	pushICal, err := s.recomposeSyncedEventICalTx(ctx, q, event)
+	if err != nil {
+		return err
+	}
+	push.EventID, push.Ical, push.Summary = event.ID, pushICal, event.Summary
 	return s.savePush(ctx, q, collection, push)
 }
 

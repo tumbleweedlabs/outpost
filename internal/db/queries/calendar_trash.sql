@@ -75,8 +75,7 @@ WHERE workspace_id = sqlc.arg(workspace_id)
   AND calendar_id = sqlc.arg(calendar_id)
   AND trash_kind = 'event'
   AND trash_reason = 'decline'
-  AND calendar_trash_id IS NULL
-  AND deleted_at > sqlc.arg(cutoff);
+  AND calendar_trash_id IS NULL;
 
 -- name: FindTrashedDeclinedEventByCalendarUID :one
 SELECT *
@@ -87,7 +86,6 @@ WHERE workspace_id = sqlc.arg(workspace_id)
   AND trash_kind = 'event'
   AND trash_reason = 'decline'
   AND calendar_trash_id IS NULL
-  AND deleted_at > sqlc.arg(cutoff)
 ORDER BY deleted_at DESC, id DESC
 LIMIT 1;
 
@@ -308,7 +306,6 @@ WHERE workspace_id = sqlc.arg(workspace_id)
   AND trash_kind = 'occurrence'
   AND trash_reason = 'decline'
   AND calendar_trash_id IS NULL
-  AND deleted_at > sqlc.arg(cutoff)
 ORDER BY recurrence_id ASC, id ASC;
 
 -- name: ListActiveTrashedDeclinedOccurrencesByCalendarUID :many
@@ -321,7 +318,6 @@ WHERE workspace_id = sqlc.arg(workspace_id)
   AND trash_reason = 'decline'
   AND cancelled_at = ''
   AND calendar_trash_id IS NULL
-  AND deleted_at > sqlc.arg(cutoff)
 ORDER BY recurrence_id ASC, id ASC;
 
 -- name: DeleteTrashedDeclinedOccurrencesByCalendarUID :many
@@ -347,7 +343,7 @@ RETURNING id;
 
 -- name: GetCalendarEventTrashForPurge :one
 SELECT t.id, t.workspace_id, t.calendar_id, t.uid, t.trash_kind, t.trash_reason,
-    t.parent_event_id, t.recurrence_id, t.ical, t.recurrence_meta_json,
+    t.parent_event_id, t.recurrence_id, t.ical, t.recurrence_meta_json, t.cancelled_at,
     c.sync_connection_id AS calendar_sync_connection_id,
     CAST(COALESCE(
         CASE
@@ -424,6 +420,7 @@ JOIN calendars c ON c.workspace_id = t.workspace_id AND c.id = t.calendar_id
 WHERE t.workspace_id = sqlc.arg(workspace_id)
   AND t.calendar_trash_id IS NULL
   AND t.trash_reason = 'decline'
+  AND t.cancelled_at = ''
   AND t.trash_kind IN ('event', 'occurrence')
   AND c.sync_connection_id IS NOT NULL
 ORDER BY t.id ASC;
@@ -467,6 +464,7 @@ JOIN calendars c ON c.workspace_id = t.workspace_id AND c.id = t.calendar_id
 WHERE t.deleted_at <= sqlc.arg(cutoff)
   AND t.calendar_trash_id IS NULL
   AND t.trash_reason = 'decline'
+  AND t.cancelled_at = ''
   AND t.trash_kind IN ('event', 'occurrence')
   AND c.sync_connection_id IS NOT NULL
 ORDER BY t.deleted_at ASC, t.id ASC;
@@ -499,13 +497,6 @@ WHERE workspace_id = sqlc.arg(workspace_id)
   AND uid = sqlc.arg(uid)
   AND recurrence_id <> ''
 ORDER BY recurrence_id ASC;
-
--- name: ListCalendarDeclineSuppressionsByCalendar :many
-SELECT *
-FROM calendar_decline_suppressions
-WHERE workspace_id = sqlc.arg(workspace_id)
-  AND calendar_id = sqlc.arg(calendar_id)
-ORDER BY uid ASC, recurrence_id ASC;
 
 -- name: DeleteCalendarDeclineSuppression :exec
 DELETE FROM calendar_decline_suppressions

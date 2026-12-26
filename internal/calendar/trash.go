@@ -1378,7 +1378,8 @@ func (s *Service) PermanentDeleteTrashEvent(ctx context.Context, p *authctx.Prin
 		if err != nil {
 			return err
 		}
-		if row.TrashReason == TrashReasonDecline && row.CalendarID.Valid && row.CalendarSyncConnectionID.Valid &&
+		if row.TrashReason == TrashReasonDecline && row.CancelledAt == "" &&
+			row.CalendarID.Valid && row.CalendarSyncConnectionID.Valid &&
 			(row.TrashKind == TrashKindEvent || row.TrashKind == TrashKindOccurrence) {
 			if err := s.recordDeclineSuppressionTx(ctx, q, workspace, row.CalendarID.String, row.Uid, row.TrashKind, row.RecurrenceID, row.Ical, row.RecurrenceMetaJson, row.DavHref); err != nil {
 				return err
