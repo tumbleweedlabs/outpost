@@ -9,6 +9,7 @@
 
   .mail-message-list > li.mail-row-item[data-selected="true"] {
     background: var(--selection-bg);
+    --swipe-row-bg: color-mix(in oklab, var(--selection-bg) 100%, var(--bg-canvas));
   }
 
   .mail-message-list > li.mail-row-item:not([data-selected="true"]):hover,
@@ -19,7 +20,7 @@
   /* When a row stays open in the reading pane while not part of the active
      selection (e.g. after clearing bulk selection or multi-selecting others),
      keep a subtle leading edge indicator without looking selected. */
-  .mail-message-list > li.mail-row-item:not([data-selected="true"]):has(> .mail-message-row[aria-current="true"]) {
+  .mail-message-list > li.mail-row-item:not([data-selected="true"]):has(.mail-message-row[aria-current="true"]) {
     box-shadow: inset 2px 0 0 var(--accent);
   }
 

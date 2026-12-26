@@ -537,6 +537,7 @@ describe('static runtime import boundaries', () => {
       '@outpost/api-client',
       '@outpost/mail-composer-core',
       '@outpost/notes-editor-core',
+      '@outpost/swipe-math',
       '@outpost/tasks-quick-add',
     ]);
     const allowedApiClientExternalDeps = new Set(['openapi-fetch', '@tanstack/react-query']);
@@ -556,6 +557,7 @@ describe('static runtime import boundaries', () => {
       'emojibase-data',
       'unicode-case-folding',
     ]);
+    const allowedSwipeMathExternalDeps = new Set<string>();
     const allowedTasksQuickAddExternalDeps = new Set<string>();
 
     const walkSourceFiles = (dir: string): string[] => {
@@ -744,6 +746,31 @@ describe('static runtime import boundaries', () => {
       expect(css, `${rel} must not use @reference`).not.toMatch(/@reference\b/);
       expect(css, `${rel} must not use @apply`).not.toMatch(/@apply\b/);
     }
+
+    const swipeMathSrcRoot = resolve(srcRoot, '../../packages/swipe-math/src');
+    const swipeMathFiles = walkSourceFiles(swipeMathSrcRoot);
+    expect(swipeMathFiles.length).toBeGreaterThan(0);
+
+    const swipeMathViolations: string[] = [];
+    for (const file of swipeMathFiles) {
+      const rel = relative(swipeMathSrcRoot, file).replaceAll('\\', '/');
+      for (const spec of allModuleSpecifiers(file)) {
+        if (spec.startsWith('.')) {
+          const resolved = resolve(dirname(file), spec);
+          const relToPkg = relative(swipeMathSrcRoot, resolved).replaceAll('\\', '/');
+          if (relToPkg.startsWith('..')) {
+            swipeMathViolations.push(`${rel} -> ${spec} (escapes packages/swipe-math/src)`);
+          }
+        } else {
+          const parts = spec.split('/');
+          const pkgName = spec.startsWith('@') && parts[1] ? `${parts[0]}/${parts[1]}` : parts[0]!;
+          if (!allowedSwipeMathExternalDeps.has(pkgName)) {
+            swipeMathViolations.push(`${rel} -> ${spec} (external dep ${pkgName} is not allowlisted for packages/swipe-math)`);
+          }
+        }
+      }
+    }
+    expect(swipeMathViolations).toEqual([]);
 
     const tasksQuickAddSrcRoot = resolve(srcRoot, '../../packages/tasks-quick-add/src');
     const tasksQuickAddFiles = walkSourceFiles(tasksQuickAddSrcRoot);

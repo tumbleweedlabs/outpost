@@ -23,6 +23,7 @@ module.exports = {
     '^@outpost/notes-editor-core/codemirror-emoji$': '<rootDir>/../packages/notes-editor-core/src/codemirror-emoji.ts',
     '^@outpost/notes-editor-core/session$': '<rootDir>/../packages/notes-editor-core/src/note-session.ts',
     '\\.css$': '<rootDir>/../packages/notes-editor-core/src/css-stub.ts',
+    '^@outpost/swipe-math$': '<rootDir>/../packages/swipe-math/src/index.ts',
     '^@outpost/tasks-quick-add$': '<rootDir>/../packages/tasks-quick-add/src/index.ts',
     '^@/(.*)$': '<rootDir>/src/$1',
     '^lucide-react-native$': '<rootDir>/node_modules/lucide-react-native/dist/cjs/lucide-react-native.js',

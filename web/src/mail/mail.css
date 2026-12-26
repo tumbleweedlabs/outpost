@@ -608,7 +608,7 @@
   /* Threads with a saved draft get a subtle halftone/muted surface tint so they
      stand out cleanly in Inbox across all palettes and Surface styles without
      rendering a duplicate draft row. */
-  .mail-message-list > li.mail-row-item:has(> .mail-message-row[data-has-draft="true"]):not([data-selected="true"]):not([data-menu-target]):not(:hover) {
+  .mail-message-list > li.mail-row-item:has(.mail-message-row[data-has-draft="true"]):not([data-selected="true"]):not([data-menu-target]):not(:hover) {
     background-color: color-mix(in oklab, var(--bg-subtle) 78%, transparent);
     background-image: radial-gradient(
       color-mix(in oklab, var(--text-muted) 11%, transparent) 1px,
@@ -617,17 +617,17 @@
     background-size: 6px 6px;
   }
 
-  :where(:root[data-surface="inset"]) .mail-message-list > li.mail-row-item:has(> .mail-message-row[data-has-draft="true"]):not([data-selected="true"]):not([data-menu-target]):not(:hover) {
+  :where(:root[data-surface="inset"]) .mail-message-list > li.mail-row-item:has(.mail-message-row[data-has-draft="true"]):not([data-selected="true"]):not([data-menu-target]):not(:hover) {
     background-color: color-mix(in oklab, var(--bg-subtle) 84%, var(--bg-elevated));
   }
 
-  :where(:root[data-surface="flat"]) .mail-message-list > li.mail-row-item:has(> .mail-message-row[data-has-draft="true"]):not([data-selected="true"]):not([data-menu-target]):not(:hover) {
+  :where(:root[data-surface="flat"]) .mail-message-list > li.mail-row-item:has(.mail-message-row[data-has-draft="true"]):not([data-selected="true"]):not([data-menu-target]):not(:hover) {
     background-color: color-mix(in oklab, var(--bg-subtle) 70%, transparent);
   }
 
   /* Pinned threads with a saved draft keep both the pinned accent tint and the
      subtle halftone draft texture. */
-  .mail-message-list > li.mail-row-item[data-section-kind="pinned"]:has(> .mail-message-row[data-has-draft="true"]):not([data-selected="true"]):not([data-menu-target]):not(:hover) {
+  .mail-message-list > li.mail-row-item[data-section-kind="pinned"]:has(.mail-message-row[data-has-draft="true"]):not([data-selected="true"]):not([data-menu-target]):not(:hover) {
     background-color: color-mix(in oklab, var(--accent) 5%, var(--bg-subtle));
   }
 
@@ -874,7 +874,7 @@
       border: 1px solid CanvasText;
     }
 
-    .mail-message-list > li.mail-row-item:has(> .mail-message-row[data-has-draft="true"]) {
+    .mail-message-list > li.mail-row-item:has(.mail-message-row[data-has-draft="true"]) {
       background-image: none;
       border-inline-start: 3px dashed Highlight;
     }
@@ -1389,9 +1389,7 @@
     display: none;
   }
 
-  /* A row follows the finger as it is swiped left; behind it, Archive. */
   :root[data-surface="phone"] .mail-message-list > li.mail-row-item {
-    touch-action: pan-y;
     -webkit-touch-callout: none;
     user-select: none;
   }
@@ -1402,36 +1400,6 @@
 
   :root[data-surface="phone"] .mail-message-list-scroll {
     overflow-y: visible;
-  }
-
-  :root[data-surface="phone"] .mail-row-item[data-swipe] {
-    overflow: clip;
-    background: var(--accent);
-  }
-
-  :root[data-surface="phone"] .mail-row-item[data-swipe]::after {
-    content: "Archive";
-    position: absolute;
-    inset-block: 0;
-    inset-inline-end: 0;
-    display: grid;
-    place-items: center;
-    padding-inline: 1.25rem;
-    color: var(--accent-fg);
-    font-size: 0.875rem;
-    font-weight: 600;
-    opacity: 0.6;
-  }
-
-  :root[data-surface="phone"] .mail-row-item[data-swipe="armed"]::after {
-    opacity: 1;
-  }
-
-  :root[data-surface="phone"] .mail-row-item[data-swipe] > * {
-    position: relative;
-    z-index: 1;
-    background: var(--bg-canvas);
-    transform: translateX(var(--mail-swipe, 0));
   }
 
   /* Follow-ups App Drawer due indicator (honors Workspace badge_mode). */

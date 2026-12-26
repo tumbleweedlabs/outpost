@@ -47,7 +47,12 @@ const LazyMailInvitation = lazy(() =>
   import('./invitation').then((mod) => ({ default: mod.MailInvitation })),
 );
 import { printReader } from './thread-bar';
-import { MailUnsubscribeControl, MailUnsubscribedBanner } from './unsubscribe';
+const LazyMailUnsubscribeControl = lazy(() =>
+  import('./unsubscribe').then((mod) => ({ default: mod.MailUnsubscribeControl })),
+);
+const LazyMailUnsubscribedBanner = lazy(() =>
+  import('./unsubscribe').then((mod) => ({ default: mod.MailUnsubscribedBanner })),
+);
 import './conversation-reader.css';
 import './draft-card.css';
 
@@ -811,7 +816,13 @@ function ConversationMessageBody({
         <MessageRecipients
           userID={userID}
           message={message}
-          trailing={<MailUnsubscribeControl userID={userID} message={message} />}
+          trailing={
+            message.unsubscribe ? (
+              <Suspense fallback={null}>
+                <LazyMailUnsubscribeControl userID={userID} message={message} />
+              </Suspense>
+            ) : null
+          }
         />
         <div className="mail-message-head-actions">
           {canFollowUp && (
@@ -846,7 +857,11 @@ function ConversationMessageBody({
       <Suspense fallback={null}>
         <LazyMailInvitation userID={userID} messageID={message.id} />
       </Suspense>
-      <MailUnsubscribedBanner userID={userID} message={message} />
+      {message.unsubscribe && (
+        <Suspense fallback={null}>
+          <LazyMailUnsubscribedBanner userID={userID} message={message} />
+        </Suspense>
+      )}
 
       {message.has_html ? (
         <MailHTMLBody userID={userID} messageID={message.id} subject={message.subject} textBody={message.text_body} />

@@ -23,6 +23,7 @@ import type { MailSelection } from './unified-nav';
 import { HighlightedTextView } from '../components/ui/highlighted-text';
 import { IconButton } from '../components/ui/icon-button';
 import { Popover } from '../components/ui/popover';
+import { SwipeableRow, type SwipeableRowAction } from '../components/ui/swipeable-row';
 import { useDateTimePreferences } from '../lib/date-time';
 import {
   buildStickyRangeExtractor,
@@ -180,6 +181,7 @@ export function MailSearchResults({
   senderPhotos,
   listHandleRef,
   getRowProps,
+  getRowSwipe,
   onSelect,
 }: {
   search: MailSearchState;
@@ -198,6 +200,12 @@ export function MailSearchResults({
   senderPhotos?: ReadonlyMap<string, SenderPhoto>;
   listHandleRef?: Ref<MailListHandle>;
   getRowProps?: (hit: MailSearchHit) => LiHTMLAttributes<HTMLLIElement>;
+  getRowSwipe?: (hit: MailSearchHit) => {
+    leftActions: readonly SwipeableRowAction[];
+    rightActions: readonly SwipeableRowAction[];
+    enabled: boolean;
+    resetKey?: string;
+  } | null;
   onSelect: (id: string) => void;
 }) {
   const { results, hits, total, ready } = search;
@@ -305,6 +313,7 @@ export function MailSearchResults({
       dateTimePrefs={dateTimePrefs}
       listHandleRef={listHandleRef}
       getRowProps={getRowProps}
+      getRowSwipe={getRowSwipe}
       onSelect={onSelect}
       header={header}
       footer={footer}
@@ -325,6 +334,12 @@ interface MailVirtualSearchListProps {
   dateTimePrefs: ReturnType<typeof useDateTimePreferences>;
   listHandleRef?: Ref<MailListHandle>;
   getRowProps?: (hit: MailSearchHit) => LiHTMLAttributes<HTMLLIElement>;
+  getRowSwipe?: (hit: MailSearchHit) => {
+    leftActions: readonly SwipeableRowAction[];
+    rightActions: readonly SwipeableRowAction[];
+    enabled: boolean;
+    resetKey?: string;
+  } | null;
   onSelect: (id: string) => void;
   header: ReactNode;
   footer: ReactNode;
@@ -470,6 +485,7 @@ function MailVirtualSearchListBody<TScrollElement extends Element | Window>({
   dateTimePrefs,
   listHandleRef,
   getRowProps,
+  getRowSwipe,
   onSelect,
   header,
   footer,
@@ -572,6 +588,60 @@ function MailVirtualSearchListBody<TScrollElement extends Element | Window>({
               : null;
             const offsetY = vItem.start - scrollMargin;
             const extraRowProps = !isDraft ? getRowProps?.(hit) : undefined;
+            const swipeProps = !isDraft ? getRowSwipe?.(hit) : null;
+            const rowButton = (
+              <button
+                type="button"
+                className="mail-message-row"
+                data-selection-row=""
+                data-message-id={hit.id}
+                data-unread={hit.is_read ? 'false' : 'true'}
+                aria-current={selectedID === hit.id ? 'true' : undefined}
+                onClick={() => onSelect(hit.id)}
+              >
+                {showAccountTag && msgAccount && (
+                  <>
+                    <span
+                      className="mail-account-tag"
+                      style={{ '--mail-account-color': msgAccount.color } as CSSProperties}
+                      title={msgAccount.name}
+                      aria-hidden="true"
+                    />
+                    <span className="sr-only">{msgAccount.name}, </span>
+                  </>
+                )}
+                {density === 'comfortable' ? (
+                  <>
+                    <span className="mail-row-lead">
+                      <MailSenderAvatar sender={hit.from} photo={senderPhoto} />
+                    </span>
+                    <span className="mail-row-body">
+                      <span className="mail-row-top">
+                        <span className="mail-row-sender">
+                          <bdi>{senderLabel(hit)}</bdi>
+                        </span>
+                        {meta}
+                      </span>
+                      {subject}
+                      {snippet}
+                      {folder}
+                    </span>
+                  </>
+                ) : (
+                  <>
+                    <span className="mail-row-top">
+                      <span className="mail-row-sender">
+                        <bdi>{senderLabel(hit)}</bdi>
+                      </span>
+                      {meta}
+                    </span>
+                    {subject}
+                    {snippet}
+                    {folder}
+                  </>
+                )}
+              </button>
+            );
             return (
               <li
                 key={hit.id}
@@ -601,57 +671,13 @@ function MailVirtualSearchListBody<TScrollElement extends Element | Window>({
                   }
                 }}
               >
-                <button
-                  type="button"
-                  className="mail-message-row"
-                  data-selection-row=""
-                  data-message-id={hit.id}
-                  data-unread={hit.is_read ? 'false' : 'true'}
-                  aria-current={selectedID === hit.id ? 'true' : undefined}
-                  onClick={() => onSelect(hit.id)}
-                >
-                  {showAccountTag && msgAccount && (
-                    <>
-                      <span
-                        className="mail-account-tag"
-                        style={{ '--mail-account-color': msgAccount.color } as CSSProperties}
-                        title={msgAccount.name}
-                        aria-hidden="true"
-                      />
-                      <span className="sr-only">{msgAccount.name}, </span>
-                    </>
-                  )}
-                  {density === 'comfortable' ? (
-                    <>
-                      <span className="mail-row-lead">
-                        <MailSenderAvatar sender={hit.from} photo={senderPhoto} />
-                      </span>
-                      <span className="mail-row-body">
-                        <span className="mail-row-top">
-                          <span className="mail-row-sender">
-                            <bdi>{senderLabel(hit)}</bdi>
-                          </span>
-                          {meta}
-                        </span>
-                        {subject}
-                        {snippet}
-                        {folder}
-                      </span>
-                    </>
-                  ) : (
-                    <>
-                      <span className="mail-row-top">
-                        <span className="mail-row-sender">
-                          <bdi>{senderLabel(hit)}</bdi>
-                        </span>
-                        {meta}
-                      </span>
-                      {subject}
-                      {snippet}
-                      {folder}
-                    </>
-                  )}
-                </button>
+                {swipeProps ? (
+                  <SwipeableRow rowId={hit.id} {...swipeProps}>
+                    {rowButton}
+                  </SwipeableRow>
+                ) : (
+                  rowButton
+                )}
               </li>
             );
           })}

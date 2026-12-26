@@ -38,6 +38,7 @@
     "@outpost/api-client": "file:../packages/api-client",
     "@outpost/mail-composer-core": "file:../packages/mail-composer-core",
     "@outpost/notes-editor-core": "file:../packages/notes-editor-core",
+    "@outpost/swipe-math": "file:../packages/swipe-math",
     "@outpost/tasks-quick-add": "file:../packages/tasks-quick-add",
     "@tanstack/react-query": "5.108.4",
     "@tanstack/react-router": "1.170.46",

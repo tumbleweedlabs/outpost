@@ -18,6 +18,7 @@
       "@outpost/notes-editor-core/session": ["../packages/notes-editor-core/src/note-session.ts"],
       "@outpost/notes-editor-core/styles.css": ["../packages/notes-editor-core/src/styles/editor.css"],
       "@outpost/notes-editor-core/styles/*": ["../packages/notes-editor-core/src/*"],
+      "@outpost/swipe-math": ["../packages/swipe-math/src/index.ts"],
       "@outpost/tasks-quick-add": ["../packages/tasks-quick-add/src/index.ts"],
       "@codemirror/autocomplete": ["./node_modules/@codemirror/autocomplete"],
       "@codemirror/commands": ["./node_modules/@codemirror/commands"],
@@ -61,6 +62,7 @@
     "../packages/design-tokens/src/**/*.ts",
     "../packages/mail-composer-core/src/**/*.ts",
     "../packages/notes-editor-core/src/**/*.ts",
+    "../packages/swipe-math/src/**/*.ts",
     "../packages/tasks-quick-add/src/**/*.ts",
     ".expo/types/**/*.ts",
     "expo-env.d.ts"

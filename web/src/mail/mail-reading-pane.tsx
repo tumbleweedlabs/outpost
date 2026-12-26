@@ -26,7 +26,12 @@ import { MessageRecipients, MessageSender } from './message-header';
 import type { CreateRuleFromMessageRequest } from './rule-prefill';
 import { MailThreadBar, printReader, type ShortcutBindings } from './thread-bar';
 import type { MailMessageAction } from './triage-api';
-import { MailUnsubscribeControl, MailUnsubscribedBanner } from './unsubscribe';
+const LazyMailUnsubscribeControl = lazy(() =>
+  import('./unsubscribe').then((mod) => ({ default: mod.MailUnsubscribeControl })),
+);
+const LazyMailUnsubscribedBanner = lazy(() =>
+  import('./unsubscribe').then((mod) => ({ default: mod.MailUnsubscribedBanner })),
+);
 import type { MailReadingController } from './use-mail-reading';
 import type { MailTriageController } from './use-mail-triage';
 import type { MailViewData } from './use-mail-view-data';
@@ -466,7 +471,13 @@ export function MailReadingPane({
                       userID={userID}
                       message={activeMessage}
                       account={showMultipleAccounts ? activeAccount : null}
-                      trailing={<MailUnsubscribeControl userID={userID} message={activeMessage} />}
+                      trailing={
+                        activeMessage.unsubscribe ? (
+                          <Suspense fallback={null}>
+                            <LazyMailUnsubscribeControl userID={userID} message={activeMessage} />
+                          </Suspense>
+                        ) : null
+                      }
                     />
                   </div>
                   <div className="mail-message-head-actions">
@@ -496,7 +507,11 @@ export function MailReadingPane({
                 )}
               </header>
 
-              <MailUnsubscribedBanner userID={userID} message={activeMessage} />
+              {activeMessage.unsubscribe && (
+                <Suspense fallback={null}>
+                  <LazyMailUnsubscribedBanner userID={userID} message={activeMessage} />
+                </Suspense>
+              )}
 
               {activeMessage.has_html ? (
                 <MailHTMLBody

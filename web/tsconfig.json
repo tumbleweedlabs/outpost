@@ -44,6 +44,9 @@
       "@outpost/notes-editor-core/styles/*": [
         "../packages/notes-editor-core/src/*"
       ],
+      "@outpost/swipe-math": [
+        "../packages/swipe-math/src/index.ts"
+      ],
       "@outpost/tasks-quick-add": [
         "../packages/tasks-quick-add/src/index.ts"
       ],
@@ -112,6 +115,7 @@
     "../packages/api-client/src",
     "../packages/mail-composer-core/src",
     "../packages/notes-editor-core/src",
+    "../packages/swipe-math/src",
     "../packages/tasks-quick-add/src"
   ]
 }

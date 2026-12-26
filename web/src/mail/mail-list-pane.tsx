@@ -1,3 +1,4 @@
+import { useQuery } from '@tanstack/react-query';
 import { useVirtualizer, useWindowVirtualizer, type Virtualizer } from '@tanstack/react-virtual';
 import { Link } from '@tanstack/react-router';
 import {
@@ -25,9 +26,16 @@ import {
   type Ref,
   type RefObject,
 } from 'react';
+import { preferencesQuery } from '../api/queries';
 import type { SelectionController } from '../components/selection';
 import { ContextMenu, ContextMenuActionList } from '../components/ui/context-menu';
 import { IconButton } from '../components/ui/icon-button';
+import {
+  SwipeableListProvider,
+  SwipeableRow,
+  useElementWidth,
+  type SwipeableRowAction,
+} from '../components/ui/swipeable-row';
 import { showToast } from '../components/ui/toast';
 import { PillarBar, PillarBarLead } from '../shell/pillar-frame';
 import { hasCanonicalOperator, toggleOperatorToken } from '../shell/search-operators';
@@ -67,12 +75,19 @@ import {
   selectPOP3TrashWarningBanners,
 } from './pop3-trash-usage';
 import type { CreateRuleFromMessageRequest } from './rule-prefill';
-import { useRowGestures } from './row-gestures';
+import {
+  DEFAULT_MAIL_SWIPE_LEFT,
+  DEFAULT_MAIL_SWIPE_RIGHT,
+  buildMailSwipeTrayActions,
+  normalizeMailSwipeAction,
+  toSwipeableRowActions,
+  type MailSwipeResolvedKind,
+} from './mail-swipe';
 import { MailFilterButton, MailSearchResults } from './search';
 import { popoverFilters } from './search-query';
 import { MailSenderAvatar, resolveSenderPhoto, useMailSenderPhotos } from './sender-avatar';
 import { SnoozedUntil } from './snooze/snoozed-until';
-import { availableActions, mailMessageContextActions, type MailContextMenuActions } from './triage';
+import { mailMessageContextActions, type MailContextMenuActions } from './triage';
 import type { MailReadingController } from './use-mail-reading';
 import type { MailTriageController } from './use-mail-triage';
 import type { MailViewData } from './use-mail-view-data';
@@ -193,15 +208,96 @@ export function MailListPane({
     density === 'comfortable' && listInteractive,
   );
 
-  // Touch gestures on message rows: swipe left to archive on phones, long-press to enter touch multi-select mode.
-  const rowGestures = useRowGestures({
-    enabled: listInteractive,
-    onSwipe: (id) => {
-      const row = visibleRows.find((r) => r.id === id);
-      if (row) triage.runAction('archive', [row], availableActions(row.folderRole ?? triage.actionScopeRole));
+  const { data: prefs } = useQuery(preferencesQuery(userID));
+  const swipeLeft = normalizeMailSwipeAction(prefs?.mail_swipe_left, DEFAULT_MAIL_SWIPE_LEFT);
+  const swipeRight = normalizeMailSwipeAction(prefs?.mail_swipe_right, DEFAULT_MAIL_SWIPE_RIGHT);
+  const listWidth = useElementWidth(listPaneRef);
+
+  const getSwipePropsForRow = useCallback(
+    (
+      row: ListRow,
+      options?: { searchActive?: boolean; searchScope?: 'list' | 'all mail' | 'all' },
+    ): {
+      leftActions: readonly SwipeableRowAction[];
+      rightActions: readonly SwipeableRowAction[];
+      enabled: boolean;
+      resetKey: string;
+    } => {
+      const folderRole = row.folderRole ?? triage.actionScopeRole;
+      const acctFolders = foldersByAccount.get(row.accountID) ?? [];
+      const needsCreateArchive =
+        acctFolders.length > 0 && !acctFolders.some((f) => f.role === 'archive' && f.selectable);
+      const trays = buildMailSwipeTrayActions({
+        swipeLeft,
+        swipeRight,
+        item: row,
+        folderRole,
+        rowWidth: listWidth,
+      });
+      const onExecute = (actionKind: MailSwipeResolvedKind) => {
+        if (actionKind === 'snooze') {
+          triage.setSnoozeRows([row]);
+          return;
+        }
+        if (actionKind === 'move') {
+          triage.setMoveRows([row]);
+          return;
+        }
+        const allowed = triage.allowedActionsForRows([row]);
+        const isOpenSingle = row.id === reading.selectedSummary?.id;
+        if (actionKind === 'mark_read' || actionKind === 'mark_unread') {
+          if (isOpenSingle && reading.readingConversation && conversationToggleReadRef.current) {
+            conversationToggleReadRef.current();
+            return;
+          }
+          if (isOpenSingle && (!grouping || search.active) && reading.activeMessage) {
+            reading.handleToggleRead();
+            return;
+          }
+        }
+        triage.runAction(actionKind, [row], allowed);
+      };
+      return {
+        leftActions: toSwipeableRowActions({
+          resolved: trays.left,
+          row,
+          selection,
+          folderRole,
+          searchActive: options?.searchActive,
+          searchScope: options?.searchScope,
+          needsCreateArchive,
+          onExecute,
+        }),
+        rightActions: toSwipeableRowActions({
+          resolved: trays.right,
+          row,
+          selection,
+          folderRole,
+          searchActive: options?.searchActive,
+          searchScope: options?.searchScope,
+          needsCreateArchive,
+          onExecute,
+        }),
+        enabled: listInteractive && !rowSelection.touchMode,
+        resetKey: `${view.selectionScopeKey}:${row.id}`,
+      };
     },
-    onLongPress: (id) => rowSelection.enterTouchMode(id),
-  });
+    [
+      conversationToggleReadRef,
+      foldersByAccount,
+      grouping,
+      listInteractive,
+      listWidth,
+      reading,
+      rowSelection.touchMode,
+      search.active,
+      selection,
+      swipeLeft,
+      swipeRight,
+      triage,
+      view.selectionScopeKey,
+    ],
+  );
 
   const canSend = accounts.some((account) => account.has_smtp);
   const addMailToCalendar = useAddMailToCalendar();
@@ -755,6 +851,7 @@ export function MailListPane({
           />
         )}
       >
+        <SwipeableListProvider>
         {search.active ? (
           <MailSearchResults
             search={search}
@@ -770,18 +867,21 @@ export function MailListPane({
             getRowProps={(hit) => {
               const row = selectableRowsByID.get(hit.id);
               if (!row) return {};
-              const canSwipe =
-                phone &&
-                !rowSelection.touchMode &&
-                availableActions(row.folderRole ?? triage.actionScopeRole).has('archive');
               return {
                 ...rowSelection.getItemProps(row),
-                ...rowGestures(row.id, canSwipe),
                 'data-dragging': triage.dragRowIDs.has(row.id) ? 'true' : undefined,
                 draggable: !phone,
                 onDragStart: (e) => triage.startMailDrag(e, row),
                 onDragEnd: triage.clearMailDrag,
               };
+            }}
+            getRowSwipe={(hit) => {
+              const row = selectableRowsByID.get(hit.id);
+              if (!row) return null;
+              return getSwipePropsForRow(row, {
+                searchActive: true,
+                searchScope: filtersOnList ? 'list' : filterOnly ? 'all mail' : 'all',
+              });
             }}
             onSelect={(id) => {
               // Keyboard Enter/Space (detail === 0) or Outpost drafts (drf_).
@@ -847,7 +947,7 @@ export function MailListPane({
             density={density}
             selecting={selecting}
             rowSelection={rowSelection}
-            rowGestures={rowGestures}
+            getSwipePropsForRow={getSwipePropsForRow}
             triage={triage}
             onToggleSection={onToggleSection}
             renderRowContent={renderMailRowContent}
@@ -861,6 +961,7 @@ export function MailListPane({
             }
           />
         )}
+        </SwipeableListProvider>
       </ContextMenu>
     </section>
   );
@@ -874,7 +975,12 @@ interface MailVirtualMessageListProps {
   density: ReturnType<typeof useMailDensity>['density'];
   selecting: boolean;
   rowSelection: SelectionController<ListRow>;
-  rowGestures: ReturnType<typeof useRowGestures>;
+  getSwipePropsForRow: (row: ListRow) => {
+    leftActions: readonly SwipeableRowAction[];
+    rightActions: readonly SwipeableRowAction[];
+    enabled: boolean;
+    resetKey: string;
+  };
   triage: MailTriageController;
   onToggleSection: (sectionKey: string) => void;
   renderRowContent: (row: ListRow) => ReactNode;
@@ -1007,7 +1113,7 @@ function MailVirtualMessageListBody<TScrollElement extends Element | Window>({
   density,
   selecting,
   rowSelection,
-  rowGestures,
+  getSwipePropsForRow,
   triage,
   onToggleSection,
   renderRowContent,
@@ -1225,10 +1331,7 @@ function MailVirtualMessageListBody<TScrollElement extends Element | Window>({
     }
 
     const { row } = item;
-    const canSwipe =
-      phone &&
-      !rowSelection.touchMode &&
-      availableActions(row.folderRole ?? triage.actionScopeRole).has('archive');
+    const swipeProps = getSwipePropsForRow(row);
 
     return (
       <li
@@ -1249,7 +1352,6 @@ function MailVirtualMessageListBody<TScrollElement extends Element | Window>({
           transform: `translateY(${offsetY}px)`,
         }}
         {...rowSelection.getItemProps(row)}
-        {...rowGestures(row.id, canSwipe)}
         draggable={!phone}
         onDragStart={(e) => {
           // The row item is what drags: Chromium starts no drag from a
@@ -1264,7 +1366,9 @@ function MailVirtualMessageListBody<TScrollElement extends Element | Window>({
           }
         }}
       >
-        {renderRowContent(row)}
+        <SwipeableRow rowId={row.id} {...swipeProps}>
+          {renderRowContent(row)}
+        </SwipeableRow>
       </li>
     );
   };

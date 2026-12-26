@@ -25,7 +25,11 @@ import {
   type MailActiveFollowUp,
   type MailFollowUp,
 } from './follow-ups-api';
-import { MailDialogs } from './mail-dialogs';
+import { usePrefetchMailMoveRecents } from './move-suggestions-api';
+
+const LazyMailDialogs = lazy(() =>
+  import('./mail-dialogs').then((mod) => ({ default: mod.MailDialogs })),
+);
 import type { MailListSort } from './mail-list-groups';
 import { MailListPane } from './mail-list-pane';
 import type { ListRow } from './mail-list-rows';
@@ -184,6 +188,11 @@ export function MailPage({
     markReadDelay: view.markReadDelay,
     defaultViewKey: view.defaultViewKey,
   });
+
+  usePrefetchMailMoveRecents(
+    userID,
+    view.accounts.map((account) => account.id),
+  );
 
   useEffect(() => {
     setSessionMailSelectedMessage(userID, reading.selectedMessageID);
@@ -354,8 +363,7 @@ export function MailPage({
     onPlainSelect: openRowFromList,
     onOpen: openRowFromList,
     focusSelector: '.mail-message-row',
-    // Touch long-press is coordinated by useRowGestures so swipes and scroll-cancel share one gesture tracker.
-    longPress: false,
+    longPress: true,
   });
 
   // Sync restored or ?message=-opened single item into the shared selection highlight.
@@ -845,27 +853,43 @@ export function MailPage({
         )}
       </div>
 
-      <MailDialogs
-        userID={userID}
-        view={view}
-        reading={reading}
-        triage={triage}
-        taskPickerDialog={mailTasks.pickerDialog}
-        folderDialog={folderDialog}
-        onCloseFolderDialog={() => setFolderDialog(null)}
-        manageVIPsOpen={manageVIPsOpen}
-        onCloseManageVIPs={() => setManageVIPsOpen(false)}
-        ruleDialog={ruleDialog}
-        onCloseRuleDialog={() => setRuleDialog(null)}
-        ruleRunPreview={ruleRunPreview}
-        onOpenRuleRunPreview={(preview) => setRuleRunPreview(preview)}
-        onCloseRuleRunPreview={() => setRuleRunPreview(null)}
-        listPaneRef={listPaneRef}
-        onClearSelectionAndReader={() => {
-          rowSelection.clear();
-          reading.closeReader();
-        }}
-      />
+      {Boolean(
+        reading.sourceTarget ||
+          mailTasks.pickerDialog ||
+          folderDialog ||
+          manageVIPsOpen ||
+          ruleDialog ||
+          ruleRunPreview ||
+          triage.moveRows ||
+          triage.viewsPickerRows ||
+          triage.snoozeRows ||
+          triage.confirmDelete ||
+          triage.confirmCreateArchive,
+      ) && (
+        <Suspense fallback={null}>
+          <LazyMailDialogs
+            userID={userID}
+            view={view}
+            reading={reading}
+            triage={triage}
+            taskPickerDialog={mailTasks.pickerDialog}
+            folderDialog={folderDialog}
+            onCloseFolderDialog={() => setFolderDialog(null)}
+            manageVIPsOpen={manageVIPsOpen}
+            onCloseManageVIPs={() => setManageVIPsOpen(false)}
+            ruleDialog={ruleDialog}
+            onCloseRuleDialog={() => setRuleDialog(null)}
+            ruleRunPreview={ruleRunPreview}
+            onOpenRuleRunPreview={(preview) => setRuleRunPreview(preview)}
+            onCloseRuleRunPreview={() => setRuleRunPreview(null)}
+            listPaneRef={listPaneRef}
+            onClearSelectionAndReader={() => {
+              rowSelection.clear();
+              reading.closeReader();
+            }}
+          />
+        </Suspense>
+      )}
       {followUpDialogTarget && (
         <Suspense fallback={null}>
           <LazyFollowUpPickerDialog

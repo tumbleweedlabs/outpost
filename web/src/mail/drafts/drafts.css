@@ -29,6 +29,7 @@
 
   .drafts-row[data-selected="true"] {
     background: var(--selection-bg);
+    --swipe-row-bg: color-mix(in oklab, var(--selection-bg) 100%, var(--bg-canvas));
   }
 
   @media (hover: hover) {
