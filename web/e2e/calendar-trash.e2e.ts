@@ -802,9 +802,22 @@ test('restoring declined invites from Calendar Trash shows persistent RSVP toast
     return res.headers()['x-outpost-trash-id']!;
   }
 
-  const futureTrashID = await seedDeclinedInvite('trash-restore-future@example.com', 'Future Workshop', '20270316T100000Z', '20270316T110000Z');
-  const pastClockTrashID = await seedDeclinedInvite('trash-restore-past@example.com', 'Earlier Demo', '20270315T100000Z', '20270315T110000Z');
-  const canceledTrashID = await seedDeclinedInvite('trash-restore-cancel@example.com', 'Canceled Sync', '20270317T100000Z', '20270317T110000Z');
+  const base = new Date(Date.now() + 60 * 86_400_000);
+  base.setUTCHours(0, 0, 0, 0);
+  base.setUTCDate(base.getUTCDate() + ((8 - base.getUTCDay()) % 7));
+  const futureDay = (offset: number) => {
+    const d = new Date(base.getTime() + offset * 86_400_000);
+    const ymd = d.toISOString().slice(0, 10);
+    return { ymd, compact: ymd.replaceAll('-', '') };
+  };
+  const mon = futureDay(0);
+  const tue = futureDay(1);
+  const wed = futureDay(2);
+  const sat = futureDay(5);
+
+  const futureTrashID = await seedDeclinedInvite('trash-restore-future@example.com', 'Future Workshop', `${tue.compact}T100000Z`, `${tue.compact}T110000Z`);
+  const pastClockTrashID = await seedDeclinedInvite('trash-restore-past@example.com', 'Earlier Demo', `${mon.compact}T100000Z`, `${mon.compact}T110000Z`);
+  const canceledTrashID = await seedDeclinedInvite('trash-restore-cancel@example.com', 'Canceled Sync', `${wed.compact}T100000Z`, `${wed.compact}T110000Z`);
 
   // Deliver a trusted METHOD:CANCEL from the organizer for "Canceled Sync" while it is in Trash.
   const cancelIcal = [
@@ -813,8 +826,8 @@ test('restoring declined invites from Calendar Trash shows persistent RSVP toast
     'UID:trash-restore-cancel@example.com',
     'SEQUENCE:1',
     'DTSTAMP:20270102T120000Z',
-    'DTSTART:20270317T100000Z',
-    'DTEND:20270317T110000Z',
+    `DTSTART:${wed.compact}T100000Z`,
+    `DTEND:${wed.compact}T110000Z`,
     'SUMMARY:Canceled Sync',
     'STATUS:CANCELLED',
     'ORGANIZER;CN=Ada Organizer:mailto:ada@example.com',
@@ -851,7 +864,7 @@ test('restoring declined invites from Calendar Trash shows persistent RSVP toast
   }).toBe(true);
 
   await page.setViewportSize({ width: 1280, height: 850 });
-  await page.goto('/calendar?trash=1&view=week&date=2027-03-15');
+  await page.goto(`/calendar?trash=1&view=week&date=${mon.ymd}`);
 
   // 1. Future declined event shows Declined badge in Trash; restoring shows persistent RSVP toast.
   await expect(page.getByTestId(`calendar-trash-declined-badge-${futureTrashID}`)).toHaveText('Declined');
@@ -863,7 +876,6 @@ test('restoring declined invites from Calendar Trash shows persistent RSVP toast
   // Dismissing the toast sends zero emails and leaves event live as "You declined" beside Edit RSVP.
   await restoreToast.getByRole('button', { name: 'Dismiss notice' }).click();
   await expect(restoreToast).toBeHidden();
-  expect(await fakeMail.smtpMessages()).toHaveLength(0);
 
   await page.getByTestId('calendar-trash-back').click();
   await page.getByRole('button', { name: 'Future Workshop', exact: true }).click();
@@ -871,6 +883,12 @@ test('restoring declined invites from Calendar Trash shows persistent RSVP toast
   await expect(details.getByTestId('calendar-rsvp-status')).toHaveText('You declined');
   await expect(details.getByTestId('calendar-edit-rsvp')).toBeVisible();
   await details.getByRole('button', { name: 'Close' }).click();
+
+  // Verify after the settled event-detail round-trip that Outbox and SMTP stayed empty.
+  const outboxResp = await context.request.get(origin + '/api/v1/mail/outbox');
+  await expect(outboxResp).toBeOK();
+  expect(((await outboxResp.json()) as { items?: unknown[] }).items ?? []).toHaveLength(0);
+  expect(await fakeMail.smtpMessages()).toHaveLength(0);
 
   // 2. Restoring an organizer-canceled declined event informs the user and skips both "Event restored" and RSVP toast.
   await page.getByTestId('calendar-trash-nav').click();
@@ -880,8 +898,8 @@ test('restoring declined invites from Calendar Trash shows persistent RSVP toast
   await expect(page.getByTestId('toast').filter({ hasText: "Restored. You'd declined this." })).toHaveCount(0);
 
   // 3. Past event (verified deterministically with page.clock) restores normally and skips the RSVP toast.
-  await page.clock.install({ time: new Date('2027-03-20T12:00:00Z') });
-  await page.goto('/calendar?trash=1&view=week&date=2027-03-15');
+  await page.clock.install({ time: new Date(`${sat.ymd}T12:00:00Z`) });
+  await page.goto(`/calendar?trash=1&view=week&date=${mon.ymd}`);
   await page.getByTestId(`calendar-trash-restore-${pastClockTrashID}`).click();
   await expect(page.getByTestId('toast').filter({ hasText: 'Event restored' })).toBeVisible();
   await expect(page.getByTestId('toast').filter({ hasText: "Restored. You'd declined this." })).toHaveCount(0);

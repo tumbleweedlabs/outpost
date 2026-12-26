@@ -775,14 +775,19 @@ test('stops firing reminders after declining a Received Invitation to Calendar T
   const calendarsResp = await context.request.get(origin + '/api/v1/calendars');
   const calendarID = ((await calendarsResp.json()) as { items: { id: string }[] }).items[0]!.id;
 
+  const futureBase = new Date(Date.now() + 60 * 86_400_000);
+  futureBase.setUTCHours(0, 0, 0, 0);
+  const eventYMD = futureBase.toISOString().slice(0, 10);
+  const eventCompact = eventYMD.replaceAll('-', '');
+
   const inviteIcal = [
     'BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Test//EN', 'METHOD:REQUEST',
     'BEGIN:VEVENT',
     'UID:declined-reminder-stop@example.com',
     'SEQUENCE:0',
-    'DTSTAMP:20270301T090000Z',
-    'DTSTART:20270310T100000Z',
-    'DTEND:20270310T110000Z',
+    'DTSTAMP:20260301T090000Z',
+    `DTSTART:${eventCompact}T100000Z`,
+    `DTEND:${eventCompact}T110000Z`,
     'SUMMARY:Declined Alarm Check',
     'ORGANIZER;CN=Ada Organizer:mailto:ada@example.com',
     `ATTENDEE;CN=Alice;PARTSTAT=NEEDS-ACTION;RSVP=TRUE:mailto:${me}`,
@@ -829,9 +834,9 @@ test('stops firing reminders after declining a Received Invitation to Calendar T
     calendar_id: calendarID,
   });
 
-  await page.clock.install({ time: new Date('2027-03-10T09:44:00Z') });
+  await page.clock.install({ time: new Date(`${eventYMD}T09:44:00Z`) });
   const initialPoll = reminderPoll(page);
-  await page.goto('/calendar?view=day&date=2027-03-10');
+  await page.goto(`/calendar?view=day&date=${eventYMD}`);
   await initialPoll;
 
   // Decline the invite before its 09:45 alarm fires -> moves to Calendar Trash.
@@ -845,7 +850,7 @@ test('stops firing reminders after declining a Received Invitation to Calendar T
   // Advance clock past the 09:45 reminder time and verify the reminder tray stays hidden and API returns no due reminder.
   await advanceToReminder(page, 120_000);
   const dueResp = await context.request.get(
-    `${origin}/api/v1/calendar/reminders?from=2027-03-10T09:40:00Z&through=2027-03-10T10:05:00Z`,
+    `${origin}/api/v1/calendar/reminders?from=${eventYMD}T09:40:00Z&through=${eventYMD}T10:05:00Z`,
   );
   await expect(dueResp).toBeOK();
   const dueBody = (await dueResp.json()) as { items?: { summary: string }[] };

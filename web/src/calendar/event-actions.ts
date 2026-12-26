@@ -116,6 +116,33 @@ export function needsDeclinePromptOnDelete(
   return isReceivedInvitation(event, extraSelfEmails) && event.participation !== 'declined';
 }
 
+/**
+ * Scope-aware decline prompt check for deleting a recurring or single Received
+ * Invitation. When deleting the whole series from an opened occurrence, checks
+ * the series-level participation (treating unknown/loading series participation
+ * as needing the prompt so a non-declined series is never silently dropped).
+ */
+export function needsDeclinePromptForScope(
+  event: EventGuestSummary,
+  {
+    scoped,
+    scope,
+    seriesParticipation,
+    extraSelfEmails,
+  }: {
+    scoped?: boolean;
+    scope?: EventResponseScope | 'following';
+    seriesParticipation?: string;
+    extraSelfEmails?: readonly string[];
+  } = {},
+): boolean {
+  if (!isReceivedInvitation(event, extraSelfEmails)) return false;
+  if (scoped && scope === 'series') {
+    return seriesParticipation !== 'declined';
+  }
+  return event.participation !== 'declined';
+}
+
 export interface LocalDeclineMailAccount {
   id: string;
   email: string;
@@ -155,14 +182,16 @@ export function canNotifyOnLocalDecline({
   if (providerSynced) {
     return { canNotify: true };
   }
+  // Trust the server's exact receiving-account SMTP check first so a second
+  // Mail Account sharing the same address never overrides a missing-SMTP guard.
+  if (counterBlockedReason && /^Set up sending for /i.test(counterBlockedReason)) {
+    const reason = counterBlockedReason.replace(/to propose a new time\.$/i, 'to notify the organizer.');
+    return {
+      canNotify: false,
+      disabledReason: `${reason} You can still decline without notifying to move this event to Trash.`,
+    };
+  }
   if (accounts === undefined) {
-    if (counterBlockedReason && /^Set up sending for /i.test(counterBlockedReason)) {
-      const reason = counterBlockedReason.replace(/to propose a new time\.$/i, 'to notify the organizer.');
-      return {
-        canNotify: false,
-        disabledReason: `${reason} You can still decline without notifying to move this event to Trash.`,
-      };
-    }
     return { canNotify: true };
   }
 
@@ -175,36 +204,43 @@ export function canNotifyOnLocalDecline({
 
   if (selfEmails.size > 0) {
     const accountByID = new Map(accounts.map((account) => [account.id, account]));
-    const matchedAccount =
-      (identities ?? [])
-        .filter((identity) => selfEmails.has(selfAttendeeKey(identity.email)))
-        .map((identity) => accountByID.get(identity.account_id))
-        .find((account): account is LocalDeclineMailAccount => Boolean(account))
-      ?? accounts.find((account) => selfEmails.has(selfAttendeeKey(account.email)));
-
-    if (matchedAccount) {
-      if (!matchedAccount.has_smtp) {
-        return {
-          canNotify: false,
-          disabledReason: `Set up sending for ${matchedAccount.email} in Mail settings to notify the organizer. You can still decline without notifying to move this event to Trash.`,
-        };
+    const matchedAccounts: LocalDeclineMailAccount[] = [];
+    const seen = new Set<string>();
+    const pushAccount = (account: LocalDeclineMailAccount | undefined) => {
+      if (!account || seen.has(account.id)) return;
+      seen.add(account.id);
+      matchedAccounts.push(account);
+    };
+    for (const identity of identities ?? []) {
+      if (selfEmails.has(selfAttendeeKey(identity.email))) {
+        pushAccount(accountByID.get(identity.account_id));
       }
-      if (matchedAccount.state === 'reauthorization_required') {
+    }
+    for (const account of accounts) {
+      if (selfEmails.has(selfAttendeeKey(account.email))) {
+        pushAccount(account);
+      }
+    }
+
+    if (matchedAccounts.length > 0) {
+      const canSendMatched = matchedAccounts.some(
+        (account) => account.has_smtp && account.state !== 'reauthorization_required',
+      );
+      if (!canSendMatched) {
+        const primary = matchedAccounts[0]!;
+        if (!primary.has_smtp) {
+          return {
+            canNotify: false,
+            disabledReason: `Set up sending for ${primary.email} in Mail settings to notify the organizer. You can still decline without notifying to move this event to Trash.`,
+          };
+        }
         return {
           canNotify: false,
-          disabledReason: `Reconnect ${matchedAccount.email} in Mail settings to notify the organizer. You can still decline without notifying to move this event to Trash.`,
+          disabledReason: `Reconnect ${primary.email} in Mail settings to notify the organizer. You can still decline without notifying to move this event to Trash.`,
         };
       }
       return { canNotify: true };
     }
-  }
-
-  if (counterBlockedReason && /^Set up sending for /i.test(counterBlockedReason)) {
-    const reason = counterBlockedReason.replace(/to propose a new time\.$/i, 'to notify the organizer.');
-    return {
-      canNotify: false,
-      disabledReason: `${reason} You can still decline without notifying to move this event to Trash.`,
-    };
   }
 
   const hasAnySMTP = accounts.some((account) => account.has_smtp && account.state !== 'reauthorization_required');

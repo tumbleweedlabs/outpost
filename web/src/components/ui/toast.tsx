@@ -28,7 +28,7 @@
  */
 import { Toast } from '@base-ui/react/toast';
 import { CircleAlert, X } from 'lucide-react';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import type { ShortcutDefinition } from '../../shortcuts/registry';
 import { hasVisibleElement } from '../../lib/overlay-selectors';
 import { isEditingTarget, useShortcuts } from '../../shortcuts/use-shortcuts';
@@ -254,8 +254,11 @@ export function ToastBody({
   title,
   titleParts,
   description,
+  titleNode,
+  descriptionNode,
   tone,
   actions,
+  singleActionNode,
   pending = false,
   onAction,
   onDismiss,
@@ -263,39 +266,54 @@ export function ToastBody({
   title?: string;
   titleParts?: ToastTitleParts;
   description?: string;
+  titleNode?: ReactNode;
+  descriptionNode?: ReactNode;
   tone?: 'neutral' | 'error';
   actions?: readonly ResolvedToastAction[];
+  singleActionNode?: ReactNode;
   pending?: boolean;
   onAction?: (action: ResolvedToastAction) => void;
   onDismiss: () => void;
 }) {
-  return (
-    <div className="toast-content" data-multi-action={actions && actions.length > 1 ? 'true' : undefined}>
-      <div className="toast-header">
-        {tone === 'error' && <CircleAlert className="toast-icon" size={17} aria-hidden="true" />}
-        <div className="toast-text">
-          <div
-            className="toast-title"
-            data-truncated={titleParts ? 'true' : undefined}
-            aria-label={titleParts && title ? title : undefined}
-          >
-            {titleParts ? (
-              <>
-                <span className="toast-title-affix">{titleParts.prefix}</span>
-                <span className="toast-title-truncate">{titleParts.truncate}</span>
-                <span className="toast-title-affix">{titleParts.suffix}</span>
-              </>
-            ) : title}
+  const hasActionsList = Boolean(actions && actions.length > 0);
+  const renderedTitle = titleNode ?? (
+    <div
+      className="toast-title"
+      data-truncated={titleParts ? 'true' : undefined}
+      aria-label={titleParts && title ? title : undefined}
+    >
+      {titleParts ? (
+        <>
+          <span className="toast-title-affix">{titleParts.prefix}</span>
+          <span className="toast-title-truncate">{titleParts.truncate}</span>
+          <span className="toast-title-affix">{titleParts.suffix}</span>
+        </>
+      ) : title}
+    </div>
+  );
+  const renderedDescription = descriptionNode ?? (description ? <div className="toast-detail">{description}</div> : null);
+
+  if (hasActionsList) {
+    return (
+      <>
+        <div className="toast-header">
+          {tone === 'error' && <CircleAlert className="toast-icon" size={17} aria-hidden="true" />}
+          <div className="toast-text">
+            {renderedTitle}
+            {renderedDescription}
           </div>
-          {description && <div className="toast-detail">{description}</div>}
+          <button
+            type="button"
+            className="icon-button toast-close"
+            aria-label="Dismiss notice"
+            disabled={pending}
+            onClick={onDismiss}
+          >
+            <X size={15} aria-hidden="true" />
+          </button>
         </div>
-        <button type="button" className="icon-button toast-close" aria-label="Dismiss notice" onClick={onDismiss}>
-          <X size={15} aria-hidden="true" />
-        </button>
-      </div>
-      {actions && actions.length > 0 && (
         <div className="toast-actions" role="group" aria-label="Notice actions">
-          {actions.map((action) => (
+          {actions!.map((action) => (
             <button
               key={action.label}
               type="button"
@@ -308,8 +326,23 @@ export function ToastBody({
             </button>
           ))}
         </div>
-      )}
-    </div>
+      </>
+    );
+  }
+
+  return (
+    <>
+      {tone === 'error' && <CircleAlert className="toast-icon" size={17} aria-hidden="true" />}
+      <div className="toast-text">
+        {renderedTitle}
+        {renderedDescription}
+      </div>
+      {singleActionNode}
+      {/* A plain button: Base UI's Close hides itself from assistive tech. */}
+      <button type="button" className="icon-button toast-close" aria-label="Dismiss notice" onClick={onDismiss}>
+        <X size={15} aria-hidden="true" />
+      </button>
+    </>
   );
 }
 
@@ -323,7 +356,7 @@ function ToastItem({
   const [pending, setPending] = useState(false);
   const titleParts = toast.data?.titleParts;
   const actions = toast.data?.actions;
-  const multiAction = Boolean(actions && actions.length > 0);
+  const hasActionsList = Boolean(actions && actions.length > 0);
 
   const handleMultiAction = (action: ResolvedToastAction) => {
     if (pending) return;
@@ -334,88 +367,44 @@ function ToastItem({
     }
   };
 
+  const titleNode = (
+    <Toast.Title
+      className="toast-title"
+      data-truncated={titleParts ? 'true' : undefined}
+      aria-label={titleParts && typeof toast.title === 'string' ? toast.title : undefined}
+    >
+      {titleParts ? (
+        <>
+          <span className="toast-title-affix">{titleParts.prefix}</span>
+          <span className="toast-title-truncate">{titleParts.truncate}</span>
+          <span className="toast-title-affix">{titleParts.suffix}</span>
+        </>
+      ) : undefined}
+    </Toast.Title>
+  );
+  const descriptionNode = toast.description ? <Toast.Description className="toast-detail" /> : null;
+
   return (
     <Toast.Root
       toast={toast}
       className="toast"
       data-tone={toast.data?.tone}
       data-structured-title={titleParts ? 'true' : undefined}
-      data-multi-action={multiAction && actions!.length > 1 ? 'true' : undefined}
+      data-multi-action={hasActionsList ? 'true' : undefined}
       data-persistent={toast.data?.persistent ? 'true' : undefined}
       data-testid="toast"
     >
-      <Toast.Content className="toast-content" data-multi-action={multiAction && actions!.length > 1 ? 'true' : undefined}>
-        {multiAction ? (
-          <>
-            <div className="toast-header">
-              {toast.data?.tone === 'error' && <CircleAlert className="toast-icon" size={17} aria-hidden="true" />}
-              <div className="toast-text">
-                <Toast.Title
-                  className="toast-title"
-                  data-truncated={titleParts ? 'true' : undefined}
-                  aria-label={titleParts && typeof toast.title === 'string' ? toast.title : undefined}
-                >
-                  {titleParts ? (
-                    <>
-                      <span className="toast-title-affix">{titleParts.prefix}</span>
-                      <span className="toast-title-truncate">{titleParts.truncate}</span>
-                      <span className="toast-title-affix">{titleParts.suffix}</span>
-                    </>
-                  ) : undefined}
-                </Toast.Title>
-                {toast.description && <Toast.Description className="toast-detail" />}
-              </div>
-              <button
-                type="button"
-                className="icon-button toast-close"
-                aria-label="Dismiss notice"
-                disabled={pending}
-                onClick={onDismiss}
-              >
-                <X size={15} aria-hidden="true" />
-              </button>
-            </div>
-            <div className="toast-actions" role="group" aria-label="Notice actions">
-              {actions!.map((action) => (
-                <button
-                  key={action.label}
-                  type="button"
-                  className="toast-action"
-                  data-variant={action.variant}
-                  disabled={pending}
-                  onClick={() => handleMultiAction(action)}
-                >
-                  {action.label}
-                </button>
-              ))}
-            </div>
-          </>
-        ) : (
-          <>
-            {toast.data?.tone === 'error' && <CircleAlert className="toast-icon" size={17} aria-hidden="true" />}
-            <div className="toast-text">
-              <Toast.Title
-                className="toast-title"
-                data-truncated={titleParts ? 'true' : undefined}
-                aria-label={titleParts && typeof toast.title === 'string' ? toast.title : undefined}
-              >
-                {titleParts ? (
-                  <>
-                    <span className="toast-title-affix">{titleParts.prefix}</span>
-                    <span className="toast-title-truncate">{titleParts.truncate}</span>
-                    <span className="toast-title-affix">{titleParts.suffix}</span>
-                  </>
-                ) : undefined}
-              </Toast.Title>
-              {toast.description && <Toast.Description className="toast-detail" />}
-            </div>
-            {toast.actionProps && <Toast.Action className="toast-action" />}
-            {/* A plain button: Base UI's Close hides itself from assistive tech. */}
-            <button type="button" className="icon-button toast-close" aria-label="Dismiss notice" onClick={onDismiss}>
-              <X size={15} aria-hidden="true" />
-            </button>
-          </>
-        )}
+      <Toast.Content className="toast-content" data-multi-action={hasActionsList ? 'true' : undefined}>
+        <ToastBody
+          titleNode={titleNode}
+          descriptionNode={descriptionNode}
+          tone={toast.data?.tone}
+          actions={actions}
+          singleActionNode={!hasActionsList && toast.actionProps ? <Toast.Action className="toast-action" /> : undefined}
+          pending={pending}
+          onAction={handleMultiAction}
+          onDismiss={onDismiss}
+        />
       </Toast.Content>
     </Toast.Root>
   );

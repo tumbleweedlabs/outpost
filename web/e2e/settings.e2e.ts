@@ -2554,14 +2554,22 @@ test('Calendar decline dialog and multi-action restore toast stay distinct and o
   const calendarsResp = await context.request.get(origin + '/api/v1/calendars');
   const calendarID = ((await calendarsResp.json()) as { items: { id: string }[] }).items[0]!.id;
 
+  const base = new Date(Date.now() + 60 * 86_400_000);
+  base.setUTCHours(0, 0, 0, 0);
+  base.setUTCDate(base.getUTCDate() + ((8 - base.getUTCDay()) % 7));
+  const monYMD = base.toISOString().slice(0, 10);
+  const tueDate = new Date(base.getTime() + 86_400_000);
+  const tueYMD = tueDate.toISOString().slice(0, 10);
+  const tueCompact = tueYMD.replaceAll('-', '');
+
   const inviteIcal = [
     'BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Test//EN', 'METHOD:REQUEST',
     'BEGIN:VEVENT',
     'UID:surface-matrix-decline@example.com',
     'SEQUENCE:0',
-    'DTSTAMP:20270101T120000Z',
-    'DTSTART:20270316T100000Z',
-    'DTEND:20270316T110000Z',
+    'DTSTAMP:20260101T120000Z',
+    `DTSTART:${tueCompact}T100000Z`,
+    `DTEND:${tueCompact}T110000Z`,
     'SUMMARY:Surface Review Sync',
     'ORGANIZER;CN=Ada Organizer:mailto:ada@example.com',
     `ATTENDEE;CN=Alice;PARTSTAT=NEEDS-ACTION;RSVP=TRUE:mailto:${me}`,
@@ -2603,7 +2611,7 @@ test('Calendar decline dialog and multi-action restore toast stay distinct and o
   });
 
   await page.setViewportSize({ width: 1280, height: 850 });
-  await page.goto('/calendar?view=week&date=2027-03-15');
+  await page.goto(`/calendar?view=week&date=${monYMD}`);
   await page.getByRole('button', { name: 'Surface Review Sync', exact: true }).click();
   const details = page.getByRole('dialog', { name: 'Surface Review Sync' });
   await details.getByTestId('calendar-edit-rsvp').click();
@@ -2658,7 +2666,8 @@ test('Calendar decline dialog and multi-action restore toast stay distinct and o
   }
   expect(toastRadii.flat).not.toBe(toastRadii.inset);
 
-  // Phone layout check (390×844) in Light & Dark modes.
+  // Phone layout check (390×844) in Light & Dark modes: persistent restore toast,
+  // collapsed `<status> · Edit RSVP` row, and phone Decline dialog bottom sheet.
   await page.setViewportSize({ width: 390, height: 844 });
   await expect(page.locator('html')).toHaveAttribute('data-surface', 'phone');
   for (const mode of ['light', 'dark'] as const) {
@@ -2669,5 +2678,31 @@ test('Calendar decline dialog and multi-action restore toast stay distinct and o
     expect(box.x + box.width).toBeLessThanOrEqual(391);
     const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
     expect(overflow, `restore toast phone/${mode} overflow`).toBeLessThanOrEqual(1);
+  }
+
+  // Navigate to the restored event on phone and verify collapsed `<status> · Edit RSVP` + phone Decline sheet.
+  await restoreToast.getByRole('button', { name: 'Keep private' }).click();
+  await expect(restoreToast).toBeHidden();
+  await page.goto(`/calendar?view=day&date=${tueYMD}`);
+  await page.getByRole('button', { name: 'Surface Review Sync', exact: true }).click();
+  const phoneSheet = page.getByTestId('calendar-event-popover');
+  await expect(phoneSheet).toBeVisible();
+  for (const mode of ['light', 'dark'] as const) {
+    await page.evaluate((m) => { document.documentElement.dataset.mode = m; }, mode);
+    await expect(phoneSheet.getByTestId('calendar-rsvp-status')).toHaveText('You declined');
+    await expect(phoneSheet.getByTestId('calendar-edit-rsvp')).toBeVisible();
+    const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+    expect(overflow, `phone collapsed RSVP ${mode} overflow`).toBeLessThanOrEqual(1);
+  }
+  await phoneSheet.getByTestId('calendar-edit-rsvp').click();
+  await phoneSheet.getByRole('button', { name: 'Decline', exact: true }).click();
+  const phoneDecline = page.getByTestId('calendar-decline-dialog');
+  await expect(phoneDecline).toBeVisible();
+  for (const mode of ['light', 'dark'] as const) {
+    await page.evaluate((m) => { document.documentElement.dataset.mode = m; }, mode);
+    await expect(phoneDecline.getByTestId('calendar-decline-send')).toBeVisible();
+    await expect(phoneDecline.getByTestId('calendar-decline-silent')).toBeVisible();
+    const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+    expect(overflow, `phone decline sheet ${mode} overflow`).toBeLessThanOrEqual(1);
   }
 });

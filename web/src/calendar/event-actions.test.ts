@@ -17,6 +17,7 @@ import {
   getWritableCalendars,
   isAnsweredParticipation,
   isCalendarEventReadOnly,
+  needsDeclinePromptForScope,
   needsDeclinePromptOnDelete,
   needsRecurringResponseScope,
   resolveInvitationCalendarID,
@@ -378,11 +379,50 @@ describe('calendar event action rules', () => {
       organizer: 'me@example.com',
       attendee_statuses: [{ email: 'me@example.com', is_self: true, status: 'accepted' }],
     })).toBe(false);
+
+    // Scope-aware recurring delete: declined single occurrence switches to decline prompt when selecting "All events" on a non-declined series.
+    const declinedOcc = { ...receivedBase, participation: 'declined' as const };
+    expect(needsDeclinePromptForScope(declinedOcc, {
+      scoped: true,
+      scope: 'occurrence',
+      seriesParticipation: 'accepted',
+    })).toBe(false);
+    expect(needsDeclinePromptForScope(declinedOcc, {
+      scoped: true,
+      scope: 'series',
+      seriesParticipation: 'accepted',
+    })).toBe(true);
+    expect(needsDeclinePromptForScope(declinedOcc, {
+      scoped: true,
+      scope: 'series',
+      seriesParticipation: undefined,
+    })).toBe(true);
+    expect(needsDeclinePromptForScope(declinedOcc, {
+      scoped: true,
+      scope: 'series',
+      seriesParticipation: 'declined',
+    })).toBe(false);
   });
 
   it('disables notify decline choices when a local emailed invite has no outbound SMTP Mail Account', () => {
     // Synced calendars notify via provider, not local SMTP.
     expect(canNotifyOnLocalDecline({ providerSynced: true, accounts: [] })).toEqual({ canNotify: true });
+
+    // Server's exact receiving-account SMTP block takes precedence even if another account shares the address with SMTP enabled.
+    const blockedByServer = canNotifyOnLocalDecline({
+      providerSynced: false,
+      attendeeStatuses: [{ email: 'alice@example.test', is_self: true, status: 'accepted' }],
+      accounts: [
+        { id: 'acc-no-smtp', email: 'alice@example.test', has_smtp: false, state: 'active' },
+        { id: 'acc-smtp', email: 'alice@example.test', has_smtp: true, state: 'active' },
+      ],
+      identities: [
+        { id: 'id-1', account_id: 'acc-smtp', email: 'alice@example.test' },
+      ],
+      counterBlockedReason: 'Set up sending for alice@example.test in Mail settings to propose a new time.',
+    });
+    expect(blockedByServer.canNotify).toBe(false);
+    expect(blockedByServer.disabledReason).toContain('Set up sending for alice@example.test in Mail settings to notify the organizer.');
 
     // Local invite with no Mail Accounts at all disables notify choices.
     const noAccounts = canNotifyOnLocalDecline({ providerSynced: false, accounts: [] });

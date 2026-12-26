@@ -5,6 +5,19 @@ import { admin, connectLocalBridgeMailAccount, expect, pickDate, pickTime, post,
 
 test.use({ preSeedAdmin: true });
 
+/** Returns a UTC date helper anchored on the Monday at least `minDaysAhead` days from today so RSVP E2E fixtures never expire. */
+function futureMonday(minDaysAhead = 60) {
+  const base = new Date(Date.now() + minDaysAhead * 86_400_000);
+  base.setUTCHours(0, 0, 0, 0);
+  const offsetToMonday = (8 - base.getUTCDay()) % 7;
+  base.setUTCDate(base.getUTCDate() + offsetToMonday);
+  return (dayOffset = 0) => {
+    const d = new Date(base.getTime() + dayOffset * 86_400_000);
+    const ymd = d.toISOString().slice(0, 10);
+    return { ymd, compact: ymd.replaceAll('-', '') };
+  };
+}
+
 // newEvent fills in a timed event with attendees and saves it.
 async function newEvent(page: Page, title: string, attendees: string) {
   await page.getByRole('button', { name: 'New event', exact: true }).click();
@@ -279,14 +292,17 @@ test('answers a recurring email invitation for this event only or all events and
     smtp_security: 'local_bridge',
   });
 
+  const day = futureMonday(60);
+  const week1 = day(0);
+  const week2 = day(7);
   const recurringInvite = [
     'BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Test//EN', 'METHOD:REQUEST',
     'BEGIN:VEVENT',
     'UID:weekly-standup-rsvp@example.com',
     'SEQUENCE:0',
-    'DTSTAMP:20270101T120000Z',
-    'DTSTART:20270315T100000Z',
-    'DTEND:20270315T110000Z',
+    'DTSTAMP:20260101T120000Z',
+    `DTSTART:${week1.compact}T100000Z`,
+    `DTEND:${week1.compact}T110000Z`,
     'RRULE:FREQ=WEEKLY;COUNT=3',
     'SUMMARY:Weekly standup',
     'ORGANIZER;CN=Ada Organizer:mailto:ada@example.com',
@@ -356,7 +372,7 @@ test('answers a recurring email invitation for this event only or all events and
   });
 
   try {
-    await page.goto('/calendar?view=agenda&date=2027-03-15');
+    await page.goto(`/calendar?view=agenda&date=${week1.ymd}`);
     await page.getByRole('button', { name: 'Weekly standup', exact: true }).first().click();
 
     const details = page.getByRole('dialog', { name: 'Weekly standup' });
@@ -365,7 +381,7 @@ test('answers a recurring email invitation for this event only or all events and
     await expect(attendees.getByRole('listitem').filter({ hasText: 'bob@example.com' })).toContainText('Maybe');
     await expect(attendees.getByRole('listitem').filter({ hasText: 'cy@example.com' })).toContainText('Pending');
     await expect(attendees.getByRole('listitem').filter({ hasText: me })).toContainText('Accepted');
-    expect(requestedRecurrenceIDs).toContain('2027-03-15T10:00:00Z');
+    expect(requestedRecurrenceIDs).toContain(`${week1.ymd}T10:00:00Z`);
 
     const rsvpStatus = details.getByTestId('calendar-rsvp-status');
     await expect(rsvpStatus).toHaveText("You're going");
@@ -395,7 +411,7 @@ test('answers a recurring email invitation for this event only or all events and
     expect(submittedResponses[0]).toEqual({
       status: 'declined',
       scope: 'occurrence',
-      recurrence_id: '2027-03-15T10:00:00Z',
+      recurrence_id: `${week1.ymd}T10:00:00Z`,
       notify: true,
     });
 
@@ -405,11 +421,11 @@ test('answers a recurring email invitation for this event only or all events and
     expect(secondReply.data).toContain('RECURRENCE-ID');
     expect(secondReply.data).toMatch(/PARTSTAT=(3D)?DECLINED/);
 
-    // Mar 15 occurrence is cleared off the grid, while Mar 22 occurrence stays live and Accepted.
-    const mar15Day = page.locator('.calendar-agenda > div', {
-      has: page.locator('h3 time[datetime="2027-03-15"]'),
+    // Week 1 occurrence is cleared off the grid, while Week 2 occurrence stays live and Accepted.
+    const week1Day = page.locator('.calendar-agenda > div', {
+      has: page.locator(`h3 time[datetime="${week1.ymd}"]`),
     });
-    await expect(mar15Day.getByRole('button', { name: 'Weekly standup', exact: true })).toHaveCount(0);
+    await expect(week1Day.getByRole('button', { name: 'Weekly standup', exact: true })).toHaveCount(0);
 
     // Click Undo on the decline toast -> restores occurrence 1 as declined and shows persistent restore toast.
     await page.getByTestId('toast').filter({ hasText: 'Moved "Weekly standup" to Trash' })
@@ -421,6 +437,23 @@ test('answers a recurring email invitation for this event only or all events and
     await expect(restoreToast.getByRole('button', { name: 'Maybe' })).toBeVisible();
     await expect(restoreToast.getByRole('button', { name: 'Keep private' })).toBeVisible();
 
+    // Scope-aware recurring delete: opening the declined occurrence and clicking Move to Trash
+    // starts with plain Trash for "This event only", then switching to "All events" (series is still Accepted)
+    // switches immediately into the Outlook-style decline dialog instead of silently deleting the series.
+    await week1Day.getByRole('button', { name: 'Weekly standup', exact: true }).click();
+    await expect(details.getByTestId('calendar-rsvp-status')).toHaveText('You declined');
+    await details.getByRole('button', { name: 'Move to Trash' }).click();
+    const scopeDeleteDialog = page.getByRole('dialog', { name: 'Move recurring event to Trash?' });
+    await expect(scopeDeleteDialog).toBeVisible();
+    await expect(scopeDeleteDialog.getByRole('radio', { name: 'This event only' })).toBeChecked();
+    await scopeDeleteDialog.getByRole('radio', { name: 'All events' }).click();
+    const switchedDecline = page.getByTestId('calendar-decline-dialog');
+    await expect(switchedDecline).toBeVisible();
+    await expect(switchedDecline.getByRole('radio', { name: 'All events' })).toBeChecked();
+    await expect(switchedDecline.getByTestId('calendar-decline-send')).toBeVisible();
+    await switchedDecline.getByRole('button', { name: 'Cancel' }).click();
+    await details.getByRole('button', { name: 'Close' }).click();
+
     // Choosing Maybe on the restore toast sends single-occurrence tentative reply and closes the toast.
     await restoreToast.getByRole('button', { name: 'Maybe' }).click();
     await expect(restoreToast).toBeHidden();
@@ -430,7 +463,7 @@ test('answers a recurring email invitation for this event only or all events and
     expect(thirdReply.data).toMatch(/PARTSTAT=(3D)?TENTATIVE/);
 
     // Check occurrence 2 (next week): Alice is still Accepted there ("You're going").
-    await page.goto('/calendar?view=agenda&date=2027-03-22');
+    await page.goto(`/calendar?view=agenda&date=${week2.ymd}`);
     await page.getByRole('button', { name: 'Weekly standup', exact: true }).first().click();
     const occ2 = page.getByRole('dialog', { name: 'Weekly standup' });
     await expect(occ2.getByTestId('calendar-rsvp-status')).toHaveText("You're going");
@@ -452,7 +485,7 @@ test('answers a recurring email invitation for this event only or all events and
     });
 
     // Occurrence 1 now reflects the series-wide Maybe answer as well.
-    await page.goto('/calendar?view=agenda&date=2027-03-15');
+    await page.goto(`/calendar?view=agenda&date=${week1.ymd}`);
     await page.getByRole('button', { name: 'Weekly standup', exact: true }).first().click();
     await expect(page.getByRole('dialog', { name: 'Weekly standup' })
       .getByTestId('calendar-attendee-statuses').getByRole('listitem').filter({ hasText: me }))
@@ -913,15 +946,20 @@ test('handles Outlook-style decline on delete with note, Keep private, already-d
   const calendarsResp = await context.request.get(origin + '/api/v1/calendars');
   const localCalID = ((await calendarsResp.json()) as { items: { id: string }[] }).items[0]!.id;
 
+  const day = futureMonday(60);
+  const mon = day(0);
+  const tue = day(1);
+  const wed = day(2);
+
   // Deliver two local emailed invitations: one we accept first, and one left unanswered (needs_action).
   const invite1Ical = [
     'BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Test//EN', 'METHOD:REQUEST',
     'BEGIN:VEVENT',
     'UID:delete-note-invite@example.com',
     'SEQUENCE:0',
-    'DTSTAMP:20270101T120000Z',
-    'DTSTART:20270316T100000Z',
-    'DTEND:20270316T110000Z',
+    'DTSTAMP:20260101T120000Z',
+    `DTSTART:${tue.compact}T100000Z`,
+    `DTEND:${tue.compact}T110000Z`,
     'SUMMARY:Product Q&A',
     'ORGANIZER;CN=Ada Organizer:mailto:ada@example.com',
     'ATTENDEE;CN=Ada Organizer;PARTSTAT=ACCEPTED:mailto:ada@example.com',
@@ -992,9 +1030,9 @@ test('handles Outlook-style decline on delete with note, Keep private, already-d
     'BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Test//EN',
     'BEGIN:VEVENT',
     'UID:caldav-unanswered-invite@example.test',
-    'DTSTAMP:20270301T090000Z',
-    'DTSTART:20270317T140000Z',
-    'DTEND:20270317T150000Z',
+    'DTSTAMP:20260301T090000Z',
+    `DTSTART:${wed.compact}T140000Z`,
+    `DTEND:${wed.compact}T150000Z`,
     'SUMMARY:CalDAV Planning',
     'ORGANIZER;CN=Sam:mailto:sam@example.test',
     `ATTENDEE;CN=Alice;PARTSTAT=NEEDS-ACTION;RSVP=TRUE:mailto:${caldavEmail}`,
@@ -1005,7 +1043,7 @@ test('handles Outlook-style decline on delete with note, Keep private, already-d
     icalendar: caldavInviteIcal,
   });
 
-  await page.goto('/calendar?view=week&date=2027-03-15');
+  await page.goto(`/calendar?view=week&date=${mon.ymd}`);
 
   // 1. Unanswered CalDAV Received Invitation displays Accept, Maybe, Decline directly (no Edit RSVP).
   await page.getByRole('button', { name: 'CalDAV Planning', exact: true }).click();

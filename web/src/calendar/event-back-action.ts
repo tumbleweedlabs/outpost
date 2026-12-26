@@ -36,6 +36,7 @@ export interface EventDialogBackInput {
   hasTimeChange: boolean;
   hasError: boolean;
   startAction?: EventStartAction;
+  declineOrigin?: 'rsvp' | 'delete';
 }
 
 export type EventDialogBackDecision =
@@ -88,7 +89,11 @@ export function resolveEventDialogBackAction(input: EventDialogBackInput): Event
     if (input.startAction === 'delete' || input.hasError) {
       return { kind: 'close-clean', clearDraft: false, rearmBack: false };
     }
-    return { kind: 'return-to-details', cancelledAction: 'respond', rearmBack: false };
+    return {
+      kind: 'return-to-details',
+      cancelledAction: input.declineOrigin === 'delete' ? 'delete' : 'respond',
+      rearmBack: false,
+    };
   }
 
   if (input.mode === 'delete') {

@@ -71,6 +71,7 @@ import {
   getDefaultCalendarID,
   getWritableCalendars,
   isAnsweredParticipation,
+  needsDeclinePromptForScope,
   needsDeclinePromptOnDelete,
   needsRecurringResponseScope,
   selfParticipationStatusLabel,
@@ -478,7 +479,7 @@ function InvitationResponse({
 }
 
 export function EventDialog({ selection, createTime, createDetails, timeChange, anchor, startAction, restoredDraft, seedTitle, seedDescription, seedLinkedEmail, seedAllDay, seedTimezone, seedUrl, seedLocation, seedInferred, confirmingReplace, addToTasksExtra, userID, calendars, syncConnections, defaultCalendarID, preferencesSettled = true, date, timezone, timeZones,
-  format, pending, error, onClose, onDraftEditorOpenChange, onSaved, onResponded, onDeclined, onDelete, save, retryKey }: {
+  format, pending, error, onClose, onDraftEditorOpenChange, onSaved, onResponded, onDeclined, onDelete, onDeleteDecline, save, retryKey }: {
   selection: CalendarEvent | 'new';
   /** The event card or row it opened from; its popover sits beside it. */
   anchor?: HTMLElement | null;
@@ -532,6 +533,8 @@ export function EventDialog({ selection, createTime, createDetails, timeChange, 
   onDeclined?: (result: { id: string; title: string; scope?: EventResponseScope; trashID?: string }) => void;
   /** Takes the event off the Calendar with an Undo toast; the page sends the delete. */
   onDelete: (item: PendingDelete) => void;
+  /** Awaits server-confirmed decline-on-delete so failures keep the dialog and note open. */
+  onDeleteDecline?: (item: PendingDelete) => Promise<void>;
   save: (action: () => Promise<void>, scope?: 'response') => Promise<void>;
   retryKey: (body: object) => string;
 }) {
@@ -697,6 +700,14 @@ export function EventDialog({ selection, createTime, createDetails, timeChange, 
   // may be the User's own, so the save still asks.
   const organizer = mode === 'create' || mode === 'quick' ? undefined : snapshot?.organizer;
   const { senders, ownEmails, accounts: mailAccounts, identities: mailIdentities, failed: sendersFailed } = useInvitationSenders(userID, organizer);
+  const eventIsReceived = Boolean(event && isReceivedInvitation(event, ownEmails));
+  const seriesDetails = useQuery({
+    queryKey: ['calendar', userID, 'event', eventID] as const,
+    enabled: Boolean(eventID && recurrenceID && event?.recurring && eventIsReceived),
+    refetchOnMount: 'always',
+    queryFn: ({ signal }) => getCalendarEvent(eventID, signal),
+  });
+  const seriesParticipation = seriesDetails.data?.participation;
   const snapshotIsReceived = snapshot ? isReceivedInvitation(snapshot, ownEmails) : false;
   const declineTarget = snapshot ?? event;
   const localDeclineNotify = canNotifyOnLocalDecline({
@@ -1195,6 +1206,7 @@ export function EventDialog({ selection, createTime, createDetails, timeChange, 
     const target = snapshot ?? event;
     if (!target || pending) return;
     if (notify && !canNotifyDecline) return;
+    const currentETag = (event?.id === target.id ? event.etag : undefined) ?? target.etag;
     const effectiveScope: EventResponseScope | undefined = target.recurring
       ? (recurrenceID ? declineScope : 'series')
       : undefined;
@@ -1205,7 +1217,6 @@ export function EventDialog({ selection, createTime, createDetails, timeChange, 
     const idempotencyKey = retryKey({
       kind: declineOrigin,
       id: target.id,
-      etag: target.etag,
       scope: effectiveScope,
       recurrenceID: effectiveScope === 'occurrence' ? recurrenceID : undefined,
       decline: declineOptions,
@@ -1215,9 +1226,9 @@ export function EventDialog({ selection, createTime, createDetails, timeChange, 
     });
 
     if (declineOrigin === 'delete') {
-      onDelete({
+      const deletePayload: PendingDelete = {
         id: target.id,
-        etag: target.etag,
+        etag: currentETag,
         title: target.summary,
         ...(effectiveScope ? { scope: effectiveScope } : {}),
         ...(effectiveScope === 'occurrence' && recurrenceID ? { recurrenceID } : {}),
@@ -1226,7 +1237,14 @@ export function EventDialog({ selection, createTime, createDetails, timeChange, 
           : {}),
         decline: declineOptions,
         idempotencyKey,
-      });
+      };
+      if (onDeleteDecline) {
+        void save(async () => {
+          await onDeleteDecline(deletePayload);
+        }, 'response');
+      } else {
+        onDelete(deletePayload);
+      }
       return;
     }
 
@@ -1236,7 +1254,7 @@ export function EventDialog({ selection, createTime, createDetails, timeChange, 
         params: {
           path: { id: target.id },
           header: {
-            'If-Match': target.etag,
+            'If-Match': currentETag,
             'Idempotency-Key': idempotencyKey,
           },
         },
@@ -1496,6 +1514,7 @@ export function EventDialog({ selection, createTime, createDetails, timeChange, 
       hasTimeChange: Boolean(timeChange),
       hasError: Boolean(error),
       startAction,
+      declineOrigin,
     });
 
     switch (decision.kind) {
@@ -2036,7 +2055,28 @@ export function EventDialog({ selection, createTime, createDetails, timeChange, 
             {(mode === 'editScope' || (mode === 'delete' && scoped)) && (
               <RecurrenceScopeField
                 scope={scope}
-                onChange={setScope}
+                onChange={(nextScope) => {
+                  setScope(nextScope);
+                  if (
+                    mode === 'delete'
+                    && snapshot
+                    && snapshotIsReceived
+                    && (nextScope === 'occurrence' || nextScope === 'series')
+                    && needsDeclinePromptForScope(snapshot, {
+                      scoped: true,
+                      scope: nextScope,
+                      seriesParticipation,
+                      extraSelfEmails: ownEmails,
+                    })
+                  ) {
+                    setDeclineOrigin('delete');
+                    setDeclineScope(nextScope);
+                    setShowDeclineNote(false);
+                    setDeclineNote('');
+                    setDeclineFollowingTasks('keep');
+                    setMode('decline');
+                  }
+                }}
                 seriesLocked={seriesLocked}
                 receivedInvitation={mode === 'delete' && snapshotIsReceived}
               />
@@ -2057,6 +2097,21 @@ export function EventDialog({ selection, createTime, createDetails, timeChange, 
                     onChange={(nextScope) => {
                       if (nextScope === 'occurrence' || nextScope === 'series') {
                         setDeclineScope(nextScope);
+                        setScope(nextScope);
+                        if (
+                          declineOrigin === 'delete'
+                          && snapshot
+                          && !needsDeclinePromptForScope(snapshot, {
+                            scoped: true,
+                            scope: nextScope,
+                            seriesParticipation,
+                            extraSelfEmails: ownEmails,
+                          })
+                        ) {
+                          setShowDeclineNote(false);
+                          setDeclineNote('');
+                          setMode('delete');
+                        }
                       }
                     }}
                     receivedInvitation

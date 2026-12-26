@@ -217,7 +217,7 @@ describe('shared global toast primitive', () => {
     expect(active.has(restoreID)).toBe(true);
   });
 
-  it('renders multi-action toast markup with all inline actions and explicit Dismiss notice button', () => {
+  it('renders single- and multi-action toast markup through shared ToastBody with explicit Dismiss notice button', () => {
     const html = renderToStaticMarkup(
       <ToastBody
         title="Restored. You'd declined this."
@@ -232,10 +232,24 @@ describe('shared global toast primitive', () => {
     );
 
     expect(html).toContain('Restored. You&#x27;d declined this.');
+    expect(html).toContain('class="toast-header"');
     expect(html).toContain('class="toast-actions"');
     expect(html).toContain('>Accept</button>');
     expect(html).toContain('>Maybe</button>');
     expect(html).toContain('data-variant="subtle">Keep private</button>');
     expect(html).toContain('aria-label="Dismiss notice"');
+
+    // A 1-item actions array uses the same stacked toast-header + toast-actions structure consistently.
+    const singleListHtml = renderToStaticMarkup(
+      <ToastBody
+        title="Restored"
+        tone="neutral"
+        actions={[{ label: 'Accept', onClick: () => {} }]}
+        onDismiss={() => {}}
+      />,
+    );
+    expect(singleListHtml).toContain('class="toast-header"');
+    expect(singleListHtml).toContain('class="toast-actions"');
+    expect(singleListHtml).toContain('>Accept</button>');
   });
 });
