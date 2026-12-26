@@ -318,9 +318,13 @@ func (s *Service) overwriteRemoteTx(ctx context.Context, q *sqlcgen.Queries, row
 		return httpx.NewProblem(403, "read_only_calendar", "Outpost may not change this provider Calendar. Allow changes to it, or keep the edit as a separate event.")
 	}
 	calendarID := collection.CalendarID.String
-	etag := ""
+	var (
+		etag      string
+		davObj    sqlcgen.DavObject
+		hasDAVObj bool
+	)
 	if object, err := q.GetDAVObject(ctx, sqlcgen.GetDAVObjectParams{CollectionID: collection.ID, Href: row.Href}); err == nil {
-		etag = object.Etag
+		etag, davObj, hasDAVObj = object.Etag, object, true
 	} else if !errors.Is(err, sql.ErrNoRows) {
 		return err
 	}
@@ -345,7 +349,18 @@ func (s *Service) overwriteRemoteTx(ctx context.Context, q *sqlcgen.Queries, row
 	// The local writes below must not queue uploads of their own: the one
 	// upload is queued explicitly against the member and version the conflict
 	// shows.
-	push := davPushSpec{Href: row.Href, BaseEtag: etag, Op: row.LocalOp, Ical: row.LocalIcal, Summary: row.Summary, EventID: row.EventID}
+	push := davPushSpec{
+		Href:         row.Href,
+		BaseEtag:     etag,
+		Op:           row.LocalOp,
+		Ical:         row.LocalIcal,
+		Summary:      row.Summary,
+		EventID:      row.EventID,
+		Quiet:        !row.Notify,
+		Comment:      row.Comment,
+		IsDecline:    row.IsDecline,
+		RecurrenceID: row.RecurrenceID,
+	}
 	if row.LocalOp == PushDelete {
 		if event.ID != "" {
 			if err := s.calendar.DeleteEventTx(ctx, q, calendar.OriginProviderMirror(), event); err != nil {
@@ -361,6 +376,77 @@ func (s *Service) overwriteRemoteTx(ctx context.Context, q *sqlcgen.Queries, row
 	payload, err := calendar.Inspect(row.LocalIcal)
 	if err != nil {
 		return calendar.FieldsError(err)
+	}
+	if row.IsDecline {
+		// "Keep mine" for a declined-to-Trash conflict updates the linked Trash
+		// copy in place without inserting a duplicate live event, and re-queues
+		// the decline push preserving notify, comment, and is_decline.
+		var trashed sqlcgen.CalendarEventTrash
+		hasTrash := false
+		if hasDAVObj && davObj.TrashEventID.Valid {
+			if tRow, terr := q.GetTrashedDeclinedEventByID(ctx, sqlcgen.GetTrashedDeclinedEventByIDParams{
+				WorkspaceID: row.WorkspaceID,
+				ID:          davObj.TrashEventID.String,
+				CalendarID:  collection.CalendarID,
+				Cutoff:      s.trashCutoff(),
+			}); terr == nil {
+				trashed, hasTrash = tRow, true
+			} else if !errors.Is(terr, sql.ErrNoRows) {
+				return terr
+			}
+		}
+		if !hasTrash && row.EventID != "" {
+			if tRow, terr := q.GetTrashedDeclinedEventByID(ctx, sqlcgen.GetTrashedDeclinedEventByIDParams{
+				WorkspaceID: row.WorkspaceID,
+				ID:          row.EventID,
+				CalendarID:  collection.CalendarID,
+				Cutoff:      s.trashCutoff(),
+			}); terr == nil {
+				trashed, hasTrash = tRow, true
+			} else if !errors.Is(terr, sql.ErrNoRows) {
+				return terr
+			}
+		}
+		if !hasTrash {
+			if tRow, terr := q.FindTrashedDeclinedEventByCalendarUID(ctx, sqlcgen.FindTrashedDeclinedEventByCalendarUIDParams{
+				WorkspaceID: row.WorkspaceID,
+				CalendarID:  collection.CalendarID,
+				Uid:         payload.UID,
+				Cutoff:      s.trashCutoff(),
+			}); terr == nil {
+				trashed, hasTrash = tRow, true
+			} else if !errors.Is(terr, sql.ErrNoRows) {
+				return terr
+			}
+		}
+		if hasTrash {
+			if err := s.updateTrashedDeclineTx(ctx, q, row.WorkspaceID, trashed.ID, payload, ""); err != nil {
+				return err
+			}
+			if hasDAVObj {
+				if err := q.LinkDAVObjectTrash(ctx, sqlcgen.LinkDAVObjectTrashParams{
+					CollectionID: collection.ID,
+					Href:         row.Href,
+					TrashEventID: sql.NullString{String: trashed.ID, Valid: true},
+				}); err != nil {
+					return err
+				}
+			}
+			push.EventID, push.Ical, push.Summary = trashed.ID, payload.Raw, payload.Summary
+			return s.savePush(ctx, q, collection, push)
+		}
+		if event.ID != "" {
+			event, err = s.calendar.ReplaceEventTx(ctx, q, calendar.OriginProviderMirror(), event, calendarID, payload)
+			if err != nil {
+				return err
+			}
+			push.EventID, push.Ical, push.Summary = event.ID, event.Ical, event.Summary
+			return s.savePush(ctx, q, collection, push)
+		}
+		// Trash row was already permanently purged: re-queue the decline push
+		// without inserting a duplicate live event.
+		push.Ical, push.Summary = payload.Raw, payload.Summary
+		return s.savePush(ctx, q, collection, push)
 	}
 	if event.ID != "" {
 		event, err = s.calendar.ReplaceEventTx(ctx, q, calendar.OriginProviderMirror(), event, calendarID, payload)

@@ -164,8 +164,8 @@ func (q *Queries) CreateDAVConnection(ctx context.Context, arg CreateDAVConnecti
 
 const createSyncConflict = `-- name: CreateSyncConflict :exec
 INSERT INTO sync_conflicts (id, workspace_id, connection_id, collection_id, href, item_kind, event_id, summary, reason, detail,
-    local_op, local_ical, remote_ical, remote_etag, created_at)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    local_op, local_ical, remote_ical, remote_etag, notify, comment, is_decline, recurrence_id, created_at)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 `
 
 type CreateSyncConflictParams struct {
@@ -183,6 +183,10 @@ type CreateSyncConflictParams struct {
 	LocalIcal    string `json:"local_ical"`
 	RemoteIcal   string `json:"remote_ical"`
 	RemoteEtag   string `json:"remote_etag"`
+	Notify       bool   `json:"notify"`
+	Comment      string `json:"comment"`
+	IsDecline    bool   `json:"is_decline"`
+	RecurrenceID string `json:"recurrence_id"`
 	CreatedAt    string `json:"created_at"`
 }
 
@@ -202,6 +206,10 @@ func (q *Queries) CreateSyncConflict(ctx context.Context, arg CreateSyncConflict
 		arg.LocalIcal,
 		arg.RemoteIcal,
 		arg.RemoteEtag,
+		arg.Notify,
+		arg.Comment,
+		arg.IsDecline,
+		arg.RecurrenceID,
 		arg.CreatedAt,
 	)
 	return err
@@ -618,7 +626,7 @@ func (q *Queries) GetCalendarAccountAddress(ctx context.Context, arg GetCalendar
 }
 
 const getCollectionPushForEvent = `-- name: GetCollectionPushForEvent :one
-SELECT collection_id, href, workspace_id, connection_id, event_id, op, base_etag, ical, summary, revision, attempts, next_attempt_at, error, updated_at, overrides, item_kind, create_sent, notify, comment, is_decline FROM dav_pushes WHERE collection_id = ? AND event_id = ? AND item_kind = 'event' LIMIT 1
+SELECT collection_id, href, workspace_id, connection_id, event_id, op, base_etag, ical, summary, revision, attempts, next_attempt_at, error, updated_at, overrides, item_kind, create_sent, notify, comment, is_decline, recurrence_id FROM dav_pushes WHERE collection_id = ? AND event_id = ? AND item_kind = 'event' LIMIT 1
 `
 
 type GetCollectionPushForEventParams struct {
@@ -650,12 +658,13 @@ func (q *Queries) GetCollectionPushForEvent(ctx context.Context, arg GetCollecti
 		&i.Notify,
 		&i.Comment,
 		&i.IsDecline,
+		&i.RecurrenceID,
 	)
 	return i, err
 }
 
 const getCollectionPushForItem = `-- name: GetCollectionPushForItem :one
-SELECT collection_id, href, workspace_id, connection_id, event_id, op, base_etag, ical, summary, revision, attempts, next_attempt_at, error, updated_at, overrides, item_kind, create_sent, notify, comment, is_decline FROM dav_pushes WHERE collection_id = ?1 AND item_kind = ?2
+SELECT collection_id, href, workspace_id, connection_id, event_id, op, base_etag, ical, summary, revision, attempts, next_attempt_at, error, updated_at, overrides, item_kind, create_sent, notify, comment, is_decline, recurrence_id FROM dav_pushes WHERE collection_id = ?1 AND item_kind = ?2
     AND event_id = ?3 LIMIT 1
 `
 
@@ -689,6 +698,7 @@ func (q *Queries) GetCollectionPushForItem(ctx context.Context, arg GetCollectio
 		&i.Notify,
 		&i.Comment,
 		&i.IsDecline,
+		&i.RecurrenceID,
 	)
 	return i, err
 }
@@ -1008,7 +1018,7 @@ func (q *Queries) GetDAVObjectForEvent(ctx context.Context, arg GetDAVObjectForE
 }
 
 const getDAVPush = `-- name: GetDAVPush :one
-SELECT collection_id, href, workspace_id, connection_id, event_id, op, base_etag, ical, summary, revision, attempts, next_attempt_at, error, updated_at, overrides, item_kind, create_sent, notify, comment, is_decline FROM dav_pushes WHERE collection_id = ? AND href = ?
+SELECT collection_id, href, workspace_id, connection_id, event_id, op, base_etag, ical, summary, revision, attempts, next_attempt_at, error, updated_at, overrides, item_kind, create_sent, notify, comment, is_decline, recurrence_id FROM dav_pushes WHERE collection_id = ? AND href = ?
 `
 
 type GetDAVPushParams struct {
@@ -1040,12 +1050,13 @@ func (q *Queries) GetDAVPush(ctx context.Context, arg GetDAVPushParams) (DavPush
 		&i.Notify,
 		&i.Comment,
 		&i.IsDecline,
+		&i.RecurrenceID,
 	)
 	return i, err
 }
 
 const getDAVPushForEvent = `-- name: GetDAVPushForEvent :one
-SELECT collection_id, href, workspace_id, connection_id, event_id, op, base_etag, ical, summary, revision, attempts, next_attempt_at, error, updated_at, overrides, item_kind, create_sent, notify, comment, is_decline FROM dav_pushes WHERE workspace_id = ? AND event_id = ? AND item_kind = 'event' ORDER BY updated_at DESC LIMIT 1
+SELECT collection_id, href, workspace_id, connection_id, event_id, op, base_etag, ical, summary, revision, attempts, next_attempt_at, error, updated_at, overrides, item_kind, create_sent, notify, comment, is_decline, recurrence_id FROM dav_pushes WHERE workspace_id = ? AND event_id = ? AND item_kind = 'event' ORDER BY updated_at DESC LIMIT 1
 `
 
 type GetDAVPushForEventParams struct {
@@ -1077,6 +1088,7 @@ func (q *Queries) GetDAVPushForEvent(ctx context.Context, arg GetDAVPushForEvent
 		&i.Notify,
 		&i.Comment,
 		&i.IsDecline,
+		&i.RecurrenceID,
 	)
 	return i, err
 }
@@ -1110,7 +1122,7 @@ func (q *Queries) GetLinkedMailAccountColorForDAVConnection(ctx context.Context,
 }
 
 const getSyncConflict = `-- name: GetSyncConflict :one
-SELECT id, workspace_id, connection_id, collection_id, href, event_id, summary, reason, detail, local_op, local_ical, remote_ical, remote_etag, created_at, version, item_kind FROM sync_conflicts WHERE workspace_id = ? AND id = ?
+SELECT id, workspace_id, connection_id, collection_id, href, event_id, summary, reason, detail, local_op, local_ical, remote_ical, remote_etag, created_at, version, item_kind, notify, comment, is_decline, recurrence_id FROM sync_conflicts WHERE workspace_id = ? AND id = ?
 `
 
 type GetSyncConflictParams struct {
@@ -1138,6 +1150,10 @@ func (q *Queries) GetSyncConflict(ctx context.Context, arg GetSyncConflictParams
 		&i.CreatedAt,
 		&i.Version,
 		&i.ItemKind,
+		&i.Notify,
+		&i.Comment,
+		&i.IsDecline,
+		&i.RecurrenceID,
 	)
 	return i, err
 }
@@ -1399,7 +1415,7 @@ func (q *Queries) ListAddressBookGroupIDs(ctx context.Context, arg ListAddressBo
 }
 
 const listCollectionPushes = `-- name: ListCollectionPushes :many
-SELECT collection_id, href, workspace_id, connection_id, event_id, op, base_etag, ical, summary, revision, attempts, next_attempt_at, error, updated_at, overrides, item_kind, create_sent, notify, comment, is_decline FROM dav_pushes WHERE collection_id = ?
+SELECT collection_id, href, workspace_id, connection_id, event_id, op, base_etag, ical, summary, revision, attempts, next_attempt_at, error, updated_at, overrides, item_kind, create_sent, notify, comment, is_decline, recurrence_id FROM dav_pushes WHERE collection_id = ?
 `
 
 func (q *Queries) ListCollectionPushes(ctx context.Context, collectionID string) ([]DavPush, error) {
@@ -1432,6 +1448,7 @@ func (q *Queries) ListCollectionPushes(ctx context.Context, collectionID string)
 			&i.Notify,
 			&i.Comment,
 			&i.IsDecline,
+			&i.RecurrenceID,
 		); err != nil {
 			return nil, err
 		}
@@ -1757,7 +1774,7 @@ func (q *Queries) ListDueDAVConnections(ctx context.Context, arg ListDueDAVConne
 }
 
 const listDueDAVPushes = `-- name: ListDueDAVPushes :many
-SELECT collection_id, href, workspace_id, connection_id, event_id, op, base_etag, ical, summary, revision, attempts, next_attempt_at, error, updated_at, overrides, item_kind, create_sent, notify, comment, is_decline FROM dav_pushes WHERE connection_id = ? AND next_attempt_at <= ?
+SELECT collection_id, href, workspace_id, connection_id, event_id, op, base_etag, ical, summary, revision, attempts, next_attempt_at, error, updated_at, overrides, item_kind, create_sent, notify, comment, is_decline, recurrence_id FROM dav_pushes WHERE connection_id = ? AND next_attempt_at <= ?
 `
 
 type ListDueDAVPushesParams struct {
@@ -1795,6 +1812,7 @@ func (q *Queries) ListDueDAVPushes(ctx context.Context, arg ListDueDAVPushesPara
 			&i.Notify,
 			&i.Comment,
 			&i.IsDecline,
+			&i.RecurrenceID,
 		); err != nil {
 			return nil, err
 		}
@@ -1810,7 +1828,7 @@ func (q *Queries) ListDueDAVPushes(ctx context.Context, arg ListDueDAVPushesPara
 }
 
 const listSyncConflicts = `-- name: ListSyncConflicts :many
-SELECT id, workspace_id, connection_id, collection_id, href, event_id, summary, reason, detail, local_op, local_ical, remote_ical, remote_etag, created_at, version, item_kind FROM sync_conflicts WHERE workspace_id = ?1 AND connection_id = ?2
+SELECT id, workspace_id, connection_id, collection_id, href, event_id, summary, reason, detail, local_op, local_ical, remote_ical, remote_etag, created_at, version, item_kind, notify, comment, is_decline, recurrence_id FROM sync_conflicts WHERE workspace_id = ?1 AND connection_id = ?2
     AND id > ?3
 ORDER BY id LIMIT ?4
 `
@@ -1853,6 +1871,10 @@ func (q *Queries) ListSyncConflicts(ctx context.Context, arg ListSyncConflictsPa
 			&i.CreatedAt,
 			&i.Version,
 			&i.ItemKind,
+			&i.Notify,
+			&i.Comment,
+			&i.IsDecline,
+			&i.RecurrenceID,
 		); err != nil {
 			return nil, err
 		}
@@ -2065,6 +2087,27 @@ func (q *Queries) MarkDAVPushCreateSent(ctx context.Context, arg MarkDAVPushCrea
 	return err
 }
 
+const markDAVPushDecline = `-- name: MarkDAVPushDecline :exec
+UPDATE dav_pushes
+SET is_decline = TRUE
+WHERE collection_id = ?1
+  AND href = ?2
+  AND op = 'put'
+`
+
+type MarkDAVPushDeclineParams struct {
+	CollectionID string `json:"collection_id"`
+	Href         string `json:"href"`
+}
+
+// MarkDAVPushDecline marks an already-queued PUT push for an event moving into
+// decline Trash locally so a subsequent 412 or pull never resurrects a live
+// duplicate beside Calendar Trash.
+func (q *Queries) MarkDAVPushDecline(ctx context.Context, arg MarkDAVPushDeclineParams) error {
+	_, err := q.db.ExecContext(ctx, markDAVPushDecline, arg.CollectionID, arg.Href)
+	return err
+}
+
 const moveDAVPush = `-- name: MoveDAVPush :execrows
 UPDATE OR IGNORE dav_pushes SET href = ?1
 WHERE collection_id = ?2 AND href = ?3
@@ -2087,7 +2130,7 @@ func (q *Queries) MoveDAVPush(ctx context.Context, arg MoveDAVPushParams) (int64
 }
 
 const nextDuePush = `-- name: NextDuePush :one
-SELECT collection_id, href, workspace_id, connection_id, event_id, op, base_etag, ical, summary, revision, attempts, next_attempt_at, error, updated_at, overrides, item_kind, create_sent, notify, comment, is_decline FROM dav_pushes WHERE connection_id = ? AND next_attempt_at <= ?
+SELECT collection_id, href, workspace_id, connection_id, event_id, op, base_etag, ical, summary, revision, attempts, next_attempt_at, error, updated_at, overrides, item_kind, create_sent, notify, comment, is_decline, recurrence_id FROM dav_pushes WHERE connection_id = ? AND next_attempt_at <= ?
 ORDER BY item_kind = 'group', updated_at, collection_id, href LIMIT 1
 `
 
@@ -2122,6 +2165,7 @@ func (q *Queries) NextDuePush(ctx context.Context, arg NextDuePushParams) (DavPu
 		&i.Notify,
 		&i.Comment,
 		&i.IsDecline,
+		&i.RecurrenceID,
 	)
 	return i, err
 }
@@ -2178,7 +2222,10 @@ SET base_etag = ?1,
     error = '',
     next_attempt_at = ?4,
     updated_at = ?4
-WHERE collection_id = ?5 AND href = ?6
+WHERE collection_id = ?5
+  AND href = ?6
+  AND revision = ?7
+  AND is_decline = TRUE
 RETURNING overrides
 `
 
@@ -2189,11 +2236,12 @@ type RebaseDeclineDAVPushParams struct {
 	Now          string `json:"now"`
 	CollectionID string `json:"collection_id"`
 	Href         string `json:"href"`
+	Revision     int64  `json:"revision"`
 }
 
 // RebaseDeclineDAVPush re-targets an in-flight decline push onto a newer
-// provider version (after a 412 or incoming organizer edit), preserving
-// notify, comment, and is_decline durably across retries and restarts.
+// provider version (after a 412 or incoming organizer edit), guarded by
+// revision and is_decline so a newer non-decline edit is never clobbered.
 func (q *Queries) RebaseDeclineDAVPush(ctx context.Context, arg RebaseDeclineDAVPushParams) (int64, error) {
 	row := q.db.QueryRowContext(ctx, rebaseDeclineDAVPush,
 		arg.BaseEtag,
@@ -2202,6 +2250,7 @@ func (q *Queries) RebaseDeclineDAVPush(ctx context.Context, arg RebaseDeclineDAV
 		arg.Now,
 		arg.CollectionID,
 		arg.Href,
+		arg.Revision,
 	)
 	var overrides int64
 	err := row.Scan(&overrides)
@@ -2946,12 +2995,13 @@ func (q *Queries) UpsertDAVObject(ctx context.Context, arg UpsertDAVObjectParams
 
 const upsertDAVPush = `-- name: UpsertDAVPush :exec
 INSERT INTO dav_pushes (collection_id, href, workspace_id, connection_id, item_kind, event_id, op, base_etag, ical, summary,
-    notify, comment, is_decline, next_attempt_at, updated_at)
+    notify, comment, is_decline, recurrence_id, next_attempt_at, updated_at)
 VALUES (?1, ?2, ?3, ?4, ?5, ?6,
     ?7, ?8, ?9, ?10,
-    ?11, ?12, ?13, ?14, ?14)
+    ?11, ?12, ?13, ?14, ?15, ?15)
 ON CONFLICT (collection_id, href) DO UPDATE SET item_kind = excluded.item_kind, event_id = excluded.event_id, op = excluded.op, ical = excluded.ical,
     summary = excluded.summary, notify = excluded.notify, comment = excluded.comment, is_decline = excluded.is_decline,
+    recurrence_id = excluded.recurrence_id,
     revision = dav_pushes.revision + 1, attempts = 0, overrides = 0, error = '',
     next_attempt_at = excluded.next_attempt_at, updated_at = excluded.updated_at
 `
@@ -2970,6 +3020,7 @@ type UpsertDAVPushParams struct {
 	Notify       bool   `json:"notify"`
 	Comment      string `json:"comment"`
 	IsDecline    bool   `json:"is_decline"`
+	RecurrenceID string `json:"recurrence_id"`
 	Now          string `json:"now"`
 }
 
@@ -2988,6 +3039,7 @@ func (q *Queries) UpsertDAVPush(ctx context.Context, arg UpsertDAVPushParams) er
 		arg.Notify,
 		arg.Comment,
 		arg.IsDecline,
+		arg.RecurrenceID,
 		arg.Now,
 	)
 	return err

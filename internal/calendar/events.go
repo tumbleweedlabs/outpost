@@ -496,9 +496,10 @@ func (s *Service) DeleteEventWithOptions(ctx context.Context, p *authctx.Princip
 						return err
 					}
 					if err := s.outbox.OnEventDeclineTx(ctx, q, updated, EventDeclinePushOptions{
-						Notify:  opts.Decline.shouldNotify(),
-						Comment: strings.TrimSpace(opts.Decline.Comment),
-						ToTrash: false,
+						Notify:       opts.Decline.shouldNotify(),
+						Comment:      strings.TrimSpace(opts.Decline.Comment),
+						ToTrash:      false,
+						RecurrenceID: validatedScope.RecurrenceID,
 					}); err != nil {
 						return err
 					}
@@ -521,9 +522,10 @@ func (s *Service) DeleteEventWithOptions(ctx context.Context, p *authctx.Princip
 						return err
 					}
 					if err := s.outbox.OnEventDeclineTx(ctx, q, updated, EventDeclinePushOptions{
-						Notify:  opts.Decline.shouldNotify(),
-						Comment: strings.TrimSpace(opts.Decline.Comment),
-						ToTrash: false,
+						Notify:       opts.Decline.shouldNotify(),
+						Comment:      strings.TrimSpace(opts.Decline.Comment),
+						ToTrash:      false,
+						RecurrenceID: validatedScope.RecurrenceID,
 					}); err != nil {
 						return err
 					}
@@ -754,9 +756,10 @@ func (s *Service) RespondToEventWithOptions(ctx context.Context, p *authctx.Prin
 							return err
 						}
 						if err := s.outbox.OnEventDeclineTx(ctx, q, result, EventDeclinePushOptions{
-							Notify:  opts.Decline.shouldNotify(),
-							Comment: strings.TrimSpace(opts.Decline.Comment),
-							ToTrash: false,
+							Notify:       opts.Decline.shouldNotify(),
+							Comment:      strings.TrimSpace(opts.Decline.Comment),
+							ToTrash:      false,
+							RecurrenceID: scope.RecurrenceID,
 						}); err != nil {
 							return err
 						}

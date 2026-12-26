@@ -895,6 +895,9 @@ func (s *Service) applyRemoteObjectTx(ctx context.Context, q *sqlcgen.Queries, c
 				if event, err = s.calendar.InsertEventTx(ctx, q, calendar.OriginProviderMirror(), collection.WorkspaceID, calendarID, eventID, davName, payload); err != nil {
 					return false, err
 				}
+				if err := s.calendar.RestoreEventLinksTx(ctx, q, collection.WorkspaceID, event.ID, trashed.EmailLinkJson, trashed.InvitationJson, true); err != nil {
+					return false, err
+				}
 				attached[event.ID] = true
 				record.Kind, record.EventID = "event", sql.NullString{String: event.ID, Valid: true}
 				if err := q.UpsertDAVObject(ctx, record); err != nil {
@@ -908,10 +911,18 @@ func (s *Service) applyRemoteObjectTx(ctx context.Context, q *sqlcgen.Queries, c
 				}
 				return true, s.recordChangeTx(ctx, q, collection.WorkspaceID, "calendar_trash", trashed.ID, "", "", wsync.OpDelete)
 			}
-			// Still declined (or organizer updated details): update the trashed
-			// copy in place without putting it back on the live grid.
-			if trashed.Ical != payload.Raw || trashed.CancelledAt != "" {
-				if err := s.updateTrashedDeclineTx(ctx, q, collection.WorkspaceID, trashed.ID, payload, ""); err != nil {
+			// Still declined (or organizer updated/rescheduled and reset remote
+			// PARTSTAT to NEEDS-ACTION): update the trashed copy in place while
+			// preserving PARTSTAT=DECLINED so restore and later plain delete
+			// continue recognizing the invite as declined.
+			storedPayload := payload
+			if accountAddress != "" && remotePart != "" && remotePart != calendar.ParticipationDeclined {
+				if declinedPayload, derr := calendar.Respond(payload.Raw, accountAddress, calendar.ParticipationDeclined); derr == nil {
+					storedPayload = declinedPayload
+				}
+			}
+			if trashed.Ical != storedPayload.Raw || trashed.CancelledAt != "" {
+				if err := s.updateTrashedDeclineTx(ctx, q, collection.WorkspaceID, trashed.ID, storedPayload, ""); err != nil {
 					return false, err
 				}
 			}

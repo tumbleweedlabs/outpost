@@ -474,6 +474,7 @@ type DavPush struct {
 	Notify        bool   `json:"notify"`
 	Comment       string `json:"comment"`
 	IsDecline     bool   `json:"is_decline"`
+	RecurrenceID  string `json:"recurrence_id"`
 }
 
 type DriveFolderLayout struct {
@@ -1718,6 +1719,10 @@ type SyncConflict struct {
 	CreatedAt    string `json:"created_at"`
 	Version      int64  `json:"version"`
 	ItemKind     string `json:"item_kind"`
+	Notify       bool   `json:"notify"`
+	Comment      string `json:"comment"`
+	IsDecline    bool   `json:"is_decline"`
+	RecurrenceID string `json:"recurrence_id"`
 }
 
 type SyncConnection struct {

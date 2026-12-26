@@ -1102,6 +1102,18 @@ func (s *Service) restorePartialTrashEventTx(
 	return restored, nil
 }
 
+// RestoreEventLinksTx restores private email link and optional local invitation
+// reply metadata from a Calendar Trash row onto restoredEventID inside the
+// caller's write transaction.
+func (s *Service) RestoreEventLinksTx(
+	ctx context.Context,
+	q *sqlcgen.Queries,
+	workspace, restoredEventID, emailLinkJSON, invitationJSON string,
+	restoreInvitation bool,
+) error {
+	return s.restoreEventLinksTx(ctx, q, workspace, restoredEventID, emailLinkJSON, invitationJSON, restoreInvitation)
+}
+
 func (s *Service) restoreEventLinksTx(
 	ctx context.Context,
 	q *sqlcgen.Queries,

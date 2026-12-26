@@ -281,12 +281,13 @@ SELECT * FROM dav_pushes WHERE collection_id = sqlc.arg(collection_id) AND item_
 
 -- name: UpsertDAVPush :exec
 INSERT INTO dav_pushes (collection_id, href, workspace_id, connection_id, item_kind, event_id, op, base_etag, ical, summary,
-    notify, comment, is_decline, next_attempt_at, updated_at)
+    notify, comment, is_decline, recurrence_id, next_attempt_at, updated_at)
 VALUES (sqlc.arg(collection_id), sqlc.arg(href), sqlc.arg(workspace_id), sqlc.arg(connection_id), sqlc.arg(item_kind), sqlc.arg(event_id),
     sqlc.arg(op), sqlc.arg(base_etag), sqlc.arg(ical), sqlc.arg(summary),
-    sqlc.arg(notify), sqlc.arg(comment), sqlc.arg(is_decline), sqlc.arg(now), sqlc.arg(now))
+    sqlc.arg(notify), sqlc.arg(comment), sqlc.arg(is_decline), sqlc.arg(recurrence_id), sqlc.arg(now), sqlc.arg(now))
 ON CONFLICT (collection_id, href) DO UPDATE SET item_kind = excluded.item_kind, event_id = excluded.event_id, op = excluded.op, ical = excluded.ical,
     summary = excluded.summary, notify = excluded.notify, comment = excluded.comment, is_decline = excluded.is_decline,
+    recurrence_id = excluded.recurrence_id,
     revision = dav_pushes.revision + 1, attempts = 0, overrides = 0, error = '',
     next_attempt_at = excluded.next_attempt_at, updated_at = excluded.updated_at;
 
@@ -335,8 +336,8 @@ DELETE FROM dav_pushes WHERE collection_id = ?;
 
 -- name: CreateSyncConflict :exec
 INSERT INTO sync_conflicts (id, workspace_id, connection_id, collection_id, href, item_kind, event_id, summary, reason, detail,
-    local_op, local_ical, remote_ical, remote_etag, created_at)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+    local_op, local_ical, remote_ical, remote_etag, notify, comment, is_decline, recurrence_id, created_at)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
 
 -- name: ListSyncConflicts :many
 SELECT * FROM sync_conflicts WHERE workspace_id = sqlc.arg(workspace_id) AND connection_id = sqlc.arg(connection_id)
@@ -381,8 +382,8 @@ UPDATE dav_pushes SET base_etag = sqlc.arg(base_etag), overrides = overrides + 1
 WHERE collection_id = sqlc.arg(collection_id) AND href = sqlc.arg(href) RETURNING overrides;
 
 -- RebaseDeclineDAVPush re-targets an in-flight decline push onto a newer
--- provider version (after a 412 or incoming organizer edit), preserving
--- notify, comment, and is_decline durably across retries and restarts.
+-- provider version (after a 412 or incoming organizer edit), guarded by
+-- revision and is_decline so a newer non-decline edit is never clobbered.
 -- name: RebaseDeclineDAVPush :one
 UPDATE dav_pushes
 SET base_etag = sqlc.arg(base_etag),
@@ -393,8 +394,21 @@ SET base_etag = sqlc.arg(base_etag),
     error = '',
     next_attempt_at = sqlc.arg(now),
     updated_at = sqlc.arg(now)
-WHERE collection_id = sqlc.arg(collection_id) AND href = sqlc.arg(href)
+WHERE collection_id = sqlc.arg(collection_id)
+  AND href = sqlc.arg(href)
+  AND revision = sqlc.arg(revision)
+  AND is_decline = TRUE
 RETURNING overrides;
+
+-- MarkDAVPushDecline marks an already-queued PUT push for an event moving into
+-- decline Trash locally so a subsequent 412 or pull never resurrects a live
+-- duplicate beside Calendar Trash.
+-- name: MarkDAVPushDecline :exec
+UPDATE dav_pushes
+SET is_decline = TRUE
+WHERE collection_id = sqlc.arg(collection_id)
+  AND href = sqlc.arg(href)
+  AND op = 'put';
 
 -- name: UpdateDAVPushEventID :exec
 UPDATE dav_pushes SET event_id = sqlc.arg(new_event_id)

@@ -355,7 +355,7 @@ func TestCalDAVSyncedDeclineTransportAndLifecycleHTTP(t *testing.T) {
 		t.Fatalf("notify:true must omit Schedule-Reply: F, got %q", notifyWrites[0].ScheduleReply)
 	}
 	assertContains(t, notifyWrites[0].Body, "ATTENDEE;ROLE=REQ-PARTICIPANT;PARTSTAT=DECLINED:mailto:alice@provider.test")
-	assertContains(t, notifyWrites[0].Body, "COMMENT:Dentist appointment")
+	assertContains(t, notifyWrites[0].Body, "COMMENT;X-OUTPOST-RSVP=1:Dentist appointment")
 	if _, live := subscriptionEvents(t, f.syncFixture)["CalDAV Review"]; live {
 		t.Fatal("declined CalDAV invite must leave live calendar_events")
 	}
@@ -712,12 +712,293 @@ func TestSyncedDeclineDurable503And412RestartRetryHTTP(t *testing.T) {
 		}
 		assertContains(t, last.Body, "SUMMARY:Design Critique (Room C)")
 		assertContains(t, last.Body, "ATTENDEE;ROLE=REQ-PARTICIPANT;PARTSTAT=DECLINED:mailto:alice@provider.test")
-		assertContains(t, last.Body, "COMMENT:Flight delayed")
+		assertContains(t, last.Body, "COMMENT;X-OUTPOST-RSVP=1:Flight delayed")
 		if _, live := subscriptionEvents(t, f.syncFixture)["Design Critique (Room C)"]; live {
 			t.Fatal("CalDAV 412 rebase after restart must NOT resurrect declined event live")
 		}
 		if item, ok := findTrashItemByID(listCalendarTrashHTTP(t, f.syncFixture), evt.ID); !ok || item.Summary != "Design Critique (Room C)" {
 			t.Fatalf("trashed CalDAV copy should reflect organizer edit after 412 rebase: ok=%v item=%+v", ok, item)
+		}
+	})
+}
+
+func TestSyncedDeclineEdgeCasesHTTP(t *testing.T) {
+	t.Parallel()
+
+	t.Run("in-flight decline superseded by restore + Accept before 412 returns", func(t *testing.T) {
+		t.Parallel()
+		f := newTwoWayFixture(t)
+		f.provider.put("home", "race-accept.ics", caldavReceivedInvite("race-acc@other.test", "Race Accept", "20270601", "NEEDS-ACTION"))
+		f.syncNow(t, "succeeded")
+		evt := subscriptionEvents(t, f.syncFixture)["Race Accept"]
+
+		// Hold the first PUT to race-accept.ics: while the decline PUT is in
+		// flight, the organizer edits remotely (causing 412 on the in-flight
+		// decline) AND the user restores + clicks Accept locally (bumping
+		// dav_pushes.revision with is_decline=false).
+		started := make(chan struct{})
+		release := make(chan struct{})
+		hooked := false
+		f.provider.onWrite(func(member, _ string) {
+			if member != "race-accept.ics" || hooked {
+				return
+			}
+			hooked = true
+			close(started)
+			<-release
+		})
+		f.change(t, http.MethodPost, calendarEventsPath+"/"+evt.ID+"/response", evt.ETag, map[string]any{
+			"status":  "declined",
+			"notify":  false,
+			"comment": "Obsolete decline",
+		}, 200, "")
+		<-started
+
+		// Organizer bumps remote ETag (so in-flight decline gets 412), and user
+		// restores + Accepts locally while the decline is still paused in flight.
+		f.provider.put("home", "race-accept.ics", caldavReceivedInvite("race-acc@other.test", "Race Accept (Updated)", "20270601", "NEEDS-ACTION"))
+		restored := restoreCalendarTrashHTTP(t, f.syncFixture, evt.ID)
+		f.change(t, http.MethodPost, calendarEventsPath+"/"+restored.ID+"/response", restored.ETag, map[string]string{"status": "accepted"}, 200, "")
+		close(release)
+		f.awaitIdle(t)
+
+		// The obsolete decline's 412 MUST NOT have overwritten the live event
+		// back to declined or deleted the newer Accept push; the Accept settled
+		// on its own revision (producing an Accept conflict against the remote
+		// edit, never a declined event or a decline conflict).
+		if _, inTrash := findTrashItemByID(listCalendarTrashHTTP(t, f.syncFixture), evt.ID); inTrash {
+			t.Fatal("superseded decline must NOT leave event in Trash")
+		}
+		conflicts := f.conflicts(t)
+		if len(conflicts) != 1 {
+			t.Fatalf("expected 1 conflict for the newer Accept against organizer edit, got %+v", conflicts)
+		}
+		var localIcal string
+		var isDecline bool
+		if err := f.TI.DB.Reader().QueryRowContext(t.Context(), `SELECT local_ical, is_decline FROM sync_conflicts WHERE id = ?`, conflicts[0].ID).Scan(&localIcal, &isDecline); err != nil {
+			t.Fatal(err)
+		}
+		if isDecline || !strings.Contains(localIcal, "PARTSTAT=ACCEPTED") {
+			t.Fatalf("conflict should reflect newer Accept (not superseded decline): isDecline=%v ical=%s", isDecline, localIcal)
+		}
+	})
+
+	t.Run("in-flight ordinary Accept superseded by decline before 412 returns", func(t *testing.T) {
+		t.Parallel()
+		f := newTwoWayFixture(t)
+		f.provider.put("home", "race-decline.ics", caldavReceivedInvite("race-dec@other.test", "Race Decline", "20270602", "NEEDS-ACTION"))
+		f.syncNow(t, "succeeded")
+		evt := subscriptionEvents(t, f.syncFixture)["Race Decline"]
+
+		started := make(chan struct{})
+		release := make(chan struct{})
+		hooked := false
+		f.provider.onWrite(func(member, _ string) {
+			if member != "race-decline.ics" || hooked {
+				return
+			}
+			hooked = true
+			close(started)
+			<-release
+		})
+		// Start an ordinary Accept push.
+		accepted := apiclient.Decode[httpapi.CalendarEventDocument](t, f.change(t, http.MethodPost, calendarEventsPath+"/"+evt.ID+"/response", evt.ETag, map[string]string{"status": "accepted"}, 200, ""))
+		<-started
+
+		// While Accept is in flight: organizer edits remotely (causing 412) AND
+		// user declines quietly with a note (bumping revision with is_decline=true).
+		f.provider.put("home", "race-decline.ics", caldavReceivedInvite("race-dec@other.test", "Race Decline (New Time)", "20270602", "NEEDS-ACTION"))
+		f.change(t, http.MethodPost, calendarEventsPath+"/"+accepted.ID+"/response", accepted.ETag, map[string]any{
+			"status":  "declined",
+			"notify":  false,
+			"comment": "Changed mind",
+		}, 200, "")
+		close(release)
+		f.awaitIdle(t)
+
+		// The superseded Accept's 412 MUST NOT delete the queued decline or
+		// resurrect the event live; it must rebase and push the decline with
+		// Schedule-Reply: F and COMMENT;X-OUTPOST-RSVP=1:Changed mind!
+		if _, live := subscriptionEvents(t, f.syncFixture)["Race Decline (New Time)"]; live {
+			t.Fatal("superseded Accept 412 must NOT resurrect declined event live")
+		}
+		if item, ok := findTrashItemByID(listCalendarTrashHTTP(t, f.syncFixture), evt.ID); !ok || item.Summary != "Race Decline (New Time)" {
+			t.Fatalf("trashed copy should keep organizer update in place: ok=%v item=%+v", ok, item)
+		}
+		writes := f.writesTo("race-decline.ics")
+		if len(writes) < 2 {
+			t.Fatalf("expected 412 Accept + rebased decline PUT, got %+v", writes)
+		}
+		last := writes[len(writes)-1]
+		if last.Method != http.MethodPut || last.Status != 204 || last.ScheduleReply != "F" {
+			t.Fatalf("rebased decline after superseded Accept = %+v", last)
+		}
+		assertContains(t, last.Body, "ATTENDEE;ROLE=REQ-PARTICIPANT;PARTSTAT=DECLINED:mailto:alice@provider.test")
+		assertContains(t, last.Body, "COMMENT;X-OUTPOST-RSVP=1:Changed mind")
+		if len(f.conflicts(t)) != 0 {
+			t.Fatalf("expected zero conflicts after decline rebase succeeded, got %+v", f.conflicts(t))
+		}
+	})
+
+	t.Run("already-declined delete with retrying queued PUT never resurrects duplicate live event", func(t *testing.T) {
+		t.Parallel()
+		f := newTwoWayFixture(t)
+		f.provider.put("home", "retrying-del.ics", caldavReceivedInvite("retry-del@other.test", "Retry Already Declined", "20270603", "NEEDS-ACTION"))
+		f.syncNow(t, "succeeded")
+		evt := subscriptionEvents(t, f.syncFixture)["Retry Already Declined"]
+
+		// Decline with a 503 failure so a PUT remains queued in dav_pushes.
+		f.provider.failNext("retrying-del.ics", http.StatusServiceUnavailable)
+		f.change(t, http.MethodPost, calendarEventsPath+"/"+evt.ID+"/response", evt.ETag, map[string]any{
+			"status":  "declined",
+			"notify":  false,
+			"comment": "Wait note",
+		}, 200, "")
+		f.awaitIdle(t)
+		// Restore live, simulate a non-decline flag on the queued PUT (as if an
+		// ordinary retrying PUT existed while the event is already declined),
+		// then plain-delete the already-declined live event.
+		restored := restoreCalendarTrashHTTP(t, f.syncFixture, evt.ID)
+		if _, err := f.TI.DB.Writer().ExecContext(t.Context(), `UPDATE dav_pushes SET is_decline = 0 WHERE event_id = ?`, restored.ID); err != nil {
+			t.Fatal(err)
+		}
+		writesBefore := len(f.provider.written())
+		f.change(t, http.MethodDelete, calendarEventsPath+"/"+restored.ID, restored.ETag, nil, 204, "")
+		f.awaitIdle(t)
+		// Deleting an already-declined event must NOT enqueue a new push immediately.
+		if len(f.provider.written()) != writesBefore {
+			t.Fatalf("already-declined delete should not queue a new push, got writes: %+v", f.provider.written()[writesBefore:])
+		}
+		// Now organizer edits remotely and backoff expires -> 412 + pull MUST NOT
+		// resurrect a duplicate live event beside Trash because OnEventTrashDeclinedLocalTx
+		// marked the existing queued PUT is_decline = TRUE!
+		f.provider.put("home", "retrying-del.ics", caldavReceivedInvite("retry-del@other.test", "Retry Already Declined (Edited)", "20270603", "NEEDS-ACTION"))
+		job := f.connectionJob(t, f.connectionID)
+		f.pollAfter(t, 31*time.Second)
+		f.waitJobChange(t, f.connectionID, job)
+		f.awaitIdle(t)
+		if _, live := subscriptionEvents(t, f.syncFixture)["Retry Already Declined (Edited)"]; live {
+			t.Fatal("retrying queued PUT after already-declined delete must NOT resurrect a duplicate live event")
+		}
+		if item, ok := findTrashItemByID(listCalendarTrashHTTP(t, f.syncFixture), evt.ID); !ok || item.Summary != "Retry Already Declined (Edited)" {
+			t.Fatalf("trashed copy should remain in Trash with organizer edit: ok=%v item=%+v", ok, item)
+		}
+	})
+
+	t.Run("Keep mine conflict resolution on rejected quiet decline preserves notify=false, comment, and zero duplicate live event", func(t *testing.T) {
+		t.Parallel()
+		f := newTwoWayFixture(t)
+		f.provider.put("home", "rejected-decline.ics", caldavReceivedInvite("rej-dec@other.test", "Rejected Quiet Decline", "20270604", "NEEDS-ACTION"))
+		f.syncNow(t, "succeeded")
+		evt := subscriptionEvents(t, f.syncFixture)["Rejected Quiet Decline"]
+
+		// Provider rejects the decline PUT with 403 Forbidden -> creates a
+		// Sync Conflict while keeping the Trash copy declined and NOT resurrecting live.
+		f.provider.failNext("rejected-decline.ics", http.StatusForbidden)
+		f.change(t, http.MethodPost, calendarEventsPath+"/"+evt.ID+"/response", evt.ETag, map[string]any{
+			"status":  "declined",
+			"notify":  false,
+			"comment": "Private conflict note",
+		}, 200, "")
+		f.awaitIdle(t)
+
+		if _, live := subscriptionEvents(t, f.syncFixture)["Rejected Quiet Decline"]; live {
+			t.Fatal("rejected decline must NOT resurrect event live")
+		}
+		conflicts := f.conflicts(t)
+		if len(conflicts) != 1 || conflicts[0].Reason != "rejected" {
+			t.Fatalf("expected 1 rejected conflict, got %+v", conflicts)
+		}
+		// Verify Trash copy kept PARTSTAT=DECLINED (was not overwritten with remote NEEDS-ACTION).
+		var trashedICal string
+		if err := f.TI.DB.Reader().QueryRowContext(t.Context(), `SELECT ical FROM calendar_event_trash WHERE id = ?`, evt.ID).Scan(&trashedICal); err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(trashedICal, "PARTSTAT=DECLINED") {
+			t.Fatalf("rejected decline overwrote Trash copy with non-declined remote:\n%s", trashedICal)
+		}
+
+		// Resolve conflict via "Keep mine" (/overwrite) -> updates Trash copy in
+		// place (ZERO duplicate live event!) and re-queues decline PUT carrying
+		// Schedule-Reply: F and COMMENT;X-OUTPOST-RSVP=1:Private conflict note!
+		f.change(t, http.MethodPost, syncConflictsPath+"/"+conflicts[0].ID+"/overwrite", conflicts[0].ETag, nil, 204, "")
+		f.awaitIdle(t)
+
+		if _, live := subscriptionEvents(t, f.syncFixture)["Rejected Quiet Decline"]; live {
+			t.Fatal("Keep mine on a decline conflict must NOT insert a duplicate live event")
+		}
+		if _, ok := findTrashItemByID(listCalendarTrashHTTP(t, f.syncFixture), evt.ID); !ok {
+			t.Fatal("Keep mine on a decline conflict should keep the event in Calendar Trash")
+		}
+		writes := f.writesTo("rejected-decline.ics")
+		if len(writes) != 2 || writes[0].Status != http.StatusForbidden {
+			t.Fatalf("expected 403 + Keep-mine 204 PUT, got %+v", writes)
+		}
+		if writes[1].Method != http.MethodPut || writes[1].Status != 204 || writes[1].ScheduleReply != "F" {
+			t.Fatalf("Keep mine retry lost Schedule-Reply: F or failed: %+v", writes[1])
+		}
+		assertContains(t, writes[1].Body, "ATTENDEE;ROLE=REQ-PARTICIPANT;PARTSTAT=DECLINED:mailto:alice@provider.test")
+		assertContains(t, writes[1].Body, "COMMENT;X-OUTPOST-RSVP=1:Private conflict note")
+		if len(f.conflicts(t)) != 0 {
+			t.Fatalf("conflict should be cleared after Keep mine: %+v", f.conflicts(t))
+		}
+	})
+
+	t.Run("organizer reschedule resetting remote PARTSTAT to NEEDS-ACTION keeps Trash declined and remote accept restores email link", func(t *testing.T) {
+		t.Parallel()
+		f := newTwoWayFixture(t)
+		f.provider.put("home", "reschedule-link.ics", caldavReceivedInvite("resched-link@other.test", "Linked Invite", "20270605", "NEEDS-ACTION"))
+		f.syncNow(t, "succeeded")
+		evt := subscriptionEvents(t, f.syncFixture)["Linked Invite"]
+
+		// Attach a private email link to the event before declining.
+		if _, err := f.TI.DB.Writer().ExecContext(t.Context(), `
+			INSERT INTO calendar_event_email_links (event_id, workspace_id, message_id, mail_account_id, message_id_header, subject, sender, sent_at, created_at, updated_at)
+			SELECT ?, workspace_id, 'msg_linked_1', 'acc_linked_1', '<linked@other.test>', 'Invite email', 'boss@other.test', '2027-06-01T00:00:00Z', '2027-06-01T00:00:00Z', '2027-06-01T00:00:00Z'
+			FROM calendar_events WHERE id = ?`, evt.ID, evt.ID); err != nil {
+			t.Fatalf("seed email link: %v", err)
+		}
+
+		// Decline (lands cleanly on CalDAV).
+		f.change(t, http.MethodPost, calendarEventsPath+"/"+evt.ID+"/response", evt.ETag, map[string]any{
+			"status": "declined",
+			"notify": false,
+		}, 200, "")
+		f.awaitIdle(t)
+
+		// Organizer reschedules and resets remote PARTSTAT back to NEEDS-ACTION!
+		f.provider.put("home", "reschedule-link.ics", caldavReceivedInvite("resched-link@other.test", "Linked Invite (Rescheduled)", "20270606", "NEEDS-ACTION"))
+		f.syncNow(t, "succeeded")
+		if _, live := subscriptionEvents(t, f.syncFixture)["Linked Invite (Rescheduled)"]; live {
+			t.Fatal("organizer reschedule resetting remote PARTSTAT to NEEDS-ACTION must NOT resurrect trashed decline")
+		}
+		// Restore -> must STILL show Participation == "declined", and plain
+		// delete must STILL recognize it as already declined (zero upstream writes!).
+		writesBefore := len(f.provider.written())
+		restored := restoreCalendarTrashHTTP(t, f.syncFixture, evt.ID)
+		if restored.Participation != "declined" || restored.Summary != "Linked Invite (Rescheduled)" {
+			t.Fatalf("restored after NEEDS-ACTION reschedule = summary:%q part:%q", restored.Summary, restored.Participation)
+		}
+		f.change(t, http.MethodDelete, calendarEventsPath+"/"+restored.ID, restored.ETag, nil, 204, "")
+		f.awaitIdle(t)
+		if len(f.provider.written()) != writesBefore {
+			t.Fatalf("plain delete after NEEDS-ACTION reschedule must queue zero upstream writes, got %+v", f.provider.written()[writesBefore:])
+		}
+
+		// Remote changes to ACCEPTED from another device -> resurrects live,
+		// clears Trash, AND restores the preserved email link!
+		f.provider.put("home", "reschedule-link.ics", caldavReceivedInvite("resched-link@other.test", "Linked Invite (Rescheduled)", "20270606", "ACCEPTED"))
+		f.syncNow(t, "succeeded")
+		liveEvt := subscriptionEvents(t, f.syncFixture)["Linked Invite (Rescheduled)"]
+		if liveEvt.ID == "" {
+			t.Fatal("remote ACCEPTED did not resurrect event live")
+		}
+		var linkedMsgID string
+		if err := f.TI.DB.Reader().QueryRowContext(t.Context(), `SELECT message_id FROM calendar_event_email_links WHERE event_id = ?`, liveEvt.ID).Scan(&linkedMsgID); err != nil {
+			t.Fatalf("remote ACCEPTED resurrection did not restore calendar_event_email_links: %v", err)
+		}
+		if linkedMsgID != "msg_linked_1" {
+			t.Fatalf("restored email link message_id = %q, want msg_linked_1", linkedMsgID)
 		}
 	})
 }

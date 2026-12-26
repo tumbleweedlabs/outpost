@@ -43,21 +43,25 @@ func (s *Service) OnEventDeclineTx(ctx context.Context, q *sqlcgen.Queries, even
 		}
 	}
 	return s.savePush(ctx, q, collection, davPushSpec{
-		Href:      href,
-		EventID:   event.ID,
-		Op:        PushPut,
-		BaseEtag:  etag,
-		Ical:      event.Ical,
-		Summary:   event.Summary,
-		Quiet:     !opts.Notify,
-		Comment:   strings.TrimSpace(opts.Comment),
-		IsDecline: opts.ToTrash,
+		Href:         href,
+		EventID:      event.ID,
+		Op:           PushPut,
+		BaseEtag:     etag,
+		Ical:         event.Ical,
+		Summary:      event.Summary,
+		Quiet:        !opts.Notify,
+		Comment:      strings.TrimSpace(opts.Comment),
+		IsDecline:    opts.ToTrash,
+		RecurrenceID: strings.TrimSpace(opts.RecurrenceID),
 	})
 }
 
 // OnEventTrashDeclinedLocalTx implements calendar.ProviderOutbox. It links
 // dav_objects.trash_event_id to an already-declined synced event moving to
-// Trash locally without queuing any upstream push or delete.
+// Trash locally without queuing any upstream push or delete. If a PUT push is
+// already queued for the same member (e.g. a retrying 503), it marks that row
+// is_decline = TRUE so a subsequent 412 or pull never resurrects a duplicate
+// live event beside Trash.
 func (s *Service) OnEventTrashDeclinedLocalTx(ctx context.Context, q *sqlcgen.Queries, event sqlcgen.CalendarEvent) error {
 	collection, ok, err := davTarget(ctx, q, event.WorkspaceID, event.CalendarID)
 	if !ok || err != nil {
@@ -67,10 +71,16 @@ func (s *Service) OnEventTrashDeclinedLocalTx(ctx context.Context, q *sqlcgen.Qu
 	if err != nil {
 		return err
 	}
-	return q.LinkDAVObjectTrash(ctx, sqlcgen.LinkDAVObjectTrashParams{
+	if err := q.LinkDAVObjectTrash(ctx, sqlcgen.LinkDAVObjectTrashParams{
 		CollectionID: collection.ID,
 		Href:         href,
 		TrashEventID: sql.NullString{String: event.ID, Valid: true},
+	}); err != nil {
+		return err
+	}
+	return q.MarkDAVPushDecline(ctx, sqlcgen.MarkDAVPushDeclineParams{
+		CollectionID: collection.ID,
+		Href:         href,
 	})
 }
 
@@ -257,16 +267,17 @@ func davObjectFor(ctx context.Context, q *sqlcgen.Queries, collection sqlcgen.Da
 // false (notify = true) so normal creates, edits, and organizer deletes keep
 // provider notifications enabled unless explicitly silenced.
 type davPushSpec struct {
-	Href      string
-	ItemKind  string
-	EventID   string
-	Op        string
-	BaseEtag  string
-	Ical      string
-	Summary   string
-	Quiet     bool
-	Comment   string
-	IsDecline bool
+	Href         string
+	ItemKind     string
+	EventID      string
+	Op           string
+	BaseEtag     string
+	Ical         string
+	Summary      string
+	Quiet        bool
+	Comment      string
+	IsDecline    bool
+	RecurrenceID string
 }
 
 // noteDAVPut records, in the transaction of a local change, that the event
@@ -339,6 +350,7 @@ func (s *Service) savePush(ctx context.Context, q *sqlcgen.Queries, collection s
 		Notify:       !spec.Quiet,
 		Comment:      spec.Comment,
 		IsDecline:    spec.IsDecline,
+		RecurrenceID: spec.RecurrenceID,
 		Now:          s.Now(),
 	}
 	if err := q.UpsertDAVPush(ctx, push); err != nil {

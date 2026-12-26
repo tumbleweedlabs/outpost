@@ -37,9 +37,10 @@ func (e InvalidRecipientError) Error() string {
 // EventDeclinePushOptions configures a synced Calendar Received Invitation
 // decline push recorded in the provider outbox.
 type EventDeclinePushOptions struct {
-	Notify  bool
-	Comment string
-	ToTrash bool
+	Notify       bool
+	Comment      string
+	ToTrash      bool
+	RecurrenceID string
 }
 
 // ProviderOutbox records outbound provider sync pushes inside the same SQLite
