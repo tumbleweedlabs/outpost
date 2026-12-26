@@ -60,6 +60,7 @@ func init() {
 		{http.MethodDelete, calendarEventsPath + "/{id}"}:         {target: calendarEventIsolationTarget, allowed: http.StatusNoContent},
 		{http.MethodGet, calendarSearchPath}:                      {target: calendarIsolationTarget, queryID: "calendar_id", allowed: http.StatusOK},
 		{http.MethodGet, "/api/v1/calendar/locations/suggestions"}: {target: calendarIsolationTarget, queryID: "calendar_id", allowed: http.StatusOK},
+		{http.MethodGet, "/api/v1/calendar/locations/from-title"}:  {target: calendarIsolationTarget, queryID: "calendar_id", allowed: http.StatusOK},
 		{http.MethodGet, calendarEventsPath + "/{id}/occurrence"}: {
 			target: func(t *testing.T, f isolationFixture) isolationTarget {
 				cal := createCalendarHTTP(t, f)

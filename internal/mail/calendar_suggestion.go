@@ -14,6 +14,8 @@ import (
 	"unicode"
 
 	"golang.org/x/net/html"
+
+	"github.com/tumbleweedlabs/outpost/internal/calendar"
 )
 
 const (
@@ -36,9 +38,10 @@ type MailCalendarSuggestionResource struct {
 	AllDay   bool   `json:"all_day,omitempty" doc:"True when only a date (no explicit time) was inferred."`
 	Timezone string `json:"timezone,omitempty" doc:"Resolved IANA timezone used for timed start/end values."`
 	URL      string `json:"url,omitempty" doc:"Recognized conferencing link or first clean non-footer body link."`
-	URLKind  string `json:"url_kind,omitempty" enum:"conferencing,link" doc:"Classification of url: conferencing or link."`
-	Location string `json:"location,omitempty" doc:"Explicit labeled location line (Location:, Where:, Venue:), excluding values that only repeat url."`
-	Inferred bool   `json:"inferred" doc:"True when at least one field (date/time, url, or location) was inferred from the message."`
+	URLKind            string `json:"url_kind,omitempty" enum:"conferencing,link" doc:"Classification of url: conferencing or link."`
+	Location           string `json:"location,omitempty" doc:"Explicit labeled location line (Location:, Where:, Venue:), excluding values that only repeat url."`
+	LocationSuggestion string `json:"location_suggestion,omitempty" doc:"Subject-inferred place suggestion extracted deterministically when no explicit labeled Location:/Where:/Venue: body line exists. Clients present this as an opt-in suggestion chip rather than silently pre-filling location."`
+	Inferred           bool   `json:"inferred" doc:"True when at least one field (date/time, url, location, or location_suggestion) was inferred from the message."`
 }
 
 // GetCalendarSuggestion hydrates a Workspace-scoped message body on demand and
@@ -186,12 +189,16 @@ func extractCalendarSuggestion(in calendarSuggestionInput) MailCalendarSuggestio
 		out.URLKind = kind
 	}
 
-	// 3. Explicit labeled location extraction (skipping values that only repeat out.URL).
+	// 3. Explicit labeled location extraction (skipping values that only repeat out.URL),
+	// falling back to deterministic subject-to-location extraction in a distinct
+	// opt-in suggestion field only when no explicit labeled body location exists.
 	if location := extractLocationSuggestion(primaryBody, htmlText, out.URL); location != "" {
 		out.Location = location
+	} else if subjectLocation, ok := calendar.ExtractLocationFromTitle(in.Subject); ok && !locationOnlyRepeatsURL(subjectLocation, out.URL) {
+		out.LocationSuggestion = subjectLocation
 	}
 
-	out.Inferred = out.Start != "" || out.URL != "" || out.Location != ""
+	out.Inferred = out.Start != "" || out.URL != "" || out.Location != "" || out.LocationSuggestion != ""
 	return out
 }
 
