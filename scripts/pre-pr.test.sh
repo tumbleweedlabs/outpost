@@ -193,7 +193,7 @@ EOF
         drafts unified-search shell-rail workspace-header universal-create pillar-switcher
         contacts contacts-trash carddav mail-contacts
         calendar calendar-drag birthdays caldav caldav-connections google-calendar tasks-calendar mail-calendar
-        drive drive-markdown drive-uploads mail-drive mail-drive-attach storage
+        drive drive-markdown drive-uploads mail-drive mail-drive-attach storage preview-swipe
         mail mail-compose mail-rules mail-oauth
         notes note-links note-templates
         tasks tasks-dialog tasks-waiting
@@ -1002,8 +1002,10 @@ test_packages_and_mobile_mappings() {
     assert_contains "$e2e_line" "e2e/workbench.e2e.ts"
     assert_contains "$e2e_line" "e2e/drive.e2e.ts"
     assert_contains "$e2e_line" "e2e/notes.e2e.ts"
+    assert_contains "$e2e_line" "e2e/calendar.e2e.ts"
+    assert_contains "$e2e_line" "e2e/preview-swipe.e2e.ts"
     assert_contains "$e2e_line" "e2e/drafts.e2e.ts"
-    assert_not_contains "$e2e_line" "e2e/calendar.e2e.ts"
+    assert_not_contains "$e2e_line" "e2e/contacts.e2e.ts"
     assert_not_contains "$e2e_line" "(all specs)"
     assert_contains "$mobile_line" "make ci-mobile-checks"
     assert_not_contains "$out" "WARNING:"

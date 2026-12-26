@@ -3,13 +3,15 @@ import { createSwipeRemovalRunner } from '../components/ui/swipeable-row';
 import type { Item } from './listing';
 import {
   buildDriveRowSwipeActions,
+  isDriveItemSwipeEligible,
+} from './drive-swipe';
+import {
   clearTrashWarnings,
   enqueueTrashWarning,
-  isDriveItemSwipeEligible,
   runTrashImpactPreflight,
   shiftTrashWarning,
   type TrashImpactPreflightOutcome,
-} from './drive-swipe';
+} from './trash-warning';
 
 function makeItem(overrides: Partial<Item> = {}): Item {
   return {

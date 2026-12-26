@@ -1,7 +1,17 @@
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { BrowserContext, Page } from '@playwright/test';
-import { admin, expect, newTestContext, post, test } from './instance';
+import {
+  admin,
+  connectLocalBridgeMailAccount,
+  expect,
+  newTestContext,
+  post,
+  raceKitMessage,
+  setPreferences,
+  test,
+  touchSwipeCoords,
+} from './instance';
 import type { components } from '../src/api/schema';
 
 test.describe.configure({ mode: 'parallel' });
@@ -52,19 +62,6 @@ async function seedSwipeShowcase(dataDir: string, context: BrowserContext, origi
   return { showcaseFolder, showcaseItems };
 }
 
-async function touchSwipe(page: Page, x1: number, y1: number, x2: number, y2: number, steps = 4) {
-  const cdp = await page.context().newCDPSession(page);
-  await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: x1, y: y1, id: 1 }] });
-  for (let i = 1; i <= steps; i++) {
-    const t = i / steps;
-    await cdp.send('Input.dispatchTouchEvent', {
-      type: 'touchMove',
-      touchPoints: [{ x: x1 + (x2 - x1) * t, y: y1 + (y2 - y1) * t, id: 1 }],
-    });
-  }
-  await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
-}
-
 async function flushFrames(page: Page) {
   await page.evaluate(() => new Promise<void>((r) => requestAnimationFrame(() => requestAnimationFrame(() => r()))));
 }
@@ -93,12 +90,12 @@ test.describe('FilePreviewer touch swipes on phone', () => {
     const midY = stageBox.y + stageBox.height / 2;
 
     // 1. Symmetric 24px left/right edge bezels refuse horizontal navigation.
-    await touchSwipe(page, 378, midY, 160, midY);
+    await touchSwipeCoords(page, 378, midY, 160, midY);
     await flushFrames(page);
     await expect(lightbox.getByRole('heading', { level: 1, name: '01-Alpha.png', exact: true })).toBeVisible();
 
     // 2. At first item, swiping right rubber-bands and stays on item 1.
-    await touchSwipe(page, 90, midY, 280, midY);
+    await touchSwipeCoords(page, 90, midY, 280, midY);
     await flushFrames(page);
     await expect(lightbox.locator('.drive-lightbox-position')).toHaveText('1 of 3');
 
@@ -126,15 +123,15 @@ test.describe('FilePreviewer touch swipes on phone', () => {
     await expect(lightbox.locator('.drive-lightbox-position')).toHaveText('1 of 3');
 
     // 5. Interior swipe left steps to item 2; swipe right returns to item 1; swipe left twice reaches 03-WideTall.ts.
-    await touchSwipe(page, 310, midY, 100, midY);
+    await touchSwipeCoords(page, 310, midY, 100, midY);
     await expect(lightbox.getByRole('heading', { level: 1, name: '02-Beta.png', exact: true })).toBeVisible();
     await expect(lightbox.locator('.drive-lightbox-position')).toHaveText('2 of 3');
 
     // 6. Zoomed-in guard: zoom in -> neither horizontal swipe nor downward swipe activates.
     await lightbox.getByRole('button', { name: 'Zoom in', exact: true }).click();
     await expect(lightbox.getByTestId('preview-zoom-level')).not.toHaveText('100%');
-    await touchSwipe(page, 310, midY, 100, midY);
-    await touchSwipe(page, midX, stageBox.y + 80, midX, stageBox.y + 320);
+    await touchSwipeCoords(page, 310, midY, 100, midY);
+    await touchSwipeCoords(page, midX, stageBox.y + 80, midX, stageBox.y + 320);
     await flushFrames(page);
     await expect(lightbox).toBeVisible();
     await expect(lightbox.getByRole('heading', { level: 1, name: '02-Beta.png', exact: true })).toBeVisible();
@@ -142,7 +139,7 @@ test.describe('FilePreviewer touch swipes on phone', () => {
     // Reset zoom to Fit -> horizontal swipe works again and advances to wide+tall code file.
     await lightbox.getByRole('button', { name: 'Fit', exact: true }).click();
     await expect(lightbox.getByTestId('preview-zoom-level')).toHaveText('100%');
-    await touchSwipe(page, 310, midY, 100, midY);
+    await touchSwipeCoords(page, 310, midY, 100, midY);
     await expect(lightbox.getByRole('heading', { level: 1, name: '03-WideTall.ts', exact: true })).toBeVisible();
     await expect(lightbox.locator('.drive-lightbox-position')).toHaveText('3 of 3');
 
@@ -151,7 +148,7 @@ test.describe('FilePreviewer touch swipes on phone', () => {
     await expect(codeScroll).toBeVisible();
     await expect.poll(async () => codeScroll.evaluate((el) => el.scrollWidth > el.clientWidth + 1)).toBe(true);
     const codeBox = (await codeScroll.boundingBox())!;
-    await touchSwipe(page, codeBox.x + 80, codeBox.y + 120, codeBox.x + 280, codeBox.y + 120);
+    await touchSwipeCoords(page, codeBox.x + 80, codeBox.y + 120, codeBox.x + 280, codeBox.y + 120);
     await flushFrames(page);
     await expect(lightbox.getByRole('heading', { level: 1, name: '03-WideTall.ts', exact: true })).toBeVisible();
 
@@ -159,14 +156,14 @@ test.describe('FilePreviewer touch swipes on phone', () => {
     await expect.poll(async () => codeScroll.evaluate((el) => el.scrollHeight > el.clientHeight + 50)).toBe(true);
     await codeScroll.evaluate((el) => { el.scrollTop = 200; });
     await expect.poll(async () => codeScroll.evaluate((el) => el.scrollTop)).toBeGreaterThan(100);
-    await touchSwipe(page, midX, codeBox.y + 80, midX, codeBox.y + 320);
+    await touchSwipeCoords(page, midX, codeBox.y + 80, midX, codeBox.y + 320);
     await flushFrames(page);
     await expect(lightbox).toBeVisible();
 
     // 9. At scrollTop = 0, swiping down dismisses modal cleanly.
     await codeScroll.evaluate((el) => { el.scrollTop = 0; });
     await expect.poll(async () => codeScroll.evaluate((el) => el.scrollTop)).toBe(0);
-    await touchSwipe(page, midX, codeBox.y + 80, midX, codeBox.y + 320);
+    await touchSwipeCoords(page, midX, codeBox.y + 80, midX, codeBox.y + 320);
     await expect(lightbox).toHaveCount(0);
   });
 
@@ -184,16 +181,106 @@ test.describe('FilePreviewer touch swipes on phone', () => {
     const midX = stageBox.x + stageBox.width / 2;
     const midY = stageBox.y + stageBox.height / 2;
 
-    await touchSwipe(page, 310, midY, 100, midY);
+    await touchSwipeCoords(page, 310, midY, 100, midY);
     await expect(lightbox.getByRole('heading', { level: 1, name: '02-Beta.png', exact: true })).toBeVisible();
 
-    await touchSwipe(page, midX, stageBox.y + 80, midX, stageBox.y + 320);
+    await touchSwipeCoords(page, midX, stageBox.y + 80, midX, stageBox.y + 320);
     await expect(lightbox).toHaveCount(0);
+  });
+
+  test('supports touch horizontal prev/next and swipe-down dismiss for Mail attachment previews', async ({ page, context, origin, fakeMail }) => {
+    await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
+    const attachments = [
+      { name: 'trail.png', type: 'image/png', data: tinyPng },
+      { name: 'summit.png', type: 'image/png', data: tinyPng },
+      { name: 'splits.csv', type: 'text/csv', data: Buffer.from('Runner,Split\nAlice,5:01\nSamira,4:58\n') },
+    ];
+    await fakeMail.deliverMessage({
+      subject: 'Race kit',
+      body: 'Attachments ready for preview.',
+      raw: raceKitMessage(attachments, 'attachments@grove.example'),
+    });
+    const account = await connectLocalBridgeMailAccount(context, origin, fakeMail, { name: 'Personal' });
+    await post(context, origin, `/mail/accounts/${account.id}/sync`);
+    await expect
+      .poll(async () => {
+        const res = await context.request.get(origin + '/api/v1/mail/messages');
+        const body = (await res.json()) as { items?: { subject: string }[] };
+        return (body.items ?? []).map((m) => m.subject);
+      })
+      .toContain('Race kit');
+
+    await page.goto('/mail');
+    await page.getByTestId('mail-list-pane').getByRole('button', { name: /Race kit/ }).click();
+    const list = page.getByTestId('mail-reading-pane').getByTestId('mail-attachments');
+    await expect(list.getByRole('button', { name: 'Preview trail.png', exact: true })).toBeVisible();
+
+    await list.getByRole('button', { name: 'Preview trail.png', exact: true }).click();
+    const lightbox = page.getByTestId('drive-lightbox');
+    await expect(lightbox).toBeVisible();
+    await expect(lightbox.getByRole('heading', { level: 1, name: 'trail.png', exact: true })).toBeVisible();
+    await expect(lightbox.locator('.drive-lightbox-position')).toHaveText('1 of 3');
+
+    const stageBox = (await lightbox.locator('.drive-lightbox-stage').boundingBox())!;
+    const midX = stageBox.x + stageBox.width / 2;
+    const midY = stageBox.y + stageBox.height / 2;
+
+    // Swipe left advances to summit.png; swipe right returns to trail.png.
+    await touchSwipeCoords(page, 310, midY, 100, midY);
+    await expect(lightbox.getByRole('heading', { level: 1, name: 'summit.png', exact: true })).toBeVisible();
+    await expect(lightbox.locator('.drive-lightbox-position')).toHaveText('2 of 3');
+
+    await touchSwipeCoords(page, 100, midY, 310, midY);
+    await expect(lightbox.getByRole('heading', { level: 1, name: 'trail.png', exact: true })).toBeVisible();
+    await expect(lightbox.locator('.drive-lightbox-position')).toHaveText('1 of 3');
+
+    // Swipe down dismisses Mail attachment lightbox cleanly.
+    await touchSwipeCoords(page, midX, stageBox.y + 80, midX, stageBox.y + 320);
+    await expect(lightbox).toHaveCount(0);
+    await expect(list).toBeVisible();
   });
 });
 
 test.describe('FilePreviewer touch swipes on touch tablet and Share Links', () => {
   test.use({ driveSeed: admin, viewport: { width: 1024, height: 768 }, hasTouch: true });
+
+  test('supports modal touch prev/next and swipe-down dismiss across all three Surface styles in Light and Dark modes', async ({ page, context, origin, dataDir }) => {
+    await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
+    const { showcaseFolder } = await seedSwipeShowcase(dataDir, context, origin);
+
+    const surfaceModes = [
+      { surface: 'inset', mode: 'light' },
+      { surface: 'inset', mode: 'dark' },
+      { surface: 'hybrid', mode: 'light' },
+      { surface: 'hybrid', mode: 'dark' },
+      { surface: 'flat', mode: 'light' },
+      { surface: 'flat', mode: 'dark' },
+    ] as const;
+
+    for (const { surface, mode } of surfaceModes) {
+      await setPreferences(context, origin, { surface, mode });
+      await page.goto(`/drive?folder=${showcaseFolder.id}`);
+      await expect.poll(() => page.evaluate(() => ({
+        surface: document.documentElement.dataset.surface,
+        mode: document.documentElement.dataset.mode,
+      }))).toEqual({ surface, mode });
+
+      await page.getByRole('link', { name: '01-Alpha.png', exact: true }).click();
+      const lightbox = page.getByTestId('drive-lightbox');
+      await expect(lightbox).toBeVisible();
+      await expect(lightbox.locator('.drive-lightbox-position')).toHaveText('1 of 3');
+
+      const stageBox = (await lightbox.locator('.drive-lightbox-stage').boundingBox())!;
+      const midX = stageBox.x + stageBox.width / 2;
+      const midY = stageBox.y + stageBox.height / 2;
+
+      await touchSwipeCoords(page, midX + 160, midY, midX - 160, midY);
+      await expect(lightbox.getByRole('heading', { level: 1, name: '02-Beta.png', exact: true })).toBeVisible();
+
+      await touchSwipeCoords(page, midX, stageBox.y + 80, midX, stageBox.y + 340);
+      await expect(lightbox).toHaveCount(0);
+    }
+  });
 
   test('supports horizontal prev/next and modal dismiss in folder Share Link while keeping embedded Share Link non-dismissible', async ({ context, browser, origin, dataDir }) => {
     await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
@@ -218,7 +305,7 @@ test.describe('FilePreviewer touch swipes on touch tablet and Share Links', () =
       await expect(embedded).toBeVisible();
       await expect(embedded).toHaveAttribute('data-mode', 'embedded');
       const embBox = (await embedded.locator('.drive-lightbox-stage').boundingBox())!;
-      await touchSwipe(recipient, embBox.x + embBox.width / 2, embBox.y + 80, embBox.x + embBox.width / 2, embBox.y + 360);
+      await touchSwipeCoords(recipient, embBox.x + embBox.width / 2, embBox.y + 80, embBox.x + embBox.width / 2, embBox.y + 360);
       await flushFrames(recipient);
       await expect(embedded).toBeVisible();
       await expect(embedded.getByRole('heading', { level: 1, name: '01-Alpha.png', exact: true })).toBeVisible();
@@ -238,21 +325,21 @@ test.describe('FilePreviewer touch swipes on touch tablet and Share Links', () =
       const midY = stageBox.y + stageBox.height / 2;
 
       // 24px right edge bezel ignored on 1024px tablet
-      await touchSwipe(recipient, 1012, midY, 760, midY);
+      await touchSwipeCoords(recipient, 1012, midY, 760, midY);
       await flushFrames(recipient);
       await expect(lightbox.locator('.drive-lightbox-position')).toHaveText('1 of 3');
 
       // Interior swipe left advances to 02-Beta.png; swipe right returns to 01-Alpha.png
-      await touchSwipe(recipient, midX + 160, midY, midX - 160, midY);
+      await touchSwipeCoords(recipient, midX + 160, midY, midX - 160, midY);
       await expect(lightbox.getByRole('heading', { level: 1, name: '02-Beta.png', exact: true })).toBeVisible();
       await expect(lightbox.locator('.drive-lightbox-position')).toHaveText('2 of 3');
 
-      await touchSwipe(recipient, midX - 160, midY, midX + 160, midY);
+      await touchSwipeCoords(recipient, midX - 160, midY, midX + 160, midY);
       await expect(lightbox.getByRole('heading', { level: 1, name: '01-Alpha.png', exact: true })).toBeVisible();
       await expect(lightbox.locator('.drive-lightbox-position')).toHaveText('1 of 3');
 
       // Swipe down dismisses modal lightbox back to folder listing
-      await touchSwipe(recipient, midX, stageBox.y + 80, midX, stageBox.y + 340);
+      await touchSwipeCoords(recipient, midX, stageBox.y + 80, midX, stageBox.y + 340);
       await expect(lightbox).toHaveCount(0);
       await expect(recipient.getByTestId('public-share-folder-view')).toBeVisible();
     } finally {

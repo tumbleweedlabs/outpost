@@ -384,7 +384,7 @@ while IFS= read -r file; do
                     swipe-math)
                         mobile_selected=1
                         has_web_cross_pillar=1
-                        add_e2e_patterns 'mail*.e2e.ts' 'tasks*.e2e.ts' 'workbench*.e2e.ts' 'drive*.e2e.ts' 'note*.e2e.ts'
+                        add_e2e_patterns 'mail*.e2e.ts' 'tasks*.e2e.ts' 'workbench*.e2e.ts' 'drive*.e2e.ts' 'note*.e2e.ts' 'calendar.e2e.ts' 'preview-swipe.e2e.ts'
                         ;;
                     tasks-quick-add)
                         mobile_selected=1

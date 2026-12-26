@@ -25,12 +25,6 @@ import { shortcutBinding } from '../shortcuts/registry';
 import { useFixedKeys } from '../shortcuts/fixed-keys';
 import { useShortcuts } from '../shortcuts/use-shortcuts';
 import { downloadItemURL, downloadSelectionURL, useDriveDownload } from './download';
-import {
-  clearTrashWarnings,
-  enqueueTrashWarning,
-  runTrashImpactPreflight,
-  shiftTrashWarning,
-} from './drive-swipe';
 import { resolveDriveKeyboardStep } from './drive-virtual-items';
 import { DriveEntries, type DriveEntriesHandle, type DropTarget } from './entries';
 import { DriveFolderDialog, DriveMoveFilterDialog } from './folder-picker';
@@ -46,7 +40,14 @@ import {
   executeOptimisticDriveTrash,
 } from './optimistic';
 import { DriveSearchFilterMenu, DriveSearchResults, isDriveSearchActive, useDriveSearchResults, type DriveSearchParams, type DriveSearchSort } from './search';
-import { DriveShareDialog, ShareLinkList, TrashRevokeWarningDialog, type TrashImpact } from './shares';
+import {
+  DriveShareDialog,
+  ShareLinkList,
+  TrashRevokeWarningDialog,
+  runTrashImpactPreflight,
+  useTrashWarningQueue,
+  type TrashImpact,
+} from './shares';
 import { DriveTagActionDialog } from './tag-picker';
 import { DriveTagBrowser } from './tag-browser';
 import { isNoteFolderMarkdown } from './tags';
@@ -230,30 +231,12 @@ export function DriveBrowser({ userID, folder, view, file, preview, select: sele
     impact?: TrashImpact;
     resolve?: (trashed: boolean) => void;
   };
-  const [trashWarningQueue, setTrashWarningQueue] = useState<readonly PendingDriveTrashWarning[]>([]);
-  const trashWarningQueueRef = useRef(trashWarningQueue);
-  trashWarningQueueRef.current = trashWarningQueue;
-  function enqueueDriveTrashWarning(entry: PendingDriveTrashWarning) {
-    const next = enqueueTrashWarning(trashWarningQueueRef.current, entry);
-    trashWarningQueueRef.current = next;
-    setTrashWarningQueue(next);
-  }
-  function shiftDriveTrashWarning(settleHeadAsFalse: boolean): PendingDriveTrashWarning | undefined {
-    const { head, rest } = shiftTrashWarning(trashWarningQueueRef.current, settleHeadAsFalse);
-    trashWarningQueueRef.current = rest;
-    setTrashWarningQueue(rest);
-    return head;
-  }
-  function clearDriveTrashWarnings() {
-    if (trashWarningQueueRef.current.length === 0) return;
-    const cleared = clearTrashWarnings(trashWarningQueueRef.current);
-    trashWarningQueueRef.current = cleared;
-    setTrashWarningQueue(cleared);
-  }
-  useEffect(() => () => {
-    clearTrashWarnings(trashWarningQueueRef.current);
-    trashWarningQueueRef.current = [];
-  }, []);
+  const {
+    head: activeTrashWarning,
+    enqueue: enqueueDriveTrashWarning,
+    shift: shiftDriveTrashWarning,
+    clear: clearDriveTrashWarnings,
+  } = useTrashWarningQueue<PendingDriveTrashWarning>();
   const [notice, setNotice] = useState('');
   const download = useDriveDownload(setNotice);
   const [busy, setBusy] = useState(false);
@@ -271,7 +254,6 @@ export function DriveBrowser({ userID, folder, view, file, preview, select: sele
   const draftFolder = editing && editing.location === selectionLocation && !searchActive && !editing.id;
   const shareDialogItem = shareDialog && shareDialog.location === selectionLocation ? shareDialog.item : undefined;
   const tagDialogItems = tagDialog && tagDialog.location === selectionLocation ? tagDialog.items : undefined;
-  const activeTrashWarning = trashWarningQueue[0];
   const pendingTrashWarning = activeTrashWarning && activeTrashWarning.location === selectionLocation ? activeTrashWarning : undefined;
   const [detailsOpen, setDetailsOpen] = useState(false);
   // Phone only: the Drive views sheet.

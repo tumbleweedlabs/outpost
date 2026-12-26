@@ -1,5 +1,4 @@
-import type { Locator, Page } from '@playwright/test';
-import { admin, expect, post, setPreferences, test } from './instance';
+import { admin, expect, expectOpaqueBackground, post, setPreferences, test, touchSwipe, waitForBox } from './instance';
 
 test.describe.configure({ mode: 'parallel' });
 test.use({ preSeedAdmin: true });
@@ -13,76 +12,10 @@ function localISO(offsetDays = 0): string {
   return `${y}-${m}-${day}`;
 }
 
-async function waitForBox(target: Locator) {
-  let box: Awaited<ReturnType<Locator['boundingBox']>> = null;
-  await expect
-    .poll(async () => {
-      box = await target.boundingBox();
-      return box && box.width > 0 && box.height > 0;
-    })
-    .toBe(true);
-  return box!;
-}
-
-/** Dispatches a realistic multi-step touch swipe on `target` via CDP. */
-async function touchSwipe(
-  page: Page,
-  target: Locator,
-  {
-    dx,
-    dy = 0,
-    startX,
-    steps = 6,
-  }: {
-    dx: number;
-    dy?: number;
-    startX?: number;
-    steps?: number;
-  },
-) {
-  const cdp = await page.context().newCDPSession(page);
-  await target.waitFor();
-  const box = await waitForBox(target);
-  const x0 = startX ?? box.x + box.width / 2;
-  const y0 = box.y + box.height / 2;
-  await cdp.send('Input.dispatchTouchEvent', {
-    type: 'touchStart',
-    touchPoints: [{ x: x0, y: y0, id: 1 }],
-  });
-  for (let i = 1; i <= steps; i += 1) {
-    const frac = i / steps;
-    await cdp.send('Input.dispatchTouchEvent', {
-      type: 'touchMove',
-      touchPoints: [{ x: x0 + dx * frac, y: y0 + dy * frac, id: 1 }],
-    });
-  }
-  await cdp.send('Input.dispatchTouchEvent', {
-    type: 'touchEnd',
-    touchPoints: [],
-  });
-}
-
 async function getColumns(context: Parameters<typeof post>[0], origin: string) {
   const colsRes = await context.request.get(origin + '/api/v1/tasks/columns');
   await expect(colsRes).toBeOK();
   return ((await colsRes.json()) as { items: { id: string; name: string; role?: string }[] }).items;
-}
-
-async function isOpaqueBackground(locator: Locator): Promise<boolean> {
-  return locator.evaluate((el) => {
-    const bg = getComputedStyle(el).backgroundColor;
-    if (!bg || bg === 'transparent') return false;
-    const rgba = bg.match(/^rgba?\(([^)]+)\)$/);
-    if (rgba) {
-      const parts = rgba[1]!.split(/[\s,/]+/).filter(Boolean);
-      if (parts.length >= 4) {
-        return Number(parts[3]) >= 0.99;
-      }
-      return true;
-    }
-    const slash = bg.match(/\/\s*([0-9.]+)\s*\)$/);
-    return slash ? Number(slash[1]) >= 0.99 : true;
-  });
 }
 
 const ALL_SURFACE_MODES: readonly { surface: 'inset' | 'hybrid' | 'flat'; mode: 'light' | 'dark' }[] = [
@@ -168,7 +101,7 @@ test.describe('Tasks phone touch swipes (390x844)', () => {
     await touchSwipe(page, row(t1.ref), { startX: 310, dx: -110 });
     await expect(row(t1.ref)).toHaveAttribute('data-swipe-open', 'left');
     await expect(row(t1.ref).locator('.swipeable-row-action')).toHaveCount(2);
-    expect(await isOpaqueBackground(row(t1.ref).locator('> .swipeable-row-foreground'))).toBe(true);
+    await expectOpaqueBackground(row(t1.ref).locator('> .swipeable-row-foreground'));
     const snoozeBtn = row(t1.ref).getByTestId(`tasks-swipe-snooze-${t1.ref}`);
     const trashBtn = row(t1.ref).getByTestId(`tasks-swipe-trash-${t1.ref}`);
     await expect(snoozeBtn).toBeVisible();
@@ -241,10 +174,12 @@ test.describe('Tasks phone touch swipes (390x844)', () => {
     await touchSwipe(page, row(t1.ref), { startX: 50, dx: 290 });
     await expect(row(t1.ref)).toBeVisible();
     await expect(row(t1.ref)).not.toHaveAttribute('data-done', 'true');
+    await expect(row(t1.ref).getByTestId(`task-check-${t1.ref}`)).toBeEnabled();
 
     // Group by None -> right swipe Complete keeps row visible in-place (struck through).
     await page.getByTestId('tasks-list-group-by').selectOption('none');
     await expect(row(t1.ref)).toBeVisible();
+    await expect(row(t1.ref).getByTestId(`task-check-${t1.ref}`)).toBeEnabled();
     await touchSwipe(page, row(t1.ref), { startX: 50, dx: 290 });
     await expect(row(t1.ref)).toBeVisible();
     await expect(row(t1.ref)).toHaveAttribute('data-done', 'true');
@@ -413,7 +348,7 @@ test.describe('Touch tablet (1024x768) Tasks + Workbench swipes, Surface styles,
       await touchSwipe(page, row, { startX: rowBox.x + rowBox.width - 40, dx: -110 });
       await expect(row).toHaveAttribute('data-swipe-open', 'left');
       await expect(row.locator('.swipeable-row-action')).toHaveCount(2);
-      expect(await isOpaqueBackground(foreground)).toBe(true);
+      await expectOpaqueBackground(foreground);
       expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
 
       // Tap foreground closes cleanly.
@@ -563,7 +498,7 @@ test.describe('Touch tablet (1024x768) Tasks + Workbench swipes, Surface styles,
       const box = await waitForBox(wbRow(wb1.ref));
       await touchSwipe(page, wbRow(wb1.ref), { startX: box.x + box.width - 40, dx: -110 });
       await expect(wbSwipe(wb1.ref)).toHaveAttribute('data-swipe-open', 'left');
-      expect(await isOpaqueBackground(wbSwipe(wb1.ref).locator('> .swipeable-row-foreground'))).toBe(true);
+      await expectOpaqueBackground(wbSwipe(wb1.ref).locator('> .swipeable-row-foreground'));
       await drawer.getByTestId('workbench-tasks-scope-label').tap();
       await expect(wbSwipe(wb1.ref)).not.toHaveAttribute('data-swipe-open', /.*/);
     }
@@ -584,7 +519,7 @@ test.describe('Touch tablet (1024x768) Tasks + Workbench swipes, Surface styles,
       const box = await waitForBox(wbRow(wb1.ref));
       await touchSwipe(page, wbRow(wb1.ref), { startX: box.x + box.width - 40, dx: -110 });
       await expect(wbSwipe(wb1.ref)).toHaveAttribute('data-swipe-open', 'left');
-      expect(await isOpaqueBackground(wbSwipe(wb1.ref).locator('> .swipeable-row-foreground'))).toBe(true);
+      await expectOpaqueBackground(wbSwipe(wb1.ref).locator('> .swipeable-row-foreground'));
       await drawer.getByTestId('workbench-tasks-scope-label').tap();
       await expect(wbSwipe(wb1.ref)).not.toHaveAttribute('data-swipe-open', /.*/);
     }

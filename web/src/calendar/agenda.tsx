@@ -1,3 +1,4 @@
+import { isTouchInViewportEdgeBezel } from '@outpost/swipe-math';
 import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent } from 'react';
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
@@ -8,6 +9,7 @@ import { apiClient } from '../api/client';
 import { APIError, checkResponse, requireData } from '../api/result';
 import type { components } from '../api/schema';
 import { getBrowserTimeZone, useDateTimePreferences, type DateFormat } from '../lib/date-time';
+import { hasVisibleElement } from '../lib/overlay-selectors';
 import { accountKinds } from '../settings/sync-accounts';
 import { useSyncConnections } from '../settings/sync-dav';
 import { registerCreateHandlers, useCreateRegistry, type CreateActionSeed, type LinkedEmailSeed } from '../shell/create-actions';
@@ -20,7 +22,7 @@ import { savePreferences } from '../settings/save-preferences';
 import { useShortcuts } from '../shortcuts/use-shortcuts';
 import { configuredShortcuts, shortcutBinding, type ShortcutActionId } from '../shortcuts/registry';
 import {
-  addDays, birthdaysCalendar, desktopViews, formatDate, isCalendarSwipeInViewportEdge, isScheduledEvent, isScheduledTask, phoneViews, preferredCalendarClock, resolveCalendarSwipeDate, resolveCalendarViewTabDate, stepDate, tasksCalendar, todayForView, visibleDays, wallMinutes,
+  addDays, birthdaysCalendar, desktopViews, formatDate, isScheduledEvent, isScheduledTask, phoneViews, preferredCalendarClock, resolveCalendarSwipeDate, resolveCalendarViewTabDate, stepDate, tasksCalendar, todayForView, visibleDays, wallMinutes,
   type BirthdayOccurrence, type CalendarEvent as Event, type CalendarResource as Calendar, type CalendarSearch, type CalendarView, type ScheduledEvent,
 } from './dates';
 import { scheduleEvents } from './span-layout';
@@ -130,7 +132,18 @@ function eventFormKey({ selection, timeChange, startAction, formID }: EventForm)
 // the symmetric 24px viewport-edge bezel, fields, menus, popovers, dialogs, search
 // panels, active drafts, Trash, and mostly-vertical scrolls.
 const swipeDistance = 60;
-const swipeIgnoredSelector = 'input, textarea, select, [contenteditable]:not([contenteditable="false"]), dialog[open], [role="dialog"], [role="alertdialog"], [role="menu"], .calendar-search-panel';
+const swipeIgnoredSelector = 'input, textarea, select, [contenteditable]:not([contenteditable="false"]), dialog[open], [role="dialog"], [role="alertdialog"], [role="menu"], .compose-sheet, .calendar-search-panel';
+const swipeOverlaySelector = [
+  '.dialog[data-open]',
+  'dialog[open]:not(.compose-sheet)',
+  '[role="dialog"]:not(.compose-sheet)',
+  '[role="alertdialog"]',
+  '[role="menu"]',
+  '.menu-popup',
+  '.popover',
+  '[popover="auto"]:popover-open',
+  '.compose-sheet[data-view="expanded"]:popover-open',
+].join(', ');
 function swipeIgnored(target: EventTarget | null) {
   if (!(target instanceof Element)) return true;
   if (target instanceof HTMLElement && target.isContentEditable) return true;
@@ -142,8 +155,19 @@ function swipeIgnored(target: EventTarget | null) {
   }
   return false;
 }
+function isHorizontallyScrollableTarget(target: EventTarget | null, boundary: HTMLElement | null) {
+  let el = target instanceof Element ? target : null;
+  while (el && el !== boundary) {
+    if (el instanceof HTMLElement && el.scrollWidth > el.clientWidth + 1) {
+      const overflowX = getComputedStyle(el).overflowX;
+      if (overflowX === 'auto' || overflowX === 'scroll') return true;
+    }
+    el = el.parentElement;
+  }
+  return false;
+}
 function hasOpenOverlayInDOM() {
-  return Boolean(document.querySelector('dialog[open], [role="dialog"], [role="alertdialog"], [role="menu"]'));
+  return hasVisibleElement(swipeOverlaySelector);
 }
 function isMonthAgendaTarget(target: EventTarget | null) {
   return target instanceof Element && !!target.closest('.calendar-month-agenda');
@@ -1770,7 +1794,8 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
       if (
         swipeBlocked() ||
         swipeIgnored(event.target) ||
-        isCalendarSwipeInViewportEdge(event.clientX, window.innerWidth)
+        isHorizontallyScrollableTarget(event.target, event.currentTarget) ||
+        isTouchInViewportEdgeBezel(event.clientX, window.innerWidth)
       ) {
         swipe.current = undefined;
         return;

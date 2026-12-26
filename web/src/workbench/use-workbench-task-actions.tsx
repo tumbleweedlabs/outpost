@@ -1,5 +1,5 @@
 import { useQueryClient } from '@tanstack/react-query';
-import { useCallback, useMemo, useRef, useState } from 'react';
+import { useCallback, useMemo, useState } from 'react';
 import { showToast } from '../components/ui/toast';
 import { formatSingleTrashToast } from '../components/ui/trash-toast';
 import { invalidateTaskSurfaces } from '../tasks/api/cache';
@@ -20,6 +20,7 @@ import { isOptimisticTaskID } from '../tasks/api/optimistic-core';
 import { useTasksCalendarPrefs } from '../tasks/api/queries';
 import type { Task, TaskActionExtensions } from '../tasks/api/types';
 import { TaskSnoozeSubmenu } from '../tasks/snooze-menu';
+import { usePendingTaskToggleIDs } from '../tasks/use-pending-toggle-ids';
 
 export function useWorkbenchTaskActions(userID: string, today: string) {
   const toggleDone = useToggleTaskDone(userID);
@@ -32,73 +33,61 @@ export function useWorkbenchTaskActions(userID: string, today: string) {
 
   const [snoozeDialog, setSnoozeDialog] = useState<{ task: Task; mode: 'presets' | 'custom' } | null>(null);
   const [tagDialog, setTagDialog] = useState<{ targets: readonly Task[] } | null>(null);
-  const pendingToggleCountsRef = useRef<Map<string, number>>(new Map());
-  const [pendingToggleTaskIDs, setPendingToggleTaskIDs] = useState<ReadonlySet<string>>(() => new Set());
+  const { pendingToggleTaskIDs, runWithPendingToggle } = usePendingTaskToggleIDs();
 
   const handleToggleDone = useCallback(
     async (task: Task, nextDone: boolean): Promise<boolean> => {
       if (isOptimisticTaskID(task.id)) return false;
-      const prevCount = pendingToggleCountsRef.current.get(task.id) ?? 0;
-      pendingToggleCountsRef.current.set(task.id, prevCount + 1);
-      if (prevCount === 0) {
-        setPendingToggleTaskIDs(new Set(pendingToggleCountsRef.current.keys()));
-      }
-      try {
-        const result = await toggleDone.mutateAsync({ task, done: nextDone });
-        if (!nextDone) return true;
-        const cascaded = result.cascaded_subtask_ids ?? [];
-        const details: string[] = [];
-        if (result.return_date) {
-          details.push(`Back ${formatDueDate(result.return_date, today)}`);
-        }
-        if (cascaded.length > 0) {
-          details.push(
-            `Also checked off ${cascaded.length} ${cascaded.length === 1 ? 'subtask' : 'subtasks'}`,
-          );
-        }
-        showToast({
-          id: 'tasks-check-off',
-          message: `Checked off ${task.ref}`,
-          detail: details.length > 0 ? details.join(' · ') : undefined,
-          action: {
-            label: 'Undo',
-            run: () => {
-              void toggleDone
-                .mutateAsync({
-                  task: result,
-                  done: false,
-                  restoreSubtaskIDs: cascaded.length > 0 ? cascaded : undefined,
-                  skipIfMatch: true,
-                })
-                .catch((err) => {
-                  showToast({
-                    message: 'Could not undo check-off',
-                    detail: err instanceof Error ? err.message : undefined,
-                    tone: 'error',
+      return runWithPendingToggle(task.id, async () => {
+        try {
+          const result = await toggleDone.mutateAsync({ task, done: nextDone });
+          if (!nextDone) return true;
+          const cascaded = result.cascaded_subtask_ids ?? [];
+          const details: string[] = [];
+          if (result.return_date) {
+            details.push(`Back ${formatDueDate(result.return_date, today)}`);
+          }
+          if (cascaded.length > 0) {
+            details.push(
+              `Also checked off ${cascaded.length} ${cascaded.length === 1 ? 'subtask' : 'subtasks'}`,
+            );
+          }
+          showToast({
+            id: 'tasks-check-off',
+            message: `Checked off ${task.ref}`,
+            detail: details.length > 0 ? details.join(' · ') : undefined,
+            action: {
+              label: 'Undo',
+              run: () => {
+                void toggleDone
+                  .mutateAsync({
+                    task: result,
+                    done: false,
+                    restoreSubtaskIDs: cascaded.length > 0 ? cascaded : undefined,
+                    skipIfMatch: true,
+                  })
+                  .catch((err) => {
+                    showToast({
+                      message: 'Could not undo check-off',
+                      detail: err instanceof Error ? err.message : undefined,
+                      tone: 'error',
+                    });
                   });
-                });
+              },
             },
-          },
-        });
-        return true;
-      } catch (err) {
-        showToast({
-          message: nextDone ? 'Could not check off task' : 'Could not uncheck task',
-          detail: err instanceof Error ? err.message : undefined,
-          tone: 'error',
-        });
-        return false;
-      } finally {
-        const nextCount = (pendingToggleCountsRef.current.get(task.id) ?? 1) - 1;
-        if (nextCount <= 0) {
-          pendingToggleCountsRef.current.delete(task.id);
-          setPendingToggleTaskIDs(new Set(pendingToggleCountsRef.current.keys()));
-        } else {
-          pendingToggleCountsRef.current.set(task.id, nextCount);
+          });
+          return true;
+        } catch (err) {
+          showToast({
+            message: nextDone ? 'Could not check off task' : 'Could not uncheck task',
+            detail: err instanceof Error ? err.message : undefined,
+            tone: 'error',
+          });
+          return false;
         }
-      }
+      });
     },
-    [today, toggleDone],
+    [runWithPendingToggle, today, toggleDone],
   );
 
   const handleArchiveTasks = useCallback(

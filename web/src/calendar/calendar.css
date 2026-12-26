@@ -205,6 +205,9 @@
   }
   .calendar-time-scroll {
     --hour-size: 3.5rem;
+    --calendar-gutter: 4.25rem;
+    --calendar-day-min: 4rem;
+    container: calendar-grid / inline-size;
     max-block-size: min(64dvb, 44rem);
     min-block-size: 0;
     overflow: auto;
@@ -214,15 +217,18 @@
     touch-action: pan-y pinch-zoom;
     padding-block-end: calc(var(--hour-size) / 2);
   }
+  .calendar-time-scroll[data-scroll-x="true"] {
+    touch-action: pan-x pan-y pinch-zoom;
+  }
   .calendar-grid-tracks {
     display: grid;
-    grid-template-columns: 4.25rem repeat(var(--day-count), minmax(4rem, 1fr));
+    grid-template-columns: var(--calendar-gutter) repeat(var(--day-count), minmax(var(--calendar-day-min), 1fr));
   }
   .calendar-time-header {
     position: sticky;
     inset-block-start: 0;
     z-index: 2;
-    inline-size: max(100%, calc(4.25rem + 4rem * var(--day-count)));
+    inline-size: max(100%, calc(var(--calendar-gutter) + var(--calendar-day-min) * var(--day-count)));
     scrollbar-gutter: stable;
     background: var(--bg-canvas);
     border-block-end: 1px solid var(--border-hairline);
@@ -240,8 +246,28 @@
   /* All-day titles wrap to two lines rather than cutting off. */
   .calendar-day-strips .calendar-event-title { white-space: normal; overflow-wrap: normal; line-clamp: 2; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
   .calendar-timed {
-    inline-size: max(100%, calc(4.25rem + 4rem * var(--day-count)));
+    inline-size: max(100%, calc(var(--calendar-gutter) + var(--calendar-day-min) * var(--day-count)));
     block-size: calc(24 * var(--hour-size));
+  }
+  /* Fit all 7 Week columns on portrait tablets (768px with sidebar open) without
+     clipping while keeping horizontal scrolling available if a docked Workbench
+     squeezes the grid narrower still. */
+  @container calendar-grid (width < 34rem) {
+    :root:not([data-surface="phone"]) .calendar-grid-tracks,
+    :root:not([data-surface="phone"]) .calendar-time-header,
+    :root:not([data-surface="phone"]) .calendar-timed {
+      --calendar-gutter: 3.25rem;
+      --calendar-day-min: 3rem;
+    }
+    :root:not([data-surface="phone"]) .calendar-day-headings button {
+      flex-direction: column;
+      gap: 0.125rem;
+      padding-inline: 0.125rem;
+      font-size: 0.75rem;
+    }
+    :root:not([data-surface="phone"]) .calendar-hour-label {
+      padding-inline: 0.25rem;
+    }
   }
   .calendar-hours { display: grid; grid-auto-rows: var(--hour-size); }
   .calendar-hour-label { @apply px-1.5 py-1 text-xs; color: var(--text-secondary); }

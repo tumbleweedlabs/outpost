@@ -1,3 +1,4 @@
+import { SWIPE_WEB_EDGE_BEZEL_EXCLUSION, isTouchInViewportEdgeBezel } from '@outpost/swipe-math';
 import type { components } from '../api/schema';
 import type { Task } from '../tasks/api/types';
 import {
@@ -92,21 +93,6 @@ export function todayForView(today: string, view: CalendarView) {
   return weekDay === 0 || weekDay === 6 ? firstOfWorkWeek(today) : today;
 }
 
-export const CALENDAR_SWIPE_EDGE_BEZEL_PX = 24;
-
-/**
- * Returns true when a touch starts inside the symmetric browser edge-navigation
- * bezel (default 24px from either the left or right viewport edge).
- */
-export function isCalendarSwipeInViewportEdge(
-  clientX: number,
-  viewportWidth: number,
-  edgeBezelPx = CALENDAR_SWIPE_EDGE_BEZEL_PX,
-): boolean {
-  if (viewportWidth <= 0) return false;
-  return clientX <= edgeBezelPx || clientX >= viewportWidth - edgeBezelPx;
-}
-
 /**
  * Resolves the target date for a horizontal touch swipe on Calendar (both Phone
  * look and touch tablets): ignores gestures starting inside the symmetric 24px
@@ -123,7 +109,7 @@ export function resolveCalendarSwipeDate({
   startX,
   viewportWidth,
   minDistance = 60,
-  edgeBezelPx = CALENDAR_SWIPE_EDGE_BEZEL_PX,
+  edgeBezelPx = SWIPE_WEB_EDGE_BEZEL_EXCLUSION,
 }: {
   date: string;
   view: CalendarView;
@@ -138,7 +124,7 @@ export function resolveCalendarSwipeDate({
   if (
     startX !== undefined &&
     viewportWidth !== undefined &&
-    isCalendarSwipeInViewportEdge(startX, viewportWidth, edgeBezelPx)
+    isTouchInViewportEdgeBezel(startX, viewportWidth, edgeBezelPx)
   ) {
     return null;
   }
@@ -146,23 +132,6 @@ export function resolveCalendarSwipeDate({
   const direction: -1 | 1 = dx < 0 ? 1 : -1;
   if (view === 'month' && inMonthAgenda) return addDays(date, direction);
   return stepDate(date, view, direction);
-}
-
-/**
- * Resolves the target date for a horizontal swipe on a phone-width Calendar:
- * inside `.calendar-month-agenda` in Month view it steps one day at a time
- * (crossing month boundaries so `<MonthGrid>` follows); everywhere else
- * (including `<MonthGrid>` itself) it steps one period via `stepDate`.
- */
-export function resolveNarrowSwipeDate(params: {
-  date: string;
-  view: CalendarView;
-  dx: number;
-  dy: number;
-  inMonthAgenda: boolean;
-  minDistance?: number;
-}): string | null {
-  return resolveCalendarSwipeDate(params);
 }
 
 /**

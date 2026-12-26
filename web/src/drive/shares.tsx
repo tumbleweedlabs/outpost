@@ -42,6 +42,15 @@ export {
   type ExpiryPreset,
   type ResolvedExpiry,
 };
+export {
+  clearTrashWarnings,
+  enqueueTrashWarning,
+  runTrashImpactPreflight,
+  shiftTrashWarning,
+  useTrashWarningQueue,
+  type ResolvableTrashWarning,
+  type TrashImpactPreflightOutcome,
+} from './trash-warning';
 
 export type ShareLink = components['schemas']['ShareLink'];
 export type TrashImpact = components['schemas']['TrashImpact'];

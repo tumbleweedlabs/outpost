@@ -1,77 +1,10 @@
 import { mkdir, utimes, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import type { Locator, Page } from '@playwright/test';
-import { admin, expect, post, searchIn, setPreferences, test } from './instance';
+import { admin, expect, expectOpaqueBackground, post, searchIn, setPreferences, test, touchSwipe, waitForBox } from './instance';
 import type { components } from '../src/api/schema';
 
 test.describe.configure({ mode: 'parallel' });
 test.use({ driveSeed: admin });
-
-async function waitForBox(target: Locator) {
-  let box: Awaited<ReturnType<Locator['boundingBox']>> = null;
-  await expect
-    .poll(async () => {
-      box = await target.boundingBox();
-      return box && box.width > 0 && box.height > 0;
-    })
-    .toBe(true);
-  return box!;
-}
-
-/** Dispatches a realistic multi-step touch swipe on `target` via CDP. */
-async function touchSwipe(
-  page: Page,
-  target: Locator,
-  {
-    dx,
-    dy = 0,
-    startX,
-    steps = 6,
-  }: {
-    dx: number;
-    dy?: number;
-    startX?: number;
-    steps?: number;
-  },
-) {
-  const cdp = await page.context().newCDPSession(page);
-  await target.waitFor();
-  const box = await waitForBox(target);
-  const x0 = startX ?? box.x + box.width / 2;
-  const y0 = box.y + box.height / 2;
-  await cdp.send('Input.dispatchTouchEvent', {
-    type: 'touchStart',
-    touchPoints: [{ x: x0, y: y0, id: 1 }],
-  });
-  for (let i = 1; i <= steps; i += 1) {
-    const frac = i / steps;
-    await cdp.send('Input.dispatchTouchEvent', {
-      type: 'touchMove',
-      touchPoints: [{ x: x0 + dx * frac, y: y0 + dy * frac, id: 1 }],
-    });
-  }
-  await cdp.send('Input.dispatchTouchEvent', {
-    type: 'touchEnd',
-    touchPoints: [],
-  });
-}
-
-/** Asserts that an element's computed background color is fully opaque (alpha === 1). */
-async function expectOpaqueBackground(el: Locator) {
-  const bg = await el.evaluate((node) => getComputedStyle(node).backgroundColor);
-  expect(bg).not.toBe('transparent');
-  expect(bg).not.toBe('rgba(0, 0, 0, 0)');
-  const rgbaMatch = bg.match(/^rgba?\(([^)]+)\)$/);
-  if (rgbaMatch) {
-    const parts = rgbaMatch[1]!.split(/[,\s/]+/).filter(Boolean);
-    const alpha = parts.length >= 4 ? Number(parts[3]) : 1;
-    expect(alpha).toBe(1);
-  } else {
-    const slashAlpha = bg.match(/\/\s*([\d.]+)\s*\)$/);
-    const alpha = slashAlpha ? Number(slashAlpha[1]) : 1;
-    expect(alpha).toBe(1);
-  }
-}
 
 async function seedNotes(
   context: Parameters<typeof post>[0],
@@ -95,14 +28,19 @@ async function seedNotes(
   await post(context, origin, '/drive/rescan');
 
   // Create an active Share Link on Shared Note.md and pin Pinned Elsewhere.md.
-  const listRes = await context.request.get(`${origin}/api/v1/notes`);
-  expect(listRes.ok()).toBe(true);
-  const listBody = (await listRes.json()) as components['schemas']['NoteList'];
-  const shared = (listBody.items ?? []).find((n) => n.title === 'Shared Note')!;
-  expect(shared).toBeTruthy();
+  let items: NonNullable<components['schemas']['NoteList']['items']> = [];
+  await expect
+    .poll(async () => {
+      const listRes = await context.request.get(`${origin}/api/v1/notes`);
+      if (!listRes.ok()) return false;
+      const listBody = (await listRes.json()) as components['schemas']['NoteList'];
+      items = listBody.items ?? [];
+      return items.some((n) => n.title === 'Shared Note') && items.some((n) => n.title === 'Pinned Elsewhere');
+    })
+    .toBe(true);
+  const shared = items.find((n) => n.title === 'Shared Note')!;
   await post<components['schemas']['ShareLink']>(context, origin, '/shares', { item_id: shared.id });
-  const pinnedElsewhere = (listBody.items ?? []).find((n) => n.title === 'Pinned Elsewhere')!;
-  expect(pinnedElsewhere).toBeTruthy();
+  const pinnedElsewhere = items.find((n) => n.title === 'Pinned Elsewhere')!;
   const pinRes = await context.request.put(`${origin}/api/v1/notes/${encodeURIComponent(pinnedElsewhere.id)}/pin`, {
     headers: { Origin: origin },
     data: { pinned: true },

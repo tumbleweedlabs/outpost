@@ -17,12 +17,14 @@ import { SplitPane } from '../components/ui/split-pane';
 import { showToast } from '../components/ui/toast';
 import { isIndexing, useListing } from '../drive/listing';
 import {
-  clearTrashWarnings,
-  enqueueTrashWarning,
+  DriveShareDialog,
+  TrashRevokeWarningDialog,
   runTrashImpactPreflight,
-  shiftTrashWarning,
-} from '../drive/drive-swipe';
-import { DriveShareDialog, TrashRevokeWarningDialog, useSharePolicy, type ShareableItem, type TrashImpact } from '../drive/shares';
+  useSharePolicy,
+  useTrashWarningQueue,
+  type ShareableItem,
+  type TrashImpact,
+} from '../drive/shares';
 import { canTransferTo } from '../drive/transfer';
 import { useDriveUploads } from '../drive/uploads';
 import { useIsPhone } from '../lib/phone';
@@ -185,31 +187,12 @@ export function NotesPage({
     impact?: TrashImpact;
     resolve?: (trashed: boolean) => void;
   };
-  const [trashWarningQueue, setTrashWarningQueue] = useState<readonly PendingNotesTrashWarning[]>([]);
-  const trashWarningQueueRef = useRef(trashWarningQueue);
-  trashWarningQueueRef.current = trashWarningQueue;
-  const trashWarning = trashWarningQueue[0];
-  const enqueueNotesTrashWarning = useCallback((entry: PendingNotesTrashWarning) => {
-    const next = enqueueTrashWarning(trashWarningQueueRef.current, entry);
-    trashWarningQueueRef.current = next;
-    setTrashWarningQueue(next);
-  }, []);
-  const shiftNotesTrashWarning = useCallback((settleHeadAsFalse: boolean): PendingNotesTrashWarning | undefined => {
-    const { head, rest } = shiftTrashWarning(trashWarningQueueRef.current, settleHeadAsFalse);
-    trashWarningQueueRef.current = rest;
-    setTrashWarningQueue(rest);
-    return head;
-  }, []);
-  const clearNotesTrashWarnings = useCallback(() => {
-    if (trashWarningQueueRef.current.length === 0) return;
-    const cleared = clearTrashWarnings(trashWarningQueueRef.current);
-    trashWarningQueueRef.current = cleared;
-    setTrashWarningQueue(cleared);
-  }, []);
-  useEffect(() => () => {
-    clearTrashWarnings(trashWarningQueueRef.current);
-    trashWarningQueueRef.current = [];
-  }, []);
+  const {
+    head: trashWarning,
+    enqueue: enqueueNotesTrashWarning,
+    shift: shiftNotesTrashWarning,
+    clear: clearNotesTrashWarnings,
+  } = useTrashWarningQueue<PendingNotesTrashWarning>();
   const [searchPinOverrides, setSearchPinOverrides] = useState<Record<string, boolean>>({});
   useEffect(() => {
     setSearchPinOverrides({});

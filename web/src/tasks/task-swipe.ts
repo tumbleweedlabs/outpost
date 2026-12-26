@@ -22,6 +22,10 @@ export type TaskSwipeSurface =
       readonly hasDoneColumn: boolean;
     };
 
+function isRepeatingTask(task: Pick<Task, 'has_recurrence' | 'follow'>): boolean {
+  return Boolean(task.has_recurrence || task.follow?.kind === 'birthday' || task.follow?.repeating);
+}
+
 /**
  * Returns `true` only when executing the right-swipe Complete/Reopen action
  * immediately removes `task` from the currently visible surface/view:
@@ -38,10 +42,6 @@ export type TaskSwipeSurface =
  * - Workbench `columns`: removes open tasks when a Done stage exists because
  *   Workbench excludes the Done stage.
  */
-function isRepeatingTask(task: Pick<Task, 'has_recurrence' | 'follow'>): boolean {
-  return Boolean(task.has_recurrence || task.follow?.kind === 'birthday' || task.follow?.repeating);
-}
-
 export function doesTaskCompleteRemoveRow(
   task: Pick<Task, 'completed_at' | 'return_date' | 'start_date' | 'has_recurrence' | 'follow'>,
   today: string,

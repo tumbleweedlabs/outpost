@@ -1,4 +1,5 @@
-export const PREVIEW_SWIPE_EDGE_BEZEL_PX = 24;
+import { isTouchInViewportEdgeBezel } from '@outpost/swipe-math';
+
 export const PREVIEW_SWIPE_LOCK_DISTANCE_PX = 10;
 export const PREVIEW_SWIPE_AXIS_RATIO = 1.4;
 export const PREVIEW_HORIZONTAL_BOUNDARY_MAX_PX = 56;
@@ -7,6 +8,7 @@ export const PREVIEW_HORIZONTAL_COMMIT_VELOCITY_PX_S = 450;
 export const PREVIEW_DISMISS_COMMIT_VELOCITY_PX_S = 520;
 export const PREVIEW_DISMISS_BACKDROP_FADE_DISTANCE_PX = 280;
 export const PREVIEW_REVERSE_FLICK_CANCEL_VELOCITY_PX_S = 120;
+export const PREVIEW_SWIPE_VELOCITY_STALE_MS = 100;
 
 export type PreviewSwipeAxis = 'horizontal' | 'dismiss';
 
@@ -34,23 +36,11 @@ export interface PreviewSwipeReleaseInput {
   dy: number;
   velocityX: number;
   velocityY: number;
+  timeSinceLastMoveMs?: number;
   stageWidth: number;
   stageHeight: number;
   hasPrev: boolean;
   hasNext: boolean;
-}
-
-/**
- * Returns true when a touch begins inside the symmetric browser edge-navigation
- * bezel (default 24px from either the left or right viewport edge).
- */
-export function isPreviewTouchInViewportEdgeBezel(
-  clientX: number,
-  viewportWidth: number,
-  edgeBezelPx = PREVIEW_SWIPE_EDGE_BEZEL_PX,
-): boolean {
-  if (viewportWidth <= 0) return false;
-  return clientX <= edgeBezelPx || clientX >= viewportWidth - edgeBezelPx;
 }
 
 /**
@@ -65,7 +55,7 @@ export function evaluatePreviewSwipeStart(input: PreviewSwipeStartInput): Previe
   ) {
     return { allowHorizontal: false, allowDismiss: false };
   }
-  const inEdgeBezel = isPreviewTouchInViewportEdgeBezel(input.clientX, input.viewportWidth);
+  const inEdgeBezel = isTouchInViewportEdgeBezel(input.clientX, input.viewportWidth);
   return {
     allowHorizontal: input.canNavigate && !inEdgeBezel && !input.isHorizontalScroller,
     allowDismiss: input.isModal && input.verticalScrollTop <= 1,
@@ -155,22 +145,28 @@ export function computePreviewDismissDrag({
 export function resolvePreviewSwipeRelease(
   input: PreviewSwipeReleaseInput,
 ): 'prev' | 'next' | 'dismiss' | 'snap-back' {
+  const velocityStale =
+    input.timeSinceLastMoveMs !== undefined &&
+    input.timeSinceLastMoveMs > PREVIEW_SWIPE_VELOCITY_STALE_MS;
+  const velocityX = velocityStale ? 0 : input.velocityX;
+  const velocityY = velocityStale ? 0 : input.velocityY;
+
   if (input.axis === 'horizontal') {
     const width = input.stageWidth > 0 ? input.stageWidth : 390;
     const threshold = Math.min(96, Math.max(56, width * 0.18));
     if (input.dx < 0 && input.hasNext) {
-      if (input.velocityX >= PREVIEW_REVERSE_FLICK_CANCEL_VELOCITY_PX_S) return 'snap-back';
+      if (velocityX >= PREVIEW_REVERSE_FLICK_CANCEL_VELOCITY_PX_S) return 'snap-back';
       if (
         -input.dx >= threshold ||
-        (-input.dx >= 28 && -input.velocityX >= PREVIEW_HORIZONTAL_COMMIT_VELOCITY_PX_S)
+        (-input.dx >= 28 && -velocityX >= PREVIEW_HORIZONTAL_COMMIT_VELOCITY_PX_S)
       ) {
         return 'next';
       }
     } else if (input.dx > 0 && input.hasPrev) {
-      if (input.velocityX <= -PREVIEW_REVERSE_FLICK_CANCEL_VELOCITY_PX_S) return 'snap-back';
+      if (velocityX <= -PREVIEW_REVERSE_FLICK_CANCEL_VELOCITY_PX_S) return 'snap-back';
       if (
         input.dx >= threshold ||
-        (input.dx >= 28 && input.velocityX >= PREVIEW_HORIZONTAL_COMMIT_VELOCITY_PX_S)
+        (input.dx >= 28 && velocityX >= PREVIEW_HORIZONTAL_COMMIT_VELOCITY_PX_S)
       ) {
         return 'prev';
       }
@@ -180,10 +176,10 @@ export function resolvePreviewSwipeRelease(
 
   const height = input.stageHeight > 0 ? input.stageHeight : 640;
   const dismissThreshold = Math.min(130, Math.max(88, height * 0.18));
-  if (input.velocityY <= -PREVIEW_REVERSE_FLICK_CANCEL_VELOCITY_PX_S) return 'snap-back';
+  if (velocityY <= -PREVIEW_REVERSE_FLICK_CANCEL_VELOCITY_PX_S) return 'snap-back';
   if (
     input.dy >= dismissThreshold ||
-    (input.dy >= 36 && input.velocityY >= PREVIEW_DISMISS_COMMIT_VELOCITY_PX_S)
+    (input.dy >= 36 && velocityY >= PREVIEW_DISMISS_COMMIT_VELOCITY_PX_S)
   ) {
     return 'dismiss';
   }

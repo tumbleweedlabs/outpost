@@ -1,26 +1,40 @@
+import { SWIPE_WEB_EDGE_BEZEL_EXCLUSION } from '@outpost/swipe-math';
 import { describe, expect, it } from 'vitest';
 import {
   PREVIEW_HORIZONTAL_BOUNDARY_MAX_PX,
-  PREVIEW_SWIPE_EDGE_BEZEL_PX,
+  PREVIEW_SWIPE_VELOCITY_STALE_MS,
   computePreviewDismissDrag,
   computePreviewHorizontalDragOffset,
   evaluatePreviewSwipeStart,
-  isPreviewTouchInViewportEdgeBezel,
   resolvePreviewSwipeAxis,
   resolvePreviewSwipeRelease,
 } from './preview-swipe';
 
 describe('preview-swipe', () => {
-  it('excludes symmetric 24px left and right viewport edges', () => {
-    expect(PREVIEW_SWIPE_EDGE_BEZEL_PX).toBe(24);
-    expect(isPreviewTouchInViewportEdgeBezel(0, 390)).toBe(true);
-    expect(isPreviewTouchInViewportEdgeBezel(24, 390)).toBe(true);
-    expect(isPreviewTouchInViewportEdgeBezel(25, 390)).toBe(false);
-    expect(isPreviewTouchInViewportEdgeBezel(365, 390)).toBe(false);
-    expect(isPreviewTouchInViewportEdgeBezel(366, 390)).toBe(true);
-    expect(isPreviewTouchInViewportEdgeBezel(1000, 1024)).toBe(true);
-    expect(isPreviewTouchInViewportEdgeBezel(999, 1024)).toBe(false);
-    expect(isPreviewTouchInViewportEdgeBezel(10, 0)).toBe(false);
+  it('excludes symmetric 24px left and right viewport edges via @outpost/swipe-math', () => {
+    expect(SWIPE_WEB_EDGE_BEZEL_EXCLUSION).toBe(24);
+    const checkHorizontal = (clientX: number, viewportWidth: number) =>
+      evaluatePreviewSwipeStart({
+        pointerType: 'touch',
+        isPrimary: true,
+        clientX,
+        viewportWidth,
+        isZoomed: false,
+        isModal: true,
+        canNavigate: true,
+        isInteractiveTarget: false,
+        isHorizontalScroller: false,
+        verticalScrollTop: 0,
+      }).allowHorizontal;
+
+    expect(checkHorizontal(0, 390)).toBe(false);
+    expect(checkHorizontal(24, 390)).toBe(false);
+    expect(checkHorizontal(25, 390)).toBe(true);
+    expect(checkHorizontal(365, 390)).toBe(true);
+    expect(checkHorizontal(366, 390)).toBe(false);
+    expect(checkHorizontal(1000, 1024)).toBe(false);
+    expect(checkHorizontal(999, 1024)).toBe(true);
+    expect(checkHorizontal(10, 0)).toBe(true);
   });
 
   it('evaluates start eligibility across pointer types, zoom, modal/embedded modes, scrollers, and edge bezels', () => {
@@ -200,5 +214,35 @@ describe('preview-swipe', () => {
     expect(resolvePreviewSwipeRelease({
       axis: 'dismiss', dx: 0, dy: 140, velocityX: 0, velocityY: -220, stageWidth: 390, stageHeight: 700, hasPrev: false, hasNext: false,
     })).toBe('snap-back');
+  });
+
+  it('ignores stale velocity after a finger pause exceeding 100ms before lift', () => {
+    expect(PREVIEW_SWIPE_VELOCITY_STALE_MS).toBe(100);
+
+    // Horizontal quick flick below distance threshold commits within 100ms, snaps back if paused > 100ms
+    expect(resolvePreviewSwipeRelease({
+      axis: 'horizontal', dx: -36, dy: 0, velocityX: -650, velocityY: 0, timeSinceLastMoveMs: 100,
+      stageWidth: 390, stageHeight: 700, hasPrev: true, hasNext: true,
+    })).toBe('next');
+    expect(resolvePreviewSwipeRelease({
+      axis: 'horizontal', dx: -36, dy: 0, velocityX: -650, velocityY: 0, timeSinceLastMoveMs: 101,
+      stageWidth: 390, stageHeight: 700, hasPrev: true, hasNext: true,
+    })).toBe('snap-back');
+
+    // Vertical dismiss flick below distance threshold commits within 100ms, snaps back if paused > 100ms
+    expect(resolvePreviewSwipeRelease({
+      axis: 'dismiss', dx: 0, dy: 45, velocityX: 0, velocityY: 650, timeSinceLastMoveMs: 80,
+      stageWidth: 390, stageHeight: 700, hasPrev: false, hasNext: false,
+    })).toBe('dismiss');
+    expect(resolvePreviewSwipeRelease({
+      axis: 'dismiss', dx: 0, dy: 45, velocityX: 0, velocityY: 650, timeSinceLastMoveMs: 150,
+      stageWidth: 390, stageHeight: 700, hasPrev: false, hasNext: false,
+    })).toBe('snap-back');
+
+    // Distance past threshold still commits after a pause even if earlier velocity had reverse jitter
+    expect(resolvePreviewSwipeRelease({
+      axis: 'horizontal', dx: -110, dy: 0, velocityX: 250, velocityY: 0, timeSinceLastMoveMs: 150,
+      stageWidth: 390, stageHeight: 700, hasPrev: true, hasNext: true,
+    })).toBe('next');
   });
 });

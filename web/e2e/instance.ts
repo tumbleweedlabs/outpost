@@ -1525,3 +1525,82 @@ export function recordWorkspaceChangeInDB(
     )
     .run(wsID, change.pillar, change.resourceType, change.resourceID, change.op ?? 'upsert', new Date().toISOString());
 }
+
+/** Waits for a locator to have a non-zero bounding box and returns it. */
+export async function waitForBox(target: Locator) {
+  let box: Awaited<ReturnType<Locator['boundingBox']>> = null;
+  await expect
+    .poll(async () => {
+      box = await target.boundingBox();
+      return box && box.width > 0 && box.height > 0;
+    })
+    .toBe(true);
+  return box!;
+}
+
+/** Dispatches a multi-step touch swipe between raw viewport coordinates via CDP. */
+export async function touchSwipeCoords(
+  page: Page,
+  x1: number,
+  y1: number,
+  x2: number,
+  y2: number,
+  steps = 4,
+) {
+  const cdp = await page.context().newCDPSession(page);
+  await cdp.send('Input.dispatchTouchEvent', {
+    type: 'touchStart',
+    touchPoints: [{ x: x1, y: y1, id: 1 }],
+  });
+  for (let i = 1; i <= steps; i += 1) {
+    const frac = i / steps;
+    await cdp.send('Input.dispatchTouchEvent', {
+      type: 'touchMove',
+      touchPoints: [{ x: x1 + (x2 - x1) * frac, y: y1 + (y2 - y1) * frac, id: 1 }],
+    });
+  }
+  await cdp.send('Input.dispatchTouchEvent', {
+    type: 'touchEnd',
+    touchPoints: [],
+  });
+}
+
+/** Dispatches a multi-step touch swipe on `target` via CDP. */
+export async function touchSwipe(
+  page: Page,
+  target: Locator,
+  {
+    dx,
+    dy = 0,
+    startX,
+    steps = 6,
+  }: {
+    dx: number;
+    dy?: number;
+    startX?: number;
+    steps?: number;
+  },
+) {
+  await target.waitFor();
+  const box = await waitForBox(target);
+  const x0 = startX ?? box.x + box.width / 2;
+  const y0 = box.y + box.height / 2;
+  await touchSwipeCoords(page, x0, y0, x0 + dx, y0 + dy, steps);
+}
+
+/** Asserts that an element's computed background color is fully opaque. */
+export async function expectOpaqueBackground(el: Locator) {
+  const bg = await el.evaluate((node) => getComputedStyle(node).backgroundColor);
+  expect(bg).not.toBe('transparent');
+  expect(bg).not.toBe('rgba(0, 0, 0, 0)');
+  const rgbaMatch = bg.match(/^rgba?\(([^)]+)\)$/);
+  if (rgbaMatch) {
+    const parts = rgbaMatch[1]!.split(/[,\s/]+/).filter(Boolean);
+    const alpha = parts.length >= 4 ? Number(parts[3]) : 1;
+    expect(alpha).toBeGreaterThanOrEqual(0.99);
+  } else {
+    const slashAlpha = bg.match(/\/\s*([\d.]+)\s*\)$/);
+    const alpha = slashAlpha ? Number(slashAlpha[1]) : 1;
+    expect(alpha).toBeGreaterThanOrEqual(0.99);
+  }
+}

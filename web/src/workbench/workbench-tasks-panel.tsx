@@ -1134,8 +1134,6 @@ function WorkbenchTaskRow({
           data-task-ref={task.ref}
           data-testid={`workbench-task-row-${task.ref}`}
           data-done={done || undefined}
-          data-dragging={dragging ? 'true' : undefined}
-          data-drop-line={dropLine ?? undefined}
         >
           <TaskCheck
             task={task}

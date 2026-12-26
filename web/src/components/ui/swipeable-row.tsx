@@ -50,9 +50,10 @@ export interface SwipeableRowAction {
   readonly tone?: SwipeActionTone;
   /**
    * Lifecycle behavior when executed (defaults to `'in-place'`):
-   * - `'removing'`: slides the row off-screen (~180ms, skipped under `prefers-reduced-motion`)
-   *   before invoking `onPress`. If `onPress` returns `false` or a Promise resolving to `false`
-   *   or rejecting, the row restores cleanly to `0`.
+   * - `'removing'`: slides the row off-screen (180ms transition, 220ms fallback timer;
+   *   skipped under `prefers-reduced-motion`) before invoking `onPress`. If `onPress`
+   *   returns `false` or a Promise resolving to `false` or rejecting, the row restores
+   *   cleanly to `0`.
    * - `'in-place'`: returns the row calmly to `0` and invokes `onPress`.
    */
   readonly kind?: SwipeActionKind;
@@ -146,7 +147,7 @@ export function useSwipeableList(): SwipeableListContextValue | null {
   return useContext(SwipeableListContext);
 }
 
-/** Measures an element's inline width cleanly with a single shared `ResizeObserver`. */
+/** Measures an element's inline width cleanly with a `ResizeObserver`. */
 export function useElementWidth(ref: RefObject<HTMLElement | null>): number {
   const [width, setWidth] = useState(0);
 
@@ -247,8 +248,8 @@ const HORIZONTAL_DOMINANCE_RATIO = 1.15;
 /**
  * Pure Pointer Events gesture tracker for web `SwipeableRow`.
  * Strictly ignores mouse pointers, enforces symmetric 24px viewport-edge bezel
- * exclusion when starting from closed, cancels cleanly for vertical scrolls or
- * multi-touch, and delegates resistance/arm/release math to `@outpost/swipe-math`.
+ * exclusion, cancels cleanly for vertical scrolls or multi-touch, and delegates
+ * resistance/arm/release math to `@outpost/swipe-math`.
  */
 export function createSwipePointerTracker(): SwipePointerTracker {
   let active: ActivePointerState | null = null;
@@ -265,7 +266,7 @@ export function createSwipePointerTracker(): SwipePointerTracker {
         return false;
       }
       const bezel = config.edgeBezelWidth ?? SWIPE_WEB_EDGE_BEZEL_EXCLUSION;
-      if (config.startOffset === 0 && isTouchInViewportEdgeBezel(sample.clientX, config.viewportWidth, bezel)) {
+      if (isTouchInViewportEdgeBezel(sample.clientX, config.viewportWidth, bezel)) {
         return false;
       }
       active = {

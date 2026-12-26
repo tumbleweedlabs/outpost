@@ -52,29 +52,33 @@ describe('createSwipePointerTracker', () => {
     ).toBeNull();
   });
 
-  it('excludes symmetric 24px left and right viewport edge bezels when closed', () => {
+  it('excludes symmetric 24px left and right viewport edge bezels whether closed or open', () => {
     const tracker = createSwipePointerTracker();
-    // Left edge (<= 24px)
-    expect(
-      tracker.pointerDown(
-        { pointerId: 1, pointerType: 'touch', isPrimary: true, clientX: 24, clientY: 50, timeStamp: 100 },
-        baseConfig,
-      ),
-    ).toBe(false);
-    // Right edge (>= 390 - 24 = 366px)
-    expect(
-      tracker.pointerDown(
-        { pointerId: 2, pointerType: 'touch', isPrimary: true, clientX: 366, clientY: 50, timeStamp: 100 },
-        baseConfig,
-      ),
-    ).toBe(false);
-    // Safe interior (25..365px)
-    expect(
-      tracker.pointerDown(
-        { pointerId: 3, pointerType: 'touch', isPrimary: true, clientX: 200, clientY: 50, timeStamp: 100 },
-        baseConfig,
-      ),
-    ).toBe(true);
+    for (const startOffset of [0, -136, 68]) {
+      const config = { ...baseConfig, startOffset };
+      // Left edge (<= 24px)
+      expect(
+        tracker.pointerDown(
+          { pointerId: 1, pointerType: 'touch', isPrimary: true, clientX: 24, clientY: 50, timeStamp: 100 },
+          config,
+        ),
+      ).toBe(false);
+      // Right edge (>= 390 - 24 = 366px)
+      expect(
+        tracker.pointerDown(
+          { pointerId: 2, pointerType: 'touch', isPrimary: true, clientX: 366, clientY: 50, timeStamp: 100 },
+          config,
+        ),
+      ).toBe(false);
+      // Safe interior (25..365px)
+      expect(
+        tracker.pointerDown(
+          { pointerId: 3, pointerType: 'touch', isPrimary: true, clientX: 200, clientY: 50, timeStamp: 100 },
+          config,
+        ),
+      ).toBe(true);
+      tracker.reset();
+    }
   });
 
   it('cancels in favor of vertical scroll before horizontal lock and respects 10px slop', () => {

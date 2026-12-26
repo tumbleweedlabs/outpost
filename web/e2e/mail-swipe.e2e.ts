@@ -1,4 +1,4 @@
-import type { Locator, Page } from '@playwright/test';
+import type { Page } from '@playwright/test';
 import {
   admin,
   connectLocalBridgeMailAccount,
@@ -8,6 +8,8 @@ import {
   searchIn,
   setPreferences,
   test,
+  touchSwipe,
+  waitForBox,
   type FakeMailServer,
 } from './instance';
 
@@ -46,55 +48,6 @@ async function openMail(
   const account = await connectLocalBridgeMailAccount(context, origin, fakeMail, { name: 'Personal' });
   await page.goto('/mail');
   return account;
-}
-
-async function waitForBox(target: Locator) {
-  let box: Awaited<ReturnType<Locator['boundingBox']>> = null;
-  await expect
-    .poll(async () => {
-      box = await target.boundingBox();
-      return box && box.width > 0 && box.height > 0;
-    })
-    .toBe(true);
-  return box!;
-}
-
-/** Dispatches a realistic multi-step touch swipe on `target` via CDP. */
-async function touchSwipe(
-  page: Page,
-  target: Locator,
-  {
-    dx,
-    dy = 0,
-    startX,
-    steps = 6,
-  }: {
-    dx: number;
-    dy?: number;
-    startX?: number;
-    steps?: number;
-  },
-) {
-  const cdp = await page.context().newCDPSession(page);
-  await target.waitFor();
-  const box = await waitForBox(target);
-  const x0 = startX ?? box.x + box.width / 2;
-  const y0 = box.y + box.height / 2;
-  await cdp.send('Input.dispatchTouchEvent', {
-    type: 'touchStart',
-    touchPoints: [{ x: x0, y: y0, id: 1 }],
-  });
-  for (let i = 1; i <= steps; i += 1) {
-    const frac = i / steps;
-    await cdp.send('Input.dispatchTouchEvent', {
-      type: 'touchMove',
-      touchPoints: [{ x: x0 + dx * frac, y: y0 + dy * frac, id: 1 }],
-    });
-  }
-  await cdp.send('Input.dispatchTouchEvent', {
-    type: 'touchEnd',
-    touchPoints: [],
-  });
 }
 
 test.describe('phone upright (390x844)', () => {

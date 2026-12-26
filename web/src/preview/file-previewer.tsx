@@ -751,7 +751,7 @@ export function FilePreviewer({
     const dy = event.clientY - activeSwipe.startY;
     const now = event.timeStamp || performance.now();
     const dt = now - activeSwipe.lastTime;
-    if (dt > 0) {
+    if (dt > 0 && (event.clientX !== activeSwipe.lastX || event.clientY !== activeSwipe.lastY)) {
       const instantVx = ((event.clientX - activeSwipe.lastX) / dt) * 1000;
       const instantVy = ((event.clientY - activeSwipe.lastY) / dt) * 1000;
       activeSwipe.velocityX = activeSwipe.velocityX * 0.35 + instantVx * 0.65;
@@ -802,7 +802,7 @@ export function FilePreviewer({
       // Ignore release errors on detached or synthetic pointers.
     }
 
-    const { axis, startX, startY, velocityX, velocityY, reducedMotion } = activeSwipe;
+    const { axis, startX, startY, lastTime, velocityX, velocityY, reducedMotion } = activeSwipe;
     swipeRef.current = null;
     if (!axis) return;
 
@@ -811,12 +811,14 @@ export function FilePreviewer({
       suppressStageClickRef.current = false;
     });
 
+    const now = event.timeStamp || performance.now();
     const outcome = resolvePreviewSwipeRelease({
       axis,
       dx: event.clientX - startX,
       dy: event.clientY - startY,
       velocityX,
       velocityY,
+      timeSinceLastMoveMs: Math.max(0, now - lastTime),
       stageWidth: stageRef.current?.clientWidth || window.innerWidth,
       stageHeight: stageRef.current?.clientHeight || window.innerHeight,
       hasPrev: Boolean(prevItem),
