@@ -21,6 +21,7 @@ config.resolver.extraNodeModules = {
   '@outpost/design-tokens': path.resolve(packagesRoot, 'design-tokens/src'),
   '@outpost/mail-composer-core': path.resolve(packagesRoot, 'mail-composer-core'),
   '@outpost/notes-editor-core': path.resolve(packagesRoot, 'notes-editor-core'),
+  '@outpost/swipe-math': path.resolve(packagesRoot, 'swipe-math'),
   '@outpost/tasks-quick-add': path.resolve(packagesRoot, 'tasks-quick-add'),
 };
 const escapedWebRoot = webRoot.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');

@@ -1,0 +1,344 @@
+@reference "../../styles.css";
+
+@layer components.ui {
+  .swipeable-row {
+    position: relative;
+    overflow: clip;
+    overscroll-behavior-x: none;
+    isolation: isolate;
+    -webkit-touch-callout: none;
+  }
+
+  .swipeable-row[data-swipe-enabled="true"] {
+    touch-action: pan-y;
+  }
+
+  .swipeable-row-foreground {
+    position: relative;
+    z-index: 1;
+    inline-size: 100%;
+    background: transparent;
+    transform: translateX(var(--swipe-x, 0px));
+    transition: none;
+  }
+
+  .swipeable-row[data-swipe-side] > .swipeable-row-foreground,
+  .swipeable-row[data-swipe-open] > .swipeable-row-foreground,
+  .swipeable-row[data-swipe-state="dragging"] > .swipeable-row-foreground,
+  .swipeable-row[data-swipe-state="settling"] > .swipeable-row-foreground,
+  .swipeable-row[data-swipe-state="removing"] > .swipeable-row-foreground {
+    background: var(--swipe-row-bg, var(--bg-canvas));
+  }
+
+  .swipeable-row[data-swipe-state="dragging"] > .swipeable-row-foreground,
+  .swipeable-row[data-swipe-state="settling"] > .swipeable-row-foreground,
+  .swipeable-row[data-swipe-state="removing"] > .swipeable-row-foreground {
+    will-change: transform;
+  }
+
+  .swipeable-row[data-swipe-state="settling"] > .swipeable-row-foreground {
+    transition: transform 220ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  .swipeable-row[data-swipe-state="removing"] > .swipeable-row-foreground {
+    transition: transform 180ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  /* Table-row-safe mode (e.g. Drive virtualized <tr role="row">): keeps outer
+     <tr> translateY untouched while sliding direct <td role="cell"> children. */
+  .swipeable-row--tr > :not(.swipeable-row-tray-cell) {
+    position: relative;
+    z-index: 1;
+    transform: translateX(var(--swipe-x, 0px));
+    transition: none;
+  }
+
+  .swipeable-row--tr[data-swipe-side] > :not(.swipeable-row-tray-cell),
+  .swipeable-row--tr[data-swipe-open] > :not(.swipeable-row-tray-cell),
+  .swipeable-row--tr[data-swipe-state="dragging"] > :not(.swipeable-row-tray-cell),
+  .swipeable-row--tr[data-swipe-state="settling"] > :not(.swipeable-row-tray-cell),
+  .swipeable-row--tr[data-swipe-state="removing"] > :not(.swipeable-row-tray-cell) {
+    background: var(--swipe-row-bg, var(--bg-canvas));
+  }
+
+  .swipeable-row--tr[data-swipe-state="dragging"] > :not(.swipeable-row-tray-cell),
+  .swipeable-row--tr[data-swipe-state="settling"] > :not(.swipeable-row-tray-cell),
+  .swipeable-row--tr[data-swipe-state="removing"] > :not(.swipeable-row-tray-cell) {
+    will-change: transform;
+  }
+
+  .swipeable-row--tr[data-swipe-state="settling"] > :not(.swipeable-row-tray-cell) {
+    transition: transform 220ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  .swipeable-row--tr[data-swipe-state="removing"] > :not(.swipeable-row-tray-cell) {
+    transition: transform 180ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  .swipeable-row-tray-cell {
+    position: absolute;
+    inset: 0;
+    z-index: 0;
+    padding: 0;
+    border: 0;
+    pointer-events: none;
+  }
+
+  .swipeable-row-tray {
+    position: absolute;
+    inset: 0;
+    z-index: 0;
+    display: flex;
+    align-items: stretch;
+    pointer-events: none;
+    opacity: 0;
+    visibility: hidden;
+    user-select: none;
+  }
+
+  .swipeable-row-tray[data-tray-visible="true"] {
+    opacity: 1;
+    visibility: visible;
+  }
+
+  .swipeable-row-tray[data-tray-interactive="true"] {
+    pointer-events: auto;
+  }
+
+  .swipeable-row-tray[data-tray-side="left"] {
+    justify-content: flex-end;
+  }
+
+  .swipeable-row-tray[data-tray-side="right"] {
+    justify-content: flex-start;
+  }
+
+  .swipeable-row-tray[data-outer-edge="true"][data-tray-side="left"] {
+    inset-inline-start: auto;
+    inline-size: max(var(--swipe-tray-width, 0px), var(--swipe-reveal-width, 0px));
+    overflow: hidden;
+  }
+
+  .swipeable-row-tray[data-outer-edge="true"][data-tray-side="right"] {
+    inset-inline-end: auto;
+    inline-size: max(var(--swipe-tray-width, 0px), var(--swipe-reveal-width, 0px));
+    overflow: hidden;
+  }
+
+  /* Semantic tone fills for both tray backdrop (overscroll gap fill), action buttons, and full-swipe commit banner. */
+  .swipeable-row-tray[data-backdrop-tone="danger"],
+  .swipeable-row-action[data-tone="danger"],
+  .swipeable-row-commit-fill[data-tone="danger"] {
+    background: var(--status-err);
+    color: var(--accent-fg);
+  }
+
+  .swipeable-row-tray[data-backdrop-tone="warn"],
+  .swipeable-row-action[data-tone="warn"],
+  .swipeable-row-commit-fill[data-tone="warn"] {
+    background: var(--status-warn);
+    color: var(--accent-fg);
+  }
+
+  .swipeable-row-tray[data-backdrop-tone="accent"],
+  .swipeable-row-action[data-tone="accent"],
+  .swipeable-row-commit-fill[data-tone="accent"] {
+    background: var(--accent);
+    color: var(--accent-fg);
+  }
+
+  .swipeable-row-tray[data-backdrop-tone="neutral"],
+  .swipeable-row-action[data-tone="neutral"],
+  .swipeable-row-commit-fill[data-tone="neutral"] {
+    background: color-mix(in oklab, var(--bg-subtle) 78%, var(--border-strong));
+    color: var(--text-primary);
+  }
+
+  .swipeable-row-action {
+    display: flex;
+    flex: 0 0 var(--swipe-action-width, 68px);
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 0.25rem;
+    min-block-size: 2.75rem;
+    min-inline-size: 0;
+    inline-size: var(--swipe-action-width, 68px);
+    padding: 0.25rem 0.375rem;
+    border: 0;
+    border-radius: 0;
+    font: inherit;
+    font-size: 0.75rem;
+    font-weight: 600;
+    line-height: 1.15;
+    text-align: center;
+    cursor: pointer;
+    user-select: none;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  .swipeable-row-action[data-outer-primary="true"] {
+    flex: 1 0 var(--swipe-action-width, 68px);
+    inline-size: auto;
+  }
+
+  .swipeable-row-action[data-outer-secondary="true"] {
+    flex: 0 1 var(--swipe-action-width, 68px);
+  }
+
+  .swipeable-row-action:disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
+  }
+
+  .swipeable-row-action:focus-visible {
+    outline: 2px solid var(--focus-ring, var(--accent-text));
+    outline-offset: -2px;
+  }
+
+  .swipeable-row-action + .swipeable-row-action {
+    box-shadow: inset 1px 0 0 color-mix(in oklab, currentColor 18%, transparent);
+  }
+
+  .swipeable-row-action-icon {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+  }
+
+  .swipeable-row-action-label {
+    display: block;
+    max-inline-size: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .swipeable-row-commit-fill {
+    display: flex;
+    flex: 1 1 auto;
+    align-items: center;
+    gap: 0.5rem;
+    min-block-size: 2.75rem;
+    padding-inline: 1.25rem;
+    font-size: 0.875rem;
+    font-weight: 600;
+    line-height: 1.2;
+  }
+
+  .swipeable-row-commit-fill[data-commit-side="left"] {
+    justify-content: flex-end;
+  }
+
+  .swipeable-row-commit-fill[data-commit-side="right"] {
+    justify-content: flex-start;
+  }
+
+  /* Distinct Surface style framing (Phone, Inset, Hybrid, Flat) in Light & Dark modes. */
+  :root[data-surface="phone"] .swipeable-row {
+    border-radius: 0;
+  }
+
+  :root[data-surface="phone"] .swipeable-row-foreground,
+  :root[data-surface="phone"] .swipeable-row--tr > :not(.swipeable-row-tray-cell) {
+    box-shadow: none;
+  }
+
+  :root[data-surface="inset"] .swipeable-row[data-swipe-side] > .swipeable-row-foreground,
+  :root[data-surface="inset"] .swipeable-row[data-swipe-open] > .swipeable-row-foreground,
+  :root[data-surface="inset"] .swipeable-row[data-swipe-state="dragging"] > .swipeable-row-foreground,
+  :root[data-surface="inset"] .swipeable-row[data-swipe-state="settling"] > .swipeable-row-foreground,
+  :root[data-surface="inset"] .swipeable-row[data-swipe-state="removing"] > .swipeable-row-foreground,
+  :root[data-surface="inset"] .swipeable-row--tr[data-swipe-side] > :not(.swipeable-row-tray-cell),
+  :root[data-surface="inset"] .swipeable-row--tr[data-swipe-open] > :not(.swipeable-row-tray-cell) {
+    background: var(--swipe-row-bg, var(--bg-elevated, var(--bg-canvas)));
+  }
+
+  :root[data-surface="inset"] .swipeable-row[data-swipe-side] > .swipeable-row-foreground,
+  :root[data-surface="inset"] .swipeable-row[data-swipe-open] > .swipeable-row-foreground {
+    box-shadow: 0 0 12px color-mix(in oklab, var(--text-primary) 12%, transparent);
+  }
+
+  :root[data-surface="inset"] .swipeable-row--tr[data-swipe-side="left"] > :not(.swipeable-row-tray-cell):last-child,
+  :root[data-surface="inset"] .swipeable-row--tr[data-swipe-open="left"] > :not(.swipeable-row-tray-cell):last-child {
+    box-shadow: 4px 0 10px -2px color-mix(in oklab, var(--text-primary) 14%, transparent);
+  }
+
+  :root[data-surface="inset"] .swipeable-row--tr[data-swipe-side="right"] > :not(.swipeable-row-tray-cell):nth-child(2),
+  :root[data-surface="inset"] .swipeable-row--tr[data-swipe-open="right"] > :not(.swipeable-row-tray-cell):nth-child(2) {
+    box-shadow: -4px 0 10px -2px color-mix(in oklab, var(--text-primary) 14%, transparent);
+  }
+
+  :root[data-surface="inset"] .swipeable-row-action {
+    box-shadow: inset 0 1px 0 color-mix(in oklab, var(--bg-canvas) 14%, transparent);
+  }
+
+  :root[data-surface="inset"] .swipeable-row-action + .swipeable-row-action {
+    box-shadow:
+      inset 1px 0 0 color-mix(in oklab, currentColor 20%, transparent),
+      inset 0 1px 0 color-mix(in oklab, var(--bg-canvas) 14%, transparent);
+  }
+
+  :root[data-surface="hybrid"] .swipeable-row[data-swipe-side="left"] > .swipeable-row-foreground,
+  :root[data-surface="hybrid"] .swipeable-row[data-swipe-open="left"] > .swipeable-row-foreground,
+  :root[data-surface="hybrid"] .swipeable-row--tr[data-swipe-side="left"] > :not(.swipeable-row-tray-cell):last-child,
+  :root[data-surface="hybrid"] .swipeable-row--tr[data-swipe-open="left"] > :not(.swipeable-row-tray-cell):last-child {
+    box-shadow: 1px 0 0 var(--border-strong);
+  }
+
+  :root[data-surface="hybrid"] .swipeable-row[data-swipe-side="right"] > .swipeable-row-foreground,
+  :root[data-surface="hybrid"] .swipeable-row[data-swipe-open="right"] > .swipeable-row-foreground,
+  :root[data-surface="hybrid"] .swipeable-row--tr[data-swipe-side="right"] > :not(.swipeable-row-tray-cell):nth-child(2),
+  :root[data-surface="hybrid"] .swipeable-row--tr[data-swipe-open="right"] > :not(.swipeable-row-tray-cell):nth-child(2) {
+    box-shadow: -1px 0 0 var(--border-strong);
+  }
+
+  :root[data-surface="flat"] .swipeable-row {
+    border-radius: 0;
+  }
+
+  :root[data-surface="flat"] .swipeable-row[data-swipe-side="left"] > .swipeable-row-foreground,
+  :root[data-surface="flat"] .swipeable-row[data-swipe-open="left"] > .swipeable-row-foreground,
+  :root[data-surface="flat"] .swipeable-row--tr[data-swipe-side="left"] > :not(.swipeable-row-tray-cell):last-child,
+  :root[data-surface="flat"] .swipeable-row--tr[data-swipe-open="left"] > :not(.swipeable-row-tray-cell):last-child {
+    box-shadow: 1px 0 0 var(--border-hairline);
+  }
+
+  :root[data-surface="flat"] .swipeable-row[data-swipe-side="right"] > .swipeable-row-foreground,
+  :root[data-surface="flat"] .swipeable-row[data-swipe-open="right"] > .swipeable-row-foreground,
+  :root[data-surface="flat"] .swipeable-row--tr[data-swipe-side="right"] > :not(.swipeable-row-tray-cell):nth-child(2),
+  :root[data-surface="flat"] .swipeable-row--tr[data-swipe-open="right"] > :not(.swipeable-row-tray-cell):nth-child(2) {
+    box-shadow: -1px 0 0 var(--border-hairline);
+  }
+
+  :root[data-surface="flat"] .swipeable-row-action + .swipeable-row-action {
+    box-shadow: inset 1px 0 0 var(--border-hairline);
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .swipeable-row > .swipeable-row-foreground,
+    .swipeable-row--tr > :not(.swipeable-row-tray-cell) {
+      transition: none !important;
+    }
+  }
+
+  .swipeable-row[data-swipe-reduce-motion="true"] > .swipeable-row-foreground,
+  .swipeable-row--tr[data-swipe-reduce-motion="true"] > :not(.swipeable-row-tray-cell) {
+    transition: none;
+  }
+
+  @media (forced-colors: active) {
+    .swipeable-row-action,
+    .swipeable-row-commit-fill {
+      border: 1px solid ButtonText;
+      background: ButtonFace;
+      color: ButtonText;
+    }
+
+    .swipeable-row-action:focus-visible {
+      outline: 2px solid Highlight;
+      outline-offset: -3px;
+    }
+  }
+}

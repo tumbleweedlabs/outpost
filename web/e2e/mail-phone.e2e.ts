@@ -206,31 +206,45 @@ test('the bottom bar archives the open message, and More holds View source and t
   await expect(rows.filter({ hasText: 'Trail note 02' })).toBeVisible();
 });
 
-test('swiping a row left archives it; a short swipe springs back', async ({ page, context, origin, fakeMail }) => {
+test('swiping a row left reveals actions on partial swipe and archives on full swipe; a tiny swipe springs back', async ({ page, context, origin, fakeMail }) => {
   await openMail(page, context, origin, fakeMail, 3);
   const listPane = page.getByTestId('mail-list-pane');
   const rows = listPane.locator('.mail-message-row');
   const item = (subject: string) => `li.mail-row-item:has-text("${subject}")`;
+  const swipeRow = (subject: string) => page.locator(item(subject)).locator('.swipeable-row');
   await expect(rows).toHaveCount(3);
 
-  // Not far enough: the row stays, and nothing opens.
-  const short = await touch(page, item('Trail note 01'));
-  await short.down();
-  await short.move(-30);
-  await short.move(-60);
-  await expect(page.locator(item('Trail note 01'))).toHaveAttribute('data-swipe', 'moving');
-  await short.up();
-  await expect(page.locator(item('Trail note 01'))).not.toHaveAttribute('data-swipe', /.*/);
+  // Tiny drag below reveal/flick threshold: springs back closed, nothing opens.
+  const tiny = await touch(page, item('Trail note 01'));
+  await tiny.down();
+  await tiny.move(-14);
+  await tiny.up();
+  await expect(swipeRow('Trail note 01')).not.toHaveAttribute('data-swipe-open', /.*/);
   await expect(rows).toHaveCount(3);
   await expect(page.getByTestId('mail-reading-pane')).toBeHidden();
 
-  // Past a third of the row: it goes to Archive.
-  const long = await touch(page, item('Trail note 01'));
-  await long.down();
-  await long.move(-30);
-  await long.move(-220);
-  await expect(page.locator(item('Trail note 01'))).toHaveAttribute('data-swipe', 'armed');
-  await long.up();
+  // Partial left swipe snaps open the action tray without archiving yet.
+  const partial = await touch(page, item('Trail note 01'));
+  await partial.down();
+  await partial.move(-30);
+  await partial.move(-110);
+  await partial.up();
+  await expect(swipeRow('Trail note 01')).toHaveAttribute('data-swipe-open', 'left');
+  await expect(swipeRow('Trail note 01').getByRole('button', { name: /Archive Trail note 01/ })).toBeVisible();
+  await expect(rows).toHaveCount(3);
+
+  // Tapping another row closes the open tray without opening that message.
+  await page.locator(item('Trail note 02')).tap();
+  await expect(swipeRow('Trail note 01')).not.toHaveAttribute('data-swipe-open', /.*/);
+  await expect(page.getByTestId('mail-reading-pane')).toBeHidden();
+
+  // Full swipe past the commit threshold arms and archives on release.
+  const full = await touch(page, item('Trail note 01'));
+  await full.down();
+  await full.move(-30);
+  await full.move(-290);
+  await expect(swipeRow('Trail note 01')).toHaveAttribute('data-swipe-armed', 'left');
+  await full.up();
   await expect(rows).toHaveCount(2);
   await expect(page.getByTestId('toast').filter({ hasText: 'Archived 1 message' })).toBeVisible();
   await expect(page.getByTestId('mail-reading-pane')).toBeHidden();

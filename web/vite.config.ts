@@ -279,6 +279,7 @@ export default defineConfig({
       '@outpost/api-client',
       '@outpost/mail-composer-core',
       '@outpost/notes-editor-core',
+      '@outpost/swipe-math',
       '@outpost/tasks-quick-add',
     ],
   },

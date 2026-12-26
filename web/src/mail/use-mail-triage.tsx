@@ -543,13 +543,13 @@ export function useMailTriage({
       : allowedActionsForRows(rows),
     destinationFolderID?: string,
     confirmed = false,
-  ) {
+  ): boolean | Promise<boolean> {
     // A move to a folder the User chose goes through the same action and job.
-    if (rows.length === 0 || (action === 'move' ? !destinationFolderID : !allowed.has(action))) return;
+    if (rows.length === 0 || (action === 'move' ? !destinationFolderID : !allowed.has(action))) return false;
     // Deleting for good can't be undone, so it asks first.
     if (action === 'delete' && !confirmed) {
       setConfirmDelete({ rows, allowed });
-      return;
+      return false;
     }
     // Archiving in an account without a selectable Archive folder offers to create it first.
     if (action === 'archive' && !confirmed && foldersRef.current.length > 0) {
@@ -567,14 +567,14 @@ export function useMailTriage({
       ];
       if (missingAccountIDs.length > 0) {
         setConfirmCreateArchive({ rows, allowed, missingAccountIDs });
-        return;
+        return false;
       }
     }
     const scope = currentScopeRef.current;
     const effectiveRows = isQueuedMoveAction(action)
       ? rows.filter((row) => !actionQueue.isRowHiddenInScope(row.id, scope))
       : rows;
-    if (effectiveRows.length === 0) return;
+    if (effectiveRows.length === 0) return false;
 
     const ids = effectiveRows.map((row) => row.id);
     const before = undoPoint(ids);
@@ -651,17 +651,22 @@ export function useMailTriage({
         before,
         undoable: !fromSnoozed,
       });
-      return;
+      return true;
     }
 
-    mailAction.mutateAsync(request).then((result) => {
-      if (action === 'delete' || !movingActions.has(action)) return;
-      offerUndo(
-        result.moved,
-        before,
-        formatMailMoveToast(action, effectiveRows, result.moved, destination ? folderLabel(destination) : undefined),
-      );
-    }, () => {});
+    return mailAction.mutateAsync(request).then(
+      (result) => {
+        if (action !== 'delete' && movingActions.has(action)) {
+          offerUndo(
+            result.moved,
+            before,
+            formatMailMoveToast(action, effectiveRows, result.moved, destination ? folderLabel(destination) : undefined),
+          );
+        }
+        return true;
+      },
+      () => false,
+    );
   }
 
   // Snooze: the rows leave the list now and come back to the Inbox at the chosen time.
@@ -966,8 +971,19 @@ export function useMailTriage({
     applyViewOverride.isPending ||
     undoViewOverride.isPending;
 
+  const archiveStaysInActiveView =
+    !searchActive &&
+    selection.kind === 'mail_view' &&
+    mailViewKeepsMovedRows(
+      selection.id,
+      'archive',
+      undefined,
+      mailRules.data?.find((r) => r.id === selection.id)?.actions,
+    );
+
   return {
     actionScopeRole,
+    archiveStaysInActiveView,
     selectedRow,
     readerActions,
     bulkActions,

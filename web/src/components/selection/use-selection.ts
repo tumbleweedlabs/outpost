@@ -278,8 +278,11 @@ export function useSelectionController<T, TMeta = undefined>(
             event.stopPropagation();
             return;
           }
-          const isControl = isIgnoredTarget(event, ignoreSelector);
           const targetElement = event.target instanceof Element ? event.target : null;
+          // Let an open SwipeableRow intercept clicks on its own foreground to close its tray
+          // instead of selecting or opening the row.
+          if (targetElement?.closest('[data-swipe-open]')) return;
+          const isControl = isIgnoredTarget(event, ignoreSelector);
           const isOpenLink = Boolean(openLinkSelector && targetElement?.closest(openLinkSelector));
           const pointerType = (event.nativeEvent as PointerEvent['nativeEvent'] | undefined)?.pointerType;
           const action = resolveRowClickAction({

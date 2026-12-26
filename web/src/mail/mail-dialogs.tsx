@@ -3,7 +3,6 @@ import { ConfirmDialog } from '../components/ui/confirm-dialog';
 import { showToast } from '../components/ui/toast';
 import type { FolderDialogState } from './folder-manage-api';
 import { rowNoun, sharedFolderRole } from './mail-list-rows';
-import { usePrefetchMailMoveRecents } from './move-suggestions-api';
 import type { MailRuleInitialDraft } from './rule-dialog';
 import type { MailRuleRunPreview } from './rule-run-dialog';
 import { SnoozePickerDialog } from './snooze/snooze-menu';
@@ -80,11 +79,6 @@ export function MailDialogs({
   const searchActive = view.search.active;
   const { sourceTarget, sourceOpen, closeSource } = reading;
   const { moveRows, viewsPickerRows, snoozeRows, inSnoozed, confirmDelete, confirmCreateArchive, createArchivePending } = triage;
-
-  usePrefetchMailMoveRecents(
-    userID,
-    accounts.map((account) => account.id),
-  );
 
   return (
     <>

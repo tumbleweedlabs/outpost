@@ -381,6 +381,11 @@ while IFS= read -r file; do
                         has_web_cross_pillar=1
                         add_e2e_patterns 'note*.e2e.ts' 'tasks-dialog.e2e.ts' 'workbench*.e2e.ts' 'drive-markdown.e2e.ts' 'mail-compose*.e2e.ts'
                         ;;
+                    swipe-math)
+                        mobile_selected=1
+                        has_web_cross_pillar=1
+                        add_e2e_patterns 'mail*.e2e.ts' 'tasks*.e2e.ts' 'workbench*.e2e.ts' 'drive*.e2e.ts' 'note*.e2e.ts'
+                        ;;
                     tasks-quick-add)
                         mobile_selected=1
                         has_web_cross_pillar=1

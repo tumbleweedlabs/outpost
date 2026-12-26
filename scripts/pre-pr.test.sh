@@ -991,6 +991,24 @@ test_packages_and_mobile_mappings() {
     assert_not_contains "$out" "WARNING:"
     rm -rf packages/notes-editor-core
 
+    # packages/swipe-math/* selects swipe-enabled pillar + cross-pillar web E2E and mobile checks without warnings.
+    mkdir -p packages/swipe-math/src
+    printf 'export const swipe = 1;\n' >packages/swipe-math/src/index.ts
+    out=$("$script" --list main 2>&1)
+    e2e_line=$(plan_line "$out" "e2e")
+    mobile_line=$(plan_line "$out" "mobile")
+    assert_contains "$e2e_line" "e2e/mail.e2e.ts"
+    assert_contains "$e2e_line" "e2e/tasks.e2e.ts"
+    assert_contains "$e2e_line" "e2e/workbench.e2e.ts"
+    assert_contains "$e2e_line" "e2e/drive.e2e.ts"
+    assert_contains "$e2e_line" "e2e/notes.e2e.ts"
+    assert_contains "$e2e_line" "e2e/drafts.e2e.ts"
+    assert_not_contains "$e2e_line" "e2e/calendar.e2e.ts"
+    assert_not_contains "$e2e_line" "(all specs)"
+    assert_contains "$mobile_line" "make ci-mobile-checks"
+    assert_not_contains "$out" "WARNING:"
+    rm -rf packages/swipe-math
+
     # packages/tasks-quick-add/* selects tasks + workbench + cross-pillar web E2E and mobile checks without warnings.
     mkdir -p packages/tasks-quick-add/src
     printf 'export const parse = 1;\n' >packages/tasks-quick-add/src/index.ts
