@@ -1,5 +1,5 @@
 import type { Page } from '@playwright/test';
-import { expect, post, test } from './instance';
+import { connectLocalBridgeMailAccount, expect, post, test } from './instance';
 import type { components } from '../src/api/schema';
 
 test.use({ preSeedAdmin: true });
@@ -748,4 +748,107 @@ test('authors Calendar reminders in minutes, hours, days, and weeks with per-uni
   await expect(phoneEditor.getByLabel('Unit (reminder 1)')).toHaveValue('days');
   const phoneOverflow = await phoneEditor.locator('.calendar-alarm-fields').evaluate((el) => el.scrollWidth > el.clientWidth + 1);
   expect(phoneOverflow).toBe(false);
+});
+
+test('stops firing reminders after declining a Received Invitation to Calendar Trash', async ({
+  page,
+  context,
+  origin,
+  fakeMail,
+}) => {
+  const me = fakeMail.username;
+  await post(context, origin, '/auth/setup', admin);
+  const prefsURL = origin + '/api/v1/me/preferences';
+  const curPrefs = await context.request.get(prefsURL);
+  await expect(curPrefs).toBeOK();
+  await expect(await context.request.patch(prefsURL, {
+    headers: { Origin: origin, 'If-Match': curPrefs.headers().etag ?? '*' },
+    data: { calendar_timezone: 'UTC' },
+  })).toBeOK();
+
+  const account = await connectLocalBridgeMailAccount(context, origin, fakeMail, {
+    name: 'Personal',
+    smtp_host: fakeMail.smtpHost,
+    smtp_port: fakeMail.smtpPort,
+    smtp_security: 'local_bridge',
+  });
+  const calendarsResp = await context.request.get(origin + '/api/v1/calendars');
+  const calendarID = ((await calendarsResp.json()) as { items: { id: string }[] }).items[0]!.id;
+
+  const inviteIcal = [
+    'BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Test//EN', 'METHOD:REQUEST',
+    'BEGIN:VEVENT',
+    'UID:declined-reminder-stop@example.com',
+    'SEQUENCE:0',
+    'DTSTAMP:20270301T090000Z',
+    'DTSTART:20270310T100000Z',
+    'DTEND:20270310T110000Z',
+    'SUMMARY:Declined Alarm Check',
+    'ORGANIZER;CN=Ada Organizer:mailto:ada@example.com',
+    `ATTENDEE;CN=Alice;PARTSTAT=NEEDS-ACTION;RSVP=TRUE:mailto:${me}`,
+    'BEGIN:VALARM',
+    'ACTION:DISPLAY',
+    'DESCRIPTION:Reminder',
+    'TRIGGER:-PT15M',
+    'END:VALARM',
+    'END:VEVENT', 'END:VCALENDAR', '',
+  ].join('\r\n');
+  const rawMail = [
+    'From: Ada Organizer <ada@example.com>',
+    `To: ${me}`,
+    'Subject: Invitation: Declined Alarm Check',
+    'Message-ID: <declined-alarm-1@example.com>',
+    'Date: Mon, 01 Mar 2027 09:00:00 +0000',
+    'MIME-Version: 1.0',
+    'Content-Type: multipart/alternative; boundary="alt"',
+    '',
+    '--alt',
+    'Content-Type: text/plain; charset=utf-8',
+    '',
+    'Meeting with alarm.',
+    '--alt',
+    'Content-Type: text/calendar; charset=utf-8; method=REQUEST',
+    '',
+    inviteIcal,
+    '--alt--',
+    '',
+  ].join('\r\n');
+
+  await fakeMail.deliverMessage({ subject: 'Invitation: Declined Alarm Check', body: '', raw: rawMail });
+  await post(context, origin, `/mail/accounts/${account.id}/sync`);
+  let msgID = '';
+  await expect.poll(async () => {
+    const resp = await context.request.get(origin + '/api/v1/mail/messages');
+    const body = (await resp.json()) as { items?: { id: string; subject: string }[] };
+    msgID = body.items?.find((m) => m.subject === 'Invitation: Declined Alarm Check')?.id ?? '';
+    return msgID;
+  }).not.toBe('');
+
+  await post(context, origin, `/mail/messages/${msgID}/invitation/response`, {
+    status: 'accepted',
+    calendar_id: calendarID,
+  });
+
+  await page.clock.install({ time: new Date('2027-03-10T09:44:00Z') });
+  const initialPoll = reminderPoll(page);
+  await page.goto('/calendar?view=day&date=2027-03-10');
+  await initialPoll;
+
+  // Decline the invite before its 09:45 alarm fires -> moves to Calendar Trash.
+  await page.getByRole('button', { name: 'Declined Alarm Check', exact: true }).click();
+  const details = page.getByRole('dialog', { name: 'Declined Alarm Check' });
+  await details.getByTestId('calendar-edit-rsvp').click();
+  await details.getByRole('button', { name: 'Decline', exact: true }).click();
+  await page.getByTestId('calendar-decline-silent').click();
+  await expect(page.getByRole('button', { name: 'Declined Alarm Check', exact: true })).toHaveCount(0);
+
+  // Advance clock past the 09:45 reminder time and verify the reminder tray stays hidden and API returns no due reminder.
+  await advanceToReminder(page, 120_000);
+  const dueResp = await context.request.get(
+    `${origin}/api/v1/calendar/reminders?from=2027-03-10T09:40:00Z&through=2027-03-10T10:05:00Z`,
+  );
+  await expect(dueResp).toBeOK();
+  const dueBody = (await dueResp.json()) as { items?: { summary: string }[] };
+  expect(dueBody.items?.filter((item) => item.summary === 'Declined Alarm Check') ?? []).toEqual([]);
+  await expect(page.getByRole('region', { name: 'Due Calendar reminders' })).toBeHidden();
 });

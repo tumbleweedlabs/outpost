@@ -214,6 +214,16 @@ describe('resolveEventDialogBackAction', () => {
       cancelledAction: 'respond',
       rearmBack: false,
     });
+    expect(resolveEventDialogBackAction(makeBackInput({ mode: 'decline' }))).toEqual({
+      kind: 'return-to-details',
+      cancelledAction: 'respond',
+      rearmBack: false,
+    });
+    expect(resolveEventDialogBackAction(makeBackInput({ mode: 'decline', startAction: 'delete' }))).toEqual({
+      kind: 'close-clean',
+      clearDraft: false,
+      rearmBack: false,
+    });
     expect(resolveEventDialogBackAction(makeBackInput({ mode: 'delete' }))).toEqual({
       kind: 'return-to-details',
       cancelledAction: 'delete',

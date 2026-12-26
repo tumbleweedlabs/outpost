@@ -713,3 +713,176 @@ test('chains ETags when two occurrences of one recurring series are deleted back
   await expect(rows.nth(0)).toContainText('One occurrence');
   await expect(rows.nth(1)).toContainText('One occurrence');
 });
+
+test('restoring declined invites from Calendar Trash shows persistent RSVP toast for future events, skips past events via page.clock, and informs on organizer cancel', async ({
+  page,
+  context,
+  origin,
+  fakeMail,
+}) => {
+  const me = fakeMail.username;
+  await post(context, origin, '/auth/setup', admin);
+  const prefsURL = origin + '/api/v1/me/preferences';
+  const curPrefs = await context.request.get(prefsURL);
+  await expect(curPrefs).toBeOK();
+  await expect(await context.request.patch(prefsURL, {
+    headers: { Origin: origin, 'If-Match': curPrefs.headers().etag ?? '*' },
+    data: { calendar_timezone: 'UTC' },
+  })).toBeOK();
+
+  // Connect via hostname "localhost" so the receiving provider authserv-id matcher trusts
+  // "Authentication-Results: localhost; dmarc=pass ..." headers on verified organizer messages.
+  const account = await post<{ id: string }>(context, origin, '/mail/accounts', {
+    name: 'Personal',
+    email: fakeMail.username,
+    color: '#3b82f6',
+    provider: 'generic',
+    imap_host: 'localhost',
+    imap_port: fakeMail.imapPort,
+    imap_security: 'local_bridge',
+    imap_username: fakeMail.username,
+    imap_password: fakeMail.password,
+    smtp_host: fakeMail.smtpHost,
+    smtp_port: fakeMail.smtpPort,
+    smtp_security: 'local_bridge',
+  });
+  const calendarsResp = await context.request.get(origin + '/api/v1/calendars');
+  const calendarID = ((await calendarsResp.json()) as { items: { id: string }[] }).items[0]!.id;
+
+  async function seedDeclinedInvite(uid: string, summary: string, dtStart: string, dtEnd: string) {
+    const ical = [
+      'BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Test//EN', 'METHOD:REQUEST',
+      'BEGIN:VEVENT',
+      `UID:${uid}`,
+      'SEQUENCE:0',
+      'DTSTAMP:20270101T120000Z',
+      `DTSTART:${dtStart}`,
+      `DTEND:${dtEnd}`,
+      `SUMMARY:${summary}`,
+      'ORGANIZER;CN=Ada Organizer:mailto:ada@example.com',
+      'ATTENDEE;CN=Ada Organizer;PARTSTAT=ACCEPTED:mailto:ada@example.com',
+      `ATTENDEE;CN=Alice;PARTSTAT=NEEDS-ACTION;RSVP=TRUE:mailto:${me}`,
+      'END:VEVENT', 'END:VCALENDAR', '',
+    ].join('\r\n');
+    const raw = [
+      'From: Ada Organizer <ada@example.com>',
+      `To: ${me}`,
+      `Subject: Invitation: ${summary}`,
+      `Message-ID: <${uid}@example.com>`,
+      'Date: Fri, 01 Jan 2027 12:00:00 +0000',
+      'MIME-Version: 1.0',
+      'Content-Type: multipart/alternative; boundary="alt"',
+      '',
+      '--alt',
+      'Content-Type: text/plain; charset=utf-8',
+      '',
+      `Invite for ${summary}.`,
+      '--alt',
+      'Content-Type: text/calendar; charset=utf-8; method=REQUEST',
+      '',
+      ical,
+      '--alt--',
+      '',
+    ].join('\r\n');
+    await fakeMail.deliverMessage({ subject: `Invitation: ${summary}`, body: '', raw });
+    await post(context, origin, `/mail/accounts/${account.id}/sync`);
+    let msgID = '';
+    await expect.poll(async () => {
+      const resp = await context.request.get(origin + '/api/v1/mail/messages');
+      const body = (await resp.json()) as { items?: { id: string; subject: string }[] };
+      msgID = body.items?.find((m) => m.subject === `Invitation: ${summary}`)?.id ?? '';
+      return msgID;
+    }).not.toBe('');
+
+    const res = await context.request.post(`${origin}/api/v1/mail/messages/${msgID}/invitation/response`, {
+      headers: { Origin: origin },
+      data: { status: 'declined', calendar_id: calendarID, notify: false },
+    });
+    expect(res.ok()).toBe(true);
+    return res.headers()['x-outpost-trash-id']!;
+  }
+
+  const futureTrashID = await seedDeclinedInvite('trash-restore-future@example.com', 'Future Workshop', '20270316T100000Z', '20270316T110000Z');
+  const pastClockTrashID = await seedDeclinedInvite('trash-restore-past@example.com', 'Earlier Demo', '20270315T100000Z', '20270315T110000Z');
+  const canceledTrashID = await seedDeclinedInvite('trash-restore-cancel@example.com', 'Canceled Sync', '20270317T100000Z', '20270317T110000Z');
+
+  // Deliver a trusted METHOD:CANCEL from the organizer for "Canceled Sync" while it is in Trash.
+  const cancelIcal = [
+    'BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Test//EN', 'METHOD:CANCEL',
+    'BEGIN:VEVENT',
+    'UID:trash-restore-cancel@example.com',
+    'SEQUENCE:1',
+    'DTSTAMP:20270102T120000Z',
+    'DTSTART:20270317T100000Z',
+    'DTEND:20270317T110000Z',
+    'SUMMARY:Canceled Sync',
+    'STATUS:CANCELLED',
+    'ORGANIZER;CN=Ada Organizer:mailto:ada@example.com',
+    `ATTENDEE;CN=Alice;PARTSTAT=DECLINED:mailto:${me}`,
+    'END:VEVENT', 'END:VCALENDAR', '',
+  ].join('\r\n');
+  const rawCancel = [
+    'From: Ada Organizer <ada@example.com>',
+    `To: ${me}`,
+    'Subject: Canceled: Canceled Sync',
+    'Message-ID: <cancel-sync-1@example.com>',
+    'Date: Sat, 02 Jan 2027 12:00:00 +0000',
+    'Authentication-Results: localhost; dmarc=pass header.from=example.com',
+    'MIME-Version: 1.0',
+    'Content-Type: multipart/alternative; boundary="altc"',
+    '',
+    '--altc',
+    'Content-Type: text/plain; charset=utf-8',
+    '',
+    'Canceled.',
+    '--altc',
+    'Content-Type: text/calendar; charset=utf-8; method=CANCEL',
+    '',
+    cancelIcal,
+    '--altc--',
+    '',
+  ].join('\r\n');
+  await fakeMail.deliverMessage({ subject: 'Canceled: Canceled Sync', body: '', raw: rawCancel });
+  await post(context, origin, `/mail/accounts/${account.id}/sync`);
+  await expect.poll(async () => {
+    const resp = await context.request.get(origin + '/api/v1/mail/messages');
+    const body = (await resp.json()) as { items?: { subject: string }[] };
+    return body.items?.some((m) => m.subject === 'Canceled: Canceled Sync') ?? false;
+  }).toBe(true);
+
+  await page.setViewportSize({ width: 1280, height: 850 });
+  await page.goto('/calendar?trash=1&view=week&date=2027-03-15');
+
+  // 1. Future declined event shows Declined badge in Trash; restoring shows persistent RSVP toast.
+  await expect(page.getByTestId(`calendar-trash-declined-badge-${futureTrashID}`)).toHaveText('Declined');
+  await page.getByTestId(`calendar-trash-restore-${futureTrashID}`).click();
+  const restoreToast = page.getByTestId('toast').filter({ hasText: "Restored. You'd declined this." });
+  await expect(restoreToast).toBeVisible();
+  await expect(restoreToast).toHaveAttribute('data-persistent', 'true');
+
+  // Dismissing the toast sends zero emails and leaves event live as "You declined" beside Edit RSVP.
+  await restoreToast.getByRole('button', { name: 'Dismiss notice' }).click();
+  await expect(restoreToast).toBeHidden();
+  expect(await fakeMail.smtpMessages()).toHaveLength(0);
+
+  await page.getByTestId('calendar-trash-back').click();
+  await page.getByRole('button', { name: 'Future Workshop', exact: true }).click();
+  const details = page.getByRole('dialog', { name: 'Future Workshop' });
+  await expect(details.getByTestId('calendar-rsvp-status')).toHaveText('You declined');
+  await expect(details.getByTestId('calendar-edit-rsvp')).toBeVisible();
+  await details.getByRole('button', { name: 'Close' }).click();
+
+  // 2. Restoring an organizer-canceled declined event informs the user and skips both "Event restored" and RSVP toast.
+  await page.getByTestId('calendar-trash-nav').click();
+  await page.getByTestId(`calendar-trash-restore-${canceledTrashID}`).click();
+  await expect(page.getByTestId('toast').filter({ hasText: 'This event was canceled by the organizer' })).toBeVisible();
+  await expect(page.getByTestId('toast').filter({ hasText: 'Event restored' })).toHaveCount(0);
+  await expect(page.getByTestId('toast').filter({ hasText: "Restored. You'd declined this." })).toHaveCount(0);
+
+  // 3. Past event (verified deterministically with page.clock) restores normally and skips the RSVP toast.
+  await page.clock.install({ time: new Date('2027-03-20T12:00:00Z') });
+  await page.goto('/calendar?trash=1&view=week&date=2027-03-15');
+  await page.getByTestId(`calendar-trash-restore-${pastClockTrashID}`).click();
+  await expect(page.getByTestId('toast').filter({ hasText: 'Event restored' })).toBeVisible();
+  await expect(page.getByTestId('toast').filter({ hasText: "Restored. You'd declined this." })).toHaveCount(0);
+});

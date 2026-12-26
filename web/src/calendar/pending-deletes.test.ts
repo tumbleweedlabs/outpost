@@ -6,6 +6,7 @@ import {
   type HeldDeleteWindowTarget,
 } from '../shell/held-deletes';
 import {
+  calendarDeleteBody,
   calendarDeleteQuery,
   calendarDeleteURL,
   createCalendarDeleteQueue,
@@ -362,5 +363,24 @@ describe('Calendar ETag-chaining delete queue', () => {
     const [id1, id2] = await Promise.all([p1, p2]);
     expect(seenETags).toEqual(['"v1"', '"v2"']);
     expect([id1, id2]).toEqual(['evt_trash_1', 'evt_trash_2']);
+  });
+
+  it('builds optional decline request bodies for Received Invitation deletes', () => {
+    expect(calendarDeleteBody({ id: 'e1', etag: '"v1"' })).toBeUndefined();
+    expect(calendarDeleteBody({
+      id: 'e1',
+      etag: '"v1"',
+      decline: { notify: true },
+    })).toEqual({ notify: true });
+    expect(calendarDeleteBody({
+      id: 'e1',
+      etag: '"v1"',
+      decline: { notify: true, comment: '  Conflict with another meeting  ' },
+    })).toEqual({ notify: true, comment: 'Conflict with another meeting' });
+    expect(calendarDeleteBody({
+      id: 'e1',
+      etag: '"v1"',
+      decline: { notify: false, comment: 'Ignored when silent' },
+    })).toEqual({ notify: false });
   });
 });

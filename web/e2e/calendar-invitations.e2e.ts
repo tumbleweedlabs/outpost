@@ -367,29 +367,36 @@ test('answers a recurring email invitation for this event only or all events and
     await expect(attendees.getByRole('listitem').filter({ hasText: me })).toContainText('Accepted');
     expect(requestedRecurrenceIDs).toContain('2027-03-15T10:00:00Z');
 
-    const answerGroup = details.getByRole('group', { name: 'Your answer' });
-    await expect(answerGroup.getByRole('button', { name: 'Accept' })).toHaveAttribute('aria-pressed', 'true');
+    const rsvpStatus = details.getByTestId('calendar-rsvp-status');
+    await expect(rsvpStatus).toHaveText("You're going");
+    await expect(details.getByRole('button', { name: 'Accept' })).toHaveCount(0);
 
-    // Decline just this occurrence: prompt offers only "This event only" and "All events".
-    await answerGroup.getByRole('button', { name: 'Decline' }).click();
-    const prompt = page.getByRole('dialog', { name: 'Decline recurring event' });
-    await expect(prompt.getByRole('button', { name: 'This event only' })).toBeVisible();
-    await expect(prompt.getByRole('button', { name: 'All events' })).toBeVisible();
+    // Expanding Edit RSVP reveals Accept, Maybe, Decline plus This event only / All events.
+    await details.getByTestId('calendar-edit-rsvp').click();
+    const rsvpEditor = details.getByTestId('calendar-rsvp-editor');
+    await expect(rsvpEditor.getByRole('radio', { name: 'This event only' })).toBeChecked();
+    await expect(rsvpEditor.getByRole('radio', { name: 'All events' })).toBeVisible();
+    await expect(rsvpEditor.getByText(/This and following/i)).toHaveCount(0);
+    await expect(rsvpEditor.getByRole('button', { name: 'Accept' })).toHaveAttribute('aria-pressed', 'true');
+
+    // Decline just this occurrence: Outlook-style decline dialog restricts scope to This event only / All events.
+    await rsvpEditor.getByRole('button', { name: 'Decline' }).click();
+    const prompt = page.getByTestId('calendar-decline-dialog');
+    await expect(prompt).toBeVisible();
+    await expect(prompt.getByRole('radio', { name: 'This event only' })).toBeChecked();
+    await expect(prompt.getByRole('radio', { name: 'All events' })).toBeVisible();
     await expect(prompt.getByText(/This and following/i)).toHaveCount(0);
 
-    await prompt.getByRole('button', { name: 'This event only' }).click();
+    await prompt.getByTestId('calendar-decline-send').click();
     await expect(prompt).toBeHidden();
-    await expect(details).toBeVisible();
-    await expect(details.getByRole('group', { name: 'Your answer' }).getByRole('button', { name: 'Decline' }))
-      .toHaveAttribute('aria-pressed', 'true');
-    await expect(details.getByTestId('calendar-attendee-statuses').getByRole('listitem').filter({ hasText: me }))
-      .toContainText('Declined');
-    await expect(details.getByText('This series changed.')).toHaveCount(0);
+    await expect(page.getByTestId('calendar-event-popover')).toBeHidden();
+    await expect(page.getByTestId('toast').filter({ hasText: 'Moved "Weekly standup" to Trash' })).toBeVisible();
 
     expect(submittedResponses[0]).toEqual({
       status: 'declined',
       scope: 'occurrence',
       recurrence_id: '2027-03-15T10:00:00Z',
+      notify: true,
     });
 
     await expect.poll(async () => (await fakeMail.smtpMessages()).length).toBe(2);
@@ -398,26 +405,48 @@ test('answers a recurring email invitation for this event only or all events and
     expect(secondReply.data).toContain('RECURRENCE-ID');
     expect(secondReply.data).toMatch(/PARTSTAT=(3D)?DECLINED/);
 
-    // Check occurrence 2 (next week): Alice is still Accepted there.
+    // Mar 15 occurrence is cleared off the grid, while Mar 22 occurrence stays live and Accepted.
+    const mar15Day = page.locator('.calendar-agenda > div', {
+      has: page.locator('h3 time[datetime="2027-03-15"]'),
+    });
+    await expect(mar15Day.getByRole('button', { name: 'Weekly standup', exact: true })).toHaveCount(0);
+
+    // Click Undo on the decline toast -> restores occurrence 1 as declined and shows persistent restore toast.
+    await page.getByTestId('toast').filter({ hasText: 'Moved "Weekly standup" to Trash' })
+      .getByRole('button', { name: 'Undo' }).click();
+    const restoreToast = page.getByTestId('toast').filter({ hasText: "Restored. You'd declined this." });
+    await expect(restoreToast).toBeVisible();
+    await expect(restoreToast).toHaveAttribute('data-persistent', 'true');
+    await expect(restoreToast.getByRole('button', { name: 'Accept' })).toBeVisible();
+    await expect(restoreToast.getByRole('button', { name: 'Maybe' })).toBeVisible();
+    await expect(restoreToast.getByRole('button', { name: 'Keep private' })).toBeVisible();
+
+    // Choosing Maybe on the restore toast sends single-occurrence tentative reply and closes the toast.
+    await restoreToast.getByRole('button', { name: 'Maybe' }).click();
+    await expect(restoreToast).toBeHidden();
+    await expect.poll(async () => (await fakeMail.smtpMessages()).length).toBe(3);
+    const thirdReply = (await fakeMail.smtpMessages())[2]!;
+    expect(thirdReply.data).toContain('RECURRENCE-ID');
+    expect(thirdReply.data).toMatch(/PARTSTAT=(3D)?TENTATIVE/);
+
+    // Check occurrence 2 (next week): Alice is still Accepted there ("You're going").
     await page.goto('/calendar?view=agenda&date=2027-03-22');
     await page.getByRole('button', { name: 'Weekly standup', exact: true }).first().click();
     const occ2 = page.getByRole('dialog', { name: 'Weekly standup' });
-    await expect(occ2.getByRole('group', { name: 'Your answer' }).getByRole('button', { name: 'Accept' }))
-      .toHaveAttribute('aria-pressed', 'true');
+    await expect(occ2.getByTestId('calendar-rsvp-status')).toHaveText("You're going");
     await expect(occ2.getByTestId('calendar-attendee-statuses').getByRole('listitem').filter({ hasText: me }))
       .toContainText('Accepted');
 
-    // Answer "Maybe" for "All events".
-    await occ2.getByRole('group', { name: 'Your answer' }).getByRole('button', { name: 'Maybe' }).click();
-    const maybePrompt = page.getByRole('dialog', { name: 'Answer Maybe to recurring event' });
-    await maybePrompt.getByRole('button', { name: 'All events' }).click();
-    await expect(maybePrompt).toBeHidden();
-    await expect(occ2.getByRole('group', { name: 'Your answer' }).getByRole('button', { name: 'Maybe' }))
-      .toHaveAttribute('aria-pressed', 'true');
+    // Answer "Maybe" for "All events" via Edit RSVP.
+    await occ2.getByTestId('calendar-edit-rsvp').click();
+    const occ2Editor = occ2.getByTestId('calendar-rsvp-editor');
+    await occ2Editor.getByRole('radio', { name: 'All events' }).check();
+    await occ2Editor.getByRole('button', { name: 'Maybe' }).click();
+    await expect(occ2.getByTestId('calendar-rsvp-status')).toHaveText('Maybe');
     await expect(occ2.getByTestId('calendar-attendee-statuses').getByRole('listitem').filter({ hasText: me }))
       .toContainText('Maybe');
 
-    expect(submittedResponses[1]).toEqual({
+    expect(submittedResponses[2]).toEqual({
       status: 'tentative',
       scope: 'series',
     });
@@ -543,8 +572,7 @@ test('proposes a new time for a recurring occurrence from Calendar and shows blo
 
   await expect(form).toHaveCount(0);
   await expect(details.getByTestId('calendar-event-counter-status')).toHaveText('Time proposal sent.');
-  await expect(details.getByRole('group', { name: 'Your answer' }).getByRole('button', { name: 'Maybe' }))
-    .toHaveAttribute('aria-pressed', 'true');
+  await expect(details.getByTestId('calendar-rsvp-status')).toHaveText('Maybe');
 
   await expect.poll(async () => (await fakeMail.smtpMessages()).length).toBe(2);
   const counterMail = (await fakeMail.smtpMessages())[1]!;
@@ -561,8 +589,7 @@ test('proposes a new time for a recurring occurrence from Calendar and shows blo
   });
   await mar22Day.getByRole('button', { name: 'Design sync', exact: true }).click();
   const occ2 = page.getByRole('dialog', { name: 'Design sync' });
-  await expect(occ2.getByRole('group', { name: 'Your answer' }).getByRole('button', { name: 'Accept' }))
-    .toHaveAttribute('aria-pressed', 'true');
+  await expect(occ2.getByTestId('calendar-rsvp-status')).toHaveText("You're going");
 
   // Remove SMTP from the Mail Account: Calendar popover shows disabled Propose new time + inline counter_blocked_reason.
   const database = new DatabaseSync(join(dataDir, 'outpost.db'));
@@ -763,15 +790,17 @@ test('treats solo events with self ATTENDEE as Events, promotes/reverts cleanly 
   await page.goto('/calendar?view=week&date=2027-03-15');
   await page.getByRole('button', { name: 'One-on-one check-in', exact: true }).click();
   const receivedDetails = page.getByRole('dialog', { name: 'One-on-one check-in' });
-  await expect(receivedDetails.getByRole('group', { name: 'Your answer' }).getByRole('button', { name: 'Accept' }))
-    .toHaveAttribute('aria-pressed', 'true');
+  await expect(receivedDetails.getByTestId('calendar-rsvp-status')).toHaveText("You're going");
   await expect(receivedDetails.getByTestId('calendar-attendee-statuses')).toContainText(me);
 
-  // Deleting a 1-on-1 received invitation opens confirmation instead of deleting silently.
+  // Deleting a non-declined 1-on-1 received invitation opens the Outlook-style decline dialog instead of deleting silently.
   await receivedDetails.getByRole('button', { name: 'Move to Trash' }).click();
-  const confirmDelete = page.getByRole('dialog', { name: 'Move event to Trash?' });
-  await expect(confirmDelete).toBeVisible();
-  await confirmDelete.getByRole('button', { name: 'Cancel' }).click();
+  const confirmDecline = page.getByTestId('calendar-decline-dialog');
+  await expect(confirmDecline).toBeVisible();
+  await expect(confirmDecline.getByTestId('calendar-decline-send')).toBeVisible();
+  await expect(confirmDecline.getByTestId('calendar-decline-with-note')).toBeVisible();
+  await expect(confirmDecline.getByTestId('calendar-decline-silent')).toBeVisible();
+  await confirmDecline.getByRole('button', { name: 'Cancel' }).click();
 });
 
 test('treats a synced Google/CalDAV solo event with participation=accepted as a solo Event (hides self & RSVP, deletes directly)', async ({
@@ -856,4 +885,217 @@ test('treats a synced Google/CalDAV solo event with participation=accepted as a 
   await expect(page.getByRole('dialog', { name: 'Move event to Trash?' })).toHaveCount(0);
   await expect(page.getByRole('button', { name: 'Synced solo dentist', exact: true })).toHaveCount(0);
   await expect(page.getByText('Moved "Synced solo dentist" to Trash')).toBeVisible();
+});
+
+test('handles Outlook-style decline on delete with note, Keep private, already-declined direct Trash, no-SMTP guard, and CalDAV quiet note', async ({
+  page,
+  context,
+  origin,
+  fakeMail,
+  dataDir,
+}) => {
+  const me = fakeMail.username;
+  await post(context, origin, '/auth/setup', admin);
+  const prefsURL = origin + '/api/v1/me/preferences';
+  const curPrefs = await context.request.get(prefsURL);
+  await expect(curPrefs).toBeOK();
+  await expect(await context.request.patch(prefsURL, {
+    headers: { Origin: origin, 'If-Match': curPrefs.headers().etag ?? '*' },
+    data: { calendar_timezone: 'UTC' },
+  })).toBeOK();
+
+  const account = await connectLocalBridgeMailAccount(context, origin, fakeMail, {
+    name: 'Personal',
+    smtp_host: fakeMail.smtpHost,
+    smtp_port: fakeMail.smtpPort,
+    smtp_security: 'local_bridge',
+  });
+  const calendarsResp = await context.request.get(origin + '/api/v1/calendars');
+  const localCalID = ((await calendarsResp.json()) as { items: { id: string }[] }).items[0]!.id;
+
+  // Deliver two local emailed invitations: one we accept first, and one left unanswered (needs_action).
+  const invite1Ical = [
+    'BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Test//EN', 'METHOD:REQUEST',
+    'BEGIN:VEVENT',
+    'UID:delete-note-invite@example.com',
+    'SEQUENCE:0',
+    'DTSTAMP:20270101T120000Z',
+    'DTSTART:20270316T100000Z',
+    'DTEND:20270316T110000Z',
+    'SUMMARY:Product Q&A',
+    'ORGANIZER;CN=Ada Organizer:mailto:ada@example.com',
+    'ATTENDEE;CN=Ada Organizer;PARTSTAT=ACCEPTED:mailto:ada@example.com',
+    `ATTENDEE;CN=Alice;PARTSTAT=NEEDS-ACTION;RSVP=TRUE:mailto:${me}`,
+    'END:VEVENT', 'END:VCALENDAR', '',
+  ].join('\r\n');
+  const rawMail1 = [
+    'From: Ada Organizer <ada@example.com>',
+    `To: ${me}`,
+    'Subject: Invitation: Product Q&A',
+    'Message-ID: <product-qa-1@example.com>',
+    'Date: Fri, 01 Jan 2027 12:00:00 +0000',
+    'MIME-Version: 1.0',
+    'Content-Type: multipart/alternative; boundary="alt1"',
+    '',
+    '--alt1',
+    'Content-Type: text/plain; charset=utf-8',
+    '',
+    'Product Q&A session.',
+    '--alt1',
+    'Content-Type: text/calendar; charset=utf-8; method=REQUEST',
+    '',
+    invite1Ical,
+    '--alt1--',
+    '',
+  ].join('\r\n');
+  await fakeMail.deliverMessage({ subject: 'Invitation: Product Q&A', body: '', raw: rawMail1 });
+  await post(context, origin, `/mail/accounts/${account.id}/sync`);
+
+  let msg1ID = '';
+  await expect.poll(async () => {
+    const resp = await context.request.get(origin + '/api/v1/mail/messages');
+    const body = (await resp.json()) as { items?: { id: string; subject: string }[] };
+    msg1ID = body.items?.find((m) => m.subject === 'Invitation: Product Q&A')?.id ?? '';
+    return msg1ID;
+  }).not.toBe('');
+
+  await post(context, origin, `/mail/messages/${msg1ID}/invitation/response`, {
+    status: 'accepted',
+    calendar_id: localCalID,
+  });
+  await expect.poll(async () => (await fakeMail.smtpMessages()).length).toBe(1);
+
+  // Also seed a synced CalDAV calendar with an unanswered Received Invitation.
+  const caldavCal = await post<{ id: string }>(context, origin, '/calendars', { name: 'Fastmail CalDAV' });
+  const caldavEmail = 'alice@fastmail.test';
+  const database = new DatabaseSync(join(dataDir, 'outpost.db'));
+  try {
+    const row = database.prepare('SELECT workspace_id FROM calendars WHERE id = ?').get(caldavCal.id) as { workspace_id: string };
+    const connID = 'scn_e2e_caldav_decline';
+    const colID = 'scl_e2e_caldav_decline';
+    database.exec('PRAGMA busy_timeout = 5000; BEGIN IMMEDIATE');
+    database.prepare('INSERT INTO sync_connections (id, workspace_id, kind) VALUES (?, ?, ?)').run(connID, row.workspace_id, 'caldav');
+    database.prepare(
+      'INSERT INTO dav_connections (connection_id, provider, account_label, server_url, origin, auth_kind, oauth_application_id, credential_cipher, calendar_home_url, grant_read_only) VALUES (?, ?, ?, ?, ?, ?, NULL, ?, ?, 0)',
+    ).run(connID, 'fastmail', caldavEmail, 'https://caldav.fastmail.test', 'https://caldav.fastmail.test', 'password', 'sealed', '');
+    database.prepare('UPDATE calendars SET sync_connection_id = ?, read_only = 0, dav_exposed = 0 WHERE workspace_id = ? AND id = ?')
+      .run(connID, row.workspace_id, caldavCal.id);
+    database.prepare(
+      'INSERT INTO dav_collections (id, connection_id, workspace_id, pillar, href, remote_name, remote_color, remote_writable, calendar_id) VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?)',
+    ).run(colID, connID, row.workspace_id, 'calendar', 'https://caldav.fastmail.test/calendars/main', 'Main', '#2563eb', caldavCal.id);
+    database.exec('COMMIT');
+  } finally {
+    database.close();
+  }
+
+  const caldavInviteIcal = [
+    'BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Test//EN',
+    'BEGIN:VEVENT',
+    'UID:caldav-unanswered-invite@example.test',
+    'DTSTAMP:20270301T090000Z',
+    'DTSTART:20270317T140000Z',
+    'DTEND:20270317T150000Z',
+    'SUMMARY:CalDAV Planning',
+    'ORGANIZER;CN=Sam:mailto:sam@example.test',
+    `ATTENDEE;CN=Alice;PARTSTAT=NEEDS-ACTION;RSVP=TRUE:mailto:${caldavEmail}`,
+    'END:VEVENT', 'END:VCALENDAR', '',
+  ].join('\r\n');
+  await post(context, origin, '/calendar/events', {
+    calendar_id: caldavCal.id,
+    icalendar: caldavInviteIcal,
+  });
+
+  await page.goto('/calendar?view=week&date=2027-03-15');
+
+  // 1. Unanswered CalDAV Received Invitation displays Accept, Maybe, Decline directly (no Edit RSVP).
+  await page.getByRole('button', { name: 'CalDAV Planning', exact: true }).click();
+  const caldavDetails = page.getByRole('dialog', { name: 'CalDAV Planning' });
+  await expect(caldavDetails.getByTestId('calendar-edit-rsvp')).toHaveCount(0);
+  await expect(caldavDetails.getByRole('button', { name: 'Accept', exact: true })).toBeVisible();
+  await expect(caldavDetails.getByRole('button', { name: 'Maybe', exact: true })).toBeVisible();
+  await expect(caldavDetails.getByRole('button', { name: 'Decline', exact: true })).toBeVisible();
+
+  // Clicking Decline on synced CalDAV invite shows honest inline note on Decline without notifying.
+  await caldavDetails.getByRole('button', { name: 'Decline', exact: true }).click();
+  const caldavDecline = page.getByTestId('calendar-decline-dialog');
+  await expect(caldavDecline.getByTestId('calendar-decline-caldav-note'))
+    .toContainText('some CalDAV servers still send notifications');
+  await caldavDecline.getByRole('button', { name: 'Cancel' }).click();
+  await page.keyboard.press('Escape');
+
+  // 2. Deleting a non-declined Received Invitation prompts with Outlook-style decline choices;
+  //    "Decline with a note…" sends the note, moves to Trash, and Undo restores with persistent toast.
+  await page.getByRole('button', { name: 'Product Q&A', exact: true }).click();
+  const qaDetails = page.getByRole('dialog', { name: 'Product Q&A' });
+  await expect(qaDetails.getByTestId('calendar-rsvp-status')).toHaveText("You're going");
+  await qaDetails.getByRole('button', { name: 'Move to Trash' }).click();
+
+  const declineDialog = page.getByTestId('calendar-decline-dialog');
+  await expect(declineDialog).toBeVisible();
+  await declineDialog.getByTestId('calendar-decline-with-note').click();
+  await declineDialog.getByTestId('calendar-decline-note-input').fill('Schedule conflict this afternoon');
+  await declineDialog.getByTestId('calendar-decline-note-submit').click();
+  await expect(declineDialog).toBeHidden();
+  await expect(page.getByRole('button', { name: 'Product Q&A', exact: true })).toHaveCount(0);
+
+  await expect.poll(async () => (await fakeMail.smtpMessages()).length).toBe(2);
+  const declineReply = (await fakeMail.smtpMessages())[1]!;
+  expect(declineReply.data).toContain('METHOD:REPLY');
+  expect(declineReply.data).toMatch(/PARTSTAT=(3D)?DECLINED/);
+  expect(declineReply.data).toContain('Schedule conflict this afternoon');
+
+  // Click Undo -> restores as declined with persistent "Restored. You'd declined this." toast.
+  await page.getByTestId('toast').filter({ hasText: 'Moved "Product Q&A" to Trash' })
+    .getByRole('button', { name: 'Undo' }).click();
+  const restoreToast = page.getByTestId('toast').filter({ hasText: "Restored. You'd declined this." });
+  await expect(restoreToast).toBeVisible();
+
+  // Click "Keep private" -> sends zero emails, closes toast, event stays live showing "You declined" beside Edit RSVP.
+  await restoreToast.getByRole('button', { name: 'Keep private' }).click();
+  await expect(restoreToast).toBeHidden();
+  await expect(page.getByRole('button', { name: 'Product Q&A', exact: true })).toBeVisible();
+  await page.getByRole('button', { name: 'Product Q&A', exact: true }).click();
+  await expect(qaDetails.getByTestId('calendar-rsvp-status')).toHaveText('You declined');
+  await expect(qaDetails.getByTestId('calendar-edit-rsvp')).toBeVisible();
+  expect(await fakeMail.smtpMessages()).toHaveLength(2);
+
+  // 3. Deleting an already-declined Received Invitation moves straight to Trash without re-prompting.
+  await qaDetails.getByRole('button', { name: 'Move to Trash' }).click();
+  await expect(page.getByTestId('calendar-decline-dialog')).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Product Q&A', exact: true })).toHaveCount(0);
+  expect(await fakeMail.smtpMessages()).toHaveLength(2);
+
+  // Restore it again and accept it so we can test the no-SMTP guard on a non-declined local invite.
+  await page.getByTestId('toast').filter({ hasText: 'Moved "Product Q&A" to Trash' })
+    .getByRole('button', { name: 'Undo' }).click();
+  const restoreToast2 = page.getByTestId('toast').filter({ hasText: "Restored. You'd declined this." });
+  await expect(restoreToast2).toBeVisible();
+  await restoreToast2.getByRole('button', { name: 'Accept' }).click();
+  await expect(restoreToast2).toBeHidden();
+  await expect.poll(async () => (await fakeMail.smtpMessages()).length).toBe(3);
+
+  // 4. Remove outbound SMTP -> notify choices disabled with clear inline explanation; Decline without notifying still works.
+  const db2 = new DatabaseSync(join(dataDir, 'outpost.db'));
+  try {
+    db2.exec('PRAGMA busy_timeout = 5000; BEGIN IMMEDIATE');
+    db2.prepare("UPDATE mail_accounts SET smtp_host = '' WHERE id = ?").run(account.id);
+    db2.exec('COMMIT');
+  } finally {
+    db2.close();
+  }
+
+  await page.reload();
+  await page.getByRole('button', { name: 'Product Q&A', exact: true }).click();
+  await qaDetails.getByRole('button', { name: 'Move to Trash' }).click();
+  const noSmtpDialog = page.getByTestId('calendar-decline-dialog');
+  await expect(noSmtpDialog).toBeVisible();
+  await expect(noSmtpDialog.getByTestId('calendar-decline-no-smtp')).toContainText(me);
+  await expect(noSmtpDialog.getByTestId('calendar-decline-send')).toBeDisabled();
+  await expect(noSmtpDialog.getByTestId('calendar-decline-with-note')).toBeDisabled();
+  await expect(noSmtpDialog.getByTestId('calendar-decline-silent')).toBeEnabled();
+
+  await noSmtpDialog.getByTestId('calendar-decline-silent').click();
+  await expect(noSmtpDialog).toBeHidden();
+  await expect(page.getByRole('button', { name: 'Product Q&A', exact: true })).toHaveCount(0);
+  expect(await fakeMail.smtpMessages()).toHaveLength(3);
 });

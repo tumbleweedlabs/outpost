@@ -38,7 +38,15 @@ import {
   findCoveringCalendarTasks,
 } from '../cache/calendar-range';
 import { calendarsQuery } from './calendars-query';
-import { getDefaultCalendarID, getWritableCalendars, type EventStartAction } from './event-actions';
+import {
+  buildEventResponseBody,
+  classifyCalendarRestoreOutcome,
+  getDefaultCalendarID,
+  getWritableCalendars,
+  type EventResponseScope,
+  type EventResponseStatus,
+  type EventStartAction,
+} from './event-actions';
 import {
   createCalendarDraftFields,
   createCalendarEventDraftSession,
@@ -1313,14 +1321,92 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
     },
   });
 
-  const restoreTrashMutation = useMutation({
-    mutationFn: async ({ eventID }: { eventID: string; silent?: boolean }) => requireData(await apiClient.POST('/api/v1/calendar/trash/{id}/restore', {
-      params: { path: { id: eventID } },
-    })),
-    onSuccess: async (_data, variables) => {
+  async function respondToRestoredEvent(
+    restored: components['schemas']['CalendarTrashRestoreDocument'],
+    status: Exclude<EventResponseStatus, 'declined'>,
+    scope?: EventResponseScope,
+    recurrenceID?: string,
+  ) {
+    try {
+      const updated = requireData(await apiClient.POST('/api/v1/calendar/events/{id}/response', {
+        params: {
+          path: { id: restored.id },
+          header: {
+            'If-Match': restored.etag,
+            'Idempotency-Key': newIdempotencyKey(),
+          },
+        },
+        body: buildEventResponseBody(status, scope, recurrenceID),
+      }));
+      eventResponded(updated);
       await client.invalidateQueries({ queryKey: ['calendar', userID] });
-      if (!variables.silent) {
-        showToast({ message: 'Event restored' });
+    } catch (failure) {
+      showToast({
+        message: 'Could not update your RSVP',
+        detail: failure instanceof Error ? failure.message : undefined,
+        tone: 'error',
+      });
+      throw failure;
+    }
+  }
+
+  const restoreTrashMutation = useMutation({
+    mutationFn: async ({ eventID }: { eventID: string; fromUndo?: boolean }) => requireData(
+      await apiClient.POST('/api/v1/calendar/trash/{id}/restore', {
+        params: { path: { id: eventID } },
+      }),
+    ),
+    onSuccess: async (restored, variables) => {
+      await Promise.all([
+        client.invalidateQueries({ queryKey: ['calendar', userID] }),
+        client.invalidateQueries({ queryKey: ['tasks', userID] }),
+      ]);
+      const outcome = classifyCalendarRestoreOutcome(restored, {
+        fromUndo: variables.fromUndo,
+        timezone: clock.zone,
+      });
+      if (outcome.kind === 'organizer_cancelled') {
+        showToast({
+          message: 'This event was canceled by the organizer',
+          detail: restored.summary
+            ? `"${restored.summary}" was not restored to your Calendar.`
+            : 'It was not restored to your Calendar.',
+        });
+        return;
+      }
+      if (outcome.kind === 'declined_prompt') {
+        showToast({
+          id: `calendar-restore-rsvp:${restored.id}:${outcome.recurrenceID ?? 'series'}`,
+          message: "Restored. You'd declined this.",
+          detail: outcome.reconciliationIncomplete
+            ? 'Could not check all recent emails for organizer updates.'
+            : undefined,
+          duration: 0,
+          actions: [
+            {
+              label: 'Accept',
+              run: () => respondToRestoredEvent(restored, 'accepted', outcome.scope, outcome.recurrenceID),
+            },
+            {
+              label: 'Maybe',
+              run: () => respondToRestoredEvent(restored, 'tentative', outcome.scope, outcome.recurrenceID),
+            },
+            {
+              label: 'Keep private',
+              variant: 'subtle',
+              run: () => {},
+            },
+          ],
+        });
+        return;
+      }
+      if (!outcome.silent) {
+        showToast({
+          message: 'Event restored',
+          detail: outcome.reconciliationIncomplete
+            ? 'Could not check all recent emails for organizer updates.'
+            : undefined,
+        });
       }
     },
     onError: (failure) => {
@@ -1339,6 +1425,43 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
   const emptyTrashMutation = useMutation(
     createEmptyCalendarTrashMutationOptions(client, userID),
   );
+
+  function eventDeclined({
+    id,
+    title,
+    scope,
+    trashID,
+  }: {
+    id: string;
+    title: string;
+    scope?: EventResponseScope;
+    trashID?: string;
+  }) {
+    const activeDraft = useCalendarEventDraft.getState().session;
+    if (activeDraft?.userID === userID && activeDraft.selection !== 'new' && activeDraft.selection.id === id) {
+      useCalendarEventDraft.getState().clear(userID);
+    }
+    setSelected(undefined);
+    selectedEvent.current = undefined;
+    closeForms();
+    client.removeQueries({ queryKey: ['calendar', userID, 'event', id] });
+    void client.invalidateQueries({ queryKey: ['tasks', userID] });
+
+    const trashCopy = scope === 'series'
+      ? formatSeriesTrashToast(title)
+      : formatSingleTrashToast(title, 'event');
+    showToast({
+      ...trashCopy,
+      ...(trashID ? {
+        action: {
+          label: 'Undo',
+          run: () => {
+            void restoreTrashMutation.mutateAsync({ eventID: trashID, fromUndo: true }).catch(() => {});
+          },
+        },
+      } : {}),
+    });
+  }
 
   // Standalone events, entire recurring series, single occurrences, and
   // following-occurrence tails all move immediately to Calendar Trash with an
@@ -1407,13 +1530,7 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
           action: {
             label: 'Undo',
             run: () => {
-              void restoreTrashMutation.mutateAsync({ eventID: trashID, silent: true }).catch((failure) => {
-                showToast({
-                  message: 'Could not restore the event',
-                  detail: failure instanceof Error ? failure.message : undefined,
-                  tone: 'error',
-                });
-              });
+              void restoreTrashMutation.mutateAsync({ eventID: trashID, fromUndo: true }).catch(() => {});
             },
           },
         } : {}),
@@ -2101,10 +2218,10 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
       {eventForm && (() => {
         const { formID: _formID, ...eventDialogProps } = eventForm;
         return (
-          <EventDialog key={eventFormKey(eventForm)} {...eventDialogProps} confirmingReplace={Boolean(confirmReplaceDraftSeed)} userID={userID} calendars={calendars.data ?? []}
+          <EventDialog key={eventFormKey(eventForm)} {...eventDialogProps} confirmingReplace={Boolean(confirmReplaceDraftSeed)} userID={userID} calendars={calendars.data ?? []} syncConnections={subscriptions.data}
             defaultCalendarID={prefs?.calendar_default_id} preferencesSettled={prefsSettled}
             date={date} timezone={clock.zone} timeZones={timeZones} format={format} pending={pending} error={error}
-            onClose={closeForms} onDraftEditorOpenChange={setEventDialogScrim} onSaved={eventSaved} onResponded={eventResponded} onDelete={deleteEvent} save={save} retryKey={retryKey} />
+            onClose={closeForms} onDraftEditorOpenChange={setEventDialogScrim} onSaved={eventSaved} onResponded={eventResponded} onDeclined={eventDeclined} onDelete={deleteEvent} save={save} retryKey={retryKey} />
         );
       })()}
       {quickCreateOpen && draft && !confirmReplaceDraftSeed && <QuickCreate draft={draft} calendars={writableCalendars}

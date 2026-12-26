@@ -28,7 +28,7 @@
  */
 import { Toast } from '@base-ui/react/toast';
 import { CircleAlert, X } from 'lucide-react';
-import { useEffect, useMemo } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import type { ShortcutDefinition } from '../../shortcuts/registry';
 import { hasVisibleElement } from '../../lib/overlay-selectors';
 import { isEditingTarget, useShortcuts } from '../../shortcuts/use-shortcuts';
@@ -46,9 +46,11 @@ export const TOAST_ACTION_DURATION_MS = 8000;
 
 export interface ToastAction {
   label: string;
-  run: () => void;
+  run: () => void | Promise<void>;
   /** Whether the Undo shortcut runs this action. Defaults to `label === 'Undo'`. */
   undo?: boolean;
+  /** Visual emphasis for inline actions (default: 'accent'). */
+  variant?: 'accent' | 'subtle';
 }
 
 export interface ToastTitleParts {
@@ -65,6 +67,8 @@ export interface ToastOptions {
   /** A second, quieter line. */
   detail?: string;
   action?: ToastAction;
+  /** Multiple inline actions (e.g., Accept / Maybe / Keep private on restore toast). */
+  actions?: readonly ToastAction[];
   /** Milliseconds before it closes; 0 keeps it until closed. */
   duration?: number;
   tone?: 'neutral' | 'error';
@@ -75,41 +79,164 @@ export interface ToastOptions {
   onClose?: (result: { acted: boolean }) => void;
 }
 
-interface ToastData {
+export interface ResolvedToastAction {
+  label: string;
+  variant?: 'accent' | 'subtle';
+  onClick: () => void | Promise<void>;
+}
+
+export interface ToastData {
   tone: 'neutral' | 'error';
   titleParts?: ToastTitleParts;
+  actions?: readonly ResolvedToastAction[];
+  persistent?: boolean;
   undo?: () => void;
   /** Order of creation, so the Undo key picks the newest. */
   sequence: number;
 }
 
+export interface ToastManagerAddInput {
+  id: string;
+  title: string;
+  description?: string;
+  timeout: number;
+  priority: 'low' | 'high';
+  actionProps?: { children: string; onClick: () => void };
+  data: ToastData;
+  onClose?: () => void;
+}
+
+export interface ToastManagerLike {
+  add: (options: ToastManagerAddInput) => string;
+  close: (id?: string) => void;
+}
+
+function isPromiseLike(value: unknown): value is PromiseLike<unknown> {
+  return (
+    (typeof value === 'object' || typeof value === 'function')
+    && value !== null
+    && typeof (value as PromiseLike<unknown>).then === 'function'
+  );
+}
+
+export function createToastController(backingManager: ToastManagerLike) {
+  let sequence = 0;
+
+  function showToast({
+    message,
+    titleParts,
+    detail,
+    action,
+    actions,
+    duration,
+    tone = 'neutral',
+    priority,
+    id,
+    onClose,
+  }: ToastOptions): string {
+    const toastID = id ?? 'toast-' + (sequence + 1);
+    let acted = false;
+    let inFlight = false;
+
+    const invokeAction = (target: ToastAction, syncCloseFirst: boolean): void | Promise<void> => {
+      if (inFlight) return;
+      if (syncCloseFirst) {
+        acted = true;
+        backingManager.close(toastID);
+        void target.run();
+        return;
+      }
+      inFlight = true;
+      let result: void | Promise<void>;
+      try {
+        result = target.run();
+      } catch {
+        inFlight = false;
+        return;
+      }
+      if (isPromiseLike(result)) {
+        return Promise.resolve(result).then(
+          () => {
+            inFlight = false;
+            acted = true;
+            backingManager.close(toastID);
+          },
+          () => {
+            inFlight = false;
+          },
+        );
+      }
+      inFlight = false;
+      acted = true;
+      backingManager.close(toastID);
+    };
+
+    const hasMultiActions = Boolean(actions && actions.length > 0);
+    const resolvedActions: readonly ResolvedToastAction[] | undefined = hasMultiActions
+      ? actions!.map((entry) => ({
+          label: entry.label,
+          variant: entry.variant,
+          onClick: () => invokeAction(entry, false),
+        }))
+      : undefined;
+
+    const singleRun = !hasMultiActions && action
+      ? () => { void invokeAction(action, true); }
+      : undefined;
+
+    let undo: (() => void) | undefined;
+    if (singleRun && action && (action.undo ?? action.label === 'Undo')) {
+      undo = singleRun;
+    } else if (actions && resolvedActions) {
+      const undoIndex = actions.findIndex((entry) => entry.undo ?? entry.label === 'Undo');
+      if (undoIndex >= 0) {
+        const trigger = resolvedActions[undoIndex]!;
+        undo = () => { void trigger.onClick(); };
+      }
+    }
+
+    const hasAnyAction = Boolean(singleRun || hasMultiActions);
+    const timeout = duration ?? (hasAnyAction ? TOAST_ACTION_DURATION_MS : TOAST_INFO_DURATION_MS);
+
+    return backingManager.add({
+      id: toastID,
+      title: message,
+      description: detail,
+      timeout,
+      priority: priority ?? (tone === 'error' ? 'high' : 'low'),
+      actionProps: action && singleRun ? { children: action.label, onClick: singleRun } : undefined,
+      data: {
+        tone,
+        titleParts,
+        actions: resolvedActions,
+        persistent: timeout === 0,
+        undo,
+        sequence: ++sequence,
+      },
+      onClose: onClose && (() => onClose({ acted })),
+    });
+  }
+
+  function closeToast(id?: string) {
+    backingManager.close(id);
+  }
+
+  return { showToast, closeToast };
+}
+
+export function resolveLatestUndoAction(
+  toasts: readonly { data?: ToastData; transitionStatus?: string }[],
+): (() => void) | undefined {
+  return toasts
+    .filter((toast) => toast.data?.undo && toast.transitionStatus !== 'ending')
+    .sort((a, b) => (b.data?.sequence ?? 0) - (a.data?.sequence ?? 0))[0]?.data?.undo;
+}
+
 const manager = Toast.createToastManager<ToastData>();
-let sequence = 0;
+const defaultController = createToastController(manager);
 
-export function showToast({ message, titleParts, detail, action, duration, tone = 'neutral', priority, id, onClose }: ToastOptions): string {
-  const toastID = id ?? 'toast-' + (sequence + 1);
-  let acted = false;
-  const run = action ? () => {
-    acted = true;
-    manager.close(toastID);
-    action.run();
-  } : undefined;
-  const undo = action && (action.undo ?? action.label === 'Undo') ? run : undefined;
-  return manager.add({
-    id: toastID,
-    title: message,
-    description: detail,
-    timeout: duration ?? (action ? TOAST_ACTION_DURATION_MS : TOAST_INFO_DURATION_MS),
-    priority: priority ?? (tone === 'error' ? 'high' : 'low'),
-    actionProps: action && run ? { children: action.label, onClick: run } : undefined,
-    data: { tone, titleParts, undo, sequence: ++sequence },
-    onClose: onClose && (() => onClose({ acted })),
-  });
-}
-
-export function closeToast(id?: string) {
-  manager.close(id);
-}
+export const showToast = defaultController.showToast;
+export const closeToast = defaultController.closeToast;
 
 export function ToastHost({ shortcuts }: { shortcuts: readonly ShortcutDefinition[] }) {
   return (
@@ -123,52 +250,186 @@ export function ToastHost({ shortcuts }: { shortcuts: readonly ShortcutDefinitio
   );
 }
 
+export function ToastBody({
+  title,
+  titleParts,
+  description,
+  tone,
+  actions,
+  pending = false,
+  onAction,
+  onDismiss,
+}: {
+  title?: string;
+  titleParts?: ToastTitleParts;
+  description?: string;
+  tone?: 'neutral' | 'error';
+  actions?: readonly ResolvedToastAction[];
+  pending?: boolean;
+  onAction?: (action: ResolvedToastAction) => void;
+  onDismiss: () => void;
+}) {
+  return (
+    <div className="toast-content" data-multi-action={actions && actions.length > 1 ? 'true' : undefined}>
+      <div className="toast-header">
+        {tone === 'error' && <CircleAlert className="toast-icon" size={17} aria-hidden="true" />}
+        <div className="toast-text">
+          <div
+            className="toast-title"
+            data-truncated={titleParts ? 'true' : undefined}
+            aria-label={titleParts && title ? title : undefined}
+          >
+            {titleParts ? (
+              <>
+                <span className="toast-title-affix">{titleParts.prefix}</span>
+                <span className="toast-title-truncate">{titleParts.truncate}</span>
+                <span className="toast-title-affix">{titleParts.suffix}</span>
+              </>
+            ) : title}
+          </div>
+          {description && <div className="toast-detail">{description}</div>}
+        </div>
+        <button type="button" className="icon-button toast-close" aria-label="Dismiss notice" onClick={onDismiss}>
+          <X size={15} aria-hidden="true" />
+        </button>
+      </div>
+      {actions && actions.length > 0 && (
+        <div className="toast-actions" role="group" aria-label="Notice actions">
+          {actions.map((action) => (
+            <button
+              key={action.label}
+              type="button"
+              className="toast-action"
+              data-variant={action.variant}
+              disabled={pending}
+              onClick={() => (onAction ? onAction(action) : void action.onClick())}
+            >
+              {action.label}
+            </button>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function ToastItem({
+  toast,
+  onDismiss,
+}: {
+  toast: ReturnType<typeof Toast.useToastManager<ToastData>>['toasts'][number];
+  onDismiss: () => void;
+}) {
+  const [pending, setPending] = useState(false);
+  const titleParts = toast.data?.titleParts;
+  const actions = toast.data?.actions;
+  const multiAction = Boolean(actions && actions.length > 0);
+
+  const handleMultiAction = (action: ResolvedToastAction) => {
+    if (pending) return;
+    const result = action.onClick();
+    if (isPromiseLike(result)) {
+      setPending(true);
+      void Promise.resolve(result).finally(() => setPending(false));
+    }
+  };
+
+  return (
+    <Toast.Root
+      toast={toast}
+      className="toast"
+      data-tone={toast.data?.tone}
+      data-structured-title={titleParts ? 'true' : undefined}
+      data-multi-action={multiAction && actions!.length > 1 ? 'true' : undefined}
+      data-persistent={toast.data?.persistent ? 'true' : undefined}
+      data-testid="toast"
+    >
+      <Toast.Content className="toast-content" data-multi-action={multiAction && actions!.length > 1 ? 'true' : undefined}>
+        {multiAction ? (
+          <>
+            <div className="toast-header">
+              {toast.data?.tone === 'error' && <CircleAlert className="toast-icon" size={17} aria-hidden="true" />}
+              <div className="toast-text">
+                <Toast.Title
+                  className="toast-title"
+                  data-truncated={titleParts ? 'true' : undefined}
+                  aria-label={titleParts && typeof toast.title === 'string' ? toast.title : undefined}
+                >
+                  {titleParts ? (
+                    <>
+                      <span className="toast-title-affix">{titleParts.prefix}</span>
+                      <span className="toast-title-truncate">{titleParts.truncate}</span>
+                      <span className="toast-title-affix">{titleParts.suffix}</span>
+                    </>
+                  ) : undefined}
+                </Toast.Title>
+                {toast.description && <Toast.Description className="toast-detail" />}
+              </div>
+              <button
+                type="button"
+                className="icon-button toast-close"
+                aria-label="Dismiss notice"
+                disabled={pending}
+                onClick={onDismiss}
+              >
+                <X size={15} aria-hidden="true" />
+              </button>
+            </div>
+            <div className="toast-actions" role="group" aria-label="Notice actions">
+              {actions!.map((action) => (
+                <button
+                  key={action.label}
+                  type="button"
+                  className="toast-action"
+                  data-variant={action.variant}
+                  disabled={pending}
+                  onClick={() => handleMultiAction(action)}
+                >
+                  {action.label}
+                </button>
+              ))}
+            </div>
+          </>
+        ) : (
+          <>
+            {toast.data?.tone === 'error' && <CircleAlert className="toast-icon" size={17} aria-hidden="true" />}
+            <div className="toast-text">
+              <Toast.Title
+                className="toast-title"
+                data-truncated={titleParts ? 'true' : undefined}
+                aria-label={titleParts && typeof toast.title === 'string' ? toast.title : undefined}
+              >
+                {titleParts ? (
+                  <>
+                    <span className="toast-title-affix">{titleParts.prefix}</span>
+                    <span className="toast-title-truncate">{titleParts.truncate}</span>
+                    <span className="toast-title-affix">{titleParts.suffix}</span>
+                  </>
+                ) : undefined}
+              </Toast.Title>
+              {toast.description && <Toast.Description className="toast-detail" />}
+            </div>
+            {toast.actionProps && <Toast.Action className="toast-action" />}
+            {/* A plain button: Base UI's Close hides itself from assistive tech. */}
+            <button type="button" className="icon-button toast-close" aria-label="Dismiss notice" onClick={onDismiss}>
+              <X size={15} aria-hidden="true" />
+            </button>
+          </>
+        )}
+      </Toast.Content>
+    </Toast.Root>
+  );
+}
+
 function ToastList({ shortcuts }: { shortcuts: readonly ShortcutDefinition[] }) {
   const { toasts } = Toast.useToastManager<ToastData>();
-  const latestUndo = toasts
-    .filter((toast) => toast.data?.undo && toast.transitionStatus !== 'ending')
-    .sort((a, b) => (b.data?.sequence ?? 0) - (a.data?.sequence ?? 0))[0]?.data?.undo;
+  const latestUndo = resolveLatestUndoAction(toasts);
   const definitions = useMemo(() => shortcuts.filter(({ id }) => id === 'shell.undo'), [shortcuts]);
   useShortcuts(() => latestUndo?.(), !latestUndo, definitions, undefined, { priority: true });
   useCtrlZ(latestUndo);
-  return toasts.map((toast) => {
-    const titleParts = toast.data?.titleParts;
-    return (
-      <Toast.Root
-        key={toast.id}
-        toast={toast}
-        className="toast"
-        data-tone={toast.data?.tone}
-        data-structured-title={titleParts ? 'true' : undefined}
-        data-testid="toast"
-      >
-        <Toast.Content className="toast-content">
-          {toast.data?.tone === 'error' && <CircleAlert className="toast-icon" size={17} aria-hidden="true" />}
-          <div className="toast-text">
-            <Toast.Title
-              className="toast-title"
-              data-truncated={titleParts ? 'true' : undefined}
-              aria-label={titleParts && typeof toast.title === 'string' ? toast.title : undefined}
-            >
-              {titleParts ? (
-                <>
-                  <span className="toast-title-affix">{titleParts.prefix}</span>
-                  <span className="toast-title-truncate">{titleParts.truncate}</span>
-                  <span className="toast-title-affix">{titleParts.suffix}</span>
-                </>
-              ) : undefined}
-            </Toast.Title>
-            {toast.description && <Toast.Description className="toast-detail" />}
-          </div>
-          {toast.actionProps && <Toast.Action className="toast-action" />}
-          {/* A plain button: Base UI's Close hides itself from assistive tech. */}
-          <button type="button" className="icon-button toast-close" aria-label="Dismiss notice" onClick={() => manager.close(toast.id)}>
-            <X size={15} aria-hidden="true" />
-          </button>
-        </Toast.Content>
-      </Toast.Root>
-    );
-  });
+  return toasts.map((toast) => (
+    <ToastItem key={toast.id} toast={toast} onDismiss={() => manager.close(toast.id)} />
+  ));
 }
 
 /**

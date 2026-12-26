@@ -2528,3 +2528,146 @@ test('Admin -> General Shared Device idle timeout & browser cache controls and U
     await siblingPage.close();
   }
 });
+
+test('Calendar decline dialog and multi-action restore toast stay distinct and overflow-free across Surface styles, themes, and phone', async ({
+  page,
+  context,
+  origin,
+  fakeMail,
+}) => {
+  const me = fakeMail.username;
+  await post(context, origin, '/auth/setup', admin);
+  const prefsURL = origin + '/api/v1/me/preferences';
+  const curPrefs = await context.request.get(prefsURL);
+  await expect(curPrefs).toBeOK();
+  await expect(await context.request.patch(prefsURL, {
+    headers: { Origin: origin, 'If-Match': curPrefs.headers().etag ?? '*' },
+    data: { calendar_timezone: 'UTC' },
+  })).toBeOK();
+
+  const account = await connectLocalBridgeMailAccount(context, origin, fakeMail, {
+    name: 'Personal',
+    smtp_host: fakeMail.smtpHost,
+    smtp_port: fakeMail.smtpPort,
+    smtp_security: 'local_bridge',
+  });
+  const calendarsResp = await context.request.get(origin + '/api/v1/calendars');
+  const calendarID = ((await calendarsResp.json()) as { items: { id: string }[] }).items[0]!.id;
+
+  const inviteIcal = [
+    'BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Test//EN', 'METHOD:REQUEST',
+    'BEGIN:VEVENT',
+    'UID:surface-matrix-decline@example.com',
+    'SEQUENCE:0',
+    'DTSTAMP:20270101T120000Z',
+    'DTSTART:20270316T100000Z',
+    'DTEND:20270316T110000Z',
+    'SUMMARY:Surface Review Sync',
+    'ORGANIZER;CN=Ada Organizer:mailto:ada@example.com',
+    `ATTENDEE;CN=Alice;PARTSTAT=NEEDS-ACTION;RSVP=TRUE:mailto:${me}`,
+    'END:VEVENT', 'END:VCALENDAR', '',
+  ].join('\r\n');
+  const rawMail = [
+    'From: Ada Organizer <ada@example.com>',
+    `To: ${me}`,
+    'Subject: Invitation: Surface Review Sync',
+    'Message-ID: <surface-review-1@example.com>',
+    'Date: Fri, 01 Jan 2027 12:00:00 +0000',
+    'MIME-Version: 1.0',
+    'Content-Type: multipart/alternative; boundary="alt"',
+    '',
+    '--alt',
+    'Content-Type: text/plain; charset=utf-8',
+    '',
+    'Surface check.',
+    '--alt',
+    'Content-Type: text/calendar; charset=utf-8; method=REQUEST',
+    '',
+    inviteIcal,
+    '--alt--',
+    '',
+  ].join('\r\n');
+  await fakeMail.deliverMessage({ subject: 'Invitation: Surface Review Sync', body: '', raw: rawMail });
+  await post(context, origin, `/mail/accounts/${account.id}/sync`);
+  let msgID = '';
+  await expect.poll(async () => {
+    const resp = await context.request.get(origin + '/api/v1/mail/messages');
+    const body = (await resp.json()) as { items?: { id: string; subject: string }[] };
+    msgID = body.items?.find((m) => m.subject === 'Invitation: Surface Review Sync')?.id ?? '';
+    return msgID;
+  }).not.toBe('');
+
+  await post(context, origin, `/mail/messages/${msgID}/invitation/response`, {
+    status: 'accepted',
+    calendar_id: calendarID,
+  });
+
+  await page.setViewportSize({ width: 1280, height: 850 });
+  await page.goto('/calendar?view=week&date=2027-03-15');
+  await page.getByRole('button', { name: 'Surface Review Sync', exact: true }).click();
+  const details = page.getByRole('dialog', { name: 'Surface Review Sync' });
+  await details.getByTestId('calendar-edit-rsvp').click();
+  await details.getByRole('button', { name: 'Decline', exact: true }).click();
+
+  const declineDialog = page.getByTestId('calendar-decline-dialog');
+  await expect(declineDialog).toBeVisible();
+  await declineDialog.getByTestId('calendar-decline-with-note').click();
+
+  // Verify Decline dialog across Inset, Hybrid, and Flat × Light/Dark (Flat uses tighter overlay radius).
+  const dialogRadii: Record<string, string> = {};
+  for (const surface of ['inset', 'hybrid', 'flat'] as const) {
+    for (const mode of ['light', 'dark'] as const) {
+      await page.evaluate(([s, m]) => {
+        document.documentElement.dataset.surface = s;
+        document.documentElement.dataset.mode = m;
+      }, [surface, mode] as const);
+      await expect(declineDialog).toBeVisible();
+      if (mode === 'light') {
+        dialogRadii[surface] = await declineDialog.evaluate((el) => getComputedStyle(el).borderRadius);
+      }
+      const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+      expect(overflow, `decline dialog ${surface}/${mode} overflow`).toBeLessThanOrEqual(1);
+    }
+  }
+  expect(dialogRadii.flat).not.toBe(dialogRadii.inset);
+
+  // Decline silently and click Undo -> verify persistent multi-action restore toast across all 3 Surfaces × Light/Dark + Phone.
+  await declineDialog.getByTestId('calendar-decline-silent').click();
+  await expect(declineDialog).toBeHidden();
+  await page.getByTestId('toast').filter({ hasText: 'Moved "Surface Review Sync" to Trash' })
+    .getByRole('button', { name: 'Undo' }).click();
+
+  const restoreToast = page.getByTestId('toast').filter({ hasText: "Restored. You'd declined this." });
+  await expect(restoreToast).toBeVisible();
+  await expect(restoreToast).toHaveAttribute('data-multi-action', 'true');
+
+  const toastRadii: Record<string, string> = {};
+  for (const surface of ['inset', 'hybrid', 'flat'] as const) {
+    for (const mode of ['light', 'dark'] as const) {
+      await page.evaluate(([s, m]) => {
+        document.documentElement.dataset.surface = s;
+        document.documentElement.dataset.mode = m;
+      }, [surface, mode] as const);
+      await expect(restoreToast).toBeVisible();
+      if (mode === 'light') {
+        toastRadii[surface] = await restoreToast.evaluate((el) => getComputedStyle(el).borderRadius);
+      }
+      const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+      expect(overflow, `restore toast ${surface}/${mode} overflow`).toBeLessThanOrEqual(1);
+    }
+  }
+  expect(toastRadii.flat).not.toBe(toastRadii.inset);
+
+  // Phone layout check (390×844) in Light & Dark modes.
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(page.locator('html')).toHaveAttribute('data-surface', 'phone');
+  for (const mode of ['light', 'dark'] as const) {
+    await page.evaluate((m) => { document.documentElement.dataset.mode = m; }, mode);
+    await expect(restoreToast).toBeVisible();
+    const box = (await restoreToast.boundingBox())!;
+    expect(box.x).toBeGreaterThanOrEqual(0);
+    expect(box.x + box.width).toBeLessThanOrEqual(391);
+    const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+    expect(overflow, `restore toast phone/${mode} overflow`).toBeLessThanOrEqual(1);
+  }
+});
