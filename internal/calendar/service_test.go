@@ -149,16 +149,44 @@ func (f *fakeFeedFetcher) FetchFeed(_ context.Context, _ outbound.Policy, _ *url
 	return f.feed, f.err
 }
 
+type fakeMailInvitationLookup struct {
+	mu         sync.Mutex
+	candidates []calendar.MailInvitationCandidate
+	err        error
+}
+
+func (f *fakeMailInvitationLookup) set(cands ...calendar.MailInvitationCandidate) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.candidates = append([]calendar.MailInvitationCandidate(nil), cands...)
+}
+
+func (f *fakeMailInvitationLookup) FindInvitationsForEvent(_ context.Context, _, _, _, eventUID string) ([]calendar.MailInvitationCandidate, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.err != nil {
+		return nil, f.err
+	}
+	var out []calendar.MailInvitationCandidate
+	for _, c := range f.candidates {
+		if c.Invitation.UID == eventUID {
+			out = append(out, c)
+		}
+	}
+	return out, nil
+}
+
 type testHarness struct {
-	store     *db.Store
-	clk       *clock.FakeClock
-	cryptoSvc *crypto.Service
-	jobsMgr   *jobs.Manager
-	outbox    *recordingOutbox
-	mailer    *recordingMailer
-	fetcher   *fakeFeedFetcher
-	svc       *calendar.Service
-	principal *authctx.Principal
+	store      *db.Store
+	clk        *clock.FakeClock
+	cryptoSvc  *crypto.Service
+	jobsMgr    *jobs.Manager
+	outbox     *recordingOutbox
+	mailer     *recordingMailer
+	fetcher    *fakeFeedFetcher
+	mailLookup *fakeMailInvitationLookup
+	svc        *calendar.Service
+	principal  *authctx.Principal
 
 	mu      sync.Mutex
 	changes []wsync.Change
@@ -257,15 +285,17 @@ func newTestHarness(t *testing.T) *testHarness {
 		},
 	}
 	fetcher := &fakeFeedFetcher{}
+	mailLookup := &fakeMailInvitationLookup{}
 	h := &testHarness{
-		store:     store,
-		clk:       clk,
-		cryptoSvc: cryptoSvc,
-		jobsMgr:   jobsMgr,
-		outbox:    outbox,
-		mailer:    mailer,
-		fetcher:   fetcher,
-		principal: &authctx.Principal{UserID: userID, WorkspaceID: wsID, AuthKind: authctx.AuthKindSession},
+		store:      store,
+		clk:        clk,
+		cryptoSvc:  cryptoSvc,
+		jobsMgr:    jobsMgr,
+		outbox:     outbox,
+		mailer:     mailer,
+		fetcher:    fetcher,
+		mailLookup: mailLookup,
+		principal:  &authctx.Principal{UserID: userID, WorkspaceID: wsID, AuthKind: authctx.AuthKindSession},
 	}
 
 	svc, err := calendar.NewService(calendar.Options{
@@ -276,9 +306,10 @@ func newTestHarness(t *testing.T) *testHarness {
 		AuthorizeMutation: func(context.Context, *sqlcgen.Queries, *authctx.Principal, bool, bool) error {
 			return nil
 		},
-		ProviderOutbox:   outbox,
-		InvitationMailer: mailer,
-		FeedFetcher:      fetcher,
+		ProviderOutbox:       outbox,
+		InvitationMailer:     mailer,
+		MailInvitationLookup: mailLookup,
+		FeedFetcher:          fetcher,
 		SelfAddressResolver: calendar.SelfAddressResolverFunc(func(ctx context.Context, q *sqlcgen.Queries, workspaceID string) ([]string, error) {
 			identities, err := q.ListMailIdentities(ctx, workspaceID)
 			if err != nil {

@@ -117,6 +117,23 @@ func (a mailInvitationAdapter) QueueInvitationReplyTx(ctx context.Context, q *sq
 	return err
 }
 
+// mailInvitationLookupAdapter bridges calendar.MailInvitationLookup onto
+// mail.Service so internal/calendar never imports internal/mail.
+type mailInvitationLookupAdapter struct {
+	mailFn func() *mail.Service
+}
+
+func (a mailInvitationLookupAdapter) FindInvitationsForEvent(ctx context.Context, workspaceID, mailAccountID, organizerAddress, eventUID string) ([]calendar.MailInvitationCandidate, error) {
+	svc := (*mail.Service)(nil)
+	if a.mailFn != nil {
+		svc = a.mailFn()
+	}
+	if svc == nil {
+		return nil, nil
+	}
+	return svc.FindCalendarInvitationsForEvent(ctx, workspaceID, mailAccountID, organizerAddress, eventUID)
+}
+
 // calendarInviteAdapter bridges mail.CalendarEventCreator onto calendar.Service
 // using a late-bound lookup since startMail runs before startCalendar.
 type calendarInviteAdapter struct {

@@ -9,6 +9,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/emersion/go-ical"
+
 	"github.com/tumbleweedlabs/outpost/internal/authctx"
 	"github.com/tumbleweedlabs/outpost/internal/db"
 	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
@@ -89,6 +91,22 @@ type TrashCalendarListResult struct {
 type RestoredCalendarBundle struct {
 	Calendar       sqlcgen.Calendar
 	RestoredEvents int
+}
+
+// TrashRestoreResult wraps the restored Calendar EventDetail with structured
+// restore metadata for clients (whether it entered Trash via decline, whether
+// the restored event or occurrence is in the past according to the server
+// Clock, whether an organizer cancellation superseded it, whether a newer
+// trusted Mail update was merged, and the restored occurrence's recurrence_id
+// when partial).
+type TrashRestoreResult struct {
+	EventDetail
+	WasDeclined        bool
+	IsPast             bool
+	OrganizerCancelled bool
+	ReconciledUpdate   bool
+	RecurrenceID       string
+	OccurrenceDetails  *Details
 }
 
 type trashedEmailLinkSnapshot struct {
@@ -482,19 +500,24 @@ func (s *Service) ListTrash(ctx context.Context, workspaceID, cursorStr string, 
 // RestoreTrashEvent moves a non-expired trashed Calendar event back into its
 // original Calendar (or a fallback writable local Calendar when the original
 // Calendar was deleted).
-func (s *Service) RestoreTrashEvent(ctx context.Context, p *authctx.Principal, trashID string) (EventDetail, error) {
+func (s *Service) RestoreTrashEvent(ctx context.Context, p *authctx.Principal, trashID string) (TrashRestoreResult, error) {
 	return s.RestoreTrashEventToCalendar(ctx, p, trashID, "")
 }
 
 // RestoreTrashEventToCalendar moves a non-expired trashed Calendar event into
 // destinationCalendarID when supplied, or back into its original Calendar (or a
 // safe fallback writable local Calendar when the original Calendar was deleted),
-// restoring its private email link and local invitation metadata, and pushing
-// it back to the upstream provider if the destination Calendar is synced.
-func (s *Service) RestoreTrashEventToCalendar(ctx context.Context, p *authctx.Principal, trashID, destinationCalendarID string) (EventDetail, error) {
-	var out EventDetail
+// reconciling local emailed invites against newer trusted Mail updates,
+// restoring private email link and local invitation metadata, and pushing it
+// back to the upstream provider if the destination Calendar is synced.
+func (s *Service) RestoreTrashEventToCalendar(ctx context.Context, p *authctx.Principal, trashID, destinationCalendarID string) (TrashRestoreResult, error) {
+	var out TrashRestoreResult
 	cutoff := s.trashCutoff()
-	err := s.writeTx(ctx, p, func(ctx context.Context, q *sqlcgen.Queries, workspace string) error {
+	mailCandidates, err := s.lookupMailCandidatesForTrashRestore(ctx, p, trashID, destinationCalendarID, cutoff)
+	if err != nil {
+		return out, MapError(err)
+	}
+	err = s.writeTx(ctx, p, func(ctx context.Context, q *sqlcgen.Queries, workspace string) error {
 		trashed, err := q.GetCalendarEventTrash(ctx, sqlcgen.GetCalendarEventTrashParams{
 			WorkspaceID: workspace,
 			ID:          trashID,
@@ -507,15 +530,43 @@ func (s *Service) RestoreTrashEventToCalendar(ctx context.Context, p *authctx.Pr
 			return err
 		}
 
-		restored, err := s.restoreTrashEventRowTx(ctx, q, workspace, trashed, destinationCalendarID)
+		wasDeclined := isTrashedRowDeclined(trashed)
+		reconciled, err := s.reconcileTrashedInviteWithMailTx(ctx, q, workspace, trashed, destinationCalendarID, wasDeclined, mailCandidates)
+		if err != nil {
+			return err
+		}
+		if reconciled.organizerCancelled {
+			if err := s.persistTrashedCancellationTx(ctx, q, workspace, reconciled); err != nil {
+				return err
+			}
+			var cerr error
+			out, cerr = s.buildCancelledTrashRestoreResult(ctx, reconciled.trashed, wasDeclined)
+			return cerr
+		}
+
+		restored, err := s.restoreTrashEventRowTx(ctx, q, workspace, reconciled.trashed, destinationCalendarID)
 		if err != nil {
 			return err
 		}
 		detailRecurrenceID := ""
-		if trashed.TrashKind == TrashKindOccurrence && restored.ID == trashed.ParentEventID {
-			detailRecurrenceID = trashed.RecurrenceID
+		if reconciled.trashed.TrashKind == TrashKindOccurrence && reconciled.trashed.RecurrenceID != "" {
+			if restored.Recurring || hasMatchingStandaloneRecurrenceID(restored.Ical, reconciled.trashed.RecurrenceID) {
+				detailRecurrenceID = utcInstant(reconciled.trashed.RecurrenceID)
+			}
 		}
 		out.Row = restored
+		out.WasDeclined = wasDeclined
+		out.ReconciledUpdate = reconciled.reconciledUpdate
+		out.RecurrenceID = detailRecurrenceID
+		out.IsPast, err = isRestoredEventPast(ctx, restored.Ical, detailRecurrenceID, false, s.clock.Now())
+		if err != nil {
+			return err
+		}
+		if detailRecurrenceID != "" && restored.Recurring {
+			if occ, ok, _ := findOccurrenceDetailsForRecurrenceID(ctx, restored.Ical, detailRecurrenceID); ok {
+				out.OccurrenceDetails = &occ
+			}
+		}
 		out.SyncState, out.SyncDetail, err = s.outbox.EventSyncStateTx(ctx, q, workspace, restored.ID)
 		if err != nil {
 			return err
@@ -524,7 +575,7 @@ func (s *Service) RestoreTrashEventToCalendar(ctx context.Context, p *authctx.Pr
 		if err != nil {
 			return err
 		}
-		if err := s.HydrateEventGuestsTx(ctx, q, restored, detailRecurrenceID, &out); err != nil {
+		if err := s.HydrateEventGuestsTx(ctx, q, restored, detailRecurrenceID, &out.EventDetail); err != nil {
 			return err
 		}
 		out.CanCounter, out.CounterBlockedReason, err = eventCounterAvailabilityTx(ctx, q, restored, detailRecurrenceID)
@@ -535,6 +586,114 @@ func (s *Service) RestoreTrashEventToCalendar(ctx context.Context, p *authctx.Pr
 		return err
 	})
 	return out, MapError(err)
+}
+
+func isTrashedRowDeclined(trashed sqlcgen.GetCalendarEventTrashRow) bool {
+	if trashed.TrashReason == TrashReasonDecline {
+		return true
+	}
+	if trashed.InvitationJson != "" {
+		var snap trashedInvitationSnapshot
+		if json.Unmarshal([]byte(trashed.InvitationJson), &snap) == nil && snap.AttendeeAddress != "" {
+			if Participation(trashed.Ical, snap.AttendeeAddress) == ParticipationDeclined {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func hasMatchingStandaloneRecurrenceID(raw, recurrenceID string) bool {
+	want := utcInstant(strings.TrimSpace(recurrenceID))
+	if want == "" {
+		return false
+	}
+	got, ok := standaloneEventRecurrenceID(raw)
+	return ok && got == want
+}
+
+func standaloneEventRecurrenceID(raw string) (string, bool) {
+	cal, err := decodeCalendar(raw)
+	if err != nil {
+		return "", false
+	}
+	events := cal.Events()
+	if len(events) != 1 {
+		return "", false
+	}
+	rid := events[0].Props.Get(ical.PropRecurrenceID)
+	if rid == nil {
+		return "", false
+	}
+	clocks := newOccurrenceClocks(cal, maxCalendarWall(cal).AddDate(0, 0, 2))
+	key, ok := recurrencePropKey(rid, &clocks)
+	return key, ok
+}
+
+func findOccurrenceDetailsForRecurrenceID(ctx context.Context, raw, recurrenceID string) (Details, bool, error) {
+	sel, err := readSeriesSelection(ctx, raw, recurrenceID)
+	if err != nil {
+		return Details{}, false, err
+	}
+	source := sel.master
+	if sel.effective != nil {
+		source = *sel.effective
+	}
+	occ := projectOccurrence(source.event, sel.start, sel.end, sel.pivot.key())
+	return occ.Details, true, nil
+}
+
+func (s *Service) buildCancelledTrashRestoreResult(
+	ctx context.Context,
+	trashed sqlcgen.GetCalendarEventTrashRow,
+	wasDeclined bool,
+) (TrashRestoreResult, error) {
+	calID := trashed.CalendarID.String
+	if calID == "" {
+		calID = trashed.OriginalCalendarID
+	}
+	rid := ""
+	if trashed.TrashKind == TrashKindOccurrence && trashed.RecurrenceID != "" {
+		rid = utcInstant(trashed.RecurrenceID)
+	}
+	isPast, err := isRestoredEventPast(ctx, trashed.Ical, "", true, s.clock.Now())
+	if err != nil {
+		return TrashRestoreResult{}, err
+	}
+	participation := ""
+	if trashed.InvitationJson != "" {
+		var snap trashedInvitationSnapshot
+		if json.Unmarshal([]byte(trashed.InvitationJson), &snap) == nil && snap.AttendeeAddress != "" {
+			participation = Participation(trashed.Ical, snap.AttendeeAddress)
+		}
+	}
+	if participation == "" && wasDeclined {
+		participation = ParticipationDeclined
+	}
+	return TrashRestoreResult{
+		EventDetail: EventDetail{
+			Row: sqlcgen.CalendarEvent{
+				ID:                  trashed.ID,
+				WorkspaceID:         trashed.WorkspaceID,
+				CalendarID:          calID,
+				Uid:                 trashed.Uid,
+				Ical:                trashed.Ical,
+				Summary:             trashed.Summary,
+				StartsAt:            trashed.StartsAt,
+				UnresolvedStartZone: trashed.UnresolvedStartZone,
+				EndsAt:              trashed.EndsAt,
+				UnresolvedEndZone:   trashed.UnresolvedEndZone,
+				EditableStart:       trashed.EditableStart != 0,
+				Recurring:           trashed.Recurring != 0,
+			},
+			Participation: participation,
+			HasGuests:     HasGuests(trashed.Ical),
+		},
+		WasDeclined:        wasDeclined,
+		IsPast:             isPast,
+		OrganizerCancelled: true,
+		RecurrenceID:       rid,
+	}, nil
 }
 
 // restoreTrashEventRowTx moves a non-expired calendar_event_trash row back into
@@ -748,7 +907,14 @@ func (s *Service) restorePartialTrashEventTx(
 				if err := s.RecordChangeTx(ctx, q, workspace, "calendar_trash", trashed.ID, "", "", wsync.OpDelete); err != nil {
 					return sqlcgen.CalendarEvent{}, err
 				}
-				return s.ReplaceEventTx(ctx, q, OriginRestore(), parent, parent.CalendarID, reattached)
+				restoredParent, err := s.ReplaceEventTx(ctx, q, OriginRestore(), parent, parent.CalendarID, reattached)
+				if err != nil {
+					return sqlcgen.CalendarEvent{}, err
+				}
+				if err := s.ensureInvitationLinkTx(ctx, q, workspace, restoredParent.ID, trashed.InvitationJson); err != nil {
+					return sqlcgen.CalendarEvent{}, err
+				}
+				return restoredParent, nil
 			}
 		}
 	}
@@ -777,7 +943,14 @@ func (s *Service) restorePartialTrashEventTx(
 				if err := s.RecordChangeTx(ctx, q, workspace, "calendar_trash", trashed.ID, "", "", wsync.OpDelete); err != nil {
 					return sqlcgen.CalendarEvent{}, err
 				}
-				return s.ReplaceEventTx(ctx, q, OriginRestore(), liveParent, liveParent.CalendarID, reattached)
+				restoredParent, err := s.ReplaceEventTx(ctx, q, OriginRestore(), liveParent, liveParent.CalendarID, reattached)
+				if err != nil {
+					return sqlcgen.CalendarEvent{}, err
+				}
+				if err := s.ensureInvitationLinkTx(ctx, q, workspace, restoredParent.ID, trashed.InvitationJson); err != nil {
+					return sqlcgen.CalendarEvent{}, err
+				}
+				return restoredParent, nil
 			}
 		} else if perr != nil && !errors.Is(perr, sql.ErrNoRows) {
 			return sqlcgen.CalendarEvent{}, perr
@@ -898,27 +1071,53 @@ func (s *Service) restoreEventLinksTx(
 	// its original UID; a freshly generated UID would send iMIP RSVP replies
 	// that never match the organizer's meeting.
 	if restoreInvitation && invitationJSON != "" {
-		var snap trashedInvitationSnapshot
-		if err := json.Unmarshal([]byte(invitationJSON), &snap); err == nil && snap.MailAccountID != "" {
-			if _, accErr := q.GetMailAccount(ctx, sqlcgen.GetMailAccountParams{
-				WorkspaceID: workspace,
-				ID:          snap.MailAccountID,
-			}); accErr == nil {
-				if err := q.UpsertCalendarEventInvitation(ctx, sqlcgen.UpsertCalendarEventInvitationParams{
-					EventID:         restoredEventID,
-					WorkspaceID:     workspace,
-					MailAccountID:   snap.MailAccountID,
-					AttendeeAddress: snap.AttendeeAddress,
-					MessageIDHeader: snap.MessageIDHeader,
-					ReferencesJson:  snap.ReferencesJSON,
-					Now:             db.FormatTime(s.clock.Now()),
-				}); err != nil {
-					return err
-				}
-			} else if !errors.Is(accErr, sql.ErrNoRows) {
-				return accErr
-			}
+		if err := s.upsertTrashedInvitationLinkTx(ctx, q, workspace, restoredEventID, invitationJSON); err != nil {
+			return err
 		}
+	}
+	return nil
+}
+
+// ensureInvitationLinkTx restores the preserved invitation reply link onto
+// eventID only if eventID does not already have one (for example when a
+// partial occurrence re-attaches onto a recreated live parent series).
+func (s *Service) ensureInvitationLinkTx(ctx context.Context, q *sqlcgen.Queries, workspace, eventID, invitationJSON string) error {
+	if invitationJSON == "" {
+		return nil
+	}
+	_, err := q.GetCalendarEventInvitationRaw(ctx, sqlcgen.GetCalendarEventInvitationRawParams{
+		WorkspaceID: workspace,
+		EventID:     eventID,
+	})
+	if err == nil {
+		return nil
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	return s.upsertTrashedInvitationLinkTx(ctx, q, workspace, eventID, invitationJSON)
+}
+
+func (s *Service) upsertTrashedInvitationLinkTx(ctx context.Context, q *sqlcgen.Queries, workspace, eventID, invitationJSON string) error {
+	var snap trashedInvitationSnapshot
+	if err := json.Unmarshal([]byte(invitationJSON), &snap); err != nil || snap.MailAccountID == "" {
+		return nil
+	}
+	if _, accErr := q.GetMailAccount(ctx, sqlcgen.GetMailAccountParams{
+		WorkspaceID: workspace,
+		ID:          snap.MailAccountID,
+	}); accErr == nil {
+		return q.UpsertCalendarEventInvitation(ctx, sqlcgen.UpsertCalendarEventInvitationParams{
+			EventID:         eventID,
+			WorkspaceID:     workspace,
+			MailAccountID:   snap.MailAccountID,
+			AttendeeAddress: snap.AttendeeAddress,
+			MessageIDHeader: snap.MessageIDHeader,
+			ReferencesJson:  snap.ReferencesJSON,
+			Now:             db.FormatTime(s.clock.Now()),
+		})
+	} else if !errors.Is(accErr, sql.ErrNoRows) {
+		return accErr
 	}
 	return nil
 }

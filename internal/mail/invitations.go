@@ -94,6 +94,83 @@ func (s *Service) MessageInvitation(ctx context.Context, workspaceID, messageID 
 	}, nil
 }
 
+const maxRestoreInvitationCandidates = 200
+
+// FindCalendarInvitationsForEvent searches non-spam/trash/draft/sent Workspace
+// Mail messages from organizerAddress (scoped to mailAccountID when supplied)
+// for iMIP REQUEST or CANCEL invitations matching eventUID. Cached message
+// bodies are read locally from the blob store; unfetched bodies are fetched on
+// demand via MessageInvitation, skipping individual transient fetch errors so
+// restore reconciliation stays resilient offline.
+func (s *Service) FindCalendarInvitationsForEvent(
+	ctx context.Context,
+	workspaceID, mailAccountID, organizerAddress, eventUID string,
+) ([]calendar.MailInvitationCandidate, error) {
+	if strings.TrimSpace(workspaceID) == "" || strings.TrimSpace(organizerAddress) == "" || strings.TrimSpace(eventUID) == "" {
+		return nil, nil
+	}
+	rows, err := s.store.Queries().ListCalendarInviteCandidatesFromSender(ctx, sqlcgen.ListCalendarInviteCandidatesFromSenderParams{
+		WorkspaceID:      workspaceID,
+		OrganizerAddress: organizerAddress,
+		MailAccountID:    mailAccountID,
+		MaxRows:          maxRestoreInvitationCandidates,
+	})
+	if err != nil {
+		return nil, err
+	}
+	candidates := make([]calendar.MailInvitationCandidate, 0, len(rows))
+	for _, row := range rows {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		if row.HasCalendarInvite == 0 {
+			var atts []MailAttachmentMeta
+			_ = json.Unmarshal([]byte(row.AttachmentsJson), &atts)
+			if !mayHaveCalendarPartFields(atts, row.BodyStructureJson) {
+				continue
+			}
+		}
+		msgInv, err := s.MessageInvitation(ctx, workspaceID, row.ID)
+		if err != nil {
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
+			switch {
+			case errors.Is(err, ErrNoInvitation),
+				errors.Is(err, ErrMessageNotFound),
+				errors.Is(err, ErrAccountNotFound),
+				errors.Is(err, ErrBlobNotFound),
+				errors.Is(err, ErrBlobCorrupt):
+				continue
+			default:
+				s.logger.WarnContext(ctx, "mail: skip calendar invitation candidate during restore reconciliation",
+					"workspace_id", workspaceID, "message_id", row.ID, "error", err)
+				continue
+			}
+		}
+		inv, err := calendar.ParseInvitation(msgInv.Calendar)
+		if err != nil {
+			continue
+		}
+		if inv.UID != eventUID {
+			continue
+		}
+		if inv.Method != calendar.MethodRequest && inv.Method != calendar.MethodCancel {
+			continue
+		}
+		candidates = append(candidates, calendar.MailInvitationCandidate{
+			MessageID:       msgInv.MessageID,
+			AccountID:       msgInv.AccountID,
+			AccountEmail:    msgInv.AccountEmail,
+			From:            msgInv.From,
+			MessageIDHeader: msgInv.MessageIDHeader,
+			References:      msgInv.References,
+			Invitation:      inv,
+		})
+	}
+	return candidates, nil
+}
+
 func mapMessageRowError(err error) error {
 	if errors.Is(err, sql.ErrNoRows) {
 		return ErrMessageNotFound

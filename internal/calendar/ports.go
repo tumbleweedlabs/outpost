@@ -114,6 +114,28 @@ type InvitationMailer interface {
 	QueueInvitationReplyTx(ctx context.Context, q *sqlcgen.Queries, msg InvitationReplyMessage) error
 }
 
+// MailInvitationCandidate is one iMIP REQUEST or CANCEL message found in
+// Workspace Mail matching a trashed local invitation's event UID and
+// organizer/account scope.
+type MailInvitationCandidate struct {
+	MessageID       string
+	AccountID       string
+	AccountEmail    string
+	From            string
+	MessageIDHeader string
+	References      []string
+	Invitation      Invitation
+}
+
+// MailInvitationLookup searches Workspace Mail for iMIP REQUEST and CANCEL
+// messages matching a local emailed invitation's UID and organizer/account
+// scope during Calendar Trash restore reconciliation. Implemented by
+// internal/app onto internal/mail so internal/calendar never imports
+// internal/mail.
+type MailInvitationLookup interface {
+	FindInvitationsForEvent(ctx context.Context, workspaceID, mailAccountID, organizerAddress, eventUID string) ([]MailInvitationCandidate, error)
+}
+
 // NopInvitationMailer reports Mail as unavailable when no Mail service is wired.
 type NopInvitationMailer struct{}
 

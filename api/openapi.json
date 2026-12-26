@@ -3434,6 +3434,211 @@
         ],
         "type": "object"
       },
+      "CalendarTrashRestoreDocument": {
+        "additionalProperties": false,
+        "properties": {
+          "alarm_offsets": {
+            "items": {
+              "$ref": "#/components/schemas/AlarmOffset"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "attendee_statuses": {
+            "description": "Attendee participation statuses for the event or the requested recurrence_id occurrence.",
+            "items": {
+              "$ref": "#/components/schemas/AttendeeStatus"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "attendees": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "availability": {
+            "enum": [
+              "busy",
+              "free"
+            ],
+            "type": "string"
+          },
+          "calendar_id": {
+            "type": "string"
+          },
+          "can_counter": {
+            "description": "Whether the User can propose a new time for this invitation.",
+            "type": "boolean"
+          },
+          "conference_url": {
+            "description": "HTTP or HTTPS meeting URL from CONFERENCE or X-GOOGLE-CONFERENCE.",
+            "type": "string"
+          },
+          "counter_blocked_reason": {
+            "description": "Why proposing a new time is unavailable for this invitation.",
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "editable_start": {
+            "type": "boolean"
+          },
+          "end": {
+            "description": "Exclusive end as an all-day date, floating wall time, or RFC3339 UTC instant. For a timed event without a duration, equals start.",
+            "type": "string"
+          },
+          "end_timezone": {
+            "type": "string"
+          },
+          "end_zone": {
+            "description": "Source time zone if the end could not be converted to an instant.",
+            "type": "string"
+          },
+          "etag": {
+            "type": "string"
+          },
+          "following_task_count": {
+            "description": "Number of active Tasks following this event.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "has_guests": {
+            "description": "Whether the event or occurrence has at least one attendee other than the User. For a 1-on-1 received invitation whose organizer is not listed as an attendee, has_guests is false while participation is non-empty; clients distinguishing solo Events from Received Invitations must check both has_guests and participation.",
+            "type": "boolean"
+          },
+          "icalendar": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "is_past": {
+            "description": "Whether the restored event or occurrence has already ended according to the server clock (future and in-progress events are false).",
+            "type": "boolean"
+          },
+          "linked_email": {
+            "$ref": "#/components/schemas/LinkedEmailResource",
+            "description": "Optional private Outpost-only link back to a source Mail message. Strictly local to Outpost and never exported or synced externally."
+          },
+          "location": {
+            "type": "string"
+          },
+          "occurrence_details": {
+            "$ref": "#/components/schemas/Details"
+          },
+          "organizer": {
+            "description": "Organizer email address, empty when the event names none.",
+            "type": "string"
+          },
+          "organizer_cancelled": {
+            "description": "Whether a trusted organizer cancellation superseded this trashed invitation so it was not restored as an active event.",
+            "type": "boolean"
+          },
+          "other_alarms": {
+            "description": "Number of native alarms whose offsets the editor does not change.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "participation": {
+            "description": "For an invitation on a synced Calendar or received by email: the account's response to the event or occurrence.",
+            "enum": [
+              "accepted",
+              "tentative",
+              "declined",
+              "needs_action"
+            ],
+            "type": "string"
+          },
+          "reconciled_update": {
+            "description": "Whether a newer trusted organizer update from Mail was merged while restoring.",
+            "type": "boolean"
+          },
+          "recurrence": {
+            "$ref": "#/components/schemas/RecurrenceRule"
+          },
+          "recurrence_id": {
+            "description": "Original instance start in the occurrence feed, even for moved exceptions.",
+            "type": "string"
+          },
+          "recurrence_summary": {
+            "type": "string"
+          },
+          "recurring": {
+            "type": "boolean"
+          },
+          "start": {
+            "description": "All-day date, floating wall time, or RFC3339 UTC instant.",
+            "type": "string"
+          },
+          "start_zone": {
+            "description": "Source time zone if the start could not be converted to an instant.",
+            "type": "string"
+          },
+          "summary": {
+            "type": "string"
+          },
+          "sync_detail": {
+            "description": "Why the last upload failed.",
+            "type": "string"
+          },
+          "sync_state": {
+            "description": "On a synced Calendar: the latest local change is waiting to upload, or its last upload failed and will be retried.",
+            "enum": [
+              "pending",
+              "failed"
+            ],
+            "type": "string"
+          },
+          "timezone": {
+            "type": "string"
+          },
+          "url": {
+            "type": "string"
+          },
+          "wall_end": {
+            "description": "Exclusive source wall time, empty when no timed end is projected.",
+            "type": "string"
+          },
+          "wall_start": {
+            "type": "string"
+          },
+          "was_declined": {
+            "description": "Whether this item entered Calendar Trash via declining a Received Invitation.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "was_declined",
+          "is_past",
+          "organizer_cancelled",
+          "icalendar",
+          "can_counter",
+          "id",
+          "calendar_id",
+          "summary",
+          "start",
+          "end",
+          "editable_start",
+          "recurring",
+          "etag",
+          "wall_start",
+          "availability",
+          "attendees",
+          "alarm_offsets",
+          "other_alarms"
+        ],
+        "type": "object"
+      },
       "CapabilityOutputBody": {
         "additionalProperties": false,
         "properties": {
@@ -39223,7 +39428,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/CalendarEventDocument"
+                  "$ref": "#/components/schemas/CalendarTrashRestoreDocument"
                 }
               }
             },
