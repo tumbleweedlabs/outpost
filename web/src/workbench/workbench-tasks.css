@@ -366,6 +366,24 @@
     --swipe-row-bg: var(--workbench-bg, var(--bg-elevated));
   }
 
+  .workbench-task-row-swipe .swipeable-row-action {
+    min-block-size: 0;
+    gap: 0.0625rem;
+    padding: 0.125rem 0.25rem;
+    font-size: 0.6875rem;
+    line-height: 1.05;
+  }
+
+  .workbench-task-row-swipe .swipeable-row-action-icon svg {
+    inline-size: 0.875rem;
+    block-size: 0.875rem;
+  }
+
+  .workbench-task-row-swipe .swipeable-row-commit-fill {
+    min-block-size: 0;
+    font-size: 0.8125rem;
+  }
+
   .workbench-task-row {
     position: relative;
     display: flex;
@@ -373,6 +391,12 @@
     gap: 0.5rem;
     min-block-size: 2.125rem;
     padding: 0.25rem 0.75rem;
+  }
+
+  @media (pointer: coarse) {
+    .workbench-task-row {
+      min-block-size: 2.5rem;
+    }
   }
 
   .workbench-task-row:hover {
