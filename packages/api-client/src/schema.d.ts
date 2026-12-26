@@ -1597,6 +1597,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/calendar/locations/from-title": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Extract a location suggestion from an event title
+         * @description Runs Outpost's deterministic, Instance-only title-to-location parser (zero external calls, zero LLM) to spot unambiguous place phrases inside an event title so editors can offer an opt-in location chip.
+         */
+        get: operations["extractCalendarTitleLocation"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/calendar/locations/retrieve": {
         parameters: {
             query?: never;
@@ -8119,6 +8139,12 @@ export interface components {
             /** @description Opaque cursor for fetching the next page, or null when no more items exist. */
             next_cursor: string | null;
         };
+        CalendarTitleLocationResponse: {
+            /** @description Deterministically extracted place phrase from the event title, or omitted when no unambiguous place was detected. */
+            location?: string;
+            /** @description True when a place phrase was extracted from the title. */
+            matched: boolean;
+        };
         CalendarTrashItemResource: {
             all_day?: boolean;
             calendar_color: string;
@@ -10679,10 +10705,12 @@ export interface components {
             all_day?: boolean;
             /** @description Suggested wall-clock end in YYYY-MM-DDTHH:MM:SS (timed) or exclusive YYYY-MM-DD (all-day) in the resolved timezone. */
             end?: string;
-            /** @description True when at least one field (date/time, url, or location) was inferred from the message. */
+            /** @description True when at least one field (date/time, url, location, or location_suggestion) was inferred from the message. */
             inferred: boolean;
             /** @description Explicit labeled location line (Location:, Where:, Venue:), excluding values that only repeat url. */
             location?: string;
+            /** @description Subject-inferred place suggestion extracted deterministically when no explicit labeled Location:/Where:/Venue: body line exists. Clients present this as an opt-in suggestion chip rather than silently pre-filling location. */
+            location_suggestion?: string;
             /** @description Suggested wall-clock start in YYYY-MM-DDTHH:MM:SS (timed) or YYYY-MM-DD (all-day) in the resolved timezone. */
             start?: string;
             /** @description Resolved IANA timezone used for timed start/end values. */
@@ -23485,6 +23513,131 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["CalendarImportPreview"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Precondition Failed */
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Request Entity Too Large */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Precondition Required */
+            428: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    extractCalendarTitleLocation: {
+        parameters: {
+            query?: {
+                /** @description Event title scanned deterministically on the Instance for an unambiguous place phrase. */
+                title?: string;
+                /** @description Optional Calendar ID to verify Workspace ownership against. */
+                calendar_id?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CalendarTitleLocationResponse"];
                 };
             };
             /** @description Bad Request */
