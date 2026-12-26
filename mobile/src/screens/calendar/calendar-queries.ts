@@ -144,6 +144,8 @@ export type CalendarCreateEventBody = components['schemas']['CreateCalendarEvent
 export type CalendarEditEventBody = components['schemas']['EditCalendarEventRequest'];
 export type CalendarCounterEventBody = components['schemas']['CounterCalendarEventRequest'];
 export type CalendarRespondEventBody = components['schemas']['RespondToCalendarEventRequest'];
+export type CalendarDeleteEventBody = components['schemas']['DeleteCalendarEventRequest'];
+export type CalendarTrashRestoreDocument = components['schemas']['CalendarTrashRestoreDocument'];
 export type CalendarEventEditScope = 'series' | 'occurrence' | 'following';
 export type CalendarEventResponseScope = 'series' | 'occurrence';
 export type CalendarFollowingTasksDeleteAction = 'keep' | 'delete';
@@ -650,11 +652,11 @@ export async function fetchCalendarTrashPage(
 export async function restoreCalendarTrashItem(
   apiClient: OutpostApiClient,
   eventId: string,
-): Promise<void> {
+): Promise<CalendarTrashRestoreDocument> {
   const result = await apiClient.POST('/api/v1/calendar/trash/{id}/restore', {
     params: { path: { id: eventId } },
   });
-  requireData(result);
+  return requireData(result);
 }
 
 /** Permanently deletes a trashed Calendar event (`DELETE /api/v1/calendar/trash/{id}`). */
@@ -751,11 +753,13 @@ export async function deleteCalendarEvent(
   eventId: string,
   options?: {
     readonly ifMatch?: string | null;
+    readonly idempotencyKey?: string;
     readonly scope?: CalendarEventEditScope;
     readonly recurrenceId?: string | null;
     readonly followingTasksAction?: CalendarFollowingTasksDeleteAction;
     readonly sendInvitationsFrom?: string;
     readonly sendInvitationsTo?: readonly string[];
+    readonly decline?: CalendarDeleteEventBody;
   },
 ): Promise<{ readonly trashId: string | null }> {
   const query: {
@@ -778,16 +782,62 @@ export async function deleteCalendarEvent(
       query.send_invitations_to = [...options.sendInvitationsTo];
     }
   }
+  const header: { 'If-Match'?: string; 'Idempotency-Key'?: string } = {};
+  if (options?.ifMatch) header['If-Match'] = options.ifMatch;
+  if (options?.idempotencyKey) {
+    header['Idempotency-Key'] = options.idempotencyKey;
+  } else if (options?.decline) {
+    header['Idempotency-Key'] = newIdempotencyKey();
+  }
+  const declineBody: CalendarDeleteEventBody | undefined = options?.decline
+    ? options.decline.notify === false
+      ? { notify: false }
+      : {
+          notify: true,
+          ...(options.decline.comment?.trim() ? { comment: options.decline.comment.trim() } : {}),
+        }
+    : undefined;
   const result = await apiClient.DELETE('/api/v1/calendar/events/{id}', {
     params: {
       path: { id: eventId },
-      header: options?.ifMatch ? { 'If-Match': options.ifMatch } : {},
+      header,
       ...(Object.keys(query).length > 0 ? { query } : {}),
     },
+    ...(declineBody ? { body: declineBody } : {}),
   });
   checkResponse(result);
   const trashId = result.response?.headers?.get?.('X-Outpost-Trash-Id')?.trim() || null;
   return { trashId };
+}
+
+export interface CalendarRespondEventResult {
+  readonly doc: CalendarEventDocument;
+  readonly trashId: string | null;
+}
+
+/** Answers a Calendar invitation online (`POST /api/v1/calendar/events/{id}/response`) and returns any `X-Outpost-Trash-Id`. */
+export async function respondToCalendarEventWithMeta(
+  apiClient: OutpostApiClient,
+  eventId: string,
+  body: CalendarRespondEventBody,
+  options?: {
+    readonly ifMatch?: string | null;
+    readonly idempotencyKey?: string;
+  },
+): Promise<CalendarRespondEventResult> {
+  const header: { 'If-Match'?: string; 'Idempotency-Key'?: string } = {};
+  if (options?.ifMatch) header['If-Match'] = options.ifMatch;
+  if (options?.idempotencyKey) header['Idempotency-Key'] = options.idempotencyKey;
+  const result = await apiClient.POST('/api/v1/calendar/events/{id}/response', {
+    body,
+    params: {
+      path: { id: eventId },
+      ...(Object.keys(header).length > 0 ? { header } : {}),
+    },
+  });
+  const doc = requireData(result);
+  const trashId = result.response?.headers?.get?.('X-Outpost-Trash-Id')?.trim() || null;
+  return { doc, trashId };
 }
 
 /** Answers a Calendar invitation online (`POST /api/v1/calendar/events/{id}/response`). */
@@ -800,17 +850,8 @@ export async function respondToCalendarEvent(
     readonly idempotencyKey?: string;
   },
 ): Promise<CalendarEventDocument> {
-  const header: { 'If-Match'?: string; 'Idempotency-Key'?: string } = {};
-  if (options?.ifMatch) header['If-Match'] = options.ifMatch;
-  if (options?.idempotencyKey) header['Idempotency-Key'] = options.idempotencyKey;
-  const result = await apiClient.POST('/api/v1/calendar/events/{id}/response', {
-    body,
-    params: {
-      path: { id: eventId },
-      ...(Object.keys(header).length > 0 ? { header } : {}),
-    },
-  });
-  return requireData(result);
+  const { doc } = await respondToCalendarEventWithMeta(apiClient, eventId, body, options);
+  return doc;
 }
 
 /** Proposes a new time for a Calendar invitation online (`POST /api/v1/calendar/events/{id}/counter`). */
@@ -1078,6 +1119,45 @@ export function useCalendarAttendeePhotosQuery(
   });
 }
 
+export interface CalendarLocalSmtpAccountSummary {
+  readonly id: string;
+  readonly email: string;
+  readonly has_smtp: boolean;
+  readonly state: string;
+}
+
+export interface CalendarLocalSmtpStatus {
+  readonly checked: boolean;
+  readonly hasOutboundSmtp: boolean;
+  readonly accounts: readonly CalendarLocalSmtpAccountSummary[];
+}
+
+export async function fetchCalendarLocalSmtpStatus(
+  apiClient: OutpostApiClient,
+  signal?: AbortSignal,
+): Promise<CalendarLocalSmtpStatus> {
+  try {
+    const accountsRes = await apiClient.GET('/api/v1/mail/accounts', { signal });
+    if (!accountsRes?.response?.ok || !Array.isArray(accountsRes.data?.items)) {
+      return { checked: false, hasOutboundSmtp: true, accounts: [] };
+    }
+    const accounts: CalendarLocalSmtpAccountSummary[] = accountsRes.data.items.map((acc) => ({
+      id: acc.id,
+      email: acc.email ?? '',
+      has_smtp: Boolean(acc.has_smtp),
+      state: acc.state ?? '',
+    }));
+    const hasOutboundSmtp = accounts.some((acc) => acc.has_smtp && acc.state === 'ready');
+    return {
+      checked: true,
+      hasOutboundSmtp,
+      accounts,
+    };
+  } catch {
+    return { checked: false, hasOutboundSmtp: true, accounts: [] };
+  }
+}
+
 export function useCalendarSendingIdentitiesQuery(
   apiClient: OutpostApiClient | null,
   enabled = true,
@@ -1086,6 +1166,17 @@ export function useCalendarSendingIdentitiesQuery(
     queryKey: CALENDAR_QUERY_KEYS.sendingIdentities,
     enabled: Boolean(apiClient) && enabled,
     queryFn: ({ signal }) => fetchCalendarSendingIdentities(apiClient!, signal),
+  });
+}
+
+export function useCalendarLocalSmtpStatusQuery(
+  apiClient: OutpostApiClient | null,
+  enabled = true,
+): UseQueryResult<CalendarLocalSmtpStatus, Error> {
+  return useQuery({
+    queryKey: [...CALENDAR_QUERY_KEYS.sendingIdentities, 'smtp-status'],
+    enabled: Boolean(apiClient) && enabled,
+    queryFn: ({ signal }) => fetchCalendarLocalSmtpStatus(apiClient!, signal),
   });
 }
 

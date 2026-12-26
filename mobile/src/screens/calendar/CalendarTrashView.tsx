@@ -542,6 +542,34 @@ export function CalendarTrashView({
                   </Text>
                 </View>
               ) : null}
+              {item.trash_reason === 'decline' ? (
+                <View
+                  style={[
+                    styles.recurringBadge,
+                    {
+                      borderRadius: radii.xs,
+                      backgroundColor: colors.bgSubtle,
+                      borderColor: colors.borderHairline,
+                    },
+                  ]}
+                >
+                  <Text style={[styles.badgeText, { color: colors.textSecondary }]}>Declined</Text>
+                </View>
+              ) : null}
+              {item.cancelled_at ? (
+                <View
+                  style={[
+                    styles.recurringBadge,
+                    {
+                      borderRadius: radii.xs,
+                      backgroundColor: colors.bgSubtle,
+                      borderColor: colors.statusErr,
+                    },
+                  ]}
+                >
+                  <Text style={[styles.badgeText, { color: colors.statusErr }]}>Canceled</Text>
+                </View>
+              ) : null}
             </View>
 
             {when ? (

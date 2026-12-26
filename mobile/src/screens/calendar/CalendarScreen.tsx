@@ -158,6 +158,10 @@ import {
   isReceivedInvitation,
 } from './calendar-event-guests';
 import {
+  canDeleteAlreadyDeclinedImmediately,
+  handleCalendarTrashRestoreResult,
+} from './calendar-rsvp';
+import {
   useCalendarNavigationListener,
   type CalendarNavigationRequest,
 } from './calendar-nav-bus';
@@ -2330,6 +2334,7 @@ function CalendarScreenInner({
       readonly followingTasksAction?: CalendarFollowingTasksDeleteAction;
       readonly movedToTrash?: boolean;
       readonly notifyAttendees?: boolean;
+      readonly isDecline?: boolean;
     }) => {
       // Close open detail sheet / panel immediately so the Undo toast is clearly visible.
       setPendingDetailAutoDeleteKey(null);
@@ -2354,7 +2359,17 @@ function CalendarScreenInner({
         restoreOptimisticHideKey(hideEntry.key);
         const live = getLiveConnection();
         if (!live.apiClient || live.isOffline) return;
-        await restoreCalendarTrashItem(live.apiClient, restoreTargetId);
+        const restored = await restoreCalendarTrashItem(live.apiClient, restoreTargetId);
+        handleCalendarTrashRestoreResult(restored, {
+          capabilities: effectiveCapabilities,
+          getLiveConnection,
+          onInvalidate: async () => {
+            await Promise.all([
+              queryClient.invalidateQueries({ queryKey: CALENDAR_QUERY_KEYS.root }),
+              queryClient.invalidateQueries({ queryKey: CALENDAR_QUERY_KEYS.tasksRoot }),
+            ]);
+          },
+        });
         await Promise.all([
           queryClient.invalidateQueries({ queryKey: CALENDAR_QUERY_KEYS.root }),
           queryClient.invalidateQueries({ queryKey: CALENDAR_QUERY_KEYS.tasksRoot }),
@@ -2428,6 +2443,7 @@ function CalendarScreenInner({
       }
     },
     [
+      effectiveCapabilities,
       getLiveConnection,
       occurrencesQuery.dataUpdatedAt,
       queryClient,
@@ -2611,7 +2627,11 @@ function CalendarScreenInner({
       if (item.readOnly) return;
       try {
         const doc = await resolveEventDocumentForAction(item);
-        if (!doc || !canDeleteEventImmediately(doc, ownCalendarEmails)) {
+        if (
+          !doc ||
+          (!canDeleteEventImmediately(doc, ownCalendarEmails) &&
+            !canDeleteAlreadyDeclinedImmediately(doc, ownCalendarEmails))
+        ) {
           setPendingDetailAutoDeleteKey(item.key);
           handleSelectEventInternal(item);
           return;
@@ -3253,8 +3273,15 @@ function CalendarScreenInner({
       setTrashBusy(true);
       setTrashError(null);
       try {
-        await restoreCalendarTrashItem(apiClient, item.id);
+        const restored = await restoreCalendarTrashItem(apiClient, item.id);
         restoreOptimisticallyDeletedEvent(item.id);
+        handleCalendarTrashRestoreResult(restored, {
+          capabilities: effectiveCapabilities,
+          getLiveConnection,
+          onInvalidate: async () => {
+            await queryClient.invalidateQueries({ queryKey: CALENDAR_QUERY_KEYS.root });
+          },
+        });
         await queryClient.invalidateQueries({ queryKey: CALENDAR_QUERY_KEYS.root });
       } catch (error) {
         setTrashError(getErrorMessage(error, 'Could not restore event.'));
@@ -3262,7 +3289,14 @@ function CalendarScreenInner({
         setTrashBusy(false);
       }
     },
-    [apiClient, isOffline, queryClient, restoreOptimisticallyDeletedEvent],
+    [
+      apiClient,
+      effectiveCapabilities,
+      getLiveConnection,
+      isOffline,
+      queryClient,
+      restoreOptimisticallyDeletedEvent,
+    ],
   );
 
   const handleDeleteTrashItem = useCallback(
@@ -3689,6 +3723,7 @@ function CalendarScreenInner({
             <CalendarEventDetailPane
               item={detailPanelContext.item}
               calendars={effectiveCalendars}
+              syncConnections={syncConnections}
               dualTimeZone={dualTimeZone}
               dateTimePrefs={dateTimePrefs}
               apiClient={apiClient}
@@ -4032,6 +4067,7 @@ function CalendarScreenInner({
           <CalendarEventDetailPane
             item={phoneDetailEvent}
             calendars={effectiveCalendars}
+            syncConnections={syncConnections}
             dualTimeZone={dualTimeZone}
             dateTimePrefs={dateTimePrefs}
             apiClient={apiClient}
