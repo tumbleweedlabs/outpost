@@ -22,6 +22,7 @@ const {
   ANDROID_DATA_EXTRACTION_RULES_RELATIVE_PATH,
   ANDROID_DATA_EXTRACTION_RULES_RESOURCE,
   ANDROID_FIREBASE_MESSAGING_ACTION,
+  ANDROID_GWP_ASAN_MODE,
   ANDROID_IMPORT_MIME_TYPES,
   ANDROID_MAILTO_INTENT_ACTIONS,
   ANDROID_WEBCAL_SCHEMES,
@@ -962,6 +963,11 @@ async function validateEvaluatedVariant(mobileRoot, manifest, variant) {
     } else {
       if (appAttrs['android:allowBackup'] !== 'false') {
         errors.push(`${variant} AndroidManifest must set android:allowBackup="false"`);
+      }
+      if (appAttrs['android:gwpAsanMode'] !== ANDROID_GWP_ASAN_MODE) {
+        errors.push(
+          `${variant} AndroidManifest must set android:gwpAsanMode="${ANDROID_GWP_ASAN_MODE}"`,
+        );
       }
       if (appAttrs['android:fullBackupContent'] !== ANDROID_BACKUP_RULES_RESOURCE) {
         errors.push(

@@ -345,6 +345,12 @@ export const PALETTE_IDS: readonly string[];
 export function writeOutpostAppIconSets(sourceDir: string, xcassetsDir: string): number;
 export const withOutpostAppIcons: ConfigPlugin<void>;
 
+export const ANDROID_GWP_ASAN_MODE: 'never';
+export function applyAndroidGwpAsanManifest(
+  androidManifest: AndroidManifest,
+): AndroidManifest;
+export const withAndroidGwpAsan: ConfigPlugin<void>;
+
 export const ANDROID_PROGUARD_RULES_MARKER: string;
 export const ANDROID_PROGUARD_RULES_RELATIVE_PATH: string;
 export function renderOutpostAndroidProguardBlock(): string;
