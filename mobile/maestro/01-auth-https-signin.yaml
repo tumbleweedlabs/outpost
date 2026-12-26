@@ -142,11 +142,15 @@ tags:
           id: "com.android.permissioncontroller:id/permission_allow_button"
           optional: true
 
-# 5. Verify authenticated Showcase Email Inbox is live
+# 5. Verify authenticated Showcase Email Inbox is live.
+# Allow 240s because Maestro's iOS XCUITest driver can stall for 60-95s inside
+# `Fetch Safari WebView hierarchy` (and briefly report a lost connection on the
+# next poll) while ASWebAuthenticationSession dismisses; passing runs still
+# finish as soon as `email-screen` appears.
 - extendedWaitUntil:
     visible:
       id: "email-screen"
-    timeout: 30000
+    timeout: 240000
 - assertVisible:
     id: "nav-tab-email"
 - extendedWaitUntil:
