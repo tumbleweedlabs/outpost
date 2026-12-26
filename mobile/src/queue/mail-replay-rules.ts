@@ -5,6 +5,7 @@ import {
   MOBILE_CAPABILITIES,
   formatCapabilityGateMessage,
   hasCapability,
+  supportsCalendarRsvpV2,
   type CapabilitySource,
 } from '../auth/capabilities';
 import type { ForegroundAppState } from '../core/contracts';
@@ -28,6 +29,8 @@ import type {
  * re-confirmation reusing the recorded server draft ID.
  */
 export const MAIL_SEND_AUTO_REPLAY_WINDOW_MS = 24 * 60 * 60 * 1_000;
+
+const MAX_INVITATION_DECLINE_COMMENT_LENGTH = 2_000;
 
 export const MAIL_PENDING_ACTIONS = {
   MARK_READ: 'mail.triage.mark_read',
@@ -81,6 +84,7 @@ const ONLINE_ONLY_MAIL_ACTION_SET: ReadonlySet<string> = new Set(ONLINE_ONLY_MAI
 export const MAIL_QUEUE_ERROR_CODES = {
   CAPABILITY_REQUIRED_DRAFT_IDEMPOTENCY: 'capability_required:mail_draft_idempotency',
   CAPABILITY_REQUIRED_INVITATION_IDEMPOTENCY: 'capability_required:mail_invitation_idempotency',
+  CAPABILITY_REQUIRED_CALENDAR_RSVP_V2: 'capability_required:calendar_rsvp_v2',
   UNCONFIRMED_CREATE_WITHOUT_IDEMPOTENCY: 'unconfirmed_draft_create_without_idempotency',
   SEND_EXPIRED_24H: 'mail_send_expired_24h',
   SCHEDULE_TIME_PASSED: 'mail_schedule_time_passed',
@@ -103,6 +107,19 @@ export class OnlineOnlyMailActionError extends Error {
     super(`Mail action "${action}" is online-only and cannot be queued in Pending Changes.`);
     this.name = 'OnlineOnlyMailActionError';
     this.action = action;
+  }
+}
+
+export class MailInvitationRsvpV2CapabilityRequiredError extends Error {
+  readonly capability = MOBILE_CAPABILITIES.CALENDAR_RSVP_V2;
+  readonly notice: string;
+
+  constructor(notice: string) {
+    super(
+      `${notice}. Offline decline options (quiet decline or decline note) require Calendar RSVP v2 support on the server.`,
+    );
+    this.name = 'MailInvitationRsvpV2CapabilityRequiredError';
+    this.notice = notice;
   }
 }
 
@@ -240,6 +257,10 @@ export interface MailInvitationRespondPayload {
   readonly messageId: string;
   readonly status: MailInvitationResponseStatus;
   readonly calendarId?: string;
+  /** Optional decline notification preference (`calendar_rsvp_v2`); omitted on pre-upgrade declines. */
+  readonly notify?: boolean;
+  /** Optional plain-text decline note (`calendar_rsvp_v2`); omitted when absent/empty or `notify === false`. */
+  readonly comment?: string;
   /** Must be false or omitted; recurring event invitations remain online-only. */
   readonly isRecurring?: false;
   /**
@@ -1179,14 +1200,21 @@ export function registerMailReplayRules(
     ({
       action: MAIL_PENDING_ACTIONS.INVITATION_RESPOND,
       description:
-        'Replies to a single-event email calendar invitation via POST /api/v1/mail/messages/{id}/invitation/response with a UUID Idempotency-Key (gated on mail_invitation_idempotency).',
+        'Replies to a single-event email calendar invitation via POST /api/v1/mail/messages/{id}/invitation/response with a UUID Idempotency-Key (gated on mail_invitation_idempotency and calendar_rsvp_v2 for decline options).',
       lateReplayPolicy:
-        'Replays the same UUID Idempotency-Key within 24 hours so retries return the stored response and never send duplicate organizer emails. Recurring invitations, counter-proposals (METHOD:COUNTER), and organizer accept/decline stay strictly online-only.',
+        'Replays the same UUID Idempotency-Key within 24 hours (including across 412 conflict retries) while preserving optional decline notify and comment so retries return the stored response and never send duplicate organizer emails or unintended notifications. Pre-upgrade declines without notify/comment omit those fields so upgrade-spanning idempotency hashes match. Recurring invitations, counter-proposals (METHOD:COUNTER), and organizer accept/decline stay strictly online-only.',
       conflictPolicy:
-        'Missing mail_invitation_idempotency transitions to waiting_user with "Needs Outpost server X or later". 404/409/422 errors mark only this item stuck without blocking other queued changes.',
+        'Missing mail_invitation_idempotency or calendar_rsvp_v2 (when quiet decline or a note was chosen) transitions cleanly to waiting_user with "Needs Outpost server X or later". 412 conflicts retry up to 2 times with the exact same Idempotency-Key when idempotency is supported; 404/409/422 errors mark only this item stuck without blocking other queued changes.',
       execute: async (ctx: PendingReplayContext<MailInvitationRespondPayload>) => {
-        const { messageId, status, calendarId, isRecurring, manualConfirmWithoutIdempotency } =
-          ctx.record.payload;
+        const {
+          messageId,
+          status,
+          calendarId,
+          notify,
+          comment,
+          isRecurring,
+          manualConfirmWithoutIdempotency,
+        } = ctx.record.payload;
         if (isRecurring) {
           return {
             kind: 'permanent_failed',
@@ -1209,8 +1237,9 @@ export function registerMailReplayRules(
           };
         }
 
+        const currentCapabilities = getCapabilities();
         const supportsInvitationIdempotency = hasCapability(
-          getCapabilities(),
+          currentCapabilities,
           MOBILE_CAPABILITIES.MAIL_INVITATION_IDEMPOTENCY,
         );
         if (!supportsInvitationIdempotency && !manualConfirmWithoutIdempotency) {
@@ -1225,21 +1254,63 @@ export function registerMailReplayRules(
           };
         }
 
+        const isDecline = status === 'declined';
+        const isQuietDecline = isDecline && notify === false;
+        const trimmedComment =
+          isDecline && !isQuietDecline && typeof comment === 'string'
+            ? comment.trim()
+            : '';
+        const requiresRsvpV2 = isQuietDecline || trimmedComment.length > 0;
+        const supportsRsvpV2 = supportsCalendarRsvpV2(currentCapabilities);
+        if (requiresRsvpV2 && !supportsRsvpV2) {
+          const gateNotice = capabilityNoticeFor(
+            MOBILE_CAPABILITIES.CALENDAR_RSVP_V2,
+            capabilityMinServerVersions,
+          );
+          return {
+            kind: 'waiting_user',
+            code: MAIL_QUEUE_ERROR_CODES.CAPABILITY_REQUIRED_CALENDAR_RSVP_V2,
+            message: `${gateNotice}. Offline decline options require Calendar RSVP v2 support so no unintended notifications are sent.`,
+          };
+        }
+
         const body: Record<string, unknown> = { status };
         if (calendarId && calendarId.trim()) {
           body.calendar_id = calendarId.trim();
         }
+        if (isDecline && supportsRsvpV2) {
+          // Only send notify when explicitly false (server defaults omitted notify to true),
+          // and omit absent comment so upgrade-spanning idempotency hashes stay identical.
+          if (isQuietDecline) {
+            body.notify = false;
+          }
+          if (trimmedComment.length > 0) {
+            body.comment = trimmedComment;
+          }
+        }
 
-        const response = await ctx.sendRequest(
-          `/api/v1/mail/messages/${encodeURIComponent(messageId.trim())}/invitation/response`,
-          {
+        const responsePath = `/api/v1/mail/messages/${encodeURIComponent(messageId.trim())}/invitation/response`;
+        const maxConflictRetries = supportsInvitationIdempotency ? 2 : 0;
+
+        for (let attempt = 0; ; attempt += 1) {
+          // ALWAYS send the exact same ctx.record.idempotencyKey and decline options across 412 retries!
+          const response = await ctx.sendRequest(responsePath, {
             method: 'POST',
             includeIdempotencyKey: supportsInvitationIdempotency,
             includeIfMatch: false,
             jsonBody: body,
-          },
-        );
-        return classifyHttpReplayResponse(response, { nowMs: ctx.nowMs() });
+          });
+          const outcome = await classifyHttpReplayResponse(response, { nowMs: ctx.nowMs() });
+          if (
+            supportsInvitationIdempotency &&
+            outcome.kind === 'conflict' &&
+            outcome.statusCode === 412 &&
+            attempt < maxConflictRetries
+          ) {
+            continue;
+          }
+          return outcome;
+        }
       },
     } satisfies PendingActionReplayRule<MailInvitationRespondPayload>) as PendingActionReplayRule<unknown>,
   ];
@@ -1425,7 +1496,18 @@ export interface EnqueueSingleEventInvitationReplyInput {
   readonly messageId: string;
   readonly status: MailInvitationResponseStatus;
   readonly calendarId?: string;
+  /** Optional decline notification preference (`calendar_rsvp_v2`); ignored for non-declined responses. */
+  readonly notify?: boolean;
+  /** Optional plain-text decline note (`calendar_rsvp_v2`); ignored when `status !== 'declined'` or `notify === false`. */
+  readonly comment?: string;
   readonly isRecurring?: false;
+  /**
+   * Optional server capability set; when supplied and `status === 'declined'` with
+   * `notify: false` or a non-empty `comment` while `calendar_rsvp_v2` is absent, throws
+   * `MailInvitationRsvpV2CapabilityRequiredError`.
+   */
+  readonly capabilities?: CapabilitySource;
+  readonly capabilityMinServerVersions?: Readonly<Record<string, string>>;
   readonly displayLabel?: string | null;
   readonly onAfterDurableCommit?: (record: PendingChangeRecord) => void | Promise<void>;
 }
@@ -1441,6 +1523,27 @@ export async function enqueueSingleEventInvitationReply(
   if (!messageId) {
     throw new Error('Invitation reply requires a non-empty messageId.');
   }
+  const isDecline = input.status === 'declined';
+  const isQuietDecline = isDecline && input.notify === false;
+  const trimmedComment =
+    isDecline && !isQuietDecline && typeof input.comment === 'string'
+      ? input.comment.trim()
+      : '';
+  if ([...trimmedComment].length > MAX_INVITATION_DECLINE_COMMENT_LENGTH) {
+    throw new Error('Keep your decline note under 2,000 characters.');
+  }
+  const requiresRsvpV2 = isQuietDecline || trimmedComment.length > 0;
+  if (
+    input.capabilities !== undefined &&
+    requiresRsvpV2 &&
+    !supportsCalendarRsvpV2(input.capabilities)
+  ) {
+    const notice = capabilityNoticeFor(
+      MOBILE_CAPABILITIES.CALENDAR_RSVP_V2,
+      input.capabilityMinServerVersions,
+    );
+    throw new MailInvitationRsvpV2CapabilityRequiredError(notice);
+  }
   return engine.enqueue<MailInvitationRespondPayload>({
     itemKey: `mail_invitation:${messageId}`,
     entityType: 'mail_invitation',
@@ -1450,6 +1553,10 @@ export async function enqueueSingleEventInvitationReply(
       messageId,
       status: input.status,
       ...(input.calendarId?.trim() ? { calendarId: input.calendarId.trim() } : {}),
+      // Omit notify unless explicitly false (server defaults omitted notify to true)
+      // so upgrade-spanning idempotency hashes stay identical.
+      ...(isQuietDecline ? { notify: false } : {}),
+      ...(trimmedComment.length > 0 ? { comment: trimmedComment } : {}),
       isRecurring: false,
     },
     displayLabel: input.displayLabel ?? `RSVP ${input.status}`,

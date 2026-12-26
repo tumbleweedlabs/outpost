@@ -142,6 +142,7 @@ export {
   resumeToastTimer,
   showToast,
   type ToastAction,
+  type ToastActionTone,
   type ToastCloseResult,
   type ToastEntry,
   type ToastOptions,

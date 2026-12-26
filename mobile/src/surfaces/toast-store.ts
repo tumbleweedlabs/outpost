@@ -16,9 +16,15 @@ export const TOAST_DEFAULT_DURATION_MS = 5_000;
 export const TOAST_ACTION_DURATION_MS = 8_000;
 export const TOAST_MAX_VISIBLE = 4;
 
+export type ToastActionTone = 'accent' | 'secondary';
+
 export interface ToastAction {
+  /** Optional stable identifier used to build predictable testIDs (`toast-action-<id>`). */
+  readonly id?: string;
   readonly label: string;
   readonly run: () => void | Promise<void>;
+  /** Visual emphasis when rendered in a multi-action toast (`'accent'` default, `'secondary'` for quiet choices like `Keep private`). */
+  readonly tone?: ToastActionTone;
   /** Whether this action represents an Undo operation (defaults to `label === 'Undo'`). */
   readonly undo?: boolean;
   /** Optional handler invoked if `run()` throws synchronously or returns a rejected promise. */
@@ -47,8 +53,12 @@ export interface ToastOptions {
   readonly detail?: string;
   /** Optional inline action button (extends default auto-dismiss to 8s). */
   readonly action?: ToastAction;
-  /** Milliseconds before auto-dismiss; defaults to 5000 (8000 with action); 0 keeps until closed. */
+  /** Optional multiple inline action buttons (e.g. `Accept`, `Maybe`, `Keep private`). */
+  readonly actions?: readonly ToastAction[];
+  /** Milliseconds before auto-dismiss; defaults to 5000 (8000 with actions); 0 keeps until closed. */
   readonly duration?: number;
+  /** When `true`, keeps the toast open until explicitly dismissed or acted upon (equivalent to `duration: 0`). */
+  readonly persistent?: boolean;
   readonly tone?: ToastTone;
   /** Announce immediately rather than politely. Errors default to `'high'`. */
   readonly priority?: ToastPriority;
@@ -68,7 +78,11 @@ export interface ToastEntry {
   readonly titleParts?: ToastTitleParts;
   readonly detail?: string;
   readonly action?: ToastAction;
+  readonly actions?: readonly ToastAction[];
   readonly duration: number;
+  readonly persistent: boolean;
+  /** True while an async action on a persistent multi-action toast is still running. */
+  readonly actionPending: boolean;
   readonly tone: ToastTone;
   readonly priority: ToastPriority;
   readonly sequence: number;
@@ -87,6 +101,7 @@ interface InternalToastRecord {
   titleParts?: ToastTitleParts;
   detail?: string;
   action?: ToastAction;
+  actions?: readonly ToastAction[];
   duration: number;
   remainingMs: number;
   timerStartedAtMs: number | null;
@@ -100,6 +115,7 @@ interface InternalToastRecord {
   timer: ReturnType<typeof setTimeout> | null;
   closedNotified: boolean;
   actionInvoked: boolean;
+  actionPending: boolean;
 }
 
 interface RegisteredToastHost {
@@ -131,7 +147,10 @@ function toPublicEntry(record: InternalToastRecord): ToastEntry {
     ...(record.titleParts ? { titleParts: record.titleParts } : {}),
     ...(record.detail ? { detail: record.detail } : {}),
     ...(record.action ? { action: record.action } : {}),
+    ...(record.actions && record.actions.length > 0 ? { actions: record.actions } : {}),
     duration: record.duration,
+    persistent: record.duration <= 0,
+    actionPending: record.actionPending,
     tone: record.tone,
     priority: record.priority,
     sequence: record.sequence,
@@ -169,13 +188,32 @@ function clearRecordTimer(record: InternalToastRecord): void {
   record.timerStartedAtMs = null;
 }
 
-function resolveDuration(options: ToastOptions): number {
+function resolveActions(options: ToastOptions): {
+  readonly action?: ToastAction;
+  readonly actions?: readonly ToastAction[];
+} {
+  if (options.actions && options.actions.length > 0) {
+    const copied = [...options.actions];
+    return copied.length === 1
+      ? { action: copied[0], actions: copied }
+      : { actions: copied };
+  }
+  if (options.action) {
+    return { action: options.action };
+  }
+  return {};
+}
+
+function resolveDuration(options: ToastOptions, hasAnyAction: boolean): number {
+  if (options.persistent === true) {
+    return 0;
+  }
   if (options.duration !== undefined) {
     return Number.isFinite(options.duration) && options.duration > 0
       ? options.duration
       : 0;
   }
-  return options.action ? TOAST_ACTION_DURATION_MS : TOAST_DEFAULT_DURATION_MS;
+  return hasAnyAction ? TOAST_ACTION_DURATION_MS : TOAST_DEFAULT_DURATION_MS;
 }
 
 function armRecordTimer(record: InternalToastRecord, delayMs = record.duration): void {
@@ -251,7 +289,11 @@ function enforceStackLimit(): void {
 export function showToast(options: ToastOptions): string {
   const tone: ToastTone = options.tone ?? 'neutral';
   const priority: ToastPriority = options.priority ?? (tone === 'error' ? 'high' : 'low');
-  const duration = resolveDuration(options);
+  const resolvedActions = resolveActions(options);
+  const hasAnyAction = Boolean(
+    resolvedActions.action || (resolvedActions.actions && resolvedActions.actions.length > 0),
+  );
+  const duration = resolveDuration(options, hasAnyAction);
   const explicitId = options.id?.trim();
   const id = explicitId && explicitId.length > 0 ? explicitId : nextGeneratedToastId();
 
@@ -261,7 +303,8 @@ export function showToast(options: ToastOptions): string {
     existing.message = options.message;
     existing.titleParts = options.titleParts;
     existing.detail = options.detail;
-    existing.action = options.action;
+    existing.action = resolvedActions.action;
+    existing.actions = resolvedActions.actions;
     existing.duration = duration;
     existing.remainingMs = duration;
     existing.paused = false;
@@ -273,6 +316,7 @@ export function showToast(options: ToastOptions): string {
     existing.onClose = options.onClose;
     existing.closedNotified = false;
     existing.actionInvoked = false;
+    existing.actionPending = false;
     armRecordTimer(existing, duration);
     emit();
     return existing.id;
@@ -283,7 +327,8 @@ export function showToast(options: ToastOptions): string {
     message: options.message,
     titleParts: options.titleParts,
     detail: options.detail,
-    action: options.action,
+    action: resolvedActions.action,
+    actions: resolvedActions.actions,
     duration,
     remainingMs: duration,
     timerStartedAtMs: null,
@@ -297,6 +342,7 @@ export function showToast(options: ToastOptions): string {
     timer: null,
     closedNotified: false,
     actionInvoked: false,
+    actionPending: false,
   };
   records = [...records, created];
   armRecordTimer(created, duration);
@@ -361,23 +407,86 @@ function handleActionError(action: ToastAction, error: unknown): void {
 }
 
 /**
- * Invokes a toast's inline action once, closes the toast immediately, and reports
- * `onClose({ acted: true })`.
+ * Invokes one of a toast's inline actions.
+ *
+ * - For single-action and timed toasts (including Undo), closes the toast immediately
+ *   and reports `onClose({ acted: true })`.
+ * - For persistent multi-action toasts (e.g. `"Restored. You'd declined this."` with
+ *   `Accept` / `Maybe` / `Keep private`), keeps the toast open with buttons disabled
+ *   while an async `run()` is executing, closes it on success, and re-enables the
+ *   buttons on failure (still forwarding the error to `action.onError`).
  */
-export function triggerToastAction(id: string): void {
+export function triggerToastAction(id: string, actionIndex = 0): void {
   const target = records.find((item) => item.id === id);
-  if (!target || target.closing || target.actionInvoked || !target.action) {
+  if (!target || target.closing || target.actionInvoked || target.actionPending) {
     return;
   }
-  target.actionInvoked = true;
-  const action = target.action;
-  beginCloseRecord(target, true);
+  const availableActions =
+    target.actions && target.actions.length > 0
+      ? target.actions
+      : target.action
+        ? [target.action]
+        : [];
+  const action = availableActions[actionIndex];
+  if (!action) {
+    return;
+  }
+
+  const isPersistentMultiAction = target.duration <= 0 && availableActions.length > 1;
+  if (!isPersistentMultiAction) {
+    target.actionInvoked = true;
+    beginCloseRecord(target, true);
+    try {
+      const result = action.run();
+      if (result && typeof (result as PromiseLike<unknown>).then === 'function') {
+        void Promise.resolve(result).catch((error) => handleActionError(action, error));
+      }
+    } catch (error) {
+      handleActionError(action, error);
+    }
+    return;
+  }
+
+  const runRevision = target.revision;
+  target.actionPending = true;
+  emit();
+
   try {
     const result = action.run();
     if (result && typeof (result as PromiseLike<unknown>).then === 'function') {
-      void Promise.resolve(result).catch((error) => handleActionError(action, error));
+      void Promise.resolve(result).then(
+        () => {
+          const current = records.find((item) => item.id === id);
+          if (!current || current.revision !== runRevision || current.closing) {
+            return;
+          }
+          current.actionPending = false;
+          current.actionInvoked = true;
+          beginCloseRecord(current, true);
+        },
+        (error) => {
+          const current = records.find((item) => item.id === id);
+          if (current && current.revision === runRevision && !current.closing) {
+            current.actionPending = false;
+            emit();
+          }
+          handleActionError(action, error);
+        },
+      );
+      return;
+    }
+    const current = records.find((item) => item.id === id);
+    if (current && current.revision === runRevision && !current.closing) {
+      current.actionPending = false;
+      current.actionInvoked = true;
+      beginCloseRecord(current, true);
     }
   } catch (error) {
+    const current = records.find((item) => item.id === id);
+    if (current && current.revision === runRevision && !current.closing) {
+      current.actionPending = false;
+      emit();
+    }
     handleActionError(action, error);
   }
 }

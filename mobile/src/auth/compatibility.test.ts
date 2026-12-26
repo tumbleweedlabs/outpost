@@ -10,7 +10,9 @@ import {
   hasAnyCapability,
   hasCapability,
   mergeCapabilities,
+  supportsCalendarLocationSuggestions,
   supportsCalendarOccurrenceBatch,
+  supportsCalendarRsvpV2,
   supportsUnifiedContacts,
 } from './capabilities';
 import {
@@ -514,6 +516,8 @@ describe('named capability gating (ADR-0037)', () => {
       MOBILE_CAPABILITIES.CALENDAR_OCCURRENCE_BATCH,
       MOBILE_CAPABILITIES.MAIL_HTML_INLINE_CID,
       MOBILE_CAPABILITIES.MAIL_VIEW_SUMMARIES,
+      MOBILE_CAPABILITIES.CALENDAR_RSVP_V2,
+      MOBILE_CAPABILITIES.CALENDAR_LOCATION_SUGGESTIONS,
     ]);
     for (const cap of Object.values(MOBILE_CAPABILITIES)) {
       if (postWave4Capabilities.has(cap)) {
@@ -671,5 +675,78 @@ describe('named capability gating (ADR-0037)', () => {
     expect(supportsCalendarOccurrenceBatch([MOBILE_CAPABILITIES.MOBILE_OAUTH])).toBe(false);
     expect(supportsCalendarOccurrenceBatch([])).toBe(false);
     expect(supportsCalendarOccurrenceBatch(undefined)).toBe(false);
+  });
+
+  it('registers Spec #1426 calendar_rsvp_v2 and calendar_location_suggestions mapped to Outpost 1.1.0 with two-edge compatibility', () => {
+    const spec1426Capabilities = [
+      MOBILE_CAPABILITIES.CALENDAR_RSVP_V2,
+      MOBILE_CAPABILITIES.CALENDAR_LOCATION_SUGGESTIONS,
+    ] as const;
+    expect(spec1426Capabilities).toEqual([
+      'calendar_rsvp_v2',
+      'calendar_location_suggestions',
+    ]);
+
+    for (const cap of spec1426Capabilities) {
+      expect(CAPABILITY_MIN_SERVER_VERSION[cap]).toBe('1.1.0');
+      expect(getCapabilityMinServerVersion(cap)).toBe('1.1.0');
+      expect(formatCapabilityGateMessage(cap)).toBe('Needs Outpost server 1.1.0 or later');
+    }
+
+    // Edge 1: Newer server advertising calendar_rsvp_v2 stays protocol-compatible with older mobile apps (revision 1).
+    const olderAppAgainstNewServer = evaluateProtocolCompatibility(
+      {
+        mobileProtocolRevision: 1,
+        minMobileProtocolRevision: 1,
+        warnMobileProtocolRevision: 1,
+        serverVersion: '1.1.0',
+      },
+      DEFAULT_APP_PROTOCOL_POLICY,
+    );
+    expect(olderAppAgainstNewServer.status).toBe('compatible');
+    expect(olderAppAgainstNewServer.blocked).toBe(false);
+
+    // New server advertising calendar_rsvp_v2 & calendar_location_suggestions unlocks both helpers.
+    const newServerCaps = [
+      MOBILE_CAPABILITIES.MOBILE_OAUTH,
+      MOBILE_CAPABILITIES.CALENDAR_RESPONSE_IDEMPOTENCY,
+      MOBILE_CAPABILITIES.CALENDAR_TRASH,
+      MOBILE_CAPABILITIES.CALENDAR_RSVP_V2,
+      MOBILE_CAPABILITIES.CALENDAR_LOCATION_SUGGESTIONS,
+    ];
+    expect(supportsCalendarRsvpV2(newServerCaps)).toBe(true);
+    expect(supportsCalendarLocationSuggestions(newServerCaps)).toBe(true);
+
+    // Edge 2: Newer app connected to an older Instance (e.g. 1.0.5 with calendar_response_idempotency
+    // and calendar_trash, but lacking calendar_rsvp_v2) degrades cleanly without blocking protocol sign-in.
+    const newAppAgainstOlderServer = evaluateProtocolCompatibility(
+      {
+        mobileProtocolRevision: 1,
+        minMobileProtocolRevision: 1,
+        warnMobileProtocolRevision: 1,
+        serverVersion: '1.0.5',
+      },
+      DEFAULT_APP_PROTOCOL_POLICY,
+    );
+    expect(newAppAgainstOlderServer.status).toBe('compatible');
+    expect(newAppAgainstOlderServer.blocked).toBe(false);
+
+    const olderServerCaps = [
+      MOBILE_CAPABILITIES.MOBILE_OAUTH,
+      MOBILE_CAPABILITIES.CALENDAR_RESPONSE_IDEMPOTENCY,
+      MOBILE_CAPABILITIES.CALENDAR_TRASH,
+    ];
+    expect(supportsCalendarRsvpV2(olderServerCaps)).toBe(false);
+    expect(supportsCalendarLocationSuggestions(olderServerCaps)).toBe(false);
+    expect(supportsCalendarRsvpV2([])).toBe(false);
+    expect(supportsCalendarRsvpV2(undefined)).toBe(false);
+    expect(supportsCalendarRsvpV2(null)).toBe(false);
+    expect(supportsCalendarLocationSuggestions([])).toBe(false);
+    expect(supportsCalendarLocationSuggestions(undefined)).toBe(false);
+
+    const olderGate = createCapabilityGate(olderServerCaps);
+    expect(olderGate.has(MOBILE_CAPABILITIES.CALENDAR_RESPONSE_IDEMPOTENCY)).toBe(true);
+    expect(olderGate.has(MOBILE_CAPABILITIES.CALENDAR_RSVP_V2)).toBe(false);
+    expect(olderGate.has(MOBILE_CAPABILITIES.CALENDAR_LOCATION_SUGGESTIONS)).toBe(false);
   });
 });
