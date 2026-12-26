@@ -639,4 +639,182 @@ describe('UserCacheStore', () => {
     await wipePromise;
     expect(await store.getRecord('mail', 'conversation', 'in_flight')).toBeUndefined();
   });
+
+  it('keeps bulk listRecords scans linear and preserves hot RAM-mirrored ETags when records exceed ramMirrorMaxBytes', async () => {
+    const idb = createFakeIndexedDB();
+    let clock = 1_000;
+    const store = createUserCacheStore({
+      userID: 'usr_search_bulk',
+      indexedDB: idb.factory,
+      maxBytes: 250 * MiB,
+      ramMirrorMaxBytes: 512 * 1024, // 512 KiB RAM mirror cap
+      estimateStorage: async () => ({ quota: 10 * 1024 * MiB }),
+      now: () => ++clock,
+    });
+
+    await store.putETag({
+      requestKey: '/api/v1/mail/conversations?view=inbox',
+      etag: 'W/"hot-etag"',
+      bodyText: '{"items":[]}',
+      tier: 'core_metadata',
+      byteSize: 1024,
+    });
+
+    // Seed 2,500 records (2.5 MiB > 512 KiB RAM mirror cap) directly in a few batches.
+    const batchSize = 500;
+    for (let b = 0; b < 5; b += 1) {
+      const batch = Array.from({ length: batchSize }, (_, i) => {
+        const idx = b * batchSize + i;
+        return {
+          app: 'mail' as const,
+          entityType: 'mail_message',
+          id: `msg_${idx}`,
+          tier: 'core_metadata' as const,
+          data: { id: `msg_${idx}`, subject: `Subject ${idx}` },
+          byteSize: 1024,
+        };
+      });
+      expect(await store.putRecords(batch)).toBe(true);
+    }
+
+    // Insert a lower-tier ETag into the RAM mirror; if listRecords mirrored
+    // core_metadata bulk scans into RAM, this lower-tier ETag would be evicted.
+    await store.putETag({
+      requestKey: '/api/v1/mail/conversations?view=inbox',
+      etag: 'W/"hot-etag-2"',
+      bodyText: '{"items":[]}',
+      tier: 'mail_html',
+      byteSize: 1024,
+    });
+    expect(store.peekETag('/api/v1/mail/conversations?view=inbox')?.etag).toBe('W/"hot-etag-2"');
+
+    // Bulk scan (as Unified Local Search does) must NOT thrash/evict the hot RAM mirror
+    // and must run linearly without O(N^2 log N) trimRamMirror stalls.
+    const listed = await store.listRecords('mail', 'mail_message');
+    expect(listed).toHaveLength(2500);
+    expect(store.peekETag('/api/v1/mail/conversations?view=inbox')?.etag).toBe('W/"hot-etag-2"');
+  });
+
+  it('evicts RAM mirror entries in tier + LRU order without dropping smaller RAM entries for oversized disk records', async () => {
+    const idb = createFakeIndexedDB();
+    let clock = 100;
+    const store = createUserCacheStore({
+      userID: 'usr_ram_mirror_order',
+      indexedDB: idb.factory,
+      maxBytes: 10 * MiB,
+      ramMirrorMaxBytes: 2500,
+      estimateStorage: async () => ({ quota: 10 * 1024 * MiB }),
+      now: () => ++clock,
+    });
+
+    await store.putETag({
+      requestKey: '/api/v1/mail/html/1',
+      etag: 'W/"html-1"',
+      bodyText: 'a',
+      tier: 'mail_html',
+      byteSize: 1000,
+    });
+    await store.putETag({
+      requestKey: '/api/v1/mail/core/1',
+      etag: 'W/"core-1"',
+      bodyText: 'b',
+      tier: 'core_metadata',
+      byteSize: 1000,
+    });
+    // Adding another 1000-byte core_metadata entry exceeds 2500 -> evicts mail_html first, keeps core_1.
+    await store.putETag({
+      requestKey: '/api/v1/mail/core/2',
+      etag: 'W/"core-2"',
+      bodyText: 'c',
+      tier: 'core_metadata',
+      byteSize: 1000,
+    });
+    expect(store.peekETag('/api/v1/mail/html/1')).toBeUndefined();
+    expect(store.peekETag('/api/v1/mail/core/1')?.etag).toBe('W/"core-1"');
+    expect(store.peekETag('/api/v1/mail/core/2')?.etag).toBe('W/"core-2"');
+
+    // Touch core/1 so core/2 becomes the oldest core_metadata entry in RAM.
+    expect(store.peekETag('/api/v1/mail/core/1')?.etag).toBe('W/"core-1"');
+
+    // Adding core/3 (1000 bytes) evicts core/2 (oldest), keeping core/1 and core/3.
+    await store.putETag({
+      requestKey: '/api/v1/mail/core/3',
+      etag: 'W/"core-3"',
+      bodyText: 'd',
+      tier: 'core_metadata',
+      byteSize: 1000,
+    });
+    expect(store.peekETag('/api/v1/mail/core/2')).toBeUndefined();
+    expect(store.peekETag('/api/v1/mail/core/1')?.etag).toBe('W/"core-1"');
+    expect(store.peekETag('/api/v1/mail/core/3')?.etag).toBe('W/"core-3"');
+
+    // Storing a single 4000-byte record (> 2500-byte ramMirrorMaxBytes) persists to disk
+    // without wiping the smaller hot RAM mirror entries.
+    expect(await store.putRecord({
+      app: 'notes',
+      entityType: 'note',
+      id: 'big_note',
+      tier: 'note_body',
+      data: { body: 'big' },
+      byteSize: 4000,
+    })).toBe(true);
+    expect(store.peekETag('/api/v1/mail/core/1')?.etag).toBe('W/"core-1"');
+    expect(store.peekETag('/api/v1/mail/core/3')?.etag).toBe('W/"core-3"');
+    expect((await store.getRecord('notes', 'note', 'big_note'))?.data).toEqual({ body: 'big' });
+  });
+
+  it('keeps the most recently accessed entries in RAM when hydration exceeds ramMirrorMaxBytes regardless of key order', async () => {
+    const idb = createFakeIndexedDB();
+    const writer = createUserCacheStore({
+      userID: 'usr_hydrate_lru',
+      indexedDB: idb.factory,
+      maxBytes: 10 * MiB,
+      ramMirrorMaxBytes: 10 * MiB,
+      estimateStorage: async () => ({ quota: 10 * 1024 * MiB }),
+    });
+
+    // Key order (`a` < `b` < `c`) is opposite to recency (`a` newest, `c` oldest).
+    await writer.putETag({
+      requestKey: '/api/v1/mail/a',
+      etag: 'W/"newest"',
+      bodyText: 'a',
+      app: 'mail',
+      tier: 'core_metadata',
+      byteSize: 1000,
+      lastAccessedAt: 300,
+    });
+    await writer.putETag({
+      requestKey: '/api/v1/mail/b',
+      etag: 'W/"middle"',
+      bodyText: 'b',
+      app: 'mail',
+      tier: 'core_metadata',
+      byteSize: 1000,
+      lastAccessedAt: 200,
+    });
+    await writer.putETag({
+      requestKey: '/api/v1/mail/c',
+      etag: 'W/"oldest"',
+      bodyText: 'c',
+      app: 'mail',
+      tier: 'core_metadata',
+      byteSize: 1000,
+      lastAccessedAt: 100,
+    });
+    writer.close();
+
+    // Reload with a 2,500-byte RAM mirror cap so hydration must evict 1 of the 3 entries.
+    const reader = createUserCacheStore({
+      userID: 'usr_hydrate_lru',
+      indexedDB: idb.factory,
+      maxBytes: 10 * MiB,
+      ramMirrorMaxBytes: 2500,
+      estimateStorage: async () => ({ quota: 10 * 1024 * MiB }),
+    });
+    await reader.readAppHydrationBundle('mail');
+
+    expect(reader.peekETag('/api/v1/mail/a')?.etag).toBe('W/"newest"');
+    expect(reader.peekETag('/api/v1/mail/b')?.etag).toBe('W/"middle"');
+    expect(reader.peekETag('/api/v1/mail/c')).toBeUndefined();
+  });
 });
