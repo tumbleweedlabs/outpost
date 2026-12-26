@@ -743,10 +743,28 @@ describe('named capability gating (ADR-0037)', () => {
     expect(supportsCalendarRsvpV2(null)).toBe(false);
     expect(supportsCalendarLocationSuggestions([])).toBe(false);
     expect(supportsCalendarLocationSuggestions(undefined)).toBe(false);
+    expect(supportsCalendarLocationSuggestions(null)).toBe(false);
 
     const olderGate = createCapabilityGate(olderServerCaps);
     expect(olderGate.has(MOBILE_CAPABILITIES.CALENDAR_RESPONSE_IDEMPOTENCY)).toBe(true);
     expect(olderGate.has(MOBILE_CAPABILITIES.CALENDAR_RSVP_V2)).toBe(false);
     expect(olderGate.has(MOBILE_CAPABILITIES.CALENDAR_LOCATION_SUGGESTIONS)).toBe(false);
+
+    // Smart Location capability is gated independently from RSVP v2 and resolves via /api/v1/me/capabilities first.
+    const rsvpOnlyCaps = [MOBILE_CAPABILITIES.CALENDAR_RSVP_V2];
+    expect(supportsCalendarRsvpV2(rsvpOnlyCaps)).toBe(true);
+    expect(supportsCalendarLocationSuggestions(rsvpOnlyCaps)).toBe(false);
+
+    const mergedWithSmartLocation = mergeCapabilities(
+      [MOBILE_CAPABILITIES.MOBILE_OAUTH],
+      [MOBILE_CAPABILITIES.MOBILE_OAUTH, MOBILE_CAPABILITIES.CALENDAR_LOCATION_SUGGESTIONS],
+    );
+    expect(supportsCalendarLocationSuggestions(mergedWithSmartLocation)).toBe(true);
+
+    const locationOnlyGate = createCapabilityGate([
+      MOBILE_CAPABILITIES.CALENDAR_LOCATION_SUGGESTIONS,
+    ]);
+    expect(locationOnlyGate.has(MOBILE_CAPABILITIES.CALENDAR_LOCATION_SUGGESTIONS)).toBe(true);
+    expect(locationOnlyGate.has(MOBILE_CAPABILITIES.CALENDAR_RSVP_V2)).toBe(false);
   });
 });

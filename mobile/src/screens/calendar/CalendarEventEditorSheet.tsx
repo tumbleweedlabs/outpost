@@ -13,6 +13,7 @@ import {
 import React, { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Pressable,
+  ScrollView,
   StyleSheet,
   Switch,
   Text,
@@ -22,10 +23,16 @@ import {
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import {
+  supportsCalendarLocationSuggestions,
+  type CapabilitySource,
+} from '@/auth/capabilities';
+import {
   ALARM_UNITS,
   ALARM_UNIT_MAX,
   CalendarDatePickerModal,
   CalendarTimePickerModal,
+  LocationAutocomplete,
+  LocationFromTitleChip,
   RecurrenceEditor,
   TimeZonePicker,
   WritableCalendarPicker,
@@ -49,6 +56,7 @@ import {
   shiftEndForStartChange,
   splitWallDateTime,
   toggleAllDayWindow,
+  useCalendarTitleLocation,
   validateAlarmDraft,
   validateAlarmDrafts,
   validateAllDayRange,
@@ -57,6 +65,8 @@ import {
   type AlarmDraft,
   type CalendarDateTimePreferences,
   type CalendarResource,
+  type LocationAutoOpenQuery,
+  type LocationAutocompleteHandle,
   type RecurrenceRule,
   type RememberedTimedWindow,
 } from '@/calendar-primitives';
@@ -506,11 +516,17 @@ export interface CalendarEventEditorSheetProps {
   readonly dateTimePrefs?: Partial<CalendarDateTimePreferences>;
   readonly deviceTimeZone?: string;
   readonly apiClient?: OutpostApiClient | null;
+  /** Optional server capabilities override (defaults to signed-in `CoreRuntime` session capabilities). */
+  readonly capabilities?: CapabilitySource;
   readonly cacheStore?: CacheStore | null;
   readonly instanceUrl?: string | null;
   readonly queueEngine?: PendingChangesEngine | null;
   readonly wave2StagingStore?: DurableWave2StagingStore | null;
   readonly isOffline?: boolean;
+  /** Optional controlled dismissed title keys shared with enclosing `CalendarCreateEventSheet`. */
+  readonly dismissedLocationTitles?: readonly string[];
+  /** Optional callback to record a newly dismissed title key in enclosing `CalendarCreateEventSheet`. */
+  readonly onDismissLocationTitle?: (titleKey: string) => void;
   /** Optional Full-Editor-only field values restored when re-expanding from Quick Create. */
   readonly initialFormExtras?: Partial<CalendarEditorFormState> | null;
   /** Marks the form as dirty when unsaved edits exist from Quick Create. */
@@ -563,11 +579,14 @@ export function CalendarEventEditorSheet({
   dateTimePrefs = {},
   deviceTimeZone,
   apiClient: explicitApiClient,
+  capabilities: explicitCapabilities,
   cacheStore: explicitCacheStore,
   instanceUrl: explicitInstanceUrl,
   queueEngine: explicitQueueEngine,
   wave2StagingStore: explicitStagingStore,
   isOffline: explicitIsOffline,
+  dismissedLocationTitles: controlledDismissedLocationTitles,
+  onDismissLocationTitle,
   initialFormExtras,
   externalDirty = false,
   onFormChange,
@@ -588,6 +607,12 @@ export function CalendarEventEditorSheet({
 
   const apiClient =
     explicitApiClient !== undefined ? explicitApiClient : (coreRuntime?.apiClient ?? null);
+  const sessionCapabilities =
+    coreRuntime?.authSession.state.status === 'signed_in'
+      ? coreRuntime.authSession.state.capabilities
+      : undefined;
+  const capabilities =
+    explicitCapabilities !== undefined ? explicitCapabilities : sessionCapabilities;
   const cacheStore =
     explicitCacheStore !== undefined
       ? explicitCacheStore
@@ -645,6 +670,15 @@ export function CalendarEventEditorSheet({
     }),
   );
   const [form, setForm] = useState<CalendarEditorFormState>(() => buildSeedForm());
+  const [localDismissedTitles, setLocalDismissedTitles] = useState<readonly string[]>(
+    () => initialDraft?.dismissedLocationTitles ?? [],
+  );
+  const [locationAutoOpen, setLocationAutoOpen] = useState<LocationAutoOpenQuery | null>(null);
+  const autoOpenSeqRef = useRef(0);
+  const scrollViewRef = useRef<React.ComponentRef<typeof ScrollView> | null>(null);
+  const locationInputRef = useRef<LocationAutocompleteHandle | null>(null);
+  const detailsSectionYRef = useRef(0);
+  const locationFieldInSectionYRef = useRef(0);
   const [rememberedTimedWindow, setRememberedTimedWindow] =
     useState<RememberedTimedWindow | null>(null);
   const [attendeeInput, setAttendeeInput] = useState('');
@@ -684,6 +718,8 @@ export function CalendarEventEditorSheet({
       });
       setBaselineForm(cleanBase);
       setForm(initialFormExtras ? { ...cleanBase, ...initialFormExtras } : cleanBase);
+      setLocalDismissedTitles(initialDraft?.dismissedLocationTitles ?? []);
+      setLocationAutoOpen(null);
       setAttendeeInput('');
       setEditScope(eventDocument?.recurring && recurrenceId ? 'occurrence' : 'series');
       setUnitPickerReminderKey(null);
@@ -718,6 +754,43 @@ export function CalendarEventEditorSheet({
     [calendars, form.calendarId, writableCalendars],
   );
   const isSyncedCalendar = Boolean(selectedCalendar?.sync_connection_id);
+  const activeDismissedTitles = controlledDismissedLocationTitles ?? localDismissedTitles;
+  const handleDismissLocationTitle = useCallback(
+    (titleKey: string) => {
+      if (onDismissLocationTitle) {
+        onDismissLocationTitle(titleKey);
+      } else {
+        setLocalDismissedTitles((prev) => (prev.includes(titleKey) ? prev : [...prev, titleKey]));
+      }
+    },
+    [onDismissLocationTitle],
+  );
+  const smartLocationEnabled = Boolean(
+    visible && supportsCalendarLocationSuggestions(capabilities) && !isOffline && apiClient,
+  );
+  const titleLocation = useCalendarTitleLocation({
+    enabled: smartLocationEnabled,
+    title: form.summary,
+    location: form.location,
+    calendarId: selectedCalendar?.id,
+    apiClient,
+    dismissedTitleKeys: activeDismissedTitles,
+    onDismissTitleKey: handleDismissLocationTitle,
+  });
+  const handleAcceptTitleLocation = useCallback(
+    (place: string) => {
+      updateForm((prev) => (prev.location.trim() ? prev : { ...prev, location: place }));
+      titleLocation.clear();
+      autoOpenSeqRef.current += 1;
+      setLocationAutoOpen({ id: autoOpenSeqRef.current, query: place });
+      scrollViewRef.current?.scrollTo({
+        y: Math.max(0, detailsSectionYRef.current + locationFieldInSectionYRef.current - 12),
+        animated: true,
+      });
+      locationInputRef.current?.focus();
+    },
+    [titleLocation, updateForm],
+  );
   const isEditingRecurring = mode === 'edit' && Boolean(eventDocument?.recurring);
   const hasNewRecurrence = Boolean(form.recurrence && form.recurrence.frequency !== 'none');
   const eventOrganizer = mode === 'edit' ? eventDocument?.organizer : undefined;
@@ -1403,6 +1476,7 @@ export function CalendarEventEditorSheet({
       handlePressSave={handlePressSave}
     >
           <SwipeDismissSheetScrollView
+            ref={scrollViewRef}
             testID="calendar-editor-scroll"
             gestureTestID="calendar-editor-scroll-native"
             keyboardShouldPersistTaps="handled"
@@ -1463,6 +1537,12 @@ export function CalendarEventEditorSheet({
                       borderRadius: radii.sm,
                     },
                   ]}
+                />
+                <LocationFromTitleChip
+                  testID="calendar-editor-location-chip"
+                  suggestedLocation={titleLocation.suggestedLocation}
+                  onAccept={handleAcceptTitleLocation}
+                  onDismiss={titleLocation.dismiss}
                 />
               </View>
 
@@ -1997,6 +2077,9 @@ export function CalendarEventEditorSheet({
             {/* Location, Conference URL, Event URL, Availability, Plain Native Notes */}
             <View
               testID="calendar-editor-details-section"
+              onLayout={(event) => {
+                detailsSectionYRef.current = event.nativeEvent.layout.y;
+              }}
               style={[
                 styles.section,
                 {
@@ -2009,24 +2092,26 @@ export function CalendarEventEditorSheet({
                 sectionShadow,
               ]}
             >
-              <View style={styles.field}>
+              <View
+                testID="calendar-editor-location-field"
+                onLayout={(event) => {
+                  locationFieldInSectionYRef.current = event.nativeEvent.layout.y;
+                }}
+                style={styles.field}
+              >
                 <Text style={[typography.caption, { color: colors.textSecondary }]}>Location</Text>
-                <TextInput
+                <LocationAutocomplete
+                  ref={locationInputRef}
                   testID="calendar-editor-location"
+                  dropdownTestID="calendar-editor-location-dropdown"
                   value={form.location}
                   onChangeText={(location) => updateForm((prev) => ({ ...prev, location }))}
                   placeholder="Add location"
-                  placeholderTextColor={colors.textMuted}
-                  style={[
-                    typography.body,
-                    styles.input,
-                    {
-                      color: colors.textPrimary,
-                      backgroundColor: colors.bgCanvas,
-                      borderColor: colors.borderStrong,
-                      borderRadius: radii.sm,
-                    },
-                  ]}
+                  calendarId={selectedCalendar?.id}
+                  apiClient={apiClient}
+                  capabilities={capabilities}
+                  isOffline={isOffline}
+                  autoOpenQuery={locationAutoOpen}
                 />
               </View>
 
