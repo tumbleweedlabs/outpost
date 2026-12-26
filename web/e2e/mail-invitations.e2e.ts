@@ -1422,11 +1422,12 @@ test('declines from Mail Invite Card into Calendar Trash, routes Undo through de
   };
   expect((trashAfterMaybe.items ?? []).filter((e) => e.summary === 'Quarterly planning')).toHaveLength(0);
 
-  // 5. Decline & send -> Undo -> Accept on persistent restore toast updates Calendar & Mail cleanly.
+  // 5. Decline & send -> Undo -> Accept on persistent restore toast, then re-decline and choose Accept directly from Mail Invite Card.
   await card.getByTestId('mail-invite-edit-rsvp').click();
   await card.getByRole('button', { name: 'Decline', exact: true }).click();
   await card.getByTestId('mail-invite-decline-send').click();
   await expect(card.getByTestId('mail-invite-saved-status')).toHaveText('In Calendar Trash.');
+  await expect(card.getByTestId('mail-invite-edit-rsvp')).toBeFocused();
   await expect.poll(async () => (await fakeMail.smtpMessages()).length).toBe(3);
 
   const secondTrashToast = page.getByTestId('toast').filter({ hasText: 'Moved "Quarterly planning" to Trash' });
@@ -1440,6 +1441,86 @@ test('declines from Mail Invite Card into Calendar Trash, routes Undo through de
   await expect.poll(async () => (await fakeMail.smtpMessages()).length).toBe(4);
   const acceptedMail = (await fakeMail.smtpMessages())[3]!;
   expect(acceptedMail.data).toMatch(/PARTSTAT=(3D)?ACCEPTED/);
+
+  // 5b. Direct Accept on a trashed declined invite from Mail Invite Card brings it back live with zero duplicates.
+  await card.getByTestId('mail-invite-edit-rsvp').click();
+  await card.getByRole('button', { name: 'Decline', exact: true }).click();
+  await card.getByTestId('mail-invite-decline-silent').click();
+  await expect(card.getByTestId('mail-invite-saved-status')).toHaveText('In Calendar Trash.');
+  await card.getByTestId('mail-invite-edit-rsvp').click();
+  await card.getByRole('button', { name: 'Accept', exact: true }).click();
+  await expect(card.getByTestId('mail-invite-rsvp-status')).toHaveText("You're going");
+  await expect(card.getByTestId('mail-invite-saved-status')).toHaveText('In your Calendar.');
+  await expect.poll(async () => (await fakeMail.smtpMessages()).length).toBe(5);
+  const liveAfterDirectAccept = (await (await context.request.get(`${origin}/api/v1/calendar/events`)).json()) as {
+    items?: { summary?: string }[];
+  };
+  expect((liveAfterDirectAccept.items ?? []).filter((e) => e.summary === 'Quarterly planning')).toHaveLength(1);
+  const trashAfterDirectAccept = (await (await context.request.get(`${origin}/api/v1/calendar/trash`)).json()) as {
+    items?: { summary?: string }[];
+  };
+  expect((trashAfterDirectAccept.items ?? []).filter((e) => e.summary === 'Quarterly planning')).toHaveLength(0);
+
+  // 5c. Single-occurrence decline -> Undo -> second decline dismisses the stale persistent restore toast.
+  const occWeek1 = relativeDay(50);
+  const occWeek2 = relativeDay(57);
+  await post(context, origin, '/calendar/events', {
+    calendar_id: work.id,
+    icalendar: [
+      'BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Test//EN',
+      'BEGIN:VEVENT',
+      'UID:occ-redecline-series@example.com',
+      'SEQUENCE:0',
+      'DTSTAMP:20260101T120000Z',
+      `DTSTART:${occWeek1.compact}T150000Z`,
+      `DTEND:${occWeek1.compact}T160000Z`,
+      'RRULE:FREQ=WEEKLY;COUNT=3',
+      'SUMMARY:Weekly design review',
+      'ORGANIZER;CN=Ada Organizer:mailto:ada@example.com',
+      `ATTENDEE;CN=Alice;PARTSTAT=ACCEPTED;RSVP=TRUE:mailto:${me}`,
+      'END:VEVENT', 'END:VCALENDAR', '',
+    ].join('\r\n'),
+  });
+  const occInviteICS = [
+    'BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Test//EN', 'METHOD:REQUEST',
+    'BEGIN:VEVENT',
+    'UID:occ-redecline-series@example.com',
+    'SEQUENCE:0',
+    'DTSTAMP:20260102T120000Z',
+    `RECURRENCE-ID:${occWeek2.compact}T150000Z`,
+    `DTSTART:${occWeek2.compact}T150000Z`,
+    `DTEND:${occWeek2.compact}T160000Z`,
+    'SUMMARY:Weekly design review',
+    'ORGANIZER;CN=Ada Organizer:mailto:ada@example.com',
+    `ATTENDEE;CN=Alice;PARTSTAT=ACCEPTED;RSVP=TRUE:mailto:${me}`,
+    'END:VEVENT', 'END:VCALENDAR', '',
+  ].join('\r\n');
+  await deliver(
+    context,
+    origin,
+    fakeMail,
+    account.id,
+    'Occurrence: Weekly design review',
+    message('Occurrence: Weekly design review', 'occ-redecline-1', 'REQUEST', occInviteICS),
+  );
+  const occCard = await open(page, 'Occurrence: Weekly design review');
+  await occCard.getByTestId('mail-invite-edit-rsvp').click();
+  await occCard.getByRole('button', { name: 'Decline', exact: true }).click();
+  await occCard.getByTestId('mail-invite-decline-silent').click();
+  await expect(occCard.getByTestId('mail-invite-saved-status')).toHaveText('In Calendar Trash.');
+
+  const occTrashToast = page.getByTestId('toast').filter({ hasText: 'Moved "Weekly design review" to Trash' });
+  await expect(occTrashToast).toBeVisible();
+  await occTrashToast.getByRole('button', { name: 'Undo', exact: true }).click();
+  const occRestoreToast = page.getByTestId('toast').filter({ hasText: "Restored. You'd declined this." });
+  await expect(occRestoreToast).toBeVisible();
+
+  // Declining the restored single occurrence a second time dismisses the stale restore toast.
+  await occCard.getByTestId('mail-invite-edit-rsvp').click();
+  await occCard.getByRole('button', { name: 'Decline', exact: true }).click();
+  await occCard.getByTestId('mail-invite-decline-silent').click();
+  await expect(occRestoreToast).toHaveCount(0);
+  await expect(occCard.getByTestId('mail-invite-saved-status')).toHaveText('In Calendar Trash.');
 
   // 6. Past declined invite skips the persistent RSVP restore toast on Undo.
   const pastCard = await open(page, 'Invitation: Past retrospective');
@@ -1556,4 +1637,159 @@ test('allows Decline without notifying on a no-SMTP Mail Account while disabling
     items?: { summary?: string }[];
   };
   expect((trashAfter.items ?? []).filter((e) => e.summary === 'No-SMTP review')).toHaveLength(1);
+});
+
+test('shows the honest CalDAV quiet-decline caveat on synced CalDAV Mail Invite Cards and submits notify=false', async ({
+  page,
+  context,
+  origin,
+  fakeMail,
+}) => {
+  await post(context, origin, '/auth/setup', admin);
+  const account = await connectLocalBridgeMailAccount(context, origin, fakeMail, {
+    name: 'Personal',
+    smtp_host: fakeMail.smtpHost,
+    smtp_port: fakeMail.smtpPort,
+    smtp_security: 'local_bridge',
+  });
+
+  const future = relativeDay(40);
+  const rawInvite = [
+    'BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Test//EN', 'METHOD:REQUEST',
+    'BEGIN:VEVENT',
+    'UID:caldav-caveat-e2e@example.com',
+    'SEQUENCE:0',
+    'DTSTAMP:20260101T120000Z',
+    `DTSTART:${future.compact}T150000Z`,
+    `DTEND:${future.compact}T160000Z`,
+    'SUMMARY:CalDAV board sync',
+    'ORGANIZER;CN=Ada Organizer:mailto:ada@example.com',
+    `ATTENDEE;CN=Alice;PARTSTAT=NEEDS-ACTION;RSVP=TRUE:mailto:${me}`,
+    'END:VEVENT', 'END:VCALENDAR', '',
+  ].join('\r\n');
+
+  await deliver(
+    context,
+    origin,
+    fakeMail,
+    account.id,
+    'Invitation: CalDAV board sync',
+    message('Invitation: CalDAV board sync', 'caldav-caveat-1', 'REQUEST', rawInvite),
+  );
+
+  // Stub a CalDAV synced calendar copy on the Mail invitation response so the UI
+  // exercises the real CalDAV sync-connection lookup and decline payload cleanly.
+  let declineBody: Record<string, unknown> | undefined;
+  await page.route('**/api/v1/calendars*', async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      json: {
+        items: [
+          {
+            id: 'cal_caldav_1',
+            slug: 'icloud-home',
+            name: 'iCloud Home',
+            color: '#2563eb',
+            hidden: false,
+            order: 10,
+            read_only: false,
+            dav_exposed: false,
+            sync_connection_id: 'scn_caldav_1',
+            etag: 'W/"cal_caldav_1:1"',
+          },
+        ],
+        next_cursor: null,
+      },
+    });
+  });
+  await page.route('**/api/v1/sync/connections*', async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      json: {
+        items: [
+          {
+            id: 'scn_caldav_1',
+            kind: 'caldav',
+            name: 'iCloud · alice@icloud.test',
+            account_label: 'alice@icloud.test',
+            state: 'ready',
+            read_only: false,
+            refreshable: true,
+          },
+        ],
+        next_cursor: null,
+      },
+    });
+  });
+  await page.route('**/api/v1/mail/messages/*/invitation', async (route) => {
+    const resp = await route.fetch();
+    const json = (await resp.json()) as { invitation?: Record<string, unknown> };
+    if (json.invitation && json.invitation.summary === 'CalDAV board sync') {
+      json.invitation.saved = {
+        calendar_id: 'cal_caldav_1',
+        event_id: 'evt_caldav_1',
+        synced: true,
+        trashed: false,
+      };
+      json.invitation.state = 'current';
+      json.invitation.can_reply = true;
+    }
+    await route.fulfill({ response: resp, json });
+  });
+  await page.route('**/api/v1/mail/messages/*/invitation/response', async (route) => {
+    declineBody = route.request().postDataJSON() as Record<string, unknown>;
+    await route.fulfill({
+      status: 200,
+      headers: { 'X-Outpost-Trash-Id': 'evt_caldav_1' },
+      contentType: 'application/json',
+      json: {
+        invitation: {
+          method: 'request',
+          uid: 'caldav-caveat-e2e@example.com',
+          summary: 'CalDAV board sync',
+          start: `${future.ymd}T15:00:00Z`,
+          end: `${future.ymd}T16:00:00Z`,
+          all_day: false,
+          occurrence: false,
+          organizer: { name: 'Ada Organizer', address: 'ada@example.com' },
+          state: 'current',
+          status: 'declined',
+          trusted: true,
+          can_reply: true,
+          can_apply: false,
+          can_counter: false,
+          proposed_all_day: false,
+          counter_decision: '',
+          can_accept_counter: false,
+          can_decline_counter: false,
+          changes: [],
+          clashes: [],
+          saved: {
+            calendar_id: 'cal_caldav_1',
+            event_id: 'evt_caldav_1',
+            synced: true,
+            trashed: true,
+          },
+        },
+      },
+    });
+  });
+
+  await page.goto('/mail');
+  const card = await open(page, 'Invitation: CalDAV board sync');
+  await expect(card).toContainText('Your answer goes through your synced Calendar.');
+  await card.getByRole('button', { name: 'Decline', exact: true }).click();
+  const panel = card.getByTestId('mail-invite-rsvp-decline-panel');
+  await expect(panel).toBeVisible();
+  await expect(panel.getByTestId('mail-invite-decline-caldav-note')).toContainText(
+    'some CalDAV servers still send notifications',
+  );
+  await panel.getByTestId('mail-invite-decline-silent').click();
+
+  expect(declineBody).toEqual({ status: 'declined', notify: false });
+  await expect(card.getByTestId('mail-invite-rsvp-status')).toHaveText('You declined');
+  await expect(card.getByTestId('mail-invite-saved-status')).toHaveText('In Calendar Trash.');
+  await expect(page.getByTestId('toast').filter({ hasText: 'Moved "CalDAV board sync" to Trash' })).toBeVisible();
 });

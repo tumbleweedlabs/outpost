@@ -11,6 +11,12 @@ import {
   type EventResponseStatus,
 } from '../calendar/event-actions';
 import { getCalendarEvent } from '../calendar/event-mutation';
+import {
+  calendarRestoreToastID,
+  dismissCalendarRestoreToasts,
+  trackCalendarRestoreToast,
+  untrackCalendarRestoreToast,
+} from '../calendar/restore-toast';
 import { closeToast, showToast as showGlobalToast, type ToastOptions } from '../components/ui/toast';
 import { formatSeriesTrashToast, formatSingleTrashToast } from '../components/ui/trash-toast';
 
@@ -40,9 +46,7 @@ export function createIdempotencyKeyTracker(generateKey: () => string = newIdemp
 }
 
 /** Shared toast ID matching Calendar's declined-restore RSVP toast so Mail & Calendar never stack duplicates. */
-export function restoreToastID(eventID: string, recurrenceID?: string): string {
-  return `calendar-restore-rsvp:${eventID}:${recurrenceID ?? 'series'}`;
-}
+export const restoreToastID = calendarRestoreToastID;
 
 /** Stable toast ID for a declined Mail invite Trash toast so Accept/Maybe or re-decline dismisses/replaces it cleanly. */
 export function declineTrashToastID(trashID: string): string {
@@ -50,10 +54,7 @@ export function declineTrashToastID(trashID: string): string {
 }
 
 export function dismissRestoreToastForEvent(eventID: string, recurrenceID?: string): void {
-  closeToast(restoreToastID(eventID));
-  if (recurrenceID) {
-    closeToast(restoreToastID(eventID, recurrenceID));
-  }
+  dismissCalendarRestoreToasts(eventID, recurrenceID);
 }
 
 export function dismissDeclineTrashToast(trashID: string): void {
@@ -64,15 +65,24 @@ export function showMailDeclineTrashToast({
   title,
   isRecurringSeries,
   trashID,
+  wasAlreadyTrashed = false,
+  notify = true,
   showToast = showGlobalToast,
   onUndo,
 }: {
   title: string;
   isRecurringSeries: boolean;
   trashID?: string;
+  wasAlreadyTrashed?: boolean;
+  notify?: boolean;
   showToast?: (options: ToastOptions) => string;
   onUndo: (trashID: string) => void;
 }): string {
+  if (wasAlreadyTrashed) {
+    return showToast({
+      message: notify ? 'Decline sent' : 'Declined',
+    });
+  }
   const trashCopy = isRecurringSeries
     ? formatSeriesTrashToast(title)
     : formatSingleTrashToast(title, 'event');
@@ -126,6 +136,7 @@ export function presentMailDeclineRestoreOutcome({
     const toastID = restoreToastID(restored.id, outcome.recurrenceID);
     const acceptKey = newKey();
     const maybeKey = newKey();
+    trackCalendarRestoreToast(restored.id, toastID);
     showToast({
       id: toastID,
       message: "Restored. You'd declined this.",
@@ -133,6 +144,7 @@ export function presentMailDeclineRestoreOutcome({
         ? 'Could not check all recent emails for organizer updates.'
         : undefined,
       duration: 0,
+      onClose: () => untrackCalendarRestoreToast(restored.id, toastID),
       actions: [
         {
           label: 'Accept',

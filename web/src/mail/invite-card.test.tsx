@@ -540,6 +540,39 @@ describe('Mail InviteCard RSVP v2: collapsed answered state, trashed decline, an
     expect(html).toMatch(/aria-disabled="true"[^>]*data-blocked="true"[^>]*>Accept<\/button>/);
     expect(html).toMatch(/aria-disabled="true"[^>]*data-blocked="true"[^>]*>Maybe<\/button>/);
     expect(html).not.toMatch(/data-blocked="true"[^>]*>Decline<\/button>/);
+
+    // Also handles "Reconnect ..." blocked reasons identically to Calendar.
+    const reconnectState = getInviteCardState(
+      makeInvitation({
+        can_reply: false,
+        reply_blocked_reason: 'Reconnect alice@example.test in Mail settings to answer invitations.',
+      }),
+      calendars,
+    );
+    expect(reconnectState.canDeclineSilently).toBe(true);
+    expect(reconnectState.canNotifyDecline).toBe(false);
+    expect(reconnectState.declineNoSMTPNote).toBe(
+      'Reconnect alice@example.test in Mail settings to notify the organizer. You can still decline without notifying to move this event to Trash.',
+    );
+  });
+
+  it('keeps In Calendar Trash visible on a newer update email when the saved copy is trashed', () => {
+    const invitation = makeInvitation({
+      status: 'declined',
+      state: 'newer',
+      can_reply: true,
+      saved: {
+        calendar_id: 'cal-1',
+        event_id: 'evt-1',
+        synced: false,
+        trashed: true,
+      },
+    });
+    const state = getInviteCardState(invitation);
+    expect(state.savedLabel).toBe('In Calendar Trash.');
+    expect(state.savedInTrash).toBe(true);
+    const html = renderCard(<InviteCard invitation={invitation} timezone="UTC" />);
+    expect(html).toContain('In Calendar Trash.');
   });
 
   it('renders MailInviteDeclinePanel with Outlook-style choices, no-SMTP guard, and CalDAV quiet-mode caveat', () => {

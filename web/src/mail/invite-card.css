@@ -426,6 +426,11 @@
     background: var(--bg-chrome);
   }
 
+  :root[data-surface="phone"] .mail-invite-decline-inline-note {
+    border-radius: 0.375rem;
+    box-shadow: none;
+  }
+
   .mail-invite-decline-field {
     @apply grid min-w-0 gap-1;
   }

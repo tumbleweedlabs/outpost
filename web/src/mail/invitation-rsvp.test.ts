@@ -64,6 +64,37 @@ describe('Mail Invite Card decline-to-Trash toast and declined-restore flow', ()
     });
     expect(shown[1]!.message).toBe('Moved "Weekly standup" series to Trash');
     expect(shown[1]!.action?.label).toBe('Undo');
+
+    // Re-declining an already-trashed invite avoids misleading "Moved ... to Trash" copy.
+    showMailDeclineTrashToast({
+      title: 'Trail planning',
+      isRecurringSeries: false,
+      trashID: 'evt_1',
+      wasAlreadyTrashed: true,
+      notify: true,
+      showToast: (opts) => {
+        shown.push(opts);
+        return 't3';
+      },
+      onUndo,
+    });
+    expect(shown[2]!.message).toBe('Decline sent');
+    expect(shown[2]!.action).toBeUndefined();
+
+    showMailDeclineTrashToast({
+      title: 'Trail planning',
+      isRecurringSeries: false,
+      trashID: 'evt_1',
+      wasAlreadyTrashed: true,
+      notify: false,
+      showToast: (opts) => {
+        shown.push(opts);
+        return 't4';
+      },
+      onUndo,
+    });
+    expect(shown[3]!.message).toBe('Declined');
+    expect(shown[3]!.action).toBeUndefined();
   });
 
   it('shows persistent "Restored. You\'d declined this." toast with Accept, Maybe, and Keep private for non-past declined restore', async () => {

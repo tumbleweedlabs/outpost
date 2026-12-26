@@ -103,7 +103,10 @@ export function MailInvitation({ userID, messageID }: { userID: string; messageI
   };
 
   const respond = useMutation({
-    mutationFn: async (request: MailInviteResponseRequest) => {
+    mutationFn: async (
+      input: MailInviteResponseRequest & { priorEventID?: string; wasAlreadyTrashed?: boolean },
+    ) => {
+      const { priorEventID: _priorEventID, wasAlreadyTrashed: _wasAlreadyTrashed, ...request } = input;
       const body = buildMailInvitationResponseBody(request, {
         calendarID: choosing && calendarID ? calendarID : undefined,
       });
@@ -122,25 +125,31 @@ export function MailInvitation({ userID, messageID }: { userID: string; messageI
         trashID: headerTrashID || (data.invitation?.saved?.trashed ? data.invitation.saved.event_id : undefined),
       };
     },
-    onSuccess: ({ invitation: next, trashID }, request) => {
+    onSuccess: ({ invitation: next, trashID }, input) => {
       retryTrackerRef.current.reset();
-      const priorEventID = view?.saved?.event_id;
+      const priorEventID = input.priorEventID ?? view?.saved?.event_id;
       const targetEventID = next?.saved?.event_id ?? priorEventID;
-      if (targetEventID) {
-        dismissRestoreToastForEvent(targetEventID, next?.recurrence_id ?? view?.recurrence_id);
+      const recurrenceID = next?.recurrence_id ?? view?.recurrence_id;
+      if (priorEventID) {
+        dismissRestoreToastForEvent(priorEventID, recurrenceID);
       }
-      if (request.status !== 'declined') {
+      if (targetEventID && targetEventID !== priorEventID) {
+        dismissRestoreToastForEvent(targetEventID, recurrenceID);
+      }
+      if (input.status !== 'declined') {
         if (priorEventID) dismissDeclineTrashToast(priorEventID);
         if (targetEventID && targetEventID !== priorEventID) dismissDeclineTrashToast(targetEventID);
       }
       settle(next);
-      if (request.status === 'declined' && next?.saved?.trashed && trashID) {
+      if (input.status === 'declined' && next?.saved?.trashed && (trashID || input.wasAlreadyTrashed)) {
         const title = next.summary || view?.summary || 'Untitled event';
         const isRecurringSeries = Boolean((next.recurrence_summary || view?.recurrence_summary) && !next.occurrence);
         showMailDeclineTrashToast({
           title,
           isRecurringSeries,
           trashID,
+          wasAlreadyTrashed: Boolean(input.wasAlreadyTrashed),
+          notify: input.notify !== false,
           onUndo: (undoTrashID) => {
             void restoreDeclinedMailEvent({
               queryClient,
@@ -225,15 +234,23 @@ export function MailInvitation({ userID, messageID }: { userID: string; messageI
         counter.isPending ||
         acceptCounter.isPending ||
         declineCounter.isPending ||
-        (choosing && (calendars.isPending || preferences.isPending))
+        (choosing && (calendars.isPending || preferences.isPending)) ||
+        (syncedSaved && (calendars.isPending || syncConnections.isPending))
       }
       error={failure ? failure.message : undefined}
       statusMessage={activeStatus || undefined}
       onRespond={(request, callbacks) => {
         resetMutations();
-        respond.mutate(request, {
-          onSuccess: () => callbacks?.onSuccess?.(),
-        });
+        respond.mutate(
+          {
+            ...request,
+            priorEventID: view.saved?.event_id,
+            wasAlreadyTrashed: Boolean(view.saved?.trashed),
+          },
+          {
+            onSuccess: () => callbacks?.onSuccess?.(),
+          },
+        );
       }}
       onApply={() => {
         resetMutations();

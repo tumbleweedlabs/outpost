@@ -75,10 +75,10 @@ export function buildMailInvitationResponseBody(
   return body;
 }
 
-const NO_SMTP_REASON_RE = /^Set up sending for /i;
+const SEND_BLOCKED_REASON_RE = /^(?:Set up sending for |Reconnect )/i;
 
 function formatNoSMTPDeclineNote(replyBlockedReason?: string): string | undefined {
-  if (!replyBlockedReason || !NO_SMTP_REASON_RE.test(replyBlockedReason)) {
+  if (!replyBlockedReason || !SEND_BLOCKED_REASON_RE.test(replyBlockedReason)) {
     return undefined;
   }
   const reason = replyBlockedReason.replace(/to answer invitations\.$/i, 'to notify the organizer.');
@@ -227,13 +227,12 @@ export function getInviteCardState(
     invitation.saved &&
     method === 'request' &&
     !invitation.saved.cancelled &&
-    invitation.state !== 'newer' &&
-    (!autoAppliedLabel || invitation.state === 'outdated')
+    (invitation.saved.trashed || (invitation.state !== 'newer' && (!autoAppliedLabel || invitation.state === 'outdated')))
   ) {
-    if (invitation.state === 'outdated') {
-      savedLabel = 'Your Calendar has a newer version of this event.';
-    } else if (invitation.saved.trashed) {
+    if (invitation.saved.trashed) {
       savedLabel = 'In Calendar Trash.';
+    } else if (invitation.state === 'outdated') {
+      savedLabel = 'Your Calendar has a newer version of this event.';
     } else {
       savedLabel = 'In your Calendar.';
     }
@@ -528,6 +527,7 @@ export function InviteCard({
   const decisionRef = useRef<HTMLParagraphElement>(null);
   const returnFocusAfterProposeRef = useRef(false);
   const focusDecisionRef = useRef(false);
+  const focusEditRSVPAfterDeclineRef = useRef(false);
 
   const [proposing, setProposing] = useState(false);
   const [declining, setDeclining] = useState(false);
@@ -608,6 +608,13 @@ export function InviteCard({
   const showDeclineForm = declining && state.canDeclineCounter;
   const showRSVPDeclinePanel = decliningRSVP && state.canDecline;
 
+  useLayoutEffect(() => {
+    if (focusEditRSVPAfterDeclineRef.current && state.answered && !showRSVPDeclinePanel && !editingRSVP) {
+      focusEditRSVPAfterDeclineRef.current = false;
+      editRSVPButtonRef.current?.focus();
+    }
+  }, [state.answered, showRSVPDeclinePanel, editingRSVP]);
+
   function closeRSVPDeclinePanel(returnFocus = false) {
     setDecliningRSVP(false);
     setShowRSVPDeclineNote(false);
@@ -628,6 +635,7 @@ export function InviteCard({
       },
       {
         onSuccess: () => {
+          focusEditRSVPAfterDeclineRef.current = true;
           setEditingRSVP(false);
           closeRSVPDeclinePanel(false);
         },
@@ -646,14 +654,11 @@ export function InviteCard({
     if (status === 'declined') {
       if (!state.canDecline) return;
       setProposing(false);
-      setDecliningRSVP((open) => {
-        if (open) {
-          setShowRSVPDeclineNote(false);
-          setRsvpDeclineNote('');
-          return false;
-        }
-        return true;
-      });
+      if (decliningRSVP) {
+        closeRSVPDeclinePanel(false);
+      } else {
+        setDecliningRSVP(true);
+      }
       return;
     }
     if (!state.canAnswer) return;
@@ -1015,12 +1020,12 @@ export function InviteCard({
                       data-testid="mail-invite-edit-rsvp"
                       disabled={pending}
                       onClick={() => {
-                        setEditingRSVP((open) => {
-                          if (open) {
-                            closeRSVPDeclinePanel(false);
-                          }
-                          return !open;
-                        });
+                        if (editingRSVP) {
+                          setEditingRSVP(false);
+                          closeRSVPDeclinePanel(false);
+                        } else {
+                          setEditingRSVP(true);
+                        }
                         if (proposing) setProposing(false);
                       }}
                     >
