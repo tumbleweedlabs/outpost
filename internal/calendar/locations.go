@@ -592,6 +592,8 @@ func (s *Service) RetrieveLocation(ctx context.Context, workspaceID string, para
 	})
 	if err != nil {
 		switch {
+		case errors.Is(err, locationlookup.ErrInvalidPlaceID):
+			return LocationRetrieveResult{}, httpx.NewProblem(422, "invalid_place_id", "Supply a valid place_id.")
 		case errors.Is(err, locationlookup.ErrProviderMismatch):
 			return LocationRetrieveResult{}, httpx.NewProblem(422, "location_provider_mismatch", err.Error())
 		case errors.Is(err, locationlookup.ErrRetrieveNotSupported):
@@ -655,6 +657,8 @@ func classifyOutsideLocationLogReason(err error) string {
 		return "unauthorized"
 	case errors.Is(err, locationlookup.ErrEndpointStatus):
 		return "endpoint_error"
+	case errors.Is(err, locationlookup.ErrInvalidPlaceID):
+		return "invalid_place_id"
 	case errors.Is(err, locationlookup.ErrInvalidResponse):
 		return "invalid_response"
 	case errors.Is(err, locationlookup.ErrNotConfigured):

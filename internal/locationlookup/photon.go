@@ -19,13 +19,6 @@ const (
 	// PhotonPublicBaseURL is the fixed HTTPS endpoint for Photon (Public).
 	// Production code never accepts a test-only URL override or policy bypass.
 	PhotonPublicBaseURL = "https://photon.komoot.io"
-
-	photonMaxResponseBytes = 1 << 20 // 1 MiB
-	photonSuggestTimeout   = 4 * time.Second
-	photonProbeTimeout     = 8 * time.Second
-	photonDefaultLimit     = 8
-	photonMaxLimit         = 15
-	photonUserAgent        = "Outpost"
 )
 
 type photonProvider struct {
@@ -37,7 +30,7 @@ type photonProvider struct {
 
 func newPhotonProvider(id config.LocationLookupProvider, baseURL string, client *http.Client, timeout time.Duration) *photonProvider {
 	if timeout <= 0 {
-		timeout = photonSuggestTimeout
+		timeout = defaultSuggestTimeout
 	}
 	return &photonProvider{
 		id:      id,
@@ -85,10 +78,10 @@ func (p *photonProvider) Suggest(ctx context.Context, req SuggestRequest) ([]Sug
 	}
 	limit := req.Limit
 	if limit <= 0 {
-		limit = photonDefaultLimit
+		limit = defaultSuggestLimit
 	}
-	if limit > photonMaxLimit {
-		limit = photonMaxLimit
+	if limit > maxSuggestLimit {
+		limit = maxSuggestLimit
 	}
 
 	targetURL, err := p.buildSuggestURL(query, limit)
@@ -104,7 +97,7 @@ func (p *photonProvider) Suggest(ctx context.Context, req SuggestRequest) ([]Sug
 		return nil, ErrRequestFailed
 	}
 	httpReq.Header.Set("Accept", "application/json")
-	httpReq.Header.Set("User-Agent", photonUserAgent)
+	httpReq.Header.Set("User-Agent", providerUserAgent)
 
 	resp, err := p.client.Do(httpReq)
 	if err != nil {
@@ -124,11 +117,11 @@ func (p *photonProvider) Suggest(ctx context.Context, req SuggestRequest) ([]Sug
 		return nil, fmt.Errorf("%w (HTTP %d)", ErrEndpointStatus, resp.StatusCode)
 	}
 
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, photonMaxResponseBytes+1))
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes+1))
 	if err != nil {
 		return nil, ErrRequestFailed
 	}
-	if len(raw) > photonMaxResponseBytes {
+	if len(raw) > maxResponseBytes {
 		return nil, ErrInvalidResponse
 	}
 
