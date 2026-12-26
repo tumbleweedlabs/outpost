@@ -3238,6 +3238,23 @@
         ],
         "type": "object"
       },
+      "CalendarTitleLocationResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "location": {
+            "description": "Deterministically extracted place phrase from the event title, or omitted when no unambiguous place was detected.",
+            "type": "string"
+          },
+          "matched": {
+            "description": "True when a place phrase was extracted from the title.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "matched"
+        ],
+        "type": "object"
+      },
       "CalendarTrashItemResource": {
         "additionalProperties": false,
         "properties": {
@@ -10199,11 +10216,15 @@
             "type": "string"
           },
           "inferred": {
-            "description": "True when at least one field (date/time, url, or location) was inferred from the message.",
+            "description": "True when at least one field (date/time, url, location, or location_suggestion) was inferred from the message.",
             "type": "boolean"
           },
           "location": {
             "description": "Explicit labeled location line (Location:, Where:, Venue:), excluding values that only repeat url.",
+            "type": "string"
+          },
+          "location_suggestion": {
+            "description": "Subject-inferred place suggestion extracted deterministically when no explicit labeled Location:/Where:/Venue: body line exists. Clients present this as an opt-in suggestion chip rather than silently pre-filling location.",
             "type": "string"
           },
           "start": {
@@ -36321,6 +36342,180 @@
           }
         ],
         "summary": "Preview an iCalendar import",
+        "tags": [
+          "Calendar"
+        ]
+      }
+    },
+    "/api/v1/calendar/locations/from-title": {
+      "get": {
+        "description": "Runs Outpost's deterministic, Instance-only title-to-location parser (zero external calls, zero LLM) to spot unambiguous place phrases inside an event title so editors can offer an opt-in location chip.",
+        "operationId": "extractCalendarTitleLocation",
+        "parameters": [
+          {
+            "description": "Event title scanned deterministically on the Instance for an unambiguous place phrase.",
+            "explode": false,
+            "in": "query",
+            "name": "title",
+            "schema": {
+              "description": "Event title scanned deterministically on the Instance for an unambiguous place phrase.",
+              "maxLength": 512,
+              "type": "string"
+            }
+          },
+          {
+            "description": "Optional Calendar ID to verify Workspace ownership against.",
+            "explode": false,
+            "in": "query",
+            "name": "calendar_id",
+            "schema": {
+              "description": "Optional Calendar ID to verify Workspace ownership against.",
+              "maxLength": 64,
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CalendarTitleLocationResponse"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "412": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Precondition Failed"
+          },
+          "413": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Request Entity Too Large"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "428": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Precondition Required"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "hostSessionCookie": []
+          },
+          {
+            "sessionCookie": []
+          },
+          {
+            "oauthBearer": []
+          }
+        ],
+        "summary": "Extract a location suggestion from an event title",
         "tags": [
           "Calendar"
         ]

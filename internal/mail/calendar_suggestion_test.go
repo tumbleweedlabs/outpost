@@ -877,8 +877,73 @@ func TestCalendarSuggestionServiceTimezoneAndScoping(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetCalendarSuggestion (pref fallback): %v", err)
 	}
-	if gotPref.Start != "2026-12-15T07:00:00" || gotPref.End != "2026-12-15T08:30:00" || gotPref.Timezone != "America/Los_Angeles" || gotPref.URL != "https://meet.google.com/abc-defg-hij" || gotPref.URLKind != URLKindConferencing || gotPref.Location != "Room 204" || !gotPref.Inferred {
+	if gotPref.Start != "2026-12-15T07:00:00" || gotPref.End != "2026-12-15T08:30:00" || gotPref.Timezone != "America/Los_Angeles" || gotPref.URL != "https://meet.google.com/abc-defg-hij" || gotPref.URLKind != URLKindConferencing || gotPref.Location != "Room 204" || gotPref.LocationSuggestion != "" || !gotPref.Inferred {
 		t.Fatalf("unexpected pref fallback result: %+v", gotPref)
+	}
+
+	// 1b. Message with no explicit Location:/Where:/Venue: body line falls back to subject in location_suggestion.
+	msgSubjectLoc := id.MustNew(id.PrefixMessage)
+	rawSubjMsg := []byte("From: Sam <sam@example.test>\r\n" +
+		"To: alice@example.test\r\n" +
+		"Subject: Lunch at Tamarind Tree at 12:30\r\n" +
+		"Date: Wed, 09 Dec 2026 15:00:00 +0000\r\n" +
+		"Message-ID: <cal-sug-subj@example.test>\r\n" +
+		"Content-Type: text/plain; charset=utf-8\r\n\r\n" +
+		"See you tomorrow!\r\n")
+	subjBlobMeta, err := bs.Put(wsA, rawSubjMsg)
+	if err != nil {
+		t.Fatalf("BlobStore.Put subject msg: %v", err)
+	}
+	if err := store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
+		if err := q.UpsertMailBlob(ctx, sqlcgen.UpsertMailBlobParams{
+			WorkspaceID:     wsA,
+			Sha256:          subjBlobMeta.SHA256,
+			RawBytes:        subjBlobMeta.RawBytes,
+			CompressedBytes: subjBlobMeta.CompressedBytes,
+			LastAccessedAt:  nowStr,
+			CreatedAt:       nowStr,
+		}); err != nil {
+			return err
+		}
+		_, err := q.UpsertMailMessage(ctx, sqlcgen.UpsertMailMessageParams{
+			ID:                msgSubjectLoc,
+			WorkspaceID:       wsA,
+			MailAccountID:     acctA,
+			FolderID:          folderA,
+			Uidvalidity:       1,
+			Uid:               2,
+			MessageIDHeader:   "cal-sug-subj@example.test",
+			ReferencesJson:    "[]",
+			Subject:           "Lunch at Tamarind Tree at 12:30",
+			FromName:          "Sam",
+			FromAddress:       "sam@example.test",
+			FromJson:          `[{"name":"Sam","address":"sam@example.test"}]`,
+			ToJson:            `[{"address":"alice@example.test"}]`,
+			CcJson:            "[]",
+			BccJson:           "[]",
+			ReplyToJson:       "[]",
+			SentAt:            "2026-12-09T15:00:00Z",
+			ReceivedAt:        nowStr,
+			SizeBytes:         int64(len(rawSubjMsg)),
+			FlagsJson:         "[]",
+			BodyStructureJson: "{}",
+			AttachmentsJson:   "[]",
+			TextBody:          "See you tomorrow!",
+			RawBlobSha256:     subjBlobMeta.SHA256,
+			BodyFetched:       1,
+			CreatedAt:         nowStr,
+			UpdatedAt:         nowStr,
+		})
+		return err
+	}); err != nil {
+		t.Fatalf("seed subject fallback message: %v", err)
+	}
+	gotSubj, err := svc.GetCalendarSuggestion(ctx, wsA, msgSubjectLoc, "")
+	if err != nil {
+		t.Fatalf("GetCalendarSuggestion (subject fallback): %v", err)
+	}
+	if gotSubj.Location != "" || gotSubj.LocationSuggestion != "Tamarind Tree" || !gotSubj.Inferred {
+		t.Fatalf("subject fallback result = %+v, want location=\"\" location_suggestion=%q inferred=true", gotSubj, "Tamarind Tree")
 	}
 
 	// 2. Explicit query timezone overrides preference.
@@ -901,5 +966,132 @@ func TestCalendarSuggestionServiceTimezoneAndScoping(t *testing.T) {
 	// 4. Another Workspace gets ErrMessageNotFound.
 	if _, err := svc.GetCalendarSuggestion(ctx, wsB, msgA, "UTC"); !errors.Is(err, ErrMessageNotFound) {
 		t.Fatalf("cross-workspace error = %v, want ErrMessageNotFound", err)
+	}
+}
+
+func TestCalendarSuggestionSubjectLocationFallback(t *testing.T) {
+	t.Parallel()
+
+	anchor := time.Date(2026, time.December, 9, 15, 0, 0, 0, time.UTC)
+
+	tests := []struct {
+		name                   string
+		subject                string
+		textBody               string
+		htmlBody               string
+		wantLocation           string
+		wantLocationSuggestion string
+		wantInferred           bool
+	}{
+		{
+			name:                   "falls back to subject when body has no explicit location line",
+			subject:                "Coffee @ Victrola",
+			textBody:               "Are you free tomorrow at 10am?",
+			wantLocation:           "",
+			wantLocationSuggestion: "Victrola",
+			wantInferred:           true,
+		},
+		{
+			name:                   "subject-only place sets location_suggestion and inferred without pre-filling location",
+			subject:                "Re: Lunch at Tamarind Tree at 12:30",
+			textBody:               "Looking forward to catching up!",
+			wantLocation:           "",
+			wantLocationSuggestion: "Tamarind Tree",
+			wantInferred:           true,
+		},
+		{
+			name:                   "explicit Location body line wins and suppresses subject fallback",
+			subject:                "Coffee @ Victrola",
+			textBody:               "Location: Blue Bottle Coffee, 66 Mint St\nSee you at 10am!",
+			wantLocation:           "Blue Bottle Coffee, 66 Mint St",
+			wantLocationSuggestion: "",
+			wantInferred:           true,
+		},
+		{
+			name:                   "explicit Where body line wins and suppresses subject fallback",
+			subject:                "Lunch at Tamarind Tree",
+			textBody:               "Where: Pike Place Market",
+			wantLocation:           "Pike Place Market",
+			wantLocationSuggestion: "",
+			wantInferred:           true,
+		},
+		{
+			name:                   "explicit Venue body line wins and suppresses subject fallback",
+			subject:                "Dinner in Ballard",
+			textBody:               "Venue: Grand Ballroom, 100 Market St",
+			wantLocation:           "Grand Ballroom, 100 Market St",
+			wantLocationSuggestion: "",
+			wantInferred:           true,
+		},
+		{
+			name:                   "explicit HTML Location wins and suppresses subject fallback",
+			subject:                "Coffee @ Victrola",
+			textBody:               "",
+			htmlBody:               `<p><strong>Location:</strong> Studio 5</p>`,
+			wantLocation:           "Studio 5",
+			wantLocationSuggestion: "",
+			wantInferred:           true,
+		},
+		{
+			name:                   "explicit URL-only Location body line still suppresses subject fallback",
+			subject:                "Coffee @ Victrola",
+			textBody:               "Location: https://zoom.us/j/123456789\nSee you soon!",
+			wantLocation:           "",
+			wantLocationSuggestion: "",
+			wantInferred:           true,
+		},
+		{
+			name:                   "non-place subject with clock time infers time only and leaves locations empty",
+			subject:                "Look at Q4 budget at 3pm",
+			textBody:               "Just checking in.",
+			wantLocation:           "",
+			wantLocationSuggestion: "",
+			wantInferred:           true,
+		},
+		{
+			name:                   "non-place idiom subject leaves both location and location_suggestion empty",
+			subject:                "Look at Q4 budget",
+			textBody:               "Just checking in.",
+			wantLocation:           "",
+			wantLocationSuggestion: "",
+			wantInferred:           false,
+		},
+		{
+			name:                   "email address in subject does not populate location_suggestion",
+			subject:                "Follow up at alice@example.com",
+			textBody:               "Thanks!",
+			wantLocation:           "",
+			wantLocationSuggestion: "",
+			wantInferred:           false,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got := extractCalendarSuggestion(calendarSuggestionInput{
+				Subject:  tc.subject,
+				TextBody: tc.textBody,
+				HTMLBody: tc.htmlBody,
+				Anchor:   anchor,
+				ZoneName: "UTC",
+				Zone:     time.UTC,
+			})
+			if got.Location != tc.wantLocation || got.LocationSuggestion != tc.wantLocationSuggestion || got.Inferred != tc.wantInferred {
+				t.Fatalf("got location=%q location_suggestion=%q inferred=%v, want location=%q location_suggestion=%q inferred=%v",
+					got.Location, got.LocationSuggestion, got.Inferred,
+					tc.wantLocation, tc.wantLocationSuggestion, tc.wantInferred)
+			}
+			rawJSON, err := json.Marshal(got)
+			if err != nil {
+				t.Fatalf("marshal: %v", err)
+			}
+			if tc.wantLocationSuggestion != "" && !strings.Contains(string(rawJSON), `"location_suggestion"`) {
+				t.Fatalf("expected location_suggestion key in JSON: %s", string(rawJSON))
+			}
+			if tc.wantLocation == "" && strings.Contains(string(rawJSON), `"location":`) {
+				t.Fatalf("expected location key omitted when only subject fallback matched: %s", string(rawJSON))
+			}
+		})
 	}
 }
