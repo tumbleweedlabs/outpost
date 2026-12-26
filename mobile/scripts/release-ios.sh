@@ -346,10 +346,11 @@ cat >"$EXPORT_OPTIONS_PLIST" <<EOF
 EOF
 
 # Do not pass `OTHER_CODE_SIGN_FLAGS=--keychain $KEYCHAIN_PATH` to `xcodebuild archive`:
-# `security list-keychains` above already places `$KEYCHAIN_PATH` first in the user search
-# list (so CI runners find Apple Distribution immediately), while local developer Macs that
-# also hold an Apple Development cert in login.keychain-db can complete automatic archiving
-# before `-exportArchive` re-signs with Apple Distribution from `$KEYCHAIN_PATH`.
+# `--keychain` restricts `codesign` strictly to that single keychain file, which blocks
+# automatic archiving whenever Xcode selects an `Apple Development` cert from another
+# keychain (such as a local Mac's `login.keychain-db`). `security list-keychains` above
+# already puts `$KEYCHAIN_PATH` first in the user search list so `-exportArchive` finds
+# `Apple Distribution` cleanly without blocking `archive`.
 xcodebuild archive \
   -workspace "$MOBILE_DIR/ios/${PROJECT_NAME}.xcworkspace" \
   -scheme "$PROJECT_NAME" \

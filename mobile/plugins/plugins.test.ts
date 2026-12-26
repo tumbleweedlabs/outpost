@@ -392,6 +392,7 @@ describe('iOS identity entitlements and test-only helper target plugin', () => {
     );
 
     const infoPlist = applyIosIdentityInfoPlist({}, dev);
+    expect(infoPlist.ITSAppUsesNonExemptEncryption).toBe(false);
     expect(infoPlist.OutpostOAuthClientId).toBe('outpost-mobile');
     expect(infoPlist.OutpostOAuthRedirectUri).toBe('com.tumbleweedlabs.outpost.dev:/oauth/callback');
     expect(infoPlist.OutpostAppGroup).toBe('group.com.tumbleweedlabs.outpost.dev');

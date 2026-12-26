@@ -1342,6 +1342,26 @@ describe('mobile/scripts/check-prebuilt-manifest.mjs', () => {
         true,
       );
 
+      // Reject mismatched (e.g. dev) NSExtensionFileProviderDocumentGroup in a production build.
+      fs.writeFileSync(
+        path.join(iosDir, 'OutpostFileProvider', 'Info.plist'),
+        buildValidFileProviderInfoPlistXml({
+          documentGroup: 'group.com.tumbleweedlabs.outpost.dev',
+        }),
+      );
+      const wrongDocGroupErrors = validatePrebuiltIosDir({
+        iosDir,
+        identity: allEnabledIdentity,
+        requireTeamId: true,
+      });
+      expect(
+        wrongDocGroupErrors.some(
+          (e) =>
+            e.includes('NSExtensionFileProviderDocumentGroup') &&
+            e.includes('group.com.tumbleweedlabs.outpost.dev'),
+        ),
+      ).toBe(true);
+
       // Reject missing ITSAppUsesNonExemptEncryption in main app Info.plist.
       const mainInfoPath = path.join(iosDir, 'Outpost', 'Info.plist');
       const mainWithoutCompliance = fs
