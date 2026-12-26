@@ -172,9 +172,13 @@ func (s *Service) sendGooglePush(ctx context.Context, session *Session, collecti
 		}
 		local := push.Ical
 		deleting := push.Op == PushDelete
+		writeOpts := providersync.GoogleWriteOptions{
+			SuppressUpdates: !push.Notify,
+			AttendeeComment: push.Comment,
+		}
 		var rejected providersync.RejectedError
 		send := func() error {
-			steps, err := providersync.PlanGoogleWrite(pieces, push.Href, local, deleting, defaults, info.account)
+			steps, err := providersync.PlanGoogleWriteWithOptions(pieces, push.Href, local, deleting, defaults, info.account, writeOpts)
 			if err != nil && !errors.Is(err, providersync.ErrPrecondition) && !errors.As(err, &rejected) {
 				err = providersync.RejectedError{Message: err.Error()}
 			}
@@ -182,7 +186,7 @@ func (s *Service) sendGooglePush(ctx context.Context, session *Session, collecti
 				return err
 			}
 			var stepped bool
-			pieces, stepped, err = client.ApplyGoogleSteps(ctx, collection.Href, pieces, steps)
+			pieces, stepped, err = client.ApplyGoogleStepsWithOptions(ctx, collection.Href, pieces, steps, writeOpts)
 			progress = progress || stepped
 			return err
 		}
@@ -209,7 +213,7 @@ func (s *Service) sendGooglePush(ctx context.Context, session *Session, collecti
 			return finish(err)
 		}
 		pieces = remote
-		if steps, err := providersync.PlanGoogleWrite(pieces, push.Href, local, deleting, defaults, info.account); err == nil && len(steps) == 0 {
+		if steps, err := providersync.PlanGoogleWriteWithOptions(pieces, push.Href, local, deleting, defaults, info.account, writeOpts); err == nil && len(steps) == 0 {
 			return finish(nil) // Google already has the change.
 		}
 		if errors.Is(sendErr, providersync.ErrPrecondition) && current && !replanned && etagOf(object(pieces)) == before && before != "" {

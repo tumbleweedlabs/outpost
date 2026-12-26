@@ -16,7 +16,21 @@ import (
 
 // Writes ask Google to send its usual invitations, updates and
 // cancellations to the attendees, as Google Calendar itself does.
-const googleSendUpdates = "all"
+const (
+	googleSendUpdatesAll  = "all"
+	googleSendUpdatesNone = "none"
+)
+
+// GoogleWriteOptions configures optional delivery flags for a Google Calendar
+// write. Its zero value preserves Google's default update notifications
+// (sendUpdates=all) and omits any attendee comment.
+type GoogleWriteOptions struct {
+	// SuppressUpdates sends sendUpdates=none instead of sendUpdates=all.
+	SuppressUpdates bool
+	// AttendeeComment sets the synced account's attendees[].comment field when
+	// answering an invitation.
+	AttendeeComment string
+}
 
 // googleRejection is the body of a Google API error.
 type googleRejection struct {
@@ -144,7 +158,12 @@ func googleWriteStatus(status int, deleting bool, rejection googleRejection) err
 	return RejectedError{Status: status, Message: message}
 }
 
-func eventQuery() url.Values { return url.Values{"sendUpdates": {googleSendUpdates}} }
+func eventQuery(suppressUpdates bool) url.Values {
+	if suppressUpdates {
+		return url.Values{"sendUpdates": {googleSendUpdatesNone}}
+	}
+	return url.Values{"sendUpdates": {googleSendUpdatesAll}}
+}
 
 func (c *GoogleClient) eventHref(calendarHref, eventID string) string {
 	return calendarHref + "/events/" + url.PathEscape(eventID)
@@ -152,23 +171,35 @@ func (c *GoogleClient) eventHref(calendarHref, eventID string) string {
 
 // InsertEvent creates an event and returns Google's copy.
 func (c *GoogleClient) InsertEvent(ctx context.Context, calendarHref string, body map[string]any) (GoogleEvent, error) {
+	return c.insertEvent(ctx, calendarHref, body, false)
+}
+
+func (c *GoogleClient) insertEvent(ctx context.Context, calendarHref string, body map[string]any, suppressUpdates bool) (GoogleEvent, error) {
 	var event GoogleEvent
-	err := c.write(ctx, http.MethodPost, calendarHref+"/events", eventQuery(), "", body, &event)
+	err := c.write(ctx, http.MethodPost, calendarHref+"/events", eventQuery(suppressUpdates), "", body, &event)
 	return event, err
 }
 
 // PatchEvent changes the fields in body if the event still has etag, and
 // returns Google's copy. Fields body leaves out keep their value on Google.
 func (c *GoogleClient) PatchEvent(ctx context.Context, calendarHref, eventID, etag string, body map[string]any) (GoogleEvent, error) {
+	return c.patchEvent(ctx, calendarHref, eventID, etag, body, false)
+}
+
+func (c *GoogleClient) patchEvent(ctx context.Context, calendarHref, eventID, etag string, body map[string]any, suppressUpdates bool) (GoogleEvent, error) {
 	var event GoogleEvent
-	err := c.write(ctx, http.MethodPatch, c.eventHref(calendarHref, eventID), eventQuery(), etag, body, &event)
+	err := c.write(ctx, http.MethodPatch, c.eventHref(calendarHref, eventID), eventQuery(suppressUpdates), etag, body, &event)
 	return event, err
 }
 
 // DeleteEvent deletes an event, or cancels one instance of a series, if it
 // still has etag.
 func (c *GoogleClient) DeleteEvent(ctx context.Context, calendarHref, eventID, etag string) error {
-	return c.write(ctx, http.MethodDelete, c.eventHref(calendarHref, eventID), eventQuery(), etag, nil, nil)
+	return c.deleteEvent(ctx, calendarHref, eventID, etag, false)
+}
+
+func (c *GoogleClient) deleteEvent(ctx context.Context, calendarHref, eventID, etag string, suppressUpdates bool) error {
+	return c.write(ctx, http.MethodDelete, c.eventHref(calendarHref, eventID), eventQuery(suppressUpdates), etag, nil, nil)
 }
 
 // Event reads one event, including a cancelled one. It returns nil when

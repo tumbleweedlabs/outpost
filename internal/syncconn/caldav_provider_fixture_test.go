@@ -61,8 +61,8 @@ type davProviderRequest struct {
 
 // davProviderWrite is one PUT or DELETE as the provider received it.
 type davProviderWrite struct {
-	Method, Member, IfMatch, IfNoneMatch, ContentType, Body string
-	Status                                                  int
+	Method, Member, IfMatch, IfNoneMatch, ContentType, ScheduleReply, Body string
+	Status                                                                 int
 }
 
 type davProviderCollection struct {
@@ -360,7 +360,8 @@ func (p *davProvider) write(w http.ResponseWriter, req *http.Request, body strin
 	}
 	slug, member, _ := strings.Cut(strings.TrimPrefix(req.URL.Path, home), "/")
 	record := davProviderWrite{Method: req.Method, Member: member, IfMatch: req.Header.Get("If-Match"),
-		IfNoneMatch: req.Header.Get("If-None-Match"), ContentType: req.Header.Get("Content-Type"), Body: body}
+		IfNoneMatch: req.Header.Get("If-None-Match"), ContentType: req.Header.Get("Content-Type"),
+		ScheduleReply: req.Header.Get("Schedule-Reply"), Body: body}
 	reply := func(status int) {
 		record.Status = status
 		p.writes = append(p.writes, record)

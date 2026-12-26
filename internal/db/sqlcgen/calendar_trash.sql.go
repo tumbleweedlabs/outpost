@@ -295,6 +295,66 @@ func (q *Queries) FindFallbackWritableCalendar(ctx context.Context, workspaceID 
 	return i, err
 }
 
+const findTrashedDeclinedEventByCalendarUID = `-- name: FindTrashedDeclinedEventByCalendarUID :one
+SELECT id, workspace_id, calendar_id, original_calendar_id, calendar_name, calendar_color, calendar_trash_id, uid, dav_name, ical, summary, starts_at, unresolved_start_zone, ends_at, unresolved_end_zone, editable_start, recurring, email_link_json, invitation_json, deleted_at, trash_kind, parent_event_id, recurrence_id, recurrence_meta_json, trash_reason, cancelled_at
+FROM calendar_event_trash
+WHERE workspace_id = ?1
+  AND calendar_id = ?2
+  AND uid = ?3
+  AND trash_kind = 'event'
+  AND trash_reason = 'decline'
+  AND calendar_trash_id IS NULL
+  AND deleted_at > ?4
+ORDER BY deleted_at DESC, id DESC
+LIMIT 1
+`
+
+type FindTrashedDeclinedEventByCalendarUIDParams struct {
+	WorkspaceID string         `json:"workspace_id"`
+	CalendarID  sql.NullString `json:"calendar_id"`
+	Uid         string         `json:"uid"`
+	Cutoff      string         `json:"cutoff"`
+}
+
+func (q *Queries) FindTrashedDeclinedEventByCalendarUID(ctx context.Context, arg FindTrashedDeclinedEventByCalendarUIDParams) (CalendarEventTrash, error) {
+	row := q.db.QueryRowContext(ctx, findTrashedDeclinedEventByCalendarUID,
+		arg.WorkspaceID,
+		arg.CalendarID,
+		arg.Uid,
+		arg.Cutoff,
+	)
+	var i CalendarEventTrash
+	err := row.Scan(
+		&i.ID,
+		&i.WorkspaceID,
+		&i.CalendarID,
+		&i.OriginalCalendarID,
+		&i.CalendarName,
+		&i.CalendarColor,
+		&i.CalendarTrashID,
+		&i.Uid,
+		&i.DavName,
+		&i.Ical,
+		&i.Summary,
+		&i.StartsAt,
+		&i.UnresolvedStartZone,
+		&i.EndsAt,
+		&i.UnresolvedEndZone,
+		&i.EditableStart,
+		&i.Recurring,
+		&i.EmailLinkJson,
+		&i.InvitationJson,
+		&i.DeletedAt,
+		&i.TrashKind,
+		&i.ParentEventID,
+		&i.RecurrenceID,
+		&i.RecurrenceMetaJson,
+		&i.TrashReason,
+		&i.CancelledAt,
+	)
+	return i, err
+}
+
 const getCalendarEventInvitationRaw = `-- name: GetCalendarEventInvitationRaw :one
 SELECT event_id, workspace_id, mail_account_id, attendee_address, message_id_header, references_json, created_at, updated_at FROM calendar_event_invitations
 WHERE workspace_id = ? AND event_id = ?
@@ -524,6 +584,64 @@ func (q *Queries) GetCalendarTrash(ctx context.Context, arg GetCalendarTrashPara
 		&i.DavOrder,
 		&i.DeletedAt,
 		&i.EventCount,
+	)
+	return i, err
+}
+
+const getTrashedDeclinedEventByID = `-- name: GetTrashedDeclinedEventByID :one
+SELECT id, workspace_id, calendar_id, original_calendar_id, calendar_name, calendar_color, calendar_trash_id, uid, dav_name, ical, summary, starts_at, unresolved_start_zone, ends_at, unresolved_end_zone, editable_start, recurring, email_link_json, invitation_json, deleted_at, trash_kind, parent_event_id, recurrence_id, recurrence_meta_json, trash_reason, cancelled_at
+FROM calendar_event_trash
+WHERE workspace_id = ?1
+  AND id = ?2
+  AND calendar_id = ?3
+  AND trash_kind = 'event'
+  AND trash_reason = 'decline'
+  AND calendar_trash_id IS NULL
+  AND deleted_at > ?4
+`
+
+type GetTrashedDeclinedEventByIDParams struct {
+	WorkspaceID string         `json:"workspace_id"`
+	ID          string         `json:"id"`
+	CalendarID  sql.NullString `json:"calendar_id"`
+	Cutoff      string         `json:"cutoff"`
+}
+
+func (q *Queries) GetTrashedDeclinedEventByID(ctx context.Context, arg GetTrashedDeclinedEventByIDParams) (CalendarEventTrash, error) {
+	row := q.db.QueryRowContext(ctx, getTrashedDeclinedEventByID,
+		arg.WorkspaceID,
+		arg.ID,
+		arg.CalendarID,
+		arg.Cutoff,
+	)
+	var i CalendarEventTrash
+	err := row.Scan(
+		&i.ID,
+		&i.WorkspaceID,
+		&i.CalendarID,
+		&i.OriginalCalendarID,
+		&i.CalendarName,
+		&i.CalendarColor,
+		&i.CalendarTrashID,
+		&i.Uid,
+		&i.DavName,
+		&i.Ical,
+		&i.Summary,
+		&i.StartsAt,
+		&i.UnresolvedStartZone,
+		&i.EndsAt,
+		&i.UnresolvedEndZone,
+		&i.EditableStart,
+		&i.Recurring,
+		&i.EmailLinkJson,
+		&i.InvitationJson,
+		&i.DeletedAt,
+		&i.TrashKind,
+		&i.ParentEventID,
+		&i.RecurrenceID,
+		&i.RecurrenceMetaJson,
+		&i.TrashReason,
+		&i.CancelledAt,
 	)
 	return i, err
 }

@@ -29,6 +29,9 @@ type outboxCall struct {
 	calendarID string
 	eventID    string
 	summary    string
+	notify     bool
+	comment    string
+	toTrash    bool
 }
 
 type recordingOutbox struct {
@@ -43,11 +46,38 @@ type recordingOutbox struct {
 func (o *recordingOutbox) OnEventUpsertTx(_ context.Context, _ *sqlcgen.Queries, event sqlcgen.CalendarEvent) error {
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	o.calls = append(o.calls, outboxCall{op: "upsert", calendarID: event.CalendarID, eventID: event.ID, summary: event.Summary})
+	o.calls = append(o.calls, outboxCall{op: "upsert", calendarID: event.CalendarID, eventID: event.ID, summary: event.Summary, notify: true})
 	if o.failOnUpsert != nil {
 		return o.failOnUpsert(event)
 	}
 	return o.upsertErr
+}
+
+func (o *recordingOutbox) OnEventDeclineTx(_ context.Context, _ *sqlcgen.Queries, event sqlcgen.CalendarEvent, opts calendar.EventDeclinePushOptions) error {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.calls = append(o.calls, outboxCall{
+		op: "decline", calendarID: event.CalendarID, eventID: event.ID, summary: event.Summary,
+		notify: opts.Notify, comment: opts.Comment, toTrash: opts.ToTrash,
+	})
+	if o.failOnUpsert != nil {
+		return o.failOnUpsert(event)
+	}
+	return o.upsertErr
+}
+
+func (o *recordingOutbox) OnEventTrashDeclinedLocalTx(_ context.Context, _ *sqlcgen.Queries, event sqlcgen.CalendarEvent) error {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.calls = append(o.calls, outboxCall{op: "trash_declined_local", calendarID: event.CalendarID, eventID: event.ID, summary: event.Summary})
+	return nil
+}
+
+func (o *recordingOutbox) OnEventRestoreDeclinedTx(_ context.Context, _ *sqlcgen.Queries, trashID string, restored sqlcgen.CalendarEvent) error {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.calls = append(o.calls, outboxCall{op: "restore_declined", calendarID: restored.CalendarID, eventID: restored.ID, summary: trashID})
+	return nil
 }
 
 func (o *recordingOutbox) OnEventDeleteTx(_ context.Context, _ *sqlcgen.Queries, event sqlcgen.CalendarEvent) error {

@@ -281,11 +281,13 @@ SELECT * FROM dav_pushes WHERE collection_id = sqlc.arg(collection_id) AND item_
 
 -- name: UpsertDAVPush :exec
 INSERT INTO dav_pushes (collection_id, href, workspace_id, connection_id, item_kind, event_id, op, base_etag, ical, summary,
-    next_attempt_at, updated_at)
+    notify, comment, is_decline, next_attempt_at, updated_at)
 VALUES (sqlc.arg(collection_id), sqlc.arg(href), sqlc.arg(workspace_id), sqlc.arg(connection_id), sqlc.arg(item_kind), sqlc.arg(event_id),
-    sqlc.arg(op), sqlc.arg(base_etag), sqlc.arg(ical), sqlc.arg(summary), sqlc.arg(now), sqlc.arg(now))
+    sqlc.arg(op), sqlc.arg(base_etag), sqlc.arg(ical), sqlc.arg(summary),
+    sqlc.arg(notify), sqlc.arg(comment), sqlc.arg(is_decline), sqlc.arg(now), sqlc.arg(now))
 ON CONFLICT (collection_id, href) DO UPDATE SET item_kind = excluded.item_kind, event_id = excluded.event_id, op = excluded.op, ical = excluded.ical,
-    summary = excluded.summary, revision = dav_pushes.revision + 1, attempts = 0, overrides = 0, error = '',
+    summary = excluded.summary, notify = excluded.notify, comment = excluded.comment, is_decline = excluded.is_decline,
+    revision = dav_pushes.revision + 1, attempts = 0, overrides = 0, error = '',
     next_attempt_at = excluded.next_attempt_at, updated_at = excluded.updated_at;
 
 -- Contacts go before Contact Groups, so a group's new members exist on the
@@ -378,12 +380,45 @@ UPDATE dav_pushes SET base_etag = sqlc.arg(base_etag), overrides = overrides + 1
     next_attempt_at = sqlc.arg(now)
 WHERE collection_id = sqlc.arg(collection_id) AND href = sqlc.arg(href) RETURNING overrides;
 
+-- RebaseDeclineDAVPush re-targets an in-flight decline push onto a newer
+-- provider version (after a 412 or incoming organizer edit), preserving
+-- notify, comment, and is_decline durably across retries and restarts.
+-- name: RebaseDeclineDAVPush :one
+UPDATE dav_pushes
+SET base_etag = sqlc.arg(base_etag),
+    ical = sqlc.arg(ical),
+    summary = sqlc.arg(summary),
+    overrides = overrides + 1,
+    attempts = 0,
+    error = '',
+    next_attempt_at = sqlc.arg(now),
+    updated_at = sqlc.arg(now)
+WHERE collection_id = sqlc.arg(collection_id) AND href = sqlc.arg(href)
+RETURNING overrides;
+
+-- name: UpdateDAVPushEventID :exec
+UPDATE dav_pushes SET event_id = sqlc.arg(new_event_id)
+WHERE collection_id = sqlc.arg(collection_id) AND event_id = sqlc.arg(old_event_id) AND item_kind = 'event';
+
 -- name: DeleteCollectionConflicts :exec
 DELETE FROM sync_conflicts WHERE collection_id = ?;
 
 -- name: UpsertDAVObject :exec
-INSERT INTO dav_objects (collection_id, href, etag, kind, event_id) VALUES (?, ?, ?, ?, ?)
-ON CONFLICT (collection_id, href) DO UPDATE SET etag = excluded.etag, kind = excluded.kind, event_id = excluded.event_id;
+INSERT INTO dav_objects (collection_id, href, etag, kind, event_id, trash_event_id) VALUES (?, ?, ?, ?, ?, ?)
+ON CONFLICT (collection_id, href) DO UPDATE SET etag = excluded.etag, kind = excluded.kind, event_id = excluded.event_id,
+    trash_event_id = excluded.trash_event_id;
+
+-- name: LinkDAVObjectTrash :exec
+UPDATE dav_objects SET trash_event_id = sqlc.arg(trash_event_id)
+WHERE collection_id = sqlc.arg(collection_id) AND href = sqlc.arg(href);
+
+-- name: RelinkDAVObjectFromTrash :execrows
+UPDATE dav_objects SET event_id = sqlc.arg(event_id), trash_event_id = NULL
+WHERE collection_id = sqlc.arg(collection_id) AND trash_event_id = sqlc.arg(trash_event_id) AND kind = 'event';
+
+-- name: RelinkDAVObjectByHref :execrows
+UPDATE dav_objects SET event_id = sqlc.arg(event_id), trash_event_id = NULL
+WHERE collection_id = sqlc.arg(collection_id) AND href = sqlc.arg(href) AND kind = 'event' AND event_id IS NULL;
 
 -- name: DeleteDAVObject :exec
 DELETE FROM dav_objects WHERE collection_id = ? AND href = ?;

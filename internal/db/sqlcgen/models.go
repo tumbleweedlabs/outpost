@@ -445,6 +445,7 @@ type DavObject struct {
 	Etag         string         `json:"etag"`
 	Kind         string         `json:"kind"`
 	EventID      sql.NullString `json:"event_id"`
+	TrashEventID sql.NullString `json:"trash_event_id"`
 }
 
 type DavPrincipal struct {
@@ -470,6 +471,9 @@ type DavPush struct {
 	Overrides     int64  `json:"overrides"`
 	ItemKind      string `json:"item_kind"`
 	CreateSent    bool   `json:"create_sent"`
+	Notify        bool   `json:"notify"`
+	Comment       string `json:"comment"`
+	IsDecline     bool   `json:"is_decline"`
 }
 
 type DriveFolderLayout struct {

@@ -102,6 +102,7 @@ type GoogleAttendee struct {
 	Email          string `json:"email,omitempty"`
 	DisplayName    string `json:"displayName,omitempty"`
 	ResponseStatus string `json:"responseStatus,omitempty"`
+	Comment        string `json:"comment,omitempty"`
 	Optional       bool   `json:"optional,omitempty"`
 	Resource       bool   `json:"resource,omitempty"`
 	Self           bool   `json:"self,omitempty"`

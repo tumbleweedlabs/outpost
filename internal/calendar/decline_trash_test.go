@@ -516,43 +516,81 @@ func TestSyncedCalendarDeclineStaysLiveWithoutUpstreamDelete(t *testing.T) {
 	}
 	h.outbox.reset()
 
-	// Respond declined on synced calendar -> stays live, queues upsert, zero upstream deletes!
+	// 1. Respond declined on synced Received Invitation -> moves to Trash with
+	// trash_reason='decline', queues decline push with notify+comment+toTrash,
+	// and never triggers upstream delete.
 	detail, _, err := h.svc.RespondToEventWithOptions(ctx, h.principal, calendar.OriginInvitation(), row.ID, calendar.CollectionETag(row.ID, row.Version), calendar.ParticipationDeclined, calendar.EventScope{}, calendar.RespondEventOptions{
 		Decline: calendar.DeclineOptions{Supplied: true, Notify: boolPtr(true), Comment: "Busy"},
 	})
 	if err != nil {
 		t.Fatalf("synced RespondToEventWithOptions: %v", err)
 	}
-	if detail.Participation != calendar.ParticipationDeclined || detail.TrashID != "" {
-		t.Fatalf("synced decline = part:%q trashID:%q, want declined/empty", detail.Participation, detail.TrashID)
+	if detail.Participation != calendar.ParticipationDeclined || detail.TrashID != row.ID {
+		t.Fatalf("synced decline = part:%q trashID:%q, want declined/%q", detail.Participation, detail.TrashID, row.ID)
 	}
-	if _, err := h.svc.GetEvent(ctx, wsID, row.ID, ""); err != nil {
-		t.Fatalf("synced event should stay live in #1428: %v", err)
+	if _, err := h.svc.GetEvent(ctx, wsID, row.ID, ""); err == nil {
+		t.Fatalf("synced declined event should have moved out of live calendar_events")
 	}
-	for _, c := range h.outbox.snapshot() {
-		if c.op == "delete" {
-			t.Fatalf("synced decline triggered unintended upstream delete: %+v", c)
-		}
+	calls := h.outbox.snapshot()
+	if len(calls) != 1 || calls[0].op != "decline" || !calls[0].notify || calls[0].comment != "Busy" || !calls[0].toTrash {
+		t.Fatalf("outbox calls after synced decline = %+v", calls)
+	}
+	trashed, err := h.store.Queries().GetCalendarEventTrash(ctx, sqlcgen.GetCalendarEventTrashParams{
+		WorkspaceID: wsID, ID: row.ID, Cutoff: "2000-01-01T00:00:00Z",
+	})
+	if err != nil || trashed.TrashReason != calendar.TrashReasonDecline {
+		t.Fatalf("expected trashed declined row, got %+v err=%v", trashed, err)
 	}
 
-	// DELETE with decline options on synced calendar also triggers zero upstream deletes in #1428.
+	// 2. Restore whole-event synced declined invite -> keeps original UID, calls
+	// OnEventRestoreDeclinedTx, queues zero upstream push.
 	h.outbox.reset()
-	cur, _ := h.svc.GetEvent(ctx, wsID, row.ID, "")
-	if _, _, err := h.svc.DeleteEventWithOptions(ctx, h.principal, calendar.OriginUser(h.principal.UserID, calendar.InvitationOptions{}), row.ID, calendar.CollectionETag(cur.Row.ID, cur.Row.Version), calendar.EventScope{}, calendar.EventFollowActionKeep, calendar.DeleteEventOptions{
+	restored, err := h.svc.RestoreTrashEvent(ctx, h.principal, row.ID)
+	if err != nil {
+		t.Fatalf("RestoreTrashEvent(synced declined): %v", err)
+	}
+	if !restored.WasDeclined || restored.Row.Uid != row.Uid || restored.Participation != calendar.ParticipationDeclined {
+		t.Fatalf("restored synced declined = %+v", restored)
+	}
+	calls = h.outbox.snapshot()
+	if len(calls) != 1 || calls[0].op != "restore_declined" {
+		t.Fatalf("restore should only relink provider object without queuing push, got %+v", calls)
+	}
+
+	// 3. Plain DELETE of already-declined synced Received Invitation -> moves to
+	// Trash locally without queuing any upstream push or delete.
+	h.outbox.reset()
+	delRes, _, err := h.svc.DeleteEventWithOptions(ctx, h.principal, calendar.OriginUser(h.principal.UserID, calendar.InvitationOptions{}), restored.Row.ID, calendar.CollectionETag(restored.Row.ID, restored.Row.Version), calendar.EventScope{}, calendar.EventFollowActionKeep, calendar.DeleteEventOptions{})
+	if err != nil {
+		t.Fatalf("plain DELETE already-declined synced invite: %v", err)
+	}
+	if delRes.TrashID != restored.Row.ID {
+		t.Fatalf("expected TrashID=%q, got %q", restored.Row.ID, delRes.TrashID)
+	}
+	calls = h.outbox.snapshot()
+	if len(calls) != 1 || calls[0].op != "trash_declined_local" {
+		t.Fatalf("already-declined delete should queue zero upstream push/delete, got %+v", calls)
+	}
+
+	// 4. Restore again, then DELETE with decline options (notify=false) ->
+	// moves to Trash and queues decline push with notify=false, zero deletes.
+	restored2, err := h.svc.RestoreTrashEvent(ctx, h.principal, restored.Row.ID)
+	if err != nil {
+		t.Fatalf("second RestoreTrashEvent: %v", err)
+	}
+	h.outbox.reset()
+	delDecline, _, err := h.svc.DeleteEventWithOptions(ctx, h.principal, calendar.OriginUser(h.principal.UserID, calendar.InvitationOptions{}), restored2.Row.ID, calendar.CollectionETag(restored2.Row.ID, restored2.Row.Version), calendar.EventScope{}, calendar.EventFollowActionKeep, calendar.DeleteEventOptions{
 		Decline: calendar.DeclineOptions{Supplied: true, Notify: boolPtr(false)},
-	}); err != nil {
+	})
+	if err != nil {
 		t.Fatalf("synced DELETE with decline options: %v", err)
 	}
-	for _, c := range h.outbox.snapshot() {
-		if c.op == "delete" {
-			t.Fatalf("synced DELETE with decline options triggered unintended upstream delete: %+v", c)
-		}
+	if delDecline.TrashID != restored2.Row.ID {
+		t.Fatalf("expected TrashID=%q, got %q", restored2.Row.ID, delDecline.TrashID)
 	}
-	// Ensure zero rows were inserted into calendar_event_trash for this synced event.
-	if _, err := h.store.Queries().GetCalendarEventTrash(ctx, sqlcgen.GetCalendarEventTrashParams{
-		WorkspaceID: wsID, ID: row.ID, Cutoff: "2000-01-01T00:00:00Z",
-	}); !errors.Is(err, sql.ErrNoRows) {
-		t.Fatalf("expected no trash row for synced event in #1428, got err=%v", err)
+	calls = h.outbox.snapshot()
+	if len(calls) != 1 || calls[0].op != "decline" || calls[0].notify || !calls[0].toTrash {
+		t.Fatalf("outbox calls after synced decline delete = %+v", calls)
 	}
 }
 

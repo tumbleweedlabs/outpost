@@ -34,11 +34,22 @@ func (e InvalidRecipientError) Error() string {
 	return e.Detail
 }
 
+// EventDeclinePushOptions configures a synced Calendar Received Invitation
+// decline push recorded in the provider outbox.
+type EventDeclinePushOptions struct {
+	Notify  bool
+	Comment string
+	ToTrash bool
+}
+
 // ProviderOutbox records outbound provider sync pushes inside the same SQLite
 // write transaction as a Calendar event mutation and reports upload state on
 // event reads.
 type ProviderOutbox interface {
 	OnEventUpsertTx(ctx context.Context, q *sqlcgen.Queries, event sqlcgen.CalendarEvent) error
+	OnEventDeclineTx(ctx context.Context, q *sqlcgen.Queries, event sqlcgen.CalendarEvent, opts EventDeclinePushOptions) error
+	OnEventTrashDeclinedLocalTx(ctx context.Context, q *sqlcgen.Queries, event sqlcgen.CalendarEvent) error
+	OnEventRestoreDeclinedTx(ctx context.Context, q *sqlcgen.Queries, trashID string, restored sqlcgen.CalendarEvent) error
 	OnEventDeleteTx(ctx context.Context, q *sqlcgen.Queries, event sqlcgen.CalendarEvent) error
 	EventSyncStateTx(ctx context.Context, q *sqlcgen.Queries, workspaceID, eventID string) (state, detail string, err error)
 	HasPendingEventDeleteTx(ctx context.Context, q *sqlcgen.Queries, workspaceID, calendarID, eventID string) (bool, error)
@@ -49,6 +60,18 @@ type ProviderOutbox interface {
 type NopProviderOutbox struct{}
 
 func (NopProviderOutbox) OnEventUpsertTx(context.Context, *sqlcgen.Queries, sqlcgen.CalendarEvent) error {
+	return nil
+}
+
+func (NopProviderOutbox) OnEventDeclineTx(context.Context, *sqlcgen.Queries, sqlcgen.CalendarEvent, EventDeclinePushOptions) error {
+	return nil
+}
+
+func (NopProviderOutbox) OnEventTrashDeclinedLocalTx(context.Context, *sqlcgen.Queries, sqlcgen.CalendarEvent) error {
+	return nil
+}
+
+func (NopProviderOutbox) OnEventRestoreDeclinedTx(context.Context, *sqlcgen.Queries, string, sqlcgen.CalendarEvent) error {
 	return nil
 }
 

@@ -345,7 +345,7 @@ func (s *Service) overwriteRemoteTx(ctx context.Context, q *sqlcgen.Queries, row
 	// The local writes below must not queue uploads of their own: the one
 	// upload is queued explicitly against the member and version the conflict
 	// shows.
-	push := sqlcgen.UpsertDAVPushParams{Href: row.Href, BaseEtag: etag, Op: row.LocalOp, Ical: row.LocalIcal, Summary: row.Summary, EventID: row.EventID}
+	push := davPushSpec{Href: row.Href, BaseEtag: etag, Op: row.LocalOp, Ical: row.LocalIcal, Summary: row.Summary, EventID: row.EventID}
 	if row.LocalOp == PushDelete {
 		if event.ID != "" {
 			if err := s.calendar.DeleteEventTx(ctx, q, calendar.OriginProviderMirror(), event); err != nil {
@@ -402,7 +402,7 @@ func (s *Service) overwriteRemoteCardTx(ctx context.Context, q *sqlcgen.Queries,
 	// The local writes below must not queue uploads of their own: the one
 	// upload is queued explicitly against the member and version the conflict
 	// shows.
-	push := sqlcgen.UpsertDAVPushParams{
+	push := davPushSpec{
 		Href: row.Href, BaseEtag: mirror.Etag, ItemKind: row.ItemKind, Op: row.LocalOp, Ical: row.LocalIcal, Summary: row.Summary,
 	}
 	item := davCard{kind: row.ItemKind, id: davCardLocalID(mirror), workspace: row.WorkspaceID}

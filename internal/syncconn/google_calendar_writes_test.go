@@ -46,11 +46,16 @@ func googleEventPath(calendarID, eventID string) string {
 
 func assertGoogleWrite(t *testing.T, got googleRequest, method, ifMatch string, sent []string, unsent []string) {
 	t.Helper()
+	assertGoogleWriteSendUpdates(t, got, method, ifMatch, "all", sent, unsent)
+}
+
+func assertGoogleWriteSendUpdates(t *testing.T, got googleRequest, method, ifMatch, wantSendUpdates string, sent []string, unsent []string) {
+	t.Helper()
 	if got.Method != method || got.IfMatch != ifMatch {
 		t.Fatalf("Google got %s If-Match %q, want %s If-Match %q: %+v", got.Method, got.IfMatch, method, ifMatch, got)
 	}
-	if query, _ := url.ParseQuery(got.Query); method != http.MethodGet && query.Get("sendUpdates") != "all" {
-		t.Fatalf("the write did not let Google send its usual updates: %s", got.Query)
+	if query, _ := url.ParseQuery(got.Query); method != http.MethodGet && wantSendUpdates != "" && query.Get("sendUpdates") != wantSendUpdates {
+		t.Fatalf("Google got sendUpdates=%q, want %q (query=%s)", query.Get("sendUpdates"), wantSendUpdates, got.Query)
 	}
 	for _, key := range sent {
 		if _, ok := got.Body[key]; !ok {

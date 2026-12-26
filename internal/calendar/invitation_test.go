@@ -1203,6 +1203,15 @@ type noopAutoApplyOutbox struct{}
 func (noopAutoApplyOutbox) OnEventUpsertTx(context.Context, *sqlcgen.Queries, sqlcgen.CalendarEvent) error {
 	return nil
 }
+func (noopAutoApplyOutbox) OnEventDeclineTx(context.Context, *sqlcgen.Queries, sqlcgen.CalendarEvent, EventDeclinePushOptions) error {
+	return nil
+}
+func (noopAutoApplyOutbox) OnEventTrashDeclinedLocalTx(context.Context, *sqlcgen.Queries, sqlcgen.CalendarEvent) error {
+	return nil
+}
+func (noopAutoApplyOutbox) OnEventRestoreDeclinedTx(context.Context, *sqlcgen.Queries, string, sqlcgen.CalendarEvent) error {
+	return nil
+}
 func (noopAutoApplyOutbox) OnEventDeleteTx(context.Context, *sqlcgen.Queries, sqlcgen.CalendarEvent) error {
 	return nil
 }

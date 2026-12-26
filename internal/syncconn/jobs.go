@@ -511,7 +511,7 @@ func (s *Service) applyDAVFetchTx(ctx context.Context, q *sqlcgen.Queries, row s
 			}
 			continue
 		}
-		state, err := s.applyFetchedCollectionTx(ctx, q, collection, item)
+		state, err := s.applyFetchedCollectionTx(ctx, q, collection, row.AccountLabel, item)
 		if err != nil {
 			return 0, 0, davSyncCounts{}, err
 		}
@@ -555,7 +555,7 @@ func (s *Service) applyRemoteDisplayTx(ctx context.Context, q *sqlcgen.Queries, 
 	return s.recordChangeTx(ctx, q, cal.WorkspaceID, "calendar", cal.ID, "", calendar.CollectionETag(cal.ID, cal.Version), wsync.OpUpsert)
 }
 
-func (s *Service) applyFetchedCollectionTx(ctx context.Context, q *sqlcgen.Queries, collection sqlcgen.DavCollection, item FetchedCollection) (string, error) {
+func (s *Service) applyFetchedCollectionTx(ctx context.Context, q *sqlcgen.Queries, collection sqlcgen.DavCollection, accountAddress string, item FetchedCollection) (string, error) {
 	key := sqlcgen.SetDAVCollectionStateParams{WorkspaceID: collection.WorkspaceID, ID: collection.ID}
 	if item.Err != nil {
 		key.State, key.Detail = "error", item.Err.Error()
@@ -614,19 +614,27 @@ func (s *Service) applyFetchedCollectionTx(ctx context.Context, q *sqlcgen.Queri
 
 	skipped := 0
 	attached := make(map[string]bool)
+	attachedTrash := make(map[string]bool)
 	for _, object := range item.Objects {
 		// A provider change to a member with an unsent local change is a
-		// collision: the provider copy stays live and the local edit is kept.
+		// collision: the provider copy stays live and the local edit is kept
+		// (or for an in-flight decline, the decline is rebased without
+		// resurrecting the event live).
 		if settled, err := s.settleIncomingTx(ctx, q, collection, pending, object.Href, &object); settled || err != nil {
 			if err != nil {
 				return "", err
 			}
-			if kept, err := q.GetDAVObject(ctx, sqlcgen.GetDAVObjectParams{CollectionID: collection.ID, Href: object.Href}); err == nil && kept.EventID.Valid {
-				attached[kept.EventID.String] = true
+			if kept, err := q.GetDAVObject(ctx, sqlcgen.GetDAVObjectParams{CollectionID: collection.ID, Href: object.Href}); err == nil {
+				if kept.EventID.Valid {
+					attached[kept.EventID.String] = true
+				}
+				if kept.TrashEventID.Valid {
+					attachedTrash[kept.TrashEventID.String] = true
+				}
 			}
 			continue
 		}
-		ok, err := s.applyRemoteObjectTx(ctx, q, collection, calendarID, stored, object, attached)
+		ok, err := s.applyRemoteObjectTx(ctx, q, collection, calendarID, accountAddress, stored, object, attached, attachedTrash)
 		if err != nil {
 			return "", err
 		}
@@ -651,7 +659,15 @@ func (s *Service) applyFetchedCollectionTx(ctx context.Context, q *sqlcgen.Queri
 		if err := refreshConflicts(ctx, q, collection.ID, href, "", "", ""); err != nil {
 			return "", err
 		}
-		if object.Kind != "event" || !object.EventID.Valid || attached[object.EventID.String] {
+		if object.Kind != "event" {
+			continue
+		}
+		if object.TrashEventID.Valid && !attachedTrash[object.TrashEventID.String] {
+			if err := s.markTrashedDeclineCancelledTx(ctx, q, collection.WorkspaceID, calendarID, object.TrashEventID.String); err != nil {
+				return "", err
+			}
+		}
+		if !object.EventID.Valid || attached[object.EventID.String] {
 			continue // A renamed member kept its event.
 		}
 		event, err := q.GetCalendarEvent(ctx, sqlcgen.GetCalendarEventParams{WorkspaceID: collection.WorkspaceID, ID: object.EventID.String})
@@ -689,10 +705,101 @@ func refreshFetchedConflicts(ctx context.Context, q *sqlcgen.Queries, collection
 	return refreshConflicts(ctx, q, collectionID, object.Href, calendar.NormalizeRemote(object.Data), object.ETag, mirror.EventID.String)
 }
 
+func (s *Service) trashCutoff() string {
+	return db.FormatTime(s.clock.Now().UTC().Add(-calendar.TrashRetentionWindow))
+}
+
+func boolToInt64(v bool) int64 {
+	if v {
+		return 1
+	}
+	return 0
+}
+
+func (s *Service) updateTrashedDeclineTx(ctx context.Context, q *sqlcgen.Queries, workspaceID, trashID string, payload calendar.Payload, cancelledAt string) error {
+	if err := q.UpdateCalendarEventTrashPayload(ctx, sqlcgen.UpdateCalendarEventTrashPayloadParams{
+		WorkspaceID:         workspaceID,
+		ID:                  trashID,
+		Ical:                payload.Raw,
+		Summary:             payload.Summary,
+		StartsAt:            payload.Start,
+		UnresolvedStartZone: payload.StartZone,
+		EndsAt:              payload.End,
+		UnresolvedEndZone:   payload.EndZone,
+		EditableStart:       boolToInt64(payload.EditableStart),
+		Recurring:           boolToInt64(payload.Recurring),
+		RecurrenceMetaJson:  "",
+		CancelledAt:         cancelledAt,
+	}); err != nil {
+		return err
+	}
+	return s.recordChangeTx(ctx, q, workspaceID, "calendar_trash", trashID, "", "", wsync.OpUpsert)
+}
+
+func (s *Service) markTrashedDeclineCancelledTx(ctx context.Context, q *sqlcgen.Queries, workspaceID, calendarID, trashID string) error {
+	trashed, err := q.GetTrashedDeclinedEventByID(ctx, sqlcgen.GetTrashedDeclinedEventByIDParams{
+		WorkspaceID: workspaceID,
+		ID:          trashID,
+		CalendarID:  sql.NullString{String: calendarID, Valid: true},
+		Cutoff:      s.trashCutoff(),
+	})
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if trashed.CancelledAt != "" {
+		return nil
+	}
+	if err := q.MarkCalendarEventTrashCancelled(ctx, sqlcgen.MarkCalendarEventTrashCancelledParams{
+		WorkspaceID:        workspaceID,
+		ID:                 trashed.ID,
+		Ical:               calendar.MarkEventCancelled(trashed.Ical),
+		RecurrenceMetaJson: "",
+		CancelledAt:        s.Now(),
+	}); err != nil {
+		return err
+	}
+	return s.recordChangeTx(ctx, q, workspaceID, "calendar_trash", trashed.ID, "", "", wsync.OpUpsert)
+}
+
+func (s *Service) findTrashedDeclineTx(ctx context.Context, q *sqlcgen.Queries, workspaceID, calendarID string, previous sqlcgen.DavObject, known bool, uid string) (sqlcgen.CalendarEventTrash, bool, error) {
+	cutoff := s.trashCutoff()
+	calNull := sql.NullString{String: calendarID, Valid: true}
+	if known && previous.Kind == "event" && previous.TrashEventID.Valid {
+		row, err := q.GetTrashedDeclinedEventByID(ctx, sqlcgen.GetTrashedDeclinedEventByIDParams{
+			WorkspaceID: workspaceID,
+			ID:          previous.TrashEventID.String,
+			CalendarID:  calNull,
+			Cutoff:      cutoff,
+		})
+		if err == nil && row.Uid == uid {
+			return row, true, nil
+		}
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return sqlcgen.CalendarEventTrash{}, false, err
+		}
+	}
+	row, err := q.FindTrashedDeclinedEventByCalendarUID(ctx, sqlcgen.FindTrashedDeclinedEventByCalendarUIDParams{
+		WorkspaceID: workspaceID,
+		CalendarID:  calNull,
+		Uid:         uid,
+		Cutoff:      cutoff,
+	})
+	if errors.Is(err, sql.ErrNoRows) {
+		return sqlcgen.CalendarEventTrash{}, false, nil
+	}
+	if err != nil {
+		return sqlcgen.CalendarEventTrash{}, false, err
+	}
+	return row, true, nil
+}
+
 // applyRemoteObjectTx mirrors one fetched member. It returns false when the
 // member could not be used.
-func (s *Service) applyRemoteObjectTx(ctx context.Context, q *sqlcgen.Queries, collection sqlcgen.DavCollection, calendarID string,
-	stored map[string]sqlcgen.DavObject, object providersync.Object, attached map[string]bool) (bool, error) {
+func (s *Service) applyRemoteObjectTx(ctx context.Context, q *sqlcgen.Queries, collection sqlcgen.DavCollection, calendarID, accountAddress string,
+	stored map[string]sqlcgen.DavObject, object providersync.Object, attached, attachedTrash map[string]bool) (bool, error) {
 	raw := calendar.NormalizeRemote(object.Data)
 	payload, isEvent, err := calendar.InspectRemote(raw)
 	record := sqlcgen.UpsertDAVObjectParams{CollectionID: collection.ID, Href: object.Href, Etag: object.ETag, Kind: "ignored"}
@@ -740,6 +847,78 @@ func (s *Service) applyRemoteObjectTx(ctx context.Context, q *sqlcgen.Queries, c
 		}
 	}
 	if event.ID == "" {
+		// Check whether this remote event corresponds to a declined synced
+		// Received Invitation sitting in Calendar Trash.
+		trashed, isTrashed, err := s.findTrashedDeclineTx(ctx, q, collection.WorkspaceID, calendarID, previous, known, payload.UID)
+		if err != nil {
+			return false, err
+		}
+		if isTrashed {
+			if attachedTrash[trashed.ID] {
+				return false, q.UpsertDAVObject(ctx, record)
+			}
+			if calendar.IsEventCancelled(payload.Raw) {
+				cancelledAt := trashed.CancelledAt
+				if cancelledAt == "" {
+					cancelledAt = s.Now()
+				}
+				if err := s.updateTrashedDeclineTx(ctx, q, collection.WorkspaceID, trashed.ID, payload, cancelledAt); err != nil {
+					return false, err
+				}
+				attachedTrash[trashed.ID] = true
+				record.Kind, record.TrashEventID = "event", sql.NullString{String: trashed.ID, Valid: true}
+				return true, q.UpsertDAVObject(ctx, record)
+			}
+			remotePart := calendar.Participation(payload.Raw, accountAddress)
+			if remotePart == calendar.ParticipationAccepted || remotePart == calendar.ParticipationTentative {
+				// Answered accepted/tentative on another device: resurrect live
+				// and clear Calendar Trash.
+				eventID := trashed.ID
+				if _, err := q.GetCalendarEvent(ctx, sqlcgen.GetCalendarEventParams{WorkspaceID: collection.WorkspaceID, ID: eventID}); err == nil {
+					if eventID, err = id.New(id.PrefixEvent); err != nil {
+						return false, err
+					}
+				} else if !errors.Is(err, sql.ErrNoRows) {
+					return false, err
+				}
+				davName := trashed.DavName.String
+				if davName != "" {
+					if inUse, err := q.CalendarEventDAVNameInUse(ctx, sqlcgen.CalendarEventDAVNameInUseParams{
+						CalendarID: calendarID,
+						Name:       sql.NullString{String: davName, Valid: true},
+					}); err != nil {
+						return false, err
+					} else if inUse {
+						davName = ""
+					}
+				}
+				if event, err = s.calendar.InsertEventTx(ctx, q, calendar.OriginProviderMirror(), collection.WorkspaceID, calendarID, eventID, davName, payload); err != nil {
+					return false, err
+				}
+				attached[event.ID] = true
+				record.Kind, record.EventID = "event", sql.NullString{String: event.ID, Valid: true}
+				if err := q.UpsertDAVObject(ctx, record); err != nil {
+					return false, err
+				}
+				if _, err := q.DeleteCalendarEventTrash(ctx, sqlcgen.DeleteCalendarEventTrashParams{
+					WorkspaceID: collection.WorkspaceID,
+					ID:          trashed.ID,
+				}); err != nil {
+					return false, err
+				}
+				return true, s.recordChangeTx(ctx, q, collection.WorkspaceID, "calendar_trash", trashed.ID, "", "", wsync.OpDelete)
+			}
+			// Still declined (or organizer updated details): update the trashed
+			// copy in place without putting it back on the live grid.
+			if trashed.Ical != payload.Raw || trashed.CancelledAt != "" {
+				if err := s.updateTrashedDeclineTx(ctx, q, collection.WorkspaceID, trashed.ID, payload, ""); err != nil {
+					return false, err
+				}
+			}
+			attachedTrash[trashed.ID] = true
+			record.Kind, record.TrashEventID = "event", sql.NullString{String: trashed.ID, Valid: true}
+			return true, q.UpsertDAVObject(ctx, record)
+		}
 		eventID, err := id.New(id.PrefixEvent)
 		if err != nil {
 			return false, err

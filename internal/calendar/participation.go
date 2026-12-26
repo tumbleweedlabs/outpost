@@ -45,6 +45,109 @@ func Participation(raw, address string) string {
 	return ParticipationForOccurrence(raw, address, "")
 }
 
+// IsSyncedReceivedInvitation reports whether raw is a Received Invitation for
+// the synced Calendar's account address: someone other than accountAddress is
+// the ORGANIZER and accountAddress is listed as an ATTENDEE. Solo events and
+// Sent Invitations organized by accountAddress return false.
+func IsSyncedReceivedInvitation(raw, accountAddress string) bool {
+	if strings.TrimSpace(accountAddress) == "" {
+		return false
+	}
+	cal, err := decodeCalendar(raw)
+	if err != nil {
+		return false
+	}
+	comp := componentForOccurrence(cal, "")
+	if comp == nil {
+		return false
+	}
+	org := componentOrganizer(comp)
+	if org == "" || AttendeeKey(org) == AttendeeKey(accountAddress) {
+		return false
+	}
+	if componentParticipation(comp, accountAddress) != "" {
+		return true
+	}
+	return anyVEventParticipation(raw, accountAddress) != ""
+}
+
+// IsEventCancelled reports whether the master (or single) VEVENT in raw has
+// STATUS:CANCELLED.
+func IsEventCancelled(raw string) bool {
+	cal, err := decodeCalendar(raw)
+	if err != nil {
+		return false
+	}
+	comp := componentForOccurrence(cal, "")
+	if comp == nil {
+		return false
+	}
+	status, _ := comp.Props.Text(ical.PropStatus)
+	return strings.EqualFold(strings.TrimSpace(status), "CANCELLED")
+}
+
+// MarkEventCancelled returns raw with STATUS:CANCELLED set on its VEVENT(s).
+func MarkEventCancelled(raw string) string {
+	return markCancelledICal(raw, Invitation{})
+}
+
+// WithComment returns raw with an RFC 5545 COMMENT property set on every
+// VEVENT (replacing any prior COMMENT line) while preserving all other
+// properties verbatim. When comment is blank, raw is returned unchanged.
+func WithComment(raw, comment string) string {
+	trimmed := strings.TrimSpace(comment)
+	if trimmed == "" {
+		return raw
+	}
+	prop := ical.NewProp(ical.PropComment)
+	prop.SetText(trimmed)
+	commentLine := propertyLine(*prop)
+
+	unfolded := strings.NewReplacer("\r\n ", "", "\r\n\t", "").Replace(NormalizeRemote(raw))
+	var out strings.Builder
+	inEvent := false
+	inNested := false
+	for _, line := range strings.Split(unfolded, "\r\n") {
+		if line == "" {
+			continue
+		}
+		upper := strings.ToUpper(line)
+		switch {
+		case upper == "BEGIN:VEVENT":
+			inEvent = true
+			inNested = false
+			writeContentLine(&out, line)
+			continue
+		case upper == "END:VEVENT":
+			if inEvent {
+				writeContentLine(&out, commentLine)
+			}
+			inEvent = false
+			inNested = false
+			writeContentLine(&out, line)
+			continue
+		case inEvent && strings.HasPrefix(upper, "BEGIN:"):
+			inNested = true
+			writeContentLine(&out, line)
+			continue
+		case inEvent && inNested && strings.HasPrefix(upper, "END:"):
+			inNested = false
+			writeContentLine(&out, line)
+			continue
+		}
+		if inEvent && !inNested {
+			if delim := strings.IndexByte(line, ':'); delim > 0 {
+				name, _, _ := strings.Cut(line[:delim], ";")
+				if strings.EqualFold(name, ical.PropComment) {
+					continue
+				}
+			}
+		}
+		writeContentLine(&out, line)
+	}
+	return out.String()
+}
+
 // ParticipationForOccurrence is the response the attendee with this address
 // gave for the named occurrence, reading a matching RECURRENCE-ID override
 // first and falling back to the series master. Empty recurrenceID reads the

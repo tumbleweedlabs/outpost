@@ -41,18 +41,37 @@ func (e TemporaryError) Error() string {
 	return fmt.Sprintf("The provider could not take the change right now (HTTP %d). Outpost will try again.", e.Status)
 }
 
+// DAVWriteOptions configures optional RFC 6638 scheduling headers on a CalDAV
+// write. Its zero value sends default headers.
+type DAVWriteOptions struct {
+	// SuppressScheduleReply sends RFC 6638 "Schedule-Reply: F" so CalDAV
+	// scheduling servers know not to send an automatic reply to the organizer.
+	SuppressScheduleReply bool
+}
+
 // Put stores one calendar object or vCard. An empty ifMatch creates the object only if
 // nothing exists at href yet. It returns the new entity tag, which is empty
 // when the provider did not report one.
 func (c *DAVClient) Put(ctx context.Context, href, data, ifMatch string) (string, error) {
+	return c.PutWithOptions(ctx, href, data, ifMatch, DAVWriteOptions{})
+}
+
+// PutWithOptions stores one calendar object or vCard with optional CalDAV
+// scheduling headers.
+func (c *DAVClient) PutWithOptions(ctx context.Context, href, data, ifMatch string, opts DAVWriteOptions) (string, error) {
 	target, err := url.Parse(href)
 	if err != nil {
 		return "", outbound.ErrURL
 	}
 	header := http.Header{}
-	header.Set("Content-Type", "text/calendar; charset=utf-8")
-	if strings.HasPrefix(strings.TrimLeft(data, "\uFEFF \t\r\n"), "BEGIN:VCARD") {
+	isCard := strings.HasPrefix(strings.TrimLeft(data, "\uFEFF \t\r\n"), "BEGIN:VCARD")
+	if isCard {
 		header.Set("Content-Type", "text/vcard; charset=utf-8")
+	} else {
+		header.Set("Content-Type", "text/calendar; charset=utf-8")
+		if opts.SuppressScheduleReply {
+			header.Set("Schedule-Reply", "F")
+		}
 	}
 	if ifMatch == "" {
 		header.Set("If-None-Match", "*")
@@ -75,6 +94,12 @@ func (c *DAVClient) Put(ctx context.Context, href, data, ifMatch string) (string
 // Delete removes one calendar object or vCard if it still has the entity tag ifMatch.
 // An object that is already gone counts as removed.
 func (c *DAVClient) Delete(ctx context.Context, href, ifMatch string) error {
+	return c.DeleteWithOptions(ctx, href, ifMatch, DAVWriteOptions{})
+}
+
+// DeleteWithOptions removes one calendar object or vCard with optional CalDAV
+// scheduling headers.
+func (c *DAVClient) DeleteWithOptions(ctx context.Context, href, ifMatch string, opts DAVWriteOptions) error {
 	target, err := url.Parse(href)
 	if err != nil {
 		return outbound.ErrURL
@@ -82,6 +107,9 @@ func (c *DAVClient) Delete(ctx context.Context, href, ifMatch string) error {
 	header := http.Header{}
 	if ifMatch != "" {
 		header.Set("If-Match", ifMatch)
+	}
+	if opts.SuppressScheduleReply {
+		header.Set("Schedule-Reply", "F")
 	}
 	resp, _, err := c.send(ctx, http.MethodDelete, target, header, "")
 	if err != nil {
