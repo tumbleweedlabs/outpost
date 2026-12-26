@@ -2,7 +2,13 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import type { ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
-import { getInviteCardState, InviteCard, type InvitationView } from './invite-card';
+import {
+  buildMailInvitationResponseBody,
+  getInviteCardState,
+  InviteCard,
+  MailInviteDeclinePanel,
+  type InvitationView,
+} from './invite-card';
 
 function renderCard(node: ReactNode): string {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -428,5 +434,227 @@ describe('Mail InviteCard automatic apply status', () => {
       const html = renderCard(<InviteCard invitation={invitation} timezone="UTC" />);
       expect(html).not.toContain('data-testid="mail-invite-auto-applied"');
     }
+  });
+});
+
+describe('Mail InviteCard RSVP v2: collapsed answered state, trashed decline, and Outlook-style decline choices', () => {
+  it('collapses answered invites to compact status beside Edit RSVP (including trashed declined copies)', () => {
+    const cases: Array<{
+      status: 'accepted' | 'tentative' | 'declined';
+      expectedLabel: string;
+      trashed?: boolean;
+      expectedSaved?: string;
+    }> = [
+      { status: 'accepted', expectedLabel: "You're going", trashed: false, expectedSaved: 'In your Calendar.' },
+      { status: 'tentative', expectedLabel: 'Maybe', trashed: false, expectedSaved: 'In your Calendar.' },
+      { status: 'declined', expectedLabel: 'You declined', trashed: true, expectedSaved: 'In Calendar Trash.' },
+    ];
+
+    for (const item of cases) {
+      const invitation = makeInvitation({
+        status: item.status,
+        state: 'current',
+        can_reply: true,
+        saved: {
+          calendar_id: 'cal-1',
+          event_id: 'evt-1',
+          synced: false,
+          trashed: item.trashed,
+        },
+      });
+      const state = getInviteCardState(invitation);
+      expect(state.answered).toBe(true);
+      expect(state.statusLabel).toBe(item.expectedLabel);
+      expect(state.canEditRSVP).toBe(true);
+
+      const html = renderCard(<InviteCard invitation={invitation} timezone="UTC" />);
+      expect(html).toContain('data-testid="mail-invite-rsvp-status"');
+      expect(html).toContain(`data-status="${item.status}"`);
+      expect(html).toContain(item.expectedLabel.replace("'", '&#x27;'));
+      expect(html).toContain('data-testid="mail-invite-edit-rsvp"');
+      expect(html).toContain('>Edit RSVP</button>');
+      expect(html).not.toContain('>Accept</button>');
+      expect(html).not.toContain('>Maybe</button>');
+      expect(html).not.toContain('>Decline</button>');
+      if (item.expectedSaved) {
+        expect(html).toContain(item.expectedSaved);
+      }
+      if (item.trashed) {
+        expect(html).not.toContain('In your Calendar.');
+      }
+    }
+  });
+
+  it('hides Edit RSVP and In Calendar Trash copy when a trashed invite was cancelled by the organizer', () => {
+    const invitation = makeInvitation({
+      status: 'declined',
+      state: 'outdated',
+      can_reply: false,
+      reply_blocked_reason: 'The organizer cancelled this event.',
+      saved: {
+        calendar_id: 'cal-1',
+        event_id: 'evt-1',
+        synced: false,
+        trashed: true,
+        cancelled: true,
+      },
+    });
+    const state = getInviteCardState(invitation);
+    expect(state.answered).toBe(true);
+    expect(state.canAnswer).toBe(false);
+    expect(state.canDeclineSilently).toBe(false);
+    expect(state.canEditRSVP).toBe(false);
+
+    const html = renderCard(<InviteCard invitation={invitation} timezone="UTC" />);
+    expect(html).toContain('You declined');
+    expect(html).not.toContain('>Edit RSVP</button>');
+    expect(html).not.toContain('In your Calendar.');
+    expect(html).not.toContain('In Calendar Trash.');
+    expect(html).toContain('The organizer cancelled this event.');
+  });
+
+  it('allows silent Decline while keeping Accept/Maybe disabled when local Mail Account has no SMTP', () => {
+    const calendars = [{ id: 'cal-1', name: 'Personal' }];
+    const invitation = makeInvitation({
+      can_reply: false,
+      reply_blocked_reason: 'Set up sending for alice@example.test in Mail settings to answer invitations.',
+      can_counter: false,
+      counter_blocked_reason: 'Set up sending for alice@example.test in Mail settings to propose a new time.',
+    });
+
+    const state = getInviteCardState(invitation, calendars);
+    expect(state.choosing).toBe(true);
+    expect(state.canAnswer).toBe(false);
+    expect(state.canDeclineSilently).toBe(true);
+    expect(state.canDecline).toBe(true);
+    expect(state.canNotifyDecline).toBe(false);
+    expect(state.declineNoSMTPNote).toBe(
+      'Set up sending for alice@example.test in Mail settings to notify the organizer. You can still decline without notifying to move this event to Trash.',
+    );
+
+    const html = renderCard(
+      <InviteCard invitation={invitation} timezone="UTC" calendars={calendars} calendarID="cal-1" />,
+    );
+    expect(html).toContain('Set up sending for alice@example.test in Mail settings to answer invitations.');
+    // Accept and Maybe stay disabled; Decline is enabled for silent decline-to-Trash.
+    expect(html).toMatch(/aria-disabled="true"[^>]*data-blocked="true"[^>]*>Accept<\/button>/);
+    expect(html).toMatch(/aria-disabled="true"[^>]*data-blocked="true"[^>]*>Maybe<\/button>/);
+    expect(html).not.toMatch(/data-blocked="true"[^>]*>Decline<\/button>/);
+
+    // Also handles "Reconnect ..." blocked reasons identically to Calendar.
+    const reconnectState = getInviteCardState(
+      makeInvitation({
+        can_reply: false,
+        reply_blocked_reason: 'Reconnect alice@example.test in Mail settings to answer invitations.',
+      }),
+      calendars,
+    );
+    expect(reconnectState.canDeclineSilently).toBe(true);
+    expect(reconnectState.canNotifyDecline).toBe(false);
+    expect(reconnectState.declineNoSMTPNote).toBe(
+      'Reconnect alice@example.test in Mail settings to notify the organizer. You can still decline without notifying to move this event to Trash.',
+    );
+  });
+
+  it('keeps In Calendar Trash visible on a newer update email when the saved copy is trashed', () => {
+    const invitation = makeInvitation({
+      status: 'declined',
+      state: 'newer',
+      can_reply: true,
+      saved: {
+        calendar_id: 'cal-1',
+        event_id: 'evt-1',
+        synced: false,
+        trashed: true,
+      },
+    });
+    const state = getInviteCardState(invitation);
+    expect(state.savedLabel).toBe('In Calendar Trash.');
+    expect(state.savedInTrash).toBe(true);
+    const html = renderCard(<InviteCard invitation={invitation} timezone="UTC" />);
+    expect(html).toContain('In Calendar Trash.');
+  });
+
+  it('renders MailInviteDeclinePanel with Outlook-style choices, no-SMTP guard, and CalDAV quiet-mode caveat', () => {
+    const noSmtpHtml = renderCard(
+      <MailInviteDeclinePanel
+        id="decline-panel"
+        headingID="decline-heading"
+        noteID="decline-note"
+        occurrence={false}
+        canNotify={false}
+        noSMTPNote="Set up sending for alice@example.test in Mail settings to notify the organizer. You can still decline without notifying to move this event to Trash."
+        isCalDAVSynced={false}
+        pending={false}
+        showNote={false}
+        note=""
+        onToggleNote={() => {}}
+        onNoteChange={() => {}}
+        onDeclineSend={() => {}}
+        onDeclineNoteSubmit={() => {}}
+        onDeclineSilent={() => {}}
+        onCancel={() => {}}
+      />,
+    );
+    expect(noSmtpHtml).toContain('data-testid="mail-invite-decline-no-smtp"');
+    expect(noSmtpHtml).toContain('You can still decline without notifying to move this event to Trash.');
+    expect(noSmtpHtml).toMatch(/data-testid="mail-invite-decline-send"[^>]*disabled=""/);
+    expect(noSmtpHtml).toMatch(/data-testid="mail-invite-decline-with-note"[^>]*disabled=""/);
+    expect(noSmtpHtml).toContain('data-testid="mail-invite-decline-silent"');
+    expect(noSmtpHtml).not.toMatch(/data-testid="mail-invite-decline-silent"[^>]*disabled=""/);
+
+    const caldavNoteHtml = renderCard(
+      <MailInviteDeclinePanel
+        id="decline-panel-2"
+        headingID="decline-heading-2"
+        noteID="decline-note-2"
+        occurrence={true}
+        canNotify={true}
+        isCalDAVSynced={true}
+        pending={false}
+        showNote={true}
+        note="Conflict"
+        onToggleNote={() => {}}
+        onNoteChange={() => {}}
+        onDeclineSend={() => {}}
+        onDeclineNoteSubmit={() => {}}
+        onDeclineSilent={() => {}}
+        onCancel={() => {}}
+      />,
+    );
+    expect(caldavNoteHtml).toContain('Declining moves this occurrence to Calendar Trash for 30 days.');
+    expect(caldavNoteHtml).toContain('maxLength="2000"');
+    expect(caldavNoteHtml).toContain('data-testid="mail-invite-decline-note-input"');
+    expect(caldavNoteHtml).toContain('data-testid="mail-invite-decline-note-submit"');
+    expect(caldavNoteHtml).toContain('data-testid="mail-invite-decline-caldav-note"');
+    expect(caldavNoteHtml).toContain('some CalDAV servers still send notifications');
+  });
+
+  it('builds Mail invitation response bodies cleanly with notify, trimmed comment, and optional calendar_id', () => {
+    expect(buildMailInvitationResponseBody({ status: 'accepted' }, { calendarID: 'cal-1' })).toEqual({
+      status: 'accepted',
+      calendar_id: 'cal-1',
+    });
+    expect(buildMailInvitationResponseBody({ status: 'tentative' })).toEqual({
+      status: 'tentative',
+    });
+    expect(buildMailInvitationResponseBody({ status: 'declined', notify: true }, { calendarID: 'cal-1' })).toEqual({
+      status: 'declined',
+      notify: true,
+      calendar_id: 'cal-1',
+    });
+    expect(
+      buildMailInvitationResponseBody({ status: 'declined', notify: true, comment: '  Double booked  ' }),
+    ).toEqual({
+      status: 'declined',
+      notify: true,
+      comment: 'Double booked',
+    });
+    expect(
+      buildMailInvitationResponseBody({ status: 'declined', notify: false, comment: 'Ignored when silent' }),
+    ).toEqual({
+      status: 'declined',
+      notify: false,
+    });
   });
 });

@@ -278,6 +278,15 @@ func davObjectFor(ctx context.Context, q *sqlcgen.Queries, collection sqlcgen.Da
 	if !errors.Is(err, sql.ErrNoRows) {
 		return "", "", err
 	}
+	objects, err := q.ListDAVObjects(ctx, collection.ID)
+	if err != nil {
+		return "", "", err
+	}
+	for _, item := range objects {
+		if item.Kind == "event" && item.TrashEventID.Valid && item.TrashEventID.String == event.ID {
+			return item.Href, item.Etag, nil
+		}
+	}
 	push, err := q.GetCollectionPushForEvent(ctx, sqlcgen.GetCollectionPushForEventParams{CollectionID: collection.ID, EventID: event.ID})
 	if err == nil {
 		return push.Href, push.BaseEtag, nil
