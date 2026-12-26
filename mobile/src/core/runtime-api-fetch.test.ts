@@ -1,6 +1,10 @@
+import { createOutpostClient } from '@outpost/api-client';
 import { onlineManager } from '@tanstack/react-query';
 
+import { createMemoryOutpostPushBridge } from '../../modules/outpost-push/src';
 import type { AuthSignOutController } from '../auth';
+import { createPushManager } from '../notifications/push-manager';
+import type { MeCapabilities } from '../settings/me-capabilities';
 import {
   DEFAULT_OFFLINE_DEBOUNCE_MS,
   createInstanceHealthProbe,
@@ -341,6 +345,155 @@ describe('createRuntimeApiFetch failure attribution & pool-timeout resilience', 
       expect(onlineManager.isOnline()).toBe(true);
     } finally {
       unsubOnline();
+      reachability.dispose();
+    }
+  });
+
+  it('isolates push registration 502s from InstanceReachabilityTracker (GET 200 -> POST 502 -> unrelated 200 produces exactly 1 POST while foreground 5xx still reports reachability) (#1461)', async () => {
+    const { clock } = createManualClock();
+    const reachability = createInstanceReachabilityTracker({
+      clock,
+      offlineDebounceMs: DEFAULT_OFFLINE_DEBOUNCE_MS,
+    });
+    reachability.recordSuccess();
+
+    const scheduler = createHostHttpScheduler({ maxConcurrentPerHost: 4 });
+    let pushPostCount = 0;
+    let pushGetCount = 0;
+    let notes502Mode = false;
+
+    const baseFetch: typeof fetch = jest.fn(async (input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      const method =
+        init?.method ?? (typeof input === 'object' && 'method' in input ? input.method : 'GET');
+
+      if (url.endsWith('/api/v1/push/devices') && method === 'GET') {
+        pushGetCount += 1;
+        return new Response(
+          JSON.stringify({
+            items: [],
+            mobile_push_enabled: true,
+            mobile_push_revoked: false,
+            web_push_enabled: false,
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.endsWith('/api/v1/push/mobile/devices') && method === 'POST') {
+        pushPostCount += 1;
+        return new Response(
+          JSON.stringify({ code: 'relay_unavailable', title: 'Push relay unavailable' }),
+          { status: 502, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.endsWith('/api/v1/me') && method === 'GET') {
+        return new Response(JSON.stringify({ id: 'usr_1' }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.endsWith('/api/v1/notes') && method === 'GET' && notes502Mode) {
+        return new Response(JSON.stringify({ code: 'internal_error' }), {
+          status: 502,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      return new Response(JSON.stringify({}), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    });
+
+    const foregroundFetch = createRuntimeApiFetch({
+      baseFetch,
+      protocolRevision: 1,
+      reachability,
+      signOutController: createNoopSignOutController(),
+      scheduler,
+      defaultPriority: 'foreground',
+      clock,
+    });
+    const backgroundFetch = createRuntimeApiFetch({
+      baseFetch,
+      protocolRevision: 1,
+      reachability,
+      signOutController: createNoopSignOutController(),
+      scheduler,
+      defaultPriority: 'background',
+      clock,
+    });
+
+    const backgroundClient = createOutpostClient({
+      baseUrl: 'https://outpost.example.test',
+      auth: { mode: 'bearer', getAccessToken: () => 'tok_1' },
+      fetch: backgroundFetch,
+    });
+
+    const pushBridge = createMemoryOutpostPushBridge({
+      initialTokenInfo: {
+        platform: 'ios',
+        token: 'apns-token-loop-repro',
+        apnsEnvironment: 'production',
+      },
+    });
+    const caps = {
+      capabilities: ['mobile_oauth', 'mobile_push'],
+      features: { mobile_push: true },
+    } as unknown as MeCapabilities;
+
+    const pushManager = createPushManager({
+      getApiClient: () => backgroundClient,
+      pushBridge,
+      permissionsAdapter: {
+        getPermissionsAsync: async () => ({ granted: true, status: 'granted', canAskAgain: true }),
+        requestPermissionsAsync: async () => ({
+          granted: true,
+          status: 'granted',
+          canAskAgain: true,
+        }),
+      },
+      getCapabilities: () => caps,
+      getAppId: () => 'com.tumbleweedlabs.outpost',
+      clock,
+    });
+
+    let prevStatus = reachability.getState().status;
+    const unsubReachability = reachability.subscribe((next) => {
+      const wasOffline = prevStatus === 'offline' || prevStatus === 'reconnecting';
+      prevStatus = next.status;
+      if (wasOffline && next.status === 'online') {
+        void pushManager.onReconnect().catch(() => undefined);
+      }
+    });
+
+    try {
+      // 1. GET /api/v1/push/devices (200) -> POST /api/v1/push/mobile/devices (502)
+      await pushManager.start();
+      expect(pushGetCount).toBe(1);
+      expect(pushPostCount).toBe(1);
+      expect(reachability.getState().status).toBe('online');
+
+      // 2. Unrelated foreground 200 must NOT trigger a reconnect -> push retry loop.
+      const meRes = await foregroundFetch('https://outpost.example.test/api/v1/me');
+      expect(meRes.status).toBe(200);
+      await meRes.json();
+      await flushMicrotasks(16);
+
+      expect(pushPostCount).toBe(1);
+      expect(reachability.getState().status).toBe('online');
+
+      // 3. Unrelated foreground 5xx still reports server_error reachability normally.
+      notes502Mode = true;
+      const notesRes = await foregroundFetch('https://outpost.example.test/api/v1/notes');
+      expect(notesRes.status).toBe(502);
+      await notesRes.json();
+      expect(reachability.getState()).toMatchObject({
+        status: 'reconnecting',
+        reason: 'server_error',
+      });
+    } finally {
+      unsubReachability();
+      pushManager.dispose();
       reachability.dispose();
     }
   });

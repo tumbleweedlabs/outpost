@@ -10,9 +10,9 @@ import { DEFAULT_MOBILE_PROTOCOL_REVISION } from '../../modules/outpost-auth-sto
 import type {
   AppTooOldDetails,
   AuthCredentialRecord,
-  OutpostRuntimeIdentity,
 } from '../core/contracts';
 import { MOBILE_PROTOCOL_HEADER, parseAppTooOld } from '../core/http';
+import { resolveRuntimeIdentity } from '../core/runtime-identity';
 import {
   INSECURE_HTTP_EXPLANATION,
   isUntrustedCertificateError,
@@ -217,27 +217,28 @@ export function sanitizeAppVersion(raw: string | null | undefined): string {
 }
 
 /**
- * Resolves the active `outpost-mobile` OAuth identity from Expo runtime config
- * (`extra.outpostIdentity`) or directly from `mobile/identity.manifest.json`.
+ * Resolves the active `outpost-mobile` OAuth identity from the native-first
+ * runtime identity resolver (`expo-application` -> `identity.manifest.json` ->
+ * Expo config `extra.outpostIdentity`) or directly from `mobile/identity.manifest.json`.
  */
 export function getOAuthIdentityConfig(
   explicitVariant?: 'production' | 'development',
 ): OAuthIdentityConfig {
   if (!explicitVariant) {
-    const runtimeIdentity = Constants.expoConfig?.extra?.outpostIdentity as
-      | OutpostRuntimeIdentity
-      | undefined;
-    if (
-      runtimeIdentity?.oauth?.clientId &&
-      runtimeIdentity.oauth.redirectUri &&
-      Array.isArray(runtimeIdentity.oauth.scopes)
-    ) {
+    const resolved = resolveRuntimeIdentity();
+    if (resolved.oauth) {
+      return resolved.oauth;
+    }
+    if (resolved.source === 'native_custom' && resolved.appId) {
+      // Unrecognized custom/re-signed binary without embedded OAuth config:
+      // preserve its native app ID as the scheme/redirect URI rather than
+      // falling back to Outpost's manifest identifiers.
       return {
-        variant: runtimeIdentity.variant,
-        clientId: runtimeIdentity.oauth.clientId,
-        scopes: [...runtimeIdentity.oauth.scopes],
-        scheme: runtimeIdentity.oauth.scheme,
-        redirectUri: runtimeIdentity.oauth.redirectUri,
+        variant: 'production',
+        clientId: identityManifest.oauth.clientId,
+        scopes: [...identityManifest.oauth.scopes],
+        scheme: resolved.appId,
+        redirectUri: `${resolved.appId}:${identityManifest.oauth.redirectPath}`,
       };
     }
   }
