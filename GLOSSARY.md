@@ -188,7 +188,7 @@ A solo entry on a **Calendar** with zero external guests (excluding the **User**
 _Avoid_: Solo meeting, personal invite, appointment
 
 **Invitation**:
-A **Calendar** entry involving external participants, taking one of two forms: a **Sent Invitation** organized by the **User** with one or more external guests (which reverts to a solo **Event** if all external guests are removed), or a **Received Invitation** organized by someone else with RSVP responses (**Accept**, **Tentative**, **Decline**).
+A **Calendar** entry involving external participants, taking one of two forms: a **Sent Invitation** organized by the **User** with one or more external guests (which reverts to a solo **Event** if all external guests are removed), or a **Received Invitation** organized by someone else with RSVP responses (**Accept**, **Maybe** — `Tentative` in iCalendar — and **Decline**).
 _Avoid_: Invite event, meeting request, shared event
 
 **Address Book**:
