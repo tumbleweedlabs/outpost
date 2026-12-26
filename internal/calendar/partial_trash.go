@@ -20,6 +20,12 @@ const (
 	// TrashKindFollowing identifies a truncated "this and following" tail of a
 	// recurring series in calendar_event_trash.
 	TrashKindFollowing = "following"
+
+	// TrashReasonDelete marks a Calendar Trash row created by deleting an event.
+	TrashReasonDelete = "delete"
+	// TrashReasonDecline marks a Calendar Trash row created by declining a
+	// Received Invitation.
+	TrashReasonDecline = "decline"
 )
 
 type partialTrashMeta struct {

@@ -3131,6 +3131,10 @@
           "calendar_trash_id": {
             "type": "string"
           },
+          "cancelled_at": {
+            "description": "Set when a trusted organizer cancellation superseded this trashed item.",
+            "type": "string"
+          },
           "deleted_at": {
             "type": "string"
           },
@@ -3166,6 +3170,14 @@
               "event",
               "occurrence",
               "following"
+            ],
+            "type": "string"
+          },
+          "trash_reason": {
+            "description": "Why this item entered Calendar Trash: delete (default) or decline.",
+            "enum": [
+              "delete",
+              "decline"
             ],
             "type": "string"
           }
@@ -5788,6 +5800,21 @@
         "required": [
           "threshold_bytes"
         ],
+        "type": "object"
+      },
+      "DeleteCalendarEventRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "comment": {
+            "description": "Optional plain-text note sent to the organizer when declining with notify=true.",
+            "maxLength": 2000,
+            "type": "string"
+          },
+          "notify": {
+            "description": "For deleting a Received Invitation: whether to notify the organizer that you declined (defaults to true when decline options are supplied). Set false to decline locally into Calendar Trash without emailing the organizer.",
+            "type": "boolean"
+          }
+        },
         "type": "object"
       },
       "DeleteNotificationDismissalsInputBody": {
@@ -11622,11 +11649,19 @@
           "calendar_id": {
             "type": "string"
           },
+          "cancelled": {
+            "description": "True when a trusted organizer cancellation marked the trashed copy canceled.",
+            "type": "boolean"
+          },
           "event_id": {
             "type": "string"
           },
           "synced": {
             "description": "The copy is on a synced Calendar, so the provider sends answers and applies updates.",
+            "type": "boolean"
+          },
+          "trashed": {
+            "description": "True when the saved copy is currently in Calendar Trash (for example after declining).",
             "type": "boolean"
           }
         },
@@ -19142,6 +19177,15 @@
       "RespondToCalendarEventRequest": {
         "additionalProperties": false,
         "properties": {
+          "comment": {
+            "description": "Optional plain-text note sent to the organizer when declining with notify=true.",
+            "maxLength": 2000,
+            "type": "string"
+          },
+          "notify": {
+            "description": "For declined answers: whether to notify the organizer (defaults to true). Set false to decline locally into Calendar Trash without emailing the organizer.",
+            "type": "boolean"
+          },
           "recurrence_id": {
             "description": "Original occurrence identity from the occurrence list. Required when scope is occurrence.",
             "maxLength": 64,
@@ -19177,6 +19221,15 @@
             "description": "The local Calendar to save a new invitation in. Remembered for next time.",
             "maxLength": 64,
             "type": "string"
+          },
+          "comment": {
+            "description": "Optional plain-text note sent to the organizer when declining with notify=true.",
+            "maxLength": 2000,
+            "type": "string"
+          },
+          "notify": {
+            "description": "For declined answers: whether to notify the organizer (defaults to true). Set false to decline locally into Calendar Trash without emailing the organizer.",
+            "type": "boolean"
           },
           "status": {
             "enum": [
@@ -34393,6 +34446,15 @@
             }
           },
           {
+            "description": "Optional UUID retry key kept for 24 hours. A retry returns the same response (even when If-Match is stale or the event already moved to Trash) and never sends a second email to the organizer.",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "schema": {
+              "description": "Optional UUID retry key kept for 24 hours. A retry returns the same response (even when If-Match is stale or the event already moved to Trash) and never sends a second email to the organizer.",
+              "type": "string"
+            }
+          },
+          {
             "description": "How to handle Tasks following this event when deleting the whole event or series: keep (default, detaches Tasks and keeps their last due date) or delete (moves following Tasks to Trash). Ignored for single-occurrence or following-occurrences deletes.",
             "explode": false,
             "in": "query",
@@ -34407,6 +34469,15 @@
             }
           }
         ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DeleteCalendarEventRequest"
+              }
+            }
+          }
+        },
         "responses": {
           "204": {
             "description": "No Content",
@@ -35741,6 +35812,12 @@
               },
               "ETag": {
                 "schema": {
+                  "type": "string"
+                }
+              },
+              "X-Outpost-Trash-Id": {
+                "schema": {
+                  "description": "Calendar Trash entry ID created when declining a local Received Invitation moved the event or single occurrence to Calendar Trash.",
                   "type": "string"
                 }
               }
@@ -57045,6 +57122,12 @@
                 "schema": {
                   "type": "string"
                 }
+              },
+              "X-Outpost-Trash-Id": {
+                "schema": {
+                  "description": "Calendar Trash entry ID created when declining moved a local Received Invitation to Calendar Trash.",
+                  "type": "string"
+                }
               }
             }
           },
@@ -57162,6 +57245,12 @@
             "headers": {
               "Cache-Control": {
                 "schema": {
+                  "type": "string"
+                }
+              },
+              "X-Outpost-Trash-Id": {
+                "schema": {
+                  "description": "Calendar Trash entry ID created when declining moved a local Received Invitation to Calendar Trash.",
                   "type": "string"
                 }
               }
@@ -57304,6 +57393,12 @@
                 "schema": {
                   "type": "string"
                 }
+              },
+              "X-Outpost-Trash-Id": {
+                "schema": {
+                  "description": "Calendar Trash entry ID created when declining moved a local Received Invitation to Calendar Trash.",
+                  "type": "string"
+                }
               }
             }
           },
@@ -57432,6 +57527,12 @@
             "headers": {
               "Cache-Control": {
                 "schema": {
+                  "type": "string"
+                }
+              },
+              "X-Outpost-Trash-Id": {
+                "schema": {
+                  "description": "Calendar Trash entry ID created when declining moved a local Received Invitation to Calendar Trash.",
                   "type": "string"
                 }
               }
@@ -57572,6 +57673,12 @@
             "headers": {
               "Cache-Control": {
                 "schema": {
+                  "type": "string"
+                }
+              },
+              "X-Outpost-Trash-Id": {
+                "schema": {
+                  "description": "Calendar Trash entry ID created when declining moved a local Received Invitation to Calendar Trash.",
                   "type": "string"
                 }
               }
@@ -57721,6 +57828,12 @@
             "headers": {
               "Cache-Control": {
                 "schema": {
+                  "type": "string"
+                }
+              },
+              "X-Outpost-Trash-Id": {
+                "schema": {
+                  "description": "Calendar Trash entry ID created when declining moved a local Received Invitation to Calendar Trash.",
                   "type": "string"
                 }
               }

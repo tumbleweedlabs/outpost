@@ -241,6 +241,7 @@ type InvitationReply struct {
 	// Status is accepted, tentative or declined.
 	Status   string
 	Summary  string
+	Comment  string
 	Calendar []byte // METHOD:REPLY iCalendar from calendar.BuildReply
 	// InReplyTo and References thread the answer under the invitation.
 	InReplyTo  string
@@ -291,11 +292,16 @@ func (s *Service) QueueInvitationReplyTx(ctx context.Context, q *sqlcgen.Queries
 	}
 	now := s.clock.Now().UTC()
 	subject := verb + ": " + summary
+	intro := name + " " + strings.ToLower(verb[:1]) + verb[1:] + " this invitation: " + summary
+	if comment := strings.TrimSpace(in.Comment); comment != "" {
+		intro += "\n\n" + comment
+	}
+	bodyHTML := "<p>" + strings.ReplaceAll(html.EscapeString(intro), "\n", "<br>") + "</p>"
 	built, err := BuildMessage(OutgoingMessage{
 		From:           MailAddress{Name: user.DisplayName, Address: acct.Email},
 		To:             []MailAddress{in.To},
 		Subject:        subject,
-		HTML:           "<p>" + html.EscapeString(name+" "+strings.ToLower(verb[:1])+verb[1:]+" this invitation: "+summary) + "</p>",
+		HTML:           bodyHTML,
 		Date:           now,
 		InReplyTo:      in.InReplyTo,
 		References:     in.References,

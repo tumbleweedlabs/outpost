@@ -30,6 +30,23 @@ func calendarEventResponseOutput(detail calendar.EventDetail) *calendarEventOutp
 	return out
 }
 
+type calendarEventRespondOutput struct {
+	ETag         string `header:"ETag"`
+	CacheControl string `header:"Cache-Control"`
+	TrashID      string `header:"X-Outpost-Trash-Id" doc:"Calendar Trash entry ID created when declining a local Received Invitation moved the event or single occurrence to Calendar Trash."`
+	Body         CalendarEventDocument
+}
+
+func calendarEventRespondResult(detail calendar.EventDetail) *calendarEventRespondOutput {
+	base := calendarEventResponseOutput(detail)
+	return &calendarEventRespondOutput{
+		ETag:         base.ETag,
+		CacheControl: base.CacheControl,
+		TrashID:      detail.TrashID,
+		Body:         base.Body,
+	}
+}
+
 func registerCalendarEventResponse(api huma.API, deps Dependencies) {
 	op := calendarOperation("respondToCalendarEvent", http.MethodPost, eventsPath+"/{id}/response",
 		"Answer an invitation as the synced Calendar's account, or by email for one received by email, for the whole series or a single occurrence")
@@ -53,8 +70,10 @@ func registerCalendarEventResponse(api huma.API, deps Dependencies) {
 			Status       string `json:"status" enum:"accepted,tentative,declined" doc:"The account's answer."`
 			Scope        string `json:"scope,omitempty" enum:"series,occurrence" doc:"Whether the answer applies to the whole series (default) or a single occurrence."`
 			RecurrenceID string `json:"recurrence_id,omitempty" maxLength:"64" doc:"Original occurrence identity from the occurrence list. Required when scope is occurrence."`
+			Notify       *bool  `json:"notify,omitempty" doc:"For declined answers: whether to notify the organizer (defaults to true). Set false to decline locally into Calendar Trash without emailing the organizer."`
+			Comment      string `json:"comment,omitempty" maxLength:"2000" doc:"Optional plain-text note sent to the organizer when declining with notify=true."`
 		}
-	}) (*calendarEventOutput, error) {
+	}) (*calendarEventRespondOutput, error) {
 		svc, p, err := calendarService(ctx, deps)
 		if err != nil {
 			return nil, err
@@ -76,8 +95,14 @@ func registerCalendarEventResponse(api huma.API, deps Dependencies) {
 		}
 
 		var (
-			replayedOut *calendarEventOutput
-			opts        calendar.RespondEventOptions
+			replayedOut *calendarEventRespondOutput
+			opts        = calendar.RespondEventOptions{
+				Decline: calendar.DeclineOptions{
+					Supplied: in.Body.Notify != nil || in.Body.Comment != "",
+					Notify:   in.Body.Notify,
+					Comment:  in.Body.Comment,
+				},
+			}
 		)
 		if idemKey != "" {
 			accounts, err := availableAuth(deps)
@@ -87,14 +112,20 @@ func registerCalendarEventResponse(api huma.API, deps Dependencies) {
 			if deps.Store == nil || deps.Store() == nil || deps.Crypto == nil || deps.Crypto() == nil {
 				return nil, NewProblem(http.StatusServiceUnavailable, "service_unavailable", "storage unavailable")
 			}
+			// Omit absent notify and comment so retries spanning an upgrade
+			// produce the exact same hash as pre-upgrade {status, scope, recurrence_id}.
 			rawReq, err := json.Marshal(struct {
 				Status       string `json:"status"`
 				Scope        string `json:"scope"`
 				RecurrenceID string `json:"recurrence_id"`
+				Notify       *bool  `json:"notify,omitempty"`
+				Comment      string `json:"comment,omitempty"`
 			}{
 				Status:       in.Body.Status,
 				Scope:        in.Body.Scope,
 				RecurrenceID: in.Body.RecurrenceID,
+				Notify:       in.Body.Notify,
+				Comment:      in.Body.Comment,
 			})
 			if err != nil {
 				return nil, err
@@ -108,7 +139,7 @@ func registerCalendarEventResponse(api huma.API, deps Dependencies) {
 				Key:         idemKey,
 			}
 			engine := idempotencyEngine(deps)
-			loadReplay := func(ctx context.Context, q *sqlcgen.Queries) (*calendarEventOutput, error) {
+			loadReplay := func(ctx context.Context, q *sqlcgen.Queries) (*calendarEventRespondOutput, error) {
 				replay, err := engine.LoadReplay(ctx, q, httpx.ReplayRequest{
 					UserID:      p.UserID,
 					Key:         cacheKey,
@@ -127,7 +158,10 @@ func registerCalendarEventResponse(api huma.API, deps Dependencies) {
 				if replay == nil {
 					return nil, nil
 				}
-				out := &calendarEventOutput{CacheControl: privateCalendar}
+				out := &calendarEventRespondOutput{
+					CacheControl: privateCalendar,
+					TrashID:      replay.Headers.Get("X-Outpost-Trash-Id"),
+				}
 				if err := json.Unmarshal(replay.Body, &out.Body); err != nil {
 					return nil, NewProblem(http.StatusConflict, "idempotency_response_unavailable", "The request completed, but its saved response could not be recovered.")
 				}
@@ -152,10 +186,14 @@ func registerCalendarEventResponse(api huma.API, deps Dependencies) {
 				return false, nil
 			}
 			opts.Remember = func(ctx context.Context, q *sqlcgen.Queries, detail calendar.EventDetail) error {
-				out := calendarEventResponseOutput(detail)
+				out := calendarEventRespondResult(detail)
 				encoded, err := json.Marshal(out.Body)
 				if err != nil {
 					return err
+				}
+				var hdrs http.Header
+				if out.TrashID != "" {
+					hdrs = http.Header{"X-Outpost-Trash-Id": {out.TrashID}}
 				}
 				return engine.Remember(ctx, q, httpx.RememberRequest{
 					UserID:             p.UserID,
@@ -163,6 +201,7 @@ func registerCalendarEventResponse(api huma.API, deps Dependencies) {
 					RequestHash:        requestHash,
 					ProtectRequestHash: true,
 					Status:             http.StatusOK,
+					Headers:            hdrs,
 					Body:               encoded,
 				})
 			}
@@ -178,7 +217,7 @@ func registerCalendarEventResponse(api huma.API, deps Dependencies) {
 		if replayed && replayedOut != nil {
 			return replayedOut, nil
 		}
-		return calendarEventResponseOutput(detail), nil
+		return calendarEventRespondResult(detail), nil
 	})
 
 	counterOp := calendarOperation("counterCalendarEvent", http.MethodPost, eventsPath+"/{id}/counter",

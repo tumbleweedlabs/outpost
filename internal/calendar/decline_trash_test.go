@@ -1,0 +1,708 @@
+package calendar_test
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/tumbleweedlabs/outpost/internal/calendar"
+	"github.com/tumbleweedlabs/outpost/internal/db"
+	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
+	"github.com/tumbleweedlabs/outpost/internal/httpx"
+	"github.com/tumbleweedlabs/outpost/internal/id"
+)
+
+func boolPtr(v bool) *bool { return &v }
+
+func seedMailAccountForCalendarTest(t *testing.T, h *testHarness, email, smtpHost string) string {
+	t.Helper()
+	acctID := id.MustNew(id.PrefixMailAccount)
+	now := db.FormatTime(h.clk.Now())
+	smtpPort := int64(0)
+	smtpSec := ""
+	smtpUser := ""
+	if smtpHost != "" {
+		smtpPort = 587
+		smtpSec = "starttls"
+		smtpUser = email
+	}
+	err := h.store.WriteTx(t.Context(), func(ctx context.Context, q *sqlcgen.Queries) error {
+		_, err := q.CreateMailAccount(ctx, sqlcgen.CreateMailAccountParams{
+			ID: acctID, WorkspaceID: h.principal.WorkspaceID, Name: "Work Mail", Email: email,
+			Color: "#3b82f6", Provider: "custom", Protocol: "imap", AuthKind: "password",
+			ImapHost: "imap.example.test", ImapPort: 993, ImapSecurity: "tls", ImapUsername: email,
+			SmtpHost: smtpHost, SmtpPort: smtpPort, SmtpSecurity: smtpSec, SmtpUsername: smtpUser,
+			CredentialCipher: "enc", State: "ready", CreatedAt: now, UpdatedAt: now,
+		})
+		return err
+	})
+	if err != nil {
+		t.Fatalf("seed mail_accounts: %v", err)
+	}
+	return acctID
+}
+
+func seedLocalReceivedInvite(t *testing.T, h *testHarness, calID, acctID, attendeeEmail, msgIDHeader, rawICal string) sqlcgen.CalendarEvent {
+	t.Helper()
+	ctx := t.Context()
+	var row sqlcgen.CalendarEvent
+	err := h.store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
+		payload, err := calendar.Inspect(rawICal)
+		if err != nil {
+			return err
+		}
+		evtID, err := id.New(id.PrefixEvent)
+		if err != nil {
+			return err
+		}
+		row, err = h.svc.InsertEventTx(ctx, q, calendar.OriginInvitation(), h.principal.WorkspaceID, calID, evtID, "", payload)
+		if err != nil {
+			return err
+		}
+		refsJSON, _ := json.Marshal([]string{msgIDHeader})
+		return q.UpsertCalendarEventInvitation(ctx, sqlcgen.UpsertCalendarEventInvitationParams{
+			EventID:         row.ID,
+			WorkspaceID:     h.principal.WorkspaceID,
+			MailAccountID:   acctID,
+			AttendeeAddress: attendeeEmail,
+			MessageIDHeader: msgIDHeader,
+			ReferencesJson:  string(refsJSON),
+			Now:             db.FormatTime(h.clk.Now()),
+		})
+	})
+	if err != nil {
+		t.Fatalf("seed local received invite: %v", err)
+	}
+	return row
+}
+
+func TestLocalDeclineToTrashNotifyCommentSilentAndSideEffects(t *testing.T) {
+	t.Parallel()
+	h := newTestHarness(t)
+	ctx := t.Context()
+	wsID := h.principal.WorkspaceID
+
+	cal := h.createCalendar(t, "Personal", false, false)
+	smtpAcctID := seedMailAccountForCalendarTest(t, h, "alice@example.test", "smtp.example.test")
+	noSMTPAcctID := seedMailAccountForCalendarTest(t, h, "alice-nosmtp@example.test", "")
+
+	inviteWithAlarm := strings.Join([]string{
+		"BEGIN:VCALENDAR",
+		"VERSION:2.0",
+		"PRODID:-//Test//EN",
+		"BEGIN:VEVENT",
+		"UID:decline-alarm-1@example.test",
+		"DTSTAMP:20270301T000000Z",
+		"SEQUENCE:0",
+		"DTSTART:20270315T100000Z",
+		"DTEND:20270315T110000Z",
+		"SUMMARY:Quarterly DeclineToken Sync",
+		"ORGANIZER;CN=Ada:mailto:ada@example.org",
+		"ATTENDEE;CN=Alice;PARTSTAT=NEEDS-ACTION;RSVP=TRUE:mailto:alice@example.test",
+		"BEGIN:VALARM",
+		"ACTION:DISPLAY",
+		"TRIGGER:-PT15M",
+		"DESCRIPTION:Reminder",
+		"END:VALARM",
+		"END:VEVENT",
+		"END:VCALENDAR",
+		"",
+	}, "\r\n")
+
+	evt := seedLocalReceivedInvite(t, h, cal.ID, smtpAcctID, "alice@example.test", "<orig-thread@example.org>", inviteWithAlarm)
+
+	// Confirm reminder fires and live search finds the event before decline.
+	remWin := calendar.ReminderWindow{
+		From:    time.Date(2027, 3, 15, 9, 30, 0, 0, time.UTC),
+		Through: time.Date(2027, 3, 15, 10, 0, 0, 0, time.UTC),
+		Zone:    time.UTC,
+	}
+	beforeRems, err := calendar.ListWorkspaceDueReminders(ctx, h.store.Queries(), wsID, remWin)
+	if err != nil || len(beforeRems) != 1 {
+		t.Fatalf("reminders before decline = (%+v, %v), want 1", beforeRems, err)
+	}
+	beforeSearch, err := h.svc.Search(ctx, wsID, calendar.SearchParams{Query: "DeclineToken", Limit: 10})
+	if err != nil || len(beforeSearch.Items) != 1 {
+		t.Fatalf("live search before decline = (%+v, %v), want 1", beforeSearch.Items, err)
+	}
+
+	// MCP stays blocked for attendee-bearing events on both RSVP and Delete with decline options.
+	mcpOrigin := calendar.OriginMCP(h.principal.UserID)
+	if _, _, err := h.svc.RespondToEventWithOptions(ctx, h.principal, mcpOrigin, evt.ID, calendar.CollectionETag(evt.ID, evt.Version), calendar.ParticipationDeclined, calendar.EventScope{}, calendar.RespondEventOptions{
+		Decline: calendar.DeclineOptions{Supplied: true, Notify: boolPtr(false)},
+	}); !errors.Is(err, calendar.ErrMCPAttendeesForbidden) {
+		t.Fatalf("MCP RespondToEventWithOptions = %v, want ErrMCPAttendeesForbidden", err)
+	}
+	if _, _, err := h.svc.DeleteEventWithOptions(ctx, h.principal, mcpOrigin, evt.ID, calendar.CollectionETag(evt.ID, evt.Version), calendar.EventScope{}, calendar.EventFollowActionKeep, calendar.DeleteEventOptions{
+		Decline: calendar.DeclineOptions{Supplied: true, Notify: boolPtr(false)},
+	}); !errors.Is(err, calendar.ErrMCPAttendeesForbidden) {
+		t.Fatalf("MCP DeleteEventWithOptions = %v, want ErrMCPAttendeesForbidden", err)
+	}
+
+	// Decline with notify=true and a plain-text comment.
+	detail, replayed, err := h.svc.RespondToEventWithOptions(ctx, h.principal, calendar.OriginInvitation(), evt.ID, calendar.CollectionETag(evt.ID, evt.Version), calendar.ParticipationDeclined, calendar.EventScope{}, calendar.RespondEventOptions{
+		Decline: calendar.DeclineOptions{
+			Supplied: true,
+			Notify:   boolPtr(true),
+			Comment:  "Travel conflict this morning",
+		},
+	})
+	if err != nil || replayed {
+		t.Fatalf("RespondToEventWithOptions(declined) = (replayed=%v, err=%v)", replayed, err)
+	}
+	if detail.Participation != calendar.ParticipationDeclined || detail.TrashID != evt.ID {
+		t.Fatalf("decline detail = participation:%q trashID:%q, want declined/%q", detail.Participation, detail.TrashID, evt.ID)
+	}
+
+	// 1 reply queued with COMMENT on VEVENT and plain-text Comment for email body.
+	if len(h.mailer.replies) != 1 {
+		t.Fatalf("queued replies = %d, want 1", len(h.mailer.replies))
+	}
+	reply := h.mailer.replies[0]
+	if reply.Comment != "Travel conflict this morning" || reply.Status != calendar.ParticipationDeclined || reply.InReplyTo != "<orig-thread@example.org>" {
+		t.Fatalf("queued reply metadata = %+v", reply)
+	}
+	if !strings.Contains(string(reply.Calendar), "COMMENT:Travel conflict this morning") || !strings.Contains(string(reply.Calendar), "PARTSTAT=DECLINED") {
+		t.Fatalf("reply VCALENDAR missing COMMENT or PARTSTAT=DECLINED:\n%s", string(reply.Calendar))
+	}
+
+	// Event disappeared from live calendar_events and moved to calendar_event_trash with trash_reason='decline'.
+	if _, err := h.svc.GetEvent(ctx, wsID, evt.ID, ""); err == nil {
+		t.Fatalf("expected declined event to be removed from live calendar_events")
+	}
+	trashedRow, err := h.store.Queries().GetCalendarEventTrash(ctx, sqlcgen.GetCalendarEventTrashParams{
+		WorkspaceID: wsID, ID: evt.ID, Cutoff: "2000-01-01T00:00:00Z",
+	})
+	if err != nil {
+		t.Fatalf("GetCalendarEventTrash: %v", err)
+	}
+	if trashedRow.TrashKind != calendar.TrashKindEvent || trashedRow.TrashReason != calendar.TrashReasonDecline || trashedRow.InvitationJson == "" {
+		t.Fatalf("trashed row metadata = kind:%q reason:%q invJSON:%q", trashedRow.TrashKind, trashedRow.TrashReason, trashedRow.InvitationJson)
+	}
+	if got := calendar.Participation(trashedRow.Ical, "alice@example.test"); got != calendar.ParticipationDeclined {
+		t.Fatalf("trashed iCal participation = %q, want declined", got)
+	}
+
+	// Reminders stop firing, live search excludes it, and in:trash search finds it.
+	afterRems, err := calendar.ListWorkspaceDueReminders(ctx, h.store.Queries(), wsID, remWin)
+	if err != nil || len(afterRems) != 0 {
+		t.Fatalf("reminders after decline = (%+v, %v), want 0", afterRems, err)
+	}
+	afterLiveSearch, err := h.svc.Search(ctx, wsID, calendar.SearchParams{Query: "DeclineToken", Limit: 10})
+	if err != nil || len(afterLiveSearch.Items) != 0 {
+		t.Fatalf("live search after decline = (%+v, %v), want 0", afterLiveSearch.Items, err)
+	}
+	afterTrashSearch, err := h.svc.Search(ctx, wsID, calendar.SearchParams{Query: "in:trash DeclineToken", Limit: 10})
+	if err != nil || len(afterTrashSearch.Items) != 1 || !afterTrashSearch.Items[0].Trashed {
+		t.Fatalf("in:trash search after decline = (%+v, %v), want 1 trashed hit", afterTrashSearch.Items, err)
+	}
+
+	// Silent decline (notify=false) succeeds EVEN WITHOUT SMTP configured and queues zero replies.
+	silentInvite := strings.ReplaceAll(inviteWithAlarm, "decline-alarm-1@example.test", "decline-silent-2@example.test")
+	silentInvite = strings.ReplaceAll(silentInvite, "alice@example.test", "alice-nosmtp@example.test")
+	evtSilent := seedLocalReceivedInvite(t, h, cal.ID, noSMTPAcctID, "alice-nosmtp@example.test", "<silent-thread@example.org>", silentInvite)
+	h.mailer.reset()
+	silentDetail, _, err := h.svc.RespondToEventWithOptions(ctx, h.principal, calendar.OriginInvitation(), evtSilent.ID, calendar.CollectionETag(evtSilent.ID, evtSilent.Version), calendar.ParticipationDeclined, calendar.EventScope{}, calendar.RespondEventOptions{
+		Decline: calendar.DeclineOptions{
+			Supplied: true,
+			Notify:   boolPtr(false),
+			Comment:  "Should not be emailed",
+		},
+	})
+	if err != nil {
+		t.Fatalf("silent decline without SMTP failed: %v", err)
+	}
+	if silentDetail.TrashID != evtSilent.ID || len(h.mailer.replies) != 0 {
+		t.Fatalf("silent decline trashID=%q replies=%d, want %q/0", silentDetail.TrashID, len(h.mailer.replies), evtSilent.ID)
+	}
+}
+
+func TestLocalDeclineSingleOccurrencePartialTrashAndFallbackRestore(t *testing.T) {
+	t.Parallel()
+	h := newTestHarness(t)
+	ctx := t.Context()
+	wsID := h.principal.WorkspaceID
+
+	cal := h.createCalendar(t, "Work", false, false)
+	acctID := seedMailAccountForCalendarTest(t, h, "alice@example.test", "smtp.example.test")
+
+	recurringInvite := strings.Join([]string{
+		"BEGIN:VCALENDAR",
+		"VERSION:2.0",
+		"PRODID:-//Test//EN",
+		"BEGIN:VEVENT",
+		"UID:recurring-decline-1@example.test",
+		"DTSTAMP:20270301T000000Z",
+		"SEQUENCE:0",
+		"DTSTART:20270315T100000Z",
+		"DTEND:20270315T110000Z",
+		"RRULE:FREQ=WEEKLY;COUNT=4",
+		"SUMMARY:Weekly Team Sync",
+		"ORGANIZER;CN=Ada:mailto:ada@example.org",
+		"ATTENDEE;CN=Alice;PARTSTAT=ACCEPTED;RSVP=TRUE:mailto:alice@example.test",
+		"END:VEVENT",
+		"END:VCALENDAR",
+		"",
+	}, "\r\n")
+
+	series := seedLocalReceivedInvite(t, h, cal.ID, acctID, "alice@example.test", "<series-thread@example.org>", recurringInvite)
+	occ2 := "2027-03-22T10:00:00Z"
+	occ3 := "2027-03-29T10:00:00Z"
+
+	// 1. Decline occurrence #2 -> partial Calendar Trash with preserved invitation_json.
+	declinedOcc2, _, err := h.svc.RespondToEventWithOptions(ctx, h.principal, calendar.OriginInvitation(), series.ID, calendar.CollectionETag(series.ID, series.Version), calendar.ParticipationDeclined, calendar.EventScope{
+		Scope:        "occurrence",
+		RecurrenceID: occ2,
+	}, calendar.RespondEventOptions{
+		Decline: calendar.DeclineOptions{Supplied: true, Notify: boolPtr(true), Comment: "Dentist"},
+	})
+	if err != nil {
+		t.Fatalf("decline occ2: %v", err)
+	}
+	if declinedOcc2.TrashID == "" || declinedOcc2.TrashID == series.ID || declinedOcc2.Participation != calendar.ParticipationDeclined {
+		t.Fatalf("declinedOcc2 = trashID:%q part:%q", declinedOcc2.TrashID, declinedOcc2.Participation)
+	}
+	if len(h.mailer.replies) != 1 || h.mailer.replies[0].Comment != "Dentist" || !strings.Contains(string(h.mailer.replies[0].Calendar), "RECURRENCE-ID:20270322T100000Z") {
+		t.Fatalf("occ2 reply = %+v", h.mailer.replies)
+	}
+
+	// Remaining 3 occurrences stay live; partial trash row has trash_kind='occurrence', trash_reason='decline', and non-empty invitation_json.
+	liveSeries, err := h.svc.GetEvent(ctx, wsID, series.ID, "")
+	if err != nil {
+		t.Fatalf("GetEvent(series): %v", err)
+	}
+	if occs := expandOccurrenceKeys(t, ctx, liveSeries.Row.Ical, "2027-03-01", "2027-04-30"); len(occs) != 3 {
+		t.Fatalf("live occurrences after declining occ2 = %d, want 3", len(occs))
+	}
+	partialRow2, err := h.store.Queries().GetCalendarEventTrash(ctx, sqlcgen.GetCalendarEventTrashParams{
+		WorkspaceID: wsID, ID: declinedOcc2.TrashID, Cutoff: "2000-01-01T00:00:00Z",
+	})
+	if err != nil {
+		t.Fatalf("GetCalendarEventTrash(occ2): %v", err)
+	}
+	if partialRow2.TrashKind != calendar.TrashKindOccurrence || partialRow2.TrashReason != calendar.TrashReasonDecline || partialRow2.InvitationJson == "" {
+		t.Fatalf("partial trash row = kind:%q reason:%q invJSON:%q", partialRow2.TrashKind, partialRow2.TrashReason, partialRow2.InvitationJson)
+	}
+
+	// 2. Primary restore re-attaches occ2 into intact parent with PARTSTAT=DECLINED, then Accept uses original account & thread.
+	restoredOcc2, err := h.svc.RestoreTrashEvent(ctx, h.principal, declinedOcc2.TrashID)
+	if err != nil {
+		t.Fatalf("RestoreTrashEvent(occ2): %v", err)
+	}
+	if restoredOcc2.Row.ID != series.ID || restoredOcc2.Participation != calendar.ParticipationDeclined {
+		t.Fatalf("primary restore occ2 = id:%q part:%q, want %q/declined", restoredOcc2.Row.ID, restoredOcc2.Participation, series.ID)
+	}
+	h.mailer.reset()
+	acceptedOcc2, err := h.svc.RespondToEvent(ctx, h.principal, calendar.OriginInvitation(), series.ID, calendar.CollectionETag(restoredOcc2.Row.ID, restoredOcc2.Row.Version), calendar.ParticipationAccepted, calendar.EventScope{
+		Scope:        "occurrence",
+		RecurrenceID: occ2,
+	})
+	if err != nil {
+		t.Fatalf("accept restored occ2: %v", err)
+	}
+	if acceptedOcc2.Participation != calendar.ParticipationAccepted || len(h.mailer.replies) != 1 || h.mailer.replies[0].AccountID != acctID || h.mailer.replies[0].InReplyTo != "<series-thread@example.org>" {
+		t.Fatalf("accept restored occ2 = part:%q replies:%+v", acceptedOcc2.Participation, h.mailer.replies)
+	}
+
+	// 3. Fallback restore path: decline occ3, delete the parent series, then restore occ3.
+	// Must preserve original UID and invitation_json so accepting the restored standalone occurrence still replies on the original thread.
+	declinedOcc3, _, err := h.svc.RespondToEventWithOptions(ctx, h.principal, calendar.OriginInvitation(), series.ID, calendar.CollectionETag(acceptedOcc2.Row.ID, acceptedOcc2.Row.Version), calendar.ParticipationDeclined, calendar.EventScope{
+		Scope:        "occurrence",
+		RecurrenceID: occ3,
+	}, calendar.RespondEventOptions{
+		Decline: calendar.DeclineOptions{Supplied: true, Notify: boolPtr(false)},
+	})
+	if err != nil {
+		t.Fatalf("decline occ3: %v", err)
+	}
+	curSeries, _ := h.svc.GetEvent(ctx, wsID, series.ID, "")
+	if err := h.svc.DeleteEvent(ctx, h.principal, calendar.OriginUser(h.principal.UserID, calendar.InvitationOptions{}), series.ID, calendar.CollectionETag(curSeries.Row.ID, curSeries.Row.Version), calendar.EventScope{Scope: "series"}); err != nil {
+		t.Fatalf("delete parent series: %v", err)
+	}
+	fbOcc3, err := h.svc.RestoreTrashEvent(ctx, h.principal, declinedOcc3.TrashID)
+	if err != nil {
+		t.Fatalf("fallback restore occ3: %v", err)
+	}
+	if fbOcc3.Row.Uid != "recurring-decline-1@example.test" || fbOcc3.Participation != calendar.ParticipationDeclined {
+		t.Fatalf("fallback restored occ3 = uid:%q part:%q", fbOcc3.Row.Uid, fbOcc3.Participation)
+	}
+	h.mailer.reset()
+	acceptedFB, err := h.svc.RespondToEvent(ctx, h.principal, calendar.OriginInvitation(), fbOcc3.Row.ID, calendar.CollectionETag(fbOcc3.Row.ID, fbOcc3.Row.Version), calendar.ParticipationAccepted, calendar.EventScope{})
+	if err != nil {
+		t.Fatalf("accept fallback restored occ3: %v", err)
+	}
+	if acceptedFB.Participation != calendar.ParticipationAccepted || len(h.mailer.replies) != 1 || h.mailer.replies[0].AccountID != acctID || h.mailer.replies[0].InReplyTo != "<series-thread@example.org>" {
+		t.Fatalf("accept fallback occ3 = part:%q replies:%+v", acceptedFB.Participation, h.mailer.replies)
+	}
+	if !strings.Contains(string(h.mailer.replies[0].Calendar), "UID:recurring-decline-1@example.test") || !strings.Contains(string(h.mailer.replies[0].Calendar), "RECURRENCE-ID:20270329T100000Z") {
+		t.Fatalf("fallback reply missing original UID or RECURRENCE-ID:\n%s", string(h.mailer.replies[0].Calendar))
+	}
+}
+
+func TestDeleteReceivedInvitationDeclineOptionsAndScopeGuards(t *testing.T) {
+	t.Parallel()
+	h := newTestHarness(t)
+	ctx := t.Context()
+	wsID := h.principal.WorkspaceID
+	userOrigin := calendar.OriginUser(h.principal.UserID, calendar.InvitationOptions{})
+
+	cal := h.createCalendar(t, "Work", false, false)
+	acctID := seedMailAccountForCalendarTest(t, h, "alice@example.test", "smtp.example.test")
+
+	recurringInvite := strings.Join([]string{
+		"BEGIN:VCALENDAR",
+		"VERSION:2.0",
+		"PRODID:-//Test//EN",
+		"BEGIN:VEVENT",
+		"UID:delete-scope-1@example.test",
+		"DTSTAMP:20270301T000000Z",
+		"SEQUENCE:0",
+		"DTSTART:20270315T100000Z",
+		"DTEND:20270315T110000Z",
+		"RRULE:FREQ=WEEKLY;COUNT=4",
+		"SUMMARY:Recurring Guest Delete",
+		"ORGANIZER;CN=Ada:mailto:ada@example.org",
+		"ATTENDEE;CN=Alice;PARTSTAT=NEEDS-ACTION;RSVP=TRUE:mailto:alice@example.test",
+		"END:VEVENT",
+		"END:VCALENDAR",
+		"",
+	}, "\r\n")
+
+	series := seedLocalReceivedInvite(t, h, cal.ID, acctID, "alice@example.test", "<del-scope@example.org>", recurringInvite)
+
+	// 1. Recurring Received Invitation DELETE rejects scope="following" when decline params are supplied.
+	_, _, err := h.svc.DeleteEventWithOptions(ctx, h.principal, userOrigin, series.ID, calendar.CollectionETag(series.ID, series.Version), calendar.EventScope{
+		Scope:        "following",
+		RecurrenceID: "2027-03-22T10:00:00Z",
+	}, calendar.EventFollowActionKeep, calendar.DeleteEventOptions{
+		Decline: calendar.DeclineOptions{Supplied: true, Notify: boolPtr(true)},
+	})
+	var prob *httpx.Problem
+	if !errors.As(err, &prob) || prob.Status != 422 || prob.Code != "invalid_recurrence_scope" {
+		t.Fatalf("DELETE following with decline params = %v, want 422 invalid_recurrence_scope", err)
+	}
+
+	// 2. Legacy plain DELETE without decline params stays backward-compatible on recurring Received Invitation (zero emails).
+	legacySeries := seedLocalReceivedInvite(t, h, cal.ID, acctID, "alice@example.test", "<legacy-del@example.org>",
+		strings.ReplaceAll(recurringInvite, "delete-scope-1@example.test", "legacy-delete-scope@example.test"))
+	h.mailer.reset()
+	legacyRes, _, err := h.svc.DeleteEventWithOptions(ctx, h.principal, userOrigin, legacySeries.ID, calendar.CollectionETag(legacySeries.ID, legacySeries.Version), calendar.EventScope{
+		Scope:        "following",
+		RecurrenceID: "2027-03-22T10:00:00Z",
+	}, calendar.EventFollowActionKeep, calendar.DeleteEventOptions{})
+	if err != nil || legacyRes.TrashID == "" || len(h.mailer.replies) != 0 {
+		t.Fatalf("legacy plain DELETE following = (res=%+v, replies=%d, err=%v)", legacyRes, len(h.mailer.replies), err)
+	}
+
+	// 3. DELETE with decline params (occurrence) moves occurrence to partial Trash + queues 1 reply with comment.
+	h.mailer.reset()
+	delOccRes, _, err := h.svc.DeleteEventWithOptions(ctx, h.principal, userOrigin, series.ID, calendar.CollectionETag(series.ID, series.Version), calendar.EventScope{
+		Scope:        "occurrence",
+		RecurrenceID: "2027-03-22T10:00:00Z",
+	}, calendar.EventFollowActionKeep, calendar.DeleteEventOptions{
+		Decline: calendar.DeclineOptions{Supplied: true, Notify: boolPtr(true), Comment: "Out sick"},
+	})
+	if err != nil || delOccRes.TrashID == "" || delOccRes.TrashID == series.ID || len(h.mailer.replies) != 1 || h.mailer.replies[0].Comment != "Out sick" {
+		t.Fatalf("DELETE occurrence with decline = (res=%+v, replies=%+v, err=%v)", delOccRes, h.mailer.replies, err)
+	}
+
+	// 4. DELETE with decline params (series, notify=false) moves whole series to Trash with zero emails.
+	curSeries, _ := h.svc.GetEvent(ctx, wsID, series.ID, "")
+	h.mailer.reset()
+	delSeriesRes, _, err := h.svc.DeleteEventWithOptions(ctx, h.principal, userOrigin, series.ID, calendar.CollectionETag(curSeries.Row.ID, curSeries.Row.Version), calendar.EventScope{
+		Scope: "series",
+	}, calendar.EventFollowActionKeep, calendar.DeleteEventOptions{
+		Decline: calendar.DeclineOptions{Supplied: true, Notify: boolPtr(false)},
+	})
+	if err != nil || delSeriesRes.TrashID != series.ID || len(h.mailer.replies) != 0 {
+		t.Fatalf("DELETE series silent decline = (res=%+v, replies=%d, err=%v)", delSeriesRes, len(h.mailer.replies), err)
+	}
+
+	// 5. Already-declined Received Invitation skips duplicate reply email when declining again without a comment.
+	alreadyDeclinedInvite := strings.ReplaceAll(
+		strings.ReplaceAll(recurringInvite, "delete-scope-1@example.test", "already-declined@example.test"),
+		"PARTSTAT=NEEDS-ACTION", "PARTSTAT=DECLINED",
+	)
+	alreadyEvt := seedLocalReceivedInvite(t, h, cal.ID, acctID, "alice@example.test", "<already@example.org>", alreadyDeclinedInvite)
+	h.mailer.reset()
+	alreadyRes, _, err := h.svc.DeleteEventWithOptions(ctx, h.principal, userOrigin, alreadyEvt.ID, calendar.CollectionETag(alreadyEvt.ID, alreadyEvt.Version), calendar.EventScope{
+		Scope: "series",
+	}, calendar.EventFollowActionKeep, calendar.DeleteEventOptions{
+		Decline: calendar.DeclineOptions{Supplied: true, Notify: boolPtr(true)},
+	})
+	if err != nil || alreadyRes.TrashID != alreadyEvt.ID || len(h.mailer.replies) != 0 {
+		t.Fatalf("already-declined DELETE should skip duplicate email: res=%+v replies=%d err=%v", alreadyRes, len(h.mailer.replies), err)
+	}
+}
+
+func TestSyncedCalendarDeclineStaysLiveWithoutUpstreamDelete(t *testing.T) {
+	t.Parallel()
+	h := newTestHarness(t)
+	ctx := t.Context()
+	wsID := h.principal.WorkspaceID
+
+	// Create a synced calendar whose dav_connections account_label is alice@synced.test.
+	connID := id.MustNew(id.PrefixSyncConnection)
+	var calID string
+	if err := h.store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
+		cal, err := h.svc.CreateCalendarTx(ctx, q, wsID, "Google", "")
+		if err != nil {
+			return err
+		}
+		calID = cal.ID
+		if err := q.CreateSyncConnection(ctx, sqlcgen.CreateSyncConnectionParams{
+			ID: connID, WorkspaceID: wsID, Kind: "google",
+		}); err != nil {
+			return err
+		}
+		if err := q.CreateDAVConnection(ctx, sqlcgen.CreateDAVConnectionParams{
+			ConnectionID: connID, Provider: "google", AccountLabel: "alice@synced.test",
+			ServerUrl: "https://www.googleapis.com", Origin: "https://www.googleapis.com",
+			AuthKind: "oauth", CredentialCipher: "enc",
+		}); err != nil {
+			return err
+		}
+		if _, err := q.LinkDAVCalendar(ctx, sqlcgen.LinkDAVCalendarParams{
+			WorkspaceID: wsID, ID: calID, Color: cal.Color, ReadOnly: false,
+			ConnectionID: sql.NullString{String: connID, Valid: true},
+		}); err != nil {
+			return err
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("seed synced calendar: %v", err)
+	}
+	if _, err := h.store.Writer().ExecContext(ctx, `
+		INSERT INTO dav_collections (id, connection_id, workspace_id, pillar, href, remote_name, remote_color, remote_writable, calendar_id)
+		VALUES (?, ?, ?, 'calendar', 'primary', 'Google', '#3b82f6', 1, ?)`,
+		id.MustNew(id.PrefixSyncCollection), connID, wsID, calID,
+	); err != nil {
+		t.Fatalf("seed dav_collections: %v", err)
+	}
+
+	raw := strings.Join([]string{
+		"BEGIN:VCALENDAR",
+		"VERSION:2.0",
+		"PRODID:-//Test//EN",
+		"BEGIN:VEVENT",
+		"UID:synced-decline-1@example.test",
+		"DTSTAMP:20270301T000000Z",
+		"SEQUENCE:0",
+		"DTSTART:20270315T100000Z",
+		"DTEND:20270315T110000Z",
+		"SUMMARY:Synced Team Meeting",
+		"ORGANIZER:mailto:boss@synced.test",
+		"ATTENDEE;PARTSTAT=NEEDS-ACTION:mailto:alice@synced.test",
+		"END:VEVENT",
+		"END:VCALENDAR",
+		"",
+	}, "\r\n")
+	var row sqlcgen.CalendarEvent
+	err := h.store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
+		payload, err := calendar.Inspect(raw)
+		if err != nil {
+			return err
+		}
+		evtID := id.MustNew(id.PrefixEvent)
+		row, err = h.svc.InsertEventTx(ctx, q, calendar.OriginProviderMirror(), wsID, calID, evtID, "", payload)
+		return err
+	})
+	if err != nil {
+		t.Fatalf("seed synced event: %v", err)
+	}
+	h.outbox.reset()
+
+	// Respond declined on synced calendar -> stays live, queues upsert, zero upstream deletes!
+	detail, _, err := h.svc.RespondToEventWithOptions(ctx, h.principal, calendar.OriginInvitation(), row.ID, calendar.CollectionETag(row.ID, row.Version), calendar.ParticipationDeclined, calendar.EventScope{}, calendar.RespondEventOptions{
+		Decline: calendar.DeclineOptions{Supplied: true, Notify: boolPtr(true), Comment: "Busy"},
+	})
+	if err != nil {
+		t.Fatalf("synced RespondToEventWithOptions: %v", err)
+	}
+	if detail.Participation != calendar.ParticipationDeclined || detail.TrashID != "" {
+		t.Fatalf("synced decline = part:%q trashID:%q, want declined/empty", detail.Participation, detail.TrashID)
+	}
+	if _, err := h.svc.GetEvent(ctx, wsID, row.ID, ""); err != nil {
+		t.Fatalf("synced event should stay live in #1428: %v", err)
+	}
+	for _, c := range h.outbox.snapshot() {
+		if c.op == "delete" {
+			t.Fatalf("synced decline triggered unintended upstream delete: %+v", c)
+		}
+	}
+
+	// DELETE with decline options on synced calendar also triggers zero upstream deletes in #1428.
+	h.outbox.reset()
+	cur, _ := h.svc.GetEvent(ctx, wsID, row.ID, "")
+	if _, _, err := h.svc.DeleteEventWithOptions(ctx, h.principal, calendar.OriginUser(h.principal.UserID, calendar.InvitationOptions{}), row.ID, calendar.CollectionETag(cur.Row.ID, cur.Row.Version), calendar.EventScope{}, calendar.EventFollowActionKeep, calendar.DeleteEventOptions{
+		Decline: calendar.DeclineOptions{Supplied: true, Notify: boolPtr(false)},
+	}); err != nil {
+		t.Fatalf("synced DELETE with decline options: %v", err)
+	}
+	for _, c := range h.outbox.snapshot() {
+		if c.op == "delete" {
+			t.Fatalf("synced DELETE with decline options triggered unintended upstream delete: %+v", c)
+		}
+	}
+	// Ensure zero rows were inserted into calendar_event_trash for this synced event.
+	if _, err := h.store.Queries().GetCalendarEventTrash(ctx, sqlcgen.GetCalendarEventTrashParams{
+		WorkspaceID: wsID, ID: row.ID, Cutoff: "2000-01-01T00:00:00Z",
+	}); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("expected no trash row for synced event in #1428, got err=%v", err)
+	}
+}
+
+func TestMailInvitationDeclineToTrashLifecycle(t *testing.T) {
+	t.Parallel()
+	h := newTestHarness(t)
+	ctx := t.Context()
+	wsID := h.principal.WorkspaceID
+
+	cal := h.createCalendar(t, "Personal", false, false)
+	acctID := seedMailAccountForCalendarTest(t, h, "alice@example.test", "smtp.example.test")
+
+	reqRaw := strings.Join([]string{
+		"BEGIN:VCALENDAR",
+		"VERSION:2.0",
+		"PRODID:-//Test//EN",
+		"METHOD:REQUEST",
+		"BEGIN:VEVENT",
+		"UID:mail-card-decline-1@example.test",
+		"DTSTAMP:20270301T000000Z",
+		"SEQUENCE:0",
+		"DTSTART:20270320T140000Z",
+		"DTEND:20270320T150000Z",
+		"SUMMARY:Architecture Sync",
+		"ORGANIZER;CN=Ada:mailto:ada@example.org",
+		"ATTENDEE;CN=Alice;PARTSTAT=NEEDS-ACTION;RSVP=TRUE:mailto:alice@example.test",
+		"END:VEVENT",
+		"END:VCALENDAR",
+		"",
+	}, "\r\n")
+	reqInv, err := calendar.ParseInvitation([]byte(reqRaw))
+	if err != nil {
+		t.Fatalf("ParseInvitation(req): %v", err)
+	}
+	reqMsg := calendar.EmailInvitationMessage{
+		AccountID:       acctID,
+		AccountEmail:    "alice@example.test",
+		AccountCanSend:  true,
+		From:            "ada@example.org",
+		MessageIDHeader: "<arch-invite-1@example.org>",
+	}
+
+	// 1. Declining a never-saved invite from Mail Invite Card creates ONE Trash row, ZERO live rows, and ONE reply with comment.
+	_, view, _, err := h.svc.RespondToEmailInvitationWithOptions(ctx, h.principal, reqMsg, reqInv, calendar.ParticipationDeclined, cal.ID, calendar.RespondEmailInvitationOptions{
+		Decline: calendar.DeclineOptions{Supplied: true, Notify: boolPtr(true), Comment: "Conflict with offsite"},
+	})
+	if err != nil {
+		t.Fatalf("RespondToEmailInvitationWithOptions(decline never-saved): %v", err)
+	}
+	if view.Status != calendar.ParticipationDeclined || view.Saved == nil || !view.Saved.Trashed || view.Saved.EventID == "" {
+		t.Fatalf("post-decline mail view = %+v, want status=declined saved.trashed=true", view)
+	}
+	if len(h.mailer.replies) != 1 || h.mailer.replies[0].Comment != "Conflict with offsite" {
+		t.Fatalf("replies after never-saved decline = %+v, want 1 with comment", h.mailer.replies)
+	}
+	liveByUID, err := h.store.Queries().ListCalendarEventsByUID(ctx, sqlcgen.ListCalendarEventsByUIDParams{WorkspaceID: wsID, Uid: reqInv.UID})
+	if err != nil || len(liveByUID) != 0 {
+		t.Fatalf("live rows after decline = (%d, %v), want 0", len(liveByUID), err)
+	}
+	trashByUID, err := h.store.Queries().ListCalendarEventTrashByUID(ctx, sqlcgen.ListCalendarEventTrashByUIDParams{
+		WorkspaceID: wsID, Uid: reqInv.UID, Cutoff: "2000-01-01T00:00:00Z",
+	})
+	if err != nil || len(trashByUID) != 1 || trashByUID[0].TrashReason != calendar.TrashReasonDecline {
+		t.Fatalf("trash rows after decline = (%+v, %v), want 1 decline row", trashByUID, err)
+	}
+
+	// 2. Reading the Mail Invite Card reports status="declined" and saved.trashed=true.
+	readView, err := h.svc.ReadEmailInvitation(ctx, wsID, reqMsg, reqInv)
+	if err != nil {
+		t.Fatalf("ReadEmailInvitation(trashed): %v", err)
+	}
+	if readView.Status != calendar.ParticipationDeclined || readView.Saved == nil || !readView.Saved.Trashed || !readView.CanReply {
+		t.Fatalf("read trashed view = %+v", readView)
+	}
+
+	// 3. Choosing Accept from the Mail Invite Card brings the trashed copy back live (0 Trash rows, 1 live row, 0 duplicates).
+	h.mailer.reset()
+	_, acceptedView, _, err := h.svc.RespondToEmailInvitationWithOptions(ctx, h.principal, reqMsg, reqInv, calendar.ParticipationAccepted, cal.ID, calendar.RespondEmailInvitationOptions{})
+	if err != nil {
+		t.Fatalf("RespondToEmailInvitationWithOptions(accept trashed): %v", err)
+	}
+	if acceptedView.Status != calendar.ParticipationAccepted || acceptedView.Saved == nil || acceptedView.Saved.Trashed {
+		t.Fatalf("post-accept view = %+v, want accepted + live", acceptedView)
+	}
+	liveByUID, _ = h.store.Queries().ListCalendarEventsByUID(ctx, sqlcgen.ListCalendarEventsByUIDParams{WorkspaceID: wsID, Uid: reqInv.UID})
+	trashByUID, _ = h.store.Queries().ListCalendarEventTrashByUID(ctx, sqlcgen.ListCalendarEventTrashByUIDParams{
+		WorkspaceID: wsID, Uid: reqInv.UID, Cutoff: "2000-01-01T00:00:00Z",
+	})
+	if len(liveByUID) != 1 || len(trashByUID) != 0 || len(h.mailer.replies) != 1 {
+		t.Fatalf("after accept bring-back-live: live=%d trash=%d replies=%d, want 1/0/1", len(liveByUID), len(trashByUID), len(h.mailer.replies))
+	}
+
+	// 4. Decline again silently (notify=false) -> moves back to Trash with 0 new replies.
+	h.mailer.reset()
+	_, declinedAgain, _, err := h.svc.RespondToEmailInvitationWithOptions(ctx, h.principal, reqMsg, reqInv, calendar.ParticipationDeclined, cal.ID, calendar.RespondEmailInvitationOptions{
+		Decline: calendar.DeclineOptions{Supplied: true, Notify: boolPtr(false)},
+	})
+	if err != nil {
+		t.Fatalf("decline again silently: %v", err)
+	}
+	if declinedAgain.Status != calendar.ParticipationDeclined || declinedAgain.Saved == nil || !declinedAgain.Saved.Trashed || len(h.mailer.replies) != 0 {
+		t.Fatalf("declinedAgain = (%+v, replies=%d)", declinedAgain, len(h.mailer.replies))
+	}
+
+	// 5. Trusted METHOD:CANCEL marks the trashed declined copy canceled and blocks replying to the original invite.
+	cancelRaw := strings.Join([]string{
+		"BEGIN:VCALENDAR",
+		"VERSION:2.0",
+		"PRODID:-//Test//EN",
+		"METHOD:CANCEL",
+		"BEGIN:VEVENT",
+		"UID:mail-card-decline-1@example.test",
+		"DTSTAMP:20270302T000000Z",
+		"SEQUENCE:1",
+		"DTSTART:20270320T140000Z",
+		"DTEND:20270320T150000Z",
+		"SUMMARY:Architecture Sync",
+		"STATUS:CANCELLED",
+		"ORGANIZER;CN=Ada:mailto:ada@example.org",
+		"ATTENDEE;CN=Alice:mailto:alice@example.test",
+		"END:VEVENT",
+		"END:VCALENDAR",
+		"",
+	}, "\r\n")
+	cancelInv, err := calendar.ParseInvitation([]byte(cancelRaw))
+	if err != nil {
+		t.Fatalf("ParseInvitation(cancel): %v", err)
+	}
+	cancelMsg := calendar.EmailInvitationMessage{
+		AccountID:       acctID,
+		AccountEmail:    "alice@example.test",
+		AccountCanSend:  true,
+		From:            "ada@example.org",
+		MessageIDHeader: "<arch-cancel-1@example.org>",
+	}
+	cancelView, err := h.svc.ReadEmailInvitation(ctx, wsID, cancelMsg, cancelInv)
+	if err != nil || !cancelView.CanApply || !cancelView.Trusted {
+		t.Fatalf("cancelView before apply = (%+v, %v), want CanApply=true Trusted=true", cancelView, err)
+	}
+	if err := h.svc.ApplyEmailInvitation(ctx, h.principal, cancelMsg, cancelInv); err != nil {
+		t.Fatalf("ApplyEmailInvitation(cancel trashed): %v", err)
+	}
+	trashByUID, _ = h.store.Queries().ListCalendarEventTrashByUID(ctx, sqlcgen.ListCalendarEventTrashByUIDParams{
+		WorkspaceID: wsID, Uid: reqInv.UID, Cutoff: "2000-01-01T00:00:00Z",
+	})
+	if len(trashByUID) != 1 || trashByUID[0].CancelledAt == "" || !strings.Contains(trashByUID[0].Ical, "STATUS:CANCELLED") {
+		t.Fatalf("trashed row after trusted CANCEL = %+v, want cancelled_at set and STATUS:CANCELLED", trashByUID)
+	}
+	afterCancelReqView, err := h.svc.ReadEmailInvitation(ctx, wsID, reqMsg, reqInv)
+	if err != nil || afterCancelReqView.CanReply || afterCancelReqView.Saved == nil || !afterCancelReqView.Saved.Cancelled {
+		t.Fatalf("original request view after trusted CANCEL = (%+v, %v), want CanReply=false Saved.Cancelled=true", afterCancelReqView, err)
+	}
+}

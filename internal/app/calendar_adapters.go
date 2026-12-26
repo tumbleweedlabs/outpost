@@ -100,6 +100,7 @@ func (a mailInvitationAdapter) QueueInvitationReplyTx(ctx context.Context, q *sq
 		To:             mail.MailAddress{Name: msg.To.Name, Address: msg.To.Address},
 		Status:         msg.Status,
 		Summary:        msg.Summary,
+		Comment:        msg.Comment,
 		Calendar:       msg.Calendar,
 		InReplyTo:      msg.InReplyTo,
 		References:     msg.References,
