@@ -4,15 +4,21 @@ import { describe, it } from 'node:test';
 import { requireData, type components } from '@outpost/api-client';
 
 import { createMemoryAuthStoreBridge } from '../../modules/outpost-auth-store/src/memory-bridge';
-import { MOBILE_CAPABILITIES } from '../../src/auth/capabilities';
+import {
+  MOBILE_CAPABILITIES,
+  supportsCalendarLocationSuggestions,
+  supportsCalendarRsvpV2,
+} from '../../src/auth/capabilities';
 import type {
   AuthSessionState,
   ForegroundAppState,
   RefreshTokenResult,
 } from '../../src/core/contracts';
 import {
+  CALENDAR_PENDING_ACTIONS,
   CALENDAR_QUEUE_ERROR_CODES,
   CalendarResponseCapabilityRequiredError,
+  CalendarRsvpV2CapabilityRequiredError,
   OnlineOnlyCalendarActionError,
   canQueueCalendarEventResponse,
   confirmForegroundAttendeeNotification,
@@ -22,16 +28,21 @@ import {
   enqueueCalendarEventDelete,
   enqueueCalendarEventPatch,
   enqueueCalendarEventResponse,
+  enqueueSingleEventInvitationReply,
   getCalendarResponseCapabilityNotice,
   isValidUuid,
   registerCalendarReplayRules,
+  registerMailReplayRules,
+  type CalendarEventRespondPayload,
 } from '../../src/queue';
 import {
   CacheProjectionError,
+  createDurableMailStagingStore,
   createDurableWave2StagingStore,
   openMobileStorage,
 } from '../../src/storage';
 import {
+  createNodeBinaryFileStore,
   createNodeSqliteDriver,
   createNodeStorageFilesystem,
 } from '../../src/storage/node-sqlite-adapter';
@@ -1054,5 +1065,387 @@ describe('Wave 2 Calendar Pending Changes integration against live outpost + out
     assert.deepEqual([...sent[0]!.to], ['bob@external.example']);
     assert.match(sent[0]!.data, /METHOD:REQUEST/);
     assert.match(sent[0]!.data, /LOCATION:Room 9/);
+  });
+
+  it('replays offline Calendar and Mail declines with notify/comment across 412 + dropped-response retries, queues Delete-prompt declines as EVENT_RESPOND, replays pre-upgrade declines cleanly, and proves two-edge compatibility against the real Go server (#1434)', async (t) => {
+    const server = await startTestOutpostServer({ fakeMail: true, signal: t.signal });
+    const device = await createTempMobileStorageRoots();
+    t.after(async () => {
+      await device.cleanup();
+      await server.stop();
+    });
+
+    const fakeMail = server.fakeMail!;
+    const session = await server.bootstrapMobileSession({
+      email: 'cal-rsvp-v2@example.test',
+      username: 'calrsvpv2',
+    });
+
+    // Verify the live Go server advertises calendar_rsvp_v2 and calendar_location_suggestions.
+    const meCaps = requireData(
+      await session.apiClient.GET('/api/v1/me/capabilities'),
+    );
+    const serverCapabilities = meCaps.capabilities ?? [];
+    assert.equal(supportsCalendarRsvpV2(serverCapabilities), true);
+    assert.equal(supportsCalendarLocationSuggestions(serverCapabilities), true);
+
+    const account = await connectFakeMailAccount(session, fakeMail);
+    const cal = requireData(
+      await session.apiClient.POST('/api/v1/calendars', {
+        body: { name: 'Invites V2', color: '#059669' },
+      }),
+    );
+
+    // Deliver five single-event invitations in one sync batch.
+    const inviteSpecs = [
+      { key: 'quiet', subject: 'Quiet Decline Sync', uid: 'uid-rsvp-v2-quiet@partner.example' },
+      { key: 'legacy', subject: 'Legacy Plain Delete', uid: 'uid-rsvp-v2-legacy@partner.example' },
+      { key: 'mailQuiet', subject: 'Mail Quiet Decline', uid: 'uid-rsvp-v2-mail-quiet@partner.example' },
+      { key: 'note', subject: 'Note Decline Sync', uid: 'uid-rsvp-v2-note@partner.example' },
+      { key: 'preUpgrade', subject: 'Pre-Upgrade Decline', uid: 'uid-rsvp-v2-pre@partner.example' },
+    ] as const;
+
+    for (const spec of inviteSpecs) {
+      await fakeMail.deliverMessage({
+        subject: spec.subject,
+        body: '',
+        raw: buildSingleEventInviteRawEmail({
+          from: 'organizer@partner.example',
+          to: fakeMail.username,
+          subject: spec.subject,
+          messageId: `${spec.key}-1434@partner.example`,
+          uid: spec.uid,
+        }),
+      });
+    }
+
+    const inboxMessages = await syncAccountAndWaitFor<components['schemas']['MailMessageSummary'][]>(
+      server,
+      session,
+      account.id,
+      async () => {
+        const folders = await session.apiClient.GET('/api/v1/mail/folders', {
+          params: { query: { account_id: account.id } },
+        });
+        const inbox = folders.data?.items?.find((f) => f.role === 'inbox');
+        if (!inbox) {
+          return null;
+        }
+        const res = await session.apiClient.GET('/api/v1/mail/messages', {
+          params: { query: { folder_id: inbox.id } },
+        });
+        const items = res.data?.items ?? [];
+        return inviteSpecs.every((s) => items.some((m) => m.subject === s.subject)) ? items : null;
+      },
+      t.signal,
+    );
+
+    const msgBySubject = new Map(inboxMessages.map((m) => [m.subject, m]));
+
+    // Save the 4 Calendar-side invites onto the local Calendar via initial tentative response
+    // (producing 4 initial SMTP replies; mailQuiet stays untouched in Inbox for Mail decline test).
+    const saveToCalendar = async (subject: string) => {
+      const msg = msgBySubject.get(subject);
+      assert.ok(msg, `Missing inbox message for ${subject}`);
+      const res = requireData(
+        await session.apiClient.POST('/api/v1/mail/messages/{id}/invitation/response', {
+          params: { path: { id: msg.id } },
+          body: { status: 'tentative', calendar_id: cal.id },
+        }),
+      );
+      const eventId = res.invitation?.saved?.event_id;
+      assert.ok(eventId, `Expected saved event_id for ${subject}`);
+      const doc = requireData(
+        await session.apiClient.GET('/api/v1/calendar/events/{id}', {
+          params: { path: { id: eventId } },
+        }),
+      );
+      return { eventId, etag: doc.etag, messageId: msg.id };
+    };
+
+    const quietEvt = await saveToCalendar('Quiet Decline Sync');
+    const legacyEvt = await saveToCalendar('Legacy Plain Delete');
+    const noteEvt = await saveToCalendar('Note Decline Sync');
+    const preEvt = await saveToCalendar('Pre-Upgrade Decline');
+    const mailQuietMsg = msgBySubject.get('Mail Quiet Decline')!;
+
+    const smtpBaseline = await waitForSmtpCountSettled(server, session, 4, t.signal);
+    assert.equal(smtpBaseline.length, 4);
+
+    // Bump ETags on quietEvt and noteEvt on "another device" so mobile replays hit 412 first.
+    await session.apiClient.PATCH('/api/v1/calendar/events/{id}', {
+      params: { path: { id: quietEvt.eventId }, header: { 'If-Match': quietEvt.etag } },
+      body: { description: 'Remote update before quiet decline replay' },
+    });
+    await session.apiClient.PATCH('/api/v1/calendar/events/{id}', {
+      params: { path: { id: noteEvt.eventId }, header: { 'If-Match': noteEvt.etag } },
+      body: { description: 'Remote update before note decline replay' },
+    });
+
+    const storage = await openMobileStorage({
+      roots: device.roots,
+      scope: { instanceUrl: server.baseUrl, userId: session.userId },
+      driver: createNodeSqliteDriver(),
+      filesystem: createNodeStorageFilesystem(),
+    });
+    t.after(() => storage.close());
+
+    const calStagingStore = createDurableWave2StagingStore({ durableStore: storage.durable });
+    const mailStagingStore = createDurableMailStagingStore({
+      durableStore: storage.durable,
+      binaryFiles: createNodeBinaryFileStore(),
+      pendingUploadsDir: storage.layout.pendingUploadsDir,
+      durableFilesDir: storage.layout.durableFilesDir,
+      automaticCacheDir: storage.layout.automaticCacheDir,
+    });
+
+    // Start connected as if talking to an older server lacking calendar_rsvp_v2 (Edge 2 check).
+    let activeCapabilities: readonly string[] = [
+      MOBILE_CAPABILITIES.CALENDAR_RESPONSE_IDEMPOTENCY,
+      MOBILE_CAPABILITIES.MAIL_INVITATION_IDEMPOTENCY,
+    ];
+
+    const registry = createPendingChangesRegistry();
+    registerCalendarReplayRules(registry, {
+      stagingStore: calStagingStore,
+      getCapabilities: () => activeCapabilities,
+    });
+    registerMailReplayRules(registry, {
+      durableStore: storage.durable,
+      stagingStore: mailStagingStore,
+      getCapabilities: () => activeCapabilities,
+    });
+
+    const wireTrace: {
+      readonly method: string;
+      readonly path: string;
+      readonly idempotencyKey: string | null;
+      readonly body: unknown;
+      readonly status: number;
+    }[] = [];
+    const droppedOnce = new Set<string>();
+
+    const tracingFetch: typeof fetch = async (input, init) => {
+      const url = new URL(typeof input === 'string' ? input : input.toString());
+      const method = (init?.method ?? 'GET').toUpperCase();
+      const headers = new Headers(init?.headers);
+      let parsedBody: unknown = undefined;
+      if (typeof init?.body === 'string' && init.body.length > 0) {
+        try {
+          parsedBody = JSON.parse(init.body);
+        } catch {
+          parsedBody = init.body;
+        }
+      }
+      const resp = await fetch(input, init);
+      wireTrace.push({
+        method,
+        path: url.pathname,
+        idempotencyKey: headers.get('Idempotency-Key'),
+        body: parsedBody,
+        status: resp.status,
+      });
+      // Simulate mid-flight response drops AFTER server persisted decline on noteEvt & preEvt!
+      if (
+        method === 'POST' &&
+        resp.status === 200 &&
+        (url.pathname === `/api/v1/calendar/events/${noteEvt.eventId}/response` ||
+          url.pathname === `/api/v1/calendar/events/${preEvt.eventId}/response`) &&
+        !droppedOnce.has(url.pathname)
+      ) {
+        droppedOnce.add(url.pathname);
+        throw new Error(`simulated drop after 200 on ${url.pathname}`);
+      }
+      return resp;
+    };
+
+    const clock = createManualClock();
+    const engine = createPendingChangesEngine({
+      instanceUrl: server.baseUrl,
+      durableStore: storage.durable,
+      cacheStore: storage.cache,
+      registry,
+      authSession: createSignedInAuthSession(server.baseUrl, session, serverCapabilities),
+      fetchImpl: tracingFetch,
+      clock: clock.clock,
+    });
+    t.after(() => engine.stop());
+
+    // Edge 2: On an older server lacking calendar_rsvp_v2, queueing notify: false with capabilities
+    // throws CalendarRsvpV2CapabilityRequiredError, and an already-queued notify: false holds in waiting_user.
+    await assert.rejects(
+      () =>
+        enqueueCalendarEventDelete(engine, calStagingStore, {
+          serverEventId: quietEvt.eventId,
+          ifMatch: quietEvt.etag,
+          isRecurring: false,
+          decline: { notify: false },
+          capabilities: activeCapabilities,
+        }),
+      (err: unknown) => err instanceof CalendarRsvpV2CapabilityRequiredError,
+    );
+
+    const quietRecord = await enqueueCalendarEventDelete(engine, calStagingStore, {
+      serverEventId: quietEvt.eventId,
+      ifMatch: quietEvt.etag,
+      isRecurring: false,
+      decline: { notify: false },
+    });
+    assert.ok(quietRecord);
+    assert.equal(quietRecord.action, CALENDAR_PENDING_ACTIONS.EVENT_RESPOND);
+
+    await engine.start();
+    const gatedSnap = await engine.flush();
+    assert.equal(gatedSnap.counts.waitingUser, 1);
+    assert.equal(
+      gatedSnap.items[0]?.lastErrorCode,
+      CALENDAR_QUEUE_ERROR_CODES.CAPABILITY_REQUIRED_RSVP_V2,
+    );
+    assert.equal(wireTrace.length, 0, 'Must not send quiet decline to an older server lacking calendar_rsvp_v2');
+
+    // Now switch to full server capabilities (including calendar_rsvp_v2) and queue the remaining items.
+    activeCapabilities = serverCapabilities;
+    await engine.retryItem(quietRecord.id);
+
+    // Edge 1: Older app plain DELETE (no decline options) against the new server.
+    const legacyDeleteRecord = await enqueueCalendarEventDelete(engine, calStagingStore, {
+      serverEventId: legacyEvt.eventId,
+      ifMatch: legacyEvt.etag,
+      isRecurring: false,
+    });
+    assert.ok(legacyDeleteRecord);
+    assert.equal(legacyDeleteRecord.action, CALENDAR_PENDING_ACTIONS.EVENT_DELETE);
+
+    // Mail offline quiet decline (notify: false).
+    await enqueueSingleEventInvitationReply(engine, {
+      messageId: mailQuietMsg.id,
+      status: 'declined',
+      calendarId: cal.id,
+      notify: false,
+    });
+
+    // Delete-prompt decline with note (queues as EVENT_RESPOND, hits 412 + dropped response).
+    const noteRecord = await enqueueCalendarEventDelete(engine, calStagingStore, {
+      serverEventId: noteEvt.eventId,
+      ifMatch: noteEvt.etag,
+      isRecurring: false,
+      decline: { notify: true, comment: 'Flight conflict' },
+      capabilities: activeCapabilities,
+    });
+    assert.ok(noteRecord);
+    assert.equal(noteRecord.action, CALENDAR_PENDING_ACTIONS.EVENT_RESPOND);
+
+    // Pre-upgrade queued decline (without notify/comment fields, hits dropped response).
+    const preRecord = await engine.enqueue<CalendarEventRespondPayload>({
+      itemKey: `calendar_event:${preEvt.eventId}`,
+      entityType: 'calendar_event',
+      entityId: preEvt.eventId,
+      action: CALENDAR_PENDING_ACTIONS.EVENT_RESPOND,
+      ifMatch: preEvt.etag,
+      payload: {
+        serverEventId: preEvt.eventId,
+        status: 'declined',
+        isRecurring: false,
+      },
+      displayLabel: 'RSVP declined',
+    });
+
+    // First flush drains quiet, legacy plain DELETE, mailQuiet; note & pre drop after 200.
+    const afterFirstFlush = await engine.flush();
+    assert.equal(afterFirstFlush.counts.waitingRetry, 2);
+
+    // Second flush retries note & pre with the EXACT SAME Idempotency-Key (server idempotency replay).
+    const finalSnap = await engine.flush({ ignoreBackoff: true });
+    assert.equal(finalSnap.counts.total, 0);
+
+    // Verify wire traces:
+    // - quietEvt: 412 -> GET -> 200 with SAME Idempotency-Key and { status: 'declined', notify: false }.
+    const quietPosts = wireTrace.filter(
+      (r) => r.method === 'POST' && r.path === `/api/v1/calendar/events/${quietEvt.eventId}/response`,
+    );
+    assert.deepEqual(
+      quietPosts.map((r) => ({ status: r.status, key: r.idempotencyKey, body: r.body })),
+      [
+        { status: 412, key: quietRecord.idempotencyKey, body: { status: 'declined', notify: false } },
+        { status: 200, key: quietRecord.idempotencyKey, body: { status: 'declined', notify: false } },
+      ],
+    );
+
+    // - noteEvt: 412 -> GET -> 200 (dropped) -> 200 (replay) with SAME Idempotency-Key and comment preserved.
+    const notePosts = wireTrace.filter(
+      (r) => r.method === 'POST' && r.path === `/api/v1/calendar/events/${noteEvt.eventId}/response`,
+    );
+    assert.deepEqual(
+      notePosts.map((r) => ({ status: r.status, key: r.idempotencyKey, body: r.body })),
+      [
+        {
+          status: 412,
+          key: noteRecord.idempotencyKey,
+          body: { status: 'declined', notify: true, comment: 'Flight conflict' },
+        },
+        {
+          status: 200,
+          key: noteRecord.idempotencyKey,
+          body: { status: 'declined', notify: true, comment: 'Flight conflict' },
+        },
+        {
+          status: 200,
+          key: noteRecord.idempotencyKey,
+          body: { status: 'declined', notify: true, comment: 'Flight conflict' },
+        },
+      ],
+    );
+
+    // - preEvt: strictly { status: 'declined' } (no notify/comment keys) across initial + idempotent replay.
+    const prePosts = wireTrace.filter(
+      (r) => r.method === 'POST' && r.path === `/api/v1/calendar/events/${preEvt.eventId}/response`,
+    );
+    assert.deepEqual(
+      prePosts.map((r) => ({ status: r.status, key: r.idempotencyKey, body: r.body })),
+      [
+        { status: 200, key: preRecord.idempotencyKey, body: { status: 'declined' } },
+        { status: 200, key: preRecord.idempotencyKey, body: { status: 'declined' } },
+      ],
+    );
+
+    // - legacyEvt: plain DELETE with no body succeeded with 204!
+    const legacyDeletes = wireTrace.filter(
+      (r) => r.method === 'DELETE' && r.path === `/api/v1/calendar/events/${legacyEvt.eventId}`,
+    );
+    assert.equal(legacyDeletes.length, 1);
+    assert.equal(legacyDeletes[0]!.status, 204);
+    assert.equal(legacyDeletes[0]!.body, undefined);
+
+    // Verify all 5 invites are now in Calendar Trash (none left live on Calendar).
+    const trashRes = requireData(
+      await session.apiClient.GET('/api/v1/calendar/trash'),
+    );
+    const trashedSummaries = new Set((trashRes.items ?? []).map((item) => item.summary));
+    for (const spec of inviteSpecs) {
+      assert.equal(
+        trashedSummaries.has(spec.subject),
+        true,
+        `Expected "${spec.subject}" to be in Calendar Trash`,
+      );
+    }
+
+    // Sentinel ordering SMTP verification (zero sleeps!):
+    // Expected total SMTP = 4 initial tentatives + 1 note decline + 1 pre-upgrade decline = 6.
+    // Quiet decline, older-app plain DELETE, and Mail quiet decline MUST have sent ZERO emails,
+    // and 412 + dropped-response retries MUST have sent ZERO duplicate emails!
+    const smtpFinal = await waitForSmtpCountSettled(server, session, 6, t.signal);
+    assert.equal(
+      smtpFinal.length,
+      6,
+      'Expected exactly 2 decline emails (note + pre-upgrade) and zero emails for quiet declines / legacy plain DELETE',
+    );
+    const declineEmails = smtpFinal.slice(4);
+    const noteEmail = declineEmails.find((m) => m.data.includes('Note Decline Sync'));
+    const preEmail = declineEmails.find((m) => m.data.includes('Pre-Upgrade Decline'));
+    assert.ok(noteEmail, 'Expected organizer decline email for Note Decline Sync');
+    assert.ok(preEmail, 'Expected organizer decline email for Pre-Upgrade Decline');
+    assert.match(noteEmail.data, /PARTSTAT=(?:3D)?DECLINED/);
+    assert.match(noteEmail.data, /Flight conflict/);
+    assert.match(preEmail.data, /PARTSTAT=(?:3D)?DECLINED/);
   });
 });

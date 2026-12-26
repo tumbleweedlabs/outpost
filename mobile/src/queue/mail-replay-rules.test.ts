@@ -1062,4 +1062,162 @@ describe('Wave 1 Mail Pending Changes replay rules (ADR-0036 / #1088)', () => {
     expect(lastPut.attachments).toEqual([{ id: 'att_2' }]);
     expect(await stagingStore.listStagedAttachmentsForDraft(localDraftId)).toEqual([]);
   });
+
+  it('preserves Mail invitation decline comment and notify across 412 retries with the same Idempotency-Key, replays pre-upgrade declines cleanly, and gates v2 options when calendar_rsvp_v2 is absent (#1434)', async () => {
+    let capabilities: string[] = [
+      MOBILE_CAPABILITIES.MAIL_INVITATION_IDEMPOTENCY,
+      MOBILE_CAPABILITIES.CALENDAR_RSVP_V2,
+    ];
+    const registry = createPendingChangesRegistry();
+    registerMailReplayRules(registry, {
+      durableStore,
+      stagingStore,
+      getCapabilities: () => capabilities,
+    });
+
+    const recorded: { url: string; key: string | null; body: Record<string, unknown> }[] = [];
+    const attemptsByPath = new Map<string, number>();
+
+    const fetchImpl: typeof fetch = async (input, init) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      const pathname = new URL(url).pathname;
+      const headers = new Headers(init?.headers);
+      const body = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
+      recorded.push({ url: pathname, key: headers.get('Idempotency-Key'), body });
+
+      const attempt = (attemptsByPath.get(pathname) ?? 0) + 1;
+      attemptsByPath.set(pathname, attempt);
+      if (
+        attempt === 1 &&
+        (pathname.includes('/msg_decline_note/') || pathname.includes('/msg_decline_quiet/'))
+      ) {
+        return jsonResponse({ status: 412, code: 'precondition_failed' }, 412);
+      }
+      return jsonResponse({ invitation: { status: 'declined' } }, 200);
+    };
+
+    const engine = createPendingChangesEngine({
+      instanceUrl: 'https://mail.example.test',
+      durableStore,
+      registry,
+      authSession: createFakeAuthSession(),
+      fetchImpl,
+    });
+
+    // 1. Recurring decline stays online-only.
+    await expect(
+      enqueueSingleEventInvitationReply(engine, {
+        messageId: 'msg_rec_decline',
+        status: 'declined',
+        notify: true,
+        comment: 'Cannot attend series',
+        isRecurring: true as unknown as false,
+      }),
+    ).rejects.toThrow(/recurring/i);
+
+    // 2. Single-event decline with note preserves notify + trimmed comment across 412 retry with SAME Idempotency-Key.
+    const noteRecord = await enqueueSingleEventInvitationReply(engine, {
+      messageId: 'msg_decline_note',
+      status: 'declined',
+      calendarId: 'cal_1',
+      notify: true,
+      comment: '  Out of office that afternoon  ',
+    });
+
+    // 3. Single-event quiet decline (notify: false) preserves notify: false across 412 retry and omits comment.
+    const quietRecord = await enqueueSingleEventInvitationReply(engine, {
+      messageId: 'msg_decline_quiet',
+      status: 'declined',
+      calendarId: 'cal_1',
+      notify: false,
+      comment: 'Must not be sent when quiet',
+    });
+
+    // 4. Pre-upgrade queued decline (no notify/comment keys) sends exact pre-upgrade wire body.
+    const preUpgradeRecord = await engine.enqueue({
+      itemKey: 'mail_invitation:msg_pre_upgrade',
+      entityType: 'mail_invitation',
+      entityId: 'msg_pre_upgrade',
+      action: MAIL_PENDING_ACTIONS.INVITATION_RESPOND,
+      payload: {
+        messageId: 'msg_pre_upgrade',
+        status: 'declined',
+        calendarId: 'cal_1',
+        isRecurring: false,
+      },
+    });
+
+    await engine.start();
+    const drained = await engine.flush();
+    expect(drained.counts.total).toBe(0);
+
+    const noteCalls = recorded.filter((r) => r.url.includes('/msg_decline_note/'));
+    expect(noteCalls).toHaveLength(2);
+    expect(noteCalls[0]!.key).toBe(noteRecord.idempotencyKey);
+    expect(noteCalls[1]!.key).toBe(noteRecord.idempotencyKey);
+    expect(noteCalls[0]!.body).toEqual({
+      status: 'declined',
+      calendar_id: 'cal_1',
+      notify: true,
+      comment: 'Out of office that afternoon',
+    });
+    expect(noteCalls[1]!.body).toEqual(noteCalls[0]!.body);
+
+    const quietCalls = recorded.filter((r) => r.url.includes('/msg_decline_quiet/'));
+    expect(quietCalls).toHaveLength(2);
+    expect(quietCalls[0]!.key).toBe(quietRecord.idempotencyKey);
+    expect(quietCalls[1]!.key).toBe(quietRecord.idempotencyKey);
+    expect(quietCalls[0]!.body).toEqual({
+      status: 'declined',
+      calendar_id: 'cal_1',
+      notify: false,
+    });
+    expect(quietCalls[1]!.body).toEqual(quietCalls[0]!.body);
+
+    const preCalls = recorded.filter((r) => r.url.includes('/msg_pre_upgrade/'));
+    expect(preCalls).toHaveLength(1);
+    expect(preCalls[0]!.key).toBe(preUpgradeRecord.idempotencyKey);
+    expect(preCalls[0]!.body).toEqual({ status: 'declined', calendar_id: 'cal_1' });
+    expect(Object.keys(preCalls[0]!.body).sort()).toEqual(['calendar_id', 'status']);
+
+    // 5. Older server lacking calendar_rsvp_v2 (only mail_invitation_idempotency present):
+    // holds notify: false and comment in waiting_user with ZERO HTTP requests,
+    // while degrading notify: true (no comment) cleanly to { status: 'declined' }.
+    recorded.length = 0;
+    capabilities = [MOBILE_CAPABILITIES.MAIL_INVITATION_IDEMPOTENCY];
+
+    const heldQuiet = await enqueueSingleEventInvitationReply(engine, {
+      messageId: 'msg_old_quiet',
+      status: 'declined',
+      notify: false,
+    });
+    const heldNote = await enqueueSingleEventInvitationReply(engine, {
+      messageId: 'msg_old_note',
+      status: 'declined',
+      notify: true,
+      comment: 'Sorry',
+    });
+    await enqueueSingleEventInvitationReply(engine, {
+      messageId: 'msg_old_degraded',
+      status: 'declined',
+      notify: true,
+    });
+
+    const olderSnap = await engine.flush();
+    await engine.stop();
+
+    expect(olderSnap.counts.waitingUser).toBe(2);
+    const heldById = new Map(olderSnap.items.map((i) => [i.id, i]));
+    expect(heldById.get(heldQuiet.id)?.lastErrorCode).toBe(
+      MAIL_QUEUE_ERROR_CODES.CAPABILITY_REQUIRED_CALENDAR_RSVP_V2,
+    );
+    expect(heldById.get(heldQuiet.id)?.lastError).toContain('Needs Outpost server 1.1.0 or later');
+    expect(heldById.get(heldNote.id)?.lastErrorCode).toBe(
+      MAIL_QUEUE_ERROR_CODES.CAPABILITY_REQUIRED_CALENDAR_RSVP_V2,
+    );
+
+    expect(recorded).toHaveLength(1);
+    expect(recorded[0]!.url).toBe('/api/v1/mail/messages/msg_old_degraded/invitation/response');
+    expect(recorded[0]!.body).toEqual({ status: 'declined' });
+  });
 });

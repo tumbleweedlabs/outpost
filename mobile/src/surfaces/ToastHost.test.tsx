@@ -4,7 +4,7 @@ import path from 'node:path';
 
 import { act, fireEvent, render, screen } from '@testing-library/react-native';
 import React, { useState } from 'react';
-import { StyleSheet, Text, View } from 'react-native';
+import { Dimensions, StyleSheet, Text, View } from 'react-native';
 import * as Reanimated from 'react-native-reanimated';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 
@@ -24,7 +24,7 @@ import {
   createNodeStorageFilesystem,
 } from '@/storage/node-sqlite-adapter';
 import type { SyncAuthSession } from '@/sync';
-import { ThemeProvider } from '@/theme';
+import { ThemeProvider, getPaletteTokens, radii } from '@/theme';
 
 import {
   SwipeDismissSheet,
@@ -814,5 +814,238 @@ describe('Offline delete Undo toast wired to PendingChangesEngine.cancelItem', (
         suffix: '" series to Trash',
       },
     });
+  });
+});
+
+describe('ToastHost multi-action persistent toasts, effectiveSurface, and Light/Dark themes (#1434)', () => {
+  beforeEach(() => {
+    jest.useFakeTimers();
+    resetToastStore();
+    (Reanimated.withSpring as jest.Mock).mockClear();
+  });
+
+  afterEach(async () => {
+    await act(async () => {
+      resetToastStore();
+    });
+    jest.restoreAllMocks();
+    jest.useRealTimers();
+  });
+
+  it('renders a persistent multi-action restore toast (Accept, Maybe, Keep private) that stays until dismissed or acted upon', async () => {
+    await renderWithProviders(<ToastHost />);
+
+    const onAccept = jest.fn();
+    const onMaybe = jest.fn();
+    const onKeepPrivate = jest.fn();
+    const onClose = jest.fn();
+
+    await act(async () => {
+      showToast({
+        id: 'restore-declined-evt_1',
+        message: "Restored. You'd declined this.",
+        persistent: true,
+        actions: [
+          { id: 'accept', label: 'Accept', run: onAccept },
+          { id: 'maybe', label: 'Maybe', run: onMaybe },
+          { id: 'keep-private', label: 'Keep private', tone: 'secondary', run: onKeepPrivate },
+        ],
+        onClose,
+      });
+    });
+
+    expect(screen.getByText("Restored. You'd declined this.")).toBeTruthy();
+    expect(screen.getByTestId('toast-actions')).toBeTruthy();
+    expect(screen.getByTestId('toast-action-accept')).toBeTruthy();
+    expect(screen.getByTestId('toast-action-maybe')).toBeTruthy();
+    expect(screen.getByTestId('toast-action-keep-private')).toBeTruthy();
+
+    // Persistent toast stays visible indefinitely (even past 8s and 5 minutes).
+    await act(async () => {
+      jest.advanceTimersByTime(300_000);
+    });
+    expect(screen.getByText("Restored. You'd declined this.")).toBeTruthy();
+    expect(onClose).not.toHaveBeenCalled();
+
+    // Dismissing via X closes without running any action and notifies onClose({ acted: false }).
+    await fireEvent.press(screen.getByTestId('toast-dismiss'));
+    expect(screen.queryByText("Restored. You'd declined this.")).toBeNull();
+    expect(onAccept).not.toHaveBeenCalled();
+    expect(onMaybe).not.toHaveBeenCalled();
+    expect(onKeepPrivate).not.toHaveBeenCalled();
+    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(onClose).toHaveBeenCalledWith({ acted: false });
+  });
+
+  it('runs only the tapped multi-action button once, prevents sibling/double taps, closes with acted: true, and forwards async errors', async () => {
+    await renderWithProviders(<ToastHost />);
+
+    const onAccept = jest.fn();
+    const onMaybe = jest.fn();
+    const onKeepPrivate = jest.fn();
+    const onClose = jest.fn();
+
+    await act(async () => {
+      showToast({
+        message: "Restored. You'd declined this.",
+        duration: 0,
+        actions: [
+          { id: 'accept', label: 'Accept', run: onAccept },
+          { id: 'maybe', label: 'Maybe', run: onMaybe },
+          { id: 'keep-private', label: 'Keep private', tone: 'secondary', run: onKeepPrivate },
+        ],
+        onClose,
+      });
+    });
+
+    const maybeBtn = screen.getByTestId('toast-action-maybe');
+    const acceptBtn = screen.getByTestId('toast-action-accept');
+    await fireEvent.press(maybeBtn);
+    // Repeated or sibling taps after close/action must be ignored.
+    await fireEvent.press(maybeBtn);
+    await fireEvent.press(acceptBtn);
+
+    expect(onMaybe).toHaveBeenCalledTimes(1);
+    expect(onAccept).not.toHaveBeenCalled();
+    expect(onKeepPrivate).not.toHaveBeenCalled();
+    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(onClose).toHaveBeenCalledWith({ acted: true });
+    expect(screen.queryByTestId('toast-item')).toBeNull();
+
+    // Multi-action without duration/persistent defaults to 8s action timeout and forwards rejected errors.
+    const err = new Error('network failed');
+    const onError = jest.fn();
+    await act(async () => {
+      showToast({
+        message: 'Choose an action',
+        actions: [
+          { label: 'First', run: () => Promise.reject(err), onError },
+          { label: 'Second', run: jest.fn() },
+        ],
+      });
+    });
+
+    await act(async () => {
+      jest.advanceTimersByTime(TOAST_DEFAULT_DURATION_MS);
+    });
+    expect(screen.getByTestId('toast-item')).toBeTruthy();
+
+    await fireEvent.press(screen.getByTestId('toast-action-0'));
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(onError).toHaveBeenCalledTimes(1);
+    expect(onError).toHaveBeenCalledWith(err);
+  });
+
+  it('keeps persistent multi-action toasts ahead of timed toasts when enforcing the 4-toast stack limit and preserves single-action Undo behavior', async () => {
+    await renderWithProviders(<ToastHost />);
+
+    await act(async () => {
+      showToast({
+        id: 'persistent-restore',
+        message: "Restored. You'd declined this.",
+        persistent: true,
+        actions: [
+          { id: 'accept', label: 'Accept', run: jest.fn() },
+          { id: 'maybe', label: 'Maybe', run: jest.fn() },
+          { id: 'keep-private', label: 'Keep private', tone: 'secondary', run: jest.fn() },
+        ],
+      });
+      showToast({ id: 't1', message: 'Timed 1' });
+      showToast({ id: 't2', message: 'Timed 2' });
+      showToast({ id: 't3', message: 'Timed 3' });
+      showToast({
+        id: 'undo-4',
+        message: 'Moved "Note" to Trash',
+        action: { label: 'Undo', run: jest.fn() },
+      });
+    });
+
+    // Timed 1 was evicted; persistent restore toast and single-action Undo toast both remain visible.
+    expect(screen.queryByText('Timed 1')).toBeNull();
+    expect(screen.getByText("Restored. You'd declined this.")).toBeTruthy();
+    expect(screen.getByText('Moved "Note" to Trash')).toBeTruthy();
+    expect(screen.getByTestId('toast-action')).toBeTruthy();
+  });
+
+  it('respects effectiveSurface ("phone" vs "flat" tablet) and Light/Dark theme tokens on multi-action toasts', async () => {
+    const TABLET_METRICS = {
+      frame: { x: 0, y: 0, width: 1024, height: 768 },
+      insets: { top: 20, right: 0, bottom: 20, left: 0 },
+    };
+
+    // 1. Phone + Light
+    jest.spyOn(Dimensions, 'get').mockReturnValue({
+      width: 390,
+      height: 844,
+      scale: 3,
+      fontScale: 1,
+    });
+    const lightTokens = getPaletteTokens('graphite', 'light');
+    const phoneRender = await render(
+      <SafeAreaProvider initialMetrics={PHONE_METRICS}>
+        <ThemeProvider initialPaletteId="graphite" initialMode="light">
+          <ToastHost />
+        </ThemeProvider>
+      </SafeAreaProvider>,
+    );
+
+    await act(async () => {
+      showToast({
+        id: 'surface-toast',
+        message: "Restored. You'd declined this.",
+        persistent: true,
+        actions: [
+          { id: 'accept', label: 'Accept', run: jest.fn() },
+          { id: 'keep-private', label: 'Keep private', tone: 'secondary', run: jest.fn() },
+        ],
+      });
+    });
+
+    const phoneCardStyle = StyleSheet.flatten(screen.getByTestId('toast-item').props.style);
+    expect(phoneCardStyle.borderRadius).toBe(radii.lg);
+    expect(phoneCardStyle.backgroundColor).toBe(lightTokens.colors.bgElevated);
+    expect(phoneCardStyle.borderColor).toBe(lightTokens.colors.borderStrong);
+
+    const phoneAcceptStyle = StyleSheet.flatten(
+      screen.getByTestId('toast-action-accept').props.style,
+    );
+    expect(phoneAcceptStyle.borderRadius).toBe(radii.sm);
+    expect(phoneAcceptStyle.backgroundColor).toBe(lightTokens.colors.accentSoft);
+    phoneRender.unmount();
+
+    // 2. Tablet ("flat" effectiveSurface) + Dark
+    jest.spyOn(Dimensions, 'get').mockReturnValue({
+      width: 1024,
+      height: 768,
+      scale: 2,
+      fontScale: 1,
+    });
+    const darkTokens = getPaletteTokens('graphite', 'dark');
+    await render(
+      <SafeAreaProvider initialMetrics={TABLET_METRICS}>
+        <ThemeProvider initialPaletteId="graphite" initialMode="dark">
+          <ToastHost />
+        </ThemeProvider>
+      </SafeAreaProvider>,
+    );
+
+    const flatCardStyle = StyleSheet.flatten(screen.getByTestId('toast-item').props.style);
+    expect(flatCardStyle.borderRadius).toBe(radii.sm);
+    expect(flatCardStyle.backgroundColor).toBe(darkTokens.colors.bgElevated);
+    expect(flatCardStyle.borderColor).toBe(darkTokens.colors.borderStrong);
+
+    const flatAcceptStyle = StyleSheet.flatten(
+      screen.getByTestId('toast-action-accept').props.style,
+    );
+    expect(flatAcceptStyle.borderRadius).toBe(radii.xs);
+    expect(flatAcceptStyle.backgroundColor).toBe(darkTokens.colors.accentSoft);
+
+    const flatSecondaryStyle = StyleSheet.flatten(
+      screen.getByTestId('toast-action-keep-private').props.style,
+    );
+    expect(flatSecondaryStyle.borderRadius).toBe(radii.xs);
+    expect(flatSecondaryStyle.borderColor).toBe(darkTokens.colors.borderHairline);
   });
 });

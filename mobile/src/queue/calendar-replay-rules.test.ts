@@ -15,6 +15,7 @@ import {
   CALENDAR_PENDING_ACTIONS,
   CALENDAR_QUEUE_ERROR_CODES,
   CalendarResponseCapabilityRequiredError,
+  CalendarRsvpV2CapabilityRequiredError,
   ONLINE_ONLY_CALENDAR_ACTIONS,
   OnlineOnlyCalendarActionError,
   assertCalendarActionQueueable,
@@ -26,6 +27,7 @@ import {
   enqueueCalendarEventPatch,
   enqueueCalendarEventResponse,
   getCalendarResponseCapabilityNotice,
+  getCalendarRsvpV2CapabilityNotice,
   isOnlineOnlyCalendarAction,
   registerCalendarReplayRules,
   type CalendarEventDeletePayload,
@@ -1047,5 +1049,227 @@ describe('Wave 2 Calendar Pending Changes replay rules (#1113)', () => {
     expect(byId.get(notifyDelete!.id)?.lastErrorCode).toBe(
       CALENDAR_QUEUE_ERROR_CODES.ATTENDEE_NOTIFY_REQUIRES_FOREGROUND_CONFIRMATION,
     );
+  });
+
+  it('preserves decline comment and notify across 412 retries with the same Idempotency-Key, queues Delete-prompt declines as EVENT_RESPOND, replays pre-upgrade declines cleanly, and gates v2 options when calendar_rsvp_v2 is absent (#1434)', async () => {
+    capabilities = [
+      MOBILE_CAPABILITIES.CALENDAR_RESPONSE_IDEMPOTENCY,
+      MOBILE_CAPABILITIES.CALENDAR_RSVP_V2,
+    ];
+
+    // 1. Recurring decline via Delete prompt MUST stay online-only.
+    await expect(
+      enqueueCalendarEventDelete(engine, stagingStore, {
+        serverEventId: 'evt_rec_inv',
+        ifMatch: '"rec-v1"',
+        isRecurring: true,
+        decline: { notify: true, comment: 'Cannot make it' },
+        capabilities,
+      }),
+    ).rejects.toThrow(OnlineOnlyCalendarActionError);
+
+    // 2. Delete-prompt decline with note queues as calendar.event.respond (NOT calendar.event.delete)
+    // and preserves notify + comment across a 412 ETag retry with the exact same Idempotency-Key.
+    const deleteDeclineWithNote = await enqueueCalendarEventDelete(engine, stagingStore, {
+      serverEventId: 'evt_del_decline_note',
+      ifMatch: '"ddn-v1"',
+      isRecurring: false,
+      decline: { notify: true, comment: '  Double-booked with client call  ' },
+      capabilities,
+    });
+    expect(deleteDeclineWithNote).not.toBeNull();
+    expect(deleteDeclineWithNote!.action).toBe(CALENDAR_PENDING_ACTIONS.EVENT_RESPOND);
+    expect(isValidUuid(deleteDeclineWithNote!.idempotencyKey)).toBe(true);
+
+    // 3. Delete-prompt quiet decline (notify: false) queues as calendar.event.respond and drops any comment.
+    const quietDecline = await enqueueCalendarEventDelete(engine, stagingStore, {
+      serverEventId: 'evt_del_decline_quiet',
+      ifMatch: '"ddq-v1"',
+      isRecurring: false,
+      decline: { notify: false, comment: 'Should not be sent' },
+      capabilities,
+    });
+    expect(quietDecline).not.toBeNull();
+    expect(quietDecline!.action).toBe(CALENDAR_PENDING_ACTIONS.EVENT_RESPOND);
+
+    // 4. Pre-upgrade queued decline (no notify/comment fields in stored payload) still replays cleanly
+    // with exact { status: 'declined' } wire body so upgrade-spanning idempotency hashes match.
+    const preUpgradeDecline = await engine.enqueue<CalendarEventRespondPayload>({
+      itemKey: 'calendar_event:evt_pre_upgrade_decline',
+      entityType: 'calendar_event',
+      entityId: 'evt_pre_upgrade_decline',
+      action: CALENDAR_PENDING_ACTIONS.EVENT_RESPOND,
+      ifMatch: '"pre-v1"',
+      payload: {
+        serverEventId: 'evt_pre_upgrade_decline',
+        status: 'declined',
+        isRecurring: false,
+      },
+      displayLabel: 'RSVP declined',
+    });
+
+    const postAttempts = new Map<string, number>();
+    responder = (req) => {
+      const pathname = new URL(req.url).pathname;
+      if (req.method === 'POST' && pathname.endsWith('/response')) {
+        const count = (postAttempts.get(pathname) ?? 0) + 1;
+        postAttempts.set(pathname, count);
+        if (count === 1 && pathname !== '/api/v1/calendar/events/evt_pre_upgrade_decline/response') {
+          return jsonResponse({ status: 412, code: 'precondition_failed' }, 412);
+        }
+        return jsonResponse(
+          { id: pathname.split('/')[5], etag: '"resp-v3"', participation: 'declined', recurring: false },
+          200,
+          { ETag: '"resp-v3"', 'X-Outpost-Trash-Id': 'tr_1' },
+        );
+      }
+      if (req.method === 'GET' && pathname.startsWith('/api/v1/calendar/events/')) {
+        return jsonResponse(
+          { id: pathname.split('/')[5], etag: '"resp-v2"', participation: 'needs_action', recurring: false },
+          200,
+          { ETag: '"resp-v2"' },
+        );
+      }
+      throw new Error(`Unexpected request: ${req.method} ${req.url}`);
+    };
+
+    await engine.start();
+    const drained = await engine.flush();
+    expect(drained.counts.total).toBe(0);
+
+    // Verify note decline: 412 -> GET -> retry POST with SAME Idempotency-Key and preserved notify + trimmed comment.
+    const notePosts = requests.filter(
+      (r) =>
+        r.method === 'POST' &&
+        new URL(r.url).pathname === '/api/v1/calendar/events/evt_del_decline_note/response',
+    );
+    expect(notePosts).toHaveLength(2);
+    expect(notePosts[0]!.headers.get('Idempotency-Key')).toBe(
+      deleteDeclineWithNote!.idempotencyKey,
+    );
+    expect(notePosts[1]!.headers.get('Idempotency-Key')).toBe(
+      deleteDeclineWithNote!.idempotencyKey,
+    );
+    expect(notePosts[0]!.headers.get('If-Match')).toBe('"ddn-v1"');
+    expect(notePosts[1]!.headers.get('If-Match')).toBe('"resp-v2"');
+    expect(notePosts[0]!.body).toEqual({
+      status: 'declined',
+      notify: true,
+      comment: 'Double-booked with client call',
+    });
+    expect(notePosts[1]!.body).toEqual({
+      status: 'declined',
+      notify: true,
+      comment: 'Double-booked with client call',
+    });
+
+    // Verify quiet decline: 412 -> GET -> retry POST with SAME Idempotency-Key, notify: false, and NO comment.
+    const quietPosts = requests.filter(
+      (r) =>
+        r.method === 'POST' &&
+        new URL(r.url).pathname === '/api/v1/calendar/events/evt_del_decline_quiet/response',
+    );
+    expect(quietPosts).toHaveLength(2);
+    expect(quietPosts[0]!.headers.get('Idempotency-Key')).toBe(quietDecline!.idempotencyKey);
+    expect(quietPosts[1]!.headers.get('Idempotency-Key')).toBe(quietDecline!.idempotencyKey);
+    expect(quietPosts[0]!.body).toEqual({ status: 'declined', notify: false });
+    expect(quietPosts[1]!.body).toEqual({ status: 'declined', notify: false });
+
+    // Verify pre-upgrade decline: strictly { status: 'declined' } with NO notify or comment keys!
+    const prePosts = requests.filter(
+      (r) =>
+        r.method === 'POST' &&
+        new URL(r.url).pathname === '/api/v1/calendar/events/evt_pre_upgrade_decline/response',
+    );
+    expect(prePosts).toHaveLength(1);
+    expect(prePosts[0]!.headers.get('Idempotency-Key')).toBe(preUpgradeDecline.idempotencyKey);
+    expect(prePosts[0]!.body).toEqual({ status: 'declined' });
+    expect(Object.keys(prePosts[0]!.body as Record<string, unknown>)).toEqual(['status']);
+
+    // 5. Two-edge compatibility: connected to an older Instance with calendar_response_idempotency
+    // but WITHOUT calendar_rsvp_v2.
+    requests.length = 0;
+    capabilities = [MOBILE_CAPABILITIES.CALENDAR_RESPONSE_IDEMPOTENCY];
+    expect(getCalendarRsvpV2CapabilityNotice(capabilities)).toBe(
+      'Needs Outpost server 1.1.0 or later',
+    );
+
+    // Enqueue with capabilities check rejects notify: false and comment when calendar_rsvp_v2 is absent.
+    await expect(
+      enqueueCalendarEventResponse(engine, stagingStore, {
+        serverEventId: 'evt_old_quiet',
+        status: 'declined',
+        notify: false,
+        ifMatch: '"oq-v1"',
+        isRecurring: false,
+        capabilities,
+      }),
+    ).rejects.toThrow(CalendarRsvpV2CapabilityRequiredError);
+
+    await expect(
+      enqueueCalendarEventDelete(engine, stagingStore, {
+        serverEventId: 'evt_old_note',
+        ifMatch: '"on-v1"',
+        isRecurring: false,
+        decline: { notify: true, comment: 'Note not supported on 1.0.5' },
+        capabilities,
+      }),
+    ).rejects.toThrow(CalendarRsvpV2CapabilityRequiredError);
+
+    // Already-queued notify: false or comment items hold in waiting_user with ZERO requests
+    // (never silently emailing the organizer when notify: false was chosen!).
+    const heldQuiet = await enqueueCalendarEventResponse(engine, stagingStore, {
+      serverEventId: 'evt_held_quiet',
+      status: 'declined',
+      notify: false,
+      ifMatch: '"hq-v1"',
+      isRecurring: false,
+    });
+    const heldNote = await enqueueCalendarEventResponse(engine, stagingStore, {
+      serverEventId: 'evt_held_note',
+      status: 'declined',
+      notify: true,
+      comment: 'Busy',
+      ifMatch: '"hn-v1"',
+      isRecurring: false,
+    });
+
+    // Plain notify: true (no comment) degrades cleanly to { status: 'declined' } without unsupported fields.
+    responder = (req) => {
+      if (req.method === 'POST' && req.url.endsWith('/api/v1/calendar/events/evt_degraded/response')) {
+        return jsonResponse(
+          { id: 'evt_degraded', etag: '"deg-v2"', participation: 'declined', recurring: false },
+          200,
+          { ETag: '"deg-v2"' },
+        );
+      }
+      throw new Error(`Unexpected request: ${req.method} ${req.url}`);
+    };
+    await enqueueCalendarEventResponse(engine, stagingStore, {
+      serverEventId: 'evt_degraded',
+      status: 'declined',
+      notify: true,
+      ifMatch: '"deg-v1"',
+      isRecurring: false,
+      capabilities,
+    });
+
+    const olderSnap = await engine.flush();
+    expect(olderSnap.counts.waitingUser).toBe(2);
+    const heldById = new Map(olderSnap.items.map((item) => [item.id, item]));
+    expect(heldById.get(heldQuiet.id)?.lastErrorCode).toBe(
+      CALENDAR_QUEUE_ERROR_CODES.CAPABILITY_REQUIRED_RSVP_V2,
+    );
+    expect(heldById.get(heldQuiet.id)?.lastError).toContain('Needs Outpost server 1.1.0 or later');
+    expect(heldById.get(heldNote.id)?.lastErrorCode).toBe(
+      CALENDAR_QUEUE_ERROR_CODES.CAPABILITY_REQUIRED_RSVP_V2,
+    );
+
+    // Only evt_degraded was sent, strictly as { status: 'declined' } with no notify/comment fields!
+    expect(requests).toHaveLength(1);
+    expect(new URL(requests[0]!.url).pathname).toBe(
+      '/api/v1/calendar/events/evt_degraded/response',
+    );
+    expect(requests[0]!.body).toEqual({ status: 'declined' });
   });
 });

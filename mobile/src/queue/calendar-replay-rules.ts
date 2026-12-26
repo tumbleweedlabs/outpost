@@ -4,6 +4,7 @@ import {
   MOBILE_CAPABILITIES,
   formatCapabilityGateMessage,
   hasCapability,
+  supportsCalendarRsvpV2,
   type CapabilitySource,
 } from '../auth/capabilities';
 import type { ForegroundAppState } from '../core/contracts';
@@ -56,6 +57,8 @@ const ONLINE_ONLY_CALENDAR_ACTION_SET: ReadonlySet<string> = new Set(ONLINE_ONLY
 export const CALENDAR_QUEUE_ERROR_CODES = {
   CAPABILITY_REQUIRED_RESPONSE_IDEMPOTENCY:
     'capability_required:calendar_response_idempotency',
+  CAPABILITY_REQUIRED_RSVP_V2:
+    'capability_required:calendar_rsvp_v2',
   ATTENDEE_NOTIFY_REQUIRES_FOREGROUND_CONFIRMATION:
     'calendar_attendee_notify_requires_foreground_confirmation',
   RECURRING_ONLINE_ONLY: 'calendar_recurring_online_only',
@@ -89,6 +92,19 @@ export class CalendarResponseCapabilityRequiredError extends Error {
   }
 }
 
+export class CalendarRsvpV2CapabilityRequiredError extends Error {
+  readonly capability = MOBILE_CAPABILITIES.CALENDAR_RSVP_V2;
+  readonly notice: string;
+
+  constructor(notice: string) {
+    super(
+      `${notice}. Offline decline options (quiet decline or decline note) require Calendar RSVP v2 support on the server.`,
+    );
+    this.name = 'CalendarRsvpV2CapabilityRequiredError';
+    this.notice = notice;
+  }
+}
+
 export function isOnlineOnlyCalendarAction(action: string): boolean {
   return ONLINE_ONLY_CALENDAR_ACTION_SET.has(action.trim());
 }
@@ -113,6 +129,19 @@ export function getCalendarResponseCapabilityNotice(
   }
   return capabilityNoticeFor(
     MOBILE_CAPABILITIES.CALENDAR_RESPONSE_IDEMPOTENCY,
+    capabilityMinServerVersions,
+  );
+}
+
+export function getCalendarRsvpV2CapabilityNotice(
+  capabilities: CapabilitySource,
+  capabilityMinServerVersions?: Readonly<Record<string, string>>,
+): string | null {
+  if (supportsCalendarRsvpV2(capabilities)) {
+    return null;
+  }
+  return capabilityNoticeFor(
+    MOBILE_CAPABILITIES.CALENDAR_RSVP_V2,
     capabilityMinServerVersions,
   );
 }
@@ -219,10 +248,24 @@ export interface CalendarEventDeletePayload extends CalendarAttendeeNotification
 
 export type CalendarEventResponseStatus = 'accepted' | 'tentative' | 'declined';
 
+export interface CalendarEventDeclineOptions {
+  /**
+   * For declined answers: whether to notify the organizer (`false` declines locally
+   * into Calendar Trash without emailing the organizer). Omit on pre-upgrade declines.
+   */
+  readonly notify?: boolean;
+  /** Optional plain-text note sent to the organizer when declining with `notify !== false`. */
+  readonly comment?: string;
+}
+
 export interface CalendarEventRespondPayload {
   readonly localEventId?: string;
   readonly serverEventId?: string;
   readonly status: CalendarEventResponseStatus;
+  /** Optional decline notification preference (`calendar_rsvp_v2`); omitted on pre-upgrade declines. */
+  readonly notify?: boolean;
+  /** Optional plain-text decline note (`calendar_rsvp_v2`); omitted when absent/empty or `notify === false`. */
+  readonly comment?: string;
   /** Must be false; recurring event RSVPs stay online-only. */
   readonly isRecurring?: false;
 }
@@ -966,11 +1009,11 @@ export function registerCalendarReplayRules(
     ({
       action: CALENDAR_PENDING_ACTIONS.EVENT_RESPOND,
       description:
-        'Replies to a single non-recurring Calendar invitation via POST /api/v1/calendar/events/{id}/response with a UUID Idempotency-Key and If-Match, gated on calendar_response_idempotency.',
+        'Replies to a single non-recurring Calendar invitation via POST /api/v1/calendar/events/{id}/response with a UUID Idempotency-Key and If-Match, gated on calendar_response_idempotency (and calendar_rsvp_v2 for quiet declines or decline notes).',
       lateReplayPolicy:
-        'Sends the same UUID Idempotency-Key within 24 hours so retries return the stored 200 response and never email the organizer twice. On 412 Precondition Failed, re-reads GET /api/v1/calendar/events/{id} and retries POST /response with the new ETag and the exact same Idempotency-Key. Recurring RSVPs and counter-proposals stay online-only.',
+        'Sends the same UUID Idempotency-Key within 24 hours while preserving optional decline notify and comment so retries return the stored 200 response and never email the organizer twice or send unintended notifications. Pre-upgrade declines without notify/comment omit absent fields so upgrade-spanning idempotency hashes match. On 412 Precondition Failed, re-reads GET /api/v1/calendar/events/{id} and retries POST /response with the new ETag and the exact same Idempotency-Key. Recurring RSVPs and counter-proposals stay online-only.',
       conflictPolicy:
-        'Missing calendar_response_idempotency transitions cleanly to waiting_user with "Needs Outpost server 1.1.0 or later" and never dispatches without idempotency support. 404/409/422 mark only this item failed without blocking other queued items.',
+        'Missing calendar_response_idempotency or calendar_rsvp_v2 (when quiet decline or a note was chosen) transitions cleanly to waiting_user with the canonical version notice and never dispatches unsafely. 404/409/422 mark only this item failed without blocking other queued items.',
       execute: async (ctx: PendingReplayContext<CalendarEventRespondPayload>) => {
         const payload = ctx.record.payload;
         if (hasRecurringGuardViolation(payload)) {
@@ -1020,6 +1063,42 @@ export function registerCalendarReplayRules(
           };
         }
 
+        const normalizedNotify =
+          status === 'declined' && typeof payload.notify === 'boolean'
+            ? payload.notify
+            : undefined;
+        const trimmedComment =
+          status === 'declined' &&
+          normalizedNotify !== false &&
+          typeof payload.comment === 'string'
+            ? payload.comment.trim()
+            : '';
+        const requiresRsvpV2 = normalizedNotify === false || trimmedComment.length > 0;
+        const supportsRsvpV2 = supportsCalendarRsvpV2(getCapabilities());
+        if (requiresRsvpV2 && !supportsRsvpV2) {
+          const gateNotice = capabilityNoticeFor(
+            MOBILE_CAPABILITIES.CALENDAR_RSVP_V2,
+            capabilityMinServerVersions,
+          );
+          return {
+            kind: 'waiting_user',
+            code: CALENDAR_QUEUE_ERROR_CODES.CAPABILITY_REQUIRED_RSVP_V2,
+            message: `${gateNotice}. Offline decline options require Calendar RSVP v2 support so no unintended notifications are sent.`,
+          };
+        }
+
+        const responseBody: Record<string, unknown> = { status };
+        if (status === 'declined' && supportsRsvpV2) {
+          // Omit absent notify and comment so pre-upgrade queued declines keep
+          // the exact wire shape and upgrade-spanning idempotency hash.
+          if (normalizedNotify !== undefined) {
+            responseBody.notify = normalizedNotify;
+          }
+          if (trimmedComment.length > 0) {
+            responseBody.comment = trimmedComment;
+          }
+        }
+
         const link =
           linkByLocal ??
           (await stagingStore.getEntityLinkByServerId('calendar_event', resolvedServerId));
@@ -1051,13 +1130,13 @@ export function registerCalendarReplayRules(
         };
 
         for (let attempt = 0; attempt <= MAX_LWW_CONFLICT_RETRIES; attempt += 1) {
-          // ALWAYS send the exact same ctx.record.idempotencyKey across 412 re-read retries!
+          // ALWAYS send the exact same ctx.record.idempotencyKey and decline options across 412 retries!
           const response = await ctx.sendRequest(responsePath, {
             method: 'POST',
             includeIdempotencyKey: true,
             includeIfMatch: false,
             headers: effectiveEtag ? { 'If-Match': effectiveEtag } : undefined,
-            jsonBody: { status },
+            jsonBody: responseBody,
           });
           const outcome = await classifyHttpReplayResponse(response, { nowMs: ctx.nowMs() });
           lastOutcome = outcome;
@@ -1300,6 +1379,15 @@ export interface EnqueueCalendarEventDeleteInput
   readonly serverEventId?: string;
   readonly ifMatch?: string | null;
   readonly followingTasksAction?: CalendarFollowingTasksAction;
+  /**
+   * When set (an offline decline chosen from the Delete prompt on a non-declined
+   * Received Invitation), queues as a single-event `calendar.event.respond`
+   * (`status: 'declined'`) action with `Idempotency-Key` instead of a plain `DELETE`.
+   */
+  readonly decline?: CalendarEventDeclineOptions;
+  /** Optional server capabilities checked when `decline` is set. */
+  readonly capabilities?: CapabilitySource;
+  readonly capabilityMinServerVersions?: Readonly<Record<string, string>>;
   /** Caller MUST explicitly verify and pass `isRecurring: false` before queueing offline. */
   readonly isRecurring: boolean;
   readonly displayLabel?: string | null;
@@ -1307,7 +1395,9 @@ export interface EnqueueCalendarEventDeleteInput
 }
 
 /**
- * Enqueues a single non-recurring Calendar event delete.
+ * Enqueues a single non-recurring Calendar event delete (or, when `decline` is supplied
+ * from the Received Invitation Delete prompt, enqueues a single-event RSVP decline action
+ * so it replays safely with `notify`/`comment` and an `Idempotency-Key`).
  *
  * If the target is an offline-created event whose `POST` was never dispatched
  * (`createDispatched === false` and `serverId === null`), immediately cancels
@@ -1321,6 +1411,21 @@ export async function enqueueCalendarEventDelete(
   input: EnqueueCalendarEventDeleteInput,
 ): Promise<PendingChangeRecord | null> {
   assertNotPreconfirmedAtEnqueue(input);
+  if (input.decline !== undefined) {
+    return enqueueCalendarEventResponse(engine, stagingStore, {
+      localEventId: input.localEventId,
+      serverEventId: input.serverEventId,
+      status: 'declined',
+      notify: input.decline.notify,
+      comment: input.decline.comment,
+      ifMatch: input.ifMatch,
+      isRecurring: input.isRecurring,
+      capabilities: input.capabilities,
+      capabilityMinServerVersions: input.capabilityMinServerVersions,
+      displayLabel: input.displayLabel ?? 'Decline event',
+      onAfterDurableCommit: input.onAfterDurableCommit,
+    });
+  }
   if (input.isRecurring !== false || hasRecurringGuardViolation(input)) {
     throw new OnlineOnlyCalendarActionError(
       'calendar.event.delete_recurring',
@@ -1365,13 +1470,18 @@ export interface EnqueueCalendarEventResponseInput {
   readonly localEventId?: string;
   readonly serverEventId?: string;
   readonly status: CalendarEventResponseStatus;
+  /** Optional decline notification preference (`calendar_rsvp_v2`); ignored for non-declined responses. */
+  readonly notify?: boolean;
+  /** Optional plain-text decline note (`calendar_rsvp_v2`); ignored when `status !== 'declined'` or `notify === false`. */
+  readonly comment?: string;
   readonly ifMatch?: string | null;
   /** Caller MUST explicitly verify and pass `isRecurring: false` before queueing offline. */
   readonly isRecurring: boolean;
   /**
    * Optional server capability set; when supplied and `calendar_response_idempotency`
-   * is absent, throws `CalendarResponseCapabilityRequiredError` with
-   * `"Needs Outpost server 1.1.0 or later"` so callers keep RSVP online-only cleanly.
+   * is absent, throws `CalendarResponseCapabilityRequiredError`. When `status === 'declined'`
+   * with `notify: false` or a non-empty `comment` and `calendar_rsvp_v2` is absent, throws
+   * `CalendarRsvpV2CapabilityRequiredError`.
    */
   readonly capabilities?: CapabilitySource;
   readonly capabilityMinServerVersions?: Readonly<Record<string, string>>;
@@ -1390,6 +1500,20 @@ export async function enqueueCalendarEventResponse(
       'Recurring Calendar invitation replies are online-only and cannot be queued offline (pass isRecurring: false for verified single events).',
     );
   }
+
+  const normalizedNotify =
+    input.status === 'declined' && typeof input.notify === 'boolean'
+      ? input.notify
+      : undefined;
+  const trimmedComment =
+    input.status === 'declined' &&
+    normalizedNotify !== false &&
+    typeof input.comment === 'string'
+      ? input.comment.trim()
+      : '';
+  const requiresRsvpV2 = normalizedNotify === false || trimmedComment.length > 0;
+
+  let omitNotifyForOlderServer = false;
   if (input.capabilities !== undefined) {
     const notice = getCalendarResponseCapabilityNotice(
       input.capabilities,
@@ -1397,6 +1521,18 @@ export async function enqueueCalendarEventResponse(
     );
     if (notice) {
       throw new CalendarResponseCapabilityRequiredError(notice);
+    }
+    if (!supportsCalendarRsvpV2(input.capabilities)) {
+      if (requiresRsvpV2) {
+        const v2Notice = getCalendarRsvpV2CapabilityNotice(
+          input.capabilities,
+          input.capabilityMinServerVersions,
+        );
+        throw new CalendarRsvpV2CapabilityRequiredError(
+          v2Notice ?? formatCapabilityGateMessage(MOBILE_CAPABILITIES.CALENDAR_RSVP_V2),
+        );
+      }
+      omitNotifyForOlderServer = true;
     }
   }
 
@@ -1415,6 +1551,10 @@ export async function enqueueCalendarEventResponse(
       ...(target.localEventId ? { localEventId: target.localEventId } : {}),
       ...(target.serverEventId ? { serverEventId: target.serverEventId } : {}),
       status: input.status,
+      ...(!omitNotifyForOlderServer && normalizedNotify !== undefined
+        ? { notify: normalizedNotify }
+        : {}),
+      ...(trimmedComment.length > 0 ? { comment: trimmedComment } : {}),
       isRecurring: false,
     },
     displayLabel: input.displayLabel ?? `RSVP ${input.status}`,
