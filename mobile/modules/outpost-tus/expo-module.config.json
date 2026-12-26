@@ -1,6 +1,7 @@
 {
   "platforms": ["apple", "android"],
   "apple": {
+    "podspecPath": "ios/OutpostTus.podspec",
     "modules": ["OutpostTusModule"],
     "appDelegateSubscribers": ["OutpostTusAppDelegateSubscriber"]
   },

@@ -30,6 +30,17 @@ export function validateIosBackupExclusionSwift(swiftSource: string, appGroup: s
 
 export function validateIosWave1InfoPlist(infoPlist: InfoPlist, variant: AppVariant): string[];
 
+export function extractPodfileTargetBlock(
+  podfileContents: string,
+  targetName: string,
+): string | null;
+
+export function validateExtensionPodfileTargets(
+  podfileContents: string,
+  enabledExtensions: readonly { readonly targetName: string; readonly extensionKey: string }[],
+  variant: AppVariant,
+): string[];
+
 export function validateEvaluatedVariant(
   mobileRoot: string,
   manifest: IdentityManifest,

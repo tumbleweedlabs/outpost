@@ -1,6 +1,10 @@
 import ExpoModulesCore
 import UIKit
 
+#if canImport(OutpostTusCore)
+import OutpostTusCore
+#endif
+
 /// Reconnects the module's background `URLSession`s at launch and hands iOS's
 /// background-events completion handler to the session that owns it.
 public final class OutpostTusAppDelegateSubscriber: ExpoAppDelegateSubscriber {

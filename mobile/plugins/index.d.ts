@@ -184,6 +184,7 @@ export const IOS_IMPORT_DOCUMENT_TYPES: readonly {
   readonly LSItemContentTypes: readonly string[];
 }[];
 export const IOS_NOTIFICATION_SERVICE_PODFILE_MARKER: string;
+export const IOS_SHARED_CORE_PODS_MARKER: string;
 export const IOS_NOTIFICATION_FILTERING_ENTITLEMENT: 'com.apple.developer.usernotifications.filtering';
 export const IOS_NOTIFICATION_FILTERING_ENV: string;
 export const IOS_NOTIFICATION_FILTERING_SWIFT_FLAG: string;
@@ -309,6 +310,7 @@ export function applyIosNotificationServicePodfileTarget(
   podfileContents: string,
   nse: IosNotificationServiceTargetConfig,
 ): string;
+export function applyIosSharedCorePodsToPodfile(podfileContents: string): string;
 export function applyIosSpmSubspecSupportToPodfile(podfileContents: string): string;
 export function addIosNotificationServiceTargetToXcodeProject(
   project: unknown,

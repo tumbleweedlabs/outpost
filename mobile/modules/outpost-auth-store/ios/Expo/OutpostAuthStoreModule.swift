@@ -1,6 +1,10 @@
 import ExpoModulesCore
 import Foundation
 
+#if canImport(OutpostAuthStoreCore)
+import OutpostAuthStoreCore
+#endif
+
 public final class OutpostAuthStoreModule: Module {
   private let store = OutpostAuthStoreCore.fromBundle()
   // Concurrent: every core call takes the App Group lock itself, so calls never

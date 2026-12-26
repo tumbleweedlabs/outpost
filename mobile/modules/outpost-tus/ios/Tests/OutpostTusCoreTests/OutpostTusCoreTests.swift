@@ -320,13 +320,32 @@ final class OutpostTusCoreTests: XCTestCase {
       .deletingLastPathComponent()
       .deletingLastPathComponent()
       .deletingLastPathComponent()
-    let podspecURL = iosRoot.appendingPathComponent("OutpostTus.podspec")
-    let podspec = try String(contentsOf: podspecURL, encoding: .utf8)
+    let corePodspecURL = iosRoot.appendingPathComponent("OutpostTusCore.podspec")
+    let corePodspec = try String(contentsOf: corePodspecURL, encoding: .utf8)
+    let expoPodspecURL = iosRoot.appendingPathComponent("OutpostTus.podspec")
+    let expoPodspec = try String(contentsOf: expoPodspecURL, encoding: .utf8)
 
-    XCTAssertTrue(podspec.contains("s.default_subspec"), "OutpostTus.podspec must declare default_subspec")
-    XCTAssertTrue(podspec.contains("s.subspec 'Core'"), "Missing Core subspec")
-    XCTAssertTrue(podspec.contains("s.subspec 'Transfers'"), "Missing Transfers subspec")
-    XCTAssertTrue(podspec.contains("s.subspec 'Expo'"), "Missing Expo subspec")
+    XCTAssertTrue(corePodspec.contains("Core/**/*.swift"), "OutpostTusCore.podspec must include Core sources")
+    XCTAssertTrue(corePodspec.contains("Transfers/**/*.swift"), "OutpostTusCore.podspec must include Transfers sources")
+    let coreDependencyLines = corePodspec
+      .components(separatedBy: .newlines)
+      .filter { $0.contains("s.dependency") }
+    XCTAssertFalse(
+      coreDependencyLines.contains(where: { $0.contains("ExpoModulesCore") || $0.contains("React") }),
+      "OutpostTusCore.podspec must not depend on ExpoModulesCore or React"
+    )
+    XCTAssertTrue(expoPodspec.contains("Expo/**/*.{swift,h,m}"), "OutpostTus.podspec must include Expo sources")
+    let expoDependencyLines = expoPodspec
+      .components(separatedBy: .newlines)
+      .filter { $0.contains("s.dependency") }
+    XCTAssertTrue(
+      expoDependencyLines.contains(where: { $0.contains("'OutpostTusCore'") }),
+      "OutpostTus.podspec must depend on OutpostTusCore"
+    )
+    XCTAssertTrue(
+      expoDependencyLines.contains(where: { $0.contains("'ExpoModulesCore'") }),
+      "OutpostTus.podspec must depend on ExpoModulesCore"
+    )
 
     // Core and Transfers source files must never import ExpoModulesCore, React, or UIKit.
     for subdir in ["Core", "Transfers"] {

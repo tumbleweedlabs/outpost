@@ -1,6 +1,7 @@
 {
   "platforms": ["apple", "android"],
   "apple": {
+    "podspecPath": "ios/OutpostAuthStore.podspec",
     "modules": ["OutpostAuthStoreModule"]
   },
   "android": {
