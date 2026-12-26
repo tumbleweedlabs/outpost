@@ -247,6 +247,46 @@ var startupColumns = []startupColumn{
 	// Per-User browser cache opt-out preference read/written on preferences and setup.
 	{table: "user_preferences", column: "browser_cache_enabled", definition: "INTEGER NOT NULL DEFAULT 1 CHECK (browser_cache_enabled IN (0, 1))",
 		tableFrom: "account_lifecycle", columnFrom: "browser_cache_preference"},
+	// Calendar Trash partial/decline columns read by CalDAV/Google sync queries.
+	{table: "calendar_event_trash", column: "original_calendar_id", definition: "TEXT NOT NULL DEFAULT ''",
+		tableFrom: "calendar_contacts_trash", columnFrom: "calendar_trash"},
+	{table: "calendar_event_trash", column: "calendar_name", definition: "TEXT NOT NULL DEFAULT ''",
+		tableFrom: "calendar_contacts_trash", columnFrom: "calendar_trash"},
+	{table: "calendar_event_trash", column: "calendar_color", definition: "TEXT NOT NULL DEFAULT '#3b82f6'",
+		tableFrom: "calendar_contacts_trash", columnFrom: "calendar_trash"},
+	{table: "calendar_event_trash", column: "calendar_trash_id", definition: "TEXT",
+		tableFrom: "calendar_contacts_trash", columnFrom: "calendar_trash"},
+	{table: "calendar_event_trash", column: "trash_kind", definition: "TEXT NOT NULL DEFAULT 'event' CHECK (trash_kind IN ('event', 'occurrence', 'following'))",
+		tableFrom: "calendar_contacts_trash", columnFrom: "calendar_partial_trash"},
+	{table: "calendar_event_trash", column: "parent_event_id", definition: "TEXT NOT NULL DEFAULT ''",
+		tableFrom: "calendar_contacts_trash", columnFrom: "calendar_partial_trash"},
+	{table: "calendar_event_trash", column: "recurrence_id", definition: "TEXT NOT NULL DEFAULT ''",
+		tableFrom: "calendar_contacts_trash", columnFrom: "calendar_partial_trash"},
+	{table: "calendar_event_trash", column: "recurrence_meta_json", definition: "TEXT NOT NULL DEFAULT ''",
+		tableFrom: "calendar_contacts_trash", columnFrom: "calendar_partial_trash"},
+	{table: "calendar_event_trash", column: "trash_reason", definition: "TEXT NOT NULL DEFAULT 'delete' CHECK (trash_reason IN ('delete', 'decline'))",
+		tableFrom: "calendar_contacts_trash", columnFrom: "calendar_decline_trash"},
+	{table: "calendar_event_trash", column: "cancelled_at", definition: "TEXT NOT NULL DEFAULT ''",
+		tableFrom: "calendar_contacts_trash", columnFrom: "calendar_decline_trash"},
+	// Synced Calendar decline transport and Trash linkage columns read/written during DAV sync.
+	{table: "dav_pushes", column: "notify", definition: "BOOLEAN NOT NULL DEFAULT TRUE CHECK (notify IN (0, 1))",
+		tableFrom: "caldav_two_way_sync", columnFrom: "dav_pushes_decline_transport"},
+	{table: "dav_pushes", column: "comment", definition: "TEXT NOT NULL DEFAULT ''",
+		tableFrom: "caldav_two_way_sync", columnFrom: "dav_pushes_decline_transport"},
+	{table: "dav_pushes", column: "is_decline", definition: "BOOLEAN NOT NULL DEFAULT FALSE CHECK (is_decline IN (0, 1))",
+		tableFrom: "caldav_two_way_sync", columnFrom: "dav_pushes_decline_transport"},
+	{table: "dav_pushes", column: "recurrence_id", definition: "TEXT NOT NULL DEFAULT ''",
+		tableFrom: "caldav_two_way_sync", columnFrom: "dav_pushes_decline_transport"},
+	{table: "sync_conflicts", column: "notify", definition: "BOOLEAN NOT NULL DEFAULT TRUE CHECK (notify IN (0, 1))",
+		tableFrom: "caldav_two_way_sync", columnFrom: "dav_pushes_decline_transport"},
+	{table: "sync_conflicts", column: "comment", definition: "TEXT NOT NULL DEFAULT ''",
+		tableFrom: "caldav_two_way_sync", columnFrom: "dav_pushes_decline_transport"},
+	{table: "sync_conflicts", column: "is_decline", definition: "BOOLEAN NOT NULL DEFAULT FALSE CHECK (is_decline IN (0, 1))",
+		tableFrom: "caldav_two_way_sync", columnFrom: "dav_pushes_decline_transport"},
+	{table: "sync_conflicts", column: "recurrence_id", definition: "TEXT NOT NULL DEFAULT ''",
+		tableFrom: "caldav_two_way_sync", columnFrom: "dav_pushes_decline_transport"},
+	{table: "dav_objects", column: "trash_event_id", definition: "TEXT",
+		tableFrom: "dav_sync_connections", columnFrom: "dav_pushes_decline_transport"},
 }
 
 // startupTables is the same loan for whole tables. Creating an account gives
@@ -295,6 +335,8 @@ var startupTables = []startupTable{
 		definition: "(id INTEGER PRIMARY KEY AUTOINCREMENT, workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE, contact_id TEXT NOT NULL REFERENCES contacts(id) ON DELETE CASCADE, position INTEGER NOT NULL CHECK (position >= 0), contact_name TEXT NOT NULL, label TEXT NOT NULL DEFAULT '', formatted_address TEXT NOT NULL CHECK (formatted_address <> ''), normalized_address TEXT NOT NULL CHECK (normalized_address <> ''), search_text TEXT NOT NULL CHECK (search_text <> ''), UNIQUE (contact_id, position))"},
 	{table: "mail_vip_emails", from: "mail_vip_materialization_and_rule_view_scopes",
 		definition: "(workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE, vip_id TEXT NOT NULL REFERENCES mail_vips(id) ON DELETE CASCADE, email_address TEXT NOT NULL CHECK (email_address <> '' AND email_address = lower(trim(email_address))), PRIMARY KEY (workspace_id, email_address, vip_id))"},
+	{table: "calendar_decline_suppressions", from: "calendar_decline_suppressions",
+		definition: "(workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE, calendar_id TEXT NOT NULL REFERENCES calendars(id) ON DELETE CASCADE, uid TEXT NOT NULL, recurrence_id TEXT NOT NULL DEFAULT '', override_ical TEXT NOT NULL DEFAULT '', dav_href TEXT NOT NULL DEFAULT '', suppressed_at TEXT NOT NULL, PRIMARY KEY (workspace_id, calendar_id, uid, recurrence_id))"},
 }
 
 type startupTable struct {
