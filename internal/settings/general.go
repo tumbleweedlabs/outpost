@@ -26,6 +26,7 @@ var (
 // (which hides reader IP addresses from mail senders) are intentionally excluded.
 var optionalExternalCallSettingKeys = []string{
 	config.ExternalLookupsEnabledKey,
+	config.LocationLookupEnabledKey,
 	config.MailDKIMDNSVerificationKey,
 	config.WebPushEnabledKey,
 	config.MobilePushEnabledKey,
@@ -41,8 +42,9 @@ type GeneralSettingsPatch struct {
 	WebPushEnabled               *bool   `json:"web_push_enabled,omitempty" doc:"Send desktop notifications through browser push services when no Outpost tab is open."`
 	MobilePushEnabled            *bool   `json:"mobile_push_enabled,omitempty" doc:"Enable or pause mobile push notifications for an already-enrolled Instance. Turning off pauses weekly Push Relay heartbeats; turning back on requires an existing non-revoked enrollment."`
 	ExternalLookupsEnabled       *bool   `json:"external_lookups_enabled,omitempty" doc:"Allow optional external lookups and handoffs across clients (such as opening Calendar event locations in Maps)."`
+	LocationLookupEnabled        *bool   `json:"location_lookup_enabled,omitempty" doc:"Enable or disable Instance-proxied outside location lookup for Calendar addresses and businesses (Off by default)."`
 	BrowserCacheEnabled          *bool   `json:"browser_cache_enabled,omitempty" doc:"Allow browsers to persist a per-User local cache (IndexedDB, note recovery drafts, and local hints). Turning off disables local browser caching Instance-wide and immediately wipes open tabs."`
-	DisableOptionalExternalCalls *bool   `json:"disable_optional_external_calls,omitempty" doc:"One-click opt-out: when true, disables optional external calls Instance-wide (external_lookups_enabled, mail_dkim_dns_verification, web_push_enabled, and mobile_push_enabled) in one atomic update. False is ignored; use the individual settings to turn them back on."`
+	DisableOptionalExternalCalls *bool   `json:"disable_optional_external_calls,omitempty" doc:"One-click opt-out: when true, disables optional external calls Instance-wide (external_lookups_enabled, location_lookup_enabled, mail_dkim_dns_verification, web_push_enabled, and mobile_push_enabled) in one atomic update. False is ignored; use the individual settings to turn them back on."`
 	RegistrationMode             *string `json:"registration_mode,omitempty" enum:"invite_only,open"`
 	SessionIdleDays              *int    `json:"session_idle_days,omitempty" minimum:"1"`
 	SessionMaxDays               *int    `json:"session_max_days,omitempty" minimum:"1"`
@@ -62,7 +64,7 @@ type GeneralSetting struct {
 
 func GeneralSettings(cfg *config.Config) []GeneralSetting {
 	keys := []string{
-		"instance.name", "shares.enabled", config.SharesMaxLifetimeHoursKey, config.MailRemoteImageProxyKey, config.MailDKIMDNSVerificationKey, config.WebPushEnabledKey, config.MobilePushEnabledKey, config.ExternalLookupsEnabledKey, config.BrowserCacheEnabledKey, "server.public_url", "auth.login_mode", "auth.registration_mode",
+		"instance.name", "shares.enabled", config.SharesMaxLifetimeHoursKey, config.MailRemoteImageProxyKey, config.MailDKIMDNSVerificationKey, config.WebPushEnabledKey, config.MobilePushEnabledKey, config.ExternalLookupsEnabledKey, config.LocationLookupEnabledKey, config.BrowserCacheEnabledKey, "server.public_url", "auth.login_mode", "auth.registration_mode",
 		"auth.session_idle_days", "auth.session_max_days", config.AuthSharedDeviceIdleMinutesKey, "auth.refresh_idle_days", "auth.refresh_max_days", "api.docs_enabled", "storage.local_root",
 	}
 	settings := make([]GeneralSetting, 0, len(keys))
@@ -85,6 +87,7 @@ func (s *Service) UpdateGeneralSettings(ctx context.Context, p *authctx.Principa
 	disableOptionalCalls := patch.DisableOptionalExternalCalls != nil && *patch.DisableOptionalExternalCalls
 	if disableOptionalCalls {
 		if (patch.ExternalLookupsEnabled != nil && *patch.ExternalLookupsEnabled) ||
+			(patch.LocationLookupEnabled != nil && *patch.LocationLookupEnabled) ||
 			(patch.MailDKIMDNSVerification != nil && *patch.MailDKIMDNSVerification) ||
 			(patch.WebPushEnabled != nil && *patch.WebPushEnabled) ||
 			(patch.MobilePushEnabled != nil && *patch.MobilePushEnabled) {
@@ -122,6 +125,9 @@ func (s *Service) UpdateGeneralSettings(ctx context.Context, p *authctx.Principa
 	}
 	if patch.ExternalLookupsEnabled != nil {
 		baseChanges[config.ExternalLookupsEnabledKey] = strconv.FormatBool(*patch.ExternalLookupsEnabled)
+	}
+	if patch.LocationLookupEnabled != nil {
+		baseChanges[config.LocationLookupEnabledKey] = strconv.FormatBool(*patch.LocationLookupEnabled)
 	}
 	if patch.BrowserCacheEnabled != nil {
 		baseChanges[config.BrowserCacheEnabledKey] = strconv.FormatBool(*patch.BrowserCacheEnabled)
@@ -179,6 +185,11 @@ func (s *Service) UpdateGeneralSettings(ctx context.Context, p *authctx.Principa
 		}
 		if err != nil {
 			return fmt.Errorf("%w: %v", ErrValidation, err)
+		}
+		if patch.LocationLookupEnabled != nil && *patch.LocationLookupEnabled {
+			if err := resolved.LocationLookup.ValidateComplete(); err != nil {
+				return fmt.Errorf("%w: %v", ErrValidation, err)
+			}
 		}
 		if patch.MobilePushEnabled != nil && *patch.MobilePushEnabled {
 			if s.validateMobilePushEnable == nil {
@@ -260,6 +271,22 @@ func (s *Service) UpdateGeneralSettings(ctx context.Context, p *authctx.Principa
 				WorkspaceID: p.WorkspaceID, ActorType: "user", ActorID: p.UserID,
 				Action: action, TargetType: "instance", ClientIP: clientIP,
 				Metadata: map[string]any{"external_lookups_enabled": resolved.ExternalLookupsEnabled},
+			}); err != nil {
+				return err
+			}
+		}
+		if resolved.LocationLookup.Enabled != previous.LocationLookup.Enabled {
+			action := "admin.location_lookup_disabled"
+			if resolved.LocationLookup.Enabled {
+				action = "admin.location_lookup_enabled"
+			}
+			if err := insertAuditLog(ctx, q, now, auditEntry{
+				WorkspaceID: p.WorkspaceID, ActorType: "user", ActorID: p.UserID,
+				Action: action, TargetType: "instance", ClientIP: clientIP,
+				Metadata: map[string]any{
+					"location_lookup_enabled": resolved.LocationLookup.Enabled,
+					"provider":                string(resolved.LocationLookup.Provider),
+				},
 			}); err != nil {
 				return err
 			}

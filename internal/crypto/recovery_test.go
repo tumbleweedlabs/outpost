@@ -118,11 +118,18 @@ func TestResetUnreadableHoldsBackOIDCUntilTested(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	locKey, err := old.EncryptForInstance(ctx, config.LocationLookupAPIKeyRecordID, config.LocationLookupAPIKeyPurpose(config.LocationLookupProviderGooglePlaces), []byte("AIza-lost-places-key"))
+	if err != nil {
+		t.Fatal(err)
+	}
 	now := db.FormatTime(time.Now())
 	for key, value := range map[string]string{
-		"auth.oidc.issuer":           "https://id.example.test",
-		"auth.oidc.client_secret":    secret,
-		config.AIEmbeddingsAPIKeyKey: aiKey,
+		"auth.oidc.issuer":               "https://id.example.test",
+		"auth.oidc.client_secret":        secret,
+		config.AIEmbeddingsAPIKeyKey:     aiKey,
+		config.LocationLookupEnabledKey:  "true",
+		config.LocationLookupProviderKey: string(config.LocationLookupProviderGooglePlaces),
+		config.LocationLookupAPIKeyKey:   locKey,
 	} {
 		if err := store.WriteQueries().UpsertSetting(ctx, sqlcgen.UpsertSettingParams{Key: key, Value: value, UpdatedAt: now}); err != nil {
 			t.Fatal(err)
@@ -130,11 +137,34 @@ func TestResetUnreadableHoldsBackOIDCUntilTested(t *testing.T) {
 	}
 	recovered := newService("lost:" + randomKeyBase64(t))
 	result, err := crypto.ResetUnreadableOffline(ctx, store, recovered.Ring())
-	if err != nil || !result.OIDCClientSecret || !result.AIEmbeddingsAPIKey {
-		t.Fatalf("recovery cleared secrets (oidc=%v, ai=%v): %v", result.OIDCClientSecret, result.AIEmbeddingsAPIKey, err)
+	if err != nil || !result.OIDCClientSecret || !result.AIEmbeddingsAPIKey || !result.LocationLookupAPIKey {
+		t.Fatalf("recovery cleared secrets (oidc=%v, ai=%v, loc=%v): %v", result.OIDCClientSecret, result.AIEmbeddingsAPIKey, result.LocationLookupAPIKey, err)
 	}
 	if _, err := store.Queries().GetSetting(ctx, config.AIEmbeddingsAPIKeyKey); err == nil {
 		t.Fatalf("expected %s to be deleted during unreadable key recovery", config.AIEmbeddingsAPIKeyKey)
+	}
+	if _, err := store.Queries().GetSetting(ctx, config.LocationLookupAPIKeyKey); err == nil {
+		t.Fatalf("expected %s to be deleted during unreadable key recovery", config.LocationLookupAPIKeyKey)
+	}
+	locEnabled, err := store.Queries().GetSetting(ctx, config.LocationLookupEnabledKey)
+	if err != nil || locEnabled.Value != "false" {
+		t.Fatalf("location_lookup.enabled after recovery = (%+v, %v), want false", locEnabled, err)
+	}
+	// Verify post-recovery DB settings resolve cleanly for Instance boot.
+	dbRows, err := store.Queries().ListSettings(ctx)
+	if err != nil {
+		t.Fatalf("ListSettings after recovery: %v", err)
+	}
+	dbMap := make(map[string]string, len(dbRows))
+	for _, r := range dbRows {
+		dbMap[r.Key] = r.Value
+	}
+	bootCfg, err := config.Resolve(config.Input{DBSettings: dbMap})
+	if err != nil {
+		t.Fatalf("config.Resolve after Master Key recovery failed: %v", err)
+	}
+	if bootCfg.LocationLookup.Enabled || bootCfg.LocationLookup.APIKey != "" {
+		t.Fatalf("post-recovery LocationLookup = %+v, want disabled with empty key", bootCfg.LocationLookup)
 	}
 	awaiting, err := store.Queries().GetSetting(ctx, config.OIDCAwaitingTestKey)
 	if err != nil || awaiting.Value != "true" {

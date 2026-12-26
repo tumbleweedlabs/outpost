@@ -3,6 +3,7 @@ package calendar
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"math"
 	"net/url"
@@ -12,8 +13,12 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/tumbleweedlabs/outpost/internal/config"
 	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
 	"github.com/tumbleweedlabs/outpost/internal/fts"
+	"github.com/tumbleweedlabs/outpost/internal/httpx"
+	"github.com/tumbleweedlabs/outpost/internal/locationlookup"
+	"github.com/tumbleweedlabs/outpost/internal/outbound"
 )
 
 const (
@@ -85,6 +90,24 @@ type LocationSuggestion struct {
 type LocationSuggestionsResult struct {
 	Items               []LocationSuggestion
 	OutsideEnabled      bool
+	OutsideRateLimited  bool
+	ProviderAttribution *LocationAttribution
+}
+
+// LocationRetrieveParams configures RetrieveLocation for two-step outside
+// location providers (such as Google Places and Mapbox).
+type LocationRetrieveParams struct {
+	Provider     string
+	PlaceID      string
+	SessionToken string
+}
+
+// LocationRetrieveResult holds the formatted location returned by
+// RetrieveLocation.
+type LocationRetrieveResult struct {
+	Value               string
+	Label               string
+	Subtitle            string
 	ProviderAttribution *LocationAttribution
 }
 
@@ -357,8 +380,156 @@ WHERE calendar_fts MATCH ?2
 		return strings.Compare(a.normKey, b.normKey)
 	})
 
-	// 3. Combine local hits grouped Contacts first, then Past Calendar events,
-	//    keeping both groups represented when limit is smaller than the total.
+	// 3. Check strict Admin + User double-gating for optional outside lookup.
+	//    Zero outbound dials when any gate is off or provider is incomplete.
+	outsideAllowed, attr := s.outsideLocationAllowed(ctx, workspaceID)
+	if !outsideAllowed {
+		return LocationSuggestionsResult{
+			Items:          selectLocalLocationSuggestions(contactHits, pastHits, limit),
+			OutsideEnabled: false,
+		}, nil
+	}
+
+	result := LocationSuggestionsResult{
+		OutsideEnabled:      true,
+		ProviderAttribution: attr,
+	}
+
+	// Reserve up to min(4, limit/2) slots for outside suggestions when a query is
+	// present so a Workspace with 10+ local hits never starves outside results.
+	// Any unused reserved slots are backfilled from local hits below.
+	totalLocal := len(contactHits) + len(pastHits)
+	outsideWant := 0
+	if strings.TrimSpace(params.Query) != "" {
+		reserve := min(4, limit/2)
+		if totalLocal <= limit-reserve {
+			outsideWant = limit - totalLocal
+		} else {
+			outsideWant = reserve
+		}
+	}
+
+	var outsideAdded []LocationSuggestion
+	if outsideWant > 0 {
+		outsideHits, _, outsideErr := s.locationLookup.Suggest(ctx, workspaceID, locationlookup.SuggestRequest{
+			Query:        params.Query,
+			Limit:        outsideWant,
+			SessionToken: params.SessionToken,
+		})
+		if outsideErr != nil {
+			// Never log typed query text or API keys; degrade gracefully to local hits.
+			reason := classifyOutsideLocationLogReason(outsideErr)
+			switch {
+			case errors.Is(outsideErr, locationlookup.ErrRateLimited):
+				result.OutsideRateLimited = true
+				s.logger.DebugContext(ctx, "outside location lookup rate limited; returning local suggestions",
+					"provider", attr.Provider,
+					"reason", reason,
+				)
+			case errors.Is(outsideErr, context.Canceled):
+				s.logger.DebugContext(ctx, "outside location lookup canceled; returning local suggestions",
+					"provider", attr.Provider,
+					"reason", reason,
+				)
+			default:
+				s.logger.WarnContext(ctx, "outside location lookup failed; returning local suggestions",
+					"provider", attr.Provider,
+					"reason", reason,
+				)
+			}
+		} else if len(outsideHits) > 0 {
+			// Select guaranteed local hits first, deduplicate outside hits against
+			// them, then backfill any remaining slots from local hits before
+			// appending the unique outside hits.
+			guaranteedLocalCap := limit - outsideWant
+			if guaranteedLocalCap < 0 {
+				guaranteedLocalCap = 0
+			}
+			guaranteedLocal := selectLocalLocationSuggestions(contactHits, pastHits, guaranteedLocalCap)
+			seenNorm := make(map[string]struct{}, limit)
+			for _, loc := range guaranteedLocal {
+				if key := fts.NormalizeLocationKey(loc.Value); key != "" {
+					seenNorm[key] = struct{}{}
+				}
+			}
+			for _, hit := range outsideHits {
+				if len(outsideAdded) >= outsideWant {
+					break
+				}
+				normKey := fts.NormalizeLocationKey(hit.Value)
+				if normKey == "" {
+					normKey = fts.NormalizeLocationKey(hit.Label)
+				}
+				if normKey != "" {
+					if _, dup := seenNorm[normKey]; dup {
+						continue
+					}
+					seenNorm[normKey] = struct{}{}
+				}
+				var ret *LocationRetrieve
+				if hit.Retrieve != nil {
+					ret = &LocationRetrieve{
+						Provider:     string(hit.Retrieve.Provider),
+						PlaceID:      hit.Retrieve.PlaceID,
+						SessionToken: hit.Retrieve.SessionToken,
+					}
+				}
+				outsideAdded = append(outsideAdded, LocationSuggestion{
+					Source:   LocationSuggestionSourceOutside,
+					Value:    hit.Value,
+					Label:    hit.Label,
+					Subtitle: hit.Subtitle,
+					Retrieve: ret,
+				})
+			}
+		}
+	}
+
+	// Build final local list using all remaining slots (backfilling any unused
+	// outside slots), deduplicate outside hits against any backfilled local hits,
+	// and order strictly Contacts -> Past Events -> Outside.
+	localCap := limit - len(outsideAdded)
+	localItems := selectLocalLocationSuggestions(contactHits, pastHits, localCap)
+	if len(outsideAdded) > 0 && len(localItems) > limit-outsideWant {
+		seenLocal := make(map[string]struct{}, len(localItems))
+		for _, loc := range localItems {
+			if key := fts.NormalizeLocationKey(loc.Value); key != "" {
+				seenLocal[key] = struct{}{}
+			}
+		}
+		filteredOutside := outsideAdded[:0]
+		for _, out := range outsideAdded {
+			normKey := fts.NormalizeLocationKey(out.Value)
+			if normKey == "" {
+				normKey = fts.NormalizeLocationKey(out.Label)
+			}
+			if normKey != "" {
+				if _, dup := seenLocal[normKey]; dup {
+					continue
+				}
+			}
+			filteredOutside = append(filteredOutside, out)
+		}
+		outsideAdded = filteredOutside
+		if len(localItems)+len(outsideAdded) < limit && totalLocal > len(localItems) {
+			localItems = selectLocalLocationSuggestions(contactHits, pastHits, limit-len(outsideAdded))
+		}
+	}
+
+	items := make([]LocationSuggestion, 0, len(localItems)+len(outsideAdded))
+	items = append(items, localItems...)
+	items = append(items, outsideAdded...)
+	result.Items = items
+	return result, nil
+}
+
+// selectLocalLocationSuggestions combines ranked Contact ADR and past Calendar
+// event hits up to limit, grouping Contacts first while keeping both groups
+// represented when limit is smaller than the total.
+func selectLocalLocationSuggestions(contactHits []scoredContactHit, pastHits []*pastEventAgg, limit int) []LocationSuggestion {
+	if limit <= 0 {
+		return []LocationSuggestion{}
+	}
 	contactCap := len(contactHits)
 	if len(contactHits)+len(pastHits) > limit {
 		minContactShare := (limit + 1) / 2
@@ -383,17 +554,120 @@ WHERE calendar_fts MATCH ?2
 		items = append(items, contactHits[i].suggestion)
 	}
 	for i := 0; i < pastCap; i++ {
+		val := pastHits[i].value
 		items = append(items, LocationSuggestion{
 			Source: LocationSuggestionSourcePastEvent,
-			Value:  pastHits[i].value,
-			Label:  pastHits[i].value,
+			Value:  val,
+			Label:  val,
 		})
 	}
+	return items
+}
 
-	return LocationSuggestionsResult{
-		Items:          items,
-		OutsideEnabled: false,
+// RetrieveLocation resolves a two-step outside location suggestion into a clean
+// formatted address using the active configured provider. Enforces strict
+// Admin + User double-gating with zero outbound dials when disabled.
+func (s *Service) RetrieveLocation(ctx context.Context, workspaceID string, params LocationRetrieveParams) (LocationRetrieveResult, error) {
+	outsideAllowed, _ := s.outsideLocationAllowed(ctx, workspaceID)
+	if !outsideAllowed {
+		return LocationRetrieveResult{}, httpx.NewProblem(403, "outside_location_lookup_disabled", "Outside location lookup is disabled.")
+	}
+
+	prov := config.LocationLookupProvider(strings.ToLower(strings.TrimSpace(params.Provider)))
+	if !prov.Valid() {
+		return LocationRetrieveResult{}, httpx.NewProblem(422, "invalid_location_provider", "Supply a valid outside location provider.")
+	}
+	placeID := strings.TrimSpace(params.PlaceID)
+	if placeID == "" || strings.ContainsFunc(placeID, unicode.IsControl) {
+		return LocationRetrieveResult{}, httpx.NewProblem(422, "invalid_place_id", "Supply a valid place_id.")
+	}
+	sessionToken := strings.TrimSpace(params.SessionToken)
+	if strings.ContainsFunc(sessionToken, unicode.IsControl) {
+		return LocationRetrieveResult{}, httpx.NewProblem(422, "invalid_session_token", "Supply a valid session_token.")
+	}
+
+	res, err := s.locationLookup.Retrieve(ctx, workspaceID, prov, locationlookup.RetrieveRequest{
+		PlaceID:      placeID,
+		SessionToken: sessionToken,
+	})
+	if err != nil {
+		switch {
+		case errors.Is(err, locationlookup.ErrProviderMismatch):
+			return LocationRetrieveResult{}, httpx.NewProblem(422, "location_provider_mismatch", err.Error())
+		case errors.Is(err, locationlookup.ErrRetrieveNotSupported):
+			return LocationRetrieveResult{}, httpx.NewProblem(422, "location_retrieve_not_supported", err.Error())
+		case errors.Is(err, locationlookup.ErrProviderNotImplemented):
+			return LocationRetrieveResult{}, httpx.NewProblem(501, "provider_not_supported", err.Error())
+		case errors.Is(err, locationlookup.ErrRateLimited):
+			return LocationRetrieveResult{}, httpx.NewProblem(429, "rate_limited", "Too many outside location lookups. Try again shortly.")
+		case errors.Is(err, context.Canceled):
+			return LocationRetrieveResult{}, err
+		default:
+			s.logger.WarnContext(ctx, "outside location retrieve failed",
+				"provider", string(prov),
+				"reason", classifyOutsideLocationLogReason(err),
+			)
+			return LocationRetrieveResult{}, httpx.NewProblem(502, "outside_location_unavailable", "Could not retrieve place details from the outside location provider.")
+		}
+	}
+
+	var attr *LocationAttribution
+	if res.Attribution.Provider != "" {
+		attr = &LocationAttribution{
+			Provider: string(res.Attribution.Provider),
+			Label:    res.Attribution.Label,
+		}
+	}
+	return LocationRetrieveResult{
+		Value:               res.Value,
+		Label:               res.Label,
+		Subtitle:            res.Subtitle,
+		ProviderAttribution: attr,
 	}, nil
+}
+
+func (s *Service) outsideLocationAllowed(ctx context.Context, workspaceID string) (bool, *LocationAttribution) {
+	if s.cfgFn == nil || s.locationLookup == nil || s.userExternalLookups == nil {
+		return false, nil
+	}
+	cfg := s.cfgFn()
+	if cfg == nil || !cfg.ExternalLookupsEnabled || !cfg.LocationLookup.Ready() {
+		return false, nil
+	}
+	userAllowed, err := s.userExternalLookups(ctx, workspaceID)
+	if err != nil || !userAllowed {
+		return false, nil
+	}
+	attr := locationlookup.AttributionFor(cfg.LocationLookup.Provider)
+	return true, &LocationAttribution{
+		Provider: string(attr.Provider),
+		Label:    attr.Label,
+	}
+}
+
+func classifyOutsideLocationLogReason(err error) string {
+	switch {
+	case errors.Is(err, outbound.ErrDestination):
+		return "outbound_blocked"
+	case errors.Is(err, locationlookup.ErrRateLimited):
+		return "rate_limited"
+	case errors.Is(err, locationlookup.ErrUnauthorized):
+		return "unauthorized"
+	case errors.Is(err, locationlookup.ErrEndpointStatus):
+		return "endpoint_error"
+	case errors.Is(err, locationlookup.ErrInvalidResponse):
+		return "invalid_response"
+	case errors.Is(err, locationlookup.ErrNotConfigured):
+		return "not_configured"
+	case errors.Is(err, locationlookup.ErrProviderNotImplemented):
+		return "provider_not_supported"
+	case errors.Is(err, context.DeadlineExceeded):
+		return "timeout"
+	case errors.Is(err, context.Canceled):
+		return "canceled"
+	default:
+		return "request_failed"
+	}
 }
 
 func queryContactAddressesTx(
