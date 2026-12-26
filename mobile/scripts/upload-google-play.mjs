@@ -56,8 +56,10 @@ async function fetchWithRetry(
 ) {
   for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
     let response;
+    let bodyText = '';
     try {
       response = await requestFn();
+      bodyText = await response.text();
     } catch (err) {
       onRetryableFailure?.();
       if (attempt >= maxAttempts) {
@@ -75,10 +77,9 @@ async function fetchWithRetry(
     }
 
     if (response.ok) {
-      return { response, bodyText: null };
+      return { response, bodyText };
     }
 
-    const bodyText = await response.text();
     if (RETRYABLE_STATUS_SET.has(response.status)) {
       onRetryableFailure?.();
       if (attempt < maxAttempts) {
@@ -96,6 +97,17 @@ async function fetchWithRetry(
   }
 
   throw new Error(`${stepName} failed unexpectedly without returning a response`);
+}
+
+function parseJsonBody(bodyText, stepName) {
+  try {
+    return JSON.parse(bodyText);
+  } catch (err) {
+    throw new Error(
+      `${stepName} returned invalid JSON: ${err instanceof Error ? err.message : String(err)}`,
+      { cause: err },
+    );
+  }
 }
 
 function buildServiceAccountAssertion(sa, tokenUri, nowSec) {
@@ -126,20 +138,25 @@ async function verifyVersionCodeCommittedOnTrack({
   fetchImpl,
   retryOpts,
 }) {
-  const editAttempt = await fetchWithRetry(
-    'create verification Play edit',
-    () =>
-      fetchImpl(`${apiBase}/edits`, {
-        method: 'POST',
-        headers: { ...authHeaders, 'Content-Type': 'application/json' },
-        body: '{}',
-      }),
-    retryOpts,
-  );
+  let editAttempt;
+  try {
+    editAttempt = await fetchWithRetry(
+      'create verification Play edit',
+      () =>
+        fetchImpl(`${apiBase}/edits`, {
+          method: 'POST',
+          headers: { ...authHeaders, 'Content-Type': 'application/json' },
+          body: '{}',
+        }),
+      retryOpts,
+    );
+  } catch {
+    return false;
+  }
   if (!editAttempt.response.ok) {
     return false;
   }
-  const { id: verifyEditId } = await editAttempt.response.json();
+  const { id: verifyEditId } = parseJsonBody(editAttempt.bodyText, 'create verification Play edit');
   if (!verifyEditId) {
     return false;
   }
@@ -160,7 +177,10 @@ async function verifyVersionCodeCommittedOnTrack({
     if (!trackAttempt.response.ok) {
       return false;
     }
-    const trackData = await trackAttempt.response.json();
+    const trackData = parseJsonBody(
+      trackAttempt.bodyText,
+      `read Play "${track}" track for verification`,
+    );
     const releases = Array.isArray(trackData?.releases) ? trackData.releases : [];
     return releases.some(
       (release) =>
@@ -169,6 +189,8 @@ async function verifyVersionCodeCommittedOnTrack({
         Array.isArray(release.versionCodes) &&
         release.versionCodes.map(String).includes(String(expectedVersionCode)),
     );
+  } catch {
+    return false;
   } finally {
     try {
       await fetchImpl(`${apiBase}/edits/${encodeURIComponent(verifyEditId)}`, {
@@ -229,7 +251,10 @@ export async function uploadBundleToGooglePlay({
       `Google OAuth token exchange failed (${tokenAttempt.response.status}): ${tokenAttempt.bodyText}`,
     );
   }
-  const { access_token: accessToken } = await tokenAttempt.response.json();
+  const { access_token: accessToken } = parseJsonBody(
+    tokenAttempt.bodyText,
+    'Google OAuth token exchange',
+  );
   if (!accessToken) {
     throw new Error('Google OAuth token response did not include access_token');
   }
@@ -253,62 +278,75 @@ export async function uploadBundleToGooglePlay({
       `Failed to create Play edit (${editAttempt.response.status}): ${editAttempt.bodyText}`,
     );
   }
-  const { id: editId } = await editAttempt.response.json();
+  const { id: editId } = parseJsonBody(editAttempt.bodyText, 'create Play edit');
 
   const aabBytes = fs.readFileSync(aabPath);
   let hadTransientBundleError = false;
-  const bundleAttempt = await fetchWithRetry(
-    'upload .aab bundle',
-    () =>
-      fetchImpl(
-        `${uploadBase}/edits/${encodeURIComponent(editId)}/bundles?uploadType=media`,
-        {
-          method: 'POST',
-          headers: { ...authHeaders, 'Content-Type': 'application/octet-stream' },
-          body: aabBytes,
+  let bundleAttempt = null;
+  let bundleErr = null;
+  try {
+    bundleAttempt = await fetchWithRetry(
+      'upload .aab bundle',
+      () =>
+        fetchImpl(
+          `${uploadBase}/edits/${encodeURIComponent(editId)}/bundles?uploadType=media`,
+          {
+            method: 'POST',
+            headers: { ...authHeaders, 'Content-Type': 'application/octet-stream' },
+            body: aabBytes,
+          },
+        ),
+      {
+        ...retryOpts,
+        onRetryableFailure: () => {
+          hadTransientBundleError = true;
         },
-      ),
-    {
-      ...retryOpts,
-      onRetryableFailure: () => {
-        hadTransientBundleError = true;
       },
-    },
-  );
+    );
+  } catch (err) {
+    bundleErr = err;
+  }
 
   let uploadedVersionCode;
-  if (bundleAttempt.response.ok) {
-    const bundleData = await bundleAttempt.response.json();
+  if (bundleAttempt?.response.ok) {
+    const bundleData = parseJsonBody(bundleAttempt.bodyText, 'upload .aab bundle');
     uploadedVersionCode = String(bundleData.versionCode);
-  } else if (
-    hadTransientBundleError &&
-    (bundleAttempt.response.status === 400 || bundleAttempt.response.status === 403)
-  ) {
-    const listAttempt = await fetchWithRetry(
-      'list uploaded Play bundles after transient upload error',
-      () =>
-        fetchImpl(`${apiBase}/edits/${encodeURIComponent(editId)}/bundles`, {
-          method: 'GET',
-          headers: authHeaders,
-        }),
-      retryOpts,
-    );
-    if (listAttempt.response.ok) {
-      const listData = await listAttempt.response.json();
-      const bundles = Array.isArray(listData?.bundles) ? listData.bundles : [];
-      const matching = bundles.find(
-        (bundle) => bundle && String(bundle.versionCode) === String(expectedVersionCode),
+  } else if (hadTransientBundleError) {
+    try {
+      const listAttempt = await fetchWithRetry(
+        'list uploaded Play bundles after transient upload error',
+        () =>
+          fetchImpl(`${apiBase}/edits/${encodeURIComponent(editId)}/bundles`, {
+            method: 'GET',
+            headers: authHeaders,
+          }),
+        retryOpts,
       );
-      if (matching) {
-        uploadedVersionCode = String(matching.versionCode);
-        warn(
-          `upload-google-play: .aab versionCode ${uploadedVersionCode} was already attached to edit ${editId} before transient error; continuing.`,
+      if (listAttempt.response.ok) {
+        const listData = parseJsonBody(
+          listAttempt.bodyText,
+          'list uploaded Play bundles after transient upload error',
         );
+        const bundles = Array.isArray(listData?.bundles) ? listData.bundles : [];
+        const matching = bundles.find(
+          (bundle) => bundle && String(bundle.versionCode) === String(expectedVersionCode),
+        );
+        if (matching) {
+          uploadedVersionCode = String(matching.versionCode);
+          warn(
+            `upload-google-play: .aab versionCode ${uploadedVersionCode} was already attached to edit ${editId} before transient error; continuing.`,
+          );
+        }
       }
+    } catch {
+      // Fall through to report the original bundle upload failure below.
     }
   }
 
   if (!uploadedVersionCode) {
+    if (bundleErr) {
+      throw bundleErr;
+    }
     throw new Error(
       `Failed to upload .aab bundle (${bundleAttempt.response.status}): ${bundleAttempt.bodyText}`,
     );
@@ -349,27 +387,30 @@ export async function uploadBundleToGooglePlay({
   }
 
   let hadTransientCommitError = false;
-  const commitAttempt = await fetchWithRetry(
-    'commit Play edit',
-    () =>
-      fetchImpl(`${apiBase}/edits/${encodeURIComponent(editId)}:commit`, {
-        method: 'POST',
-        headers: authHeaders,
-      }),
-    {
-      ...retryOpts,
-      onRetryableFailure: () => {
-        hadTransientCommitError = true;
+  let commitAttempt = null;
+  let commitErr = null;
+  try {
+    commitAttempt = await fetchWithRetry(
+      'commit Play edit',
+      () =>
+        fetchImpl(`${apiBase}/edits/${encodeURIComponent(editId)}:commit`, {
+          method: 'POST',
+          headers: authHeaders,
+        }),
+      {
+        ...retryOpts,
+        onRetryableFailure: () => {
+          hadTransientCommitError = true;
+        },
       },
-    },
-  );
+    );
+  } catch (err) {
+    commitErr = err;
+  }
 
-  if (!commitAttempt.response.ok) {
-    const canVerifyAlreadyCommitted =
-      hadTransientCommitError &&
-      (commitAttempt.response.status === 400 || commitAttempt.response.status === 404);
+  if (!commitAttempt?.response.ok) {
     const alreadyCommitted =
-      canVerifyAlreadyCommitted &&
+      hadTransientCommitError &&
       (await verifyVersionCodeCommittedOnTrack({
         apiBase,
         authHeaders,
@@ -384,6 +425,8 @@ export async function uploadBundleToGooglePlay({
       warn(
         `upload-google-play: Play edit ${editId} was already committed before transient error; verified versionCode ${uploadedVersionCode} on "${track}" track (status=${releaseStatus}).`,
       );
+    } else if (commitErr) {
+      throw commitErr;
     } else {
       throw new Error(
         `Failed to commit Play edit (${commitAttempt.response.status}): ${commitAttempt.bodyText}`,

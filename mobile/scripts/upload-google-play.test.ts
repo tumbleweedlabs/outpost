@@ -332,4 +332,183 @@ describe('mobile/scripts/upload-google-play.mjs', () => {
     ).rejects.toThrow(/Refusing non-internal Google Play track "production"/);
     expect(fetchImpl).not.toHaveBeenCalled();
   });
+
+  it('recovers when bundle upload succeeds before a transient error and retries dropped response bodies', async () => {
+    let bundleAttempts = 0;
+    let tokenAttempts = 0;
+
+    const fetchImpl = (async (url: string | URL, init?: RequestInit) => {
+      const target = String(url);
+      if (target === 'https://oauth2.googleapis.com/token') {
+        tokenAttempts += 1;
+        if (tokenAttempts === 1) {
+          return {
+            ok: true,
+            status: 200,
+            headers: { get: () => null },
+            async text() {
+              throw new Error('socket hang up while reading body');
+            },
+          } as unknown as Response;
+        }
+        return makeResponse({ status: 200, body: { access_token: 'tok-5' } });
+      }
+      if (target.endsWith('/edits') && init?.method === 'POST') {
+        return makeResponse({ status: 200, body: { id: 'edit-b1' } });
+      }
+      if (target.includes('/edits/edit-b1/bundles?uploadType=media') && init?.method === 'POST') {
+        bundleAttempts += 1;
+        if (bundleAttempts === 1) {
+          throw new Error('ECONNRESET');
+        }
+        return makeResponse({ status: 403, body: 'Bundle versionCode already uploaded' });
+      }
+      if (target.endsWith('/edits/edit-b1/bundles') && init?.method === 'GET') {
+        return makeResponse({
+          status: 200,
+          body: { bundles: [{ versionCode: 29972276 }] },
+        });
+      }
+      if (target.endsWith('/edits/edit-b1/tracks/internal') && init?.method === 'PUT') {
+        return makeResponse({ status: 200, body: {} });
+      }
+      if (target.endsWith('/edits/edit-b1:commit') && init?.method === 'POST') {
+        return makeResponse({ status: 200, body: { id: 'edit-b1' } });
+      }
+      throw new Error(`Unexpected request: ${init?.method ?? 'GET'} ${target}`);
+    }) as typeof globalThis.fetch;
+
+    const result = await uploadBundleToGooglePlay({
+      serviceAccountPath,
+      packageName: 'org.tumbleweedlabs.outpost',
+      aabPath,
+      track: 'internal',
+      releaseStatus: 'completed',
+      appVersion: '0.1.0-beta.9',
+      expectedVersionCode: '29972276',
+      fetchImpl,
+      sleep: async () => {},
+      log: () => {},
+      warn: () => {},
+    });
+
+    expect(tokenAttempts).toBe(2);
+    expect(bundleAttempts).toBe(2);
+    expect(result.versionCode).toBe('29972276');
+  });
+
+  it('recovers when commit exhausts network errors if the versionCode is already live on the track', async () => {
+    let editCounter = 0;
+    let commitAttempts = 0;
+
+    const fetchImpl = (async (url: string | URL, init?: RequestInit) => {
+      const target = String(url);
+      if (target === 'https://oauth2.googleapis.com/token') {
+        return makeResponse({ status: 200, body: { access_token: 'tok-6' } });
+      }
+      if (target.endsWith('/edits') && init?.method === 'POST') {
+        editCounter += 1;
+        return makeResponse({ status: 200, body: { id: `edit-${editCounter}` } });
+      }
+      if (target.includes('/edits/edit-1/bundles?uploadType=media')) {
+        return makeResponse({ status: 200, body: { versionCode: 29972276 } });
+      }
+      if (target.endsWith('/edits/edit-1/tracks/internal') && init?.method === 'PUT') {
+        return makeResponse({ status: 200, body: {} });
+      }
+      if (target.endsWith('/edits/edit-1:commit') && init?.method === 'POST') {
+        commitAttempts += 1;
+        throw new Error('fetch failed: connection reset');
+      }
+      if (target.endsWith('/edits/edit-2/tracks/internal') && init?.method === 'GET') {
+        return makeResponse({
+          status: 200,
+          body: {
+            track: 'internal',
+            releases: [{ status: 'completed', versionCodes: ['29972276'] }],
+          },
+        });
+      }
+      if (target.endsWith('/edits/edit-2') && init?.method === 'DELETE') {
+        return makeResponse({ status: 204, body: '' });
+      }
+      throw new Error(`Unexpected request: ${init?.method ?? 'GET'} ${target}`);
+    }) as typeof globalThis.fetch;
+
+    const result = await uploadBundleToGooglePlay({
+      serviceAccountPath,
+      packageName: 'org.tumbleweedlabs.outpost',
+      aabPath,
+      track: 'internal',
+      releaseStatus: 'completed',
+      appVersion: '0.1.0-beta.9',
+      expectedVersionCode: '29972276',
+      fetchImpl,
+      maxAttempts: 3,
+      sleep: async () => {},
+      log: () => {},
+      warn: () => {},
+    });
+
+    expect(commitAttempts).toBe(3);
+    expect(result.versionCode).toBe('29972276');
+  });
+
+  it('throws after exhausting retries on persistent 503 commit when track is NOT updated', async () => {
+    let editCounter = 0;
+    let commitAttempts = 0;
+
+    const fetchImpl = (async (url: string | URL, init?: RequestInit) => {
+      const target = String(url);
+      if (target === 'https://oauth2.googleapis.com/token') {
+        return makeResponse({ status: 200, body: { access_token: 'tok-7' } });
+      }
+      if (target.endsWith('/edits') && init?.method === 'POST') {
+        editCounter += 1;
+        return makeResponse({ status: 200, body: { id: `edit-${editCounter}` } });
+      }
+      if (target.includes('/edits/edit-1/bundles?uploadType=media')) {
+        return makeResponse({ status: 200, body: { versionCode: 29972276 } });
+      }
+      if (target.endsWith('/edits/edit-1/tracks/internal') && init?.method === 'PUT') {
+        return makeResponse({ status: 200, body: {} });
+      }
+      if (target.endsWith('/edits/edit-1:commit') && init?.method === 'POST') {
+        commitAttempts += 1;
+        return makeResponse({ status: 503, body: 'UNAVAILABLE' });
+      }
+      if (target.endsWith('/edits/edit-2/tracks/internal') && init?.method === 'GET') {
+        return makeResponse({
+          status: 200,
+          body: {
+            track: 'internal',
+            releases: [{ status: 'completed', versionCodes: ['29970000'] }],
+          },
+        });
+      }
+      if (target.endsWith('/edits/edit-2') && init?.method === 'DELETE') {
+        return makeResponse({ status: 204, body: '' });
+      }
+      throw new Error(`Unexpected request: ${init?.method ?? 'GET'} ${target}`);
+    }) as typeof globalThis.fetch;
+
+    await expect(
+      uploadBundleToGooglePlay({
+        serviceAccountPath,
+        packageName: 'org.tumbleweedlabs.outpost',
+        aabPath,
+        track: 'internal',
+        releaseStatus: 'completed',
+        appVersion: '0.1.0-beta.9',
+        expectedVersionCode: '29972276',
+        fetchImpl,
+        maxAttempts: 3,
+        sleep: async () => {},
+        log: () => {},
+        warn: () => {},
+      }),
+    ).rejects.toThrow(/Failed to commit Play edit \(503\): UNAVAILABLE/);
+
+    expect(commitAttempts).toBe(3);
+  });
 });

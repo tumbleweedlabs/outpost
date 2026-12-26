@@ -1200,38 +1200,92 @@ async function validateEvaluatedVariant(mobileRoot, manifest, variant) {
     }
 
     const enabledPodExtensions = buildEnabledIosExtensionTargetConfigs(expected, process.env);
-    for (const ext of enabledPodExtensions) {
-      if (
-        !podfileResult ||
-        !podfileResult.contents.includes(`target '${ext.targetName}' do`) ||
-        !podfileResult.contents.includes("pod 'OutpostAuthStoreCore'")
-      ) {
-        errors.push(
-          `${variant} ios.podfile mod must add target ${ext.targetName} linked against OutpostAuthStoreCore`,
-        );
-      }
-      if (ext.extensionKey === 'shareExtension' && podfileResult) {
-        for (const requiredPod of ["pod 'OutpostTusCore'", "pod 'OutpostShare/Core'"]) {
-          if (!podfileResult.contents.includes(requiredPod)) {
-            errors.push(`${variant} ios.podfile mod must link ${requiredPod} into ${ext.targetName}`);
-          }
-        }
-      }
-      if (ext.extensionKey === 'fileProviderExtension' && podfileResult) {
-        for (const requiredPod of [
-          "pod 'OutpostTusCore'",
-          "pod 'OutpostFileProviderCore'",
-        ]) {
-          if (!podfileResult.contents.includes(requiredPod)) {
-            errors.push(`${variant} ios.podfile mod must link ${requiredPod} into ${ext.targetName}`);
-          }
-        }
-      }
-    }
+    errors.push(
+      ...validateExtensionPodfileTargets(
+        podfileResult?.contents ?? '',
+        enabledPodExtensions,
+        variant,
+      ),
+    );
   } finally {
     fs.rmSync(tmpPlatformRoot, { recursive: true, force: true });
   }
 
+  return errors;
+}
+
+function extractPodfileTargetBlock(podfileContents, targetName) {
+  if (typeof podfileContents !== 'string') {
+    return null;
+  }
+  const lines = podfileContents.split('\n');
+  const escaped = targetName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const targetStartRe = new RegExp(`^\\s*target\\s+['"]${escaped}['"]\\s+do\\b`);
+  const blockOpenRe =
+    /^\s*(?:if|unless|case|begin|def|class|module|target)\b|\bdo(?:\s*\|[^|]*\|)?\s*(?:#.*)?$/;
+  const blockEndRe = /^\s*end\b/;
+
+  const startIdx = lines.findIndex((line) => targetStartRe.test(line));
+  if (startIdx === -1) {
+    return null;
+  }
+  let depth = 0;
+  for (let i = startIdx; i < lines.length; i += 1) {
+    const trimmed = lines[i].trim();
+    if (!trimmed.startsWith('#')) {
+      if (blockOpenRe.test(lines[i])) {
+        depth += 1;
+      }
+      if (blockEndRe.test(lines[i])) {
+        depth -= 1;
+        if (depth === 0) {
+          return lines.slice(startIdx, i + 1).join('\n');
+        }
+      }
+    }
+  }
+  return null;
+}
+
+function validateExtensionPodfileTargets(podfileContents, enabledExtensions, variant) {
+  const errors = [];
+  for (const ext of enabledExtensions) {
+    const targetBlock = extractPodfileTargetBlock(podfileContents, ext.targetName);
+    if (!targetBlock) {
+      errors.push(`${variant} ios.podfile mod must add target ${ext.targetName}`);
+      continue;
+    }
+    if (!targetBlock.includes("pod 'OutpostAuthStoreCore'")) {
+      errors.push(
+        `${variant} ios.podfile mod must link pod 'OutpostAuthStoreCore' inside target ${ext.targetName}`,
+      );
+    }
+    if (ext.extensionKey === 'notificationServiceExtension') {
+      if (!targetBlock.includes("pod 'OutpostPushCore'")) {
+        errors.push(
+          `${variant} ios.podfile mod must link pod 'OutpostPushCore' inside target ${ext.targetName}`,
+        );
+      }
+    }
+    if (ext.extensionKey === 'shareExtension') {
+      for (const requiredPod of ["pod 'OutpostTusCore'", "pod 'OutpostShare/Core'"]) {
+        if (!targetBlock.includes(requiredPod)) {
+          errors.push(
+            `${variant} ios.podfile mod must link ${requiredPod} inside target ${ext.targetName}`,
+          );
+        }
+      }
+    }
+    if (ext.extensionKey === 'fileProviderExtension') {
+      for (const requiredPod of ["pod 'OutpostTusCore'", "pod 'OutpostFileProviderCore'"]) {
+        if (!targetBlock.includes(requiredPod)) {
+          errors.push(
+            `${variant} ios.podfile mod must link ${requiredPod} inside target ${ext.targetName}`,
+          );
+        }
+      }
+    }
+  }
   return errors;
 }
 
@@ -1428,11 +1482,13 @@ if (require.main === module) {
 }
 
 module.exports = {
+  extractPodfileTargetBlock,
   runAllChecks,
   validateAndroidManifestPermissions,
   validateAndroidNetworkSecurityXml,
   validateBackupExclusionXml,
   validateEvaluatedVariant,
+  validateExtensionPodfileTargets,
   validateGoogleServicesConfig,
   validateIosBackupExclusionSwift,
   validateIosWave1InfoPlist,

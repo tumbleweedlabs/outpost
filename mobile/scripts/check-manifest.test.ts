@@ -15,6 +15,7 @@ import {
   validateNativeModuleAndroidManifest,
   validateAndroidNetworkSecurityXml,
   validateBackupExclusionXml,
+  validateExtensionPodfileTargets,
   validateGoogleServicesConfig,
   validateIosBackupExclusionSwift,
   validateIosWave1InfoPlist,
@@ -380,5 +381,42 @@ describe('check-manifest drift guard', () => {
         '<manifest xmlns:android="http://schemas.android.com/apk/res/android" />',
       ),
     ).toEqual([]);
+  });
+
+  it('scopes extension Podfile Core pod checks inside each extension target block even when main app declares those pods', () => {
+    const podfileMissingFpCore = `
+target 'Outpost' do
+  use_expo_modules!
+  pod 'OutpostAuthStoreCore', :path => '../modules/outpost-auth-store/ios'
+  pod 'OutpostPushCore', :path => '../modules/outpost-push/ios'
+  pod 'OutpostTusCore', :path => '../modules/outpost-tus/ios'
+  pod 'OutpostFileProviderCore', :path => '../modules/outpost-file-provider/ios'
+end
+
+target 'OutpostNotificationService' do
+  if File.exist?('a')
+    pod 'OutpostAuthStoreCore', :path => '../modules/outpost-auth-store/ios'
+    pod 'OutpostPushCore', :path => '../modules/outpost-push/ios'
+  end
+end
+
+target 'OutpostFileProvider' do
+  if File.exist?('b')
+    pod 'OutpostAuthStoreCore', :path => '../modules/outpost-auth-store/ios'
+    pod 'OutpostTusCore', :path => '../modules/outpost-tus/ios'
+  end
+end
+`;
+    const errors = validateExtensionPodfileTargets(
+      podfileMissingFpCore,
+      [
+        { targetName: 'OutpostNotificationService', extensionKey: 'notificationServiceExtension' },
+        { targetName: 'OutpostFileProvider', extensionKey: 'fileProviderExtension' },
+      ],
+      'production',
+    );
+    expect(errors).toEqual([
+      "production ios.podfile mod must link pod 'OutpostFileProviderCore' inside target OutpostFileProvider",
+    ]);
   });
 });

@@ -9,7 +9,7 @@ import OutpostPush
 
 /// Pure-Swift iOS Notification Service Extension (`OutpostNotificationService` /
 /// `OutpostDevNotificationService`) that hydrates zero-content APNs alerts
-/// directly against the User's Outpost Instance via `OutpostAuthStore/Core`
+/// directly against the User's Outpost Instance via `OutpostAuthStoreCore`
 /// without ever booting React Native or Hermes (<24 MB RAM budget, tight 6s
 /// refresh + 8s hydration timeouts).
 ///
@@ -21,7 +21,7 @@ public final class NotificationService: UNNotificationServiceExtension {
   /// when `OUTPOST_ENABLE_IOS_NOTIFICATION_FILTERING=1` is enabled for a build
   /// with Apple's approved `com.apple.developer.usernotifications.filtering`
   /// entitlement. Evaluated here inside the NSE target so it stays accurate even
-  /// when `OutpostPush/Core` is compiled as a separate CocoaPod.
+  /// when `OutpostPushCore` is compiled as a separate CocoaPod.
   private static var isNotificationFilteringEnabled: Bool {
     #if OUTPOST_NOTIFICATION_FILTERING || OUTPOST_ENABLE_IOS_NOTIFICATION_FILTERING
     return true

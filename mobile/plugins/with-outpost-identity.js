@@ -1014,7 +1014,9 @@ function applyIosSharedCorePodsToPodfile(podfileContents) {
       `$1\n${block}`,
     );
   }
-  return `${podfileContents.trimEnd()}\n\n${block}\n`;
+  throw new Error(
+    'applyIosSharedCorePodsToPodfile: expected `use_expo_modules!` line in Podfile so shared Core pods stay inside the main app target.',
+  );
 }
 
 const IOS_SPM_SUBSPEC_PODFILE_MARKER = '# [outpost-spm-subspec-support]';
@@ -1029,6 +1031,8 @@ function applyIosSpmSubspecSupportToPodfile(podfileContents) {
     '# Keep SPM-backed pods (e.g. OutpostTusCore) in their per-target CONFIGURATION_BUILD_DIR',
     '# so dependent pods find "${PODS_CONFIGURATION_BUILD_DIR}/<Pod>/<Pod>.modulemap" during',
     '# Xcode archive builds, while still exposing SPM package modules via SWIFT_INCLUDE_PATHS.',
+    '# Note: this undoes React Native SPMManager flattening (for C-target SPM packages on',
+    '# Xcode 26.3); safe for pure-Swift SPM deps like TUSKit — revisit if adding a C SPM dep.',
     '# Also expand exact pod names to any split subspec targets before Expo post_install runs.',
     'if defined?(::SPMManager) && !::SPMManager.method_defined?(:outpost_orig_apply_on_post_install)',
     '  ::SPMManager.class_eval do',

@@ -1961,6 +1961,10 @@ describe('OS .ics, .vcf, and webcal:// import/subscription plugin declarations (
 
     const twice = applyIosSharedCorePodsToPodfile(once);
     expect(twice).toBe(once);
+
+    expect(() =>
+      applyIosSharedCorePodsToPodfile("platform :ios, '16.4'\ntarget 'Outpost' do\nend\n"),
+    ).toThrow(/use_expo_modules!/);
   });
 
   it('appends SPM Podfile support idempotently without flattening per-pod build dirs', () => {
