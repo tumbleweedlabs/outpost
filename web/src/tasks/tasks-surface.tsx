@@ -170,6 +170,7 @@ export function TasksSurface({
   onRequestDeleteColumn,
   onDismissDeletedBlocker,
   onKeepAfterEventDeleted,
+  onSnoozeTask,
   onDeleteTask,
   onShowTaskNow,
   onRetryArchive,
@@ -236,7 +237,7 @@ export function TasksSurface({
   onToggleAdd: (columnID: string, trigger?: HTMLElement | null) => void;
   onCloseAdd: () => void;
   onSubmitAdd: (columnID: string, payload: QuickAddSubmitPayload) => Promise<boolean>;
-  onToggleDone: (task: Task, nextDone: boolean) => void;
+  onToggleDone: (task: Task, nextDone: boolean) => void | boolean | Promise<void | boolean>;
   onMoveTasks: (targets: readonly Task[], column: TaskColumn) => void;
   onSetPriority: (targets: readonly Task[], priority: Task['priority']) => void;
   onSetDueDate: (targets: readonly Task[], dueDate: string) => void;
@@ -259,7 +260,8 @@ export function TasksSurface({
   onRequestDeleteColumn: (column: TaskColumn, cardCount: number) => void;
   onDismissDeletedBlocker: (task: Task, blocker: TaskWaitingOn) => void;
   onKeepAfterEventDeleted: (task: Task) => void;
-  onDeleteTask: (task: Task) => void;
+  onSnoozeTask?: (task: Task) => void;
+  onDeleteTask: (task: Task) => void | boolean | Promise<void | boolean>;
   onShowTaskNow: (task: Task) => void;
   onRetryArchive: () => void;
   onUnarchiveTask: (task: Task) => void;
@@ -340,6 +342,7 @@ export function TasksSurface({
             onToggleDone={onToggleDone}
             onDismissDeletedBlocker={onDismissDeletedBlocker}
             onKeepAfterEventDeleted={onKeepAfterEventDeleted}
+            onSnoozeTask={onSnoozeTask}
             onDeleteTask={onDeleteTask}
             onDropMove={onDropMoveTask}
           />
@@ -357,6 +360,7 @@ export function TasksSurface({
             onToggleDone={onToggleDone}
             onDismissDeletedBlocker={onDismissDeletedBlocker}
             onKeepAfterEventDeleted={onKeepAfterEventDeleted}
+            onSnoozeTask={onSnoozeTask}
             onDeleteTask={onDeleteTask}
           />
         ) : (
@@ -375,6 +379,7 @@ export function TasksSurface({
             onShowNow={onShowTaskNow}
             onDismissDeletedBlocker={onDismissDeletedBlocker}
             onKeepAfterEventDeleted={onKeepAfterEventDeleted}
+            onSnoozeTask={onSnoozeTask}
             onDeleteTask={onDeleteTask}
           />
         )}

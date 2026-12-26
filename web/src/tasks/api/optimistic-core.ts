@@ -315,7 +315,7 @@ export function singleTaskCountsContribution(task: Task | undefined, today: stri
   const overdue = !done && Boolean(task.due_date && task.due_date < today) ? 1 : 0;
   const dueToday = !done && Boolean(task.due_date && task.due_date === today) ? 1 : 0;
   const upcoming =
-    (Boolean(task.start_date && task.start_date > today)
+    ((!task.completed_at && Boolean(task.start_date && task.start_date > today))
       || Boolean(task.completed_at && task.return_date && task.return_date > today))
       ? 1
       : 0;
@@ -795,7 +795,7 @@ export function updateTaskAcrossQueries(
         if (!dueForToday && !keepDone) continue;
       } else if (view === 'upcoming') {
         const isUpcoming =
-          Boolean(nextItem.start_date && nextItem.start_date > today)
+          (!nextItem.completed_at && Boolean(nextItem.start_date && nextItem.start_date > today))
           || Boolean(nextItem.completed_at && nextItem.return_date && nextItem.return_date > today);
         if (!isUpcoming) continue;
       } else if (view === 'board' || view === 'list') {
@@ -836,7 +836,7 @@ export function updateTaskAcrossQueries(
           }
         } else if (view === 'upcoming') {
           if (
-            (candidate.start_date && candidate.start_date > today)
+            (!candidate.completed_at && Boolean(candidate.start_date && candidate.start_date > today))
             || (candidate.completed_at && candidate.return_date && candidate.return_date > today)
           ) {
             next.push(candidate);

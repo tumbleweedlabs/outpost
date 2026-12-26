@@ -2,10 +2,17 @@ import { CalendarDays, Repeat } from 'lucide-react';
 import { useMemo, type ReactNode } from 'react';
 import type { TimeFormat } from '../calendar/dates';
 import type { SelectionController } from '../components/selection';
+import { SwipeableListProvider, SwipeableRow } from '../components/ui/swipeable-row';
 import { effectiveShowDate, formatDueDate, isTaskEffectivelyDone } from './api/format';
 import { isOptimisticTaskID } from './api/optimistic-core';
 import type { Task, TaskWaitingOn } from './api/types';
 import { DueChip, EventDeletedBanner, TaskCheck } from './card';
+import {
+  buildTaskSwipeActions,
+  isTaskSwipeEnabled,
+  taskSwipeResetKey,
+  type TaskSwipeSurface,
+} from './task-swipe';
 import { isTaskBlocked, WaitingLine } from './waiting-picker';
 import './list.css';
 import './tasks.css';
@@ -18,11 +25,15 @@ export function TaskRow({
   selected,
   tabbable,
   pending,
+  swipeSurface,
+  swipeScopeKey,
+  touchSelectionActive = false,
   selectionProps,
   onOpen,
   onToggleDone,
   onDismissDeletedBlocker,
   onKeepAfterEventDeleted,
+  onSnoozeTask,
   onDeleteTask,
   extra,
 }: {
@@ -33,19 +44,41 @@ export function TaskRow({
   selected: boolean;
   tabbable: boolean;
   pending: boolean;
+  swipeSurface?: TaskSwipeSurface;
+  swipeScopeKey?: string;
+  touchSelectionActive?: boolean;
   selectionProps?: ReturnType<SelectionController<Task>['getItemProps']>;
   onOpen: (task: Task) => void;
-  onToggleDone: (task: Task, nextDone: boolean) => void;
+  onToggleDone: (task: Task, nextDone: boolean) => void | boolean | Promise<void | boolean>;
   onDismissDeletedBlocker?: (task: Task, blocker: TaskWaitingOn) => void;
   onKeepAfterEventDeleted?: (task: Task) => void;
-  onDeleteTask?: (task: Task) => void;
+  onSnoozeTask?: (task: Task) => void;
+  onDeleteTask?: (task: Task) => void | boolean | Promise<void | boolean>;
   extra?: ReactNode;
 }) {
   const isOptimistic = isOptimisticTaskID(task.id);
   const done = isTaskEffectivelyDone(task, today);
   const blocked = isTaskBlocked(task);
-  return (
-    <li
+  const swipeEnabled = Boolean(swipeSurface) && isTaskSwipeEnabled(task, touchSelectionActive);
+  const swipeActions = useMemo(
+    () =>
+      swipeSurface
+        ? buildTaskSwipeActions({
+            task,
+            today,
+            surface: swipeSurface,
+            testIdPrefix: 'tasks',
+            disabled: pending,
+            onToggleDone,
+            onSnoozeTask,
+            onDeleteTask,
+          })
+        : null,
+    [onDeleteTask, onSnoozeTask, onToggleDone, pending, swipeSurface, task, today],
+  );
+
+  const rowBody = (
+    <div
       className="tasks-row"
       data-task-id={task.id}
       data-task-ref={task.ref}
@@ -101,9 +134,32 @@ export function TaskRow({
       <DueChip task={task} today={today} timeFormat={timeFormat} />
       {extra}
       <span className="task-number">{task.ref}</span>
+    </div>
+  );
+
+  if (!swipeActions) {
+    return <li className="tasks-row-item">{rowBody}</li>;
+  }
+
+  return (
+    <li className="tasks-row-item">
+      <SwipeableRow
+        className="tasks-row-swipe"
+        rowId={task.id}
+        resetKey={taskSwipeResetKey(swipeScopeKey ?? 'tasks', task, done)}
+        enabled={swipeEnabled}
+        fullSwipeLeftTarget="outer-edge"
+        rightActions={swipeActions.rightActions}
+        leftActions={swipeActions.leftActions}
+      >
+        {rowBody}
+      </SwipeableRow>
     </li>
   );
 }
+
+const TODAY_SWIPE_SURFACE: TaskSwipeSurface = { surface: 'today' };
+const UPCOMING_SWIPE_SURFACE: TaskSwipeSurface = { surface: 'upcoming' };
 
 export function TodayView({
   tasks,
@@ -118,6 +174,7 @@ export function TodayView({
   onToggleDone,
   onDismissDeletedBlocker,
   onKeepAfterEventDeleted,
+  onSnoozeTask,
   onDeleteTask,
 }: {
   tasks: readonly Task[];
@@ -129,10 +186,11 @@ export function TodayView({
   selection: SelectionController<Task>;
   pendingToggle: boolean;
   onOpen: (task: Task) => void;
-  onToggleDone: (task: Task, nextDone: boolean) => void;
+  onToggleDone: (task: Task, nextDone: boolean) => void | boolean | Promise<void | boolean>;
   onDismissDeletedBlocker?: (task: Task, blocker: TaskWaitingOn) => void;
   onKeepAfterEventDeleted?: (task: Task) => void;
-  onDeleteTask?: (task: Task) => void;
+  onSnoozeTask?: (task: Task) => void;
+  onDeleteTask?: (task: Task) => void | boolean | Promise<void | boolean>;
 }) {
   if (loading) return <p className="tasks-empty" role="status">Loading Today…</p>;
 
@@ -151,14 +209,43 @@ export function TodayView({
   const anySelected = activeID !== null && tasks.some((t) => t.id === activeID);
 
   return (
-    <div className="tasks-list" data-testid="tasks-today">
-      {overdue.length > 0 && (
-        <section aria-label="Overdue" data-testid="tasks-today-overdue">
-          <h2 className="tasks-group-heading" data-tone="overdue">
-            Overdue · {overdue.length}
-          </h2>
+    <SwipeableListProvider>
+      <div className="tasks-list" data-testid="tasks-today">
+        {overdue.length > 0 && (
+          <section aria-label="Overdue" data-testid="tasks-today-overdue">
+            <h2 className="tasks-group-heading" data-tone="overdue">
+              Overdue · {overdue.length}
+            </h2>
+            <ul>
+              {overdue.map((task) => (
+                <TaskRow
+                  key={task.id}
+                  task={task}
+                  today={today}
+                  timeFormat={timeFormat}
+                  isPhone={isPhone}
+                  selected={selection.isSelected(task.id)}
+                  tabbable={anySelected ? activeID === task.id : task.id === firstID}
+                  pending={pendingToggle}
+                  swipeSurface={TODAY_SWIPE_SURFACE}
+                  swipeScopeKey="today"
+                  touchSelectionActive={selection.touchMode}
+                  selectionProps={isPhone ? undefined : selection.getItemProps(task)}
+                  onOpen={onOpen}
+                  onToggleDone={onToggleDone}
+                  onDismissDeletedBlocker={onDismissDeletedBlocker}
+                  onKeepAfterEventDeleted={onKeepAfterEventDeleted}
+                  onSnoozeTask={onSnoozeTask}
+                  onDeleteTask={onDeleteTask}
+                />
+              ))}
+            </ul>
+          </section>
+        )}
+        <section aria-label="Today" data-testid="tasks-today-due">
+          <h2 className="tasks-group-heading">Today · {dueToday.length}</h2>
           <ul>
-            {overdue.map((task) => (
+            {dueToday.map((task) => (
               <TaskRow
                 key={task.id}
                 task={task}
@@ -168,41 +255,22 @@ export function TodayView({
                 selected={selection.isSelected(task.id)}
                 tabbable={anySelected ? activeID === task.id : task.id === firstID}
                 pending={pendingToggle}
+                swipeSurface={TODAY_SWIPE_SURFACE}
+                swipeScopeKey="today"
+                touchSelectionActive={selection.touchMode}
                 selectionProps={isPhone ? undefined : selection.getItemProps(task)}
                 onOpen={onOpen}
                 onToggleDone={onToggleDone}
                 onDismissDeletedBlocker={onDismissDeletedBlocker}
                 onKeepAfterEventDeleted={onKeepAfterEventDeleted}
+                onSnoozeTask={onSnoozeTask}
                 onDeleteTask={onDeleteTask}
               />
             ))}
           </ul>
         </section>
-      )}
-      <section aria-label="Today" data-testid="tasks-today-due">
-        <h2 className="tasks-group-heading">Today · {dueToday.length}</h2>
-        <ul>
-          {dueToday.map((task) => (
-            <TaskRow
-              key={task.id}
-              task={task}
-              today={today}
-              timeFormat={timeFormat}
-              isPhone={isPhone}
-              selected={selection.isSelected(task.id)}
-              tabbable={anySelected ? activeID === task.id : task.id === firstID}
-              pending={pendingToggle}
-              selectionProps={isPhone ? undefined : selection.getItemProps(task)}
-              onOpen={onOpen}
-              onToggleDone={onToggleDone}
-              onDismissDeletedBlocker={onDismissDeletedBlocker}
-              onKeepAfterEventDeleted={onKeepAfterEventDeleted}
-              onDeleteTask={onDeleteTask}
-            />
-          ))}
-        </ul>
-      </section>
-    </div>
+      </div>
+    </SwipeableListProvider>
   );
 }
 
@@ -221,6 +289,7 @@ export function UpcomingView({
   onShowNow,
   onDismissDeletedBlocker,
   onKeepAfterEventDeleted,
+  onSnoozeTask,
   onDeleteTask,
 }: {
   tasks: readonly Task[];
@@ -233,11 +302,12 @@ export function UpcomingView({
   pendingToggle: boolean;
   pendingShowNow: boolean;
   onOpen: (task: Task) => void;
-  onToggleDone: (task: Task, nextDone: boolean) => void;
+  onToggleDone: (task: Task, nextDone: boolean) => void | boolean | Promise<void | boolean>;
   onShowNow: (task: Task) => void;
   onDismissDeletedBlocker?: (task: Task, blocker: TaskWaitingOn) => void;
   onKeepAfterEventDeleted?: (task: Task) => void;
-  onDeleteTask?: (task: Task) => void;
+  onSnoozeTask?: (task: Task) => void;
+  onDeleteTask?: (task: Task) => void | boolean | Promise<void | boolean>;
 }) {
   const groups = useMemo(() => {
     const map = new Map<string, Task[]>();
@@ -263,55 +333,61 @@ export function UpcomingView({
   const anySelected = activeID !== null && tasks.some((t) => t.id === activeID);
 
   return (
-    <div className="tasks-list" data-testid="tasks-upcoming">
-      {groups.map(([date, list]) => (
-        <section
-          key={date}
-          aria-label={`Shows ${formatDueDate(date, today)}`}
-          data-testid={`tasks-upcoming-group-${date}`}
-        >
-          <h2 className="tasks-group-heading">
-            <CalendarDays size={13} aria-hidden="true" />
-            <span>Shows {formatDueDate(date, today)} · {list.length}</span>
-          </h2>
-          <ul>
-            {list.map((task) => (
-              <TaskRow
-                key={task.id}
-                task={task}
-                today={today}
-                timeFormat={timeFormat}
-                isPhone={isPhone}
-                selected={selection.isSelected(task.id)}
-                tabbable={anySelected ? activeID === task.id : task.id === firstID}
-                pending={pendingToggle}
-                selectionProps={isPhone ? undefined : selection.getItemProps(task)}
-                onOpen={onOpen}
-                onToggleDone={onToggleDone}
-                onDismissDeletedBlocker={onDismissDeletedBlocker}
-                onKeepAfterEventDeleted={onKeepAfterEventDeleted}
-                onDeleteTask={onDeleteTask}
-                extra={
-                  <button
-                    type="button"
-                    className="tasks-show-now"
-                    data-selection-ignore=""
-                    data-testid={`tasks-show-now-${task.ref}`}
-                    disabled={pendingShowNow}
-                    onClick={(event) => {
-                      event.stopPropagation();
-                      onShowNow(task);
-                    }}
-                    onDoubleClick={(event) => event.stopPropagation()}
-                  >
-                    Show now
-                  </button>
-                }
-              />
-            ))}
-          </ul>
-        </section>
-      ))}
-    </div>
+    <SwipeableListProvider>
+      <div className="tasks-list" data-testid="tasks-upcoming">
+        {groups.map(([date, list]) => (
+          <section
+            key={date}
+            aria-label={`Shows ${formatDueDate(date, today)}`}
+            data-testid={`tasks-upcoming-group-${date}`}
+          >
+            <h2 className="tasks-group-heading">
+              <CalendarDays size={13} aria-hidden="true" />
+              <span>Shows {formatDueDate(date, today)} · {list.length}</span>
+            </h2>
+            <ul>
+              {list.map((task) => (
+                <TaskRow
+                  key={task.id}
+                  task={task}
+                  today={today}
+                  timeFormat={timeFormat}
+                  isPhone={isPhone}
+                  selected={selection.isSelected(task.id)}
+                  tabbable={anySelected ? activeID === task.id : task.id === firstID}
+                  pending={pendingToggle}
+                  swipeSurface={UPCOMING_SWIPE_SURFACE}
+                  swipeScopeKey="upcoming"
+                  touchSelectionActive={selection.touchMode}
+                  selectionProps={isPhone ? undefined : selection.getItemProps(task)}
+                  onOpen={onOpen}
+                  onToggleDone={onToggleDone}
+                  onDismissDeletedBlocker={onDismissDeletedBlocker}
+                  onKeepAfterEventDeleted={onKeepAfterEventDeleted}
+                  onSnoozeTask={onSnoozeTask}
+                  onDeleteTask={onDeleteTask}
+                  extra={
+                    <button
+                      type="button"
+                      className="tasks-show-now"
+                      data-selection-ignore=""
+                      data-testid={`tasks-show-now-${task.ref}`}
+                      disabled={pendingShowNow}
+                      onClick={(event) => {
+                        event.stopPropagation();
+                        onShowNow(task);
+                      }}
+                      onDoubleClick={(event) => event.stopPropagation()}
+                    >
+                      Show now
+                    </button>
+                  }
+                />
+              ))}
+            </ul>
+          </section>
+        ))}
+      </div>
+    </SwipeableListProvider>
   );
 }

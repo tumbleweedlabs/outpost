@@ -33,6 +33,7 @@ import {
   useState,
   type ReactNode,
 } from 'react';
+import { SwipeableListProvider, SwipeableRow } from '../components/ui/swipeable-row';
 import { showToast } from '../components/ui/toast';
 import { formatDueDate, isTaskEffectivelyDone } from '../tasks/api/format';
 import {
@@ -58,6 +59,12 @@ import {
   type QuickAddSubmitPayload,
   type TaskQuickAddPrefill,
 } from '../tasks/quick-add';
+import {
+  buildTaskSwipeActions,
+  isTaskSwipeEnabled,
+  taskSwipeResetKey,
+  type TaskSwipeSurface,
+} from '../tasks/task-swipe';
 import { useTasksMoveMutations } from '../tasks/use-tasks-move-mutations';
 import { useWorkbenchStore } from './workbench-store';
 import {
@@ -107,7 +114,9 @@ export interface WorkbenchTasksPanelProps {
   toggleDone: ReturnType<typeof useToggleTaskDone>;
   pendingToggle: boolean;
   onOpenTask: (ref: string) => void;
-  onToggleDone: (task: Task, nextDone: boolean) => void;
+  onToggleDone: (task: Task, nextDone: boolean) => void | boolean | Promise<void | boolean>;
+  onSnoozeTask?: (task: Task) => void;
+  onDeleteTask?: (task: Task) => void | boolean | Promise<void | boolean>;
 }
 
 export function WorkbenchTasksPanel({
@@ -126,6 +135,8 @@ export function WorkbenchTasksPanel({
   pendingToggle,
   onOpenTask,
   onToggleDone,
+  onSnoozeTask,
+  onDeleteTask,
 }: WorkbenchTasksPanelProps) {
   const createTask = useCreateTask(userID);
   const moveTask = useMoveTask(userID);
@@ -143,6 +154,11 @@ export function WorkbenchTasksPanel({
   const clearQuickAddRequest = useWorkbenchStore((s) => s.clearQuickAddRequest);
 
   const activeColumns = useMemo(() => activeTaskColumns(columns), [columns]);
+  const hasDoneColumn = useMemo(() => columns.some((col) => col.role === 'done'), [columns]);
+  const swipeSurface = useMemo<TaskSwipeSurface>(
+    () => ({ surface: 'workbench', scope: filter.scope, hasDoneColumn }),
+    [filter.scope, hasDoneColumn],
+  );
   const inboxColumn = useMemo(
     () => activeColumns.find((col) => col.role === 'inbox'),
     [activeColumns],
@@ -565,140 +581,107 @@ export function WorkbenchTasksPanel({
         </div>
       )}
 
-      {filter.scope === 'columns' && (
-        <div className="workbench-task-sections" data-testid="workbench-task-rows">
-          {isLoading && columnGroups.length === 0 ? (
-            <p className="workbench-task-empty" role="status">Loading tasks…</p>
-          ) : (
-            <>
-              {columnGroups.map((group) => (
-                <WorkbenchColumnSection
-                  key={group.column.id}
-                  group={group}
-                  collapsed={collapsedSections.has(group.column.id)}
-                  canDrag={canDrag}
-                  draggingID={draggingID}
-                  drop={drop}
-                  isAdding={addingTarget?.kind === 'section' && addingTarget.columnID === group.column.id}
-                  userID={userID}
-                  today={today}
-                  timeFormat={timeFormat}
-                  pendingToggle={pendingToggle}
-                  quickAddKey={quickAddKey}
-                  quickAddSeed={quickAddSeed}
-                  quickAddPrefill={quickAddPrefill}
-                  quickAddInputRef={quickAddInputRef}
-                  registerAddButton={(el) => {
-                    if (el) addButtonRefs.current.set(group.column.id, el);
-                    else addButtonRefs.current.delete(group.column.id);
-                  }}
-                  onToggleCollapse={() => toggleSection(group.column.id)}
-                  onUpdateDrop={updateDrop}
-                  onOpenQuickAdd={() => openSectionQuickAdd(group.column.id)}
-                  onCloseQuickAdd={closeInlineQuickAdd}
-                  onSubmitQuickAdd={(payload) => handleQuickAddSubmit(group.column, payload)}
-                  onPrefillConsumed={() => setQuickAddPrefill(null)}
-                  onOpenTask={onOpenTask}
-                  onToggleDone={onToggleDone}
-                />
-              ))}
-              {!isLoading && columnGroups.length === 0 && (
-                <p className="workbench-task-empty" data-testid="workbench-task-empty">
-                  No active stages available.
-                </p>
-              )}
-            </>
-          )}
-        </div>
-      )}
-
-      {filter.scope === 'today' && todayGroups && (
-        <div className="workbench-task-sections" data-testid="workbench-task-rows">
-          {isLoading ? (
-            <p className="workbench-task-empty" role="status">Loading Today…</p>
-          ) : todayGroups.overdue.length === 0 && todayGroups.dueToday.length === 0 ? (
-            <p className="workbench-task-empty" data-testid="workbench-task-empty">
-              {filter.tags.length > 0 ? 'No matching tasks due today.' : 'Nothing due today.'}
-            </p>
-          ) : (
-            <>
-              {todayGroups.overdue.length > 0 && (
-                <WorkbenchStaticSection
-                  label="Overdue"
-                  count={todayGroups.overdue.length}
-                  tone="overdue"
-                  testID="workbench-today-overdue"
-                  toggleTestID="workbench-section-toggle-overdue"
-                  collapsed={collapsedSections.has('today:overdue')}
-                  onToggleCollapse={() => toggleSection('today:overdue')}
-                >
-                  {todayGroups.overdue.map((task) => (
-                    <WorkbenchTaskRow
-                      key={task.id}
-                      task={task}
-                      today={today}
-                      timeFormat={timeFormat}
-                      canDrag={false}
-                      dragging={false}
-                      dropLine={null}
-                      pendingToggle={pendingToggle}
-                      onOpenTask={onOpenTask}
-                      onToggleDone={onToggleDone}
-                    />
-                  ))}
-                </WorkbenchStaticSection>
-              )}
-              <WorkbenchStaticSection
-                label="Today"
-                count={todayGroups.dueToday.length}
-                testID="workbench-today-due"
-                toggleTestID="workbench-section-toggle-today"
-                collapsed={collapsedSections.has('today:due')}
-                onToggleCollapse={() => toggleSection('today:due')}
-              >
-                {todayGroups.dueToday.map((task) => (
-                  <WorkbenchTaskRow
-                    key={task.id}
-                    task={task}
+      <SwipeableListProvider>
+        {filter.scope === 'columns' && (
+          <div className="workbench-task-sections" data-testid="workbench-task-rows">
+            {isLoading && columnGroups.length === 0 ? (
+              <p className="workbench-task-empty" role="status">Loading tasks…</p>
+            ) : (
+              <>
+                {columnGroups.map((group) => (
+                  <WorkbenchColumnSection
+                    key={group.column.id}
+                    group={group}
+                    collapsed={collapsedSections.has(group.column.id)}
+                    canDrag={canDrag}
+                    draggingID={draggingID}
+                    drop={drop}
+                    isAdding={addingTarget?.kind === 'section' && addingTarget.columnID === group.column.id}
+                    userID={userID}
                     today={today}
                     timeFormat={timeFormat}
-                    canDrag={false}
-                    dragging={false}
-                    dropLine={null}
                     pendingToggle={pendingToggle}
+                    swipeSurface={swipeSurface}
+                    swipeScopeKey={filter.scope}
+                    quickAddKey={quickAddKey}
+                    quickAddSeed={quickAddSeed}
+                    quickAddPrefill={quickAddPrefill}
+                    quickAddInputRef={quickAddInputRef}
+                    registerAddButton={(el) => {
+                      if (el) addButtonRefs.current.set(group.column.id, el);
+                      else addButtonRefs.current.delete(group.column.id);
+                    }}
+                    onToggleCollapse={() => toggleSection(group.column.id)}
+                    onUpdateDrop={updateDrop}
+                    onOpenQuickAdd={() => openSectionQuickAdd(group.column.id)}
+                    onCloseQuickAdd={closeInlineQuickAdd}
+                    onSubmitQuickAdd={(payload) => handleQuickAddSubmit(group.column, payload)}
+                    onPrefillConsumed={() => setQuickAddPrefill(null)}
                     onOpenTask={onOpenTask}
                     onToggleDone={onToggleDone}
+                    onSnoozeTask={onSnoozeTask}
+                    onDeleteTask={onDeleteTask}
                   />
                 ))}
-              </WorkbenchStaticSection>
-            </>
-          )}
-        </div>
-      )}
+                {!isLoading && columnGroups.length === 0 && (
+                  <p className="workbench-task-empty" data-testid="workbench-task-empty">
+                    No active stages available.
+                  </p>
+                )}
+              </>
+            )}
+          </div>
+        )}
 
-      {filter.scope === 'upcoming' && (
-        <div className="workbench-task-sections" data-testid="workbench-task-rows">
-          {isLoading ? (
-            <p className="workbench-task-empty" role="status">Loading Upcoming…</p>
-          ) : upcomingGroups.length === 0 ? (
-            <p className="workbench-task-empty" data-testid="workbench-task-empty">
-              {filter.tags.length > 0 ? 'No matching upcoming tasks.' : 'No upcoming tasks.'}
-            </p>
-          ) : (
-            upcomingGroups.map((group) => {
-              const key = `upcoming:${group.date}`;
-              return (
+        {filter.scope === 'today' && todayGroups && (
+          <div className="workbench-task-sections" data-testid="workbench-task-rows">
+            {isLoading ? (
+              <p className="workbench-task-empty" role="status">Loading Today…</p>
+            ) : todayGroups.overdue.length === 0 && todayGroups.dueToday.length === 0 ? (
+              <p className="workbench-task-empty" data-testid="workbench-task-empty">
+                {filter.tags.length > 0 ? 'No matching tasks due today.' : 'Nothing due today.'}
+              </p>
+            ) : (
+              <>
+                {todayGroups.overdue.length > 0 && (
+                  <WorkbenchStaticSection
+                    label="Overdue"
+                    count={todayGroups.overdue.length}
+                    tone="overdue"
+                    testID="workbench-today-overdue"
+                    toggleTestID="workbench-section-toggle-overdue"
+                    collapsed={collapsedSections.has('today:overdue')}
+                    onToggleCollapse={() => toggleSection('today:overdue')}
+                  >
+                    {todayGroups.overdue.map((task) => (
+                      <WorkbenchTaskRow
+                        key={task.id}
+                        task={task}
+                        today={today}
+                        timeFormat={timeFormat}
+                        canDrag={false}
+                        dragging={false}
+                        dropLine={null}
+                        pendingToggle={pendingToggle}
+                        swipeSurface={swipeSurface}
+                        swipeScopeKey={filter.scope}
+                        onOpenTask={onOpenTask}
+                        onToggleDone={onToggleDone}
+                        onSnoozeTask={onSnoozeTask}
+                        onDeleteTask={onDeleteTask}
+                      />
+                    ))}
+                  </WorkbenchStaticSection>
+                )}
                 <WorkbenchStaticSection
-                  key={group.date}
-                  label={`Shows ${formatDueDate(group.date, today)}`}
-                  icon={<CalendarDays size={12} aria-hidden="true" />}
-                  count={group.tasks.length}
-                  testID={`workbench-upcoming-group-${group.date}`}
-                  toggleTestID={`workbench-section-toggle-upcoming-${group.date}`}
-                  collapsed={collapsedSections.has(key)}
-                  onToggleCollapse={() => toggleSection(key)}
+                  label="Today"
+                  count={todayGroups.dueToday.length}
+                  testID="workbench-today-due"
+                  toggleTestID="workbench-section-toggle-today"
+                  collapsed={collapsedSections.has('today:due')}
+                  onToggleCollapse={() => toggleSection('today:due')}
                 >
-                  {group.tasks.map((task) => (
+                  {todayGroups.dueToday.map((task) => (
                     <WorkbenchTaskRow
                       key={task.id}
                       task={task}
@@ -708,30 +691,81 @@ export function WorkbenchTasksPanel({
                       dragging={false}
                       dropLine={null}
                       pendingToggle={pendingToggle}
+                      swipeSurface={swipeSurface}
+                      swipeScopeKey={filter.scope}
                       onOpenTask={onOpenTask}
                       onToggleDone={onToggleDone}
-                      extra={
-                        <button
-                          type="button"
-                          className="workbench-task-show-now"
-                          data-testid={`workbench-show-now-${task.ref}`}
-                          disabled={showTaskNow.isPending}
-                          onClick={(event) => {
-                            event.stopPropagation();
-                            handleShowNow(task);
-                          }}
-                        >
-                          Show now
-                        </button>
-                      }
+                      onSnoozeTask={onSnoozeTask}
+                      onDeleteTask={onDeleteTask}
                     />
                   ))}
                 </WorkbenchStaticSection>
-              );
-            })
-          )}
-        </div>
-      )}
+              </>
+            )}
+          </div>
+        )}
+
+        {filter.scope === 'upcoming' && (
+          <div className="workbench-task-sections" data-testid="workbench-task-rows">
+            {isLoading ? (
+              <p className="workbench-task-empty" role="status">Loading Upcoming…</p>
+            ) : upcomingGroups.length === 0 ? (
+              <p className="workbench-task-empty" data-testid="workbench-task-empty">
+                {filter.tags.length > 0 ? 'No matching upcoming tasks.' : 'No upcoming tasks.'}
+              </p>
+            ) : (
+              upcomingGroups.map((group) => {
+                const key = `upcoming:${group.date}`;
+                return (
+                  <WorkbenchStaticSection
+                    key={group.date}
+                    label={`Shows ${formatDueDate(group.date, today)}`}
+                    icon={<CalendarDays size={12} aria-hidden="true" />}
+                    count={group.tasks.length}
+                    testID={`workbench-upcoming-group-${group.date}`}
+                    toggleTestID={`workbench-section-toggle-upcoming-${group.date}`}
+                    collapsed={collapsedSections.has(key)}
+                    onToggleCollapse={() => toggleSection(key)}
+                  >
+                    {group.tasks.map((task) => (
+                      <WorkbenchTaskRow
+                        key={task.id}
+                        task={task}
+                        today={today}
+                        timeFormat={timeFormat}
+                        canDrag={false}
+                        dragging={false}
+                        dropLine={null}
+                        pendingToggle={pendingToggle}
+                        swipeSurface={swipeSurface}
+                        swipeScopeKey={filter.scope}
+                        onOpenTask={onOpenTask}
+                        onToggleDone={onToggleDone}
+                        onSnoozeTask={onSnoozeTask}
+                        onDeleteTask={onDeleteTask}
+                        extra={
+                          <button
+                            type="button"
+                            className="workbench-task-show-now"
+                            data-testid={`workbench-show-now-${task.ref}`}
+                            disabled={showTaskNow.isPending}
+                            onClick={(event) => {
+                              event.stopPropagation();
+                              handleShowNow(task);
+                            }}
+                          >
+                            Show now
+                          </button>
+                        }
+                      />
+                    ))}
+                  </WorkbenchStaticSection>
+                );
+              })
+            )}
+          </div>
+        )}
+      </SwipeableListProvider>
     </div>
   );
 }
@@ -806,6 +840,8 @@ function WorkbenchColumnSection({
   today,
   timeFormat,
   pendingToggle,
+  swipeSurface,
+  swipeScopeKey,
   quickAddKey,
   quickAddSeed,
   quickAddPrefill,
@@ -819,6 +855,8 @@ function WorkbenchColumnSection({
   onPrefillConsumed,
   onOpenTask,
   onToggleDone,
+  onSnoozeTask,
+  onDeleteTask,
 }: {
   group: WorkbenchColumnGroup;
   collapsed: boolean;
@@ -830,6 +868,8 @@ function WorkbenchColumnSection({
   today: string;
   timeFormat: '12h' | '24h';
   pendingToggle: boolean;
+  swipeSurface: TaskSwipeSurface;
+  swipeScopeKey: string;
   quickAddKey: number;
   quickAddSeed: string;
   quickAddPrefill: TaskQuickAddPrefill | null;
@@ -842,7 +882,9 @@ function WorkbenchColumnSection({
   onSubmitQuickAdd: (payload: QuickAddSubmitPayload) => Promise<boolean>;
   onPrefillConsumed: () => void;
   onOpenTask: (ref: string) => void;
-  onToggleDone: (task: Task, nextDone: boolean) => void;
+  onToggleDone: (task: Task, nextDone: boolean) => void | boolean | Promise<void | boolean>;
+  onSnoozeTask?: (task: Task) => void;
+  onDeleteTask?: (task: Task) => void | boolean | Promise<void | boolean>;
 }) {
   const headingId = useId();
   const bodyId = useId();
@@ -955,8 +997,12 @@ function WorkbenchColumnSection({
                 dragging={draggingID === task.id}
                 dropLine={lines.get(task.id) ?? null}
                 pendingToggle={pendingToggle}
+                swipeSurface={swipeSurface}
+                swipeScopeKey={swipeScopeKey}
                 onOpenTask={onOpenTask}
                 onToggleDone={onToggleDone}
+                onSnoozeTask={onSnoozeTask}
+                onDeleteTask={onDeleteTask}
               />
             ))}
           </ul>
@@ -1007,8 +1053,12 @@ function WorkbenchTaskRow({
   dragging,
   dropLine,
   pendingToggle,
+  swipeSurface,
+  swipeScopeKey,
   onOpenTask,
   onToggleDone,
+  onSnoozeTask,
+  onDeleteTask,
   extra,
 }: {
   task: Task;
@@ -1018,13 +1068,32 @@ function WorkbenchTaskRow({
   dragging: boolean;
   dropLine: 'before' | 'after' | null;
   pendingToggle: boolean;
+  swipeSurface: TaskSwipeSurface;
+  swipeScopeKey: string;
   onOpenTask: (ref: string) => void;
-  onToggleDone: (task: Task, nextDone: boolean) => void;
+  onToggleDone: (task: Task, nextDone: boolean) => void | boolean | Promise<void | boolean>;
+  onSnoozeTask?: (task: Task) => void;
+  onDeleteTask?: (task: Task) => void | boolean | Promise<void | boolean>;
   extra?: ReactNode;
 }) {
   const rowRef = useRef<HTMLLIElement | null>(null);
   const done = isTaskEffectivelyDone(task, today);
   const blocked = isTaskBlocked(task);
+  const swipeEnabled = isTaskSwipeEnabled(task, false);
+  const { rightActions, leftActions } = useMemo(
+    () =>
+      buildTaskSwipeActions({
+        task,
+        today,
+        surface: swipeSurface,
+        testIdPrefix: 'workbench',
+        disabled: pendingToggle,
+        onToggleDone,
+        onSnoozeTask,
+        onDeleteTask,
+      }),
+    [onDeleteTask, onSnoozeTask, onToggleDone, pendingToggle, swipeSurface, task, today],
+  );
 
   useEffect(() => {
     const el = rowRef.current;
@@ -1046,60 +1115,76 @@ function WorkbenchTaskRow({
   return (
     <li
       ref={rowRef}
-      className="workbench-task-row"
-      data-task-id={task.id}
-      data-task-ref={task.ref}
-      data-testid={`workbench-task-row-${task.ref}`}
-      data-done={done || undefined}
+      className="workbench-task-row-item"
       data-dragging={dragging ? 'true' : undefined}
       data-drop-line={dropLine ?? undefined}
     >
-      <TaskCheck
-        task={task}
-        today={today}
-        disabled={pendingToggle}
-        onToggle={onToggleDone}
-      />
-      <button
-        type="button"
-        className="workbench-task-row-button"
-        data-testid={`workbench-task-open-${task.ref}`}
-        onClick={() => onOpenTask(task.ref)}
+      <SwipeableRow
+        className="workbench-task-row-swipe"
+        rowId={task.id}
+        resetKey={taskSwipeResetKey(`workbench:${swipeScopeKey}`, task, done)}
+        enabled={swipeEnabled}
+        fullSwipeLeftTarget="outer-edge"
+        rightActions={rightActions}
+        leftActions={leftActions}
       >
-        <span className="workbench-task-title">
-          {task.title}
-          {task.parent_title && (
-            <span className="workbench-task-parent"> · {task.parent_title}</span>
-          )}
-        </span>
-        {(task.priority === 'high' || task.priority === 'medium') && (
-          <span
-            className="workbench-task-priority"
-            data-priority={task.priority}
-            aria-label={`${task.priority} priority`}
+        <div
+          className="workbench-task-row"
+          data-task-id={task.id}
+          data-task-ref={task.ref}
+          data-testid={`workbench-task-row-${task.ref}`}
+          data-done={done || undefined}
+          data-dragging={dragging ? 'true' : undefined}
+          data-drop-line={dropLine ?? undefined}
+        >
+          <TaskCheck
+            task={task}
+            today={today}
+            disabled={pendingToggle}
+            onToggle={onToggleDone}
+          />
+          <button
+            type="button"
+            className="workbench-task-row-button"
+            data-testid={`workbench-task-open-${task.ref}`}
+            onClick={() => onOpenTask(task.ref)}
           >
-            {task.priority === 'high' ? '!!' : '!'}
-          </span>
-        )}
-        {blocked && (
-          <Hourglass
-            size={12}
-            className="workbench-task-meta-icon"
-            aria-label="Blocked"
-            data-testid={`workbench-task-blocked-${task.ref}`}
-          />
-        )}
-        {task.has_recurrence && (
-          <Repeat
-            size={12}
-            className="workbench-task-meta-icon"
-            aria-label="Repeats"
-            data-testid={`workbench-task-repeat-${task.ref}`}
-          />
-        )}
-        <DueChip task={task} today={today} timeFormat={timeFormat} />
-      </button>
-      {extra}
+            <span className="workbench-task-title">
+              {task.title}
+              {task.parent_title && (
+                <span className="workbench-task-parent"> · {task.parent_title}</span>
+              )}
+            </span>
+            {(task.priority === 'high' || task.priority === 'medium') && (
+              <span
+                className="workbench-task-priority"
+                data-priority={task.priority}
+                aria-label={`${task.priority} priority`}
+              >
+                {task.priority === 'high' ? '!!' : '!'}
+              </span>
+            )}
+            {blocked && (
+              <Hourglass
+                size={12}
+                className="workbench-task-meta-icon"
+                aria-label="Blocked"
+                data-testid={`workbench-task-blocked-${task.ref}`}
+              />
+            )}
+            {task.has_recurrence && (
+              <Repeat
+                size={12}
+                className="workbench-task-meta-icon"
+                aria-label="Repeats"
+                data-testid={`workbench-task-repeat-${task.ref}`}
+              />
+            )}
+            <DueChip task={task} today={today} timeFormat={timeFormat} />
+          </button>
+          {extra}
+        </div>
+      </SwipeableRow>
     </li>
   );
 }

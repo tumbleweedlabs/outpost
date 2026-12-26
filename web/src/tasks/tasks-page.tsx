@@ -580,6 +580,7 @@ export function TasksPage({
         onRequestDeleteColumn={(column, cardCount) => setDeletingColumn({ column, cardCount })}
         onDismissDeletedBlocker={mutations.handleDismissDeletedBlocker}
         onKeepAfterEventDeleted={mutations.handleKeepAfterEventDeleted}
+        onSnoozeTask={(task) => setSnoozeDialog({ task, mode: 'presets' })}
         onDeleteTask={mutations.handleDeleteTask}
         onShowTaskNow={mutations.handleShowTaskNow}
         onRetryArchive={() => void archiveQuery.refetch()}

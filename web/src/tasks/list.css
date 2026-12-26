@@ -2,13 +2,35 @@
 
 @layer components.tasks {
   /* ------------------------------------------------------------ List, Today & Upcoming views */
+  .tasks-row-item {
+    position: relative;
+  }
+
+  .tasks-row-item[data-dragging],
   .tasks-row[data-dragging] {
     opacity: 0.35;
+  }
+
+  .tasks-row-item[data-dragging] .tasks-row[data-dragging] {
+    opacity: 1;
+  }
+
+  .tasks-row-swipe {
+    border-radius: 0.4rem;
+    --swipe-row-bg: var(--bg-canvas);
+  }
+
+  :root:is([data-surface="flat"], [data-surface="phone"]) .tasks-row-swipe {
+    border-radius: 0;
   }
 
   .tasks-row[data-menu-target] {
     outline: 2px solid var(--accent);
     outline-offset: 1px;
+  }
+
+  .tasks-row-swipe .tasks-row[data-menu-target] {
+    outline-offset: -2px;
   }
 
   .tasks-list {
@@ -131,6 +153,7 @@
     cursor: pointer;
   }
 
+  .tasks-row-item[data-drop-line]::before,
   .tasks-row[data-drop-line]::before {
     content: "";
     position: absolute;
@@ -142,10 +165,16 @@
     z-index: 4;
   }
 
+  .tasks-row-item[data-drop-line] .tasks-row[data-drop-line]::before {
+    content: none;
+  }
+
+  .tasks-row-item[data-drop-line="before"]::before,
   .tasks-row[data-drop-line="before"]::before {
     inset-block-start: -1px;
   }
 
+  .tasks-row-item[data-drop-line="after"]::before,
   .tasks-row[data-drop-line="after"]::before {
     inset-block-end: -2px;
   }
@@ -424,6 +453,7 @@
       border: 1px dashed CanvasText;
     }
 
+    .tasks-row-item[data-drop-line]::before,
     .tasks-row[data-drop-line]::before,
     .tasks-list section[data-drop-end] ul::after {
       background: Highlight;

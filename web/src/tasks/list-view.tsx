@@ -21,6 +21,7 @@ import {
 import type { TimeFormat } from '../calendar/dates';
 import { isPersistentBrowserStorageAllowed } from '../cache/active-store';
 import type { SelectionController } from '../components/selection';
+import { SwipeableListProvider, SwipeableRow } from '../components/ui/swipeable-row';
 import {
   buildStickyRangeExtractor,
   DEFAULT_VIRTUAL_INITIAL_RECT,
@@ -46,6 +47,11 @@ import {
   type TaskCardDragData,
 } from './drag';
 import { isTaskKeyBlockedTarget, isTaskKeyOverlayOpen, registerTaskFocusScroller } from './keys';
+import {
+  buildTaskSwipeActions,
+  isTaskSwipeEnabled,
+  taskSwipeResetKey,
+} from './task-swipe';
 import {
   buildTasksListVirtualModel,
   collectTasksListPinnedIndices,
@@ -348,6 +354,7 @@ export function ListView({
   onToggleDone,
   onDismissDeletedBlocker,
   onKeepAfterEventDeleted,
+  onSnoozeTask,
   onDeleteTask,
   onDropMove,
   handleRef,
@@ -365,10 +372,11 @@ export function ListView({
   selection: SelectionController<Task>;
   pendingToggle: boolean;
   onOpen: (task: Task) => void;
-  onToggleDone: (task: Task, nextDone: boolean) => void;
+  onToggleDone: (task: Task, nextDone: boolean) => void | boolean | Promise<void | boolean>;
   onDismissDeletedBlocker?: (task: Task, blocker: TaskWaitingOn) => void;
   onKeepAfterEventDeleted?: (task: Task) => void;
-  onDeleteTask?: (task: Task) => void;
+  onSnoozeTask?: (task: Task) => void;
+  onDeleteTask?: (task: Task) => void | boolean | Promise<void | boolean>;
   onDropMove: (task: Task, destColumn: TaskColumn, neighbor: { before_id?: string; after_id?: string }) => void;
   handleRef?: RefObject<TasksVirtualHandle | null>;
 }) {
@@ -485,6 +493,7 @@ export function ListView({
     for (const col of columns) map.set(col.id, col.name);
     return map;
   }, [columns]);
+  const hasDoneColumn = useMemo(() => columns.some((c) => c.role === 'done'), [columns]);
 
   const flatVisible = useMemo(() => visibleListTasks(groups, doneOpen), [doneOpen, groups]);
   const firstID = flatVisible[0]?.id ?? null;
@@ -651,68 +660,73 @@ export function ListView({
       {groups.length === 0 || (groups.length === 1 && groups[0]!.hideHeading && groups[0]!.tasks.length === 0) ? (
         <p className="tasks-empty" data-testid="tasks-list-empty">No tasks yet.</p>
       ) : (
-        <div
-          ref={listContainerRef}
-          className="tasks-list-virtual"
-          data-virtualized="true"
-          aria-rowcount={model.totalVisibleTasks}
-          style={{ height: `${totalSize}px` }}
-        >
-          {model.spans.map((span) => {
-            if (span.firstIndex < 0) return null;
-            const mounted = virtualByGroup.get(span.groupIndex);
-            if (!keepAllSectionShells && !mounted) return null;
+        <SwipeableListProvider>
+          <div
+            ref={listContainerRef}
+            className="tasks-list-virtual"
+            data-virtualized="true"
+            aria-rowcount={model.totalVisibleTasks}
+            style={{ height: `${totalSize}px` }}
+          >
+            {model.spans.map((span) => {
+              if (span.firstIndex < 0) return null;
+              const mounted = virtualByGroup.get(span.groupIndex);
+              if (!keepAllSectionShells && !mounted) return null;
 
-            const firstCache = virtualizer.measurementsCache[span.firstIndex];
-            const lastCache = virtualizer.measurementsCache[span.lastIndex];
-            const sectionTop = Math.max(0, (firstCache?.start ?? 0) - scrollMargin);
-            const sectionBottom = Math.max(sectionTop, (lastCache?.end ?? sectionTop) - scrollMargin);
-            const sectionHeight = Math.max(1, sectionBottom - sectionTop);
-            const headerHeight =
-              span.headerIndex !== null
-                ? (virtualizer.measurementsCache[span.headerIndex]?.size ??
-                  estimateTasksListItemHeight(model.items[span.headerIndex], isPhone))
-                : 0;
-            const ulTop = sectionTop + headerHeight;
+              const firstCache = virtualizer.measurementsCache[span.firstIndex];
+              const lastCache = virtualizer.measurementsCache[span.lastIndex];
+              const sectionTop = Math.max(0, (firstCache?.start ?? 0) - scrollMargin);
+              const sectionBottom = Math.max(sectionTop, (lastCache?.end ?? sectionTop) - scrollMargin);
+              const sectionHeight = Math.max(1, sectionBottom - sectionTop);
+              const headerHeight =
+                span.headerIndex !== null
+                  ? (virtualizer.measurementsCache[span.headerIndex]?.size ??
+                    estimateTasksListItemHeight(model.items[span.headerIndex], isPhone))
+                  : 0;
+              const ulTop = sectionTop + headerHeight;
 
-            return (
-              <ListGroupSection
-                key={span.group.key}
-                span={span}
-                sectionTop={sectionTop}
-                sectionHeight={sectionHeight}
-                headerHeight={headerHeight}
-                ulTop={ulTop}
-                scrollMargin={scrollMargin}
-                headerVItem={mounted?.header}
-                rowVItems={mounted?.rows ?? []}
-                measureElement={virtualizer.measureElement}
-                columnNameByID={columnNameByID}
-                showColumnPill={prefs.groupBy !== 'column'}
-                manualSort={prefs.sortBy === 'manual'}
-                canDrag={canDragRows && Boolean(span.group.column)}
-                today={today}
-                timeFormat={timeFormat}
-                isPhone={isPhone}
-                doneOpen={doneOpen}
-                onToggleDoneOpen={onToggleDoneOpen}
-                activeID={activeID}
-                anySelected={anySelected}
-                firstID={firstID}
-                selection={selection}
-                pendingToggle={pendingToggle}
-                draggingID={draggingID}
-                drop={drop}
-                onUpdateDrop={updateDrop}
-                onOpen={onOpen}
-                onToggleDone={onToggleDone}
-                onDismissDeletedBlocker={onDismissDeletedBlocker}
-                onKeepAfterEventDeleted={onKeepAfterEventDeleted}
-                onDeleteTask={onDeleteTask}
-              />
-            );
-          })}
-        </div>
+              return (
+                <ListGroupSection
+                  key={span.group.key}
+                  span={span}
+                  sectionTop={sectionTop}
+                  sectionHeight={sectionHeight}
+                  headerHeight={headerHeight}
+                  ulTop={ulTop}
+                  scrollMargin={scrollMargin}
+                  headerVItem={mounted?.header}
+                  rowVItems={mounted?.rows ?? []}
+                  measureElement={virtualizer.measureElement}
+                  columnNameByID={columnNameByID}
+                  groupBy={prefs.groupBy}
+                  hasDoneColumn={hasDoneColumn}
+                  showColumnPill={prefs.groupBy !== 'column'}
+                  manualSort={prefs.sortBy === 'manual'}
+                  canDrag={canDragRows && Boolean(span.group.column)}
+                  today={today}
+                  timeFormat={timeFormat}
+                  isPhone={isPhone}
+                  doneOpen={doneOpen}
+                  onToggleDoneOpen={onToggleDoneOpen}
+                  activeID={activeID}
+                  anySelected={anySelected}
+                  firstID={firstID}
+                  selection={selection}
+                  pendingToggle={pendingToggle}
+                  draggingID={draggingID}
+                  drop={drop}
+                  onUpdateDrop={updateDrop}
+                  onOpen={onOpen}
+                  onToggleDone={onToggleDone}
+                  onDismissDeletedBlocker={onDismissDeletedBlocker}
+                  onKeepAfterEventDeleted={onKeepAfterEventDeleted}
+                  onSnoozeTask={onSnoozeTask}
+                  onDeleteTask={onDeleteTask}
+                />
+              );
+            })}
+          </div>
+        </SwipeableListProvider>
       )}
     </div>
   );
@@ -729,6 +743,8 @@ function ListGroupSection({
   rowVItems,
   measureElement,
   columnNameByID,
+  groupBy,
+  hasDoneColumn,
   showColumnPill,
   manualSort,
   canDrag,
@@ -749,6 +765,7 @@ function ListGroupSection({
   onToggleDone,
   onDismissDeletedBlocker,
   onKeepAfterEventDeleted,
+  onSnoozeTask,
   onDeleteTask,
 }: {
   span: TasksListVirtualGroupSpan;
@@ -761,6 +778,8 @@ function ListGroupSection({
   rowVItems: ReadonlyArray<{ vItem: VirtualItem; item: Extract<TasksListVirtualItem, { kind: 'task' }> }>;
   measureElement: (node: Element | null) => void;
   columnNameByID: ReadonlyMap<string, string>;
+  groupBy: ListGroupBy;
+  hasDoneColumn: boolean;
   showColumnPill: boolean;
   manualSort: boolean;
   canDrag: boolean;
@@ -778,10 +797,11 @@ function ListGroupSection({
   drop: DropSpot | null;
   onUpdateDrop: (next: DropSpot | null) => void;
   onOpen: (task: Task) => void;
-  onToggleDone: (task: Task, nextDone: boolean) => void;
+  onToggleDone: (task: Task, nextDone: boolean) => void | boolean | Promise<void | boolean>;
   onDismissDeletedBlocker?: (task: Task, blocker: TaskWaitingOn) => void;
   onKeepAfterEventDeleted?: (task: Task) => void;
-  onDeleteTask?: (task: Task) => void;
+  onSnoozeTask?: (task: Task) => void;
+  onDeleteTask?: (task: Task) => void | boolean | Promise<void | boolean>;
 }) {
   const { group, slug } = span;
   const sectionRef = useRef<HTMLElement | null>(null);
@@ -898,11 +918,15 @@ function ListGroupSection({
             today={today}
             timeFormat={timeFormat}
             isPhone={isPhone}
+            groupBy={groupBy}
+            doneOpen={doneOpen}
+            hasDoneColumn={hasDoneColumn}
             canDrag={canDrag}
             dragging={draggingID === item.task.id}
             dropLine={lines.get(item.task.id) ?? null}
             columnName={showColumnPill ? columnNameByID.get(item.task.column_id) : undefined}
             selected={selection.isSelected(item.task.id)}
+            touchSelectionActive={selection.touchMode}
             tabbable={anySelected ? activeID === item.task.id : item.task.id === firstID}
             pending={pendingToggle}
             selectionProps={isPhone ? undefined : selection.getItemProps(item.task)}
@@ -910,6 +934,7 @@ function ListGroupSection({
             onToggleDone={onToggleDone}
             onDismissDeletedBlocker={onDismissDeletedBlocker}
             onKeepAfterEventDeleted={onKeepAfterEventDeleted}
+            onSnoozeTask={onSnoozeTask}
             onDeleteTask={onDeleteTask}
           />
         ))}
@@ -928,11 +953,15 @@ function DraggableListRow({
   today,
   timeFormat,
   isPhone,
+  groupBy,
+  doneOpen,
+  hasDoneColumn,
   canDrag,
   dragging,
   dropLine,
   columnName,
   selected,
+  touchSelectionActive,
   tabbable,
   pending,
   selectionProps,
@@ -940,6 +969,7 @@ function DraggableListRow({
   onToggleDone,
   onDismissDeletedBlocker,
   onKeepAfterEventDeleted,
+  onSnoozeTask,
   onDeleteTask,
 }: {
   task: Task;
@@ -951,19 +981,24 @@ function DraggableListRow({
   today: string;
   timeFormat: TimeFormat;
   isPhone: boolean;
+  groupBy: ListGroupBy;
+  doneOpen: boolean;
+  hasDoneColumn: boolean;
   canDrag: boolean;
   dragging: boolean;
   dropLine: 'before' | 'after' | null;
   columnName?: string;
   selected: boolean;
+  touchSelectionActive: boolean;
   tabbable: boolean;
   pending: boolean;
   selectionProps?: ReturnType<SelectionController<Task>['getItemProps']>;
   onOpen: (task: Task) => void;
-  onToggleDone: (task: Task, nextDone: boolean) => void;
+  onToggleDone: (task: Task, nextDone: boolean) => void | boolean | Promise<void | boolean>;
   onDismissDeletedBlocker?: (task: Task, blocker: TaskWaitingOn) => void;
   onKeepAfterEventDeleted?: (task: Task) => void;
-  onDeleteTask?: (task: Task) => void;
+  onSnoozeTask?: (task: Task) => void;
+  onDeleteTask?: (task: Task) => void | boolean | Promise<void | boolean>;
 }) {
   const rowRef = useRef<HTMLLIElement | null>(null);
   const setRowRef = useCallback(
@@ -976,6 +1011,21 @@ function DraggableListRow({
   const isOptimistic = isOptimisticTaskID(task.id);
   const done = isTaskEffectivelyDone(task, today);
   const blocked = isTaskBlocked(task);
+  const swipeEnabled = isTaskSwipeEnabled(task, touchSelectionActive);
+  const { rightActions, leftActions } = useMemo(
+    () =>
+      buildTaskSwipeActions({
+        task,
+        today,
+        surface: { surface: 'list', groupBy, doneOpen, hasDoneColumn },
+        testIdPrefix: 'tasks',
+        disabled: pending,
+        onToggleDone,
+        onSnoozeTask,
+        onDeleteTask,
+      }),
+    [doneOpen, groupBy, hasDoneColumn, onDeleteTask, onSnoozeTask, onToggleDone, pending, task, today],
+  );
 
   useEffect(() => {
     const el = rowRef.current;
@@ -1001,70 +1051,86 @@ function DraggableListRow({
       aria-posinset={posInSet}
       aria-setsize={setSize}
       style={style}
-      className="tasks-row"
-      data-task-id={task.id}
-      data-task-ref={task.ref}
-      data-testid={`tasks-row-${task.ref}`}
-      data-blocked={blocked || undefined}
-      data-done={done || undefined}
-      data-selected={selected ? 'true' : undefined}
+      className="tasks-row-item"
       data-dragging={dragging ? 'true' : undefined}
       data-drop-line={dropLine ?? undefined}
-      tabIndex={tabbable ? 0 : -1}
-      {...(selectionProps ?? {
-        onClick: () => {
-          if (isPhone) onOpen(task);
-        },
-        onDoubleClick: () => onOpen(task),
-      })}
     >
-      <TaskCheck task={task} today={today} disabled={pending || isOptimistic} onToggle={onToggleDone} />
-      <span className="tasks-row-title">
-        {task.title}
-        {task.parent_title && <span className="tasks-row-parent"> · {task.parent_title}</span>}
-      </span>
-      {blocked && (
-        <WaitingLine
-          task={task}
-          variant="row"
-          pendingDismiss={pending}
-          onDismissDeletedBlocker={onDismissDeletedBlocker}
-        />
-      )}
-      {task.follow_event_deleted && (
-        <EventDeletedBanner
-          task={task}
-          variant="row"
-          pending={pending}
-          onKeep={onKeepAfterEventDeleted}
-          onDelete={onDeleteTask}
-        />
-      )}
-      {columnName && <span className="tasks-row-column">{columnName}</span>}
-      {(task.tags?.length ?? 0) > 0 && (
-        <span className="tasks-row-tags">
-          {task.tags!.slice(0, 2).map((tag) => (
-            <span key={tag} className="tag-pill task-tag" data-size="compact">#{tag}</span>
-          ))}
-        </span>
-      )}
-      {(task.priority === 'high' || task.priority === 'medium') && (
-        <span
-          className="task-priority"
-          data-priority={task.priority}
-          aria-label={`${task.priority} priority`}
+      <SwipeableRow
+        className="tasks-row-swipe"
+        rowId={task.id}
+        resetKey={taskSwipeResetKey(`list:${groupBy}:${doneOpen ? 1 : 0}`, task, done)}
+        enabled={swipeEnabled}
+        fullSwipeLeftTarget="outer-edge"
+        rightActions={rightActions}
+        leftActions={leftActions}
+      >
+        <div
+          className="tasks-row"
+          data-task-id={task.id}
+          data-task-ref={task.ref}
+          data-testid={`tasks-row-${task.ref}`}
+          data-blocked={blocked || undefined}
+          data-done={done || undefined}
+          data-selected={selected ? 'true' : undefined}
+          data-dragging={dragging ? 'true' : undefined}
+          data-drop-line={dropLine ?? undefined}
+          tabIndex={tabbable ? 0 : -1}
+          {...(selectionProps ?? {
+            onClick: () => {
+              if (isPhone) onOpen(task);
+            },
+            onDoubleClick: () => onOpen(task),
+          })}
         >
-          {task.priority === 'high' ? '!!' : '!'}
-        </span>
-      )}
-      {task.has_recurrence && <Repeat size={12} aria-label="Repeats" data-testid={`task-repeat-${task.ref}`} />}
-      {task.return_date && done && (
-        <span className="task-back" data-testid={`task-back-${task.ref}`}>
-          Back {formatDueDate(task.return_date, today)}
-        </span>
-      )}
-      <DueChip task={task} today={today} timeFormat={timeFormat} />
-      <span className="task-number">{task.ref}</span>
+          <TaskCheck task={task} today={today} disabled={pending || isOptimistic} onToggle={onToggleDone} />
+          <span className="tasks-row-title">
+            {task.title}
+            {task.parent_title && <span className="tasks-row-parent"> · {task.parent_title}</span>}
+          </span>
+          {blocked && (
+            <WaitingLine
+              task={task}
+              variant="row"
+              pendingDismiss={pending}
+              onDismissDeletedBlocker={onDismissDeletedBlocker}
+            />
+          )}
+          {task.follow_event_deleted && (
+            <EventDeletedBanner
+              task={task}
+              variant="row"
+              pending={pending}
+              onKeep={onKeepAfterEventDeleted}
+              onDelete={onDeleteTask}
+            />
+          )}
+          {columnName && <span className="tasks-row-column">{columnName}</span>}
+          {(task.tags?.length ?? 0) > 0 && (
+            <span className="tasks-row-tags">
+              {task.tags!.slice(0, 2).map((tag) => (
+                <span key={tag} className="tag-pill task-tag" data-size="compact">#{tag}</span>
+              ))}
+            </span>
+          )}
+          {(task.priority === 'high' || task.priority === 'medium') && (
+            <span
+              className="task-priority"
+              data-priority={task.priority}
+              aria-label={`${task.priority} priority`}
+            >
+              {task.priority === 'high' ? '!!' : '!'}
+            </span>
+          )}
+          {task.has_recurrence && <Repeat size={12} aria-label="Repeats" data-testid={`task-repeat-${task.ref}`} />}
+          {task.return_date && done && (
+            <span className="task-back" data-testid={`task-back-${task.ref}`}>
+              Back {formatDueDate(task.return_date, today)}
+            </span>
+          )}
+          <DueChip task={task} today={today} timeFormat={timeFormat} />
+          <span className="task-number">{task.ref}</span>
+        </div>
+      </SwipeableRow>
     </li>
   );
 }

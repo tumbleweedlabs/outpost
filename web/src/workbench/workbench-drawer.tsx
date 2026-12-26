@@ -236,6 +236,7 @@ export function WorkbenchDrawer({ userID, viewportWidth, isPhone }: WorkbenchDra
     snoozeTask,
     bulkTasks,
     handleToggleDone,
+    handleDeleteTask,
     handleSnoozeTask,
     handleApplyTags,
     snoozeDialog,
@@ -626,6 +627,8 @@ export function WorkbenchDrawer({ userID, viewportWidth, isPhone }: WorkbenchDra
                     pendingToggle={toggleDone.isPending}
                     onOpenTask={handleOpenTask}
                     onToggleDone={handleToggleDone}
+                    onSnoozeTask={(task) => setSnoozeDialog({ task, mode: 'presets' })}
+                    onDeleteTask={handleDeleteTask}
                   />
                 </div>
               ) : (

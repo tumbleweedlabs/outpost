@@ -724,4 +724,26 @@ describe('Tasks optimistic mutations with QueryClient + IndexedDB sync and rollb
       after_id: 'tsk_real_2',
     });
   });
+
+  it('optimistically removes a completed non-recurring task from Upcoming and decrements upcoming_count', () => {
+    const future = makeTask({
+      id: 'tsk_future',
+      ref: 'T-12',
+      title: 'Start next week',
+      start_date: '2026-12-28',
+    });
+    const upcomingKey = taskListKey(USER_ID, 'upcoming', TZ);
+    const countsKey = taskCountsKey(USER_ID, TZ);
+    queryClient.setQueryData(upcomingKey, [future]);
+    queryClient.setQueryData(countsKey, makeCounts({ upcoming_count: 1 }));
+
+    const tx = applyOptimisticTaskToggle(queryClient, USER_ID, TZ, { task: future, done: true });
+
+    expect(queryClient.getQueryData<Task[]>(upcomingKey)).toEqual([]);
+    expect(queryClient.getQueryData<TaskCounts>(countsKey)).toMatchObject({ upcoming_count: 0 });
+
+    tx.rollback();
+    expect(queryClient.getQueryData<Task[]>(upcomingKey)?.map((t) => t.id)).toEqual(['tsk_future']);
+    expect(queryClient.getQueryData<TaskCounts>(countsKey)).toMatchObject({ upcoming_count: 1 });
+  });
 });

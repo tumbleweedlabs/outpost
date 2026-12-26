@@ -23,66 +23,66 @@ export function useTasksFieldMutations({
   bulkTasks: ReturnType<typeof useBulkTasks>;
 }) {
   const handleToggleDone = useCallback(
-    (task: Task, nextDone: boolean, options?: { keepFocus?: boolean }) => {
-      if (isOptimisticTaskID(task.id)) return;
-      void toggleDone.mutateAsync({ task, done: nextDone }).then(
-        (result) => {
-          if (options?.keepFocus) {
-            selection.setSingle(task.id);
-            focusTaskElement(task.id);
-          }
-          if (!nextDone) return;
-          const cascaded = result.cascaded_subtask_ids ?? [];
-          const details: string[] = [];
-          if (result.return_date) {
-            details.push(`Back ${formatDueDate(result.return_date, today)}`);
-          }
-          if (cascaded.length > 0) {
-            details.push(
-              `Also checked off ${cascaded.length} ${cascaded.length === 1 ? 'subtask' : 'subtasks'}`,
-            );
-          }
-          showToast({
-            id: 'tasks-check-off',
-            message: `Checked off ${task.ref}`,
-            detail: details.length > 0 ? details.join(' · ') : undefined,
-            action: {
-              label: 'Undo',
-              run: () => {
-                void toggleDone
-                  .mutateAsync({
-                    task: result,
-                    done: false,
-                    restoreSubtaskIDs: cascaded.length > 0 ? cascaded : undefined,
-                    skipIfMatch: true,
-                  })
-                  .then(
-                    () => {
-                      if (options?.keepFocus) {
-                        selection.setSingle(task.id);
-                        focusTaskElement(task.id);
-                      }
-                    },
-                    (err) => {
-                      showToast({
-                        message: 'Could not undo check-off',
-                        detail: err instanceof Error ? err.message : undefined,
-                        tone: 'error',
-                      });
-                    },
-                  );
-              },
+    async (task: Task, nextDone: boolean, options?: { keepFocus?: boolean }): Promise<boolean> => {
+      if (isOptimisticTaskID(task.id)) return false;
+      try {
+        const result = await toggleDone.mutateAsync({ task, done: nextDone });
+        if (options?.keepFocus) {
+          selection.setSingle(task.id);
+          focusTaskElement(task.id);
+        }
+        if (!nextDone) return true;
+        const cascaded = result.cascaded_subtask_ids ?? [];
+        const details: string[] = [];
+        if (result.return_date) {
+          details.push(`Back ${formatDueDate(result.return_date, today)}`);
+        }
+        if (cascaded.length > 0) {
+          details.push(
+            `Also checked off ${cascaded.length} ${cascaded.length === 1 ? 'subtask' : 'subtasks'}`,
+          );
+        }
+        showToast({
+          id: 'tasks-check-off',
+          message: `Checked off ${task.ref}`,
+          detail: details.length > 0 ? details.join(' · ') : undefined,
+          action: {
+            label: 'Undo',
+            run: () => {
+              void toggleDone
+                .mutateAsync({
+                  task: result,
+                  done: false,
+                  restoreSubtaskIDs: cascaded.length > 0 ? cascaded : undefined,
+                  skipIfMatch: true,
+                })
+                .then(
+                  () => {
+                    if (options?.keepFocus) {
+                      selection.setSingle(task.id);
+                      focusTaskElement(task.id);
+                    }
+                  },
+                  (err) => {
+                    showToast({
+                      message: 'Could not undo check-off',
+                      detail: err instanceof Error ? err.message : undefined,
+                      tone: 'error',
+                    });
+                  },
+                );
             },
-          });
-        },
-        (err) => {
-          showToast({
-            message: nextDone ? 'Could not check off task' : 'Could not uncheck task',
-            detail: err instanceof Error ? err.message : undefined,
-            tone: 'error',
-          });
-        },
-      );
+          },
+        });
+        return true;
+      } catch (err) {
+        showToast({
+          message: nextDone ? 'Could not check off task' : 'Could not uncheck task',
+          detail: err instanceof Error ? err.message : undefined,
+          tone: 'error',
+        });
+        return false;
+      }
     },
     [selection, today, toggleDone],
   );
