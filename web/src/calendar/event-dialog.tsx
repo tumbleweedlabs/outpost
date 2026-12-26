@@ -18,6 +18,7 @@ import { PHONE_OVERLAY_CLASSES, usePhoneNativeDialog } from '../components/ui/us
 import { useIsPhone } from '../lib/phone';
 import { createPhoneCreateBaseline, resolveEventDialogBackAction } from './event-back-action';
 import { LocationAutocomplete, type LocationAutocompleteHandle } from './location-autocomplete';
+import { appendDismissedTitleLocationKey, mergeDismissedTitleLocationKeys } from './location-logic';
 import { QuickEventForm, type CreateDraft } from './quick-create';
 import { TitleLocationChip } from './title-location-chip';
 import { wallTime } from './quick-time';
@@ -607,6 +608,12 @@ export function EventDialog({ selection, createTime, createDetails, timeChange, 
     }
   ));
   const [snapshot, setSnapshot] = useState<EventDocument | undefined>(() => restoredDraft?.snapshot);
+  const [dismissedTitleLocations, setDismissedTitleLocations] = useState<string[]>(() =>
+    mergeDismissedTitleLocationKeys(
+      restoredDraft?.dismissedTitleLocations,
+      createDetails?.dismissedTitleLocations,
+    ),
+  );
   // The popover's short edit form, in the viewer's clock times like the grid.
   const [quick, setQuick] = useState<{ draft: CreateDraft; before: CreateDraft } | undefined>(() => restoredDraft?.quick);
   const [original, setOriginal] = useState<Draft | undefined>(() => (
@@ -780,8 +787,9 @@ export function EventDialog({ selection, createTime, createDetails, timeChange, 
       quick,
       createTime,
       createDetails,
+      dismissedTitleLocations,
     }));
-  }, [userID, selection, mode, pending, draft, original, newBaseline, snapshot, scope, quick, createTime, createDetails]);
+  }, [userID, selection, mode, pending, draft, original, newBaseline, snapshot, scope, quick, createTime, createDetails, dismissedTitleLocations]);
 
   const closeProgrammatically = useCallback((element: HTMLDialogElement) => {
     if (!element.open) return;
@@ -1009,6 +1017,7 @@ export function EventDialog({ selection, createTime, createDetails, timeChange, 
     const allDay = range.start.length === 10;
     const draft: CreateDraft = {
       day, allDay, summary: source.summary, location: source.location ?? '', calendar_id: source.calendar_id,
+      ...(dismissedTitleLocations.length ? { dismissedTitleLocations } : {}),
       start: allDay ? 9 * 60 : Math.round(wallMinutes(range.start)),
       end: allDay ? 10 * 60 : range.end.slice(0, 10) > day ? 1440 : Math.round(wallMinutes(range.end)),
     };
@@ -1645,6 +1654,11 @@ export function EventDialog({ selection, createTime, createDetails, timeChange, 
       onMore={() => {
         rememberedTimedRef.current = undefined;
         setTimingError(undefined);
+        if (quick.draft.dismissedTitleLocations?.length) {
+          setDismissedTitleLocations((cur) =>
+            mergeDismissedTitleLocationKeys(cur, quick.draft.dismissedTitleLocations),
+          );
+        }
         setDraft(quickDraft());
         setMode('edit');
       }} />
@@ -2269,10 +2283,17 @@ export function EventDialog({ selection, createTime, createDetails, timeChange, 
                   calendarId={draft.calendar_id}
                   seededTitle={seedTitle}
                   seededSuggestion={seedLocationSuggestion}
+                  dismissedKeys={dismissedTitleLocations}
                   disabled={pending}
                   onAccept={(place) => {
                     update('location', place);
                     locationInput.current?.focusAndSuggest(place);
+                  }}
+                  onDismissKey={(key) => {
+                    setDismissedTitleLocations((cur) => appendDismissedTitleLocationKey(cur, key));
+                  }}
+                  onAfterDismiss={() => {
+                    titleInput.current?.focus();
                   }}
                 />
                 {(!scoped || scope !== 'occurrence') && calendarField}

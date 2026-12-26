@@ -46,9 +46,11 @@ export interface LocationAutocompleteController {
   subscribe: (listener: () => void) => () => void;
   openWithQuery: (query: string, calendarId?: string) => void;
   onInputChange: (query: string, calendarId?: string) => void;
-  selectItem: (item: CalendarLocationSuggestion) => Promise<string | null>;
+  selectItem: (
+    item: CalendarLocationSuggestion,
+    onImmediateValue?: (value: string) => void,
+  ) => Promise<string | null>;
   moveHighlight: (delta: 1 | -1) => void;
-  setActiveIndex: (index: number) => void;
   close: () => void;
   dispose: () => void;
 }
@@ -90,6 +92,7 @@ export function createLocationAutocompleteController(options?: {
 
   let requestSeq = 0;
   let retrieveSeq = 0;
+  let retrieveInFlight = false;
   let timer: ReturnType<typeof setTimeout> | null = null;
   let suggestAbort: AbortController | null = null;
   let retrieveAbort: AbortController | null = null;
@@ -120,6 +123,12 @@ export function createLocationAutocompleteController(options?: {
     if (retrieveAbort) {
       retrieveAbort.abort();
       retrieveAbort = null;
+    }
+    if (retrieveInFlight) {
+      retrieveInFlight = false;
+      // Rotate session token whenever an in-flight retrieve is cancelled so the
+      // next search never reuses a consumed billed session token.
+      session.rotate();
     }
     retrieveSeq += 1;
   };
@@ -162,8 +171,15 @@ export function createLocationAutocompleteController(options?: {
       })
       .catch(() => {
         if (seq !== requestSeq || abort.signal.aborted) return;
+        // Clear stale results on failure so mismatched entries cannot stay open/pickable.
         patchState({
           loading: false,
+          open: false,
+          items: [],
+          activeIndex: -1,
+          outsideEnabled: false,
+          outsideRateLimited: false,
+          providerAttribution: null,
         });
       });
   };
@@ -180,47 +196,61 @@ export function createLocationAutocompleteController(options?: {
       cancelRetrieve();
       cancelSuggest();
       session.onQueryChange(query);
-      if (state.retrieving) {
-        patchState({ retrieving: false });
-      }
+      patchState({
+        retrieving: false,
+        activeIndex: -1,
+      });
       runSuggest(query, calendarId);
     },
     onInputChange(query, calendarId) {
       cancelRetrieve();
       cancelSuggest();
       session.onQueryChange(query);
-      if (state.retrieving) {
-        patchState({ retrieving: false });
-      }
+      // Immediately clear keyboard highlight on input change so Enter while
+      // debouncing/loading never selects a stale option from the prior query.
+      patchState({
+        retrieving: false,
+        activeIndex: -1,
+      });
       timer = setTimeout(() => {
         timer = null;
         runSuggest(query, calendarId);
       }, debounceMs);
     },
-    async selectItem(item) {
+    async selectItem(item, onImmediateValue) {
       cancelSuggest();
       cancelRetrieve();
 
+      const immediateValue = resolveDirectSuggestionValue(item) || item.label;
+
       if (!item.retrieve) {
-        const value = resolveDirectSuggestionValue(item);
         session.rotate();
         patchState({
           open: false,
           loading: false,
           retrieving: false,
+          items: [],
           activeIndex: -1,
         });
-        return value;
+        onImmediateValue?.(immediateValue);
+        return immediateValue;
       }
+
+      // Immediately apply the picked place display value so blurring, tabbing,
+      // or clicking Save while retrieve is still in flight never reverts to the
+      // user's partial typed prefix (e.g. "Tam").
+      onImmediateValue?.(immediateValue);
 
       const seq = retrieveSeq;
       const abort = new AbortController();
       retrieveAbort = abort;
+      retrieveInFlight = true;
       const tokenToEcho = item.retrieve.session_token || session.current();
       patchState({
         open: true,
         loading: false,
         retrieving: true,
+        items: [],
         activeIndex: -1,
       });
 
@@ -236,24 +266,30 @@ export function createLocationAutocompleteController(options?: {
         if (seq !== retrieveSeq || abort.signal.aborted) {
           return null;
         }
+        retrieveInFlight = false;
+        retrieveAbort = null;
         session.rotate();
         patchState({
           open: false,
           retrieving: false,
+          items: [],
           activeIndex: -1,
         });
-        return resolved.value?.trim() || resolveDirectSuggestionValue(item) || item.label;
+        return resolved.value?.trim() || immediateValue;
       } catch {
         if (seq !== retrieveSeq || abort.signal.aborted) {
           return null;
         }
+        retrieveInFlight = false;
+        retrieveAbort = null;
         session.rotate();
         patchState({
           open: false,
           retrieving: false,
+          items: [],
           activeIndex: -1,
         });
-        return resolveDirectSuggestionValue(item) || item.label;
+        return immediateValue;
       }
     },
     moveHighlight(delta) {
@@ -268,18 +304,17 @@ export function createLocationAutocompleteController(options?: {
       }
       patchState({ open: true, activeIndex: next });
     },
-    setActiveIndex(index) {
-      if (index === state.activeIndex) return;
-      patchState({ activeIndex: index });
-    },
     close() {
-      cancelRetrieve();
+      // Closing the popup (blur / Escape / outside click) cancels pending
+      // suggestions and clears cached items so reopening always queries fresh,
+      // while intentionally allowing an in-flight two-step retrieve to finish
+      // upgrading the already-selected place in the background.
       cancelSuggest();
-      if (!state.open && !state.loading && !state.retrieving && state.activeIndex === -1) return;
+      if (!state.open && !state.loading && state.items.length === 0 && state.activeIndex === -1) return;
       patchState({
         open: false,
         loading: false,
-        retrieving: false,
+        items: [],
         activeIndex: -1,
       });
     },
@@ -308,7 +343,6 @@ export function LocationAutocompleteDropdown({
   retrieving,
   outsideEnabled,
   providerAttribution,
-  onHighlight,
   onSelect,
 }: {
   listboxId: string;
@@ -317,7 +351,6 @@ export function LocationAutocompleteDropdown({
   retrieving: boolean;
   outsideEnabled: boolean;
   providerAttribution: CalendarLocationAttribution | null;
-  onHighlight: (index: number) => void;
   onSelect: (item: CalendarLocationSuggestion) => void;
 }) {
   const groups = groupLocationSuggestions(items);
@@ -370,7 +403,6 @@ export function LocationAutocompleteDropdown({
                       onPointerDown={(event) => {
                         event.preventDefault();
                       }}
-                      onMouseEnter={() => onHighlight(flatIndex)}
                       onClick={() => onSelect(item)}
                     >
                       <SuggestionIcon source={item.source} />
@@ -411,6 +443,9 @@ export function LocationAutocompleteDropdown({
  *   inserting ONLY clean formatted street address) and past Calendar events first.
  * - Optional outside results when enabled by Admin + User, with client session
  *   token + two-step retrieve for Google Places / Mapbox and subtle attribution footer.
+ * - Never queries outside providers on passive focus of a pre-filled location;
+ *   only queries empty-focus (local only), active typing, ArrowDown/ArrowUp, or
+ *   explicit Title-to-location chip acceptance.
  * - Renders suggestions in a top-layer `popover="manual"` so popovers and dialogs
  *   never clip the dropdown or mistake option clicks for outside click-aways.
  */
@@ -447,6 +482,8 @@ export function LocationAutocomplete({
   const popoverRef = useRef<HTMLDivElement>(null);
   const pointerInPopoverRef = useRef(false);
   const skipNextFocusOpenRef = useRef(false);
+  const onChangeRef = useRef(onChange);
+  onChangeRef.current = onChange;
   const controllerRef = useRef<LocationAutocompleteController | null>(null);
   if (!controllerRef.current) {
     controllerRef.current = createLocationAutocompleteController();
@@ -488,8 +525,9 @@ export function LocationAutocomplete({
 
   const state = controller.getState();
   const showDropdown = !disabled && state.open && (state.items.length > 0 || state.retrieving);
+  const hasListbox = showDropdown && !state.retrieving && state.items.length > 0;
   const activeOptionId =
-    showDropdown && state.activeIndex >= 0 && state.activeIndex < state.items.length
+    hasListbox && state.activeIndex >= 0 && state.activeIndex < state.items.length
       ? `${listboxId}-opt-${state.activeIndex}`
       : undefined;
 
@@ -500,7 +538,7 @@ export function LocationAutocomplete({
     const rect = input.getBoundingClientRect();
     const gap = 4;
     const pad = 8;
-    const maxHeight = 240;
+    const maxHeight = 260;
     const spaceBelow = window.innerHeight - rect.bottom - gap - pad;
     const spaceAbove = rect.top - gap - pad;
     const flipAbove = spaceBelow < 160 && spaceAbove > spaceBelow;
@@ -561,12 +599,16 @@ export function LocationAutocomplete({
 
   const handleSelect = useCallback(
     async (item: CalendarLocationSuggestion) => {
-      const resolved = await controller.selectItem(item);
-      if (resolved !== null) {
-        onChange(resolved);
+      let appliedImmediate: string | undefined;
+      const resolved = await controller.selectItem(item, (immediate) => {
+        appliedImmediate = immediate;
+        onChangeRef.current(immediate);
+      });
+      if (resolved !== null && resolved !== appliedImmediate) {
+        onChangeRef.current(resolved);
       }
     },
-    [controller, onChange],
+    [controller],
   );
 
   return (
@@ -594,7 +636,7 @@ export function LocationAutocomplete({
           role="combobox"
           aria-autocomplete="list"
           aria-expanded={showDropdown}
-          aria-controls={showDropdown ? listboxId : undefined}
+          aria-controls={hasListbox ? listboxId : undefined}
           aria-activedescendant={activeOptionId}
           autoComplete="off"
           spellCheck={false}
@@ -604,7 +646,12 @@ export function LocationAutocomplete({
           data-testid={testID}
           onFocus={() => {
             if (disabled || skipNextFocusOpenRef.current) return;
-            controller.openWithQuery(value, calendarId);
+            // Privacy guard: only query local suggestions on focus when the field
+            // is empty (server never dials outside providers for empty `q`).
+            // Pre-filled addresses (e.g. a Contact's home address or an existing
+            // event's location) never trigger automatic lookups on focus.
+            if (value.trim() !== '') return;
+            controller.openWithQuery('', calendarId);
           }}
           onChange={(event) => {
             const next = event.currentTarget.value;
@@ -615,7 +662,7 @@ export function LocationAutocomplete({
             if (event.nativeEvent.isComposing) return;
             if (event.key === 'ArrowDown') {
               event.preventDefault();
-              if (!showDropdown && state.items.length === 0) {
+              if (!showDropdown || state.items.length === 0) {
                 controller.openWithQuery(value, calendarId);
               } else {
                 controller.moveHighlight(1);
@@ -624,14 +671,14 @@ export function LocationAutocomplete({
             }
             if (event.key === 'ArrowUp') {
               event.preventDefault();
-              if (!showDropdown && state.items.length === 0) {
+              if (!showDropdown || state.items.length === 0) {
                 controller.openWithQuery(value, calendarId);
               } else {
                 controller.moveHighlight(-1);
               }
               return;
             }
-            if (event.key === 'Enter' && showDropdown && state.activeIndex >= 0) {
+            if (event.key === 'Enter' && hasListbox && state.activeIndex >= 0) {
               const target = state.items[state.activeIndex];
               if (target) {
                 event.preventDefault();
@@ -659,7 +706,7 @@ export function LocationAutocomplete({
           <button
             type="button"
             className="calendar-location-clear"
-            aria-label="Clear address"
+            aria-label="Clear location"
             data-testid={`${testID}-clear`}
             onClick={() => {
               onChange('');
@@ -701,7 +748,6 @@ export function LocationAutocomplete({
             retrieving={state.retrieving}
             outsideEnabled={state.outsideEnabled}
             providerAttribution={state.providerAttribution}
-            onHighlight={(idx) => controller.setActiveIndex(idx)}
             onSelect={(item) => void handleSelect(item)}
           />
         )}

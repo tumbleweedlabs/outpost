@@ -926,6 +926,9 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
       createDetails: {
         summary: draft.summary,
         location: draft.location ?? '',
+        ...(draft.dismissedTitleLocations?.length
+          ? { dismissedTitleLocations: draft.dismissedTitleLocations }
+          : {}),
         calendar_id: draft.calendar_id,
         allDay: draft.allDay,
       },

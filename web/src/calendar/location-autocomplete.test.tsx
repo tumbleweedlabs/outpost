@@ -212,6 +212,119 @@ describe('LocationAutocompleteController', () => {
     controller.close();
     expect(controller.getState().open).toBe(false);
     expect(controller.getState().activeIndex).toBe(-1);
+    expect(controller.getState().items).toEqual([]);
+
+    controller.dispose();
+  });
+
+  it('applies immediate value on two-step retrieve pick, survives blur/close during retrieve, and rotates token if retrieve is cancelled by typing', async () => {
+    vi.useFakeTimers();
+    const tokens = [
+      'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+      'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+      'cccccccc-cccc-4ccc-8ccc-cccccccccccc',
+    ];
+    let tokenIdx = 0;
+    const seenTokens: string[] = [];
+    let resolveRetrieve1!: (res: CalendarLocationRetrieveResponse) => void;
+    let resolveRetrieve2!: (res: CalendarLocationRetrieveResponse) => void;
+    let retrieveCall = 0;
+
+    const googleItem: CalendarLocationSuggestion = {
+      source: 'outside',
+      value: 'Tamarind Tree',
+      label: 'Tamarind Tree',
+      subtitle: '1036 S Jackson St, Seattle, WA',
+      retrieve: {
+        provider: 'google_places',
+        place_id: 'ChIJ_tamarind',
+        session_token: tokens[0]!,
+      },
+    };
+
+    const controller = createLocationAutocompleteController({
+      debounceMs: 100,
+      generateToken: () => tokens[tokenIdx++]!,
+      suggest: async (params) => {
+        if (params.sessionToken) seenTokens.push(params.sessionToken);
+        return {
+          items: [googleItem],
+          outside_enabled: true,
+          provider_attribution: { provider: 'google_places', label: 'Suggestions from Google' },
+        };
+      },
+      retrieve: () =>
+        new Promise<CalendarLocationRetrieveResponse>((resolve) => {
+          retrieveCall += 1;
+          if (retrieveCall === 1) resolveRetrieve1 = resolve;
+          else resolveRetrieve2 = resolve;
+        }),
+    });
+
+    controller.onInputChange('Tam');
+    await vi.advanceTimersByTimeAsync(100);
+    expect(seenTokens.at(-1)).toBe(tokens[0]);
+
+    // 1. Immediate value applied before retrieve resolves; closing (blur) does NOT cancel in-flight retrieve.
+    const immediateValues: string[] = [];
+    const pickPromise = controller.selectItem(googleItem, (val) => immediateValues.push(val));
+    expect(immediateValues).toEqual(['Tamarind Tree']);
+    controller.close();
+    expect(controller.getState().open).toBe(false);
+
+    resolveRetrieve1({
+      value: 'Tamarind Tree, 1036 S Jackson St, Seattle, WA 98104',
+      label: 'Tamarind Tree',
+    });
+    expect(await pickPromise).toBe('Tamarind Tree, 1036 S Jackson St, Seattle, WA 98104');
+
+    // 2. Starting a second retrieve and then actively typing cancels retrieve AND rotates session_token.
+    controller.onInputChange('Can');
+    await vi.advanceTimersByTimeAsync(100);
+    expect(seenTokens.at(-1)).toBe(tokens[1]);
+
+    const cancelledPick = controller.selectItem({
+      ...googleItem,
+      retrieve: { provider: 'google_places', place_id: 'ChIJ_canlis', session_token: tokens[1]! },
+    });
+    controller.onInputChange('Canlis');
+    resolveRetrieve2({ value: 'Stale Retrieve', label: 'Stale Retrieve' });
+    expect(await cancelledPick).toBeNull();
+
+    await vi.advanceTimersByTimeAsync(100);
+    expect(seenTokens.at(-1)).toBe(tokens[2]);
+
+    controller.dispose();
+  });
+
+  it('resets activeIndex on input change and clears stale items on failed lookup', async () => {
+    vi.useFakeTimers();
+    let shouldFail = false;
+    const controller = createLocationAutocompleteController({
+      debounceMs: 100,
+      suggest: async () => {
+        if (shouldFail) throw new Error('network error');
+        return {
+          items: [{ source: 'past_event', value: 'Cafe Vita', label: 'Cafe Vita' }],
+          outside_enabled: false,
+        };
+      },
+    });
+
+    controller.openWithQuery('Cafe');
+    await Promise.resolve();
+    controller.moveHighlight(1);
+    expect(controller.getState().activeIndex).toBe(0);
+
+    // Typing resets keyboard highlight immediately so Enter cannot select a stale item.
+    shouldFail = true;
+    controller.onInputChange('Cafe X');
+    expect(controller.getState().activeIndex).toBe(-1);
+
+    // Failed lookup clears stale items and closes dropdown.
+    await vi.advanceTimersByTimeAsync(100);
+    expect(controller.getState().items).toEqual([]);
+    expect(controller.getState().open).toBe(false);
 
     controller.dispose();
   });
@@ -247,7 +360,6 @@ describe('LocationAutocompleteDropdown markup', () => {
         retrieving={false}
         outsideEnabled
         providerAttribution={{ provider: 'photon_self_hosted', label: 'Suggestions from Photon' }}
-        onHighlight={() => {}}
         onSelect={() => {}}
       />,
     );
@@ -277,7 +389,6 @@ describe('LocationAutocompleteDropdown markup', () => {
         retrieving={false}
         outsideEnabled={false}
         providerAttribution={null}
-        onHighlight={() => {}}
         onSelect={() => {}}
       />,
     );

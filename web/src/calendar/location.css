@@ -122,6 +122,16 @@
     color: var(--text-primary);
   }
 
+  :root[data-surface="phone"] .calendar-location-input-wrap > input {
+    padding-inline-end: 2.5rem;
+  }
+
+  :root[data-surface="phone"] .calendar-location-clear {
+    inline-size: 2.25rem;
+    block-size: 2.25rem;
+    inset-inline-end: 0.125rem;
+  }
+
   .calendar-location-popover[popover] {
     position: fixed;
     inset: auto;
@@ -138,7 +148,8 @@
   }
 
   .calendar-location-dropdown {
-    @apply grid overflow-hidden;
+    @apply flex flex-col overflow-hidden;
+    max-block-size: var(--location-popover-max-height, 15rem);
     border-radius: var(--overlay-radius, 0.5rem);
     border: 1px solid var(--overlay-border);
     background: var(--bg-elevated);
@@ -155,8 +166,9 @@
   }
 
   .calendar-location-listbox {
-    @apply grid gap-0.5 overflow-y-auto p-1;
-    max-block-size: var(--location-popover-max-height, 15rem);
+    @apply flex flex-col gap-0.5 overflow-y-auto p-1;
+    flex: 1 1 auto;
+    min-block-size: 0;
     overscroll-behavior: contain;
   }
 
@@ -225,7 +237,7 @@
   }
 
   .calendar-location-attribution {
-    @apply flex items-center justify-between gap-2 px-2.5 py-1.5 text-[0.6875rem];
+    @apply flex flex-none items-center justify-between gap-2 px-2.5 py-1.5 text-[0.6875rem];
     border-block-start: 1px solid var(--border-hairline);
     background: var(--bg-subtle);
     color: var(--text-muted);

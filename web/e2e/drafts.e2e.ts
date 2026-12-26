@@ -123,7 +123,7 @@ test.describe('Cross-Pillar draft preservation and Rail indicator dots', () => {
     const restoredEvent = page.getByRole('dialog', { name: 'Event options' });
     await expect(restoredEvent).toBeVisible();
     await expect(restoredEvent.getByLabel('Event title')).toHaveValue('Design review');
-    await expect(restoredEvent.getByLabel('Location')).toHaveValue('Studio North');
+    await expect(restoredEvent.getByLabel('Location', { exact: true })).toHaveValue('Studio North');
     // Save the Calendar event -> dot clears automatically!
     await restoredEvent.getByRole('button', { name: 'Save event', exact: true }).click();
     await expect(restoredEvent).toHaveCount(0);

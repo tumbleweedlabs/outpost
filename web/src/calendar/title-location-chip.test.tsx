@@ -137,6 +137,49 @@ describe('TitleLocationController', () => {
 
     controller.dispose();
   });
+
+  it('clears stale chip immediately when title changes during debounce and respects externally persisted dismissed keys', async () => {
+    vi.useFakeTimers();
+    const controller = createTitleLocationController({
+      debounceMs: 150,
+      extract: async ({ title }) => {
+        if (title.includes('Tamarind Tree')) return { matched: true, location: 'Tamarind Tree' };
+        if (title.includes('Victrola')) return { matched: true, location: 'Victrola' };
+        return { matched: false };
+      },
+    });
+
+    controller.sync({ title: 'Lunch at Tamarind Tree', location: '' });
+    await vi.advanceTimersByTimeAsync(150);
+    expect(controller.getState().suggestion).toBe('Tamarind Tree');
+
+    // Editing title immediately clears the previous chip so accept/dismiss cannot act on the stale title.
+    controller.sync({ title: 'Team sync', location: '' });
+    expect(controller.getState().suggestion).toBeNull();
+    expect(controller.accept()).toBeNull();
+    expect(controller.dismiss()).toBeNull();
+
+    // Dismissing returns a portable key that stays suppressed in a brand-new controller (e.g. Quick-create -> More options).
+    controller.sync({ title: 'Coffee @ Victrola', location: '' });
+    await vi.advanceTimersByTimeAsync(150);
+    const dismissedKey = controller.dismiss();
+    expect(dismissedKey).toBeTruthy();
+
+    const expandedController = createTitleLocationController({
+      debounceMs: 100,
+      extract: async () => ({ matched: true, location: 'Victrola' }),
+    });
+    expandedController.sync({
+      title: 'Coffee @ Victrola',
+      location: '',
+      dismissedKeys: [dismissedKey!],
+    });
+    await vi.advanceTimersByTimeAsync(150);
+    expect(expandedController.getState().suggestion).toBeNull();
+
+    controller.dispose();
+    expandedController.dispose();
+  });
 });
 
 describe('TitleLocationChipView markup', () => {

@@ -5,6 +5,7 @@ import {
   createTitleChipDismissalState,
   dismissTitleLocationSuggestion,
   isTitleLocationDismissed,
+  titleLocationDismissalKey,
   type TitleChipDismissalState,
 } from './location-logic';
 import './location.css';
@@ -17,10 +18,13 @@ export interface TitleLocationSyncInput {
   calendarId?: string;
   seededTitle?: string;
   seededSuggestion?: string;
+  /** Draft-persisted dismissed `(title, place)` keys carried across editor transitions. */
+  dismissedKeys?: readonly string[];
 }
 
 export interface TitleLocationState {
   suggestion: string | null;
+  suggestionTitle: string | null;
 }
 
 export interface TitleLocationController {
@@ -28,7 +32,7 @@ export interface TitleLocationController {
   subscribe: (listener: () => void) => () => void;
   sync: (input: TitleLocationSyncInput) => void;
   accept: () => string | null;
-  dismiss: () => void;
+  dismiss: () => string | null;
   dispose: () => void;
 }
 
@@ -46,8 +50,9 @@ export function createTitleLocationController(options?: {
   const debounceMs = options?.debounceMs ?? DEFAULT_DEBOUNCE_MS;
   const extract = options?.extract ?? extractCalendarTitleLocation;
 
-  let state: TitleLocationState = { suggestion: null };
-  let dismissed: TitleChipDismissalState = createTitleChipDismissalState();
+  let state: TitleLocationState = { suggestion: null, suggestionTitle: null };
+  let localDismissed: TitleChipDismissalState = createTitleChipDismissalState();
+  let externalDismissed: TitleChipDismissalState = createTitleChipDismissalState();
   let currentTitle = '';
   let lastFetchedKey = '';
   let requestSeq = 0;
@@ -59,11 +64,15 @@ export function createTitleLocationController(options?: {
     for (const listener of listeners) listener();
   };
 
-  const setSuggestion = (next: string | null) => {
-    if (state.suggestion === next) return;
-    state = { suggestion: next };
+  const setSuggestion = (next: string | null, forTitle: string | null = null) => {
+    if (state.suggestion === next && state.suggestionTitle === forTitle) return;
+    state = { suggestion: next, suggestionTitle: next ? forTitle : null };
     emit();
   };
+
+  const isDismissed = (title: string, place: string): boolean =>
+    isTitleLocationDismissed(localDismissed, title, place)
+    || isTitleLocationDismissed(externalDismissed, title, place);
 
   const cancelInFlight = () => {
     if (timer !== null) {
@@ -88,7 +97,9 @@ export function createTitleLocationController(options?: {
     sync(input) {
       const trimmedLocation = input.location.trim();
       const trimmedTitle = normalizeTitle(input.title);
+      const titleChanged = trimmedTitle !== currentTitle;
       currentTitle = trimmedTitle;
+      externalDismissed = createTitleChipDismissalState(input.dismissedKeys);
 
       // Never suggest or fetch when Location already has text, or when title is empty.
       if (trimmedLocation !== '' || trimmedTitle === '') {
@@ -98,6 +109,12 @@ export function createTitleLocationController(options?: {
         return;
       }
 
+      // Immediately clear any stale chip from an earlier title so accepting or
+      // dismissing during debounce never applies or records against the wrong title.
+      if (titleChanged && state.suggestionTitle !== trimmedTitle) {
+        setSuggestion(null);
+      }
+
       // Mail -> "Add to calendar" subject-inferred suggestion shows immediately
       // while the title still matches the seeded subject.
       const seededTitle = input.seededTitle ? normalizeTitle(input.seededTitle) : '';
@@ -105,17 +122,17 @@ export function createTitleLocationController(options?: {
       if (seededPlace !== '' && seededTitle !== '' && trimmedTitle === seededTitle) {
         cancelInFlight();
         lastFetchedKey = `seed:${trimmedTitle}`;
-        if (isTitleLocationDismissed(dismissed, trimmedTitle, seededPlace)) {
+        if (isDismissed(trimmedTitle, seededPlace)) {
           setSuggestion(null);
         } else {
-          setSuggestion(seededPlace);
+          setSuggestion(seededPlace, trimmedTitle);
         }
         return;
       }
 
       const fetchKey = `${input.calendarId ?? ''}\0${trimmedTitle}`;
       if (fetchKey === lastFetchedKey) {
-        if (state.suggestion && isTitleLocationDismissed(dismissed, trimmedTitle, state.suggestion)) {
+        if (state.suggestion && isDismissed(trimmedTitle, state.suggestion)) {
           setSuggestion(null);
         }
         return;
@@ -131,13 +148,13 @@ export function createTitleLocationController(options?: {
         abortController = controller;
         void extract({ title: trimmedTitle, calendarId: input.calendarId }, controller.signal)
           .then((res) => {
-            if (seq !== requestSeq || controller.signal.aborted) return;
+            if (seq !== requestSeq || controller.signal.aborted || trimmedTitle !== currentTitle) return;
             const place = res.matched ? res.location?.trim() ?? '' : '';
-            if (place === '' || isTitleLocationDismissed(dismissed, trimmedTitle, place)) {
+            if (place === '' || isDismissed(trimmedTitle, place)) {
               setSuggestion(null);
               return;
             }
-            setSuggestion(place);
+            setSuggestion(place, trimmedTitle);
           })
           .catch(() => {
             if (seq !== requestSeq || controller.signal.aborted) return;
@@ -146,18 +163,20 @@ export function createTitleLocationController(options?: {
       }, debounceMs);
     },
     accept() {
-      const place = state.suggestion;
-      if (!place) return null;
+      const { suggestion: place, suggestionTitle } = state;
+      if (!place || suggestionTitle !== currentTitle) return null;
       cancelInFlight();
       setSuggestion(null);
       return place;
     },
     dismiss() {
-      const place = state.suggestion;
-      if (!place) return;
-      dismissed = dismissTitleLocationSuggestion(dismissed, currentTitle, place);
+      const { suggestion: place, suggestionTitle } = state;
+      if (!place || !suggestionTitle || suggestionTitle !== currentTitle) return null;
+      localDismissed = dismissTitleLocationSuggestion(localDismissed, suggestionTitle, place);
+      const key = titleLocationDismissalKey(suggestionTitle, place);
       cancelInFlight();
       setSuggestion(null);
+      return key;
     },
     dispose() {
       cancelInFlight();
@@ -221,16 +240,23 @@ export function TitleLocationChip({
   calendarId,
   seededTitle,
   seededSuggestion,
+  dismissedKeys,
   disabled = false,
   onAccept,
+  onDismissKey,
+  onAfterDismiss,
 }: {
   title: string;
   location: string;
   calendarId?: string;
   seededTitle?: string;
   seededSuggestion?: string;
+  dismissedKeys?: readonly string[];
   disabled?: boolean;
   onAccept: (place: string) => void;
+  onDismissKey?: (key: string) => void;
+  /** Called after dismissing so focus can move cleanly back to the title input. */
+  onAfterDismiss?: () => void;
 }) {
   const controllerRef = useRef<TitleLocationController | null>(null);
   if (!controllerRef.current) {
@@ -248,8 +274,8 @@ export function TitleLocationChip({
   }, [controller]);
 
   useEffect(() => {
-    controller.sync({ title, location, calendarId, seededTitle, seededSuggestion });
-  }, [controller, title, location, calendarId, seededTitle, seededSuggestion]);
+    controller.sync({ title, location, calendarId, seededTitle, seededSuggestion, dismissedKeys });
+  }, [controller, title, location, calendarId, seededTitle, seededSuggestion, dismissedKeys]);
 
   const place = controller.getState().suggestion;
   if (!place || location.trim() !== '') return null;
@@ -262,7 +288,11 @@ export function TitleLocationChip({
         const accepted = controller.accept();
         if (accepted) onAccept(accepted);
       }}
-      onDismiss={() => controller.dismiss()}
+      onDismiss={() => {
+        const key = controller.dismiss();
+        if (key) onDismissKey?.(key);
+        onAfterDismiss?.();
+      }}
     />
   );
 }

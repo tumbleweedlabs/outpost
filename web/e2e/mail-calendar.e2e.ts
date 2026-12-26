@@ -908,7 +908,7 @@ test('infers date/time, conferencing and fallback links, and labeled location on
   await expect(dialog.getByTestId('calendar-event-end-time')).toHaveAttribute('data-value', '08:30');
   await expect(dialog.getByLabel('Event time zone')).toHaveAttribute('aria-description', 'America/Los_Angeles');
   await expect(dialog.getByLabel('URL', { exact: true })).toHaveValue('https://us02web.zoom.us/j/81234567890');
-  await expect(dialog.getByLabel('Location')).toHaveValue('Building 2, Room 305');
+  await expect(dialog.getByLabel('Location', { exact: true })).toHaveValue('Building 2, Room 305');
   await expect(dialog.getByLabel('Description')).toHaveValue('');
   await expect(dialog.getByRole('combobox', { name: 'Add attendee' })).toHaveValue('');
 
@@ -1107,7 +1107,7 @@ test('Mail Add to calendar shows opt-in subject location chip when body has no L
 
   await expect(page).toHaveURL(/\/calendar/);
   await expect(dialog).toBeVisible();
-  await expect(dialog.getByLabel('Location')).toHaveValue('Building 2, Room 305');
+  await expect(dialog.getByLabel('Location', { exact: true })).toHaveValue('Building 2, Room 305');
   await expect(dialog.getByTestId('calendar-title-location-chip')).toHaveCount(0);
   await dialog.getByRole('button', { name: 'Cancel', exact: true }).click();
   await expect(dialog).toHaveCount(0);

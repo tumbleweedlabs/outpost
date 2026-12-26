@@ -8,6 +8,7 @@ import { useIsPhone } from '../lib/phone';
 import { formatDate, type CalendarResource, type TimeFormat } from './dates';
 import { isQuickCreateDirty } from './event-back-action';
 import { LocationAutocomplete, type LocationAutocompleteHandle } from './location-autocomplete';
+import { appendDismissedTitleLocationKey } from './location-logic';
 import { isShellNavigationEvent } from '../shell/chrome';
 import {
   applyQuickStartChange,
@@ -27,6 +28,8 @@ export type CreateDraft = {
   allDay: boolean;
   summary: string;
   location?: string;
+  /** Dismissed title-to-location keys carried forward when expanding to Full editor. */
+  dismissedTitleLocations?: string[];
   calendar_id: string;
 };
 
@@ -168,10 +171,17 @@ export function QuickEventForm({ draft, calendars, format, pending, error, label
           title={draft.summary}
           location={draft.location ?? ''}
           calendarId={draft.calendar_id}
+          dismissedKeys={draft.dismissedTitleLocations}
           disabled={pending}
           onAccept={(place) => {
             update({ location: place });
             locationRef.current?.focusAndSuggest(place);
+          }}
+          onDismissKey={(key) => {
+            update({ dismissedTitleLocations: appendDismissedTitleLocationKey(draft.dismissedTitleLocations, key) });
+          }}
+          onAfterDismiss={() => {
+            titleRef.current?.focus();
           }}
         />
         <LocationAutocomplete

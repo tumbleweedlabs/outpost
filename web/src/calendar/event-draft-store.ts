@@ -40,6 +40,7 @@ export type CalendarEventLinkedEmailDraft = {
 export type CalendarCreateDetails = {
   summary: string;
   location?: string;
+  dismissedTitleLocations?: string[];
   calendar_id: string;
   allDay: boolean;
 };
@@ -94,6 +95,8 @@ export interface CalendarEventDraftSession {
   createTime?: GridCreateTime;
   /** Original quick-create details if expanded from the time grid. */
   createDetails?: CalendarCreateDetails;
+  /** Dismissed title-to-location chip keys preserved across editor transitions and draft restores. */
+  dismissedTitleLocations?: string[];
   /** True when the User has unsaved edits differing from `baseline`. */
   dirty: boolean;
 }

@@ -182,7 +182,7 @@ test('shows local Contacts ADR (street-only insertion) and past Calendar locatio
   const quick = page.getByTestId('calendar-quick-create');
   await expect(quick).toBeVisible();
 
-  // Typing a title with a place shows the opt-in chip; dismissing never re-shows it for that title.
+  // Typing a title with a place shows the opt-in chip; dismissing focuses title cleanly and never re-shows for that title.
   const quickTitle = quick.getByLabel('Event title');
   await quickTitle.fill('Lunch at Tamarind Tree');
   const quickChip = quick.getByTestId('calendar-title-location-chip');
@@ -191,14 +191,34 @@ test('shows local Contacts ADR (street-only insertion) and past Calendar locatio
 
   await quick.getByTestId('calendar-title-location-dismiss').click();
   await expect(quickChip).toHaveCount(0);
+  await expect(quickTitle).toBeFocused();
 
-  // Re-entering the exact same title keeps the dismissed chip hidden.
-  await quickTitle.fill('Lunch at Tamarind Tree ');
+  // Prove dismissal persists across switching titles and returning to the dismissed title.
+  await quickTitle.fill('Coffee @ Victrola');
+  await expect(quickChip).toBeVisible();
+  await expect(quickChip).toContainText('Use "Victrola" as location?');
+
+  const backToDismissedResponse = page.waitForResponse(
+    (res) => res.url().includes('/api/v1/calendar/locations/from-title') && res.url().includes('Tamarind'),
+  );
   await quickTitle.fill('Lunch at Tamarind Tree');
+  await backToDismissedResponse;
   await expect(quickChip).toHaveCount(0);
 
-  // Typing a new place shows a fresh chip; accepting populates Location and immediately opens suggestions.
-  await quickTitle.fill('Coffee @ Victrola');
+  // Expanding Quick-create via "More options" preserves dismissed title suggestions into the Full editor.
+  await quick.getByRole('button', { name: 'More options', exact: true }).click();
+  await expect(quick).toHaveCount(0);
+  const expandedDialog = page.getByRole('dialog', { name: /New event|Event options/ });
+  await expect(expandedDialog).toBeVisible();
+  await expect(expandedDialog.getByLabel('Event title')).toHaveValue('Lunch at Tamarind Tree');
+  await expect(expandedDialog.getByTestId('calendar-title-location-chip')).toHaveCount(0);
+  await expandedDialog.getByRole('button', { name: 'Cancel', exact: true }).click();
+  await expect(expandedDialog).toHaveCount(0);
+
+  // Re-open Quick-create: accept chip -> populates Location and immediately opens suggestions.
+  await dayColumn.click({ position: { x: Math.round(box.width / 2), y: Math.round(box.height * (11 / 24)) } });
+  await expect(quick).toBeVisible();
+  await quick.getByLabel('Event title').fill('Coffee @ Victrola');
   await expect(quickChip).toBeVisible();
   await expect(quickChip).toContainText('Use "Victrola" as location?');
   await quick.getByTestId('calendar-title-location-accept').click();
@@ -460,10 +480,16 @@ test('supports two-step Google Places and Mapbox session-token retrieve and prov
     });
   });
 
+  let releaseGoogleRetrieve!: () => void;
+  const googleRetrieveGate = new Promise<void>((resolve) => {
+    releaseGoogleRetrieve = resolve;
+  });
+
   await page.route('**/api/v1/calendar/locations/retrieve', async (route) => {
     const body = route.request().postDataJSON() as { provider: string; place_id: string; session_token?: string };
     retrievePayloads.push(body);
     if (body.provider === 'google_places') {
+      await googleRetrieveGate;
       await route.fulfill({
         json: {
           value: 'Tamarind Tree, 1036 S Jackson St, Seattle, WA 98104',
@@ -501,14 +527,27 @@ test('supports two-step Google Places and Mapbox session-token retrieve and prov
   expect(firstSessionToken).toMatch(/^[A-Za-z0-9_-]{8,36}$/);
   expect(seenTokens.every((t) => t === firstSessionToken)).toBe(true);
 
-  // Pick Google Places option -> calls retrieve with the same session_token, inserts full formatted address.
+  // Pick Google Places option while retrieve is in flight:
+  // 1) Immediate display value populates right away (never stuck on "Tam" or "Tamarind")
+  // 2) Blurring away during retrieve keeps the picked place and still upgrades cleanly once retrieve finishes.
   await dropdown.getByTestId('calendar-location-option-outside').click();
+  await expect(locInput).toHaveValue('Tamarind Tree');
+  await dialog.getByLabel('Event title').focus();
+  await expect(locInput).toHaveValue('Tamarind Tree');
+
+  releaseGoogleRetrieve();
   await expect(locInput).toHaveValue('Tamarind Tree, 1036 S Jackson St, Seattle, WA 98104');
   expect(retrievePayloads[0]).toEqual({
     provider: 'google_places',
     place_id: 'ChIJ_google_tamarind',
     session_token: firstSessionToken,
   });
+
+  // Privacy guard: passively refocusing a pre-filled location must NOT trigger a new suggestions query.
+  const tokensBeforeRefocus = seenTokens.length;
+  await locInput.focus();
+  await expect(dropdown).toHaveCount(0);
+  expect(seenTokens.length).toBe(tokensBeforeRefocus);
 
   // Switch stub to Mapbox and start a new search -> session_token must have rotated!
   activeProvider = 'mapbox';
@@ -539,7 +578,40 @@ test('renders title chip and location dropdown cleanly across Inset, Hybrid, Fla
   await post(context, origin, '/auth/setup', admin);
   await seedLocalAddressAndPastEvent(context, origin);
 
-  const dialog = await openFullEventEditor(page, isoDateOffset(5));
+  // Stub outside suggestions with many rows so we also verify the attribution
+  // footer stays pinned inside the viewport on both desktop and phone.
+  await page.route('**/api/v1/calendar/locations/suggestions**', async (route) => {
+    await route.fulfill({
+      json: {
+        items: [
+          {
+            source: 'contact',
+            value: '742 Evergreen Terrace, Springfield, IL 62704',
+            label: '742 Evergreen Terrace, Springfield, IL 62704',
+            subtitle: 'Mom Mercer · Home',
+            contact_name: 'Mom Mercer',
+            address_label: 'Home',
+          },
+          {
+            source: 'past_event',
+            value: 'Victrola Coffee Roasters, 411 15th Ave E',
+            label: 'Victrola Coffee Roasters, 411 15th Ave E',
+          },
+          ...Array.from({ length: 8 }, (_, idx) => ({
+            source: 'outside' as const,
+            value: `Place ${idx + 1}, ${100 + idx} Main St, Seattle, WA`,
+            label: `Place ${idx + 1}`,
+            subtitle: `${100 + idx} Main St, Seattle, WA`,
+          })),
+        ],
+        outside_enabled: true,
+        provider_attribution: { provider: 'photon_public', label: 'Suggestions from Photon' },
+      },
+    });
+  });
+
+  const targetDay = isoDateOffset(5);
+  const dialog = await openFullEventEditor(page, targetDay);
   await dialog.getByLabel('Event title').fill('Lunch at Tamarind Tree');
   const chip = dialog.getByTestId('calendar-title-location-chip');
   await expect(chip).toBeVisible();
@@ -547,9 +619,11 @@ test('renders title chip and location dropdown cleanly across Inset, Hybrid, Fla
   const locInput = dialog.getByTestId('calendar-event-location');
   await locInput.click();
   const dropdown = page.getByTestId('calendar-location-dropdown');
+  const attribution = dropdown.getByTestId('calendar-location-attribution');
   await expect(dropdown).toBeVisible();
+  await expect(attribution).toBeVisible();
 
-  // Check Inset, Hybrid, and Flat in both Light and Dark modes.
+  // Check Inset, Hybrid, and Flat in both Light and Dark modes (Full editor).
   const chipRadii = new Set<string>();
   const dropdownBgByMode: Record<'light' | 'dark', Set<string>> = { light: new Set(), dark: new Set() };
 
@@ -564,11 +638,15 @@ test('renders title chip and location dropdown cleanly across Inset, Hybrid, Fla
       );
       await expect(chip).toBeVisible();
       await expect(dropdown).toBeVisible();
+      await expect(attribution).toBeVisible();
 
-      const chipBox = await chip.boundingBox();
-      const dropBox = await dropdown.boundingBox();
-      expect(chipBox && chipBox.width > 80 && chipBox.height >= 24).toBeTruthy();
-      expect(dropBox && dropBox.width >= 200 && dropBox.height >= 40).toBeTruthy();
+      const chipBox = (await chip.boundingBox())!;
+      const dropBox = (await dropdown.boundingBox())!;
+      const attrBox = (await attribution.boundingBox())!;
+      expect(chipBox.width > 80 && chipBox.height >= 24).toBeTruthy();
+      expect(dropBox.width >= 200 && dropBox.height >= 40).toBeTruthy();
+      expect(dropBox.y + dropBox.height).toBeLessThanOrEqual(900);
+      expect(attrBox.y + attrBox.height).toBeLessThanOrEqual(900);
 
       const styles = await page.evaluate(() => {
         const chipEl = document.querySelector<HTMLElement>('[data-testid="calendar-title-location-chip"]');
@@ -587,17 +665,52 @@ test('renders title chip and location dropdown cleanly across Inset, Hybrid, Fla
   expect(chipRadii.size).toBeGreaterThanOrEqual(2);
   expect([...dropdownBgByMode.light]).not.toEqual([...dropdownBgByMode.dark]);
 
-  // Phone layout (<768px): chip and location dropdown stay inside viewport with data-surface="phone".
+  // Close Full editor and verify compact Quick-create chip + dropdown across Surface styles & Phone.
+  await locInput.press('Escape');
+  await dialog.getByRole('button', { name: 'Cancel', exact: true }).click();
+  await expect(dialog).toHaveCount(0);
+
+  await page.goto(`/calendar?view=day&date=${targetDay}`);
+  const dayColumn = page.locator('.calendar-time-column').first();
+  await expect(dayColumn).toBeVisible();
+  const colBox = (await dayColumn.boundingBox())!;
+  await dayColumn.click({ position: { x: Math.round(colBox.width / 2), y: Math.round(colBox.height * (11 / 24)) } });
+
+  const quick = page.getByTestId('calendar-quick-create');
+  await expect(quick).toBeVisible();
+  await quick.getByLabel('Event title').fill('Lunch at Tamarind Tree');
+  const quickChip = quick.getByTestId('calendar-title-location-chip');
+  await expect(quickChip).toBeVisible();
+
+  const quickLoc = quick.getByTestId('calendar-quick-location');
+  await quickLoc.click();
+  await expect(dropdown).toBeVisible();
+  await expect(attribution).toBeVisible();
+  for (const surface of ['inset', 'hybrid', 'flat'] as const) {
+    await page.evaluate((s) => {
+      document.documentElement.dataset.surface = s;
+    }, surface);
+    const qDropBox = (await dropdown.boundingBox())!;
+    const qAttrBox = (await attribution.boundingBox())!;
+    expect(qDropBox.y + qDropBox.height).toBeLessThanOrEqual(900);
+    expect(qAttrBox.y + qAttrBox.height).toBeLessThanOrEqual(900);
+  }
+
+  // Phone layout (<768px): Quick-create sheet chip and location dropdown stay inside viewport with data-surface="phone".
   await page.setViewportSize({ width: 390, height: 844 });
   await expect(page.locator('html')).toHaveAttribute('data-surface', 'phone');
-  await expect(chip).toBeVisible();
-  const phoneChipBox = (await chip.boundingBox())!;
+  await expect(quickChip).toBeVisible();
+  const phoneChipBox = (await quickChip.boundingBox())!;
   expect(phoneChipBox.x).toBeGreaterThanOrEqual(0);
   expect(phoneChipBox.x + phoneChipBox.width).toBeLessThanOrEqual(390);
 
-  await locInput.click();
+  await quickLoc.click();
   await expect(dropdown).toBeVisible();
+  await expect(attribution).toBeVisible();
   const phoneDropBox = (await dropdown.boundingBox())!;
+  const phoneAttrBox = (await attribution.boundingBox())!;
   expect(phoneDropBox.x).toBeGreaterThanOrEqual(0);
   expect(phoneDropBox.x + phoneDropBox.width).toBeLessThanOrEqual(390);
+  expect(phoneDropBox.y + phoneDropBox.height).toBeLessThanOrEqual(844);
+  expect(phoneAttrBox.y + phoneAttrBox.height).toBeLessThanOrEqual(844);
 });

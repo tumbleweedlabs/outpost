@@ -72,12 +72,12 @@ function normalizePhrase(value: string): string {
 
 export type TitleChipDismissalState = ReadonlySet<string>;
 
-function dismissalKey(title: string, place: string): string {
+export function titleLocationDismissalKey(title: string, place: string): string {
   return `${normalizePhrase(title)}\0${normalizePhrase(place)}`;
 }
 
-export function createTitleChipDismissalState(): TitleChipDismissalState {
-  return new Set<string>();
+export function createTitleChipDismissalState(initialKeys?: readonly string[]): TitleChipDismissalState {
+  return new Set<string>(initialKeys ?? []);
 }
 
 export function dismissTitleLocationSuggestion(
@@ -86,16 +86,36 @@ export function dismissTitleLocationSuggestion(
   place: string,
 ): TitleChipDismissalState {
   const next = new Set(state);
-  next.add(dismissalKey(title, place));
+  next.add(titleLocationDismissalKey(title, place));
   return next;
 }
 
+export function appendDismissedTitleLocationKey(
+  keys: readonly string[] | undefined,
+  key: string,
+): string[] {
+  if (!keys || keys.length === 0) return [key];
+  if (keys.includes(key)) return [...keys];
+  return [...keys, key];
+}
+
+export function mergeDismissedTitleLocationKeys(
+  a: readonly string[] | undefined,
+  b: readonly string[] | undefined,
+): string[] {
+  const merged = new Set<string>();
+  if (a) for (const k of a) merged.add(k);
+  if (b) for (const k of b) merged.add(k);
+  return [...merged];
+}
+
 export function isTitleLocationDismissed(
-  state: TitleChipDismissalState,
+  state: TitleChipDismissalState | readonly string[],
   title: string,
   place: string,
 ): boolean {
-  return state.has(dismissalKey(title, place));
+  const key = titleLocationDismissalKey(title, place);
+  return Array.isArray(state) ? state.includes(key) : (state as ReadonlySet<string>).has(key);
 }
 
 const SOURCE_ORDER: readonly LocationSuggestionSource[] = ['contact', 'past_event', 'outside'];
