@@ -37,7 +37,12 @@ export type CalendarEventLinkedEmailDraft = {
 };
 
 /** What the grid's quick create carries into the full editor. */
-export type CalendarCreateDetails = { summary: string; calendar_id: string; allDay: boolean };
+export type CalendarCreateDetails = {
+  summary: string;
+  location?: string;
+  calendar_id: string;
+  allDay: boolean;
+};
 
 export type CalendarDraftMode = 'quick' | 'create' | 'edit' | 'quickEdit' | 'quickCreate';
 
@@ -148,6 +153,8 @@ export function isCalendarDraftDirty(
     const { draft, before } = quickCreate;
     return (
       draft.summary.trim() !== '' ||
+      (draft.location ?? '').trim() !== '' ||
+      (draft.location ?? '') !== (before.location ?? '') ||
       draft.calendar_id !== before.calendar_id ||
       draft.day !== before.day ||
       draft.allDay !== before.allDay ||
@@ -159,6 +166,7 @@ export function isCalendarDraftDirty(
     const { draft, before } = quick;
     return (
       draft.summary !== before.summary ||
+      (draft.location ?? '') !== (before.location ?? '') ||
       draft.calendar_id !== before.calendar_id ||
       draft.day !== before.day ||
       draft.allDay !== before.allDay ||

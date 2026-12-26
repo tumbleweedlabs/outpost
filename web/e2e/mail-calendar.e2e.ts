@@ -1019,3 +1019,96 @@ test('infers date/time, conferencing and fallback links, and labeled location on
   await dialog.getByRole('button', { name: 'Cancel', exact: true }).click();
   await expect(dialog).toHaveCount(0);
 });
+
+test('Mail Add to calendar shows opt-in subject location chip when body has no Location line, and keeps explicit body Location pre-fill unchanged', async ({
+  page,
+  context,
+  origin,
+  fakeMail,
+}) => {
+  await post(context, origin, '/auth/setup', admin);
+  const personalCalendar = await post<{ id: string }>(context, origin, '/calendars', { name: 'Personal' });
+  await setPreferences(context, origin, {
+    calendar_default_id: personalCalendar.id,
+    calendar_timezone: 'America/Los_Angeles',
+    mail_mark_read_delay: 'manual',
+    mail_conversation_grouping: true,
+  });
+
+  // Seed a past Calendar event so accepting the subject chip immediately offers a matching full address.
+  const pastDate = new Date();
+  pastDate.setUTCDate(pastDate.getUTCDate() - 5);
+  const pastDay = pastDate.toISOString().slice(0, 10);
+  await post(context, origin, '/calendar/events', {
+    calendar_id: personalCalendar.id,
+    summary: 'Past Victrola meetup',
+    start: `${pastDay}T09:00:00`,
+    end: `${pastDay}T10:00:00`,
+    timezone: 'America/Los_Angeles',
+    location: 'Victrola Coffee Roasters, 411 15th Ave E',
+  });
+
+  await fakeMail.deliverMessage({
+    from: 'Priya Nair <priya@grove.example>',
+    to: [fakeMail.username],
+    subject: 'Coffee @ Victrola',
+    body: 'Let us catch up tomorrow morning and talk through the roadmap.',
+    headers: { 'Message-ID': '<subject-place-only@grove.example>' },
+    date: hoursAgo(2),
+  });
+
+  await fakeMail.deliverMessage({
+    from: 'Rowan Park <rowan@grove.example>',
+    to: [fakeMail.username],
+    subject: 'Lunch at Tamarind Tree',
+    body: 'Location: Building 2, Room 305\nSee you there for the review.',
+    headers: { 'Message-ID': '<explicit-body-location@grove.example>' },
+    date: hoursAgo(1),
+  });
+
+  await connectLocalBridgeMailAccount(context, origin, fakeMail, { name: 'Personal' });
+
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto('/mail');
+  const listPane = page.getByTestId('mail-list-pane');
+  const readingPane = page.getByTestId('mail-reading-pane');
+
+  // 1. Subject-inferred place without body Location: line -> Location stays empty and opt-in chip appears.
+  await listPane.locator('.mail-message-row', { hasText: 'Coffee @ Victrola' }).click();
+  await expect(readingPane.getByRole('heading', { name: 'Coffee @ Victrola' })).toBeVisible();
+  await readingPane.getByTestId('mail-add-to-calendar').click();
+
+  await expect(page).toHaveURL(/\/calendar/);
+  const dialog = page.getByRole('dialog', { name: 'Event options' });
+  await expect(dialog).toBeVisible();
+  await expect(dialog.getByLabel('Location')).toHaveValue('');
+
+  const chip = dialog.getByTestId('calendar-title-location-chip');
+  await expect(chip).toBeVisible();
+  await expect(chip).toContainText('Use "Victrola" as location?');
+
+  // Accepting populates Location and opens Smart Location suggestions right away.
+  await dialog.getByTestId('calendar-title-location-accept').click();
+  const locationInput = dialog.getByTestId('calendar-event-location');
+  await expect(locationInput).toHaveValue('Victrola');
+  const dropdown = page.getByTestId('calendar-location-dropdown');
+  await expect(dropdown).toBeVisible();
+  await dropdown.getByTestId('calendar-location-option-past_event').click();
+  await expect(locationInput).toHaveValue('Victrola Coffee Roasters, 411 15th Ave E');
+
+  await dialog.getByRole('button', { name: 'Cancel', exact: true }).click();
+  await expect(dialog).toHaveCount(0);
+
+  // 2. Explicit body Location: line keeps pre-filling Location directly with NO opt-in chip.
+  await page.goto('/mail');
+  await listPane.locator('.mail-message-row', { hasText: 'Lunch at Tamarind Tree' }).click();
+  await expect(readingPane.getByRole('heading', { name: 'Lunch at Tamarind Tree' })).toBeVisible();
+  await readingPane.getByTestId('mail-add-to-calendar').click();
+
+  await expect(page).toHaveURL(/\/calendar/);
+  await expect(dialog).toBeVisible();
+  await expect(dialog.getByLabel('Location')).toHaveValue('Building 2, Room 305');
+  await expect(dialog.getByTestId('calendar-title-location-chip')).toHaveCount(0);
+  await dialog.getByRole('button', { name: 'Cancel', exact: true }).click();
+  await expect(dialog).toHaveCount(0);
+});

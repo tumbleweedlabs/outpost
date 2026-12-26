@@ -120,6 +120,7 @@ type EventTiming = {
   seedTimezone?: string;
   seedUrl?: string;
   seedLocation?: string;
+  seedLocationSuggestion?: string;
   seedInferred?: boolean;
 };
 type EventForm = { selection: Event | 'new'; anchor?: HTMLElement | null; startAction?: EventStartAction; formID?: number } & EventTiming;
@@ -852,7 +853,7 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
         draftAppliedPrefs.current = prefsSettled;
       }
       const next: CreateDraft = {
-        day, start: from, end: to, allDay: false, summary: '',
+        day, start: from, end: to, allDay: false, summary: '', location: '',
         calendar_id: keepCurrent ? current.calendar_id : defaultCalendarID,
       };
       draftBaseline.current = next;
@@ -876,11 +877,13 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
   function saveDraft() {
     if (!draft || !draft.summary.trim()) return;
     const currentDraft = draft;
+    const location = currentDraft.location?.trim();
     const body = {
       summary: currentDraft.summary.trim(),
       calendar_id: currentDraft.calendar_id,
       ...draftTimes(currentDraft),
       timezone: currentDraft.allDay ? '' : clock.zone,
+      ...(location ? { location } : {}),
     };
     const submitQuickCreate = (key: string) => {
       const handle = executeOptimisticQuickCreate({
@@ -920,7 +923,12 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
     if (!draft || pending) return;
     openEvent('new', {
       createTime: draftTimes(draft),
-      createDetails: { summary: draft.summary, calendar_id: draft.calendar_id, allDay: draft.allDay },
+      createDetails: {
+        summary: draft.summary,
+        location: draft.location ?? '',
+        calendar_id: draft.calendar_id,
+        allDay: draft.allDay,
+      },
     });
   }
   const goToDate = useCallback((next: string) => onNavigate({ view: search.view, date: next }), [onNavigate, search.view]);
@@ -953,6 +961,7 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
     const seedTimezone = seedStart && !seedAllDay ? seed.timezone?.trim() : undefined;
     const seedUrl = seed.url?.trim();
     const seedLocation = seed.location?.trim();
+    const seedLocationSuggestion = !seedLocation ? seed.locationSuggestion?.trim() : undefined;
     const seedInferred = Boolean(seed.inferred);
     const createTime: GridCreateTime = seedStart
       ? {
@@ -969,6 +978,7 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
       ...(seedTimezone ? { seedTimezone } : {}),
       ...(seedUrl ? { seedUrl } : {}),
       ...(seedLocation ? { seedLocation } : {}),
+      ...(seedLocationSuggestion ? { seedLocationSuggestion } : {}),
       ...(seedInferred ? { seedInferred: true } : {}),
     };
   }
@@ -1007,6 +1017,9 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
         ...(seed?.timezone?.trim() ? { timezone: seed.timezone.trim() } : {}),
         ...(seed?.url?.trim() ? { url: seed.url.trim() } : {}),
         ...(seed?.location?.trim() ? { location: seed.location.trim() } : {}),
+        ...(!seed?.location?.trim() && seed?.locationSuggestion?.trim()
+          ? { locationSuggestion: seed.locationSuggestion.trim() }
+          : {}),
         ...(seed?.inferred ? { inferred: true } : {}),
       };
       const hasSeed = Boolean(
@@ -1015,7 +1028,8 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
         normalizedSeed.linkedEmail ||
         normalizedSeed.start ||
         normalizedSeed.url ||
-        normalizedSeed.location,
+        normalizedSeed.location ||
+        normalizedSeed.locationSuggestion,
       );
       if (hasSeed && hasCalendarDraftForUser(useCalendarEventDraft.getState().session, userID)) {
         setConfirmReplaceDraftSeed(normalizedSeed);

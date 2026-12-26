@@ -59,6 +59,8 @@ describe('Calendar DatePicker and TimeCombobox rollout markup', () => {
     expect(html).toContain('data-testid="calendar-quick-end"');
     expect(html).toContain('data-value="24:00"');
     expect(html).toContain('00:00 (+1 day)');
+    expect(html).toContain('data-testid="calendar-quick-location"');
+    expect(html).toContain('role="combobox"');
   });
 
   it('renders CounterProposalForm with DatePicker and TimeCombobox, omitting zero seconds and preserving non-zero seconds', () => {

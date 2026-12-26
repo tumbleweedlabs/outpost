@@ -17,7 +17,9 @@ import { clockTimeToMinutes } from '../lib/clock-time';
 import { PHONE_OVERLAY_CLASSES, usePhoneNativeDialog } from '../components/ui/use-phone-native-dialog';
 import { useIsPhone } from '../lib/phone';
 import { createPhoneCreateBaseline, resolveEventDialogBackAction } from './event-back-action';
+import { LocationAutocomplete, type LocationAutocompleteHandle } from './location-autocomplete';
 import { QuickEventForm, type CreateDraft } from './quick-create';
+import { TitleLocationChip } from './title-location-chip';
 import { wallTime } from './quick-time';
 import { calendarColor } from './schedule';
 import { TimeZoneField } from './time-zone-field';
@@ -478,7 +480,7 @@ function InvitationResponse({
   </div>;
 }
 
-export function EventDialog({ selection, createTime, createDetails, timeChange, anchor, startAction, restoredDraft, seedTitle, seedDescription, seedLinkedEmail, seedAllDay, seedTimezone, seedUrl, seedLocation, seedInferred, confirmingReplace, addToTasksExtra, userID, calendars, syncConnections, defaultCalendarID, preferencesSettled = true, date, timezone, timeZones,
+export function EventDialog({ selection, createTime, createDetails, timeChange, anchor, startAction, restoredDraft, seedTitle, seedDescription, seedLinkedEmail, seedAllDay, seedTimezone, seedUrl, seedLocation, seedLocationSuggestion, seedInferred, confirmingReplace, addToTasksExtra, userID, calendars, syncConnections, defaultCalendarID, preferencesSettled = true, date, timezone, timeZones,
   format, pending, error, onClose, onDraftEditorOpenChange, onSaved, onResponded, onDeclined, onDelete, onDeleteDecline, save, retryKey }: {
   selection: CalendarEvent | 'new';
   /** The event card or row it opened from; its popover sits beside it. */
@@ -504,6 +506,8 @@ export function EventDialog({ selection, createTime, createDetails, timeChange, 
   seedUrl?: string;
   /** Optional inferred location seeded from Mail "Add to calendar". */
   seedLocation?: string;
+  /** Optional subject-inferred place suggestion presented as an opt-in chip from Mail "Add to calendar". */
+  seedLocationSuggestion?: string;
   /** True when one or more fields were automatically inferred from an email. */
   seedInferred?: boolean;
   /** True while the parent page is confirming whether to replace the current draft. */
@@ -548,6 +552,7 @@ export function EventDialog({ selection, createTime, createDetails, timeChange, 
   const programmaticCloseCountRef = useRef(0);
   const heading = useRef<HTMLHeadingElement>(null);
   const titleInput = useRef<HTMLInputElement>(null);
+  const locationInput = useRef<LocationAutocompleteHandle>(null);
   const calendarInput = useRef<HTMLSelectElement>(null);
   const cancelButton = useRef<HTMLButtonElement>(null);
   const thisEventOnlyButton = useRef<HTMLButtonElement>(null);
@@ -586,14 +591,14 @@ export function EventDialog({ selection, createTime, createDetails, timeChange, 
     restoredDraft && restoredDraft.mode !== 'quickCreate'
       ? restoredDraft.mode
       : selection === 'new'
-        ? (createDetails || seedDescription || seedLinkedEmail || seedUrl || seedLocation || seedInferred ? 'create' : 'quick')
+        ? (createDetails || seedDescription || seedLinkedEmail || seedUrl || seedLocation || seedLocationSuggestion || seedInferred ? 'create' : 'quick')
         : timeChange ? 'editScope' : 'details'
   ));
   const [confirmReplaceDraft, setConfirmReplaceDraft] = useState(false);
   const [draft, setDraft] = useState<Draft>(() => (
     restoredDraft ? restoredDraft.fields : {
       ...newBaseline,
-      ...(createDetails ? { summary: createDetails.summary } : {}),
+      ...(createDetails ? { summary: createDetails.summary, ...(createDetails.location ? { location: createDetails.location } : {}) } : {}),
       ...(seedTitle ? { summary: seedTitle } : {}),
       ...(seedDescription ? { description: seedDescription } : {}),
       ...(seedLinkedEmail ? { linkedEmail: seedLinkedEmail } : {}),
@@ -1003,7 +1008,7 @@ export function EventDialog({ selection, createTime, createDetails, timeChange, 
     const day = range.start.slice(0, 10);
     const allDay = range.start.length === 10;
     const draft: CreateDraft = {
-      day, allDay, summary: source.summary, calendar_id: source.calendar_id,
+      day, allDay, summary: source.summary, location: source.location ?? '', calendar_id: source.calendar_id,
       start: allDay ? 9 * 60 : Math.round(wallMinutes(range.start)),
       end: allDay ? 10 * 60 : range.end.slice(0, 10) > day ? 1440 : Math.round(wallMinutes(range.end)),
     };
@@ -1019,7 +1024,12 @@ export function EventDialog({ selection, createTime, createDetails, timeChange, 
   function quickDraft() {
     if (!quick || !original) return draft;
     const { draft: next, before } = quick;
-    const result = { ...original, summary: next.summary, calendar_id: next.calendar_id };
+    const result = {
+      ...original,
+      summary: next.summary,
+      location: next.location ?? '',
+      calendar_id: next.calendar_id,
+    };
     const timing = next.day !== before.day || next.allDay !== before.allDay || next.start !== before.start || next.end !== before.end;
     if (!timing) return result;
     if (next.allDay) return { ...result, allDay: true, start: next.day, end: addDays(next.day, 1) };
@@ -2253,6 +2263,18 @@ export function EventDialog({ selection, createTime, createDetails, timeChange, 
                     {titleError}
                   </p>
                 )}
+                <TitleLocationChip
+                  title={draft.summary}
+                  location={draft.location}
+                  calendarId={draft.calendar_id}
+                  seededTitle={seedTitle}
+                  seededSuggestion={seedLocationSuggestion}
+                  disabled={pending}
+                  onAccept={(place) => {
+                    update('location', place);
+                    locationInput.current?.focusAndSuggest(place);
+                  }}
+                />
                 {(!scoped || scope !== 'occurrence') && calendarField}
                 <label className="calendar-event-all-day"><input type="checkbox" checked={draft.allDay} disabled={timingLocked}
                   onChange={(change) => toggleAllDay(change.currentTarget.checked)} /> All day</label>
@@ -2391,7 +2413,13 @@ export function EventDialog({ selection, createTime, createDetails, timeChange, 
                 )}
                 {full && !draft.allDay && <TimeZoneField label="Event time zone" value={draft.timezone} zones={zoneOptions}
                   popoverList showOptionsOnOpen disabled={timingLocked} onChange={(zone) => update('timezone', zone)} />}
-                <label>Location<input value={draft.location} onChange={(change) => update('location', change.currentTarget.value)} /></label>
+                <LocationAutocomplete
+                  ref={locationInput}
+                  value={draft.location}
+                  disabled={pending}
+                  testID="calendar-event-location"
+                  onChange={(nextLocation) => update('location', nextLocation)}
+                />
                 {full && <>
                   {(!scoped || scope !== 'occurrence') && <RecurrenceEditor original={wholeSeries ? snapshot?.recurrence : undefined}
                     advancedSummary={scoped && scope === 'following' ? 'The remaining recurrence stays in effect.' : advancedSummary}

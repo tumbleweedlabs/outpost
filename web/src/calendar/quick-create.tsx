@@ -7,6 +7,7 @@ import { clockTimeToMinutes, minutesToClockTime } from '../lib/clock-time';
 import { useIsPhone } from '../lib/phone';
 import { formatDate, type CalendarResource, type TimeFormat } from './dates';
 import { isQuickCreateDirty } from './event-back-action';
+import { LocationAutocomplete, type LocationAutocompleteHandle } from './location-autocomplete';
 import { isShellNavigationEvent } from '../shell/chrome';
 import {
   applyQuickStartChange,
@@ -15,6 +16,7 @@ import {
   type QuickTimingValidationError,
 } from './quick-time';
 import { calendarColor } from './schedule';
+import { TitleLocationChip } from './title-location-chip';
 
 /** A new event being placed on the time grid, before it is saved. */
 export type CreateDraft = {
@@ -24,6 +26,7 @@ export type CreateDraft = {
   end: number;
   allDay: boolean;
   summary: string;
+  location?: string;
   calendar_id: string;
 };
 
@@ -59,6 +62,7 @@ export function QuickEventForm({ draft, calendars, format, pending, error, label
   const timingErrorId = `${fieldId}-timing-error`;
   const startTimeWrapRef = useRef<HTMLDivElement>(null);
   const endTimeWrapRef = useRef<HTMLDivElement>(null);
+  const locationRef = useRef<LocationAutocompleteHandle>(null);
   const startValidRef = useRef(true);
   const endValidRef = useRef(true);
   const [timingError, setTimingError] = useState<QuickTimingValidationError | undefined>();
@@ -160,6 +164,24 @@ export function QuickEventForm({ draft, calendars, format, pending, error, label
           <input ref={titleRef} required value={draft.summary} maxLength={255} placeholder="New event" enterKeyHint="done"
             onChange={(event) => update({ summary: event.currentTarget.value })} />
         </label>
+        <TitleLocationChip
+          title={draft.summary}
+          location={draft.location ?? ''}
+          calendarId={draft.calendar_id}
+          disabled={pending}
+          onAccept={(place) => {
+            update({ location: place });
+            locationRef.current?.focusAndSuggest(place);
+          }}
+        />
+        <LocationAutocomplete
+          ref={locationRef}
+          compact
+          value={draft.location ?? ''}
+          disabled={pending}
+          testID="calendar-quick-location"
+          onChange={(location) => update({ location })}
+        />
         {pickDay ? (
           <div className="calendar-field">
             <label id={dateLabelId} htmlFor={dateId}>Date</label>

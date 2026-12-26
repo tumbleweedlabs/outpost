@@ -1,0 +1,251 @@
+@reference "../styles.css";
+
+@layer components.calendar {
+  /* Opt-in Location-from-title chip ("Use \"<place>\" as location?"). */
+  .calendar-title-location-chip {
+    @apply flex min-w-0 items-center gap-1 text-xs;
+    inline-size: fit-content;
+    max-inline-size: 100%;
+    border-radius: 9999px;
+    border: 1px solid color-mix(in oklab, var(--accent) 32%, var(--border-hairline));
+    background: color-mix(in oklab, var(--accent) 10%, var(--bg-subtle));
+    color: var(--text-primary);
+    padding: 0.125rem 0.25rem 0.125rem 0.375rem;
+  }
+
+  :root[data-surface="hybrid"] .calendar-title-location-chip {
+    border-radius: 0.375rem;
+    background: var(--bg-subtle);
+    border-color: var(--border-hairline);
+  }
+
+  :root[data-surface="flat"] .calendar-title-location-chip {
+    border-radius: 0.25rem;
+    background: var(--bg-subtle);
+    border-color: var(--border-strong);
+  }
+
+  .calendar-title-location-accept {
+    @apply inline-flex min-w-0 items-center gap-1.5 rounded-full px-2 py-1 text-start text-xs font-medium;
+    min-block-size: 1.75rem;
+    color: var(--accent-text);
+    transition: background-color 120ms ease;
+  }
+
+  :root[data-surface="hybrid"] .calendar-title-location-accept {
+    border-radius: 0.25rem;
+  }
+
+  :root[data-surface="flat"] .calendar-title-location-accept {
+    border-radius: 0.1875rem;
+  }
+
+  .calendar-title-location-accept:hover:not(:disabled) {
+    background: var(--selection-bg);
+  }
+
+  .calendar-title-location-accept svg {
+    @apply shrink-0;
+    color: var(--accent-text);
+  }
+
+  .calendar-title-location-accept-text {
+    @apply min-w-0;
+    overflow-wrap: anywhere;
+  }
+
+  .calendar-title-location-dismiss {
+    @apply grid size-6 shrink-0 place-items-center rounded-full;
+    color: var(--text-secondary);
+    transition: background-color 120ms ease, color 120ms ease;
+  }
+
+  :root:is([data-surface="hybrid"], [data-surface="flat"]) .calendar-title-location-dismiss {
+    border-radius: 0.25rem;
+  }
+
+  .calendar-title-location-dismiss:hover:not(:disabled) {
+    background: var(--bg-hover);
+    color: var(--text-primary);
+  }
+
+  :root[data-surface="phone"] .calendar-title-location-chip {
+    inline-size: 100%;
+    justify-content: space-between;
+    border-radius: 0.5rem;
+    padding: 0.25rem 0.375rem 0.25rem 0.5rem;
+  }
+
+  :root[data-surface="phone"] .calendar-title-location-accept {
+    min-block-size: 2.25rem;
+    font-size: 0.8125rem;
+  }
+
+  :root[data-surface="phone"] .calendar-title-location-dismiss {
+    inline-size: 2.25rem;
+    block-size: 2.25rem;
+  }
+
+  /* Smart Location autocomplete field + top-layer dropdown popover. */
+  .calendar-location-field {
+    @apply relative grid min-w-0 gap-1;
+  }
+
+  .calendar-location-input-wrap {
+    @apply relative flex min-w-0 items-center;
+  }
+
+  .calendar-location-input-wrap > input {
+    @apply w-full min-w-0;
+    padding-inline-end: 2rem;
+  }
+
+  .calendar-location-field[data-compact] .calendar-location-input-wrap > input {
+    padding-block: 0.3125rem;
+    font-size: 0.875rem;
+  }
+
+  .calendar-location-input-icon {
+    @apply pointer-events-none absolute flex items-center justify-center;
+    inset-inline-end: 0.5rem;
+    color: var(--text-muted);
+  }
+
+  .calendar-location-clear {
+    @apply absolute grid size-6 place-items-center rounded-full;
+    inset-inline-end: 0.375rem;
+    color: var(--text-secondary);
+  }
+
+  .calendar-location-clear:hover:not(:disabled) {
+    background: var(--bg-hover);
+    color: var(--text-primary);
+  }
+
+  .calendar-location-popover[popover] {
+    position: fixed;
+    inset: auto;
+    margin: 0;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    color: var(--text-primary);
+    overflow: visible;
+  }
+
+  .calendar-location-popover:not(:popover-open) {
+    display: none;
+  }
+
+  .calendar-location-dropdown {
+    @apply grid overflow-hidden;
+    border-radius: var(--overlay-radius, 0.5rem);
+    border: 1px solid var(--overlay-border);
+    background: var(--bg-elevated);
+    box-shadow: var(--overlay-shadow);
+    color: var(--text-primary);
+  }
+
+  :root[data-surface="hybrid"] .calendar-location-dropdown {
+    border-radius: 0.375rem;
+  }
+
+  :root[data-surface="phone"] .calendar-location-dropdown {
+    border-radius: 0.5rem;
+  }
+
+  .calendar-location-listbox {
+    @apply grid gap-0.5 overflow-y-auto p-1;
+    max-block-size: var(--location-popover-max-height, 15rem);
+    overscroll-behavior: contain;
+  }
+
+  .calendar-location-group {
+    @apply grid gap-0.5;
+  }
+
+  .calendar-location-group + .calendar-location-group {
+    margin-block-start: 0.25rem;
+    padding-block-start: 0.25rem;
+    border-block-start: 1px solid var(--border-hairline);
+  }
+
+  .calendar-location-group-heading {
+    @apply px-2 py-1 text-[0.6875rem] font-semibold tracking-wide uppercase;
+    color: var(--text-muted);
+  }
+
+  .calendar-location-option {
+    @apply flex min-w-0 cursor-pointer items-start gap-2 rounded px-2 py-1.5 text-start text-sm;
+    color: var(--text-primary);
+  }
+
+  :root[data-surface="flat"] .calendar-location-option {
+    border-radius: 0.1875rem;
+  }
+
+  .calendar-location-option:hover,
+  .calendar-location-option[data-highlighted] {
+    background: var(--selection-bg);
+  }
+
+  .calendar-location-option[data-highlighted] {
+    outline: 1px solid var(--accent-text);
+    outline-offset: -1px;
+  }
+
+  .calendar-location-option-icon {
+    @apply mt-0.5 shrink-0;
+    color: var(--text-secondary);
+  }
+
+  .calendar-location-option-text {
+    @apply grid min-w-0 flex-1 gap-0.5;
+  }
+
+  .calendar-location-option-label {
+    @apply truncate font-medium;
+    color: var(--text-primary);
+  }
+
+  .calendar-location-option-sub {
+    @apply truncate text-xs;
+    color: var(--text-secondary);
+  }
+
+  :root[data-surface="phone"] .calendar-location-option {
+    min-block-size: 2.75rem;
+    align-items: center;
+    padding-block: 0.5rem;
+  }
+
+  .calendar-location-status {
+    @apply px-2.5 py-2 text-xs;
+    color: var(--text-secondary);
+  }
+
+  .calendar-location-attribution {
+    @apply flex items-center justify-between gap-2 px-2.5 py-1.5 text-[0.6875rem];
+    border-block-start: 1px solid var(--border-hairline);
+    background: var(--bg-subtle);
+    color: var(--text-muted);
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .calendar-title-location-accept,
+    .calendar-title-location-dismiss {
+      transition: none;
+    }
+  }
+
+  @media (forced-colors: active) {
+    .calendar-title-location-chip,
+    .calendar-location-dropdown {
+      border-color: CanvasText;
+    }
+
+    .calendar-location-option[data-highlighted] {
+      outline-color: Highlight;
+    }
+  }
+}

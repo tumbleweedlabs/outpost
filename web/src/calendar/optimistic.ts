@@ -690,6 +690,7 @@ export interface OptimisticQuickCreateParams {
   userID: string;
   draft: {
     summary: string;
+    location?: string;
     calendar_id: string;
     day: string;
     start: number;
@@ -741,11 +742,13 @@ export function executeOptimisticQuickCreate({
   const bodyTimes = draft.allDay
     ? { start: draft.day, end: addDays(draft.day, 1) }
     : { start: wallTime(draft.day, draft.start), end: wallTime(draft.day, draft.end) };
+  const location = draft.location?.trim();
   const body: CreateCalendarEventBody = {
     summary,
     calendar_id: draft.calendar_id,
     ...bodyTimes,
     timezone: draft.allDay ? '' : viewZone,
+    ...(location ? { location } : {}),
   };
 
   const occTimes = computeOptimisticDraftOccurrenceTimes(draft, viewZone);
