@@ -102,11 +102,16 @@ func (s *Service) buildProvider(ctx context.Context, providerID config.LocationL
 			return nil, ErrNotConfigured
 		}
 		return newPhotonProvider(providerID, selfHostedURL, s.selfHostedClient, timeout), nil
-	case config.LocationLookupProviderGooglePlaces, config.LocationLookupProviderMapbox:
+	case config.LocationLookupProviderGooglePlaces:
 		if strings.TrimSpace(apiKey) == "" {
 			return nil, ErrNotConfigured
 		}
-		return nil, ErrProviderNotImplemented
+		return newGooglePlacesProvider(apiKey, s.publicClient, timeout), nil
+	case config.LocationLookupProviderMapbox:
+		if strings.TrimSpace(apiKey) == "" {
+			return nil, ErrNotConfigured
+		}
+		return newMapboxProvider(apiKey, s.publicClient, timeout), nil
 	default:
 		return nil, ErrNotConfigured
 	}
@@ -149,7 +154,7 @@ func (s *Service) Suggest(ctx context.Context, workspaceID string, req SuggestRe
 	if err != nil {
 		return nil, attr, ErrNotConfigured
 	}
-	prov, err := s.buildProvider(ctx, providerID, cfg.LocationLookup.SelfHostedURL, apiKey, photonSuggestTimeout)
+	prov, err := s.buildProvider(ctx, providerID, cfg.LocationLookup.SelfHostedURL, apiKey, defaultSuggestTimeout)
 	if err != nil {
 		return nil, attr, err
 	}
@@ -157,7 +162,7 @@ func (s *Service) Suggest(ctx context.Context, workspaceID string, req SuggestRe
 	items, err := prov.Suggest(ctx, SuggestRequest{
 		Query:        trimmed,
 		Limit:        req.Limit,
-		SessionToken: strings.TrimSpace(req.SessionToken),
+		SessionToken: sanitizeSessionToken(req.SessionToken),
 	})
 	if err != nil {
 		return nil, attr, err
@@ -181,6 +186,10 @@ func (s *Service) Retrieve(ctx context.Context, workspaceID string, requestedPro
 	if activeProvider == config.LocationLookupProviderPhotonPublic || activeProvider == config.LocationLookupProviderPhotonSelfHosted {
 		return RetrieveResult{}, ErrRetrieveNotSupported
 	}
+	placeID, err := validatePlaceID(req.PlaceID)
+	if err != nil {
+		return RetrieveResult{}, err
+	}
 	if !s.limiter.Allow(activeProvider, workspaceID) {
 		return RetrieveResult{}, ErrRateLimited
 	}
@@ -189,13 +198,13 @@ func (s *Service) Retrieve(ctx context.Context, workspaceID string, requestedPro
 	if err != nil {
 		return RetrieveResult{}, ErrNotConfigured
 	}
-	prov, err := s.buildProvider(ctx, activeProvider, cfg.LocationLookup.SelfHostedURL, apiKey, photonSuggestTimeout)
+	prov, err := s.buildProvider(ctx, activeProvider, cfg.LocationLookup.SelfHostedURL, apiKey, defaultSuggestTimeout)
 	if err != nil {
 		return RetrieveResult{}, err
 	}
 	return prov.Retrieve(ctx, RetrieveRequest{
-		PlaceID:      strings.TrimSpace(req.PlaceID),
-		SessionToken: strings.TrimSpace(req.SessionToken),
+		PlaceID:      placeID,
+		SessionToken: sanitizeSessionToken(req.SessionToken),
 	})
 }
 
@@ -239,15 +248,13 @@ func (s *Service) Probe(ctx context.Context, targetProvider config.LocationLooku
 		result.Host = parsed.Hostname()
 	}
 
-	prov, err := s.buildProvider(ctx, targetProvider, normalizedURL, apiKey, photonProbeTimeout)
+	prov, err := s.buildProvider(ctx, targetProvider, normalizedURL, apiKey, defaultProbeTimeout)
 	if err != nil {
 		result.LatencyMS = time.Since(start).Milliseconds()
-		switch {
-		case errors.Is(err, ErrProviderNotImplemented):
-			result.ErrorCode = "provider_not_supported"
-			result.Error = "This outside location provider is not yet available on this server."
-		default:
-			result.ErrorCode = "not_configured"
+		result.ErrorCode = "not_configured"
+		if targetProvider.RequiresAPIKey() {
+			result.Error = "Enter an API key or access token before testing."
+		} else {
 			result.Error = "Configure the required provider settings before testing."
 		}
 		return result
