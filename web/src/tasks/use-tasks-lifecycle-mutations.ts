@@ -289,9 +289,7 @@ export function useTasksLifecycleMutations({
   );
 
   const handleDeleteTask = useCallback(
-    (task: Task) => {
-      void handleDeleteTasks([task]);
-    },
+    (task: Task): Promise<boolean> => handleDeleteTasks([task]),
     [handleDeleteTasks],
   );
 

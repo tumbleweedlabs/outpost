@@ -90,7 +90,7 @@ export function applyOptimisticTaskToggle(
   const nextColumnID = (() => {
     if (before.parent_id) return before.column_id;
     if (done) {
-      return !before.has_recurrence && doneCol ? doneCol.id : before.column_id;
+      return doneCol ? doneCol.id : before.column_id;
     }
     if (doneCol && before.column_id === doneCol.id) {
       const prevCol = findColumnByID(columns, before.previous_column_id);
@@ -153,7 +153,7 @@ export function applyOptimisticTaskToggle(
     ...(before.subtasks ? { subtasks: before.subtasks.map(transformSubtask) } : {}),
   };
   const delta = diffCounts(
-    taskTreeCountsContribution(afterParentPreview, today),
+    taskTreeCountsContribution(afterParentPreview, today, undefined, { keepRecurringInUpcoming: done }),
     taskTreeCountsContribution(before, today),
   );
   captured.get(task.id)!.countsDelta = delta;
@@ -164,7 +164,7 @@ export function applyOptimisticTaskToggle(
     userID,
     today,
     (item) => (allTargetSet.has(item.id) ? applyOptimisticToggle(item) : item),
-    { targetIDs: allTargetSet, keepInTodayWhenDone: true },
+    { targetIDs: allTargetSet, keepInTodayWhenDone: true, keepRecurringInUpcoming: done },
   );
   applyCountsDelta(queryClient, userID, delta);
   syncTaskRecordsToIDB(userID, [afterParentPreview]);

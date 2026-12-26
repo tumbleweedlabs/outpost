@@ -309,16 +309,35 @@ export function addCounts(a: TaskCounts, b: TaskCounts): TaskCounts {
   };
 }
 
-export function singleTaskCountsContribution(task: Task | undefined, today: string): TaskCounts {
+function isOptimisticUpcomingTask(
+  task: Task,
+  today: string,
+  keepRecurringInUpcoming = false,
+): boolean {
+  if (!task.completed_at) {
+    return Boolean(task.start_date && task.start_date > today);
+  }
+  if (task.return_date && task.return_date > today) {
+    return true;
+  }
+  return Boolean(
+    keepRecurringInUpcoming
+    && task.start_date
+    && task.start_date > today
+    && (task.has_recurrence || task.follow?.kind === 'birthday' || task.follow?.repeating),
+  );
+}
+
+export function singleTaskCountsContribution(
+  task: Task | undefined,
+  today: string,
+  options?: { readonly keepRecurringInUpcoming?: boolean },
+): TaskCounts {
   if (!task || task.deleted_at || task.archived_at) return zeroCounts();
   const done = isTaskEffectivelyDone(task, today);
   const overdue = !done && Boolean(task.due_date && task.due_date < today) ? 1 : 0;
   const dueToday = !done && Boolean(task.due_date && task.due_date === today) ? 1 : 0;
-  const upcoming =
-    (Boolean(task.start_date && task.start_date > today)
-      || Boolean(task.completed_at && task.return_date && task.return_date > today))
-      ? 1
-      : 0;
+  const upcoming = isOptimisticUpcomingTask(task, today, options?.keepRecurringInUpcoming) ? 1 : 0;
   return {
     due_today_count: dueToday,
     overdue_count: overdue,
@@ -331,13 +350,14 @@ export function taskTreeCountsContribution(
   task: Task | undefined,
   today: string,
   excludeSubtaskIDs?: ReadonlySet<string>,
+  options?: { readonly keepRecurringInUpcoming?: boolean },
 ): TaskCounts {
-  const base = singleTaskCountsContribution(task, today);
+  const base = singleTaskCountsContribution(task, today, options);
   if (!task || !task.subtasks || task.subtasks.length === 0) return base;
   let { due_today_count, overdue_count, today_count, upcoming_count } = base;
   for (const sub of task.subtasks) {
     if (excludeSubtaskIDs?.has(sub.id)) continue;
-    const c = singleTaskCountsContribution(sub, today);
+    const c = singleTaskCountsContribution(sub, today, options);
     due_today_count += c.due_today_count;
     overdue_count += c.overdue_count;
     today_count += c.today_count;
@@ -758,9 +778,11 @@ export function updateTaskAcrossQueries(
     removeFromArchivePaged?: ReadonlySet<string>;
     removeFromTrashPaged?: ReadonlySet<string>;
     keepInTodayWhenDone?: boolean;
+    keepRecurringInUpcoming?: boolean;
   },
 ): void {
   const keepInTodayWhenDone = options?.keepInTodayWhenDone ?? false;
+  const keepRecurringInUpcoming = options?.keepRecurringInUpcoming ?? false;
 
   for (const [queryKey, list] of queryClient.getQueriesData<Task[]>({
     queryKey: ['tasks', userID, 'list'],
@@ -794,10 +816,7 @@ export function updateTaskAcrossQueries(
         const keepDone = keepInTodayWhenDone && Boolean(nextItem.completed_at);
         if (!dueForToday && !keepDone) continue;
       } else if (view === 'upcoming') {
-        const isUpcoming =
-          Boolean(nextItem.start_date && nextItem.start_date > today)
-          || Boolean(nextItem.completed_at && nextItem.return_date && nextItem.return_date > today);
-        if (!isUpcoming) continue;
+        if (!isOptimisticUpcomingTask(nextItem, today, keepRecurringInUpcoming)) continue;
       } else if (view === 'board' || view === 'list') {
         if (nextItem.start_date && nextItem.start_date > today) continue;
         if (filterTags.length > 0) {
@@ -835,10 +854,7 @@ export function updateTaskAcrossQueries(
             presentIDs.add(candidate.id);
           }
         } else if (view === 'upcoming') {
-          if (
-            (candidate.start_date && candidate.start_date > today)
-            || (candidate.completed_at && candidate.return_date && candidate.return_date > today)
-          ) {
+          if (isOptimisticUpcomingTask(candidate, today, keepRecurringInUpcoming)) {
             next.push(candidate);
             presentIDs.add(candidate.id);
           }
