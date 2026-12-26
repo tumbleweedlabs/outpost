@@ -1,6 +1,4 @@
-import Constants from 'expo-constants';
-
-import type { OutpostRuntimeIdentity } from '../../core/contracts';
+import { getRuntimeIdentityVariant } from '../../core/runtime-identity';
 import {
   classifyHttpReplayResponse,
   registerTestOnlyAction,
@@ -17,8 +15,9 @@ export interface DevDiagnosticsGateOptions {
 
 /**
  * Gates the sync & Pending Changes diagnostics screen strictly to development
- * builds (`__DEV__` or `outpostIdentity.variant === 'development'`), ensuring
- * production builds never expose dev diagnostics or dev-only queue triggers by default.
+ * builds (`__DEV__` or native-first `variant === 'development'`), ensuring
+ * production and unrecognized custom binaries never expose dev diagnostics or
+ * dev-only queue triggers by default.
  */
 export function isDevDiagnosticsEnabled(options: DevDiagnosticsGateOptions = {}): boolean {
   const isDevFlag =
@@ -28,11 +27,8 @@ export function isDevDiagnosticsEnabled(options: DevDiagnosticsGateOptions = {})
   if (isDevFlag) {
     return true;
   }
-  const runtimeIdentity = Constants.expoConfig?.extra?.outpostIdentity as
-    | OutpostRuntimeIdentity
-    | undefined;
   const variant =
-    options.variant !== undefined ? options.variant : (runtimeIdentity?.variant ?? null);
+    options.variant !== undefined ? options.variant : getRuntimeIdentityVariant();
   return variant === 'development';
 }
 

@@ -69,11 +69,32 @@ export function validatePrebuiltIosDir(options: {
   readonly expectMailClient?: boolean;
 }): string[];
 
+export function validateEmbeddedAppConfig(
+  rawOrParsed: unknown,
+  options?: {
+    readonly identity: ResolvedOutpostIdentity;
+    readonly platform?: 'all' | 'ios' | 'android';
+    readonly hostAppId?: string;
+    readonly hostIdentityVariant?: string;
+  },
+): string[];
+
+export function validateEmbeddedAppConfigFile(options: {
+  readonly embeddedConfigPath: string;
+  readonly identity: ResolvedOutpostIdentity;
+  readonly platform?: 'all' | 'ios' | 'android';
+  readonly hostAppId?: string;
+  readonly hostIdentityVariant?: string;
+}): string[];
+
 export function checkPrebuiltManifests(options?: {
   readonly mobileRoot?: string;
   readonly iosDir?: string;
   readonly androidDir?: string;
   readonly mergedManifestPath?: string;
+  readonly embeddedConfigPath?: string;
+  readonly hostAppId?: string;
+  readonly hostIdentityVariant?: string;
   readonly platform?: 'all' | 'ios' | 'android';
   readonly variant?: 'production' | 'development';
   readonly requireTeamId?: boolean;

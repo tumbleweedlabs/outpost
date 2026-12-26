@@ -52,6 +52,7 @@ export {
   PENDING_FALLBACK_POLL_DELAYS_MS,
   PENDING_TROUBLESHOOTING_HINT_DELAY_MS,
   PUSH_MANAGER_PERSISTENCE_KEY,
+  PUSH_REGISTRATION_COOLDOWN_DELAYS_MS,
   type CreatePushManagerOptions,
   type PersistedPushManagerRecord,
   type PushCheckInTrigger,

@@ -110,7 +110,11 @@ require_cmd() {
 require_cmd node
 require_cmd npx
 
-APP_VARIANT="${APP_VARIANT:-production}"
+if ((PREFLIGHT_ONLY == 0)); then
+  require_cmd unzip
+fi
+
+export APP_VARIANT="${APP_VARIANT:-production}"
 OUTPOST_REQUIRE_GOOGLE_SERVICES="${OUTPOST_REQUIRE_GOOGLE_SERVICES:-1}"
 GOOGLE_PLAY_RELEASE_STATUS="${GOOGLE_PLAY_RELEASE_STATUS:-completed}"
 GOOGLE_PLAY_TRACK="internal"
@@ -340,6 +344,33 @@ node "$MOBILE_DIR/scripts/check-prebuilt-manifest.mjs" \
   --platform android \
   --variant "$APP_VARIANT" \
   --merged-manifest "${MERGED_MANIFESTS[0]}"
+
+# Extract and verify embedded base/assets/app.config inside the built .aab
+# against resolved identity and the merged manifest's package name (including --dry-run).
+AAB_EMBEDDED_CONFIG_ENTRIES=()
+while IFS= read -r entry_path; do
+  [[ -n "$entry_path" ]] && AAB_EMBEDDED_CONFIG_ENTRIES+=("$entry_path")
+done < <(unzip -Z1 "$AAB_PATH" | grep -E '(^|/)assets/app\.config$' | sort || true)
+if ((${#AAB_EMBEDDED_CONFIG_ENTRIES[@]} != 1)) || [[ "${AAB_EMBEDDED_CONFIG_ENTRIES[0]}" != "base/assets/app.config" ]]; then
+  printf 'release-android.sh: expected exactly 1 base/assets/app.config entry inside %s, found %d (%s)\n' \
+    "$AAB_PATH" "${#AAB_EMBEDDED_CONFIG_ENTRIES[@]}" "${AAB_EMBEDDED_CONFIG_ENTRIES[*]:-<none>}" >&2
+  exit 1
+fi
+EXTRACTED_EMBEDDED_CONFIG="$WORK_DIR/android-embedded-app.config"
+unzip -p "$AAB_PATH" base/assets/app.config > "$EXTRACTED_EMBEDDED_CONFIG"
+MERGED_PACKAGE_ID="$(
+  node -e '
+    const fs = require("node:fs");
+    const xml = fs.readFileSync(process.argv[1], "utf8");
+    const m = xml.match(/<manifest\b[^>]*\bpackage="([^"]+)"/);
+    process.stdout.write(m ? m[1] : "");
+  ' "${MERGED_MANIFESTS[0]}"
+)"
+node "$MOBILE_DIR/scripts/check-prebuilt-manifest.mjs" \
+  --platform android \
+  --variant "$APP_VARIANT" \
+  --embedded-config "$EXTRACTED_EMBEDDED_CONFIG" \
+  --host-app-id "$MERGED_PACKAGE_ID"
 
 if [[ -n "${OUTPOST_ANDROID_ARTIFACT_DIR:-}" ]]; then
   mkdir -p "$OUTPOST_ANDROID_ARTIFACT_DIR"

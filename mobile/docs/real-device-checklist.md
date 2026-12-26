@@ -9,7 +9,7 @@ Record observed results and pass/fail status in a comment on GitHub issue `#1048
 ## Prerequisites
 
 1. **Trusted HTTPS Outpost Instance** running on the `spec/1017-mobile-wave-0` branch (for example, a branch Instance exposed over Tailscale Serve `https://<mac>.<tailnet>.ts.net:<port>` so both phones verify TLS cleanly with no self-signed cert bypasses).
-2. **Development builds installed on physical devices** (`OUTPOST_APP_VARIANT=development`, which enables Settings → **Dev Diagnostics** and includes the test-only iOS helper target):
+2. **Development builds installed on physical devices** (`APP_VARIANT=development`, which enables Settings → **Dev Diagnostics** and includes the test-only iOS helper target):
    - **iOS (`OutpostDev` + `OutpostAuthRefreshHelper`)**:
      - App bundle ID: `com.tumbleweedlabs.outpost.dev`
      - Test helper bundle ID: `com.tumbleweedlabs.outpost.dev.auth-refresh-helper`
@@ -17,14 +17,14 @@ Record observed results and pass/fail status in a comment on GitHub issue `#1048
      - Shared Keychain Access Group: `$(AppIdentifierPrefix)com.tumbleweedlabs.outpost.dev`
      - Sign both targets in Xcode with the same `APPLE_TEAM_ID` (individual developer account):
        ```sh
-       APPLE_TEAM_ID=<YOUR_TEAM_ID> OUTPOST_APP_VARIANT=development npm --prefix mobile run prebuild
+       APPLE_TEAM_ID=<YOUR_TEAM_ID> APP_VARIANT=development npm --prefix mobile run prebuild
        # Open mobile/ios/*.xcworkspace in Xcode and run both `OutpostDev` and `OutpostAuthRefreshHelper` on the physical iPhone.
        ```
    - **Android (`Outpost Dev`)**:
      - Application ID: `com.tumbleweedlabs.outpost.dev`
      - Build and install on the physical Android phone via USB debugging:
        ```sh
-       OUTPOST_APP_VARIANT=development npm --prefix mobile run android
+       APP_VARIANT=development npm --prefix mobile run android
        ```
 3. **Desktop browser session** signed into the same User account on the same Outpost Instance (for triggering live `item.changed` updates and remote sign-out from User Settings → Sign-in & security → Signed-in devices).
 4. Sign in on both phones using either the system browser OAuth PKCE flow or Settings → Sign-in & security → **Connect mobile app** QR pairing, and confirm **Settings → Sign-in & security** lists this device marked **This device** with its `oaf_*` family ID.

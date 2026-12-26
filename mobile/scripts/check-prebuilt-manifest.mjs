@@ -1410,11 +1410,221 @@ export function validatePrebuiltIosDir({
   return errors;
 }
 
+function isPlainObject(value) {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+/**
+ * Validates an embedded Expo `app.config` JSON payload packaged into an iOS
+ * `.xcarchive` (`EXConstants.bundle/app.config`) or Android `.aab`
+ * (`base/assets/app.config`) against the expected resolved identity and
+ * host binary metadata.
+ */
+export function validateEmbeddedAppConfig(
+  rawOrParsed,
+  { identity, platform = 'all', hostAppId, hostIdentityVariant } = {},
+) {
+  const errors = [];
+  if (!identity) {
+    return ['embedded app.config validation requires a resolved identity'];
+  }
+  const expectedVariant = identity.variant;
+  const label = `${expectedVariant} ${platform} embedded app.config`;
+
+  let parsed = rawOrParsed;
+  if (typeof rawOrParsed === 'string') {
+    if (rawOrParsed.trim().length === 0) {
+      return [`${label} is empty`];
+    }
+    try {
+      parsed = JSON.parse(rawOrParsed);
+    } catch (error) {
+      return [
+        `${label} JSON parse error: ${error instanceof Error ? error.message : String(error)}`,
+      ];
+    }
+  }
+
+  if (!isPlainObject(parsed)) {
+    return [`${label} must contain a JSON object`];
+  }
+
+  const extra = isPlainObject(parsed.extra) ? parsed.extra : null;
+  const embedded = extra && isPlainObject(extra.outpostIdentity) ? extra.outpostIdentity : null;
+  if (!embedded) {
+    return [`${label} is missing extra.outpostIdentity object`];
+  }
+
+  if (embedded.variant !== identity.variant) {
+    errors.push(
+      `${label} extra.outpostIdentity.variant ("${String(embedded.variant)}") !== expected "${identity.variant}"`,
+    );
+  }
+
+  const embeddedIosBundleId = isPlainObject(embedded.ios)
+    ? embedded.ios.bundleIdentifier
+    : undefined;
+  if (embeddedIosBundleId !== identity.ios.bundleIdentifier) {
+    errors.push(
+      `${label} extra.outpostIdentity.ios.bundleIdentifier ("${String(embeddedIosBundleId)}") !== expected "${identity.ios.bundleIdentifier}"`,
+    );
+  }
+
+  const embeddedIosAppGroup = isPlainObject(embedded.ios) ? embedded.ios.appGroup : undefined;
+  if (embeddedIosAppGroup !== identity.ios.appGroup) {
+    errors.push(
+      `${label} extra.outpostIdentity.ios.appGroup ("${String(embeddedIosAppGroup)}") !== expected "${identity.ios.appGroup}"`,
+    );
+  }
+
+  const embeddedAndroidAppId = isPlainObject(embedded.android)
+    ? embedded.android.applicationId
+    : undefined;
+  if (embeddedAndroidAppId !== identity.android.applicationId) {
+    errors.push(
+      `${label} extra.outpostIdentity.android.applicationId ("${String(embeddedAndroidAppId)}") !== expected "${identity.android.applicationId}"`,
+    );
+  }
+
+  const embeddedOAuthScheme = isPlainObject(embedded.oauth) ? embedded.oauth.scheme : undefined;
+  if (embeddedOAuthScheme !== identity.oauth.scheme) {
+    errors.push(
+      `${label} extra.outpostIdentity.oauth.scheme ("${String(embeddedOAuthScheme)}") !== expected "${identity.oauth.scheme}"`,
+    );
+  }
+
+  const embeddedOAuthRedirectUri = isPlainObject(embedded.oauth)
+    ? embedded.oauth.redirectUri
+    : undefined;
+  if (embeddedOAuthRedirectUri !== identity.oauth.redirectUri) {
+    errors.push(
+      `${label} extra.outpostIdentity.oauth.redirectUri ("${String(embeddedOAuthRedirectUri)}") !== expected "${identity.oauth.redirectUri}"`,
+    );
+  }
+
+  // Also verify top-level Expo config fields mirror the resolved identity.
+  if (parsed.scheme !== identity.oauth.scheme) {
+    errors.push(
+      `${label} top-level scheme ("${String(parsed.scheme)}") !== expected "${identity.oauth.scheme}"`,
+    );
+  }
+  const topIosBundleId = isPlainObject(parsed.ios) ? parsed.ios.bundleIdentifier : undefined;
+  if (topIosBundleId !== identity.ios.bundleIdentifier) {
+    errors.push(
+      `${label} top-level ios.bundleIdentifier ("${String(topIosBundleId)}") !== expected "${identity.ios.bundleIdentifier}"`,
+    );
+  }
+  const topAndroidPackage = isPlainObject(parsed.android) ? parsed.android.package : undefined;
+  if (topAndroidPackage !== identity.android.applicationId) {
+    errors.push(
+      `${label} top-level android.package ("${String(topAndroidPackage)}") !== expected "${identity.android.applicationId}"`,
+    );
+  }
+
+  if (hostAppId !== undefined) {
+    const trimmedHostAppId = typeof hostAppId === 'string' ? hostAppId.trim() : '';
+    if (!trimmedHostAppId) {
+      errors.push(`${label} host native app identifier is empty`);
+    } else if (platform === 'ios') {
+      if (trimmedHostAppId !== identity.ios.bundleIdentifier) {
+        errors.push(
+          `${label} host iOS CFBundleIdentifier ("${trimmedHostAppId}") !== expected "${identity.ios.bundleIdentifier}"`,
+        );
+      }
+      if (trimmedHostAppId !== embeddedIosBundleId) {
+        errors.push(
+          `${label} host iOS CFBundleIdentifier ("${trimmedHostAppId}") !== embedded ios.bundleIdentifier ("${String(embeddedIosBundleId)}")`,
+        );
+      }
+    } else if (platform === 'android') {
+      if (trimmedHostAppId !== identity.android.applicationId) {
+        errors.push(
+          `${label} host Android applicationId ("${trimmedHostAppId}") !== expected "${identity.android.applicationId}"`,
+        );
+      }
+      if (trimmedHostAppId !== embeddedAndroidAppId) {
+        errors.push(
+          `${label} host Android applicationId ("${trimmedHostAppId}") !== embedded android.applicationId ("${String(embeddedAndroidAppId)}")`,
+        );
+      }
+    } else {
+      if (
+        trimmedHostAppId !== identity.ios.bundleIdentifier ||
+        trimmedHostAppId !== identity.android.applicationId
+      ) {
+        errors.push(
+          `${label} host native app identifier ("${trimmedHostAppId}") does not match expected iOS/Android identifiers`,
+        );
+      }
+    }
+  }
+
+  if (hostIdentityVariant !== undefined) {
+    const trimmedHostVariant =
+      typeof hostIdentityVariant === 'string' ? hostIdentityVariant.trim() : '';
+    if (trimmedHostVariant !== identity.variant) {
+      errors.push(
+        `${label} host OutpostIdentityVariant ("${trimmedHostVariant}") !== expected "${identity.variant}"`,
+      );
+    }
+    if (trimmedHostVariant !== embedded.variant) {
+      errors.push(
+        `${label} host OutpostIdentityVariant ("${trimmedHostVariant}") !== embedded variant ("${String(embedded.variant)}")`,
+      );
+    }
+  }
+
+  return errors;
+}
+
+export function validateEmbeddedAppConfigFile({
+  embeddedConfigPath,
+  identity,
+  platform = 'all',
+  hostAppId,
+  hostIdentityVariant,
+}) {
+  if (!embeddedConfigPath || typeof embeddedConfigPath !== 'string') {
+    return ['Embedded app.config path is required'];
+  }
+  if (!fs.existsSync(embeddedConfigPath)) {
+    return [`Embedded app.config not found at "${embeddedConfigPath}"`];
+  }
+  let stat;
+  try {
+    stat = fs.statSync(embeddedConfigPath);
+  } catch (error) {
+    return [
+      `Unable to stat embedded app.config at "${embeddedConfigPath}": ${error instanceof Error ? error.message : String(error)}`,
+    ];
+  }
+  if (!stat.isFile()) {
+    return [`Embedded app.config path is not a regular file: "${embeddedConfigPath}"`];
+  }
+  let raw;
+  try {
+    raw = fs.readFileSync(embeddedConfigPath, 'utf8');
+  } catch (error) {
+    return [
+      `Unable to read embedded app.config at "${embeddedConfigPath}": ${error instanceof Error ? error.message : String(error)}`,
+    ];
+  }
+  return validateEmbeddedAppConfig(raw, {
+    identity,
+    platform,
+    hostAppId,
+    hostIdentityVariant,
+  });
+}
+
 export function checkPrebuiltManifests({
   mobileRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..'),
   iosDir,
   androidDir,
   mergedManifestPath,
+  embeddedConfigPath,
+  hostAppId,
+  hostIdentityVariant,
   platform = 'all',
   variant,
   requireTeamId,
@@ -1439,8 +1649,13 @@ export function checkPrebuiltManifests({
   const effectiveExpectMailClient = expectMailClient ?? identity.entitlements.iosMailClient;
 
   const errors = [];
+  const runPrebuiltDirChecks =
+    !embeddedConfigPath ||
+    iosDir !== undefined ||
+    androidDir !== undefined ||
+    mergedManifestPath !== undefined;
 
-  if (platform === 'all' || platform === 'android') {
+  if (runPrebuiltDirChecks && (platform === 'all' || platform === 'android')) {
     errors.push(
       ...validatePrebuiltAndroidDir({
         androidDir: androidDir ?? path.join(mobileRoot, 'android'),
@@ -1469,7 +1684,7 @@ export function checkPrebuiltManifests({
     );
   }
 
-  if (platform === 'all' || platform === 'ios') {
+  if (runPrebuiltDirChecks && (platform === 'all' || platform === 'ios')) {
     errors.push(
       ...validatePrebuiltIosDir({
         iosDir: iosDir ?? path.join(mobileRoot, 'ios'),
@@ -1477,6 +1692,18 @@ export function checkPrebuiltManifests({
         requireTeamId: effectiveRequireTeamId,
         expectNotificationFiltering: effectiveExpectFiltering,
         expectMailClient: effectiveExpectMailClient,
+      }),
+    );
+  }
+
+  if (embeddedConfigPath) {
+    errors.push(
+      ...validateEmbeddedAppConfigFile({
+        embeddedConfigPath,
+        identity,
+        platform,
+        hostAppId,
+        hostIdentityVariant,
       }),
     );
   }
@@ -1498,6 +1725,9 @@ function usage() {
     '  --ios-dir <path>                 Path to prebuilt ios/ directory',
     '  --android-dir <path>             Path to prebuilt android/ directory',
     '  --merged-manifest <path>         Optional Gradle merged AndroidManifest.xml to validate',
+    '  --embedded-config <path>         Validate packaged Expo app.config (EXConstants.bundle/app.config or base/assets/app.config)',
+    '  --host-app-id <id>               Host app native CFBundleIdentifier / applicationId to cross-check with --embedded-config',
+    '  --host-variant <variant>         Optional host Info.plist OutpostIdentityVariant to cross-check with --embedded-config',
     '  --require-team-id                Require Apple Team ID (or OUTPOST_REQUIRE_TEAM_ID=1)',
     '  --require-google-services        Require Firebase google-services.json + Gradle plugin (or OUTPOST_REQUIRE_GOOGLE_SERVICES=1)',
     '  --expect-notification-filtering  Require iOS notification filtering entitlement (default: manifest or OUTPOST_ENABLE_IOS_NOTIFICATION_FILTERING)',
@@ -1545,6 +1775,18 @@ function parseCliArgs(argv) {
         break;
       case '--merged-manifest':
         opts.mergedManifestPath = path.resolve(requireArgValue(argv, i, arg));
+        i += 1;
+        break;
+      case '--embedded-config':
+        opts.embeddedConfigPath = path.resolve(requireArgValue(argv, i, arg));
+        i += 1;
+        break;
+      case '--host-app-id':
+        opts.hostAppId = requireArgValue(argv, i, arg);
+        i += 1;
+        break;
+      case '--host-variant':
+        opts.hostIdentityVariant = requireArgValue(argv, i, arg);
         i += 1;
         break;
       case '--require-team-id':

@@ -103,6 +103,17 @@ export {
   type RootProvidersProps,
 } from './root-providers';
 export {
+  getRuntimeAppId,
+  getRuntimeIdentityVariant,
+  getRuntimeIosAppGroup,
+  resolveRuntimeIdentity,
+  type ResolveRuntimeIdentityOptions,
+  type ResolvedRuntimeIdentity,
+  type RuntimeIdentitySource,
+  type RuntimeIdentityVariant,
+  type RuntimeOAuthIdentity,
+} from './runtime-identity';
+export {
   useSeedQueryFromCache,
   type UseSeedQueryFromCacheOptions,
 } from './use-seed-query-from-cache';

@@ -1,3 +1,17 @@
+jest.mock('expo-application', () => ({
+  applicationId: null,
+  applicationName: null,
+  nativeApplicationVersion: null,
+  nativeBuildVersion: null,
+  androidId: null,
+  getAndroidId: () => null,
+  getInstallationTimeAsync: jest.fn(async () => null),
+  getLastUpdateTimeAsync: jest.fn(async () => null),
+  getIosIdForVendorAsync: jest.fn(async () => null),
+  getIosApplicationReleaseTypeAsync: jest.fn(async () => 0),
+  getIosPushNotificationServiceEnvironmentAsync: jest.fn(async () => null),
+}));
+
 jest.mock('react-native-keyboard-controller', () =>
   // eslint-disable-next-line @typescript-eslint/no-require-imports
   require('react-native-keyboard-controller/jest'),

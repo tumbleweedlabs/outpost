@@ -5,7 +5,6 @@ import {
   focusManager,
   onlineManager,
 } from '@tanstack/react-query';
-import Constants from 'expo-constants';
 import React, {
   createContext,
   useCallback,
@@ -280,7 +279,6 @@ import type {
   ForegroundLifecycleSource,
   InstanceReachabilityState,
   OfflineIndicatorRenderer,
-  OutpostRuntimeIdentity,
   RegisterTerminalWipeOptions,
   TerminalWipeCallback,
   TerminalWipeCoordinator,
@@ -308,6 +306,7 @@ import {
   type StartupStorageError,
   type StartupStorageErrorStage,
 } from './mobile-runtime-context';
+import { getRuntimeIosAppGroup } from './runtime-identity';
 import { StorageStartupErrorBanner } from './StorageStartupErrorBanner';
 
 const MAX_STARTUP_STORAGE_ERRORS = 10;
@@ -1618,14 +1617,10 @@ export function RootProviders({
     const boot = async () => {
       const cfg = liveRuntimeConfigRef.current;
       try {
-        const runtimeIdentity = Constants.expoConfig?.extra?.outpostIdentity as
-          | OutpostRuntimeIdentity
-          | undefined;
-
         const roots =
           cfg?.storageRoots ??
           (await getDefaultExpoStorageRoots({
-            appGroup: runtimeIdentity?.ios?.appGroup,
+            appGroup: getRuntimeIosAppGroup(),
           }));
         if (cancelled) {
           return;
@@ -3574,7 +3569,7 @@ export function RootProviders({
       // or 90-day prune, and invokes native sweepDelivered() on launch/foreground/reconnect.
       if (cfg?.enablePushManager !== false) {
         pushManager = createPushManager({
-          getApiClient: () => wiredApiClientRef.current,
+          getApiClient: () => backgroundApiClientRef.current ?? wiredApiClientRef.current,
           pushBridge: pushBridgeRef.current,
           persistence: createDurablePushManagerPersistence(storage.durable),
           ...(cfg?.notificationsAdapter
