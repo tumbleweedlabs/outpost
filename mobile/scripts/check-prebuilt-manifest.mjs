@@ -19,6 +19,7 @@ const {
   ANDROID_GOOGLE_SERVICES_CLASSPATH,
   ANDROID_GOOGLE_SERVICES_DEST_RELATIVE_PATH,
   ANDROID_GOOGLE_SERVICES_PLUGIN,
+  ANDROID_GWP_ASAN_MODE,
   ANDROID_IMPORT_MIME_TYPES,
   ANDROID_MAILTO_INTENT_ACTIONS,
   ANDROID_PUSH_SERVICE_NAME,
@@ -543,6 +544,11 @@ export function validatePrebuiltAndroidManifestXml(
 
   if (appNode.attrs['android:allowBackup'] !== 'false') {
     errors.push(`${variant} prebuilt AndroidManifest.xml must set android:allowBackup="false"`);
+  }
+  if (appNode.attrs['android:gwpAsanMode'] !== ANDROID_GWP_ASAN_MODE) {
+    errors.push(
+      `${variant} prebuilt AndroidManifest.xml must set android:gwpAsanMode="${ANDROID_GWP_ASAN_MODE}"`,
+    );
   }
   if (variant === 'production' && appNode.attrs['android:usesCleartextTraffic'] !== 'false') {
     errors.push(

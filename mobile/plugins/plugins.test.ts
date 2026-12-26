@@ -13,6 +13,7 @@ import {
   ANDROID_FIREBASE_MESSAGING_ACTION,
   ANDROID_GOOGLE_SERVICES_CLASSPATH,
   ANDROID_GOOGLE_SERVICES_PLUGIN,
+  ANDROID_GWP_ASAN_MODE,
   ANDROID_IMPORT_MIME_TYPES,
   ANDROID_MAILTO_INTENT_ACTIONS,
   ANDROID_PROGUARD_RULES_MARKER,
@@ -38,6 +39,7 @@ import {
   addIosHelperTargetToXcodeProject,
   addIosNotificationServiceTargetToXcodeProject,
   applyAndroidBackupExclusionManifest,
+  applyAndroidGwpAsanManifest,
   applyAndroidIdentityManifest,
   applyAndroidMainActivityMailtoSendTo,
   applyAndroidNetworkSecurityManifest,
@@ -1941,5 +1943,14 @@ describe('OS .ics, .vcf, and webcal:// import/subscription plugin declarations (
 
     const twice = applyIosSpmSubspecSupportToPodfile(once);
     expect(twice).toBe(once);
+  });
+});
+
+describe('Android GWP-ASan plugin (hermes#2225)', () => {
+  it('sets android:gwpAsanMode="never" on AndroidManifest <application> idempotently', () => {
+    const once = applyAndroidGwpAsanManifest(createEmptyAndroidManifest());
+    expect(once.manifest.application?.[0]?.$['android:gwpAsanMode']).toBe(ANDROID_GWP_ASAN_MODE);
+    const twice = applyAndroidGwpAsanManifest(once);
+    expect(twice.manifest.application?.[0]?.$['android:gwpAsanMode']).toBe('never');
   });
 });

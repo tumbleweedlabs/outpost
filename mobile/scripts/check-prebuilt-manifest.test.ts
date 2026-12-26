@@ -50,6 +50,7 @@ function buildValidAndroidManifestXml(options?: {
   pushServicePriority?: string;
   pushServiceExported?: string;
   allowBackup?: string;
+  gwpAsanMode?: string;
   usesCleartextTraffic?: string;
   omitMailtoSendto?: boolean;
   omitMailtoView?: boolean;
@@ -74,6 +75,7 @@ function buildValidAndroidManifestXml(options?: {
   const priority = options?.pushServicePriority ?? '0';
   const exported = options?.pushServiceExported ?? 'false';
   const allowBackup = options?.allowBackup ?? 'false';
+  const gwpAsanMode = options?.gwpAsanMode ?? 'never';
   const cleartext =
     options?.usesCleartextTraffic ?? (variant === 'production' ? 'false' : 'true');
   const extraServices = (options?.extraServices ?? []).join('\n');
@@ -177,6 +179,7 @@ ${extraPerms}
   <application
     android:name=".MainApplication"
     android:allowBackup="${allowBackup}"
+    android:gwpAsanMode="${gwpAsanMode}"
     android:usesCleartextTraffic="${cleartext}"
     android:networkSecurityConfig="@xml/network_security_config">
     <activity android:name=".MainActivity" android:exported="true">
@@ -716,6 +719,25 @@ describe('mobile/scripts/check-prebuilt-manifest.mjs', () => {
         variant: 'production',
       });
       expect(errors).toEqual([]);
+    });
+
+    it('rejects AndroidManifest.xml without android:gwpAsanMode="never"', () => {
+      const withAlways = buildValidAndroidManifestXml({ gwpAsanMode: 'always' });
+      expect(
+        validatePrebuiltAndroidManifestXml(withAlways, { variant: 'production' }).some((e) =>
+          e.includes('android:gwpAsanMode="never"'),
+        ),
+      ).toBe(true);
+
+      const withoutAttr = buildValidAndroidManifestXml().replace(
+        /\s*android:gwpAsanMode="never"/,
+        '',
+      );
+      expect(
+        validatePrebuiltAndroidManifestXml(withoutAttr, { variant: 'development' }).some((e) =>
+          e.includes('android:gwpAsanMode="never"'),
+        ),
+      ).toBe(true);
     });
 
     it('rejects any active banned permission and ignores commented-out tags', () => {
