@@ -227,6 +227,7 @@ func registerCalendar(api huma.API, deps Dependencies) {
 	registerCalendarOccurrences(api, deps)
 	registerCalendarReminders(api, deps)
 	registerCalendarSearch(api, deps)
+	registerCalendarLocations(api, deps)
 	registerCalendarOccurrenceLookup(api, deps)
 	registerCalendarEventDuplicate(api, deps)
 	registerCalendarEventResponse(api, deps)

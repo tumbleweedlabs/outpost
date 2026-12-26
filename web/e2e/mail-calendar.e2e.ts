@@ -751,9 +751,11 @@ test('shows inline notice when no local writable calendar exists and surfaces sk
   await expect(notice.locator('[data-calendar-event-state="skipped"]')).toBeVisible();
   await expect.poll(async () => (await fakeMail.smtpMessages()).length).toBe(1);
 
-  // `send-now` emitted a live Mail change whose SSE event advanced this tab's
-  // sync_seq past the direct-SQLite calendar write above; record a calendar
-  // workspace_change after send completes so the reload catches it up cleanly.
+  // Close the active page's SSE stream before writing the direct-SQLite
+  // calendar workspace_change so a post-SMTP Mail SSE event cannot advance
+  // IndexedDB sync_seq past this out-of-band DB row before reload.
+  await page.goto('about:blank');
+
   const dbAfterSend = new DatabaseSync(join(dataDir, 'outpost.db'));
   try {
     dbAfterSend.exec('PRAGMA busy_timeout = 5000; BEGIN IMMEDIATE');
@@ -765,7 +767,7 @@ test('shows inline notice when no local writable calendar exists and surfaces sk
   }
 
   // Opening Compose -> Add invite now also displays the inline no-local-writable-calendar notice.
-  await page.reload();
+  await page.goto('/mail');
   await page.getByRole('button', { name: 'Compose', exact: true }).click();
   await sheet.getByTestId('compose-invite-toggle').click();
   await expect(sheet.getByTestId('compose-invite-no-calendar')).toBeVisible();

@@ -1,6 +1,9 @@
 export {
   MAX_SHARED_DRIVE_FOLDERS,
+  createCoalescedDriveSnapshotRefresher,
   createDriveFolderSnapshotPublisher,
+  type CoalescedDriveSnapshotRefresher,
+  type CreateCoalescedDriveSnapshotRefresherOptions,
   type CreateDriveFolderSnapshotPublisherOptions,
   type DriveFolderLikeItem,
   type DriveFolderSnapshotPublisher,

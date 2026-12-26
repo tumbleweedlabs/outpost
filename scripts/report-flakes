@@ -403,10 +403,110 @@ def strip_ansi(text: str) -> str:
     return ANSI_RE.sub("", text)
 
 
-def tail_output(text: str) -> tuple[str, bool]:
+def extract_timeout_excerpt(
+    text: str, focus_test: str = ""
+) -> tuple[str, bool] | None:
+    """Preserve helper diagnostics before `panic: test timed out` and implicated goroutine stacks."""
+    lines = text.splitlines(keepends=True)
+    panic_idx = -1
+    for i, raw in enumerate(lines):
+        if TIMEOUT_HEADER_RE.match(raw.strip()):
+            panic_idx = i
+            break
+    if panic_idx == -1:
+        return None
+    if len(lines) <= MAX_OUTPUT_LINES and len(text) <= MAX_OUTPUT_CHARS:
+        return text.rstrip("\n"), False
+
+    pre_lines = lines[:panic_idx]
+    pre_budget = 60
+    pre_char_budget = 8000
+    pre_cut = len(pre_lines) > pre_budget
+    kept_pre = pre_lines[-pre_budget:] if pre_cut else list(pre_lines)
+    # Also bound pre-panic context by characters so very long log lines can never
+    # push the `panic: test timed out` header and implicated stacks past MAX_OUTPUT_CHARS.
+    pre_chars = sum(len(l) for l in kept_pre)
+    if pre_chars > pre_char_budget:
+        pre_cut = True
+        trimmed_pre: list[str] = []
+        used = 0
+        for line in reversed(kept_pre):
+            if len(line) > pre_char_budget and not trimmed_pre:
+                trimmed_pre.append(line[: pre_char_budget - 16] + "... (truncated)\n")
+                break
+            if used + len(line) > pre_char_budget:
+                break
+            trimmed_pre.append(line)
+            used += len(line)
+        kept_pre = list(reversed(trimmed_pre))
+
+    post_lines = lines[panic_idx:]
+    first_goroutine = len(post_lines)
+    for i, raw in enumerate(post_lines):
+        if raw.startswith("goroutine "):
+            first_goroutine = i
+            break
+    header_lines = post_lines[:first_goroutine]
+
+    blocks: list[list[str]] = []
+    cur: list[str] = []
+    for raw in post_lines[first_goroutine:]:
+        if raw.startswith("goroutine ") and cur:
+            blocks.append(cur)
+            cur = [raw]
+        else:
+            cur.append(raw)
+    if cur:
+        blocks.append(cur)
+
+    running_names = extract_timeout_running_tests(text)
+    if focus_test and focus_test not in running_names:
+        running_names.insert(0, focus_test)
+
+    def block_priority(blk: list[str]) -> int:
+        joined = "".join(blk)
+        if any(name in joined for name in running_names):
+            return 0
+        if "/internal/" in joined or "/cmd/" in joined:
+            return 1
+        return 2
+
+    ranked = sorted(enumerate(blocks), key=lambda pair: (block_priority(pair[1]), pair[0]))
+
+    selected: list[str] = []
+    if pre_cut:
+        selected.append("... (earlier test/helper output omitted)\n")
+    selected.extend(kept_pre)
+    selected.extend(header_lines)
+
+    omitted_blocks = 0
+    for _, blk in ranked:
+        if len(selected) + len(blk) <= MAX_OUTPUT_LINES - 1:
+            selected.extend(blk)
+        else:
+            omitted_blocks += 1
+
+    cut = pre_cut or omitted_blocks > 0
+    if omitted_blocks > 0:
+        selected.append(f"... ({omitted_blocks} additional goroutine stack(s) omitted)\n")
+
+    out = "".join(selected)
+    if len(out) > MAX_OUTPUT_CHARS:
+        out = out[:MAX_OUTPUT_CHARS]
+        nl = out.rfind("\n")
+        if nl > 0:
+            out = out[:nl]
+        cut = True
+    return out.rstrip("\n"), cut
+
+
+def tail_output(text: str, focus_test: str = "") -> tuple[str, bool]:
     text = strip_ansi(text)
     if not text:
         return "", False
+    timeout_excerpt = extract_timeout_excerpt(text, focus_test=focus_test)
+    if timeout_excerpt is not None:
+        return timeout_excerpt
     cut = False
     lines = text.splitlines(keepends=True)
     if len(lines) > MAX_OUTPUT_LINES:
@@ -633,9 +733,14 @@ def format_item_details(item: dict, *, run_id: str, run_url: str, sha: str, is_c
             )
 
     raw_out = item.get("output", "")
-    out, cut = tail_output(raw_out)
+    out, cut = tail_output(raw_out, focus_test=str(item.get("test") or ""))
     if out:
-        summary = "Failure output (last lines)" if cut else "Failure output"
+        if cut and TIMEOUT_HEADER_RE.search(out):
+            summary = "Failure output (timeout diagnostics and implicated goroutine stacks)"
+        elif cut:
+            summary = "Failure output (last lines)"
+        else:
+            summary = "Failure output"
         fence = code_fence(out)
         lines.append("")
         lines.append(f"<details><summary>{summary}</summary>")

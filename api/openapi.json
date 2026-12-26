@@ -2863,6 +2863,131 @@
         ],
         "type": "object"
       },
+      "CalendarLocationAttribution": {
+        "additionalProperties": false,
+        "properties": {
+          "label": {
+            "description": "Human-readable attribution text to display in the dropdown footer (for example, 'Suggestions from Photon').",
+            "type": "string"
+          },
+          "provider": {
+            "description": "Active outside location provider identifier.",
+            "enum": [
+              "photon_public",
+              "photon_self_hosted",
+              "google_places",
+              "mapbox"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "provider",
+          "label"
+        ],
+        "type": "object"
+      },
+      "CalendarLocationRetrieve": {
+        "additionalProperties": false,
+        "properties": {
+          "place_id": {
+            "description": "Opaque provider place identifier passed to the place-retrieve endpoint on selection.",
+            "type": "string"
+          },
+          "provider": {
+            "description": "Outside provider that issued this place reference.",
+            "enum": [
+              "photon_public",
+              "photon_self_hosted",
+              "google_places",
+              "mapbox"
+            ],
+            "type": "string"
+          },
+          "session_token": {
+            "description": "Session token to echo back to the place-retrieve endpoint for billed autocomplete sessions.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "provider",
+          "place_id"
+        ],
+        "type": "object"
+      },
+      "CalendarLocationSuggestion": {
+        "additionalProperties": false,
+        "properties": {
+          "address_label": {
+            "description": "Dropdown-only vCard ADR label (such as Home or Work) for contact suggestions (never included in value).",
+            "type": "string"
+          },
+          "contact_id": {
+            "description": "Owning Contact ID for contact suggestions.",
+            "type": "string"
+          },
+          "contact_name": {
+            "description": "Dropdown-only Contact display name context for contact suggestions (never included in value).",
+            "type": "string"
+          },
+          "label": {
+            "description": "Primary display line shown in the suggestion dropdown.",
+            "type": "string"
+          },
+          "retrieve": {
+            "$ref": "#/components/schemas/CalendarLocationRetrieve",
+            "description": "Present on two-step outside suggestions that must be resolved via the place-retrieve endpoint before inserting into LOCATION."
+          },
+          "source": {
+            "description": "Origin of this suggestion: local Contact ADR address, past Calendar event location, or enabled outside provider.",
+            "enum": [
+              "contact",
+              "past_event",
+              "outside"
+            ],
+            "type": "string"
+          },
+          "subtitle": {
+            "description": "Optional secondary display context shown in the dropdown (for example, Contact name and address label, or outside place address).",
+            "type": "string"
+          },
+          "value": {
+            "description": "Clean formatted street address or location text to insert into the event LOCATION field. For contact suggestions, contains only the formatted postal address and never private Contact names or labels.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "source",
+          "value",
+          "label"
+        ],
+        "type": "object"
+      },
+      "CalendarLocationSuggestionsResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "items": {
+            "description": "Ranked location suggestions with local hits (Contacts and past Calendar events) always ordered before any outside suggestions.",
+            "items": {
+              "$ref": "#/components/schemas/CalendarLocationSuggestion"
+            },
+            "type": "array"
+          },
+          "outside_enabled": {
+            "description": "True when outside location lookup is active for this Workspace and User.",
+            "type": "boolean"
+          },
+          "provider_attribution": {
+            "$ref": "#/components/schemas/CalendarLocationAttribution",
+            "description": "Provider attribution metadata to display in the dropdown footer when outside lookup is active."
+          }
+        },
+        "required": [
+          "items",
+          "outside_enabled"
+        ],
+        "type": "object"
+      },
       "CalendarName": {
         "additionalProperties": false,
         "properties": {
@@ -36273,6 +36398,205 @@
           }
         ],
         "summary": "Preview an iCalendar import",
+        "tags": [
+          "Calendar"
+        ]
+      }
+    },
+    "/api/v1/calendar/locations/suggestions": {
+      "get": {
+        "description": "Returns local Smart Location suggestions from the Workspace's Contacts postal addresses (vCard ADR) and past Calendar event locations first, followed by optional outside suggestions when enabled by both the Instance Admin and the User.",
+        "operationId": "suggestCalendarLocations",
+        "parameters": [
+          {
+            "description": "Typed location query used to filter local Contacts postal addresses, past Calendar event locations, and (when enabled) outside suggestions.",
+            "explode": false,
+            "in": "query",
+            "name": "q",
+            "schema": {
+              "description": "Typed location query used to filter local Contacts postal addresses, past Calendar event locations, and (when enabled) outside suggestions.",
+              "maxLength": 512,
+              "type": "string"
+            }
+          },
+          {
+            "description": "Optional Calendar ID restricting past Calendar event location suggestions to that Calendar.",
+            "explode": false,
+            "in": "query",
+            "name": "calendar_id",
+            "schema": {
+              "description": "Optional Calendar ID restricting past Calendar event location suggestions to that Calendar.",
+              "maxLength": 64,
+              "type": "string"
+            }
+          },
+          {
+            "description": "Maximum total location suggestions to return (default 10, max 50).",
+            "explode": false,
+            "in": "query",
+            "name": "limit",
+            "schema": {
+              "default": 10,
+              "description": "Maximum total location suggestions to return (default 10, max 50).",
+              "format": "int64",
+              "maximum": 50,
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          {
+            "description": "Optional opaque client-generated session token forwarded to two-step outside providers (such as Google Places or Mapbox) when outside lookup is enabled.",
+            "explode": false,
+            "in": "query",
+            "name": "session_token",
+            "schema": {
+              "description": "Optional opaque client-generated session token forwarded to two-step outside providers (such as Google Places or Mapbox) when outside lookup is enabled.",
+              "maxLength": 128,
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CalendarLocationSuggestionsResponse"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "412": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Precondition Failed"
+          },
+          "413": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Request Entity Too Large"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "428": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Precondition Required"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "hostSessionCookie": []
+          },
+          {
+            "sessionCookie": []
+          },
+          {
+            "oauthBearer": []
+          }
+        ],
+        "summary": "Suggest Calendar event locations",
         "tags": [
           "Calendar"
         ]

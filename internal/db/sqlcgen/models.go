@@ -289,6 +289,18 @@ type Contact struct {
 	SortLast      sql.NullString `json:"sort_last"`
 }
 
+type ContactAddress struct {
+	ID                int64  `json:"id"`
+	WorkspaceID       string `json:"workspace_id"`
+	ContactID         string `json:"contact_id"`
+	Position          int64  `json:"position"`
+	ContactName       string `json:"contact_name"`
+	Label             string `json:"label"`
+	FormattedAddress  string `json:"formatted_address"`
+	NormalizedAddress string `json:"normalized_address"`
+	SearchText        string `json:"search_text"`
+}
+
 type ContactBirthday struct {
 	ContactID   string `json:"contact_id"`
 	WorkspaceID string `json:"workspace_id"`

@@ -24,16 +24,19 @@ export default defineConfig({
   fullyParallel: true,
   forbidOnly: Boolean(process.env.CI),
   retries: process.env.CI ? 1 : 0,
+  failOnFlakyTests: process.env.PLAYWRIGHT_FAIL_ON_FLAKY === '1',
   workers,
   timeout: process.env.CI ? 120_000 : 45_000,
   expect: { timeout: wait },
-  reporter: 'line',
+  reporter: process.env.PLAYWRIGHT_JSON_OUTPUT_FILE
+    ? [['line'], ['json', { outputFile: process.env.PLAYWRIGHT_JSON_OUTPUT_FILE }]]
+    : 'line',
   use: {
     browserName: 'chromium',
     colorScheme: 'light',
     ignoreHTTPSErrors: true,
     actionTimeout: wait,
     serviceWorkers: 'block',
-    trace: process.env.PW_TRACE ? 'retain-on-failure' : (process.env.CI ? 'on-first-retry' : 'off'),
+    trace: process.env.PW_TRACE ? 'retain-on-failure' : (process.env.CI ? 'retain-on-first-failure' : 'off'),
   },
 });

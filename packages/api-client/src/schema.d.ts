@@ -1562,6 +1562,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/calendar/locations/suggestions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Suggest Calendar event locations
+         * @description Returns local Smart Location suggestions from the Workspace's Contacts postal addresses (vCard ADR) and past Calendar event locations first, followed by optional outside suggestions when enabled by both the Instance Admin and the User.
+         */
+        get: operations["suggestCalendarLocations"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/calendar/occurrences": {
         parameters: {
             query?: never;
@@ -7895,6 +7915,55 @@ export interface components {
             /** @description UTF-8 iCalendar file contents, up to 5 MiB. */
             icalendar: string;
             new_calendar_name?: string;
+        };
+        CalendarLocationAttribution: {
+            /** @description Human-readable attribution text to display in the dropdown footer (for example, 'Suggestions from Photon'). */
+            label: string;
+            /**
+             * @description Active outside location provider identifier.
+             * @enum {string}
+             */
+            provider: "photon_public" | "photon_self_hosted" | "google_places" | "mapbox";
+        };
+        CalendarLocationRetrieve: {
+            /** @description Opaque provider place identifier passed to the place-retrieve endpoint on selection. */
+            place_id: string;
+            /**
+             * @description Outside provider that issued this place reference.
+             * @enum {string}
+             */
+            provider: "photon_public" | "photon_self_hosted" | "google_places" | "mapbox";
+            /** @description Session token to echo back to the place-retrieve endpoint for billed autocomplete sessions. */
+            session_token?: string;
+        };
+        CalendarLocationSuggestion: {
+            /** @description Dropdown-only vCard ADR label (such as Home or Work) for contact suggestions (never included in value). */
+            address_label?: string;
+            /** @description Owning Contact ID for contact suggestions. */
+            contact_id?: string;
+            /** @description Dropdown-only Contact display name context for contact suggestions (never included in value). */
+            contact_name?: string;
+            /** @description Primary display line shown in the suggestion dropdown. */
+            label: string;
+            /** @description Present on two-step outside suggestions that must be resolved via the place-retrieve endpoint before inserting into LOCATION. */
+            retrieve?: components["schemas"]["CalendarLocationRetrieve"];
+            /**
+             * @description Origin of this suggestion: local Contact ADR address, past Calendar event location, or enabled outside provider.
+             * @enum {string}
+             */
+            source: "contact" | "past_event" | "outside";
+            /** @description Optional secondary display context shown in the dropdown (for example, Contact name and address label, or outside place address). */
+            subtitle?: string;
+            /** @description Clean formatted street address or location text to insert into the event LOCATION field. For contact suggestions, contains only the formatted postal address and never private Contact names or labels. */
+            value: string;
+        };
+        CalendarLocationSuggestionsResponse: {
+            /** @description Ranked location suggestions with local hits (Contacts and past Calendar events) always ordered before any outside suggestions. */
+            items: components["schemas"]["CalendarLocationSuggestion"][];
+            /** @description True when outside location lookup is active for this Workspace and User. */
+            outside_enabled: boolean;
+            /** @description Provider attribution metadata to display in the dropdown footer when outside lookup is active. */
+            provider_attribution?: components["schemas"]["CalendarLocationAttribution"];
         };
         CalendarName: {
             /** @description Display colour. Omit it to take the next palette colour no other Calendar uses. */
@@ -23132,6 +23201,135 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["CalendarImportPreview"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Precondition Failed */
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Request Entity Too Large */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Precondition Required */
+            428: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    suggestCalendarLocations: {
+        parameters: {
+            query?: {
+                /** @description Typed location query used to filter local Contacts postal addresses, past Calendar event locations, and (when enabled) outside suggestions. */
+                q?: string;
+                /** @description Optional Calendar ID restricting past Calendar event location suggestions to that Calendar. */
+                calendar_id?: string;
+                /** @description Maximum total location suggestions to return (default 10, max 50). */
+                limit?: number;
+                /** @description Optional opaque client-generated session token forwarded to two-step outside providers (such as Google Places or Mapbox) when outside lookup is enabled. */
+                session_token?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CalendarLocationSuggestionsResponse"];
                 };
             };
             /** @description Bad Request */

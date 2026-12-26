@@ -61,6 +61,7 @@ func TestMobileProtocolMetaAndCapabilitiesDiscovery(t *testing.T) {
 		"address_book_colors",
 		"address_book_trash",
 		"calendar_guest_status",
+		"calendar_location_suggestions",
 		"calendar_occurrence_batch",
 		"calendar_response_idempotency",
 		"calendar_trash",

@@ -720,6 +720,25 @@ func TestDriveRecursiveListLocalAndS3ParityWithZeroS3Calls(t *testing.T) {
 		return out
 	}
 
+	// Settle the background S3 workspace monitor's initial startup scan before
+	// resetting S3 request counters so workspaceDiscovery's 2s timer cannot fire
+	// an unrelated ListObjectsV2 right during the recursive listing assertion.
+	eventuallyDrive(t, "S3 workspace monitor initial scan ready", func() bool {
+		ws, err := s3F.TI.Instance.Drive().WatchStatus(ctx, s3F.Alice.WorkspaceID)
+		return err == nil && ws.State == "ready" && ws.LastChecked != nil
+	})
+	// Re-check background jobs in case the monitor's startup scan enqueued any work.
+	eventuallyDrive(t, "all S3 background jobs settled after monitor ready", func() bool {
+		var pending int
+		if err := s3F.TI.DB.Reader().QueryRowContext(ctx,
+			`SELECT COUNT(*) FROM jobs WHERE workspace_id = ? AND status IN ('queued', 'running')`,
+			s3F.Alice.WorkspaceID,
+		).Scan(&pending); err != nil {
+			t.Fatal(err)
+		}
+		return pending == 0
+	})
+
 	// Reset S3 request counters right before recursive listing and prove ZERO S3 requests.
 	s3.ResetStats()
 	for _, showHidden := range []bool{false, true} {

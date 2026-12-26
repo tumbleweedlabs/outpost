@@ -400,7 +400,7 @@ describe('Settings -> AppearanceScreen & SettingsScreen', () => {
     expect(screen.getByText('https://real.outpost.test')).toBeTruthy();
   });
 
-  it('hosts real Appearance, Security, Storage, and conditional Dev Diagnostics in SettingsScreen', async () => {
+  it('hosts real Appearance, Sign-in & security, Storage, and conditional Dev Diagnostics in SettingsScreen', async () => {
     jest.spyOn(Dimensions, 'get').mockReturnValue({
       width: 1024,
       height: 768,
@@ -422,7 +422,10 @@ describe('Settings -> AppearanceScreen & SettingsScreen', () => {
 
     // Production builds hide Dev Diagnostics completely.
     expect(screen.getByTestId('settings-nav-appearance')).toBeTruthy();
-    expect(screen.getByTestId('settings-nav-security')).toBeTruthy();
+    const securityNav = screen.getByTestId('settings-nav-security');
+    expect(securityNav).toBeTruthy();
+    expect(securityNav.props.accessibilityLabel).toBe('Sign-in & security');
+    expect(screen.getByText('Sign-in & security')).toBeTruthy();
     expect(screen.getByTestId('settings-nav-storage')).toBeTruthy();
     expect(screen.queryByTestId('settings-nav-dev-diagnostics')).toBeNull();
 
