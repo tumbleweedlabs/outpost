@@ -9,6 +9,7 @@ import {
   loadIdentityManifest,
   resolveIdentity,
   resolveVariantName,
+  withAndroidGwpAsan,
   withAndroidNetworkSecurity,
   withAndroidProguardRules,
   withAndroidPush,
@@ -122,22 +123,24 @@ export default ({ config }: ConfigContext): ExpoConfig => {
     },
   };
 
-  return withAndroidProguardRules(
-    withAndroidPush(
-      withOutpostPermissions(
-        withOutpostAppIcons(
-          withBackupExclusion(
-            withAndroidNetworkSecurity(withOutpostIdentity(baseConfig, { identity }), {
-              variant: identity.variant,
-            }),
-            { appGroup: identity.ios.appGroup },
+  return withAndroidGwpAsan(
+    withAndroidProguardRules(
+      withAndroidPush(
+        withOutpostPermissions(
+          withOutpostAppIcons(
+            withBackupExclusion(
+              withAndroidNetworkSecurity(withOutpostIdentity(baseConfig, { identity }), {
+                variant: identity.variant,
+              }),
+              { appGroup: identity.ios.appGroup },
+            ),
           ),
         ),
+        {
+          variant: identity.variant,
+          applicationId: identity.android.applicationId,
+        },
       ),
-      {
-        variant: identity.variant,
-        applicationId: identity.android.applicationId,
-      },
     ),
   );
 };
