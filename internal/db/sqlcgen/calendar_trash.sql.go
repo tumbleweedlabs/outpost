@@ -1413,23 +1413,25 @@ SET ical = ?1,
     unresolved_end_zone = ?6,
     editable_start = ?7,
     recurring = ?8,
-    cancelled_at = ?9
-WHERE workspace_id = ?10
-  AND id = ?11
+    recurrence_meta_json = CASE WHEN ?9 <> '' THEN ?9 ELSE recurrence_meta_json END,
+    cancelled_at = ?10
+WHERE workspace_id = ?11
+  AND id = ?12
 `
 
 type UpdateCalendarEventTrashPayloadParams struct {
-	Ical                string `json:"ical"`
-	Summary             string `json:"summary"`
-	StartsAt            string `json:"starts_at"`
-	UnresolvedStartZone string `json:"unresolved_start_zone"`
-	EndsAt              string `json:"ends_at"`
-	UnresolvedEndZone   string `json:"unresolved_end_zone"`
-	EditableStart       int64  `json:"editable_start"`
-	Recurring           int64  `json:"recurring"`
-	CancelledAt         string `json:"cancelled_at"`
-	WorkspaceID         string `json:"workspace_id"`
-	ID                  string `json:"id"`
+	Ical                string      `json:"ical"`
+	Summary             string      `json:"summary"`
+	StartsAt            string      `json:"starts_at"`
+	UnresolvedStartZone string      `json:"unresolved_start_zone"`
+	EndsAt              string      `json:"ends_at"`
+	UnresolvedEndZone   string      `json:"unresolved_end_zone"`
+	EditableStart       int64       `json:"editable_start"`
+	Recurring           int64       `json:"recurring"`
+	RecurrenceMetaJson  interface{} `json:"recurrence_meta_json"`
+	CancelledAt         string      `json:"cancelled_at"`
+	WorkspaceID         string      `json:"workspace_id"`
+	ID                  string      `json:"id"`
 }
 
 func (q *Queries) UpdateCalendarEventTrashPayload(ctx context.Context, arg UpdateCalendarEventTrashPayloadParams) error {
@@ -1442,6 +1444,7 @@ func (q *Queries) UpdateCalendarEventTrashPayload(ctx context.Context, arg Updat
 		arg.UnresolvedEndZone,
 		arg.EditableStart,
 		arg.Recurring,
+		arg.RecurrenceMetaJson,
 		arg.CancelledAt,
 		arg.WorkspaceID,
 		arg.ID,

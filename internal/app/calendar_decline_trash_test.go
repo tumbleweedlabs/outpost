@@ -224,7 +224,7 @@ func TestReceivedInvitationDeleteDeclineHTTP(t *testing.T) {
 		t.Fatalf("series silent DELETE: trashID=%q outbox=%d", resp.Header.Get("X-Outpost-Trash-Id"), countOutbox(t, f.isolationFixture))
 	}
 
-	// 4. Legacy plain DELETE (no body) on recurring Received Invitation still accepts scope="following" and queues zero emails.
+	// 4. Legacy plain DELETE (no body or empty {} body) on recurring Received Invitation still accepts scope="following" and queues zero emails.
 	legacyICS := strings.ReplaceAll(imipFixture(t, "request-recurring.ics"), "weekly-sync@example.com", "weekly-sync-legacy@example.com")
 	legacyInviteID := f.deliverInvitation(t, "Ada Organizer <ada@example.com>", "Invitation: Legacy Weekly", "del-rec-legacy@example.com", "REQUEST", legacyICS)
 	legacyAccepted := postMailInvitation(t, f.isolationFixture, mailInvitationPath(legacyInviteID)+"/response", map[string]any{
@@ -237,10 +237,10 @@ func TestReceivedInvitationDeleteDeclineHTTP(t *testing.T) {
 	hLegacy["If-Match"] = legacySeries.ETag
 	resp, body = doJSONReq(t, f.ti, http.MethodDelete,
 		calendarEventsPath+"/"+legacySeries.ID+"?scope=following&recurrence_id="+url.QueryEscape("2026-12-14T16:00:00Z"),
-		nil, f.aliceCookie, hLegacy)
+		map[string]any{}, f.aliceCookie, hLegacy)
 	assertAccountStatus(t, resp, body, http.StatusNoContent, "")
 	if n := countOutbox(t, f.isolationFixture); n != 3 {
-		t.Fatalf("legacy plain DELETE queued email: outbox=%d, want 3", n)
+		t.Fatalf("legacy empty-body DELETE queued email: outbox=%d, want 3", n)
 	}
 
 	// 5. Solo recurring event keeps 3-way delete (including scope=following) unchanged.

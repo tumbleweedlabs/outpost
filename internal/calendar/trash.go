@@ -753,13 +753,45 @@ func (s *Service) restorePartialTrashEventTx(
 		}
 	}
 
+	// For a local Received Invitation partial occurrence whose live parent
+	// series still exists in cal.ID with the same UID (for example after an
+	// organizer renamed or edited the series, changing masterShapeFingerprint),
+	// re-attach the occurrence override onto that live parent instead of
+	// creating a duplicate standalone copy with a fresh UID that would break
+	// organizer RSVP replies.
+	if trashed.TrashKind == TrashKindOccurrence && trashed.InvitationJson != "" && !cal.SyncConnectionID.Valid && trashed.Uid != "" {
+		if liveParent, perr := q.GetCalendarEventByUID(ctx, sqlcgen.GetCalendarEventByUIDParams{
+			WorkspaceID: workspace,
+			CalendarID:  cal.ID,
+			Uid:         trashed.Uid,
+		}); perr == nil && liveParent.Recurring {
+			if reattached, ok, rerr := reattachOccurrenceOntoEditedParent(ctx, liveParent.Ical, trashed.RecurrenceID, trashed.Ical, meta); rerr != nil {
+				return sqlcgen.CalendarEvent{}, rerr
+			} else if ok {
+				if _, err := q.DeleteCalendarEventTrash(ctx, sqlcgen.DeleteCalendarEventTrashParams{
+					WorkspaceID: workspace,
+					ID:          trashed.ID,
+				}); err != nil {
+					return sqlcgen.CalendarEvent{}, err
+				}
+				if err := s.RecordChangeTx(ctx, q, workspace, "calendar_trash", trashed.ID, "", "", wsync.OpDelete); err != nil {
+					return sqlcgen.CalendarEvent{}, err
+				}
+				return s.ReplaceEventTx(ctx, q, OriginRestore(), liveParent, liveParent.CalendarID, reattached)
+			}
+		} else if perr != nil && !errors.Is(perr, sql.ErrNoRows) {
+			return sqlcgen.CalendarEvent{}, perr
+		}
+	}
+
 	// Fallback: restore as a standalone Event (for occurrence) or independent
 	// tail series (for following). When restoring a partial occurrence of a
 	// local Received Invitation and the original UID is free in the destination
 	// local Calendar (for example when the parent series was deleted or moved),
-	// preserve the original UID, RECURRENCE-ID override (if captured), and
-	// invitation_json metadata so replying later still emails the organizer on
-	// the original thread. Otherwise allocate a fresh UID so it never collides
+	// preserve the original UID, RECURRENCE-ID override (if captured or
+	// derived from recurrence_id), and invitation_json metadata so replying
+	// later still emails the organizer for that single occurrence on the
+	// original thread. Otherwise allocate a fresh UID so it never collides
 	// with a live parent series.
 	eventID, err := id.New(id.PrefixEvent)
 	if err != nil {
@@ -784,6 +816,13 @@ func (s *Service) restorePartialTrashEventTx(
 				meta.ExtraTimezonesRaw + meta.DetachedOverrideRaw + "END:VCALENDAR\r\n"
 			if built, inspectErr := Inspect(standaloneRaw); inspectErr == nil {
 				payload = built
+			}
+		}
+		if payload.Raw == "" && trashed.RecurrenceID != "" {
+			if withRID, ierr := injectRecurrenceIDLine(trashed.Ical, trashed.RecurrenceID, meta.RecurrenceIDLine); ierr == nil {
+				if built, inspectErr := Inspect(withRID); inspectErr == nil {
+					payload = built
+				}
 			}
 		}
 		if payload.Raw == "" {

@@ -1387,7 +1387,7 @@ func newInvitationReplyOutboxKey(eventID string) (string, error) {
 func (s *Service) queueDeclineReplyTx(
 	ctx context.Context,
 	q *sqlcgen.Queries,
-	workspaceID, userID, eventID, _, rawICal, summary, accountID, address string,
+	workspaceID, userID, eventID, rawICal, summary, accountID, address string,
 	scope EventScope,
 	comment, inReplyTo string,
 	references []string,
@@ -1488,7 +1488,12 @@ func (s *Service) declineLocalInvitationTx(
 		if current == "" {
 			return EventDetail{}, "", true, httpx.NewProblem(409, "not_invited", "This address is not invited to the event.")
 		}
-		sendEmail := notify && (current != ParticipationDeclined || comment != "")
+		// When notify=true is requested on a decline, always send the reply
+		// even if the local status was already declined (for example after an
+		// earlier silent decline); HTTP retries remain deduplicated by
+		// Idempotency-Key and plain DELETE without decline options never calls
+		// declineLocalInvitationTx.
+		sendEmail := notify
 		if sendEmail && strings.TrimSpace(invited.AccountSmtpHost) == "" {
 			return EventDetail{}, "", true, httpx.NewProblem(422, "smtp_not_configured", "Set up sending for "+invited.AccountEmail+" in Mail settings to answer invitations.")
 		}
@@ -1525,7 +1530,7 @@ func (s *Service) declineLocalInvitationTx(
 				return EventDetail{}, "", true, err
 			}
 			if sendEmail {
-				if err := s.queueDeclineReplyTx(ctx, q, row.WorkspaceID, userID, declinedRow.ID, CollectionETag(declinedRow.ID, declinedRow.Version), declinedRow.Ical, declinedRow.Summary, invited.MailAccountID, invited.AttendeeAddress, scope, comment, invited.MessageIDHeader, refs); err != nil {
+				if err := s.queueDeclineReplyTx(ctx, q, row.WorkspaceID, userID, declinedRow.ID, declinedRow.Ical, declinedRow.Summary, invited.MailAccountID, invited.AttendeeAddress, scope, comment, invited.MessageIDHeader, refs); err != nil {
 					return EventDetail{}, "", true, err
 				}
 			}
@@ -1545,7 +1550,7 @@ func (s *Service) declineLocalInvitationTx(
 			return EventDetail{}, "", true, err
 		}
 		if sendEmail {
-			if err := s.queueDeclineReplyTx(ctx, q, row.WorkspaceID, userID, updatedParent.ID, CollectionETag(updatedParent.ID, updatedParent.Version), declinedOccPayload.Raw, updatedParent.Summary, invited.MailAccountID, invited.AttendeeAddress, scope, comment, invited.MessageIDHeader, refs); err != nil {
+			if err := s.queueDeclineReplyTx(ctx, q, row.WorkspaceID, userID, updatedParent.ID, declinedOccPayload.Raw, updatedParent.Summary, invited.MailAccountID, invited.AttendeeAddress, scope, comment, invited.MessageIDHeader, refs); err != nil {
 				return EventDetail{}, "", true, err
 			}
 		}
@@ -1559,7 +1564,6 @@ func (s *Service) declineLocalInvitationTx(
 	}
 
 	// Whole event or whole series decline.
-	alreadyDeclined := allVEventsHaveParticipation(row.Ical, invited.AttendeeAddress, ParticipationDeclined)
 	declinedPayload, err := Respond(row.Ical, invited.AttendeeAddress, ParticipationDeclined)
 	if errors.Is(err, ErrNotInvited) {
 		return EventDetail{}, "", true, httpx.NewProblem(409, "not_invited", "This address is not invited to the event.")
@@ -1567,7 +1571,7 @@ func (s *Service) declineLocalInvitationTx(
 	if err != nil {
 		return EventDetail{}, "", true, FieldsError(err)
 	}
-	sendEmail := notify && (!alreadyDeclined || comment != "")
+	sendEmail := notify
 	if sendEmail && strings.TrimSpace(invited.AccountSmtpHost) == "" {
 		return EventDetail{}, "", true, httpx.NewProblem(422, "smtp_not_configured", "Set up sending for "+invited.AccountEmail+" in Mail settings to answer invitations.")
 	}
@@ -1590,7 +1594,7 @@ func (s *Service) declineLocalInvitationTx(
 		return EventDetail{}, "", true, err
 	}
 	if sendEmail {
-		if err := s.queueDeclineReplyTx(ctx, q, row.WorkspaceID, userID, declinedRow.ID, CollectionETag(declinedRow.ID, declinedRow.Version), declinedRow.Ical, declinedRow.Summary, invited.MailAccountID, invited.AttendeeAddress, EventScope{Scope: "series"}, comment, invited.MessageIDHeader, refs); err != nil {
+		if err := s.queueDeclineReplyTx(ctx, q, row.WorkspaceID, userID, declinedRow.ID, declinedRow.Ical, declinedRow.Summary, invited.MailAccountID, invited.AttendeeAddress, EventScope{Scope: "series"}, comment, invited.MessageIDHeader, refs); err != nil {
 			return EventDetail{}, "", true, err
 		}
 	}

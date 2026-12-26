@@ -77,6 +77,7 @@ SET ical = sqlc.arg(ical),
     unresolved_end_zone = sqlc.arg(unresolved_end_zone),
     editable_start = sqlc.arg(editable_start),
     recurring = sqlc.arg(recurring),
+    recurrence_meta_json = CASE WHEN sqlc.arg(recurrence_meta_json) <> '' THEN sqlc.arg(recurrence_meta_json) ELSE recurrence_meta_json END,
     cancelled_at = sqlc.arg(cancelled_at)
 WHERE workspace_id = sqlc.arg(workspace_id)
   AND id = sqlc.arg(id);

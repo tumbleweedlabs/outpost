@@ -498,7 +498,7 @@ func registerCalendarEvents(api huma.API, deps Dependencies) {
 		}
 
 		var decline agenda.DeclineOptions
-		if in.Body != nil {
+		if in.Body != nil && (in.Body.Notify != nil || in.Body.Comment != "") {
 			decline = agenda.DeclineOptions{
 				Supplied: true,
 				Notify:   in.Body.Notify,

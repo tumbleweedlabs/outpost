@@ -34,6 +34,7 @@ type partialTrashMeta struct {
 	TruncatedFingerprint string   `json:"truncated_fingerprint,omitempty"`
 	CanReattach          bool     `json:"can_reattach"`
 	FromRDATE            bool     `json:"from_rdate,omitempty"`
+	RecurrenceIDLine     string   `json:"recurrence_id_line,omitempty"`
 	DetachedOverrideRaw  string   `json:"detached_override_raw,omitempty"`
 	ExtraTimezonesRaw    string   `json:"extra_timezones_raw,omitempty"`
 	OriginalRRULEs       []string `json:"original_rrules,omitempty"`
@@ -220,11 +221,22 @@ func prepareOccurrenceTrashSnapshot(ctx context.Context, raw, key string) (*part
 	}
 
 	canReattach := s.master.event.Component != nil && (s.exact == nil || !isRange(s.exact.event))
+	var ridLine string
+	if s.exact != nil {
+		if prop := s.exact.event.Props.Get(ical.PropRecurrenceID); prop != nil {
+			copied := *prop
+			copied.Params = copyDateParams(copied.Params, "RANGE")
+			ridLine = propertyLine(copied)
+		}
+	} else if line, idErr := s.identity(ical.PropRecurrenceID, s.pivot); idErr == nil {
+		ridLine = line
+	}
 	meta := partialTrashMeta{
 		ParentUID:         snapPayload.UID,
 		MasterFingerprint: masterShapeFingerprint(raw),
 		CanReattach:       canReattach,
 		FromRDATE:         isRDATEOnlyOccurrence(ctx, s, s.pivot.key()),
+		RecurrenceIDLine:  ridLine,
 	}
 	if s.exact != nil && !isRange(s.exact.event) {
 		meta.DetachedOverrideRaw = s.exact.raw
@@ -481,6 +493,167 @@ func reattachFollowing(ctx context.Context, parentRaw, recurrenceID string, meta
 		updatedRaw = appendEventComponents(updatedRaw, strings.Join(meta.FutureOverridesRaw, ""))
 	}
 
+	restored, err := Inspect(updatedRaw)
+	if err != nil {
+		return Payload{}, false, nil
+	}
+	if _, err := readSeriesSelection(ctx, restored.Raw, recurrenceID); err != nil {
+		return Payload{}, false, nil
+	}
+	return restored, true, nil
+}
+
+// injectRecurrenceIDLine ensures a standalone single-occurrence VCALENDAR
+// carries RECURRENCE-ID (preferring an exact preserved recurrenceIDLine, or
+// deriving one matching the VEVENT's DTSTART format when absent).
+func injectRecurrenceIDLine(raw, recurrenceID, recurrenceIDLine string) (string, error) {
+	cal, err := decodeCalendar(raw)
+	if err != nil {
+		return "", err
+	}
+	events := cal.Events()
+	if len(events) == 0 {
+		return "", ErrInvitation
+	}
+	if events[0].Props.Get(ical.PropRecurrenceID) != nil {
+		return raw, nil
+	}
+	line := strings.TrimSpace(recurrenceIDLine)
+	if line == "" {
+		if strings.TrimSpace(recurrenceID) == "" {
+			return raw, nil
+		}
+		want := utcInstant(strings.TrimSpace(recurrenceID))
+		through, perr := recurrenceKeyTime(want)
+		if perr != nil {
+			return "", perr
+		}
+		clocks := newOccurrenceClocks(cal, through.AddDate(0, 0, 2))
+		startProp := events[0].Props.Get(ical.PropDateTimeStart)
+		if startProp == nil {
+			return "", ErrInvitation
+		}
+		evStart, perr := clocks.parse(startProp)
+		if perr != nil {
+			return "", perr
+		}
+		occStart, perr := occurrenceDateForKey(want, evStart, clocks.forProperty(startProp))
+		if perr != nil {
+			return "", perr
+		}
+		line = propertyLine(*propFromOccurrenceDate(ical.PropRecurrenceID, occStart))
+	}
+	updated := applyContentEdits(events[0], raw, map[string]contentEdit{
+		ical.PropRecurrenceID: {lines: []string{line}},
+	})
+	return updated, nil
+}
+
+// reattachOccurrenceOntoEditedParent re-attaches a partial occurrence Trash
+// snapshot of a local Received Invitation onto its live parent recurring series
+// even after the organizer edited the parent series (changing its
+// masterShapeFingerprint), preserving the original UID and RECURRENCE-ID so
+// subsequent RSVP replies remain valid single-occurrence replies.
+func reattachOccurrenceOntoEditedParent(ctx context.Context, parentRaw, recurrenceID, fallbackICal string, meta partialTrashMeta) (Payload, bool, error) {
+	if recurrenceID == "" {
+		return Payload{}, false, nil
+	}
+	cal, _, _, err := decode(parentRaw)
+	if err != nil {
+		return Payload{}, false, nil
+	}
+	through, err := recurrenceKeyTime(recurrenceID)
+	if err != nil {
+		return Payload{}, false, nil
+	}
+	sel := &seriesSelection{raw: parentRaw, cal: cal}
+	sel.clocks = newOccurrenceClocks(cal, through.AddDate(0, 0, 2))
+	components := calendarComponents(parentRaw, ical.CompEvent)
+	var matchingOverrideIdxs []int
+	for i, event := range cal.Events() {
+		comp := components[i]
+		comp.event = event
+		rid := event.Props.Get(ical.PropRecurrenceID)
+		if rid == nil {
+			sel.master = comp
+		} else {
+			sel.exceptions = append(sel.exceptions, comp)
+			if key, ok := recurrencePropKey(rid, &sel.clocks); ok && key == recurrenceID {
+				matchingOverrideIdxs = append(matchingOverrideIdxs, i)
+			}
+		}
+		for _, name := range []string{ical.PropDateTimeStart, ical.PropDateTimeEnd, ical.PropRecurrenceID} {
+			if prop := event.Props.Get(name); prop != nil {
+				if wall, err := recurrenceWall(prop); err == nil {
+					sel.clocks.through = maxTime(sel.clocks.through, wall)
+				}
+			}
+		}
+	}
+	if sel.master.event.Component == nil || cancelled(sel.master.event) {
+		return Payload{}, false, nil
+	}
+	sel.includeScheduleDates(sel.master.event)
+	startProp := sel.master.event.Props.Get(ical.PropDateTimeStart)
+	sel.clock = sel.clocks.forProperty(startProp)
+	sel.anchor, err = sel.clocks.parse(startProp)
+	if err != nil {
+		return Payload{}, false, nil
+	}
+
+	// Remove any existing override at recurrenceID (from the end backward so offsets stay valid).
+	updatedRaw := parentRaw
+	for j := len(matchingOverrideIdxs) - 1; j >= 0; j-- {
+		c := components[matchingOverrideIdxs[j]]
+		updatedRaw = updatedRaw[:c.start] + updatedRaw[c.end:]
+	}
+
+	// Strip any EXDATE matching recurrenceID on the master.
+	var keptExdateLines []string
+	exdateChanged := false
+	for _, prop := range sel.master.event.Props.Values(ical.PropExceptionDates) {
+		var keptValues []string
+		for _, value := range strings.Split(prop.Value, ",") {
+			trimmed := strings.TrimSpace(value)
+			if trimmed == "" {
+				continue
+			}
+			at, parseErr := sel.parseDateListValue(prop, trimmed)
+			if parseErr == nil && at.key() == recurrenceID {
+				exdateChanged = true
+				continue
+			}
+			keptValues = append(keptValues, trimmed)
+		}
+		if len(keptValues) > 0 {
+			updatedProp := prop
+			updatedProp.Value = strings.Join(keptValues, ",")
+			keptExdateLines = append(keptExdateLines, propertyLine(updatedProp))
+		}
+	}
+	if exdateChanged {
+		// Re-decode master against updatedRaw after stripping overrides.
+		if _, masterEv, _, derr := decode(updatedRaw); derr == nil && masterEv.Component != nil {
+			updatedRaw = applyContentEdits(masterEv, updatedRaw, map[string]contentEdit{
+				ical.PropExceptionDates: {lines: keptExdateLines},
+			})
+		}
+	}
+
+	overrideRaw := meta.DetachedOverrideRaw
+	extraTZ := meta.ExtraTimezonesRaw
+	if overrideRaw == "" && fallbackICal != "" {
+		if withRID, ierr := injectRecurrenceIDLine(fallbackICal, recurrenceID, meta.RecurrenceIDLine); ierr == nil {
+			if comps := calendarComponents(withRID, ical.CompEvent); len(comps) > 0 {
+				overrideRaw = comps[0].raw
+				extraTZ = extractAllTimezonesRaw(withRID)
+			}
+		}
+	}
+	if overrideRaw != "" {
+		updatedRaw = spliceMissingTimezones(updatedRaw, extraTZ)
+		updatedRaw = appendEventComponents(updatedRaw, overrideRaw)
+	}
 	restored, err := Inspect(updatedRaw)
 	if err != nil {
 		return Payload{}, false, nil
