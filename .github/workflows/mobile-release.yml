@@ -40,6 +40,11 @@ on:
         required: false
         default: false
         type: boolean
+      skip_e2e:
+        description: Skip GitHub-hosted Maestro E2E on both Android and iOS when already verified elsewhere (manual workflow_dispatch only)
+        required: false
+        default: false
+        type: boolean
       build_number:
         description: Optional OUTPOST_MOBILE_BUILD_NUMBER override (positive integer <= 2147483647)
         required: false
@@ -93,6 +98,7 @@ jobs:
       build_number: ${{ steps.meta.outputs.build_number }}
       publish: ${{ steps.meta.outputs.publish }}
       sign_only: ${{ steps.meta.outputs.sign_only }}
+      skip_e2e: ${{ steps.meta.outputs.skip_e2e }}
       checkout_ref: ${{ steps.meta.outputs.checkout_ref }}
       enable_ios_notification_filtering: ${{ steps.meta.outputs.enable_ios_notification_filtering }}
       enable_ios_mail_client: ${{ steps.meta.outputs.enable_ios_mail_client }}
@@ -113,6 +119,7 @@ jobs:
           INPUT_TAG: ${{ inputs.tag }}
           INPUT_PUBLISH: ${{ inputs.publish }}
           INPUT_SIGN_ONLY: ${{ inputs.sign_only }}
+          INPUT_SKIP_E2E: ${{ inputs.skip_e2e }}
           INPUT_BUILD_NUMBER: ${{ inputs.build_number }}
           INPUT_ENABLE_FILTERING: ${{ inputs.enable_ios_notification_filtering }}
           INPUT_ENABLE_MAIL_CLIENT: ${{ inputs.enable_ios_mail_client }}
@@ -122,10 +129,12 @@ jobs:
             tag=$REF_NAME
             publish=true
             sign_only=false
+            skip_e2e=false
             checkout_ref="refs/tags/$tag"
           else
             publish=${INPUT_PUBLISH:-false}
             sign_only=${INPUT_SIGN_ONLY:-false}
+            skip_e2e=${INPUT_SKIP_E2E:-false}
             if [[ $publish == true && $sign_only == true ]]; then
               echo "Cannot set both publish=true and sign_only=true" >&2
               exit 1
@@ -216,13 +225,14 @@ jobs:
             echo "build_number=$build_number"
             echo "publish=$publish"
             echo "sign_only=$sign_only"
+            echo "skip_e2e=$skip_e2e"
             echo "checkout_ref=$checkout_ref"
             echo "enable_ios_notification_filtering=$enable_filtering"
             echo "enable_ios_mail_client=$enable_mail_client"
             echo "android_release_status=$android_release_status"
           } >>"$GITHUB_OUTPUT"
 
-          echo "Mobile release tag=$tag version=$version build_number=$build_number publish=$publish sign_only=$sign_only ref=$checkout_ref"
+          echo "Mobile release tag=$tag version=$version build_number=$build_number publish=$publish sign_only=$sign_only skip_e2e=$skip_e2e ref=$checkout_ref"
 
   mobile-checks:
     name: Mobile JS checks and vulnerability scan
@@ -316,7 +326,29 @@ jobs:
       - name: Run Android Gradle JVM unit tests (:outpost-push, :outpost-auth-store, :outpost-tus, :outpost-share, :outpost-documents-provider, and :outpost-background-refresh)
         run: |
           cd mobile/android
-          ./gradlew --no-daemon :outpost-push:testDebugUnitTest :outpost-auth-store:testDebugUnitTest :outpost-tus:testDebugUnitTest :outpost-share:testDebugUnitTest :outpost-documents-provider:testDebugUnitTest :outpost-background-refresh:testDebugUnitTest
+          gradle_args=(
+            --no-daemon
+            :outpost-push:testDebugUnitTest
+            :outpost-auth-store:testDebugUnitTest
+            :outpost-tus:testDebugUnitTest
+            :outpost-share:testDebugUnitTest
+            :outpost-documents-provider:testDebugUnitTest
+            :outpost-background-refresh:testDebugUnitTest
+          )
+          gradle_log="${RUNNER_TEMP}/android-gradle-unit.log"
+          set +e
+          ./gradlew "${gradle_args[@]}" 2>&1 | tee "$gradle_log"
+          gradle_status=${PIPESTATUS[0]}
+          set -e
+          # Retry once only on transient Maven Central HTTP 429 rate-limit failures
+          # (never retry real unit-test failures).
+          if ((gradle_status != 0)) && grep -Eq 'status code 429|Too Many Requests' "$gradle_log"; then
+            echo "Gradle hit Maven Central HTTP 429; waiting 60s and retrying once..." >&2
+            sleep 60
+            ./gradlew "${gradle_args[@]}"
+          elif ((gradle_status != 0)); then
+            exit "$gradle_status"
+          fi
 
   mobile-integration:
     name: Mobile live TLS integration suite
@@ -380,6 +412,7 @@ jobs:
   mobile-e2e:
     name: Maestro E2E (Android & iOS)
     needs: prepare
+    if: needs.prepare.outputs.skip_e2e != 'true'
     permissions:
       contents: read
       issues: write
@@ -393,7 +426,16 @@ jobs:
   release-ios:
     name: Sign and upload iOS build to TestFlight Internal
     needs: [prepare, mobile-checks, ios-native-checks, android-native-checks, mobile-integration, mobile-compat, mobile-e2e]
-    if: needs.prepare.outputs.publish == 'true' || needs.prepare.outputs.sign_only == 'true'
+    if: >-
+      !cancelled() &&
+      (needs.prepare.outputs.publish == 'true' || needs.prepare.outputs.sign_only == 'true') &&
+      needs.prepare.result == 'success' &&
+      needs.mobile-checks.result == 'success' &&
+      needs.ios-native-checks.result == 'success' &&
+      needs.android-native-checks.result == 'success' &&
+      needs.mobile-integration.result == 'success' &&
+      needs.mobile-compat.result == 'success' &&
+      (needs.mobile-e2e.result == 'success' || (needs.prepare.outputs.skip_e2e == 'true' && needs.mobile-e2e.result == 'skipped'))
     runs-on: macos-26
     environment: mobile-release
     concurrency:
@@ -439,7 +481,16 @@ jobs:
   release-android:
     name: Sign and upload Android .aab to Google Play Internal Testing
     needs: [prepare, mobile-checks, ios-native-checks, android-native-checks, mobile-integration, mobile-compat, mobile-e2e]
-    if: needs.prepare.outputs.publish == 'true' || needs.prepare.outputs.sign_only == 'true'
+    if: >-
+      !cancelled() &&
+      (needs.prepare.outputs.publish == 'true' || needs.prepare.outputs.sign_only == 'true') &&
+      needs.prepare.result == 'success' &&
+      needs.mobile-checks.result == 'success' &&
+      needs.ios-native-checks.result == 'success' &&
+      needs.android-native-checks.result == 'success' &&
+      needs.mobile-integration.result == 'success' &&
+      needs.mobile-compat.result == 'success' &&
+      (needs.mobile-e2e.result == 'success' || (needs.prepare.outputs.skip_e2e == 'true' && needs.mobile-e2e.result == 'skipped'))
     runs-on: ubuntu-latest
     environment: mobile-release
     concurrency:

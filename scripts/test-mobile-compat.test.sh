@@ -729,10 +729,19 @@ test_release_workflows_wire_two_edge_compatibility_gates() {
     assert_contains "$mobile_e2e_job" "enable_flake_reporting: false"
     assert_contains "$ios_native_job" "runs-on: macos-26"
     assert_contains "$release_ios_job" "runs-on: macos-26"
-    assert_contains "$release_ios_job" "mobile-compat"
-    assert_contains "$release_ios_job" "mobile-e2e"
-    assert_contains "$release_android_job" "mobile-compat"
-    assert_contains "$release_android_job" "mobile-e2e"
+    assert_contains "$mobile_body" "skip_e2e=false"
+    for release_job in "$release_ios_job" "$release_android_job"; do
+        assert_contains "$release_job" "mobile-compat"
+        assert_contains "$release_job" "mobile-e2e"
+        assert_contains "$release_job" "!cancelled()"
+        assert_not_contains "$release_job" "always()"
+        assert_contains "$release_job" "needs.mobile-checks.result == 'success'"
+        assert_contains "$release_job" "needs.ios-native-checks.result == 'success'"
+        assert_contains "$release_job" "needs.android-native-checks.result == 'success'"
+        assert_contains "$release_job" "needs.mobile-integration.result == 'success'"
+        assert_contains "$release_job" "needs.mobile-compat.result == 'success'"
+        assert_contains "$release_job" "needs.mobile-e2e.result == 'success'"
+    done
 
     assert_contains "$server_body" 'tags: ["v*"]'
 
