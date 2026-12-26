@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest';
 import {
-  compactTimeRange, createCalendarClock, eventRange, isScheduledTask, resolveCalendarViewTabDate, resolveNarrowSwipeDate, stepDate,
+  CALENDAR_SWIPE_EDGE_BEZEL_PX, compactTimeRange, createCalendarClock, eventRange, isCalendarSwipeInViewportEdge, isScheduledTask, resolveCalendarSwipeDate, resolveCalendarViewTabDate, resolveNarrowSwipeDate, stepDate,
   tasksCalendar, todayForView, validateCalendarSearch, visibleDays,
   type CalendarEvent, type CalendarResource, type CalendarTask,
 } from './dates';
@@ -420,4 +420,53 @@ it('snaps active Calendar view re-clicks to todayForView while preserving date w
   expect(resolveCalendarViewTabDate({
     nextView: 'week', currentView: 'week', inTrash: true, currentDate: '2027-05-20', today: '2027-03-14',
   })).toBe('2027-05-20');
+});
+
+it('excludes symmetric 24px viewport edges and resolves horizontal period swipes across phone and tablet Calendar views', () => {
+  expect(CALENDAR_SWIPE_EDGE_BEZEL_PX).toBe(24);
+
+  // Symmetric 24px left/right edge exclusion on both phone (390px) and tablet (1024px) viewports
+  expect(isCalendarSwipeInViewportEdge(0, 390)).toBe(true);
+  expect(isCalendarSwipeInViewportEdge(24, 390)).toBe(true);
+  expect(isCalendarSwipeInViewportEdge(25, 390)).toBe(false);
+  expect(isCalendarSwipeInViewportEdge(365, 390)).toBe(false);
+  expect(isCalendarSwipeInViewportEdge(366, 390)).toBe(true);
+  expect(isCalendarSwipeInViewportEdge(390, 390)).toBe(true);
+
+  expect(isCalendarSwipeInViewportEdge(24, 1024)).toBe(true);
+  expect(isCalendarSwipeInViewportEdge(25, 1024)).toBe(false);
+  expect(isCalendarSwipeInViewportEdge(999, 1024)).toBe(false);
+  expect(isCalendarSwipeInViewportEdge(1000, 1024)).toBe(true);
+  expect(isCalendarSwipeInViewportEdge(10, 0)).toBe(false);
+
+  // Swipes starting inside either 24px edge bezel are ignored even with large horizontal travel
+  expect(resolveCalendarSwipeDate({
+    date: '2027-03-17', view: 'week', dx: 120, dy: 0, inMonthAgenda: false, startX: 20, viewportWidth: 1024,
+  })).toBeNull();
+  expect(resolveCalendarSwipeDate({
+    date: '2027-03-17', view: 'week', dx: -120, dy: 0, inMonthAgenda: false, startX: 1005, viewportWidth: 1024,
+  })).toBeNull();
+
+  // Swipes outside the 24px bezel step every Calendar view by its period (including tablet Work Week, Week, Agenda, Month, Day)
+  expect(resolveCalendarSwipeDate({
+    date: '2027-03-17', view: 'work-week', dx: -90, dy: 5, inMonthAgenda: false, startX: 600, viewportWidth: 1024,
+  })).toBe('2027-03-24');
+  expect(resolveCalendarSwipeDate({
+    date: '2027-03-17', view: 'work-week', dx: 90, dy: -4, inMonthAgenda: false, startX: 300, viewportWidth: 1024,
+  })).toBe('2027-03-10');
+  expect(resolveCalendarSwipeDate({
+    date: '2027-03-17', view: 'week', dx: -90, dy: 0, inMonthAgenda: false, startX: 500, viewportWidth: 1024,
+  })).toBe('2027-03-24');
+  expect(resolveCalendarSwipeDate({
+    date: '2027-03-17', view: 'agenda', dx: 90, dy: 0, inMonthAgenda: false, startX: 500, viewportWidth: 1024,
+  })).toBe('2027-03-10');
+  expect(resolveCalendarSwipeDate({
+    date: '2027-03-17', view: 'month', dx: -90, dy: 0, inMonthAgenda: false, startX: 500, viewportWidth: 1024,
+  })).toBe('2027-04-17');
+  expect(resolveCalendarSwipeDate({
+    date: '2027-03-17', view: 'day', dx: -90, dy: 0, inMonthAgenda: false, startX: 500, viewportWidth: 1024,
+  })).toBe('2027-03-18');
+  expect(resolveCalendarSwipeDate({
+    date: '2027-03-31', view: 'month', dx: -90, dy: 0, inMonthAgenda: true, startX: 200, viewportWidth: 390,
+  })).toBe('2027-04-01');
 });
