@@ -4,7 +4,7 @@ status: accepted
 
 # Cross-Platform UI Primitives, Action Parity, and Toast/Undo Contract
 
-Real-device daily-driver use across desktop web, iPhone, iPad, Android phone, and Android tablet exposed structural drift whenever individual screens built their own toast banners, bulk action bars, native modals, destructive alerts, delete wording, or Markdown editor wrappers. This record locks four cross-platform standards across web and mobile so every App shares one coherent interaction model and CI catches regressions automatically.
+Real-device daily-driver use across desktop web, iPhone, iPad, Android phone, and Android tablet exposed structural drift whenever individual screens built their own toast banners, bulk action bars, native modals, destructive alerts, delete wording, swipe gestures, or Markdown editor wrappers. This record locks five cross-platform standards across web and mobile so every App shares one coherent interaction model and CI catches regressions automatically.
 
 ## Decision
 
@@ -72,7 +72,20 @@ Multi-select action trays across **Notes**, **Mail**, **Tasks**, **Drive**, and 
   - Offline mobile deletes: `Moved "<title>" to Trash · Offline` (or `Moved X <items> to Trash · Offline`) with a working inline `Undo` that cancels the queued offline delete mutation by ID in the local queue.
   - Deleting an open item from a detail sheet or overlay closes that detail surface immediately so the Trash/Undo toast is clearly visible and no stale `404` flashes behind it.
 
+### 5. Cross-Platform Touch Swipe Contract
+
+Touch swipe controls across web and native mobile share one gesture model and pure math module while respecting each platform's navigation and storage boundaries:
+
+- **Shared gesture math (`@outpost/swipe-math`) and two-stage row swipes:** Both native mobile (`SwipeableRow`) and web (`SwipeableRow`) share pure gesture math under `packages/swipe-math` covering partial-reveal trays, elastic resistance, proportional full-swipe commit thresholds, and closing-direction safety guards. Only one row stays open at a time, and scrolling or tapping elsewhere closes it. When a row is narrower than `380px` (such as tablet 2-pane split lists or compact phones), Email caps revealed secondary actions to 1 (2 buttons total) so full-swipe commit stays comfortable.
+- **Pointer Events on web (`touch-action: pan-y`) with touch-only gating:** Web activates row swipes only for touch and pen pointers (`pointerType !== 'mouse'`) across both **Phone look** and touch tablets, leaving mouse clicks, desktop trackpads, and mouse drag-and-drop untouched. Web uses Pointer Events driving compositor `transform` transitions rather than CSS Scroll Snap so one primitive can combine multi-button reveal trays, full-swipe rubber-band commit, viewport-edge exclusion, and touch-only gating without fighting Safari momentum scroll-latching or desktop trackpad scrolling. For removing actions on virtualized web lists (`@tanstack/react-virtual`), the row slides smoothly off-screen before triggering immediate optimistic removal rather than animating frame-by-frame height collapse inside an absolute-positioned virtualizer.
+- **Intentional platform parity boundaries:**
+  - **Per-App row swipes:** Email (synced `mail_swipe_left`/`mail_swipe_right` plus Drafts left-swipe `Discard`), Tasks (List, Today, Upcoming, and tablet Workbench: Complete/Reopen right, Snooze + outer-edge `Trash` left), Notes (Pin/Unpin right, `Trash` left), and Drive List (`Trash` left) match across web and mobile. Contacts, Calendar rows, Drive Grid, Tasks Board, and Trash/Archive views stay swipe-free on both platforms. Because web has no **Available Offline** mark ([ADR-0040](0040-zero-wait-ux-cross-platform-caching-keep-alive-and-budgets.md)), web Drive uses right-swipe for **Star / Unstar** (`removing` inside Starred).
+  - **Edge-navigation safety:** Native mobile excludes the outer-left `20pt` bezel (for `AppDrawer` and Android Back). Web excludes a symmetric `24px` bezel on **both** left and right viewport edges (paired with `overscroll-behavior-x: none`) across all horizontal swipes so iOS Safari Back/Forward and Android Chrome left/right Back gestures never fight app swipes. Web leaves Back navigation to the browser and does not add edge-swipe App Drawer or custom detail back-swipes.
+  - **Non-row swipes:** Both platforms support horizontal Calendar period/day swipe and shared Previewer horizontal prev/next + modal unzoomed swipe-down dismiss (respecting zoom and scrollable-document boundaries).
+
 ## Considered Options
+
+- **CSS Scroll Snap (`swipe-to-reveal` / `swipe-to-remove`) for web row swipes:** Works cleanly for single-mode reveal or single-action removal, but cannot cleanly combine multi-button reveal trays, rubber-band full-swipe commits, symmetric viewport-edge exclusion, and touch-only gating without fighting Safari's momentum scroll-latching and desktop trackpad horizontal scrolling.
 
 - **Conventions in docs/code review without an ESLint guardrail:** Earlier mobile waves relied on convention alone and still accumulated 24 raw native `<Modal>` usages, five bespoke selection bars, four destructive confirmation patterns, and per-screen toasts. A lightweight repo ESLint rule stops drift at PR time with zero runtime cost.
 - **Putting Markdown editors on Calendar descriptions and Contacts notes:** Would unify every text box on CodeMirror 6, but breaks interoperability with Apple Calendar, Google Calendar, Fastmail, Outlook, Zoom/Teams invites, and CardDAV contacts that expect plain UTF-8 text.
