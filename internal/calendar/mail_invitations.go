@@ -193,12 +193,25 @@ func (s *Service) respondToEmailInvitationTx(ctx context.Context, q *sqlcgen.Que
 	if err != nil {
 		return err
 	}
-	if synced != nil {
-		// The provider tells the organizer. Synced Calendar declines keep
-		// existing behavior in this ticket (zero unintended upstream deletes).
+	trashed, err := trashedInvitationCopyTx(ctx, q, workspace, cutoff, inv, msg.AccountEmail)
+	if err != nil {
+		return err
+	}
+	useTrashed := shouldUseTrashedInvitationCopy(ctx, synced, local, trashed, inv)
+
+	// 1. Live synced Calendar copy (provider handles organizer notifications).
+	if synced != nil && !useTrashed {
 		if inv.RecurrenceID != "" {
 			if allowed, reason := canReplyEmailInvitation(ctx, EmailInvitationView{}, inv, msg, synced, local, nil, false); !allowed {
 				return httpx.NewProblem(409, "cannot_reply", reason)
+			}
+			if status == ParticipationDeclined {
+				if synced.row.Recurring {
+					_, _, err = s.declineSyncedOccurrenceTx(ctx, q, OriginInvitation(), synced.row, synced.address, inv.RecurrenceID, decline, EventFollowActionKeep)
+					return err
+				}
+				_, _, err = s.declineSyncedInvitationTx(ctx, q, OriginInvitation(), synced.row, synced.address, decline, EventFollowActionKeep)
+				return err
 			}
 			if ParticipationForOccurrence(synced.row.Ical, synced.address, inv.RecurrenceID) == status {
 				return nil
@@ -208,6 +221,10 @@ func (s *Service) respondToEmailInvitationTx(ctx context.Context, q *sqlcgen.Que
 				return OccurrenceError(err)
 			}
 			_, err = s.ReplaceEventTx(ctx, q, OriginInvitation(), synced.row, synced.row.CalendarID, payload)
+			return err
+		}
+		if status == ParticipationDeclined {
+			_, _, err = s.declineSyncedInvitationTx(ctx, q, OriginInvitation(), synced.row, synced.address, decline, EventFollowActionKeep)
 			return err
 		}
 		if Participation(synced.row.Ical, synced.address) == status {
@@ -221,11 +238,83 @@ func (s *Service) respondToEmailInvitationTx(ctx context.Context, q *sqlcgen.Que
 		return err
 	}
 
-	trashed, err := trashedInvitationCopyTx(ctx, q, workspace, cutoff, inv, msg.AccountEmail)
-	if err != nil {
+	// 2. Synced Calendar copy currently sitting in Calendar Trash (whole-event
+	//    or single-occurrence declined copy).
+	if useTrashed && trashed.synced {
+		view := EmailInvitationView{
+			State:   map[InvitationOrder]string{InvitationNewer: "newer", InvitationSame: "current", InvitationOlder: "outdated"}[CompareInvitation(trashed.row.Ical, inv)],
+			Trusted: sameInvitationAddress(msg.From, inv.Organizer.Address),
+		}
+		if (trashed.row.CancelledAt != "" || (inv.RecurrenceID != "" && isOccurrenceCancelledInICal(trashed.row.Ical, inv.RecurrenceID))) && view.State != "newer" {
+			view.cancelled = true
+			view.State = "outdated"
+		}
+		if allowed, reason := canReplyEmailInvitation(ctx, view, inv, msg, nil, nil, trashed, false); !allowed {
+			return httpx.NewProblem(409, "cannot_reply", reason)
+		}
+		if status == ParticipationDeclined {
+			if !decline.shouldNotify() && strings.TrimSpace(decline.Comment) == "" {
+				return nil
+			}
+			if trashed.row.TrashKind == TrashKindOccurrence && inv.RecurrenceID != "" && synced != nil {
+				return s.outbox.OnEventDeclineTx(ctx, q, synced.row, EventDeclinePushOptions{
+					Notify:       decline.shouldNotify(),
+					Comment:      strings.TrimSpace(decline.Comment),
+					ToTrash:      true,
+					RecurrenceID: inv.RecurrenceID,
+				})
+			}
+			calID := trashed.row.CalendarID.String
+			if calID == "" {
+				calID = trashed.row.OriginalCalendarID
+			}
+			synthetic := sqlcgen.CalendarEvent{
+				ID:          trashed.row.ID,
+				WorkspaceID: workspace,
+				CalendarID:  calID,
+				Uid:         trashed.row.Uid,
+				DavName:     trashed.row.DavName,
+				Ical:        trashed.row.Ical,
+				Summary:     trashed.row.Summary,
+			}
+			return s.outbox.OnEventDeclineTx(ctx, q, synthetic, EventDeclinePushOptions{
+				Notify:  decline.shouldNotify(),
+				Comment: strings.TrimSpace(decline.Comment),
+				ToTrash: true,
+			})
+		}
+
+		// Accept / Maybe on a trashed synced invite restores the synced copy
+		// cleanly (re-linking dav_objects or re-attaching the occurrence) and
+		// queues the upstream ACCEPTED / TENTATIVE push with zero duplicates.
+		trashedFull, err := q.GetCalendarEventTrash(ctx, sqlcgen.GetCalendarEventTrashParams{
+			WorkspaceID: workspace,
+			ID:          trashed.row.ID,
+			Cutoff:      cutoff,
+		})
+		if err != nil {
+			return err
+		}
+		restored, err := s.restoreTrashEventRowTx(ctx, q, workspace, trashedFull, "")
+		if err != nil {
+			return err
+		}
+		if inv.RecurrenceID != "" && restored.Recurring {
+			payload, err := respondOccurrence(ctx, restored.Ical, trashed.address, inv.RecurrenceID, status)
+			if err != nil {
+				return OccurrenceError(err)
+			}
+			_, err = s.ReplaceEventTx(ctx, q, OriginInvitation(), restored, restored.CalendarID, payload)
+			return err
+		}
+		payload, err := Respond(restored.Ical, trashed.address, status)
+		if err != nil {
+			return FieldsError(err)
+		}
+		_, err = s.ReplaceEventTx(ctx, q, OriginInvitation(), restored, restored.CalendarID, payload)
 		return err
 	}
-	useTrashed := shouldUseTrashedInvitationCopy(ctx, local, trashed, inv)
+
 	view := EmailInvitationView{
 		State:   "new",
 		Trusted: sameInvitationAddress(msg.From, inv.Organizer.Address),
@@ -579,7 +668,7 @@ func (s *Service) ApplyEmailInvitation(ctx context.Context, p *authctx.Principal
 		if err != nil {
 			return err
 		}
-		if shouldUseTrashedInvitationCopy(ctx, local, trashed, inv) {
+		if shouldUseTrashedInvitationCopy(ctx, nil, local, trashed, inv) && !trashed.synced {
 			return s.applyEmailInvitationToTrashedTx(ctx, q, workspace, trashed, inv)
 		}
 		if local == nil {
@@ -657,7 +746,7 @@ func (s *Service) AutoApplyEmailInvitation(ctx context.Context, workspaceID stri
 		if err != nil {
 			return err
 		}
-		if shouldUseTrashedInvitationCopy(ctx, local, trashed, inv) {
+		if shouldUseTrashedInvitationCopy(ctx, nil, local, trashed, inv) && !trashed.synced {
 			if err := s.applyEmailInvitationToTrashedTx(ctx, q, workspaceID, trashed, inv); err != nil {
 				s.logger.Warn("calendar: auto-apply invitation onto trashed copy failed", "workspace_id", workspaceID, "event_uid", inv.UID, "method", inv.Method, "error", err)
 				return nil
@@ -1071,14 +1160,11 @@ func (s *Service) CounterEmailInvitation(ctx context.Context, p *authctx.Princip
 		if err != nil {
 			return err
 		}
-		var trashed *trashedInvitationCopy
-		if synced == nil {
-			trashed, err = trashedInvitationCopyTx(ctx, q, workspace, cutoff, inv, msg.AccountEmail)
-			if err != nil {
-				return err
-			}
+		trashed, err := trashedInvitationCopyTx(ctx, q, workspace, cutoff, inv, msg.AccountEmail)
+		if err != nil {
+			return err
 		}
-		useTrashed := synced == nil && shouldUseTrashedInvitationCopy(ctx, local, trashed, inv)
+		useTrashed := shouldUseTrashedInvitationCopy(ctx, synced, local, trashed, inv)
 		view := EmailInvitationView{
 			State:   "new",
 			Trusted: sameInvitationAddress(msg.From, inv.Organizer.Address),
@@ -1101,14 +1187,17 @@ func (s *Service) CounterEmailInvitation(ctx context.Context, p *authctx.Princip
 				return err
 			}
 		}
+		var activeSynced *invitationCopy
 		var activeLocal *invitationCopy
 		var activeTrashed *trashedInvitationCopy
 		if useTrashed {
 			activeTrashed = trashed
+		} else if synced != nil {
+			activeSynced = synced
 		} else {
 			activeLocal = local
 		}
-		if allowed, reason := canCounterEmailInvitation(ctx, view, inv, msg, synced, activeLocal, activeTrashed); !allowed {
+		if allowed, reason := canCounterEmailInvitation(ctx, view, inv, msg, activeSynced, activeLocal, activeTrashed); !allowed {
 			return httpx.NewProblem(409, "cannot_counter", reason)
 		}
 		var row sqlcgen.CalendarEvent
@@ -1435,10 +1524,11 @@ func invitationCopiesTx(ctx context.Context, q *sqlcgen.Queries, workspaceID str
 type trashedInvitationCopy struct {
 	row     sqlcgen.CalendarEventTrash
 	address string
+	synced  bool
 }
 
-// trashedInvitationCopyTx finds a non-expired local declined (or canceled
-// declined) copy of inv in calendar_event_trash matching accountEmail.
+// trashedInvitationCopyTx finds a non-expired declined (or canceled declined)
+// copy of inv in calendar_event_trash (synced or local) matching accountEmail.
 func trashedInvitationCopyTx(ctx context.Context, q *sqlcgen.Queries, workspaceID, cutoff string, inv Invitation, accountEmail string) (*trashedInvitationCopy, error) {
 	rows, err := q.ListCalendarEventTrashByUID(ctx, sqlcgen.ListCalendarEventTrashByUIDParams{
 		WorkspaceID: workspaceID,
@@ -1448,42 +1538,108 @@ func trashedInvitationCopyTx(ctx context.Context, q *sqlcgen.Queries, workspaceI
 	if err != nil {
 		return nil, err
 	}
-	var seriesFallback *trashedInvitationCopy
+	_, receiverInvited := inv.Attendee(accountEmail)
+	var (
+		syncedExact    *trashedInvitationCopy
+		syncedFallback *trashedInvitationCopy
+		otherExact     *trashedInvitationCopy
+		otherFallback  *trashedInvitationCopy
+		localExact     *trashedInvitationCopy
+		localFallback  *trashedInvitationCopy
+	)
+	record := func(candidate *trashedInvitationCopy, exact, isOtherSynced bool) {
+		switch {
+		case candidate.synced && !isOtherSynced:
+			if exact {
+				if syncedExact == nil {
+					syncedExact = candidate
+				}
+			} else if syncedFallback == nil {
+				syncedFallback = candidate
+			}
+		case candidate.synced && isOtherSynced:
+			if exact {
+				if otherExact == nil {
+					otherExact = candidate
+				}
+			} else if otherFallback == nil {
+				otherFallback = candidate
+			}
+		default:
+			if exact {
+				if localExact == nil {
+					localExact = candidate
+				}
+			} else if localFallback == nil {
+				localFallback = candidate
+			}
+		}
+	}
+
 	for _, row := range rows {
-		if row.CalendarID.Valid {
+		calID := row.CalendarID.String
+		if calID == "" {
+			calID = row.OriginalCalendarID
+		}
+		isSynced := false
+		addr := accountEmail
+		isOtherSynced := false
+		if calID != "" {
 			cal, err := q.GetCalendar(ctx, sqlcgen.GetCalendarParams{
 				WorkspaceID: workspaceID,
-				ID:          row.CalendarID.String,
+				ID:          calID,
 			})
 			if err != nil && !errors.Is(err, sql.ErrNoRows) {
 				return nil, err
 			}
-			if err == nil && (cal.ReadOnly || cal.SyncConnectionID.Valid) {
-				continue
-			}
-		}
-		// Match strictly against accountEmail so one Mail Account's decline
-		// never leaks onto another Mail Account's invite card or sends a reply
-		// for the wrong attendee address.
-		if row.InvitationJson != "" {
-			var snap trashedInvitationSnapshot
-			if json.Unmarshal([]byte(row.InvitationJson), &snap) == nil && snap.AttendeeAddress != "" {
-				if !sameInvitationAddress(snap.AttendeeAddress, accountEmail) {
+			if err == nil {
+				if cal.ReadOnly {
 					continue
+				}
+				if cal.SyncConnectionID.Valid {
+					syncedAddr, err := AccountAddressTx(ctx, q, workspaceID, cal.ID)
+					if err != nil {
+						return nil, err
+					}
+					if syncedAddr == "" {
+						continue
+					}
+					isSynced = true
+					addr = syncedAddr
+					if !sameInvitationAddress(syncedAddr, accountEmail) {
+						if receiverInvited {
+							continue
+						}
+						isOtherSynced = true
+					}
 				}
 			}
 		}
-		part := Participation(row.Ical, accountEmail)
+		if !isSynced {
+			// Match strictly against accountEmail so one Mail Account's decline
+			// never leaks onto another Mail Account's invite card or sends a reply
+			// for the wrong attendee address.
+			if row.InvitationJson != "" {
+				var snap trashedInvitationSnapshot
+				if json.Unmarshal([]byte(row.InvitationJson), &snap) == nil && snap.AttendeeAddress != "" {
+					if !sameInvitationAddress(snap.AttendeeAddress, accountEmail) {
+						continue
+					}
+				}
+			}
+		}
+		part := Participation(row.Ical, addr)
 		isDeclined := part == ParticipationDeclined ||
 			(row.CancelledAt != "" && part != "") ||
 			(row.TrashReason == TrashReasonDecline && part != "")
 		if !isDeclined {
 			continue
 		}
-		candidate := &trashedInvitationCopy{row: row, address: accountEmail}
+		candidate := &trashedInvitationCopy{row: row, address: addr, synced: isSynced}
 		if inv.RecurrenceID != "" {
 			if row.TrashKind == TrashKindOccurrence && utcInstant(row.RecurrenceID) == inv.RecurrenceID {
-				return candidate, nil
+				record(candidate, true, isOtherSynced)
+				continue
 			}
 			if row.TrashKind == TrashKindEvent {
 				cal, cerr := decodeCalendar(row.Ical)
@@ -1491,10 +1647,11 @@ func trashedInvitationCopyTx(ctx context.Context, q *sqlcgen.Queries, workspaceI
 					continue
 				}
 				if hasExactRecurrenceID(cal, inv.RecurrenceID) {
-					return candidate, nil
+					record(candidate, true, isOtherSynced)
+					continue
 				}
-				if hasMasterEvent(cal) && seriesFallback == nil {
-					seriesFallback = candidate
+				if hasMasterEvent(cal) {
+					record(candidate, false, isOtherSynced)
 				}
 			}
 			continue
@@ -1505,11 +1662,20 @@ func trashedInvitationCopyTx(ctx context.Context, q *sqlcgen.Queries, workspaceI
 				continue
 			}
 			if hasMasterEvent(cal) {
-				return candidate, nil
+				record(candidate, true, isOtherSynced)
 			}
 		}
 	}
-	return seriesFallback, nil
+	for _, pick := range []*trashedInvitationCopy{
+		syncedExact, syncedFallback,
+		localExact, localFallback,
+		otherExact, otherFallback,
+	} {
+		if pick != nil {
+			return pick, nil
+		}
+	}
+	return nil, nil
 }
 
 func hasExactRecurrenceID(cal *ical.Calendar, recurrenceID string) bool {
@@ -1548,9 +1714,23 @@ func isOccurrenceCancelledInICal(raw, recurrenceID string) bool {
 	return cancelled(ical.Event{Component: comp})
 }
 
-func shouldUseTrashedInvitationCopy(ctx context.Context, local *invitationCopy, trashed *trashedInvitationCopy, inv Invitation) bool {
+func shouldUseTrashedInvitationCopy(ctx context.Context, synced, local *invitationCopy, trashed *trashedInvitationCopy, inv Invitation) bool {
 	if trashed == nil {
 		return false
+	}
+	if synced != nil {
+		if !trashed.synced {
+			return false
+		}
+		if inv.RecurrenceID != "" && trashed.row.TrashKind == TrashKindOccurrence {
+			if _, err := readSeriesSelection(ctx, synced.row.Ical, inv.RecurrenceID); err != nil {
+				return true
+			}
+		}
+		return false
+	}
+	if trashed.synced {
+		return true
 	}
 	if local == nil {
 		return true
@@ -1625,14 +1805,11 @@ func invitationViewTx(ctx context.Context, q *sqlcgen.Queries, workspaceID, cuto
 	if err != nil {
 		return view, err
 	}
-	var trashed *trashedInvitationCopy
-	if synced == nil {
-		trashed, err = trashedInvitationCopyTx(ctx, q, workspaceID, cutoff, inv, msg.AccountEmail)
-		if err != nil {
-			return view, err
-		}
+	trashed, err := trashedInvitationCopyTx(ctx, q, workspaceID, cutoff, inv, msg.AccountEmail)
+	if err != nil {
+		return view, err
 	}
-	useTrashed := synced == nil && shouldUseTrashedInvitationCopy(ctx, local, trashed, inv)
+	useTrashed := shouldUseTrashedInvitationCopy(ctx, synced, local, trashed, inv)
 	if synced == nil && local == nil && !useTrashed && inv.Method == MethodRequest {
 		if view.cancelled, err = cancelledInvitationTx(ctx, q, workspaceID, inv); err != nil {
 			return view, err
@@ -1648,6 +1825,7 @@ func invitationViewTx(ctx context.Context, q *sqlcgen.Queries, workspaceID, cuto
 	if attendee, ok := inv.Attendee(msg.AccountEmail); ok {
 		view.Status = attendee.Status
 	}
+	var activeSynced *invitationCopy
 	var activeLocal *invitationCopy
 	var activeTrashed *trashedInvitationCopy
 	if useTrashed {
@@ -1661,7 +1839,7 @@ func invitationViewTx(ctx context.Context, q *sqlcgen.Queries, workspaceID, cuto
 		view.Saved = &EmailInvitationSaved{
 			EventID:    trashed.row.ID,
 			CalendarID: calID,
-			Synced:     false,
+			Synced:     trashed.synced,
 			Trashed:    true,
 			Cancelled:  isCancelled,
 		}
@@ -1692,7 +1870,9 @@ func invitationViewTx(ctx context.Context, q *sqlcgen.Queries, workspaceID, cuto
 			}
 		}
 	} else if saved != nil {
-		if !saved.synced {
+		if saved.synced {
+			activeSynced = saved
+		} else {
 			activeLocal = saved
 		}
 		view.Saved = &EmailInvitationSaved{EventID: saved.row.ID, CalendarID: saved.row.CalendarID, Synced: saved.synced}
@@ -1760,8 +1940,8 @@ func invitationViewTx(ctx context.Context, q *sqlcgen.Queries, workspaceID, cuto
 			}
 		}
 	}
-	view.CanReply, view.ReplyBlocked = canReplyEmailInvitation(ctx, view, inv, msg, synced, activeLocal, activeTrashed, false)
-	view.CanCounter, view.CounterBlocked = canCounterEmailInvitation(ctx, view, inv, msg, synced, activeLocal, activeTrashed)
+	view.CanReply, view.ReplyBlocked = canReplyEmailInvitation(ctx, view, inv, msg, activeSynced, activeLocal, activeTrashed, false)
+	view.CanCounter, view.CounterBlocked = canCounterEmailInvitation(ctx, view, inv, msg, activeSynced, activeLocal, activeTrashed)
 	view.CanApply = canApplyEmailInvitation(view, inv, activeLocal, activeTrashed)
 	if view.Trusted && (inv.Method == MethodRequest || inv.Method == MethodCancel || inv.Method == MethodReply) {
 		if view.AutoApplied, err = autoAppliedTx(ctx, q, workspaceID, inv, msg.From, msg.MessageIDHeader); err != nil {
@@ -1862,6 +2042,11 @@ func canReplyEmailInvitation(ctx context.Context, view EmailInvitationView, inv 
 			}
 		}
 		return true, ""
+	case trashed != nil && trashed.synced:
+		if view.cancelled {
+			return false, "The organizer cancelled this event."
+		}
+		return true, ""
 	case view.cancelled:
 		return false, "The organizer cancelled this event."
 	case view.State == "outdated":
@@ -1954,7 +2139,7 @@ func canCounterEmailInvitation(ctx context.Context, view EmailInvitationView, in
 		return false, ""
 	case inv.multipleOccurrences():
 		return false, "This message covers multiple occurrences of a repeating event. Propose a new time for one occurrence in Calendar."
-	case synced != nil:
+	case synced != nil || (trashed != nil && trashed.synced):
 		return false, "Proposing a new time isn't available for events on synced calendars."
 	case view.cancelled:
 		return false, "The organizer cancelled this event."

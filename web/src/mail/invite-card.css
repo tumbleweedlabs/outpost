@@ -253,12 +253,70 @@
     @apply grid gap-2;
   }
 
+  .mail-invite-rsvp-summary {
+    @apply flex flex-wrap items-center justify-between gap-2;
+  }
+
+  .mail-invite-rsvp-status-row {
+    @apply flex flex-wrap items-center gap-2;
+  }
+
+  .mail-invite-rsvp-status {
+    @apply inline-flex items-center rounded-full px-2.5 py-0.5 text-xs font-semibold;
+    border: 1px solid var(--border-hairline);
+    background: var(--bg-elevated);
+    color: var(--text-primary);
+  }
+
+  .mail-invite-rsvp-status[data-status="accepted"] {
+    background: color-mix(in oklab, var(--status-ok) 14%, transparent);
+    border-color: color-mix(in oklab, var(--status-ok) 32%, transparent);
+    color: var(--status-ok);
+  }
+
+  .mail-invite-rsvp-status[data-status="tentative"] {
+    background: color-mix(in oklab, var(--status-warn) 14%, transparent);
+    border-color: color-mix(in oklab, var(--status-warn) 32%, transparent);
+    color: var(--status-warn);
+  }
+
+  .mail-invite-rsvp-status[data-status="declined"] {
+    background: color-mix(in oklab, var(--status-err) 12%, transparent);
+    border-color: color-mix(in oklab, var(--status-err) 28%, transparent);
+    color: var(--status-err);
+  }
+
+  .mail-invite-rsvp-editor {
+    @apply grid gap-2 rounded-md p-2.5;
+    border: 1px solid var(--border-hairline);
+    background: var(--bg-canvas);
+  }
+
+  :root[data-surface="inset"] .mail-invite-rsvp-editor {
+    border-radius: 0.5rem;
+  }
+
+  :root[data-surface="hybrid"] .mail-invite-rsvp-editor {
+    border-radius: 0.375rem;
+  }
+
+  :root[data-surface="flat"] .mail-invite-rsvp-editor {
+    border-radius: 0.25rem;
+    background: var(--bg-elevated);
+  }
+
+  :root[data-surface="phone"] .mail-invite-rsvp-editor {
+    border-radius: 0.375rem;
+    box-shadow: none;
+  }
+
   .mail-invite-actions {
     @apply flex flex-wrap items-center gap-2;
   }
 
   .mail-invite-actions button[aria-pressed="true"],
-  .mail-invite-actions button[aria-expanded="true"] {
+  .mail-invite-actions button[aria-expanded="true"],
+  .mail-invite-edit-rsvp-btn[aria-expanded="true"] {
     border-color: var(--accent);
     background: var(--accent-soft);
     color: var(--text-primary);
@@ -293,9 +351,84 @@
     background: var(--bg-elevated);
   }
 
+  :root[data-surface="phone"] .mail-invite-decline-form {
+    border-radius: 0.375rem;
+    box-shadow: none;
+  }
+
+  .mail-invite-decline-panel-header {
+    @apply grid gap-0.5;
+  }
+
   .mail-invite-decline-heading {
     @apply m-0 text-xs font-semibold;
     color: var(--text-primary);
+  }
+
+  .mail-invite-decline-options {
+    @apply grid gap-2;
+  }
+
+  .mail-invite-decline-option-btn {
+    @apply w-full justify-start text-start;
+  }
+
+  .mail-invite-decline-option-btn:disabled {
+    opacity: 0.55;
+    cursor: not-allowed;
+  }
+
+  .mail-invite-decline-note-box {
+    @apply grid min-w-0 gap-2 rounded-md p-2.5;
+    border: 1px solid var(--border-hairline);
+    background: var(--bg-subtle);
+  }
+
+  :root[data-surface="inset"] .mail-invite-decline-note-box {
+    border-radius: 0.5rem;
+  }
+
+  :root[data-surface="hybrid"] .mail-invite-decline-note-box {
+    border-radius: 0.375rem;
+  }
+
+  :root[data-surface="flat"] .mail-invite-decline-note-box {
+    border-radius: 0.25rem;
+    background: var(--bg-chrome);
+  }
+
+  :root[data-surface="phone"] .mail-invite-decline-note-box {
+    border-radius: 0.375rem;
+    box-shadow: none;
+  }
+
+  .mail-invite-decline-note-actions {
+    @apply flex flex-wrap justify-end gap-2;
+  }
+
+  .mail-invite-decline-inline-note {
+    @apply m-0 rounded-md px-2.5 py-2 text-xs;
+    border: 1px solid var(--border-hairline);
+    background: var(--bg-subtle);
+    color: var(--text-secondary);
+  }
+
+  :root[data-surface="inset"] .mail-invite-decline-inline-note {
+    border-radius: 0.5rem;
+  }
+
+  :root[data-surface="hybrid"] .mail-invite-decline-inline-note {
+    border-radius: 0.375rem;
+  }
+
+  :root[data-surface="flat"] .mail-invite-decline-inline-note {
+    border-radius: 0.25rem;
+    background: var(--bg-chrome);
+  }
+
+  :root[data-surface="phone"] .mail-invite-decline-inline-note {
+    border-radius: 0.375rem;
+    box-shadow: none;
   }
 
   .mail-invite-decline-field {
@@ -333,12 +466,17 @@
     .mail-invite-comment,
     .mail-invite-auto-applied,
     .mail-invite-counter-decision,
+    .mail-invite-rsvp-status,
+    .mail-invite-rsvp-editor,
     .mail-invite-decline-form,
+    .mail-invite-decline-note-box,
+    .mail-invite-decline-inline-note,
     .mail-invite-decline-field > textarea {
       border-color: CanvasText;
     }
     .mail-invite-actions button[aria-pressed="true"],
-    .mail-invite-actions button[aria-expanded="true"] {
+    .mail-invite-actions button[aria-expanded="true"],
+    .mail-invite-edit-rsvp-btn[aria-expanded="true"] {
       border-color: Highlight;
     }
   }

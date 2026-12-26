@@ -70,8 +70,14 @@ import { subscriptionsAttentionTarget, syncAttentionReason, syncConnectionNeedsA
 import { AgendaList, calendarColor, CalendarScheduleContextMenu, MonthGrid, TimeGrid, type ScheduleEventActionOptions } from './schedule';
 import { QuickCreate, type CreateDraft } from './quick-create';
 import { ConfirmDialog } from '../components/ui/confirm-dialog';
-import { closeToast, showToast } from '../components/ui/toast';
+import { showToast } from '../components/ui/toast';
 import { formatSeriesTrashToast, formatSingleTrashToast } from '../components/ui/trash-toast';
+import {
+  calendarRestoreToastID,
+  dismissCalendarRestoreToasts,
+  trackCalendarRestoreToast,
+  untrackCalendarRestoreToast,
+} from './restore-toast';
 import { findShellCreateMenuAnchor, findShellPrimaryCreateTrigger } from '../shell/chrome';
 import { deletePending, deleteWithUndo, sendCalendarDeleteImmediate, usePendingDeletes, type PendingDelete } from './pending-deletes';
 import { nextWholeHourRange, wallTime } from './quick-time';
@@ -1322,33 +1328,6 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
     },
   });
 
-  const restoreToastIDsRef = useRef<Map<string, Set<string>>>(new Map());
-
-  function trackRestoreToast(eventID: string, toastID: string) {
-    let ids = restoreToastIDsRef.current.get(eventID);
-    if (!ids) {
-      ids = new Set();
-      restoreToastIDsRef.current.set(eventID, ids);
-    }
-    ids.add(toastID);
-  }
-
-  function untrackRestoreToast(eventID: string, toastID: string) {
-    const ids = restoreToastIDsRef.current.get(eventID);
-    if (!ids) return;
-    ids.delete(toastID);
-    if (ids.size === 0) restoreToastIDsRef.current.delete(eventID);
-  }
-
-  function dismissRestoreToastsForEvent(eventID: string) {
-    const ids = restoreToastIDsRef.current.get(eventID);
-    if (!ids) return;
-    restoreToastIDsRef.current.delete(eventID);
-    for (const toastID of ids) {
-      closeToast(toastID);
-    }
-  }
-
   function resolveFreshEventETag(eventID: string, fallbackETag: string, recurrenceID?: string): string {
     const occurrenceCached = recurrenceID
       ? client.getQueryData<components['schemas']['CalendarEventDocument']>(['calendar', userID, 'event', eventID, recurrenceID])
@@ -1428,10 +1407,10 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
         return;
       }
       if (outcome.kind === 'declined_prompt') {
-        const toastID = `calendar-restore-rsvp:${restored.id}:${outcome.recurrenceID ?? 'series'}`;
+        const toastID = calendarRestoreToastID(restored.id, outcome.recurrenceID);
         const acceptKey = newIdempotencyKey();
         const maybeKey = newIdempotencyKey();
-        trackRestoreToast(restored.id, toastID);
+        trackCalendarRestoreToast(restored.id, toastID);
         showToast({
           id: toastID,
           message: "Restored. You'd declined this.",
@@ -1439,7 +1418,7 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
             ? 'Could not check all recent emails for organizer updates.'
             : undefined,
           duration: 0,
-          onClose: () => untrackRestoreToast(restored.id, toastID),
+          onClose: () => untrackCalendarRestoreToast(restored.id, toastID),
           actions: [
             {
               label: 'Accept',
@@ -1496,7 +1475,7 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
     trashID?: string;
   }) {
     retry.current = undefined;
-    dismissRestoreToastsForEvent(id);
+    dismissCalendarRestoreToasts(id);
     const activeDraft = useCalendarEventDraft.getState().session;
     if (activeDraft?.userID === userID && activeDraft.selection !== 'new' && activeDraft.selection.id === id) {
       useCalendarEventDraft.getState().clear(userID);
@@ -1540,7 +1519,7 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
       trashID = headerTrashID;
     }
     retry.current = undefined;
-    dismissRestoreToastsForEvent(item.id);
+    dismissCalendarRestoreToasts(item.id);
     const activeDraft = useCalendarEventDraft.getState().session;
     if (activeDraft?.userID === userID && activeDraft.selection !== 'new' && activeDraft.selection.id === item.id) {
       useCalendarEventDraft.getState().clear(userID);
@@ -1575,7 +1554,7 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
   // Deletes that send guest cancellation emails hold for the 5s Undo window so
   // Undo prevents sending cancellation emails.
   function deleteEvent(item: PendingDelete) {
-    dismissRestoreToastsForEvent(item.id);
+    dismissCalendarRestoreToasts(item.id);
     const activeDraft = useCalendarEventDraft.getState().session;
     if (activeDraft?.userID === userID && activeDraft.selection !== 'new' && activeDraft.selection.id === item.id) {
       useCalendarEventDraft.getState().clear(userID);
@@ -1682,7 +1661,7 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
   }
 
   function eventResponded(updated: components['schemas']['CalendarEventDocument']) {
-    dismissRestoreToastsForEvent(updated.id);
+    dismissCalendarRestoreToasts(updated.id);
     setEventForm((current) => {
       if (!current || current.selection === 'new' || current.selection.id !== updated.id) return current;
       return {
