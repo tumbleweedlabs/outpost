@@ -15,6 +15,8 @@ import { useStepUp } from '../account/step-up';
 import { ConfirmDialog } from '../components/ui/confirm-dialog';
 import { showToast } from '../components/ui/toast';
 import { HTTPSProxyDiagnosticNotice } from './notices';
+import { adminLocationLookupKey, syncLocationLookupDisabled } from './location-lookup-queries';
+import { LocationLookupSection } from './location-lookup-section';
 import { adminMobilePushKey } from './mobile-push-queries';
 import { MobilePushSection } from './mobile-push-section';
 import { EditButton, EditSettingDialog, SettingRow, SettingRows } from './setting-rows';
@@ -43,6 +45,11 @@ function useGeneralSettings(userID: string) {
     if (patch.disable_optional_external_calls !== undefined || patch.mobile_push_enabled !== undefined) {
       await queryClient.invalidateQueries({ queryKey: adminMobilePushKey(userID) });
     }
+    if (patch.disable_optional_external_calls) {
+      await syncLocationLookupDisabled(queryClient, userID);
+    } else if (patch.location_lookup_enabled !== undefined) {
+      await queryClient.invalidateQueries({ queryKey: adminLocationLookupKey(userID) });
+    }
     if (patch.browser_cache_enabled !== undefined) {
       await queryClient.invalidateQueries({ queryKey: ['settings', 'preferences'] });
     }
@@ -69,6 +76,7 @@ const loginModes: Record<string, string> = {
 
 const optionalExternalCallLabels: readonly [string, string][] = [
   ['external_lookups.enabled', 'Optional external lookups'],
+  ['location_lookup.enabled', 'Outside location lookup'],
   ['mail.dkim_dns_verification', 'DKIM sender checks'],
   ['web_push.enabled', 'Web Push notifications'],
   ['mobile_push.enabled', 'Mobile push notifications'],
@@ -97,6 +105,7 @@ export function General({ userID }: { userID: string }) {
   const webPush = settings.get('web_push.enabled');
   const mobilePush = settings.get('mobile_push.enabled');
   const externalLookups = settings.get('external_lookups.enabled');
+  const locationLookup = settings.get('location_lookup.enabled');
   const browserCache = settings.get('browser_cache.enabled');
   const sharedDeviceIdle = settings.get('auth.shared_device_idle_minutes');
   const publicURL = settings.get('server.public_url');
@@ -104,6 +113,7 @@ export function General({ userID }: { userID: string }) {
   const loginMode = settings.get('auth.login_mode');
   const anyOptionalExternalCallOn =
     Boolean(externalLookups?.value)
+    || Boolean(locationLookup?.value)
     || Boolean(dkimDNS?.value)
     || Boolean(webPush?.value)
     || Boolean(mobilePush?.value);
@@ -193,11 +203,15 @@ export function General({ userID }: { userID: string }) {
                 value={externalLookups.value ? 'On' : 'Off. Clients cannot open optional external lookups such as Maps.'}
                 hint="Allows Maps and other optional external handoffs across clients. Users can also opt out."
                 action={editable(externalLookups) && <ExternalLookupsSwitch on={Boolean(externalLookups.value)} save={save} />} />
+              <LocationLookupSection
+                userID={userID}
+                externalLookupsEnabled={Boolean(externalLookups.value)}
+              />
               <SettingRow label="Optional external calls" testID="disable-optional-external-calls-row"
                 value={lockedOnOptionalCalls.length > 0
                   ? `Locked on by server config: ${lockedOnOptionalCalls.join(', ')}.`
                   : anyOptionalExternalCallOn
-                    ? 'Turns off optional external lookups, DKIM DNS checks, Web Push, and mobile push together.'
+                    ? 'Turns off optional external lookups, outside location lookup, DKIM DNS checks, Web Push, and mobile push together.'
                     : 'All optional external calls are off.'}
                 hint={lockedOnOptionalCalls.length > 0
                   ? 'Update your server config file or environment variables to disable locked settings, or toggle unlocked settings individually.'
