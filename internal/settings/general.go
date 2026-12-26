@@ -186,6 +186,11 @@ func (s *Service) UpdateGeneralSettings(ctx context.Context, p *authctx.Principa
 		if err != nil {
 			return fmt.Errorf("%w: %v", ErrValidation, err)
 		}
+		if patch.LocationLookupEnabled != nil && *patch.LocationLookupEnabled {
+			if err := resolved.LocationLookup.ValidateComplete(); err != nil {
+				return fmt.Errorf("%w: %v", ErrValidation, err)
+			}
+		}
 		if patch.MobilePushEnabled != nil && *patch.MobilePushEnabled {
 			if s.validateMobilePushEnable == nil {
 				return ErrMobilePushEnrollmentRequired

@@ -137,6 +137,29 @@ func TestPhotonPublicSuggestFormatRedirectRateLimitAndRedaction(t *testing.T) {
 						"country": "United States",
 					},
 				},
+				{
+					// Business whose name matches its street name (with a house number)
+					// must retain both business name and full street line.
+					"type": "Feature",
+					"properties": map[string]any{
+						"name":        "Broadway",
+						"housenumber": "123",
+						"street":      "Broadway",
+						"city":        "New York",
+						"state":       "NY",
+					},
+				},
+				{
+					// Street-only feature with no house number and name == street
+					// must NOT duplicate "Broadway, Broadway".
+					"type": "Feature",
+					"properties": map[string]any{
+						"name":   "Broadway",
+						"street": "Broadway",
+						"city":   "New York",
+						"state":  "NY",
+					},
+				},
 			},
 		})
 	})
@@ -186,15 +209,15 @@ func TestPhotonPublicSuggestFormatRedirectRateLimitAndRedaction(t *testing.T) {
 
 	// 2. Normal suggest sends typed text only (q + limit, zero lat/lon/coords/Referer)
 	// and formats businesses as "Name, Street Address".
-	items, attr, err = svc.Suggest(t.Context(), "ws_1", locationlookup.SuggestRequest{Query: "Tamarind Tree", Limit: 5})
+	items, attr, err = svc.Suggest(t.Context(), "ws_1", locationlookup.SuggestRequest{Query: "Tamarind Tree", Limit: 8})
 	if err != nil {
 		t.Fatalf("Suggest error = %v", err)
 	}
 	if attr.Provider != config.LocationLookupProviderPhotonPublic || attr.Label != "Suggestions from Photon" {
 		t.Fatalf("attribution = %+v", attr)
 	}
-	if len(items) != 3 {
-		t.Fatalf("got %d items (%+v), want 3", len(items), items)
+	if len(items) != 5 {
+		t.Fatalf("got %d items (%+v), want 5", len(items), items)
 	}
 	if items[0].Label != "Tamarind Tree" ||
 		items[0].Value != "Tamarind Tree, 1036 S Jackson St, Seattle, WA 98104, United States" ||
@@ -209,6 +232,16 @@ func TestPhotonPublicSuggestFormatRedirectRateLimitAndRedaction(t *testing.T) {
 	if items[2].Label != "Seattle" ||
 		items[2].Value != "Seattle, Washington, United States" {
 		t.Fatalf("city item[2] = %+v (must not duplicate Seattle)", items[2])
+	}
+	if items[3].Label != "Broadway" ||
+		items[3].Value != "Broadway, 123 Broadway, New York, NY" ||
+		items[3].Subtitle != "123 Broadway, New York, NY" {
+		t.Fatalf("business matching street name item[3] = %+v", items[3])
+	}
+	if items[4].Label != "Broadway" ||
+		items[4].Value != "Broadway, New York, NY" ||
+		items[4].Subtitle != "New York, NY" {
+		t.Fatalf("street-only item[4] = %+v (must not duplicate Broadway)", items[4])
 	}
 
 	mu.Lock()
@@ -257,7 +290,7 @@ func TestPhotonPublicSuggestFormatRedirectRateLimitAndRedaction(t *testing.T) {
 		t.Fatalf("error leaked sensitive query or upstream body: %q", err.Error())
 	}
 
-	// 6. Server-side rate limiting on photon_public enforces burst without time.Sleep.
+	// 6. Server-side rate limiting on photon_public enforces exact burst (3 per workspace) without time.Sleep.
 	mu.Lock()
 	mode = "ok"
 	mu.Unlock()
@@ -272,16 +305,56 @@ func TestPhotonPublicSuggestFormatRedirectRateLimitAndRedaction(t *testing.T) {
 			t.Fatalf("burst call %d unexpected error = %v", i, err)
 		}
 	}
-	if rateLimited == 0 {
-		t.Fatalf("expected photon_public server-side rate limiting during burst, got 0 rate-limited calls (upstream hits=%d)", requestCounter.Load()-beforeBurst)
-	}
-	if requestCounter.Load()-beforeBurst >= 6 {
-		t.Fatalf("upstream received %d hits during 6-call burst, expected rate limiter to cap", requestCounter.Load()-beforeBurst)
+	if got := requestCounter.Load() - beforeBurst; got != 3 || rateLimited != 3 {
+		t.Fatalf("6-call burst upstream hits=%d rateLimited=%d, want (3, 3)", got, rateLimited)
 	}
 	// Advancing the fake clock refills the bucket and allows the next call through.
 	fakeClock.Advance(2 * time.Second)
 	if _, _, err := svc.Suggest(t.Context(), "ws_rl", locationlookup.SuggestRequest{Query: "Seattle", Limit: 3}); err != nil {
 		t.Fatalf("post-refill Suggest error = %v", err)
+	}
+
+	// 7. photon_public Probe applies the instance-global burst limit (4) under the fake clock.
+	fakeClock.Advance(10 * time.Second)
+	beforeProbeBurst := requestCounter.Load()
+	var probeRateLimited int
+	for i := 0; i < 6; i++ {
+		pr := svc.Probe(t.Context(), config.LocationLookupProviderPhotonPublic, "", "")
+		if pr.OK {
+			continue
+		}
+		if pr.ErrorCode == "rate_limited" {
+			probeRateLimited++
+		} else {
+			t.Fatalf("probe burst call %d unexpected failure: %+v", i, pr)
+		}
+	}
+	if got := requestCounter.Load() - beforeProbeBurst; got != 4 || probeRateLimited != 2 {
+		t.Fatalf("photon_public probe burst upstream hits=%d rateLimited=%d, want (4, 2)", got, probeRateLimited)
+	}
+
+	// 8. Probe refuses when top-level external_lookups.enabled == false with zero dials.
+	disabledCfg, err := config.Resolve(config.Input{
+		DBSettings: map[string]string{
+			config.ExternalLookupsEnabledKey: "false",
+		},
+	})
+	if err != nil {
+		t.Fatalf("Resolve disabled: %v", err)
+	}
+	disabledSvc := locationlookup.NewService(locationlookup.Options{
+		Config:  func() *config.Config { return disabledCfg },
+		Clock:   fakeClock,
+		Network: netHook,
+	})
+	t.Cleanup(disabledSvc.Close)
+	beforeDisabled := requestCounter.Load()
+	disabledProbe := disabledSvc.Probe(t.Context(), config.LocationLookupProviderPhotonPublic, "", "")
+	if disabledProbe.OK || disabledProbe.ErrorCode != "external_lookups_disabled" {
+		t.Fatalf("Probe when external_lookups.enabled=false = %+v, want external_lookups_disabled", disabledProbe)
+	}
+	if requestCounter.Load() != beforeDisabled {
+		t.Fatalf("Probe made %d upstream requests while external_lookups.enabled=false, want 0", requestCounter.Load()-beforeDisabled)
 	}
 }
 

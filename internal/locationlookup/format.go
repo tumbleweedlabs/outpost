@@ -26,7 +26,7 @@ func FormatBusinessLocation(name, formattedAddress string) (value, label, subtit
 
 	normName := fts.NormalizeLocationKey(cleanName)
 	normAddr := fts.NormalizeLocationKey(cleanAddr)
-	if normName == normAddr || strings.HasPrefix(normAddr, normName+",") || strings.HasPrefix(normAddr, normName+" ") {
+	if normName == normAddr || strings.HasPrefix(normAddr, normName+",") {
 		return cleanAddr, cleanAddr, ""
 	}
 	return cleanName + ", " + cleanAddr, cleanName, cleanAddr
@@ -114,13 +114,12 @@ func formatPhotonProperties(p photonProperties) (value, label, subtitle string) 
 		addrParts = append(addrParts, part)
 	}
 
-	// If name duplicates the street line (or street/city), treat it as the primary
-	// label without repeating it in the address remainder.
+	// Only drop name when it equals the full street line (which also covers
+	// name == street when there is no house number), so a business named
+	// "Broadway" at "123 Broadway" formats as "Broadway, 123 Broadway, ...".
 	normName := fts.NormalizeLocationKey(name)
-	if streetLine != "" {
-		if normName != "" && (normName == fts.NormalizeLocationKey(streetLine) || normName == fts.NormalizeLocationKey(street)) {
-			name = ""
-		}
+	if streetLine != "" && normName != "" && normName == fts.NormalizeLocationKey(streetLine) {
+		name = ""
 	}
 
 	if name != "" {

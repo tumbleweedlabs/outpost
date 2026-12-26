@@ -180,15 +180,20 @@ func (s *Service) UpdateLocationLookupSettings(ctx context.Context, p *authctx.P
 			apiKeyField, _ := current.Setting(config.LocationLookupAPIKeyKey)
 			providerChanged := targetProvider != current.LocationLookup.Provider
 
-			// Never carry a DB-stored API key across a provider switch between
-			// key-using providers; require an explicit replacement or clear.
-			if providerChanged && current.LocationLookup.APIKey != "" && apiKeyField.Source == config.SourceDB && !apiKeyChanged {
-				if targetProvider.RequiresAPIKey() {
-					return fmt.Errorf("%w: explicitly provide a new api_key or set clear_api_key when switching location lookup providers", ErrValidation)
+			// Never carry a DB-stored or config-locked API key across a switch
+			// between API-key providers (e.g. google_places <-> mapbox).
+			if providerChanged && current.LocationLookup.APIKey != "" {
+				if apiKeyField.Locked && current.LocationLookup.Provider.RequiresAPIKey() && targetProvider.RequiresAPIKey() {
+					return fmt.Errorf("%w: cannot switch to %s while %s is managed by config", ErrValidation, targetProvider, config.LocationLookupAPIKeyKey)
 				}
-				// Switching to Photon: clear any unlocked DB API key so api_key_set stays accurate.
-				if !apiKeyField.Locked {
-					changes[config.LocationLookupAPIKeyKey] = ""
+				if apiKeyField.Source == config.SourceDB && !apiKeyChanged {
+					if targetProvider.RequiresAPIKey() {
+						return fmt.Errorf("%w: explicitly provide a new api_key or set clear_api_key when switching location lookup providers", ErrValidation)
+					}
+					// Switching to Photon: clear any unlocked DB API key so api_key_set stays accurate.
+					if !apiKeyField.Locked {
+						changes[config.LocationLookupAPIKeyKey] = ""
+					}
 				}
 			}
 
@@ -221,6 +226,9 @@ func (s *Service) UpdateLocationLookupSettings(ctx context.Context, p *authctx.P
 				if errors.Is(err, config.ErrSettingLocked) {
 					return err
 				}
+				return fmt.Errorf("%w: %v", ErrValidation, err)
+			}
+			if err := next.LocationLookup.ValidateComplete(); err != nil {
 				return fmt.Errorf("%w: %v", ErrValidation, err)
 			}
 

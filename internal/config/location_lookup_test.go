@@ -138,14 +138,19 @@ func TestLocationLookupValidationAndAPIKeySafety(t *testing.T) {
 		t.Fatal("expected error for invalid provider nominatim")
 	}
 
-	// Enabled photon_self_hosted requires self_hosted_url.
-	if _, err := config.Resolve(config.Input{
+	// Enabled photon_self_hosted without self_hosted_url MUST NOT block boot
+	// (config.Resolve succeeds), but Ready() is false and ValidateComplete() fails.
+	incompleteSelfHosted, err := config.Resolve(config.Input{
 		DBSettings: map[string]string{
 			config.LocationLookupEnabledKey:  "true",
 			config.LocationLookupProviderKey: "photon_self_hosted",
 		},
-	}); err == nil {
-		t.Fatal("expected error when photon_self_hosted enabled without self_hosted_url")
+	})
+	if err != nil {
+		t.Fatalf("incomplete photon_self_hosted blocked boot: %v", err)
+	}
+	if incompleteSelfHosted.LocationLookup.Ready() || incompleteSelfHosted.LocationLookup.ValidateComplete() == nil {
+		t.Fatalf("expected incomplete photon_self_hosted to report Ready=false and ValidateComplete error")
 	}
 
 	// Invalid/private-IP/metadata self_hosted_url rejected even when disabled.
@@ -162,16 +167,41 @@ func TestLocationLookupValidationAndAPIKeySafety(t *testing.T) {
 		}
 	}
 
-	// Enabled google_places / mapbox require api_key.
+	// Enabled google_places / mapbox without api_key MUST NOT block boot,
+	// while Ready() is false and ValidateComplete() rejects Admin PATCH saves.
 	for _, prov := range []string{"google_places", "mapbox"} {
-		if _, err := config.Resolve(config.Input{
+		incompleteKey, err := config.Resolve(config.Input{
 			DBSettings: map[string]string{
 				config.LocationLookupEnabledKey:  "true",
 				config.LocationLookupProviderKey: prov,
 			},
-		}); err == nil {
-			t.Errorf("expected error when %s enabled without api_key", prov)
+		})
+		if err != nil {
+			t.Fatalf("incomplete %s blocked boot: %v", prov, err)
 		}
+		if incompleteKey.LocationLookup.Ready() || incompleteKey.LocationLookup.ValidateComplete() == nil {
+			t.Errorf("expected incomplete %s to report Ready=false and ValidateComplete error", prov)
+		}
+	}
+
+	// Env-managed provider or enabled=true over an existing SQLite row without a
+	// matching key/URL resolves cleanly so startup never fails.
+	cfgEnvProviderEnabled, err := config.Resolve(config.Input{
+		Env: map[string]string{
+			"OUTPOST_LOCATION_LOOKUP_ENABLED":  "true",
+			"OUTPOST_LOCATION_LOOKUP_PROVIDER": "mapbox",
+		},
+		DBSettings: map[string]string{
+			config.LocationLookupEnabledKey:  "true",
+			config.LocationLookupProviderKey: "google_places",
+			config.LocationLookupAPIKeyKey:   "db-google-ciphertext",
+		},
+	})
+	if err != nil {
+		t.Fatalf("env provider override over SQLite row blocked boot: %v", err)
+	}
+	if cfgEnvProviderEnabled.LocationLookup.APIKey != "" || cfgEnvProviderEnabled.LocationLookup.Ready() {
+		t.Fatalf("expected stripped DB key and Ready=false, got %+v", cfgEnvProviderEnabled.LocationLookup)
 	}
 
 	// Cross-layer safety: DB-stored API key is ignored when provider is overridden by env/toml.

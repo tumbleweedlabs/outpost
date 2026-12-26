@@ -100,6 +100,13 @@ func ResetUnreadableOffline(ctx context.Context, store *db.Store, ring *KeyRing)
 					if err := q.DeleteSetting(ctx, config.LocationLookupAPIKeyKey); err != nil {
 						return err
 					}
+					if err := q.UpsertSetting(ctx, sqlcgen.UpsertSettingParams{
+						Key:       config.LocationLookupEnabledKey,
+						Value:     "false",
+						UpdatedAt: now,
+					}); err != nil {
+						return err
+					}
 					result.LocationLookupAPIKey = true
 				} else if err != nil && !errors.Is(err, sql.ErrNoRows) {
 					return err

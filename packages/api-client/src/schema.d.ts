@@ -8038,6 +8038,8 @@ export interface components {
             items: components["schemas"]["CalendarLocationSuggestion"][];
             /** @description True when outside location lookup is active for this Workspace and User. */
             outside_enabled: boolean;
+            /** @description True when outside location lookup was temporarily skipped due to server-side or upstream rate limiting. */
+            outside_rate_limited?: boolean;
             /** @description Provider attribution metadata to display in the dropdown footer when outside lookup is active. */
             provider_attribution?: components["schemas"]["CalendarLocationAttribution"];
         };

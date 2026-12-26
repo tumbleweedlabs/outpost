@@ -142,10 +142,10 @@ func TestCalendarOutsideLocationLookupGatingHTTP(t *testing.T) {
 	t.Parallel()
 
 	cases := []struct {
-		name               string
-		extraOpts          []testutil.Option
-		setup              func(t *testing.T, f isolationFixture)
-		expectPatchLocked  bool
+		name              string
+		extraOpts         []testutil.Option
+		setup             func(t *testing.T, f isolationFixture)
+		expectPatchLocked bool
 	}{
 		{
 			name: "admin_off_user_on_default",
@@ -403,7 +403,7 @@ func TestCalendarOutsideLocationPhotonPublicAndSelfHostedHTTP(t *testing.T) {
 		sugg.ProviderAttribution.Label != "Suggestions from Photon" {
 		t.Fatalf("suggestions metadata = (outside=%v attr=%+v)", sugg.OutsideEnabled, sugg.ProviderAttribution)
 	}
-	if len(sugg.Items) != 1 || sugg.Items[0].Source != "outside" ||
+	if len(sugg.Items) != 2 || sugg.Items[0].Source != "outside" ||
 		sugg.Items[0].Value != "Tamarind Tree, 1036 S Jackson St, Seattle, WA 98104" ||
 		sugg.Items[0].Label != "Tamarind Tree" {
 		t.Fatalf("outside-only match items = %+v", sugg.Items)
@@ -457,18 +457,44 @@ func TestCalendarOutsideLocationPhotonPublicAndSelfHostedHTTP(t *testing.T) {
 		t.Fatalf("typed location query text leaked into server logs!")
 	}
 
-	// 4. Rate limiting on photon_public caps upstream burst without time.Sleep.
+	// 4. Rate limiting on photon_public enforces exact burst (3 per workspace) and reports outside_rate_limited without time.Sleep.
 	mu.Lock()
 	publicMode = "ok"
 	mu.Unlock()
 	f.ti.Clock.Advance(10 * time.Second)
 	beforeBurst := publicHits.Load()
+	var rateLimitedResponses int
 	for i := 0; i < 6; i++ {
 		r, b := doJSONReq(t, f.ti, http.MethodGet, calendarLocationSuggestionsRoute+"?q=Tamarind", nil, f.aliceCookie, nil)
 		assertAccountStatus(t, r, b, http.StatusOK, "")
+		res := decodeIsolation[httpapi.CalendarLocationSuggestionsResponse](t, b)
+		if res.OutsideRateLimited {
+			rateLimitedResponses++
+		}
 	}
-	if got := publicHits.Load() - beforeBurst; got >= 6 {
-		t.Fatalf("photon_public upstream received %d hits during 6-call burst, expected rate limit", got)
+	if got := publicHits.Load() - beforeBurst; got != 3 || rateLimitedResponses != 3 {
+		t.Fatalf("photon_public 6-call burst upstream hits=%d rateLimitedResponses=%d, want (3, 3)", got, rateLimitedResponses)
+	}
+
+	// 4b. Outside suggestions are NOT starved when 12+ local past events match limit=10.
+	for i := 0; i < 12; i++ {
+		_ = createCalendarEventHTTP(t, f, map[string]any{
+			"calendar_id": cal.ID,
+			"summary":     "Venue " + string(rune('A'+i)),
+			"location":    "Tamarind Venue " + string(rune('A'+i)),
+			"start":       "2027-04-02T12:00:00",
+			"end":         "2027-04-02T13:00:00",
+		}, "")
+	}
+	f.ti.Clock.Advance(10 * time.Second)
+	resp, body = doJSONReq(t, f.ti, http.MethodGet, calendarLocationSuggestionsRoute+"?q=Tamarind&limit=10", nil, f.aliceCookie, nil)
+	assertAccountStatus(t, resp, body, http.StatusOK, "")
+	unstarved := decodeIsolation[httpapi.CalendarLocationSuggestionsResponse](t, body)
+	if len(unstarved.Items) != 10 {
+		t.Fatalf("unstarved items len = %d, want 10", len(unstarved.Items))
+	}
+	if unstarved.Items[0].Source != "past_event" || unstarved.Items[len(unstarved.Items)-1].Source != "outside" {
+		t.Fatalf("expected local hits first and outside hit appended even with 12+ local matches: %+v", unstarved.Items)
 	}
 
 	// 5. photon_self_hosted Option B: unapproved Docker origin fails probe with private_origin_blocked,
@@ -595,6 +621,59 @@ func TestAdminLocationLookupSettingsSecurityAndAuditHTTP(t *testing.T) {
 	if cleared.Enabled || cleared.APIKeySet {
 		t.Fatalf("after clear_api_key view = %+v", cleared)
 	}
+
+	// Both Admin PATCH paths reject enabling an incomplete config (missing key or self_hosted_url).
+	resp, body = doJSONReq(t, f.ti, http.MethodPatch, adminLocationLookupPath, map[string]any{
+		"enabled":  true,
+		"provider": "google_places",
+	}, f.adminCookie, headers)
+	assertAccountStatus(t, resp, body, http.StatusUnprocessableEntity, "validation_failed")
+
+	resp, body = doJSONReq(t, f.ti, http.MethodPatch, "/api/v1/admin/settings", map[string]any{
+		"location_lookup_enabled": true,
+	}, f.adminCookie, headers)
+	assertAccountStatus(t, resp, body, http.StatusUnprocessableEntity, "validation_failed")
+
+	resp, body = doJSONReq(t, f.ti, http.MethodPatch, adminLocationLookupPath, map[string]any{
+		"enabled":         true,
+		"provider":        "photon_self_hosted",
+		"self_hosted_url": "",
+	}, f.adminCookie, headers)
+	assertAccountStatus(t, resp, body, http.StatusUnprocessableEntity, "validation_failed")
+
+	// When external_lookups.enabled == false, "Test lookup" refuses with external_lookups_disabled and zero dials.
+	_, disabledDials, disabledNet := newCountingPhotonStub(t, nil)
+	fExtOff := newIsolationFixture(t, testutil.WithProviderNetwork(disabledNet))
+	stepUpAccount(t, fExtOff.ti, fExtOff.adminCookie, isolationPassword)
+	resp, body = doJSONReq(t, fExtOff.ti, http.MethodPatch, "/api/v1/admin/settings", map[string]any{
+		"external_lookups_enabled": false,
+	}, fExtOff.adminCookie, sameOriginHeaders(fExtOff.ti))
+	assertAccountStatus(t, resp, body, http.StatusOK, "")
+	resp, body = doJSONReq(t, fExtOff.ti, http.MethodPost, adminLocationLookupTestPath, map[string]any{
+		"provider": "photon_public",
+	}, fExtOff.adminCookie, sameOriginHeaders(fExtOff.ti))
+	assertAccountStatus(t, resp, body, http.StatusOK, "")
+	extOffProbe := decodeIsolation[settings.LocationLookupTestResult](t, body)
+	if extOffProbe.OK || extOffProbe.ErrorCode != "external_lookups_disabled" || disabledDials.Load() != 0 {
+		t.Fatalf("probe when external_lookups.enabled=false = (%+v, dials=%d)", extOffProbe, disabledDials.Load())
+	}
+
+	// Env-locked api_key prevents Admin PATCH from switching google_places -> mapbox so
+	// a Google key can never silently follow a provider switch to Mapbox.
+	fEnvKey := newIsolationFixture(t, testutil.WithEnv(map[string]string{
+		"OUTPOST_LOCATION_LOOKUP_API_KEY": "AIza-env-locked-key",
+	}))
+	stepUpAccount(t, fEnvKey.ti, fEnvKey.adminCookie, isolationPassword)
+	resp, body = doJSONReq(t, fEnvKey.ti, http.MethodPatch, adminLocationLookupPath, map[string]any{
+		"enabled":  true,
+		"provider": "google_places",
+	}, fEnvKey.adminCookie, sameOriginHeaders(fEnvKey.ti))
+	assertAccountStatus(t, resp, body, http.StatusOK, "")
+
+	resp, body = doJSONReq(t, fEnvKey.ti, http.MethodPatch, adminLocationLookupPath, map[string]any{
+		"provider": "mapbox",
+	}, fEnvKey.adminCookie, sameOriginHeaders(fEnvKey.ti))
+	assertAccountStatus(t, resp, body, http.StatusUnprocessableEntity, "validation_failed")
 
 	// Verify audit logs recorded redacted entries and NEVER contain secretKey.
 	rows, err := f.ti.DB.Reader().QueryContext(t.Context(),

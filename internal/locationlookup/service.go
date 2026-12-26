@@ -130,7 +130,7 @@ func (s *Service) resolveActiveAPIKey(ctx context.Context, cfg *config.Config) (
 // Never logs or returns typed query text or API keys.
 func (s *Service) Suggest(ctx context.Context, workspaceID string, req SuggestRequest) ([]Suggestion, Attribution, error) {
 	cfg := s.activeConfig()
-	if cfg == nil || !cfg.ExternalLookupsEnabled || !cfg.LocationLookup.Enabled {
+	if cfg == nil || !cfg.ExternalLookupsEnabled || !cfg.LocationLookup.Ready() {
 		return nil, Attribution{}, nil
 	}
 	providerID := cfg.LocationLookup.Provider
@@ -170,7 +170,7 @@ func (s *Service) Suggest(ctx context.Context, workspaceID string, req SuggestRe
 // double-gating before invoking Retrieve.
 func (s *Service) Retrieve(ctx context.Context, workspaceID string, requestedProvider config.LocationLookupProvider, req RetrieveRequest) (RetrieveResult, error) {
 	cfg := s.activeConfig()
-	if cfg == nil || !cfg.ExternalLookupsEnabled || !cfg.LocationLookup.Enabled {
+	if cfg == nil || !cfg.ExternalLookupsEnabled || !cfg.LocationLookup.Ready() {
 		return RetrieveResult{}, ErrNotConfigured
 	}
 	activeProvider := cfg.LocationLookup.Provider
@@ -208,6 +208,13 @@ func (s *Service) Probe(ctx context.Context, targetProvider config.LocationLooku
 		Provider: targetProvider,
 	}
 
+	if cfg := s.activeConfig(); cfg != nil && !cfg.ExternalLookupsEnabled {
+		result.LatencyMS = time.Since(start).Milliseconds()
+		result.ErrorCode = "external_lookups_disabled"
+		result.Error = "Optional external lookups are disabled for this Instance. Enable them before testing outside location lookup."
+		return result
+	}
+
 	normalizedURL := strings.TrimSpace(selfHostedURL)
 	if targetProvider == config.LocationLookupProviderPhotonSelfHosted {
 		if normalizedURL == "" {
@@ -243,6 +250,13 @@ func (s *Service) Probe(ctx context.Context, targetProvider config.LocationLooku
 			result.ErrorCode = "not_configured"
 			result.Error = "Configure the required provider settings before testing."
 		}
+		return result
+	}
+
+	if targetProvider == config.LocationLookupProviderPhotonPublic && !s.limiter.Allow(targetProvider, "") {
+		result.LatencyMS = time.Since(start).Milliseconds()
+		result.ErrorCode = "rate_limited"
+		result.Error = "Too many test lookups to Photon (Public). Wait a moment and try again."
 		return result
 	}
 

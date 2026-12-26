@@ -53,6 +53,7 @@ type CalendarLocationSuggestion struct {
 type CalendarLocationSuggestionsResponse struct {
 	Items               []CalendarLocationSuggestion `json:"items" nullable:"false" doc:"Ranked location suggestions with local hits (Contacts and past Calendar events) always ordered before any outside suggestions."`
 	OutsideEnabled      bool                         `json:"outside_enabled" doc:"True when outside location lookup is active for this Workspace and User."`
+	OutsideRateLimited  bool                         `json:"outside_rate_limited,omitempty" doc:"True when outside location lookup was temporarily skipped due to server-side or upstream rate limiting."`
 	ProviderAttribution *CalendarLocationAttribution `json:"provider_attribution,omitempty" doc:"Provider attribution metadata to display in the dropdown footer when outside lookup is active."`
 }
 
@@ -177,6 +178,7 @@ func calendarLocationSuggestionsFromDomain(res agenda.LocationSuggestionsResult)
 	return CalendarLocationSuggestionsResponse{
 		Items:               items,
 		OutsideEnabled:      res.OutsideEnabled,
+		OutsideRateLimited:  res.OutsideRateLimited,
 		ProviderAttribution: attribution,
 	}
 }

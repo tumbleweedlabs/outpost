@@ -156,17 +156,36 @@ func (s *LocationLookupSettings) validate(apiKeyFromDB bool) error {
 		s.SelfHostedURL = strings.TrimRight(u.String(), "/")
 	}
 
-	if s.Enabled {
-		if s.Provider == LocationLookupProviderPhotonSelfHosted && s.SelfHostedURL == "" {
-			return fmt.Errorf("config %s is required when %s is %s and %s is true",
-				LocationLookupSelfHostedURLKey, LocationLookupProviderKey, LocationLookupProviderPhotonSelfHosted, LocationLookupEnabledKey)
-		}
-		if s.Provider.RequiresAPIKey() && s.APIKey == "" {
-			return fmt.Errorf("config %s is required when %s is %s and %s is true",
-				LocationLookupAPIKeyKey, LocationLookupProviderKey, s.Provider, LocationLookupEnabledKey)
-		}
+	// Missing api_key or self_hosted_url when enabled=true must NOT block
+	// Instance boot (for example after Master Key recovery or when an env/TOML
+	// override switches provider over an existing SQLite row). Runtime callers
+	// check Ready(), and Admin PATCH endpoints enforce ValidateComplete().
+	return nil
+}
+
+// ValidateComplete verifies that an enabled outside location lookup
+// configuration has all required provider fields (self_hosted_url for
+// photon_self_hosted, api_key for google_places and mapbox). Admin PATCH
+// mutations call this so incomplete enabled configs cannot be saved via API.
+func (s LocationLookupSettings) ValidateComplete() error {
+	if !s.Enabled {
+		return nil
+	}
+	if s.Provider == LocationLookupProviderPhotonSelfHosted && strings.TrimSpace(s.SelfHostedURL) == "" {
+		return fmt.Errorf("config %s is required when %s is %s and %s is true",
+			LocationLookupSelfHostedURLKey, LocationLookupProviderKey, LocationLookupProviderPhotonSelfHosted, LocationLookupEnabledKey)
+	}
+	if s.Provider.RequiresAPIKey() && s.APIKey == "" {
+		return fmt.Errorf("config %s is required when %s is %s and %s is true",
+			LocationLookupAPIKeyKey, LocationLookupProviderKey, s.Provider, LocationLookupEnabledKey)
 	}
 	return nil
+}
+
+// Ready reports whether outside location lookup is enabled and has the
+// provider settings required to execute requests.
+func (s LocationLookupSettings) Ready() bool {
+	return s.Enabled && s.ValidateComplete() == nil
 }
 
 // reconcileLocationLookup ensures a DB-stored location_lookup.api_key is never
