@@ -318,6 +318,8 @@ ${faceIdBlock}
   <string>outpost-mobile</string>
   <key>OutpostOAuthRedirectUri</key>
   <string>${bundleId}:/oauth/callback</string>
+  <key>ITSAppUsesNonExemptEncryption</key>
+  <false/>
   <key>OutpostAppGroup</key>
   <string>${appGroup}</string>
   <key>OutpostKeychainAccessGroup</key>
@@ -493,15 +495,18 @@ function buildValidFileProviderInfoPlistXml(options?: {
   appGroup?: string;
   keychainGroup?: string;
   supportsEnumeration?: boolean;
-  includeForbiddenDocGroup?: boolean;
+  documentGroup?: string | null;
 }): string {
   const bundleId = options?.bundleIdentifier ?? 'com.tumbleweedlabs.outpost.file-provider';
   const appGroup = options?.appGroup ?? 'group.com.tumbleweedlabs.outpost';
   const keychainGroup = options?.keychainGroup ?? '$(AppIdentifierPrefix)com.tumbleweedlabs.outpost';
   const supportsEnum = options?.supportsEnumeration ?? true;
-  const docGroupLine = options?.includeForbiddenDocGroup
-    ? '    <key>NSExtensionFileProviderDocumentGroup</key>\n    <string>group.com.tumbleweedlabs.outpost</string>\n'
-    : '';
+  const effectiveDocGroup =
+    options?.documentGroup === undefined ? appGroup : options.documentGroup;
+  const docGroupLine =
+    effectiveDocGroup !== null
+      ? `    <key>NSExtensionFileProviderDocumentGroup</key>\n    <string>${effectiveDocGroup}</string>\n`
+      : '';
 
   return `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -1318,14 +1323,14 @@ describe('mobile/scripts/check-prebuilt-manifest.mjs', () => {
         }),
       ).toEqual([]);
 
-      // Reject TRUEPREDICATE on Share Extension and NSExtensionFileProviderDocumentGroup on File Provider.
+      // Reject TRUEPREDICATE on Share Extension and missing NSExtensionFileProviderDocumentGroup on File Provider.
       fs.writeFileSync(
         path.join(iosDir, 'OutpostShareExtension', 'Info.plist'),
         buildValidShareInfoPlistXml({ activationRuleXml: '<string>TRUEPREDICATE</string>' }),
       );
       fs.writeFileSync(
         path.join(iosDir, 'OutpostFileProvider', 'Info.plist'),
-        buildValidFileProviderInfoPlistXml({ includeForbiddenDocGroup: true }),
+        buildValidFileProviderInfoPlistXml({ documentGroup: null }),
       );
       const badExtErrors = validatePrebuiltIosDir({
         iosDir,
@@ -1336,6 +1341,21 @@ describe('mobile/scripts/check-prebuilt-manifest.mjs', () => {
       expect(badExtErrors.some((e) => e.includes('NSExtensionFileProviderDocumentGroup'))).toBe(
         true,
       );
+
+      // Reject missing ITSAppUsesNonExemptEncryption in main app Info.plist.
+      const mainInfoPath = path.join(iosDir, 'Outpost', 'Info.plist');
+      const mainWithoutCompliance = fs
+        .readFileSync(mainInfoPath, 'utf8')
+        .replace('  <key>ITSAppUsesNonExemptEncryption</key>\n  <false/>\n', '');
+      fs.writeFileSync(mainInfoPath, mainWithoutCompliance);
+      const missingComplianceErrors = validatePrebuiltIosDir({
+        iosDir,
+        identity: allEnabledIdentity,
+        requireTeamId: true,
+      });
+      expect(
+        missingComplianceErrors.some((e) => e.includes('ITSAppUsesNonExemptEncryption')),
+      ).toBe(true);
     });
 
     it('reads committed iosNotificationFiltering and iosMailClient manifest flags when env vars are unset', () => {

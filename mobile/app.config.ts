@@ -37,6 +37,11 @@ export default ({ config }: ConfigContext): ExpoConfig => {
     ios: {
       supportsTablet: true,
       bundleIdentifier: identity.ios.bundleIdentifier,
+      infoPlist: {
+        // Outpost uses only standard Apple OS HTTPS/TLS and Keychain encryption
+        // (exempt under EAR Category 5 Part 2; avoids manual TestFlight export compliance prompts).
+        ITSAppUsesNonExemptEncryption: false,
+      },
       icon: {
         light: './assets/icon.png',
         dark: './assets/icon-dark.png',

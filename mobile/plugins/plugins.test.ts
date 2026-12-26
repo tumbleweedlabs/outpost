@@ -1039,7 +1039,9 @@ describe('iOS identity entitlements and test-only helper target plugin', () => {
     expect(fpPlist).toContain('<string>com.apple.fileprovider-nonui</string>');
     expect(fpPlist).toContain('<string>$(PRODUCT_MODULE_NAME).FileProviderExtension</string>');
     expect(fpPlist).toContain('<key>NSExtensionFileProviderSupportsEnumeration</key>\n    <true/>');
-    expect(fpPlist).not.toContain('NSExtensionFileProviderDocumentGroup');
+    expect(fpPlist).toContain(
+      '<key>NSExtensionFileProviderDocumentGroup</key>\n    <string>group.com.tumbleweedlabs.outpost</string>',
+    );
     expect(fpPlist).toContain('<key>NSAllowsArbitraryLoads</key>\n    <false/>');
 
     const fpSwift = renderIosExtensionStubSwift(fpExt);

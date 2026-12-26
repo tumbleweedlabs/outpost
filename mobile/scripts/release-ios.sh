@@ -345,11 +345,11 @@ cat >"$EXPORT_OPTIONS_PLIST" <<EOF
 </plist>
 EOF
 
-ARCHIVE_EXTRA_ARGS=()
-if [[ "$KEYCHAIN_PATH" != *[[:space:]]* ]]; then
-  ARCHIVE_EXTRA_ARGS+=("OTHER_CODE_SIGN_FLAGS=--keychain $KEYCHAIN_PATH")
-fi
-
+# Do not pass `OTHER_CODE_SIGN_FLAGS=--keychain $KEYCHAIN_PATH` to `xcodebuild archive`:
+# `security list-keychains` above already places `$KEYCHAIN_PATH` first in the user search
+# list (so CI runners find Apple Distribution immediately), while local developer Macs that
+# also hold an Apple Development cert in login.keychain-db can complete automatic archiving
+# before `-exportArchive` re-signs with Apple Distribution from `$KEYCHAIN_PATH`.
 xcodebuild archive \
   -workspace "$MOBILE_DIR/ios/${PROJECT_NAME}.xcworkspace" \
   -scheme "$PROJECT_NAME" \
@@ -363,8 +363,7 @@ xcodebuild archive \
   CODE_SIGN_STYLE=Automatic \
   DEVELOPMENT_TEAM="$TEAM_ID" \
   MARKETING_VERSION="$IOS_MARKETING_VERSION" \
-  CURRENT_PROJECT_VERSION="$BUILD_NUMBER" \
-  "${ARCHIVE_EXTRA_ARGS[@]}"
+  CURRENT_PROJECT_VERSION="$BUILD_NUMBER"
 
 if ((${#ENABLED_EXTENSIONS[@]} > 0)); then
   for ext_name in "${ENABLED_EXTENSIONS[@]}"; do

@@ -1037,6 +1037,12 @@ export function validatePrebuiltIosPlistAndEntitlements({
       );
     }
 
+    if (mainInfo.ITSAppUsesNonExemptEncryption !== false) {
+      errors.push(
+        `${variant} iOS main Info.plist must set ITSAppUsesNonExemptEncryption = false`,
+      );
+    }
+
     if (mainInfo.OutpostAppGroup !== identity.ios.appGroup) {
       errors.push(
         `${variant} iOS main Info.plist OutpostAppGroup ("${String(mainInfo.OutpostAppGroup)}") !== expected "${identity.ios.appGroup}"`,
@@ -1256,14 +1262,9 @@ export function validatePrebuiltIosPlistAndEntitlements({
             `${variant} iOS File Provider Info.plist must set NSExtensionFileProviderSupportsEnumeration = true`,
           );
         }
-        if (
-          Object.prototype.hasOwnProperty.call(
-            extInfo.NSExtension ?? {},
-            'NSExtensionFileProviderDocumentGroup',
-          )
-        ) {
+        if (extInfo.NSExtension?.NSExtensionFileProviderDocumentGroup !== identity.ios.appGroup) {
           errors.push(
-            `${variant} iOS File Provider Info.plist must omit legacy NSExtensionFileProviderDocumentGroup`,
+            `${variant} iOS File Provider Info.plist NSExtensionFileProviderDocumentGroup ("${String(extInfo.NSExtension?.NSExtensionFileProviderDocumentGroup)}") !== expected "${identity.ios.appGroup}"`,
           );
         }
       }

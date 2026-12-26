@@ -2783,7 +2783,6 @@ final class OutpostFileProviderCoreTests: XCTestCase {
       "import ExpoModulesCore",
       "import Hermes",
       ": NSFileProviderExtension",
-      "NSExtensionFileProviderDocumentGroup",
     ]
 
     var scannedFiles = 0
