@@ -144,10 +144,7 @@ impl StrataSidebarPublisher {
         let locator_path = canonical_dir.join(SIDEBAR_LOCATOR_FILENAME);
         let state_path = canonical_dir.join(SIDEBAR_STATE_FILENAME);
 
-        let mut last = self
-            .last_written
-            .lock()
-            .unwrap_or_else(|p| p.into_inner());
+        let mut last = self.last_written.lock().unwrap_or_else(|p| p.into_inner());
         if last.as_ref() == Some(state)
             && is_regular_file(&locator_path)
             && is_regular_file(&state_path)
