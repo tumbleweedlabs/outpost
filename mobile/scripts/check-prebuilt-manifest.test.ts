@@ -1918,20 +1918,25 @@ exec ${JSON.stringify(process.execPath)} "$@"
         'APP_VARIANT=development',
       );
 
+      const iosScript = fs.readFileSync(path.join(MOBILE_ROOT, 'scripts', 'release-ios.sh'), 'utf8');
+      const iosScriptCode = iosScript
+        .split('\n')
+        .filter((line) => !line.trimStart().startsWith('#'))
+        .join('\n');
+      const exportMatch = iosScriptCode.match(/^export APP_VARIANT=.*$/m);
+      expect(exportMatch).not.toBeNull();
+      const exportIdx = exportMatch!.index!;
+      expect(exportIdx).toBeLessThan(iosScriptCode.indexOf('compute-build-number.mjs'));
+      expect(exportIdx).toBeLessThan(iosScriptCode.indexOf('expo prebuild'));
+      expect(exportIdx).toBeLessThan(iosScriptCode.indexOf('pod install'));
+      expect(exportIdx).toBeLessThan(iosScriptCode.indexOf('xcodebuild archive'));
+
       if (process.platform === 'darwin') {
         expect(runChildVariantCheck('release-ios.sh')).toBe('APP_VARIANT=production');
         expect(runChildVariantCheck('release-ios.sh', 'development')).toBe(
           'APP_VARIANT=development',
         );
       } else {
-        const iosScript = fs.readFileSync(path.join(MOBILE_ROOT, 'scripts', 'release-ios.sh'), 'utf8');
-        const exportMatch = iosScript.match(/^export APP_VARIANT=.*$/m);
-        expect(exportMatch).not.toBeNull();
-        const exportIdx = exportMatch!.index!;
-        expect(exportIdx).toBeLessThan(iosScript.indexOf('compute-build-number.mjs'));
-        expect(exportIdx).toBeLessThan(iosScript.indexOf('expo prebuild'));
-        expect(exportIdx).toBeLessThan(iosScript.indexOf('pod install'));
-        expect(exportIdx).toBeLessThan(iosScript.indexOf('xcodebuild archive'));
         const defaultEnv: NodeJS.ProcessEnv = { ...process.env, PATH: process.env.PATH ?? '' };
         delete defaultEnv.APP_VARIANT;
         const defaultRun = spawnSync(
