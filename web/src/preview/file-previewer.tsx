@@ -20,6 +20,8 @@ import {
   useMemo,
   useRef,
   useState,
+  type MouseEvent as ReactMouseEvent,
+  type PointerEvent as ReactPointerEvent,
   type ReactNode,
 } from 'react';
 import { APIError } from '../api/result';
@@ -36,6 +38,15 @@ import {
 } from './preview-helpers';
 import { MAX_TABLE_ROWS, parseDelimitedTable, tokenizeSource } from './preview-parsers';
 import { fetchBoundedText } from './preview-text';
+import {
+  computePreviewDismissDrag,
+  computePreviewHorizontalDragOffset,
+  evaluatePreviewSwipeStart,
+  resolvePreviewSwipeAxis,
+  resolvePreviewSwipeRelease,
+  type PreviewSwipeAxis,
+  type PreviewSwipeEligibility,
+} from './preview-swipe';
 import {
   ZOOM_MAX,
   ZOOM_MIN,
@@ -138,12 +149,73 @@ function isEditableElement(target: EventTarget | null): boolean {
   );
 }
 
-function isHorizontalScrollTarget(target: EventTarget | null): boolean {
-  if (!(target instanceof HTMLElement)) return false;
+function isHorizontalScrollTarget(target: EventTarget | null, boundary?: HTMLElement | null): boolean {
+  if (!(target instanceof Element)) return false;
   const scroller = target.closest(
-    '.drive-preview-table-wrap, .drive-preview-code-scroll, .preview-pdf-scroller, .drive-lightbox-media',
+    '.drive-preview-table-wrap, .drive-preview-code-scroll, .preview-pdf-scroller, .preview-markdown-scroll, .drive-lightbox-media',
   );
-  return scroller instanceof HTMLElement && scroller.scrollWidth > scroller.clientWidth + 1;
+  if (scroller instanceof HTMLElement && scroller.scrollWidth > scroller.clientWidth + 1) return true;
+  if (!boundary) return false;
+  let node: HTMLElement | null = target instanceof HTMLElement ? target : target.parentElement;
+  while (node && node !== boundary) {
+    if (node.scrollWidth > node.clientWidth + 1) {
+      const overflowX = getComputedStyle(node).overflowX;
+      if (overflowX === 'auto' || overflowX === 'scroll') return true;
+    }
+    node = node.parentElement;
+  }
+  return false;
+}
+
+const PREVIEW_INTERACTIVE_SELECTOR =
+  'button, a, input, textarea, select, audio, video, [role="button"], [role="textbox"], [role="combobox"], [role="dialog"], [role="alertdialog"], [role="menu"], [contenteditable]:not([contenteditable="false"]), .preview-pdf-find';
+
+function isPreviewInteractiveTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof Element)) return true;
+  if (target instanceof HTMLElement && target.isContentEditable) return true;
+  if (target.closest(PREVIEW_INTERACTIVE_SELECTOR)) return true;
+  try {
+    if (target.closest('[popover]:popover-open')) return true;
+  } catch {
+    // Ignore when :popover-open is unsupported in test environments.
+  }
+  return false;
+}
+
+function maxVerticalScrollTop(target: EventTarget | null, boundary: HTMLElement | null): number {
+  let maxTop = 0;
+  if (target instanceof Element) {
+    let node: HTMLElement | null = target instanceof HTMLElement ? target : target.parentElement;
+    while (node) {
+      if (node.scrollHeight > node.clientHeight + 1 && node.scrollTop > maxTop) {
+        maxTop = node.scrollTop;
+      }
+      if (node === boundary) break;
+      node = node.parentElement;
+    }
+  }
+  if (boundary) {
+    for (const scroller of boundary.querySelectorAll<HTMLElement>(
+      '.preview-pdf-scroller, .drive-preview-code-scroll, .drive-preview-table-wrap, .preview-markdown-scroll, .drive-lightbox-media',
+    )) {
+      if (scroller.scrollTop > maxTop) maxTop = scroller.scrollTop;
+    }
+  }
+  return maxTop;
+}
+
+interface ActivePreviewSwipe {
+  pointerId: number;
+  startX: number;
+  startY: number;
+  lastX: number;
+  lastY: number;
+  lastTime: number;
+  velocityX: number;
+  velocityY: number;
+  eligibility: PreviewSwipeEligibility;
+  axis: PreviewSwipeAxis | null;
+  reducedMotion: boolean;
 }
 
 function fallbackCopy(
@@ -218,6 +290,8 @@ export function FilePreviewer({
   closeRef.current = close;
   const stageRef = useRef<HTMLDivElement>(null);
   const mediaContainerRef = useRef<HTMLDivElement>(null);
+  const swipeRef = useRef<ActivePreviewSwipe | null>(null);
+  const suppressStageClickRef = useRef(false);
 
   const titleID = useId();
   const metadataID = useId();
@@ -255,7 +329,80 @@ export function FilePreviewer({
   const prevItem = index > 0 ? items[index - 1] : undefined;
   const nextItem = index >= 0 && index < items.length - 1 ? items[index + 1] : undefined;
 
+  const applySwipeStyles = useCallback(
+    (
+      axis: PreviewSwipeAxis | null,
+      translateX: number,
+      translateY: number,
+      backdropOpacity: number,
+      settling: boolean,
+      reducedMotion: boolean,
+    ) => {
+      const stage = stageRef.current;
+      const dialog = dialogRef.current;
+      if (!stage) return;
+
+      if (!axis) {
+        stage.style.removeProperty('--preview-swipe-x');
+        stage.style.removeProperty('--preview-swipe-y');
+        stage.removeAttribute('data-swipe-axis');
+        dialog?.style.removeProperty('--preview-dismiss-opacity');
+        dialog?.removeAttribute('data-swiping');
+        if (settling && !reducedMotion) {
+          stage.dataset.swipeSettling = 'true';
+          if (dialog) dialog.dataset.swipeSettling = 'true';
+          const clearSettling = () => {
+            stage.removeAttribute('data-swipe-settling');
+            dialog?.removeAttribute('data-swipe-settling');
+          };
+          stage.addEventListener('transitionend', clearSettling, { once: true });
+        } else {
+          stage.removeAttribute('data-swipe-settling');
+          dialog?.removeAttribute('data-swipe-settling');
+        }
+        return;
+      }
+
+      stage.removeAttribute('data-swipe-settling');
+      dialog?.removeAttribute('data-swipe-settling');
+      stage.dataset.swipeAxis = axis;
+      if (axis === 'horizontal') {
+        stage.style.removeProperty('--preview-swipe-y');
+        dialog?.style.removeProperty('--preview-dismiss-opacity');
+        dialog?.removeAttribute('data-swiping');
+        if (!reducedMotion) {
+          stage.style.setProperty('--preview-swipe-x', `${translateX}px`);
+        }
+      } else {
+        stage.style.removeProperty('--preview-swipe-x');
+        if (dialog) dialog.dataset.swiping = 'dismiss';
+        if (!reducedMotion) {
+          stage.style.setProperty('--preview-swipe-y', `${translateY}px`);
+          dialog?.style.setProperty('--preview-dismiss-opacity', String(backdropOpacity));
+        }
+      }
+    },
+    [],
+  );
+
+  const clearSwipe = useCallback(
+    (settle = false) => {
+      const activeSwipe = swipeRef.current;
+      swipeRef.current = null;
+      applySwipeStyles(
+        null,
+        0,
+        0,
+        1,
+        settle && Boolean(activeSwipe?.axis),
+        activeSwipe?.reducedMotion ?? false,
+      );
+    },
+    [applySwipeStyles],
+  );
+
   useEffect(() => {
+    clearSwipe(false);
     setDownloadNotice('');
     setZoom({ mode: 'fit' });
     setZoomAnchor(null);
@@ -265,7 +412,63 @@ export function FilePreviewer({
     if (containerEl && (!document.activeElement || !containerEl.contains(document.activeElement))) {
       containerEl.focus({ preventScroll: true });
     }
-  }, [active.id, containerEl]);
+  }, [active.id, containerEl, clearSwipe]);
+
+  // Coordinate native touch scrolling and multi-touch pinch-zoom with stage Pointer Events.
+  useEffect(() => {
+    const stage = stageRef.current;
+    if (!stage) return;
+
+    const onTouchStart = (event: TouchEvent) => {
+      if (event.touches.length > 1 && swipeRef.current) {
+        clearSwipe(true);
+      }
+    };
+
+    const onTouchMove = (event: TouchEvent) => {
+      if (event.touches.length > 1) {
+        if (swipeRef.current) clearSwipe(true);
+        return;
+      }
+      const activeSwipe = swipeRef.current;
+      const touch = event.touches[0];
+      if (!activeSwipe || !touch) return;
+      if (!activeSwipe.axis) {
+        const dx = touch.clientX - activeSwipe.startX;
+        const dy = touch.clientY - activeSwipe.startY;
+        const nextAxis = resolvePreviewSwipeAxis(dx, dy, activeSwipe.eligibility);
+        if (nextAxis === 'cancel') {
+          clearSwipe(false);
+          return;
+        }
+        if (nextAxis) {
+          activeSwipe.axis = nextAxis;
+          if (event.cancelable) event.preventDefault();
+          return;
+        }
+        // Claim early directional drags that are clearly heading into an eligible swipe axis
+        // before Chromium starts a native touch scroll and fires pointercancel.
+        const absX = Math.abs(dx);
+        const absY = Math.abs(dy);
+        if (
+          event.cancelable &&
+          ((activeSwipe.eligibility.allowHorizontal && absX >= 6 && absX > absY * 1.4) ||
+            (activeSwipe.eligibility.allowDismiss && dy >= 6 && dy > absX * 1.4))
+        ) {
+          event.preventDefault();
+        }
+        return;
+      }
+      if (event.cancelable) event.preventDefault();
+    };
+
+    stage.addEventListener('touchstart', onTouchStart, { passive: true });
+    stage.addEventListener('touchmove', onTouchMove, { passive: false });
+    return () => {
+      stage.removeEventListener('touchstart', onTouchStart);
+      stage.removeEventListener('touchmove', onTouchMove);
+    };
+  }, [clearSwipe]);
 
   // Open the native <dialog> modally in the top layer for modal mode.
   useEffect(() => {
@@ -493,6 +696,158 @@ export function FilePreviewer({
 
   function step(target?: PreviewItem) {
     if (target && onSelect) onSelect(target.id);
+  }
+
+  function onStagePointerDownCapture(event: ReactPointerEvent<HTMLDivElement>) {
+    suppressStageClickRef.current = false;
+    if (event.pointerType === 'mouse') return;
+    if (!event.isPrimary || (swipeRef.current && swipeRef.current.pointerId !== event.pointerId)) {
+      clearSwipe(true);
+      return;
+    }
+    const stage = stageRef.current;
+    stage?.removeAttribute('data-swipe-settling');
+    dialogRef.current?.removeAttribute('data-swipe-settling');
+
+    const eligibility = evaluatePreviewSwipeStart({
+      pointerType: event.pointerType,
+      isPrimary: event.isPrimary,
+      clientX: event.clientX,
+      viewportWidth: window.innerWidth,
+      isZoomed: zoom.mode !== 'fit',
+      isModal,
+      canNavigate: items.length > 1 && Boolean(onSelect),
+      isInteractiveTarget: isPreviewInteractiveTarget(event.target),
+      isHorizontalScroller: isHorizontalScrollTarget(event.target, stage),
+      verticalScrollTop: maxVerticalScrollTop(event.target, stage),
+    });
+
+    if (!eligibility.allowHorizontal && !eligibility.allowDismiss) {
+      swipeRef.current = null;
+      return;
+    }
+
+    const now = event.timeStamp || performance.now();
+    swipeRef.current = {
+      pointerId: event.pointerId,
+      startX: event.clientX,
+      startY: event.clientY,
+      lastX: event.clientX,
+      lastY: event.clientY,
+      lastTime: now,
+      velocityX: 0,
+      velocityY: 0,
+      eligibility,
+      axis: null,
+      reducedMotion: window.matchMedia('(prefers-reduced-motion: reduce)').matches,
+    };
+  }
+
+  function onStagePointerMove(event: ReactPointerEvent<HTMLDivElement>) {
+    const activeSwipe = swipeRef.current;
+    if (!activeSwipe || event.pointerId !== activeSwipe.pointerId) return;
+
+    const dx = event.clientX - activeSwipe.startX;
+    const dy = event.clientY - activeSwipe.startY;
+    const now = event.timeStamp || performance.now();
+    const dt = now - activeSwipe.lastTime;
+    if (dt > 0) {
+      const instantVx = ((event.clientX - activeSwipe.lastX) / dt) * 1000;
+      const instantVy = ((event.clientY - activeSwipe.lastY) / dt) * 1000;
+      activeSwipe.velocityX = activeSwipe.velocityX * 0.35 + instantVx * 0.65;
+      activeSwipe.velocityY = activeSwipe.velocityY * 0.35 + instantVy * 0.65;
+      activeSwipe.lastX = event.clientX;
+      activeSwipe.lastY = event.clientY;
+      activeSwipe.lastTime = now;
+    }
+
+    if (!activeSwipe.axis) {
+      const nextAxis = resolvePreviewSwipeAxis(dx, dy, activeSwipe.eligibility);
+      if (nextAxis === 'cancel') {
+        clearSwipe(false);
+        return;
+      }
+      if (!nextAxis) return;
+      activeSwipe.axis = nextAxis;
+      try {
+        event.currentTarget.setPointerCapture(event.pointerId);
+      } catch {
+        // Ignore when pointer capture is unavailable in synthetic test events.
+      }
+    }
+
+    if (activeSwipe.axis === 'horizontal') {
+      const stageWidth = stageRef.current?.clientWidth || window.innerWidth;
+      const offsetX = computePreviewHorizontalDragOffset({
+        dx,
+        hasPrev: Boolean(prevItem),
+        hasNext: Boolean(nextItem),
+        stageWidth,
+      });
+      applySwipeStyles('horizontal', offsetX, 0, 1, false, activeSwipe.reducedMotion);
+    } else {
+      const { translateY, backdropOpacity } = computePreviewDismissDrag({ dy });
+      applySwipeStyles('dismiss', 0, translateY, backdropOpacity, false, activeSwipe.reducedMotion);
+    }
+  }
+
+  function onStagePointerUp(event: ReactPointerEvent<HTMLDivElement>) {
+    const activeSwipe = swipeRef.current;
+    if (!activeSwipe || event.pointerId !== activeSwipe.pointerId) return;
+    try {
+      if (event.currentTarget.hasPointerCapture(event.pointerId)) {
+        event.currentTarget.releasePointerCapture(event.pointerId);
+      }
+    } catch {
+      // Ignore release errors on detached or synthetic pointers.
+    }
+
+    const { axis, startX, startY, velocityX, velocityY, reducedMotion } = activeSwipe;
+    swipeRef.current = null;
+    if (!axis) return;
+
+    suppressStageClickRef.current = true;
+    window.requestAnimationFrame(() => {
+      suppressStageClickRef.current = false;
+    });
+
+    const outcome = resolvePreviewSwipeRelease({
+      axis,
+      dx: event.clientX - startX,
+      dy: event.clientY - startY,
+      velocityX,
+      velocityY,
+      stageWidth: stageRef.current?.clientWidth || window.innerWidth,
+      stageHeight: stageRef.current?.clientHeight || window.innerHeight,
+      hasPrev: Boolean(prevItem),
+      hasNext: Boolean(nextItem),
+    });
+
+    if (outcome === 'next' && nextItem) {
+      applySwipeStyles(null, 0, 0, 1, false, reducedMotion);
+      step(nextItem);
+    } else if (outcome === 'prev' && prevItem) {
+      applySwipeStyles(null, 0, 0, 1, false, reducedMotion);
+      step(prevItem);
+    } else if (outcome === 'dismiss') {
+      applySwipeStyles(null, 0, 0, 1, false, reducedMotion);
+      dismiss();
+    } else {
+      applySwipeStyles(null, 0, 0, 1, true, reducedMotion);
+    }
+  }
+
+  function onStagePointerCancel(event: ReactPointerEvent<HTMLDivElement>) {
+    if (swipeRef.current?.pointerId === event.pointerId) {
+      clearSwipe(true);
+    }
+  }
+
+  function onStageClickCapture(event: ReactMouseEvent<HTMLDivElement>) {
+    if (!suppressStageClickRef.current) return;
+    suppressStageClickRef.current = false;
+    event.preventDefault();
+    event.stopPropagation();
   }
 
   function onContainerKeyDown(event: React.KeyboardEvent<HTMLElement>) {
@@ -759,7 +1114,15 @@ export function FilePreviewer({
       </div>
 
       <div className="drive-lightbox-body" data-metadata={(enableDetails && metadataOpen) || undefined}>
-        <div ref={stageRef} className="drive-lightbox-stage">
+        <div
+          ref={stageRef}
+          className="drive-lightbox-stage"
+          onPointerDownCapture={onStagePointerDownCapture}
+          onPointerMove={onStagePointerMove}
+          onPointerUp={onStagePointerUp}
+          onPointerCancel={onStagePointerCancel}
+          onClickCapture={onStageClickCapture}
+        >
           {metaQuery.isPending && <p className="drive-lightbox-status">Loading preview…</p>}
           {metaQuery.isError && (
             <div className="drive-lightbox-fallback">
