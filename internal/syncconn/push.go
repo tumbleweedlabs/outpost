@@ -96,6 +96,25 @@ func (s *Service) pushDAV(ctx context.Context, job jobs.Job, session *Session) e
 	return nil
 }
 
+// caldavPushIcal returns the iCalendar body uploaded via CalDAV PUT, adding an
+// RFC 5545 attendee RSVP COMMENT property on ONLY the targeted VEVENT when a
+// queued decline push carries a note.
+func caldavPushIcal(push sqlcgen.DavPush) string {
+	if push.ItemKind != ItemEvent || strings.TrimSpace(push.Comment) == "" {
+		return push.Ical
+	}
+	return calendar.WithCommentForOccurrence(push.Ical, push.RecurrenceID, push.Comment)
+}
+
+// sameSentObject reports whether remoteData already matches the local object
+// carried by push (including any CalDAV COMMENT for event pushes).
+func sameSentObject(push sqlcgen.DavPush, remoteData string) bool {
+	if push.ItemKind == ItemEvent {
+		return SameRemote(push.ItemKind, remoteData, caldavPushIcal(push))
+	}
+	return SameRemote(push.ItemKind, remoteData, push.Ical)
+}
+
 // sendPush makes the provider requests for one change outside any transaction.
 // When the provider refuses a conditional write, it reads the provider copy so
 // the result can be settled without guessing.
@@ -104,10 +123,11 @@ func sendPush(ctx context.Context, session *Session, collection sqlcgen.DavColle
 	result.Err = session.Do(ctx, func(client *providersync.DAVClient) error {
 		result = PushResult{}
 		var err error
+		opts := providersync.DAVWriteOptions{SuppressScheduleReply: !push.Notify}
 		if push.Op == PushPut {
-			result.ETag, err = client.Put(ctx, push.Href, push.Ical, push.BaseEtag)
+			result.ETag, err = client.PutWithOptions(ctx, push.Href, caldavPushIcal(push), push.BaseEtag, opts)
 		} else {
-			err = client.Delete(ctx, push.Href, push.BaseEtag)
+			err = client.DeleteWithOptions(ctx, push.Href, push.BaseEtag, opts)
 		}
 		var rejected providersync.RejectedError
 		if errors.Is(err, providersync.ErrPrecondition) || errors.As(err, &rejected) || (err == nil && push.Op == PushPut && result.ETag == "") {
@@ -181,7 +201,7 @@ func (s *Service) recordPushTx(ctx context.Context, q *sqlcgen.Queries, collecti
 		switch {
 		case sent.Op == PushDelete && result.Remote == nil:
 			return s.recordUploadedTx(ctx, q, collection, sent, "")
-		case sent.Op == PushPut && result.Remote != nil && SameRemote(sent.ItemKind, result.Remote.Data, sent.Ical):
+		case sent.Op == PushPut && result.Remote != nil && sameSentObject(sent, result.Remote.Data):
 			// An earlier attempt already landed before Outpost could record it.
 			return s.recordUploadedTx(ctx, q, collection, sent, result.Remote.ETag)
 		case result.Remote == nil:
@@ -196,7 +216,7 @@ func (s *Service) recordPushTx(ctx context.Context, q *sqlcgen.Queries, collecti
 		if result.Progress {
 			// Part of the change reached Google: the retry sends the rest
 			// against the versions those requests produced.
-			if err := recordPartialPushTx(ctx, q, collection, sent, result.ETag); err != nil {
+			if err := s.recordPartialPushTx(ctx, q, collection, sent, result.ETag); err != nil {
 				return err
 			}
 			attempts = 0
@@ -237,7 +257,7 @@ func (s *Service) mirrorGoogleCardTx(ctx context.Context, q *sqlcgen.Queries, co
 // recordPartialPushTx moves a change that partly reached Google onto the
 // version those requests produced, so the stored pieces or card, the object
 // version and the queued change agree for the retry.
-func recordPartialPushTx(ctx context.Context, q *sqlcgen.Queries, collection sqlcgen.DavCollection, sent sqlcgen.DavPush, etag string) error {
+func (s *Service) recordPartialPushTx(ctx context.Context, q *sqlcgen.Queries, collection sqlcgen.DavCollection, sent sqlcgen.DavPush, etag string) error {
 	if isCard(sent.ItemKind) {
 		// A Contact Group reached Google, but not all of its change did.
 		if sent.Op == PushPut {
@@ -250,15 +270,7 @@ func recordPartialPushTx(ctx context.Context, q *sqlcgen.Queries, collection sql
 			return err
 		}
 	} else {
-		eventID := sql.NullString{}
-		if event, err := q.GetCalendarEvent(ctx, sqlcgen.GetCalendarEventParams{WorkspaceID: collection.WorkspaceID, ID: sent.EventID}); err == nil && event.CalendarID == collection.CalendarID.String {
-			eventID = sql.NullString{String: event.ID, Valid: true}
-		} else if err != nil && !errors.Is(err, sql.ErrNoRows) {
-			return err
-		}
-		if err := q.UpsertDAVObject(ctx, sqlcgen.UpsertDAVObjectParams{
-			CollectionID: collection.ID, Href: sent.Href, Etag: etag, Kind: "event", EventID: eventID,
-		}); err != nil {
+		if _, err := s.recordEventUploaded(ctx, q, collection, sent, etag); err != nil {
 			return err
 		}
 	}
@@ -282,7 +294,7 @@ func (s *Service) recordUploadedTx(ctx context.Context, q *sqlcgen.Queries, coll
 	case sent.Op == PushDelete:
 		err = q.DeleteDAVObject(ctx, sqlcgen.DeleteDAVObjectParams{CollectionID: collection.ID, Href: sent.Href})
 	default:
-		itemID, err = recordEventUploaded(ctx, q, collection, sent, etag)
+		itemID, err = s.recordEventUploaded(ctx, q, collection, sent, etag)
 	}
 	if err != nil {
 		return err
@@ -299,10 +311,12 @@ func (s *Service) recordUploadedTx(ctx context.Context, q *sqlcgen.Queries, coll
 		return q.DeleteDAVPush(ctx, sqlcgen.DeleteDAVPushParams{CollectionID: collection.ID, Href: sent.Href})
 	case pending:
 		return q.RebaseDAVPush(ctx, sqlcgen.RebaseDAVPushParams{BaseEtag: etag, CollectionID: collection.ID, Href: sent.Href})
-	case sent.Op == PushPut && itemID == "":
+	case sent.Op == PushPut && itemID == "" && !sent.IsDecline:
 		// The item was removed locally while it was being created on the
-		// provider: remove the new provider copy too.
-		return s.savePush(ctx, q, collection, sqlcgen.UpsertDAVPushParams{
+		// provider: remove the new provider copy too. Decline-to-Trash pushes
+		// intentionally live in Calendar Trash and must never follow up with a
+		// provider DELETE.
+		return s.savePush(ctx, q, collection, davPushSpec{
 			Href: sent.Href, ItemKind: sent.ItemKind, EventID: sent.EventID, Op: PushDelete, BaseEtag: etag, Ical: sent.Ical, Summary: sent.Summary,
 		})
 	}
@@ -310,16 +324,29 @@ func (s *Service) recordUploadedTx(ctx context.Context, q *sqlcgen.Queries, coll
 }
 
 // recordEventUploaded stores the provider version of an uploaded event. It
-// returns the event when it still lives in the Calendar.
-func recordEventUploaded(ctx context.Context, q *sqlcgen.Queries, collection sqlcgen.DavCollection, sent sqlcgen.DavPush, etag string) (string, error) {
+// returns the event when it still lives in the Calendar, or preserves the
+// trash_event_id link when a declined event sits in Calendar Trash.
+func (s *Service) recordEventUploaded(ctx context.Context, q *sqlcgen.Queries, collection sqlcgen.DavCollection, sent sqlcgen.DavPush, etag string) (string, error) {
 	eventID := sql.NullString{}
+	trashEventID := sql.NullString{}
 	if event, err := q.GetCalendarEvent(ctx, sqlcgen.GetCalendarEventParams{WorkspaceID: collection.WorkspaceID, ID: sent.EventID}); err == nil && event.CalendarID == collection.CalendarID.String {
 		eventID = sql.NullString{String: event.ID, Valid: true}
 	} else if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return "", err
+	} else if collection.CalendarID.Valid {
+		if trashed, terr := q.GetTrashedDeclinedEventByID(ctx, sqlcgen.GetTrashedDeclinedEventByIDParams{
+			WorkspaceID: collection.WorkspaceID,
+			ID:          sent.EventID,
+			CalendarID:  collection.CalendarID,
+			Cutoff:      s.trashCutoff(),
+		}); terr == nil {
+			trashEventID = sql.NullString{String: trashed.ID, Valid: true}
+		} else if !errors.Is(terr, sql.ErrNoRows) {
+			return "", terr
+		}
 	}
 	return eventID.String, q.UpsertDAVObject(ctx, sqlcgen.UpsertDAVObjectParams{
-		CollectionID: collection.ID, Href: sent.Href, Etag: etag, Kind: "event", EventID: eventID,
+		CollectionID: collection.ID, Href: sent.Href, Etag: etag, Kind: "event", EventID: eventID, TrashEventID: trashEventID,
 	})
 }
 
@@ -359,21 +386,57 @@ func recordCardUploaded(ctx context.Context, q *sqlcgen.Queries, collection sqlc
 // conflict instead; a change the provider refused is always kept for review.
 func (s *Service) keepRemoteTx(ctx context.Context, q *sqlcgen.Queries, collection sqlcgen.DavCollection, sent sqlcgen.DavPush,
 	remote *providersync.Object, reason, detail string) error {
+	// Re-read the current queued push before settling so a newer local edit
+	// saved while sent was in flight is never overwritten or deleted.
+	fresh, err := q.GetDAVPush(ctx, sqlcgen.GetDAVPushParams{CollectionID: collection.ID, Href: sent.Href})
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if fresh.Revision != sent.Revision {
+		if fresh.IsDecline && !isCard(fresh.ItemKind) {
+			// A newer decline superseded an in-flight ordinary edit/Accept (or
+			// an older decline). Never delete the queued decline or re-insert
+			// the event live; rebase/settle using the current decline row's
+			// durable notify/comment metadata. A rejection of the superseded
+			// edit does not reject the new decline.
+			policy, err := q.GetSyncConflictPolicy(ctx, collection.ConnectionID)
+			if err != nil {
+				return err
+			}
+			review := policy != PolicyRemoteWins
+			effectiveReason := reason
+			if effectiveReason == ConflictRejected {
+				effectiveReason = ConflictChanged
+			}
+			return s.keepRemoteDeclineTx(ctx, q, collection, fresh, remote, effectiveReason, detail, review)
+		}
+		// A newer non-decline edit (such as restore + Accept/Maybe) superseded
+		// an in-flight decline or earlier edit: do not overwrite the live event
+		// or delete/rebase the newer push; let it proceed on its own revision.
+		return nil
+	}
+
 	review := true
 	if reason != ConflictRejected {
 		policy, err := q.GetSyncConflictPolicy(ctx, collection.ConnectionID)
 		if err != nil {
 			return err
 		}
-		if policy == PolicyLocalWins {
+		review = policy != PolicyRemoteWins
+		if !sent.IsDecline && policy == PolicyLocalWins {
 			if resent, err := s.keepLocalTx(ctx, q, collection, sent, remote); resent || err != nil {
 				return err
 			}
 		}
-		review = policy != PolicyRemoteWins
 	}
 	if isCard(sent.ItemKind) {
 		return s.keepRemoteCardTx(ctx, q, collection, sent, remote, reason, detail, review)
+	}
+	if sent.IsDecline {
+		return s.keepRemoteDeclineTx(ctx, q, collection, sent, remote, reason, detail, review)
 	}
 	calendarID := collection.CalendarID.String
 	event, err := q.GetCalendarEvent(ctx, sqlcgen.GetCalendarEventParams{WorkspaceID: collection.WorkspaceID, ID: sent.EventID})
@@ -391,7 +454,9 @@ func (s *Service) keepRemoteTx(ctx context.Context, q *sqlcgen.Queries, collecti
 	if remote != nil {
 		remoteRaw, remoteETag = calendar.NormalizeRemote(remote.Data), remote.ETag
 	}
-	if err := q.DeleteDAVPush(ctx, sqlcgen.DeleteDAVPushParams{CollectionID: collection.ID, Href: sent.Href}); err != nil {
+	if _, err := q.DeleteDAVPushRevision(ctx, sqlcgen.DeleteDAVPushRevisionParams{
+		CollectionID: collection.ID, Href: sent.Href, Revision: sent.Revision,
+	}); err != nil {
 		return err
 	}
 	payload, usable := calendar.Payload{}, false
@@ -458,7 +523,227 @@ func (s *Service) keepRemoteTx(ctx context.Context, q *sqlcgen.Queries, collecti
 	return q.CreateSyncConflict(ctx, sqlcgen.CreateSyncConflictParams{
 		ID: conflictID, WorkspaceID: collection.WorkspaceID, ConnectionID: collection.ConnectionID, CollectionID: collection.ID,
 		Href: sent.Href, ItemKind: ItemEvent, EventID: event.ID, Summary: summary, Reason: reason, Detail: detail, LocalOp: sent.Op,
-		LocalIcal: local, RemoteIcal: remoteRaw, RemoteEtag: remoteETag, CreatedAt: s.Now(),
+		LocalIcal: local, RemoteIcal: remoteRaw, RemoteEtag: remoteETag, Notify: true, CreatedAt: s.Now(),
+	})
+}
+
+// keepRemoteDeclineTx settles a 412 collision, rejection, or concurrent pull
+// for an in-flight decline-to-Trash push without ever resurrecting the event
+// onto live calendar_events. On a version collision (organizer edited while
+// decline was queued), it re-applies PARTSTAT=DECLINED onto the latest remote
+// copy, updates Calendar Trash in place, and rebases dav_pushes guarded by
+// revision while durably preserving notify, comment, and is_decline.
+func (s *Service) keepRemoteDeclineTx(ctx context.Context, q *sqlcgen.Queries, collection sqlcgen.DavCollection, sent sqlcgen.DavPush,
+	remote *providersync.Object, reason, detail string, review bool) error {
+	calendarID := collection.CalendarID.String
+	liveEvent, err := q.GetCalendarEvent(ctx, sqlcgen.GetCalendarEventParams{WorkspaceID: collection.WorkspaceID, ID: sent.EventID})
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		liveEvent = sqlcgen.CalendarEvent{}
+	case err != nil:
+		return err
+	}
+	hasLive := liveEvent.ID != "" && liveEvent.CalendarID == calendarID
+
+	var trashed sqlcgen.CalendarEventTrash
+	hasTrash := false
+	if !hasLive && collection.CalendarID.Valid {
+		row, terr := q.GetTrashedDeclinedEventByID(ctx, sqlcgen.GetTrashedDeclinedEventByIDParams{
+			WorkspaceID: collection.WorkspaceID,
+			ID:          sent.EventID,
+			CalendarID:  collection.CalendarID,
+			Cutoff:      s.trashCutoff(),
+		})
+		switch {
+		case terr == nil:
+			trashed, hasTrash = row, true
+		case !errors.Is(terr, sql.ErrNoRows):
+			return terr
+		}
+	}
+
+	if remote == nil {
+		// Organizer deleted/canceled the event remotely before our decline landed.
+		if _, err := q.DeleteDAVPushRevision(ctx, sqlcgen.DeleteDAVPushRevisionParams{
+			CollectionID: collection.ID, Href: sent.Href, Revision: sent.Revision,
+		}); err != nil {
+			return err
+		}
+		if err := q.DeleteDAVObject(ctx, sqlcgen.DeleteDAVObjectParams{CollectionID: collection.ID, Href: sent.Href}); err != nil {
+			return err
+		}
+		if hasLive {
+			if err := s.calendar.DeleteEventTx(ctx, q, calendar.OriginProviderMirror(), liveEvent); err != nil {
+				return err
+			}
+		} else if hasTrash {
+			if err := s.markTrashedDeclineCancelledTx(ctx, q, collection.WorkspaceID, calendarID, trashed.ID); err != nil {
+				return err
+			}
+		}
+		return refreshConflicts(ctx, q, collection.ID, sent.Href, "", "", "")
+	}
+
+	remoteRaw, remoteETag := calendar.NormalizeRemote(remote.Data), remote.ETag
+	payload, isEvent, inspectErr := calendar.InspectRemote(remoteRaw)
+	usable := isEvent && inspectErr == nil
+	if !usable {
+		if _, err := q.DeleteDAVPushRevision(ctx, sqlcgen.DeleteDAVPushRevisionParams{
+			CollectionID: collection.ID, Href: sent.Href, Revision: sent.Revision,
+		}); err != nil {
+			return err
+		}
+		if err := q.UpsertDAVObject(ctx, sqlcgen.UpsertDAVObjectParams{
+			CollectionID: collection.ID, Href: sent.Href, Etag: remoteETag, Kind: "ignored",
+		}); err != nil {
+			return err
+		}
+		return refreshConflicts(ctx, q, collection.ID, sent.Href, remoteRaw, remoteETag, "")
+	}
+
+	liveID := sql.NullString{}
+	trashID := sql.NullString{}
+	if hasLive {
+		liveID = sql.NullString{String: liveEvent.ID, Valid: true}
+	} else if hasTrash {
+		trashID = sql.NullString{String: trashed.ID, Valid: true}
+	}
+
+	// If the organizer canceled the remote event in place, stop pushing and mark
+	// the trashed copy canceled without resurrecting it live.
+	if calendar.IsEventCancelled(payload.Raw) {
+		if _, err := q.DeleteDAVPushRevision(ctx, sqlcgen.DeleteDAVPushRevisionParams{
+			CollectionID: collection.ID, Href: sent.Href, Revision: sent.Revision,
+		}); err != nil {
+			return err
+		}
+		if hasLive {
+			if liveEvent.Ical != payload.Raw {
+				if _, err := s.calendar.ReplaceEventTx(ctx, q, calendar.OriginProviderMirror(), liveEvent, calendarID, payload); err != nil {
+					return err
+				}
+			}
+		} else if hasTrash {
+			cancelledAt := trashed.CancelledAt
+			if cancelledAt == "" {
+				cancelledAt = s.Now()
+			}
+			if err := s.updateTrashedDeclineTx(ctx, q, collection.WorkspaceID, trashed.ID, payload, cancelledAt); err != nil {
+				return err
+			}
+		}
+		if err := q.UpsertDAVObject(ctx, sqlcgen.UpsertDAVObjectParams{
+			CollectionID: collection.ID, Href: sent.Href, Etag: remoteETag, Kind: "event", EventID: liveID, TrashEventID: trashID,
+		}); err != nil {
+			return err
+		}
+		return refreshConflicts(ctx, q, collection.ID, sent.Href, remoteRaw, remoteETag, liveID.String)
+	}
+
+	// On a 412 collision (not a hard rejection), rebase our decline onto the
+	// organizer's updated remote event so the next retry carries the exact
+	// durable notify flag and comment without losing organizer edits or
+	// resurrecting the event live.
+	if reason != ConflictRejected && sent.Overrides < maxOverrides {
+		connectionReadOnly, err := q.GetDAVConnectionReadOnly(ctx, collection.ConnectionID)
+		if err != nil {
+			return err
+		}
+		if !davReadOnly(collection, connectionReadOnly) {
+			accountAddress, err := calendar.AccountAddressTx(ctx, q, collection.WorkspaceID, calendarID)
+			if err != nil {
+				return err
+			}
+			if accountAddress != "" {
+				if rebased, rerr := calendar.Respond(payload.Raw, accountAddress, calendar.ParticipationDeclined); rerr == nil {
+					if hasLive {
+						if liveEvent.Ical != rebased.Raw {
+							if liveEvent, err = s.calendar.ReplaceEventTx(ctx, q, calendar.OriginProviderMirror(), liveEvent, calendarID, rebased); err != nil {
+								return err
+							}
+						}
+					} else if hasTrash {
+						if err := s.updateTrashedDeclineTx(ctx, q, collection.WorkspaceID, trashed.ID, rebased, ""); err != nil {
+							return err
+						}
+					}
+					if err := q.UpsertDAVObject(ctx, sqlcgen.UpsertDAVObjectParams{
+						CollectionID: collection.ID, Href: sent.Href, Etag: remoteETag, Kind: "event", EventID: liveID, TrashEventID: trashID,
+					}); err != nil {
+						return err
+					}
+					nextAttempt := s.Now()
+					if sent.NextAttemptAt > nextAttempt {
+						nextAttempt = sent.NextAttemptAt
+					}
+					overrides, err := q.RebaseDeclineDAVPush(ctx, sqlcgen.RebaseDeclineDAVPushParams{
+						BaseEtag:     remoteETag,
+						Ical:         rebased.Raw,
+						Summary:      rebased.Summary,
+						Now:          nextAttempt,
+						CollectionID: collection.ID,
+						Href:         sent.Href,
+						Revision:     sent.Revision,
+					})
+					if err != nil && !errors.Is(err, sql.ErrNoRows) {
+						return err
+					}
+					if err == nil && overrides <= maxOverrides {
+						return refreshConflicts(ctx, q, collection.ID, sent.Href, remoteRaw, remoteETag, liveID.String)
+					}
+				}
+			}
+		}
+	}
+
+	// Fallback when rejected by provider, overrides exhausted, or account is no
+	// longer an attendee: clear the push guarded by revision, keep the Trash
+	// copy's declined state intact (never overwriting it with the provider's
+	// unanswered/accepted version and NEVER resurrecting it live), and record a
+	// Sync Conflict carrying durable notify/comment/is_decline for "Keep mine".
+	if _, err := q.DeleteDAVPushRevision(ctx, sqlcgen.DeleteDAVPushRevisionParams{
+		CollectionID: collection.ID, Href: sent.Href, Revision: sent.Revision,
+	}); err != nil {
+		return err
+	}
+	if hasLive {
+		if liveEvent.Ical != payload.Raw {
+			if _, err := s.calendar.ReplaceEventTx(ctx, q, calendar.OriginProviderMirror(), liveEvent, calendarID, payload); err != nil {
+				return err
+			}
+		}
+	}
+	if err := q.UpsertDAVObject(ctx, sqlcgen.UpsertDAVObjectParams{
+		CollectionID: collection.ID, Href: sent.Href, Etag: remoteETag, Kind: "event", EventID: liveID, TrashEventID: trashID,
+	}); err != nil {
+		return err
+	}
+	conflictEventID := liveID.String
+	if conflictEventID == "" && trashID.Valid {
+		conflictEventID = trashID.String
+	}
+	if conflictEventID == "" {
+		conflictEventID = sent.EventID
+	}
+	if err := refreshConflicts(ctx, q, collection.ID, sent.Href, remoteRaw, remoteETag, conflictEventID); err != nil {
+		return err
+	}
+	if !review {
+		return nil
+	}
+	conflictID, err := id.New(id.PrefixSyncConflict)
+	if err != nil {
+		return err
+	}
+	summary := sent.Summary
+	if payload.Summary != "" {
+		summary = payload.Summary
+	}
+	return q.CreateSyncConflict(ctx, sqlcgen.CreateSyncConflictParams{
+		ID: conflictID, WorkspaceID: collection.WorkspaceID, ConnectionID: collection.ConnectionID, CollectionID: collection.ID,
+		Href: sent.Href, ItemKind: ItemEvent, EventID: conflictEventID, Summary: summary, Reason: reason, Detail: detail, LocalOp: sent.Op,
+		LocalIcal: sent.Ical, RemoteIcal: remoteRaw, RemoteEtag: remoteETag,
+		Notify: sent.Notify, Comment: sent.Comment, IsDecline: true, RecurrenceID: sent.RecurrenceID, CreatedAt: s.Now(),
 	})
 }
 
@@ -479,7 +764,9 @@ func (s *Service) keepRemoteCardTx(ctx context.Context, q *sqlcgen.Queries, coll
 			local = *card
 		}
 	}
-	if err := q.DeleteDAVPush(ctx, sqlcgen.DeleteDAVPushParams{CollectionID: collection.ID, Href: sent.Href}); err != nil {
+	if _, err := q.DeleteDAVPushRevision(ctx, sqlcgen.DeleteDAVPushRevisionParams{
+		CollectionID: collection.ID, Href: sent.Href, Revision: sent.Revision,
+	}); err != nil {
 		return err
 	}
 	stored := map[string]sqlcgen.DavCard{}
@@ -541,7 +828,7 @@ func (s *Service) keepRemoteCardTx(ctx context.Context, q *sqlcgen.Queries, coll
 	return q.CreateSyncConflict(ctx, sqlcgen.CreateSyncConflictParams{
 		ID: conflictID, WorkspaceID: workspace, ConnectionID: collection.ConnectionID, CollectionID: collection.ID,
 		Href: sent.Href, ItemKind: sent.ItemKind, EventID: itemID, Summary: summary, Reason: reason, Detail: detail, LocalOp: sent.Op,
-		LocalIcal: contacts.WireCard(local), RemoteIcal: remoteRaw, RemoteEtag: remoteETag, CreatedAt: s.Now(),
+		LocalIcal: contacts.WireCard(local), RemoteIcal: remoteRaw, RemoteEtag: remoteETag, Notify: true, CreatedAt: s.Now(),
 	})
 }
 
@@ -594,7 +881,7 @@ func (s *Service) keepLocalTx(ctx context.Context, q *sqlcgen.Queries, collectio
 	default:
 		mirror := sent
 		mirror.Op = PushPut
-		itemID, err = recordEventUploaded(ctx, q, collection, mirror, etag)
+		itemID, err = s.recordEventUploaded(ctx, q, collection, mirror, etag)
 	}
 	if err != nil {
 		return false, err
@@ -661,7 +948,12 @@ func (s *Service) settleIncomingTx(ctx context.Context, q *sqlcgen.Queries, coll
 	switch {
 	case remote == nil && push.Op == PushDelete:
 		return true, s.recordUploadedTx(ctx, q, collection, push, "")
-	case remote != nil && push.Op == PushPut && SameRemote(push.ItemKind, remote.Data, push.Ical):
+	case remote != nil && push.IsDecline && remote.ETag != "" && remote.ETag == push.BaseEtag:
+		// A pull or full resync arrived while our decline push is still queued
+		// against the exact same remote version: leave the queued decline push
+		// untouched and never resurrect the event live.
+		return true, nil
+	case remote != nil && push.Op == PushPut && sameSentObject(push, remote.Data):
 		return true, s.recordUploadedTx(ctx, q, collection, push, remote.ETag)
 	case remote == nil:
 		return true, s.keepRemoteTx(ctx, q, collection, push, nil, ConflictDeleted, deletedRemotely(push.ItemKind))

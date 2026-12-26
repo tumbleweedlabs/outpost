@@ -67,6 +67,30 @@ WHERE workspace_id = sqlc.arg(workspace_id)
   AND deleted_at > sqlc.arg(cutoff)
 ORDER BY deleted_at DESC, id DESC;
 
+-- name: GetTrashedDeclinedEventByID :one
+SELECT *
+FROM calendar_event_trash
+WHERE workspace_id = sqlc.arg(workspace_id)
+  AND id = sqlc.arg(id)
+  AND calendar_id = sqlc.arg(calendar_id)
+  AND trash_kind = 'event'
+  AND trash_reason = 'decline'
+  AND calendar_trash_id IS NULL
+  AND deleted_at > sqlc.arg(cutoff);
+
+-- name: FindTrashedDeclinedEventByCalendarUID :one
+SELECT *
+FROM calendar_event_trash
+WHERE workspace_id = sqlc.arg(workspace_id)
+  AND calendar_id = sqlc.arg(calendar_id)
+  AND uid = sqlc.arg(uid)
+  AND trash_kind = 'event'
+  AND trash_reason = 'decline'
+  AND calendar_trash_id IS NULL
+  AND deleted_at > sqlc.arg(cutoff)
+ORDER BY deleted_at DESC, id DESC
+LIMIT 1;
+
 -- name: UpdateCalendarEventTrashPayload :exec
 UPDATE calendar_event_trash
 SET ical = sqlc.arg(ical),

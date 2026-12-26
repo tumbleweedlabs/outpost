@@ -342,3 +342,84 @@ func TestRespondOccurrence(t *testing.T) {
 		t.Fatalf("non-recurring err = %v, want ErrOccurrenceNotFound", err)
 	}
 }
+
+func TestWithCommentForOccurrenceScopesVEventAndPreservesOrganizerComments(t *testing.T) {
+	t.Parallel()
+	series := strings.Join([]string{
+		"BEGIN:VCALENDAR",
+		"VERSION:2.0",
+		"PRODID:-//test//EN",
+		"BEGIN:VEVENT",
+		"UID:series-comment@example.test",
+		"DTSTAMP:20270101T000000Z",
+		"DTSTART:20270301T140000Z",
+		"DTEND:20270301T150000Z",
+		"RRULE:FREQ=DAILY;COUNT=4",
+		"SUMMARY:Standup",
+		"COMMENT:Organizer agenda note",
+		"ORGANIZER:mailto:boss@example.test",
+		"ATTENDEE;PARTSTAT=ACCEPTED:mailto:me@example.test",
+		"END:VEVENT",
+		"BEGIN:VEVENT",
+		"UID:series-comment@example.test",
+		"RECURRENCE-ID:20270302T140000Z",
+		"DTSTAMP:20270101T000000Z",
+		"DTSTART:20270302T160000Z",
+		"DTEND:20270302T170000Z",
+		"SUMMARY:Standup (moved)",
+		"COMMENT:Override organizer note",
+		"ORGANIZER:mailto:boss@example.test",
+		"ATTENDEE;PARTSTAT=DECLINED:mailto:me@example.test",
+		"END:VEVENT",
+		"END:VCALENDAR",
+		"",
+	}, "\r\n")
+
+	// 1. Scoped single-occurrence comment stamps ONLY the matching RECURRENCE-ID
+	//    VEVENT and preserves both organizer comments.
+	occCommented := WithCommentForOccurrence(series, "2027-03-02T14:00:00Z", "Out Tuesday")
+	if strings.Count(occCommented, "COMMENT;X-OUTPOST-RSVP=1:Out Tuesday") != 1 {
+		t.Fatalf("expected RSVP comment once on override, got:\n%s", occCommented)
+	}
+	if !strings.Contains(occCommented, "COMMENT:Organizer agenda note\r\n") || !strings.Contains(occCommented, "COMMENT:Override organizer note\r\n") {
+		t.Fatalf("organizer comments were lost:\n%s", occCommented)
+	}
+	masterEnd := strings.Index(occCommented, "END:VEVENT\r\n")
+	if strings.Contains(occCommented[:masterEnd], "Out Tuesday") {
+		t.Fatalf("single-occurrence comment leaked onto master VEVENT:\n%s", occCommented)
+	}
+
+	// 2. Accepting that occurrence clears ONLY the attendee RSVP comment,
+	//    leaving the override's organizer comment untouched.
+	acceptedOcc, err := RespondOccurrence(occCommented, "me@example.test", "2027-03-02T14:00:00Z", ParticipationAccepted)
+	if err != nil {
+		t.Fatalf("RespondOccurrence(accepted): %v", err)
+	}
+	if strings.Contains(acceptedOcc.Raw, "Out Tuesday") {
+		t.Fatalf("Accept should clear prior attendee RSVP comment:\n%s", acceptedOcc.Raw)
+	}
+	if !strings.Contains(acceptedOcc.Raw, "COMMENT:Override organizer note\r\n") || !strings.Contains(acceptedOcc.Raw, "COMMENT:Organizer agenda note\r\n") {
+		t.Fatalf("Accept wiped organizer comments:\n%s", acceptedOcc.Raw)
+	}
+
+	// 3. Whole-series comment stamps ONLY the master VEVENT (not overrides) and
+	//    is cleared by a later whole-series Accept without wiping organizer notes.
+	masterCommented := WithCommentForOccurrence(series, "", "Skipping series")
+	masterEnd = strings.Index(masterCommented, "END:VEVENT\r\n")
+	if !strings.Contains(masterCommented[:masterEnd], "COMMENT;X-OUTPOST-RSVP=1:Skipping series") {
+		t.Fatalf("master VEVENT missing RSVP comment:\n%s", masterCommented)
+	}
+	if strings.Contains(masterCommented[masterEnd:], "Skipping series") {
+		t.Fatalf("master comment leaked onto override VEVENT:\n%s", masterCommented)
+	}
+	acceptedAll, err := Respond(masterCommented, "me@example.test", ParticipationAccepted)
+	if err != nil {
+		t.Fatalf("Respond(accepted): %v", err)
+	}
+	if strings.Contains(acceptedAll.Raw, "Skipping series") {
+		t.Fatalf("series Accept should clear prior attendee RSVP comment:\n%s", acceptedAll.Raw)
+	}
+	if !strings.Contains(acceptedAll.Raw, "COMMENT:Organizer agenda note\r\n") {
+		t.Fatalf("series Accept wiped organizer comment:\n%s", acceptedAll.Raw)
+	}
+}

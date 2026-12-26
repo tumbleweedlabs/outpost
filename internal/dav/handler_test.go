@@ -51,6 +51,27 @@ func (o *recordingCalOutbox) OnEventUpsertTx(_ context.Context, _ *sqlcgen.Queri
 	return nil
 }
 
+func (o *recordingCalOutbox) OnEventDeclineTx(_ context.Context, _ *sqlcgen.Queries, ev sqlcgen.CalendarEvent, _ calendar.EventDeclinePushOptions) error {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.calls = append(o.calls, calOutboxCall{op: "decline", calendarID: ev.CalendarID, eventID: ev.ID})
+	return nil
+}
+
+func (o *recordingCalOutbox) OnEventTrashDeclinedLocalTx(_ context.Context, _ *sqlcgen.Queries, ev sqlcgen.CalendarEvent) error {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.calls = append(o.calls, calOutboxCall{op: "trash_declined_local", calendarID: ev.CalendarID, eventID: ev.ID})
+	return nil
+}
+
+func (o *recordingCalOutbox) OnEventRestoreDeclinedTx(_ context.Context, _ *sqlcgen.Queries, _ string, ev sqlcgen.CalendarEvent) error {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.calls = append(o.calls, calOutboxCall{op: "restore_declined", calendarID: ev.CalendarID, eventID: ev.ID})
+	return nil
+}
+
 func (o *recordingCalOutbox) OnEventDeleteTx(_ context.Context, _ *sqlcgen.Queries, ev sqlcgen.CalendarEvent) error {
 	o.mu.Lock()
 	defer o.mu.Unlock()

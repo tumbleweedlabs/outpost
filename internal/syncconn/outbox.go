@@ -20,6 +20,107 @@ func (s *Service) OnEventUpsertTx(ctx context.Context, q *sqlcgen.Queries, event
 	return s.noteDAVPut(ctx, q, event)
 }
 
+// OnEventDeclineTx implements calendar.ProviderOutbox. It durably records a
+// synced Received Invitation decline push (with notify and optional comment),
+// and when opts.ToTrash is true links dav_objects.trash_event_id to event.ID
+// so whole-event Trash sync and restore preserve the provider identity.
+func (s *Service) OnEventDeclineTx(ctx context.Context, q *sqlcgen.Queries, event sqlcgen.CalendarEvent, opts calendar.EventDeclinePushOptions) error {
+	collection, ok, err := davTarget(ctx, q, event.WorkspaceID, event.CalendarID)
+	if !ok || err != nil {
+		return err
+	}
+	href, etag, err := davObjectFor(ctx, q, collection, event)
+	if err != nil {
+		return err
+	}
+	if opts.ToTrash {
+		if err := q.LinkDAVObjectTrash(ctx, sqlcgen.LinkDAVObjectTrashParams{
+			CollectionID: collection.ID,
+			Href:         href,
+			TrashEventID: sql.NullString{String: event.ID, Valid: true},
+		}); err != nil {
+			return err
+		}
+	}
+	return s.savePush(ctx, q, collection, davPushSpec{
+		Href:         href,
+		EventID:      event.ID,
+		Op:           PushPut,
+		BaseEtag:     etag,
+		Ical:         event.Ical,
+		Summary:      event.Summary,
+		Quiet:        !opts.Notify,
+		Comment:      strings.TrimSpace(opts.Comment),
+		IsDecline:    opts.ToTrash,
+		RecurrenceID: strings.TrimSpace(opts.RecurrenceID),
+	})
+}
+
+// OnEventTrashDeclinedLocalTx implements calendar.ProviderOutbox. It links
+// dav_objects.trash_event_id to an already-declined synced event moving to
+// Trash locally without queuing any upstream push or delete. If a PUT push is
+// already queued for the same member (e.g. a retrying 503), it marks that row
+// is_decline = TRUE so a subsequent 412 or pull never resurrects a duplicate
+// live event beside Trash.
+func (s *Service) OnEventTrashDeclinedLocalTx(ctx context.Context, q *sqlcgen.Queries, event sqlcgen.CalendarEvent) error {
+	collection, ok, err := davTarget(ctx, q, event.WorkspaceID, event.CalendarID)
+	if !ok || err != nil {
+		return err
+	}
+	href, _, err := davObjectFor(ctx, q, collection, event)
+	if err != nil {
+		return err
+	}
+	if err := q.LinkDAVObjectTrash(ctx, sqlcgen.LinkDAVObjectTrashParams{
+		CollectionID: collection.ID,
+		Href:         href,
+		TrashEventID: sql.NullString{String: event.ID, Valid: true},
+	}); err != nil {
+		return err
+	}
+	return q.MarkDAVPushDecline(ctx, sqlcgen.MarkDAVPushDeclineParams{
+		CollectionID: collection.ID,
+		Href:         href,
+	})
+}
+
+// OnEventRestoreDeclinedTx implements calendar.ProviderOutbox. It re-links
+// dav_objects from trash_event_id back to the restored live event_id without
+// queuing any upstream push.
+func (s *Service) OnEventRestoreDeclinedTx(ctx context.Context, q *sqlcgen.Queries, trashID string, restored sqlcgen.CalendarEvent) error {
+	collection, ok, err := davTarget(ctx, q, restored.WorkspaceID, restored.CalendarID)
+	if !ok || err != nil {
+		return err
+	}
+	relinked, err := q.RelinkDAVObjectFromTrash(ctx, sqlcgen.RelinkDAVObjectFromTrashParams{
+		CollectionID: collection.ID,
+		EventID:      sql.NullString{String: restored.ID, Valid: true},
+		TrashEventID: sql.NullString{String: trashID, Valid: true},
+	})
+	if err != nil {
+		return err
+	}
+	if relinked == 0 && restored.Uid != "" {
+		if _, err := q.RelinkDAVObjectByHref(ctx, sqlcgen.RelinkDAVObjectByHrefParams{
+			CollectionID: collection.ID,
+			EventID:      sql.NullString{String: restored.ID, Valid: true},
+			Href:         restored.Uid,
+		}); err != nil {
+			return err
+		}
+	}
+	if restored.ID != trashID {
+		if err := q.UpdateDAVPushEventID(ctx, sqlcgen.UpdateDAVPushEventIDParams{
+			CollectionID: collection.ID,
+			OldEventID:   trashID,
+			NewEventID:   restored.ID,
+		}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // OnEventDeleteTx implements calendar.ProviderOutbox. It records, inside the
 // caller's write transaction, that a deleted event leaving a synced Calendar
 // must be removed from its upstream provider.
@@ -162,6 +263,23 @@ func davObjectFor(ctx context.Context, q *sqlcgen.Queries, collection sqlcgen.Da
 	return strings.TrimSuffix(collection.Href, "/") + "/" + dav.MemberSegment(calendar.DAVEventName(event.ID, event.DavName)), "", nil
 }
 
+// davPushSpec describes one queued outbound provider change. Quiet defaults to
+// false (notify = true) so normal creates, edits, and organizer deletes keep
+// provider notifications enabled unless explicitly silenced.
+type davPushSpec struct {
+	Href         string
+	ItemKind     string
+	EventID      string
+	Op           string
+	BaseEtag     string
+	Ical         string
+	Summary      string
+	Quiet        bool
+	Comment      string
+	IsDecline    bool
+	RecurrenceID string
+}
+
 // noteDAVPut records, in the transaction of a local change, that the event
 // must be uploaded to its provider.
 func (s *Service) noteDAVPut(ctx context.Context, q *sqlcgen.Queries, event sqlcgen.CalendarEvent) error {
@@ -173,14 +291,15 @@ func (s *Service) noteDAVPut(ctx context.Context, q *sqlcgen.Queries, event sqlc
 	if err != nil {
 		return err
 	}
-	return s.savePush(ctx, q, collection, sqlcgen.UpsertDAVPushParams{
+	return s.savePush(ctx, q, collection, davPushSpec{
 		Href: href, EventID: event.ID, Op: PushPut, BaseEtag: etag, Ical: event.Ical, Summary: event.Summary,
 	})
 }
 
 // noteDAVDelete records that an event leaving a synced Calendar must be
 // removed from the provider. A new event that never reached the provider is
-// simply forgotten.
+// simply forgotten. Legacy/native plain DELETE of a synced Received Invitation
+// suppresses provider notifications (sendUpdates=none / Schedule-Reply: F).
 func (s *Service) noteDAVDelete(ctx context.Context, q *sqlcgen.Queries, event sqlcgen.CalendarEvent) error {
 	collection, ok, err := davTarget(ctx, q, event.WorkspaceID, event.CalendarID)
 	if !ok || err != nil {
@@ -201,15 +320,38 @@ func (s *Service) noteDAVDelete(ctx context.Context, q *sqlcgen.Queries, event s
 			return err
 		}
 	}
-	return s.savePush(ctx, q, collection, sqlcgen.UpsertDAVPushParams{
-		Href: href, EventID: event.ID, Op: PushDelete, BaseEtag: etag, Ical: event.Ical, Summary: event.Summary,
+	quiet := false
+	if address, err := calendar.AccountAddressTx(ctx, q, event.WorkspaceID, event.CalendarID); err != nil {
+		return err
+	} else if address != "" && calendar.IsSyncedReceivedInvitation(event.Ical, address) {
+		quiet = true
+	}
+	return s.savePush(ctx, q, collection, davPushSpec{
+		Href: href, EventID: event.ID, Op: PushDelete, BaseEtag: etag, Ical: event.Ical, Summary: event.Summary, Quiet: quiet,
 	})
 }
 
-func (s *Service) savePush(ctx context.Context, q *sqlcgen.Queries, collection sqlcgen.DavCollection, push sqlcgen.UpsertDAVPushParams) error {
-	push.CollectionID, push.WorkspaceID, push.ConnectionID, push.Now = collection.ID, collection.WorkspaceID, collection.ConnectionID, s.Now()
-	if push.ItemKind == "" {
-		push.ItemKind = ItemEvent
+func (s *Service) savePush(ctx context.Context, q *sqlcgen.Queries, collection sqlcgen.DavCollection, spec davPushSpec) error {
+	itemKind := spec.ItemKind
+	if itemKind == "" {
+		itemKind = ItemEvent
+	}
+	push := sqlcgen.UpsertDAVPushParams{
+		CollectionID: collection.ID,
+		Href:         spec.Href,
+		WorkspaceID:  collection.WorkspaceID,
+		ConnectionID: collection.ConnectionID,
+		ItemKind:     itemKind,
+		EventID:      spec.EventID,
+		Op:           spec.Op,
+		BaseEtag:     spec.BaseEtag,
+		Ical:         spec.Ical,
+		Summary:      spec.Summary,
+		Notify:       !spec.Quiet,
+		Comment:      spec.Comment,
+		IsDecline:    spec.IsDecline,
+		RecurrenceID: spec.RecurrenceID,
+		Now:          s.Now(),
 	}
 	if err := q.UpsertDAVPush(ctx, push); err != nil {
 		return err
@@ -297,7 +439,7 @@ func (s *Service) noteCardPut(ctx context.Context, q *sqlcgen.Queries, item davC
 	if err != nil {
 		return err
 	}
-	return s.savePush(ctx, q, collection, sqlcgen.UpsertDAVPushParams{
+	return s.savePush(ctx, q, collection, davPushSpec{
 		Href: href, ItemKind: item.kind, EventID: item.id, Op: PushPut, BaseEtag: etag, Ical: contacts.WireCard(item.card), Summary: item.summary,
 	})
 }
@@ -332,7 +474,7 @@ func (s *Service) noteCardDelete(ctx context.Context, q *sqlcgen.Queries, item d
 			return err
 		}
 	}
-	return s.savePush(ctx, q, collection, sqlcgen.UpsertDAVPushParams{
+	return s.savePush(ctx, q, collection, davPushSpec{
 		Href: href, ItemKind: item.kind, EventID: item.id, Op: PushDelete, BaseEtag: etag, Ical: item.card, Summary: item.summary,
 	})
 }
