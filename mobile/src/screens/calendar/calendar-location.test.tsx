@@ -20,6 +20,7 @@ import {
   CalendarEventEditorSheet,
   type CalendarEventDocument,
 } from './index';
+import { buildMailCalendarSeedFromSuggestion } from '@/screens/tasks/cross-app-helpers';
 
 const SMART_LOCATION_CAPS = [
   MOBILE_CAPABILITIES.MOBILE_OAUTH,
@@ -633,5 +634,108 @@ describe('Mobile Calendar Location-from-title chips & Smart Location autocomplet
       expect(screen.getByTestId('calendar-editor-location-dropdown')).toBeTruthy();
     });
     expect(suggestionCalls).toEqual(['Tamarind Tree']);
+  });
+
+  it('maps Mail location_suggestion as an opt-in chip and respects server-withheld suggestions when explicit Location URL is present', async () => {
+    const subjectSeed = buildMailCalendarSeedFromSuggestion({
+      messageId: 'msg_1',
+      subject: 'Coffee at Victrola',
+      defaultTimeZone: 'UTC',
+      suggestion: {
+        inferred: true,
+        all_day: false,
+        location_suggestion: 'Victrola',
+      },
+    });
+    expect(subjectSeed.location).toBeUndefined();
+    expect(subjectSeed.locationSuggestion).toBe('Victrola');
+    expect(subjectSeed.locationSuggestionSuppressed).toBeUndefined();
+    expect(subjectSeed.inferred).toBe(true);
+
+    const explicitLocationSeed = buildMailCalendarSeedFromSuggestion({
+      messageId: 'msg_2',
+      subject: 'Coffee at Victrola',
+      defaultTimeZone: 'UTC',
+      suggestion: {
+        inferred: true,
+        all_day: false,
+        location: 'Room 4B',
+        location_suggestion: 'Victrola',
+      },
+    });
+    expect(explicitLocationSeed.location).toBe('Room 4B');
+    expect(explicitLocationSeed.locationSuggestion).toBeUndefined();
+
+    const withheldUrlSeed = buildMailCalendarSeedFromSuggestion({
+      messageId: 'msg_3',
+      subject: 'Sync at Zoom',
+      defaultTimeZone: 'UTC',
+      suggestion: {
+        inferred: true,
+        all_day: false,
+        url: 'https://zoom.us/j/123456',
+      },
+    });
+    expect(withheldUrlSeed.location).toBeUndefined();
+    expect(withheldUrlSeed.locationSuggestion).toBeUndefined();
+    expect(withheldUrlSeed.locationSuggestionSuppressed).toBe(true);
+
+    const fromTitleSpy = jest.fn(async () =>
+      makeResponse({ matched: true, location: 'Zoom', confidence: 'high' }),
+    );
+    const apiClient = {
+      GET: jest.fn(async (path: string) => {
+        if (path === '/api/v1/calendar/locations/from-title') return fromTitleSpy();
+        return makeResponse({ items: [] });
+      }),
+      POST: jest.fn(async () => makeResponse({})),
+    } as unknown as OutpostApiClient;
+
+    // 1. Server-withheld suggestion (explicit Location: URL) suppresses /from-title for initial subject.
+    const first = await renderCalendarSheet(
+      <CalendarCreateEventSheet
+        visible
+        initialSummary={withheldUrlSeed.summary}
+        initialLocation={withheldUrlSeed.location}
+        initialLocationSuggestion={withheldUrlSeed.locationSuggestion}
+        suppressInitialTitleLocation={withheldUrlSeed.locationSuggestionSuppressed}
+        initialUrl={withheldUrlSeed.url}
+        initialDate="2026-12-12"
+        defaultCalendarId="cal_work"
+        calendars={[WORK_CAL]}
+        deviceTimeZone="UTC"
+        apiClient={apiClient}
+        capabilities={SMART_LOCATION_CAPS}
+        isOffline={false}
+        onClose={jest.fn()}
+      />,
+    );
+    await act(async () => {
+      jest.advanceTimersByTime(400);
+    });
+    expect(fromTitleSpy).not.toHaveBeenCalled();
+    expect(screen.queryByTestId('calendar-quick-location-chip')).toBeNull();
+    first.unmount();
+
+    // 2. Subject-inferred location_suggestion shows immediately without calling /from-title.
+    await renderCalendarSheet(
+      <CalendarCreateEventSheet
+        visible
+        initialSummary={subjectSeed.summary}
+        initialLocation={subjectSeed.location}
+        initialLocationSuggestion={subjectSeed.locationSuggestion}
+        suppressInitialTitleLocation={subjectSeed.locationSuggestionSuppressed}
+        initialDate="2026-12-12"
+        defaultCalendarId="cal_work"
+        calendars={[WORK_CAL]}
+        deviceTimeZone="UTC"
+        apiClient={apiClient}
+        capabilities={SMART_LOCATION_CAPS}
+        isOffline={false}
+        onClose={jest.fn()}
+      />,
+    );
+    expect(screen.getByText('Use "Victrola" as location?')).toBeTruthy();
+    expect(fromTitleSpy).not.toHaveBeenCalled();
   });
 });

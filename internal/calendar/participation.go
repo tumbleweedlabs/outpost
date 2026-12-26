@@ -124,7 +124,130 @@ func MarkEventCancelled(raw string) string {
 	return markCancelledICal(raw, Invitation{})
 }
 
-const rsvpCommentParam = privateParamPrefix + "RSVP"
+const (
+	rsvpCommentParam = privateParamPrefix + "RSVP"
+	rsvpNotifyProp   = "X-OUTPOST-RSVP-NOTIFY"
+)
+
+// WithNotifyForOccurrence records an internal per-occurrence notify flag
+// (X-OUTPOST-RSVP-NOTIFY:1 or :0) on the matching RECURRENCE-ID override VEVENT
+// inside queued dav_pushes payloads so multi-occurrence Google Calendar pushes
+// preserve independent sendUpdates choices across merged edits/declines.
+// Wire CalDAV uploads strip this internal property via StripInternalRSVPProps.
+func WithNotifyForOccurrence(raw, recurrenceID string, notify bool) string {
+	ridWant := utcInstant(strings.TrimSpace(recurrenceID))
+	if ridWant == "" {
+		return raw
+	}
+	normalized := NormalizeRemote(raw)
+	cal, err := decodeCalendar(normalized)
+	if err != nil {
+		return raw
+	}
+	events := cal.Events()
+	components := calendarComponents(normalized, ical.CompEvent)
+	if len(events) == 0 || len(components) == 0 {
+		return raw
+	}
+	targetIdx := -1
+	clocks := newOccurrenceClocks(cal, maxCalendarWall(cal).AddDate(0, 0, 2))
+	for i, ev := range events {
+		if i >= len(components) {
+			break
+		}
+		rid := ev.Props.Get(ical.PropRecurrenceID)
+		if rid == nil || strings.EqualFold(rid.Params.Get("RANGE"), "THISANDFUTURE") {
+			continue
+		}
+		if sameRecurrenceID(rid, ridWant) {
+			targetIdx = i
+			break
+		}
+		if oid, perr := clocks.parse(rid); perr == nil && oid.key() == ridWant {
+			targetIdx = i
+			break
+		}
+	}
+	if targetIdx < 0 {
+		return raw
+	}
+	comp := components[targetIdx]
+	updatedComp := setComponentRSVPNotify(comp.raw, notify)
+	if updatedComp == comp.raw {
+		return raw
+	}
+	return normalized[:comp.start] + updatedComp + normalized[comp.end:]
+}
+
+// StripInternalRSVPProps removes Outpost's internal queued-push RSVP transport
+// properties (X-OUTPOST-RSVP-NOTIFY) so they are never transmitted over CalDAV.
+func StripInternalRSVPProps(raw string) string {
+	if !strings.Contains(strings.ToUpper(raw), rsvpNotifyProp) {
+		return raw
+	}
+	unfolded := strings.NewReplacer("\r\n ", "", "\r\n\t", "").Replace(NormalizeRemote(raw))
+	var out strings.Builder
+	for _, line := range strings.Split(unfolded, "\r\n") {
+		if line == "" {
+			continue
+		}
+		if isRSVPNotifyLine(line) {
+			continue
+		}
+		writeContentLine(&out, line)
+	}
+	return out.String()
+}
+
+func isRSVPNotifyLine(line string) bool {
+	delim := strings.IndexByte(line, ':')
+	if delim <= 0 {
+		return false
+	}
+	name, _, _ := strings.Cut(line[:delim], ";")
+	return strings.EqualFold(name, rsvpNotifyProp)
+}
+
+func setComponentRSVPNotify(componentRaw string, notify bool) string {
+	val := "0"
+	if notify {
+		val = "1"
+	}
+	notifyLine := rsvpNotifyProp + ":" + val
+	unfolded := strings.NewReplacer("\r\n ", "", "\r\n\t", "").Replace(NormalizeRemote(componentRaw))
+	var out strings.Builder
+	inNested := false
+	for _, line := range strings.Split(unfolded, "\r\n") {
+		if line == "" {
+			continue
+		}
+		upper := strings.ToUpper(line)
+		switch {
+		case upper == "BEGIN:VEVENT":
+			inNested = false
+			writeContentLine(&out, line)
+			continue
+		case upper == "END:VEVENT":
+			writeContentLine(&out, notifyLine)
+			inNested = false
+			writeContentLine(&out, line)
+			continue
+		case strings.HasPrefix(upper, "BEGIN:"):
+			inNested = true
+			writeContentLine(&out, line)
+			continue
+		case inNested && strings.HasPrefix(upper, "END:"):
+			inNested = false
+			writeContentLine(&out, line)
+			continue
+		}
+		if !inNested && isRSVPNotifyLine(line) {
+			continue
+		}
+		writeContentLine(&out, line)
+	}
+	return out.String()
+}
 
 // WithComment returns raw with an RFC 5545 attendee RSVP COMMENT property set
 // on the master (or single) VEVENT without disturbing unrelated organizer

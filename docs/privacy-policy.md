@@ -18,7 +18,7 @@ This Privacy Policy applies to the official Outpost iOS, iPadOS, and Android app
 When you sign in to the Outpost mobile app, you enter the `https://` address of your own self-hosted Outpost `Instance` (or pair with it via `Mobile Pairing`). All `Workspace` traffic — including Email, Drive files, Notes, `Scratchpad`, Calendars, Contacts, `Task`s, search queries, and credentials — is transmitted directly between your device and your `Instance` over HTTPS (TLS).
 
 - Any external `Mail Account`s (IMAP/POP/SMTP), `Sync Connection`s (CalDAV/CardDAV/Google), OIDC identity providers, or optional external embeddings endpoints are configured and governed solely by your `Instance` and its `Admin`.
-- If you or your `Instance`'s `Admin` enable optional user-initiated external lookups (such as opening a Calendar location in a Maps app), only the action you trigger is handed off to the external app or service.
+- If you or your `Instance`'s `Admin` enable optional user-initiated external lookups (such as opening a Calendar location in a Maps app), only the action you trigger is handed off to the external app or service. When an `Admin` opts into outside location lookup (off by default, and controllable per `User`), your `Instance` sends only the typed location text you enter — never device GPS or coordinates — to the configured provider.
 - System OS integrations in the mobile app — including the Share Sheet, native Files app Drive provider (Apple Files and Android Files/Storage Access Framework), Default Mail App (`mailto:`), and `.ics` / `.vcf` / `webcal://` imports — process only the files, links, or text you explicitly choose to share or open, and send them solely to your signed-in `Instance`.
 
 ## 2. What the Mobile Apps Store on Your Device
@@ -59,7 +59,7 @@ Standard operating-system and app-store services (Apple App Store, TestFlight, A
 
 ## 5. Data Deletion and Your Controls
 
-- **On your device:** Signing out in the mobile app (or revoking the device from **User Settings → Security → Signed-in devices** on the web) runs a complete terminal wipe: deleting both local SQLite databases, cached and `Available Offline` files, Share Sheet / Files app / intake staging, OAuth tokens, and the local device push key; removing Outpost from the native Files app; clearing delivered and scheduled notifications; resetting the app icon badge and `App Lock`; and sending an unregistration request so the `Push Relay` deletes the device's hashed token binding immediately.
+- **On your device:** Signing out in the mobile app (or revoking the device from **User Settings → Sign-in & security → Signed-in devices** on the web) runs a complete terminal wipe: deleting both local SQLite databases, cached and `Available Offline` files, Share Sheet / Files app / intake staging, OAuth tokens, and the local device push key; removing Outpost from the native Files app; clearing delivered and scheduled notifications; resetting the app icon badge and `App Lock`; and sending an unregistration request so the `Push Relay` deletes the device's hashed token binding immediately.
 - **On your `Instance`:** Because your `Instance` is self-hosted, your `User` account, `Workspace` data, and retention/deletion requests are controlled directly by you and your `Instance`'s `Admin`.
 - **Optional `Admin` contact email:** An `Admin` can clear or update `mobile_push.contact_email` at any time in **Admin → General** (or disable mobile push entirely).
 

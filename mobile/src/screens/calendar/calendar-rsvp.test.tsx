@@ -19,7 +19,6 @@ import {
   canNotifyOnLocalDecline,
   dismissCalendarRestoreRsvpToast,
   handleCalendarTrashRestoreResult,
-  isLocalInviteSmtpUnavailable,
   needsDeclinePromptForScope,
 } from './calendar-rsvp';
 
@@ -240,7 +239,7 @@ describe('Calendar RSVP v2 API helpers & restore reconciliation toast', () => {
         },
       );
     });
-    expect(await screen.findByText(/organizer canceled/i)).toBeTruthy();
+    expect(await screen.findByText('This event was canceled by the organizer.')).toBeTruthy();
     expect(screen.queryByText(/Event restored/i)).toBeNull();
     expect(screen.queryByText("Restored. You'd declined this.")).toBeNull();
     await act(async () => {
@@ -299,36 +298,6 @@ describe('Calendar RSVP v2 API helpers & restore reconciliation toast', () => {
           recurring: true,
           participation: 'declined',
           organizer: 'boss@external.org',
-        },
-        ['me@example.com'],
-      ),
-    ).toBe(false);
-
-    expect(
-      isLocalInviteSmtpUnavailable({ checked: false, hasOutboundSmtp: false, accounts: [] }, []),
-    ).toBe(false);
-    expect(
-      isLocalInviteSmtpUnavailable({ checked: true, hasOutboundSmtp: false, accounts: [] }, []),
-    ).toBe(true);
-    expect(
-      isLocalInviteSmtpUnavailable(
-        {
-          checked: true,
-          hasOutboundSmtp: true,
-          accounts: [
-            { id: 'acc_1', email: 'me@example.com', has_smtp: false, state: 'ready' },
-            { id: 'acc_2', email: 'other@example.com', has_smtp: true, state: 'ready' },
-          ],
-        },
-        ['me@example.com'],
-      ),
-    ).toBe(true);
-    expect(
-      isLocalInviteSmtpUnavailable(
-        {
-          checked: true,
-          hasOutboundSmtp: true,
-          accounts: [{ id: 'acc_1', email: 'me@example.com', has_smtp: true, state: 'ready' }],
         },
         ['me@example.com'],
       ),

@@ -21,11 +21,25 @@ const (
 	googleSendUpdatesNone = "none"
 )
 
+// GoogleOccurrenceWriteOptions configures per-occurrence delivery flags for a
+// Google Calendar recurring series write where each occurrence is patched via
+// its own HTTP PATCH request.
+type GoogleOccurrenceWriteOptions struct {
+	// SuppressUpdates overrides GoogleWriteOptions.SuppressUpdates for this
+	// occurrence when non-nil (true sends sendUpdates=none, false sends
+	// sendUpdates=all).
+	SuppressUpdates *bool
+	// AttendeeComment sets the synced account's attendees[].comment field for
+	// this occurrence.
+	AttendeeComment string
+}
+
 // GoogleWriteOptions configures optional delivery flags for a Google Calendar
 // write. Its zero value preserves Google's default update notifications
 // (sendUpdates=all) and omits any attendee comment.
 type GoogleWriteOptions struct {
-	// SuppressUpdates sends sendUpdates=none instead of sendUpdates=all.
+	// SuppressUpdates sends sendUpdates=none instead of sendUpdates=all for
+	// steps without a per-occurrence SuppressUpdates override.
 	SuppressUpdates bool
 	// AttendeeComment sets the synced account's attendees[].comment field when
 	// answering an invitation.
@@ -34,6 +48,11 @@ type GoogleWriteOptions struct {
 	// occurrence (normalized UTC RFC3339 or YYYY-MM-DD) so sibling overrides
 	// and the series master never receive a single-occurrence decline note.
 	RecurrenceID string
+	// OccurrenceOptions optionally provides per-occurrence SuppressUpdates and
+	// AttendeeComment keyed by normalized RECURRENCE-ID (UTC RFC3339 or
+	// YYYY-MM-DD), allowing multiple co-queued occurrence declines or edits on
+	// the same series to keep independent sendUpdates and comment values.
+	OccurrenceOptions map[string]GoogleOccurrenceWriteOptions
 }
 
 // googleRejection is the body of a Google API error.

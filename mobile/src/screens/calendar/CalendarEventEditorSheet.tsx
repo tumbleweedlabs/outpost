@@ -527,6 +527,12 @@ export interface CalendarEventEditorSheetProps {
   readonly dismissedLocationTitles?: readonly string[];
   /** Optional callback to record a newly dismissed title key in enclosing `CalendarCreateEventSheet`. */
   readonly onDismissLocationTitle?: (titleKey: string) => void;
+  /** Optional seeded title paired with `seededLocationSuggestion` / `suppressSeededTitleLocation`. */
+  readonly seededTitle?: string;
+  /** Optional subject-inferred place suggestion presented as an opt-in chip from Mail "Add to calendar". */
+  readonly seededLocationSuggestion?: string;
+  /** When true, suppresses `/from-title` lookup while the title still matches `seededTitle`. */
+  readonly suppressSeededTitleLocation?: boolean;
   /** Optional Full-Editor-only field values restored when re-expanding from Quick Create. */
   readonly initialFormExtras?: Partial<CalendarEditorFormState> | null;
   /** Marks the form as dirty when unsaved edits exist from Quick Create. */
@@ -587,6 +593,9 @@ export function CalendarEventEditorSheet({
   isOffline: explicitIsOffline,
   dismissedLocationTitles: controlledDismissedLocationTitles,
   onDismissLocationTitle,
+  seededTitle,
+  seededLocationSuggestion,
+  suppressSeededTitleLocation,
   initialFormExtras,
   externalDirty = false,
   onFormChange,
@@ -774,6 +783,9 @@ export function CalendarEventEditorSheet({
     location: form.location,
     calendarId: selectedCalendar?.id,
     apiClient,
+    seededTitle,
+    seededSuggestion: seededLocationSuggestion,
+    suppressSeededTitle: suppressSeededTitleLocation,
     dismissedTitleKeys: activeDismissedTitles,
     onDismissTitleKey: handleDismissLocationTitle,
   });

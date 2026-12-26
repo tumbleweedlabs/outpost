@@ -138,6 +138,10 @@ export interface CalendarQuickCreateSheetProps {
   readonly initialEndTime?: string;
   /** Optional pre-filled location from Email calendar suggestion (#1126). */
   readonly initialLocation?: string;
+  /** Optional subject-inferred place suggestion presented as an opt-in chip from Mail "Add to calendar". */
+  readonly initialLocationSuggestion?: string;
+  /** When true, suppresses `/from-title` lookup while the title still matches `initialSummary`. */
+  readonly suppressInitialTitleLocation?: boolean;
   /** Optional pre-filled URL from Email calendar suggestion (#1126). */
   readonly initialUrl?: string;
   /** Optional pre-filled plain-text notes/description (e.g. from Mail or Contacts). */
@@ -328,6 +332,8 @@ export function CalendarQuickCreateSheet({
   initialStartTime,
   initialEndTime,
   initialLocation,
+  initialLocationSuggestion,
+  suppressInitialTitleLocation,
   initialUrl,
   initialDescription,
   initialAttendees,
@@ -491,6 +497,9 @@ export function CalendarQuickCreateSheet({
     location: draft.location ?? '',
     calendarId: effectiveCalendarId || undefined,
     apiClient,
+    seededTitle: initialSummary,
+    seededSuggestion: initialLocationSuggestion,
+    suppressSeededTitle: suppressInitialTitleLocation,
     dismissedTitleKeys: activeDismissedTitles,
     onDismissTitleKey: handleDismissLocationTitle,
   });

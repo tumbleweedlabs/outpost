@@ -28,12 +28,13 @@ const (
 // Original: Outpost looks the instance up first. Series names that series;
 // empty means the event inserted by an earlier step.
 type GoogleStep struct {
-	Op       string
-	EventID  string
-	ETag     string
-	Series   string
-	Original *GoogleTime
-	Body     map[string]any
+	Op              string
+	EventID         string
+	ETag            string
+	Series          string
+	Original        *GoogleTime
+	Body            map[string]any
+	SuppressUpdates *bool
 }
 
 // googleFields is what Outpost can send to Google for one VEVENT.
@@ -647,14 +648,23 @@ func PlanGoogleWriteWithOptions(pieces []GoogleEvent, href, local string, deleti
 	}
 
 	var steps []GoogleStep
+	occOptsByKey := map[string]GoogleOccurrenceWriteOptions{}
+	for rid, occOpt := range opts.OccurrenceOptions {
+		if key := googleOccurrenceKeyFromRecurrenceID(rid); key != "" {
+			occOptsByKey[key] = occOpt
+		}
+	}
 	// Determine whether this write changes a specific override's partstat without
 	// changing the master's partstat (e.g., single-occurrence decline). When so,
 	// apply AttendeeComment only to the override(s) whose partstat changed (or
 	// the explicitly targeted opts.RecurrenceID) so unrelated sibling overrides
 	// and the master are never tagged with the note.
 	masterComment := opts.AttendeeComment
+	if len(occOptsByKey) > 0 {
+		masterComment = ""
+	}
 	overrideChangedKeys := map[string]bool{}
-	if len(want.order) > 0 && opts.AttendeeComment != "" {
+	if len(want.order) > 0 && opts.AttendeeComment != "" && len(occOptsByKey) == 0 {
 		if targetKey := googleOccurrenceKeyFromRecurrenceID(opts.RecurrenceID); targetKey != "" {
 			if _, ok := want.overrides[targetKey]; ok {
 				overrideChangedKeys[targetKey] = true
@@ -757,12 +767,18 @@ func PlanGoogleWriteWithOptions(pieces []GoogleEvent, href, local string, deleti
 			continue
 		}
 		ovComment := opts.AttendeeComment
-		if len(overrideChangedKeys) > 0 && !overrideChangedKeys[key] {
+		var ovSuppress *bool
+		if occOpt, hasOcc := occOptsByKey[key]; hasOcc {
+			ovComment = occOpt.AttendeeComment
+			ovSuppress = occOpt.SuppressUpdates
+		} else if len(occOptsByKey) > 0 || (len(overrideChangedKeys) > 0 && !overrideChangedKeys[key]) {
 			ovComment = ""
 		}
 		if had, ok := have.overrides[key]; ok {
 			if body := googleChanges(had, wanted, googleRawAttendees(ptr(byOccurrence[key])), account, ovComment); len(body) > 0 {
-				steps = append(steps, instanceStep(GooglePatch, key, *wanted.original, body))
+				step := instanceStep(GooglePatch, key, *wanted.original, body)
+				step.SuppressUpdates = ovSuppress
+				steps = append(steps, step)
 			}
 			continue
 		}
@@ -779,7 +795,9 @@ func PlanGoogleWriteWithOptions(pieces []GoogleEvent, href, local string, deleti
 		if restoring {
 			body["status"] = "confirmed"
 		}
-		steps = append(steps, instanceStep(GooglePatch, key, *wanted.original, body))
+		step := instanceStep(GooglePatch, key, *wanted.original, body)
+		step.SuppressUpdates = ovSuppress
+		steps = append(steps, step)
 	}
 	// Occurrence changes the local copy dropped without excluding them.
 	for _, key := range have.order {
@@ -882,18 +900,22 @@ func (c *GoogleClient) ApplyGoogleStepsWithOptions(ctx context.Context, calendar
 			}
 			id, etag, found = instance.ID, instance.ETag, instance
 		}
+		stepSuppress := opts.SuppressUpdates
+		if step.SuppressUpdates != nil {
+			stepSuppress = *step.SuppressUpdates
+		}
 		switch step.Op {
 		case GoogleInsert:
-			event, err := c.insertEvent(ctx, calendarHref, step.Body, opts.SuppressUpdates)
+			event, err := c.insertEvent(ctx, calendarHref, step.Body, stepSuppress)
 			if errors.Is(err, ErrPrecondition) {
-				event, err = c.restoreCancelled(ctx, calendarHref, step.Body, err, opts.SuppressUpdates)
+				event, err = c.restoreCancelled(ctx, calendarHref, step.Body, err, stepSuppress)
 			}
 			if err != nil {
 				return result(), progress, err
 			}
 			inserted, byID[event.ID] = event.ID, event
 		case GooglePatch:
-			event, err := c.patchEvent(ctx, calendarHref, id, etag, step.Body, opts.SuppressUpdates)
+			event, err := c.patchEvent(ctx, calendarHref, id, etag, step.Body, stepSuppress)
 			if err != nil {
 				return result(), progress, err
 			}
@@ -902,7 +924,7 @@ func (c *GoogleClient) ApplyGoogleStepsWithOptions(ctx context.Context, calendar
 			}
 			byID[event.ID] = event
 		case GoogleDelete:
-			if err := c.deleteEvent(ctx, calendarHref, id, etag, opts.SuppressUpdates); err != nil {
+			if err := c.deleteEvent(ctx, calendarHref, id, etag, stepSuppress); err != nil {
 				return result(), progress, err
 			}
 			if piece, ok := byID[id]; ok && !piece.Instance() {

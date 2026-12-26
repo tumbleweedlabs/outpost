@@ -81,7 +81,7 @@ export function handleCalendarTrashRestoreResult(
     const cleanTitle = restored.summary?.trim();
     showToast({
       id: `calendar-restore-cancelled-${restored.id}`,
-      message: 'The organizer canceled this event.',
+      message: 'This event was canceled by the organizer.',
       detail: cleanTitle ? `"${cleanTitle}" was not restored.` : undefined,
     });
     return;

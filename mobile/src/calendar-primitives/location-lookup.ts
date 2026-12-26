@@ -180,6 +180,12 @@ export interface UseCalendarTitleLocationOptions {
   readonly location: string;
   readonly calendarId?: string;
   readonly apiClient?: OutpostApiClient | null;
+  /** Optional seeded title (e.g. from Mail "Add to calendar") paired with `seededSuggestion` or `suppressSeededTitle`. */
+  readonly seededTitle?: string;
+  /** Optional subject-inferred place suggestion returned by the server for `seededTitle`. */
+  readonly seededSuggestion?: string;
+  /** When true, withholds automatic `/from-title` lookup while `title` still matches `seededTitle`. */
+  readonly suppressSeededTitle?: boolean;
   /** Normalized title keys already dismissed in this editing session (persisted across Quick <-> Full). */
   readonly dismissedTitleKeys?: readonly string[];
   /** Callback to persist a newly dismissed normalized title key. */
@@ -207,6 +213,9 @@ export function useCalendarTitleLocation({
   location,
   calendarId,
   apiClient,
+  seededTitle,
+  seededSuggestion,
+  suppressSeededTitle = false,
   dismissedTitleKeys,
   onDismissTitleKey,
   debounceMs = DEFAULT_TITLE_LOCATION_DEBOUNCE_MS,
@@ -222,6 +231,11 @@ export function useCalendarTitleLocation({
 
   const trimmedTitle = title.trim();
   const titleKey = normalizeLocationTitleKey(title);
+  const seededTitleKey = seededTitle ? normalizeLocationTitleKey(seededTitle) : '';
+  const trimmedSeededSuggestion = seededSuggestion?.trim() ?? '';
+  const matchesSeededTitle = Boolean(seededTitleKey && titleKey === seededTitleKey);
+  const hasSeededPlace = matchesSeededTitle && trimmedSeededSuggestion.length > 0;
+  const isSeededSuppressed = matchesSeededTitle && !hasSeededPlace && suppressSeededTitle;
   const hasLocation = location.trim().length > 0;
 
   const isDismissed = useMemo(() => {
@@ -230,7 +244,10 @@ export function useCalendarTitleLocation({
     return localDismissedKeys.includes(titleKey);
   }, [dismissedTitleKeys, localDismissedKeys, titleKey]);
 
-  const canQuery = Boolean(enabled && apiClient && !hasLocation && trimmedTitle.length > 0 && !isDismissed);
+  const canShowChip = Boolean(enabled && !hasLocation && trimmedTitle.length > 0 && !isDismissed);
+  const canQuery = Boolean(
+    canShowChip && apiClient && !hasSeededPlace && !isSeededSuppressed,
+  );
 
   useEffect(() => {
     abortRef.current?.abort();
@@ -296,8 +313,15 @@ export function useCalendarTitleLocation({
 
   // Immediately hide stale chips whenever title changes, location is populated,
   // feature is disabled, or the current title was dismissed.
-  const suggestedLocation =
-    canQuery && resolved && resolved.titleKey === titleKey ? resolved.place : null;
+  const suggestedLocation = !canShowChip
+    ? null
+    : hasSeededPlace
+      ? trimmedSeededSuggestion
+      : isSeededSuppressed
+        ? null
+        : canQuery && resolved && resolved.titleKey === titleKey
+          ? resolved.place
+          : null;
 
   return {
     suggestedLocation,

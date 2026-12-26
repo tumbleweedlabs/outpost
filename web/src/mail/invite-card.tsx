@@ -27,6 +27,7 @@ import {
 import type { components } from '../api/schema';
 import type { CounterProposalPayload } from '../calendar/counter-proposal';
 import { isAnsweredParticipation, selfParticipationStatusLabel } from '../calendar/event-actions';
+import { InvitationAnsweredRow, InvitationDeclinePanel } from '../components/ui/invitation-rsvp';
 
 const CounterProposalForm = lazy(() =>
   import('../calendar/counter-proposal-form').then((mod) => ({ default: mod.CounterProposalForm })),
@@ -327,7 +328,7 @@ export function getInviteCardState(
   };
 }
 
-/** Outlook-style decline choices shown inline on the Mail Invite Card. */
+/** Outlook-style decline choices shown inline on the Mail Invite Card (delegates to shared UI primitive). */
 export function MailInviteDeclinePanel({
   id,
   headingID,
@@ -366,109 +367,42 @@ export function MailInviteDeclinePanel({
   onCancel: () => void;
 }) {
   return (
-    <form
+    <InvitationDeclinePanel
       id={id}
-      className="mail-invite-decline-form mail-invite-decline-panel"
-      aria-labelledby={headingID}
-      aria-busy={pending || undefined}
-      data-testid="mail-invite-rsvp-decline-panel"
-      onSubmit={onDeclineNoteSubmit}
-    >
-      <div className="mail-invite-decline-panel-header">
-        <p id={headingID} className="mail-invite-decline-heading">
-          {occurrence ? 'Decline this occurrence' : 'Decline invitation'}
-        </p>
-        <p className="mail-invite-note muted">
-          {occurrence
-            ? 'Declining moves this occurrence to Calendar Trash for 30 days.'
-            : 'Declining moves this invitation to Calendar Trash for 30 days.'}
-        </p>
-      </div>
-      {!canNotify && noSMTPNote && (
-        <p className="mail-invite-decline-inline-note" role="note" data-testid="mail-invite-decline-no-smtp">
-          {noSMTPNote}
-        </p>
-      )}
-      <div className="mail-invite-decline-options" role="group" aria-label="Decline options">
-        <button
-          type="button"
-          className="secondary-button mail-invite-decline-option-btn"
-          data-testid="mail-invite-decline-send"
-          disabled={pending || !canNotify}
-          onClick={onDeclineSend}
-        >
-          Decline &amp; send
-        </button>
-        <button
-          type="button"
-          className="secondary-button mail-invite-decline-option-btn"
-          data-testid="mail-invite-decline-with-note"
-          aria-expanded={showNote}
-          disabled={pending || !canNotify}
-          onClick={onToggleNote}
-        >
-          Decline with a note…
-        </button>
-        {showNote && canNotify && (
-          <div className="mail-invite-decline-note-box" data-testid="mail-invite-decline-note-box">
-            <div className="mail-invite-decline-field">
-              <label htmlFor={noteID}>Note to organizer</label>
-              <textarea
-                ref={noteRef}
-                id={noteID}
-                name="comment"
-                rows={3}
-                maxLength={2000}
-                readOnly={pending}
-                aria-disabled={pending || undefined}
-                placeholder="Add an optional note…"
-                data-testid="mail-invite-decline-note-input"
-                value={note}
-                onChange={(event) => {
-                  if (!pending) onNoteChange(event.currentTarget.value);
-                }}
-              />
-            </div>
-            <div className="mail-invite-decline-note-actions">
-              <button
-                type="submit"
-                className="primary-button"
-                data-tone="danger"
-                data-testid="mail-invite-decline-note-submit"
-                disabled={pending}
-              >
-                Send decline
-              </button>
-            </div>
-          </div>
-        )}
-        <button
-          type="button"
-          className="secondary-button mail-invite-decline-option-btn"
-          data-testid="mail-invite-decline-silent"
-          disabled={pending}
-          onClick={onDeclineSilent}
-        >
-          Decline without notifying
-        </button>
-        {isCalDAVSynced && (
-          <p className="mail-invite-decline-inline-note" role="note" data-testid="mail-invite-decline-caldav-note">
-            Outpost asks your CalDAV server not to notify the organizer, though some CalDAV servers still send notifications.
-          </p>
-        )}
-      </div>
-      <div className="mail-invite-actions">
-        <button
-          type="button"
-          className="secondary-button"
-          data-testid="mail-invite-decline-cancel"
-          disabled={pending}
-          onClick={onCancel}
-        >
-          Cancel
-        </button>
-      </div>
-    </form>
+      headingID={headingID}
+      noteID={noteID}
+      heading={occurrence ? 'Decline this occurrence' : 'Decline invitation'}
+      description={
+        occurrence
+          ? 'Declining moves this occurrence to Calendar Trash for 30 days.'
+          : 'Declining moves this invitation to Calendar Trash for 30 days.'
+      }
+      canNotify={canNotify}
+      noSMTPNote={noSMTPNote}
+      isCalDAVSynced={isCalDAVSynced}
+      pending={pending}
+      showNote={showNote}
+      note={note}
+      noteRef={noteRef}
+      onToggleNote={onToggleNote}
+      onNoteChange={onNoteChange}
+      onDeclineSend={onDeclineSend}
+      onDeclineNoteSubmit={onDeclineNoteSubmit}
+      onDeclineSilent={onDeclineSilent}
+      onCancel={onCancel}
+      testIDs={{
+        panel: 'mail-invite-rsvp-decline-panel',
+        noSMTP: 'mail-invite-decline-no-smtp',
+        send: 'mail-invite-decline-send',
+        withNote: 'mail-invite-decline-with-note',
+        noteBox: 'mail-invite-decline-note-box',
+        noteInput: 'mail-invite-decline-note-input',
+        noteSubmit: 'mail-invite-decline-note-submit',
+        silent: 'mail-invite-decline-silent',
+        caldavNote: 'mail-invite-decline-caldav-note',
+        cancel: 'mail-invite-decline-cancel',
+      }}
+    />
   );
 }
 
@@ -1001,61 +935,50 @@ export function InviteCard({
         <div className="mail-invite-respond">
           {state.answered ? (
             <>
-              <div className="mail-invite-rsvp-summary">
-                <div className="mail-invite-rsvp-status-row">
-                  <span
-                    className="mail-invite-rsvp-status"
-                    data-status={invitation.status}
-                    data-testid="mail-invite-rsvp-status"
-                  >
-                    {state.statusLabel}
-                  </span>
-                  {state.canEditRSVP && (
+              <InvitationAnsweredRow
+                status={invitation.status}
+                statusLabel={state.statusLabel}
+                statusTestID="mail-invite-rsvp-status"
+                canEdit={state.canEditRSVP}
+                editing={editingRSVP}
+                editPanelID={editPanelID}
+                editButtonRef={editRSVPButtonRef}
+                editTestID="mail-invite-edit-rsvp"
+                pending={pending}
+                onToggleEdit={() => {
+                  if (editingRSVP) {
+                    setEditingRSVP(false);
+                    closeRSVPDeclinePanel(false);
+                  } else {
+                    setEditingRSVP(true);
+                  }
+                  if (proposing) setProposing(false);
+                }}
+                trailing={
+                  state.showCounterButton ? (
                     <button
-                      ref={editRSVPButtonRef}
+                      ref={proposeButtonRef}
                       type="button"
-                      className="secondary-button mail-invite-edit-rsvp-btn"
-                      aria-expanded={editingRSVP}
-                      aria-controls={editingRSVP ? editPanelID : undefined}
-                      data-testid="mail-invite-edit-rsvp"
-                      disabled={pending}
+                      className="secondary-button"
+                      aria-expanded={showProposeForm}
+                      aria-controls={showProposeForm ? counterFormID : undefined}
+                      aria-disabled={pending || !state.canCounter || undefined}
+                      aria-describedby={!state.canCounter && state.counterBlockedNote ? counterBlockedID : undefined}
+                      data-blocked={!pending && !state.canCounter ? 'true' : undefined}
                       onClick={() => {
-                        if (editingRSVP) {
-                          setEditingRSVP(false);
+                        if (!pending && state.canCounter) {
                           closeRSVPDeclinePanel(false);
-                        } else {
-                          setEditingRSVP(true);
+                          setProposing((open) => !open);
                         }
-                        if (proposing) setProposing(false);
                       }}
                     >
-                      Edit RSVP
+                      Propose new time
                     </button>
-                  )}
-                </div>
-                {state.showCounterButton && (
-                  <button
-                    ref={proposeButtonRef}
-                    type="button"
-                    className="secondary-button"
-                    aria-expanded={showProposeForm}
-                    aria-controls={showProposeForm ? counterFormID : undefined}
-                    aria-disabled={pending || !state.canCounter || undefined}
-                    aria-describedby={!state.canCounter && state.counterBlockedNote ? counterBlockedID : undefined}
-                    data-blocked={!pending && !state.canCounter ? 'true' : undefined}
-                    onClick={() => {
-                      if (!pending && state.canCounter) {
-                        closeRSVPDeclinePanel(false);
-                        setProposing((open) => !open);
-                      }
-                    }}
-                  >
-                    Propose new time
-                  </button>
-                )}
-              </div>
+                  ) : null
+                }
+              />
               {editingRSVP && state.canEditRSVP && (
-                <div id={editPanelID} className="mail-invite-rsvp-editor" data-testid="mail-invite-rsvp-editor">
+                <div id={editPanelID} className="ui-rsvp-editor" data-testid="mail-invite-rsvp-editor">
                   {state.choosing && calendars.length > 0 && (
                     <label className="mail-invite-calendar">
                       <span>Save to</span>

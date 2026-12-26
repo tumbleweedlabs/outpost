@@ -7,6 +7,7 @@ import (
 	"errors"
 	"strings"
 
+	"github.com/tumbleweedlabs/outpost/internal/calendar"
 	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
 	"github.com/tumbleweedlabs/outpost/internal/providersync"
 )
@@ -172,11 +173,7 @@ func (s *Service) sendGooglePush(ctx context.Context, session *Session, collecti
 		}
 		local := push.Ical
 		deleting := push.Op == PushDelete
-		writeOpts := providersync.GoogleWriteOptions{
-			SuppressUpdates: !push.Notify,
-			AttendeeComment: push.Comment,
-			RecurrenceID:    push.RecurrenceID,
-		}
+		writeOpts := googleWriteOptionsForPush(push)
 		var rejected providersync.RejectedError
 		send := func() error {
 			steps, err := providersync.PlanGoogleWriteWithOptions(pieces, push.Href, local, deleting, defaults, info.account, writeOpts)
@@ -252,4 +249,46 @@ func sameGooglePieces(a, b []providersync.GoogleEvent) bool {
 		}
 	}
 	return true
+}
+
+func googleWriteOptionsForPush(push sqlcgen.DavPush) providersync.GoogleWriteOptions {
+	occMeta := calendar.OccurrenceRSVPOptions(push.Ical)
+	pushRID := calendar.NormalizeRecurrenceID(push.RecurrenceID)
+	if len(occMeta) == 0 && !(push.IsDecline && pushRID != "") {
+		return providersync.GoogleWriteOptions{
+			SuppressUpdates: !push.Notify,
+			AttendeeComment: push.Comment,
+			RecurrenceID:    push.RecurrenceID,
+		}
+	}
+	occOpts := make(map[string]providersync.GoogleOccurrenceWriteOptions, len(occMeta)+1)
+	for rid, meta := range occMeta {
+		opt := providersync.GoogleOccurrenceWriteOptions{
+			AttendeeComment: meta.Comment,
+		}
+		if meta.HasNotify {
+			suppress := !meta.Notify
+			opt.SuppressUpdates = &suppress
+		}
+		occOpts[rid] = opt
+	}
+	if push.IsDecline && pushRID != "" {
+		opt := occOpts[pushRID]
+		if trimmed := strings.TrimSpace(push.Comment); trimmed != "" {
+			opt.AttendeeComment = trimmed
+		}
+		if opt.SuppressUpdates == nil {
+			suppress := !push.Notify
+			opt.SuppressUpdates = &suppress
+		}
+		occOpts[pushRID] = opt
+	}
+	return providersync.GoogleWriteOptions{
+		// Non-declined steps co-queued on the same recurring series (for
+		// example a series edit or accepting a sibling occurrence) keep
+		// Google's normal sendUpdates=all while each declined occurrence uses
+		// its own SuppressUpdates and AttendeeComment from OccurrenceOptions.
+		SuppressUpdates:   false,
+		OccurrenceOptions: occOpts,
+	}
 }

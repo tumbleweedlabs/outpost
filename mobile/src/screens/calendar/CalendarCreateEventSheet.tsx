@@ -50,6 +50,10 @@ export interface CalendarCreateEventSheetProps {
   readonly initialEndTime?: string;
   /** Optional pre-filled location. */
   readonly initialLocation?: string;
+  /** Optional subject-inferred place suggestion presented as an opt-in chip from Mail "Add to calendar". */
+  readonly initialLocationSuggestion?: string;
+  /** When true, suppresses `/from-title` lookup while the title still matches `initialSummary` (server-withheld suggestion). */
+  readonly suppressInitialTitleLocation?: boolean;
   /** Optional pre-filled HTTPS event URL. */
   readonly initialUrl?: string;
   /** Optional private Outpost-only Linked Email seeded from Mail "Add to calendar". */
@@ -125,6 +129,8 @@ function CalendarCreateEventSheetHost({
   initialStartTime,
   initialEndTime,
   initialLocation,
+  initialLocationSuggestion,
+  suppressInitialTitleLocation,
   initialUrl,
   initialLinkedEmail,
   defaultCalendarId,
@@ -377,6 +383,9 @@ function CalendarCreateEventSheetHost({
           isOffline={isOffline}
           dismissedLocationTitles={state.dismissedLocationTitles}
           onDismissLocationTitle={handleDismissLocationTitle}
+          seededTitle={initialSummary}
+          seededLocationSuggestion={initialLocationSuggestion}
+          suppressSeededTitleLocation={suppressInitialTitleLocation}
           ownEmails={ownEmails}
           onSaved={handleFullSaved}
           onClose={onClose}
@@ -394,6 +403,8 @@ function CalendarCreateEventSheetHost({
           initialStartTime={initialStartTime}
           initialEndTime={initialEndTime}
           initialLocation={initialLocation}
+          initialLocationSuggestion={initialLocationSuggestion}
+          suppressInitialTitleLocation={suppressInitialTitleLocation}
           initialUrl={initialUrl}
           initialLinkedEmail={initialLinkedEmail}
           initialDraftOverride={state.quickSeedDraft}

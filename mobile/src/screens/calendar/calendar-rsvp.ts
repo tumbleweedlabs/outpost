@@ -179,18 +179,3 @@ export function canNotifyOnLocalDecline(options: {
 
   return { canNotify: true };
 }
-
-/**
- * Convenience boolean wrapper around `canNotifyOnLocalDecline` for callers that
- * only need a disabled flag.
- */
-export function isLocalInviteSmtpUnavailable(
-  smtpStatus: CalendarLocalSmtpStatus | null | undefined,
-  selfEmails: readonly string[],
-): boolean {
-  return !canNotifyOnLocalDecline({
-    providerSynced: false,
-    selfEmails,
-    smtpStatus,
-  }).canNotify;
-}
