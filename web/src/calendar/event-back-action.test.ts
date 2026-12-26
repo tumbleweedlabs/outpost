@@ -274,6 +274,7 @@ describe('isQuickCreateDirty', () => {
     expect(isQuickCreateDirty({ ...base, start: 12 * 60, end: 13 * 60 }, base)).toBe(true);
     expect(isQuickCreateDirty({ ...base, allDay: true }, base)).toBe(true);
     expect(isQuickCreateDirty({ ...base, calendar_id: 'cal-2' }, base)).toBe(true);
+    expect(isQuickCreateDirty({ ...base, location: 'Tamarind Tree' }, base)).toBe(true);
   });
 
   it('treats a pre-populated summary as dirty', () => {
