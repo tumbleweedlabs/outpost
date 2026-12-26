@@ -26,6 +26,7 @@ artifacts_dir_arg=""
 test_suite_name=""
 skip_build=0
 shutdown_device=0
+keep_device_booted=0
 flows=()
 include_tags=()
 exclude_tags=()
@@ -38,6 +39,7 @@ device_id=""
 port=""
 server_pid=""
 booted_by_script=0
+maestro_started=0
 android_reverse_added=0
 android_ca_remote_path=""
 android_chrome_flags_created=0
@@ -85,6 +87,9 @@ Options:
   --port <port>              Local HTTPS port (default: random free port).
   --shutdown-device          Shut down the simulator/emulator on exit even if
                              it was already booted before this script ran.
+  --keep-device-booted       Leave the simulator/emulator booted on exit even if
+                             this script booted it (for multi-pass runners that
+                             shut down the device in an outer trap).
   -h, --help                 Show this help text and exit.
 EOF
 }
@@ -134,6 +139,30 @@ url_encode() {
     node -e 'console.log(encodeURIComponent(process.argv[1]))' "$raw"
 }
 
+# Hygiene helper: stops any lingering Maestro XCUITest driver (`xcodebuild` /
+# `maestro-driver-ios`) attached to a specific iOS Simulator UDID so a stalled
+# or interrupted driver never lingers across passes or retries.
+cleanup_ios_maestro_driver() {
+    local udid=$1
+    [[ -n $udid ]] || return 0
+    if command -v xcrun >/dev/null 2>&1; then
+        xcrun simctl terminate "$udid" dev.mobile.maestro-driver-iosUITests.xctrunner >/dev/null 2>&1 || true
+        xcrun simctl terminate "$udid" dev.mobile.maestro-driver-ios >/dev/null 2>&1 || true
+    fi
+    if command -v pkill >/dev/null 2>&1; then
+        local pattern="xcodebuild.*maestro-driver-ios.*${udid}"
+        pkill -TERM -f "$pattern" >/dev/null 2>&1 || true
+        if command -v pgrep >/dev/null 2>&1; then
+            local i=0
+            while ((i < 15)) && pgrep -f "$pattern" >/dev/null 2>&1; do
+                sleep 0.2
+                i=$((i + 1))
+            done
+        fi
+        pkill -KILL -f "$pattern" >/dev/null 2>&1 || true
+    fi
+}
+
 cleanup() {
     local exit_code=$?
 
@@ -165,13 +194,16 @@ cleanup() {
         if ((android_pin_set == 1)); then
             adb -s "$device_id" shell "locksettings clear --old ${DEFAULT_ANDROID_LOCK_PIN}" >/dev/null 2>&1 || true
         fi
-        if ((booted_by_script == 1 || shutdown_device == 1)); then
+        if ((keep_device_booted == 0 && (booted_by_script == 1 || shutdown_device == 1))); then
             adb -s "$device_id" emu kill >/dev/null 2>&1 || true
         fi
     fi
 
     if [[ $platform == ios && -n $device_id ]]; then
-        if ((booted_by_script == 1 || shutdown_device == 1)); then
+        if ((maestro_started == 1)); then
+            cleanup_ios_maestro_driver "$device_id"
+        fi
+        if ((keep_device_booted == 0 && (booted_by_script == 1 || shutdown_device == 1))); then
             xcrun simctl shutdown "$device_id" >/dev/null 2>&1 || true
         fi
     fi
@@ -748,6 +780,12 @@ while (($# > 0)); do
             ;;
         --shutdown-device)
             shutdown_device=1
+            keep_device_booted=0
+            shift
+            ;;
+        --keep-device-booted)
+            keep_device_booted=1
+            shutdown_device=0
             shift
             ;;
         -h | --help)
@@ -824,6 +862,7 @@ app_lock_pin=""
 
 if [[ $platform == ios ]]; then
     prepare_ios_device_and_app "$cert_dir"
+    cleanup_ios_maestro_driver "$device_id"
     app_lock_mode="ios-auto"
     app_lock_pin="$DEFAULT_ANDROID_LOCK_PIN"
 else
@@ -879,8 +918,29 @@ for f in "${flows[@]}"; do
 done
 
 log_info "Running Maestro flows on ${platform} (${device_id}) against ${instance_url}..."
+maestro_started=1
+maestro_run_log="$work_dir/maestro-run.log"
+maestro_status=0
 MAESTRO_CLI_NO_ANALYTICS=1 \
 MAESTRO_CLI_ANALYSIS_NOTIFICATION_DISABLED=true \
-    "$maestro_bin" "${maestro_args[@]}"
+    "$maestro_bin" "${maestro_args[@]}" 2>&1 | tee "$maestro_run_log" || maestro_status=${PIPESTATUS[0]}
+
+# On iOS Simulators, CoreSimulator/testmanagerd can occasionally stall XCUITest
+# runner launch (e.g. `Mach error -308 (server died)`) before any flow starts,
+# throwing `IOSDriverTimeoutException`. Clean up the stuck driver and retry once;
+# never retry real flow failures.
+if ((maestro_status != 0)) && [[ $platform == ios ]] && grep -q 'IOSDriverTimeoutException' "$maestro_run_log"; then
+    log_info "Warning: iOS Maestro XCUITest driver timed out starting up; cleaning up driver and retrying once..."
+    cleanup_ios_maestro_driver "$device_id"
+    rm -f -- "$junit_out"
+    maestro_status=0
+    MAESTRO_CLI_NO_ANALYTICS=1 \
+    MAESTRO_CLI_ANALYSIS_NOTIFICATION_DISABLED=true \
+        "$maestro_bin" "${maestro_args[@]}" || maestro_status=$?
+fi
+
+if ((maestro_status != 0)); then
+    exit "$maestro_status"
+fi
 
 log_info "Maestro E2E suite passed on ${platform}. JUnit XML: ${junit_out}"

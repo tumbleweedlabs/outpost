@@ -233,7 +233,7 @@ scripts/run-mobile-e2e.sh \
     --app-path "$app_bundle" \
     --artifacts-dir "$artifacts_dir" \
     --include-tags showcase \
-    --shutdown-device
+    --keep-device-booted
 
 scripts/test-mobile-compat.sh \
     --edge app \
