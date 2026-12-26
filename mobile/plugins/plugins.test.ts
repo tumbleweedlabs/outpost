@@ -32,6 +32,7 @@ import {
   IOS_NOTIFICATION_FILTERING_ENTITLEMENT,
   IOS_NOTIFICATION_FILTERING_SWIFT_FLAG,
   IOS_NOTIFICATION_SERVICE_PODFILE_MARKER,
+  IOS_SHARED_CORE_PODS_MARKER,
   IOS_SHARE_EXTENSION_PODFILE_MARKER,
   IOS_SPM_SUBSPEC_PODFILE_MARKER,
   PALETTE_IDS,
@@ -55,6 +56,7 @@ import {
   applyIosIdentityEntitlements,
   applyIosIdentityInfoPlist,
   applyIosNotificationServicePodfileTarget,
+  applyIosSharedCorePodsToPodfile,
   applyIosSpmSubspecSupportToPodfile,
   buildEnabledIosExtensionTargetConfigs,
   buildIosExtensionTargetConfig,
@@ -494,7 +496,7 @@ describe('iOS identity entitlements and test-only helper target plugin', () => {
 
     const podfileOnce = applyIosHelperPodfileTarget("target 'OutpostDev' do\nend\n", helper!);
     expect(podfileOnce).toContain("target 'OutpostAuthRefreshHelper' do");
-    expect(podfileOnce).toContain("pod 'OutpostAuthStore/Core'");
+    expect(podfileOnce).toContain("pod 'OutpostAuthStoreCore'");
     expect(applyIosHelperPodfileTarget(podfileOnce, helper!)).toBe(podfileOnce);
   });
 
@@ -563,7 +565,8 @@ describe('iOS identity entitlements and test-only helper target plugin', () => {
     );
     expect(podfileOnce).toContain(IOS_NOTIFICATION_SERVICE_PODFILE_MARKER);
     expect(podfileOnce).toContain("target 'OutpostNotificationService' do");
-    expect(podfileOnce).toContain("pod 'OutpostAuthStore/Core'");
+    expect(podfileOnce).toContain("pod 'OutpostAuthStoreCore'");
+    expect(podfileOnce).toContain("pod 'OutpostPushCore'");
     expect(podfileOnce).not.toContain('use_expo_modules!');
     expect(applyIosNotificationServicePodfileTarget(podfileOnce, prodNseDefault!)).toBe(
       podfileOnce,
@@ -1017,9 +1020,8 @@ describe('iOS identity entitlements and test-only helper target plugin', () => {
     const sharePodfile = applyIosExtensionPodfileTarget("target 'Outpost' do\nend\n", shareExt);
     expect(sharePodfile).toContain(IOS_SHARE_EXTENSION_PODFILE_MARKER);
     expect(sharePodfile).toContain("target 'OutpostShareExtension' do");
-    expect(sharePodfile).toContain("pod 'OutpostAuthStore/Core'");
-    expect(sharePodfile).toContain("pod 'OutpostTus/Core'");
-    expect(sharePodfile).toContain("pod 'OutpostTus/Transfers'");
+    expect(sharePodfile).toContain("pod 'OutpostAuthStoreCore'");
+    expect(sharePodfile).toContain("pod 'OutpostTusCore'");
     expect(sharePodfile).toContain("pod 'OutpostShare/Core'");
     expect(sharePodfile).not.toContain('use_expo_modules!');
     expect(applyIosExtensionPodfileTarget(sharePodfile, shareExt)).toBe(sharePodfile);
@@ -1048,10 +1050,9 @@ describe('iOS identity entitlements and test-only helper target plugin', () => {
     const fpPodfile = applyIosExtensionPodfileTarget("target 'Outpost' do\nend\n", fpExt);
     expect(fpPodfile).toContain(IOS_FILE_PROVIDER_PODFILE_MARKER);
     expect(fpPodfile).toContain("target 'OutpostFileProvider' do");
-    expect(fpPodfile).toContain("pod 'OutpostAuthStore/Core'");
-    expect(fpPodfile).toContain("pod 'OutpostTus/Core'");
-    expect(fpPodfile).toContain("pod 'OutpostTus/Transfers'");
-    expect(fpPodfile).toContain("pod 'OutpostFileProvider/Core'");
+    expect(fpPodfile).toContain("pod 'OutpostAuthStoreCore'");
+    expect(fpPodfile).toContain("pod 'OutpostTusCore'");
+    expect(fpPodfile).toContain("pod 'OutpostFileProviderCore'");
     expect(fpPodfile).not.toContain('use_expo_modules!');
     expect(applyIosExtensionPodfileTarget(fpPodfile, fpExt)).toBe(fpPodfile);
 
@@ -1233,6 +1234,20 @@ describe('iOS identity entitlements and test-only helper target plugin', () => {
         expect(objs.PBXBuildFile?.[f.value]?.settings).toEqual({
           ATTRIBUTES: ['RemoveHeadersOnCopy'],
         });
+      }
+
+      // Every extension target must use a distinct `<Target>Appex` Swift module name
+      // so it never shadows an identically named CocoaPods module (e.g. production's
+      // OutpostFileProvider.appex vs the OutpostFileProvider Expo pod).
+      for (const ext of devExts) {
+        const extConfigs = Object.entries(objs.XCBuildConfiguration ?? {})
+          .filter(([k]) => !k.endsWith('_comment'))
+          .map(([, v]) => v.buildSettings as Record<string, unknown> | undefined)
+          .filter((bs) => bs?.PRODUCT_BUNDLE_IDENTIFIER === `"${ext.bundleIdentifier}"`);
+        expect(extConfigs.length).toBeGreaterThan(0);
+        for (const bs of extConfigs) {
+          expect(bs?.PRODUCT_MODULE_NAME).toBe(`"${ext.targetName}Appex"`);
+        }
       }
 
       // Check linked system frameworks on Share Extension and File Provider.
@@ -1931,13 +1946,32 @@ describe('OS .ics, .vcf, and webcal:// import/subscription plugin declarations (
     expect(secondFilters).toHaveLength(filters.length);
   });
 
-  it('appends SPM subspec support to Podfile idempotently without flattening split targets', () => {
+  it('injects shared Core pods after use_expo_modules! idempotently', () => {
+    const basePodfile =
+      "platform :ios, '16.4'\ntarget 'Outpost' do\n  use_expo_modules!\nend\n";
+    const once = applyIosSharedCorePodsToPodfile(basePodfile);
+    expect(once).toContain(IOS_SHARED_CORE_PODS_MARKER);
+    expect(once).toContain("pod 'OutpostAuthStoreCore', :path => '../modules/outpost-auth-store/ios'");
+    expect(once).toContain("pod 'OutpostPushCore', :path => '../modules/outpost-push/ios'");
+    expect(once).toContain("pod 'OutpostTusCore', :path => '../modules/outpost-tus/ios'");
+    expect(once).toContain("pod 'OutpostFileProviderCore', :path => '../modules/outpost-file-provider/ios'");
+    expect(once.indexOf(IOS_SHARED_CORE_PODS_MARKER)).toBeGreaterThan(
+      once.indexOf('use_expo_modules!'),
+    );
+
+    const twice = applyIosSharedCorePodsToPodfile(once);
+    expect(twice).toBe(once);
+  });
+
+  it('appends SPM Podfile support idempotently without flattening per-pod build dirs', () => {
     const basePodfile = "platform :ios, '16.4'\ntarget 'OutpostDev' do\nend\n";
     const once = applyIosSpmSubspecSupportToPodfile(basePodfile);
     expect(once).toContain(IOS_SPM_SUBSPEC_PODFILE_MARKER);
     expect(once).toContain('::SPMManager.class_eval');
-    expect(once).toContain('split_targets');
-    expect(once).toContain('depends_on_split');
+    expect(once).toContain('spm_targets');
+    expect(once).toContain('transitive_dependents');
+    expect(once).toContain('depends_on_spm_pod');
+    expect(once).toContain('installer.aggregate_targets.each');
     expect(once).toContain("settings.delete('CONFIGURATION_BUILD_DIR')");
     expect(once).toContain("settings['SWIFT_INCLUDE_PATHS']");
 

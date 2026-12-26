@@ -411,9 +411,9 @@ function applyIosHelperPodfileTarget(podfileContents, helper) {
     `target '${helper.targetName}' do`,
     "  use_frameworks! :linkage => podfile_properties['ios.useFrameworks'].to_sym if podfile_properties['ios.useFrameworks']",
     "  use_frameworks! :linkage => ENV['USE_FRAMEWORKS'].to_sym if ENV['USE_FRAMEWORKS']",
-    "  auth_store_podspec = File.expand_path('../modules/outpost-auth-store/ios/OutpostAuthStore.podspec', __dir__)",
+    "  auth_store_podspec = File.expand_path('../modules/outpost-auth-store/ios/OutpostAuthStoreCore.podspec', __dir__)",
     '  if File.exist?(auth_store_podspec)',
-    "    pod 'OutpostAuthStore/Core', :path => '../modules/outpost-auth-store/ios'",
+    "    pod 'OutpostAuthStoreCore', :path => '../modules/outpost-auth-store/ios'",
     '  end',
     'end',
     '',
@@ -541,15 +541,15 @@ const IOS_EXTENSION_DEFINITIONS = Object.freeze({
     pods: [
       {
         varName: 'auth_store_podspec',
-        podspecRelativePath: '../modules/outpost-auth-store/ios/OutpostAuthStore.podspec',
+        podspecRelativePath: '../modules/outpost-auth-store/ios/OutpostAuthStoreCore.podspec',
         podPath: '../modules/outpost-auth-store/ios',
-        podNames: ['OutpostAuthStore/Core'],
+        podNames: ['OutpostAuthStoreCore'],
       },
       {
         varName: 'push_podspec',
-        podspecRelativePath: '../modules/outpost-push/ios/OutpostPush.podspec',
+        podspecRelativePath: '../modules/outpost-push/ios/OutpostPushCore.podspec',
         podPath: '../modules/outpost-push/ios',
-        podNames: ['OutpostPush/Core'],
+        podNames: ['OutpostPushCore'],
       },
     ],
   },
@@ -563,15 +563,15 @@ const IOS_EXTENSION_DEFINITIONS = Object.freeze({
     pods: [
       {
         varName: 'auth_store_podspec',
-        podspecRelativePath: '../modules/outpost-auth-store/ios/OutpostAuthStore.podspec',
+        podspecRelativePath: '../modules/outpost-auth-store/ios/OutpostAuthStoreCore.podspec',
         podPath: '../modules/outpost-auth-store/ios',
-        podNames: ['OutpostAuthStore/Core'],
+        podNames: ['OutpostAuthStoreCore'],
       },
       {
         varName: 'tus_podspec',
-        podspecRelativePath: '../modules/outpost-tus/ios/OutpostTus.podspec',
+        podspecRelativePath: '../modules/outpost-tus/ios/OutpostTusCore.podspec',
         podPath: '../modules/outpost-tus/ios',
-        podNames: ['OutpostTus/Core', 'OutpostTus/Transfers'],
+        podNames: ['OutpostTusCore'],
       },
       {
         varName: 'share_podspec',
@@ -591,21 +591,21 @@ const IOS_EXTENSION_DEFINITIONS = Object.freeze({
     pods: [
       {
         varName: 'auth_store_podspec',
-        podspecRelativePath: '../modules/outpost-auth-store/ios/OutpostAuthStore.podspec',
+        podspecRelativePath: '../modules/outpost-auth-store/ios/OutpostAuthStoreCore.podspec',
         podPath: '../modules/outpost-auth-store/ios',
-        podNames: ['OutpostAuthStore/Core'],
+        podNames: ['OutpostAuthStoreCore'],
       },
       {
         varName: 'tus_podspec',
-        podspecRelativePath: '../modules/outpost-tus/ios/OutpostTus.podspec',
+        podspecRelativePath: '../modules/outpost-tus/ios/OutpostTusCore.podspec',
         podPath: '../modules/outpost-tus/ios',
-        podNames: ['OutpostTus/Core', 'OutpostTus/Transfers'],
+        podNames: ['OutpostTusCore'],
       },
       {
         varName: 'file_provider_podspec',
-        podspecRelativePath: '../modules/outpost-file-provider/ios/OutpostFileProvider.podspec',
+        podspecRelativePath: '../modules/outpost-file-provider/ios/OutpostFileProviderCore.podspec',
         podPath: '../modules/outpost-file-provider/ios',
-        podNames: ['OutpostFileProvider/Core'],
+        podNames: ['OutpostFileProviderCore'],
       },
     ],
   },
@@ -988,6 +988,35 @@ function applyIosExtensionPodfileTarget(podfileContents, ext) {
   return `${podfileContents.trimEnd()}\n${lines.join('\n')}`;
 }
 
+const IOS_SHARED_CORE_PODS_MARKER = '# [outpost-shared-core-pods]';
+
+/**
+ * Declares Outpost's pure-Swift shared Core pods inside the main app target so
+ * CocoaPods resolves them as single shared targets across the main app and iOS
+ * extensions (preventing Xcode 26 `ExtractAppIntentsMetadata` archive collisions
+ * between split subspec targets sharing one `PRODUCT_MODULE_NAME`).
+ */
+function applyIosSharedCorePodsToPodfile(podfileContents) {
+  if (podfileContents.includes(IOS_SHARED_CORE_PODS_MARKER)) {
+    return podfileContents;
+  }
+  const block = [
+    `  ${IOS_SHARED_CORE_PODS_MARKER}`,
+    "  pod 'OutpostAuthStoreCore', :path => '../modules/outpost-auth-store/ios' if File.exist?(File.expand_path('../modules/outpost-auth-store/ios/OutpostAuthStoreCore.podspec', __dir__))",
+    "  pod 'OutpostPushCore', :path => '../modules/outpost-push/ios' if File.exist?(File.expand_path('../modules/outpost-push/ios/OutpostPushCore.podspec', __dir__))",
+    "  pod 'OutpostTusCore', :path => '../modules/outpost-tus/ios' if File.exist?(File.expand_path('../modules/outpost-tus/ios/OutpostTusCore.podspec', __dir__))",
+    "  pod 'OutpostFileProviderCore', :path => '../modules/outpost-file-provider/ios' if File.exist?(File.expand_path('../modules/outpost-file-provider/ios/OutpostFileProviderCore.podspec', __dir__))",
+  ].join('\n');
+
+  if (/^[ \t]*use_expo_modules![ \t]*$/m.test(podfileContents)) {
+    return podfileContents.replace(
+      /^([ \t]*use_expo_modules![ \t]*)$/m,
+      `$1\n${block}`,
+    );
+  }
+  return `${podfileContents.trimEnd()}\n\n${block}\n`;
+}
+
 const IOS_SPM_SUBSPEC_PODFILE_MARKER = '# [outpost-spm-subspec-support]';
 
 function applyIosSpmSubspecSupportToPodfile(podfileContents) {
@@ -997,44 +1026,82 @@ function applyIosSpmSubspecSupportToPodfile(podfileContents) {
   const snippet = [
     '',
     IOS_SPM_SUBSPEC_PODFILE_MARKER,
-    '# When a pod declaring spm_dependency (e.g. OutpostTus) is consumed with different',
-    '# subspecs across the main app and iOS extensions, CocoaPods splits it into suffixed',
-    '# targets such as OutpostTus.default-Core-Transfers and OutpostTus-Core-Transfers.',
-    '# Expand exact pod names to every matching split target before RN post_install runs,',
-    '# and keep split targets in their per-target CONFIGURATION_BUILD_DIR so they do not',
-    '# collide on the shared OutpostTus.swiftmodule / OutpostTus.modulemap outputs.',
+    '# Keep SPM-backed pods (e.g. OutpostTusCore) in their per-target CONFIGURATION_BUILD_DIR',
+    '# so dependent pods find "${PODS_CONFIGURATION_BUILD_DIR}/<Pod>/<Pod>.modulemap" during',
+    '# Xcode archive builds, while still exposing SPM package modules via SWIFT_INCLUDE_PATHS.',
+    '# Also expand exact pod names to any split subspec targets before Expo post_install runs.',
     'if defined?(::SPMManager) && !::SPMManager.method_defined?(:outpost_orig_apply_on_post_install)',
     '  ::SPMManager.class_eval do',
     '    alias_method :outpost_orig_apply_on_post_install, :apply_on_post_install',
     '    def apply_on_post_install(installer)',
     '      project = installer.pods_project',
     '      expanded = {}',
-    '      split_targets = []',
+    '      spm_targets = []',
     '      @dependencies_by_pod.each do |pod_name, deps|',
     '        matching = project.targets.select { |t| t.name == pod_name || t.name.start_with?("#{pod_name}-", "#{pod_name}.") }',
     '        if matching.empty?',
     '          expanded[pod_name] = deps',
     '        else',
-    '          split_targets.concat(matching) if matching.length > 1',
+    '          spm_targets.concat(matching)',
     '          matching.each { |t| expanded[t.name] = deps }',
     '        end',
     '      end',
     '      @dependencies_by_pod = expanded',
     '      outpost_orig_apply_on_post_install(installer)',
-    '      split_names = split_targets.map(&:name)',
-    '      unless split_names.empty?',
+    '      spm_names = spm_targets.map(&:name).uniq',
+    '      unless spm_names.empty?',
     '        search_path = \'${SYMROOT}/${CONFIGURATION}${EFFECTIVE_PLATFORM_NAME}/\'',
+    '        transitive_dependents = spm_names.dup',
+    '        loop do',
+    '          added = false',
+    '          project.targets.each do |target|',
+    '            next if transitive_dependents.include?(target.name)',
+    '            if target.dependencies.any? { |dep| transitive_dependents.include?(dep.target&.name || dep.name) }',
+    '              transitive_dependents << target.name',
+    '              added = true',
+    '            end',
+    '          end',
+    '          break unless added',
+    '        end',
     '        project.targets.each do |target|',
-    '          is_split = split_names.include?(target.name)',
-    '          depends_on_split = target.dependencies.any? { |dep| split_names.include?(dep.target&.name || dep.name) }',
-    '          next unless is_split || depends_on_split',
+    '          is_spm_pod = spm_names.include?(target.name)',
+    '          depends_on_spm_pod = transitive_dependents.include?(target.name)',
+    '          next unless is_spm_pod || depends_on_spm_pod',
     '          target.build_configurations.each do |config|',
     '            settings = target.build_settings(config.name)',
-    '            settings.delete(\'CONFIGURATION_BUILD_DIR\') if is_split',
+    '            settings.delete(\'CONFIGURATION_BUILD_DIR\') if is_spm_pod',
     '            settings[\'SWIFT_INCLUDE_PATHS\'] ||= [\'$(inherited)\']',
     '            unless settings[\'SWIFT_INCLUDE_PATHS\'].include?(search_path)',
     '              settings[\'SWIFT_INCLUDE_PATHS\'].push(search_path)',
     '            end',
+    '          end',
+    '        end',
+    '        installer.aggregate_targets.each do |aggregate_target|',
+    '          needs_spm_search = aggregate_target.pod_targets.any? { |pt| transitive_dependents.include?(pt.name) }',
+    '          aggregate_target.xcconfigs.each do |config_name, config_file|',
+    '            changed = false',
+    '            %w[OTHER_CFLAGS OTHER_SWIFT_FLAGS].each do |key|',
+    '              value = config_file.attributes[key]',
+    '              next unless value',
+    '              updated = spm_names.reduce(value) do |acc, pod_name|',
+    '                acc.gsub(',
+    '                  "${PODS_CONFIGURATION_BUILD_DIR}/#{pod_name}.modulemap",',
+    '                  "${PODS_CONFIGURATION_BUILD_DIR}/#{pod_name}/#{pod_name}.modulemap"',
+    '                )',
+    '              end',
+    '              if updated != value',
+    '                config_file.attributes[key] = updated',
+    '                changed = true',
+    '              end',
+    '            end',
+    '            if needs_spm_search',
+    '              swift_paths = config_file.attributes[\'SWIFT_INCLUDE_PATHS\'] || \'$(inherited)\'',
+    '              unless swift_paths.include?(search_path)',
+    '                config_file.attributes[\'SWIFT_INCLUDE_PATHS\'] = "#{swift_paths} \\"#{search_path}\\""',
+    '                changed = true',
+    '              end',
+    '            end',
+    '            config_file.save_as(aggregate_target.xcconfig_path(config_name)) if changed',
     '          end',
     '        end',
     '      end',
@@ -1399,6 +1466,11 @@ function addIosExtensionTargetToXcodeProject(
     ) {
       entry.buildSettings.CODE_SIGN_ENTITLEMENTS = `"${ext.targetName}/${ext.targetName}.entitlements"`;
       entry.buildSettings.INFOPLIST_FILE = `"${ext.targetName}/Info.plist"`;
+      // Keep the app extension's Swift module name distinct from CocoaPods bridge
+      // modules (e.g. production's OutpostFileProvider.appex vs the OutpostFileProvider
+      // Expo pod) so its .swiftmodule in BUILT_PRODUCTS_DIR never shadows the pod
+      // when compiling ExpoModulesProvider.swift in the host app target.
+      entry.buildSettings.PRODUCT_MODULE_NAME = `"${ext.targetName}Appex"`;
       entry.buildSettings.SWIFT_VERSION = '5.0';
       entry.buildSettings.IPHONEOS_DEPLOYMENT_TARGET = '16.4';
       entry.buildSettings.TARGETED_DEVICE_FAMILY = '"1,2"';
@@ -1624,6 +1696,18 @@ function withOutpostIdentity(config, { identity, env = process.env }) {
     return modConfig;
   });
 
+  // Always declare the shared Core pods and SPM Podfile support in the main app target
+  // so Expo bridge pods resolve them locally even when extensions/helper targets are disabled.
+  nextConfig = withPodfile(nextConfig, (modConfig) => {
+    modConfig.modResults.contents = applyIosSharedCorePodsToPodfile(
+      modConfig.modResults.contents,
+    );
+    modConfig.modResults.contents = applyIosSpmSubspecSupportToPodfile(
+      modConfig.modResults.contents,
+    );
+    return modConfig;
+  });
+
   const helper = buildIosHelperTargetConfig(identity);
   if (helper) {
     nextConfig = withDangerousMod(nextConfig, [
@@ -1758,6 +1842,7 @@ module.exports = {
   IOS_NOTIFICATION_FILTERING_ENTITLEMENT,
   IOS_NOTIFICATION_FILTERING_SWIFT_FLAG,
   IOS_NOTIFICATION_SERVICE_PODFILE_MARKER,
+  IOS_SHARED_CORE_PODS_MARKER,
   IOS_SHARE_EXTENSION_PODFILE_MARKER,
   IOS_SPM_SUBSPEC_PODFILE_MARKER,
   addIosExtensionTargetToXcodeProject,
@@ -1770,6 +1855,7 @@ module.exports = {
   applyIosIdentityEntitlements,
   applyIosIdentityInfoPlist,
   applyIosNotificationServicePodfileTarget,
+  applyIosSharedCorePodsToPodfile,
   applyIosSpmSubspecSupportToPodfile,
   buildEnabledIosExtensionTargetConfigs,
   buildIosExtensionTargetConfig,

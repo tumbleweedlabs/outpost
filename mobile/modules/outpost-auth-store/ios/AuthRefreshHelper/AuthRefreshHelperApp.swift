@@ -1,5 +1,9 @@
 import Foundation
+#if canImport(OutpostAuthStoreCore)
+import OutpostAuthStoreCore
+#else
 import OutpostAuthStore
+#endif
 import UIKit
 
 /// Test-only iOS helper target wired directly to `OutpostAuthStore/Core`

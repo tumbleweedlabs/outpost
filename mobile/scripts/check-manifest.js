@@ -1204,14 +1204,14 @@ async function validateEvaluatedVariant(mobileRoot, manifest, variant) {
       if (
         !podfileResult ||
         !podfileResult.contents.includes(`target '${ext.targetName}' do`) ||
-        !podfileResult.contents.includes("pod 'OutpostAuthStore/Core'")
+        !podfileResult.contents.includes("pod 'OutpostAuthStoreCore'")
       ) {
         errors.push(
-          `${variant} ios.podfile mod must add target ${ext.targetName} linked against OutpostAuthStore/Core`,
+          `${variant} ios.podfile mod must add target ${ext.targetName} linked against OutpostAuthStoreCore`,
         );
       }
       if (ext.extensionKey === 'shareExtension' && podfileResult) {
-        for (const requiredPod of ["pod 'OutpostTus/Core'", "pod 'OutpostTus/Transfers'", "pod 'OutpostShare/Core'"]) {
+        for (const requiredPod of ["pod 'OutpostTusCore'", "pod 'OutpostShare/Core'"]) {
           if (!podfileResult.contents.includes(requiredPod)) {
             errors.push(`${variant} ios.podfile mod must link ${requiredPod} into ${ext.targetName}`);
           }
@@ -1219,9 +1219,8 @@ async function validateEvaluatedVariant(mobileRoot, manifest, variant) {
       }
       if (ext.extensionKey === 'fileProviderExtension' && podfileResult) {
         for (const requiredPod of [
-          "pod 'OutpostTus/Core'",
-          "pod 'OutpostTus/Transfers'",
-          "pod 'OutpostFileProvider/Core'",
+          "pod 'OutpostTusCore'",
+          "pod 'OutpostFileProviderCore'",
         ]) {
           if (!podfileResult.contents.includes(requiredPod)) {
             errors.push(`${variant} ios.podfile mod must link ${requiredPod} into ${ext.targetName}`);
