@@ -17,8 +17,12 @@ import {
 import {
   checkPrebuiltManifests,
   parsePlistXml,
+  validateAndroidAabEmbeddedConfigEntries,
   validateAndroidDocumentsProviderModuleManifestXml,
   validateAndroidShareModuleManifestXml,
+  validateEmbeddedAppConfig,
+  validateEmbeddedAppConfigFile,
+  validateIosArchivedAppBundle,
   validatePrebuiltAndroidDir,
   validatePrebuiltAndroidManifestXml,
   validatePrebuiltIosDir,
@@ -1608,6 +1612,349 @@ describe('mobile/scripts/check-prebuilt-manifest.mjs', () => {
         identity,
       });
       expect(inPlaceTrue.some((e) => e.includes('LSSupportsOpeningDocumentsInPlace'))).toBe(true);
+    });
+  });
+
+  describe('embedded app.config validation & release-script APP_VARIANT export (#1461)', () => {
+    function buildValidEmbeddedAppConfig(variant: 'production' | 'development') {
+      const identity = resolveIdentity(manifest, variant, {});
+      return {
+        name: identity.displayName,
+        slug: 'outpost',
+        scheme: identity.oauth.scheme,
+        ios: {
+          bundleIdentifier: identity.ios.bundleIdentifier,
+        },
+        android: {
+          package: identity.android.applicationId,
+        },
+        extra: {
+          outpostIdentity: identity,
+        },
+      };
+    }
+
+    it('accepts valid embedded app.config for iOS and Android in production and development', () => {
+      for (const variant of ['production', 'development'] as const) {
+        const identity = resolveIdentity(manifest, variant, {});
+        const raw = JSON.stringify(buildValidEmbeddedAppConfig(variant));
+
+        expect(
+          validateEmbeddedAppConfig(raw, {
+            identity,
+            platform: 'ios',
+            hostAppId: identity.ios.bundleIdentifier,
+            hostIdentityVariant: variant,
+          }),
+        ).toEqual([]);
+
+        expect(
+          validateEmbeddedAppConfig(raw, {
+            identity,
+            platform: 'android',
+            hostAppId: identity.android.applicationId,
+          }),
+        ).toEqual([]);
+      }
+    });
+
+    it('rejects dev-in-prod cross-variant embedded app.config on both iOS and Android', () => {
+      const prodIdentity = resolveIdentity(manifest, 'production', {});
+      const devEmbeddedRaw = JSON.stringify(buildValidEmbeddedAppConfig('development'));
+
+      const iosErrors = validateEmbeddedAppConfig(devEmbeddedRaw, {
+        identity: prodIdentity,
+        platform: 'ios',
+        hostAppId: prodIdentity.ios.bundleIdentifier,
+        hostIdentityVariant: 'production',
+      });
+      expect(iosErrors.some((e) => e.includes('variant'))).toBe(true);
+      expect(iosErrors.some((e) => e.includes('ios.bundleIdentifier'))).toBe(true);
+      expect(iosErrors.some((e) => e.includes('ios.appGroup'))).toBe(true);
+      expect(iosErrors.some((e) => e.includes('android.applicationId'))).toBe(true);
+      expect(iosErrors.some((e) => e.includes('oauth.scheme'))).toBe(true);
+      expect(iosErrors.some((e) => e.includes('oauth.redirectUri'))).toBe(true);
+
+      const androidErrors = validateEmbeddedAppConfig(devEmbeddedRaw, {
+        identity: prodIdentity,
+        platform: 'android',
+        hostAppId: prodIdentity.android.applicationId,
+      });
+      expect(androidErrors.some((e) => e.includes('variant'))).toBe(true);
+      expect(androidErrors.some((e) => e.includes('android.applicationId'))).toBe(true);
+      expect(androidErrors.some((e) => e.includes('oauth.redirectUri'))).toBe(true);
+    });
+
+    it('rejects host native app ID or host identity variant mismatches', () => {
+      const prodIdentity = resolveIdentity(manifest, 'production', {});
+      const prodEmbeddedRaw = JSON.stringify(buildValidEmbeddedAppConfig('production'));
+
+      const iosHostMismatch = validateEmbeddedAppConfig(prodEmbeddedRaw, {
+        identity: prodIdentity,
+        platform: 'ios',
+        hostAppId: 'com.tumbleweedlabs.outpost.dev',
+        hostIdentityVariant: 'development',
+      });
+      expect(iosHostMismatch.some((e) => e.includes('host'))).toBe(true);
+      expect(iosHostMismatch.some((e) => e.includes('OutpostIdentityVariant'))).toBe(true);
+
+      const androidHostMismatch = validateEmbeddedAppConfig(prodEmbeddedRaw, {
+        identity: prodIdentity,
+        platform: 'android',
+        hostAppId: 'com.tumbleweedlabs.outpost.dev',
+      });
+      expect(androidHostMismatch.some((e) => e.includes('host'))).toBe(true);
+    });
+
+    it('rejects missing, unreadable, malformed, ambiguous, or incomplete embedded app.config fixtures for both iOS and Android via validator and CLI', () => {
+      const prodIdentity = resolveIdentity(manifest, 'production', {});
+      const tmp = makeTempDir('outpost-embedded-cfg-');
+
+      for (const platform of ['ios', 'android'] as const) {
+        const hostAppId =
+          platform === 'ios'
+            ? prodIdentity.ios.bundleIdentifier
+            : prodIdentity.android.applicationId;
+
+        const missingErrors = validateEmbeddedAppConfigFile({
+          embeddedConfigPath: path.join(tmp, `missing-${platform}`, 'app.config'),
+          identity: prodIdentity,
+          platform,
+          hostAppId,
+        });
+        expect(missingErrors.some((e) => /not found|missing/i.test(e))).toBe(true);
+
+        // Unreadable (directory where a regular file is expected)
+        const dirPath = path.join(tmp, `dir-${platform}`);
+        fs.mkdirSync(dirPath, { recursive: true });
+        const unreadableErrors = validateEmbeddedAppConfigFile({
+          embeddedConfigPath: dirPath,
+          identity: prodIdentity,
+          platform,
+          hostAppId,
+        });
+        expect(unreadableErrors.some((e) => /regular file|read/i.test(e))).toBe(true);
+
+        const malformedPath = path.join(tmp, `malformed-${platform}.config`);
+        fs.writeFileSync(malformedPath, '{not-valid-json');
+        const malformedErrors = validateEmbeddedAppConfigFile({
+          embeddedConfigPath: malformedPath,
+          identity: prodIdentity,
+          platform,
+          hostAppId,
+        });
+        expect(malformedErrors.some((e) => /parse|malformed|json/i.test(e))).toBe(true);
+
+        const incompletePath = path.join(tmp, `incomplete-${platform}.config`);
+        fs.writeFileSync(incompletePath, JSON.stringify({ name: 'Outpost', extra: {} }));
+        const incompleteErrors = validateEmbeddedAppConfigFile({
+          embeddedConfigPath: incompletePath,
+          identity: prodIdentity,
+          platform,
+          hostAppId,
+        });
+        expect(incompleteErrors.some((e) => e.includes('outpostIdentity'))).toBe(true);
+      }
+
+      // iOS archived .app bundle layout: missing (0), valid (1), and ambiguous (2) EXConstants.bundle/app.config
+      const emptyApp = path.join(tmp, 'Empty.app');
+      fs.mkdirSync(emptyApp, { recursive: true });
+      expect(
+        validateIosArchivedAppBundle({
+          appBundlePath: emptyApp,
+          identity: prodIdentity,
+          hostAppId: prodIdentity.ios.bundleIdentifier,
+          hostIdentityVariant: 'production',
+        }).some((e) => /missing/i.test(e)),
+      ).toBe(true);
+
+      const validApp = path.join(tmp, 'Outpost.app');
+      const primaryBundle = path.join(validApp, 'EXConstants.bundle');
+      fs.mkdirSync(primaryBundle, { recursive: true });
+      fs.writeFileSync(
+        path.join(primaryBundle, 'app.config'),
+        JSON.stringify(buildValidEmbeddedAppConfig('production')),
+      );
+      const cliIosBundlePass = spawnSync(
+        process.execPath,
+        [
+          SCRIPT_PATH,
+          '--platform',
+          'ios',
+          '--variant',
+          'production',
+          '--ios-app-bundle',
+          validApp,
+          '--host-app-id',
+          'com.tumbleweedlabs.outpost',
+          '--host-variant',
+          'production',
+        ],
+        { encoding: 'utf8' },
+      );
+      expect(cliIosBundlePass.status).toBe(0);
+
+      // Add a second EXConstants.bundle/app.config -> ambiguous failure
+      const dupBundle = path.join(validApp, 'Frameworks', 'EXConstants.framework', 'EXConstants.bundle');
+      fs.mkdirSync(dupBundle, { recursive: true });
+      fs.writeFileSync(
+        path.join(dupBundle, 'app.config'),
+        JSON.stringify(buildValidEmbeddedAppConfig('production')),
+      );
+      const cliIosBundleAmbiguous = spawnSync(
+        process.execPath,
+        [
+          SCRIPT_PATH,
+          '--platform',
+          'ios',
+          '--variant',
+          'production',
+          '--ios-app-bundle',
+          validApp,
+          '--host-app-id',
+          'com.tumbleweedlabs.outpost',
+          '--host-variant',
+          'production',
+        ],
+        { encoding: 'utf8' },
+      );
+      expect(cliIosBundleAmbiguous.status).toBe(1);
+      expect(cliIosBundleAmbiguous.stderr).toMatch(/ambiguous/i);
+
+      // Android .aab entry layout: missing, ambiguous, and valid
+      expect(
+        validateAndroidAabEmbeddedConfigEntries({
+          entries: ['base/manifest/AndroidManifest.xml'],
+          identity: prodIdentity,
+          hostAppId: prodIdentity.android.applicationId,
+        }).some((e) => /missing/i.test(e)),
+      ).toBe(true);
+
+      expect(
+        validateAndroidAabEmbeddedConfigEntries({
+          entries: ['base/assets/app.config', 'feature/assets/app.config'],
+          identity: prodIdentity,
+          hostAppId: prodIdentity.android.applicationId,
+        }).some((e) => /ambiguous/i.test(e)),
+      ).toBe(true);
+
+      const validPath = path.join(tmp, 'app.config');
+      fs.writeFileSync(validPath, JSON.stringify(buildValidEmbeddedAppConfig('production')));
+      expect(
+        validateAndroidAabEmbeddedConfigEntries({
+          entries: ['base/manifest/AndroidManifest.xml', 'base/assets/app.config'],
+          embeddedConfigPath: validPath,
+          identity: prodIdentity,
+          hostAppId: prodIdentity.android.applicationId,
+        }),
+      ).toEqual([]);
+
+      const devPath = path.join(tmp, 'dev-app.config');
+      fs.writeFileSync(devPath, JSON.stringify(buildValidEmbeddedAppConfig('development')));
+      const cliFail = spawnSync(
+        process.execPath,
+        [
+          SCRIPT_PATH,
+          '--platform',
+          'android',
+          '--variant',
+          'production',
+          '--embedded-config',
+          devPath,
+          '--host-app-id',
+          'com.tumbleweedlabs.outpost',
+        ],
+        { encoding: 'utf8' },
+      );
+      expect(cliFail.status).toBe(1);
+      expect(cliFail.stderr).toContain('com.tumbleweedlabs.outpost.dev');
+    });
+
+    it('exports APP_VARIANT=production by default to child processes and honors explicit overrides in release scripts', () => {
+      const tmp = makeTempDir('outpost-release-env-');
+      const shimBin = path.join(tmp, 'bin');
+      fs.mkdirSync(shimBin, { recursive: true });
+      const logFile = path.join(tmp, 'child-env.log');
+      const nodeShim = path.join(shimBin, 'node');
+      fs.writeFileSync(
+        nodeShim,
+        `#!/usr/bin/env bash
+for arg in "$@"; do
+  if [[ "$arg" == *compute-build-number.mjs ]]; then
+    printf 'APP_VARIANT=%s\\n' "\${APP_VARIANT-<unset>}" > ${JSON.stringify(logFile)}
+    exit 99
+  fi
+done
+exec ${JSON.stringify(process.execPath)} "$@"
+`,
+        { mode: 0o755 },
+      );
+
+      const runChildVariantCheck = (scriptName: 'release-ios.sh' | 'release-android.sh', envOverride?: string) => {
+        if (fs.existsSync(logFile)) {
+          fs.unlinkSync(logFile);
+        }
+        const env: NodeJS.ProcessEnv = {
+          ...process.env,
+          PATH: `${shimBin}:${process.env.PATH ?? ''}`,
+        };
+        if (envOverride === undefined) {
+          delete env.APP_VARIANT;
+        } else {
+          env.APP_VARIANT = envOverride;
+        }
+        const res = spawnSync(
+          'bash',
+          [path.join(MOBILE_ROOT, 'scripts', scriptName), '--preflight-only', '--skip-prebuild'],
+          { encoding: 'utf8', env },
+        );
+        expect(res.status).toBe(99);
+        expect(fs.existsSync(logFile)).toBe(true);
+        return fs.readFileSync(logFile, 'utf8').trim();
+      };
+
+      expect(runChildVariantCheck('release-android.sh')).toBe('APP_VARIANT=production');
+      expect(runChildVariantCheck('release-android.sh', 'development')).toBe(
+        'APP_VARIANT=development',
+      );
+
+      const iosScript = fs.readFileSync(path.join(MOBILE_ROOT, 'scripts', 'release-ios.sh'), 'utf8');
+      const iosScriptCode = iosScript
+        .split('\n')
+        .filter((line) => !line.trimStart().startsWith('#'))
+        .join('\n');
+      const exportMatch = iosScriptCode.match(/^export APP_VARIANT=.*$/m);
+      expect(exportMatch).not.toBeNull();
+      const exportIdx = exportMatch!.index!;
+      expect(exportIdx).toBeLessThan(iosScriptCode.indexOf('compute-build-number.mjs'));
+      expect(exportIdx).toBeLessThan(iosScriptCode.indexOf('expo prebuild'));
+      expect(exportIdx).toBeLessThan(iosScriptCode.indexOf('pod install'));
+      expect(exportIdx).toBeLessThan(iosScriptCode.indexOf('xcodebuild archive'));
+
+      if (process.platform === 'darwin') {
+        expect(runChildVariantCheck('release-ios.sh')).toBe('APP_VARIANT=production');
+        expect(runChildVariantCheck('release-ios.sh', 'development')).toBe(
+          'APP_VARIANT=development',
+        );
+      } else {
+        const defaultEnv: NodeJS.ProcessEnv = { ...process.env, PATH: process.env.PATH ?? '' };
+        delete defaultEnv.APP_VARIANT;
+        const defaultRun = spawnSync(
+          'bash',
+          ['-c', `${exportMatch![0]}; env | grep '^APP_VARIANT='`],
+          { encoding: 'utf8', env: defaultEnv },
+        );
+        expect(defaultRun.status).toBe(0);
+        expect(defaultRun.stdout.trim()).toBe('APP_VARIANT=production');
+
+        const overrideRun = spawnSync(
+          'bash',
+          ['-c', `${exportMatch![0]}; env | grep '^APP_VARIANT='`],
+          { encoding: 'utf8', env: { ...defaultEnv, APP_VARIANT: 'development' } },
+        );
+        expect(overrideRun.status).toBe(0);
+        expect(overrideRun.stdout.trim()).toBe('APP_VARIANT=development');
+      }
     });
   });
 });

@@ -18,7 +18,6 @@ import {
 } from '../auth/wipe';
 import type {
   AppTooOldDetails,
-  OutpostRuntimeIdentity,
   RefreshTokenResult,
   TerminalWipeEvent,
   TerminalWipeReason,
@@ -1354,20 +1353,19 @@ async function runHeadlessBackgroundMailSend(
       return BACKGROUND_TASK_RESULT.Success;
     }
 
-    const [{ default: Constants }, { createNativeAuthStoreBridge, isNativeOutpostAuthStoreAvailable }] =
-      await Promise.all([
-        import('expo-constants'),
-        import('../../modules/outpost-auth-store/src'),
-      ]);
+    // Load native-dependent modules lazily via require() so pure-Node integration
+    // tests can import `src/queue` without Expo native bindings, while Jest CJS
+    // unit tests execute headless wakeups without needing --experimental-vm-modules.
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const { getRuntimeIosAppGroup } = require('../core/runtime-identity') as typeof import('../core/runtime-identity');
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const { createNativeAuthStoreBridge, isNativeOutpostAuthStoreAvailable } = require('../../modules/outpost-auth-store/src') as typeof import('../../modules/outpost-auth-store/src');
 
     if (isForeground() || !isNativeOutpostAuthStoreAvailable()) {
       return BACKGROUND_TASK_RESULT.Success;
     }
 
-    const identity = Constants.expoConfig?.extra?.outpostIdentity as
-      | OutpostRuntimeIdentity
-      | undefined;
-    const roots = await getDefaultExpoStorageRoots({ appGroup: identity?.ios?.appGroup });
+    const roots = await getDefaultExpoStorageRoots({ appGroup: getRuntimeIosAppGroup() });
     const filesystem = createExpoStorageFilesystem();
     const textFiles = createExpoTextFileStore();
 
@@ -1978,20 +1976,19 @@ async function runHeadlessPushNewMailWake(
       return BACKGROUND_TASK_RESULT.Success;
     }
 
-    const [{ default: Constants }, { createNativeAuthStoreBridge, isNativeOutpostAuthStoreAvailable }] =
-      await Promise.all([
-        import('expo-constants'),
-        import('../../modules/outpost-auth-store/src'),
-      ]);
+    // Load native-dependent modules lazily via require() so pure-Node integration
+    // tests can import `src/queue` without Expo native bindings, while Jest CJS
+    // unit tests execute headless wakeups without needing --experimental-vm-modules.
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const { getRuntimeIosAppGroup } = require('../core/runtime-identity') as typeof import('../core/runtime-identity');
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const { createNativeAuthStoreBridge, isNativeOutpostAuthStoreAvailable } = require('../../modules/outpost-auth-store/src') as typeof import('../../modules/outpost-auth-store/src');
 
     if (isForeground() || !isNativeOutpostAuthStoreAvailable()) {
       return BACKGROUND_TASK_RESULT.Success;
     }
 
-    const identity = Constants.expoConfig?.extra?.outpostIdentity as
-      | OutpostRuntimeIdentity
-      | undefined;
-    const roots = await getDefaultExpoStorageRoots({ appGroup: identity?.ios?.appGroup });
+    const roots = await getDefaultExpoStorageRoots({ appGroup: getRuntimeIosAppGroup() });
     const filesystem = createExpoStorageFilesystem();
     const textFiles = createExpoTextFileStore();
 

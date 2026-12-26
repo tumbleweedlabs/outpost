@@ -103,7 +103,7 @@ if ((PREFLIGHT_ONLY == 0)); then
   require_cmd openssl
 fi
 
-APP_VARIANT="${APP_VARIANT:-production}"
+export APP_VARIANT="${APP_VARIANT:-production}"
 OUTPOST_REQUIRE_TEAM_ID="${OUTPOST_REQUIRE_TEAM_ID:-1}"
 
 if [[ -n "${OUTPOST_MOBILE_VERSION:-}" ]]; then
@@ -365,6 +365,45 @@ xcodebuild archive \
   DEVELOPMENT_TEAM="$TEAM_ID" \
   MARKETING_VERSION="$IOS_MARKETING_VERSION" \
   CURRENT_PROJECT_VERSION="$BUILD_NUMBER"
+
+# Verify the archived app bundle's native Info.plist identity and embedded
+# EXConstants.bundle/app.config before -exportArchive (including --dry-run).
+# Note: automatic dev signing on the pre-export .xcarchive is allowed until
+# -exportArchive re-signs for distribution, so aps-environment is NOT checked here.
+ARCHIVED_APPS=()
+while IFS= read -r app_dir; do
+  [[ -n "$app_dir" ]] && ARCHIVED_APPS+=("$app_dir")
+done < <(find "$ARCHIVE_PATH/Products/Applications" -maxdepth 1 -type d -name '*.app' | sort)
+if ((${#ARCHIVED_APPS[@]} != 1)); then
+  printf 'release-ios.sh: expected exactly 1 archived .app under %s/Products/Applications, found %d\n' \
+    "$ARCHIVE_PATH" "${#ARCHIVED_APPS[@]}" >&2
+  exit 1
+fi
+ARCHIVED_APP="${ARCHIVED_APPS[0]}"
+ARCHIVED_INFO_PLIST="$ARCHIVED_APP/Info.plist"
+if [[ ! -f "$ARCHIVED_INFO_PLIST" ]]; then
+  printf 'release-ios.sh: archived app is missing Info.plist at %s\n' "$ARCHIVED_INFO_PLIST" >&2
+  exit 1
+fi
+ARCHIVED_BUNDLE_ID="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$ARCHIVED_INFO_PLIST" 2>/dev/null || true)"
+ARCHIVED_IDENTITY_VARIANT="$(/usr/libexec/PlistBuddy -c 'Print :OutpostIdentityVariant' "$ARCHIVED_INFO_PLIST" 2>/dev/null || true)"
+if [[ "$ARCHIVED_BUNDLE_ID" != "$APP_BUNDLE_ID" ]]; then
+  printf 'release-ios.sh: archived Info.plist CFBundleIdentifier mismatch (got "%s", expected "%s")\n' \
+    "$ARCHIVED_BUNDLE_ID" "$APP_BUNDLE_ID" >&2
+  exit 1
+fi
+if [[ "$ARCHIVED_IDENTITY_VARIANT" != "$APP_VARIANT" ]]; then
+  printf 'release-ios.sh: archived Info.plist OutpostIdentityVariant mismatch (got "%s", expected "%s")\n' \
+    "$ARCHIVED_IDENTITY_VARIANT" "$APP_VARIANT" >&2
+  exit 1
+fi
+
+node "$MOBILE_DIR/scripts/check-prebuilt-manifest.mjs" \
+  --platform ios \
+  --variant "$APP_VARIANT" \
+  --ios-app-bundle "$ARCHIVED_APP" \
+  --host-app-id "$ARCHIVED_BUNDLE_ID" \
+  --host-variant "$ARCHIVED_IDENTITY_VARIANT"
 
 if ((${#ENABLED_EXTENSIONS[@]} > 0)); then
   for ext_name in "${ENABLED_EXTENSIONS[@]}"; do

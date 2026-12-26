@@ -5,6 +5,7 @@ import path from 'node:path';
 import { createOutpostClient } from '@outpost/api-client';
 import { focusManager, onlineManager, QueryClient, useQuery, useQueryClient } from '@tanstack/react-query';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react-native';
+import * as Application from 'expo-application';
 import React, { useEffect } from 'react';
 import { Appearance, AppState, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
@@ -1635,6 +1636,9 @@ describe('Live RootProviders wiring & AuthGate (#1047)', () => {
   });
 
   it('wires push-manager, cold/warm tap-router, ForegroundPushBanner, OS badge sync, local-reminders seam, and full push sign-out wipe (#1182)', async () => {
+    const mutableApp = Application as { applicationId: string | null };
+    const prevAppId = mutableApp.applicationId;
+    mutableApp.applicationId = 'com.tumbleweedlabs.outpost';
     const tempDir = await mkdtemp(path.join(tmpdir(), 'outpost-push-wire-'));
     const queryClient = new QueryClient({
       defaultOptions: { queries: { retry: false, gcTime: 0 } },
@@ -2029,6 +2033,7 @@ describe('Live RootProviders wiring & AuthGate (#1047)', () => {
       unsubOpen();
       resetLinkRouter();
       queryClient.clear();
+      mutableApp.applicationId = prevAppId;
       await rm(tempDir, { recursive: true, force: true });
     }
   });
@@ -4116,6 +4121,233 @@ describe('Storm-free foreground resume, 6-App sign-in hydration, and Low Power M
       );
     } finally {
       await view.unmount();
+      await rm(tempDir, { recursive: true, force: true, maxRetries: 3 });
+    }
+  });
+
+  it('wires pushManager to backgroundApiClient so a POST /api/v1/push/mobile/devices 502 keeps Instance reachability online with zero reconnect loop (#1461)', async () => {
+    const mutableApp = Application as { applicationId: string | null };
+    const prevAppId = mutableApp.applicationId;
+    mutableApp.applicationId = 'com.tumbleweedlabs.outpost';
+    const tempDir = await mkdtemp(path.join(tmpdir(), 'outpost-push-bg-502-'));
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false, gcTime: 0 } },
+    });
+    const fakeLifecycle = createFakeForegroundSource('foreground');
+
+    try {
+      const roots = {
+        persistentBaseDir: path.join(tempDir, 'persistent'),
+        cacheBaseDir: path.join(tempDir, 'cache'),
+        handoffBaseDir: path.join(tempDir, 'handoff'),
+      };
+      const driver = createNodeSqliteDriver();
+      const filesystem = createNodeStorageFilesystem();
+      const textFileStore = createNodeTextFileStore();
+      const binaryFileStore = createNodeBinaryFileStore();
+
+      await createSessionMetadataStore(roots, textFileStore).write({
+        instanceUrl: 'https://outpost.example.test',
+        familyId: 'oaf_push_502',
+        userId: 'usr_push_502',
+        email: 'maya@example.test',
+        displayName: 'Maya Lin',
+        isAdmin: false,
+      });
+
+      const bridge = createMemoryAuthStoreBridge({
+        initialRecord: {
+          instanceUrl: 'https://outpost.example.test',
+          clientId: 'outpost-mobile',
+          familyId: 'oaf_push_502',
+          refreshToken: 'ref_502',
+          accessToken: 'acc_502',
+          accessExpiresAt: new Date(Date.now() + 60 * 60_000).toISOString(),
+          pendingAttemptId: null,
+        },
+        initialInstallMarker: true,
+      });
+
+      const pushBridge = createMemoryOutpostPushBridge({
+        initialTokenInfo: {
+          platform: 'ios',
+          token: 'apns-token-502',
+          apnsEnvironment: 'production',
+        },
+      });
+
+      let pushPostCount = 0;
+      const fetchImpl = jest.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url =
+          typeof input === 'string'
+            ? input
+            : input instanceof URL
+              ? input.toString()
+              : input.url;
+        const method =
+          init?.method ??
+          (typeof input === 'object' && 'method' in input ? input.method : 'GET');
+
+        if (url.endsWith('/api/v1/meta')) {
+          return new Response(
+            JSON.stringify({
+              server_version: '1.0.5',
+              mobile_protocol_revision: 1,
+              min_mobile_protocol_revision: 1,
+              capabilities: ['mobile_oauth', 'mobile_push'],
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          );
+        }
+        if (url.endsWith('/api/v1/me/capabilities')) {
+          return new Response(
+            JSON.stringify({
+              capabilities: ['mobile_oauth', 'mobile_push'],
+              features: { mobile_push: true },
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          );
+        }
+        if (url.endsWith('/api/v1/me')) {
+          return new Response(
+            JSON.stringify({
+              id: 'usr_push_502',
+              email: 'maya@example.test',
+              username: 'maya',
+              display_name: 'Maya Lin',
+              is_admin: false,
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          );
+        }
+        if (url.endsWith('/api/v1/push/devices') && method === 'GET') {
+          return new Response(
+            JSON.stringify({
+              items: [],
+              mobile_push_enabled: true,
+              mobile_push_revoked: false,
+              web_push_enabled: false,
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          );
+        }
+        if (url.endsWith('/api/v1/push/mobile/devices') && method === 'POST') {
+          pushPostCount += 1;
+          return new Response(
+            JSON.stringify({ code: 'relay_unavailable', title: 'Push relay unavailable' }),
+            { status: 502, headers: { 'Content-Type': 'application/json' } },
+          );
+        }
+        if (url.includes('/api/v1/sync/changes')) {
+          return new Response(JSON.stringify({ changes: [], next_cursor: '1', has_more: false }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          });
+        }
+        return new Response(JSON.stringify({}), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }) as unknown as typeof fetch;
+
+      const captured: {
+        reachability: InstanceReachabilityState | null;
+        apiClient: ReturnType<typeof useOutpostApiClient>;
+        runtime: ReturnType<typeof useOptionalMobileRuntime>;
+      } = {
+        reachability: null,
+        apiClient: null,
+        runtime: null,
+      };
+      const seenStatuses: string[] = [];
+
+      function ReachabilityProbe() {
+        const reachability = useInstanceReachability();
+        const apiClient = useOutpostApiClient();
+        const runtime = useOptionalMobileRuntime();
+        captured.reachability = reachability;
+        captured.apiClient = apiClient;
+        captured.runtime = runtime;
+        seenStatuses.push(reachability.status);
+        return <Text testID="push-502-probe">{reachability.status}</Text>;
+      }
+
+      const view = await render(
+        <SafeAreaProvider initialMetrics={initialMetrics}>
+          <RootProviders
+            queryClient={queryClient}
+            foregroundLifecycleSource={fakeLifecycle.source}
+            enableLiveRuntime
+            liveRuntime={{
+              authBridge: bridge,
+              storageRoots: roots,
+              sqliteDriver: driver,
+              filesystem,
+              textFileStore,
+              binaryFileStore,
+              fetchImpl,
+              pushBridge,
+              notificationsAdapter: {
+                getPermissionsAsync: async () => ({
+                  granted: true,
+                  status: 'granted',
+                  canAskAgain: true,
+                }),
+                requestPermissionsAsync: async () => ({
+                  granted: true,
+                  status: 'granted',
+                  canAskAgain: true,
+                }),
+                scheduleNotificationAsync: async (req) => req.identifier,
+                cancelScheduledNotificationAsync: async () => undefined,
+                cancelAllScheduledNotificationsAsync: async () => undefined,
+                dismissAllNotificationsAsync: async () => undefined,
+              },
+              enableNetworkListener: false,
+              enableBackgroundMailTask: false,
+              enableBadgeSync: false,
+              enableSignInHydration: false,
+              enableContactsPrefetch: false,
+              enableNotesPrefetch: false,
+            }}
+          >
+            <ReachabilityProbe />
+          </RootProviders>
+        </SafeAreaProvider>,
+      );
+
+      try {
+        // Wait for pushManager's 502 check-in to settle completely before sending foreground GET.
+        await waitFor(
+          () => {
+            expect(pushPostCount).toBe(1);
+            expect(captured.reachability?.status).toBe('online');
+            expect(captured.apiClient).not.toBeNull();
+            expect(captured.runtime?.pushManager?.getSnapshot().lastError).toBe(
+              'Push registration failed (502)',
+            );
+          },
+          { timeout: 4000 },
+        );
+
+        // Trigger an unrelated foreground 200 via apiClient and confirm no retry loop fires.
+        await act(async () => {
+          const meRes = await captured.apiClient!.GET('/api/v1/me');
+          expect(meRes.response.status).toBe(200);
+          await Promise.resolve();
+          await Promise.resolve();
+        });
+
+        expect(pushPostCount).toBe(1);
+        expect(captured.reachability?.status).toBe('online');
+        expect(seenStatuses).not.toContain('reconnecting');
+        expect(seenStatuses).not.toContain('offline');
+      } finally {
+        await view.unmount();
+      }
+    } finally {
+      mutableApp.applicationId = prevAppId;
+      queryClient.clear();
       await rm(tempDir, { recursive: true, force: true, maxRetries: 3 });
     }
   });
