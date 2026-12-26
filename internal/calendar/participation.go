@@ -45,6 +45,341 @@ func Participation(raw, address string) string {
 	return ParticipationForOccurrence(raw, address, "")
 }
 
+// NormalizeRecurrenceID normalizes a RECURRENCE-ID occurrence key into its
+// canonical UTC RFC3339 (or YYYY-MM-DD all-day) representation.
+func NormalizeRecurrenceID(recurrenceID string) string {
+	return utcInstant(strings.TrimSpace(recurrenceID))
+}
+
+// IsSyncedReceivedInvitation reports whether raw is a Received Invitation for
+// the synced Calendar's account address: someone other than accountAddress is
+// the ORGANIZER and accountAddress is listed as an ATTENDEE. Solo events and
+// Sent Invitations organized by accountAddress return false.
+func IsSyncedReceivedInvitation(raw, accountAddress string) bool {
+	if strings.TrimSpace(accountAddress) == "" {
+		return false
+	}
+	cal, err := decodeCalendar(raw)
+	if err != nil {
+		return false
+	}
+	comp := componentForOccurrence(cal, "")
+	if comp == nil {
+		return false
+	}
+	org := componentOrganizer(comp)
+	if org == "" || AttendeeKey(org) == AttendeeKey(accountAddress) {
+		return false
+	}
+	if componentParticipation(comp, accountAddress) != "" {
+		return true
+	}
+	return anyVEventParticipation(raw, accountAddress) != ""
+}
+
+// IsSyncedReceivedInvitationForOccurrence reports whether the named occurrence
+// (falling back to the master) is a Received Invitation for the synced
+// Calendar's account address.
+func IsSyncedReceivedInvitationForOccurrence(raw, accountAddress, recurrenceID string) bool {
+	if strings.TrimSpace(accountAddress) == "" {
+		return false
+	}
+	cal, err := decodeCalendar(raw)
+	if err != nil {
+		return false
+	}
+	comp := componentForOccurrence(cal, recurrenceID)
+	if comp == nil {
+		return false
+	}
+	org := componentOrganizer(comp)
+	if org == "" {
+		if master := componentForOccurrence(cal, ""); master != nil {
+			org = componentOrganizer(master)
+		}
+	}
+	if org == "" || AttendeeKey(org) == AttendeeKey(accountAddress) {
+		return false
+	}
+	return componentParticipation(comp, accountAddress) != ""
+}
+
+// IsEventCancelled reports whether the master (or single) VEVENT in raw has
+// STATUS:CANCELLED.
+func IsEventCancelled(raw string) bool {
+	cal, err := decodeCalendar(raw)
+	if err != nil {
+		return false
+	}
+	comp := componentForOccurrence(cal, "")
+	if comp == nil {
+		return false
+	}
+	status, _ := comp.Props.Text(ical.PropStatus)
+	return strings.EqualFold(strings.TrimSpace(status), "CANCELLED")
+}
+
+// MarkEventCancelled returns raw with STATUS:CANCELLED set on its VEVENT(s).
+func MarkEventCancelled(raw string) string {
+	return markCancelledICal(raw, Invitation{})
+}
+
+const (
+	rsvpCommentParam = privateParamPrefix + "RSVP"
+	rsvpNotifyProp   = "X-OUTPOST-RSVP-NOTIFY"
+)
+
+// WithNotifyForOccurrence records an internal per-occurrence notify flag
+// (X-OUTPOST-RSVP-NOTIFY:1 or :0) on the matching RECURRENCE-ID override VEVENT
+// inside queued dav_pushes payloads so multi-occurrence Google Calendar pushes
+// preserve independent sendUpdates choices across merged edits/declines.
+// Wire CalDAV uploads strip this internal property via StripInternalRSVPProps.
+func WithNotifyForOccurrence(raw, recurrenceID string, notify bool) string {
+	ridWant := utcInstant(strings.TrimSpace(recurrenceID))
+	if ridWant == "" {
+		return raw
+	}
+	normalized := NormalizeRemote(raw)
+	cal, err := decodeCalendar(normalized)
+	if err != nil {
+		return raw
+	}
+	events := cal.Events()
+	components := calendarComponents(normalized, ical.CompEvent)
+	if len(events) == 0 || len(components) == 0 {
+		return raw
+	}
+	targetIdx := -1
+	clocks := newOccurrenceClocks(cal, maxCalendarWall(cal).AddDate(0, 0, 2))
+	for i, ev := range events {
+		if i >= len(components) {
+			break
+		}
+		rid := ev.Props.Get(ical.PropRecurrenceID)
+		if rid == nil || strings.EqualFold(rid.Params.Get("RANGE"), "THISANDFUTURE") {
+			continue
+		}
+		if sameRecurrenceID(rid, ridWant) {
+			targetIdx = i
+			break
+		}
+		if oid, perr := clocks.parse(rid); perr == nil && oid.key() == ridWant {
+			targetIdx = i
+			break
+		}
+	}
+	if targetIdx < 0 {
+		return raw
+	}
+	comp := components[targetIdx]
+	updatedComp := setComponentRSVPNotify(comp.raw, notify)
+	if updatedComp == comp.raw {
+		return raw
+	}
+	return normalized[:comp.start] + updatedComp + normalized[comp.end:]
+}
+
+// StripInternalRSVPProps removes Outpost's internal queued-push RSVP transport
+// properties (X-OUTPOST-RSVP-NOTIFY) so they are never transmitted over CalDAV.
+func StripInternalRSVPProps(raw string) string {
+	if !strings.Contains(strings.ToUpper(raw), rsvpNotifyProp) {
+		return raw
+	}
+	unfolded := strings.NewReplacer("\r\n ", "", "\r\n\t", "").Replace(NormalizeRemote(raw))
+	var out strings.Builder
+	for _, line := range strings.Split(unfolded, "\r\n") {
+		if line == "" {
+			continue
+		}
+		if isRSVPNotifyLine(line) {
+			continue
+		}
+		writeContentLine(&out, line)
+	}
+	return out.String()
+}
+
+func isRSVPNotifyLine(line string) bool {
+	delim := strings.IndexByte(line, ':')
+	if delim <= 0 {
+		return false
+	}
+	name, _, _ := strings.Cut(line[:delim], ";")
+	return strings.EqualFold(name, rsvpNotifyProp)
+}
+
+func setComponentRSVPNotify(componentRaw string, notify bool) string {
+	val := "0"
+	if notify {
+		val = "1"
+	}
+	notifyLine := rsvpNotifyProp + ":" + val
+	unfolded := strings.NewReplacer("\r\n ", "", "\r\n\t", "").Replace(NormalizeRemote(componentRaw))
+	var out strings.Builder
+	inNested := false
+	for _, line := range strings.Split(unfolded, "\r\n") {
+		if line == "" {
+			continue
+		}
+		upper := strings.ToUpper(line)
+		switch {
+		case upper == "BEGIN:VEVENT":
+			inNested = false
+			writeContentLine(&out, line)
+			continue
+		case upper == "END:VEVENT":
+			writeContentLine(&out, notifyLine)
+			inNested = false
+			writeContentLine(&out, line)
+			continue
+		case strings.HasPrefix(upper, "BEGIN:"):
+			inNested = true
+			writeContentLine(&out, line)
+			continue
+		case inNested && strings.HasPrefix(upper, "END:"):
+			inNested = false
+			writeContentLine(&out, line)
+			continue
+		}
+		if !inNested && isRSVPNotifyLine(line) {
+			continue
+		}
+		writeContentLine(&out, line)
+	}
+	return out.String()
+}
+
+// WithComment returns raw with an RFC 5545 attendee RSVP COMMENT property set
+// on the master (or single) VEVENT without disturbing unrelated organizer
+// COMMENT lines or detached RECURRENCE-ID overrides. When comment is blank,
+// any prior Outpost attendee RSVP COMMENT on the master VEVENT is cleared.
+func WithComment(raw, comment string) string {
+	return WithCommentForOccurrence(raw, "", comment)
+}
+
+// WithCommentForOccurrence sets (or clears when comment is blank) an RFC 5545
+// attendee RSVP COMMENT property on ONLY the targeted VEVENT: the master VEVENT
+// (falling back to the first VEVENT for standalone overrides) when recurrenceID
+// is empty, or the matching RECURRENCE-ID override VEVENT when recurrenceID is
+// non-empty. Unrelated organizer COMMENT lines and other VEVENTs are never
+// modified.
+func WithCommentForOccurrence(raw, recurrenceID, comment string) string {
+	normalized := NormalizeRemote(raw)
+	cal, err := decodeCalendar(normalized)
+	if err != nil {
+		return raw
+	}
+	events := cal.Events()
+	components := calendarComponents(normalized, ical.CompEvent)
+	if len(events) == 0 || len(components) == 0 {
+		return raw
+	}
+	targetIdx := -1
+	ridWant := utcInstant(strings.TrimSpace(recurrenceID))
+	if ridWant == "" {
+		for i, ev := range events {
+			if i >= len(components) {
+				break
+			}
+			if ev.Props.Get(ical.PropRecurrenceID) == nil {
+				targetIdx = i
+				break
+			}
+		}
+		if targetIdx < 0 {
+			targetIdx = 0
+		}
+	} else {
+		clocks := newOccurrenceClocks(cal, maxCalendarWall(cal).AddDate(0, 0, 2))
+		for i, ev := range events {
+			if i >= len(components) {
+				break
+			}
+			rid := ev.Props.Get(ical.PropRecurrenceID)
+			if rid == nil || strings.EqualFold(rid.Params.Get("RANGE"), "THISANDFUTURE") {
+				continue
+			}
+			if sameRecurrenceID(rid, ridWant) {
+				targetIdx = i
+				break
+			}
+			if oid, perr := clocks.parse(rid); perr == nil && oid.key() == ridWant {
+				targetIdx = i
+				break
+			}
+		}
+		if targetIdx < 0 {
+			return raw
+		}
+	}
+
+	comp := components[targetIdx]
+	updatedComp := setComponentRSVPComment(comp.raw, comment)
+	if updatedComp == comp.raw {
+		return raw
+	}
+	return normalized[:comp.start] + updatedComp + normalized[comp.end:]
+}
+
+func isRSVPCommentLine(line string) bool {
+	delim := strings.IndexByte(line, ':')
+	if delim <= 0 {
+		return false
+	}
+	header := line[:delim]
+	name, params, hasParams := strings.Cut(header, ";")
+	if !strings.EqualFold(name, ical.PropComment) || !hasParams {
+		return false
+	}
+	return containsFoldASCII(params, rsvpCommentParam+"=")
+}
+
+func setComponentRSVPComment(componentRaw, comment string) string {
+	trimmed := strings.TrimSpace(comment)
+	var commentLine string
+	if trimmed != "" {
+		prop := ical.NewProp(ical.PropComment)
+		prop.Params.Set(rsvpCommentParam, "1")
+		prop.SetText(trimmed)
+		commentLine = propertyLine(*prop)
+	}
+	unfolded := strings.NewReplacer("\r\n ", "", "\r\n\t", "").Replace(NormalizeRemote(componentRaw))
+	var out strings.Builder
+	inNested := false
+	for _, line := range strings.Split(unfolded, "\r\n") {
+		if line == "" {
+			continue
+		}
+		upper := strings.ToUpper(line)
+		switch {
+		case upper == "BEGIN:VEVENT":
+			inNested = false
+			writeContentLine(&out, line)
+			continue
+		case upper == "END:VEVENT":
+			if commentLine != "" {
+				writeContentLine(&out, commentLine)
+			}
+			inNested = false
+			writeContentLine(&out, line)
+			continue
+		case strings.HasPrefix(upper, "BEGIN:"):
+			inNested = true
+			writeContentLine(&out, line)
+			continue
+		case inNested && strings.HasPrefix(upper, "END:"):
+			inNested = false
+			writeContentLine(&out, line)
+			continue
+		}
+		if !inNested && isRSVPCommentLine(line) {
+			continue
+		}
+		writeContentLine(&out, line)
+	}
+	return out.String()
+}
+
 // ParticipationForOccurrence is the response the attendee with this address
 // gave for the named occurrence, reading a matching RECURRENCE-ID override
 // first and falling back to the series master. Empty recurrenceID reads the
@@ -381,6 +716,9 @@ func Respond(raw, address, status string) (Payload, error) {
 		writeContentLine(out, header+";"+ical.ParamParticipationStatus+"="+partstat+line[delimiter:])
 		return true
 	})
+	if status != ParticipationDeclined {
+		edited = WithCommentForOccurrence(edited, "", "")
+	}
 	return Inspect(edited)
 }
 
@@ -446,6 +784,9 @@ func respondOccurrence(ctx context.Context, raw, address, recurrenceID, status s
 			map[string]contentEdit{ical.PropRecurrenceID: {lines: []string{rid}}})
 	}
 	eventRaw = setAttendeePartstat(eventRaw, address, partstat)
+	if status != ParticipationDeclined {
+		eventRaw = setComponentRSVPComment(eventRaw, "")
+	}
 	updated := appendEventComponents(base, eventRaw)
 	updated = refreshMutationTimezones(updated, true)
 	return Inspect(updated)

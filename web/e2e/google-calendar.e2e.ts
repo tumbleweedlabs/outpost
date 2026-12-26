@@ -201,14 +201,14 @@ test('answers an invitation from the event details', async ({ page, context, ori
     attendees: ['organizer@example.test'],
   });
   let participation = 'needs_action';
-  const answers: { status: unknown; ifMatch?: string }[] = [];
+  const answers: { status: unknown; notify?: unknown; ifMatch?: string }[] = [];
   await page.route('**/api/v1/calendar/events/' + event.id, async (route) => {
     const response = await route.fetch();
     await route.fulfill({ response, json: { ...await response.json(), participation } });
   });
   await page.route('**/api/v1/calendar/events/' + event.id + '/response', async (route) => {
-    const { status } = route.request().postDataJSON();
-    answers.push({ status, ifMatch: route.request().headers()['if-match'] });
+    const { status, notify } = route.request().postDataJSON();
+    answers.push({ status, ...(notify !== undefined ? { notify } : {}), ifMatch: route.request().headers()['if-match'] });
     participation = status;
     const current = await context.request.get(origin + '/api/v1/calendar/events/' + event.id);
     await route.fulfill({ json: { ...await current.json(), participation }, headers: { ETag: event.etag } });
@@ -222,13 +222,23 @@ test('answers an invitation from the event details', async ({ page, context, ori
       await expect(answer.getByRole('button', { name })).toHaveAttribute('aria-pressed', 'false');
     }
     await answer.getByRole('button', { name: 'Maybe' }).click();
+    await expect(details).toBeVisible();
+    await expect(details.getByTestId('calendar-rsvp-status')).toContainText('Maybe');
+    await details.getByRole('button', { name: 'Edit RSVP' }).click();
     const answered = details.getByRole('group', { name: 'Your answer' });
     await expect(answered.getByRole('button', { name: 'Maybe' })).toHaveAttribute('aria-pressed', 'true');
-    await expect(details).toBeVisible();
     await answered.getByRole('button', { name: 'Decline' }).click();
-    await expect(answered.getByRole('button', { name: 'Decline' })).toHaveAttribute('aria-pressed', 'true');
-    await expect(answered.getByRole('button', { name: 'Maybe' })).toHaveAttribute('aria-pressed', 'false');
-    expect(answers).toEqual([{ status: 'tentative', ifMatch: event.etag }, { status: 'declined', ifMatch: expect.any(String) }]);
+    const declineDialog = page.getByRole('dialog', { name: 'Decline invitation?' });
+    await expect(declineDialog).toBeVisible();
+    // This mock event lives on a local calendar with no SMTP account configured, so
+    // Decline & send is disabled while Decline without notifying stays available.
+    await expect(declineDialog.getByRole('button', { name: 'Decline & send' })).toBeDisabled();
+    await declineDialog.getByRole('button', { name: 'Decline without notifying' }).click();
+    await expect(declineDialog).toBeHidden();
+    expect(answers).toEqual([
+      { status: 'tentative', ifMatch: event.etag },
+      { status: 'declined', notify: false, ifMatch: expect.any(String) },
+    ]);
   } finally {
     await page.unrouteAll({ behavior: 'ignoreErrors' });
   }
@@ -335,39 +345,53 @@ test('answers a recurring synced invitation for this event only or all events wi
     expect(getRecurrenceIDs).toContain(occ1);
 
     const unanswered = details.getByRole('group', { name: 'You have not answered this invitation.' });
-    await unanswered.getByRole('button', { name: 'Decline' }).click();
-    const declinePrompt = page.getByRole('dialog', { name: 'Decline recurring event' });
-    await expect(declinePrompt.getByRole('button', { name: 'This event only' })).toBeVisible();
-    await expect(declinePrompt.getByRole('button', { name: 'All events' })).toBeVisible();
-    await expect(declinePrompt.getByText(/This and following/i)).toHaveCount(0);
-    await declinePrompt.getByRole('button', { name: 'This event only' }).click();
-    await expect(declinePrompt).toBeHidden();
+    await unanswered.getByRole('button', { name: 'Maybe' }).click();
+    const maybePrompt = page.getByRole('dialog', { name: 'Answer Maybe to recurring event' });
+    await expect(maybePrompt.getByRole('button', { name: 'This event only' })).toBeVisible();
+    await expect(maybePrompt.getByRole('button', { name: 'All events' })).toBeVisible();
+    await expect(maybePrompt.getByText(/This and following/i)).toHaveCount(0);
+    await maybePrompt.getByRole('button', { name: 'This event only' }).click();
+    await expect(maybePrompt).toBeHidden();
 
-    // Details stay open with updated ETag (no stale-selection warning) and Declined badge.
-    await expect(details.getByRole('group', { name: 'Your answer' }).getByRole('button', { name: 'Decline' }))
-      .toHaveAttribute('aria-pressed', 'true');
+    // Details stay open with updated ETag (no stale-selection warning), collapsed RSVP row, and Maybe badge.
+    await expect(details.getByTestId('calendar-rsvp-status')).toContainText('Maybe');
     await expect(details.getByTestId('calendar-attendee-statuses').getByRole('listitem').filter({ hasText: 'jane@example.test' }))
-      .toContainText('Declined');
+      .toContainText('Maybe');
     await expect(details.getByText('This series changed.')).toHaveCount(0);
 
-    // Follow up immediately with Accept -> All events using the updated ETag.
+    // Follow up immediately with Edit RSVP -> All events -> Accept using the updated ETag.
+    await details.getByRole('button', { name: 'Edit RSVP' }).click();
+    const editScope = details.getByRole('group', { name: 'Apply RSVP to' });
+    await expect(editScope.getByRole('radio', { name: 'This event only' })).toBeChecked();
+    await editScope.getByRole('radio', { name: 'All events' }).check();
     await details.getByRole('group', { name: 'Your answer' }).getByRole('button', { name: 'Accept' }).click();
-    const acceptPrompt = page.getByRole('dialog', { name: 'Accept recurring event' });
-    await acceptPrompt.getByRole('button', { name: 'All events' }).click();
-    await expect(acceptPrompt).toBeHidden();
-    await expect(details.getByRole('group', { name: 'Your answer' }).getByRole('button', { name: 'Accept' }))
-      .toHaveAttribute('aria-pressed', 'true');
+    await expect(details.getByTestId('calendar-rsvp-status')).toContainText("You're going");
     await expect(details.getByTestId('calendar-attendee-statuses').getByRole('listitem').filter({ hasText: 'jane@example.test' }))
       .toContainText('Accepted');
 
+    // Follow up with Edit RSVP -> This event only -> Decline -> Decline recurring invitation? (2 scopes + Outlook-style choices).
+    await details.getByRole('button', { name: 'Edit RSVP' }).click();
+    await details.getByRole('group', { name: 'Apply RSVP to' }).getByRole('radio', { name: 'This event only' }).check();
+    await details.getByRole('group', { name: 'Your answer' }).getByRole('button', { name: 'Decline' }).click();
+    const declinePrompt = page.getByRole('dialog', { name: 'Decline recurring invitation?' });
+    await expect(declinePrompt.getByRole('radio', { name: 'This event only' })).toBeChecked();
+    await expect(declinePrompt.getByRole('radio', { name: 'All events' })).toBeVisible();
+    await expect(declinePrompt.getByText(/This and following/i)).toHaveCount(0);
+    await declinePrompt.getByRole('button', { name: 'Decline without notifying' }).click();
+    await expect(declinePrompt).toBeHidden();
+
     expect(posted).toEqual([
       {
-        body: { status: 'declined', scope: 'occurrence', recurrence_id: occ1 },
+        body: { status: 'tentative', scope: 'occurrence', recurrence_id: occ1 },
         ifMatch: event.etag,
       },
       {
         body: { status: 'accepted', scope: 'series' },
         ifMatch: '"rsvp-v2"',
+      },
+      {
+        body: { status: 'declined', notify: false, scope: 'occurrence', recurrence_id: occ1 },
+        ifMatch: '"rsvp-v3"',
       },
     ]);
   } finally {

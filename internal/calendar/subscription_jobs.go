@@ -30,6 +30,9 @@ const (
 // RegisterJobs registers all Calendar background jobs (iCalendar imports and
 // feed subscription polling/refresh) on manager.
 func (s *Service) RegisterJobs(manager *jobs.Manager) error {
+	if manager != nil {
+		manager.SetCalendarDeclinedOverrideBuilder(DeclinedOccurrenceOverrideFromTrash)
+	}
 	if err := s.RegisterImportJob(manager); err != nil {
 		return err
 	}

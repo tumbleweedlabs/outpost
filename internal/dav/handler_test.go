@@ -51,6 +51,27 @@ func (o *recordingCalOutbox) OnEventUpsertTx(_ context.Context, _ *sqlcgen.Queri
 	return nil
 }
 
+func (o *recordingCalOutbox) OnEventDeclineTx(_ context.Context, _ *sqlcgen.Queries, ev sqlcgen.CalendarEvent, _ calendar.EventDeclinePushOptions) error {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.calls = append(o.calls, calOutboxCall{op: "decline", calendarID: ev.CalendarID, eventID: ev.ID})
+	return nil
+}
+
+func (o *recordingCalOutbox) OnEventTrashDeclinedLocalTx(_ context.Context, _ *sqlcgen.Queries, ev sqlcgen.CalendarEvent) error {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.calls = append(o.calls, calOutboxCall{op: "trash_declined_local", calendarID: ev.CalendarID, eventID: ev.ID})
+	return nil
+}
+
+func (o *recordingCalOutbox) OnEventRestoreDeclinedTx(_ context.Context, _ *sqlcgen.Queries, _ string, ev sqlcgen.CalendarEvent) error {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.calls = append(o.calls, calOutboxCall{op: "restore_declined", calendarID: ev.CalendarID, eventID: ev.ID})
+	return nil
+}
+
 func (o *recordingCalOutbox) OnEventDeleteTx(_ context.Context, _ *sqlcgen.Queries, ev sqlcgen.CalendarEvent) error {
 	o.mu.Lock()
 	defer o.mu.Unlock()
@@ -76,6 +97,7 @@ type recordingCalMailer struct {
 	mu          sync.Mutex
 	senderCalls int
 	orgMsgs     []calendar.OrganizerMessage
+	replyMsgs   []calendar.InvitationReplyMessage
 }
 
 func (m *recordingCalMailer) SenderTx(_ context.Context, _ *sqlcgen.Queries, _, _, identityID string) (calendar.InvitationSender, error) {
@@ -96,7 +118,10 @@ func (m *recordingCalMailer) QueueOrganizerMessageTx(_ context.Context, _ *sqlcg
 	return nil
 }
 
-func (m *recordingCalMailer) QueueInvitationReplyTx(_ context.Context, _ *sqlcgen.Queries, _ calendar.InvitationReplyMessage) error {
+func (m *recordingCalMailer) QueueInvitationReplyTx(_ context.Context, _ *sqlcgen.Queries, msg calendar.InvitationReplyMessage) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.replyMsgs = append(m.replyMsgs, msg)
 	return nil
 }
 
@@ -104,6 +129,12 @@ func (m *recordingCalMailer) stats() (senderCalls, orgCount int) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return m.senderCalls, len(m.orgMsgs)
+}
+
+func (m *recordingCalMailer) replyCount() int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return len(m.replyMsgs)
 }
 
 type noopFeedFetcher struct{}
@@ -1225,5 +1256,128 @@ func TestDAVHTTPSEnforcement(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestCalDAVReceivedInvitationDeleteAndDeclineToTrash(t *testing.T) {
+	t.Parallel()
+	h := newDAVHarness(t)
+	ctx := t.Context()
+	now := db.FormatTime(h.clk.Now())
+	principal := &authctx.Principal{
+		UserID:      h.userID,
+		WorkspaceID: h.workspaceID,
+	}
+
+	acctID := id.MustNew(id.PrefixMailAccount)
+	if err := h.store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
+		_, err := q.CreateMailAccount(ctx, sqlcgen.CreateMailAccountParams{
+			ID: acctID, WorkspaceID: h.workspaceID, Name: "Mail", Email: "alice@example.com",
+			Color: "#3b82f6", Provider: "custom", Protocol: "imap", AuthKind: "password",
+			ImapHost: "imap.example.com", ImapPort: 993, ImapSecurity: "tls", ImapUsername: "alice@example.com",
+			SmtpHost: "smtp.example.com", SmtpPort: 587, SmtpSecurity: "starttls", SmtpUsername: "alice@example.com",
+			CredentialCipher: "enc", State: "ready", CreatedAt: now, UpdatedAt: now,
+		})
+		return err
+	}); err != nil {
+		t.Fatalf("seed mail account: %v", err)
+	}
+
+	seedInvite := func(uid, summary string) sqlcgen.CalendarEvent {
+		t.Helper()
+		raw := strings.Join([]string{
+			"BEGIN:VCALENDAR",
+			"VERSION:2.0",
+			"PRODID:-//Test//EN",
+			"BEGIN:VEVENT",
+			"UID:" + uid,
+			"DTSTAMP:20270501T000000Z",
+			"SEQUENCE:0",
+			"DTSTART:20270515T100000Z",
+			"DTEND:20270515T110000Z",
+			"SUMMARY:" + summary,
+			"ORGANIZER;CN=Ada:mailto:ada@example.org",
+			"ATTENDEE;CN=Alice;PARTSTAT=NEEDS-ACTION;RSVP=TRUE:mailto:alice@example.com",
+			"END:VEVENT",
+			"END:VCALENDAR",
+			"",
+		}, "\r\n")
+		var row sqlcgen.CalendarEvent
+		if err := h.store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
+			payload, err := calendar.Inspect(raw)
+			if err != nil {
+				return err
+			}
+			evtID := id.MustNew(id.PrefixEvent)
+			row, err = h.calSvc.InsertEventTx(ctx, q, calendar.OriginInvitation(), h.workspaceID, h.calendarID, evtID, "", payload)
+			if err != nil {
+				return err
+			}
+			return q.UpsertCalendarEventInvitation(ctx, sqlcgen.UpsertCalendarEventInvitationParams{
+				EventID:         row.ID,
+				WorkspaceID:     h.workspaceID,
+				MailAccountID:   acctID,
+				AttendeeAddress: "alice@example.com",
+				MessageIDHeader: "<" + uid + ">",
+				ReferencesJson:  `[]`,
+				Now:             now,
+			})
+		}); err != nil {
+			t.Fatalf("seed invite %s: %v", uid, err)
+		}
+		return row
+	}
+
+	// 1. Native CalDAV DELETE of a Received Invitation removes it locally into Trash
+	//    without silently queuing any iMIP decline email.
+	davDelEvt := seedInvite("dav-del-invite@example.test", "Native DAV Delete Invite")
+	davDelPath := dav.RootPath + h.handle + "/calendars/" + h.calendarSlug + "/" + davDelEvt.ID + ".ics"
+	req := httptest.NewRequest(http.MethodDelete, davDelPath, nil)
+	req.SetBasicAuth("alice", "rw-pass")
+	req.Header.Set("If-Match", calendar.CollectionETag(davDelEvt.ID, davDelEvt.Version))
+	rec := httptest.NewRecorder()
+	h.handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusNoContent {
+		t.Fatalf("CalDAV DELETE status = %d, want 204; body=%q", rec.Code, rec.Body.String())
+	}
+	if _, orgCount := h.calMailer.stats(); orgCount != 0 || h.calMailer.replyCount() != 0 {
+		t.Fatalf("CalDAV DELETE silently queued emails: org=%d replies=%d", orgCount, h.calMailer.replyCount())
+	}
+	if _, err := h.calSvc.GetEvent(ctx, h.workspaceID, davDelEvt.ID, ""); err == nil {
+		t.Fatalf("CalDAV deleted invite still live")
+	}
+
+	// 2. Declining a Received Invitation to Trash makes it disappear from /dav/,
+	//    and restoring it from Calendar Trash makes it reappear cleanly on /dav/.
+	declineEvt := seedInvite("dav-decline-invite@example.test", "Declined DAV Visibility")
+	declinePath := dav.RootPath + h.handle + "/calendars/" + h.calendarSlug + "/" + declineEvt.ID + ".ics"
+
+	getDAV := func() *httptest.ResponseRecorder {
+		r := httptest.NewRequest(http.MethodGet, declinePath, nil)
+		r.SetBasicAuth("alice", "rw-pass")
+		w := httptest.NewRecorder()
+		h.handler.ServeHTTP(w, r)
+		return w
+	}
+	if w := getDAV(); w.Code != http.StatusOK {
+		t.Fatalf("GET before decline = %d, want 200", w.Code)
+	}
+
+	notifyFalse := false
+	if _, _, err := h.calSvc.RespondToEventWithOptions(ctx, principal, calendar.OriginInvitation(), declineEvt.ID, calendar.CollectionETag(declineEvt.ID, declineEvt.Version), calendar.ParticipationDeclined, calendar.EventScope{}, calendar.RespondEventOptions{
+		Decline: calendar.DeclineOptions{Supplied: true, Notify: &notifyFalse},
+	}); err != nil {
+		t.Fatalf("decline invite: %v", err)
+	}
+	if w := getDAV(); w.Code != http.StatusNotFound {
+		t.Fatalf("GET after decline-to-Trash = %d, want 404", w.Code)
+	}
+
+	if _, err := h.calSvc.RestoreTrashEvent(ctx, principal, declineEvt.ID); err != nil {
+		t.Fatalf("RestoreTrashEvent: %v", err)
+	}
+	restoredRec := getDAV()
+	if restoredRec.Code != http.StatusOK || !strings.Contains(restoredRec.Body.String(), "PARTSTAT=DECLINED") {
+		t.Fatalf("GET after restore = %d body=%q, want 200 with PARTSTAT=DECLINED", restoredRec.Code, restoredRec.Body.String())
 	}
 }

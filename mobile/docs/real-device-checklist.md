@@ -26,8 +26,8 @@ Record observed results and pass/fail status in a comment on GitHub issue `#1048
        ```sh
        OUTPOST_APP_VARIANT=development npm --prefix mobile run android
        ```
-3. **Desktop browser session** signed into the same User account on the same Outpost Instance (for triggering live `item.changed` updates and remote sign-out from User Settings → Security → Signed-in devices).
-4. Sign in on both phones using either the system browser OAuth PKCE flow or Settings → Security → **Connect mobile app** QR pairing, and confirm **Settings → Security** lists this device marked **This device** with its `oaf_*` family ID.
+3. **Desktop browser session** signed into the same User account on the same Outpost Instance (for triggering live `item.changed` updates and remote sign-out from User Settings → Sign-in & security → Signed-in devices).
+4. Sign in on both phones using either the system browser OAuth PKCE flow or Settings → Sign-in & security → **Connect mobile app** QR pairing, and confirm **Settings → Sign-in & security** lists this device marked **This device** with its `oaf_*` family ID.
 
 ---
 
@@ -74,13 +74,13 @@ Record observed results and pass/fail status in a comment on GitHub issue `#1048
 3. Confirm in server logs (or network inspector) that `POST /api/v1/oauth/token` returned `200 OK` with a new token pair and recorded the `attempt_id`.
 4. While stopped at the breakpoint (before saving the response), **kill the app process immediately** (Xcode **Stop** / Android Studio **Stop** / `adb shell am force-stop com.tumbleweedlabs.outpost.dev`).
 5. Detach the debugger (disable the breakpoint), wait at least 30 seconds (confirming this is beyond the 20-second browser/MCP retry grace window and exercises the 72-hour mobile window), and relaunch Outpost Dev.
-6. Open **Settings → Security** and tap **Refresh** on **Signed-in devices**.
+6. Open **Settings → Sign-in & security** and tap **Refresh** on **Signed-in devices**.
 
 ### Expected Results
 
 - [ ] On relaunch, the app re-sends `POST /api/v1/oauth/token` with the persisted `pending_attempt_id` and receives the identical rotated token pair from the server's 72-hour retry envelope.
 - [ ] The phone stays signed in with the **same `oaf_*` family ID** — no false reuse revocation and no local wipe.
-- [ ] Subsequent API calls (such as **Settings → Security → Refresh**) succeed using the new access token, and `Pending attempt` returns to `none` (visible in `OutpostAuthRefreshHelper` on iOS).
+- [ ] Subsequent API calls (such as **Settings → Sign-in & security → Refresh**) succeed using the new access token, and `Pending attempt` returns to `none` (visible in `OutpostAuthRefreshHelper` on iOS).
 - [ ] Local cache and durable Pending Changes remain completely intact.
 
 ---
@@ -93,12 +93,12 @@ Record observed results and pass/fail status in a comment on GitHub issue `#1048
 
 1. Confirm `OutpostDev` is signed in to your HTTPS Instance.
 2. Open `OutpostAuthRefreshHelper` on the same iPhone and tap **Reload Shared State**.
-   - Verify the status readout shows `Status: Signed in`, the exact `Instance` URL, the same `oaf_*` `Family` ID as `OutpostDev` (**Settings → Security**), and `Marker signedIn: true`.
+   - Verify the status readout shows `Status: Signed in`, the exact `Instance` URL, the same `oaf_*` `Family` ID as `OutpostDev` (**Settings → Sign-in & security**), and `Marker signedIn: true`.
 3. Tap **Concurrent Burst (5x)** in `OutpostAuthRefreshHelper` (which launches 5 concurrent refresh tasks on a concurrent dispatch queue with the same `staleAccessToken`).
-4. Immediately switch back to `OutpostDev` (or run side-by-side / split calls while `OutpostAuthRefreshHelper` runs **Force Refresh (1x)** and **Concurrent Burst (5x)**) and trigger **Settings → Security → Refresh** and **Settings → Dev Diagnostics → Sync now**.
+4. Immediately switch back to `OutpostDev` (or run side-by-side / split calls while `OutpostAuthRefreshHelper` runs **Force Refresh (1x)** and **Concurrent Burst (5x)**) and trigger **Settings → Sign-in & security → Refresh** and **Settings → Dev Diagnostics → Sync now**.
 5. Repeat the **Concurrent Burst (5x)** two more times across process switches.
 6. Confirm the server's **Signed-in devices** list and security audit log show normal refresh activity and zero reuse-detection revocations.
-7. Finally, test cross-process sign-out reflection: sign out from `OutpostDev` (**Settings → Security → Sign out of this device**), switch to `OutpostAuthRefreshHelper`, tap **Reload Shared State**, and tap **Force Refresh (1x)**.
+7. Finally, test cross-process sign-out reflection: sign out from `OutpostDev` (**Settings → Sign-in & security → Sign out of this device**), switch to `OutpostAuthRefreshHelper`, tap **Reload Shared State**, and tap **Force Refresh (1x)**.
 
 ### Expected Results
 
@@ -125,7 +125,7 @@ Record observed results and pass/fail status in a comment on GitHub issue `#1048
    - Send Outpost Dev to the background for ~5 seconds, make another change in the desktop browser, then bring Outpost Dev back to the foreground.
    - Confirm `SSE state` transitions through `catching_up` back to `connected` and the `Cursor` advances to include the change made while backgrounded.
 4. **Remote sign-out (`auth.revoked`) full wipe:**
-   - Still in the desktop browser, open **User Settings → Security → Signed-in devices** and click **Sign out** on the physical phone's entry (`oaf_*`).
+   - Still in the desktop browser, open **User Settings → Sign-in & security → Signed-in devices** and click **Sign out** on the physical phone's entry (`oaf_*`).
    - Observe the phone immediately (without tapping anything on the phone).
    - Force-kill and relaunch Outpost Dev.
 

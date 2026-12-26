@@ -134,6 +134,16 @@ type CalendarDavChange struct {
 	EventID    sql.NullString `json:"event_id"`
 }
 
+type CalendarDeclineSuppression struct {
+	WorkspaceID  string `json:"workspace_id"`
+	CalendarID   string `json:"calendar_id"`
+	Uid          string `json:"uid"`
+	RecurrenceID string `json:"recurrence_id"`
+	OverrideIcal string `json:"override_ical"`
+	DavHref      string `json:"dav_href"`
+	SuppressedAt string `json:"suppressed_at"`
+}
+
 type CalendarEvent struct {
 	ID                  string         `json:"id"`
 	WorkspaceID         string         `json:"workspace_id"`
@@ -200,6 +210,8 @@ type CalendarEventTrash struct {
 	ParentEventID       string         `json:"parent_event_id"`
 	RecurrenceID        string         `json:"recurrence_id"`
 	RecurrenceMetaJson  string         `json:"recurrence_meta_json"`
+	TrashReason         string         `json:"trash_reason"`
+	CancelledAt         string         `json:"cancelled_at"`
 }
 
 type CalendarFt struct {
@@ -285,6 +297,18 @@ type Contact struct {
 	DavName       sql.NullString `json:"dav_name"`
 	SortFirst     sql.NullString `json:"sort_first"`
 	SortLast      sql.NullString `json:"sort_last"`
+}
+
+type ContactAddress struct {
+	ID                int64  `json:"id"`
+	WorkspaceID       string `json:"workspace_id"`
+	ContactID         string `json:"contact_id"`
+	Position          int64  `json:"position"`
+	ContactName       string `json:"contact_name"`
+	Label             string `json:"label"`
+	FormattedAddress  string `json:"formatted_address"`
+	NormalizedAddress string `json:"normalized_address"`
+	SearchText        string `json:"search_text"`
 }
 
 type ContactBirthday struct {
@@ -431,6 +455,7 @@ type DavObject struct {
 	Etag         string         `json:"etag"`
 	Kind         string         `json:"kind"`
 	EventID      sql.NullString `json:"event_id"`
+	TrashEventID sql.NullString `json:"trash_event_id"`
 }
 
 type DavPrincipal struct {
@@ -456,6 +481,10 @@ type DavPush struct {
 	Overrides     int64  `json:"overrides"`
 	ItemKind      string `json:"item_kind"`
 	CreateSent    bool   `json:"create_sent"`
+	Notify        bool   `json:"notify"`
+	Comment       string `json:"comment"`
+	IsDecline     bool   `json:"is_decline"`
+	RecurrenceID  string `json:"recurrence_id"`
 }
 
 type DriveFolderLayout struct {
@@ -1700,6 +1729,10 @@ type SyncConflict struct {
 	CreatedAt    string `json:"created_at"`
 	Version      int64  `json:"version"`
 	ItemKind     string `json:"item_kind"`
+	Notify       bool   `json:"notify"`
+	Comment      string `json:"comment"`
+	IsDecline    bool   `json:"is_decline"`
+	RecurrenceID string `json:"recurrence_id"`
 }
 
 type SyncConnection struct {

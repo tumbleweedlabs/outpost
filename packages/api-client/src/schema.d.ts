@@ -749,6 +749,41 @@ export interface paths {
         patch: operations["patchAdminSettings"];
         trace?: never;
     };
+    "/api/v1/admin/settings/location-lookup": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get outside location lookup settings and config locks */
+        get: operations["getAdminLocationLookupSettings"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /** Update outside location lookup settings */
+        patch: operations["patchAdminLocationLookupSettings"];
+        trace?: never;
+    };
+    "/api/v1/admin/settings/location-lookup/test": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Test outside location lookup provider connectivity */
+        post: operations["testAdminLocationLookupSettings"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/admin/settings/oidc": {
         parameters: {
             query?: never;
@@ -1556,6 +1591,66 @@ export interface paths {
         put?: never;
         /** Preview an iCalendar import */
         post: operations["previewCalendarImport"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/calendar/locations/from-title": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Extract a location suggestion from an event title
+         * @description Runs Outpost's deterministic, Instance-only title-to-location parser (zero external calls, zero LLM) to spot unambiguous place phrases inside an event title so editors can offer an opt-in location chip.
+         */
+        get: operations["extractCalendarTitleLocation"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/calendar/locations/retrieve": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Retrieve formatted address for a two-step outside location suggestion
+         * @description Resolves a two-step outside location suggestion (such as Google Places or Mapbox) into a clean formatted address using the active configured provider and optional session token. Enforces Admin and User external lookup gating.
+         */
+        post: operations["retrieveCalendarLocation"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/calendar/locations/suggestions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Suggest Calendar event locations
+         * @description Returns local Smart Location suggestions from the Workspace's Contacts postal addresses (vCard ADR) and past Calendar event locations first, followed by optional outside suggestions when enabled by both the Instance Admin and the User.
+         */
+        get: operations["suggestCalendarLocations"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -7896,6 +7991,78 @@ export interface components {
             icalendar: string;
             new_calendar_name?: string;
         };
+        CalendarLocationAttribution: {
+            /** @description Human-readable attribution text to display in the dropdown footer (for example, 'Suggestions from Photon'). */
+            label: string;
+            /**
+             * @description Active outside location provider identifier.
+             * @enum {string}
+             */
+            provider: "photon_public" | "photon_self_hosted" | "google_places" | "mapbox";
+        };
+        CalendarLocationRetrieve: {
+            /** @description Opaque provider place identifier passed to the place-retrieve endpoint on selection. */
+            place_id: string;
+            /**
+             * @description Outside provider that issued this place reference.
+             * @enum {string}
+             */
+            provider: "photon_public" | "photon_self_hosted" | "google_places" | "mapbox";
+            /** @description Session token to echo back to the place-retrieve endpoint for billed autocomplete sessions. */
+            session_token?: string;
+        };
+        CalendarLocationRetrieveRequest: {
+            /** @description Opaque provider place identifier returned in a suggestion's retrieve metadata. */
+            place_id: string;
+            /**
+             * @description Outside location provider that issued place_id.
+             * @enum {string}
+             */
+            provider: "photon_public" | "photon_self_hosted" | "google_places" | "mapbox";
+            /** @description Optional opaque client-generated session token matching the autocomplete session for billed two-step providers. */
+            session_token?: string;
+        };
+        CalendarLocationRetrieveResponse: {
+            /** @description Primary place label or business name. */
+            label: string;
+            /** @description Provider attribution metadata for the provider that resolved this place. */
+            provider_attribution?: components["schemas"]["CalendarLocationAttribution"];
+            /** @description Optional secondary street address or locality context. */
+            subtitle?: string;
+            /** @description Clean formatted location string to insert into the event LOCATION field (for businesses: 'Name, Street Address'). */
+            value: string;
+        };
+        CalendarLocationSuggestion: {
+            /** @description Dropdown-only vCard ADR label (such as Home or Work) for contact suggestions (never included in value). */
+            address_label?: string;
+            /** @description Owning Contact ID for contact suggestions. */
+            contact_id?: string;
+            /** @description Dropdown-only Contact display name context for contact suggestions (never included in value). */
+            contact_name?: string;
+            /** @description Primary display line shown in the suggestion dropdown. */
+            label: string;
+            /** @description Present on two-step outside suggestions that must be resolved via the place-retrieve endpoint before inserting into LOCATION. */
+            retrieve?: components["schemas"]["CalendarLocationRetrieve"];
+            /**
+             * @description Origin of this suggestion: local Contact ADR address, past Calendar event location, or enabled outside provider.
+             * @enum {string}
+             */
+            source: "contact" | "past_event" | "outside";
+            /** @description Optional secondary display context shown in the dropdown (for example, Contact name and address label, or outside place address). */
+            subtitle?: string;
+            /** @description Clean formatted street address or location text to insert into the event LOCATION field. For contact suggestions, contains only the formatted postal address and never private Contact names or labels. */
+            value: string;
+        };
+        CalendarLocationSuggestionsResponse: {
+            /** @description Ranked location suggestions with local hits (Contacts and past Calendar events) always ordered before any outside suggestions. */
+            items: components["schemas"]["CalendarLocationSuggestion"][];
+            /** @description True when outside location lookup is active for this Workspace and User. */
+            outside_enabled: boolean;
+            /** @description True when outside location lookup was temporarily skipped due to server-side or upstream rate limiting. */
+            outside_rate_limited?: boolean;
+            /** @description Provider attribution metadata to display in the dropdown footer when outside lookup is active. */
+            provider_attribution?: components["schemas"]["CalendarLocationAttribution"];
+        };
         CalendarName: {
             /** @description Display colour. Omit it to take the next palette colour no other Calendar uses. */
             color?: string;
@@ -7972,12 +8139,20 @@ export interface components {
             /** @description Opaque cursor for fetching the next page, or null when no more items exist. */
             next_cursor: string | null;
         };
+        CalendarTitleLocationResponse: {
+            /** @description Deterministically extracted place phrase from the event title, or omitted when no unambiguous place was detected. */
+            location?: string;
+            /** @description True when a place phrase was extracted from the title. */
+            matched: boolean;
+        };
         CalendarTrashItemResource: {
             all_day?: boolean;
             calendar_color: string;
             calendar_id: string;
             calendar_name: string;
             calendar_trash_id?: string;
+            /** @description Set when a trusted organizer cancellation superseded this trashed item. */
+            cancelled_at?: string;
             deleted_at: string;
             description?: string;
             ends_at?: string;
@@ -7990,6 +8165,11 @@ export interface components {
             summary: string;
             /** @enum {string} */
             trash_kind?: "event" | "occurrence" | "following";
+            /**
+             * @description Why this item entered Calendar Trash: delete (default) or decline.
+             * @enum {string}
+             */
+            trash_reason?: "delete" | "decline";
         };
         CalendarTrashListBody: {
             /** @description True when additional items exist beyond this page. */
@@ -8003,6 +8183,86 @@ export interface components {
              * @description Days trashed events are kept before automatic permanent deletion.
              */
             retention_days: number;
+        };
+        CalendarTrashRestoreDocument: {
+            alarm_offsets: components["schemas"]["AlarmOffset"][] | null;
+            /** @description Attendee participation statuses for the event or the requested recurrence_id occurrence. */
+            attendee_statuses?: components["schemas"]["AttendeeStatus"][] | null;
+            attendees: string[] | null;
+            /** @enum {string} */
+            availability: "busy" | "free";
+            calendar_id: string;
+            /** @description Whether the User can propose a new time for this invitation. */
+            can_counter: boolean;
+            /** @description HTTP or HTTPS meeting URL from CONFERENCE or X-GOOGLE-CONFERENCE. */
+            conference_url?: string;
+            /** @description Why proposing a new time is unavailable for this invitation. */
+            counter_blocked_reason?: string;
+            description?: string;
+            editable_start: boolean;
+            /** @description Exclusive end as an all-day date, floating wall time, or RFC3339 UTC instant. For a timed event without a duration, equals start. */
+            end: string;
+            end_timezone?: string;
+            /** @description Source time zone if the end could not be converted to an instant. */
+            end_zone?: string;
+            etag: string;
+            /**
+             * Format: int64
+             * @description Number of active Tasks following this event.
+             */
+            following_task_count?: number;
+            /** @description Whether the event or occurrence has at least one attendee other than the User. For a 1-on-1 received invitation whose organizer is not listed as an attendee, has_guests is false while participation is non-empty; clients distinguishing solo Events from Received Invitations must check both has_guests and participation. */
+            has_guests?: boolean;
+            icalendar: string;
+            id: string;
+            /** @description Whether the restored event or occurrence has already ended according to the server clock (future and in-progress events are false). */
+            is_past: boolean;
+            /** @description Optional private Outpost-only link back to a source Mail message. Strictly local to Outpost and never exported or synced externally. */
+            linked_email?: components["schemas"]["LinkedEmailResource"];
+            location?: string;
+            occurrence_details?: components["schemas"]["Details"];
+            /** @description Organizer email address, empty when the event names none. */
+            organizer?: string;
+            /** @description Whether a trusted organizer cancellation superseded this trashed invitation so it was not restored as an active event. */
+            organizer_cancelled: boolean;
+            /**
+             * Format: int64
+             * @description Number of native alarms whose offsets the editor does not change.
+             */
+            other_alarms: number;
+            /**
+             * @description For an invitation on a synced Calendar or received by email: the account's response to the event or occurrence.
+             * @enum {string}
+             */
+            participation?: "accepted" | "tentative" | "declined" | "needs_action";
+            /** @description Whether a newer trusted organizer update from Mail was merged while restoring. */
+            reconciled_update?: boolean;
+            /** @description Whether Mail restore reconciliation hit a lookup cap, timeout, or transient fetch error so newer organizer messages could not all be inspected. */
+            reconciliation_incomplete?: boolean;
+            recurrence?: components["schemas"]["RecurrenceRule"];
+            /** @description Original instance start in the occurrence feed, even for moved exceptions. */
+            recurrence_id?: string;
+            recurrence_summary?: string;
+            recurring: boolean;
+            /** @description All-day date, floating wall time, or RFC3339 UTC instant. */
+            start: string;
+            /** @description Source time zone if the start could not be converted to an instant. */
+            start_zone?: string;
+            summary: string;
+            /** @description Why the last upload failed. */
+            sync_detail?: string;
+            /**
+             * @description On a synced Calendar: the latest local change is waiting to upload, or its last upload failed and will be retried.
+             * @enum {string}
+             */
+            sync_state?: "pending" | "failed";
+            timezone?: string;
+            url?: string;
+            /** @description Exclusive source wall time, empty when no timed end is projected. */
+            wall_end?: string;
+            wall_start: string;
+            /** @description Whether this item entered Calendar Trash via declining a Received Invitation. */
+            was_declined: boolean;
         };
         CapabilityOutputBody: {
             /** @description Named server-support capabilities advertised by this Instance (ADR-0037). Per-Instance Admin feature toggles remain under features. */
@@ -8888,6 +9148,12 @@ export interface components {
              */
             threshold_bytes: number;
         };
+        DeleteCalendarEventRequest: {
+            /** @description Optional plain-text note sent to the organizer when declining with notify=true. */
+            comment?: string;
+            /** @description For deleting a Received Invitation: whether to notify the organizer that you declined (defaults to true when decline options are supplied). Set false to decline locally into Calendar Trash without emailing the organizer. */
+            notify?: boolean;
+        };
         DeleteNotificationDismissalsInputBody: {
             /** @description Dismissed Notification Bell item IDs to restore. */
             item_ids: string[] | null;
@@ -9401,11 +9667,13 @@ export interface components {
         GeneralSettingsPatch: {
             /** @description Allow browsers to persist a per-User local cache (IndexedDB, note recovery drafts, and local hints). Turning off disables local browser caching Instance-wide and immediately wipes open tabs. */
             browser_cache_enabled?: boolean;
-            /** @description One-click opt-out: when true, disables optional external calls Instance-wide (external_lookups_enabled, mail_dkim_dns_verification, web_push_enabled, and mobile_push_enabled) in one atomic update. False is ignored; use the individual settings to turn them back on. */
+            /** @description One-click opt-out: when true, disables optional external calls Instance-wide (external_lookups_enabled, location_lookup_enabled, mail_dkim_dns_verification, web_push_enabled, and mobile_push_enabled) in one atomic update. False is ignored; use the individual settings to turn them back on. */
             disable_optional_external_calls?: boolean;
             /** @description Allow optional external lookups and handoffs across clients (such as opening Calendar event locations in Maps). */
             external_lookups_enabled?: boolean;
             instance_name?: string;
+            /** @description Enable or disable Instance-proxied outside location lookup for Calendar addresses and businesses (Off by default). */
+            location_lookup_enabled?: boolean;
             /** @description Verify DKIM signatures directly via DNS when a Mail Account's receiving server does not write a recognized Authentication-Results header, and use those checks to learn the account's inbound mail filter. */
             mail_dkim_dns_verification?: boolean;
             /** @description Load the remote images of HTML mail through the Instance's image proxy. When false, images a User chooses to load come straight from the sender's servers, with no referrer. */
@@ -9926,6 +10194,99 @@ export interface components {
              */
             total_bytes: number;
         };
+        LocationLookupFieldMeta: {
+            /** @description True when overridden by an environment variable or outpost.toml and locked against live Admin edits. */
+            locked: boolean;
+            /** @description True when overridden by an environment variable or outpost.toml. */
+            managed_by_config: boolean;
+            /**
+             * @description Precedence layer providing the effective value.
+             * @enum {string}
+             */
+            source: "env" | "toml" | "db" | "default";
+        };
+        LocationLookupPatch: {
+            /** @description Write-only API key or access token (for google_places or mapbox). Encrypted under the Instance DEK when saved. */
+            api_key?: string;
+            /** @description When true, removes any DB-stored outside location lookup API key. */
+            clear_api_key?: boolean;
+            /** @description Enable or disable outside location lookup Instance-wide. */
+            enabled?: boolean;
+            /**
+             * @description Outside location lookup provider.
+             * @enum {string}
+             */
+            provider?: "photon_public" | "photon_self_hosted" | "google_places" | "mapbox";
+            /** @description Base URL of a self-hosted Photon instance (for photon_self_hosted). */
+            self_hosted_url?: string;
+        };
+        LocationLookupSettingsView: {
+            /** @description True when an API key or access token is configured. The plaintext key is never returned. */
+            api_key_set: boolean;
+            /** @description True when Instance-proxied outside location lookup is enabled (Off by default). */
+            enabled: boolean;
+            /** @description Field names overridden by OUTPOST_LOCATION_LOOKUP_* environment variables or outpost.toml. */
+            managed_fields: string[];
+            /**
+             * @description Selected outside location lookup provider.
+             * @enum {string}
+             */
+            provider: "photon_public" | "photon_self_hosted" | "google_places" | "mapbox";
+            /** @description Base URL for self-hosted Photon when provider is photon_self_hosted. */
+            self_hosted_url: string;
+            /** @description Per-field configuration source and lock status. */
+            sources: components["schemas"]["LocationLookupSources"];
+        };
+        LocationLookupSources: {
+            api_key: components["schemas"]["LocationLookupFieldMeta"];
+            enabled: components["schemas"]["LocationLookupFieldMeta"];
+            provider: components["schemas"]["LocationLookupFieldMeta"];
+            self_hosted_url: components["schemas"]["LocationLookupFieldMeta"];
+        };
+        LocationLookupTestRequest: {
+            /** @description Optional API key or access token for this probe (never persisted or logged). */
+            api_key?: string;
+            /** @description When true, probes without sending any saved API key. */
+            clear_api_key?: boolean;
+            /**
+             * @description Provider to probe. Defaults to the currently configured provider when omitted.
+             * @enum {string}
+             */
+            provider?: "photon_public" | "photon_self_hosted" | "google_places" | "mapbox";
+            /** @description Self-hosted Photon base URL to probe. Defaults to the saved self_hosted_url when omitted. */
+            self_hosted_url?: string;
+        };
+        LocationLookupTestResult: {
+            /** @description Plain-English failure summary when ok is false (never contains API keys or user query text). */
+            error?: string;
+            /** @description Machine-readable error code when ok is false. */
+            error_code?: string;
+            /** @description Target hostname for self-hosted diagnostics. */
+            host?: string;
+            /**
+             * Format: int64
+             * @description Round-trip probe latency in milliseconds.
+             */
+            latency_ms: number;
+            /** @description True when the outside location lookup probe succeeded. */
+            ok: boolean;
+            /** @description Normalized origin (scheme://host[:port]) to approve in Connected accounts -> Servers on your own network when private_origin_blocked is true. */
+            private_origin?: string;
+            /** @description True when Option B outbound policy blocked an unapproved private LAN or Docker origin. */
+            private_origin_blocked: boolean;
+            /**
+             * @description Provider that was probed.
+             * @enum {string}
+             */
+            provider: "photon_public" | "photon_self_hosted" | "google_places" | "mapbox";
+            /**
+             * Format: int64
+             * @description Number of sample suggestions returned by the probe.
+             */
+            result_count: number;
+            /** @description First formatted sample location returned by the probe. */
+            sample_location?: string;
+        };
         LogEntry: {
             /** @description Structured attributes attached to the record, built from an allowlist: numbers, matched route patterns, Outpost IDs and a fixed set of Outpost-written values are shown; errors appear as an allowlisted summary; any other value is replaced with [REDACTED]. */
             attrs?: {
@@ -10437,10 +10798,12 @@ export interface components {
             all_day?: boolean;
             /** @description Suggested wall-clock end in YYYY-MM-DDTHH:MM:SS (timed) or exclusive YYYY-MM-DD (all-day) in the resolved timezone. */
             end?: string;
-            /** @description True when at least one field (date/time, url, or location) was inferred from the message. */
+            /** @description True when at least one field (date/time, url, location, or location_suggestion) was inferred from the message. */
             inferred: boolean;
             /** @description Explicit labeled location line (Location:, Where:, Venue:), excluding values that only repeat url. */
             location?: string;
+            /** @description Subject-inferred place suggestion extracted deterministically when no explicit labeled Location:/Where:/Venue: body line exists. Clients present this as an opt-in suggestion chip rather than silently pre-filling location. */
+            location_suggestion?: string;
             /** @description Suggested wall-clock start in YYYY-MM-DDTHH:MM:SS (timed) or YYYY-MM-DD (all-day) in the resolved timezone. */
             start?: string;
             /** @description Resolved IANA timezone used for timed start/end values. */
@@ -10976,9 +11339,13 @@ export interface components {
         };
         MailInvitationSaved: {
             calendar_id: string;
+            /** @description True when a trusted organizer cancellation marked the trashed copy canceled. */
+            cancelled?: boolean;
             event_id: string;
             /** @description The copy is on a synced Calendar, so the provider sends answers and applies updates. */
             synced: boolean;
+            /** @description True when the saved copy is currently in Calendar Trash (for example after declining). */
+            trashed?: boolean;
         };
         MailMessageActionRequest: {
             /**
@@ -13546,6 +13913,10 @@ export interface components {
             link: components["schemas"]["TaskLinkResource"];
         };
         RespondToCalendarEventRequest: {
+            /** @description Optional plain-text note sent to the organizer when declining with notify=true. */
+            comment?: string;
+            /** @description For declined answers: whether to notify the organizer (defaults to true). Set false to decline locally into Calendar Trash without emailing the organizer. */
+            notify?: boolean;
             /** @description Original occurrence identity from the occurrence list. Required when scope is occurrence. */
             recurrence_id?: string;
             /**
@@ -13562,6 +13933,10 @@ export interface components {
         RespondToMailInvitationRequest: {
             /** @description The local Calendar to save a new invitation in. Remembered for next time. */
             calendar_id?: string;
+            /** @description Optional plain-text note sent to the organizer when declining with notify=true. */
+            comment?: string;
+            /** @description For declined answers: whether to notify the organizer (defaults to true). Set false to decline locally into Calendar Trash without emailing the organizer. */
+            notify?: boolean;
             /** @enum {string} */
             status: "accepted" | "tentative" | "declined";
         };
@@ -19318,6 +19693,149 @@ export interface operations {
             };
         };
     };
+    getAdminLocationLookupSettings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LocationLookupSettingsView"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    patchAdminLocationLookupSettings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["LocationLookupPatch"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LocationLookupSettingsView"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    testAdminLocationLookupSettings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["LocationLookupTestRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LocationLookupTestResult"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Too Many Requests */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     getOIDCSettings: {
         parameters: {
             query?: never;
@@ -22055,13 +22573,19 @@ export interface operations {
             };
             header?: {
                 "If-Match"?: string;
+                /** @description Optional UUID retry key kept for 24 hours. A retry returns the same response (even when If-Match is stale or the event already moved to Trash) and never sends a second email to the organizer. */
+                "Idempotency-Key"?: string;
             };
             path: {
                 id: string;
             };
             cookie?: never;
         };
-        requestBody?: never;
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["DeleteCalendarEventRequest"];
+            };
+        };
         responses: {
             /** @description No Content */
             204: {
@@ -22846,6 +23370,7 @@ export interface operations {
                 headers: {
                     "Cache-Control"?: string;
                     ETag?: string;
+                    "X-Outpost-Trash-Id"?: string;
                     [name: string]: unknown;
                 };
                 content: {
@@ -23100,6 +23625,366 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["CalendarImportPreview"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Precondition Failed */
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Request Entity Too Large */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Precondition Required */
+            428: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    extractCalendarTitleLocation: {
+        parameters: {
+            query?: {
+                /** @description Event title scanned deterministically on the Instance for an unambiguous place phrase. */
+                title?: string;
+                /** @description Optional Calendar ID to verify Workspace ownership against. */
+                calendar_id?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CalendarTitleLocationResponse"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Precondition Failed */
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Request Entity Too Large */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Precondition Required */
+            428: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    retrieveCalendarLocation: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CalendarLocationRetrieveRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CalendarLocationRetrieveResponse"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Too Many Requests */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not Implemented */
+            501: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Bad Gateway */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    suggestCalendarLocations: {
+        parameters: {
+            query?: {
+                /** @description Typed location query used to filter local Contacts postal addresses, past Calendar event locations, and (when enabled) outside suggestions. */
+                q?: string;
+                /** @description Optional Calendar ID restricting past Calendar event location suggestions to that Calendar. */
+                calendar_id?: string;
+                /** @description Maximum total location suggestions to return (default 10, max 50). */
+                limit?: number;
+                /** @description Optional opaque client-generated session token forwarded to two-step outside providers (such as Google Places or Mapbox) when outside lookup is enabled. */
+                session_token?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CalendarLocationSuggestionsResponse"];
                 };
             };
             /** @description Bad Request */
@@ -24465,7 +25350,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["CalendarEventDocument"];
+                    "application/json": components["schemas"]["CalendarTrashRestoreDocument"];
                 };
             };
             /** @description Bad Request */
@@ -37369,6 +38254,7 @@ export interface operations {
             200: {
                 headers: {
                     "Cache-Control"?: string;
+                    "X-Outpost-Trash-Id"?: string;
                     [name: string]: unknown;
                 };
                 content: {
@@ -37455,6 +38341,7 @@ export interface operations {
             200: {
                 headers: {
                     "Cache-Control"?: string;
+                    "X-Outpost-Trash-Id"?: string;
                     [name: string]: unknown;
                 };
                 content: {
@@ -37554,6 +38441,7 @@ export interface operations {
             200: {
                 headers: {
                     "Cache-Control"?: string;
+                    "X-Outpost-Trash-Id"?: string;
                     [name: string]: unknown;
                 };
                 content: {
@@ -37649,6 +38537,7 @@ export interface operations {
             200: {
                 headers: {
                     "Cache-Control"?: string;
+                    "X-Outpost-Trash-Id"?: string;
                     [name: string]: unknown;
                 };
                 content: {
@@ -37748,6 +38637,7 @@ export interface operations {
             200: {
                 headers: {
                     "Cache-Control"?: string;
+                    "X-Outpost-Trash-Id"?: string;
                     [name: string]: unknown;
                 };
                 content: {
@@ -37850,6 +38740,7 @@ export interface operations {
             200: {
                 headers: {
                     "Cache-Control"?: string;
+                    "X-Outpost-Trash-Id"?: string;
                     [name: string]: unknown;
                 };
                 content: {

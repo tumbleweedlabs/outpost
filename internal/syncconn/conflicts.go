@@ -318,9 +318,13 @@ func (s *Service) overwriteRemoteTx(ctx context.Context, q *sqlcgen.Queries, row
 		return httpx.NewProblem(403, "read_only_calendar", "Outpost may not change this provider Calendar. Allow changes to it, or keep the edit as a separate event.")
 	}
 	calendarID := collection.CalendarID.String
-	etag := ""
+	var (
+		etag      string
+		davObj    sqlcgen.DavObject
+		hasDAVObj bool
+	)
 	if object, err := q.GetDAVObject(ctx, sqlcgen.GetDAVObjectParams{CollectionID: collection.ID, Href: row.Href}); err == nil {
-		etag = object.Etag
+		etag, davObj, hasDAVObj = object.Etag, object, true
 	} else if !errors.Is(err, sql.ErrNoRows) {
 		return err
 	}
@@ -345,7 +349,18 @@ func (s *Service) overwriteRemoteTx(ctx context.Context, q *sqlcgen.Queries, row
 	// The local writes below must not queue uploads of their own: the one
 	// upload is queued explicitly against the member and version the conflict
 	// shows.
-	push := sqlcgen.UpsertDAVPushParams{Href: row.Href, BaseEtag: etag, Op: row.LocalOp, Ical: row.LocalIcal, Summary: row.Summary, EventID: row.EventID}
+	push := davPushSpec{
+		Href:         row.Href,
+		BaseEtag:     etag,
+		Op:           row.LocalOp,
+		Ical:         row.LocalIcal,
+		Summary:      row.Summary,
+		EventID:      row.EventID,
+		Quiet:        !row.Notify,
+		Comment:      row.Comment,
+		IsDecline:    row.IsDecline,
+		RecurrenceID: row.RecurrenceID,
+	}
 	if row.LocalOp == PushDelete {
 		if event.ID != "" {
 			if err := s.calendar.DeleteEventTx(ctx, q, calendar.OriginProviderMirror(), event); err != nil {
@@ -362,19 +377,111 @@ func (s *Service) overwriteRemoteTx(ctx context.Context, q *sqlcgen.Queries, row
 	if err != nil {
 		return calendar.FieldsError(err)
 	}
+	if row.IsDecline {
+		// "Keep mine" for a single-occurrence declined-to-Trash conflict keeps
+		// the live series' local hide EXDATE intact (never resurrecting the
+		// declined occurrence live) and re-queues the re-composed decline push
+		// preserving notify, comment, is_decline, and recurrence_id.
+		if calendar.NormalizeRecurrenceID(row.RecurrenceID) != "" {
+			push.Ical, push.Summary = payload.Raw, payload.Summary
+			if event.ID != "" {
+				push.EventID = event.ID
+				recomposed, rerr := s.recomposeSyncedEventICalTx(ctx, q, event)
+				if rerr != nil {
+					return rerr
+				}
+				push.Ical = recomposed
+			}
+			return s.savePush(ctx, q, collection, push)
+		}
+		// "Keep mine" for a whole-event declined-to-Trash conflict updates the
+		// linked Trash copy in place without inserting a duplicate live event,
+		// and re-queues the decline push preserving notify, comment, and is_decline.
+		var trashed sqlcgen.CalendarEventTrash
+		hasTrash := false
+		if hasDAVObj && davObj.TrashEventID.Valid {
+			if tRow, terr := q.GetTrashedDeclinedEventByID(ctx, sqlcgen.GetTrashedDeclinedEventByIDParams{
+				WorkspaceID: row.WorkspaceID,
+				ID:          davObj.TrashEventID.String,
+				CalendarID:  collection.CalendarID,
+			}); terr == nil {
+				trashed, hasTrash = tRow, true
+			} else if !errors.Is(terr, sql.ErrNoRows) {
+				return terr
+			}
+		}
+		if !hasTrash && row.EventID != "" {
+			if tRow, terr := q.GetTrashedDeclinedEventByID(ctx, sqlcgen.GetTrashedDeclinedEventByIDParams{
+				WorkspaceID: row.WorkspaceID,
+				ID:          row.EventID,
+				CalendarID:  collection.CalendarID,
+			}); terr == nil {
+				trashed, hasTrash = tRow, true
+			} else if !errors.Is(terr, sql.ErrNoRows) {
+				return terr
+			}
+		}
+		if !hasTrash {
+			if tRow, terr := q.FindTrashedDeclinedEventByCalendarUID(ctx, sqlcgen.FindTrashedDeclinedEventByCalendarUIDParams{
+				WorkspaceID: row.WorkspaceID,
+				CalendarID:  collection.CalendarID,
+				Uid:         payload.UID,
+			}); terr == nil {
+				trashed, hasTrash = tRow, true
+			} else if !errors.Is(terr, sql.ErrNoRows) {
+				return terr
+			}
+		}
+		if hasTrash {
+			if err := s.updateTrashedDeclineTx(ctx, q, row.WorkspaceID, trashed.ID, payload, ""); err != nil {
+				return err
+			}
+			if hasDAVObj {
+				if err := q.LinkDAVObjectTrash(ctx, sqlcgen.LinkDAVObjectTrashParams{
+					CollectionID: collection.ID,
+					Href:         row.Href,
+					TrashEventID: sql.NullString{String: trashed.ID, Valid: true},
+				}); err != nil {
+					return err
+				}
+			}
+			push.EventID, push.Ical, push.Summary = trashed.ID, payload.Raw, payload.Summary
+			return s.savePush(ctx, q, collection, push)
+		}
+		if event.ID != "" {
+			event, err = s.calendar.ReplaceEventTx(ctx, q, calendar.OriginProviderMirror(), event, calendarID, payload)
+			if err != nil {
+				return err
+			}
+			push.EventID, push.Ical, push.Summary = event.ID, event.Ical, event.Summary
+			return s.savePush(ctx, q, collection, push)
+		}
+		// Trash row was already permanently purged: re-queue the decline push
+		// without inserting a duplicate live event.
+		push.Ical, push.Summary = payload.Raw, payload.Summary
+		return s.savePush(ctx, q, collection, push)
+	}
+	livePayload, err := s.hideDeclinedOccurrencesOnLocalPayloadTx(ctx, q, row.WorkspaceID, calendarID, payload)
+	if err != nil {
+		return err
+	}
 	if event.ID != "" {
-		event, err = s.calendar.ReplaceEventTx(ctx, q, calendar.OriginProviderMirror(), event, calendarID, payload)
+		event, err = s.calendar.ReplaceEventTx(ctx, q, calendar.OriginProviderMirror(), event, calendarID, livePayload)
 	} else {
 		var eventID string
 		if eventID, err = id.New(id.PrefixEvent); err != nil {
 			return err
 		}
-		event, err = s.calendar.InsertEventTx(ctx, q, calendar.OriginProviderMirror(), row.WorkspaceID, calendarID, eventID, "", payload)
+		event, err = s.calendar.InsertEventTx(ctx, q, calendar.OriginProviderMirror(), row.WorkspaceID, calendarID, eventID, "", livePayload)
 	}
 	if err != nil {
 		return err
 	}
-	push.EventID, push.Ical, push.Summary = event.ID, event.Ical, event.Summary
+	pushICal, err := s.recomposeSyncedEventICalTx(ctx, q, event)
+	if err != nil {
+		return err
+	}
+	push.EventID, push.Ical, push.Summary = event.ID, pushICal, event.Summary
 	return s.savePush(ctx, q, collection, push)
 }
 
@@ -402,7 +509,7 @@ func (s *Service) overwriteRemoteCardTx(ctx context.Context, q *sqlcgen.Queries,
 	// The local writes below must not queue uploads of their own: the one
 	// upload is queued explicitly against the member and version the conflict
 	// shows.
-	push := sqlcgen.UpsertDAVPushParams{
+	push := davPushSpec{
 		Href: row.Href, BaseEtag: mirror.Etag, ItemKind: row.ItemKind, Op: row.LocalOp, Ical: row.LocalIcal, Summary: row.Summary,
 	}
 	item := davCard{kind: row.ItemKind, id: davCardLocalID(mirror), workspace: row.WorkspaceID}

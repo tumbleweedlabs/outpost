@@ -43,7 +43,7 @@ export const settingsGroups: { label: string; sections: SettingsSection[] }[] = 
     label: 'Account',
     sections: [
       { id: 'profile', label: 'Profile & Appearance', icon: UserRound, to: '/settings/profile', keywords: ['name', 'theme', 'dark mode', 'colors'] },
-      { id: 'security', label: 'Security', icon: Shield, to: '/settings/security', keywords: ['password', 'sessions', 'devices', 'mobile', 'drive', 'wipe', 'qr', 'pairing', 'two-step', '2fa', 'activity', 'privacy', 'external lookups', 'maps', 'browser cache', 'local cache', 'cache', 'clear cache', 'shared device'] },
+      { id: 'security', label: 'Sign-in & security', icon: Shield, to: '/settings/security', keywords: ['sign in', 'password', 'sessions', 'devices', 'mobile', 'drive', 'wipe', 'qr', 'pairing', 'two-step', '2fa', 'activity', 'privacy', 'external lookups', 'maps', 'browser cache', 'local cache', 'cache', 'clear cache', 'shared device'] },
       { id: 'connected-apps', label: 'Connected apps', icon: Plug, to: '/settings/connected-apps', keywords: ['app passwords', 'dav', 'caldav', 'carddav', 'mcp', 'ai assistants', 'oauth', 'tokens'] },
     ],
   },

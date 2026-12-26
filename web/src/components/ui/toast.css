@@ -87,6 +87,16 @@
   }
 
   .toast-content { @apply flex min-h-11 items-center gap-2 py-1.5 ps-3 pe-1.5; min-inline-size: 0; }
+  .toast-content[data-multi-action="true"] {
+    @apply flex-col items-stretch gap-2 py-2.5 ps-3 pe-2;
+  }
+  .toast-header {
+    @apply flex items-start gap-2;
+    min-inline-size: 0;
+  }
+  .toast-actions {
+    @apply flex flex-wrap items-center gap-1.5;
+  }
   .toast-icon { flex: none; color: var(--status-err); }
   .toast-text {
     @apply grid min-w-0 flex-1 gap-0.5;
@@ -116,7 +126,25 @@
     @apply min-h-8 shrink-0 rounded-md px-2.5 text-sm font-semibold;
     color: var(--accent-text);
   }
-  .toast-action:hover { background: var(--bg-hover); }
+  .toast-action:hover:not(:disabled) { background: var(--bg-hover); }
+  .toast-action:disabled { opacity: 0.55; cursor: progress; }
+  .toast-actions .toast-action {
+    border: 1px solid var(--border-hairline);
+    border-radius: var(--overlay-radius, 0.375rem);
+    background: var(--bg-subtle);
+  }
+  .toast-actions .toast-action:hover:not(:disabled) {
+    background: var(--bg-hover);
+  }
+  .toast-actions .toast-action[data-variant="subtle"] {
+    background: transparent;
+    color: var(--text-secondary);
+    font-weight: 500;
+  }
+  .toast-actions .toast-action[data-variant="subtle"]:hover:not(:disabled) {
+    background: var(--bg-hover);
+    color: var(--text-primary);
+  }
   .toast-close { @apply size-7; }
 
   :root[data-surface="phone"] .toast-viewport {

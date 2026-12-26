@@ -28,12 +28,13 @@ const (
 // Original: Outpost looks the instance up first. Series names that series;
 // empty means the event inserted by an earlier step.
 type GoogleStep struct {
-	Op       string
-	EventID  string
-	ETag     string
-	Series   string
-	Original *GoogleTime
-	Body     map[string]any
+	Op              string
+	EventID         string
+	ETag            string
+	Series          string
+	Original        *GoogleTime
+	Body            map[string]any
+	SuppressUpdates *bool
 }
 
 // googleFields is what Outpost can send to Google for one VEVENT.
@@ -356,8 +357,9 @@ func googleRawAttendees(event *GoogleEvent) []map[string]any {
 
 // googleAttendees builds the new attendee list: Google's entries for the
 // people who stay, with their other fields kept, then the new ones. Only the
-// account's own response is sent; Google keeps everyone else's.
-func googleAttendees(raw []map[string]any, base, local []googlePlanAttendee, account string) ([]map[string]any, bool) {
+// account's own response (and optional comment) is sent; Google keeps everyone
+// else's.
+func googleAttendees(raw []map[string]any, base, local []googlePlanAttendee, account, comment string) ([]map[string]any, bool) {
 	before := make(map[string]googlePlanAttendee, len(base))
 	for _, a := range base {
 		before[a.key] = a
@@ -370,6 +372,7 @@ func googleAttendees(raw []map[string]any, base, local []googlePlanAttendee, acc
 	if validAddress(account) {
 		accountKey = calendar.AttendeeKey(account)
 	}
+	comment = strings.TrimSpace(comment)
 	changed := false
 	out := make([]map[string]any, 0, len(local))
 	seen := map[string]bool{}
@@ -393,9 +396,26 @@ func googleAttendees(raw []map[string]any, base, local []googlePlanAttendee, acc
 			changed = true
 		}
 		self, _ := entry["self"].(bool)
-		if status := googleStatusOf[wanted.partstat]; (self || key == accountKey) && wanted.partstat != was.partstat && status != "" {
-			entry["responseStatus"] = status
-			changed = true
+		if isSelf := self || key == accountKey; isSelf {
+			status := googleStatusOf[wanted.partstat]
+			if status != "" && wanted.partstat != was.partstat {
+				entry["responseStatus"] = status
+				changed = true
+				if comment != "" {
+					entry["comment"] = comment
+				} else {
+					delete(entry, "comment")
+				}
+			} else if comment != "" && wanted.partstat == "DECLINED" {
+				existingComment, _ := entry["comment"].(string)
+				if existingComment != comment {
+					if status != "" {
+						entry["responseStatus"] = status
+					}
+					entry["comment"] = comment
+					changed = true
+				}
+			}
 		}
 		out = append(out, entry)
 	}
@@ -414,6 +434,9 @@ func googleAttendees(raw []map[string]any, base, local []googlePlanAttendee, acc
 		}
 		if status := googleStatusOf[a.partstat]; a.key == accountKey && status != "" {
 			entry["responseStatus"] = status
+			if comment != "" {
+				entry["comment"] = comment
+			}
 		}
 		out = append(out, entry)
 	}
@@ -429,11 +452,11 @@ func copyMap(m map[string]any) map[string]any {
 }
 
 // googleSelfPartstatOnly reports whether local differs from base only in the
-// synced account's own participation status (no added/removed attendees or
-// role changes). Google Calendar allows non-organizer guests to PATCH only
-// attendees on a single occurrence and rejects start/end or organizer-only
-// fields.
-func googleSelfPartstatOnly(base, local []googlePlanAttendee, raw []map[string]any, account string) bool {
+// synced account's own participation status or comment (no added/removed
+// attendees or role changes). Google Calendar allows non-organizer guests to
+// PATCH only attendees on a single occurrence and rejects start/end or
+// organizer-only fields.
+func googleSelfPartstatOnly(base, local []googlePlanAttendee, raw []map[string]any, account, comment string) bool {
 	if len(base) != len(local) {
 		return false
 	}
@@ -453,16 +476,20 @@ func googleSelfPartstatOnly(base, local []googlePlanAttendee, raw []map[string]a
 		before[a.key] = a
 	}
 	selfChanged := false
+	hasSelf := false
 	for _, a := range local {
 		was, ok := before[a.key]
 		if !ok || a.optional != was.optional {
 			return false
 		}
-		if a.partstat != was.partstat && selfKeys[a.key] {
-			selfChanged = true
+		if selfKeys[a.key] {
+			hasSelf = true
+			if a.partstat != was.partstat {
+				selfChanged = true
+			}
 		}
 	}
-	return selfChanged
+	return selfChanged || (hasSelf && strings.TrimSpace(comment) != "")
 }
 
 func googleTimeBody(t GoogleTime) map[string]any {
@@ -483,7 +510,7 @@ func googleRemindersBody(reminders []GoogleReminder) map[string]any {
 // googleChanges lists the fields that differ between base, what Google has,
 // and local, what Outpost wants. Fields Google cannot store, such as a
 // meeting URL, are left out and stay local only.
-func googleChanges(base, local googleFields, raw []map[string]any, account string) map[string]any {
+func googleChanges(base, local googleFields, raw []map[string]any, account, comment string) map[string]any {
 	body := map[string]any{}
 	if base.summary != local.summary {
 		body["summary"] = local.summary
@@ -510,7 +537,7 @@ func googleChanges(base, local googleFields, raw []map[string]any, account strin
 			body["visibility"] = "default"
 		}
 	}
-	if attendees, changed := googleAttendees(raw, base.attendees, local.attendees, account); changed {
+	if attendees, changed := googleAttendees(raw, base.attendees, local.attendees, account, comment); changed {
 		body["attendees"] = attendees
 	}
 	if !slices.Equal(base.reminders, local.reminders) {
@@ -538,7 +565,7 @@ func googleRecurrence(local googleFields) []string {
 // googleFullBody describes a new event.
 func googleFullBody(local googleFields, account string) map[string]any {
 	empty := googleFields{transparency: "opaque"}
-	body := googleChanges(empty, local, nil, account)
+	body := googleChanges(empty, local, nil, account, "")
 	body["summary"] = local.summary
 	body["start"], body["end"] = googleTimeBody(local.start), googleTimeBody(local.end)
 	if _, ok := body["reminders"]; !ok {
@@ -581,6 +608,12 @@ func googleInstant(t GoogleTime) (time.Time, error) {
 // empty plan means Google already has the change. A change Google cannot
 // represent is a RejectedError.
 func PlanGoogleWrite(pieces []GoogleEvent, href, local string, deleting bool, defaults []GoogleReminder, account string) ([]GoogleStep, error) {
+	return PlanGoogleWriteWithOptions(pieces, href, local, deleting, defaults, account, GoogleWriteOptions{})
+}
+
+// PlanGoogleWriteWithOptions is PlanGoogleWrite with optional attendee
+// response delivery metadata (such as a guest decline comment).
+func PlanGoogleWriteWithOptions(pieces []GoogleEvent, href, local string, deleting bool, defaults []GoogleReminder, account string, opts GoogleWriteOptions) ([]GoogleStep, error) {
 	master, instances := googleObjectPieces(pieces, href)
 	lone := strings.HasPrefix(href, GoogleInstancePrefix)
 	if master != nil && master.Cancelled() {
@@ -615,7 +648,56 @@ func PlanGoogleWrite(pieces []GoogleEvent, href, local string, deleting bool, de
 	}
 
 	var steps []GoogleStep
-	body := googleChanges(*have.master, *want.master, googleRawAttendees(master), account)
+	occOptsByKey := map[string]GoogleOccurrenceWriteOptions{}
+	for rid, occOpt := range opts.OccurrenceOptions {
+		if key := googleOccurrenceKeyFromRecurrenceID(rid); key != "" {
+			occOptsByKey[key] = occOpt
+		}
+	}
+	// Determine whether this write changes a specific override's partstat without
+	// changing the master's partstat (e.g., single-occurrence decline). When so,
+	// apply AttendeeComment only to the override(s) whose partstat changed (or
+	// the explicitly targeted opts.RecurrenceID) so unrelated sibling overrides
+	// and the master are never tagged with the note.
+	masterComment := opts.AttendeeComment
+	if len(occOptsByKey) > 0 {
+		masterComment = ""
+	}
+	overrideChangedKeys := map[string]bool{}
+	if len(want.order) > 0 && opts.AttendeeComment != "" && len(occOptsByKey) == 0 {
+		if targetKey := googleOccurrenceKeyFromRecurrenceID(opts.RecurrenceID); targetKey != "" {
+			if _, ok := want.overrides[targetKey]; ok {
+				overrideChangedKeys[targetKey] = true
+				masterComment = ""
+			}
+		}
+		if len(overrideChangedKeys) == 0 {
+			if _, masterAttendeeChanged := googleAttendees(googleRawAttendees(master), have.master.attendees, want.master.attendees, account, ""); !masterAttendeeChanged {
+				for _, key := range want.order {
+					wanted := want.overrides[key]
+					if _, excluded := want.master.exdates[key]; excluded {
+						continue
+					}
+					var baseOverride googleFields
+					var rawOverride []map[string]any
+					if had, ok := have.overrides[key]; ok {
+						baseOverride = had
+						rawOverride = googleRawAttendees(ptr(byOccurrenceForKey(instances, key)))
+					} else {
+						baseOverride = occurrenceBase(*have.master, *wanted.original)
+						rawOverride = googleRawAttendees(master)
+					}
+					if _, ovChanged := googleAttendees(rawOverride, baseOverride.attendees, wanted.attendees, account, ""); ovChanged {
+						overrideChangedKeys[key] = true
+					}
+				}
+				if len(overrideChangedKeys) > 0 {
+					masterComment = ""
+				}
+			}
+		}
+	}
+	body := googleChanges(*have.master, *want.master, googleRawAttendees(master), account, masterComment)
 	// Occurrences Google excludes through the series itself, as opposed to
 	// cancelled instances.
 	ruleExdates := map[string]bool{}
@@ -684,26 +766,38 @@ func PlanGoogleWrite(pieces []GoogleEvent, href, local string, deleting bool, de
 		if _, excluded := want.master.exdates[key]; excluded {
 			continue
 		}
+		ovComment := opts.AttendeeComment
+		var ovSuppress *bool
+		if occOpt, hasOcc := occOptsByKey[key]; hasOcc {
+			ovComment = occOpt.AttendeeComment
+			ovSuppress = occOpt.SuppressUpdates
+		} else if len(occOptsByKey) > 0 || (len(overrideChangedKeys) > 0 && !overrideChangedKeys[key]) {
+			ovComment = ""
+		}
 		if had, ok := have.overrides[key]; ok {
-			if body := googleChanges(had, wanted, googleRawAttendees(ptr(byOccurrence[key])), account); len(body) > 0 {
-				steps = append(steps, instanceStep(GooglePatch, key, *wanted.original, body))
+			if body := googleChanges(had, wanted, googleRawAttendees(ptr(byOccurrence[key])), account, ovComment); len(body) > 0 {
+				step := instanceStep(GooglePatch, key, *wanted.original, body)
+				step.SuppressUpdates = ovSuppress
+				steps = append(steps, step)
 			}
 			continue
 		}
 		base := occurrenceBase(*have.master, *wanted.original)
 		rawAttendees := googleRawAttendees(master)
-		body := googleChanges(base, wanted, rawAttendees, account)
+		body := googleChanges(base, wanted, rawAttendees, account, ovComment)
 		restoring := false
 		if piece, ok := byOccurrence[key]; ok && piece.Cancelled() {
 			restoring = true
 		}
-		if restoring || len(body) != 1 || body["attendees"] == nil || !googleSelfPartstatOnly(base.attendees, wanted.attendees, rawAttendees, account) {
+		if restoring || len(body) != 1 || body["attendees"] == nil || !googleSelfPartstatOnly(base.attendees, wanted.attendees, rawAttendees, account, ovComment) {
 			body["start"], body["end"] = googleTimeBody(wanted.start), googleTimeBody(wanted.end)
 		}
 		if restoring {
 			body["status"] = "confirmed"
 		}
-		steps = append(steps, instanceStep(GooglePatch, key, *wanted.original, body))
+		step := instanceStep(GooglePatch, key, *wanted.original, body)
+		step.SuppressUpdates = ovSuppress
+		steps = append(steps, step)
 	}
 	// Occurrence changes the local copy dropped without excluding them.
 	for _, key := range have.order {
@@ -716,6 +810,29 @@ func PlanGoogleWrite(pieces []GoogleEvent, href, local string, deleting bool, de
 		return nil, unsupportedGoogle("Google Calendar cannot undo a change to one occurrence. Edit that occurrence instead.")
 	}
 	return steps, nil
+}
+
+func byOccurrenceForKey(instances []GoogleEvent, key string) GoogleEvent {
+	for _, inst := range instances {
+		if inst.OriginalStartTime != nil && googleOccurrence(*inst.OriginalStartTime) == key {
+			return inst
+		}
+	}
+	return GoogleEvent{}
+}
+
+func googleOccurrenceKeyFromRecurrenceID(recurrenceID string) string {
+	rid := strings.TrimSpace(recurrenceID)
+	if rid == "" {
+		return ""
+	}
+	if len(rid) == 10 && rid[4] == '-' && rid[7] == '-' {
+		return "D" + strings.ReplaceAll(rid, "-", "")
+	}
+	if at, err := time.Parse(time.RFC3339, rid); err == nil {
+		return "T" + strconv.FormatInt(at.Unix(), 10)
+	}
+	return ""
 }
 
 func ptr[T any](v T) *T { return &v }
@@ -733,7 +850,7 @@ func planGoogleInsert(uid string, want googleObject, account string) []GoogleSte
 			continue
 		}
 		base := occurrenceBase(*want.master, *wanted.original)
-		change := googleChanges(base, wanted, nil, account)
+		change := googleChanges(base, wanted, nil, account, "")
 		change["start"], change["end"] = googleTimeBody(wanted.start), googleTimeBody(wanted.end)
 		steps = append(steps, GoogleStep{Op: GooglePatch, Original: wanted.original, Body: change})
 	}
@@ -744,6 +861,12 @@ func planGoogleInsert(uid string, want googleObject, account string) []GoogleSte
 // left them and whether any request changed Google, also when a later step
 // failed.
 func (c *GoogleClient) ApplyGoogleSteps(ctx context.Context, calendarHref string, pieces []GoogleEvent, steps []GoogleStep) ([]GoogleEvent, bool, error) {
+	return c.ApplyGoogleStepsWithOptions(ctx, calendarHref, pieces, steps, GoogleWriteOptions{})
+}
+
+// ApplyGoogleStepsWithOptions is ApplyGoogleSteps with optional delivery flags
+// such as SuppressUpdates (sendUpdates=none).
+func (c *GoogleClient) ApplyGoogleStepsWithOptions(ctx context.Context, calendarHref string, pieces []GoogleEvent, steps []GoogleStep, opts GoogleWriteOptions) ([]GoogleEvent, bool, error) {
 	byID := make(map[string]GoogleEvent, len(pieces))
 	for _, piece := range pieces {
 		byID[piece.ID] = piece
@@ -777,18 +900,22 @@ func (c *GoogleClient) ApplyGoogleSteps(ctx context.Context, calendarHref string
 			}
 			id, etag, found = instance.ID, instance.ETag, instance
 		}
+		stepSuppress := opts.SuppressUpdates
+		if step.SuppressUpdates != nil {
+			stepSuppress = *step.SuppressUpdates
+		}
 		switch step.Op {
 		case GoogleInsert:
-			event, err := c.InsertEvent(ctx, calendarHref, step.Body)
+			event, err := c.insertEvent(ctx, calendarHref, step.Body, stepSuppress)
 			if errors.Is(err, ErrPrecondition) {
-				event, err = c.restoreCancelled(ctx, calendarHref, step.Body, err)
+				event, err = c.restoreCancelled(ctx, calendarHref, step.Body, err, stepSuppress)
 			}
 			if err != nil {
 				return result(), progress, err
 			}
 			inserted, byID[event.ID] = event.ID, event
 		case GooglePatch:
-			event, err := c.PatchEvent(ctx, calendarHref, id, etag, step.Body)
+			event, err := c.patchEvent(ctx, calendarHref, id, etag, step.Body, stepSuppress)
 			if err != nil {
 				return result(), progress, err
 			}
@@ -797,7 +924,7 @@ func (c *GoogleClient) ApplyGoogleSteps(ctx context.Context, calendarHref string
 			}
 			byID[event.ID] = event
 		case GoogleDelete:
-			if err := c.DeleteEvent(ctx, calendarHref, id, etag); err != nil {
+			if err := c.deleteEvent(ctx, calendarHref, id, etag, stepSuppress); err != nil {
 				return result(), progress, err
 			}
 			if piece, ok := byID[id]; ok && !piece.Instance() {
@@ -831,7 +958,7 @@ func (c *GoogleClient) ApplyGoogleSteps(ctx context.Context, calendarHref string
 // does, patches the cancelled one with the whole event. A series whose
 // occurrences were cancelled one by one is not restored, since those
 // cancellations would come back with it; refused is then returned as is.
-func (c *GoogleClient) restoreCancelled(ctx context.Context, calendarHref string, body map[string]any, refused error) (GoogleEvent, error) {
+func (c *GoogleClient) restoreCancelled(ctx context.Context, calendarHref string, body map[string]any, refused error, suppressUpdates bool) (GoogleEvent, error) {
 	uid, _ := body["iCalUID"].(string)
 	if uid == "" {
 		return GoogleEvent{}, refused
@@ -857,7 +984,7 @@ func (c *GoogleClient) restoreCancelled(ctx context.Context, calendarHref string
 	restore := maps.Clone(body)
 	delete(restore, "iCalUID")
 	restore["status"] = "confirmed"
-	event, err := c.PatchEvent(ctx, calendarHref, cancelled.ID, cancelled.ETag, restore)
+	event, err := c.patchEvent(ctx, calendarHref, cancelled.ID, cancelled.ETag, restore, suppressUpdates)
 	if err == nil && event.ICalUID == "" {
 		event.ICalUID = uid
 	}

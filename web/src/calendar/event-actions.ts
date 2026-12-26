@@ -2,8 +2,14 @@ import {
   defineContextMenuActions,
   type ContextMenuEntry,
 } from '../components/ui/context-menu-rules';
-import { isSoloCalendarEvent, type EventGuestSummary } from './event-guests';
-import type { CalendarEvent, CalendarResource } from './dates';
+import {
+  isReceivedInvitation,
+  isSoloCalendarEvent,
+  selfAttendeeKey,
+  type AttendeeStatusEntry,
+  type EventGuestSummary,
+} from './event-guests';
+import { createCalendarClock, type CalendarEvent, type CalendarResource } from './dates';
 import { findMeetingLink, linkHost, type EventLinkSources, type MeetingLink } from './links';
 
 /** Initial action triggered when opening EventDialog directly (double-click, Delete key, or right-click). */
@@ -13,10 +19,17 @@ export type AttendeeParticipation = 'accepted' | 'tentative' | 'declined' | 'nee
 export type EventResponseStatus = Exclude<AttendeeParticipation, 'needs_action'>;
 export type EventResponseScope = 'occurrence' | 'series';
 
+export interface EventDeclineOptions {
+  notify: boolean;
+  comment?: string;
+}
+
 export interface EventResponseBody {
   status: EventResponseStatus;
   scope?: EventResponseScope;
   recurrence_id?: string;
+  notify?: boolean;
+  comment?: string;
 }
 
 /**
@@ -39,14 +52,23 @@ export function buildEventResponseBody(
   status: EventResponseStatus,
   scope?: EventResponseScope,
   recurrenceID?: string,
+  decline?: EventDeclineOptions,
 ): EventResponseBody {
-  if (scope === 'occurrence' && recurrenceID) {
-    return { status, scope: 'occurrence', recurrence_id: recurrenceID };
+  const base: EventResponseBody =
+    scope === 'occurrence' && recurrenceID
+      ? { status, scope: 'occurrence', recurrence_id: recurrenceID }
+      : scope === 'series'
+        ? { status, scope: 'series' }
+        : { status };
+
+  if (status === 'declined' && decline) {
+    base.notify = decline.notify;
+    const trimmed = decline.notify ? decline.comment?.trim() : '';
+    if (trimmed) {
+      base.comment = trimmed;
+    }
   }
-  if (scope === 'series') {
-    return { status, scope: 'series' };
-  }
-  return { status };
+  return base;
 }
 
 /** Human-readable badge label for an attendee's participation status. */
@@ -61,6 +83,272 @@ export function attendeeStatusLabel(status: AttendeeParticipation): string {
     case 'needs_action':
       return 'Pending';
   }
+}
+
+/** Compact Event Detail status label shown beside "Edit RSVP" for answered Received Invitations. */
+export function selfParticipationStatusLabel(status?: AttendeeParticipation | string): string {
+  switch (status) {
+    case 'accepted':
+      return "You're going";
+    case 'tentative':
+      return 'Maybe';
+    case 'declined':
+      return 'You declined';
+    default:
+      return '';
+  }
+}
+
+/** True when the User has already answered a Received Invitation (collapses to `<status> · Edit RSVP`). */
+export function isAnsweredParticipation(status?: AttendeeParticipation | string): status is EventResponseStatus {
+  return status === 'accepted' || status === 'tentative' || status === 'declined';
+}
+
+/**
+ * True when deleting an event must present the Outlook-style decline prompt
+ * (Decline & send / Decline with a note… / Decline without notifying):
+ * applies to Received Invitations whose status is not already `declined`.
+ */
+export function needsDeclinePromptOnDelete(
+  event: EventGuestSummary,
+  extraSelfEmails?: readonly string[],
+): boolean {
+  return isReceivedInvitation(event, extraSelfEmails) && event.participation !== 'declined';
+}
+
+/**
+ * Scope-aware decline prompt check for deleting a recurring or single Received
+ * Invitation. When deleting the whole series from an opened occurrence, checks
+ * the series-level participation (treating unknown/loading series participation
+ * as needing the prompt so a non-declined series is never silently dropped).
+ */
+export function needsDeclinePromptForScope(
+  event: EventGuestSummary,
+  {
+    scoped,
+    scope,
+    seriesParticipation,
+    extraSelfEmails,
+  }: {
+    scoped?: boolean;
+    scope?: EventResponseScope | 'following';
+    seriesParticipation?: string;
+    extraSelfEmails?: readonly string[];
+  } = {},
+): boolean {
+  if (!isReceivedInvitation(event, extraSelfEmails)) return false;
+  if (scoped && scope === 'series') {
+    return seriesParticipation !== 'declined';
+  }
+  return event.participation !== 'declined';
+}
+
+export interface LocalDeclineMailAccount {
+  id: string;
+  email: string;
+  has_smtp: boolean;
+  state: string;
+}
+
+export interface LocalDeclineMailIdentity {
+  id: string;
+  account_id: string;
+  email: string;
+}
+
+export interface LocalDeclineNotifyCapability {
+  canNotify: boolean;
+  disabledReason?: string;
+}
+
+/**
+ * Checks whether a local emailed Received Invitation has an outbound SMTP Mail
+ * Account capable of emailing the organizer a decline reply. Synced calendars
+ * notify through their provider and always allow notify choices.
+ */
+export function canNotifyOnLocalDecline({
+  providerSynced,
+  attendeeStatuses,
+  accounts,
+  identities,
+  counterBlockedReason,
+}: {
+  providerSynced: boolean;
+  attendeeStatuses?: readonly AttendeeStatusEntry[] | null;
+  accounts?: readonly LocalDeclineMailAccount[];
+  identities?: readonly LocalDeclineMailIdentity[];
+  counterBlockedReason?: string;
+}): LocalDeclineNotifyCapability {
+  if (providerSynced) {
+    return { canNotify: true };
+  }
+  // Trust the server's exact receiving-account SMTP check first so a second
+  // Mail Account sharing the same address never overrides a missing-SMTP guard.
+  if (counterBlockedReason && /^Set up sending for /i.test(counterBlockedReason)) {
+    const reason = counterBlockedReason.replace(/to propose a new time\.$/i, 'to notify the organizer.');
+    return {
+      canNotify: false,
+      disabledReason: `${reason} You can still decline without notifying to move this event to Trash.`,
+    };
+  }
+  if (accounts === undefined) {
+    return { canNotify: true };
+  }
+
+  const selfEmails = new Set(
+    (attendeeStatuses ?? [])
+      .filter((entry) => entry.is_self)
+      .map((entry) => selfAttendeeKey(entry.email))
+      .filter(Boolean),
+  );
+
+  if (selfEmails.size > 0) {
+    const accountByID = new Map(accounts.map((account) => [account.id, account]));
+    const matchedAccounts: LocalDeclineMailAccount[] = [];
+    const seen = new Set<string>();
+    const pushAccount = (account: LocalDeclineMailAccount | undefined) => {
+      if (!account || seen.has(account.id)) return;
+      seen.add(account.id);
+      matchedAccounts.push(account);
+    };
+    for (const identity of identities ?? []) {
+      if (selfEmails.has(selfAttendeeKey(identity.email))) {
+        pushAccount(accountByID.get(identity.account_id));
+      }
+    }
+    for (const account of accounts) {
+      if (selfEmails.has(selfAttendeeKey(account.email))) {
+        pushAccount(account);
+      }
+    }
+
+    if (matchedAccounts.length > 0) {
+      const canSendMatched = matchedAccounts.some(
+        (account) => account.has_smtp && account.state !== 'reauthorization_required',
+      );
+      if (!canSendMatched) {
+        const primary = matchedAccounts[0]!;
+        if (!primary.has_smtp) {
+          return {
+            canNotify: false,
+            disabledReason: `Set up sending for ${primary.email} in Mail settings to notify the organizer. You can still decline without notifying to move this event to Trash.`,
+          };
+        }
+        return {
+          canNotify: false,
+          disabledReason: `Reconnect ${primary.email} in Mail settings to notify the organizer. You can still decline without notifying to move this event to Trash.`,
+        };
+      }
+      return { canNotify: true };
+    }
+  }
+
+  const hasAnySMTP = accounts.some((account) => account.has_smtp && account.state !== 'reauthorization_required');
+  if (!hasAnySMTP) {
+    return {
+      canNotify: false,
+      disabledReason: 'No outbound SMTP Mail Account is configured to notify the organizer. You can still decline without notifying to move this event to Trash.',
+    };
+  }
+
+  return { canNotify: true };
+}
+
+export interface CalendarRestoreMetadata {
+  id: string;
+  etag: string;
+  summary: string;
+  start: string;
+  end: string;
+  recurring: boolean;
+  recurrence_id?: string;
+  occurrence_details?: {
+    wall_start?: string;
+    wall_end?: string;
+  };
+  was_declined: boolean;
+  is_past: boolean;
+  organizer_cancelled: boolean;
+  reconciliation_incomplete?: boolean;
+}
+
+export type CalendarRestoreOutcome =
+  | { kind: 'organizer_cancelled' }
+  | {
+      kind: 'declined_prompt';
+      scope?: EventResponseScope;
+      recurrenceID?: string;
+      reconciliationIncomplete: boolean;
+    }
+  | {
+      kind: 'restored';
+      silent: boolean;
+      reconciliationIncomplete: boolean;
+    };
+
+function isRestoredEventPastByClock(
+  restored: Pick<CalendarRestoreMetadata, 'start' | 'end'>,
+  nowMs: number,
+  timezone?: string,
+): boolean {
+  const end = restored.end || restored.start;
+  if (!end) return false;
+  if (/^\d{4}-\d{2}-\d{2}$/.test(end)) {
+    try {
+      const today = timezone
+        ? createCalendarClock(timezone).wallClock(new Date(nowMs)).slice(0, 10)
+        : new Date(nowMs).toISOString().slice(0, 10);
+      return end <= today;
+    } catch {
+      return end <= new Date(nowMs).toISOString().slice(0, 10);
+    }
+  }
+  if (/(?:Z|[+-]\d{2}:\d{2})$/.test(end)) {
+    const endMs = Date.parse(end);
+    return !Number.isNaN(endMs) && endMs <= nowMs;
+  }
+  if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(end)) {
+    const normalized = end.length === 16 ? `${end}:00` : end.slice(0, 19);
+    try {
+      const nowWall = timezone
+        ? createCalendarClock(timezone).wallClock(new Date(nowMs)).slice(0, 19)
+        : new Date(nowMs).toISOString().slice(0, 19);
+      return normalized <= nowWall;
+    } catch {
+      return normalized <= new Date(nowMs).toISOString().slice(0, 19);
+    }
+  }
+  return false;
+}
+
+/**
+ * Classifies the UI response to POST /api/v1/calendar/trash/{id}/restore:
+ * - Organizer-canceled events inform the user and never show a false restore or RSVP toast.
+ * - Non-past declined events show the persistent "Restored. You'd declined this." RSVP toast.
+ * - Past or non-declined events skip the RSVP toast.
+ */
+export function classifyCalendarRestoreOutcome(
+  restored: CalendarRestoreMetadata,
+  options: { fromUndo?: boolean; nowMs?: number; timezone?: string } = {},
+): CalendarRestoreOutcome {
+  if (restored.organizer_cancelled) {
+    return { kind: 'organizer_cancelled' };
+  }
+  const isPast = Boolean(restored.is_past)
+    || isRestoredEventPastByClock(restored, options.nowMs ?? Date.now(), options.timezone);
+  if (restored.was_declined && !isPast) {
+    return {
+      kind: 'declined_prompt',
+      scope: restored.recurrence_id ? 'occurrence' : restored.recurring ? 'series' : undefined,
+      recurrenceID: restored.recurrence_id || undefined,
+      reconciliationIncomplete: Boolean(restored.reconciliation_incomplete),
+    };
+  }
+  return {
+    kind: 'restored',
+    silent: Boolean(options.fromUndo),
+    reconciliationIncomplete: Boolean(restored.reconciliation_incomplete),
+  };
 }
 
 export interface CalendarEventActionRules {
@@ -173,10 +461,11 @@ export function exportActionLabel(recurring: boolean): string {
 }
 
 /**
- * Solo events with no external guests, no received-invitation participation,
- * and no following tasks delete immediately with an Undo toast; recurring
- * events ask for scope, invitations confirm first, and events with following
- * tasks ask whether to keep or delete them.
+ * Solo events (0 external guests, not a received invitation) and already-declined
+ * non-recurring Received Invitations (with no following tasks) delete immediately
+ * with an Undo toast. Non-declined Received Invitations prompt with Outlook-style
+ * decline choices, recurring events ask for scope, Sent Invitations confirm first,
+ * and events with following tasks ask whether to keep or delete them.
  */
 export function canDeleteEventImmediately(
   event: EventGuestSummary & {
@@ -185,7 +474,12 @@ export function canDeleteEventImmediately(
   },
   extraSelfEmails?: readonly string[],
 ): boolean {
-  return !event.recurring && isSoloCalendarEvent(event, extraSelfEmails) && !(event.following_task_count && event.following_task_count > 0);
+  const alreadyDeclinedReceived = isReceivedInvitation(event, extraSelfEmails) && event.participation === 'declined';
+  return (
+    !event.recurring
+    && (isSoloCalendarEvent(event, extraSelfEmails) || alreadyDeclinedReceived)
+    && !(event.following_task_count && event.following_task_count > 0)
+  );
 }
 
 /** Whether EventDialog may enter `action` given the event's read-only and calendar-availability rules. */

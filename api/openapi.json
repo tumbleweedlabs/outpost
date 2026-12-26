@@ -2863,6 +2863,192 @@
         ],
         "type": "object"
       },
+      "CalendarLocationAttribution": {
+        "additionalProperties": false,
+        "properties": {
+          "label": {
+            "description": "Human-readable attribution text to display in the dropdown footer (for example, 'Suggestions from Photon').",
+            "type": "string"
+          },
+          "provider": {
+            "description": "Active outside location provider identifier.",
+            "enum": [
+              "photon_public",
+              "photon_self_hosted",
+              "google_places",
+              "mapbox"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "provider",
+          "label"
+        ],
+        "type": "object"
+      },
+      "CalendarLocationRetrieve": {
+        "additionalProperties": false,
+        "properties": {
+          "place_id": {
+            "description": "Opaque provider place identifier passed to the place-retrieve endpoint on selection.",
+            "type": "string"
+          },
+          "provider": {
+            "description": "Outside provider that issued this place reference.",
+            "enum": [
+              "photon_public",
+              "photon_self_hosted",
+              "google_places",
+              "mapbox"
+            ],
+            "type": "string"
+          },
+          "session_token": {
+            "description": "Session token to echo back to the place-retrieve endpoint for billed autocomplete sessions.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "provider",
+          "place_id"
+        ],
+        "type": "object"
+      },
+      "CalendarLocationRetrieveRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "place_id": {
+            "description": "Opaque provider place identifier returned in a suggestion's retrieve metadata.",
+            "maxLength": 512,
+            "minLength": 1,
+            "type": "string"
+          },
+          "provider": {
+            "description": "Outside location provider that issued place_id.",
+            "enum": [
+              "photon_public",
+              "photon_self_hosted",
+              "google_places",
+              "mapbox"
+            ],
+            "type": "string"
+          },
+          "session_token": {
+            "description": "Optional opaque client-generated session token matching the autocomplete session for billed two-step providers.",
+            "maxLength": 128,
+            "type": "string"
+          }
+        },
+        "required": [
+          "provider",
+          "place_id"
+        ],
+        "type": "object"
+      },
+      "CalendarLocationRetrieveResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "label": {
+            "description": "Primary place label or business name.",
+            "type": "string"
+          },
+          "provider_attribution": {
+            "$ref": "#/components/schemas/CalendarLocationAttribution",
+            "description": "Provider attribution metadata for the provider that resolved this place."
+          },
+          "subtitle": {
+            "description": "Optional secondary street address or locality context.",
+            "type": "string"
+          },
+          "value": {
+            "description": "Clean formatted location string to insert into the event LOCATION field (for businesses: 'Name, Street Address').",
+            "type": "string"
+          }
+        },
+        "required": [
+          "value",
+          "label"
+        ],
+        "type": "object"
+      },
+      "CalendarLocationSuggestion": {
+        "additionalProperties": false,
+        "properties": {
+          "address_label": {
+            "description": "Dropdown-only vCard ADR label (such as Home or Work) for contact suggestions (never included in value).",
+            "type": "string"
+          },
+          "contact_id": {
+            "description": "Owning Contact ID for contact suggestions.",
+            "type": "string"
+          },
+          "contact_name": {
+            "description": "Dropdown-only Contact display name context for contact suggestions (never included in value).",
+            "type": "string"
+          },
+          "label": {
+            "description": "Primary display line shown in the suggestion dropdown.",
+            "type": "string"
+          },
+          "retrieve": {
+            "$ref": "#/components/schemas/CalendarLocationRetrieve",
+            "description": "Present on two-step outside suggestions that must be resolved via the place-retrieve endpoint before inserting into LOCATION."
+          },
+          "source": {
+            "description": "Origin of this suggestion: local Contact ADR address, past Calendar event location, or enabled outside provider.",
+            "enum": [
+              "contact",
+              "past_event",
+              "outside"
+            ],
+            "type": "string"
+          },
+          "subtitle": {
+            "description": "Optional secondary display context shown in the dropdown (for example, Contact name and address label, or outside place address).",
+            "type": "string"
+          },
+          "value": {
+            "description": "Clean formatted street address or location text to insert into the event LOCATION field. For contact suggestions, contains only the formatted postal address and never private Contact names or labels.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "source",
+          "value",
+          "label"
+        ],
+        "type": "object"
+      },
+      "CalendarLocationSuggestionsResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "items": {
+            "description": "Ranked location suggestions with local hits (Contacts and past Calendar events) always ordered before any outside suggestions.",
+            "items": {
+              "$ref": "#/components/schemas/CalendarLocationSuggestion"
+            },
+            "type": "array"
+          },
+          "outside_enabled": {
+            "description": "True when outside location lookup is active for this Workspace and User.",
+            "type": "boolean"
+          },
+          "outside_rate_limited": {
+            "description": "True when outside location lookup was temporarily skipped due to server-side or upstream rate limiting.",
+            "type": "boolean"
+          },
+          "provider_attribution": {
+            "$ref": "#/components/schemas/CalendarLocationAttribution",
+            "description": "Provider attribution metadata to display in the dropdown footer when outside lookup is active."
+          }
+        },
+        "required": [
+          "items",
+          "outside_enabled"
+        ],
+        "type": "object"
+      },
       "CalendarName": {
         "additionalProperties": false,
         "properties": {
@@ -3113,6 +3299,23 @@
         ],
         "type": "object"
       },
+      "CalendarTitleLocationResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "location": {
+            "description": "Deterministically extracted place phrase from the event title, or omitted when no unambiguous place was detected.",
+            "type": "string"
+          },
+          "matched": {
+            "description": "True when a place phrase was extracted from the title.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "matched"
+        ],
+        "type": "object"
+      },
       "CalendarTrashItemResource": {
         "additionalProperties": false,
         "properties": {
@@ -3129,6 +3332,10 @@
             "type": "string"
           },
           "calendar_trash_id": {
+            "type": "string"
+          },
+          "cancelled_at": {
+            "description": "Set when a trusted organizer cancellation superseded this trashed item.",
             "type": "string"
           },
           "deleted_at": {
@@ -3166,6 +3373,14 @@
               "event",
               "occurrence",
               "following"
+            ],
+            "type": "string"
+          },
+          "trash_reason": {
+            "description": "Why this item entered Calendar Trash: delete (default) or decline.",
+            "enum": [
+              "delete",
+              "decline"
             ],
             "type": "string"
           }
@@ -3216,6 +3431,215 @@
           "items",
           "next_cursor",
           "has_more"
+        ],
+        "type": "object"
+      },
+      "CalendarTrashRestoreDocument": {
+        "additionalProperties": false,
+        "properties": {
+          "alarm_offsets": {
+            "items": {
+              "$ref": "#/components/schemas/AlarmOffset"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "attendee_statuses": {
+            "description": "Attendee participation statuses for the event or the requested recurrence_id occurrence.",
+            "items": {
+              "$ref": "#/components/schemas/AttendeeStatus"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "attendees": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "availability": {
+            "enum": [
+              "busy",
+              "free"
+            ],
+            "type": "string"
+          },
+          "calendar_id": {
+            "type": "string"
+          },
+          "can_counter": {
+            "description": "Whether the User can propose a new time for this invitation.",
+            "type": "boolean"
+          },
+          "conference_url": {
+            "description": "HTTP or HTTPS meeting URL from CONFERENCE or X-GOOGLE-CONFERENCE.",
+            "type": "string"
+          },
+          "counter_blocked_reason": {
+            "description": "Why proposing a new time is unavailable for this invitation.",
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "editable_start": {
+            "type": "boolean"
+          },
+          "end": {
+            "description": "Exclusive end as an all-day date, floating wall time, or RFC3339 UTC instant. For a timed event without a duration, equals start.",
+            "type": "string"
+          },
+          "end_timezone": {
+            "type": "string"
+          },
+          "end_zone": {
+            "description": "Source time zone if the end could not be converted to an instant.",
+            "type": "string"
+          },
+          "etag": {
+            "type": "string"
+          },
+          "following_task_count": {
+            "description": "Number of active Tasks following this event.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "has_guests": {
+            "description": "Whether the event or occurrence has at least one attendee other than the User. For a 1-on-1 received invitation whose organizer is not listed as an attendee, has_guests is false while participation is non-empty; clients distinguishing solo Events from Received Invitations must check both has_guests and participation.",
+            "type": "boolean"
+          },
+          "icalendar": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "is_past": {
+            "description": "Whether the restored event or occurrence has already ended according to the server clock (future and in-progress events are false).",
+            "type": "boolean"
+          },
+          "linked_email": {
+            "$ref": "#/components/schemas/LinkedEmailResource",
+            "description": "Optional private Outpost-only link back to a source Mail message. Strictly local to Outpost and never exported or synced externally."
+          },
+          "location": {
+            "type": "string"
+          },
+          "occurrence_details": {
+            "$ref": "#/components/schemas/Details"
+          },
+          "organizer": {
+            "description": "Organizer email address, empty when the event names none.",
+            "type": "string"
+          },
+          "organizer_cancelled": {
+            "description": "Whether a trusted organizer cancellation superseded this trashed invitation so it was not restored as an active event.",
+            "type": "boolean"
+          },
+          "other_alarms": {
+            "description": "Number of native alarms whose offsets the editor does not change.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "participation": {
+            "description": "For an invitation on a synced Calendar or received by email: the account's response to the event or occurrence.",
+            "enum": [
+              "accepted",
+              "tentative",
+              "declined",
+              "needs_action"
+            ],
+            "type": "string"
+          },
+          "reconciled_update": {
+            "description": "Whether a newer trusted organizer update from Mail was merged while restoring.",
+            "type": "boolean"
+          },
+          "reconciliation_incomplete": {
+            "description": "Whether Mail restore reconciliation hit a lookup cap, timeout, or transient fetch error so newer organizer messages could not all be inspected.",
+            "type": "boolean"
+          },
+          "recurrence": {
+            "$ref": "#/components/schemas/RecurrenceRule"
+          },
+          "recurrence_id": {
+            "description": "Original instance start in the occurrence feed, even for moved exceptions.",
+            "type": "string"
+          },
+          "recurrence_summary": {
+            "type": "string"
+          },
+          "recurring": {
+            "type": "boolean"
+          },
+          "start": {
+            "description": "All-day date, floating wall time, or RFC3339 UTC instant.",
+            "type": "string"
+          },
+          "start_zone": {
+            "description": "Source time zone if the start could not be converted to an instant.",
+            "type": "string"
+          },
+          "summary": {
+            "type": "string"
+          },
+          "sync_detail": {
+            "description": "Why the last upload failed.",
+            "type": "string"
+          },
+          "sync_state": {
+            "description": "On a synced Calendar: the latest local change is waiting to upload, or its last upload failed and will be retried.",
+            "enum": [
+              "pending",
+              "failed"
+            ],
+            "type": "string"
+          },
+          "timezone": {
+            "type": "string"
+          },
+          "url": {
+            "type": "string"
+          },
+          "wall_end": {
+            "description": "Exclusive source wall time, empty when no timed end is projected.",
+            "type": "string"
+          },
+          "wall_start": {
+            "type": "string"
+          },
+          "was_declined": {
+            "description": "Whether this item entered Calendar Trash via declining a Received Invitation.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "was_declined",
+          "is_past",
+          "organizer_cancelled",
+          "icalendar",
+          "can_counter",
+          "id",
+          "calendar_id",
+          "summary",
+          "start",
+          "end",
+          "editable_start",
+          "recurring",
+          "etag",
+          "wall_start",
+          "availability",
+          "attendees",
+          "alarm_offsets",
+          "other_alarms"
         ],
         "type": "object"
       },
@@ -5790,6 +6214,21 @@
         ],
         "type": "object"
       },
+      "DeleteCalendarEventRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "comment": {
+            "description": "Optional plain-text note sent to the organizer when declining with notify=true.",
+            "maxLength": 2000,
+            "type": "string"
+          },
+          "notify": {
+            "description": "For deleting a Received Invitation: whether to notify the organizer that you declined (defaults to true when decline options are supplied). Set false to decline locally into Calendar Trash without emailing the organizer.",
+            "type": "boolean"
+          }
+        },
+        "type": "object"
+      },
       "DeleteNotificationDismissalsInputBody": {
         "additionalProperties": false,
         "properties": {
@@ -7249,7 +7688,7 @@
             "type": "boolean"
           },
           "disable_optional_external_calls": {
-            "description": "One-click opt-out: when true, disables optional external calls Instance-wide (external_lookups_enabled, mail_dkim_dns_verification, web_push_enabled, and mobile_push_enabled) in one atomic update. False is ignored; use the individual settings to turn them back on.",
+            "description": "One-click opt-out: when true, disables optional external calls Instance-wide (external_lookups_enabled, location_lookup_enabled, mail_dkim_dns_verification, web_push_enabled, and mobile_push_enabled) in one atomic update. False is ignored; use the individual settings to turn them back on.",
             "type": "boolean"
           },
           "external_lookups_enabled": {
@@ -7260,6 +7699,10 @@
             "maxLength": 128,
             "minLength": 1,
             "type": "string"
+          },
+          "location_lookup_enabled": {
+            "description": "Enable or disable Instance-proxied outside location lookup for Calendar addresses and businesses (Off by default).",
+            "type": "boolean"
           },
           "mail_dkim_dns_verification": {
             "description": "Verify DKIM signatures directly via DNS when a Mail Account's receiving server does not write a recognized Authentication-Results header, and use those checks to learn the account's inbound mail filter.",
@@ -8683,6 +9126,233 @@
         ],
         "type": "object"
       },
+      "LocationLookupFieldMeta": {
+        "additionalProperties": false,
+        "properties": {
+          "locked": {
+            "description": "True when overridden by an environment variable or outpost.toml and locked against live Admin edits.",
+            "type": "boolean"
+          },
+          "managed_by_config": {
+            "description": "True when overridden by an environment variable or outpost.toml.",
+            "type": "boolean"
+          },
+          "source": {
+            "description": "Precedence layer providing the effective value.",
+            "enum": [
+              "env",
+              "toml",
+              "db",
+              "default"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "source",
+          "locked",
+          "managed_by_config"
+        ],
+        "type": "object"
+      },
+      "LocationLookupPatch": {
+        "additionalProperties": false,
+        "properties": {
+          "api_key": {
+            "description": "Write-only API key or access token (for google_places or mapbox). Encrypted under the Instance DEK when saved.",
+            "maxLength": 4096,
+            "type": "string",
+            "writeOnly": true
+          },
+          "clear_api_key": {
+            "description": "When true, removes any DB-stored outside location lookup API key.",
+            "type": "boolean"
+          },
+          "enabled": {
+            "description": "Enable or disable outside location lookup Instance-wide.",
+            "type": "boolean"
+          },
+          "provider": {
+            "description": "Outside location lookup provider.",
+            "enum": [
+              "photon_public",
+              "photon_self_hosted",
+              "google_places",
+              "mapbox"
+            ],
+            "type": "string"
+          },
+          "self_hosted_url": {
+            "description": "Base URL of a self-hosted Photon instance (for photon_self_hosted).",
+            "maxLength": 2048,
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "LocationLookupSettingsView": {
+        "additionalProperties": false,
+        "properties": {
+          "api_key_set": {
+            "description": "True when an API key or access token is configured. The plaintext key is never returned.",
+            "type": "boolean"
+          },
+          "enabled": {
+            "description": "True when Instance-proxied outside location lookup is enabled (Off by default).",
+            "type": "boolean"
+          },
+          "managed_fields": {
+            "description": "Field names overridden by OUTPOST_LOCATION_LOOKUP_* environment variables or outpost.toml.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "provider": {
+            "description": "Selected outside location lookup provider.",
+            "enum": [
+              "photon_public",
+              "photon_self_hosted",
+              "google_places",
+              "mapbox"
+            ],
+            "type": "string"
+          },
+          "self_hosted_url": {
+            "description": "Base URL for self-hosted Photon when provider is photon_self_hosted.",
+            "type": "string"
+          },
+          "sources": {
+            "$ref": "#/components/schemas/LocationLookupSources",
+            "description": "Per-field configuration source and lock status."
+          }
+        },
+        "required": [
+          "enabled",
+          "provider",
+          "self_hosted_url",
+          "api_key_set",
+          "sources",
+          "managed_fields"
+        ],
+        "type": "object"
+      },
+      "LocationLookupSources": {
+        "additionalProperties": false,
+        "properties": {
+          "api_key": {
+            "$ref": "#/components/schemas/LocationLookupFieldMeta"
+          },
+          "enabled": {
+            "$ref": "#/components/schemas/LocationLookupFieldMeta"
+          },
+          "provider": {
+            "$ref": "#/components/schemas/LocationLookupFieldMeta"
+          },
+          "self_hosted_url": {
+            "$ref": "#/components/schemas/LocationLookupFieldMeta"
+          }
+        },
+        "required": [
+          "enabled",
+          "provider",
+          "self_hosted_url",
+          "api_key"
+        ],
+        "type": "object"
+      },
+      "LocationLookupTestRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "api_key": {
+            "description": "Optional API key or access token for this probe (never persisted or logged).",
+            "maxLength": 4096,
+            "type": "string",
+            "writeOnly": true
+          },
+          "clear_api_key": {
+            "description": "When true, probes without sending any saved API key.",
+            "type": "boolean"
+          },
+          "provider": {
+            "description": "Provider to probe. Defaults to the currently configured provider when omitted.",
+            "enum": [
+              "photon_public",
+              "photon_self_hosted",
+              "google_places",
+              "mapbox"
+            ],
+            "type": "string"
+          },
+          "self_hosted_url": {
+            "description": "Self-hosted Photon base URL to probe. Defaults to the saved self_hosted_url when omitted.",
+            "maxLength": 2048,
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "LocationLookupTestResult": {
+        "additionalProperties": false,
+        "properties": {
+          "error": {
+            "description": "Plain-English failure summary when ok is false (never contains API keys or user query text).",
+            "type": "string"
+          },
+          "error_code": {
+            "description": "Machine-readable error code when ok is false.",
+            "type": "string"
+          },
+          "host": {
+            "description": "Target hostname for self-hosted diagnostics.",
+            "type": "string"
+          },
+          "latency_ms": {
+            "description": "Round-trip probe latency in milliseconds.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "ok": {
+            "description": "True when the outside location lookup probe succeeded.",
+            "type": "boolean"
+          },
+          "private_origin": {
+            "description": "Normalized origin (scheme://host[:port]) to approve in Connected accounts -\u003e Servers on your own network when private_origin_blocked is true.",
+            "type": "string"
+          },
+          "private_origin_blocked": {
+            "description": "True when Option B outbound policy blocked an unapproved private LAN or Docker origin.",
+            "type": "boolean"
+          },
+          "provider": {
+            "description": "Provider that was probed.",
+            "enum": [
+              "photon_public",
+              "photon_self_hosted",
+              "google_places",
+              "mapbox"
+            ],
+            "type": "string"
+          },
+          "result_count": {
+            "description": "Number of sample suggestions returned by the probe.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "sample_location": {
+            "description": "First formatted sample location returned by the probe.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "ok",
+          "provider",
+          "latency_ms",
+          "result_count",
+          "private_origin_blocked"
+        ],
+        "type": "object"
+      },
       "LogEntry": {
         "additionalProperties": false,
         "properties": {
@@ -10074,11 +10744,15 @@
             "type": "string"
           },
           "inferred": {
-            "description": "True when at least one field (date/time, url, or location) was inferred from the message.",
+            "description": "True when at least one field (date/time, url, location, or location_suggestion) was inferred from the message.",
             "type": "boolean"
           },
           "location": {
             "description": "Explicit labeled location line (Location:, Where:, Venue:), excluding values that only repeat url.",
+            "type": "string"
+          },
+          "location_suggestion": {
+            "description": "Subject-inferred place suggestion extracted deterministically when no explicit labeled Location:/Where:/Venue: body line exists. Clients present this as an opt-in suggestion chip rather than silently pre-filling location.",
             "type": "string"
           },
           "start": {
@@ -11622,11 +12296,19 @@
           "calendar_id": {
             "type": "string"
           },
+          "cancelled": {
+            "description": "True when a trusted organizer cancellation marked the trashed copy canceled.",
+            "type": "boolean"
+          },
           "event_id": {
             "type": "string"
           },
           "synced": {
             "description": "The copy is on a synced Calendar, so the provider sends answers and applies updates.",
+            "type": "boolean"
+          },
+          "trashed": {
+            "description": "True when the saved copy is currently in Calendar Trash (for example after declining).",
             "type": "boolean"
           }
         },
@@ -19142,6 +19824,15 @@
       "RespondToCalendarEventRequest": {
         "additionalProperties": false,
         "properties": {
+          "comment": {
+            "description": "Optional plain-text note sent to the organizer when declining with notify=true.",
+            "maxLength": 2000,
+            "type": "string"
+          },
+          "notify": {
+            "description": "For declined answers: whether to notify the organizer (defaults to true). Set false to decline locally into Calendar Trash without emailing the organizer.",
+            "type": "boolean"
+          },
           "recurrence_id": {
             "description": "Original occurrence identity from the occurrence list. Required when scope is occurrence.",
             "maxLength": 64,
@@ -19177,6 +19868,15 @@
             "description": "The local Calendar to save a new invitation in. Remembered for next time.",
             "maxLength": 64,
             "type": "string"
+          },
+          "comment": {
+            "description": "Optional plain-text note sent to the organizer when declining with notify=true.",
+            "maxLength": 2000,
+            "type": "string"
+          },
+          "notify": {
+            "description": "For declined answers: whether to notify the organizer (defaults to true). Set false to decline locally into Calendar Trash without emailing the organizer.",
+            "type": "boolean"
           },
           "status": {
             "enum": [
@@ -30362,6 +31062,221 @@
         ]
       }
     },
+    "/api/v1/admin/settings/location-lookup": {
+      "get": {
+        "operationId": "getAdminLocationLookupSettings",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LocationLookupSettingsView"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "security": [
+          {
+            "hostSessionCookie": []
+          },
+          {
+            "sessionCookie": []
+          },
+          {
+            "oauthBearer": []
+          }
+        ],
+        "summary": "Get outside location lookup settings and config locks",
+        "tags": [
+          "Administration"
+        ]
+      },
+      "patch": {
+        "operationId": "patchAdminLocationLookupSettings",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LocationLookupPatch"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LocationLookupSettingsView"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          }
+        },
+        "security": [
+          {
+            "hostSessionCookie": []
+          },
+          {
+            "sessionCookie": []
+          },
+          {
+            "oauthBearer": []
+          }
+        ],
+        "summary": "Update outside location lookup settings",
+        "tags": [
+          "Administration"
+        ]
+      }
+    },
+    "/api/v1/admin/settings/location-lookup/test": {
+      "post": {
+        "operationId": "testAdminLocationLookupSettings",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LocationLookupTestRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LocationLookupTestResult"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "429": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Too Many Requests"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "hostSessionCookie": []
+          },
+          {
+            "sessionCookie": []
+          },
+          {
+            "oauthBearer": []
+          }
+        ],
+        "summary": "Test outside location lookup provider connectivity",
+        "tags": [
+          "Administration"
+        ]
+      }
+    },
     "/api/v1/admin/settings/oidc": {
       "get": {
         "operationId": "getOIDCSettings",
@@ -34393,6 +35308,15 @@
             }
           },
           {
+            "description": "Optional UUID retry key kept for 24 hours. A retry returns the same response (even when If-Match is stale or the event already moved to Trash) and never sends a second email to the organizer.",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "schema": {
+              "description": "Optional UUID retry key kept for 24 hours. A retry returns the same response (even when If-Match is stale or the event already moved to Trash) and never sends a second email to the organizer.",
+              "type": "string"
+            }
+          },
+          {
             "description": "How to handle Tasks following this event when deleting the whole event or series: keep (default, detaches Tasks and keeps their last due date) or delete (moves following Tasks to Trash). Ignored for single-occurrence or following-occurrences deletes.",
             "explode": false,
             "in": "query",
@@ -34407,6 +35331,15 @@
             }
           }
         ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DeleteCalendarEventRequest"
+              }
+            }
+          }
+        },
         "responses": {
           "204": {
             "description": "No Content",
@@ -35743,6 +36676,12 @@
                 "schema": {
                   "type": "string"
                 }
+              },
+              "X-Outpost-Trash-Id": {
+                "schema": {
+                  "description": "Calendar Trash entry ID created when declining a local Received Invitation moved the event or single occurrence to Calendar Trash.",
+                  "type": "string"
+                }
               }
             }
           },
@@ -36196,6 +37135,519 @@
           }
         ],
         "summary": "Preview an iCalendar import",
+        "tags": [
+          "Calendar"
+        ]
+      }
+    },
+    "/api/v1/calendar/locations/from-title": {
+      "get": {
+        "description": "Runs Outpost's deterministic, Instance-only title-to-location parser (zero external calls, zero LLM) to spot unambiguous place phrases inside an event title so editors can offer an opt-in location chip.",
+        "operationId": "extractCalendarTitleLocation",
+        "parameters": [
+          {
+            "description": "Event title scanned deterministically on the Instance for an unambiguous place phrase.",
+            "explode": false,
+            "in": "query",
+            "name": "title",
+            "schema": {
+              "description": "Event title scanned deterministically on the Instance for an unambiguous place phrase.",
+              "maxLength": 512,
+              "type": "string"
+            }
+          },
+          {
+            "description": "Optional Calendar ID to verify Workspace ownership against.",
+            "explode": false,
+            "in": "query",
+            "name": "calendar_id",
+            "schema": {
+              "description": "Optional Calendar ID to verify Workspace ownership against.",
+              "maxLength": 64,
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CalendarTitleLocationResponse"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "412": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Precondition Failed"
+          },
+          "413": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Request Entity Too Large"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "428": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Precondition Required"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "hostSessionCookie": []
+          },
+          {
+            "sessionCookie": []
+          },
+          {
+            "oauthBearer": []
+          }
+        ],
+        "summary": "Extract a location suggestion from an event title",
+        "tags": [
+          "Calendar"
+        ]
+      }
+    },
+    "/api/v1/calendar/locations/retrieve": {
+      "post": {
+        "description": "Resolves a two-step outside location suggestion (such as Google Places or Mapbox) into a clean formatted address using the active configured provider and optional session token. Enforces Admin and User external lookup gating.",
+        "operationId": "retrieveCalendarLocation",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CalendarLocationRetrieveRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CalendarLocationRetrieveResponse"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "429": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Too Many Requests"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "501": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not Implemented"
+          },
+          "502": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Bad Gateway"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "hostSessionCookie": []
+          },
+          {
+            "sessionCookie": []
+          },
+          {
+            "oauthBearer": []
+          }
+        ],
+        "summary": "Retrieve formatted address for a two-step outside location suggestion",
+        "tags": [
+          "Calendar"
+        ]
+      }
+    },
+    "/api/v1/calendar/locations/suggestions": {
+      "get": {
+        "description": "Returns local Smart Location suggestions from the Workspace's Contacts postal addresses (vCard ADR) and past Calendar event locations first, followed by optional outside suggestions when enabled by both the Instance Admin and the User.",
+        "operationId": "suggestCalendarLocations",
+        "parameters": [
+          {
+            "description": "Typed location query used to filter local Contacts postal addresses, past Calendar event locations, and (when enabled) outside suggestions.",
+            "explode": false,
+            "in": "query",
+            "name": "q",
+            "schema": {
+              "description": "Typed location query used to filter local Contacts postal addresses, past Calendar event locations, and (when enabled) outside suggestions.",
+              "maxLength": 512,
+              "type": "string"
+            }
+          },
+          {
+            "description": "Optional Calendar ID restricting past Calendar event location suggestions to that Calendar.",
+            "explode": false,
+            "in": "query",
+            "name": "calendar_id",
+            "schema": {
+              "description": "Optional Calendar ID restricting past Calendar event location suggestions to that Calendar.",
+              "maxLength": 64,
+              "type": "string"
+            }
+          },
+          {
+            "description": "Maximum total location suggestions to return (default 10, max 50).",
+            "explode": false,
+            "in": "query",
+            "name": "limit",
+            "schema": {
+              "default": 10,
+              "description": "Maximum total location suggestions to return (default 10, max 50).",
+              "format": "int64",
+              "maximum": 50,
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          {
+            "description": "Optional opaque client-generated session token forwarded to two-step outside providers (such as Google Places or Mapbox) when outside lookup is enabled.",
+            "explode": false,
+            "in": "query",
+            "name": "session_token",
+            "schema": {
+              "description": "Optional opaque client-generated session token forwarded to two-step outside providers (such as Google Places or Mapbox) when outside lookup is enabled.",
+              "maxLength": 128,
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CalendarLocationSuggestionsResponse"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "412": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Precondition Failed"
+          },
+          "413": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Request Entity Too Large"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "428": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Precondition Required"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "hostSessionCookie": []
+          },
+          {
+            "sessionCookie": []
+          },
+          {
+            "oauthBearer": []
+          }
+        ],
+        "summary": "Suggest Calendar event locations",
         "tags": [
           "Calendar"
         ]
@@ -37980,7 +39432,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/CalendarEventDocument"
+                  "$ref": "#/components/schemas/CalendarTrashRestoreDocument"
                 }
               }
             },
@@ -57045,6 +58497,12 @@
                 "schema": {
                   "type": "string"
                 }
+              },
+              "X-Outpost-Trash-Id": {
+                "schema": {
+                  "description": "Calendar Trash entry ID created when declining moved a local Received Invitation to Calendar Trash.",
+                  "type": "string"
+                }
               }
             }
           },
@@ -57162,6 +58620,12 @@
             "headers": {
               "Cache-Control": {
                 "schema": {
+                  "type": "string"
+                }
+              },
+              "X-Outpost-Trash-Id": {
+                "schema": {
+                  "description": "Calendar Trash entry ID created when declining moved a local Received Invitation to Calendar Trash.",
                   "type": "string"
                 }
               }
@@ -57304,6 +58768,12 @@
                 "schema": {
                   "type": "string"
                 }
+              },
+              "X-Outpost-Trash-Id": {
+                "schema": {
+                  "description": "Calendar Trash entry ID created when declining moved a local Received Invitation to Calendar Trash.",
+                  "type": "string"
+                }
               }
             }
           },
@@ -57432,6 +58902,12 @@
             "headers": {
               "Cache-Control": {
                 "schema": {
+                  "type": "string"
+                }
+              },
+              "X-Outpost-Trash-Id": {
+                "schema": {
+                  "description": "Calendar Trash entry ID created when declining moved a local Received Invitation to Calendar Trash.",
                   "type": "string"
                 }
               }
@@ -57572,6 +59048,12 @@
             "headers": {
               "Cache-Control": {
                 "schema": {
+                  "type": "string"
+                }
+              },
+              "X-Outpost-Trash-Id": {
+                "schema": {
+                  "description": "Calendar Trash entry ID created when declining moved a local Received Invitation to Calendar Trash.",
                   "type": "string"
                 }
               }
@@ -57721,6 +59203,12 @@
             "headers": {
               "Cache-Control": {
                 "schema": {
+                  "type": "string"
+                }
+              },
+              "X-Outpost-Trash-Id": {
+                "schema": {
+                  "description": "Calendar Trash entry ID created when declining moved a local Received Invitation to Calendar Trash.",
                   "type": "string"
                 }
               }

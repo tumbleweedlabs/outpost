@@ -25,6 +25,7 @@ import (
 	"github.com/tumbleweedlabs/outpost/internal/httpx"
 	"github.com/tumbleweedlabs/outpost/internal/id"
 	"github.com/tumbleweedlabs/outpost/internal/jobs"
+	"github.com/tumbleweedlabs/outpost/internal/locationlookup"
 	"github.com/tumbleweedlabs/outpost/internal/mailer"
 	"github.com/tumbleweedlabs/outpost/internal/outbound"
 	wsync "github.com/tumbleweedlabs/outpost/internal/sync"
@@ -67,6 +68,7 @@ type Options struct {
 	ApplyConfig                     func(*config.Config)
 	ApplyAIEmbeddingsConfig         func(context.Context, *config.Config, embeddings.ReconfigureOptions) error
 	Embeddings                      func() *embeddings.Service
+	LocationLookup                  *locationlookup.Service
 	ProviderNetwork                 outbound.Network
 	Logger                          *slog.Logger
 	AuthorizeMutation               httpx.AuthorizeMutationFunc
@@ -99,6 +101,7 @@ type Service struct {
 	applyConfig                     func(*config.Config)
 	applyAIEmbeddingsConfig         func(context.Context, *config.Config, embeddings.ReconfigureOptions) error
 	embeddingsFn                    func() *embeddings.Service
+	locationLookup                  *locationlookup.Service
 	providerNetwork                 outbound.Network
 	logger                          *slog.Logger
 	authorize                       httpx.AuthorizeMutationFunc
@@ -175,6 +178,7 @@ func NewService(opts Options) (*Service, error) {
 		applyConfig:                     opts.ApplyConfig,
 		applyAIEmbeddingsConfig:         opts.ApplyAIEmbeddingsConfig,
 		embeddingsFn:                    opts.Embeddings,
+		locationLookup:                  opts.LocationLookup,
 		providerNetwork:                 opts.ProviderNetwork,
 		logger:                          logger,
 		authorize:                       opts.AuthorizeMutation,

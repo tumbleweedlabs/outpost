@@ -1,6 +1,7 @@
 import type { OutpostApiClient } from '@outpost/api-client';
 import React, { useCallback, useMemo, useState } from 'react';
 
+import type { CapabilitySource } from '@/auth/capabilities';
 import {
   getDeviceTimeZone,
   type CalendarDateTimePreferences,
@@ -49,6 +50,10 @@ export interface CalendarCreateEventSheetProps {
   readonly initialEndTime?: string;
   /** Optional pre-filled location. */
   readonly initialLocation?: string;
+  /** Optional subject-inferred place suggestion presented as an opt-in chip from Mail "Add to calendar". */
+  readonly initialLocationSuggestion?: string;
+  /** When true, suppresses `/from-title` lookup while the title still matches `initialSummary` (server-withheld suggestion). */
+  readonly suppressInitialTitleLocation?: boolean;
   /** Optional pre-filled HTTPS event URL. */
   readonly initialUrl?: string;
   /** Optional private Outpost-only Linked Email seeded from Mail "Add to calendar". */
@@ -64,6 +69,8 @@ export interface CalendarCreateEventSheetProps {
   /** Optional clock override for deterministic next-hour defaults. */
   readonly now?: Date;
   readonly apiClient?: OutpostApiClient | null;
+  /** Optional server capabilities override (defaults to signed-in `CoreRuntime` session capabilities). */
+  readonly capabilities?: CapabilitySource;
   readonly cacheStore?: CacheStore | null;
   readonly instanceUrl?: string | null;
   readonly queueEngine?: PendingChangesEngine | null;
@@ -89,6 +96,7 @@ interface UnifiedCreateState {
   readonly quickSeedDraft: CalendarEventEditorDraft | null;
   readonly fullSeedDraft: CalendarEventEditorDraft | null;
   readonly extras: CalendarQuickCreateExtras | null;
+  readonly dismissedLocationTitles: readonly string[];
   readonly quickDirty: boolean;
   readonly fullDirty: boolean;
 }
@@ -121,6 +129,8 @@ function CalendarCreateEventSheetHost({
   initialStartTime,
   initialEndTime,
   initialLocation,
+  initialLocationSuggestion,
+  suppressInitialTitleLocation,
   initialUrl,
   initialLinkedEmail,
   defaultCalendarId,
@@ -129,6 +139,7 @@ function CalendarCreateEventSheetHost({
   deviceTimeZone,
   now,
   apiClient,
+  capabilities,
   cacheStore,
   instanceUrl,
   queueEngine,
@@ -189,17 +200,37 @@ function CalendarCreateEventSheetHost({
     quickSeedDraft: null,
     fullSeedDraft: null,
     extras: null,
+    dismissedLocationTitles: [],
     quickDirty: false,
     fullDirty: false,
   }));
 
+  const handleDismissLocationTitle = useCallback((titleKey: string) => {
+    setState((prev) =>
+      prev.dismissedLocationTitles.includes(titleKey)
+        ? prev
+        : {
+            ...prev,
+            dismissedLocationTitles: [...prev.dismissedLocationTitles, titleKey],
+          },
+    );
+  }, []);
+
   const handleMoreOptions = useCallback((draft: CalendarEventEditorDraft) => {
-    setState((prev) => ({
-      ...prev,
-      stage: 'full',
-      draft,
-      fullSeedDraft: draft,
-    }));
+    setState((prev) => {
+      const mergedDismissed = draft.dismissedLocationTitles?.length
+        ? Array.from(
+            new Set([...prev.dismissedLocationTitles, ...draft.dismissedLocationTitles]),
+          )
+        : prev.dismissedLocationTitles;
+      return {
+        ...prev,
+        stage: 'full',
+        draft,
+        fullSeedDraft: draft,
+        dismissedLocationTitles: mergedDismissed,
+      };
+    });
   }, []);
 
   const handleQuickDraftChange = useCallback(
@@ -344,11 +375,17 @@ function CalendarCreateEventSheetHost({
           dateTimePrefs={dateTimePrefs}
           deviceTimeZone={resolvedTz}
           apiClient={apiClient}
+          capabilities={capabilities}
           cacheStore={cacheStore}
           instanceUrl={instanceUrl}
           queueEngine={queueEngine}
           wave2StagingStore={wave2StagingStore}
           isOffline={isOffline}
+          dismissedLocationTitles={state.dismissedLocationTitles}
+          onDismissLocationTitle={handleDismissLocationTitle}
+          seededTitle={initialSummary}
+          seededLocationSuggestion={initialLocationSuggestion}
+          suppressSeededTitleLocation={suppressInitialTitleLocation}
           ownEmails={ownEmails}
           onSaved={handleFullSaved}
           onClose={onClose}
@@ -366,6 +403,8 @@ function CalendarCreateEventSheetHost({
           initialStartTime={initialStartTime}
           initialEndTime={initialEndTime}
           initialLocation={initialLocation}
+          initialLocationSuggestion={initialLocationSuggestion}
+          suppressInitialTitleLocation={suppressInitialTitleLocation}
           initialUrl={initialUrl}
           initialLinkedEmail={initialLinkedEmail}
           initialDraftOverride={state.quickSeedDraft}
@@ -378,9 +417,12 @@ function CalendarCreateEventSheetHost({
           deviceTimeZone={resolvedTz}
           now={now}
           apiClient={apiClient}
+          capabilities={capabilities}
           queueEngine={queueEngine}
           wave2StagingStore={wave2StagingStore}
           isOffline={isOffline}
+          dismissedLocationTitles={state.dismissedLocationTitles}
+          onDismissLocationTitle={handleDismissLocationTitle}
           onMoreOptions={handleMoreOptions}
           onSaved={handleQuickSaved}
           onClose={onClose}

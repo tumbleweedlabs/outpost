@@ -100,6 +100,7 @@ func (a mailInvitationAdapter) QueueInvitationReplyTx(ctx context.Context, q *sq
 		To:             mail.MailAddress{Name: msg.To.Name, Address: msg.To.Address},
 		Status:         msg.Status,
 		Summary:        msg.Summary,
+		Comment:        msg.Comment,
 		Calendar:       msg.Calendar,
 		InReplyTo:      msg.InReplyTo,
 		References:     msg.References,
@@ -114,6 +115,23 @@ func (a mailInvitationAdapter) QueueInvitationReplyTx(ctx context.Context, q *sq
 		return calendar.InvalidRecipientError{Detail: err.Error()}
 	}
 	return err
+}
+
+// mailInvitationLookupAdapter bridges calendar.MailInvitationLookup onto
+// mail.Service so internal/calendar never imports internal/mail.
+type mailInvitationLookupAdapter struct {
+	mailFn func() *mail.Service
+}
+
+func (a mailInvitationLookupAdapter) FindInvitationsForEvent(ctx context.Context, workspaceID, mailAccountID, organizerAddress, eventUID string) (calendar.MailInvitationLookupResult, error) {
+	svc := (*mail.Service)(nil)
+	if a.mailFn != nil {
+		svc = a.mailFn()
+	}
+	if svc == nil {
+		return calendar.MailInvitationLookupResult{}, nil
+	}
+	return svc.FindCalendarInvitationsForEvent(ctx, workspaceID, mailAccountID, organizerAddress, eventUID)
 }
 
 // calendarInviteAdapter bridges mail.CalendarEventCreator onto calendar.Service

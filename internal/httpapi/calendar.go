@@ -2,17 +2,21 @@ package httpapi
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"net/http"
 	"strings"
 
 	"github.com/danielgtaylor/huma/v2"
+	"github.com/danielgtaylor/huma/v2/adapters/humachi"
 
 	"github.com/tumbleweedlabs/outpost/internal/authctx"
 	agenda "github.com/tumbleweedlabs/outpost/internal/calendar"
 	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
 	"github.com/tumbleweedlabs/outpost/internal/httpx"
 	"github.com/tumbleweedlabs/outpost/internal/id"
+	"github.com/tumbleweedlabs/outpost/internal/logging"
 	"github.com/tumbleweedlabs/outpost/internal/pagination"
 )
 
@@ -223,6 +227,8 @@ func registerCalendar(api huma.API, deps Dependencies) {
 	registerCalendarOccurrences(api, deps)
 	registerCalendarReminders(api, deps)
 	registerCalendarSearch(api, deps)
+	registerCalendarLocations(api, deps)
+	registerCalendarTitleLocation(api, deps)
 	registerCalendarOccurrenceLookup(api, deps)
 	registerCalendarEventDuplicate(api, deps)
 	registerCalendarEventResponse(api, deps)
@@ -448,29 +454,170 @@ func registerCalendarEvents(api huma.API, deps Dependencies) {
 		}
 		return calendarEventResponseOutput(detail), nil
 	})
+	type deleteCalendarEventOutput struct {
+		TrashID string `header:"X-Outpost-Trash-Id" doc:"Calendar Trash entry ID created by this delete, when the deleted event or partial recurrence moved to Calendar Trash."`
+	}
 	remove := calendarOperation("deleteCalendarEvent", http.MethodDelete, eventsPath+"/{id}", "Delete an event at the selected recurrence scope")
 	remove.DefaultStatus = http.StatusNoContent
+	remove.Middlewares = huma.Middlewares{func(hc huma.Context, next func(huma.Context)) {
+		r, _ := humachi.Unwrap(hc)
+		if r != nil && len(r.Header.Values("Idempotency-Key")) > 1 {
+			p := NewProblem(http.StatusUnprocessableEntity, "invalid_idempotency_key", "Supply one Idempotency-Key in UUID format.")
+			p.RequestID = logging.RequestIDFromContext(hc.Context())
+			_ = huma.WriteErr(api, hc, p.Status, p.Detail, p)
+			return
+		}
+		next(hc)
+	}}
 	huma.Register(api, remove, func(ctx context.Context, in *struct {
 		CalendarEventConditional
 		CalendarInvitationQuery
+		IdempotencyKey       string `header:"Idempotency-Key" required:"false" doc:"Optional UUID retry key kept for 24 hours. A retry returns the same response (even when If-Match is stale or the event already moved to Trash) and never sends a second email to the organizer."`
 		FollowingTasksAction string `query:"following_tasks_action" required:"false" enum:"keep,delete" doc:"How to handle Tasks following this event when deleting the whole event or series: keep (default, detaches Tasks and keeps their last due date) or delete (moves following Tasks to Trash). Ignored for single-occurrence or following-occurrences deletes."`
-	}) (*struct {
-		TrashID string `header:"X-Outpost-Trash-Id" doc:"Calendar Trash entry ID created by this delete, when the deleted event or partial recurrence moved to Calendar Trash."`
-	}, error) {
+		Body                 *struct {
+			Notify  *bool  `json:"notify,omitempty" doc:"For deleting a Received Invitation: whether to notify the organizer that you declined (defaults to true when decline options are supplied). Set false to decline locally into Calendar Trash without emailing the organizer."`
+			Comment string `json:"comment,omitempty" maxLength:"2000" doc:"Optional plain-text note sent to the organizer when declining with notify=true."`
+		}
+	}) (*deleteCalendarEventOutput, error) {
 		svc, p, err := calendarService(ctx, deps)
 		if err != nil {
 			return nil, err
 		}
+		var (
+			idemKey     string
+			cacheKey    httpx.IdempotencyKey
+			requestHash string
+		)
+		if in.IdempotencyKey != "" {
+			parsed, valid := httpx.ParseIdempotencyKey([]string{in.IdempotencyKey})
+			if !valid {
+				prob := NewProblem(http.StatusUnprocessableEntity, "invalid_idempotency_key", "Supply one Idempotency-Key in UUID format.")
+				prob.RequestID = logging.RequestIDFromContext(ctx)
+				return nil, prob
+			}
+			idemKey = parsed
+		}
+
+		var decline agenda.DeclineOptions
+		if in.Body != nil && (in.Body.Notify != nil || in.Body.Comment != "") {
+			decline = agenda.DeclineOptions{
+				Supplied: true,
+				Notify:   in.Body.Notify,
+				Comment:  in.Body.Comment,
+			}
+		}
+
+		var (
+			replayedOut *deleteCalendarEventOutput
+			opts        = agenda.DeleteEventOptions{Decline: decline}
+		)
+		if idemKey != "" {
+			accounts, err := availableAuth(deps)
+			if err != nil {
+				return nil, err
+			}
+			if deps.Store == nil || deps.Store() == nil || deps.Crypto == nil || deps.Crypto() == nil {
+				return nil, NewProblem(http.StatusServiceUnavailable, "service_unavailable", "storage unavailable")
+			}
+			rawReq, err := json.Marshal(struct {
+				Scope                string   `json:"scope"`
+				RecurrenceID         string   `json:"recurrence_id"`
+				SendInvitationsFrom  string   `json:"send_invitations_from,omitempty"`
+				SendInvitationsTo    []string `json:"send_invitations_to,omitempty"`
+				FollowingTasksAction string   `json:"following_tasks_action,omitempty"`
+				DeclineSupplied      bool     `json:"decline_supplied,omitempty"`
+				Notify               *bool    `json:"notify,omitempty"`
+				Comment              string   `json:"comment,omitempty"`
+			}{
+				Scope:                in.Scope,
+				RecurrenceID:         in.RecurrenceID,
+				SendInvitationsFrom:  in.SendInvitationsFrom,
+				SendInvitationsTo:    in.SendInvitationsTo,
+				FollowingTasksAction: in.FollowingTasksAction,
+				DeclineSupplied:      decline.Supplied,
+				Notify:               decline.Notify,
+				Comment:              decline.Comment,
+			})
+			if err != nil {
+				return nil, err
+			}
+			sum := sha256.Sum256(rawReq)
+			requestHash = hex.EncodeToString(sum[:])
+			cacheKey = httpx.IdempotencyKey{
+				WorkspaceID: p.WorkspaceID,
+				Method:      http.MethodDelete,
+				Path:        eventsPath + "/" + in.ID,
+				Key:         idemKey,
+			}
+			engine := idempotencyEngine(deps)
+			loadReplay := func(ctx context.Context, q *sqlcgen.Queries) (*deleteCalendarEventOutput, error) {
+				replay, err := engine.LoadReplay(ctx, q, httpx.ReplayRequest{
+					UserID:      p.UserID,
+					Key:         cacheKey,
+					RequestHash: requestHash,
+					ReuseDetail: "Idempotency-Key was already used with a different event delete request.",
+					BeforeVerify: func(ctx context.Context) error {
+						if err := accounts.AuthorizeMutation(ctx, q, p, false, false); err != nil {
+							return mapAuthError(ctx, deps.Logger, err)
+						}
+						return nil
+					},
+				})
+				if err != nil {
+					return nil, err
+				}
+				if replay == nil {
+					return nil, nil
+				}
+				return &deleteCalendarEventOutput{
+					TrashID: replay.Headers.Get("X-Outpost-Trash-Id"),
+				}, nil
+			}
+			if replayed, err := loadReplay(ctx, deps.Store().Queries()); err != nil || replayed != nil {
+				if err != nil {
+					return nil, calendarError(ctx, deps, err)
+				}
+				return replayed, nil
+			}
+			opts.LoadReplay = func(ctx context.Context, q *sqlcgen.Queries) (bool, error) {
+				hit, err := loadReplay(ctx, q)
+				if err != nil {
+					return false, err
+				}
+				if hit != nil {
+					replayedOut = hit
+					return true, nil
+				}
+				return false, nil
+			}
+			opts.Remember = func(ctx context.Context, q *sqlcgen.Queries, res agenda.DeleteEventResult) error {
+				var hdrs http.Header
+				if res.TrashID != "" {
+					hdrs = http.Header{"X-Outpost-Trash-Id": {res.TrashID}}
+				}
+				return engine.Remember(ctx, q, httpx.RememberRequest{
+					UserID:             p.UserID,
+					Key:                cacheKey,
+					RequestHash:        requestHash,
+					ProtectRequestHash: true,
+					Status:             http.StatusNoContent,
+					Headers:            hdrs,
+					Body:               []byte("{}"),
+				})
+			}
+		}
+
 		origin := agenda.OriginUser(p.UserID, in.CalendarInvitationQuery.toOptions())
-		res, err := svc.DeleteEventWithResult(ctx, p, origin, in.ID, in.IfMatch, agenda.EventScope{
+		res, replayed, err := svc.DeleteEventWithOptions(ctx, p, origin, in.ID, in.IfMatch, agenda.EventScope{
 			Scope:        in.Scope,
 			RecurrenceID: in.RecurrenceID,
-		}, agenda.EventFollowAction(in.FollowingTasksAction))
+		}, agenda.EventFollowAction(in.FollowingTasksAction), opts)
 		if err != nil {
 			return nil, calendarError(ctx, deps, err)
 		}
-		return &struct {
-			TrashID string `header:"X-Outpost-Trash-Id" doc:"Calendar Trash entry ID created by this delete, when the deleted event or partial recurrence moved to Calendar Trash."`
-		}{TrashID: res.TrashID}, nil
+		if replayed && replayedOut != nil {
+			return replayedOut, nil
+		}
+		return &deleteCalendarEventOutput{TrashID: res.TrashID}, nil
 	})
 }

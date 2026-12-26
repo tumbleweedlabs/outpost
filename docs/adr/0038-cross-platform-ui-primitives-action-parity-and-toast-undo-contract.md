@@ -31,7 +31,7 @@ Every recurring UI chrome pattern has **one** owned shared primitive; screens co
   - `ActionSheet` — standardized item and overflow action menus.
   - `ConfirmSheet` — standardized destructive and irreversible confirmations.
   - `ConflictCompareSheet` — standardized `412` Markdown version-conflict resolution UI.
-  - `EmptyState`, `InlineNoticeBanner`, `AnimatedProgressBar` (monotonic progress), `SingleLineSearchInput` (vertically centered placeholder and input on iOS and Android), `WritableCalendarPicker`, `WritableAddressBookPicker`, and `AsyncImportSheet`:
+  - `EmptyState`, `InlineNoticeBanner`, `AnimatedProgressBar` (monotonic progress), `SingleLineSearchInput` (vertically centered placeholder and input on iOS and Android), `WritableCalendarPicker`, `WritableAddressBookPicker`, `DeclineInvitationSheet`, `LocationAutocomplete`, `LocationFromTitleChip`, and `AsyncImportSheet`:
     - `WritableAddressBookPicker` mirrors `WritableCalendarPicker` on `SwipeDismissSheet` + `SwipeDismissSheetFlatList`, shared by `.vcf` Contact import and `ContactEditorSheet` (zero bespoke Address Book pickers).
     - `AsyncImportSheet` is the single shared preview-and-import scaffold built on `SwipeDismissSheet` + `AnimatedProgressBar` + `InlineNoticeBanner` + `showToast()`, handling preview, destination/duplicate-policy form, `202 Accepted` async job progress polling, failure/retry, and app-closed resilience across `.ics` Calendar import, `.vcf` Contacts import, and `webcal://`/`webcals://` Calendar feed subscription.
 - **Automated ESLint CI guardrail (`mobile/eslint-rules/`, enforced by `make ci-mobile-checks`):**
@@ -54,10 +54,12 @@ Multi-select action trays across **Notes**, **Mail**, **Tasks**, **Drive**, and 
 - **One root host and clearance contract:**
   - **Web:** All transient toasts share the single bottom-center `.toast-viewport` stack clearing `--workbench-offset`, docked Mail Compose, reminder trays, and phone bottom chrome ([ADR-0008](0008-web-ui-shell-navigation-and-design-system.md)).
   - **Mobile:** One root-level `ToastHost` mounted in the app shell serves every App, sheet, overlay, and notification-tap notice via imperative `showToast()` / `closeToast()`, with in-place `id` replacement, spring enter/exit, and automatic clearance above `BottomTabBar` and `BulkActionBar` via `BottomChromeInsetProvider`.
-- **Shared auto-dismiss durations across web and mobile:**
+- **Shared auto-dismiss durations & persistent multi-action toasts across web and mobile:**
   - **5 seconds (`5000ms`)** for informational notices.
   - **8 seconds (`8000ms`)** whenever an inline action (`Undo`, `Open`) is present.
-  - **Persistent (`0`)** only for explicit ongoing or error states that require direct dismissal or replacement.
+  - **Persistent (`duration: 0` / `persistent: true`)** for explicit ongoing/error states and **multi-action decision toasts** that require a direct choice or explicit dismissal. Multi-action persistent toasts render multiple inline `actions` (with `'accent'` vs. quiet `'subtle'`/`'secondary'` emphasis) and **stay open while an async action runs** (disabling duplicate clicks until the request settles) instead of closing optimistically before completion — used on both Web and Mobile for the non-past declined-invitation restore prompt `"Restored. You'd declined this."` with `Accept`, `Maybe`, and `Keep private` ([ADR-0014](0014-calendar-and-contacts-web-ui-mvp-boundaries.md)).
+- **Standardized RSVP response copy across Web and Mobile:**
+  - Every visible RSVP control across Calendar Event Detail, Email Invite Cards, and the declined-restore toast uses **`Accept` / `Maybe` / `Decline`** (with compact answered-status labels `You're going`, `Maybe`, and `You declined` beside `Edit RSVP`). On the wire and in iCalendar `.ics` payloads, `Maybe` continues to map to `tentative` / `PARTSTAT=TENTATIVE`.
 - **Canonical Trash & Permanent Delete action-verb copy across all six Apps (Web & Mobile):**
   - **Trash view name:** **`Trash`** everywhere across Web and Mobile (never `"Recently deleted"`, including Notes).
   - **Recoverable delete actions:** **`Move to Trash`** (shortened to **`Trash`** only in compact swipe or toolbar slots) across all six Apps — including local `Address Book`s, local `Calendar`s, and partial recurring `Event` (`occurrence` / `following`) deletes (capability-gated on Mobile per [ADR-0037](0037-mobile-app-and-server-compatibility.md)). Use trash icons only where that menu or list already uses icons (never add icons to icon-less web context/`⋯` menus).

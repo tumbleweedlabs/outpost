@@ -143,7 +143,7 @@ OS INTEGRATIONS TO VERIFY:
    Storage, enable "Drive in Files app", then open Apple's Files app -> Browse
    -> Outpost to browse, open, edit, create folders, rename, move, or delete
    Drive items.
-3. App Lock: Opt in under User Settings -> Security -> App Lock to test Face ID
+3. App Lock: Opt in under User Settings -> Sign-in & security -> App Lock to test Face ID
    / Touch ID / device passcode locking and the app-switcher privacy shield.
 4. Default Mail App (com.apple.developer.mail-client): In iOS Settings -> Apps
    -> Default Apps -> Email (or Mail), select Outpost and tap any mailto: link

@@ -218,3 +218,105 @@ func TestPlanGoogleWriteGuestOnlyOccurrenceRSVP(t *testing.T) {
 		t.Fatalf("existing override guest-only PATCH must send only attendees, got %+v", steps[0].Body)
 	}
 }
+
+func TestPlanGoogleWriteDeclineCommentAndUpdates(t *testing.T) {
+	t.Parallel()
+	pieces := planPieces(t, planMaster, planOverride)
+	base := planBase(t, pieces, "series@google.com")
+
+	// Whole-series decline with comment sets self attendee's responseStatus=declined
+	// and comment on master and override, leaving other attendees' fields untouched.
+	declined, err := calendar.Respond(base, planAccount, calendar.ParticipationDeclined)
+	if err != nil {
+		t.Fatalf("Respond(declined): %v", err)
+	}
+	steps, err := PlanGoogleWriteWithOptions(pieces, "series@google.com", declined.Raw, false,
+		[]GoogleReminder{{Method: "popup", Minutes: 10}}, planAccount, GoogleWriteOptions{
+			AttendeeComment: "Conflict with dentist",
+		})
+	if err != nil || len(steps) != 2 || steps[0].Op != GooglePatch || steps[1].Op != GooglePatch {
+		t.Fatalf("steps = %+v, err = %v", steps, err)
+	}
+	if len(steps[0].Body) != 1 || steps[0].Body["attendees"] == nil {
+		t.Fatalf("decline PATCH must send only attendees, got %+v", steps[0].Body)
+	}
+	attendeesJSON, _ := json.Marshal(steps[0].Body["attendees"])
+	want := `[{"comment":"Conflict with dentist","email":"me@example.test","responseStatus":"declined","self":true},{"comment":"see you","email":"ann@example.test","responseStatus":"accepted"}]`
+	if string(attendeesJSON) != want {
+		t.Fatalf("attendees = %s, want %s", attendeesJSON, want)
+	}
+
+	// Single-occurrence decline with comment sends only attendees with self comment
+	// on that occurrence alone (does NOT touch master).
+	occDeclined, err := calendar.RespondOccurrence(base, planAccount, "2027-03-05T14:00:00Z", calendar.ParticipationDeclined)
+	if err != nil {
+		t.Fatalf("RespondOccurrence(declined): %v", err)
+	}
+	occSteps, err := PlanGoogleWriteWithOptions(pieces, "series@google.com", occDeclined.Raw, false,
+		[]GoogleReminder{{Method: "popup", Minutes: 10}}, planAccount, GoogleWriteOptions{
+			AttendeeComment: "Skipping Friday",
+		})
+	if err != nil || len(occSteps) != 1 || occSteps[0].Op != GooglePatch {
+		t.Fatalf("occSteps = %+v, err = %v", occSteps, err)
+	}
+	if len(occSteps[0].Body) != 1 || occSteps[0].Body["attendees"] == nil {
+		t.Fatalf("occ decline PATCH must send only attendees, got %+v", occSteps[0].Body)
+	}
+	occJSON, _ := json.Marshal(occSteps[0].Body["attendees"])
+	wantOcc := `[{"comment":"Skipping Friday","email":"me@example.test","responseStatus":"declined","self":true},{"comment":"see you","email":"ann@example.test","responseStatus":"accepted"}]`
+	if string(occJSON) != wantOcc {
+		t.Fatalf("occ attendees = %s, want %s", occJSON, wantOcc)
+	}
+
+	// Re-planning against a remote piece that already has responseStatus=declined
+	// and the same comment yields 0 steps (idempotent lost-reply check); a new
+	// comment yields a PATCH updating the comment.
+	alreadyDeclinedMaster := strings.Replace(planMaster, `"self":true,"responseStatus":"needsAction"`, `"self":true,"responseStatus":"declined","comment":"Conflict with dentist"`, 1)
+	alreadyDeclinedOverride := strings.Replace(planOverride, `"self":true,"responseStatus":"needsAction"`, `"self":true,"responseStatus":"declined","comment":"Conflict with dentist"`, 1)
+	alreadyPieces := planPieces(t, alreadyDeclinedMaster, alreadyDeclinedOverride)
+	noopSteps, err := PlanGoogleWriteWithOptions(alreadyPieces, "series@google.com", declined.Raw, false,
+		[]GoogleReminder{{Method: "popup", Minutes: 10}}, planAccount, GoogleWriteOptions{
+			AttendeeComment: "Conflict with dentist",
+		})
+	if err != nil || len(noopSteps) != 0 {
+		t.Fatalf("expected 0 steps when Google already has decline+comment, got %+v err=%v", noopSteps, err)
+	}
+	newCommentSteps, err := PlanGoogleWriteWithOptions(alreadyPieces, "series@google.com", declined.Raw, false,
+		[]GoogleReminder{{Method: "popup", Minutes: 10}}, planAccount, GoogleWriteOptions{
+			AttendeeComment: "Updated reason",
+		})
+	if err != nil || len(newCommentSteps) != 2 {
+		t.Fatalf("expected 2 steps when comment changed on master+override, got %+v err=%v", newCommentSteps, err)
+	}
+
+	// Accepting later without a comment clears the prior self decline comment.
+	accepted, err := calendar.Respond(base, planAccount, calendar.ParticipationAccepted)
+	if err != nil {
+		t.Fatalf("Respond(accepted): %v", err)
+	}
+	acceptSteps, err := PlanGoogleWriteWithOptions(alreadyPieces, "series@google.com", accepted.Raw, false,
+		[]GoogleReminder{{Method: "popup", Minutes: 10}}, planAccount, GoogleWriteOptions{})
+	if err != nil || len(acceptSteps) != 2 {
+		t.Fatalf("acceptSteps = %+v, err = %v", acceptSteps, err)
+	}
+	acceptJSON, _ := json.Marshal(acceptSteps[0].Body["attendees"])
+	wantAccept := `[{"email":"me@example.test","responseStatus":"accepted","self":true},{"comment":"see you","email":"ann@example.test","responseStatus":"accepted"}]`
+	if string(acceptJSON) != wantAccept {
+		t.Fatalf("accept attendees = %s, want %s", acceptJSON, wantAccept)
+	}
+
+	// Re-declining an already-declined single occurrence with a NEW comment and
+	// explicit RecurrenceID patches ONLY that occurrence (never master or siblings).
+	reDeclineSteps, err := PlanGoogleWriteWithOptions(alreadyPieces, "series@google.com", declined.Raw, false,
+		[]GoogleReminder{{Method: "popup", Minutes: 10}}, planAccount, GoogleWriteOptions{
+			AttendeeComment: "Changed note for moved day",
+			RecurrenceID:    "2027-03-03T14:00:00Z",
+		})
+	if err != nil || len(reDeclineSteps) != 1 || reDeclineSteps[0].Op != GooglePatch || reDeclineSteps[0].EventID != "series_20270303T140000Z" {
+		t.Fatalf("reDeclineSteps = %+v, err = %v", reDeclineSteps, err)
+	}
+	reDeclineJSON, _ := json.Marshal(reDeclineSteps[0].Body["attendees"])
+	if !strings.Contains(string(reDeclineJSON), `"comment":"Changed note for moved day"`) {
+		t.Fatalf("re-declined occurrence missing updated comment: %s", reDeclineJSON)
+	}
+}

@@ -46,7 +46,7 @@ import {
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
-import type { CapabilitySource } from '@/auth/capabilities';
+import { supportsCalendarRsvpV2, type CapabilitySource } from '@/auth/capabilities';
 import {
   addCivilDays,
   calendarDateTimePrefsFromServer,
@@ -157,6 +157,11 @@ import {
   extractExternalAttendeeEmails,
   isReceivedInvitation,
 } from './calendar-event-guests';
+import {
+  canDeleteAlreadyDeclinedImmediately,
+  dismissCalendarRestoreRsvpToast,
+  handleCalendarTrashRestoreResult,
+} from './calendar-rsvp';
 import {
   useCalendarNavigationListener,
   type CalendarNavigationRequest,
@@ -2330,6 +2335,7 @@ function CalendarScreenInner({
       readonly followingTasksAction?: CalendarFollowingTasksDeleteAction;
       readonly movedToTrash?: boolean;
       readonly notifyAttendees?: boolean;
+      readonly isDecline?: boolean;
     }) => {
       // Close open detail sheet / panel immediately so the Undo toast is clearly visible.
       setPendingDetailAutoDeleteKey(null);
@@ -2349,12 +2355,28 @@ function CalendarScreenInner({
         hideEntry,
       ]);
 
+      dismissCalendarRestoreRsvpToast(info.eventId);
       const restoreTargetId = info.trashId ?? info.eventId;
       const restoreOnServer = async () => {
-        restoreOptimisticHideKey(hideEntry.key);
         const live = getLiveConnection();
-        if (!live.apiClient || live.isOffline) return;
-        await restoreCalendarTrashItem(live.apiClient, restoreTargetId);
+        if (!live.apiClient || live.isOffline) {
+          showToast({ message: 'Connect to restore this event.' });
+          return;
+        }
+        const restored = await restoreCalendarTrashItem(live.apiClient, restoreTargetId);
+        if (!restored.organizer_cancelled) {
+          restoreOptimisticHideKey(hideEntry.key);
+        }
+        handleCalendarTrashRestoreResult(restored, {
+          capabilities: effectiveCapabilities,
+          getLiveConnection,
+          onInvalidate: async () => {
+            await Promise.all([
+              queryClient.invalidateQueries({ queryKey: CALENDAR_QUERY_KEYS.root }),
+              queryClient.invalidateQueries({ queryKey: CALENDAR_QUERY_KEYS.tasksRoot }),
+            ]);
+          },
+        });
         await Promise.all([
           queryClient.invalidateQueries({ queryKey: CALENDAR_QUERY_KEYS.root }),
           queryClient.invalidateQueries({ queryKey: CALENDAR_QUERY_KEYS.tasksRoot }),
@@ -2428,6 +2450,7 @@ function CalendarScreenInner({
       }
     },
     [
+      effectiveCapabilities,
       getLiveConnection,
       occurrencesQuery.dataUpdatedAt,
       queryClient,
@@ -2611,7 +2634,12 @@ function CalendarScreenInner({
       if (item.readOnly) return;
       try {
         const doc = await resolveEventDocumentForAction(item);
-        if (!doc || !canDeleteEventImmediately(doc, ownCalendarEmails)) {
+        const canImmediateDelete =
+          Boolean(doc) &&
+          (canDeleteEventImmediately(doc!, ownCalendarEmails) ||
+            (supportsCalendarRsvpV2(effectiveCapabilities) &&
+              canDeleteAlreadyDeclinedImmediately(doc!, ownCalendarEmails)));
+        if (!doc || !canImmediateDelete) {
           setPendingDetailAutoDeleteKey(item.key);
           handleSelectEventInternal(item);
           return;
@@ -2660,6 +2688,7 @@ function CalendarScreenInner({
     },
     [
       apiClient,
+      effectiveCapabilities,
       handleEventDeleted,
       handleSelectEventInternal,
       isOffline,
@@ -3253,8 +3282,17 @@ function CalendarScreenInner({
       setTrashBusy(true);
       setTrashError(null);
       try {
-        await restoreCalendarTrashItem(apiClient, item.id);
-        restoreOptimisticallyDeletedEvent(item.id);
+        const restored = await restoreCalendarTrashItem(apiClient, item.id);
+        if (!restored.organizer_cancelled) {
+          restoreOptimisticallyDeletedEvent(item.id);
+        }
+        handleCalendarTrashRestoreResult(restored, {
+          capabilities: effectiveCapabilities,
+          getLiveConnection,
+          onInvalidate: async () => {
+            await queryClient.invalidateQueries({ queryKey: CALENDAR_QUERY_KEYS.root });
+          },
+        });
         await queryClient.invalidateQueries({ queryKey: CALENDAR_QUERY_KEYS.root });
       } catch (error) {
         setTrashError(getErrorMessage(error, 'Could not restore event.'));
@@ -3262,7 +3300,14 @@ function CalendarScreenInner({
         setTrashBusy(false);
       }
     },
-    [apiClient, isOffline, queryClient, restoreOptimisticallyDeletedEvent],
+    [
+      apiClient,
+      effectiveCapabilities,
+      getLiveConnection,
+      isOffline,
+      queryClient,
+      restoreOptimisticallyDeletedEvent,
+    ],
   );
 
   const handleDeleteTrashItem = useCallback(
@@ -3689,6 +3734,7 @@ function CalendarScreenInner({
             <CalendarEventDetailPane
               item={detailPanelContext.item}
               calendars={effectiveCalendars}
+              syncConnections={syncConnections}
               dualTimeZone={dualTimeZone}
               dateTimePrefs={dateTimePrefs}
               apiClient={apiClient}
@@ -4032,6 +4078,7 @@ function CalendarScreenInner({
           <CalendarEventDetailPane
             item={phoneDetailEvent}
             calendars={effectiveCalendars}
+            syncConnections={syncConnections}
             dualTimeZone={dualTimeZone}
             dateTimePrefs={dateTimePrefs}
             apiClient={apiClient}
@@ -4090,6 +4137,7 @@ function CalendarScreenInner({
         deviceTimeZone={dualTimeZone.deviceZone}
         now={referenceInstant}
         apiClient={apiClient}
+        capabilities={explicitCapabilities}
         cacheStore={cacheStore}
         instanceUrl={instanceUrl}
         queueEngine={explicitQueueEngine}
@@ -4347,6 +4395,7 @@ function CalendarScreenInner({
         dateTimePrefs={dateTimePrefs}
         deviceTimeZone={dualTimeZone.deviceZone}
         apiClient={apiClient}
+        capabilities={explicitCapabilities}
         cacheStore={cacheStore}
         instanceUrl={instanceUrl}
         queueEngine={explicitQueueEngine}

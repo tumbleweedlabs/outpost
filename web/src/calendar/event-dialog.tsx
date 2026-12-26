@@ -9,6 +9,7 @@ import { addDays, eventRange, formatDate, formatMinutes, wallMinutes, type Calen
 import { ConfirmDialog } from '../components/ui/confirm-dialog';
 import { DatePicker } from '../components/ui/date-picker';
 import { IconButton } from '../components/ui/icon-button';
+import { InvitationAnsweredRow, InvitationDeclineChoices } from '../components/ui/invitation-rsvp';
 import { Menu, MenuItem, MenuLinkItem, MenuSeparator, MenuTrigger } from '../components/ui/menu';
 import { Popover } from '../components/ui/popover';
 import { Sheet } from '../components/ui/sheet';
@@ -17,7 +18,10 @@ import { clockTimeToMinutes } from '../lib/clock-time';
 import { PHONE_OVERLAY_CLASSES, usePhoneNativeDialog } from '../components/ui/use-phone-native-dialog';
 import { useIsPhone } from '../lib/phone';
 import { createPhoneCreateBaseline, resolveEventDialogBackAction } from './event-back-action';
+import { LocationAutocomplete, type LocationAutocompleteHandle } from './location-autocomplete';
+import { appendDismissedTitleLocationKey, mergeDismissedTitleLocationKeys } from './location-logic';
 import { QuickEventForm, type CreateDraft } from './quick-create';
+import { TitleLocationChip } from './title-location-chip';
 import { wallTime } from './quick-time';
 import { calendarColor } from './schedule';
 import { TimeZoneField } from './time-zone-field';
@@ -64,12 +68,18 @@ import {
   attendeeStatusLabel,
   buildEventResponseBody,
   canDeleteEventImmediately,
+  canNotifyOnLocalDecline,
   canStartEventAction,
   duplicateActionLabel,
   getCalendarEventActionRules,
   getDefaultCalendarID,
   getWritableCalendars,
+  isAnsweredParticipation,
+  needsDeclinePromptForScope,
+  needsDeclinePromptOnDelete,
   needsRecurringResponseScope,
+  selfParticipationStatusLabel,
+  type EventDeclineOptions,
   type EventResponseScope,
   type EventResponseStatus,
   type EventStartAction,
@@ -101,7 +111,7 @@ type EventDocument = components['schemas']['CalendarEventDocument'];
 const editorTitles = {
   quick: 'New event', create: 'Event options', edit: 'Edit event', quickEdit: 'Edit event', duplicate: 'Duplicate event', delete: 'Move event to Trash?',
 };
-type Mode = keyof typeof editorTitles | 'details' | 'editScope' | 'respondScope' | 'invite';
+type Mode = keyof typeof editorTitles | 'details' | 'editScope' | 'respondScope' | 'decline' | 'invite';
 
 /** What the grid's quick create carries into the full editor. */
 export type CreateDetails = CalendarCreateDetails;
@@ -113,16 +123,22 @@ const scopeOptions: [RecurrenceScope, string][] = [
   ['following', 'This and following occurrences'],
   ['series', 'Entire series'],
 ];
+const receivedScopeOptions: [EventResponseScope, string][] = [
+  ['occurrence', 'This event only'],
+  ['series', 'All events'],
+];
 
-function RecurrenceScopeField({ scope, onChange, seriesLocked }: {
+function RecurrenceScopeField({ scope, onChange, seriesLocked, receivedInvitation }: {
   scope: RecurrenceScope;
   onChange: (scope: RecurrenceScope) => void;
   seriesLocked?: boolean;
+  receivedInvitation?: boolean;
 }) {
+  const options: [RecurrenceScope, string][] = receivedInvitation ? receivedScopeOptions : scopeOptions;
   return (
     <fieldset className="calendar-recurrence-scope">
       <legend>Apply to</legend>
-      {scopeOptions.map(([value, label]) => (
+      {options.map(([value, label]) => (
         <label className="calendar-event-all-day" key={value}>
           <input type="radio" name="recurrence-scope" value={value} checked={scope === value}
             disabled={value === 'series' && seriesLocked} onChange={() => onChange(value)} />
@@ -229,6 +245,8 @@ function respondScopeTitle(status?: Answer) {
 
 /**
  * The synced account's or email recipient's answer to an invitation.
+ * Unanswered (needs_action) invites show Accept, Maybe, and Decline directly;
+ * answered invites collapse to a compact status label beside "Edit RSVP".
  */
 function InvitationResponse({
   event,
@@ -241,8 +259,10 @@ function InvitationResponse({
   onProposingChange,
   statusMessage,
   respond,
+  decline,
   counter,
   buttonRef,
+  editRSVPButtonRef,
   proposeButtonRef,
 }: {
   event: EventDocument;
@@ -254,21 +274,33 @@ function InvitationResponse({
   proposing: boolean;
   onProposingChange: (open: boolean) => void;
   statusMessage?: string;
-  respond: (status: Answer) => void;
+  respond: (status: Exclude<Answer, 'declined'>, explicitScope?: EventResponseScope) => void;
+  decline: (explicitScope?: EventResponseScope) => void;
   counter: (payload: CounterProposalPayload) => void;
   buttonRef?: (status: Answer, element: HTMLButtonElement | null) => void;
+  editRSVPButtonRef?: (element: HTMLButtonElement | null) => void;
   proposeButtonRef?: (element: HTMLButtonElement | null) => void;
 }) {
   const id = useId();
   const isPhone = useIsPhone();
   const [counterDirty, setCounterDirty] = useState(false);
+  const [editingRSVP, setEditingRSVP] = useState(false);
+  const [inlineScope, setInlineScope] = useState<EventResponseScope>('occurrence');
   const counterFormID = `${id}-counter-form`;
   const counterBlockedID = `${id}-counter-blocked`;
+  const editPanelID = `${id}-rsvp-edit`;
   const localProposeButtonRef = useRef<HTMLButtonElement | null>(null);
   const asksScope = needsRecurringResponseScope(event, recurrenceID);
+  const answered = isAnsweredParticipation(event.participation);
+  const statusLabel = selfParticipationStatusLabel(event.participation);
   const showCounterButton = event.can_counter || Boolean(event.counter_blocked_reason);
   const showCounterForm = proposing && event.can_counter;
   const blockedNote = !event.can_counter ? event.counter_blocked_reason : undefined;
+
+  useEffect(() => {
+    setEditingRSVP(false);
+    setInlineScope('occurrence');
+  }, [event.id, recurrenceID, event.participation]);
 
   useEffect(() => {
     if (!showCounterForm) setCounterDirty(false);
@@ -294,38 +326,120 @@ function InvitationResponse({
     />
   );
 
+  const proposeButton = showCounterButton ? (
+    <button
+      ref={(element) => {
+        localProposeButtonRef.current = element;
+        proposeButtonRef?.(element);
+      }}
+      type="button"
+      className="secondary-button"
+      aria-expanded={showCounterForm}
+      aria-controls={showCounterForm ? counterFormID : undefined}
+      aria-disabled={pending || !event.can_counter || undefined}
+      aria-describedby={blockedNote ? counterBlockedID : undefined}
+      data-blocked={!pending && !event.can_counter ? 'true' : undefined}
+      onClick={() => {
+        if (!pending && event.can_counter) {
+          onProposingChange(!proposing);
+        }
+      }}
+    >
+      Propose new time
+    </button>
+  ) : null;
+
+  const handleAnswerButton = (status: Answer, useInlineScope: boolean) => {
+    if (pending) return;
+    if (status === 'declined') {
+      decline(useInlineScope && asksScope ? inlineScope : undefined);
+      return;
+    }
+    if (asksScope || event.participation !== status) {
+      respond(status, useInlineScope && asksScope ? inlineScope : undefined);
+    }
+  };
+
   return <div className="calendar-event-response">
-    <p id={id} className="calendar-event-response-label">
-      {event.participation === 'needs_action' ? 'You have not answered this invitation.' : 'Your answer'}
-      {event.recurring && !asksScope && ' · applies to every occurrence'}
-    </p>
-    <div role="group" aria-labelledby={id} className="calendar-event-response-actions">
-      {answers.map(({ status, label }) => <button key={status} ref={(element) => buttonRef?.(status, element)} type="button" className="secondary-button"
-        aria-pressed={event.participation === status} aria-disabled={pending || undefined}
-        onClick={() => { if (!pending && (asksScope || event.participation !== status)) respond(status); }}>{label}</button>)}
-      {showCounterButton && (
-        <button
-          ref={(element) => {
-            localProposeButtonRef.current = element;
-            proposeButtonRef?.(element);
+    {answered ? (
+      <>
+        <InvitationAnsweredRow
+          status={event.participation}
+          statusLabel={statusLabel}
+          statusID={id}
+          statusTestID="calendar-rsvp-status"
+          editing={editingRSVP}
+          editPanelID={editPanelID}
+          editButtonRef={(element) => editRSVPButtonRef?.(element)}
+          editTestID="calendar-edit-rsvp"
+          pending={pending}
+          onToggleEdit={() => {
+            setEditingRSVP((current) => !current);
+            if (proposing) onProposingChange(false);
           }}
-          type="button"
-          className="secondary-button"
-          aria-expanded={showCounterForm}
-          aria-controls={showCounterForm ? counterFormID : undefined}
-          aria-disabled={pending || !event.can_counter || undefined}
-          aria-describedby={blockedNote ? counterBlockedID : undefined}
-          data-blocked={!pending && !event.can_counter ? 'true' : undefined}
-          onClick={() => {
-            if (!pending && event.can_counter) {
-              onProposingChange(!proposing);
-            }
-          }}
-        >
-          Propose new time
-        </button>
-      )}
-    </div>
+          trailing={proposeButton}
+        />
+        {editingRSVP && (
+          <div id={editPanelID} className="ui-rsvp-editor" data-testid="calendar-rsvp-editor">
+            {asksScope && (
+              <fieldset className="calendar-rsvp-scope" aria-label="Apply RSVP to">
+                {receivedScopeOptions.map(([value, label]) => (
+                  <label key={value}>
+                    <input
+                      type="radio"
+                      name={`${id}-rsvp-scope`}
+                      value={value}
+                      checked={inlineScope === value}
+                      disabled={pending}
+                      onChange={() => setInlineScope(value)}
+                    />
+                    {label}
+                  </label>
+                ))}
+              </fieldset>
+            )}
+            <div role="group" aria-label="Your answer" className="calendar-event-response-actions">
+              {answers.map(({ status, label }) => (
+                <button
+                  key={status}
+                  ref={(element) => buttonRef?.(status, element)}
+                  type="button"
+                  className="secondary-button"
+                  aria-pressed={event.participation === status}
+                  aria-disabled={pending || undefined}
+                  onClick={() => handleAnswerButton(status, true)}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+      </>
+    ) : (
+      <>
+        <p id={id} className="calendar-event-response-label">
+          You have not answered this invitation.
+          {event.recurring && !asksScope && ' · applies to every occurrence'}
+        </p>
+        <div role="group" aria-labelledby={id} className="calendar-event-response-actions">
+          {answers.map(({ status, label }) => (
+            <button
+              key={status}
+              ref={(element) => buttonRef?.(status, element)}
+              type="button"
+              className="secondary-button"
+              aria-pressed={event.participation === status}
+              aria-disabled={pending || undefined}
+              onClick={() => handleAnswerButton(status, false)}
+            >
+              {label}
+            </button>
+          ))}
+          {proposeButton}
+        </div>
+      </>
+    )}
     {showCounterForm && (
       isPhone ? (
         <Sheet
@@ -356,8 +470,8 @@ function InvitationResponse({
   </div>;
 }
 
-export function EventDialog({ selection, createTime, createDetails, timeChange, anchor, startAction, restoredDraft, seedTitle, seedDescription, seedLinkedEmail, seedAllDay, seedTimezone, seedUrl, seedLocation, seedInferred, confirmingReplace, addToTasksExtra, userID, calendars, defaultCalendarID, preferencesSettled = true, date, timezone, timeZones,
-  format, pending, error, onClose, onDraftEditorOpenChange, onSaved, onResponded, onDelete, save, retryKey }: {
+export function EventDialog({ selection, createTime, createDetails, timeChange, anchor, startAction, restoredDraft, seedTitle, seedDescription, seedLinkedEmail, seedAllDay, seedTimezone, seedUrl, seedLocation, seedLocationSuggestion, seedInferred, confirmingReplace, addToTasksExtra, userID, calendars, syncConnections, defaultCalendarID, preferencesSettled = true, date, timezone, timeZones,
+  format, pending, error, onClose, onDraftEditorOpenChange, onSaved, onResponded, onDeclined, onDelete, onDeleteDecline, save, retryKey }: {
   selection: CalendarEvent | 'new';
   /** The event card or row it opened from; its popover sits beside it. */
   anchor?: HTMLElement | null;
@@ -382,6 +496,8 @@ export function EventDialog({ selection, createTime, createDetails, timeChange, 
   seedUrl?: string;
   /** Optional inferred location seeded from Mail "Add to calendar". */
   seedLocation?: string;
+  /** Optional subject-inferred place suggestion presented as an opt-in chip from Mail "Add to calendar". */
+  seedLocationSuggestion?: string;
   /** True when one or more fields were automatically inferred from an email. */
   seedInferred?: boolean;
   /** True while the parent page is confirming whether to replace the current draft. */
@@ -390,6 +506,8 @@ export function EventDialog({ selection, createTime, createDetails, timeChange, 
   addToTasksExtra?: AddToTasksQuickAddExtra;
   userID: string;
   calendars: CalendarResource[];
+  /** Sync connections so CalDAV invites can show the honest quiet-decline server note. */
+  syncConnections?: readonly { id: string; kind: string }[];
   /** Saved User preference (`calendar_default_id`) for new events and read-only copies. */
   defaultCalendarID?: string;
   /** True once User preferences have resolved or errored, so late preference arrival can sync an untouched new draft. */
@@ -405,8 +523,12 @@ export function EventDialog({ selection, createTime, createDetails, timeChange, 
   onSaved: (event: EventDocument) => void;
   /** Syncs the open occurrence's ETag/participation after an in-place RSVP. */
   onResponded?: (event: EventDocument) => void;
+  /** Handles moving a declined Received Invitation to Calendar Trash with Undo. */
+  onDeclined?: (result: { id: string; title: string; scope?: EventResponseScope; trashID?: string }) => void;
   /** Takes the event off the Calendar with an Undo toast; the page sends the delete. */
   onDelete: (item: PendingDelete) => void;
+  /** Awaits server-confirmed decline-on-delete so failures keep the dialog and note open. */
+  onDeleteDecline?: (item: PendingDelete) => Promise<void>;
   save: (action: () => Promise<void>, scope?: 'response') => Promise<void>;
   retryKey: (body: object) => string;
 }) {
@@ -420,13 +542,16 @@ export function EventDialog({ selection, createTime, createDetails, timeChange, 
   const programmaticCloseCountRef = useRef(0);
   const heading = useRef<HTMLHeadingElement>(null);
   const titleInput = useRef<HTMLInputElement>(null);
+  const locationInput = useRef<LocationAutocompleteHandle>(null);
   const calendarInput = useRef<HTMLSelectElement>(null);
   const cancelButton = useRef<HTMLButtonElement>(null);
   const thisEventOnlyButton = useRef<HTMLButtonElement>(null);
   const editButton = useRef<HTMLButtonElement>(null);
   const deleteButton = useRef<HTMLButtonElement>(null);
+  const editRSVPButton = useRef<HTMLButtonElement | null>(null);
   const responseButtons = useRef<Partial<Record<Answer, HTMLButtonElement | null>>>({});
   const proposeCounterButton = useRef<HTMLButtonElement | null>(null);
+  const declineNoteInput = useRef<HTMLTextAreaElement>(null);
   const lastRespondedStatus = useRef<Answer | null>(null);
   const cancelledAction = useRef<'edit' | 'delete' | 'respond' | null>(null);
   const errorMessage = useRef<HTMLParagraphElement>(null);
@@ -456,14 +581,14 @@ export function EventDialog({ selection, createTime, createDetails, timeChange, 
     restoredDraft && restoredDraft.mode !== 'quickCreate'
       ? restoredDraft.mode
       : selection === 'new'
-        ? (createDetails || seedDescription || seedLinkedEmail || seedUrl || seedLocation || seedInferred ? 'create' : 'quick')
+        ? (createDetails || seedDescription || seedLinkedEmail || seedUrl || seedLocation || seedLocationSuggestion || seedInferred ? 'create' : 'quick')
         : timeChange ? 'editScope' : 'details'
   ));
   const [confirmReplaceDraft, setConfirmReplaceDraft] = useState(false);
   const [draft, setDraft] = useState<Draft>(() => (
     restoredDraft ? restoredDraft.fields : {
       ...newBaseline,
-      ...(createDetails ? { summary: createDetails.summary } : {}),
+      ...(createDetails ? { summary: createDetails.summary, ...(createDetails.location ? { location: createDetails.location } : {}) } : {}),
       ...(seedTitle ? { summary: seedTitle } : {}),
       ...(seedDescription ? { description: seedDescription } : {}),
       ...(seedLinkedEmail ? { linkedEmail: seedLinkedEmail } : {}),
@@ -472,13 +597,24 @@ export function EventDialog({ selection, createTime, createDetails, timeChange, 
     }
   ));
   const [snapshot, setSnapshot] = useState<EventDocument | undefined>(() => restoredDraft?.snapshot);
+  const [dismissedTitleLocations, setDismissedTitleLocations] = useState<string[]>(() =>
+    mergeDismissedTitleLocationKeys(
+      restoredDraft?.dismissedTitleLocations,
+      createDetails?.dismissedTitleLocations,
+    ),
+  );
   // The popover's short edit form, in the viewer's clock times like the grid.
   const [quick, setQuick] = useState<{ draft: CreateDraft; before: CreateDraft } | undefined>(() => restoredDraft?.quick);
   const [original, setOriginal] = useState<Draft | undefined>(() => (
     restoredDraft && (restoredDraft.mode === 'edit' || restoredDraft.mode === 'quickEdit') ? restoredDraft.baseline : undefined
   ));
   const [scope, setScope] = useState<RecurrenceScope>(() => restoredDraft?.scope ?? 'occurrence');
-  const [pendingResponse, setPendingResponse] = useState<Answer>();
+  const [pendingResponse, setPendingResponse] = useState<Exclude<Answer, 'declined'>>();
+  const [declineOrigin, setDeclineOrigin] = useState<'rsvp' | 'delete'>('rsvp');
+  const [declineScope, setDeclineScope] = useState<EventResponseScope>('occurrence');
+  const [showDeclineNote, setShowDeclineNote] = useState(false);
+  const [declineNote, setDeclineNote] = useState('');
+  const [declineFollowingTasks, setDeclineFollowingTasks] = useState<'keep' | 'delete'>('keep');
   const [proposingCounter, setProposingCounter] = useState(false);
   const [counterStatus, setCounterStatus] = useState('');
   const startTimeValidRef = useRef(true);
@@ -547,7 +683,12 @@ export function EventDialog({ selection, createTime, createDetails, timeChange, 
     });
   const readOnly = actionRules?.readOnly ?? false;
   const targetCalendarID = full || mode === 'duplicate' ? draft.calendar_id : eventCalendarID;
-  const providerSynced = !!writable.find(({ id }) => id === targetCalendarID)?.sync_connection_id;
+  const targetCalendar = writable.find(({ id }) => id === targetCalendarID);
+  const providerSynced = !!targetCalendar?.sync_connection_id;
+  const syncConnectionKind = targetCalendar?.sync_connection_id
+    ? syncConnections?.find(({ id }) => id === targetCalendar.sync_connection_id)?.kind
+    : undefined;
+  const isCalDAVSynced = syncConnectionKind === 'caldav';
   // A grid change can apply to the series only when shifting the master is
   // valid: the rule is a plain one without detached occurrences, and a move
   // to another day does not leave the rule's fixed weekdays.
@@ -559,8 +700,26 @@ export function EventDialog({ selection, createTime, createDetails, timeChange, 
   // Until the sending addresses load, an event that names its organizer
   // may be the User's own, so the save still asks.
   const organizer = mode === 'create' || mode === 'quick' ? undefined : snapshot?.organizer;
-  const { senders, ownEmails, failed: sendersFailed } = useInvitationSenders(userID, organizer);
+  const { senders, ownEmails, accounts: mailAccounts, identities: mailIdentities, failed: sendersFailed } = useInvitationSenders(userID, organizer);
+  const eventIsReceived = Boolean(event && isReceivedInvitation(event, ownEmails));
+  const seriesDetails = useQuery({
+    queryKey: ['calendar', userID, 'event', eventID] as const,
+    enabled: Boolean(eventID && recurrenceID && event?.recurring && eventIsReceived),
+    refetchOnMount: 'always',
+    queryFn: ({ signal }) => getCalendarEvent(eventID, signal),
+  });
+  const seriesParticipation = seriesDetails.data?.participation;
   const snapshotIsReceived = snapshot ? isReceivedInvitation(snapshot, ownEmails) : false;
+  const declineTarget = snapshot ?? event;
+  const localDeclineNotify = canNotifyOnLocalDecline({
+    providerSynced,
+    attendeeStatuses: declineTarget?.attendee_statuses,
+    accounts: mailAccounts,
+    identities: mailIdentities,
+    counterBlockedReason: declineTarget?.counter_blocked_reason,
+  });
+  const canNotifyDecline = localDeclineNotify.canNotify;
+  const declineNoSMTPReason = localDeclineNotify.disabledReason;
   const organizes = !providerSynced && !snapshotIsReceived && (!organizer || senders?.length !== 0);
   const selfKeys = selfEmailSet(snapshot?.attendee_statuses ?? event?.attendee_statuses, [
     ...draft.hiddenSelfAttendees,
@@ -576,6 +735,8 @@ export function EventDialog({ selection, createTime, createDetails, timeChange, 
     ? (shown ?? (selection === 'new' ? undefined : selection))?.summary || 'Untitled event'
     : mode === 'editScope' ? 'Edit recurring event'
       : mode === 'respondScope' ? respondScopeTitle(pendingResponse)
+        : mode === 'decline'
+          ? (scoped ? 'Decline recurring invitation?' : declineOrigin === 'delete' ? 'Decline and move to Trash?' : 'Decline invitation?')
         : mode === 'duplicate' ? duplicateActionLabel({ readOnly, recurring: !!snapshot?.recurring }, 'dialog')
           : mode === 'delete' && scoped ? 'Move recurring event to Trash?'
             : mode === 'edit' && wholeSeries ? 'Edit series' : editorTitles[mode];
@@ -615,8 +776,9 @@ export function EventDialog({ selection, createTime, createDetails, timeChange, 
       quick,
       createTime,
       createDetails,
+      dismissedTitleLocations,
     }));
-  }, [userID, selection, mode, pending, draft, original, newBaseline, snapshot, scope, quick, createTime, createDetails]);
+  }, [userID, selection, mode, pending, draft, original, newBaseline, snapshot, scope, quick, createTime, createDetails, dismissedTitleLocations]);
 
   const closeProgrammatically = useCallback((element: HTMLDialogElement) => {
     if (!element.open) return;
@@ -653,18 +815,25 @@ export function EventDialog({ selection, createTime, createDetails, timeChange, 
   useLayoutEffect(() => {
     const action = cancelledAction.current === 'delete' ? deleteButton.current
       : cancelledAction.current === 'edit' ? editButton.current
-        : cancelledAction.current === 'respond' && lastRespondedStatus.current
-          ? responseButtons.current[lastRespondedStatus.current] ?? null
+        : cancelledAction.current === 'respond'
+          ? ((lastRespondedStatus.current && responseButtons.current[lastRespondedStatus.current]) ?? editRSVPButton.current ?? null)
           : null;
     const target = mode === 'details' ? (action ?? heading.current)
       : mode === 'editScope' ? heading.current
         : mode === 'respondScope' ? thisEventOnlyButton.current
+          : mode === 'decline' ? cancelButton.current
           : mode === 'delete' ? cancelButton.current
           : mode === 'invite' ? sendButton.current
           : mode === 'duplicate' ? calendarInput.current : titleInput.current;
     target?.focus();
     cancelledAction.current = null;
   }, [mode]);
+
+  useLayoutEffect(() => {
+    if (mode === 'decline' && showDeclineNote) {
+      declineNoteInput.current?.focus();
+    }
+  }, [mode, showDeclineNote]);
   useLayoutEffect(() => {
     if (error) errorMessage.current?.focus();
   }, [error]);
@@ -781,9 +950,21 @@ export function EventDialog({ selection, createTime, createDetails, timeChange, 
     if (!event || !actionRules || !canStartEventAction(next, actionRules)) return;
     setSnapshot(event);
     setScope(recurrenceID ? 'occurrence' : 'series');
-    // A plain event with nobody to tell goes at once; Undo brings it back.
+    // A solo event (or an already-declined non-recurring Received Invitation)
+    // with no following tasks goes straight to Trash with Undo.
     if (next === 'delete' && canDeleteEventImmediately(event, ownEmails)) {
       onDelete({ id: event.id, etag: event.etag, title: event.summary });
+      return;
+    }
+    // Deleting a non-declined Received Invitation always presents the
+    // Outlook-style decline choices instead of dropping silently.
+    if (next === 'delete' && needsDeclinePromptOnDelete(event, ownEmails)) {
+      setDeclineOrigin('delete');
+      setDeclineScope(recurrenceID ? 'occurrence' : 'series');
+      setShowDeclineNote(false);
+      setDeclineNote('');
+      setDeclineFollowingTasks('keep');
+      setMode('decline');
       return;
     }
     if (next === 'edit') {
@@ -824,7 +1005,8 @@ export function EventDialog({ selection, createTime, createDetails, timeChange, 
     const day = range.start.slice(0, 10);
     const allDay = range.start.length === 10;
     const draft: CreateDraft = {
-      day, allDay, summary: source.summary, calendar_id: source.calendar_id,
+      day, allDay, summary: source.summary, location: source.location ?? '', calendar_id: source.calendar_id,
+      ...(dismissedTitleLocations.length ? { dismissedTitleLocations } : {}),
       start: allDay ? 9 * 60 : Math.round(wallMinutes(range.start)),
       end: allDay ? 10 * 60 : range.end.slice(0, 10) > day ? 1440 : Math.round(wallMinutes(range.end)),
     };
@@ -840,7 +1022,12 @@ export function EventDialog({ selection, createTime, createDetails, timeChange, 
   function quickDraft() {
     if (!quick || !original) return draft;
     const { draft: next, before } = quick;
-    const result = { ...original, summary: next.summary, calendar_id: next.calendar_id };
+    const result = {
+      ...original,
+      summary: next.summary,
+      location: next.location ?? '',
+      calendar_id: next.calendar_id,
+    };
     const timing = next.day !== before.day || next.allDay !== before.allDay || next.start !== before.start || next.end !== before.end;
     if (!timing) return result;
     if (next.allDay) return { ...result, allDay: true, start: next.day, end: addDays(next.day, 1) };
@@ -946,6 +1133,17 @@ export function EventDialog({ selection, createTime, createDetails, timeChange, 
       setMode('details');
       return;
     }
+    if (mode === 'decline') {
+      setShowDeclineNote(false);
+      setDeclineNote('');
+      if (declineOrigin === 'delete' && startAction === 'delete') {
+        onClose();
+        return;
+      }
+      cancelledAction.current = declineOrigin === 'delete' ? 'delete' : 'respond';
+      setMode('details');
+      return;
+    }
     // A Delete key press never showed the event, so Cancel closes it.
     if (mode === 'delete' && startAction === 'delete') onClose();
     else if ((mode === 'delete' || mode === 'editScope') && !error && !timeChange) {
@@ -954,14 +1152,21 @@ export function EventDialog({ selection, createTime, createDetails, timeChange, 
     } else onClose();
   }
 
-  function submitResponse(status: Answer, responseScope?: EventResponseScope) {
+  function submitResponse(status: Exclude<Answer, 'declined'>, responseScope?: EventResponseScope) {
     if (!event || pending) return;
     const returnToButton = mode === 'respondScope';
     let succeeded = false;
     void save(async () => {
+      const body = buildEventResponseBody(status, responseScope, recurrenceID);
       const responded = requireData(await apiClient.POST('/api/v1/calendar/events/{id}/response', {
-        params: { path: { id: event.id }, header: { 'If-Match': event.etag } },
-        body: buildEventResponseBody(status, responseScope, recurrenceID),
+        params: {
+          path: { id: event.id },
+          header: {
+            'If-Match': event.etag,
+            'Idempotency-Key': retryKey({ kind: 'rsvp', id: event.id, etag: event.etag, body }),
+          },
+        },
+        body,
       }));
       onResponded?.(responded);
       succeeded = true;
@@ -974,17 +1179,108 @@ export function EventDialog({ selection, createTime, createDetails, timeChange, 
     });
   }
 
-  function handleRespondClick(status: Answer) {
+  function handleRespondClick(status: Exclude<Answer, 'declined'>, explicitScope?: EventResponseScope) {
     if (!event || pending) return;
     setProposingCounter(false);
     setCounterStatus('');
     lastRespondedStatus.current = status;
+    if (explicitScope) {
+      submitResponse(status, explicitScope);
+      return;
+    }
     if (needsRecurringResponseScope(event, recurrenceID)) {
       setPendingResponse(status);
       setMode('respondScope');
       return;
     }
     submitResponse(status);
+  }
+
+  function handleDeclineClick(explicitScope?: EventResponseScope) {
+    if (!event || pending) return;
+    setProposingCounter(false);
+    setCounterStatus('');
+    lastRespondedStatus.current = 'declined';
+    setSnapshot(event);
+    setDeclineOrigin('rsvp');
+    setDeclineScope(explicitScope ?? (needsRecurringResponseScope(event, recurrenceID) ? 'occurrence' : 'series'));
+    setShowDeclineNote(false);
+    setDeclineNote('');
+    setDeclineFollowingTasks('keep');
+    setMode('decline');
+  }
+
+  function submitDecline(notify: boolean, comment?: string) {
+    const target = snapshot ?? event;
+    if (!target || pending) return;
+    if (notify && !canNotifyDecline) return;
+    const currentETag = (event?.id === target.id ? event.etag : undefined) ?? target.etag;
+    const effectiveScope: EventResponseScope | undefined = target.recurring
+      ? (recurrenceID ? declineScope : 'series')
+      : undefined;
+    const trimmedComment = notify ? comment?.trim() : '';
+    const declineOptions: EventDeclineOptions = notify
+      ? { notify: true, ...(trimmedComment ? { comment: trimmedComment } : {}) }
+      : { notify: false };
+    const idempotencyKey = retryKey({
+      kind: declineOrigin,
+      id: target.id,
+      scope: effectiveScope,
+      recurrenceID: effectiveScope === 'occurrence' ? recurrenceID : undefined,
+      decline: declineOptions,
+      followingTasks: declineOrigin === 'delete' && followingTaskCount > 0 && (!target.recurring || effectiveScope === 'series')
+        ? declineFollowingTasks
+        : undefined,
+    });
+
+    if (declineOrigin === 'delete') {
+      const deletePayload: PendingDelete = {
+        id: target.id,
+        etag: currentETag,
+        title: target.summary,
+        ...(effectiveScope ? { scope: effectiveScope } : {}),
+        ...(effectiveScope === 'occurrence' && recurrenceID ? { recurrenceID } : {}),
+        ...(followingTaskCount > 0 && (!target.recurring || effectiveScope === 'series')
+          ? { followingTasksAction: declineFollowingTasks }
+          : {}),
+        decline: declineOptions,
+        idempotencyKey,
+      };
+      if (onDeleteDecline) {
+        void save(async () => {
+          await onDeleteDecline(deletePayload);
+        }, 'response');
+      } else {
+        onDelete(deletePayload);
+      }
+      return;
+    }
+
+    const body = buildEventResponseBody('declined', effectiveScope, recurrenceID, declineOptions);
+    void save(async () => {
+      const res = await apiClient.POST('/api/v1/calendar/events/{id}/response', {
+        params: {
+          path: { id: target.id },
+          header: {
+            'If-Match': currentETag,
+            'Idempotency-Key': idempotencyKey,
+          },
+        },
+        body,
+      });
+      const responded = requireData(res);
+      const trashID = res.response.headers.get('X-Outpost-Trash-Id')?.trim() || undefined;
+      if (onDeclined) {
+        onDeclined({
+          id: target.id,
+          title: target.summary,
+          scope: effectiveScope,
+          trashID: trashID || (effectiveScope === 'occurrence' ? undefined : target.id),
+        });
+      } else {
+        onResponded?.(responded);
+      }
+    }, 'response');
   }
 
   function submitCounter(payload: CounterProposalPayload) {
@@ -1037,6 +1333,12 @@ export function EventDialog({ selection, createTime, createDetails, timeChange, 
       return;
     }
     if (mode === 'details' || mode === 'quickEdit' || mode === 'respondScope') return;
+    if (mode === 'decline') {
+      if (showDeclineNote && canNotifyDecline) {
+        submitDecline(true, declineNote);
+      }
+      return;
+    }
     if (mode === 'delete' && askFollowingTasks) return;
     if (mode === 'quick' || mode === 'create' || mode === 'edit') {
       if (!draft.summary.trim()) {
@@ -1220,6 +1522,7 @@ export function EventDialog({ selection, createTime, createDetails, timeChange, 
       hasTimeChange: Boolean(timeChange),
       hasError: Boolean(error),
       startAction,
+      declineOrigin,
     });
 
     switch (decision.kind) {
@@ -1340,6 +1643,11 @@ export function EventDialog({ selection, createTime, createDetails, timeChange, 
       onMore={() => {
         rememberedTimedRef.current = undefined;
         setTimingError(undefined);
+        if (quick.draft.dismissedTitleLocations?.length) {
+          setDismissedTitleLocations((cur) =>
+            mergeDismissedTitleLocationKeys(cur, quick.draft.dismissedTitleLocations),
+          );
+        }
         setDraft(quickDraft());
         setMode('edit');
       }} />
@@ -1472,8 +1780,10 @@ export function EventDialog({ selection, createTime, createDetails, timeChange, 
         }}
         statusMessage={counterStatus || undefined}
         respond={handleRespondClick}
+        decline={handleDeclineClick}
         counter={submitCounter}
         buttonRef={(status, element) => { responseButtons.current[status] = element; }}
+        editRSVPButtonRef={(element) => { editRSVPButton.current = element; }}
         proposeButtonRef={(element) => { proposeCounterButton.current = element; }}
       />
     )}
@@ -1635,9 +1945,10 @@ export function EventDialog({ selection, createTime, createDetails, timeChange, 
       open={draftEditor && !isPhone ? true : undefined}
       data-draft-editor={draftEditor ? 'true' : undefined}
       data-phone-form={isPhonePage ? 'page' : isPhoneSheet ? 'sheet' : undefined}
+      data-testid={mode === 'decline' ? 'calendar-decline-dialog' : undefined}
       className={dialogClasses}
       aria-labelledby={id}
-      aria-describedby={mode === 'respondScope' ? id + '-respond-desc' : undefined}
+      aria-describedby={mode === 'respondScope' ? id + '-respond-desc' : mode === 'decline' ? id + '-decline-desc' : undefined}
       onCancel={(cancelEvent) => {
         if (cancelEvent.target !== cancelEvent.currentTarget) return;
         cancelEvent.preventDefault();
@@ -1754,9 +2065,126 @@ export function EventDialog({ selection, createTime, createDetails, timeChange, 
               {readOnly && <p role="status">This Calendar is read only.</p>}
               {seriesLocked && <small>To change the entire series, use the event editor.</small>}
             </>}
-            {(mode === 'editScope' || (mode === 'delete' && scoped)) &&
-              <RecurrenceScopeField scope={scope} onChange={setScope} seriesLocked={seriesLocked} />}
-            {mode === 'respondScope' ? (
+            {(mode === 'editScope' || (mode === 'delete' && scoped)) && (
+              <RecurrenceScopeField
+                scope={scope}
+                onChange={(nextScope) => {
+                  setScope(nextScope);
+                  if (
+                    mode === 'delete'
+                    && snapshot
+                    && snapshotIsReceived
+                    && (nextScope === 'occurrence' || nextScope === 'series')
+                    && needsDeclinePromptForScope(snapshot, {
+                      scoped: true,
+                      scope: nextScope,
+                      seriesParticipation,
+                      extraSelfEmails: ownEmails,
+                    })
+                  ) {
+                    setDeclineOrigin('delete');
+                    setDeclineScope(nextScope);
+                    setShowDeclineNote(false);
+                    setDeclineNote('');
+                    setDeclineFollowingTasks('keep');
+                    setMode('decline');
+                  }
+                }}
+                seriesLocked={seriesLocked}
+                receivedInvitation={mode === 'delete' && snapshotIsReceived}
+              />
+            )}
+            {mode === 'decline' ? (
+              <>
+                <p>{shown?.summary || 'Untitled event'}{when ? ` · ${when.day}` : ''}</p>
+                <p id={id + '-decline-desc'}>
+                  {scoped
+                    ? (declineScope === 'series'
+                      ? 'Declining moves every occurrence in the series to Calendar Trash for 30 days.'
+                      : 'Declining moves this occurrence to Calendar Trash for 30 days.')
+                    : 'Declining moves this invitation to Calendar Trash for 30 days.'}
+                </p>
+                {scoped && (
+                  <RecurrenceScopeField
+                    scope={declineScope}
+                    onChange={(nextScope) => {
+                      if (nextScope === 'occurrence' || nextScope === 'series') {
+                        setDeclineScope(nextScope);
+                        setScope(nextScope);
+                        if (
+                          declineOrigin === 'delete'
+                          && snapshot
+                          && !needsDeclinePromptForScope(snapshot, {
+                            scoped: true,
+                            scope: nextScope,
+                            seriesParticipation,
+                            extraSelfEmails: ownEmails,
+                          })
+                        ) {
+                          setShowDeclineNote(false);
+                          setDeclineNote('');
+                          setMode('delete');
+                        }
+                      }
+                    }}
+                    receivedInvitation
+                  />
+                )}
+                {declineOrigin === 'delete' && followingTaskCount > 0 && (!snapshot?.recurring || declineScope === 'series') && (
+                  <fieldset className="calendar-recurrence-scope" data-testid="calendar-decline-following-tasks">
+                    <legend>
+                      {followingTaskCount === 1
+                        ? '1 task follows this event'
+                        : `${followingTaskCount} tasks follow this event`}
+                    </legend>
+                    <label className="calendar-event-all-day">
+                      <input
+                        type="radio"
+                        name={`${id}-decline-tasks`}
+                        value="keep"
+                        checked={declineFollowingTasks === 'keep'}
+                        onChange={() => setDeclineFollowingTasks('keep')}
+                      />
+                      Keep linked tasks
+                    </label>
+                    <label className="calendar-event-all-day">
+                      <input
+                        type="radio"
+                        name={`${id}-decline-tasks`}
+                        value="delete"
+                        checked={declineFollowingTasks === 'delete'}
+                        onChange={() => setDeclineFollowingTasks('delete')}
+                      />
+                      {deleteEventWithFollowingTasksLabel(followingTaskCount)}
+                    </label>
+                  </fieldset>
+                )}
+                <InvitationDeclineChoices
+                  noteID={`${id}-decline-note`}
+                  canNotify={canNotifyDecline}
+                  noSMTPNote={declineNoSMTPReason}
+                  isCalDAVSynced={isCalDAVSynced}
+                  pending={pending}
+                  showNote={showDeclineNote}
+                  note={declineNote}
+                  noteRef={declineNoteInput}
+                  onToggleNote={() => setShowDeclineNote((current) => !current)}
+                  onNoteChange={setDeclineNote}
+                  onDeclineSend={() => submitDecline(true)}
+                  onDeclineSilent={() => submitDecline(false)}
+                  testIDs={{
+                    noSMTP: 'calendar-decline-no-smtp',
+                    send: 'calendar-decline-send',
+                    withNote: 'calendar-decline-with-note',
+                    noteBox: 'calendar-decline-note-box',
+                    noteInput: 'calendar-decline-note-input',
+                    noteSubmit: 'calendar-decline-note-submit',
+                    silent: 'calendar-decline-silent',
+                    caldavNote: 'calendar-decline-caldav-note',
+                  }}
+                />
+              </>
+            ) : mode === 'respondScope' ? (
               <>
                 <p>{shown?.summary || 'Untitled event'}{when ? ` · ${when.day}` : ''}</p>
                 <p id={id + '-respond-desc'}>
@@ -1794,6 +2222,25 @@ export function EventDialog({ selection, createTime, createDetails, timeChange, 
                     {titleError}
                   </p>
                 )}
+                <TitleLocationChip
+                  title={draft.summary}
+                  location={draft.location}
+                  calendarId={draft.calendar_id}
+                  seededTitle={seedTitle}
+                  seededSuggestion={seedLocationSuggestion}
+                  dismissedKeys={dismissedTitleLocations}
+                  disabled={pending}
+                  onAccept={(place) => {
+                    update('location', place);
+                    locationInput.current?.focusAndSuggest(place);
+                  }}
+                  onDismissKey={(key) => {
+                    setDismissedTitleLocations((cur) => appendDismissedTitleLocationKey(cur, key));
+                  }}
+                  onAfterDismiss={() => {
+                    titleInput.current?.focus();
+                  }}
+                />
                 {(!scoped || scope !== 'occurrence') && calendarField}
                 <label className="calendar-event-all-day"><input type="checkbox" checked={draft.allDay} disabled={timingLocked}
                   onChange={(change) => toggleAllDay(change.currentTarget.checked)} /> All day</label>
@@ -1932,7 +2379,13 @@ export function EventDialog({ selection, createTime, createDetails, timeChange, 
                 )}
                 {full && !draft.allDay && <TimeZoneField label="Event time zone" value={draft.timezone} zones={zoneOptions}
                   popoverList showOptionsOnOpen disabled={timingLocked} onChange={(zone) => update('timezone', zone)} />}
-                <label>Location<input value={draft.location} onChange={(change) => update('location', change.currentTarget.value)} /></label>
+                <LocationAutocomplete
+                  ref={locationInput}
+                  value={draft.location}
+                  disabled={pending}
+                  testID="calendar-event-location"
+                  onChange={(nextLocation) => update('location', nextLocation)}
+                />
                 {full && <>
                   {(!scoped || scope !== 'occurrence') && <RecurrenceEditor original={wholeSeries ? snapshot?.recurrence : undefined}
                     advancedSummary={scoped && scope === 'following' ? 'The remaining recurrence stays in effect.' : advancedSummary}
@@ -1991,9 +2444,11 @@ export function EventDialog({ selection, createTime, createDetails, timeChange, 
                 </>}
               </>
             )}
-            {providerSynced && mode !== 'respondScope' && <small>Saving sends this change to the provider account.</small>}
+            {providerSynced && mode !== 'respondScope' && mode !== 'decline' && <small>Saving sends this change to the provider account.</small>}
             {providerSynced && mode === 'respondScope' && <small>Your answer goes to the organizer through the provider account.</small>}
-            {mode === 'respondScope' ? <div className="calendar-event-actions">
+            {mode === 'decline' ? <div className="calendar-event-actions">
+              <button ref={cancelButton} className="secondary-button" type="button" onClick={dismiss}>Cancel</button>
+            </div> : mode === 'respondScope' ? <div className="calendar-event-actions">
               <button ref={cancelButton} className="secondary-button" type="button" onClick={dismiss}>Cancel</button>
               <button
                 className="secondary-button"

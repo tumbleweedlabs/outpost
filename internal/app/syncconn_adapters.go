@@ -35,6 +35,27 @@ func (a *syncConnOutboxAdapter) OnEventUpsertTx(ctx context.Context, q *sqlcgen.
 	return nil
 }
 
+func (a *syncConnOutboxAdapter) OnEventDeclineTx(ctx context.Context, q *sqlcgen.Queries, event sqlcgen.CalendarEvent, opts calendar.EventDeclinePushOptions) error {
+	if svc := a.svc.Load(); svc != nil {
+		return svc.OnEventDeclineTx(ctx, q, event, opts)
+	}
+	return nil
+}
+
+func (a *syncConnOutboxAdapter) OnEventTrashDeclinedLocalTx(ctx context.Context, q *sqlcgen.Queries, event sqlcgen.CalendarEvent) error {
+	if svc := a.svc.Load(); svc != nil {
+		return svc.OnEventTrashDeclinedLocalTx(ctx, q, event)
+	}
+	return nil
+}
+
+func (a *syncConnOutboxAdapter) OnEventRestoreDeclinedTx(ctx context.Context, q *sqlcgen.Queries, trashID string, restored sqlcgen.CalendarEvent) error {
+	if svc := a.svc.Load(); svc != nil {
+		return svc.OnEventRestoreDeclinedTx(ctx, q, trashID, restored)
+	}
+	return nil
+}
+
 func (a *syncConnOutboxAdapter) OnEventDeleteTx(ctx context.Context, q *sqlcgen.Queries, event sqlcgen.CalendarEvent) error {
 	if svc := a.svc.Load(); svc != nil {
 		return svc.OnEventDeleteTx(ctx, q, event)

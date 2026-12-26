@@ -675,3 +675,401 @@ func TestClassifyAIDestinationBlock(t *testing.T) {
 		})
 	}
 }
+
+func TestLocationPublicClientPolicy(t *testing.T) {
+	t.Parallel()
+
+	var redirectTargetHits atomic.Int32
+	redirectTarget := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		redirectTargetHits.Add(1)
+		w.WriteHeader(http.StatusOK)
+	}))
+	t.Cleanup(redirectTarget.Close)
+
+	var seenReferer atomic.Value
+	publicSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seenReferer.Store(r.Header.Get("Referer"))
+		switch r.URL.Path {
+		case "/api":
+			w.WriteHeader(http.StatusOK)
+			_, _ = io.WriteString(w, `{"features":[]}`)
+		case "/redirect-same-origin":
+			http.Redirect(w, r, "/api", http.StatusFound)
+		case "/redirect-cross-origin":
+			http.Redirect(w, r, "https://evil.example.com/steal", http.StatusFound)
+		case "/redirect-downgrade":
+			http.Redirect(w, r, "http://example.com/api", http.StatusFound)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	t.Cleanup(publicSrv.Close)
+
+	roots := x509.NewCertPool()
+	roots.AddCert(publicSrv.Certificate())
+	roots.AddCert(redirectTarget.Certificate())
+
+	var dials atomic.Int32
+	var rebindCount atomic.Int32
+	netHook := Network{
+		RootCAs: roots,
+		LookupIP: func(_ context.Context, _, host string) ([]netip.Addr, error) {
+			switch host {
+			case "example.com.":
+				return []netip.Addr{netip.MustParseAddr("93.184.216.34")}, nil
+			case "evil.example.com.":
+				return []netip.Addr{netip.MustParseAddr("93.184.216.35")}, nil
+			case "private.example.test.":
+				return []netip.Addr{netip.MustParseAddr("192.168.1.50")}, nil
+			case "cgnat.example.test.":
+				return []netip.Addr{netip.MustParseAddr("100.64.0.5")}, nil
+			case "meta.example.test.":
+				return []netip.Addr{netip.MustParseAddr("169.254.169.254")}, nil
+			case "loop.example.test.":
+				return []netip.Addr{netip.MustParseAddr("127.0.0.1")}, nil
+			case "rebind.example.com.":
+				if rebindCount.Add(1) == 1 {
+					return []netip.Addr{netip.MustParseAddr("93.184.216.34")}, nil
+				}
+				return []netip.Addr{netip.MustParseAddr("10.0.0.8")}, nil
+			default:
+				return nil, errors.New("unknown host")
+			}
+		},
+		Dial: func(ctx context.Context, network, address string) (net.Conn, error) {
+			dials.Add(1)
+			host, _, _ := net.SplitHostPort(address)
+			if host == "93.184.216.35" {
+				return (&net.Dialer{}).DialContext(ctx, network, redirectTarget.Listener.Addr().String())
+			}
+			return (&net.Dialer{}).DialContext(ctx, network, publicSrv.Listener.Addr().String())
+		},
+	}
+
+	client := NewLocationPublicClient(netHook)
+	t.Cleanup(client.CloseIdleConnections)
+
+	// 1. Public HTTPS succeeds and strips Referer.
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "https://example.com/api?q=Seattle", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Referer", "https://outpost.example.test/calendar")
+	resp, err := client.Do(req)
+	if err != nil {
+		t.Fatalf("public HTTPS GET error = %v", err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if string(body) != `{"features":[]}` {
+		t.Fatalf("body = %q, want empty features", string(body))
+	}
+	if got, _ := seenReferer.Load().(string); got != "" {
+		t.Fatalf("Referer header = %q, want empty", got)
+	}
+
+	// 2. All redirects (same-origin, cross-origin, and HTTPS->HTTP downgrade) are strictly blocked
+	// so custom headers (X-Goog-Api-Key) and query tokens (access_token) can never leak.
+	for _, path := range []string{"/redirect-same-origin", "/redirect-cross-origin", "/redirect-downgrade"} {
+		rReq, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "https://example.com"+path+"?access_token=pk.secret", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rReq.Header.Set("X-Goog-Api-Key", "AIza-secret")
+		if r, err := client.Do(rReq); !errors.Is(err, ErrDestination) {
+			if r != nil {
+				_ = r.Body.Close()
+			}
+			t.Errorf("GET %s error = %v, want ErrDestination", path, err)
+		}
+	}
+	if redirectTargetHits.Load() != 0 {
+		t.Fatalf("redirect target received %d hits, want 0", redirectTargetHits.Load())
+	}
+
+	// 3. Plain HTTP, loopback, private/CGNAT/metadata IPs, single-label Docker hosts are blocked with 0 dials.
+	beforeBlocked := dials.Load()
+	for _, blocked := range []string{
+		"http://example.com/api",
+		"https://127.0.0.1/api",
+		"https://[::1]/api",
+		"https://localhost/api",
+		"https://photon:2322/api",
+		"https://192.168.1.50/api",
+		"https://10.0.0.1/api",
+		"https://100.64.0.1/api",
+		"https://169.254.169.254/latest/meta-data",
+		"https://metadata.google.internal/computeMetadata/v1/",
+		"https://private.example.test/api",
+		"https://cgnat.example.test/api",
+		"https://meta.example.test/api",
+		"https://loop.example.test/api",
+	} {
+		if r, err := client.Get(blocked); !errors.Is(err, ErrDestination) {
+			if r != nil {
+				_ = r.Body.Close()
+			}
+			t.Errorf("NewLocationPublicClient GET %q error = %v, want ErrDestination", blocked, err)
+		}
+	}
+	if dials.Load() != beforeBlocked {
+		t.Fatalf("blocked public location targets triggered %d dials, want 0", dials.Load()-beforeBlocked)
+	}
+
+	// 4. DNS rebinding to a private IP is blocked on the next fresh dial.
+	rebindReq, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "https://rebind.example.com/api", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r, err := client.Do(rebindReq); err == nil {
+		_, _ = io.ReadAll(r.Body)
+		_ = r.Body.Close()
+	}
+	client.CloseIdleConnections()
+	beforeRebind := dials.Load()
+	if r, err := client.Get("https://rebind.example.com/api"); !errors.Is(err, ErrDestination) {
+		if r != nil {
+			_ = r.Body.Close()
+		}
+		t.Fatalf("second rebind GET error = %v, want ErrDestination", err)
+	}
+	if dials.Load() != beforeRebind {
+		t.Fatalf("rebound private IP triggered %d dials, want 0", dials.Load()-beforeRebind)
+	}
+}
+
+func TestLocationSelfHostedClientOptionBMatrix(t *testing.T) {
+	t.Parallel()
+
+	// URL validation matches Option B rules.
+	for raw, wantLoopback := range map[string]bool{
+		"http://127.0.0.1:2322":          true,
+		"http://[::1]:2322":              true,
+		"http://localhost:2322":          true,
+		"http://photon.localhost:2322":   true,
+		"http://photon:2322":             false,
+		"https://photon.lan.example":     false,
+		"https://photon.example.com/sub": false,
+	} {
+		u, err := LocationSelfHostedURL(raw)
+		if err != nil {
+			t.Fatalf("LocationSelfHostedURL(%q) error = %v", raw, err)
+		}
+		if got := IsLocationLoopbackURL(u); got != wantLoopback {
+			t.Errorf("IsLocationLoopbackURL(%q) = %v, want %v", raw, got, wantLoopback)
+		}
+	}
+	for _, invalid := range []string{
+		"http://192.168.1.20:2322",
+		"http://10.0.0.5:2322",
+		"http://172.16.0.5:2322",
+		"http://100.64.1.5:2322",
+		"http://169.254.169.254/",
+		"http://100.100.100.200/",
+		"http://metadata.google.internal/",
+		"http://user:pass@127.0.0.1:2322",
+		"https://photon.example.com/api?q=foo",
+		"https://photon.example.com/api#frag",
+	} {
+		if _, err := LocationSelfHostedURL(invalid); err == nil {
+			t.Errorf("LocationSelfHostedURL(%q) succeeded, want error", invalid)
+		}
+	}
+
+	plainSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api":
+			w.WriteHeader(http.StatusOK)
+			_, _ = io.WriteString(w, "photon-ok")
+		case "/redirect-same-origin":
+			http.Redirect(w, r, "/api", http.StatusFound)
+		case "/redirect-cross-origin":
+			http.Redirect(w, r, "https://other.example.com/api", http.StatusFound)
+		case "/redirect-loopback":
+			http.Redirect(w, r, "http://127.0.0.1:9999/admin", http.StatusFound)
+		case "/redirect-metadata":
+			http.Redirect(w, r, "http://169.254.169.254/latest", http.StatusFound)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	t.Cleanup(plainSrv.Close)
+
+	tlsSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/redirect-downgrade" {
+			http.Redirect(w, r, "http://example.com/api", http.StatusFound)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+		_, _ = io.WriteString(w, "photon-tls-ok")
+	}))
+	t.Cleanup(tlsSrv.Close)
+	roots := x509.NewCertPool()
+	roots.AddCert(tlsSrv.Certificate())
+
+	var mu sync.Mutex
+	var origins []string
+	setOrigins := func(next []string) {
+		mu.Lock()
+		origins = append([]string(nil), next...)
+		mu.Unlock()
+	}
+	loadOrigins := func(context.Context) ([]string, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		return append([]string(nil), origins...), nil
+	}
+
+	var dials atomic.Int32
+	netHook := Network{
+		RootCAs: roots,
+		LookupIP: func(_ context.Context, _, host string) ([]netip.Addr, error) {
+			switch host {
+			case "localhost", "photon.localhost.":
+				return []netip.Addr{netip.MustParseAddr("127.0.0.1")}, nil
+			case "photon":
+				return []netip.Addr{netip.MustParseAddr("172.18.0.12")}, nil
+			case "photon.lan.example.":
+				return []netip.Addr{netip.MustParseAddr("192.168.1.40")}, nil
+			case "meta-photon":
+				return []netip.Addr{netip.MustParseAddr("169.254.169.254")}, nil
+			case "loop-photon":
+				return []netip.Addr{netip.MustParseAddr("127.0.0.1")}, nil
+			case "example.com.":
+				return []netip.Addr{netip.MustParseAddr("93.184.216.34")}, nil
+			default:
+				return nil, errors.New("unknown host")
+			}
+		},
+		Dial: func(ctx context.Context, network, address string) (net.Conn, error) {
+			dials.Add(1)
+			_, port, _ := net.SplitHostPort(address)
+			if port == "443" {
+				return (&net.Dialer{}).DialContext(ctx, network, tlsSrv.Listener.Addr().String())
+			}
+			return (&net.Dialer{}).DialContext(ctx, network, plainSrv.Listener.Addr().String())
+		},
+	}
+
+	client := NewLocationSelfHostedClient(netHook, loadOrigins)
+	t.Cleanup(client.CloseIdleConnections)
+
+	// 1. Loopback succeeds directly and blocks cross-origin redirects.
+	_, port, err := net.SplitHostPort(plainSrv.Listener.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, target := range []string{
+		"http://127.0.0.1:" + port + "/api",
+		"http://localhost:" + port + "/api",
+		"http://photon.localhost:" + port + "/api",
+	} {
+		r, err := client.Get(target)
+		if err != nil {
+			t.Fatalf("loopback GET %q error = %v", target, err)
+		}
+		_, _ = io.ReadAll(r.Body)
+		_ = r.Body.Close()
+	}
+	for _, badRedirect := range []string{"/redirect-cross-origin", "/redirect-loopback", "/redirect-metadata"} {
+		if r, err := client.Get("http://127.0.0.1:" + port + badRedirect); !errors.Is(err, ErrDestination) {
+			if r != nil {
+				_ = r.Body.Close()
+			}
+			t.Errorf("loopback redirect %s error = %v, want ErrDestination", badRedirect, err)
+		}
+	}
+
+	// 2. Unapproved Docker/LAN and plain HTTP to public host are blocked with zero dials.
+	beforeBlocked := dials.Load()
+	for _, blocked := range []string{
+		"http://photon:2322/api",
+		"http://photon.lan.example:2322/api",
+		"http://example.com/api",
+		"http://192.168.1.40:2322/api",
+		"http://169.254.169.254/latest",
+	} {
+		if r, err := client.Get(blocked); !errors.Is(err, ErrDestination) {
+			if r != nil {
+				_ = r.Body.Close()
+			}
+			t.Errorf("unapproved self-hosted GET %q error = %v, want ErrDestination", blocked, err)
+		}
+	}
+	if dials.Load() != beforeBlocked {
+		t.Fatalf("unapproved self-hosted targets triggered %d dials, want 0", dials.Load()-beforeBlocked)
+	}
+
+	// ClassifyLocationSelfHostedBlock reports private origin vs insecure public HTTP accurately.
+	unapprovedPolicy := Policy{Network: netHook}
+	if priv, insecure, orig := ClassifyLocationSelfHostedBlock(t.Context(), "http://photon:2322", unapprovedPolicy); !priv || insecure || orig != "http://photon:2322" {
+		t.Fatalf("Classify(photon) = (%v, %v, %q), want (true, false, http://photon:2322)", priv, insecure, orig)
+	}
+	if priv, insecure, orig := ClassifyLocationSelfHostedBlock(t.Context(), "http://photon.lan.example:2322", unapprovedPolicy); !priv || insecure || orig != "http://photon.lan.example:2322" {
+		t.Fatalf("Classify(lan) = (%v, %v, %q), want (true, false, http://photon.lan.example:2322)", priv, insecure, orig)
+	}
+	if priv, insecure, orig := ClassifyLocationSelfHostedBlock(t.Context(), "http://example.com", unapprovedPolicy); priv || !insecure || orig != "" {
+		t.Fatalf("Classify(http public) = (%v, %v, %q), want (false, true, \"\")", priv, insecure, orig)
+	}
+
+	// 3. Approving PrivateOrigins enables Docker & LAN hosts immediately; metadata & loopback IPs stay blocked.
+	setOrigins([]string{"http://photon:2322", "http://photon.lan.example:2322", "http://meta-photon:2322", "http://loop-photon:2322"})
+	r, err := client.Get("http://photon:2322/api")
+	if err != nil {
+		t.Fatalf("approved Docker photon error = %v", err)
+	}
+	_, _ = io.ReadAll(r.Body)
+	_ = r.Body.Close()
+
+	r, err = client.Get("http://photon.lan.example:2322/api")
+	if err != nil {
+		t.Fatalf("approved LAN photon error = %v", err)
+	}
+	_, _ = io.ReadAll(r.Body)
+	_ = r.Body.Close()
+
+	for _, stillBlocked := range []string{"http://meta-photon:2322/api", "http://loop-photon:2322/api"} {
+		if r, err := client.Get(stillBlocked); !errors.Is(err, ErrDestination) {
+			if r != nil {
+				_ = r.Body.Close()
+			}
+			t.Errorf("approved %q resolving to metadata/loopback error = %v, want ErrDestination", stillBlocked, err)
+		}
+	}
+
+	// Cross-origin redirects from approved private origins are blocked.
+	for _, badRedirect := range []string{"/redirect-cross-origin", "/redirect-loopback", "/redirect-metadata"} {
+		if r, err := client.Get("http://photon:2322" + badRedirect); !errors.Is(err, ErrDestination) {
+			if r != nil {
+				_ = r.Body.Close()
+			}
+			t.Errorf("approved photon redirect %s error = %v, want ErrDestination", badRedirect, err)
+		}
+	}
+
+	// Revoking PrivateOrigins immediately blocks subsequent calls without reusing idle sockets.
+	setOrigins(nil)
+	if r, err := client.Get("http://photon:2322/api"); !errors.Is(err, ErrDestination) {
+		if r != nil {
+			_ = r.Body.Close()
+		}
+		t.Fatalf("revoked Docker photon error = %v, want ErrDestination", err)
+	}
+
+	// 4. Public HTTPS self-hosted Photon succeeds and blocks HTTPS->HTTP downgrade redirects.
+	r, err = client.Get("https://example.com/api")
+	if err != nil {
+		t.Fatalf("public HTTPS self-hosted photon error = %v", err)
+	}
+	body, _ := io.ReadAll(r.Body)
+	_ = r.Body.Close()
+	if string(body) != "photon-tls-ok" {
+		t.Fatalf("public HTTPS self-hosted body = %q, want photon-tls-ok", string(body))
+	}
+	if r, err := client.Get("https://example.com/redirect-downgrade"); !errors.Is(err, ErrDestination) {
+		if r != nil {
+			_ = r.Body.Close()
+		}
+		t.Fatalf("public HTTPS downgrade redirect error = %v, want ErrDestination", err)
+	}
+}

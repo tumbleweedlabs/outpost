@@ -62,6 +62,15 @@ type outboxHolder struct {
 func (h *outboxHolder) OnEventUpsertTx(ctx context.Context, q *sqlcgen.Queries, event sqlcgen.CalendarEvent) error {
 	return h.svc.OnEventUpsertTx(ctx, q, event)
 }
+func (h *outboxHolder) OnEventDeclineTx(ctx context.Context, q *sqlcgen.Queries, event sqlcgen.CalendarEvent, opts calendar.EventDeclinePushOptions) error {
+	return h.svc.OnEventDeclineTx(ctx, q, event, opts)
+}
+func (h *outboxHolder) OnEventTrashDeclinedLocalTx(ctx context.Context, q *sqlcgen.Queries, event sqlcgen.CalendarEvent) error {
+	return h.svc.OnEventTrashDeclinedLocalTx(ctx, q, event)
+}
+func (h *outboxHolder) OnEventRestoreDeclinedTx(ctx context.Context, q *sqlcgen.Queries, trashID string, restored sqlcgen.CalendarEvent) error {
+	return h.svc.OnEventRestoreDeclinedTx(ctx, q, trashID, restored)
+}
 func (h *outboxHolder) OnEventDeleteTx(ctx context.Context, q *sqlcgen.Queries, event sqlcgen.CalendarEvent) error {
 	return h.svc.OnEventDeleteTx(ctx, q, event)
 }

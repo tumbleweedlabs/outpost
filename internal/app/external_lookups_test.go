@@ -37,12 +37,17 @@ func init() {
 		if !ok || extSetting.Value != true {
 			t.Fatalf("expected %s=true in GET /api/v1/admin/settings, got %+v", config.ExternalLookupsEnabledKey, extSetting)
 		}
+		locSetting, ok := findGeneralSetting(getPayload.Settings, config.LocationLookupEnabledKey)
+		if !ok || locSetting.Value != false {
+			t.Fatalf("expected %s=false in GET /api/v1/admin/settings, got %+v", config.LocationLookupEnabledKey, locSetting)
+		}
 
 		// Always restore the shared TestInstance settings even if an assertion fails
 		// so subsequent TestAdminContentPrivacy subtests see default settings.
 		t.Cleanup(func() {
 			restoreResp, restoreBody := doJSONReq(t, f.ti, http.MethodPatch, "/api/v1/admin/settings", map[string]any{
 				"external_lookups_enabled":   true,
+				"location_lookup_enabled":    false,
 				"mail_dkim_dns_verification": true,
 				"web_push_enabled":           true,
 			}, f.adminCookie, sameOriginHeaders(f.ti))
@@ -224,7 +229,14 @@ func TestGeneralSettingsExternalLookupsAndOneClickOptOutHTTP(t *testing.T) {
 		t.Fatalf("after re-enable features.external_lookups = false, want true")
 	}
 
-	// One-click opt-out disables external_lookups, mail_dkim_dns_verification, and web_push
+	// Enable outside location lookup first so one-click opt-out proves it disables it too.
+	resp, body = doJSONReq(t, f.ti, http.MethodPatch, "/api/v1/admin/settings/location-lookup", map[string]any{
+		"enabled":  true,
+		"provider": "photon_public",
+	}, f.adminCookie, headers)
+	assertAccountStatus(t, resp, body, http.StatusOK, "")
+
+	// One-click opt-out disables external_lookups, location_lookup, mail_dkim_dns_verification, and web_push
 	// while preserving mail_remote_image_proxy and shares_enabled.
 	resp, body = doJSONReq(t, f.ti, http.MethodPatch, "/api/v1/admin/settings", map[string]any{
 		"disable_optional_external_calls": true,
@@ -238,6 +250,7 @@ func TestGeneralSettingsExternalLookupsAndOneClickOptOutHTTP(t *testing.T) {
 	}
 	for _, key := range []string{
 		config.ExternalLookupsEnabledKey,
+		config.LocationLookupEnabledKey,
 		config.MailDKIMDNSVerificationKey,
 		config.WebPushEnabledKey,
 	} {

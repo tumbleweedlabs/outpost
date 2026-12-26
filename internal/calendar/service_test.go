@@ -29,6 +29,9 @@ type outboxCall struct {
 	calendarID string
 	eventID    string
 	summary    string
+	notify     bool
+	comment    string
+	toTrash    bool
 }
 
 type recordingOutbox struct {
@@ -43,11 +46,38 @@ type recordingOutbox struct {
 func (o *recordingOutbox) OnEventUpsertTx(_ context.Context, _ *sqlcgen.Queries, event sqlcgen.CalendarEvent) error {
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	o.calls = append(o.calls, outboxCall{op: "upsert", calendarID: event.CalendarID, eventID: event.ID, summary: event.Summary})
+	o.calls = append(o.calls, outboxCall{op: "upsert", calendarID: event.CalendarID, eventID: event.ID, summary: event.Summary, notify: true})
 	if o.failOnUpsert != nil {
 		return o.failOnUpsert(event)
 	}
 	return o.upsertErr
+}
+
+func (o *recordingOutbox) OnEventDeclineTx(_ context.Context, _ *sqlcgen.Queries, event sqlcgen.CalendarEvent, opts calendar.EventDeclinePushOptions) error {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.calls = append(o.calls, outboxCall{
+		op: "decline", calendarID: event.CalendarID, eventID: event.ID, summary: event.Summary,
+		notify: opts.Notify, comment: opts.Comment, toTrash: opts.ToTrash,
+	})
+	if o.failOnUpsert != nil {
+		return o.failOnUpsert(event)
+	}
+	return o.upsertErr
+}
+
+func (o *recordingOutbox) OnEventTrashDeclinedLocalTx(_ context.Context, _ *sqlcgen.Queries, event sqlcgen.CalendarEvent) error {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.calls = append(o.calls, outboxCall{op: "trash_declined_local", calendarID: event.CalendarID, eventID: event.ID, summary: event.Summary})
+	return nil
+}
+
+func (o *recordingOutbox) OnEventRestoreDeclinedTx(_ context.Context, _ *sqlcgen.Queries, trashID string, restored sqlcgen.CalendarEvent) error {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.calls = append(o.calls, outboxCall{op: "restore_declined", calendarID: restored.CalendarID, eventID: restored.ID, summary: trashID})
+	return nil
 }
 
 func (o *recordingOutbox) OnEventDeleteTx(_ context.Context, _ *sqlcgen.Queries, event sqlcgen.CalendarEvent) error {
@@ -149,16 +179,58 @@ func (f *fakeFeedFetcher) FetchFeed(_ context.Context, _ outbound.Policy, _ *url
 	return f.feed, f.err
 }
 
+type fakeMailInvitationLookup struct {
+	mu         sync.Mutex
+	candidates []calendar.MailInvitationCandidate
+	incomplete bool
+	err        error
+}
+
+func (f *fakeMailInvitationLookup) set(cands ...calendar.MailInvitationCandidate) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.candidates = append([]calendar.MailInvitationCandidate(nil), cands...)
+	f.incomplete = false
+	f.err = nil
+}
+
+func (f *fakeMailInvitationLookup) setIncomplete(incomplete bool, cands ...calendar.MailInvitationCandidate) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.candidates = append([]calendar.MailInvitationCandidate(nil), cands...)
+	f.incomplete = incomplete
+	f.err = nil
+}
+
+func (f *fakeMailInvitationLookup) FindInvitationsForEvent(_ context.Context, _, _, _, eventUID string) (calendar.MailInvitationLookupResult, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.err != nil {
+		return calendar.MailInvitationLookupResult{}, f.err
+	}
+	var out []calendar.MailInvitationCandidate
+	for _, c := range f.candidates {
+		if c.Invitation.UID == eventUID {
+			out = append(out, c)
+		}
+	}
+	return calendar.MailInvitationLookupResult{
+		Candidates: out,
+		Incomplete: f.incomplete,
+	}, nil
+}
+
 type testHarness struct {
-	store     *db.Store
-	clk       *clock.FakeClock
-	cryptoSvc *crypto.Service
-	jobsMgr   *jobs.Manager
-	outbox    *recordingOutbox
-	mailer    *recordingMailer
-	fetcher   *fakeFeedFetcher
-	svc       *calendar.Service
-	principal *authctx.Principal
+	store      *db.Store
+	clk        *clock.FakeClock
+	cryptoSvc  *crypto.Service
+	jobsMgr    *jobs.Manager
+	outbox     *recordingOutbox
+	mailer     *recordingMailer
+	fetcher    *fakeFeedFetcher
+	mailLookup *fakeMailInvitationLookup
+	svc        *calendar.Service
+	principal  *authctx.Principal
 
 	mu      sync.Mutex
 	changes []wsync.Change
@@ -257,15 +329,17 @@ func newTestHarness(t *testing.T) *testHarness {
 		},
 	}
 	fetcher := &fakeFeedFetcher{}
+	mailLookup := &fakeMailInvitationLookup{}
 	h := &testHarness{
-		store:     store,
-		clk:       clk,
-		cryptoSvc: cryptoSvc,
-		jobsMgr:   jobsMgr,
-		outbox:    outbox,
-		mailer:    mailer,
-		fetcher:   fetcher,
-		principal: &authctx.Principal{UserID: userID, WorkspaceID: wsID, AuthKind: authctx.AuthKindSession},
+		store:      store,
+		clk:        clk,
+		cryptoSvc:  cryptoSvc,
+		jobsMgr:    jobsMgr,
+		outbox:     outbox,
+		mailer:     mailer,
+		fetcher:    fetcher,
+		mailLookup: mailLookup,
+		principal:  &authctx.Principal{UserID: userID, WorkspaceID: wsID, AuthKind: authctx.AuthKindSession},
 	}
 
 	svc, err := calendar.NewService(calendar.Options{
@@ -276,9 +350,10 @@ func newTestHarness(t *testing.T) *testHarness {
 		AuthorizeMutation: func(context.Context, *sqlcgen.Queries, *authctx.Principal, bool, bool) error {
 			return nil
 		},
-		ProviderOutbox:   outbox,
-		InvitationMailer: mailer,
-		FeedFetcher:      fetcher,
+		ProviderOutbox:       outbox,
+		InvitationMailer:     mailer,
+		MailInvitationLookup: mailLookup,
+		FeedFetcher:          fetcher,
 		SelfAddressResolver: calendar.SelfAddressResolverFunc(func(ctx context.Context, q *sqlcgen.Queries, workspaceID string) ([]string, error) {
 			identities, err := q.ListMailIdentities(ctx, workspaceID)
 			if err != nil {

@@ -398,6 +398,7 @@ describe('Calendar optimistic mutations with rollback and server-confirmed bound
     queryClient.setQueryData<CalendarOccurrencesResult>(weekKey, { items: [], incomplete: false });
 
     const createDef = createDeferred<EventDocument>();
+    const createBodies: unknown[] = [];
     const onCreated = vi.fn();
     const toasts: ToastOptions[] = [];
 
@@ -411,11 +412,20 @@ describe('Calendar optimistic mutations with rollback and server-confirmed bound
         start: 10 * 60,
         end: 11 * 60,
         allDay: false,
+        location: 'Victrola Coffee Roasters',
       },
       viewZone: TZ,
-      createEvent: () => createDef.promise,
+      createEvent: (body) => {
+        createBodies.push(body);
+        return createDef.promise;
+      },
       onCreated,
       onToast: (t) => toasts.push(t),
+    });
+
+    expect(createBodies[0]).toMatchObject({
+      summary: 'Coffee chat',
+      location: 'Victrola Coffee Roasters',
     });
 
     // Immediately visible in occurrences cache before POST resolves, and NOT leaked into IDB `records` pre-commit (L3)!

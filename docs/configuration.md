@@ -145,6 +145,15 @@ Both commands read the database without changing it, and run while Outpost is ru
 | --- | --- | --- | --- | --- | --- | --- |
 | `external_lookups.enabled` | `OUTPOST_EXTERNAL_LOOKUPS_ENABLED` | `bool` | `true` | `runtime` | No | Allow optional external lookups and handoffs across clients (such as opening Calendar event locations in Maps). Turn off to enforce an Instance-wide opt-out while keeping core Mail Accounts and Sync Connections working. |
 
+## Location Lookup
+
+| Key | Environment variable | Type | Default | Scope | Restart | Description |
+| --- | --- | --- | --- | --- | --- | --- |
+| `location_lookup.enabled` | `OUTPOST_LOCATION_LOOKUP_ENABLED` | `bool` | `false` | `runtime` | No | Enable optional Instance-proxied outside location lookup for Calendar addresses and businesses (Off by default). When enabled, typed location text is sent to the selected provider only when external_lookups.enabled and the User's external_lookups_enabled preference are also true. |
+| `location_lookup.provider` | `OUTPOST_LOCATION_LOOKUP_PROVIDER` | `string` | `photon_public` | `runtime` | No | Outside location lookup provider: photon_public, photon_self_hosted, google_places, or mapbox. |
+| `location_lookup.self_hosted_url` | `OUTPOST_LOCATION_LOOKUP_SELF_HOSTED_URL` | `string` | `""` | `runtime` | No | Base URL of a self-hosted Photon instance when location_lookup.provider is photon_self_hosted (for example http://127.0.0.1:2322, http://photon:2322, or https://photon.example.com). Private LAN and Docker short-name origins must be approved in Admin under Connected Accounts -> Servers on your own network. |
+| `location_lookup.api_key` | `OUTPOST_LOCATION_LOOKUP_API_KEY` | `string` | `""` | `runtime` | No | Write-only API key or access token for google_places or mapbox outside location lookup, encrypted under the Instance DEK when stored in SQLite. *(Secret)* |
+
 ## Browser Cache
 
 | Key | Environment variable | Type | Default | Scope | Restart | Description |

@@ -34,11 +34,23 @@ func (e InvalidRecipientError) Error() string {
 	return e.Detail
 }
 
+// EventDeclinePushOptions configures a synced Calendar Received Invitation
+// decline push recorded in the provider outbox.
+type EventDeclinePushOptions struct {
+	Notify       bool
+	Comment      string
+	ToTrash      bool
+	RecurrenceID string
+}
+
 // ProviderOutbox records outbound provider sync pushes inside the same SQLite
 // write transaction as a Calendar event mutation and reports upload state on
 // event reads.
 type ProviderOutbox interface {
 	OnEventUpsertTx(ctx context.Context, q *sqlcgen.Queries, event sqlcgen.CalendarEvent) error
+	OnEventDeclineTx(ctx context.Context, q *sqlcgen.Queries, event sqlcgen.CalendarEvent, opts EventDeclinePushOptions) error
+	OnEventTrashDeclinedLocalTx(ctx context.Context, q *sqlcgen.Queries, event sqlcgen.CalendarEvent) error
+	OnEventRestoreDeclinedTx(ctx context.Context, q *sqlcgen.Queries, trashID string, restored sqlcgen.CalendarEvent) error
 	OnEventDeleteTx(ctx context.Context, q *sqlcgen.Queries, event sqlcgen.CalendarEvent) error
 	EventSyncStateTx(ctx context.Context, q *sqlcgen.Queries, workspaceID, eventID string) (state, detail string, err error)
 	HasPendingEventDeleteTx(ctx context.Context, q *sqlcgen.Queries, workspaceID, calendarID, eventID string) (bool, error)
@@ -49,6 +61,18 @@ type ProviderOutbox interface {
 type NopProviderOutbox struct{}
 
 func (NopProviderOutbox) OnEventUpsertTx(context.Context, *sqlcgen.Queries, sqlcgen.CalendarEvent) error {
+	return nil
+}
+
+func (NopProviderOutbox) OnEventDeclineTx(context.Context, *sqlcgen.Queries, sqlcgen.CalendarEvent, EventDeclinePushOptions) error {
+	return nil
+}
+
+func (NopProviderOutbox) OnEventTrashDeclinedLocalTx(context.Context, *sqlcgen.Queries, sqlcgen.CalendarEvent) error {
+	return nil
+}
+
+func (NopProviderOutbox) OnEventRestoreDeclinedTx(context.Context, *sqlcgen.Queries, string, sqlcgen.CalendarEvent) error {
 	return nil
 }
 
@@ -98,6 +122,7 @@ type InvitationReplyMessage struct {
 	To             Party
 	Status         string
 	Summary        string
+	Comment        string
 	Calendar       []byte
 	InReplyTo      string
 	References     []string
@@ -111,6 +136,37 @@ type InvitationMailer interface {
 	SenderTx(ctx context.Context, q *sqlcgen.Queries, workspaceID, userID, identityID string) (InvitationSender, error)
 	QueueOrganizerMessageTx(ctx context.Context, q *sqlcgen.Queries, msg OrganizerMessage) error
 	QueueInvitationReplyTx(ctx context.Context, q *sqlcgen.Queries, msg InvitationReplyMessage) error
+}
+
+// MailInvitationCandidate is one verified iMIP REQUEST or CANCEL message found
+// in Workspace Mail matching a trashed local invitation's event UID and
+// organizer/account scope.
+type MailInvitationCandidate struct {
+	MessageID       string
+	AccountID       string
+	AccountEmail    string
+	From            string
+	MessageIDHeader string
+	References      []string
+	SenderVerified  bool
+	Invitation      Invitation
+}
+
+// MailInvitationLookupResult carries matching verified Mail invitation
+// candidates along with whether the lookup was truncated, timed out, or
+// skipped any unreadable/unfetched candidate.
+type MailInvitationLookupResult struct {
+	Candidates []MailInvitationCandidate
+	Incomplete bool
+}
+
+// MailInvitationLookup searches Workspace Mail for verified iMIP REQUEST and
+// CANCEL messages matching a local emailed invitation's UID and
+// organizer/account scope during Calendar Trash restore reconciliation.
+// Implemented by internal/app onto internal/mail so internal/calendar never
+// imports internal/mail.
+type MailInvitationLookup interface {
+	FindInvitationsForEvent(ctx context.Context, workspaceID, mailAccountID, organizerAddress, eventUID string) (MailInvitationLookupResult, error)
 }
 
 // NopInvitationMailer reports Mail as unavailable when no Mail service is wired.

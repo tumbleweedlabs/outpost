@@ -36,6 +36,8 @@ type RecoveryResult struct {
 	SMTPPassword bool `json:"smtp_password_removed,omitempty"`
 	// AIEmbeddingsAPIKey reports whether a stored external embeddings API key was removed.
 	AIEmbeddingsAPIKey bool `json:"ai_embeddings_api_key_removed,omitempty"`
+	// LocationLookupAPIKey reports whether a stored outside location lookup API key was removed.
+	LocationLookupAPIKey bool `json:"location_lookup_api_key_removed,omitempty"`
 	// SyncOAuthClientSecrets counts provider OAuth application secrets removed.
 	SyncOAuthClientSecrets int64 `json:"sync_oauth_client_secrets_removed,omitempty"`
 	// MailAccounts counts Mail Accounts whose unreadable credentials were cleared.
@@ -91,6 +93,21 @@ func ResetUnreadableOffline(ctx context.Context, store *db.Store, ring *KeyRing)
 						return err
 					}
 					result.AIEmbeddingsAPIKey = true
+				} else if err != nil && !errors.Is(err, sql.ErrNoRows) {
+					return err
+				}
+				if locKeyRow, err := q.GetSetting(ctx, config.LocationLookupAPIKeyKey); err == nil && locKeyRow.Value != "" {
+					if err := q.DeleteSetting(ctx, config.LocationLookupAPIKeyKey); err != nil {
+						return err
+					}
+					if err := q.UpsertSetting(ctx, sqlcgen.UpsertSettingParams{
+						Key:       config.LocationLookupEnabledKey,
+						Value:     "false",
+						UpdatedAt: now,
+					}); err != nil {
+						return err
+					}
+					result.LocationLookupAPIKey = true
 				} else if err != nil && !errors.Is(err, sql.ErrNoRows) {
 					return err
 				}

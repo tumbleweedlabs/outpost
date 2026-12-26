@@ -76,6 +76,9 @@ export interface MailCalendarQuickSeed {
   readonly endTime?: string;
   readonly timezone?: string;
   readonly location?: string;
+  readonly locationSuggestion?: string;
+  /** True when the server evaluated the email and withheld a subject-based location suggestion (e.g. explicit `Location:` URL line). */
+  readonly locationSuggestionSuppressed?: boolean;
   readonly url?: string;
   readonly inferred?: boolean;
   readonly linkedEmail?: {
@@ -1060,6 +1063,15 @@ export function buildMailCalendarSeedFromSuggestion(options: {
     }
   }
 
+  const location = suggestion?.location?.trim() || undefined;
+  const locationSuggestion = !location
+    ? suggestion?.location_suggestion?.trim() || undefined
+    : undefined;
+  const locationSuggestionSuppressed = Boolean(
+    suggestion && !location && !locationSuggestion,
+  );
+  const url = suggestion?.url?.trim() || undefined;
+
   return {
     summary: cleanSubject,
     allDay: isAllDay,
@@ -1068,9 +1080,13 @@ export function buildMailCalendarSeedFromSuggestion(options: {
     startTime,
     endTime,
     timezone: !isAllDay ? suggestion?.timezone?.trim() || prefTimezone : prefTimezone,
-    location: suggestion?.location?.trim() || undefined,
-    url: suggestion?.url?.trim() || undefined,
-    inferred: Boolean(suggestion?.inferred && (startRaw || suggestion?.location || suggestion?.url)),
+    location,
+    ...(locationSuggestion ? { locationSuggestion } : {}),
+    ...(locationSuggestionSuppressed ? { locationSuggestionSuppressed: true } : {}),
+    url,
+    inferred: Boolean(
+      suggestion?.inferred && (startRaw || location || locationSuggestion || url),
+    ),
     linkedEmail,
   };
 }

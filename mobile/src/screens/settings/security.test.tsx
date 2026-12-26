@@ -269,8 +269,10 @@ describe('Settings -> SecurityScreen & security-service', () => {
       { timeout: 5000 },
     );
 
-    // Step-up handoff opens Instance web security page in system browser.
-    await fireEvent.press(screen.getByTestId('security-open-web-settings'));
+    // Step-up handoff opens Instance web Sign-in & security page in system browser.
+    const webSettingsButton = screen.getByTestId('security-open-web-settings');
+    expect(webSettingsButton.props.accessibilityLabel).toBe('Open web Sign-in & security settings');
+    await fireEvent.press(webSettingsButton);
     expect(openedUrls).toEqual(['https://outpost.example.test/settings/security']);
 
     // Local sign-out requires confirmation and warns about Pending Changes waiting to send (M4).

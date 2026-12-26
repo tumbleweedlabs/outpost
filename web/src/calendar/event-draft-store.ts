@@ -37,7 +37,13 @@ export type CalendarEventLinkedEmailDraft = {
 };
 
 /** What the grid's quick create carries into the full editor. */
-export type CalendarCreateDetails = { summary: string; calendar_id: string; allDay: boolean };
+export type CalendarCreateDetails = {
+  summary: string;
+  location?: string;
+  dismissedTitleLocations?: string[];
+  calendar_id: string;
+  allDay: boolean;
+};
 
 export type CalendarDraftMode = 'quick' | 'create' | 'edit' | 'quickEdit' | 'quickCreate';
 
@@ -89,6 +95,8 @@ export interface CalendarEventDraftSession {
   createTime?: GridCreateTime;
   /** Original quick-create details if expanded from the time grid. */
   createDetails?: CalendarCreateDetails;
+  /** Dismissed title-to-location chip keys preserved across editor transitions and draft restores. */
+  dismissedTitleLocations?: string[];
   /** True when the User has unsaved edits differing from `baseline`. */
   dirty: boolean;
 }
@@ -148,6 +156,8 @@ export function isCalendarDraftDirty(
     const { draft, before } = quickCreate;
     return (
       draft.summary.trim() !== '' ||
+      (draft.location ?? '').trim() !== '' ||
+      (draft.location ?? '') !== (before.location ?? '') ||
       draft.calendar_id !== before.calendar_id ||
       draft.day !== before.day ||
       draft.allDay !== before.allDay ||
@@ -159,6 +169,7 @@ export function isCalendarDraftDirty(
     const { draft, before } = quick;
     return (
       draft.summary !== before.summary ||
+      (draft.location ?? '') !== (before.location ?? '') ||
       draft.calendar_id !== before.calendar_id ||
       draft.day !== before.day ||
       draft.allDay !== before.allDay ||

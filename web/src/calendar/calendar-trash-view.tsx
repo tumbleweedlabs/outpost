@@ -53,6 +53,7 @@ export interface TrashedCalendarEventItem {
   calendar_color: string;
   calendar_trash_id?: string;
   trash_kind?: 'event' | 'occurrence' | 'following';
+  trash_reason?: 'delete' | 'decline';
   parent_event_id?: string;
   recurrence_id?: string;
   summary: string;
@@ -63,6 +64,7 @@ export interface TrashedCalendarEventItem {
   location?: string;
   description?: string;
   deleted_at: string;
+  cancelled_at?: string;
 }
 
 export interface TrashedCalendarCollectionSummary {
@@ -487,6 +489,16 @@ export function CalendarTrashView({
                       {item.trash_kind === 'following' && (
                         <span className="calendar-trash-badge">
                           <span>This &amp; following</span>
+                        </span>
+                      )}
+                      {item.trash_reason === 'decline' && (
+                        <span className="calendar-trash-badge" data-testid={`calendar-trash-declined-badge-${item.id}`}>
+                          <span>Declined</span>
+                        </span>
+                      )}
+                      {item.cancelled_at && (
+                        <span className="calendar-trash-badge" data-tone="danger">
+                          <span>Canceled by organizer</span>
                         </span>
                       )}
                     </div>

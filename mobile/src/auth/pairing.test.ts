@@ -300,6 +300,9 @@ describe('redeemMobilePairingQr', () => {
       },
     });
     expect(expired.status).toBe('invalid_or_expired');
+    if (expired.status === 'invalid_or_expired') {
+      expect(expired.message).toContain('User Settings → Sign-in & security');
+    }
 
     const rateLimited = await redeemMobilePairingQr({
       rawQrData: makeQrJson(),

@@ -89,6 +89,10 @@ describe('SettingsScreen section persistence across phone rotation', () => {
       </SafeAreaProvider>,
     );
     expect(screen.getByTestId('security-screen')).toBeTruthy();
+    expect(screen.getByTestId('settings-nav-security').props.accessibilityLabel).toBe(
+      'Sign-in & security',
+    );
+    expect(screen.getByText('Sign-in & security')).toBeTruthy();
     await explicit.unmount();
 
     // Sign-out calls resetSettingsSectionRequest(), which clears persisted section back to Appearance.

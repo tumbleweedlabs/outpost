@@ -26,6 +26,7 @@ var canonicalDocsSections = []docsSection{
 	{prefix: "web_push", title: "Web Push"},
 	{prefix: "mobile_push", title: "Mobile Push"},
 	{prefix: "external_lookups", title: "External Lookups"},
+	{prefix: "location_lookup", title: "Location Lookup"},
 	{prefix: "browser_cache", title: "Browser Cache"},
 	{prefix: "auth", title: "Authentication & OIDC"},
 	{prefix: "smtp", title: "Outbound SMTP"},
