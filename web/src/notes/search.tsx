@@ -4,13 +4,17 @@ import { X } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
 import { HighlightedTextView } from '../components/ui/highlighted-text';
 import { ListEnd } from '../components/ui/list-end';
+import { SwipeableListProvider, SwipeableRow } from '../components/ui/swipeable-row';
 import { TagPillList } from '../components/ui/tag-pill-list';
 import { isIndexing } from '../drive/listing';
 import { registerSearchFocusFirstResult } from '../shell/search-adapter';
 import { formatOperatorChipLabel, parseQueryOperators, removeOperatorToken } from '../shell/search-operators';
 import { useShellState } from '../shell/state';
+import { buildNoteRowSwipeActions } from './notes-swipe';
 import { searchNotesRequest, type NoteSearchParams, type NoteSearchResults, type NoteSearchSort } from './search-query';
 import '../drive/drive.css';
+
+export type NoteSearchHit = NonNullable<NoteSearchResults['items']>[number];
 
 export {
   isNoteSearchActive,
@@ -32,12 +36,16 @@ export function focusSearchHit(from: Element | null, step: 1 | -1): boolean {
   return true;
 }
 
-export function NoteSearchResultList({ userID, params, folder, noteID, onChange, onSort, onClear }: {
+export function NoteSearchResultList({ userID, params, folder, noteID, canDelete = false, isPinned, onPin, onTrash, onChange, onSort, onClear }: {
   userID: string;
   params: NoteSearchParams;
   /** The folder the list shows; offers the "This folder" scope while searching. */
   folder?: { id: string; name: string };
   noteID?: string;
+  canDelete?: boolean;
+  isPinned?: (id: string) => boolean;
+  onPin?: (hit: NoteSearchHit) => void | boolean | Promise<void | boolean>;
+  onTrash?: (hit: NoteSearchHit) => void | boolean | Promise<void | boolean>;
   onChange: (next: NoteSearchParams, replace?: boolean) => void;
   onSort: (sort: NoteSearchSort) => void;
   onClear: () => void;
@@ -173,26 +181,52 @@ export function NoteSearchResultList({ userID, params, folder, noteID, onChange,
         <p role="alert">{query.error.message || 'Could not search Notes.'}</p>
         <button type="button" className="secondary-button" onClick={() => void query.refetch()}>Try again</button>
       </div>}
-      <ul className="notes-search-hits" id="notes-search-hits">
-        {items.map((hit) => (
-          <li key={hit.id} className="notes-search-hit">
-            <Link to="/notes/$noteId" params={{ noteId: hit.id }} search={params} className="notes-search-title"
-              aria-current={hit.id === noteID ? 'page' : undefined}>
-              <bdi><HighlightedTextView value={hit.title_highlight} markClassName="notes-search-mark" /></bdi>
-            </Link>
-            <p className="notes-search-path"><bdi><HighlightedTextView value={hit.path_highlight} markClassName="notes-search-mark" /></bdi></p>
-            {hit.snippet && <p className="notes-search-snippet"><bdi><HighlightedTextView value={hit.snippet} markClassName="notes-search-mark" /></bdi></p>}
-            {hit.tags && hit.tags.length > 0 && (
-              <TagPillList
-                tags={hit.tags}
-                maxVisible={3}
-                className="notes-search-hit-tags"
-                testID={`notes-search-hit-tags-${hit.id}`}
-              />
-            )}
-          </li>
-        ))}
-      </ul>
+      <SwipeableListProvider>
+        <ul className="notes-search-hits" id="notes-search-hits">
+          {items.map((hit) => {
+            const pinned = isPinned ? isPinned(hit.id) : false;
+            const swipe = buildNoteRowSwipeActions({
+              note: hit,
+              pinned,
+              viewKind: 'search',
+              canDelete,
+              touchSelecting: false,
+              onPin: onPin ? () => onPin(hit) : undefined,
+              onTrash: onTrash ? () => onTrash(hit) : undefined,
+            });
+            return (
+              <SwipeableRow
+                key={hit.id}
+                as="li"
+                rowId={hit.id}
+                resetKey={`search:${settledQ ?? ''}:${activeTags.join(',')}:${scopedFolder ?? ''}:${hit.id}`}
+                className="notes-search-hit"
+                foregroundClassName="notes-search-hit-body"
+                data-note-id={hit.id}
+                data-pinned={pinned || undefined}
+                leftActions={swipe.leftActions}
+                rightActions={swipe.rightActions}
+                enabled={swipe.enabled}
+              >
+                <Link to="/notes/$noteId" params={{ noteId: hit.id }} search={params} className="notes-search-title"
+                  aria-current={hit.id === noteID ? 'page' : undefined}>
+                  <bdi><HighlightedTextView value={hit.title_highlight} markClassName="notes-search-mark" /></bdi>
+                </Link>
+                <p className="notes-search-path"><bdi><HighlightedTextView value={hit.path_highlight} markClassName="notes-search-mark" /></bdi></p>
+                {hit.snippet && <p className="notes-search-snippet"><bdi><HighlightedTextView value={hit.snippet} markClassName="notes-search-mark" /></bdi></p>}
+                {hit.tags && hit.tags.length > 0 && (
+                  <TagPillList
+                    tags={hit.tags}
+                    maxVisible={3}
+                    className="notes-search-hit-tags"
+                    testID={`notes-search-hit-tags-${hit.id}`}
+                  />
+                )}
+              </SwipeableRow>
+            );
+          })}
+        </ul>
+      </SwipeableListProvider>
       {query.data && !query.isPlaceholderData && (items.length > 0 || query.hasNextPage || query.isFetchingNextPage || query.isFetchNextPageError) && (
         <ListEnd
           list={query}

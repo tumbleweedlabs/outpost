@@ -185,10 +185,13 @@
   /* relative: screen-reader-only labels in the header stay inside the scroller, so they cannot widen the page. */
   .drive-table-scroll { @apply relative w-full overflow-x-auto; }
   .drive-table { @apply w-full border-collapse text-start text-sm; }
-  .drive-table th, .drive-table td { @apply px-3 py-2 text-start align-middle; border-block-end: 1px solid var(--border-hairline); }
+  .drive-table th, .drive-table td:not(.swipeable-row-tray-cell) { @apply px-3 py-2 text-start align-middle; border-block-end: 1px solid var(--border-hairline); }
+  .drive-table td.swipeable-row-tray-cell { padding: 0; border: 0; }
   .drive-table thead th { @apply font-medium; background: var(--bg-subtle); }
-  .drive-table td:nth-child(n+2) { @apply whitespace-nowrap; color: var(--text-secondary); }
-  .drive-table:not(.drive-search-table, .drive-trash-table) td:nth-child(3) { font-variant-numeric: tabular-nums; }
+  .drive-table tr:not(.swipeable-row--tr) td:nth-child(n+2),
+  .drive-table tr.swipeable-row--tr td:nth-child(n+3) { @apply whitespace-nowrap; color: var(--text-secondary); }
+  .drive-table:not(.drive-search-table, .drive-trash-table) tr:not(.swipeable-row--tr) td:nth-child(3),
+  .drive-table:not(.drive-search-table, .drive-trash-table) tr.swipeable-row--tr td:nth-child(4) { font-variant-numeric: tabular-nums; }
 
   /* Virtualized Drive Desktop & Compact Table (#1401): keep semantic ARIA table
      roles while positioning only visible rows inside <tbody> with locked column tracks. */
@@ -221,7 +224,7 @@
     inset-block-start: 0;
     inset-inline-start: 0;
   }
-  .drive-table[data-virtualized="true"] :is(th, td) {
+  .drive-table[data-virtualized="true"] :is(th, td:not(.swipeable-row-tray-cell)) {
     display: flex;
     align-items: center;
     min-inline-size: 0;
@@ -262,8 +265,63 @@
   .drive-watch button[aria-disabled='true'], .drive-watch-alert button[aria-disabled='true'] { cursor: default; }
   .drive-watch-alert { @apply flex flex-wrap items-center gap-x-3 gap-y-2 text-sm; }
   .drive-watch-alert:empty { display: none; }
-  .drive-table tr[data-selected],
-  .drive-table tr[data-selected] > :is(th, td) { background: var(--selection-bg); }
+  /* Drive Search table uses CSS Grid rows so SwipeableRow as="tr" clips sliding
+     cells cleanly while keeping semantic ARIA table/row/cell roles intact. */
+  .drive-search-table {
+    --drive-search-cols: minmax(12rem, 1.4fr) minmax(8rem, 1fr) minmax(5.5rem, 7.5rem) minmax(5rem, 6.5rem) minmax(7.5rem, 9.5rem);
+    display: block;
+    inline-size: 100%;
+    min-inline-size: max(100%, 36rem);
+  }
+  .drive-search-table[data-compact] {
+    --drive-search-cols: minmax(0, 1fr) calc(2.75rem + var(--phone-gutter) - 0.5rem);
+    min-inline-size: 100%;
+  }
+  .drive-search-table thead,
+  .drive-search-table tbody {
+    display: block;
+    inline-size: 100%;
+  }
+  .drive-search-table tr {
+    display: grid;
+    grid-template-columns: var(--drive-search-cols);
+    align-items: stretch;
+    inline-size: 100%;
+  }
+  .drive-search-table :is(th, td:not(.swipeable-row-tray-cell)) {
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    min-inline-size: 0;
+  }
+  .drive-search-table[data-compact] th.drive-compact-cell {
+    display: block;
+  }
+  .drive-search-table[data-compact] td.drive-compact-end {
+    display: flex;
+    flex-direction: row;
+    align-items: center;
+    justify-content: flex-end;
+  }
+  .drive-table tbody tr.swipeable-row--tr {
+    --swipe-row-bg: var(--bg-canvas);
+  }
+  :root[data-surface="inset"] .drive-table tbody tr.swipeable-row--tr {
+    --swipe-row-bg: var(--bg-elevated, var(--bg-canvas));
+  }
+  .drive-table tr[data-selected]:not([data-swipe-side], [data-swipe-open], [data-swipe-state="dragging"], [data-swipe-state="settling"], [data-swipe-state="removing"]),
+  .drive-table tr[data-selected]:not([data-swipe-side], [data-swipe-open], [data-swipe-state="dragging"], [data-swipe-state="settling"], [data-swipe-state="removing"]) > :is(th, td:not(.swipeable-row-tray-cell)) {
+    background: var(--selection-bg);
+  }
+  .drive-table tr.swipeable-row--tr[data-selected] {
+    --swipe-row-bg: linear-gradient(var(--selection-bg), var(--selection-bg)), var(--bg-canvas);
+  }
+  :root[data-surface="inset"] .drive-table tr.swipeable-row--tr[data-selected] {
+    --swipe-row-bg: linear-gradient(var(--selection-bg), var(--selection-bg)), var(--bg-elevated, var(--bg-canvas));
+  }
+  .drive-table tr.swipeable-row--tr[data-selected]:is([data-swipe-side], [data-swipe-open], [data-swipe-state="dragging"], [data-swipe-state="settling"], [data-swipe-state="removing"]) > :is(th, td:not(.swipeable-row-tray-cell)) {
+    background: var(--swipe-row-bg);
+  }
   .drive-browser .drive-notice:empty { display: none; }
   /* Only catches the Delete key for the search results; adds no box. */
   .drive-search-list { display: contents; }
@@ -286,12 +344,18 @@
   .drive-sort-icon { @apply inline-grid size-3.5 place-items-center; color: var(--text-muted); }
   .drive-table th[aria-sort] .drive-sort-icon { color: var(--accent-text); }
   @container (max-width: 44rem) {
-    .drive-table:not([data-compact], .drive-search-table, .drive-trash-table) :is(th, td):nth-child(2) { display: none; }
+    .drive-table:not([data-compact], .drive-search-table, .drive-trash-table) tr:not(.swipeable-row--tr) > :is(th, td):nth-child(2),
+    .drive-table:not([data-compact], .drive-search-table, .drive-trash-table) tr.swipeable-row--tr > :is(th, td):nth-child(3) { display: none; }
     .drive-table[data-virtualized="true"]:not([data-compact]) {
       --drive-table-cols: minmax(10rem, 1fr) minmax(5.25rem, 6.5rem) minmax(7.5rem, 9.5rem) 5.5rem;
       min-inline-size: max(100%, 28rem);
     }
-    .drive-search-table:not([data-compact]) :is(th, td):nth-child(3) { display: none; }
+    .drive-search-table:not([data-compact]) tr:not(.swipeable-row--tr) > :is(th, td):nth-child(3),
+    .drive-search-table:not([data-compact]) tr.swipeable-row--tr > :is(th, td):nth-child(4) { display: none; }
+    .drive-search-table:not([data-compact]) {
+      --drive-search-cols: minmax(10rem, 1.4fr) minmax(7.5rem, 1fr) minmax(5rem, 6.5rem) minmax(7.5rem, 9.5rem);
+      min-inline-size: max(100%, 28rem);
+    }
   }
   .drive-sort select { @apply min-h-9 rounded-md px-2; background: var(--bg-subtle); color: var(--text-primary); }
   .drive-menu-label { @apply px-2 pb-1 pt-2 text-xs font-medium; color: var(--text-muted); }
@@ -788,8 +852,10 @@
   .drive-search-toolbar { @apply flex w-full flex-wrap items-center justify-between gap-2; }
   .drive-search-summary { @apply text-sm; color: var(--text-secondary); }
   .drive-search-controls { @apply ms-auto flex flex-wrap items-center gap-2; }
-  .drive-search-table tbody th { background: transparent; font-weight: 500; }
-  .drive-search-table td:nth-child(4) { font-variant-numeric: tabular-nums; }
+  .drive-search-table tbody tr:not([data-swipe-side], [data-swipe-open], [data-swipe-state="dragging"], [data-swipe-state="settling"], [data-swipe-state="removing"]) th { background: transparent; }
+  .drive-search-table tbody th { font-weight: 500; }
+  .drive-search-table tr:not(.swipeable-row--tr) td:nth-child(4),
+  .drive-search-table tr.swipeable-row--tr td:nth-child(5) { font-variant-numeric: tabular-nums; }
   .drive-search-table td.drive-search-path { white-space: normal; }
   .drive-search-hit-name { @apply flex flex-wrap items-center gap-2; }
   .drive-search-snippet { @apply mt-1 text-sm font-normal; color: var(--text-secondary); max-inline-size: 36ch; white-space: normal; overflow-wrap: anywhere; }
@@ -997,7 +1063,8 @@
   }
   /* The column headers stay for the column widths only; sorting is in the header menu. */
   :root[data-surface="phone"] .drive-compact-head tr { visibility: collapse; }
-  :root[data-surface="phone"] .drive-table[data-virtualized="true"] .drive-compact-head {
+  :root[data-surface="phone"] .drive-table[data-virtualized="true"] .drive-compact-head,
+  :root[data-surface="phone"] .drive-search-table .drive-compact-head {
     position: absolute;
     inline-size: 1px;
     block-size: 1px;
@@ -1005,7 +1072,7 @@
     clip-path: inset(50%);
     white-space: nowrap;
   }
-  :root[data-surface="phone"] .drive-table[data-compact] :is(th, td) {
+  :root[data-surface="phone"] .drive-table[data-compact] :is(th, td:not(.swipeable-row-tray-cell)) {
     border-block-end: 1px solid var(--border-hairline);
   }
   :root[data-surface="phone"] .drive-table[data-compact]:not(.drive-trash-table) :is(th, td):last-child {

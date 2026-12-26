@@ -7,6 +7,7 @@ import { HighlightedTextView, splitHighlightedSegments } from '../components/ui/
 import { IconButton } from '../components/ui/icon-button';
 import { ListEnd } from '../components/ui/list-end';
 import { Menu, MenuCheckboxItem, MenuTrigger } from '../components/ui/menu';
+import { SwipeableListProvider, SwipeableRow } from '../components/ui/swipeable-row';
 import { TagPillList } from '../components/ui/tag-pill-list';
 import {
   hasCanonicalOperator,
@@ -14,6 +15,7 @@ import {
   removeCanonicalOperator,
   toggleOperatorToken,
 } from '../shell/search-operators';
+import { buildDriveRowSwipeActions } from './drive-swipe';
 import { DriveEntryContextMenu, DriveRowMenu, type DriveEntrySelection } from './entries';
 import { isIndexing } from './listing';
 import { useDriveUploads } from './uploads';
@@ -242,7 +244,7 @@ export function useDriveSearchResults(userID: string, params: DriveSearchParams,
   };
 }
 
-export function DriveSearchResults({ results, selection, contextActions, renderName, onSortChange, scope, compact = false, releaseAfterMenu, onTagClick }: {
+export function DriveSearchResults({ results, selection, contextActions, renderName, onSortChange, scope, compact = false, releaseAfterMenu, onTagClick, onToggleStar, onTrash }: {
   results: ReturnType<typeof useDriveSearchResults>;
   /** Phone rows: the name over the folder it is in, and a ⋯ button. */
   compact?: boolean;
@@ -256,10 +258,14 @@ export function DriveSearchResults({ results, selection, contextActions, renderN
   scope?: { folderLabel: string; inFolder: boolean; set: (inFolder: boolean) => void };
   /** Optional handler invoked when a user clicks a compact tag pill on a search hit. */
   onTagClick?: (tag: string) => void;
+  /** Optional handler for touch right-swipe Star / Unstar on non-trashed hits. */
+  onToggleStar?: (hit: SearchHit) => void | boolean | Promise<void | boolean>;
+  /** Optional handler for touch left-swipe Trash on non-trashed hits. */
+  onTrash?: (hit: SearchHit) => void | boolean | Promise<void | boolean>;
 }) {
-  const { query, params, inTrash, sort, hits, totalCount } = results;
+  const { query, params, inTrash, sort, hits, totalCount, selectionKey } = results;
   const navigate = useNavigate();
-  const { canDelete } = useDriveUploads();
+  const { canDelete, readOnly } = useDriveUploads();
   const rawQ = params.q ?? '';
   const activeTags = useMemo(() => params.tags ?? [], [params.tags]);
 
@@ -389,84 +395,144 @@ export function DriveSearchResults({ results, selection, contextActions, renderN
   const selecting = Boolean(selection?.touchMode);
 
   const table = compact ? (
-    <div className="drive-table-scroll" role="region" aria-label="Drive search results" tabIndex={0}>
-      <table className="drive-table drive-search-table" data-compact="" data-selecting={selecting || undefined} data-selectable={!!selection || undefined}>
-        <caption className="sr-only">Drive search results</caption>
-        <thead className="drive-compact-head">
-          <tr>
-            <th scope="col">Name</th>
-            <th scope="col"><span className="sr-only">Actions</span></th>
-          </tr>
-        </thead>
-        <tbody>
-          {hits.map((hit) => {
-            const interaction = hit.in_trash ? undefined : selection;
-            return (
-              <tr key={hit.id} {...(interaction ? { 'data-drive-item': hit.id, ...interaction.getItemProps(hit) } : undefined)}>
-                <th scope="row" className="drive-compact-cell">
-                  {nameCell(hit, hitName(hit))}
-                  <span className="drive-row-meta drive-search-path">{pathLink(hit)}</span>
-                  {hit.tags && hit.tags.length > 0 && (
-                    <TagPillList
-                      tags={hit.tags}
-                      maxVisible={2}
-                      onTagClick={onTagClick}
-                      className="drive-compact-tags"
-                      testID={`drive-item-tags-${hit.id}`}
-                    />
-                  )}
-                </th>
-                <td className="drive-compact-end">
-                  {interaction && (
-                    <DriveRowMenu
-                      item={hit}
-                      selectedIds={interaction.selectedIds}
-                      setSingle={interaction.setSingle}
-                      actions={contextActions}
-                      release={releaseAfterMenu}
-                    />
-                  )}
-                </td>
-              </tr>
-            );
-          })}
-        </tbody>
-      </table>
-    </div>
+    <SwipeableListProvider>
+      <div className="drive-table-scroll" role="region" aria-label="Drive search results" tabIndex={0}>
+        <table className="drive-table drive-search-table" role="table" data-compact="" data-selecting={selecting || undefined} data-selectable={!!selection || undefined}>
+          <caption className="sr-only">Drive search results</caption>
+          <thead role="rowgroup" className="drive-compact-head">
+            <tr role="row">
+              <th scope="col" role="columnheader">Name</th>
+              <th scope="col" role="columnheader"><span className="sr-only">Actions</span></th>
+            </tr>
+          </thead>
+          <tbody role="rowgroup">
+            {hits.map((hit) => {
+              const interaction = hit.in_trash ? undefined : selection;
+              const cells = (
+                <>
+                  <th scope="row" role="rowheader" className="drive-compact-cell">
+                    {nameCell(hit, hitName(hit))}
+                    <span className="drive-row-meta drive-search-path">{pathLink(hit)}</span>
+                    {hit.tags && hit.tags.length > 0 && (
+                      <TagPillList
+                        tags={hit.tags}
+                        maxVisible={2}
+                        onTagClick={onTagClick}
+                        className="drive-compact-tags"
+                        testID={`drive-item-tags-${hit.id}`}
+                      />
+                    )}
+                  </th>
+                  <td role="cell" className="drive-compact-end">
+                    {interaction && (
+                      <DriveRowMenu
+                        item={hit}
+                        selectedIds={interaction.selectedIds}
+                        setSingle={interaction.setSingle}
+                        actions={contextActions}
+                        release={releaseAfterMenu}
+                      />
+                    )}
+                  </td>
+                </>
+              );
+              if (hit.in_trash) {
+                return <tr key={hit.id} role="row">{cells}</tr>;
+              }
+              const swipe = buildDriveRowSwipeActions({
+                item: hit,
+                view: 'search',
+                readOnly,
+                canDelete,
+                inTrash: hit.in_trash,
+                touchSelecting: selecting,
+                onToggleStar,
+                onTrash,
+              });
+              return (
+                <SwipeableRow
+                  key={hit.id}
+                  as="tr"
+                  rowId={hit.id}
+                  resetKey={`${selectionKey}:${hit.id}`}
+                  role="row"
+                  leftActions={swipe.leftActions}
+                  rightActions={swipe.rightActions}
+                  enabled={swipe.enabled}
+                  {...(interaction ? { 'data-drive-item': hit.id, ...interaction.getItemProps(hit) } : undefined)}
+                >
+                  {cells}
+                </SwipeableRow>
+              );
+            })}
+          </tbody>
+        </table>
+      </div>
+    </SwipeableListProvider>
   ) : (
-    <div className="drive-table-scroll" role="region" aria-label="Drive search results" tabIndex={0}>
-      <table className="drive-table drive-search-table" data-selectable={!!selection || undefined}>
-        <caption className="sr-only">Drive search results</caption>
-        <thead>
-          <tr>
-            <th scope="col">Name</th>
-            <th scope="col">Folder</th>
-            <th scope="col">Kind</th>
-            <th scope="col">Size</th>
-            <th scope="col">{hits[0]?.in_trash ? 'Expires' : 'Modified'}</th>
-          </tr>
-        </thead>
-        <tbody>
-          {hits.map((hit) => {
-            const interaction = hit.in_trash ? undefined : selection;
-            return (
-              <tr key={hit.id} {...(interaction ? { 'data-drive-item': hit.id, ...interaction.getItemProps(hit) } : undefined)}>
-                <th scope="row">
-                  {nameCell(hit, hitName(hit))}
-                  {hit.body_snippet && (
-                    <p className="drive-search-snippet"><bdi><HighlightedTextView value={hit.body_snippet} /></bdi></p>
-                  )}
-                </th>
-                <td className="drive-search-path">{pathLink(hit)}</td>
-                <td>{hitKindLabel(hit)}</td>
-                <td>{hit.kind === 'file' || hit.in_trash ? formatSize(hit.size_bytes) : null}</td>
-                <td>{listTime(hit.in_trash ? hit.expires_at : hit.modified_at)}</td>
-              </tr>
-            );
-          })}
-        </tbody>
-      </table>
-    </div>
+    <SwipeableListProvider>
+      <div className="drive-table-scroll" role="region" aria-label="Drive search results" tabIndex={0}>
+        <table className="drive-table drive-search-table" role="table" data-selectable={!!selection || undefined}>
+          <caption className="sr-only">Drive search results</caption>
+          <thead role="rowgroup">
+            <tr role="row">
+              <th scope="col" role="columnheader">Name</th>
+              <th scope="col" role="columnheader">Folder</th>
+              <th scope="col" role="columnheader">Kind</th>
+              <th scope="col" role="columnheader">Size</th>
+              <th scope="col" role="columnheader">{hits[0]?.in_trash ? 'Expires' : 'Modified'}</th>
+            </tr>
+          </thead>
+          <tbody role="rowgroup">
+            {hits.map((hit) => {
+              const interaction = hit.in_trash ? undefined : selection;
+              const cells = (
+                <>
+                  <th scope="row" role="rowheader">
+                    {nameCell(hit, hitName(hit))}
+                    {hit.body_snippet && (
+                      <p className="drive-search-snippet"><bdi><HighlightedTextView value={hit.body_snippet} /></bdi></p>
+                    )}
+                  </th>
+                  <td role="cell" className="drive-search-path">{pathLink(hit)}</td>
+                  <td role="cell">{hitKindLabel(hit)}</td>
+                  <td role="cell">{hit.kind === 'file' || hit.in_trash ? formatSize(hit.size_bytes) : null}</td>
+                  <td role="cell">{listTime(hit.in_trash ? hit.expires_at : hit.modified_at)}</td>
+                </>
+              );
+              if (hit.in_trash) {
+                return <tr key={hit.id} role="row">{cells}</tr>;
+              }
+              const swipe = buildDriveRowSwipeActions({
+                item: hit,
+                view: 'search',
+                readOnly,
+                canDelete,
+                inTrash: hit.in_trash,
+                touchSelecting: selecting,
+                onToggleStar,
+                onTrash,
+              });
+              return (
+                <SwipeableRow
+                  key={hit.id}
+                  as="tr"
+                  rowId={hit.id}
+                  resetKey={`${selectionKey}:${hit.id}`}
+                  role="row"
+                  leftActions={swipe.leftActions}
+                  rightActions={swipe.rightActions}
+                  enabled={swipe.enabled}
+                  {...(interaction ? { 'data-drive-item': hit.id, ...interaction.getItemProps(hit) } : undefined)}
+                >
+                  {cells}
+                </SwipeableRow>
+              );
+            })}
+          </tbody>
+        </table>
+      </div>
+    </SwipeableListProvider>
   );
 
   return (

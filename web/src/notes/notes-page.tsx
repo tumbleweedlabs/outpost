@@ -16,7 +16,8 @@ import { SidebarSettingsLink } from '../components/ui/sidebar-settings-link';
 import { SplitPane } from '../components/ui/split-pane';
 import { showToast } from '../components/ui/toast';
 import { isIndexing, useListing } from '../drive/listing';
-import { DriveShareDialog, useSharePolicy, type ShareableItem } from '../drive/shares';
+import { runTrashImpactPreflight } from '../drive/drive-swipe';
+import { DriveShareDialog, TrashRevokeWarningDialog, useSharePolicy, type ShareableItem, type TrashImpact } from '../drive/shares';
 import { canTransferTo } from '../drive/transfer';
 import { useDriveUploads } from '../drive/uploads';
 import { useIsPhone } from '../lib/phone';
@@ -56,7 +57,8 @@ import { discardIfBlank, noteToResume, readLastNote, rememberLastNote, validateW
 import { sharedNoteSessionRegistry } from './use-note-session';
 import { NotesScratchpadPane } from './scratchpad-pane';
 import { TagBrowser } from './tag-browser';
-import { isNoteSearchActive, NoteSearchResultList, type NoteSearchParams } from './search';
+import { isNoteSearchActive, NoteSearchResultList, type NoteSearchHit, type NoteSearchParams } from './search';
+import { resolveSearchHitPinned } from './notes-swipe';
 import { isVirtualInView, toggleNoteSearchTag } from './search-query';
 import { NoteTemplateDialog } from './templates';
 import { useMediaQuery } from './use-media-query';
@@ -171,6 +173,34 @@ export function NotesPage({
   const [movingFolder, setMovingFolder] = useState<MovableFolder>();
   const [renamingFolder, setRenamingFolder] = useState<NoteFolder>();
   const [sharing, setSharing] = useState<ShareableItem>();
+  type TrashableNote = { id: string; title: string; parent_id?: string | null; pinned?: boolean; path?: string };
+  type PendingNotesTrashWarning = {
+    notes: readonly TrashableNote[];
+    fromList: boolean;
+    impact?: TrashImpact;
+    resolve?: (trashed: boolean) => void;
+  };
+  const [trashWarning, setTrashWarning] = useState<PendingNotesTrashWarning>();
+  const trashWarningRef = useRef(trashWarning);
+  trashWarningRef.current = trashWarning;
+  const replaceTrashWarning = useCallback(
+    (next: PendingNotesTrashWarning | undefined, settlePreviousAsFalse = true) => {
+      if (settlePreviousAsFalse) {
+        trashWarningRef.current?.resolve?.(false);
+      }
+      trashWarningRef.current = next;
+      setTrashWarning(next);
+    },
+    [],
+  );
+  useEffect(() => () => {
+    trashWarningRef.current?.resolve?.(false);
+    trashWarningRef.current = undefined;
+  }, []);
+  const [searchPinOverrides, setSearchPinOverrides] = useState<Record<string, boolean>>({});
+  useEffect(() => {
+    setSearchPinOverrides({});
+  }, [userID]);
   const editor = useRef<NoteEditorHandle>(null);
   const deletingIDsRef = useRef(new Set<string>());
   const [openFolders, setOpenFolders] = useState<Record<string, boolean>>({});
@@ -310,6 +340,9 @@ export function NotesPage({
 
   // Close portaled folder picker when Notes hides under <Activity mode="hidden"> or unmounts.
   useEffect(() => () => setPickerOpen(false), []);
+  useEffect(() => {
+    replaceTrashWarning(undefined);
+  }, [replaceTrashWarning, selectionResetKey]);
 
   function closePickerForAction(suppressFinalFocus: boolean) {
     if (!pickerOpen) return;
@@ -528,7 +561,7 @@ export function NotesPage({
     }
   }, [pendingCreate, foldersQuery.isSuccess, capabilitiesQuery.isPending, indexing, canWrite, noteTargetParent, folderTargetParent, prefs.templatesFolderID]);
 
-  const dialogOpen = Boolean(moving) || Boolean(movingFolder) || Boolean(renamingFolder) || Boolean(templateParent) || Boolean(newFolderDialog);
+  const dialogOpen = Boolean(moving) || Boolean(movingFolder) || Boolean(renamingFolder) || Boolean(templateParent) || Boolean(newFolderDialog) || Boolean(trashWarning);
 
   useShortcuts((action) => {
     if (action === 'notes.new' && canWrite && createParent && !createNote.isPending) {
@@ -842,26 +875,89 @@ export function NotesPage({
     return undefined;
   }
 
+  function isSearchNotePinned(id: string): boolean {
+    return resolveSearchHitPinned(id, listed(id), searchPinOverrides);
+  }
+
+  async function toggleSearchHitPin(hit: NoteSearchHit): Promise<boolean> {
+    const currentlyPinned = isSearchNotePinned(hit.id);
+    const nextPinned = !currentlyPinned;
+    setSearchPinOverrides((prev) => ({ ...prev, [hit.id]: nextPinned }));
+    const ok = await pin.mutateAsync({
+      id: hit.id,
+      pinned: currentlyPinned,
+      title: hit.title,
+    });
+    if (!ok) {
+      setSearchPinOverrides((prev) => ({ ...prev, [hit.id]: currentlyPinned }));
+    }
+    return ok;
+  }
+
+  async function confirmNotesTrashImpact(
+    targetNotes: readonly TrashableNote[],
+    fromList: boolean,
+  ): Promise<'proceed' | 'aborted' | 'confirmed'> {
+    const outcome = await runTrashImpactPreflight(async () =>
+      requireData(await apiClient.POST('/api/v1/drive/trash/impact', {
+        body: { item_ids: targetNotes.map((note) => note.id) },
+      })),
+    );
+    if (outcome.kind === 'abort') {
+      showToast({ tone: 'error', message: outcome.message });
+      await refresh();
+      return 'aborted';
+    }
+    if (outcome.kind === 'confirm') {
+      for (const note of targetNotes) deletingIDsRef.current.delete(note.id);
+      const confirmed = await new Promise<boolean>((resolve) => {
+        replaceTrashWarning({
+          notes: targetNotes,
+          fromList,
+          impact: outcome.impact,
+          resolve,
+        });
+      });
+      return confirmed ? 'confirmed' : 'aborted';
+    }
+    return 'proceed';
+  }
+
   /** `fromList`: the delete came from a list row, so focus moves on to the next row. */
-  async function removeNote(note: { id: string; title: string; parent_id?: string | null; pinned?: boolean; path?: string }, fromList: boolean) {
-    if (deletingIDsRef.current.has(note.id)) return;
+  async function removeNote(note: TrashableNote, fromList: boolean): Promise<boolean> {
+    if (!canDelete || deletingIDsRef.current.has(note.id)) return false;
     deletingIDsRef.current.add(note.id);
+    let confirmedDialog = false;
     try {
-      await trashNote(note, fromList);
+      const preflight = await confirmNotesTrashImpact([note], fromList);
+      if (preflight === 'aborted') return false;
+      confirmedDialog = preflight === 'confirmed';
+      if (confirmedDialog) {
+        // confirm handler already runs commitTrashNote; prevent double-delete.
+        return true;
+      }
+      return await trashNote(note, fromList);
     } finally {
-      deletingIDsRef.current.delete(note.id);
+      if (!confirmedDialog) {
+        deletingIDsRef.current.delete(note.id);
+      }
     }
   }
 
-  /** Deletes one or more notes; a single note reuses the single-note path and toasts. */
-  async function removeNotes(targetNotes: readonly { id: string; title: string; parent_id?: string | null; pinned?: boolean; path?: string }[], fromList: boolean) {
-    if (targetNotes.length === 0) return;
+  async function commitTrashNotes(targetNotes: readonly TrashableNote[], fromList: boolean): Promise<boolean> {
+    if (targetNotes.length === 0) return false;
     if (targetNotes.length === 1) {
-      await removeNote(targetNotes[0]!, fromList);
-      return;
+      const single = targetNotes[0]!;
+      if (deletingIDsRef.current.has(single.id)) return false;
+      deletingIDsRef.current.add(single.id);
+      try {
+        return await trashNote(single, fromList);
+      } finally {
+        deletingIDsRef.current.delete(single.id);
+      }
     }
     const pendingNotes = targetNotes.filter((note) => !deletingIDsRef.current.has(note.id));
-    if (pendingNotes.length === 0) return;
+    if (pendingNotes.length === 0) return false;
     for (const note of pendingNotes) deletingIDsRef.current.add(note.id);
     let handedOff = false;
     try {
@@ -872,10 +968,10 @@ export function NotesPage({
       if (includesOpen) {
         if (editor.current && !(await editor.current.flush())) {
           showToast({ message: 'Finish saving the note before deleting it.', tone: 'error' });
-          return;
+          return false;
         }
         await (next ? openNote(next, true) : navigate({ to: '/notes', search, replace: true }));
-        if (noteID && router.state.location.pathname.endsWith('/' + noteID)) return;
+        if (noteID && router.state.location.pathname.endsWith('/' + noteID)) return false;
       }
 
       const enriched = pendingNotes.map((note) => {
@@ -893,11 +989,12 @@ export function NotesPage({
       const reopenID = includesOpen ? noteID : undefined;
       const snapshot = enriched.map((note) => ({ id: note.id, title: note.title }));
       handedOff = true;
-      void executeOptimisticNotesTrash(queryClient, userID, {
+      return await executeOptimisticNotesTrash(queryClient, userID, {
         notes: enriched,
         toastID: notesTrashToast,
         onConfirmed: () => {
           for (const id of targetIDs) sharedNoteSessionRegistry.evict(userID, id);
+          void queryClient.invalidateQueries({ queryKey: ['shares', userID] });
         },
         onUndo: () => void restoreNotes(snapshot, reopenID),
         onRefresh: refresh,
@@ -909,6 +1006,29 @@ export function NotesPage({
         for (const note of pendingNotes) deletingIDsRef.current.delete(note.id);
       }
     }
+  }
+
+  /** Deletes one or more notes; a single note reuses the single-note path and toasts. */
+  async function removeNotes(targetNotes: readonly TrashableNote[], fromList: boolean): Promise<boolean> {
+    if (!canDelete || targetNotes.length === 0) return false;
+    if (targetNotes.length === 1) {
+      return await removeNote(targetNotes[0]!, fromList);
+    }
+    const pendingNotes = targetNotes.filter((note) => !deletingIDsRef.current.has(note.id));
+    if (pendingNotes.length === 0) return false;
+    for (const note of pendingNotes) deletingIDsRef.current.add(note.id);
+    let confirmedDialog = false;
+    try {
+      const preflight = await confirmNotesTrashImpact(pendingNotes, fromList);
+      if (preflight === 'aborted') return false;
+      confirmedDialog = preflight === 'confirmed';
+      if (confirmedDialog) return true;
+    } finally {
+      if (!confirmedDialog) {
+        for (const note of pendingNotes) deletingIDsRef.current.delete(note.id);
+      }
+    }
+    return await commitTrashNotes(pendingNotes, fromList);
   }
 
   async function restoreNotes(targetNotes: readonly { id: string; title: string }[], reopenID?: string) {
@@ -932,7 +1052,7 @@ export function NotesPage({
     if (!typing && targetNotes[0]) setRowFocus(targetNotes[0].id);
   }
 
-  async function trashNote(note: { id: string; title: string; parent_id?: string | null; pinned?: boolean; path?: string }, fromList: boolean) {
+  async function trashNote(note: TrashableNote, fromList: boolean): Promise<boolean> {
     const open = note.id === noteID;
     // Search results are not the folder list, so a deleted result has no neighbour to open.
     const next = searching ? undefined : neighbour(note.id);
@@ -942,12 +1062,12 @@ export function NotesPage({
     if (open) {
       if (editor.current && !(await editor.current.flush())) {
         showToast({ message: 'Finish saving the note before deleting it.', tone: 'error' });
-        return;
+        return false;
       }
       // Leave the note before it goes, through the usual unsaved-edits check,
       // so nothing can be typed into it once it is in Trash.
       await (next ? openNote(next, true) : navigate({ to: '/notes', search, replace: true }));
-      if (router.state.location.pathname.endsWith('/' + note.id)) return;
+      if (router.state.location.pathname.endsWith('/' + note.id)) return false;
     }
 
     const fromCache = listed(note.id);
@@ -959,10 +1079,13 @@ export function NotesPage({
       path: note.path ?? fromCache?.path,
     };
     if (fromList && next) setRowFocus(next);
-    await executeOptimisticNotesTrash(queryClient, userID, {
+    return await executeOptimisticNotesTrash(queryClient, userID, {
       notes: [enriched],
       toastID: notesTrashToast,
-      onConfirmed: () => sharedNoteSessionRegistry.evict(userID, note.id),
+      onConfirmed: () => {
+        sharedNoteSessionRegistry.evict(userID, note.id);
+        void queryClient.invalidateQueries({ queryKey: ['shares', userID] });
+      },
       onUndo: () => void restoreNote(note, open),
       onRefresh: refresh,
     });
@@ -1150,7 +1273,7 @@ export function NotesPage({
 
   const folderNav: FolderNavigation = {
     userID, selectedID: selectedFolder?.id, ancestors, open: openFolders, counts,
-    canDrag: canDelete,
+    canDrag: canDelete && !phone,
     dropTargetID,
     compact: phone,
     select: (folder) => {
@@ -1348,7 +1471,10 @@ export function NotesPage({
       </PillarBar>
       {error && <p className="drive-error" role="alert">{error instanceof APIError ? error.message : error.message || 'The Notes change could not be saved.'}</p>}
       {searching && <NoteSearchResultList userID={userID} params={search} folder={insideNotes ? selectedFolder : undefined}
-        noteID={noteID} onChange={updateSearch} onClear={clearSearch}
+        noteID={noteID} canDelete={canDelete} isPinned={isSearchNotePinned}
+        onPin={toggleSearchHitPin}
+        onTrash={(hit) => removeNote(hit, true)}
+        onChange={updateSearch} onClear={clearSearch}
         onSort={(sort) => updateSearch({ ...search, sort }, true)} />}
       {root && deletedView && (
         <div className="notes-list-nav" data-testid="notes-deleted-pane">
@@ -1413,15 +1539,18 @@ export function NotesPage({
             activeNoteID={noteID}
             scrollContainerRef={listNav}
             handleRef={noteListHandleRef}
-            canDrag={canDelete}
+            canDrag={canDelete && !phone}
+            canDelete={canDelete}
             linkIn={linkIn}
-            pin={(note) => pin.mutate({
+            pin={(note) => pin.mutateAsync({
               id: note.id,
               pinned: note.pinned,
               title: note.title,
               focusNext: note.pinned ? nextPinnedFocusAfterUnpin(new Set([note.id])) : undefined,
             })}
+            onTrash={(note) => removeNote(note, true)}
             pinPending={false}
+            swipeResetScope={selectionResetKey}
             startDrag={(event, note) => {
               if (!canDelete || dropMove.isPending) {
                 event.preventDefault();
@@ -1583,6 +1712,19 @@ export function NotesPage({
         }} />}
       {!deletedView && sharing && (
         <DriveShareDialog userID={userID} item={sharing} close={() => setSharing(undefined)} />
+      )}
+      {trashWarning && (
+        <TrashRevokeWarningDialog
+          items={trashWarning.notes.map((note) => ({ id: note.id, name: note.title }))}
+          impact={trashWarning.impact}
+          busy={false}
+          close={() => replaceTrashWarning(undefined)}
+          confirm={() => {
+            const { notes: confirmNotes, fromList: confirmFromList, resolve } = trashWarning;
+            replaceTrashWarning(undefined, false);
+            void commitTrashNotes(confirmNotes, confirmFromList).then((ok) => resolve?.(ok));
+          }}
+        />
       )}
     </PillarLayout>
   );

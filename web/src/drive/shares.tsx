@@ -879,7 +879,7 @@ export function DriveShareDialog({ userID, item, close }: {
 }
 
 export function TrashRevokeWarningDialog({ items, impact, busy, close, confirm }: {
-  items: Item[];
+  items: readonly Pick<Item, 'id' | 'name'>[];
   impact?: TrashImpact;
   busy: boolean;
   close: () => void;
