@@ -224,6 +224,31 @@ pub fn default_omarchy_shell_json_path() -> Option<PathBuf> {
     Some(home.join(".config").join("omarchy").join("shell.json"))
 }
 
+/// Resolves `~/.config/strata/plugins/com.tumbleweedlabs.outpost-drive`
+/// (honoring `XDG_CONFIG_HOME` when absolute).
+pub fn default_strata_plugin_dir() -> Option<PathBuf> {
+    if let Some(raw) = std::env::var_os("XDG_CONFIG_HOME").filter(|v| !v.is_empty()) {
+        let p = Path::new(&raw);
+        if p.is_absolute() {
+            return Some(
+                p.join("strata")
+                    .join("plugins")
+                    .join(crate::strata_sidebar::STRATA_PLUGIN_ID),
+            );
+        }
+    }
+    let home = std::env::var_os("HOME")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())?;
+    Some(
+        home.join(".config")
+            .join("strata")
+            .join("plugins")
+            .join(crate::strata_sidebar::STRATA_PLUGIN_ID),
+    )
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {

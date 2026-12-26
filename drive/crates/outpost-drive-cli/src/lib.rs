@@ -14,6 +14,7 @@ pub mod open_ui;
 pub mod parse;
 pub mod prompt;
 pub mod sd_notify;
+pub mod strata_sidebar;
 pub mod tray_mode;
 
 pub use cli::{run_cli, Cli, Command};

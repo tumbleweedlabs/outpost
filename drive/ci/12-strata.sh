@@ -64,6 +64,16 @@ VERIFIED_STRATA_ICONS = {
     "strata-unplug",
 }
 
+VERIFIED_SIDEBAR_ICONS = {
+    "cloud",
+    "drive",
+    "folder",
+    "lock",
+    "pause",
+    "refresh",
+    "warning",
+}
+
 VERIFIED_LUCIDE_SLUGS = {
     "arrow-up",
     "check",
@@ -94,10 +104,13 @@ ALLOWED_MANIFEST_TOP_KEYS = {
     "api_version",
     "default_enabled",
     "description",
+    "category",
+    "topics",
     "entry",
     "kinds",
     "capabilities",
     "annotations",
+    "sidebar",
     "defaults",
     "settings_schema",
 }
@@ -108,9 +121,9 @@ assert manifest["id"] == "com.tumbleweedlabs.outpost-drive"
 assert re.fullmatch(r"[A-Za-z0-9._-]+", manifest["id"])
 assert manifest["name"].strip() == manifest["name"] and manifest["name"]
 assert manifest["version"].strip() == manifest["version"] and manifest["version"]
-assert manifest["api_version"] == 2
+assert manifest["api_version"] == 3
 assert manifest.get("entry", "init.luau") == "init.luau"
-assert manifest["kinds"] == ["annotations"]
+assert manifest["kinds"] == ["annotations", "sidebar"]
 assert manifest["capabilities"] == ["fs"]
 assert "process" not in manifest and "unix_http" not in manifest
 
@@ -152,11 +165,36 @@ assert col["sortable"] is True
 assert col["default_sort_dir"] in {"asc", "desc"}
 assert col["auto_show"] is True
 
+sidebar = manifest["sidebar"]
+ALLOWED_SIDEBAR_KEYS = {"priority", "refresh_interval_ms", "sections"}
+assert not (set(sidebar) - ALLOWED_SIDEBAR_KEYS), f"Unknown [sidebar] keys: {set(sidebar) - ALLOWED_SIDEBAR_KEYS}"
+assert isinstance(sidebar.get("priority", 0), int)
+if "refresh_interval_ms" in sidebar:
+    assert 5_000 <= sidebar["refresh_interval_ms"] <= 3_600_000
+
+sidebar_sections = sidebar.get("sections", [])
+assert 1 <= len(sidebar_sections) <= 4
+sec = sidebar_sections[0]
+ALLOWED_SECTION_KEYS = {
+    "id",
+    "title",
+    "default_collapsed",
+    "hide_when_empty",
+    "claim_mounted_shares",
+}
+assert not (set(sec) - ALLOWED_SECTION_KEYS), f"Unknown sidebar section keys: {set(sec) - ALLOWED_SECTION_KEYS}"
+assert re.fullmatch(r"[a-z0-9_-]{1,32}", sec["id"])
+assert 1 <= len(sec["title"].encode("utf-8")) <= 48
+assert sec["id"] == "outpost_drive"
+assert sec.get("hide_when_empty", True) is True
+assert sec.get("claim_mounted_shares") is True
+
 schema = manifest.get("settings_schema", [])
 schema_by_key = {field["key"]: field for field in schema}
 if "exclude_paths_setting" in annotations:
     excl_key = annotations["exclude_paths_setting"]
     assert excl_key in schema_by_key and schema_by_key[excl_key]["type"] == "string_list"
+assert "mount_path" in schema_by_key and schema_by_key["mount_path"]["type"] == "string"
 for field in schema:
     assert field["key"] and not any(c.isspace() for c in field["key"])
     assert field["label"].strip()
@@ -181,20 +219,24 @@ assert luau_path.is_file() and not luau_path.is_symlink()
 luau_src = luau_path.read_text(encoding="utf-8")
 assert luau_src.startswith("--!strict\n"), "init.luau must begin with --!strict"
 assert "function M.annotate_directory(" in luau_src
+assert "function M.sidebar_items(" in luau_src
 assert re.search(r"(?m)^return M\s*$", luau_src)
-assert "strata.process" not in luau_src, "Strata annotation plugin must run zero subprocesses"
+assert "strata.process" not in luau_src, "Strata plugin must run zero subprocesses"
 assert "strata.fs.read_text" in luau_src
 assert "strata.json.decode" in luau_src
 assert "pcall(strata.fs.read_text" in luau_src
 assert "pcall(strata.json.decode" in luau_src
+assert 'pcall(require, "./sidebar_locator")' in luau_src
 
 # Every tone literal must be in Strata's closed AnnotationTone set.
 for tone in re.findall(r'\btone\s*=\s*"([^"]+)"', luau_src):
     assert tone in ALLOWED_TONES, f"Invalid AnnotationTone in init.luau: {tone!r}"
 
-# Every icon literal must be a verified bundled Strata icon.
+# Every icon literal must be a verified bundled Strata annotation or sidebar icon.
 for icon in re.findall(r'\bicon\s*=\s*"([^"]+)"', luau_src):
-    assert icon in VERIFIED_STRATA_ICONS, f"Unverified Strata icon in init.luau: {icon!r}"
+    assert (
+        icon in VERIFIED_STRATA_ICONS or icon in VERIFIED_SIDEBAR_ICONS
+    ), f"Unverified Strata icon in init.luau: {icon!r}"
 
 # Every strata.i18n.tr("...") literal must exist in locales/en.json.
 for tr_key in re.findall(r'strata\.i18n\.tr\("([^"]+)"\)', luau_src):
@@ -436,6 +478,14 @@ with tempfile.TemporaryDirectory(prefix="strata-actions-test-") as tmp:
 
 print("All 4 Strata Custom Action scripts passed adversarial argv & NUL-path tests!")
 PY
+
+echo "==> Running outpost-drive-cli Strata sidebar publisher tests"
+cargo test \
+    --locked \
+    --manifest-path "$repo_root/drive/Cargo.toml" \
+    --package outpost-drive-cli \
+    --lib \
+    -- strata_sidebar
 
 echo "==> Running outpost-drive-fuse Strata unit tests (cmdline + status)"
 cargo test \
