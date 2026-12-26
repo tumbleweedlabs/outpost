@@ -2,7 +2,7 @@ import type { OutpostApiClient } from '@outpost/api-client';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react-native';
 import React from 'react';
-import { Dimensions } from 'react-native';
+import { Dimensions, ScrollView, TextInput } from 'react-native';
 import * as RNGH from 'react-native-gesture-handler';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 
@@ -231,9 +231,21 @@ describe('Mobile Calendar Location-from-title chips & Smart Location autocomplet
       expect(screen.getByText('Use "Victrola" as location?')).toBeTruthy();
     });
 
-    // Accepting the chip populates Location AND immediately surfaces matching local/outside suggestions
+    const scrollToSpy = jest.spyOn(ScrollView.prototype, 'scrollTo').mockImplementation(() => {});
+    const focusSpy = jest.spyOn(TextInput.prototype, 'focus').mockImplementation(() => {});
+
+    // Simulate layout measurement for the Location field inside Quick-create ScrollView
+    await fireEvent(screen.getByTestId('calendar-quick-location-field'), 'layout', {
+      nativeEvent: { layout: { x: 0, y: 240, width: 350, height: 64 } },
+    });
+
+    // Accepting the chip populates Location, scrolls Location into view, focuses it, and immediately surfaces suggestions
     await fireEvent.press(screen.getByTestId('calendar-quick-location-chip-accept'));
     expect(screen.getByTestId('calendar-quick-create-location').props.value).toBe('Victrola');
+    expect(scrollToSpy).toHaveBeenCalledWith({ y: 228, animated: true });
+    expect(focusSpy).toHaveBeenCalled();
+    // Simulate native focus firing right after imperative focus() -> non-empty refocus guard prevents duplicate lookup!
+    await fireEvent(screen.getByTestId('calendar-quick-create-location'), 'focus');
     await waitFor(() => {
       expect(screen.getByTestId('calendar-quick-create-location-dropdown')).toBeTruthy();
     });
@@ -544,5 +556,82 @@ describe('Mobile Calendar Location-from-title chips & Smart Location autocomplet
     expect(postSpy).not.toHaveBeenCalled();
     expect(screen.queryByTestId('calendar-quick-location-chip')).toBeNull();
     expect(screen.queryByTestId('calendar-quick-create-location-dropdown')).toBeNull();
+  });
+
+  it('scrolls Location into view and focuses LocationAutocomplete without duplicate lookup when accepting title chip in Full Event Editor', async () => {
+    const suggestionCalls: string[] = [];
+    const apiClient = {
+      GET: jest.fn(async (path: string, opts?: { params?: { query?: Record<string, string> } }) => {
+        if (path === '/api/v1/calendar/locations/from-title') {
+          return makeResponse({
+            matched: true,
+            location: 'Tamarind Tree',
+          } satisfies CalendarTitleLocationResponse);
+        }
+        if (path === '/api/v1/calendar/locations/suggestions') {
+          suggestionCalls.push(opts?.params?.query?.q ?? '');
+          return makeResponse({
+            items: [
+              {
+                source: 'past_event',
+                value: 'Tamarind Tree, 1036 S Jackson St',
+                label: 'Tamarind Tree, 1036 S Jackson St',
+              },
+            ],
+            outside_enabled: false,
+          } satisfies CalendarLocationSuggestionsResponse);
+        }
+        return makeResponse({ items: [] });
+      }),
+    } as unknown as OutpostApiClient;
+
+    const scrollToSpy = jest.spyOn(ScrollView.prototype, 'scrollTo').mockImplementation(() => {});
+    const focusSpy = jest.spyOn(TextInput.prototype, 'focus').mockImplementation(() => {});
+
+    await renderCalendarSheet(
+      <CalendarEventEditorSheet
+        visible
+        mode="create"
+        calendars={[WORK_CAL]}
+        defaultCalendarId="cal_work"
+        deviceTimeZone="UTC"
+        apiClient={apiClient}
+        capabilities={SMART_LOCATION_CAPS}
+        isOffline={false}
+        onClose={jest.fn()}
+      />,
+    );
+
+    // Measure Details section and Location field inside it
+    await fireEvent(screen.getByTestId('calendar-editor-details-section'), 'layout', {
+      nativeEvent: { layout: { x: 0, y: 620, width: 350, height: 320 } },
+    });
+    await fireEvent(screen.getByTestId('calendar-editor-location-field'), 'layout', {
+      nativeEvent: { layout: { x: 0, y: 16, width: 350, height: 64 } },
+    });
+
+    await fireEvent.changeText(
+      screen.getByTestId('calendar-editor-title'),
+      'Lunch at Tamarind Tree',
+    );
+    await act(async () => {
+      jest.advanceTimersByTime(300);
+    });
+    await waitFor(() => {
+      expect(screen.getByText('Use "Tamarind Tree" as location?')).toBeTruthy();
+    });
+
+    await fireEvent.press(screen.getByTestId('calendar-editor-location-chip-accept'));
+    expect(screen.getByTestId('calendar-editor-location').props.value).toBe('Tamarind Tree');
+    // 620 + 16 - 12 = 624
+    expect(scrollToSpy).toHaveBeenCalledWith({ y: 624, animated: true });
+    expect(focusSpy).toHaveBeenCalled();
+
+    // Simulate native focus callback after imperative focus -> non-empty guard avoids duplicate lookup
+    await fireEvent(screen.getByTestId('calendar-editor-location'), 'focus');
+    await waitFor(() => {
+      expect(screen.getByTestId('calendar-editor-location-dropdown')).toBeTruthy();
+    });
+    expect(suggestionCalls).toEqual(['Tamarind Tree']);
   });
 });

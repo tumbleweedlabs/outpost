@@ -13,6 +13,7 @@ import {
 import React, { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Pressable,
+  ScrollView,
   StyleSheet,
   Switch,
   Text,
@@ -65,6 +66,7 @@ import {
   type CalendarDateTimePreferences,
   type CalendarResource,
   type LocationAutoOpenQuery,
+  type LocationAutocompleteHandle,
   type RecurrenceRule,
   type RememberedTimedWindow,
 } from '@/calendar-primitives';
@@ -673,6 +675,10 @@ export function CalendarEventEditorSheet({
   );
   const [locationAutoOpen, setLocationAutoOpen] = useState<LocationAutoOpenQuery | null>(null);
   const autoOpenSeqRef = useRef(0);
+  const scrollViewRef = useRef<React.ComponentRef<typeof ScrollView> | null>(null);
+  const locationInputRef = useRef<LocationAutocompleteHandle | null>(null);
+  const detailsSectionYRef = useRef(0);
+  const locationFieldInSectionYRef = useRef(0);
   const [rememberedTimedWindow, setRememberedTimedWindow] =
     useState<RememberedTimedWindow | null>(null);
   const [attendeeInput, setAttendeeInput] = useState('');
@@ -777,6 +783,11 @@ export function CalendarEventEditorSheet({
       titleLocation.clear();
       autoOpenSeqRef.current += 1;
       setLocationAutoOpen({ id: autoOpenSeqRef.current, query: place });
+      scrollViewRef.current?.scrollTo({
+        y: Math.max(0, detailsSectionYRef.current + locationFieldInSectionYRef.current - 12),
+        animated: true,
+      });
+      locationInputRef.current?.focus();
     },
     [titleLocation, updateForm],
   );
@@ -1465,6 +1476,7 @@ export function CalendarEventEditorSheet({
       handlePressSave={handlePressSave}
     >
           <SwipeDismissSheetScrollView
+            ref={scrollViewRef}
             testID="calendar-editor-scroll"
             gestureTestID="calendar-editor-scroll-native"
             keyboardShouldPersistTaps="handled"
@@ -2065,6 +2077,9 @@ export function CalendarEventEditorSheet({
             {/* Location, Conference URL, Event URL, Availability, Plain Native Notes */}
             <View
               testID="calendar-editor-details-section"
+              onLayout={(event) => {
+                detailsSectionYRef.current = event.nativeEvent.layout.y;
+              }}
               style={[
                 styles.section,
                 {
@@ -2077,9 +2092,16 @@ export function CalendarEventEditorSheet({
                 sectionShadow,
               ]}
             >
-              <View style={styles.field}>
+              <View
+                testID="calendar-editor-location-field"
+                onLayout={(event) => {
+                  locationFieldInSectionYRef.current = event.nativeEvent.layout.y;
+                }}
+                style={styles.field}
+              >
                 <Text style={[typography.caption, { color: colors.textSecondary }]}>Location</Text>
                 <LocationAutocomplete
+                  ref={locationInputRef}
                   testID="calendar-editor-location"
                   dropdownTestID="calendar-editor-location-dropdown"
                   value={form.location}

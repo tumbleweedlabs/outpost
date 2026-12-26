@@ -4,6 +4,7 @@ import { Link2, Mail, SlidersHorizontal, Users, X } from 'lucide-react-native';
 import React, { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Pressable,
+  ScrollView,
   StyleSheet,
   Switch,
   Text,
@@ -44,6 +45,7 @@ import {
   type CalendarDateTimePreferences,
   type CalendarResource,
   type LocationAutoOpenQuery,
+  type LocationAutocompleteHandle,
   type RecurrenceRule,
 } from '@/calendar-primitives';
 import { useOptionalCoreRuntime, useOptionalMobileRuntime } from '@/core';
@@ -412,6 +414,9 @@ export function CalendarQuickCreateSheet({
   );
   const [locationAutoOpen, setLocationAutoOpen] = useState<LocationAutoOpenQuery | null>(null);
   const autoOpenSeqRef = useRef(0);
+  const scrollViewRef = useRef<React.ComponentRef<typeof ScrollView> | null>(null);
+  const locationInputRef = useRef<LocationAutocompleteHandle | null>(null);
+  const locationFieldYRef = useRef(0);
   const [openKey, setOpenKey] = useState('');
   const nextOpenKey = visible
     ? `${initialSummary ?? ''}:${initialAllDay ? '1' : '0'}:${initialDate ?? ''}:${initialEndDate ?? ''}:${initialStartTime ?? ''}:${initialEndTime ?? ''}:${initialDescription ?? ''}:${(initialAttendees ?? []).join(',')}:${initialLinkedEmail?.messageId ?? ''}:${defaultCalendarId ?? ''}`
@@ -496,6 +501,11 @@ export function CalendarQuickCreateSheet({
       titleLocation.clear();
       autoOpenSeqRef.current += 1;
       setLocationAutoOpen({ id: autoOpenSeqRef.current, query: place });
+      scrollViewRef.current?.scrollTo({
+        y: Math.max(0, locationFieldYRef.current - 12),
+        animated: true,
+      });
+      locationInputRef.current?.focus();
     },
     [titleLocation, updateDraft],
   );
@@ -728,6 +738,11 @@ export function CalendarQuickCreateSheet({
       isOffline={isOffline}
       suggestedTitleLocation={titleLocation.suggestedLocation}
       locationAutoOpen={locationAutoOpen}
+      scrollViewRef={scrollViewRef}
+      locationInputRef={locationInputRef}
+      onLocationFieldLayout={(y) => {
+        locationFieldYRef.current = y;
+      }}
       onAcceptTitleLocation={handleAcceptTitleLocation}
       onDismissTitleLocation={titleLocation.dismiss}
       busy={busy}
@@ -779,6 +794,9 @@ interface QuickCreateSheetContentProps {
   readonly isOffline: boolean;
   readonly suggestedTitleLocation: string | null;
   readonly locationAutoOpen: LocationAutoOpenQuery | null;
+  readonly scrollViewRef: React.RefObject<React.ComponentRef<typeof ScrollView> | null>;
+  readonly locationInputRef: React.RefObject<LocationAutocompleteHandle | null>;
+  readonly onLocationFieldLayout: (y: number) => void;
   readonly onAcceptTitleLocation: (place: string) => void;
   readonly onDismissTitleLocation: () => void;
   readonly busy: boolean;
@@ -807,6 +825,9 @@ function QuickCreateSheetContent({
   isOffline,
   suggestedTitleLocation,
   locationAutoOpen,
+  scrollViewRef,
+  locationInputRef,
+  onLocationFieldLayout,
   onAcceptTitleLocation,
   onDismissTitleLocation,
   busy,
@@ -856,6 +877,7 @@ function QuickCreateSheetContent({
       </View>
 
       <SwipeDismissSheetScrollView
+        ref={scrollViewRef}
         testID="calendar-quick-create-scroll"
         gestureTestID="calendar-quick-create-scroll-native"
         keyboardShouldPersistTaps="handled"
@@ -1026,9 +1048,14 @@ function QuickCreateSheetContent({
           </View>
         ) : null}
 
-        <View style={styles.field}>
+        <View
+          testID="calendar-quick-location-field"
+          onLayout={(event) => onLocationFieldLayout(event.nativeEvent.layout.y)}
+          style={styles.field}
+        >
           <Text style={[typography.caption, { color: colors.textSecondary }]}>Location</Text>
           <LocationAutocomplete
+            ref={locationInputRef}
             containerTestID="calendar-quick-location"
             testID="calendar-quick-create-location"
             dropdownTestID="calendar-quick-create-location-dropdown"

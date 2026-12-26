@@ -231,5 +231,6 @@ export {
 export {
   LocationAutocomplete,
   type LocationAutoOpenQuery,
+  type LocationAutocompleteHandle,
   type LocationAutocompleteProps,
 } from './LocationAutocomplete';

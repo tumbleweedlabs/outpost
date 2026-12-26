@@ -50,6 +50,7 @@ export function LocationFromTitleChip({
       <Pressable
         testID={`${testID}-accept`}
         onPress={() => onAccept(trimmed)}
+        hitSlop={4}
         accessibilityRole="button"
         accessibilityLabel={`Use "${trimmed}" as location`}
         style={({ pressed }) => [
@@ -93,19 +94,19 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     borderWidth: 1,
-    minHeight: 36,
+    minHeight: designChromeMetrics.touchTargetMin,
     paddingLeft: 10,
-    paddingRight: 4,
+    paddingRight: 2,
     gap: 4,
   },
   acceptArea: {
     flex: 1,
     minWidth: 0,
-    minHeight: 36,
+    minHeight: designChromeMetrics.touchTargetMin,
     flexDirection: 'row',
     alignItems: 'center',
     gap: 6,
-    paddingVertical: 6,
+    paddingVertical: 8,
   },
   label: {
     flex: 1,
@@ -113,8 +114,8 @@ const styles = StyleSheet.create({
     fontWeight: '500',
   },
   dismissButton: {
-    minWidth: Math.min(designChromeMetrics.touchTargetMin, 34),
-    minHeight: Math.min(designChromeMetrics.touchTargetMin, 34),
+    minWidth: designChromeMetrics.touchTargetMin,
+    minHeight: designChromeMetrics.touchTargetMin,
     alignItems: 'center',
     justifyContent: 'center',
   },

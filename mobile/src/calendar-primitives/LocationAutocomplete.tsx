@@ -1,6 +1,14 @@
 import type { OutpostApiClient } from '@outpost/api-client';
 import { Clock, Globe, MapPin, User, X } from 'lucide-react-native';
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, {
+  forwardRef,
+  useCallback,
+  useEffect,
+  useImperativeHandle,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import { Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 
 import {
@@ -23,6 +31,10 @@ import {
 export interface LocationAutoOpenQuery {
   readonly id: number;
   readonly query: string;
+}
+
+export interface LocationAutocompleteHandle {
+  focus: () => void;
 }
 
 export interface LocationAutocompleteProps {
@@ -73,29 +85,35 @@ export interface LocationAutocompleteProps {
  *   lookup is active (`outside_enabled === true`).
  * - Honors `effectiveSurface` (`'phone' | 'flat'`) and Light/Dark theme tokens.
  */
-export function LocationAutocomplete({
-  value,
-  onChangeText,
-  placeholder = 'Add location',
-  calendarId,
-  apiClient,
-  capabilities,
-  isOffline = false,
-  autoOpenQuery = null,
-  debounceMs = DEFAULT_LOCATION_SUGGESTIONS_DEBOUNCE_MS,
-  limit = 10,
-  compact = false,
-  showLeadingIcon = false,
-  showClearButton = false,
-  clearButtonTestID,
-  clearButtonAccessibilityLabel = 'Clear location',
-  containerTestID,
-  testID = 'calendar-location-input',
-  dropdownTestID,
-  accessibilityLabel = 'Location',
-  onFocus,
-  onBlur,
-}: LocationAutocompleteProps) {
+export const LocationAutocomplete = forwardRef<
+  LocationAutocompleteHandle,
+  LocationAutocompleteProps
+>(function LocationAutocomplete(
+  {
+    value,
+    onChangeText,
+    placeholder = 'Add location',
+    calendarId,
+    apiClient,
+    capabilities,
+    isOffline = false,
+    autoOpenQuery = null,
+    debounceMs = DEFAULT_LOCATION_SUGGESTIONS_DEBOUNCE_MS,
+    limit = 10,
+    compact = false,
+    showLeadingIcon = false,
+    showClearButton = false,
+    clearButtonTestID,
+    clearButtonAccessibilityLabel = 'Clear location',
+    containerTestID,
+    testID = 'calendar-location-input',
+    dropdownTestID,
+    accessibilityLabel = 'Location',
+    onFocus,
+    onBlur,
+  },
+  ref,
+) {
   const { theme, effectiveSurface } = useTheme();
   const { colors, radii, typography } = theme;
 
@@ -120,8 +138,11 @@ export function LocationAutocomplete({
     }
   }
 
+  const inputRef = useRef<React.ComponentRef<typeof TextInput> | null>(null);
   const sessionTokenRef = useRef<string>(newLocationSessionToken());
   const focusedRef = useRef(false);
+  const activeInteractionRef = useRef(false);
+  const selectingRowRef = useRef(false);
   const suggestTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const suggestSeqRef = useRef(0);
   const suggestAbortRef = useRef<AbortController | null>(null);
@@ -133,6 +154,16 @@ export function LocationAutocomplete({
   useEffect(() => {
     onChangeTextRef.current = onChangeText;
   }, [onChangeText]);
+
+  useImperativeHandle(
+    ref,
+    () => ({
+      focus: () => {
+        inputRef.current?.focus();
+      },
+    }),
+    [],
+  );
 
   const rotateSessionToken = useCallback(() => {
     sessionTokenRef.current = newLocationSessionToken();
@@ -188,7 +219,11 @@ export function LocationAutocomplete({
         signal: controller.signal,
       })
         .then((res) => {
-          if (suggestSeqRef.current !== seq || controller.signal.aborted) {
+          if (
+            suggestSeqRef.current !== seq ||
+            controller.signal.aborted ||
+            !activeInteractionRef.current
+          ) {
             return;
           }
           const nextItems = res.items ?? [];
@@ -231,12 +266,14 @@ export function LocationAutocomplete({
       return;
     }
     lastAutoOpenIdRef.current = autoOpenQuery.id;
+    activeInteractionRef.current = true;
     cancelInFlightRetrieve(true);
     runSuggestionsQuery(autoOpenQuery.query);
   }, [autoOpenQuery, cancelInFlightRetrieve, runSuggestionsQuery, smartEnabled]);
 
   const handleFocus = useCallback(() => {
     focusedRef.current = true;
+    activeInteractionRef.current = true;
     onFocus?.();
     if (!smartEnabled) {
       return;
@@ -251,10 +288,20 @@ export function LocationAutocomplete({
   const handleBlur = useCallback(() => {
     focusedRef.current = false;
     onBlur?.();
-  }, [onBlur]);
+    // If a suggestion row press is currently in progress, let onPress complete before closing.
+    if (selectingRowRef.current) {
+      return;
+    }
+    activeInteractionRef.current = false;
+    // Cancel pending debounced/in-flight suggestion fetches and close dropdown,
+    // while keeping any in-flight two-step /retrieve alive so the field still upgrades cleanly.
+    cancelPendingSuggestions();
+    setOpen(false);
+  }, [cancelPendingSuggestions, onBlur]);
 
   const handleChangeText = useCallback(
     (next: string) => {
+      activeInteractionRef.current = true;
       onChangeText(next);
       cancelInFlightRetrieve(true);
 
@@ -277,6 +324,9 @@ export function LocationAutocomplete({
 
       suggestTimerRef.current = setTimeout(() => {
         suggestTimerRef.current = null;
+        if (!activeInteractionRef.current) {
+          return;
+        }
         runSuggestionsQuery(next);
       }, debounceMs);
     },
@@ -296,20 +346,28 @@ export function LocationAutocomplete({
     cancelPendingSuggestions();
     cancelInFlightRetrieve(false);
     rotateSessionToken();
-    clearResults();
     onChangeText('');
+    if (smartEnabled && focusedRef.current) {
+      activeInteractionRef.current = true;
+      runSuggestionsQuery('');
+    } else {
+      clearResults();
+    }
   }, [
     cancelInFlightRetrieve,
     cancelPendingSuggestions,
     clearResults,
     onChangeText,
     rotateSessionToken,
+    runSuggestionsQuery,
+    smartEnabled,
   ]);
 
   const handleSelectSuggestion = useCallback(
     (item: CalendarLocationSuggestion) => {
       cancelPendingSuggestions();
       cancelInFlightRetrieve(false);
+      activeInteractionRef.current = focusedRef.current;
       setOpen(false);
       setItems([]);
 
@@ -380,6 +438,7 @@ export function LocationAutocomplete({
 
   const inputElement = (
     <TextInput
+      ref={inputRef}
       testID={testID}
       value={value}
       onChangeText={handleChangeText}
@@ -428,7 +487,7 @@ export function LocationAutocomplete({
             <Pressable
               testID={clearButtonTestID ?? `${testID}-clear`}
               onPress={handleClear}
-              hitSlop={6}
+              hitSlop={8}
               accessibilityRole="button"
               accessibilityLabel={clearButtonAccessibilityLabel}
               style={styles.clearBtn}
@@ -483,7 +542,25 @@ export function LocationAutocomplete({
                   <Pressable
                     key={`${item.source}:${item.contact_id ?? ''}:${item.retrieve?.place_id ?? ''}:${primaryText}:${itemIdx}`}
                     testID={`${testID}-item-${currentIndex}`}
-                    onPress={() => handleSelectSuggestion(item)}
+                    onPressIn={() => {
+                      selectingRowRef.current = true;
+                    }}
+                    onPressOut={() => {
+                      queueMicrotask(() => {
+                        if (selectingRowRef.current) {
+                          selectingRowRef.current = false;
+                          if (!focusedRef.current) {
+                            activeInteractionRef.current = false;
+                            cancelPendingSuggestions();
+                            setOpen(false);
+                          }
+                        }
+                      });
+                    }}
+                    onPress={() => {
+                      selectingRowRef.current = false;
+                      handleSelectSuggestion(item);
+                    }}
                     accessibilityRole="button"
                     accessibilityLabel={
                       subtitle ? `${primaryText}, ${subtitle}` : primaryText
@@ -554,7 +631,7 @@ export function LocationAutocomplete({
       ) : null}
     </View>
   );
-}
+});
 
 const styles = StyleSheet.create({
   root: {
@@ -567,14 +644,15 @@ const styles = StyleSheet.create({
   },
   inputShell: {
     minHeight: designChromeMetrics.touchTargetMin,
-    paddingHorizontal: 10,
+    paddingLeft: 10,
+    paddingRight: 2,
     borderWidth: 1,
     flexDirection: 'row',
     alignItems: 'center',
     gap: 8,
   },
   inputShellCompact: {
-    minHeight: 40,
+    minHeight: designChromeMetrics.touchTargetMin,
   },
   embeddedInput: {
     flex: 1,
@@ -582,7 +660,8 @@ const styles = StyleSheet.create({
     paddingVertical: 6,
   },
   clearBtn: {
-    padding: 4,
+    minWidth: designChromeMetrics.touchTargetMin,
+    minHeight: designChromeMetrics.touchTargetMin,
     alignItems: 'center',
     justifyContent: 'center',
   },

@@ -567,4 +567,177 @@ describe('LocationAutocomplete & LocationFromTitleChip (Spec #1426 / #1442)', ()
       : phoneChipStyle?.borderRadius;
     expect(phoneChipRadius).toBeGreaterThan(4);
   });
+
+  it('cancels pending debounce/in-flight suggestions and closes dropdown on blur, while keeping in-flight two-step retrieve alive and letting row taps complete', async () => {
+    const firstDeferred =
+      createDeferred<ReturnType<typeof makeResponse<CalendarLocationSuggestionsResponse>>>();
+    const retrieveDeferred =
+      createDeferred<ReturnType<typeof makeResponse<CalendarLocationRetrieveResponse>>>();
+    const getQueries: string[] = [];
+    let getCallCount = 0;
+
+    const apiClient = {
+      GET: jest.fn((_path: string, opts?: { params?: { query?: { q?: string; session_token?: string } } }) => {
+        getCallCount += 1;
+        getQueries.push(opts?.params?.query?.q ?? '');
+        if (getCallCount === 1) {
+          return firstDeferred.promise;
+        }
+        return Promise.resolve(
+          makeResponse({
+            items: [
+              {
+                source: 'outside',
+                value: '',
+                label: 'Tamarind Tree',
+                retrieve: {
+                  provider: 'google_places',
+                  place_id: 'ChIJ_blur_retrieve',
+                  session_token: opts?.params?.query?.session_token,
+                },
+              },
+            ],
+            outside_enabled: true,
+            provider_attribution: {
+              provider: 'google_places',
+              label: 'Suggestions from Google',
+            },
+          } satisfies CalendarLocationSuggestionsResponse),
+        );
+      }),
+      POST: jest.fn(() => retrieveDeferred.promise),
+    } as unknown as OutpostApiClient;
+
+    await renderWithTheme(
+      <ControlledLocationAutocomplete
+        testID="location-blur"
+        apiClient={apiClient}
+        capabilities={SMART_LOCATION_CAPS}
+        isOffline={false}
+      />,
+    );
+
+    const input = screen.getByTestId('location-blur');
+
+    // 1. Typing then blurring BEFORE debounce elapses sends ZERO requests.
+    await fireEvent(input, 'focus');
+    // Note: focusing empty input triggers call 1 (q=""). Blur before it resolves!
+    await fireEvent(input, 'blur');
+    await act(async () => {
+      firstDeferred.resolve(
+        makeResponse({
+          items: [{ source: 'past_event', value: 'Stale After Blur', label: 'Stale After Blur' }],
+          outside_enabled: false,
+        }),
+      );
+    });
+    // Late response arriving after blur MUST NOT open dropdown.
+    expect(screen.queryByTestId('location-blur-dropdown')).toBeNull();
+
+    // Typing then blurring before 180ms debounce fires sends ZERO additional requests.
+    await fireEvent.changeText(input, 'Sea');
+    await fireEvent(input, 'blur');
+    await act(async () => {
+      jest.advanceTimersByTime(300);
+    });
+    expect(getQueries).toEqual(['']);
+
+    // 2. Open dropdown, then blur -> closes dropdown cleanly.
+    await fireEvent(input, 'focus');
+    await fireEvent.changeText(input, 'Tamarind');
+    await act(async () => {
+      jest.advanceTimersByTime(250);
+    });
+    await waitFor(() => expect(screen.getByTestId('location-blur-dropdown')).toBeTruthy());
+    await fireEvent(input, 'blur');
+    expect(screen.queryByTestId('location-blur-dropdown')).toBeNull();
+
+    // 3. Reopen, tap row even if blur fires between pressIn and press, and blur during in-flight retrieve -> field STILL upgrades!
+    await fireEvent(input, 'focus');
+    await fireEvent.changeText(input, 'Tamarind Tree');
+    await act(async () => {
+      jest.advanceTimersByTime(250);
+    });
+    await waitFor(() => expect(screen.getByTestId('location-blur-item-0')).toBeTruthy());
+
+    const row = screen.getByTestId('location-blur-item-0');
+    await fireEvent(row, 'pressIn');
+    await fireEvent(input, 'blur');
+    await fireEvent(row, 'pressOut');
+    await fireEvent.press(row);
+
+    expect(screen.getByTestId('location-blur').props.value).toBe('Tamarind Tree');
+    expect(screen.queryByTestId('location-blur-dropdown')).toBeNull();
+
+    // Blurring again while two-step retrieve is in flight MUST NOT cancel retrieve.
+    await fireEvent(input, 'blur');
+    await act(async () => {
+      retrieveDeferred.resolve(
+        makeResponse({
+          value: 'Tamarind Tree, 1036 S Jackson St, Seattle, WA 98104',
+          label: 'Tamarind Tree',
+        }),
+      );
+    });
+    await waitFor(() => {
+      expect(screen.getByTestId('location-blur').props.value).toBe(
+        'Tamarind Tree, 1036 S Jackson St, Seattle, WA 98104',
+      );
+    });
+  });
+
+  it('re-queries local empty-field suggestions (q="") and rotates session_token when Clear button is pressed while focused', async () => {
+    const calls: { q?: string; session_token?: string }[] = [];
+    const apiClient = {
+      GET: jest.fn(async (_path: string, opts?: { params?: { query?: { q?: string; session_token?: string } } }) => {
+        calls.push(opts?.params?.query ?? {});
+        const body: CalendarLocationSuggestionsResponse = {
+          items: [
+            {
+              source: 'contact',
+              value: '742 Evergreen Terrace, Springfield, OR 97477',
+              label: '742 Evergreen Terrace, Springfield, OR 97477',
+              subtitle: 'Mom · Home',
+              contact_name: 'Mom',
+              address_label: 'Home',
+              contact_id: 'cnt_mom',
+            },
+          ],
+          outside_enabled: false,
+        };
+        return makeResponse(body);
+      }),
+    } as unknown as OutpostApiClient;
+
+    await renderWithTheme(
+      <ControlledLocationAutocomplete
+        testID="location-clear"
+        initialValue="Draft Place"
+        showClearButton
+        clearButtonTestID="location-clear-btn"
+        apiClient={apiClient}
+        capabilities={SMART_LOCATION_CAPS}
+        isOffline={false}
+      />,
+    );
+
+    const input = screen.getByTestId('location-clear');
+    await fireEvent(input, 'focus');
+    // Refocus privacy: pre-filled non-empty location does not query on focus.
+    expect(calls).toHaveLength(0);
+
+    // Type to start a session, then press Clear while focused -> rotates token and immediately loads local q="".
+    await fireEvent.changeText(input, 'Draft Place 2');
+    await act(async () => {
+      jest.advanceTimersByTime(250);
+    });
+    await waitFor(() => expect(calls).toHaveLength(1));
+
+    await fireEvent.press(screen.getByTestId('location-clear-btn'));
+    expect(screen.getByTestId('location-clear').props.value).toBe('');
+    await waitFor(() => expect(calls).toHaveLength(2));
+    expect(calls[1]?.q).toBe('');
+    expect(calls[1]?.session_token).not.toBe(calls[0]?.session_token);
+    expect(screen.getByText('Mom · Home')).toBeTruthy();
+  });
 });
