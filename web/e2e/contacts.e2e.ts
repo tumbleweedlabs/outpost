@@ -1,7 +1,7 @@
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { admin, connectLocalBridgeMailAccount, expect, post, searchIn, test, visibleApp } from './instance';
-import type { BrowserContext, Locator, Page } from '@playwright/test';
+import type { BrowserContext, Locator, Page, Request } from '@playwright/test';
 
 test.use({ preSeedAdmin: true });
 
@@ -901,8 +901,8 @@ test('deletes a Contact at once and Undo brings it back untouched', async ({ pag
   // Track background card GETs already in flight when a delete is issued so
   // only genuinely racing in-flight warmups are tolerated; any background GET
   // started *after* delete (or any foreground 404) still fails the test.
-  const inFlightBackgroundGets = new Set<object>();
-  const toleratedInFlightGets = new WeakSet<object>();
+  const inFlightBackgroundGets = new Set<Request>();
+  const toleratedInFlightGets = new WeakSet<Request>();
   const missing: string[] = [];
   page.on('request', (request) => {
     const { pathname } = new URL(request.url());
@@ -933,8 +933,7 @@ test('deletes a Contact at once and Undo brings it back untouched', async ({ pag
     }
     if (deletedURLs.length > 0) {
       for (const req of inFlightBackgroundGets) {
-        const url = (req as { url(): string }).url();
-        if (deletedURLs.includes(url)) toleratedInFlightGets.add(req);
+        if (deletedURLs.includes(req.url())) toleratedInFlightGets.add(req);
       }
     }
   });

@@ -970,7 +970,7 @@ test.describe('Notes and standalone Drive Markdown', () => {
           title: row.querySelector('.notes-list-title')?.textContent?.trim() ?? '',
           rect: row.getBoundingClientRect(),
         }))
-        .filter(({ title, rect }) => title !== '' && rect.top <= listRect.top + 2 && rect.bottom > listRect.top)
+        .filter(({ title, rect }) => title !== '' && rect.bottom > listRect.top && rect.top < listRect.bottom)
         .sort((a, b) => a.rect.top - b.rect.top);
       return visible[0]?.title ?? null;
     });

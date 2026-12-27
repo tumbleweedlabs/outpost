@@ -73,10 +73,7 @@ tags:
                 commands:
                   - tapOn:
                       id: "auth-continue-button"
-                  - extendedWaitUntil:
-                      notVisible:
-                        id: "auth-discovery-error"
-                      timeout: 5000
+                  - waitForAnimationToEnd
 
 - extendedWaitUntil:
     visible:

@@ -1379,6 +1379,13 @@ function noteModifiedMs(iso?: string): number {
   return Number.isFinite(parsed) ? parsed : -Infinity;
 }
 
+const NOTE_SOURCE_RANK = {
+  idbList: 1,
+  idbDoc: 2,
+  memoryList: 3,
+  memoryDoc: 4,
+} as const;
+
 interface RankedNoteCandidate extends NormalizedNoteCandidate {
   sourceRank: number;
 }
@@ -1477,7 +1484,7 @@ function searchLocalNotes(
       preview: typeof data.preview_markdown === 'string' ? data.preview_markdown : '',
       tags: Array.isArray(data.tags) ? data.tags : undefined,
       searchText: rec.searchText,
-      sourceRank: 1,
+      sourceRank: NOTE_SOURCE_RANK.idbList,
     });
   }
   for (const snap of snapshots) {
@@ -1496,7 +1503,7 @@ function searchLocalNotes(
             modified_at: item.modified_at,
             content: '',
             preview: item.preview_markdown ?? '',
-            sourceRank: 1,
+            sourceRank: NOTE_SOURCE_RANK.idbList,
           });
         }
       }
@@ -1512,53 +1519,48 @@ function searchLocalNotes(
         modified_at: doc.modified_at,
         content: doc.content ?? '',
         preview: '',
-        sourceRank: 2,
+        sourceRank: NOTE_SOURCE_RANK.idbDoc,
       });
     }
   }
 
-  // 2. Overlay fresher QueryClient list entries (keep IDB full content/tags only if modified_at matches).
+  // 2. Overlay fresher QueryClient list entries using modified_at resolution so a stale
+  // folder list query cannot overwrite a newer list or document entry.
   const listQueries = queryClient.getQueryCache().findAll({ queryKey: ['notes', userID, 'list'] });
   for (const q of listQueries) {
     const data = q.state.data as InfiniteData<NoteList> | undefined;
     for (const page of data?.pages ?? []) {
       for (const item of page?.items ?? []) {
         if (!item?.id) continue;
-        const prev = byId.get(item.id);
-        const sameVersion = Boolean(prev && prev.modified_at && item.modified_at && prev.modified_at === item.modified_at);
-        byId.set(item.id, {
+        mergeNoteById(byId, {
           id: item.id,
           title: item.title ?? '',
           path: item.path ?? '',
           rel_path: item.rel_path,
-          note_folder_id: item.note_folder_id ?? prev?.note_folder_id ?? '',
+          note_folder_id: item.note_folder_id ?? '',
           modified_at: item.modified_at,
-          content: sameVersion ? (prev?.content ?? '') : '',
+          content: '',
           preview: item.preview_markdown ?? '',
-          tags: sameVersion ? prev?.tags : undefined,
-          sourceRank: 3,
+          sourceRank: NOTE_SOURCE_RANK.memoryList,
         });
       }
     }
   }
-  // 3. Full QueryClient note documents are always freshest (skip standalone Drive Markdown files).
+  // 3. Overlay full QueryClient note documents (skip standalone Drive Markdown files).
   const docQueries = queryClient.getQueryCache().findAll({ queryKey: ['notes', userID, 'note'] });
   for (const q of docQueries) {
     const doc = q.state.data as NoteDocument | undefined;
     if (!doc?.id || doc.in_note_folder === false) continue;
-    const prev = byId.get(doc.id);
-    const sameVersion = Boolean(prev && prev.modified_at && doc.modified_at && prev.modified_at === doc.modified_at);
-    byId.set(doc.id, {
+    mergeNoteById(byId, {
       id: doc.id,
       title: doc.title ?? '',
       path: doc.path ?? '',
       rel_path: doc.rel_path,
-      note_folder_id: doc.note_folder_id ?? prev?.note_folder_id ?? '',
+      note_folder_id: doc.note_folder_id ?? '',
       modified_at: doc.modified_at,
       content: doc.content ?? '',
       preview: '',
-      tags: sameVersion ? prev?.tags : undefined,
-      sourceRank: 4,
+      sourceRank: NOTE_SOURCE_RANK.memoryDoc,
     });
   }
 

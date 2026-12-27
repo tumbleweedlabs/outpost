@@ -418,6 +418,7 @@ async function warmBookDirectoryAndScheduleCards(
         const cardKey = contactCardQueryKey(cardCtx.userID, contactID);
         if (hasFreshCachedQuery(cardCtx.queryClient, cardKey)) return;
         const fetched = await cardCtx.runRequest(async (reqSignal) => {
+          if (!isContactStillPresentInDirectory(cardCtx.queryClient, cardCtx.userID, bookID, contactID)) return null;
           const res = await apiClient.GET('/api/v1/contacts/{id}', {
             signal: reqSignal,
             headers: BACKGROUND_HEADERS,

@@ -43,7 +43,7 @@ function collectElements(node: ReactNode, out: ReactElement<ElementProps>[] = []
   return out;
 }
 
-function mountColorChoice(initialProps: { initial: string; suggested?: boolean }) {
+function mountColorChoice(initialProps: { initial: string; suggested?: boolean; frozen?: boolean }) {
   const mount: HookMount = { slots: [], cursor: 0 };
   let props = initialProps;
   let elements: ReactElement<ElementProps>[] = [];
@@ -62,12 +62,18 @@ function mountColorChoice(initialProps: { initial: string; suggested?: boolean }
   render(initialProps);
 
   return {
-    rerender: (nextProps: { initial: string; suggested?: boolean }) => render(nextProps),
+    rerender: (nextProps: { initial: string; suggested?: boolean; frozen?: boolean }) => render(nextProps),
     radios: () => elements.filter((el) => el.type === 'input' && el.props.type === 'radio'),
     checkedRadio: () => elements.find((el) => el.type === 'input' && el.props.type === 'radio' && el.props.checked === true),
     hiddenColor: () => elements.find((el) => el.type === 'input' && el.props.type === 'hidden' && el.props.name === 'color'),
     customInput: () => elements.find((el) => el.type === 'input' && el.props.type === 'color')!,
     customLabel: () => elements.find((el) => el.type === 'label' && el.props.className === 'calendar-color-custom')!,
+    clickRadio: (label: string) => {
+      const radio = elements.find((el) => el.type === 'input' && el.props.type === 'radio' && el.props['aria-label'] === label);
+      if (!radio) throw new Error(`Radio swatch ${label} not found`);
+      (radio.props.onClick as () => void)();
+      render();
+    },
     pickRadio: (label: string) => {
       const radio = elements.find((el) => el.type === 'input' && el.props.type === 'radio' && el.props['aria-label'] === label);
       if (!radio) throw new Error(`Radio swatch ${label} not found`);
@@ -145,6 +151,29 @@ describe('CalendarColorChoice', () => {
 
     view.pickRadio('Orange');
     view.rerender({ initial: '#db2777', suggested: false });
+    expect(view.checkedRadio()?.props['aria-label']).toBe('Orange');
+    expect(view.hiddenColor()?.props.value).toBe('#ea580c');
+  });
+
+  it('locks the currently suggested swatch on click even when already checked and freezes while saving', () => {
+    const view = mountColorChoice({ initial: '#16a34a', suggested: true, frozen: false });
+    expect(view.checkedRadio()?.props['aria-label']).toBe('Green');
+    expect(view.hiddenColor()).toBeUndefined();
+
+    // Freezing during save holds the highlighted swatch even if the calendar list advances.
+    view.rerender({ initial: '#ea580c', suggested: true, frozen: true });
+    expect(view.checkedRadio()?.props['aria-label']).toBe('Green');
+    expect(view.hiddenColor()).toBeUndefined();
+
+    // Unfreezing resumes live suggestion tracking until explicitly clicked.
+    view.rerender({ initial: '#ea580c', suggested: true, frozen: false });
+    expect(view.checkedRadio()?.props['aria-label']).toBe('Orange');
+
+    // Clicking the already-checked Orange swatch locks it and emits hidden name="color".
+    view.clickRadio('Orange');
+    expect(view.hiddenColor()?.props.value).toBe('#ea580c');
+
+    view.rerender({ initial: '#db2777', suggested: true, frozen: false });
     expect(view.checkedRadio()?.props['aria-label']).toBe('Orange');
     expect(view.hiddenColor()?.props.value).toBe('#ea580c');
   });
