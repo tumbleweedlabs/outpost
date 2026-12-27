@@ -1068,11 +1068,25 @@ PY
     assert_contains "$report_flakes_job" "--job-result \"build-binaries=\${BUILD_BINARIES_RESULT}\""
     assert_contains "$report_flakes_job" "--expect-shards \"e2e=\${EXPECTED_E2E_SHARDS}\""
 
-    local flake_art flake_out
+    local flake_art flake_bin flake_out
     flake_art="$scratch/report-flakes-empty"
-    mkdir -p "$flake_art"
+    flake_bin="$scratch/report-flakes-gh-bin"
+    mkdir -p "$flake_art" "$flake_bin"
+    cat >"$flake_bin/gh" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+if [[ ${1:-} == issue && ${2:-} == list ]]; then
+    printf '[]\n'
+    exit 0
+fi
+printf 'unexpected gh call in report-flakes dry-run: %s\n' "$*" >&2
+exit 1
+EOF
+    chmod +x "$flake_bin/gh"
+
     flake_out=$(
-        env -u GITHUB_REPOSITORY -u GITHUB_RUN_ID -u GITHUB_SHA -u GITHUB_SERVER_URL \
+        PATH="$flake_bin:$PATH" \
+        env -u GITHUB_REPOSITORY -u GITHUB_RUN_ID -u GITHUB_SHA -u GITHUB_SERVER_URL -u GH_TOKEN -u GITHUB_TOKEN \
             "$root/scripts/report-flakes" \
             --dry-run \
             --artifacts-dir "$flake_art" \
@@ -1086,7 +1100,8 @@ PY
     assert_not_contains "$flake_out" "infra/e2e/"
 
     flake_out=$(
-        env -u GITHUB_REPOSITORY -u GITHUB_RUN_ID -u GITHUB_SHA -u GITHUB_SERVER_URL \
+        PATH="$flake_bin:$PATH" \
+        env -u GITHUB_REPOSITORY -u GITHUB_RUN_ID -u GITHUB_SHA -u GITHUB_SERVER_URL -u GH_TOKEN -u GITHUB_TOKEN \
             "$root/scripts/report-flakes" \
             --dry-run \
             --artifacts-dir "$flake_art" \
@@ -1465,11 +1480,25 @@ PY
     report_flakes_job=$(extract_job_block "$ci_wf" "report-main-flakes")
     assert_contains "$report_flakes_job" "!(needs.plan.result == 'success' && needs.plan.outputs.docs_only == 'true')"
 
-    local flake_art flake_out
+    local flake_art flake_bin flake_out
     flake_art="$scratch/report-flakes-plan-fail"
-    mkdir -p "$flake_art"
+    flake_bin="$scratch/report-flakes-plan-gh-bin"
+    mkdir -p "$flake_art" "$flake_bin"
+    cat >"$flake_bin/gh" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+if [[ ${1:-} == issue && ${2:-} == list ]]; then
+    printf '[]\n'
+    exit 0
+fi
+printf 'unexpected gh call in report-flakes dry-run: %s\n' "$*" >&2
+exit 1
+EOF
+    chmod +x "$flake_bin/gh"
+
     flake_out=$(
-        env -u GITHUB_REPOSITORY -u GITHUB_RUN_ID -u GITHUB_SHA -u GITHUB_SERVER_URL \
+        PATH="$flake_bin:$PATH" \
+        env -u GITHUB_REPOSITORY -u GITHUB_RUN_ID -u GITHUB_SHA -u GITHUB_SERVER_URL -u GH_TOKEN -u GITHUB_TOKEN \
             "$root/scripts/report-flakes" \
             --dry-run \
             --artifacts-dir "$flake_art" \
