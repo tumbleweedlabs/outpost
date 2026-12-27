@@ -159,6 +159,12 @@ func buildDSN(dbPath string, readOnly bool) string {
 	q.Add("_pragma", "synchronous(NORMAL)")
 	if readOnly {
 		q.Add("_pragma", "query_only(ON)")
+	} else {
+		// Acquire the WAL write lock up front at BEGIN so read-then-write
+		// transactions wait cleanly on busy_timeout behind any concurrent
+		// writer instead of failing immediately with SQLITE_BUSY_SNAPSHOT (517)
+		// when upgrading from a read snapshot.
+		q.Add("_txlock", "immediate")
 	}
 	u := url.URL{
 		Scheme:   "file",
