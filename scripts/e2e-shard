@@ -18,10 +18,11 @@ die() {
 usage() {
     cat >&2 <<'EOF'
 Usage:
-  scripts/e2e-shard [--list] [--weights <file>] [--web-dir <dir>] <index>/<total> [--] [playwright args...]
+  scripts/e2e-shard [--list] [--weights <file>] [--web-dir <dir>] [--only-specs <csv>] <index>/<total> [--] [playwright args...]
 
-Discovers all **/*.e2e.ts files under <web-dir>/e2e (default: web), selects
-slice <index> of <total>, and runs:
+Discovers all **/*.e2e.ts files under <web-dir>/e2e (default: web), optionally
+restricts to a comma-separated list of e2e/<spec> paths via --only-specs,
+selects slice <index> of <total>, and runs:
   npm --prefix <web-dir> run test:e2e -- [playwright args...] e2e/<spec>...
 
 <index> counts from 1. --list prints the slice's e2e/<spec> paths and exits.
@@ -35,6 +36,7 @@ EOF
 list=0
 weights_file=""
 web_dir="web"
+only_specs=""
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -58,6 +60,15 @@ while [[ $# -gt 0 ]]; do
             ;;
         --web-dir=*)
             web_dir=${1#--web-dir=}
+            shift
+            ;;
+        --only-specs)
+            [[ $# -ge 2 ]] || usage
+            only_specs=$2
+            shift 2
+            ;;
+        --only-specs=*)
+            only_specs=${1#--only-specs=}
             shift
             ;;
         --)
@@ -107,6 +118,7 @@ e2e_dir = sys.argv[1]
 weights_path = sys.argv[2]
 index = int(sys.argv[3])
 total = int(sys.argv[4])
+only_specs_raw = sys.argv[5]
 
 safe_spec_re = re.compile(r"^[A-Za-z0-9._/-]+$")
 
@@ -130,6 +142,33 @@ specs.sort(key=lambda s: s.encode("utf-8"))
 if not specs:
     sys.stderr.write(f"e2e-shard: no *.e2e.ts files found under {e2e_dir}\n")
     sys.exit(1)
+
+if only_specs_raw.strip():
+    available = set(specs)
+    requested = []
+    seen = set()
+    for token in only_specs_raw.replace("\n", ",").split(","):
+        spec = token.strip()
+        if not spec:
+            continue
+        if not safe_spec_re.fullmatch(spec):
+            sys.stderr.write(
+                f"e2e-shard: unsupported characters in --only-specs entry '\''{spec}'\'' (allowed: [A-Za-z0-9._/-])\n"
+            )
+            sys.exit(1)
+        if spec not in available:
+            sys.stderr.write(
+                f"e2e-shard: --only-specs entry not found under {e2e_dir}: '\''{spec}'\''\n"
+            )
+            sys.exit(1)
+        if spec not in seen:
+            seen.add(spec)
+            requested.append(spec)
+    if not requested:
+        sys.stderr.write("e2e-shard: --only-specs produced an empty spec list\n")
+        sys.exit(1)
+    requested.sort(key=lambda s: s.encode("utf-8"))
+    specs = requested
 
 if not weights_path:
     chosen = [spec for pos, spec in enumerate(specs) if pos % total == index - 1]
@@ -205,7 +244,7 @@ if not chosen:
 
 for spec in chosen:
     sys.stdout.write(spec + "\n")
-' "$e2e_dir" "$weights_file" "$index" "$total")
+' "$e2e_dir" "$weights_file" "$index" "$total" "$only_specs")
 
 if ((list)); then
     printf '%s\n' "$picked"

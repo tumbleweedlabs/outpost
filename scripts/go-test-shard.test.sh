@@ -252,6 +252,39 @@ want_wp2=$(printf '%s\n' example.test/shard/bravo example.test/shard/charlie)
 ran_wp1=$("$script" --packages --exclude /skipme --weights "$scratch/pkgs-weights.tsv" 1/2 -v 2>/dev/null | sed -n -E 's/^ok[[:space:]]+([^[:space:]]+).*/\1/p' | LC_ALL=C sort -u)
 [[ $ran_wp1 == "$want_wp1" ]] || fail "weighted package slice 1/2 ran '$(echo "$ran_wp1" | tr '\n' ' ')', want '$(echo "$want_wp1" | tr '\n' ' ')'"
 
+# --only-packages restricts package slicing to the requested subset (supporting
+# full import paths and relative ./pkg paths), preserves duration weighting and
+# partition completeness, and rejects unknown or excluded packages.
+only_all=""
+for i in 1 2; do
+    only_all+=$("$script" --packages --list --exclude /skipme --weights "$scratch/pkgs-weights.tsv" --only-packages "example.test/shard/alpha,./bravo,example.test/shard/charlie" "$i/2")$'\n'
+done
+only_sorted=$(printf '%s' "$only_all" | sed '/^$/d' | LC_ALL=C sort)
+want_only=$(printf '%s\n' example.test/shard/alpha example.test/shard/bravo example.test/shard/charlie)
+[[ $only_sorted == "$want_only" ]] || fail "--only-packages 2 slices listed '$(echo "$only_sorted" | tr '\n' ' ')', want '$(echo "$want_only" | tr '\n' ' ')'"
+only_s1=$("$script" --packages --list --exclude /skipme --weights "$scratch/pkgs-weights.tsv" --only-packages="example.test/shard/alpha,./bravo,example.test/shard/charlie" 1/2 | LC_ALL=C sort)
+only_s2=$("$script" --packages --list --exclude /skipme --weights "$scratch/pkgs-weights.tsv" --only-packages="example.test/shard/alpha,./bravo,example.test/shard/charlie" 2/2 | LC_ALL=C sort)
+# LPT for alpha(200), charlie(190), bravo(10) across 2 shards: shard 1 = [alpha], shard 2 = [bravo, charlie].
+[[ $only_s1 == "example.test/shard/alpha" ]] || fail "--only-packages weighted shard 1/2 got '$only_s1', want 'example.test/shard/alpha'"
+[[ $only_s2 == "$(printf '%s\n' example.test/shard/bravo example.test/shard/charlie)" ]] || fail "--only-packages weighted shard 2/2 got '$(echo "$only_s2" | tr '\n' ' ')'"
+
+ran_only=$("$script" --packages --exclude /skipme --weights "$scratch/pkgs-weights.tsv" --only-packages "example.test/shard/alpha,./pkg" 1/1 -v 2>/dev/null | sed -n -E 's/^ok[[:space:]]+([^[:space:]]+).*/\1/p' | LC_ALL=C sort -u)
+want_ran_only=$(printf '%s\n' example.test/shard/alpha example.test/shard/pkg)
+[[ $ran_only == "$want_ran_only" ]] || fail "--only-packages execution ran '$(echo "$ran_only" | tr '\n' ' ')', want '$(echo "$want_ran_only" | tr '\n' ' ')'"
+
+if "$script" --packages --list --exclude /skipme --only-packages "example.test/shard/doesnotexist" 1/1 >/dev/null 2>&1; then
+    fail "accepted unknown package in --only-packages"
+fi
+if "$script" --packages --list --exclude /skipme --only-packages "example.test/shard/skipme" 1/1 >/dev/null 2>&1; then
+    fail "accepted excluded package in --only-packages"
+fi
+if "$script" --list --only-packages "example.test/shard/pkg" ./pkg/ 1/1 >/dev/null 2>&1; then
+    fail "accepted --only-packages without --packages"
+fi
+if "$script" --packages --list --only-packages "example.test/shard/alpha;rm" 1/1 >/dev/null 2>&1; then
+    fail "accepted unsafe characters in --only-packages"
+fi
+
 # Invalid weights files are rejected loudly.
 if "$script" --list --weights "$scratch/does-not-exist.tsv" ./pkg/ 1/2 >/dev/null 2>&1; then
     fail "accepted missing --weights file"

@@ -236,6 +236,14 @@ stub_tools() {
     real_go=$(command -v go)
     mkdir -p "$t/bin" "$t/scripts"
     : >"$t/calls.log"
+    # Mirror real repo .gitignore so test harness stand-ins never appear as
+    # untracked unmapped files to scripts/pre-pr's fail-closed classifier.
+    cat >>"$t/.git/info/exclude" <<'EOF'
+/bin/
+/calls.log
+/outpost
+/scripts/check-new-tests
+EOF
 
     cat >"$t/bin/make" <<EOF
 #!/usr/bin/env bash
@@ -392,11 +400,16 @@ test_go_changes_and_direct_reverse_deps() {
     assert_contains "$go_line" "./internal/leaf"
     assert_not_contains "$go_line" "./internal/mid"
 
-    # Changing go.mod warns clearly that third-party dependency graphs are not expanded.
+    # Changing go.mod fails closed to full coverage and warns clearly.
     git reset -q --hard main
     printf '\n// bump\n' >>go.mod
     out=$("$script" --list main 2>&1)
     assert_contains "$out" "WARNING: go.mod/go.sum changed"
+    assert_contains "$(plan_line "$out" "go-test")" "./internal/unrelated"
+    assert_contains "$(plan_line "$out" "go-app")" "./internal/app"
+    assert_contains "$(plan_line "$out" "e2e")" "npm --prefix web run test:e2e (all specs)"
+    assert_contains "$(plan_line "$out" "mobile")" "make ci-mobile-checks"
+    assert_contains "$(plan_line "$out" "drive")" "make ci-drive-checks"
 }
 
 test_test_only_reverse_deps() {
@@ -416,20 +429,23 @@ test_test_only_reverse_deps() {
 
 test_migrations_include_internal_db_tree() {
     new_repo
-    # Untracked migration file selects ./internal/db/... without fanning out to unrelated packages.
+    # Untracked migration file fails closed to full Go + full E2E coverage while
+    # keeping ./internal/db/... deduplicated for the internal/db tree.
     printf 'CREATE TABLE t2 (id INT);\n' >internal/db/migrations/00002_second.sql
 
-    local out go_line e2e_line
+    local out go_line app_line e2e_line
     out=$("$script" --list main 2>&1)
     go_line=$(plan_line "$out" "go-test")
+    app_line=$(plan_line "$out" "go-app")
     e2e_line=$(plan_line "$out" "e2e")
     assert_contains "$go_line" "./internal/db/..."
     assert_not_contains "$go_line" "./internal/db/dbtest"
-    assert_not_contains "$go_line" "./internal/unrelated"
-    assert_contains "$e2e_line" "(skip: no affected E2E specs)"
+    assert_contains "$go_line" "./internal/unrelated"
+    assert_contains "$app_line" "./internal/app"
+    assert_contains "$e2e_line" "npm --prefix web run test:e2e (all specs)"
 
     # Committed migration + internal/db/db.go deduplicates ./internal/db/* into ./internal/db/...
-    # while still selecting direct reverse-dependents outside internal/db/.
+    # while keeping full Go + E2E coverage.
     mkdir -p internal/dbuser
     cat >internal/dbuser/user.go <<'EOF'
 package dbuser
@@ -450,8 +466,10 @@ EOF
     go_line=$(plan_line "$out" "go-test")
     assert_contains "$go_line" "./internal/db/..."
     assert_contains "$go_line" "./internal/dbuser"
+    assert_contains "$go_line" "./internal/unrelated"
     assert_not_contains "$go_line" "./internal/db/dbtest"
     assert_not_contains "$go_line" "./internal/db/other"
+    assert_contains "$(plan_line "$out" "e2e")" "npm --prefix web run test:e2e (all specs)"
 }
 
 test_8ac37dd5_replay_contacts_selects_drafts() {
@@ -708,16 +726,17 @@ test_pillar_mappings_and_unknown_dir_warning() {
     assert_contains "$e2e_line" "e2e/ui-kit.e2e.ts"
     git checkout -q -- web/vite.config.ts
 
-    # Unknown web/src/<dir>/ -> fallback set + clear WARNING.
+    # Unknown web/src/<dir>/ -> fail closed to full coverage + clear WARNING.
     mkdir -p web/src/mystery
     printf 'export const m = 1;\n' >web/src/mystery/page.tsx
     out=$("$script" --list main 2>&1)
     e2e_line=$(plan_line "$out" "e2e")
     assert_contains "$out" "WARNING: unmapped web/src/mystery/ directory"
-    assert_contains "$e2e_line" "e2e/drafts.e2e.ts"
-    assert_contains "$e2e_line" "e2e/ui-kit.e2e.ts"
-    assert_contains "$e2e_line" "e2e/shortcuts.e2e.ts"
-    assert_contains "$e2e_line" "e2e/notifications.e2e.ts"
+    assert_contains "$e2e_line" "npm --prefix web run test:e2e (all specs)"
+    assert_contains "$(plan_line "$out" "go-test")" "./internal/unrelated"
+    assert_contains "$(plan_line "$out" "go-app")" "./internal/app"
+    assert_contains "$(plan_line "$out" "mobile")" "make ci-mobile-checks"
+    assert_contains "$(plan_line "$out" "drive")" "make ci-drive-checks"
 }
 
 test_e2e_harness_and_package_json_select_all() {
@@ -1081,16 +1100,88 @@ test_packages_and_mobile_mappings() {
     assert_not_contains "$out" "WARNING:"
     rm -f mobile/src/app.tsx
 
-    # Unknown packages/<pkg>/* falls back to cross-pillar + shared web E2E + mobile checks and warns.
+    # Unknown packages/<pkg>/* fails closed to full coverage and warns.
     mkdir -p packages/future-pkg/src
     printf 'export const future = 1;\n' >packages/future-pkg/src/index.ts
     out=$("$script" --list main 2>&1)
     e2e_line=$(plan_line "$out" "e2e")
     mobile_line=$(plan_line "$out" "mobile")
     assert_contains "$out" "WARNING: unmapped packages/future-pkg/ directory"
-    assert_contains "$e2e_line" "e2e/drafts.e2e.ts"
-    assert_contains "$e2e_line" "e2e/ui-kit.e2e.ts"
+    assert_contains "$e2e_line" "npm --prefix web run test:e2e (all specs)"
+    assert_contains "$(plan_line "$out" "go-test")" "./internal/unrelated"
+    assert_contains "$(plan_line "$out" "go-app")" "./internal/app"
     assert_contains "$mobile_line" "make ci-mobile-checks"
+    assert_contains "$(plan_line "$out" "drive")" "make ci-drive-checks"
+}
+
+test_unmapped_and_shared_plumbing_fail_closed() {
+    new_repo
+    local out go_line app_line e2e_line mobile_line drive_line
+
+    # 1. Brand-new unmapped top-level file -> fail closed to full coverage + warning.
+    mkdir -p foo
+    printf 'hello\n' >foo/bar.txt
+    out=$("$script" --list main 2>&1)
+    go_line=$(plan_line "$out" "go-test")
+    app_line=$(plan_line "$out" "go-app")
+    e2e_line=$(plan_line "$out" "e2e")
+    mobile_line=$(plan_line "$out" "mobile")
+    drive_line=$(plan_line "$out" "drive")
+    assert_contains "$out" "WARNING: unmapped path 'foo/bar.txt'"
+    assert_contains "$go_line" "./internal/leaf"
+    assert_contains "$go_line" "./internal/unrelated"
+    assert_contains "$app_line" "./internal/app"
+    assert_contains "$e2e_line" "npm --prefix web run test:e2e (all specs)"
+    assert_contains "$mobile_line" "make ci-mobile-checks"
+    assert_contains "$drive_line" "make ci-drive-checks"
+    rm -rf foo
+
+    # 2. Workflow, Makefile, .node-version, api/openapi.json, go.sum -> fail closed to full coverage.
+    local full_path
+    for full_path in \
+        ".github/workflows/ci.yml" \
+        "Makefile" \
+        ".node-version" \
+        "api/openapi.json" \
+        "go.sum" \
+        "web/src/newfeature/x.ts"; do
+        mkdir -p "$(dirname -- "$full_path")"
+        printf 'change %s\n' "$full_path" >"$full_path"
+        out=$("$script" --list main 2>&1)
+        assert_contains "$(plan_line "$out" "go-test")" "./internal/unrelated"
+        assert_contains "$(plan_line "$out" "go-app")" "./internal/app"
+        assert_contains "$(plan_line "$out" "e2e")" "npm --prefix web run test:e2e (all specs)"
+        assert_contains "$(plan_line "$out" "mobile")" "make ci-mobile-checks"
+        assert_contains "$(plan_line "$out" "drive")" "make ci-drive-checks"
+        git clean -fdq
+    done
+
+    # 3. Shared Go plumbing (internal/auth, internal/httpapi, internal/sync, internal/config)
+    #    fails closed to full Go + full E2E + mobile integration + drive.
+    local plumbing_file
+    for plumbing_file in \
+        "internal/auth/auth.go" \
+        "internal/httpapi/api.go" \
+        "internal/sync/sync.go" \
+        "internal/config/config.go"; do
+        mkdir -p "$(dirname -- "$plumbing_file")"
+        printf 'package x\n' >"$plumbing_file"
+        out=$("$script" --list main 2>&1)
+        assert_contains "$(plan_line "$out" "go-test")" "./internal/unrelated"
+        assert_contains "$(plan_line "$out" "go-app")" "./internal/app"
+        assert_contains "$(plan_line "$out" "e2e")" "npm --prefix web run test:e2e (all specs)"
+        assert_contains "$(plan_line "$out" "drive")" "make ci-drive-checks"
+        git clean -fdq
+    done
+
+    # 4. Direct edit to a known web/e2e/*.e2e.ts spec selects that spec without warning or full expansion.
+    printf '// tweak\n' >>web/e2e/contacts.e2e.ts
+    out=$("$script" --list main 2>&1)
+    assert_not_contains "$out" "WARNING:"
+    assert_contains "$(plan_line "$out" "e2e")" "e2e/contacts.e2e.ts"
+    assert_not_contains "$(plan_line "$out" "e2e")" "(all specs)"
+    assert_contains "$(plan_line "$out" "go-test")" "(skip: no affected Go packages)"
+    git checkout -q -- web/e2e/contacts.e2e.ts
 }
 
 test_mobile_integration_selection_and_binary_reuse() {
@@ -1321,6 +1412,7 @@ run test_ancestor_warning
 run test_execution_reuses_binary_and_runs_all_steps_on_failure
 run test_usage_unknown_ref_and_subdirectory
 run test_packages_and_mobile_mappings
+run test_unmapped_and_shared_plumbing_fail_closed
 run test_mobile_integration_selection_and_binary_reuse
 run test_drive_selection_and_execution
 run test_mobile_swift_selection_and_execution

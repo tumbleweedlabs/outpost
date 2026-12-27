@@ -17,12 +17,14 @@ usage() {
     cat >&2 <<'EOF'
 Usage:
   scripts/go-test-shard [--list] [--weights <file>] <package> <index>/<total> [go test flags...]
-  scripts/go-test-shard --packages [--list] [--weights <file>] [--exclude <suffix>]... <index>/<total> [go test flags...]
+  scripts/go-test-shard --packages [--list] [--weights <file>] [--exclude <suffix>]... [--only-packages <csv>] <index>/<total> [go test flags...]
 
 Runs slice <index> of <total> of <package>'s tests:
   go test [flags] -run '^(TestA|TestB)$' <package>
 Or with --packages, runs slice <index> of <total> of the module's packages
-(optionally excluding one package per --exclude <suffix>).
+(optionally excluding one package per --exclude <suffix>, and optionally
+restricting to a comma-separated list of package import paths or relative
+./path entries via --only-packages).
 <index> counts from 1. --list prints the slice's test or package names and exits.
 --weights <file> reads tab/whitespace-separated "<name> <seconds>" rows (ignoring
 blank lines and '#' comments) and assigns measured items longest-first, dealing
@@ -37,6 +39,8 @@ packages_mode=0
 list=0
 weights_file=""
 excludes=()
+only_packages=""
+only_packages_set=0
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --packages)
@@ -65,6 +69,17 @@ while [[ $# -gt 0 ]]; do
             excludes+=("${1#--exclude=}")
             shift
             ;;
+        --only-packages)
+            [[ $# -ge 2 ]] || usage
+            only_packages=$2
+            only_packages_set=1
+            shift 2
+            ;;
+        --only-packages=*)
+            only_packages=${1#--only-packages=}
+            only_packages_set=1
+            shift
+            ;;
         --)
             shift
             break
@@ -84,6 +99,7 @@ if ((packages_mode)); then
     shift 1
 else
     ((${#excludes[@]} == 0)) || die "--exclude is only valid with --packages"
+    ((!only_packages_set)) || die "--only-packages is only valid with --packages"
     [[ $# -ge 2 ]] || usage
     readonly pkg=$1 shard=$2
     shift 2
@@ -185,6 +201,50 @@ if ((packages_mode)); then
         done
     fi
     [[ -n $all_pkgs ]] || die "no packages left to slice"
+    if ((only_packages_set)) && [[ -n $only_packages ]]; then
+        mod_path=$(go list -m) || die "could not determine Go module path"
+        command -v python3 >/dev/null 2>&1 || die "python3 is required when using --only-packages"
+        all_pkgs=$(python3 -I -c '
+import re
+import sys
+
+mod_path = sys.argv[1].rstrip("/")
+raw_only = sys.argv[2]
+available = {line for line in sys.stdin.read().splitlines() if line}
+safe_re = re.compile(r"^[A-Za-z0-9._/@-]+$")
+
+requested = []
+seen = set()
+for token in raw_only.replace("\n", ",").split(","):
+    tok = token.strip()
+    if not tok:
+        continue
+    if not safe_re.fullmatch(tok):
+        sys.stderr.write(f"go-test-shard: invalid package path in --only-packages: {tok!r}\n")
+        sys.exit(1)
+    if tok == ".":
+        norm = mod_path
+    elif tok.startswith("./"):
+        suffix = tok[2:].rstrip("/")
+        norm = f"{mod_path}/{suffix}" if suffix else mod_path
+    else:
+        norm = tok.rstrip("/")
+    if norm not in available:
+        sys.stderr.write(f"go-test-shard: package in --only-packages not found among sliceable packages: {tok!r}\n")
+        sys.exit(1)
+    if norm not in seen:
+        seen.add(norm)
+        requested.append(norm)
+
+if not requested:
+    sys.stderr.write("go-test-shard: --only-packages produced an empty package list\n")
+    sys.exit(1)
+
+requested.sort(key=lambda s: s.encode("utf-8"))
+for item in requested:
+    sys.stdout.write(item + "\n")
+' "$mod_path" "$only_packages" <<<"$all_pkgs") || exit 1
+    fi
     picked=$(select_slice "$all_pkgs")
     [[ -n $picked ]] || die "package slice $shard is empty: module has fewer than $total packages"
     if ((list)); then
