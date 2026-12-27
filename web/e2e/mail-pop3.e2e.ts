@@ -1,7 +1,8 @@
 import { DatabaseSync } from 'node:sqlite';
 import { join } from 'node:path';
 import type { components } from '../src/api/schema';
-import { admin, expect, post, setPreferences, test } from './instance';
+import { admin, expect, post, test } from './instance';
+import { setAppearanceInPage } from './surface-helpers';
 
 test.use({ preSeedAdmin: true });
 
@@ -202,8 +203,7 @@ test('shows POP3 Trash/Spam warning at >=75%, escalates at >=100% without blocki
   const bgByMode = new Map<string, string>();
   for (const surface of ['inset', 'hybrid', 'flat'] as const) {
     for (const mode of ['light', 'dark'] as const) {
-      await setPreferences(context, origin, { surface, mode });
-      await page.reload();
+      await setAppearanceInPage(page, { surface, mode });
       await expect(html).toHaveAttribute('data-surface', surface);
       await expect(html).toHaveAttribute('data-mode', mode);
       await expect(banner).toBeVisible();

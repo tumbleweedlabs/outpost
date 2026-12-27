@@ -410,11 +410,28 @@ while IFS= read -r file; do
         web/e2e/s3-fixture.ts)
             add_e2e_patterns 'admin-users.e2e.ts' 'storage.e2e.ts'
             ;;
-        web/e2e/surface-manifest/*) add_e2e_patterns 'settings.e2e.ts' ;;
+        web/e2e/surface-manifest/*)
+            add_e2e_patterns 'settings.e2e.ts' 'settings-phone-surfaces-*.e2e.ts'
+            ;;
+        web/e2e/surface-helpers.ts)
+            add_e2e_patterns \
+                'settings.e2e.ts' \
+                'settings-phone-surfaces-*.e2e.ts' \
+                'calendar.e2e.ts' \
+                'drive-swipe.e2e.ts' \
+                'mail-invitations.e2e.ts' \
+                'mail-pop3.e2e.ts' \
+                'mail-swipe.e2e.ts' \
+                'notes-editor-width.e2e.ts' \
+                'notes-pinned.e2e.ts' \
+                'notes-swipe.e2e.ts' \
+                'preview-swipe.e2e.ts' \
+                'tasks-swipe.e2e.ts'
+            ;;
         web/vite.config.ts | web/index.html | web/tsconfig.json | web/public/*)
             has_web_cross_pillar=1
             add_shared_fallback_e2e
-            add_e2e_patterns 'settings.e2e.ts'
+            add_e2e_patterns 'settings.e2e.ts' 'settings-phone-surfaces-*.e2e.ts'
             ;;
         web/src/*)
             has_web_cross_pillar=1
@@ -423,7 +440,7 @@ while IFS= read -r file; do
                 # Top-level file under web/src/ (e.g. main.tsx, styles.css).
                 add_shared_fallback_e2e
                 if [[ $rest == "styles.css" ]]; then
-                    add_e2e_patterns 'settings.e2e.ts'
+                    add_e2e_patterns 'settings.e2e.ts' 'settings-phone-surfaces-*.e2e.ts'
                 fi
             else
                 area=${rest%%/*}
@@ -454,7 +471,7 @@ while IFS= read -r file; do
                         add_e2e_patterns 'account.e2e.ts' 'settings.e2e.ts' 'profile.e2e.ts' 'security.e2e.ts' 'password-fields.e2e.ts' 'master-key-download.e2e.ts'
                         ;;
                     settings)
-                        add_e2e_patterns 'account.e2e.ts' 'settings.e2e.ts' 'profile.e2e.ts' 'security.e2e.ts' 'password-fields.e2e.ts' 'master-key-download.e2e.ts'
+                        add_e2e_patterns 'account.e2e.ts' 'settings.e2e.ts' 'settings-phone-surfaces-settings.e2e.ts' 'profile.e2e.ts' 'security.e2e.ts' 'password-fields.e2e.ts' 'master-key-download.e2e.ts'
                         case "$subpath" in
                             mail*) add_e2e_patterns 'mail*.e2e.ts' ;;
                             storage*) add_e2e_patterns 'storage.e2e.ts' ;;
@@ -486,7 +503,7 @@ while IFS= read -r file; do
                         ;;
                     appearance)
                         add_shared_fallback_e2e
-                        add_e2e_patterns 'settings.e2e.ts'
+                        add_e2e_patterns 'settings.e2e.ts' 'settings-phone-surfaces-*.e2e.ts'
                         if [[ $subpath == "palettes.css" || $subpath == "theme.ts" ]]; then
                             mobile_selected=1
                         fi

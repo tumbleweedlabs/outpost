@@ -2,6 +2,7 @@ import { mkdir, utimes, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { components } from '../src/api/schema';
 import { admin, expect, post, setPreferences, test } from './instance';
+import { setAppearanceInPage } from './surface-helpers';
 
 test.describe('Pinned Notes view', () => {
   test.use({ driveSeed: admin });
@@ -80,8 +81,7 @@ test.describe('Pinned Notes view', () => {
     // Return to Pinned and verify all three Surface styles render cleanly.
     await pinnedNav.click();
     for (const surface of ['inset', 'hybrid', 'flat'] as const) {
-      await setPreferences(context, origin, { surface });
-      await page.reload();
+      await setAppearanceInPage(page, { surface });
       await expect(page.locator('html')).toHaveAttribute('data-surface', surface);
       await expect(heading).toHaveText('Pinned');
       await expect(pinnedNav).toHaveAttribute('aria-current', 'true');

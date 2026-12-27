@@ -1,237 +1,15 @@
 import { readdir, utimes, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import type { BrowserContext, Page } from '@playwright/test';
-import { admin, connectLocalBridgeMailAccount, expect, openUserMenu, pickTime, post, regularUser, searchableMultiPagePDF, setPreferences, test, visibleApp, type FakeMailServer } from './instance';
-import {
-  phoneLandmarksForRow, phoneRowProblems, surfaceRowProblems, surfaceStyles, surfaceWalks,
-  type LandmarkReadings, type PhoneLandmarkReading, type PhoneLandmarkReadings, type SurfaceRow, type SurfaceSeed, type SurfaceStyle,
-} from './surface-manifest';
+import type { Page } from '@playwright/test';
+import { admin, connectLocalBridgeMailAccount, expect, openUserMenu, pickTime, post, searchableMultiPagePDF, setPreferences, test, visibleApp } from './instance';
+import { readInEverySurfaceStyle, seedSurfaceRecords, setAppearanceInPage, setSurfaceInPage, turnMotionOff, walkSurfaceRows } from './surface-helpers';
+import { surfaceStyles, surfaceWalks, type SurfaceStyle } from './surface-manifest';
 
+test.describe.configure({ mode: 'parallel' });
 test.use({ preSeedAdmin: true });
 
 const sections = (page: Page) => page.getByRole('navigation', { name: 'User Settings sections' });
-
-/*
- * Surface walk helpers. The Surface scenarios below use them, and a scenario
- * for another kind of landmark can too: turn motion off once, open a screen,
- * then read any selector in all three Surface styles.
- */
-
-/** Stops transitions and animations for every page load, so a style read right after a switch is the final one. */
-async function turnMotionOff(page: Page) {
-  await page.emulateMedia({ reducedMotion: 'reduce' });
-  await page.addInitScript(() => {
-    const sheet = new CSSStyleSheet();
-    sheet.replaceSync('*, *::before, *::after { transition: none !important; animation: none !important; }');
-    document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet];
-  });
-}
-
-/** Switches the Surface style in the open page, without saving it. */
-async function setSurfaceInPage(page: Page, style: SurfaceStyle) {
-  await page.evaluate((next) => { document.documentElement.dataset.surface = next; }, style);
-}
-
-/**
- * Reads how the first element matching each selector is drawn in each Surface
- * style: its margins, corners, shadow, borders and background. It switches the
- * style and reads in one step, then puts the page's own style back.
- */
-async function readInEverySurfaceStyle<Key extends string>(page: Page, selectors: Record<Key, string>): Promise<Record<Key, LandmarkReadings>> {
-  const active = visibleApp(page);
-  for (const selector of Object.values<string>(selectors)) {
-    await expect(active.locator(selector).first(), `${selector} on ${new URL(page.url()).pathname}`).toBeVisible();
-  }
-  return page.evaluate(([wanted, styles]) => {
-    const root = document.documentElement;
-    const saved = root.dataset.surface;
-    const activeSlot = document.querySelector('[data-activity-state="visible"]');
-    const queryVisible = (selector: string): Element => {
-      const scoped = activeSlot?.querySelector(selector);
-      if (scoped) return scoped;
-      const fallback = Array.from(document.querySelectorAll(selector)).find((el) => !el.closest('[data-activity-state="hidden"]'));
-      if (!fallback) throw new Error(`Visible landmark not found for selector: ${selector}`);
-      return fallback;
-    };
-    const read = (selector: string) => {
-      const style = getComputedStyle(queryVisible(selector));
-      const sides = ['top', 'right', 'bottom', 'left'].map((side) => {
-        const width = style.getPropertyValue(`border-${side}-width`);
-        const line = style.getPropertyValue(`border-${side}-style`);
-        // A border that is not drawn has no colour worth comparing.
-        const drawn = parseFloat(width) > 0 && line !== 'none' && line !== 'hidden';
-        return drawn ? [width, line, style.getPropertyValue(`border-${side}-color`)].join(' ') : 'none';
-      });
-      return JSON.stringify({
-        margin: style.margin, radius: style.borderRadius, shadow: style.boxShadow, border: sides,
-        background: style.backgroundColor, image: style.backgroundImage,
-      });
-    };
-    const readings: Record<string, Record<string, string>> = {};
-    for (const key of Object.keys(wanted)) readings[key] = {};
-    for (const next of styles) {
-      root.dataset.surface = next;
-      for (const [key, selector] of Object.entries(wanted)) readings[key]![next] = read(selector);
-    }
-    if (saved === undefined) delete root.dataset.surface;
-    else root.dataset.surface = saved;
-    return readings;
-  }, [selectors as Record<string, string>, [...surfaceStyles]] as [Record<string, string>, string[]]) as Promise<Record<Key, LandmarkReadings>>;
-}
-
-/** Creates the records the rows ask for and returns each one's ID. */
-async function seedSurfaceRecords(rows: SurfaceRow[], { context, origin, fakeMail, dataDir }: {
-  context: BrowserContext; origin: string; fakeMail: FakeMailServer; dataDir: string;
-}) {
-  const create: Record<SurfaceSeed, () => Promise<string>> = {
-    mailAccount: async () => (await connectLocalBridgeMailAccount(context, origin, fakeMail)).id,
-    adminUser: async () => (await post<{ id: string }>(context, origin, '/admin/users', regularUser)).id,
-    task: async () => (await post<{ ref: string }>(context, origin, '/tasks', { title: 'Surface walk Task' })).ref,
-    note: async () => (await post<{ id: string }>(context, origin, '/notes', { name: 'Surface walk.md', content: 'Surface walk' })).id,
-    driveFolder: async () => (await post<{ id: string }>(context, origin, '/drive/items/folders', { name: 'Surface walk' })).id,
-    trashedDriveFolder: async () => {
-      const folder = await post<{ id: string }>(context, origin, '/drive/items/folders', { name: 'Surface walk trash' });
-      // Trashing answers with no body, which `post` cannot read.
-      const trashed = await context.request.post(origin + '/api/v1/drive/trash', { headers: { Origin: origin }, data: { item_ids: [folder.id] } });
-      await expect(trashed).toBeOK();
-      return folder.id;
-    },
-    // A calendar subscription, written straight to the database: the API only makes one by fetching a real feed.
-    syncConnection: async () => {
-      const calendar = await post<{ id: string }>(context, origin, '/calendars', { name: 'Surface walk feed' });
-      const id = 'syn_01ab7736-a7a2-7000-8000-000000000003';
-      const database = new DatabaseSync(join(dataDir, 'outpost.db'));
-      try {
-        database.exec('PRAGMA busy_timeout = 5000');
-        database.exec('BEGIN IMMEDIATE');
-        database.prepare(`INSERT INTO sync_connections (id, workspace_id, kind, state)
-          SELECT ?, workspace_id, 'ical_feed', 'ready' FROM calendars WHERE id = ?`).run(id, calendar.id);
-        database.prepare(`INSERT INTO calendar_subscriptions (connection_id, origin, source_cipher)
-          VALUES (?, 'https://calendar.example.test', '')`).run(id);
-        database.prepare('UPDATE calendars SET sync_connection_id = ?, read_only = TRUE, dav_exposed = FALSE WHERE id = ?').run(id, calendar.id);
-        database.exec('COMMIT');
-      } finally {
-        database.close();
-      }
-      return id;
-    },
-  };
-  const ids: Partial<Record<SurfaceSeed, string>> = {};
-  for (const row of rows) {
-    if (row.seed && !ids[row.seed]) ids[row.seed] = await create[row.seed]();
-  }
-  return ids;
-}
-
-/**
- * Opens every row at desktop width and checks that its landmarks tell the
- * three Surface styles apart.
- */
-async function walkSurfaceRows(page: Page, rows: SurfaceRow[], ids: Partial<Record<SurfaceSeed, string>>) {
-  await turnMotionOff(page);
-  const problems: string[] = [];
-  for (const row of rows) {
-    const path = row.route.replace(/\$\w+/, () => {
-      const id = row.seed && ids[row.seed];
-      if (!id) throw new Error(`${row.route} takes an ID but no record was seeded for it`);
-      return id;
-    });
-    await page.goto(path + (row.search ? '?' + row.search : ''));
-    if (row.ready) await expect(page.locator(row.ready).first(), `${row.ready} on ${row.route}`).toBeVisible();
-    const readings = await readInEverySurfaceStyle(page, { frame: row.frame.selector, container: row.container.selector });
-    problems.push(...surfaceRowProblems(row, readings));
-  }
-  expect(problems).toEqual([]);
-}
-
-/** Reads the computed style snapshot for one visible landmark selector on phone. */
-async function readPhoneLandmark(page: Page, selector: string): Promise<PhoneLandmarkReading> {
-  await expect(visibleApp(page).locator(selector).first(), `${selector} on ${new URL(page.url()).pathname}`).toBeVisible();
-  return page.evaluate((wanted) => {
-    const activeSlot = document.querySelector('[data-activity-state="visible"]');
-    const target = activeSlot?.querySelector(wanted)
-      ?? Array.from(document.querySelectorAll(wanted)).find((el) => !el.closest('[data-activity-state="hidden"]'));
-    if (!target) throw new Error(`Visible phone landmark not found for selector: ${wanted}`);
-    const style = getComputedStyle(target);
-    const sides = ['top', 'right', 'bottom', 'left'].map((side) => {
-      const width = style.getPropertyValue(`border-${side}-width`);
-      const line = style.getPropertyValue(`border-${side}-style`);
-      const drawn = parseFloat(width) > 0 && line !== 'none' && line !== 'hidden';
-      return drawn ? [width, line, style.getPropertyValue(`border-${side}-color`)].join(' ') : 'none';
-    });
-    return {
-      margin: style.margin,
-      radius: style.borderRadius,
-      shadow: style.boxShadow,
-      border: sides,
-      background: style.backgroundColor,
-      image: style.backgroundImage,
-    };
-  }, selector);
-}
-
-/**
- * Saves each of the three desktop Surface styles via API, reloads, confirms
- * `data-surface="phone"`, and walks every row in the group to assert identical
- * computed landmark styles across all three saved styles and phone-look
- * invariants (no card shadow, no inset margin, no frame radius).
- */
-async function walkPhoneSurfaceParity(
-  page: Page,
-  context: BrowserContext,
-  origin: string,
-  rows: SurfaceRow[],
-  ids: Partial<Record<SurfaceSeed, string>>,
-) {
-  await turnMotionOff(page);
-  const resolvedPath = (row: SurfaceRow) => {
-    const path = row.route.replace(/\$\w+/, () => {
-      const id = row.seed && ids[row.seed];
-      if (!id) throw new Error(`${row.route} takes an ID but no record was seeded for it`);
-      return id;
-    });
-    return path + (row.search ? '?' + row.search : '');
-  };
-
-  const collected = new Map<string, { frame: Partial<PhoneLandmarkReadings>; container: Partial<PhoneLandmarkReadings> }>();
-  for (const row of rows) {
-    const key = row.route + (row.search ? '?' + row.search : '');
-    collected.set(key, { frame: {}, container: {} });
-  }
-
-  const html = page.locator('html');
-  for (const style of surfaceStyles) {
-    await setPreferences(context, origin, { surface: style });
-    if (page.url() !== 'about:blank') {
-      await page.reload();
-      await expect(html).toHaveAttribute('data-surface', 'phone');
-    }
-    for (const row of rows) {
-      const key = row.route + (row.search ? '?' + row.search : '');
-      const landmarks = phoneLandmarksForRow(row);
-      await page.goto(resolvedPath(row));
-      if (row.ready) await expect(page.locator(row.ready).first(), `${row.ready} on ${row.route}`).toBeVisible();
-      await expect(html, `${key} under saved ${style}`).toHaveAttribute('data-surface', 'phone');
-      const entry = collected.get(key)!;
-      entry.frame[style] = await readPhoneLandmark(page, landmarks.frame.selector);
-      entry.container[style] = await readPhoneLandmark(page, landmarks.container.selector);
-    }
-  }
-
-  const problems: string[] = [];
-  for (const row of rows) {
-    const key = row.route + (row.search ? '?' + row.search : '');
-    const entry = collected.get(key)!;
-    problems.push(
-      ...phoneRowProblems(row, {
-        frame: entry.frame as PhoneLandmarkReadings,
-        container: entry.container as PhoneLandmarkReadings,
-      }),
-    );
-  }
-  expect(problems).toEqual([]);
-}
 
 test.describe('Settings at desktop size', () => {
   test.use({ viewport: { width: 1440, height: 900 } });
@@ -280,16 +58,24 @@ test.describe('Settings at desktop size', () => {
     await page.goto('/settings/security/activity');
     await expect(page.getByTestId('security-activity')).toBeVisible();
     await expect(nav.getByRole('link', { name: 'Sign-in & security' })).toHaveAttribute('aria-current', 'page');
-    for (const [path, heading] of [
-      ['/settings/storage', 'Storage'], ['/settings/mail', 'Mail'], ['/settings/calendar', 'Calendar'], ['/settings/tasks', 'Tasks'], ['/settings/notes', 'Notes'],
-      ['/settings/date-time', 'Date & time'], ['/settings/notifications', 'Notifications'], ['/settings/security', 'Sign-in & security'], ['/settings/connected-apps', 'Connected apps'], ['/settings/shortcuts', 'Keyboard shortcuts'],
+    for (const [linkName, path, heading] of [
+      ['Storage', '/settings/storage', 'Storage'],
+      ['Mail', '/settings/mail', 'Mail'],
+      ['Calendar', '/settings/calendar', 'Calendar'],
+      ['Tasks', '/settings/tasks', 'Tasks'],
+      ['Notes', '/settings/notes', 'Notes'],
+      ['Date & time', '/settings/date-time', 'Date & time'],
+      ['Notifications', '/settings/notifications', 'Notifications'],
+      ['Sign-in & security', '/settings/security', 'Sign-in & security'],
+      ['Keyboard shortcuts', '/settings/shortcuts', 'Keyboard shortcuts'],
+      ['Connected apps', '/settings/connected-apps', 'Connected apps'],
     ] as const) {
-      await page.goto(path);
+      await nav.getByRole('link', { name: linkName, exact: true }).click();
+      await expect(page).toHaveURL(origin + path);
       await expect(page.getByRole('heading', { level: 1, name: heading, exact: true })).toBeVisible();
     }
 
     // Connected apps renders cleanly across desktop (all 3 Surface styles) and phone (single phone look), in Light/Dark modes.
-    await page.goto('/settings/connected-apps');
     await expect(page.getByRole('region', { name: 'App passwords' })).toBeVisible();
     await page.setViewportSize({ width: 1440, height: 900 });
     for (const surface of ['inset', 'hybrid', 'flat'] as const) {
@@ -1092,15 +878,10 @@ test.describe('Settings at desktop size', () => {
     // Renders cleanly without horizontal overflow across all 3 Surface styles and Light/Dark modes.
     for (const surface of ['inset', 'hybrid', 'flat'] as const) {
       for (const mode of ['light', 'dark'] as const) {
-        const res = await context.request.patch(origin + '/api/v1/me/preferences', {
-          headers: { Origin: origin },
-          data: { surface, mode },
-        });
-        expect(res.ok()).toBe(true);
-        await page.reload();
+        await setAppearanceInPage(page, { surface, mode });
         await expect(page.getByTestId('date-time-preview')).toBeVisible();
         const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
-        expect(overflow).toBeLessThanOrEqual(1);
+        expect(overflow, `/settings/date-time ${surface}/${mode} overflow`).toBeLessThanOrEqual(1);
       }
     }
   });
@@ -1799,46 +1580,6 @@ test.describe('Settings at phone size', () => {
     await expect(html).toHaveAttribute('data-surface', 'flat');
     await expect(phoneNote).toHaveCount(0);
     await expect(surfaceFieldset.getByRole('radio', { name: /Flat Architectural/ })).toBeChecked();
-  });
-
-  test('every App ignores saved Surface style and obeys phone-look invariants upright (390×800)', async ({ page, context, origin, fakeMail, dataDir }) => {
-    await post(context, origin, '/auth/setup', admin);
-    const ids = await seedSurfaceRecords(surfaceWalks.apps, { context, origin, fakeMail, dataDir });
-    await walkPhoneSurfaceParity(page, context, origin, surfaceWalks.apps, ids);
-  });
-
-  test('every User Settings section ignores saved Surface style and obeys phone-look invariants upright (390×800)', async ({ page, context, origin, fakeMail, dataDir }) => {
-    await post(context, origin, '/auth/setup', admin);
-    const ids = await seedSurfaceRecords(surfaceWalks.settings, { context, origin, fakeMail, dataDir });
-    await walkPhoneSurfaceParity(page, context, origin, surfaceWalks.settings, ids);
-  });
-
-  test('every Admin page ignores saved Surface style and obeys phone-look invariants upright (390×800)', async ({ page, context, origin, fakeMail, dataDir }) => {
-    await post(context, origin, '/auth/setup', admin);
-    const ids = await seedSurfaceRecords(surfaceWalks.admin, { context, origin, fakeMail, dataDir });
-    await walkPhoneSurfaceParity(page, context, origin, surfaceWalks.admin, ids);
-  });
-});
-
-test.describe('Phone Surface parity sideways (844×390 touch)', () => {
-  test.use({ viewport: { width: 844, height: 390 }, hasTouch: true });
-
-  test('every App ignores saved Surface style and obeys phone-look invariants sideways (844×390)', async ({ page, context, origin, fakeMail, dataDir }) => {
-    await post(context, origin, '/auth/setup', admin);
-    const ids = await seedSurfaceRecords(surfaceWalks.apps, { context, origin, fakeMail, dataDir });
-    await walkPhoneSurfaceParity(page, context, origin, surfaceWalks.apps, ids);
-  });
-
-  test('every User Settings section ignores saved Surface style and obeys phone-look invariants sideways (844×390)', async ({ page, context, origin, fakeMail, dataDir }) => {
-    await post(context, origin, '/auth/setup', admin);
-    const ids = await seedSurfaceRecords(surfaceWalks.settings, { context, origin, fakeMail, dataDir });
-    await walkPhoneSurfaceParity(page, context, origin, surfaceWalks.settings, ids);
-  });
-
-  test('every Admin page ignores saved Surface style and obeys phone-look invariants sideways (844×390)', async ({ page, context, origin, fakeMail, dataDir }) => {
-    await post(context, origin, '/auth/setup', admin);
-    const ids = await seedSurfaceRecords(surfaceWalks.admin, { context, origin, fakeMail, dataDir });
-    await walkPhoneSurfaceParity(page, context, origin, surfaceWalks.admin, ids);
   });
 });
 

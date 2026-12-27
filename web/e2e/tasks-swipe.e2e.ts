@@ -1,4 +1,5 @@
 import { admin, expect, expectOpaqueBackground, post, setPreferences, test, touchSwipe, waitForBox } from './instance';
+import { setAppearanceInPage } from './surface-helpers';
 
 test.describe.configure({ mode: 'parallel' });
 test.use({ preSeedAdmin: true });
@@ -333,16 +334,14 @@ test.describe('Touch tablet (1024x768) Tasks + Workbench swipes, Surface styles,
     await page.keyboard.press('Escape');
     await expect(row).toHaveAttribute('data-swipe-enabled', 'true');
 
-    // Verify default & selected row opaque foreground across all 6 Surface × Theme combinations.
+    // Single-select the row so `[data-selected="true"]` is active while swipes remain enabled,
+    // and verify opaque foreground across all 6 Surface × Theme combinations.
+    await row.click();
+    await expect(row).toHaveAttribute('data-selected', 'true');
     for (const { surface, mode } of ALL_SURFACE_MODES) {
-      await setPreferences(context, origin, { surface, mode });
-      await page.reload();
-      await expect.poll(() => page.evaluate(() => document.documentElement.dataset.surface)).toBe(surface);
+      await setAppearanceInPage(page, { surface, mode });
+      await expect(page.locator('html')).toHaveAttribute('data-surface', surface);
       await expect(row).toBeVisible();
-
-      // Single-select the row so `[data-selected="true"]` is active while swipes remain enabled.
-      await row.click();
-      await expect(row).toHaveAttribute('data-selected', 'true');
 
       const rowBox = await waitForBox(row);
       await touchSwipe(page, row, { startX: rowBox.x + rowBox.width - 40, dx: -110 });
@@ -491,9 +490,8 @@ test.describe('Touch tablet (1024x768) Tasks + Workbench swipes, Surface styles,
     await page.keyboard.press('Escape');
 
     for (const { surface, mode } of ALL_SURFACE_MODES) {
-      await setPreferences(context, origin, { surface, mode });
-      await page.reload();
-      await page.getByTestId('workbench-toggle').click();
+      await setAppearanceInPage(page, { surface, mode });
+      await expect(page.locator('html')).toHaveAttribute('data-surface', surface);
       await expect(wbRow(wb1.ref)).toBeVisible();
       const box = await waitForBox(wbRow(wb1.ref));
       await touchSwipe(page, wbRow(wb1.ref), { startX: box.x + box.width - 40, dx: -110 });
@@ -512,8 +510,7 @@ test.describe('Touch tablet (1024x768) Tasks + Workbench swipes, Surface styles,
       { surface: 'hybrid', mode: 'dark' },
       { surface: 'flat', mode: 'light' },
     ] as const) {
-      await setPreferences(context, origin, { surface, mode });
-      await page.reload();
+      await setAppearanceInPage(page, { surface, mode });
       await expect(drawer).toHaveAttribute('data-docked', 'true');
       await expect(wbRow(wb1.ref)).toBeVisible();
       const box = await waitForBox(wbRow(wb1.ref));

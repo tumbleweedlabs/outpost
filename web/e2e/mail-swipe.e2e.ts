@@ -12,6 +12,7 @@ import {
   waitForBox,
   type FakeMailServer,
 } from './instance';
+import { setAppearanceInPage } from './surface-helpers';
 
 test.describe.configure({ mode: 'parallel' });
 test.use({ preSeedAdmin: true });
@@ -328,9 +329,8 @@ test.describe('touch tablet (1024x768) across Surface styles and themes', () => 
     ];
 
     for (const { surface, mode } of combinations) {
-      await setPreferences(context, origin, { surface, mode });
-      await page.reload();
-      await expect.poll(() => page.evaluate(() => document.documentElement.dataset.surface)).toBe(surface);
+      await setAppearanceInPage(page, { surface, mode });
+      await expect(page.locator('html')).toHaveAttribute('data-surface', surface);
       await expect(row1).toBeVisible();
       const rowBox = await waitForBox(row1);
       // Tablet 2-pane split list row is narrower than 380px -> caps at 2 buttons; wider -> 3 buttons.

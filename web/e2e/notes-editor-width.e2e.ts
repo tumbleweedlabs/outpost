@@ -2,6 +2,7 @@ import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { Locator } from '@playwright/test';
 import { admin, expect, post, setPreferences, test } from './instance';
+import { setAppearanceInPage } from './surface-helpers';
 
 const LONG_BODY =
   '# Width Check\n\n' +
@@ -147,8 +148,7 @@ test.describe('Notes editor width preference', () => {
 
     for (const surface of ['inset', 'hybrid', 'flat'] as const) {
       for (const mode of ['light', 'dark'] as const) {
-        await setPreferences(context, origin, { surface, mode, notes_editor_width: 'full' });
-        await page.reload();
+        await setAppearanceInPage(page, { surface, mode });
         await expect(page.locator('html')).toHaveAttribute('data-surface', surface);
         await expect(editorColumn).toHaveAttribute('data-editor-width', 'full');
         const box = await measureColumn(editorColumn);

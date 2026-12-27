@@ -198,7 +198,7 @@ EOF
         notes note-links note-templates
         tasks tasks-dialog tasks-waiting
         admin-users admin-settings
-        account settings profile security password-fields master-key-download
+        account settings settings-phone-surfaces-apps settings-phone-surfaces-settings settings-phone-surfaces-admin profile security password-fields master-key-download
         shares workbench notifications ui-kit shortcuts
     )
     local s
@@ -584,6 +584,7 @@ test_pillar_mappings_and_unknown_dir_warning() {
     out=$("$script" --list main 2>&1)
     e2e_line=$(plan_line "$out" "e2e")
     assert_contains "$e2e_line" "e2e/settings.e2e.ts"
+    assert_contains "$e2e_line" "e2e/settings-phone-surfaces-settings.e2e.ts"
     assert_contains "$e2e_line" "e2e/mail-rules.e2e.ts"
     assert_contains "$e2e_line" "e2e/mail-oauth.e2e.ts"
     rm -f web/src/settings/mail-rules.tsx
@@ -646,11 +647,14 @@ test_pillar_mappings_and_unknown_dir_warning() {
     assert_not_contains "$e2e_line" "e2e/ui-kit.e2e.ts"
     rm -f web/src/shortcuts/keys.ts
 
-    # appearance/ and top-level web/src/styles.css include settings.e2e.ts (Surface styles).
+    # appearance/ and top-level web/src/styles.css include settings.e2e.ts and split phone Surface specs.
     printf 'export const th = 1;\n' >web/src/appearance/theme.ts
     out=$("$script" --list main 2>&1)
     e2e_line=$(plan_line "$out" "e2e")
     assert_contains "$e2e_line" "e2e/settings.e2e.ts"
+    assert_contains "$e2e_line" "e2e/settings-phone-surfaces-apps.e2e.ts"
+    assert_contains "$e2e_line" "e2e/settings-phone-surfaces-settings.e2e.ts"
+    assert_contains "$e2e_line" "e2e/settings-phone-surfaces-admin.e2e.ts"
     assert_contains "$e2e_line" "e2e/ui-kit.e2e.ts"
     assert_not_contains "$out" "WARNING:"
     rm -f web/src/appearance/theme.ts
@@ -659,6 +663,9 @@ test_pillar_mappings_and_unknown_dir_warning() {
     out=$("$script" --list main 2>&1)
     e2e_line=$(plan_line "$out" "e2e")
     assert_contains "$e2e_line" "e2e/settings.e2e.ts"
+    assert_contains "$e2e_line" "e2e/settings-phone-surfaces-apps.e2e.ts"
+    assert_contains "$e2e_line" "e2e/settings-phone-surfaces-settings.e2e.ts"
+    assert_contains "$e2e_line" "e2e/settings-phone-surfaces-admin.e2e.ts"
     assert_contains "$e2e_line" "e2e/ui-kit.e2e.ts"
     assert_not_contains "$out" "WARNING:"
     git checkout -q -- web/src/styles.css
@@ -680,6 +687,9 @@ test_pillar_mappings_and_unknown_dir_warning() {
     e2e_line=$(plan_line "$out" "e2e")
     assert_contains "$e2e_line" "e2e/drafts.e2e.ts"
     assert_contains "$e2e_line" "e2e/settings.e2e.ts"
+    assert_contains "$e2e_line" "e2e/settings-phone-surfaces-apps.e2e.ts"
+    assert_contains "$e2e_line" "e2e/settings-phone-surfaces-settings.e2e.ts"
+    assert_contains "$e2e_line" "e2e/settings-phone-surfaces-admin.e2e.ts"
     assert_contains "$e2e_line" "e2e/ui-kit.e2e.ts"
     git checkout -q -- web/vite.config.ts
 
@@ -721,7 +731,7 @@ test_e2e_harness_and_package_json_select_all() {
     assert_contains "$e2e_line" "e2e/storage.e2e.ts"
     assert_not_contains "$e2e_line" "(all specs)"
 
-    # A Surface manifest file selects the Surface scenarios in settings.e2e.ts.
+    # A Surface manifest file selects the Surface scenarios in settings.e2e.ts and split phone Surface specs.
     git reset -q --hard main
     mkdir -p web/e2e/surface-manifest
     printf '// changed\n' >>web/e2e/surface-manifest/tasks.ts
@@ -729,6 +739,23 @@ test_e2e_harness_and_package_json_select_all() {
     out=$("$script" --list main 2>&1)
     e2e_line=$(plan_line "$out" "e2e")
     assert_contains "$e2e_line" "e2e/settings.e2e.ts"
+    assert_contains "$e2e_line" "e2e/settings-phone-surfaces-apps.e2e.ts"
+    assert_contains "$e2e_line" "e2e/settings-phone-surfaces-settings.e2e.ts"
+    assert_contains "$e2e_line" "e2e/settings-phone-surfaces-admin.e2e.ts"
+    assert_not_contains "$e2e_line" "(all specs)"
+
+    # Shared surface-helpers.ts selects the Surface specs and its importers without forcing full suite.
+    git reset -q --hard main
+    printf '// changed\n' >web/e2e/surface-helpers.ts
+    git add web/e2e/surface-helpers.ts
+    out=$("$script" --list main 2>&1)
+    e2e_line=$(plan_line "$out" "e2e")
+    assert_contains "$e2e_line" "e2e/settings.e2e.ts"
+    assert_contains "$e2e_line" "e2e/settings-phone-surfaces-apps.e2e.ts"
+    assert_contains "$e2e_line" "e2e/settings-phone-surfaces-settings.e2e.ts"
+    assert_contains "$e2e_line" "e2e/settings-phone-surfaces-admin.e2e.ts"
+    assert_contains "$e2e_line" "e2e/calendar.e2e.ts"
+    assert_contains "$e2e_line" "e2e/preview-swipe.e2e.ts"
     assert_not_contains "$e2e_line" "(all specs)"
 }
 

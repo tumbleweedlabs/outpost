@@ -3,6 +3,7 @@ import { DatabaseSync } from 'node:sqlite';
 import type { BrowserContext, Page } from '@playwright/test';
 import type { components } from '../src/api/schema';
 import { admin, connectLocalBridgeMailAccount, expect, pickDate, pickTime, post, recordWorkspaceChangeInDB, test, type FakeMailServer } from './instance';
+import { setAppearanceInPage } from './surface-helpers';
 
 test.use({ preSeedAdmin: true });
 
@@ -1175,16 +1176,10 @@ test('auto-applies verified updates, cancellations, and guest replies when enabl
   const html = page.locator('html');
   for (const surface of ['inset', 'hybrid', 'flat'] as const) {
     for (const mode of ['light', 'dark'] as const) {
-      const res = await context.request.patch(origin + '/api/v1/me/preferences', {
-        headers: { Origin: origin },
-        data: { surface, mode },
-      });
-      expect(res.ok()).toBe(true);
-      await page.reload();
+      await setAppearanceInPage(page, { surface, mode });
       await expect(html).toHaveAttribute('data-surface', surface);
       await expect(html).toHaveAttribute('data-mode', mode);
-      const checkedCard = await open(page, 'On verified update: Trail planning');
-      const badge = checkedCard.getByTestId('mail-invite-auto-applied');
+      const badge = autoUpdateCard.getByTestId('mail-invite-auto-applied');
       await expect(badge).toBeVisible();
       const metrics = await page.evaluate(() => {
         const cardEl = document.querySelector<HTMLElement>('[data-testid="mail-invite-card"]')!;
@@ -1535,35 +1530,32 @@ test('declines from Mail Invite Card into Calendar Trash, routes Undo through de
 
   // 7. Verify collapsed Edit RSVP and inline decline panel across Inset, Hybrid, Flat x Light/Dark and Phone.
   const html = page.locator('html');
+  await open(page, 'Invitation: Quarterly planning');
+  const readingPane = page.getByTestId('mail-reading-pane');
+  await expect(readingPane.getByRole('heading', { level: 2, name: 'Invitation: Quarterly planning' })).toBeVisible();
+  const expandAll = readingPane.getByRole('button', { name: 'Expand all' });
+  const checkedCard = readingPane
+    .getByTestId('mail-invite-card')
+    .filter({ has: page.getByTestId('mail-invite-rsvp-status') })
+    .first();
+  await expect
+    .poll(async () => {
+      if (await expandAll.isVisible()) {
+        await expandAll.click();
+      }
+      if (!(await checkedCard.isVisible())) return null;
+      return (await checkedCard.getByTestId('mail-invite-rsvp-status').textContent())?.trim() ?? null;
+    })
+    .toBe("You're going");
+  await checkedCard.getByTestId('mail-invite-edit-rsvp').click();
+  await checkedCard.getByRole('button', { name: 'Decline', exact: true }).click();
+  await expect(checkedCard.getByTestId('mail-invite-rsvp-decline-panel')).toBeVisible();
+
   for (const surface of ['inset', 'hybrid', 'flat'] as const) {
     for (const mode of ['light', 'dark'] as const) {
-      const res = await context.request.patch(`${origin}/api/v1/me/preferences`, {
-        headers: { Origin: origin },
-        data: { surface, mode },
-      });
-      expect(res.ok()).toBe(true);
-      await page.reload();
+      await setAppearanceInPage(page, { surface, mode });
       await expect(html).toHaveAttribute('data-surface', surface);
       await expect(html).toHaveAttribute('data-mode', mode);
-      await open(page, 'Invitation: Quarterly planning');
-      const readingPane = page.getByTestId('mail-reading-pane');
-      await expect(readingPane.getByRole('heading', { level: 2, name: 'Invitation: Quarterly planning' })).toBeVisible();
-      const expandAll = readingPane.getByRole('button', { name: 'Expand all' });
-      const checkedCard = readingPane
-        .getByTestId('mail-invite-card')
-        .filter({ has: page.getByTestId('mail-invite-rsvp-status') })
-        .first();
-      await expect
-        .poll(async () => {
-          if (await expandAll.isVisible()) {
-            await expandAll.click();
-          }
-          if (!(await checkedCard.isVisible())) return null;
-          return (await checkedCard.getByTestId('mail-invite-rsvp-status').textContent())?.trim() ?? null;
-        })
-        .toBe("You're going");
-      await checkedCard.getByTestId('mail-invite-edit-rsvp').click();
-      await checkedCard.getByRole('button', { name: 'Decline', exact: true }).click();
       await expect(checkedCard.getByTestId('mail-invite-rsvp-decline-panel')).toBeVisible();
       const metrics = await page.evaluate(() => {
         const panel = document.querySelector<HTMLElement>('[data-testid="mail-invite-rsvp-decline-panel"]')!;

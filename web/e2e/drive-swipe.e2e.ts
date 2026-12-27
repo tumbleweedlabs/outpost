@@ -1,6 +1,7 @@
 import { mkdir, utimes, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { admin, expect, expectOpaqueBackground, post, searchIn, setPreferences, test, touchSwipe, waitForBox } from './instance';
+import { setAppearanceInPage } from './surface-helpers';
 import type { components } from '../src/api/schema';
 
 test.describe.configure({ mode: 'parallel' });
@@ -289,9 +290,8 @@ test.describe('Drive touch tablet (1024x768) across Surface styles and themes', 
     ];
 
     for (const { surface, mode } of combinations) {
-      await setPreferences(context, origin, { surface, mode });
-      await page.reload();
-      await expect.poll(() => page.evaluate(() => document.documentElement.dataset.surface)).toBe(surface);
+      await setAppearanceInPage(page, { surface, mode });
+      await expect(page.locator('html')).toHaveAttribute('data-surface', surface);
       await expect(summaryRow).toBeVisible();
       const rowBox = await waitForBox(summaryRow);
       const movingCell = summaryRow.locator('> td:not(.swipeable-row-tray-cell)').first();
@@ -316,6 +316,10 @@ test.describe('Drive touch tablet (1024x768) across Surface styles and themes', 
       const selectedBudgetBox = await waitForBox(budgetRow);
       await page.touchscreen.tap(selectedBudgetBox.x + 80, selectedBudgetBox.y + selectedBudgetBox.height / 2);
       await expect(summaryRow).not.toHaveAttribute('data-swipe-open', /.*/);
+
+      // Select Budget so Summary starts unselected on the next Surface × mode iteration.
+      await budgetRow.locator('> td:not(.swipeable-row-tray-cell)').nth(2).click();
+      await expect(summaryRow).not.toHaveAttribute('data-selected', 'true');
     }
   });
 });
