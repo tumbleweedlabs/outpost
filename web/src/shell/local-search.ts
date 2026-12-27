@@ -1373,6 +1373,85 @@ interface NormalizedNoteCandidate {
   readonly searchText?: string;
 }
 
+function noteModifiedMs(iso?: string): number {
+  if (!iso) return -Infinity;
+  const parsed = Date.parse(iso);
+  return Number.isFinite(parsed) ? parsed : -Infinity;
+}
+
+interface RankedNoteCandidate extends NormalizedNoteCandidate {
+  sourceRank: number;
+}
+
+function mergeNoteById(
+  byId: Map<string, RankedNoteCandidate>,
+  incoming: RankedNoteCandidate,
+): void {
+  const prev = byId.get(incoming.id);
+  if (!prev) {
+    byId.set(incoming.id, incoming);
+    return;
+  }
+  const prevMs = noteModifiedMs(prev.modified_at);
+  const nextMs = noteModifiedMs(incoming.modified_at);
+  if (nextMs > prevMs) {
+    byId.set(incoming.id, {
+      ...incoming,
+      note_folder_id: incoming.note_folder_id || prev.note_folder_id,
+    });
+    return;
+  }
+  if (nextMs < prevMs) {
+    return;
+  }
+  // Same version (or both timestamps absent): merge richer body/preview/tags
+  // while letting the higher-priority source win on metadata.
+  const incomingWins = incoming.sourceRank >= prev.sourceRank;
+  const primary = incomingWins ? incoming : prev;
+  const secondary = incomingWins ? prev : incoming;
+  const content = primary.content || secondary.content;
+  const preview = primary.preview || secondary.preview;
+  const tags = primary.tags ?? secondary.tags;
+  const filledContentFromSecondary = !primary.content && Boolean(secondary.content);
+  byId.set(incoming.id, {
+    ...primary,
+    note_folder_id: primary.note_folder_id || secondary.note_folder_id,
+    content,
+    preview,
+    tags,
+    searchText: filledContentFromSecondary ? undefined : primary.searchText,
+    sourceRank: Math.max(prev.sourceRank, incoming.sourceRank),
+  });
+}
+
+function deduplicateNotesByPath(candidates: Iterable<RankedNoteCandidate>): RankedNoteCandidate[] {
+  const bestByPath = new Map<string, RankedNoteCandidate>();
+  const withoutPath: RankedNoteCandidate[] = [];
+  for (const candidate of candidates) {
+    if (!candidate.path) {
+      withoutPath.push(candidate);
+      continue;
+    }
+    const prev = bestByPath.get(candidate.path);
+    if (!prev) {
+      bestByPath.set(candidate.path, candidate);
+      continue;
+    }
+    const prevMs = noteModifiedMs(prev.modified_at);
+    const nextMs = noteModifiedMs(candidate.modified_at);
+    if (
+      nextMs > prevMs
+      || (nextMs === prevMs && (
+        candidate.sourceRank > prev.sourceRank
+        || (candidate.sourceRank === prev.sourceRank && !prev.content && Boolean(candidate.content))
+      ))
+    ) {
+      bestByPath.set(candidate.path, candidate);
+    }
+  }
+  return [...bestByPath.values(), ...withoutPath];
+}
+
 function searchLocalNotes(
   userID: string,
   queryClient: QueryClient,
@@ -1381,13 +1460,13 @@ function searchLocalNotes(
   query: ParsedLocalQuery,
   limit: number,
 ): NoteSearchHit[] {
-  const byId = new Map<string, NormalizedNoteCandidate>();
+  const byId = new Map<string, RankedNoteCandidate>();
 
-  // 1. Seed from IDB records and persisted snapshots.
+  // 1. Seed from IDB records and persisted snapshots, resolving by ID using modified_at.
   for (const rec of noteRecords) {
     const data = rec.data as Partial<NoteBatchItem & ListedNote> | undefined;
     if (!data?.id) continue;
-    byId.set(data.id, {
+    mergeNoteById(byId, {
       id: data.id,
       title: data.title ?? data.name?.replace(/\.(?:md|markdown)$/i, '') ?? '',
       path: data.path ?? '',
@@ -1398,6 +1477,7 @@ function searchLocalNotes(
       preview: typeof data.preview_markdown === 'string' ? data.preview_markdown : '',
       tags: Array.isArray(data.tags) ? data.tags : undefined,
       searchText: rec.searchText,
+      sourceRank: 1,
     });
   }
   for (const snap of snapshots) {
@@ -1406,8 +1486,8 @@ function searchLocalNotes(
       const data = snap.data as InfiniteData<NoteList> | undefined;
       for (const page of data?.pages ?? []) {
         for (const item of page?.items ?? []) {
-          if (!item?.id || byId.has(item.id)) continue;
-          byId.set(item.id, {
+          if (!item?.id) continue;
+          mergeNoteById(byId, {
             id: item.id,
             title: item.title ?? '',
             path: item.path ?? '',
@@ -1416,13 +1496,14 @@ function searchLocalNotes(
             modified_at: item.modified_at,
             content: '',
             preview: item.preview_markdown ?? '',
+            sourceRank: 1,
           });
         }
       }
     } else if (snap.queryKey[2] === 'note') {
       const doc = snap.data as NoteDocument | undefined;
-      if (!doc?.id || byId.has(doc.id)) continue;
-      byId.set(doc.id, {
+      if (!doc?.id || doc.in_note_folder === false) continue;
+      mergeNoteById(byId, {
         id: doc.id,
         title: doc.title ?? '',
         path: doc.path ?? '',
@@ -1431,6 +1512,7 @@ function searchLocalNotes(
         modified_at: doc.modified_at,
         content: doc.content ?? '',
         preview: '',
+        sourceRank: 2,
       });
     }
   }
@@ -1441,6 +1523,7 @@ function searchLocalNotes(
     const data = q.state.data as InfiniteData<NoteList> | undefined;
     for (const page of data?.pages ?? []) {
       for (const item of page?.items ?? []) {
+        if (!item?.id) continue;
         const prev = byId.get(item.id);
         const sameVersion = Boolean(prev && prev.modified_at && item.modified_at && prev.modified_at === item.modified_at);
         byId.set(item.id, {
@@ -1453,15 +1536,16 @@ function searchLocalNotes(
           content: sameVersion ? (prev?.content ?? '') : '',
           preview: item.preview_markdown ?? '',
           tags: sameVersion ? prev?.tags : undefined,
+          sourceRank: 3,
         });
       }
     }
   }
-  // 3. Full QueryClient note documents are always freshest.
+  // 3. Full QueryClient note documents are always freshest (skip standalone Drive Markdown files).
   const docQueries = queryClient.getQueryCache().findAll({ queryKey: ['notes', userID, 'note'] });
   for (const q of docQueries) {
     const doc = q.state.data as NoteDocument | undefined;
-    if (!doc?.id) continue;
+    if (!doc?.id || doc.in_note_folder === false) continue;
     const prev = byId.get(doc.id);
     const sameVersion = Boolean(prev && prev.modified_at && doc.modified_at && prev.modified_at === doc.modified_at);
     byId.set(doc.id, {
@@ -1474,11 +1558,13 @@ function searchLocalNotes(
       content: doc.content ?? '',
       preview: '',
       tags: sameVersion ? prev?.tags : undefined,
+      sourceRank: 4,
     });
   }
 
+  const dedupedNotes = deduplicateNotesByPath(byId.values());
   const scored: Array<{ score: number; ts: number; note: NormalizedNoteCandidate; bodyText: string }> = [];
-  for (const note of byId.values()) {
+  for (const note of dedupedNotes) {
     let opsOk = true;
     for (const op of query.operators) {
       if (!op.pillars.includes('notes')) { opsOk = false; break; }
@@ -1832,7 +1918,10 @@ export async function searchLocalCache(params: LocalSearchParams): Promise<Local
 
   // Fall back to persisted IDB query snapshots for any App whose structured
   // `records` have not been populated yet (e.g. cold reload right after visiting
-  // an App before idle background hydration or warmup finishes).
+  // an App before idle background hydration or warmup finishes). Notes always
+  // merges persisted snapshots with structured records so a partial record cache
+  // (for example, partial warmup hydration) never hides notes that only exist in
+  // persisted list/note snapshots.
   const [
     mailSnaps,
     calSnaps,
@@ -1845,7 +1934,7 @@ export async function searchLocalCache(params: LocalSearchParams): Promise<Local
     wanted.has('calendar') && calEventRecs.length === 0 ? loadSnapshots('calendar') : Promise.resolve([]),
     wanted.has('contacts') && contactRecs.length === 0 ? loadSnapshots('contacts') : Promise.resolve([]),
     wanted.has('tasks') && taskRecs.length === 0 ? loadSnapshots('tasks') : Promise.resolve([]),
-    wanted.has('notes') && noteRecs.length === 0 ? loadSnapshots('notes') : Promise.resolve([]),
+    wanted.has('notes') ? loadSnapshots('notes') : Promise.resolve([]),
     wanted.has('drive') && driveRecs.length === 0 ? loadSnapshots('drive') : Promise.resolve([]),
   ]);
 
