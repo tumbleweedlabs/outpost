@@ -726,7 +726,13 @@ test('offers "Also apply to existing Inbox messages" on Create and Edit with zer
   await ruleDialog.getByRole('button', { name: 'Create rule' }).click();
   await expect(ruleDialog).toBeHidden();
   await expect(page.getByTestId('mail-rule-run-dialog')).toHaveCount(0);
-  await expect(page.locator('.toast-viewport')).toContainText('No existing Inbox messages matched');
+  const zeroMatchToast = page
+    .getByTestId('toast')
+    .filter({ hasText: 'No existing Inbox messages matched' });
+  await expect(zeroMatchToast).toBeVisible();
+  // Dismiss the animating bottom toast before clicking Edit so it cannot slide over the row controls.
+  await zeroMatchToast.getByRole('button', { name: 'Dismiss notice' }).click();
+  await expect(zeroMatchToast).toHaveCount(0);
 
   // 3. Edit that rule in Settings to match Standup notes with checkbox checked -> shared preview/confirm dialog -> apply.
   await section.getByRole('button', { name: 'Edit No matches yet' }).click();
