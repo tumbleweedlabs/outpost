@@ -1415,6 +1415,7 @@ test.describe('Zero-Wait privacy lifecycle: two-level browser cache wipe and Sha
 
       // Reloading picks up the real server idle_expires_at and opens the quiet 2-minute idle warning modal.
       await sharedPage.reload();
+      await expect(sharedPage.locator('html')).toHaveAttribute('data-shared-device-monitor', 'ready');
       const warningDialog = sharedPage.getByTestId('shared-device-idle-warning');
       await expect(warningDialog).toBeVisible();
       await expect(sharedPage.getByTestId('shared-device-countdown')).toBeVisible();
@@ -1436,15 +1437,21 @@ test.describe('Zero-Wait privacy lifecycle: two-level browser cache wipe and Sha
       await expect(warningDialog).toHaveCount(0);
       expect(activityReqHeaders?.['x-outpost-activity']).toBe('interactive');
       expect(activityReqHeaders?.['x-outpost-tab-id']).toBeTruthy();
+      const tabID = activityReqHeaders!['x-outpost-tab-id']!;
 
       const extended = (await profile(sharedPage)) as { session?: { idle_expires_at: string } };
       expect(Date.parse(extended.session!.idle_expires_at)).toBeGreaterThan(Date.now() + 10 * 60_000);
 
-      // 2. Last-tab close auto sign-out: closing the last open tab fires the pagehide close beacon,
-      //    setting closing_deadline_at on the server. Once the 15-second grace window elapses (simulated
-      //    deterministically by backdating closing_deadline_at in SQLite), reopening a tab in the same
-      //    browser context (Chromium "Continue where you left off") is signed out to /login!
-      await sharedPage.close({ runBeforeUnload: true });
+      // 2. Last-tab close auto sign-out: navigating the last open tab away fires the real browser
+      //    pagehide keepalive POST /api/v1/auth/shared-session/closing with X-Outpost-Tab-ID,
+      //    setting closing_deadline_at and closing_tab_id on the server. Navigating to about:blank
+      //    before closing the sole tab lets Chromium's network service finish dispatching the
+      //    keepalive fetch deterministically (unlike CDP closing the sole WebContents in the
+      //    BrowserContext). Once the 15-second grace window elapses (simulated deterministically
+      //    by backdating closing_deadline_at in SQLite), reopening a tab in the same browser
+      //    context (Chromium "Continue where you left off") is signed out to /login!
+      await expect(sharedPage.locator('html')).toHaveAttribute('data-shared-device-monitor', 'ready');
+      await sharedPage.goto('about:blank');
 
       await expect
         .poll(() => {
@@ -1452,14 +1459,22 @@ test.describe('Zero-Wait privacy lifecycle: two-level browser cache wipe and Sha
           try {
             db.exec('PRAGMA busy_timeout = 5000');
             const row = db
-              .prepare('SELECT closing_deadline_at FROM sessions WHERE id = ?')
-              .get(sessionID) as { closing_deadline_at?: string | null } | undefined;
-            return row?.closing_deadline_at ?? null;
+              .prepare('SELECT closing_deadline_at, closing_tab_id FROM sessions WHERE id = ?')
+              .get(sessionID) as { closing_deadline_at?: string | null; closing_tab_id?: string } | undefined;
+            return {
+              closingDeadlineAt: row?.closing_deadline_at ?? null,
+              closingTabID: row?.closing_tab_id ?? '',
+            };
           } finally {
             db.close();
           }
-        }, { message: 'Server records closing_deadline_at after last tab closes' })
-        .not.toBeNull();
+        }, { message: 'Server records closing_deadline_at and closing_tab_id after last tab pagehide' })
+        .toEqual({
+          closingDeadlineAt: expect.any(String),
+          closingTabID: tabID,
+        });
+
+      await sharedPage.close();
 
       // Advance past the 15-second close grace deadline deterministically (zero wall-clock sleep).
       {
