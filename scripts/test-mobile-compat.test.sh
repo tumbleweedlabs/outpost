@@ -1363,6 +1363,13 @@ test_ci_docs_only_fast_path_and_gates() {
     # docs/development.md self-test list includes make test-ci-docs-only.
     assert_contains "$(cat "$dev_doc")" "make test-ci-docs-only"
 
+    # Each main push gets its own concurrency group keyed by github.sha so a
+    # later docs-only push cannot cancel a queued code push behind an active run.
+    local ci_body
+    ci_body=$(cat "$ci_wf")
+    assert_contains "$ci_body" "group: ci-\${{ github.ref == 'refs/heads/main' && github.sha || github.ref }}"
+    assert_contains "$ci_body" "cancel-in-progress: \${{ github.ref != 'refs/heads/main' }}"
+
     # Verify the changes classifier job wiring and read-only fork-PR safety.
     local changes_job
     changes_job=$(extract_job_block "$ci_wf" "changes")
@@ -1373,6 +1380,38 @@ test_ci_docs_only_fast_path_and_gates() {
     assert_contains "$changes_job" "BEFORE_SHA: \${{ github.event.before }}"
     assert_contains "$changes_job" "scripts/ci-docs-only --github-output \"\$GITHUB_OUTPUT\""
     assert_not_contains "$changes_job" ": write"
+
+    # Verify all-go and all-contract `needs:` lists (excluding `changes`) stay
+    # strictly in sync with their `RESULTS:` env var entries in both directions.
+    local agg_job agg_block
+    for agg_job in all-go all-contract; do
+        agg_block=$(extract_job_block "$ci_wf" "$agg_job")
+        python3 -I - "$agg_job" "$agg_block" <<'PY' || fail "$agg_job needs/RESULTS sync check failed"
+import re, sys
+
+job_name, block = sys.argv[1], sys.argv[2]
+needs_m = re.search(r"^\s*needs:\s*\[([^\]]+)\]\s*$", block, re.MULTILINE)
+results_m = re.search(r"^\s*RESULTS:\s*(.+?)\s*$", block, re.MULTILINE)
+assert needs_m, f"{job_name}: missing needs list"
+assert results_m, f"{job_name}: missing RESULTS env var"
+
+needs_jobs = [item.strip() for item in needs_m.group(1).split(",") if item.strip()]
+assert "changes" in needs_jobs, f"{job_name}: needs must include changes"
+expected_suite_jobs = [j for j in needs_jobs if j != "changes"]
+
+tokens = re.findall(r"\$\{\{[^}]+\}\}|\S+", results_m.group(1))
+result_jobs = []
+for tok in tokens:
+    m = re.fullmatch(r"\$\{\{\s*needs\.([A-Za-z0-9_-]+)\.result\s*\}\}", tok)
+    assert m, f"{job_name}: unexpected RESULTS token {tok!r}"
+    result_jobs.append(m.group(1))
+
+assert len(result_jobs) == len(set(result_jobs)), f"{job_name}: duplicate jobs in RESULTS: {result_jobs}"
+assert result_jobs == expected_suite_jobs, (
+    f"{job_name}: RESULTS jobs {result_jobs} != needs minus changes {expected_suite_jobs}"
+)
+PY
+    done
 
     # Every heavy job must depend on changes and skip when docs_only == 'true'.
     local job job_block

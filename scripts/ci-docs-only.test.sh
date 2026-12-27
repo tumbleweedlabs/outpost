@@ -209,12 +209,16 @@ test_deletions_renames_workflows_and_allowlist_boundaries() {
     out=$("$script" --repo "$repo" --event pull_request 2>/dev/null)
     assert_eq "$out" "docs_only=false" "rename docs/foo.md -> foo.md must return docs_only=false"
 
-    # 4. Workflow file, Makefile, go.mod, root non-allowlisted .md, and near-miss paths -> false.
+    # 4. Workflow file, Makefile, go.mod, CI-verified docs, root non-allowlisted .md,
+    #    and near-miss paths -> false.
     local non_doc
     for non_doc in \
         ".github/workflows/ci.yml" \
         "Makefile" \
         "go.mod" \
+        "docs/configuration.md" \
+        "docs/outpost-drive-install.md" \
+        "docs/development.md" \
         "CONTRIBUTING.md" \
         "docs.md" \
         "docs-extra/guide.md" \

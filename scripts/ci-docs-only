@@ -5,10 +5,11 @@
 # when:
 #   1. The event is `pull_request` or `push`.
 #   2. The base commit is cleanly resolved and verified in git.
-#   3. `git diff --name-only --no-renames -z <base> HEAD --` succeeds and
-#      returns at least one changed path.
-#   4. Every changed path strictly matches `docs/**`, `CHANGELOG.md`,
-#      `GLOSSARY.md`, or `README.md`.
+#   3. `git diff --name-only --no-renames --no-ext-diff --ignore-submodules=none -z <base> HEAD --`
+#      succeeds and returns at least one changed path.
+#   4. Every changed path strictly matches `docs/**` (excluding CI-verified docs
+#      `docs/configuration.md`, `docs/outpost-drive-install.md`, and
+#      `docs/development.md`), `CHANGELOG.md`, `GLOSSARY.md`, or `README.md`.
 #
 # Any other event, missing/unresolvable/non-ancestor base commit, empty diff,
 # git failure, or non-allowlisted path (including renames or deletions outside
@@ -104,6 +105,11 @@ emit() {
 is_doc_path() {
     local p=$1
     case "$p" in
+        # Verified by CI checks (check-config-docs / internal/config/ai_test.go,
+        # drive/ci/10-packaging.sh / drive-checks, and test-mobile-compat.test.sh).
+        docs/configuration.md | docs/outpost-drive-install.md | docs/development.md)
+            return 1
+            ;;
         docs/*)
             [[ ${#p} -gt 5 ]] || return 1
             return 0
@@ -163,7 +169,7 @@ esac
 tmp_diff=$(mktemp "${TMPDIR:-/tmp}/ci-docs-only.XXXXXX")
 trap 'rm -f -- "$tmp_diff"' EXIT
 
-if ! git -C "$repo" diff --name-only --no-renames --no-ext-diff -z "$base" HEAD -- >"$tmp_diff"; then
+if ! git -C "$repo" diff --name-only --no-renames --no-ext-diff --ignore-submodules=none -z "$base" HEAD -- >"$tmp_diff"; then
     emit false "git diff failed between $base and HEAD"
     exit 0
 fi

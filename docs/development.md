@@ -86,7 +86,7 @@ Unit tests (`make ci-mobile-checks`) and Node live-server integration tests (`np
 
 ### Required checks
 
-Pull requests merge into `main` only when GitHub Actions checks (`all-go` and `all-contract` in `.github/workflows/ci.yml`) pass. `all-go` aggregates `go-vet`, 4 `go-app` slices, 2 `go-drive` slices, and 4 `go-rest` slices; `all-contract` aggregates `contract-checks` and 10 `e2e` slices (`PLAYWRIGHT_WORKERS: 2`, `retries: 1`).
+Pull requests merge into `main` only when GitHub Actions checks (`all-go` and `all-contract` in `.github/workflows/ci.yml`) pass. `all-go` aggregates `go-vet`, 4 `go-app` slices, 2 `go-drive` slices, and 4 `go-rest` slices; `all-contract` aggregates `build-binaries`, `contract-scripts`, `contract-web`, `contract-checks`, mobile checks, Drive checks, and 10 `e2e` slices (`PLAYWRIGHT_WORKERS: 2`, `retries: 1`). PRs and `main` pushes touching only unverified documentation (`docs/` excluding CI-checked `docs/configuration.md`, `docs/outpost-drive-install.md`, and `docs/development.md`, plus `CHANGELOG.md`, `GLOSSARY.md`, and `README.md`) take the fail-closed `changes` fast path, skipping heavy suites while `all-go` and `all-contract` verify every gated job skipped cleanly.
 
 ### Nightly flake hunting
 

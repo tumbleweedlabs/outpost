@@ -2,14 +2,19 @@ name: CI
 
 # Runs the two required checks, all-go and all-contract, on GitHub-hosted
 # runners for every pull request (including fork PRs), every push to main, and
-# manual runs (workflow_dispatch). Each check is a short aggregator job that
-# passes only when every job behind it passed; the work itself runs side by
-# side across several runners so a run waits for the slowest slice instead of
-# the sum. On pull_request, GitHub checks out the merge of the PR into its base
-# branch; on push and workflow_dispatch, it tests the pushed or chosen ref as
-# it stands. Required PR jobs use read-only token permissions so fork pull
-# requests run without write access; report-main-flakes runs only on pushes to
-# main with issues: write.
+# manual runs (workflow_dispatch). The lightweight `changes` job runs first
+# with a fail-closed docs-only detector (`scripts/ci-docs-only`): PRs and main
+# pushes touching only unverified docs (`docs/**` excluding CI-checked docs,
+# CHANGELOG.md, GLOSSARY.md, README.md) skip heavy build/test jobs while
+# `all-go` and `all-contract` verify `changes` succeeded and every gated job
+# skipped cleanly. On all other runs (including `workflow_dispatch`), each
+# aggregator passes only when every job behind it passed; the work itself runs
+# side by side across several runners so a run waits for the slowest slice
+# instead of the sum. On pull_request, GitHub checks out the merge of the PR
+# into its base branch; on push and workflow_dispatch, it tests the pushed or
+# chosen ref as it stands. Required PR jobs use read-only token permissions so
+# fork pull requests run without write access; report-main-flakes runs only on
+# non-docs pushes to main with issues: write.
 on:
   pull_request:
   push:
@@ -17,10 +22,11 @@ on:
   workflow_dispatch:
 
 # A newer run on the same pull request or non-main branch cancels the previous
-# one; in-progress runs on main are never cancelled (GitHub queues the latest
-# push behind the active run).
+# one. Each push to main gets its own concurrency group keyed by github.sha so
+# a newer docs-only push can never cancel a queued code push behind an active
+# run and leave that code push untested.
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.ref == 'refs/heads/main' && github.sha || github.ref }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 permissions:
