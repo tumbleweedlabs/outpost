@@ -174,7 +174,7 @@ dev-logs:
 dev-address:
 	@go run ./cmd/outpost-dev address
 
-.PHONY: preflight-setup ci-go ci-go-vet ci-go-rest ci-go-app ci-go-drive ci-contract ci-contract-checks ci-contract-scripts ci-contract-web ci-contract-web-typecheck ci-contract-web-test ci-contract-artifacts ci-mobile-checks ci-mobile-static ci-mobile-unit ci-drive-checks ci-drive-macos-checks drive-macos-generate drive-macos-test-unsigned drive-macos-build-signed check-node-version test-check-node-version ci-e2e test-go-test-shard test-e2e-shard test-interop interop-setup check-interop-scripts check-new-tests check-new-tests-fast test-check-new-tests pre-pr test-pre-pr pre-mobile-release test-report-flakes test-report-perf-drift test-loaded test-build-release test-ghcr-manifest test-check-vulns test-check-api-break test-release-upgrade test-mobile-compat test-run-mobile-e2e lint-workflows preflight
+.PHONY: preflight-setup ci-go ci-go-vet ci-go-rest ci-go-app ci-go-drive ci-contract ci-contract-checks ci-contract-scripts ci-contract-web ci-contract-web-typecheck ci-contract-web-test ci-contract-artifacts ci-mobile-checks ci-mobile-static ci-mobile-unit ci-drive-checks ci-drive-macos-checks drive-macos-generate drive-macos-test-unsigned drive-macos-build-signed check-node-version test-check-node-version ci-e2e test-go-test-shard test-e2e-shard test-ci-docs-only test-interop interop-setup check-interop-scripts check-new-tests check-new-tests-fast test-check-new-tests pre-pr test-pre-pr pre-mobile-release test-report-flakes test-report-perf-drift test-loaded test-build-release test-ghcr-manifest test-check-vulns test-check-api-break test-release-upgrade test-mobile-compat test-run-mobile-e2e lint-workflows preflight
 
 # Set PLAYWRIGHT_INSTALL_FLAGS=--with-deps on Linux hosts that need Chromium system libraries.
 preflight-setup:
@@ -244,6 +244,11 @@ test-go-test-shard:
 # sharding, round-robin fallback, and bad-input rejection.
 test-e2e-shard:
 	scripts/e2e-shard.test.sh
+
+# Lints scripts/ci-docs-only and checks fail-closed docs-only detection across
+# PRs, pushes, renames, deletions, empty diffs, and unknown events.
+test-ci-docs-only:
+	scripts/ci-docs-only.test.sh
 
 INTEROP_PACKAGES = ./internal/providersync/ ./internal/mail/ ./internal/app/
 
@@ -404,7 +409,7 @@ ci-contract: ci-contract-checks
 CONTRACT_JOBS = $(shell (nproc 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null) | awk '{n=int($$1); if (n<1) n=4; if (n>8) n=8; print n} END {if (NR==0) print 4}')
 ci-contract-scripts:
 	$(MAKE) -j$(CONTRACT_JOBS) check-interop-scripts \
-		test-go-test-shard test-e2e-shard test-build-release test-ghcr-manifest \
+		test-go-test-shard test-e2e-shard test-ci-docs-only test-build-release test-ghcr-manifest \
 		test-check-vulns test-check-api-break test-release-upgrade test-check-deploy \
 		test-check-binary test-check-new-tests test-pre-pr test-report-flakes \
 		test-report-perf-drift test-mobile-compat test-run-mobile-e2e
