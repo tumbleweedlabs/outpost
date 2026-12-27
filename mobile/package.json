@@ -12,7 +12,7 @@
     "android": "expo run:android",
     "prebuild": "expo prebuild",
     "typecheck": "tsc --noEmit",
-    "lint": "eslint --max-warnings 0 .",
+    "lint": "eslint --max-warnings 0 --concurrency auto .",
     "pretest": "npm run check:manifest",
     "test": "jest",
     "test:integration": "node --import ./scripts/node-resolve-mobile.mjs --import tsx --test tests/integration/*.test.ts",

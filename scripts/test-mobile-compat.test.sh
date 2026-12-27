@@ -762,12 +762,14 @@ test_maestro_and_ci_workflows_wire_e2e_flakes_and_fakes3() {
     [[ -f $e2e_wf ]] || fail "missing $e2e_wf"
     [[ -f $ci_wf ]] || fail "missing $ci_wf"
 
-    local e2e_body android_job ios_job flakes_job ci_mobile_job ci_native_job
+    local e2e_body android_job ios_job flakes_job ci_mobile_job ci_mobile_unit_job ci_mobile_int_job ci_native_job
     e2e_body=$(cat "$e2e_wf")
     android_job=$(extract_job_block "$e2e_wf" "maestro-android")
     ios_job=$(extract_job_block "$e2e_wf" "maestro-ios")
     flakes_job=$(extract_job_block "$e2e_wf" "report-flakes")
     ci_mobile_job=$(extract_job_block "$ci_wf" "mobile-checks")
+    ci_mobile_unit_job=$(extract_job_block "$ci_wf" "mobile-unit")
+    ci_mobile_int_job=$(extract_job_block "$ci_wf" "mobile-integration")
     ci_native_job=$(extract_job_block "$ci_wf" "mobile-native-tests")
 
     # mobile-e2e.yml triggers: nightly schedule, PR label mobile-e2e, manual dispatch, and workflow_call.
@@ -904,21 +906,41 @@ test_maestro_and_ci_workflows_wire_e2e_flakes_and_fakes3() {
     rm -rf "$tmp_art" "$tmp_flake"
 
     # ci.yml build-binaries compiles outpost-fakes3 (via make build-binary) and
-    # shares it in the ci-binaries artifact; mobile-checks consumes that artifact
-    # and exports OUTPOST_FAKES3_BIN without installing Go or compiling locally.
+    # shares it in the ci-binaries artifact; mobile-checks (static) and
+    # mobile-unit (sharded Jest) start at T=0 without waiting for build-binaries
+    # or installing Go, while mobile-integration consumes ci-binaries and
+    # exports all 5 OUTPOST_*_BIN vars without installing Go or compiling locally.
     # mobile-native-tests stays aligned on macos-26 with mobile-release.yml.
-    local ci_build_job makefile_body
+    local ci_build_job makefile_body mobile_pkg_body
     ci_build_job=$(extract_job_block "$ci_wf" "build-binaries")
     makefile_body=$(cat "$root/Makefile")
+    mobile_pkg_body=$(cat "$root/mobile/package.json")
     assert_contains "$ci_build_job" "make build-binary"
     assert_contains "$ci_build_job" "outpost-fakes3"
     assert_contains "$ci_build_job" "name: ci-binaries"
     assert_contains "$makefile_body" "./cmd/outpost-fakes3"
-    assert_contains "$ci_mobile_job" "needs: [build-binaries]"
-    assert_contains "$ci_mobile_job" "name: ci-binaries"
-    assert_contains "$ci_mobile_job" "OUTPOST_FAKES3_BIN:"
+    assert_contains "$mobile_pkg_body" "eslint --max-warnings 0 --concurrency auto ."
+
+    assert_not_contains "$ci_mobile_job" "needs:"
     assert_not_contains "$ci_mobile_job" "actions/setup-go"
-    assert_not_contains "$ci_mobile_job" "go build"
+    assert_contains "$ci_mobile_job" "make ci-mobile-static"
+
+    assert_not_contains "$ci_mobile_unit_job" "needs:"
+    assert_not_contains "$ci_mobile_unit_job" "actions/setup-go"
+    assert_contains "$ci_mobile_unit_job" "name: mobile-unit (\${{ matrix.slice }}/2)"
+    assert_contains "$ci_mobile_unit_job" "slice: [1, 2]"
+    assert_contains "$ci_mobile_unit_job" "make ci-mobile-unit SHARD=\${{ matrix.slice }}/2"
+
+    assert_contains "$ci_mobile_int_job" "needs: [build-binaries]"
+    assert_contains "$ci_mobile_int_job" "name: ci-binaries"
+    assert_contains "$ci_mobile_int_job" "OUTPOST_BIN:"
+    assert_contains "$ci_mobile_int_job" "OUTPOST_FAKEMAIL_BIN:"
+    assert_contains "$ci_mobile_int_job" "OUTPOST_PUSH_RELAY_BIN:"
+    assert_contains "$ci_mobile_int_job" "OUTPOST_FAKEPUSH_BIN:"
+    assert_contains "$ci_mobile_int_job" "OUTPOST_FAKES3_BIN:"
+    assert_contains "$ci_mobile_int_job" "npm --prefix mobile run test:integration"
+    assert_not_contains "$ci_mobile_int_job" "actions/setup-go"
+    assert_not_contains "$ci_mobile_int_job" "go build"
     assert_contains "$ci_native_job" "runs-on: macos-26"
 }
 
@@ -928,8 +950,10 @@ test_ci_build_binaries_artifact_and_prebuilt_targets() {
     [[ -f $ci_wf ]] || fail "missing $ci_wf"
     [[ -f $mf ]] || fail "missing $mf"
 
-    local build_job contract_job e2e_job all_contract_job report_flakes_job
+    local build_job contract_scripts_job contract_web_job contract_job e2e_job all_contract_job report_flakes_job
     build_job=$(extract_job_block "$ci_wf" "build-binaries")
+    contract_scripts_job=$(extract_job_block "$ci_wf" "contract-scripts")
+    contract_web_job=$(extract_job_block "$ci_wf" "contract-web")
     contract_job=$(extract_job_block "$ci_wf" "contract-checks")
     e2e_job=$(extract_job_block "$ci_wf" "e2e")
     all_contract_job=$(extract_job_block "$ci_wf" "all-contract")
@@ -951,17 +975,82 @@ test_ci_build_binaries_artifact_and_prebuilt_targets() {
     assert_contains "$e2e_job" "OUTPOST_PREBUILT: 1"
     assert_not_contains "$e2e_job" "actions/setup-go"
 
-    # contract-checks consumes ci-binaries and runs make ci-contract-checks OUTPOST_PREBUILT=1.
+    # contract-scripts starts at T=0 with full history/tags for oasdiff and skips Node/npm.
+    assert_not_contains "$contract_scripts_job" "needs:"
+    assert_contains "$contract_scripts_job" "fetch-depth: 0"
+    assert_contains "$contract_scripts_job" "fetch-tags: true"
+    assert_contains "$contract_scripts_job" "actions/setup-go@v6"
+    assert_contains "$contract_scripts_job" "make ci-contract-scripts"
+    assert_contains "$contract_scripts_job" "make oasdiff BASE=\"\$base\""
+    assert_not_contains "$contract_scripts_job" "actions/setup-node"
+
+    # contract-web starts at T=0 for OpenAPI client check, web typecheck, and Vitest without Go.
+    assert_not_contains "$contract_web_job" "needs:"
+    assert_not_contains "$contract_web_job" "actions/setup-go"
+    assert_contains "$contract_web_job" "actions/setup-node@v6"
+    assert_contains "$contract_web_job" "npm --prefix web ci"
+    assert_contains "$contract_web_job" "make ci-contract-web"
+
+    # contract-checks consumes ci-binaries and runs only prebuilt-artifact checks.
     assert_contains "$contract_job" "needs: [build-binaries]"
     assert_contains "$contract_job" "actions/download-artifact@v8"
     assert_contains "$contract_job" "name: ci-binaries"
-    assert_contains "$contract_job" "make ci-contract-checks OUTPOST_PREBUILT=1"
+    assert_contains "$contract_job" "make ci-contract-artifacts OUTPOST_PREBUILT=1"
+    assert_not_contains "$contract_job" "make ci-contract-checks"
+    assert_not_contains "$contract_job" "make oasdiff"
 
-    # all-contract validates build-binaries and stays fork-PR safe (read-only permissions).
-    assert_contains "$all_contract_job" "build-binaries"
-    assert_contains "$all_contract_job" "build-binaries\$"
-    assert_contains "$all_contract_job" "EXPECTED: 16"
+    # all-contract validates every split job strictly and stays fork-PR safe (read-only permissions).
+    assert_contains "$all_contract_job" "if: \${{ always() }}"
     assert_contains "$all_contract_job" "actions: read"
+    assert_not_contains "$all_contract_job" ": write"
+    assert_contains "$all_contract_job" "needs: [build-binaries, contract-scripts, contract-web, contract-checks, mobile-checks, mobile-unit, mobile-integration, mobile-native-tests, drive-checks, drive-macos-checks, e2e]"
+    assert_contains "$all_contract_job" "EXPECTED: 21"
+
+    # Extract PATTERN and EXPECTED from all-contract and verify the regex matches
+    # the exact 21 expected job display names and rejects non-contract jobs.
+    local contract_pattern contract_expected
+    contract_pattern=$(printf '%s\n' "$all_contract_job" | sed -nE "s/^[[:space:]]*PATTERN:[[:space:]]*'(.*)'[[:space:]]*$/\1/p")
+    contract_expected=$(printf '%s\n' "$all_contract_job" | sed -nE 's/^[[:space:]]*EXPECTED:[[:space:]]*([0-9]+)[[:space:]]*$/\1/p')
+    [[ -n $contract_pattern ]] || fail "could not extract PATTERN from all-contract"
+    assert_eq "$contract_expected" "21" "all-contract EXPECTED count mismatch"
+    python3 -I - "$contract_pattern" "$contract_expected" <<'PY' || fail "all-contract PATTERN regex verification failed"
+import re, sys
+
+pattern = re.compile(sys.argv[1])
+expected = int(sys.argv[2])
+
+must_match = [
+    "build-binaries",
+    "contract-scripts",
+    "contract-web",
+    "contract-checks",
+    "mobile-checks",
+    "mobile-unit (1/2)",
+    "mobile-unit (2/2)",
+    "mobile-integration",
+    "mobile-native-tests",
+    "drive-checks",
+    "drive-macos-checks",
+    *[f"e2e ({i}/10)" for i in range(1, 11)],
+]
+must_not_match = [
+    "all-contract",
+    "all-go",
+    "go-vet",
+    "go-app (1/4)",
+    "go-drive (1/2)",
+    "go-rest (1/4)",
+    "report-main-flakes",
+    "mobile-unit",
+    "contract-checks-extra",
+]
+
+assert len(must_match) == expected, f"expected {expected} names, got {len(must_match)}"
+for name in must_match:
+    assert pattern.search(name), f"PATTERN {sys.argv[1]!r} failed to match required job {name!r}"
+for name in must_not_match:
+    assert not pattern.search(name), f"PATTERN {sys.argv[1]!r} unexpectedly matched {name!r}"
+PY
 
     # report-main-flakes tracks build-binaries and skips --expect-shards e2e=10
     # when build-binaries fails and e2e is skipped, avoiding 10 false shard issues.
@@ -1050,6 +1139,58 @@ test_ci_build_binaries_artifact_and_prebuilt_targets() {
     dry_config=$(clean_make -f "$mf" -n check-config-docs OUTPOST_PREBUILT=1)
     assert_contains "$dry_config" "./outpost config docs"
     assert_not_contains "$dry_config" "go run ./cmd/outpost "
+
+    # Split contract and mobile Makefile targets keep local aggregate targets intact.
+    local dry_scripts dry_web dry_artifacts dry_artifacts_prebuilt dry_mob_static dry_mob_unit dry_mob_unit_shard dry_mob_all
+    dry_scripts=$(clean_make -f "$mf" -n ci-contract-scripts)
+    assert_contains "$dry_scripts" "scripts/test-mobile-compat.test.sh"
+    assert_contains "$dry_scripts" "scripts/pre-pr.test.sh"
+    assert_not_contains "$dry_scripts" "npm --prefix web test"
+
+    dry_web=$(clean_make -f "$mf" -n ci-contract-web)
+    assert_contains "$dry_web" "npm --prefix web run check:api"
+    assert_contains "$dry_web" "npm --prefix web run typecheck"
+    assert_contains "$dry_web" "npm --prefix web test"
+    assert_not_contains "$dry_web" "go build"
+
+    dry_artifacts=$(clean_make -f "$mf" -n ci-contract-artifacts)
+    assert_contains "$dry_artifacts" "npm --prefix web run build"
+    assert_contains "$dry_artifacts" "go build -tags webui -o outpost ./cmd/outpost"
+    assert_contains "$dry_artifacts" "go run ./cmd/outpost openapi dump"
+    assert_contains "$dry_artifacts" "go run ./cmd/outpost config docs"
+    assert_contains "$dry_artifacts" "npm --prefix web run check:bundle"
+    assert_contains "$dry_artifacts" "go run ./cmd/outpost-notices check"
+
+    dry_artifacts_prebuilt=$(clean_make -f "$mf" -n ci-contract-artifacts OUTPOST_PREBUILT=1)
+    assert_not_contains "$dry_artifacts_prebuilt" "npm --prefix web run build"
+    assert_not_contains "$dry_artifacts_prebuilt" "go build"
+    assert_not_contains "$dry_artifacts_prebuilt" "go run ./cmd/outpost openapi dump"
+    assert_not_contains "$dry_artifacts_prebuilt" "go run ./cmd/outpost config docs"
+    assert_contains "$dry_artifacts_prebuilt" "./outpost openapi dump"
+    assert_contains "$dry_artifacts_prebuilt" "./outpost config docs"
+    assert_contains "$dry_artifacts_prebuilt" "npm --prefix web run check:bundle"
+    assert_contains "$dry_artifacts_prebuilt" "go run ./cmd/outpost-notices check"
+    assert_not_contains "$dry_artifacts_prebuilt" "npm --prefix web test"
+
+    dry_mob_static=$(clean_make -f "$mf" -n ci-mobile-static)
+    assert_contains "$dry_mob_static" "scripts/check-node-version"
+    assert_contains "$dry_mob_static" "npm --prefix mobile run tokens:check"
+    assert_contains "$dry_mob_static" "npm --prefix mobile run check:manifest"
+    assert_contains "$dry_mob_static" "npm --prefix mobile run typecheck"
+    assert_contains "$dry_mob_static" "npm --prefix mobile run lint"
+    assert_not_contains "$dry_mob_static" "npm --prefix mobile test"
+
+    dry_mob_unit=$(clean_make -f "$mf" -n ci-mobile-unit)
+    assert_contains "$dry_mob_unit" "npm --prefix mobile test"
+    assert_not_contains "$dry_mob_unit" "--shard="
+
+    dry_mob_unit_shard=$(clean_make -f "$mf" -n ci-mobile-unit SHARD=1/2)
+    assert_contains "$dry_mob_unit_shard" "npm --prefix mobile test -- --shard=1/2"
+
+    dry_mob_all=$(clean_make -f "$mf" -n ci-mobile-checks)
+    assert_contains "$dry_mob_all" "npm --prefix mobile run typecheck"
+    assert_contains "$dry_mob_all" "npm --prefix mobile run lint"
+    assert_contains "$dry_mob_all" "npm --prefix mobile test"
 
     # Fail-closed verification targets reject missing/non-executable binaries and missing .vite manifests,
     # and accept a tar-extracted artifact with preserved +x bits and web/build/.vite metadata.

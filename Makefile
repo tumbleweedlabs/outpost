@@ -13,14 +13,14 @@ OUTPOST_PREBUILT ?=
 OUTPOST_PREBUILT_ENABLED := $(filter 1 true yes,$(OUTPOST_PREBUILT))
 PREBUILT_BINARIES := outpost outpost-fakemail outpost-push-relay outpost-fakepush outpost-fakes3
 
-.PHONY: generate-openapi check-openapi generate-config-docs check-config-docs oasdiff docs-screenshots
+.PHONY: generate-openapi check-openapi check-openapi-spec generate-config-docs check-config-docs oasdiff docs-screenshots
 
 generate-openapi:
 	@tmp=$$(mktemp "$(OPENAPI).XXXXXX"); trap 'rm -f "$$tmp"' EXIT; \
 		go run ./cmd/outpost openapi dump > "$$tmp" && mv "$$tmp" "$(OPENAPI)"
 	npm --prefix web run generate:api
 
-check-openapi:
+check-openapi-spec:
 ifneq ($(OUTPOST_PREBUILT_ENABLED),)
 	@test -x ./outpost || { echo "OUTPOST_PREBUILT is set but ./outpost is missing or not executable" >&2; exit 1; }
 	@tmp=$$(mktemp); trap 'rm -f "$$tmp"' EXIT; \
@@ -29,6 +29,8 @@ else
 	@tmp=$$(mktemp); trap 'rm -f "$$tmp"' EXIT; \
 		go run ./cmd/outpost openapi dump > "$$tmp" && diff -u "$(OPENAPI)" "$$tmp"
 endif
+
+check-openapi: check-openapi-spec
 	npm --prefix web run check:api
 	npm --prefix web run typecheck
 
@@ -172,7 +174,7 @@ dev-logs:
 dev-address:
 	@go run ./cmd/outpost-dev address
 
-.PHONY: preflight-setup ci-go ci-go-vet ci-go-rest ci-go-app ci-go-drive ci-contract ci-contract-checks ci-mobile-checks ci-drive-checks ci-drive-macos-checks drive-macos-generate drive-macos-test-unsigned drive-macos-build-signed check-node-version test-check-node-version ci-e2e test-go-test-shard test-interop interop-setup check-interop-scripts check-new-tests check-new-tests-fast test-check-new-tests pre-pr test-pre-pr pre-mobile-release test-report-flakes test-report-perf-drift test-loaded test-build-release test-ghcr-manifest test-check-vulns test-check-api-break test-release-upgrade test-mobile-compat test-run-mobile-e2e lint-workflows preflight
+.PHONY: preflight-setup ci-go ci-go-vet ci-go-rest ci-go-app ci-go-drive ci-contract ci-contract-checks ci-contract-scripts ci-contract-web ci-contract-web-typecheck ci-contract-web-test ci-contract-artifacts ci-mobile-checks ci-mobile-static ci-mobile-unit ci-drive-checks ci-drive-macos-checks drive-macos-generate drive-macos-test-unsigned drive-macos-build-signed check-node-version test-check-node-version ci-e2e test-go-test-shard test-interop interop-setup check-interop-scripts check-new-tests check-new-tests-fast test-check-new-tests pre-pr test-pre-pr pre-mobile-release test-report-flakes test-report-perf-drift test-loaded test-build-release test-ghcr-manifest test-check-vulns test-check-api-break test-release-upgrade test-mobile-compat test-run-mobile-e2e lint-workflows preflight
 
 # Set PLAYWRIGHT_INSTALL_FLAGS=--with-deps on Linux hosts that need Chromium system libraries.
 preflight-setup:
@@ -377,27 +379,43 @@ check-interop-scripts:
 ci-contract: ci-contract-checks
 	npm --prefix web run test:e2e
 
-# The contract check's two halves, run side by side: these checks, and the
-# Chromium scenarios (ci-e2e). Cap script-test parallelism to the host's CPU
-# count (at most 8) so 4-vCPU CI runners are not oversubscribed.
+# The contract check's halves, run side by side: script tests, web checks,
+# artifact-backed checks, and the Chromium scenarios (ci-e2e). Cap script-test
+# parallelism to the host's CPU count (at most 8) so 4-vCPU CI runners are not
+# oversubscribed.
 CONTRACT_JOBS = $(shell (nproc 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null) | awk '{n=int($$1); if (n<1) n=4; if (n>8) n=8; print n} END {if (NR==0) print 4}')
-ci-contract-checks:
+ci-contract-scripts:
 	$(MAKE) -j$(CONTRACT_JOBS) check-interop-scripts \
 		test-go-test-shard test-build-release test-ghcr-manifest \
 		test-check-vulns test-check-api-break test-release-upgrade test-check-deploy \
 		test-check-binary test-check-new-tests test-pre-pr test-report-flakes \
 		test-report-perf-drift test-mobile-compat test-run-mobile-e2e
-	$(MAKE) check-openapi
-	$(MAKE) check-config-docs
+
+ci-contract-web-typecheck:
+	npm --prefix web run check:api
+	npm --prefix web run typecheck
+
+ci-contract-web-test:
 	npm --prefix web test
+
+# Runs OpenAPI client check + web TypeScript check concurrently with Vitest.
+ci-contract-web:
+	$(MAKE) -j2 ci-contract-web-typecheck ci-contract-web-test
+
+# Checks that consume the built binaries and web/build bundle (reuses prebuilt
+# artifacts when OUTPOST_PREBUILT=1; builds from source locally).
+ci-contract-artifacts:
 ifneq ($(OUTPOST_PREBUILT_ENABLED),)
 	$(MAKE) verify-prebuilt-binaries verify-prebuilt-web
 else
 	$(MAKE) build-binary
 endif
+	$(MAKE) check-openapi-spec
+	$(MAKE) check-config-docs
 	$(MAKE) check-bundle
-	$(MAKE) check-licenses
-	$(MAKE) check-notices
+	$(MAKE) -j2 check-licenses check-notices
+
+ci-contract-checks: ci-contract-scripts ci-contract-web ci-contract-artifacts
 
 # Verifies .node-version stays in sync with Dockerfile, package.json engines, and CI workflows.
 check-node-version:
@@ -407,14 +425,24 @@ check-node-version:
 test-check-node-version:
 	scripts/check-node-version.test.sh
 
-# Mobile Linux CI checks: Node pin sync, design-token drift & unit tests, licenses, TypeScript, ESLint, and Jest.
-ci-mobile-checks: check-node-version test-check-node-version
+# Mobile static checks: Node pin sync, design-token drift & unit tests,
+# licenses, identity manifest, TypeScript, and ESLint.
+ci-mobile-static: check-node-version test-check-node-version
 	npm --prefix mobile run tokens:check
 	npm --prefix mobile run tokens:test
 	npm --prefix mobile run check:licenses
+	npm --prefix mobile run check:manifest
 	npm --prefix mobile run typecheck
 	npm --prefix mobile run lint
-	npm --prefix mobile test
+
+# Mobile Jest unit tests. With SHARD=1/2, runs one Jest shard; without SHARD,
+# runs the full suite.
+ci-mobile-unit:
+	npm --prefix mobile test $(if $(SHARD),-- --shard=$(SHARD))
+
+# Mobile Linux CI checks: static checks and Jest unit suite (used locally by
+# make pre-pr, scripts/pre-mobile-release, and release/nightly workflows).
+ci-mobile-checks: ci-mobile-static ci-mobile-unit
 
 # Outpost Drive CI checks: runs every executable drive/ci/*.sh script (excluding
 # linux-test-env.sh). On Linux (and CI) runs directly on the host; on non-Linux
