@@ -422,9 +422,9 @@ ci-contract-web-typecheck:
 ci-contract-web-test:
 	npm --prefix web test
 
-# Runs OpenAPI client check + web TypeScript check concurrently with Vitest.
-ci-contract-web:
-	$(MAKE) -j2 ci-contract-web-typecheck ci-contract-web-test
+# Runs OpenAPI client check, web TypeScript typecheck, and Vitest sequentially
+# so tsc --noEmit and Vitest workers do not oversubscribe 4-vCPU CI runners.
+ci-contract-web: ci-contract-web-typecheck ci-contract-web-test
 
 # Checks that consume the built binaries and web/build bundle (reuses prebuilt
 # artifacts when OUTPOST_PREBUILT=1; builds from source locally).
