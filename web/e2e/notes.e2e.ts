@@ -925,8 +925,13 @@ test.describe('Notes and standalone Drive Markdown', () => {
     const root = join(dataDir, 'storage', 'users', 'drive-smoke', 'Notes');
     await mkdir(join(root, 'Many'), { recursive: true });
     await mkdir(join(root, 'Other'), { recursive: true });
+    // Give each note a distinct monotonic mtime so Note 30 is newest and Note 01 is oldest.
+    const baseTime = Date.now() - 31 * 10_000;
     for (let index = 1; index <= 30; index++) {
-      await writeFile(join(root, 'Many', `Note ${String(index).padStart(2, '0')}.md`), `Plain note number ${index}.\n`);
+      const filePath = join(root, 'Many', `Note ${String(index).padStart(2, '0')}.md`);
+      await writeFile(filePath, `Plain note number ${index}.\n`);
+      const mtime = new Date(baseTime + index * 10_000);
+      await utimes(filePath, mtime, mtime);
     }
     await writeFile(join(root, 'Other', 'Target.md'), 'A zebrafish swims here. Zebras do not.\n');
     await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
@@ -936,7 +941,7 @@ test.describe('Notes and standalone Drive Markdown', () => {
     const tree = page.getByRole('navigation', { name: 'Note Folders' });
     const list = page.getByRole('navigation', { name: 'Notes list' });
     await tree.getByRole('button', { name: 'Many', exact: true }).click();
-    await expect(list.getByRole('link').first()).toBeVisible();
+    await expect(list.getByRole('link', { name: 'Note 30', exact: true })).toBeVisible();
     // Scroll the virtualized list down until Note 01 (oldest of 30) mounts.
     const note01 = list.getByRole('link', { name: /^Note 01/ });
     await expect.poll(async () => {
@@ -947,9 +952,31 @@ test.describe('Notes and standalone Drive Markdown', () => {
     await note01.click();
     await expect(page.getByTestId('note-path')).toHaveText('Notes/Many/Note 01.md');
     const noteURL = page.url().split('?')[0];
-    await list.evaluate((element) => { element.scrollTop = 240; });
+    await list.evaluate((element) => new Promise<void>((resolve) => {
+      const target = Math.min(240, Math.max(0, element.scrollHeight - element.clientHeight));
+      if (Math.abs(element.scrollTop - target) < 1) {
+        resolve();
+        return;
+      }
+      element.addEventListener('scroll', () => resolve(), { once: true });
+      element.scrollTop = target;
+    }));
     await expect.poll(() => list.evaluate((element) => element.scrollTop)).toBeGreaterThan(0);
     const scrolled = await list.evaluate((element) => element.scrollTop);
+    const firstVisibleNoteTitle = () => list.evaluate((element) => {
+      const listRect = element.getBoundingClientRect();
+      const visible = [...element.querySelectorAll<HTMLElement>('.notes-list-row')]
+        .map((row) => ({
+          title: row.querySelector('.notes-list-title')?.textContent?.trim() ?? '',
+          rect: row.getBoundingClientRect(),
+        }))
+        .filter(({ title, rect }) => title !== '' && rect.top <= listRect.top + 2 && rect.bottom > listRect.top)
+        .sort((a, b) => a.rect.top - b.rect.top);
+      return visible[0]?.title ?? null;
+    });
+    await expect.poll(firstVisibleNoteTitle).not.toBeNull();
+    const anchorTitle = (await firstVisibleNoteTitle())!;
+    expect(anchorTitle).toMatch(/^Note \d{2}$/);
 
     // Pressing / + Enter opens full Notes search results in the list pane while keeping the open note.
     const search = await searchIn(page, 'notes', 'zebra');
@@ -984,7 +1011,9 @@ test.describe('Notes and standalone Drive Markdown', () => {
     await page.keyboard.press('Escape');
     await expect(search).toHaveValue('');
     await expect(results).toHaveCount(0);
-    await expect(list.getByRole('link', { name: /^Note 30/ })).toBeAttached();
+    await expect(list).toBeVisible();
+    await expect(list.getByRole('link', { name: anchorTitle, exact: true })).toBeVisible();
+    await expect.poll(firstVisibleNoteTitle).toBe(anchorTitle);
     await expect.poll(() => list.evaluate((element) => element.scrollTop)).toBe(scrolled);
     await expect(page.locator('.cm-search-term')).toHaveCount(0);
     await expect(search).toBeFocused();
