@@ -68,7 +68,7 @@ Common targets:
 - `make test-loaded` — run the full Go suite and all Playwright scenarios once under CPU load
 - `make test-smoke` — build the embedded binary and run Chromium end-to-end tests against fresh temporary Instances (fails if Chromium requests any external HTTP origin; traces and logs saved to `web/test-results/` on failure)
 - `make lint-workflows` — lint `.github/workflows/` with `actionlint`
-- Script self-tests: `make check-interop-scripts`, `make test-go-test-shard`, `make test-e2e-shard`, `make test-build-release`, `make test-ghcr-manifest`, `make test-check-vulns`, `make test-check-api-break`, `make test-release-upgrade`, `make test-check-deploy`, `make test-check-binary`, `make test-check-new-tests`, `make test-pre-pr`, `make test-report-flakes`, `make test-mobile-compat`
+- Script self-tests: `make check-interop-scripts`, `make test-go-test-shard`, `make test-e2e-shard`, `make test-ci-docs-only`, `make test-build-release`, `make test-ghcr-manifest`, `make test-check-vulns`, `make test-check-api-break`, `make test-release-upgrade`, `make test-check-deploy`, `make test-check-binary`, `make test-check-new-tests`, `make test-pre-pr`, `make test-report-flakes`, `make test-mobile-compat`
 
 ### Local HTTPS in Go and Playwright tests
 
@@ -86,7 +86,7 @@ Unit tests (`make ci-mobile-checks`) and Node live-server integration tests (`np
 
 ### Required checks
 
-Pull requests merge into `main` only when GitHub Actions checks (`all-go` and `all-contract` in `.github/workflows/ci.yml`) pass. `all-go` aggregates `go-vet`, 4 `go-app` slices, 2 `go-drive` slices, and 4 `go-rest` slices; `all-contract` aggregates `contract-checks` and 10 `e2e` slices (`PLAYWRIGHT_WORKERS: 2`, `retries: 1`).
+Pull requests merge into `main` only when GitHub Actions checks (`all-go` and `all-contract` in `.github/workflows/ci.yml`) pass. `all-go` aggregates `go-vet`, 4 `go-app` slices, 2 `go-drive` slices, and 4 `go-rest` slices; `all-contract` aggregates `build-binaries`, `contract-scripts`, `contract-web`, `contract-checks`, mobile checks, Drive checks, and 10 `e2e` slices (`PLAYWRIGHT_WORKERS: 2`, `retries: 1`). PRs and `main` pushes touching only unverified documentation (`docs/` excluding CI-checked `docs/configuration.md`, `docs/outpost-drive-install.md`, and `docs/development.md`, plus `CHANGELOG.md`, `GLOSSARY.md`, and `README.md`) take the fail-closed `changes` fast path, skipping heavy suites while `all-go` and `all-contract` verify every gated job skipped cleanly.
 
 ### Nightly flake hunting
 

@@ -2,14 +2,19 @@ name: CI
 
 # Runs the two required checks, all-go and all-contract, on GitHub-hosted
 # runners for every pull request (including fork PRs), every push to main, and
-# manual runs (workflow_dispatch). Each check is a short aggregator job that
-# passes only when every job behind it passed; the work itself runs side by
-# side across several runners so a run waits for the slowest slice instead of
-# the sum. On pull_request, GitHub checks out the merge of the PR into its base
-# branch; on push and workflow_dispatch, it tests the pushed or chosen ref as
-# it stands. Required PR jobs use read-only token permissions so fork pull
-# requests run without write access; report-main-flakes runs only on pushes to
-# main with issues: write.
+# manual runs (workflow_dispatch). The lightweight `changes` job runs first
+# with a fail-closed docs-only detector (`scripts/ci-docs-only`): PRs and main
+# pushes touching only unverified docs (`docs/**` excluding CI-checked docs,
+# CHANGELOG.md, GLOSSARY.md, README.md) skip heavy build/test jobs while
+# `all-go` and `all-contract` verify `changes` succeeded and every gated job
+# skipped cleanly. On all other runs (including `workflow_dispatch`), each
+# aggregator passes only when every job behind it passed; the work itself runs
+# side by side across several runners so a run waits for the slowest slice
+# instead of the sum. On pull_request, GitHub checks out the merge of the PR
+# into its base branch; on push and workflow_dispatch, it tests the pushed or
+# chosen ref as it stands. Required PR jobs use read-only token permissions so
+# fork pull requests run without write access; report-main-flakes runs only on
+# non-docs pushes to main with issues: write.
 on:
   pull_request:
   push:
@@ -17,17 +22,39 @@ on:
   workflow_dispatch:
 
 # A newer run on the same pull request or non-main branch cancels the previous
-# one; in-progress runs on main are never cancelled (GitHub queues the latest
-# push behind the active run).
+# one. Each push to main gets its own concurrency group keyed by github.sha so
+# a newer docs-only push can never cancel a queued code push behind an active
+# run and leave that code push untested.
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.ref == 'refs/heads/main' && github.sha || github.ref }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 permissions:
   contents: read
 
 jobs:
+  # Fail-closed change classifier. Runs first so docs-only PRs and pushes to
+  # main skip heavy builds and test suites while all-go and all-contract stay
+  # green and strict. Any unknown event, missing/non-ancestor base commit,
+  # empty diff, or non-docs path forces docs_only=false so the full suite runs.
+  changes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      docs_only: ${{ steps.docs.outputs.docs_only }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: Detect docs-only changes
+        id: docs
+        env:
+          BEFORE_SHA: ${{ github.event.before }}
+        run: scripts/ci-docs-only --github-output "$GITHUB_OUTPUT"
+
   go-vet:
+    needs: [changes]
+    if: ${{ needs.changes.outputs.docs_only != 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -84,6 +111,8 @@ jobs:
   # both lines below and EXPECTED in all-go.
   go-app:
     name: go-app (${{ matrix.slice }}/4)
+    needs: [changes]
+    if: ${{ needs.changes.outputs.docs_only != 'true' }}
     runs-on: ubuntu-latest
     # Ten minutes past the slice's 15m go test timeout: setup and building
     # the test binary come first, and Go must still print the timeout stacks
@@ -108,6 +137,8 @@ jobs:
   # both lines below and EXPECTED in all-go.
   go-drive:
     name: go-drive (${{ matrix.slice }}/2)
+    needs: [changes]
+    if: ${{ needs.changes.outputs.docs_only != 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 25
     strategy:
@@ -127,6 +158,8 @@ jobs:
   # below and EXPECTED in all-go.
   go-rest:
     name: go-rest (${{ matrix.slice }}/4)
+    needs: [changes]
+    if: ${{ needs.changes.outputs.docs_only != 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 25
     strategy:
@@ -140,12 +173,13 @@ jobs:
           go-version-file: go.mod
       - run: make ci-go-rest SHARD=${{ matrix.slice }}/4
 
-  # Required check for the Go suite. Passes only when every Go job passed.
-  # always() matters: without it a failed job above would skip this one, and
-  # GitHub treats a skipped required check as passing.
+  # Required check for the Go suite. Passes only when every Go job passed
+  # (or when changes succeeded with docs_only=true and every Go job skipped
+  # cleanly). always() matters: without it a failed job above would skip this
+  # one, and GitHub treats a skipped required check as passing.
   all-go:
     if: ${{ always() }}
-    needs: [go-vet, go-app, go-drive, go-rest]
+    needs: [changes, go-vet, go-app, go-drive, go-rest]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -154,19 +188,45 @@ jobs:
       - name: Every Go job passed
         env:
           GH_TOKEN: ${{ github.token }}
-          RESULTS: ${{ join(needs.*.result, ' ') }}
+          CHANGES_RESULT: ${{ needs.changes.result }}
+          DOCS_ONLY: ${{ needs.changes.outputs.docs_only }}
+          RESULTS: ${{ needs.go-vet.result }} ${{ needs.go-app.result }} ${{ needs.go-drive.result }} ${{ needs.go-rest.result }}
           PATTERN: '^go-'
           # go-vet, four go-app slices, two go-drive slices, and four go-rest
           # slices. Change it when any matrix gains or loses a slice.
           EXPECTED: 11
         # needs gives one result for a whole matrix, and that can read
         # success when a slice was cancelled before it got a runner. So this
-        # also asks GitHub for each job by name and wants every one green.
+        # also asks GitHub for each job by name and wants every one green (or
+        # skipped on docs-only runs).
         run: |
+          echo "changes: $CHANGES_RESULT (docs_only=$DOCS_ONLY)"
           echo "go-vet, go-app, go-drive, go-rest: $RESULTS"
+          [ "$CHANGES_RESULT" = success ] || exit 1
+          if [ "$DOCS_ONLY" = true ]; then
+            seen=0
+            for result in $RESULTS; do
+              seen=$((seen + 1))
+              [ "$result" = skipped ] || exit 1
+            done
+            [ "$seen" -gt 0 ] || exit 1
+            jobs=$(gh api --paginate \
+              "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs?filter=latest&per_page=100" \
+              --jq '.jobs[] | select(.name | test(env.PATTERN)) | "\(.conclusion) \(.name)"')
+            if [ -n "$jobs" ]; then
+              echo "$jobs"
+              non_skipped=$(printf '%s\n' "$jobs" | grep -cv '^skipped ' || true)
+              [ "$non_skipped" -eq 0 ] || exit 1
+            fi
+            echo "Docs-only change: Go suite skipped cleanly."
+            exit 0
+          fi
+          seen=0
           for result in $RESULTS; do
+            seen=$((seen + 1))
             [ "$result" = success ] || exit 1
           done
+          [ "$seen" -gt 0 ] || exit 1
           jobs=$(gh api --paginate \
             "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs?filter=latest&per_page=100" \
             --jq '.jobs[] | select(.name | test(env.PATTERN)) | "\(.conclusion) \(.name)"')
@@ -181,6 +241,8 @@ jobs:
   # Packing as a tar archive preserves binary execute bits and hidden files
   # under web/build/.vite/ (manifest.json and bundle-modules.json).
   build-binaries:
+    needs: [changes]
+    if: ${{ needs.changes.outputs.docs_only != 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -214,8 +276,11 @@ jobs:
           retention-days: 1
 
   # Shell/Python contract script tests and OpenAPI breaking-change gate start
-  # at T=0 without waiting for build-binaries or installing web/mobile npm deps.
+  # right after changes without waiting for build-binaries or installing
+  # web/mobile npm deps.
   contract-scripts:
+    needs: [changes]
+    if: ${{ needs.changes.outputs.docs_only != 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -259,8 +324,10 @@ jobs:
           make oasdiff BASE="$base"
 
   # Web OpenAPI client check, TypeScript typecheck, and Vitest unit suite start
-  # at T=0 without waiting for build-binaries or installing Go.
+  # right after changes without waiting for build-binaries or installing Go.
   contract-web:
+    needs: [changes]
+    if: ${{ needs.changes.outputs.docs_only != 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -277,7 +344,8 @@ jobs:
   # budgets, licenses, and NOTICE verification) consume ci-binaries from
   # build-binaries so nothing is recompiled.
   contract-checks:
-    needs: [build-binaries]
+    needs: [changes, build-binaries]
+    if: ${{ needs.changes.outputs.docs_only != 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -306,7 +374,8 @@ jobs:
   # below, EXPECTED in all-contract, and --expect-shards in report-main-flakes.
   e2e:
     name: e2e (${{ matrix.slice }}/10)
-    needs: [build-binaries]
+    needs: [changes, build-binaries]
+    if: ${{ needs.changes.outputs.docs_only != 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     strategy:
@@ -466,8 +535,11 @@ jobs:
           retention-days: 7
 
   # Mobile static checks (Node pin sync, tokens, licenses, manifest, TypeScript,
-  # ESLint) start at T=0 alongside build-binaries without waiting for Go builds.
+  # ESLint) start right after changes alongside build-binaries without waiting
+  # for Go builds.
   mobile-checks:
+    needs: [changes]
+    if: ${{ needs.changes.outputs.docs_only != 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -480,11 +552,13 @@ jobs:
       - run: npm --prefix mobile ci
       - run: make ci-mobile-static
 
-  # Mobile Jest unit tests run in slices at T=0 alongside mobile-checks and
-  # build-binaries. Changing the slice count means updating both lines below
-  # and EXPECTED in all-contract.
+  # Mobile Jest unit tests run in slices right after changes alongside
+  # mobile-checks and build-binaries. Changing the slice count means updating
+  # both lines below and EXPECTED in all-contract.
   mobile-unit:
     name: mobile-unit (${{ matrix.slice }}/2)
+    needs: [changes]
+    if: ${{ needs.changes.outputs.docs_only != 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     strategy:
@@ -504,7 +578,8 @@ jobs:
   # Mobile live-TLS server integration tests consume the five prebuilt Go
   # binaries from build-binaries without installing Go or compiling locally.
   mobile-integration:
-    needs: [build-binaries]
+    needs: [changes, build-binaries]
+    if: ${{ needs.changes.outputs.docs_only != 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -542,6 +617,8 @@ jobs:
   # cleanly when neither mobile/modules/ nor mobile/plugins/ changed; otherwise
   # runs Swift and Android Gradle JVM unit tests across native modules.
   mobile-native-tests:
+    needs: [changes]
+    if: ${{ needs.changes.outputs.docs_only != 'true' }}
     runs-on: macos-26
     timeout-minutes: 30
     steps:
@@ -632,6 +709,8 @@ jobs:
   # executable drive/ci/*.sh script so later Drive tickets add checks under
   # drive/ci/ without touching ci.yml.
   drive-checks:
+    needs: [changes]
+    if: ${{ needs.changes.outputs.docs_only != 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 40
     steps:
@@ -766,6 +845,8 @@ jobs:
   # nor Drive-facing server files changed; otherwise pre-installs Go and runs
   # every executable drive/macos/ci/*.sh script (never duplicating mobile-native-tests).
   drive-macos-checks:
+    needs: [changes]
+    if: ${{ needs.changes.outputs.docs_only != 'true' }}
     runs-on: macos-15
     timeout-minutes: 40
     steps:
@@ -853,7 +934,7 @@ jobs:
   # scenarios; see the note on all-go.
   all-contract:
     if: ${{ always() }}
-    needs: [build-binaries, contract-scripts, contract-web, contract-checks, mobile-checks, mobile-unit, mobile-integration, mobile-native-tests, drive-checks, drive-macos-checks, e2e]
+    needs: [changes, build-binaries, contract-scripts, contract-web, contract-checks, mobile-checks, mobile-unit, mobile-integration, mobile-native-tests, drive-checks, drive-macos-checks, e2e]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -862,7 +943,9 @@ jobs:
       - name: Every contract job passed
         env:
           GH_TOKEN: ${{ github.token }}
-          RESULTS: ${{ join(needs.*.result, ' ') }}
+          CHANGES_RESULT: ${{ needs.changes.result }}
+          DOCS_ONLY: ${{ needs.changes.outputs.docs_only }}
+          RESULTS: ${{ needs.build-binaries.result }} ${{ needs.contract-scripts.result }} ${{ needs.contract-web.result }} ${{ needs.contract-checks.result }} ${{ needs.mobile-checks.result }} ${{ needs.mobile-unit.result }} ${{ needs.mobile-integration.result }} ${{ needs.mobile-native-tests.result }} ${{ needs.drive-checks.result }} ${{ needs.drive-macos-checks.result }} ${{ needs.e2e.result }}
           PATTERN: '^(build-binaries$|contract-scripts$|contract-web$|contract-checks$|mobile-checks$|mobile-unit |mobile-integration$|mobile-native-tests$|drive-checks$|drive-macos-checks$|e2e )'
           # build-binaries, contract-scripts, contract-web, contract-checks,
           # mobile-checks, two mobile-unit slices, mobile-integration,
@@ -870,10 +953,33 @@ jobs:
           # e2e slices. Change it when any matrix gains or loses a slice.
           EXPECTED: 21
         run: |
+          echo "changes: $CHANGES_RESULT (docs_only=$DOCS_ONLY)"
           echo "build-binaries, contract-scripts, contract-web, contract-checks, mobile-checks, mobile-unit, mobile-integration, mobile-native-tests, drive-checks, drive-macos-checks, e2e: $RESULTS"
+          [ "$CHANGES_RESULT" = success ] || exit 1
+          if [ "$DOCS_ONLY" = true ]; then
+            seen=0
+            for result in $RESULTS; do
+              seen=$((seen + 1))
+              [ "$result" = skipped ] || exit 1
+            done
+            [ "$seen" -gt 0 ] || exit 1
+            jobs=$(gh api --paginate \
+              "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs?filter=latest&per_page=100" \
+              --jq '.jobs[] | select(.name | test(env.PATTERN)) | "\(.conclusion) \(.name)"')
+            if [ -n "$jobs" ]; then
+              echo "$jobs"
+              non_skipped=$(printf '%s\n' "$jobs" | grep -cv '^skipped ' || true)
+              [ "$non_skipped" -eq 0 ] || exit 1
+            fi
+            echo "Docs-only change: contract suite skipped cleanly."
+            exit 0
+          fi
+          seen=0
           for result in $RESULTS; do
+            seen=$((seen + 1))
             [ "$result" = success ] || exit 1
           done
+          [ "$seen" -gt 0 ] || exit 1
           jobs=$(gh api --paginate \
             "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs?filter=latest&per_page=100" \
             --jq '.jobs[] | select(.name | test(env.PATTERN)) | "\(.conclusion) \(.name)"')
@@ -884,11 +990,12 @@ jobs:
 
   # Reports Playwright retry-only flakes and failures observed on pushes to main
   # immediately via scripts/report-flakes, so hidden retries never go unnoticed
-  # between nightly sweeps. Never runs on pull_request (including fork PRs).
+  # between nightly sweeps. Skips on docs-only pushes to main and never runs on
+  # pull_request (including fork PRs).
   report-main-flakes:
     name: report-main-flakes
-    if: ${{ always() && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
-    needs: [build-binaries, e2e]
+    if: ${{ always() && github.event_name == 'push' && github.ref == 'refs/heads/main' && !(needs.changes.result == 'success' && needs.changes.outputs.docs_only == 'true') }}
+    needs: [changes, build-binaries, e2e]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -911,6 +1018,7 @@ jobs:
           RUN_ID: ${{ github.run_id }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           SHA: ${{ github.sha }}
+          CHANGES_RESULT: ${{ needs.changes.result }}
           BUILD_BINARIES_RESULT: ${{ needs.build-binaries.result }}
           E2E_RESULT: ${{ needs.e2e.result }}
         run: |
@@ -921,6 +1029,7 @@ jobs:
             --run-id "$RUN_ID"
             --run-url "$RUN_URL"
             --sha "$SHA"
+            --job-result "changes=${CHANGES_RESULT}"
             --job-result "build-binaries=${BUILD_BINARIES_RESULT}"
             --job-result "e2e=${E2E_RESULT}"
           )
