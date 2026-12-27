@@ -76,6 +76,7 @@ new_repo() {
         "$t/web/src/account" \
         "$t/web/src/settings" \
         "$t/web/src/shares" \
+        "$t/web/src/preview" \
         "$t/web/src/workbench" \
         "$t/web/src/notifications" \
         "$t/web/src/components" \
@@ -194,7 +195,7 @@ EOF
         contacts contacts-trash carddav mail-contacts
         calendar calendar-drag birthdays caldav caldav-connections google-calendar tasks-calendar mail-calendar
         drive drive-markdown drive-uploads mail-drive mail-drive-attach storage preview-swipe
-        mail mail-compose mail-rules mail-oauth
+        mail mail-attachments mail-compose mail-rules mail-oauth
         notes note-links note-templates
         tasks tasks-dialog tasks-waiting
         admin-users admin-settings
@@ -567,17 +568,31 @@ test_pillar_mappings_and_unknown_dir_warning() {
     assert_contains "$e2e_line" "e2e/storage.e2e.ts"
     rm -f web/src/admin/storage.tsx
 
-    # account/ -> account, settings, profile, security, password-fields, master-key-download
+    # account/ -> account, settings, settings-phone-surfaces-settings, profile, security, password-fields, master-key-download
     printf 'export const acc = 1;\n' >web/src/account/profile.tsx
     out=$("$script" --list main 2>&1)
     e2e_line=$(plan_line "$out" "e2e")
     assert_contains "$e2e_line" "e2e/account.e2e.ts"
     assert_contains "$e2e_line" "e2e/settings.e2e.ts"
+    assert_contains "$e2e_line" "e2e/settings-phone-surfaces-settings.e2e.ts"
     assert_contains "$e2e_line" "e2e/profile.e2e.ts"
     assert_contains "$e2e_line" "e2e/security.e2e.ts"
     assert_contains "$e2e_line" "e2e/password-fields.e2e.ts"
     assert_contains "$e2e_line" "e2e/master-key-download.e2e.ts"
     rm -f web/src/account/profile.tsx
+
+    # preview/ -> drive, mail-attachments, shares, settings, and split phone Surface specs
+    printf 'export const pv = 1;\n' >web/src/preview/viewer.tsx
+    out=$("$script" --list main 2>&1)
+    e2e_line=$(plan_line "$out" "e2e")
+    assert_contains "$e2e_line" "e2e/drive.e2e.ts"
+    assert_contains "$e2e_line" "e2e/mail-attachments.e2e.ts"
+    assert_contains "$e2e_line" "e2e/shares.e2e.ts"
+    assert_contains "$e2e_line" "e2e/settings.e2e.ts"
+    assert_contains "$e2e_line" "e2e/settings-phone-surfaces-apps.e2e.ts"
+    assert_contains "$e2e_line" "e2e/settings-phone-surfaces-settings.e2e.ts"
+    assert_contains "$e2e_line" "e2e/settings-phone-surfaces-admin.e2e.ts"
+    rm -f web/src/preview/viewer.tsx
 
     # settings/ cross-pillar pages pull in their pillar specs in addition to settings specs.
     printf 'export const mr = 1;\n' >web/src/settings/mail-rules.tsx

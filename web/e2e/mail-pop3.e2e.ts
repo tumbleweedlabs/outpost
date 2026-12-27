@@ -2,7 +2,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { join } from 'node:path';
 import type { components } from '../src/api/schema';
 import { admin, expect, post, test } from './instance';
-import { setAppearanceInPage } from './surface-helpers';
+import { expectAppearanceInPage, setAppearanceInPage } from './surface-helpers';
 
 test.use({ preSeedAdmin: true });
 
@@ -235,6 +235,7 @@ test('shows POP3 Trash/Spam warning at >=75%, escalates at >=100% without blocki
         expect(metrics.shadow).toBe('none');
       }
       bgByMode.set(`${surface}:${mode}`, metrics.bg);
+      await expectAppearanceInPage(page, { surface, mode });
     }
     expect(bgByMode.get(`${surface}:light`)).not.toBe(bgByMode.get(`${surface}:dark`));
   }

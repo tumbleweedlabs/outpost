@@ -468,7 +468,7 @@ while IFS= read -r file; do
                         add_e2e_patterns 'admin-*.e2e.ts' 'storage.e2e.ts'
                         ;;
                     account)
-                        add_e2e_patterns 'account.e2e.ts' 'settings.e2e.ts' 'profile.e2e.ts' 'security.e2e.ts' 'password-fields.e2e.ts' 'master-key-download.e2e.ts'
+                        add_e2e_patterns 'account.e2e.ts' 'settings.e2e.ts' 'settings-phone-surfaces-settings.e2e.ts' 'profile.e2e.ts' 'security.e2e.ts' 'password-fields.e2e.ts' 'master-key-download.e2e.ts'
                         ;;
                     settings)
                         add_e2e_patterns 'account.e2e.ts' 'settings.e2e.ts' 'settings-phone-surfaces-settings.e2e.ts' 'profile.e2e.ts' 'security.e2e.ts' 'password-fields.e2e.ts' 'master-key-download.e2e.ts'
@@ -487,7 +487,7 @@ while IFS= read -r file; do
                         add_e2e_patterns 'share*.e2e.ts'
                         ;;
                     preview)
-                        add_e2e_patterns 'drive.e2e.ts' 'mail-attachments.e2e.ts' 'shares.e2e.ts' 'settings.e2e.ts'
+                        add_e2e_patterns 'drive.e2e.ts' 'mail-attachments.e2e.ts' 'shares.e2e.ts' 'settings.e2e.ts' 'settings-phone-surfaces-*.e2e.ts'
                         ;;
                     workbench)
                         add_e2e_patterns 'workbench*.e2e.ts'

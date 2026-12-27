@@ -3,7 +3,7 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import type { Page } from '@playwright/test';
 import { admin, connectLocalBridgeMailAccount, expect, openUserMenu, pickTime, post, searchableMultiPagePDF, setPreferences, test, visibleApp } from './instance';
-import { readInEverySurfaceStyle, seedSurfaceRecords, setAppearanceInPage, setSurfaceInPage, turnMotionOff, walkSurfaceRows } from './surface-helpers';
+import { expectAppearanceInPage, readInEverySurfaceStyle, seedSurfaceRecords, setAppearanceInPage, setSurfaceInPage, turnMotionOff, walkSurfaceRows } from './surface-helpers';
 import { surfaceStyles, surfaceWalks, type SurfaceStyle } from './surface-manifest';
 
 test.describe.configure({ mode: 'parallel' });
@@ -882,6 +882,7 @@ test.describe('Settings at desktop size', () => {
         await expect(page.getByTestId('date-time-preview')).toBeVisible();
         const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
         expect(overflow, `/settings/date-time ${surface}/${mode} overflow`).toBeLessThanOrEqual(1);
+        await expectAppearanceInPage(page, { surface, mode });
       }
     }
   });

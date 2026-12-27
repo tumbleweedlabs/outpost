@@ -11,7 +11,7 @@ import {
   test,
   touchSwipeCoords,
 } from './instance';
-import { setAppearanceInPage } from './surface-helpers';
+import { expectAppearanceInPage, setAppearanceInPage } from './surface-helpers';
 import type { components } from '../src/api/schema';
 
 test.describe.configure({ mode: 'parallel' });
@@ -277,6 +277,7 @@ test.describe('FilePreviewer touch swipes on touch tablet and Share Links', () =
 
       await touchSwipeCoords(page, midX, stageBox.y + 80, midX, stageBox.y + 340);
       await expect(lightbox).toHaveCount(0);
+      await expectAppearanceInPage(page, { surface, mode });
     }
   });
 

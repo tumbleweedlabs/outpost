@@ -1,7 +1,7 @@
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { admin, connectLocalBridgeMailAccount, expect, newTestContext, openCalendarConnection, openSubscribeToCalendar, pickDate, pickTime, post, profile, recordWorkspaceChangeInDB, regularUser, searchIn, setPreferences, test, touchSwipeCoords, visibleApp } from './instance';
-import { setAppearanceInPage } from './surface-helpers';
+import { expectAppearanceInPage, setAppearanceInPage } from './surface-helpers';
 import type { components } from '../src/api/schema';
 import type { Page } from '@playwright/test';
 
@@ -3480,6 +3480,7 @@ test.describe('on a portrait touch tablet (768x1024)', () => {
 
       await touchSwipeCoords(page, box.x + 60, midY, box.x + box.width - 40, midY, 4);
       await expect(page).toHaveURL((url) => url.searchParams.get('date') === '2027-03-17');
+      await expectAppearanceInPage(page, { surface, mode });
     }
 
     // If a narrower horizontal overflow occurs inside `.calendar-time-scroll` (e.g. docked Workbench),

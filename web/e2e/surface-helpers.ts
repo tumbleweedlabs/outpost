@@ -52,6 +52,16 @@ export async function setAppearanceInPage(
   }, [surface, mode] as const);
 }
 
+/** Asserts that `data-surface` and/or `data-mode` on `<html>` match the expected appearance. */
+export async function expectAppearanceInPage(
+  page: Page,
+  { surface, mode }: { surface?: SurfaceStyle; mode?: 'light' | 'dark' },
+) {
+  const html = page.locator('html');
+  if (surface !== undefined) await expect(html).toHaveAttribute('data-surface', surface);
+  if (mode !== undefined) await expect(html).toHaveAttribute('data-mode', mode);
+}
+
 /**
  * Reads how the first element matching each selector is drawn in each Surface
  * style: its margins, corners, shadow, borders and background. It switches the

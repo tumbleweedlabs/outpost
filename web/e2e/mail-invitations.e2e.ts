@@ -3,7 +3,7 @@ import { DatabaseSync } from 'node:sqlite';
 import type { BrowserContext, Page } from '@playwright/test';
 import type { components } from '../src/api/schema';
 import { admin, connectLocalBridgeMailAccount, expect, pickDate, pickTime, post, recordWorkspaceChangeInDB, test, type FakeMailServer } from './instance';
-import { setAppearanceInPage } from './surface-helpers';
+import { expectAppearanceInPage, setAppearanceInPage } from './surface-helpers';
 
 test.use({ preSeedAdmin: true });
 
@@ -1201,6 +1201,7 @@ test('auto-applies verified updates, cancellations, and guest replies when enabl
         expect(metrics.cardRadius).toBeCloseTo(4, 0);
         expect(metrics.badgeRadius).toBeCloseTo(4, 0);
       }
+      await expectAppearanceInPage(page, { surface, mode });
     }
   }
 
@@ -1572,6 +1573,7 @@ test('declines from Mail Invite Card into Calendar Trash, routes Undo through de
       } else {
         expect(metrics.panelRadius).toBeCloseTo(4, 0);
       }
+      await expectAppearanceInPage(page, { surface, mode });
     }
   }
 
