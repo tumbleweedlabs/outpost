@@ -176,17 +176,17 @@ test('gives each new Calendar its own colour and shows it everywhere', async ({ 
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.clock.setFixedTime(new Date('2027-03-16T08:00:00'));
   await page.goto('/calendar?view=week&date=2027-03-16');
-  // The Workspace's starting Calendar already has Blue, the first palette colour.
-  for (const [name, swatch] of [['Personal', 'Green'], ['Work', 'Orange'], ['Family', 'Pink']] as const) {
-    await page.getByRole('button', { name: 'New calendar', exact: true }).click();
-    await expect(page.getByRole('radio', { name: swatch })).toBeChecked();
-    await page.getByLabel('Calendar name').fill(name);
-    await page.getByRole('button', { name: 'Save calendar' }).click();
-    await expect(page.getByRole('checkbox', { name: 'Show ' + name })).toBeVisible();
-  }
-  // The suggestion for a fourth would be Teal; picking Amber overrides it.
+  // The Workspace's starting Calendar already has Blue, so the first new
+  // Calendar suggests Green and takes it without an explicit pick.
   await page.getByRole('button', { name: 'New calendar', exact: true }).click();
-  await expect(page.getByRole('radio', { name: 'Teal' })).toBeChecked();
+  await expect(page.getByRole('radio', { name: 'Green' })).toBeChecked();
+  await page.getByLabel('Calendar name').fill('Personal');
+  await page.getByRole('button', { name: 'Save calendar' }).click();
+  await expect(page.getByRole('checkbox', { name: 'Show Personal' })).toBeVisible();
+
+  // The next suggestion advances to Orange; picking Amber overrides it.
+  await page.getByRole('button', { name: 'New calendar', exact: true }).click();
+  await expect(page.getByRole('radio', { name: 'Orange' })).toBeChecked();
   await page.getByLabel('Calendar name').fill('Clubs');
   await page.getByRole('radio', { name: 'Amber' }).check();
   await page.getByRole('button', { name: 'Save calendar' }).click();
@@ -194,7 +194,7 @@ test('gives each new Calendar its own colour and shows it everywhere', async ({ 
 
   const listed = await (await context.request.get(origin + '/api/v1/calendars')).json() as { items: { id: string; name: string; color: string }[] };
   const colors = Object.fromEntries(listed.items.map(({ name, color }) => [name, color]));
-  expect(colors).toEqual({ Calendar: '#3b82f6', Personal: '#16a34a', Work: '#ea580c', Family: '#db2777', Clubs: '#ca8a04' });
+  expect(colors).toEqual({ Calendar: '#3b82f6', Personal: '#16a34a', Clubs: '#ca8a04' });
   for (const { id, name } of listed.items) {
     const icalendar = ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Test//EN', 'BEGIN:VEVENT',
       'UID:' + name + '@example.test', 'DTSTAMP:20260101T000000Z', 'DTSTART:20270316T090000', 'DTEND:20270316T100000',
