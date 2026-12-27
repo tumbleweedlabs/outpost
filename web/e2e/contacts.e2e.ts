@@ -898,9 +898,36 @@ test('deletes a Contact at once and Undo brings it back untouched', async ({ pag
   })).toBeOK();
   const contactURL = origin + '/api/v1/contacts/' + ada.id;
   const deletes: string[] = [];
+  const deletedContactURLs = new Set<string>();
   const missing: string[] = [];
-  page.on('request', (request) => { if (request.method() === 'DELETE' || request.url().endsWith('/contacts/bulk')) deletes.push(request.url()); });
-  page.on('response', (response) => { if (response.status() === 404) missing.push(response.url()); });
+  page.on('request', (request) => {
+    if (request.method() === 'DELETE') {
+      deletes.push(request.url());
+      const { pathname } = new URL(request.url());
+      if (/^\/api\/v1\/contacts\/[^/]+$/.test(pathname)) deletedContactURLs.add(origin + pathname);
+    } else if (request.method() === 'POST' && request.url().endsWith('/contacts/bulk')) {
+      deletes.push(request.url());
+      try {
+        const body = request.postDataJSON() as { action?: string; contacts?: Array<{ id?: string }> } | null;
+        if (body?.action === 'delete') {
+          for (const contact of body.contacts ?? []) {
+            if (contact.id) deletedContactURLs.add(origin + '/api/v1/contacts/' + contact.id);
+          }
+        }
+      } catch {
+        // Ignore non-JSON payloads.
+      }
+    }
+  });
+  page.on('response', (response) => {
+    if (response.status() !== 404) return;
+    const request = response.request();
+    const isInFlightDeletedContactWarmup =
+      request.method() === 'GET'
+      && request.headers()['x-outpost-activity'] === 'background'
+      && deletedContactURLs.has(response.url());
+    if (!isInFlightDeletedContactWarmup) missing.push(response.url());
+  });
 
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.goto('/contacts');

@@ -1,7 +1,8 @@
-import { useMutation, useQueryClient } from '@tanstack/react-query';
+import { useMutation, useQueryClient, type InfiniteData } from '@tanstack/react-query';
 import { useState, type Dispatch, type MutableRefObject, type RefObject, type SetStateAction } from 'react';
 import { apiClient } from '../api/client';
 import { APIError, checkResponse, requireData } from '../api/result';
+import { markContactsTrashedForWarmup } from '../cache/prefetch-contacts';
 import type { SelectionController } from '../components/selection';
 import { showToast } from '../components/ui/toast';
 import { formatBulkTrashToast, formatSingleTrashToast } from '../components/ui/trash-toast';
@@ -21,6 +22,7 @@ import {
   type FollowingDeleteChoice,
   type SelectedContact,
 } from './contacts-types';
+import type { ContactWindowPage } from './use-contacts-window';
 import { runBatchedRequests } from '../tasks/archive-trash-views';
 
 export interface UseContactsMutationsOptions {
@@ -145,7 +147,9 @@ export function useContactsMutations({
     followingTasksAction?: 'keep' | 'delete',
   ) {
     const ids = contacts.map(({ id }) => id);
+    const idSet = new Set(ids);
     for (const id of ids) selectionRef.current?.deselect(id);
+    markContactsTrashedForWarmup(cache, userID, ids, true);
     markTrashed(ids, true);
     const only = contacts.length === 1 ? contacts[0] : undefined;
     const scope = { userID, bookID: targetBookID };
@@ -166,6 +170,7 @@ export function useContactsMutations({
           }));
         }
       } catch (failure) {
+        markContactsTrashedForWarmup(cache, userID, ids, false);
         markTrashed(ids, false);
         showToast({
           tone: 'error',
@@ -183,6 +188,20 @@ export function useContactsMutations({
         cache.removeQueries({ queryKey: [...root, 'card', id] });
         cache.removeQueries({ queryKey: [...root, 'vcard', id] });
       }
+      cache.setQueriesData<InfiniteData<ContactWindowPage>>(
+        { queryKey: [...root, 'list', targetBookID, 'window'] },
+        (existing) => {
+          if (!existing) return existing;
+          let changed = false;
+          const pages = existing.pages.map((page) => {
+            const items = page.items.filter((row) => !idSet.has(row.id));
+            if (items.length === page.items.length) return page;
+            changed = true;
+            return { ...page, items };
+          });
+          return changed ? { ...existing, pages } : existing;
+        },
+      );
       void cache.invalidateQueries({ queryKey: [...root, 'list', targetBookID] });
       void cache.invalidateQueries({ queryKey: [...root, 'search'] });
       void cache.invalidateQueries({ queryKey: [...root, 'trash'] });
@@ -210,7 +229,10 @@ export function useContactsMutations({
                 restoredIDs.push(id);
                 return restored;
               });
-              if (restoredIDs.length > 0) markTrashed(restoredIDs, false);
+              if (restoredIDs.length > 0) {
+                markContactsTrashedForWarmup(cache, userID, restoredIDs, false);
+                markTrashed(restoredIDs, false);
+              }
               await Promise.all([
                 cache.invalidateQueries({ queryKey: root }),
                 refreshContactGroups(cache, scope),
