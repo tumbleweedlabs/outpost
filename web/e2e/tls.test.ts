@@ -68,7 +68,13 @@ describe('startHTTPSProxy', () => {
     });
     const upstreamURL = await listenHTTP(upstream);
 
-    const proxy: LocalHTTPSProxy = await startHTTPSProxy();
+    let clientDisconnected!: () => void;
+    const clientDisconnectedPromise = new Promise<void>((resolve) => {
+      clientDisconnected = resolve;
+    });
+    const proxy: LocalHTTPSProxy = await startHTTPSProxy(undefined, {
+      onClientDisconnect: () => clientDisconnected(),
+    });
     cleanups.push(() => proxy.close());
     proxy.setUpstream(upstreamURL);
 
@@ -94,8 +100,6 @@ describe('startHTTPSProxy', () => {
     await new Promise<void>((resolve, reject) => {
       socket.write(rawRequest, (err) => (err ? reject(err) : resolve()));
     });
-    socket.destroy();
-
     const received = await upstreamReceivedPromise;
     expect(received).toEqual({
       method: 'POST',
@@ -103,6 +107,9 @@ describe('startHTTPSProxy', () => {
       tabID: 'tab-keepalive-123',
       body: '',
     });
+
+    socket.destroy();
+    await clientDisconnectedPromise;
 
     releaseUpstreamResponse();
     await upstreamFinishedPromise;
@@ -150,7 +157,13 @@ describe('startHTTPSProxy', () => {
     });
     const upstreamURL = await listenHTTP(upstream);
 
-    const proxy = await startHTTPSProxy();
+    let clientDisconnected!: () => void;
+    const clientDisconnectedPromise = new Promise<void>((resolve) => {
+      clientDisconnected = resolve;
+    });
+    const proxy = await startHTTPSProxy(undefined, {
+      onClientDisconnect: () => clientDisconnected(),
+    });
     cleanups.push(() => proxy.close());
     proxy.setUpstream(upstreamURL);
 
@@ -175,9 +188,10 @@ describe('startHTTPSProxy', () => {
     await new Promise<void>((resolve, reject) => {
       socket.write(rawRequest, (err) => (err ? reject(err) : resolve()));
     });
-    socket.destroy();
-
     expect(await upstreamReceivedPromise).toBe(payload);
+    socket.destroy();
+    await clientDisconnectedPromise;
+
     releaseUpstreamResponse();
     await upstreamFinishedPromise;
     expect(upstreamAborted).toBe(false);
@@ -349,5 +363,114 @@ describe('startHTTPSProxy', () => {
     socket.destroy();
 
     await upstreamClosedPromise;
+  });
+
+  it('aborts non-SSE GET requests when the client disconnects before response headers arrive', async () => {
+    let upstreamStarted!: () => void;
+    const upstreamStartedPromise = new Promise<void>((resolve) => {
+      upstreamStarted = resolve;
+    });
+    let upstreamClosed!: () => void;
+    const upstreamClosedPromise = new Promise<void>((resolve) => {
+      upstreamClosed = resolve;
+    });
+
+    const upstream = createServer((req, res) => {
+      req.resume();
+      upstreamStarted();
+      res.on('close', () => {
+        if (!res.writableEnded) upstreamClosed();
+      });
+    });
+    cleanups.push(async () => {
+      const closed = once(upstream, 'close');
+      upstream.close();
+      upstream.closeAllConnections();
+      await closed;
+    });
+    const upstreamURL = await listenHTTP(upstream);
+
+    const proxy = await startHTTPSProxy();
+    cleanups.push(() => proxy.close());
+    proxy.setUpstream(upstreamURL);
+
+    const proxyURL = new URL(proxy.origin);
+    const socket = connect({
+      host: proxyURL.hostname,
+      port: Number(proxyURL.port),
+      rejectUnauthorized: false,
+    });
+    await once(socket, 'secureConnect');
+
+    socket.write([
+      'GET /api/v1/slow HTTP/1.1',
+      `Host: ${proxyURL.host}`,
+      '',
+      '',
+    ].join('\r\n'));
+    await upstreamStartedPromise;
+    socket.destroy();
+
+    await upstreamClosedPromise;
+  });
+
+  it('destroys preserved upstream requests when proxy.close() is called', async () => {
+    let upstreamStarted!: () => void;
+    const upstreamStartedPromise = new Promise<void>((resolve) => {
+      upstreamStarted = resolve;
+    });
+    let upstreamAborted!: () => void;
+    const upstreamAbortedPromise = new Promise<void>((resolve) => {
+      upstreamAborted = resolve;
+    });
+    let clientDisconnected!: () => void;
+    const clientDisconnectedPromise = new Promise<void>((resolve) => {
+      clientDisconnected = resolve;
+    });
+
+    const upstream = createServer((req, res) => {
+      req.resume();
+      req.on('end', () => {
+        upstreamStarted();
+      });
+      res.on('close', () => {
+        if (!res.writableEnded) upstreamAborted();
+      });
+    });
+    cleanups.push(async () => {
+      const closed = once(upstream, 'close');
+      upstream.close();
+      upstream.closeAllConnections();
+      await closed;
+    });
+    const upstreamURL = await listenHTTP(upstream);
+
+    const proxy = await startHTTPSProxy(undefined, {
+      onClientDisconnect: () => clientDisconnected(),
+    });
+    proxy.setUpstream(upstreamURL);
+
+    const proxyURL = new URL(proxy.origin);
+    const socket = connect({
+      host: proxyURL.hostname,
+      port: Number(proxyURL.port),
+      rejectUnauthorized: false,
+    });
+    await once(socket, 'secureConnect');
+
+    socket.write([
+      'POST /api/v1/auth/shared-session/closing HTTP/1.1',
+      `Host: ${proxyURL.host}`,
+      'Content-Length: 0',
+      'Connection: close',
+      '',
+      '',
+    ].join('\r\n'));
+    await upstreamStartedPromise;
+    socket.destroy();
+    await clientDisconnectedPromise;
+
+    await proxy.close();
+    await upstreamAbortedPromise;
   });
 });

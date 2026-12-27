@@ -134,11 +134,19 @@ function isEventStreamContentType(contentType: string | string[] | undefined): b
   return value.toLowerCase().includes('text/event-stream');
 }
 
+export interface StartHTTPSProxyOptions {
+  /** Test hook invoked when a client disconnects before the proxy finishes writing the response. */
+  onClientDisconnect?: () => void;
+}
+
 /**
  * Starts a local HTTPS reverse proxy on `127.0.0.1:0` using the shared
  * loopback TLS certificate (or an explicitly supplied one).
  */
-export async function startHTTPSProxy(tlsCert?: LoopbackTLSCert): Promise<LocalHTTPSProxy> {
+export async function startHTTPSProxy(
+  tlsCert?: LoopbackTLSCert,
+  options?: StartHTTPSProxyOptions,
+): Promise<LocalHTTPSProxy> {
   const cert = tlsCert ?? await loadOrCreateSharedTLSCert();
   trustTLSCert(cert.cert);
   let upstream = '';
@@ -150,7 +158,6 @@ export async function startHTTPSProxy(tlsCert?: LoopbackTLSCert): Promise<LocalH
     }
     const method = (incoming.method ?? 'GET').toUpperCase();
     const preserveAfterBody = PRESERVE_COMPLETED_BODY_METHODS.has(method);
-    let requestBodyComplete = incoming.complete;
     let upstreamResponse: IncomingMessage | null = null;
     let responseIsEventStream = false;
 
@@ -193,21 +200,19 @@ export async function startHTTPSProxy(tlsCert?: LoopbackTLSCert): Promise<LocalH
         outgoing.destroy();
       }
     });
-    incoming.on('end', () => {
-      requestBodyComplete = true;
-    });
     incoming.on('error', () => {
-      if (!preserveAfterBody || (!requestBodyComplete && !incoming.complete)) {
+      if (!preserveAfterBody || !upstreamRequest.writableEnded) {
         upstreamRequest.destroy();
       }
     });
     outgoing.on('close', () => {
       if (outgoing.writableEnded) return;
-      // Preserve completed-body POST/PUT/PATCH/DELETE requests (such as fetch(..., { keepalive: true })
-      // on pagehide/tab close) when the client socket closes before the upstream response arrives,
-      // while still aborting incomplete uploads and streaming/non-mutating requests (such as SSE GETs).
-      const bodyComplete = requestBodyComplete || incoming.complete;
-      if (!preserveAfterBody || !bodyComplete || responseIsEventStream) {
+      options?.onClientDisconnect?.();
+      // Preserve POST/PUT/PATCH/DELETE requests whose entire body has already
+      // been forwarded upstream (such as fetch(..., { keepalive: true }) on
+      // pagehide/tab close), while still aborting incomplete or backpressured
+      // uploads, non-mutating requests (such as GET), and SSE streams.
+      if (!preserveAfterBody || !upstreamRequest.writableEnded || responseIsEventStream) {
         upstreamRequest.destroy();
         upstreamResponse?.destroy();
         return;
