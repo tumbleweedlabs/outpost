@@ -55,14 +55,15 @@ commit() {
 new_repo() {
     t="$scratch/$current"
     mkdir -p \
-        "$t/internal/leaf" \
-        "$t/internal/mid" \
-        "$t/internal/top" \
+        "$t/internal/tasks" \
+        "$t/internal/calendar/testdata/imip" \
+        "$t/internal/mail" \
         "$t/internal/app" \
-        "$t/internal/unrelated" \
-        "$t/internal/testhelper" \
-        "$t/internal/intconsumer" \
-        "$t/internal/extconsumer" \
+        "$t/internal/backup" \
+        "$t/internal/notemeta" \
+        "$t/internal/contacts" \
+        "$t/internal/shares" \
+        "$t/internal/auditaction" \
         "$t/internal/db/migrations" \
         "$t/internal/db/dbtest" \
         "$t/internal/db/other" \
@@ -82,6 +83,7 @@ new_repo() {
         "$t/web/src/components" \
         "$t/web/src/shortcuts" \
         "$t/web/src/appearance" \
+        "$t/web/src/lib" \
         "$t/web/src/shell" \
         "$t/web/public" \
         "$t/web/e2e" \
@@ -95,79 +97,81 @@ new_repo() {
 
     printf 'module example.test/outpost\n\ngo 1.22\n' >go.mod
 
-    printf 'package leaf\n\nfunc Value() int { return 1 }\n' >internal/leaf/leaf.go
-    cat >internal/leaf/leaf_test.go <<'EOF'
-package leaf
+    printf 'package tasks\n\nfunc Value() int { return 1 }\n' >internal/tasks/tasks.go
+    cat >internal/tasks/tasks_test.go <<'EOF'
+package tasks
 
 import "testing"
 
-func TestLeaf(t *testing.T) {
+func TestTasks(t *testing.T) {
 	if Value() != 1 {
 		t.Fatal("bad")
 	}
 }
 EOF
-    mkdir -p internal/leaf/testdata
-    printf 'fixture\n' >internal/leaf/testdata/sample.txt
+    mkdir -p internal/tasks/testdata
+    printf 'fixture\n' >internal/tasks/testdata/sample.txt
 
-    cat >internal/mid/mid.go <<'EOF'
-package mid
+    cat >internal/calendar/calendar.go <<'EOF'
+package calendar
 
-import "example.test/outpost/internal/leaf"
+import "example.test/outpost/internal/tasks"
 
-func Value() int { return leaf.Value() + 1 }
+func Value() int { return tasks.Value() + 1 }
 EOF
+    printf 'BEGIN:VCALENDAR\nEND:VCALENDAR\n' >internal/calendar/testdata/imip/invite.ics
 
-    cat >internal/top/top.go <<'EOF'
-package top
+    cat >internal/mail/mail.go <<'EOF'
+package mail
 
-import "example.test/outpost/internal/mid"
+import "example.test/outpost/internal/calendar"
 
-func Value() int { return mid.Value() + 1 }
+func Value() int { return calendar.Value() + 1 }
 EOF
 
     cat >internal/app/app.go <<'EOF'
 package app
 
-import "example.test/outpost/internal/mid"
+import "example.test/outpost/internal/calendar"
 
-func Value() int { return mid.Value() }
+func Value() int { return calendar.Value() }
 EOF
 
-    printf 'package unrelated\n\nfunc Value() int { return 42 }\n' >internal/unrelated/unrelated.go
+    printf 'package backup\n\nfunc Value() int { return 42 }\n' >internal/backup/backup.go
+    printf 'package auditaction\n\nfunc Label() string { return "ok" }\n' >internal/auditaction/labels.go
 
-    printf 'package testhelper\n\nfunc Helper() int { return 7 }\n' >internal/testhelper/helper.go
+    printf 'package notemeta\n\nfunc Helper() int { return 7 }\n' >internal/notemeta/helper.go
 
-    printf 'package intconsumer\n\nfunc Value() int { return 1 }\n' >internal/intconsumer/intconsumer.go
-    cat >internal/intconsumer/intconsumer_test.go <<'EOF'
-package intconsumer
+    printf 'package contacts\n\nfunc Value() int { return 1 }\n' >internal/contacts/contacts.go
+    cat >internal/contacts/contacts_test.go <<'EOF'
+package contacts
 
 import (
 	"testing"
 
-	"example.test/outpost/internal/testhelper"
+	"example.test/outpost/internal/notemeta"
 )
 
 func TestInternalImport(t *testing.T) {
-	if testhelper.Helper() != 7 {
+	if notemeta.Helper() != 7 {
 		t.Fatal("bad helper")
 	}
 }
 EOF
 
-    printf 'package extconsumer\n\nfunc Value() int { return 1 }\n' >internal/extconsumer/extconsumer.go
-    cat >internal/extconsumer/extconsumer_test.go <<'EOF'
-package extconsumer_test
+    printf 'package shares\n\nfunc Value() int { return 1 }\n' >internal/shares/shares.go
+    cat >internal/shares/shares_test.go <<'EOF'
+package shares_test
 
 import (
 	"testing"
 
-	"example.test/outpost/internal/extconsumer"
-	"example.test/outpost/internal/testhelper"
+	"example.test/outpost/internal/notemeta"
+	"example.test/outpost/internal/shares"
 )
 
 func TestExternalImport(t *testing.T) {
-	if extconsumer.Value()+testhelper.Helper() != 8 {
+	if shares.Value()+notemeta.Helper() != 8 {
 		t.Fatal("bad")
 	}
 }
@@ -192,6 +196,7 @@ EOF
 
     local specs=(
         drafts unified-search shell-rail workspace-header universal-create pillar-switcher
+        app-activity-host virtual-lists zero-wait
         contacts contacts-trash carddav mail-contacts
         calendar calendar-drag birthdays caldav caldav-connections google-calendar tasks-calendar mail-calendar
         drive drive-markdown drive-uploads mail-drive mail-drive-attach storage preview-swipe
@@ -352,60 +357,88 @@ wait_all() {
 
 test_go_changes_and_direct_reverse_deps() {
     new_repo
-    # Editing internal/leaf production code selects leaf + direct importer mid,
-    # not transitive top or app.
-    printf 'package leaf\n\nfunc Value() int { return 2 }\n' >internal/leaf/leaf.go
-    commit "change leaf"
+    # Editing internal/tasks production code selects tasks + direct importer calendar
+    # + repo-wide internal/auditaction, not transitive mail, app, or unrelated backup.
+    printf 'package tasks\n\nfunc Value() int { return 2 }\n' >internal/tasks/tasks.go
+    commit "change tasks"
 
     local out go_line app_line e2e_line
     out=$("$script" --list main 2>&1)
     go_line=$(plan_line "$out" "go-test")
     app_line=$(plan_line "$out" "go-app")
     e2e_line=$(plan_line "$out" "e2e")
-    assert_contains "$go_line" "./internal/leaf"
-    assert_contains "$go_line" "./internal/mid"
-    assert_not_contains "$go_line" "./internal/top"
+    assert_contains "$go_line" "./internal/tasks"
+    assert_contains "$go_line" "./internal/calendar"
+    assert_contains "$go_line" "./internal/auditaction"
+    assert_not_contains "$go_line" "./internal/mail"
     assert_not_contains "$go_line" "./internal/app"
-    assert_not_contains "$go_line" "./internal/unrelated"
+    assert_not_contains "$go_line" "./internal/backup"
     assert_contains "$app_line" "(skip: ./internal/app not affected)"
     assert_contains "$e2e_line" "(skip: no affected E2E specs)"
 
-    # Editing internal/mid selects mid + top in [go-test] and triggers [go-app] contract tests.
+    # Editing internal/calendar selects calendar + mail + auditaction in [go-test]
+    # and triggers [go-app] contract tests.
     git reset -q --hard main
-    printf 'package mid\n\nimport "example.test/outpost/internal/leaf"\n\nfunc Value() int { return leaf.Value() + 2 }\n' >internal/mid/mid.go
-    commit "change mid"
+    printf 'package calendar\n\nimport "example.test/outpost/internal/tasks"\n\nfunc Value() int { return tasks.Value() + 2 }\n' >internal/calendar/calendar.go
+    commit "change calendar"
 
     out=$("$script" --list main 2>&1)
     go_line=$(plan_line "$out" "go-test")
     app_line=$(plan_line "$out" "go-app")
-    assert_contains "$go_line" "./internal/mid"
-    assert_contains "$go_line" "./internal/top"
+    assert_contains "$go_line" "./internal/calendar"
+    assert_contains "$go_line" "./internal/mail"
+    assert_contains "$go_line" "./internal/auditaction"
     assert_not_contains "$go_line" "./internal/app"
     assert_contains "$app_line" "TestOpenAPIWorkspaceIDIsolation|TestAdminContentPrivacy|TestOpenAPIAdminAccess"
     assert_contains "$app_line" "./internal/app"
 
-    # Editing only *_test.go or testdata/ selects the owning package ONLY and
-    # does NOT fan out to importing packages (such as mid).
+    # Editing internal/contacts selects contacts + internal/auditaction (repo-wide scan).
     git reset -q --hard main
-    printf '\n// test comment\n' >>internal/leaf/leaf_test.go
+    printf 'package contacts\n\nfunc Value() int { return 2 }\n' >internal/contacts/contacts.go
     out=$("$script" --list main 2>&1)
     go_line=$(plan_line "$out" "go-test")
-    assert_contains "$go_line" "./internal/leaf"
-    assert_not_contains "$go_line" "./internal/mid"
+    assert_contains "$go_line" "./internal/contacts"
+    assert_contains "$go_line" "./internal/auditaction"
+    assert_not_contains "$go_line" "./internal/backup"
+
+    # Editing internal/calendar/testdata/imip/invite.ics selects calendar + internal/mail!
+    git reset -q --hard main
+    printf 'SUMMARY:Updated\n' >>internal/calendar/testdata/imip/invite.ics
+    out=$("$script" --list main 2>&1)
+    go_line=$(plan_line "$out" "go-test")
+    assert_contains "$go_line" "./internal/calendar"
+    assert_contains "$go_line" "./internal/mail"
+    assert_not_contains "$go_line" "./internal/backup"
+
+    # Editing only *_test.go or testdata/ selects the owning package ONLY and
+    # does NOT fan out to importing packages (such as calendar).
+    git reset -q --hard main
+    printf '\n// test comment\n' >>internal/tasks/tasks_test.go
+    out=$("$script" --list main 2>&1)
+    go_line=$(plan_line "$out" "go-test")
+    assert_contains "$go_line" "./internal/tasks"
+    assert_not_contains "$go_line" "./internal/calendar"
 
     git reset -q --hard main
-    printf 'updated fixture\n' >internal/leaf/testdata/sample.txt
+    printf 'updated fixture\n' >internal/tasks/testdata/sample.txt
     out=$("$script" --list main 2>&1)
     go_line=$(plan_line "$out" "go-test")
-    assert_contains "$go_line" "./internal/leaf"
-    assert_not_contains "$go_line" "./internal/mid"
+    assert_contains "$go_line" "./internal/tasks"
+    assert_not_contains "$go_line" "./internal/calendar"
+
+    # Deleting an entire Go package (internal/notemeta) fails closed to full Go + go-app.
+    git reset -q --hard main
+    git rm -qr internal/notemeta
+    out=$("$script" --list main 2>&1)
+    assert_contains "$(plan_line "$out" "go-test")" "./internal/backup"
+    assert_contains "$(plan_line "$out" "go-app")" "./internal/app"
 
     # Changing go.mod fails closed to full coverage and warns clearly.
     git reset -q --hard main
     printf '\n// bump\n' >>go.mod
     out=$("$script" --list main 2>&1)
     assert_contains "$out" "WARNING: go.mod/go.sum changed"
-    assert_contains "$(plan_line "$out" "go-test")" "./internal/unrelated"
+    assert_contains "$(plan_line "$out" "go-test")" "./internal/backup"
     assert_contains "$(plan_line "$out" "go-app")" "./internal/app"
     assert_contains "$(plan_line "$out" "e2e")" "npm --prefix web run test:e2e (all specs)"
     assert_contains "$(plan_line "$out" "mobile")" "make ci-mobile-checks"
@@ -414,17 +447,18 @@ test_go_changes_and_direct_reverse_deps() {
 
 test_test_only_reverse_deps() {
     new_repo
-    printf 'package testhelper\n\nfunc Helper() int { return 8 }\n' >internal/testhelper/helper.go
+    printf 'package notemeta\n\nfunc Helper() int { return 8 }\n' >internal/notemeta/helper.go
     commit "change test-only helper"
 
     local out go_line
     out=$("$script" --list main 2>&1)
     go_line=$(plan_line "$out" "go-test")
-    assert_contains "$go_line" "./internal/testhelper"
-    assert_contains "$go_line" "./internal/intconsumer"
-    assert_contains "$go_line" "./internal/extconsumer"
-    assert_not_contains "$go_line" "./internal/unrelated"
-    assert_not_contains "$go_line" "./internal/leaf"
+    assert_contains "$go_line" "./internal/notemeta"
+    assert_contains "$go_line" "./internal/contacts"
+    assert_contains "$go_line" "./internal/shares"
+    assert_contains "$go_line" "./internal/auditaction"
+    assert_not_contains "$go_line" "./internal/backup"
+    assert_not_contains "$go_line" "./internal/tasks"
 }
 
 test_migrations_include_internal_db_tree() {
@@ -440,23 +474,23 @@ test_migrations_include_internal_db_tree() {
     e2e_line=$(plan_line "$out" "e2e")
     assert_contains "$go_line" "./internal/db/..."
     assert_not_contains "$go_line" "./internal/db/dbtest"
-    assert_contains "$go_line" "./internal/unrelated"
+    assert_contains "$go_line" "./internal/backup"
     assert_contains "$app_line" "./internal/app"
     assert_contains "$e2e_line" "npm --prefix web run test:e2e (all specs)"
 
     # Committed migration + internal/db/db.go deduplicates ./internal/db/* into ./internal/db/...
     # while keeping full Go + E2E coverage.
-    mkdir -p internal/dbuser
-    cat >internal/dbuser/user.go <<'EOF'
-package dbuser
+    mkdir -p internal/settings
+    cat >internal/settings/settings.go <<'EOF'
+package settings
 
 import "example.test/outpost/internal/db"
 
 func Run() int { return db.Open() }
 EOF
     git checkout -q main
-    git add internal/dbuser/user.go
-    git commit -q -m "add dbuser"
+    git add internal/settings/settings.go
+    git commit -q -m "add settings"
     git checkout -q branch
     git merge -q --no-edit main
     printf 'package db\n\nfunc Open() int { return 2 }\n' >internal/db/db.go
@@ -465,8 +499,8 @@ EOF
     out=$("$script" --list main 2>&1)
     go_line=$(plan_line "$out" "go-test")
     assert_contains "$go_line" "./internal/db/..."
-    assert_contains "$go_line" "./internal/dbuser"
-    assert_contains "$go_line" "./internal/unrelated"
+    assert_contains "$go_line" "./internal/settings"
+    assert_contains "$go_line" "./internal/backup"
     assert_not_contains "$go_line" "./internal/db/dbtest"
     assert_not_contains "$go_line" "./internal/db/other"
     assert_contains "$(plan_line "$out" "e2e")" "npm --prefix web run test:e2e (all specs)"
@@ -526,7 +560,7 @@ test_pillar_mappings_and_unknown_dir_warning() {
     assert_not_contains "$e2e_line" "e2e/drive.e2e.ts"
     rm -f web/src/calendar/view.tsx
 
-    # drive/ -> drive*, mail-drive*, storage
+    # drive/ -> drive*, mail-drive*, storage, app-activity-host, virtual-lists, zero-wait
     printf 'export const drv = 1;\n' >web/src/drive/tree.tsx
     out=$("$script" --list main 2>&1)
     e2e_line=$(plan_line "$out" "e2e")
@@ -535,6 +569,9 @@ test_pillar_mappings_and_unknown_dir_warning() {
     assert_contains "$e2e_line" "e2e/mail-drive.e2e.ts"
     assert_contains "$e2e_line" "e2e/mail-drive-attach.e2e.ts"
     assert_contains "$e2e_line" "e2e/storage.e2e.ts"
+    assert_contains "$e2e_line" "e2e/app-activity-host.e2e.ts"
+    assert_contains "$e2e_line" "e2e/virtual-lists.e2e.ts"
+    assert_contains "$e2e_line" "e2e/zero-wait.e2e.ts"
     assert_not_contains "$e2e_line" "e2e/contacts.e2e.ts"
     rm -f web/src/drive/tree.tsx
 
@@ -544,6 +581,9 @@ test_pillar_mappings_and_unknown_dir_warning() {
     e2e_line=$(plan_line "$out" "e2e")
     assert_contains "$e2e_line" "e2e/mail.e2e.ts"
     assert_contains "$e2e_line" "e2e/mail-compose.e2e.ts"
+    assert_contains "$e2e_line" "e2e/app-activity-host.e2e.ts"
+    assert_contains "$e2e_line" "e2e/virtual-lists.e2e.ts"
+    assert_contains "$e2e_line" "e2e/zero-wait.e2e.ts"
     assert_not_contains "$e2e_line" "e2e/notes.e2e.ts"
     rm -f web/src/mail/inbox.tsx
 
@@ -553,7 +593,13 @@ test_pillar_mappings_and_unknown_dir_warning() {
     assert_contains "$e2e_line" "e2e/notes.e2e.ts"
     assert_contains "$e2e_line" "e2e/note-links.e2e.ts"
     assert_contains "$e2e_line" "e2e/note-templates.e2e.ts"
-    assert_not_contains "$e2e_line" "e2e/tasks.e2e.ts"
+    assert_contains "$e2e_line" "e2e/tasks-dialog.e2e.ts"
+    assert_contains "$e2e_line" "e2e/workbench.e2e.ts"
+    assert_contains "$e2e_line" "e2e/drive-markdown.e2e.ts"
+    assert_contains "$e2e_line" "e2e/mail-compose.e2e.ts"
+    assert_contains "$e2e_line" "e2e/virtual-lists.e2e.ts"
+    assert_contains "$e2e_line" "e2e/zero-wait.e2e.ts"
+    assert_not_contains "$e2e_line" "e2e/contacts.e2e.ts"
     rm -f web/src/notes/editor.tsx
 
     printf 'export const tk = 1;\n' >web/src/tasks/list.tsx
@@ -561,6 +607,9 @@ test_pillar_mappings_and_unknown_dir_warning() {
     e2e_line=$(plan_line "$out" "e2e")
     assert_contains "$e2e_line" "e2e/tasks.e2e.ts"
     assert_contains "$e2e_line" "e2e/tasks-waiting.e2e.ts"
+    assert_contains "$e2e_line" "e2e/workbench.e2e.ts"
+    assert_contains "$e2e_line" "e2e/virtual-lists.e2e.ts"
+    assert_contains "$e2e_line" "e2e/zero-wait.e2e.ts"
     assert_not_contains "$e2e_line" "e2e/shares.e2e.ts"
     rm -f web/src/tasks/list.tsx
 
@@ -658,7 +707,7 @@ test_pillar_mappings_and_unknown_dir_warning() {
     assert_contains "$e2e_line" "e2e/google-calendar.e2e.ts"
     rm -f web/src/settings/sync-dav.tsx
 
-    # notifications/, components/, shortcuts/
+    # notifications/, components/ (full E2E), lib/ (full E2E), shortcuts/
     printf 'export const n = 1;\n' >web/src/notifications/bell.tsx
     out=$("$script" --list main 2>&1)
     e2e_line=$(plan_line "$out" "e2e")
@@ -669,14 +718,22 @@ test_pillar_mappings_and_unknown_dir_warning() {
     printf 'export const c = 1;\n' >web/src/components/button.tsx
     out=$("$script" --list main 2>&1)
     e2e_line=$(plan_line "$out" "e2e")
-    assert_contains "$e2e_line" "e2e/ui-kit.e2e.ts"
-    assert_not_contains "$e2e_line" "e2e/shortcuts.e2e.ts"
+    assert_contains "$e2e_line" "npm --prefix web run test:e2e (all specs)"
+    assert_not_contains "$out" "WARNING:"
     rm -f web/src/components/button.tsx
+
+    printf 'export const l = 1;\n' >web/src/lib/util.ts
+    out=$("$script" --list main 2>&1)
+    e2e_line=$(plan_line "$out" "e2e")
+    assert_contains "$e2e_line" "npm --prefix web run test:e2e (all specs)"
+    assert_not_contains "$out" "WARNING:"
+    rm -f web/src/lib/util.ts
 
     printf 'export const k = 1;\n' >web/src/shortcuts/keys.ts
     out=$("$script" --list main 2>&1)
     e2e_line=$(plan_line "$out" "e2e")
     assert_contains "$e2e_line" "e2e/shortcuts.e2e.ts"
+    assert_contains "$e2e_line" "e2e/app-activity-host.e2e.ts"
     assert_not_contains "$e2e_line" "e2e/ui-kit.e2e.ts"
     rm -f web/src/shortcuts/keys.ts
 
@@ -714,17 +771,16 @@ test_pillar_mappings_and_unknown_dir_warning() {
     assert_not_contains "$out" "WARNING:"
     rm -f web/src/shell/rail.tsx
 
-    # Top-level web build inputs (vite.config.ts, index.html, public/) select cross-pillar + fallback.
-    printf '// vite\n' >>web/vite.config.ts
-    out=$("$script" --list main 2>&1)
-    e2e_line=$(plan_line "$out" "e2e")
-    assert_contains "$e2e_line" "e2e/drafts.e2e.ts"
-    assert_contains "$e2e_line" "e2e/settings.e2e.ts"
-    assert_contains "$e2e_line" "e2e/settings-phone-surfaces-apps.e2e.ts"
-    assert_contains "$e2e_line" "e2e/settings-phone-surfaces-settings.e2e.ts"
-    assert_contains "$e2e_line" "e2e/settings-phone-surfaces-admin.e2e.ts"
-    assert_contains "$e2e_line" "e2e/ui-kit.e2e.ts"
-    git checkout -q -- web/vite.config.ts
+    # Top-level web build inputs (vite.config.ts, index.html, tsconfig.json, public/) expand to full E2E.
+    local web_plumbing
+    for web_plumbing in web/vite.config.ts web/index.html web/tsconfig.json web/public/favicon.svg; do
+        printf '// tweak\n' >>"$web_plumbing"
+        out=$("$script" --list main 2>&1)
+        e2e_line=$(plan_line "$out" "e2e")
+        assert_contains "$e2e_line" "npm --prefix web run test:e2e (all specs)"
+        assert_not_contains "$out" "WARNING:"
+        git checkout -q -- "$web_plumbing"
+    done
 
     # Unknown web/src/<dir>/ -> fail closed to full coverage + clear WARNING.
     mkdir -p web/src/mystery
@@ -733,7 +789,7 @@ test_pillar_mappings_and_unknown_dir_warning() {
     e2e_line=$(plan_line "$out" "e2e")
     assert_contains "$out" "WARNING: unmapped web/src/mystery/ directory"
     assert_contains "$e2e_line" "npm --prefix web run test:e2e (all specs)"
-    assert_contains "$(plan_line "$out" "go-test")" "./internal/unrelated"
+    assert_contains "$(plan_line "$out" "go-test")" "./internal/backup"
     assert_contains "$(plan_line "$out" "go-app")" "./internal/app"
     assert_contains "$(plan_line "$out" "mobile")" "make ci-mobile-checks"
     assert_contains "$(plan_line "$out" "drive")" "make ci-drive-checks"
@@ -880,7 +936,7 @@ test_ancestor_warning() {
 
 test_execution_reuses_binary_and_runs_all_steps_on_failure() {
     new_repo
-    printf 'package mid\n\nimport "example.test/outpost/internal/leaf"\n\nfunc Value() int { return leaf.Value() + 3 }\n' >internal/mid/mid.go
+    printf 'package calendar\n\nimport "example.test/outpost/internal/tasks"\n\nfunc Value() int { return tasks.Value() + 3 }\n' >internal/calendar/calendar.go
     printf 'export const guard = false;\n' >web/src/contacts/use-contact-draft-guard.ts
     commit "go and frontend change"
 
@@ -893,7 +949,7 @@ test_execution_reuses_binary_and_runs_all_steps_on_failure() {
     assert_contains "$calls" "make ci-contract-checks"
     assert_contains "$calls" "make oasdiff BASE=main"
     assert_not_contains "$calls" "make build-binary"
-    assert_contains "$calls" "go test -race -gcflags=modernc.org/...=-d=checkptr=0 ./internal/mid ./internal/top"
+    assert_contains "$calls" "go test -race -gcflags=modernc.org/...=-d=checkptr=0 ./internal/auditaction ./internal/calendar ./internal/mail"
     assert_contains "$calls" "go test -race -gcflags=modernc.org/...=-d=checkptr=0 -run ^(TestOpenAPIWorkspaceIDIsolation|TestAdminContentPrivacy|TestOpenAPIAdminAccess)$ ./internal/app"
     assert_contains "$calls" "npm --prefix web run test:e2e -- "
     assert_contains "$calls" "e2e/drafts.e2e.ts"
@@ -909,7 +965,7 @@ test_execution_reuses_binary_and_runs_all_steps_on_failure() {
     assert_contains "$out" "FAIL  ci-go-vet"
     assert_contains "$out" "PASS  ci-contract-checks"
     assert_contains "$out" "PASS  oasdiff"
-    assert_contains "$out" "PASS  go-test  (2 package(s))"
+    assert_contains "$out" "PASS  go-test  (3 package(s))"
     assert_contains "$out" "PASS  go-app  (OpenAPI/admin contract tests)"
     assert_contains "$out" "FAIL  e2e  (10 spec(s))"
     assert_contains "$out" "PASS  check-new-tests (--fast --no-build)"
@@ -967,13 +1023,13 @@ test_usage_unknown_ref_and_subdirectory() {
     assert_contains "$out" "unknown ref: no-such-ref"
 
     # Running from a subdirectory still resolves repo root cleanly.
-    printf 'package leaf\n\nfunc Value() int { return 9 }\n' >internal/leaf/leaf.go
+    printf 'package tasks\n\nfunc Value() int { return 9 }\n' >internal/tasks/tasks.go
     out=$(
-        cd internal/leaf
+        cd internal/tasks
         "$script" --list main 2>&1
     )
-    assert_contains "$(plan_line "$out" "go-test")" "./internal/leaf"
-    assert_contains "$(plan_line "$out" "go-test")" "./internal/mid"
+    assert_contains "$(plan_line "$out" "go-test")" "./internal/tasks"
+    assert_contains "$(plan_line "$out" "go-test")" "./internal/calendar"
 }
 
 test_packages_and_mobile_mappings() {
@@ -1108,7 +1164,7 @@ test_packages_and_mobile_mappings() {
     mobile_line=$(plan_line "$out" "mobile")
     assert_contains "$out" "WARNING: unmapped packages/future-pkg/ directory"
     assert_contains "$e2e_line" "npm --prefix web run test:e2e (all specs)"
-    assert_contains "$(plan_line "$out" "go-test")" "./internal/unrelated"
+    assert_contains "$(plan_line "$out" "go-test")" "./internal/backup"
     assert_contains "$(plan_line "$out" "go-app")" "./internal/app"
     assert_contains "$mobile_line" "make ci-mobile-checks"
     assert_contains "$(plan_line "$out" "drive")" "make ci-drive-checks"
@@ -1128,8 +1184,8 @@ test_unmapped_and_shared_plumbing_fail_closed() {
     mobile_line=$(plan_line "$out" "mobile")
     drive_line=$(plan_line "$out" "drive")
     assert_contains "$out" "WARNING: unmapped path 'foo/bar.txt'"
-    assert_contains "$go_line" "./internal/leaf"
-    assert_contains "$go_line" "./internal/unrelated"
+    assert_contains "$go_line" "./internal/tasks"
+    assert_contains "$go_line" "./internal/backup"
     assert_contains "$app_line" "./internal/app"
     assert_contains "$e2e_line" "npm --prefix web run test:e2e (all specs)"
     assert_contains "$mobile_line" "make ci-mobile-checks"
@@ -1148,7 +1204,7 @@ test_unmapped_and_shared_plumbing_fail_closed() {
         mkdir -p "$(dirname -- "$full_path")"
         printf 'change %s\n' "$full_path" >"$full_path"
         out=$("$script" --list main 2>&1)
-        assert_contains "$(plan_line "$out" "go-test")" "./internal/unrelated"
+        assert_contains "$(plan_line "$out" "go-test")" "./internal/backup"
         assert_contains "$(plan_line "$out" "go-app")" "./internal/app"
         assert_contains "$(plan_line "$out" "e2e")" "npm --prefix web run test:e2e (all specs)"
         assert_contains "$(plan_line "$out" "mobile")" "make ci-mobile-checks"
@@ -1156,18 +1212,21 @@ test_unmapped_and_shared_plumbing_fail_closed() {
         git clean -fdq
     done
 
-    # 3. Shared Go plumbing (internal/auth, internal/httpapi, internal/sync, internal/config)
-    #    fails closed to full Go + full E2E + mobile integration + drive.
+    # 3. Shared Go plumbing (auth, httpapi, sync, syncconn, crypto, config) and
+    #    unmapped Go packages (internal/brandnew) fail closed to full Go + full E2E.
     local plumbing_file
     for plumbing_file in \
         "internal/auth/auth.go" \
         "internal/httpapi/api.go" \
         "internal/sync/sync.go" \
-        "internal/config/config.go"; do
+        "internal/syncconn/conn.go" \
+        "internal/crypto/keys.go" \
+        "internal/config/config.go" \
+        "internal/brandnew/x.go"; do
         mkdir -p "$(dirname -- "$plumbing_file")"
         printf 'package x\n' >"$plumbing_file"
         out=$("$script" --list main 2>&1)
-        assert_contains "$(plan_line "$out" "go-test")" "./internal/unrelated"
+        assert_contains "$(plan_line "$out" "go-test")" "./internal/backup"
         assert_contains "$(plan_line "$out" "go-app")" "./internal/app"
         assert_contains "$(plan_line "$out" "e2e")" "npm --prefix web run test:e2e (all specs)"
         assert_contains "$(plan_line "$out" "drive")" "make ci-drive-checks"
@@ -1198,11 +1257,11 @@ test_mobile_integration_selection_and_binary_reuse() {
     local out mobile_line int_line calls status
 
     # 1. Unrelated Go package does NOT select mobile integration.
-    printf 'package leaf\n\nfunc Value() int { return 99 }\n' >internal/leaf/leaf.go
+    printf 'package tasks\n\nfunc Value() int { return 99 }\n' >internal/tasks/tasks.go
     out=$("$script" --list main 2>&1)
     int_line=$(plan_line "$out" "mobile-int")
     assert_contains "$int_line" "(skip: mobile integration not affected)"
-    git checkout -q -- internal/leaf/leaf.go
+    git checkout -q -- internal/tasks/tasks.go
 
     # 2. Server auth/sync/httpapi changes select [mobile-int] when mobile/node_modules exists,
     #    without triggering [mobile] (ci-mobile-checks).
@@ -1382,7 +1441,7 @@ test_targeted_e2e_repeat_and_override() {
     local out e2e_line calls
 
     # Small targeted E2E selection (<=12 specs) defaults to --repeat-each=2 --retries=0.
-    printf '// change\n' >>web/src/tasks/tasks.tsx
+    printf '// change\n' >>web/src/shares/shares.tsx
     out=$("$script" --list main 2>&1)
     e2e_line=$(plan_line "$out" "e2e")
     assert_contains "$e2e_line" "--repeat-each=2 --retries=0"

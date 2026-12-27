@@ -1385,7 +1385,9 @@ test_ci_plan_shadow_selection_and_gates() {
     assert_contains "$plan_job" "shadow_would_skip_jobs: \${{ steps.plan.outputs.shadow_would_skip_jobs }}"
     assert_contains "$plan_job" "BEFORE_SHA: \${{ github.event.before }}"
     assert_contains "$plan_job" "CI_PR_SELECTION_MODE: \${{ vars.CI_PR_SELECTION_MODE || 'shadow' }}"
-    assert_contains "$plan_job" "scripts/ci-plan --github-output \"\$GITHUB_OUTPUT\" --summary-file \"\$GITHUB_STEP_SUMMARY\""
+    assert_contains "$plan_job" "scripts/ci-plan"
+    assert_contains "$plan_job" "--shadow-plan-out"
+    assert_contains "$plan_job" "name: ci-shadow-plan"
     assert_not_contains "$plan_job" ": write"
 
     # Verify all-go and all-contract `needs:` lists (excluding `plan`) stay
@@ -1502,11 +1504,12 @@ EOF
     chmod +x "$fake_bin/gh"
 
     run_gate_out() {
-        local gate_script=$1 expected=$2 plan_res=$3 docs_only=$4 job_checks=$5 gh_out=$6 gh_exit=${7:-0} shadow_active=${8:-false} shadow_skip=${9:-} summary_path=${10:-}
+        local gate_script=$1 expected=$2 plan_res=$3 docs_only=$4 job_checks=$5 gh_out=$6 gh_exit=${7:-0} shadow_active=${8:-false} shadow_skip=${9:-} summary_path=${10:-} audit_dir=${11:-}
         PATH="$fake_bin:$PATH" \
             GITHUB_REPOSITORY="tumbleweedlabs/outpost" \
             GITHUB_RUN_ID="12345" \
             GITHUB_STEP_SUMMARY="$summary_path" \
+            SHADOW_AUDIT_DIR="$audit_dir" \
             PATTERN="dummy" \
             PLAN_RESULT="$plan_res" \
             PLAN_SCOPE="test" \
@@ -1594,6 +1597,61 @@ EOF
     assert_contains "$shadow_out" "::warning::SHADOW MISS: 'drive-checks' failed in shadow run"
     assert_contains "$(cat "$shadow_sum")" "### Shadow Mode Miss Detected (all-contract)"
     assert_contains "$(cat "$shadow_sum")" "- \`drive-checks\`"
+
+    # 6. Sub-job SHADOW MISS detection: when go-rest or e2e WOULD still run a
+    #    subset in enforce mode, a failure in an UNSELECTED Go package or E2E
+    #    spec MUST emit a SHADOW MISS warning + step summary entry!
+    local audit_dir="$scratch/shadow-subjob-audit"
+    mkdir -p "$audit_dir/plan" "$audit_dir/go-rest-failures" "$audit_dir/e2e-reports/ci-e2e-report-1"
+    cat >"$audit_dir/plan/shadow-plan.json" <<'JSON'
+{
+  "shadow_mode_active": true,
+  "shadow_scope": "focused",
+  "shadow_selected_summary": "focused (go=6/11, contract=5/21, e2e=2/10)",
+  "would_skip_jobs": ["go-drive", "drive-checks"],
+  "go_rest_planned": true,
+  "go_rest_all": false,
+  "go_rest_packages": ["github.com/tumbleweedlabs/outpost/internal/tasks"],
+  "e2e_planned": true,
+  "e2e_all": false,
+  "e2e_specs": ["e2e/notes.e2e.ts", "e2e/drafts.e2e.ts"]
+}
+JSON
+    printf 'github.com/tumbleweedlabs/outpost/internal/mail\n' >"$audit_dir/go-rest-failures/failed-packages-2.txt"
+    cat >"$audit_dir/e2e-reports/ci-e2e-report-1/e2e-1.playwright.json" <<'JSON'
+{
+  "suites": [
+    {
+      "title": "calendar.e2e.ts",
+      "file": "e2e/calendar.e2e.ts",
+      "specs": [
+        {
+          "title": "loads calendar",
+          "ok": false,
+          "file": "e2e/calendar.e2e.ts",
+          "tests": [{"status": "unexpected"}]
+        }
+      ]
+    }
+  ]
+}
+JSON
+
+    : >"$shadow_sum"
+    shadow_status=0
+    shadow_out=$(run_gate_out "$go_gate" 11 success false "go-vet:true:success go-app:true:success go-drive:true:success go-rest:true:failure" "$(printf 'success go-vet\nfailure go-rest (2/4)\n')" 0 true "go-drive" "$shadow_sum" "$audit_dir") || shadow_status=$?
+    assert_eq "$shadow_status" "1" "all-go package-level shadow miss must still fail gate"
+    assert_contains "$shadow_out" "::warning::SHADOW MISS: go-rest package 'github.com/tumbleweedlabs/outpost/internal/mail' failed in shadow run"
+    assert_contains "$(cat "$shadow_sum")" "### Shadow Mode Miss Detected (all-go)"
+    assert_contains "$(cat "$shadow_sum")" "github.com/tumbleweedlabs/outpost/internal/mail"
+
+    : >"$shadow_sum"
+    shadow_status=0
+    shadow_out=$(run_gate_out "$contract_gate" 21 success false "build-binaries:true:success contract-scripts:true:success contract-web:true:success contract-checks:true:success mobile-checks:true:success mobile-unit:true:success mobile-integration:true:success mobile-native-tests:true:success drive-checks:true:success drive-macos-checks:true:success e2e:true:failure" "$(printf 'success build-binaries\nfailure e2e (1/10)\n')" 0 true "drive-checks" "$shadow_sum" "$audit_dir") || shadow_status=$?
+    assert_eq "$shadow_status" "1" "all-contract spec-level shadow miss must still fail gate"
+    assert_contains "$shadow_out" "::warning::SHADOW MISS: e2e spec 'e2e/calendar.e2e.ts' failed in shadow run"
+    assert_contains "$(cat "$shadow_sum")" "### Shadow Mode Miss Detected (all-contract)"
+    assert_contains "$(cat "$shadow_sum")" "e2e/calendar.e2e.ts"
 }
 
 lint

@@ -156,8 +156,11 @@ new_repo() {
         "$dir/api" \
         "$dir/cmd/outpost" \
         "$dir/internal/app" \
+        "$dir/internal/auditaction" \
         "$dir/internal/auth" \
+        "$dir/internal/calendar/testdata/imip" \
         "$dir/internal/config" \
+        "$dir/internal/contacts" \
         "$dir/internal/db/migrations" \
         "$dir/internal/drive" \
         "$dir/internal/httpapi" \
@@ -167,10 +170,12 @@ new_repo() {
         "$dir/internal/sync" \
         "$dir/internal/tasks" \
         "$dir/internal/tasksconsumer" \
+        "$dir/internal/taskstop" \
         "$dir/internal/unrelated" \
         "$dir/packages/api-client/src" \
         "$dir/web/src/notes" \
         "$dir/web/src/calendar" \
+        "$dir/web/src/components" \
         "$dir/web/src/mail" \
         "$dir/web/src/tasks" \
         "$dir/web/e2e" \
@@ -204,8 +209,12 @@ new_repo() {
 
     printf 'package main\nfunc main() {}\n' >"$dir/cmd/outpost/main.go"
     printf 'package app\nimport _ "example.test/outpost/internal/tasks"\n' >"$dir/internal/app/app.go"
+    printf 'package auditaction\nfunc Label() string { return "ok" }\n' >"$dir/internal/auditaction/labels.go"
     printf 'package auth\nfunc Ok() bool { return true }\n' >"$dir/internal/auth/auth.go"
+    printf 'package calendar\nfunc Now() int { return 1 }\n' >"$dir/internal/calendar/cal.go"
+    printf 'BEGIN:VCALENDAR\nEND:VCALENDAR\n' >"$dir/internal/calendar/testdata/imip/invite.ics"
     printf 'package config\nfunc Load() {}\n' >"$dir/internal/config/config.go"
+    printf 'package contacts\nfunc List() int { return 1 }\n' >"$dir/internal/contacts/contacts.go"
     printf 'package db\nfunc Open() {}\n' >"$dir/internal/db/db.go"
     printf 'CREATE TABLE t (id INT);\n' >"$dir/internal/db/migrations/00001_init.sql"
     printf 'package drive\nfunc Sync() {}\n' >"$dir/internal/drive/drive.go"
@@ -222,25 +231,34 @@ import "example.test/outpost/internal/tasks"
 
 func Run() int { return tasks.Value() }
 EOF
+    cat >"$dir/internal/taskstop/top.go" <<'EOF'
+package taskstop
+
+import "example.test/outpost/internal/tasksconsumer"
+
+func Top() int { return tasksconsumer.Run() }
+EOF
     printf 'package unrelated\nfunc Value() int { return 42 }\n' >"$dir/internal/unrelated/unrelated.go"
 
     printf 'export const client = 1;\n' >"$dir/packages/api-client/src/index.ts"
     printf '{"name":"web"}\n' >"$dir/web/package.json"
     printf 'export const editor = 1;\n' >"$dir/web/src/notes/editor.tsx"
     printf 'export const cal = 1;\n' >"$dir/web/src/calendar/view.tsx"
+    printf 'export const btn = 1;\n' >"$dir/web/src/components/button.tsx"
     printf 'export const inbox = 1;\n' >"$dir/web/src/mail/inbox.tsx"
     printf 'export const list = 1;\n' >"$dir/web/src/tasks/list.tsx"
 
     local s
     for s in \
-        drafts unified-search shell-rail workspace-header universal-create pillar-switcher \
+        drafts unified-search shell-rail workspace-header universal-create pillar-switcher ui-kit \
+        app-activity-host virtual-lists zero-wait \
         notes note-links note-templates notes-styled \
         calendar birthdays caldav google-calendar tasks-calendar mail-calendar \
         contacts carddav mail-contacts \
-        drive drive-uploads mail-drive storage \
+        drive drive-markdown drive-uploads mail-drive storage \
         mail mail-compose mail-reply \
         tasks tasks-dialog tasks-waiting \
-        workbench settings notifications ui-kit shortcuts shares admin-users; do
+        workbench settings notifications shortcuts shares admin-users; do
         printf "test('%s', () => {});\n" "$s" >"$dir/web/e2e/${s}.e2e.ts"
     done
 
@@ -255,6 +273,11 @@ e2e/shell-rail.e2e.ts	25.0
 e2e/workspace-header.e2e.ts	25.0
 e2e/universal-create.e2e.ts	40.0
 e2e/pillar-switcher.e2e.ts	20.0
+e2e/ui-kit.e2e.ts	15.0
+e2e/virtual-lists.e2e.ts	45.0
+e2e/zero-wait.e2e.ts	50.0
+e2e/drive-markdown.e2e.ts	30.0
+e2e/mail-compose.e2e.ts	60.0
 e2e/tasks.e2e.ts	35.0
 e2e/tasks-dialog.e2e.ts	45.0
 e2e/tasks-waiting.e2e.ts	25.0
@@ -264,6 +287,9 @@ EOF
     cat >"$dir/scripts/ci-weights/go-rest.tsv" <<'EOF'
 example.test/outpost/internal/tasks	30.0
 example.test/outpost/internal/tasksconsumer	10.0
+example.test/outpost/internal/taskstop	10.0
+example.test/outpost/internal/auditaction	4.0
+example.test/outpost/internal/contacts	100.0
 example.test/outpost/internal/mail	270.0
 example.test/outpost/internal/unrelated	50.0
 EOF
@@ -490,20 +516,27 @@ test_single_pillar_web_pr_shadow_and_enforce() {
     shards=$(kv "$enforce_out" e2e_shards)
     assert_contains "$specs" "e2e/notes.e2e.ts" "notes spec selected"
     assert_contains "$specs" "e2e/note-links.e2e.ts" "note-links spec selected"
+    assert_contains "$specs" "e2e/tasks-dialog.e2e.ts" "notes aligns with notes-editor-core (tasks-dialog)"
+    assert_contains "$specs" "e2e/workbench.e2e.ts" "notes aligns with notes-editor-core (workbench)"
+    assert_contains "$specs" "e2e/drive-markdown.e2e.ts" "notes aligns with notes-editor-core (drive-markdown)"
+    assert_contains "$specs" "e2e/mail-compose.e2e.ts" "notes aligns with notes-editor-core (mail-compose)"
+    assert_contains "$specs" "e2e/virtual-lists.e2e.ts" "notes selects virtual-lists"
+    assert_contains "$specs" "e2e/zero-wait.e2e.ts" "notes selects zero-wait"
     assert_contains "$specs" "e2e/drafts.e2e.ts" "cross-pillar drafts spec selected"
     assert_contains "$specs" "e2e/unified-search.e2e.ts" "cross-pillar search spec selected"
     assert_not_contains "$specs" "e2e/calendar.e2e.ts" "unrelated calendar spec omitted"
     assert_not_contains "$specs" "e2e/contacts.e2e.ts" "unrelated contacts spec omitted"
-    # Weight total for notes (420) + 6 cross-pillar (210) = 630s -> ceil(630/400) = 2 shards.
-    assert_eq "$shards" "2" "notes web PR dynamic e2e_shards"
-    assert_eq "$(kv "$enforce_out" e2e_matrix)" "[1,2]" "notes web PR e2e_matrix"
-    assert_eq "$(kv "$enforce_out" expected_contract_jobs)" "5" "build-binaries + contract-web + contract-checks + 2 e2e = 5"
+    # Weight total for notes + parity specs + 7 cross-pillar = 945s -> ceil(945/400) = 3 shards.
+    assert_eq "$shards" "3" "notes web PR dynamic e2e_shards"
+    assert_eq "$(kv "$enforce_out" e2e_matrix)" "[1,2,3]" "notes web PR e2e_matrix"
+    assert_eq "$(kv "$enforce_out" expected_contract_jobs)" "6" "build-binaries + contract-web + contract-checks + 3 e2e = 6"
 
     # Shadow mode (default): executes FULL suite (11/21/10) while recording
-    # exact enforce selection in shadow_* outputs and Markdown summary.
-    local shadow_out summary_file
+    # exact enforce selection in shadow_* outputs, untruncated shadow JSON, and Markdown summary.
+    local shadow_out summary_file shadow_json
     summary_file="$scratch/$current-summary.md"
-    shadow_out=$("$script" --repo "$repo" --event pull_request --summary-file "$summary_file" 2>/dev/null)
+    shadow_json="$scratch/$current-shadow/shadow-plan.json"
+    shadow_out=$("$script" --repo "$repo" --event pull_request --summary-file "$summary_file" --shadow-plan-out "$shadow_json" 2>/dev/null)
     assert_plan_invariants "$shadow_out" "web notes shadow"
     assert_eq "$(kv "$shadow_out" selection_mode)" "shadow" "default mode is shadow"
     assert_eq "$(kv "$shadow_out" plan_scope)" "full" "shadow executes full suite"
@@ -514,14 +547,73 @@ test_single_pillar_web_pr_shadow_and_enforce() {
     assert_eq "$(kv "$shadow_out" shadow_mode_active)" "true"
     assert_eq "$(kv "$shadow_out" shadow_scope)" "focused"
     assert_eq "$(kv "$shadow_out" shadow_expected_go_jobs)" "0"
-    assert_eq "$(kv "$shadow_out" shadow_expected_contract_jobs)" "5"
-    assert_eq "$(kv "$shadow_out" shadow_expected_e2e_shards)" "2"
+    assert_eq "$(kv "$shadow_out" shadow_expected_contract_jobs)" "6"
+    assert_eq "$(kv "$shadow_out" shadow_expected_e2e_shards)" "3"
     assert_contains "$(kv "$shadow_out" shadow_would_skip_jobs)" "go-vet"
     assert_contains "$(kv "$shadow_out" shadow_would_skip_jobs)" "go-app"
     assert_contains "$(kv "$shadow_out" shadow_would_skip_jobs)" "mobile-checks"
     assert_contains "$(kv "$shadow_out" shadow_would_skip_jobs)" "drive-checks"
     assert_contains "$(cat "$summary_file")" "Shadow"
     assert_contains "$(cat "$summary_file")" "go-app"
+    python3 -I - "$shadow_json" <<'PY' || fail "shadow-plan.json verification failed"
+import json, sys
+with open(sys.argv[1], "r", encoding="utf-8") as fh:
+    doc = json.load(fh)
+assert doc["shadow_mode_active"] is True
+assert doc["shadow_scope"] == "focused"
+assert "go-app" in doc["would_skip_jobs"]
+assert doc["go_rest_planned"] is False
+assert doc["e2e_planned"] is True
+assert doc["e2e_all"] is False
+assert "e2e/notes.e2e.ts" in doc["e2e_specs"]
+assert "e2e/calendar.e2e.ts" not in doc["e2e_specs"]
+PY
+
+    # web/src/components/** expands to full E2E (10 shards, e2e_specs="") while skipping Go.
+    git -C "$repo" checkout -q -b pr-web-components
+    printf '// shared UI primitive\n' >>"$repo/web/src/components/button.tsx"
+    git -C "$repo" add -A
+    git -C "$repo" commit -q -m "components tweak"
+    make_pr_merge "$repo" pr-web-components "Merge web components PR"
+
+    local comp_out
+    comp_out=$("$script" --repo "$repo" --event pull_request --selection-mode enforce 2>/dev/null)
+    assert_plan_invariants "$comp_out" "web components enforce"
+    assert_eq "$(kv "$comp_out" expected_go_jobs)" "0"
+    assert_eq "$(kv "$comp_out" e2e_shards)" "10" "web/src/components/** must run full E2E"
+    assert_eq "$(kv "$comp_out" e2e_specs)" "" "web/src/components/** must not narrow E2E specs"
+
+    # web/src/tasks/** selects workbench.e2e.ts + virtual-lists.e2e.ts + zero-wait.e2e.ts.
+    git -C "$repo" checkout -q -b pr-web-tasks
+    printf '// tasks tweak\n' >>"$repo/web/src/tasks/list.tsx"
+    git -C "$repo" add -A
+    git -C "$repo" commit -q -m "tasks tweak"
+    make_pr_merge "$repo" pr-web-tasks "Merge web tasks PR"
+
+    local tasks_out
+    tasks_out=$("$script" --repo "$repo" --event pull_request --selection-mode enforce 2>/dev/null)
+    assert_plan_invariants "$tasks_out" "web tasks enforce"
+    assert_contains "$(kv "$tasks_out" e2e_specs)" "e2e/tasks.e2e.ts"
+    assert_contains "$(kv "$tasks_out" e2e_specs)" "e2e/workbench.e2e.ts"
+    assert_contains "$(kv "$tasks_out" e2e_specs)" "e2e/virtual-lists.e2e.ts"
+    assert_contains "$(kv "$tasks_out" e2e_specs)" "e2e/zero-wait.e2e.ts"
+
+    # Per-pattern stale E2E check: deleting one mapped spec (tasks-dialog.e2e.ts)
+    # when editing web/src/notes/** must warn and fail closed to full E2E (10 shards).
+    git -C "$repo" checkout -q -b pr-stale-pattern
+    git -C "$repo" rm -q web/e2e/tasks-dialog.e2e.ts
+    printf '// notes tweak after delete\n' >>"$repo/web/src/notes/editor.tsx"
+    git -C "$repo" add -A
+    git -C "$repo" commit -q -m "notes tweak with missing mapped spec"
+    make_pr_merge "$repo" pr-stale-pattern "Merge stale pattern PR"
+
+    local stale_out stale_err
+    stale_out=$("$script" --repo "$repo" --event pull_request --selection-mode enforce 2>"$scratch/$current-stale.err")
+    stale_err=$(cat "$scratch/$current-stale.err")
+    assert_plan_invariants "$stale_out" "stale pattern fail-closed"
+    assert_eq "$(kv "$stale_out" e2e_shards)" "10" "stale individual pattern must expand to full E2E"
+    assert_eq "$(kv "$stale_out" e2e_specs)" "" "stale individual pattern must clear narrowed e2e_specs"
+    assert_contains "$stale_err" "stale E2E pattern 'tasks-dialog.e2e.ts'"
 
     # Off mode: executes full suite without shadow recording.
     local off_out
@@ -561,6 +653,8 @@ test_single_pillar_go_pr_keeps_full_go_app_and_narrows_go_rest() {
     rest_pkgs=$(kv "$out" go_rest_packages)
     assert_contains "$rest_pkgs" "example.test/outpost/internal/tasks"
     assert_contains "$rest_pkgs" "example.test/outpost/internal/tasksconsumer"
+    assert_contains "$rest_pkgs" "example.test/outpost/internal/taskstop" "transitive reverse importer must be selected"
+    assert_contains "$rest_pkgs" "example.test/outpost/internal/auditaction" "Go change under internal/ must always include internal/auditaction"
     assert_not_contains "$rest_pkgs" "example.test/outpost/internal/unrelated"
     assert_not_contains "$rest_pkgs" "example.test/outpost/internal/app"
     assert_not_contains "$rest_pkgs" "example.test/outpost/internal/drive"
@@ -576,6 +670,34 @@ test_single_pillar_go_pr_keeps_full_go_app_and_narrows_go_rest() {
     assert_eq "$(kv "$out" run_mobile_unit)" "false"
     assert_eq "$(kv "$out" run_drive_checks)" "false"
     assert_eq "$(kv "$out" run_drive_macos_checks)" "false"
+
+    # 1b. Edit internal/contacts/contacts.go -> always includes internal/auditaction.
+    git -C "$repo" checkout -q -b pr-go-contacts
+    printf 'package contacts\nfunc List() int { return 2 }\n' >"$repo/internal/contacts/contacts.go"
+    git -C "$repo" add -A
+    git -C "$repo" commit -q -m "update contacts"
+    make_pr_merge "$repo" pr-go-contacts "Merge Go contacts PR"
+
+    out=$("$script" --repo "$repo" --event pull_request --selection-mode enforce 2>/dev/null)
+    assert_plan_invariants "$out" "go contacts enforce"
+    rest_pkgs=$(kv "$out" go_rest_packages)
+    assert_contains "$rest_pkgs" "example.test/outpost/internal/contacts"
+    assert_contains "$rest_pkgs" "example.test/outpost/internal/auditaction"
+    assert_not_contains "$rest_pkgs" "example.test/outpost/internal/unrelated"
+
+    # 1c. Edit internal/calendar/testdata/imip/invite.ics -> includes internal/mail + mail*.e2e.ts.
+    git -C "$repo" checkout -q -b pr-cal-testdata
+    printf 'SUMMARY:Updated\n' >>"$repo/internal/calendar/testdata/imip/invite.ics"
+    git -C "$repo" add -A
+    git -C "$repo" commit -q -m "update calendar imip testdata"
+    make_pr_merge "$repo" pr-cal-testdata "Merge calendar testdata PR"
+
+    out=$("$script" --repo "$repo" --event pull_request --selection-mode enforce 2>/dev/null)
+    assert_plan_invariants "$out" "calendar testdata enforce"
+    rest_pkgs=$(kv "$out" go_rest_packages)
+    assert_contains "$rest_pkgs" "example.test/outpost/internal/calendar"
+    assert_contains "$rest_pkgs" "example.test/outpost/internal/mail" "internal/calendar/testdata must select internal/mail"
+    assert_contains "$(kv "$out" e2e_specs)" "e2e/mail.e2e.ts"
 
     # 2. Edit internal/drive/drive.go -> enables go-drive (2 shards) + drive-checks + drive-macos-checks + full go-app (4).
     git -C "$repo" checkout -q -b pr-go-drive
@@ -717,6 +839,11 @@ test_shared_plumbing_and_unmapped_paths_fail_closed() {
         "go.mod" \
         "go.sum" \
         "web/package.json" \
+        "mobile/package.json" \
+        "mobile/package-lock.json" \
+        "drive/Cargo.toml" \
+        "drive/Cargo.lock" \
+        "drive/crates/core/Cargo.toml" \
         "Makefile" \
         ".github/workflows/ci.yml" \
         ".node-version" \
@@ -817,7 +944,31 @@ EOF
     assert_plan_invariants "$fork_out" "empty selection mode default"
     assert_eq "$(kv "$fork_out" selection_mode)" "shadow"
 
-    # Real repo smoke test on workflow_dispatch.
+    # Non-UTF-8 path in git diff must fail closed to FULL without crashing on encoding.
+    local fake_nonutf8="$scratch/$current/fake-nonutf8"
+    mkdir -p "$fake_nonutf8"
+    cat >"$fake_nonutf8/git" <<EOF
+#!/usr/bin/env bash
+for arg in "\$@"; do
+    if [[ \$arg == diff ]]; then
+        printf 'foo/\377bar.txt\0'
+        exit 0
+    fi
+done
+exec "$real_git" "\$@"
+EOF
+    chmod +x "$fake_nonutf8/git"
+    local nonutf8_out
+    nonutf8_out=$(PATH="$fake_nonutf8:$PATH" "$script" --repo "$repo" --event pull_request --selection-mode enforce 2>/dev/null)
+    assert_plan_invariants "$nonutf8_out" "non-utf8 git diff path"
+    assert_eq "$(kv "$nonutf8_out" docs_only)" "false"
+    assert_eq "$(kv "$nonutf8_out" plan_scope)" "full"
+    assert_eq "$(kv "$nonutf8_out" expected_go_jobs)" "11"
+    assert_eq "$(kv "$nonutf8_out" expected_contract_jobs)" "21"
+    assert_eq "$(kv "$nonutf8_out" expected_e2e_shards)" "10"
+
+    # Real repo smoke test on workflow_dispatch AND full E2E spec coverage check
+    # (every web/e2e/**/*.e2e.ts on disk matches >=1 pattern and zero stale patterns).
     local real_out
     real_out=$("$script" --repo "$root" --event workflow_dispatch --selection-mode enforce 2>/dev/null)
     assert_plan_invariants "$real_out" "real repo workflow_dispatch"
@@ -825,6 +976,8 @@ EOF
     assert_eq "$(kv "$real_out" expected_go_jobs)" "11"
     assert_eq "$(kv "$real_out" expected_contract_jobs)" "21"
     assert_eq "$(kv "$real_out" expected_e2e_shards)" "10"
+
+    "$script" --check-e2e-coverage --repo "$root" >/dev/null || fail "real repo E2E coverage check failed"
 }
 
 lint

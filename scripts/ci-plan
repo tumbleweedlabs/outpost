@@ -5,7 +5,7 @@
 # scripts/ci-docs-only, classifies changed paths, computes both the executed
 # plan and (in shadow mode on non-docs PRs) the shadow enforce plan, and emits
 # key=value outputs suitable for $GITHUB_OUTPUT plus an optional Markdown
-# summary for $GITHUB_STEP_SUMMARY.
+# summary for $GITHUB_STEP_SUMMARY and untruncated shadow plan JSON.
 #
 # Modes (--selection-mode / $CI_PR_SELECTION_MODE):
 #   shadow  (default) On non-docs PRs, execute the full balanced suite while
@@ -32,6 +32,10 @@ Options:
   --github-output <file>    Append key=value outputs to this file.
   --summary-file <file>     Append Markdown plan summary to this file
                             (default: $GITHUB_STEP_SUMMARY when set).
+  --shadow-plan-out <file>  Write untruncated shadow plan JSON to this file.
+  --check-e2e-coverage      Verify every web/e2e/**/*.e2e.ts in --repo matches
+                            at least one selection pattern and every individual
+                            pattern matches at least one spec, then exit.
   --json                    Print the full plan as JSON to stdout.
   -h, --help                Show this help text and exit.
 EOF
@@ -52,6 +56,8 @@ before="${BEFORE_SHA:-}"
 selection_mode="${CI_PR_SELECTION_MODE:-shadow}"
 github_output=""
 summary_file="${GITHUB_STEP_SUMMARY:-}"
+shadow_plan_out=""
+check_e2e_coverage=0
 json_out=0
 
 while (($# > 0)); do
@@ -110,6 +116,19 @@ while (($# > 0)); do
             summary_file=${1#--summary-file=}
             shift
             ;;
+        --shadow-plan-out)
+            require_arg "$1" "$#"
+            shadow_plan_out=$2
+            shift 2
+            ;;
+        --shadow-plan-out=*)
+            shadow_plan_out=${1#--shadow-plan-out=}
+            shift
+            ;;
+        --check-e2e-coverage)
+            check_e2e_coverage=1
+            shift
+            ;;
         --json)
             json_out=1
             shift
@@ -144,7 +163,7 @@ command -v python3 >/dev/null 2>&1 || {
     exit 1
 }
 
-exec python3 -I - "$repo" "$event" "$before" "$selection_mode" "$github_output" "$summary_file" "$json_out" <<'PY'
+exec python3 -I - "$repo" "$event" "$before" "$selection_mode" "$github_output" "$summary_file" "$shadow_plan_out" "$check_e2e_coverage" "$json_out" <<'PY'
 from __future__ import annotations
 
 import fnmatch
@@ -161,6 +180,9 @@ FULL_GO_REST_SHARDS = 4
 FULL_MOBILE_UNIT_SHARDS = 2
 FULL_E2E_SHARDS = 10
 
+FULL_GO_JOBS = 1 + FULL_GO_APP_SHARDS + FULL_GO_DRIVE_SHARDS + FULL_GO_REST_SHARDS
+FULL_CONTRACT_JOBS = 9 + FULL_MOBILE_UNIT_SHARDS + FULL_E2E_SHARDS
+
 TARGET_GO_REST_SHARD_WEIGHT = 450.0
 DEFAULT_GO_PKG_WEIGHT = 20.0
 TARGET_E2E_SHARD_WEIGHT = 400.0
@@ -173,6 +195,7 @@ CROSS_PILLAR_E2E = (
     "workspace-header.e2e.ts",
     "universal-create.e2e.ts",
     "pillar-switcher.e2e.ts",
+    "ui-kit.e2e.ts",
 )
 
 ALL_JOB_IDS = (
@@ -192,6 +215,89 @@ ALL_JOB_IDS = (
     "drive-macos-checks",
     "e2e",
 )
+
+WEB_AREA_E2E: dict[str, tuple[str, ...]] = {
+    "contacts": ("contacts*.e2e.ts", "carddav.e2e.ts", "mail-contacts.e2e.ts"),
+    "calendar": (
+        "calendar*.e2e.ts",
+        "birthdays.e2e.ts",
+        "caldav*.e2e.ts",
+        "google-calendar.e2e.ts",
+        "tasks-calendar.e2e.ts",
+        "mail-calendar.e2e.ts",
+        "zero-wait.e2e.ts",
+    ),
+    "drive": (
+        "drive*.e2e.ts",
+        "mail-drive*.e2e.ts",
+        "storage.e2e.ts",
+        "app-activity-host.e2e.ts",
+        "virtual-lists.e2e.ts",
+        "zero-wait.e2e.ts",
+    ),
+    "mail": (
+        "mail*.e2e.ts",
+        "app-activity-host.e2e.ts",
+        "virtual-lists.e2e.ts",
+        "zero-wait.e2e.ts",
+    ),
+    "notes": (
+        "note*.e2e.ts",
+        "tasks-dialog.e2e.ts",
+        "workbench*.e2e.ts",
+        "drive-markdown.e2e.ts",
+        "mail-compose*.e2e.ts",
+        "virtual-lists.e2e.ts",
+        "zero-wait.e2e.ts",
+    ),
+    "tasks": (
+        "tasks*.e2e.ts",
+        "workbench*.e2e.ts",
+        "virtual-lists.e2e.ts",
+        "zero-wait.e2e.ts",
+    ),
+    "admin": ("admin-*.e2e.ts", "storage.e2e.ts"),
+    "account": (
+        "account.e2e.ts",
+        "settings.e2e.ts",
+        "settings-phone-surfaces-settings.e2e.ts",
+        "profile.e2e.ts",
+        "security.e2e.ts",
+        "password-fields.e2e.ts",
+        "master-key-download.e2e.ts",
+        "zero-wait.e2e.ts",
+    ),
+    "settings": (
+        "account.e2e.ts",
+        "settings.e2e.ts",
+        "settings-phone-surfaces-settings.e2e.ts",
+        "profile.e2e.ts",
+        "security.e2e.ts",
+        "password-fields.e2e.ts",
+        "master-key-download.e2e.ts",
+        "app-activity-host.e2e.ts",
+    ),
+    "shares": ("share*.e2e.ts",),
+    "preview": (
+        "drive.e2e.ts",
+        "mail-attachments.e2e.ts",
+        "shares.e2e.ts",
+        "settings.e2e.ts",
+        "settings-phone-surfaces-*.e2e.ts",
+        "preview-swipe.e2e.ts",
+    ),
+    "workbench": ("workbench*.e2e.ts",),
+    "notifications": ("notifications.e2e.ts",),
+    "shortcuts": ("shortcuts.e2e.ts", "app-activity-host.e2e.ts"),
+    "mcp": ("mcp-*.e2e.ts",),
+    "oauth": (
+        "mcp-consent.e2e.ts",
+        "mail-oauth.e2e.ts",
+        "security.e2e.ts",
+        "admin-connected-accounts.e2e.ts",
+        "mobile-handoff.e2e.ts",
+    ),
+}
 
 # Non-plumbing Go packages whose changes can safely stay scoped (while ALWAYS
 # keeping full 4-shard internal/app on Go PRs). Any internal/* or cmd/* package
@@ -293,8 +399,6 @@ MOBILE_NATIVE_PATTERNS = (
     "mobile/plugins/*",
     "mobile/app.config.*",
     "mobile/identity.manifest.json",
-    "mobile/package.json",
-    "mobile/package-lock.json",
     "mobile/scripts/check-prebuilt-manifest.mjs",
     "mobile/scripts/release-*.sh",
 )
@@ -383,7 +487,14 @@ def resolve_changed_paths(repo: str, event: str, before: str) -> tuple[list[str]
         return None, f"git diff failed between {base} and HEAD"
 
     assert isinstance(raw_diff, bytes)
-    paths = [p.decode("utf-8", errors="surrogateescape") for p in raw_diff.split(b"\x00") if p]
+    paths: list[str] = []
+    for raw_entry in raw_diff.split(b"\x00"):
+        if not raw_entry:
+            continue
+        try:
+            paths.append(raw_entry.decode("utf-8"))
+        except UnicodeDecodeError:
+            return None, "non-UTF-8 path in git diff; failing closed to full suite"
     if not paths:
         return None, f"empty diff between {base} and HEAD"
     return paths, base
@@ -702,6 +813,51 @@ def match_e2e_patterns(all_specs: list[str], patterns: tuple[str, ...] | list[st
     return matched
 
 
+def verify_e2e_coverage(repo: str) -> int:
+    all_specs = discover_e2e_specs(repo)
+    if not all_specs:
+        sys.stderr.write(f"ci-plan: no *.e2e.ts files found under {repo}/web/e2e\n")
+        return 1
+
+    all_patterns: list[tuple[str, str]] = []
+    for pat in CROSS_PILLAR_E2E:
+        all_patterns.append(("CROSS_PILLAR_E2E", pat))
+    for area, pats in WEB_AREA_E2E.items():
+        for pat in pats:
+            all_patterns.append((f"WEB_AREA_E2E[{area}]", pat))
+    for pkg, pats in KNOWN_GO_PACKAGE_E2E.items():
+        for pat in pats:
+            all_patterns.append((f"KNOWN_GO_PACKAGE_E2E[{pkg}]", pat))
+
+    dead_patterns: list[str] = []
+    covered: set[str] = set()
+    for owner, pat in all_patterns:
+        hits = match_e2e_patterns(all_specs, [pat])
+        if not hits:
+            dead_patterns.append(f"{owner}: {pat}")
+        else:
+            covered.update(hits)
+
+    uncovered = sorted(set(all_specs) - covered)
+    ok = True
+    if dead_patterns:
+        ok = False
+        sys.stderr.write("ci-plan: stale E2E pattern(s) matched 0 specs:\n")
+        for item in dead_patterns:
+            sys.stderr.write(f"  - {item}\n")
+    if uncovered:
+        ok = False
+        sys.stderr.write("ci-plan: unmapped E2E spec(s) not covered by any pattern:\n")
+        for item in uncovered:
+            sys.stderr.write(f"  - {item}\n")
+    if ok:
+        sys.stdout.write(
+            f"ci-plan: E2E coverage OK ({len(all_specs)} specs covered, {len(all_patterns)} pattern checks passed)\n"
+        )
+        return 0
+    return 1
+
+
 def classify_go_owner(path: str) -> tuple[str | None, bool]:
     """Return (known_top_pkg_prefix, is_pkg_only) for a Go file path, or (None, False) if unknown."""
     is_pkg_only = False
@@ -755,6 +911,7 @@ def compute_focused_pr_plan(repo: str, paths: list[str]) -> dict:
     need_cross_pillar_e2e = False
     go_changed_files: list[str] = []
     config_doc_only_go = False
+    calendar_testdata_changed = False
 
     all_e2e_specs = discover_e2e_specs(repo)
 
@@ -777,7 +934,8 @@ def compute_focused_pr_plan(repo: str, paths: list[str]) -> dict:
             run_contract_scripts = True
             continue
 
-        # Explicit full-suite fail-closed paths
+        # Explicit full-suite fail-closed paths (shared plumbing, dependencies,
+        # migrations, auth, HTTP wiring, workflows, root configs, packages/).
         if (
             path in (
                 "go.mod",
@@ -795,6 +953,12 @@ def compute_focused_pr_plan(repo: str, paths: list[str]) -> dict:
                 "package-lock.json",
                 "web/package.json",
                 "web/package-lock.json",
+                "mobile/package.json",
+                "mobile/package-lock.json",
+            )
+            or (
+                path.startswith("drive/")
+                and os.path.basename(path) in ("Cargo.toml", "Cargo.lock")
             )
             or path.startswith((
                 ".github/",
@@ -823,7 +987,7 @@ def compute_focused_pr_plan(repo: str, paths: list[str]) -> dict:
             ))
             or fnmatch.fnmatchcase(path, "web/embed*.go")
         ):
-            return make_full_plan(f"fail-closed: shared/core path changed ({path})")
+            return make_full_plan(f"fail-closed: shared/core/dependency path changed ({path})")
 
         # Standalone scripts vs shared CI/planner/sharding scripts
         if path.startswith("scripts/"):
@@ -848,8 +1012,6 @@ def compute_focused_pr_plan(repo: str, paths: list[str]) -> dict:
             run_mobile_integration = True
             if any(fnmatch.fnmatchcase(path, pat) for pat in MOBILE_NATIVE_PATTERNS):
                 run_mobile_native_tests = True
-            if path in ("mobile/package.json", "mobile/package-lock.json"):
-                run_contract_checks = True
             if path.startswith(MOBILE_SHARED_SWIFT_PREFIXES):
                 run_drive_macos_checks = True
             continue
@@ -944,98 +1106,31 @@ def compute_focused_pr_plan(repo: str, paths: list[str]) -> dict:
                 continue
 
             area, subpath = rest.split("/", 1)
-            if area == "contacts":
-                e2e_patterns.extend(["contacts*.e2e.ts", "carddav.e2e.ts", "mail-contacts.e2e.ts"])
-            elif area == "calendar":
-                e2e_patterns.extend([
-                    "calendar*.e2e.ts",
-                    "birthdays.e2e.ts",
-                    "caldav*.e2e.ts",
-                    "google-calendar.e2e.ts",
-                    "tasks-calendar.e2e.ts",
-                    "mail-calendar.e2e.ts",
-                ])
-            elif area == "drive":
-                e2e_patterns.extend(["drive*.e2e.ts", "mail-drive*.e2e.ts", "storage.e2e.ts"])
-            elif area == "mail":
-                e2e_patterns.extend(["mail*.e2e.ts"])
-            elif area == "notes":
-                e2e_patterns.extend(["note*.e2e.ts"])
-            elif area == "tasks":
-                e2e_patterns.extend(["tasks*.e2e.ts"])
-            elif area == "admin":
-                e2e_patterns.extend(["admin-*.e2e.ts", "storage.e2e.ts"])
-            elif area == "account":
-                e2e_patterns.extend([
-                    "account.e2e.ts",
-                    "settings.e2e.ts",
-                    "settings-phone-surfaces-settings.e2e.ts",
-                    "profile.e2e.ts",
-                    "security.e2e.ts",
-                    "password-fields.e2e.ts",
-                    "master-key-download.e2e.ts",
-                ])
-            elif area == "settings":
-                e2e_patterns.extend([
-                    "account.e2e.ts",
-                    "settings.e2e.ts",
-                    "settings-phone-surfaces-settings.e2e.ts",
-                    "profile.e2e.ts",
-                    "security.e2e.ts",
-                    "password-fields.e2e.ts",
-                    "master-key-download.e2e.ts",
-                ])
-                if subpath.startswith("mail"):
-                    e2e_patterns.append("mail*.e2e.ts")
-                elif subpath.startswith("storage"):
-                    e2e_patterns.append("storage.e2e.ts")
-                elif subpath.startswith("notifications"):
-                    e2e_patterns.append("notifications.e2e.ts")
-                elif subpath.startswith(("calendar", "date-time")):
-                    e2e_patterns.append("calendar*.e2e.ts")
-                elif subpath.startswith("notes"):
-                    e2e_patterns.append("note*.e2e.ts")
-                elif subpath.startswith("tasks"):
-                    e2e_patterns.append("tasks*.e2e.ts")
-                elif subpath.startswith("shortcuts"):
-                    e2e_patterns.append("shortcuts.e2e.ts")
-                elif subpath.startswith("sync-"):
-                    e2e_patterns.extend(["caldav*.e2e.ts", "carddav.e2e.ts", "google-calendar.e2e.ts"])
-            elif area == "shares":
-                e2e_patterns.append("share*.e2e.ts")
-            elif area == "preview":
-                e2e_patterns.extend([
-                    "drive.e2e.ts",
-                    "mail-attachments.e2e.ts",
-                    "shares.e2e.ts",
-                    "settings.e2e.ts",
-                    "settings-phone-surfaces-*.e2e.ts",
-                    "preview-swipe.e2e.ts",
-                ])
-            elif area == "workbench":
-                e2e_patterns.append("workbench*.e2e.ts")
-            elif area == "notifications":
-                e2e_patterns.append("notifications.e2e.ts")
-            elif area == "components":
-                e2e_patterns.append("ui-kit.e2e.ts")
-            elif area == "shortcuts":
-                e2e_patterns.append("shortcuts.e2e.ts")
-            elif area == "mcp":
-                e2e_patterns.append("mcp-*.e2e.ts")
-            elif area == "oauth":
-                e2e_patterns.extend([
-                    "mcp-consent.e2e.ts",
-                    "mail-oauth.e2e.ts",
-                    "security.e2e.ts",
-                    "admin-connected-accounts.e2e.ts",
-                    "mobile-handoff.e2e.ts",
-                ])
+            if area in WEB_AREA_E2E:
+                e2e_patterns.extend(WEB_AREA_E2E[area])
+                if area == "settings":
+                    if subpath.startswith("mail"):
+                        e2e_patterns.append("mail*.e2e.ts")
+                    elif subpath.startswith("storage"):
+                        e2e_patterns.append("storage.e2e.ts")
+                    elif subpath.startswith("notifications"):
+                        e2e_patterns.append("notifications.e2e.ts")
+                    elif subpath.startswith(("calendar", "date-time")):
+                        e2e_patterns.append("calendar*.e2e.ts")
+                    elif subpath.startswith("notes"):
+                        e2e_patterns.append("note*.e2e.ts")
+                    elif subpath.startswith("tasks"):
+                        e2e_patterns.append("tasks*.e2e.ts")
+                    elif subpath.startswith("shortcuts"):
+                        e2e_patterns.append("shortcuts.e2e.ts")
+                    elif subpath.startswith("sync-"):
+                        e2e_patterns.extend(["caldav*.e2e.ts", "carddav.e2e.ts", "google-calendar.e2e.ts"])
             elif area == "appearance":
                 e2e_all = True
                 if subpath in ("palettes.css", "theme.ts"):
                     run_mobile_checks = True
                     run_mobile_unit = True
-            elif area in ("cache", "shell", "lib", "realtime", "routing", "api"):
+            elif area in ("components", "cache", "shell", "lib", "realtime", "routing", "api"):
                 e2e_all = True
             else:
                 return make_full_plan(f"fail-closed: unmapped web/src/{area}/ directory ({path})")
@@ -1056,6 +1151,9 @@ def compute_focused_pr_plan(repo: str, paths: list[str]) -> dict:
             if path.startswith(DRIVE_FACING_GO_PREFIXES):
                 run_drive_checks = True
                 run_drive_macos_checks = True
+            if path.startswith("internal/calendar/testdata/"):
+                calendar_testdata_changed = True
+                e2e_patterns.append("mail*.e2e.ts")
             if go_owner == "internal/app" and not is_pkg_only:
                 e2e_all = True
             else:
@@ -1065,7 +1163,8 @@ def compute_focused_pr_plan(repo: str, paths: list[str]) -> dict:
         # Any unmapped path fails closed to the full suite.
         return make_full_plan(f"fail-closed: unmapped path changed ({path})")
 
-    # Resolve Go package dependency graph for go-rest / go-drive when Go changed.
+    # Resolve Go package dependency graph (transitive reverse importers) for
+    # go-rest / go-drive when Go changed.
     selected_go_rest_pkgs: list[str] = []
     go_rest_shards = 0
 
@@ -1076,6 +1175,8 @@ def compute_focused_pr_plan(repo: str, paths: list[str]) -> dict:
 
         app_ip = f"{mod_path}/internal/app"
         drive_ip = f"{mod_path}/internal/drive"
+        audit_ip = f"{mod_path}/internal/auditaction"
+        mail_ip = f"{mod_path}/internal/mail"
         all_rest_pkgs = sorted(ip for ip in graph if ip not in (app_ip, drive_ip))
 
         prod_changed_ips: set[str] = set()
@@ -1087,6 +1188,18 @@ def compute_focused_pr_plan(repo: str, paths: list[str]) -> dict:
                 pkg_only_ips.add(cfg_ip)
             else:
                 go_rest_all = True
+
+        # internal/auditaction/labels_test.go scans all non-test .go files under
+        # internal/ and cmd/, so any Go change there always runs internal/auditaction.
+        if audit_ip in graph and any(
+            gf.endswith(".go") and (gf.startswith("internal/") or gf.startswith("cmd/"))
+            for gf in go_changed_files
+        ):
+            pkg_only_ips.add(audit_ip)
+
+        # internal/mail/invitations_internal_test.go reads internal/calendar/testdata/imip/.
+        if calendar_testdata_changed and mail_ip in graph:
+            pkg_only_ips.add(mail_ip)
 
         for gf in go_changed_files:
             _, is_pkg_only = classify_go_owner(gf)
@@ -1102,10 +1215,22 @@ def compute_focused_pr_plan(repo: str, paths: list[str]) -> dict:
             else:
                 prod_changed_ips.add(ip)
 
-        affected_ips = set(prod_changed_ips) | set(pkg_only_ips)
+        # Transitive reverse importer BFS from prod_changed_ips.
+        rev_graph: dict[str, set[str]] = {}
         for ip, deps in graph.items():
-            if deps & prod_changed_ips:
-                affected_ips.add(ip)
+            for dep in deps:
+                rev_graph.setdefault(dep, set()).add(ip)
+
+        affected_ips = set(prod_changed_ips) | set(pkg_only_ips)
+        queue = list(prod_changed_ips)
+        seen_bfs = set(prod_changed_ips)
+        while queue:
+            cur = queue.pop(0)
+            for importer in rev_graph.get(cur, ()):
+                affected_ips.add(importer)
+                if importer not in seen_bfs:
+                    seen_bfs.add(importer)
+                    queue.append(importer)
 
         if drive_ip in affected_ips:
             run_go_drive = True
@@ -1143,14 +1268,25 @@ def compute_focused_pr_plan(repo: str, paths: list[str]) -> dict:
         else:
             chosen: set[str] = set(direct_e2e_specs)
             if need_cross_pillar_e2e:
-                chosen.update(match_e2e_patterns(all_e2e_specs, CROSS_PILLAR_E2E))
-            if e2e_patterns:
-                matched_feature = match_e2e_patterns(all_e2e_specs, e2e_patterns)
-                if not matched_feature:
-                    # Feature pattern matched nothing on disk -> fail closed to full E2E.
-                    e2e_all = True
-                else:
-                    chosen.update(matched_feature)
+                for pat in CROSS_PILLAR_E2E:
+                    hits = match_e2e_patterns(all_e2e_specs, [pat])
+                    if not hits:
+                        sys.stderr.write(
+                            f"ci-plan: warning: stale cross-pillar E2E pattern '{pat}' matched 0 specs; expanding to full E2E\n"
+                        )
+                        e2e_all = True
+                        break
+                    chosen.update(hits)
+            if not e2e_all and e2e_patterns:
+                for pat in dict.fromkeys(e2e_patterns):
+                    hits = match_e2e_patterns(all_e2e_specs, [pat])
+                    if not hits:
+                        sys.stderr.write(
+                            f"ci-plan: warning: stale E2E pattern '{pat}' matched 0 specs; expanding to full E2E\n"
+                        )
+                        e2e_all = True
+                        break
+                    chosen.update(hits)
 
             if e2e_all or not chosen or len(chosen) >= math.ceil(0.7 * len(all_e2e_specs)):
                 e2e_shards = FULL_E2E_SHARDS
@@ -1211,9 +1347,9 @@ def build_summary_markdown(
     lines.append(f"- **Docs-only fast path:** `{str(docs_only).lower()}`")
     lines.append(f"- **Executed scope:** `{executed['scope']}` ({executed['reason']})")
     lines.append(
-        f"- **Executed jobs:** Go `{executed['expected_go_jobs']}/11`, "
-        f"Contract `{executed['expected_contract_jobs']}/21`, "
-        f"E2E shards `{executed['expected_e2e_shards']}/10`"
+        f"- **Executed jobs:** Go `{executed['expected_go_jobs']}/{FULL_GO_JOBS}`, "
+        f"Contract `{executed['expected_contract_jobs']}/{FULL_CONTRACT_JOBS}`, "
+        f"E2E shards `{executed['expected_e2e_shards']}/{FULL_E2E_SHARDS}`"
     )
     if shadow_active and shadow is not None:
         lines.append("")
@@ -1235,20 +1371,34 @@ def build_summary_markdown(
             lines.append(
                 f"- **Shadow `go-rest` packages ({len(shadow['go_rest_packages'])}):** "
                 + ", ".join(f"`{p}`" for p in shadow["go_rest_packages"][:15])
-                + (" …" if len(shadow["go_rest_packages"]) > 15 else "")
+                + (" … (full list in `ci-shadow-plan` artifact)" if len(shadow["go_rest_packages"]) > 15 else "")
             )
         if shadow["e2e_specs"]:
             lines.append(
                 f"- **Shadow `e2e` specs ({len(shadow['e2e_specs'])}):** "
                 + ", ".join(f"`{s}`" for s in shadow["e2e_specs"][:15])
-                + (" …" if len(shadow["e2e_specs"]) > 15 else "")
+                + (" … (full list in `ci-shadow-plan` artifact)" if len(shadow["e2e_specs"]) > 15 else "")
             )
     lines.append("")
     return "\n".join(lines)
 
 
 def main() -> int:
-    repo, event, before, selection_mode, github_output, summary_file, json_out_raw = sys.argv[1:8]
+    (
+        repo,
+        event,
+        before,
+        selection_mode,
+        github_output,
+        summary_file,
+        shadow_plan_out,
+        check_e2e_cov_raw,
+        json_out_raw,
+    ) = sys.argv[1:10]
+
+    if check_e2e_cov_raw == "1":
+        return verify_e2e_coverage(repo)
+
     json_out = json_out_raw == "1"
 
     docs_only = False
@@ -1289,9 +1439,9 @@ def main() -> int:
         would_skip = [j for j in ALL_JOB_IDS if executed["jobs_run"][j] and not shadow_plan["jobs_run"][j]]
         if shadow_plan["scope"] == "focused":
             shadow_summary = (
-                f"focused (go={shadow_plan['expected_go_jobs']}/11, "
-                f"contract={shadow_plan['expected_contract_jobs']}/21, "
-                f"e2e={shadow_plan['expected_e2e_shards']}/10; "
+                f"focused (go={shadow_plan['expected_go_jobs']}/{FULL_GO_JOBS}, "
+                f"contract={shadow_plan['expected_contract_jobs']}/{FULL_CONTRACT_JOBS}, "
+                f"e2e={shadow_plan['expected_e2e_shards']}/{FULL_E2E_SHARDS}; "
                 f"would skip {len(would_skip)} job(s))"
             )
         else:
@@ -1365,6 +1515,34 @@ def main() -> int:
         with open(github_output, "a", encoding="utf-8") as fh:
             for line in kv_lines:
                 fh.write(line + "\n")
+
+    if shadow_plan_out:
+        parent = os.path.dirname(shadow_plan_out)
+        if parent:
+            os.makedirs(parent, exist_ok=True)
+        shadow_doc = {
+            "shadow_mode_active": shadow_active,
+            "shadow_scope": shadow_scope,
+            "shadow_selected_summary": sanitize_single_line(shadow_summary),
+            "would_skip_jobs": would_skip,
+            "go_rest_planned": bool(shadow_plan["run_go_rest"]) if shadow_plan is not None else executed["run_go_rest"],
+            "go_rest_all": (
+                bool(shadow_plan["run_go_rest"]) and not shadow_plan["go_rest_packages"]
+                if shadow_plan is not None
+                else bool(executed["run_go_rest"]) and not executed["go_rest_packages"]
+            ),
+            "go_rest_packages": list(shadow_plan["go_rest_packages"]) if shadow_plan is not None else list(executed["go_rest_packages"]),
+            "e2e_planned": bool(shadow_plan["run_e2e"]) if shadow_plan is not None else executed["run_e2e"],
+            "e2e_all": (
+                bool(shadow_plan["run_e2e"]) and not shadow_plan["e2e_specs"]
+                if shadow_plan is not None
+                else bool(executed["run_e2e"]) and not executed["e2e_specs"]
+            ),
+            "e2e_specs": list(shadow_plan["e2e_specs"]) if shadow_plan is not None else list(executed["e2e_specs"]),
+        }
+        with open(shadow_plan_out, "w", encoding="utf-8") as fh:
+            json.dump(shadow_doc, fh, indent=2)
+            fh.write("\n")
 
     if summary_file:
         md = build_summary_markdown(
