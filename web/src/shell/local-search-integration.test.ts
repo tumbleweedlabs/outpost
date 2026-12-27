@@ -1,4 +1,4 @@
-import { QueryClient } from '@tanstack/react-query';
+import { QueryClient, hashKey } from '@tanstack/react-query';
 import { Search } from 'lucide-react';
 import { describe, expect, it, vi } from 'vitest';
 import { createUserCacheStore } from '../cache/idb-store';
@@ -607,5 +607,105 @@ describe('Unified Search local-first keystroke-0 + non-jumping server merge', ()
       'note-itm_server_top',
     ]);
     expect(p.currentHighlight(step2.visible)?.id).toBe('note-itm_1');
+  });
+
+  it('merges persisted Notes snapshots alongside partial structured note records without duplicating hits', async () => {
+    const p = createUnifiedSearchPipeline({ activePillar: 'drive' });
+    await p.store.open();
+
+    // Structured records contain only one note (partial IDB record cache).
+    await p.store.putRecords([
+      {
+        app: 'notes',
+        entityType: 'note',
+        id: 'itm_note_record',
+        tier: 'note_body',
+        data: {
+          id: 'itm_note_record',
+          name: 'Beacon Record.md',
+          title: 'Beacon Record',
+          path: 'Notes/Beacon Record.md',
+          note_folder_id: 'fld_notes',
+          modified_at: '2026-12-24T10:00:00Z',
+          content: '# Beacon Record\nStructured record body',
+        },
+      },
+    ]);
+
+    // Persisted snapshots hold overlapping records (same ID and same path) plus
+    // notes that exist only in list/doc snapshots (cold QueryClient RAM).
+    const listKey = ['notes', USER_ID, 'list', '', 'all', 'modified_desc'] as const;
+    await p.store.putSnapshot({
+      queryHash: hashKey(listKey),
+      queryKey: listKey,
+      app: 'notes',
+      tier: 'core_metadata',
+      dataUpdatedAt: Date.now(),
+      data: {
+        pages: [{
+          items: [
+            {
+              id: 'itm_note_record',
+              title: 'Beacon Record',
+              path: 'Notes/Beacon Record.md',
+              note_folder_id: 'fld_notes',
+              modified_at: '2026-12-23T10:00:00Z',
+              preview_markdown: 'Older snapshot preview',
+            },
+            {
+              id: 'itm_note_stale_path',
+              title: 'Beacon Record',
+              path: 'Notes/Beacon Record.md',
+              note_folder_id: 'fld_notes',
+              modified_at: '2026-12-22T10:00:00Z',
+              preview_markdown: 'Stale duplicate at same path',
+            },
+            {
+              id: 'itm_note_snap_list',
+              title: 'Beacon Guide',
+              path: 'Notes/Beacon Guide.md',
+              note_folder_id: 'fld_notes',
+              modified_at: '2026-12-24T09:00:00Z',
+              preview_markdown: 'Snapshot-only guide preview',
+            },
+          ],
+        }],
+        pageParams: [undefined],
+      },
+    });
+
+    const docKey = ['notes', USER_ID, 'note', 'itm_note_snap_doc'] as const;
+    await p.store.putSnapshot({
+      queryHash: hashKey(docKey),
+      queryKey: docKey,
+      app: 'notes',
+      tier: 'note_body',
+      dataUpdatedAt: Date.now(),
+      data: {
+        id: 'itm_note_snap_doc',
+        title: 'Beacon Checklist',
+        path: 'Notes/Beacon Checklist.md',
+        note_folder_id: 'fld_notes',
+        modified_at: '2026-12-24T08:00:00Z',
+        content: '# Beacon Checklist\nSnapshot-only note document',
+      },
+    });
+
+    p.controller.handleFocusRequest({ scope: null, open: true });
+    p.controller.handleInputValueChange('beacon', 'input-change');
+    expect(p.controller.getSnapshot().ready).toBe(false);
+
+    const dropdown = await p.computeDropdown();
+    const notesGroup = dropdown.groups.find((g) => g.pillar === 'notes');
+    expect(notesGroup).toBeDefined();
+
+    const noteHits = notesGroup!.entries.filter((e) => e.kind === 'result');
+    expect(noteHits.map((e) => e.id)).toEqual([
+      'note-itm_note_record',
+      'note-itm_note_snap_doc',
+      'note-itm_note_snap_list',
+    ]);
+    // Structured record keeps its richer body snippet rather than being overwritten or duplicated.
+    expect(noteHits[0]!.snippet?.text).toContain('Structured record body');
   });
 });

@@ -1382,15 +1382,17 @@ function searchLocalNotes(
   limit: number,
 ): NoteSearchHit[] {
   const byId = new Map<string, NormalizedNoteCandidate>();
+  const seenPaths = new Set<string>();
 
   // 1. Seed from IDB records and persisted snapshots.
   for (const rec of noteRecords) {
     const data = rec.data as Partial<NoteBatchItem & ListedNote> | undefined;
     if (!data?.id) continue;
+    const path = data.path ?? '';
     byId.set(data.id, {
       id: data.id,
       title: data.title ?? data.name?.replace(/\.(?:md|markdown)$/i, '') ?? '',
-      path: data.path ?? '',
+      path,
       rel_path: data.rel_path,
       note_folder_id: data.note_folder_id ?? '',
       modified_at: data.modified_at,
@@ -1399,6 +1401,7 @@ function searchLocalNotes(
       tags: Array.isArray(data.tags) ? data.tags : undefined,
       searchText: rec.searchText,
     });
+    if (path) seenPaths.add(path);
   }
   for (const snap of snapshots) {
     if (snap.queryKey[0] !== 'notes' || snap.queryKey[1] !== userID) continue;
@@ -1406,32 +1409,36 @@ function searchLocalNotes(
       const data = snap.data as InfiniteData<NoteList> | undefined;
       for (const page of data?.pages ?? []) {
         for (const item of page?.items ?? []) {
-          if (!item?.id || byId.has(item.id)) continue;
+          const path = item?.path ?? '';
+          if (!item?.id || byId.has(item.id) || (path && seenPaths.has(path))) continue;
           byId.set(item.id, {
             id: item.id,
             title: item.title ?? '',
-            path: item.path ?? '',
+            path,
             rel_path: item.rel_path,
             note_folder_id: item.note_folder_id ?? '',
             modified_at: item.modified_at,
             content: '',
             preview: item.preview_markdown ?? '',
           });
+          if (path) seenPaths.add(path);
         }
       }
     } else if (snap.queryKey[2] === 'note') {
       const doc = snap.data as NoteDocument | undefined;
-      if (!doc?.id || byId.has(doc.id)) continue;
+      const path = doc?.path ?? '';
+      if (!doc?.id || byId.has(doc.id) || (path && seenPaths.has(path))) continue;
       byId.set(doc.id, {
         id: doc.id,
         title: doc.title ?? '',
-        path: doc.path ?? '',
+        path,
         rel_path: doc.rel_path,
         note_folder_id: doc.note_folder_id ?? '',
         modified_at: doc.modified_at,
         content: doc.content ?? '',
         preview: '',
       });
+      if (path) seenPaths.add(path);
     }
   }
 
@@ -1832,7 +1839,10 @@ export async function searchLocalCache(params: LocalSearchParams): Promise<Local
 
   // Fall back to persisted IDB query snapshots for any App whose structured
   // `records` have not been populated yet (e.g. cold reload right after visiting
-  // an App before idle background hydration or warmup finishes).
+  // an App before idle background hydration or warmup finishes). Notes always
+  // merges persisted snapshots with structured records so a partial record cache
+  // (for example, a single note record from delta-sync or prewarm) never hides
+  // notes that only exist in persisted list/note snapshots.
   const [
     mailSnaps,
     calSnaps,
@@ -1845,7 +1855,7 @@ export async function searchLocalCache(params: LocalSearchParams): Promise<Local
     wanted.has('calendar') && calEventRecs.length === 0 ? loadSnapshots('calendar') : Promise.resolve([]),
     wanted.has('contacts') && contactRecs.length === 0 ? loadSnapshots('contacts') : Promise.resolve([]),
     wanted.has('tasks') && taskRecs.length === 0 ? loadSnapshots('tasks') : Promise.resolve([]),
-    wanted.has('notes') && noteRecs.length === 0 ? loadSnapshots('notes') : Promise.resolve([]),
+    wanted.has('notes') ? loadSnapshots('notes') : Promise.resolve([]),
     wanted.has('drive') && driveRecs.length === 0 ? loadSnapshots('drive') : Promise.resolve([]),
   ]);
 

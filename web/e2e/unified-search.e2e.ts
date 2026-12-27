@@ -1092,10 +1092,11 @@ test.describe('Unified Workspace Header search on desktop', () => {
       return items.some((item) => item.name === 'Quarterly Summary.txt');
     }).toBe(true);
 
-    // Visit Notes and Drive so both local caches are warm before searching.
+    // Visit Notes and switch to Drive in-app so both local caches stay warm
+    // without tearing down the page before async IndexedDB persistence finishes.
     await page.goto('/notes');
     await expect(page.getByRole('link', { name: /Beacon Guide/ })).toBeVisible();
-    await page.goto('/drive');
+    await page.getByRole('navigation', { name: 'Workspace navigation' }).getByRole('link', { name: 'Drive', exact: true }).click();
     await expect(page.getByRole('heading', { level: 1, name: 'Drive', exact: true })).toBeVisible();
     await expect(page.getByRole('row', { name: /Beacon Root\.txt/ })).toBeVisible();
 
