@@ -35,7 +35,11 @@ function markFollowUpDueInDB(dataDir: string, followUpID: string) {
       });
       database.exec('COMMIT');
     } catch (error) {
-      database.exec('ROLLBACK');
+      try {
+        database.exec('ROLLBACK');
+      } catch {
+        // SQLite may have already rolled back on lock/constraint failure.
+      }
       throw error;
     }
   } finally {
@@ -739,7 +743,7 @@ test('due follow-ups surface in the Mail Notification Bell (dismissing leaves th
   markFollowUpDueInDB(dataDir, followUpID);
   await page.goto('/drive');
 
-  // Verify the Mail account remained healthy (no sync error) after post-send sync.
+  // Verify the Mail account is healthy (no sync error) after post-send sync.
   const acctRes = await context.request.get(`${origin}/api/v1/mail/accounts/${account.id}`);
   await expect(acctRes).toBeOK();
   const acctAfterSync = (await acctRes.json()) as components['schemas']['MailAccountResource'];
@@ -753,12 +757,12 @@ test('due follow-ups surface in the Mail Notification Bell (dismissing leaves th
 
   const popover = page.getByTestId('notifications-popover');
   await expect(popover).toBeVisible();
-  await expect(popover.getByTestId(`notification-mail-${account.id}`)).toHaveCount(0);
   const mailGroup = popover.getByTestId('notifications-group-mail');
   await expect(mailGroup).toBeVisible();
   const bellItem = mailGroup.getByTestId(`notification-mail-follow-up-${followUpID}`);
   await expect(bellItem).toBeVisible();
   await expect(bellItem).toContainText('Bell follow-up alert');
+  await expect(popover.getByTestId(`notification-mail-${account.id}`)).toHaveCount(0);
 
   // Clicking the Bell item deep-links to Follow-ups.
   await bellItem.locator('a').click();
@@ -771,6 +775,7 @@ test('due follow-ups surface in the Mail Notification Bell (dismissing leaves th
   await expect(popover).toBeVisible();
   await expect(bellItem).toBeVisible();
   await bellItem.getByRole('button', { name: 'Dismiss Bell follow-up alert' }).click();
+  await expect(popover).toBeVisible();
   await expect(bellItem).toHaveCount(0);
   await expect(popover.getByTestId('notifications-group-mail')).toHaveCount(0);
   await expect(popover.getByTestId(`notification-mail-${account.id}`)).toHaveCount(0);
