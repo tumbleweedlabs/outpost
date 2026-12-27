@@ -118,7 +118,7 @@ describe('Contacts warmup trashed-contact handling', () => {
     while (stores.length > 0) stores.pop()?.close();
   });
 
-  it('skips background card GETs for a trashed contact ID even while contactsWindowQueryKey still holds it, and warms it again after restore', async () => {
+  it('skips background card GETs for a trashed contact ID even while contactsWindowQueryKey still holds it, and allows a later warmup run to warm it after restore', async () => {
     const userID = 'usr_trash_skip';
     const qc = new QueryClient();
     const store = await openStore(userID);
@@ -349,5 +349,62 @@ describe('Contacts warmup trashed-contact handling', () => {
     const stored = await store.getRecord('contacts', 'contact', 'cnt_ada');
     // Directory wrote core_metadata before trash; detail tier must not be written after trash.
     expect(stored?.tier).not.toBe('detail');
+  });
+
+  it('strips contacts trashed mid-warmup from the committed contactsWindowQueryKey pages', async () => {
+    const userID = 'usr_trash_mid_window';
+    const qc = new QueryClient();
+    const store = await openStore(userID);
+
+    const page2Gate = deferred<ReturnType<typeof jsonOK>>();
+    const page2Started = deferred<void>();
+
+    getSpy.mockImplementation((async (path: string, init?: { params?: { query?: { cursor?: string } } }) => {
+      if (path === '/api/v1/address-books') {
+        return jsonOK({ items: [{ id: 'book_1', name: 'Friends', writable: true }], next_cursor: null });
+      }
+      if (path === '/api/v1/address-books/{id}/groups') {
+        return jsonOK({ items: [], next_cursor: null });
+      }
+      if (path === '/api/v1/address-books/{id}/contacts/index') {
+        return jsonOK({ total_count: 2, sections: [] });
+      }
+      if (path === '/api/v1/address-books/{id}/contacts') {
+        if (!init?.params?.query?.cursor) {
+          return jsonOK({
+            items: [{ id: 'cnt_ada', address_book_id: 'book_1', first_name: 'Ada', last_name: 'Lovelace', etag: 'e1' }],
+            next_cursor: 'cur_2',
+            has_more: true,
+          });
+        }
+        page2Started.resolve();
+        return page2Gate.promise;
+      }
+      if (path === '/api/v1/contacts/{id}') {
+        return jsonOK({ id: 'cnt_grace', address_book_id: 'book_1', first_name: 'Grace', last_name: 'Hopper', details: [] });
+      }
+      throw new Error(`Unexpected GET ${path}`);
+    }) as never);
+
+    const scheduler = createScheduler(userID, qc, store);
+    scheduler.start();
+    await page2Started.promise;
+
+    // Trash Ada after page 1 was fetched but before page 2 completes and commits the window.
+    markContactsTrashedForWarmup(qc, userID, ['cnt_ada'], true);
+    page2Gate.resolve(jsonOK({
+      items: [{ id: 'cnt_grace', address_book_id: 'book_1', first_name: 'Grace', last_name: 'Hopper', etag: 'e2' }],
+      next_cursor: null,
+      has_more: false,
+    }));
+
+    await scheduler.whenIdle();
+    scheduler.stop();
+
+    const committed = qc.getQueryData<{ pages: Array<{ items: Array<{ id: string }> }> }>(
+      contactsWindowQueryKey(userID, 'book_1'),
+    );
+    const committedIDs = committed?.pages.flatMap((p) => p.items.map((c) => c.id)) ?? [];
+    expect(committedIDs).toEqual(['cnt_grace']);
   });
 });

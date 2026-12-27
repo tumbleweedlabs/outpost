@@ -380,7 +380,13 @@ async function warmBookDirectoryAndScheduleCards(
 
     throwIfAborted(signal);
     if (!isBookStillPresent(queryClient, userID, bookID)) return;
-    windowData = { pages: [...progress.pages], pageParams: [...progress.pageParams] };
+    // Strip contacts trashed in this tab while pages were fetched so resuming
+    // or completing warmup never re-inserts a deleted row into the cached window.
+    const filteredPages = progress.pages.map((p) => {
+      const items = (p.items ?? []).filter((c) => !isContactTrashedForWarmup(queryClient, userID, c.id));
+      return items.length === (p.items ?? []).length ? p : { ...p, items };
+    });
+    windowData = { pages: filteredPages, pageParams: [...progress.pageParams] };
     ctx.commitQueryData('contacts', key, windowData, { responseSeq: progress.maxSeq });
   }
 
