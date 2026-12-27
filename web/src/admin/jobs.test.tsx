@@ -11,10 +11,9 @@ import { ListEnd, shouldFetchNextPage, type PagedList } from '../components/ui/l
 import {
   applyBulkClearToPages,
   applyJobUpdateToPages,
+  buildAdminJobsPagedList,
   createNextPageErrorTracker,
   getNextAdminJobsCursor,
-  getNextAdminJobsCursorFromData,
-  hasPreservedNextPageError,
 } from './jobs';
 
 type AdminJob = components['schemas']['AdminJob'];
@@ -85,15 +84,7 @@ function toPagedList(
   observer: InfiniteQueryObserver<AdminJobsPage, Error, InfiniteData<AdminJobsPage>, QueryKey, string | undefined>,
   failedCursor: string | undefined,
 ): PagedList {
-  const result = observer.getCurrentResult();
-  const nextCursor = getNextAdminJobsCursorFromData(result.data);
-  return {
-    hasNextPage: result.hasNextPage,
-    isFetching: result.isFetching,
-    isFetchingNextPage: result.isFetchingNextPage,
-    isFetchNextPageError: hasPreservedNextPageError(result.isFetchNextPageError, failedCursor, nextCursor),
-    fetchNextPage: result.fetchNextPage,
-  };
+  return buildAdminJobsPagedList(observer.getCurrentResult(), failedCursor);
 }
 
 describe('AdminJobs next-page error preservation across SSE setQueryData writes', () => {
@@ -146,6 +137,7 @@ describe('AdminJobs next-page error preservation across SSE setQueryData writes'
     expect(requestedCursors).toEqual([undefined, 'cursor-2', 'cursor-3']);
     expect(observer.getCurrentResult().isFetchNextPageError).toBe(true);
     expect(tracker.getFailedCursor()).toBe('cursor-3');
+    expect(trackerNotifications).toHaveBeenCalledTimes(1);
 
     // Simulate an unrelated background maintenance.* SSE job.updated cache write.
     const updatedQueues = makeQueues({ maintenance: { succeeded: 2 } });
@@ -278,7 +270,8 @@ describe('AdminJobs next-page error preservation across SSE setQueryData writes'
     await observer.fetchNextPage();
     expect(failedTracker.getFailedCursor()).toBe('cursor-3');
 
-    // A different filter/query key starts with no failed cursor.
+    // Switching to another filter and returning to the original filter starts
+    // with a fresh tracker that clears the old failed cursor consistently.
     const runningTracker = createNextPageErrorTracker(
       queryClient,
       ['admin', 'jobs', 'admin-1', 'running', 'all'],
@@ -286,6 +279,10 @@ describe('AdminJobs next-page error preservation across SSE setQueryData writes'
     );
     cleanups.push(runningTracker.subscribe(() => {}));
     expect(runningTracker.getFailedCursor()).toBeUndefined();
+
+    const returnedFailedTracker = createNextPageErrorTracker(queryClient, failedKey, getNextAdminJobsCursor);
+    cleanups.push(returnedFailedTracker.subscribe(() => {}));
+    expect(returnedFailedTracker.getFailedCursor()).toBeUndefined();
 
     // A background/window-focus refetch where page 2 still ends at cursor-3 keeps the error preserved.
     await observer.refetch();

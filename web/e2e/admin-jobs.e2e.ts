@@ -513,7 +513,7 @@ test('Admin jobs auto-load subsequent pages on scroll without a Load more button
   expect(page3Cursor).toBeTruthy();
   expect(page3FailureCount).toBe(0);
 
-  // Scrolling to page 3 fails: loaded rows stay intact, inline error + Try again appear, and no retry loop occurs.
+  // Scrolling to page 3 fails: loaded rows stay intact and inline error + Try again appear.
   await listEnd.scrollIntoViewIfNeeded();
   await expect(listEnd).toContainText('Could not load more jobs.');
   await expect(listEnd.getByRole('button', { name: 'Try again' })).toBeVisible();

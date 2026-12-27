@@ -169,11 +169,38 @@ export function hasPreservedNextPageError(
   return isFetchNextPageError || (failedCursor !== undefined && failedCursor === nextCursor);
 }
 
+export function buildAdminJobsPagedList(
+  query: {
+    data: InfiniteData<AdminJobsPage> | undefined;
+    hasNextPage: boolean;
+    isFetching: boolean;
+    isFetchingNextPage: boolean;
+    isFetchNextPageError: boolean;
+    fetchNextPage: () => Promise<unknown>;
+  },
+  failedCursor: string | undefined,
+): PagedList {
+  const nextCursor = getNextAdminJobsCursorFromData(query.data);
+  return {
+    hasNextPage: query.hasNextPage,
+    isFetching: query.isFetching,
+    isFetchingNextPage: query.isFetchingNextPage,
+    isFetchNextPageError: hasPreservedNextPageError(
+      query.isFetchNextPageError,
+      failedCursor,
+      nextCursor,
+    ),
+    fetchNextPage: query.fetchNextPage,
+  };
+}
+
 /**
  * Tracks the cursor of a failed `fetchNextPage()` for one infinite query key
  * so unrelated `queryClient.setQueryData` cache writes (which TanStack Query
  * dispatches as `type: "success"`, resetting `isFetchNextPageError` to `false`)
  * do not clear the inline `Try again` state or trigger automatic retries.
+ * Each tracker instance starts clean so switching filters and returning clears
+ * prior failed-cursor state consistently regardless of intervening SSE writes.
  */
 export function createNextPageErrorTracker<TPage>(
   queryClient: QueryClient,
@@ -190,22 +217,7 @@ export function createNextPageErrorTracker<TPage>(
     return lastPage ? getNextPageParam(lastPage) : undefined;
   };
 
-  const syncFromCache = (current: string | undefined): string | undefined => {
-    const existing = queryClient.getQueryCache().get(queryHash);
-    if (!existing) return undefined;
-    if (
-      existing.state.status === 'error'
-      && existing.state.fetchMeta?.fetchMore?.direction === 'forward'
-    ) {
-      return getNextCursor(existing.state.data);
-    }
-    if (current !== undefined && getNextCursor(existing.state.data) !== current) {
-      return undefined;
-    }
-    return current;
-  };
-
-  let failedCursor: string | undefined = syncFromCache(undefined);
+  let failedCursor: string | undefined = undefined;
   const listeners = new Set<() => void>();
   let unsubscribeCache: (() => void) | null = null;
 
@@ -269,7 +281,12 @@ export function createNextPageErrorTracker<TPage>(
     subscribe(listener: () => void) {
       listeners.add(listener);
       if (unsubscribeCache === null) {
-        failedCursor = syncFromCache(failedCursor);
+        if (failedCursor !== undefined) {
+          const existing = queryClient.getQueryCache().get(queryHash);
+          if (!existing || getNextCursor(existing.state.data) !== failedCursor) {
+            failedCursor = undefined;
+          }
+        }
         unsubscribeCache = queryClient.getQueryCache().subscribe(handleCacheEvent);
       }
       return () => {
@@ -360,26 +377,16 @@ export function AdminJobs({ userID }: { userID: string }) {
     nextPageErrorTracker.getFailedCursor,
     nextPageErrorTracker.getFailedCursor,
   );
-  const nextPageCursor = getNextAdminJobsCursorFromData(query.data);
-  const isFetchNextPageError = hasPreservedNextPageError(
-    query.isFetchNextPageError,
-    failedNextPageCursor,
-    nextPageCursor,
-  );
   const pagedList = useMemo<PagedList>(
-    () => ({
-      hasNextPage: query.hasNextPage,
-      isFetching: query.isFetching,
-      isFetchingNextPage: query.isFetchingNextPage,
-      isFetchNextPageError,
-      fetchNextPage: query.fetchNextPage,
-    }),
+    () => buildAdminJobsPagedList(query, failedNextPageCursor),
     [
+      query.data,
       query.hasNextPage,
       query.isFetching,
       query.isFetchingNextPage,
-      isFetchNextPageError,
+      query.isFetchNextPageError,
       query.fetchNextPage,
+      failedNextPageCursor,
     ],
   );
 
