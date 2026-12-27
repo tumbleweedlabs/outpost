@@ -77,7 +77,7 @@ jobs:
           tee "${ARTIFACT_DIR}/go-app-${SLICE}.stderr.log" <"$stderr_fifo" >&2 &
           tee_pid=$!
           status=0
-          make -s ci-go-app SHARD="${SLICE}/4" GO_TEST_EXTRA="-shuffle=on -count=${GO_COUNT}" \
+          make -s ci-go-app SHARD="${SLICE}/4" GO_TEST_TIMEOUT=30m GO_TEST_EXTRA="-shuffle=on -count=${GO_COUNT}" \
             2>"$stderr_fifo" \
             | tee "${ARTIFACT_DIR}/go-app-${SLICE}.go-test.json" \
             || status=$?
@@ -193,7 +193,7 @@ jobs:
           tee "${ARTIFACT_DIR}/go-drive-${SLICE}.stderr.log" <"$stderr_fifo" >&2 &
           tee_pid=$!
           status=0
-          make -s ci-go-drive SHARD="${SLICE}/2" GO_TEST_EXTRA="-shuffle=on -count=${GO_COUNT}" \
+          make -s ci-go-drive SHARD="${SLICE}/2" GO_TEST_TIMEOUT=30m GO_TEST_EXTRA="-shuffle=on -count=${GO_COUNT}" \
             2>"$stderr_fifo" \
             | tee "${ARTIFACT_DIR}/go-drive-${SLICE}.go-test.json" \
             || status=$?
@@ -308,7 +308,7 @@ jobs:
           tee "${ARTIFACT_DIR}/go-rest-${SLICE}.stderr.log" <"$stderr_fifo" >&2 &
           tee_pid=$!
           status=0
-          make -s ci-go-rest SHARD="${SLICE}/4" GO_TEST_EXTRA="-shuffle=on -count=${GO_COUNT}" \
+          make -s ci-go-rest SHARD="${SLICE}/4" GO_TEST_TIMEOUT=30m GO_TEST_EXTRA="-shuffle=on -count=${GO_COUNT}" \
             2>"$stderr_fifo" \
             | tee "${ARTIFACT_DIR}/go-rest-${SLICE}.go-test.json" \
             || status=$?
@@ -435,8 +435,7 @@ jobs:
         run: |
           mkdir -p "$ARTIFACT_DIR"
           status=0
-          npm --prefix web run test:e2e -- \
-            "--shard=${SLICE}/10" \
+          scripts/e2e-shard --weights scripts/ci-weights/e2e.tsv "${SLICE}/10" -- \
             "--repeat-each=${E2E_REPEAT}" \
             --retries=0 \
             --reporter=line,json \

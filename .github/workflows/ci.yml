@@ -35,18 +35,44 @@ jobs:
       - uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
-      - run: make ci-go-vet
+          # go-vet runs non-race compilation and vet-fact analysis, which cannot
+          # reuse the shared setup-go cache populated by -race tests or
+          # CGO_ENABLED=0 binary builds (and setup-go never re-saves on primary
+          # go.sum hits). Use dedicated module + rolling GOCACHE entries below
+          # instead so main stays warm and PRs (including fork PRs) only re-vet
+          # touched packages.
+          cache: false
+      - uses: actions/cache@v6
+        with:
+          path: ~/go/pkg/mod
+          key: go-vet-mod-${{ runner.os }}-${{ hashFiles('go.mod', 'go.sum') }}
+          restore-keys: |
+            go-vet-mod-${{ runner.os }}-
+      - uses: actions/cache@v6
+        with:
+          path: ${{ runner.temp }}/go-vet-cache
+          key: go-vet-build-${{ runner.os }}-${{ hashFiles('go.mod', 'go.sum') }}-${{ hashFiles('**/*.go') }}
+          restore-keys: |
+            go-vet-build-${{ runner.os }}-${{ hashFiles('go.mod', 'go.sum') }}-
+            go-vet-build-${{ runner.os }}-
+      - name: Run Go vet
+        env:
+          GOCACHE: ${{ runner.temp }}/go-vet-cache
+        run: |
+          mkdir -p "$GOCACHE"
+          make ci-go-vet
 
   # internal/app runs in slices so it finishes alongside go-rest.
-  # scripts/go-test-shard deals its tests out by name; changing the number of
-  # slices means changing both lines below and EXPECTED in all-go.
+  # scripts/go-test-shard packs tests longest-first using
+  # scripts/ci-weights/go-app.tsv; changing the number of slices means changing
+  # both lines below and EXPECTED in all-go.
   go-app:
     name: go-app (${{ matrix.slice }}/4)
     runs-on: ubuntu-latest
-    # Ten minutes past the slice's 30m go test timeout: setup and building
+    # Ten minutes past the slice's 15m go test timeout: setup and building
     # the test binary come first, and Go must still print the timeout stacks
     # before the job is cancelled.
-    timeout-minutes: 40
+    timeout-minutes: 25
     strategy:
       # A failed slice leaves the others running, so one run reports every
       # failing test.
@@ -61,12 +87,13 @@ jobs:
       - run: make ci-go-app SHARD=${{ matrix.slice }}/4
 
   # internal/drive runs in slices so it does not crowd go-rest on 4-vCPU runners.
-  # Changing the number of slices means changing both lines below and EXPECTED
-  # in all-go.
+  # scripts/go-test-shard packs tests longest-first using
+  # scripts/ci-weights/go-drive.tsv; changing the number of slices means changing
+  # both lines below and EXPECTED in all-go.
   go-drive:
     name: go-drive (${{ matrix.slice }}/2)
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    timeout-minutes: 25
     strategy:
       fail-fast: false
       matrix:
@@ -78,13 +105,14 @@ jobs:
           go-version-file: go.mod
       - run: make ci-go-drive SHARD=${{ matrix.slice }}/2
 
-  # Every Go package except internal/app and internal/drive, dealt out
-  # round-robin by sorted package path. Changing the number of slices means
-  # changing both lines below and EXPECTED in all-go.
+  # Every Go package except internal/app and internal/drive, bin-packed
+  # longest-first using scripts/ci-weights/go-rest.tsv so slow packages never
+  # pile into one shard. Changing the number of slices means changing both lines
+  # below and EXPECTED in all-go.
   go-rest:
     name: go-rest (${{ matrix.slice }}/4)
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    timeout-minutes: 25
     strategy:
       fail-fast: false
       matrix:
@@ -256,9 +284,10 @@ jobs:
       - run: npm --prefix web ci
       - run: make ci-contract-artifacts OUTPOST_PREBUILT=1
 
-  # The Chromium scenarios. Playwright deals the scenario files out between the
-  # slices; changing the count means changing both lines below and EXPECTED in
-  # all-contract.
+  # The Chromium scenarios. scripts/e2e-shard dynamically discovers all
+  # web/e2e/**/*.e2e.ts files and bin-packs them longest-first using
+  # scripts/ci-weights/e2e.tsv; changing the count means changing both lines
+  # below, EXPECTED in all-contract, and --expect-shards in report-main-flakes.
   e2e:
     name: e2e (${{ matrix.slice }}/10)
     needs: [build-binaries]

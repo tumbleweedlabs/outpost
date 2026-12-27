@@ -1,8 +1,11 @@
 #!/usr/bin/env bash
 # Run one slice of a Go package's tests (or, with --packages, one slice of the
 # module's packages) so CI can spread slow test suites over several runners.
-# Names or package paths are listed, sorted and dealt out round-robin, so every
-# one lands in exactly one slice and nothing needs a list kept by hand.
+# Without --weights, names or package paths are listed, sorted and dealt out
+# round-robin. With --weights <file>, measured items are bin-packed
+# longest-first across slices and unmeasured items fall back deterministically
+# to round-robin, so every item lands in exactly one slice with zero drops or
+# duplicates.
 set -euo pipefail
 
 die() {
@@ -13,14 +16,17 @@ die() {
 usage() {
     cat >&2 <<'EOF'
 Usage:
-  scripts/go-test-shard [--list] <package> <index>/<total> [go test flags...]
-  scripts/go-test-shard --packages [--list] [--exclude <suffix>]... <index>/<total> [go test flags...]
+  scripts/go-test-shard [--list] [--weights <file>] <package> <index>/<total> [go test flags...]
+  scripts/go-test-shard --packages [--list] [--weights <file>] [--exclude <suffix>]... <index>/<total> [go test flags...]
 
 Runs slice <index> of <total> of <package>'s tests:
   go test [flags] -run '^(TestA|TestB)$' <package>
 Or with --packages, runs slice <index> of <total> of the module's packages
 (optionally excluding one package per --exclude <suffix>).
 <index> counts from 1. --list prints the slice's test or package names and exits.
+--weights <file> reads tab/whitespace-separated "<name> <seconds>" rows (ignoring
+blank lines and '#' comments) and assigns measured items longest-first, dealing
+unmeasured items deterministically round-robin.
 The tests are listed with -race alone, so a build tag among the flags does
 not add its tests to any slice.
 EOF
@@ -29,6 +35,7 @@ EOF
 
 packages_mode=0
 list=0
+weights_file=""
 excludes=()
 while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -38,6 +45,15 @@ while [[ $# -gt 0 ]]; do
             ;;
         --list)
             list=1
+            shift
+            ;;
+        --weights)
+            [[ $# -ge 2 ]] || usage
+            weights_file=$2
+            shift 2
+            ;;
+        --weights=*)
+            weights_file=${1#--weights=}
             shift
             ;;
         --exclude)
@@ -77,6 +93,84 @@ fi
 readonly index=${BASH_REMATCH[1]} total=${BASH_REMATCH[2]}
 ((index <= total)) || die "slice $index is past the last of $total"
 
+if [[ -n $weights_file ]]; then
+    [[ -f $weights_file && -r $weights_file ]] || die "weights file not found or unreadable: $weights_file"
+    command -v python3 >/dev/null 2>&1 || die "python3 is required when using --weights"
+fi
+
+select_slice() {
+    local items=$1
+    if [[ -z $weights_file ]]; then
+        printf '%s\n' "$items" | awk -v i="$index" -v n="$total" '(NR - 1) % n == i - 1'
+        return
+    fi
+
+    python3 -I -c '
+import math
+import sys
+
+weights_path = sys.argv[1]
+index = int(sys.argv[2])
+total = int(sys.argv[3])
+
+weights = {}
+with open(weights_path, "r", encoding="utf-8") as fh:
+    for lineno, raw in enumerate(fh, 1):
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        parts = line.split()
+        if len(parts) != 2:
+            sys.stderr.write(
+                f"go-test-shard: invalid weight row in {weights_path}:{lineno}: expected '\''<name> <seconds>'\''\n"
+            )
+            sys.exit(1)
+        name, val_str = parts
+        try:
+            val = float(val_str)
+        except ValueError:
+            sys.stderr.write(
+                f"go-test-shard: invalid numeric weight in {weights_path}:{lineno}: '\''{val_str}'\''\n"
+            )
+            sys.exit(1)
+        if not math.isfinite(val) or val < 0.0:
+            sys.stderr.write(
+                f"go-test-shard: weight must be a finite non-negative number in {weights_path}:{lineno}: '\''{val_str}'\''\n"
+            )
+            sys.exit(1)
+        if name in weights:
+            sys.stderr.write(
+                f"go-test-shard: duplicate weight key '\''{name}'\'' in {weights_path}:{lineno}\n"
+            )
+            sys.exit(1)
+        weights[name] = val
+
+items = [line for line in sys.stdin.read().splitlines() if line]
+items.sort(key=lambda s: s.encode("utf-8"))
+
+measured = [(weights[item], item) for item in items if item in weights]
+unmeasured = [item for item in items if item not in weights]
+
+measured.sort(key=lambda pair: (-pair[0], pair[1].encode("utf-8")))
+
+bins = [[] for _ in range(total)]
+loads = [0.0] * total
+
+for weight, item in measured:
+    bucket = min(range(total), key=lambda b: (loads[b], len(bins[b]), b))
+    bins[bucket].append(item)
+    loads[bucket] += weight
+
+order = sorted(range(total), key=lambda b: (loads[b], len(bins[b]), b))
+for pos, item in enumerate(unmeasured):
+    bins[order[pos % total]].append(item)
+
+chosen = sorted(bins[index - 1], key=lambda s: s.encode("utf-8"))
+for item in chosen:
+    sys.stdout.write(item + "\n")
+' "$weights_file" "$index" "$total" <<<"$items"
+}
+
 if ((packages_mode)); then
     all_pkgs=$(go list -race ./...) || die "could not list module packages"
     all_pkgs=$(printf '%s\n' "$all_pkgs" | LC_ALL=C sort)
@@ -91,7 +185,7 @@ if ((packages_mode)); then
         done
     fi
     [[ -n $all_pkgs ]] || die "no packages left to slice"
-    picked=$(printf '%s\n' "$all_pkgs" | awk -v i="$index" -v n="$total" '(NR - 1) % n == i - 1')
+    picked=$(select_slice "$all_pkgs")
     [[ -n $picked ]] || die "package slice $shard is empty: module has fewer than $total packages"
     if ((list)); then
         printf '%s\n' "$picked"
@@ -132,7 +226,7 @@ listing=$(go test "${list_flags[@]}" -list '.*' "$pkg") || die "could not list t
 names=$(printf '%s\n' "$listing" | grep -E '^(Test|Example|Fuzz)[^[:space:]]*$' | LC_ALL=C sort -u || true)
 [[ -n $names ]] || die "$pkg has no tests to slice"
 
-picked=$(printf '%s\n' "$names" | awk -v i="$index" -v n="$total" '(NR - 1) % n == i - 1')
+picked=$(select_slice "$names")
 [[ -n $picked ]] || die "slice $shard of $pkg is empty: $pkg has fewer than $total tests"
 
 if ((list)); then
