@@ -2,14 +2,19 @@ name: CI
 
 # Runs the two required checks, all-go and all-contract, on GitHub-hosted
 # runners for every pull request (including fork PRs), every push to main, and
-# manual runs (workflow_dispatch). Each check is a short aggregator job that
-# passes only when every job behind it passed; the work itself runs side by
-# side across several runners so a run waits for the slowest slice instead of
-# the sum. On pull_request, GitHub checks out the merge of the PR into its base
-# branch; on push and workflow_dispatch, it tests the pushed or chosen ref as
-# it stands. Required PR jobs use read-only token permissions so fork pull
-# requests run without write access; report-main-flakes runs only on pushes to
-# main with issues: write.
+# manual runs (workflow_dispatch). The lightweight `plan` job runs first with a
+# fail-closed change planner (`scripts/ci-plan`): PRs and main pushes touching
+# only unverified docs (`docs/**` excluding CI-checked docs, CHANGELOG.md,
+# GLOSSARY.md, README.md) skip heavy build/test jobs; non-docs pushes to main
+# and `workflow_dispatch` always plan the full balanced suite; non-docs PRs
+# default to `shadow` mode (`CI_PR_SELECTION_MODE=shadow`, running the full
+# balanced suite while recording what `enforce` mode would select/skip and
+# warning on any shadow misses) until graduated to `enforce`. `all-go` and
+# `all-contract` verify `plan` succeeded, every planned job passed, every
+# unplanned job skipped cleanly, and actual green job counts match the exact
+# planned counts. Required PR jobs use read-only token permissions so fork pull
+# requests run without write access; report-main-flakes runs only on non-docs
+# pushes to main with issues: write.
 on:
   pull_request:
   push:
@@ -17,17 +22,94 @@ on:
   workflow_dispatch:
 
 # A newer run on the same pull request or non-main branch cancels the previous
-# one; in-progress runs on main are never cancelled (GitHub queues the latest
-# push behind the active run).
+# one. Each push to main gets its own concurrency group keyed by github.sha so
+# a newer docs-only push can never cancel a queued code push behind an active
+# run and leave that code push untested.
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.ref == 'refs/heads/main' && github.sha || github.ref }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 permissions:
   contents: read
 
 jobs:
+  # Fail-closed CI planner. Runs first so docs-only PRs and pushes to main skip
+  # heavy suites, non-docs main pushes and workflow_dispatch plan the full
+  # balanced suite, and non-docs PRs run in shadow mode (or enforce mode when
+  # repo variable CI_PR_SELECTION_MODE=enforce is set). Always emits non-empty
+  # matrix placeholders ([1]) when a matrix job is skipped so GitHub Actions
+  # never fails matrix evaluation before evaluating job `if:`.
+  plan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      docs_only: ${{ steps.plan.outputs.docs_only }}
+      plan_scope: ${{ steps.plan.outputs.plan_scope }}
+      selection_mode: ${{ steps.plan.outputs.selection_mode }}
+      plan_reason: ${{ steps.plan.outputs.plan_reason }}
+      run_go_vet: ${{ steps.plan.outputs.run_go_vet }}
+      run_go_app: ${{ steps.plan.outputs.run_go_app }}
+      run_go_drive: ${{ steps.plan.outputs.run_go_drive }}
+      run_go_rest: ${{ steps.plan.outputs.run_go_rest }}
+      go_app_shards: ${{ steps.plan.outputs.go_app_shards }}
+      go_app_matrix: ${{ steps.plan.outputs.go_app_matrix }}
+      go_drive_shards: ${{ steps.plan.outputs.go_drive_shards }}
+      go_drive_matrix: ${{ steps.plan.outputs.go_drive_matrix }}
+      go_rest_shards: ${{ steps.plan.outputs.go_rest_shards }}
+      go_rest_matrix: ${{ steps.plan.outputs.go_rest_matrix }}
+      go_rest_packages: ${{ steps.plan.outputs.go_rest_packages }}
+      run_build_binaries: ${{ steps.plan.outputs.run_build_binaries }}
+      run_contract_scripts: ${{ steps.plan.outputs.run_contract_scripts }}
+      run_contract_web: ${{ steps.plan.outputs.run_contract_web }}
+      run_contract_checks: ${{ steps.plan.outputs.run_contract_checks }}
+      run_mobile_checks: ${{ steps.plan.outputs.run_mobile_checks }}
+      run_mobile_unit: ${{ steps.plan.outputs.run_mobile_unit }}
+      mobile_unit_shards: ${{ steps.plan.outputs.mobile_unit_shards }}
+      mobile_unit_matrix: ${{ steps.plan.outputs.mobile_unit_matrix }}
+      run_mobile_integration: ${{ steps.plan.outputs.run_mobile_integration }}
+      run_mobile_native_tests: ${{ steps.plan.outputs.run_mobile_native_tests }}
+      run_drive_checks: ${{ steps.plan.outputs.run_drive_checks }}
+      run_drive_macos_checks: ${{ steps.plan.outputs.run_drive_macos_checks }}
+      run_e2e: ${{ steps.plan.outputs.run_e2e }}
+      e2e_shards: ${{ steps.plan.outputs.e2e_shards }}
+      e2e_matrix: ${{ steps.plan.outputs.e2e_matrix }}
+      e2e_specs: ${{ steps.plan.outputs.e2e_specs }}
+      expected_go_jobs: ${{ steps.plan.outputs.expected_go_jobs }}
+      expected_contract_jobs: ${{ steps.plan.outputs.expected_contract_jobs }}
+      expected_e2e_shards: ${{ steps.plan.outputs.expected_e2e_shards }}
+      shadow_mode_active: ${{ steps.plan.outputs.shadow_mode_active }}
+      shadow_scope: ${{ steps.plan.outputs.shadow_scope }}
+      shadow_expected_go_jobs: ${{ steps.plan.outputs.shadow_expected_go_jobs }}
+      shadow_expected_contract_jobs: ${{ steps.plan.outputs.shadow_expected_contract_jobs }}
+      shadow_expected_e2e_shards: ${{ steps.plan.outputs.shadow_expected_e2e_shards }}
+      shadow_would_skip_jobs: ${{ steps.plan.outputs.shadow_would_skip_jobs }}
+      shadow_selected_summary: ${{ steps.plan.outputs.shadow_selected_summary }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: Plan CI jobs and shards
+        id: plan
+        env:
+          BEFORE_SHA: ${{ github.event.before }}
+          CI_PR_SELECTION_MODE: ${{ vars.CI_PR_SELECTION_MODE || 'shadow' }}
+        run: >-
+          scripts/ci-plan
+          --github-output "$GITHUB_OUTPUT"
+          --summary-file "$GITHUB_STEP_SUMMARY"
+          --shadow-plan-out "${RUNNER_TEMP}/ci-shadow-plan/shadow-plan.json"
+      - name: Upload shadow plan artifact
+        if: ${{ steps.plan.outputs.shadow_mode_active == 'true' }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: ci-shadow-plan
+          path: ${{ runner.temp }}/ci-shadow-plan/shadow-plan.json
+          if-no-files-found: error
+          retention-days: 7
+
   go-vet:
+    needs: [plan]
+    if: ${{ needs.plan.outputs.run_go_vet == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -35,103 +117,407 @@ jobs:
       - uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
-      - run: make ci-go-vet
+          # go-vet runs non-race compilation and vet-fact analysis, which cannot
+          # reuse the shared setup-go cache populated by -race tests or
+          # CGO_ENABLED=0 binary builds (and setup-go never re-saves on primary
+          # go.sum hits). Use dedicated module + rolling GOCACHE entries below
+          # instead so main stays warm and PRs (including fork PRs) only re-vet
+          # touched packages.
+          cache: false
+      - name: Restore Go module cache for go-vet
+        id: cache-mod
+        uses: actions/cache/restore@v6
+        with:
+          path: ~/go/pkg/mod
+          key: go-vet-mod-${{ runner.os }}-${{ hashFiles('go.mod', 'go.sum') }}
+          restore-keys: |
+            go-vet-mod-${{ runner.os }}-
+      - name: Restore Go vet build cache
+        id: cache-build
+        uses: actions/cache/restore@v6
+        with:
+          path: ${{ runner.temp }}/go-vet-cache
+          key: go-vet-build-${{ runner.os }}-${{ hashFiles('go.mod', 'go.sum') }}-${{ hashFiles('**/*.go') }}
+          restore-keys: |
+            go-vet-build-${{ runner.os }}-${{ hashFiles('go.mod', 'go.sum') }}-
+            go-vet-build-${{ runner.os }}-
+      - name: Run Go vet
+        env:
+          GOCACHE: ${{ runner.temp }}/go-vet-cache
+        run: |
+          mkdir -p "$GOCACHE"
+          make ci-go-vet
+      - name: Save Go module cache for go-vet (main only)
+        if: github.ref == 'refs/heads/main' && steps.cache-mod.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: ~/go/pkg/mod
+          key: ${{ steps.cache-mod.outputs.cache-primary-key }}
+      - name: Save Go vet build cache (main only)
+        if: github.ref == 'refs/heads/main' && steps.cache-build.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: ${{ runner.temp }}/go-vet-cache
+          key: ${{ steps.cache-build.outputs.cache-primary-key }}
 
   # internal/app runs in slices so it finishes alongside go-rest.
-  # scripts/go-test-shard deals its tests out by name; changing the number of
-  # slices means changing both lines below and EXPECTED in all-go.
+  # scripts/go-test-shard packs tests longest-first using
+  # scripts/ci-weights/go-app.tsv; scripts/ci-plan sets shard count and matrix.
   go-app:
-    name: go-app (${{ matrix.slice }}/4)
+    name: go-app (${{ matrix.slice }}/${{ needs.plan.outputs.go_app_shards }})
+    needs: [plan]
+    if: ${{ needs.plan.outputs.run_go_app == 'true' }}
     runs-on: ubuntu-latest
-    # Ten minutes past the slice's 30m go test timeout: setup and building
+    # Ten minutes past the slice's 15m go test timeout: setup and building
     # the test binary come first, and Go must still print the timeout stacks
     # before the job is cancelled.
-    timeout-minutes: 40
+    timeout-minutes: 25
     strategy:
       # A failed slice leaves the others running, so one run reports every
       # failing test.
       fail-fast: false
       matrix:
-        slice: [1, 2, 3, 4]
+        slice: ${{ fromJSON(needs.plan.outputs.go_app_matrix) }}
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
-      - run: make ci-go-app SHARD=${{ matrix.slice }}/4
+      - run: make ci-go-app SHARD=${{ matrix.slice }}/${{ needs.plan.outputs.go_app_shards }}
 
   # internal/drive runs in slices so it does not crowd go-rest on 4-vCPU runners.
-  # Changing the number of slices means changing both lines below and EXPECTED
-  # in all-go.
+  # scripts/go-test-shard packs tests longest-first using
+  # scripts/ci-weights/go-drive.tsv; scripts/ci-plan sets shard count and matrix.
   go-drive:
-    name: go-drive (${{ matrix.slice }}/2)
+    name: go-drive (${{ matrix.slice }}/${{ needs.plan.outputs.go_drive_shards }})
+    needs: [plan]
+    if: ${{ needs.plan.outputs.run_go_drive == 'true' }}
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    timeout-minutes: 25
     strategy:
       fail-fast: false
       matrix:
-        slice: [1, 2]
+        slice: ${{ fromJSON(needs.plan.outputs.go_drive_matrix) }}
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
-      - run: make ci-go-drive SHARD=${{ matrix.slice }}/2
+      - run: make ci-go-drive SHARD=${{ matrix.slice }}/${{ needs.plan.outputs.go_drive_shards }}
 
-  # Every Go package except internal/app and internal/drive, dealt out
-  # round-robin by sorted package path. Changing the number of slices means
-  # changing both lines below and EXPECTED in all-go.
+  # Every Go package except internal/app and internal/drive, bin-packed
+  # longest-first using scripts/ci-weights/go-rest.tsv so slow packages never
+  # pile into one shard. In enforce mode on focused PRs, scripts/ci-plan
+  # narrows GO_REST_PACKAGES and dynamically sizes go_rest_shards (1..4).
   go-rest:
-    name: go-rest (${{ matrix.slice }}/4)
+    name: go-rest (${{ matrix.slice }}/${{ needs.plan.outputs.go_rest_shards }})
+    needs: [plan]
+    if: ${{ needs.plan.outputs.run_go_rest == 'true' }}
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    timeout-minutes: 25
     strategy:
       fail-fast: false
       matrix:
-        slice: [1, 2, 3, 4]
+        slice: ${{ fromJSON(needs.plan.outputs.go_rest_matrix) }}
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
-      - run: make ci-go-rest SHARD=${{ matrix.slice }}/4
+      - name: Run Go rest shard
+        env:
+          GO_REST_PACKAGES: ${{ needs.plan.outputs.go_rest_packages }}
+        run: |
+          set -euo pipefail
+          make ci-go-rest SHARD=${{ matrix.slice }}/${{ needs.plan.outputs.go_rest_shards }} | tee "${RUNNER_TEMP}/go-rest-events.jsonl"
+      - name: Extract failed Go packages for shadow audit
+        if: ${{ failure() && needs.plan.outputs.shadow_mode_active == 'true' }}
+        env:
+          EVENTS_FILE: ${{ runner.temp }}/go-rest-events.jsonl
+          OUT_DIR: ${{ runner.temp }}/go-rest-failures
+          SLICE: ${{ matrix.slice }}
+        run: |
+          mkdir -p "$OUT_DIR"
+          python3 -I - <<'PY'
+          import json
+          import os
 
-  # Required check for the Go suite. Passes only when every Go job passed.
+          events_file = os.environ["EVENTS_FILE"]
+          out_path = os.path.join(os.environ["OUT_DIR"], f"failed-packages-{os.environ['SLICE']}.txt")
+          pkg_fails = set()
+          any_fails = set()
+          if os.path.isfile(events_file):
+              with open(events_file, "r", encoding="utf-8", errors="replace") as fh:
+                  for raw in fh:
+                      raw = raw.strip()
+                      if not raw.startswith("{"):
+                          continue
+                      try:
+                          ev = json.loads(raw)
+                      except Exception:
+                          continue
+                      if ev.get("Action") == "fail" and ev.get("Package"):
+                          pkg = str(ev["Package"]).strip()
+                          if pkg:
+                              any_fails.add(pkg)
+                              if not ev.get("Test"):
+                                  pkg_fails.add(pkg)
+          failed = sorted(pkg_fails or any_fails)
+          with open(out_path, "w", encoding="utf-8") as fh:
+              for pkg in failed:
+                  fh.write(pkg + "\n")
+          PY
+      - name: Upload failed Go packages for shadow audit
+        if: ${{ failure() && needs.plan.outputs.shadow_mode_active == 'true' }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: ci-go-rest-failures-${{ matrix.slice }}
+          path: ${{ runner.temp }}/go-rest-failures/
+          if-no-files-found: ignore
+          retention-days: 7
+
+  # Required check for the Go suite. Passes only when plan succeeded, every
+  # planned Go job succeeded, every unplanned Go job skipped cleanly, and the
+  # actual green job count from GitHub's API matches expected_go_jobs.
   # always() matters: without it a failed job above would skip this one, and
   # GitHub treats a skipped required check as passing.
   all-go:
     if: ${{ always() }}
-    needs: [go-vet, go-app, go-drive, go-rest]
+    needs: [plan, go-vet, go-app, go-drive, go-rest]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
       actions: read
     steps:
+      - name: Download shadow plan for miss audit
+        if: ${{ needs.plan.outputs.shadow_mode_active == 'true' && (needs.go-vet.result != 'success' || needs.go-app.result != 'success' || needs.go-drive.result != 'success' || needs.go-rest.result != 'success') }}
+        uses: actions/download-artifact@v8
+        with:
+          pattern: ci-shadow-plan
+          path: ${{ runner.temp }}/ci-shadow-audit/plan
+          merge-multiple: true
+      - name: Download failed go-rest packages for shadow audit
+        if: ${{ needs.plan.outputs.shadow_mode_active == 'true' && needs.go-rest.result != 'success' }}
+        uses: actions/download-artifact@v8
+        with:
+          pattern: ci-go-rest-failures-*
+          path: ${{ runner.temp }}/ci-shadow-audit/go-rest-failures
+          merge-multiple: true
       - name: Every Go job passed
         env:
           GH_TOKEN: ${{ github.token }}
-          RESULTS: ${{ join(needs.*.result, ' ') }}
+          PLAN_RESULT: ${{ needs.plan.result }}
+          PLAN_SCOPE: ${{ needs.plan.outputs.plan_scope }}
+          DOCS_ONLY: ${{ needs.plan.outputs.docs_only }}
+          EXPECTED: ${{ needs.plan.outputs.expected_go_jobs }}
+          SHADOW_MODE_ACTIVE: ${{ needs.plan.outputs.shadow_mode_active }}
+          SHADOW_WOULD_SKIP_JOBS: ${{ needs.plan.outputs.shadow_would_skip_jobs }}
+          SHADOW_SUMMARY: ${{ needs.plan.outputs.shadow_selected_summary }}
+          SHADOW_AUDIT_DIR: ${{ runner.temp }}/ci-shadow-audit
+          JOB_CHECKS: >-
+            go-vet:${{ needs.plan.outputs.run_go_vet }}:${{ needs.go-vet.result }}
+            go-app:${{ needs.plan.outputs.run_go_app }}:${{ needs.go-app.result }}
+            go-drive:${{ needs.plan.outputs.run_go_drive }}:${{ needs.go-drive.result }}
+            go-rest:${{ needs.plan.outputs.run_go_rest }}:${{ needs.go-rest.result }}
           PATTERN: '^go-'
-          # go-vet, four go-app slices, two go-drive slices, and four go-rest
-          # slices. Change it when any matrix gains or loses a slice.
-          EXPECTED: 11
         # needs gives one result for a whole matrix, and that can read
         # success when a slice was cancelled before it got a runner. So this
-        # also asks GitHub for each job by name and wants every one green.
+        # also asks GitHub for each job by name and checks exact planned counts.
         run: |
-          echo "go-vet, go-app, go-drive, go-rest: $RESULTS"
-          for result in $RESULTS; do
-            [ "$result" = success ] || exit 1
+          set -euo pipefail
+          echo "plan: $PLAN_RESULT (scope=$PLAN_SCOPE docs_only=$DOCS_ONLY expected=$EXPECTED shadow=$SHADOW_MODE_ACTIVE)"
+          echo "job checks (job:planned:result): $JOB_CHECKS"
+          if [ "$PLAN_RESULT" != success ]; then
+            echo "ERROR: plan job did not succeed ($PLAN_RESULT)" >&2
+            exit 1
+          fi
+          case "$EXPECTED" in
+            ''|*[!0-9]*)
+              echo "ERROR: expected job count is missing or non-numeric: '$EXPECTED'" >&2
+              exit 1
+              ;;
+          esac
+
+          failed=0
+          failed_jobs=()
+          seen=0
+          read -r -a check_entries <<< "$JOB_CHECKS"
+          for entry in "${check_entries[@]}"; do
+            [ -n "$entry" ] || continue
+            seen=$((seen + 1))
+            job=${entry%%:*}
+            rest=${entry#*:}
+            planned=${rest%%:*}
+            result=${rest#*:}
+            if [ "$planned" = true ]; then
+              if [ "$result" != success ]; then
+                echo "ERROR: planned job '$job' ended with '$result' (expected 'success')" >&2
+                failed=1
+                if [ "$result" = failure ]; then
+                  failed_jobs+=("$job")
+                fi
+              fi
+            elif [ "$planned" = false ]; then
+              if [ "$result" != skipped ]; then
+                echo "ERROR: unplanned job '$job' ended with '$result' (expected 'skipped')" >&2
+                failed=1
+              fi
+            else
+              echo "ERROR: missing or invalid plan flag for '$job': '$planned'" >&2
+              failed=1
+            fi
           done
+          if [ "$seen" -eq 0 ]; then
+            echo "ERROR: no jobs listed in JOB_CHECKS" >&2
+            exit 1
+          fi
+
           jobs=$(gh api --paginate \
             "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs?filter=latest&per_page=100" \
             --jq '.jobs[] | select(.name | test(env.PATTERN)) | "\(.conclusion) \(.name)"')
-          echo "$jobs"
-          green=$(printf '%s\n' "$jobs" | grep -c '^success ' || true)
-          total=$(printf '%s\n' "$jobs" | grep -c . || true)
-          [ "$green" -eq "$EXPECTED" ] && [ "$total" -eq "$EXPECTED" ]
+          api_failed=()
+          if [ -n "$jobs" ]; then
+            echo "$jobs"
+            green=$(printf '%s\n' "$jobs" | grep -c '^success ' || true)
+            bad=$(printf '%s\n' "$jobs" | grep -Evc '^(success|skipped) ' || true)
+            while IFS= read -r fjob; do
+              [ -n "$fjob" ] && api_failed+=("$fjob")
+            done < <(printf '%s\n' "$jobs" | sed -nE 's/^failure ([^ (]+).*/\1/p' | sort -u)
+          else
+            green=0
+            bad=0
+          fi
 
-  contract-checks:
+          if [ "$bad" -ne 0 ] || [ "$green" -ne "$EXPECTED" ]; then
+            echo "ERROR: job count/conclusion mismatch: green=$green expected=$EXPECTED bad=$bad" >&2
+            failed=1
+          fi
+
+          if [ "$failed" -ne 0 ]; then
+            if [ "$SHADOW_MODE_ACTIVE" = true ]; then
+              failed_csv=""
+              for fj in "${failed_jobs[@]}" "${api_failed[@]}"; do
+                [ -n "$fj" ] && failed_csv="${failed_csv}${failed_csv:+,}${fj}"
+              done
+              FAILED_JOBS_CSV="$failed_csv" python3 -I - <<'PY'
+          import json
+          import os
+
+          audit_dir = os.environ.get("SHADOW_AUDIT_DIR", "")
+          shadow_summary = os.environ.get("SHADOW_SUMMARY", "")
+          fallback_skip = [s.strip() for s in os.environ.get("SHADOW_WOULD_SKIP_JOBS", "").split(",") if s.strip()]
+          failed_jobs = sorted({s.strip() for s in os.environ.get("FAILED_JOBS_CSV", "").split(",") if s.strip()})
+
+          plan_doc = None
+          plan_path = os.path.join(audit_dir, "plan", "shadow-plan.json") if audit_dir else ""
+          if plan_path and os.path.isfile(plan_path):
+              try:
+                  with open(plan_path, "r", encoding="utf-8") as fh:
+                      plan_doc = json.load(fh)
+              except Exception:
+                  plan_doc = None
+
+          would_skip = set(plan_doc.get("would_skip_jobs", [])) if isinstance(plan_doc, dict) else set(fallback_skip)
+          job_misses = [j for j in failed_jobs if j in would_skip]
+
+          pkg_misses = []
+          if isinstance(plan_doc, dict) and plan_doc.get("go_rest_planned") and not plan_doc.get("go_rest_all"):
+              selected_pkgs = set(plan_doc.get("go_rest_packages") or [])
+              fail_dir = os.path.join(audit_dir, "go-rest-failures")
+              failed_pkgs = set()
+              if os.path.isdir(fail_dir):
+                  for root_dir, _, files in os.walk(fail_dir):
+                      for fname in files:
+                          if not fname.startswith("failed-packages-") or not fname.endswith(".txt"):
+                              continue
+                          with open(os.path.join(root_dir, fname), "r", encoding="utf-8", errors="replace") as fh:
+                              for line in fh:
+                                  pkg = line.strip()
+                                  if pkg:
+                                      failed_pkgs.add(pkg)
+              pkg_misses = sorted(p for p in failed_pkgs if p not in selected_pkgs)
+
+          for mj in job_misses:
+              print(
+                  f"::warning::SHADOW MISS: '{mj}' failed in shadow run but would have been skipped in enforce mode ({shadow_summary})"
+              )
+          for mp in pkg_misses:
+              print(
+                  f"::warning::SHADOW MISS: go-rest package '{mp}' failed in shadow run but was not selected in enforce mode ({shadow_summary})"
+              )
+
+          summary_path = os.environ.get("GITHUB_STEP_SUMMARY", "")
+          if (job_misses or pkg_misses) and summary_path:
+              with open(summary_path, "a", encoding="utf-8") as sfh:
+                  sfh.write("### Shadow Mode Miss Detected (all-go)\n\n")
+                  if job_misses:
+                      sfh.write("The following job(s) failed in this full shadow run but would have been skipped in `enforce` mode:\n")
+                      for mj in job_misses:
+                          sfh.write(f"- `{mj}`\n")
+                      sfh.write("\n")
+                  if pkg_misses:
+                      sfh.write("The following `go-rest` package(s) failed in this full shadow run but were not selected in `enforce` mode:\n")
+                      for mp in pkg_misses:
+                          sfh.write(f"- `{mp}`\n")
+                      sfh.write("\n")
+                  sfh.write(f"Shadow plan: `{shadow_summary}`\n")
+          PY
+            fi
+            exit 1
+          fi
+
+          if [ "$DOCS_ONLY" = true ]; then
+            echo "Docs-only change: Go suite skipped cleanly."
+          else
+            echo "All $green/$EXPECTED planned Go jobs passed cleanly."
+          fi
+
+  # Compiles web/build and the five Go binaries once per run and shares them
+  # via a run-scoped tarball artifact with contract-checks, e2e, and
+  # mobile-integration so downstream jobs skip redundant Vite and Go builds.
+  # Packing as a tar archive preserves binary execute bits and hidden files
+  # under web/build/.vite/ (manifest.json and bundle-modules.json).
+  build-binaries:
+    needs: [plan]
+    if: ${{ needs.plan.outputs.run_build_binaries == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-node@v6
+        with:
+          node-version-file: .node-version
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - run: npm --prefix web ci
+      - run: make build-binary
+      - name: Verify and pack prebuilt binaries and web bundle
+        run: |
+          make verify-prebuilt-binaries verify-prebuilt-web
+          tar -cf "${RUNNER_TEMP}/ci-binaries.tar" \
+            outpost \
+            outpost-fakemail \
+            outpost-push-relay \
+            outpost-fakepush \
+            outpost-fakes3 \
+            web/build
+      - name: Upload prebuilt binaries artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: ci-binaries
+          path: ${{ runner.temp }}/ci-binaries.tar
+          if-no-files-found: error
+          retention-days: 1
+
+  # Shell/Python contract script tests and OpenAPI breaking-change gate start
+  # right after plan without waiting for build-binaries or installing
+  # web/mobile npm deps.
+  contract-scripts:
+    needs: [plan]
+    if: ${{ needs.plan.outputs.run_contract_scripts == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -142,13 +528,11 @@ jobs:
       - uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
-      - uses: actions/setup-node@v6
-        with:
-          node-version-file: .node-version
-          cache: npm
-          cache-dependency-path: web/package-lock.json
-      - run: npm --prefix web ci
-      - run: make ci-contract-checks
+          # contract-scripts finishes first and downloads only a handful of
+          # modules; disable setup-go caching so it never populates the shared
+          # go.sum cache key with a near-empty Go module/build cache.
+          cache: false
+      - run: make ci-contract-scripts
       - name: Check OpenAPI breaking changes
         if: ${{ !cancelled() }}
         env:
@@ -176,17 +560,31 @@ jobs:
           fi
           make oasdiff BASE="$base"
 
-  # The Chromium scenarios. Playwright deals the scenario files out between the
-  # slices; changing the count means changing both lines below and EXPECTED in
-  # all-contract.
-  e2e:
-    name: e2e (${{ matrix.slice }}/10)
+  # Web OpenAPI client check, TypeScript typecheck, and Vitest unit suite start
+  # right after plan without waiting for build-binaries or installing Go.
+  contract-web:
+    needs: [plan]
+    if: ${{ needs.plan.outputs.run_contract_web == 'true' }}
     runs-on: ubuntu-latest
-    timeout-minutes: 20
-    strategy:
-      fail-fast: false
-      matrix:
-        slice: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v6
+        with:
+          node-version-file: .node-version
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - run: npm --prefix web ci
+      - run: make ci-contract-web
+
+  # Artifact-backed contract checks (OpenAPI spec dump, config docs, bundle
+  # budgets, licenses, and NOTICE verification) consume ci-binaries from
+  # build-binaries so nothing is recompiled.
+  contract-checks:
+    needs: [plan, build-binaries]
+    if: ${{ needs.plan.outputs.run_contract_checks == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-go@v6
@@ -197,11 +595,61 @@ jobs:
           node-version-file: .node-version
           cache: npm
           cache-dependency-path: web/package-lock.json
+      - name: Download prebuilt binaries and web bundle
+        uses: actions/download-artifact@v8
+        with:
+          name: ci-binaries
+          path: ${{ runner.temp }}/ci-binaries
+      - name: Extract prebuilt binaries and web bundle
+        run: tar -xf "${RUNNER_TEMP}/ci-binaries/ci-binaries.tar"
+      - run: npm --prefix web ci
+      - run: make ci-contract-artifacts OUTPOST_PREBUILT=1
+
+  # The Chromium scenarios. scripts/e2e-shard dynamically discovers all
+  # web/e2e/**/*.e2e.ts files and bin-packs them longest-first using
+  # scripts/ci-weights/e2e.tsv; scripts/ci-plan dynamically sizes e2e_shards
+  # (1..10) and narrows E2E_SPECS in enforce mode on focused PRs.
+  e2e:
+    name: e2e (${{ matrix.slice }}/${{ needs.plan.outputs.e2e_shards }})
+    needs: [plan, build-binaries]
+    if: ${{ needs.plan.outputs.run_e2e == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        slice: ${{ fromJSON(needs.plan.outputs.e2e_matrix) }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v6
+        with:
+          node-version-file: .node-version
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: Download prebuilt binaries
+        uses: actions/download-artifact@v8
+        with:
+          name: ci-binaries
+          path: ${{ runner.temp }}/ci-binaries
+      - name: Extract prebuilt binaries
+        run: |
+          tar -xf "${RUNNER_TEMP}/ci-binaries/ci-binaries.tar" \
+            outpost \
+            outpost-fakemail \
+            outpost-push-relay \
+            outpost-fakepush \
+            outpost-fakes3
       - uses: actions/cache@v6
         with:
           path: ~/.cache/ms-playwright
           key: playwright-${{ runner.os }}-${{ hashFiles('web/package-lock.json') }}
-      # --with-deps installs Chromium's system libraries with apt.
+      # --with-deps installs Chromium's system libraries with apt. Keeping this
+      # on ubuntu-latest with cached headless-shell avoids pulling the 965.8 MiB
+      # compressed multi-browser MCR Playwright container (OCI manifest estimate;
+      # not yet live-benchmarked on GitHub runners) and keeps Node/Playwright
+      # pinned solely in .node-version and web/package-lock.json. Typical setup
+      # is 15-30s (run 52018342588 avg 23.2s), though apt mirror stalls during
+      # --with-deps can create tail outliers (run 52058795692 avg 60.7s, max 404s).
       - run: make preflight-setup PLAYWRIGHT_INSTALL_FLAGS=--with-deps
       # Each worker runs both Chromium and an outpost serve process. Pinned
       # explicitly to 2 for 4-vCPU ubuntu-latest runners (matching
@@ -211,13 +659,15 @@ jobs:
       - name: Run Playwright E2E shard
         id: test
         env:
+          OUTPOST_PREBUILT: 1
           PLAYWRIGHT_WORKERS: 2
+          E2E_SPECS: ${{ needs.plan.outputs.e2e_specs }}
           REPORT_DIR: ${{ runner.temp }}/ci-e2e-reports
           PLAYWRIGHT_JSON_OUTPUT_FILE: ${{ runner.temp }}/ci-e2e-reports/e2e-${{ matrix.slice }}.playwright.json
         run: |
           mkdir -p "$REPORT_DIR"
           status=0
-          make ci-e2e SHARD=${{ matrix.slice }}/10 || status=$?
+          make ci-e2e SHARD=${{ matrix.slice }}/${{ needs.plan.outputs.e2e_shards }} || status=$?
           echo "exit_code=${status}" >> "$GITHUB_OUTPUT"
           exit "$status"
       - name: Summarize flaky retries and write shard status
@@ -226,6 +676,7 @@ jobs:
         env:
           REPORT_DIR: ${{ runner.temp }}/ci-e2e-reports
           SLICE: ${{ matrix.slice }}
+          TOTAL_SHARDS: ${{ needs.plan.outputs.e2e_shards }}
           JOB_STATUS: ${{ job.status }}
           TEST_OUTCOME: ${{ steps.test.outcome }}
           TEST_EXIT_CODE: ${{ steps.test.outputs.exit_code }}
@@ -237,6 +688,7 @@ jobs:
 
           report_dir = os.environ["REPORT_DIR"]
           slice_id = os.environ["SLICE"]
+          total_shards = os.environ["TOTAL_SHARDS"]
           report_name = f"e2e-{slice_id}.playwright.json"
           report_path = os.path.join(report_dir, report_name)
           job_status = os.environ.get("JOB_STATUS", "").strip()
@@ -253,7 +705,7 @@ jobs:
 
           payload = {
               "suite": "e2e",
-              "shard": f"{slice_id}/10",
+              "shard": f"{slice_id}/{total_shards}",
               "status": status,
               "exit_code": exit_code,
               "report": report_name,
@@ -296,11 +748,11 @@ jobs:
 
           if flaky_tests:
               for key in flaky_tests:
-                  print(f"::warning::Flaky Playwright test passed only on retry (e2e {slice_id}/10): {key}")
+                  print(f"::warning::Flaky Playwright test passed only on retry (e2e {slice_id}/{total_shards}): {key}")
               summary_path = os.environ.get("GITHUB_STEP_SUMMARY", "")
               if summary_path:
                   with open(summary_path, "a", encoding="utf-8") as sfh:
-                      sfh.write(f"### Flaky Playwright retries in e2e ({slice_id}/10)\n\n")
+                      sfh.write(f"### Flaky Playwright retries in e2e ({slice_id}/{total_shards})\n\n")
                       for key in flaky_tests:
                           sfh.write(f"- `{key}` (passed on retry)\n")
                       sfh.write("\n")
@@ -322,41 +774,90 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
+  # Mobile static checks (Node pin sync, tokens, licenses, manifest, TypeScript,
+  # ESLint) start right after plan alongside build-binaries without waiting
+  # for Go builds.
   mobile-checks:
+    needs: [plan]
+    if: ${{ needs.plan.outputs.run_mobile_checks == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/setup-go@v6
-        with:
-          go-version-file: go.mod
       - uses: actions/setup-node@v6
         with:
           node-version-file: .node-version
           cache: npm
           cache-dependency-path: mobile/package-lock.json
       - run: npm --prefix mobile ci
-      - run: make ci-mobile-checks
-      - name: Build Outpost server, fakemail, push relay, fakepush, and fakes3 for mobile integration tests
+      - run: make ci-mobile-static
+
+  # Mobile Jest unit tests run in slices right after plan alongside
+  # mobile-checks and build-binaries.
+  mobile-unit:
+    name: mobile-unit (${{ matrix.slice }}/${{ needs.plan.outputs.mobile_unit_shards }})
+    needs: [plan]
+    if: ${{ needs.plan.outputs.run_mobile_unit == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        slice: ${{ fromJSON(needs.plan.outputs.mobile_unit_matrix) }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v6
+        with:
+          node-version-file: .node-version
+          cache: npm
+          cache-dependency-path: mobile/package-lock.json
+      - run: npm --prefix mobile ci
+      - run: make ci-mobile-unit SHARD=${{ matrix.slice }}/${{ needs.plan.outputs.mobile_unit_shards }}
+
+  # Mobile live-TLS server integration tests consume the five prebuilt Go
+  # binaries from build-binaries without installing Go or compiling locally.
+  mobile-integration:
+    needs: [plan, build-binaries]
+    if: ${{ needs.plan.outputs.run_mobile_integration == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v6
+        with:
+          node-version-file: .node-version
+          cache: npm
+          cache-dependency-path: mobile/package-lock.json
+      - name: Download prebuilt binaries
+        uses: actions/download-artifact@v8
+        with:
+          name: ci-binaries
+          path: ${{ runner.temp }}/ci-binaries
+      - name: Extract prebuilt binaries for mobile integration tests
         run: |
-          go build -o "${RUNNER_TEMP}/outpost" ./cmd/outpost
-          go build -o "${RUNNER_TEMP}/outpost-fakemail" ./cmd/outpost-fakemail
-          go build -o "${RUNNER_TEMP}/outpost-push-relay" ./cmd/outpost-push-relay
-          go build -o "${RUNNER_TEMP}/outpost-fakepush" ./cmd/outpost-fakepush
-          go build -o "${RUNNER_TEMP}/outpost-fakes3" ./cmd/outpost-fakes3
+          tar -xf "${RUNNER_TEMP}/ci-binaries/ci-binaries.tar" \
+            -C "${RUNNER_TEMP}/ci-binaries" \
+            outpost \
+            outpost-fakemail \
+            outpost-push-relay \
+            outpost-fakepush \
+            outpost-fakes3
+      - run: npm --prefix mobile ci
       - name: Run mobile integration tests against live TLS Outpost
         env:
-          OUTPOST_BIN: ${{ runner.temp }}/outpost
-          OUTPOST_FAKEMAIL_BIN: ${{ runner.temp }}/outpost-fakemail
-          OUTPOST_PUSH_RELAY_BIN: ${{ runner.temp }}/outpost-push-relay
-          OUTPOST_FAKEPUSH_BIN: ${{ runner.temp }}/outpost-fakepush
-          OUTPOST_FAKES3_BIN: ${{ runner.temp }}/outpost-fakes3
+          OUTPOST_BIN: ${{ runner.temp }}/ci-binaries/outpost
+          OUTPOST_FAKEMAIL_BIN: ${{ runner.temp }}/ci-binaries/outpost-fakemail
+          OUTPOST_PUSH_RELAY_BIN: ${{ runner.temp }}/ci-binaries/outpost-push-relay
+          OUTPOST_FAKEPUSH_BIN: ${{ runner.temp }}/ci-binaries/outpost-fakepush
+          OUTPOST_FAKES3_BIN: ${{ runner.temp }}/ci-binaries/outpost-fakes3
         run: npm --prefix mobile run test:integration
 
   # Always-running PR native-test gate integrated into all-contract. Exits early
   # cleanly when neither mobile/modules/ nor mobile/plugins/ changed; otherwise
   # runs Swift and Android Gradle JVM unit tests across native modules.
   mobile-native-tests:
+    needs: [plan]
+    if: ${{ needs.plan.outputs.run_mobile_native_tests == 'true' }}
     runs-on: macos-26
     timeout-minutes: 30
     steps:
@@ -447,6 +948,8 @@ jobs:
   # executable drive/ci/*.sh script so later Drive tickets add checks under
   # drive/ci/ without touching ci.yml.
   drive-checks:
+    needs: [plan]
+    if: ${{ needs.plan.outputs.run_drive_checks == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 40
     steps:
@@ -581,6 +1084,8 @@ jobs:
   # nor Drive-facing server files changed; otherwise pre-installs Go and runs
   # every executable drive/macos/ci/*.sh script (never duplicating mobile-native-tests).
   drive-macos-checks:
+    needs: [plan]
+    if: ${{ needs.plan.outputs.run_drive_macos_checks == 'true' }}
     runs-on: macos-15
     timeout-minutes: 40
     steps:
@@ -668,41 +1173,240 @@ jobs:
   # scenarios; see the note on all-go.
   all-contract:
     if: ${{ always() }}
-    needs: [contract-checks, mobile-checks, mobile-native-tests, drive-checks, drive-macos-checks, e2e]
+    needs: [plan, build-binaries, contract-scripts, contract-web, contract-checks, mobile-checks, mobile-unit, mobile-integration, mobile-native-tests, drive-checks, drive-macos-checks, e2e]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
       actions: read
     steps:
+      - name: Download shadow plan for miss audit
+        if: ${{ needs.plan.outputs.shadow_mode_active == 'true' && (needs.build-binaries.result != 'success' || needs.contract-scripts.result != 'success' || needs.contract-web.result != 'success' || needs.contract-checks.result != 'success' || needs.mobile-checks.result != 'success' || needs.mobile-unit.result != 'success' || needs.mobile-integration.result != 'success' || needs.mobile-native-tests.result != 'success' || needs.drive-checks.result != 'success' || needs.drive-macos-checks.result != 'success' || needs.e2e.result != 'success') }}
+        uses: actions/download-artifact@v8
+        with:
+          pattern: ci-shadow-plan
+          path: ${{ runner.temp }}/ci-shadow-audit/plan
+          merge-multiple: true
+      - name: Download Playwright shard reports for shadow audit
+        if: ${{ needs.plan.outputs.shadow_mode_active == 'true' && needs.e2e.result != 'success' }}
+        uses: actions/download-artifact@v8
+        with:
+          pattern: ci-e2e-report-*
+          path: ${{ runner.temp }}/ci-shadow-audit/e2e-reports
+          merge-multiple: false
       - name: Every contract job passed
         env:
           GH_TOKEN: ${{ github.token }}
-          RESULTS: ${{ join(needs.*.result, ' ') }}
-          PATTERN: '^(contract-checks$|mobile-checks$|mobile-native-tests$|drive-checks$|drive-macos-checks$|e2e )'
-          # contract-checks, mobile-checks, mobile-native-tests, drive-checks,
-          # drive-macos-checks, and the ten e2e slices. Change it when the e2e
-          # matrix gains or loses a slice.
-          EXPECTED: 15
+          PLAN_RESULT: ${{ needs.plan.result }}
+          PLAN_SCOPE: ${{ needs.plan.outputs.plan_scope }}
+          DOCS_ONLY: ${{ needs.plan.outputs.docs_only }}
+          EXPECTED: ${{ needs.plan.outputs.expected_contract_jobs }}
+          SHADOW_MODE_ACTIVE: ${{ needs.plan.outputs.shadow_mode_active }}
+          SHADOW_WOULD_SKIP_JOBS: ${{ needs.plan.outputs.shadow_would_skip_jobs }}
+          SHADOW_SUMMARY: ${{ needs.plan.outputs.shadow_selected_summary }}
+          SHADOW_AUDIT_DIR: ${{ runner.temp }}/ci-shadow-audit
+          JOB_CHECKS: >-
+            build-binaries:${{ needs.plan.outputs.run_build_binaries }}:${{ needs.build-binaries.result }}
+            contract-scripts:${{ needs.plan.outputs.run_contract_scripts }}:${{ needs.contract-scripts.result }}
+            contract-web:${{ needs.plan.outputs.run_contract_web }}:${{ needs.contract-web.result }}
+            contract-checks:${{ needs.plan.outputs.run_contract_checks }}:${{ needs.contract-checks.result }}
+            mobile-checks:${{ needs.plan.outputs.run_mobile_checks }}:${{ needs.mobile-checks.result }}
+            mobile-unit:${{ needs.plan.outputs.run_mobile_unit }}:${{ needs.mobile-unit.result }}
+            mobile-integration:${{ needs.plan.outputs.run_mobile_integration }}:${{ needs.mobile-integration.result }}
+            mobile-native-tests:${{ needs.plan.outputs.run_mobile_native_tests }}:${{ needs.mobile-native-tests.result }}
+            drive-checks:${{ needs.plan.outputs.run_drive_checks }}:${{ needs.drive-checks.result }}
+            drive-macos-checks:${{ needs.plan.outputs.run_drive_macos_checks }}:${{ needs.drive-macos-checks.result }}
+            e2e:${{ needs.plan.outputs.run_e2e }}:${{ needs.e2e.result }}
+          PATTERN: '^(build-binaries$|contract-scripts$|contract-web$|contract-checks$|mobile-checks$|mobile-unit |mobile-integration$|mobile-native-tests$|drive-checks$|drive-macos-checks$|e2e )'
         run: |
-          echo "contract-checks, mobile-checks, mobile-native-tests, drive-checks, drive-macos-checks, e2e: $RESULTS"
-          for result in $RESULTS; do
-            [ "$result" = success ] || exit 1
+          set -euo pipefail
+          echo "plan: $PLAN_RESULT (scope=$PLAN_SCOPE docs_only=$DOCS_ONLY expected=$EXPECTED shadow=$SHADOW_MODE_ACTIVE)"
+          echo "job checks (job:planned:result): $JOB_CHECKS"
+          if [ "$PLAN_RESULT" != success ]; then
+            echo "ERROR: plan job did not succeed ($PLAN_RESULT)" >&2
+            exit 1
+          fi
+          case "$EXPECTED" in
+            ''|*[!0-9]*)
+              echo "ERROR: expected job count is missing or non-numeric: '$EXPECTED'" >&2
+              exit 1
+              ;;
+          esac
+
+          failed=0
+          failed_jobs=()
+          seen=0
+          read -r -a check_entries <<< "$JOB_CHECKS"
+          for entry in "${check_entries[@]}"; do
+            [ -n "$entry" ] || continue
+            seen=$((seen + 1))
+            job=${entry%%:*}
+            rest=${entry#*:}
+            planned=${rest%%:*}
+            result=${rest#*:}
+            if [ "$planned" = true ]; then
+              if [ "$result" != success ]; then
+                echo "ERROR: planned job '$job' ended with '$result' (expected 'success')" >&2
+                failed=1
+                if [ "$result" = failure ]; then
+                  failed_jobs+=("$job")
+                fi
+              fi
+            elif [ "$planned" = false ]; then
+              if [ "$result" != skipped ]; then
+                echo "ERROR: unplanned job '$job' ended with '$result' (expected 'skipped')" >&2
+                failed=1
+              fi
+            else
+              echo "ERROR: missing or invalid plan flag for '$job': '$planned'" >&2
+              failed=1
+            fi
           done
+          if [ "$seen" -eq 0 ]; then
+            echo "ERROR: no jobs listed in JOB_CHECKS" >&2
+            exit 1
+          fi
+
           jobs=$(gh api --paginate \
             "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs?filter=latest&per_page=100" \
             --jq '.jobs[] | select(.name | test(env.PATTERN)) | "\(.conclusion) \(.name)"')
-          echo "$jobs"
-          green=$(printf '%s\n' "$jobs" | grep -c '^success ' || true)
-          total=$(printf '%s\n' "$jobs" | grep -c . || true)
-          [ "$green" -eq "$EXPECTED" ] && [ "$total" -eq "$EXPECTED" ]
+          api_failed=()
+          if [ -n "$jobs" ]; then
+            echo "$jobs"
+            green=$(printf '%s\n' "$jobs" | grep -c '^success ' || true)
+            bad=$(printf '%s\n' "$jobs" | grep -Evc '^(success|skipped) ' || true)
+            while IFS= read -r fjob; do
+              [ -n "$fjob" ] && api_failed+=("$fjob")
+            done < <(printf '%s\n' "$jobs" | sed -nE 's/^failure ([^ (]+).*/\1/p' | sort -u)
+          else
+            green=0
+            bad=0
+          fi
+
+          if [ "$bad" -ne 0 ] || [ "$green" -ne "$EXPECTED" ]; then
+            echo "ERROR: job count/conclusion mismatch: green=$green expected=$EXPECTED bad=$bad" >&2
+            failed=1
+          fi
+
+          if [ "$failed" -ne 0 ]; then
+            if [ "$SHADOW_MODE_ACTIVE" = true ]; then
+              failed_csv=""
+              for fj in "${failed_jobs[@]}" "${api_failed[@]}"; do
+                [ -n "$fj" ] && failed_csv="${failed_csv}${failed_csv:+,}${fj}"
+              done
+              FAILED_JOBS_CSV="$failed_csv" python3 -I - <<'PY'
+          import json
+          import os
+          import re
+
+          audit_dir = os.environ.get("SHADOW_AUDIT_DIR", "")
+          shadow_summary = os.environ.get("SHADOW_SUMMARY", "")
+          fallback_skip = [s.strip() for s in os.environ.get("SHADOW_WOULD_SKIP_JOBS", "").split(",") if s.strip()]
+          failed_jobs = sorted({s.strip() for s in os.environ.get("FAILED_JOBS_CSV", "").split(",") if s.strip()})
+
+          plan_doc = None
+          plan_path = os.path.join(audit_dir, "plan", "shadow-plan.json") if audit_dir else ""
+          if plan_path and os.path.isfile(plan_path):
+              try:
+                  with open(plan_path, "r", encoding="utf-8") as fh:
+                      plan_doc = json.load(fh)
+              except Exception:
+                  plan_doc = None
+
+          would_skip = set(plan_doc.get("would_skip_jobs", [])) if isinstance(plan_doc, dict) else set(fallback_skip)
+          job_misses = [j for j in failed_jobs if j in would_skip]
+
+          def norm_e2e(raw_file: str) -> str:
+              p = re.sub(r":\d+(?::\d+)?$", "", raw_file.replace("\\", "/").strip())
+              idx = p.find("/web/e2e/")
+              if idx != -1:
+                  p = p[idx + len("/web/") :]
+              while p.startswith("./"):
+                  p = p[2:]
+              p = p.lstrip("/")
+              if p.startswith("web/e2e/"):
+                  return p[len("web/") :]
+              if p.startswith("e2e/"):
+                  return p
+              return f"e2e/{p}"
+
+          spec_misses = []
+          if isinstance(plan_doc, dict) and plan_doc.get("e2e_planned") and not plan_doc.get("e2e_all"):
+              selected_specs = set(plan_doc.get("e2e_specs") or [])
+              reports_dir = os.path.join(audit_dir, "e2e-reports")
+              failed_specs = set()
+              if os.path.isdir(reports_dir):
+                  for root_dir, _, files in os.walk(reports_dir):
+                      for fname in files:
+                          if not fname.endswith(".playwright.json"):
+                              continue
+                          try:
+                              with open(os.path.join(root_dir, fname), "r", encoding="utf-8", errors="replace") as fh:
+                                  data = json.load(fh)
+                          except Exception:
+                              continue
+                          if not isinstance(data, dict):
+                              continue
+
+                          def walk(suite, inherited_file):
+                              raw_file = suite.get("file") or inherited_file or ""
+                              for spec in suite.get("specs") or []:
+                                  spec_file = spec.get("file") or raw_file
+                                  spec_failed = spec.get("ok") is False
+                                  for t in spec.get("tests") or []:
+                                      if (t.get("status") or "").strip() == "unexpected":
+                                          spec_failed = True
+                                  if spec_failed and spec_file:
+                                      failed_specs.add(norm_e2e(str(spec_file)))
+                              for child in suite.get("suites") or []:
+                                  walk(child, raw_file)
+
+                          for top_suite in data.get("suites") or []:
+                              walk(top_suite, "")
+              spec_misses = sorted(s for s in failed_specs if s not in selected_specs)
+
+          for mj in job_misses:
+              print(
+                  f"::warning::SHADOW MISS: '{mj}' failed in shadow run but would have been skipped in enforce mode ({shadow_summary})"
+              )
+          for ms in spec_misses:
+              print(
+                  f"::warning::SHADOW MISS: e2e spec '{ms}' failed in shadow run but was not selected in enforce mode ({shadow_summary})"
+              )
+
+          summary_path = os.environ.get("GITHUB_STEP_SUMMARY", "")
+          if (job_misses or spec_misses) and summary_path:
+              with open(summary_path, "a", encoding="utf-8") as sfh:
+                  sfh.write("### Shadow Mode Miss Detected (all-contract)\n\n")
+                  if job_misses:
+                      sfh.write("The following job(s) failed in this full shadow run but would have been skipped in `enforce` mode:\n")
+                      for mj in job_misses:
+                          sfh.write(f"- `{mj}`\n")
+                      sfh.write("\n")
+                  if spec_misses:
+                      sfh.write("The following Playwright E2E spec(s) failed in this full shadow run but were not selected in `enforce` mode:\n")
+                      for ms in spec_misses:
+                          sfh.write(f"- `{ms}`\n")
+                      sfh.write("\n")
+                  sfh.write(f"Shadow plan: `{shadow_summary}`\n")
+          PY
+            fi
+            exit 1
+          fi
+
+          if [ "$DOCS_ONLY" = true ]; then
+            echo "Docs-only change: contract suite skipped cleanly."
+          else
+            echo "All $green/$EXPECTED planned contract jobs passed cleanly."
+          fi
 
   # Reports Playwright retry-only flakes and failures observed on pushes to main
   # immediately via scripts/report-flakes, so hidden retries never go unnoticed
-  # between nightly sweeps. Never runs on pull_request (including fork PRs).
+  # between nightly sweeps. Skips on docs-only pushes to main and never runs on
+  # pull_request (including fork PRs).
   report-main-flakes:
     name: report-main-flakes
-    if: ${{ always() && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
-    needs: [e2e]
+    if: ${{ always() && github.event_name == 'push' && github.ref == 'refs/heads/main' && !(needs.plan.result == 'success' && needs.plan.outputs.docs_only == 'true') }}
+    needs: [plan, build-binaries, e2e]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -725,14 +1429,23 @@ jobs:
           RUN_ID: ${{ github.run_id }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           SHA: ${{ github.sha }}
+          PLAN_RESULT: ${{ needs.plan.result }}
+          BUILD_BINARIES_RESULT: ${{ needs.build-binaries.result }}
           E2E_RESULT: ${{ needs.e2e.result }}
+          EXPECTED_E2E_SHARDS: ${{ needs.plan.outputs.expected_e2e_shards }}
         run: |
           mkdir -p "$ARTIFACTS_DIR"
-          scripts/report-flakes \
-            --artifacts-dir "$ARTIFACTS_DIR" \
-            --repo "$REPO" \
-            --run-id "$RUN_ID" \
-            --run-url "$RUN_URL" \
-            --sha "$SHA" \
-            --job-result "e2e=${E2E_RESULT}" \
-            --expect-shards "e2e=10"
+          args=(
+            --artifacts-dir "$ARTIFACTS_DIR"
+            --repo "$REPO"
+            --run-id "$RUN_ID"
+            --run-url "$RUN_URL"
+            --sha "$SHA"
+            --job-result "plan=${PLAN_RESULT}"
+            --job-result "build-binaries=${BUILD_BINARIES_RESULT}"
+            --job-result "e2e=${E2E_RESULT}"
+          )
+          if [ "$E2E_RESULT" != "skipped" ] && [[ $EXPECTED_E2E_SHARDS =~ ^[1-9][0-9]*$ ]]; then
+            args+=(--expect-shards "e2e=${EXPECTED_E2E_SHARDS}")
+          fi
+          scripts/report-flakes "${args[@]}"

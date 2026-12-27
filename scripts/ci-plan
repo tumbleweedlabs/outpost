@@ -1,0 +1,1580 @@
+#!/usr/bin/env bash
+# Fail-closed CI planner for GitHub Actions (.github/workflows/ci.yml).
+#
+# Resolves the git diff base fail-closed, classifies changed paths, computes
+# both the executed plan and (in shadow mode on non-docs PRs) the shadow
+# enforce plan, and emits key=value outputs suitable for $GITHUB_OUTPUT plus
+# an optional Markdown summary for $GITHUB_STEP_SUMMARY and untruncated shadow
+# plan JSON.
+#
+# Modes (--selection-mode / $CI_PR_SELECTION_MODE):
+#   shadow  (default) On non-docs PRs, execute the full balanced suite while
+#           recording what enforce mode would select/skip. Docs-only PRs and
+#           pushes still take the docs-only fast path.
+#   enforce On non-docs PRs, execute the focused plan (failing closed to full
+#           on shared plumbing, dependencies, migrations, auth, HTTP wiring,
+#           workflows, or any unmapped path). Non-docs pushes to main and
+#           workflow_dispatch ALWAYS execute the full balanced suite.
+#   off     Disable PR narrowing and shadow recording (docs-only still skips
+#           heavy jobs on PRs and valid main pushes).
+set -euo pipefail
+
+usage() {
+    cat >&2 <<'EOF'
+Usage: scripts/ci-plan [options]
+
+Options:
+  --repo <dir>              Git repository path (default: current directory).
+  --event <name>            GitHub event name (default: $GITHUB_EVENT_NAME).
+  --before <sha>            Push event before SHA (default: $BEFORE_SHA).
+  --selection-mode <mode>   PR selection mode: shadow | enforce | off
+                            (default: $CI_PR_SELECTION_MODE or shadow).
+  --github-output <file>    Append key=value outputs to this file.
+  --summary-file <file>     Append Markdown plan summary to this file
+                            (default: $GITHUB_STEP_SUMMARY when set).
+  --shadow-plan-out <file>  Write untruncated shadow plan JSON to this file.
+  --check-e2e-coverage      Verify every web/e2e/**/*.e2e.ts in --repo matches
+                            at least one selection pattern and every individual
+                            pattern matches at least one spec, then exit.
+  --json                    Print the full plan as JSON to stdout.
+  -h, --help                Show this help text and exit.
+EOF
+}
+
+require_arg() {
+    local opt=$1 count=$2
+    if ((count < 2)); then
+        printf 'ci-plan: %s requires a value\n' "$opt" >&2
+        usage
+        exit 2
+    fi
+}
+
+repo="."
+event="${GITHUB_EVENT_NAME:-}"
+before="${BEFORE_SHA:-}"
+selection_mode="${CI_PR_SELECTION_MODE:-shadow}"
+github_output=""
+summary_file="${GITHUB_STEP_SUMMARY:-}"
+shadow_plan_out=""
+check_e2e_coverage=0
+json_out=0
+
+while (($# > 0)); do
+    case "$1" in
+        --repo)
+            require_arg "$1" "$#"
+            repo=$2
+            shift 2
+            ;;
+        --repo=*)
+            repo=${1#--repo=}
+            shift
+            ;;
+        --event)
+            require_arg "$1" "$#"
+            event=$2
+            shift 2
+            ;;
+        --event=*)
+            event=${1#--event=}
+            shift
+            ;;
+        --before)
+            require_arg "$1" "$#"
+            before=$2
+            shift 2
+            ;;
+        --before=*)
+            before=${1#--before=}
+            shift
+            ;;
+        --selection-mode)
+            require_arg "$1" "$#"
+            selection_mode=$2
+            shift 2
+            ;;
+        --selection-mode=*)
+            selection_mode=${1#--selection-mode=}
+            shift
+            ;;
+        --github-output)
+            require_arg "$1" "$#"
+            github_output=$2
+            shift 2
+            ;;
+        --github-output=*)
+            github_output=${1#--github-output=}
+            shift
+            ;;
+        --summary-file)
+            require_arg "$1" "$#"
+            summary_file=$2
+            shift 2
+            ;;
+        --summary-file=*)
+            summary_file=${1#--summary-file=}
+            shift
+            ;;
+        --shadow-plan-out)
+            require_arg "$1" "$#"
+            shadow_plan_out=$2
+            shift 2
+            ;;
+        --shadow-plan-out=*)
+            shadow_plan_out=${1#--shadow-plan-out=}
+            shift
+            ;;
+        --check-e2e-coverage)
+            check_e2e_coverage=1
+            shift
+            ;;
+        --json)
+            json_out=1
+            shift
+            ;;
+        -h | --help)
+            usage
+            exit 0
+            ;;
+        *)
+            printf 'ci-plan: unknown argument: %s\n' "$1" >&2
+            usage
+            exit 2
+            ;;
+    esac
+done
+
+if [[ -z $selection_mode ]]; then
+    selection_mode="shadow"
+fi
+
+case "$selection_mode" in
+    shadow | enforce | off) ;;
+    *)
+        printf 'ci-plan: invalid --selection-mode %q (expected shadow, enforce, or off)\n' "$selection_mode" >&2
+        usage
+        exit 2
+        ;;
+esac
+
+command -v python3 >/dev/null 2>&1 || {
+    echo "ci-plan: python3 is required" >&2
+    exit 1
+}
+
+exec python3 -I - "$repo" "$event" "$before" "$selection_mode" "$github_output" "$summary_file" "$shadow_plan_out" "$check_e2e_coverage" "$json_out" <<'PY'
+from __future__ import annotations
+
+import fnmatch
+import json
+import math
+import os
+import re
+import subprocess
+import sys
+
+FULL_GO_APP_SHARDS = 4
+FULL_GO_DRIVE_SHARDS = 2
+FULL_GO_REST_SHARDS = 4
+FULL_MOBILE_UNIT_SHARDS = 2
+FULL_E2E_SHARDS = 10
+
+FULL_GO_JOBS = 1 + FULL_GO_APP_SHARDS + FULL_GO_DRIVE_SHARDS + FULL_GO_REST_SHARDS
+FULL_CONTRACT_JOBS = 9 + FULL_MOBILE_UNIT_SHARDS + FULL_E2E_SHARDS
+
+TARGET_GO_REST_SHARD_WEIGHT = 450.0
+DEFAULT_GO_PKG_WEIGHT = 20.0
+TARGET_E2E_SHARD_WEIGHT = 400.0
+DEFAULT_E2E_SPEC_WEIGHT = 35.0
+
+CROSS_PILLAR_E2E = (
+    "drafts.e2e.ts",
+    "unified-search.e2e.ts",
+    "shell-rail.e2e.ts",
+    "workspace-header.e2e.ts",
+    "universal-create.e2e.ts",
+    "pillar-switcher.e2e.ts",
+    "ui-kit.e2e.ts",
+)
+
+ALL_JOB_IDS = (
+    "go-vet",
+    "go-app",
+    "go-drive",
+    "go-rest",
+    "build-binaries",
+    "contract-scripts",
+    "contract-web",
+    "contract-checks",
+    "mobile-checks",
+    "mobile-unit",
+    "mobile-integration",
+    "mobile-native-tests",
+    "drive-checks",
+    "drive-macos-checks",
+    "e2e",
+)
+
+WEB_AREA_E2E: dict[str, tuple[str, ...]] = {
+    "contacts": ("contacts*.e2e.ts", "carddav.e2e.ts", "mail-contacts.e2e.ts"),
+    "calendar": (
+        "calendar*.e2e.ts",
+        "birthdays.e2e.ts",
+        "caldav*.e2e.ts",
+        "google-calendar.e2e.ts",
+        "tasks-calendar.e2e.ts",
+        "mail-calendar.e2e.ts",
+        "zero-wait.e2e.ts",
+    ),
+    "drive": (
+        "drive*.e2e.ts",
+        "mail-drive*.e2e.ts",
+        "storage.e2e.ts",
+        "app-activity-host.e2e.ts",
+        "virtual-lists.e2e.ts",
+        "zero-wait.e2e.ts",
+    ),
+    "mail": (
+        "mail*.e2e.ts",
+        "app-activity-host.e2e.ts",
+        "virtual-lists.e2e.ts",
+        "zero-wait.e2e.ts",
+    ),
+    "notes": (
+        "note*.e2e.ts",
+        "tasks-dialog.e2e.ts",
+        "workbench*.e2e.ts",
+        "drive-markdown.e2e.ts",
+        "mail-compose*.e2e.ts",
+        "virtual-lists.e2e.ts",
+        "zero-wait.e2e.ts",
+    ),
+    "tasks": (
+        "tasks*.e2e.ts",
+        "workbench*.e2e.ts",
+        "virtual-lists.e2e.ts",
+        "zero-wait.e2e.ts",
+    ),
+    "admin": ("admin-*.e2e.ts", "storage.e2e.ts"),
+    "account": (
+        "account.e2e.ts",
+        "settings.e2e.ts",
+        "settings-phone-surfaces-settings.e2e.ts",
+        "profile.e2e.ts",
+        "security.e2e.ts",
+        "password-fields.e2e.ts",
+        "master-key-download.e2e.ts",
+        "zero-wait.e2e.ts",
+    ),
+    "settings": (
+        "account.e2e.ts",
+        "settings.e2e.ts",
+        "settings-phone-surfaces-settings.e2e.ts",
+        "profile.e2e.ts",
+        "security.e2e.ts",
+        "password-fields.e2e.ts",
+        "master-key-download.e2e.ts",
+        "app-activity-host.e2e.ts",
+    ),
+    "shares": ("share*.e2e.ts",),
+    "preview": (
+        "drive.e2e.ts",
+        "mail-attachments.e2e.ts",
+        "shares.e2e.ts",
+        "settings.e2e.ts",
+        "settings-phone-surfaces-*.e2e.ts",
+        "preview-swipe.e2e.ts",
+    ),
+    "workbench": ("workbench*.e2e.ts",),
+    "notifications": ("notifications.e2e.ts",),
+    "shortcuts": ("shortcuts.e2e.ts", "app-activity-host.e2e.ts"),
+    "mcp": ("mcp-*.e2e.ts",),
+    "oauth": (
+        "mcp-consent.e2e.ts",
+        "mail-oauth.e2e.ts",
+        "security.e2e.ts",
+        "admin-connected-accounts.e2e.ts",
+        "mobile-handoff.e2e.ts",
+    ),
+}
+
+# Non-plumbing Go packages whose changes can safely stay scoped (while ALWAYS
+# keeping full 4-shard internal/app on Go PRs). Any internal/* or cmd/* package
+# NOT listed here fails closed to the full suite.
+KNOWN_GO_PACKAGE_E2E: dict[str, tuple[str, ...]] = {
+    "internal/mail": ("mail*.e2e.ts",),
+    "internal/mailer": ("mail*.e2e.ts",),
+    "internal/outbound": ("mail*.e2e.ts",),
+    "cmd/outpost-fakemail": ("mail*.e2e.ts",),
+    "internal/contacts": ("contacts*.e2e.ts", "carddav.e2e.ts", "mail-contacts.e2e.ts"),
+    "internal/calendar": (
+        "calendar*.e2e.ts",
+        "birthdays.e2e.ts",
+        "caldav*.e2e.ts",
+        "google-calendar.e2e.ts",
+        "tasks-calendar.e2e.ts",
+        "mail-calendar.e2e.ts",
+    ),
+    "internal/locationlookup": ("calendar*.e2e.ts",),
+    "internal/tasks": ("tasks*.e2e.ts", "workbench*.e2e.ts"),
+    "internal/drive": ("drive*.e2e.ts", "note*.e2e.ts", "mail-drive*.e2e.ts", "storage.e2e.ts"),
+    "internal/notemeta": ("note*.e2e.ts", "drive-markdown.e2e.ts"),
+    "cmd/outpost-fakes3": ("drive*.e2e.ts", "storage.e2e.ts", "admin-users.e2e.ts"),
+    "internal/shares": ("share*.e2e.ts",),
+    "internal/dav": ("caldav*.e2e.ts", "carddav.e2e.ts", "calendar*.e2e.ts", "contacts*.e2e.ts"),
+    "internal/virtualdav": ("caldav*.e2e.ts", "carddav.e2e.ts", "calendar*.e2e.ts", "contacts*.e2e.ts"),
+    "internal/providersync": (
+        "caldav*.e2e.ts",
+        "carddav.e2e.ts",
+        "google-calendar.e2e.ts",
+        "mail-oauth.e2e.ts",
+        "admin-connected-accounts.e2e.ts",
+    ),
+    "internal/provideroauth": (
+        "google-calendar.e2e.ts",
+        "mail-oauth.e2e.ts",
+        "admin-connected-accounts.e2e.ts",
+    ),
+    "internal/settings": (
+        "settings.e2e.ts",
+        "settings-phone-surfaces-*.e2e.ts",
+        "account.e2e.ts",
+        "admin-settings.e2e.ts",
+        "profile.e2e.ts",
+        "security.e2e.ts",
+    ),
+    "internal/backup": ("admin-backups.e2e.ts", "admin-system.e2e.ts"),
+    "internal/mcp": ("mcp-*.e2e.ts",),
+    "internal/search": ("unified-search.e2e.ts", "mail-search.e2e.ts"),
+    "internal/embeddings": ("unified-search.e2e.ts", "admin-ai.e2e.ts", "notes.e2e.ts", "drive.e2e.ts"),
+    "internal/aihelper": ("admin-ai.e2e.ts",),
+    "internal/webpush": ("notifications.e2e.ts",),
+    "internal/mobilepush": ("notifications.e2e.ts", "admin-mobile-push.e2e.ts"),
+    "internal/pushcoord": ("notifications.e2e.ts", "admin-mobile-push.e2e.ts"),
+    "internal/pushrelay": ("notifications.e2e.ts", "admin-mobile-push.e2e.ts"),
+    "cmd/outpost-push-relay": ("notifications.e2e.ts", "admin-mobile-push.e2e.ts"),
+    "cmd/outpost-fakepush": ("notifications.e2e.ts", "admin-mobile-push.e2e.ts"),
+    "internal/jobs": ("admin-jobs.e2e.ts",),
+    "internal/auditaction": ("admin-audit.e2e.ts",),
+    "internal/doctor": ("admin-system.e2e.ts",),
+    "internal/system": ("admin-system.e2e.ts", "admin-logs.e2e.ts"),
+    "internal/version": ("admin-system.e2e.ts",),
+    "internal/seed": (),
+    "cmd/outpost-seed": (),
+    "internal/loadgate": (),
+    "cmd/outpost-loadgate": (),
+    "cmd/outpost-dev": (),
+    "cmd/outpost-notices": (),
+    "internal/app": (),
+}
+
+DRIVE_FACING_GO_PREFIXES = (
+    "internal/drive/",
+    "internal/version/",
+    "cmd/outpost-fakes3/",
+)
+
+STANDALONE_SCRIPT_PATTERNS = (
+    "scripts/build-release*",
+    "scripts/check-api-break*",
+    "scripts/check-binary*",
+    "scripts/check-deploy*",
+    "scripts/check-vulns*",
+    "scripts/docs-screenshots",
+    "scripts/ghcr-manifest*",
+    "scripts/interop/*",
+    "scripts/pre-mobile-release",
+    "scripts/report-perf-drift*",
+    "scripts/restore-perf-history*",
+    "scripts/run-mobile-e2e*",
+    "scripts/run-web-perf",
+    "scripts/test-docker.sh",
+    "scripts/test-release-upgrade*",
+    "scripts/write-maestro-flake-status.py",
+)
+
+MOBILE_NATIVE_PATTERNS = (
+    "mobile/modules/*",
+    "mobile/plugins/*",
+    "mobile/app.config.*",
+    "mobile/identity.manifest.json",
+    "mobile/scripts/check-prebuilt-manifest.mjs",
+    "mobile/scripts/release-*.sh",
+)
+
+MOBILE_SHARED_SWIFT_PREFIXES = (
+    "mobile/modules/outpost-auth-store/",
+    "mobile/modules/outpost-tus/",
+    "mobile/modules/outpost-file-provider/",
+    "mobile/modules/Packages/",
+)
+
+HEX_SHA_RE = re.compile(r"^(?:[0-9a-fA-F]{40}|[0-9a-fA-F]{64})$")
+SINGLE_IMP_RE = re.compile(r'^\s*import\s+(?:[A-Za-z0-9_.]+\s+)?["`]([^"`]+)["`]', re.MULTILINE)
+BLOCK_IMP_RE = re.compile(r'^\s*import\s*\((.*?)\)', re.MULTILINE | re.DOTALL)
+STR_LIT_RE = re.compile(r'["`]([^"`]+)["`]')
+
+
+def sanitize_single_line(val: str) -> str:
+    return " ".join(val.replace("\r", " ").replace("\n", " ").split())
+
+
+def is_doc_only_path(path: str) -> bool:
+    if path in ("docs/configuration.md", "docs/outpost-drive-install.md", "docs/development.md"):
+        return False
+    if path.startswith("docs/") and len(path) > 5:
+        return True
+    return path in ("CHANGELOG.md", "GLOSSARY.md", "README.md")
+
+
+def run_git(repo: str, args: list[str], *, binary: bool = False) -> tuple[int, bytes | str]:
+    proc = subprocess.run(
+        ["git", "-C", repo, *args],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+    )
+    if binary:
+        return proc.returncode, proc.stdout
+    return proc.returncode, proc.stdout.decode("utf-8", errors="replace").strip()
+
+
+def resolve_changed_paths(repo: str, event: str, before: str) -> tuple[list[str] | None, str]:
+    if not os.path.isdir(repo):
+        return None, f"repository directory not found: {repo}"
+
+    rc, _ = run_git(repo, ["rev-parse", "--verify", "--quiet", "HEAD^{commit}"])
+    if rc != 0:
+        return None, "unable to resolve HEAD commit"
+
+    base = ""
+    if event == "pull_request":
+        rc, out = run_git(repo, ["rev-parse", "--verify", "--quiet", "HEAD^1^{commit}"])
+        if rc != 0 or not out:
+            return None, "pull_request: unable to resolve HEAD^1"
+        base = str(out)
+    elif event == "push":
+        if not before:
+            return None, "push: missing BEFORE_SHA"
+        if not HEX_SHA_RE.fullmatch(before) or set(before) == {"0"}:
+            return None, f"push: invalid or all-zero BEFORE_SHA: {before}"
+        rc, obj_type = run_git(repo, ["cat-file", "-t", before])
+        if rc != 0 or obj_type != "commit":
+            return None, f"push: BEFORE_SHA commit not found locally: {before}"
+        rc, _ = run_git(repo, ["merge-base", "--is-ancestor", before, "HEAD"])
+        if rc != 0:
+            return None, f"push: BEFORE_SHA is not an ancestor of HEAD: {before}"
+        base = before
+    else:
+        return None, f"event '{event}' always runs the full suite"
+
+    rc, raw_diff = run_git(
+        repo,
+        [
+            "diff",
+            "--name-only",
+            "--no-renames",
+            "--no-ext-diff",
+            "--ignore-submodules=none",
+            "-z",
+            base,
+            "HEAD",
+            "--",
+        ],
+        binary=True,
+    )
+    if rc != 0:
+        return None, f"git diff failed between {base} and HEAD"
+
+    assert isinstance(raw_diff, bytes)
+    paths: list[str] = []
+    for raw_entry in raw_diff.split(b"\x00"):
+        if not raw_entry:
+            continue
+        try:
+            paths.append(raw_entry.decode("utf-8"))
+        except UnicodeDecodeError:
+            return None, "non-UTF-8 path in git diff; failing closed to full suite"
+    if not paths:
+        return None, f"empty diff between {base} and HEAD"
+    return paths, base
+
+
+def load_weights(path: str) -> dict[str, float]:
+    weights: dict[str, float] = {}
+    if not os.path.isfile(path):
+        return weights
+    with open(path, "r", encoding="utf-8", errors="replace") as fh:
+        for raw in fh:
+            line = raw.strip()
+            if not line or line.startswith("#"):
+                continue
+            parts = line.split()
+            if len(parts) != 2:
+                continue
+            try:
+                val = float(parts[1])
+            except ValueError:
+                continue
+            if math.isfinite(val) and val >= 0.0:
+                weights[parts[0]] = val
+    return weights
+
+
+def discover_e2e_specs(repo: str) -> list[str]:
+    e2e_dir = os.path.join(repo, "web", "e2e")
+    if not os.path.isdir(e2e_dir):
+        return []
+    specs: list[str] = []
+    for root_dir, dirs, files in os.walk(e2e_dir):
+        dirs.sort()
+        for name in files:
+            if not name.endswith(".e2e.ts"):
+                continue
+            rel = os.path.relpath(os.path.join(root_dir, name), e2e_dir).replace(os.sep, "/")
+            specs.append(f"e2e/{rel}")
+    specs.sort()
+    return specs
+
+
+def strip_go_comments(src: str) -> str:
+    out: list[str] = []
+    i = 0
+    n = len(src)
+    while i < n:
+        ch = src[i]
+        if ch == "/" and i + 1 < n and src[i + 1] == "/":
+            while i < n and src[i] != "\n":
+                i += 1
+        elif ch == "/" and i + 1 < n and src[i + 1] == "*":
+            i += 2
+            while i + 1 < n and not (src[i] == "*" and src[i + 1] == "/"):
+                if src[i] == "\n":
+                    out.append("\n")
+                i += 1
+            i += 2
+        elif ch == '"':
+            out.append(ch)
+            i += 1
+            while i < n:
+                out.append(src[i])
+                if src[i] == "\\" and i + 1 < n:
+                    i += 1
+                    out.append(src[i])
+                elif src[i] == '"':
+                    i += 1
+                    break
+                i += 1
+        elif ch == "`":
+            out.append(ch)
+            i += 1
+            while i < n:
+                out.append(src[i])
+                if src[i] == "`":
+                    i += 1
+                    break
+                i += 1
+        else:
+            out.append(ch)
+            i += 1
+    return "".join(out)
+
+
+def scan_go_module_graph(repo: str) -> tuple[str | None, dict[str, set[str]]]:
+    gomod = os.path.join(repo, "go.mod")
+    if not os.path.isfile(gomod):
+        return None, {}
+    mod_path: str | None = None
+    with open(gomod, "r", encoding="utf-8", errors="replace") as fh:
+        for line in fh:
+            m = re.match(r'^\s*module\s+"?([^\s"]+)"?', line)
+            if m:
+                mod_path = m.group(1).rstrip("/")
+                break
+    if not mod_path:
+        return None, {}
+
+    graph: dict[str, set[str]] = {}
+    always_skip = {".git", "node_modules", "vendor", "testdata"}
+    top_skip = {"mobile", "drive", "docs", "deploy", "notices", "packages", "scripts"}
+    web_skip = {"src", "e2e", "build", "public", "dist", "test-results", "playwright-report"}
+
+    for root_dir, dirs, files in os.walk(repo):
+        rel_root = os.path.relpath(root_dir, repo)
+        next_dirs = []
+        for d in dirs:
+            if d.startswith(".") or d.startswith("_") or d in always_skip:
+                continue
+            if rel_root == "." and d in top_skip:
+                continue
+            if rel_root == "web" and d in web_skip:
+                continue
+            next_dirs.append(d)
+        dirs[:] = next_dirs
+
+        go_files = [f for f in files if f.endswith(".go")]
+        if not go_files:
+            continue
+
+        rel_posix = "." if rel_root == "." else rel_root.replace(os.sep, "/")
+        ip = mod_path if rel_posix == "." else f"{mod_path}/{rel_posix}"
+        deps: set[str] = set()
+        for gf in go_files:
+            try:
+                with open(os.path.join(root_dir, gf), "r", encoding="utf-8", errors="replace") as fh:
+                    cleaned = strip_go_comments(fh.read())
+            except OSError:
+                continue
+            for m in SINGLE_IMP_RE.finditer(cleaned):
+                p = m.group(1)
+                if p == mod_path or p.startswith(mod_path + "/"):
+                    deps.add(p)
+            for bm in BLOCK_IMP_RE.finditer(cleaned):
+                for sm in STR_LIT_RE.finditer(bm.group(1)):
+                    p = sm.group(1)
+                    if p == mod_path or p.startswith(mod_path + "/"):
+                        deps.add(p)
+        graph[ip] = deps
+
+    return mod_path, graph
+
+
+def make_suite_plan(
+    *,
+    scope: str,
+    reason: str,
+    run_go_vet: bool,
+    run_go_app: bool,
+    run_go_drive: bool,
+    run_go_rest: bool,
+    go_rest_shards: int,
+    go_rest_packages: list[str],
+    run_build_binaries: bool,
+    run_contract_scripts: bool,
+    run_contract_web: bool,
+    run_contract_checks: bool,
+    run_mobile_checks: bool,
+    run_mobile_unit: bool,
+    run_mobile_integration: bool,
+    run_mobile_native_tests: bool,
+    run_drive_checks: bool,
+    run_drive_macos_checks: bool,
+    run_e2e: bool,
+    e2e_shards: int,
+    e2e_specs: list[str],
+) -> dict:
+    # Enforce ci-binaries dependency invariant.
+    if run_contract_checks or run_mobile_integration or run_e2e:
+        run_build_binaries = True
+
+    go_app_shards = FULL_GO_APP_SHARDS if run_go_app else 0
+    go_drive_shards = FULL_GO_DRIVE_SHARDS if run_go_drive else 0
+    eff_go_rest_shards = go_rest_shards if run_go_rest else 0
+    mobile_unit_shards = FULL_MOBILE_UNIT_SHARDS if run_mobile_unit else 0
+    eff_e2e_shards = e2e_shards if run_e2e else 0
+
+    def matrix_for(active: bool, count: int) -> list[int]:
+        if not active or count <= 0:
+            return [1]
+        return list(range(1, count + 1))
+
+    expected_go = (
+        int(run_go_vet) + go_app_shards + go_drive_shards + eff_go_rest_shards
+    )
+    expected_contract = (
+        int(run_build_binaries)
+        + int(run_contract_scripts)
+        + int(run_contract_web)
+        + int(run_contract_checks)
+        + int(run_mobile_checks)
+        + mobile_unit_shards
+        + int(run_mobile_integration)
+        + int(run_mobile_native_tests)
+        + int(run_drive_checks)
+        + int(run_drive_macos_checks)
+        + eff_e2e_shards
+    )
+
+    jobs_run = {
+        "go-vet": run_go_vet,
+        "go-app": run_go_app,
+        "go-drive": run_go_drive,
+        "go-rest": run_go_rest,
+        "build-binaries": run_build_binaries,
+        "contract-scripts": run_contract_scripts,
+        "contract-web": run_contract_web,
+        "contract-checks": run_contract_checks,
+        "mobile-checks": run_mobile_checks,
+        "mobile-unit": run_mobile_unit,
+        "mobile-integration": run_mobile_integration,
+        "mobile-native-tests": run_mobile_native_tests,
+        "drive-checks": run_drive_checks,
+        "drive-macos-checks": run_drive_macos_checks,
+        "e2e": run_e2e,
+    }
+
+    return {
+        "scope": scope,
+        "reason": sanitize_single_line(reason),
+        "jobs_run": jobs_run,
+        "run_go_vet": run_go_vet,
+        "run_go_app": run_go_app,
+        "run_go_drive": run_go_drive,
+        "run_go_rest": run_go_rest,
+        "go_app_shards": go_app_shards,
+        "go_app_matrix": matrix_for(run_go_app, go_app_shards),
+        "go_drive_shards": go_drive_shards,
+        "go_drive_matrix": matrix_for(run_go_drive, go_drive_shards),
+        "go_rest_shards": eff_go_rest_shards,
+        "go_rest_matrix": matrix_for(run_go_rest, eff_go_rest_shards),
+        "go_rest_packages": sorted(set(go_rest_packages)) if run_go_rest else [],
+        "run_build_binaries": run_build_binaries,
+        "run_contract_scripts": run_contract_scripts,
+        "run_contract_web": run_contract_web,
+        "run_contract_checks": run_contract_checks,
+        "run_mobile_checks": run_mobile_checks,
+        "run_mobile_unit": run_mobile_unit,
+        "mobile_unit_shards": mobile_unit_shards,
+        "mobile_unit_matrix": matrix_for(run_mobile_unit, mobile_unit_shards),
+        "run_mobile_integration": run_mobile_integration,
+        "run_mobile_native_tests": run_mobile_native_tests,
+        "run_drive_checks": run_drive_checks,
+        "run_drive_macos_checks": run_drive_macos_checks,
+        "run_e2e": run_e2e,
+        "e2e_shards": eff_e2e_shards,
+        "e2e_matrix": matrix_for(run_e2e, eff_e2e_shards),
+        "e2e_specs": sorted(set(e2e_specs)) if run_e2e else [],
+        "expected_go_jobs": expected_go,
+        "expected_contract_jobs": expected_contract,
+        "expected_e2e_shards": eff_e2e_shards,
+    }
+
+
+def make_full_plan(reason: str) -> dict:
+    return make_suite_plan(
+        scope="full",
+        reason=reason,
+        run_go_vet=True,
+        run_go_app=True,
+        run_go_drive=True,
+        run_go_rest=True,
+        go_rest_shards=FULL_GO_REST_SHARDS,
+        go_rest_packages=[],
+        run_build_binaries=True,
+        run_contract_scripts=True,
+        run_contract_web=True,
+        run_contract_checks=True,
+        run_mobile_checks=True,
+        run_mobile_unit=True,
+        run_mobile_integration=True,
+        run_mobile_native_tests=True,
+        run_drive_checks=True,
+        run_drive_macos_checks=True,
+        run_e2e=True,
+        e2e_shards=FULL_E2E_SHARDS,
+        e2e_specs=[],
+    )
+
+
+def make_docs_only_plan(reason: str) -> dict:
+    return make_suite_plan(
+        scope="docs-only",
+        reason=reason,
+        run_go_vet=False,
+        run_go_app=False,
+        run_go_drive=False,
+        run_go_rest=False,
+        go_rest_shards=0,
+        go_rest_packages=[],
+        run_build_binaries=False,
+        run_contract_scripts=False,
+        run_contract_web=False,
+        run_contract_checks=False,
+        run_mobile_checks=False,
+        run_mobile_unit=False,
+        run_mobile_integration=False,
+        run_mobile_native_tests=False,
+        run_drive_checks=False,
+        run_drive_macos_checks=False,
+        run_e2e=False,
+        e2e_shards=0,
+        e2e_specs=[],
+    )
+
+
+def match_e2e_patterns(all_specs: list[str], patterns: tuple[str, ...] | list[str]) -> list[str]:
+    matched: list[str] = []
+    for spec in all_specs:
+        rel = spec[4:] if spec.startswith("e2e/") else spec
+        for pat in patterns:
+            if fnmatch.fnmatchcase(rel, pat):
+                matched.append(spec)
+                break
+    return matched
+
+
+def verify_e2e_coverage(repo: str) -> int:
+    all_specs = discover_e2e_specs(repo)
+    if not all_specs:
+        sys.stderr.write(f"ci-plan: no *.e2e.ts files found under {repo}/web/e2e\n")
+        return 1
+
+    all_patterns: list[tuple[str, str]] = []
+    for pat in CROSS_PILLAR_E2E:
+        all_patterns.append(("CROSS_PILLAR_E2E", pat))
+    for area, pats in WEB_AREA_E2E.items():
+        for pat in pats:
+            all_patterns.append((f"WEB_AREA_E2E[{area}]", pat))
+    for pkg, pats in KNOWN_GO_PACKAGE_E2E.items():
+        for pat in pats:
+            all_patterns.append((f"KNOWN_GO_PACKAGE_E2E[{pkg}]", pat))
+
+    dead_patterns: list[str] = []
+    covered: set[str] = set()
+    for owner, pat in all_patterns:
+        hits = match_e2e_patterns(all_specs, [pat])
+        if not hits:
+            dead_patterns.append(f"{owner}: {pat}")
+        else:
+            covered.update(hits)
+
+    uncovered = sorted(set(all_specs) - covered)
+    ok = True
+    if dead_patterns:
+        ok = False
+        sys.stderr.write("ci-plan: stale E2E pattern(s) matched 0 specs:\n")
+        for item in dead_patterns:
+            sys.stderr.write(f"  - {item}\n")
+    if uncovered:
+        ok = False
+        sys.stderr.write("ci-plan: unmapped E2E spec(s) not covered by any pattern:\n")
+        for item in uncovered:
+            sys.stderr.write(f"  - {item}\n")
+    if ok:
+        sys.stdout.write(
+            f"ci-plan: E2E coverage OK ({len(all_specs)} specs covered, {len(all_patterns)} pattern checks passed)\n"
+        )
+        return 0
+    return 1
+
+
+def classify_go_owner(path: str) -> tuple[str | None, bool]:
+    """Return (known_top_pkg_prefix, is_pkg_only) for a Go file path, or (None, False) if unknown."""
+    is_pkg_only = False
+    if path.startswith("testdata/") or "/testdata/" in path:
+        is_pkg_only = True
+    elif path.endswith("_test.go"):
+        is_pkg_only = True
+    elif not (path.endswith(".go") or path == "internal/mail/bimi/roots.pem"):
+        return None, False
+
+    for prefix in KNOWN_GO_PACKAGE_E2E:
+        if path.startswith(prefix + "/"):
+            return prefix, is_pkg_only
+    return None, False
+
+
+def go_package_dir_for_file(path: str) -> str:
+    if path.startswith("testdata/"):
+        return "."
+    if "/testdata/" in path:
+        return path.split("/testdata/", 1)[0]
+    if "/" not in path:
+        return "."
+    return path.rsplit("/", 1)[0]
+
+
+def compute_focused_pr_plan(repo: str, paths: list[str]) -> dict:
+    # Any shared plumbing, dependency, migration, auth, HTTP wiring, workflow,
+    # root config, packages/, or unmapped path fails closed immediately to FULL.
+    run_go_vet = False
+    run_go_app = False
+    run_go_drive = False
+    run_go_rest = False
+    go_rest_all = False
+
+    run_build_binaries = False
+    run_contract_scripts = False
+    run_contract_web = False
+    run_contract_checks = False
+    run_mobile_checks = False
+    run_mobile_unit = False
+    run_mobile_integration = False
+    run_mobile_native_tests = False
+    run_drive_checks = False
+    run_drive_macos_checks = False
+    run_e2e = False
+    e2e_all = False
+
+    e2e_patterns: list[str] = []
+    direct_e2e_specs: set[str] = set()
+    need_cross_pillar_e2e = False
+    go_changed_files: list[str] = []
+    config_doc_only_go = False
+    calendar_testdata_changed = False
+
+    all_e2e_specs = discover_e2e_specs(repo)
+
+    for path in paths:
+        if is_doc_only_path(path):
+            continue
+
+        # CI-verified docs
+        if path == "docs/configuration.md":
+            run_go_vet = True
+            run_go_rest = True
+            run_build_binaries = True
+            run_contract_checks = True
+            config_doc_only_go = True
+            continue
+        if path == "docs/outpost-drive-install.md":
+            run_drive_checks = True
+            continue
+        if path == "docs/development.md":
+            run_contract_scripts = True
+            continue
+
+        # Explicit full-suite fail-closed paths (shared plumbing, dependencies,
+        # migrations, auth, HTTP wiring, workflows, root configs, packages/).
+        if (
+            path in (
+                "go.mod",
+                "go.sum",
+                ".node-version",
+                "Makefile",
+                "api/openapi.json",
+                "Dockerfile",
+                "Dockerfile.push-relay",
+                "compose.yaml",
+                "sqlc.yaml",
+                "NOTICE",
+                "LICENSE",
+                "package.json",
+                "package-lock.json",
+                "web/package.json",
+                "web/package-lock.json",
+                "mobile/package.json",
+                "mobile/package-lock.json",
+            )
+            or (
+                path.startswith("drive/")
+                and os.path.basename(path) in ("Cargo.toml", "Cargo.lock")
+            )
+            or path.startswith((
+                ".github/",
+                "packages/",
+                "notices/",
+                "deploy/",
+                "internal/db/",
+                "internal/auth/",
+                "internal/authctx/",
+                "internal/httpapi/",
+                "internal/httpx/",
+                "internal/config/",
+                "internal/sse/",
+                "internal/sync/",
+                "internal/syncconn/",
+                "internal/crypto/",
+                "internal/id/",
+                "internal/clock/",
+                "internal/logging/",
+                "internal/metrics/",
+                "internal/pagination/",
+                "internal/fts/",
+                "internal/adminstream/",
+                "internal/testutil/",
+                "cmd/outpost/",
+            ))
+            or fnmatch.fnmatchcase(path, "web/embed*.go")
+        ):
+            return make_full_plan(f"fail-closed: shared/core/dependency path changed ({path})")
+
+        # Standalone scripts vs shared CI/planner/sharding scripts
+        if path.startswith("scripts/"):
+            if any(fnmatch.fnmatchcase(path, pat) for pat in STANDALONE_SCRIPT_PATTERNS):
+                run_contract_scripts = True
+                continue
+            return make_full_plan(f"fail-closed: shared CI or harness script changed ({path})")
+
+        # Outpost Drive (Linux vs macOS)
+        if path.startswith("drive/macos/"):
+            run_drive_macos_checks = True
+            continue
+        if path.startswith("drive/"):
+            run_drive_checks = True
+            continue
+
+        # Mobile
+        if path.startswith("mobile/"):
+            run_mobile_checks = True
+            run_mobile_unit = True
+            run_build_binaries = True
+            run_mobile_integration = True
+            if any(fnmatch.fnmatchcase(path, pat) for pat in MOBILE_NATIVE_PATTERNS):
+                run_mobile_native_tests = True
+            if path.startswith(MOBILE_SHARED_SWIFT_PREFIXES):
+                run_drive_macos_checks = True
+            continue
+
+        # Web E2E files
+        if path in (
+            "web/e2e/instance.ts",
+            "web/e2e/global-setup.ts",
+            "web/e2e/fake-oidc.ts",
+            "web/e2e/tls.ts",
+            "web/e2e/tls.test.ts",
+            "web/playwright.config.ts",
+        ):
+            run_build_binaries = True
+            run_contract_web = True
+            run_contract_checks = True
+            run_e2e = True
+            e2e_all = True
+            continue
+        if path == "web/e2e/s3-fixture.ts":
+            run_build_binaries = True
+            run_contract_web = True
+            run_contract_checks = True
+            run_e2e = True
+            need_cross_pillar_e2e = True
+            e2e_patterns.extend(["admin-users.e2e.ts", "storage.e2e.ts"])
+            continue
+        if path.startswith("web/e2e/surface-manifest/"):
+            run_build_binaries = True
+            run_contract_web = True
+            run_contract_checks = True
+            run_e2e = True
+            need_cross_pillar_e2e = True
+            e2e_patterns.extend(["settings.e2e.ts", "settings-phone-surfaces-*.e2e.ts"])
+            continue
+        if path == "web/e2e/surface-helpers.ts":
+            run_build_binaries = True
+            run_contract_web = True
+            run_contract_checks = True
+            run_e2e = True
+            need_cross_pillar_e2e = True
+            e2e_patterns.extend([
+                "settings.e2e.ts",
+                "settings-phone-surfaces-*.e2e.ts",
+                "calendar.e2e.ts",
+                "drive-swipe.e2e.ts",
+                "mail-invitations.e2e.ts",
+                "mail-pop3.e2e.ts",
+                "mail-swipe.e2e.ts",
+                "notes-editor-width.e2e.ts",
+                "notes-pinned.e2e.ts",
+                "notes-swipe.e2e.ts",
+                "preview-swipe.e2e.ts",
+                "tasks-swipe.e2e.ts",
+            ])
+            continue
+        if path.startswith("web/e2e/") and path.endswith(".e2e.ts"):
+            run_build_binaries = True
+            run_contract_scripts = True
+            run_contract_web = True
+            run_contract_checks = True
+            run_e2e = True
+            need_cross_pillar_e2e = True
+            spec_rel = path[len("web/") :]
+            if spec_rel in all_e2e_specs:
+                direct_e2e_specs.add(spec_rel)
+            continue
+
+        # Web build config / shared frontend plumbing
+        if path in ("web/vite.config.ts", "web/index.html", "web/tsconfig.json") or path.startswith("web/public/"):
+            run_build_binaries = True
+            run_contract_web = True
+            run_contract_checks = True
+            run_e2e = True
+            e2e_all = True
+            continue
+
+        # Web src
+        if path.startswith("web/src/"):
+            rest = path[len("web/src/") :]
+            run_build_binaries = True
+            run_contract_web = True
+            run_contract_checks = True
+            run_e2e = True
+            need_cross_pillar_e2e = True
+            if "/" not in rest:
+                if rest in ("main.tsx", "styles.css"):
+                    e2e_all = True
+                elif rest.endswith(".test.ts"):
+                    e2e_patterns.extend(["settings.e2e.ts", "settings-phone-surfaces-*.e2e.ts"])
+                else:
+                    return make_full_plan(f"fail-closed: unmapped top-level web/src file ({path})")
+                continue
+
+            area, subpath = rest.split("/", 1)
+            if area in WEB_AREA_E2E:
+                e2e_patterns.extend(WEB_AREA_E2E[area])
+                if area == "settings":
+                    if subpath.startswith("mail"):
+                        e2e_patterns.append("mail*.e2e.ts")
+                    elif subpath.startswith("storage"):
+                        e2e_patterns.append("storage.e2e.ts")
+                    elif subpath.startswith("notifications"):
+                        e2e_patterns.append("notifications.e2e.ts")
+                    elif subpath.startswith(("calendar", "date-time")):
+                        e2e_patterns.append("calendar*.e2e.ts")
+                    elif subpath.startswith("notes"):
+                        e2e_patterns.append("note*.e2e.ts")
+                    elif subpath.startswith("tasks"):
+                        e2e_patterns.append("tasks*.e2e.ts")
+                    elif subpath.startswith("shortcuts"):
+                        e2e_patterns.append("shortcuts.e2e.ts")
+                    elif subpath.startswith("sync-"):
+                        e2e_patterns.extend(["caldav*.e2e.ts", "carddav.e2e.ts", "google-calendar.e2e.ts"])
+            elif area == "appearance":
+                e2e_all = True
+                if subpath in ("palettes.css", "theme.ts"):
+                    run_mobile_checks = True
+                    run_mobile_unit = True
+            elif area in ("components", "cache", "shell", "lib", "realtime", "routing", "api"):
+                e2e_all = True
+            else:
+                return make_full_plan(f"fail-closed: unmapped web/src/{area}/ directory ({path})")
+            continue
+
+        # Known Go feature packages (outside shared plumbing)
+        go_owner, is_pkg_only = classify_go_owner(path)
+        if go_owner is not None:
+            go_changed_files.append(path)
+            run_go_vet = True
+            # ALWAYS keep full duration-balanced internal/app (all 4 shards) on Go PRs.
+            run_go_app = True
+            run_build_binaries = True
+            run_contract_checks = True
+            run_mobile_integration = True
+            run_e2e = True
+            need_cross_pillar_e2e = True
+            if path.startswith(DRIVE_FACING_GO_PREFIXES):
+                run_drive_checks = True
+                run_drive_macos_checks = True
+            if path.startswith("internal/calendar/testdata/"):
+                calendar_testdata_changed = True
+                e2e_patterns.append("mail*.e2e.ts")
+            if go_owner == "internal/app" and not is_pkg_only:
+                e2e_all = True
+            else:
+                e2e_patterns.extend(KNOWN_GO_PACKAGE_E2E[go_owner])
+            continue
+
+        # Any unmapped path fails closed to the full suite.
+        return make_full_plan(f"fail-closed: unmapped path changed ({path})")
+
+    # Resolve Go package dependency graph (transitive reverse importers) for
+    # go-rest / go-drive when Go changed.
+    selected_go_rest_pkgs: list[str] = []
+    go_rest_shards = 0
+
+    if go_changed_files or config_doc_only_go:
+        mod_path, graph = scan_go_module_graph(repo)
+        if not mod_path or not graph:
+            return make_full_plan("fail-closed: unable to resolve Go module package graph")
+
+        app_ip = f"{mod_path}/internal/app"
+        drive_ip = f"{mod_path}/internal/drive"
+        audit_ip = f"{mod_path}/internal/auditaction"
+        mail_ip = f"{mod_path}/internal/mail"
+        all_rest_pkgs = sorted(ip for ip in graph if ip not in (app_ip, drive_ip))
+
+        prod_changed_ips: set[str] = set()
+        pkg_only_ips: set[str] = set()
+
+        if config_doc_only_go:
+            cfg_ip = f"{mod_path}/internal/config"
+            if cfg_ip in graph:
+                pkg_only_ips.add(cfg_ip)
+            else:
+                go_rest_all = True
+
+        # internal/auditaction/labels_test.go scans all non-test .go files under
+        # internal/ and cmd/, so any Go change there always runs internal/auditaction.
+        if audit_ip in graph and any(
+            gf.endswith(".go") and (gf.startswith("internal/") or gf.startswith("cmd/"))
+            for gf in go_changed_files
+        ):
+            pkg_only_ips.add(audit_ip)
+
+        # internal/mail/invitations_internal_test.go reads internal/calendar/testdata/imip/.
+        if calendar_testdata_changed and mail_ip in graph:
+            pkg_only_ips.add(mail_ip)
+
+        for gf in go_changed_files:
+            _, is_pkg_only = classify_go_owner(gf)
+            pkg_dir = go_package_dir_for_file(gf)
+            ip = mod_path if pkg_dir == "." else f"{mod_path}/{pkg_dir}"
+            if ip not in graph:
+                # e.g., deleted package or build-tag mismatch -> fail closed to full go-rest.
+                go_rest_all = True
+                run_go_drive = True
+                continue
+            if is_pkg_only:
+                pkg_only_ips.add(ip)
+            else:
+                prod_changed_ips.add(ip)
+
+        # Transitive reverse importer BFS from prod_changed_ips.
+        rev_graph: dict[str, set[str]] = {}
+        for ip, deps in graph.items():
+            for dep in deps:
+                rev_graph.setdefault(dep, set()).add(ip)
+
+        affected_ips = set(prod_changed_ips) | set(pkg_only_ips)
+        queue = list(prod_changed_ips)
+        seen_bfs = set(prod_changed_ips)
+        while queue:
+            cur = queue.pop(0)
+            for importer in rev_graph.get(cur, ()):
+                affected_ips.add(importer)
+                if importer not in seen_bfs:
+                    seen_bfs.add(importer)
+                    queue.append(importer)
+
+        if drive_ip in affected_ips:
+            run_go_drive = True
+
+        affected_rest = sorted(ip for ip in affected_ips if ip not in (app_ip, drive_ip))
+        if go_rest_all or (all_rest_pkgs and len(affected_rest) >= max(1, math.ceil(0.7 * len(all_rest_pkgs)))):
+            run_go_rest = True
+            go_rest_shards = FULL_GO_REST_SHARDS
+            selected_go_rest_pkgs = []
+        elif affected_rest:
+            run_go_rest = True
+            selected_go_rest_pkgs = affected_rest
+            go_weights = load_weights(os.path.join(repo, "scripts", "ci-weights", "go-rest.tsv"))
+            total_w = sum(go_weights.get(pkg, DEFAULT_GO_PKG_WEIGHT) for pkg in selected_go_rest_pkgs)
+            go_rest_shards = max(
+                1,
+                min(
+                    FULL_GO_REST_SHARDS,
+                    len(selected_go_rest_pkgs),
+                    int(math.ceil(total_w / TARGET_GO_REST_SHARD_WEIGHT)),
+                ),
+            )
+        else:
+            run_go_rest = False
+            go_rest_shards = 0
+            selected_go_rest_pkgs = []
+
+    # Resolve Playwright E2E specs & dynamic shard count.
+    selected_e2e_specs: list[str] = []
+    e2e_shards = 0
+    if run_e2e:
+        if e2e_all or not all_e2e_specs:
+            e2e_shards = FULL_E2E_SHARDS
+            selected_e2e_specs = []
+        else:
+            chosen: set[str] = set(direct_e2e_specs)
+            if need_cross_pillar_e2e:
+                for pat in CROSS_PILLAR_E2E:
+                    hits = match_e2e_patterns(all_e2e_specs, [pat])
+                    if not hits:
+                        sys.stderr.write(
+                            f"ci-plan: warning: stale cross-pillar E2E pattern '{pat}' matched 0 specs; expanding to full E2E\n"
+                        )
+                        e2e_all = True
+                        break
+                    chosen.update(hits)
+            if not e2e_all and e2e_patterns:
+                for pat in dict.fromkeys(e2e_patterns):
+                    hits = match_e2e_patterns(all_e2e_specs, [pat])
+                    if not hits:
+                        sys.stderr.write(
+                            f"ci-plan: warning: stale E2E pattern '{pat}' matched 0 specs; expanding to full E2E\n"
+                        )
+                        e2e_all = True
+                        break
+                    chosen.update(hits)
+
+            if e2e_all or not chosen or len(chosen) >= math.ceil(0.7 * len(all_e2e_specs)):
+                e2e_shards = FULL_E2E_SHARDS
+                selected_e2e_specs = []
+            else:
+                selected_e2e_specs = sorted(chosen)
+                e2e_weights = load_weights(os.path.join(repo, "scripts", "ci-weights", "e2e.tsv"))
+                total_e2e_w = sum(e2e_weights.get(sp, DEFAULT_E2E_SPEC_WEIGHT) for sp in selected_e2e_specs)
+                e2e_shards = max(
+                    1,
+                    min(
+                        FULL_E2E_SHARDS,
+                        len(selected_e2e_specs),
+                        int(math.ceil(total_e2e_w / TARGET_E2E_SHARD_WEIGHT)),
+                    ),
+                )
+
+    return make_suite_plan(
+        scope="focused",
+        reason=f"focused PR plan for {len(paths)} changed file(s)",
+        run_go_vet=run_go_vet,
+        run_go_app=run_go_app,
+        run_go_drive=run_go_drive,
+        run_go_rest=run_go_rest,
+        go_rest_shards=go_rest_shards,
+        go_rest_packages=selected_go_rest_pkgs,
+        run_build_binaries=run_build_binaries,
+        run_contract_scripts=run_contract_scripts,
+        run_contract_web=run_contract_web,
+        run_contract_checks=run_contract_checks,
+        run_mobile_checks=run_mobile_checks,
+        run_mobile_unit=run_mobile_unit,
+        run_mobile_integration=run_mobile_integration,
+        run_mobile_native_tests=run_mobile_native_tests,
+        run_drive_checks=run_drive_checks,
+        run_drive_macos_checks=run_drive_macos_checks,
+        run_e2e=run_e2e,
+        e2e_shards=e2e_shards,
+        e2e_specs=selected_e2e_specs,
+    )
+
+
+def build_summary_markdown(
+    *,
+    event: str,
+    selection_mode: str,
+    docs_only: bool,
+    executed: dict,
+    shadow_active: bool,
+    shadow: dict | None,
+    would_skip: list[str],
+) -> str:
+    lines: list[str] = []
+    lines.append("### CI Plan")
+    lines.append("")
+    lines.append(f"- **Event:** `{event or '(unset)'}`")
+    lines.append(f"- **Selection mode:** `{selection_mode}`")
+    lines.append(f"- **Docs-only fast path:** `{str(docs_only).lower()}`")
+    lines.append(f"- **Executed scope:** `{executed['scope']}` ({executed['reason']})")
+    lines.append(
+        f"- **Executed jobs:** Go `{executed['expected_go_jobs']}/{FULL_GO_JOBS}`, "
+        f"Contract `{executed['expected_contract_jobs']}/{FULL_CONTRACT_JOBS}`, "
+        f"E2E shards `{executed['expected_e2e_shards']}/{FULL_E2E_SHARDS}`"
+    )
+    if shadow_active and shadow is not None:
+        lines.append("")
+        lines.append("#### Shadow Mode Comparison (`enforce` preview)")
+        lines.append("")
+        lines.append("| Metric | Executed (`shadow`) | Would run (`enforce`) |")
+        lines.append("| --- | --- | --- |")
+        lines.append(f"| Scope | `{executed['scope']}` | `{shadow['scope']}` |")
+        lines.append(f"| Go jobs | `{executed['expected_go_jobs']}` | `{shadow['expected_go_jobs']}` |")
+        lines.append(f"| Contract jobs | `{executed['expected_contract_jobs']}` | `{shadow['expected_contract_jobs']}` |")
+        lines.append(f"| E2E shards | `{executed['expected_e2e_shards']}` | `{shadow['expected_e2e_shards']}` |")
+        lines.append("")
+        if would_skip:
+            skipped_md = ", ".join(f"`{j}`" for j in would_skip)
+            lines.append(f"- **Shadow would skip ({len(would_skip)}):** {skipped_md}")
+        else:
+            lines.append(f"- **Shadow would skip:** none (`{shadow['reason']}`)")
+        if shadow["go_rest_packages"]:
+            lines.append(
+                f"- **Shadow `go-rest` packages ({len(shadow['go_rest_packages'])}):** "
+                + ", ".join(f"`{p}`" for p in shadow["go_rest_packages"][:15])
+                + (" … (full list in `ci-shadow-plan` artifact)" if len(shadow["go_rest_packages"]) > 15 else "")
+            )
+        if shadow["e2e_specs"]:
+            lines.append(
+                f"- **Shadow `e2e` specs ({len(shadow['e2e_specs'])}):** "
+                + ", ".join(f"`{s}`" for s in shadow["e2e_specs"][:15])
+                + (" … (full list in `ci-shadow-plan` artifact)" if len(shadow["e2e_specs"]) > 15 else "")
+            )
+    lines.append("")
+    return "\n".join(lines)
+
+
+def main() -> int:
+    (
+        repo,
+        event,
+        before,
+        selection_mode,
+        github_output,
+        summary_file,
+        shadow_plan_out,
+        check_e2e_cov_raw,
+        json_out_raw,
+    ) = sys.argv[1:10]
+
+    if check_e2e_cov_raw == "1":
+        return verify_e2e_coverage(repo)
+
+    json_out = json_out_raw == "1"
+
+    docs_only = False
+    shadow_active = False
+    shadow_plan: dict | None = None
+
+    paths, base_or_reason = resolve_changed_paths(repo, event, before)
+    if paths is None:
+        executed = make_full_plan(base_or_reason)
+    elif all(is_doc_only_path(p) for p in paths):
+        docs_only = True
+        executed = make_docs_only_plan(
+            f"all {len(paths)} changed file(s) match docs-only allowlist (base={base_or_reason})"
+        )
+    elif event == "push":
+        executed = make_full_plan(
+            f"non-docs push ({len(paths)} file(s)) always runs the full balanced suite"
+        )
+    elif event == "pull_request":
+        if selection_mode == "off":
+            executed = make_full_plan("selection_mode=off runs the full balanced suite")
+        else:
+            focused = compute_focused_pr_plan(repo, paths)
+            if selection_mode == "enforce":
+                executed = focused
+            else:
+                # shadow mode: execute full balanced suite while recording focused preview.
+                shadow_active = True
+                shadow_plan = focused
+                executed = make_full_plan(
+                    f"shadow mode runs full balanced suite (enforce preview: {focused['scope']})"
+                )
+    else:
+        executed = make_full_plan(f"event '{event}' always runs the full balanced suite")
+
+    would_skip: list[str] = []
+    if shadow_active and shadow_plan is not None:
+        would_skip = [j for j in ALL_JOB_IDS if executed["jobs_run"][j] and not shadow_plan["jobs_run"][j]]
+        if shadow_plan["scope"] == "focused":
+            shadow_summary = (
+                f"focused (go={shadow_plan['expected_go_jobs']}/{FULL_GO_JOBS}, "
+                f"contract={shadow_plan['expected_contract_jobs']}/{FULL_CONTRACT_JOBS}, "
+                f"e2e={shadow_plan['expected_e2e_shards']}/{FULL_E2E_SHARDS}; "
+                f"would skip {len(would_skip)} job(s))"
+            )
+        else:
+            shadow_summary = f"full ({shadow_plan['reason']})"
+        shadow_scope = shadow_plan["scope"]
+        shadow_go = shadow_plan["expected_go_jobs"]
+        shadow_contract = shadow_plan["expected_contract_jobs"]
+        shadow_e2e = shadow_plan["expected_e2e_shards"]
+    else:
+        shadow_summary = ""
+        shadow_scope = executed["scope"]
+        shadow_go = executed["expected_go_jobs"]
+        shadow_contract = executed["expected_contract_jobs"]
+        shadow_e2e = executed["expected_e2e_shards"]
+
+    payload = {
+        "docs_only": docs_only,
+        "plan_scope": executed["scope"],
+        "selection_mode": selection_mode,
+        "plan_reason": executed["reason"],
+        "run_go_vet": executed["run_go_vet"],
+        "run_go_app": executed["run_go_app"],
+        "run_go_drive": executed["run_go_drive"],
+        "run_go_rest": executed["run_go_rest"],
+        "go_app_shards": executed["go_app_shards"],
+        "go_app_matrix": executed["go_app_matrix"],
+        "go_drive_shards": executed["go_drive_shards"],
+        "go_drive_matrix": executed["go_drive_matrix"],
+        "go_rest_shards": executed["go_rest_shards"],
+        "go_rest_matrix": executed["go_rest_matrix"],
+        "go_rest_packages": ",".join(executed["go_rest_packages"]),
+        "run_build_binaries": executed["run_build_binaries"],
+        "run_contract_scripts": executed["run_contract_scripts"],
+        "run_contract_web": executed["run_contract_web"],
+        "run_contract_checks": executed["run_contract_checks"],
+        "run_mobile_checks": executed["run_mobile_checks"],
+        "run_mobile_unit": executed["run_mobile_unit"],
+        "mobile_unit_shards": executed["mobile_unit_shards"],
+        "mobile_unit_matrix": executed["mobile_unit_matrix"],
+        "run_mobile_integration": executed["run_mobile_integration"],
+        "run_mobile_native_tests": executed["run_mobile_native_tests"],
+        "run_drive_checks": executed["run_drive_checks"],
+        "run_drive_macos_checks": executed["run_drive_macos_checks"],
+        "run_e2e": executed["run_e2e"],
+        "e2e_shards": executed["e2e_shards"],
+        "e2e_matrix": executed["e2e_matrix"],
+        "e2e_specs": ",".join(executed["e2e_specs"]),
+        "expected_go_jobs": executed["expected_go_jobs"],
+        "expected_contract_jobs": executed["expected_contract_jobs"],
+        "expected_e2e_shards": executed["expected_e2e_shards"],
+        "shadow_mode_active": shadow_active,
+        "shadow_scope": shadow_scope,
+        "shadow_expected_go_jobs": shadow_go,
+        "shadow_expected_contract_jobs": shadow_contract,
+        "shadow_expected_e2e_shards": shadow_e2e,
+        "shadow_would_skip_jobs": ",".join(would_skip),
+        "shadow_selected_summary": sanitize_single_line(shadow_summary),
+    }
+
+    kv_lines: list[str] = []
+    for k, v in payload.items():
+        if isinstance(v, bool):
+            val_str = "true" if v else "false"
+        elif isinstance(v, list):
+            val_str = json.dumps(v, separators=(",", ":"))
+        else:
+            val_str = sanitize_single_line(str(v))
+        kv_lines.append(f"{k}={val_str}")
+
+    if github_output:
+        with open(github_output, "a", encoding="utf-8") as fh:
+            for line in kv_lines:
+                fh.write(line + "\n")
+
+    if shadow_plan_out:
+        parent = os.path.dirname(shadow_plan_out)
+        if parent:
+            os.makedirs(parent, exist_ok=True)
+        shadow_doc = {
+            "shadow_mode_active": shadow_active,
+            "shadow_scope": shadow_scope,
+            "shadow_selected_summary": sanitize_single_line(shadow_summary),
+            "would_skip_jobs": would_skip,
+            "go_rest_planned": bool(shadow_plan["run_go_rest"]) if shadow_plan is not None else executed["run_go_rest"],
+            "go_rest_all": (
+                bool(shadow_plan["run_go_rest"]) and not shadow_plan["go_rest_packages"]
+                if shadow_plan is not None
+                else bool(executed["run_go_rest"]) and not executed["go_rest_packages"]
+            ),
+            "go_rest_packages": list(shadow_plan["go_rest_packages"]) if shadow_plan is not None else list(executed["go_rest_packages"]),
+            "e2e_planned": bool(shadow_plan["run_e2e"]) if shadow_plan is not None else executed["run_e2e"],
+            "e2e_all": (
+                bool(shadow_plan["run_e2e"]) and not shadow_plan["e2e_specs"]
+                if shadow_plan is not None
+                else bool(executed["run_e2e"]) and not executed["e2e_specs"]
+            ),
+            "e2e_specs": list(shadow_plan["e2e_specs"]) if shadow_plan is not None else list(executed["e2e_specs"]),
+        }
+        with open(shadow_plan_out, "w", encoding="utf-8") as fh:
+            json.dump(shadow_doc, fh, indent=2)
+            fh.write("\n")
+
+    if summary_file:
+        md = build_summary_markdown(
+            event=event,
+            selection_mode=selection_mode,
+            docs_only=docs_only,
+            executed=executed,
+            shadow_active=shadow_active,
+            shadow=shadow_plan,
+            would_skip=would_skip,
+        )
+        with open(summary_file, "a", encoding="utf-8") as fh:
+            fh.write(md)
+
+    sys.stderr.write(
+        f"ci-plan: event={event or '(unset)'} mode={selection_mode} "
+        f"scope={executed['scope']} docs_only={str(docs_only).lower()} "
+        f"go={executed['expected_go_jobs']} contract={executed['expected_contract_jobs']} "
+        f"e2e_shards={executed['expected_e2e_shards']} ({executed['reason']})\n"
+    )
+    if shadow_active:
+        sys.stderr.write(f"ci-plan: shadow preview: {shadow_summary}\n")
+
+    if json_out:
+        sys.stdout.write(json.dumps(payload, indent=2) + "\n")
+    else:
+        for line in kv_lines:
+            sys.stdout.write(line + "\n")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
+PY

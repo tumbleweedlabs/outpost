@@ -1,6 +1,7 @@
 import { mkdir, utimes, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { admin, expect, expectOpaqueBackground, post, searchIn, setPreferences, test, touchSwipe, waitForBox } from './instance';
+import { expectAppearanceInPage, setAppearanceInPage } from './surface-helpers';
 import type { components } from '../src/api/schema';
 
 test.describe.configure({ mode: 'parallel' });
@@ -300,9 +301,7 @@ test.describe('Notes touch tablet (1024x768) across Surface styles and themes', 
     ];
 
     for (const { surface, mode } of combinations) {
-      await setPreferences(context, origin, { surface, mode });
-      await page.reload();
-      await expect.poll(() => page.evaluate(() => document.documentElement.dataset.surface)).toBe(surface);
+      await setAppearanceInPage(page, { surface, mode });
       await expect(alphaRow).toBeVisible();
       const rowBox = await waitForBox(alphaRow);
       await touchSwipe(page, alphaRow, { startX: rowBox.x + rowBox.width - 40, dx: -100 });
@@ -324,6 +323,11 @@ test.describe('Notes touch tablet (1024x768) across Surface styles and themes', 
       await expectOpaqueBackground(alphaRow.locator('.swipeable-row-foreground'));
       await page.touchscreen.tap(betaBox.x + 60, betaBox.y + betaBox.height / 2);
       await expect(alphaRow.locator('.swipeable-row')).not.toHaveAttribute('data-swipe-open', /.*/);
+
+      // Select Beta Memo so Alpha Plan starts unselected on the next Surface × mode iteration.
+      await betaRow.locator('.notes-list-link').click();
+      await expect(alphaRow).not.toHaveAttribute('data-selected', 'true');
+      await expectAppearanceInPage(page, { surface, mode });
     }
   });
 });

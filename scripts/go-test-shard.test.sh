@@ -147,6 +147,170 @@ if "$script" --list --exclude /skipme ./pkg/ 1/2 >/dev/null 2>&1; then
     fail "accepted --exclude without --packages"
 fi
 
+# Duration-weighted bin-packing (--weights) balances slow tests across shards
+# longest-first while keeping every test in exactly one shard with zero drops
+# or duplicates.
+cat >"$scratch/pkg-weights.tsv" <<'TSV'
+# Test durations in seconds
+TestAlpha	100
+TestBravo	90
+TestCharlie	80
+TestDelta	70
+TestEcho	60
+TestAlphabet	50
+TestÉclair	40
+FuzzFoxtrot	30
+Example_golf	20
+TSV
+
+w_all=""
+for i in 1 2 3; do
+    slice_out=$("$script" --list --weights "$scratch/pkg-weights.tsv" ./pkg/ "$i/3" || true)
+    w_all+="$slice_out"$'\n'
+done
+w_sorted=$(printf '%s' "$w_all" | sed '/^$/d' | LC_ALL=C sort)
+[[ $w_sorted == "$want" ]] || fail "weighted 3 slices missed or duplicated tests: $(echo "$w_sorted" | tr '\n' ' ')"
+w_count=$(printf '%s' "$w_all" | sed '/^$/d' | wc -l | tr -d ' ')
+[[ $w_count == "9" ]] || fail "weighted 3 slices emitted $w_count entries, expected 9"
+
+# Expected LPT assignment across 3 shards for [100,90,80,70,60,50,40,30,20]:
+# shard 1: 100 + 50 + 40 = 190 (TestAlpha, TestAlphabet, TestÉclair)
+# shard 2:  90 + 60 + 30 = 180 (TestBravo, TestEcho, FuzzFoxtrot)
+# shard 3:  80 + 70 + 20 = 170 (TestCharlie, TestDelta, Example_golf)
+s1=$("$script" --list --weights "$scratch/pkg-weights.tsv" ./pkg/ 1/3 | LC_ALL=C sort || true)
+s2=$("$script" --list --weights "$scratch/pkg-weights.tsv" ./pkg/ 2/3 | LC_ALL=C sort || true)
+s3=$("$script" --list --weights "$scratch/pkg-weights.tsv" ./pkg/ 3/3 | LC_ALL=C sort || true)
+want_s1=$(printf '%s\n' TestAlpha TestAlphabet TestÉclair)
+want_s2=$(printf '%s\n' FuzzFoxtrot TestBravo TestEcho)
+want_s3=$(printf '%s\n' Example_golf TestCharlie TestDelta)
+[[ $s1 == "$want_s1" ]] || fail "weighted shard 1/3 got '$(echo "$s1" | tr '\n' ' ')', want '$(echo "$want_s1" | tr '\n' ' ')'"
+[[ $s2 == "$want_s2" ]] || fail "weighted shard 2/3 got '$(echo "$s2" | tr '\n' ' ')', want '$(echo "$want_s2" | tr '\n' ' ')'"
+[[ $s3 == "$want_s3" ]] || fail "weighted shard 3/3 got '$(echo "$s3" | tr '\n' ' ')', want '$(echo "$want_s3" | tr '\n' ' ')'"
+
+# Weighted slice executes only its assigned tests.
+w_ran=$("$script" --weights="$scratch/pkg-weights.tsv" ./pkg/ 1/3 -v 2>/dev/null | sed -n -E 's/^=== RUN +([^[:space:]/]+)$/\1/p' | LC_ALL=C sort -u)
+[[ $w_ran == "$want_s1" ]] || fail "weighted slice 1/3 ran '$(echo "$w_ran" | tr '\n' ' ')', want '$(echo "$want_s1" | tr '\n' ' ')'"
+
+# Empty weights file (all unmeasured) falls back deterministically to exact round-robin.
+printf '# comment only\n\n' >"$scratch/empty-weights.tsv"
+for i in 1 2 3; do
+    rr_out=$("$script" --list ./pkg/ "$i/3" | LC_ALL=C sort)
+    empty_w_out=$("$script" --list --weights "$scratch/empty-weights.tsv" ./pkg/ "$i/3" | LC_ALL=C sort)
+    [[ $empty_w_out == "$rr_out" ]] || fail "empty weights slice $i/3 diverged from round-robin"
+done
+
+# Partial weights file (mix of measured, unmeasured, and stale deleted test names):
+# every test still lands in exactly one shard and unmeasured tests start at the lightest shard.
+cat >"$scratch/partial-weights.tsv" <<'TSV'
+TestDeletedOld	999.5
+TestAlpha	100
+TestBravo	20
+TSV
+p_all=""
+for i in 1 2 3; do
+    p_slice=$("$script" --list --weights "$scratch/partial-weights.tsv" ./pkg/ "$i/3")
+    p_all+="$p_slice"$'\n'
+done
+p_sorted=$(printf '%s' "$p_all" | sed '/^$/d' | LC_ALL=C sort)
+[[ $p_sorted == "$want" ]] || fail "partial weights 3 slices missed or duplicated tests: $(echo "$p_sorted" | tr '\n' ' ')"
+p_count=$(printf '%s' "$p_all" | sed '/^$/d' | wc -l | tr -d ' ')
+[[ $p_count == "9" ]] || fail "partial weights 3 slices emitted $p_count entries, expected 9"
+# Shard 3 had load 0 after measured [TestAlpha=100 -> 1, TestBravo=20 -> 2],
+# so the first unmeasured test (Example_golf) lands in shard 3.
+p_s3=$("$script" --list --weights "$scratch/partial-weights.tsv" ./pkg/ 3/3)
+[[ $p_s3 == *"Example_golf"* ]] || fail "expected first unmeasured test Example_golf in lightest shard 3/3, got: $p_s3"
+
+# Equal weights tie-break deterministically by sorted name and spread evenly across shards.
+cat >"$scratch/equal-weights.tsv" <<'TSV'
+TestAlpha	10
+TestBravo	10
+TestCharlie	10
+TestDelta	10
+TSV
+eq1=$("$script" --list --weights "$scratch/equal-weights.tsv" ./pkg/ 1/2)
+eq2=$("$script" --list --weights "$scratch/equal-weights.tsv" ./pkg/ 2/2)
+eq_all=$(printf '%s\n%s\n' "$eq1" "$eq2" | sed '/^$/d' | LC_ALL=C sort)
+[[ $eq_all == "$want" ]] || fail "equal weights 2 slices missed or duplicated tests"
+[[ $eq1 == *"TestAlpha"* && $eq2 == *"TestBravo"* && $eq1 == *"TestCharlie"* && $eq2 == *"TestDelta"* ]] || \
+    fail "equal weights tie-breaking was not deterministic: s1=($eq1) s2=($eq2)"
+
+# Package-level weighted sharding breaks up round-robin hotspots (alpha=200 + charlie=190
+# would both land in RR slice 1/2, whereas LPT puts them in separate slices).
+cat >"$scratch/pkgs-weights.tsv" <<'TSV'
+example.test/shard/alpha	200
+example.test/shard/bravo	10
+example.test/shard/charlie	190
+example.test/shard/pkg	10
+TSV
+wp1=$("$script" --packages --list --exclude /skipme --weights "$scratch/pkgs-weights.tsv" 1/2 | LC_ALL=C sort)
+wp2=$("$script" --packages --list --exclude /skipme --weights "$scratch/pkgs-weights.tsv" 2/2 | LC_ALL=C sort)
+want_wp1=$(printf '%s\n' example.test/shard/alpha example.test/shard/pkg)
+want_wp2=$(printf '%s\n' example.test/shard/bravo example.test/shard/charlie)
+[[ $wp1 == "$want_wp1" ]] || fail "weighted package slice 1/2 got '$(echo "$wp1" | tr '\n' ' ')', want '$(echo "$want_wp1" | tr '\n' ' ')'"
+[[ $wp2 == "$want_wp2" ]] || fail "weighted package slice 2/2 got '$(echo "$wp2" | tr '\n' ' ')', want '$(echo "$want_wp2" | tr '\n' ' ')'"
+
+ran_wp1=$("$script" --packages --exclude /skipme --weights "$scratch/pkgs-weights.tsv" 1/2 -v 2>/dev/null | sed -n -E 's/^ok[[:space:]]+([^[:space:]]+).*/\1/p' | LC_ALL=C sort -u)
+[[ $ran_wp1 == "$want_wp1" ]] || fail "weighted package slice 1/2 ran '$(echo "$ran_wp1" | tr '\n' ' ')', want '$(echo "$want_wp1" | tr '\n' ' ')'"
+
+# --only-packages restricts package slicing to the requested subset (supporting
+# full import paths and relative ./pkg paths), preserves duration weighting and
+# partition completeness, and rejects unknown or excluded packages.
+only_all=""
+for i in 1 2; do
+    only_all+=$("$script" --packages --list --exclude /skipme --weights "$scratch/pkgs-weights.tsv" --only-packages "example.test/shard/alpha,./bravo,example.test/shard/charlie" "$i/2")$'\n'
+done
+only_sorted=$(printf '%s' "$only_all" | sed '/^$/d' | LC_ALL=C sort)
+want_only=$(printf '%s\n' example.test/shard/alpha example.test/shard/bravo example.test/shard/charlie)
+[[ $only_sorted == "$want_only" ]] || fail "--only-packages 2 slices listed '$(echo "$only_sorted" | tr '\n' ' ')', want '$(echo "$want_only" | tr '\n' ' ')'"
+only_s1=$("$script" --packages --list --exclude /skipme --weights "$scratch/pkgs-weights.tsv" --only-packages="example.test/shard/alpha,./bravo,example.test/shard/charlie" 1/2 | LC_ALL=C sort)
+only_s2=$("$script" --packages --list --exclude /skipme --weights "$scratch/pkgs-weights.tsv" --only-packages="example.test/shard/alpha,./bravo,example.test/shard/charlie" 2/2 | LC_ALL=C sort)
+# LPT for alpha(200), charlie(190), bravo(10) across 2 shards: shard 1 = [alpha], shard 2 = [bravo, charlie].
+[[ $only_s1 == "example.test/shard/alpha" ]] || fail "--only-packages weighted shard 1/2 got '$only_s1', want 'example.test/shard/alpha'"
+[[ $only_s2 == "$(printf '%s\n' example.test/shard/bravo example.test/shard/charlie)" ]] || fail "--only-packages weighted shard 2/2 got '$(echo "$only_s2" | tr '\n' ' ')'"
+
+ran_only=$("$script" --packages --exclude /skipme --weights "$scratch/pkgs-weights.tsv" --only-packages "example.test/shard/alpha,./pkg" 1/1 -v 2>/dev/null | sed -n -E 's/^ok[[:space:]]+([^[:space:]]+).*/\1/p' | LC_ALL=C sort -u)
+want_ran_only=$(printf '%s\n' example.test/shard/alpha example.test/shard/pkg)
+[[ $ran_only == "$want_ran_only" ]] || fail "--only-packages execution ran '$(echo "$ran_only" | tr '\n' ' ')', want '$(echo "$want_ran_only" | tr '\n' ' ')'"
+
+if "$script" --packages --list --exclude /skipme --only-packages "example.test/shard/doesnotexist" 1/1 >/dev/null 2>&1; then
+    fail "accepted unknown package in --only-packages"
+fi
+if "$script" --packages --list --exclude /skipme --only-packages "example.test/shard/skipme" 1/1 >/dev/null 2>&1; then
+    fail "accepted excluded package in --only-packages"
+fi
+if "$script" --list --only-packages "example.test/shard/pkg" ./pkg/ 1/1 >/dev/null 2>&1; then
+    fail "accepted --only-packages without --packages"
+fi
+if "$script" --packages --list --only-packages "example.test/shard/alpha;rm" 1/1 >/dev/null 2>&1; then
+    fail "accepted unsafe characters in --only-packages"
+fi
+
+# Invalid weights files are rejected loudly.
+if "$script" --list --weights "$scratch/does-not-exist.tsv" ./pkg/ 1/2 >/dev/null 2>&1; then
+    fail "accepted missing --weights file"
+fi
+for bad_case in \
+    $'TestAlpha\tnope' \
+    $'TestAlpha\t-1.5' \
+    $'TestAlpha\tNaN' \
+    $'TestAlpha\tinf' \
+    $'TestAlpha' \
+    $'TestAlpha\t10\textra' \
+    $'TestAlpha\t10\nTestAlpha\t20'; do
+    printf '%s\n' "$bad_case" >"$scratch/bad-weights.tsv"
+    if "$script" --list --weights "$scratch/bad-weights.tsv" ./pkg/ 1/2 >/dev/null 2>&1; then
+        fail "accepted invalid weights content: $(printf '%s' "$bad_case" | tr '\n' ';')"
+    fi
+done
+
+# Checked-in CI weights files parse cleanly with zero malformed or duplicate rows.
+for wfile in "$root/scripts/ci-weights/go-rest.tsv" "$root/scripts/ci-weights/go-app.tsv" "$root/scripts/ci-weights/go-drive.tsv"; do
+    [[ -f $wfile ]] || { fail "missing checked-in weights file: $wfile"; continue; }
+    if ! "$script" --list --weights "$wfile" ./pkg/ 1/2 >/dev/null 2>&1; then
+        fail "checked-in weights file failed validation: $wfile"
+    fi
+done
+
 if ((failures)); then
     printf '%d check(s) failed\n' "$failures" >&2
     exit 1

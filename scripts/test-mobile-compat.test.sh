@@ -762,12 +762,14 @@ test_maestro_and_ci_workflows_wire_e2e_flakes_and_fakes3() {
     [[ -f $e2e_wf ]] || fail "missing $e2e_wf"
     [[ -f $ci_wf ]] || fail "missing $ci_wf"
 
-    local e2e_body android_job ios_job flakes_job ci_mobile_job ci_native_job
+    local e2e_body android_job ios_job flakes_job ci_mobile_job ci_mobile_unit_job ci_mobile_int_job ci_native_job
     e2e_body=$(cat "$e2e_wf")
     android_job=$(extract_job_block "$e2e_wf" "maestro-android")
     ios_job=$(extract_job_block "$e2e_wf" "maestro-ios")
     flakes_job=$(extract_job_block "$e2e_wf" "report-flakes")
     ci_mobile_job=$(extract_job_block "$ci_wf" "mobile-checks")
+    ci_mobile_unit_job=$(extract_job_block "$ci_wf" "mobile-unit")
+    ci_mobile_int_job=$(extract_job_block "$ci_wf" "mobile-integration")
     ci_native_job=$(extract_job_block "$ci_wf" "mobile-native-tests")
 
     # mobile-e2e.yml triggers: nightly schedule, PR label mobile-e2e, manual dispatch, and workflow_call.
@@ -903,11 +905,783 @@ test_maestro_and_ci_workflows_wire_e2e_flakes_and_fakes3() {
     assert_contains "$status_body" '** BUILD FAILED **'
     rm -rf "$tmp_art" "$tmp_flake"
 
-    # ci.yml mobile-checks prebuilds outpost-fakes3 and exports OUTPOST_FAKES3_BIN,
-    # and mobile-native-tests stays aligned on macos-26 with mobile-release.yml.
-    assert_contains "$ci_mobile_job" "./cmd/outpost-fakes3"
-    assert_contains "$ci_mobile_job" "OUTPOST_FAKES3_BIN:"
+    # ci.yml build-binaries compiles outpost-fakes3 (via make build-binary) and
+    # shares it in the ci-binaries artifact; mobile-checks (static) and
+    # mobile-unit (sharded Jest) start at T=0 without waiting for build-binaries
+    # or installing Go, while mobile-integration consumes ci-binaries and
+    # exports all 5 OUTPOST_*_BIN vars without installing Go or compiling locally.
+    # mobile-native-tests stays aligned on macos-26 with mobile-release.yml.
+    local ci_build_job makefile_body mobile_pkg_body
+    ci_build_job=$(extract_job_block "$ci_wf" "build-binaries")
+    makefile_body=$(cat "$root/Makefile")
+    mobile_pkg_body=$(cat "$root/mobile/package.json")
+    assert_contains "$ci_build_job" "make build-binary"
+    assert_contains "$ci_build_job" "outpost-fakes3"
+    assert_contains "$ci_build_job" "name: ci-binaries"
+    assert_contains "$makefile_body" "./cmd/outpost-fakes3"
+    assert_contains "$mobile_pkg_body" "eslint --max-warnings 0 --concurrency auto ."
+
+    assert_contains "$ci_mobile_job" "needs: [plan]"
+    assert_not_contains "$ci_mobile_job" "needs: [plan, build-binaries]"
+    assert_not_contains "$ci_mobile_job" "actions/setup-go"
+    assert_contains "$ci_mobile_job" "make ci-mobile-static"
+
+    assert_contains "$ci_mobile_unit_job" "needs: [plan]"
+    assert_not_contains "$ci_mobile_unit_job" "needs: [plan, build-binaries]"
+    assert_not_contains "$ci_mobile_unit_job" "actions/setup-go"
+    assert_contains "$ci_mobile_unit_job" "name: mobile-unit (\${{ matrix.slice }}/\${{ needs.plan.outputs.mobile_unit_shards }})"
+    assert_contains "$ci_mobile_unit_job" "slice: \${{ fromJSON(needs.plan.outputs.mobile_unit_matrix) }}"
+    assert_contains "$ci_mobile_unit_job" "make ci-mobile-unit SHARD=\${{ matrix.slice }}/\${{ needs.plan.outputs.mobile_unit_shards }}"
+
+    assert_contains "$ci_mobile_int_job" "needs: [plan, build-binaries]"
+    assert_contains "$ci_mobile_int_job" "name: ci-binaries"
+    assert_contains "$ci_mobile_int_job" "OUTPOST_BIN:"
+    assert_contains "$ci_mobile_int_job" "OUTPOST_FAKEMAIL_BIN:"
+    assert_contains "$ci_mobile_int_job" "OUTPOST_PUSH_RELAY_BIN:"
+    assert_contains "$ci_mobile_int_job" "OUTPOST_FAKEPUSH_BIN:"
+    assert_contains "$ci_mobile_int_job" "OUTPOST_FAKES3_BIN:"
+    assert_contains "$ci_mobile_int_job" "npm --prefix mobile run test:integration"
+    assert_not_contains "$ci_mobile_int_job" "actions/setup-go"
+    assert_not_contains "$ci_mobile_int_job" "go build"
     assert_contains "$ci_native_job" "runs-on: macos-26"
+}
+
+test_ci_build_binaries_artifact_and_prebuilt_targets() {
+    local ci_wf="$root/.github/workflows/ci.yml"
+    local mf="$root/Makefile"
+    [[ -f $ci_wf ]] || fail "missing $ci_wf"
+    [[ -f $mf ]] || fail "missing $mf"
+
+    local build_job contract_scripts_job contract_web_job contract_job e2e_job all_contract_job report_flakes_job
+    build_job=$(extract_job_block "$ci_wf" "build-binaries")
+    contract_scripts_job=$(extract_job_block "$ci_wf" "contract-scripts")
+    contract_web_job=$(extract_job_block "$ci_wf" "contract-web")
+    contract_job=$(extract_job_block "$ci_wf" "contract-checks")
+    e2e_job=$(extract_job_block "$ci_wf" "e2e")
+    all_contract_job=$(extract_job_block "$ci_wf" "all-contract")
+    report_flakes_job=$(extract_job_block "$ci_wf" "report-main-flakes")
+
+    # build-binaries compiles web/build + all 5 Go binaries once and uploads ci-binaries.tar.
+    assert_contains "$build_job" "make build-binary"
+    assert_contains "$build_job" "verify-prebuilt-binaries"
+    assert_contains "$build_job" "verify-prebuilt-web"
+    assert_contains "$build_job" "ci-binaries.tar"
+    assert_contains "$build_job" "web/build"
+    assert_contains "$build_job" "actions/upload-artifact@v7"
+    assert_contains "$build_job" "name: ci-binaries"
+
+    # e2e consumes ci-binaries with OUTPOST_PREBUILT and skips actions/setup-go.
+    assert_contains "$e2e_job" "needs: [plan, build-binaries]"
+    assert_contains "$e2e_job" "actions/download-artifact@v8"
+    assert_contains "$e2e_job" "name: ci-binaries"
+    assert_contains "$e2e_job" "OUTPOST_PREBUILT: 1"
+    assert_contains "$e2e_job" "E2E_SPECS: \${{ needs.plan.outputs.e2e_specs }}"
+    assert_contains "$e2e_job" "TOTAL_SHARDS: \${{ needs.plan.outputs.e2e_shards }}"
+    assert_not_contains "$e2e_job" "actions/setup-go"
+
+    # contract-scripts starts right after plan with full history/tags for oasdiff and skips Node/npm.
+    # It disables setup-go caching so finishing first never populates the shared Go cache with 3 modules.
+    assert_contains "$contract_scripts_job" "needs: [plan]"
+    assert_not_contains "$contract_scripts_job" "needs: [plan, build-binaries]"
+    assert_contains "$contract_scripts_job" "fetch-depth: 0"
+    assert_contains "$contract_scripts_job" "fetch-tags: true"
+    assert_contains "$contract_scripts_job" "actions/setup-go@v6"
+    assert_contains "$contract_scripts_job" "cache: false"
+    assert_contains "$contract_scripts_job" "make ci-contract-scripts"
+    assert_contains "$contract_scripts_job" "make oasdiff BASE=\"\$base\""
+    assert_not_contains "$contract_scripts_job" "actions/setup-node"
+
+    # contract-web starts right after plan for OpenAPI client check, web typecheck, and Vitest without Go.
+    assert_contains "$contract_web_job" "needs: [plan]"
+    assert_not_contains "$contract_web_job" "needs: [plan, build-binaries]"
+    assert_not_contains "$contract_web_job" "actions/setup-go"
+    assert_contains "$contract_web_job" "actions/setup-node@v6"
+    assert_contains "$contract_web_job" "npm --prefix web ci"
+    assert_contains "$contract_web_job" "make ci-contract-web"
+
+    # contract-checks consumes ci-binaries and runs only prebuilt-artifact checks.
+    assert_contains "$contract_job" "needs: [plan, build-binaries]"
+    assert_contains "$contract_job" "actions/download-artifact@v8"
+    assert_contains "$contract_job" "name: ci-binaries"
+    assert_contains "$contract_job" "make ci-contract-artifacts OUTPOST_PREBUILT=1"
+    assert_not_contains "$contract_job" "make ci-contract-checks"
+    assert_not_contains "$contract_job" "make oasdiff"
+
+    # all-contract validates every split job strictly against plan outputs and stays fork-PR safe.
+    assert_contains "$all_contract_job" "if: \${{ always() }}"
+    assert_contains "$all_contract_job" "actions: read"
+    assert_not_contains "$all_contract_job" ": write"
+    assert_contains "$all_contract_job" "needs: [plan, build-binaries, contract-scripts, contract-web, contract-checks, mobile-checks, mobile-unit, mobile-integration, mobile-native-tests, drive-checks, drive-macos-checks, e2e]"
+    assert_contains "$all_contract_job" "EXPECTED: \${{ needs.plan.outputs.expected_contract_jobs }}"
+
+    # Extract PATTERN from all-contract and verify the regex matches
+    # the exact 21 full-suite job display names and rejects non-contract jobs.
+    local contract_pattern
+    contract_pattern=$(printf '%s\n' "$all_contract_job" | sed -nE "s/^[[:space:]]*PATTERN:[[:space:]]*'(.*)'[[:space:]]*$/\1/p")
+    [[ -n $contract_pattern ]] || fail "could not extract PATTERN from all-contract"
+    python3 -I - "$contract_pattern" <<'PY' || fail "all-contract PATTERN regex verification failed"
+import re, sys
+
+pattern = re.compile(sys.argv[1])
+
+must_match = [
+    "build-binaries",
+    "contract-scripts",
+    "contract-web",
+    "contract-checks",
+    "mobile-checks",
+    "mobile-unit (1/2)",
+    "mobile-unit (2/2)",
+    "mobile-integration",
+    "mobile-native-tests",
+    "drive-checks",
+    "drive-macos-checks",
+    *[f"e2e ({i}/10)" for i in range(1, 11)],
+    "e2e (1/3)",
+]
+must_not_match = [
+    "plan",
+    "all-contract",
+    "all-go",
+    "go-vet",
+    "go-app (1/4)",
+    "go-drive (1/2)",
+    "go-rest (1/4)",
+    "report-main-flakes",
+    "mobile-unit",
+    "contract-checks-extra",
+]
+
+for name in must_match:
+    assert pattern.search(name), f"PATTERN {sys.argv[1]!r} failed to match required job {name!r}"
+for name in must_not_match:
+    assert not pattern.search(name), f"PATTERN {sys.argv[1]!r} unexpectedly matched {name!r}"
+PY
+
+    # report-main-flakes tracks plan and build-binaries and passes dynamic
+    # --expect-shards e2e=${EXPECTED_E2E_SHARDS} only when e2e was not skipped.
+    assert_contains "$report_flakes_job" "needs: [plan, build-binaries, e2e]"
+    assert_contains "$report_flakes_job" "PLAN_RESULT: \${{ needs.plan.result }}"
+    assert_contains "$report_flakes_job" "BUILD_BINARIES_RESULT: \${{ needs.build-binaries.result }}"
+    assert_contains "$report_flakes_job" "EXPECTED_E2E_SHARDS: \${{ needs.plan.outputs.expected_e2e_shards }}"
+    assert_contains "$report_flakes_job" "--job-result \"plan=\${PLAN_RESULT}\""
+    assert_contains "$report_flakes_job" "--job-result \"build-binaries=\${BUILD_BINARIES_RESULT}\""
+    assert_contains "$report_flakes_job" "--expect-shards \"e2e=\${EXPECTED_E2E_SHARDS}\""
+
+    local flake_art flake_bin flake_out
+    flake_art="$scratch/report-flakes-empty"
+    flake_bin="$scratch/report-flakes-gh-bin"
+    mkdir -p "$flake_art" "$flake_bin"
+    cat >"$flake_bin/gh" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+if [[ ${1:-} == issue && ${2:-} == list ]]; then
+    printf '[]\n'
+    exit 0
+fi
+printf 'unexpected gh call in report-flakes dry-run: %s\n' "$*" >&2
+exit 1
+EOF
+    chmod +x "$flake_bin/gh"
+
+    flake_out=$(
+        PATH="$flake_bin:$PATH" \
+        env -u GITHUB_REPOSITORY -u GITHUB_RUN_ID -u GITHUB_SHA -u GITHUB_SERVER_URL -u GH_TOKEN -u GITHUB_TOKEN \
+            "$root/scripts/report-flakes" \
+            --dry-run \
+            --artifacts-dir "$flake_art" \
+            --repo "tumbleweedlabs/outpost" \
+            --run-id "999999" \
+            --sha "0123456789abcdef" \
+            --job-result "build-binaries=failure" \
+            --job-result "e2e=skipped" 2>&1
+    )
+    assert_contains "$flake_out" "Flaky test: infra/build-binaries"
+    assert_not_contains "$flake_out" "infra/e2e/"
+
+    flake_out=$(
+        PATH="$flake_bin:$PATH" \
+        env -u GITHUB_REPOSITORY -u GITHUB_RUN_ID -u GITHUB_SHA -u GITHUB_SERVER_URL -u GH_TOKEN -u GITHUB_TOKEN \
+            "$root/scripts/report-flakes" \
+            --dry-run \
+            --artifacts-dir "$flake_art" \
+            --repo "tumbleweedlabs/outpost" \
+            --run-id "999999" \
+            --sha "0123456789abcdef" \
+            --job-result "build-binaries=success" \
+            --job-result "e2e=success" \
+            --expect-shards "e2e=10" 2>&1
+    )
+    assert_contains "$flake_out" "Flaky test: infra/e2e/1/10"
+    assert_not_contains "$flake_out" "infra/build-binaries"
+
+    # Scrub MAKEFLAGS/MFLAGS/MAKEOVERRIDES/OUTPOST_PREBUILT so running this test
+    # under `make ci-contract-checks OUTPOST_PREBUILT=1` cannot leak parent flags
+    # into sub-make assertions.
+    clean_make() {
+        env -u MAKEFLAGS -u MFLAGS -u MAKEOVERRIDES -u OUTPOST_PREBUILT make "$@"
+    }
+
+    # Makefile default mode (no OUTPOST_PREBUILT) always builds from source.
+    local dry_e2e dry_smoke dry_contract dry_openapi dry_config
+    dry_e2e=$(clean_make -f "$mf" -n ci-e2e SHARD=1/10)
+    assert_contains "$dry_e2e" "npm --prefix web run build"
+    assert_contains "$dry_e2e" "go build -tags webui -o outpost ./cmd/outpost"
+
+    dry_smoke=$(clean_make -f "$mf" -n test-smoke)
+    assert_contains "$dry_smoke" "npm --prefix web run build"
+    assert_contains "$dry_smoke" "go build -tags webui -o outpost ./cmd/outpost"
+
+    dry_contract=$(clean_make -f "$mf" -n ci-contract-checks)
+    assert_contains "$dry_contract" "go run ./cmd/outpost openapi dump"
+    assert_contains "$dry_contract" "go run ./cmd/outpost config docs"
+    assert_contains "$dry_contract" "npm --prefix web run build"
+    assert_contains "$dry_contract" "go build -tags webui -o outpost ./cmd/outpost"
+
+    # Makefile prebuilt mode (OUTPOST_PREBUILT=1) skips Vite and Go builds and uses ./outpost.
+    dry_e2e=$(env -u MAKEFLAGS -u MFLAGS -u MAKEOVERRIDES OUTPOST_PREBUILT=1 make -f "$mf" -n ci-e2e SHARD=1/10)
+    assert_not_contains "$dry_e2e" "npm --prefix web run build"
+    assert_not_contains "$dry_e2e" "go build"
+    assert_contains "$dry_e2e" "scripts/e2e-shard --weights scripts/ci-weights/e2e.tsv 1/10"
+
+    local dry_e2e_all
+    dry_e2e_all=$(clean_make -f "$mf" -n ci-e2e OUTPOST_PREBUILT=1)
+    assert_not_contains "$dry_e2e_all" "scripts/e2e-shard"
+    assert_contains "$dry_e2e_all" "npm --prefix web run test:e2e"
+
+    dry_smoke=$(clean_make -f "$mf" -n test-smoke OUTPOST_PREBUILT=1)
+    assert_not_contains "$dry_smoke" "npm --prefix web run build"
+    assert_not_contains "$dry_smoke" "go build"
+
+    dry_contract=$(clean_make -f "$mf" -n ci-contract-checks OUTPOST_PREBUILT=1)
+    assert_not_contains "$dry_contract" "npm --prefix web run build"
+    assert_not_contains "$dry_contract" "go build"
+    assert_not_contains "$dry_contract" "go run ./cmd/outpost openapi dump"
+    assert_not_contains "$dry_contract" "go run ./cmd/outpost config docs"
+    assert_contains "$dry_contract" "./outpost openapi dump"
+    assert_contains "$dry_contract" "./outpost config docs"
+
+    dry_openapi=$(clean_make -f "$mf" -n check-openapi OUTPOST_PREBUILT=1)
+    assert_contains "$dry_openapi" "./outpost openapi dump"
+    assert_not_contains "$dry_openapi" "go run ./cmd/outpost "
+
+    dry_config=$(clean_make -f "$mf" -n check-config-docs OUTPOST_PREBUILT=1)
+    assert_contains "$dry_config" "./outpost config docs"
+    assert_not_contains "$dry_config" "go run ./cmd/outpost "
+
+    # Split contract and mobile Makefile targets keep local aggregate targets intact.
+    local dry_scripts dry_web dry_artifacts dry_artifacts_prebuilt dry_mob_static dry_mob_unit dry_mob_unit_shard dry_mob_all
+    dry_scripts=$(clean_make -f "$mf" -n ci-contract-scripts)
+    assert_contains "$dry_scripts" "scripts/go-test-shard.test.sh"
+    assert_contains "$dry_scripts" "scripts/e2e-shard.test.sh"
+    assert_not_contains "$dry_scripts" "scripts/ci-docs-only.test.sh"
+    assert_contains "$dry_scripts" "scripts/ci-plan.test.sh"
+    assert_contains "$dry_scripts" "scripts/test-mobile-compat.test.sh"
+    assert_contains "$dry_scripts" "scripts/pre-pr.test.sh"
+    assert_not_contains "$dry_scripts" "npm --prefix web test"
+
+    # Go duration-weighted sharding, tighter 15m default timeout (overridable
+    # for nightly), warm go-vet cache, and all-go EXPECTED/PATTERN sync.
+    local dry_go_rest dry_go_app dry_go_drive dry_go_app_nightly
+    dry_go_rest=$(clean_make -f "$mf" -n ci-go-rest SHARD=1/4)
+    assert_contains "$dry_go_rest" "--weights scripts/ci-weights/go-rest.tsv"
+    assert_contains "$dry_go_rest" "-timeout=15m"
+
+    dry_go_app=$(clean_make -f "$mf" -n ci-go-app SHARD=1/4)
+    assert_contains "$dry_go_app" "--weights scripts/ci-weights/go-app.tsv"
+    assert_contains "$dry_go_app" "-timeout=15m"
+
+    dry_go_drive=$(clean_make -f "$mf" -n ci-go-drive SHARD=1/2)
+    assert_contains "$dry_go_drive" "--weights scripts/ci-weights/go-drive.tsv"
+    assert_contains "$dry_go_drive" "-timeout=15m"
+
+    dry_go_app_nightly=$(clean_make -f "$mf" -n ci-go-app SHARD=1/4 GO_TEST_TIMEOUT=30m)
+    assert_contains "$dry_go_app_nightly" "-timeout=30m"
+
+    local go_vet_job go_app_job go_drive_job go_rest_job all_go_job nightly_wf nightly_body
+    go_vet_job=$(extract_job_block "$ci_wf" "go-vet")
+    go_app_job=$(extract_job_block "$ci_wf" "go-app")
+    go_drive_job=$(extract_job_block "$ci_wf" "go-drive")
+    go_rest_job=$(extract_job_block "$ci_wf" "go-rest")
+    all_go_job=$(extract_job_block "$ci_wf" "all-go")
+    nightly_wf="$root/.github/workflows/nightly-flake.yml"
+    nightly_body=$(cat "$nightly_wf")
+
+    assert_contains "$go_vet_job" "cache: false"
+    assert_contains "$go_vet_job" "actions/cache/restore@v6"
+    assert_contains "$go_vet_job" "actions/cache/save@v6"
+    assert_contains "$go_vet_job" "github.ref == 'refs/heads/main'"
+    assert_contains "$go_vet_job" "cache-hit != 'true'"
+    assert_contains "$go_vet_job" "go-vet-build-"
+    assert_contains "$go_vet_job" "GOCACHE:"
+    assert_contains "$go_vet_job" "make ci-go-vet"
+
+    assert_contains "$go_app_job" "timeout-minutes: 25"
+    assert_contains "$go_drive_job" "timeout-minutes: 25"
+    assert_contains "$go_rest_job" "timeout-minutes: 25"
+
+    assert_contains "$all_go_job" "needs: [plan, go-vet, go-app, go-drive, go-rest]"
+    assert_contains "$all_go_job" "EXPECTED: \${{ needs.plan.outputs.expected_go_jobs }}"
+
+    local go_pattern
+    go_pattern=$(printf '%s\n' "$all_go_job" | sed -nE "s/^[[:space:]]*PATTERN:[[:space:]]*'(.*)'[[:space:]]*$/\1/p")
+    [[ -n $go_pattern ]] || fail "could not extract PATTERN from all-go"
+    python3 -I - "$go_pattern" <<'PY' || fail "all-go PATTERN regex verification failed"
+import re, sys
+
+pattern = re.compile(sys.argv[1])
+
+must_match = [
+    "go-vet",
+    *[f"go-app ({i}/4)" for i in range(1, 5)],
+    *[f"go-drive ({i}/2)" for i in range(1, 3)],
+    *[f"go-rest ({i}/4)" for i in range(1, 5)],
+    "go-rest (1/1)",
+]
+must_not_match = [
+    "plan",
+    "all-go",
+    "all-contract",
+    "build-binaries",
+    "e2e (1/10)",
+    "report-main-flakes",
+]
+
+for name in must_match:
+    assert pattern.search(name), f"PATTERN {sys.argv[1]!r} failed to match required job {name!r}"
+for name in must_not_match:
+    assert not pattern.search(name), f"PATTERN {sys.argv[1]!r} unexpectedly matched {name!r}"
+PY
+
+    assert_contains "$nightly_body" "GO_TEST_TIMEOUT=30m"
+    assert_contains "$nightly_body" "scripts/e2e-shard --weights scripts/ci-weights/e2e.tsv"
+
+    dry_web=$(clean_make -f "$mf" -n ci-contract-web)
+    assert_contains "$dry_web" "npm --prefix web run check:api"
+    assert_contains "$dry_web" "npm --prefix web run typecheck"
+    assert_contains "$dry_web" "npm --prefix web test"
+    assert_not_contains "$dry_web" "go build"
+
+    dry_artifacts=$(clean_make -f "$mf" -n ci-contract-artifacts)
+    assert_contains "$dry_artifacts" "npm --prefix web run build"
+    assert_contains "$dry_artifacts" "go build -tags webui -o outpost ./cmd/outpost"
+    assert_contains "$dry_artifacts" "go run ./cmd/outpost openapi dump"
+    assert_contains "$dry_artifacts" "go run ./cmd/outpost config docs"
+    assert_contains "$dry_artifacts" "npm --prefix web run check:bundle"
+    assert_contains "$dry_artifacts" "go run ./cmd/outpost-notices check"
+
+    dry_artifacts_prebuilt=$(clean_make -f "$mf" -n ci-contract-artifacts OUTPOST_PREBUILT=1)
+    assert_not_contains "$dry_artifacts_prebuilt" "npm --prefix web run build"
+    assert_not_contains "$dry_artifacts_prebuilt" "go build"
+    assert_not_contains "$dry_artifacts_prebuilt" "go run ./cmd/outpost openapi dump"
+    assert_not_contains "$dry_artifacts_prebuilt" "go run ./cmd/outpost config docs"
+    assert_contains "$dry_artifacts_prebuilt" "./outpost openapi dump"
+    assert_contains "$dry_artifacts_prebuilt" "./outpost config docs"
+    assert_contains "$dry_artifacts_prebuilt" "npm --prefix web run check:bundle"
+    assert_contains "$dry_artifacts_prebuilt" "go run ./cmd/outpost-notices check"
+    assert_not_contains "$dry_artifacts_prebuilt" "npm --prefix web test"
+
+    dry_mob_static=$(clean_make -f "$mf" -n ci-mobile-static)
+    assert_contains "$dry_mob_static" "scripts/check-node-version"
+    assert_contains "$dry_mob_static" "npm --prefix mobile run tokens:check"
+    assert_contains "$dry_mob_static" "npm --prefix mobile run check:manifest"
+    assert_contains "$dry_mob_static" "npm --prefix mobile run typecheck"
+    assert_contains "$dry_mob_static" "npm --prefix mobile run lint"
+    assert_not_contains "$dry_mob_static" "npm --prefix mobile test"
+
+    dry_mob_unit=$(clean_make -f "$mf" -n ci-mobile-unit)
+    assert_contains "$dry_mob_unit" "npm --prefix mobile test"
+    assert_not_contains "$dry_mob_unit" "--shard="
+
+    dry_mob_unit_shard=$(clean_make -f "$mf" -n ci-mobile-unit SHARD=1/2)
+    assert_contains "$dry_mob_unit_shard" "npm --prefix mobile test -- --shard=1/2"
+
+    dry_mob_all=$(clean_make -f "$mf" -n ci-mobile-checks)
+    assert_contains "$dry_mob_all" "npm --prefix mobile run typecheck"
+    assert_contains "$dry_mob_all" "npm --prefix mobile run lint"
+    assert_contains "$dry_mob_all" "npm --prefix mobile test"
+
+    # Fail-closed verification targets reject missing/non-executable binaries and missing .vite manifests,
+    # and accept a tar-extracted artifact with preserved +x bits and web/build/.vite metadata.
+    local tmp_dir extracted_dir status
+    tmp_dir="$scratch/prebuilt-check"
+    extracted_dir="$scratch/prebuilt-extracted"
+    mkdir -p "$tmp_dir" "$extracted_dir"
+    status=0
+    clean_make -f "$mf" -C "$tmp_dir" verify-prebuilt-binaries >/dev/null 2>&1 || status=$?
+    ((status != 0)) || fail "verify-prebuilt-binaries should fail when binaries are missing"
+
+    local bin
+    for bin in outpost outpost-fakemail outpost-push-relay outpost-fakepush outpost-fakes3; do
+        printf '#!/usr/bin/env bash\nexit 0\n' >"$tmp_dir/$bin"
+    done
+    status=0
+    clean_make -f "$mf" -C "$tmp_dir" verify-prebuilt-binaries >/dev/null 2>&1 || status=$?
+    ((status != 0)) || fail "verify-prebuilt-binaries should fail when binaries lack +x"
+
+    for bin in outpost outpost-fakemail outpost-push-relay outpost-fakepush outpost-fakes3; do
+        chmod +x "$tmp_dir/$bin"
+    done
+    clean_make -f "$mf" -C "$tmp_dir" verify-prebuilt-binaries >/dev/null
+
+    status=0
+    clean_make -f "$mf" -C "$tmp_dir" verify-prebuilt-web >/dev/null 2>&1 || status=$?
+    ((status != 0)) || fail "verify-prebuilt-web should fail when web/build/.vite is missing"
+
+    mkdir -p "$tmp_dir/web/build/.vite"
+    printf '{}\n' >"$tmp_dir/web/build/.vite/manifest.json"
+    status=0
+    clean_make -f "$mf" -C "$tmp_dir" verify-prebuilt-web >/dev/null 2>&1 || status=$?
+    ((status != 0)) || fail "verify-prebuilt-web should fail when bundle-modules.json is missing"
+
+    printf '{"chunks":{},"modules":{}}\n' >"$tmp_dir/web/build/.vite/bundle-modules.json"
+    clean_make -f "$mf" -C "$tmp_dir" verify-prebuilt-web >/dev/null
+
+    # Tar round-trip preserves executable bits and hidden web/build/.vite files.
+    tar -C "$tmp_dir" -cf "$scratch/ci-binaries.tar" \
+        outpost outpost-fakemail outpost-push-relay outpost-fakepush outpost-fakes3 web/build
+    tar -C "$extracted_dir" -xf "$scratch/ci-binaries.tar"
+    clean_make -f "$mf" -C "$extracted_dir" verify-prebuilt-binaries verify-prebuilt-web >/dev/null
+
+    rm -f "$tmp_dir/outpost"
+    status=0
+    clean_make -f "$mf" -C "$tmp_dir" check-openapi OUTPOST_PREBUILT=1 >/dev/null 2>&1 || status=$?
+    ((status != 0)) || fail "check-openapi OUTPOST_PREBUILT=1 should fail when ./outpost is missing"
+    status=0
+    clean_make -f "$mf" -C "$tmp_dir" check-config-docs OUTPOST_PREBUILT=1 >/dev/null 2>&1 || status=$?
+    ((status != 0)) || fail "check-config-docs OUTPOST_PREBUILT=1 should fail when ./outpost is missing"
+}
+
+extract_step_run_script() {
+    local wf=$1 step_name=$2
+    awk -v step="$step_name" '
+        $0 ~ "^[[:space:]]*-[[:space:]]*name:[[:space:]]*" step "[[:space:]]*$" { found=1; next }
+        found && /^[[:space:]]*run:[[:space:]]*\|[[:space:]]*$/ { in_run=1; next }
+        in_run {
+            if ($0 ~ /^[[:space:]]*$/) { print ""; next }
+            match($0, /^[[:space:]]*/)
+            if (indent == 0) { indent = RLENGTH }
+            if (RLENGTH < indent) { exit }
+            print substr($0, indent + 1)
+        }
+    ' "$wf"
+}
+
+test_ci_plan_shadow_selection_and_gates() {
+    local ci_wf="$root/.github/workflows/ci.yml"
+    local dev_doc="$root/docs/development.md"
+    [[ -f $ci_wf ]] || fail "missing $ci_wf"
+    [[ -f $dev_doc ]] || fail "missing $dev_doc"
+
+    # docs/development.md self-test list includes make test-ci-plan and make test-e2e-shard.
+    local dev_body
+    dev_body=$(cat "$dev_doc")
+    assert_contains "$dev_body" "make test-ci-plan"
+    assert_contains "$dev_body" "make test-e2e-shard"
+    assert_not_contains "$dev_body" "make test-ci-docs-only"
+
+    # Each main push gets its own concurrency group keyed by github.sha so a
+    # later docs-only push cannot cancel a queued code push behind an active run.
+    local ci_body
+    ci_body=$(cat "$ci_wf")
+    assert_contains "$ci_body" "group: ci-\${{ github.ref == 'refs/heads/main' && github.sha || github.ref }}"
+    assert_contains "$ci_body" "cancel-in-progress: \${{ github.ref != 'refs/heads/main' }}"
+
+    # Verify the plan job wiring, shadow default, and read-only fork-PR safety.
+    local plan_job
+    plan_job=$(extract_job_block "$ci_wf" "plan")
+    assert_contains "$plan_job" "runs-on: ubuntu-latest"
+    assert_contains "$plan_job" "timeout-minutes: 5"
+    assert_contains "$plan_job" "fetch-depth: 0"
+    assert_contains "$plan_job" "docs_only: \${{ steps.plan.outputs.docs_only }}"
+    assert_contains "$plan_job" "expected_go_jobs: \${{ steps.plan.outputs.expected_go_jobs }}"
+    assert_contains "$plan_job" "expected_contract_jobs: \${{ steps.plan.outputs.expected_contract_jobs }}"
+    assert_contains "$plan_job" "expected_e2e_shards: \${{ steps.plan.outputs.expected_e2e_shards }}"
+    assert_contains "$plan_job" "shadow_mode_active: \${{ steps.plan.outputs.shadow_mode_active }}"
+    assert_contains "$plan_job" "shadow_would_skip_jobs: \${{ steps.plan.outputs.shadow_would_skip_jobs }}"
+    assert_contains "$plan_job" "BEFORE_SHA: \${{ github.event.before }}"
+    assert_contains "$plan_job" "CI_PR_SELECTION_MODE: \${{ vars.CI_PR_SELECTION_MODE || 'shadow' }}"
+    assert_contains "$plan_job" "scripts/ci-plan"
+    assert_contains "$plan_job" "--shadow-plan-out"
+    assert_contains "$plan_job" "name: ci-shadow-plan"
+    assert_not_contains "$plan_job" ": write"
+
+    # Verify all-go and all-contract `needs:` lists (excluding `plan`) stay
+    # strictly in sync with their `JOB_CHECKS:` entries in both directions.
+    local agg_job agg_block
+    for agg_job in all-go all-contract; do
+        agg_block=$(extract_job_block "$ci_wf" "$agg_job")
+        python3 -I - "$agg_job" "$agg_block" <<'PY' || fail "$agg_job needs/JOB_CHECKS sync check failed"
+import re, sys
+
+job_name, block = sys.argv[1], sys.argv[2]
+needs_m = re.search(r"^\s*needs:\s*\[([^\]]+)\]\s*$", block, re.MULTILINE)
+assert needs_m, f"{job_name}: missing needs list"
+needs_jobs = [item.strip() for item in needs_m.group(1).split(",") if item.strip()]
+assert "plan" in needs_jobs, f"{job_name}: needs must include plan"
+expected_suite_jobs = [j for j in needs_jobs if j != "plan"]
+
+# Extract the YAML folded block for JOB_CHECKS: >-
+lines = block.splitlines()
+jc_lines = []
+in_jc = False
+jc_indent = 0
+for line in lines:
+    if not in_jc:
+        m = re.match(r"^(\s*)JOB_CHECKS:\s*>-?\s*$", line)
+        if m:
+            in_jc = True
+            jc_indent = len(m.group(1))
+        continue
+    if line.strip() == "":
+        continue
+    cur_indent = len(line) - len(line.lstrip(" "))
+    if cur_indent <= jc_indent:
+        break
+    jc_lines.append(line.strip())
+
+assert jc_lines, f"{job_name}: missing JOB_CHECKS entries"
+found_jobs = []
+for entry in jc_lines:
+    m = re.fullmatch(
+        r"([A-Za-z0-9_-]+):\$\{\{\s*needs\.plan\.outputs\.run_([a-z0-9_]+)\s*\}\}:\$\{\{\s*needs\.([A-Za-z0-9_-]+)\.result\s*\}\}",
+        entry,
+    )
+    assert m, f"{job_name}: unexpected JOB_CHECKS entry {entry!r}"
+    j_id, run_key, res_job = m.groups()
+    assert j_id == res_job, f"{job_name}: mismatched job id {j_id!r} vs {res_job!r}"
+    assert run_key == j_id.replace("-", "_"), f"{job_name}: run_{run_key} does not match {j_id}"
+    found_jobs.append(j_id)
+
+assert len(found_jobs) == len(set(found_jobs)), f"{job_name}: duplicate jobs in JOB_CHECKS"
+assert found_jobs == expected_suite_jobs, (
+    f"{job_name}: JOB_CHECKS jobs {found_jobs} != needs minus plan {expected_suite_jobs}"
+)
+PY
+    done
+
+    # Every heavy job must depend on plan and gate on its own run_<job> == 'true'.
+    local job job_key job_block
+    for job in \
+        go-vet go-app go-drive go-rest \
+        build-binaries contract-scripts contract-web contract-checks \
+        e2e \
+        mobile-checks mobile-unit mobile-integration mobile-native-tests \
+        drive-checks drive-macos-checks; do
+        job_key=${job//-/_}
+        job_block=$(extract_job_block "$ci_wf" "$job")
+        [[ -n $job_block ]] || fail "missing job '$job' in $ci_wf"
+        assert_contains "$job_block" "plan"
+        assert_contains "$job_block" "if: \${{ needs.plan.outputs.run_${job_key} == 'true' }}"
+    done
+
+    # report-main-flakes skips on docs-only pushes to main, but still reports if plan fails on main.
+    local report_flakes_job
+    report_flakes_job=$(extract_job_block "$ci_wf" "report-main-flakes")
+    assert_contains "$report_flakes_job" "!(needs.plan.result == 'success' && needs.plan.outputs.docs_only == 'true')"
+
+    local flake_art flake_bin flake_out
+    flake_art="$scratch/report-flakes-plan-fail"
+    flake_bin="$scratch/report-flakes-plan-gh-bin"
+    mkdir -p "$flake_art" "$flake_bin"
+    cat >"$flake_bin/gh" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+if [[ ${1:-} == issue && ${2:-} == list ]]; then
+    printf '[]\n'
+    exit 0
+fi
+printf 'unexpected gh call in report-flakes dry-run: %s\n' "$*" >&2
+exit 1
+EOF
+    chmod +x "$flake_bin/gh"
+
+    flake_out=$(
+        PATH="$flake_bin:$PATH" \
+        env -u GITHUB_REPOSITORY -u GITHUB_RUN_ID -u GITHUB_SHA -u GITHUB_SERVER_URL -u GH_TOKEN -u GITHUB_TOKEN \
+            "$root/scripts/report-flakes" \
+            --dry-run \
+            --artifacts-dir "$flake_art" \
+            --repo "tumbleweedlabs/outpost" \
+            --run-id "999998" \
+            --sha "0123456789abcdef" \
+            --job-result "plan=failure" \
+            --job-result "build-binaries=skipped" \
+            --job-result "e2e=skipped" 2>&1
+    )
+    assert_contains "$flake_out" "Flaky test: infra/plan"
+    assert_not_contains "$flake_out" "infra/e2e/"
+
+    # Extract and directly execute the real all-go and all-contract shell gates
+    # against a stand-in `gh` CLI across docs-only, full, selective enforce,
+    # shadow-miss warnings, planned-job-skipped failures, and plan failure.
+    local go_gate contract_gate
+    go_gate=$(extract_step_run_script "$ci_wf" "Every Go job passed")
+    contract_gate=$(extract_step_run_script "$ci_wf" "Every contract job passed")
+    [[ -n $go_gate ]] || fail "could not extract 'Every Go job passed' script from $ci_wf"
+    [[ -n $contract_gate ]] || fail "could not extract 'Every contract job passed' script from $ci_wf"
+
+    local fake_bin="$scratch/fake-gh-bin"
+    mkdir -p "$fake_bin"
+    cat >"$fake_bin/gh" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+if [[ -n ${FAKE_GH_EXIT:-} && ${FAKE_GH_EXIT} != 0 ]]; then
+    exit "$FAKE_GH_EXIT"
+fi
+printf '%s' "${FAKE_GH_OUTPUT:-}"
+EOF
+    chmod +x "$fake_bin/gh"
+
+    run_gate_out() {
+        local gate_script=$1 expected=$2 plan_res=$3 docs_only=$4 job_checks=$5 gh_out=$6 gh_exit=${7:-0} shadow_active=${8:-false} shadow_skip=${9:-} summary_path=${10:-} audit_dir=${11:-}
+        PATH="$fake_bin:$PATH" \
+            GITHUB_REPOSITORY="tumbleweedlabs/outpost" \
+            GITHUB_RUN_ID="12345" \
+            GITHUB_STEP_SUMMARY="$summary_path" \
+            SHADOW_AUDIT_DIR="$audit_dir" \
+            PATTERN="dummy" \
+            PLAN_RESULT="$plan_res" \
+            PLAN_SCOPE="test" \
+            DOCS_ONLY="$docs_only" \
+            EXPECTED="$expected" \
+            SHADOW_MODE_ACTIVE="$shadow_active" \
+            SHADOW_WOULD_SKIP_JOBS="$shadow_skip" \
+            SHADOW_SUMMARY="focused (preview)" \
+            JOB_CHECKS="$job_checks" \
+            FAKE_GH_OUTPUT="$gh_out" \
+            FAKE_GH_EXIT="$gh_exit" \
+            bash -euo pipefail -c "$gate_script" 2>&1
+    }
+
+    run_gate() {
+        local status=0
+        run_gate_out "$@" >/dev/null 2>&1 || status=$?
+        printf '%d' "$status"
+    }
+
+    local go_all_green go_all_skipped contract_all_green contract_all_skipped
+    go_all_green=$(printf 'success go-vet\nsuccess go-app (1/4)\nsuccess go-app (2/4)\nsuccess go-app (3/4)\nsuccess go-app (4/4)\nsuccess go-drive (1/2)\nsuccess go-drive (2/2)\nsuccess go-rest (1/4)\nsuccess go-rest (2/4)\nsuccess go-rest (3/4)\nsuccess go-rest (4/4)\n')
+    go_all_skipped=$(printf 'skipped go-vet\nskipped go-app (1/0)\nskipped go-drive (1/0)\nskipped go-rest (1/0)\n')
+    contract_all_green=$(printf 'success build-binaries\nsuccess contract-scripts\nsuccess contract-web\nsuccess contract-checks\nsuccess mobile-checks\nsuccess mobile-unit (1/2)\nsuccess mobile-unit (2/2)\nsuccess mobile-integration\nsuccess mobile-native-tests\nsuccess drive-checks\nsuccess drive-macos-checks\nsuccess e2e (1/10)\nsuccess e2e (2/10)\nsuccess e2e (3/10)\nsuccess e2e (4/10)\nsuccess e2e (5/10)\nsuccess e2e (6/10)\nsuccess e2e (7/10)\nsuccess e2e (8/10)\nsuccess e2e (9/10)\nsuccess e2e (10/10)\n')
+    contract_all_skipped=$(printf 'skipped build-binaries\nskipped contract-scripts\nskipped contract-web\nskipped contract-checks\nskipped e2e (1/0)\n')
+
+    local go_checks_full go_checks_docs go_checks_focused go_checks_fail
+    go_checks_full="go-vet:true:success go-app:true:success go-drive:true:success go-rest:true:success"
+    go_checks_docs="go-vet:false:skipped go-app:false:skipped go-drive:false:skipped go-rest:false:skipped"
+    go_checks_focused="go-vet:true:success go-app:true:success go-drive:false:skipped go-rest:true:success"
+    go_checks_fail="go-vet:true:success go-app:true:failure go-drive:true:success go-rest:true:success"
+
+    local contract_checks_full contract_checks_docs contract_checks_focused contract_checks_fail
+    contract_checks_full="build-binaries:true:success contract-scripts:true:success contract-web:true:success contract-checks:true:success mobile-checks:true:success mobile-unit:true:success mobile-integration:true:success mobile-native-tests:true:success drive-checks:true:success drive-macos-checks:true:success e2e:true:success"
+    contract_checks_docs="build-binaries:false:skipped contract-scripts:false:skipped contract-web:false:skipped contract-checks:false:skipped mobile-checks:false:skipped mobile-unit:false:skipped mobile-integration:false:skipped mobile-native-tests:false:skipped drive-checks:false:skipped drive-macos-checks:false:skipped e2e:false:skipped"
+    contract_checks_focused="build-binaries:true:success contract-scripts:false:skipped contract-web:true:success contract-checks:true:success mobile-checks:false:skipped mobile-unit:false:skipped mobile-integration:false:skipped mobile-native-tests:false:skipped drive-checks:false:skipped drive-macos-checks:false:skipped e2e:true:success"
+    contract_checks_fail="build-binaries:true:success contract-scripts:true:success contract-web:true:success contract-checks:true:success mobile-checks:true:success mobile-unit:true:success mobile-integration:true:success mobile-native-tests:true:success drive-checks:true:failure drive-macos-checks:true:success e2e:true:success"
+
+    # 1. Docs-only path (EXPECTED=0) -> PASS when all skipped, FAIL on any run/fail/cancel/api error.
+    assert_eq "$(run_gate "$go_gate" 0 success true "$go_checks_docs" "$go_all_skipped")" "0" "all-go docs-only must pass"
+    assert_eq "$(run_gate "$go_gate" 0 success true "$go_checks_docs" "")" "0" "all-go docs-only empty gh api must pass"
+    assert_eq "$(run_gate "$go_gate" 0 success true "$go_checks_docs" "$(printf 'skipped a\nfailure b\n')")" "1" "all-go docs-only with failed gh job must fail"
+    assert_eq "$(run_gate "$go_gate" 0 success true "$go_checks_docs" "$go_all_skipped" 1)" "1" "all-go docs-only when gh api fails must fail"
+    assert_eq "$(run_gate "$contract_gate" 0 success true "$contract_checks_docs" "$contract_all_skipped")" "0" "all-contract docs-only must pass"
+    assert_eq "$(run_gate "$contract_gate" 0 success true "$contract_checks_docs" "$(printf 'success build-binaries\n')")" "1" "all-contract docs-only with unexpected green job must fail"
+
+    # 2. Plan failure/cancellation -> ALWAYS FAIL even if everything else skipped.
+    assert_eq "$(run_gate "$go_gate" 0 failure true "$go_checks_docs" "$go_all_skipped")" "1" "all-go must fail when plan failed"
+    assert_eq "$(run_gate "$contract_gate" 0 cancelled true "$contract_checks_docs" "$contract_all_skipped")" "1" "all-contract must fail when plan cancelled"
+    assert_eq "$(run_gate "$go_gate" "" success false "$go_checks_full" "$go_all_green")" "1" "all-go must fail on empty EXPECTED"
+
+    # 3. Full balanced suite (11 / 21) -> PASS only when exact count matches and zero bad jobs.
+    assert_eq "$(run_gate "$go_gate" 11 success false "$go_checks_full" "$go_all_green")" "0" "all-go full must pass"
+    assert_eq "$(run_gate "$go_gate" 11 success false "$go_checks_full" "$(printf '%s\n' "$go_all_green" | sed '$d')")" "1" "all-go full with 10/11 green must fail"
+    assert_eq "$(run_gate "$contract_gate" 21 success false "$contract_checks_full" "$contract_all_green")" "0" "all-contract full must pass"
+    assert_eq "$(run_gate "$contract_gate" 21 success false "$contract_checks_full" "$(printf '%s\n' "$contract_all_green" | sed '$d')")" "1" "all-contract full with 20/21 green must fail"
+
+    # 4. Selective enforce mode -> PASS when exact planned jobs pass & unplanned skip;
+    #    FAIL if a planned job skipped or an unplanned job ran/cancelled.
+    local go_focused_gh contract_focused_gh
+    go_focused_gh=$(printf 'success go-vet\nsuccess go-app (1/4)\nsuccess go-app (2/4)\nsuccess go-app (3/4)\nsuccess go-app (4/4)\nskipped go-drive (1/0)\nsuccess go-rest (1/1)\n')
+    assert_eq "$(run_gate "$go_gate" 6 success false "$go_checks_focused" "$go_focused_gh")" "0" "all-go selective enforce (6 jobs) must pass"
+    assert_eq "$(run_gate "$go_gate" 6 success false "go-vet:true:success go-app:true:skipped go-drive:false:skipped go-rest:true:success" "$go_focused_gh")" "1" "all-go must fail if planned go-app was skipped"
+    assert_eq "$(run_gate "$go_gate" 6 success false "go-vet:true:success go-app:true:success go-drive:false:success go-rest:true:success" "$go_focused_gh")" "1" "all-go must fail if unplanned go-drive ran"
+
+    contract_focused_gh=$(printf 'success build-binaries\nskipped contract-scripts\nsuccess contract-web\nsuccess contract-checks\nskipped mobile-checks\nskipped mobile-unit (1/0)\nskipped mobile-integration\nskipped mobile-native-tests\nskipped drive-checks\nskipped drive-macos-checks\nsuccess e2e (1/2)\nsuccess e2e (2/2)\n')
+    assert_eq "$(run_gate "$contract_gate" 5 success false "$contract_checks_focused" "$contract_focused_gh")" "0" "all-contract selective enforce (5 jobs) must pass"
+    assert_eq "$(run_gate "$contract_gate" 5 success false "$contract_checks_focused" "$(printf '%s\ncancelled e2e (2/2)\n' "$(printf '%s\n' "$contract_focused_gh" | sed '$d')")")" "1" "all-contract must fail if planned e2e slice was cancelled"
+
+    # 5. Shadow-mode miss audit: failure in a shadow-skipped job STILL fails the
+    #    gate AND emits `::warning::SHADOW MISS:` + step summary entry!
+    local shadow_sum="$scratch/shadow-miss-summary.md"
+    : >"$shadow_sum"
+    local shadow_out shadow_status=0
+    shadow_out=$(run_gate_out "$go_gate" 11 success false "$go_checks_fail" "$(printf 'success go-vet\nfailure go-app (2/4)\n')" 0 true "go-vet,go-app,go-drive,go-rest" "$shadow_sum") || shadow_status=$?
+    assert_eq "$shadow_status" "1" "all-go shadow miss must still fail gate"
+    assert_contains "$shadow_out" "::warning::SHADOW MISS: 'go-app' failed in shadow run"
+    assert_contains "$(cat "$shadow_sum")" "### Shadow Mode Miss Detected (all-go)"
+    assert_contains "$(cat "$shadow_sum")" "- \`go-app\`"
+
+    : >"$shadow_sum"
+    shadow_status=0
+    shadow_out=$(run_gate_out "$contract_gate" 21 success false "$contract_checks_fail" "$(printf 'success build-binaries\nfailure drive-checks\n')" 0 true "drive-checks,drive-macos-checks" "$shadow_sum") || shadow_status=$?
+    assert_eq "$shadow_status" "1" "all-contract shadow miss must still fail gate"
+    assert_contains "$shadow_out" "::warning::SHADOW MISS: 'drive-checks' failed in shadow run"
+    assert_contains "$(cat "$shadow_sum")" "### Shadow Mode Miss Detected (all-contract)"
+    assert_contains "$(cat "$shadow_sum")" "- \`drive-checks\`"
+
+    # 6. Sub-job SHADOW MISS detection: when go-rest or e2e WOULD still run a
+    #    subset in enforce mode, a failure in an UNSELECTED Go package or E2E
+    #    spec MUST emit a SHADOW MISS warning + step summary entry!
+    local audit_dir="$scratch/shadow-subjob-audit"
+    mkdir -p "$audit_dir/plan" "$audit_dir/go-rest-failures" "$audit_dir/e2e-reports/ci-e2e-report-1"
+    cat >"$audit_dir/plan/shadow-plan.json" <<'JSON'
+{
+  "shadow_mode_active": true,
+  "shadow_scope": "focused",
+  "shadow_selected_summary": "focused (go=6/11, contract=5/21, e2e=2/10)",
+  "would_skip_jobs": ["go-drive", "drive-checks"],
+  "go_rest_planned": true,
+  "go_rest_all": false,
+  "go_rest_packages": ["github.com/tumbleweedlabs/outpost/internal/tasks"],
+  "e2e_planned": true,
+  "e2e_all": false,
+  "e2e_specs": ["e2e/notes.e2e.ts", "e2e/drafts.e2e.ts"]
+}
+JSON
+    printf 'github.com/tumbleweedlabs/outpost/internal/mail\n' >"$audit_dir/go-rest-failures/failed-packages-2.txt"
+    cat >"$audit_dir/e2e-reports/ci-e2e-report-1/e2e-1.playwright.json" <<'JSON'
+{
+  "suites": [
+    {
+      "title": "calendar.e2e.ts",
+      "file": "e2e/calendar.e2e.ts",
+      "specs": [
+        {
+          "title": "loads calendar",
+          "ok": false,
+          "file": "e2e/calendar.e2e.ts",
+          "tests": [{"status": "unexpected"}]
+        }
+      ]
+    }
+  ]
+}
+JSON
+
+    : >"$shadow_sum"
+    shadow_status=0
+    shadow_out=$(run_gate_out "$go_gate" 11 success false "go-vet:true:success go-app:true:success go-drive:true:success go-rest:true:failure" "$(printf 'success go-vet\nfailure go-rest (2/4)\n')" 0 true "go-drive" "$shadow_sum" "$audit_dir") || shadow_status=$?
+    assert_eq "$shadow_status" "1" "all-go package-level shadow miss must still fail gate"
+    assert_contains "$shadow_out" "::warning::SHADOW MISS: go-rest package 'github.com/tumbleweedlabs/outpost/internal/mail' failed in shadow run"
+    assert_contains "$(cat "$shadow_sum")" "### Shadow Mode Miss Detected (all-go)"
+    assert_contains "$(cat "$shadow_sum")" "github.com/tumbleweedlabs/outpost/internal/mail"
+
+    : >"$shadow_sum"
+    shadow_status=0
+    shadow_out=$(run_gate_out "$contract_gate" 21 success false "build-binaries:true:success contract-scripts:true:success contract-web:true:success contract-checks:true:success mobile-checks:true:success mobile-unit:true:success mobile-integration:true:success mobile-native-tests:true:success drive-checks:true:success drive-macos-checks:true:success e2e:true:failure" "$(printf 'success build-binaries\nfailure e2e (1/10)\n')" 0 true "drive-checks" "$shadow_sum" "$audit_dir") || shadow_status=$?
+    assert_eq "$shadow_status" "1" "all-contract spec-level shadow miss must still fail gate"
+    assert_contains "$shadow_out" "::warning::SHADOW MISS: e2e spec 'e2e/calendar.e2e.ts' failed in shadow run"
+    assert_contains "$(cat "$shadow_sum")" "### Shadow Mode Miss Detected (all-contract)"
+    assert_contains "$(cat "$shadow_sum")" "e2e/calendar.e2e.ts"
 }
 
 lint
@@ -926,6 +1700,8 @@ run test_app_edge_maestro_only_forwards_flags_validates_args_and_cleans_up
 run test_publish_release_workflow_rejects_non_server_tags
 run test_release_workflows_wire_two_edge_compatibility_gates
 run test_maestro_and_ci_workflows_wire_e2e_flakes_and_fakes3
+run test_ci_build_binaries_artifact_and_prebuilt_targets
+run test_ci_plan_shadow_selection_and_gates
 
 if ((failures > 0)); then
     printf '%d test-mobile-compat test(s) failed\n' "$failures" >&2

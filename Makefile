@@ -5,17 +5,32 @@ GO_LICENSES := Apache-2.0,BSD-2-Clause,BSD-3-Clause,ISC,MIT,MIT-0,MPL-2.0
 # github.com/segmentio/asm; cmd/outpost-notices verifies its verbatim MIT-0
 # LICENSE text directly during check-notices.
 GO_LICENSES_IGNORE := --ignore github.com/segmentio/asm
+# Set OUTPOST_PREBUILT=1 (used in CI after downloading the build-binaries
+# artifact) to reuse prebuilt ./outpost* binaries and web/build instead of
+# recompiling. Local runs leave it unset so they never accidentally reuse
+# stale binaries.
+OUTPOST_PREBUILT ?=
+OUTPOST_PREBUILT_ENABLED := $(filter 1 true yes,$(OUTPOST_PREBUILT))
+PREBUILT_BINARIES := outpost outpost-fakemail outpost-push-relay outpost-fakepush outpost-fakes3
 
-.PHONY: generate-openapi check-openapi generate-config-docs check-config-docs oasdiff docs-screenshots
+.PHONY: generate-openapi check-openapi check-openapi-spec generate-config-docs check-config-docs oasdiff docs-screenshots
 
 generate-openapi:
 	@tmp=$$(mktemp "$(OPENAPI).XXXXXX"); trap 'rm -f "$$tmp"' EXIT; \
 		go run ./cmd/outpost openapi dump > "$$tmp" && mv "$$tmp" "$(OPENAPI)"
 	npm --prefix web run generate:api
 
-check-openapi:
+check-openapi-spec:
+ifneq ($(OUTPOST_PREBUILT_ENABLED),)
+	@test -x ./outpost || { echo "OUTPOST_PREBUILT is set but ./outpost is missing or not executable" >&2; exit 1; }
+	@tmp=$$(mktemp); trap 'rm -f "$$tmp"' EXIT; \
+		./outpost openapi dump > "$$tmp" && diff -u "$(OPENAPI)" "$$tmp"
+else
 	@tmp=$$(mktemp); trap 'rm -f "$$tmp"' EXIT; \
 		go run ./cmd/outpost openapi dump > "$$tmp" && diff -u "$(OPENAPI)" "$$tmp"
+endif
+
+check-openapi: check-openapi-spec
 	npm --prefix web run check:api
 	npm --prefix web run typecheck
 
@@ -25,9 +40,16 @@ generate-config-docs:
 		go run ./cmd/outpost config docs > "$$tmp" && mv "$$tmp" docs/configuration.md
 
 check-config-docs:
+ifneq ($(OUTPOST_PREBUILT_ENABLED),)
+	@test -x ./outpost || { echo "OUTPOST_PREBUILT is set but ./outpost is missing or not executable" >&2; exit 1; }
+	@tmp=$$(mktemp); trap 'rm -f "$$tmp"' EXIT; \
+		./outpost config docs > "$$tmp" && diff -u docs/configuration.md "$$tmp" || \
+		{ echo "docs/configuration.md is out of date: run make generate-config-docs" >&2; exit 1; }
+else
 	@tmp=$$(mktemp); trap 'rm -f "$$tmp"' EXIT; \
 		go run ./cmd/outpost config docs > "$$tmp" && diff -u docs/configuration.md "$$tmp" || \
 		{ echo "docs/configuration.md is out of date: run make generate-config-docs" >&2; exit 1; }
+endif
 
 # Captures README (and, when WIKI_DIR is set, GitHub Wiki) screenshots from a
 # freshly seeded throwaway Showcase Workspace, writing only changed images.
@@ -37,7 +59,7 @@ docs-screenshots:
 oasdiff:
 	scripts/check-api-break --base "$(BASE)" --spec "$(OPENAPI)"
 
-.PHONY: build build-binary build-release test-smoke check-bundle check-licenses check-licenses-push-relay
+.PHONY: build build-binary verify-prebuilt-binaries verify-prebuilt-web build-release test-smoke check-bundle check-licenses check-licenses-push-relay
 
 build:
 	npm --prefix web ci
@@ -50,6 +72,15 @@ build-binary:
 	CGO_ENABLED=0 go build -o outpost-push-relay ./cmd/outpost-push-relay
 	CGO_ENABLED=0 go build -o outpost-fakepush ./cmd/outpost-fakepush
 	CGO_ENABLED=0 go build -o outpost-fakes3 ./cmd/outpost-fakes3
+
+verify-prebuilt-binaries:
+	@for bin in $(PREBUILT_BINARIES); do \
+		test -x "./$$bin" || { echo "verify-prebuilt-binaries: missing or non-executable ./$$bin" >&2; exit 1; }; \
+	done
+
+verify-prebuilt-web:
+	@test -f web/build/.vite/manifest.json || { echo "verify-prebuilt-web: missing web/build/.vite/manifest.json" >&2; exit 1; }
+	@test -f web/build/.vite/bundle-modules.json || { echo "verify-prebuilt-web: missing web/build/.vite/bundle-modules.json" >&2; exit 1; }
 
 # Builds the three standalone static binaries, the notices bundle and SHA256SUMS.
 # Example: make build-release TAG=v1.0.0-rc.1 [OUT=bin/release/v1.0.0-rc.1] [TARGETS=linux/amd64]
@@ -76,7 +107,7 @@ load-gate:
 perf-web:
 	scripts/run-web-perf --out "$(or $(PERF_OUT),bin/perf/web-perf-results.json)" $(PERF_WEB_ARGS)
 
-test-smoke: build-binary
+test-smoke: $(if $(OUTPOST_PREBUILT_ENABLED),verify-prebuilt-binaries,build-binary)
 	npm --prefix web run test:e2e
 
 # Run after build-binary so web/build and its .vite manifest already exist (zero extra Vite build).
@@ -100,7 +131,11 @@ generate-notices:
 	go run ./cmd/outpost-notices generate
 
 check-notices:
+ifneq ($(OUTPOST_PREBUILT_ENABLED),)
+	@test -d web/build || { echo "OUTPOST_PREBUILT is set but web/build is missing" >&2; exit 1; }
+else
 	@test -d web/build || npm --prefix web run build
+endif
 	go run ./cmd/outpost-notices check
 
 # Scans Go dependencies for reachable vulnerabilities and audits web and mobile production dependencies.
@@ -139,7 +174,7 @@ dev-logs:
 dev-address:
 	@go run ./cmd/outpost-dev address
 
-.PHONY: preflight-setup ci-go ci-go-vet ci-go-rest ci-go-app ci-go-drive ci-contract ci-contract-checks ci-mobile-checks ci-drive-checks ci-drive-macos-checks drive-macos-generate drive-macos-test-unsigned drive-macos-build-signed check-node-version test-check-node-version ci-e2e test-go-test-shard test-interop interop-setup check-interop-scripts check-new-tests check-new-tests-fast test-check-new-tests pre-pr test-pre-pr pre-mobile-release test-report-flakes test-report-perf-drift test-loaded test-build-release test-ghcr-manifest test-check-vulns test-check-api-break test-release-upgrade test-mobile-compat test-run-mobile-e2e lint-workflows preflight
+.PHONY: preflight-setup ci-go ci-go-vet ci-go-rest ci-go-app ci-go-drive ci-contract ci-contract-checks ci-contract-scripts ci-contract-web ci-contract-web-typecheck ci-contract-web-test ci-contract-artifacts ci-mobile-checks ci-mobile-static ci-mobile-unit ci-drive-checks ci-drive-macos-checks drive-macos-generate drive-macos-test-unsigned drive-macos-build-signed check-node-version test-check-node-version ci-e2e test-go-test-shard test-e2e-shard test-ci-plan test-interop interop-setup check-interop-scripts check-new-tests check-new-tests-fast test-check-new-tests pre-pr test-pre-pr pre-mobile-release test-report-flakes test-report-perf-drift test-loaded test-build-release test-ghcr-manifest test-check-vulns test-check-api-break test-release-upgrade test-mobile-compat test-run-mobile-e2e lint-workflows preflight
 
 # Set PLAYWRIGHT_INSTALL_FLAGS=--with-deps on Linux hosts that need Chromium system libraries.
 preflight-setup:
@@ -174,23 +209,47 @@ GO_DRIVE_PACKAGE = ./internal/drive/
 # GO_TEST_EXTRA='-shuffle=on -count=2' in nightly-flake.yml).
 GO_TEST_EXTRA ?=
 
-# Every package except the sliced ones. With SHARD=2/4, runs one slice of the
-# remaining packages; without SHARD, runs all of them.
+# Per-shard go test timeout. Tightened from 30m to 15m so hung PR tests fail
+# fast while still giving Go room to print full goroutine timeout stacks before
+# GitHub Actions cancels the job (ci.yml sets timeout-minutes: 25). Nightly
+# multi-repeat runs override GO_TEST_TIMEOUT=30m (with timeout-minutes: 40).
+GO_TEST_TIMEOUT ?= 15m
+
+# Duration weights for longest-first bin-packing across CI shards. Set empty to
+# force unweighted round-robin.
+GO_REST_WEIGHTS ?= scripts/ci-weights/go-rest.tsv
+GO_APP_WEIGHTS ?= scripts/ci-weights/go-app.tsv
+GO_DRIVE_WEIGHTS ?= scripts/ci-weights/go-drive.tsv
+E2E_SHARD_WEIGHTS ?= scripts/ci-weights/e2e.tsv
+
+# Every package except the sliced ones. With SHARD=2/4, runs one balanced slice
+# of the remaining packages; without SHARD, runs all of them. Set
+# GO_REST_PACKAGES=<csv> to restrict sharding to a planned subset of packages.
 ci-go-rest:
-	scripts/go-test-shard --packages --exclude /internal/app --exclude /internal/drive $(or $(SHARD),1/1) $(GO_RACE_FLAGS) -json -timeout=30m $(GO_TEST_EXTRA)
+	scripts/go-test-shard --packages --exclude /internal/app --exclude /internal/drive$(if $(GO_REST_WEIGHTS), --weights $(GO_REST_WEIGHTS))$(if $(GO_REST_PACKAGES), --only-packages "$(GO_REST_PACKAGES)") $(or $(SHARD),1/1) $(GO_RACE_FLAGS) -json -timeout=$(GO_TEST_TIMEOUT) $(GO_TEST_EXTRA)
 
-# One slice of internal/app: make ci-go-app SHARD=2/4.
+# One balanced slice of internal/app: make ci-go-app SHARD=2/4.
 ci-go-app:
-	scripts/go-test-shard $(GO_SLICED_PACKAGE) $(SHARD) $(GO_RACE_FLAGS) -json -timeout=30m $(GO_TEST_EXTRA)
+	scripts/go-test-shard $(if $(GO_APP_WEIGHTS),--weights $(GO_APP_WEIGHTS)) $(GO_SLICED_PACKAGE) $(SHARD) $(GO_RACE_FLAGS) -json -timeout=$(GO_TEST_TIMEOUT) $(GO_TEST_EXTRA)
 
-# One slice of internal/drive: make ci-go-drive SHARD=1/2.
+# One balanced slice of internal/drive: make ci-go-drive SHARD=1/2.
 ci-go-drive:
-	scripts/go-test-shard $(GO_DRIVE_PACKAGE) $(SHARD) $(GO_RACE_FLAGS) -json -timeout=30m $(GO_TEST_EXTRA)
+	scripts/go-test-shard $(if $(GO_DRIVE_WEIGHTS),--weights $(GO_DRIVE_WEIGHTS)) $(GO_DRIVE_PACKAGE) $(SHARD) $(GO_RACE_FLAGS) -json -timeout=$(GO_TEST_TIMEOUT) $(GO_TEST_EXTRA)
 
 # Lints scripts/go-test-shard and checks that its slices cover a package
-# exactly once.
+# exactly once under both round-robin and duration-weighted assignment.
 test-go-test-shard:
 	scripts/go-test-shard.test.sh
+
+# Lints scripts/e2e-shard and checks dynamic discovery, duration-weighted
+# sharding, round-robin fallback, and bad-input rejection.
+test-e2e-shard:
+	scripts/e2e-shard.test.sh
+
+# Lints scripts/ci-plan and checks fail-closed CI planning, shadow vs enforce
+# PR selection, dynamic shard counts, non-empty matrices, and exact job sums.
+test-ci-plan:
+	scripts/ci-plan.test.sh
 
 INTEROP_PACKAGES = ./internal/providersync/ ./internal/mail/ ./internal/app/
 
@@ -344,23 +403,43 @@ check-interop-scripts:
 ci-contract: ci-contract-checks
 	npm --prefix web run test:e2e
 
-# The contract check's two halves, run side by side: these checks, and the
-# Chromium scenarios (ci-e2e). Cap script-test parallelism to the host's CPU
-# count (at most 8) so 4-vCPU CI runners are not oversubscribed.
+# The contract check's halves, run side by side: script tests, web checks,
+# artifact-backed checks, and the Chromium scenarios (ci-e2e). Cap script-test
+# parallelism to the host's CPU count (at most 8) so 4-vCPU CI runners are not
+# oversubscribed.
 CONTRACT_JOBS = $(shell (nproc 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null) | awk '{n=int($$1); if (n<1) n=4; if (n>8) n=8; print n} END {if (NR==0) print 4}')
-ci-contract-checks:
+ci-contract-scripts:
 	$(MAKE) -j$(CONTRACT_JOBS) check-interop-scripts \
-		test-go-test-shard test-build-release test-ghcr-manifest \
+		test-go-test-shard test-e2e-shard test-ci-plan test-build-release test-ghcr-manifest \
 		test-check-vulns test-check-api-break test-release-upgrade test-check-deploy \
 		test-check-binary test-check-new-tests test-pre-pr test-report-flakes \
 		test-report-perf-drift test-mobile-compat test-run-mobile-e2e
-	$(MAKE) check-openapi
-	$(MAKE) check-config-docs
+
+ci-contract-web-typecheck:
+	npm --prefix web run check:api
+	npm --prefix web run typecheck
+
+ci-contract-web-test:
 	npm --prefix web test
+
+# Runs OpenAPI client check, web TypeScript typecheck, and Vitest sequentially
+# so tsc --noEmit and Vitest workers do not oversubscribe 4-vCPU CI runners.
+ci-contract-web: ci-contract-web-typecheck ci-contract-web-test
+
+# Checks that consume the built binaries and web/build bundle (reuses prebuilt
+# artifacts when OUTPOST_PREBUILT=1; builds from source locally).
+ci-contract-artifacts:
+ifneq ($(OUTPOST_PREBUILT_ENABLED),)
+	$(MAKE) verify-prebuilt-binaries verify-prebuilt-web
+else
 	$(MAKE) build-binary
+endif
+	$(MAKE) check-openapi-spec
+	$(MAKE) check-config-docs
 	$(MAKE) check-bundle
-	$(MAKE) check-licenses
-	$(MAKE) check-notices
+	$(MAKE) -j2 check-licenses check-notices
+
+ci-contract-checks: ci-contract-scripts ci-contract-web ci-contract-artifacts
 
 # Verifies .node-version stays in sync with Dockerfile, package.json engines, and CI workflows.
 check-node-version:
@@ -370,14 +449,24 @@ check-node-version:
 test-check-node-version:
 	scripts/check-node-version.test.sh
 
-# Mobile Linux CI checks: Node pin sync, design-token drift & unit tests, licenses, TypeScript, ESLint, and Jest.
-ci-mobile-checks: check-node-version test-check-node-version
+# Mobile static checks: Node pin sync, design-token drift & unit tests,
+# licenses, identity manifest, TypeScript, and ESLint.
+ci-mobile-static: check-node-version test-check-node-version
 	npm --prefix mobile run tokens:check
 	npm --prefix mobile run tokens:test
 	npm --prefix mobile run check:licenses
+	npm --prefix mobile run check:manifest
 	npm --prefix mobile run typecheck
 	npm --prefix mobile run lint
-	npm --prefix mobile test
+
+# Mobile Jest unit tests. With SHARD=1/2, runs one Jest shard; without SHARD,
+# runs the full suite.
+ci-mobile-unit:
+	npm --prefix mobile test $(if $(SHARD),-- --shard=$(SHARD))
+
+# Mobile Linux CI checks: static checks and Jest unit suite (used locally by
+# make pre-pr, scripts/pre-mobile-release, and release/nightly workflows).
+ci-mobile-checks: ci-mobile-static ci-mobile-unit
 
 # Outpost Drive CI checks: runs every executable drive/ci/*.sh script (excluding
 # linux-test-env.sh). On Linux (and CI) runs directly on the host; on non-Linux
@@ -438,9 +527,14 @@ drive-macos-build-signed:
 		$(if $(CONFIGURATION),--configuration "$(CONFIGURATION)") \
 		$(if $(filter 1 true yes,$(TESTING_MODE)),--testing-mode)
 
-# One slice of the Chromium scenarios: make ci-e2e SHARD=2/3. With no SHARD it
-# runs them all.
-ci-e2e: build-binary
-	npm --prefix web run test:e2e -- $(if $(SHARD),--shard=$(SHARD))
+# One duration-balanced slice of the Chromium scenarios: make ci-e2e SHARD=2/10.
+# With no SHARD it runs them all. Set E2E_SPECS=<csv> to restrict sharding to a
+# planned subset of specs.
+ci-e2e: $(if $(OUTPOST_PREBUILT_ENABLED),verify-prebuilt-binaries,build-binary)
+ifneq ($(SHARD),)
+	scripts/e2e-shard$(if $(E2E_SHARD_WEIGHTS), --weights $(E2E_SHARD_WEIGHTS))$(if $(E2E_SPECS), --only-specs "$(E2E_SPECS)") $(SHARD)$(if $(E2E_EXTRA), -- $(E2E_EXTRA))
+else
+	npm --prefix web run test:e2e$(if $(E2E_EXTRA), -- $(E2E_EXTRA))
+endif
 
 preflight: ci-go ci-contract

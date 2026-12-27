@@ -1,6 +1,7 @@
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { admin, connectLocalBridgeMailAccount, expect, newTestContext, openCalendarConnection, openSubscribeToCalendar, pickDate, pickTime, post, profile, recordWorkspaceChangeInDB, regularUser, searchIn, setPreferences, test, touchSwipeCoords, visibleApp } from './instance';
+import { expectAppearanceInPage, setAppearanceInPage } from './surface-helpers';
 import type { components } from '../src/api/schema';
 import type { Page } from '@playwright/test';
 
@@ -3446,13 +3447,11 @@ test.describe('on a portrait touch tablet (768x1024)', () => {
       { surface: 'flat', mode: 'dark' },
     ] as const;
 
+    await page.goto('/calendar?view=week&date=2027-03-17');
     for (const { surface, mode } of surfaceModes) {
-      await setPreferences(context, origin, { surface, mode });
-      await page.goto('/calendar?view=week&date=2027-03-17');
-      await expect.poll(() => page.evaluate(() => ({
-        surface: document.documentElement.dataset.surface,
-        mode: document.documentElement.dataset.mode,
-      }))).toEqual({ surface, mode });
+      await setAppearanceInPage(page, { surface, mode });
+      await expect(page.locator('html')).toHaveAttribute('data-surface', surface);
+      await expect(page.locator('html')).toHaveAttribute('data-mode', mode);
 
       const scroller = page.locator('.calendar-time-scroll');
       await expect(scroller).toBeVisible();
@@ -3481,6 +3480,7 @@ test.describe('on a portrait touch tablet (768x1024)', () => {
 
       await touchSwipeCoords(page, box.x + 60, midY, box.x + box.width - 40, midY, 4);
       await expect(page).toHaveURL((url) => url.searchParams.get('date') === '2027-03-17');
+      await expectAppearanceInPage(page, { surface, mode });
     }
 
     // If a narrower horizontal overflow occurs inside `.calendar-time-scroll` (e.g. docked Workbench),
