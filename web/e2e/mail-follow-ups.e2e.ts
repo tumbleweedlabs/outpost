@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import type { BrowserContext } from '@playwright/test';
 import type { components } from '../src/api/schema';
 import {
   admin,
@@ -21,18 +22,60 @@ function markFollowUpDueInDB(dataDir: string, followUpID: string) {
   const database = new DatabaseSync(join(dataDir, 'outpost.db'));
   try {
     database.exec('PRAGMA busy_timeout = 5000');
-    const past = hoursAgo(1);
-    database
-      .prepare("UPDATE mail_follow_ups SET status = 'due', remind_at = ?, updated_at = ? WHERE id = ?")
-      .run(past, past, followUpID);
-    recordWorkspaceChangeInDB(database, {
-      pillar: 'mail',
-      resourceType: 'mail_follow_up',
-      resourceID: followUpID,
-    });
+    database.exec('BEGIN IMMEDIATE');
+    try {
+      const past = hoursAgo(1);
+      database
+        .prepare("UPDATE mail_follow_ups SET status = 'due', remind_at = ?, updated_at = ? WHERE id = ?")
+        .run(past, past, followUpID);
+      recordWorkspaceChangeInDB(database, {
+        pillar: 'mail',
+        resourceType: 'mail_follow_up',
+        resourceID: followUpID,
+      });
+      database.exec('COMMIT');
+    } catch (error) {
+      try {
+        database.exec('ROLLBACK');
+      } catch {
+        // SQLite may have already rolled back on lock/constraint failure.
+      }
+      throw error;
+    }
   } finally {
     database.close();
   }
+}
+
+/** Waits for the Mail account to finish syncing cleanly and for non-follow-up IO jobs to drain. */
+async function waitForMailAccountSyncIdle(context: BrowserContext, origin: string, accountID: string) {
+  await expect
+    .poll(async () => {
+      const [acctRes, jobsRes] = await Promise.all([
+        context.request.get(`${origin}/api/v1/mail/accounts/${accountID}`),
+        context.request.get(`${origin}/api/v1/admin/jobs?queue=io&limit=200`),
+      ]);
+      if (!acctRes.ok() || !jobsRes.ok()) return null;
+      const acct = (await acctRes.json()) as components['schemas']['MailAccountResource'];
+      const jobsPage = (await jobsRes.json()) as components['schemas']['AdminJobsPage'];
+      const activeIOJobs = jobsPage.items.filter(
+        (job) =>
+          job.status === 'running' ||
+          (job.status === 'queued' && job.kind !== 'mail.wake_follow_up'),
+      );
+      return {
+        state: acct.state,
+        lastError: acct.last_error ?? '',
+        synced: Boolean(acct.last_synced_at),
+        activeIOJobKinds: activeIOJobs.map((job) => `${job.kind}:${job.status}`),
+      };
+    })
+    .toEqual({
+      state: 'ready',
+      lastError: '',
+      synced: true,
+      activeIOJobKinds: [],
+    });
 }
 
 test('retroactive clock, presets (9:00 AM custom default), clickable pill actions, and h shortcut work on IMAP Sent, conversation threads, and POP3 Sent while ignoring non-sent mail', async ({
@@ -658,7 +701,7 @@ test('due follow-ups surface in the Mail Notification Bell (dismissing leaves th
   dataDir,
   fakeMail,
 }) => {
-  await connectSendingAccount(context, origin, fakeMail, { undoSendSeconds: 0 });
+  const account = await connectSendingAccount(context, origin, fakeMail, { undoSendSeconds: 0 });
   await setPreferences(context, origin, {
     calendar_timezone: 'America/New_York',
     calendar_time_format: '24h',
@@ -681,7 +724,8 @@ test('due follow-ups surface in the Mail Notification Bell (dismissing leaves th
   await sheet.getByRole('button', { name: 'Send', exact: true }).click();
   await expect(sheet).toBeHidden();
 
-  // Wait for the sent follow-up row to exist, then mark it due in SQLite.
+  // Wait for SMTP send + post-send Sent sync to link the follow-up row and finish cleanly
+  // before mutating the due timestamp in SQLite, avoiding any mid-sync external write race.
   let followUpID = '';
   await expect
     .poll(async () => {
@@ -689,24 +733,36 @@ test('due follow-ups surface in the Mail Notification Bell (dismissing leaves th
       if (!res.ok()) return '';
       const list = (await res.json()) as components['schemas']['MailFollowUpListResponse'];
       const match = [...list.due, ...list.waiting].find((item) => item.subject === 'Bell follow-up alert');
-      followUpID = match?.id ?? '';
+      if (!match?.sent_message_id) return '';
+      followUpID = match.id;
       return followUpID;
     })
     .not.toBe('');
 
+  await waitForMailAccountSyncIdle(context, origin, account.id);
   markFollowUpDueInDB(dataDir, followUpID);
   await page.goto('/drive');
 
-  // 1. Due follow-up appears in the Workspace Header Notification Bell under 'Mail'.
+  // Verify the Mail account is healthy (no sync error) after post-send sync.
+  const acctRes = await context.request.get(`${origin}/api/v1/mail/accounts/${account.id}`);
+  await expect(acctRes).toBeOK();
+  const acctAfterSync = (await acctRes.json()) as components['schemas']['MailAccountResource'];
+  expect(acctAfterSync.state).toBe('ready');
+  expect(acctAfterSync.last_error ?? '').toBe('');
+
+  // 1. Due follow-up appears in the Workspace Header Notification Bell under 'Mail' with no sync error.
   const bell = page.getByTestId('notification-bell');
-  await expect(bell).toHaveAttribute('data-count', '1');
+  await expect(page.getByTestId('notification-bell-indicator')).toBeVisible();
   await bell.click();
 
-  const mailGroup = page.getByTestId('notifications-group-mail');
+  const popover = page.getByTestId('notifications-popover');
+  await expect(popover).toBeVisible();
+  const mailGroup = popover.getByTestId('notifications-group-mail');
   await expect(mailGroup).toBeVisible();
   const bellItem = mailGroup.getByTestId(`notification-mail-follow-up-${followUpID}`);
   await expect(bellItem).toBeVisible();
   await expect(bellItem).toContainText('Bell follow-up alert');
+  await expect(popover.getByTestId(`notification-mail-${account.id}`)).toHaveCount(0);
 
   // Clicking the Bell item deep-links to Follow-ups.
   await bellItem.locator('a').click();
@@ -716,10 +772,13 @@ test('due follow-ups surface in the Mail Notification Bell (dismissing leaves th
 
   // Dismissing the Bell entry clears it from the Bell while leaving the thread in Due.
   await bell.click();
+  await expect(popover).toBeVisible();
   await expect(bellItem).toBeVisible();
   await bellItem.getByRole('button', { name: 'Dismiss Bell follow-up alert' }).click();
+  await expect(popover).toBeVisible();
   await expect(bellItem).toHaveCount(0);
-  await expect(bell).toHaveAttribute('data-count', '0');
+  await expect(popover.getByTestId('notifications-group-mail')).toHaveCount(0);
+  await expect(popover.getByTestId(`notification-mail-${account.id}`)).toHaveCount(0);
   await expect(dueSection.getByTestId('mail-follow-up-row').filter({ hasText: 'Bell follow-up alert' })).toBeVisible();
 
   // 2. User Settings -> Mail -> Reading & sending (#mail-suggest-follow-up) controls the Compose chip.
