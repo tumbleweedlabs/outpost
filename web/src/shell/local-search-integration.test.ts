@@ -634,7 +634,7 @@ describe('Unified Search local-first keystroke-0 + non-jumping server merge', ()
 
     // Persisted snapshots hold overlapping records (same ID and same path) plus
     // notes that exist only in list/doc snapshots (cold QueryClient RAM).
-    const listKey = ['notes', USER_ID, 'list', '', 'all', 'modified_desc'] as const;
+    const listKey = ['notes', USER_ID, 'list', { view: 'all', parentID: '' }] as const;
     await p.store.putSnapshot({
       queryHash: hashKey(listKey),
       queryKey: listKey,
@@ -707,5 +707,178 @@ describe('Unified Search local-first keystroke-0 + non-jumping server merge', ()
     ]);
     // Structured record keeps its richer body snippet rather than being overwritten or duplicated.
     expect(noteHits[0]!.snippet?.text).toContain('Structured record body');
+  });
+
+  it('excludes Drive Markdown snapshots, prefers newer snapshots on rename/path reuse, enriches preview records with full doc bodies, and deduplicates in-memory paths', async () => {
+    const p = createUnifiedSearchPipeline({ activePillar: 'drive' });
+    await p.store.open();
+
+    // Seed: (1) stale record for note A at Notes/Beacon.md, (2) preview-only record with tag for note C,
+    // (3) Drive record for standalone Files/Beacon Readme.md.
+    await p.store.putRecords([
+      {
+        app: 'notes',
+        entityType: 'note',
+        id: 'itm_note_a',
+        tier: 'note_body',
+        data: {
+          id: 'itm_note_a',
+          name: 'Beacon.md',
+          title: 'Beacon',
+          path: 'Notes/Beacon.md',
+          note_folder_id: 'fld_notes',
+          modified_at: '2026-12-20T10:00:00Z',
+          content: '# Old Beacon body',
+        },
+      },
+      {
+        app: 'notes',
+        entityType: 'note',
+        id: 'itm_note_c',
+        tier: 'core_metadata',
+        data: {
+          id: 'itm_note_c',
+          name: 'Field Log.md',
+          title: 'Field Log',
+          path: 'Notes/Field Log.md',
+          note_folder_id: 'fld_notes',
+          modified_at: '2026-12-24T10:00:00Z',
+          preview_markdown: 'Short preview',
+          tags: ['ops'],
+        },
+      },
+      {
+        app: 'drive',
+        entityType: 'item',
+        id: 'itm_drive_md',
+        tier: 'core_metadata',
+        data: {
+          id: 'itm_drive_md',
+          name: 'Beacon Readme.md',
+          path: 'Files/Beacon Readme.md',
+          kind: 'file',
+          mime_type: 'text/markdown',
+          modified_at: '2026-12-24T10:00:00Z',
+        },
+      },
+    ]);
+
+    // Newer list snapshot: note A renamed to Notes/Renamed.md, new note B now owns Notes/Beacon.md,
+    // plus stale snapshot note D at Notes/MemorySwap.md.
+    const listKey = ['notes', USER_ID, 'list', { view: 'all', parentID: '' }] as const;
+    await p.store.putSnapshot({
+      queryHash: hashKey(listKey),
+      queryKey: listKey,
+      app: 'notes',
+      tier: 'core_metadata',
+      dataUpdatedAt: Date.now(),
+      data: {
+        pages: [{
+          items: [
+            {
+              id: 'itm_note_a',
+              title: 'Renamed',
+              path: 'Notes/Renamed.md',
+              note_folder_id: 'fld_notes',
+              modified_at: '2026-12-25T10:00:00Z',
+              preview_markdown: 'Moved note A',
+            },
+            {
+              id: 'itm_note_b',
+              title: 'Beacon',
+              path: 'Notes/Beacon.md',
+              note_folder_id: 'fld_notes',
+              modified_at: '2026-12-25T11:00:00Z',
+              preview_markdown: 'Replacement note B',
+            },
+            {
+              id: 'itm_note_stale_mem',
+              title: 'MemorySwap',
+              path: 'Notes/MemorySwap.md',
+              note_folder_id: 'fld_notes',
+              modified_at: '2026-12-21T10:00:00Z',
+              preview_markdown: 'Stale snapshot entry',
+            },
+          ],
+        }],
+        pageParams: [undefined],
+      },
+    });
+
+    // Full doc snapshot for note C (same modified_at as preview record, has full body "zebrafish").
+    const noteCKey = ['notes', USER_ID, 'note', 'itm_note_c'] as const;
+    await p.store.putSnapshot({
+      queryHash: hashKey(noteCKey),
+      queryKey: noteCKey,
+      app: 'notes',
+      tier: 'note_body',
+      dataUpdatedAt: Date.now(),
+      data: {
+        id: 'itm_note_c',
+        title: 'Field Log',
+        path: 'Notes/Field Log.md',
+        note_folder_id: 'fld_notes',
+        modified_at: '2026-12-24T10:00:00Z',
+        content: '# Field Log\nFull body mentions zebrafish',
+        in_note_folder: true,
+      },
+    });
+
+    // Drive Markdown file cached in Notes editor with in_note_folder: false must stay in Drive only.
+    const driveMdKey = ['notes', USER_ID, 'note', 'itm_drive_md'] as const;
+    await p.store.putSnapshot({
+      queryHash: hashKey(driveMdKey),
+      queryKey: driveMdKey,
+      app: 'notes',
+      tier: 'note_body',
+      dataUpdatedAt: Date.now(),
+      data: {
+        id: 'itm_drive_md',
+        title: 'Beacon Readme',
+        path: 'Files/Beacon Readme.md',
+        note_folder_id: '',
+        modified_at: '2026-12-24T10:00:00Z',
+        content: '# Beacon Readme',
+        in_note_folder: false,
+      },
+    });
+
+    // In-memory QueryClient has newer note ID at Notes/MemorySwap.md.
+    p.queryClient.setQueryData(['notes', USER_ID, 'note', 'itm_note_fresh_mem'], {
+      id: 'itm_note_fresh_mem',
+      title: 'MemorySwap',
+      path: 'Notes/MemorySwap.md',
+      note_folder_id: 'fld_notes',
+      modified_at: '2026-12-25T12:00:00Z',
+      content: '# MemorySwap\nFresh in-memory copy',
+      in_note_folder: true,
+    });
+
+    // 1. "beacon": Note B (reused path) appears in Notes, Drive Readme stays in Drive (not Notes), stale A excluded.
+    p.controller.handleFocusRequest({ scope: null, open: true });
+    p.controller.handleInputValueChange('beacon', 'input-change');
+    const beaconDropdown = await p.computeDropdown();
+    const beaconNotes = beaconDropdown.groups.find((g) => g.pillar === 'notes')?.entries.filter((e) => e.kind === 'result') ?? [];
+    const beaconDrive = beaconDropdown.groups.find((g) => g.pillar === 'drive')?.entries.filter((e) => e.kind === 'result') ?? [];
+    expect(beaconNotes.map((e) => e.id)).toEqual(['note-itm_note_b']);
+    expect(beaconDrive.map((e) => e.id)).toEqual(['drive-itm_drive_md']);
+
+    // 2. "renamed": renamed note A is found by its newer snapshot title.
+    p.controller.handleInputValueChange('renamed', 'input-change');
+    const renamedDropdown = await p.computeDropdown();
+    const renamedNotes = renamedDropdown.groups.find((g) => g.pillar === 'notes')?.entries.filter((e) => e.kind === 'result') ?? [];
+    expect(renamedNotes.map((e) => e.id)).toEqual(['note-itm_note_a']);
+
+    // 3. "memoryswap": in-memory note deduplicates stale snapshot sharing Notes/MemorySwap.md.
+    p.controller.handleInputValueChange('memoryswap', 'input-change');
+    const memDropdown = await p.computeDropdown();
+    const memNotes = memDropdown.groups.find((g) => g.pillar === 'notes')?.entries.filter((e) => e.kind === 'result') ?? [];
+    expect(memNotes.map((e) => e.id)).toEqual(['note-itm_note_fresh_mem']);
+
+    // 4. "tag:ops zebrafish": preview-only record enriched with full snapshot body while keeping tags.
+    p.controller.handleInputValueChange('tag:ops zebrafish', 'input-change');
+    const enrichedDropdown = await p.computeDropdown();
+    const enrichedNotes = enrichedDropdown.groups.find((g) => g.pillar === 'notes')?.entries.filter((e) => e.kind === 'result') ?? [];
+    expect(enrichedNotes.map((e) => e.id)).toEqual(['note-itm_note_c']);
   });
 });
