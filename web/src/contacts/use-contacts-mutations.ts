@@ -210,7 +210,9 @@ export function useContactsMutations({
                 restoredIDs.push(id);
                 return restored;
               });
-              if (restoredIDs.length > 0) markTrashed(restoredIDs, false);
+              if (restoredIDs.length > 0) {
+                markTrashed(restoredIDs, false);
+              }
               await Promise.all([
                 cache.invalidateQueries({ queryKey: root }),
                 refreshContactGroups(cache, scope),

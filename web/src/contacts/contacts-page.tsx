@@ -2,6 +2,7 @@ import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tansta
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { apiClient } from '../api/client';
 import { requireData } from '../api/result';
+import { markContactsTrashedForWarmup } from '../cache/prefetch-contacts';
 import type { SelectionController } from '../components/selection';
 import { SidebarSettingsLink } from '../components/ui/sidebar-settings-link';
 import { SplitPane } from '../components/ui/split-pane';
@@ -61,6 +62,7 @@ export function ContactsPage({ userID, contactID: routeContactID, trashBookID = 
   // its card again and ask for the groups and linked tasks of a trashed ID.
   const [trashedIDs, setTrashedIDs] = useState<ReadonlySet<string>>(() => new Set());
   const markTrashed = useCallback((ids: readonly string[], trashed: boolean) => {
+    markContactsTrashedForWarmup(queryClient, userID, ids, trashed);
     setTrashedIDs((current) => {
       if (ids.every((id) => current.has(id) === trashed)) return current;
       const next = new Set(current);
@@ -70,7 +72,7 @@ export function ContactsPage({ userID, contactID: routeContactID, trashBookID = 
       }
       return next;
     });
-  }, []);
+  }, [queryClient, userID]);
   // Trashed Contacts currently being restored, permanently deleted, or emptied.
   // Disabling trashDetailQuery immediately prevents SSE or post-mutation
   // invalidations from refetching /api/v1/contacts/trash/{id} -> 404 before
