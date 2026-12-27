@@ -20,6 +20,26 @@ async function drafts(page: Page): Promise<Draft[]> {
   return (await response.json() as { items: Draft[] }).items;
 }
 
+const TARGET_CLOSED_ERROR = /Target page, context or browser has been closed/u;
+
+// Clicking Close in a pop-out compose window can trigger window.close()
+// before Playwright receives the CDP click response.
+async function closeComposePopup(popup: Page, opener: Page) {
+  const closeButton = popup.getByTestId('compose-sheet').getByRole('button', { name: 'Close', exact: true });
+  await expect(closeButton).toBeVisible();
+  await Promise.all([
+    popup.waitForEvent('close'),
+    closeButton.click().catch((error: unknown) => {
+      if (!(error instanceof Error) || !TARGET_CLOSED_ERROR.test(error.message)) {
+        throw error;
+      }
+    }),
+  ]);
+  expect(popup.isClosed()).toBe(true);
+  expect(opener.isClosed()).toBe(false);
+  await expect(opener.getByRole('button', { name: 'Compose', exact: true })).toBeVisible();
+}
+
 // The one message the fake SMTP server received.
 async function onlySent(fakeMail: FakeMailServer) {
   const messages = await fakeMail.smtpMessages();
@@ -872,9 +892,7 @@ test('discards blank signature-only new drafts on Escape, Close, flush, and pop-
   await expect(popupSheet.getByTestId('compose-body').locator('[data-signature]')).toContainText('Alice');
   await expect(popup).toHaveURL(/\/compose\/drf_[^?]+$/u);
   await expect.poll(async () => (await drafts(page)).length).toBe(1);
-  const popupClosed = popup.waitForEvent('close');
-  await popupSheet.getByRole('button', { name: 'Close', exact: true }).click();
-  await popupClosed;
+  await closeComposePopup(popup, page);
   await expect.poll(async () => (await drafts(page)).length).toBe(0);
 
   await page.keyboard.press('c');
@@ -900,7 +918,9 @@ test('discards blank signature-only new drafts on Escape, Close, flush, and pop-
   await sheet.getByRole('button', { name: 'Restore', exact: true }).click();
   await sheet.getByRole('button', { name: 'Close', exact: true }).click();
   await expect(sheet).toHaveCount(0);
-  await expect.poll(async () => (await drafts(page)).length).toBe(1);
+  await expect.poll(async () => (await drafts(page)).map((d) => d.body_html.includes('!'))).toEqual([true]);
+  const [savedDraft] = await drafts(page);
+  expect(savedDraft).toBeDefined();
 
   // 7) Reopened draft (even when cleared to untouched signature) is never silently discarded on Escape, Close, or pop-out close.
   const unifiedNav = page.getByRole('navigation', { name: 'Unified views' });
@@ -920,10 +940,12 @@ test('discards blank signature-only new drafts on Escape, Close, flush, and pop-
   await expect(sheet).toHaveCount(0);
   const reopenedPopupSheet = reopenedPopup.getByTestId('compose-sheet');
   await expect(reopenedPopupSheet.getByTestId('compose-body').locator('[data-signature]')).toContainText('Alice');
-  const reopenedPopupClosed = reopenedPopup.waitForEvent('close');
-  await reopenedPopupSheet.getByRole('button', { name: 'Close', exact: true }).click();
-  await reopenedPopupClosed;
-  await expect.poll(async () => (await drafts(page)).length).toBe(1);
+  await expect(reopenedPopup).toHaveURL(`${origin}/compose/${savedDraft!.id}`);
+  await closeComposePopup(reopenedPopup, page);
+  await expect.poll(async () => (await drafts(page)).map((d) => ({
+    id: d.id,
+    hasSignature: d.body_html.includes('Best,') && d.body_html.includes('Alice') && !d.body_html.includes('!'),
+  }))).toEqual([{ id: savedDraft!.id, hasSignature: true }]);
 
   // 8) Replies and forwards with auto-inserted signature still minimize on Escape.
   await unifiedNav.getByRole('button', { name: /^All Inboxes/u }).click();
