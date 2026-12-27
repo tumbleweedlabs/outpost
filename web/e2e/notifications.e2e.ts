@@ -2,7 +2,7 @@ import { createHash, generateKeyPairSync, sign } from 'node:crypto';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import type { BrowserContext, Page } from '@playwright/test';
+import type { BrowserContext, Locator, Page } from '@playwright/test';
 import { admin, connectLocalBridgeMailAccount, expect, newTestContext, post, setPreferences, test, type PushRelayServer } from './instance';
 import type { components } from '../src/api/schema';
 
@@ -32,6 +32,44 @@ function reminderPoll(page: Page) {
 async function advanceToReminder(page: Page, milliseconds: number) {
   await page.clock.fastForward(milliseconds);
   await page.clock.runFor(16_000);
+}
+
+/**
+ * Opens the Notification Bell and waits for the Base UI Popover's opening frame
+ * (`data-starting-style`) and any CSS transition to settle before interacting
+ * with items inside it — especially important when `page.clock.install()` is
+ * active and decouples `requestAnimationFrame` from real compositor frames.
+ */
+async function openNotificationBell(bell: Locator, popover: Locator) {
+  await bell.click();
+  await expect(popover).toBeVisible();
+  await expect(popover).not.toHaveAttribute('data-starting-style');
+  await expect(popover).not.toHaveAttribute('data-ending-style');
+  await expect
+    .poll(() => popover.evaluate((el) => el.getAnimations().every((anim) => anim.playState === 'finished')))
+    .toBe(true);
+}
+
+/** Waits until a locator reports the same non-zero bounding box on two consecutive checks. */
+async function waitForStableBox(target: Locator) {
+  let previous: { x: number; y: number; width: number; height: number } | null = null;
+  await expect
+    .poll(async () => {
+      const box = await target.boundingBox();
+      if (!box || box.width <= 0 || box.height <= 0) {
+        previous = null;
+        return false;
+      }
+      const settled =
+        previous !== null
+        && previous.x === box.x
+        && previous.y === box.y
+        && previous.width === box.width
+        && previous.height === box.height;
+      previous = box;
+      return settled;
+    })
+    .toBe(true);
 }
 
 test('keeps the Master Key banner inline, makes Insecure HTTP non-dismissible in the bell and permanent inside /admin/*, and fits phone viewports', async ({ page, context, origin }) => {
@@ -320,6 +358,7 @@ test('keeps live Calendar reminder toasts active while syncing unacknowledged re
     alarm_offsets: [{ minutes_before: 15 }],
   });
 
+  await page.emulateMedia({ reducedMotion: 'reduce' });
   await page.clock.install({ time: new Date('2027-03-10T09:44:00Z') });
   const initialPoll = reminderPoll(page);
   await page.goto('/settings/notifications');
@@ -337,15 +376,18 @@ test('keeps live Calendar reminder toasts active while syncing unacknowledged re
   await expect(tray.getByRole('link', { name: first.summary })).toBeVisible();
   await expect(page.getByTestId('notification-bell-indicator')).toBeVisible();
 
-  await bell.click();
+  await openNotificationBell(bell, popover);
   const calGroup = popover.getByTestId('notifications-group-calendar');
   await expect(calGroup).toBeVisible();
   const calItem = calGroup.getByTestId(`notification-calendar-${first.id}`);
   await expect(calItem).toContainText(first.summary);
 
   // Clicking the reminder in the bell opens the event in Calendar and acknowledges both bell and live toast.
-  await calItem.getByRole('link').click();
-  await expect(page).toHaveURL(/\/calendar/);
+  const calLink = calItem.getByRole('link');
+  await expect(calLink).toHaveAttribute('href', new RegExp(`/calendar\\?.*date=2027-03-10.*event=${first.id}`));
+  await waitForStableBox(calLink);
+  await calLink.click();
+  await expect(page).toHaveURL(new RegExp(`/calendar\\?.*event=${first.id}`));
   const details = page.getByRole('dialog', { name: first.summary });
   await expect(details).toBeVisible();
   await expect(tray).toBeHidden();
@@ -357,8 +399,10 @@ test('keeps live Calendar reminder toasts active while syncing unacknowledged re
   await expect(tray.getByRole('link', { name: 'Dentist appointment' })).toBeVisible();
   await expect(page.getByTestId('notification-bell-indicator')).toBeVisible();
 
-  await bell.click();
-  await popover.getByRole('button', { name: 'Dismiss Dentist appointment' }).click();
+  await openNotificationBell(bell, popover);
+  const dismissSecond = popover.getByRole('button', { name: 'Dismiss Dentist appointment' });
+  await waitForStableBox(dismissSecond);
+  await dismissSecond.click();
   await expect(popover.getByTestId('notifications-empty')).toBeVisible();
   await expect(tray).toBeHidden();
   await expect(page.getByTestId('notification-bell-indicator')).toHaveCount(0);
