@@ -174,7 +174,7 @@ dev-logs:
 dev-address:
 	@go run ./cmd/outpost-dev address
 
-.PHONY: preflight-setup ci-go ci-go-vet ci-go-rest ci-go-app ci-go-drive ci-contract ci-contract-checks ci-contract-scripts ci-contract-web ci-contract-web-typecheck ci-contract-web-test ci-contract-artifacts ci-mobile-checks ci-mobile-static ci-mobile-unit ci-drive-checks ci-drive-macos-checks drive-macos-generate drive-macos-test-unsigned drive-macos-build-signed check-node-version test-check-node-version ci-e2e test-go-test-shard test-e2e-shard test-ci-docs-only test-interop interop-setup check-interop-scripts check-new-tests check-new-tests-fast test-check-new-tests pre-pr test-pre-pr pre-mobile-release test-report-flakes test-report-perf-drift test-loaded test-build-release test-ghcr-manifest test-check-vulns test-check-api-break test-release-upgrade test-mobile-compat test-run-mobile-e2e lint-workflows preflight
+.PHONY: preflight-setup ci-go ci-go-vet ci-go-rest ci-go-app ci-go-drive ci-contract ci-contract-checks ci-contract-scripts ci-contract-web ci-contract-web-typecheck ci-contract-web-test ci-contract-artifacts ci-mobile-checks ci-mobile-static ci-mobile-unit ci-drive-checks ci-drive-macos-checks drive-macos-generate drive-macos-test-unsigned drive-macos-build-signed check-node-version test-check-node-version ci-e2e test-go-test-shard test-e2e-shard test-ci-docs-only test-ci-plan test-interop interop-setup check-interop-scripts check-new-tests check-new-tests-fast test-check-new-tests pre-pr test-pre-pr pre-mobile-release test-report-flakes test-report-perf-drift test-loaded test-build-release test-ghcr-manifest test-check-vulns test-check-api-break test-release-upgrade test-mobile-compat test-run-mobile-e2e lint-workflows preflight
 
 # Set PLAYWRIGHT_INSTALL_FLAGS=--with-deps on Linux hosts that need Chromium system libraries.
 preflight-setup:
@@ -223,9 +223,10 @@ GO_DRIVE_WEIGHTS ?= scripts/ci-weights/go-drive.tsv
 E2E_SHARD_WEIGHTS ?= scripts/ci-weights/e2e.tsv
 
 # Every package except the sliced ones. With SHARD=2/4, runs one balanced slice
-# of the remaining packages; without SHARD, runs all of them.
+# of the remaining packages; without SHARD, runs all of them. Set
+# GO_REST_PACKAGES=<csv> to restrict sharding to a planned subset of packages.
 ci-go-rest:
-	scripts/go-test-shard --packages --exclude /internal/app --exclude /internal/drive $(if $(GO_REST_WEIGHTS),--weights $(GO_REST_WEIGHTS)) $(or $(SHARD),1/1) $(GO_RACE_FLAGS) -json -timeout=$(GO_TEST_TIMEOUT) $(GO_TEST_EXTRA)
+	scripts/go-test-shard --packages --exclude /internal/app --exclude /internal/drive$(if $(GO_REST_WEIGHTS), --weights $(GO_REST_WEIGHTS))$(if $(GO_REST_PACKAGES), --only-packages "$(GO_REST_PACKAGES)") $(or $(SHARD),1/1) $(GO_RACE_FLAGS) -json -timeout=$(GO_TEST_TIMEOUT) $(GO_TEST_EXTRA)
 
 # One balanced slice of internal/app: make ci-go-app SHARD=2/4.
 ci-go-app:
@@ -249,6 +250,11 @@ test-e2e-shard:
 # PRs, pushes, renames, deletions, empty diffs, and unknown events.
 test-ci-docs-only:
 	scripts/ci-docs-only.test.sh
+
+# Lints scripts/ci-plan and checks fail-closed CI planning, shadow vs enforce
+# PR selection, dynamic shard counts, non-empty matrices, and exact job sums.
+test-ci-plan:
+	scripts/ci-plan.test.sh
 
 INTEROP_PACKAGES = ./internal/providersync/ ./internal/mail/ ./internal/app/
 
@@ -409,7 +415,7 @@ ci-contract: ci-contract-checks
 CONTRACT_JOBS = $(shell (nproc 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null) | awk '{n=int($$1); if (n<1) n=4; if (n>8) n=8; print n} END {if (NR==0) print 4}')
 ci-contract-scripts:
 	$(MAKE) -j$(CONTRACT_JOBS) check-interop-scripts \
-		test-go-test-shard test-e2e-shard test-ci-docs-only test-build-release test-ghcr-manifest \
+		test-go-test-shard test-e2e-shard test-ci-docs-only test-ci-plan test-build-release test-ghcr-manifest \
 		test-check-vulns test-check-api-break test-release-upgrade test-check-deploy \
 		test-check-binary test-check-new-tests test-pre-pr test-report-flakes \
 		test-report-perf-drift test-mobile-compat test-run-mobile-e2e
@@ -527,12 +533,13 @@ drive-macos-build-signed:
 		$(if $(filter 1 true yes,$(TESTING_MODE)),--testing-mode)
 
 # One duration-balanced slice of the Chromium scenarios: make ci-e2e SHARD=2/10.
-# With no SHARD it runs them all.
+# With no SHARD it runs them all. Set E2E_SPECS=<csv> to restrict sharding to a
+# planned subset of specs.
 ci-e2e: $(if $(OUTPOST_PREBUILT_ENABLED),verify-prebuilt-binaries,build-binary)
 ifneq ($(SHARD),)
-	scripts/e2e-shard $(if $(E2E_SHARD_WEIGHTS),--weights $(E2E_SHARD_WEIGHTS)) $(SHARD) $(if $(E2E_EXTRA),-- $(E2E_EXTRA))
+	scripts/e2e-shard$(if $(E2E_SHARD_WEIGHTS), --weights $(E2E_SHARD_WEIGHTS))$(if $(E2E_SPECS), --only-specs "$(E2E_SPECS)") $(SHARD)$(if $(E2E_EXTRA), -- $(E2E_EXTRA))
 else
-	npm --prefix web run test:e2e $(if $(E2E_EXTRA),-- $(E2E_EXTRA))
+	npm --prefix web run test:e2e$(if $(E2E_EXTRA), -- $(E2E_EXTRA))
 endif
 
 preflight: ci-go ci-contract

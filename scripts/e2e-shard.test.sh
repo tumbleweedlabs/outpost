@@ -209,7 +209,29 @@ PATH="$scratch/bin:$PATH" FAKE_NPM_LOG="$scratch/npm.log" FAKE_NPM_EXIT=7 \
     "$script" --web-dir "$scratch/web" --weights "$scratch/weights.tsv" 1/3 >/dev/null 2>&1 || status=$?
 [[ $status == "7" ]] || fail "expected exit status 7 from failing npm, got $status"
 
-# 6. Bad inputs are rejected loudly.
+# 6. --only-specs restricts sharding to the requested subset while preserving
+#    LPT weighting, partition completeness, and strict validation.
+only_all=""
+for i in 1 2; do
+    only_all+=$("$script" --list --web-dir "$scratch/web" --weights "$scratch/weights.tsv" --only-specs "e2e/alpha.e2e.ts,e2e/charlie.e2e.ts,e2e/bravo.e2e.ts" "$i/2")$'\n'
+done
+only_sorted=$(printf '%s' "$only_all" | sed '/^$/d' | LC_ALL=C sort)
+want_only=$(printf '%s\n' e2e/alpha.e2e.ts e2e/bravo.e2e.ts e2e/charlie.e2e.ts)
+[[ $only_sorted == "$want_only" ]] || fail "--only-specs 2 slices got '$(echo "$only_sorted" | tr '\n' ' ')', want '$(echo "$want_only" | tr '\n' ' ')'"
+only_s1=$("$script" --list --web-dir "$scratch/web" --weights "$scratch/weights.tsv" --only-specs="e2e/alpha.e2e.ts,e2e/charlie.e2e.ts,e2e/bravo.e2e.ts" 1/2 | LC_ALL=C sort)
+only_s2=$("$script" --list --web-dir "$scratch/web" --weights "$scratch/weights.tsv" --only-specs="e2e/alpha.e2e.ts,e2e/charlie.e2e.ts,e2e/bravo.e2e.ts" 2/2 | LC_ALL=C sort)
+# LPT for alpha(100), charlie(90), bravo(10) across 2 shards: shard 1 = [alpha], shard 2 = [bravo, charlie].
+[[ $only_s1 == "e2e/alpha.e2e.ts" ]] || fail "--only-specs shard 1/2 got '$only_s1', want 'e2e/alpha.e2e.ts'"
+[[ $only_s2 == "$(printf '%s\n' e2e/bravo.e2e.ts e2e/charlie.e2e.ts)" ]] || fail "--only-specs shard 2/2 got '$(echo "$only_s2" | tr '\n' ' ')'"
+
+if "$script" --list --web-dir "$scratch/web" --only-specs "e2e/does-not-exist.e2e.ts" 1/1 >/dev/null 2>&1; then
+    fail "accepted nonexistent spec in --only-specs"
+fi
+if "$script" --list --web-dir "$scratch/web" --only-specs "e2e/alpha[1].e2e.ts" 1/1 >/dev/null 2>&1; then
+    fail "accepted unsafe characters in --only-specs"
+fi
+
+# 7. Bad inputs are rejected loudly.
 for bad in "0/3" "4/3" "abc" "8/8"; do
     if "$script" --list --web-dir "$scratch/web" "$bad" >/dev/null 2>&1; then
         fail "accepted invalid shard '$bad'"

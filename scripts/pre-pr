@@ -128,167 +128,20 @@ changed_files_list=$(
 )
 
 # -----------------------------------------------------------------------------
-# 1. Compute affected Go packages and direct reverse-dependents.
+# 1. Classify changed files and compute affected Playwright E2E / mobile / drive
+#    targets, failing closed to full coverage on unmapped paths, shared
+#    plumbing, dependencies, migrations, auth, HTTP wiring, or workflows.
 # -----------------------------------------------------------------------------
 migrations_changed=0
 go_mod_changed=0
 has_go_candidates=0
 has_changed_e2e_files=0
-
-while IFS= read -r file; do
-    [[ -n $file ]] || continue
-    case "$file" in
-        internal/db/migrations/*)
-            migrations_changed=1
-            ;;
-        go.mod | go.sum)
-            go_mod_changed=1
-            ;;
-        *.go | */testdata/* | testdata/* | internal/mail/bimi/roots.pem)
-            has_go_candidates=1
-            ;;
-    esac
-    case "$file" in
-        web/e2e/*.e2e.ts)
-            if [[ -f $file ]]; then
-                has_changed_e2e_files=1
-            fi
-            ;;
-    esac
-done <<<"$changed_files_list"
-
-if ((go_mod_changed)); then
-    warn "go.mod/go.sum changed; blast-radius selection does not expand third-party dependency graphs (run 'make ci-go' if bumping shared dependencies)."
-fi
-
-go_pkgs=()
-app_selected=0
-
-if ((has_go_candidates)) && [[ -f go.mod ]]; then
-    module_path=$(go list -m) || die "could not determine Go module path"
-    pkg_graph=$(go list -e -f '{{.ImportPath}} {{join .Imports " "}} {{join .TestImports " "}} {{join .XTestImports " "}}' ./...) || die "could not list Go packages"
-
-    tmp_graph=$(mktemp "${TMPDIR:-/tmp}/pre-pr-graph.XXXXXX")
-    tmp_changed=$(mktemp "${TMPDIR:-/tmp}/pre-pr-changed.XXXXXX")
-    trap 'rm -f -- "$tmp_graph" "$tmp_changed"' EXIT
-    printf '%s\n' "$pkg_graph" >"$tmp_graph"
-    printf '%s\n' "$changed_files_list" >"$tmp_changed"
-
-    # Production .go files (including test-helper packages like internal/testutil
-    # that other packages import in _test.go) and embedded package assets fan out
-    # to direct reverse-dependents. Package-local *_test.go and testdata/ files
-    # are never compiled into importers, so they select only their own package.
-    selected_go_list=$(awk -v mod="$module_path" '
-        NR == FNR {
-            if ($0 == "" || NF == 0) next
-            ip = $1
-            if (ip == mod) {
-                rel = "."
-            } else if (index(ip, mod "/") == 1) {
-                rel = "./" substr(ip, length(mod) + 2)
-            } else {
-                next
-            }
-            known_rel[rel] = ip
-            ip_to_rel[ip] = rel
-            pkg_count++
-            pkg_ip[pkg_count] = ip
-            pkg_line[pkg_count] = $0
-            next
-        }
-        {
-            f = $0
-            if (f == "") next
-            dir = ""
-            pkg_only = 0
-            if (index(f, "testdata/") == 1) {
-                dir = "."
-                pkg_only = 1
-            } else if (index(f, "/testdata/") > 0) {
-                prefix = f
-                sub(/\/testdata\/.*$/, "", prefix)
-                dir = "./" prefix
-                pkg_only = 1
-            } else if (f ~ /_test\.go$/) {
-                if (index(f, "/") == 0) {
-                    dir = "."
-                } else {
-                    prefix = f
-                    sub(/\/[^\/]*$/, "", prefix)
-                    dir = "./" prefix
-                }
-                pkg_only = 1
-            } else if (f ~ /\.go$/ || f == "internal/mail/bimi/roots.pem") {
-                if (index(f, "/") == 0) {
-                    dir = "."
-                } else {
-                    prefix = f
-                    sub(/\/[^\/]*$/, "", prefix)
-                    dir = "./" prefix
-                }
-            }
-            if (dir != "" && (dir in known_rel)) {
-                if (pkg_only) {
-                    pkg_only_ip[known_rel[dir]] = 1
-                } else {
-                    prod_changed_ip[known_rel[dir]] = 1
-                }
-            }
-        }
-        END {
-            for (k = 1; k <= pkg_count; k++) {
-                ip = pkg_ip[k]
-                if ((ip in prod_changed_ip) || (ip in pkg_only_ip)) {
-                    selected[ip_to_rel[ip]] = 1
-                    continue
-                }
-                n = split(pkg_line[k], deps)
-                for (i = 2; i <= n; i++) {
-                    if (deps[i] in prod_changed_ip) {
-                        selected[ip_to_rel[ip]] = 1
-                        break
-                    }
-                }
-            }
-            for (rel in selected) {
-                print rel
-            }
-        }
-    ' "$tmp_graph" "$tmp_changed" | LC_ALL=C sort -u)
-
-    rm -f -- "$tmp_graph" "$tmp_changed"
-    trap - EXIT
-
-    while IFS= read -r rel; do
-        [[ -n $rel ]] || continue
-        if [[ $rel == "./internal/app" ]]; then
-            app_selected=1
-        elif ((migrations_changed)) && [[ $rel == "./internal/db" || $rel == ./internal/db/* ]]; then
-            # Covered by ./internal/db/... below.
-            continue
-        else
-            go_pkgs+=("$rel")
-        fi
-    done <<<"$selected_go_list"
-fi
-
-if ((migrations_changed)); then
-    go_pkgs+=("./internal/db/...")
-    sorted_go_pkgs=()
-    while IFS= read -r rel; do
-        [[ -n $rel ]] || continue
-        sorted_go_pkgs+=("$rel")
-    done < <(printf '%s\n' "${go_pkgs[@]}" | LC_ALL=C sort -u)
-    go_pkgs=("${sorted_go_pkgs[@]}")
-fi
-
-# -----------------------------------------------------------------------------
-# 2. Compute affected Playwright E2E specs.
-# -----------------------------------------------------------------------------
+go_all=0
 e2e_all=0
 raw_e2e_specs=()
 unknown_web_areas=()
 unknown_packages=()
+unknown_paths=()
 has_web_cross_pillar=0
 mobile_selected=0
 mobile_integration_selected=0
@@ -327,10 +180,78 @@ add_shared_fallback_e2e() {
         'notifications.e2e.ts'
 }
 
+expand_full_server_plumbing() {
+    go_all=1
+    e2e_all=1
+    mobile_integration_selected=1
+    drive_selected=1
+}
+
+expand_full_coverage() {
+    go_all=1
+    e2e_all=1
+    mobile_selected=1
+    mobile_integration_selected=1
+    drive_selected=1
+    mobile_swift_all=1
+}
+
 while IFS= read -r file; do
     [[ -n $file ]] || continue
     case "$file" in
-        drive/* | internal/version/* | internal/drive/* | internal/db/queries/drive*.sql | cmd/outpost-fakes3/*)
+        internal/db/migrations/*)
+            migrations_changed=1
+            ;;
+        go.mod | go.sum)
+            go_mod_changed=1
+            ;;
+        *.go | */testdata/* | testdata/* | internal/mail/bimi/roots.pem)
+            has_go_candidates=1
+            ;;
+    esac
+    case "$file" in
+        web/e2e/*.e2e.ts)
+            if [[ -f $file ]]; then
+                has_changed_e2e_files=1
+            fi
+            ;;
+    esac
+
+    case "$file" in
+        # Unverified documentation: covered by always-on vet/contract/oasdiff.
+        CHANGELOG.md | GLOSSARY.md | README.md)
+            ;;
+        docs/outpost-drive-install.md)
+            drive_selected=1
+            ;;
+        docs/configuration.md)
+            has_go_candidates=1
+            ;;
+        docs/development.md)
+            ;;
+        docs/*)
+            ;;
+        # Shared dependencies, workflows, build/root config, API contract, and
+        # CI/planner/sharding scripts fail closed to full coverage.
+        go.mod | go.sum | .node-version | Makefile | .github/* | api/openapi.json | \
+            Dockerfile | Dockerfile.* | compose.yaml | sqlc.yaml | NOTICE | notices/* | LICENSE | deploy/* | \
+            package.json | package-lock.json | web/embed*.go | \
+            scripts/ci-* | scripts/go-test-shard* | scripts/e2e-shard* | scripts/pre-pr* | \
+            scripts/check-node-version* | scripts/check-new-tests* | scripts/report-flakes* | \
+            scripts/test-mobile-compat* | scripts/under-load)
+            expand_full_coverage
+            ;;
+        # Shared Go server plumbing (migrations, DB, auth, HTTP wiring, config,
+        # SSE, sync, core helpers, main server binary) fails closed to full Go +
+        # full E2E + mobile integration + drive.
+        internal/db/* | internal/auth/* | internal/authctx/* | internal/httpapi/* | internal/httpx/* | \
+            internal/config/* | internal/sse/* | internal/sync/* | internal/syncconn/* | \
+            internal/crypto/* | internal/id/* | internal/clock/* | internal/logging/* | \
+            internal/metrics/* | internal/pagination/* | internal/fts/* | internal/adminstream/* | \
+            internal/testutil/* | cmd/outpost/*)
+            expand_full_server_plumbing
+            ;;
+        drive/* | internal/version/* | internal/drive/* | cmd/outpost-fakes3/*)
             drive_selected=1
             ;;
         mobile/*)
@@ -349,13 +270,6 @@ while IFS= read -r file; do
                     fi
                     ;;
             esac
-            ;;
-        internal/auth/* | internal/httpapi/drive*.go | internal/httpapi/devices*.go | internal/httpapi/oauth*.go | internal/httpapi/mobile_protocol.go | internal/httpapi/shares*.go | internal/httpapi/meta.go | internal/httpapi/preferences.go | internal/sync/* | internal/sse/* | internal/httpx/idempotency.go)
-            mobile_integration_selected=1
-            drive_selected=1
-            ;;
-        internal/authctx/* | internal/httpapi/* | internal/httpx/*)
-            mobile_integration_selected=1
             ;;
         packages/*)
             pkg_rest=${file#packages/}
@@ -376,6 +290,11 @@ while IFS= read -r file; do
                     design-tokens)
                         mobile_selected=1
                         ;;
+                    mail-composer-core)
+                        mobile_selected=1
+                        has_web_cross_pillar=1
+                        add_e2e_patterns 'mail-compose*.e2e.ts' 'mail-reply.e2e.ts' 'mail-drafts.e2e.ts'
+                        ;;
                     notes-editor-core)
                         mobile_selected=1
                         has_web_cross_pillar=1
@@ -392,19 +311,16 @@ while IFS= read -r file; do
                         add_e2e_patterns 'tasks*.e2e.ts' 'workbench*.e2e.ts'
                         ;;
                     *)
-                        has_web_cross_pillar=1
-                        add_shared_fallback_e2e
-                        mobile_selected=1
+                        expand_full_coverage
                         unknown_packages+=("$pkg_name")
                         ;;
                 esac
             else
-                has_web_cross_pillar=1
-                add_shared_fallback_e2e
-                mobile_selected=1
+                expand_full_coverage
+                unknown_paths+=("$file")
             fi
             ;;
-        web/e2e/instance.ts | web/e2e/global-setup.ts | web/e2e/fake-oidc.ts | web/playwright.config.ts | web/package*.json)
+        web/e2e/instance.ts | web/e2e/global-setup.ts | web/e2e/fake-oidc.ts | web/e2e/tls.ts | web/e2e/tls.test.ts | web/playwright.config.ts | web/package*.json)
             e2e_all=1
             ;;
         web/e2e/s3-fixture.ts)
@@ -428,16 +344,21 @@ while IFS= read -r file; do
                 'preview-swipe.e2e.ts' \
                 'tasks-swipe.e2e.ts'
             ;;
+        web/e2e/*.e2e.ts)
+            if [[ -f $file ]]; then
+                raw_e2e_specs+=("${file#web/}")
+            else
+                add_cross_pillar_e2e
+            fi
+            ;;
         web/vite.config.ts | web/index.html | web/tsconfig.json | web/public/*)
-            has_web_cross_pillar=1
-            add_shared_fallback_e2e
-            add_e2e_patterns 'settings.e2e.ts' 'settings-phone-surfaces-*.e2e.ts'
+            e2e_all=1
             ;;
         web/src/*)
             has_web_cross_pillar=1
             rest=${file#web/src/}
             if [[ $rest != */* ]]; then
-                # Top-level file under web/src/ (e.g. main.tsx, styles.css).
+                # Top-level file under web/src/ (e.g. main.tsx, styles.css, guard tests).
                 add_shared_fallback_e2e
                 if [[ $rest == "styles.css" ]]; then
                     add_e2e_patterns 'settings.e2e.ts' 'settings-phone-surfaces-*.e2e.ts'
@@ -450,28 +371,28 @@ while IFS= read -r file; do
                         add_e2e_patterns 'contacts*.e2e.ts' 'carddav.e2e.ts' 'mail-contacts.e2e.ts'
                         ;;
                     calendar)
-                        add_e2e_patterns 'calendar*.e2e.ts' 'birthdays.e2e.ts' 'caldav*.e2e.ts' 'google-calendar.e2e.ts' 'tasks-calendar.e2e.ts' 'mail-calendar.e2e.ts'
+                        add_e2e_patterns 'calendar*.e2e.ts' 'birthdays.e2e.ts' 'caldav*.e2e.ts' 'google-calendar.e2e.ts' 'tasks-calendar.e2e.ts' 'mail-calendar.e2e.ts' 'zero-wait.e2e.ts'
                         ;;
                     drive)
-                        add_e2e_patterns 'drive*.e2e.ts' 'mail-drive*.e2e.ts' 'storage.e2e.ts'
+                        add_e2e_patterns 'drive*.e2e.ts' 'mail-drive*.e2e.ts' 'storage.e2e.ts' 'app-activity-host.e2e.ts' 'virtual-lists.e2e.ts' 'zero-wait.e2e.ts'
                         ;;
                     mail)
-                        add_e2e_patterns 'mail*.e2e.ts'
+                        add_e2e_patterns 'mail*.e2e.ts' 'app-activity-host.e2e.ts' 'virtual-lists.e2e.ts' 'zero-wait.e2e.ts'
                         ;;
                     notes)
-                        add_e2e_patterns 'note*.e2e.ts'
+                        add_e2e_patterns 'note*.e2e.ts' 'tasks-dialog.e2e.ts' 'workbench*.e2e.ts' 'drive-markdown.e2e.ts' 'mail-compose*.e2e.ts' 'virtual-lists.e2e.ts' 'zero-wait.e2e.ts'
                         ;;
                     tasks)
-                        add_e2e_patterns 'tasks*.e2e.ts'
+                        add_e2e_patterns 'tasks*.e2e.ts' 'workbench*.e2e.ts' 'virtual-lists.e2e.ts' 'zero-wait.e2e.ts'
                         ;;
                     admin)
                         add_e2e_patterns 'admin-*.e2e.ts' 'storage.e2e.ts'
                         ;;
                     account)
-                        add_e2e_patterns 'account.e2e.ts' 'settings.e2e.ts' 'settings-phone-surfaces-settings.e2e.ts' 'profile.e2e.ts' 'security.e2e.ts' 'password-fields.e2e.ts' 'master-key-download.e2e.ts'
+                        add_e2e_patterns 'account.e2e.ts' 'settings.e2e.ts' 'settings-phone-surfaces-settings.e2e.ts' 'profile.e2e.ts' 'security.e2e.ts' 'password-fields.e2e.ts' 'master-key-download.e2e.ts' 'zero-wait.e2e.ts'
                         ;;
                     settings)
-                        add_e2e_patterns 'account.e2e.ts' 'settings.e2e.ts' 'settings-phone-surfaces-settings.e2e.ts' 'profile.e2e.ts' 'security.e2e.ts' 'password-fields.e2e.ts' 'master-key-download.e2e.ts'
+                        add_e2e_patterns 'account.e2e.ts' 'settings.e2e.ts' 'settings-phone-surfaces-settings.e2e.ts' 'profile.e2e.ts' 'security.e2e.ts' 'password-fields.e2e.ts' 'master-key-download.e2e.ts' 'app-activity-host.e2e.ts'
                         case "$subpath" in
                             mail*) add_e2e_patterns 'mail*.e2e.ts' ;;
                             storage*) add_e2e_patterns 'storage.e2e.ts' ;;
@@ -495,11 +416,17 @@ while IFS= read -r file; do
                     notifications)
                         add_e2e_patterns 'notifications.e2e.ts'
                         ;;
-                    components)
-                        add_e2e_patterns 'ui-kit.e2e.ts'
+                    components | lib)
+                        e2e_all=1
                         ;;
                     shortcuts)
-                        add_e2e_patterns 'shortcuts.e2e.ts'
+                        add_e2e_patterns 'shortcuts.e2e.ts' 'app-activity-host.e2e.ts'
+                        ;;
+                    mcp)
+                        add_e2e_patterns 'mcp-*.e2e.ts'
+                        ;;
+                    oauth)
+                        add_e2e_patterns 'mcp-consent.e2e.ts' 'mail-oauth.e2e.ts' 'security.e2e.ts' 'admin-connected-accounts.e2e.ts' 'mobile-handoff.e2e.ts'
                         ;;
                     appearance)
                         add_shared_fallback_e2e
@@ -512,18 +439,263 @@ while IFS= read -r file; do
                         add_shared_fallback_e2e
                         add_e2e_patterns 'zero-wait.e2e.ts'
                         ;;
-                    shell | lib | realtime | routing | api)
+                    shell | realtime | routing | api)
                         add_shared_fallback_e2e
                         ;;
                     *)
-                        add_shared_fallback_e2e
+                        expand_full_coverage
                         unknown_web_areas+=("$area")
                         ;;
                 esac
             fi
             ;;
+        # Known non-plumbing Go packages (aligned with scripts/ci-plan): handled
+        # by Go package graph below. Any unmapped internal/* or cmd/* package
+        # falls through to the fail-closed default branch.
+        internal/mail/* | internal/mailer/* | internal/outbound/* | cmd/outpost-fakemail/* | \
+            internal/contacts/* | internal/calendar/* | internal/locationlookup/* | \
+            internal/tasks/* | internal/notemeta/* | internal/shares/* | \
+            internal/dav/* | internal/virtualdav/* | internal/providersync/* | \
+            internal/provideroauth/* | internal/settings/* | internal/backup/* | \
+            internal/mcp/* | internal/search/* | internal/embeddings/* | \
+            internal/aihelper/* | internal/webpush/* | internal/mobilepush/* | \
+            internal/pushcoord/* | internal/pushrelay/* | cmd/outpost-push-relay/* | \
+            cmd/outpost-fakepush/* | internal/jobs/* | internal/auditaction/* | \
+            internal/doctor/* | internal/system/* | internal/seed/* | \
+            cmd/outpost-seed/* | internal/loadgate/* | cmd/outpost-loadgate/* | \
+            cmd/outpost-dev/* | cmd/outpost-notices/* | internal/app/* | testdata/*)
+            ;;
+        # Unmapped Go packages under internal/ or cmd/ fail closed to full Go + full E2E.
+        internal/* | cmd/*)
+            expand_full_server_plumbing
+            unknown_paths+=("$file")
+            ;;
+        # Standalone scripts covered by always-on ci-contract-checks.
+        scripts/build-release* | scripts/check-api-break* | scripts/check-binary* | \
+            scripts/check-deploy* | scripts/check-vulns* | scripts/docs-screenshots | \
+            scripts/ghcr-manifest* | scripts/interop/* | scripts/pre-mobile-release | \
+            scripts/report-perf-drift* | scripts/restore-perf-history* | \
+            scripts/run-mobile-e2e* | scripts/run-web-perf | scripts/test-docker.sh | \
+            scripts/test-release-upgrade* | scripts/write-maestro-flake-status.py)
+            ;;
+        # Any unmapped path fails closed to full coverage.
+        *)
+            expand_full_coverage
+            unknown_paths+=("$file")
+            ;;
     esac
 done <<<"$changed_files_list"
+
+if ((go_mod_changed)); then
+    warn "go.mod/go.sum changed; expanding fail-closed to full coverage."
+fi
+
+# -----------------------------------------------------------------------------
+# 2. Compute affected Go packages and direct reverse-dependents.
+# -----------------------------------------------------------------------------
+go_pkgs=()
+app_selected=0
+
+if ((go_all)) && [[ -f go.mod ]]; then
+    module_path=$(go list -m) || die "could not determine Go module path"
+    all_go_list=$(go list -e -f '{{.ImportPath}}' ./...) || all_go_list=""
+    if [[ -z $all_go_list ]]; then
+        go_pkgs=("./...")
+        app_selected=1
+    else
+        while IFS= read -r ip; do
+            [[ -n $ip ]] || continue
+            if [[ $ip == "$module_path" ]]; then
+                rel="."
+            elif [[ $ip == "$module_path/"* ]]; then
+                rel="./${ip#"$module_path/"}"
+            else
+                continue
+            fi
+            if [[ $rel == "./internal/app" ]]; then
+                app_selected=1
+            elif ((migrations_changed)) && [[ $rel == "./internal/db" || $rel == ./internal/db/* ]]; then
+                # Covered by ./internal/db/... below.
+                continue
+            else
+                go_pkgs+=("$rel")
+            fi
+        done <<<"$all_go_list"
+    fi
+elif ((has_go_candidates)) && [[ -f go.mod ]]; then
+    module_path=$(go list -m) || die "could not determine Go module path"
+    pkg_graph=$(go list -e -f '{{.ImportPath}} {{join .Imports " "}} {{join .TestImports " "}} {{join .XTestImports " "}}' ./...) || die "could not list Go packages"
+
+    tmp_graph=$(mktemp "${TMPDIR:-/tmp}/pre-pr-graph.XXXXXX")
+    tmp_changed=$(mktemp "${TMPDIR:-/tmp}/pre-pr-changed.XXXXXX")
+    trap 'rm -f -- "$tmp_graph" "$tmp_changed"' EXIT
+    printf '%s\n' "$pkg_graph" >"$tmp_graph"
+    printf '%s\n' "$changed_files_list" >"$tmp_changed"
+
+    # Production .go files (including test-helper packages like internal/testutil
+    # that other packages import in _test.go) and embedded package assets fan out
+    # to direct reverse-dependents. Package-local *_test.go and testdata/ files
+    # are never compiled into importers, so they select only their own package.
+    # Cross-package scanners (internal/auditaction scans all internal/ & cmd/
+    # .go files; internal/mail reads internal/calendar/testdata/) are included
+    # explicitly, and deleted/missing Go packages fail closed to full Go.
+    selected_go_list=$(awk -v mod="$module_path" '
+        NR == FNR {
+            if ($0 == "" || NF == 0) next
+            ip = $1
+            if (ip == mod) {
+                rel = "."
+            } else if (index(ip, mod "/") == 1) {
+                rel = "./" substr(ip, length(mod) + 2)
+            } else {
+                next
+            }
+            known_rel[rel] = ip
+            ip_to_rel[ip] = rel
+            pkg_count++
+            pkg_ip[pkg_count] = ip
+            pkg_line[pkg_count] = $0
+            next
+        }
+        {
+            f = $0
+            if (f == "") next
+            dir = ""
+            pkg_only = 0
+            is_go_candidate = 0
+            if (index(f, "testdata/") == 1) {
+                dir = "."
+                pkg_only = 1
+                is_go_candidate = 1
+            } else if (index(f, "/testdata/") > 0) {
+                prefix = f
+                sub(/\/testdata\/.*$/, "", prefix)
+                dir = "./" prefix
+                pkg_only = 1
+                is_go_candidate = 1
+                if (index(f, "internal/calendar/testdata/") == 1 && ("./internal/mail" in known_rel)) {
+                    pkg_only_ip[known_rel["./internal/mail"]] = 1
+                }
+            } else if (f ~ /_test\.go$/) {
+                if (index(f, "/") == 0) {
+                    dir = "."
+                } else {
+                    prefix = f
+                    sub(/\/[^\/]*$/, "", prefix)
+                    dir = "./" prefix
+                }
+                pkg_only = 1
+                is_go_candidate = 1
+            } else if (f ~ /\.go$/ || f == "internal/mail/bimi/roots.pem") {
+                if (index(f, "/") == 0) {
+                    dir = "."
+                } else {
+                    prefix = f
+                    sub(/\/[^\/]*$/, "", prefix)
+                    dir = "./" prefix
+                }
+                is_go_candidate = 1
+            } else if (f == "docs/configuration.md") {
+                dir = "./internal/config"
+                pkg_only = 1
+            }
+            if (f ~ /\.go$/ && (index(f, "internal/") == 1 || index(f, "cmd/") == 1) && ("./internal/auditaction" in known_rel)) {
+                pkg_only_ip[known_rel["./internal/auditaction"]] = 1
+            }
+            if (dir != "") {
+                if (dir in known_rel) {
+                    if (pkg_only) {
+                        pkg_only_ip[known_rel[dir]] = 1
+                    } else {
+                        prod_changed_ip[known_rel[dir]] = 1
+                    }
+                } else if (is_go_candidate) {
+                    missing_pkg = 1
+                }
+            }
+        }
+        END {
+            if (missing_pkg) {
+                print "__MISSING_GO_PKG__"
+            }
+            for (k = 1; k <= pkg_count; k++) {
+                ip = pkg_ip[k]
+                if ((ip in prod_changed_ip) || (ip in pkg_only_ip)) {
+                    selected[ip_to_rel[ip]] = 1
+                    continue
+                }
+                n = split(pkg_line[k], deps)
+                for (i = 2; i <= n; i++) {
+                    if (deps[i] in prod_changed_ip) {
+                        selected[ip_to_rel[ip]] = 1
+                        break
+                    }
+                }
+            }
+            for (rel in selected) {
+                print rel
+            }
+        }
+    ' "$tmp_graph" "$tmp_changed" | LC_ALL=C sort -u)
+
+    rm -f -- "$tmp_graph" "$tmp_changed"
+    trap - EXIT
+
+    missing_go_pkg=0
+    while IFS= read -r rel; do
+        [[ -n $rel ]] || continue
+        if [[ $rel == "__MISSING_GO_PKG__" ]]; then
+            missing_go_pkg=1
+        elif [[ $rel == "./internal/app" ]]; then
+            app_selected=1
+        elif ((migrations_changed)) && [[ $rel == "./internal/db" || $rel == ./internal/db/* ]]; then
+            # Covered by ./internal/db/... below.
+            continue
+        else
+            go_pkgs+=("$rel")
+        fi
+    done <<<"$selected_go_list"
+
+    if ((missing_go_pkg)); then
+        go_all=1
+        go_pkgs=()
+        all_go_list=$(go list -e -f '{{.ImportPath}}' ./...) || all_go_list=""
+        if [[ -z $all_go_list ]]; then
+            go_pkgs=("./...")
+            app_selected=1
+        else
+            while IFS= read -r ip; do
+                [[ -n $ip ]] || continue
+                if [[ $ip == "$module_path" ]]; then
+                    rel="."
+                elif [[ $ip == "$module_path/"* ]]; then
+                    rel="./${ip#"$module_path/"}"
+                else
+                    continue
+                fi
+                if [[ $rel == "./internal/app" ]]; then
+                    app_selected=1
+                elif ((migrations_changed)) && [[ $rel == "./internal/db" || $rel == ./internal/db/* ]]; then
+                    continue
+                else
+                    go_pkgs+=("$rel")
+                fi
+            done <<<"$all_go_list"
+        fi
+    fi
+fi
+
+if ((migrations_changed)); then
+    go_pkgs+=("./internal/db/...")
+fi
+if ((${#go_pkgs[@]} > 0)); then
+    sorted_go_pkgs=()
+    while IFS= read -r rel; do
+        [[ -n $rel ]] || continue
+        sorted_go_pkgs+=("$rel")
+    done < <(printf '%s\n' "${go_pkgs[@]}" | LC_ALL=C sort -u)
+    go_pkgs=("${sorted_go_pkgs[@]}")
+fi
 
 if ((has_web_cross_pillar && !e2e_all)); then
     add_cross_pillar_e2e
@@ -532,15 +704,22 @@ fi
 if ((${#unknown_web_areas[@]} > 0)); then
     while IFS= read -r area; do
         [[ -n $area ]] || continue
-        warn "unmapped web/src/$area/ directory; falling back to cross-pillar + shared E2E specs (update scripts/pre-pr)."
+        warn "unmapped web/src/$area/ directory; expanding fail-closed to full coverage (update scripts/pre-pr)."
     done < <(printf '%s\n' "${unknown_web_areas[@]}" | LC_ALL=C sort -u)
 fi
 
 if ((${#unknown_packages[@]} > 0)); then
     while IFS= read -r pkg; do
         [[ -n $pkg ]] || continue
-        warn "unmapped packages/$pkg/ directory; falling back to cross-pillar + shared web E2E specs and mobile checks (update scripts/pre-pr)."
+        warn "unmapped packages/$pkg/ directory; expanding fail-closed to full coverage (update scripts/pre-pr)."
     done < <(printf '%s\n' "${unknown_packages[@]}" | LC_ALL=C sort -u)
+fi
+
+if ((${#unknown_paths[@]} > 0)); then
+    while IFS= read -r upath; do
+        [[ -n $upath ]] || continue
+        warn "unmapped path '$upath'; expanding fail-closed to full coverage (update scripts/pre-pr)."
+    done < <(printf '%s\n' "${unknown_paths[@]}" | LC_ALL=C sort -u)
 fi
 
 e2e_specs=()
