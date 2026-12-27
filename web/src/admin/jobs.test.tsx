@@ -12,6 +12,7 @@ import {
   applyBulkClearToPages,
   applyJobUpdateToPages,
   buildAdminJobsPagedList,
+  createAdminJobsSSEReconciler,
   createNextPageErrorTracker,
   getNextAdminJobsCursor,
 } from './jobs';
@@ -311,5 +312,345 @@ describe('AdminJobs next-page error preservation across SSE setQueryData writes'
     );
     expect(failedTracker.getFailedCursor()).toBeUndefined();
     expect(toPagedList(observer, failedTracker.getFailedCursor()).isFetchNextPageError).toBe(false);
+  });
+});
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (reason?: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
+async function waitForCondition(check: () => void): Promise<void> {
+  await vi.waitFor(check, { timeout: 1000, interval: 1 });
+}
+
+describe('AdminJobs SSE reconciliation across initial fetch and in-flight refetches', () => {
+  it('reconciles coalesced SSE job.updated events that arrive while the initial fetch is still in flight', async () => {
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false, gcTime: Infinity } },
+    });
+    cleanups.push(() => queryClient.clear());
+
+    const queryKey = ['admin', 'jobs', 'admin-1', 'failed', 'all'] as const;
+    const failedJob1 = makeJob('job-failed-1', { updated_at: '2026-01-01T12:01:00.000Z' });
+    const failedJob2 = makeJob('job-failed-2', { updated_at: '2026-01-01T12:02:00.000Z' });
+    const firstFetch = deferred<AdminJobsPage>();
+    let fetchCount = 0;
+
+    const observer = new InfiniteQueryObserver<
+      AdminJobsPage,
+      Error,
+      InfiniteData<AdminJobsPage>,
+      QueryKey,
+      string | undefined
+    >(queryClient, {
+      queryKey,
+      initialPageParam: undefined,
+      queryFn: async () => {
+        fetchCount += 1;
+        if (fetchCount === 1) {
+          return firstFetch.promise;
+        }
+        return makePage(
+          [failedJob2, failedJob1],
+          null,
+          makeQueues({ io: { failed: 2 } }),
+        );
+      },
+      getNextPageParam: getNextAdminJobsCursor,
+    });
+
+    const reconciler = createAdminJobsSSEReconciler(queryClient, 'admin-1');
+    cleanups.push(() => reconciler.dispose());
+    cleanups.push(observer.subscribe(() => {}));
+
+    // Initial GET /api/v1/admin/jobs is in flight (data === undefined).
+    expect(fetchCount).toBe(1);
+    expect(observer.getCurrentResult().data).toBeUndefined();
+    expect(observer.getCurrentResult().fetchStatus).toBe('fetching');
+
+    // Stream opens normally while initial fetch is in flight: should not double-fetch yet.
+    reconciler.handleStreamOpened(false);
+    await Promise.resolve();
+    expect(fetchCount).toBe(1);
+
+    // Two SSE job.updated frames arrive before the initial fetch settles.
+    reconciler.handleJobUpdated({
+      job: failedJob1,
+      queues: makeQueues({ io: { failed: 1 } }),
+    });
+    reconciler.handleJobUpdated({
+      job: failedJob2,
+      queues: makeQueues({ io: { failed: 2 } }),
+    });
+    expect(fetchCount).toBe(1);
+
+    // Stale initial GET (captured before the failures) resolves with 0 failed jobs.
+    firstFetch.resolve(makePage([], null, makeQueues({ io: { failed: 0 } })));
+
+    // Reconciler coalesces both missed SSE frames into exactly one follow-up fetch
+    // once the initial fetch settles, bringing the page to 2 failed jobs.
+    await waitForCondition(() => {
+      expect(fetchCount).toBe(2);
+      expect(observer.getCurrentResult().fetchStatus).toBe('idle');
+      expect(observer.getCurrentResult().data?.pages[0]?.queues[0]?.failed).toBe(2);
+    });
+    expect(observer.getCurrentResult().data?.pages[0]?.items.map((item) => item.id)).toEqual([
+      'job-failed-2',
+      'job-failed-1',
+    ]);
+
+    // Subsequent SSE updates when idle patch in place with zero extra fetches.
+    const failedJob3 = makeJob('job-failed-3', { updated_at: '2026-01-01T12:03:00.000Z' });
+    reconciler.handleJobUpdated({
+      job: failedJob3,
+      queues: makeQueues({ io: { failed: 3 } }),
+    });
+    await Promise.resolve();
+    expect(fetchCount).toBe(2);
+    expect(observer.getCurrentResult().data?.pages[0]?.queues[0]?.failed).toBe(3);
+    expect(observer.getCurrentResult().data?.pages[0]?.items.map((item) => item.id)).toEqual([
+      'job-failed-3',
+      'job-failed-2',
+      'job-failed-1',
+    ]);
+  });
+
+  it('reconciles SSE job.updated arriving when initial data is missing and idle, and when a stale refetch overwrites a mid-flight patch', async () => {
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false, gcTime: Infinity } },
+    });
+    cleanups.push(() => queryClient.clear());
+
+    const queryKey = ['admin', 'jobs', 'admin-1', 'failed', 'all'] as const;
+    const job1 = makeJob('job-1', { updated_at: '2026-01-01T12:01:00.000Z' });
+    const job2 = makeJob('job-2', { updated_at: '2026-01-01T12:02:00.000Z' });
+    let fetchCount = 0;
+    const staleRefetch = deferred<AdminJobsPage>();
+
+    const queryFn = async () => {
+      fetchCount += 1;
+      if (fetchCount === 1) {
+        return makePage([job1], null, makeQueues({ io: { failed: 1 } }));
+      }
+      if (fetchCount === 2) {
+        return staleRefetch.promise;
+      }
+      return makePage([job2, job1], null, makeQueues({ io: { failed: 2 } }));
+    };
+
+    const observer = new InfiniteQueryObserver<
+      AdminJobsPage,
+      Error,
+      InfiniteData<AdminJobsPage>,
+      QueryKey,
+      string | undefined
+    >(queryClient, {
+      queryKey,
+      enabled: false,
+      initialPageParam: undefined,
+      queryFn,
+      getNextPageParam: getNextAdminJobsCursor,
+    });
+
+    const reconciler = createAdminJobsSSEReconciler(queryClient, 'admin-1');
+    cleanups.push(() => reconciler.dispose());
+    cleanups.push(observer.subscribe(() => {}));
+
+    // Query exists in cache with no data and idle (pending): SSE marks it invalidated.
+    expect(observer.getCurrentResult().data).toBeUndefined();
+    expect(observer.getCurrentResult().fetchStatus).toBe('idle');
+    reconciler.handleJobUpdated({
+      job: job1,
+      queues: makeQueues({ io: { failed: 1 } }),
+    });
+    expect(queryClient.getQueryState(queryKey)?.isInvalidated).toBe(true);
+
+    // Re-enable and load page 1.
+    observer.setOptions({
+      queryKey,
+      enabled: true,
+      initialPageParam: undefined,
+      queryFn,
+      getNextPageParam: getNextAdminJobsCursor,
+    });
+    await waitForCondition(() => {
+      expect(fetchCount).toBe(1);
+      expect(observer.getCurrentResult().fetchStatus).toBe('idle');
+      expect(observer.getCurrentResult().data?.pages[0]?.items.map((item) => item.id)).toEqual(['job-1']);
+    });
+
+    // Start a background refetch (e.g. window focus) that holds a pre-event snapshot.
+    const refetchPromise = observer.refetch();
+    expect(fetchCount).toBe(2);
+    expect(observer.getCurrentResult().fetchStatus).toBe('fetching');
+
+    // While that refetch is in flight, job-2 arrives over SSE and patches the UI immediately.
+    reconciler.handleJobUpdated({
+      job: job2,
+      queues: makeQueues({ io: { failed: 2 } }),
+    });
+    expect(observer.getCurrentResult().data?.pages[0]?.items.map((item) => item.id)).toEqual(['job-2', 'job-1']);
+
+    // The in-flight refetch finishes with stale pre-job-2 data, overwriting cache briefly;
+    // the reconciler immediately schedules one follow-up fetch that restores job-2.
+    staleRefetch.resolve(makePage([job1], null, makeQueues({ io: { failed: 1 } })));
+    await refetchPromise;
+
+    await waitForCondition(() => {
+      expect(fetchCount).toBe(3);
+      expect(observer.getCurrentResult().fetchStatus).toBe('idle');
+      expect(observer.getCurrentResult().data?.pages[0]?.queues[0]?.failed).toBe(2);
+    });
+    expect(observer.getCurrentResult().data?.pages[0]?.items.map((item) => item.id)).toEqual(['job-2', 'job-1']);
+  });
+
+  it('reconciles cleared_all_failed and stream open/reconnect races without breaking preserved #1471 next-page errors', async () => {
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false, gcTime: Infinity } },
+    });
+    cleanups.push(() => queryClient.clear());
+
+    const queryKey = ['admin', 'jobs', 'admin-1', 'failed', 'all'] as const;
+    const initialFetch = deferred<AdminJobsPage>();
+    const page3Attempt2 = deferred<AdminJobsPage>();
+    let page1Fetches = 0;
+    let page3Fetches = 0;
+
+    const observer = new InfiniteQueryObserver<
+      AdminJobsPage,
+      Error,
+      InfiniteData<AdminJobsPage>,
+      QueryKey,
+      string | undefined
+    >(queryClient, {
+      queryKey,
+      initialPageParam: undefined,
+      queryFn: async ({ pageParam }) => {
+        if (pageParam === undefined) {
+          page1Fetches += 1;
+          if (page1Fetches === 1) return initialFetch.promise;
+          return makePage([makeJob('job-1')], 'cursor-2');
+        }
+        if (pageParam === 'cursor-2') {
+          return makePage([makeJob('job-2')], 'cursor-3');
+        }
+        if (pageParam === 'cursor-3') {
+          page3Fetches += 1;
+          if (page3Fetches === 1) throw new Error('Internal Server Error');
+          return page3Attempt2.promise;
+        }
+        throw new Error(`unexpected cursor: ${pageParam}`);
+      },
+      getNextPageParam: getNextAdminJobsCursor,
+    });
+
+    const tracker = createNextPageErrorTracker(queryClient, queryKey, getNextAdminJobsCursor);
+    const reconciler = createAdminJobsSSEReconciler(queryClient, 'admin-1');
+    cleanups.push(() => reconciler.dispose());
+    cleanups.push(tracker.subscribe(() => {}));
+    cleanups.push(observer.subscribe(() => {}));
+
+    // Bulk clear arriving during an in-flight initial fetch waits for settle then reconciles.
+    reconciler.handleJobUpdated({
+      job: makeJob('job-cleared', { cleared_at: '2026-01-01T12:05:00.000Z' }),
+      cleared_all_failed: true,
+      cleared_count: 1,
+      cleared_at: '2026-01-01T12:05:00.000Z',
+      queues: makeQueues({ io: { failed: 0 } }),
+    });
+    initialFetch.resolve(makePage([makeJob('job-stale')], null, makeQueues({ io: { failed: 1 } })));
+    await waitForCondition(() => {
+      expect(page1Fetches).toBe(2);
+      expect(observer.getCurrentResult().fetchStatus).toBe('idle');
+      expect(observer.getCurrentResult().data?.pages[0]?.next_cursor).toBe('cursor-2');
+    });
+
+    // Load page 2 and fail page 3 to enter #1471 preserved next-page error state.
+    await observer.fetchNextPage();
+    await observer.fetchNextPage();
+    expect(tracker.getFailedCursor()).toBe('cursor-3');
+    expect(page1Fetches).toBe(2);
+
+    // Steady-state SSE update while idle MUST NOT invalidate or clear the preserved cursor.
+    reconciler.handleJobUpdated({
+      job: makeJob('job-maint-1', { kind: 'maintenance.cleanup', queue: 'maintenance', status: 'succeeded' }),
+      queues: makeQueues({ maintenance: { succeeded: 2 } }),
+    });
+    await Promise.resolve();
+    expect(page1Fetches).toBe(2);
+    expect(tracker.getFailedCursor()).toBe('cursor-3');
+    expect(shouldFetchNextPage(true, toPagedList(observer, tracker.getFailedCursor()))).toBe(false);
+
+    // SSE update arriving mid-fetchNextPage() when page 3 fails again MUST drop pending
+    // reconciliation on error so the preserved #1471 Try again state is untouched.
+    const retryPromise = observer.fetchNextPage();
+    reconciler.handleJobUpdated({
+      job: makeJob('job-maint-2', { kind: 'maintenance.cleanup', queue: 'maintenance', status: 'succeeded' }),
+      queues: makeQueues({ maintenance: { succeeded: 3 } }),
+    });
+    page3Attempt2.reject(new Error('Internal Server Error'));
+    await retryPromise;
+    await Promise.resolve();
+
+    expect(page1Fetches).toBe(2);
+    expect(tracker.getFailedCursor()).toBe('cursor-3');
+    expect(shouldFetchNextPage(true, toPagedList(observer, tracker.getFailedCursor()))).toBe(false);
+  });
+
+  it('reconciles once when SSE opens after an initial GET already resolved while idle', async () => {
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false, gcTime: Infinity } },
+    });
+    cleanups.push(() => queryClient.clear());
+
+    const queryKey = ['admin', 'jobs', 'admin-1', 'failed', 'all'] as const;
+    let fetchCount = 0;
+
+    const observer = new InfiniteQueryObserver<
+      AdminJobsPage,
+      Error,
+      InfiniteData<AdminJobsPage>,
+      QueryKey,
+      string | undefined
+    >(queryClient, {
+      queryKey,
+      initialPageParam: undefined,
+      queryFn: async () => {
+        fetchCount += 1;
+        if (fetchCount === 1) {
+          return makePage([], null, makeQueues({ io: { failed: 0 } }));
+        }
+        return makePage([makeJob('job-missed-pre-sse')], null, makeQueues({ io: { failed: 1 } }));
+      },
+      getNextPageParam: getNextAdminJobsCursor,
+    });
+
+    const reconciler = createAdminJobsSSEReconciler(queryClient, 'admin-1');
+    cleanups.push(() => reconciler.dispose());
+    cleanups.push(observer.subscribe(() => {}));
+
+    // Initial GET resolves BEFORE SSE finishes opening.
+    await waitForCondition(() => {
+      expect(fetchCount).toBe(1);
+      expect(observer.getCurrentResult().fetchStatus).toBe('idle');
+      expect(observer.getCurrentResult().data?.pages[0]?.queues[0]?.failed).toBe(0);
+    });
+
+    // SSE opens after the initial GET already completed -> reconciles once to catch gap events.
+    reconciler.handleStreamOpened(false);
+    await waitForCondition(() => {
+      expect(fetchCount).toBe(2);
+      expect(observer.getCurrentResult().fetchStatus).toBe('idle');
+      expect(observer.getCurrentResult().data?.pages[0]?.queues[0]?.failed).toBe(1);
+    });
+    expect(observer.getCurrentResult().data?.pages[0]?.items.map((item) => item.id)).toEqual([
+      'job-missed-pre-sse',
+    ]);
   });
 });
