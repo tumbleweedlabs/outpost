@@ -1,7 +1,10 @@
 import { once } from 'node:events';
 import { createServer } from 'node:http';
 import type { BrowserContext, Page } from '@playwright/test';
+import type { components } from '../src/api/schema';
 import { admin, expect, post, setPreferences, test } from './instance';
+
+type CalendarEventDocument = components['schemas']['CalendarEventDocument'];
 
 test.describe.configure({ mode: 'parallel' });
 test.use({ preSeedAdmin: true, viewport: { width: 1440, height: 900 } });
@@ -153,6 +156,12 @@ async function seedLocalAddressAndPastEvent(context: BrowserContext, origin: str
   return { calendarId: cal.id, bookId: book.id };
 }
 
+function waitForCalendarEventCreate(page: Page) {
+  return page.waitForResponse(
+    (res) => new URL(res.url()).pathname === '/api/v1/calendar/events' && res.request().method() === 'POST' && res.ok(),
+  );
+}
+
 async function openFullEventEditor(page: Page, targetDay: string) {
   await page.goto(`/calendar?view=week&date=${targetDay}`);
   await expect(page.locator('.calendar-time-scroll')).toBeVisible();
@@ -170,7 +179,7 @@ test('shows local Contacts ADR (street-only insertion) and past Calendar locatio
   await post(context, origin, '/auth/setup', admin);
   await seedLocalAddressAndPastEvent(context, origin);
 
-  const futureDay = isoDateOffset(2);
+  const futureDay = isoDateOffset(14);
   await page.goto(`/calendar?view=day&date=${futureDay}`);
   const dayColumn = page.locator('.calendar-time-column').first();
   await expect(dayColumn).toBeVisible();
@@ -242,21 +251,18 @@ test('shows local Contacts ADR (street-only insertion) and past Calendar locatio
   await expect(quickDropdown).toHaveCount(0);
 
   // Save Quick-create and confirm Location persisted on the created event.
-  await quick.getByRole('button', { name: 'Save', exact: true }).click();
+  const [quickCreateRes] = await Promise.all([
+    waitForCalendarEventCreate(page),
+    quick.getByRole('button', { name: 'Save', exact: true }).click(),
+  ]);
   await expect(quick).toHaveCount(0);
 
-  const rangeEnd = isoDateOffset(3);
-  const occRes = await context.request.get(
-    `${origin}/api/v1/calendar/occurrences?start=${futureDay}&end=${rangeEnd}&timezone=UTC`,
-  );
-  await expect(occRes).toBeOK();
-  const occData = (await occRes.json()) as { items: { id: string; summary: string }[] };
-  const quickCreated = occData.items.find((item) => item.summary === 'Coffee @ Victrola');
-  expect(quickCreated).toBeDefined();
+  const quickCreated = (await quickCreateRes.json()) as CalendarEventDocument;
+  expect(quickCreated.summary).toBe('Coffee @ Victrola');
 
-  const quickDetailRes = await context.request.get(`${origin}/api/v1/calendar/events/${quickCreated!.id}`);
+  const quickDetailRes = await context.request.get(`${origin}/api/v1/calendar/events/${quickCreated.id}`);
   await expect(quickDetailRes).toBeOK();
-  const quickDetail = (await quickDetailRes.json()) as { location?: string };
+  const quickDetail = (await quickDetailRes.json()) as CalendarEventDocument;
   expect(quickDetail.location).toBe('Victrola Coffee Roasters, 411 15th Ave E');
 
   // 2. Full event editor: Contacts ADR shows name/label context in dropdown while inserting street address ONLY.
@@ -287,18 +293,18 @@ test('shows local Contacts ADR (street-only insertion) and past Calendar locatio
   await expect(dialog.getByTestId('calendar-title-location-chip')).toHaveCount(0);
   await expect(fullLocation).toHaveValue('742 Evergreen Terrace, Springfield, IL 62704');
 
-  await dialog.getByRole('button', { name: 'Save event', exact: true }).click();
+  const [fullCreateRes] = await Promise.all([
+    waitForCalendarEventCreate(page),
+    dialog.getByRole('button', { name: 'Save event', exact: true }).click(),
+  ]);
   await expect(dialog).toHaveCount(0);
 
-  const afterRes = await context.request.get(
-    `${origin}/api/v1/calendar/occurrences?start=${futureDay}&end=${rangeEnd}&timezone=UTC`,
-  );
-  const afterItems = ((await afterRes.json()) as { items: { id: string; summary: string }[] }).items;
-  const fullCreated = afterItems.find((item) => item.summary === 'Dinner at Canlis');
-  expect(fullCreated).toBeDefined();
+  const fullCreated = (await fullCreateRes.json()) as CalendarEventDocument;
+  expect(fullCreated.summary).toBe('Dinner at Canlis');
 
-  const fullDetailRes = await context.request.get(`${origin}/api/v1/calendar/events/${fullCreated!.id}`);
-  const fullDetail = (await fullDetailRes.json()) as { location?: string; icalendar: string };
+  const fullDetailRes = await context.request.get(`${origin}/api/v1/calendar/events/${fullCreated.id}`);
+  await expect(fullDetailRes).toBeOK();
+  const fullDetail = (await fullDetailRes.json()) as CalendarEventDocument;
   expect(fullDetail.location).toBe('742 Evergreen Terrace, Springfield, IL 62704');
   expect(fullDetail.icalendar).not.toContain('Mom Mercer');
   expect(fullDetail.icalendar).not.toContain('Home');
@@ -333,7 +339,7 @@ test('configures self-hosted Photon in Admin Privacy, enforces User external_loo
     await expect(locationRow).toContainText('On (Photon (Self-hosted URL))');
 
     // 2. Open Calendar editor: accept title chip -> outside Photon result + attribution appear.
-    const futureDay = isoDateOffset(3);
+    const futureDay = isoDateOffset(14);
     const dialog = await openFullEventEditor(page, futureDay);
     await dialog.getByLabel('Event title').fill('Lunch at Tamarind Tree');
     const chip = dialog.getByTestId('calendar-title-location-chip');
@@ -510,7 +516,7 @@ test('supports two-step Google Places and Mapbox session-token retrieve and prov
     });
   });
 
-  const dialog = await openFullEventEditor(page, isoDateOffset(4));
+  const dialog = await openFullEventEditor(page, isoDateOffset(14));
   const locInput = dialog.getByTestId('calendar-event-location');
 
   // Type across multiple queries in one session -> same UUID session_token held steady.
@@ -610,7 +616,7 @@ test('renders title chip and location dropdown cleanly across Inset, Hybrid, Fla
     });
   });
 
-  const targetDay = isoDateOffset(5);
+  const targetDay = isoDateOffset(14);
   const dialog = await openFullEventEditor(page, targetDay);
   await dialog.getByLabel('Event title').fill('Lunch at Tamarind Tree');
   const chip = dialog.getByTestId('calendar-title-location-chip');
