@@ -443,33 +443,42 @@ func (s *Store) Ping(ctx context.Context) error {
 // timeouts prevent best-effort memory reclamation from deadlocking or stalling
 // the reader/writer pools.
 func (s *Store) ShrinkMemory(ctx context.Context) {
+	s.shrinkMemory(ctx)
+}
+
+func (s *Store) shrinkMemory(ctx context.Context) (writerShrank bool, readersShrank int) {
 	if s == nil || s.closed.Load() {
-		return
+		return false, 0
 	}
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	if ctx.Err() != nil {
-		return
+		return false, 0
 	}
 	if !s.shrinkMu.TryLock() {
-		return
+		return false, 0
 	}
 	defer s.shrinkMu.Unlock()
 
 	shrinkCtx, cancel := context.WithTimeout(ctx, shrinkMemoryTimeout)
 	defer cancel()
 
+	// Give the writer its own short acquire/exec budget so an active WriteTx
+	// never consumes the shared timeout and starves idle reader reclamation.
 	if s.writer != nil {
-		_, _ = s.writer.ExecContext(shrinkCtx, "PRAGMA shrink_memory")
+		writerCtx, writerCancel := context.WithTimeout(shrinkCtx, shrinkMemoryAcquireTimeout)
+		_, err := s.writer.ExecContext(writerCtx, "PRAGMA shrink_memory")
+		writerCancel()
+		writerShrank = err == nil
 	}
 	if s.reader == nil || shrinkCtx.Err() != nil {
-		return
+		return writerShrank, 0
 	}
 
 	idle := s.reader.Stats().Idle
 	if idle <= 0 {
-		return
+		return writerShrank, 0
 	}
 
 	conns := make([]*sql.Conn, 0, idle)
@@ -490,8 +499,11 @@ func (s *Store) ShrinkMemory(ctx context.Context) {
 			break
 		}
 		conns = append(conns, conn)
-		_, _ = conn.ExecContext(shrinkCtx, "PRAGMA shrink_memory")
+		if _, err := conn.ExecContext(shrinkCtx, "PRAGMA shrink_memory"); err == nil {
+			readersShrank++
+		}
 	}
+	return writerShrank, readersShrank
 }
 
 // Optimize refreshes SQLite query-planner statistics on the writer pool.

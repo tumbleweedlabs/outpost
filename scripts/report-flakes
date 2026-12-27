@@ -839,10 +839,10 @@ def format_mass_failure_body(
 
 
 def split_timeout_start(text: str) -> tuple[str, str] | None:
-    """If text contains a Go timeout panic header line, return (before, from_panic)."""
+    """If text contains a column-0 Go timeout panic header line, return (before, from_panic)."""
     lines = text.splitlines(keepends=True)
     for i, raw in enumerate(lines):
-        if TIMEOUT_HEADER_RE.match(strip_ansi(raw).strip()):
+        if TIMEOUT_HEADER_RE.match(strip_ansi(raw).rstrip("\r\n")):
             return "".join(lines[:i]), "".join(lines[i:])
     return None
 
@@ -854,7 +854,7 @@ def extract_timeout_running_tests(text: str) -> list[str]:
     seen: set[str] = set()
     i = 0
     while i < len(lines):
-        if TIMEOUT_HEADER_RE.match(lines[i].strip()):
+        if TIMEOUT_HEADER_RE.match(lines[i].rstrip()):
             j = i + 1
             while j < len(lines) and lines[j].strip() != "running tests:":
                 if lines[j].strip().startswith("goroutine "):
