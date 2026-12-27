@@ -1,13 +1,21 @@
-import { type InfiniteData, useInfiniteQuery, useQueryClient } from '@tanstack/react-query';
+import {
+  hashKey,
+  type InfiniteData,
+  type QueryCacheNotifyEvent,
+  type QueryClient,
+  type QueryKey,
+  useInfiniteQuery,
+  useQueryClient,
+} from '@tanstack/react-query';
 import { ChevronDown, ChevronRight, Download, RefreshCw } from 'lucide-react';
-import { type FormEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { type FormEvent, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { ActionError, SelectField } from '../account/controls';
 import { DateTime } from '../account/pagination';
 import { apiClient } from '../api/client';
 import { APIError, checkResponse, requireData } from '../api/result';
 import type { components } from '../api/schema';
 import { ConfirmDialog } from '../components/ui/confirm-dialog';
-import { ListEnd } from '../components/ui/list-end';
+import { ListEnd, type PagedList } from '../components/ui/list-end';
 import { Menu, MenuItem, MenuTrigger } from '../components/ui/menu';
 import type { ConnectionStatus } from '../realtime/events';
 import { startAdminEventStream } from './events';
@@ -79,7 +87,7 @@ function jobMatchesFilters(job: AdminJob, stateFilter: StateFilter, queueFilter:
   return true;
 }
 
-function applyBulkClearToPages(
+export function applyBulkClearToPages(
   current: InfiniteData<AdminJobsPage> | undefined,
   clearedAt: string | undefined,
   queues: AdminJobQueueCounts[] | null | undefined,
@@ -113,7 +121,7 @@ function applyBulkClearToPages(
   return { ...current, pages };
 }
 
-function applyJobUpdateToPages(
+export function applyJobUpdateToPages(
   current: InfiniteData<AdminJobsPage> | undefined,
   job: AdminJob,
   queues: AdminJobQueueCounts[] | null | undefined,
@@ -140,6 +148,139 @@ function applyJobUpdateToPages(
   });
 
   return { ...current, pages };
+}
+
+export function getNextAdminJobsCursor(page: AdminJobsPage): string | undefined {
+  return page.has_more ? page.next_cursor ?? undefined : undefined;
+}
+
+export function getNextAdminJobsCursorFromData(
+  data: InfiniteData<AdminJobsPage> | undefined,
+): string | undefined {
+  const lastPage = data?.pages.at(-1);
+  return lastPage ? getNextAdminJobsCursor(lastPage) : undefined;
+}
+
+export function hasPreservedNextPageError(
+  isFetchNextPageError: boolean,
+  failedCursor: string | undefined,
+  nextCursor: string | undefined,
+): boolean {
+  return isFetchNextPageError || (failedCursor !== undefined && failedCursor === nextCursor);
+}
+
+/**
+ * Tracks the cursor of a failed `fetchNextPage()` for one infinite query key
+ * so unrelated `queryClient.setQueryData` cache writes (which TanStack Query
+ * dispatches as `type: "success"`, resetting `isFetchNextPageError` to `false`)
+ * do not clear the inline `Try again` state or trigger automatic retries.
+ */
+export function createNextPageErrorTracker<TPage>(
+  queryClient: QueryClient,
+  queryKey: QueryKey,
+  getNextPageParam: (page: TPage) => string | undefined,
+): {
+  subscribe: (listener: () => void) => () => void;
+  getFailedCursor: () => string | undefined;
+} {
+  const queryHash = hashKey(queryKey);
+  const getNextCursor = (data: unknown): string | undefined => {
+    const pages = (data as InfiniteData<TPage> | undefined)?.pages;
+    const lastPage = pages?.at(-1);
+    return lastPage ? getNextPageParam(lastPage) : undefined;
+  };
+
+  const syncFromCache = (current: string | undefined): string | undefined => {
+    const existing = queryClient.getQueryCache().get(queryHash);
+    if (!existing) return undefined;
+    if (
+      existing.state.status === 'error'
+      && existing.state.fetchMeta?.fetchMore?.direction === 'forward'
+    ) {
+      return getNextCursor(existing.state.data);
+    }
+    if (current !== undefined && getNextCursor(existing.state.data) !== current) {
+      return undefined;
+    }
+    return current;
+  };
+
+  let failedCursor: string | undefined = syncFromCache(undefined);
+  const listeners = new Set<() => void>();
+  let unsubscribeCache: (() => void) | null = null;
+
+  const setFailedCursor = (next: string | undefined) => {
+    if (failedCursor === next) return;
+    failedCursor = next;
+    for (const listener of listeners) {
+      listener();
+    }
+  };
+
+  const handleCacheEvent = (event: QueryCacheNotifyEvent) => {
+    if (event.query.queryHash !== queryHash) return;
+
+    if (event.type === 'removed') {
+      setFailedCursor(undefined);
+      return;
+    }
+
+    if (event.type !== 'updated') return;
+
+    const { action, query } = event;
+    const direction = query.state.fetchMeta?.fetchMore?.direction;
+
+    if (action.type === 'fetch') {
+      if (direction === 'forward') {
+        setFailedCursor(undefined);
+      }
+      return;
+    }
+
+    if (action.type === 'error') {
+      if (direction === 'forward') {
+        setFailedCursor(getNextCursor(query.state.data));
+      }
+      return;
+    }
+
+    if (action.type === 'success') {
+      if (!action.manual && direction === 'forward') {
+        setFailedCursor(undefined);
+        return;
+      }
+      if (failedCursor !== undefined && getNextCursor(query.state.data) !== failedCursor) {
+        setFailedCursor(undefined);
+      }
+      return;
+    }
+
+    if (action.type === 'setState') {
+      if (query.state.status === 'error' && direction === 'forward') {
+        setFailedCursor(getNextCursor(query.state.data));
+      } else if (failedCursor !== undefined && getNextCursor(query.state.data) !== failedCursor) {
+        setFailedCursor(undefined);
+      }
+    }
+  };
+
+  return {
+    getFailedCursor: () => failedCursor,
+    subscribe(listener: () => void) {
+      listeners.add(listener);
+      if (unsubscribeCache === null) {
+        failedCursor = syncFromCache(failedCursor);
+        unsubscribeCache = queryClient.getQueryCache().subscribe(handleCacheEvent);
+      }
+      return () => {
+        listeners.delete(listener);
+        if (listeners.size === 0 && unsubscribeCache !== null) {
+          unsubscribeCache();
+          unsubscribeCache = null;
+        }
+      };
+    },
+  };
 }
 
 function streamStatusLabel(status: ConnectionStatus): string {
@@ -189,8 +330,13 @@ export function AdminJobs({ userID }: { userID: string }) {
     setStatusMessage(next);
   }, []);
 
+  const queryKey = useMemo(
+    () => ['admin', 'jobs', userID, stateFilter, queueFilter] as const,
+    [userID, stateFilter, queueFilter],
+  );
+
   const query = useInfiniteQuery({
-    queryKey: ['admin', 'jobs', userID, stateFilter, queueFilter],
+    queryKey,
     initialPageParam: undefined as string | undefined,
     queryFn: async ({ pageParam, signal }) => requireData(await apiClient.GET('/api/v1/admin/jobs', {
       signal,
@@ -202,8 +348,40 @@ export function AdminJobs({ userID }: { userID: string }) {
         },
       },
     })),
-    getNextPageParam: (page) => (page.has_more ? page.next_cursor ?? undefined : undefined),
+    getNextPageParam: getNextAdminJobsCursor,
   });
+
+  const nextPageErrorTracker = useMemo(
+    () => createNextPageErrorTracker(queryClient, queryKey, getNextAdminJobsCursor),
+    [queryClient, queryKey],
+  );
+  const failedNextPageCursor = useSyncExternalStore(
+    nextPageErrorTracker.subscribe,
+    nextPageErrorTracker.getFailedCursor,
+    nextPageErrorTracker.getFailedCursor,
+  );
+  const nextPageCursor = getNextAdminJobsCursorFromData(query.data);
+  const isFetchNextPageError = hasPreservedNextPageError(
+    query.isFetchNextPageError,
+    failedNextPageCursor,
+    nextPageCursor,
+  );
+  const pagedList = useMemo<PagedList>(
+    () => ({
+      hasNextPage: query.hasNextPage,
+      isFetching: query.isFetching,
+      isFetchingNextPage: query.isFetchingNextPage,
+      isFetchNextPageError,
+      fetchNextPage: query.fetchNextPage,
+    }),
+    [
+      query.hasNextPage,
+      query.isFetching,
+      query.isFetchingNextPage,
+      isFetchNextPageError,
+      query.fetchNextPage,
+    ],
+  );
 
   useEffect(() => {
     const stop = startAdminEventStream({
@@ -766,7 +944,7 @@ export function AdminJobs({ userID }: { userID: string }) {
           </span>
           {!query.isPending && (
             <ListEnd
-              list={query}
+              list={pagedList}
               loading="Loading more jobs…"
               error="Could not load more jobs."
               compact
