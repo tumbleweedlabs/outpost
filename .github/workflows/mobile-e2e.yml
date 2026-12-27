@@ -7,7 +7,14 @@ name: Mobile Maestro E2E
 # Triggers:
 #   - Nightly schedule (10:00 UTC) with automatic `Flaky test:` issue reporting
 #     via scripts/report-flakes (using --dry-run off refs/heads/main).
-#   - On-demand PR check when the `mobile-e2e` label is applied.
+#   - PR check when the `mobile-e2e` label is applied, or automatically when a
+#     PR changes mobile native modules (mobile/modules/), Expo plugins
+#     (mobile/plugins/), Expo/identity/package config (mobile/app.config.*,
+#     mobile/identity.manifest.json, mobile/package.json,
+#     mobile/package-lock.json), Maestro flows (mobile/maestro/), mobile E2E
+#     harness scripts (scripts/run-mobile-e2e.sh, scripts/test-mobile-compat.sh,
+#     scripts/write-maestro-flake-status.py), or this workflow file. Ordinary
+#     mobile/src/ edits do not trigger PR runs unless `mobile-e2e` is applied.
 #   - Manual workflow_dispatch (optional platform / tag filter / compat smoke).
 #   - Reusable workflow_call from .github/workflows/mobile-release.yml as a
 #     required pre-signing gate on `mobile-v*` tags.
@@ -118,7 +125,7 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - name: Detect mobile app, native, Maestro, or E2E harness PR changes
+      - name: Detect mobile native, config, Maestro, or E2E harness PR changes
         id: check
         env:
           FAST_RUN: ${{ steps.fast.outputs.run }}
@@ -137,7 +144,6 @@ jobs:
           fi
 
           changed="$(git diff --name-only "$base" HEAD -- \
-            mobile/src/ \
             mobile/modules/ \
             mobile/plugins/ \
             mobile/maestro/ \
@@ -151,11 +157,11 @@ jobs:
             .github/workflows/mobile-e2e.yml)"
           if [[ -n "$changed" ]]; then
             echo "run=true" >> "$GITHUB_OUTPUT"
-            echo "Detected mobile app/native/Maestro/E2E harness changes:"
+            echo "Detected mobile native/config/Maestro/E2E harness changes:"
             printf '%s\n' "$changed"
           else
             echo "run=false" >> "$GITHUB_OUTPUT"
-            echo "No mobile app/native/Maestro/E2E harness changes and no mobile-e2e label; skipping."
+            echo "No mobile native/config/Maestro/E2E harness changes and no mobile-e2e label; skipping."
           fi
 
   maestro-android:
