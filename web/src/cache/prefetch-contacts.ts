@@ -28,6 +28,56 @@ const MAX_GROUPS_PAGES = 20;
 const MAX_DIRECTORY_PAGES = 200;
 const BACKGROUND_HEADERS = { 'X-Outpost-Activity': 'background' } as const;
 
+const trashedContactIDsByClient = new WeakMap<
+  WarmupTaskContext['queryClient'],
+  Map<string, Set<string>>
+>();
+
+/**
+ * Tracks Contact IDs currently being moved to Trash so Zero-Wait warmup skips
+ * background card fetches and avoids committing stale card records while the
+ * directory refetch catches up.
+ */
+export function markContactsTrashedForWarmup(
+  queryClient: WarmupTaskContext['queryClient'],
+  userID: string,
+  contactIDs: readonly string[],
+  trashed: boolean,
+): void {
+  if (!userID || contactIDs.length === 0) return;
+  if (trashed) {
+    let byUser = trashedContactIDsByClient.get(queryClient);
+    if (!byUser) {
+      byUser = new Map();
+      trashedContactIDsByClient.set(queryClient, byUser);
+    }
+    let ids = byUser.get(userID);
+    if (!ids) {
+      ids = new Set();
+      byUser.set(userID, ids);
+    }
+    for (const id of contactIDs) {
+      if (id) ids.add(id);
+    }
+    return;
+  }
+
+  const byUser = trashedContactIDsByClient.get(queryClient);
+  const ids = byUser?.get(userID);
+  if (!ids) return;
+  for (const id of contactIDs) ids.delete(id);
+  if (ids.size === 0) byUser?.delete(userID);
+  if (byUser && byUser.size === 0) trashedContactIDsByClient.delete(queryClient);
+}
+
+export function isContactTrashedForWarmup(
+  queryClient: WarmupTaskContext['queryClient'],
+  userID: string,
+  contactID: string,
+): boolean {
+  return trashedContactIDsByClient.get(queryClient)?.get(userID)?.has(contactID) ?? false;
+}
+
 function isBookStillPresent(queryClient: WarmupTaskContext['queryClient'], userID: string, bookID: string): boolean {
   const booksData = queryClient.getQueryData<InfiniteData<AddressBookPage, string | undefined>>(
     contactsBooksQueryKey(userID),
@@ -42,6 +92,7 @@ function isContactStillPresentInDirectory(
   bookID: string,
   contactID: string,
 ): boolean {
+  if (isContactTrashedForWarmup(queryClient, userID, contactID)) return false;
   if (!isBookStillPresent(queryClient, userID, bookID)) return false;
   const windowData = queryClient.getQueryData<InfiniteData<ContactWindowPage, string | undefined>>(
     contactsWindowQueryKey(userID, bookID),
@@ -329,11 +380,19 @@ async function warmBookDirectoryAndScheduleCards(
 
     throwIfAborted(signal);
     if (!isBookStillPresent(queryClient, userID, bookID)) return;
-    windowData = { pages: [...progress.pages], pageParams: [...progress.pageParams] };
+    // Strip contacts trashed in this tab while pages were fetched so resuming
+    // or completing warmup never re-inserts a deleted row into the cached window.
+    const filteredPages = progress.pages.map((p) => {
+      const items = (p.items ?? []).filter((c) => !isContactTrashedForWarmup(queryClient, userID, c.id));
+      return items.length === (p.items ?? []).length ? p : { ...p, items };
+    });
+    windowData = { pages: filteredPages, pageParams: [...progress.pageParams] };
     ctx.commitQueryData('contacts', key, windowData, { responseSeq: progress.maxSeq });
   }
 
-  const summaries = windowData?.pages.flatMap((p) => p.items ?? []) ?? [];
+  const summaries = (windowData?.pages.flatMap((p) => p.items ?? []) ?? []).filter(
+    (c) => !isContactTrashedForWarmup(queryClient, userID, c.id),
+  );
   const store = ctx.getStore();
   if (store && !store.isDisabled() && summaries.length > 0) {
     const records: CacheRecordInput[] = summaries.map((c) => ({
@@ -359,6 +418,7 @@ async function warmBookDirectoryAndScheduleCards(
         const cardKey = contactCardQueryKey(cardCtx.userID, contactID);
         if (hasFreshCachedQuery(cardCtx.queryClient, cardKey)) return;
         const fetched = await cardCtx.runRequest(async (reqSignal) => {
+          if (!isContactStillPresentInDirectory(cardCtx.queryClient, cardCtx.userID, bookID, contactID)) return null;
           const res = await apiClient.GET('/api/v1/contacts/{id}', {
             signal: reqSignal,
             headers: BACKGROUND_HEADERS,

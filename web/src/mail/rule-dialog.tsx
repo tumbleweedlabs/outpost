@@ -2,7 +2,7 @@ import { AlertTriangle, Plus, Trash2 } from 'lucide-react';
 import { type FormEvent, type RefObject, useId, useMemo, useRef, useState } from 'react';
 import { ActionError, SubmitButton } from '../account/controls';
 import { Dialog } from '../components/ui/dialog';
-import { showToast } from '../components/ui/toast';
+import { showToast, type ToastOptions } from '../components/ui/toast';
 import { useMailAccounts } from './accounts-query';
 import {
   type MailFolder,
@@ -101,6 +101,65 @@ export function isEligibleRuleTargetFolder(folder: MailFolder, accountID: string
     folder.selectable &&
     !FORBIDDEN_MOVE_ROLES.has(folder.role ?? '')
   );
+}
+
+export function shouldPreviewMailRuleInboxRun(applyExisting: boolean, actionCount: number): boolean {
+  return applyExisting && actionCount > 0;
+}
+
+export interface AfterRuleSaveContext {
+  isEdit: boolean;
+  shouldPreviewInboxRun: boolean;
+  runPreview: (
+    id: string,
+    callbacks: {
+      onSuccess: (preview: MailRuleRunResult) => void;
+      onError: (err: unknown) => void;
+    },
+  ) => void;
+  onSaved?: (saved: MailRule) => void;
+  onRunPreview?: (saved: MailRule, preview: MailRuleRunResult) => void;
+  notify: (options: ToastOptions) => void;
+  close: () => void;
+}
+
+/**
+ * Coordinates post-save completion for Create/Edit mail rule: either closes
+ * immediately via `onSaved`, or runs a dry-run Inbox preview and branches into
+ * the quiet zero-match toast, shared preview/confirm dialog, or error toast.
+ */
+export function handleAfterMailRuleSave(saved: MailRule, ctx: AfterRuleSaveContext): void {
+  if (!ctx.shouldPreviewInboxRun) {
+    ctx.onSaved?.(saved);
+    ctx.close();
+    return;
+  }
+  ctx.runPreview(saved.id, {
+    onSuccess: (preview) => {
+      if (preview.matched_count === 0 && !preview.truncated) {
+        ctx.notify({
+          message: ctx.isEdit
+            ? `Saved rule "${saved.name}" · No existing Inbox messages matched`
+            : `Created rule "${saved.name}" · No existing Inbox messages matched`,
+        });
+        ctx.close();
+        return;
+      }
+      ctx.onSaved?.(saved);
+      ctx.onRunPreview?.(saved, preview);
+      ctx.close();
+    },
+    onError: (err) => {
+      ctx.notify({
+        tone: 'error',
+        message: ctx.isEdit
+          ? `Saved rule "${saved.name}", but could not check Inbox`
+          : `Created rule "${saved.name}", but could not check Inbox`,
+        detail: err instanceof Error ? err.message : undefined,
+      });
+      ctx.close();
+    },
+  });
 }
 
 function folderOptionLabel(folder: MailFolder): string {
@@ -382,42 +441,17 @@ export function MailRuleDialog({
     setValidationError(null);
 
     const isEdit = Boolean(rule);
-    const shouldPreviewInboxRun = applyExisting && builtActions.length > 0;
+    const shouldPreviewInboxRun = shouldPreviewMailRuleInboxRun(applyExisting, builtActions.length);
     const handleAfterSave = (saved: MailRule) => {
-      if (!shouldPreviewInboxRun) {
-        onSaved?.(saved);
-        close();
-        return;
-      }
-      previewRunMutation.mutate(
-        { id: saved.id, dryRun: true },
-        {
-          onSuccess: (preview) => {
-            if (preview.matched_count === 0 && !preview.truncated) {
-              showToast({
-                message: isEdit
-                  ? `Saved rule "${saved.name}" · No existing Inbox messages matched`
-                  : `Created rule "${saved.name}" · No existing Inbox messages matched`,
-              });
-              close();
-              return;
-            }
-            onSaved?.(saved);
-            onRunPreview?.(saved, preview);
-            close();
-          },
-          onError: (err) => {
-            showToast({
-              tone: 'error',
-              message: isEdit
-                ? `Saved rule "${saved.name}", but could not check Inbox`
-                : `Created rule "${saved.name}", but could not check Inbox`,
-              detail: err instanceof Error ? err.message : undefined,
-            });
-            close();
-          },
-        },
-      );
+      handleAfterMailRuleSave(saved, {
+        isEdit,
+        shouldPreviewInboxRun,
+        runPreview: (id, callbacks) => previewRunMutation.mutate({ id, dryRun: true }, callbacks),
+        onSaved,
+        onRunPreview,
+        notify: showToast,
+        close,
+      });
     };
 
     if (rule) {

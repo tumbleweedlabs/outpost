@@ -1,7 +1,7 @@
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { admin, connectLocalBridgeMailAccount, expect, post, searchIn, test, visibleApp } from './instance';
-import type { BrowserContext, Locator, Page } from '@playwright/test';
+import type { BrowserContext, Locator, Page, Request } from '@playwright/test';
 
 test.use({ preSeedAdmin: true });
 
@@ -898,9 +898,57 @@ test('deletes a Contact at once and Undo brings it back untouched', async ({ pag
   })).toBeOK();
   const contactURL = origin + '/api/v1/contacts/' + ada.id;
   const deletes: string[] = [];
+  // Track background card GETs already in flight when a delete is issued so
+  // only genuinely racing in-flight warmups are tolerated; any background GET
+  // started *after* delete (or any foreground 404) still fails the test.
+  const inFlightBackgroundGets = new Set<Request>();
+  const toleratedInFlightGets = new WeakSet<Request>();
   const missing: string[] = [];
-  page.on('request', (request) => { if (request.method() === 'DELETE' || request.url().endsWith('/contacts/bulk')) deletes.push(request.url()); });
-  page.on('response', (response) => { if (response.status() === 404) missing.push(response.url()); });
+  page.on('request', (request) => {
+    const { pathname } = new URL(request.url());
+    if (
+      request.method() === 'GET'
+      && request.headers()['x-outpost-activity'] === 'background'
+      && /^\/api\/v1\/contacts\/[^/]+$/.test(pathname)
+    ) {
+      inFlightBackgroundGets.add(request);
+      return;
+    }
+    const deletedURLs: string[] = [];
+    if (request.method() === 'DELETE') {
+      deletes.push(request.url());
+      if (/^\/api\/v1\/contacts\/[^/]+$/.test(pathname)) deletedURLs.push(origin + pathname);
+    } else if (request.method() === 'POST' && request.url().endsWith('/contacts/bulk')) {
+      deletes.push(request.url());
+      try {
+        const body = request.postDataJSON() as { action?: string; contacts?: Array<{ id?: string }> } | null;
+        if (body?.action === 'delete') {
+          for (const contact of body.contacts ?? []) {
+            if (contact.id) deletedURLs.push(origin + '/api/v1/contacts/' + contact.id);
+          }
+        }
+      } catch {
+        // Ignore non-JSON payloads.
+      }
+    }
+    if (deletedURLs.length > 0) {
+      for (const req of inFlightBackgroundGets) {
+        if (deletedURLs.includes(req.url())) toleratedInFlightGets.add(req);
+      }
+    }
+  });
+  page.on('requestfinished', (request) => {
+    inFlightBackgroundGets.delete(request);
+  });
+  page.on('requestfailed', (request) => {
+    inFlightBackgroundGets.delete(request);
+  });
+  page.on('response', (response) => {
+    const request = response.request();
+    inFlightBackgroundGets.delete(request);
+    if (response.status() !== 404) return;
+    if (!toleratedInFlightGets.has(request)) missing.push(response.url());
+  });
 
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.goto('/contacts');

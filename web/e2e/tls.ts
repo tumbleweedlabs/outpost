@@ -3,7 +3,7 @@ import { createHash, createPublicKey } from 'node:crypto';
 import { once } from 'node:events';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { readFile, writeFile } from 'node:fs/promises';
-import { request } from 'node:http';
+import { type ClientRequest, type IncomingMessage, request } from 'node:http';
 import { createServer } from 'node:https';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -127,19 +127,40 @@ export function loadOrCreateSharedTLSCert(): Promise<LoopbackTLSCert> {
   return sharedCertPromise;
 }
 
+const PRESERVE_COMPLETED_BODY_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
+
+function isEventStreamContentType(contentType: string | string[] | undefined): boolean {
+  const value = Array.isArray(contentType) ? contentType.join(';') : (contentType ?? '');
+  return value.toLowerCase().includes('text/event-stream');
+}
+
+export interface StartHTTPSProxyOptions {
+  /** Test hook invoked when a client disconnects before the proxy finishes writing the response. */
+  onClientDisconnect?: () => void;
+}
+
 /**
  * Starts a local HTTPS reverse proxy on `127.0.0.1:0` using the shared
  * loopback TLS certificate (or an explicitly supplied one).
  */
-export async function startHTTPSProxy(tlsCert?: LoopbackTLSCert): Promise<LocalHTTPSProxy> {
+export async function startHTTPSProxy(
+  tlsCert?: LoopbackTLSCert,
+  options?: StartHTTPSProxyOptions,
+): Promise<LocalHTTPSProxy> {
   const cert = tlsCert ?? await loadOrCreateSharedTLSCert();
   trustTLSCert(cert.cert);
   let upstream = '';
+  const activeUpstreamRequests = new Set<ClientRequest>();
   const proxy = createServer({ key: cert.key, cert: cert.cert }, (incoming, outgoing) => {
     if (!upstream) {
       outgoing.writeHead(503).end();
       return;
     }
+    const method = (incoming.method ?? 'GET').toUpperCase();
+    const preserveAfterBody = PRESERVE_COMPLETED_BODY_METHODS.has(method);
+    let upstreamResponse: IncomingMessage | null = null;
+    let responseIsEventStream = false;
+
     const upstreamRequest = request(upstream + (incoming.url ?? '/'), {
       method: incoming.method,
       headers: {
@@ -148,14 +169,31 @@ export async function startHTTPSProxy(tlsCert?: LoopbackTLSCert): Promise<LocalH
         'x-forwarded-host': incoming.headers.host,
       },
     }, (response) => {
+      upstreamResponse = response;
+      responseIsEventStream = isEventStreamContentType(response.headers['content-type']);
+      if (outgoing.destroyed || outgoing.writableEnded) {
+        if (responseIsEventStream) {
+          response.destroy();
+        } else {
+          response.resume();
+        }
+        return;
+      }
       outgoing.writeHead(response.statusCode ?? 502, response.headers);
       outgoing.flushHeaders();
       response.on('error', () => {
-        outgoing.destroy();
+        if (!outgoing.destroyed) {
+          outgoing.destroy();
+        }
       });
       response.pipe(outgoing);
     });
+    activeUpstreamRequests.add(upstreamRequest);
+    upstreamRequest.once('close', () => {
+      activeUpstreamRequests.delete(upstreamRequest);
+    });
     upstreamRequest.on('error', () => {
+      if (outgoing.destroyed || outgoing.writableEnded) return;
       if (!outgoing.headersSent) {
         outgoing.writeHead(502).end();
       } else {
@@ -163,11 +201,25 @@ export async function startHTTPSProxy(tlsCert?: LoopbackTLSCert): Promise<LocalH
       }
     });
     incoming.on('error', () => {
-      upstreamRequest.destroy();
+      if (!preserveAfterBody || !upstreamRequest.writableEnded) {
+        upstreamRequest.destroy();
+      }
     });
     outgoing.on('close', () => {
-      if (!outgoing.writableEnded) {
+      if (outgoing.writableEnded) return;
+      options?.onClientDisconnect?.();
+      // Preserve POST/PUT/PATCH/DELETE requests whose entire body has already
+      // been forwarded upstream (such as fetch(..., { keepalive: true }) on
+      // pagehide/tab close), while still aborting incomplete or backpressured
+      // uploads, non-mutating requests (such as GET), and SSE streams.
+      if (!preserveAfterBody || !upstreamRequest.writableEnded || responseIsEventStream) {
         upstreamRequest.destroy();
+        upstreamResponse?.destroy();
+        return;
+      }
+      if (upstreamResponse) {
+        upstreamResponse.unpipe(outgoing);
+        upstreamResponse.resume();
       }
     });
     incoming.pipe(upstreamRequest);
@@ -184,6 +236,10 @@ export async function startHTTPSProxy(tlsCert?: LoopbackTLSCert): Promise<LocalH
     certPath: cert.certPath,
     setUpstream(url: string) { upstream = url; },
     async close() {
+      for (const req of activeUpstreamRequests) {
+        req.destroy();
+      }
+      activeUpstreamRequests.clear();
       const closed = once(proxy, 'close');
       proxy.close();
       proxy.closeAllConnections();

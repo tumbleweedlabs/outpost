@@ -1,13 +1,21 @@
-import { type InfiniteData, useInfiniteQuery, useQueryClient } from '@tanstack/react-query';
+import {
+  hashKey,
+  type InfiniteData,
+  type QueryCacheNotifyEvent,
+  type QueryClient,
+  type QueryKey,
+  useInfiniteQuery,
+  useQueryClient,
+} from '@tanstack/react-query';
 import { ChevronDown, ChevronRight, Download, RefreshCw } from 'lucide-react';
-import { type FormEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { type FormEvent, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { ActionError, SelectField } from '../account/controls';
 import { DateTime } from '../account/pagination';
 import { apiClient } from '../api/client';
 import { APIError, checkResponse, requireData } from '../api/result';
 import type { components } from '../api/schema';
 import { ConfirmDialog } from '../components/ui/confirm-dialog';
-import { ListEnd } from '../components/ui/list-end';
+import { ListEnd, type PagedList } from '../components/ui/list-end';
 import { Menu, MenuItem, MenuTrigger } from '../components/ui/menu';
 import type { ConnectionStatus } from '../realtime/events';
 import { startAdminEventStream } from './events';
@@ -79,7 +87,7 @@ function jobMatchesFilters(job: AdminJob, stateFilter: StateFilter, queueFilter:
   return true;
 }
 
-function applyBulkClearToPages(
+export function applyBulkClearToPages(
   current: InfiniteData<AdminJobsPage> | undefined,
   clearedAt: string | undefined,
   queues: AdminJobQueueCounts[] | null | undefined,
@@ -113,7 +121,7 @@ function applyBulkClearToPages(
   return { ...current, pages };
 }
 
-function applyJobUpdateToPages(
+export function applyJobUpdateToPages(
   current: InfiniteData<AdminJobsPage> | undefined,
   job: AdminJob,
   queues: AdminJobQueueCounts[] | null | undefined,
@@ -140,6 +148,415 @@ function applyJobUpdateToPages(
   });
 
   return { ...current, pages };
+}
+
+export function getNextAdminJobsCursor(page: AdminJobsPage): string | undefined {
+  return page.has_more ? page.next_cursor ?? undefined : undefined;
+}
+
+export function getNextAdminJobsCursorFromData(
+  data: InfiniteData<AdminJobsPage> | undefined,
+): string | undefined {
+  const lastPage = data?.pages.at(-1);
+  return lastPage ? getNextAdminJobsCursor(lastPage) : undefined;
+}
+
+export function hasPreservedNextPageError(
+  isFetchNextPageError: boolean,
+  failedCursor: string | undefined,
+  nextCursor: string | undefined,
+): boolean {
+  return isFetchNextPageError || (failedCursor !== undefined && failedCursor === nextCursor);
+}
+
+export function buildAdminJobsPagedList(
+  query: {
+    data: InfiniteData<AdminJobsPage> | undefined;
+    hasNextPage: boolean;
+    isFetching: boolean;
+    isFetchingNextPage: boolean;
+    isFetchNextPageError: boolean;
+    fetchNextPage: () => Promise<unknown>;
+  },
+  failedCursor: string | undefined,
+): PagedList {
+  const nextCursor = getNextAdminJobsCursorFromData(query.data);
+  return {
+    hasNextPage: query.hasNextPage,
+    isFetching: query.isFetching,
+    isFetchingNextPage: query.isFetchingNextPage,
+    isFetchNextPageError: hasPreservedNextPageError(
+      query.isFetchNextPageError,
+      failedCursor,
+      nextCursor,
+    ),
+    fetchNextPage: query.fetchNextPage,
+  };
+}
+
+/**
+ * Tracks the cursor of a failed `fetchNextPage()` for one infinite query key
+ * so unrelated `queryClient.setQueryData` cache writes (which TanStack Query
+ * dispatches as `type: "success"`, resetting `isFetchNextPageError` to `false`)
+ * do not clear the inline `Try again` state or trigger automatic retries.
+ * Each tracker instance starts clean so switching filters and returning clears
+ * prior failed-cursor state consistently regardless of intervening SSE writes.
+ */
+export function createNextPageErrorTracker<TPage>(
+  queryClient: QueryClient,
+  queryKey: QueryKey,
+  getNextPageParam: (page: TPage) => string | undefined,
+): {
+  subscribe: (listener: () => void) => () => void;
+  getFailedCursor: () => string | undefined;
+} {
+  const queryHash = hashKey(queryKey);
+  const getNextCursor = (data: unknown): string | undefined => {
+    const pages = (data as InfiniteData<TPage> | undefined)?.pages;
+    const lastPage = pages?.at(-1);
+    return lastPage ? getNextPageParam(lastPage) : undefined;
+  };
+
+  let failedCursor: string | undefined = undefined;
+  const listeners = new Set<() => void>();
+  let unsubscribeCache: (() => void) | null = null;
+
+  const setFailedCursor = (next: string | undefined) => {
+    if (failedCursor === next) return;
+    failedCursor = next;
+    for (const listener of listeners) {
+      listener();
+    }
+  };
+
+  const handleCacheEvent = (event: QueryCacheNotifyEvent) => {
+    if (event.query.queryHash !== queryHash) return;
+
+    if (event.type === 'removed') {
+      setFailedCursor(undefined);
+      return;
+    }
+
+    if (event.type !== 'updated') return;
+
+    const { action, query } = event;
+    const direction = query.state.fetchMeta?.fetchMore?.direction;
+
+    if (action.type === 'fetch') {
+      if (direction === 'forward') {
+        setFailedCursor(undefined);
+      }
+      return;
+    }
+
+    if (action.type === 'error') {
+      if (direction === 'forward') {
+        setFailedCursor(getNextCursor(query.state.data));
+      }
+      return;
+    }
+
+    if (action.type === 'success') {
+      if (!action.manual && direction === 'forward') {
+        setFailedCursor(undefined);
+        return;
+      }
+      if (failedCursor !== undefined && getNextCursor(query.state.data) !== failedCursor) {
+        setFailedCursor(undefined);
+      }
+      return;
+    }
+
+    if (action.type === 'setState') {
+      if (query.state.status === 'error' && direction === 'forward') {
+        setFailedCursor(getNextCursor(query.state.data));
+      } else if (failedCursor !== undefined && getNextCursor(query.state.data) !== failedCursor) {
+        setFailedCursor(undefined);
+      }
+    }
+  };
+
+  return {
+    getFailedCursor: () => failedCursor,
+    subscribe(listener: () => void) {
+      listeners.add(listener);
+      if (unsubscribeCache === null) {
+        if (failedCursor !== undefined) {
+          const existing = queryClient.getQueryCache().get(queryHash);
+          if (!existing || getNextCursor(existing.state.data) !== failedCursor) {
+            failedCursor = undefined;
+          }
+        }
+        unsubscribeCache = queryClient.getQueryCache().subscribe(handleCacheEvent);
+      }
+      return () => {
+        listeners.delete(listener);
+        if (listeners.size === 0 && unsubscribeCache !== null) {
+          unsubscribeCache();
+          unsubscribeCache = null;
+        }
+      };
+    },
+  };
+}
+
+function hasLoadedAdminJobsPages(data: unknown): data is InfiniteData<AdminJobsPage> {
+  const pages = (data as InfiniteData<AdminJobsPage> | undefined)?.pages;
+  return Array.isArray(pages) && pages.length > 0;
+}
+
+type AdminJobsReconcileReason = 'frame' | 'stream-open' | 'bulk-clear' | 'reconnect';
+
+const RECONCILE_REASON_PRIORITY: Record<AdminJobsReconcileReason, number> = {
+  frame: 0,
+  'stream-open': 1,
+  'bulk-clear': 2,
+  reconnect: 3,
+};
+
+const DEFAULT_FRAME_RECONCILE_COOLDOWN_MS = 500;
+
+export interface AdminJobsSSEReconcilerOptions {
+  /** Minimum delay before scheduling another follow-up refetch for consecutive SSE frames during fetches. */
+  frameReconcileCooldownMs?: number;
+}
+
+/**
+ * Reconciles Admin SSE `job.updated` frames (and stream opens/reconnects)
+ * against cached `['admin', 'jobs', userID, ...]` infinite queries.
+ *
+ * - Idle queries with loaded pages are patched in-place via `setQueryData`
+ *   without invalidation so `#1471` preserved next-page errors stay intact and
+ *   steady-state SSE updates trigger zero redundant HTTP requests.
+ * - Bulk clears (`cleared_all_failed`) on queries with loaded pages apply the
+ *   cleared state immediately and call `invalidateQueries` (cancelling any
+ *   in-flight `fetchNextPage` so stale pages cannot resurrect cleared rows).
+ * - Queries with no loaded pages yet or with an active/paused fetch when a
+ *   stream opens, reconnects, or receives an SSE frame cannot rely solely on
+ *   `setQueryData`: patching `undefined` is a no-op, an in-flight fetch can
+ *   resolve with a pre-event server snapshot and overwrite a mid-flight patch,
+ *   and calling `invalidateQueries` while `data === undefined` reuses the stale
+ *   in-flight promise in TanStack Query. Those queries are queued for one
+ *   coalesced invalidation once their fetch settles:
+ *   - `'reconnect'` refreshes even if the in-flight fetch errors (and recovers
+ *     errored initial loads immediately when idle).
+ *   - `'frame'` / `'stream-open'` drop on fetch error so failed `fetchNextPage`
+ *     (`#1471`) and initial error states are not auto-retried, and consecutive
+ *     `'frame'` follow-up refetches are throttled by `frameReconcileCooldownMs`
+ *     so steady job traffic returns the query to `idle` instead of starving
+ *     infinite scroll.
+ */
+export function createAdminJobsSSEReconciler(
+  queryClient: QueryClient,
+  userID: string,
+  options: AdminJobsSSEReconcilerOptions = {},
+): {
+  handleJobUpdated: (parsed: AdminJobUpdatedEvent) => void;
+  handleStreamOpened: (reconnected: boolean) => void;
+  dispose: () => void;
+} {
+  const prefixKey = ['admin', 'jobs', userID] as const;
+  const frameCooldownMs = options.frameReconcileCooldownMs ?? DEFAULT_FRAME_RECONCILE_COOLDOWN_MS;
+  const pendingReconcile = new Map<string, { queryKey: QueryKey; reason: AdminJobsReconcileReason }>();
+  const cooldownTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  const lastReconcileAt = new Map<string, number>();
+  let disposed = false;
+
+  const clearCooldownTimer = (queryHash: string) => {
+    const timer = cooldownTimers.get(queryHash);
+    if (timer !== undefined) {
+      clearTimeout(timer);
+      cooldownTimers.delete(queryHash);
+    }
+  };
+
+  const queuePending = (queryHash: string, queryKey: QueryKey, reason: AdminJobsReconcileReason) => {
+    const existing = pendingReconcile.get(queryHash);
+    if (existing && RECONCILE_REASON_PRIORITY[existing.reason] >= RECONCILE_REASON_PRIORITY[reason]) {
+      return;
+    }
+    pendingReconcile.set(queryHash, { queryKey, reason });
+  };
+
+  const runImmediateInvalidate = (queryHash: string, queryKey: QueryKey) => {
+    clearCooldownTimer(queryHash);
+    lastReconcileAt.set(queryHash, Date.now());
+    queueMicrotask(() => {
+      if (disposed) return;
+      void queryClient.invalidateQueries({ queryKey, exact: true });
+    });
+  };
+
+  const scheduleSettledInvalidate = (
+    queryHash: string,
+    queryKey: QueryKey,
+    reason: AdminJobsReconcileReason,
+  ) => {
+    if (reason === 'frame' && frameCooldownMs > 0) {
+      const last = lastReconcileAt.get(queryHash);
+      if (last !== undefined) {
+        const remaining = frameCooldownMs - (Date.now() - last);
+        if (remaining > 0) {
+          if (!cooldownTimers.has(queryHash)) {
+            const timer = setTimeout(() => {
+              cooldownTimers.delete(queryHash);
+              if (disposed) return;
+              const current = queryClient.getQueryCache().get(queryHash);
+              if (!current) return;
+              if (current.state.fetchStatus !== 'idle') {
+                queuePending(queryHash, current.queryKey, 'frame');
+                return;
+              }
+              lastReconcileAt.set(queryHash, Date.now());
+              void queryClient.invalidateQueries({ queryKey: current.queryKey, exact: true });
+            }, remaining);
+            cooldownTimers.set(queryHash, timer);
+          }
+          return;
+        }
+      }
+    }
+    runImmediateInvalidate(queryHash, queryKey);
+  };
+
+  const reconcileQuery = (
+    query: {
+      queryHash: string;
+      queryKey: QueryKey;
+      state: { data: unknown; fetchStatus: string; status: string };
+    },
+    reason: AdminJobsReconcileReason,
+  ) => {
+    if (query.state.fetchStatus !== 'idle') {
+      queuePending(query.queryHash, query.queryKey, reason);
+      return;
+    }
+    if (
+      (reason === 'frame' || reason === 'stream-open')
+      && query.state.status === 'error'
+      && !hasLoadedAdminJobsPages(query.state.data)
+    ) {
+      void queryClient.invalidateQueries({ queryKey: query.queryKey, exact: true, refetchType: 'none' });
+      return;
+    }
+    clearCooldownTimer(query.queryHash);
+    void queryClient.invalidateQueries({ queryKey: query.queryKey, exact: true });
+  };
+
+  const unsubscribeCache = queryClient.getQueryCache().subscribe((cacheEvent) => {
+    if (disposed) return;
+    const { query } = cacheEvent;
+
+    if (cacheEvent.type === 'removed') {
+      pendingReconcile.delete(query.queryHash);
+      clearCooldownTimer(query.queryHash);
+      lastReconcileAt.delete(query.queryHash);
+      return;
+    }
+
+    const pending = pendingReconcile.get(query.queryHash);
+    if (!pending) return;
+    if (cacheEvent.type !== 'updated') return;
+
+    const { action } = cacheEvent;
+    if (action.type === 'success' && !action.manual) {
+      pendingReconcile.delete(query.queryHash);
+      scheduleSettledInvalidate(query.queryHash, pending.queryKey, pending.reason);
+      return;
+    }
+    if (action.type === 'error') {
+      pendingReconcile.delete(query.queryHash);
+      if (pending.reason === 'reconnect') {
+        scheduleSettledInvalidate(query.queryHash, pending.queryKey, pending.reason);
+      }
+      return;
+    }
+    if (action.type === 'setState' && query.state.fetchStatus === 'idle') {
+      pendingReconcile.delete(query.queryHash);
+      if (query.state.status !== 'error' || pending.reason === 'reconnect') {
+        scheduleSettledInvalidate(query.queryHash, pending.queryKey, pending.reason);
+      }
+    }
+  });
+
+  return {
+    handleStreamOpened(reconnected: boolean) {
+      if (disposed) return;
+      const queries = queryClient.getQueryCache().findAll({ queryKey: prefixKey });
+      for (const query of queries) {
+        if (reconnected) {
+          reconcileQuery(query, 'reconnect');
+        } else if (query.state.fetchStatus !== 'idle') {
+          // If the initial GET started before the SSE stream registered, events
+          // between that GET snapshot and stream registration will not arrive as
+          // SSE frames; reconcile once the in-flight GET settles.
+          reconcileQuery(query, 'stream-open');
+        } else if (hasLoadedAdminJobsPages(query.state.data)) {
+          // If the initial GET resolved before the SSE stream finished opening,
+          // events between that GET and stream registration could have been missed.
+          clearCooldownTimer(query.queryHash);
+          lastReconcileAt.set(query.queryHash, Date.now());
+          void queryClient.invalidateQueries({ queryKey: query.queryKey, exact: true });
+        }
+      }
+    },
+
+    handleJobUpdated(parsed: AdminJobUpdatedEvent) {
+      if (disposed) return;
+      const queries = queryClient.getQueryCache().findAll({ queryKey: prefixKey });
+      if (parsed.cleared_all_failed) {
+        for (const query of queries) {
+          const keyState = query.queryKey[3] as StateFilter | undefined;
+          if (!keyState) continue;
+          if (hasLoadedAdminJobsPages(query.state.data)) {
+            pendingReconcile.delete(query.queryHash);
+            clearCooldownTimer(query.queryHash);
+            queryClient.setQueryData<InfiniteData<AdminJobsPage>>(
+              query.queryKey,
+              (current) => applyBulkClearToPages(current, parsed.cleared_at, parsed.queues, keyState),
+            );
+            lastReconcileAt.set(query.queryHash, Date.now());
+            void queryClient.invalidateQueries({ queryKey: query.queryKey, exact: true });
+          } else {
+            reconcileQuery(query, 'bulk-clear');
+          }
+        }
+        return;
+      }
+
+      for (const query of queries) {
+        const keyState = query.queryKey[3] as StateFilter | undefined;
+        const keyQueue = query.queryKey[4] as QueueFilter | undefined;
+        if (!keyState || !keyQueue) continue;
+
+        const hasPages = hasLoadedAdminJobsPages(query.state.data);
+        const isFetchActive = query.state.fetchStatus !== 'idle';
+
+        if (hasPages) {
+          queryClient.setQueryData<InfiniteData<AdminJobsPage>>(
+            query.queryKey,
+            (current) => applyJobUpdateToPages(current, parsed.job, parsed.queues, keyState, keyQueue),
+          );
+        }
+
+        if (!hasPages || isFetchActive) {
+          reconcileQuery(query, 'frame');
+        }
+      }
+    },
+
+    dispose() {
+      if (disposed) return;
+      disposed = true;
+      pendingReconcile.clear();
+      for (const timer of cooldownTimers.values()) {
+        clearTimeout(timer);
+      }
+      cooldownTimers.clear();
+      lastReconcileAt.clear();
+      unsubscribeCache();
+    },
+  };
 }
 
 function streamStatusLabel(status: ConnectionStatus): string {
@@ -189,8 +606,13 @@ export function AdminJobs({ userID }: { userID: string }) {
     setStatusMessage(next);
   }, []);
 
+  const queryKey = useMemo(
+    () => ['admin', 'jobs', userID, stateFilter, queueFilter] as const,
+    [userID, stateFilter, queueFilter],
+  );
+
   const query = useInfiniteQuery({
-    queryKey: ['admin', 'jobs', userID, stateFilter, queueFilter],
+    queryKey,
     initialPageParam: undefined as string | undefined,
     queryFn: async ({ pageParam, signal }) => requireData(await apiClient.GET('/api/v1/admin/jobs', {
       signal,
@@ -202,18 +624,39 @@ export function AdminJobs({ userID }: { userID: string }) {
         },
       },
     })),
-    getNextPageParam: (page) => (page.has_more ? page.next_cursor ?? undefined : undefined),
+    getNextPageParam: getNextAdminJobsCursor,
   });
 
+  const nextPageErrorTracker = useMemo(
+    () => createNextPageErrorTracker(queryClient, queryKey, getNextAdminJobsCursor),
+    [queryClient, queryKey],
+  );
+  const failedNextPageCursor = useSyncExternalStore(
+    nextPageErrorTracker.subscribe,
+    nextPageErrorTracker.getFailedCursor,
+    nextPageErrorTracker.getFailedCursor,
+  );
+  const pagedList = useMemo<PagedList>(
+    () => buildAdminJobsPagedList(query, failedNextPageCursor),
+    [
+      query.data,
+      query.hasNextPage,
+      query.isFetching,
+      query.isFetchingNextPage,
+      query.isFetchNextPageError,
+      query.fetchNextPage,
+      failedNextPageCursor,
+    ],
+  );
+
   useEffect(() => {
+    const reconciler = createAdminJobsSSEReconciler(queryClient, userID);
     const stop = startAdminEventStream({
       status(next) {
         setStreamStatus(next);
       },
       opened(reconnected) {
-        if (reconnected) {
-          void queryClient.invalidateQueries({ queryKey: ['admin', 'jobs', userID] });
-        }
+        reconciler.handleStreamOpened(reconnected);
       },
       event(ev) {
         if (ev.event !== 'job.updated' || !ev.data) return;
@@ -224,37 +667,16 @@ export function AdminJobs({ userID }: { userID: string }) {
           return;
         }
         if (!isAdminJobUpdatedEvent(parsed)) return;
-        if (parsed.cleared_all_failed) {
-          for (const [key] of queryClient.getQueriesData<InfiniteData<AdminJobsPage>>({
-            queryKey: ['admin', 'jobs', userID],
-          })) {
-            const keyState = key[3] as StateFilter | undefined;
-            if (!keyState) continue;
-            queryClient.setQueryData<InfiniteData<AdminJobsPage>>(
-              key,
-              (current) => applyBulkClearToPages(current, parsed.cleared_at, parsed.queues, keyState),
-            );
-          }
-          void queryClient.invalidateQueries({ queryKey: ['admin', 'jobs', userID] });
-          return;
-        }
-        for (const [key] of queryClient.getQueriesData<InfiniteData<AdminJobsPage>>({
-          queryKey: ['admin', 'jobs', userID],
-        })) {
-          const keyState = key[3] as StateFilter | undefined;
-          const keyQueue = key[4] as QueueFilter | undefined;
-          if (!keyState || !keyQueue) continue;
-          queryClient.setQueryData<InfiniteData<AdminJobsPage>>(
-            key,
-            (current) => applyJobUpdateToPages(current, parsed.job, parsed.queues, keyState, keyQueue),
-          );
-        }
+        reconciler.handleJobUpdated(parsed);
       },
       ended() {
         setStreamStatus('closed');
       },
     });
-    return stop;
+    return () => {
+      stop();
+      reconciler.dispose();
+    };
   }, [queryClient, userID]);
 
   const queues = useMemo<AdminJobQueueCounts[]>(() => {
@@ -766,7 +1188,7 @@ export function AdminJobs({ userID }: { userID: string }) {
           </span>
           {!query.isPending && (
             <ListEnd
-              list={query}
+              list={pagedList}
               loading="Loading more jobs…"
               error="Could not load more jobs."
               compact
