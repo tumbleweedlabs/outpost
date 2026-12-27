@@ -1159,7 +1159,7 @@ PY
     dry_scripts=$(clean_make -f "$mf" -n ci-contract-scripts)
     assert_contains "$dry_scripts" "scripts/go-test-shard.test.sh"
     assert_contains "$dry_scripts" "scripts/e2e-shard.test.sh"
-    assert_contains "$dry_scripts" "scripts/ci-docs-only.test.sh"
+    assert_not_contains "$dry_scripts" "scripts/ci-docs-only.test.sh"
     assert_contains "$dry_scripts" "scripts/ci-plan.test.sh"
     assert_contains "$dry_scripts" "scripts/test-mobile-compat.test.sh"
     assert_contains "$dry_scripts" "scripts/pre-pr.test.sh"
@@ -1358,11 +1358,12 @@ test_ci_plan_shadow_selection_and_gates() {
     [[ -f $ci_wf ]] || fail "missing $ci_wf"
     [[ -f $dev_doc ]] || fail "missing $dev_doc"
 
-    # docs/development.md self-test list includes make test-ci-docs-only and make test-ci-plan.
+    # docs/development.md self-test list includes make test-ci-plan and make test-e2e-shard.
     local dev_body
     dev_body=$(cat "$dev_doc")
-    assert_contains "$dev_body" "make test-ci-docs-only"
     assert_contains "$dev_body" "make test-ci-plan"
+    assert_contains "$dev_body" "make test-e2e-shard"
+    assert_not_contains "$dev_body" "make test-ci-docs-only"
 
     # Each main push gets its own concurrency group keyed by github.sha so a
     # later docs-only push cannot cancel a queued code push behind an active run.

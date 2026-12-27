@@ -140,7 +140,6 @@ go_all=0
 e2e_all=0
 raw_e2e_specs=()
 unknown_web_areas=()
-unknown_packages=()
 unknown_paths=()
 has_web_cross_pillar=0
 mobile_selected=0
@@ -171,13 +170,6 @@ add_cross_pillar_e2e() {
         'workspace-header.e2e.ts' \
         'universal-create.e2e.ts' \
         'pillar-switcher.e2e.ts'
-}
-
-add_shared_fallback_e2e() {
-    add_e2e_patterns \
-        'ui-kit.e2e.ts' \
-        'shortcuts.e2e.ts' \
-        'notifications.e2e.ts'
 }
 
 expand_full_server_plumbing() {
@@ -231,11 +223,15 @@ while IFS= read -r file; do
             ;;
         docs/*)
             ;;
-        # Shared dependencies, workflows, build/root config, API contract, and
-        # CI/planner/sharding scripts fail closed to full coverage.
+        # Shared dependencies, workflows, build/root config, shared monorepo
+        # packages, API contract, and CI/planner/sharding scripts fail closed to
+        # full coverage.
         go.mod | go.sum | .node-version | Makefile | .github/* | api/openapi.json | \
             Dockerfile | Dockerfile.* | compose.yaml | sqlc.yaml | NOTICE | notices/* | LICENSE | deploy/* | \
-            package.json | package-lock.json | web/embed*.go | \
+            package.json | package-lock.json | web/package.json | web/package-lock.json | \
+            mobile/package.json | mobile/package-lock.json | \
+            drive/Cargo.toml | drive/Cargo.lock | drive/*/Cargo.toml | drive/*/Cargo.lock | \
+            packages/* | web/embed*.go | \
             scripts/ci-* | scripts/go-test-shard* | scripts/e2e-shard* | scripts/pre-pr* | \
             scripts/check-node-version* | scripts/check-new-tests* | scripts/report-flakes* | \
             scripts/test-mobile-compat* | scripts/under-load)
@@ -251,8 +247,19 @@ while IFS= read -r file; do
             internal/testutil/* | cmd/outpost/*)
             expand_full_server_plumbing
             ;;
-        drive/* | internal/version/* | internal/drive/* | cmd/outpost-fakes3/*)
+        drive/*)
             drive_selected=1
+            ;;
+        internal/version/* | internal/drive/* | cmd/outpost-fakes3/*)
+            case "$file" in
+                *.go | */testdata/*)
+                    drive_selected=1
+                    ;;
+                *)
+                    expand_full_coverage
+                    unknown_paths+=("$file")
+                    ;;
+            esac
             ;;
         mobile/*)
             mobile_selected=1
@@ -271,56 +278,7 @@ while IFS= read -r file; do
                     ;;
             esac
             ;;
-        packages/*)
-            pkg_rest=${file#packages/}
-            if [[ $pkg_rest == */* ]]; then
-                pkg_name=${pkg_rest%%/*}
-                pkg_subpath=${pkg_rest#*/}
-                case "$pkg_name" in
-                    api-client)
-                        mobile_selected=1
-                        mobile_integration_selected=1
-                        if [[ $pkg_subpath == "package.json" || $pkg_subpath == "package-lock.json" ]]; then
-                            e2e_all=1
-                        else
-                            has_web_cross_pillar=1
-                            add_shared_fallback_e2e
-                        fi
-                        ;;
-                    design-tokens)
-                        mobile_selected=1
-                        ;;
-                    mail-composer-core)
-                        mobile_selected=1
-                        has_web_cross_pillar=1
-                        add_e2e_patterns 'mail-compose*.e2e.ts' 'mail-reply.e2e.ts' 'mail-drafts.e2e.ts'
-                        ;;
-                    notes-editor-core)
-                        mobile_selected=1
-                        has_web_cross_pillar=1
-                        add_e2e_patterns 'note*.e2e.ts' 'tasks-dialog.e2e.ts' 'workbench*.e2e.ts' 'drive-markdown.e2e.ts' 'mail-compose*.e2e.ts'
-                        ;;
-                    swipe-math)
-                        mobile_selected=1
-                        has_web_cross_pillar=1
-                        add_e2e_patterns 'mail*.e2e.ts' 'tasks*.e2e.ts' 'workbench*.e2e.ts' 'drive*.e2e.ts' 'note*.e2e.ts' 'calendar.e2e.ts' 'preview-swipe.e2e.ts'
-                        ;;
-                    tasks-quick-add)
-                        mobile_selected=1
-                        has_web_cross_pillar=1
-                        add_e2e_patterns 'tasks*.e2e.ts' 'workbench*.e2e.ts'
-                        ;;
-                    *)
-                        expand_full_coverage
-                        unknown_packages+=("$pkg_name")
-                        ;;
-                esac
-            else
-                expand_full_coverage
-                unknown_paths+=("$file")
-            fi
-            ;;
-        web/e2e/instance.ts | web/e2e/global-setup.ts | web/e2e/fake-oidc.ts | web/e2e/tls.ts | web/e2e/tls.test.ts | web/playwright.config.ts | web/package*.json)
+        web/e2e/instance.ts | web/e2e/global-setup.ts | web/e2e/fake-oidc.ts | web/e2e/tls.ts | web/e2e/tls.test.ts | web/playwright.config.ts)
             e2e_all=1
             ;;
         web/e2e/s3-fixture.ts)
@@ -358,11 +316,18 @@ while IFS= read -r file; do
             has_web_cross_pillar=1
             rest=${file#web/src/}
             if [[ $rest != */* ]]; then
-                # Top-level file under web/src/ (e.g. main.tsx, styles.css, guard tests).
-                add_shared_fallback_e2e
-                if [[ $rest == "styles.css" ]]; then
-                    add_e2e_patterns 'settings.e2e.ts' 'settings-phone-surfaces-*.e2e.ts'
-                fi
+                case "$rest" in
+                    main.tsx | styles.css)
+                        e2e_all=1
+                        ;;
+                    *.test.ts)
+                        add_e2e_patterns 'settings.e2e.ts' 'settings-phone-surfaces-*.e2e.ts'
+                        ;;
+                    *)
+                        expand_full_coverage
+                        unknown_paths+=("$file")
+                        ;;
+                esac
             else
                 area=${rest%%/*}
                 subpath=${rest#*/}
@@ -408,16 +373,13 @@ while IFS= read -r file; do
                         add_e2e_patterns 'share*.e2e.ts'
                         ;;
                     preview)
-                        add_e2e_patterns 'drive.e2e.ts' 'mail-attachments.e2e.ts' 'shares.e2e.ts' 'settings.e2e.ts' 'settings-phone-surfaces-*.e2e.ts'
+                        add_e2e_patterns 'drive.e2e.ts' 'mail-attachments.e2e.ts' 'shares.e2e.ts' 'settings.e2e.ts' 'settings-phone-surfaces-*.e2e.ts' 'preview-swipe.e2e.ts'
                         ;;
                     workbench)
                         add_e2e_patterns 'workbench*.e2e.ts'
                         ;;
                     notifications)
                         add_e2e_patterns 'notifications.e2e.ts'
-                        ;;
-                    components | lib)
-                        e2e_all=1
                         ;;
                     shortcuts)
                         add_e2e_patterns 'shortcuts.e2e.ts' 'app-activity-host.e2e.ts'
@@ -429,18 +391,13 @@ while IFS= read -r file; do
                         add_e2e_patterns 'mcp-consent.e2e.ts' 'mail-oauth.e2e.ts' 'security.e2e.ts' 'admin-connected-accounts.e2e.ts' 'mobile-handoff.e2e.ts'
                         ;;
                     appearance)
-                        add_shared_fallback_e2e
-                        add_e2e_patterns 'settings.e2e.ts' 'settings-phone-surfaces-*.e2e.ts'
+                        e2e_all=1
                         if [[ $subpath == "palettes.css" || $subpath == "theme.ts" ]]; then
                             mobile_selected=1
                         fi
                         ;;
-                    cache)
-                        add_shared_fallback_e2e
-                        add_e2e_patterns 'zero-wait.e2e.ts'
-                        ;;
-                    shell | realtime | routing | api)
-                        add_shared_fallback_e2e
+                    components | cache | shell | lib | realtime | routing | api)
+                        e2e_all=1
                         ;;
                     *)
                         expand_full_coverage
@@ -449,9 +406,10 @@ while IFS= read -r file; do
                 esac
             fi
             ;;
-        # Known non-plumbing Go packages (aligned with scripts/ci-plan): handled
-        # by Go package graph below. Any unmapped internal/* or cmd/* package
-        # falls through to the fail-closed default branch.
+        # Known non-plumbing Go packages (aligned with scripts/ci-plan): only
+        # .go files, testdata/*, and internal/mail/bimi/roots.pem stay scoped to
+        # the Go package graph; any other non-.go file (embedded assets,
+        # templates, licenses) expands fail-closed to full coverage.
         internal/mail/* | internal/mailer/* | internal/outbound/* | cmd/outpost-fakemail/* | \
             internal/contacts/* | internal/calendar/* | internal/locationlookup/* | \
             internal/tasks/* | internal/notemeta/* | internal/shares/* | \
@@ -463,11 +421,21 @@ while IFS= read -r file; do
             cmd/outpost-fakepush/* | internal/jobs/* | internal/auditaction/* | \
             internal/doctor/* | internal/system/* | internal/seed/* | \
             cmd/outpost-seed/* | internal/loadgate/* | cmd/outpost-loadgate/* | \
-            cmd/outpost-dev/* | cmd/outpost-notices/* | internal/app/* | testdata/*)
+            cmd/outpost-dev/* | cmd/outpost-notices/* | internal/app/*)
+            case "$file" in
+                *.go | */testdata/* | internal/mail/bimi/roots.pem)
+                    ;;
+                *)
+                    expand_full_coverage
+                    unknown_paths+=("$file")
+                    ;;
+            esac
             ;;
-        # Unmapped Go packages under internal/ or cmd/ fail closed to full Go + full E2E.
+        testdata/*)
+            ;;
+        # Unmapped Go packages under internal/ or cmd/ fail closed to full coverage.
         internal/* | cmd/*)
-            expand_full_server_plumbing
+            expand_full_coverage
             unknown_paths+=("$file")
             ;;
         # Standalone scripts covered by always-on ci-contract-checks.
@@ -706,13 +674,6 @@ if ((${#unknown_web_areas[@]} > 0)); then
         [[ -n $area ]] || continue
         warn "unmapped web/src/$area/ directory; expanding fail-closed to full coverage (update scripts/pre-pr)."
     done < <(printf '%s\n' "${unknown_web_areas[@]}" | LC_ALL=C sort -u)
-fi
-
-if ((${#unknown_packages[@]} > 0)); then
-    while IFS= read -r pkg; do
-        [[ -n $pkg ]] || continue
-        warn "unmapped packages/$pkg/ directory; expanding fail-closed to full coverage (update scripts/pre-pr)."
-    done < <(printf '%s\n' "${unknown_packages[@]}" | LC_ALL=C sort -u)
 fi
 
 if ((${#unknown_paths[@]} > 0)); then

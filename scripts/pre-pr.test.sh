@@ -648,7 +648,7 @@ test_pillar_mappings_and_unknown_dir_warning() {
     assert_contains "$e2e_line" "e2e/master-key-download.e2e.ts"
     rm -f web/src/account/profile.tsx
 
-    # preview/ -> drive, mail-attachments, shares, settings, and split phone Surface specs
+    # preview/ -> drive, mail-attachments, shares, settings, split phone Surface specs, and preview-swipe
     printf 'export const pv = 1;\n' >web/src/preview/viewer.tsx
     out=$("$script" --list main 2>&1)
     e2e_line=$(plan_line "$out" "e2e")
@@ -659,6 +659,7 @@ test_pillar_mappings_and_unknown_dir_warning() {
     assert_contains "$e2e_line" "e2e/settings-phone-surfaces-apps.e2e.ts"
     assert_contains "$e2e_line" "e2e/settings-phone-surfaces-settings.e2e.ts"
     assert_contains "$e2e_line" "e2e/settings-phone-surfaces-admin.e2e.ts"
+    assert_contains "$e2e_line" "e2e/preview-swipe.e2e.ts"
     rm -f web/src/preview/viewer.tsx
 
     # settings/ cross-pillar pages pull in their pillar specs in addition to settings specs.
@@ -737,39 +738,62 @@ test_pillar_mappings_and_unknown_dir_warning() {
     assert_not_contains "$e2e_line" "e2e/ui-kit.e2e.ts"
     rm -f web/src/shortcuts/keys.ts
 
-    # appearance/ and top-level web/src/styles.css include settings.e2e.ts and split phone Surface specs.
+    # appearance/ expands to full E2E (and mobile checks for theme.ts / palettes.css).
     printf 'export const th = 1;\n' >web/src/appearance/theme.ts
     out=$("$script" --list main 2>&1)
     e2e_line=$(plan_line "$out" "e2e")
-    assert_contains "$e2e_line" "e2e/settings.e2e.ts"
-    assert_contains "$e2e_line" "e2e/settings-phone-surfaces-apps.e2e.ts"
-    assert_contains "$e2e_line" "e2e/settings-phone-surfaces-settings.e2e.ts"
-    assert_contains "$e2e_line" "e2e/settings-phone-surfaces-admin.e2e.ts"
-    assert_contains "$e2e_line" "e2e/ui-kit.e2e.ts"
+    assert_contains "$e2e_line" "npm --prefix web run test:e2e (all specs)"
+    assert_contains "$(plan_line "$out" "mobile")" "make ci-mobile-checks"
     assert_not_contains "$out" "WARNING:"
     rm -f web/src/appearance/theme.ts
 
+    # Top-level web/src/styles.css and web/src/main.tsx expand to full E2E (no warning);
+    # web/src/*.test.ts stays scoped; any other unmapped top-level web/src/<file> fails closed to full coverage.
     printf 'body { color: red; }\n' >web/src/styles.css
     out=$("$script" --list main 2>&1)
     e2e_line=$(plan_line "$out" "e2e")
-    assert_contains "$e2e_line" "e2e/settings.e2e.ts"
-    assert_contains "$e2e_line" "e2e/settings-phone-surfaces-apps.e2e.ts"
-    assert_contains "$e2e_line" "e2e/settings-phone-surfaces-settings.e2e.ts"
-    assert_contains "$e2e_line" "e2e/settings-phone-surfaces-admin.e2e.ts"
-    assert_contains "$e2e_line" "e2e/ui-kit.e2e.ts"
+    assert_contains "$e2e_line" "npm --prefix web run test:e2e (all specs)"
+    assert_contains "$(plan_line "$out" "go-test")" "(skip: no affected Go packages)"
     assert_not_contains "$out" "WARNING:"
     git checkout -q -- web/src/styles.css
 
-    # Known shared dir (shell/) -> fallback set, NO warning.
-    printf 'export const s = 1;\n' >web/src/shell/rail.tsx
+    printf 'export const app = 1;\n' >web/src/main.tsx
+    out=$("$script" --list main 2>&1)
+    assert_contains "$(plan_line "$out" "e2e")" "npm --prefix web run test:e2e (all specs)"
+    assert_contains "$(plan_line "$out" "go-test")" "(skip: no affected Go packages)"
+    assert_not_contains "$out" "WARNING:"
+    rm -f web/src/main.tsx
+
+    printf 'export const ok = true;\n' >web/src/import-boundaries.test.ts
     out=$("$script" --list main 2>&1)
     e2e_line=$(plan_line "$out" "e2e")
+    assert_contains "$e2e_line" "e2e/settings.e2e.ts"
     assert_contains "$e2e_line" "e2e/drafts.e2e.ts"
-    assert_contains "$e2e_line" "e2e/ui-kit.e2e.ts"
-    assert_contains "$e2e_line" "e2e/shortcuts.e2e.ts"
-    assert_contains "$e2e_line" "e2e/notifications.e2e.ts"
+    assert_not_contains "$e2e_line" "(all specs)"
     assert_not_contains "$out" "WARNING:"
-    rm -f web/src/shell/rail.tsx
+    rm -f web/src/import-boundaries.test.ts
+
+    printf 'export const unknown = 1;\n' >web/src/mystery-entry.ts
+    out=$("$script" --list main 2>&1)
+    assert_contains "$out" "WARNING: unmapped path 'web/src/mystery-entry.ts'"
+    assert_contains "$(plan_line "$out" "e2e")" "npm --prefix web run test:e2e (all specs)"
+    assert_contains "$(plan_line "$out" "go-test")" "./internal/backup"
+    assert_contains "$(plan_line "$out" "go-app")" "./internal/app"
+    assert_contains "$(plan_line "$out" "mobile")" "make ci-mobile-checks"
+    assert_contains "$(plan_line "$out" "drive")" "make ci-drive-checks"
+    rm -f web/src/mystery-entry.ts
+
+    # Shared frontend plumbing dirs (cache, shell, realtime, routing, api) expand to full E2E without warning.
+    local shared_dir
+    for shared_dir in cache shell realtime routing api; do
+        mkdir -p "web/src/$shared_dir"
+        printf 'export const s = 1;\n' >"web/src/$shared_dir/mod.ts"
+        out=$("$script" --list main 2>&1)
+        assert_contains "$(plan_line "$out" "e2e")" "npm --prefix web run test:e2e (all specs)"
+        assert_contains "$(plan_line "$out" "go-test")" "(skip: no affected Go packages)"
+        assert_not_contains "$out" "WARNING:"
+        rm -f "web/src/$shared_dir/mod.ts"
+    done
 
     # Top-level web build inputs (vite.config.ts, index.html, tsconfig.json, public/) expand to full E2E.
     local web_plumbing
@@ -1036,18 +1060,17 @@ test_packages_and_mobile_mappings() {
     new_repo
     local out e2e_line mobile_line calls
 
-    # packages/api-client/src/* selects cross-pillar + shared web E2E and mobile checks.
+    # Shared packages/* fail closed to full coverage (matching scripts/ci-plan).
     mkdir -p packages/api-client/src packages/design-tokens/src mobile/src
     printf 'export const x = 1;\n' >packages/api-client/src/client.ts
     out=$("$script" --list main 2>&1)
     e2e_line=$(plan_line "$out" "e2e")
     mobile_line=$(plan_line "$out" "mobile")
-    assert_contains "$e2e_line" "e2e/drafts.e2e.ts"
-    assert_contains "$e2e_line" "e2e/ui-kit.e2e.ts"
-    assert_contains "$e2e_line" "e2e/shortcuts.e2e.ts"
-    assert_contains "$e2e_line" "e2e/notifications.e2e.ts"
-    assert_not_contains "$e2e_line" "(all specs)"
+    assert_contains "$e2e_line" "npm --prefix web run test:e2e (all specs)"
     assert_contains "$mobile_line" "make ci-mobile-checks"
+    assert_contains "$(plan_line "$out" "go-test")" "./internal/backup"
+    assert_contains "$(plan_line "$out" "go-app")" "./internal/app"
+    assert_contains "$(plan_line "$out" "drive")" "make ci-drive-checks"
     assert_not_contains "$out" "WARNING:"
 
     stub_tools
@@ -1068,85 +1091,29 @@ test_packages_and_mobile_mappings() {
     rm -f mobile/package.json
     rm -f packages/api-client/src/client.ts
 
-    # packages/api-client/package.json selects all web E2E specs + mobile checks.
-    printf '{"name":"@outpost/api-client"}\n' >packages/api-client/package.json
-    out=$("$script" --list main 2>&1)
-    e2e_line=$(plan_line "$out" "e2e")
-    mobile_line=$(plan_line "$out" "mobile")
-    assert_contains "$e2e_line" "npm --prefix web run test:e2e (all specs)"
-    assert_contains "$mobile_line" "make ci-mobile-checks"
-    assert_not_contains "$out" "WARNING:"
-    rm -f packages/api-client/package.json
+    # Every packages/* path (including design-tokens, api-client, notes-editor-core,
+    # swipe-math, tasks-quick-add, and future packages) fails closed to full coverage.
+    local pkg_file
+    for pkg_file in \
+        "packages/api-client/package.json" \
+        "packages/design-tokens/src/index.ts" \
+        "packages/notes-editor-core/src/index.ts" \
+        "packages/swipe-math/src/index.ts" \
+        "packages/tasks-quick-add/src/index.ts" \
+        "packages/future-pkg/src/index.ts"; do
+        mkdir -p "$(dirname -- "$pkg_file")"
+        printf 'export const p = 1;\n' >"$pkg_file"
+        out=$("$script" --list main 2>&1)
+        assert_contains "$(plan_line "$out" "go-test")" "./internal/backup"
+        assert_contains "$(plan_line "$out" "go-app")" "./internal/app"
+        assert_contains "$(plan_line "$out" "e2e")" "npm --prefix web run test:e2e (all specs)"
+        assert_contains "$(plan_line "$out" "mobile")" "make ci-mobile-checks"
+        assert_contains "$(plan_line "$out" "drive")" "make ci-drive-checks"
+        rm -rf packages
+    done
 
-    # packages/design-tokens/* selects mobile checks without web E2E specs.
-    printf 'export const tokens = {};\n' >packages/design-tokens/src/index.ts
-    out=$("$script" --list main 2>&1)
-    e2e_line=$(plan_line "$out" "e2e")
-    mobile_line=$(plan_line "$out" "mobile")
-    assert_contains "$e2e_line" "(skip: no affected E2E specs)"
-    assert_contains "$mobile_line" "make ci-mobile-checks"
-    assert_not_contains "$out" "WARNING:"
-    rm -f packages/design-tokens/src/index.ts
-
-    # packages/notes-editor-core/* selects Notes, Tasks dialog, Workbench, Drive Markdown, Mail compose + cross-pillar web E2E and mobile checks without warnings.
-    mkdir -p packages/notes-editor-core/src
-    printf 'export const editor = 1;\n' >packages/notes-editor-core/src/index.ts
-    out=$("$script" --list main 2>&1)
-    e2e_line=$(plan_line "$out" "e2e")
-    mobile_line=$(plan_line "$out" "mobile")
-    assert_contains "$e2e_line" "e2e/notes.e2e.ts"
-    assert_contains "$e2e_line" "e2e/note-links.e2e.ts"
-    assert_contains "$e2e_line" "e2e/note-templates.e2e.ts"
-    assert_contains "$e2e_line" "e2e/tasks-dialog.e2e.ts"
-    assert_contains "$e2e_line" "e2e/workbench.e2e.ts"
-    assert_contains "$e2e_line" "e2e/drive-markdown.e2e.ts"
-    assert_contains "$e2e_line" "e2e/mail-compose.e2e.ts"
-    assert_contains "$e2e_line" "e2e/drafts.e2e.ts"
-    assert_not_contains "$e2e_line" "e2e/calendar.e2e.ts"
-    assert_not_contains "$e2e_line" "(all specs)"
-    assert_contains "$mobile_line" "make ci-mobile-checks"
-    assert_not_contains "$out" "WARNING:"
-    rm -rf packages/notes-editor-core
-
-    # packages/swipe-math/* selects swipe-enabled pillar + cross-pillar web E2E and mobile checks without warnings.
-    mkdir -p packages/swipe-math/src
-    printf 'export const swipe = 1;\n' >packages/swipe-math/src/index.ts
-    out=$("$script" --list main 2>&1)
-    e2e_line=$(plan_line "$out" "e2e")
-    mobile_line=$(plan_line "$out" "mobile")
-    assert_contains "$e2e_line" "e2e/mail.e2e.ts"
-    assert_contains "$e2e_line" "e2e/tasks.e2e.ts"
-    assert_contains "$e2e_line" "e2e/workbench.e2e.ts"
-    assert_contains "$e2e_line" "e2e/drive.e2e.ts"
-    assert_contains "$e2e_line" "e2e/notes.e2e.ts"
-    assert_contains "$e2e_line" "e2e/calendar.e2e.ts"
-    assert_contains "$e2e_line" "e2e/preview-swipe.e2e.ts"
-    assert_contains "$e2e_line" "e2e/drafts.e2e.ts"
-    assert_not_contains "$e2e_line" "e2e/contacts.e2e.ts"
-    assert_not_contains "$e2e_line" "(all specs)"
-    assert_contains "$mobile_line" "make ci-mobile-checks"
-    assert_not_contains "$out" "WARNING:"
-    rm -rf packages/swipe-math
-
-    # packages/tasks-quick-add/* selects tasks + workbench + cross-pillar web E2E and mobile checks without warnings.
-    mkdir -p packages/tasks-quick-add/src
-    printf 'export const parse = 1;\n' >packages/tasks-quick-add/src/index.ts
-    out=$("$script" --list main 2>&1)
-    e2e_line=$(plan_line "$out" "e2e")
-    mobile_line=$(plan_line "$out" "mobile")
-    assert_contains "$e2e_line" "e2e/tasks.e2e.ts"
-    assert_contains "$e2e_line" "e2e/tasks-waiting.e2e.ts"
-    assert_contains "$e2e_line" "e2e/workbench.e2e.ts"
-    assert_contains "$e2e_line" "e2e/drafts.e2e.ts"
-    assert_contains "$e2e_line" "e2e/universal-create.e2e.ts"
-    assert_not_contains "$e2e_line" "e2e/notes.e2e.ts"
-    assert_not_contains "$e2e_line" "e2e/mail.e2e.ts"
-    assert_not_contains "$e2e_line" "(all specs)"
-    assert_contains "$mobile_line" "make ci-mobile-checks"
-    assert_not_contains "$out" "WARNING:"
-    rm -rf packages/tasks-quick-add
-
-    # mobile/* selects mobile checks without web E2E specs.
+    # mobile/* source edits select mobile checks without web E2E specs.
+    mkdir -p mobile/src
     printf 'export const screen = 1;\n' >mobile/src/app.tsx
     out=$("$script" --list main 2>&1)
     e2e_line=$(plan_line "$out" "e2e")
@@ -1155,19 +1122,6 @@ test_packages_and_mobile_mappings() {
     assert_contains "$mobile_line" "make ci-mobile-checks"
     assert_not_contains "$out" "WARNING:"
     rm -f mobile/src/app.tsx
-
-    # Unknown packages/<pkg>/* fails closed to full coverage and warns.
-    mkdir -p packages/future-pkg/src
-    printf 'export const future = 1;\n' >packages/future-pkg/src/index.ts
-    out=$("$script" --list main 2>&1)
-    e2e_line=$(plan_line "$out" "e2e")
-    mobile_line=$(plan_line "$out" "mobile")
-    assert_contains "$out" "WARNING: unmapped packages/future-pkg/ directory"
-    assert_contains "$e2e_line" "npm --prefix web run test:e2e (all specs)"
-    assert_contains "$(plan_line "$out" "go-test")" "./internal/backup"
-    assert_contains "$(plan_line "$out" "go-app")" "./internal/app"
-    assert_contains "$mobile_line" "make ci-mobile-checks"
-    assert_contains "$(plan_line "$out" "drive")" "make ci-drive-checks"
 }
 
 test_unmapped_and_shared_plumbing_fail_closed() {
@@ -1192,7 +1146,18 @@ test_unmapped_and_shared_plumbing_fail_closed() {
     assert_contains "$drive_line" "make ci-drive-checks"
     rm -rf foo
 
-    # 2. Workflow, Makefile, .node-version, api/openapi.json, go.sum -> fail closed to full coverage.
+    # 2. Workflow, Makefile, .node-version, api/openapi.json, dependency manifests
+    #    (go.sum, web/package*.json, mobile/package*.json, drive/**/Cargo.{toml,lock}),
+    #    and unmapped dirs -> fail closed to full coverage (including mobile Swift packages).
+    mkdir -p mobile/modules/outpost-push/ios
+    printf '// swift-tools-version: 5.9\nplatforms: [.macOS(.v13), .iOS(.v16)]\n' >mobile/modules/outpost-push/ios/Package.swift
+    git checkout -q main
+    git add mobile/modules/outpost-push/ios/Package.swift
+    git commit -q -m "add macos-testable swift package"
+    git checkout -q branch
+    git merge -q --no-edit main
+    stub_tools
+
     local full_path
     for full_path in \
         ".github/workflows/ci.yml" \
@@ -1200,19 +1165,50 @@ test_unmapped_and_shared_plumbing_fail_closed() {
         ".node-version" \
         "api/openapi.json" \
         "go.sum" \
+        "web/package.json" \
+        "web/package-lock.json" \
+        "mobile/package.json" \
+        "mobile/package-lock.json" \
+        "drive/Cargo.toml" \
+        "drive/Cargo.lock" \
+        "drive/crates/core/Cargo.toml" \
+        "drive/crates/core/Cargo.lock" \
         "web/src/newfeature/x.ts"; do
         mkdir -p "$(dirname -- "$full_path")"
-        printf 'change %s\n' "$full_path" >"$full_path"
-        out=$("$script" --list main 2>&1)
+        printf 'change %s\n' "$full_path" >>"$full_path"
+        out=$(STUB_UNAME_S=Darwin PATH="$t/bin:$PATH" "$script" --list main 2>&1)
         assert_contains "$(plan_line "$out" "go-test")" "./internal/backup"
         assert_contains "$(plan_line "$out" "go-app")" "./internal/app"
         assert_contains "$(plan_line "$out" "e2e")" "npm --prefix web run test:e2e (all specs)"
         assert_contains "$(plan_line "$out" "mobile")" "make ci-mobile-checks"
+        assert_contains "$(plan_line "$out" "mob-swift")" "mobile/modules/outpost-push/ios"
+        assert_contains "$(plan_line "$out" "drive")" "make ci-drive-checks"
+        git reset -q --hard main
+        git clean -fdq
+    done
+
+    # 3. Non-.go files inside known internal/* or cmd/* packages (e.g. embedded assets,
+    #    licenses, templates) expand fail-closed to full coverage instead of staying skipped.
+    local non_go_file
+    for non_go_file in \
+        "internal/mail/embed.html" \
+        "internal/drive/LICENSE.txt" \
+        "internal/tasks/template.tmpl" \
+        "cmd/outpost-dev/config.json"; do
+        mkdir -p "$(dirname -- "$non_go_file")"
+        printf 'asset %s\n' "$non_go_file" >"$non_go_file"
+        out=$(STUB_UNAME_S=Darwin PATH="$t/bin:$PATH" "$script" --list main 2>&1)
+        assert_contains "$out" "WARNING: unmapped path '$non_go_file'"
+        assert_contains "$(plan_line "$out" "go-test")" "./internal/backup"
+        assert_contains "$(plan_line "$out" "go-app")" "./internal/app"
+        assert_contains "$(plan_line "$out" "e2e")" "npm --prefix web run test:e2e (all specs)"
+        assert_contains "$(plan_line "$out" "mobile")" "make ci-mobile-checks"
+        assert_contains "$(plan_line "$out" "mob-swift")" "mobile/modules/outpost-push/ios"
         assert_contains "$(plan_line "$out" "drive")" "make ci-drive-checks"
         git clean -fdq
     done
 
-    # 3. Shared Go plumbing (auth, httpapi, sync, syncconn, crypto, config) and
+    # 4. Shared Go plumbing (auth, httpapi, sync, syncconn, crypto, config) and
     #    unmapped Go packages (internal/brandnew) fail closed to full Go + full E2E.
     local plumbing_file
     for plumbing_file in \
@@ -1233,7 +1229,7 @@ test_unmapped_and_shared_plumbing_fail_closed() {
         git clean -fdq
     done
 
-    # 4. Direct edit to a known web/e2e/*.e2e.ts spec selects that spec without warning or full expansion.
+    # 5. Direct edit to a known web/e2e/*.e2e.ts spec selects that spec without warning or full expansion.
     printf '// tweak\n' >>web/e2e/contacts.e2e.ts
     out=$("$script" --list main 2>&1)
     assert_not_contains "$out" "WARNING:"

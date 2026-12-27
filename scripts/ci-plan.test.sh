@@ -358,12 +358,25 @@ test_docs_only_pr_push_and_ci_verified_docs() {
     assert_eq "$(kv "$out" go_app_matrix)" "[1]" "docs PR go_app_matrix placeholder"
     assert_eq "$(kv "$out" e2e_matrix)" "[1]" "docs PR e2e_matrix placeholder"
 
-    # 2. Multi-commit docs-only push with valid ancestor BEFORE_SHA -> docs_only=true.
+    # 1b. Mixed docs + code PR commit must fail closed to docs_only=false.
+    git -C "$repo" checkout -q -b pr-mixed
+    printf 'more docs\n' >>"$repo/docs/guide.md"
+    printf '// code\n' >>"$repo/internal/tasks/tasks.go"
+    git -C "$repo" add -A
+    git -C "$repo" commit -q -m "mixed edits"
+    make_pr_merge "$repo" pr-mixed "Merge mixed PR"
+
+    out=$("$script" --repo "$repo" --event pull_request --selection-mode enforce 2>/dev/null)
+    assert_plan_invariants "$out" "mixed docs+code PR"
+    assert_eq "$(kv "$out" docs_only)" "false" "mixed docs+code PR must not be docs_only"
+
+    # 2. Multi-commit docs-only push (including doc deletion) with valid ancestor BEFORE_SHA -> docs_only=true.
     local before_sha
     before_sha=$(git -C "$repo" rev-parse HEAD)
     printf 'push doc 1\n' >>"$repo/docs/guide.md"
     git -C "$repo" add -A
     git -C "$repo" commit -q -m "docs push 1"
+    git -C "$repo" rm -q docs/adr/0001-init.md
     printf 'push doc 2\n' >>"$repo/README.md"
     git -C "$repo" add -A
     git -C "$repo" commit -q -m "docs push 2"
@@ -373,6 +386,26 @@ test_docs_only_pr_push_and_ci_verified_docs() {
     assert_eq "$(kv "$out" docs_only)" "true" "docs push docs_only"
     assert_eq "$(kv "$out" expected_go_jobs)" "0" "docs push expected_go_jobs"
     assert_eq "$(kv "$out" expected_contract_jobs)" "0" "docs push expected_contract_jobs"
+
+    # Env var defaults (GITHUB_EVENT_NAME and BEFORE_SHA) work identically.
+    out=$(GITHUB_EVENT_NAME=push BEFORE_SHA="$before_sha" "$script" --repo "$repo" 2>/dev/null)
+    assert_plan_invariants "$out" "docs-only push via env"
+    assert_eq "$(kv "$out" docs_only)" "true" "env var GITHUB_EVENT_NAME/BEFORE_SHA must work"
+
+    # 2b. Multi-commit push where commit 1 touched code and commit 2 only touched docs -> NOT docs_only (full).
+    local before_mixed
+    before_mixed=$(git -C "$repo" rev-parse HEAD)
+    printf '// code change\n' >>"$repo/internal/tasks/tasks.go"
+    git -C "$repo" add -A
+    git -C "$repo" commit -q -m "code commit"
+    printf 'docs after code\n' >>"$repo/README.md"
+    git -C "$repo" add -A
+    git -C "$repo" commit -q -m "docs commit after code"
+
+    out=$("$script" --repo "$repo" --event push --before "$before_mixed" --selection-mode enforce 2>/dev/null)
+    assert_plan_invariants "$out" "multi-commit push code then docs"
+    assert_eq "$(kv "$out" docs_only)" "false" "multi-commit push with earlier code commit must not be docs_only"
+    assert_eq "$(kv "$out" plan_scope)" "full" "multi-commit push with earlier code commit must run full"
 
     # 3. CI-verified docs MUST NOT fast-path as docs_only.
     local base_sha doc_file
@@ -405,13 +438,67 @@ test_docs_only_pr_push_and_ci_verified_docs() {
     assert_eq "$(kv "$out" expected_go_jobs)" "0" "docs/development.md skips Go"
     git -C "$repo" reset -q --hard "$base_sha"
 
-    # 4. Rename out of code into docs -> NOT docs-only (proves --no-renames).
+    # 4. Deletions, renames (with diff.renames=copies), boundary paths, and special filenames.
     git -C "$repo" config diff.renames copies
+
+    # 4a. Code file deleted alongside docs edit -> NOT docs_only.
+    base_sha=$(git -C "$repo" rev-parse HEAD)
+    printf 'deleted code note\n' >>"$repo/README.md"
+    git -C "$repo" rm -q internal/unrelated/unrelated.go
+    git -C "$repo" add -A
+    git -C "$repo" commit -q -m "delete code with doc edit"
+    out=$("$script" --repo "$repo" --event pull_request --selection-mode enforce 2>/dev/null)
+    assert_plan_invariants "$out" "code deletion with doc edit"
+    assert_eq "$(kv "$out" docs_only)" "false" "code deletion alongside doc edit must not be docs_only"
+    git -C "$repo" reset -q --hard "$base_sha"
+
+    # 4b. Rename code -> docs/ -> NOT docs_only (proves --no-renames).
     git -C "$repo" mv internal/unrelated/unrelated.go docs/unrelated.md
     git -C "$repo" commit -q -m "rename go into docs"
     out=$("$script" --repo "$repo" --event pull_request --selection-mode enforce 2>/dev/null)
     assert_plan_invariants "$out" "rename code into docs"
     assert_eq "$(kv "$out" docs_only)" "false" "rename code -> docs must not be docs_only"
+
+    # 4c. Rename docs/ -> outside docs/ -> NOT docs_only (and fails closed to full).
+    git -C "$repo" mv docs/unrelated.md unrelated.md
+    git -C "$repo" commit -q -m "rename docs out of docs"
+    out=$("$script" --repo "$repo" --event pull_request --selection-mode enforce 2>/dev/null)
+    assert_plan_invariants "$out" "rename docs outside docs"
+    assert_eq "$(kv "$out" docs_only)" "false" "rename docs/ -> root must not be docs_only"
+    assert_eq "$(kv "$out" plan_scope)" "full" "unmapped root file must fail closed to full"
+    git -C "$repo" reset -q --hard "$base_sha"
+
+    # 4d. Near-miss non-allowlisted doc paths -> NOT docs_only, fail closed to full.
+    local non_doc
+    for non_doc in "CONTRIBUTING.md" "docs.md" "docs-extra/guide.md" "sub/README.md" "README.md.bak"; do
+        mkdir -p "$repo/$(dirname -- "$non_doc")"
+        printf 'change %s\n' "$non_doc" >>"$repo/$non_doc"
+        git -C "$repo" add -A
+        git -C "$repo" commit -q -m "touch $non_doc"
+        out=$("$script" --repo "$repo" --event pull_request --selection-mode enforce 2>/dev/null)
+        assert_plan_invariants "$out" "near-miss $non_doc"
+        assert_eq "$(kv "$out" docs_only)" "false" "'$non_doc' must not be docs_only"
+        assert_eq "$(kv "$out" plan_scope)" "full" "'$non_doc' must fail closed to full"
+        git -C "$repo" reset -q --hard "$base_sha"
+    done
+
+    # 4e. Special characters (spaces, quotes, UTF-8) inside docs/ -> docs_only=true; outside -> false/full.
+    printf 'unicode doc\n' >"$repo/docs/café \"notes\" (1).md"
+    git -C "$repo" add -A
+    git -C "$repo" commit -q -m "special doc filename"
+    out=$("$script" --repo "$repo" --event pull_request --selection-mode enforce 2>/dev/null)
+    assert_plan_invariants "$out" "special doc filename"
+    assert_eq "$(kv "$out" docs_only)" "true" "special filename inside docs/ must be docs_only"
+    git -C "$repo" reset -q --hard "$base_sha"
+
+    mkdir -p "$repo/src"
+    printf 'unicode code\n' >"$repo/src/café \"notes\".go"
+    git -C "$repo" add -A
+    git -C "$repo" commit -q -m "special code filename"
+    out=$("$script" --repo "$repo" --event pull_request --selection-mode enforce 2>/dev/null)
+    assert_plan_invariants "$out" "special code filename"
+    assert_eq "$(kv "$out" docs_only)" "false" "special filename outside docs/ must not be docs_only"
+    assert_eq "$(kv "$out" plan_scope)" "full" "unmapped special code filename must fail closed to full"
 }
 
 test_push_to_main_workflow_dispatch_and_unresolvable_base_always_full() {
@@ -437,35 +524,90 @@ test_push_to_main_workflow_dispatch_and_unresolvable_base_always_full() {
     assert_eq "$(kv "$out" go_rest_packages)" "" "full push runs all go-rest packages"
     assert_eq "$(kv "$out" e2e_specs)" "" "full push runs all e2e specs"
 
-    # Docs-only commit on workflow_dispatch -> STILL FULL (never docs-only)!
+    # Docs-only commit on non-fast-path events -> STILL FULL (never docs-only)!
     before_sha=$(git -C "$repo" rev-parse HEAD)
     printf 'doc tweak\n' >>"$repo/README.md"
     git -C "$repo" add -A
     git -C "$repo" commit -q -m "doc commit"
 
-    out=$("$script" --repo "$repo" --event workflow_dispatch --before "$before_sha" --selection-mode enforce 2>/dev/null)
-    assert_plan_invariants "$out" "workflow_dispatch"
-    assert_eq "$(kv "$out" docs_only)" "false" "workflow_dispatch never fast-paths docs"
-    assert_eq "$(kv "$out" plan_scope)" "full" "workflow_dispatch is always full"
-    assert_eq "$(kv "$out" expected_go_jobs)" "11" "workflow_dispatch go jobs"
-    assert_eq "$(kv "$out" expected_contract_jobs)" "21" "workflow_dispatch contract jobs"
-    assert_eq "$(kv "$out" expected_e2e_shards)" "10" "workflow_dispatch e2e shards"
+    local ev
+    for ev in workflow_dispatch schedule merge_group ""; do
+        out=$("$script" --repo "$repo" --event "$ev" --before "$before_sha" --selection-mode enforce 2>/dev/null)
+        assert_plan_invariants "$out" "event '$ev'"
+        assert_eq "$(kv "$out" docs_only)" "false" "event '$ev' never fast-paths docs"
+        assert_eq "$(kv "$out" plan_scope)" "full" "event '$ev' is always full"
+        assert_eq "$(kv "$out" expected_go_jobs)" "11" "event '$ev' go jobs"
+        assert_eq "$(kv "$out" expected_contract_jobs)" "21" "event '$ev' contract jobs"
+        assert_eq "$(kv "$out" expected_e2e_shards)" "10" "event '$ev' e2e shards"
+    done
 
-    # Bad BEFORE_SHA / non-ancestor / empty diff / missing repo -> fail-closed FULL.
+    # Bad BEFORE_SHA (missing, SHA-1/SHA-256 zeros, unknown, symbolic, option-like) -> fail-closed FULL.
     local bad_before
-    for bad_before in "" "0000000000000000000000000000000000000000" "deadbeefdeadbeefdeadbeefdeadbeefdeadbeef"; do
+    for bad_before in \
+        "" \
+        "0000000000000000000000000000000000000000" \
+        "0000000000000000000000000000000000000000000000000000000000000000" \
+        "deadbeefdeadbeefdeadbeefdeadbeefdeadbeef" \
+        "HEAD^1" \
+        "--cached"; do
         out=$("$script" --repo "$repo" --event push --before "$bad_before" --selection-mode enforce 2>/dev/null)
         assert_plan_invariants "$out" "bad before $bad_before"
+        assert_eq "$(kv "$out" docs_only)" "false" "bad BEFORE_SHA must not be docs_only"
         assert_eq "$(kv "$out" plan_scope)" "full" "bad BEFORE_SHA must fail closed to full"
         assert_eq "$(kv "$out" expected_go_jobs)" "11"
         assert_eq "$(kv "$out" expected_contract_jobs)" "21"
     done
+
+    # Valid commit that is NOT an ancestor of HEAD (e.g., force-push) -> fail-closed FULL.
+    git -C "$repo" checkout -q -b side "$before_sha"
+    printf 'side doc\n' >>"$repo/README.md"
+    git -C "$repo" add -A
+    git -C "$repo" commit -q -m "side commit"
+    local non_ancestor_sha
+    non_ancestor_sha=$(git -C "$repo" rev-parse HEAD)
+    git -C "$repo" checkout -q main
+
+    out=$("$script" --repo "$repo" --event push --before "$non_ancestor_sha" --selection-mode enforce 2>/dev/null)
+    assert_plan_invariants "$out" "non-ancestor BEFORE_SHA"
+    assert_eq "$(kv "$out" docs_only)" "false" "non-ancestor BEFORE_SHA must not be docs_only"
+    assert_eq "$(kv "$out" plan_scope)" "full" "non-ancestor BEFORE_SHA must fail closed to full"
+    assert_eq "$(kv "$out" expected_go_jobs)" "11"
+    assert_eq "$(kv "$out" expected_contract_jobs)" "21"
 
     local head_sha
     head_sha=$(git -C "$repo" rev-parse HEAD)
     out=$("$script" --repo "$repo" --event push --before "$head_sha" --selection-mode enforce 2>/dev/null)
     assert_plan_invariants "$out" "empty push diff"
     assert_eq "$(kv "$out" plan_scope)" "full" "empty diff must fail closed to full"
+    assert_eq "$(kv "$out" expected_go_jobs)" "11"
+    assert_eq "$(kv "$out" expected_contract_jobs)" "21"
+
+    # Root commit on pull_request (missing HEAD^1) -> fail-closed FULL.
+    local root_repo="$scratch/$current/root-only"
+    new_repo "$root_repo"
+    out=$("$script" --repo "$root_repo" --event pull_request --selection-mode enforce 2>/dev/null)
+    assert_plan_invariants "$out" "root commit PR"
+    assert_eq "$(kv "$out" docs_only)" "false" "root commit PR must not be docs_only"
+    assert_eq "$(kv "$out" plan_scope)" "full" "root commit PR without HEAD^1 must fail closed to full"
+    assert_eq "$(kv "$out" expected_go_jobs)" "11"
+    assert_eq "$(kv "$out" expected_contract_jobs)" "21"
+
+    # Empty commit on pull_request -> fail-closed FULL.
+    git -C "$root_repo" commit -q --allow-empty -m "empty PR commit"
+    out=$("$script" --repo "$root_repo" --event pull_request --selection-mode enforce 2>/dev/null)
+    assert_plan_invariants "$out" "empty PR commit"
+    assert_eq "$(kv "$out" docs_only)" "false" "empty PR commit must not be docs_only"
+    assert_eq "$(kv "$out" plan_scope)" "full" "empty PR commit must fail closed to full"
+    assert_eq "$(kv "$out" expected_go_jobs)" "11"
+    assert_eq "$(kv "$out" expected_contract_jobs)" "21"
+
+    # Non-git directory and missing directory -> fail-closed FULL.
+    local non_git="$scratch/$current/not-a-repo"
+    mkdir -p "$non_git"
+    out=$("$script" --repo "$non_git" --event pull_request --selection-mode enforce 2>/dev/null)
+    assert_plan_invariants "$out" "non-git directory"
+    assert_eq "$(kv "$out" docs_only)" "false" "non-git directory must not be docs_only"
+    assert_eq "$(kv "$out" plan_scope)" "full" "non-git directory must fail closed to full"
     assert_eq "$(kv "$out" expected_go_jobs)" "11"
     assert_eq "$(kv "$out" expected_contract_jobs)" "21"
 
@@ -611,9 +753,43 @@ PY
     stale_out=$("$script" --repo "$repo" --event pull_request --selection-mode enforce 2>"$scratch/$current-stale.err")
     stale_err=$(cat "$scratch/$current-stale.err")
     assert_plan_invariants "$stale_out" "stale pattern fail-closed"
+    assert_eq "$(kv "$stale_out" run_contract_scripts)" "true" "deleting web/e2e/*.e2e.ts must run contract-scripts"
     assert_eq "$(kv "$stale_out" e2e_shards)" "10" "stale individual pattern must expand to full E2E"
     assert_eq "$(kv "$stale_out" e2e_specs)" "" "stale individual pattern must clear narrowed e2e_specs"
     assert_contains "$stale_err" "stale E2E pattern 'tasks-dialog.e2e.ts'"
+
+    # Editing or adding a web/e2e/*.e2e.ts spec in enforce mode MUST enable
+    # contract-scripts (so --check-e2e-coverage and e2e-shard tests run) and
+    # count it in expected_contract_jobs.
+    local e2e_base e2e_out
+    e2e_base=$(git -C "$repo" rev-parse HEAD)
+    printf "// edited spec\n" >>"$repo/web/e2e/contacts.e2e.ts"
+    git -C "$repo" add -A
+    git -C "$repo" commit -q -m "edit contacts e2e spec"
+    e2e_out=$("$script" --repo "$repo" --event pull_request --selection-mode enforce 2>/dev/null)
+    assert_plan_invariants "$e2e_out" "edit e2e spec enforce"
+    assert_eq "$(kv "$e2e_out" plan_scope)" "focused"
+    assert_eq "$(kv "$e2e_out" expected_go_jobs)" "0"
+    assert_eq "$(kv "$e2e_out" run_contract_scripts)" "true" "editing web/e2e/*.e2e.ts must enable contract-scripts"
+    assert_eq "$(kv "$e2e_out" run_contract_web)" "true"
+    assert_eq "$(kv "$e2e_out" run_contract_checks)" "true"
+    assert_eq "$(kv "$e2e_out" run_build_binaries)" "true"
+    assert_eq "$(kv "$e2e_out" run_e2e)" "true"
+    assert_contains "$(kv "$e2e_out" e2e_specs)" "e2e/contacts.e2e.ts"
+    # build-binaries + contract-scripts + contract-web + contract-checks + 1 e2e shard = 5
+    assert_eq "$(kv "$e2e_out" e2e_shards)" "1"
+    assert_eq "$(kv "$e2e_out" expected_contract_jobs)" "5" "expected_contract_jobs must include contract-scripts"
+    git -C "$repo" reset -q --hard "$e2e_base"
+
+    printf "test('new spec', () => {});\n" >"$repo/web/e2e/brand-new.e2e.ts"
+    git -C "$repo" add -A
+    git -C "$repo" commit -q -m "add new e2e spec"
+    e2e_out=$("$script" --repo "$repo" --event pull_request --selection-mode enforce 2>/dev/null)
+    assert_plan_invariants "$e2e_out" "add e2e spec enforce"
+    assert_eq "$(kv "$e2e_out" run_contract_scripts)" "true" "adding web/e2e/*.e2e.ts must enable contract-scripts"
+    assert_contains "$(kv "$e2e_out" e2e_specs)" "e2e/brand-new.e2e.ts"
+    assert_eq "$(kv "$e2e_out" expected_contract_jobs)" "$((4 + $(kv "$e2e_out" e2e_shards)))"
+    git -C "$repo" reset -q --hard "$e2e_base"
 
     # Off mode: executes full suite without shadow recording.
     local off_out
@@ -903,6 +1079,10 @@ PY
     local status=0
     "$script" --bogus >/dev/null 2>&1 || status=$?
     assert_eq "$status" "2" "unknown flag must exit 2"
+
+    status=0
+    "$script" --repo >/dev/null 2>&1 || status=$?
+    assert_eq "$status" "2" "missing option value must exit 2"
 
     status=0
     "$script" --repo "$repo" --event pull_request --selection-mode invalid >/dev/null 2>&1 || status=$?

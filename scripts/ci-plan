@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 # Fail-closed CI planner for GitHub Actions (.github/workflows/ci.yml).
 #
-# Resolves the git diff base using the exact fail-closed rules of
-# scripts/ci-docs-only, classifies changed paths, computes both the executed
-# plan and (in shadow mode on non-docs PRs) the shadow enforce plan, and emits
-# key=value outputs suitable for $GITHUB_OUTPUT plus an optional Markdown
-# summary for $GITHUB_STEP_SUMMARY and untruncated shadow plan JSON.
+# Resolves the git diff base fail-closed, classifies changed paths, computes
+# both the executed plan and (in shadow mode on non-docs PRs) the shadow
+# enforce plan, and emits key=value outputs suitable for $GITHUB_OUTPUT plus
+# an optional Markdown summary for $GITHUB_STEP_SUMMARY and untruncated shadow
+# plan JSON.
 #
 # Modes (--selection-mode / $CI_PR_SELECTION_MODE):
 #   shadow  (default) On non-docs PRs, execute the full balanced suite while
@@ -1070,6 +1070,7 @@ def compute_focused_pr_plan(repo: str, paths: list[str]) -> dict:
             continue
         if path.startswith("web/e2e/") and path.endswith(".e2e.ts"):
             run_build_binaries = True
+            run_contract_scripts = True
             run_contract_web = True
             run_contract_checks = True
             run_e2e = True
