@@ -10,8 +10,8 @@ adding **Mobile Web Touch Swipe Gestures** (#489, PR #1470), **Calendar RSVP v2
 server, Web, and Mobile (#1377, PR #1414), **Outpost Drive** native clients for
 Linux and macOS (#1277, #1345, PRs #1340, #1411, #1413, #1423), **Mobile Wave 5**
 and **Mobile Reliability, Recoverable Trash & Shared File Previewer** (#1231,
-#1276, PRs #1253, #1342), plus Drive, Mobile, and CI stability fixes (PRs
-#1359, #1360, #1372, #1374, #1418–#1421, #1468). Applies 15 additive migrations
+#1276, PRs #1253, #1342), plus Drive, Mobile, Search, and CI stability fixes (PRs
+#1359, #1360, #1372, #1374, #1418–#1421, #1468, #1473). Applies 15 additive migrations
 (`135 → 150`) when upgrading from `v1.0.4` (4 additive migrations `146 → 150`
 from `v1.0.5-beta.3`). See the [v1.0.5 release notes](docs/releases/v1.0.5.md)
 for full details and upgrade steps.
@@ -36,8 +36,9 @@ for full details and upgrade steps.
   and renames **Security** to **Sign-in & security**.
 - **Zero-Wait UX, Outpost Drive (Linux & macOS), Mobile Wave 5 & Recoverable Trash:**
   Graduates all `v1.0.5-beta.1`–`beta.3` capabilities alongside incremental
-  Linux FUSE tree updates (#1423), Strata sidebar mount claiming (#1453), and
-  native-first Mobile identity/push hardening (#1461, PR #1468).
+  Linux FUSE tree updates (#1423), Strata sidebar mount claiming (#1453),
+  native-first Mobile identity/push hardening (#1461, PR #1468), and the Web
+  Unified Search / IndexedDB RAM-mirror hang and Docker build hotfix (PR #1473).
 
 ## v1.0.5-beta.3
 
