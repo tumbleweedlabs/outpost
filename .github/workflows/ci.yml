@@ -131,7 +131,46 @@ jobs:
           total=$(printf '%s\n' "$jobs" | grep -c . || true)
           [ "$green" -eq "$EXPECTED" ] && [ "$total" -eq "$EXPECTED" ]
 
+  # Compiles web/build and the five Go binaries once per run and shares them
+  # via a run-scoped tarball artifact with contract-checks, e2e, and
+  # mobile-checks so downstream jobs skip redundant Vite and Go builds.
+  # Packing as a tar archive preserves binary execute bits and hidden files
+  # under web/build/.vite/ (manifest.json and bundle-modules.json).
+  build-binaries:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-node@v6
+        with:
+          node-version-file: .node-version
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - run: npm --prefix web ci
+      - run: make build-binary
+      - name: Verify and pack prebuilt binaries and web bundle
+        run: |
+          make verify-prebuilt-binaries verify-prebuilt-web
+          tar -cf "${RUNNER_TEMP}/ci-binaries.tar" \
+            outpost \
+            outpost-fakemail \
+            outpost-push-relay \
+            outpost-fakepush \
+            outpost-fakes3 \
+            web/build
+      - name: Upload prebuilt binaries artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: ci-binaries
+          path: ${{ runner.temp }}/ci-binaries.tar
+          if-no-files-found: error
+          retention-days: 1
+
   contract-checks:
+    needs: [build-binaries]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -147,8 +186,15 @@ jobs:
           node-version-file: .node-version
           cache: npm
           cache-dependency-path: web/package-lock.json
+      - name: Download prebuilt binaries and web bundle
+        uses: actions/download-artifact@v8
+        with:
+          name: ci-binaries
+          path: ${{ runner.temp }}/ci-binaries
+      - name: Extract prebuilt binaries and web bundle
+        run: tar -xf "${RUNNER_TEMP}/ci-binaries/ci-binaries.tar"
       - run: npm --prefix web ci
-      - run: make ci-contract-checks
+      - run: make ci-contract-checks OUTPOST_PREBUILT=1
       - name: Check OpenAPI breaking changes
         if: ${{ !cancelled() }}
         env:
@@ -181,6 +227,7 @@ jobs:
   # all-contract.
   e2e:
     name: e2e (${{ matrix.slice }}/10)
+    needs: [build-binaries]
     runs-on: ubuntu-latest
     timeout-minutes: 20
     strategy:
@@ -189,19 +236,33 @@ jobs:
         slice: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/setup-go@v6
-        with:
-          go-version-file: go.mod
       - uses: actions/setup-node@v6
         with:
           node-version-file: .node-version
           cache: npm
           cache-dependency-path: web/package-lock.json
+      - name: Download prebuilt binaries
+        uses: actions/download-artifact@v8
+        with:
+          name: ci-binaries
+          path: ${{ runner.temp }}/ci-binaries
+      - name: Extract prebuilt binaries
+        run: |
+          tar -xf "${RUNNER_TEMP}/ci-binaries/ci-binaries.tar" \
+            outpost \
+            outpost-fakemail \
+            outpost-push-relay \
+            outpost-fakepush \
+            outpost-fakes3
       - uses: actions/cache@v6
         with:
           path: ~/.cache/ms-playwright
           key: playwright-${{ runner.os }}-${{ hashFiles('web/package-lock.json') }}
-      # --with-deps installs Chromium's system libraries with apt.
+      # --with-deps installs Chromium's system libraries with apt. Keeping this
+      # on ubuntu-latest with cached headless-shell (~23s avg incl. npm ci) is
+      # faster and cleaner than pulling the ~966 MiB multi-browser Playwright
+      # container on ephemeral runners, and avoids duplicating Node/Playwright
+      # version pins outside .node-version and web/package-lock.json.
       - run: make preflight-setup PLAYWRIGHT_INSTALL_FLAGS=--with-deps
       # Each worker runs both Chromium and an outpost serve process. Pinned
       # explicitly to 2 for 4-vCPU ubuntu-latest runners (matching
@@ -211,6 +272,7 @@ jobs:
       - name: Run Playwright E2E shard
         id: test
         env:
+          OUTPOST_PREBUILT: 1
           PLAYWRIGHT_WORKERS: 2
           REPORT_DIR: ${{ runner.temp }}/ci-e2e-reports
           PLAYWRIGHT_JSON_OUTPUT_FILE: ${{ runner.temp }}/ci-e2e-reports/e2e-${{ matrix.slice }}.playwright.json
@@ -323,34 +385,39 @@ jobs:
           retention-days: 7
 
   mobile-checks:
+    needs: [build-binaries]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/setup-go@v6
-        with:
-          go-version-file: go.mod
       - uses: actions/setup-node@v6
         with:
           node-version-file: .node-version
           cache: npm
           cache-dependency-path: mobile/package-lock.json
+      - name: Download prebuilt binaries
+        uses: actions/download-artifact@v8
+        with:
+          name: ci-binaries
+          path: ${{ runner.temp }}/ci-binaries
+      - name: Extract prebuilt binaries for mobile integration tests
+        run: |
+          tar -xf "${RUNNER_TEMP}/ci-binaries/ci-binaries.tar" \
+            -C "${RUNNER_TEMP}/ci-binaries" \
+            outpost \
+            outpost-fakemail \
+            outpost-push-relay \
+            outpost-fakepush \
+            outpost-fakes3
       - run: npm --prefix mobile ci
       - run: make ci-mobile-checks
-      - name: Build Outpost server, fakemail, push relay, fakepush, and fakes3 for mobile integration tests
-        run: |
-          go build -o "${RUNNER_TEMP}/outpost" ./cmd/outpost
-          go build -o "${RUNNER_TEMP}/outpost-fakemail" ./cmd/outpost-fakemail
-          go build -o "${RUNNER_TEMP}/outpost-push-relay" ./cmd/outpost-push-relay
-          go build -o "${RUNNER_TEMP}/outpost-fakepush" ./cmd/outpost-fakepush
-          go build -o "${RUNNER_TEMP}/outpost-fakes3" ./cmd/outpost-fakes3
       - name: Run mobile integration tests against live TLS Outpost
         env:
-          OUTPOST_BIN: ${{ runner.temp }}/outpost
-          OUTPOST_FAKEMAIL_BIN: ${{ runner.temp }}/outpost-fakemail
-          OUTPOST_PUSH_RELAY_BIN: ${{ runner.temp }}/outpost-push-relay
-          OUTPOST_FAKEPUSH_BIN: ${{ runner.temp }}/outpost-fakepush
-          OUTPOST_FAKES3_BIN: ${{ runner.temp }}/outpost-fakes3
+          OUTPOST_BIN: ${{ runner.temp }}/ci-binaries/outpost
+          OUTPOST_FAKEMAIL_BIN: ${{ runner.temp }}/ci-binaries/outpost-fakemail
+          OUTPOST_PUSH_RELAY_BIN: ${{ runner.temp }}/ci-binaries/outpost-push-relay
+          OUTPOST_FAKEPUSH_BIN: ${{ runner.temp }}/ci-binaries/outpost-fakepush
+          OUTPOST_FAKES3_BIN: ${{ runner.temp }}/ci-binaries/outpost-fakes3
         run: npm --prefix mobile run test:integration
 
   # Always-running PR native-test gate integrated into all-contract. Exits early
@@ -668,7 +735,7 @@ jobs:
   # scenarios; see the note on all-go.
   all-contract:
     if: ${{ always() }}
-    needs: [contract-checks, mobile-checks, mobile-native-tests, drive-checks, drive-macos-checks, e2e]
+    needs: [build-binaries, contract-checks, mobile-checks, mobile-native-tests, drive-checks, drive-macos-checks, e2e]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -678,13 +745,13 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           RESULTS: ${{ join(needs.*.result, ' ') }}
-          PATTERN: '^(contract-checks$|mobile-checks$|mobile-native-tests$|drive-checks$|drive-macos-checks$|e2e )'
-          # contract-checks, mobile-checks, mobile-native-tests, drive-checks,
-          # drive-macos-checks, and the ten e2e slices. Change it when the e2e
-          # matrix gains or loses a slice.
-          EXPECTED: 15
+          PATTERN: '^(build-binaries$|contract-checks$|mobile-checks$|mobile-native-tests$|drive-checks$|drive-macos-checks$|e2e )'
+          # build-binaries, contract-checks, mobile-checks, mobile-native-tests,
+          # drive-checks, drive-macos-checks, and the ten e2e slices. Change it
+          # when the e2e matrix gains or loses a slice.
+          EXPECTED: 16
         run: |
-          echo "contract-checks, mobile-checks, mobile-native-tests, drive-checks, drive-macos-checks, e2e: $RESULTS"
+          echo "build-binaries, contract-checks, mobile-checks, mobile-native-tests, drive-checks, drive-macos-checks, e2e: $RESULTS"
           for result in $RESULTS; do
             [ "$result" = success ] || exit 1
           done
