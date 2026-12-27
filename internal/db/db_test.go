@@ -498,3 +498,131 @@ func TestStoreOptimizeAndCloseRunPragmaOptimize(t *testing.T) {
 		t.Fatal("expected sqlite_stat1 entry for jobs after clean Close()")
 	}
 }
+
+func TestStoreShrinkMemoryConcurrentNoDeadlock(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+	store := dbtest.Open(t, db.OpenOptions{
+		DataDir: t.TempDir(),
+		Clock:   clock.NewFake(time.Date(2026, 12, 26, 12, 0, 0, 0, time.UTC)),
+	})
+
+	// Constrain the reader pool to 4 connections (matching production 4-CPU/CI
+	// runners) so concurrent ShrinkMemory callers would contend on every slot.
+	const poolSize = 4
+	store.Reader().SetMaxOpenConns(poolSize)
+	store.Reader().SetMaxIdleConns(poolSize)
+
+	// Warm all poolSize reader connections into the idle pool.
+	warmConns := make([]*sql.Conn, 0, poolSize)
+	for i := range poolSize {
+		conn, err := store.Reader().Conn(ctx)
+		if err != nil {
+			t.Fatalf("warm reader conn %d: %v", i, err)
+		}
+		var one int
+		if err := conn.QueryRowContext(ctx, "SELECT 1").Scan(&one); err != nil {
+			_ = conn.Close()
+			t.Fatalf("warm reader query %d: %v", i, err)
+		}
+		warmConns = append(warmConns, conn)
+	}
+	for _, conn := range warmConns {
+		if err := conn.Close(); err != nil {
+			t.Fatalf("release warm reader conn: %v", err)
+		}
+	}
+	if got := store.Reader().Stats().Idle; got != poolSize {
+		t.Fatalf("warmed reader Idle = %d, want %d", got, poolSize)
+	}
+
+	// Synchronize multiple ShrinkMemory callers and active readers across
+	// repeated rounds; before the fix, two ShrinkMemory callers grabbed 2
+	// connections each from the 4-connection pool and deadlocked forever.
+	const (
+		rounds        = 12
+		shrinkWorkers = 8
+		readerWorkers = 8
+	)
+	var readErrors atomic.Int64
+	for range rounds {
+		start := make(chan struct{})
+		var wg sync.WaitGroup
+
+		for range shrinkWorkers {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				<-start
+				store.ShrinkMemory(ctx)
+			}()
+		}
+
+		for range readerWorkers {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				<-start
+				for range 5 {
+					if err := store.ReadTxSQL(ctx, func(txCtx context.Context, tx *sql.Tx) error {
+						var one int
+						return tx.QueryRowContext(txCtx, "SELECT 1").Scan(&one)
+					}); err != nil {
+						readErrors.Add(1)
+					}
+				}
+			}()
+		}
+
+		close(start)
+		wg.Wait()
+	}
+
+	if got := readErrors.Load(); got != 0 {
+		t.Fatalf("encountered %d reader errors during concurrent ShrinkMemory, want 0", got)
+	}
+	if got := store.Reader().Stats().InUse; got != 0 {
+		t.Fatalf("reader InUse after concurrent ShrinkMemory = %d, want 0", got)
+	}
+
+	// Holding all reader connections must not cause ShrinkMemory to block
+	// indefinitely or leak connections.
+	held := make([]*sql.Conn, 0, poolSize)
+	for i := range poolSize {
+		conn, err := store.Reader().Conn(ctx)
+		if err != nil {
+			t.Fatalf("hold reader conn %d: %v", i, err)
+		}
+		held = append(held, conn)
+	}
+	store.ShrinkMemory(ctx)
+	if got := store.Reader().Stats().InUse; got != poolSize {
+		t.Fatalf("reader InUse with all connections held = %d, want %d", got, poolSize)
+	}
+
+	// Releasing one connection leaves 1 idle and 3 held; ShrinkMemory must
+	// shrink the idle connection and return it cleanly.
+	if err := held[poolSize-1].Close(); err != nil {
+		t.Fatalf("release one held reader conn: %v", err)
+	}
+	held = held[:poolSize-1]
+	store.ShrinkMemory(ctx)
+	stats := store.Reader().Stats()
+	if stats.InUse != poolSize-1 || stats.Idle != 1 {
+		t.Fatalf("reader stats after shrinking 1 idle conn = (InUse=%d, Idle=%d), want (InUse=%d, Idle=1)",
+			stats.InUse, stats.Idle, poolSize-1)
+	}
+
+	for _, conn := range held {
+		if err := conn.Close(); err != nil {
+			t.Fatalf("release held reader conn: %v", err)
+		}
+	}
+	if got := store.Reader().Stats().InUse; got != 0 {
+		t.Fatalf("reader InUse after releasing all connections = %d, want 0", got)
+	}
+	if err := store.Ping(ctx); err != nil {
+		t.Fatalf("store.Ping after ShrinkMemory: %v", err)
+	}
+}
