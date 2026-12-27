@@ -100,12 +100,15 @@ command -v python3 >/dev/null 2>&1 || die "python3 is required"
 picked=$(python3 -I -c '
 import math
 import os
+import re
 import sys
 
 e2e_dir = sys.argv[1]
 weights_path = sys.argv[2]
 index = int(sys.argv[3])
 total = int(sys.argv[4])
+
+safe_spec_re = re.compile(r"^[A-Za-z0-9._/-]+$")
 
 specs = []
 for root, dirs, files in os.walk(e2e_dir):
@@ -115,7 +118,13 @@ for root, dirs, files in os.walk(e2e_dir):
             continue
         rel = os.path.relpath(os.path.join(root, name), e2e_dir)
         posix_rel = rel.replace(os.sep, "/")
-        specs.append(f"e2e/{posix_rel}")
+        spec_path = f"e2e/{posix_rel}"
+        if not safe_spec_re.fullmatch(spec_path):
+            sys.stderr.write(
+                f"e2e-shard: unsupported characters in spec path '\''{spec_path}'\'' (allowed: [A-Za-z0-9._/-])\n"
+            )
+            sys.exit(1)
+        specs.append(spec_path)
 
 specs.sort(key=lambda s: s.encode("utf-8"))
 if not specs:
@@ -173,9 +182,10 @@ else:
     for pos, spec in enumerate(unmeasured):
         bins[order[pos % total]].append((-1.0, spec))
 
-    # Order measured specs longest-first (tie-breaking by name) so Playwright
-    # workers start the heaviest files first and avoid tail stragglers;
-    # unmeasured specs follow in deterministic sorted order.
+    # Emit measured specs in descending-weight order (tie-breaking by path),
+    # followed by unmeasured specs sorted by path, for deterministic output and
+    # display order (Playwright treats CLI args as regex filters and chooses
+    # its own execution order).
     bin_items = bins[index - 1]
     measured_bin = sorted(
         [(w, s) for w, s in bin_items if w >= 0.0],
@@ -203,9 +213,18 @@ if ((list)); then
 fi
 
 picked_arr=()
+filter_arr=()
 while IFS= read -r line; do
-    [[ -n $line ]] && picked_arr+=("$line")
+    if [[ -n $line ]]; then
+        picked_arr+=("$line")
+        # Playwright turns each positional CLI argument into new RegExp(arg, "gi")
+        # tested against full file paths. Escape literal dots and anchor the
+        # leading directory boundary and end-of-path so e.g. e2e/x.e2e.ts cannot
+        # match e2e/foo-e2e/x.e2e.ts or e2e/mail-x.e2e.ts.
+        escaped=${line//./\\.}
+        filter_arr+=("(?:^|/)${escaped}\$")
+    fi
 done <<<"$picked"
 
 printf 'e2e-shard: slice %s runs %d specs\n' "$shard" "${#picked_arr[@]}" >&2
-exec npm --prefix "$web_dir" run test:e2e -- "$@" "${picked_arr[@]}"
+exec npm --prefix "$web_dir" run test:e2e -- "$@" "${filter_arr[@]}"

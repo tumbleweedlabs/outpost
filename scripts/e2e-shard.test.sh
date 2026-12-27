@@ -107,7 +107,7 @@ want_s3=$(printf '%s\n' e2e/delta.e2e.ts e2e/echo.e2e.ts)
 [[ $s2 == "$want_s2" ]] || fail "weighted shard 2/3 got '$(echo "$s2" | tr '\n' ' ')', want '$(echo "$want_s2" | tr '\n' ' ')'"
 [[ $s3 == "$want_s3" ]] || fail "weighted shard 3/3 got '$(echo "$s3" | tr '\n' ' ')', want '$(echo "$want_s3" | tr '\n' ' ')'"
 
-# Weighted shard emits specs longest-first so Playwright workers start heavy files first.
+# Weighted shard emits specs in deterministic descending-weight display order.
 s1_ordered=$("$script" --list --web-dir "$scratch/web" --weights "$scratch/weights.tsv" 1/3)
 want_s1_ordered=$(printf '%s\n' e2e/alpha.e2e.ts e2e/foxtrot.e2e.ts e2e/bravo.e2e.ts)
 [[ $s1_ordered == "$want_s1_ordered" ]] || fail "weighted shard 1/3 order got '$(echo "$s1_ordered" | tr '\n' ' ')', want '$(echo "$want_s1_ordered" | tr '\n' ' ')'"
@@ -170,8 +170,39 @@ PATH="$scratch/bin:$PATH" FAKE_NPM_LOG="$scratch/npm.log" \
     "$script" --web-dir "$scratch/web" --weights="$scratch/weights.tsv" 2/3 -- --retries=0 --repeat-each=2 2>/dev/null
 got_npm=$(cat "$scratch/npm.log")
 want_npm=$(printf '%s\n' \
-    --prefix "$scratch/web" run test:e2e -- --retries=0 --repeat-each=2 e2e/charlie.e2e.ts e2e/nested/golf.e2e.ts)
+    --prefix "$scratch/web" run test:e2e -- --retries=0 --repeat-each=2 \
+    '(?:^|/)e2e/charlie\.e2e\.ts$' '(?:^|/)e2e/nested/golf\.e2e\.ts$')
 [[ $got_npm == "$want_npm" ]] || fail "npm args mismatch: got [$(echo "$got_npm" | tr '\n' ' ')], want [$(echo "$want_npm" | tr '\n' ' ')]"
+
+# Anchored/escaped filters prevent nested directory suffix collisions (e.g.
+# e2e/x.e2e.ts vs e2e/foo-e2e/x.e2e.ts) and metacharacter spec names are rejected.
+mkdir -p "$scratch/collide/e2e/foo-e2e"
+printf '// top\n' >"$scratch/collide/e2e/x.e2e.ts"
+printf '// nested\n' >"$scratch/collide/e2e/foo-e2e/x.e2e.ts"
+PATH="$scratch/bin:$PATH" FAKE_NPM_LOG="$scratch/collide-1.log" \
+    "$script" --web-dir "$scratch/collide" 1/2 2>/dev/null
+PATH="$scratch/bin:$PATH" FAKE_NPM_LOG="$scratch/collide-2.log" \
+    "$script" --web-dir "$scratch/collide" 2/2 2>/dev/null
+f1=$(tail -n 1 "$scratch/collide-1.log")
+f2=$(tail -n 1 "$scratch/collide-2.log")
+python3 -I - "$f1" "$f2" <<'PY' || fail "anchored regex collision check failed: f1=$f1 f2=$f2"
+import re, sys
+
+r1 = re.compile(sys.argv[1], re.IGNORECASE)
+r2 = re.compile(sys.argv[2], re.IGNORECASE)
+p_nested = "/repo/web/e2e/foo-e2e/x.e2e.ts"
+p_top = "/repo/web/e2e/x.e2e.ts"
+p_fake_dot = "/repo/web/e2e/xXe2eXts"
+
+assert r1.search(p_nested) and not r1.search(p_top), f"{sys.argv[1]} mis-matched"
+assert r2.search(p_top) and not r2.search(p_nested) and not r2.search(p_fake_dot), f"{sys.argv[2]} mis-matched"
+PY
+
+mkdir -p "$scratch/badname/e2e"
+printf '// bad\n' >"$scratch/badname/e2e/spec[1].e2e.ts"
+if "$script" --list --web-dir "$scratch/badname" 1/1 >/dev/null 2>&1; then
+    fail "accepted spec filename containing regex metacharacters"
+fi
 
 status=0
 PATH="$scratch/bin:$PATH" FAKE_NPM_LOG="$scratch/npm.log" FAKE_NPM_EXIT=7 \

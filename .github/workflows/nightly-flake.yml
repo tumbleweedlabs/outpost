@@ -382,9 +382,10 @@ jobs:
           if-no-files-found: warn
           retention-days: 7
 
-  # Chromium E2E scenarios in 10 slices, repeated with retries disabled and
-  # failure traces enabled. Changing the slice count means updating
-  # matrix.slice, --shard, and --expect-shards e2e=... in report-flakes.
+  # Chromium E2E scenarios in 10 duration-balanced slices (scripts/e2e-shard),
+  # repeated with retries disabled and failure traces enabled. Changing the
+  # slice count means updating matrix.slice, scripts/e2e-shard, and
+  # --expect-shards e2e=... in report-flakes.
   e2e:
     name: e2e (${{ matrix.slice }}/10)
     runs-on: ubuntu-latest

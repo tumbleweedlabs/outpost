@@ -42,13 +42,17 @@ jobs:
           # instead so main stays warm and PRs (including fork PRs) only re-vet
           # touched packages.
           cache: false
-      - uses: actions/cache@v6
+      - name: Restore Go module cache for go-vet
+        id: cache-mod
+        uses: actions/cache/restore@v6
         with:
           path: ~/go/pkg/mod
           key: go-vet-mod-${{ runner.os }}-${{ hashFiles('go.mod', 'go.sum') }}
           restore-keys: |
             go-vet-mod-${{ runner.os }}-
-      - uses: actions/cache@v6
+      - name: Restore Go vet build cache
+        id: cache-build
+        uses: actions/cache/restore@v6
         with:
           path: ${{ runner.temp }}/go-vet-cache
           key: go-vet-build-${{ runner.os }}-${{ hashFiles('go.mod', 'go.sum') }}-${{ hashFiles('**/*.go') }}
@@ -61,6 +65,18 @@ jobs:
         run: |
           mkdir -p "$GOCACHE"
           make ci-go-vet
+      - name: Save Go module cache for go-vet (main only)
+        if: github.ref == 'refs/heads/main' && steps.cache-mod.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: ~/go/pkg/mod
+          key: ${{ steps.cache-mod.outputs.cache-primary-key }}
+      - name: Save Go vet build cache (main only)
+        if: github.ref == 'refs/heads/main' && steps.cache-build.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: ${{ runner.temp }}/go-vet-cache
+          key: ${{ steps.cache-build.outputs.cache-primary-key }}
 
   # internal/app runs in slices so it finishes alongside go-rest.
   # scripts/go-test-shard packs tests longest-first using

@@ -1184,7 +1184,10 @@ PY
     nightly_body=$(cat "$nightly_wf")
 
     assert_contains "$go_vet_job" "cache: false"
-    assert_contains "$go_vet_job" "actions/cache@v6"
+    assert_contains "$go_vet_job" "actions/cache/restore@v6"
+    assert_contains "$go_vet_job" "actions/cache/save@v6"
+    assert_contains "$go_vet_job" "github.ref == 'refs/heads/main'"
+    assert_contains "$go_vet_job" "cache-hit != 'true'"
     assert_contains "$go_vet_job" "go-vet-build-"
     assert_contains "$go_vet_job" "GOCACHE:"
     assert_contains "$go_vet_job" "make ci-go-vet"
