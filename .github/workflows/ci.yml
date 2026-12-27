@@ -259,10 +259,12 @@ jobs:
           path: ~/.cache/ms-playwright
           key: playwright-${{ runner.os }}-${{ hashFiles('web/package-lock.json') }}
       # --with-deps installs Chromium's system libraries with apt. Keeping this
-      # on ubuntu-latest with cached headless-shell (~23s avg incl. npm ci) is
-      # faster and cleaner than pulling the ~966 MiB multi-browser Playwright
-      # container on ephemeral runners, and avoids duplicating Node/Playwright
-      # version pins outside .node-version and web/package-lock.json.
+      # on ubuntu-latest with cached headless-shell avoids pulling the 965.8 MiB
+      # compressed multi-browser MCR Playwright container (OCI manifest estimate;
+      # not yet live-benchmarked on GitHub runners) and keeps Node/Playwright
+      # pinned solely in .node-version and web/package-lock.json. Typical setup
+      # is 15-30s (run 52018342588 avg 23.2s), though apt mirror stalls during
+      # --with-deps can create tail outliers (run 52058795692 avg 60.7s, max 404s).
       - run: make preflight-setup PLAYWRIGHT_INSTALL_FLAGS=--with-deps
       # Each worker runs both Chromium and an outpost serve process. Pinned
       # explicitly to 2 for 4-vCPU ubuntu-latest runners (matching
@@ -769,7 +771,7 @@ jobs:
   report-main-flakes:
     name: report-main-flakes
     if: ${{ always() && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
-    needs: [e2e]
+    needs: [build-binaries, e2e]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -792,14 +794,20 @@ jobs:
           RUN_ID: ${{ github.run_id }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           SHA: ${{ github.sha }}
+          BUILD_BINARIES_RESULT: ${{ needs.build-binaries.result }}
           E2E_RESULT: ${{ needs.e2e.result }}
         run: |
           mkdir -p "$ARTIFACTS_DIR"
-          scripts/report-flakes \
-            --artifacts-dir "$ARTIFACTS_DIR" \
-            --repo "$REPO" \
-            --run-id "$RUN_ID" \
-            --run-url "$RUN_URL" \
-            --sha "$SHA" \
-            --job-result "e2e=${E2E_RESULT}" \
-            --expect-shards "e2e=10"
+          args=(
+            --artifacts-dir "$ARTIFACTS_DIR"
+            --repo "$REPO"
+            --run-id "$RUN_ID"
+            --run-url "$RUN_URL"
+            --sha "$SHA"
+            --job-result "build-binaries=${BUILD_BINARIES_RESULT}"
+            --job-result "e2e=${E2E_RESULT}"
+          )
+          if [ "$E2E_RESULT" != "skipped" ]; then
+            args+=(--expect-shards "e2e=10")
+          fi
+          scripts/report-flakes "${args[@]}"

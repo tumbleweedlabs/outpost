@@ -928,11 +928,12 @@ test_ci_build_binaries_artifact_and_prebuilt_targets() {
     [[ -f $ci_wf ]] || fail "missing $ci_wf"
     [[ -f $mf ]] || fail "missing $mf"
 
-    local build_job contract_job e2e_job all_contract_job
+    local build_job contract_job e2e_job all_contract_job report_flakes_job
     build_job=$(extract_job_block "$ci_wf" "build-binaries")
     contract_job=$(extract_job_block "$ci_wf" "contract-checks")
     e2e_job=$(extract_job_block "$ci_wf" "e2e")
     all_contract_job=$(extract_job_block "$ci_wf" "all-contract")
+    report_flakes_job=$(extract_job_block "$ci_wf" "report-main-flakes")
 
     # build-binaries compiles web/build + all 5 Go binaries once and uploads ci-binaries.tar.
     assert_contains "$build_job" "make build-binary"
@@ -962,33 +963,79 @@ test_ci_build_binaries_artifact_and_prebuilt_targets() {
     assert_contains "$all_contract_job" "EXPECTED: 16"
     assert_contains "$all_contract_job" "actions: read"
 
+    # report-main-flakes tracks build-binaries and skips --expect-shards e2e=10
+    # when build-binaries fails and e2e is skipped, avoiding 10 false shard issues.
+    assert_contains "$report_flakes_job" "needs: [build-binaries, e2e]"
+    assert_contains "$report_flakes_job" "BUILD_BINARIES_RESULT: \${{ needs.build-binaries.result }}"
+    assert_contains "$report_flakes_job" "--job-result \"build-binaries=\${BUILD_BINARIES_RESULT}\""
+    assert_contains "$report_flakes_job" "if [ \"\$E2E_RESULT\" != \"skipped\" ]; then"
+
+    local flake_art flake_out
+    flake_art="$scratch/report-flakes-empty"
+    mkdir -p "$flake_art"
+    flake_out=$(
+        env -u GITHUB_REPOSITORY -u GITHUB_RUN_ID -u GITHUB_SHA -u GITHUB_SERVER_URL \
+            "$root/scripts/report-flakes" \
+            --dry-run \
+            --artifacts-dir "$flake_art" \
+            --repo "tumbleweedlabs/outpost" \
+            --run-id "999999" \
+            --sha "0123456789abcdef" \
+            --job-result "build-binaries=failure" \
+            --job-result "e2e=skipped" 2>&1
+    )
+    assert_contains "$flake_out" "Flaky test: infra/build-binaries"
+    assert_not_contains "$flake_out" "infra/e2e/"
+
+    flake_out=$(
+        env -u GITHUB_REPOSITORY -u GITHUB_RUN_ID -u GITHUB_SHA -u GITHUB_SERVER_URL \
+            "$root/scripts/report-flakes" \
+            --dry-run \
+            --artifacts-dir "$flake_art" \
+            --repo "tumbleweedlabs/outpost" \
+            --run-id "999999" \
+            --sha "0123456789abcdef" \
+            --job-result "build-binaries=success" \
+            --job-result "e2e=success" \
+            --expect-shards "e2e=10" 2>&1
+    )
+    assert_contains "$flake_out" "Flaky test: infra/e2e/1/10"
+    assert_not_contains "$flake_out" "infra/build-binaries"
+
+    # Scrub MAKEFLAGS/MFLAGS/MAKEOVERRIDES/OUTPOST_PREBUILT so running this test
+    # under `make ci-contract-checks OUTPOST_PREBUILT=1` cannot leak parent flags
+    # into sub-make assertions.
+    clean_make() {
+        env -u MAKEFLAGS -u MFLAGS -u MAKEOVERRIDES -u OUTPOST_PREBUILT make "$@"
+    }
+
     # Makefile default mode (no OUTPOST_PREBUILT) always builds from source.
     local dry_e2e dry_smoke dry_contract dry_openapi dry_config
-    dry_e2e=$(make -f "$mf" -n ci-e2e SHARD=1/10)
+    dry_e2e=$(clean_make -f "$mf" -n ci-e2e SHARD=1/10)
     assert_contains "$dry_e2e" "npm --prefix web run build"
     assert_contains "$dry_e2e" "go build -tags webui -o outpost ./cmd/outpost"
 
-    dry_smoke=$(make -f "$mf" -n test-smoke)
+    dry_smoke=$(clean_make -f "$mf" -n test-smoke)
     assert_contains "$dry_smoke" "npm --prefix web run build"
     assert_contains "$dry_smoke" "go build -tags webui -o outpost ./cmd/outpost"
 
-    dry_contract=$(make -f "$mf" -n ci-contract-checks)
+    dry_contract=$(clean_make -f "$mf" -n ci-contract-checks)
     assert_contains "$dry_contract" "go run ./cmd/outpost openapi dump"
     assert_contains "$dry_contract" "go run ./cmd/outpost config docs"
     assert_contains "$dry_contract" "npm --prefix web run build"
     assert_contains "$dry_contract" "go build -tags webui -o outpost ./cmd/outpost"
 
     # Makefile prebuilt mode (OUTPOST_PREBUILT=1) skips Vite and Go builds and uses ./outpost.
-    dry_e2e=$(OUTPOST_PREBUILT=1 make -f "$mf" -n ci-e2e SHARD=1/10)
+    dry_e2e=$(env -u MAKEFLAGS -u MFLAGS -u MAKEOVERRIDES OUTPOST_PREBUILT=1 make -f "$mf" -n ci-e2e SHARD=1/10)
     assert_not_contains "$dry_e2e" "npm --prefix web run build"
     assert_not_contains "$dry_e2e" "go build"
     assert_contains "$dry_e2e" "npm --prefix web run test:e2e -- --shard=1/10"
 
-    dry_smoke=$(make -f "$mf" -n test-smoke OUTPOST_PREBUILT=1)
+    dry_smoke=$(clean_make -f "$mf" -n test-smoke OUTPOST_PREBUILT=1)
     assert_not_contains "$dry_smoke" "npm --prefix web run build"
     assert_not_contains "$dry_smoke" "go build"
 
-    dry_contract=$(make -f "$mf" -n ci-contract-checks OUTPOST_PREBUILT=1)
+    dry_contract=$(clean_make -f "$mf" -n ci-contract-checks OUTPOST_PREBUILT=1)
     assert_not_contains "$dry_contract" "npm --prefix web run build"
     assert_not_contains "$dry_contract" "go build"
     assert_not_contains "$dry_contract" "go run ./cmd/outpost openapi dump"
@@ -996,11 +1043,11 @@ test_ci_build_binaries_artifact_and_prebuilt_targets() {
     assert_contains "$dry_contract" "./outpost openapi dump"
     assert_contains "$dry_contract" "./outpost config docs"
 
-    dry_openapi=$(make -f "$mf" -n check-openapi OUTPOST_PREBUILT=1)
+    dry_openapi=$(clean_make -f "$mf" -n check-openapi OUTPOST_PREBUILT=1)
     assert_contains "$dry_openapi" "./outpost openapi dump"
     assert_not_contains "$dry_openapi" "go run ./cmd/outpost "
 
-    dry_config=$(make -f "$mf" -n check-config-docs OUTPOST_PREBUILT=1)
+    dry_config=$(clean_make -f "$mf" -n check-config-docs OUTPOST_PREBUILT=1)
     assert_contains "$dry_config" "./outpost config docs"
     assert_not_contains "$dry_config" "go run ./cmd/outpost "
 
@@ -1011,7 +1058,7 @@ test_ci_build_binaries_artifact_and_prebuilt_targets() {
     extracted_dir="$scratch/prebuilt-extracted"
     mkdir -p "$tmp_dir" "$extracted_dir"
     status=0
-    make -f "$mf" -C "$tmp_dir" verify-prebuilt-binaries >/dev/null 2>&1 || status=$?
+    clean_make -f "$mf" -C "$tmp_dir" verify-prebuilt-binaries >/dev/null 2>&1 || status=$?
     ((status != 0)) || fail "verify-prebuilt-binaries should fail when binaries are missing"
 
     local bin
@@ -1019,39 +1066,39 @@ test_ci_build_binaries_artifact_and_prebuilt_targets() {
         printf '#!/usr/bin/env bash\nexit 0\n' >"$tmp_dir/$bin"
     done
     status=0
-    make -f "$mf" -C "$tmp_dir" verify-prebuilt-binaries >/dev/null 2>&1 || status=$?
+    clean_make -f "$mf" -C "$tmp_dir" verify-prebuilt-binaries >/dev/null 2>&1 || status=$?
     ((status != 0)) || fail "verify-prebuilt-binaries should fail when binaries lack +x"
 
     for bin in outpost outpost-fakemail outpost-push-relay outpost-fakepush outpost-fakes3; do
         chmod +x "$tmp_dir/$bin"
     done
-    make -f "$mf" -C "$tmp_dir" verify-prebuilt-binaries >/dev/null
+    clean_make -f "$mf" -C "$tmp_dir" verify-prebuilt-binaries >/dev/null
 
     status=0
-    make -f "$mf" -C "$tmp_dir" verify-prebuilt-web >/dev/null 2>&1 || status=$?
+    clean_make -f "$mf" -C "$tmp_dir" verify-prebuilt-web >/dev/null 2>&1 || status=$?
     ((status != 0)) || fail "verify-prebuilt-web should fail when web/build/.vite is missing"
 
     mkdir -p "$tmp_dir/web/build/.vite"
     printf '{}\n' >"$tmp_dir/web/build/.vite/manifest.json"
     status=0
-    make -f "$mf" -C "$tmp_dir" verify-prebuilt-web >/dev/null 2>&1 || status=$?
+    clean_make -f "$mf" -C "$tmp_dir" verify-prebuilt-web >/dev/null 2>&1 || status=$?
     ((status != 0)) || fail "verify-prebuilt-web should fail when bundle-modules.json is missing"
 
     printf '{"chunks":{},"modules":{}}\n' >"$tmp_dir/web/build/.vite/bundle-modules.json"
-    make -f "$mf" -C "$tmp_dir" verify-prebuilt-web >/dev/null
+    clean_make -f "$mf" -C "$tmp_dir" verify-prebuilt-web >/dev/null
 
     # Tar round-trip preserves executable bits and hidden web/build/.vite files.
     tar -C "$tmp_dir" -cf "$scratch/ci-binaries.tar" \
         outpost outpost-fakemail outpost-push-relay outpost-fakepush outpost-fakes3 web/build
     tar -C "$extracted_dir" -xf "$scratch/ci-binaries.tar"
-    make -f "$mf" -C "$extracted_dir" verify-prebuilt-binaries verify-prebuilt-web >/dev/null
+    clean_make -f "$mf" -C "$extracted_dir" verify-prebuilt-binaries verify-prebuilt-web >/dev/null
 
     rm -f "$tmp_dir/outpost"
     status=0
-    make -f "$mf" -C "$tmp_dir" check-openapi OUTPOST_PREBUILT=1 >/dev/null 2>&1 || status=$?
+    clean_make -f "$mf" -C "$tmp_dir" check-openapi OUTPOST_PREBUILT=1 >/dev/null 2>&1 || status=$?
     ((status != 0)) || fail "check-openapi OUTPOST_PREBUILT=1 should fail when ./outpost is missing"
     status=0
-    make -f "$mf" -C "$tmp_dir" check-config-docs OUTPOST_PREBUILT=1 >/dev/null 2>&1 || status=$?
+    clean_make -f "$mf" -C "$tmp_dir" check-config-docs OUTPOST_PREBUILT=1 >/dev/null 2>&1 || status=$?
     ((status != 0)) || fail "check-config-docs OUTPOST_PREBUILT=1 should fail when ./outpost is missing"
 }
 
