@@ -527,13 +527,178 @@ resolve_ios_simulator() {
     fi
 }
 
+# Compiles a tiny iphonesimulator NSURLSession probe binary so we can verify
+# loopback HTTPS reachability and simulator TrustStore CA trust from *inside*
+# the target iOS Simulator (exercising the same trustd / mDNSResponder /
+# NSURLSession stack that OutpostDev uses during Instance discovery).
+build_ios_https_probe() {
+    local out_bin=$1
+    local sdk_path
+    sdk_path=$(xcrun --sdk iphonesimulator --show-sdk-path 2>/dev/null || true)
+    [[ -n $sdk_path && -d $sdk_path ]] || die "failed to locate iphonesimulator SDK via xcrun"
+
+    local arch
+    arch=$(uname -m)
+    local compile_err=""
+    if ! compile_err=$(xcrun --sdk iphonesimulator clang \
+        -fobjc-arc \
+        -x objective-c \
+        -arch "$arch" \
+        -isysroot "$sdk_path" \
+        -target "${arch}-apple-ios16.0-simulator" \
+        -framework Foundation \
+        -o "$out_bin" - 2>&1 <<'OBJC'
+#import <Foundation/Foundation.h>
+#import <stdio.h>
+
+int main(int argc, const char *argv[]) {
+    @autoreleasepool {
+        if (argc < 2) {
+            fprintf(stderr, "usage: ios-https-probe <url>\n");
+            return 2;
+        }
+        NSURL *url = [NSURL URLWithString:[NSString stringWithUTF8String:argv[1]]];
+        if (!url) {
+            fprintf(stderr, "invalid URL: %s\n", argv[1]);
+            return 2;
+        }
+        NSURLSessionConfiguration *cfg = [NSURLSessionConfiguration ephemeralSessionConfiguration];
+        cfg.timeoutIntervalForRequest = 8.0;
+        cfg.timeoutIntervalForResource = 10.0;
+        NSURLSession *session = [NSURLSession sessionWithConfiguration:cfg];
+        dispatch_semaphore_t sem = dispatch_semaphore_create(0);
+        __block int rc = 1;
+        NSURLSessionDataTask *task = [session dataTaskWithURL:url completionHandler:^(NSData *data, NSURLResponse *resp, NSError *err) {
+            (void)data;
+            if (err) {
+                const char *domain = err.domain.UTF8String ? err.domain.UTF8String : "unknown";
+                const char *desc = err.localizedDescription.UTF8String ? err.localizedDescription.UTF8String : "unknown error";
+                fprintf(stderr, "probe error (%s %ld): %s\n", domain, (long)err.code, desc);
+            } else if ([resp isKindOfClass:[NSHTTPURLResponse class]]) {
+                long code = (long)((NSHTTPURLResponse *)resp).statusCode;
+                if (code >= 200 && code < 300) {
+                    rc = 0;
+                } else {
+                    fprintf(stderr, "probe HTTP %ld\n", code);
+                }
+            } else {
+                fprintf(stderr, "probe unexpected non-HTTP response\n");
+            }
+            dispatch_semaphore_signal(sem);
+        }];
+        [task resume];
+        if (dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, 12 * NSEC_PER_SEC)) != 0) {
+            fprintf(stderr, "probe timed out\n");
+            rc = 1;
+        }
+        [session invalidateAndCancel];
+        return rc;
+    }
+}
+OBJC
+    ); then
+        printf 'run-mobile-e2e: failed to compile iOS Simulator HTTPS probe:\n%s\n' "$compile_err" >&2
+        die "could not build iOS Simulator HTTPS probe"
+    fi
+}
+
+# Runs a command with an outer wall-clock timeout so a hung `xcrun simctl spawn`
+# cannot stall the job until the CI runner limit.
+run_with_timeout() {
+    local limit=$1
+    shift
+    if command -v perl >/dev/null 2>&1; then
+        perl -e '
+            my $t = shift @ARGV;
+            my $pid = fork();
+            die "fork failed: $!" unless defined $pid;
+            if ($pid == 0) {
+                exec @ARGV;
+                exit 127;
+            }
+            local $SIG{ALRM} = sub {
+                kill "TERM", $pid;
+                sleep 1;
+                kill "KILL", $pid;
+                waitpid($pid, 0);
+                exit 124;
+            };
+            alarm $t;
+            waitpid($pid, 0);
+            alarm 0;
+            exit(($? & 127) ? (128 + ($? & 127)) : ($? >> 8));
+        ' "$limit" "$@"
+        return $?
+    fi
+    "$@"
+}
+
+# Verifies from inside the booted iOS Simulator that loopback HTTPS to the
+# local Outpost server succeeds with simulator CA trust (no --cacert bypass).
+# On cold simulator boots, trustd / mDNSResponder / NSURLSession can stall or
+# lag behind `simctl keychain add-root-cert`; re-applying CA trust and retrying
+# until a wall-clock deadline ensures the simulator stack is warm and verified
+# before Maestro starts.
+verify_ios_simulator_https_readiness() {
+    local udid=$1 cert_dir=$2
+    local probe_url="https://localhost:${port}/readyz"
+    local probe_bin="$work_dir/ios-https-probe"
+
+    build_ios_https_probe "$probe_bin"
+
+    local timeout_seconds=${IOS_HTTPS_READINESS_TIMEOUT_SECONDS:-60}
+    local spawn_timeout_seconds=${IOS_HTTPS_PROBE_SPAWN_TIMEOUT_SECONDS:-20}
+    local deadline=$((SECONDS + timeout_seconds))
+    local attempt=0
+    local probe_err=""
+    local ca_err=""
+    while true; do
+        attempt=$((attempt + 1))
+        if ! kill -0 "$server_pid" 2>/dev/null; then
+            printf 'run-mobile-e2e: outpost server exited while verifying iOS Simulator HTTPS readiness. Server log:\n' >&2
+            cat "$server_log" >&2 || true
+            die "outpost server exited prematurely"
+        fi
+        local rc=0
+        probe_err=$(run_with_timeout "$spawn_timeout_seconds" xcrun simctl spawn "$udid" "$probe_bin" "$probe_url" 2>&1) || rc=$?
+        if ((rc == 0)); then
+            log_info "Verified iOS Simulator HTTPS and CA trust from inside $udid ($probe_url)"
+            return 0
+        fi
+        if ((rc == 124)); then
+            probe_err="simctl spawn timed out after ${spawn_timeout_seconds}s"
+        fi
+        if ((SECONDS >= deadline)); then
+            break
+        fi
+        log_info "iOS Simulator HTTPS probe attempt ${attempt} failed (${probe_err}); re-applying CA trust and retrying..."
+        local ca_rc=0
+        local next_ca_err=""
+        next_ca_err=$(xcrun simctl keychain "$udid" add-root-cert "$cert_dir/ca.crt" 2>&1) || ca_rc=$?
+        if ((ca_rc != 0)); then
+            ca_err=$next_ca_err
+            log_info "Warning: simctl keychain add-root-cert retry failed (${ca_err})"
+        fi
+        sleep 1
+    done
+
+    printf 'run-mobile-e2e: iOS Simulator %s could not reach %s with trusted TLS after %d attempts over %ds (last error: %s%s). Server log:\n' \
+        "$udid" "$probe_url" "$attempt" "$timeout_seconds" "$probe_err" \
+        "${ca_err:+; last keychain error: $ca_err}" >&2
+    cat "$server_log" >&2 || true
+    die "iOS Simulator failed HTTPS / CA trust readiness check"
+}
+
 prepare_ios_device_and_app() {
     local cert_dir=$1
 
     resolve_ios_simulator
 
     log_info "Trusting throwaway ECDSA CA on iOS Simulator $device_id..."
-    xcrun simctl keychain "$device_id" add-root-cert "$cert_dir/ca.crt"
+    if ! xcrun simctl keychain "$device_id" add-root-cert "$cert_dir/ca.crt"; then
+        log_info "Warning: initial simctl keychain add-root-cert failed on $device_id; retrying during simulator HTTPS readiness check"
+    fi
+    verify_ios_simulator_https_readiness "$device_id" "$cert_dir"
 
     preapprove_ios_url_scheme "$device_id" || true
 
