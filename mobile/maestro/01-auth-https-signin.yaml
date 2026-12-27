@@ -63,14 +63,25 @@ tags:
 - tapOn:
     id: "auth-browser-signin-button"
 
-# iOS ASWebAuthenticationSession system confirmation prompt
+# iOS ASWebAuthenticationSession system confirmation prompt.
+# Wait deterministically for either the async iOS consent alert ("Continue") or
+# the real /login page before conditionally tapping "Continue", so a late-animating
+# system alert is never skipped by an immediate optional tap.
 - runFlow:
     when:
       platform: iOS
     commands:
-      - tapOn:
-          text: "Continue"
-          optional: true
+      - extendedWaitUntil:
+          visible: "^Continue$|.*Sign in to Outpost.*|.*Email or username.*"
+          timeout: 30000
+      - runFlow:
+          when:
+            visible: "^Continue$"
+          commands:
+            - waitForAnimationToEnd:
+                timeout: 3000
+            - tapOn:
+                text: "^Continue$"
 
 # Android Chrome First Run dialogs (on fresh emulators)
 - runFlow:
@@ -94,6 +105,10 @@ tags:
 - extendedWaitUntil:
     visible: "Sign in to Outpost"
     timeout: 30000
+- extendedWaitUntil:
+    visible: "Email or username"
+    timeout: 15000
+- assertVisible: "Password"
 - tapOn: "Email or username"
 - inputText: "${OUTPOST_USER_EMAIL}"
 - tapOn: "Password"

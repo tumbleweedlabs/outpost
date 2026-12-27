@@ -153,6 +153,33 @@ EOF
 #!/usr/bin/env bash
 set -euo pipefail
 printf 'xcrun %s\n' "$*" >>"$FAKE_LOG"
+if [[ ${1:-} == --sdk && ${2:-} == iphonesimulator && ${3:-} == --show-sdk-path ]]; then
+    printf '%s\n' "$FAKE_STATE_DIR"
+    exit 0
+fi
+if [[ ${1:-} == --sdk && ${2:-} == iphonesimulator && ${3:-} == clang ]]; then
+    cat >/dev/null
+    out_bin=""
+    shift 3
+    while (($# > 0)); do
+        if [[ $1 == -o && $# -ge 2 ]]; then
+            out_bin=$2
+            shift 2
+        else
+            shift
+        fi
+    done
+    [[ -n $out_bin ]] || { echo "fake xcrun clang missing -o" >&2; exit 1; }
+    cat >"$out_bin" <<'PROBE'
+#!/usr/bin/env bash
+set -euo pipefail
+url=${1:?missing url}
+[[ -f "$FAKE_STATE_DIR/ios-ca.pem" ]] || { echo "missing simulator CA cert" >&2; exit 1; }
+curl --cacert "$FAKE_STATE_DIR/ios-ca.pem" --connect-timeout 2 --max-time 3 -fsS "$url" >/dev/null
+PROBE
+    chmod +x "$out_bin"
+    exit 0
+fi
 if [[ ${1:-} == simctl && ${2:-} == list && ${3:-} == devices && ${4:-} == booted ]]; then
     cat <<'OUT'
 == Devices ==
@@ -164,6 +191,10 @@ fi
 if [[ ${1:-} == simctl && ${2:-} == keychain && ${4:-} == add-root-cert ]]; then
     cp -- "$5" "$FAKE_STATE_DIR/ios-ca.pem"
     exit 0
+fi
+if [[ ${1:-} == simctl && ${2:-} == spawn && -x ${4:-} ]]; then
+    shift 3
+    exec "$@"
 fi
 exit 0
 EOF
@@ -297,6 +328,8 @@ test_ios_runner_e2e_certs_and_teardown() {
     log_text=$(cat "$log_file")
     assert_contains "$log_text" "outpost-seed -showcase"
     assert_contains "$log_text" "xcrun simctl keychain 021BC9B0-4670-4400-8F15-18876077AEF4 add-root-cert"
+    assert_contains "$log_text" "xcrun simctl spawn 021BC9B0-4670-4400-8F15-18876077AEF4 "
+    assert_contains "$log_text" "/readyz"
     assert_contains "$log_text" "xcrun simctl spawn 021BC9B0-4670-4400-8F15-18876077AEF4 defaults write com.apple.launchservices.schemeapproval com.apple.CoreSimulator.CoreSimulatorBridge-->com.tumbleweedlabs.outpost.dev -string com.tumbleweedlabs.outpost.dev"
     assert_contains "$log_text" "maestro test"
     assert_contains "$log_text" "--udid 021BC9B0-4670-4400-8F15-18876077AEF4"
@@ -383,7 +416,13 @@ test_ios_autofill_profile_disabled_before_boot() {
     cat >"$fake_bin/xcrun" <<EOF
 #!/usr/bin/env bash
 printf 'xcrun %s\n' "\$*" >>"\$FAKE_LOG"
-if [[ "\$*" == *"list devices booted"* ]]; then
+if [[ \${1:-} == --sdk && \${2:-} == iphonesimulator && \${3:-} == --show-sdk-path ]]; then
+    printf '%s\n' "\$FAKE_STATE_DIR"
+    exit 0
+elif [[ \${1:-} == --sdk && \${2:-} == iphonesimulator && \${3:-} == clang ]]; then
+    cat >/dev/null
+    exit 0
+elif [[ "\$*" == *"list devices booted"* ]]; then
     printf '== Devices ==\n-- iOS 26.0 --\n'
 elif [[ "\$*" == *"list devices available"* ]]; then
     printf '== Devices ==\n-- iOS 26.0 --\n    iPhone 17 Pro ($udid) (Shutdown)\n'
@@ -456,11 +495,19 @@ PY
     cat >"$fake_bin/xcrun" <<EOF
 #!/usr/bin/env bash
 printf 'xcrun %s\n' "\$*" >>"\$FAKE_LOG"
+if [[ \${1:-} == --sdk && \${2:-} == iphonesimulator && \${3:-} == --show-sdk-path ]]; then
+    printf '%s\n' "\$FAKE_STATE_DIR"
+    exit 0
+fi
+if [[ \${1:-} == --sdk && \${2:-} == iphonesimulator && \${3:-} == clang ]]; then
+    cat >/dev/null
+    exit 0
+fi
 if [[ \${1:-} == simctl && \${2:-} == list && \${3:-} == devices && \${4:-} == booted ]]; then
     printf '== Devices ==\n-- iOS 26.2 --\n    iPhone 17 Pro ($udid) (Booted)\n'
     exit 0
 fi
-if [[ \${1:-} == simctl && \${2:-} == spawn ]]; then
+if [[ \${1:-} == simctl && \${2:-} == spawn && \${4:-} == defaults ]]; then
     echo "simulated spawn failure" >&2
     exit 1
 fi
@@ -535,6 +582,14 @@ test_ios_keep_device_booted_and_driver_cleanup() {
 #!/usr/bin/env bash
 set -euo pipefail
 printf 'xcrun %s\n' "$*" >>"$FAKE_LOG"
+if [[ ${1:-} == --sdk && ${2:-} == iphonesimulator && ${3:-} == --show-sdk-path ]]; then
+    printf '%s\n' "$FAKE_STATE_DIR"
+    exit 0
+fi
+if [[ ${1:-} == --sdk && ${2:-} == iphonesimulator && ${3:-} == clang ]]; then
+    cat >/dev/null
+    exit 0
+fi
 if [[ ${1:-} == simctl && ${2:-} == list ]]; then
     cat <<'LIST'
 == Devices ==
@@ -628,6 +683,14 @@ test_ios_driver_timeout_retries_once_but_flow_failure_does_not() {
 #!/usr/bin/env bash
 set -euo pipefail
 printf 'xcrun %s\n' "$*" >>"$FAKE_LOG"
+if [[ ${1:-} == --sdk && ${2:-} == iphonesimulator && ${3:-} == --show-sdk-path ]]; then
+    printf '%s\n' "$FAKE_STATE_DIR"
+    exit 0
+fi
+if [[ ${1:-} == --sdk && ${2:-} == iphonesimulator && ${3:-} == clang ]]; then
+    cat >/dev/null
+    exit 0
+fi
 if [[ ${1:-} == simctl && ${2:-} == list ]]; then
     cat <<'LIST'
 == Devices ==
@@ -705,12 +768,143 @@ EOF
     assert_eq "$(cat "$state_dir/maestro-attempts")" "1" "flow assertion failure must not retry"
 }
 
+test_ios_https_readiness_retries_and_fails_cleanly() {
+    local t="$scratch/$current"
+    local fake_bin="$t/bin"
+    local state_dir="$t/state"
+    local log_file="$t/calls.log"
+    local artifacts_dir="$t/artifacts"
+    local junit_out="$t/junit.xml"
+    local flow_file="$t/01-smoke.yaml"
+    local udid="EEEEEEEE-1111-2222-3333-444444444444"
+    mkdir -p "$artifacts_dir"
+    printf 'appId: com.tumbleweedlabs.outpost.dev\n---\n- launchApp\n' >"$flow_file"
+
+    make_fake_binaries "$fake_bin" "$state_dir"
+    cat >"$fake_bin/xcrun" <<EOF
+#!/usr/bin/env bash
+set -euo pipefail
+printf 'xcrun %s\n' "\$*" >>"\$FAKE_LOG"
+if [[ \${1:-} == --sdk && \${2:-} == iphonesimulator && \${3:-} == --show-sdk-path ]]; then
+    printf '%s\n' "\$FAKE_STATE_DIR"
+    exit 0
+fi
+if [[ \${1:-} == --sdk && \${2:-} == iphonesimulator && \${3:-} == clang ]]; then
+    cat >/dev/null
+    out_bin=""
+    shift 3
+    while ((\$# > 0)); do
+        if [[ \$1 == -o && \$# -ge 2 ]]; then
+            out_bin=\$2
+            shift 2
+        else
+            shift
+        fi
+    done
+    cat >"\$out_bin" <<'PROBE'
+#!/usr/bin/env bash
+set -euo pipefail
+count_file="\$FAKE_STATE_DIR/probe-attempts"
+n=0
+if [[ -f \$count_file ]]; then n=\$(cat "\$count_file"); fi
+n=\$((n + 1))
+printf '%s\n' "\$n" >"\$count_file"
+if [[ \${FAKE_PROBE_MODE:-} == fail-once && \$n -eq 1 ]]; then
+    echo "probe error (NSURLErrorDomain -1202): The certificate for this server is invalid." >&2
+    exit 1
+fi
+if [[ \${FAKE_PROBE_MODE:-} == always-fail ]]; then
+    echo "probe timed out" >&2
+    exit 1
+fi
+curl --cacert "\$FAKE_STATE_DIR/ios-ca.pem" --connect-timeout 2 --max-time 3 -fsS "\$1" >/dev/null
+PROBE
+    chmod +x "\$out_bin"
+    exit 0
+fi
+if [[ \${1:-} == simctl && \${2:-} == list && \${3:-} == devices && \${4:-} == booted ]]; then
+    printf '== Devices ==\n-- iOS 26.2 --\n    iPhone 17 Pro ($udid) (Booted)\n'
+    exit 0
+fi
+if [[ \${1:-} == simctl && \${2:-} == keychain && \${4:-} == add-root-cert ]]; then
+    cp -- "\$5" "\$FAKE_STATE_DIR/ios-ca.pem"
+    exit 0
+fi
+if [[ \${1:-} == simctl && \${2:-} == spawn && -x \${4:-} ]]; then
+    shift 3
+    exec "\$@"
+fi
+exit 0
+EOF
+    chmod +x "$fake_bin/xcrun"
+
+    # Case 1: Attempt 1 fails with untrusted cert; runner re-applies CA trust and passes on attempt 2.
+    local out=""
+    out=$(FAKE_PROBE_MODE=fail-once \
+    PATH="$fake_bin:$PATH" \
+    FAKE_LOG="$log_file" \
+    FAKE_STATE_DIR="$state_dir" \
+    "$script" \
+        --platform ios \
+        --device "$udid" \
+        --skip-build \
+        --outpost-bin "$fake_bin/outpost" \
+        --seed-bin "$fake_bin/outpost-seed" \
+        --flows "$flow_file" \
+        --artifacts-dir "$artifacts_dir" \
+        --junit-out "$junit_out" 2>&1)
+
+    assert_contains "$out" "re-applying CA trust and retrying"
+    assert_contains "$out" "Verified iOS Simulator HTTPS and CA trust from inside $udid"
+    assert_eq "$(cat "$state_dir/probe-attempts")" "2" "HTTPS probe should succeed on second attempt"
+
+    local ca_adds
+    ca_adds=$(grep -c "xcrun simctl keychain $udid add-root-cert" "$log_file")
+    assert_eq "$ca_adds" "2" "CA trust should be re-applied before retrying probe"
+
+    local probe_line maestro_line
+    probe_line=$(grep -n "xcrun simctl spawn $udid .*ios-https-probe https://localhost:" "$log_file" | tail -n 1 | cut -d: -f1)
+    maestro_line=$(grep -n "^maestro test " "$log_file" | head -n 1 | cut -d: -f1)
+    [[ -n $probe_line && -n $maestro_line && $probe_line -lt $maestro_line ]] ||
+        fail "iOS HTTPS probe (line ${probe_line:-none}) must complete before maestro test (line ${maestro_line:-none})"
+
+    # Case 2: All attempts fail; runner aborts cleanly before launching Maestro and stops outpost.
+    rm -f "$state_dir/probe-attempts" "$log_file"
+    local rc=0 fail_out=""
+    fail_out=$(FAKE_PROBE_MODE=always-fail \
+    PATH="$fake_bin:$PATH" \
+    FAKE_LOG="$log_file" \
+    FAKE_STATE_DIR="$state_dir" \
+    "$script" \
+        --platform ios \
+        --device "$udid" \
+        --skip-build \
+        --outpost-bin "$fake_bin/outpost" \
+        --seed-bin "$fake_bin/outpost-seed" \
+        --flows "$flow_file" \
+        --artifacts-dir "$artifacts_dir" \
+        --junit-out "$junit_out" 2>&1) || rc=$?
+
+    assert_eq "$rc" "1" "persistent simulator HTTPS failure must exit non-zero"
+    assert_contains "$fail_out" "probe timed out"
+    assert_contains "$fail_out" "iOS Simulator failed HTTPS / CA trust readiness check"
+    assert_eq "$(cat "$state_dir/probe-attempts")" "6" "HTTPS probe should exhaust all 6 attempts"
+    assert_not_contains "$(cat "$log_file")" "maestro test"
+
+    local srv_pid
+    srv_pid=$(cat "$state_dir/server.pid")
+    if kill -0 "$srv_pid" 2>/dev/null; then
+        fail "outpost server pid $srv_pid still running after failed HTTPS readiness check"
+    fi
+}
+
 run_case "cli_validation" test_cli_validation
 run_case "ios_runner_e2e_certs_and_teardown" test_ios_runner_e2e_certs_and_teardown
 run_case "ios_autofill_profile_disabled_before_boot" test_ios_autofill_profile_disabled_before_boot
 run_case "ios_scheme_approval_plist_fallback" test_ios_scheme_approval_plist_fallback
 run_case "ios_keep_device_booted_and_driver_cleanup" test_ios_keep_device_booted_and_driver_cleanup
 run_case "ios_driver_timeout_retries_once_but_flow_failure_does_not" test_ios_driver_timeout_retries_once_but_flow_failure_does_not
+run_case "ios_https_readiness_retries_and_fails_cleanly" test_ios_https_readiness_retries_and_fails_cleanly
 run_case "android_runner_device_selection_tags_and_failure_teardown" test_android_runner_device_selection_tags_and_failure_teardown
 run_case "shellcheck_and_syntax" lint
 
