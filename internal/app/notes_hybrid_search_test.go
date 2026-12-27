@@ -397,7 +397,6 @@ func TestNotesHybridSearchHTTPVagueExactFiltersPaginationAndFallback(t *testing.
 	timeoutSrv := httptest.NewServer(timeoutHandler)
 	t.Cleanup(timeoutSrv.Close)
 	unblockTimeout := make(chan struct{})
-	t.Cleanup(func() { close(unblockTimeout) })
 	timeoutHandler.setBlockMarker("HTTP-TIMEOUT-QUERY-CANARY", unblockTimeout)
 	fTimeout := newSingleUserFixture(t,
 		testutil.WithEnv(map[string]string{
@@ -406,6 +405,9 @@ func TestNotesHybridSearchHTTPVagueExactFiltersPaginationAndFallback(t *testing.
 		}),
 		testutil.WithEmbeddingsInteractiveTimeout(100*time.Millisecond),
 	)
+	// Register after newSingleUserFixture so LIFO cleanup unblocks any in-flight
+	// background embedding worker before Instance.Close drains jobs.
+	t.Cleanup(func() { close(unblockTimeout) })
 	promoteTestActiveIndex(t, fTimeout.ti.Embeddings, "http-notes-timeout-model", 4)
 	createNoteHTTP(t, fTimeout, map[string]any{
 		"name":    "HTTPTimeoutFallback1.md",
