@@ -726,7 +726,7 @@ function searchLocalMail(
   limit: number,
   mailAccounts: readonly SearchMailAccount[] | undefined,
 ): MailSearchHit[] {
-  const scored: Array<{ score: number; ts: number; hit: MailSearchHit }> = [];
+  const scored: Array<{ score: number; ts: number; item: NormalizedMailCandidate }> = [];
   for (const item of candidates) {
     if (!matchesMailOperators(item, query.operators, mailAccounts)) continue;
     const senderText = [
@@ -746,43 +746,40 @@ function searchLocalMail(
       + scoreFieldMatch(item.snippet || item.textBody, query.positiveTerms, 2)
       + (query.positiveTerms.length === 0 ? 1 : 0);
 
-    const subjectHighlight = buildHighlightedText(item.subject, query.positiveTerms);
-    const excerpt = buildSnippet(item.snippet || item.textBody, query.positiveTerms);
-
     scored.push({
       score,
       ts: parseTimestampMs(item.sort_at || item.received_at),
-      hit: {
-        id: item.id,
-        account_id: item.account_id,
-        etag: item.etag,
-        folder_id: item.folder_id,
-        folder_name: item.folder_name,
-        folder_role: item.folder_role,
-        from: item.from,
-        has_attachments: item.has_attachments,
-        has_html: item.has_html,
-        is_answered: false,
-        is_draft: item.is_draft,
-        is_flagged: item.is_flagged,
-        is_pinned: item.is_pinned,
-        is_read: item.is_read,
-        received_at: item.received_at,
-        size_bytes: item.size_bytes,
-        snippet: item.snippet,
-        sort_at: item.sort_at,
-        subject: item.subject,
-        subject_highlight: subjectHighlight,
-        excerpt,
-        thread_id: item.thread_id,
-        to: item.to ? [...item.to] : null,
-        uid: item.uid,
-      },
+      item,
     });
   }
 
-  scored.sort((a, b) => (b.score - a.score) || (b.ts - a.ts) || a.hit.id.localeCompare(b.hit.id));
-  return scored.slice(0, limit).map((row) => row.hit);
+  scored.sort((a, b) => (b.score - a.score) || (b.ts - a.ts) || a.item.id.localeCompare(b.item.id));
+  return scored.slice(0, limit).map(({ item }) => ({
+    id: item.id,
+    account_id: item.account_id,
+    etag: item.etag,
+    folder_id: item.folder_id,
+    folder_name: item.folder_name,
+    folder_role: item.folder_role,
+    from: item.from,
+    has_attachments: item.has_attachments,
+    has_html: item.has_html,
+    is_answered: false,
+    is_draft: item.is_draft,
+    is_flagged: item.is_flagged,
+    is_pinned: item.is_pinned,
+    is_read: item.is_read,
+    received_at: item.received_at,
+    size_bytes: item.size_bytes,
+    snippet: item.snippet,
+    sort_at: item.sort_at,
+    subject: item.subject,
+    subject_highlight: buildHighlightedText(item.subject, query.positiveTerms),
+    excerpt: buildSnippet(item.snippet || item.textBody, query.positiveTerms),
+    thread_id: item.thread_id,
+    to: item.to ? [...item.to] : null,
+    uid: item.uid,
+  }));
 }
 
 // ============================================================================
@@ -863,7 +860,14 @@ function searchLocalCalendar(
     }
   }
 
-  const scored: Array<{ score: number; dist: number; hit: CalendarSearchHit }> = [];
+  const scored: Array<{
+    score: number;
+    dist: number;
+    event: CalendarEventResource;
+    calName: string;
+    location: string;
+    description: string;
+  }> = [];
   for (const { event, searchText, dist } of bestByEventId.values()) {
     const calName = calNameById.get(event.calendar_id) ?? '';
     const details = event.occurrence_details;
@@ -881,26 +885,26 @@ function searchLocalCalendar(
       + scoreFieldMatch(description, query.positiveTerms, 2)
       + scoreFieldMatch(calName, query.positiveTerms, 1);
 
-    const summaryHighlight = buildHighlightedText(event.summary ?? '', query.positiveTerms);
-    const snippet = buildSnippet(location || description, query.positiveTerms);
-
     scored.push({
       score,
       dist,
-      hit: {
-        id: event.id,
-        calendar_id: event.calendar_id,
-        calendar: calName,
-        start: event.start,
-        recurrence_id: event.recurrence_id,
-        summary_highlight: summaryHighlight,
-        snippet,
-      },
+      event,
+      calName,
+      location,
+      description,
     });
   }
 
-  scored.sort((a, b) => (b.score - a.score) || (a.dist - b.dist) || a.hit.id.localeCompare(b.hit.id));
-  return scored.slice(0, limit).map((row) => row.hit);
+  scored.sort((a, b) => (b.score - a.score) || (a.dist - b.dist) || a.event.id.localeCompare(b.event.id));
+  return scored.slice(0, limit).map(({ event, calName, location, description }) => ({
+    id: event.id,
+    calendar_id: event.calendar_id,
+    calendar: calName,
+    start: event.start,
+    recurrence_id: event.recurrence_id,
+    summary_highlight: buildHighlightedText(event.summary ?? '', query.positiveTerms),
+    snippet: buildSnippet(location || description, query.positiveTerms),
+  }));
 }
 
 // ============================================================================
@@ -986,7 +990,13 @@ function searchLocalContacts(
     if (data?.card?.id) byId.set(data.card.id, { contact: data.card });
   }
 
-  const scored: Array<{ score: number; name: string; hit: ContactSearchHit }> = [];
+  const scored: Array<{
+    score: number;
+    name: string;
+    contact: ContactSummary | ContactOutput;
+    emails: string[];
+    secondaryParts: string[];
+  }> = [];
   for (const { contact, searchText } of byId.values()) {
     const name = formatContactName(contact);
     const details = 'details' in contact && Array.isArray(contact.details) ? contact.details : [];
@@ -1012,30 +1022,31 @@ function searchLocalContacts(
       + scoreFieldMatch(contact.organization ?? '', query.positiveTerms, 4)
       + scoreFieldMatch(secondaryParts.join(' '), query.positiveTerms, 2);
 
-    const nameHighlight = buildHighlightedText(name, query.positiveTerms);
+    scored.push({
+      score,
+      name,
+      contact,
+      emails,
+      secondaryParts,
+    });
+  }
+
+  scored.sort((a, b) => (b.score - a.score) || a.name.localeCompare(b.name) || a.contact.id.localeCompare(b.contact.id));
+  return scored.slice(0, limit).map(({ name, contact, emails, secondaryParts }) => {
     const matchedSecondary = secondaryParts.find((part) => {
       const lower = part.toLowerCase();
       return query.positiveTerms.some((t) => lower.includes(t));
     });
-    const snippet = matchedSecondary ? buildHighlightedText(matchedSecondary, query.positiveTerms) : undefined;
-
-    scored.push({
-      score,
-      name,
-      hit: {
-        id: contact.id,
-        address_book_id: contact.address_book_id,
-        address_book: bookNameById.get(contact.address_book_id) ?? '',
-        emails,
-        name_highlight: nameHighlight,
-        organization: contact.organization ?? '',
-        snippet,
-      },
-    });
-  }
-
-  scored.sort((a, b) => (b.score - a.score) || a.name.localeCompare(b.name) || a.hit.id.localeCompare(b.hit.id));
-  return scored.slice(0, limit).map((row) => row.hit);
+    return {
+      id: contact.id,
+      address_book_id: contact.address_book_id,
+      address_book: bookNameById.get(contact.address_book_id) ?? '',
+      emails,
+      name_highlight: buildHighlightedText(name, query.positiveTerms),
+      organization: contact.organization ?? '',
+      snippet: matchedSecondary ? buildHighlightedText(matchedSecondary, query.positiveTerms) : undefined,
+    };
+  });
 }
 
 // ============================================================================
@@ -1268,7 +1279,16 @@ function searchLocalTasks(
     : null;
   const partialRefPrefix = partialRefMatch ? `t-${partialRefMatch[1]}` : null;
 
-  const scored: Array<{ pinned: boolean; score: number; taskNum: number; hit: TaskSearchHit }> = [];
+  const scored: Array<{
+    pinned: boolean;
+    score: number;
+    taskNum: number;
+    task: TaskResource;
+    col: TaskColumn | undefined;
+    isDone: boolean;
+    parentRef?: string;
+    parentTitle?: string;
+  }> = [];
   for (const { task, parentRef, parentTitle, searchText } of byId.values()) {
     const col = colById.get(task.column_id);
     if (!matchesTaskOperators(task, col, query.operators, today)) continue;
@@ -1290,38 +1310,15 @@ function searchLocalTasks(
       + scoreFieldMatch(task.description ?? '', query.positiveTerms, 2)
       + (query.positiveTerms.length === 0 ? 1 : 0);
 
-    const titleHighlight = buildHighlightedText(task.title ?? '', query.positiveTerms);
-    const excerpt = buildSnippet(task.description, query.positiveTerms);
-
     scored.push({
       pinned: isPinned,
       score,
       taskNum: task.task_number ?? 0,
-      hit: {
-        id: task.id,
-        task_number: task.task_number,
-        ref: task.ref,
-        parent_id: task.parent_id,
-        parent_ref: parentRef,
-        parent_title: parentTitle,
-        column_id: task.column_id,
-        column_name: col?.name ?? '',
-        column_role: col?.role,
-        title: task.title,
-        title_highlight: titleHighlight,
-        excerpt,
-        priority: task.priority,
-        due_date: task.due_date,
-        due_time: task.due_time,
-        start_date: task.start_date,
-        return_date: task.return_date,
-        has_recurrence: task.has_recurrence,
-        is_done: isDone,
-        pinned: isPinned || undefined,
-        archived_at: task.archived_at,
-        deleted_at: task.deleted_at,
-        tags: task.tags && task.tags.length > 0 ? [...task.tags] : undefined,
-      },
+      task,
+      col,
+      isDone,
+      parentRef,
+      parentTitle,
     });
   }
 
@@ -1330,9 +1327,33 @@ function searchLocalTasks(
     if (partialRefPrefix && !a.pinned && !b.pinned) {
       if (a.taskNum !== b.taskNum) return a.taskNum - b.taskNum;
     }
-    return (b.score - a.score) || (a.taskNum - b.taskNum) || a.hit.id.localeCompare(b.hit.id);
+    return (b.score - a.score) || (a.taskNum - b.taskNum) || a.task.id.localeCompare(b.task.id);
   });
-  return scored.slice(0, limit).map((row) => row.hit);
+  return scored.slice(0, limit).map(({ pinned, task, col, isDone, parentRef, parentTitle }) => ({
+    id: task.id,
+    task_number: task.task_number,
+    ref: task.ref,
+    parent_id: task.parent_id,
+    parent_ref: parentRef,
+    parent_title: parentTitle,
+    column_id: task.column_id,
+    column_name: col?.name ?? '',
+    column_role: col?.role,
+    title: task.title,
+    title_highlight: buildHighlightedText(task.title ?? '', query.positiveTerms),
+    excerpt: buildSnippet(task.description, query.positiveTerms),
+    priority: task.priority,
+    due_date: task.due_date,
+    due_time: task.due_time,
+    start_date: task.start_date,
+    return_date: task.return_date,
+    has_recurrence: task.has_recurrence,
+    is_done: isDone,
+    pinned: pinned || undefined,
+    archived_at: task.archived_at,
+    deleted_at: task.deleted_at,
+    tags: task.tags && task.tags.length > 0 ? [...task.tags] : undefined,
+  }));
 }
 
 // ============================================================================
@@ -1456,7 +1477,7 @@ function searchLocalNotes(
     });
   }
 
-  const scored: Array<{ score: number; ts: number; hit: NoteSearchHit }> = [];
+  const scored: Array<{ score: number; ts: number; note: NormalizedNoteCandidate; bodyText: string }> = [];
   for (const note of byId.values()) {
     let opsOk = true;
     for (const op of query.operators) {
@@ -1496,29 +1517,26 @@ function searchLocalNotes(
       + scoreFieldMatch(bodyText, query.positiveTerms, 2)
       + (query.positiveTerms.length === 0 ? 1 : 0);
 
-    const titleHighlight = buildHighlightedText(note.title, query.positiveTerms);
-    const pathHighlight = buildHighlightedText(note.path, query.positiveTerms);
-    const snippet = buildSnippet(bodyText, query.positiveTerms);
-
     scored.push({
       score,
       ts: parseTimestampMs(note.modified_at),
-      hit: {
-        id: note.id,
-        note_folder_id: note.note_folder_id,
-        path: note.path,
-        path_highlight: pathHighlight,
-        title: note.title,
-        title_highlight: titleHighlight,
-        snippet,
-        tags: note.tags && note.tags.length > 0 ? [...note.tags] : undefined,
-        modified_at: note.modified_at,
-      },
+      note,
+      bodyText,
     });
   }
 
-  scored.sort((a, b) => (b.score - a.score) || (b.ts - a.ts) || a.hit.id.localeCompare(b.hit.id));
-  return scored.slice(0, limit).map((row) => row.hit);
+  scored.sort((a, b) => (b.score - a.score) || (b.ts - a.ts) || a.note.id.localeCompare(b.note.id));
+  return scored.slice(0, limit).map(({ note, bodyText }) => ({
+    id: note.id,
+    note_folder_id: note.note_folder_id,
+    path: note.path,
+    path_highlight: buildHighlightedText(note.path, query.positiveTerms),
+    title: note.title,
+    title_highlight: buildHighlightedText(note.title, query.positiveTerms),
+    snippet: buildSnippet(bodyText, query.positiveTerms),
+    tags: note.tags && note.tags.length > 0 ? [...note.tags] : undefined,
+    modified_at: note.modified_at,
+  }));
 }
 
 // ============================================================================
@@ -1579,7 +1597,13 @@ function searchLocalDrive(
   }
 
   const folders = noteFolders?.items ?? [];
-  const scored: Array<{ score: number; ts: number; hit: DriveSearchHit }> = [];
+  const scored: Array<{
+    score: number;
+    ts: number;
+    item: DriveItem;
+    mediaCategory: string;
+    ext: string;
+  }> = [];
 
   for (const { item, searchText } of byId.values()) {
     if (excludedNoteIds.has(item.id)) continue;
@@ -1667,29 +1691,31 @@ function searchLocalDrive(
     scored.push({
       score,
       ts: parseTimestampMs(item.modified_at),
-      hit: {
-        id: item.id,
-        kind: item.kind,
-        name: item.name,
-        path: item.path,
-        parent_id: item.parent_id,
-        hidden: Boolean(item.hidden),
-        in_trash: false,
-        starred: Boolean(item.starred),
-        size_bytes: item.size_bytes ?? 0,
-        modified_at: item.modified_at,
-        media_category: mediaCategory,
-        media_type: item.mime_type,
-        extension: ext || undefined,
-        name_highlight: buildHighlightedText(item.name, query.positiveTerms),
-        path_highlight: buildHighlightedText(item.path, query.positiveTerms),
-        tags: item.tags && item.tags.length > 0 ? [...item.tags] : undefined,
-      },
+      item,
+      mediaCategory,
+      ext,
     });
   }
 
-  scored.sort((a, b) => (b.score - a.score) || (b.ts - a.ts) || a.hit.id.localeCompare(b.hit.id));
-  return scored.slice(0, limit).map((row) => row.hit);
+  scored.sort((a, b) => (b.score - a.score) || (b.ts - a.ts) || a.item.id.localeCompare(b.item.id));
+  return scored.slice(0, limit).map(({ item, mediaCategory, ext }) => ({
+    id: item.id,
+    kind: item.kind,
+    name: item.name,
+    path: item.path,
+    parent_id: item.parent_id,
+    hidden: Boolean(item.hidden),
+    in_trash: false,
+    starred: Boolean(item.starred),
+    size_bytes: item.size_bytes ?? 0,
+    modified_at: item.modified_at,
+    media_category: mediaCategory,
+    media_type: item.mime_type,
+    extension: ext || undefined,
+    name_highlight: buildHighlightedText(item.name, query.positiveTerms),
+    path_highlight: buildHighlightedText(item.path, query.positiveTerms),
+    tags: item.tags && item.tags.length > 0 ? [...item.tags] : undefined,
+  }));
 }
 
 // ============================================================================

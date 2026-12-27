@@ -1545,8 +1545,23 @@ test('declines from Mail Invite Card into Calendar Trash, routes Undo through de
       await page.reload();
       await expect(html).toHaveAttribute('data-surface', surface);
       await expect(html).toHaveAttribute('data-mode', mode);
-      const checkedCard = await open(page, 'Invitation: Quarterly planning');
-      await expect(checkedCard.getByTestId('mail-invite-rsvp-status')).toHaveText("You're going");
+      await open(page, 'Invitation: Quarterly planning');
+      const readingPane = page.getByTestId('mail-reading-pane');
+      await expect(readingPane.getByRole('heading', { level: 2, name: 'Invitation: Quarterly planning' })).toBeVisible();
+      const expandAll = readingPane.getByRole('button', { name: 'Expand all' });
+      const checkedCard = readingPane
+        .getByTestId('mail-invite-card')
+        .filter({ has: page.getByTestId('mail-invite-rsvp-status') })
+        .first();
+      await expect
+        .poll(async () => {
+          if (await expandAll.isVisible()) {
+            await expandAll.click();
+          }
+          if (!(await checkedCard.isVisible())) return null;
+          return (await checkedCard.getByTestId('mail-invite-rsvp-status').textContent())?.trim() ?? null;
+        })
+        .toBe("You're going");
       await checkedCard.getByTestId('mail-invite-edit-rsvp').click();
       await checkedCard.getByRole('button', { name: 'Decline', exact: true }).click();
       await expect(checkedCard.getByTestId('mail-invite-rsvp-decline-panel')).toBeVisible();

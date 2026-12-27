@@ -145,6 +145,13 @@ export function createUserCacheStore(options: UserCacheStoreOptions): UserCacheS
   // `ram` holds mirrored values keyed by `${store}:${key}`; in `'idb'` mode
   // `ram` is bounded by `ramMirrorCap` while `lruMap` tracks full disk totals.
   const ram = new Map<string, PayloadValue>();
+  const ramTierOrder: Record<EvictionTier, Set<string>> = {
+    mail_html: new Set(),
+    drive_thumbnail: new Set(),
+    note_body: new Set(),
+    detail: new Set(),
+    core_metadata: new Set(),
+  };
   const lruMap = new Map<string, LruEntry>();
   const terminalWipeListeners = new Set<(generation: number) => void>();
   let totalBytes = 0;
@@ -172,35 +179,55 @@ export function createUserCacheStore(options: UserCacheStoreOptions): UserCacheS
     acctLoaded = false;
   };
   const degrade = () => { closeHandle(); if (!isOff()) mode = 'ram-only'; };
-  const clearRam = () => { ram.clear(); lruMap.clear(); totalBytes = 0; ramBytes = 0; syncSeq = undefined; };
-
-  const setRamValue = (id: string, value: PayloadValue) => {
-    const prev = ram.get(id);
-    if (prev) ramBytes -= prev.byteSize;
-    ram.set(id, value);
-    ramBytes += value.byteSize;
-    if (mode === 'idb' && ramBytes > ramMirrorCap) {
-      trimRamMirror(id);
-    }
+  const clearRam = () => {
+    ram.clear();
+    for (const tier of EVICTION_TIER_ORDER) ramTierOrder[tier].clear();
+    lruMap.clear();
+    totalBytes = 0;
+    ramBytes = 0;
+    syncSeq = undefined;
   };
 
   const deleteRamValue = (id: string) => {
     const prev = ram.get(id);
-    if (prev) { ramBytes -= prev.byteSize; ram.delete(id); }
+    if (prev) {
+      ramBytes -= prev.byteSize;
+      ram.delete(id);
+      ramTierOrder[prev.tier].delete(id);
+    }
   };
 
-  function trimRamMirror(keepId: string): void {
-    // Drop non-core heavy payloads from RAM mirror first while leaving them on disk.
+  const touchRamValue = (id: string) => {
+    const val = ram.get(id);
+    if (!val) return;
+    const tierSet = ramTierOrder[val.tier];
+    tierSet.delete(id);
+    tierSet.add(id);
+  };
+
+  const setRamValue = (id: string, value: PayloadValue, deferTrim = false) => {
+    deleteRamValue(id);
+    // Keep entries larger than the RAM mirror cap on disk so one oversized item
+    // never wipes unrelated hot RAM entries or forces repeated trims.
+    if (mode === 'idb' && value.byteSize > ramMirrorCap) {
+      return;
+    }
+    ram.set(id, value);
+    ramBytes += value.byteSize;
+    ramTierOrder[value.tier].add(id);
+    if (!deferTrim && mode === 'idb' && ramBytes > ramMirrorCap) {
+      trimRamMirror(id);
+    }
+  };
+
+  function trimRamMirror(keepId?: string): void {
+    // Drop non-core heavy payloads from RAM mirror first in O(1) amortized LRU
+    // order while leaving them on disk.
     for (const tier of EVICTION_TIER_ORDER) {
       if (ramBytes <= ramMirrorCap) return;
-      const ids: Array<{ id: string; stamp: number }> = [];
-      for (const [id, val] of ram) {
-        if (id !== keepId && val.tier === tier) {
-          ids.push({ id, stamp: lruMap.get(id)?.lastAccessedAt ?? val.lastAccessedAt });
-        }
-      }
-      ids.sort((a, b) => a.stamp - b.stamp);
-      for (const { id } of ids) {
+      const tierSet = ramTierOrder[tier];
+      for (const id of tierSet) {
+        if (id === keepId) continue;
         deleteRamValue(id);
         if (ramBytes <= ramMirrorCap) return;
       }
@@ -400,7 +427,10 @@ export function createUserCacheStore(options: UserCacheStoreOptions): UserCacheS
     // Re-check generation after awaiting IDB commit so wiped data never returns to RAM (I3).
     if (isOff() || g !== generation) return false;
     for (const v of victims) removeRamId(v.id);
-    for (const i of writes) { setRamValue(i.lru.id, i.value); upsertLru(i.lru); }
+    for (const i of writes) { setRamValue(i.lru.id, i.value, true); upsertLru(i.lru); }
+    if (mode === 'idb' && ramBytes > ramMirrorCap) {
+      trimRamMirror(writes.length === 1 ? writes[0]!.lru.id : undefined);
+    }
     return true;
   };
 
@@ -414,7 +444,16 @@ export function createUserCacheStore(options: UserCacheStoreOptions): UserCacheS
     if (isOff() || items.length === 0 || (pinnedGen !== undefined && pinnedGen !== generation)) {
       return Promise.resolve(false);
     }
-    for (const i of items) if (i.store === S_ETAG && i.lru.byteSize <= budgetBytes) setRamValue(i.lru.id, i.value);
+    let mirroredEtag = false;
+    let keepEtagId: string | undefined;
+    for (const i of items) {
+      if (i.store === S_ETAG && i.lru.byteSize <= budgetBytes) {
+        setRamValue(i.lru.id, i.value, true);
+        mirroredEtag = true;
+        keepEtagId = items.length === 1 ? i.lru.id : undefined;
+      }
+    }
+    if (mirroredEtag && mode === 'idb' && ramBytes > ramMirrorCap) trimRamMirror(keepEtagId);
 
     return enqueue(async () => {
       const fail = () => (rollbackEtags(items), false);
@@ -497,6 +536,7 @@ export function createUserCacheStore(options: UserCacheStoreOptions): UserCacheS
   }
 
   function bumpLru(id: string, stamp = now()): LruEntry | undefined {
+    touchRamValue(id);
     const prev = lruMap.get(id);
     if (!prev) return undefined;
     const next: LruEntry = { ...prev, lastAccessedAt: stamp, order: nextOrder() };
@@ -541,8 +581,11 @@ export function createUserCacheStore(options: UserCacheStoreOptions): UserCacheS
     return out;
   };
 
+  // Bulk scans (used by local search and delta-sync) read straight from IndexedDB
+  // without copying every row into the bounded RAM mirror so they never thrash
+  // hot entries or pay per-row mirror eviction overhead.
   async function listMany<T extends PayloadValue>(
-    store: PayloadStoreName, keyOf: (r: T) => string, filter: (r: T) => boolean, idx?: string, q?: IDBValidKey,
+    store: PayloadStoreName, filter: (r: T) => boolean, idx?: string, q?: IDBValidKey,
   ): Promise<T[]> {
     if (isOff()) return [];
     await writeQueue;
@@ -555,7 +598,6 @@ export function createUserCacheStore(options: UserCacheStoreOptions): UserCacheS
       const s = openTx(database, [store], 'readonly').objectStore(store);
       const rows = await reqP<T[]>(idx ? s.index(idx).getAll(q) : s.getAll());
       if (isOff() || generation !== startGen) return [];
-      for (const r of rows) setRamValue(lruId(store, keyOf(r)), r);
       return rows;
     } catch { return []; }
   }
@@ -666,8 +708,8 @@ export function createUserCacheStore(options: UserCacheStoreOptions): UserCacheS
     deleteRecord: (app, type, id, g = generation) => deleteKey(S_REC, makeRecordKey(app, type, id), g),
     listRecords: <T = unknown>(app: CacheApp, type?: string) =>
       type
-        ? listMany<CacheRecord<T>>(S_REC, (r) => r.key, (r) => r.app === app && r.entityType === type, 'by_app_type', [app, type])
-        : listMany<CacheRecord<T>>(S_REC, (r) => r.key, (r) => r.app === app, 'by_app', app),
+        ? listMany<CacheRecord<T>>(S_REC, (r) => r.app === app && r.entityType === type, 'by_app_type', [app, type])
+        : listMany<CacheRecord<T>>(S_REC, (r) => r.app === app, 'by_app', app),
 
     getSnapshot: <T = unknown>(h: string, opts?: { readonly bypassRam?: boolean }) =>
       readOne<QuerySnapshot<T>>(S_SNAP, h, opts?.bypassRam ?? false),
@@ -682,8 +724,8 @@ export function createUserCacheStore(options: UserCacheStoreOptions): UserCacheS
     deleteSnapshot: (h, g = generation) => deleteKey(S_SNAP, h, g),
     listSnapshots: (app) =>
       app
-        ? listMany<QuerySnapshot>(S_SNAP, (s) => s.queryHash, (s) => s.app === app, 'by_app', app)
-        : listMany<QuerySnapshot>(S_SNAP, (s) => s.queryHash, () => true),
+        ? listMany<QuerySnapshot>(S_SNAP, (s) => s.app === app, 'by_app', app)
+        : listMany<QuerySnapshot>(S_SNAP, () => true),
 
     peekETag(key) {
       if (isOff()) return undefined;
@@ -798,8 +840,16 @@ export function createUserCacheStore(options: UserCacheStoreOptions): UserCacheS
         if (!applyMeta(g, seq, t, d)) {
           return { snapshots: [], etags: [], syncSeq: undefined, generation };
         }
-        for (const s of snapshots) setRamValue(lruId(S_SNAP, s.queryHash), s);
-        for (const e of etags) setRamValue(lruId(S_ETAG, e.requestKey), e);
+        // Mirror hydrated entries oldest-first by lastAccessedAt so trimming
+        // over ramMirrorCap keeps the most recently used entries regardless of
+        // IndexedDB key order.
+        const hydrated: Array<{ id: string; value: PayloadValue; stamp: number }> = [
+          ...snapshots.map((s) => ({ id: lruId(S_SNAP, s.queryHash), value: s as PayloadValue, stamp: s.lastAccessedAt })),
+          ...etags.map((e) => ({ id: lruId(S_ETAG, e.requestKey), value: e as PayloadValue, stamp: e.lastAccessedAt })),
+        ];
+        hydrated.sort((a, b) => a.stamp - b.stamp);
+        for (const item of hydrated) setRamValue(item.id, item.value, true);
+        if (mode === 'idb' && ramBytes > ramMirrorCap) trimRamMirror();
         return { snapshots, etags, syncSeq, generation };
       } catch {
         return { snapshots: [], etags: [], syncSeq, generation };

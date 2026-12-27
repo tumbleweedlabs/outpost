@@ -796,4 +796,58 @@ describe('searchLocalCache', () => {
     });
     expect(notFromBob.mail.map((m) => m.id)).toEqual(['msg_inbox']);
   });
+
+  it('ranks and highlights top hits cleanly across large caches exceeding the RAM mirror cap', async () => {
+    const idb = createFakeIndexedDB();
+    const store = createUserCacheStore({
+      userID: USER_ID,
+      indexedDB: idb.factory,
+      maxBytes: 250 * 1024 * 1024,
+      ramMirrorMaxBytes: 256 * 1024,
+      estimateStorage: async () => ({ quota: 10 * 1024 * 1024 * 1024 }),
+    });
+    const queryClient = new QueryClient();
+
+    const records = Array.from({ length: 3000 }, (_, i) => ({
+      app: 'mail' as const,
+      entityType: 'mail_message',
+      id: `msg_${String(i).padStart(4, '0')}`,
+      tier: 'core_metadata' as const,
+      data: {
+        id: `msg_${String(i).padStart(4, '0')}`,
+        thread_id: `thr_${i}`,
+        account_id: 'acc_1',
+        folder_id: 'fld_inbox',
+        subject: i === 2999 ? 'Quarterly' : `Update on quarterly review ${i}`,
+        snippet: `Detailed quarterly notes for batch ${i}`,
+        received_at: `2026-12-${String((i % 28) + 1).padStart(2, '0')}T10:00:00Z`,
+        is_read: true,
+        is_flagged: false,
+        is_pinned: false,
+        is_draft: false,
+        has_attachments: false,
+        has_html: false,
+        size_bytes: 1024,
+        etag: `"e${i}"`,
+        uid: i,
+      },
+      byteSize: 1024,
+    }));
+    expect(await store.putRecords(records)).toBe(true);
+
+    const res = await searchLocalCache({
+      userID: USER_ID,
+      query: 'quarterly',
+      pillars: ['mail'],
+      scopedPillar: 'mail',
+      limit: 5,
+      timezone: 'UTC',
+      queryClient,
+      store,
+    });
+    expect(res.mail).toHaveLength(5);
+    expect(res.mail[0]?.id).toBe('msg_2999');
+    expect(res.mail[0]?.subject_highlight.spans).toEqual([{ start: 0, end: 9 }]);
+    expect(res.mail[0]?.excerpt?.spans?.length).toBeGreaterThan(0);
+  });
 });
