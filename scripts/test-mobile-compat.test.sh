@@ -976,10 +976,12 @@ test_ci_build_binaries_artifact_and_prebuilt_targets() {
     assert_not_contains "$e2e_job" "actions/setup-go"
 
     # contract-scripts starts at T=0 with full history/tags for oasdiff and skips Node/npm.
+    # It disables setup-go caching so finishing first never populates the shared Go cache with 3 modules.
     assert_not_contains "$contract_scripts_job" "needs:"
     assert_contains "$contract_scripts_job" "fetch-depth: 0"
     assert_contains "$contract_scripts_job" "fetch-tags: true"
     assert_contains "$contract_scripts_job" "actions/setup-go@v6"
+    assert_contains "$contract_scripts_job" "cache: false"
     assert_contains "$contract_scripts_job" "make ci-contract-scripts"
     assert_contains "$contract_scripts_job" "make oasdiff BASE=\"\$base\""
     assert_not_contains "$contract_scripts_job" "actions/setup-node"

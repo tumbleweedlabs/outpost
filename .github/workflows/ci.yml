@@ -182,6 +182,10 @@ jobs:
       - uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
+          # contract-scripts finishes first and downloads only a handful of
+          # modules; disable setup-go caching so it never populates the shared
+          # go.sum cache key with a near-empty Go module/build cache.
+          cache: false
       - run: make ci-contract-scripts
       - name: Check OpenAPI breaking changes
         if: ${{ !cancelled() }}
