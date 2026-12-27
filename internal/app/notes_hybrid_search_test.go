@@ -23,6 +23,7 @@ type notesHybridHTTPEmbedHandler struct {
 	statusCode  int
 	errorBody   string
 	blockMarker string
+	blockUntil  <-chan struct{}
 	calls       int
 	inputs      []string
 }
@@ -47,12 +48,16 @@ func (h *notesHybridHTTPEmbedHandler) ServeHTTP(w http.ResponseWriter, r *http.R
 	status := h.statusCode
 	errBody := h.errorBody
 	blockMarker := h.blockMarker
+	blockUntil := h.blockUntil
 	h.mu.Unlock()
 
 	if blockMarker != "" {
 		for _, text := range req.Input {
 			if strings.Contains(text, blockMarker) {
-				<-r.Context().Done()
+				select {
+				case <-blockUntil:
+				case <-r.Context().Done():
+				}
 				return
 			}
 		}
@@ -104,10 +109,11 @@ func (h *notesHybridHTTPEmbedHandler) setError(status int, body string) {
 	h.errorBody = body
 }
 
-func (h *notesHybridHTTPEmbedHandler) setBlockMarker(marker string) {
+func (h *notesHybridHTTPEmbedHandler) setBlockMarker(marker string, unblock <-chan struct{}) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.blockMarker = marker
+	h.blockUntil = unblock
 }
 
 func appHybridConceptVector(text string) []float32 {
@@ -163,6 +169,7 @@ func TestNotesHybridSearchHTTPVagueExactFiltersPaginationAndFallback(t *testing.
 	t.Cleanup(embedSrv.Close)
 
 	f := newSingleUserFixture(t,
+		testutil.WithEmbeddingsInteractiveTimeout(30*time.Second),
 		testutil.WithEnv(map[string]string{
 			"OUTPOST_AI_EMBEDDINGS_URL":   embedSrv.URL,
 			"OUTPOST_AI_EMBEDDINGS_MODEL": "http-notes-hybrid-model",
@@ -387,9 +394,10 @@ func TestNotesHybridSearchHTTPVagueExactFiltersPaginationAndFallback(t *testing.
 	// with a promoted index and blocking handler so happy-path searches never
 	// use a short timeout under CPU load).
 	timeoutHandler := newNotesHybridHTTPEmbedHandler()
-	timeoutHandler.setBlockMarker("HTTP-TIMEOUT-QUERY-CANARY")
 	timeoutSrv := httptest.NewServer(timeoutHandler)
 	t.Cleanup(timeoutSrv.Close)
+	unblockTimeout := make(chan struct{})
+	timeoutHandler.setBlockMarker("HTTP-TIMEOUT-QUERY-CANARY", unblockTimeout)
 	fTimeout := newSingleUserFixture(t,
 		testutil.WithEnv(map[string]string{
 			"OUTPOST_AI_EMBEDDINGS_URL":   timeoutSrv.URL,
@@ -397,6 +405,9 @@ func TestNotesHybridSearchHTTPVagueExactFiltersPaginationAndFallback(t *testing.
 		}),
 		testutil.WithEmbeddingsInteractiveTimeout(100*time.Millisecond),
 	)
+	// Register after newSingleUserFixture so LIFO cleanup unblocks any in-flight
+	// background embedding worker before Instance.Close drains jobs.
+	t.Cleanup(func() { close(unblockTimeout) })
 	promoteTestActiveIndex(t, fTimeout.ti.Embeddings, "http-notes-timeout-model", 4)
 	createNoteHTTP(t, fTimeout, map[string]any{
 		"name":    "HTTPTimeoutFallback1.md",
@@ -419,8 +430,12 @@ func TestNotesHybridSearchHTTPVagueExactFiltersPaginationAndFallback(t *testing.
 	if fbTimeout2.TotalCount != 2 || len(fbTimeout2.Items) != 1 || fbTimeout2.NextCursor != nil || fbTimeout2.Items[0].ID == fbTimeout1.Items[0].ID {
 		t.Fatalf("HTTP timeout fallback page 2 = %+v, want second distinct hit", fbTimeout2)
 	}
-	if strings.Contains(fTimeout.ti.Logs.String(), "HTTP-TIMEOUT-QUERY-CANARY") {
-		t.Fatalf("Instance logs leaked timed-out query canary:\n%s", fTimeout.ti.Logs.String())
+	timeoutLogs := fTimeout.ti.Logs.String()
+	if strings.Contains(timeoutLogs, "HTTP-TIMEOUT-QUERY-CANARY") {
+		t.Fatalf("Instance logs leaked timed-out query canary:\n%s", timeoutLogs)
+	}
+	if !strings.Contains(timeoutLogs, "timed out") {
+		t.Fatalf("expected sanitized timeout summary in logs, got:\n%s", timeoutLogs)
 	}
 }
 
@@ -431,10 +446,13 @@ func TestNotesHybridSearchHTTPTwoWorkspaceIsolationAndUnconfiguredParity(t *test
 	embedSrv := httptest.NewServer(embedHandler)
 	t.Cleanup(embedSrv.Close)
 
-	f := newIsolationFixture(t, testutil.WithEnv(map[string]string{
-		"OUTPOST_AI_EMBEDDINGS_URL":   embedSrv.URL,
-		"OUTPOST_AI_EMBEDDINGS_MODEL": "http-isolation-model",
-	}))
+	f := newIsolationFixture(t,
+		testutil.WithEmbeddingsInteractiveTimeout(30*time.Second),
+		testutil.WithEnv(map[string]string{
+			"OUTPOST_AI_EMBEDDINGS_URL":   embedSrv.URL,
+			"OUTPOST_AI_EMBEDDINGS_MODEL": "http-isolation-model",
+		}),
+	)
 	active := waitAppNoteActiveIndex(t, f.ti)
 
 	// Alice has 1 semantic Note; Bob has 3 semantic Notes on the exact same
