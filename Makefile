@@ -5,6 +5,13 @@ GO_LICENSES := Apache-2.0,BSD-2-Clause,BSD-3-Clause,ISC,MIT,MIT-0,MPL-2.0
 # github.com/segmentio/asm; cmd/outpost-notices verifies its verbatim MIT-0
 # LICENSE text directly during check-notices.
 GO_LICENSES_IGNORE := --ignore github.com/segmentio/asm
+# Set OUTPOST_PREBUILT=1 (used in CI after downloading the build-binaries
+# artifact) to reuse prebuilt ./outpost* binaries and web/build instead of
+# recompiling. Local runs leave it unset so they never accidentally reuse
+# stale binaries.
+OUTPOST_PREBUILT ?=
+OUTPOST_PREBUILT_ENABLED := $(filter 1 true yes,$(OUTPOST_PREBUILT))
+PREBUILT_BINARIES := outpost outpost-fakemail outpost-push-relay outpost-fakepush outpost-fakes3
 
 .PHONY: generate-openapi check-openapi generate-config-docs check-config-docs oasdiff docs-screenshots
 
@@ -14,8 +21,14 @@ generate-openapi:
 	npm --prefix web run generate:api
 
 check-openapi:
+ifneq ($(OUTPOST_PREBUILT_ENABLED),)
+	@test -x ./outpost || { echo "OUTPOST_PREBUILT is set but ./outpost is missing or not executable" >&2; exit 1; }
+	@tmp=$$(mktemp); trap 'rm -f "$$tmp"' EXIT; \
+		./outpost openapi dump > "$$tmp" && diff -u "$(OPENAPI)" "$$tmp"
+else
 	@tmp=$$(mktemp); trap 'rm -f "$$tmp"' EXIT; \
 		go run ./cmd/outpost openapi dump > "$$tmp" && diff -u "$(OPENAPI)" "$$tmp"
+endif
 	npm --prefix web run check:api
 	npm --prefix web run typecheck
 
@@ -25,9 +38,16 @@ generate-config-docs:
 		go run ./cmd/outpost config docs > "$$tmp" && mv "$$tmp" docs/configuration.md
 
 check-config-docs:
+ifneq ($(OUTPOST_PREBUILT_ENABLED),)
+	@test -x ./outpost || { echo "OUTPOST_PREBUILT is set but ./outpost is missing or not executable" >&2; exit 1; }
+	@tmp=$$(mktemp); trap 'rm -f "$$tmp"' EXIT; \
+		./outpost config docs > "$$tmp" && diff -u docs/configuration.md "$$tmp" || \
+		{ echo "docs/configuration.md is out of date: run make generate-config-docs" >&2; exit 1; }
+else
 	@tmp=$$(mktemp); trap 'rm -f "$$tmp"' EXIT; \
 		go run ./cmd/outpost config docs > "$$tmp" && diff -u docs/configuration.md "$$tmp" || \
 		{ echo "docs/configuration.md is out of date: run make generate-config-docs" >&2; exit 1; }
+endif
 
 # Captures README (and, when WIKI_DIR is set, GitHub Wiki) screenshots from a
 # freshly seeded throwaway Showcase Workspace, writing only changed images.
@@ -37,7 +57,7 @@ docs-screenshots:
 oasdiff:
 	scripts/check-api-break --base "$(BASE)" --spec "$(OPENAPI)"
 
-.PHONY: build build-binary build-release test-smoke check-bundle check-licenses check-licenses-push-relay
+.PHONY: build build-binary verify-prebuilt-binaries verify-prebuilt-web build-release test-smoke check-bundle check-licenses check-licenses-push-relay
 
 build:
 	npm --prefix web ci
@@ -50,6 +70,15 @@ build-binary:
 	CGO_ENABLED=0 go build -o outpost-push-relay ./cmd/outpost-push-relay
 	CGO_ENABLED=0 go build -o outpost-fakepush ./cmd/outpost-fakepush
 	CGO_ENABLED=0 go build -o outpost-fakes3 ./cmd/outpost-fakes3
+
+verify-prebuilt-binaries:
+	@for bin in $(PREBUILT_BINARIES); do \
+		test -x "./$$bin" || { echo "verify-prebuilt-binaries: missing or non-executable ./$$bin" >&2; exit 1; }; \
+	done
+
+verify-prebuilt-web:
+	@test -f web/build/.vite/manifest.json || { echo "verify-prebuilt-web: missing web/build/.vite/manifest.json" >&2; exit 1; }
+	@test -f web/build/.vite/bundle-modules.json || { echo "verify-prebuilt-web: missing web/build/.vite/bundle-modules.json" >&2; exit 1; }
 
 # Builds the three standalone static binaries, the notices bundle and SHA256SUMS.
 # Example: make build-release TAG=v1.0.0-rc.1 [OUT=bin/release/v1.0.0-rc.1] [TARGETS=linux/amd64]
@@ -76,7 +105,7 @@ load-gate:
 perf-web:
 	scripts/run-web-perf --out "$(or $(PERF_OUT),bin/perf/web-perf-results.json)" $(PERF_WEB_ARGS)
 
-test-smoke: build-binary
+test-smoke: $(if $(OUTPOST_PREBUILT_ENABLED),verify-prebuilt-binaries,build-binary)
 	npm --prefix web run test:e2e
 
 # Run after build-binary so web/build and its .vite manifest already exist (zero extra Vite build).
@@ -100,7 +129,11 @@ generate-notices:
 	go run ./cmd/outpost-notices generate
 
 check-notices:
+ifneq ($(OUTPOST_PREBUILT_ENABLED),)
+	@test -d web/build || { echo "OUTPOST_PREBUILT is set but web/build is missing" >&2; exit 1; }
+else
 	@test -d web/build || npm --prefix web run build
+endif
 	go run ./cmd/outpost-notices check
 
 # Scans Go dependencies for reachable vulnerabilities and audits web and mobile production dependencies.
@@ -357,7 +390,11 @@ ci-contract-checks:
 	$(MAKE) check-openapi
 	$(MAKE) check-config-docs
 	npm --prefix web test
+ifneq ($(OUTPOST_PREBUILT_ENABLED),)
+	$(MAKE) verify-prebuilt-binaries verify-prebuilt-web
+else
 	$(MAKE) build-binary
+endif
 	$(MAKE) check-bundle
 	$(MAKE) check-licenses
 	$(MAKE) check-notices
@@ -440,7 +477,7 @@ drive-macos-build-signed:
 
 # One slice of the Chromium scenarios: make ci-e2e SHARD=2/3. With no SHARD it
 # runs them all.
-ci-e2e: build-binary
+ci-e2e: $(if $(OUTPOST_PREBUILT_ENABLED),verify-prebuilt-binaries,build-binary)
 	npm --prefix web run test:e2e -- $(if $(SHARD),--shard=$(SHARD))
 
 preflight: ci-go ci-contract
