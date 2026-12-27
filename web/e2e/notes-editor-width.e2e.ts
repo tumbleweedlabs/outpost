@@ -2,6 +2,7 @@ import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { Locator } from '@playwright/test';
 import { admin, expect, post, setPreferences, test } from './instance';
+import { expectAppearanceInPage, setAppearanceInPage } from './surface-helpers';
 
 const LONG_BODY =
   '# Width Check\n\n' +
@@ -147,16 +148,19 @@ test.describe('Notes editor width preference', () => {
 
     for (const surface of ['inset', 'hybrid', 'flat'] as const) {
       for (const mode of ['light', 'dark'] as const) {
-        await setPreferences(context, origin, { surface, mode, notes_editor_width: 'full' });
-        await page.reload();
-        await expect(page.locator('html')).toHaveAttribute('data-surface', surface);
+        await setAppearanceInPage(page, { surface, mode });
         await expect(editorColumn).toHaveAttribute('data-editor-width', 'full');
         const box = await measureColumn(editorColumn);
         expect(box.paddingLeft).toBeGreaterThanOrEqual(20);
         expect(box.paddingRight).toBeGreaterThanOrEqual(20);
         expect(box.docScrollWidth).toBeLessThanOrEqual(box.docClientWidth);
+        await expectAppearanceInPage(page, { surface, mode });
       }
     }
+
+    // Restore persisted server appearance before measuring Workbench across a preference save.
+    await page.reload();
+    await expect(editorColumn).toHaveAttribute('data-editor-width', 'full');
 
     // Workbench Scratchpad drawer stays unaffected when switching between Full width and Standard.
     await page.getByTestId('workbench-toggle').click();

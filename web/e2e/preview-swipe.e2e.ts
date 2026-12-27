@@ -8,10 +8,10 @@ import {
   newTestContext,
   post,
   raceKitMessage,
-  setPreferences,
   test,
   touchSwipeCoords,
 } from './instance';
+import { expectAppearanceInPage, setAppearanceInPage } from './surface-helpers';
 import type { components } from '../src/api/schema';
 
 test.describe.configure({ mode: 'parallel' });
@@ -257,13 +257,11 @@ test.describe('FilePreviewer touch swipes on touch tablet and Share Links', () =
       { surface: 'flat', mode: 'dark' },
     ] as const;
 
+    await page.goto(`/drive?folder=${showcaseFolder.id}`);
     for (const { surface, mode } of surfaceModes) {
-      await setPreferences(context, origin, { surface, mode });
-      await page.goto(`/drive?folder=${showcaseFolder.id}`);
-      await expect.poll(() => page.evaluate(() => ({
-        surface: document.documentElement.dataset.surface,
-        mode: document.documentElement.dataset.mode,
-      }))).toEqual({ surface, mode });
+      await setAppearanceInPage(page, { surface, mode });
+      await expect(page.locator('html')).toHaveAttribute('data-surface', surface);
+      await expect(page.locator('html')).toHaveAttribute('data-mode', mode);
 
       await page.getByRole('link', { name: '01-Alpha.png', exact: true }).click();
       const lightbox = page.getByTestId('drive-lightbox');
@@ -279,6 +277,7 @@ test.describe('FilePreviewer touch swipes on touch tablet and Share Links', () =
 
       await touchSwipeCoords(page, midX, stageBox.y + 80, midX, stageBox.y + 340);
       await expect(lightbox).toHaveCount(0);
+      await expectAppearanceInPage(page, { surface, mode });
     }
   });
 

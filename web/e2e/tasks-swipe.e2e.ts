@@ -1,4 +1,5 @@
 import { admin, expect, expectOpaqueBackground, post, setPreferences, test, touchSwipe, waitForBox } from './instance';
+import { expectAppearanceInPage, setAppearanceInPage } from './surface-helpers';
 
 test.describe.configure({ mode: 'parallel' });
 test.use({ preSeedAdmin: true });
@@ -333,15 +334,12 @@ test.describe('Touch tablet (1024x768) Tasks + Workbench swipes, Surface styles,
     await page.keyboard.press('Escape');
     await expect(row).toHaveAttribute('data-swipe-enabled', 'true');
 
-    // Verify default & selected row opaque foreground across all 6 Surface × Theme combinations.
+    // Single-select the row so `[data-selected="true"]` is active while swipes remain enabled,
+    // and verify opaque foreground across all 6 Surface × Theme combinations.
+    await row.click();
     for (const { surface, mode } of ALL_SURFACE_MODES) {
-      await setPreferences(context, origin, { surface, mode });
-      await page.reload();
-      await expect.poll(() => page.evaluate(() => document.documentElement.dataset.surface)).toBe(surface);
+      await setAppearanceInPage(page, { surface, mode });
       await expect(row).toBeVisible();
-
-      // Single-select the row so `[data-selected="true"]` is active while swipes remain enabled.
-      await row.click();
       await expect(row).toHaveAttribute('data-selected', 'true');
 
       const rowBox = await waitForBox(row);
@@ -355,6 +353,7 @@ test.describe('Touch tablet (1024x768) Tasks + Workbench swipes, Surface styles,
       const fgBox = await waitForBox(row);
       await page.touchscreen.tap(fgBox.x + 60, fgBox.y + fgBox.height / 2);
       await expect(row).not.toHaveAttribute('data-swipe-open', /.*/);
+      await expectAppearanceInPage(page, { surface, mode });
     }
   });
 
@@ -491,9 +490,7 @@ test.describe('Touch tablet (1024x768) Tasks + Workbench swipes, Surface styles,
     await page.keyboard.press('Escape');
 
     for (const { surface, mode } of ALL_SURFACE_MODES) {
-      await setPreferences(context, origin, { surface, mode });
-      await page.reload();
-      await page.getByTestId('workbench-toggle').click();
+      await setAppearanceInPage(page, { surface, mode });
       await expect(wbRow(wb1.ref)).toBeVisible();
       const box = await waitForBox(wbRow(wb1.ref));
       await touchSwipe(page, wbRow(wb1.ref), { startX: box.x + box.width - 40, dx: -110 });
@@ -501,6 +498,7 @@ test.describe('Touch tablet (1024x768) Tasks + Workbench swipes, Surface styles,
       await expectOpaqueBackground(wbSwipe(wb1.ref).locator('> .swipeable-row-foreground'));
       await drawer.getByTestId('workbench-tasks-scope-label').tap();
       await expect(wbSwipe(wb1.ref)).not.toHaveAttribute('data-swipe-open', /.*/);
+      await expectAppearanceInPage(page, { surface, mode });
     }
 
     // Also verify docked Workbench (>= 1440px) keeps opaque foreground across inset, hybrid, and flat.
@@ -512,8 +510,7 @@ test.describe('Touch tablet (1024x768) Tasks + Workbench swipes, Surface styles,
       { surface: 'hybrid', mode: 'dark' },
       { surface: 'flat', mode: 'light' },
     ] as const) {
-      await setPreferences(context, origin, { surface, mode });
-      await page.reload();
+      await setAppearanceInPage(page, { surface, mode });
       await expect(drawer).toHaveAttribute('data-docked', 'true');
       await expect(wbRow(wb1.ref)).toBeVisible();
       const box = await waitForBox(wbRow(wb1.ref));
@@ -522,6 +519,7 @@ test.describe('Touch tablet (1024x768) Tasks + Workbench swipes, Surface styles,
       await expectOpaqueBackground(wbSwipe(wb1.ref).locator('> .swipeable-row-foreground'));
       await drawer.getByTestId('workbench-tasks-scope-label').tap();
       await expect(wbSwipe(wb1.ref)).not.toHaveAttribute('data-swipe-open', /.*/);
+      await expectAppearanceInPage(page, { surface, mode });
     }
   });
 });

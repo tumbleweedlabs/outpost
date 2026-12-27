@@ -5,7 +5,8 @@
  *
  * Each area keeps its rows in its own file here. `web/src/surface-manifest.test.ts`
  * fails when a route has neither a row nor an exemption, and the Surface
- * scenarios in `web/e2e/settings.e2e.ts` walk the rows in Chromium.
+ * scenarios in `web/e2e/settings.e2e.ts` and `web/e2e/settings-phone-surfaces-*.e2e.ts`
+ * walk the rows in Chromium.
  *
  * These files are plain data, with no Playwright imports, so the unit check
  * can read them.
