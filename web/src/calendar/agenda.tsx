@@ -2240,7 +2240,7 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
               <fieldset disabled={pending}>
                 <legend className="sr-only">{title}</legend>
                 <label>Calendar name<input name="name" required maxLength={128} autoFocus defaultValue={calendarForm === 'new' ? calendarSeedName : calendarForm.name} /></label>
-                <CalendarColorChoice suggested={calendarForm === 'new'} initial={calendarForm === 'new' ? nextCalendarColor((calendars.data ?? []).map(({ color }) => color)) : calendarForm.color} />
+                <CalendarColorChoice suggested={calendarForm === 'new'} frozen={pending} initial={calendarForm === 'new' ? nextCalendarColor((calendars.data ?? []).map(({ color }) => color)) : calendarForm.color} />
                 {calendarForm !== 'new' && <label><input type="checkbox" role="switch" name="dav_exposed" defaultChecked={calendarForm.dav_exposed} /> Show to DAV clients</label>}
                 {calendarFieldsChanged && <p role="status">The Calendar settings changed. Reload the Calendar before saving.</p>}
                 {calendarFieldsChanged && currentCalendar && <button className="secondary-button" type="button" onClick={() => {

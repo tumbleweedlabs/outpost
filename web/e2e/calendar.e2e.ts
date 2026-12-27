@@ -175,11 +175,31 @@ test('gives each new Calendar its own colour and shows it everywhere', async ({ 
   await post(context, origin, '/auth/setup', admin);
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.clock.setFixedTime(new Date('2027-03-16T08:00:00'));
+  // Delay GET /api/v1/calendars until explicitly released so the New calendar
+  // form opens before calendars finish loading, proving the suggestion updates
+  // live from Blue to Green.
+  let released = false;
+  let releaseCalendars!: () => void;
+  const calendarsBlocked = new Promise<void>((resolve) => {
+    releaseCalendars = () => {
+      released = true;
+      resolve();
+    };
+  });
+  await page.route('**/api/v1/calendars', async (route) => {
+    if (!released && route.request().method() === 'GET') {
+      await calendarsBlocked;
+    }
+    await route.continue();
+  });
   await page.goto('/calendar?view=week&date=2027-03-16');
-  // The Workspace's starting Calendar already has Blue, so the first new
-  // Calendar suggests Green and takes it without an explicit pick.
+  // The Workspace's starting Calendar already has Blue, so once calendars load
+  // the open New calendar form updates its live suggestion to Green.
   await page.getByRole('button', { name: 'New calendar', exact: true }).click();
+  await expect(page.getByRole('radio', { name: 'Blue' })).toBeChecked();
+  releaseCalendars();
   await expect(page.getByRole('radio', { name: 'Green' })).toBeChecked();
+  await page.unroute('**/api/v1/calendars');
   await page.getByLabel('Calendar name').fill('Personal');
   await page.getByRole('button', { name: 'Save calendar' }).click();
   await expect(page.getByRole('checkbox', { name: 'Show Personal' })).toBeVisible();
