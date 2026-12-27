@@ -1,0 +1,230 @@
+#!/usr/bin/env bash
+# Run one duration-balanced slice of the Playwright E2E spec files under
+# <web-dir>/e2e/**/*.e2e.ts so CI can spread Chromium scenarios evenly across
+# runners without keeping a static list of specs by hand.
+#
+# Without --weights, discovered specs are sorted and dealt out round-robin.
+# With --weights <file>, measured specs are bin-packed longest-first across
+# slices and unmeasured specs fall back deterministically to round-robin
+# starting from the lightest slice, so every spec lands in exactly one slice
+# with zero drops or duplicates.
+set -euo pipefail
+
+die() {
+    printf 'e2e-shard: %s\n' "$*" >&2
+    exit 1
+}
+
+usage() {
+    cat >&2 <<'EOF'
+Usage:
+  scripts/e2e-shard [--list] [--weights <file>] [--web-dir <dir>] <index>/<total> [--] [playwright args...]
+
+Discovers all **/*.e2e.ts files under <web-dir>/e2e (default: web), selects
+slice <index> of <total>, and runs:
+  npm --prefix <web-dir> run test:e2e -- [playwright args...] e2e/<spec>...
+
+<index> counts from 1. --list prints the slice's e2e/<spec> paths and exits.
+--weights <file> reads tab/whitespace-separated "<e2e/spec> <seconds>" rows
+(ignoring blank lines and '#' comments), packs measured specs longest-first,
+and deals unmeasured specs deterministically round-robin.
+EOF
+    exit 2
+}
+
+list=0
+weights_file=""
+web_dir="web"
+
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --list)
+            list=1
+            shift
+            ;;
+        --weights)
+            [[ $# -ge 2 ]] || usage
+            weights_file=$2
+            shift 2
+            ;;
+        --weights=*)
+            weights_file=${1#--weights=}
+            shift
+            ;;
+        --web-dir)
+            [[ $# -ge 2 ]] || usage
+            web_dir=$2
+            shift 2
+            ;;
+        --web-dir=*)
+            web_dir=${1#--web-dir=}
+            shift
+            ;;
+        --)
+            shift
+            break
+            ;;
+        -h | --help)
+            usage
+            ;;
+        -*)
+            usage
+            ;;
+        *)
+            break
+            ;;
+    esac
+done
+
+[[ $# -ge 1 ]] || usage
+readonly shard=$1
+shift 1
+
+if [[ ${1:-} == "--" ]]; then
+    shift 1
+fi
+
+[[ $shard =~ ^([1-9][0-9]*)/([1-9][0-9]*)$ ]] || die "slice must look like 2/10, got '$shard'"
+readonly index=${BASH_REMATCH[1]} total=${BASH_REMATCH[2]}
+((index <= total)) || die "slice $index is past the last of $total"
+
+readonly e2e_dir="${web_dir%/}/e2e"
+[[ -d $e2e_dir ]] || die "E2E directory not found: $e2e_dir"
+
+if [[ -n $weights_file ]]; then
+    [[ -f $weights_file && -r $weights_file ]] || die "weights file not found or unreadable: $weights_file"
+fi
+
+command -v python3 >/dev/null 2>&1 || die "python3 is required"
+
+picked=$(python3 -I -c '
+import math
+import os
+import re
+import sys
+
+e2e_dir = sys.argv[1]
+weights_path = sys.argv[2]
+index = int(sys.argv[3])
+total = int(sys.argv[4])
+
+safe_spec_re = re.compile(r"^[A-Za-z0-9._/-]+$")
+
+specs = []
+for root, dirs, files in os.walk(e2e_dir):
+    dirs.sort()
+    for name in files:
+        if not name.endswith(".e2e.ts"):
+            continue
+        rel = os.path.relpath(os.path.join(root, name), e2e_dir)
+        posix_rel = rel.replace(os.sep, "/")
+        spec_path = f"e2e/{posix_rel}"
+        if not safe_spec_re.fullmatch(spec_path):
+            sys.stderr.write(
+                f"e2e-shard: unsupported characters in spec path '\''{spec_path}'\'' (allowed: [A-Za-z0-9._/-])\n"
+            )
+            sys.exit(1)
+        specs.append(spec_path)
+
+specs.sort(key=lambda s: s.encode("utf-8"))
+if not specs:
+    sys.stderr.write(f"e2e-shard: no *.e2e.ts files found under {e2e_dir}\n")
+    sys.exit(1)
+
+if not weights_path:
+    chosen = [spec for pos, spec in enumerate(specs) if pos % total == index - 1]
+else:
+    weights = {}
+    with open(weights_path, "r", encoding="utf-8") as fh:
+        for lineno, raw in enumerate(fh, 1):
+            line = raw.strip()
+            if not line or line.startswith("#"):
+                continue
+            parts = line.split()
+            if len(parts) != 2:
+                sys.stderr.write(
+                    f"e2e-shard: invalid weight row in {weights_path}:{lineno}: expected '\''<spec> <seconds>'\''\n"
+                )
+                sys.exit(1)
+            name, val_str = parts
+            try:
+                val = float(val_str)
+            except ValueError:
+                sys.stderr.write(
+                    f"e2e-shard: invalid numeric weight in {weights_path}:{lineno}: '\''{val_str}'\''\n"
+                )
+                sys.exit(1)
+            if not math.isfinite(val) or val < 0.0:
+                sys.stderr.write(
+                    f"e2e-shard: weight must be a finite non-negative number in {weights_path}:{lineno}: '\''{val_str}'\''\n"
+                )
+                sys.exit(1)
+            if name in weights:
+                sys.stderr.write(
+                    f"e2e-shard: duplicate weight key '\''{name}'\'' in {weights_path}:{lineno}\n"
+                )
+                sys.exit(1)
+            weights[name] = val
+
+    measured = [(weights[spec], spec) for spec in specs if spec in weights]
+    unmeasured = [spec for spec in specs if spec not in weights]
+    measured.sort(key=lambda pair: (-pair[0], pair[1].encode("utf-8")))
+
+    bins = [[] for _ in range(total)]
+    loads = [0.0] * total
+
+    for weight, spec in measured:
+        bucket = min(range(total), key=lambda b: (loads[b], len(bins[b]), b))
+        bins[bucket].append((weight, spec))
+        loads[bucket] += weight
+
+    order = sorted(range(total), key=lambda b: (loads[b], len(bins[b]), b))
+    for pos, spec in enumerate(unmeasured):
+        bins[order[pos % total]].append((-1.0, spec))
+
+    # Emit measured specs in descending-weight order (tie-breaking by path),
+    # followed by unmeasured specs sorted by path, for deterministic output and
+    # display order (Playwright treats CLI args as regex filters and chooses
+    # its own execution order).
+    bin_items = bins[index - 1]
+    measured_bin = sorted(
+        [(w, s) for w, s in bin_items if w >= 0.0],
+        key=lambda pair: (-pair[0], pair[1].encode("utf-8")),
+    )
+    unmeasured_bin = sorted(
+        [s for w, s in bin_items if w < 0.0],
+        key=lambda s: s.encode("utf-8"),
+    )
+    chosen = [s for _, s in measured_bin] + unmeasured_bin
+
+if not chosen:
+    sys.stderr.write(
+        f"e2e-shard: slice {index}/{total} is empty: {e2e_dir} has fewer than {total} specs\n"
+    )
+    sys.exit(1)
+
+for spec in chosen:
+    sys.stdout.write(spec + "\n")
+' "$e2e_dir" "$weights_file" "$index" "$total")
+
+if ((list)); then
+    printf '%s\n' "$picked"
+    exit 0
+fi
+
+picked_arr=()
+filter_arr=()
+while IFS= read -r line; do
+    if [[ -n $line ]]; then
+        picked_arr+=("$line")
+        # Playwright turns each positional CLI argument into new RegExp(arg, "gi")
+        # tested against full file paths. Escape literal dots and anchor the
+        # leading directory boundary and end-of-path so e.g. e2e/x.e2e.ts cannot
+        # match e2e/foo-e2e/x.e2e.ts or e2e/mail-x.e2e.ts.
+        escaped=${line//./\\.}
+        filter_arr+=("(?:^|/)${escaped}\$")
+    fi
+done <<<"$picked"
+
+printf 'e2e-shard: slice %s runs %d specs\n' "$shard" "${#picked_arr[@]}" >&2
+exec npm --prefix "$web_dir" run test:e2e -- "$@" "${filter_arr[@]}"

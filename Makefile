@@ -174,7 +174,7 @@ dev-logs:
 dev-address:
 	@go run ./cmd/outpost-dev address
 
-.PHONY: preflight-setup ci-go ci-go-vet ci-go-rest ci-go-app ci-go-drive ci-contract ci-contract-checks ci-contract-scripts ci-contract-web ci-contract-web-typecheck ci-contract-web-test ci-contract-artifacts ci-mobile-checks ci-mobile-static ci-mobile-unit ci-drive-checks ci-drive-macos-checks drive-macos-generate drive-macos-test-unsigned drive-macos-build-signed check-node-version test-check-node-version ci-e2e test-go-test-shard test-interop interop-setup check-interop-scripts check-new-tests check-new-tests-fast test-check-new-tests pre-pr test-pre-pr pre-mobile-release test-report-flakes test-report-perf-drift test-loaded test-build-release test-ghcr-manifest test-check-vulns test-check-api-break test-release-upgrade test-mobile-compat test-run-mobile-e2e lint-workflows preflight
+.PHONY: preflight-setup ci-go ci-go-vet ci-go-rest ci-go-app ci-go-drive ci-contract ci-contract-checks ci-contract-scripts ci-contract-web ci-contract-web-typecheck ci-contract-web-test ci-contract-artifacts ci-mobile-checks ci-mobile-static ci-mobile-unit ci-drive-checks ci-drive-macos-checks drive-macos-generate drive-macos-test-unsigned drive-macos-build-signed check-node-version test-check-node-version ci-e2e test-go-test-shard test-e2e-shard test-interop interop-setup check-interop-scripts check-new-tests check-new-tests-fast test-check-new-tests pre-pr test-pre-pr pre-mobile-release test-report-flakes test-report-perf-drift test-loaded test-build-release test-ghcr-manifest test-check-vulns test-check-api-break test-release-upgrade test-mobile-compat test-run-mobile-e2e lint-workflows preflight
 
 # Set PLAYWRIGHT_INSTALL_FLAGS=--with-deps on Linux hosts that need Chromium system libraries.
 preflight-setup:
@@ -209,23 +209,41 @@ GO_DRIVE_PACKAGE = ./internal/drive/
 # GO_TEST_EXTRA='-shuffle=on -count=2' in nightly-flake.yml).
 GO_TEST_EXTRA ?=
 
-# Every package except the sliced ones. With SHARD=2/4, runs one slice of the
-# remaining packages; without SHARD, runs all of them.
+# Per-shard go test timeout. Tightened from 30m to 15m so hung PR tests fail
+# fast while still giving Go room to print full goroutine timeout stacks before
+# GitHub Actions cancels the job (ci.yml sets timeout-minutes: 25). Nightly
+# multi-repeat runs override GO_TEST_TIMEOUT=30m (with timeout-minutes: 40).
+GO_TEST_TIMEOUT ?= 15m
+
+# Duration weights for longest-first bin-packing across CI shards. Set empty to
+# force unweighted round-robin.
+GO_REST_WEIGHTS ?= scripts/ci-weights/go-rest.tsv
+GO_APP_WEIGHTS ?= scripts/ci-weights/go-app.tsv
+GO_DRIVE_WEIGHTS ?= scripts/ci-weights/go-drive.tsv
+E2E_SHARD_WEIGHTS ?= scripts/ci-weights/e2e.tsv
+
+# Every package except the sliced ones. With SHARD=2/4, runs one balanced slice
+# of the remaining packages; without SHARD, runs all of them.
 ci-go-rest:
-	scripts/go-test-shard --packages --exclude /internal/app --exclude /internal/drive $(or $(SHARD),1/1) $(GO_RACE_FLAGS) -json -timeout=30m $(GO_TEST_EXTRA)
+	scripts/go-test-shard --packages --exclude /internal/app --exclude /internal/drive $(if $(GO_REST_WEIGHTS),--weights $(GO_REST_WEIGHTS)) $(or $(SHARD),1/1) $(GO_RACE_FLAGS) -json -timeout=$(GO_TEST_TIMEOUT) $(GO_TEST_EXTRA)
 
-# One slice of internal/app: make ci-go-app SHARD=2/4.
+# One balanced slice of internal/app: make ci-go-app SHARD=2/4.
 ci-go-app:
-	scripts/go-test-shard $(GO_SLICED_PACKAGE) $(SHARD) $(GO_RACE_FLAGS) -json -timeout=30m $(GO_TEST_EXTRA)
+	scripts/go-test-shard $(if $(GO_APP_WEIGHTS),--weights $(GO_APP_WEIGHTS)) $(GO_SLICED_PACKAGE) $(SHARD) $(GO_RACE_FLAGS) -json -timeout=$(GO_TEST_TIMEOUT) $(GO_TEST_EXTRA)
 
-# One slice of internal/drive: make ci-go-drive SHARD=1/2.
+# One balanced slice of internal/drive: make ci-go-drive SHARD=1/2.
 ci-go-drive:
-	scripts/go-test-shard $(GO_DRIVE_PACKAGE) $(SHARD) $(GO_RACE_FLAGS) -json -timeout=30m $(GO_TEST_EXTRA)
+	scripts/go-test-shard $(if $(GO_DRIVE_WEIGHTS),--weights $(GO_DRIVE_WEIGHTS)) $(GO_DRIVE_PACKAGE) $(SHARD) $(GO_RACE_FLAGS) -json -timeout=$(GO_TEST_TIMEOUT) $(GO_TEST_EXTRA)
 
 # Lints scripts/go-test-shard and checks that its slices cover a package
-# exactly once.
+# exactly once under both round-robin and duration-weighted assignment.
 test-go-test-shard:
 	scripts/go-test-shard.test.sh
+
+# Lints scripts/e2e-shard and checks dynamic discovery, duration-weighted
+# sharding, round-robin fallback, and bad-input rejection.
+test-e2e-shard:
+	scripts/e2e-shard.test.sh
 
 INTEROP_PACKAGES = ./internal/providersync/ ./internal/mail/ ./internal/app/
 
@@ -386,7 +404,7 @@ ci-contract: ci-contract-checks
 CONTRACT_JOBS = $(shell (nproc 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null) | awk '{n=int($$1); if (n<1) n=4; if (n>8) n=8; print n} END {if (NR==0) print 4}')
 ci-contract-scripts:
 	$(MAKE) -j$(CONTRACT_JOBS) check-interop-scripts \
-		test-go-test-shard test-build-release test-ghcr-manifest \
+		test-go-test-shard test-e2e-shard test-build-release test-ghcr-manifest \
 		test-check-vulns test-check-api-break test-release-upgrade test-check-deploy \
 		test-check-binary test-check-new-tests test-pre-pr test-report-flakes \
 		test-report-perf-drift test-mobile-compat test-run-mobile-e2e
@@ -503,9 +521,13 @@ drive-macos-build-signed:
 		$(if $(CONFIGURATION),--configuration "$(CONFIGURATION)") \
 		$(if $(filter 1 true yes,$(TESTING_MODE)),--testing-mode)
 
-# One slice of the Chromium scenarios: make ci-e2e SHARD=2/3. With no SHARD it
-# runs them all.
+# One duration-balanced slice of the Chromium scenarios: make ci-e2e SHARD=2/10.
+# With no SHARD it runs them all.
 ci-e2e: $(if $(OUTPOST_PREBUILT_ENABLED),verify-prebuilt-binaries,build-binary)
-	npm --prefix web run test:e2e -- $(if $(SHARD),--shard=$(SHARD))
+ifneq ($(SHARD),)
+	scripts/e2e-shard $(if $(E2E_SHARD_WEIGHTS),--weights $(E2E_SHARD_WEIGHTS)) $(SHARD) $(if $(E2E_EXTRA),-- $(E2E_EXTRA))
+else
+	npm --prefix web run test:e2e $(if $(E2E_EXTRA),-- $(E2E_EXTRA))
+endif
 
 preflight: ci-go ci-contract

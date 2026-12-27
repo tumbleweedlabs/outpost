@@ -1120,7 +1120,12 @@ PY
     dry_e2e=$(env -u MAKEFLAGS -u MFLAGS -u MAKEOVERRIDES OUTPOST_PREBUILT=1 make -f "$mf" -n ci-e2e SHARD=1/10)
     assert_not_contains "$dry_e2e" "npm --prefix web run build"
     assert_not_contains "$dry_e2e" "go build"
-    assert_contains "$dry_e2e" "npm --prefix web run test:e2e -- --shard=1/10"
+    assert_contains "$dry_e2e" "scripts/e2e-shard --weights scripts/ci-weights/e2e.tsv 1/10"
+
+    local dry_e2e_all
+    dry_e2e_all=$(clean_make -f "$mf" -n ci-e2e OUTPOST_PREBUILT=1)
+    assert_not_contains "$dry_e2e_all" "scripts/e2e-shard"
+    assert_contains "$dry_e2e_all" "npm --prefix web run test:e2e"
 
     dry_smoke=$(clean_make -f "$mf" -n test-smoke OUTPOST_PREBUILT=1)
     assert_not_contains "$dry_smoke" "npm --prefix web run build"
@@ -1145,9 +1150,89 @@ PY
     # Split contract and mobile Makefile targets keep local aggregate targets intact.
     local dry_scripts dry_web dry_artifacts dry_artifacts_prebuilt dry_mob_static dry_mob_unit dry_mob_unit_shard dry_mob_all
     dry_scripts=$(clean_make -f "$mf" -n ci-contract-scripts)
+    assert_contains "$dry_scripts" "scripts/go-test-shard.test.sh"
+    assert_contains "$dry_scripts" "scripts/e2e-shard.test.sh"
     assert_contains "$dry_scripts" "scripts/test-mobile-compat.test.sh"
     assert_contains "$dry_scripts" "scripts/pre-pr.test.sh"
     assert_not_contains "$dry_scripts" "npm --prefix web test"
+
+    # Go duration-weighted sharding, tighter 15m default timeout (overridable
+    # for nightly), warm go-vet cache, and all-go EXPECTED/PATTERN sync.
+    local dry_go_rest dry_go_app dry_go_drive dry_go_app_nightly
+    dry_go_rest=$(clean_make -f "$mf" -n ci-go-rest SHARD=1/4)
+    assert_contains "$dry_go_rest" "--weights scripts/ci-weights/go-rest.tsv"
+    assert_contains "$dry_go_rest" "-timeout=15m"
+
+    dry_go_app=$(clean_make -f "$mf" -n ci-go-app SHARD=1/4)
+    assert_contains "$dry_go_app" "--weights scripts/ci-weights/go-app.tsv"
+    assert_contains "$dry_go_app" "-timeout=15m"
+
+    dry_go_drive=$(clean_make -f "$mf" -n ci-go-drive SHARD=1/2)
+    assert_contains "$dry_go_drive" "--weights scripts/ci-weights/go-drive.tsv"
+    assert_contains "$dry_go_drive" "-timeout=15m"
+
+    dry_go_app_nightly=$(clean_make -f "$mf" -n ci-go-app SHARD=1/4 GO_TEST_TIMEOUT=30m)
+    assert_contains "$dry_go_app_nightly" "-timeout=30m"
+
+    local go_vet_job go_app_job go_drive_job go_rest_job all_go_job nightly_wf nightly_body
+    go_vet_job=$(extract_job_block "$ci_wf" "go-vet")
+    go_app_job=$(extract_job_block "$ci_wf" "go-app")
+    go_drive_job=$(extract_job_block "$ci_wf" "go-drive")
+    go_rest_job=$(extract_job_block "$ci_wf" "go-rest")
+    all_go_job=$(extract_job_block "$ci_wf" "all-go")
+    nightly_wf="$root/.github/workflows/nightly-flake.yml"
+    nightly_body=$(cat "$nightly_wf")
+
+    assert_contains "$go_vet_job" "cache: false"
+    assert_contains "$go_vet_job" "actions/cache/restore@v6"
+    assert_contains "$go_vet_job" "actions/cache/save@v6"
+    assert_contains "$go_vet_job" "github.ref == 'refs/heads/main'"
+    assert_contains "$go_vet_job" "cache-hit != 'true'"
+    assert_contains "$go_vet_job" "go-vet-build-"
+    assert_contains "$go_vet_job" "GOCACHE:"
+    assert_contains "$go_vet_job" "make ci-go-vet"
+
+    assert_contains "$go_app_job" "timeout-minutes: 25"
+    assert_contains "$go_drive_job" "timeout-minutes: 25"
+    assert_contains "$go_rest_job" "timeout-minutes: 25"
+
+    assert_contains "$all_go_job" "needs: [go-vet, go-app, go-drive, go-rest]"
+    assert_contains "$all_go_job" "EXPECTED: 11"
+
+    local go_pattern go_expected
+    go_pattern=$(printf '%s\n' "$all_go_job" | sed -nE "s/^[[:space:]]*PATTERN:[[:space:]]*'(.*)'[[:space:]]*$/\1/p")
+    go_expected=$(printf '%s\n' "$all_go_job" | sed -nE 's/^[[:space:]]*EXPECTED:[[:space:]]*([0-9]+)[[:space:]]*$/\1/p')
+    [[ -n $go_pattern ]] || fail "could not extract PATTERN from all-go"
+    assert_eq "$go_expected" "11" "all-go EXPECTED count mismatch"
+    python3 -I - "$go_pattern" "$go_expected" <<'PY' || fail "all-go PATTERN regex verification failed"
+import re, sys
+
+pattern = re.compile(sys.argv[1])
+expected = int(sys.argv[2])
+
+must_match = [
+    "go-vet",
+    *[f"go-app ({i}/4)" for i in range(1, 5)],
+    *[f"go-drive ({i}/2)" for i in range(1, 3)],
+    *[f"go-rest ({i}/4)" for i in range(1, 5)],
+]
+must_not_match = [
+    "all-go",
+    "all-contract",
+    "build-binaries",
+    "e2e (1/10)",
+    "report-main-flakes",
+]
+
+assert len(must_match) == expected, f"expected {expected} names, got {len(must_match)}"
+for name in must_match:
+    assert pattern.search(name), f"PATTERN {sys.argv[1]!r} failed to match required job {name!r}"
+for name in must_not_match:
+    assert not pattern.search(name), f"PATTERN {sys.argv[1]!r} unexpectedly matched {name!r}"
+PY
+
+    assert_contains "$nightly_body" "GO_TEST_TIMEOUT=30m"
+    assert_contains "$nightly_body" "scripts/e2e-shard --weights scripts/ci-weights/e2e.tsv"
 
     dry_web=$(clean_make -f "$mf" -n ci-contract-web)
     assert_contains "$dry_web" "npm --prefix web run check:api"
