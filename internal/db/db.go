@@ -19,6 +19,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -33,9 +34,11 @@ import (
 )
 
 const (
-	defaultBusyTimeoutMS = 5000
-	closeOptimizeTimeout = 2 * time.Second
-	dbFileName           = "outpost.db"
+	defaultBusyTimeoutMS       = 5000
+	closeOptimizeTimeout       = 2 * time.Second
+	shrinkMemoryTimeout        = 1 * time.Second
+	shrinkMemoryAcquireTimeout = 50 * time.Millisecond
+	dbFileName                 = "outpost.db"
 
 	// TimestampFormat is the canonical fixed-width UTC RFC 3339 microsecond
 	// layout stored in SQLite TEXT timestamp columns so lexicographical string
@@ -68,6 +71,7 @@ type Store struct {
 	logger       *slog.Logger
 	clock        clock.Clock
 	closed       atomic.Bool
+	shrinkMu     sync.Mutex
 }
 
 // Open initializes outpost.db with WAL mode, busy_timeout, foreign_keys=ON,
@@ -434,28 +438,59 @@ func (s *Store) Ping(ctx context.Context) error {
 }
 
 // ShrinkMemory asks SQLite to release cached page memory on the writer
-// connection and every currently idle reader connection.
+// connection and every currently idle reader connection. Concurrent callers
+// coalesce via TryLock so only one shrink pass runs at a time, and bounded
+// timeouts prevent best-effort memory reclamation from deadlocking or stalling
+// the reader/writer pools.
 func (s *Store) ShrinkMemory(ctx context.Context) {
-	if s.writer != nil {
-		_, _ = s.writer.ExecContext(ctx, "PRAGMA shrink_memory")
+	if s == nil || s.closed.Load() {
+		return
 	}
-	if s.reader != nil {
-		idle := s.reader.Stats().Idle
-		if idle < 1 {
-			idle = 1
-		}
-		conns := make([]*sql.Conn, 0, idle)
-		for range idle {
-			conn, err := s.reader.Conn(ctx)
-			if err != nil {
-				break
-			}
-			_, _ = conn.ExecContext(ctx, "PRAGMA shrink_memory")
-			conns = append(conns, conn)
-		}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if ctx.Err() != nil {
+		return
+	}
+	if !s.shrinkMu.TryLock() {
+		return
+	}
+	defer s.shrinkMu.Unlock()
+
+	shrinkCtx, cancel := context.WithTimeout(ctx, shrinkMemoryTimeout)
+	defer cancel()
+
+	if s.writer != nil {
+		_, _ = s.writer.ExecContext(shrinkCtx, "PRAGMA shrink_memory")
+	}
+	if s.reader == nil || shrinkCtx.Err() != nil {
+		return
+	}
+
+	idle := s.reader.Stats().Idle
+	if idle <= 0 {
+		return
+	}
+
+	conns := make([]*sql.Conn, 0, idle)
+	defer func() {
 		for _, conn := range conns {
 			_ = conn.Close()
 		}
+	}()
+
+	for range idle {
+		if shrinkCtx.Err() != nil || s.reader.Stats().Idle <= 0 {
+			break
+		}
+		acquireCtx, acquireCancel := context.WithTimeout(shrinkCtx, shrinkMemoryAcquireTimeout)
+		conn, err := s.reader.Conn(acquireCtx)
+		acquireCancel()
+		if err != nil {
+			break
+		}
+		conns = append(conns, conn)
+		_, _ = conn.ExecContext(shrinkCtx, "PRAGMA shrink_memory")
 	}
 }
 

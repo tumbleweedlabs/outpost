@@ -838,9 +838,18 @@ def format_mass_failure_body(
     return "\n".join(lines) + "\n"
 
 
+def split_timeout_start(text: str) -> tuple[str, str] | None:
+    """If text contains a Go timeout panic header line, return (before, from_panic)."""
+    lines = text.splitlines(keepends=True)
+    for i, raw in enumerate(lines):
+        if TIMEOUT_HEADER_RE.match(strip_ansi(raw).strip()):
+            return "".join(lines[:i]), "".join(lines[i:])
+    return None
+
+
 def extract_timeout_running_tests(text: str) -> list[str]:
     """Parse Go's `panic: test timed out ... running tests:` block into top-level test names."""
-    lines = text.splitlines()
+    lines = strip_ansi(text).splitlines()
     found: list[str] = []
     seen: set[str] = set()
     i = 0
@@ -885,6 +894,8 @@ def parse_go_log(path: str, go_module: str, shard_label: str, shard_failed: bool
     first_fail_out: dict[tuple[str, str], str] = {}
     failing_subtests: dict[tuple[str, str], set[str]] = {}
     pkg_out: dict[str, list[str]] = {}
+    timeout_out: dict[str, list[str]] = {}
+    in_timeout_dump: set[str] = set()
     build_out: dict[str, list[str]] = {}
     seeds: dict[str, str] = {}
     blamed_pkgs: set[str] = set()
@@ -900,12 +911,12 @@ def parse_go_log(path: str, go_module: str, shard_label: str, shard_failed: bool
     ) -> None:
         k = (pkg, top)
         out_text = "".join(current_out.get(k, []))
-        if extra_text and extra_text not in out_text:
-            out_text = (out_text + "\n" + extra_text).strip()
         if extra_pkg_out:
             p_text = "".join(pkg_out.get(pkg, []))
             if p_text and p_text not in out_text:
                 out_text = (out_text + "\n" + p_text).strip()
+        if extra_text and extra_text not in out_text:
+            out_text = (out_text + "\n" + extra_text).strip()
         if k not in failed:
             test_order.append(k)
             failed[k] = 0
@@ -923,12 +934,12 @@ def parse_go_log(path: str, go_module: str, shard_label: str, shard_failed: bool
     def resolve_pkg_abort(pkg: str) -> None:
         act = active.pop(pkg, set())
         pau = paused.pop(pkg, set())
+        in_timeout_dump.discard(pkg)
 
-        # Check package output and in-flight test outputs for Go's timeout list.
-        timeout_sources: list[str] = ["".join(pkg_out.get(pkg, []))]
-        for name in sorted(act | pau):
-            timeout_sources.append("".join(current_out.get((pkg, name), [])))
-        timeout_blob = "\n".join(s for s in timeout_sources if s)
+        # Preserve any package-wide timeout panic dump regardless of which test
+        # (including a test that subsequently passed or failed) test2json attached
+        # the panic output lines to.
+        timeout_blob = "".join(timeout_out.pop(pkg, []))
         timeout_tests = extract_timeout_running_tests(timeout_blob)
         if timeout_tests:
             for name in timeout_tests:
@@ -936,7 +947,7 @@ def parse_go_log(path: str, go_module: str, shard_label: str, shard_failed: bool
                     pkg,
                     name,
                     extra_pkg_out=True,
-                    extra_text=timeout_blob if not current_out.get((pkg, name)) else "",
+                    extra_text=timeout_blob,
                     crashed=True,
                 )
             return
@@ -949,9 +960,17 @@ def parse_go_log(path: str, go_module: str, shard_label: str, shard_failed: bool
         # Otherwise blame only actively running (non-paused) tests.
         if act:
             for name in sorted(act):
-                record_test_fail(pkg, name, extra_pkg_out=True, crashed=True)
+                record_test_fail(
+                    pkg,
+                    name,
+                    extra_pkg_out=True,
+                    extra_text=timeout_blob,
+                    crashed=True,
+                )
             return
 
+        if pkg not in blamed_pkgs and timeout_blob:
+            pkg_out.setdefault(pkg, []).append(timeout_blob)
         record_pkg_fail(pkg)
 
     with open(path, "r", encoding="utf-8", errors="replace") as fh:
@@ -995,14 +1014,32 @@ def parse_go_log(path: str, go_module: str, shard_label: str, shard_failed: bool
 
             if action == "start":
                 started_pkgs.add(pkg)
+                in_timeout_dump.discard(pkg)
+                timeout_out.pop(pkg, None)
             elif action == "output":
-                if not test_name:
-                    m = SEED_RE.match(output.strip())
-                    if m:
-                        seeds[pkg] = m.group(1)
-                    pkg_out.setdefault(pkg, []).append(output)
+                if pkg in in_timeout_dump:
+                    timeout_out.setdefault(pkg, []).append(output)
                 else:
-                    current_out.setdefault(k, []).append(output)
+                    split = split_timeout_start(output)
+                    if split is not None:
+                        before, from_panic = split
+                        if before:
+                            if not test_name:
+                                m = SEED_RE.match(before.strip())
+                                if m:
+                                    seeds[pkg] = m.group(1)
+                                pkg_out.setdefault(pkg, []).append(before)
+                            else:
+                                current_out.setdefault(k, []).append(before)
+                        in_timeout_dump.add(pkg)
+                        timeout_out.setdefault(pkg, []).append(from_panic)
+                    elif not test_name:
+                        m = SEED_RE.match(output.strip())
+                        if m:
+                            seeds[pkg] = m.group(1)
+                        pkg_out.setdefault(pkg, []).append(output)
+                    else:
+                        current_out.setdefault(k, []).append(output)
             elif action == "run":
                 started_pkgs.add(pkg)
                 if is_top:
@@ -1028,6 +1065,8 @@ def parse_go_log(path: str, go_module: str, shard_label: str, shard_failed: bool
                     finished_pkgs.add(pkg)
                     active.pop(pkg, None)
                     paused.pop(pkg, None)
+                    in_timeout_dump.discard(pkg)
+                    timeout_out.pop(pkg, None)
             elif action == "fail":
                 if is_top:
                     active.get(pkg, set()).discard(top)
@@ -1058,7 +1097,14 @@ def parse_go_log(path: str, go_module: str, shard_label: str, shard_failed: bool
     for pkg in sorted(started_pkgs - finished_pkgs):
         act = active.get(pkg, set())
         p_text = "".join(pkg_out.get(pkg, []))
-        if act or shard_failed or "panic:" in p_text or "DATA RACE" in p_text or "FAIL\t" in p_text:
+        if (
+            act
+            or shard_failed
+            or bool(timeout_out.get(pkg))
+            or "panic:" in p_text
+            or "DATA RACE" in p_text
+            or "FAIL\t" in p_text
+        ):
             resolve_pkg_abort(pkg)
 
     items: list[dict] = []

@@ -1394,6 +1394,89 @@ PY
     assert_contains "$body" "additional goroutine stack(s) omitted"
 }
 
+# 19. When go test -json emits a timeout panic dump on a test that subsequently
+# passes (or fails earlier) while the real hung test is listed under `running tests:`,
+# attribute the timeout to the hung test with the full panic dump and stacks.
+test_go_timeout_attributed_to_running_test_not_passing_test() {
+    init_case
+    # Case A: Exact sequence from #1474 where test2json attaches `panic: test timed out`
+    # + `running tests:` to TestHTTPSSurfacesOAuthAndConsent right before emitting its
+    # `pass` event, while TestShareLinkSurvivesLocalIdentityUpgradeAndMoveButNotInodeReuse
+    # is the real hung test (and another parallel test TestStillCont is also active/paused).
+    cat >"$t/pass-gets-timeout.go.json" <<'EOF'
+{"Action":"start","Package":"github.com/tumbleweedlabs/outpost/internal/app"}
+{"Action":"run","Package":"github.com/tumbleweedlabs/outpost/internal/app","Test":"TestShareLinkSurvivesLocalIdentityUpgradeAndMoveButNotInodeReuse"}
+{"Action":"output","Package":"github.com/tumbleweedlabs/outpost/internal/app","Test":"TestShareLinkSurvivesLocalIdentityUpgradeAndMoveButNotInodeReuse","Output":"=== RUN   TestShareLinkSurvivesLocalIdentityUpgradeAndMoveButNotInodeReuse\n"}
+{"Action":"pause","Package":"github.com/tumbleweedlabs/outpost/internal/app","Test":"TestShareLinkSurvivesLocalIdentityUpgradeAndMoveButNotInodeReuse"}
+{"Action":"run","Package":"github.com/tumbleweedlabs/outpost/internal/app","Test":"TestHTTPSSurfacesOAuthAndConsent"}
+{"Action":"output","Package":"github.com/tumbleweedlabs/outpost/internal/app","Test":"TestHTTPSSurfacesOAuthAndConsent","Output":"=== RUN   TestHTTPSSurfacesOAuthAndConsent\n"}
+{"Action":"pause","Package":"github.com/tumbleweedlabs/outpost/internal/app","Test":"TestHTTPSSurfacesOAuthAndConsent"}
+{"Action":"run","Package":"github.com/tumbleweedlabs/outpost/internal/app","Test":"TestInnocentActive"}
+{"Action":"output","Package":"github.com/tumbleweedlabs/outpost/internal/app","Test":"TestInnocentActive","Output":"=== RUN   TestInnocentActive\n"}
+{"Action":"cont","Package":"github.com/tumbleweedlabs/outpost/internal/app","Test":"TestShareLinkSurvivesLocalIdentityUpgradeAndMoveButNotInodeReuse"}
+{"Action":"output","Package":"github.com/tumbleweedlabs/outpost/internal/app","Test":"TestShareLinkSurvivesLocalIdentityUpgradeAndMoveButNotInodeReuse","Output":"=== CONT  TestShareLinkSurvivesLocalIdentityUpgradeAndMoveButNotInodeReuse\n"}
+{"Action":"cont","Package":"github.com/tumbleweedlabs/outpost/internal/app","Test":"TestHTTPSSurfacesOAuthAndConsent"}
+{"Action":"output","Package":"github.com/tumbleweedlabs/outpost/internal/app","Test":"TestHTTPSSurfacesOAuthAndConsent","Output":"=== CONT  TestHTTPSSurfacesOAuthAndConsent\n"}
+{"Action":"output","Package":"github.com/tumbleweedlabs/outpost/internal/app","Test":"TestHTTPSSurfacesOAuthAndConsent","Output":"--- PASS: TestHTTPSSurfacesOAuthAndConsent (3.30s)\n"}
+{"Action":"output","Package":"github.com/tumbleweedlabs/outpost/internal/app","Test":"TestHTTPSSurfacesOAuthAndConsent","Output":"panic: test timed out after 30m0s\n"}
+{"Action":"output","Package":"github.com/tumbleweedlabs/outpost/internal/app","Test":"TestHTTPSSurfacesOAuthAndConsent","Output":"\trunning tests:\n"}
+{"Action":"output","Package":"github.com/tumbleweedlabs/outpost/internal/app","Test":"TestHTTPSSurfacesOAuthAndConsent","Output":"\t\tTestShareLinkSurvivesLocalIdentityUpgradeAndMoveButNotInodeReuse (29m30s)\n"}
+{"Action":"output","Package":"github.com/tumbleweedlabs/outpost/internal/app","Test":"TestHTTPSSurfacesOAuthAndConsent","Output":"\n"}
+{"Action":"output","Package":"github.com/tumbleweedlabs/outpost/internal/app","Test":"TestHTTPSSurfacesOAuthAndConsent","Output":"goroutine 412 [select, 29 minutes]:\ndatabase/sql.(*DB).conn(0xc0001, {0x1, 0x2}, 0x1)\n\t/usr/local/go/src/database/sql/sql.go:1420 +0x123\ngithub.com/tumbleweedlabs/outpost/internal/db.(*Store).ShrinkMemory(0xc0002, {0x1, 0x2})\n\t/src/internal/db/db.go:449 +0x89\n\n"}
+{"Action":"pass","Package":"github.com/tumbleweedlabs/outpost/internal/app","Test":"TestHTTPSSurfacesOAuthAndConsent"}
+{"Action":"output","Package":"github.com/tumbleweedlabs/outpost/internal/app","Output":"FAIL\tgithub.com/tumbleweedlabs/outpost/internal/app\t1800.722s\n"}
+{"Action":"fail","Package":"github.com/tumbleweedlabs/outpost/internal/app"}
+EOF
+
+    # Case B: Prior test fails normally, then a parallel test hangs for 30m and
+    # test2json attaches the timeout panic dump to the prior failing test right
+    # before its `fail` event. Both failures must be reported accurately.
+    cat >"$t/fail-then-timeout.go.json" <<'EOF'
+{"Action":"start","Package":"github.com/tumbleweedlabs/outpost/internal/drive"}
+{"Action":"run","Package":"github.com/tumbleweedlabs/outpost/internal/drive","Test":"TestHungAfterOtherFail"}
+{"Action":"output","Package":"github.com/tumbleweedlabs/outpost/internal/drive","Test":"TestHungAfterOtherFail","Output":"=== RUN   TestHungAfterOtherFail\n"}
+{"Action":"run","Package":"github.com/tumbleweedlabs/outpost/internal/drive","Test":"TestEarlierAssertionFail"}
+{"Action":"output","Package":"github.com/tumbleweedlabs/outpost/internal/drive","Test":"TestEarlierAssertionFail","Output":"=== RUN   TestEarlierAssertionFail\n"}
+{"Action":"output","Package":"github.com/tumbleweedlabs/outpost/internal/drive","Test":"TestEarlierAssertionFail","Output":"--- FAIL: TestEarlierAssertionFail (0.50s)\n"}
+{"Action":"output","Package":"github.com/tumbleweedlabs/outpost/internal/drive","Test":"TestEarlierAssertionFail","Output":"    watch_test.go:42: expected status ready\n"}
+{"Action":"output","Package":"github.com/tumbleweedlabs/outpost/internal/drive","Test":"TestEarlierAssertionFail","Output":"panic: test timed out after 30m0s\n"}
+{"Action":"output","Package":"github.com/tumbleweedlabs/outpost/internal/drive","Test":"TestEarlierAssertionFail","Output":"\trunning tests:\n"}
+{"Action":"output","Package":"github.com/tumbleweedlabs/outpost/internal/drive","Test":"TestEarlierAssertionFail","Output":"\t\tTestHungAfterOtherFail (29m59s)\n"}
+{"Action":"output","Package":"github.com/tumbleweedlabs/outpost/internal/drive","Test":"TestEarlierAssertionFail","Output":"\n"}
+{"Action":"output","Package":"github.com/tumbleweedlabs/outpost/internal/drive","Test":"TestEarlierAssertionFail","Output":"goroutine 88 [select, 29 minutes]:\ngithub.com/tumbleweedlabs/outpost/internal/drive.TestHungAfterOtherFail(0xc0003)\n\t/src/internal/drive/watch_test.go:108 +0x44\n\n"}
+{"Action":"fail","Package":"github.com/tumbleweedlabs/outpost/internal/drive","Test":"TestEarlierAssertionFail"}
+{"Action":"output","Package":"github.com/tumbleweedlabs/outpost/internal/drive","Output":"FAIL\tgithub.com/tumbleweedlabs/outpost/internal/drive\t1800.100s\n"}
+{"Action":"fail","Package":"github.com/tumbleweedlabs/outpost/internal/drive"}
+EOF
+
+    run_report --run-id 1204 --go-log "$t/pass-gets-timeout.go.json" --go-log "$t/fail-then-timeout.go.json" >/dev/null
+
+    assert_eq "$(py_eval 'len(issues)')" "3"
+    assert_eq "$(py_eval '"Flaky test: internal/app.TestShareLinkSurvivesLocalIdentityUpgradeAndMoveButNotInodeReuse" in by_title')" "True"
+    assert_eq "$(py_eval '"Flaky test: internal/app.TestHTTPSSurfacesOAuthAndConsent" in by_title')" "False"
+    assert_eq "$(py_eval '"Flaky test: internal/app.TestInnocentActive" in by_title')" "False"
+    assert_eq "$(py_eval '"Flaky test: internal/drive.TestEarlierAssertionFail" in by_title')" "True"
+    assert_eq "$(py_eval '"Flaky test: internal/drive.TestHungAfterOtherFail" in by_title')" "True"
+
+    local share_body
+    share_body=$(py_eval 'by_title["Flaky test: internal/app.TestShareLinkSurvivesLocalIdentityUpgradeAndMoveButNotInodeReuse"]["body"]')
+    assert_contains "$share_body" "panic: test timed out after 30m0s"
+    assert_contains "$share_body" "TestShareLinkSurvivesLocalIdentityUpgradeAndMoveButNotInodeReuse (29m30s)"
+    assert_contains "$share_body" "Store).ShrinkMemory"
+    assert_contains "$share_body" "Likely real regression on \`main\`"
+
+    local earlier_body
+    earlier_body=$(py_eval 'by_title["Flaky test: internal/drive.TestEarlierAssertionFail"]["body"]')
+    assert_contains "$earlier_body" "watch_test.go:42: expected status ready"
+    assert_not_contains "$earlier_body" "panic: test timed out"
+
+    local hung_body
+    hung_body=$(py_eval 'by_title["Flaky test: internal/drive.TestHungAfterOtherFail"]["body"]')
+    assert_contains "$hung_body" "panic: test timed out after 30m0s"
+    assert_contains "$hung_body" "TestHungAfterOtherFail (29m59s)"
+    assert_contains "$hung_body" "watch_test.go:108"
+}
+
 run_case() {
     current=$1
     local rc=0
@@ -1432,6 +1515,7 @@ run_case test_playwright_cross_shard_repeat_aggregation
 run_case test_maestro_junit_parsing_and_repeat_aggregation
 run_case test_maestro_malformed_cancelled_and_missing_reports
 run_case test_go_timeout_preserves_helper_stderr_and_implicated_stacks
+run_case test_go_timeout_attributed_to_running_test_not_passing_test
 
 if ((failures > 0)); then
     printf '%d test(s) failed\n' "$failures" >&2
