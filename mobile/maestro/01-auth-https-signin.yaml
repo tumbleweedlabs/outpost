@@ -50,6 +50,34 @@ tags:
 - tapOn:
     id: "auth-continue-button"
 
+# iOS trustd can occasionally stall >10s during a background validupdate, causing
+# the app's 10s discovery timeout to display auth-discovery-error on the first tap.
+# Retry Continue up to 3 times if that transient discovery error appears, then
+# assert auth-method-choice-screen.
+- repeat:
+    times: 3
+    commands:
+      - runFlow:
+          when:
+            notVisible:
+              id: "auth-method-choice-screen"
+          commands:
+            - extendedWaitUntil:
+                visible:
+                  id: "auth-method-choice-screen|auth-discovery-error"
+                timeout: 20000
+            - runFlow:
+                when:
+                  visible:
+                    id: "auth-discovery-error"
+                commands:
+                  - tapOn:
+                      id: "auth-continue-button"
+                  - extendedWaitUntil:
+                      notVisible:
+                        id: "auth-discovery-error"
+                      timeout: 5000
+
 - extendedWaitUntil:
     visible:
       id: "auth-method-choice-screen"

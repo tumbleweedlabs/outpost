@@ -602,11 +602,43 @@ OBJC
     fi
 }
 
+# Runs a command with an outer wall-clock timeout so a hung `xcrun simctl spawn`
+# cannot stall the job until the CI runner limit.
+run_with_timeout() {
+    local limit=$1
+    shift
+    if command -v perl >/dev/null 2>&1; then
+        perl -e '
+            my $t = shift @ARGV;
+            my $pid = fork();
+            die "fork failed: $!" unless defined $pid;
+            if ($pid == 0) {
+                exec @ARGV;
+                exit 127;
+            }
+            local $SIG{ALRM} = sub {
+                kill "TERM", $pid;
+                sleep 1;
+                kill "KILL", $pid;
+                waitpid($pid, 0);
+                exit 124;
+            };
+            alarm $t;
+            waitpid($pid, 0);
+            alarm 0;
+            exit(($? & 127) ? (128 + ($? & 127)) : ($? >> 8));
+        ' "$limit" "$@"
+        return $?
+    fi
+    "$@"
+}
+
 # Verifies from inside the booted iOS Simulator that loopback HTTPS to the
 # local Outpost server succeeds with simulator CA trust (no --cacert bypass).
 # On cold simulator boots, trustd / mDNSResponder / NSURLSession can stall or
 # lag behind `simctl keychain add-root-cert`; re-applying CA trust and retrying
-# here ensures the simulator stack is warm and verified before Maestro starts.
+# until a wall-clock deadline ensures the simulator stack is warm and verified
+# before Maestro starts.
 verify_ios_simulator_https_readiness() {
     local udid=$1 cert_dir=$2
     local probe_url="https://localhost:${port}/readyz"
@@ -614,29 +646,45 @@ verify_ios_simulator_https_readiness() {
 
     build_ios_https_probe "$probe_bin"
 
-    local attempt=1
-    local max_attempts=6
+    local timeout_seconds=${IOS_HTTPS_READINESS_TIMEOUT_SECONDS:-60}
+    local spawn_timeout_seconds=${IOS_HTTPS_PROBE_SPAWN_TIMEOUT_SECONDS:-20}
+    local deadline=$((SECONDS + timeout_seconds))
+    local attempt=0
     local probe_err=""
-    while ((attempt <= max_attempts)); do
+    local ca_err=""
+    while true; do
+        attempt=$((attempt + 1))
         if ! kill -0 "$server_pid" 2>/dev/null; then
             printf 'run-mobile-e2e: outpost server exited while verifying iOS Simulator HTTPS readiness. Server log:\n' >&2
             cat "$server_log" >&2 || true
             die "outpost server exited prematurely"
         fi
-        if probe_err=$(xcrun simctl spawn "$udid" "$probe_bin" "$probe_url" 2>&1); then
+        local rc=0
+        probe_err=$(run_with_timeout "$spawn_timeout_seconds" xcrun simctl spawn "$udid" "$probe_bin" "$probe_url" 2>&1) || rc=$?
+        if ((rc == 0)); then
             log_info "Verified iOS Simulator HTTPS and CA trust from inside $udid ($probe_url)"
             return 0
         fi
-        if ((attempt < max_attempts)); then
-            log_info "iOS Simulator HTTPS probe attempt ${attempt}/${max_attempts} failed (${probe_err}); re-applying CA trust and retrying..."
-            xcrun simctl keychain "$udid" add-root-cert "$cert_dir/ca.crt" >/dev/null 2>&1 || true
-            sleep 1
+        if ((rc == 124)); then
+            probe_err="simctl spawn timed out after ${spawn_timeout_seconds}s"
         fi
-        attempt=$((attempt + 1))
+        if ((SECONDS >= deadline)); then
+            break
+        fi
+        log_info "iOS Simulator HTTPS probe attempt ${attempt} failed (${probe_err}); re-applying CA trust and retrying..."
+        local ca_rc=0
+        local next_ca_err=""
+        next_ca_err=$(xcrun simctl keychain "$udid" add-root-cert "$cert_dir/ca.crt" 2>&1) || ca_rc=$?
+        if ((ca_rc != 0)); then
+            ca_err=$next_ca_err
+            log_info "Warning: simctl keychain add-root-cert retry failed (${ca_err})"
+        fi
+        sleep 1
     done
 
-    printf 'run-mobile-e2e: iOS Simulator %s could not reach %s with trusted TLS after %d attempts (last error: %s). Server log:\n' \
-        "$udid" "$probe_url" "$max_attempts" "$probe_err" >&2
+    printf 'run-mobile-e2e: iOS Simulator %s could not reach %s with trusted TLS after %d attempts over %ds (last error: %s%s). Server log:\n' \
+        "$udid" "$probe_url" "$attempt" "$timeout_seconds" "$probe_err" \
+        "${ca_err:+; last keychain error: $ca_err}" >&2
     cat "$server_log" >&2 || true
     die "iOS Simulator failed HTTPS / CA trust readiness check"
 }

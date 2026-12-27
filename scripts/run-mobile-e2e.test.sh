@@ -868,10 +868,11 @@ EOF
     [[ -n $probe_line && -n $maestro_line && $probe_line -lt $maestro_line ]] ||
         fail "iOS HTTPS probe (line ${probe_line:-none}) must complete before maestro test (line ${maestro_line:-none})"
 
-    # Case 2: All attempts fail; runner aborts cleanly before launching Maestro and stops outpost.
+    # Case 2: All attempts fail until deadline; runner aborts cleanly before launching Maestro and stops outpost.
     rm -f "$state_dir/probe-attempts" "$log_file"
     local rc=0 fail_out=""
     fail_out=$(FAKE_PROBE_MODE=always-fail \
+    IOS_HTTPS_READINESS_TIMEOUT_SECONDS=2 \
     PATH="$fake_bin:$PATH" \
     FAKE_LOG="$log_file" \
     FAKE_STATE_DIR="$state_dir" \
@@ -888,7 +889,9 @@ EOF
     assert_eq "$rc" "1" "persistent simulator HTTPS failure must exit non-zero"
     assert_contains "$fail_out" "probe timed out"
     assert_contains "$fail_out" "iOS Simulator failed HTTPS / CA trust readiness check"
-    assert_eq "$(cat "$state_dir/probe-attempts")" "6" "HTTPS probe should exhaust all 6 attempts"
+    local attempts
+    attempts=$(cat "$state_dir/probe-attempts")
+    [[ $attempts -ge 2 ]] || fail "HTTPS probe should retry until deadline (got $attempts attempt(s))"
     assert_not_contains "$(cat "$log_file")" "maestro test"
 
     local srv_pid
