@@ -432,8 +432,8 @@ func TestMailHybridSearchEndToEndHTTP(t *testing.T) {
 func TestMailHybridSearchFallbackAndUnconfiguredParityHTTP(t *testing.T) {
 	t.Parallel()
 
-	t.Run("silent_fts5_fallback_on_error_and_timeout", func(t *testing.T) {
-		t.Parallel()
+	setupFallbackFixture := func(t *testing.T, model, queryCanary string, interactiveTimeout time.Duration) (isolationFixture, *mailHybridEmbedHandler) {
+		t.Helper()
 		embedHandler := newMailHybridEmbedHandler(
 			conceptVectorRule{contains: "fallback", vector: []float32{1, 0, 0, 0}},
 		)
@@ -441,7 +441,6 @@ func TestMailHybridSearchFallbackAndUnconfiguredParityHTTP(t *testing.T) {
 		t.Cleanup(embedSrv.Close)
 
 		fake, fakeAcct := seedFolderAccount(t, fakemail.Options{})
-		queryCanary := "SECRET-HTTP-MAIL-QUERY-707"
 		deliverSeed(t, fakeAcct, "INBOX", fakemail.SeedMessage{
 			From:    "Samira <samira@studio.example>",
 			Subject: "Audit " + queryCanary,
@@ -450,36 +449,32 @@ func TestMailHybridSearchFallbackAndUnconfiguredParityHTTP(t *testing.T) {
 		})
 
 		jobOpt, jobUpdates := watchEmbeddingJobsOption(t)
-		f := newIsolationFixture(t,
+		f := newSingleUserFixture(t,
 			testutil.WithProviderNetwork(mailAndLoopbackProviderNetwork(fake)),
 			testutil.WithEnv(map[string]string{
 				"OUTPOST_AI_EMBEDDINGS_URL":   embedSrv.URL,
-				"OUTPOST_AI_EMBEDDINGS_MODEL": "test-mail-fallback",
+				"OUTPOST_AI_EMBEDDINGS_MODEL": model,
 			}),
-			testutil.WithEmbeddingsInteractiveTimeout(25*time.Millisecond),
+			testutil.WithEmbeddingsInteractiveTimeout(interactiveTimeout),
 			jobOpt,
 		)
 		stream := openMailSSE(t, f, f.aliceCookie)
 		acct := createLocalCopyAccount(t, f)
 		triggerMailSyncAndWaitSSE(t, f, stream, f.aliceCookie, acct.ID, "succeeded")
 		waitMailEmbeddingsIndexed(t, f, jobUpdates, 1)
+		return f, embedHandler
+	}
 
-		// 1. HTTP 500 from endpoint falls back silently to FTS5 without logging query or body.
+	t.Run("silent_fts5_fallback_on_http_500", func(t *testing.T) {
+		t.Parallel()
+		queryCanary := "SECRET-HTTP-MAIL-QUERY-707"
 		rawBodyCanary := "RAW-EMBED-ERROR-SECRET-808"
+		f, embedHandler := setupFallbackFixture(t, "test-mail-fallback-500", queryCanary, 30*time.Second)
+
 		embedHandler.setError(http.StatusInternalServerError, rawBodyCanary)
 		res500 := searchMailHTTP(t, f, f.aliceCookie, queryCanary)
 		if res500.TotalCount != 1 || len(res500.Items) != 1 || res500.Items[0].Subject != "Audit "+queryCanary {
 			t.Fatalf("HTTP 500 fallback = %+v, want exact FTS5 hit", res500)
-		}
-
-		// 2. Slow endpoint hitting interactive timeout falls back silently to FTS5.
-		unblock := make(chan struct{})
-		t.Cleanup(func() { close(unblock) })
-		embedHandler.setError(http.StatusOK, "")
-		embedHandler.setBlock(unblock)
-		resTimeout := searchMailHTTP(t, f, f.aliceCookie, queryCanary)
-		if resTimeout.TotalCount != 1 || len(resTimeout.Items) != 1 || resTimeout.Items[0].Subject != "Audit "+queryCanary {
-			t.Fatalf("timeout fallback = %+v, want exact FTS5 hit", resTimeout)
 		}
 
 		logs := f.ti.Logs.String()
@@ -490,6 +485,29 @@ func TestMailHybridSearchFallbackAndUnconfiguredParityHTTP(t *testing.T) {
 		}
 		if !strings.Contains(logs, "HTTP 500") {
 			t.Fatalf("expected sanitized HTTP 500 summary in logs, got:\n%s", logs)
+		}
+	})
+
+	t.Run("silent_fts5_fallback_on_timeout", func(t *testing.T) {
+		t.Parallel()
+		queryCanary := "SECRET-HTTP-MAIL-TIMEOUT-QUERY-709"
+		f, embedHandler := setupFallbackFixture(t, "test-mail-fallback-timeout", queryCanary, 80*time.Millisecond)
+
+		unblock := make(chan struct{})
+		t.Cleanup(func() { close(unblock) })
+		embedHandler.setBlock(unblock)
+
+		resTimeout := searchMailHTTP(t, f, f.aliceCookie, queryCanary)
+		if resTimeout.TotalCount != 1 || len(resTimeout.Items) != 1 || resTimeout.Items[0].Subject != "Audit "+queryCanary {
+			t.Fatalf("timeout fallback = %+v, want exact FTS5 hit", resTimeout)
+		}
+
+		logs := f.ti.Logs.String()
+		if strings.Contains(logs, queryCanary) {
+			t.Fatalf("Instance logs leaked canary %q:\n%s", queryCanary, logs)
+		}
+		if !strings.Contains(logs, "timed out") {
+			t.Fatalf("expected sanitized timeout summary in logs, got:\n%s", logs)
 		}
 	})
 
