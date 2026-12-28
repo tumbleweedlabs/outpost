@@ -856,7 +856,17 @@ func TestScheduledMaintenanceOptimizesSQLite(t *testing.T) {
 	for {
 		select {
 		case j := <-updates:
-			if j.Kind == jobs.KindOptimizeDatabase && j.Status == jobs.StatusSucceeded {
+			if j.Kind != jobs.KindOptimizeDatabase {
+				continue
+			}
+			if j.Status == jobs.StatusFailed || (j.LastError != nil && *j.LastError != "") {
+				errText := ""
+				if j.LastError != nil {
+					errText = *j.LastError
+				}
+				t.Fatalf("%s failed unexpectedly (status=%s): %s", jobs.KindOptimizeDatabase, j.Status, errText)
+			}
+			if j.Status == jobs.StatusSucceeded {
 				var statCount int
 				if err := store.Reader().QueryRowContext(ctx,
 					"SELECT COUNT(*) FROM sqlite_stat1 WHERE tbl = 'instance_settings'",

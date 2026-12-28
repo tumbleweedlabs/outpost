@@ -7,7 +7,7 @@ import (
 	"github.com/tumbleweedlabs/outpost/internal/logging"
 )
 
-func TestSummarizeErrorDoesNotMisclassifyPortsContaining401AsAuthFailure(t *testing.T) {
+func TestSummarizeErrorAuthClassification(t *testing.T) {
 	t.Parallel()
 
 	cases := []struct {
@@ -29,10 +29,22 @@ func TestSummarizeErrorDoesNotMisclassifyPortsContaining401AsAuthFailure(t *test
 			wantNotContain: "authentication failed",
 		},
 		{
+			name:           "cipher message authentication failure does not classify as credential error",
+			raw:            "crypto: decryption failed: cipher: message authentication failed",
+			wantContains:   "request failed",
+			wantNotContain: "authentication failed",
+		},
+		{
 			name:           "http 401 status classifies as auth failure",
 			raw:            "embeddings request returned HTTP 401",
 			wantContains:   "authentication failed",
 			wantNotContain: "timed out",
+		},
+		{
+			name:           "status 401 classifies as auth failure",
+			raw:            "upstream status 401",
+			wantContains:   "authentication failed",
+			wantNotContain: "upstream",
 		},
 		{
 			name:           "failed colon 401 classifies as auth failure",
@@ -41,16 +53,10 @@ func TestSummarizeErrorDoesNotMisclassifyPortsContaining401AsAuthFailure(t *test
 			wantNotContain: "example.test",
 		},
 		{
-			name:           "401 unauthorized classifies as auth failure",
-			raw:            "upstream 401 Unauthorized",
-			wantContains:   "authentication failed",
-			wantNotContain: "upstream",
-		},
-		{
 			name:           "endpoint authentication failed classifies as auth failure",
-			raw:            "embeddings: endpoint authentication failed",
+			raw:            "embeddings: endpoint authentication failed: HTTP 403",
 			wantContains:   "authentication failed",
-			wantNotContain: "timed out",
+			wantNotContain: "HTTP 403",
 		},
 	}
 
