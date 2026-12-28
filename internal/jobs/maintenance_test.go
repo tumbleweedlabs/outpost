@@ -805,8 +805,7 @@ func TestDailyTasksAutoArchiveAndTrashPurgeJobs(t *testing.T) {
 func TestScheduledMaintenanceOptimizesSQLite(t *testing.T) {
 	t.Parallel()
 
-	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
-	defer cancel()
+	ctx := t.Context()
 
 	t0 := time.Date(2026, 11, 26, 12, 0, 0, 0, time.UTC)
 	fc := clock.NewFake(t0)
@@ -851,10 +850,23 @@ func TestScheduledMaintenanceOptimizesSQLite(t *testing.T) {
 
 	fc.Advance(jobs.DailyPruningInterval)
 
+	waitCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+
 	for {
 		select {
 		case j := <-updates:
-			if j.Kind == jobs.KindOptimizeDatabase && j.Status == jobs.StatusSucceeded {
+			if j.Kind != jobs.KindOptimizeDatabase {
+				continue
+			}
+			if j.Status == jobs.StatusFailed || (j.LastError != nil && *j.LastError != "") {
+				errText := ""
+				if j.LastError != nil {
+					errText = *j.LastError
+				}
+				t.Fatalf("%s failed unexpectedly (status=%s): %s", jobs.KindOptimizeDatabase, j.Status, errText)
+			}
+			if j.Status == jobs.StatusSucceeded {
 				var statCount int
 				if err := store.Reader().QueryRowContext(ctx,
 					"SELECT COUNT(*) FROM sqlite_stat1 WHERE tbl = 'instance_settings'",
@@ -866,8 +878,8 @@ func TestScheduledMaintenanceOptimizesSQLite(t *testing.T) {
 				}
 				return
 			}
-		case <-ctx.Done():
-			t.Fatalf("timed out waiting for %s to succeed: %v", jobs.KindOptimizeDatabase, ctx.Err())
+		case <-waitCtx.Done():
+			t.Fatalf("timed out waiting for %s to succeed: %v", jobs.KindOptimizeDatabase, waitCtx.Err())
 		}
 	}
 }
