@@ -871,11 +871,36 @@ test.describe('Settings at desktop size', () => {
     // Resetting to browser auto-detect clears calendar_timezone cleanly without
     // re-applying unrelated appearance attributes to <html> (#1498).
     await setAppearanceInPage(page, { surface: 'hybrid', mode: 'dark' });
+    await page.evaluate(() => {
+      const record: string[] = [];
+      const observer = new MutationObserver((entries) => {
+        for (const entry of entries) {
+          if (entry.attributeName) {
+            record.push(`${entry.attributeName}=${document.documentElement.getAttribute(entry.attributeName) ?? ''}`);
+          }
+        }
+      });
+      observer.observe(document.documentElement, {
+        attributes: true,
+        attributeFilter: ['data-surface', 'data-mode', 'data-theme'],
+      });
+      (window as unknown as { __stopAppearanceAudit?: () => string[] }).__stopAppearanceAudit = () => {
+        observer.disconnect();
+        return record;
+      };
+    });
     patch = waitPrefPatch();
     await page.getByTestId('date-time-zone-reset').click();
     await patch;
     await expect(zoneInput).toHaveValue(/Browser auto-detect/);
     await expect(page.getByTestId('date-time-zone-reset')).toHaveCount(0);
+    await expect(page.locator('#date-time-zone [role="status"]')).toHaveText('Saved');
+    const appearanceMutations = await page.evaluate(() => {
+      const stop = (window as unknown as { __stopAppearanceAudit?: () => string[] }).__stopAppearanceAudit;
+      delete (window as unknown as { __stopAppearanceAudit?: () => string[] }).__stopAppearanceAudit;
+      return stop ? stop() : ['missing-audit'];
+    });
+    expect(appearanceMutations, 'unrelated preference PATCH must not rewrite <html> appearance attributes').toEqual([]);
     await expectAppearanceInPage(page, { surface: 'hybrid', mode: 'dark' });
 
     // Renders cleanly without horizontal overflow across all 3 Surface styles and Light/Dark modes.
