@@ -21,15 +21,95 @@ func (p Platform) Valid() bool {
 }
 
 var (
-	// ErrNotFound indicates the requested update or asset does not exist.
+	// ErrNotFound indicates the requested update, asset, fingerprint, or delivery
+	// state record does not exist.
 	ErrNotFound = errors.New("updates: not found")
-	// ErrStaleSequence indicates a publish arrived with a sequence not strictly
+	// ErrStaleSequence indicates a write arrived with a sequence not strictly
 	// greater than the latest accepted sequence for the platform.
-	ErrStaleSequence = errors.New("updates: stale publish sequence")
+	ErrStaleSequence = errors.New("updates: stale sequence")
+	// ErrRegressingBuildNumber indicates a native fingerprint registration
+	// attempted to decrease the platform's recorded build number.
+	ErrRegressingBuildNumber = errors.New("updates: regressing build number")
 	// ErrIdempotencyConflict indicates an Idempotency-Key was reused with a
-	// different publish payload.
+	// different request payload.
 	ErrIdempotencyConflict = errors.New("updates: idempotency key conflict")
 )
+
+// DeliveryKind identifies whether a platform's latest delivery was an OTA
+// bundle or a native binary build.
+type DeliveryKind string
+
+const (
+	DeliveryKindOTA    DeliveryKind = "ota"
+	DeliveryKindNative DeliveryKind = "native"
+)
+
+// Valid reports whether k is a supported delivery kind ("ota" or "native").
+func (k DeliveryKind) Valid() bool {
+	return k == DeliveryKindOTA || k == DeliveryKindNative
+}
+
+// FingerprintRecord tracks the latest uploaded native dogfood binary per platform.
+type FingerprintRecord struct {
+	Platform       Platform  `json:"platform"`
+	Fingerprint    string    `json:"fingerprint"`
+	BuildNumber    int64     `json:"buildNumber"`
+	NativeGitSHA   string    `json:"nativeGitSha"`
+	UploadedAt     time.Time `json:"uploadedAt"`
+	NativeSequence int64     `json:"nativeSequence"`
+}
+
+// PutFingerprintRequest is the validated input to Store.PutFingerprint.
+type PutFingerprintRequest struct {
+	Platform       Platform
+	Fingerprint    string
+	BuildNumber    int64
+	NativeGitSHA   string
+	UploadedAt     *time.Time // nil defaults to store clock
+	RawUploadedAt  string     // client-supplied raw string for idempotency matching
+	NativeSequence int64
+	IdempotencyKey string
+}
+
+// PutFingerprintResult summarizes a committed (or deduplicated) fingerprint registration.
+type PutFingerprintResult struct {
+	Fingerprint   FingerprintRecord
+	DeliveryState DeliveryState
+	Deduplicated  bool
+}
+
+// DeliveryState tracks the latest delivered revision per platform across both
+// OTA publishes and native binary registrations.
+type DeliveryState struct {
+	Platform            Platform     `json:"platform"`
+	LastDeliveredGitSHA string       `json:"lastDeliveredGitSha"`
+	LastDeliveredKind   DeliveryKind `json:"lastDeliveredKind"`
+	DeliverySequence    int64        `json:"deliverySequence"`
+	RuntimeVersion      string       `json:"runtimeVersion,omitempty"`
+	UpdateID            string       `json:"updateId,omitempty"`
+	BuildNumber         int64        `json:"buildNumber,omitempty"`
+	UpdatedAt           time.Time    `json:"updatedAt"`
+}
+
+// PutDeliveryStateRequest is the validated input to Store.PutDeliveryState.
+type PutDeliveryStateRequest struct {
+	Platform            Platform
+	LastDeliveredGitSHA string
+	LastDeliveredKind   DeliveryKind
+	DeliverySequence    int64
+	RuntimeVersion      string
+	UpdateID            string
+	BuildNumber         int64
+	UpdatedAt           *time.Time // nil defaults to store clock
+	RawUpdatedAt        string     // client-supplied raw string for idempotency matching
+	IdempotencyKey      string
+}
+
+// PutDeliveryStateResult summarizes a committed (or deduplicated) delivery-state update.
+type PutDeliveryStateResult struct {
+	DeliveryState DeliveryState
+	Deduplicated  bool
+}
 
 // StoredUpdate is a verified, signed Expo Updates Protocol v1 manifest stored
 // for a specific (platform, runtimeVersion).
@@ -93,8 +173,14 @@ type PublishResult struct {
 type Store interface {
 	GetActiveUpdate(ctx context.Context, platform Platform, runtimeVersion string) (*StoredUpdate, error)
 	GetAsset(ctx context.Context, sha256Hex string) (*StoredAsset, error)
-	// PublishUpdate commits a verified manifest and its staged assets.
-	// PublishAsset.StagedPath and PublishAsset.Open are valid only until
-	// PublishUpdate returns.
+	// PublishUpdate commits a verified manifest, its staged assets, and the
+	// platform's delivery state atomically. PublishAsset.StagedPath and
+	// PublishAsset.Open are valid only until PublishUpdate returns.
 	PublishUpdate(ctx context.Context, req PublishRequest) (*PublishResult, error)
+	GetFingerprints(ctx context.Context) (map[Platform]FingerprintRecord, error)
+	GetFingerprint(ctx context.Context, platform Platform) (*FingerprintRecord, error)
+	PutFingerprint(ctx context.Context, req PutFingerprintRequest) (*PutFingerprintResult, error)
+	GetDeliveryStates(ctx context.Context) (map[Platform]DeliveryState, error)
+	GetDeliveryState(ctx context.Context, platform Platform) (*DeliveryState, error)
+	PutDeliveryState(ctx context.Context, req PutDeliveryStateRequest) (*PutDeliveryStateResult, error)
 }

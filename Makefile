@@ -367,10 +367,11 @@ check-deploy:
 test-check-deploy:
 	scripts/check-deploy.test.sh
 
-# Lints scripts/check-binary and scripts/test-docker.sh, and runs check-binary
-# against a stand-in outpost.
+# Lints scripts/check-binary, scripts/test-docker.sh, and
+# scripts/test-docker-prebuilt.sh, and runs their stand-in contract tests.
 test-check-binary:
 	scripts/check-binary.test.sh
+	scripts/test-docker-prebuilt.test.sh
 
 # The release packaging checks (release.yml, job `packaging`) for this
 # machine's own target: the static binary starts and passes `outpost doctor`,
