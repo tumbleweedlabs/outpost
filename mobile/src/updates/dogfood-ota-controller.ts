@@ -1,4 +1,3 @@
-import Constants from 'expo-constants';
 import * as Updates from 'expo-updates';
 
 import {
@@ -77,6 +76,13 @@ export interface DogfoodOtaController {
   dispose(): void;
   checkForUpdate(options?: CheckForUpdateOptions): Promise<DogfoodOtaCheckOutcome>;
   dismissPendingUpdate(): void;
+  /**
+   * Triggers `Updates.reloadAsync()` for a downloaded pending update.
+   *
+   * Low-level primitive: UI callers (#1565 update banner, #1566 User Settings)
+   * MUST go through the shared guarded reload helper (editor dirty-draft check
+   * plus post-flush AppLock/AuthGate verification) rather than calling this directly.
+   */
   reloadToApplyUpdate(): Promise<boolean>;
 }
 
@@ -85,7 +91,8 @@ export interface DogfoodOtaControllerOptions {
   readonly isDev?: boolean;
   /**
    * Override compile-time dogfood OTA enablement check. Still requires
-   * `!isDev && updates.isEnabled === true` to become active.
+   * `!isDev`, `nativeBuildChannel === 'dogfood'`, and `updates.isEnabled === true`
+   * to become active.
    */
   readonly compileTimeEnabled?: boolean;
   /** Injectable `expo-updates` adapter (defaults to real `expo-updates`). */
@@ -212,15 +219,6 @@ function normalizeErrorMessage(error: unknown): string {
   return 'Update check failed';
 }
 
-function readConfigDogfoodOtaEnabled(): boolean | null {
-  const extra = Constants.expoConfig?.extra as Record<string, unknown> | undefined;
-  const outpostBuild = extra?.outpostBuild as Record<string, unknown> | undefined;
-  if (typeof outpostBuild?.dogfoodOtaEnabled === 'boolean') {
-    return outpostBuild.dogfoodOtaEnabled;
-  }
-  return null;
-}
-
 function resolveEnabled(options: {
   readonly isDev: boolean;
   readonly compileTimeEnabled: boolean | undefined;
@@ -233,19 +231,10 @@ function resolveEnabled(options: {
   if (options.compileTimeEnabled === false) {
     return false;
   }
-  if (!options.updatesEnabled) {
+  if (options.nativeBuildChannel !== 'dogfood') {
     return false;
   }
-  if (options.compileTimeEnabled === true) {
-    return true;
-  }
-  if (options.nativeBuildChannel === 'dogfood') {
-    return true;
-  }
-  if (options.nativeBuildChannel === 'release' || options.nativeBuildChannel === 'development') {
-    return false;
-  }
-  return readConfigDogfoodOtaEnabled() !== false;
+  return options.updatesEnabled;
 }
 
 export function createDogfoodOtaController(
@@ -256,7 +245,8 @@ export function createDogfoodOtaController(
   const provenanceBridge = options.provenanceBridge ?? createNativeOutpostBuildProvenanceBridge();
   const nativeProvenance = provenanceBridge.getNativeBuildProvenance();
 
-  const shouldInspectUpdates = !isDev && options.compileTimeEnabled !== false;
+  const shouldInspectUpdates =
+    !isDev && options.compileTimeEnabled !== false && nativeProvenance.buildChannel === 'dogfood';
   const updates = shouldInspectUpdates ? (options.updates ?? createExpoUpdatesAdapter()) : null;
   const enabled = resolveEnabled({
     isDev,
@@ -361,7 +351,15 @@ export function createDogfoodOtaController(
       }
     }
 
-    const promise = (async (): Promise<DogfoodOtaCheckOutcome> => {
+    let resolveOuter!: (outcome: DogfoodOtaCheckOutcome) => void;
+    const promise = new Promise<DogfoodOtaCheckOutcome>((resolve) => {
+      resolveOuter = resolve;
+    });
+    // Assign inFlightCheck BEFORE emitting the 'checking' snapshot so any
+    // synchronous subscriber re-entry coalesces onto this exact promise.
+    inFlightCheck = promise;
+
+    void (async (): Promise<DogfoodOtaCheckOutcome> => {
       if (!hasPendingUpdate) {
         emitSnapshot({ status: 'checking', lastError: null });
       } else {
@@ -497,13 +495,14 @@ export function createDogfoodOtaController(
             isRollback: snapshot.isRollbackPending,
           }
         : { kind: 'up_to_date' };
-    })().finally(() => {
-      if (inFlightCheck === promise) {
-        inFlightCheck = null;
-      }
-    });
+    })()
+      .finally(() => {
+        if (inFlightCheck === promise) {
+          inFlightCheck = null;
+        }
+      })
+      .then(resolveOuter);
 
-    inFlightCheck = promise;
     return promise;
   }
 
@@ -526,8 +525,12 @@ export function createDogfoodOtaController(
     try {
       emitSnapshot({ lastError: null });
       await updates.reloadAsync();
+      // Keep `isReloading` latched on resolution: per expo-updates docs,
+      // `reloadAsync()` resolves immediately before the native JS runtime
+      // relaunches on the main thread, so a second tap must not double-reload.
       return true;
     } catch (error) {
+      isReloading = false;
       if (!disposed) {
         emitSnapshot({
           status: 'ready',
@@ -535,8 +538,6 @@ export function createDogfoodOtaController(
         });
       }
       return false;
-    } finally {
-      isReloading = false;
     }
   }
 

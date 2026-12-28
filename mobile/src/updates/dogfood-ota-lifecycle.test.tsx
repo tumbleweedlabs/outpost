@@ -239,4 +239,47 @@ describe('RootProviders dogfood OTA lifecycle wiring', () => {
 
     await view.unmount();
   });
+
+  it('stays strictly inert in store-release mode (isDev: false) against disabled global expo-updates mock', async () => {
+    const foreground = createFakeForegroundSource('foreground');
+    const view = await render(
+      <SafeAreaProvider initialMetrics={INITIAL_METRICS}>
+        <RootProviders
+          foregroundLifecycleSource={foreground.source}
+          liveRuntime={{
+            ...createLiveRuntimeStorage(),
+            authBridge: createMemoryAuthStoreBridge(),
+            enableNetworkListener: false,
+            enableBackgroundMailTask: false,
+            enablePushManager: false,
+            enableBadgeSync: false,
+            dogfoodOtaOptions: {
+              isDev: false,
+              provenanceBridge: createMemoryOutpostBuildProvenanceBridge({
+                nativeGitSha: 'aaaaaaa1111111aaaaaaa1111111aaaaaaa11111',
+                buildChannel: 'release',
+              }),
+            },
+          }}
+        >
+          <OtaStatusProbe />
+        </RootProviders>
+      </SafeAreaProvider>,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId('ota-probe').props.children).toBe('off:idle:none');
+    });
+
+    await act(async () => {
+      foreground.emit('background');
+      foreground.emit('foreground');
+    });
+
+    expect(Updates.checkForUpdateAsync).not.toHaveBeenCalled();
+    expect(Updates.fetchUpdateAsync).not.toHaveBeenCalled();
+    expect(Updates.reloadAsync).not.toHaveBeenCalled();
+
+    await view.unmount();
+  });
 });

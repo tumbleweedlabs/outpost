@@ -7,6 +7,14 @@ import {
   type DogfoodOtaUpdatesAdapter,
 } from './dogfood-ota-controller';
 
+function flushMicrotasks(): Promise<void> {
+  return Promise.resolve()
+    .then(() => undefined)
+    .then(() => undefined)
+    .then(() => undefined)
+    .then(() => undefined);
+}
+
 function createFakeForegroundSource(initial: ForegroundAppState = 'foreground') {
   let state: ForegroundAppState = initial;
   const listeners = new Set<ForegroundLifecycleListener>();
@@ -127,18 +135,25 @@ describe('createDogfoodOtaController', () => {
         buildChannel: 'dogfood' as const,
       },
       {
-        label: 'native buildChannel is release',
+        label: 'native buildChannel is release (even with compileTimeEnabled: true)',
         isDev: false,
-        compileTimeEnabled: undefined,
+        compileTimeEnabled: true,
         updatesEnabled: true,
         buildChannel: 'release' as const,
       },
       {
-        label: 'native buildChannel is development',
+        label: 'native buildChannel is development (even with compileTimeEnabled: true)',
         isDev: false,
-        compileTimeEnabled: undefined,
+        compileTimeEnabled: true,
         updatesEnabled: true,
         buildChannel: 'development' as const,
+      },
+      {
+        label: 'native buildChannel is null (fails closed even with compileTimeEnabled: true)',
+        isDev: false,
+        compileTimeEnabled: true,
+        updatesEnabled: true,
+        buildChannel: null,
       },
     ])(
       'makes zero expo-updates calls when $label',
@@ -373,8 +388,7 @@ describe('createDogfoodOtaController', () => {
 
       controller.start();
       controller.start();
-      await Promise.resolve();
-      await Promise.resolve();
+      await flushMicrotasks();
 
       expect(foreground.getListenerCount()).toBe(1);
       expect(updates.checkForUpdateAsync).toHaveBeenCalledTimes(1);
@@ -402,13 +416,12 @@ describe('createDogfoodOtaController', () => {
       });
 
       controller.start();
-      await Promise.resolve();
+      await flushMicrotasks();
       expect(updates.checkForUpdateAsync).not.toHaveBeenCalled();
 
       currentMs = 25_000;
       foreground.emit('foreground');
-      await Promise.resolve();
-      await Promise.resolve();
+      await flushMicrotasks();
 
       expect(updates.checkForUpdateAsync).toHaveBeenCalledTimes(1);
       expect(controller.getSnapshot().lastCheckedAtMs).toBe(25_000);
@@ -433,15 +446,14 @@ describe('createDogfoodOtaController', () => {
       });
 
       controller.start();
-      await Promise.resolve();
-      await Promise.resolve();
+      await flushMicrotasks();
       expect(updates.checkForUpdateAsync).toHaveBeenCalledTimes(1);
 
       // Resume within cooldown (299_999ms later) -> throttled
       currentMs = 399_999;
       foreground.emit('background');
       foreground.emit('foreground');
-      await Promise.resolve();
+      await flushMicrotasks();
       expect(updates.checkForUpdateAsync).toHaveBeenCalledTimes(1);
 
       // Explicit non-forced check within cooldown returns throttled outcome
@@ -452,14 +464,13 @@ describe('createDogfoodOtaController', () => {
       // Duplicate 'foreground' emission after cooldown without background -> ignored
       currentMs = 400_000;
       foreground.emit('foreground');
-      await Promise.resolve();
+      await flushMicrotasks();
       expect(updates.checkForUpdateAsync).toHaveBeenCalledTimes(1);
 
       // Real background -> foreground at cooldown boundary -> runs check
       foreground.emit('background');
       foreground.emit('foreground');
-      await Promise.resolve();
-      await Promise.resolve();
+      await flushMicrotasks();
       expect(updates.checkForUpdateAsync).toHaveBeenCalledTimes(2);
       expect(controller.getSnapshot().lastCheckedAtMs).toBe(400_000);
 
@@ -474,8 +485,7 @@ describe('createDogfoodOtaController', () => {
       currentMs = 50_000;
       foreground.emit('background');
       foreground.emit('foreground');
-      await Promise.resolve();
-      await Promise.resolve();
+      await flushMicrotasks();
       expect(updates.checkForUpdateAsync).toHaveBeenCalledTimes(4);
       expect(controller.getSnapshot().lastCheckedAtMs).toBe(50_000);
 
@@ -567,8 +577,7 @@ describe('createDogfoodOtaController', () => {
         isRollBackToEmbedded: false,
         reason: undefined,
       });
-      await Promise.resolve();
-      await Promise.resolve();
+      await flushMicrotasks();
 
       expect(controller.getSnapshot().status).toBe('downloading');
       expect(updates.fetchUpdateAsync).toHaveBeenCalledTimes(1);
@@ -603,9 +612,61 @@ describe('createDogfoodOtaController', () => {
         lastError: null,
       });
 
-      // Reload applies the ready update
+      // Reload applies the ready update once; subsequent taps are ignored while native reload is pending
       await expect(controller.reloadToApplyUpdate()).resolves.toBe(true);
+      await expect(controller.reloadToApplyUpdate()).resolves.toBe(false);
       expect(updates.reloadAsync).toHaveBeenCalledTimes(1);
+
+      controller.dispose();
+    });
+
+    it('coalesces synchronous subscriber re-entry into the same in-flight check', async () => {
+      let resolveCheck!: (value: Updates.UpdateCheckResult) => void;
+      const updates = createFakeUpdatesAdapter({
+        isEnabled: true,
+        checkForUpdateAsync: jest.fn(
+          () =>
+            new Promise<Updates.UpdateCheckResult>((resolve) => {
+              resolveCheck = resolve;
+            }),
+        ),
+      });
+
+      const controller = createDogfoodOtaController({
+        isDev: false,
+        updates,
+        provenanceBridge: createMemoryOutpostBuildProvenanceBridge({
+          nativeGitSha: 'aaaaaaa1111111aaaaaaa1111111aaaaaaa11111',
+          buildChannel: 'dogfood',
+        }),
+        now: () => 5_000,
+      });
+
+      let reentrantPromise: ReturnType<typeof controller.checkForUpdate> | null = null;
+      controller.subscribe(() => {
+        if (!reentrantPromise && controller.getSnapshot().status === 'checking') {
+          reentrantPromise = controller.checkForUpdate();
+        }
+      });
+
+      const outerPromise = controller.checkForUpdate();
+      expect(reentrantPromise).not.toBeNull();
+      expect(updates.checkForUpdateAsync).toHaveBeenCalledTimes(1);
+
+      resolveCheck({
+        isAvailable: false,
+        manifest: undefined,
+        isRollBackToEmbedded: false,
+        reason: Updates.UpdateCheckResultNotAvailableReason.NO_UPDATE_AVAILABLE_ON_SERVER,
+      });
+
+      const [outerOutcome, reentrantOutcome] = await Promise.all([
+        outerPromise,
+        reentrantPromise!,
+      ]);
+      expect(outerOutcome).toEqual({ kind: 'up_to_date' });
+      expect(reentrantOutcome).toEqual({ kind: 'up_to_date' });
+      expect(updates.checkForUpdateAsync).toHaveBeenCalledTimes(1);
 
       controller.dispose();
     });
