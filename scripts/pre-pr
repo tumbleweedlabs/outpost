@@ -268,6 +268,10 @@ while IFS= read -r file; do
             internal/testutil/* | cmd/outpost/*)
             expand_full_server_plumbing
             ;;
+        drive/ci/Dockerfile)
+            drive_selected=1
+            contract_scripts_selected=1
+            ;;
         drive/*)
             drive_selected=1
             ;;
@@ -490,7 +494,8 @@ while IFS= read -r file; do
             oasdiff_selected=1
             ;;
         scripts/build-release* | scripts/check-binary* | \
-            scripts/check-deploy* | scripts/check-vulns* | scripts/docs-screenshots | \
+            scripts/check-deploy* | scripts/check-drive-packaging-pins* | \
+            scripts/check-vulns* | scripts/docs-screenshots | \
             scripts/ghcr-manifest* | scripts/interop/* | scripts/pre-mobile-release | \
             scripts/refresh-ci-weights* | scripts/report-perf-drift* | \
             scripts/restore-perf-history* | scripts/run-mobile-e2e* | \

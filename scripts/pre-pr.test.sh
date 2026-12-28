@@ -1673,6 +1673,19 @@ test_verified_docs_and_dynamic_scripts_coverage() {
         git clean -fdq
     done
 
+    # 2b. drive/ci/Dockerfile -> drive checks + ci-contract-scripts (check-drive-packaging-pins).
+    mkdir -p drive/ci
+    printf 'FROM debian:trixie\n' >drive/ci/Dockerfile
+    out=$("$script" --list main 2>&1)
+    assert_contains "$(plan_line "$out" "vet")" "(skip: no Go changes)"
+    assert_contains "$(plan_line "$out" "scripts")" "make ci-contract-scripts"
+    assert_contains "$(plan_line "$out" "web")" "(skip: no web changes)"
+    assert_contains "$(plan_line "$out" "artifacts")" "(skip: no build/artifact contract changes)"
+    assert_contains "$(plan_line "$out" "oasdiff")" "(skip: no API/OpenAPI changes)"
+    assert_contains "$(plan_line "$out" "drive")" "make ci-drive-checks"
+    assert_not_contains "$out" "WARNING:"
+    git clean -fdq
+
     # 3. docs/development.md -> ci-contract-scripts only.
     printf '# Development\n' >docs/development.md
     out=$("$script" --list main 2>&1)
@@ -1749,11 +1762,13 @@ test_verified_docs_and_dynamic_scripts_coverage() {
     done < <(git -C "$root" ls-files -- scripts/ | LC_ALL=C sort)
     ((discovered >= 20)) || fail "expected to discover >= 20 tracked files under scripts/, got $discovered"
 
-    # 8. Representative standalone scripts (including newly added scripts/refresh-ci-weights)
-    #    run ci-contract-scripts without warning and skip unrelated heavy checks.
+    # 8. Representative standalone scripts (including newly added scripts/refresh-ci-weights
+    #    and scripts/check-drive-packaging-pins) run ci-contract-scripts without warning
+    #    and skip unrelated heavy checks.
     local standalone_script
     for standalone_script in \
         scripts/build-release \
+        scripts/check-drive-packaging-pins \
         scripts/refresh-ci-weights \
         scripts/refresh-ci-weights.test.sh \
         scripts/interop/setup \
