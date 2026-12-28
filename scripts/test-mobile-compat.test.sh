@@ -2016,7 +2016,20 @@ report_block = m_report.group(0)
 m_needs = re.search(r"^\s*needs:\s*\[([^\]]+)\]\s*$", report_block, re.MULTILINE)
 assert m_needs, "report-flakes: missing needs list"
 report_needs = [x.strip() for x in m_needs.group(1).split(",") if x.strip()]
-for req in ("setup", "build-binaries", "go-app", "go-drive", "go-rest", "e2e", "mobile-checks", "drive-checks", "drive-macos-checks"):
+for req in (
+    "setup",
+    "build-binaries",
+    "go-app",
+    "go-drive",
+    "go-rest",
+    "e2e",
+    "mobile-checks",
+    "mobile-native-ios",
+    "mobile-native-android",
+    "drive-checks",
+    "drive-trixie-packaging",
+    "drive-macos-checks",
+):
     assert req in report_needs, f"report-flakes needs missing {req}"
 
 for env_key, (job_id, out_prefix, want_count) in expected_counts.items():
@@ -2161,7 +2174,10 @@ EOF
     for i in 1 2 3; do write_ok_status "$art1/flake-go-rest-$i" "go-rest" "$i/4" "go"; done
     for i in 1 2 3 4 5 6 7 8 9; do write_ok_status "$art1/flake-e2e-$i" "e2e" "$i/10" "playwright"; done
     write_ok_status "$art1/flake-mobile-checks" "mobile-checks" "1/1" "infra"
+    write_ok_status "$art1/flake-mobile-native-ios" "mobile-native-ios" "1/1" "infra"
+    write_ok_status "$art1/flake-mobile-native-android" "mobile-native-android" "1/1" "infra"
     write_ok_status "$art1/flake-drive-checks" "drive-checks" "1/1" "infra"
+    write_ok_status "$art1/flake-drive-trixie-packaging" "drive-trixie-packaging" "1/1" "infra"
     write_ok_status "$art1/flake-drive-macos-checks" "drive-macos-checks" "1/1" "infra"
 
     local out1 status1=0
@@ -2186,7 +2202,10 @@ EOF
             GO_REST_RESULT="success" \
             E2E_RESULT="success" \
             MOBILE_CHECKS_RESULT="success" \
+            MOBILE_NATIVE_IOS_RESULT="success" \
+            MOBILE_NATIVE_ANDROID_RESULT="success" \
             DRIVE_CHECKS_RESULT="success" \
+            DRIVE_TRIXIE_PACKAGING_RESULT="success" \
             DRIVE_MACOS_CHECKS_RESULT="success" \
             GO_APP_SHARDS="4" \
             GO_DRIVE_SHARDS="2" \
@@ -2216,7 +2235,10 @@ EOF
     for i in 1 2 3 4; do write_ok_status "$art2/flake-go-rest-$i" "go-rest" "$i/4" "go"; done
     for i in 1 2 3 4 5; do write_ok_status "$art2/flake-e2e-$i" "e2e" "$i/6" "playwright"; done
     write_ok_status "$art2/flake-mobile-checks" "mobile-checks" "1/1" "infra"
+    write_ok_status "$art2/flake-mobile-native-ios" "mobile-native-ios" "1/1" "infra"
+    write_ok_status "$art2/flake-mobile-native-android" "mobile-native-android" "1/1" "infra"
     write_ok_status "$art2/flake-drive-checks" "drive-checks" "1/1" "infra"
+    write_ok_status "$art2/flake-drive-trixie-packaging" "drive-trixie-packaging" "1/1" "infra"
     write_ok_status "$art2/flake-drive-macos-checks" "drive-macos-checks" "1/1" "infra"
 
     local out2 status2=0
@@ -2241,7 +2263,10 @@ EOF
             GO_REST_RESULT="success" \
             E2E_RESULT="success" \
             MOBILE_CHECKS_RESULT="success" \
+            MOBILE_NATIVE_IOS_RESULT="success" \
+            MOBILE_NATIVE_ANDROID_RESULT="success" \
             DRIVE_CHECKS_RESULT="success" \
+            DRIVE_TRIXIE_PACKAGING_RESULT="success" \
             DRIVE_MACOS_CHECKS_RESULT="success" \
             GO_APP_SHARDS="4" \
             GO_DRIVE_SHARDS="2" \
@@ -2258,7 +2283,10 @@ EOF
     local art3="$scratch/nightly-art-setup-fail"
     mkdir -p "$art3"
     write_ok_status "$art3/flake-mobile-checks" "mobile-checks" "1/1" "infra"
+    write_ok_status "$art3/flake-mobile-native-ios" "mobile-native-ios" "1/1" "infra"
+    write_ok_status "$art3/flake-mobile-native-android" "mobile-native-android" "1/1" "infra"
     write_ok_status "$art3/flake-drive-checks" "drive-checks" "1/1" "infra"
+    write_ok_status "$art3/flake-drive-trixie-packaging" "drive-trixie-packaging" "1/1" "infra"
     write_ok_status "$art3/flake-drive-macos-checks" "drive-macos-checks" "1/1" "infra"
 
     local out3 status3=0
@@ -2283,7 +2311,10 @@ EOF
             GO_REST_RESULT="skipped" \
             E2E_RESULT="skipped" \
             MOBILE_CHECKS_RESULT="success" \
+            MOBILE_NATIVE_IOS_RESULT="success" \
+            MOBILE_NATIVE_ANDROID_RESULT="success" \
             DRIVE_CHECKS_RESULT="success" \
+            DRIVE_TRIXIE_PACKAGING_RESULT="success" \
             DRIVE_MACOS_CHECKS_RESULT="success" \
             GO_APP_SHARDS="" \
             GO_DRIVE_SHARDS="" \
@@ -2301,7 +2332,10 @@ EOF
     local art4="$scratch/nightly-art-fallback"
     mkdir -p "$art4"
     write_ok_status "$art4/flake-mobile-checks" "mobile-checks" "1/1" "infra"
+    write_ok_status "$art4/flake-mobile-native-ios" "mobile-native-ios" "1/1" "infra"
+    write_ok_status "$art4/flake-mobile-native-android" "mobile-native-android" "1/1" "infra"
     write_ok_status "$art4/flake-drive-checks" "drive-checks" "1/1" "infra"
+    write_ok_status "$art4/flake-drive-trixie-packaging" "drive-trixie-packaging" "1/1" "infra"
     write_ok_status "$art4/flake-drive-macos-checks" "drive-macos-checks" "1/1" "infra"
 
     local out4 status4=0
@@ -2326,7 +2360,10 @@ EOF
             GO_REST_RESULT="skipped" \
             E2E_RESULT="skipped" \
             MOBILE_CHECKS_RESULT="success" \
+            MOBILE_NATIVE_IOS_RESULT="success" \
+            MOBILE_NATIVE_ANDROID_RESULT="success" \
             DRIVE_CHECKS_RESULT="success" \
+            DRIVE_TRIXIE_PACKAGING_RESULT="success" \
             DRIVE_MACOS_CHECKS_RESULT="success" \
             GO_APP_SHARDS="" \
             GO_DRIVE_SHARDS="" \
@@ -2345,7 +2382,10 @@ EOF
     for i in 1 2 3 4; do write_ok_status "$art5/flake-go-app-$i" "go-app" "$i/4" "go"; done
     for i in 1 2; do write_ok_status "$art5/flake-go-drive-$i" "go-drive" "$i/2" "go"; done
     for i in 1 2 3 4; do write_ok_status "$art5/flake-go-rest-$i" "go-rest" "$i/4" "go"; done
+    write_ok_status "$art5/flake-mobile-native-ios" "mobile-native-ios" "1/1" "infra"
+    write_ok_status "$art5/flake-mobile-native-android" "mobile-native-android" "1/1" "infra"
     write_ok_status "$art5/flake-drive-checks" "drive-checks" "1/1" "infra"
+    write_ok_status "$art5/flake-drive-trixie-packaging" "drive-trixie-packaging" "1/1" "infra"
     write_ok_status "$art5/flake-drive-macos-checks" "drive-macos-checks" "1/1" "infra"
 
     local out5 status5=0
@@ -2370,7 +2410,10 @@ EOF
             GO_REST_RESULT="success" \
             E2E_RESULT="skipped" \
             MOBILE_CHECKS_RESULT="skipped" \
+            MOBILE_NATIVE_IOS_RESULT="success" \
+            MOBILE_NATIVE_ANDROID_RESULT="success" \
             DRIVE_CHECKS_RESULT="success" \
+            DRIVE_TRIXIE_PACKAGING_RESULT="success" \
             DRIVE_MACOS_CHECKS_RESULT="success" \
             GO_APP_SHARDS="4" \
             GO_DRIVE_SHARDS="2" \
@@ -2900,6 +2943,282 @@ EOF
     done
 }
 
+test_nightly_platform_parity_drive_trixie_and_mobile_native() {
+    local nightly_wf="$root/.github/workflows/nightly-flake.yml"
+    [[ -f $nightly_wf ]] || fail "missing $nightly_wf"
+
+    local drive_job trixie_job ios_job android_job report_job
+    drive_job=$(extract_job_block "$nightly_wf" "drive-checks")
+    trixie_job=$(extract_job_block "$nightly_wf" "drive-trixie-packaging")
+    ios_job=$(extract_job_block "$nightly_wf" "mobile-native-ios")
+    android_job=$(extract_job_block "$nightly_wf" "mobile-native-android")
+    report_job=$(extract_job_block "$nightly_wf" "report-flakes")
+
+    [[ -n $drive_job ]] || fail "nightly-flake.yml must define drive-checks"
+    [[ -n $trixie_job ]] || { fail "nightly-flake.yml must define drive-trixie-packaging"; return; }
+    [[ -n $ios_job ]] || { fail "nightly-flake.yml must define mobile-native-ios"; return; }
+    [[ -n $android_job ]] || { fail "nightly-flake.yml must define mobile-native-android"; return; }
+    [[ -n $report_job ]] || fail "nightly-flake.yml must define report-flakes"
+
+    # 1. Nightly drive-checks inherits expanded dual-Cargo-workspace Rust cache,
+    #    native packaging host-install pins, fail-fast Docker fallback + glibc
+    #    ceiling, and self-contained single Go binary setup (zero dependency on build-binaries).
+    assert_not_contains "$drive_job" "build-binaries"
+    assert_contains "$drive_job" "drive -> target"
+    assert_contains "$drive_job" "drive/tray/src-tauri -> target"
+    assert_contains "$drive_job" "CGO_ENABLED=0 go build -o \"\${bin_dir}/outpost\" ./cmd/outpost"
+    assert_contains "$drive_job" "CGO_ENABLED=0 go build -o \"\${bin_dir}/outpost-fakes3\" ./cmd/outpost-fakes3"
+    assert_contains "$drive_job" "OUTPOST_BIN=\${bin_dir}/outpost"
+    assert_contains "$drive_job" "OUTPOST_FAKES3_BIN=\${bin_dir}/outpost-fakes3"
+    assert_contains "$drive_job" "rpm"
+    assert_contains "$drive_job" "squashfs-tools"
+    assert_contains "$drive_job" "desktop-file-utils"
+    assert_contains "$drive_job" "shellcheck"
+    assert_contains "$drive_job" "libkf6coreaddons-dev"
+    assert_contains "$drive_job" "libkf6kio-dev"
+    assert_contains "$drive_job" "libkf6widgetsaddons-dev"
+    assert_not_contains "$drive_job" "apt-cache show"
+    assert_contains "$drive_job" "sha256sum -c -"
+    assert_contains "$drive_job" "/usr/local/share/outpost-drive-ci/"
+    assert_contains "$drive_job" 'OUTPOST_DRIVE_NO_DOCKER_FALLBACK: "1"'
+    assert_contains "$drive_job" 'OUTPOST_DRIVE_MAX_GLIBC: "2.41"'
+    assert_contains "$drive_job" "name: flake-drive-checks"
+
+    # 2. Scheduled Debian trixie container packaging parity job runs off the PR
+    #    critical path without OUTPOST_DRIVE_NO_DOCKER_FALLBACK or build-binaries.
+    assert_contains "$trixie_job" "runs-on: ubuntu-latest"
+    assert_not_contains "$trixie_job" "build-binaries"
+    assert_not_contains "$trixie_job" "OUTPOST_DRIVE_NO_DOCKER_FALLBACK"
+    assert_contains "$trixie_job" "drive/ci/linux-test-env.sh --no-fuse -- drive/ci/10-packaging.sh"
+    assert_contains "$trixie_job" "name: flake-drive-trixie-packaging"
+
+    # 3. Unconditional mobile-native-ios (macOS SwiftPM) and mobile-native-android
+    #    (Linux Expo prebuild + manifest check + Gradle JVM unit tests).
+    assert_contains "$ios_job" "runs-on: macos-26"
+    assert_contains "$ios_job" "swift test --package-path mobile/modules/outpost-auth-store/ios"
+    assert_contains "$ios_job" "swift test --package-path mobile/modules/outpost-push/ios"
+    assert_contains "$ios_job" "swift test --package-path mobile/modules/outpost-tus/ios"
+    assert_contains "$ios_job" "swift test --package-path mobile/modules/outpost-share/ios"
+    assert_contains "$ios_job" "swift test --package-path mobile/modules/outpost-file-provider/ios"
+    assert_contains "$ios_job" "swift test --package-path mobile/modules/outpost-background-refresh/ios"
+    assert_not_contains "$ios_job" "gradlew"
+    assert_contains "$ios_job" "name: flake-mobile-native-ios"
+
+    assert_contains "$android_job" "runs-on: ubuntu-latest"
+    assert_contains "$android_job" "actions/setup-node@v6"
+    assert_contains "$android_job" "node-version-file: .node-version"
+    assert_contains "$android_job" "actions/setup-java@v5"
+    assert_contains "$android_job" "npm --prefix mobile ci"
+    assert_contains "$android_job" "APP_VARIANT: production"
+    assert_contains "$android_job" "npx expo prebuild --platform android --clean"
+    assert_contains "$android_job" "node mobile/scripts/check-prebuilt-manifest.mjs --platform android --variant production"
+    assert_contains "$android_job" "./gradlew --no-daemon :outpost-auth-store:testDebugUnitTest :outpost-push:testDebugUnitTest :outpost-tus:testDebugUnitTest :outpost-share:testDebugUnitTest :outpost-documents-provider:testDebugUnitTest :outpost-background-refresh:testDebugUnitTest"
+    assert_not_contains "$android_job" "swift test"
+    assert_contains "$android_job" "name: flake-mobile-native-android"
+
+    # 4. Verify unconditional job headers (no job-level if: gating) and complete
+    #    bidirectional registration of every nightly job in report-flakes.
+    python3 -I - "$nightly_wf" <<'PY' || fail "nightly-flake.yml report-flakes registration completeness check failed"
+import re
+import sys
+
+wf_text = open(sys.argv[1], encoding="utf-8").read()
+m_jobs = re.search(r"^jobs:\n", wf_text, re.MULTILINE)
+assert m_jobs, "missing jobs: section"
+body = wf_text[m_jobs.end():]
+
+jobs = {}
+cur = None
+buf = []
+for line in body.splitlines():
+    if re.match(r"^[A-Za-z0-9_-]+:", line):
+        break
+    m = re.match(r"^  ([A-Za-z0-9_-]+):\s*$", line)
+    if m:
+        if cur is not None:
+            jobs[cur] = "\n".join(buf)
+        cur = m.group(1)
+        buf = []
+    elif cur is not None:
+        buf.append(line)
+if cur is not None:
+    jobs[cur] = "\n".join(buf)
+
+for job_id in ("drive-checks", "drive-trixie-packaging", "mobile-native-ios", "mobile-native-android"):
+    assert job_id in jobs, f"missing job {job_id}"
+    header = jobs[job_id].split("\n    steps:", 1)[0]
+    assert not re.search(r"^\s+if:", header, re.MULTILINE), (
+        f"{job_id} must run unconditionally in nightly-flake.yml (unexpected job-level if:)"
+    )
+    assert not re.search(r"^\s+needs:", header, re.MULTILINE), (
+        f"{job_id} must have zero dependency on setup/build-binaries (unexpected needs:)"
+    )
+
+report_block = jobs["report-flakes"]
+m_needs = re.search(r"^\s*needs:\s*\[([^\]]+)\]\s*$", report_block, re.MULTILINE)
+assert m_needs, "report-flakes missing needs:"
+report_needs = [x.strip() for x in m_needs.group(1).split(",") if x.strip()]
+
+all_non_reporter_jobs = [j for j in jobs if j != "report-flakes"]
+assert set(report_needs) == set(all_non_reporter_jobs), (
+    f"report-flakes needs mismatch:\n  needs: {sorted(report_needs)}\n  jobs:  {sorted(all_non_reporter_jobs)}"
+)
+
+for job_id in all_non_reporter_jobs:
+    env_var = job_id.upper().replace("-", "_") + "_RESULT"
+    assert f"{env_var}: ${{{{ needs.{job_id}.result }}}}" in report_block, (
+        f"report-flakes missing {env_var}: ${{{{ needs.{job_id}.result }}}}"
+    )
+    assert f'--job-result "{job_id}=${{{env_var}}}"' in report_block, (
+        f'report-flakes missing --job-result "{job_id}=${{{env_var}}}"'
+    )
+
+for suite in (
+    "drive-checks",
+    "drive-trixie-packaging",
+    "drive-macos-checks",
+    "mobile-native-ios",
+    "mobile-native-android",
+):
+    assert f'--expect-shards "{suite}=1"' in report_block, (
+        f'report-flakes missing --expect-shards "{suite}=1"'
+    )
+PY
+
+    # 5. Execute the extracted Write shard status scripts for every new/updated
+    #    nightly platform parity job to verify both success and setup-failure JSON.
+    local job_id block_text block_file status_script status_dir
+    for job_id in drive-checks drive-trixie-packaging mobile-native-ios mobile-native-android; do
+        block_text=$(extract_job_block "$nightly_wf" "$job_id")
+        block_file="$scratch/nightly-parity-${job_id}.yml"
+        status_script="$scratch/nightly-parity-${job_id}-status.sh"
+        printf '%s\n' "$block_text" >"$block_file"
+        extract_step_run_script "$block_file" "Write shard status" >"$status_script"
+        [[ -s $status_script ]] || fail "$job_id: failed to extract Write shard status script"
+
+        status_dir="$scratch/nightly-parity-${job_id}-ok"
+        ARTIFACT_DIR="$status_dir" JOB_STATUS="success" TEST_OUTCOME="success" TEST_EXIT_CODE="0" \
+            bash -euo pipefail "$status_script"
+        python3 -I - "$status_dir/status.json" "$job_id" <<'PY' || fail "$job_id success status.json invalid"
+import json, sys
+data = json.load(open(sys.argv[1], encoding="utf-8"))
+suite = sys.argv[2]
+assert data["suite"] == suite, data
+assert data["shard"] == "1/1", data
+assert data["status"] == "success", data
+assert data["exit_code"] == 0, data
+assert data["log"] == f"{suite}.log", data
+assert data["kind"] == "infra", data
+PY
+
+        status_dir="$scratch/nightly-parity-${job_id}-setup-fail"
+        ARTIFACT_DIR="$status_dir" JOB_STATUS="failure" TEST_OUTCOME="skipped" TEST_EXIT_CODE="" \
+            bash -euo pipefail "$status_script"
+        python3 -I - "$status_dir/status.json" "$job_id" <<'PY' || fail "$job_id setup-failure status.json invalid"
+import json, sys
+data = json.load(open(sys.argv[1], encoding="utf-8"))
+suite = sys.argv[2]
+assert data["suite"] == suite, data
+assert data["shard"] == "1/1", data
+assert data["status"] == "failure", data
+assert data["exit_code"] is None, data
+assert data["kind"] == "infra", data
+PY
+    done
+
+    # 6. Execute the real extracted Report nightly flakes script to confirm
+    #    missing/failing artifacts for drive-trixie-packaging, mobile-native-ios,
+    #    and mobile-native-android are reported cleanly and never dropped.
+    local report_script="$scratch/nightly-parity-report.sh"
+    extract_step_run_script "$nightly_wf" "Report nightly flakes" >"$report_script"
+    [[ -s $report_script ]] || fail "failed to extract Report nightly flakes script"
+
+    local mock_bin="$scratch/nightly-parity-gh-bin"
+    mkdir -p "$mock_bin"
+    cat >"$mock_bin/gh" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+if [[ ${1:-} == issue && ${2:-} == list ]]; then
+    printf '[]\n'
+    exit 0
+fi
+printf 'unexpected gh call in nightly parity report-flakes dry-run: %s\n' "$*" >&2
+exit 1
+EOF
+    chmod +x "$mock_bin/gh"
+
+    local art="$scratch/nightly-parity-art"
+    mkdir -p "$art"
+    local i
+    for i in 1 2 3 4; do
+        mkdir -p "$art/flake-go-app-$i"
+        printf '{"suite":"go-app","shard":"%s/4","status":"success","exit_code":0,"kind":"go"}\n' "$i" >"$art/flake-go-app-$i/status.json"
+    done
+    for i in 1 2; do
+        mkdir -p "$art/flake-go-drive-$i"
+        printf '{"suite":"go-drive","shard":"%s/2","status":"success","exit_code":0,"kind":"go"}\n' "$i" >"$art/flake-go-drive-$i/status.json"
+    done
+    for i in 1 2 3 4; do
+        mkdir -p "$art/flake-go-rest-$i"
+        printf '{"suite":"go-rest","shard":"%s/4","status":"success","exit_code":0,"kind":"go"}\n' "$i" >"$art/flake-go-rest-$i/status.json"
+    done
+    for i in 1 2 3 4 5 6 7 8 9 10; do
+        mkdir -p "$art/flake-e2e-$i"
+        printf '{"suite":"e2e","shard":"%s/10","status":"success","exit_code":0,"kind":"playwright"}\n' "$i" >"$art/flake-e2e-$i/status.json"
+    done
+    for suite in mobile-checks drive-checks drive-macos-checks; do
+        mkdir -p "$art/flake-${suite}"
+        printf '{"suite":"%s","shard":"1/1","status":"success","exit_code":0,"kind":"infra"}\n' "$suite" >"$art/flake-${suite}/status.json"
+    done
+    # Simulate: drive-trixie-packaging failed with status.json, mobile-native-ios
+    # crashed before uploading artifact, mobile-native-android failed with status.json.
+    mkdir -p "$art/flake-drive-trixie-packaging" "$art/flake-mobile-native-android"
+    printf '{"suite":"drive-trixie-packaging","shard":"1/1","status":"failure","exit_code":1,"log":"drive-trixie-packaging.log","kind":"infra"}\n' \
+        >"$art/flake-drive-trixie-packaging/status.json"
+    printf 'packaging error in trixie container\n' >"$art/flake-drive-trixie-packaging/drive-trixie-packaging.log"
+    printf '{"suite":"mobile-native-android","shard":"1/1","status":"failure","exit_code":1,"log":"mobile-native-android.log","kind":"infra"}\n' \
+        >"$art/flake-mobile-native-android/status.json"
+    printf 'gradle unit test failed\n' >"$art/flake-mobile-native-android/mobile-native-android.log"
+
+    local out status=0
+    out=$(
+        cd "$root" &&
+        PATH="$mock_bin:$PATH" \
+        env -u GITHUB_REPOSITORY -u GITHUB_RUN_ID -u GITHUB_SHA -u GITHUB_SERVER_URL -u GH_TOKEN -u GITHUB_TOKEN \
+            ARTIFACTS_DIR="$art" \
+            REPO="tumbleweedlabs/outpost" \
+            RUN_ID="999996" \
+            RUN_URL="https://github.com/tumbleweedlabs/outpost/actions/runs/999996" \
+            SHA="0123456789abcdef" \
+            REF="refs/heads/test-branch" \
+            NIGHTLY_GO_APP_SHARDS=4 \
+            NIGHTLY_GO_DRIVE_SHARDS=2 \
+            NIGHTLY_GO_REST_SHARDS=4 \
+            NIGHTLY_E2E_SHARDS=10 \
+            SETUP_RESULT="success" \
+            BUILD_BINARIES_RESULT="success" \
+            GO_APP_RESULT="success" \
+            GO_DRIVE_RESULT="success" \
+            GO_REST_RESULT="success" \
+            E2E_RESULT="success" \
+            MOBILE_CHECKS_RESULT="success" \
+            MOBILE_NATIVE_IOS_RESULT="failure" \
+            MOBILE_NATIVE_ANDROID_RESULT="failure" \
+            DRIVE_CHECKS_RESULT="success" \
+            DRIVE_TRIXIE_PACKAGING_RESULT="failure" \
+            DRIVE_MACOS_CHECKS_RESULT="success" \
+            GO_APP_SHARDS="4" \
+            GO_DRIVE_SHARDS="2" \
+            GO_REST_SHARDS="4" \
+            E2E_SHARDS="10" \
+            bash -euo pipefail "$report_script" 2>&1
+    ) || status=$?
+    assert_eq "$status" "0" "nightly parity report-flakes dry-run should exit 0: $out"
+    assert_contains "$out" "Flaky test: infra/drive-trixie-packaging/1/1"
+    assert_contains "$out" "Flaky test: infra/mobile-native-ios/1/1"
+    assert_contains "$out" "Flaky test: infra/mobile-native-android/1/1"
+}
+
 lint
 run test_app_edge_noop_before_v104_and_ignores_prereleases
 run test_app_edge_selects_oldest_supported_semver_within_12m_window
@@ -2919,6 +3238,7 @@ run test_maestro_and_ci_workflows_wire_e2e_flakes_and_fakes3
 run test_ci_build_binaries_artifact_and_prebuilt_targets
 run test_ci_plan_shadow_selection_and_gates
 run test_nightly_flake_build_once_and_single_source_shards
+run test_nightly_platform_parity_drive_trixie_and_mobile_native
 run test_playwright_container_e2e_contracts_and_scripts
 run test_rolling_go_caches_count1_and_cache_budget
 
