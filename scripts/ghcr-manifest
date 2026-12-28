@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
-# Verifies and promotes multi-arch OCI image manifests in GHCR without
+# Verifies, inspects, and promotes OCI/Docker image manifests in GHCR without
 # rebuilding or re-uploading layers.
 #
 # Subcommands:
 #   verify  --repo <owner/repo> --ref <tag-or-digest> --platforms <os/arch,...>
+#   inspect --repo <owner/repo> --ref <tag-or-digest> [--platforms <os/arch,...>] --json
 #   promote --repo <owner/repo> --source <tag-or-digest> --target <tag>
-#           --platforms <os/arch,...>
+#           --platforms <os/arch,...> [--allow-draft-replace]
 #
 # Environment:
 #   GITHUB_ACTOR   GHCR username (required)
@@ -19,8 +20,7 @@ shopt -s inherit_errexit 2>/dev/null || true
 base_url=${GHCR_BASE_URL:-https://ghcr.io}
 base_url=${base_url%/}
 
-readonly INDEX_ACCEPT="application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json"
-readonly ANY_ACCEPT="application/vnd.oci.image.index.v1+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.docker.distribution.manifest.v2+json"
+readonly ANY_ACCEPT="application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json"
 
 tmp=""
 cleanup() {
@@ -39,7 +39,8 @@ usage() {
     cat <<'EOF'
 usage:
   ghcr-manifest verify  --repo <owner/repo> --ref <tag-or-digest> --platforms <os/arch,...>
-  ghcr-manifest promote --repo <owner/repo> --source <tag-or-digest> --target <tag> --platforms <os/arch,...>
+  ghcr-manifest inspect --repo <owner/repo> --ref <tag-or-digest> [--platforms <os/arch,...>] --json
+  ghcr-manifest promote --repo <owner/repo> --source <tag-or-digest> --target <tag> --platforms <os/arch,...> [--allow-draft-replace]
 EOF
 }
 
@@ -68,9 +69,9 @@ check_tag() {
 proto_args=()
 configure_proto() {
     if [[ $base_url == https://* ]]; then
-        proto_args=(--proto '=https')
+        proto_args=(--proto '=https' --proto-redir '=https')
     elif [[ $base_url =~ ^http://(127\.0\.0\.1|localhost|\[::1\])(:[0-9]+)?$ ]]; then
-        proto_args=(--proto '=http')
+        proto_args=(--proto '=http' --proto-redir '=http')
     else
         die "GHCR_BASE_URL must use https:// (or loopback http:// for tests), got '$base_url'"
     fi
@@ -107,6 +108,10 @@ get_token() {
 header_value() {
     local file=$1 name=$2
     tr -d '\r' <"$file" | awk -v key="$name" '
+        /^HTTP\// {
+            val = ""
+            next
+        }
         tolower($1) == key ":" {
             sub(/^[^:]*:[[:space:]]*/, "")
             val = $0
@@ -115,31 +120,114 @@ header_value() {
     '
 }
 
-manifest_type=""
-manifest_digest=""
+write_bearer_cfg() {
+    local token=$1 cfg=$2
+    (umask 077 && jq -rn --arg h "Authorization: Bearer $token" '"header = " + ($h | @json)' >"$cfg")
+}
 
-fetch_and_check_manifest() {
-    local repo=$1 ref=$2 token=$3 platforms_csv=$4
-    local headers="$tmp/get.headers" body="$tmp/manifest.json"
-    local auth_hdr="$tmp/bearer.cfg"
-    (umask 077 && jq -rn --arg h "Authorization: Bearer $token" '"header = " + ($h | @json)' >"$auth_hdr")
-
-    curl --fail --silent --show-error --max-time 60 \
-        "${proto_args[@]}" \
-        --config "$auth_hdr" \
-        --header "Accept: $INDEX_ACCEPT" \
-        --dump-header "$headers" \
-        --output "$body" \
-        "$base_url/v2/$repo/manifests/$ref"
-
-    manifest_type=$(header_value "$headers" content-type)
-    manifest_type=${manifest_type%%;*}
-    case $manifest_type in
-    application/vnd.oci.image.index.v1+json | application/vnd.docker.distribution.manifest.list.v2+json) ;;
+is_index_media_type() {
+    case $1 in
+    application/vnd.oci.image.index.v1+json | application/vnd.docker.distribution.manifest.list.v2+json)
+        return 0
+        ;;
     *)
-        die "ghcr.io/$repo:$ref is '$manifest_type', not a multi-arch manifest index"
+        return 1
         ;;
     esac
+}
+
+is_image_manifest_media_type() {
+    case $1 in
+    application/vnd.oci.image.manifest.v1+json | application/vnd.docker.distribution.manifest.v2+json)
+        return 0
+        ;;
+    *)
+        return 1
+        ;;
+    esac
+}
+
+fetch_config_platform() {
+    local repo=$1 ref=$2 token=$3 manifest_file=$4
+    local config_digest headers="$tmp/config.headers" body="$tmp/config.json" auth_hdr="$tmp/bearer.cfg"
+    config_digest=$(jq -r '.config.digest // empty' "$manifest_file") ||
+        die "ghcr.io/$repo ($ref) manifest is not valid JSON"
+    [[ $config_digest =~ ^sha256:[0-9a-f]{64}$ ]] ||
+        die "ghcr.io/$repo ($ref) manifest has missing or invalid config digest '$config_digest'"
+
+    write_bearer_cfg "$token" "$auth_hdr"
+    local http_code
+    http_code=$(curl --silent --show-error --max-time 60 \
+        --location --max-redirs 5 \
+        "${proto_args[@]}" \
+        --config "$auth_hdr" \
+        --dump-header "$headers" \
+        --output "$body" \
+        --write-out '%{http_code}' \
+        "$base_url/v2/$repo/blobs/$config_digest") ||
+        die "failed to fetch config blob $config_digest for ghcr.io/$repo ($ref)"
+    if [[ $http_code != 200 ]]; then
+        die "failed to fetch config blob $config_digest for ghcr.io/$repo ($ref) (HTTP $http_code)"
+    fi
+
+    local computed header_digest
+    computed="sha256:$(sha256_hex "$body")"
+    if [[ $computed != "$config_digest" ]]; then
+        die "config blob digest '$computed' does not match manifest config digest '$config_digest'"
+    fi
+    header_digest=$(header_value "$headers" docker-content-digest)
+    if [[ -n $header_digest && $header_digest != "$computed" ]]; then
+        die "registry config blob digest '$header_digest' does not match downloaded digest '$computed'"
+    fi
+
+    local cfg_os cfg_arch
+    cfg_os=$(jq -er '.os | select(type == "string" and length > 0)' "$body" 2>/dev/null) ||
+        die "ghcr.io/$repo ($ref) config blob is missing a valid .os field"
+    cfg_arch=$(jq -er '.architecture | select(type == "string" and length > 0)' "$body" 2>/dev/null) ||
+        die "ghcr.io/$repo ($ref) config blob is missing a valid .architecture field"
+    printf '%s/%s' "$cfg_os" "$cfg_arch"
+}
+
+manifest_type=""
+manifest_digest=""
+fetched_http_code=""
+fetched_type=""
+fetched_digest=""
+
+fetch_manifest_raw() {
+    local repo=$1 ref=$2 token=$3 headers=$4 body=$5 allow_missing=${6:-false}
+    local auth_hdr="$tmp/bearer.cfg"
+    write_bearer_cfg "$token" "$auth_hdr"
+
+    fetched_http_code=""
+    fetched_type=""
+    fetched_digest=""
+
+    local http_code
+    http_code=$(curl --silent --show-error --max-time 60 \
+        --location --max-redirs 5 \
+        "${proto_args[@]}" \
+        --config "$auth_hdr" \
+        --header "Accept: $ANY_ACCEPT" \
+        --dump-header "$headers" \
+        --output "$body" \
+        --write-out '%{http_code}' \
+        "$base_url/v2/$repo/manifests/$ref") ||
+        die "failed to fetch manifest for ghcr.io/$repo ($ref)"
+    fetched_http_code=$http_code
+
+    if [[ $http_code == 404 && $allow_missing == true ]]; then
+        if jq -e '(.errors? // []) | type == "array" and any(.code? == "MANIFEST_UNKNOWN")' "$body" >/dev/null 2>&1; then
+            return 0
+        fi
+        die "failed to fetch manifest for ghcr.io/$repo ($ref) (HTTP 404 without MANIFEST_UNKNOWN)"
+    fi
+    if [[ $http_code != 200 ]]; then
+        die "failed to fetch manifest for ghcr.io/$repo ($ref) (HTTP $http_code)"
+    fi
+
+    fetched_type=$(header_value "$headers" content-type)
+    fetched_type=${fetched_type%%;*}
 
     local computed header_digest
     computed="sha256:$(sha256_hex "$body")"
@@ -150,8 +238,11 @@ fetch_and_check_manifest() {
     if [[ $ref == sha256:* && $ref != "$computed" ]]; then
         die "downloaded manifest digest '$computed' does not match requested '$ref'"
     fi
-    manifest_digest=$computed
+    fetched_digest=$computed
+}
 
+check_index_platforms() {
+    local repo=$1 ref=$2 body=$3 platforms_csv=$4
     local missing
     missing=$(jq -r --arg platforms "$platforms_csv" '
         ($platforms | split(",")) as $want |
@@ -168,28 +259,227 @@ fetch_and_check_manifest() {
     fi
 }
 
-head_digest() {
-    local repo=$1 ref=$2 token=$3
-    local headers="$tmp/head.headers" auth_hdr="$tmp/bearer.cfg"
+fetch_and_check_manifest() {
+    local repo=$1 ref=$2 token=$3 platforms_csv=$4
+    local headers="$tmp/get.headers" body="$tmp/manifest.json"
+    fetch_manifest_raw "$repo" "$ref" "$token" "$headers" "$body" false
+    manifest_type=$fetched_type
+    manifest_digest=$fetched_digest
+
+    local want_list=()
+    IFS=',' read -r -a want_list <<<"$platforms_csv"
+
+    if is_index_media_type "$manifest_type"; then
+        check_index_platforms "$repo" "$ref" "$body" "$platforms_csv"
+    elif is_image_manifest_media_type "$manifest_type"; then
+        if ((${#want_list[@]} != 1)); then
+            die "ghcr.io/$repo:$ref is '$manifest_type', not a multi-arch manifest index"
+        fi
+        local actual_platform
+        actual_platform=$(fetch_config_platform "$repo" "$ref" "$token" "$body")
+        if [[ $actual_platform != "${want_list[0]}" ]]; then
+            die "ghcr.io/$repo ($ref) config platform is '$actual_platform', expected '${want_list[0]}'"
+        fi
+    else
+        die "ghcr.io/$repo:$ref is '$manifest_type', not a supported OCI/Docker manifest"
+    fi
+}
+
+inspect_manifest_json() {
+    local repo=$1 ref=$2 token=$3 platforms_csv=$4
+    local headers="$tmp/inspect.headers" body="$tmp/inspect.json"
+    fetch_manifest_raw "$repo" "$ref" "$token" "$headers" "$body" true
+
+    if [[ $fetched_http_code == 404 ]]; then
+        jq -nc --arg repo "$repo" --arg ref "$ref" '{
+            exists: false,
+            repo: $repo,
+            ref: $ref,
+            digest: null,
+            mediaType: null,
+            platforms: [],
+            annotations: {}
+        }'
+        return 0
+    fi
+
+    local top_type=$fetched_type top_digest=$fetched_digest
+    local platforms_json='[]' annotations_json='{}'
+    local want_list=()
+    if [[ -n $platforms_csv ]]; then
+        IFS=',' read -r -a want_list <<<"$platforms_csv"
+    fi
+
+    if is_image_manifest_media_type "$top_type"; then
+        if [[ -n $platforms_csv ]] && ((${#want_list[@]} != 1)); then
+            die "ghcr.io/$repo:$ref is '$top_type', not a multi-arch manifest index"
+        fi
+        local actual_platform
+        actual_platform=$(fetch_config_platform "$repo" "$ref" "$token" "$body")
+        if [[ -n $platforms_csv && $actual_platform != "${want_list[0]}" ]]; then
+            die "ghcr.io/$repo ($ref) config platform is '$actual_platform', expected '${want_list[0]}'"
+        fi
+        platforms_json=$(jq -nc --arg p "$actual_platform" '[$p]')
+        annotations_json=$(jq -c '(.annotations // {}) | if type == "object" then . else error("annotations must be an object") end' "$body") ||
+            die "ghcr.io/$repo ($ref) manifest has invalid annotations"
+    elif is_index_media_type "$top_type"; then
+        if [[ -n $platforms_csv ]]; then
+            check_index_platforms "$repo" "$ref" "$body" "$platforms_csv"
+        fi
+        platforms_json=$(jq -c '
+            [
+                (.manifests // [])[]
+                | select((.annotations["vnd.docker.reference.type"] // "") != "attestation-manifest")
+                | select(.platform.os != null and .platform.architecture != null)
+                | "\(.platform.os)/\(.platform.architecture)"
+            ] | unique
+        ' "$body") || die "ghcr.io/$repo ($ref) index is not valid JSON"
+
+        local descriptors_file="$tmp/descriptors.jsonl"
+        jq -c --arg platforms "$platforms_csv" '
+            (if $platforms == "" then [] else ($platforms | split(",")) end) as $want |
+            (.manifests // [])[]
+            | select((.annotations["vnd.docker.reference.type"] // "") != "attestation-manifest")
+            | select(.platform.os != null and .platform.architecture != null)
+            | select(($want | length == 0) or (("\(.platform.os)/\(.platform.architecture)") as $p | $want | index($p) != null))
+            | {digest: (.digest // ""), annotations: (.annotations // {})}
+        ' "$body" >"$descriptors_file"
+
+        # Merge OCI annotations with precedence: child manifest < descriptor < index.
+        # On a multi-platform index without --platforms, non-attestation children merge
+        # in index order (pass --platforms <os/arch> to scope child resolution to one platform).
+        local resolved='{}' line child_digest desc_ann child_ann
+        local child_headers="$tmp/child.headers" child_body="$tmp/child.json"
+        while IFS= read -r line; do
+            [[ -n $line ]] || continue
+            child_digest=$(jq -r '.digest' <<<"$line")
+            [[ $child_digest =~ ^sha256:[0-9a-f]{64}$ ]] ||
+                die "ghcr.io/$repo ($ref) index contains invalid child manifest digest '$child_digest'"
+            desc_ann=$(jq -c '.annotations | if type == "object" then . else error("descriptor annotations must be an object") end' <<<"$line") ||
+                die "ghcr.io/$repo ($ref) index descriptor $child_digest has invalid annotations"
+            fetch_manifest_raw "$repo" "$child_digest" "$token" "$child_headers" "$child_body" false
+            if ! is_image_manifest_media_type "$fetched_type" && ! is_index_media_type "$fetched_type"; then
+                die "ghcr.io/$repo ($child_digest) child manifest has unsupported media type '$fetched_type'"
+            fi
+            child_ann=$(jq -c '(.annotations // {}) | if type == "object" then . else error("child annotations must be an object") end' "$child_body") ||
+                die "ghcr.io/$repo ($child_digest) child manifest has invalid annotations"
+            resolved=$(jq -nc --argjson acc "$resolved" --argjson child "$child_ann" --argjson desc "$desc_ann" '$acc + $child + $desc')
+        done <"$descriptors_file"
+
+        local index_ann
+        index_ann=$(jq -c '(.annotations // {}) | if type == "object" then . else error("index annotations must be an object") end' "$body") ||
+            die "ghcr.io/$repo ($ref) index has invalid annotations"
+        annotations_json=$(jq -nc --argjson acc "$resolved" --argjson idx "$index_ann" '$acc + $idx')
+    else
+        die "ghcr.io/$repo:$ref is '$top_type', not a supported OCI/Docker manifest"
+    fi
+
+    jq -nc \
+        --arg repo "$repo" \
+        --arg ref "$ref" \
+        --arg digest "$top_digest" \
+        --arg mediaType "$top_type" \
+        --argjson platforms "$platforms_json" \
+        --argjson annotations "$annotations_json" \
+        '{
+            exists: true,
+            repo: $repo,
+            ref: $ref,
+            digest: $digest,
+            mediaType: $mediaType,
+            platforms: $platforms,
+            annotations: $annotations
+        }'
+}
+
+is_exact_semver_tag() {
+    [[ $1 =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]]
+}
+
+is_immutable_tag() {
+    is_exact_semver_tag "$1" || [[ $1 == edge-* ]]
+}
+
+probed_exists=false
+probed_digest=""
+
+probe_tag_digest() {
+    local repo=$1 tag=$2 token=$3
+    local headers="$tmp/probe.headers" auth_hdr="$tmp/bearer.cfg"
     rm -f -- "$headers"
-    (umask 077 && jq -rn --arg h "Authorization: Bearer $token" '"header = " + ($h | @json)' >"$auth_hdr") || return 1
-    curl --fail --silent --show-error --max-time 30 \
+    probed_exists=false
+    probed_digest=""
+    write_bearer_cfg "$token" "$auth_hdr"
+
+    local http_code
+    http_code=$(curl --silent --show-error --max-time 30 \
+        --location --max-redirs 5 \
         "${proto_args[@]}" \
         --head \
         --config "$auth_hdr" \
         --header "Accept: $ANY_ACCEPT" \
         --dump-header "$headers" \
         --output /dev/null \
-        "$base_url/v2/$repo/manifests/$ref" || return 1
+        --write-out '%{http_code}' \
+        "$base_url/v2/$repo/manifests/$tag") ||
+        die "failed to query ghcr.io/$repo ($tag) in GHCR"
+
+    if [[ $http_code == 404 ]]; then
+        probed_exists=false
+        probed_digest=""
+        return 0
+    fi
+    if [[ $http_code != 200 ]]; then
+        die "failed to query ghcr.io/$repo ($tag) in GHCR (HTTP $http_code)"
+    fi
+
+    local dgst
+    dgst=$(header_value "$headers" docker-content-digest)
+    if [[ -z $dgst ]]; then
+        fetch_manifest_raw "$repo" "$tag" "$token" "$tmp/probe-get.headers" "$tmp/probe-get.json" false
+        dgst=$fetched_digest
+    fi
+    [[ $dgst =~ ^sha256:[0-9a-f]{64}$ ]] ||
+        die "ghcr.io/$repo ($tag) returned invalid digest '$dgst'"
+    probed_exists=true
+    probed_digest=$dgst
+}
+
+head_digest() {
+    local repo=$1 ref=$2 token=$3
+    local headers="$tmp/head.headers" auth_hdr="$tmp/bearer.cfg"
+    rm -f -- "$headers"
+    write_bearer_cfg "$token" "$auth_hdr" || return 1
+    local http_code
+    http_code=$(curl --silent --show-error --max-time 30 \
+        --location --max-redirs 5 \
+        "${proto_args[@]}" \
+        --head \
+        --config "$auth_hdr" \
+        --header "Accept: $ANY_ACCEPT" \
+        --dump-header "$headers" \
+        --output /dev/null \
+        --write-out '%{http_code}' \
+        "$base_url/v2/$repo/manifests/$ref") || return 1
+    if [[ $http_code != 200 ]]; then
+        echo "ghcr-manifest: HEAD ghcr.io/$repo ($ref) returned HTTP $http_code" >&2
+        return 1
+    fi
     header_value "$headers" docker-content-digest
 }
 
 parse_platforms() {
-    local csv=$1 p
+    local csv=$1 p seen=" "
+    local list=()
+    [[ $csv != ,* && $csv != *, && $csv != *,,* ]] || die "'$csv' contains an empty platform entry"
     IFS=',' read -r -a list <<<"$csv"
     ((${#list[@]} > 0)) || die "--platforms must list at least one os/arch"
     for p in "${list[@]}"; do
         [[ $p =~ ^[a-z0-9]+/[a-z0-9]+$ ]] || die "'$p' is not a valid os/arch platform"
+        if [[ $seen == *" $p "* ]]; then
+            die "duplicate platform '$p' in --platforms"
+        fi
+        seen+="$p "
     done
 }
 
@@ -202,6 +492,8 @@ ref=""
 source_ref=""
 target_tag=""
 platforms=""
+json_output=false
+allow_draft_replace=false
 
 while (($# > 0)); do
     case $1 in
@@ -230,6 +522,14 @@ while (($# > 0)); do
         platforms=$2
         shift 2
         ;;
+    --json)
+        json_output=true
+        shift
+        ;;
+    --allow-draft-replace)
+        allow_draft_replace=true
+        shift
+        ;;
     -h | --help)
         usage
         exit 0
@@ -245,37 +545,90 @@ done
 configure_proto
 [[ -n $repo ]] || die "missing --repo"
 check_repo "$repo"
-[[ -n $platforms ]] || die "missing --platforms"
-parse_platforms "$platforms"
+if [[ -n $platforms ]]; then
+    parse_platforms "$platforms"
+fi
 
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/ghcr-manifest.XXXXXX")
 
 case $cmd in
 verify)
+    [[ $json_output == false ]] || die "--json is only valid with inspect"
+    [[ $allow_draft_replace == false ]] || die "--allow-draft-replace is only valid with promote"
+    [[ -n $platforms ]] || die "missing --platforms"
     [[ -n $ref ]] || die "verify requires --ref"
     check_ref ref "$ref"
     token=$(get_token "$repo" pull) || die "failed to obtain GHCR pull token"
     fetch_and_check_manifest "$repo" "$ref" "$token" "$platforms"
     echo "ghcr.io/$repo ($ref) is $manifest_digest ($platforms)"
     ;;
+inspect)
+    [[ $json_output == true ]] || die "inspect requires --json"
+    [[ $allow_draft_replace == false ]] || die "--allow-draft-replace is only valid with promote"
+    [[ -n $ref ]] || die "inspect requires --ref"
+    check_ref ref "$ref"
+    token=$(get_token "$repo" pull) || die "failed to obtain GHCR pull token"
+    inspect_manifest_json "$repo" "$ref" "$token" "$platforms"
+    ;;
 promote)
+    [[ $json_output == false ]] || die "--json is only valid with inspect"
+    [[ -n $platforms ]] || die "missing --platforms"
     [[ -n $source_ref ]] || die "promote requires --source"
     [[ -n $target_tag ]] || die "promote requires --target"
     check_ref source "$source_ref"
     check_tag target "$target_tag"
+    if [[ $allow_draft_replace == true ]] && ! is_exact_semver_tag "$target_tag"; then
+        die "--allow-draft-replace is only valid for exact semver release tags, not '$target_tag'"
+    fi
     token=$(get_token "$repo" "pull,push") || die "failed to obtain GHCR push token"
     fetch_and_check_manifest "$repo" "$source_ref" "$token" "$platforms"
 
-    auth_hdr="$tmp/bearer.cfg"
-    (umask 077 && jq -rn --arg h "Authorization: Bearer $token" '"header = " + ($h | @json)' >"$auth_hdr")
-    curl --fail --silent --show-error --max-time 60 \
-        "${proto_args[@]}" \
-        --request PUT \
-        --config "$auth_hdr" \
-        --header "Content-Type: $manifest_type" \
-        --data-binary "@$tmp/manifest.json" \
-        --output /dev/null \
-        "$base_url/v2/$repo/manifests/$target_tag"
+    # Pin and verify the resolved manifest digest exists in GHCR before promoting.
+    if [[ $source_ref != "$manifest_digest" ]]; then
+        got=$(head_digest "$repo" "$manifest_digest" "$token") ||
+            die "failed to query ghcr.io/$repo ($manifest_digest) in GHCR"
+        if [[ $got != "$manifest_digest" ]]; then
+            die "ghcr.io/$repo ($manifest_digest) is '${got:-missing}' in GHCR, expected $manifest_digest"
+        fi
+    fi
+
+    probe_tag_digest "$repo" "$target_tag" "$token"
+    need_put=true
+    if [[ $probed_exists == true ]]; then
+        if [[ $probed_digest == "$manifest_digest" ]]; then
+            need_put=false
+        elif is_immutable_tag "$target_tag"; then
+            if [[ $allow_draft_replace == true ]] && is_exact_semver_tag "$target_tag"; then
+                need_put=true
+            else
+                die "refusing to overwrite immutable tag ghcr.io/$repo:$target_tag (existing $probed_digest != $manifest_digest)"
+            fi
+        fi
+    fi
+
+    if [[ $need_put == true ]]; then
+        auth_hdr="$tmp/bearer.cfg"
+        put_headers="$tmp/put.headers"
+        write_bearer_cfg "$token" "$auth_hdr"
+        put_code=$(curl --silent --show-error --max-time 60 \
+            "${proto_args[@]}" \
+            --request PUT \
+            --config "$auth_hdr" \
+            --header "Content-Type: $manifest_type" \
+            --data-binary "@$tmp/manifest.json" \
+            --dump-header "$put_headers" \
+            --output /dev/null \
+            --write-out '%{http_code}' \
+            "$base_url/v2/$repo/manifests/$target_tag") ||
+            die "failed to push manifest to ghcr.io/$repo:$target_tag"
+        if [[ $put_code != 200 && $put_code != 201 ]]; then
+            die "failed to push manifest to ghcr.io/$repo:$target_tag (HTTP $put_code)"
+        fi
+        put_digest=$(header_value "$put_headers" docker-content-digest)
+        if [[ -n $put_digest && $put_digest != "$manifest_digest" ]]; then
+            die "registry returned digest '$put_digest' after PUT to ghcr.io/$repo:$target_tag, expected $manifest_digest"
+        fi
+    fi
 
     # Ask the registry what both refs point at; a successful PUT is not proof by itself.
     for check in "$source_ref" "$target_tag"; do
