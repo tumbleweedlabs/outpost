@@ -4,7 +4,7 @@
 #
 # Subcommands:
 #   verify  --repo <owner/repo> --ref <tag-or-digest> --platforms <os/arch,...>
-#   inspect --repo <owner/repo> --ref <tag-or-digest> [--platforms <os/arch,...>] [--json]
+#   inspect --repo <owner/repo> --ref <tag-or-digest> [--platforms <os/arch,...>] --json
 #   promote --repo <owner/repo> --source <tag-or-digest> --target <tag>
 #           --platforms <os/arch,...> [--allow-draft-replace]
 #
@@ -39,7 +39,7 @@ usage() {
     cat <<'EOF'
 usage:
   ghcr-manifest verify  --repo <owner/repo> --ref <tag-or-digest> --platforms <os/arch,...>
-  ghcr-manifest inspect --repo <owner/repo> --ref <tag-or-digest> [--platforms <os/arch,...>] [--json]
+  ghcr-manifest inspect --repo <owner/repo> --ref <tag-or-digest> [--platforms <os/arch,...>] --json
   ghcr-manifest promote --repo <owner/repo> --source <tag-or-digest> --target <tag> --platforms <os/arch,...> [--allow-draft-replace]
 EOF
 }
@@ -217,7 +217,10 @@ fetch_manifest_raw() {
     fetched_http_code=$http_code
 
     if [[ $http_code == 404 && $allow_missing == true ]]; then
-        return 0
+        if jq -e '(.errors? // []) | type == "array" and any(.code? == "MANIFEST_UNKNOWN")' "$body" >/dev/null 2>&1; then
+            return 0
+        fi
+        die "failed to fetch manifest for ghcr.io/$repo ($ref) (HTTP 404 without MANIFEST_UNKNOWN)"
     fi
     if [[ $http_code != 200 ]]; then
         die "failed to fetch manifest for ghcr.io/$repo ($ref) (HTTP $http_code)"
@@ -342,6 +345,9 @@ inspect_manifest_json() {
             | {digest: (.digest // ""), annotations: (.annotations // {})}
         ' "$body" >"$descriptors_file"
 
+        # Merge OCI annotations with precedence: child manifest < descriptor < index.
+        # On a multi-platform index without --platforms, non-attestation children merge
+        # in index order (pass --platforms <os/arch> to scope child resolution to one platform).
         local resolved='{}' line child_digest desc_ann child_ann
         local child_headers="$tmp/child.headers" child_body="$tmp/child.json"
         while IFS= read -r line; do
@@ -464,6 +470,7 @@ head_digest() {
 
 parse_platforms() {
     local csv=$1 p seen=" "
+    local list=()
     [[ $csv != ,* && $csv != *, && $csv != *,,* ]] || die "'$csv' contains an empty platform entry"
     IFS=',' read -r -a list <<<"$csv"
     ((${#list[@]} > 0)) || die "--platforms must list at least one os/arch"
@@ -556,6 +563,7 @@ verify)
     echo "ghcr.io/$repo ($ref) is $manifest_digest ($platforms)"
     ;;
 inspect)
+    [[ $json_output == true ]] || die "inspect requires --json"
     [[ $allow_draft_replace == false ]] || die "--allow-draft-replace is only valid with promote"
     [[ -n $ref ]] || die "inspect requires --ref"
     check_ref ref "$ref"

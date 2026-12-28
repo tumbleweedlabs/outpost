@@ -201,7 +201,14 @@ class Handler(BaseHTTPRequestHandler):
             return
         entry = state.get("manifests", {}).get(f"{repo}@{ref}")
         if not entry:
-            self._send(404)
+            custom_missing = state.get("missing_body_for", {}).get(ref)
+            if custom_missing is not None:
+                raw_err = custom_missing.encode("utf-8")
+                ctype = "application/json" if custom_missing.startswith("{") else "text/html"
+            else:
+                raw_err = b'{"errors":[{"code":"MANIFEST_UNKNOWN","message":"manifest unknown"}]}'
+                ctype = "application/json"
+            self._send(404, b"" if is_head else raw_err, {"Content-Type": ctype})
             return
         if not redirected and entry.get("redirect"):
             self._send(
@@ -311,7 +318,7 @@ PY
 }
 
 reset_state() {
-    printf '{"manifests":{},"blobs":{},"puts":[],"last_accepts":[],"status_for":{}}\n' >"$state_file"
+    printf '{"manifests":{},"blobs":{},"puts":[],"last_accepts":[],"status_for":{},"missing_body_for":{}}\n' >"$state_file"
 }
 
 run() {
@@ -501,7 +508,13 @@ test_single_arch_config_blob_mismatch_and_corruption_rejected() {
 test_inspect_json_absent_tag_vs_auth_and_registry_errors() {
     reset_state
 
-    # Initially absent tag returns clean exit 0 JSON with exists: false.
+    # inspect requires --json explicitly.
+    if out=$("$script" inspect --repo "tumbleweedlabs/outpost" --ref "edge" 2>&1); then
+        fail "inspect succeeded without --json: $out"
+    fi
+    assert_contains "$out" "inspect requires --json"
+
+    # Initially absent tag (HTTP 404 with MANIFEST_UNKNOWN) returns clean exit 0 JSON with exists: false.
     out=$("$script" inspect --repo "tumbleweedlabs/outpost" --ref "edge" --platforms linux/amd64 --json)
     jq -e '
         .exists == false
@@ -513,7 +526,36 @@ test_inspect_json_absent_tag_vs_auth_and_registry_errors() {
         and .annotations == {}
     ' <<<"$out" >/dev/null || fail "unexpected absent-tag inspect JSON: $out"
 
+    # HTTP 404 with NAME_UNKNOWN (missing/mistyped repo) must fail closed.
+    python3 - "$state_file" <<'PY'
+import json, sys
+with open(sys.argv[1], "r", encoding="utf-8") as f:
+    s = json.load(f)
+s.setdefault("missing_body_for", {})["edge"] = '{"errors":[{"code":"NAME_UNKNOWN","message":"repository name not known"}]}'
+with open(sys.argv[1], "w", encoding="utf-8") as f:
+    json.dump(s, f)
+PY
+    if out=$("$script" inspect --repo "tumbleweedlabs/outpost" --ref "edge" --json 2>&1); then
+        fail "inspect succeeded on HTTP 404 NAME_UNKNOWN: $out"
+    fi
+    assert_contains "$out" "MANIFEST_UNKNOWN"
+
+    # Non-OCI HTML 404 body must also fail closed.
+    python3 - "$state_file" <<'PY'
+import json, sys
+with open(sys.argv[1], "r", encoding="utf-8") as f:
+    s = json.load(f)
+s.setdefault("missing_body_for", {})["edge"] = '<html><body>Not Found</body></html>'
+with open(sys.argv[1], "w", encoding="utf-8") as f:
+    json.dump(s, f)
+PY
+    if out=$("$script" inspect --repo "tumbleweedlabs/outpost" --ref "edge" --json 2>&1); then
+        fail "inspect succeeded on non-OCI HTML 404: $out"
+    fi
+    assert_contains "$out" "MANIFEST_UNKNOWN"
+
     # Registry 500 error must fail non-zero and never look like an absent tag.
+    reset_state
     python3 - "$state_file" <<'PY'
 import json, sys
 with open(sys.argv[1], "r", encoding="utf-8") as f:
@@ -771,14 +813,17 @@ test_release_workflow_wires_draft_replace_strictly_after_draft_verification() {
     local wf="$root/.github/workflows/release.yml"
     [[ -f $wf ]] || fail "missing $wf"
 
-    local check_script promote_script
-    check_script=$(extract_release_step_script "$wf" "Check that the release is not already published")
+    local check_script promote_script post_check_script
+    check_script=$(extract_release_step_script "$wf" "Check that the release is still a draft")
     promote_script=$(extract_release_step_script "$wf" "Promote verified multi-arch manifest to release tag")
-    [[ -n $check_script ]] || fail "could not extract release state check step from $wf"
+    post_check_script=$(extract_release_step_script "$wf" "Confirm release remained a draft after promote")
+    [[ -n $check_script ]] || fail "could not extract draft verification step from $wf"
     [[ -n $promote_script ]] || fail "could not extract release promote step from $wf"
+    [[ -n $post_check_script ]] || fail "could not extract post-promote draft confirmation step from $wf"
 
-    # Verify release.yml wires REPLACE_DRAFT from steps.release_state.outputs.replace_draft.
-    local release_job
+    # Verify exact step ordering inside the `release` job:
+    # create/update draft -> authoritative draft check -> promote -> post-promote draft confirmation.
+    local release_job draft_line check_line promote_line post_line
     release_job=$(awk '
         /^  release:[[:space:]]*$/ { in_job=1; print; next }
         in_job && /^  [A-Za-z0-9_-]+:[[:space:]]*$/ { exit }
@@ -786,6 +831,13 @@ test_release_workflow_wires_draft_replace_strictly_after_draft_verification() {
     ' "$wf")
     assert_contains "$release_job" "id: release_state"
     assert_contains "$release_job" "REPLACE_DRAFT: \${{ steps.release_state.outputs.replace_draft }}"
+
+    draft_line=$(grep -n 'name: Create or update draft GitHub Release' <<<"$release_job" | cut -d: -f1)
+    check_line=$(grep -n 'name: Check that the release is still a draft' <<<"$release_job" | cut -d: -f1)
+    promote_line=$(grep -n 'name: Promote verified multi-arch manifest to release tag' <<<"$release_job" | cut -d: -f1)
+    post_line=$(grep -n 'name: Confirm release remained a draft after promote' <<<"$release_job" | cut -d: -f1)
+    ((draft_line > 0 && draft_line < check_line && check_line < promote_line && promote_line < post_line)) ||
+        fail "unexpected release job step order (draft=$draft_line check=$check_line promote=$promote_line post=$post_line)"
 
     local fake_bin="$scratch/fake-gh-bin" gh_out="$scratch/gh-output"
     mkdir -p "$fake_bin"
@@ -797,6 +849,10 @@ published)
     echo "false"
     ;;
 draft)
+    echo "true"
+    ;;
+draft_with_warning)
+    echo "warning: gh CLI update available" >&2
     echo "true"
     ;;
 not_found)
@@ -823,7 +879,14 @@ EOF
     fi
     assert_contains "$out" "already published"
 
-    # 2. Non-404 API errors fail closed instead of pretending the release is absent.
+    # 2. Missing release and non-404 API errors fail closed before promotion.
+    : >"$gh_out"
+    if out=$(PATH="$fake_bin:$PATH" FAKE_GH_MODE=not_found GITHUB_REPOSITORY="tumbleweedlabs/outpost" TAG="v1.0.0" GITHUB_OUTPUT="$gh_out" \
+        bash -euo pipefail -c "$check_script" 2>&1); then
+        fail "release.yml draft check accepted a missing release"
+    fi
+    assert_contains "$out" "release not found"
+
     : >"$gh_out"
     if out=$(PATH="$fake_bin:$PATH" FAKE_GH_MODE=api_error GITHUB_REPOSITORY="tumbleweedlabs/outpost" TAG="v1.0.0" GITHUB_OUTPUT="$gh_out" \
         bash -euo pipefail -c "$check_script" 2>&1); then
@@ -831,36 +894,40 @@ EOF
     fi
     assert_contains "$out" "500"
 
-    # 3. Absent release emits replace_draft=false and refuses to overwrite a pre-existing tag digest.
+    # 3. Promote refuses overwriting existing v1.0.0 when REPLACE_DRAFT is not true.
     reset_state
     local multi_b dgst_a dgst_b replace_flag
     multi_b='{"schemaVersion":2,"mediaType":"application/vnd.oci.image.index.v1+json","manifests":[{"digest":"sha256:6666666666666666666666666666666666666666666666666666666666666666","platform":{"os":"linux","architecture":"amd64"}},{"digest":"sha256:7777777777777777777777777777777777777777777777777777777777777777","platform":{"os":"linux","architecture":"arm64"}}]}'
     dgst_a=$(seed_manifest "tumbleweedlabs/outpost" "v1.0.0" "application/vnd.oci.image.index.v1+json" "$MULTI_INDEX")
     dgst_b=$(seed_manifest "tumbleweedlabs/outpost" "cand-b" "application/vnd.oci.image.index.v1+json" "$multi_b")
 
-    : >"$gh_out"
-    PATH="$fake_bin:$PATH" FAKE_GH_MODE=not_found GITHUB_REPOSITORY="tumbleweedlabs/outpost" TAG="v1.0.0" GITHUB_OUTPUT="$gh_out" \
-        bash -euo pipefail -c "$check_script"
-    replace_flag=$(awk -F= '$1 == "replace_draft" { print $2 }' "$gh_out")
-    [[ $replace_flag == false ]] || fail "expected replace_draft=false for absent release, got '$replace_flag'"
-
-    if out=$(cd "$root" && GITHUB_REPOSITORY="tumbleweedlabs/outpost" TAG="v1.0.0" IMAGE_DIGEST="$dgst_b" REPLACE_DRAFT="$replace_flag" \
+    if out=$(cd "$root" && GITHUB_REPOSITORY="tumbleweedlabs/outpost" TAG="v1.0.0" IMAGE_DIGEST="$dgst_b" REPLACE_DRAFT="false" \
         bash -euo pipefail -c "$promote_script" 2>&1); then
-        fail "release.yml promote overwrote existing v1.0.0 without a verified draft release"
+        fail "release.yml promote overwrote existing v1.0.0 without REPLACE_DRAFT=true"
     fi
     assert_contains "$out" "refusing to overwrite immutable tag"
 
-    # 4. Verified draft release emits replace_draft=true and permits draft rebuild replacement.
+    # 4. Verified draft release (even with stderr warnings from gh) emits replace_draft=true
+    # and permits draft rebuild replacement.
     : >"$gh_out"
-    PATH="$fake_bin:$PATH" FAKE_GH_MODE=draft GITHUB_REPOSITORY="tumbleweedlabs/outpost" TAG="v1.0.0" GITHUB_OUTPUT="$gh_out" \
+    PATH="$fake_bin:$PATH" FAKE_GH_MODE=draft_with_warning GITHUB_REPOSITORY="tumbleweedlabs/outpost" TAG="v1.0.0" GITHUB_OUTPUT="$gh_out" \
         bash -euo pipefail -c "$check_script"
     replace_flag=$(awk -F= '$1 == "replace_draft" { print $2 }' "$gh_out")
-    [[ $replace_flag == true ]] || fail "expected replace_draft=true for draft release, got '$replace_flag'"
+    [[ $replace_flag == true ]] || fail "expected replace_draft=true for draft release with stderr warning, got '$replace_flag'"
 
     out=$(cd "$root" && GITHUB_REPOSITORY="tumbleweedlabs/outpost" TAG="v1.0.0" IMAGE_DIGEST="$dgst_b" REPLACE_DRAFT="$replace_flag" \
         bash -euo pipefail -c "$promote_script")
     assert_contains "$out" "ghcr.io/tumbleweedlabs/outpost (v1.0.0) is $dgst_b"
     [[ $dgst_a != "$dgst_b" ]] || fail "test digests unexpectedly equal"
+
+    # 5. Post-promote confirmation passes when still draft and fails loudly if published mid-run.
+    PATH="$fake_bin:$PATH" FAKE_GH_MODE=draft GITHUB_REPOSITORY="tumbleweedlabs/outpost" TAG="v1.0.0" IMAGE_DIGEST="$dgst_b" \
+        bash -euo pipefail -c "$post_check_script"
+    if out=$(PATH="$fake_bin:$PATH" FAKE_GH_MODE=published GITHUB_REPOSITORY="tumbleweedlabs/outpost" TAG="v1.0.0" IMAGE_DIGEST="$dgst_b" \
+        bash -euo pipefail -c "$post_check_script" 2>&1); then
+        fail "post-promote check did not fail when release became published mid-run"
+    fi
+    assert_contains "$out" "published concurrently"
 }
 
 lint
