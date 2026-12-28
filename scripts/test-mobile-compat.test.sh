@@ -784,11 +784,21 @@ test_maestro_and_ci_workflows_wire_e2e_flakes_and_fakes3() {
     assert_not_contains "$e2e_body" "github.event_name == 'workflow_call'"
     assert_not_contains "$e2e_body" "github.event_name != 'workflow_call'"
 
+    # PR `noop` concurrency guard stays intact so unrelated PR labels never cancel an
+    # in-flight mobile-e2e run on the same branch.
+    assert_contains "$e2e_body" "github.event.action == 'labeled'"
+    assert_contains "$e2e_body" "github.event.label.name != 'mobile-e2e'"
+    assert_contains "$e2e_body" "format('-noop-{0}', github.run_id)"
+    assert_contains "$e2e_body" "cancel-in-progress: \${{ github.event_name == 'pull_request' }}"
+
     # Android KVM (ubuntu-latest) + iOS (macos-26, Xcode 26 / Swift 6.2+) jobs invoke scripts/run-mobile-e2e.sh,
     # check out inputs.ref directly, use shared scripts/write-maestro-flake-status.py,
     # and upload screenshots/logs on failure with 7-day retention.
     assert_contains "$android_job" "runs-on: ubuntu-latest"
     assert_contains "$android_job" "ref: \${{ inputs.ref }}"
+    assert_contains "$android_job" "arch: x86_64"
+    # Scope Android Maestro E2E release APK native builds to the KVM emulator's x86_64 ABI.
+    assert_contains "$android_job" "./gradlew --no-daemon -PreactNativeArchitectures=x86_64 :app:assembleRelease"
     assert_contains "$android_job" "scripts/run-mobile-e2e.sh"
     assert_contains "$android_job" "scripts/write-maestro-flake-status.py"
     assert_contains "$android_job" "retention-days: 7"
@@ -802,6 +812,9 @@ test_maestro_and_ci_workflows_wire_e2e_flakes_and_fakes3() {
     assert_contains "$ios_job" "runs-on: macos-26"
     assert_contains "$ios_job" "timeout-minutes: 90"
     assert_contains "$ios_job" "ref: \${{ inputs.ref }}"
+    # Keep iOS Simulator Maestro E2E in Release mode.
+    assert_contains "$ios_job" "-configuration Release"
+    assert_contains "$ios_job" "Release-iphonesimulator/OutpostDev.app"
     assert_contains "$ios_job" "scripts/run-mobile-e2e.sh"
     assert_contains "$ios_job" "--device \"\$SIM_UDID\""
     assert_contains "$ios_job" "--maestro-device \"\$SIM_UDID\""
@@ -809,6 +822,124 @@ test_maestro_and_ci_workflows_wire_e2e_flakes_and_fakes3() {
     assert_contains "$ios_job" "scripts/write-maestro-flake-status.py"
     assert_contains "$ios_job" "retention-days: 7"
     assert_contains "$ios_job" "failure()"
+
+    # Verify both Android and iOS Maestro jobs cache web + mobile npm lockfiles,
+    # and iOS caches CocoaPods downloads safely around clean Expo prebuild keyed
+    # strictly on native inputs without caching Xcode DerivedData.
+    python3 -I - "$android_job" "$ios_job" <<'PY' || fail "mobile-e2e.yml caching contract verification failed"
+import re
+import sys
+
+android_job, ios_job = sys.argv[1], sys.argv[2]
+
+
+def split_steps(job_text: str) -> list[str]:
+    m = re.search(r"^    steps:\s*$", job_text, re.MULTILINE)
+    if not m:
+        raise AssertionError("missing steps: section")
+    body = job_text[m.end():]
+    starts = [sm.start() for sm in re.finditer(r"^      - ", body, re.MULTILINE)]
+    steps = []
+    for idx, pos in enumerate(starts):
+        end = starts[idx + 1] if idx + 1 < len(starts) else len(body)
+        steps.append(body[pos:end])
+    return steps
+
+
+for label, job_text in (("maestro-android", android_job), ("maestro-ios", ios_job)):
+    steps = split_steps(job_text)
+    node_steps = [s for s in steps if re.search(r"uses:\s*actions/setup-node@", s)]
+    if len(node_steps) != 1:
+        raise AssertionError(f"{label}: expected 1 actions/setup-node step, got {len(node_steps)}")
+    node_step = node_steps[0]
+    if not re.search(r"^\s*cache:\s*npm\s*$", node_step, re.MULTILINE):
+        raise AssertionError(f"{label}: setup-node must enable cache: npm")
+    dep_match = re.search(
+        r"^(\s*)cache-dependency-path:\s*(.*)$", node_step, re.MULTILINE
+    )
+    if not dep_match:
+        raise AssertionError(f"{label}: setup-node missing cache-dependency-path")
+    indent = len(dep_match.group(1))
+    first_val = dep_match.group(2).strip()
+    if first_val in ("|", "|-", ">", ">-"):
+        rest = node_step[dep_match.end():].splitlines()
+        block_lines = []
+        for line in rest[1:]:
+            if not line.strip():
+                continue
+            lead = len(line) - len(line.lstrip(" "))
+            if lead <= indent:
+                break
+            block_lines.append(line.strip())
+        dep_paths = set(block_lines)
+    else:
+        dep_paths = {first_val.strip("'\"")}
+    expected_deps = {"web/package-lock.json", "mobile/package-lock.json"}
+    if dep_paths != expected_deps:
+        raise AssertionError(
+            f"{label}: expected setup-node cache-dependency-path {sorted(expected_deps)}, got {sorted(dep_paths)}"
+        )
+
+def strip_yaml_comments(text: str) -> str:
+    return "\n".join(
+        line for line in text.splitlines() if not line.lstrip().startswith("#")
+    )
+
+
+ios_steps = split_steps(ios_job)
+prebuild_idx = next(
+    (
+        i
+        for i, s in enumerate(ios_steps)
+        if "expo prebuild --platform ios --clean" in strip_yaml_comments(s)
+    ),
+    None,
+)
+if prebuild_idx is None:
+    raise AssertionError("maestro-ios: missing clean iOS expo prebuild step")
+
+cache_steps = [
+    (i, strip_yaml_comments(s))
+    for i, s in enumerate(ios_steps)
+    if re.search(r"uses:\s*actions/cache(?:/restore|/save)?@", strip_yaml_comments(s))
+]
+for idx, step in cache_steps:
+    if re.search(r"derived[-_]?data", step, re.IGNORECASE):
+        raise AssertionError("maestro-ios: must not cache Xcode DerivedData")
+    if "mobile/ios/Pods" in step and idx <= prebuild_idx:
+        raise AssertionError(
+            "maestro-ios: caching mobile/ios/Pods before clean expo prebuild would be wiped by --clean"
+        )
+
+cocoapods_caches = [
+    (i, s)
+    for i, s in cache_steps
+    if "Library/Caches/CocoaPods" in s or "mobile/ios/Pods" in s
+]
+if not cocoapods_caches:
+    raise AssertionError("maestro-ios: missing CocoaPods cache step")
+
+pod_idx, pod_cache = cocoapods_caches[0]
+if "Library/Caches/CocoaPods" in pod_cache and pod_idx > prebuild_idx:
+    raise AssertionError(
+        "maestro-ios: CocoaPods download cache must restore before clean prebuild/pod install"
+    )
+expected_native_inputs = {
+    "mobile/package-lock.json",
+    "mobile/app.config.*",
+    "mobile/identity.manifest.json",
+    "mobile/plugins/**",
+    "mobile/modules/**",
+}
+hash_calls = re.findall(r"hashFiles\(([^)]*)\)", pod_cache, re.DOTALL)
+if not hash_calls:
+    raise AssertionError("maestro-ios: CocoaPods cache key must use hashFiles(...) on native inputs")
+hashed_patterns = set(re.findall(r"'([^']+)'", " ".join(hash_calls)))
+if hashed_patterns != expected_native_inputs:
+    raise AssertionError(
+        f"maestro-ios: CocoaPods cache key inputs mismatch: expected {sorted(expected_native_inputs)}, got {sorted(hashed_patterns)}"
+    )
+PY
 
     # Nightly report-flakes job runs scripts/report-flakes, enforces --dry-run off main,
     # and is gated by enable_flake_reporting so mobile-release.yml dispatch never runs it.
