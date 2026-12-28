@@ -1631,6 +1631,138 @@ test_targeted_e2e_repeat_and_override() {
     assert_contains "$out" "PASS  e2e"
 }
 
+test_spec_1530_cd_and_updates_mappings() {
+    new_repo
+    git checkout -q main
+    mkdir -p \
+        internal/updates/testdata \
+        cmd/outpost-updates \
+        mobile/certs \
+        mobile/modules/outpost-build-provenance/ios/Core \
+        mobile/scripts \
+        scripts \
+        .github/workflows
+    printf 'package updates\n\nfunc Serve() int { return 1 }\n' >internal/updates/server.go
+    printf '{"schemaVersion":1}\n' >internal/updates/testdata/expo_sdk58_golden.json
+    cat >cmd/outpost-updates/main.go <<'EOF'
+package main
+
+import _ "example.test/outpost/internal/updates"
+
+func main() {}
+EOF
+    printf 'FROM scratch\n' >Dockerfile.updates
+    printf 'paths:\n' >.github/actionlint.yaml
+    printf 'name: Updates Release\n' >.github/workflows/updates-release.yml
+    printf 'name: Mobile Dogfood\n' >.github/workflows/mobile-dogfood.yml
+    printf 'module.exports = {};\n' >mobile/fingerprint.config.js
+    printf '{"schemaVersion":1,"nativeCompatVersion":1}\n' >mobile/native-compat.json
+    printf -- '-----BEGIN CERTIFICATE-----\nTEST\n-----END CERTIFICATE-----\n' >mobile/certs/test-certificate.pem
+    printf '// swift-tools-version: 5.9\nplatforms: [.macOS(.v13), .iOS(.v16)]\n' >mobile/modules/outpost-build-provenance/ios/Package.swift
+    printf 'let prov = 1\n' >mobile/modules/outpost-build-provenance/ios/Core/Provenance.swift
+    printf 'export const ok = 1;\n' >mobile/scripts/ota-signer.mjs
+    printf 'export const ok = 1;\n' >mobile/scripts/updates-client.mjs
+    printf 'export const ok = 1;\n' >mobile/scripts/compute-fingerprint.mjs
+    printf '#!/usr/bin/env bash\necho ok\n' >scripts/plan-vps-edge
+    printf '#!/usr/bin/env bash\necho ok\n' >scripts/plan-vps-edge.test.sh
+    printf '#!/usr/bin/env bash\necho ok\n' >scripts/updates-release.test.sh
+    printf '#!/usr/bin/env bash\necho ok\n' >scripts/mobile-cd-workflows.test.sh
+    printf '#!/usr/bin/env bash\necho ok\n' >scripts/test-docker-prebuilt.sh
+    commit "seed spec 1530 paths"
+    git checkout -q -B branch main
+    stub_tools
+
+    local out go_line e2e_line mobile_line swift_line p
+
+    # 1. Updates server Go packages stay scoped without unmapped-path warnings.
+    printf '\n// update\n' >>internal/updates/server.go
+    out=$("$script" --list main 2>&1)
+    assert_not_contains "$out" "WARNING: unmapped path"
+    go_line=$(plan_line "$out" "go-test")
+    assert_contains "$go_line" "./internal/updates"
+    assert_contains "$go_line" "./cmd/outpost-updates"
+    assert_contains "$go_line" "./internal/auditaction"
+    assert_not_contains "$go_line" "./internal/backup"
+    assert_contains "$(plan_line "$out" "e2e")" "(skip: no affected E2E specs)"
+    git checkout -q -- internal/updates/server.go
+
+    printf '\n// main update\n' >>cmd/outpost-updates/main.go
+    out=$("$script" --list main 2>&1)
+    assert_not_contains "$out" "WARNING: unmapped path"
+    go_line=$(plan_line "$out" "go-test")
+    assert_contains "$go_line" "./cmd/outpost-updates"
+    assert_contains "$go_line" "./internal/auditaction"
+    assert_not_contains "$go_line" "./internal/backup"
+    git checkout -q -- cmd/outpost-updates/main.go
+
+    # 2. Dockerfile.updates and new .github/* files fail closed to full coverage.
+    for p in \
+        "Dockerfile.updates" \
+        ".github/actionlint.yaml" \
+        ".github/workflows/updates-release.yml" \
+        ".github/workflows/mobile-dogfood.yml"; do
+        printf '# edit\n' >>"$p"
+        out=$(STUB_UNAME_S=Darwin PATH="$t/bin:$PATH" "$script" --list main 2>&1)
+        assert_not_contains "$out" "WARNING: unmapped path"
+        assert_contains "$(plan_line "$out" "go-test")" "./internal/backup"
+        assert_contains "$(plan_line "$out" "e2e")" "npm --prefix web run test:e2e (all specs)"
+        assert_contains "$(plan_line "$out" "mobile")" "make ci-mobile-checks"
+        assert_contains "$(plan_line "$out" "mob-swift")" "mobile/modules/outpost-build-provenance/ios"
+        git checkout -q -- "$p"
+    done
+
+    # 3. Standalone CD scripts stay mapped without unmapped-path warnings or full expansion.
+    for p in \
+        "scripts/plan-vps-edge" \
+        "scripts/plan-vps-edge.test.sh" \
+        "scripts/updates-release.test.sh" \
+        "scripts/mobile-cd-workflows.test.sh" \
+        "scripts/test-docker-prebuilt.sh"; do
+        printf '# edit\n' >>"$p"
+        out=$("$script" --list main 2>&1)
+        assert_not_contains "$out" "WARNING: unmapped path"
+        assert_contains "$(plan_line "$out" "go-test")" "(skip: no affected Go packages)"
+        assert_contains "$(plan_line "$out" "e2e")" "(skip: no affected E2E specs)"
+        git checkout -q -- "$p"
+    done
+
+    # 4. outpost-build-provenance Swift edit selects mobile checks + Swift package test.
+    printf '// swift edit\n' >>mobile/modules/outpost-build-provenance/ios/Core/Provenance.swift
+    out=$(STUB_UNAME_S=Darwin PATH="$t/bin:$PATH" "$script" --list main 2>&1)
+    mobile_line=$(plan_line "$out" "mobile")
+    swift_line=$(plan_line "$out" "mob-swift")
+    assert_not_contains "$out" "WARNING: unmapped path"
+    assert_contains "$mobile_line" "make ci-mobile-checks"
+    assert_contains "$swift_line" "mobile/modules/outpost-build-provenance/ios"
+    git checkout -q -- mobile/modules/outpost-build-provenance/ios/Core/Provenance.swift
+
+    # 5. Cert / marker / fingerprint config edits select mobile checks without warnings.
+    for p in \
+        "mobile/fingerprint.config.js" \
+        "mobile/native-compat.json" \
+        "mobile/certs/test-certificate.pem" \
+        "mobile/scripts/compute-fingerprint.mjs"; do
+        printf '\n' >>"$p"
+        out=$("$script" --list main 2>&1)
+        assert_not_contains "$out" "WARNING: unmapped path"
+        assert_contains "$(plan_line "$out" "mobile")" "make ci-mobile-checks"
+        git checkout -q -- "$p"
+    done
+
+    # 6. Node OTA signer & updates client trigger Go ./internal/updates interop test too!
+    for p in \
+        "mobile/scripts/ota-signer.mjs" \
+        "mobile/scripts/updates-client.mjs"; do
+        printf '// edit\n' >>"$p"
+        out=$("$script" --list main 2>&1)
+        assert_not_contains "$out" "WARNING: unmapped path"
+        assert_contains "$(plan_line "$out" "mobile")" "make ci-mobile-checks"
+        assert_contains "$(plan_line "$out" "go-test")" "./internal/updates"
+        assert_not_contains "$(plan_line "$out" "go-test")" "./internal/backup"
+        git checkout -q -- "$p"
+    done
+}
+
 test_verified_docs_and_dynamic_scripts_coverage() {
     new_repo
     mkdir -p internal/config
@@ -1823,6 +1955,7 @@ run test_mobile_integration_selection_and_binary_reuse
 run test_drive_selection_and_execution
 run test_mobile_swift_selection_and_execution
 run test_targeted_e2e_repeat_and_override
+run test_spec_1530_cd_and_updates_mappings
 run test_verified_docs_and_dynamic_scripts_coverage
 wait_all
 

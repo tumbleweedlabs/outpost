@@ -12,10 +12,12 @@ import {
 } from '../plugins';
 import {
   validateAndroidManifestPermissions,
+  validateDomEditorAssetBundling,
   validateNativeModuleAndroidManifest,
   validateAndroidNetworkSecurityXml,
   validateBackupExclusionXml,
   validateExtensionPodfileTargets,
+  validateFingerprintAndNativeCompat,
   validateGoogleServicesConfig,
   validateIosBackupExclusionSwift,
   validateIosWave1InfoPlist,
@@ -418,5 +420,123 @@ end
     expect(errors).toEqual([
       "production ios.podfile mod must link pod 'OutpostFileProviderCore' inside target OutpostFileProvider",
     ]);
+  });
+
+  it('evaluates the full pre-prebuild config matrix (default prod, dogfood prod, dev, forbidden dogfood+dev) and cleanly restores ambient env vars', () => {
+    const mobileRoot = path.resolve(__dirname, '..');
+    const scriptPath = path.resolve(__dirname, 'check-manifest.js');
+    const fullTestSha = '0012345abcdef0123456789abcdef0123456789a';
+    const sentinelEnv = {
+      APP_VARIANT: 'development',
+      OUTPOST_MOBILE_DOGFOOD_OTA: '1',
+      OUTPOST_MOBILE_ALLOW_TEST_OTA_CONFIG: '0',
+      OUTPOST_MOBILE_GIT_SHA: fullTestSha,
+      OUTPOST_MOBILE_BUILD_CHANNEL: 'development',
+      OUTPOST_MOBILE_OTA_CERT_PATH: './certs/custom-sentinel.pem',
+    };
+
+    // Run in a real Node process (not Jest's VM) so @expo/config's host-context
+    // evaluator reads process.env directly and we prove exact ambient restoration.
+    const probe = `
+      const path = require('node:path');
+      const { loadIdentityManifest } = require(${JSON.stringify(path.resolve(mobileRoot, 'plugins'))});
+      const { validateConfigMatrix, validateEvaluatedVariant } = require(${JSON.stringify(scriptPath)});
+      (async () => {
+        const mobileRoot = ${JSON.stringify(mobileRoot)};
+        const manifest = loadIdentityManifest();
+        const matrixErrors = await validateConfigMatrix(mobileRoot, manifest);
+        const dogfoodErrors = await validateEvaluatedVariant(mobileRoot, manifest, 'production', {
+          dogfoodOta: true,
+          gitSha: ${JSON.stringify(fullTestSha)},
+        });
+        console.log(JSON.stringify({
+          matrixErrors,
+          dogfoodErrors,
+          afterEnv: {
+            APP_VARIANT: process.env.APP_VARIANT,
+            OUTPOST_MOBILE_DOGFOOD_OTA: process.env.OUTPOST_MOBILE_DOGFOOD_OTA,
+            OUTPOST_MOBILE_ALLOW_TEST_OTA_CONFIG: process.env.OUTPOST_MOBILE_ALLOW_TEST_OTA_CONFIG,
+            OUTPOST_MOBILE_GIT_SHA: process.env.OUTPOST_MOBILE_GIT_SHA,
+            OUTPOST_MOBILE_BUILD_CHANNEL: process.env.OUTPOST_MOBILE_BUILD_CHANNEL,
+            OUTPOST_MOBILE_OTA_CERT_PATH: process.env.OUTPOST_MOBILE_OTA_CERT_PATH,
+          },
+        }));
+      })().catch((err) => {
+        console.error(err);
+        process.exit(1);
+      });
+    `;
+
+    const stdout = execFileSync(process.execPath, ['-e', probe], {
+      encoding: 'utf8',
+      env: { ...process.env, ...sentinelEnv },
+    });
+    const parsed = JSON.parse(stdout) as {
+      matrixErrors: string[];
+      dogfoodErrors: string[];
+      afterEnv: Record<string, string | undefined>;
+    };
+    expect(parsed.matrixErrors).toEqual([]);
+    expect(parsed.dogfoodErrors).toEqual([]);
+    expect(parsed.afterEnv).toEqual(sentinelEnv);
+  });
+
+  it('verifies "use dom" editors retain module-imported assets with no static public/ directory dependency', () => {
+    const mobileRoot = path.resolve(__dirname, '..');
+    expect(validateDomEditorAssetBundling(mobileRoot)).toEqual([]);
+
+    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'outpost-dom-check-'));
+    try {
+      fs.mkdirSync(path.join(tmpRoot, 'public'), { recursive: true });
+      fs.mkdirSync(path.join(tmpRoot, 'src', 'mail', 'composer-engine'), { recursive: true });
+      fs.mkdirSync(path.join(tmpRoot, 'src', 'markdown-editor'), { recursive: true });
+      fs.mkdirSync(path.join(tmpRoot, 'src', 'editor-dom'), { recursive: true });
+      // Mid-file 'use dom' (not first statement) plus static /public/ reference.
+      fs.writeFileSync(
+        path.join(tmpRoot, 'src', 'mail', 'composer-engine', 'ComposeEditorDom.tsx'),
+        "import React from 'react';\n'use dom';\nconst bad = '/public/editor.css';\n",
+        'utf8',
+      );
+      fs.writeFileSync(
+        path.join(tmpRoot, 'src', 'markdown-editor', 'MarkdownEditorDom.tsx'),
+        "'use dom';\nexport default function Ok() { return null; }\n",
+        'utf8',
+      );
+      fs.writeFileSync(
+        path.join(tmpRoot, 'src', 'editor-dom', 'helper.ts'),
+        "export const asset = process.env.EXPO_DOM_BASE_URL + '/icon.png';\n",
+        'utf8',
+      );
+
+      const errors = validateDomEditorAssetBundling(tmpRoot);
+      expect(errors.some((err: string) => err.includes('public/'))).toBe(true);
+      expect(errors.some((err: string) => err.includes('first statement'))).toBe(true);
+      expect(errors.some((err: string) => err.includes('ComposeEditorDom.tsx'))).toBe(true);
+      expect(errors.some((err: string) => err.includes('editor-dom/helper.ts'))).toBe(true);
+    } finally {
+      fs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('validates committed fingerprint.config.js and native-compat.json marker (#1557)', () => {
+    const mobileRoot = path.resolve(__dirname, '..');
+    expect(validateFingerprintAndNativeCompat(mobileRoot)).toEqual([]);
+
+    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'outpost-compat-check-'));
+    try {
+      const missingErrors = validateFingerprintAndNativeCompat(tmpRoot);
+      expect(missingErrors.some((err: string) => err.includes('fingerprint.config.js'))).toBe(true);
+      expect(missingErrors.some((err: string) => err.includes('native-compat.json'))).toBe(true);
+
+      fs.writeFileSync(path.join(tmpRoot, 'fingerprint.config.js'), 'module.exports = {};\n');
+      fs.writeFileSync(
+        path.join(tmpRoot, 'native-compat.json'),
+        JSON.stringify({ schemaVersion: 1, nativeCompatVersion: -1 }),
+      );
+      const badMarkerErrors = validateFingerprintAndNativeCompat(tmpRoot);
+      expect(badMarkerErrors.some((err: string) => err.includes('nativeCompatVersion'))).toBe(true);
+    } finally {
+      fs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
   });
 });

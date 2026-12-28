@@ -16,13 +16,19 @@ import {
 } from '../plugins';
 import {
   checkPrebuiltManifests,
+  extractAndroidRuntimeVersion,
+  extractIosArchivedRuntimeVersion,
+  parseAndroidStringsXml,
   parsePlistXml,
+  validateAndroidAabArchive,
   validateAndroidAabEmbeddedConfigEntries,
   validateAndroidDocumentsProviderModuleManifestXml,
   validateAndroidShareModuleManifestXml,
+  validateAndroidStringsXml,
   validateEmbeddedAppConfig,
   validateEmbeddedAppConfigFile,
   validateIosArchivedAppBundle,
+  validateIosExpoPlistXml,
   validatePrebuiltAndroidDir,
   validatePrebuiltAndroidManifestXml,
   validatePrebuiltIosDir,
@@ -31,6 +37,10 @@ import {
 
 const SCRIPT_PATH = path.resolve(__dirname, 'check-prebuilt-manifest.mjs');
 const MOBILE_ROOT = path.resolve(__dirname, '..');
+const TEST_CERT_PATH = path.join(MOBILE_ROOT, 'certs', 'test-certificate.pem');
+const TEST_CERT_PEM = fs.readFileSync(TEST_CERT_PATH, 'utf8');
+const SAMPLE_DOGFOOD_GIT_SHA = 'abcdef0123456789abcdef0123456789abcdef01';
+const SAMPLE_RUNTIME_FINGERPRINT = '793a2841a24f4b762ac0a9641d02d366ecd492da';
 
 const tempDirs: string[] = [];
 
@@ -46,11 +56,161 @@ afterEach(() => {
   }
 });
 
+function escapeXmlAttr(value: string): string {
+  return value
+    .replace(/&/g, '&amp;')
+    .replace(/"/g, '&quot;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
+}
+
+function buildValidAndroidStringsXml(options?: {
+  variant?: 'production' | 'development';
+  dogfoodOta?: boolean;
+  buildChannel?: string;
+  gitSha?: string | null;
+  runtimeVersion?: string | null;
+}): string {
+  const variant = options?.variant ?? 'production';
+  const dogfoodOta = Boolean(options?.dogfoodOta);
+  const channel =
+    options?.buildChannel ??
+    (variant === 'development' ? 'development' : dogfoodOta ? 'dogfood' : 'release');
+  const gitSha =
+    options?.gitSha !== undefined
+      ? options.gitSha
+      : dogfoodOta
+        ? SAMPLE_DOGFOOD_GIT_SHA
+        : null;
+  const runtimeVersion =
+    options?.runtimeVersion !== undefined
+      ? options.runtimeVersion
+      : dogfoodOta
+        ? 'file:fingerprint'
+        : null;
+
+  const lines = [
+    '<?xml version="1.0" encoding="utf-8"?>',
+    '<resources>',
+    `  <string name="app_name">${variant === 'development' ? 'Outpost Dev' : 'Outpost'}</string>`,
+    `  <string name="outpost_build_channel" translatable="false">${channel}</string>`,
+  ];
+  if (gitSha !== null) {
+    lines.push(`  <string name="outpost_native_git_sha" translatable="false">${gitSha}</string>`);
+  }
+  if (runtimeVersion !== null) {
+    lines.push(
+      `  <string name="expo_runtime_version" translatable="false">${runtimeVersion}</string>`,
+    );
+  }
+  lines.push('</resources>');
+  return `${lines.join('\n')}\n`;
+}
+
+function buildValidIosExpoPlistXml(options?: {
+  dogfoodOta?: boolean;
+  enabled?: boolean;
+  checkOnLaunch?: string;
+  launchWaitMs?: number;
+  url?: string | null;
+  certificatePem?: string | null;
+  codeSigningMetadata?: Record<string, string> | null;
+  runtimeVersion?: string | null;
+  disableAntiBrickingMeasures?: boolean | null;
+  requestHeaders?: Record<string, string> | null;
+}): string {
+  const dogfoodOta = Boolean(options?.dogfoodOta);
+  const enabled = options?.enabled ?? dogfoodOta;
+  const checkOnLaunch =
+    options?.checkOnLaunch ?? (dogfoodOta ? 'ERROR_RECOVERY_ONLY' : 'NEVER');
+  const launchWaitMs = options?.launchWaitMs ?? 0;
+  const url =
+    options?.url !== undefined
+      ? options.url
+      : dogfoodOta
+        ? 'https://updates.outpost.tumbleweedlabs.com/api/manifest'
+        : null;
+  const certificatePem =
+    options?.certificatePem !== undefined
+      ? options.certificatePem
+      : dogfoodOta
+        ? TEST_CERT_PEM
+        : null;
+  const metadata =
+    options?.codeSigningMetadata !== undefined
+      ? options.codeSigningMetadata
+      : dogfoodOta
+        ? { keyid: 'main', alg: 'rsa-v1_5-sha256' }
+        : null;
+  const runtimeVersion =
+    options?.runtimeVersion !== undefined
+      ? options.runtimeVersion
+      : dogfoodOta
+        ? 'file:fingerprint'
+        : null;
+
+  const entries: string[] = [
+    `  <key>EXUpdatesEnabled</key>\n  <${enabled ? 'true' : 'false'}/>`,
+    `  <key>EXUpdatesCheckOnLaunch</key>\n  <string>${checkOnLaunch}</string>`,
+    `  <key>EXUpdatesLaunchWaitMs</key>\n  <integer>${launchWaitMs}</integer>`,
+  ];
+  if (url !== null) {
+    entries.push(`  <key>EXUpdatesURL</key>\n  <string>${escapeXmlAttr(url)}</string>`);
+  }
+  if (certificatePem !== null) {
+    entries.push(
+      `  <key>EXUpdatesCodeSigningCertificate</key>\n  <string>${escapeXmlAttr(certificatePem)}</string>`,
+    );
+  }
+  if (metadata !== null) {
+    const dictEntries = Object.entries(metadata)
+      .map(
+        ([k, v]) =>
+          `    <key>${escapeXmlAttr(k)}</key>\n    <string>${escapeXmlAttr(v)}</string>`,
+      )
+      .join('\n');
+    entries.push(
+      `  <key>EXUpdatesCodeSigningMetadata</key>\n  <dict>\n${dictEntries}\n  </dict>`,
+    );
+  }
+  if (runtimeVersion !== null) {
+    entries.push(
+      `  <key>EXUpdatesRuntimeVersion</key>\n  <string>${escapeXmlAttr(runtimeVersion)}</string>`,
+    );
+  }
+  if (options?.disableAntiBrickingMeasures !== undefined && options.disableAntiBrickingMeasures !== null) {
+    entries.push(
+      `  <key>EXUpdatesDisableAntiBrickingMeasures</key>\n  <${options.disableAntiBrickingMeasures ? 'true' : 'false'}/>`,
+    );
+  }
+  if (options?.requestHeaders !== undefined && options.requestHeaders !== null) {
+    const headerEntries = Object.entries(options.requestHeaders)
+      .map(
+        ([k, v]) =>
+          `    <key>${escapeXmlAttr(k)}</key>\n    <string>${escapeXmlAttr(v)}</string>`,
+      )
+      .join('\n');
+    entries.push(
+      `  <key>EXUpdatesRequestHeaders</key>\n  <dict>${headerEntries ? `\n${headerEntries}\n  ` : ''}</dict>`,
+    );
+  }
+
+  return `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+${entries.join('\n')}
+</dict>
+</plist>
+`;
+}
+
 function buildValidAndroidManifestXml(options?: {
   variant?: 'production' | 'development';
   extraPermissions?: string[];
   omitBlockedRemovals?: boolean;
   extraServices?: string[];
+  extraMetaData?: string[];
   pushServicePriority?: string;
   pushServiceExported?: string;
   allowBackup?: string;
@@ -65,8 +225,20 @@ function buildValidAndroidManifestXml(options?: {
   omitShareMultiple?: boolean;
   includeDocumentsProvider?: boolean;
   documentsProviderAuthority?: string;
+  dogfoodOta?: boolean;
+  updatesEnabled?: string;
+  updatesCheckOnLaunch?: string;
+  updatesLaunchWaitMs?: string;
+  updatesUrl?: string | null;
+  codeSigningCertPem?: string | null;
+  codeSigningMetadata?: string | null;
+  runtimeVersion?: string | null;
+  buildChannelMetaValue?: string | null;
+  nativeGitShaMetaValue?: string | null;
+  xmlEscapeCertNewlines?: boolean;
 }): string {
   const variant = options?.variant ?? 'production';
+  const dogfoodOta = Boolean(options?.dogfoodOta);
   const blockedRemovals = options?.omitBlockedRemovals
     ? ''
     : ANDROID_BLOCKED_PERMISSIONS.map(
@@ -83,6 +255,88 @@ function buildValidAndroidManifestXml(options?: {
   const cleartext =
     options?.usesCleartextTraffic ?? (variant === 'production' ? 'false' : 'true');
   const extraServices = (options?.extraServices ?? []).join('\n');
+
+  const updatesEnabled = options?.updatesEnabled ?? (dogfoodOta ? 'true' : 'false');
+  const updatesCheckOnLaunch =
+    options?.updatesCheckOnLaunch ?? (dogfoodOta ? 'ERROR_RECOVERY_ONLY' : 'NEVER');
+  const updatesLaunchWaitMs = options?.updatesLaunchWaitMs ?? '0';
+  const updatesUrl =
+    options?.updatesUrl !== undefined
+      ? options.updatesUrl
+      : dogfoodOta
+        ? 'https://updates.outpost.tumbleweedlabs.com/api/manifest'
+        : null;
+  const certPem =
+    options?.codeSigningCertPem !== undefined
+      ? options.codeSigningCertPem
+      : dogfoodOta
+        ? TEST_CERT_PEM
+        : null;
+  const signingMeta =
+    options?.codeSigningMetadata !== undefined
+      ? options.codeSigningMetadata
+      : dogfoodOta
+        ? JSON.stringify({ keyid: 'main', alg: 'rsa-v1_5-sha256' })
+        : null;
+  const runtimeVersion =
+    options?.runtimeVersion !== undefined
+      ? options.runtimeVersion
+      : dogfoodOta
+        ? '@string/expo_runtime_version'
+        : null;
+  const buildChannelMeta =
+    options?.buildChannelMetaValue !== undefined
+      ? options.buildChannelMetaValue
+      : '@string/outpost_build_channel';
+  const nativeGitShaMeta =
+    options?.nativeGitShaMetaValue !== undefined
+      ? options.nativeGitShaMetaValue
+      : dogfoodOta
+        ? '@string/outpost_native_git_sha'
+        : null;
+
+  const metaDataTags: string[] = [
+    `    <meta-data android:name="expo.modules.updates.ENABLED" android:value="${updatesEnabled}" />`,
+    `    <meta-data android:name="expo.modules.updates.EXPO_UPDATES_CHECK_ON_LAUNCH" android:value="${updatesCheckOnLaunch}" />`,
+    `    <meta-data android:name="expo.modules.updates.EXPO_UPDATES_LAUNCH_WAIT_MS" android:value="${updatesLaunchWaitMs}" />`,
+  ];
+  if (updatesUrl !== null) {
+    metaDataTags.push(
+      `    <meta-data android:name="expo.modules.updates.EXPO_UPDATE_URL" android:value="${escapeXmlAttr(updatesUrl)}" />`,
+    );
+  }
+  if (certPem !== null) {
+    const encodedCert = options?.xmlEscapeCertNewlines
+      ? escapeXmlAttr(certPem).replace(/\n/g, '&#10;')
+      : escapeXmlAttr(certPem);
+    metaDataTags.push(
+      `    <meta-data android:name="expo.modules.updates.CODE_SIGNING_CERTIFICATE" android:value="${encodedCert}" />`,
+    );
+  }
+  if (signingMeta !== null) {
+    metaDataTags.push(
+      `    <meta-data android:name="expo.modules.updates.CODE_SIGNING_METADATA" android:value="${escapeXmlAttr(signingMeta)}" />`,
+    );
+  }
+  if (runtimeVersion !== null) {
+    metaDataTags.push(
+      `    <meta-data android:name="expo.modules.updates.EXPO_RUNTIME_VERSION" android:value="${escapeXmlAttr(runtimeVersion)}" />`,
+    );
+  }
+  if (buildChannelMeta !== null) {
+    metaDataTags.push(
+      `    <meta-data android:name="com.tumbleweedlabs.outpost.BUILD_CHANNEL" android:value="${escapeXmlAttr(buildChannelMeta)}" />`,
+    );
+  }
+  if (nativeGitShaMeta !== null) {
+    metaDataTags.push(
+      `    <meta-data android:name="com.tumbleweedlabs.outpost.NATIVE_GIT_SHA" android:value="${escapeXmlAttr(nativeGitShaMeta)}" />`,
+    );
+  }
+  if (options?.extraMetaData) {
+    metaDataTags.push(...options.extraMetaData);
+  }
+  const metaDataBlock = metaDataTags.join('\n');
   const sendtoFilter = options?.omitMailtoSendto
     ? ''
     : `      <intent-filter>
@@ -186,6 +440,7 @@ ${extraPerms}
     android:gwpAsanMode="${gwpAsanMode}"
     android:usesCleartextTraffic="${cleartext}"
     android:networkSecurityConfig="@xml/network_security_config">
+${metaDataBlock}
     <activity android:name=".MainActivity" android:exported="true">
       <intent-filter>
         <action android:name="android.intent.action.MAIN" />
@@ -228,10 +483,38 @@ function buildValidMainInfoPlistXml(options?: {
   omitDocumentTypes?: boolean;
   icsHandlerRank?: string;
   supportsOpeningDocumentsInPlace?: boolean;
+  dogfoodOta?: boolean;
+  buildChannel?: string | null;
+  nativeGitSha?: string | null;
 }): string {
   const variant = options?.variant ?? 'production';
+  const dogfoodOta = Boolean(options?.dogfoodOta);
   const bundleId =
     variant === 'production' ? 'com.tumbleweedlabs.outpost' : 'com.tumbleweedlabs.outpost.dev';
+  const buildChannel =
+    options?.buildChannel !== undefined
+      ? options.buildChannel
+      : variant === 'development'
+        ? 'development'
+        : dogfoodOta
+          ? 'dogfood'
+          : 'release';
+  const nativeGitSha =
+    options?.nativeGitSha !== undefined
+      ? options.nativeGitSha
+      : dogfoodOta
+        ? SAMPLE_DOGFOOD_GIT_SHA
+        : null;
+  const provenanceBlock = [
+    buildChannel !== null
+      ? `  <key>OutpostBuildChannel</key>\n  <string>${buildChannel}</string>`
+      : '',
+    nativeGitSha !== null
+      ? `  <key>OutpostNativeGitSha</key>\n  <string>${nativeGitSha}</string>`
+      : '',
+  ]
+    .filter(Boolean)
+    .join('\n');
   const modes = options?.backgroundModes ?? [...IOS_ALLOWED_BACKGROUND_MODES];
   const bgTaskIdentifiers = options?.bgTaskIdentifiers ?? [...IOS_BACKGROUND_TASK_IDENTIFIERS];
   const appGroup = options?.appGroup ?? `group.${bundleId}`;
@@ -330,6 +613,7 @@ ${faceIdBlock}
   <string>${keychainGroup}</string>
   <key>OutpostMailClientEnabled</key>
   <${options?.includeMailto ? 'true' : 'false'}/>
+${provenanceBlock}
 ${atsBlock}
 </dict>
 </plist>
@@ -594,67 +878,147 @@ function buildValidShareExtensionsMap() {
 function writeValidPrebuiltDirs(
   root: string,
   options?: {
+    variant?: 'production' | 'development';
+    dogfoodOta?: boolean;
     teamId?: string;
     includeGoogleServices?: boolean;
     googleServicesPackage?: string;
     includeFiltering?: boolean;
     omitShareExtension?: boolean;
     omitFileProviderExtension?: boolean;
+    omitExpoPlist?: boolean;
+    omitStringsXml?: boolean;
+    certificatePem?: string | null;
+    gitSha?: string | null;
+    runtimeVersion?: string | null;
   },
 ): { iosDir: string; androidDir: string } {
+  const variant = options?.variant ?? 'production';
+  const dogfoodOta = Boolean(options?.dogfoodOta);
+  const projectName = variant === 'development' ? 'OutpostDev' : 'Outpost';
+  const extPrefix = variant === 'development' ? 'OutpostDev' : 'Outpost';
+  const bundleId =
+    variant === 'development' ? 'com.tumbleweedlabs.outpost.dev' : 'com.tumbleweedlabs.outpost';
+  const appGroup = `group.${bundleId}`;
+  const keychainGroup = `$(AppIdentifierPrefix)${bundleId}`;
   const iosDir = path.join(root, 'ios');
   const androidDir = path.join(root, 'android');
 
-  fs.mkdirSync(path.join(iosDir, 'Outpost'), { recursive: true });
-  fs.mkdirSync(path.join(iosDir, 'OutpostNotificationService'), { recursive: true });
-  fs.mkdirSync(path.join(iosDir, 'Outpost.xcodeproj'), { recursive: true });
-  fs.writeFileSync(path.join(iosDir, 'Outpost', 'Info.plist'), buildValidMainInfoPlistXml());
+  fs.mkdirSync(path.join(iosDir, projectName, 'Supporting'), { recursive: true });
+  fs.mkdirSync(path.join(iosDir, `${extPrefix}NotificationService`), { recursive: true });
+  fs.mkdirSync(path.join(iosDir, `${projectName}.xcodeproj`), { recursive: true });
   fs.writeFileSync(
-    path.join(iosDir, 'Outpost', 'Outpost.entitlements'),
-    buildValidMainEntitlementsXml(),
+    path.join(iosDir, projectName, 'Info.plist'),
+    buildValidMainInfoPlistXml({
+      variant,
+      dogfoodOta,
+      nativeGitSha: options?.gitSha,
+    }),
+  );
+  if (!options?.omitExpoPlist) {
+    fs.writeFileSync(
+      path.join(iosDir, projectName, 'Supporting', 'Expo.plist'),
+      buildValidIosExpoPlistXml({
+        dogfoodOta,
+        certificatePem: options?.certificatePem,
+        runtimeVersion: options?.runtimeVersion,
+      }),
+    );
+  }
+  fs.writeFileSync(
+    path.join(iosDir, projectName, `${projectName}.entitlements`),
+    buildValidMainEntitlementsXml({
+      appGroups: [appGroup],
+      keychainGroups: [keychainGroup],
+    }),
   );
   fs.writeFileSync(
-    path.join(iosDir, 'OutpostNotificationService', 'Info.plist'),
-    buildValidNseInfoPlistXml({ filteringEnabled: options?.includeFiltering }),
+    path.join(iosDir, `${extPrefix}NotificationService`, 'Info.plist'),
+    buildValidNseInfoPlistXml({
+      bundleIdentifier: `${bundleId}.notification-service`,
+      appGroup,
+      keychainGroup,
+      filteringEnabled: options?.includeFiltering,
+    }),
   );
   fs.writeFileSync(
-    path.join(iosDir, 'OutpostNotificationService', 'OutpostNotificationService.entitlements'),
-    buildValidNseEntitlementsXml({ includeFiltering: options?.includeFiltering }),
+    path.join(
+      iosDir,
+      `${extPrefix}NotificationService`,
+      `${extPrefix}NotificationService.entitlements`,
+    ),
+    buildValidNseEntitlementsXml({
+      appGroups: [appGroup],
+      keychainGroups: [keychainGroup],
+      includeFiltering: options?.includeFiltering,
+    }),
   );
   if (!options?.omitShareExtension) {
-    fs.mkdirSync(path.join(iosDir, 'OutpostShareExtension'), { recursive: true });
+    fs.mkdirSync(path.join(iosDir, `${extPrefix}ShareExtension`), { recursive: true });
     fs.writeFileSync(
-      path.join(iosDir, 'OutpostShareExtension', 'Info.plist'),
-      buildValidShareInfoPlistXml(),
+      path.join(iosDir, `${extPrefix}ShareExtension`, 'Info.plist'),
+      buildValidShareInfoPlistXml({
+        bundleIdentifier: `${bundleId}.share`,
+        appGroup,
+        keychainGroup,
+        oauthScheme: bundleId,
+      }),
     );
     fs.writeFileSync(
-      path.join(iosDir, 'OutpostShareExtension', 'OutpostShareExtension.entitlements'),
-      buildValidNseEntitlementsXml({ includeFiltering: false }),
+      path.join(iosDir, `${extPrefix}ShareExtension`, `${extPrefix}ShareExtension.entitlements`),
+      buildValidNseEntitlementsXml({
+        appGroups: [appGroup],
+        keychainGroups: [keychainGroup],
+        includeFiltering: false,
+      }),
     );
   }
   if (!options?.omitFileProviderExtension) {
-    fs.mkdirSync(path.join(iosDir, 'OutpostFileProvider'), { recursive: true });
+    fs.mkdirSync(path.join(iosDir, `${extPrefix}FileProvider`), { recursive: true });
     fs.writeFileSync(
-      path.join(iosDir, 'OutpostFileProvider', 'Info.plist'),
-      buildValidFileProviderInfoPlistXml(),
+      path.join(iosDir, `${extPrefix}FileProvider`, 'Info.plist'),
+      buildValidFileProviderInfoPlistXml({
+        bundleIdentifier: `${bundleId}.file-provider`,
+        appGroup,
+        keychainGroup,
+      }),
     );
     fs.writeFileSync(
-      path.join(iosDir, 'OutpostFileProvider', 'OutpostFileProvider.entitlements'),
-      buildValidNseEntitlementsXml({ includeFiltering: false }),
+      path.join(iosDir, `${extPrefix}FileProvider`, `${extPrefix}FileProvider.entitlements`),
+      buildValidNseEntitlementsXml({
+        appGroups: [appGroup],
+        keychainGroups: [keychainGroup],
+        includeFiltering: false,
+      }),
     );
   }
   if (options?.teamId) {
     fs.writeFileSync(
-      path.join(iosDir, 'Outpost.xcodeproj', 'project.pbxproj'),
+      path.join(iosDir, `${projectName}.xcodeproj`, 'project.pbxproj'),
       `/* pbxproj */\nDEVELOPMENT_TEAM = ${options.teamId};\n`,
     );
   }
 
-  fs.mkdirSync(path.join(androidDir, 'app', 'src', 'main'), { recursive: true });
+  fs.mkdirSync(path.join(androidDir, 'app', 'src', 'main', 'res', 'values'), { recursive: true });
   fs.writeFileSync(
     path.join(androidDir, 'app', 'src', 'main', 'AndroidManifest.xml'),
-    buildValidAndroidManifestXml(),
+    buildValidAndroidManifestXml({
+      variant,
+      dogfoodOta,
+      codeSigningCertPem: options?.certificatePem,
+    }),
   );
+  if (!options?.omitStringsXml) {
+    fs.writeFileSync(
+      path.join(androidDir, 'app', 'src', 'main', 'res', 'values', 'strings.xml'),
+      buildValidAndroidStringsXml({
+        variant,
+        dogfoodOta,
+        gitSha: options?.gitSha,
+        runtimeVersion: options?.runtimeVersion,
+      }),
+    );
+  }
   if (options?.includeGoogleServices) {
     fs.writeFileSync(
       path.join(androidDir, 'build.gradle'),
@@ -672,7 +1036,7 @@ function writeValidPrebuiltDirs(
           {
             client_info: {
               android_client_info: {
-                package_name: options.googleServicesPackage ?? 'com.tumbleweedlabs.outpost',
+                package_name: options.googleServicesPackage ?? bundleId,
               },
             },
           },
@@ -1616,8 +1980,14 @@ describe('mobile/scripts/check-prebuilt-manifest.mjs', () => {
   });
 
   describe('embedded app.config validation & release-script APP_VARIANT export (#1461)', () => {
-    function buildValidEmbeddedAppConfig(variant: 'production' | 'development') {
+    function buildValidEmbeddedAppConfig(
+      variant: 'production' | 'development',
+      options?: { dogfoodOta?: boolean; gitSha?: string },
+    ) {
+      const dogfoodOta = Boolean(options?.dogfoodOta);
       const identity = resolveIdentity(manifest, variant, {});
+      const channel =
+        variant === 'development' ? 'development' : dogfoodOta ? 'dogfood' : 'release';
       return {
         name: identity.displayName,
         slug: 'outpost',
@@ -1628,8 +1998,27 @@ describe('mobile/scripts/check-prebuilt-manifest.mjs', () => {
         android: {
           package: identity.android.applicationId,
         },
+        updates: dogfoodOta
+          ? {
+              enabled: true,
+              url: 'https://updates.outpost.tumbleweedlabs.com/api/manifest',
+              checkAutomatically: 'ON_ERROR_RECOVERY',
+              fallbackToCacheTimeout: 0,
+            }
+          : {
+              enabled: false,
+              checkAutomatically: 'NEVER',
+            },
+        ...(dogfoodOta ? { runtimeVersion: { policy: 'fingerprint' } } : {}),
         extra: {
           outpostIdentity: identity,
+          outpostBuild: {
+            ...(dogfoodOta || options?.gitSha
+              ? { gitSha: options?.gitSha ?? SAMPLE_DOGFOOD_GIT_SHA }
+              : {}),
+            channel,
+            dogfoodOtaEnabled: dogfoodOta,
+          },
         },
       };
     }
@@ -1774,6 +2163,14 @@ describe('mobile/scripts/check-prebuilt-manifest.mjs', () => {
       fs.writeFileSync(
         path.join(primaryBundle, 'app.config'),
         JSON.stringify(buildValidEmbeddedAppConfig('production')),
+      );
+      fs.writeFileSync(
+        path.join(validApp, 'Info.plist'),
+        buildValidMainInfoPlistXml({ variant: 'production' }),
+      );
+      fs.writeFileSync(
+        path.join(validApp, 'Expo.plist'),
+        buildValidIosExpoPlistXml({ dogfoodOta: false }),
       );
       const cliIosBundlePass = spawnSync(
         process.execPath,
@@ -1955,6 +2352,1110 @@ exec ${JSON.stringify(process.execPath)} "$@"
         expect(overrideRun.status).toBe(0);
         expect(overrideRun.stdout.trim()).toBe('APP_VARIANT=development');
       }
+    });
+  });
+
+  describe('native OTA code-signing, provenance, archived public config, and EXUpdatesRuntimeVersion parity (#1557)', () => {
+    function generateProdStyleCertPem(tmpDir: string): string {
+      const keyPath = path.join(tmpDir, 'prod-key.pem');
+      const certPath = path.join(tmpDir, 'prod-cert.pem');
+      const extPath = path.join(tmpDir, 'prod-ext.cnf');
+      fs.writeFileSync(
+        extPath,
+        [
+          '[req]',
+          'distinguished_name = dn',
+          'x509_extensions = v3_ext',
+          'prompt = no',
+          '[dn]',
+          'CN = Outpost Mobile OTA Signing',
+          '[v3_ext]',
+          'basicConstraints = critical, CA:FALSE',
+          'keyUsage = critical, digitalSignature',
+          'extendedKeyUsage = critical, codeSigning',
+        ].join('\n'),
+      );
+      const res = spawnSync(
+        'openssl',
+        [
+          'req',
+          '-x509',
+          '-newkey',
+          'rsa:2048',
+          '-nodes',
+          '-keyout',
+          keyPath,
+          '-out',
+          certPath,
+          '-days',
+          '30',
+          '-config',
+          extPath,
+        ],
+        { encoding: 'utf8' },
+      );
+      if (res.status !== 0) {
+        throw new Error(`openssl failed: ${res.stderr}`);
+      }
+      return fs.readFileSync(certPath, 'utf8');
+    }
+
+    it('validates iOS Expo.plist for default production, development, and dogfood production, rejecting OTA leakage and test certs without opt-in', () => {
+      // Non-dogfood production and development pass cleanly with updates disabled
+      expect(
+        validateIosExpoPlistXml(buildValidIosExpoPlistXml({ dogfoodOta: false }), {
+          variant: 'production',
+          dogfoodOtaEnabled: false,
+        }),
+      ).toEqual([]);
+      expect(
+        validateIosExpoPlistXml(buildValidIosExpoPlistXml({ dogfoodOta: false }), {
+          variant: 'development',
+          dogfoodOtaEnabled: false,
+        }),
+      ).toEqual([]);
+
+      // OTA leakage into non-dogfood build fails hard
+      const leakedNonDogfood = validateIosExpoPlistXml(
+        buildValidIosExpoPlistXml({
+          dogfoodOta: false,
+          enabled: true,
+          url: 'https://updates.outpost.tumbleweedlabs.com/api/manifest',
+          certificatePem: TEST_CERT_PEM,
+          codeSigningMetadata: { keyid: 'main', alg: 'rsa-v1_5-sha256' },
+          runtimeVersion: 'file:fingerprint',
+        }),
+        { variant: 'production', dogfoodOtaEnabled: false },
+      );
+      expect(leakedNonDogfood.some((e) => e.includes('EXUpdatesEnabled'))).toBe(true);
+      expect(leakedNonDogfood.some((e) => e.includes('EXUpdatesURL'))).toBe(true);
+      expect(leakedNonDogfood.some((e) => e.includes('EXUpdatesCodeSigningCertificate'))).toBe(true);
+      expect(leakedNonDogfood.some((e) => e.includes('EXUpdatesCodeSigningMetadata'))).toBe(true);
+      expect(leakedNonDogfood.some((e) => e.includes('EXUpdatesRuntimeVersion'))).toBe(true);
+
+      // Test certificate is rejected on dogfood production unless allowTestOtaConfig=true
+      const testCertRejected = validateIosExpoPlistXml(
+        buildValidIosExpoPlistXml({ dogfoodOta: true, certificatePem: TEST_CERT_PEM }),
+        { variant: 'production', dogfoodOtaEnabled: true, allowTestOtaConfig: false },
+      );
+      expect(testCertRejected.some((e) => /test code-signing certificate/i.test(e))).toBe(true);
+
+      // With allowTestOtaConfig=true, test cert passes
+      expect(
+        validateIosExpoPlistXml(
+          buildValidIosExpoPlistXml({ dogfoodOta: true, certificatePem: TEST_CERT_PEM }),
+          { variant: 'production', dogfoodOtaEnabled: true, allowTestOtaConfig: true },
+        ),
+      ).toEqual([]);
+
+      // Production-subject cert passes without allowTestOtaConfig
+      const prodCertPem = generateProdStyleCertPem(makeTempDir('outpost-prod-cert-'));
+      expect(
+        validateIosExpoPlistXml(
+          buildValidIosExpoPlistXml({ dogfoodOta: true, certificatePem: prodCertPem }),
+          {
+            variant: 'production',
+            dogfoodOtaEnabled: true,
+            allowTestOtaConfig: false,
+            expectedCertificatePem: prodCertPem,
+          },
+        ),
+      ).toEqual([]);
+
+      // Missing cert, wrong metadata, wrong checkOnLaunch, HTTP URL all fail hard
+      const brokenDogfood = validateIosExpoPlistXml(
+        buildValidIosExpoPlistXml({
+          dogfoodOta: true,
+          url: 'http://updates.outpost.tumbleweedlabs.com/api/manifest',
+          checkOnLaunch: 'ALWAYS',
+          launchWaitMs: 5000,
+          certificatePem: null,
+          codeSigningMetadata: { keyid: 'wrong', alg: 'sha1' },
+          runtimeVersion: null,
+        }),
+        { variant: 'production', dogfoodOtaEnabled: true, allowTestOtaConfig: true },
+      );
+      expect(brokenDogfood.some((e) => e.includes('EXUpdatesURL'))).toBe(true);
+      expect(brokenDogfood.some((e) => e.includes('EXUpdatesCheckOnLaunch'))).toBe(true);
+      expect(brokenDogfood.some((e) => e.includes('EXUpdatesLaunchWaitMs'))).toBe(true);
+      expect(brokenDogfood.some((e) => e.includes('EXUpdatesCodeSigningCertificate'))).toBe(true);
+      expect(brokenDogfood.some((e) => e.includes('EXUpdatesCodeSigningMetadata'))).toBe(true);
+      expect(brokenDogfood.some((e) => e.includes('EXUpdatesRuntimeVersion'))).toBe(true);
+    });
+
+    it('verifies archived iOS .app bundles across Expo.plist, Info.plist provenance, stripped public app.config, and EXUpdatesRuntimeVersion fingerprint parity', () => {
+      const tmp = makeTempDir('outpost-ios-archive-ota-');
+      const prodCertPem = generateProdStyleCertPem(tmp);
+      const prodIdentity = resolveIdentity(manifest, 'production', {});
+
+      const dogfoodApp = path.join(tmp, 'Outpost.app');
+      fs.mkdirSync(path.join(dogfoodApp, 'EXConstants.bundle'), { recursive: true });
+      fs.mkdirSync(path.join(dogfoodApp, 'EXUpdates.bundle'), { recursive: true });
+
+      // Public app.config has codeSigningCertificate/Metadata stripped by Expo (isPublicConfig: true)
+      fs.writeFileSync(
+        path.join(dogfoodApp, 'EXConstants.bundle', 'app.config'),
+        JSON.stringify({
+          name: prodIdentity.displayName,
+          slug: 'outpost',
+          scheme: prodIdentity.oauth.scheme,
+          ios: { bundleIdentifier: prodIdentity.ios.bundleIdentifier },
+          android: { package: prodIdentity.android.applicationId },
+          updates: {
+            enabled: true,
+            url: 'https://updates.outpost.tumbleweedlabs.com/api/manifest',
+            checkAutomatically: 'ON_ERROR_RECOVERY',
+            fallbackToCacheTimeout: 0,
+          },
+          runtimeVersion: { policy: 'fingerprint' },
+          extra: {
+            outpostIdentity: prodIdentity,
+            outpostBuild: {
+              gitSha: SAMPLE_DOGFOOD_GIT_SHA,
+              channel: 'dogfood',
+              dogfoodOtaEnabled: true,
+            },
+          },
+        }),
+      );
+      fs.writeFileSync(
+        path.join(dogfoodApp, 'Info.plist'),
+        buildValidMainInfoPlistXml({
+          variant: 'production',
+          dogfoodOta: true,
+          nativeGitSha: SAMPLE_DOGFOOD_GIT_SHA,
+        }),
+      );
+      fs.writeFileSync(
+        path.join(dogfoodApp, 'Expo.plist'),
+        buildValidIosExpoPlistXml({
+          dogfoodOta: true,
+          certificatePem: prodCertPem,
+          runtimeVersion: 'file:fingerprint',
+        }),
+      );
+      fs.writeFileSync(
+        path.join(dogfoodApp, 'EXUpdates.bundle', 'fingerprint'),
+        `${SAMPLE_RUNTIME_FINGERPRINT}\n`,
+      );
+
+      // Extract archived runtimeVersion
+      const extracted = extractIosArchivedRuntimeVersion({ appBundlePath: dogfoodApp });
+      expect(extracted).toEqual({
+        runtimeVersion: SAMPLE_RUNTIME_FINGERPRINT,
+        source: 'fingerprint-file',
+        errors: [],
+      });
+
+      // Exact parity passes
+      expect(
+        validateIosArchivedAppBundle({
+          appBundlePath: dogfoodApp,
+          identity: prodIdentity,
+          hostAppId: prodIdentity.ios.bundleIdentifier,
+          hostIdentityVariant: 'production',
+          dogfoodOtaEnabled: true,
+          expectedRuntimeVersion: SAMPLE_RUNTIME_FINGERPRINT,
+          expectedGitSha: SAMPLE_DOGFOOD_GIT_SHA,
+          expectedCertificatePem: prodCertPem,
+        }),
+      ).toEqual([]);
+
+      // Mismatched expected fingerprint fails hard
+      const wrongFpErrors = validateIosArchivedAppBundle({
+        appBundlePath: dogfoodApp,
+        identity: prodIdentity,
+        hostAppId: prodIdentity.ios.bundleIdentifier,
+        hostIdentityVariant: 'production',
+        dogfoodOtaEnabled: true,
+        expectedRuntimeVersion: '0000000000000000000000000000000000000000',
+        expectedGitSha: SAMPLE_DOGFOOD_GIT_SHA,
+      });
+      expect(wrongFpErrors.some((e) => e.includes(SAMPLE_RUNTIME_FINGERPRINT))).toBe(true);
+      expect(wrongFpErrors.some((e) => e.includes('0000000000000000000000000000000000000000'))).toBe(
+        true,
+      );
+
+      // Test certificate inside dogfood archive fails without allowTestOtaConfig
+      fs.writeFileSync(
+        path.join(dogfoodApp, 'Expo.plist'),
+        buildValidIosExpoPlistXml({
+          dogfoodOta: true,
+          certificatePem: TEST_CERT_PEM,
+          runtimeVersion: 'file:fingerprint',
+        }),
+      );
+      const testCertArchiveErrors = validateIosArchivedAppBundle({
+        appBundlePath: dogfoodApp,
+        identity: prodIdentity,
+        hostAppId: prodIdentity.ios.bundleIdentifier,
+        hostIdentityVariant: 'production',
+        dogfoodOtaEnabled: true,
+        allowTestOtaConfig: false,
+        expectedRuntimeVersion: SAMPLE_RUNTIME_FINGERPRINT,
+        expectedGitSha: SAMPLE_DOGFOOD_GIT_SHA,
+      });
+      expect(testCertArchiveErrors.some((e) => /test code-signing certificate/i.test(e))).toBe(
+        true,
+      );
+
+      // CLI succeeds with --allow-test-ota-config + --expected-cert-path + matching --expected-runtime-version
+      const cliPass = spawnSync(
+        process.execPath,
+        [
+          SCRIPT_PATH,
+          '--platform',
+          'ios',
+          '--variant',
+          'production',
+          '--ios-app-bundle',
+          dogfoodApp,
+          '--host-app-id',
+          'com.tumbleweedlabs.outpost',
+          '--host-variant',
+          'production',
+          '--dogfood-ota',
+          '--allow-test-ota-config',
+          '--expected-cert-path',
+          TEST_CERT_PATH,
+          '--expected-git-sha',
+          SAMPLE_DOGFOOD_GIT_SHA,
+          '--expected-runtime-version',
+          SAMPLE_RUNTIME_FINGERPRINT,
+        ],
+        { encoding: 'utf8' },
+      );
+      expect(cliPass.status).toBe(0);
+
+      // Omitting --expected-cert-path when certs/certificate.pem does not exist fails loudly (m1)
+      const cliMissingExpectedCert = spawnSync(
+        process.execPath,
+        [
+          SCRIPT_PATH,
+          '--platform',
+          'ios',
+          '--variant',
+          'production',
+          '--ios-app-bundle',
+          dogfoodApp,
+          '--host-app-id',
+          'com.tumbleweedlabs.outpost',
+          '--host-variant',
+          'production',
+          '--dogfood-ota',
+          '--allow-test-ota-config',
+          '--expected-git-sha',
+          SAMPLE_DOGFOOD_GIT_SHA,
+          '--expected-runtime-version',
+          SAMPLE_RUNTIME_FINGERPRINT,
+        ],
+        { encoding: 'utf8' },
+      );
+      expect(cliMissingExpectedCert.status).toBe(1);
+      expect(cliMissingExpectedCert.stderr).toMatch(/certificate\.pem/i);
+
+      // Missing EXUpdates.bundle/fingerprint fails archive check
+      fs.unlinkSync(path.join(dogfoodApp, 'EXUpdates.bundle', 'fingerprint'));
+      const missingFpErrors = validateIosArchivedAppBundle({
+        appBundlePath: dogfoodApp,
+        identity: prodIdentity,
+        hostAppId: prodIdentity.ios.bundleIdentifier,
+        hostIdentityVariant: 'production',
+        dogfoodOtaEnabled: true,
+        allowTestOtaConfig: true,
+        expectedRuntimeVersion: SAMPLE_RUNTIME_FINGERPRINT,
+      });
+      expect(missingFpErrors.some((e) => /EXUpdates\.bundle\/fingerprint/i.test(e))).toBe(true);
+    });
+
+    it('validates Android manifest, strings.xml, code-signing cert (multiline & XML-escaped), provenance, and .aab fingerprint parity', () => {
+      const tmp = makeTempDir('outpost-android-ota-');
+      const prodCertPem = generateProdStyleCertPem(tmp);
+      const prodIdentity = resolveIdentity(manifest, 'production', {});
+
+      // Parse strings.xml cleanly
+      const dogfoodStrings = buildValidAndroidStringsXml({
+        variant: 'production',
+        dogfoodOta: true,
+        gitSha: SAMPLE_DOGFOOD_GIT_SHA,
+        runtimeVersion: 'file:fingerprint',
+      });
+      expect(parseAndroidStringsXml(dogfoodStrings)).toEqual({
+        app_name: 'Outpost',
+        outpost_build_channel: 'dogfood',
+        outpost_native_git_sha: SAMPLE_DOGFOOD_GIT_SHA,
+        expo_runtime_version: 'file:fingerprint',
+      });
+      expect(
+        validateAndroidStringsXml(dogfoodStrings, {
+          variant: 'production',
+          dogfoodOtaEnabled: true,
+          expectedGitSha: SAMPLE_DOGFOOD_GIT_SHA,
+        }),
+      ).toEqual([]);
+
+      // Dogfood AndroidManifest.xml with XML-escaped &#10; PEM cert passes
+      const dogfoodManifestXml = buildValidAndroidManifestXml({
+        variant: 'production',
+        dogfoodOta: true,
+        codeSigningCertPem: prodCertPem,
+        xmlEscapeCertNewlines: true,
+      });
+      expect(
+        validatePrebuiltAndroidManifestXml(dogfoodManifestXml, {
+          variant: 'production',
+          dogfoodOtaEnabled: true,
+          stringsXml: dogfoodStrings,
+          expectedGitSha: SAMPLE_DOGFOOD_GIT_SHA,
+          expectedCertificatePem: prodCertPem,
+          fingerprintFileContents: SAMPLE_RUNTIME_FINGERPRINT,
+          expectedRuntimeVersion: SAMPLE_RUNTIME_FINGERPRINT,
+        }),
+      ).toEqual([]);
+
+      // Extract Android runtimeVersion via file:fingerprint + fingerprintFileContents
+      expect(
+        extractAndroidRuntimeVersion({
+          manifestXml: dogfoodManifestXml,
+          stringsXml: dogfoodStrings,
+          fingerprintFileContents: `${SAMPLE_RUNTIME_FINGERPRINT}\n`,
+        }),
+      ).toEqual({
+        runtimeVersion: SAMPLE_RUNTIME_FINGERPRINT,
+        source: 'fingerprint-file',
+        errors: [],
+      });
+
+      // Test cert rejected on Android dogfood without allowTestOtaConfig
+      const androidTestCertXml = buildValidAndroidManifestXml({
+        variant: 'production',
+        dogfoodOta: true,
+        codeSigningCertPem: TEST_CERT_PEM,
+      });
+      const androidTestCertErrs = validatePrebuiltAndroidManifestXml(androidTestCertXml, {
+        variant: 'production',
+        dogfoodOtaEnabled: true,
+        allowTestOtaConfig: false,
+        stringsXml: dogfoodStrings,
+      });
+      expect(androidTestCertErrs.some((e) => /test code-signing certificate/i.test(e))).toBe(true);
+
+      // OTA leakage into non-dogfood Android manifest + strings.xml fails hard
+      const leakedAndroid = validatePrebuiltAndroidManifestXml(dogfoodManifestXml, {
+        variant: 'production',
+        dogfoodOtaEnabled: false,
+        stringsXml: dogfoodStrings,
+      });
+      expect(leakedAndroid.some((e) => e.includes('expo.modules.updates.ENABLED'))).toBe(true);
+      expect(leakedAndroid.some((e) => e.includes('EXPO_UPDATE_URL'))).toBe(true);
+      expect(leakedAndroid.some((e) => e.includes('CODE_SIGNING_CERTIFICATE'))).toBe(true);
+      expect(leakedAndroid.some((e) => e.includes('CODE_SIGNING_METADATA'))).toBe(true);
+      expect(leakedAndroid.some((e) => e.includes('EXPO_RUNTIME_VERSION'))).toBe(true);
+      expect(leakedAndroid.some((e) => e.includes('BUILD_CHANNEL'))).toBe(true);
+
+      // Android .aab archive checks: dogfood fingerprint parity & non-dogfood leakage
+      const fpFile = path.join(tmp, 'fingerprint');
+      fs.writeFileSync(fpFile, `${SAMPLE_RUNTIME_FINGERPRINT}\n`);
+      const dogfoodCfgPath = path.join(tmp, 'dogfood-app.config');
+      fs.writeFileSync(
+        dogfoodCfgPath,
+        JSON.stringify({
+          name: prodIdentity.displayName,
+          slug: 'outpost',
+          scheme: prodIdentity.oauth.scheme,
+          ios: { bundleIdentifier: prodIdentity.ios.bundleIdentifier },
+          android: { package: prodIdentity.android.applicationId },
+          updates: {
+            enabled: true,
+            url: 'https://updates.outpost.tumbleweedlabs.com/api/manifest',
+            checkAutomatically: 'ON_ERROR_RECOVERY',
+            fallbackToCacheTimeout: 0,
+          },
+          runtimeVersion: { policy: 'fingerprint' },
+          extra: {
+            outpostIdentity: prodIdentity,
+            outpostBuild: {
+              gitSha: SAMPLE_DOGFOOD_GIT_SHA,
+              channel: 'dogfood',
+              dogfoodOtaEnabled: true,
+            },
+          },
+        }),
+      );
+
+      expect(
+        validateAndroidAabEmbeddedConfigEntries({
+          entries: [
+            'base/manifest/AndroidManifest.xml',
+            'base/assets/app.config',
+            'base/assets/fingerprint',
+          ],
+          embeddedConfigPath: dogfoodCfgPath,
+          fingerprintFilePath: fpFile,
+          identity: prodIdentity,
+          hostAppId: prodIdentity.android.applicationId,
+          dogfoodOtaEnabled: true,
+          expectedRuntimeVersion: SAMPLE_RUNTIME_FINGERPRINT,
+          expectedGitSha: SAMPLE_DOGFOOD_GIT_SHA,
+        }),
+      ).toEqual([]);
+
+      // Mismatched fingerprint in Android .aab fails
+      const mismatchAab = validateAndroidAabEmbeddedConfigEntries({
+        entries: [
+          'base/manifest/AndroidManifest.xml',
+          'base/assets/app.config',
+          'base/assets/fingerprint',
+        ],
+        embeddedConfigPath: dogfoodCfgPath,
+        fingerprintFilePath: fpFile,
+        identity: prodIdentity,
+        hostAppId: prodIdentity.android.applicationId,
+        dogfoodOtaEnabled: true,
+        expectedRuntimeVersion: 'ffffffffffffffffffffffffffffffffffffffff',
+        expectedGitSha: SAMPLE_DOGFOOD_GIT_SHA,
+      });
+      expect(mismatchAab.some((e) => e.includes(SAMPLE_RUNTIME_FINGERPRINT))).toBe(true);
+
+      // Leaked base/assets/fingerprint in non-dogfood .aab fails
+      const releaseCfgPath = path.join(tmp, 'release-app.config');
+      fs.writeFileSync(
+        releaseCfgPath,
+        JSON.stringify({
+          name: prodIdentity.displayName,
+          slug: 'outpost',
+          scheme: prodIdentity.oauth.scheme,
+          ios: { bundleIdentifier: prodIdentity.ios.bundleIdentifier },
+          android: { package: prodIdentity.android.applicationId },
+          updates: { enabled: false, checkAutomatically: 'NEVER' },
+          extra: {
+            outpostIdentity: prodIdentity,
+            outpostBuild: { channel: 'release', dogfoodOtaEnabled: false },
+          },
+        }),
+      );
+      const leakedFpAab = validateAndroidAabEmbeddedConfigEntries({
+        entries: [
+          'base/manifest/AndroidManifest.xml',
+          'base/assets/app.config',
+          'base/assets/fingerprint',
+        ],
+        embeddedConfigPath: releaseCfgPath,
+        identity: prodIdentity,
+        hostAppId: prodIdentity.android.applicationId,
+        dogfoodOtaEnabled: false,
+      });
+      expect(leakedFpAab.some((e) => e.includes('fingerprint'))).toBe(true);
+    });
+
+    it('passes end-to-end prebuild verification across default production, development, and dogfood production fixtures', () => {
+      const configuredTeamId = manifest.publisher.iosTeamId ?? '89YC3TME7T';
+
+      // 1. Default production (release, OTA disabled)
+      const prodRoot = makeTempDir('outpost-matrix-prod-');
+      const prodDirs = writeValidPrebuiltDirs(prodRoot, {
+        variant: 'production',
+        dogfoodOta: false,
+        teamId: configuredTeamId,
+        includeGoogleServices: true,
+      });
+      expect(
+        checkPrebuiltManifests({
+          mobileRoot: MOBILE_ROOT,
+          iosDir: prodDirs.iosDir,
+          androidDir: prodDirs.androidDir,
+          platform: 'all',
+          variant: 'production',
+          requireTeamId: true,
+          requireGoogleServices: true,
+          env: { APPLE_TEAM_ID: configuredTeamId },
+        }),
+      ).toEqual({ ok: true, errors: [] });
+
+      // 2. Development (OTA disabled)
+      const devRoot = makeTempDir('outpost-matrix-dev-');
+      const devDirs = writeValidPrebuiltDirs(devRoot, {
+        variant: 'development',
+        dogfoodOta: false,
+        teamId: configuredTeamId,
+        includeGoogleServices: true,
+      });
+      expect(
+        checkPrebuiltManifests({
+          mobileRoot: MOBILE_ROOT,
+          iosDir: devDirs.iosDir,
+          androidDir: devDirs.androidDir,
+          platform: 'all',
+          variant: 'development',
+          requireTeamId: true,
+          requireGoogleServices: true,
+          env: { APPLE_TEAM_ID: configuredTeamId },
+        }),
+      ).toEqual({ ok: true, errors: [] });
+
+      // 3. Dogfood production (OTA enabled, test cert opt-in)
+      const dogfoodRoot = makeTempDir('outpost-matrix-dogfood-');
+      const dogfoodDirs = writeValidPrebuiltDirs(dogfoodRoot, {
+        variant: 'production',
+        dogfoodOta: true,
+        teamId: configuredTeamId,
+        includeGoogleServices: true,
+        certificatePem: TEST_CERT_PEM,
+        gitSha: SAMPLE_DOGFOOD_GIT_SHA,
+      });
+      expect(
+        checkPrebuiltManifests({
+          mobileRoot: MOBILE_ROOT,
+          iosDir: dogfoodDirs.iosDir,
+          androidDir: dogfoodDirs.androidDir,
+          platform: 'all',
+          variant: 'production',
+          requireTeamId: true,
+          requireGoogleServices: true,
+          env: {
+            APPLE_TEAM_ID: configuredTeamId,
+            OUTPOST_MOBILE_DOGFOOD_OTA: '1',
+            OUTPOST_MOBILE_ALLOW_TEST_OTA_CONFIG: '1',
+            OUTPOST_MOBILE_OTA_CERT_PATH: './certs/test-certificate.pem',
+            OUTPOST_MOBILE_GIT_SHA: SAMPLE_DOGFOOD_GIT_SHA,
+          },
+        }),
+      ).toEqual({ ok: true, errors: [] });
+
+      // 4. Rejects missing Expo.plist / strings.xml and forbidden dogfood+development combination
+      const missingFilesRoot = makeTempDir('outpost-matrix-missing-');
+      const missingFilesDirs = writeValidPrebuiltDirs(missingFilesRoot, {
+        variant: 'production',
+        dogfoodOta: false,
+        omitExpoPlist: true,
+        omitStringsXml: true,
+      });
+      const missingResult = checkPrebuiltManifests({
+        mobileRoot: MOBILE_ROOT,
+        iosDir: missingFilesDirs.iosDir,
+        androidDir: missingFilesDirs.androidDir,
+        platform: 'all',
+        variant: 'production',
+        env: {},
+      });
+      expect(missingResult.ok).toBe(false);
+      expect(missingResult.errors.some((e) => e.includes('Expo.plist'))).toBe(true);
+      expect(missingResult.errors.some((e) => e.includes('strings.xml'))).toBe(true);
+
+      const forbiddenDevDogfood = checkPrebuiltManifests({
+        mobileRoot: MOBILE_ROOT,
+        iosDir: devDirs.iosDir,
+        androidDir: devDirs.androidDir,
+        platform: 'all',
+        variant: 'development',
+        dogfoodOtaEnabled: true,
+        env: {},
+      });
+      expect(forbiddenDevDogfood.ok).toBe(false);
+      expect(
+        forbiddenDevDogfood.errors.some((e) => /forbidden on APP_VARIANT="development"/i.test(e)),
+      ).toBe(true);
+    });
+
+    it('rejects OTA leakage in archived public app.config and enforces Android standalone CLI fingerprint parity', () => {
+      const tmp = makeTempDir('outpost-embedded-ota-leak-');
+      const prodIdentity = resolveIdentity(manifest, 'production', {});
+
+      // Non-dogfood embedded app.config with leaked updates.url, enabled=true, cert, and wrong channel
+      const leakedConfig = {
+        name: prodIdentity.displayName,
+        slug: 'outpost',
+        scheme: prodIdentity.oauth.scheme,
+        ios: { bundleIdentifier: prodIdentity.ios.bundleIdentifier },
+        android: { package: prodIdentity.android.applicationId },
+        updates: {
+          enabled: true,
+          url: 'https://updates.outpost.tumbleweedlabs.com/api/manifest',
+          codeSigningCertificate: './certs/test-certificate.pem',
+          codeSigningMetadata: { keyid: 'main', alg: 'rsa-v1_5-sha256' },
+        },
+        runtimeVersion: { policy: 'fingerprint' },
+        extra: {
+          outpostIdentity: prodIdentity,
+          outpostBuild: { channel: 'dogfood', dogfoodOtaEnabled: true },
+        },
+      };
+      const leakedErrs = validateEmbeddedAppConfig(leakedConfig, {
+        identity: prodIdentity,
+        platform: 'android',
+        hostAppId: prodIdentity.android.applicationId,
+        dogfoodOtaEnabled: false,
+      });
+      expect(leakedErrs.some((e) => e.includes('updates.enabled'))).toBe(true);
+      expect(leakedErrs.some((e) => e.includes('updates.url'))).toBe(true);
+      expect(leakedErrs.some((e) => e.includes('updates.codeSigningCertificate'))).toBe(true);
+      expect(leakedErrs.some((e) => e.includes('runtimeVersion'))).toBe(true);
+      expect(leakedErrs.some((e) => e.includes('outpostBuild.channel'))).toBe(true);
+
+      // Android standalone CLI: --embedded-config + --fingerprint-file + --dogfood-ota + --expected-runtime-version
+      const dogfoodCfgPath = path.join(tmp, 'app.config');
+      fs.writeFileSync(
+        dogfoodCfgPath,
+        JSON.stringify({
+          name: prodIdentity.displayName,
+          slug: 'outpost',
+          scheme: prodIdentity.oauth.scheme,
+          ios: { bundleIdentifier: prodIdentity.ios.bundleIdentifier },
+          android: { package: prodIdentity.android.applicationId },
+          updates: {
+            enabled: true,
+            url: 'https://updates.outpost.tumbleweedlabs.com/api/manifest',
+            checkAutomatically: 'ON_ERROR_RECOVERY',
+            fallbackToCacheTimeout: 0,
+          },
+          runtimeVersion: { policy: 'fingerprint' },
+          extra: {
+            outpostIdentity: prodIdentity,
+            outpostBuild: {
+              gitSha: SAMPLE_DOGFOOD_GIT_SHA,
+              channel: 'dogfood',
+              dogfoodOtaEnabled: true,
+            },
+          },
+        }),
+      );
+      const fpPath = path.join(tmp, 'fingerprint');
+      fs.writeFileSync(fpPath, `${SAMPLE_RUNTIME_FINGERPRINT}\n`);
+
+      const cliOk = spawnSync(
+        process.execPath,
+        [
+          SCRIPT_PATH,
+          '--platform',
+          'android',
+          '--variant',
+          'production',
+          '--embedded-config',
+          dogfoodCfgPath,
+          '--fingerprint-file',
+          fpPath,
+          '--host-app-id',
+          'com.tumbleweedlabs.outpost',
+          '--dogfood-ota',
+          '--expected-git-sha',
+          SAMPLE_DOGFOOD_GIT_SHA,
+          '--expected-runtime-version',
+          SAMPLE_RUNTIME_FINGERPRINT,
+        ],
+        { encoding: 'utf8' },
+      );
+      expect(cliOk.status).toBe(0);
+
+      const cliMismatch = spawnSync(
+        process.execPath,
+        [
+          SCRIPT_PATH,
+          '--platform',
+          'android',
+          '--variant',
+          'production',
+          '--embedded-config',
+          dogfoodCfgPath,
+          '--fingerprint-file',
+          fpPath,
+          '--host-app-id',
+          'com.tumbleweedlabs.outpost',
+          '--dogfood-ota',
+          '--expected-git-sha',
+          SAMPLE_DOGFOOD_GIT_SHA,
+          '--expected-runtime-version',
+          'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+        ],
+        { encoding: 'utf8' },
+      );
+      expect(cliMismatch.status).toBe(1);
+      expect(cliMismatch.stderr).toContain(SAMPLE_RUNTIME_FINGERPRINT);
+    });
+
+    it('rejects disabled anti-bricking measures, non-empty request headers, empty/malformed/omitted --expected-runtime-version, missing Android --fingerprint-file, and verifies --aab ZIP archives', () => {
+      const tmp = makeTempDir('outpost-critic-guards-');
+      const prodIdentity = resolveIdentity(manifest, 'production', {});
+
+      // m2: iOS anti-bricking disabled & non-empty EXUpdatesRequestHeaders
+      const iosInsecure = validateIosExpoPlistXml(
+        buildValidIosExpoPlistXml({
+          dogfoodOta: true,
+          certificatePem: TEST_CERT_PEM,
+          disableAntiBrickingMeasures: true,
+          requestHeaders: { 'X-Evil': '1' },
+        }),
+        { variant: 'production', dogfoodOtaEnabled: true, allowTestOtaConfig: true },
+      );
+      expect(iosInsecure.some((e) => e.includes('EXUpdatesDisableAntiBrickingMeasures'))).toBe(true);
+      expect(iosInsecure.some((e) => e.includes('EXUpdatesRequestHeaders'))).toBe(true);
+
+      // Explicit false + empty headers dict passes
+      expect(
+        validateIosExpoPlistXml(
+          buildValidIosExpoPlistXml({
+            dogfoodOta: true,
+            certificatePem: TEST_CERT_PEM,
+            disableAntiBrickingMeasures: false,
+            requestHeaders: {},
+          }),
+          { variant: 'production', dogfoodOtaEnabled: true, allowTestOtaConfig: true },
+        ),
+      ).toEqual([]);
+
+      // m2: Android anti-bricking disabled & non-empty UPDATES_CONFIGURATION_REQUEST_HEADERS_KEY
+      const dogfoodStrings = buildValidAndroidStringsXml({
+        variant: 'production',
+        dogfoodOta: true,
+        gitSha: SAMPLE_DOGFOOD_GIT_SHA,
+        runtimeVersion: 'file:fingerprint',
+      });
+      const androidInsecureXml = buildValidAndroidManifestXml({
+        variant: 'production',
+        dogfoodOta: true,
+        codeSigningCertPem: TEST_CERT_PEM,
+        extraMetaData: [
+          '    <meta-data android:name="expo.modules.updates.DISABLE_ANTI_BRICKING_MEASURES" android:value="true" />',
+          '    <meta-data android:name="expo.modules.updates.UPDATES_CONFIGURATION_REQUEST_HEADERS_KEY" android:value="{&quot;X-Custom&quot;:&quot;1&quot;}" />',
+        ],
+      });
+      const androidInsecureErrs = validatePrebuiltAndroidManifestXml(androidInsecureXml, {
+        variant: 'production',
+        dogfoodOtaEnabled: true,
+        allowTestOtaConfig: true,
+        stringsXml: dogfoodStrings,
+      });
+      expect(androidInsecureErrs.some((e) => e.includes('DISABLE_ANTI_BRICKING_MEASURES'))).toBe(
+        true,
+      );
+      expect(
+        androidInsecureErrs.some((e) => e.includes('UPDATES_CONFIGURATION_REQUEST_HEADERS_KEY')),
+      ).toBe(true);
+
+      // M2: empty or malformed --expected-runtime-version, omitted in dogfood archive, and missing Android --fingerprint-file
+      const dogfoodCfg = {
+        name: prodIdentity.displayName,
+        slug: 'outpost',
+        scheme: prodIdentity.oauth.scheme,
+        ios: { bundleIdentifier: prodIdentity.ios.bundleIdentifier },
+        android: { package: prodIdentity.android.applicationId },
+        updates: {
+          enabled: true,
+          url: 'https://updates.outpost.tumbleweedlabs.com/api/manifest',
+          checkAutomatically: 'ON_ERROR_RECOVERY',
+          fallbackToCacheTimeout: 0,
+        },
+        runtimeVersion: { policy: 'fingerprint' },
+        extra: {
+          outpostIdentity: prodIdentity,
+          outpostBuild: {
+            gitSha: SAMPLE_DOGFOOD_GIT_SHA,
+            channel: 'dogfood',
+            dogfoodOtaEnabled: true,
+          },
+        },
+      };
+      const dogfoodCfgPath = path.join(tmp, 'dogfood-app.config');
+      fs.writeFileSync(dogfoodCfgPath, JSON.stringify(dogfoodCfg));
+      const fpPath = path.join(tmp, 'fingerprint');
+      fs.writeFileSync(fpPath, `${SAMPLE_RUNTIME_FINGERPRINT}\n`);
+
+      // Empty --expected-runtime-version "" rejected with exit 2
+      const emptyRvCli = spawnSync(
+        process.execPath,
+        [
+          SCRIPT_PATH,
+          '--platform',
+          'android',
+          '--variant',
+          'production',
+          '--embedded-config',
+          dogfoodCfgPath,
+          '--fingerprint-file',
+          fpPath,
+          '--dogfood-ota',
+          '--expected-runtime-version',
+          '',
+        ],
+        { encoding: 'utf8' },
+      );
+      expect(emptyRvCli.status).toBe(2);
+      expect(emptyRvCli.stderr).toMatch(/Missing value for --expected-runtime-version/i);
+
+      // Malformed non-40-hex --expected-runtime-version rejected with exit 1
+      const badRvCli = spawnSync(
+        process.execPath,
+        [
+          SCRIPT_PATH,
+          '--platform',
+          'android',
+          '--variant',
+          'production',
+          '--embedded-config',
+          dogfoodCfgPath,
+          '--fingerprint-file',
+          fpPath,
+          '--dogfood-ota',
+          '--expected-runtime-version',
+          'not-a-valid-sha1',
+        ],
+        { encoding: 'utf8' },
+      );
+      expect(badRvCli.status).toBe(1);
+      expect(badRvCli.stderr).toMatch(/40-character lowercase hexadecimal/i);
+
+      // Omitted --expected-runtime-version in dogfood archive mode rejected
+      const omittedRv = checkPrebuiltManifests({
+        mobileRoot: MOBILE_ROOT,
+        platform: 'android',
+        variant: 'production',
+        embeddedConfigPath: dogfoodCfgPath,
+        fingerprintFilePath: fpPath,
+        hostAppId: prodIdentity.android.applicationId,
+        dogfoodOtaEnabled: true,
+        expectedGitSha: SAMPLE_DOGFOOD_GIT_SHA,
+        env: {},
+      });
+      expect(omittedRv.ok).toBe(false);
+      expect(omittedRv.errors.some((e) => e.includes('--expected-runtime-version'))).toBe(true);
+
+      // Dogfood --platform android --embedded-config without --fingerprint-file rejected
+      const missingAndroidFp = checkPrebuiltManifests({
+        mobileRoot: MOBILE_ROOT,
+        platform: 'android',
+        variant: 'production',
+        embeddedConfigPath: dogfoodCfgPath,
+        hostAppId: prodIdentity.android.applicationId,
+        dogfoodOtaEnabled: true,
+        expectedGitSha: SAMPLE_DOGFOOD_GIT_SHA,
+        expectedRuntimeVersion: SAMPLE_RUNTIME_FINGERPRINT,
+        env: {},
+      });
+      expect(missingAndroidFp.ok).toBe(false);
+      expect(missingAndroidFp.errors.some((e) => e.includes('--fingerprint-file'))).toBe(true);
+
+      // m3: --aab ZIP archive checks (dogfood pass, mismatch fail, omitted rv fail, non-dogfood leak fail, non-dogfood pass)
+      const buildAab = (name: string, files: Record<string, string>): string => {
+        const aabFile = path.join(tmp, name);
+        const py = spawnSync(
+          'python3',
+          [
+            '-c',
+            `import json, sys, zipfile
+out = sys.argv[1]
+files = json.loads(sys.argv[2])
+with zipfile.ZipFile(out, 'w') as zf:
+    for k, v in files.items():
+        zf.writestr(k, v)
+`,
+            aabFile,
+            JSON.stringify(files),
+          ],
+          { encoding: 'utf8' },
+        );
+        if (py.status !== 0) {
+          throw new Error(`python3 zipfile failed: ${py.stderr}`);
+        }
+        return aabFile;
+      };
+
+      const dogfoodAab = buildAab('dogfood.aab', {
+        'base/manifest/AndroidManifest.xml': '<manifest/>',
+        'base/assets/app.config': JSON.stringify(dogfoodCfg),
+        'base/assets/fingerprint': `${SAMPLE_RUNTIME_FINGERPRINT}\n`,
+      });
+      expect(
+        validateAndroidAabArchive({
+          aabPath: dogfoodAab,
+          identity: prodIdentity,
+          hostAppId: prodIdentity.android.applicationId,
+          dogfoodOtaEnabled: true,
+          expectedGitSha: SAMPLE_DOGFOOD_GIT_SHA,
+          expectedRuntimeVersion: SAMPLE_RUNTIME_FINGERPRINT,
+        }),
+      ).toEqual([]);
+
+      const aabCliOk = spawnSync(
+        process.execPath,
+        [
+          SCRIPT_PATH,
+          '--platform',
+          'android',
+          '--variant',
+          'production',
+          '--aab',
+          dogfoodAab,
+          '--host-app-id',
+          'com.tumbleweedlabs.outpost',
+          '--dogfood-ota',
+          '--expected-git-sha',
+          SAMPLE_DOGFOOD_GIT_SHA,
+          '--expected-runtime-version',
+          SAMPLE_RUNTIME_FINGERPRINT,
+        ],
+        { encoding: 'utf8' },
+      );
+      expect(aabCliOk.status).toBe(0);
+
+      const aabCliMismatch = spawnSync(
+        process.execPath,
+        [
+          SCRIPT_PATH,
+          '--platform',
+          'android',
+          '--variant',
+          'production',
+          '--aab',
+          dogfoodAab,
+          '--host-app-id',
+          'com.tumbleweedlabs.outpost',
+          '--dogfood-ota',
+          '--expected-git-sha',
+          SAMPLE_DOGFOOD_GIT_SHA,
+          '--expected-runtime-version',
+          'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',
+        ],
+        { encoding: 'utf8' },
+      );
+      expect(aabCliMismatch.status).toBe(1);
+      expect(aabCliMismatch.stderr).toContain(SAMPLE_RUNTIME_FINGERPRINT);
+
+      const aabCliMissingRv = spawnSync(
+        process.execPath,
+        [
+          SCRIPT_PATH,
+          '--platform',
+          'android',
+          '--variant',
+          'production',
+          '--aab',
+          dogfoodAab,
+          '--host-app-id',
+          'com.tumbleweedlabs.outpost',
+          '--dogfood-ota',
+          '--expected-git-sha',
+          SAMPLE_DOGFOOD_GIT_SHA,
+        ],
+        { encoding: 'utf8' },
+      );
+      expect(aabCliMissingRv.status).toBe(1);
+      expect(aabCliMissingRv.stderr).toMatch(/expected-runtime-version|expectedRuntimeVersion/i);
+
+      const releaseCfg = {
+        name: prodIdentity.displayName,
+        slug: 'outpost',
+        scheme: prodIdentity.oauth.scheme,
+        ios: { bundleIdentifier: prodIdentity.ios.bundleIdentifier },
+        android: { package: prodIdentity.android.applicationId },
+        updates: { enabled: false, checkAutomatically: 'NEVER' },
+        extra: {
+          outpostIdentity: prodIdentity,
+          outpostBuild: { channel: 'release', dogfoodOtaEnabled: false },
+        },
+      };
+      const releaseAab = buildAab('release.aab', {
+        'base/manifest/AndroidManifest.xml': '<manifest/>',
+        'base/assets/app.config': JSON.stringify(releaseCfg),
+      });
+      expect(
+        validateAndroidAabArchive({
+          aabPath: releaseAab,
+          identity: prodIdentity,
+          hostAppId: prodIdentity.android.applicationId,
+          dogfoodOtaEnabled: false,
+        }),
+      ).toEqual([]);
+
+      const leakedReleaseAab = buildAab('leaked-release.aab', {
+        'base/manifest/AndroidManifest.xml': '<manifest/>',
+        'base/assets/app.config': JSON.stringify(releaseCfg),
+        'base/assets/fingerprint': `${SAMPLE_RUNTIME_FINGERPRINT}\n`,
+      });
+      const leakedReleaseErrs = validateAndroidAabArchive({
+        aabPath: leakedReleaseAab,
+        identity: prodIdentity,
+        hostAppId: prodIdentity.android.applicationId,
+        dogfoodOtaEnabled: false,
+      });
+      expect(leakedReleaseErrs.some((e) => e.includes('fingerprint'))).toBe(true);
+    });
+
+    it('reads binary Info.plist and Expo.plist compiled inside real Xcode .app archives', () => {
+      if (process.platform !== 'darwin') {
+        return;
+      }
+      const tmp = makeTempDir('outpost-bplist-archive-');
+      const prodIdentity = resolveIdentity(manifest, 'production', {});
+      const appDir = path.join(tmp, 'Outpost.app');
+      fs.mkdirSync(path.join(appDir, 'EXConstants.bundle'), { recursive: true });
+      fs.mkdirSync(path.join(appDir, 'EXUpdates.bundle'), { recursive: true });
+
+      const infoXmlPath = path.join(appDir, 'Info.plist');
+      fs.writeFileSync(
+        infoXmlPath,
+        `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>OutpostBuildChannel</key><string>dogfood</string>
+  <key>OutpostNativeGitSha</key><string>${SAMPLE_DOGFOOD_GIT_SHA}</string>
+</dict></plist>`,
+      );
+      const expoXmlPath = path.join(appDir, 'Expo.plist');
+      fs.writeFileSync(
+        expoXmlPath,
+        buildValidIosExpoPlistXml({
+          dogfoodOta: true,
+          certificatePem: TEST_CERT_PEM,
+          runtimeVersion: 'file:fingerprint',
+        }),
+      );
+      // Convert both plists to real Apple binary plist (`bplist00`), matching xcodebuild output.
+      expect(spawnSync('plutil', ['-convert', 'binary1', infoXmlPath], { encoding: 'utf8' }).status).toBe(0);
+      expect(spawnSync('plutil', ['-convert', 'binary1', expoXmlPath], { encoding: 'utf8' }).status).toBe(0);
+      expect(fs.readFileSync(infoXmlPath).subarray(0, 8).toString('ascii')).toBe('bplist00');
+      expect(fs.readFileSync(expoXmlPath).subarray(0, 8).toString('ascii')).toBe('bplist00');
+
+      fs.writeFileSync(
+        path.join(appDir, 'EXUpdates.bundle', 'fingerprint'),
+        `${SAMPLE_RUNTIME_FINGERPRINT}\n`,
+      );
+      fs.writeFileSync(
+        path.join(appDir, 'EXConstants.bundle', 'app.config'),
+        JSON.stringify({
+          name: 'Outpost',
+          slug: 'outpost',
+          scheme: prodIdentity.oauth.scheme,
+          ios: { bundleIdentifier: prodIdentity.ios.bundleIdentifier },
+          android: { package: prodIdentity.android.applicationId },
+          runtimeVersion: { policy: 'fingerprint' },
+          updates: {
+            enabled: true,
+            url: 'https://updates.outpost.tumbleweedlabs.com/api/manifest',
+            checkAutomatically: 'ON_ERROR_RECOVERY',
+            fallbackToCacheTimeout: 0,
+          },
+          extra: {
+            outpostIdentity: prodIdentity,
+            outpostBuild: {
+              channel: 'dogfood',
+              dogfoodOtaEnabled: true,
+              gitSha: SAMPLE_DOGFOOD_GIT_SHA,
+            },
+          },
+        }),
+      );
+
+      expect(
+        validateIosArchivedAppBundle({
+          appBundlePath: appDir,
+          identity: prodIdentity,
+          hostAppId: prodIdentity.ios.bundleIdentifier,
+          dogfoodOtaEnabled: true,
+          allowTestOtaConfig: true,
+          expectedCertificatePem: TEST_CERT_PEM,
+          expectedGitSha: SAMPLE_DOGFOOD_GIT_SHA,
+          expectedRuntimeVersion: SAMPLE_RUNTIME_FINGERPRINT,
+        }),
+      ).toEqual([]);
     });
   });
 });

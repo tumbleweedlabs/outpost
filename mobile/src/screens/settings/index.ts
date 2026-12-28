@@ -1,6 +1,16 @@
 export { AppearancePreviewCard } from './AppearancePreviewCard';
 export { AppearanceScreen, type AppearanceScreenProps } from './AppearanceScreen';
 export {
+  AppVersionScreen,
+  formatAppVersionSummary,
+  formatRuntimeFingerprintPrefix,
+  formatShortGitSha,
+  formatShortUpdateId,
+  readNativeAppVersionMetadata,
+  type AppVersionScreenProps,
+  type NativeAppVersionMetadata,
+} from './AppVersionScreen';
+export {
   CalendarSettingsScreen,
   type CalendarSettingsScreenProps,
 } from './CalendarSettingsScreen';

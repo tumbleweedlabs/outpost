@@ -1,6 +1,6 @@
 import type { OutpostApiClient } from '@outpost/api-client';
 import { CloudOff, Code2, NotebookPen, Type } from 'lucide-react-native';
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { useOptionalCoreRuntime, useOptionalMobileRuntime } from '@/core';
@@ -16,6 +16,7 @@ import type { PendingChangesEngine } from '@/queue/engine';
 import type { DurableNotesStagingStore } from '@/storage';
 import { HairlineDivider } from '@/surfaces';
 import { useTheme } from '@/theme';
+import { useDirtyDraftGuard, type DirtyDraftStatus } from '@/updates';
 
 import { NoteConflictSheet } from './NoteConflictSheet';
 import type { NotesEditorWidth } from './NoteEditorPane';
@@ -142,9 +143,17 @@ export function ScratchpadView({
   }
   if (!snapshot.conflict && conflictDismissed) setConflictDismissed(false);
 
+  const visibleRef = useRef(visible);
+  const lastLocalRef = useRef(lastLocal);
+  useLayoutEffect(() => {
+    visibleRef.current = visible;
+    lastLocalRef.current = lastLocal;
+  }, [lastLocal, visible]);
+
   const sessionRevisions = source.sessionRevisions;
   const handleChange = useCallback(
     (markdown: string, sourceRevision?: number) => {
+      lastLocalRef.current = markdown;
       setLastLocal(markdown);
       const mappedRevision =
         sourceRevision !== undefined ? sessionRevisions[sourceRevision] : undefined;
@@ -220,6 +229,60 @@ export function ScratchpadView({
   const maxWidth = layout.isPhone || isWorkbench ? undefined : WIDTHS[editorWidth];
   const radius = effectiveSurface === 'flat' ? radii.xs : radii.sm;
   const ready = snapshot.loadState === 'ready' || snapshot.content.length > 0;
+
+  const evaluateScratchpadDirtyStatus = useCallback((snap: ScratchpadSnapshot): DirtyDraftStatus => {
+    if (snap.conflict !== null || snap.status === 'conflict') {
+      return { label: 'Scratchpad', dirty: true, reason: 'Changed on another device' };
+    }
+    if (snap.status === 'failed') {
+      return { label: 'Scratchpad', dirty: true, reason: snap.error || 'Not saved' };
+    }
+    if (snap.status === 'dirty') {
+      return { label: 'Scratchpad', dirty: true, reason: 'Unsaved changes' };
+    }
+    if (snap.promoting) {
+      return { label: 'Scratchpad', dirty: true, reason: 'Saving as Note' };
+    }
+    return { label: 'Scratchpad', dirty: false };
+  }, []);
+
+  useDirtyDraftGuard({
+    host: 'scratchpad',
+    dedupeKey: 'scratchpad',
+    active: visible,
+    enabled: Boolean(session),
+    getStatus: () =>
+      session
+        ? evaluateScratchpadDirtyStatus(session.getSnapshot())
+        : { label: 'Scratchpad', dirty: false },
+    flushBeforeReload: async () => {
+      if (!session) {
+        return { label: 'Scratchpad', dirty: false };
+      }
+      // Never pull WebView state from a hidden mirror (e.g., inactive tablet Workbench tab)
+      // and never push stale text when this editor has no local unemitted edits of its own.
+      if (visibleRef.current && ready && editorRef.current) {
+        try {
+          const markdown = await editorRef.current.flushMarkdown();
+          if (
+            markdown !== undefined &&
+            markdown !== lastLocalRef.current &&
+            markdown !== session.getSnapshot().content
+          ) {
+            handleChange(markdown);
+          }
+        } catch {
+          return { label: 'Scratchpad', dirty: true, reason: 'Could not read Scratchpad' };
+        }
+      }
+      try {
+        await session.flush();
+      } catch {
+        return { label: 'Scratchpad', dirty: true, reason: 'Could not save Scratchpad' };
+      }
+      return evaluateScratchpadDirtyStatus(session.getSnapshot());
+    },
+  });
 
   // A focus request that arrives while the Scratchpad is still loading waits for the editor
   // to mount instead of being dropped.

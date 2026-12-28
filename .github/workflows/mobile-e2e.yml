@@ -9,12 +9,14 @@ name: Mobile Maestro E2E
 #     via scripts/report-flakes (using --dry-run off refs/heads/main).
 #   - PR check when the `mobile-e2e` label is applied, or automatically when a
 #     PR changes mobile native modules (mobile/modules/), Expo plugins
-#     (mobile/plugins/), Expo/identity/package config (mobile/app.config.*,
-#     mobile/identity.manifest.json, mobile/package.json,
-#     mobile/package-lock.json), Maestro flows (mobile/maestro/), mobile E2E
-#     harness scripts (scripts/run-mobile-e2e.sh, scripts/test-mobile-compat.sh,
-#     scripts/write-maestro-flake-status.py), or this workflow file. Ordinary
-#     mobile/src/ edits do not trigger PR runs unless `mobile-e2e` is applied.
+#     (mobile/plugins/), Expo/identity/fingerprint/compat/cert/package config
+#     (mobile/app.config.*, mobile/identity.manifest.json,
+#     mobile/fingerprint.config.js, mobile/native-compat.json, mobile/certs/,
+#     mobile/package.json, mobile/package-lock.json), Maestro flows
+#     (mobile/maestro/), mobile E2E harness scripts (scripts/run-mobile-e2e.sh,
+#     scripts/test-mobile-compat.sh, scripts/write-maestro-flake-status.py), or
+#     this workflow file. Ordinary mobile/src/ edits do not trigger PR runs
+#     unless `mobile-e2e` is applied.
 #   - Manual workflow_dispatch (optional platform / tag filter / compat smoke).
 #   - Reusable workflow_call from .github/workflows/mobile-release.yml as a
 #     required pre-signing gate on `mobile-v*` tags.
@@ -149,6 +151,9 @@ jobs:
             mobile/maestro/ \
             'mobile/app.config.*' \
             mobile/identity.manifest.json \
+            mobile/fingerprint.config.js \
+            mobile/native-compat.json \
+            mobile/certs/ \
             mobile/package.json \
             mobile/package-lock.json \
             scripts/run-mobile-e2e.sh \

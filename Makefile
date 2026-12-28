@@ -190,7 +190,7 @@ dev-logs:
 dev-address:
 	@go run ./cmd/outpost-dev address
 
-.PHONY: preflight-setup ci-go ci-go-vet ci-go-rest ci-go-app ci-go-drive ci-contract ci-contract-checks ci-contract-scripts ci-contract-web ci-contract-web-typecheck ci-contract-web-test ci-contract-artifacts ci-mobile-checks ci-mobile-static ci-mobile-unit ci-drive-checks ci-drive-macos-checks drive-macos-generate drive-macos-test-unsigned drive-macos-build-signed check-node-version test-check-node-version check-drive-packaging-pins test-drive-packaging-pins ci-e2e refresh-ci-weights test-refresh-ci-weights test-go-test-shard test-e2e-shard test-ci-plan test-interop interop-setup check-interop-scripts check-new-tests check-new-tests-fast test-check-new-tests pre-pr test-pre-pr pre-mobile-release test-report-flakes test-report-perf-drift test-loaded test-build-release test-ghcr-manifest test-check-vulns test-check-api-break test-release-upgrade test-mobile-compat test-run-mobile-e2e lint-workflows preflight
+.PHONY: preflight-setup ci-go ci-go-vet ci-go-rest ci-go-app ci-go-drive ci-contract ci-contract-checks ci-contract-scripts ci-contract-web ci-contract-web-typecheck ci-contract-web-test ci-contract-artifacts ci-mobile-checks ci-mobile-static ci-mobile-unit ci-drive-checks ci-drive-macos-checks drive-macos-generate drive-macos-test-unsigned drive-macos-build-signed check-node-version test-check-node-version check-drive-packaging-pins test-drive-packaging-pins ci-e2e refresh-ci-weights test-refresh-ci-weights test-go-test-shard test-e2e-shard test-ci-plan test-interop interop-setup check-interop-scripts check-new-tests check-new-tests-fast test-check-new-tests pre-pr test-pre-pr pre-mobile-release test-report-flakes test-report-perf-drift test-loaded test-build-release test-ghcr-manifest test-updates-release test-plan-vps-edge test-check-vulns test-check-api-break test-release-upgrade test-mobile-compat test-mobile-cd-workflows test-run-mobile-e2e lint-workflows preflight
 
 # Set PLAYWRIGHT_INSTALL_FLAGS=--with-deps on Linux hosts that need Chromium system libraries.
 preflight-setup:
@@ -377,6 +377,15 @@ test-build-release:
 test-ghcr-manifest:
 	scripts/ghcr-manifest.test.sh
 
+# Lints Dockerfile.updates and .github/workflows/updates-release.yml and exercises
+# updates release tag validation, GHCR promotion, and gated ops dispatch contracts.
+test-updates-release:
+	scripts/updates-release.test.sh
+
+# Lints scripts/plan-vps-edge and exercises its ancestry planner, path filter, and ci.yml contracts.
+test-plan-vps-edge:
+	scripts/plan-vps-edge.test.sh
+
 # Lints scripts/check-vulns and runs it against stand-in go and npm binaries.
 test-check-vulns:
 	scripts/check-vulns.test.sh
@@ -392,6 +401,11 @@ test-release-upgrade:
 # Lints scripts/test-mobile-compat.sh and exercises ADR-0037 two-edge compat & workflow guards.
 test-mobile-compat:
 	scripts/test-mobile-compat.test.sh
+
+# Lints .github/workflows/mobile-dogfood.yml and .github/workflows/mobile-release.yml
+# and exercises mobile CD workflow gates, candidate selection, and release alignment contracts.
+test-mobile-cd-workflows:
+	scripts/mobile-cd-workflows.test.sh
 
 # Lints scripts/run-mobile-e2e.sh and verifies local HTTPS cert generation, Showcase seeding, and Maestro runner wiring.
 test-run-mobile-e2e:
@@ -417,23 +431,27 @@ check-deploy:
 test-check-deploy:
 	scripts/check-deploy.test.sh
 
-# Lints scripts/check-binary and scripts/test-docker.sh, and runs check-binary
-# against a stand-in outpost.
+# Lints scripts/check-binary, scripts/test-docker.sh, and
+# scripts/test-docker-prebuilt.sh, and runs their stand-in contract tests.
 test-check-binary:
 	scripts/check-binary.test.sh
+	scripts/test-docker-prebuilt.test.sh
 
-# The release packaging checks (release.yml, job `packaging`) for this
-# machine's own target: the static binary starts and passes `outpost doctor`,
-# the deploy files validate, and the image passes the Docker smoke with both
-# Compose files. Needs Docker Compose, curl and jq.
+# Local packaging verification for this machine's target: builds and checks
+# the static binary (`outpost doctor`), validates deploy files, and runs the
+# Docker smoke across both Compose files for both the source image and the
+# prebuilt target (`--skip-web-build` reuses the fresh web/build just created
+# by scripts/build-release). Needs Docker Compose, curl and jq.
 check-packaging:
 	@out=$$(mktemp -d); trap 'rm -rf -- "$$out"' EXIT; \
 		target=$$(go env GOOS)/$$(go env GOARCH); \
+		docker_platform=linux/$$(go env GOARCH); \
 		scripts/build-release --tag v0.0.0-dev.local --out "$$out" --targets "$$target" --skip-notices --skip-checksums && \
 		scripts/check-binary --target "$$target" --version 0.0.0-dev.local "$$out/outpost-v0.0.0-dev.local-$${target%/*}-$${target#*/}.tar.gz" && \
 		scripts/check-deploy && \
 		bash scripts/test-docker.sh --compose dev && \
-		bash scripts/test-docker.sh --compose reference
+		bash scripts/test-docker.sh --compose reference && \
+		bash scripts/test-docker-prebuilt.sh --platform "$$docker_platform" --compose both --skip-web-build
 
 # Lints every GitHub Actions workflow under .github/workflows/.
 lint-workflows:
@@ -461,9 +479,10 @@ CONTRACT_JOBS = $(shell (nproc 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/n
 ci-contract-scripts:
 	$(MAKE) -j$(CONTRACT_JOBS) check-interop-scripts check-node-version test-check-node-version \
 		test-go-test-shard test-e2e-shard test-refresh-ci-weights test-ci-plan test-build-release test-ghcr-manifest \
-		test-check-vulns test-check-api-break test-release-upgrade test-check-deploy \
-		test-check-binary test-check-new-tests test-pre-pr test-report-flakes \
-		test-report-perf-drift test-mobile-compat test-run-mobile-e2e test-drive-packaging-pins
+		test-updates-release test-plan-vps-edge test-check-vulns test-check-api-break test-release-upgrade \
+		test-check-deploy test-check-binary test-check-new-tests test-pre-pr test-report-flakes \
+		test-report-perf-drift test-mobile-compat test-mobile-cd-workflows test-run-mobile-e2e \
+		test-drive-packaging-pins
 
 ci-contract-web-typecheck:
 	npm --prefix web run check:api

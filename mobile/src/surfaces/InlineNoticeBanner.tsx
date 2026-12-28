@@ -36,6 +36,11 @@ export interface InlineNoticeBannerProps {
   /** Optional custom icon overriding the default tone icon; pass `null` to omit icon. */
   readonly icon?: ActionSheetIconComponent | React.ReactElement | null;
   readonly action?: InlineNoticeAction;
+  /** Optional press handler making the banner's main icon + copy body tappable (separate from `onDismiss`). */
+  readonly onPress?: () => void | Promise<void>;
+  /** Disables `onPress` while an async action is running. */
+  readonly disabled?: boolean;
+  readonly pressAccessibilityLabel?: string;
   readonly onDismiss?: () => void;
   readonly dismissAccessibilityLabel?: string;
   readonly compact?: boolean;
@@ -62,6 +67,9 @@ export function InlineNoticeBanner({
   message,
   icon,
   action,
+  onPress,
+  disabled = false,
+  pressAccessibilityLabel,
   onDismiss,
   dismissAccessibilityLabel = 'Dismiss notice',
   compact = false,
@@ -102,24 +110,8 @@ export function InlineNoticeBanner({
     }
   }
 
-  return (
-    <View
-      testID={testID}
-      accessibilityRole={isAlert ? 'alert' : undefined}
-      accessibilityLiveRegion={isAlert ? 'assertive' : 'polite'}
-      style={[
-        styles.container,
-        {
-          backgroundColor: colors.bgSubtle,
-          borderColor,
-          borderRadius: containerRadius,
-          paddingHorizontal: compact ? spacing.sm + 2 : spacing.md,
-          paddingVertical: compact ? spacing.xs + 2 : spacing.sm + 2,
-          gap: spacing.sm,
-        },
-        style,
-      ]}
-    >
+  const bodyContent = (
+    <>
       {renderedIcon ? <View style={styles.iconSlot}>{renderedIcon}</View> : null}
 
       <View style={styles.textColumn}>
@@ -143,6 +135,61 @@ export function InlineNoticeBanner({
           {message}
         </Text>
       </View>
+    </>
+  );
+
+  return (
+    <View
+      testID={testID}
+      accessibilityRole={isAlert ? 'alert' : undefined}
+      accessibilityLiveRegion={isAlert ? 'assertive' : 'polite'}
+      style={[
+        styles.container,
+        {
+          backgroundColor: colors.bgSubtle,
+          borderColor,
+          borderRadius: containerRadius,
+          paddingHorizontal: compact ? spacing.sm + 2 : spacing.md,
+          paddingVertical: onPress
+            ? compact
+              ? 2
+              : spacing.xs
+            : compact
+              ? spacing.xs + 2
+              : spacing.sm + 2,
+          gap: spacing.sm,
+        },
+        style,
+      ]}
+    >
+      {onPress ? (
+        <Pressable
+          testID={`${testID}-press`}
+          disabled={disabled}
+          hitSlop={{ top: 6, bottom: 6, left: 6, right: 4 }}
+          onPress={() => {
+            if (!disabled) {
+              void onPress();
+            }
+          }}
+          accessibilityRole="button"
+          accessibilityLabel={pressAccessibilityLabel ?? (title ? `${title}. ${message}` : message)}
+          accessibilityState={{ disabled }}
+          style={({ pressed }) => [
+            styles.pressBody,
+            {
+              gap: spacing.sm,
+              borderRadius: radii.xs,
+              backgroundColor: pressed && !disabled ? colors.bgHover : 'transparent',
+              opacity: disabled ? 0.6 : 1,
+            },
+          ]}
+        >
+          {bodyContent}
+        </Pressable>
+      ) : (
+        bodyContent
+      )}
 
       {action ? (
         <Pressable
@@ -205,6 +252,13 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     borderWidth: 1,
+  },
+  pressBody: {
+    flex: 1,
+    minWidth: 0,
+    minHeight: 44,
+    flexDirection: 'row',
+    alignItems: 'center',
   },
   iconSlot: {
     flexShrink: 0,

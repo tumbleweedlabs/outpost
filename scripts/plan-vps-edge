@@ -1,0 +1,631 @@
+#!/usr/bin/env bash
+# Ancestry and cumulative-path planner for main VPS :edge delivery.
+#
+# Evaluates whether a verified main commit should build/promote GHCR :edge and
+# emit an outpost-edge repository_dispatch based on :edge's OCI annotations
+# (org.opencontainers.image.revision, org.outpost.commit_count), linear git
+# ancestry, cumulative changed paths, and GitHub Actions run attempt.
+set -euo pipefail
+
+usage() {
+    cat >&2 <<'EOF'
+Usage: scripts/plan-vps-edge [options]
+
+Options:
+  --repo <dir>                Git repository path (default: current directory).
+  --candidate-sha <sha>       Candidate full Git commit SHA (default: HEAD).
+  --candidate-digest <digest> Optional verified sha256 digest for candidate.
+  --edge-inspect-json <file>  JSON output from `scripts/ghcr-manifest inspect --json`
+                              (or `-` for stdin). Mutually exclusive with --ghcr-repo.
+  --ghcr-repo <owner/repo>    Inspect live GHCR `:edge` via `scripts/ghcr-manifest`.
+  --run-attempt <n>           GitHub Actions run attempt (default: $GITHUB_RUN_ATTEMPT or 1).
+  --github-output <file>      Append key=value outputs to this file.
+  --summary-file <file>       Append Markdown summary to this file.
+  --json                      Print plan JSON to stdout.
+  -h, --help                  Show this help text and exit.
+EOF
+}
+
+require_arg() {
+    local opt=$1 count=$2
+    if ((count < 2)); then
+        printf 'plan-vps-edge: %s requires a value\n' "$opt" >&2
+        usage
+        exit 2
+    fi
+}
+
+script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+repo="."
+candidate_sha=""
+candidate_digest=""
+edge_inspect_json=""
+ghcr_repo=""
+run_attempt="${GITHUB_RUN_ATTEMPT:-1}"
+github_output=""
+summary_file=""
+json_out=0
+
+while (($# > 0)); do
+    case "$1" in
+    --repo)
+        require_arg "$1" "$#"
+        repo=$2
+        shift 2
+        ;;
+    --candidate-sha)
+        require_arg "$1" "$#"
+        candidate_sha=$2
+        shift 2
+        ;;
+    --candidate-digest)
+        require_arg "$1" "$#"
+        candidate_digest=$2
+        shift 2
+        ;;
+    --edge-inspect-json)
+        require_arg "$1" "$#"
+        edge_inspect_json=$2
+        shift 2
+        ;;
+    --ghcr-repo)
+        require_arg "$1" "$#"
+        ghcr_repo=$2
+        shift 2
+        ;;
+    --run-attempt)
+        require_arg "$1" "$#"
+        run_attempt=$2
+        shift 2
+        ;;
+    --github-output)
+        require_arg "$1" "$#"
+        github_output=$2
+        shift 2
+        ;;
+    --summary-file)
+        require_arg "$1" "$#"
+        summary_file=$2
+        shift 2
+        ;;
+    --json)
+        json_out=1
+        shift
+        ;;
+    -h | --help)
+        usage
+        exit 0
+        ;;
+    *)
+        printf 'plan-vps-edge: unknown argument: %s\n' "$1" >&2
+        usage
+        exit 2
+        ;;
+    esac
+done
+
+if [[ -n $edge_inspect_json && -n $ghcr_repo ]]; then
+    echo "plan-vps-edge: --edge-inspect-json and --ghcr-repo are mutually exclusive" >&2
+    exit 2
+fi
+if [[ -z $edge_inspect_json && -z $ghcr_repo ]]; then
+    echo "plan-vps-edge: one of --edge-inspect-json or --ghcr-repo is required" >&2
+    exit 2
+fi
+
+command -v python3 >/dev/null 2>&1 || {
+    echo "plan-vps-edge: python3 is required" >&2
+    exit 1
+}
+
+exec python3 -I - \
+    "$script_dir" \
+    "$repo" \
+    "$candidate_sha" \
+    "$candidate_digest" \
+    "$edge_inspect_json" \
+    "$ghcr_repo" \
+    "$run_attempt" \
+    "$github_output" \
+    "$summary_file" \
+    "$json_out" <<'PY'
+from __future__ import annotations
+
+import json
+import os
+import re
+import subprocess
+import sys
+
+HEX_SHA_RE = re.compile(r"^[0-9a-fA-F]{40}$")
+DIGEST_RE = re.compile(r"^sha256:[0-9a-f]{64}$")
+
+DEFAULT_WEB_PACKAGES = (
+    "packages/api-client/",
+    "packages/mail-composer-core/",
+    "packages/notes-editor-core/",
+    "packages/swipe-math/",
+    "packages/tasks-quick-add/",
+)
+
+EXACT_VPS_PATHS = frozenset(
+    (
+        "go.mod",
+        "go.sum",
+        "Dockerfile",
+        ".dockerignore",
+        ".node-version",
+        "LICENSE",
+        "NOTICE",
+        "web/index.html",
+        "web/package.json",
+        "web/package-lock.json",
+        "web/tsconfig.json",
+        "web/vite.config.ts",
+    )
+)
+
+
+def die(msg: str, code: int = 1) -> int:
+    sys.stderr.write(f"plan-vps-edge: {msg}\n")
+    return code
+
+
+def sanitize_single_line(val: str) -> str:
+    return " ".join(val.replace("\r", " ").replace("\n", " ").split())
+
+
+def run_git(repo: str, args: list[str], *, binary: bool = False) -> tuple[int, bytes | str]:
+    proc = subprocess.run(
+        ["git", "-C", repo, *args],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+    )
+    if binary:
+        return proc.returncode, proc.stdout
+    return proc.returncode, proc.stdout.decode("utf-8", errors="replace").strip()
+
+
+def discover_web_package_prefixes(repo: str, candidate_sha: str) -> tuple[str, ...]:
+    prefixes: set[str] = set(DEFAULT_WEB_PACKAGES)
+    rc, raw = run_git(repo, ["show", f"{candidate_sha}:web/package.json"])
+    if rc == 0 and isinstance(raw, str) and raw:
+        try:
+            pkg = json.loads(raw)
+        except Exception:
+            pkg = None
+        if isinstance(pkg, dict):
+            for section in ("dependencies", "optionalDependencies", "devDependencies"):
+                deps = pkg.get(section)
+                if not isinstance(deps, dict):
+                    continue
+                for val in deps.values():
+                    if not isinstance(val, str):
+                        continue
+                    if val.startswith("file:../packages/"):
+                        rel = val[len("file:../") :].strip("/")
+                        if rel and ".." not in rel.split("/"):
+                            prefixes.add(rel + "/")
+    return tuple(sorted(prefixes))
+
+
+def is_vps_edge_relevant_path(path: str, web_package_prefixes: tuple[str, ...]) -> bool:
+    if path in EXACT_VPS_PATHS:
+        return True
+    if path.startswith("cmd/outpost/"):
+        return True
+    if path.startswith("internal/"):
+        if path.startswith("internal/updates/"):
+            return False
+        return True
+    if path.startswith(("web/src/", "web/public/")):
+        return True
+    if path.startswith("web/") and "/" not in path[4:] and path.endswith(".go"):
+        return True
+    if path.startswith(("notices/", "deploy/")):
+        return True
+    for prefix in web_package_prefixes:
+        if path.startswith(prefix):
+            return True
+    return False
+
+
+def parse_commit_count_annotation(ann: dict) -> int | None:
+    raw = ann.get("org.outpost.commit_count")
+    if raw is None or raw == "":
+        return None
+    if isinstance(raw, int) and not isinstance(raw, bool) and raw > 0:
+        return raw
+    if isinstance(raw, str) and re.fullmatch(r"[1-9][0-9]*", raw.strip()):
+        return int(raw.strip())
+    return None
+
+
+def load_inspect_doc(script_dir: str, edge_inspect_json: str, ghcr_repo: str) -> dict:
+    if ghcr_repo:
+        ghcr_bin = os.environ.get("GHCR_MANIFEST_BIN") or os.path.join(script_dir, "ghcr-manifest")
+        proc = subprocess.run(
+            [
+                ghcr_bin,
+                "inspect",
+                "--repo",
+                ghcr_repo,
+                "--ref",
+                "edge",
+                "--platforms",
+                "linux/amd64",
+                "--json",
+            ],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        if proc.returncode != 0:
+            err = (proc.stderr or proc.stdout).strip()
+            raise ValueError(f"ghcr-manifest inspect failed (exit {proc.returncode}): {err}")
+        raw = proc.stdout
+    else:
+        try:
+            if edge_inspect_json == "-":
+                raw = sys.stdin.read()
+            else:
+                with open(edge_inspect_json, "r", encoding="utf-8") as fh:
+                    raw = fh.read()
+        except Exception as exc:
+            raise ValueError(f"failed to read edge inspect JSON: {exc}") from exc
+
+    try:
+        doc = json.loads(raw)
+    except Exception as exc:
+        raise ValueError(f"failed to parse edge inspect JSON: {exc}") from exc
+    if not isinstance(doc, dict):
+        raise ValueError("edge inspect JSON must be an object")
+    if not isinstance(doc.get("exists"), bool):
+        raise ValueError("edge inspect JSON is missing boolean 'exists' field")
+    if doc["exists"]:
+        dgst = doc.get("digest")
+        if not isinstance(dgst, str) or not DIGEST_RE.fullmatch(dgst):
+            raise ValueError(f"edge inspect JSON has invalid digest: {dgst!r}")
+        ann = doc.get("annotations")
+        if ann is not None and not isinstance(ann, dict):
+            raise ValueError("edge inspect JSON 'annotations' must be an object")
+    return doc
+
+
+def emit_outputs(payload: dict, github_output: str, summary_file: str, json_out: bool) -> None:
+    kv_fields = (
+        "action",
+        "reason_code",
+        "reason",
+        "should_build",
+        "should_promote",
+        "should_dispatch",
+        "candidate_sha",
+        "short_sha",
+        "tag",
+        "version",
+        "commit_count",
+        "current_edge_exists",
+        "current_edge_sha",
+        "current_edge_digest",
+        "current_edge_commit_count",
+    )
+    kv_lines: list[str] = []
+    for key in kv_fields:
+        val = payload[key]
+        if isinstance(val, bool):
+            val_str = "true" if val else "false"
+        elif val is None:
+            val_str = ""
+        else:
+            val_str = sanitize_single_line(str(val))
+        kv_lines.append(f"{key}={val_str}")
+
+    if github_output:
+        with open(github_output, "a", encoding="utf-8") as fh:
+            for line in kv_lines:
+                fh.write(line + "\n")
+
+    if summary_file:
+        with open(summary_file, "a", encoding="utf-8") as fh:
+            fh.write("### VPS `:edge` Delivery Plan\n\n")
+            fh.write(f"- **Action:** `{payload['action']}` (`{payload['reason_code']}`)\n")
+            fh.write(f"- **Reason:** {payload['reason']}\n")
+            fh.write(
+                f"- **Candidate:** `{payload['tag']}` (`{payload['version']}`, "
+                f"`{payload['candidate_sha']}`, commit height `{payload['commit_count']}`)\n"
+            )
+            if payload["current_edge_exists"]:
+                fh.write(
+                    f"- **Current `:edge`:** revision `{payload['current_edge_sha'] or '(unannotated)'}`, "
+                    f"digest `{payload['current_edge_digest']}`\n"
+                )
+            else:
+                fh.write("- **Current `:edge`:** absent (bootstrap)\n")
+            fh.write("\n")
+
+    if json_out:
+        sys.stdout.write(json.dumps(payload, indent=2) + "\n")
+    else:
+        for line in kv_lines:
+            sys.stdout.write(line + "\n")
+
+
+def main() -> int:
+    (
+        script_dir,
+        repo,
+        candidate_sha_arg,
+        candidate_digest,
+        edge_inspect_json,
+        ghcr_repo,
+        run_attempt_raw,
+        github_output,
+        summary_file,
+        json_out_raw,
+    ) = sys.argv[1:11]
+    json_out = json_out_raw == "1"
+
+    if not os.path.isdir(repo):
+        return die(f"repository directory not found: {repo}")
+
+    if not re.fullmatch(r"[1-9][0-9]*", run_attempt_raw):
+        return die(f"invalid --run-attempt '{run_attempt_raw}' (expected positive integer)")
+    run_attempt = int(run_attempt_raw)
+
+    if candidate_digest and not DIGEST_RE.fullmatch(candidate_digest):
+        return die(f"invalid --candidate-digest '{candidate_digest}'")
+
+    target_ref = candidate_sha_arg or "HEAD"
+    rc, resolved = run_git(repo, ["rev-parse", "--verify", "--quiet", f"{target_ref}^{{commit}}"])
+    if rc != 0 or not isinstance(resolved, str) or not HEX_SHA_RE.fullmatch(resolved):
+        return die(f"unable to resolve candidate commit '{target_ref}' in {repo}")
+    candidate_sha = resolved.lower()
+    # 7-char prefix matches release.yml/test-docker-prebuilt.sh; an improbable
+    # short-SHA collision fails closed via ghcr-manifest immutability and the
+    # existing-tag revision check in vps-edge-build.
+    short_sha = candidate_sha[:7]
+
+    rc, count_str = run_git(repo, ["rev-list", "--count", candidate_sha])
+    if rc != 0 or not isinstance(count_str, str) or not re.fullmatch(r"[1-9][0-9]*", count_str):
+        return die(f"unable to compute commit height for {candidate_sha}")
+    commit_count = int(count_str)
+
+    try:
+        inspect_doc = load_inspect_doc(script_dir, edge_inspect_json, ghcr_repo)
+    except ValueError as exc:
+        return die(str(exc))
+
+    def make_result(
+        *,
+        action: str,
+        reason_code: str,
+        reason: str,
+        current_edge_exists: bool,
+        current_edge_sha: str,
+        current_edge_digest: str,
+        current_edge_commit_count: int | None,
+        matched_paths: list[str],
+    ) -> dict:
+        return {
+            "action": action,
+            "reason_code": reason_code,
+            "reason": sanitize_single_line(reason),
+            "should_build": action == "deliver",
+            "should_promote": action == "deliver",
+            "should_dispatch": action in ("deliver", "dispatch-only"),
+            "candidate_sha": candidate_sha,
+            "short_sha": short_sha,
+            "tag": f"edge-{short_sha}",
+            "version": f"0.0.0-dev.{short_sha}",
+            "commit_count": commit_count,
+            "current_edge_exists": current_edge_exists,
+            "current_edge_sha": current_edge_sha,
+            "current_edge_digest": current_edge_digest,
+            "current_edge_commit_count": current_edge_commit_count,
+            "matched_paths": matched_paths,
+        }
+
+    if not inspect_doc["exists"]:
+        payload = make_result(
+            action="deliver",
+            reason_code="bootstrap",
+            reason="bootstrap: :edge tag does not exist yet",
+            current_edge_exists=False,
+            current_edge_sha="",
+            current_edge_digest="",
+            current_edge_commit_count=None,
+            matched_paths=[],
+        )
+        emit_outputs(payload, github_output, summary_file, json_out)
+        return 0
+
+    current_digest = str(inspect_doc["digest"])
+    annotations = inspect_doc.get("annotations") or {}
+    raw_rev = annotations.get("org.opencontainers.image.revision")
+    current_cc = parse_commit_count_annotation(annotations)
+
+    if raw_rev is None or (isinstance(raw_rev, str) and raw_rev.strip() == ""):
+        payload = make_result(
+            action="deliver",
+            reason_code="legacy_unannotated",
+            reason="existing :edge manifest lacks org.opencontainers.image.revision; failing closed to deliver",
+            current_edge_exists=True,
+            current_edge_sha="",
+            current_edge_digest=current_digest,
+            current_edge_commit_count=current_cc,
+            matched_paths=[],
+        )
+        emit_outputs(payload, github_output, summary_file, json_out)
+        return 0
+
+    if not isinstance(raw_rev, str) or not HEX_SHA_RE.fullmatch(raw_rev.strip()):
+        return die(
+            f"existing :edge manifest has invalid org.opencontainers.image.revision annotation: {raw_rev!r}"
+        )
+    current_sha = raw_rev.strip().lower()
+
+    if current_sha == candidate_sha:
+        if candidate_digest and candidate_digest != current_digest:
+            return die(
+                f"digest mismatch for already-promoted revision {short_sha}: "
+                f"current :edge has {current_digest}, candidate has {candidate_digest}"
+            )
+        if run_attempt > 1:
+            payload = make_result(
+                action="dispatch-only",
+                reason_code="retry_dispatch_same_sha",
+                reason=f"retry attempt {run_attempt}: :edge already at {short_sha}; allowing idempotent dispatch retry",
+                current_edge_exists=True,
+                current_edge_sha=current_sha,
+                current_edge_digest=current_digest,
+                current_edge_commit_count=current_cc,
+                matched_paths=[],
+            )
+        else:
+            payload = make_result(
+                action="skip",
+                reason_code="duplicate_same_sha",
+                reason=f"duplicate: :edge already points at candidate {short_sha}",
+                current_edge_exists=True,
+                current_edge_sha=current_sha,
+                current_edge_digest=current_digest,
+                current_edge_commit_count=current_cc,
+                matched_paths=[],
+            )
+        emit_outputs(payload, github_output, summary_file, json_out)
+        return 0
+
+    rc, obj_type = run_git(repo, ["cat-file", "-t", current_sha])
+    if rc != 0 or obj_type != "commit":
+        if current_cc is not None and commit_count < current_cc:
+            payload = make_result(
+                action="skip",
+                reason_code="stale_commit_count",
+                reason=(
+                    f"stale: candidate {short_sha} commit height ({commit_count}) is behind "
+                    f"current :edge {current_sha[:7]} ({current_cc})"
+                ),
+                current_edge_exists=True,
+                current_edge_sha=current_sha,
+                current_edge_digest=current_digest,
+                current_edge_commit_count=current_cc,
+                matched_paths=[],
+            )
+            emit_outputs(payload, github_output, summary_file, json_out)
+            return 0
+        payload = make_result(
+            action="deliver",
+            reason_code="fail_closed_missing_base",
+            reason=f"current :edge revision {current_sha[:7]} not found locally; failing closed to deliver",
+            current_edge_exists=True,
+            current_edge_sha=current_sha,
+            current_edge_digest=current_digest,
+            current_edge_commit_count=current_cc,
+            matched_paths=[],
+        )
+        emit_outputs(payload, github_output, summary_file, json_out)
+        return 0
+
+    rc_fwd, _ = run_git(repo, ["merge-base", "--is-ancestor", current_sha, candidate_sha])
+    if rc_fwd != 0:
+        rc_rev, _ = run_git(repo, ["merge-base", "--is-ancestor", candidate_sha, current_sha])
+        if rc_rev == 0:
+            payload = make_result(
+                action="skip",
+                reason_code="stale_ancestor",
+                reason=f"stale: candidate {short_sha} is an ancestor of current :edge revision {current_sha[:7]}",
+                current_edge_exists=True,
+                current_edge_sha=current_sha,
+                current_edge_digest=current_digest,
+                current_edge_commit_count=current_cc,
+                matched_paths=[],
+            )
+            emit_outputs(payload, github_output, summary_file, json_out)
+            return 0
+        return die(
+            f"diverged history: current :edge revision {current_sha[:7]} and candidate {short_sha} share no linear ancestry"
+        )
+
+    rc, raw_diff = run_git(
+        repo,
+        [
+            "diff",
+            "--name-only",
+            "--no-renames",
+            "--no-ext-diff",
+            "--ignore-submodules=none",
+            "-z",
+            current_sha,
+            candidate_sha,
+            "--",
+        ],
+        binary=True,
+    )
+    if rc != 0:
+        payload = make_result(
+            action="deliver",
+            reason_code="fail_closed_diff_error",
+            reason=f"git diff failed between {current_sha[:7]} and {short_sha}; failing closed to deliver",
+            current_edge_exists=True,
+            current_edge_sha=current_sha,
+            current_edge_digest=current_digest,
+            current_edge_commit_count=current_cc,
+            matched_paths=[],
+        )
+        emit_outputs(payload, github_output, summary_file, json_out)
+        return 0
+
+    assert isinstance(raw_diff, bytes)
+    changed_paths: list[str] = []
+    for raw_entry in raw_diff.split(b"\x00"):
+        if not raw_entry:
+            continue
+        try:
+            changed_paths.append(raw_entry.decode("utf-8"))
+        except UnicodeDecodeError:
+            payload = make_result(
+                action="deliver",
+                reason_code="fail_closed_diff_error",
+                reason="non-UTF-8 path in git diff; failing closed to deliver",
+                current_edge_exists=True,
+                current_edge_sha=current_sha,
+                current_edge_digest=current_digest,
+                current_edge_commit_count=current_cc,
+                matched_paths=[],
+            )
+            emit_outputs(payload, github_output, summary_file, json_out)
+            return 0
+
+    web_pkg_prefixes = discover_web_package_prefixes(repo, candidate_sha)
+    matched = sorted(p for p in changed_paths if is_vps_edge_relevant_path(p, web_pkg_prefixes))
+
+    if matched:
+        payload = make_result(
+            action="deliver",
+            reason_code="relevant_changes",
+            reason=f"relevant cumulative changes since {current_sha[:7]} ({len(matched)} path(s))",
+            current_edge_exists=True,
+            current_edge_sha=current_sha,
+            current_edge_digest=current_digest,
+            current_edge_commit_count=current_cc,
+            matched_paths=matched,
+        )
+    else:
+        payload = make_result(
+            action="skip",
+            reason_code="no_relevant_changes",
+            reason=f"no relevant server/web/packaging changes since {current_sha[:7]}",
+            current_edge_exists=True,
+            current_edge_sha=current_sha,
+            current_edge_digest=current_digest,
+            current_edge_commit_count=current_cc,
+            matched_paths=[],
+        )
+    emit_outputs(payload, github_output, summary_file, json_out)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
+PY

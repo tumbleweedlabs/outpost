@@ -34,6 +34,7 @@ import type {
   ShareHandoffIngestor,
 } from '../share-handoff';
 import type { MobileSyncEngine } from '../sync';
+import type { DogfoodOtaController } from '../updates';
 import type { HostHttpScheduler } from './http';
 
 export type StartupStorageErrorStage = 'boot' | 'open_storage' | 'session_start';
@@ -89,6 +90,7 @@ export interface MobileRuntimeContextValue {
   readonly shareHandoffIngestor?: ShareHandoffIngestor | null;
   readonly filesProvider?: FilesProviderController | null;
   readonly appLock?: AppLockController | null;
+  readonly dogfoodOta?: DogfoodOtaController | null;
   readonly localReminders?: LocalRemindersControllerHandle | null;
   readonly appearanceCache: PreFirstPaintAppearanceStore | null;
   readonly userProfile: MobileUserProfile | null;

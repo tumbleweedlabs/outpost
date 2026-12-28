@@ -932,7 +932,8 @@ jobs:
 
   # Mobile static checks (Node pin sync, tokens, licenses, manifest, TypeScript,
   # ESLint) start right after plan alongside build-binaries without waiting
-  # for Go builds.
+  # for Go builds, and export Linux dogfood fingerprints so mobile-native-ios
+  # on macOS can assert cross-OS fingerprint parity.
   mobile-checks:
     needs: [plan]
     if: ${{ needs.plan.outputs.run_mobile_checks == 'true' }}
@@ -947,6 +948,34 @@ jobs:
           cache-dependency-path: mobile/package-lock.json
       - run: npm --prefix mobile ci
       - run: make ci-mobile-static
+      - name: Compute Linux dogfood fingerprints for cross-OS parity
+        env:
+          GIT_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          git_sha="$GIT_SHA"
+          if [[ ! $git_sha =~ ^[0-9a-fA-F]{40}$ ]]; then
+            git_sha=$(git rev-parse HEAD)
+          fi
+          mkdir -p "${RUNNER_TEMP}/mobile-fingerprints"
+          APP_VARIANT=production \
+          OUTPOST_MOBILE_DOGFOOD_OTA=1 \
+          OUTPOST_MOBILE_BUILD_CHANNEL=dogfood \
+          OUTPOST_MOBILE_ALLOW_TEST_OTA_CONFIG=1 \
+          OUTPOST_MOBILE_OTA_CERT_PATH=certs/test-certificate.pem \
+          OUTPOST_MOBILE_GIT_SHA="$git_sha" \
+          node mobile/scripts/compute-fingerprint.mjs --platform all --profile dogfood --json \
+            >"${RUNNER_TEMP}/mobile-fingerprints/linux-dogfood-fingerprints.json"
+          ios_fp=$(jq -er '.platforms.ios.hash' "${RUNNER_TEMP}/mobile-fingerprints/linux-dogfood-fingerprints.json")
+          android_fp=$(jq -er '.platforms.android.hash' "${RUNNER_TEMP}/mobile-fingerprints/linux-dogfood-fingerprints.json")
+          echo "Computed Linux dogfood fingerprints: ios=$ios_fp android=$android_fp"
+      - name: Upload Linux dogfood fingerprints artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: mobile-dogfood-fingerprints-linux
+          path: ${{ runner.temp }}/mobile-fingerprints/linux-dogfood-fingerprints.json
+          if-no-files-found: error
+          retention-days: 1
 
   # Mobile Jest unit tests run in slices right after plan alongside
   # mobile-checks and build-binaries.
@@ -1008,17 +1037,18 @@ jobs:
           OUTPOST_FAKES3_BIN: ${{ runner.temp }}/ci-binaries/outpost-fakes3
         run: npm --prefix mobile run test:integration
 
-  # Planner-gated iOS Swift native unit tests integrated into all-contract.
-  # Runs on macos-26 in parallel with mobile-native-android only when iOS or
-  # shared mobile native paths change (or on workflow_dispatch).
+  # Planner-gated iOS Swift native unit tests, iOS dogfood/public/dev prebuild
+  # matrix, and Linux-vs-macOS cross-OS fingerprint parity integrated into
+  # all-contract. Runs on macos-26 in parallel with mobile-native-android only
+  # when iOS or shared mobile native paths change (or on workflow_dispatch).
   mobile-native-ios:
-    needs: [plan]
-    if: ${{ needs.plan.outputs.run_mobile_native_ios == 'true' }}
+    needs: [plan, mobile-checks]
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.run_mobile_native_ios == 'true' && (needs.mobile-checks.result == 'success' || needs.mobile-checks.result == 'skipped') }}
     runs-on: macos-26
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
-      - name: Run Swift native unit tests (outpost-auth-store, outpost-push, outpost-tus, outpost-share, outpost-file-provider, outpost-background-refresh)
+      - name: Run Swift native unit tests (outpost-auth-store, outpost-push, outpost-tus, outpost-share, outpost-file-provider, outpost-background-refresh, outpost-build-provenance)
         run: |
           swift test --package-path mobile/modules/outpost-auth-store/ios
           swift test --package-path mobile/modules/outpost-push/ios
@@ -1026,11 +1056,135 @@ jobs:
           swift test --package-path mobile/modules/outpost-share/ios
           swift test --package-path mobile/modules/outpost-file-provider/ios
           swift test --package-path mobile/modules/outpost-background-refresh/ios
+          swift test --package-path mobile/modules/outpost-build-provenance/ios
+      - uses: actions/setup-node@v6
+        with:
+          node-version-file: .node-version
+          cache: npm
+          cache-dependency-path: mobile/package-lock.json
+      - name: Install mobile dependencies
+        run: npm --prefix mobile ci
+      - name: Download Linux dogfood fingerprints artifact
+        if: needs.mobile-checks.result == 'success'
+        uses: actions/download-artifact@v8
+        with:
+          name: mobile-dogfood-fingerprints-linux
+          path: ${{ runner.temp }}/mobile-fingerprints
+      - name: Verify iOS dogfood/public/dev prebuild matrix and cross-OS fingerprint parity
+        env:
+          GIT_SHA: ${{ github.sha }}
+          MOBILE_CHECKS_RESULT: ${{ needs.mobile-checks.result }}
+          LINUX_FP_FILE: ${{ runner.temp }}/mobile-fingerprints/linux-dogfood-fingerprints.json
+        run: |
+          set -euo pipefail
+          git_sha="$GIT_SHA"
+          if [[ ! $git_sha =~ ^[0-9a-fA-F]{40}$ ]]; then
+            git_sha=$(git rev-parse HEAD)
+          fi
+          mobile_root=$(cd mobile && pwd -P)
+          fp_scratch=$(mktemp -d "${RUNNER_TEMP:-/tmp}/mobile-fp-parity.XXXXXX")
+          trap 'rm -rf -- "$fp_scratch"' EXIT
 
-  # Planner-gated Android Expo prebuild, manifest validation, and Gradle JVM
-  # unit tests integrated into all-contract. Runs on ubuntu-latest in parallel
-  # with mobile-native-ios only when Android or shared mobile native paths
-  # change (or on workflow_dispatch).
+          # 1. Dogfood production (with test certificate + explicit opt-in):
+          #    compute macOS CI fingerprints, verify exact Linux-vs-macOS parity
+          #    against the mobile-checks (ubuntu-latest) artifact, prebuild iOS,
+          #    run Expo's real createUpdatesResources.js (only-fingerprint),
+          #    and assert exact runtimeVersion parity + code-signing/provenance guards.
+          dogfood_fp_json=$(
+            APP_VARIANT=production \
+            OUTPOST_MOBILE_DOGFOOD_OTA=1 \
+            OUTPOST_MOBILE_BUILD_CHANNEL=dogfood \
+            OUTPOST_MOBILE_ALLOW_TEST_OTA_CONFIG=1 \
+            OUTPOST_MOBILE_OTA_CERT_PATH=certs/test-certificate.pem \
+            OUTPOST_MOBILE_GIT_SHA="$git_sha" \
+            node mobile/scripts/compute-fingerprint.mjs --platform all --profile dogfood --json
+          )
+          ios_fp=$(jq -er '.platforms.ios.hash' <<<"$dogfood_fp_json")
+          android_fp=$(jq -er '.platforms.android.hash' <<<"$dogfood_fp_json")
+          echo "Computed macOS dogfood fingerprints: ios=$ios_fp android=$android_fp"
+
+          if [[ $MOBILE_CHECKS_RESULT == success ]]; then
+            if [[ ! -f $LINUX_FP_FILE ]]; then
+              echo "ERROR: missing Linux dogfood fingerprints artifact at $LINUX_FP_FILE" >&2
+              exit 1
+            fi
+            linux_ios_fp=$(jq -er '.platforms.ios.hash' "$LINUX_FP_FILE")
+            linux_android_fp=$(jq -er '.platforms.android.hash' "$LINUX_FP_FILE")
+            echo "Downloaded Linux dogfood fingerprints: ios=$linux_ios_fp android=$linux_android_fp"
+            if [[ $ios_fp != "$linux_ios_fp" ]]; then
+              echo "ERROR: cross-OS iOS fingerprint mismatch: macos=$ios_fp linux=$linux_ios_fp" >&2
+              exit 1
+            fi
+            if [[ $android_fp != "$linux_android_fp" ]]; then
+              echo "ERROR: cross-OS Android fingerprint mismatch: macos=$android_fp linux=$linux_android_fp" >&2
+              exit 1
+            fi
+            echo "Cross-OS Linux/macOS dogfood fingerprint parity verified (ios=$ios_fp, android=$android_fp)."
+          fi
+
+          (
+            cd mobile
+            APP_VARIANT=production \
+            OUTPOST_MOBILE_DOGFOOD_OTA=1 \
+            OUTPOST_MOBILE_BUILD_CHANNEL=dogfood \
+            OUTPOST_MOBILE_ALLOW_TEST_OTA_CONFIG=1 \
+            OUTPOST_MOBILE_OTA_CERT_PATH=certs/test-certificate.pem \
+            OUTPOST_MOBILE_GIT_SHA="$git_sha" \
+            npx expo prebuild --platform ios --clean --no-install
+          )
+
+          out_dir="$fp_scratch/ios"
+          mkdir -p "$out_dir"
+          APP_VARIANT=production \
+          OUTPOST_MOBILE_DOGFOOD_OTA=1 \
+          OUTPOST_MOBILE_BUILD_CHANNEL=dogfood \
+          OUTPOST_MOBILE_ALLOW_TEST_OTA_CONFIG=1 \
+          OUTPOST_MOBILE_OTA_CERT_PATH=certs/test-certificate.pem \
+          OUTPOST_MOBILE_GIT_SHA="$git_sha" \
+          node mobile/node_modules/expo-updates/utils/build/createUpdatesResources.js \
+            ios \
+            "$mobile_root" \
+            "$out_dir" \
+            only-fingerprint \
+            index.js \
+            production
+          actual_fp=$(tr -d '[:space:]' <"$out_dir/fingerprint")
+          if [[ $actual_fp != "$ios_fp" ]]; then
+            echo "ERROR: ios fingerprint parity mismatch: createUpdatesResources.js=$actual_fp compute-fingerprint.mjs=$ios_fp" >&2
+            exit 1
+          fi
+          node mobile/scripts/check-prebuilt-manifest.mjs \
+            --platform ios \
+            --variant production \
+            --dogfood-ota \
+            --allow-test-ota-config \
+            --expected-cert-path mobile/certs/test-certificate.pem \
+            --expected-git-sha "$git_sha" \
+            --expected-runtime-version "$ios_fp" \
+            --fingerprint-file "$out_dir/fingerprint"
+
+          # 2. Development variant (OTA strictly disabled):
+          (
+            cd mobile
+            APP_VARIANT=development \
+            OUTPOST_MOBILE_DOGFOOD_OTA=0 \
+            npx expo prebuild --platform ios --clean --no-install
+          )
+          node mobile/scripts/check-prebuilt-manifest.mjs --platform ios --variant development
+
+          # 3. Public production release variant (OTA strictly disabled):
+          (
+            cd mobile
+            APP_VARIANT=production \
+            OUTPOST_MOBILE_DOGFOOD_OTA=0 \
+            npx expo prebuild --platform ios --clean --no-install
+          )
+          node mobile/scripts/check-prebuilt-manifest.mjs --platform ios --variant production
+
+  # Planner-gated Android Expo prebuild matrix, manifest/fingerprint validation,
+  # and Gradle JVM unit tests integrated into all-contract. Runs on ubuntu-latest
+  # in parallel with mobile-native-ios only when Android or shared mobile native
+  # paths change (or on workflow_dispatch).
   mobile-native-android:
     needs: [plan]
     if: ${{ needs.plan.outputs.run_mobile_native_android == 'true' }}
@@ -1050,13 +1204,96 @@ jobs:
           cache: gradle
       - name: Install mobile dependencies
         run: npm --prefix mobile ci
-      - name: Prebuild Android and run Gradle JVM unit tests (outpost-auth-store, outpost-push, outpost-tus, outpost-share, outpost-documents-provider, outpost-background-refresh)
+      - name: Verify Android dogfood/public/dev prebuild matrix and fingerprint parity
+        env:
+          GIT_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          git_sha="$GIT_SHA"
+          if [[ ! $git_sha =~ ^[0-9a-fA-F]{40}$ ]]; then
+            git_sha=$(git rev-parse HEAD)
+          fi
+          mobile_root=$(cd mobile && pwd -P)
+          fp_scratch=$(mktemp -d "${RUNNER_TEMP:-/tmp}/mobile-fp-android.XXXXXX")
+          trap 'rm -rf -- "$fp_scratch"' EXIT
+
+          # 1. Dogfood production (with test certificate + explicit opt-in):
+          dogfood_fp_json=$(
+            APP_VARIANT=production \
+            OUTPOST_MOBILE_DOGFOOD_OTA=1 \
+            OUTPOST_MOBILE_BUILD_CHANNEL=dogfood \
+            OUTPOST_MOBILE_ALLOW_TEST_OTA_CONFIG=1 \
+            OUTPOST_MOBILE_OTA_CERT_PATH=certs/test-certificate.pem \
+            OUTPOST_MOBILE_GIT_SHA="$git_sha" \
+            node mobile/scripts/compute-fingerprint.mjs --platform android --profile dogfood --json
+          )
+          android_fp=$(jq -er '.platforms.android.hash' <<<"$dogfood_fp_json")
+          echo "Computed Linux Android dogfood fingerprint: $android_fp"
+
+          (
+            cd mobile
+            APP_VARIANT=production \
+            OUTPOST_MOBILE_DOGFOOD_OTA=1 \
+            OUTPOST_MOBILE_BUILD_CHANNEL=dogfood \
+            OUTPOST_MOBILE_ALLOW_TEST_OTA_CONFIG=1 \
+            OUTPOST_MOBILE_OTA_CERT_PATH=certs/test-certificate.pem \
+            OUTPOST_MOBILE_GIT_SHA="$git_sha" \
+            npx expo prebuild --platform android --clean --no-install
+          )
+
+          out_dir="$fp_scratch/android"
+          mkdir -p "$out_dir"
+          APP_VARIANT=production \
+          OUTPOST_MOBILE_DOGFOOD_OTA=1 \
+          OUTPOST_MOBILE_BUILD_CHANNEL=dogfood \
+          OUTPOST_MOBILE_ALLOW_TEST_OTA_CONFIG=1 \
+          OUTPOST_MOBILE_OTA_CERT_PATH=certs/test-certificate.pem \
+          OUTPOST_MOBILE_GIT_SHA="$git_sha" \
+          node mobile/node_modules/expo-updates/utils/build/createUpdatesResources.js \
+            android \
+            "$mobile_root" \
+            "$out_dir" \
+            only-fingerprint \
+            index.js \
+            production
+          actual_fp=$(tr -d '[:space:]' <"$out_dir/fingerprint")
+          if [[ $actual_fp != "$android_fp" ]]; then
+            echo "ERROR: android fingerprint parity mismatch: createUpdatesResources.js=$actual_fp compute-fingerprint.mjs=$android_fp" >&2
+            exit 1
+          fi
+          node mobile/scripts/check-prebuilt-manifest.mjs \
+            --platform android \
+            --variant production \
+            --dogfood-ota \
+            --allow-test-ota-config \
+            --expected-cert-path mobile/certs/test-certificate.pem \
+            --expected-git-sha "$git_sha" \
+            --expected-runtime-version "$android_fp" \
+            --fingerprint-file "$out_dir/fingerprint"
+
+          # 2. Development variant (OTA strictly disabled):
+          (
+            cd mobile
+            APP_VARIANT=development \
+            OUTPOST_MOBILE_DOGFOOD_OTA=0 \
+            npx expo prebuild --platform android --clean --no-install
+          )
+          node mobile/scripts/check-prebuilt-manifest.mjs --platform android --variant development
+
+          # 3. Public production release variant (OTA strictly disabled, left in place for Gradle tests):
+          (
+            cd mobile
+            APP_VARIANT=production \
+            OUTPOST_MOBILE_DOGFOOD_OTA=0 \
+            npx expo prebuild --platform android --clean --no-install
+          )
+          node mobile/scripts/check-prebuilt-manifest.mjs --platform android --variant production
+      - name: Run Android Gradle JVM unit tests (outpost-auth-store, outpost-push, outpost-tus, outpost-share, outpost-documents-provider, outpost-background-refresh, outpost-build-provenance)
         env:
           APP_VARIANT: production
+          OUTPOST_MOBILE_DOGFOOD_OTA: "0"
         run: |
-          (cd mobile && npx expo prebuild --platform android --clean)
-          node mobile/scripts/check-prebuilt-manifest.mjs --platform android --variant production
-          (cd mobile/android && ./gradlew --no-daemon :outpost-auth-store:testDebugUnitTest :outpost-push:testDebugUnitTest :outpost-tus:testDebugUnitTest :outpost-share:testDebugUnitTest :outpost-documents-provider:testDebugUnitTest :outpost-background-refresh:testDebugUnitTest)
+          (cd mobile/android && ./gradlew --no-daemon :outpost-auth-store:testDebugUnitTest :outpost-push:testDebugUnitTest :outpost-tus:testDebugUnitTest :outpost-share:testDebugUnitTest :outpost-documents-provider:testDebugUnitTest :outpost-background-refresh:testDebugUnitTest :outpost-build-provenance:testDebugUnitTest)
 
   # Planner-gated Outpost Drive Linux checks integrated into all-contract (ADR-0039).
   # Runs only when drive/ (excluding drive/macos/) or Drive-facing server/repo
@@ -1510,3 +1747,396 @@ jobs:
             args+=(--expect-shards "e2e=${EXPECTED_E2E_SHARDS}")
           fi
           scripts/report-flakes "${args[@]}"
+
+  # Main-only single-arch linux/amd64 VPS :edge build downstream of all-go and
+  # all-contract (outside both required checks' job-count contracts and never
+  # blocked by report-main-flakes). Skips docs-only runs (run_build_binaries ==
+  # false) without downloading ci-binaries.tar, reuses web/build and warm Go
+  # build cache to re-link ./cmd/outpost with 0.0.0-dev.<short-sha>, assembles
+  # via Dockerfile --target prebuilt, verifies OCI annotations, and promotes
+  # immutably to :edge-<short-sha>.
+  vps-edge-build:
+    name: vps-edge-build
+    needs: [plan, all-go, all-contract]
+    if: >-
+      ${{ !cancelled()
+          && github.event_name == 'push'
+          && github.ref == 'refs/heads/main'
+          && github.repository == 'tumbleweedlabs/outpost'
+          && needs.plan.result == 'success'
+          && needs.plan.outputs.run_build_binaries == 'true'
+          && needs.all-go.result == 'success'
+          && needs.all-contract.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      proceed: ${{ steps.result.outputs.proceed }}
+      sha: ${{ steps.edge_plan.outputs.candidate_sha }}
+      short_sha: ${{ steps.edge_plan.outputs.short_sha }}
+      tag: ${{ steps.edge_plan.outputs.tag }}
+      version: ${{ steps.edge_plan.outputs.version }}
+      commit_count: ${{ steps.edge_plan.outputs.commit_count }}
+      digest: ${{ steps.result.outputs.digest }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Plan VPS :edge build
+        id: edge_plan
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          GITHUB_ACTOR: ${{ github.actor }}
+          GITHUB_RUN_ATTEMPT: ${{ github.run_attempt }}
+        run: |
+          set -euo pipefail
+          echo "image=ghcr.io/${GITHUB_REPOSITORY,,}" >> "$GITHUB_OUTPUT"
+          scripts/plan-vps-edge \
+            --repo . \
+            --candidate-sha "$GITHUB_SHA" \
+            --ghcr-repo "$GITHUB_REPOSITORY" \
+            --run-attempt "$GITHUB_RUN_ATTEMPT" \
+            --github-output "$GITHUB_OUTPUT" \
+            --summary-file "$GITHUB_STEP_SUMMARY"
+      - name: Check existing immutable edge tag
+        id: existing
+        if: ${{ steps.edge_plan.outputs.action != 'skip' }}
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          GITHUB_ACTOR: ${{ github.actor }}
+          TAG: ${{ steps.edge_plan.outputs.tag }}
+          PLAN_ACTION: ${{ steps.edge_plan.outputs.action }}
+        run: |
+          set -euo pipefail
+          info=$(scripts/ghcr-manifest inspect \
+            --repo "$GITHUB_REPOSITORY" \
+            --ref "$TAG" \
+            --platforms linux/amd64 \
+            --json)
+          exists=$(jq -r '.exists' <<<"$info")
+          if [[ $exists == true ]]; then
+            existing_rev=$(jq -r '.annotations["org.opencontainers.image.revision"] // empty' <<<"$info")
+            existing_digest=$(jq -er '.digest | select(type == "string" and test("^sha256:[0-9a-f]{64}$"))' <<<"$info")
+            if [[ ${existing_rev,,} != "${GITHUB_SHA,,}" ]]; then
+              echo "Refusing to reuse immutable tag $TAG: revision '$existing_rev' != '$GITHUB_SHA'" >&2
+              exit 1
+            fi
+            echo "reused=true" >> "$GITHUB_OUTPUT"
+            echo "digest=$existing_digest" >> "$GITHUB_OUTPUT"
+            echo "Reusing existing verified immutable image ghcr.io/${GITHUB_REPOSITORY,,}:$TAG ($existing_digest)"
+          else
+            if [[ $PLAN_ACTION == dispatch-only ]]; then
+              echo "Expected immutable tag $TAG to exist for dispatch-only retry of $GITHUB_SHA" >&2
+              exit 1
+            fi
+            echo "reused=false" >> "$GITHUB_OUTPUT"
+            echo "digest=" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/setup-go@v6
+        if: ${{ steps.edge_plan.outputs.action == 'deliver' && steps.existing.outputs.reused != 'true' }}
+        with:
+          go-version-file: go.mod
+          # Linking with -trimpath -tags webui produces different Go build
+          # cache keys than make build-binary; restore go-vet's module cache
+          # read-only and keep a dedicated rolling GOCACHE entry below so
+          # subsequent runs only re-link ./cmd/outpost.
+          cache: false
+      - name: Restore Go module cache for vps-edge-build (read-only)
+        if: ${{ steps.edge_plan.outputs.action == 'deliver' && steps.existing.outputs.reused != 'true' }}
+        uses: actions/cache/restore@v6
+        with:
+          path: ~/go/pkg/mod
+          # Restore go-vet's shared module cache strictly read-only (never save here)
+          # so main does not duplicate ~/go/pkg/mod inside the 10 GiB GHA cache
+          # budget or overwrite go-vet's full module set with a build-only subset.
+          key: go-mod-${{ runner.os }}-${{ hashFiles('go.mod', 'go.sum') }}
+          restore-keys: |
+            go-mod-${{ runner.os }}-
+      - name: Restore Go trimpath/webui build cache for vps-edge-build
+        id: cache-build
+        if: ${{ steps.edge_plan.outputs.action == 'deliver' && steps.existing.outputs.reused != 'true' }}
+        uses: actions/cache/restore@v6
+        with:
+          path: ${{ runner.temp }}/vps-edge-gocache
+          key: vps-edge-go-trimpath-webui-${{ runner.os }}-${{ hashFiles('go.mod', 'go.sum') }}-${{ hashFiles('**/*.go') }}
+          restore-keys: |
+            vps-edge-go-trimpath-webui-${{ runner.os }}-${{ hashFiles('go.mod', 'go.sum') }}-
+            vps-edge-go-trimpath-webui-${{ runner.os }}-
+      - name: Download prebuilt web bundle artifact
+        if: ${{ steps.edge_plan.outputs.action == 'deliver' && steps.existing.outputs.reused != 'true' }}
+        uses: actions/download-artifact@v8
+        with:
+          name: ci-binaries
+          path: ${{ runner.temp }}/ci-binaries
+      - name: Extract web/build and link prebuilt linux/amd64 outpost binary
+        if: ${{ steps.edge_plan.outputs.action == 'deliver' && steps.existing.outputs.reused != 'true' }}
+        env:
+          VERSION: ${{ steps.edge_plan.outputs.version }}
+          GOCACHE: ${{ runner.temp }}/vps-edge-gocache
+        run: |
+          set -euo pipefail
+          mkdir -p "$GOCACHE"
+          tar -xf "${RUNNER_TEMP}/ci-binaries/ci-binaries.tar" web/build
+          make verify-prebuilt-web
+          prebuilt_ctx="${RUNNER_TEMP}/prebuilt-bin"
+          rm -rf -- "$prebuilt_ctx"
+          mkdir -p "$prebuilt_ctx/go-toolchain"
+          goroot=$(go env GOROOT)
+          if [[ ! -s "$goroot/LICENSE" || ! -s "$goroot/PATENTS" ]]; then
+            echo "Missing Go toolchain LICENSE/PATENTS under GOROOT ($goroot)" >&2
+            exit 1
+          fi
+          cp -- "$goroot/LICENSE" "$prebuilt_ctx/go-toolchain/LICENSE"
+          cp -- "$goroot/PATENTS" "$prebuilt_ctx/go-toolchain/PATENTS"
+          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 \
+            go build -trimpath -buildvcs=false -tags webui \
+            -ldflags "-X github.com/tumbleweedlabs/outpost/internal/version.ServerVersion=${VERSION}" \
+            -o "$prebuilt_ctx/outpost" ./cmd/outpost
+          chmod 0755 "$prebuilt_ctx/outpost"
+          got=$("$prebuilt_ctx/outpost" openapi dump | jq -er '.info.version')
+          if [[ $got != "$VERSION" ]]; then
+            echo "Linked outpost binary reported version '$got', expected '$VERSION'" >&2
+            exit 1
+          fi
+          echo "Linked linux/amd64 outpost binary with embedded version $got"
+      - name: Save Go trimpath/webui build cache for vps-edge-build
+        if: ${{ steps.edge_plan.outputs.action == 'deliver' && steps.existing.outputs.reused != 'true' && steps.cache-build.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@v6
+        with:
+          path: ${{ runner.temp }}/vps-edge-gocache
+          key: ${{ steps.cache-build.outputs.cache-primary-key }}
+      - uses: docker/setup-buildx-action@v4
+        if: ${{ steps.edge_plan.outputs.action == 'deliver' && steps.existing.outputs.reused != 'true' }}
+      - uses: docker/login-action@v4
+        if: ${{ steps.edge_plan.outputs.action == 'deliver' && steps.existing.outputs.reused != 'true' }}
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Build and push single-arch linux/amd64 edge image by digest
+        id: build
+        if: ${{ steps.edge_plan.outputs.action == 'deliver' && steps.existing.outputs.reused != 'true' }}
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          target: prebuilt
+          build-contexts: |
+            prebuilt-bin=${{ runner.temp }}/prebuilt-bin
+          platforms: linux/amd64
+          provenance: false
+          sbom: false
+          outputs: |
+            type=image,name=${{ steps.edge_plan.outputs.image }},push-by-digest=true,name-canonical=true,oci-mediatypes=true,push=true
+          labels: |
+            org.opencontainers.image.title=Outpost
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.version=${{ steps.edge_plan.outputs.version }}
+            org.opencontainers.image.licenses=Apache-2.0
+          annotations: |
+            manifest:org.opencontainers.image.revision=${{ github.sha }}
+            manifest:org.opencontainers.image.version=${{ steps.edge_plan.outputs.version }}
+            manifest:org.outpost.commit_count=${{ steps.edge_plan.outputs.commit_count }}
+          cache-from: type=registry,ref=${{ steps.edge_plan.outputs.image }}:edge
+          cache-to: type=inline
+      - name: Verify annotations and promote immutable edge tag
+        if: ${{ steps.edge_plan.outputs.action == 'deliver' && steps.existing.outputs.reused != 'true' }}
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          GITHUB_ACTOR: ${{ github.actor }}
+          IMAGE_DIGEST: ${{ steps.build.outputs.digest }}
+          TAG: ${{ steps.edge_plan.outputs.tag }}
+          VERSION: ${{ steps.edge_plan.outputs.version }}
+          COMMIT_COUNT: ${{ steps.edge_plan.outputs.commit_count }}
+        run: |
+          set -euo pipefail
+          if [[ ! $IMAGE_DIGEST =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            echo "Invalid pushed digest '$IMAGE_DIGEST'" >&2
+            exit 1
+          fi
+          info=$(scripts/ghcr-manifest inspect \
+            --repo "$GITHUB_REPOSITORY" \
+            --ref "$IMAGE_DIGEST" \
+            --platforms linux/amd64 \
+            --json)
+          if ! jq -e \
+            --arg digest "$IMAGE_DIGEST" \
+            --arg rev "${GITHUB_SHA,,}" \
+            --arg ver "$VERSION" \
+            --arg cc "$COMMIT_COUNT" \
+            '
+            .exists == true
+            and .digest == $digest
+            and ((.annotations["org.opencontainers.image.revision"] // "") | ascii_downcase) == $rev
+            and (.annotations["org.opencontainers.image.version"] // "") == $ver
+            and ((.annotations["org.outpost.commit_count"] // "") | tostring) == $cc
+            ' <<<"$info" >/dev/null; then
+            echo "Pushed manifest $IMAGE_DIGEST failed OCI annotation verification: $info" >&2
+            exit 1
+          fi
+          scripts/ghcr-manifest promote \
+            --repo "$GITHUB_REPOSITORY" \
+            --source "$IMAGE_DIGEST" \
+            --target "$TAG" \
+            --platforms linux/amd64
+      - name: Emit VPS edge build result
+        id: result
+        env:
+          PLAN_ACTION: ${{ steps.edge_plan.outputs.action }}
+          REUSED: ${{ steps.existing.outputs.reused }}
+          EXISTING_DIGEST: ${{ steps.existing.outputs.digest }}
+          BUILT_DIGEST: ${{ steps.build.outputs.digest }}
+        run: |
+          set -euo pipefail
+          if [[ $PLAN_ACTION == skip ]]; then
+            echo "proceed=false" >> "$GITHUB_OUTPUT"
+            echo "digest=" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [[ $REUSED == true ]]; then
+            digest=$EXISTING_DIGEST
+          else
+            digest=$BUILT_DIGEST
+          fi
+          if [[ ! $digest =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            echo "Missing verified digest for VPS edge promotion (got '$digest')" >&2
+            exit 1
+          fi
+          echo "proceed=true" >> "$GITHUB_OUTPUT"
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+
+  # Serialized critical section for monotonic GHCR :edge promotion and gated
+  # private ops dispatch. Re-inspects :edge inside the lock so out-of-order CI
+  # completions can never regress :edge or emit stale outpost-edge dispatches.
+  vps-edge-promote:
+    name: vps-edge-promote
+    needs: [plan, all-go, all-contract, vps-edge-build]
+    if: >-
+      ${{ !cancelled()
+          && github.event_name == 'push'
+          && github.ref == 'refs/heads/main'
+          && github.repository == 'tumbleweedlabs/outpost'
+          && needs.plan.result == 'success'
+          && needs.plan.outputs.run_build_binaries == 'true'
+          && needs.all-go.result == 'success'
+          && needs.all-contract.result == 'success'
+          && needs.vps-edge-build.result == 'success'
+          && needs.vps-edge-build.outputs.proceed == 'true' }}
+    runs-on: ubuntu-latest
+    concurrency:
+      group: vps-edge-promote
+      cancel-in-progress: false
+      queue: max
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Re-inspect :edge and plan promotion inside lock
+        id: lock_plan
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          GITHUB_ACTOR: ${{ github.actor }}
+          CANDIDATE_DIGEST: ${{ needs.vps-edge-build.outputs.digest }}
+          GITHUB_RUN_ATTEMPT: ${{ github.run_attempt }}
+        run: |
+          set -euo pipefail
+          scripts/plan-vps-edge \
+            --repo . \
+            --candidate-sha "$GITHUB_SHA" \
+            --candidate-digest "$CANDIDATE_DIGEST" \
+            --ghcr-repo "$GITHUB_REPOSITORY" \
+            --run-attempt "$GITHUB_RUN_ATTEMPT" \
+            --github-output "$GITHUB_OUTPUT" \
+            --summary-file "$GITHUB_STEP_SUMMARY"
+      - name: Promote verified digest to :edge monotonically
+        if: ${{ steps.lock_plan.outputs.should_promote == 'true' }}
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          GITHUB_ACTOR: ${{ github.actor }}
+          TAG: ${{ steps.lock_plan.outputs.tag }}
+          CANDIDATE_DIGEST: ${{ needs.vps-edge-build.outputs.digest }}
+        run: |
+          set -euo pipefail
+          tag_info=$(scripts/ghcr-manifest inspect \
+            --repo "$GITHUB_REPOSITORY" \
+            --ref "$TAG" \
+            --platforms linux/amd64 \
+            --json)
+          if ! jq -e \
+            --arg digest "$CANDIDATE_DIGEST" \
+            --arg rev "${GITHUB_SHA,,}" \
+            '.exists == true and .digest == $digest and ((.annotations["org.opencontainers.image.revision"] // "") | ascii_downcase) == $rev' \
+            <<<"$tag_info" >/dev/null; then
+            echo "Immutable tag $TAG did not match verified digest $CANDIDATE_DIGEST and revision $GITHUB_SHA: $tag_info" >&2
+            exit 1
+          fi
+          scripts/ghcr-manifest promote \
+            --repo "$GITHUB_REPOSITORY" \
+            --source "$CANDIDATE_DIGEST" \
+            --target edge \
+            --platforms linux/amd64
+      - name: Dispatch outpost-edge to tumbleweedlabs/outpost-ops
+        if: ${{ steps.lock_plan.outputs.should_dispatch == 'true' }}
+        env:
+          ENABLE_VPS_EDGE_DEPLOY: ${{ vars.ENABLE_VPS_EDGE_DEPLOY }}
+          OPS_DISPATCH_TOKEN: ${{ secrets.OPS_DISPATCH_TOKEN }}
+          SHA: ${{ steps.lock_plan.outputs.candidate_sha }}
+          SHORT_SHA: ${{ steps.lock_plan.outputs.short_sha }}
+          TAG: ${{ steps.lock_plan.outputs.tag }}
+          VERSION: ${{ steps.lock_plan.outputs.version }}
+          DIGEST: ${{ needs.vps-edge-build.outputs.digest }}
+          COMMIT_COUNT: ${{ steps.lock_plan.outputs.commit_count }}
+        run: |
+          set -euo pipefail
+          if [[ ${ENABLE_VPS_EDGE_DEPLOY:-} != "true" ]]; then
+            echo "ENABLE_VPS_EDGE_DEPLOY is not 'true'; skipping outpost-edge dispatch to tumbleweedlabs/outpost-ops"
+            exit 0
+          fi
+          if [[ -z ${OPS_DISPATCH_TOKEN:-} ]]; then
+            echo "::warning::ENABLE_VPS_EDGE_DEPLOY is 'true' but OPS_DISPATCH_TOKEN is not configured; skipping outpost-edge dispatch to tumbleweedlabs/outpost-ops"
+            exit 0
+          fi
+          if [[ $GITHUB_EVENT_NAME != "push" || $GITHUB_REF != "refs/heads/main" || $GITHUB_REPOSITORY != "tumbleweedlabs/outpost" ]]; then
+            echo "Refusing to dispatch outpost-edge outside main push on tumbleweedlabs/outpost" >&2
+            exit 1
+          fi
+          if [[ ! $SHA =~ ^[0-9a-f]{40}$ || ! $SHORT_SHA =~ ^[0-9a-f]{7}$ || $TAG != "edge-$SHORT_SHA" || $VERSION != "0.0.0-dev.$SHORT_SHA" || ! $DIGEST =~ ^sha256:[0-9a-f]{64}$ || ! $COMMIT_COUNT =~ ^[1-9][0-9]*$ ]]; then
+            echo "Refusing to dispatch outpost-edge with invalid payload fields (sha=$SHA short_sha=$SHORT_SHA tag=$TAG version=$VERSION digest=$DIGEST commit_count=$COMMIT_COUNT)" >&2
+            exit 1
+          fi
+          dispatched_at=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
+          jq -nc \
+            --arg sha "$SHA" \
+            --arg short_sha "$SHORT_SHA" \
+            --arg tag "$TAG" \
+            --arg version "$VERSION" \
+            --arg digest "$DIGEST" \
+            --argjson commit_count "$COMMIT_COUNT" \
+            --arg dispatched_at "$dispatched_at" \
+            '{
+              event_type: "outpost-edge",
+              client_payload: {
+                sha: $sha,
+                short_sha: $short_sha,
+                tag: $tag,
+                version: $version,
+                digest: $digest,
+                commit_count: $commit_count,
+                dispatched_at: $dispatched_at
+              }
+            }' | \
+            GH_TOKEN="$OPS_DISPATCH_TOKEN" gh api \
+              --method POST \
+              --header "Accept: application/vnd.github+json" \
+              --header "X-GitHub-Api-Version: 2022-11-28" \
+              repos/tumbleweedlabs/outpost-ops/dispatches \
+              --input -
+          echo "Dispatched outpost-edge for $TAG ($VERSION, $DIGEST, commit_count=$COMMIT_COUNT) at $dispatched_at"

@@ -290,6 +290,9 @@ while IFS= read -r file; do
             mobile_selected=1
             mobile_integration_selected=1
             case "$file" in
+                mobile/scripts/ota-signer* | mobile/scripts/updates-client*)
+                    has_go_candidates=1
+                    ;;
                 mobile/modules/Packages/* | mobile/modules/outpost-auth-store/ios/* | mobile/modules/outpost-tus/ios/*)
                     mobile_swift_all=1
                     ;;
@@ -471,7 +474,7 @@ while IFS= read -r file; do
             cmd/outpost-fakepush/* | internal/jobs/* | internal/auditaction/* | \
             internal/doctor/* | internal/system/* | internal/seed/* | \
             cmd/outpost-seed/* | internal/loadgate/* | cmd/outpost-loadgate/* | \
-            cmd/outpost-dev/* | internal/app/*)
+            cmd/outpost-dev/* | internal/updates/* | cmd/outpost-updates/* | internal/app/*)
             case "$file" in
                 *.go | */testdata/* | internal/mail/bimi/roots.pem)
                     ;;
@@ -496,11 +499,14 @@ while IFS= read -r file; do
         scripts/build-release* | scripts/check-binary* | \
             scripts/check-deploy* | scripts/check-drive-packaging-pins* | \
             scripts/check-vulns* | scripts/docs-screenshots | \
-            scripts/ghcr-manifest* | scripts/interop/* | scripts/pre-mobile-release | \
-            scripts/refresh-ci-weights* | scripts/report-perf-drift* | \
-            scripts/restore-perf-history* | scripts/run-mobile-e2e* | \
-            scripts/run-web-perf | scripts/test-docker.sh | \
-            scripts/test-release-upgrade* | scripts/write-maestro-flake-status.py)
+            scripts/ghcr-manifest* | scripts/interop/* | \
+            scripts/mobile-cd-workflows.test.sh | scripts/plan-vps-edge* | \
+            scripts/pre-mobile-release | scripts/refresh-ci-weights* | \
+            scripts/report-perf-drift* | scripts/restore-perf-history* | \
+            scripts/run-mobile-e2e* | scripts/run-web-perf | \
+            scripts/test-docker-prebuilt* | scripts/test-docker.sh | \
+            scripts/test-release-upgrade* | scripts/updates-release.test.sh | \
+            scripts/write-maestro-flake-status.py)
             contract_scripts_selected=1
             ;;
         # Any unmapped path fails closed to full coverage.
@@ -626,6 +632,9 @@ elif ((has_go_candidates)) && [[ -f go.mod ]]; then
                 is_go_candidate = 1
             } else if (f == "docs/configuration.md") {
                 dir = "./internal/config"
+                pkg_only = 1
+            } else if (index(f, "mobile/scripts/ota-signer") == 1 || index(f, "mobile/scripts/updates-client") == 1) {
+                dir = "./internal/updates"
                 pkg_only = 1
             }
             if (f ~ /\.go$/ && (index(f, "internal/") == 1 || index(f, "cmd/") == 1) && ("./internal/auditaction" in known_rel)) {

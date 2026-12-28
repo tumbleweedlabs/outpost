@@ -670,6 +670,7 @@ test_publish_release_workflow_rejects_non_server_tags() {
         "mobile-v0.1.0" \
         "push-relay-v1.0.0" \
         "push-relay-v1.0.0-rc.1" \
+        "v0.0.0-dev.abc1234" \
         "v1.0" \
         ""; do
         status=0
@@ -684,6 +685,20 @@ test_publish_release_workflow_rejects_non_server_tags() {
         out=$(TAG="$good_tag" bash -euo pipefail -c "$guard_script" 2>&1) || status=$?
         ((status == 0)) || fail "publish-release.yml tag guard rejected valid server tag '$good_tag': $out"
     done
+
+    # Confirm publish-release.yml classifies via the GitHub Releases API,
+    # serializes :stable/:release promotion in one shared concurrency group, and
+    # keeps pre-release verification read-only.
+    local classify_job promote_job verify_job
+    classify_job=$(extract_job_block "$wf" "classify")
+    promote_job=$(extract_job_block "$wf" "promote-aliases")
+    verify_job=$(extract_job_block "$wf" "verify-prerelease")
+    assert_contains "$classify_job" "releases/tags/\$TAG"
+    assert_contains "$promote_job" "group: publish-release-aliases"
+    assert_contains "$promote_job" "cancel-in-progress: false"
+    assert_contains "$promote_job" "queue: max"
+    assert_contains "$verify_job" "packages: read"
+    assert_not_contains "$verify_job" "packages: write"
 }
 
 extract_job_block() {
@@ -1084,8 +1099,8 @@ PY
     # on mobile-native-ios, mobile-native-android, drive-checks, and drive-macos-checks.
     assert_eq "$ci_native_legacy_job" "" "legacy serial mobile-native-tests job must be removed"
 
-    assert_contains "$ci_native_ios_job" "needs: [plan]"
-    assert_contains "$ci_native_ios_job" "if: \${{ needs.plan.outputs.run_mobile_native_ios == 'true' }}"
+    assert_contains "$ci_native_ios_job" "needs: [plan, mobile-checks]"
+    assert_contains "$ci_native_ios_job" "needs.plan.outputs.run_mobile_native_ios == 'true'"
     assert_contains "$ci_native_ios_job" "runs-on: macos-26"
     assert_contains "$ci_native_ios_job" "swift test --package-path mobile/modules/outpost-auth-store/ios"
     assert_contains "$ci_native_ios_job" "swift test --package-path mobile/modules/outpost-push/ios"
@@ -1093,9 +1108,9 @@ PY
     assert_contains "$ci_native_ios_job" "swift test --package-path mobile/modules/outpost-share/ios"
     assert_contains "$ci_native_ios_job" "swift test --package-path mobile/modules/outpost-file-provider/ios"
     assert_contains "$ci_native_ios_job" "swift test --package-path mobile/modules/outpost-background-refresh/ios"
+    assert_contains "$ci_native_ios_job" "swift test --package-path mobile/modules/outpost-build-provenance/ios"
     assert_not_contains "$ci_native_ios_job" "fetch-depth: 0"
     assert_not_contains "$ci_native_ios_job" "git diff"
-    assert_not_contains "$ci_native_ios_job" "actions/setup-node"
     assert_not_contains "$ci_native_ios_job" "actions/setup-java"
     assert_not_contains "$ci_native_ios_job" "gradlew"
 
@@ -1257,6 +1272,8 @@ must_not_match = [
     "go-drive (1/2)",
     "go-rest (1/4)",
     "report-main-flakes",
+    "vps-edge-build",
+    "vps-edge-promote",
     "mobile-unit",
     "mobile-native-tests",
     "contract-checks-extra",
@@ -1719,7 +1736,7 @@ PY
         job_block=$(extract_job_block "$ci_wf" "$job")
         [[ -n $job_block ]] || fail "missing job '$job' in $ci_wf"
         assert_contains "$job_block" "plan"
-        assert_contains "$job_block" "if: \${{ needs.plan.outputs.run_${job_key} == 'true' }}"
+        assert_contains "$job_block" "needs.plan.outputs.run_${job_key} == 'true'"
     done
 
     # report-main-flakes skips on docs-only pushes to main, but still reports if plan fails on main.
@@ -1933,6 +1950,124 @@ JSON
     assert_contains "$shadow_out" "::warning::SHADOW MISS: e2e spec 'e2e/calendar.e2e.ts' failed in shadow run"
     assert_contains "$(cat "$shadow_sum")" "### Shadow Mode Miss Detected (all-contract)"
     assert_contains "$(cat "$shadow_sum")" "e2e/calendar.e2e.ts"
+}
+
+test_spec_1530_native_filters_and_prebuild_matrix() {
+    local ci_wf="$root/.github/workflows/ci.yml"
+    local e2e_wf="$root/.github/workflows/mobile-e2e.yml"
+    local ci_ios_job ci_android_job e2e_detect_job
+    ci_ios_job=$(extract_job_block "$ci_wf" "mobile-native-ios")
+    ci_android_job=$(extract_job_block "$ci_wf" "mobile-native-android")
+    e2e_detect_job=$(extract_job_block "$e2e_wf" "detect")
+
+    # 1. Execute the real secondary native path filter script from mobile-e2e.yml
+    #    against a throwaway git repo with cert-only, marker-only, fingerprint-only,
+    #    and provenance-module PR commits (ci.yml gating is verified in scripts/ci-plan.test.sh).
+    local e2e_filter_script
+    e2e_filter_script=$(extract_step_run_script "$e2e_wf" "Detect mobile native, config, Maestro, or E2E harness PR changes")
+    [[ -n $e2e_filter_script ]] || fail "could not extract detect change filter from $e2e_wf"
+
+    local repo="$scratch/$current/repo"
+    mkdir -p "$repo/mobile/certs" "$repo/mobile/scripts" "$repo/mobile/modules/outpost-build-provenance/ios" "$repo/mobile/src"
+    git -C "$repo" init -q -b main
+    git -C "$repo" config user.email test@example.test
+    git -C "$repo" config user.name Test
+    git -C "$repo" config commit.gpgsign false
+    printf 'module.exports = {};\n' >"$repo/mobile/fingerprint.config.js"
+    printf '{"schemaVersion":1,"nativeCompatVersion":1}\n' >"$repo/mobile/native-compat.json"
+    printf -- '-----BEGIN CERTIFICATE-----\nTEST\n-----END CERTIFICATE-----\n' >"$repo/mobile/certs/test-certificate.pem"
+    printf 'export const ok = 1;\n' >"$repo/mobile/scripts/compute-fingerprint.mjs"
+    printf 'let p = 1\n' >"$repo/mobile/modules/outpost-build-provenance/ios/Core.swift"
+    printf 'export const app = 1;\n' >"$repo/mobile/src/App.tsx"
+    git -C "$repo" add -A
+    git -C "$repo" commit -q -m "initial"
+
+    local base_sha gh_out p
+    base_sha=$(git -C "$repo" rev-parse HEAD)
+    gh_out="$scratch/$current/gh.out"
+
+    # Cert, marker, fingerprint config, and provenance module PRs MUST trigger mobile-e2e.yml!
+    for p in \
+        "mobile/certs/test-certificate.pem" \
+        "mobile/native-compat.json" \
+        "mobile/fingerprint.config.js" \
+        "mobile/modules/outpost-build-provenance/ios/Core.swift"; do
+        printf '\n' >>"$repo/$p"
+        git -C "$repo" add -A
+        git -C "$repo" commit -q -m "touch $p"
+
+        : >"$gh_out"
+        (cd "$repo" && FAST_RUN="" GITHUB_OUTPUT="$gh_out" bash -euo pipefail -c "$e2e_filter_script" >/dev/null)
+        assert_contains "$(cat "$gh_out")" "run=true" "mobile-e2e.yml detect filter must trigger on '$p'"
+
+        git -C "$repo" reset -q --hard "$base_sha"
+    done
+
+    # Ordinary mobile/src/ edits still skip mobile-e2e.yml detect!
+    printf '// js edit\n' >>"$repo/mobile/src/App.tsx"
+    git -C "$repo" add -A
+    git -C "$repo" commit -q -m "touch mobile/src/App.tsx"
+    : >"$gh_out"
+    (cd "$repo" && FAST_RUN="" GITHUB_OUTPUT="$gh_out" bash -euo pipefail -c "$e2e_filter_script" >/dev/null)
+    assert_contains "$(cat "$gh_out")" "run=false" "mobile-e2e.yml detect filter should skip ordinary JS edit"
+    git -C "$repo" reset -q --hard "$base_sha"
+
+    # 2. ci.yml mobile-checks (ubuntu-latest) computes and uploads Linux dogfood
+    #    fingerprints, mobile-native-ios (macos-26) exercises the iOS prebuild
+    #    matrix + Linux-vs-macOS cross-OS parity + Swift tests, mobile-native-android
+    #    (ubuntu-latest) exercises the Android prebuild matrix + Gradle tests,
+    #    and vps-edge-build stays strictly restore-only on go-mod-*.
+    local ci_mobile_checks_job ci_vps_edge_build_job
+    ci_mobile_checks_job=$(extract_job_block "$ci_wf" "mobile-checks")
+    ci_vps_edge_build_job=$(extract_job_block "$ci_wf" "vps-edge-build")
+
+    assert_contains "$ci_mobile_checks_job" "mobile/scripts/compute-fingerprint.mjs --platform all --profile dogfood --json"
+    assert_contains "$ci_mobile_checks_job" "OUTPOST_MOBILE_BUILD_CHANNEL=dogfood"
+    assert_contains "$ci_mobile_checks_job" "OUTPOST_MOBILE_OTA_CERT_PATH=certs/test-certificate.pem"
+    assert_contains "$ci_mobile_checks_job" "OUTPOST_MOBILE_ALLOW_TEST_OTA_CONFIG=1"
+    assert_contains "$ci_mobile_checks_job" "name: mobile-dogfood-fingerprints-linux"
+    assert_contains "$ci_mobile_checks_job" "retention-days: 1"
+
+    assert_contains "$ci_ios_job" "needs: [plan, mobile-checks]"
+    assert_contains "$ci_ios_job" "!cancelled()"
+    assert_contains "$ci_ios_job" "needs.plan.result == 'success'"
+    assert_contains "$ci_ios_job" "needs.plan.outputs.run_mobile_native_ios == 'true'"
+    assert_contains "$ci_ios_job" "needs.mobile-checks.result == 'success' || needs.mobile-checks.result == 'skipped'"
+    assert_contains "$ci_ios_job" "name: mobile-dogfood-fingerprints-linux"
+    assert_contains "$ci_ios_job" "linux-dogfood-fingerprints.json"
+    assert_contains "$ci_ios_job" "cross-OS iOS fingerprint mismatch"
+    assert_contains "$ci_ios_job" "cross-OS Android fingerprint mismatch"
+    assert_contains "$ci_ios_job" "OUTPOST_MOBILE_BUILD_CHANNEL=dogfood"
+    assert_contains "$ci_ios_job" "OUTPOST_MOBILE_OTA_CERT_PATH=certs/test-certificate.pem"
+    assert_contains "$ci_ios_job" "mobile/certs/test-certificate.pem"
+    assert_contains "$ci_ios_job" "OUTPOST_MOBILE_ALLOW_TEST_OTA_CONFIG"
+    assert_contains "$ci_ios_job" "OUTPOST_MOBILE_DOGFOOD_OTA"
+    assert_contains "$ci_ios_job" "mobile/scripts/compute-fingerprint.mjs"
+    assert_contains "$ci_ios_job" "createUpdatesResources.js"
+    assert_contains "$ci_ios_job" "only-fingerprint"
+    assert_contains "$ci_ios_job" "--dogfood-ota"
+    assert_contains "$ci_ios_job" "--allow-test-ota-config"
+    assert_contains "$ci_ios_job" "--expected-runtime-version"
+    assert_contains "$ci_ios_job" "--fingerprint-file"
+    assert_contains "$ci_ios_job" "--variant development"
+    assert_contains "$ci_ios_job" "--variant production"
+    assert_contains "$ci_ios_job" "mobile/modules/outpost-build-provenance/ios"
+
+    assert_contains "$ci_android_job" "needs.plan.outputs.run_mobile_native_android == 'true'"
+    assert_contains "$ci_android_job" "mobile/scripts/compute-fingerprint.mjs --platform android --profile dogfood --json"
+    assert_contains "$ci_android_job" "createUpdatesResources.js"
+    assert_contains "$ci_android_job" "--platform android"
+    assert_contains "$ci_android_job" "--dogfood-ota"
+    assert_contains "$ci_android_job" "--variant development"
+    assert_contains "$ci_android_job" "--variant production"
+    assert_contains "$ci_android_job" ":outpost-build-provenance:testDebugUnitTest"
+
+    assert_contains "$ci_vps_edge_build_job" "go-mod-"
+    assert_not_contains "$ci_vps_edge_build_job" "Save Go module cache"
+
+    assert_contains "$e2e_detect_job" "mobile/fingerprint.config.js"
+    assert_contains "$e2e_detect_job" "mobile/native-compat.json"
+    assert_contains "$e2e_detect_job" "mobile/certs/"
 }
 
 test_nightly_flake_build_once_and_single_source_shards() {
@@ -3002,6 +3137,7 @@ test_nightly_platform_parity_drive_trixie_and_mobile_native() {
     assert_contains "$ios_job" "swift test --package-path mobile/modules/outpost-share/ios"
     assert_contains "$ios_job" "swift test --package-path mobile/modules/outpost-file-provider/ios"
     assert_contains "$ios_job" "swift test --package-path mobile/modules/outpost-background-refresh/ios"
+    assert_contains "$ios_job" "swift test --package-path mobile/modules/outpost-build-provenance/ios"
     assert_not_contains "$ios_job" "gradlew"
     assert_contains "$ios_job" "name: flake-mobile-native-ios"
 
@@ -3013,7 +3149,7 @@ test_nightly_platform_parity_drive_trixie_and_mobile_native() {
     assert_contains "$android_job" "APP_VARIANT: production"
     assert_contains "$android_job" "npx expo prebuild --platform android --clean"
     assert_contains "$android_job" "node mobile/scripts/check-prebuilt-manifest.mjs --platform android --variant production"
-    assert_contains "$android_job" "./gradlew --no-daemon :outpost-auth-store:testDebugUnitTest :outpost-push:testDebugUnitTest :outpost-tus:testDebugUnitTest :outpost-share:testDebugUnitTest :outpost-documents-provider:testDebugUnitTest :outpost-background-refresh:testDebugUnitTest"
+    assert_contains "$android_job" "./gradlew --no-daemon :outpost-auth-store:testDebugUnitTest :outpost-push:testDebugUnitTest :outpost-tus:testDebugUnitTest :outpost-share:testDebugUnitTest :outpost-documents-provider:testDebugUnitTest :outpost-background-refresh:testDebugUnitTest :outpost-build-provenance:testDebugUnitTest"
     assert_not_contains "$android_job" "swift test"
     assert_contains "$android_job" "name: flake-mobile-native-android"
 
@@ -3238,6 +3374,7 @@ run test_release_workflows_wire_two_edge_compatibility_gates
 run test_maestro_and_ci_workflows_wire_e2e_flakes_and_fakes3
 run test_ci_build_binaries_artifact_and_prebuilt_targets
 run test_ci_plan_shadow_selection_and_gates
+run test_spec_1530_native_filters_and_prebuild_matrix
 run test_nightly_flake_build_once_and_single_source_shards
 run test_nightly_platform_parity_drive_trixie_and_mobile_native
 run test_playwright_container_e2e_contracts_and_scripts

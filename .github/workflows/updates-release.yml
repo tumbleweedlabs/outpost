@@ -1,0 +1,567 @@
+name: Outpost Updates Release
+
+# Builds, smoke-tests, verifies, and promotes the standalone Outpost Updates
+# container image (Dockerfile.updates) from an updates-v* tag (or a manual
+# dry-run workflow_dispatch). Separate from Outpost server v*, push-relay-v*,
+# and mobile-v* tags.
+#
+# Notifying private tumbleweedlabs/outpost-ops via `updates-release`
+# repository_dispatch runs strictly on the canonical repository when the
+# independent default-off `ENABLE_UPDATES_RELEASE_DEPLOY` repository variable
+# is set to 'true' (skipping cleanly on forks or when disabled).
+on:
+  push:
+    tags: ["updates-v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Version tag for a dry-run build (for example updates-v1.0.0); omit to use updates-v0.0.0-dev.<sha>
+        required: false
+        type: string
+      publish:
+        description: Promote the built image tag in GHCR and trigger gated ops deploy (requires running on the updates-v* tag ref)
+        required: false
+        default: false
+        type: boolean
+
+concurrency:
+  group: updates-release-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  prepare:
+    name: Prepare Outpost Updates release metadata
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
+      version: ${{ steps.meta.outputs.version }}
+      prerelease: ${{ steps.meta.outputs.prerelease }}
+      publish: ${{ steps.meta.outputs.publish }}
+      checkout_ref: ${{ steps.meta.outputs.checkout_ref }}
+      ghcr_repo: ${{ steps.meta.outputs.ghcr_repo }}
+      image: ${{ steps.meta.outputs.image }}
+      candidate_tag: ${{ steps.meta.outputs.candidate_tag }}
+    steps:
+      - name: Resolve and validate tag
+        id: meta
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_TAG: ${{ inputs.tag }}
+          INPUT_PUBLISH: ${{ inputs.publish }}
+        run: |
+          if [[ $EVENT_NAME == push ]]; then
+            tag=$REF_NAME
+            publish=true
+            checkout_ref="refs/tags/$tag"
+          else
+            publish=${INPUT_PUBLISH:-false}
+            if [[ $publish == true ]]; then
+              if [[ $REF_TYPE != tag ]]; then
+                echo "Publishing requires running from the tag ref (gh workflow run updates-release.yml --ref <tag> -f publish=true)" >&2
+                exit 1
+              fi
+              if [[ -n $INPUT_TAG && $INPUT_TAG != "$REF_NAME" ]]; then
+                echo "Input tag '$INPUT_TAG' does not match checked-out tag ref '$REF_NAME'" >&2
+                exit 1
+              fi
+              tag=$REF_NAME
+              checkout_ref="refs/tags/$tag"
+            else
+              if [[ -n $INPUT_TAG ]]; then
+                tag=$INPUT_TAG
+              elif [[ $REF_TYPE == tag ]]; then
+                tag=$REF_NAME
+              else
+                tag="updates-v0.0.0-dev.${GITHUB_SHA:0:7}"
+              fi
+              checkout_ref=$GITHUB_SHA
+            fi
+          fi
+
+          if [[ ! $tag =~ ^updates-v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]]; then
+            echo "'$tag' is not an Outpost Updates release tag like updates-v1.0.0 or updates-v1.0.0-rc.1" >&2
+            exit 1
+          fi
+          if [[ $publish == true && $tag == updates-v0.0.0-dev.* ]]; then
+            echo "Refusing to publish development tag '$tag'" >&2
+            exit 1
+          fi
+
+          version=${tag#updates-v}
+          prerelease=false
+          if [[ $version == *-* ]]; then
+            prerelease=true
+          fi
+          ghcr_repo="${GITHUB_REPOSITORY,,}-updates"
+          image="ghcr.io/$ghcr_repo"
+          if [[ $publish == true ]]; then
+            candidate_tag="candidate-$tag"
+          else
+            candidate_tag="dryrun-${GITHUB_SHA:0:7}-$tag"
+          fi
+
+          {
+            echo "tag=$tag"
+            echo "version=$version"
+            echo "prerelease=$prerelease"
+            echo "publish=$publish"
+            echo "checkout_ref=$checkout_ref"
+            echo "ghcr_repo=$ghcr_repo"
+            echo "image=$image"
+            echo "candidate_tag=$candidate_tag"
+          } >>"$GITHUB_OUTPUT"
+          echo "Outpost Updates tag=$tag version=$version prerelease=$prerelease publish=$publish ref=$checkout_ref image=$image:$candidate_tag"
+
+  verify:
+    name: Test and smoke-check outpost-updates
+    needs: prepare
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.prepare.outputs.checkout_ref }}
+          persist-credentials: false
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+      - name: Vet and test outpost-updates packages
+        run: |
+          go vet ./internal/updates/... ./cmd/outpost-updates/...
+          go test -race -count=1 ./internal/updates/... ./cmd/outpost-updates/...
+      - name: Verify offline static cross-compilation
+        run: |
+          tmp_dir=$(mktemp -d)
+          trap 'rm -rf -- "$tmp_dir"' EXIT
+          for target in linux/amd64 linux/arm64; do
+            os=${target%/*}
+            arch=${target#*/}
+            GOPROXY=off GOTOOLCHAIN=local CGO_ENABLED=0 GOOS="$os" GOARCH="$arch" \
+              go build -mod=readonly -trimpath -buildvcs=false \
+              -o "$tmp_dir/outpost-updates-$os-$arch" ./cmd/outpost-updates
+          done
+      - name: Smoke-test scratch container image
+        run: |
+          image="outpost-updates:smoke-${GITHUB_RUN_ID:-local}"
+          vol="outpost-updates-smoke-${GITHUB_RUN_ID:-local}"
+          cid=""
+          tmp_dir=$(mktemp -d)
+          cleanup() {
+            if [[ -n $cid ]]; then
+              docker rm -f "$cid" >/dev/null 2>&1 || true
+            fi
+            docker volume rm -f "$vol" >/dev/null 2>&1 || true
+            docker image rm -f "$image" >/dev/null 2>&1 || true
+            rm -rf -- "$tmp_dir"
+          }
+          trap cleanup EXIT
+
+          docker build -f Dockerfile.updates -t "$image" .
+          img_user=$(docker image inspect --format '{{.Config.User}}' "$image")
+          if [[ $img_user != "10001:10001" ]]; then
+            echo "Expected non-root image user 10001:10001, got '$img_user'" >&2
+            exit 1
+          fi
+
+          wait_healthy() {
+            local url=$1 deadline=$((SECONDS + 60))
+            while ((SECONDS < deadline)); do
+              if curl -fsS --max-time 2 "$url/healthz" >/dev/null 2>&1; then
+                return 0
+              fi
+              if [[ $(docker inspect --format '{{.State.Running}}' "$cid") != true ]]; then
+                docker logs "$cid" >&2 || true
+                echo "Container exited before becoming healthy" >&2
+                return 1
+              fi
+              sleep 0.2
+            done
+            docker logs "$cid" >&2 || true
+            echo "Timed out waiting for /healthz on $url" >&2
+            return 1
+          }
+
+          docker volume create "$vol" >/dev/null
+          cid=$(docker run -d \
+            --publish 127.0.0.1::8080 \
+            --mount "type=volume,src=$vol,dst=/var/lib/outpost-updates" \
+            --mount "type=bind,src=$PWD/mobile/certs/test-certificate.pem,dst=/etc/outpost-updates/certificate.pem,readonly" \
+            -e OUTPOST_UPDATES_CERT_FILE=/etc/outpost-updates/certificate.pem \
+            -e OUTPOST_UPDATES_PUBLISH_TOKEN=smoke-test-token \
+            "$image")
+
+          host_port=$(docker port "$cid" 8080/tcp | head -n 1)
+          base_url="http://${host_port}"
+          wait_healthy "$base_url"
+
+          headers="$tmp_dir/manifest.headers"
+          body="$tmp_dir/manifest.body"
+          status=$(curl -sS --max-time 5 \
+            -H 'expo-protocol-version: 1' \
+            -H 'expo-platform: ios' \
+            -H 'expo-runtime-version: 1.0.0' \
+            -D "$headers" \
+            -o "$body" \
+            -w '%{http_code}' \
+            "$base_url/api/manifest")
+          if [[ $status != 204 ]]; then
+            echo "Expected HTTP 204 from /api/manifest, got $status" >&2
+            cat "$headers" "$body" >&2 || true
+            exit 1
+          fi
+          if [[ -s $body ]]; then
+            echo "Expected empty body on HTTP 204 from /api/manifest" >&2
+            exit 1
+          fi
+          if ! grep -qi '^expo-protocol-version:[[:space:]]*1[[:space:]]*$' <(tr -d '\r' <"$headers"); then
+            echo "Missing expo-protocol-version: 1 header on /api/manifest 204 response" >&2
+            cat "$headers" >&2
+            exit 1
+          fi
+          if grep -qi '^content-type:' <(tr -d '\r' <"$headers"); then
+            echo "Unexpected Content-Type header on /api/manifest 204 response" >&2
+            cat "$headers" >&2
+            exit 1
+          fi
+
+          # Verify non-root UID 10001 persists state durably across restarts on the mounted volume.
+          fp_body='{"fingerprint":"smoke-fp-1","buildNumber":30000001,"nativeGitSha":"0123456789abcdef0123456789abcdef01234567","uploadedAt":"2026-01-01T00:00:00Z","nativeSequence":1}'
+          put_status=$(curl -sS --max-time 5 \
+            -X PUT \
+            -H 'Authorization: Bearer smoke-test-token' \
+            -H 'Content-Type: application/json' \
+            -d "$fp_body" \
+            -o "$tmp_dir/put.body" \
+            -w '%{http_code}' \
+            "$base_url/api/fingerprints/ios")
+          if [[ $put_status != 200 ]]; then
+            echo "Expected HTTP 200 from PUT /api/fingerprints/ios, got $put_status" >&2
+            cat "$tmp_dir/put.body" >&2 || true
+            exit 1
+          fi
+
+          docker rm -f "$cid" >/dev/null
+          cid=$(docker run -d \
+            --publish 127.0.0.1::8080 \
+            --mount "type=volume,src=$vol,dst=/var/lib/outpost-updates" \
+            --mount "type=bind,src=$PWD/mobile/certs/test-certificate.pem,dst=/etc/outpost-updates/certificate.pem,readonly" \
+            -e OUTPOST_UPDATES_CERT_FILE=/etc/outpost-updates/certificate.pem \
+            -e OUTPOST_UPDATES_PUBLISH_TOKEN=smoke-test-token \
+            "$image")
+          host_port=$(docker port "$cid" 8080/tcp | head -n 1)
+          base_url="http://${host_port}"
+          wait_healthy "$base_url"
+
+          got_fp=$(curl -fsS --max-time 5 \
+            -H 'Authorization: Bearer smoke-test-token' \
+            "$base_url/api/fingerprints" | jq -r '.ios.fingerprint // empty')
+          if [[ $got_fp != "smoke-fp-1" ]]; then
+            echo "Expected persisted fingerprint 'smoke-fp-1' after restart, got '$got_fp'" >&2
+            exit 1
+          fi
+
+  image:
+    name: Build multi-arch Outpost Updates Docker image
+    needs: [prepare, verify]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      digest: ${{ steps.build.outputs.digest }}
+      ref: ${{ needs.prepare.outputs.image }}@${{ steps.build.outputs.digest }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.prepare.outputs.checkout_ref }}
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@v4
+      - uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Preflight GHCR package write permissions
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          GHCR_REPO: ${{ needs.prepare.outputs.ghcr_repo }}
+        run: |
+          tmp_dir=$(mktemp -d)
+          trap 'rm -rf -- "$tmp_dir"' EXIT
+          auth_header=$(printf '%s:%s' "$GITHUB_ACTOR" "$GITHUB_TOKEN" | base64 -w 0)
+          token_status=$(curl -sS -o "$tmp_dir/ghcr-token.out" -w '%{http_code}' \
+            -H "Authorization: Basic ${auth_header}" \
+            "https://ghcr.io/token?service=ghcr.io&scope=repository:${GHCR_REPO}:pull,push")
+          if [[ $token_status == 401 || $token_status == 403 ]]; then
+            echo "::error::GHCR rejected token exchange for ${GHCR_REPO} (HTTP ${token_status}). Grant ${GITHUB_REPOSITORY} Write access under Package settings -> Manage Actions access on ghcr.io/${GHCR_REPO}." >&2
+            cat "$tmp_dir/ghcr-token.out" >&2 || true
+            exit 1
+          fi
+          if [[ $token_status != 200 ]]; then
+            echo "::error::Failed to obtain a GHCR push token for ${GHCR_REPO} (HTTP ${token_status})." >&2
+            cat "$tmp_dir/ghcr-token.out" >&2 || true
+            exit 1
+          fi
+          bearer=$(jq -r '.token // empty' "$tmp_dir/ghcr-token.out")
+          if [[ -z $bearer ]]; then
+            echo "::error::Failed to parse GHCR push token for ${GHCR_REPO}." >&2
+            exit 1
+          fi
+          status=$(curl -sS -o "$tmp_dir/ghcr-preflight.out" -w '%{http_code}' \
+            -X POST \
+            -H "Authorization: Bearer ${bearer}" \
+            "https://ghcr.io/v2/${GHCR_REPO}/blobs/uploads/")
+          case "$status" in
+            202|201)
+              echo "GHCR push permission verified for ${GHCR_REPO} (HTTP ${status})."
+              ;;
+            401|403)
+              echo "::error::GHCR rejected push access for ${GHCR_REPO} (HTTP ${status}). Grant ${GITHUB_REPOSITORY} Write access under Package settings -> Manage Actions access on ghcr.io/${GHCR_REPO}." >&2
+              cat "$tmp_dir/ghcr-preflight.out" >&2 || true
+              exit 1
+              ;;
+            *)
+              echo "::warning::Unexpected GHCR preflight status HTTP ${status} for ${GHCR_REPO}; continuing to build." >&2
+              cat "$tmp_dir/ghcr-preflight.out" >&2 || true
+              ;;
+          esac
+      - name: Build and push multi-arch candidate image
+        id: build
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: Dockerfile.updates
+          platforms: linux/amd64,linux/arm64
+          push: true
+          provenance: false
+          tags: ${{ needs.prepare.outputs.image }}:${{ needs.prepare.outputs.candidate_tag }}
+          labels: |
+            org.opencontainers.image.title=Outpost Updates
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.version=${{ needs.prepare.outputs.version }}
+            org.opencontainers.image.licenses=Apache-2.0
+          annotations: |
+            index:org.opencontainers.image.version=${{ needs.prepare.outputs.version }}
+            index:org.opencontainers.image.revision=${{ github.sha }}
+          cache-from: type=gha,scope=updates-release
+          cache-to: type=gha,scope=updates-release,mode=max
+      - name: Verify pushed multi-arch manifest in GHCR
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          GHCR_REPO: ${{ needs.prepare.outputs.ghcr_repo }}
+          IMAGE_DIGEST: ${{ steps.build.outputs.digest }}
+        run: |
+          scripts/ghcr-manifest verify \
+            --repo "$GHCR_REPO" \
+            --ref "$IMAGE_DIGEST" \
+            --platforms linux/amd64,linux/arm64
+
+  promote:
+    name: Promote verified multi-arch Outpost Updates image
+    needs: [prepare, verify, image]
+    if: needs.prepare.outputs.publish == 'true'
+    runs-on: ubuntu-latest
+    concurrency:
+      group: updates-release-promote
+      cancel-in-progress: false
+      queue: max
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      digest: ${{ steps.promote.outputs.digest }}
+      move_latest: ${{ steps.promote.outputs.move_latest }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.prepare.outputs.checkout_ref }}
+          persist-credentials: false
+      - name: Promote verified multi-arch manifest to release tag
+        id: promote
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          GHCR_REPO: ${{ needs.prepare.outputs.ghcr_repo }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+          PRERELEASE: ${{ needs.prepare.outputs.prerelease }}
+          IMAGE_DIGEST: ${{ needs.image.outputs.digest }}
+        run: |
+          if [[ ! $TAG =~ ^updates-v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]] || [[ $TAG == updates-v0.0.0-dev.* ]]; then
+            echo "Refusing to promote invalid or development tag '$TAG'" >&2
+            exit 1
+          fi
+          if [[ ! $IMAGE_DIGEST =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            echo "Refusing to promote '$TAG' without a verified digest (got '$IMAGE_DIGEST')" >&2
+            exit 1
+          fi
+
+          existing=$(scripts/ghcr-manifest inspect \
+            --repo "$GHCR_REPO" \
+            --ref "$TAG" \
+            --json)
+          if [[ $(jq -r '.exists' <<<"$existing") == true ]]; then
+            existing_digest=$(jq -er '.digest' <<<"$existing")
+            if [[ $existing_digest != "$IMAGE_DIGEST" ]]; then
+              echo "Refusing to overwrite existing release tag ghcr.io/$GHCR_REPO:$TAG ($existing_digest != $IMAGE_DIGEST)" >&2
+              exit 1
+            fi
+          fi
+
+          scripts/ghcr-manifest promote \
+            --repo "$GHCR_REPO" \
+            --source "$IMAGE_DIGEST" \
+            --target "$TAG" \
+            --platforms linux/amd64,linux/arm64
+
+          tag_digest=$(scripts/ghcr-manifest inspect \
+            --repo "$GHCR_REPO" \
+            --ref "$TAG" \
+            --platforms linux/amd64,linux/arm64 \
+            --json | jq -er 'select(.exists == true) | .digest')
+          if [[ $tag_digest != "$IMAGE_DIGEST" ]]; then
+            echo "Promoted tag '$TAG' resolved to '$tag_digest', expected '$IMAGE_DIGEST'" >&2
+            exit 1
+          fi
+
+          move_latest=false
+          if [[ $PRERELEASE != true ]]; then
+            semver_lt() {
+              local a=$1 b=$2
+              local a_maj a_min a_pat b_maj b_min b_pat
+              IFS='.' read -r a_maj a_min a_pat <<<"$a"
+              IFS='.' read -r b_maj b_min b_pat <<<"$b"
+              if ((10#$a_maj != 10#$b_maj)); then
+                ((10#$a_maj < 10#$b_maj))
+              elif ((10#$a_min != 10#$b_min)); then
+                ((10#$a_min < 10#$b_min))
+              else
+                ((10#$a_pat < 10#$b_pat))
+              fi
+            }
+
+            move_latest=true
+            current_latest=$(scripts/ghcr-manifest inspect \
+              --repo "$GHCR_REPO" \
+              --ref latest \
+              --platforms linux/amd64,linux/arm64 \
+              --json)
+            if [[ $(jq -r '.exists' <<<"$current_latest") == true ]]; then
+              current_ver=$(jq -r '.annotations["org.opencontainers.image.version"] // empty' <<<"$current_latest")
+              current_ver=${current_ver#updates-v}
+              current_ver=${current_ver#v}
+              target_ver=${TAG#updates-v}
+              if [[ $current_ver =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] && [[ $target_ver =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] && semver_lt "$target_ver" "$current_ver"; then
+                echo "Keeping :latest on newer version updates-v$current_ver instead of downgrading to $TAG"
+                move_latest=false
+              fi
+            fi
+
+            if [[ $move_latest == true ]]; then
+              scripts/ghcr-manifest promote \
+                --repo "$GHCR_REPO" \
+                --source "$IMAGE_DIGEST" \
+                --target latest \
+                --platforms linux/amd64,linux/arm64
+
+              latest_digest=$(scripts/ghcr-manifest inspect \
+                --repo "$GHCR_REPO" \
+                --ref latest \
+                --platforms linux/amd64,linux/arm64 \
+                --json | jq -er 'select(.exists == true) | .digest')
+              if [[ $latest_digest != "$IMAGE_DIGEST" ]]; then
+                echo "Promoted :latest resolved to '$latest_digest', expected '$IMAGE_DIGEST'" >&2
+                exit 1
+              fi
+            fi
+          fi
+
+          {
+            echo "digest=$IMAGE_DIGEST"
+            echo "move_latest=$move_latest"
+          } >>"$GITHUB_OUTPUT"
+          echo "Verified ghcr.io/$GHCR_REPO:$TAG resolves to $IMAGE_DIGEST (linux/amd64,linux/arm64, move_latest=$move_latest)"
+
+  dispatch:
+    name: Notify private ops repository
+    needs: [prepare, verify, image, promote]
+    if: >-
+      ${{ !cancelled() &&
+        needs.prepare.outputs.publish == 'true' &&
+        needs.promote.result == 'success' &&
+        needs.promote.outputs.move_latest == 'true' &&
+        github.repository == 'tumbleweedlabs/outpost' &&
+        !github.event.repository.fork &&
+        vars.ENABLE_UPDATES_RELEASE_DEPLOY == 'true' }}
+    runs-on: ubuntu-latest
+    concurrency:
+      group: updates-release-dispatch
+      cancel-in-progress: false
+      queue: max
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Dispatch updates-release to tumbleweedlabs/outpost-ops
+        env:
+          IS_FORK: ${{ github.event.repository.fork == true }}
+          MOVE_LATEST: ${{ needs.promote.outputs.move_latest }}
+          ENABLE_UPDATES_RELEASE_DEPLOY: ${{ vars.ENABLE_UPDATES_RELEASE_DEPLOY }}
+          OPS_DISPATCH_TOKEN: ${{ secrets.OPS_DISPATCH_TOKEN }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+          IMAGE: ${{ needs.prepare.outputs.image }}
+          IMAGE_DIGEST: ${{ needs.promote.outputs.digest }}
+        run: |
+          if [[ $GITHUB_REPOSITORY != "tumbleweedlabs/outpost" || $IS_FORK == true ]]; then
+            echo "Skipping private ops dispatch on fork or non-canonical repository ($GITHUB_REPOSITORY, fork=$IS_FORK)"
+            exit 0
+          fi
+          if [[ $MOVE_LATEST != true ]]; then
+            echo "Release '$TAG' did not advance :latest (prerelease or older than current :latest); skipping private ops dispatch"
+            exit 0
+          fi
+          if [[ $ENABLE_UPDATES_RELEASE_DEPLOY != true ]]; then
+            echo "ENABLE_UPDATES_RELEASE_DEPLOY is not 'true'; skipping private ops dispatch"
+            exit 0
+          fi
+          if [[ -z $OPS_DISPATCH_TOKEN ]]; then
+            echo "::error::ENABLE_UPDATES_RELEASE_DEPLOY is 'true' but OPS_DISPATCH_TOKEN is not configured" >&2
+            exit 1
+          fi
+          if [[ ! $TAG =~ ^updates-v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]] || [[ $TAG == updates-v0.0.0-dev.* ]]; then
+            echo "Refusing to dispatch updates-release with invalid tag '$TAG'" >&2
+            exit 1
+          fi
+          if [[ $IMAGE != "ghcr.io/tumbleweedlabs/outpost-updates" ]]; then
+            echo "Refusing to dispatch updates-release with unexpected image '$IMAGE'" >&2
+            exit 1
+          fi
+          if [[ ! $IMAGE_DIGEST =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            echo "Refusing to dispatch updates-release for '$TAG' without a verified digest (got '$IMAGE_DIGEST')" >&2
+            exit 1
+          fi
+          jq -nc \
+            --arg tag "$TAG" \
+            --arg image "$IMAGE" \
+            --arg digest "$IMAGE_DIGEST" \
+            '{event_type: "updates-release", client_payload: {tag: $tag, image: $image, digest: $digest}}' | \
+            GH_TOKEN="$OPS_DISPATCH_TOKEN" gh api \
+              --method POST \
+              --header "Accept: application/vnd.github+json" \
+              --header "X-GitHub-Api-Version: 2022-11-28" \
+              repos/tumbleweedlabs/outpost-ops/dispatches \
+              --input -
+          echo "Dispatched updates-release for $TAG ($IMAGE@$IMAGE_DIGEST) to tumbleweedlabs/outpost-ops"

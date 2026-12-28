@@ -1,6 +1,6 @@
 import { newIdempotencyKey, type OutpostApiClient } from '@outpost/api-client';
 import { QueryClientContext } from '@tanstack/react-query';
-import React, { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 
 import {
   getDeviceTimeZone,
@@ -21,6 +21,7 @@ import {
 import type { PendingChangesEngine, WaitingMailReminderController } from '../../../queue';
 import type { CacheStore } from '../../../storage';
 import type { DurableMailStagingStore } from '../../../storage/durable-staging';
+import { useDirtyDraftGuard, type DirtyDraftStatus } from '../../../updates';
 import { DriveFilePickerSheet } from '../../drive/DriveFilePickerSheet';
 import type { DriveItem } from '../../drive/drive-logic';
 import {
@@ -191,6 +192,33 @@ function hasAnyDraftContent(draft: ComposerDraftState): boolean {
  * Minimize bar via `#1085` `useShellMinimizeBar`, and surfaces the bottom-center
  * Undo Send toast after online sends.
  */
+function hasSameDraftContent(a: ComposerDraftState, b: ComposerDraftState): boolean {
+  return (
+    a.localDraftId === b.localDraftId &&
+    a.accountId === b.accountId &&
+    a.identityId === b.identityId &&
+    a.subject === b.subject &&
+    a.plainText === b.plainText &&
+    a.bodyHtml === b.bodyHtml &&
+    a.bodyText === b.bodyText &&
+    a.quoteHtml === b.quoteHtml &&
+    a.signatureId === b.signatureId &&
+    a.signatureHtml === b.signatureHtml &&
+    a.to === b.to &&
+    a.cc === b.cc &&
+    a.bcc === b.bcc &&
+    a.attachments === b.attachments &&
+    a.inlineImages === b.inlineImages &&
+    a.calendarInvite === b.calendarInvite &&
+    a.followUp === b.followUp
+  );
+}
+
+interface PersistDraftResult {
+  readonly draft: ComposerDraftState;
+  readonly ok: boolean;
+}
+
 export function MailComposerHost({
   apiClient: providedApiClient,
   initialBootstrap,
@@ -286,6 +314,13 @@ export function MailComposerHost({
 
   const editorRef = useRef<ComposerEngineHandle | null>(null);
   const draftRef = useRef<ComposerDraftState>(draft);
+  const presentationRef = useRef<ComposerPresentationState>(presentation);
+  const saveStatusRef = useRef<ComposerSaveStatus>(saveStatus);
+  const inFlightSaveRef = useRef<{
+    readonly token: symbol;
+    readonly localDraftId: string;
+    readonly promise: Promise<PersistDraftResult>;
+  } | null>(null);
   const handleAttachFileRef = useRef<((picked: PickedLocalFile | null) => Promise<void>) | null>(
     null,
   );
@@ -293,9 +328,11 @@ export function MailComposerHost({
   const bootstrapLoadedRef = useRef<boolean>(Boolean(initialBootstrap));
   const bootstrapRef = useRef({ accounts, identities, signatures, preferences });
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     draftRef.current = draft;
-  }, [draft]);
+    presentationRef.current = presentation;
+    saveStatusRef.current = saveStatus;
+  }, [draft, presentation, saveStatus]);
 
   useEffect(() => {
     bootstrapRef.current = { accounts, identities, signatures, preferences };
@@ -434,6 +471,8 @@ export function MailComposerHost({
         setPendingSendConfirm(null);
         setDismissedChecks(new Set());
         setDismissedFollowUpSuggest(false);
+        inFlightSaveRef.current = null;
+        saveStatusRef.current = 'idle';
         setSaveStatus('idle');
 
         // 0. Local queued ("Waiting to send") draft — restore full durable payload and
@@ -766,56 +805,137 @@ export function MailComposerHost({
     };
   }, [draft.bodyHtml, draft.bodyText, draft.plainText, preferences.mail_send_checks_enabled, presentation, searchSuggestions]);
 
-  // 2-second online autosave
+  // 2-second online autosave + shared in-flight tracking for pre-reload flush
+  const persistDraftWithResult = useCallback(
+    async (
+      currentDraft: ComposerDraftState,
+      options?: { readonly force?: boolean },
+    ): Promise<PersistDraftResult> => {
+      if (!options?.force && !hasAnyDraftContent(currentDraft)) {
+        return { draft: currentDraft, ok: true };
+      }
+
+      if (isOffline || !apiClient) {
+        if (queueEngine && stagingStore) {
+          saveStatusRef.current = 'saving';
+          setSaveStatus('saving');
+          const saveToken = Symbol('mail-draft-offline-save');
+          const savePromise: Promise<PersistDraftResult> = (async () => {
+            try {
+              await queueOfflineDraftOrSend({
+                engine: queueEngine,
+                stagingStore,
+                draft: currentDraft,
+                send: false,
+              });
+              const hasNewerEdits =
+                draftRef.current.localDraftId === currentDraft.localDraftId &&
+                !hasSameDraftContent(draftRef.current, currentDraft);
+              if (draftRef.current.localDraftId === currentDraft.localDraftId) {
+                draftRef.current = { ...draftRef.current, dirty: hasNewerEdits };
+              }
+              setDraft((prev) =>
+                prev.localDraftId === currentDraft.localDraftId
+                  ? { ...prev, dirty: !hasSameDraftContent(prev, currentDraft) }
+                  : prev,
+              );
+              if (inFlightSaveRef.current?.token === saveToken) {
+                inFlightSaveRef.current = null;
+                saveStatusRef.current = 'offline_saved';
+                setSaveStatus('offline_saved');
+              }
+              return { draft: { ...currentDraft, dirty: hasNewerEdits }, ok: true };
+            } catch {
+              if (inFlightSaveRef.current?.token === saveToken) {
+                inFlightSaveRef.current = null;
+                saveStatusRef.current = 'error';
+                setSaveStatus('error');
+              }
+              return { draft: currentDraft, ok: false };
+            }
+          })();
+          inFlightSaveRef.current = {
+            token: saveToken,
+            localDraftId: currentDraft.localDraftId,
+            promise: savePromise,
+          };
+          return savePromise;
+        }
+        return { draft: { ...currentDraft, dirty: false }, ok: false };
+      }
+
+      saveStatusRef.current = 'saving';
+      setSaveStatus('saving');
+      const saveToken = Symbol('mail-draft-online-save');
+      const savePromise: Promise<PersistDraftResult> = (async () => {
+        try {
+          const saved = await saveDraftOnline({
+            apiClient,
+            draft: currentDraft,
+            idempotencyKey: createKeyRef.current,
+            queryClient,
+          });
+          const hasNewerEdits =
+            draftRef.current.localDraftId === currentDraft.localDraftId &&
+            !hasSameDraftContent(draftRef.current, currentDraft);
+          const updated: ComposerDraftState = {
+            ...currentDraft,
+            serverDraftId: saved.id,
+            etag: saved.etag,
+            dirty: hasNewerEdits,
+          };
+          if (draftRef.current.localDraftId === currentDraft.localDraftId) {
+            draftRef.current = {
+              ...draftRef.current,
+              serverDraftId: saved.id,
+              etag: saved.etag,
+              dirty: hasNewerEdits,
+            };
+          }
+          setDraft((prev) =>
+            prev.localDraftId === currentDraft.localDraftId
+              ? {
+                  ...prev,
+                  serverDraftId: saved.id,
+                  etag: saved.etag,
+                  dirty: !hasSameDraftContent(prev, currentDraft),
+                }
+              : prev,
+          );
+          if (inFlightSaveRef.current?.token === saveToken) {
+            inFlightSaveRef.current = null;
+            saveStatusRef.current = 'saved';
+            setSaveStatus('saved');
+          }
+          return { draft: updated, ok: true };
+        } catch {
+          if (inFlightSaveRef.current?.token === saveToken) {
+            inFlightSaveRef.current = null;
+            saveStatusRef.current = 'error';
+            setSaveStatus('error');
+          }
+          return { draft: currentDraft, ok: false };
+        }
+      })();
+      inFlightSaveRef.current = {
+        token: saveToken,
+        localDraftId: currentDraft.localDraftId,
+        promise: savePromise,
+      };
+      return savePromise;
+    },
+    [apiClient, isOffline, queryClient, queueEngine, stagingStore],
+  );
+
   const persistDraftNow = useCallback(
     async (
       currentDraft: ComposerDraftState,
       options?: { readonly force?: boolean },
     ): Promise<ComposerDraftState> => {
-      if (!options?.force && !hasAnyDraftContent(currentDraft)) {
-        return currentDraft;
-      }
-
-      if (isOffline || !apiClient) {
-        if (queueEngine && stagingStore) {
-          await queueOfflineDraftOrSend({
-            engine: queueEngine,
-            stagingStore,
-            draft: currentDraft,
-            send: false,
-          });
-          setSaveStatus('offline_saved');
-        }
-        return { ...currentDraft, dirty: false };
-      }
-
-      setSaveStatus('saving');
-      try {
-        const saved = await saveDraftOnline({
-          apiClient,
-          draft: currentDraft,
-          idempotencyKey: createKeyRef.current,
-          queryClient,
-        });
-        const updated: ComposerDraftState = {
-          ...currentDraft,
-          serverDraftId: saved.id,
-          etag: saved.etag,
-          dirty: false,
-        };
-        setDraft((prev) =>
-          prev.localDraftId === currentDraft.localDraftId
-            ? { ...prev, serverDraftId: saved.id, etag: saved.etag, dirty: false }
-            : prev,
-        );
-        setSaveStatus('saved');
-        return updated;
-      } catch {
-        setSaveStatus('error');
-        return currentDraft;
-      }
+      const result = await persistDraftWithResult(currentDraft, options);
+      return result.draft;
     },
-    [apiClient, isOffline, queryClient, queueEngine, stagingStore],
+    [persistDraftWithResult],
   );
 
   useEffect(() => {
@@ -1423,6 +1543,9 @@ export function MailComposerHost({
             send: true,
             deliverAt: deliverAt ? deliverAt.toISOString() : null,
           });
+          inFlightSaveRef.current = null;
+          presentationRef.current = 'closed';
+          saveStatusRef.current = 'idle';
           setPresentation('closed');
           setSaveStatus('idle');
           return;
@@ -1443,6 +1566,9 @@ export function MailComposerHost({
           queryClient,
         });
 
+        inFlightSaveRef.current = null;
+        presentationRef.current = 'closed';
+        saveStatusRef.current = 'idle';
         setPresentation('closed');
         setSaveStatus('idle');
 
@@ -1558,6 +1684,7 @@ export function MailComposerHost({
     if (current.dirty && hasAnyDraftContent(current)) {
       void persistDraftNow(current);
     }
+    presentationRef.current = 'closed';
     setPresentation('closed');
   }, [persistDraftNow]);
 
@@ -1573,6 +1700,9 @@ export function MailComposerHost({
     if (stagingStore) {
       void stagingStore.cleanupDraftStaging(current.localDraftId).catch(() => undefined);
     }
+    inFlightSaveRef.current = null;
+    presentationRef.current = 'closed';
+    saveStatusRef.current = 'idle';
     setPresentation('closed');
     setSaveStatus('idle');
     setDraft(makeEmptyDraft(accounts[0], identities[0]));
@@ -1594,6 +1724,120 @@ export function MailComposerHost({
   );
 
   useShellMinimizeBar(minimizeBarNode);
+
+  const mailDraftLabel = useCallback((current: ComposerDraftState): string => {
+    const subj = current.subject.trim();
+    return subj ? `Mail draft "${subj}"` : 'Mail draft';
+  }, []);
+
+  useDirtyDraftGuard({
+    host: 'mail_composer',
+    enabled:
+      presentation !== 'closed' || saveStatus === 'saving' || saveStatus === 'error',
+    getStatus: (): DirtyDraftStatus => {
+      const current = draftRef.current;
+      const label = mailDraftLabel(current);
+      if (saveStatusRef.current === 'error') {
+        return { label, dirty: true, reason: 'Could not save draft' };
+      }
+      if (saveStatusRef.current === 'saving' || inFlightSaveRef.current !== null) {
+        return { label, dirty: true, reason: 'Saving draft' };
+      }
+      if (presentationRef.current === 'closed') {
+        return { label, dirty: false };
+      }
+      if (current.attachments.some((att) => att.uploading)) {
+        return { label, dirty: true, reason: 'Attachment upload in progress' };
+      }
+      if (current.dirty && hasAnyDraftContent(current)) {
+        return {
+          label,
+          dirty: true,
+          reason:
+            presentationRef.current === 'minimized'
+              ? 'Minimized unsaved draft'
+              : 'Unsaved draft',
+        };
+      }
+      return { label, dirty: false };
+    },
+    flushBeforeReload: async (): Promise<DirtyDraftStatus> => {
+      // Wait for any already-running autosave or close-triggered save before deciding
+      // whether another save is needed (avoids concurrent duplicate PUTs/POSTs).
+      let inFlightResult: PersistDraftResult | null = null;
+      if (inFlightSaveRef.current) {
+        const activeSave = inFlightSaveRef.current;
+        try {
+          inFlightResult = await activeSave.promise;
+        } catch {
+          inFlightResult = { draft: draftRef.current, ok: false };
+        }
+      }
+
+      let current = draftRef.current;
+      const label = mailDraftLabel(current);
+
+      if (
+        presentationRef.current !== 'closed' &&
+        !current.plainText &&
+        editorRef.current?.flushHtml
+      ) {
+        try {
+          const flushedHtml = await editorRef.current.flushHtml();
+          if (typeof flushedHtml === 'string' && flushedHtml !== current.bodyHtml) {
+            current = { ...current, bodyHtml: flushedHtml, dirty: true };
+            draftRef.current = current;
+            setDraft((prev) =>
+              prev.localDraftId === current.localDraftId
+                ? { ...prev, bodyHtml: flushedHtml, dirty: true }
+                : prev,
+            );
+          }
+        } catch {
+          return { label, dirty: true, reason: 'Could not read draft body' };
+        }
+      }
+
+      if (
+        presentationRef.current !== 'closed' &&
+        current.attachments.some((att) => att.uploading)
+      ) {
+        return { label, dirty: true, reason: 'Attachment upload in progress' };
+      }
+
+      if (inFlightResult !== null && !inFlightResult.ok) {
+        return { label, dirty: true, reason: 'Could not save draft' };
+      }
+
+      if (
+        presentationRef.current === 'closed' &&
+        saveStatusRef.current !== 'error' &&
+        saveStatusRef.current !== 'saving'
+      ) {
+        return { label, dirty: false };
+      }
+
+      const needsSave =
+        (current.dirty && hasAnyDraftContent(current)) ||
+        saveStatusRef.current === 'error' ||
+        saveStatusRef.current === 'saving';
+      if (!needsSave) {
+        return { label, dirty: false };
+      }
+      if ((isOffline || !apiClient) && (!queueEngine || !stagingStore)) {
+        return { label, dirty: true, reason: 'Could not save draft offline' };
+      }
+      try {
+        const result = await persistDraftWithResult(current);
+        if (!result.ok || result.draft.dirty) {
+          return { label, dirty: true, reason: 'Could not save draft' };
+        }
+        return { label, dirty: false };
+      } catch {
+        return { label, dirty: true, reason: 'Could not save draft' };
+      }
+    },
+  });
 
   return (
     <>

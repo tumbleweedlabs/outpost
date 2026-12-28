@@ -291,6 +291,8 @@ jobs:
           CANDIDATE_TAG: ${{ needs.prepare.outputs.candidate_tag }}
           AMD64_DIGEST: ${{ needs.image-amd64.outputs.digest }}
           ARM64_DIGEST: ${{ needs.image-arm64.outputs.digest }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+          REVISION: ${{ github.sha }}
         run: |
           for d in "$AMD64_DIGEST" "$ARM64_DIGEST"; do
             if [[ ! $d =~ ^sha256:[0-9a-f]{64}$ ]]; then
@@ -305,6 +307,8 @@ jobs:
           meta="$RUNNER_TEMP/image-index-metadata.json"
           docker buildx imagetools create \
             --tag "${IMAGE}:${CANDIDATE_TAG}" \
+            --annotation "index:org.opencontainers.image.version=${VERSION}" \
+            --annotation "index:org.opencontainers.image.revision=${REVISION}" \
             --metadata-file "$meta" \
             "${IMAGE}@${AMD64_DIGEST}" \
             "${IMAGE}@${ARM64_DIGEST}"
@@ -619,18 +623,6 @@ jobs:
         with:
           name: release-artifacts
           path: ${{ runner.temp }}/release
-      - name: Check that the release is not already published
-        env:
-          GH_TOKEN: ${{ github.token }}
-          TAG: ${{ needs.prepare.outputs.tag }}
-        run: |
-          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            is_draft=$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft)
-            if [[ $is_draft != true ]]; then
-              echo "Release '$TAG' is already published; refusing to promote or overwrite it" >&2
-              exit 1
-            fi
-          fi
       - name: Verify downloaded release artifacts
         env:
           TAG: ${{ needs.prepare.outputs.tag }}
@@ -645,17 +637,6 @@ jobs:
             test -s "$file"
           done
           sha256sum --check --strict SHA256SUMS
-      - name: Promote verified multi-arch manifest to release tag
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
-          TAG: ${{ needs.prepare.outputs.tag }}
-          IMAGE_DIGEST: ${{ needs.image.outputs.digest }}
-        run: |
-          scripts/ghcr-manifest promote \
-            --repo "$GITHUB_REPOSITORY" \
-            --source "$IMAGE_DIGEST" \
-            --target "$TAG" \
-            --platforms linux/amd64,linux/arm64
       - name: Create or update draft GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -697,8 +678,9 @@ jobs:
             "$RUNNER_TEMP/release/SHA256SUMS"
           )
 
-          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            is_draft=$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft)
+          err_file=$(mktemp)
+          trap 'rm -f -- "$err_file"' EXIT
+          if is_draft=$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft 2>"$err_file"); then
             if [[ $is_draft != true ]]; then
               echo "Release '$TAG' is already published; refusing to overwrite its assets" >&2
               exit 1
@@ -706,6 +688,11 @@ jobs:
             gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" --clobber "${assets[@]}"
             gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --notes-file "$notes"
           else
+            err_msg=$(cat "$err_file")
+            if [[ $err_msg != *"release not found"* ]]; then
+              echo "Failed to verify GitHub Release state for '$TAG': $err_msg" >&2
+              exit 1
+            fi
             extra=()
             if [[ $PRERELEASE == true ]]; then
               extra+=(--prerelease)
@@ -718,4 +705,56 @@ jobs:
               ${extra[@]+"${extra[@]}"} \
               --notes-file "$notes" \
               "${assets[@]}"
+          fi
+      - name: Check that the release is still a draft
+        id: release_state
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+        run: |
+          err_file=$(mktemp)
+          trap 'rm -f -- "$err_file"' EXIT
+          if ! is_draft=$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft 2>"$err_file"); then
+            err_msg=$(cat "$err_file")
+            echo "Failed to verify draft GitHub Release state for '$TAG': $err_msg" >&2
+            exit 1
+          fi
+          if [[ $is_draft != true ]]; then
+            echo "Release '$TAG' is already published; refusing to promote or overwrite it" >&2
+            exit 1
+          fi
+          echo "replace_draft=true" >>"$GITHUB_OUTPUT"
+      - name: Promote verified multi-arch manifest to release tag
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+          IMAGE_DIGEST: ${{ needs.image.outputs.digest }}
+          REPLACE_DRAFT: ${{ steps.release_state.outputs.replace_draft }}
+        run: |
+          promote_args=(
+            --repo "$GITHUB_REPOSITORY"
+            --source "$IMAGE_DIGEST"
+            --target "$TAG"
+            --platforms "linux/amd64,linux/arm64"
+          )
+          if [[ $REPLACE_DRAFT == true ]]; then
+            promote_args+=(--allow-draft-replace)
+          fi
+          scripts/ghcr-manifest promote "${promote_args[@]}"
+      - name: Confirm release remained a draft after promote
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+          IMAGE_DIGEST: ${{ needs.image.outputs.digest }}
+        run: |
+          err_file=$(mktemp)
+          trap 'rm -f -- "$err_file"' EXIT
+          if ! is_draft=$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft 2>"$err_file"); then
+            err_msg=$(cat "$err_file")
+            echo "Failed to confirm draft state for '$TAG' after promoting $IMAGE_DIGEST: $err_msg" >&2
+            exit 1
+          fi
+          if [[ $is_draft != true ]]; then
+            echo "Release '$TAG' was published concurrently while promoting $IMAGE_DIGEST; inspect GHCR tag and release notes immediately" >&2
+            exit 1
           fi

@@ -1,0 +1,40 @@
+{
+  "schemaVersion": 1,
+  "expoSdkVersion": "58",
+  "expoUpdatesPackageVersion": "58.0.25",
+  "codeSigningCertificatesPackageVersion": "0.0.7",
+  "sourceNotes": [
+    "Generated with @expo/code-signing-certificates (signBufferRSASHA256AndVerify) against an ephemeral RSA-2048 keypair; only the public X.509 certificate is committed.",
+    "Protocol headers mirror expo-updates SDK 58 iOS (CodeSigningConfiguration.swift, SignatureHeaderInfo.swift, FileDownloader.swift) and Android (CodeSigningConfiguration.kt, SignatureHeaderInfo.kt)."
+  ],
+  "certificatePem": "-----BEGIN CERTIFICATE-----\r\nMIIDRzCCAi+gAwIBAgIJDC4v6fkRLbUuMA0GCSqGSIb3DQEBCwUAME0xSzBJBgNV\r\nBAMTQk91dHBvc3QgRXhwbyBTREsgNTggR29sZGVuIFZlcmlmaWNhdGlvbiBGaXh0\r\ndXJlIChQdWJsaWMgQ2VydCBPbmx5KTAeFw0yNjAxMDEwMDAwMDBaFw0zNjAxMDEw\r\nMDAwMDBaME0xSzBJBgNVBAMTQk91dHBvc3QgRXhwbyBTREsgNTggR29sZGVuIFZl\r\ncmlmaWNhdGlvbiBGaXh0dXJlIChQdWJsaWMgQ2VydCBPbmx5KTCCASIwDQYJKoZI\r\nhvcNAQEBBQADggEPADCCAQoCggEBAKh5a1uLN+CJBPR+gn+zflzCZoS8mwPLQVVr\r\nS250S9H241jaoKViKPDefWRxKQfS2wyRG8C1mMc1lq7bhX4AP1ZDwWh8uPqkkjnX\r\nOyZftAx8/w86DxDRYt7NxvOFJDLDzjSnkYGlLZA8T9nj8s6Zxxgy/diY3dgcIhCj\r\nq3VMdMbZn2mF4AN8vb1uBKFPt7GQ5a+E/UVq6/SIbg9UUyR8382U/FDUTu/Y/gow\r\ns2Tz1F3fsmEcUcHzAN1cKWOj/pJQ7yGDMsK/Sji5xO1dMpV/XO+wnzMr90HGNvJY\r\nHR0rjSy5IB0hior/KfcsE15z3kbHrMUjeJkx922uLSXW8COSFzcCAwEAAaMqMCgw\r\nDgYDVR0PAQH/BAQDAgeAMBYGA1UdJQEB/wQMMAoGCCsGAQUFBwMDMA0GCSqGSIb3\r\nDQEBCwUAA4IBAQATJHRkkaeshSGprWptFLPnGj3gxnglnfI6vkaQyEkMm452j9wB\r\nSp/6vvAFsTC/VtX9lOX/IFIoht+waaknI6OBe40qYgB4gbIeid3k+P4u2Ez9vyPZ\r\ni7/CPHdwySof94+Xrq32c9FmdHWzdD0w8NAVPMGqupVeSXi02bB8/eys0OWdQFp4\r\njgRLUly5CGXKG+kzXlcN1hvKtw48KlJ4NdAini8xudhOGDVXs4wg2Ar/0lm4ROMo\r\nOi+PWhddYlHlhtnLMjw6SSD4L+OgPZ6Xzp4Jp07qjByad24EaKCoAjufATtZ54z2\r\njKgDUULLS44oGa5ai9w2k10Qmv3G7FYshUk6\r\n-----END CERTIFICATE-----\r\n",
+  "keyId": "main",
+  "alg": "rsa-v1_5-sha256",
+  "expectSignatureHeader": "sig, keyid=\"main\", alg=\"rsa-v1_5-sha256\"",
+  "manifestJson": "{\"id\":\"a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d\",\"createdAt\":\"2026-03-01T12:00:00.000Z\",\"runtimeVersion\":\"fp-sdk58-golden-v1\",\"launchAsset\":{\"hash\":\"rIRoLdi_19onspk4a4u6F27bA8EHT5-5tXc_ICaCMV8\",\"key\":\"daa3b4013dd512ae72a642ae8714e166\",\"contentType\":\"application/javascript\",\"fileExtension\":\".bundle\",\"url\":\"https://updates.outpost.tumbleweedlabs.com/api/assets/ac84682dd8bfd7da27b299386b8bba176edb03c1074f9fb9b5773f202682315f\"},\"assets\":[{\"hash\":\"TEtqO-ExSrhhOL70MU3eAi5gCWDYaJosj4YxgC0g2rY\",\"key\":\"e9dd2797018cad79186e03e8c5aec8dc\",\"contentType\":\"image/png\",\"fileExtension\":\".png\",\"url\":\"https://updates.outpost.tumbleweedlabs.com/api/assets/4c4b6a3be1314ab86138bef4314dde022e600960d8689a2c8f8631802d20dab6\"}],\"metadata\":{},\"extra\":{\"expoClient\":{\"name\":\"Outpost\",\"slug\":\"outpost\",\"version\":\"0.1.0\",\"extra\":{\"outpostBuild\":{\"channel\":\"dogfood\",\"dogfoodOtaEnabled\":true,\"gitSha\":\"0123456789abcdef0123456789abcdef01234567\",\"platform\":\"ios\",\"publishSequence\":1}}}}}",
+  "signatureBase64": "Nr5pFmSrY9rIW/sjgHXfP1Eo6Kq2Ai2DBhoIm4FQcDu+wsCDUk+/zBP6fQ6r4W2upb0sFk9mlbXeMGNodRLyHRE8F8tNRAIk8YO2hxqyh2hetXsgPF7/9N3QYnrhZPZEyemmp9sDnr3601nvVzdKX6xid59l9YdwVreiHPCyVzS7ZUBGyzbABTxnG1vv9nJHaHInSoArIH1rfMLrwWll51JxHPvpxch4Xs62425JpT5YR4FeTSPe7b+xfW8jpf/v1Z4vrFiJ9OQfl3j4VS9CkA3HqLQPmgGk8zJrw9H0UiQs+eZet7Uu+gT9drZQqOacK2uykwbCz0Gy/MZhp0K0sQ==",
+  "expoSignatureHeader": "sig=\"Nr5pFmSrY9rIW/sjgHXfP1Eo6Kq2Ai2DBhoIm4FQcDu+wsCDUk+/zBP6fQ6r4W2upb0sFk9mlbXeMGNodRLyHRE8F8tNRAIk8YO2hxqyh2hetXsgPF7/9N3QYnrhZPZEyemmp9sDnr3601nvVzdKX6xid59l9YdwVreiHPCyVzS7ZUBGyzbABTxnG1vv9nJHaHInSoArIH1rfMLrwWll51JxHPvpxch4Xs62425JpT5YR4FeTSPe7b+xfW8jpf/v1Z4vrFiJ9OQfl3j4VS9CkA3HqLQPmgGk8zJrw9H0UiQs+eZet7Uu+gT9drZQqOacK2uykwbCz0Gy/MZhp0K0sQ==\", keyid=\"main\", alg=\"rsa-v1_5-sha256\"",
+  "expectedManifestResponseHeaders": {
+    "expoProtocolVersion": "1",
+    "expoSfvVersion": "0",
+    "cacheControl": "private, max-age=0",
+    "contentTypePrefix": "multipart/mixed",
+    "partContentDisposition": "form-data; name=\"manifest\"",
+    "partContentType": "application/json"
+  },
+  "expectedNoUpdateResponse": {
+    "status": 204,
+    "expoProtocolVersion": "1",
+    "forbidContentTypeHeader": true,
+    "emptyBody": true
+  },
+  "malformedSfvSignatures": [
+    "sig=:Nr5pFmSrY9rIW/sjgHXfP1Eo6Kq2Ai2DBhoIm4FQcDu+wsCDUk+/zBP6fQ6r4W2upb0sFk9mlbXeMGNodRLyHRE8F8tNRAIk8YO2hxqyh2hetXsgPF7/9N3QYnrhZPZEyemmp9sDnr3601nvVzdKX6xid59l9YdwVreiHPCyVzS7ZUBGyzbABTxnG1vv9nJHaHInSoArIH1rfMLrwWll51JxHPvpxch4Xs62425JpT5YR4FeTSPe7b+xfW8jpf/v1Z4vrFiJ9OQfl3j4VS9CkA3HqLQPmgGk8zJrw9H0UiQs+eZet7Uu+gT9drZQqOacK2uykwbCz0Gy/MZhp0K0sQ==:, keyid=\"main\", alg=\"rsa-v1_5-sha256\"",
+    "sig=Nr5pFmSrY9rIW/sjgHXfP1Eo6Kq2Ai2DBhoIm4FQcDu+wsCDUk+/zBP6fQ6r4W2upb0sFk9mlbXeMGNodRLyHRE8F8tNRAIk8YO2hxqyh2hetXsgPF7/9N3QYnrhZPZEyemmp9sDnr3601nvVzdKX6xid59l9YdwVreiHPCyVzS7ZUBGyzbABTxnG1vv9nJHaHInSoArIH1rfMLrwWll51JxHPvpxch4Xs62425JpT5YR4FeTSPe7b+xfW8jpf/v1Z4vrFiJ9OQfl3j4VS9CkA3HqLQPmgGk8zJrw9H0UiQs+eZet7Uu+gT9drZQqOacK2uykwbCz0Gy/MZhp0K0sQ==, keyid=\"main\", alg=\"rsa-v1_5-sha256\"",
+    "keyid=\"main\", alg=\"rsa-v1_5-sha256\"",
+    "sig=\"Nr5pFmSrY9rIW/sjgHXfP1Eo6Kq2Ai2DBhoIm4FQcDu+wsCDUk+/zBP6fQ6r4W2upb0sFk9mlbXeMGNodRLyHRE8F8tNRAIk8YO2hxqyh2hetXsgPF7/9N3QYnrhZPZEyemmp9sDnr3601nvVzdKX6xid59l9YdwVreiHPCyVzS7ZUBGyzbABTxnG1vv9nJHaHInSoArIH1rfMLrwWll51JxHPvpxch4Xs62425JpT5YR4FeTSPe7b+xfW8jpf/v1Z4vrFiJ9OQfl3j4VS9CkA3HqLQPmgGk8zJrw9H0UiQs+eZet7Uu+gT9drZQqOacK2uykwbCz0Gy/MZhp0K0sQ==\", keyid=\"other\", alg=\"rsa-v1_5-sha256\"",
+    "sig=\"Nr5pFmSrY9rIW/sjgHXfP1Eo6Kq2Ai2DBhoIm4FQcDu+wsCDUk+/zBP6fQ6r4W2upb0sFk9mlbXeMGNodRLyHRE8F8tNRAIk8YO2hxqyh2hetXsgPF7/9N3QYnrhZPZEyemmp9sDnr3601nvVzdKX6xid59l9YdwVreiHPCyVzS7ZUBGyzbABTxnG1vv9nJHaHInSoArIH1rfMLrwWll51JxHPvpxch4Xs62425JpT5YR4FeTSPe7b+xfW8jpf/v1Z4vrFiJ9OQfl3j4VS9CkA3HqLQPmgGk8zJrw9H0UiQs+eZet7Uu+gT9drZQqOacK2uykwbCz0Gy/MZhp0K0sQ==\", keyid=\"main\", alg=\"rsa-pss-sha256\"",
+    "sig=\"Nr5pFmSrY9rIW/sjgHXfP1Eo6Kq2Ai2DBhoIm4FQcDu+wsCDUk+/zBP6fQ6r4W2upb0sFk9mlbXeMGNodRLyHRE8F8tNRAIk8YO2hxqyh2hetXsgPF7/9N3QYnrhZPZEyemmp9sDnr3601nvVzdKX6xid59l9YdwVreiHPCyVzS7ZUBGyzbABTxnG1vv9nJHaHInSoArIH1rfMLrwWll51JxHPvpxch4Xs62425JpT5YR4FeTSPe7b+xfW8jpf/v1Z4vrFiJ9OQfl3j4VS9CkA3HqLQPmgGk8zJrw9H0UiQs+eZet7Uu+gT9drZQqOacK2uykwbCz0Gy/MZhp0K0sQ==\", keyid=\"main\", alg=\"rsa-v1_5-sha256\", extra=\"1\"",
+    "sig=\"Nr5pFmSrY9rIW/sjgHXfP1Eo6Kq2Ai2DBhoIm4FQcDu+wsCDUk+/zBP6fQ6r4W2upb0sFk9mlbXeMGNodRLyHRE8F8tNRAIk8YO2hxqyh2hetXsgPF7/9N3QYnrhZPZEyemmp9sDnr3601nvVzdKX6xid59l9YdwVreiHPCyVzS7ZUBGyzbABTxnG1vv9nJHaHInSoArIH1rfMLrwWll51JxHPvpxch4Xs62425JpT5YR4FeTSPe7b+xfW8jpf/v1Z4vrFiJ9OQfl3j4VS9CkA3HqLQPmgGk8zJrw9H0UiQs+eZet7Uu+gT9drZQqOacK2uykwbCz0Gy/MZhp0K0sQ==\", sig=\"Nr5pFmSrY9rIW/sjgHXfP1Eo6Kq2Ai2DBhoIm4FQcDu+wsCDUk+/zBP6fQ6r4W2upb0sFk9mlbXeMGNodRLyHRE8F8tNRAIk8YO2hxqyh2hetXsgPF7/9N3QYnrhZPZEyemmp9sDnr3601nvVzdKX6xid59l9YdwVreiHPCyVzS7ZUBGyzbABTxnG1vv9nJHaHInSoArIH1rfMLrwWll51JxHPvpxch4Xs62425JpT5YR4FeTSPe7b+xfW8jpf/v1Z4vrFiJ9OQfl3j4VS9CkA3HqLQPmgGk8zJrw9H0UiQs+eZet7Uu+gT9drZQqOacK2uykwbCz0Gy/MZhp0K0sQ==\", keyid=\"main\", alg=\"rsa-v1_5-sha256\""
+  ]
+}
