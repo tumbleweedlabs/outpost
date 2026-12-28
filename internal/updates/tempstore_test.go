@@ -34,11 +34,13 @@ type tempStore struct {
 	dir string
 	now func() time.Time
 
-	mu     sync.RWMutex
-	active map[runtimeKey]updates.StoredUpdate
-	maxSeq map[updates.Platform]int64
-	assets map[string]tempAssetMeta
-	idemp  map[string]idempEntry
+	mu           sync.RWMutex
+	active       map[runtimeKey]updates.StoredUpdate
+	maxSeq       map[updates.Platform]int64
+	assets       map[string]tempAssetMeta
+	idemp        map[string]idempEntry
+	fingerprints map[updates.Platform]updates.FingerprintRecord
+	delivery     map[updates.Platform]updates.DeliveryState
 }
 
 func newTempStore(dir string) (*tempStore, error) {
@@ -50,12 +52,14 @@ func newTempStore(dir string) (*tempStore, error) {
 		return nil, fmt.Errorf("create temp store dir: %w", err)
 	}
 	return &tempStore{
-		dir:    dir,
-		now:    func() time.Time { return time.Now().UTC() },
-		active: make(map[runtimeKey]updates.StoredUpdate),
-		maxSeq: make(map[updates.Platform]int64),
-		assets: make(map[string]tempAssetMeta),
-		idemp:  make(map[string]idempEntry),
+		dir:          dir,
+		now:          func() time.Time { return time.Now().UTC() },
+		active:       make(map[runtimeKey]updates.StoredUpdate),
+		maxSeq:       make(map[updates.Platform]int64),
+		assets:       make(map[string]tempAssetMeta),
+		idemp:        make(map[string]idempEntry),
+		fingerprints: make(map[updates.Platform]updates.FingerprintRecord),
+		delivery:     make(map[updates.Platform]updates.DeliveryState),
 	}, nil
 }
 
@@ -158,6 +162,109 @@ func (s *tempStore) PublishUpdate(_ context.Context, req updates.PublishRequest)
 	cp := stored
 	cp.ManifestBytes = append([]byte(nil), stored.ManifestBytes...)
 	return &updates.PublishResult{Update: cp}, nil
+}
+
+func (s *tempStore) GetFingerprints(_ context.Context) (map[updates.Platform]updates.FingerprintRecord, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	out := make(map[updates.Platform]updates.FingerprintRecord, len(s.fingerprints))
+	for k, v := range s.fingerprints {
+		out[k] = v
+	}
+	return out, nil
+}
+
+func (s *tempStore) GetFingerprint(_ context.Context, platform updates.Platform) (*updates.FingerprintRecord, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	rec, ok := s.fingerprints[platform]
+	if !ok {
+		return nil, updates.ErrNotFound
+	}
+	return &rec, nil
+}
+
+func (s *tempStore) PutFingerprint(_ context.Context, req updates.PutFingerprintRequest) (*updates.PutFingerprintResult, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if req.NativeSequence <= s.maxSeq[req.Platform] {
+		return nil, updates.ErrStaleSequence
+	}
+	if prev, ok := s.fingerprints[req.Platform]; ok && req.BuildNumber < prev.BuildNumber {
+		return nil, updates.ErrRegressingBuildNumber
+	}
+	now := s.now()
+	uploadedAt := now
+	if req.UploadedAt != nil {
+		uploadedAt = req.UploadedAt.UTC()
+	}
+	fp := updates.FingerprintRecord{
+		Platform:       req.Platform,
+		Fingerprint:    req.Fingerprint,
+		BuildNumber:    req.BuildNumber,
+		NativeGitSHA:   req.NativeGitSHA,
+		UploadedAt:     uploadedAt,
+		NativeSequence: req.NativeSequence,
+	}
+	ds := updates.DeliveryState{
+		Platform:            req.Platform,
+		LastDeliveredGitSHA: req.NativeGitSHA,
+		LastDeliveredKind:   updates.DeliveryKindNative,
+		DeliverySequence:    req.NativeSequence,
+		RuntimeVersion:      req.Fingerprint,
+		BuildNumber:         req.BuildNumber,
+		UpdatedAt:           now,
+	}
+	s.fingerprints[req.Platform] = fp
+	s.delivery[req.Platform] = ds
+	s.maxSeq[req.Platform] = req.NativeSequence
+	return &updates.PutFingerprintResult{Fingerprint: fp, DeliveryState: ds}, nil
+}
+
+func (s *tempStore) GetDeliveryStates(_ context.Context) (map[updates.Platform]updates.DeliveryState, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	out := make(map[updates.Platform]updates.DeliveryState, len(s.delivery))
+	for k, v := range s.delivery {
+		out[k] = v
+	}
+	return out, nil
+}
+
+func (s *tempStore) GetDeliveryState(_ context.Context, platform updates.Platform) (*updates.DeliveryState, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	rec, ok := s.delivery[platform]
+	if !ok {
+		return nil, updates.ErrNotFound
+	}
+	return &rec, nil
+}
+
+func (s *tempStore) PutDeliveryState(_ context.Context, req updates.PutDeliveryStateRequest) (*updates.PutDeliveryStateResult, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if req.DeliverySequence <= s.maxSeq[req.Platform] {
+		return nil, updates.ErrStaleSequence
+	}
+	now := s.now()
+	updatedAt := now
+	if req.UpdatedAt != nil {
+		updatedAt = req.UpdatedAt.UTC()
+	}
+	ds := updates.DeliveryState{
+		Platform:            req.Platform,
+		LastDeliveredGitSHA: req.LastDeliveredGitSHA,
+		LastDeliveredKind:   req.LastDeliveredKind,
+		DeliverySequence:    req.DeliverySequence,
+		RuntimeVersion:      req.RuntimeVersion,
+		UpdateID:            req.UpdateID,
+		BuildNumber:         req.BuildNumber,
+		UpdatedAt:           updatedAt,
+	}
+	s.delivery[req.Platform] = ds
+	s.maxSeq[req.Platform] = req.DeliverySequence
+	return &updates.PutDeliveryStateResult{DeliveryState: ds}, nil
 }
 
 func moveOrCopyAsset(dstPath string, a updates.PublishAsset) error {

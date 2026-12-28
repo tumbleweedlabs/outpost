@@ -40,14 +40,34 @@
 //     SHA-256 hex digest and unpadded Base64URL hash are verified against
 //     both the part name and the signed manifest.
 //     Optional Idempotency-Key header (1-128 chars of [A-Za-z0-9._:-]) is
-//     validated and forwarded to the Store seam.
+//     validated and forwarded to the Store seam. Atomically commits manifest,
+//     staged assets, and delivery-state/{platform} (lastDeliveredKind: "ota").
+//   - GET /api/fingerprints, GET /api/fingerprints/{platform},
+//     PUT /api/fingerprints/{platform}: Bearer-authenticated native binary
+//     fingerprint state per platform ({fingerprint, buildNumber, nativeGitSha,
+//     uploadedAt, nativeSequence}). PUT supports Idempotency-Key, enforces
+//     strictly monotonic per-platform sequences and non-regressing build
+//     numbers, and atomically updates delivery-state/{platform}
+//     (lastDeliveredKind: "native").
+//   - GET /api/delivery-state, GET /api/delivery-state/{platform},
+//     PUT /api/delivery-state/{platform}: Bearer-authenticated per-platform
+//     delivery cursor ({lastDeliveredGitSha, lastDeliveredKind,
+//     deliverySequence, runtimeVersion, updateId, buildNumber, updatedAt}).
+//     PUT supports Idempotency-Key and enforces strictly monotonic sequences.
 //
-// # Persistence & Deployment Notes
+// # Persistence, Retention & Deployment Notes
+//
+// FileStore implements Store with single-file atomic state commits (temp file
+// + fsync + rename + directory fsync), fsynced content-addressed assets,
+// persisted Idempotency-Key deduplication, and bounded 5x3 retention (latest
+// 5 updates per active native runtime across the last 3 native runtimes per
+// platform) with a 30-day minimum unreferenced-asset grace window and
+// in-flight publish asset pinning so concurrent GC never deletes active blobs.
 //
 // ServerConfig.TempDir is required and should reside on the same filesystem as
-// the durable Store (for example, <dataDir>/staging) so scratch containers do
-// not rely on /tmp and durable stores can atomically rename PublishAsset.StagedPath
-// out of the per-request staging directory during Store.PublishUpdate.
+// the durable Store (for example, FileStore.StagingDir() at <dataDir>/staging)
+// so scratch containers do not rely on /tmp and FileStore can atomically rename
+// PublishAsset.StagedPath into permanent storage during Store.PublishUpdate.
 //
 // Command entrypoints hosting Server should configure explicit http.Server
 // timeouts (ReadHeaderTimeout, ReadTimeout, IdleTimeout).
