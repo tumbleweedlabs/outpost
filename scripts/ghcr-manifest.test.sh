@@ -302,12 +302,301 @@ PY
     assert_contains "$out" "failed to obtain GHCR pull token"
 }
 
+assert_not_contains() {
+    [[ $1 != *"$2"* ]] || fail "expected output not to contain '$2'; got: $1"
+}
+
+extract_job_block() {
+    local wf=$1 job=$2
+    awk -v job="$job" '
+        $0 ~ "^  " job ":[[:space:]]*$" { in_job=1; print; next }
+        in_job && /^  [A-Za-z0-9_-]+:[[:space:]]*$/ { exit }
+        in_job { print }
+    ' "$wf"
+}
+
+test_release_workflow_splits_native_multi_arch_docker_builds_and_merges_into_image() {
+    local wf="$root/.github/workflows/release.yml"
+    [[ -f $wf ]] || fail "missing $wf"
+
+    local body amd64_job arm64_job image_job packaging_job packaging_passed_job release_job
+    body=$(cat "$wf")
+    amd64_job=$(extract_job_block "$wf" "image-amd64")
+    arm64_job=$(extract_job_block "$wf" "image-arm64")
+    image_job=$(extract_job_block "$wf" "image")
+    packaging_job=$(extract_job_block "$wf" "packaging")
+    packaging_passed_job=$(extract_job_block "$wf" "packaging-passed")
+    release_job=$(extract_job_block "$wf" "release")
+
+    # QEMU emulation must not be used for release Docker builds.
+    assert_not_contains "$body" "docker/setup-qemu-action"
+
+    # Parallel native linux/amd64 build job (Linux x64).
+    [[ -n $amd64_job ]] || fail "release.yml must define an image-amd64 job"
+    assert_contains "$amd64_job" "needs: prepare"
+    assert_not_contains "$amd64_job" "image-arm64"
+    assert_contains "$amd64_job" "runs-on: ubuntu-24.04"
+    assert_not_contains "$amd64_job" "runs-on: ubuntu-24.04-arm"
+    assert_contains "$amd64_job" "platforms: linux/amd64"
+    assert_not_contains "$amd64_job" "linux/arm64"
+    assert_contains "$amd64_job" "provenance: false"
+    assert_contains "$amd64_job" "push-by-digest=true"
+    assert_contains "$amd64_job" "name-canonical=true"
+    assert_contains "$amd64_job" "push=true"
+    assert_not_contains "$amd64_job" "tags:"
+    assert_not_contains "$amd64_job" "push: true"
+    assert_contains "$amd64_job" "digest: \${{ steps.build.outputs.digest }}"
+    assert_not_contains "$amd64_job" "scripts/ghcr-manifest"
+
+    # Parallel native linux/arm64 build job (free OSS Linux arm64).
+    [[ -n $arm64_job ]] || fail "release.yml must define an image-arm64 job"
+    assert_contains "$arm64_job" "needs: prepare"
+    assert_not_contains "$arm64_job" "image-amd64"
+    assert_contains "$arm64_job" "runs-on: ubuntu-24.04-arm"
+    assert_contains "$arm64_job" "platforms: linux/arm64"
+    assert_not_contains "$arm64_job" "linux/amd64"
+    assert_contains "$arm64_job" "provenance: false"
+    assert_contains "$arm64_job" "push-by-digest=true"
+    assert_contains "$arm64_job" "name-canonical=true"
+    assert_contains "$arm64_job" "push=true"
+    assert_not_contains "$arm64_job" "tags:"
+    assert_not_contains "$arm64_job" "push: true"
+    assert_contains "$arm64_job" "digest: \${{ steps.build.outputs.digest }}"
+    assert_not_contains "$arm64_job" "scripts/ghcr-manifest"
+
+    # Distinct per-architecture BuildKit GHA cache scopes.
+    python3 -I - "$amd64_job" "$arm64_job" <<'PY'
+import re, sys
+
+amd64_job, arm64_job = sys.argv[1], sys.argv[2]
+
+def extract_scopes(job_name, text):
+    cf = re.search(r"^\s*cache-from:\s*(.+)$", text, re.M)
+    ct = re.search(r"^\s*cache-to:\s*(.+)$", text, re.M)
+    assert cf and ct, f"{job_name}: missing cache-from or cache-to"
+    sf = re.search(r"(?:^|,)scope=([A-Za-z0-9._-]+)(?:,|$)", cf.group(1).strip())
+    st = re.search(r"(?:^|,)scope=([A-Za-z0-9._-]+)(?:,|$)", ct.group(1).strip())
+    assert sf and st, f"{job_name}: cache-from/cache-to must specify scope=..."
+    assert sf.group(1) == st.group(1), f"{job_name}: cache-from scope {sf.group(1)!r} != cache-to scope {st.group(1)!r}"
+    return sf.group(1)
+
+s_amd64 = extract_scopes("image-amd64", amd64_job)
+s_arm64 = extract_scopes("image-arm64", arm64_job)
+assert s_amd64 != s_arm64, f"amd64 and arm64 cache scopes must be distinct (both {s_amd64!r})"
+PY
+
+    # Canonical `image` merge job combines both digests and runs ghcr-manifest verify strictly after merge.
+    [[ -n $image_job ]] || fail "release.yml must retain canonical image job"
+    assert_contains "$image_job" "needs: [prepare, image-amd64, image-arm64]"
+    assert_contains "$image_job" "packages: write"
+    assert_contains "$image_job" "digest: \${{ steps.merge.outputs.digest }}"
+    assert_contains "$image_job" "ref: \${{ needs.prepare.outputs.image }}@\${{ steps.merge.outputs.digest }}"
+    assert_contains "$image_job" "AMD64_DIGEST: \${{ needs.image-amd64.outputs.digest }}"
+    assert_contains "$image_job" "ARM64_DIGEST: \${{ needs.image-arm64.outputs.digest }}"
+    assert_contains "$image_job" "docker buildx imagetools create"
+    assert_contains "$image_job" "IMAGE_DIGEST: \${{ steps.merge.outputs.digest }}"
+    assert_contains "$image_job" "scripts/ghcr-manifest verify"
+    assert_contains "$image_job" "--platforms linux/amd64,linux/arm64"
+
+    python3 -I - "$image_job" <<'PY'
+import sys
+
+job = sys.argv[1]
+merge_pos = job.find("docker buildx imagetools create")
+verify_pos = job.find("scripts/ghcr-manifest verify")
+assert merge_pos != -1, "image job missing docker buildx imagetools create"
+assert verify_pos != -1, "image job missing scripts/ghcr-manifest verify"
+assert merge_pos < verify_pos, "scripts/ghcr-manifest verify must run strictly after imagetools create merge"
+PY
+
+    # Downstream packaging, packaging-passed (expected count 3), and release jobs stay unchanged.
+    assert_contains "$packaging_job" "needs: [prepare, binaries, image]"
+    assert_contains "$packaging_job" "target: linux/amd64"
+    assert_contains "$packaging_job" "target: linux/arm64"
+    assert_contains "$packaging_job" "target: darwin/arm64"
+    assert_contains "$packaging_job" "IMAGE_REF: \${{ needs.image.outputs.ref }}"
+
+    assert_contains "$packaging_passed_job" "needs: [packaging]"
+    assert_contains "$packaging_passed_job" "EXPECTED: 3"
+
+    assert_contains "$release_job" "image,"
+    assert_contains "$release_job" "packaging-passed"
+    assert_contains "$release_job" "IMAGE_DIGEST: \${{ needs.image.outputs.digest }}"
+    assert_contains "$release_job" "scripts/ghcr-manifest promote"
+}
+
+test_release_image_merge_script_extracts_digest_and_rejects_bad_inputs() {
+    local wf="$root/.github/workflows/release.yml"
+    local merge_script="$scratch/merge-step.sh"
+
+    python3 -I - "$wf" "$merge_script" <<'PY'
+import re, sys
+
+wf_path, out_path = sys.argv[1], sys.argv[2]
+lines = open(wf_path, encoding="utf-8").read().splitlines()
+
+in_image = False
+in_merge_step = False
+in_run = False
+run_indent = None
+script_lines = []
+
+for line in lines:
+    if re.match(r"^  image:\s*$", line):
+        in_image = True
+        continue
+    if in_image and re.match(r"^  [A-Za-z0-9_-]+:\s*$", line):
+        break
+    if not in_image:
+        continue
+    if re.match(r"^\s+id:\s*merge\s*$", line):
+        in_merge_step = True
+        continue
+    if in_merge_step and not in_run:
+        if re.match(r"^\s+-\s", line):
+            break
+        if re.match(r"^\s+run:\s*\|\s*$", line):
+            in_run = True
+            continue
+    elif in_run:
+        if not line.strip():
+            script_lines.append("")
+            continue
+        indent = len(line) - len(line.lstrip(" "))
+        if run_indent is None:
+            run_indent = indent
+        if indent < run_indent:
+            break
+        script_lines.append(line[run_indent:])
+
+assert script_lines, "could not extract run script from image job merge step"
+with open(out_path, "w", encoding="utf-8") as f:
+    f.write("\n".join(script_lines) + "\n")
+PY
+
+    local fake_bin="$scratch/fake-bin"
+    local docker_log="$scratch/docker.log"
+    local runner_temp="$scratch/runner-temp"
+    local gh_out="$scratch/github-output"
+    mkdir -p "$fake_bin" "$runner_temp"
+
+    cat >"$fake_bin/docker" <<'SH'
+#!/usr/bin/env bash
+set -euo pipefail
+printf '%s\n' "$*" >>"$FAKE_DOCKER_LOG"
+meta=""
+prev=""
+for arg in "$@"; do
+    if [[ $prev == "--metadata-file" ]]; then
+        meta=$arg
+        break
+    fi
+    prev=$arg
+done
+if [[ -n $meta ]]; then
+    printf '%s\n' "$FAKE_METADATA_JSON" >"$meta"
+fi
+SH
+    chmod +x "$fake_bin/docker"
+
+    local amd64_digest="sha256:1111111111111111111111111111111111111111111111111111111111111111"
+    local arm64_digest="sha256:2222222222222222222222222222222222222222222222222222222222222222"
+    local index_digest="sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+
+    # Case 1: containerimage.digest metadata shape.
+    : >"$docker_log"
+    : >"$gh_out"
+    PATH="$fake_bin:$PATH" \
+        FAKE_DOCKER_LOG="$docker_log" \
+        FAKE_METADATA_JSON="{\"containerimage.digest\":\"$index_digest\"}" \
+        RUNNER_TEMP="$runner_temp" \
+        GITHUB_OUTPUT="$gh_out" \
+        IMAGE="ghcr.io/tumbleweedlabs/outpost" \
+        CANDIDATE_TAG="candidate-v1.0.0" \
+        AMD64_DIGEST="$amd64_digest" \
+        ARM64_DIGEST="$arm64_digest" \
+        bash -euo pipefail "$merge_script" >/dev/null
+    assert_contains "$(cat "$gh_out")" "digest=$index_digest"
+    assert_contains "$(cat "$docker_log")" "buildx imagetools create"
+    assert_contains "$(cat "$docker_log")" "--tag ghcr.io/tumbleweedlabs/outpost:candidate-v1.0.0"
+    assert_contains "$(cat "$docker_log")" "ghcr.io/tumbleweedlabs/outpost@$amd64_digest"
+    assert_contains "$(cat "$docker_log")" "ghcr.io/tumbleweedlabs/outpost@$arm64_digest"
+
+    # Case 2: containerimage.descriptor.digest metadata shape.
+    : >"$docker_log"
+    : >"$gh_out"
+    PATH="$fake_bin:$PATH" \
+        FAKE_DOCKER_LOG="$docker_log" \
+        FAKE_METADATA_JSON="{\"containerimage.descriptor\":{\"mediaType\":\"application/vnd.oci.image.index.v1+json\",\"digest\":\"$index_digest\"}}" \
+        RUNNER_TEMP="$runner_temp" \
+        GITHUB_OUTPUT="$gh_out" \
+        IMAGE="ghcr.io/tumbleweedlabs/outpost" \
+        CANDIDATE_TAG="candidate-v1.0.0" \
+        AMD64_DIGEST="$amd64_digest" \
+        ARM64_DIGEST="$arm64_digest" \
+        bash -euo pipefail "$merge_script" >/dev/null
+    assert_contains "$(cat "$gh_out")" "digest=$index_digest"
+
+    # Case 3: rejects missing or malformed architecture digest before invoking docker.
+    : >"$docker_log"
+    : >"$gh_out"
+    if PATH="$fake_bin:$PATH" \
+        FAKE_DOCKER_LOG="$docker_log" \
+        FAKE_METADATA_JSON="{\"containerimage.digest\":\"$index_digest\"}" \
+        RUNNER_TEMP="$runner_temp" \
+        GITHUB_OUTPUT="$gh_out" \
+        IMAGE="ghcr.io/tumbleweedlabs/outpost" \
+        CANDIDATE_TAG="candidate-v1.0.0" \
+        AMD64_DIGEST="not-a-digest" \
+        ARM64_DIGEST="$arm64_digest" \
+        bash -euo pipefail "$merge_script" >/dev/null 2>&1; then
+        fail "merge script accepted malformed architecture digest"
+    fi
+    [[ ! -s $docker_log ]] || fail "merge script called docker despite malformed digest"
+
+    # Case 4: rejects identical amd64 and arm64 digests before invoking docker.
+    : >"$docker_log"
+    : >"$gh_out"
+    if PATH="$fake_bin:$PATH" \
+        FAKE_DOCKER_LOG="$docker_log" \
+        FAKE_METADATA_JSON="{\"containerimage.digest\":\"$index_digest\"}" \
+        RUNNER_TEMP="$runner_temp" \
+        GITHUB_OUTPUT="$gh_out" \
+        IMAGE="ghcr.io/tumbleweedlabs/outpost" \
+        CANDIDATE_TAG="candidate-v1.0.0" \
+        AMD64_DIGEST="$amd64_digest" \
+        ARM64_DIGEST="$amd64_digest" \
+        bash -euo pipefail "$merge_script" >/dev/null 2>&1; then
+        fail "merge script accepted identical amd64 and arm64 digests"
+    fi
+    [[ ! -s $docker_log ]] || fail "merge script called docker despite identical digests"
+
+    # Case 5: rejects malformed merged index digest from metadata file.
+    : >"$docker_log"
+    : >"$gh_out"
+    if PATH="$fake_bin:$PATH" \
+        FAKE_DOCKER_LOG="$docker_log" \
+        FAKE_METADATA_JSON='{"containerimage.digest":"bad-digest"}' \
+        RUNNER_TEMP="$runner_temp" \
+        GITHUB_OUTPUT="$gh_out" \
+        IMAGE="ghcr.io/tumbleweedlabs/outpost" \
+        CANDIDATE_TAG="candidate-v1.0.0" \
+        AMD64_DIGEST="$amd64_digest" \
+        ARM64_DIGEST="$arm64_digest" \
+        bash -euo pipefail "$merge_script" >/dev/null 2>&1; then
+        fail "merge script accepted malformed merged digest"
+    fi
+    [[ ! -s $gh_out ]] || fail "merge script wrote malformed digest to GITHUB_OUTPUT"
+}
+
 lint
 run test_verify_and_promote_by_digest_and_tag
 run test_rejects_single_arch_manifest_and_missing_platform
 run test_detects_missing_tag_after_put
 run test_rejects_digest_mismatch_and_non_https_remote
 run test_fails_when_second_head_drops_or_token_fails
+run test_release_workflow_splits_native_multi_arch_docker_builds_and_merges_into_image
+run test_release_image_merge_script_extracts_digest_and_rejects_bad_inputs
 
 if ((failures > 0)); then
     printf '%d ghcr-manifest test(s) failed\n' "$failures" >&2

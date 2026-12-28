@@ -188,7 +188,9 @@ jobs:
         with:
           node-version-file: .node-version
           cache: npm
-          cache-dependency-path: mobile/package-lock.json
+          cache-dependency-path: |
+            web/package-lock.json
+            mobile/package-lock.json
       - uses: actions/setup-java@v5
         with:
           distribution: temurin
@@ -229,7 +231,8 @@ jobs:
           mkdir -p "$ARTIFACTS_DIR"
           npm --prefix mobile ci
           (cd mobile && npx expo prebuild --platform android --clean --no-install)
-          (cd mobile/android && ./gradlew --no-daemon :app:assembleRelease) >"${ARTIFACTS_DIR}/android-gradle.log" 2>&1 || {
+          # Match the KVM emulator ABI (x86_64) instead of compiling all four ABIs.
+          (cd mobile/android && ./gradlew --no-daemon -PreactNativeArchitectures=x86_64 :app:assembleRelease) >"${ARTIFACTS_DIR}/android-gradle.log" 2>&1 || {
             tail -n 80 "${ARTIFACTS_DIR}/android-gradle.log" >&2 || true
             exit 1
           }
@@ -349,7 +352,9 @@ jobs:
         with:
           node-version-file: .node-version
           cache: npm
-          cache-dependency-path: mobile/package-lock.json
+          cache-dependency-path: |
+            web/package-lock.json
+            mobile/package-lock.json
       - uses: actions/setup-java@v5
         with:
           distribution: temurin
@@ -372,6 +377,18 @@ jobs:
           fi
           echo "${HOME}/.maestro/bin" >> "$GITHUB_PATH"
           "${HOME}/.maestro/bin/maestro" --version
+      # Cache CocoaPods download artifacts outside mobile/ios/ so clean Expo
+      # prebuild never wipes them. Xcode DerivedData caching stays deferred
+      # until benchmarked within the 10 GB repository cache budget.
+      - name: Cache CocoaPods downloads
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/Library/Caches/CocoaPods
+            ~/.cocoapods/repos/trunk
+          key: cocoapods-${{ runner.os }}-${{ hashFiles('mobile/package-lock.json', 'mobile/app.config.*', 'mobile/identity.manifest.json', 'mobile/plugins/**', 'mobile/modules/**') }}
+          restore-keys: |
+            cocoapods-${{ runner.os }}-
       - name: Build iOS Simulator development variant app
         id: build_ios
         env:
