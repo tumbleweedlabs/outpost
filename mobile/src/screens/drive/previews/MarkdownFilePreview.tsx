@@ -23,6 +23,7 @@ import {
 } from '@/queue';
 import { joinStoragePath, type DurableStore } from '@/storage';
 import { chromeMetrics, useTheme } from '@/theme';
+import { useDirtyDraftGuard, type DirtyDraftStatus } from '@/updates';
 
 import type { DriveItem } from '../drive-logic';
 import type { DrivePreviewItemActions, DrivePreviewRenderProps } from '../preview-host';
@@ -401,6 +402,50 @@ export function MarkdownFilePreview({
     await pullEditorText();
     return autosave.flush();
   }, [autosave, pullEditorText]);
+
+  const driveMarkdownLabel = item.name || 'Markdown file';
+  const evaluateDriveMarkdownDirtyStatus = useCallback(
+    (snap: MarkdownAutosaveSnapshot | null): DirtyDraftStatus => {
+      if (!snap || snap.status === 'saved') {
+        return { label: driveMarkdownLabel, dirty: false };
+      }
+      if (snap.status === 'conflict') {
+        return { label: driveMarkdownLabel, dirty: true, reason: 'Changed somewhere else' };
+      }
+      if (snap.status === 'failed') {
+        return { label: driveMarkdownLabel, dirty: true, reason: snap.error ?? 'Not saved' };
+      }
+      return { label: driveMarkdownLabel, dirty: true, reason: 'Unsaved changes' };
+    },
+    [driveMarkdownLabel],
+  );
+
+  useDirtyDraftGuard({
+    host: 'drive_markdown',
+    enabled: Boolean(loaded && !loaded.readOnly && autosave),
+    getStatus: () => evaluateDriveMarkdownDirtyStatus(autosave?.snapshot() ?? null),
+    flushBeforeReload: async () => {
+      if (!autosave) {
+        return { label: driveMarkdownLabel, dirty: false };
+      }
+      if (editorRef.current) {
+        try {
+          const latest = await editorRef.current.flushMarkdown();
+          if (typeof latest === 'string') {
+            autosave.edit(latest);
+          }
+        } catch {
+          return {
+            label: driveMarkdownLabel,
+            dirty: true,
+            reason: 'Could not read editor changes',
+          };
+        }
+      }
+      const result = await autosave.flush();
+      return evaluateDriveMarkdownDirtyStatus(result);
+    },
+  });
 
   useEffect(() => {
     if (!autosave) return undefined;

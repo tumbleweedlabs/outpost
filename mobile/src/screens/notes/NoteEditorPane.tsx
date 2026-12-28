@@ -21,7 +21,7 @@ import {
   Trash2,
   Type,
 } from 'lucide-react-native';
-import React, { useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import React, { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 
 import { useOptionalCoreRuntime, useOptionalMobileRuntime } from '@/core';
@@ -42,6 +42,7 @@ import type { CacheStore, DurableNotesStagingStore } from '@/storage';
 import { ActionSheet, HairlineDivider, type ActionSheetAction } from '@/surfaces';
 import { TagPicker, type SharedTag } from '@/tags';
 import { useTheme } from '@/theme';
+import { useDirtyDraftGuard, type DirtyDraftStatus } from '@/updates';
 
 import { AddToTasksSheet } from '../tasks/AddToTasksSheet';
 import { NoteConflictSheet } from './NoteConflictSheet';
@@ -316,6 +317,10 @@ export function NoteEditorPane({
   // ---------------------------------------------------------------------------
 
   const [titleText, setTitleText] = useState(snapshot.title);
+  const titleTextRef = useRef(titleText);
+  useLayoutEffect(() => {
+    titleTextRef.current = titleText;
+  }, [titleText]);
   const [titleFocused, setTitleFocused] = useState(false);
   const titleInputRef = useRef<React.ComponentRef<typeof TextInput>>(null);
   const editorRef = useRef<MarkdownEditorSheetHandle | null>(null);
@@ -486,6 +491,68 @@ export function NoteEditorPane({
     onRegisterFlush(() => flushEditorRef.current());
     return () => onRegisterFlush(null);
   }, [onRegisterFlush]);
+
+  const evaluateNoteDirtyStatus = useCallback(
+    (snap: NoteEditorSnapshot | null, pendingTitle: string): DirtyDraftStatus => {
+      const candidateTitle = pendingTitle.trim() || snap?.title.trim() || '';
+      const label =
+        candidateTitle && candidateTitle !== UNTITLED_NOTE_PLACEHOLDER
+          ? `Note "${candidateTitle}"`
+          : 'Note';
+      if (
+        !snap ||
+        snap.phase === 'unavailable' ||
+        snap.phase === 'error' ||
+        snap.phase === 'missing'
+      ) {
+        return { label, dirty: false };
+      }
+      if (snap.conflict !== null) {
+        return { label, dirty: true, reason: 'Changed on another device' };
+      }
+      if (snap.status === 'failed') {
+        return { label, dirty: true, reason: snap.error || 'Not saved' };
+      }
+      if (snap.status === 'dirty' || snap.status === 'saving' || snap.phase === 'creating') {
+        return { label, dirty: true, reason: 'Unsaved changes' };
+      }
+      if (pendingTitle.trim() !== snap.title.trim()) {
+        return { label, dirty: true, reason: 'Unsaved title' };
+      }
+      return { label, dirty: false };
+    },
+    [],
+  );
+
+  useDirtyDraftGuard({
+    host: 'note_editor',
+    enabled: controller !== null,
+    getStatus: () => evaluateNoteDirtyStatus(controller?.getSnapshot() ?? null, titleTextRef.current),
+    flushBeforeReload: async () => {
+      if (!controller) {
+        return { label: 'Note', dirty: false };
+      }
+      if (editorRef.current) {
+        try {
+          const markdown = await editorRef.current.flushMarkdown();
+          if (markdown !== undefined && markdown !== controller.getSnapshot().draft) {
+            controller.setContent(markdown);
+          }
+        } catch {
+          return {
+            ...evaluateNoteDirtyStatus(controller.getSnapshot(), titleTextRef.current),
+            dirty: true,
+            reason: 'Could not read note editor',
+          };
+        }
+      }
+      if (titleTextRef.current.trim() !== controller.getSnapshot().title.trim()) {
+        await controller.commitTitle(titleTextRef.current).catch(() => undefined);
+      }
+      await controller.flush().catch(() => undefined);
+      return evaluateNoteDirtyStatus(controller.getSnapshot(), titleTextRef.current);
+    },
+  });
 
   const runShare = async (work: () => Promise<void>, fallback: string) => {
     try {

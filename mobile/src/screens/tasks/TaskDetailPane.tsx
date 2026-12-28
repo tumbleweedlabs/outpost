@@ -22,6 +22,7 @@ import React, {
   memo,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -100,6 +101,7 @@ import {
   chromeMetrics as designChromeMetrics,
   useTheme,
 } from '@/theme';
+import { useDirtyDraftGuard, type DirtyDraftStatus } from '@/updates';
 
 import { TaskDescriptionConflictModal } from './TaskDescriptionConflictModal';
 import {
@@ -862,6 +864,7 @@ export function TaskDetailPane({
   );
   const markdownSheetRef = useRef<MarkdownEditorSheetHandle | null>(null);
   const liveEditorMarkdownRef = useRef<string>('');
+  const lastDescriptionSaveErrorRef = useRef<string | null>(null);
   const descriptionEditSessionRef = useRef<{
     readonly taskId: string;
     readonly baseDescription: string;
@@ -1772,8 +1775,8 @@ export function TaskDetailPane({
         readonly baseDescription: string;
         readonly baseEtag: string | null;
       } | null,
-    ) => {
-      if (!activeTask) return;
+    ): Promise<'saved' | 'queued' | 'conflict' | 'error' | 'draft'> => {
+      if (!activeTask) return 'saved';
       setDescriptionDraft(nextMarkdown);
       if (activeTask.id === '__draft__') {
         if (draftMaterializingRef.current) {
@@ -1786,9 +1789,10 @@ export function TaskDetailPane({
             description: nextMarkdown,
           }));
         }
-        return;
+        return 'draft';
       }
       const target = activeTask;
+      let outcome: 'saved' | 'queued' | 'conflict' | 'error' = 'saved';
       await enqueueSerialized(target, async (latest) => {
         const matchingSession =
           editSession && editSession.taskId === latest.id ? editSession : null;
@@ -1801,9 +1805,11 @@ export function TaskDetailPane({
           // User closed the editor without making edits: reconcile draft & baseline to latest server text.
           const latestDesc = latest.description ?? '';
           lastSavedDescriptionByIdRef.current.set(latest.id, latestDesc);
+          lastDescriptionSaveErrorRef.current = null;
           if (latest.id === activeTaskIdRef.current) {
             setDescriptionDraft(latestDesc);
           }
+          outcome = 'saved';
           return;
         }
         const resolvedIfMatch =
@@ -1821,11 +1827,30 @@ export function TaskDetailPane({
           queryClient,
         });
         if (res.status === 'sent') {
+          lastDescriptionSaveErrorRef.current = null;
           recordLatestTask(res.data);
           setDescriptionDraft(res.data.description);
+          if (descriptionEditSessionRef.current?.taskId === latest.id) {
+            descriptionEditSessionRef.current = {
+              taskId: latest.id,
+              baseDescription: res.data.description ?? '',
+              baseEtag: res.data.etag ?? null,
+            };
+          }
+          outcome = 'saved';
         } else if (res.status === 'queued') {
+          lastDescriptionSaveErrorRef.current = null;
           recordLatestTask({ ...latest, description: nextMarkdown });
+          if (descriptionEditSessionRef.current?.taskId === latest.id) {
+            descriptionEditSessionRef.current = {
+              taskId: latest.id,
+              baseDescription: nextMarkdown,
+              baseEtag: latest.etag ?? null,
+            };
+          }
+          outcome = 'queued';
         } else if (res.status === 'conflict') {
+          lastDescriptionSaveErrorRef.current = null;
           setActiveConflict({
             taskId: latest.id,
             localDescription: nextMarkdown,
@@ -1834,10 +1859,14 @@ export function TaskDetailPane({
             pendingChangeId: null,
           });
           setConflictModalVisible(true);
+          outcome = 'conflict';
         } else if (res.status === 'error') {
+          lastDescriptionSaveErrorRef.current = res.message || 'Could not save description';
           reportNotice(res.message, true);
+          outcome = 'error';
         }
       });
+      return outcome;
     },
     [
       activeTask,
@@ -3090,6 +3119,129 @@ export function TaskDetailPane({
     const hasUnsavedExistingDraft = !isDraftMode && newSubtaskTitle.trim().length > 0;
     onDirtyChange(hasUnsavedExistingDraft);
   }, [isDraftMode, newSubtaskTitle, onDirtyChange]);
+
+  const reloadGuardStateRef = useRef({
+    markdownEditorOpen,
+    activeConflict,
+    newSubtaskTitle,
+    isDraftMode,
+    deferDraftCreate,
+    descriptionDraft,
+    saveDescription,
+  });
+  useLayoutEffect(() => {
+    reloadGuardStateRef.current = {
+      markdownEditorOpen,
+      activeConflict,
+      newSubtaskTitle,
+      isDraftMode,
+      deferDraftCreate,
+      descriptionDraft,
+      saveDescription,
+    };
+  }, [
+    activeConflict,
+    deferDraftCreate,
+    descriptionDraft,
+    isDraftMode,
+    markdownEditorOpen,
+    newSubtaskTitle,
+    saveDescription,
+  ]);
+
+  const evaluateTaskDirtyStatus = useCallback((): DirtyDraftStatus => {
+    const state = reloadGuardStateRef.current;
+    if (state.activeConflict !== null) {
+      return {
+        label: 'Task description',
+        dirty: true,
+        reason: 'Changed on another device',
+      };
+    }
+    if (lastDescriptionSaveErrorRef.current) {
+      return {
+        label: 'Task description',
+        dirty: true,
+        reason: lastDescriptionSaveErrorRef.current,
+      };
+    }
+    if (state.markdownEditorOpen) {
+      const base =
+        descriptionEditSessionRef.current?.baseDescription ?? state.descriptionDraft;
+      if (liveEditorMarkdownRef.current !== base) {
+        return {
+          label: 'Task description',
+          dirty: true,
+          reason: 'Unsaved description',
+        };
+      }
+    }
+    if (pendingTitleEditRef.current !== null) {
+      return { label: 'Task', dirty: true, reason: 'Unsaved title' };
+    }
+    if (!state.isDraftMode && state.newSubtaskTitle.trim().length > 0) {
+      return { label: 'Task subtask', dirty: true, reason: 'Unsaved subtask' };
+    }
+    if (state.isDraftMode && state.deferDraftCreate && draftDirtyRef.current) {
+      return { label: 'New task draft', dirty: true, reason: 'Task not created yet' };
+    }
+    return { label: 'Task description', dirty: false };
+  }, []);
+
+  useDirtyDraftGuard({
+    host: 'task_detail',
+    enabled: Boolean(activeTask),
+    getStatus: evaluateTaskDirtyStatus,
+    flushBeforeReload: async (): Promise<DirtyDraftStatus> => {
+      if (pendingTitleEditRef.current !== null) {
+        await flushTitleSaveRef.current();
+      }
+      const state = reloadGuardStateRef.current;
+      if (state.markdownEditorOpen) {
+        let flushedMarkdown = liveEditorMarkdownRef.current;
+        if (markdownSheetRef.current) {
+          try {
+            flushedMarkdown = await markdownSheetRef.current.flushMarkdown();
+            liveEditorMarkdownRef.current = flushedMarkdown;
+          } catch {
+            return {
+              label: 'Task description',
+              dirty: true,
+              reason: 'Could not read description',
+            };
+          }
+        }
+        const outcome = await state.saveDescription(
+          flushedMarkdown,
+          undefined,
+          descriptionEditSessionRef.current,
+        );
+        if (outcome === 'conflict') {
+          return {
+            label: 'Task description',
+            dirty: true,
+            reason: 'Changed on another device',
+          };
+        }
+        if (outcome === 'error') {
+          return {
+            label: 'Task description',
+            dirty: true,
+            reason: lastDescriptionSaveErrorRef.current ?? 'Could not save description',
+          };
+        }
+        if (outcome === 'draft' && (flushedMarkdown.trim().length > 0 || draftDirtyRef.current)) {
+          return {
+            label: 'Task description',
+            dirty: true,
+            reason: 'Task not created yet',
+          };
+        }
+      }
+      await saveQueueRef.current.catch(() => undefined);
+      return evaluateTaskDirtyStatus();
+    },
+  });
 
   // Shared mobile Markdown editor host (ADR-0038 / #1213): replaces bespoke TanStack
   // suggestion queries with live on-demand searchNotes, searchTasks, resolveNote, and

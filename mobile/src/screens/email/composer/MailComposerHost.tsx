@@ -1,6 +1,6 @@
 import { newIdempotencyKey, type OutpostApiClient } from '@outpost/api-client';
 import { QueryClientContext } from '@tanstack/react-query';
-import React, { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 
 import {
   getDeviceTimeZone,
@@ -21,6 +21,7 @@ import {
 import type { PendingChangesEngine, WaitingMailReminderController } from '../../../queue';
 import type { CacheStore } from '../../../storage';
 import type { DurableMailStagingStore } from '../../../storage/durable-staging';
+import { useDirtyDraftGuard, type DirtyDraftStatus } from '../../../updates';
 import { DriveFilePickerSheet } from '../../drive/DriveFilePickerSheet';
 import type { DriveItem } from '../../drive/drive-logic';
 import {
@@ -286,6 +287,8 @@ export function MailComposerHost({
 
   const editorRef = useRef<ComposerEngineHandle | null>(null);
   const draftRef = useRef<ComposerDraftState>(draft);
+  const presentationRef = useRef<ComposerPresentationState>(presentation);
+  const saveStatusRef = useRef<ComposerSaveStatus>(saveStatus);
   const handleAttachFileRef = useRef<((picked: PickedLocalFile | null) => Promise<void>) | null>(
     null,
   );
@@ -293,9 +296,11 @@ export function MailComposerHost({
   const bootstrapLoadedRef = useRef<boolean>(Boolean(initialBootstrap));
   const bootstrapRef = useRef({ accounts, identities, signatures, preferences });
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     draftRef.current = draft;
-  }, [draft]);
+    presentationRef.current = presentation;
+    saveStatusRef.current = saveStatus;
+  }, [draft, presentation, saveStatus]);
 
   useEffect(() => {
     bootstrapRef.current = { accounts, identities, signatures, preferences };
@@ -1594,6 +1599,92 @@ export function MailComposerHost({
   );
 
   useShellMinimizeBar(minimizeBarNode);
+
+  const mailDraftLabel = useCallback((current: ComposerDraftState): string => {
+    const subj = current.subject.trim();
+    return subj ? `Mail draft "${subj}"` : 'Mail draft';
+  }, []);
+
+  useDirtyDraftGuard({
+    host: 'mail_composer',
+    enabled: presentation !== 'closed',
+    getStatus: (): DirtyDraftStatus => {
+      const current = draftRef.current;
+      const label = mailDraftLabel(current);
+      if (presentationRef.current === 'closed') {
+        return { label, dirty: false };
+      }
+      if (current.attachments.some((att) => att.uploading)) {
+        return { label, dirty: true, reason: 'Attachment upload in progress' };
+      }
+      if (saveStatusRef.current === 'error') {
+        return { label, dirty: true, reason: 'Could not save draft' };
+      }
+      if (saveStatusRef.current === 'saving') {
+        return { label, dirty: true, reason: 'Saving draft' };
+      }
+      if (current.dirty && hasAnyDraftContent(current)) {
+        return {
+          label,
+          dirty: true,
+          reason:
+            presentationRef.current === 'minimized'
+              ? 'Minimized unsaved draft'
+              : 'Unsaved draft',
+        };
+      }
+      return { label, dirty: false };
+    },
+    flushBeforeReload: async (): Promise<DirtyDraftStatus> => {
+      let current = draftRef.current;
+      const label = mailDraftLabel(current);
+      if (presentationRef.current === 'closed') {
+        return { label, dirty: false };
+      }
+      if (!current.plainText && editorRef.current?.flushHtml) {
+        try {
+          const flushedHtml = await editorRef.current.flushHtml();
+          if (typeof flushedHtml === 'string' && flushedHtml !== current.bodyHtml) {
+            current = { ...current, bodyHtml: flushedHtml, dirty: true };
+            draftRef.current = current;
+            setDraft((prev) =>
+              prev.localDraftId === current.localDraftId
+                ? { ...prev, bodyHtml: flushedHtml, dirty: true }
+                : prev,
+            );
+          }
+        } catch {
+          return { label, dirty: true, reason: 'Could not read draft body' };
+        }
+      }
+      if (current.attachments.some((att) => att.uploading)) {
+        return { label, dirty: true, reason: 'Attachment upload in progress' };
+      }
+      const needsSave =
+        (current.dirty && hasAnyDraftContent(current)) ||
+        saveStatusRef.current === 'error' ||
+        saveStatusRef.current === 'saving';
+      if (!needsSave) {
+        return { label, dirty: false };
+      }
+      if ((isOffline || !apiClient) && (!queueEngine || !stagingStore)) {
+        return { label, dirty: true, reason: 'Could not save draft offline' };
+      }
+      try {
+        const saved = await persistDraftNow(current);
+        if (saved.dirty) {
+          return { label, dirty: true, reason: 'Could not save draft' };
+        }
+        draftRef.current = saved;
+        setDraft((prev) =>
+          prev.localDraftId === saved.localDraftId ? { ...prev, dirty: false } : prev,
+        );
+        return { label, dirty: false };
+      } catch {
+        return { label, dirty: true, reason: 'Could not save draft' };
+      }
+    },
+  });
 
   return (
     <>
