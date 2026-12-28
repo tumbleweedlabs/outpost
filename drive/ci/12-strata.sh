@@ -12,10 +12,35 @@ set -euo pipefail
 repo_root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)
 cd -- "$repo_root"
 
-if [[ ${OUTPOST_DRIVE_IN_CONTAINER:-0} != "1" ]] \
-    && (! command -v shellcheck >/dev/null 2>&1 || ! command -v cargo >/dev/null 2>&1 || [[ ! -c /dev/fuse ]]); then
+missing_strata_tools() {
+    local missing=()
+    command -v shellcheck >/dev/null 2>&1 || missing+=("shellcheck")
+    command -v cargo >/dev/null 2>&1 || missing+=("cargo")
+    [[ -c /dev/fuse ]] || missing+=("/dev/fuse")
+    if ((${#missing[@]} > 0)); then
+        printf '%s\n' "${missing[*]}"
+        return 1
+    fi
+    return 0
+}
+
+in_container=0
+if [[ ${OUTPOST_DRIVE_IN_CONTAINER:-0} == "1" || ${OUTPOST_LINUX_TEST_ENV:-0} == "1" ]]; then
+    in_container=1
+fi
+
+no_docker_fallback=0
+if [[ ${OUTPOST_DRIVE_NO_DOCKER_FALLBACK:-0} == "1" || ${OUTPOST_DRIVE_NO_DOCKER_FALLBACK:-} == "true" ]]; then
+    no_docker_fallback=1
+fi
+
+if ((!in_container)) && ! missing_tools=$(missing_strata_tools); then
+    if ((no_docker_fallback)); then
+        echo "12-strata: required Strata test tools missing on native host (${missing_tools}) and Docker fallback is disabled (OUTPOST_DRIVE_NO_DOCKER_FALLBACK=${OUTPOST_DRIVE_NO_DOCKER_FALLBACK})" >&2
+        exit 1
+    fi
     if command -v docker >/dev/null 2>&1; then
-        echo "==> Local Strata test toolchain incomplete; delegating to drive/ci/linux-test-env.sh"
+        echo "==> Local Strata test toolchain incomplete (${missing_tools}); delegating to drive/ci/linux-test-env.sh"
         exec "$repo_root/drive/ci/linux-test-env.sh" -- drive/ci/12-strata.sh
     fi
 fi

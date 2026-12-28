@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"debug/buildinfo"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -12,9 +13,12 @@ import (
 )
 
 const (
-	goLicensesTool = "github.com/google/go-licenses/v2@v2.0.1"
-	outpostModule  = "github.com/tumbleweedlabs/outpost"
-	reportTemplate = `{{ range . }}{{ printf "%q\t%q\t%q\t%q\n" .Name .Version .LicensePath .LicenseName }}{{ end }}`
+	goLicensesModule  = "github.com/google/go-licenses/v2"
+	goLicensesVersion = "v2.0.1"
+	goLicensesTool    = goLicensesModule + "@" + goLicensesVersion
+	goLicensesEnvVar  = "OUTPOST_GO_LICENSES_BIN"
+	outpostModule     = "github.com/tumbleweedlabs/outpost"
+	reportTemplate    = `{{ range . }}{{ printf "%q\t%q\t%q\t%q\n" .Name .Version .LicensePath .LicenseName }}{{ end }}`
 )
 
 type goTarget struct {
@@ -132,6 +136,43 @@ func collectGoToolchain(root string) (*ToolchainNotice, error) {
 	}, nil
 }
 
+func isPinnedGoLicensesBinary(binPath string) bool {
+	info, err := buildinfo.ReadFile(binPath)
+	if err != nil {
+		return false
+	}
+	return info.Main.Path == goLicensesModule && info.Main.Version == goLicensesVersion
+}
+
+func resolveGoLicensesBin(root, fallbackBinDir string) (string, error) {
+	if envBin := strings.TrimSpace(os.Getenv(goLicensesEnvVar)); envBin != "" {
+		info, err := os.Stat(envBin)
+		if err != nil {
+			return "", fmt.Errorf("%s=%q is not accessible: %w", goLicensesEnvVar, envBin, err)
+		}
+		if info.IsDir() {
+			return "", fmt.Errorf("%s=%q is a directory, expected executable file", goLicensesEnvVar, envBin)
+		}
+		if info.Mode()&0o111 == 0 {
+			return "", fmt.Errorf("%s=%q is not executable", goLicensesEnvVar, envBin)
+		}
+		return envBin, nil
+	}
+
+	if pathBin, err := exec.LookPath("go-licenses"); err == nil && isPinnedGoLicensesBinary(pathBin) {
+		return pathBin, nil
+	}
+
+	// Build go-licenses for the host platform regardless of caller GOOS/GOARCH.
+	installCmd := exec.Command("go", "install", goLicensesTool)
+	installCmd.Dir = root
+	installCmd.Env = append(filterEnv(os.Environ(), "GOOS", "GOARCH", "GOBIN", "GOFLAGS"), "GOBIN="+fallbackBinDir)
+	if out, err := installCmd.CombinedOutput(); err != nil {
+		return "", fmt.Errorf("installing %s: %w\n%s", goLicensesTool, err, strings.TrimSpace(string(out)))
+	}
+	return filepath.Join(fallbackBinDir, "go-licenses"), nil
+}
+
 func collectGoDeps(root string) ([]GoDep, error) {
 	tmpDir, err := os.MkdirTemp("", "outpost-notices-go-*")
 	if err != nil {
@@ -144,15 +185,10 @@ func collectGoDeps(root string) ([]GoDep, error) {
 		return nil, err
 	}
 
-	// Build go-licenses for the host platform regardless of caller GOOS/GOARCH.
-	installCmd := exec.Command("go", "install", goLicensesTool)
-	installCmd.Dir = root
-	installCmd.Env = append(filterEnv(os.Environ(), "GOOS", "GOARCH", "GOBIN", "GOFLAGS"), "GOBIN="+binDir)
-	if out, err := installCmd.CombinedOutput(); err != nil {
-		return nil, fmt.Errorf("installing %s: %w\n%s", goLicensesTool, err, strings.TrimSpace(string(out)))
+	goLicensesBin, err := resolveGoLicensesBin(root, binDir)
+	if err != nil {
+		return nil, err
 	}
-
-	goLicensesBin := filepath.Join(binDir, "go-licenses")
 	tmplPath := filepath.Join(tmpDir, "report.tmpl")
 	if err := os.WriteFile(tmplPath, []byte(reportTemplate), 0o644); err != nil {
 		return nil, err

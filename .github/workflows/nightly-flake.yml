@@ -30,15 +30,136 @@ concurrency:
   group: nightly-flake-${{ github.ref }}
   cancel-in-progress: false
 
+# Single source of truth for nightly shard counts. The lightweight `setup` job
+# validates these counts and republishes them (plus JSON slice arrays) as job
+# outputs so every matrix, matrix job name, SHARD value, and report-flakes
+# --expect-shards flag stays synchronized.
+env:
+  NIGHTLY_GO_APP_SHARDS: '4'
+  NIGHTLY_GO_DRIVE_SHARDS: '2'
+  NIGHTLY_GO_REST_SHARDS: '4'
+  NIGHTLY_E2E_SHARDS: '10'
+
 permissions:
   contents: read
 
 jobs:
-  # internal/app in 4 slices with -shuffle=on and -count=<go_count>.
-  # Changing the slice count means updating matrix.slice, SHARD, and
-  # --expect-shards go-app=... in report-flakes.
+  # Validates top-level env shard counts and republishes them (with matching
+  # 1..N JSON slice arrays) as job outputs for matrices, job names, and
+  # report-flakes. Runs without checkout so it finishes in seconds.
+  setup:
+    name: setup
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      go_app_shards: ${{ steps.shards.outputs.go_app_shards }}
+      go_app_matrix: ${{ steps.shards.outputs.go_app_matrix }}
+      go_drive_shards: ${{ steps.shards.outputs.go_drive_shards }}
+      go_drive_matrix: ${{ steps.shards.outputs.go_drive_matrix }}
+      go_rest_shards: ${{ steps.shards.outputs.go_rest_shards }}
+      go_rest_matrix: ${{ steps.shards.outputs.go_rest_matrix }}
+      e2e_shards: ${{ steps.shards.outputs.e2e_shards }}
+      e2e_matrix: ${{ steps.shards.outputs.e2e_matrix }}
+    steps:
+      - name: Publish nightly shard counts and matrices
+        id: shards
+        run: |
+          python3 -I - <<'PY'
+          import json
+          import os
+          import re
+          import sys
+
+          specs = [
+              ("go_app", "NIGHTLY_GO_APP_SHARDS"),
+              ("go_drive", "NIGHTLY_GO_DRIVE_SHARDS"),
+              ("go_rest", "NIGHTLY_GO_REST_SHARDS"),
+              ("e2e", "NIGHTLY_E2E_SHARDS"),
+          ]
+          output_path = os.environ["GITHUB_OUTPUT"]
+          lines = []
+          for name, env_var in specs:
+              raw = os.environ.get(env_var, "").strip()
+              if not re.fullmatch(r"[1-9][0-9]*", raw):
+                  print(
+                      f"Invalid {env_var}={raw!r}: must be a positive integer",
+                      file=sys.stderr,
+                  )
+                  sys.exit(2)
+              count = int(raw)
+              matrix = json.dumps(list(range(1, count + 1)), separators=(",", ":"))
+              lines.append(f"{name}_shards={count}")
+              lines.append(f"{name}_matrix={matrix}")
+          with open(output_path, "a", encoding="utf-8") as fh:
+              for line in lines:
+                  fh.write(line + "\n")
+          PY
+
+  # Compiles web/build and the five static Go binaries once per nightly run and
+  # shares them via a run-scoped tarball artifact with e2e shards and
+  # mobile-checks so downstream jobs skip redundant Vite and Go builds.
+  build-binaries:
+    name: build-binaries
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Restore Go module cache
+        id: cache-mod
+        uses: actions/cache/restore@v6
+        with:
+          path: ~/go/pkg/mod
+          key: go-mod-${{ runner.os }}-${{ hashFiles('go.mod', 'go.sum') }}
+          restore-keys: |
+            go-mod-${{ runner.os }}-
+      - name: Restore Go webui build cache
+        id: cache-build
+        uses: actions/cache/restore@v6
+        with:
+          path: ${{ runner.temp }}/go-webui-cache
+          key: go-webui-build-${{ runner.os }}-${{ hashFiles('go.mod', 'go.sum') }}-${{ hashFiles('**/*.go') }}
+          restore-keys: |
+            go-webui-build-${{ runner.os }}-${{ hashFiles('go.mod', 'go.sum') }}-
+            go-webui-build-${{ runner.os }}-
+      - uses: actions/setup-node@v6
+        with:
+          node-version-file: .node-version
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - run: npm --prefix web ci
+      - name: Build web bundle and Go binaries
+        env:
+          GOCACHE: ${{ runner.temp }}/go-webui-cache
+        run: |
+          mkdir -p "$GOCACHE"
+          make build-binary
+      - name: Verify and pack prebuilt binaries and web bundle
+        run: |
+          make verify-prebuilt-binaries verify-prebuilt-web
+          tar -cf "${RUNNER_TEMP}/nightly-binaries.tar" \
+            outpost \
+            outpost-fakemail \
+            outpost-push-relay \
+            outpost-fakepush \
+            outpost-fakes3 \
+            web/build
+      - name: Upload prebuilt binaries artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: nightly-binaries
+          path: ${{ runner.temp }}/nightly-binaries.tar
+          if-no-files-found: error
+          retention-days: 1
+
+  # internal/app slices with -shuffle=on and -count=<go_count>.
+  # Shard count comes from top-level env.NIGHTLY_GO_APP_SHARDS via setup.
   go-app:
-    name: go-app (${{ matrix.slice }}/4)
+    name: go-app (${{ matrix.slice }}/${{ needs.setup.outputs.go_app_shards }})
+    needs: [setup]
     runs-on: ubuntu-latest
     # Ten minutes past the slice's 30m go test timeout so setup, build, and Go
     # timeout stacks finish before the job is cancelled.
@@ -46,7 +167,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        slice: [1, 2, 3, 4]
+        slice: ${{ fromJSON(needs.setup.outputs.go_app_matrix) }}
     steps:
       - name: Validate inputs
         id: validate
@@ -61,15 +182,35 @@ jobs:
       - uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
+          cache: false
+      - name: Restore Go module cache
+        id: cache-mod
+        uses: actions/cache/restore@v6
+        with:
+          path: ~/go/pkg/mod
+          key: go-mod-${{ runner.os }}-${{ hashFiles('go.mod', 'go.sum') }}
+          restore-keys: |
+            go-mod-${{ runner.os }}-
+      - name: Restore Go race build cache
+        id: cache-build
+        uses: actions/cache/restore@v6
+        with:
+          path: ${{ runner.temp }}/go-race-cache
+          key: go-race-build-${{ runner.os }}-${{ hashFiles('go.mod', 'go.sum') }}-${{ hashFiles('**/*.go') }}
+          restore-keys: |
+            go-race-build-${{ runner.os }}-${{ hashFiles('go.mod', 'go.sum') }}-
+            go-race-build-${{ runner.os }}-
       - name: Run Go app shard
         id: test
         env:
+          GOCACHE: ${{ runner.temp }}/go-race-cache
           ARTIFACT_DIR: ${{ runner.temp }}/flake-artifacts
           SLICE: ${{ matrix.slice }}
+          TOTAL_SHARDS: ${{ needs.setup.outputs.go_app_shards }}
           GO_COUNT: ${{ inputs.go_count || '2' }}
         run: |
           set -o pipefail
-          mkdir -p "$ARTIFACT_DIR"
+          mkdir -p "$GOCACHE" "$ARTIFACT_DIR"
           fifo_dir=$(mktemp -d "${RUNNER_TEMP}/go-app-${SLICE}-fifo.XXXXXX")
           trap 'rm -rf -- "$fifo_dir"' EXIT
           stderr_fifo="${fifo_dir}/stderr"
@@ -77,7 +218,7 @@ jobs:
           tee "${ARTIFACT_DIR}/go-app-${SLICE}.stderr.log" <"$stderr_fifo" >&2 &
           tee_pid=$!
           status=0
-          make -s ci-go-app SHARD="${SLICE}/4" GO_TEST_TIMEOUT=30m GO_TEST_EXTRA="-shuffle=on -count=${GO_COUNT}" \
+          make -s ci-go-app SHARD="${SLICE}/${TOTAL_SHARDS}" GO_TEST_TIMEOUT=30m GO_TEST_EXTRA="-shuffle=on -count=${GO_COUNT}" \
             2>"$stderr_fifo" \
             | tee "${ARTIFACT_DIR}/go-app-${SLICE}.go-test.json" \
             || status=$?
@@ -89,7 +230,7 @@ jobs:
         env:
           ARTIFACT_DIR: ${{ runner.temp }}/flake-artifacts
           SUITE: go-app
-          SHARD: ${{ matrix.slice }}/4
+          SHARD: ${{ matrix.slice }}/${{ needs.setup.outputs.go_app_shards }}
           REPORT_FILE: go-app-${{ matrix.slice }}.go-test.json
           LOG_FILE: go-app-${{ matrix.slice }}.stderr.log
           REPORT_KIND: go
@@ -151,18 +292,18 @@ jobs:
           if-no-files-found: warn
           retention-days: 7
 
-  # internal/drive in 2 slices with -shuffle=on and -count=<go_count> so it
+  # internal/drive slices with -shuffle=on and -count=<go_count> so it
   # does not compete with internal/db and internal/syncconn inside go-rest.
-  # Changing the slice count means updating matrix.slice, SHARD, and
-  # --expect-shards go-drive=... in report-flakes.
+  # Shard count comes from top-level env.NIGHTLY_GO_DRIVE_SHARDS via setup.
   go-drive:
-    name: go-drive (${{ matrix.slice }}/2)
+    name: go-drive (${{ matrix.slice }}/${{ needs.setup.outputs.go_drive_shards }})
+    needs: [setup]
     runs-on: ubuntu-latest
     timeout-minutes: 40
     strategy:
       fail-fast: false
       matrix:
-        slice: [1, 2]
+        slice: ${{ fromJSON(needs.setup.outputs.go_drive_matrix) }}
     steps:
       - name: Validate inputs
         id: validate
@@ -177,15 +318,35 @@ jobs:
       - uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
+          cache: false
+      - name: Restore Go module cache
+        id: cache-mod
+        uses: actions/cache/restore@v6
+        with:
+          path: ~/go/pkg/mod
+          key: go-mod-${{ runner.os }}-${{ hashFiles('go.mod', 'go.sum') }}
+          restore-keys: |
+            go-mod-${{ runner.os }}-
+      - name: Restore Go race build cache
+        id: cache-build
+        uses: actions/cache/restore@v6
+        with:
+          path: ${{ runner.temp }}/go-race-cache
+          key: go-race-build-${{ runner.os }}-${{ hashFiles('go.mod', 'go.sum') }}-${{ hashFiles('**/*.go') }}
+          restore-keys: |
+            go-race-build-${{ runner.os }}-${{ hashFiles('go.mod', 'go.sum') }}-
+            go-race-build-${{ runner.os }}-
       - name: Run Go drive shard
         id: test
         env:
+          GOCACHE: ${{ runner.temp }}/go-race-cache
           ARTIFACT_DIR: ${{ runner.temp }}/flake-artifacts
           SLICE: ${{ matrix.slice }}
+          TOTAL_SHARDS: ${{ needs.setup.outputs.go_drive_shards }}
           GO_COUNT: ${{ inputs.go_count || '2' }}
         run: |
           set -o pipefail
-          mkdir -p "$ARTIFACT_DIR"
+          mkdir -p "$GOCACHE" "$ARTIFACT_DIR"
           fifo_dir=$(mktemp -d "${RUNNER_TEMP}/go-drive-${SLICE}-fifo.XXXXXX")
           trap 'rm -rf -- "$fifo_dir"' EXIT
           stderr_fifo="${fifo_dir}/stderr"
@@ -193,7 +354,7 @@ jobs:
           tee "${ARTIFACT_DIR}/go-drive-${SLICE}.stderr.log" <"$stderr_fifo" >&2 &
           tee_pid=$!
           status=0
-          make -s ci-go-drive SHARD="${SLICE}/2" GO_TEST_TIMEOUT=30m GO_TEST_EXTRA="-shuffle=on -count=${GO_COUNT}" \
+          make -s ci-go-drive SHARD="${SLICE}/${TOTAL_SHARDS}" GO_TEST_TIMEOUT=30m GO_TEST_EXTRA="-shuffle=on -count=${GO_COUNT}" \
             2>"$stderr_fifo" \
             | tee "${ARTIFACT_DIR}/go-drive-${SLICE}.go-test.json" \
             || status=$?
@@ -205,7 +366,7 @@ jobs:
         env:
           ARTIFACT_DIR: ${{ runner.temp }}/flake-artifacts
           SUITE: go-drive
-          SHARD: ${{ matrix.slice }}/2
+          SHARD: ${{ matrix.slice }}/${{ needs.setup.outputs.go_drive_shards }}
           REPORT_FILE: go-drive-${{ matrix.slice }}.go-test.json
           LOG_FILE: go-drive-${{ matrix.slice }}.stderr.log
           REPORT_KIND: go
@@ -267,17 +428,18 @@ jobs:
           if-no-files-found: warn
           retention-days: 7
 
-  # Every Go package except internal/app and internal/drive, dealt out
-  # round-robin across 4 slices. Changing the slice count means updating
-  # matrix.slice, SHARD, and --expect-shards go-rest=... in report-flakes.
+  # Every Go package except internal/app and internal/drive, distributed across
+  # duration-weighted slices. Shard count comes from top-level
+  # env.NIGHTLY_GO_REST_SHARDS via setup.
   go-rest:
-    name: go-rest (${{ matrix.slice }}/4)
+    name: go-rest (${{ matrix.slice }}/${{ needs.setup.outputs.go_rest_shards }})
+    needs: [setup]
     runs-on: ubuntu-latest
     timeout-minutes: 40
     strategy:
       fail-fast: false
       matrix:
-        slice: [1, 2, 3, 4]
+        slice: ${{ fromJSON(needs.setup.outputs.go_rest_matrix) }}
     steps:
       - name: Validate inputs
         id: validate
@@ -292,15 +454,35 @@ jobs:
       - uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
+          cache: false
+      - name: Restore Go module cache
+        id: cache-mod
+        uses: actions/cache/restore@v6
+        with:
+          path: ~/go/pkg/mod
+          key: go-mod-${{ runner.os }}-${{ hashFiles('go.mod', 'go.sum') }}
+          restore-keys: |
+            go-mod-${{ runner.os }}-
+      - name: Restore Go race build cache
+        id: cache-build
+        uses: actions/cache/restore@v6
+        with:
+          path: ${{ runner.temp }}/go-race-cache
+          key: go-race-build-${{ runner.os }}-${{ hashFiles('go.mod', 'go.sum') }}-${{ hashFiles('**/*.go') }}
+          restore-keys: |
+            go-race-build-${{ runner.os }}-${{ hashFiles('go.mod', 'go.sum') }}-
+            go-race-build-${{ runner.os }}-
       - name: Run Go rest shard
         id: test
         env:
+          GOCACHE: ${{ runner.temp }}/go-race-cache
           ARTIFACT_DIR: ${{ runner.temp }}/flake-artifacts
           SLICE: ${{ matrix.slice }}
+          TOTAL_SHARDS: ${{ needs.setup.outputs.go_rest_shards }}
           GO_COUNT: ${{ inputs.go_count || '2' }}
         run: |
           set -o pipefail
-          mkdir -p "$ARTIFACT_DIR"
+          mkdir -p "$GOCACHE" "$ARTIFACT_DIR"
           fifo_dir=$(mktemp -d "${RUNNER_TEMP}/go-rest-${SLICE}-fifo.XXXXXX")
           trap 'rm -rf -- "$fifo_dir"' EXIT
           stderr_fifo="${fifo_dir}/stderr"
@@ -308,7 +490,7 @@ jobs:
           tee "${ARTIFACT_DIR}/go-rest-${SLICE}.stderr.log" <"$stderr_fifo" >&2 &
           tee_pid=$!
           status=0
-          make -s ci-go-rest SHARD="${SLICE}/4" GO_TEST_TIMEOUT=30m GO_TEST_EXTRA="-shuffle=on -count=${GO_COUNT}" \
+          make -s ci-go-rest SHARD="${SLICE}/${TOTAL_SHARDS}" GO_TEST_TIMEOUT=30m GO_TEST_EXTRA="-shuffle=on -count=${GO_COUNT}" \
             2>"$stderr_fifo" \
             | tee "${ARTIFACT_DIR}/go-rest-${SLICE}.go-test.json" \
             || status=$?
@@ -320,7 +502,7 @@ jobs:
         env:
           ARTIFACT_DIR: ${{ runner.temp }}/flake-artifacts
           SUITE: go-rest
-          SHARD: ${{ matrix.slice }}/4
+          SHARD: ${{ matrix.slice }}/${{ needs.setup.outputs.go_rest_shards }}
           REPORT_FILE: go-rest-${{ matrix.slice }}.go-test.json
           LOG_FILE: go-rest-${{ matrix.slice }}.stderr.log
           REPORT_KIND: go
@@ -382,18 +564,32 @@ jobs:
           if-no-files-found: warn
           retention-days: 7
 
-  # Chromium E2E scenarios in 10 duration-balanced slices (scripts/e2e-shard),
-  # repeated with retries disabled and failure traces enabled. Changing the
-  # slice count means updating matrix.slice, scripts/e2e-shard, and
-  # --expect-shards e2e=... in report-flakes.
+  # Chromium E2E scenarios in duration-balanced slices (scripts/e2e-shard),
+  # repeated with retries disabled and failure traces enabled. Runs inside the
+  # same version-pinned official Microsoft Playwright container as ci.yml,
+  # consumes the prebuilt binaries from build-binaries, and derives its shard
+  # count from top-level env.NIGHTLY_E2E_SHARDS via setup.
   e2e:
-    name: e2e (${{ matrix.slice }}/10)
+    name: e2e (${{ matrix.slice }}/${{ needs.setup.outputs.e2e_shards }})
+    needs: [setup, build-binaries]
     runs-on: ubuntu-latest
+    container:
+      image: mcr.microsoft.com/playwright:v1.65.1-noble
+      options: --shm-size=2g
+    defaults:
+      run:
+        shell: bash
+    env:
+      # Recorded Node major bundled in mcr.microsoft.com/playwright:v1.65.1-noble
+      # (Ubuntu 24.04 container base vs Ubuntu 26.04 host runner; OCI config
+      # ARG NODE_VERSION=26). Checked statically against .node-version by
+      # scripts/check-node-version and asserted at runtime inside the container.
+      PLAYWRIGHT_CONTAINER_NODE_MAJOR: '26'
     timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
-        slice: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+        slice: ${{ fromJSON(needs.setup.outputs.e2e_matrix) }}
     steps:
       - name: Validate inputs
         id: validate
@@ -405,21 +601,47 @@ jobs:
             exit 2
           fi
       - uses: actions/checkout@v7
-      - uses: actions/setup-go@v6
+      - name: Configure container environment and verify Node version
+        id: container_env
+        run: |
+          [[ -n ${RUNNER_TEMP:-} ]] || { echo "e2e: RUNNER_TEMP is not set inside container" >&2; exit 1; }
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          echo "runner_temp=${RUNNER_TEMP}" >> "$GITHUB_OUTPUT"
+          expected_major=$(tr -d '[:space:]' <.node-version)
+          expected_major=${expected_major#v}
+          expected_major=${expected_major%%.*}
+          actual_major=$(node -p 'process.versions.node.split(".")[0]')
+          if ! [[ $actual_major == "$expected_major" && $actual_major == "$PLAYWRIGHT_CONTAINER_NODE_MAJOR" ]]; then
+            printf 'Playwright container Node major %s does not match .node-version (%s) and PLAYWRIGHT_CONTAINER_NODE_MAJOR (%s)\n' \
+              "$actual_major" "$expected_major" "$PLAYWRIGHT_CONTAINER_NODE_MAJOR" >&2
+            exit 1
+          fi
+          printf 'Playwright container Node %s matches pinned major %s\n' "$(node -v)" "$expected_major"
+      - name: Download prebuilt binaries
+        uses: actions/download-artifact@v8
         with:
-          go-version-file: go.mod
-      - uses: actions/setup-node@v6
+          name: nightly-binaries
+          path: ${{ steps.container_env.outputs.runner_temp }}/nightly-binaries
+      - name: Extract prebuilt binaries
+        run: |
+          tar -xf "${RUNNER_TEMP}/nightly-binaries/nightly-binaries.tar" \
+            outpost \
+            outpost-fakemail \
+            outpost-push-relay \
+            outpost-fakepush \
+            outpost-fakes3
+          for bin in outpost outpost-fakemail outpost-push-relay outpost-fakepush outpost-fakes3; do
+            test -x "./${bin}" || { printf 'e2e: missing or non-executable prebuilt binary ./%s\n' "$bin" >&2; exit 1; }
+          done
+      - name: Restore web npm cache
+        uses: actions/cache/restore@v6
         with:
-          node-version-file: .node-version
-          cache: npm
-          cache-dependency-path: web/package-lock.json
-      - uses: actions/cache@v6
-        with:
-          path: ~/.cache/ms-playwright
-          key: playwright-${{ runner.os }}-${{ hashFiles('web/package-lock.json') }}
-      # --with-deps installs Chromium's system libraries with apt.
-      - run: make preflight-setup PLAYWRIGHT_INSTALL_FLAGS=--with-deps
-      - run: make build-binary
+          path: ~/.npm
+          key: npm-web-${{ runner.os }}-${{ hashFiles('web/package-lock.json') }}
+          restore-keys: |
+            npm-web-${{ runner.os }}-
+      - name: Install web dependencies
+        run: npm --prefix web ci
       # Each worker runs both Chromium and an outpost serve process. Pinned
       # explicitly to 2 for 4-vCPU ubuntu-latest runners (matching ci.yml).
       # PW_TRACE=1 switches playwright.config.ts to retain-on-failure so traces
@@ -427,16 +649,20 @@ jobs:
       - name: Run Playwright E2E shard
         id: test
         env:
-          ARTIFACT_DIR: ${{ runner.temp }}/flake-artifacts
           SLICE: ${{ matrix.slice }}
+          TOTAL_SHARDS: ${{ needs.setup.outputs.e2e_shards }}
           E2E_REPEAT: ${{ inputs.e2e_repeat || '3' }}
           PLAYWRIGHT_WORKERS: 2
           PW_TRACE: 1
-          PLAYWRIGHT_JSON_OUTPUT_FILE: ${{ runner.temp }}/flake-artifacts/e2e-${{ matrix.slice }}.playwright.json
         run: |
+          ARTIFACT_DIR="${RUNNER_TEMP}/flake-artifacts"
           mkdir -p "$ARTIFACT_DIR"
+          export PLAYWRIGHT_JSON_OUTPUT_FILE="${ARTIFACT_DIR}/e2e-${SLICE}.playwright.json"
+          for bin in outpost outpost-fakemail outpost-push-relay outpost-fakepush outpost-fakes3; do
+            test -x "./${bin}" || { printf 'e2e: missing or non-executable prebuilt binary ./%s\n' "$bin" >&2; exit 1; }
+          done
           status=0
-          scripts/e2e-shard --weights scripts/ci-weights/e2e.tsv "${SLICE}/10" -- \
+          scripts/e2e-shard --weights scripts/ci-weights/e2e.tsv "${SLICE}/${TOTAL_SHARDS}" -- \
             "--repeat-each=${E2E_REPEAT}" \
             --retries=0 \
             --reporter=line,json \
@@ -444,11 +670,11 @@ jobs:
           echo "exit_code=${status}" >> "$GITHUB_OUTPUT"
           exit "$status"
       - name: Write shard status
+        id: status
         if: ${{ always() }}
         env:
-          ARTIFACT_DIR: ${{ runner.temp }}/flake-artifacts
           SUITE: e2e
-          SHARD: ${{ matrix.slice }}/10
+          SHARD: ${{ matrix.slice }}/${{ needs.setup.outputs.e2e_shards }}
           REPORT_FILE: e2e-${{ matrix.slice }}.playwright.json
           REPORT_KIND: playwright
           JOB_STATUS: ${{ job.status }}
@@ -456,7 +682,10 @@ jobs:
           TEST_OUTCOME: ${{ steps.test.outcome }}
           TEST_EXIT_CODE: ${{ steps.test.outputs.exit_code }}
         run: |
+          ARTIFACT_DIR="${RUNNER_TEMP}/flake-artifacts"
+          export ARTIFACT_DIR
           mkdir -p "$ARTIFACT_DIR"
+          echo "artifact_dir=${ARTIFACT_DIR}" >> "$GITHUB_OUTPUT"
           python3 -I - <<'PY'
           import json
           import os
@@ -500,11 +729,11 @@ jobs:
               fh.write("\n")
           PY
       - name: Upload shard artifacts
-        if: ${{ always() }}
+        if: ${{ always() && steps.status.outputs.artifact_dir != '' }}
         uses: actions/upload-artifact@v7
         with:
           name: flake-e2e-${{ matrix.slice }}
-          path: ${{ runner.temp }}/flake-artifacts/
+          path: ${{ steps.status.outputs.artifact_dir }}
           if-no-files-found: warn
           retention-days: 7
       - name: Upload browser diagnostics and traces
@@ -517,41 +746,52 @@ jobs:
           retention-days: 7
 
   # Nightly Mobile JS checks + live TLS integration suite (matches ci.yml).
+  # Consumes prebuilt Go binaries from build-binaries instead of recompiling.
   mobile-checks:
     name: mobile-checks
+    needs: [build-binaries]
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/setup-go@v6
-        with:
-          go-version-file: go.mod
       - uses: actions/setup-node@v6
         with:
           node-version-file: .node-version
           cache: npm
           cache-dependency-path: mobile/package-lock.json
+      - name: Download prebuilt binaries
+        uses: actions/download-artifact@v8
+        with:
+          name: nightly-binaries
+          path: ${{ runner.temp }}/nightly-binaries
+      - name: Extract prebuilt binaries for mobile integration tests
+        run: |
+          tar -xf "${RUNNER_TEMP}/nightly-binaries/nightly-binaries.tar" \
+            -C "${RUNNER_TEMP}/nightly-binaries" \
+            outpost \
+            outpost-fakemail \
+            outpost-push-relay \
+            outpost-fakepush \
+            outpost-fakes3
+          for bin in outpost outpost-fakemail outpost-push-relay outpost-fakepush outpost-fakes3; do
+            test -x "${RUNNER_TEMP}/nightly-binaries/${bin}"
+          done
       - run: npm --prefix mobile ci
       - name: Run mobile JS checks and live TLS integration suite
         id: test
         env:
           ARTIFACT_DIR: ${{ runner.temp }}/flake-artifacts
+          OUTPOST_BIN: ${{ runner.temp }}/nightly-binaries/outpost
+          OUTPOST_FAKEMAIL_BIN: ${{ runner.temp }}/nightly-binaries/outpost-fakemail
+          OUTPOST_PUSH_RELAY_BIN: ${{ runner.temp }}/nightly-binaries/outpost-push-relay
+          OUTPOST_FAKEPUSH_BIN: ${{ runner.temp }}/nightly-binaries/outpost-fakepush
+          OUTPOST_FAKES3_BIN: ${{ runner.temp }}/nightly-binaries/outpost-fakes3
         run: |
           mkdir -p "$ARTIFACT_DIR"
           status=0
           {
             make ci-mobile-checks &&
-            go build -o "${RUNNER_TEMP}/outpost" ./cmd/outpost &&
-            go build -o "${RUNNER_TEMP}/outpost-fakemail" ./cmd/outpost-fakemail &&
-            go build -o "${RUNNER_TEMP}/outpost-push-relay" ./cmd/outpost-push-relay &&
-            go build -o "${RUNNER_TEMP}/outpost-fakepush" ./cmd/outpost-fakepush &&
-            go build -o "${RUNNER_TEMP}/outpost-fakes3" ./cmd/outpost-fakes3 &&
-            OUTPOST_BIN="${RUNNER_TEMP}/outpost" \
-            OUTPOST_FAKEMAIL_BIN="${RUNNER_TEMP}/outpost-fakemail" \
-            OUTPOST_PUSH_RELAY_BIN="${RUNNER_TEMP}/outpost-push-relay" \
-            OUTPOST_FAKEPUSH_BIN="${RUNNER_TEMP}/outpost-fakepush" \
-            OUTPOST_FAKES3_BIN="${RUNNER_TEMP}/outpost-fakes3" \
-              npm --prefix mobile run test:integration
+            npm --prefix mobile run test:integration
           } >"${ARTIFACT_DIR}/mobile-checks.log" 2>&1 || status=$?
           tail -n 120 "${ARTIFACT_DIR}/mobile-checks.log" || true
           echo "exit_code=${status}" >> "$GITHUB_OUTPUT"
@@ -587,7 +827,138 @@ jobs:
           if-no-files-found: warn
           retention-days: 7
 
-  # Nightly Outpost Drive Linux checks (matches ci.yml).
+  # Unconditional nightly iOS Swift native unit tests (matches ci.yml
+  # mobile-native-ios) so scheduled runs always cover every Swift package even
+  # when main pushes skip unrelated native paths.
+  mobile-native-ios:
+    name: mobile-native-ios
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - name: Run Swift native unit tests (outpost-auth-store, outpost-push, outpost-tus, outpost-share, outpost-file-provider, outpost-background-refresh, outpost-build-provenance)
+        id: test
+        env:
+          ARTIFACT_DIR: ${{ runner.temp }}/flake-artifacts
+        run: |
+          mkdir -p "$ARTIFACT_DIR"
+          status=0
+          {
+            swift test --package-path mobile/modules/outpost-auth-store/ios &&
+            swift test --package-path mobile/modules/outpost-push/ios &&
+            swift test --package-path mobile/modules/outpost-tus/ios &&
+            swift test --package-path mobile/modules/outpost-share/ios &&
+            swift test --package-path mobile/modules/outpost-file-provider/ios &&
+            swift test --package-path mobile/modules/outpost-background-refresh/ios &&
+            swift test --package-path mobile/modules/outpost-build-provenance/ios
+          } >"${ARTIFACT_DIR}/mobile-native-ios.log" 2>&1 || status=$?
+          tail -n 120 "${ARTIFACT_DIR}/mobile-native-ios.log" || true
+          echo "exit_code=${status}" >> "$GITHUB_OUTPUT"
+          exit "$status"
+      - name: Write shard status
+        if: ${{ always() }}
+        env:
+          ARTIFACT_DIR: ${{ runner.temp }}/flake-artifacts
+          JOB_STATUS: ${{ job.status }}
+          TEST_OUTCOME: ${{ steps.test.outcome }}
+          TEST_EXIT_CODE: ${{ steps.test.outputs.exit_code }}
+        run: |
+          mkdir -p "$ARTIFACT_DIR"
+          python3 -I - <<'PY'
+          import json
+          import os
+          artifact_dir = os.environ["ARTIFACT_DIR"]
+          job_status = os.environ.get("JOB_STATUS", "").strip()
+          test_outcome = os.environ.get("TEST_OUTCOME", "").strip()
+          exit_code_raw = os.environ.get("TEST_EXIT_CODE", "").strip()
+          exit_code = int(exit_code_raw) if exit_code_raw.lstrip("-").isdigit() else None
+          status = test_outcome if test_outcome in ("success", "failure", "cancelled") else (job_status or "failure")
+          with open(os.path.join(artifact_dir, "status.json"), "w", encoding="utf-8") as fh:
+              json.dump({"suite": "mobile-native-ios", "shard": "1/1", "status": status, "exit_code": exit_code, "log": "mobile-native-ios.log", "kind": "infra"}, fh, indent=2)
+              fh.write("\n")
+          PY
+      - name: Upload shard artifacts
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: flake-mobile-native-ios
+          path: ${{ runner.temp }}/flake-artifacts/
+          if-no-files-found: warn
+          retention-days: 7
+
+  # Unconditional nightly Android Expo prebuild, manifest validation, and Gradle
+  # JVM unit tests (matches ci.yml mobile-native-android) so scheduled runs
+  # always maintain full Android native coverage after main pushes become path-gated.
+  mobile-native-android:
+    name: mobile-native-android
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v6
+        with:
+          node-version-file: .node-version
+          cache: npm
+          cache-dependency-path: mobile/package-lock.json
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "17"
+          cache: gradle
+      - name: Install mobile dependencies
+        run: npm --prefix mobile ci
+      - name: Prebuild Android and run Gradle JVM unit tests (outpost-auth-store, outpost-push, outpost-tus, outpost-share, outpost-documents-provider, outpost-background-refresh, outpost-build-provenance)
+        id: test
+        env:
+          ARTIFACT_DIR: ${{ runner.temp }}/flake-artifacts
+          APP_VARIANT: production
+          OUTPOST_MOBILE_DOGFOOD_OTA: "0"
+        run: |
+          mkdir -p "$ARTIFACT_DIR"
+          status=0
+          {
+            (cd mobile && npx expo prebuild --platform android --clean) &&
+            node mobile/scripts/check-prebuilt-manifest.mjs --platform android --variant production &&
+            (cd mobile/android && ./gradlew --no-daemon :outpost-auth-store:testDebugUnitTest :outpost-push:testDebugUnitTest :outpost-tus:testDebugUnitTest :outpost-share:testDebugUnitTest :outpost-documents-provider:testDebugUnitTest :outpost-background-refresh:testDebugUnitTest :outpost-build-provenance:testDebugUnitTest)
+          } >"${ARTIFACT_DIR}/mobile-native-android.log" 2>&1 || status=$?
+          tail -n 120 "${ARTIFACT_DIR}/mobile-native-android.log" || true
+          echo "exit_code=${status}" >> "$GITHUB_OUTPUT"
+          exit "$status"
+      - name: Write shard status
+        if: ${{ always() }}
+        env:
+          ARTIFACT_DIR: ${{ runner.temp }}/flake-artifacts
+          JOB_STATUS: ${{ job.status }}
+          TEST_OUTCOME: ${{ steps.test.outcome }}
+          TEST_EXIT_CODE: ${{ steps.test.outputs.exit_code }}
+        run: |
+          mkdir -p "$ARTIFACT_DIR"
+          python3 -I - <<'PY'
+          import json
+          import os
+          artifact_dir = os.environ["ARTIFACT_DIR"]
+          job_status = os.environ.get("JOB_STATUS", "").strip()
+          test_outcome = os.environ.get("TEST_OUTCOME", "").strip()
+          exit_code_raw = os.environ.get("TEST_EXIT_CODE", "").strip()
+          exit_code = int(exit_code_raw) if exit_code_raw.lstrip("-").isdigit() else None
+          status = test_outcome if test_outcome in ("success", "failure", "cancelled") else (job_status or "failure")
+          with open(os.path.join(artifact_dir, "status.json"), "w", encoding="utf-8") as fh:
+              json.dump({"suite": "mobile-native-android", "shard": "1/1", "status": status, "exit_code": exit_code, "log": "mobile-native-android.log", "kind": "infra"}, fh, indent=2)
+              fh.write("\n")
+          PY
+      - name: Upload shard artifacts
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: flake-mobile-native-android
+          path: ${{ runner.temp }}/flake-artifacts/
+          if-no-files-found: warn
+          retention-days: 7
+
+  # Nightly Outpost Drive Linux checks (matches ci.yml drive-checks): inherits
+  # the expanded dual-Cargo-workspace Rust cache, pinned native packaging tools,
+  # fail-fast Docker fallback protection + Debian trixie glibc ceiling, and
+  # self-contained single Go binary build with zero dependency on build-binaries.
   drive-checks:
     name: drive-checks
     runs-on: ubuntu-latest
@@ -597,21 +968,37 @@ jobs:
       - uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
+      - name: Build Outpost Go binaries for Drive tests
+        run: |
+          set -euo pipefail
+          bin_dir="${RUNNER_TEMP}/drive-go-bins"
+          mkdir -p "$bin_dir"
+          CGO_ENABLED=0 go build -o "${bin_dir}/outpost" ./cmd/outpost
+          CGO_ENABLED=0 go build -o "${bin_dir}/outpost-fakes3" ./cmd/outpost-fakes3
+          {
+            echo "OUTPOST_BIN=${bin_dir}/outpost"
+            echo "OUTPOST_FAKES3_BIN=${bin_dir}/outpost-fakes3"
+          } >> "$GITHUB_ENV"
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: "1.100.1"
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: drive -> target
+          workspaces: |
+            drive -> target
+            drive/tray/src-tauri -> target
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-deny@0.22.3
-      - name: Install Linux FUSE3, Qt6/KF6, Python GI, and Tauri dependencies
+      - name: Install Linux FUSE3, Qt6/KF6, Python GI, Tauri, and packaging dependencies
         run: |
+          set -euo pipefail
           sudo apt-get update
           pkgs=(
             cmake
+            dbus
+            desktop-file-utils
             extra-cmake-modules
             fuse3
             gir1.2-glib-2.0
@@ -620,6 +1007,9 @@ jobs:
             libdbus-1-dev
             libfuse3-dev
             libgtk-3-dev
+            libkf6coreaddons-dev
+            libkf6kio-dev
+            libkf6widgetsaddons-dev
             librsvg2-dev
             libsecret-1-dev
             libssl-dev
@@ -633,17 +1023,66 @@ jobs:
             qt6-base-dev
             qt6-declarative-dev
             qt6-declarative-dev-tools
+            rpm
+            shellcheck
+            squashfs-tools
+            xvfb
+            xz-utils
           )
-          for kf6_pkg in libkf6coreaddons-dev libkf6kio-dev libkf6widgetsaddons-dev; do
-            if apt-cache show "$kf6_pkg" >/dev/null 2>&1; then
-              pkgs+=("$kf6_pkg")
-            fi
-          done
           sudo apt-get install -y --no-install-recommends "${pkgs[@]}"
+      - name: Install pinned nfpm and AppImage Type 2 runtime
+        # Keep versions and SHA-256 checksums synchronized with drive/ci/Dockerfile
+        # (enforced by scripts/check-drive-packaging-pins in ci-contract-scripts).
+        env:
+          NFPM_VERSION: "2.49.2"
+          NFPM_SHA256_AMD64: "494554fc9105c0bcea5c5e8e6cb9b4ac155ff5b22f27501c9e9e8d8803ca1c15"
+          NFPM_SHA256_ARM64: "c8fbda66464c76d0dff238ac6edbca5d818c14b333a10611f7dd9a492b7cefde"
+          APPIMAGE_RUNTIME_TAG: "20251108"
+          APPIMAGE_RUNTIME_SHA256_AMD64: "2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d"
+          APPIMAGE_RUNTIME_SHA256_ARM64: "00cbdfcf917cc6c0ff6d3347d59e0ca1f7f45a6df1a428a0d6d8a78664d87444"
+        run: |
+          set -euo pipefail
+          arch="$(dpkg --print-architecture)"
+          case "$arch" in
+            amd64)
+              nfpm_tarball="nfpm_${NFPM_VERSION}_Linux_x86_64.tar.gz"
+              nfpm_sha="${NFPM_SHA256_AMD64}"
+              rt_name="runtime-x86_64"
+              rt_sha="${APPIMAGE_RUNTIME_SHA256_AMD64}"
+              ;;
+            arm64)
+              nfpm_tarball="nfpm_${NFPM_VERSION}_Linux_arm64.tar.gz"
+              nfpm_sha="${NFPM_SHA256_ARM64}"
+              rt_name="runtime-aarch64"
+              rt_sha="${APPIMAGE_RUNTIME_SHA256_ARM64}"
+              ;;
+            *)
+              echo "Unsupported architecture for Drive packaging tools: $arch" >&2
+              exit 1
+              ;;
+          esac
+
+          tmp_dir="$(mktemp -d "${RUNNER_TEMP}/drive-packaging-tools.XXXXXX")"
+          trap 'rm -rf -- "$tmp_dir"' EXIT
+
+          curl -fsSL "https://github.com/goreleaser/nfpm/releases/download/v${NFPM_VERSION}/${nfpm_tarball}" \
+            -o "${tmp_dir}/${nfpm_tarball}"
+          echo "${nfpm_sha}  ${tmp_dir}/${nfpm_tarball}" | sha256sum -c -
+          sudo tar -C /usr/local/bin -xzf "${tmp_dir}/${nfpm_tarball}" nfpm
+          sudo chmod 0755 /usr/local/bin/nfpm
+          nfpm --version
+
+          sudo install -d -m 0755 /usr/local/share/outpost-drive-ci
+          curl -fsSL "https://github.com/AppImage/type2-runtime/releases/download/${APPIMAGE_RUNTIME_TAG}/${rt_name}" \
+            -o "${tmp_dir}/${rt_name}"
+          echo "${rt_sha}  ${tmp_dir}/${rt_name}" | sha256sum -c -
+          sudo install -m 0755 "${tmp_dir}/${rt_name}" "/usr/local/share/outpost-drive-ci/${rt_name}"
       - name: Run Outpost Drive CI checks
         id: test
         env:
           ARTIFACT_DIR: ${{ runner.temp }}/flake-artifacts
+          OUTPOST_DRIVE_NO_DOCKER_FALLBACK: "1"
+          OUTPOST_DRIVE_MAX_GLIBC: "2.41"
         run: |
           mkdir -p "$ARTIFACT_DIR"
           status=0
@@ -678,6 +1117,57 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: flake-drive-checks
+          path: ${{ runner.temp }}/flake-artifacts/
+          if-no-files-found: warn
+          retention-days: 7
+
+  # Scheduled nightly Debian trixie container packaging verification off the PR
+  # critical path: exercises full Debian trixie distro/library parity inside
+  # drive/ci/Dockerfile via drive/ci/linux-test-env.sh -> drive/ci/10-packaging.sh.
+  drive-trixie-packaging:
+    name: drive-trixie-packaging
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      - name: Run Outpost Drive Debian trixie container packaging checks
+        id: test
+        env:
+          ARTIFACT_DIR: ${{ runner.temp }}/flake-artifacts
+        run: |
+          mkdir -p "$ARTIFACT_DIR"
+          status=0
+          drive/ci/linux-test-env.sh --no-fuse -- drive/ci/10-packaging.sh >"${ARTIFACT_DIR}/drive-trixie-packaging.log" 2>&1 || status=$?
+          tail -n 120 "${ARTIFACT_DIR}/drive-trixie-packaging.log" || true
+          echo "exit_code=${status}" >> "$GITHUB_OUTPUT"
+          exit "$status"
+      - name: Write shard status
+        if: ${{ always() }}
+        env:
+          ARTIFACT_DIR: ${{ runner.temp }}/flake-artifacts
+          JOB_STATUS: ${{ job.status }}
+          TEST_OUTCOME: ${{ steps.test.outcome }}
+          TEST_EXIT_CODE: ${{ steps.test.outputs.exit_code }}
+        run: |
+          mkdir -p "$ARTIFACT_DIR"
+          python3 -I - <<'PY'
+          import json
+          import os
+          artifact_dir = os.environ["ARTIFACT_DIR"]
+          job_status = os.environ.get("JOB_STATUS", "").strip()
+          test_outcome = os.environ.get("TEST_OUTCOME", "").strip()
+          exit_code_raw = os.environ.get("TEST_EXIT_CODE", "").strip()
+          exit_code = int(exit_code_raw) if exit_code_raw.lstrip("-").isdigit() else None
+          status = test_outcome if test_outcome in ("success", "failure", "cancelled") else (job_status or "failure")
+          with open(os.path.join(artifact_dir, "status.json"), "w", encoding="utf-8") as fh:
+              json.dump({"suite": "drive-trixie-packaging", "shard": "1/1", "status": status, "exit_code": exit_code, "log": "drive-trixie-packaging.log", "kind": "infra"}, fh, indent=2)
+              fh.write("\n")
+          PY
+      - name: Upload shard artifacts
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: flake-drive-trixie-packaging
           path: ${{ runner.temp }}/flake-artifacts/
           if-no-files-found: warn
           retention-days: 7
@@ -744,7 +1234,7 @@ jobs:
   report-flakes:
     name: report-flakes
     if: ${{ always() }}
-    needs: [go-app, go-drive, go-rest, e2e, mobile-checks, drive-checks, drive-macos-checks]
+    needs: [setup, build-binaries, go-app, go-drive, go-rest, e2e, mobile-checks, mobile-native-ios, mobile-native-android, drive-checks, drive-trixie-packaging, drive-macos-checks]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -768,36 +1258,78 @@ jobs:
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           SHA: ${{ github.sha }}
           REF: ${{ github.ref }}
+          SETUP_RESULT: ${{ needs.setup.result }}
+          BUILD_BINARIES_RESULT: ${{ needs.build-binaries.result }}
           GO_APP_RESULT: ${{ needs.go-app.result }}
           GO_DRIVE_RESULT: ${{ needs.go-drive.result }}
           GO_REST_RESULT: ${{ needs.go-rest.result }}
           E2E_RESULT: ${{ needs.e2e.result }}
           MOBILE_CHECKS_RESULT: ${{ needs.mobile-checks.result }}
+          MOBILE_NATIVE_IOS_RESULT: ${{ needs.mobile-native-ios.result }}
+          MOBILE_NATIVE_ANDROID_RESULT: ${{ needs.mobile-native-android.result }}
           DRIVE_CHECKS_RESULT: ${{ needs.drive-checks.result }}
+          DRIVE_TRIXIE_PACKAGING_RESULT: ${{ needs.drive-trixie-packaging.result }}
           DRIVE_MACOS_CHECKS_RESULT: ${{ needs.drive-macos-checks.result }}
+          GO_APP_SHARDS: ${{ needs.setup.outputs.go_app_shards || env.NIGHTLY_GO_APP_SHARDS }}
+          GO_DRIVE_SHARDS: ${{ needs.setup.outputs.go_drive_shards || env.NIGHTLY_GO_DRIVE_SHARDS }}
+          GO_REST_SHARDS: ${{ needs.setup.outputs.go_rest_shards || env.NIGHTLY_GO_REST_SHARDS }}
+          E2E_SHARDS: ${{ needs.setup.outputs.e2e_shards || env.NIGHTLY_E2E_SHARDS }}
         run: |
           mkdir -p "$ARTIFACTS_DIR"
+          safe_shards() {
+            local count=$1 fallback=$2
+            if [[ $count =~ ^[1-9][0-9]*$ ]]; then
+              printf '%s\n' "$count"
+            elif [[ $fallback =~ ^[1-9][0-9]*$ ]]; then
+              printf '%s\n' "$fallback"
+            else
+              printf '1\n'
+            fi
+          }
+          go_app_shards=$(safe_shards "${GO_APP_SHARDS:-}" "${NIGHTLY_GO_APP_SHARDS:-}")
+          go_drive_shards=$(safe_shards "${GO_DRIVE_SHARDS:-}" "${NIGHTLY_GO_DRIVE_SHARDS:-}")
+          go_rest_shards=$(safe_shards "${GO_REST_SHARDS:-}" "${NIGHTLY_GO_REST_SHARDS:-}")
+          e2e_shards=$(safe_shards "${E2E_SHARDS:-}" "${NIGHTLY_E2E_SHARDS:-}")
+
           args=(
             --artifacts-dir "$ARTIFACTS_DIR"
             --repo "$REPO"
             --run-id "$RUN_ID"
             --run-url "$RUN_URL"
             --sha "$SHA"
+            --job-result "setup=${SETUP_RESULT}"
+            --job-result "build-binaries=${BUILD_BINARIES_RESULT}"
             --job-result "go-app=${GO_APP_RESULT}"
             --job-result "go-drive=${GO_DRIVE_RESULT}"
             --job-result "go-rest=${GO_REST_RESULT}"
             --job-result "e2e=${E2E_RESULT}"
             --job-result "mobile-checks=${MOBILE_CHECKS_RESULT}"
+            --job-result "mobile-native-ios=${MOBILE_NATIVE_IOS_RESULT}"
+            --job-result "mobile-native-android=${MOBILE_NATIVE_ANDROID_RESULT}"
             --job-result "drive-checks=${DRIVE_CHECKS_RESULT}"
+            --job-result "drive-trixie-packaging=${DRIVE_TRIXIE_PACKAGING_RESULT}"
             --job-result "drive-macos-checks=${DRIVE_MACOS_CHECKS_RESULT}"
-            --expect-shards "go-app=4"
-            --expect-shards "go-drive=2"
-            --expect-shards "go-rest=4"
-            --expect-shards "e2e=10"
-            --expect-shards "mobile-checks=1"
+            --expect-shards "mobile-native-ios=1"
+            --expect-shards "mobile-native-android=1"
             --expect-shards "drive-checks=1"
+            --expect-shards "drive-trixie-packaging=1"
             --expect-shards "drive-macos-checks=1"
           )
+          if [[ $SETUP_RESULT == "success" || $GO_APP_RESULT != "skipped" ]]; then
+            args+=(--expect-shards "go-app=${go_app_shards}")
+          fi
+          if [[ $SETUP_RESULT == "success" || $GO_DRIVE_RESULT != "skipped" ]]; then
+            args+=(--expect-shards "go-drive=${go_drive_shards}")
+          fi
+          if [[ $SETUP_RESULT == "success" || $GO_REST_RESULT != "skipped" ]]; then
+            args+=(--expect-shards "go-rest=${go_rest_shards}")
+          fi
+          if [[ ($SETUP_RESULT == "success" && $BUILD_BINARIES_RESULT == "success") || $E2E_RESULT != "skipped" ]]; then
+            args+=(--expect-shards "e2e=${e2e_shards}")
+          fi
+          if [[ $BUILD_BINARIES_RESULT == "success" || $MOBILE_CHECKS_RESULT != "skipped" ]]; then
+            args+=(--expect-shards "mobile-checks=1")
+          fi
           if [[ $REF != "refs/heads/main" ]]; then
             args+=(--dry-run)
           fi
