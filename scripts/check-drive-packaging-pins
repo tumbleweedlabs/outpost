@@ -1,0 +1,164 @@
+#!/usr/bin/env bash
+# Verifies that pinned Outpost Drive Linux packaging tool versions and SHA-256
+# checksums (nfpm and AppImage Type 2 runtime) in GitHub Actions workflows stay
+# strictly synchronized with drive/ci/Dockerfile.
+set -euo pipefail
+
+usage() {
+    cat >&2 <<'EOF'
+Usage: scripts/check-drive-packaging-pins
+
+Verifies that drive/ci/Dockerfile and .github/workflows/ci.yml (plus any other
+workflow under .github/workflows/ declaring NFPM_* or APPIMAGE_RUNTIME_* pins)
+agree on:
+  - NFPM_VERSION and amd64/arm64 SHA-256 checksums
+  - APPIMAGE_RUNTIME_TAG and amd64/arm64 SHA-256 checksums
+  - SHA-256 verification (`sha256sum -c -`) and standard install paths
+EOF
+}
+
+if (($# > 0)); then
+    case "$1" in
+        -h | --help)
+            usage
+            exit 0
+            ;;
+        *)
+            printf 'check-drive-packaging-pins: unexpected argument: %s\n' "$1" >&2
+            usage
+            exit 2
+            ;;
+    esac
+fi
+
+root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
+cd -- "$root"
+
+python3 -I - "$root" <<'PY'
+import pathlib
+import re
+import sys
+
+root = pathlib.Path(sys.argv[1])
+dockerfile = root / "drive/ci/Dockerfile"
+ci_workflow = root / ".github/workflows/ci.yml"
+workflows_dir = root / ".github/workflows"
+
+if not dockerfile.is_file():
+    sys.exit(f"check-drive-packaging-pins: missing {dockerfile}")
+if not ci_workflow.is_file():
+    sys.exit(f"check-drive-packaging-pins: missing {ci_workflow}")
+
+docker_text = dockerfile.read_text(encoding="utf-8")
+
+def extract_single(pattern: str, text: str, label: str) -> str:
+    matches = re.findall(pattern, text, re.MULTILINE)
+    if len(matches) != 1:
+        sys.exit(
+            f"check-drive-packaging-pins: expected exactly 1 match for {label} in {dockerfile}, found {len(matches)}"
+        )
+    return matches[0].strip()
+
+def validate_sha256(val: str, label: str) -> str:
+    if not re.fullmatch(r"[0-9a-f]{64}", val):
+        sys.exit(f"check-drive-packaging-pins: invalid SHA-256 for {label}: {val!r}")
+    return val
+
+def extract_arch_shas(text: str, var_name: str, label: str) -> tuple[str, str]:
+    arch_shas: dict[str, str] = {}
+    # Match amd64) ... <var_name>="<hex>" and arm64) ... <var_name>="<hex>"
+    for arch in ("amd64", "arm64"):
+        m = re.search(
+            rf'{arch}\)\s*\\?\s*\n(?:[^\n]*\n){{0,4}}[^\n]*\b{re.escape(var_name)}="([0-9a-f]{{64}})"',
+            text,
+        )
+        if not m:
+            sys.exit(
+                f"check-drive-packaging-pins: could not parse {label} ({arch}) from {dockerfile}"
+            )
+        arch_shas[arch] = validate_sha256(m.group(1), f"{label} ({arch})")
+    return arch_shas["amd64"], arch_shas["arm64"]
+
+expected = {
+    "NFPM_VERSION": extract_single(r"^ARG\s+NFPM_VERSION=([^\s#]+)", docker_text, "NFPM_VERSION"),
+    "APPIMAGE_RUNTIME_TAG": extract_single(
+        r"^ARG\s+APPIMAGE_RUNTIME_TAG=([^\s#]+)", docker_text, "APPIMAGE_RUNTIME_TAG"
+    ),
+}
+expected["NFPM_SHA256_AMD64"], expected["NFPM_SHA256_ARM64"] = extract_arch_shas(
+    docker_text, "nfpm_sha", "nfpm_sha"
+)
+expected["APPIMAGE_RUNTIME_SHA256_AMD64"], expected["APPIMAGE_RUNTIME_SHA256_ARM64"] = (
+    extract_arch_shas(docker_text, "rt_sha", "rt_sha")
+)
+
+PIN_KEYS = (
+    "NFPM_VERSION",
+    "NFPM_SHA256_AMD64",
+    "NFPM_SHA256_ARM64",
+    "APPIMAGE_RUNTIME_TAG",
+    "APPIMAGE_RUNTIME_SHA256_AMD64",
+    "APPIMAGE_RUNTIME_SHA256_ARM64",
+)
+
+def parse_workflow_pins(wf_text: str) -> dict[str, list[str]]:
+    found: dict[str, list[str]] = {k: [] for k in PIN_KEYS}
+    for key in PIN_KEYS:
+        for m in re.finditer(
+            rf'^\s*{re.escape(key)}\s*:\s*["\']?([^"\'\s#]+)["\']?',
+            wf_text,
+            re.MULTILINE,
+        ):
+            found[key].append(m.group(1).strip())
+    return found
+
+failures: list[str] = []
+checked_workflows: list[str] = []
+
+workflow_files = sorted(
+    p for p in workflows_dir.iterdir() if p.is_file() and p.suffix in {".yml", ".yaml"}
+)
+
+for wf in workflow_files:
+    rel = wf.relative_to(root).as_posix()
+    text = wf.read_text(encoding="utf-8")
+    pins = parse_workflow_pins(text)
+    any_present = any(pins[k] for k in PIN_KEYS)
+    is_primary_ci = wf.resolve() == ci_workflow.resolve()
+
+    if not is_primary_ci and not any_present:
+        continue
+
+    checked_workflows.append(rel)
+
+    for key in PIN_KEYS:
+        vals = pins[key]
+        if not vals:
+            failures.append(f"{rel}: missing required pin {key} (expected {expected[key]})")
+            continue
+        for val in vals:
+            if val != expected[key]:
+                failures.append(
+                    f"{rel}: pin {key}={val!r} drifted from drive/ci/Dockerfile ({expected[key]!r})"
+                )
+
+    if "sha256sum -c -" not in text:
+        failures.append(f"{rel}: missing 'sha256sum -c -' verification for Drive packaging tools")
+    if "/usr/local/share/outpost-drive-ci/" not in text:
+        failures.append(
+            f"{rel}: missing standard AppImage runtime install path '/usr/local/share/outpost-drive-ci/'"
+        )
+    if "/usr/local/bin" not in text:
+        failures.append(f"{rel}: missing /usr/local/bin install destination for nfpm")
+
+if failures:
+    for msg in failures:
+        print(f"check-drive-packaging-pins: {msg}", file=sys.stderr)
+    sys.exit(1)
+
+print(
+    f"Drive packaging pin parity check passed "
+    f"(nfpm={expected['NFPM_VERSION']}, appimage-runtime={expected['APPIMAGE_RUNTIME_TAG']}, "
+    f"workflows={', '.join(checked_workflows)})."
+)
+PY

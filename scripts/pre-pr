@@ -30,23 +30,25 @@ usage() {
     cat >&2 <<'EOF'
 Usage: scripts/pre-pr [--list] [<base-ref>]
 
-Runs the local blast-radius pre-PR gate comparing the working tree (including
-uncommitted and untracked files) against its merge base with <base-ref>
-(default: origin/main):
-  1. make ci-go-vet
-  2. make ci-contract-checks
-  3. make oasdiff BASE=<base-ref> (requires local tag refs/tags/v1.0.0)
-  4. go test (affected packages + direct reverse-dependents, excluding ./internal/app;
+Runs the fail-closed, surface-aware local blast-radius pre-PR gate comparing
+the working tree (including uncommitted and untracked files) against its merge
+base with <base-ref> (default: origin/main):
+  1. make ci-go-vet (if Go code or docs/configuration.md changed)
+  2. make ci-contract-scripts (if scripts, docs/development.md, E2E specs, or shared/fail-closed files changed)
+  3. make ci-contract-web (if web files or shared/fail-closed files changed)
+  4. make ci-contract-artifacts (if web, docs/configuration.md, cmd/outpost-notices, or shared/fail-closed files changed)
+  5. make oasdiff BASE=<base-ref> (if API/OpenAPI, check-api-break, or shared/fail-closed files changed; requires local tag refs/tags/v1.0.0)
+  6. go test (affected packages + direct reverse-dependents, excluding ./internal/app;
      always includes ./internal/db/... when internal/db/migrations/ changed)
-  5. go test ./internal/app cross-cutting contract tests (if ./internal/app affected)
-  6. make ci-mobile-checks (if mobile/*, packages/*, or shared appearance palettes changed)
-  7. swift test (affected mobile/modules/*/ios packages on macOS; expands to all iOS Swift
+  7. go test ./internal/app cross-cutting contract tests (if ./internal/app affected)
+  8. make ci-mobile-checks (if mobile/*, packages/*, or shared appearance palettes changed)
+  9. swift test (affected mobile/modules/*/ios packages on macOS; expands to all iOS Swift
      packages when shared Swift modules outpost-auth-store, outpost-tus, or Packages/* change)
-  8. npm --prefix mobile run test:integration (if mobile/*, packages/api-client/*, or
-     server auth/sync/httpapi packages changed and mobile/node_modules is present)
-  9. make ci-drive-checks (if drive/* or Drive-facing auth/protocol/CI files changed)
-  10. Affected Playwright E2E specs (reusing the binary built by ci-contract-checks)
-  11. scripts/check-new-tests --fast --no-build <base-ref>
+  10. npm --prefix mobile run test:integration (if mobile/*, packages/api-client/*, or
+      server auth/sync/httpapi packages changed and mobile/node_modules is present)
+  11. make ci-drive-checks (if drive/*, docs/outpost-drive-install.md, or Drive-facing auth/protocol/CI files changed)
+  12. Affected Playwright E2E specs (reusing the binary built by ci-contract-artifacts when it passed)
+  13. scripts/check-new-tests --fast --no-build <base-ref>
 
 Options:
   --list      Print the planned steps and targets, then exit without running.
@@ -114,8 +116,6 @@ fi
 has_v1_tag=0
 if git rev-parse --verify --quiet "refs/tags/${lock_tag}^{commit}" >/dev/null; then
     has_v1_tag=1
-else
-    warn "refs/tags/${lock_tag} is missing locally; oasdiff step will fail (run 'git fetch --tags')."
 fi
 
 # Collect all changed files since merge-base (tracked additions, modifications,
@@ -136,6 +136,11 @@ migrations_changed=0
 go_mod_changed=0
 has_go_candidates=0
 has_changed_e2e_files=0
+go_vet_selected=0
+contract_scripts_selected=0
+contract_web_selected=0
+contract_artifacts_selected=0
+oasdiff_selected=0
 go_all=0
 e2e_all=0
 raw_e2e_specs=()
@@ -173,6 +178,11 @@ add_cross_pillar_e2e() {
 }
 
 expand_full_server_plumbing() {
+    go_vet_selected=1
+    contract_scripts_selected=1
+    contract_web_selected=1
+    contract_artifacts_selected=1
+    oasdiff_selected=1
     go_all=1
     e2e_all=1
     mobile_integration_selected=1
@@ -180,6 +190,11 @@ expand_full_server_plumbing() {
 }
 
 expand_full_coverage() {
+    go_vet_selected=1
+    contract_scripts_selected=1
+    contract_web_selected=1
+    contract_artifacts_selected=1
+    oasdiff_selected=1
     go_all=1
     e2e_all=1
     mobile_selected=1
@@ -193,12 +208,14 @@ while IFS= read -r file; do
     case "$file" in
         internal/db/migrations/*)
             migrations_changed=1
+            go_vet_selected=1
             ;;
         go.mod | go.sum)
             go_mod_changed=1
             ;;
         *.go | */testdata/* | testdata/* | internal/mail/bimi/roots.pem)
             has_go_candidates=1
+            go_vet_selected=1
             ;;
     esac
     case "$file" in
@@ -210,16 +227,20 @@ while IFS= read -r file; do
     esac
 
     case "$file" in
-        # Unverified documentation: covered by always-on vet/contract/oasdiff.
+        # Unverified documentation: pure docs skip heavy checks (mirroring scripts/ci-plan).
         CHANGELOG.md | GLOSSARY.md | README.md)
             ;;
-        docs/outpost-drive-install.md)
+        # Verified documentation: explicitly mapped to the check that validates each file.
+        docs/outpost-drive-install.md | drive/linux/omarchy-plugin/README.md)
             drive_selected=1
             ;;
         docs/configuration.md)
             has_go_candidates=1
+            go_vet_selected=1
+            contract_artifacts_selected=1
             ;;
         docs/development.md)
+            contract_scripts_selected=1
             ;;
         docs/*)
             ;;
@@ -246,6 +267,10 @@ while IFS= read -r file; do
             internal/metrics/* | internal/pagination/* | internal/fts/* | internal/adminstream/* | \
             internal/testutil/* | cmd/outpost/*)
             expand_full_server_plumbing
+            ;;
+        drive/ci/Dockerfile)
+            drive_selected=1
+            contract_scripts_selected=1
             ;;
         drive/*)
             drive_selected=1
@@ -279,18 +304,25 @@ while IFS= read -r file; do
             esac
             ;;
         web/e2e/instance.ts | web/e2e/global-setup.ts | web/e2e/fake-oidc.ts | web/e2e/tls.ts | web/e2e/tls.test.ts | web/playwright.config.ts)
+            contract_web_selected=1
+            contract_artifacts_selected=1
             e2e_all=1
             ;;
         web/e2e/s3-fixture.ts)
+            contract_web_selected=1
+            contract_artifacts_selected=1
             add_e2e_patterns 'admin-users.e2e.ts' 'storage.e2e.ts'
             ;;
         web/e2e/surface-manifest/*)
-            add_e2e_patterns 'settings.e2e.ts' 'settings-phone-surfaces-*.e2e.ts'
+            contract_web_selected=1
+            contract_artifacts_selected=1
+            add_e2e_patterns 'settings*.e2e.ts'
             ;;
         web/e2e/surface-helpers.ts)
+            contract_web_selected=1
+            contract_artifacts_selected=1
             add_e2e_patterns \
-                'settings.e2e.ts' \
-                'settings-phone-surfaces-*.e2e.ts' \
+                'settings*.e2e.ts' \
                 'calendar.e2e.ts' \
                 'drive-swipe.e2e.ts' \
                 'mail-invitations.e2e.ts' \
@@ -303,6 +335,9 @@ while IFS= read -r file; do
                 'tasks-swipe.e2e.ts'
             ;;
         web/e2e/*.e2e.ts)
+            contract_scripts_selected=1
+            contract_web_selected=1
+            contract_artifacts_selected=1
             if [[ -f $file ]]; then
                 raw_e2e_specs+=("${file#web/}")
             else
@@ -310,9 +345,13 @@ while IFS= read -r file; do
             fi
             ;;
         web/vite.config.ts | web/index.html | web/tsconfig.json | web/public/*)
+            contract_web_selected=1
+            contract_artifacts_selected=1
             e2e_all=1
             ;;
         web/src/*)
+            contract_web_selected=1
+            contract_artifacts_selected=1
             has_web_cross_pillar=1
             rest=${file#web/src/}
             if [[ $rest != */* ]]; then
@@ -321,7 +360,7 @@ while IFS= read -r file; do
                         e2e_all=1
                         ;;
                     *.test.ts)
-                        add_e2e_patterns 'settings.e2e.ts' 'settings-phone-surfaces-*.e2e.ts'
+                        add_e2e_patterns 'settings*.e2e.ts'
                         ;;
                     *)
                         expand_full_coverage
@@ -354,10 +393,10 @@ while IFS= read -r file; do
                         add_e2e_patterns 'admin-*.e2e.ts' 'storage.e2e.ts'
                         ;;
                     account)
-                        add_e2e_patterns 'account.e2e.ts' 'settings.e2e.ts' 'settings-phone-surfaces-settings.e2e.ts' 'profile.e2e.ts' 'security.e2e.ts' 'password-fields.e2e.ts' 'master-key-download.e2e.ts' 'zero-wait.e2e.ts'
+                        add_e2e_patterns 'account.e2e.ts' 'settings*.e2e.ts' 'profile.e2e.ts' 'security.e2e.ts' 'password-fields.e2e.ts' 'master-key-download.e2e.ts' 'zero-wait.e2e.ts'
                         ;;
                     settings)
-                        add_e2e_patterns 'account.e2e.ts' 'settings.e2e.ts' 'settings-phone-surfaces-settings.e2e.ts' 'profile.e2e.ts' 'security.e2e.ts' 'password-fields.e2e.ts' 'master-key-download.e2e.ts' 'app-activity-host.e2e.ts'
+                        add_e2e_patterns 'account.e2e.ts' 'settings*.e2e.ts' 'profile.e2e.ts' 'security.e2e.ts' 'password-fields.e2e.ts' 'master-key-download.e2e.ts' 'app-activity-host.e2e.ts'
                         case "$subpath" in
                             mail*) add_e2e_patterns 'mail*.e2e.ts' ;;
                             storage*) add_e2e_patterns 'storage.e2e.ts' ;;
@@ -373,7 +412,7 @@ while IFS= read -r file; do
                         add_e2e_patterns 'share*.e2e.ts'
                         ;;
                     preview)
-                        add_e2e_patterns 'drive.e2e.ts' 'mail-attachments.e2e.ts' 'shares.e2e.ts' 'settings.e2e.ts' 'settings-phone-surfaces-*.e2e.ts' 'preview-swipe.e2e.ts'
+                        add_e2e_patterns 'drive.e2e.ts' 'mail-attachments.e2e.ts' 'shares.e2e.ts' 'settings*.e2e.ts' 'preview-swipe.e2e.ts'
                         ;;
                     workbench)
                         add_e2e_patterns 'workbench*.e2e.ts'
@@ -406,6 +445,17 @@ while IFS= read -r file; do
                 esac
             fi
             ;;
+        cmd/outpost-notices/*)
+            case "$file" in
+                *.go | */testdata/*)
+                    contract_artifacts_selected=1
+                    ;;
+                *)
+                    expand_full_coverage
+                    unknown_paths+=("$file")
+                    ;;
+            esac
+            ;;
         # Known non-plumbing Go packages (aligned with scripts/ci-plan): only
         # .go files, testdata/*, and internal/mail/bimi/roots.pem stay scoped to
         # the Go package graph; any other non-.go file (embedded assets,
@@ -421,7 +471,7 @@ while IFS= read -r file; do
             cmd/outpost-fakepush/* | internal/jobs/* | internal/auditaction/* | \
             internal/doctor/* | internal/system/* | internal/seed/* | \
             cmd/outpost-seed/* | internal/loadgate/* | cmd/outpost-loadgate/* | \
-            cmd/outpost-dev/* | cmd/outpost-notices/* | internal/app/*)
+            cmd/outpost-dev/* | internal/app/*)
             case "$file" in
                 *.go | */testdata/* | internal/mail/bimi/roots.pem)
                     ;;
@@ -438,13 +488,20 @@ while IFS= read -r file; do
             expand_full_coverage
             unknown_paths+=("$file")
             ;;
-        # Standalone scripts covered by always-on ci-contract-checks.
-        scripts/build-release* | scripts/check-api-break* | scripts/check-binary* | \
-            scripts/check-deploy* | scripts/check-vulns* | scripts/docs-screenshots | \
+        # Standalone scripts explicitly mapped to ci-contract-scripts (and oasdiff for check-api-break).
+        scripts/check-api-break*)
+            contract_scripts_selected=1
+            oasdiff_selected=1
+            ;;
+        scripts/build-release* | scripts/check-binary* | \
+            scripts/check-deploy* | scripts/check-drive-packaging-pins* | \
+            scripts/check-vulns* | scripts/docs-screenshots | \
             scripts/ghcr-manifest* | scripts/interop/* | scripts/pre-mobile-release | \
-            scripts/report-perf-drift* | scripts/restore-perf-history* | \
-            scripts/run-mobile-e2e* | scripts/run-web-perf | scripts/test-docker.sh | \
+            scripts/refresh-ci-weights* | scripts/report-perf-drift* | \
+            scripts/restore-perf-history* | scripts/run-mobile-e2e* | \
+            scripts/run-web-perf | scripts/test-docker.sh | \
             scripts/test-release-upgrade* | scripts/write-maestro-flake-status.py)
+            contract_scripts_selected=1
             ;;
         # Any unmapped path fails closed to full coverage.
         *)
@@ -453,6 +510,10 @@ while IFS= read -r file; do
             ;;
     esac
 done <<<"$changed_files_list"
+
+if ((oasdiff_selected && !has_v1_tag)); then
+    warn "refs/tags/${lock_tag} is missing locally; oasdiff step will fail (run 'git fetch --tags')."
+fi
 
 if ((go_mod_changed)); then
     warn "go.mod/go.sum changed; expanding fail-closed to full coverage."
@@ -719,12 +780,34 @@ fi
 # 3. Print planned steps up front.
 # -----------------------------------------------------------------------------
 printf 'pre-pr plan against %s (%s):\n' "$base" "$short_merge_base"
-printf '  [vet]        make ci-go-vet\n'
-printf '  [contract]   make ci-contract-checks\n'
-if ((has_v1_tag)); then
-    printf '  [oasdiff]    make oasdiff BASE=%s (requires refs/tags/%s)\n' "$base" "$lock_tag"
+if ((go_vet_selected)); then
+    printf '  [vet]        make ci-go-vet\n'
 else
-    printf '  [oasdiff]    make oasdiff BASE=%s (WILL FAIL: missing refs/tags/%s)\n' "$base" "$lock_tag"
+    printf '  [vet]        (skip: no Go changes)\n'
+fi
+if ((contract_scripts_selected)); then
+    printf '  [scripts]    make ci-contract-scripts\n'
+else
+    printf '  [scripts]    (skip: no script/CI/verified-doc changes)\n'
+fi
+if ((contract_web_selected)); then
+    printf '  [web]        make ci-contract-web\n'
+else
+    printf '  [web]        (skip: no web changes)\n'
+fi
+if ((contract_artifacts_selected)); then
+    printf '  [artifacts]  make ci-contract-artifacts\n'
+else
+    printf '  [artifacts]  (skip: no build/artifact contract changes)\n'
+fi
+if ((oasdiff_selected)); then
+    if ((has_v1_tag)); then
+        printf '  [oasdiff]    make oasdiff BASE=%s (requires refs/tags/%s)\n' "$base" "$lock_tag"
+    else
+        printf '  [oasdiff]    make oasdiff BASE=%s (WILL FAIL: missing refs/tags/%s)\n' "$base" "$lock_tag"
+    fi
+else
+    printf '  [oasdiff]    (skip: no API/OpenAPI changes)\n'
 fi
 if ((${#go_pkgs[@]} > 0)); then
     printf '  [go-test]    go test %s %s\n' "${go_race_flags[*]}" "${go_pkgs[*]}"
@@ -810,30 +893,55 @@ record_fail() {
     summary+=("FAIL  $1")
 }
 
-printf '\n=== [vet] make ci-go-vet\n'
-if make ci-go-vet; then
-    record_pass "ci-go-vet"
-else
-    record_fail "ci-go-vet"
+if ((go_vet_selected)); then
+    printf '\n=== [vet] make ci-go-vet\n'
+    if make ci-go-vet; then
+        record_pass "ci-go-vet"
+    else
+        record_fail "ci-go-vet"
+    fi
 fi
 
-contract_ok=0
-printf '\n=== [contract] make ci-contract-checks\n'
-if make ci-contract-checks; then
-    contract_ok=1
-    record_pass "ci-contract-checks"
-else
-    record_fail "ci-contract-checks"
+if ((contract_scripts_selected)); then
+    printf '\n=== [scripts] make ci-contract-scripts\n'
+    if make ci-contract-scripts; then
+        record_pass "ci-contract-scripts"
+    else
+        record_fail "ci-contract-scripts"
+    fi
 fi
 
-printf '\n=== [oasdiff] make oasdiff BASE=%s\n' "$base"
-if ((!has_v1_tag)); then
-    printf 'pre-pr: refs/tags/%s does not exist locally (run '\''git fetch --tags'\''); refusing to run oasdiff in advisory mode\n' "$lock_tag" >&2
-    record_fail "oasdiff  (missing local tag refs/tags/${lock_tag}; run 'git fetch --tags')"
-elif make oasdiff "BASE=$base"; then
-    record_pass "oasdiff"
-else
-    record_fail "oasdiff"
+if ((contract_web_selected)); then
+    printf '\n=== [web] make ci-contract-web\n'
+    if make ci-contract-web; then
+        record_pass "ci-contract-web"
+    else
+        record_fail "ci-contract-web"
+    fi
+fi
+
+contract_artifacts_status="skipped"
+if ((contract_artifacts_selected)); then
+    printf '\n=== [artifacts] make ci-contract-artifacts\n'
+    if make ci-contract-artifacts; then
+        contract_artifacts_status="passed"
+        record_pass "ci-contract-artifacts"
+    else
+        contract_artifacts_status="failed"
+        record_fail "ci-contract-artifacts"
+    fi
+fi
+
+if ((oasdiff_selected)); then
+    printf '\n=== [oasdiff] make oasdiff BASE=%s\n' "$base"
+    if ((!has_v1_tag)); then
+        printf 'pre-pr: refs/tags/%s does not exist locally (run '\''git fetch --tags'\''); refusing to run oasdiff in advisory mode\n' "$lock_tag" >&2
+        record_fail "oasdiff  (missing local tag refs/tags/${lock_tag}; run 'git fetch --tags')"
+    elif make oasdiff "BASE=$base"; then
+        record_pass "oasdiff"
+    else
+        record_fail "oasdiff"
+    fi
 fi
 
 if ((${#go_pkgs[@]} > 0)); then
@@ -891,14 +999,18 @@ if ((drive_selected)); then
     fi
 fi
 
-# Reuse the binary built by ci-contract-checks whenever it passed. If
-# ci-contract-checks failed before reaching build-binary, build once before
-# running E2E / check-new-tests so Chromium scenarios never test a missing or
-# stale binary.
+# Reuse the binary built by ci-contract-artifacts whenever it passed. If
+# ci-contract-artifacts was skipped or failed before reaching build-binary,
+# build once before running E2E / check-new-tests so Chromium scenarios never
+# test a missing or stale binary, while keeping skipped vs failed distinct.
 e2e_binary_ready=1
 e2e_built_binary=0
-if ((!contract_ok)) && ((e2e_all || ${#e2e_specs[@]} > 0 || has_changed_e2e_files)); then
-    printf '\n=== [e2e-build] make build-binary (ci-contract-checks failed; building binary for E2E)\n'
+if [[ $contract_artifacts_status != "passed" ]] && ((e2e_all || ${#e2e_specs[@]} > 0 || has_changed_e2e_files)); then
+    if [[ $contract_artifacts_status == "failed" ]]; then
+        printf '\n=== [e2e-build] make build-binary (ci-contract-artifacts failed; building binary for E2E)\n'
+    else
+        printf '\n=== [e2e-build] make build-binary (ci-contract-artifacts skipped; building binary for E2E)\n'
+    fi
     if make build-binary; then
         e2e_built_binary=1
     else
@@ -910,11 +1022,15 @@ if ((mobile_integration_selected)) && [[ -d mobile/node_modules ]]; then
     printf '\n=== [mobile-int] npm --prefix mobile run test:integration\n'
     mobile_int_bin=""
     mobile_int_tmp_bin=""
-    if ((contract_ok || e2e_built_binary)) && [[ -x "$repo_root/outpost" ]]; then
+    if [[ $contract_artifacts_status == "passed" || $e2e_built_binary -eq 1 ]] && [[ -x "$repo_root/outpost" ]]; then
         mobile_int_bin="$repo_root/outpost"
     else
         mobile_int_tmp_bin=$(mktemp "${TMPDIR:-/tmp}/pre-pr-outpost.XXXXXX")
-        printf 'pre-pr: building Outpost binary once for mobile integration tests (%s)\n' "$mobile_int_tmp_bin"
+        if [[ $contract_artifacts_status == "failed" ]]; then
+            printf 'pre-pr: ci-contract-artifacts failed; building Outpost binary once for mobile integration tests (%s)\n' "$mobile_int_tmp_bin"
+        else
+            printf 'pre-pr: building Outpost binary once for mobile integration tests (%s)\n' "$mobile_int_tmp_bin"
+        fi
         if go build -o "$mobile_int_tmp_bin" ./cmd/outpost; then
             mobile_int_bin="$mobile_int_tmp_bin"
         fi

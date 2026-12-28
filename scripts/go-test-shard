@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 # Run one slice of a Go package's tests (or, with --packages, one slice of the
 # module's packages) so CI can spread slow test suites over several runners.
-# Without --weights, names or package paths are listed, sorted and dealt out
-# round-robin. With --weights <file>, measured items are bin-packed
-# longest-first across slices and unmeasured items fall back deterministically
-# to round-robin, so every item lands in exactly one slice with zero drops or
-# duplicates.
+# Without --weights (or with an empty manifest), names or package paths are
+# listed, sorted and dealt out round-robin. With --weights <file>, unmeasured
+# items inherit the loaded manifest's median weight and all items are bin-packed
+# longest-first across slices with deterministic alphabetical tie-breaking, so
+# every item lands in exactly one slice with zero drops or duplicates.
 set -euo pipefail
 
 die() {
@@ -20,17 +20,22 @@ Usage:
   scripts/go-test-shard --packages [--list] [--weights <file>] [--exclude <suffix>]... [--only-packages <csv>] <index>/<total> [go test flags...]
 
 Runs slice <index> of <total> of <package>'s tests:
-  go test [flags] -run '^(TestA|TestB)$' <package>
+  go test -count=1 [flags] -run '^(TestA|TestB)$' <package>
 Or with --packages, runs slice <index> of <total> of the module's packages
 (optionally excluding one package per --exclude <suffix>, and optionally
 restricting to a comma-separated list of package import paths or relative
 ./path entries via --only-packages).
+-count=1 is placed before caller flags so warm build caches reuse compiled
+packages without returning (cached) test results, while trailing -count=N
+overrides it cleanly.
 <index> counts from 1. --list prints the slice's test or package names and exits.
 --weights <file> reads tab/whitespace-separated "<name> <seconds>" rows (ignoring
-blank lines and '#' comments) and assigns measured items longest-first, dealing
-unmeasured items deterministically round-robin.
-The tests are listed with -race alone, so a build tag among the flags does
-not add its tests to any slice.
+blank lines and '#' comments), assigns unmeasured items the manifest's median
+weight, and packs all items longest-first with alphabetical tie-breaking (falling
+back to round-robin only when no weights are loaded).
+Test names are discovered statically from Go package metadata (honoring active
+build constraints without compiling test binaries) and standard-library AST
+parsing, then executed with the caller's go test flags (including -race).
 EOF
     exit 2
 }
@@ -123,6 +128,7 @@ select_slice() {
 
     python3 -I -c '
 import math
+import statistics
 import sys
 
 weights_path = sys.argv[1]
@@ -164,24 +170,23 @@ with open(weights_path, "r", encoding="utf-8") as fh:
 items = [line for line in sys.stdin.read().splitlines() if line]
 items.sort(key=lambda s: s.encode("utf-8"))
 
-measured = [(weights[item], item) for item in items if item in weights]
-unmeasured = [item for item in items if item not in weights]
+if not weights:
+    chosen = [item for pos, item in enumerate(items) if pos % total == index - 1]
+else:
+    median_weight = statistics.median(weights.values())
+    weighted = [(weights.get(item, median_weight), item) for item in items]
+    weighted.sort(key=lambda pair: (-pair[0], pair[1].encode("utf-8")))
 
-measured.sort(key=lambda pair: (-pair[0], pair[1].encode("utf-8")))
+    bins = [[] for _ in range(total)]
+    loads = [0.0] * total
 
-bins = [[] for _ in range(total)]
-loads = [0.0] * total
+    for weight, item in weighted:
+        bucket = min(range(total), key=lambda b: (loads[b], len(bins[b]), b))
+        bins[bucket].append(item)
+        loads[bucket] += weight
 
-for weight, item in measured:
-    bucket = min(range(total), key=lambda b: (loads[b], len(bins[b]), b))
-    bins[bucket].append(item)
-    loads[bucket] += weight
+    chosen = sorted(bins[index - 1], key=lambda s: s.encode("utf-8"))
 
-order = sorted(range(total), key=lambda b: (loads[b], len(bins[b]), b))
-for pos, item in enumerate(unmeasured):
-    bins[order[pos % total]].append(item)
-
-chosen = sorted(bins[index - 1], key=lambda s: s.encode("utf-8"))
 for item in chosen:
     sys.stdout.write(item + "\n")
 ' "$weights_file" "$index" "$total" <<<"$items"
@@ -258,19 +263,24 @@ for item in requested:
     total_pkgs=$(printf '%s\n' "$all_pkgs" | wc -l | tr -d ' ')
     printf 'go-test-shard: package slice %s runs %d of %d packages\n' \
         "$shard" "${#picked_arr[@]}" "$total_pkgs" >&2
-    exec go test "$@" "${picked_arr[@]}"
+    exec go test -count=1 "$@" "${picked_arr[@]}"
 fi
 
-# Forward any -gcflags from the caller so the -list build shares the exact
-# build cache as the execution below.
-list_flags=(-race)
+script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+readonly list_helper="$script_dir/go-test-shard-list.go"
+[[ -f $list_helper && -r $list_helper ]] || die "static test discovery helper not found: $list_helper"
+
+# Forward active build-constraint flags (-race, -tags) to `go list -find -json`
+# so static discovery honors the exact build tags used during test execution
+# without compiling test binaries.
+list_flags=()
 for ((i = 1; i <= $#; i++)); do
     arg=${!i}
     case "$arg" in
-        -gcflags=*|--gcflags=*)
+        -race|--race|-tags=*|--tags=*)
             list_flags+=("$arg")
             ;;
-        -gcflags|--gcflags)
+        -tags|--tags)
             next=$((i + 1))
             if ((next <= $#)); then
                 list_flags+=("$arg" "${!next}")
@@ -280,10 +290,15 @@ for ((i = 1; i <= $#; i++)); do
     esac
 done
 
-# The list comes from a race build, the one the run uses, so the package is
-# compiled once.
-listing=$(go test "${list_flags[@]}" -list '.*' "$pkg") || die "could not list the tests in $pkg"
-names=$(printf '%s\n' "$listing" | grep -E '^(Test|Example|Fuzz)[^[:space:]]*$' | LC_ALL=C sort -u || true)
+pkg_meta=$(go list -find -json "${list_flags[@]}" "$pkg") || die "could not list the tests in $pkg"
+run_env=(GOFLAGS=)
+if [[ -n ${GOOS:-} ]]; then
+    run_env+=(GOOS="$(go env GOHOSTOS)")
+fi
+if [[ -n ${GOARCH:-} ]]; then
+    run_env+=(GOARCH="$(go env GOHOSTARCH)")
+fi
+names=$(env "${run_env[@]}" go run "$list_helper" <<<"$pkg_meta") || die "could not parse tests in $pkg"
 [[ -n $names ]] || die "$pkg has no tests to slice"
 
 picked=$(select_slice "$names")
@@ -297,4 +312,4 @@ fi
 pattern="^($(printf '%s\n' "$picked" | paste -sd'|' -))\$"
 printf 'go-test-shard: slice %s of %s runs %d of %d tests\n' \
     "$shard" "$pkg" "$(printf '%s\n' "$picked" | wc -l)" "$(printf '%s\n' "$names" | wc -l)" >&2
-exec go test "$@" -run "$pattern" "$pkg"
+exec go test -count=1 "$@" -run "$pattern" "$pkg"

@@ -5,10 +5,13 @@ name: CI
 # manual runs (workflow_dispatch). The lightweight `plan` job runs first with a
 # fail-closed change planner (`scripts/ci-plan`): PRs and main pushes touching
 # only unverified docs (`docs/**` excluding CI-checked docs, CHANGELOG.md,
-# GLOSSARY.md, README.md) skip heavy build/test jobs; non-docs pushes to main
-# and `workflow_dispatch` always plan the full balanced suite; non-docs PRs
-# default to `shadow` mode (`CI_PR_SELECTION_MODE=shadow`, running the full
-# balanced suite while recording what `enforce` mode would select/skip and
+# GLOSSARY.md, README.md) skip heavy build/test jobs; `workflow_dispatch`
+# always plans the full 11-Go / 22-Contract suite unconditionally; non-docs
+# pushes to main run Go/Web/E2E/Mobile JS at 100% while gating Outpost Drive
+# and split mobile native jobs (`mobile-native-ios`, `mobile-native-android`)
+# by exact path lists; non-docs PRs default to `shadow` mode
+# (`CI_PR_SELECTION_MODE=shadow`, running the full core suite with planner-gated
+# Drive/mobile native while recording what `enforce` mode would select/skip and
 # warning on any shadow misses) until graduated to `enforce`. `all-go` and
 # `all-contract` verify `plan` succeeded, every planned job passed, every
 # unplanned job skipped cleanly, and actual green job counts match the exact
@@ -67,7 +70,8 @@ jobs:
       mobile_unit_shards: ${{ steps.plan.outputs.mobile_unit_shards }}
       mobile_unit_matrix: ${{ steps.plan.outputs.mobile_unit_matrix }}
       run_mobile_integration: ${{ steps.plan.outputs.run_mobile_integration }}
-      run_mobile_native_tests: ${{ steps.plan.outputs.run_mobile_native_tests }}
+      run_mobile_native_ios: ${{ steps.plan.outputs.run_mobile_native_ios }}
+      run_mobile_native_android: ${{ steps.plan.outputs.run_mobile_native_android }}
       run_drive_checks: ${{ steps.plan.outputs.run_drive_checks }}
       run_drive_macos_checks: ${{ steps.plan.outputs.run_drive_macos_checks }}
       run_e2e: ${{ steps.plan.outputs.run_e2e }}
@@ -118,20 +122,19 @@ jobs:
         with:
           go-version-file: go.mod
           # go-vet runs non-race compilation and vet-fact analysis, which cannot
-          # reuse the shared setup-go cache populated by -race tests or
-          # CGO_ENABLED=0 binary builds (and setup-go never re-saves on primary
-          # go.sum hits). Use dedicated module + rolling GOCACHE entries below
-          # instead so main stays warm and PRs (including fork PRs) only re-vet
-          # touched packages.
+          # reuse -race or CGO_ENABLED=0 webui build caches (and setup-go never
+          # re-saves on primary go.sum hits). Use the shared Go module cache plus
+          # an isolated rolling vet GOCACHE below so main stays warm and PRs
+          # (including fork PRs) only re-vet touched packages.
           cache: false
-      - name: Restore Go module cache for go-vet
+      - name: Restore Go module cache
         id: cache-mod
         uses: actions/cache/restore@v6
         with:
           path: ~/go/pkg/mod
-          key: go-vet-mod-${{ runner.os }}-${{ hashFiles('go.mod', 'go.sum') }}
+          key: go-mod-${{ runner.os }}-${{ hashFiles('go.mod', 'go.sum') }}
           restore-keys: |
-            go-vet-mod-${{ runner.os }}-
+            go-mod-${{ runner.os }}-
       - name: Restore Go vet build cache
         id: cache-build
         uses: actions/cache/restore@v6
@@ -147,7 +150,7 @@ jobs:
         run: |
           mkdir -p "$GOCACHE"
           make ci-go-vet
-      - name: Save Go module cache for go-vet (main only)
+      - name: Save Go module cache (main only)
         if: github.ref == 'refs/heads/main' && steps.cache-mod.outputs.cache-hit != 'true'
         uses: actions/cache/save@v6
         with:
@@ -183,7 +186,40 @@ jobs:
       - uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
-      - run: make ci-go-app SHARD=${{ matrix.slice }}/${{ needs.plan.outputs.go_app_shards }}
+          cache: false
+      - name: Restore Go module cache
+        id: cache-mod
+        uses: actions/cache/restore@v6
+        with:
+          path: ~/go/pkg/mod
+          key: go-mod-${{ runner.os }}-${{ hashFiles('go.mod', 'go.sum') }}
+          restore-keys: |
+            go-mod-${{ runner.os }}-
+      - name: Restore Go race build cache
+        id: cache-build
+        uses: actions/cache/restore@v6
+        with:
+          path: ${{ runner.temp }}/go-race-cache
+          key: go-race-build-${{ runner.os }}-${{ hashFiles('go.mod', 'go.sum') }}-${{ hashFiles('**/*.go') }}
+          restore-keys: |
+            go-race-build-${{ runner.os }}-${{ hashFiles('go.mod', 'go.sum') }}-
+            go-race-build-${{ runner.os }}-
+      - name: Run Go app shard
+        env:
+          GOCACHE: ${{ runner.temp }}/go-race-cache
+        run: |
+          mkdir -p "$GOCACHE"
+          make ci-go-app SHARD=${{ matrix.slice }}/${{ needs.plan.outputs.go_app_shards }}
+      # Single designated main-only saver for the race build profile across all
+      # Go test suites (ci.yml + nightly-flake.yml) so parallel shards never
+      # race on the same primary key. internal/app compiles virtually the full
+      # dependency graph under GO_RACE_FLAGS, warming go-app, go-drive, and go-rest.
+      - name: Save Go race build cache (main shard 1 only)
+        if: github.ref == 'refs/heads/main' && matrix.slice == 1 && steps.cache-build.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: ${{ runner.temp }}/go-race-cache
+          key: ${{ steps.cache-build.outputs.cache-primary-key }}
 
   # internal/drive runs in slices so it does not crowd go-rest on 4-vCPU runners.
   # scripts/go-test-shard packs tests longest-first using
@@ -203,7 +239,30 @@ jobs:
       - uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
-      - run: make ci-go-drive SHARD=${{ matrix.slice }}/${{ needs.plan.outputs.go_drive_shards }}
+          cache: false
+      - name: Restore Go module cache
+        id: cache-mod
+        uses: actions/cache/restore@v6
+        with:
+          path: ~/go/pkg/mod
+          key: go-mod-${{ runner.os }}-${{ hashFiles('go.mod', 'go.sum') }}
+          restore-keys: |
+            go-mod-${{ runner.os }}-
+      - name: Restore Go race build cache
+        id: cache-build
+        uses: actions/cache/restore@v6
+        with:
+          path: ${{ runner.temp }}/go-race-cache
+          key: go-race-build-${{ runner.os }}-${{ hashFiles('go.mod', 'go.sum') }}-${{ hashFiles('**/*.go') }}
+          restore-keys: |
+            go-race-build-${{ runner.os }}-${{ hashFiles('go.mod', 'go.sum') }}-
+            go-race-build-${{ runner.os }}-
+      - name: Run Go drive shard
+        env:
+          GOCACHE: ${{ runner.temp }}/go-race-cache
+        run: |
+          mkdir -p "$GOCACHE"
+          make ci-go-drive SHARD=${{ matrix.slice }}/${{ needs.plan.outputs.go_drive_shards }}
 
   # Every Go package except internal/app and internal/drive, bin-packed
   # longest-first using scripts/ci-weights/go-rest.tsv so slow packages never
@@ -224,11 +283,31 @@ jobs:
       - uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
+          cache: false
+      - name: Restore Go module cache
+        id: cache-mod
+        uses: actions/cache/restore@v6
+        with:
+          path: ~/go/pkg/mod
+          key: go-mod-${{ runner.os }}-${{ hashFiles('go.mod', 'go.sum') }}
+          restore-keys: |
+            go-mod-${{ runner.os }}-
+      - name: Restore Go race build cache
+        id: cache-build
+        uses: actions/cache/restore@v6
+        with:
+          path: ${{ runner.temp }}/go-race-cache
+          key: go-race-build-${{ runner.os }}-${{ hashFiles('go.mod', 'go.sum') }}-${{ hashFiles('**/*.go') }}
+          restore-keys: |
+            go-race-build-${{ runner.os }}-${{ hashFiles('go.mod', 'go.sum') }}-
+            go-race-build-${{ runner.os }}-
       - name: Run Go rest shard
         env:
+          GOCACHE: ${{ runner.temp }}/go-race-cache
           GO_REST_PACKAGES: ${{ needs.plan.outputs.go_rest_packages }}
         run: |
           set -euo pipefail
+          mkdir -p "$GOCACHE"
           make ci-go-rest SHARD=${{ matrix.slice }}/${{ needs.plan.outputs.go_rest_shards }} | tee "${RUNNER_TEMP}/go-rest-events.jsonl"
       - name: Extract failed Go packages for shadow audit
         if: ${{ failure() && needs.plan.outputs.shadow_mode_active == 'true' }}
@@ -487,13 +566,42 @@ jobs:
       - uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
+          cache: false
+      - name: Restore Go module cache
+        id: cache-mod
+        uses: actions/cache/restore@v6
+        with:
+          path: ~/go/pkg/mod
+          key: go-mod-${{ runner.os }}-${{ hashFiles('go.mod', 'go.sum') }}
+          restore-keys: |
+            go-mod-${{ runner.os }}-
+      - name: Restore Go webui build cache
+        id: cache-build
+        uses: actions/cache/restore@v6
+        with:
+          path: ${{ runner.temp }}/go-webui-cache
+          key: go-webui-build-${{ runner.os }}-${{ hashFiles('go.mod', 'go.sum') }}-${{ hashFiles('**/*.go') }}
+          restore-keys: |
+            go-webui-build-${{ runner.os }}-${{ hashFiles('go.mod', 'go.sum') }}-
+            go-webui-build-${{ runner.os }}-
       - uses: actions/setup-node@v6
         with:
           node-version-file: .node-version
           cache: npm
           cache-dependency-path: web/package-lock.json
       - run: npm --prefix web ci
-      - run: make build-binary
+      - name: Build web bundle and Go binaries
+        env:
+          GOCACHE: ${{ runner.temp }}/go-webui-cache
+        run: |
+          mkdir -p "$GOCACHE"
+          make build-binary
+      - name: Save Go webui build cache (main only)
+        if: github.ref == 'refs/heads/main' && steps.cache-build.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: ${{ runner.temp }}/go-webui-cache
+          key: ${{ steps.cache-build.outputs.cache-primary-key }}
       - name: Verify and pack prebuilt binaries and web bundle
         run: |
           make verify-prebuilt-binaries verify-prebuilt-web
@@ -602,18 +710,38 @@ jobs:
           path: ${{ runner.temp }}/ci-binaries
       - name: Extract prebuilt binaries and web bundle
         run: tar -xf "${RUNNER_TEMP}/ci-binaries/ci-binaries.tar"
+      - name: Install go-licenses
+        run: |
+          tools_dir="${RUNNER_TEMP}/go-tools"
+          mkdir -p "$tools_dir"
+          GOBIN="$tools_dir" go install github.com/google/go-licenses/v2@v2.0.1
+          echo "OUTPOST_GO_LICENSES_BIN=${tools_dir}/go-licenses" >> "$GITHUB_ENV"
       - run: npm --prefix web ci
       - run: make ci-contract-artifacts OUTPOST_PREBUILT=1
 
-  # The Chromium scenarios. scripts/e2e-shard dynamically discovers all
-  # web/e2e/**/*.e2e.ts files and bin-packs them longest-first using
-  # scripts/ci-weights/e2e.tsv; scripts/ci-plan dynamically sizes e2e_shards
-  # (1..10) and narrows E2E_SPECS in enforce mode on focused PRs.
+  # The Chromium scenarios. Runs inside the version-pinned official Microsoft
+  # Playwright container (with Node 26 and Chromium OS libraries preinstalled)
+  # so Ubuntu archive mirror stalls cannot spike PR checks. scripts/e2e-shard
+  # dynamically discovers all web/e2e/**/*.e2e.ts files and bin-packs them
+  # longest-first using scripts/ci-weights/e2e.tsv; scripts/ci-plan dynamically
+  # sizes e2e_shards (1..10) and narrows E2E_SPECS in enforce mode on focused PRs.
   e2e:
     name: e2e (${{ matrix.slice }}/${{ needs.plan.outputs.e2e_shards }})
     needs: [plan, build-binaries]
     if: ${{ needs.plan.outputs.run_e2e == 'true' }}
     runs-on: ubuntu-latest
+    container:
+      image: mcr.microsoft.com/playwright:v1.65.1-noble
+      options: --shm-size=2g
+    defaults:
+      run:
+        shell: bash
+    env:
+      # Recorded Node major bundled in mcr.microsoft.com/playwright:v1.65.1-noble
+      # (Ubuntu 24.04 container base vs Ubuntu 26.04 host runner; OCI config
+      # ARG NODE_VERSION=26). Checked statically against .node-version by
+      # scripts/check-node-version and asserted at runtime inside the container.
+      PLAYWRIGHT_CONTAINER_NODE_MAJOR: '26'
     timeout-minutes: 20
     strategy:
       fail-fast: false
@@ -621,16 +749,27 @@ jobs:
         slice: ${{ fromJSON(needs.plan.outputs.e2e_matrix) }}
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/setup-node@v6
-        with:
-          node-version-file: .node-version
-          cache: npm
-          cache-dependency-path: web/package-lock.json
+      - name: Configure container environment and verify Node version
+        id: container_env
+        run: |
+          [[ -n ${RUNNER_TEMP:-} ]] || { echo "e2e: RUNNER_TEMP is not set inside container" >&2; exit 1; }
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          echo "runner_temp=${RUNNER_TEMP}" >> "$GITHUB_OUTPUT"
+          expected_major=$(tr -d '[:space:]' <.node-version)
+          expected_major=${expected_major#v}
+          expected_major=${expected_major%%.*}
+          actual_major=$(node -p 'process.versions.node.split(".")[0]')
+          if ! [[ $actual_major == "$expected_major" && $actual_major == "$PLAYWRIGHT_CONTAINER_NODE_MAJOR" ]]; then
+            printf 'Playwright container Node major %s does not match .node-version (%s) and PLAYWRIGHT_CONTAINER_NODE_MAJOR (%s)\n' \
+              "$actual_major" "$expected_major" "$PLAYWRIGHT_CONTAINER_NODE_MAJOR" >&2
+            exit 1
+          fi
+          printf 'Playwright container Node %s matches pinned major %s\n' "$(node -v)" "$expected_major"
       - name: Download prebuilt binaries
         uses: actions/download-artifact@v8
         with:
           name: ci-binaries
-          path: ${{ runner.temp }}/ci-binaries
+          path: ${{ steps.container_env.outputs.runner_temp }}/ci-binaries
       - name: Extract prebuilt binaries
         run: |
           tar -xf "${RUNNER_TEMP}/ci-binaries/ci-binaries.tar" \
@@ -639,18 +778,25 @@ jobs:
             outpost-push-relay \
             outpost-fakepush \
             outpost-fakes3
-      - uses: actions/cache@v6
+          for bin in outpost outpost-fakemail outpost-push-relay outpost-fakepush outpost-fakes3; do
+            test -x "./${bin}" || { printf 'e2e: missing or non-executable prebuilt binary ./%s\n' "$bin" >&2; exit 1; }
+          done
+      - name: Restore web npm cache
+        id: cache-web-npm
+        uses: actions/cache/restore@v6
         with:
-          path: ~/.cache/ms-playwright
-          key: playwright-${{ runner.os }}-${{ hashFiles('web/package-lock.json') }}
-      # --with-deps installs Chromium's system libraries with apt. Keeping this
-      # on ubuntu-latest with cached headless-shell avoids pulling the 965.8 MiB
-      # compressed multi-browser MCR Playwright container (OCI manifest estimate;
-      # not yet live-benchmarked on GitHub runners) and keeps Node/Playwright
-      # pinned solely in .node-version and web/package-lock.json. Typical setup
-      # is 15-30s (run 52018342588 avg 23.2s), though apt mirror stalls during
-      # --with-deps can create tail outliers (run 52058795692 avg 60.7s, max 404s).
-      - run: make preflight-setup PLAYWRIGHT_INSTALL_FLAGS=--with-deps
+          path: ~/.npm
+          key: npm-web-${{ runner.os }}-${{ hashFiles('web/package-lock.json') }}
+          restore-keys: |
+            npm-web-${{ runner.os }}-
+      - name: Install web dependencies
+        run: npm --prefix web ci
+      - name: Save web npm cache
+        if: ${{ github.ref == 'refs/heads/main' && matrix.slice == 1 && steps.cache-web-npm.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@v6
+        with:
+          path: ~/.npm
+          key: npm-web-${{ runner.os }}-${{ hashFiles('web/package-lock.json') }}
       # Each worker runs both Chromium and an outpost serve process. Pinned
       # explicitly to 2 for 4-vCPU ubuntu-latest runners (matching
       # playwright.config.ts's default on 4 CPUs); raise if moving to larger
@@ -659,29 +805,39 @@ jobs:
       - name: Run Playwright E2E shard
         id: test
         env:
-          OUTPOST_PREBUILT: 1
+          SLICE: ${{ matrix.slice }}
+          TOTAL_SHARDS: ${{ needs.plan.outputs.e2e_shards }}
           PLAYWRIGHT_WORKERS: 2
           E2E_SPECS: ${{ needs.plan.outputs.e2e_specs }}
-          REPORT_DIR: ${{ runner.temp }}/ci-e2e-reports
-          PLAYWRIGHT_JSON_OUTPUT_FILE: ${{ runner.temp }}/ci-e2e-reports/e2e-${{ matrix.slice }}.playwright.json
         run: |
+          REPORT_DIR="${RUNNER_TEMP}/ci-e2e-reports"
           mkdir -p "$REPORT_DIR"
+          export PLAYWRIGHT_JSON_OUTPUT_FILE="${REPORT_DIR}/e2e-${SLICE}.playwright.json"
+          for bin in outpost outpost-fakemail outpost-push-relay outpost-fakepush outpost-fakes3; do
+            test -x "./${bin}" || { printf 'e2e: missing or non-executable prebuilt binary ./%s\n' "$bin" >&2; exit 1; }
+          done
+          args=(--weights scripts/ci-weights/e2e.tsv)
+          if [[ -n ${E2E_SPECS:-} ]]; then
+            args+=(--only-specs "$E2E_SPECS")
+          fi
           status=0
-          make ci-e2e SHARD=${{ matrix.slice }}/${{ needs.plan.outputs.e2e_shards }} || status=$?
+          scripts/e2e-shard "${args[@]}" "${SLICE}/${TOTAL_SHARDS}" || status=$?
           echo "exit_code=${status}" >> "$GITHUB_OUTPUT"
           exit "$status"
       - name: Summarize flaky retries and write shard status
         id: summarize
         if: ${{ always() }}
         env:
-          REPORT_DIR: ${{ runner.temp }}/ci-e2e-reports
           SLICE: ${{ matrix.slice }}
           TOTAL_SHARDS: ${{ needs.plan.outputs.e2e_shards }}
           JOB_STATUS: ${{ job.status }}
           TEST_OUTCOME: ${{ steps.test.outcome }}
           TEST_EXIT_CODE: ${{ steps.test.outputs.exit_code }}
         run: |
+          REPORT_DIR="${RUNNER_TEMP}/ci-e2e-reports"
+          export REPORT_DIR
           mkdir -p "$REPORT_DIR"
+          echo "report_dir=${REPORT_DIR}" >> "$GITHUB_OUTPUT"
           python3 -I - <<'PY'
           import json
           import os
@@ -758,11 +914,11 @@ jobs:
                       sfh.write("\n")
           PY
       - name: Upload Playwright shard report
-        if: ${{ always() }}
+        if: ${{ always() && steps.summarize.outputs.report_dir != '' }}
         uses: actions/upload-artifact@v7
         with:
           name: ci-e2e-report-${{ matrix.slice }}
-          path: ${{ runner.temp }}/ci-e2e-reports/
+          path: ${{ steps.summarize.outputs.report_dir }}
           if-no-files-found: ignore
           retention-days: 7
       - name: Upload browser diagnostics
@@ -852,80 +1008,17 @@ jobs:
           OUTPOST_FAKES3_BIN: ${{ runner.temp }}/ci-binaries/outpost-fakes3
         run: npm --prefix mobile run test:integration
 
-  # Always-running PR native-test gate integrated into all-contract. Exits early
-  # cleanly when neither mobile/modules/ nor mobile/plugins/ changed; otherwise
-  # runs Swift and Android Gradle JVM unit tests across native modules.
-  mobile-native-tests:
+  # Planner-gated iOS Swift native unit tests integrated into all-contract.
+  # Runs on macos-26 in parallel with mobile-native-android only when iOS or
+  # shared mobile native paths change (or on workflow_dispatch).
+  mobile-native-ios:
     needs: [plan]
-    if: ${{ needs.plan.outputs.run_mobile_native_tests == 'true' }}
+    if: ${{ needs.plan.outputs.run_mobile_native_ios == 'true' }}
     runs-on: macos-26
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
-        with:
-          fetch-depth: 0
-      - name: Detect mobile native module or plugin changes
-        id: changes
-        env:
-          BEFORE_SHA: ${{ github.event.before }}
-        run: |
-          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then
-            echo "run_native=true" >> "$GITHUB_OUTPUT"
-            echo "Manual workflow_dispatch: running mobile native tests."
-            exit 0
-          fi
-
-          base=""
-          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
-            base="$(git rev-parse HEAD^1)"
-          elif [ "$GITHUB_EVENT_NAME" = push ]; then
-            if [ -n "$BEFORE_SHA" ] && [ "$BEFORE_SHA" != 0000000000000000000000000000000000000000 ] && git cat-file -e "${BEFORE_SHA}^{commit}" 2>/dev/null; then
-              base="$BEFORE_SHA"
-            elif git rev-parse --verify --quiet HEAD^1 >/dev/null; then
-              base="$(git rev-parse HEAD^1)"
-            fi
-          fi
-
-          if [ -z "$base" ]; then
-            echo "run_native=true" >> "$GITHUB_OUTPUT"
-            echo "Unable to determine base commit: running mobile native tests."
-            exit 0
-          fi
-
-          changed="$(git diff --name-only "$base" HEAD -- \
-            mobile/modules/ \
-            mobile/plugins/ \
-            'mobile/app.config.*' \
-            mobile/identity.manifest.json \
-            mobile/package.json \
-            mobile/package-lock.json \
-            mobile/scripts/check-prebuilt-manifest.mjs \
-            'mobile/scripts/release-*.sh')"
-          if [ -n "$changed" ]; then
-            echo "run_native=true" >> "$GITHUB_OUTPUT"
-            echo "Detected mobile native, plugin, config, or manifest changes:"
-            printf '%s\n' "$changed"
-          else
-            echo "run_native=false" >> "$GITHUB_OUTPUT"
-            echo "No mobile native, plugin, config, or manifest changes; exiting early."
-          fi
-      - uses: actions/setup-node@v6
-        if: steps.changes.outputs.run_native == 'true'
-        with:
-          node-version-file: .node-version
-          cache: npm
-          cache-dependency-path: mobile/package-lock.json
-      - uses: actions/setup-java@v5
-        if: steps.changes.outputs.run_native == 'true'
-        with:
-          distribution: temurin
-          java-version: "17"
-          cache: gradle
-      - name: Install mobile dependencies
-        if: steps.changes.outputs.run_native == 'true'
-        run: npm --prefix mobile ci
       - name: Run Swift native unit tests (outpost-auth-store, outpost-push, outpost-tus, outpost-share, outpost-file-provider, outpost-background-refresh)
-        if: steps.changes.outputs.run_native == 'true'
         run: |
           swift test --package-path mobile/modules/outpost-auth-store/ios
           swift test --package-path mobile/modules/outpost-push/ios
@@ -933,8 +1026,31 @@ jobs:
           swift test --package-path mobile/modules/outpost-share/ios
           swift test --package-path mobile/modules/outpost-file-provider/ios
           swift test --package-path mobile/modules/outpost-background-refresh/ios
+
+  # Planner-gated Android Expo prebuild, manifest validation, and Gradle JVM
+  # unit tests integrated into all-contract. Runs on ubuntu-latest in parallel
+  # with mobile-native-ios only when Android or shared mobile native paths
+  # change (or on workflow_dispatch).
+  mobile-native-android:
+    needs: [plan]
+    if: ${{ needs.plan.outputs.run_mobile_native_android == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v6
+        with:
+          node-version-file: .node-version
+          cache: npm
+          cache-dependency-path: mobile/package-lock.json
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "17"
+          cache: gradle
+      - name: Install mobile dependencies
+        run: npm --prefix mobile ci
       - name: Prebuild Android and run Gradle JVM unit tests (outpost-auth-store, outpost-push, outpost-tus, outpost-share, outpost-documents-provider, outpost-background-refresh)
-        if: steps.changes.outputs.run_native == 'true'
         env:
           APP_VARIANT: production
         run: |
@@ -942,11 +1058,12 @@ jobs:
           node mobile/scripts/check-prebuilt-manifest.mjs --platform android --variant production
           (cd mobile/android && ./gradlew --no-daemon :outpost-auth-store:testDebugUnitTest :outpost-push:testDebugUnitTest :outpost-tus:testDebugUnitTest :outpost-share:testDebugUnitTest :outpost-documents-provider:testDebugUnitTest :outpost-background-refresh:testDebugUnitTest)
 
-  # Always-running PR Outpost Drive gate integrated into all-contract (ADR-0039).
-  # Exits early cleanly when neither drive/ nor Drive-facing server files changed;
-  # otherwise installs Linux FUSE3/Qt6/Python/Tauri build deps and runs every
-  # executable drive/ci/*.sh script so later Drive tickets add checks under
-  # drive/ci/ without touching ci.yml.
+  # Planner-gated Outpost Drive Linux checks integrated into all-contract (ADR-0039).
+  # Runs only when drive/ (excluding drive/macos/) or Drive-facing server/repo
+  # paths change (or on workflow_dispatch); host-installs Linux FUSE3/Qt6/KF6/Python/
+  # Tauri and pinned packaging deps, compiles outpost + outpost-fakes3 once with no
+  # dependency on build-binaries, and runs every executable drive/ci/*.sh script
+  # natively with fail-fast Docker fallback protection and Debian trixie glibc ceiling.
   drive-checks:
     needs: [plan]
     if: ${{ needs.plan.outputs.run_drive_checks == 'true' }}
@@ -954,93 +1071,40 @@ jobs:
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v7
-        with:
-          fetch-depth: 0
-      - name: Detect Outpost Drive changes
-        id: changes
-        env:
-          BEFORE_SHA: ${{ github.event.before }}
-        run: |
-          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then
-            echo "run_drive=true" >> "$GITHUB_OUTPUT"
-            echo "Manual workflow_dispatch: running Outpost Drive checks."
-            exit 0
-          fi
-
-          base=""
-          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
-            base="$(git rev-parse HEAD^1)"
-          elif [ "$GITHUB_EVENT_NAME" = push ]; then
-            if [ -n "$BEFORE_SHA" ] && [ "$BEFORE_SHA" != 0000000000000000000000000000000000000000 ] && git cat-file -e "${BEFORE_SHA}^{commit}" 2>/dev/null; then
-              base="$BEFORE_SHA"
-            elif git rev-parse --verify --quiet HEAD^1 >/dev/null; then
-              base="$(git rev-parse HEAD^1)"
-            fi
-          fi
-
-          if [ -z "$base" ]; then
-            echo "run_drive=true" >> "$GITHUB_OUTPUT"
-            echo "Unable to determine base commit: running Outpost Drive checks."
-            exit 0
-          fi
-
-          changed="$(git diff --name-only "$base" HEAD -- \
-            drive/ \
-            ':(exclude)drive/macos/' \
-            docs/outpost-drive-install.md \
-            api/openapi.json \
-            cmd/outpost/ \
-            cmd/outpost-fakes3/ \
-            go.mod \
-            go.sum \
-            internal/auth/ \
-            internal/db/migrations/ \
-            internal/db/queries/ \
-            internal/drive/ \
-            'internal/httpapi/drive*.go' \
-            'internal/httpapi/devices*.go' \
-            'internal/httpapi/oauth*.go' \
-            internal/httpapi/mobile_protocol.go \
-            'internal/httpapi/shares*.go' \
-            internal/httpapi/meta.go \
-            internal/httpapi/preferences.go \
-            internal/httpx/idempotency.go \
-            internal/sse/ \
-            internal/sync/ \
-            internal/version/ \
-            .github/workflows/ci.yml \
-            Makefile)"
-          if [ -n "$changed" ]; then
-            echo "run_drive=true" >> "$GITHUB_OUTPUT"
-            echo "Detected Outpost Drive or Drive-facing server/protocol changes:"
-            printf '%s\n' "$changed"
-          else
-            echo "run_drive=false" >> "$GITHUB_OUTPUT"
-            echo "No Outpost Drive or Drive-facing server/protocol changes; exiting early."
-          fi
       - uses: actions/setup-go@v6
-        if: steps.changes.outputs.run_drive == 'true'
         with:
           go-version-file: go.mod
+      - name: Build Outpost Go binaries for Drive tests
+        run: |
+          set -euo pipefail
+          bin_dir="${RUNNER_TEMP}/drive-go-bins"
+          mkdir -p "$bin_dir"
+          CGO_ENABLED=0 go build -o "${bin_dir}/outpost" ./cmd/outpost
+          CGO_ENABLED=0 go build -o "${bin_dir}/outpost-fakes3" ./cmd/outpost-fakes3
+          {
+            echo "OUTPOST_BIN=${bin_dir}/outpost"
+            echo "OUTPOST_FAKES3_BIN=${bin_dir}/outpost-fakes3"
+          } >> "$GITHUB_ENV"
       - uses: dtolnay/rust-toolchain@master
-        if: steps.changes.outputs.run_drive == 'true'
         with:
           toolchain: "1.100.1"
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
-        if: steps.changes.outputs.run_drive == 'true'
         with:
-          workspaces: drive -> target
+          workspaces: |
+            drive -> target
+            drive/tray/src-tauri -> target
       - uses: taiki-e/install-action@v2
-        if: steps.changes.outputs.run_drive == 'true'
         with:
           tool: cargo-deny@0.22.3
-      - name: Install Linux FUSE3, Qt6/KF6, Python GI, and Tauri dependencies
-        if: steps.changes.outputs.run_drive == 'true'
+      - name: Install Linux FUSE3, Qt6/KF6, Python GI, Tauri, and packaging dependencies
         run: |
+          set -euo pipefail
           sudo apt-get update
           pkgs=(
             cmake
+            dbus
+            desktop-file-utils
             extra-cmake-modules
             fuse3
             gir1.2-glib-2.0
@@ -1049,6 +1113,9 @@ jobs:
             libdbus-1-dev
             libfuse3-dev
             libgtk-3-dev
+            libkf6coreaddons-dev
+            libkf6kio-dev
+            libkf6widgetsaddons-dev
             librsvg2-dev
             libsecret-1-dev
             libssl-dev
@@ -1062,27 +1129,73 @@ jobs:
             qt6-base-dev
             qt6-declarative-dev
             qt6-declarative-dev-tools
+            rpm
+            shellcheck
+            squashfs-tools
+            xvfb
+            xz-utils
           )
-          missing_kf6=()
-          for kf6_pkg in libkf6coreaddons-dev libkf6kio-dev libkf6widgetsaddons-dev; do
-            if apt-cache show "$kf6_pkg" >/dev/null 2>&1; then
-              pkgs+=("$kf6_pkg")
-            else
-              missing_kf6+=("$kf6_pkg")
-            fi
-          done
-          if [ "${#missing_kf6[@]}" -gt 0 ]; then
-            echo "::warning::KF6 packages unavailable on this runner (${missing_kf6[*]}). Dolphin KF6 checks require a KF6-capable runner or drive/ci/linux-test-env.sh."
-          fi
           sudo apt-get install -y --no-install-recommends "${pkgs[@]}"
+      - name: Install pinned nfpm and AppImage Type 2 runtime
+        # Keep versions and SHA-256 checksums synchronized with drive/ci/Dockerfile
+        # (enforced by scripts/check-drive-packaging-pins in ci-contract-scripts).
+        env:
+          NFPM_VERSION: "2.49.2"
+          NFPM_SHA256_AMD64: "494554fc9105c0bcea5c5e8e6cb9b4ac155ff5b22f27501c9e9e8d8803ca1c15"
+          NFPM_SHA256_ARM64: "c8fbda66464c76d0dff238ac6edbca5d818c14b333a10611f7dd9a492b7cefde"
+          APPIMAGE_RUNTIME_TAG: "20251108"
+          APPIMAGE_RUNTIME_SHA256_AMD64: "2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d"
+          APPIMAGE_RUNTIME_SHA256_ARM64: "00cbdfcf917cc6c0ff6d3347d59e0ca1f7f45a6df1a428a0d6d8a78664d87444"
+        run: |
+          set -euo pipefail
+          arch="$(dpkg --print-architecture)"
+          case "$arch" in
+            amd64)
+              nfpm_tarball="nfpm_${NFPM_VERSION}_Linux_x86_64.tar.gz"
+              nfpm_sha="${NFPM_SHA256_AMD64}"
+              rt_name="runtime-x86_64"
+              rt_sha="${APPIMAGE_RUNTIME_SHA256_AMD64}"
+              ;;
+            arm64)
+              nfpm_tarball="nfpm_${NFPM_VERSION}_Linux_arm64.tar.gz"
+              nfpm_sha="${NFPM_SHA256_ARM64}"
+              rt_name="runtime-aarch64"
+              rt_sha="${APPIMAGE_RUNTIME_SHA256_ARM64}"
+              ;;
+            *)
+              echo "Unsupported architecture for Drive packaging tools: $arch" >&2
+              exit 1
+              ;;
+          esac
+
+          tmp_dir="$(mktemp -d "${RUNNER_TEMP}/drive-packaging-tools.XXXXXX")"
+          trap 'rm -rf -- "$tmp_dir"' EXIT
+
+          curl -fsSL "https://github.com/goreleaser/nfpm/releases/download/v${NFPM_VERSION}/${nfpm_tarball}" \
+            -o "${tmp_dir}/${nfpm_tarball}"
+          echo "${nfpm_sha}  ${tmp_dir}/${nfpm_tarball}" | sha256sum -c -
+          sudo tar -C /usr/local/bin -xzf "${tmp_dir}/${nfpm_tarball}" nfpm
+          sudo chmod 0755 /usr/local/bin/nfpm
+          nfpm --version
+
+          sudo install -d -m 0755 /usr/local/share/outpost-drive-ci
+          curl -fsSL "https://github.com/AppImage/type2-runtime/releases/download/${APPIMAGE_RUNTIME_TAG}/${rt_name}" \
+            -o "${tmp_dir}/${rt_name}"
+          echo "${rt_sha}  ${tmp_dir}/${rt_name}" | sha256sum -c -
+          sudo install -m 0755 "${tmp_dir}/${rt_name}" "/usr/local/share/outpost-drive-ci/${rt_name}"
       - name: Run Outpost Drive CI checks
-        if: steps.changes.outputs.run_drive == 'true'
+        # Fail fast if any script would silently fall back to Docker, and enforce
+        # Debian trixie's glibc 2.41 symbol ceiling so Ubuntu host libraries cannot
+        # silently raise the minimum glibc floor (remediate via drive/ci/linux-test-env.sh).
+        env:
+          OUTPOST_DRIVE_NO_DOCKER_FALLBACK: "1"
+          OUTPOST_DRIVE_MAX_GLIBC: "2.41"
         run: make ci-drive-checks
 
-  # Always-running PR Outpost Drive macOS gate integrated into all-contract (ADR-0039).
-  # Exits early cleanly when neither drive/macos/, shared Swift mobile packages,
-  # nor Drive-facing server files changed; otherwise pre-installs Go and runs
-  # every executable drive/macos/ci/*.sh script (never duplicating mobile-native-tests).
+  # Planner-gated Outpost Drive macOS checks integrated into all-contract (ADR-0039).
+  # Runs only when drive/macos/, shared Swift mobile packages, or Drive-facing
+  # server/repo paths change (or on workflow_dispatch); pre-installs Go and runs
+  # every executable drive/macos/ci/*.sh script (never duplicating mobile-native-ios).
   drive-macos-checks:
     needs: [plan]
     if: ${{ needs.plan.outputs.run_drive_macos_checks == 'true' }}
@@ -1090,97 +1203,44 @@ jobs:
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v7
-        with:
-          fetch-depth: 0
-      - name: Detect Outpost Drive macOS changes
-        id: changes
-        env:
-          BEFORE_SHA: ${{ github.event.before }}
-        run: |
-          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then
-            echo "run_drive_macos=true" >> "$GITHUB_OUTPUT"
-            echo "Manual workflow_dispatch: running Outpost Drive macOS checks."
-            exit 0
-          fi
-
-          base=""
-          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
-            base="$(git rev-parse HEAD^1)"
-          elif [ "$GITHUB_EVENT_NAME" = push ]; then
-            if [ -n "$BEFORE_SHA" ] && [ "$BEFORE_SHA" != 0000000000000000000000000000000000000000 ] && git cat-file -e "${BEFORE_SHA}^{commit}" 2>/dev/null; then
-              base="$BEFORE_SHA"
-            elif git rev-parse --verify --quiet HEAD^1 >/dev/null; then
-              base="$(git rev-parse HEAD^1)"
-            fi
-          fi
-
-          if [ -z "$base" ]; then
-            echo "run_drive_macos=true" >> "$GITHUB_OUTPUT"
-            echo "Unable to determine base commit: running Outpost Drive macOS checks."
-            exit 0
-          fi
-
-          changed="$(git diff --name-only "$base" HEAD -- \
-            drive/macos/ \
-            mobile/modules/outpost-auth-store/ \
-            mobile/modules/outpost-tus/ \
-            mobile/modules/outpost-file-provider/ \
-            mobile/modules/Packages/ \
-            api/openapi.json \
-            cmd/outpost/ \
-            cmd/outpost-fakes3/ \
-            go.mod \
-            go.sum \
-            internal/auth/ \
-            internal/db/migrations/ \
-            internal/db/queries/ \
-            internal/drive/ \
-            'internal/httpapi/drive*.go' \
-            'internal/httpapi/devices*.go' \
-            'internal/httpapi/oauth*.go' \
-            'internal/httpapi/mobile_protocol.go' \
-            'internal/httpapi/shares*.go' \
-            internal/httpapi/meta.go \
-            internal/httpapi/preferences.go \
-            internal/httpx/idempotency.go \
-            internal/sse/ \
-            internal/sync/ \
-            internal/version/ \
-            .github/workflows/ci.yml \
-            Makefile)"
-          if [ -n "$changed" ]; then
-            echo "run_drive_macos=true" >> "$GITHUB_OUTPUT"
-            echo "Detected Outpost Drive macOS, shared Swift package, or Drive-facing server changes:"
-            printf '%s\n' "$changed"
-          else
-            echo "run_drive_macos=false" >> "$GITHUB_OUTPUT"
-            echo "No Outpost Drive macOS or Drive-facing changes; exiting early."
-          fi
       - uses: actions/setup-go@v6
-        if: steps.changes.outputs.run_drive_macos == 'true'
         with:
           go-version-file: go.mod
       - uses: actions/cache@v6
-        if: steps.changes.outputs.run_drive_macos == 'true'
         with:
           path: ~/.cache/outpost-xcodegen
           key: xcodegen-macos-${{ hashFiles('drive/macos/scripts/ensure-xcodegen.sh') }}
       - name: Run Outpost Drive macOS CI checks
-        if: steps.changes.outputs.run_drive_macos == 'true'
         run: make ci-drive-macos-checks
 
   # Required check for contract checks, mobile checks, Drive checks, and browser
   # scenarios; see the note on all-go.
   all-contract:
     if: ${{ always() }}
-    needs: [plan, build-binaries, contract-scripts, contract-web, contract-checks, mobile-checks, mobile-unit, mobile-integration, mobile-native-tests, drive-checks, drive-macos-checks, e2e]
+    needs: [plan, build-binaries, contract-scripts, contract-web, contract-checks, mobile-checks, mobile-unit, mobile-integration, mobile-native-ios, mobile-native-android, drive-checks, drive-macos-checks, e2e]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
       actions: read
     steps:
       - name: Download shadow plan for miss audit
-        if: ${{ needs.plan.outputs.shadow_mode_active == 'true' && (needs.build-binaries.result != 'success' || needs.contract-scripts.result != 'success' || needs.contract-web.result != 'success' || needs.contract-checks.result != 'success' || needs.mobile-checks.result != 'success' || needs.mobile-unit.result != 'success' || needs.mobile-integration.result != 'success' || needs.mobile-native-tests.result != 'success' || needs.drive-checks.result != 'success' || needs.drive-macos-checks.result != 'success' || needs.e2e.result != 'success') }}
+        if: >-
+          ${{
+            needs.plan.outputs.shadow_mode_active == 'true' && (
+              needs.build-binaries.result != 'success' ||
+              needs.contract-scripts.result != 'success' ||
+              needs.contract-web.result != 'success' ||
+              needs.contract-checks.result != 'success' ||
+              needs.mobile-checks.result != 'success' ||
+              needs.mobile-unit.result != 'success' ||
+              needs.mobile-integration.result != 'success' ||
+              (needs.plan.outputs.run_mobile_native_ios == 'true' && needs.mobile-native-ios.result != 'success') ||
+              (needs.plan.outputs.run_mobile_native_android == 'true' && needs.mobile-native-android.result != 'success') ||
+              (needs.plan.outputs.run_drive_checks == 'true' && needs.drive-checks.result != 'success') ||
+              (needs.plan.outputs.run_drive_macos_checks == 'true' && needs.drive-macos-checks.result != 'success') ||
+              needs.e2e.result != 'success'
+            )
+          }}
         uses: actions/download-artifact@v8
         with:
           pattern: ci-shadow-plan
@@ -1212,11 +1272,12 @@ jobs:
             mobile-checks:${{ needs.plan.outputs.run_mobile_checks }}:${{ needs.mobile-checks.result }}
             mobile-unit:${{ needs.plan.outputs.run_mobile_unit }}:${{ needs.mobile-unit.result }}
             mobile-integration:${{ needs.plan.outputs.run_mobile_integration }}:${{ needs.mobile-integration.result }}
-            mobile-native-tests:${{ needs.plan.outputs.run_mobile_native_tests }}:${{ needs.mobile-native-tests.result }}
+            mobile-native-ios:${{ needs.plan.outputs.run_mobile_native_ios }}:${{ needs.mobile-native-ios.result }}
+            mobile-native-android:${{ needs.plan.outputs.run_mobile_native_android }}:${{ needs.mobile-native-android.result }}
             drive-checks:${{ needs.plan.outputs.run_drive_checks }}:${{ needs.drive-checks.result }}
             drive-macos-checks:${{ needs.plan.outputs.run_drive_macos_checks }}:${{ needs.drive-macos-checks.result }}
             e2e:${{ needs.plan.outputs.run_e2e }}:${{ needs.e2e.result }}
-          PATTERN: '^(build-binaries$|contract-scripts$|contract-web$|contract-checks$|mobile-checks$|mobile-unit |mobile-integration$|mobile-native-tests$|drive-checks$|drive-macos-checks$|e2e )'
+          PATTERN: '^(build-binaries$|contract-scripts$|contract-web$|contract-checks$|mobile-checks$|mobile-unit |mobile-integration$|mobile-native-ios$|mobile-native-android$|drive-checks$|drive-macos-checks$|e2e )'
         run: |
           set -euo pipefail
           echo "plan: $PLAN_RESULT (scope=$PLAN_SCOPE docs_only=$DOCS_ONLY expected=$EXPECTED shadow=$SHADOW_MODE_ACTIVE)"

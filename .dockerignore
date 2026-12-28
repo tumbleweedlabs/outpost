@@ -33,6 +33,8 @@
 !web/package-lock.json
 !web/tsconfig.json
 !web/vite.config.ts
+!web/scripts/
+!web/scripts/license-inventory.mjs
 !web/public/
 !web/public/**
 !web/src/

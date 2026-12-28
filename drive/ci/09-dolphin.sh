@@ -13,11 +13,13 @@ cd -- "$repo_root"
 # development packages (such as ubuntu-latest CI), re-exec inside the pinned
 # KF6 test container when Docker is available, or fail loudly with exit 1
 # (never silently skip).
+sysroot="${OUTPOST_DRIVE_SYSROOT:-}"
+
 has_cmake_pkg() {
     local pkg=$1
-    compgen -G "/usr/lib*/cmake/${pkg}/${pkg}Config.cmake" >/dev/null 2>&1 \
-        || compgen -G "/usr/lib/*-linux-gnu/cmake/${pkg}/${pkg}Config.cmake" >/dev/null 2>&1 \
-        || compgen -G "/usr/share/${pkg}/cmake/${pkg}Config.cmake" >/dev/null 2>&1
+    compgen -G "${sysroot}/usr/lib*/cmake/${pkg}/${pkg}Config.cmake" >/dev/null 2>&1 \
+        || compgen -G "${sysroot}/usr/lib/*-linux-gnu/cmake/${pkg}/${pkg}Config.cmake" >/dev/null 2>&1 \
+        || compgen -G "${sysroot}/usr/share/${pkg}/cmake/${pkg}Config.cmake" >/dev/null 2>&1
 }
 
 missing_qt6_kf6_pkgs() {
@@ -40,9 +42,18 @@ if [[ ${OUTPOST_DRIVE_IN_CONTAINER:-0} == "1" || ${OUTPOST_LINUX_TEST_ENV:-0} ==
     in_container=1
 fi
 
+no_docker_fallback=0
+if [[ ${OUTPOST_DRIVE_NO_DOCKER_FALLBACK:-0} == "1" || ${OUTPOST_DRIVE_NO_DOCKER_FALLBACK:-} == "true" ]]; then
+    no_docker_fallback=1
+fi
+
 if ! missing_pkgs=$(missing_qt6_kf6_pkgs); then
     if ((in_container)); then
         echo "09-dolphin: required Qt6/KF6 CMake packages missing inside Linux test container: ${missing_pkgs}" >&2
+        exit 1
+    fi
+    if ((no_docker_fallback)); then
+        echo "09-dolphin: required Qt6/KF6 CMake packages missing on native host (${missing_pkgs}) and Docker fallback is disabled (OUTPOST_DRIVE_NO_DOCKER_FALLBACK=${OUTPOST_DRIVE_NO_DOCKER_FALLBACK})" >&2
         exit 1
     fi
     if command -v docker >/dev/null 2>&1; then

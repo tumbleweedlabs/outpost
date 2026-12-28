@@ -8,6 +8,7 @@ root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 script="$root/scripts/go-test-shard"
 
 lint() {
+    go vet "$root/scripts/go-test-shard-list.go"
     if ! shellcheck --version >/dev/null 2>&1; then
         if [[ -n ${CI:-} ]]; then
             echo "shellcheck is required in CI" >&2
@@ -42,8 +43,17 @@ package pkg
 
 import (
 	"fmt"
+	"os"
 	"testing"
 )
+
+type methodRecv struct{}
+
+func (methodRecv) TestMethod(t *testing.T) {}
+
+func TestMain(m *testing.M)       { os.Exit(m.Run()) }
+func BenchmarkAlpha(b *testing.B) {}
+func Example_noOutput()           { fmt.Println("not listed without Output comment") }
 
 func TestAlpha(t *testing.T)   {}
 func TestBravo(t *testing.T)   {}
@@ -59,6 +69,15 @@ func Example_golf() {
 	fmt.Println("golf")
 	// Output: golf
 }
+GO
+cat >pkg/interop_test.go <<'GO'
+//go:build interop
+
+package pkg
+
+import "testing"
+
+func TestInteropOnly(t *testing.T) {}
 GO
 
 want=$(printf '%s\n' Example_golf FuzzFoxtrot TestAlpha TestAlphabet TestBravo TestCharlie TestDelta TestEcho TestÉclair)
@@ -90,6 +109,183 @@ if "$script" ./pkg/ 1/1 >/dev/null 2>&1; then
     fail "a slice with a failing test passed"
 fi
 printf 'package pkg\n' >pkg/fail_test.go
+
+# Static AST discovery honors active build tags (excluding interop-only tests
+# by default, and including them when -tags=interop or GOFLAGS=-tags=interop is
+# active) without compiling test binaries.
+want_with_interop=$(printf '%s\n' Example_golf FuzzFoxtrot TestAlpha TestAlphabet TestBravo TestCharlie TestDelta TestEcho TestInteropOnly TestÉclair)
+got_tags_flag=$("$script" --list ./pkg/ 1/1 -tags=interop | LC_ALL=C sort || true)
+[[ $got_tags_flag == "$want_with_interop" ]] || fail "-tags=interop listed '$(echo "$got_tags_flag" | tr '\n' ' ')', want '$(echo "$want_with_interop" | tr '\n' ' ')'"
+got_tags_split=$("$script" --list ./pkg/ 1/1 -tags interop | LC_ALL=C sort || true)
+[[ $got_tags_split == "$want_with_interop" ]] || fail "-tags interop listed '$(echo "$got_tags_split" | tr '\n' ' ')', want '$(echo "$want_with_interop" | tr '\n' ' ')'"
+got_goflags=$(GOFLAGS='-tags=interop' "$script" --list ./pkg/ 1/1 | LC_ALL=C sort || true)
+[[ $got_goflags == "$want_with_interop" ]] || fail "GOFLAGS=-tags=interop listed '$(echo "$got_goflags" | tr '\n' ' ')', want '$(echo "$want_with_interop" | tr '\n' ' ')'"
+
+# External _test packages (XTestGoFiles), aliased/dot-imported testing, and
+# empty/unordered Example outputs match Go's test discovery rules.
+mkdir -p "$scratch/mod/pkg_ext" "$scratch/mod/pkg_alias" "$scratch/mod/pkg_dot" "$scratch/mod/pkg_sig" "$scratch/mod/pkg_race"
+cat >"$scratch/mod/pkg_ext/base.go" <<'GO'
+package pkg_ext
+GO
+cat >"$scratch/mod/pkg_ext/internal_test.go" <<'GO'
+package pkg_ext
+
+import "testing"
+
+func TestInternal(t *testing.T) {}
+GO
+cat >"$scratch/mod/pkg_ext/external_test.go" <<'GO'
+package pkg_ext_test
+
+import (
+	"fmt"
+	"testing"
+)
+
+func TestExternal(t *testing.T) {}
+func Example_unordered() {
+	fmt.Println("a")
+	// Unordered output: a
+}
+func Example_empty() {
+	// Output:
+}
+GO
+want_ext=$(printf '%s\n' Example_empty Example_unordered TestExternal TestInternal)
+got_ext=$("$script" --list ./pkg_ext/ 1/1 | LC_ALL=C sort || true)
+[[ $got_ext == "$want_ext" ]] || fail "pkg_ext listed '$(echo "$got_ext" | tr '\n' ' ')', want '$(echo "$want_ext" | tr '\n' ' ')'"
+
+cat >"$scratch/mod/pkg_alias/alias_test.go" <<'GO'
+package pkg_alias
+
+import tpkg "testing"
+
+func TestAliased(t *tpkg.T) {}
+func FuzzAliased(f *tpkg.F) { f.Fuzz(func(t *tpkg.T, s string) {}) }
+GO
+want_alias=$(printf '%s\n' FuzzAliased TestAliased)
+got_alias=$("$script" --list ./pkg_alias/ 1/1 | LC_ALL=C sort || true)
+[[ $got_alias == "$want_alias" ]] || fail "pkg_alias listed '$(echo "$got_alias" | tr '\n' ' ')', want '$(echo "$want_alias" | tr '\n' ' ')'"
+
+cat >"$scratch/mod/pkg_dot/dot_test.go" <<'GO'
+package pkg_dot
+
+import . "testing"
+
+func TestDotImport(t *T) {}
+GO
+got_dot=$("$script" --list ./pkg_dot/ 1/1 | LC_ALL=C sort || true)
+[[ $got_dot == "TestDotImport" ]] || fail "pkg_dot listed '$got_dot', want 'TestDotImport'"
+
+# Static AST discovery does not compile test binaries during --list and filters
+# strictly by Go's testing signatures (excluding TestMain, receiver methods,
+# wrong parameter/return types, wrong package types, generics, and examples
+# without output comments).
+cat >"$scratch/mod/pkg_sig/sig_test.go" <<'GO'
+package pkg_sig
+
+import (
+	"fmt"
+	"testing"
+)
+
+type otherPkg struct{}
+type otherT struct{}
+type recv struct{}
+
+func (r *recv) TestMethod(t *testing.T) {}
+func TestMain(m *testing.M) {}
+func Testhelper(t *testing.T) {}
+func TestNoParams() {}
+func TestTwoParams(t *testing.T, x int) {}
+func TestTwoSameType(a, b *testing.T) {}
+func TestWithReturn(t *testing.T) error { return nil }
+func TestNonPointer(t testing.T) {}
+func TestWrongTestingType(t *testing.F) {}
+func TestWrongPkgType(t *otherPkg.T) {}
+func TestLocalT(t *otherT) {}
+func TestGeneric[X any](t *testing.T) {}
+func FuzzWrongType(f *testing.T) {}
+func FuzzGeneric[X any](f *testing.F) {}
+func ExampleWithParam(x int) {
+	fmt.Println(x)
+	// Output: 1
+}
+func ExampleWithReturn() int { return 1 }
+func ExampleNoOutput()       { fmt.Println("ignored") }
+
+func TestStaticNoCompile(t *testing.T) {
+	undefinedSymbolOnlyAllowedWithoutCompiling()
+}
+func TestUnnamedParam(*testing.T) {}
+func Test(t *testing.T)           {}
+func Fuzz(f *testing.F)           {}
+GO
+want_sig=$(printf '%s\n' Fuzz Test TestStaticNoCompile TestUnnamedParam)
+got_sig=$("$script" --list ./pkg_sig/ 1/1 | LC_ALL=C sort || true)
+[[ $got_sig == "$want_sig" ]] || fail "pkg_sig static AST discovery listed '$(echo "$got_sig" | tr '\n' ' ')', want '$(echo "$want_sig" | tr '\n' ' ')'"
+
+# GOOS build constraints are honored by static discovery while the AST helper
+# runs on the host OS.
+cat >"$scratch/mod/pkg/os_tag_test.go" <<'GO'
+//go:build plan9
+
+package pkg
+
+import "testing"
+
+func TestPlan9Only(t *testing.T) {}
+GO
+got_plan9=$(GOOS=plan9 "$script" --list ./pkg/ 1/1 | LC_ALL=C sort || true)
+want_plan9=$(printf '%s\n' Example_golf FuzzFoxtrot TestAlpha TestAlphabet TestBravo TestCharlie TestDelta TestEcho TestPlan9Only TestÉclair)
+[[ $got_plan9 == "$want_plan9" ]] || fail "GOOS=plan9 listed '$(echo "$got_plan9" | tr '\n' ' ')', want '$(echo "$want_plan9" | tr '\n' ' ')'"
+rm -f "$scratch/mod/pkg/os_tag_test.go"
+
+# Syntax errors in test files and multi-package patterns in single-package mode
+# are rejected loudly rather than silently dropping tests.
+mkdir -p "$scratch/mod/pkg_broken"
+cat >"$scratch/mod/pkg_broken/broken_test.go" <<'GO'
+package pkg_broken
+
+func TestBroken(t *testing.T {
+GO
+if "$script" --list ./pkg_broken/ 1/1 >/dev/null 2>&1; then
+    fail "accepted a test file with a Go syntax error"
+fi
+rm -rf "$scratch/mod/pkg_broken"
+
+# Remove synthetic non-compiling/extra packages before --packages tests below
+# so the package-level slicing assertions stay exact.
+rm -rf "$scratch/mod/pkg_ext" "$scratch/mod/pkg_alias" "$scratch/mod/pkg_dot" "$scratch/mod/pkg_sig"
+
+# -race flag is preserved when executing sliced tests.
+cat >"$scratch/mod/pkg_race/race_on_test.go" <<'GO'
+//go:build race
+
+package pkg_race
+
+import "testing"
+
+func TestRaceFlagPreserved(t *testing.T) {}
+GO
+cat >"$scratch/mod/pkg_race/race_off_test.go" <<'GO'
+//go:build !race
+
+package pkg_race
+
+import "testing"
+
+func TestRaceFlagPreserved(t *testing.T) {
+	t.Fatal("expected -race to be enabled during execution")
+}
+GO
+if ! "$script" ./pkg_race/ 1/1 -race >/dev/null 2>&1; then
+    fail "sliced execution with -race did not run with race detector enabled"
+fi
+if "$script" ./pkg_race/ 1/1 >/dev/null 2>&1; then
+    fail "sliced execution without -race unexpectedly passed race-only check"
+fi
+rm -rf "$scratch/mod/pkg_race"
 
 # Bad input is refused: one regex failure (0/4) and one out-of-range index (5/4).
 for bad in "0/4" "5/4"; do
@@ -146,6 +342,9 @@ fi
 if "$script" --list --exclude /skipme ./pkg/ 1/2 >/dev/null 2>&1; then
     fail "accepted --exclude without --packages"
 fi
+if "$script" --list ./... 1/2 >/dev/null 2>&1; then
+    fail "accepted a multi-package pattern without --packages"
+fi
 
 # Duration-weighted bin-packing (--weights) balances slow tests across shards
 # longest-first while keeping every test in exactly one shard with zero drops
@@ -191,36 +390,51 @@ want_s3=$(printf '%s\n' Example_golf TestCharlie TestDelta)
 w_ran=$("$script" --weights="$scratch/pkg-weights.tsv" ./pkg/ 1/3 -v 2>/dev/null | sed -n -E 's/^=== RUN +([^[:space:]/]+)$/\1/p' | LC_ALL=C sort -u)
 [[ $w_ran == "$want_s1" ]] || fail "weighted slice 1/3 ran '$(echo "$w_ran" | tr '\n' ' ')', want '$(echo "$want_s1" | tr '\n' ' ')'"
 
-# Empty weights file (all unmeasured) falls back deterministically to exact round-robin.
+# No-manifest (--weights omitted) and empty weights file both fall back
+# deterministically to exact alphabetical round-robin.
+want_rr=(
+    ""
+    "$(printf '%s\n' Example_golf TestAlphabet TestDelta)"
+    "$(printf '%s\n' FuzzFoxtrot TestBravo TestEcho)"
+    "$(printf '%s\n' TestAlpha TestCharlie TestÉclair)"
+)
 printf '# comment only\n\n' >"$scratch/empty-weights.tsv"
 for i in 1 2 3; do
     rr_out=$("$script" --list ./pkg/ "$i/3" | LC_ALL=C sort)
     empty_w_out=$("$script" --list --weights "$scratch/empty-weights.tsv" ./pkg/ "$i/3" | LC_ALL=C sort)
     [[ $empty_w_out == "$rr_out" ]] || fail "empty weights slice $i/3 diverged from round-robin"
+    [[ $rr_out == "${want_rr[$i]}" ]] || fail "no-manifest round-robin slice $i/3 got '$(echo "$rr_out" | tr '\n' ' ')', want '$(echo "${want_rr[$i]}" | tr '\n' ' ')'"
 done
 
 # Partial weights file (mix of measured, unmeasured, and stale deleted test names):
-# every test still lands in exactly one shard and unmeasured tests start at the lightest shard.
+# unmeasured tests inherit the manifest median (100.0 from [20, 100, 999.5]) and
+# tie-break alphabetically alongside equal-weight measured tests.
 cat >"$scratch/partial-weights.tsv" <<'TSV'
 TestDeletedOld	999.5
 TestAlpha	100
 TestBravo	20
 TSV
-p_all=""
-for i in 1 2 3; do
-    p_slice=$("$script" --list --weights "$scratch/partial-weights.tsv" ./pkg/ "$i/3")
-    p_all+="$p_slice"$'\n'
-done
+p_s1=$("$script" --list --weights "$scratch/partial-weights.tsv" ./pkg/ 1/3)
+p_s2=$("$script" --list --weights "$scratch/partial-weights.tsv" ./pkg/ 2/3)
+p_s3=$("$script" --list --weights "$scratch/partial-weights.tsv" ./pkg/ 3/3)
+p_all="$p_s1"$'\n'"$p_s2"$'\n'"$p_s3"$'\n'
 p_sorted=$(printf '%s' "$p_all" | sed '/^$/d' | LC_ALL=C sort)
 [[ $p_sorted == "$want" ]] || fail "partial weights 3 slices missed or duplicated tests: $(echo "$p_sorted" | tr '\n' ' ')"
 p_count=$(printf '%s' "$p_all" | sed '/^$/d' | wc -l | tr -d ' ')
 [[ $p_count == "9" ]] || fail "partial weights 3 slices emitted $p_count entries, expected 9"
-# Shard 3 had load 0 after measured [TestAlpha=100 -> 1, TestBravo=20 -> 2],
-# so the first unmeasured test (Example_golf) lands in shard 3.
-p_s3=$("$script" --list --weights "$scratch/partial-weights.tsv" ./pkg/ 3/3)
-[[ $p_s3 == *"Example_golf"* ]] || fail "expected first unmeasured test Example_golf in lightest shard 3/3, got: $p_s3"
+# Expected LPT with median=100.0 across 3 shards:
+#   100s alphabetically: Example_golf->1, FuzzFoxtrot->2, TestAlpha->3,
+#     TestAlphabet->1, TestCharlie->2, TestDelta->3, TestEcho->1, TestÉclair->2
+#   20: TestBravo->3 (load 200 < 300)
+want_p_s1=$(printf '%s\n' Example_golf TestAlphabet TestEcho)
+want_p_s2=$(printf '%s\n' FuzzFoxtrot TestCharlie TestÉclair)
+want_p_s3=$(printf '%s\n' TestAlpha TestBravo TestDelta)
+[[ $p_s1 == "$want_p_s1" ]] || fail "partial weights shard 1/3 got '$(echo "$p_s1" | tr '\n' ' ')', want '$(echo "$want_p_s1" | tr '\n' ' ')'"
+[[ $p_s2 == "$want_p_s2" ]] || fail "partial weights shard 2/3 got '$(echo "$p_s2" | tr '\n' ' ')', want '$(echo "$want_p_s2" | tr '\n' ' ')'"
+[[ $p_s3 == "$want_p_s3" ]] || fail "partial weights shard 3/3 got '$(echo "$p_s3" | tr '\n' ' ')', want '$(echo "$want_p_s3" | tr '\n' ' ')'"
 
-# Equal weights tie-break deterministically by sorted name and spread evenly across shards.
+# Equal weights (median=10.0) give all measured and unmeasured tests the same
+# weight and tie-break deterministically in alphabetical order across shards.
 cat >"$scratch/equal-weights.tsv" <<'TSV'
 TestAlpha	10
 TestBravo	10
@@ -231,8 +445,28 @@ eq1=$("$script" --list --weights "$scratch/equal-weights.tsv" ./pkg/ 1/2)
 eq2=$("$script" --list --weights "$scratch/equal-weights.tsv" ./pkg/ 2/2)
 eq_all=$(printf '%s\n%s\n' "$eq1" "$eq2" | sed '/^$/d' | LC_ALL=C sort)
 [[ $eq_all == "$want" ]] || fail "equal weights 2 slices missed or duplicated tests"
-[[ $eq1 == *"TestAlpha"* && $eq2 == *"TestBravo"* && $eq1 == *"TestCharlie"* && $eq2 == *"TestDelta"* ]] || \
-    fail "equal weights tie-breaking was not deterministic: s1=($eq1) s2=($eq2)"
+want_eq1=$(printf '%s\n' Example_golf TestAlpha TestBravo TestDelta TestÉclair)
+want_eq2=$(printf '%s\n' FuzzFoxtrot TestAlphabet TestCharlie TestEcho)
+[[ $eq1 == "$want_eq1" ]] || fail "equal weights shard 1/2 got '$(echo "$eq1" | tr '\n' ' ')', want '$(echo "$want_eq1" | tr '\n' ' ')'"
+[[ $eq2 == "$want_eq2" ]] || fail "equal weights shard 2/2 got '$(echo "$eq2" | tr '\n' ' ')', want '$(echo "$want_eq2" | tr '\n' ' ')'"
+
+# Even-count manifest median in --packages mode balances unmeasured packages
+# against heavy measured packages instead of dealing them round-robin:
+# manifest [10, 40, 60, 100] -> median 50.0.
+# LPT for alpha(100), bravo(50), charlie(50), pkg(10) across 2 shards:
+#   alpha(100)->1, bravo(50)->2, charlie(50)->2, pkg(10)->1 (tie at 100, fewer items)
+cat >"$scratch/pkgs-median-weights.tsv" <<'TSV'
+example.test/shard/alpha	100
+example.test/shard/stale1	60
+example.test/shard/stale2	40
+example.test/shard/pkg	10
+TSV
+pm1=$("$script" --packages --list --exclude /skipme --weights "$scratch/pkgs-median-weights.tsv" 1/2)
+pm2=$("$script" --packages --list --exclude /skipme --weights "$scratch/pkgs-median-weights.tsv" 2/2)
+want_pm1=$(printf '%s\n' example.test/shard/alpha example.test/shard/pkg)
+want_pm2=$(printf '%s\n' example.test/shard/bravo example.test/shard/charlie)
+[[ $pm1 == "$want_pm1" ]] || fail "median package shard 1/2 got '$(echo "$pm1" | tr '\n' ' ')', want '$(echo "$want_pm1" | tr '\n' ' ')'"
+[[ $pm2 == "$want_pm2" ]] || fail "median package shard 2/2 got '$(echo "$pm2" | tr '\n' ' ')', want '$(echo "$want_pm2" | tr '\n' ' ')'"
 
 # Package-level weighted sharding breaks up round-robin hotspots (alpha=200 + charlie=190
 # would both land in RR slice 1/2, whereas LPT puts them in separate slices).
@@ -303,6 +537,32 @@ for bad_case in \
     fi
 done
 
+# Warm GOCACHE must never return (cached) test results, while trailing -count=N
+# flags (such as nightly -count=2) must override the leading -count=1 cleanly.
+warm_cache="$scratch/warm-gocache"
+mkdir -p "$warm_cache"
+GOCACHE="$warm_cache" "$script" ./pkg/ 1/4 >/dev/null 2>&1
+second_pkg_out=$(GOCACHE="$warm_cache" "$script" ./pkg/ 1/4 2>/dev/null)
+if [[ $second_pkg_out == *"(cached)"* ]]; then
+    fail "second single-package run against warm GOCACHE returned cached result: $second_pkg_out"
+fi
+
+GOCACHE="$warm_cache" "$script" --packages --exclude /skipme 1/2 >/dev/null 2>&1
+second_pkgs_out=$(GOCACHE="$warm_cache" "$script" --packages --exclude /skipme 1/2 2>/dev/null)
+if [[ $second_pkgs_out == *"(cached)"* ]]; then
+    fail "second --packages run against warm GOCACHE returned cached result: $second_pkgs_out"
+fi
+
+slice_test_funcs=$(printf '%s\n' "$mine" | grep -cE '^Test' || true)
+repeat_pkg_runs=$(GOCACHE="$warm_cache" "$script" ./pkg/ 1/4 -v -count=2 2>/dev/null | grep -cE '^=== RUN +Test[^[:space:]/]+$' || true)
+want_repeat_pkg_runs=$((slice_test_funcs * 2))
+[[ $repeat_pkg_runs == "$want_repeat_pkg_runs" ]] || \
+    fail "single-package -count=2 ran $repeat_pkg_runs top-level Test* functions, expected $want_repeat_pkg_runs"
+
+repeat_pkgs_runs=$(GOCACHE="$warm_cache" "$script" --packages --exclude /skipme --only-packages example.test/shard/alpha 1/1 -v -count=2 2>/dev/null | grep -cE '^=== RUN +Test_alpha$' || true)
+[[ $repeat_pkgs_runs == "2" ]] || \
+    fail "--packages -count=2 ran Test_alpha $repeat_pkgs_runs time(s), expected 2"
+
 # Checked-in CI weights files parse cleanly with zero malformed or duplicate rows.
 for wfile in "$root/scripts/ci-weights/go-rest.tsv" "$root/scripts/ci-weights/go-app.tsv" "$root/scripts/ci-weights/go-drive.tsv"; do
     [[ -f $wfile ]] || { fail "missing checked-in weights file: $wfile"; continue; }
@@ -310,6 +570,61 @@ for wfile in "$root/scripts/ci-weights/go-rest.tsv" "$root/scripts/ci-weights/go
         fail "checked-in weights file failed validation: $wfile"
     fi
 done
+
+# Real-repo parity guard: compare static discovery (and full weighted shard
+# partitions) against Go's own `go test -list` across sliced packages, verifying
+# zero dropped and zero duplicate tests and exclusion of interop-only tests.
+cd "$root"
+go_list_json="$scratch/real-go-test-list.jsonl"
+go test -json -list '.*' ./internal/app/ ./internal/drive/ >"$go_list_json"
+
+parity_check() {
+    local rel_pkg=$1 import_pkg=$2 total_shards=$3 weights_file=$4
+    local expected actual_raw actual_sorted raw_count unique_count
+    expected=$(python3 -I - "$go_list_json" "$import_pkg" <<'PY'
+import json, re, sys
+
+path, target_pkg = sys.argv[1], sys.argv[2]
+pat = re.compile(r"^(Test|Example|Fuzz)\S*$")
+names = set()
+with open(path, "r", encoding="utf-8") as fh:
+    for raw in fh:
+        ev = json.loads(raw)
+        if ev.get("Package") != target_pkg or ev.get("Action") != "output":
+            continue
+        line = ev.get("Output", "").strip()
+        if pat.match(line):
+            names.add(line)
+for name in sorted(names, key=lambda s: s.encode("utf-8")):
+    sys.stdout.write(name + "\n")
+PY
+    )
+    [[ -n $expected ]] || { fail "parity check found zero tests via go test -list for $rel_pkg"; return; }
+
+    actual_raw=""
+    for ((i = 1; i <= total_shards; i++)); do
+        actual_raw+=$("$script" --list --weights "$weights_file" "$rel_pkg" "$i/$total_shards")$'\n'
+    done
+    actual_raw=$(printf '%s' "$actual_raw" | sed '/^$/d')
+    actual_sorted=$(printf '%s\n' "$actual_raw" | LC_ALL=C sort -u)
+    raw_count=$(printf '%s\n' "$actual_raw" | wc -l | tr -d ' ')
+    unique_count=$(printf '%s\n' "$actual_sorted" | wc -l | tr -d ' ')
+    if [[ $raw_count != "$unique_count" ]]; then
+        fail "parity check for $rel_pkg emitted duplicate tests across $total_shards shards ($raw_count total vs $unique_count unique)"
+        return
+    fi
+    if printf '%s\n' "$actual_sorted" | grep -q '^TestInterop'; then
+        fail "parity check for $rel_pkg unexpectedly included interop-tagged tests"
+    fi
+    if [[ $actual_sorted != "$expected" ]]; then
+        local diff_out
+        diff_out=$(diff -u <(printf '%s\n' "$expected") <(printf '%s\n' "$actual_sorted") || true)
+        fail "parity mismatch between go test -list and static discovery for $rel_pkg:\n$diff_out"
+    fi
+}
+
+parity_check "./internal/app/" "github.com/tumbleweedlabs/outpost/internal/app" 4 "$root/scripts/ci-weights/go-app.tsv"
+parity_check "./internal/drive/" "github.com/tumbleweedlabs/outpost/internal/drive" 2 "$root/scripts/ci-weights/go-drive.tsv"
 
 if ((failures)); then
     printf '%d check(s) failed\n' "$failures" >&2

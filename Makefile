@@ -1,6 +1,10 @@
 OPENAPI := api/openapi.json
 BASE ?= origin/main
 GO_LICENSES := Apache-2.0,BSD-2-Clause,BSD-3-Clause,ISC,MIT,MIT-0,MPL-2.0
+GO_LICENSES_TOOL := github.com/google/go-licenses/v2@v2.0.1
+# Set OUTPOST_GO_LICENSES_BIN to reuse a pre-installed pinned go-licenses binary
+# across check-licenses and check-notices instead of recompiling it per step.
+OUTPOST_GO_LICENSES_BIN ?=
 # go-licenses v2's classifier does not recognize MIT-0 ("MIT No Attribution") in
 # github.com/segmentio/asm; cmd/outpost-notices verifies its verbatim MIT-0
 # LICENSE text directly during check-notices.
@@ -81,6 +85,7 @@ verify-prebuilt-binaries:
 verify-prebuilt-web:
 	@test -f web/build/.vite/manifest.json || { echo "verify-prebuilt-web: missing web/build/.vite/manifest.json" >&2; exit 1; }
 	@test -f web/build/.vite/bundle-modules.json || { echo "verify-prebuilt-web: missing web/build/.vite/bundle-modules.json" >&2; exit 1; }
+	@test -f web/build/.vite/third-party-licenses.json || { echo "verify-prebuilt-web: missing web/build/.vite/third-party-licenses.json" >&2; exit 1; }
 
 # Builds the three standalone static binaries, the notices bundle and SHA256SUMS.
 # Example: make build-release TAG=v1.0.0-rc.1 [OUT=bin/release/v1.0.0-rc.1] [TARGETS=linux/amd64]
@@ -116,11 +121,21 @@ check-bundle:
 
 # Checks Go third-party licenses for the standalone Push Relay binary (reused by push-relay-release.yml).
 check-licenses-push-relay:
-	CGO_ENABLED=0 go run github.com/google/go-licenses/v2@v2.0.1 check --allowed_licenses=$(GO_LICENSES) $(GO_LICENSES_IGNORE) ./cmd/outpost-push-relay
+ifneq ($(strip $(OUTPOST_GO_LICENSES_BIN)),)
+	@test -x "$(OUTPOST_GO_LICENSES_BIN)" || { echo "OUTPOST_GO_LICENSES_BIN is set but '$(OUTPOST_GO_LICENSES_BIN)' is missing or not executable" >&2; exit 1; }
+	CGO_ENABLED=0 "$(OUTPOST_GO_LICENSES_BIN)" check --allowed_licenses=$(GO_LICENSES) $(GO_LICENSES_IGNORE) ./cmd/outpost-push-relay
+else
+	CGO_ENABLED=0 go run $(GO_LICENSES_TOOL) check --allowed_licenses=$(GO_LICENSES) $(GO_LICENSES_IGNORE) ./cmd/outpost-push-relay
+endif
 
 # Run after build-binary so Go can load the production embed.FS package.
 check-licenses: check-licenses-push-relay
-	CGO_ENABLED=0 GOFLAGS=-tags=webui go run github.com/google/go-licenses/v2@v2.0.1 check --allowed_licenses=$(GO_LICENSES) $(GO_LICENSES_IGNORE) ./cmd/outpost
+ifneq ($(strip $(OUTPOST_GO_LICENSES_BIN)),)
+	@test -x "$(OUTPOST_GO_LICENSES_BIN)" || { echo "OUTPOST_GO_LICENSES_BIN is set but '$(OUTPOST_GO_LICENSES_BIN)' is missing or not executable" >&2; exit 1; }
+	CGO_ENABLED=0 GOFLAGS=-tags=webui "$(OUTPOST_GO_LICENSES_BIN)" check --allowed_licenses=$(GO_LICENSES) $(GO_LICENSES_IGNORE) ./cmd/outpost
+else
+	CGO_ENABLED=0 GOFLAGS=-tags=webui go run $(GO_LICENSES_TOOL) check --allowed_licenses=$(GO_LICENSES) $(GO_LICENSES_IGNORE) ./cmd/outpost
+endif
 	npm --prefix web run check:licenses
 	npm --prefix mobile run check:licenses
 
@@ -133,6 +148,7 @@ generate-notices:
 check-notices:
 ifneq ($(OUTPOST_PREBUILT_ENABLED),)
 	@test -d web/build || { echo "OUTPOST_PREBUILT is set but web/build is missing" >&2; exit 1; }
+	@test -f web/build/.vite/third-party-licenses.json || { echo "OUTPOST_PREBUILT is set but web/build/.vite/third-party-licenses.json is missing" >&2; exit 1; }
 else
 	@test -d web/build || npm --prefix web run build
 endif
@@ -174,7 +190,7 @@ dev-logs:
 dev-address:
 	@go run ./cmd/outpost-dev address
 
-.PHONY: preflight-setup ci-go ci-go-vet ci-go-rest ci-go-app ci-go-drive ci-contract ci-contract-checks ci-contract-scripts ci-contract-web ci-contract-web-typecheck ci-contract-web-test ci-contract-artifacts ci-mobile-checks ci-mobile-static ci-mobile-unit ci-drive-checks ci-drive-macos-checks drive-macos-generate drive-macos-test-unsigned drive-macos-build-signed check-node-version test-check-node-version ci-e2e test-go-test-shard test-e2e-shard test-ci-plan test-interop interop-setup check-interop-scripts check-new-tests check-new-tests-fast test-check-new-tests pre-pr test-pre-pr pre-mobile-release test-report-flakes test-report-perf-drift test-loaded test-build-release test-ghcr-manifest test-check-vulns test-check-api-break test-release-upgrade test-mobile-compat test-run-mobile-e2e lint-workflows preflight
+.PHONY: preflight-setup ci-go ci-go-vet ci-go-rest ci-go-app ci-go-drive ci-contract ci-contract-checks ci-contract-scripts ci-contract-web ci-contract-web-typecheck ci-contract-web-test ci-contract-artifacts ci-mobile-checks ci-mobile-static ci-mobile-unit ci-drive-checks ci-drive-macos-checks drive-macos-generate drive-macos-test-unsigned drive-macos-build-signed check-node-version test-check-node-version check-drive-packaging-pins test-drive-packaging-pins ci-e2e refresh-ci-weights test-refresh-ci-weights test-go-test-shard test-e2e-shard test-ci-plan test-interop interop-setup check-interop-scripts check-new-tests check-new-tests-fast test-check-new-tests pre-pr test-pre-pr pre-mobile-release test-report-flakes test-report-perf-drift test-loaded test-build-release test-ghcr-manifest test-check-vulns test-check-api-break test-release-upgrade test-mobile-compat test-run-mobile-e2e lint-workflows preflight
 
 # Set PLAYWRIGHT_INSTALL_FLAGS=--with-deps on Linux hosts that need Chromium system libraries.
 preflight-setup:
@@ -225,16 +241,19 @@ E2E_SHARD_WEIGHTS ?= scripts/ci-weights/e2e.tsv
 # Every package except the sliced ones. With SHARD=2/4, runs one balanced slice
 # of the remaining packages; without SHARD, runs all of them. Set
 # GO_REST_PACKAGES=<csv> to restrict sharding to a planned subset of packages.
+# -count=1 sits before $(GO_TEST_EXTRA) so warm rolling GOCACHE entries reuse
+# compiled packages without returning (cached) test results while nightly
+# GO_TEST_EXTRA='-shuffle=on -count=N' still overrides -count cleanly.
 ci-go-rest:
-	scripts/go-test-shard --packages --exclude /internal/app --exclude /internal/drive$(if $(GO_REST_WEIGHTS), --weights $(GO_REST_WEIGHTS))$(if $(GO_REST_PACKAGES), --only-packages "$(GO_REST_PACKAGES)") $(or $(SHARD),1/1) $(GO_RACE_FLAGS) -json -timeout=$(GO_TEST_TIMEOUT) $(GO_TEST_EXTRA)
+	scripts/go-test-shard --packages --exclude /internal/app --exclude /internal/drive$(if $(GO_REST_WEIGHTS), --weights $(GO_REST_WEIGHTS))$(if $(GO_REST_PACKAGES), --only-packages "$(GO_REST_PACKAGES)") $(or $(SHARD),1/1) $(GO_RACE_FLAGS) -count=1 -json -timeout=$(GO_TEST_TIMEOUT) $(GO_TEST_EXTRA)
 
 # One balanced slice of internal/app: make ci-go-app SHARD=2/4.
 ci-go-app:
-	scripts/go-test-shard $(if $(GO_APP_WEIGHTS),--weights $(GO_APP_WEIGHTS)) $(GO_SLICED_PACKAGE) $(SHARD) $(GO_RACE_FLAGS) -json -timeout=$(GO_TEST_TIMEOUT) $(GO_TEST_EXTRA)
+	scripts/go-test-shard $(if $(GO_APP_WEIGHTS),--weights $(GO_APP_WEIGHTS)) $(GO_SLICED_PACKAGE) $(SHARD) $(GO_RACE_FLAGS) -count=1 -json -timeout=$(GO_TEST_TIMEOUT) $(GO_TEST_EXTRA)
 
 # One balanced slice of internal/drive: make ci-go-drive SHARD=1/2.
 ci-go-drive:
-	scripts/go-test-shard $(if $(GO_DRIVE_WEIGHTS),--weights $(GO_DRIVE_WEIGHTS)) $(GO_DRIVE_PACKAGE) $(SHARD) $(GO_RACE_FLAGS) -json -timeout=$(GO_TEST_TIMEOUT) $(GO_TEST_EXTRA)
+	scripts/go-test-shard $(if $(GO_DRIVE_WEIGHTS),--weights $(GO_DRIVE_WEIGHTS)) $(GO_DRIVE_PACKAGE) $(SHARD) $(GO_RACE_FLAGS) -count=1 -json -timeout=$(GO_TEST_TIMEOUT) $(GO_TEST_EXTRA)
 
 # Lints scripts/go-test-shard and checks that its slices cover a package
 # exactly once under both round-robin and duration-weighted assignment.
@@ -245,6 +264,29 @@ test-go-test-shard:
 # sharding, round-robin fallback, and bad-input rejection.
 test-e2e-shard:
 	scripts/e2e-shard.test.sh
+
+# Regenerates scripts/ci-weights/{go-app,go-drive,go-rest,e2e}.tsv deterministically
+# from recent GitHub Actions nightly Go JSON + green main/nightly Playwright JSON
+# reports (or local directories via ARTIFACTS_DIR / GO_DIR / E2E_DIR).
+refresh-ci-weights:
+	scripts/refresh-ci-weights \
+		$(if $(REPO),--repo "$(REPO)") \
+		$(if $(BRANCH),--branch "$(BRANCH)") \
+		$(if $(NIGHTLY_RUN_ID),--nightly-run-id "$(NIGHTLY_RUN_ID)") \
+		$(if $(CI_RUN_ID),--ci-run-id "$(CI_RUN_ID)") \
+		$(if $(E2E_SOURCE),--e2e-source "$(E2E_SOURCE)") \
+		$(if $(ARTIFACTS_DIR),--artifacts-dir "$(ARTIFACTS_DIR)") \
+		$(if $(GO_DIR),--go-dir "$(GO_DIR)") \
+		$(if $(E2E_DIR),--e2e-dir "$(E2E_DIR)") \
+		$(if $(OUT_DIR),--out-dir "$(OUT_DIR)") \
+		$(if $(GO_COUNT),--go-count "$(GO_COUNT)") \
+		$(REFRESH_CI_WEIGHTS_ARGS)
+
+# Verifies scripts/refresh-ci-weights against fixture Go -json reports
+# (including repeat-count normalization), Playwright JSON reports, and a
+# mocked gh CLI.
+test-refresh-ci-weights:
+	scripts/refresh-ci-weights.test.sh
 
 # Lints scripts/ci-plan and checks fail-closed CI planning, shadow vs enforce
 # PR selection, dynamic shard counts, non-empty matrices, and exact job sums.
@@ -355,6 +397,14 @@ test-mobile-compat:
 test-run-mobile-e2e:
 	scripts/run-mobile-e2e.test.sh
 
+# Verifies Drive packaging tool versions and SHA-256 checksums stay synchronized between drive/ci/Dockerfile and workflows.
+check-drive-packaging-pins:
+	scripts/check-drive-packaging-pins
+
+# Lints and exercises Drive packaging pin parity, Docker fallback guards, and glibc ceiling checks.
+test-drive-packaging-pins:
+	scripts/check-drive-packaging-pins.test.sh
+
 .PHONY: check-deploy test-check-deploy test-check-binary check-packaging
 
 # Validates deploy/docker-compose.yml and the systemd units, skipping a
@@ -409,11 +459,11 @@ ci-contract: ci-contract-checks
 # oversubscribed.
 CONTRACT_JOBS = $(shell (nproc 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null) | awk '{n=int($$1); if (n<1) n=4; if (n>8) n=8; print n} END {if (NR==0) print 4}')
 ci-contract-scripts:
-	$(MAKE) -j$(CONTRACT_JOBS) check-interop-scripts \
-		test-go-test-shard test-e2e-shard test-ci-plan test-build-release test-ghcr-manifest \
+	$(MAKE) -j$(CONTRACT_JOBS) check-interop-scripts check-node-version test-check-node-version \
+		test-go-test-shard test-e2e-shard test-refresh-ci-weights test-ci-plan test-build-release test-ghcr-manifest \
 		test-check-vulns test-check-api-break test-release-upgrade test-check-deploy \
 		test-check-binary test-check-new-tests test-pre-pr test-report-flakes \
-		test-report-perf-drift test-mobile-compat test-run-mobile-e2e
+		test-report-perf-drift test-mobile-compat test-run-mobile-e2e test-drive-packaging-pins
 
 ci-contract-web-typecheck:
 	npm --prefix web run check:api

@@ -13,6 +13,7 @@ COPY packages/notes-editor-core/src/ /src/packages/notes-editor-core/src/
 COPY packages/swipe-math/src/ /src/packages/swipe-math/src/
 COPY packages/tasks-quick-add/src/ /src/packages/tasks-quick-add/src/
 COPY web/index.html web/tsconfig.json web/vite.config.ts ./
+COPY web/scripts/license-inventory.mjs ./scripts/license-inventory.mjs
 COPY web/public/ ./public/
 COPY web/src/ ./src/
 RUN npm run build
