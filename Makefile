@@ -448,7 +448,7 @@ ci-contract: ci-contract-checks
 # oversubscribed.
 CONTRACT_JOBS = $(shell (nproc 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null) | awk '{n=int($$1); if (n<1) n=4; if (n>8) n=8; print n} END {if (NR==0) print 4}')
 ci-contract-scripts:
-	$(MAKE) -j$(CONTRACT_JOBS) check-interop-scripts \
+	$(MAKE) -j$(CONTRACT_JOBS) check-interop-scripts check-node-version test-check-node-version \
 		test-go-test-shard test-e2e-shard test-refresh-ci-weights test-ci-plan test-build-release test-ghcr-manifest \
 		test-check-vulns test-check-api-break test-release-upgrade test-check-deploy \
 		test-check-binary test-check-new-tests test-pre-pr test-report-flakes \

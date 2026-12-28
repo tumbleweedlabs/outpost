@@ -12,6 +12,10 @@ Verifies that .node-version matches:
   1. Every `FROM ... node:<tag>` stage in Dockerfile (major version).
   2. Any `engines.node` major pin in web/package.json or mobile/package.json.
   3. GitHub Actions `actions/setup-node` steps (must use `node-version-file: .node-version`).
+  4. Playwright E2E container tags in .github/workflows/ci.yml and
+     .github/workflows/nightly-flake.yml match web/package.json's pinned
+     @playwright/test version, record PLAYWRIGHT_CONTAINER_NODE_MAJOR matching
+     .node-version, and enforce a runtime Node-major assertion inside the job.
 EOF
 }
 
@@ -75,13 +79,17 @@ check_package_engines() {
     [[ -f $pkg_file ]] || return 0
 
     local engines_node
-    engines_node=$(node -e '
-        const fs = require("node:fs");
-        const pkg = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
-        if (pkg.engines && typeof pkg.engines.node === "string") {
-            process.stdout.write(pkg.engines.node);
-        }
-    ' "$pkg_file")
+    engines_node=$(python3 -I - "$pkg_file" <<'PY'
+import json
+import sys
+
+with open(sys.argv[1], encoding="utf-8") as fh:
+    pkg = json.load(fh)
+engines = pkg.get("engines")
+if isinstance(engines, dict) and isinstance(engines.get("node"), str):
+    sys.stdout.write(engines["node"])
+PY
+    )
 
     if [[ -z $engines_node ]]; then
         printf 'check-node-version: %s is missing engines.node matching Node major %s from .node-version\n' \
@@ -193,6 +201,185 @@ if [[ -d .github/workflows ]]; then
         done <"$wf"
         flush_setup_node
     done < <(find .github/workflows -maxdepth 1 \( -name '*.yml' -o -name '*.yaml' \) | sort)
+fi
+
+# 4. Check Playwright E2E container tag and bundled Node major alignment.
+if [[ -f web/package.json && -d .github/workflows ]]; then
+    pw_failures=0
+    python3 -I - "$expected_major" <<'PY' || pw_failures=$?
+import json
+import os
+import re
+import sys
+
+expected_node_major = sys.argv[1]
+errors = []
+
+with open("web/package.json", encoding="utf-8") as fh:
+    web_pkg = json.load(fh)
+
+pw_raw = None
+for section in ("devDependencies", "dependencies"):
+    deps = web_pkg.get(section)
+    if isinstance(deps, dict) and "@playwright/test" in deps:
+        pw_raw = deps["@playwright/test"]
+        break
+
+
+def strip_comments(text: str) -> str:
+    return "\n".join(
+        line for line in text.splitlines() if not line.lstrip().startswith("#")
+    )
+
+
+def extract_job_block(wf_text: str, job_name: str) -> str:
+    lines = wf_text.splitlines()
+    in_jobs = False
+    in_job = False
+    out = []
+    for line in lines:
+        if not in_jobs:
+            if re.match(r"^jobs:\s*$", line):
+                in_jobs = True
+            continue
+        if not in_job:
+            if re.match(rf"^  {re.escape(job_name)}:\s*$", line):
+                in_job = True
+                out.append(line)
+            continue
+        if re.match(r"^  [A-Za-z0-9_-]+:\s*$", line) or re.match(r"^[A-Za-z0-9_-]+:", line):
+            break
+        out.append(line)
+    return "\n".join(out)
+
+
+required_workflows = [
+    ".github/workflows/ci.yml",
+    ".github/workflows/nightly-flake.yml",
+]
+
+# Detect if any workflow references mcr.microsoft.com/playwright or has an e2e job.
+all_wf_paths = sorted(
+    os.path.join(".github/workflows", name)
+    for name in os.listdir(".github/workflows")
+    if name.endswith((".yml", ".yaml"))
+)
+any_pw_ref = False
+for wf_path in all_wf_paths:
+    with open(wf_path, encoding="utf-8") as fh:
+        body = strip_comments(fh.read())
+    if "mcr.microsoft.com/playwright:" in body:
+        any_pw_ref = True
+
+if pw_raw is None:
+    if any_pw_ref:
+        errors.append(
+            "web/package.json is missing @playwright/test pin required by Playwright container workflow"
+        )
+else:
+    if not isinstance(pw_raw, str) or not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", pw_raw.strip()):
+        errors.append(
+            f"web/package.json @playwright/test must be an exact X.Y.Z version pin, got {pw_raw!r}"
+        )
+        pw_version = None
+    else:
+        pw_version = pw_raw.strip()
+
+    seen_images = {}
+    for wf_path in required_workflows:
+        if not os.path.isfile(wf_path):
+            errors.append(f"missing required Playwright E2E workflow {wf_path}")
+            continue
+        with open(wf_path, encoding="utf-8") as fh:
+            wf_text = fh.read()
+        e2e_block = extract_job_block(wf_text, "e2e")
+        if not e2e_block:
+            errors.append(f"{wf_path}: missing e2e job")
+            continue
+
+        e2e_code = strip_comments(e2e_block)
+
+        # Verify container.image uses mcr.microsoft.com/playwright:v<X.Y.Z>-<distro>.
+        img_matches = re.findall(
+            r"^\s*image:\s*['\"]?(mcr\.microsoft\.com/playwright:([^\s'\"]+))['\"]?\s*$",
+            e2e_code,
+            re.MULTILINE,
+        )
+        if len(img_matches) != 1:
+            errors.append(
+                f"{wf_path}: e2e job must declare exactly one container image mcr.microsoft.com/playwright:v<version>-<distro>"
+            )
+        else:
+            full_image, tag = img_matches[0]
+            seen_images[wf_path] = full_image
+            m_tag = re.fullmatch(r"v([0-9]+\.[0-9]+\.[0-9]+)-([A-Za-z0-9._-]+)", tag)
+            if not m_tag:
+                errors.append(
+                    f"{wf_path}: Playwright container tag {tag!r} must match v<X.Y.Z>-<distro>"
+                )
+            elif pw_version is not None and m_tag.group(1) != pw_version:
+                errors.append(
+                    f"{wf_path}: Playwright container image {full_image} uses version {m_tag.group(1)}, expected {pw_version} from web/package.json"
+                )
+
+        # Verify recorded PLAYWRIGHT_CONTAINER_NODE_MAJOR matches .node-version.
+        node_pin_matches = re.findall(
+            r"^\s*PLAYWRIGHT_CONTAINER_NODE_MAJOR:\s*['\"]?([0-9]+)['\"]?\s*$",
+            e2e_code,
+            re.MULTILINE,
+        )
+        if not node_pin_matches:
+            errors.append(
+                f"{wf_path}: e2e job is missing recorded PLAYWRIGHT_CONTAINER_NODE_MAJOR pin matching .node-version ({expected_node_major})"
+            )
+        else:
+            for pin_val in node_pin_matches:
+                if pin_val != expected_node_major:
+                    errors.append(
+                        f"{wf_path}: PLAYWRIGHT_CONTAINER_NODE_MAJOR is {pin_val}, expected {expected_node_major} from .node-version"
+                    )
+
+        # Verify runtime Node-major assertion is present inside the e2e job.
+        has_runtime_node = "process.versions.node" in e2e_code
+        has_node_version_read = ".node-version" in e2e_code
+        has_pin_ref = "$PLAYWRIGHT_CONTAINER_NODE_MAJOR" in e2e_code or "${PLAYWRIGHT_CONTAINER_NODE_MAJOR}" in e2e_code
+        if not (has_runtime_node and has_node_version_read and has_pin_ref):
+            errors.append(
+                f"{wf_path}: e2e job must assert runtime Node major (process.versions.node) against .node-version and PLAYWRIGHT_CONTAINER_NODE_MAJOR"
+            )
+
+    if len(seen_images) == 2:
+        imgs = list(seen_images.items())
+        if imgs[0][1] != imgs[1][1]:
+            errors.append(
+                f"Playwright container image mismatch between {imgs[0][0]} ({imgs[0][1]}) and {imgs[1][0]} ({imgs[1][1]})"
+            )
+
+    # Also validate any additional workflow referencing mcr.microsoft.com/playwright:.
+    for wf_path in all_wf_paths:
+        if wf_path in required_workflows:
+            continue
+        with open(wf_path, encoding="utf-8") as fh:
+            wf_code = strip_comments(fh.read())
+        for full_image, tag in re.findall(
+            r"(mcr\.microsoft\.com/playwright:([^\s'\"]+))", wf_code
+        ):
+            m_tag = re.fullmatch(r"v([0-9]+\.[0-9]+\.[0-9]+)-([A-Za-z0-9._-]+)", tag)
+            if not m_tag:
+                errors.append(
+                    f"{wf_path}: Playwright container tag {tag!r} must match v<X.Y.Z>-<distro>"
+                )
+            elif pw_version is not None and m_tag.group(1) != pw_version:
+                errors.append(
+                    f"{wf_path}: Playwright container image {full_image} uses version {m_tag.group(1)}, expected {pw_version} from web/package.json"
+                )
+
+if errors:
+    for err in errors:
+        sys.stderr.write(f"check-node-version: {err}\n")
+    sys.exit(len(errors))
+PY
+    failures=$((failures + pw_failures))
 fi
 
 if ((failures > 0)); then
