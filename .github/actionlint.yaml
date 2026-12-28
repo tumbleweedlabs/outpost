@@ -5,3 +5,6 @@ paths:
   .github/workflows/publish-release.yml:
     ignore:
       - unexpected key "queue" for "concurrency" section
+  .github/workflows/updates-release.yml:
+    ignore:
+      - unexpected key "queue" for "concurrency" section

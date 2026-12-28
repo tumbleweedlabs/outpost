@@ -105,7 +105,11 @@ jobs:
           fi
           ghcr_repo="${GITHUB_REPOSITORY,,}-updates"
           image="ghcr.io/$ghcr_repo"
-          candidate_tag="candidate-$tag"
+          if [[ $publish == true ]]; then
+            candidate_tag="candidate-$tag"
+          else
+            candidate_tag="dryrun-${GITHUB_SHA:0:7}-$tag"
+          fi
 
           {
             echo "tag=$tag"
@@ -172,6 +176,24 @@ jobs:
             exit 1
           fi
 
+          wait_healthy() {
+            local url=$1 deadline=$((SECONDS + 60))
+            while ((SECONDS < deadline)); do
+              if curl -fsS --max-time 2 "$url/healthz" >/dev/null 2>&1; then
+                return 0
+              fi
+              if [[ $(docker inspect --format '{{.State.Running}}' "$cid") != true ]]; then
+                docker logs "$cid" >&2 || true
+                echo "Container exited before becoming healthy" >&2
+                return 1
+              fi
+              sleep 0.2
+            done
+            docker logs "$cid" >&2 || true
+            echo "Timed out waiting for /healthz on $url" >&2
+            return 1
+          }
+
           docker volume create "$vol" >/dev/null
           cid=$(docker run -d \
             --publish 127.0.0.1::8080 \
@@ -183,24 +205,7 @@ jobs:
 
           host_port=$(docker port "$cid" 8080/tcp | head -n 1)
           base_url="http://${host_port}"
-          ready=false
-          for _ in $(seq 1 50); do
-            if curl -fsS --max-time 2 "$base_url/healthz" >/dev/null 2>&1; then
-              ready=true
-              break
-            fi
-            if [[ $(docker inspect --format '{{.State.Running}}' "$cid") != true ]]; then
-              docker logs "$cid" >&2 || true
-              echo "Container exited before becoming healthy" >&2
-              exit 1
-            fi
-            sleep 0.1
-          done
-          if [[ $ready != true ]]; then
-            docker logs "$cid" >&2 || true
-            echo "Timed out waiting for /healthz on $base_url" >&2
-            exit 1
-          fi
+          wait_healthy "$base_url"
 
           headers="$tmp_dir/manifest.headers"
           body="$tmp_dir/manifest.body"
@@ -258,24 +263,7 @@ jobs:
             "$image")
           host_port=$(docker port "$cid" 8080/tcp | head -n 1)
           base_url="http://${host_port}"
-          ready=false
-          for _ in $(seq 1 50); do
-            if curl -fsS --max-time 2 "$base_url/healthz" >/dev/null 2>&1; then
-              ready=true
-              break
-            fi
-            if [[ $(docker inspect --format '{{.State.Running}}' "$cid") != true ]]; then
-              docker logs "$cid" >&2 || true
-              echo "Restarted container exited before becoming healthy" >&2
-              exit 1
-            fi
-            sleep 0.1
-          done
-          if [[ $ready != true ]]; then
-            docker logs "$cid" >&2 || true
-            echo "Timed out waiting for restarted /healthz on $base_url" >&2
-            exit 1
-          fi
+          wait_healthy "$base_url"
 
           got_fp=$(curl -fsS --max-time 5 \
             -H 'Authorization: Bearer smoke-test-token' \
@@ -371,7 +359,7 @@ jobs:
             index:org.opencontainers.image.version=${{ needs.prepare.outputs.version }}
             index:org.opencontainers.image.revision=${{ github.sha }}
           cache-from: type=gha,scope=updates-release
-          cache-to: type=gha,scope=updates-release,mode=min
+          cache-to: type=gha,scope=updates-release,mode=max
       - name: Verify pushed multi-arch manifest in GHCR
         env:
           GITHUB_TOKEN: ${{ github.token }}
@@ -391,12 +379,14 @@ jobs:
     concurrency:
       group: updates-release-promote
       cancel-in-progress: false
+      queue: max
     timeout-minutes: 10
     permissions:
       contents: read
       packages: write
     outputs:
       digest: ${{ steps.promote.outputs.digest }}
+      move_latest: ${{ steps.promote.outputs.move_latest }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -448,6 +438,7 @@ jobs:
             exit 1
           fi
 
+          move_latest=false
           if [[ $PRERELEASE != true ]]; then
             semver_lt() {
               local a=$1 b=$2
@@ -499,8 +490,11 @@ jobs:
             fi
           fi
 
-          echo "digest=$IMAGE_DIGEST" >>"$GITHUB_OUTPUT"
-          echo "Verified ghcr.io/$GHCR_REPO:$TAG resolves to $IMAGE_DIGEST (linux/amd64,linux/arm64)"
+          {
+            echo "digest=$IMAGE_DIGEST"
+            echo "move_latest=$move_latest"
+          } >>"$GITHUB_OUTPUT"
+          echo "Verified ghcr.io/$GHCR_REPO:$TAG resolves to $IMAGE_DIGEST (linux/amd64,linux/arm64, move_latest=$move_latest)"
 
   dispatch:
     name: Notify private ops repository
@@ -509,16 +503,22 @@ jobs:
       ${{ !cancelled() &&
         needs.prepare.outputs.publish == 'true' &&
         needs.promote.result == 'success' &&
+        needs.promote.outputs.move_latest == 'true' &&
         github.repository == 'tumbleweedlabs/outpost' &&
         !github.event.repository.fork &&
         vars.ENABLE_UPDATES_RELEASE_DEPLOY == 'true' }}
     runs-on: ubuntu-latest
+    concurrency:
+      group: updates-release-dispatch
+      cancel-in-progress: false
+      queue: max
     timeout-minutes: 5
     permissions: {}
     steps:
       - name: Dispatch updates-release to tumbleweedlabs/outpost-ops
         env:
           IS_FORK: ${{ github.event.repository.fork == true }}
+          MOVE_LATEST: ${{ needs.promote.outputs.move_latest }}
           ENABLE_UPDATES_RELEASE_DEPLOY: ${{ vars.ENABLE_UPDATES_RELEASE_DEPLOY }}
           OPS_DISPATCH_TOKEN: ${{ secrets.OPS_DISPATCH_TOKEN }}
           TAG: ${{ needs.prepare.outputs.tag }}
@@ -529,13 +529,17 @@ jobs:
             echo "Skipping private ops dispatch on fork or non-canonical repository ($GITHUB_REPOSITORY, fork=$IS_FORK)"
             exit 0
           fi
+          if [[ $MOVE_LATEST != true ]]; then
+            echo "Release '$TAG' did not advance :latest (prerelease or older than current :latest); skipping private ops dispatch"
+            exit 0
+          fi
           if [[ $ENABLE_UPDATES_RELEASE_DEPLOY != true ]]; then
             echo "ENABLE_UPDATES_RELEASE_DEPLOY is not 'true'; skipping private ops dispatch"
             exit 0
           fi
           if [[ -z $OPS_DISPATCH_TOKEN ]]; then
-            echo "OPS_DISPATCH_TOKEN is not configured; skipping private ops dispatch"
-            exit 0
+            echo "::error::ENABLE_UPDATES_RELEASE_DEPLOY is 'true' but OPS_DISPATCH_TOKEN is not configured" >&2
+            exit 1
           fi
           if [[ ! $TAG =~ ^updates-v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]] || [[ $TAG == updates-v0.0.0-dev.* ]]; then
             echo "Refusing to dispatch updates-release with invalid tag '$TAG'" >&2

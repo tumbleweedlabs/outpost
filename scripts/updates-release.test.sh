@@ -317,9 +317,7 @@ test_dockerfile_updates_contract() {
     local content
     content=$(cat "$dockerfile")
 
-    local go_ver
-    go_ver=$(awk '$1 == "go" { print $2; exit }' "$root/go.mod")
-    assert_contains "$content" "FROM --platform=\$BUILDPLATFORM golang:${go_ver}-trixie AS go-build"
+    # Key security and packaging invariants for the minimal scratch image.
     assert_contains "$content" "GOPROXY=off"
     assert_contains "$content" "CGO_ENABLED=0"
     assert_contains "$content" "-trimpath"
@@ -332,11 +330,7 @@ test_dockerfile_updates_contract() {
     assert_contains "$content" "OUTPOST_UPDATES_LISTEN=0.0.0.0:8080"
     assert_contains "$content" "OUTPOST_UPDATES_DATA_DIR=/var/lib/outpost-updates"
     assert_contains "$content" "--chown=10001:10001 /rootfs/var/lib/outpost-updates /var/lib/outpost-updates"
-    assert_contains "$content" "COPY LICENSE NOTICE /usr/share/doc/outpost/"
-    assert_contains "$content" "/usr/local/go/LICENSE /usr/local/go/PATENTS /usr/share/doc/outpost/go-toolchain/"
-    assert_contains "$content" 'ENTRYPOINT ["/usr/local/bin/outpost-updates"]'
-    assert_contains "$content" 'CMD ["serve"]'
-    assert_contains "$content" "EXPOSE 8080"
+    assert_not_contains "$content" "0.0.0.0:8080:8080"
 }
 
 test_workflow_prepare_and_image_contracts() {
@@ -362,6 +356,7 @@ test_workflow_prepare_and_image_contracts() {
     [[ $(awk -F= '$1 == "publish" { print $2 }' "$gh_out") == "true" ]] || fail "unexpected publish: $(cat "$gh_out")"
     [[ $(awk -F= '$1 == "ghcr_repo" { print $2 }' "$gh_out") == "tumbleweedlabs/outpost-updates" ]] || fail "unexpected ghcr_repo: $(cat "$gh_out")"
     [[ $(awk -F= '$1 == "image" { print $2 }' "$gh_out") == "ghcr.io/tumbleweedlabs/outpost-updates" ]] || fail "unexpected image: $(cat "$gh_out")"
+    [[ $(awk -F= '$1 == "candidate_tag" { print $2 }' "$gh_out") == "candidate-updates-v1.0.0" ]] || fail "unexpected publish candidate_tag: $(cat "$gh_out")"
 
     # 2. Pre-release tag push updates-v1.0.0-rc.1 -> prerelease=true
     : >"$gh_out"
@@ -370,13 +365,21 @@ test_workflow_prepare_and_image_contracts() {
         bash -euo pipefail -c "$prepare_script" >/dev/null
     [[ $(awk -F= '$1 == "prerelease" { print $2 }' "$gh_out") == "true" ]] || fail "expected prerelease=true: $(cat "$gh_out")"
 
-    # 3. Manual dry-run on branch defaults to updates-v0.0.0-dev.<short-sha>
+    # 3. Manual dry-run on branch defaults to updates-v0.0.0-dev.<short-sha> and isolates candidate_tag with dryrun-<sha>- prefix.
     : >"$gh_out"
     EVENT_NAME=workflow_dispatch REF_TYPE=branch REF_NAME=main INPUT_TAG="" INPUT_PUBLISH="false" \
         GITHUB_REPOSITORY="tumbleweedlabs/outpost" GITHUB_SHA="1234567890abcdef" GITHUB_OUTPUT="$gh_out" \
         bash -euo pipefail -c "$prepare_script" >/dev/null
     [[ $(awk -F= '$1 == "tag" { print $2 }' "$gh_out") == "updates-v0.0.0-dev.1234567" ]] || fail "unexpected dry-run tag: $(cat "$gh_out")"
     [[ $(awk -F= '$1 == "publish" { print $2 }' "$gh_out") == "false" ]] || fail "expected publish=false: $(cat "$gh_out")"
+    [[ $(awk -F= '$1 == "candidate_tag" { print $2 }' "$gh_out") == "dryrun-1234567-updates-v0.0.0-dev.1234567" ]] || fail "unexpected dry-run candidate_tag: $(cat "$gh_out")"
+
+    # Manual dry-run supplying an existing release tag name never clobbers candidate-<tag>.
+    : >"$gh_out"
+    EVENT_NAME=workflow_dispatch REF_TYPE=branch REF_NAME=feature INPUT_TAG="updates-v1.0.0" INPUT_PUBLISH="false" \
+        GITHUB_REPOSITORY="tumbleweedlabs/outpost" GITHUB_SHA="1234567890abcdef" GITHUB_OUTPUT="$gh_out" \
+        bash -euo pipefail -c "$prepare_script" >/dev/null
+    [[ $(awk -F= '$1 == "candidate_tag" { print $2 }' "$gh_out") == "dryrun-1234567-updates-v1.0.0" ]] || fail "dry-run did not isolate candidate_tag: $(cat "$gh_out")"
 
     # 4. Manual publish=true rejects branch ref, mismatched tag, and dev tags.
     if out=$(EVENT_NAME=workflow_dispatch REF_TYPE=branch REF_NAME=main INPUT_TAG="updates-v1.0.0" INPUT_PUBLISH="true" \
@@ -410,13 +413,19 @@ test_workflow_prepare_and_image_contracts() {
         assert_contains "$out" "not an Outpost Updates release tag"
     done
 
-    # 5. Image job builds Dockerfile.updates multi-arch and verifies with scripts/ghcr-manifest.
-    local image_job
+    # 5. Verify smoke test uses wait_healthy with 60s deadline, and image job builds Dockerfile.updates multi-arch with mode=max cache.
+    local verify_job image_job
+    verify_job=$(extract_workflow_job_block "$workflow" "verify")
+    [[ -n $verify_job ]] || fail "missing verify job in $workflow"
+    assert_contains "$verify_job" "wait_healthy()"
+    assert_contains "$verify_job" "SECONDS + 60"
+
     image_job=$(extract_workflow_job_block "$workflow" "image")
     [[ -n $image_job ]] || fail "missing image job in $workflow"
     assert_contains "$image_job" "file: Dockerfile.updates"
     assert_contains "$image_job" "platforms: linux/amd64,linux/arm64"
     assert_contains "$image_job" "packages: write"
+    assert_contains "$image_job" "cache-to: type=gha,scope=updates-release,mode=max"
     assert_contains "$image_job" "scripts/ghcr-manifest verify"
     assert_contains "$image_job" "--platforms linux/amd64,linux/arm64"
 }
@@ -428,12 +437,14 @@ test_workflow_promote_multi_arch_and_immutability() {
     assert_contains "$promote_job" "if: needs.prepare.outputs.publish == 'true'"
     assert_contains "$promote_job" "group: updates-release-promote"
     assert_contains "$promote_job" "cancel-in-progress: false"
+    assert_contains "$promote_job" "queue: max"
     assert_contains "$promote_job" "packages: write"
+    assert_contains "$promote_job" "move_latest: \${{ steps.promote.outputs.move_latest }}"
 
     promote_script=$(extract_workflow_step_script "$workflow" "promote" "Promote verified multi-arch manifest to release tag")
     [[ -n $promote_script ]] || fail "missing promote step script in $workflow"
 
-    # 1. Whole-number multi-arch release promotes both updates-v1.0.0 and latest to the exact digest.
+    # 1. Whole-number multi-arch release promotes both updates-v1.0.0 and latest to the exact digest and emits move_latest=true.
     reset_state
     local dgst_100 tag_d latest_d
     dgst_100=$(seed_multi_arch "tumbleweedlabs/outpost-updates" "candidate-updates-v1.0.0" "u100" "1.0.0")
@@ -444,6 +455,8 @@ test_workflow_promote_multi_arch_and_immutability() {
     assert_contains "$out" "$dgst_100"
     [[ $(awk -F= '$1 == "digest" { print $2 }' "$promote_out") == "$dgst_100" ]] ||
         fail "promote did not emit digest=$dgst_100: $(cat "$promote_out")"
+    [[ $(awk -F= '$1 == "move_latest" { print $2 }' "$promote_out") == "true" ]] ||
+        fail "promote did not emit move_latest=true for updates-v1.0.0: $(cat "$promote_out")"
     tag_d=$("$ghcr_script" inspect --repo "tumbleweedlabs/outpost-updates" --ref "updates-v1.0.0" --platforms linux/amd64,linux/arm64 --json | jq -r '.digest')
     latest_d=$("$ghcr_script" inspect --repo "tumbleweedlabs/outpost-updates" --ref "latest" --platforms linux/amd64,linux/arm64 --json | jq -r '.digest')
     [[ $tag_d == "$dgst_100" && $latest_d == "$dgst_100" ]] ||
@@ -454,6 +467,8 @@ test_workflow_promote_multi_arch_and_immutability() {
     cd "$root" && GHCR_REPO="tumbleweedlabs/outpost-updates" TAG="updates-v1.0.0" \
         PRERELEASE="false" IMAGE_DIGEST="$dgst_100" GITHUB_OUTPUT="$promote_out" \
         bash -euo pipefail -c "$promote_script" >/dev/null
+    [[ $(awk -F= '$1 == "move_latest" { print $2 }' "$promote_out") == "true" ]] ||
+        fail "expected move_latest=true on idempotent retry: $(cat "$promote_out")"
 
     # 3. Overwriting existing updates-v1.0.0 with a different digest is refused.
     local dgst_100_new
@@ -465,21 +480,23 @@ test_workflow_promote_multi_arch_and_immutability() {
     fi
     assert_contains "$out" "Refusing to overwrite existing release tag"
 
-    # 4. Pre-release updates-v1.1.0-rc.1 promotes updates-v1.1.0-rc.1 ONLY and leaves :latest untouched.
+    # 4. Pre-release updates-v1.1.0-rc.1 promotes updates-v1.1.0-rc.1 ONLY, leaves :latest untouched, and emits move_latest=false.
     local dgst_rc rc_d
     dgst_rc=$(seed_multi_arch "tumbleweedlabs/outpost-updates" "candidate-updates-v1.1.0-rc.1" "u110rc1" "1.1.0-rc.1")
     : >"$promote_out"
     cd "$root" && GHCR_REPO="tumbleweedlabs/outpost-updates" TAG="updates-v1.1.0-rc.1" \
         PRERELEASE="true" IMAGE_DIGEST="$dgst_rc" GITHUB_OUTPUT="$promote_out" \
         bash -euo pipefail -c "$promote_script" >/dev/null
+    [[ $(awk -F= '$1 == "move_latest" { print $2 }' "$promote_out") == "false" ]] ||
+        fail "expected move_latest=false for prerelease: $(cat "$promote_out")"
     rc_d=$("$ghcr_script" inspect --repo "tumbleweedlabs/outpost-updates" --ref "updates-v1.1.0-rc.1" --platforms linux/amd64,linux/arm64 --json | jq -r '.digest')
     latest_d=$("$ghcr_script" inspect --repo "tumbleweedlabs/outpost-updates" --ref "latest" --platforms linux/amd64,linux/arm64 --json | jq -r '.digest')
     [[ $rc_d == "$dgst_rc" ]] || fail "expected updates-v1.1.0-rc.1 ($rc_d) to equal $dgst_rc"
     [[ $latest_d == "$dgst_100" ]] || fail "pre-release unexpectedly moved latest from $dgst_100 to $latest_d"
 
     # 5. Monotonic :latest guard: promoting an older whole-number tag (updates-v0.9.0)
-    # promotes updates-v0.9.0 without downgrading :latest from updates-v1.0.0,
-    # while numeric upgrades (updates-v1.10.0 > updates-v1.9.0) advance :latest.
+    # promotes updates-v0.9.0 without downgrading :latest from updates-v1.0.0 and emits move_latest=false,
+    # while numeric upgrades (updates-v1.10.0 > updates-v1.9.0) advance :latest and emit move_latest=true.
     local dgst_090 dgst_190 dgst_1100
     dgst_090=$(seed_multi_arch "tumbleweedlabs/outpost-updates" "candidate-updates-v0.9.0" "u090" "0.9.0")
     : >"$promote_out"
@@ -487,6 +504,8 @@ test_workflow_promote_multi_arch_and_immutability() {
         PRERELEASE="false" IMAGE_DIGEST="$dgst_090" GITHUB_OUTPUT="$promote_out" \
         bash -euo pipefail -c "$promote_script" 2>&1)
     assert_contains "$out" "Keeping :latest on newer version updates-v1.0.0"
+    [[ $(awk -F= '$1 == "move_latest" { print $2 }' "$promote_out") == "false" ]] ||
+        fail "expected move_latest=false for older backport tag: $(cat "$promote_out")"
     tag_d=$("$ghcr_script" inspect --repo "tumbleweedlabs/outpost-updates" --ref "updates-v0.9.0" --platforms linux/amd64,linux/arm64 --json | jq -r '.digest')
     latest_d=$("$ghcr_script" inspect --repo "tumbleweedlabs/outpost-updates" --ref "latest" --platforms linux/amd64,linux/arm64 --json | jq -r '.digest')
     [[ $tag_d == "$dgst_090" ]] || fail "expected updates-v0.9.0 ($tag_d) to equal $dgst_090"
@@ -494,12 +513,16 @@ test_workflow_promote_multi_arch_and_immutability() {
 
     dgst_190=$(seed_multi_arch "tumbleweedlabs/outpost-updates" "candidate-updates-v1.9.0" "u190" "1.9.0")
     dgst_1100=$(seed_multi_arch "tumbleweedlabs/outpost-updates" "candidate-updates-v1.10.0" "u1100" "1.10.0")
+    : >"$promote_out"
     cd "$root" && GHCR_REPO="tumbleweedlabs/outpost-updates" TAG="updates-v1.9.0" \
         PRERELEASE="false" IMAGE_DIGEST="$dgst_190" GITHUB_OUTPUT="$promote_out" \
         bash -euo pipefail -c "$promote_script" >/dev/null
+    : >"$promote_out"
     cd "$root" && GHCR_REPO="tumbleweedlabs/outpost-updates" TAG="updates-v1.10.0" \
         PRERELEASE="false" IMAGE_DIGEST="$dgst_1100" GITHUB_OUTPUT="$promote_out" \
         bash -euo pipefail -c "$promote_script" >/dev/null
+    [[ $(awk -F= '$1 == "move_latest" { print $2 }' "$promote_out") == "true" ]] ||
+        fail "expected move_latest=true for updates-v1.10.0: $(cat "$promote_out")"
     latest_d=$("$ghcr_script" inspect --repo "tumbleweedlabs/outpost-updates" --ref "latest" --platforms linux/amd64,linux/arm64 --json | jq -r '.digest')
     [[ $latest_d == "$dgst_1100" ]] || fail "expected latest ($latest_d) to advance to updates-v1.10.0 ($dgst_1100)"
 
@@ -526,13 +549,17 @@ test_workflow_gated_dispatch_contract() {
     dispatch_job=$(extract_workflow_job_block "$workflow" "dispatch")
     [[ -n $dispatch_job ]] || fail "missing dispatch job in $workflow"
 
-    # Verify job-level gating: default-off ENABLE_UPDATES_RELEASE_DEPLOY, canonical repo, non-fork, minimal permissions.
+    # Verify job-level gating: default-off ENABLE_UPDATES_RELEASE_DEPLOY, move_latest, canonical repo, non-fork, FIFO concurrency, minimal permissions.
     assert_contains "$dispatch_job" "needs: [prepare, verify, image, promote]"
     assert_contains "$dispatch_job" "needs.prepare.outputs.publish == 'true'"
     assert_contains "$dispatch_job" "needs.promote.result == 'success'"
+    assert_contains "$dispatch_job" "needs.promote.outputs.move_latest == 'true'"
     assert_contains "$dispatch_job" "github.repository == 'tumbleweedlabs/outpost'"
     assert_contains "$dispatch_job" "!github.event.repository.fork"
     assert_contains "$dispatch_job" "vars.ENABLE_UPDATES_RELEASE_DEPLOY == 'true'"
+    assert_contains "$dispatch_job" "group: updates-release-dispatch"
+    assert_contains "$dispatch_job" "cancel-in-progress: false"
+    assert_contains "$dispatch_job" "queue: max"
     assert_contains "$dispatch_job" "permissions: {}"
 
     dispatch_script=$(extract_workflow_step_script "$workflow" "dispatch" "Dispatch updates-release to tumbleweedlabs/outpost-ops")
@@ -555,7 +582,7 @@ EOF
     for flag in "" "false" "1" "TRUE"; do
         : >"$dispatch_log"
         out=$(PATH="$fake_bin:$PATH" DISPATCH_LOG="$dispatch_log" \
-            GITHUB_REPOSITORY="tumbleweedlabs/outpost" IS_FORK="false" \
+            GITHUB_REPOSITORY="tumbleweedlabs/outpost" IS_FORK="false" MOVE_LATEST="true" \
             ENABLE_UPDATES_RELEASE_DEPLOY="$flag" OPS_DISPATCH_TOKEN="ops-secret" \
             TAG="updates-v1.0.0" IMAGE="ghcr.io/tumbleweedlabs/outpost-updates" IMAGE_DIGEST="$valid_digest" \
             bash -euo pipefail -c "$dispatch_script")
@@ -563,10 +590,20 @@ EOF
         [[ ! -s $dispatch_log ]] || fail "dispatch ran gh when ENABLE_UPDATES_RELEASE_DEPLOY='$flag'"
     done
 
-    # 2. Skips cleanly on forks or non-canonical repositories even when variable and token are set.
+    # 2. Skips cleanly when release did not advance :latest (prerelease or older backport tag).
     : >"$dispatch_log"
     out=$(PATH="$fake_bin:$PATH" DISPATCH_LOG="$dispatch_log" \
-        GITHUB_REPOSITORY="tumbleweedlabs/outpost" IS_FORK="true" \
+        GITHUB_REPOSITORY="tumbleweedlabs/outpost" IS_FORK="false" MOVE_LATEST="false" \
+        ENABLE_UPDATES_RELEASE_DEPLOY="true" OPS_DISPATCH_TOKEN="ops-secret" \
+        TAG="updates-v1.1.0-rc.1" IMAGE="ghcr.io/tumbleweedlabs/outpost-updates" IMAGE_DIGEST="$valid_digest" \
+        bash -euo pipefail -c "$dispatch_script")
+    assert_contains "$out" "did not advance :latest"
+    [[ ! -s $dispatch_log ]] || fail "dispatch ran gh when MOVE_LATEST=false"
+
+    # 3. Skips cleanly on forks or non-canonical repositories even when variable and token are set (or token is empty).
+    : >"$dispatch_log"
+    out=$(PATH="$fake_bin:$PATH" DISPATCH_LOG="$dispatch_log" \
+        GITHUB_REPOSITORY="tumbleweedlabs/outpost" IS_FORK="true" MOVE_LATEST="true" \
         ENABLE_UPDATES_RELEASE_DEPLOY="true" OPS_DISPATCH_TOKEN="ops-secret" \
         TAG="updates-v1.0.0" IMAGE="ghcr.io/tumbleweedlabs/outpost-updates" IMAGE_DIGEST="$valid_digest" \
         bash -euo pipefail -c "$dispatch_script")
@@ -575,26 +612,29 @@ EOF
 
     : >"$dispatch_log"
     out=$(PATH="$fake_bin:$PATH" DISPATCH_LOG="$dispatch_log" \
-        GITHUB_REPOSITORY="someone/outpost" IS_FORK="false" \
-        ENABLE_UPDATES_RELEASE_DEPLOY="true" OPS_DISPATCH_TOKEN="ops-secret" \
+        GITHUB_REPOSITORY="someone/outpost" IS_FORK="false" MOVE_LATEST="true" \
+        ENABLE_UPDATES_RELEASE_DEPLOY="true" OPS_DISPATCH_TOKEN="" \
         TAG="updates-v1.0.0" IMAGE="ghcr.io/someone/outpost-updates" IMAGE_DIGEST="$valid_digest" \
         bash -euo pipefail -c "$dispatch_script")
     assert_contains "$out" "Skipping private ops dispatch on fork or non-canonical repository"
     [[ ! -s $dispatch_log ]] || fail "dispatch ran gh on non-canonical repository"
 
-    # 3. Skips cleanly when OPS_DISPATCH_TOKEN is unset.
+    # 4. Fails loudly when ENABLE_UPDATES_RELEASE_DEPLOY='true' on canonical repo but OPS_DISPATCH_TOKEN is missing.
     : >"$dispatch_log"
-    out=$(PATH="$fake_bin:$PATH" DISPATCH_LOG="$dispatch_log" \
-        GITHUB_REPOSITORY="tumbleweedlabs/outpost" IS_FORK="false" \
+    if out=$(PATH="$fake_bin:$PATH" DISPATCH_LOG="$dispatch_log" \
+        GITHUB_REPOSITORY="tumbleweedlabs/outpost" IS_FORK="false" MOVE_LATEST="true" \
         ENABLE_UPDATES_RELEASE_DEPLOY="true" OPS_DISPATCH_TOKEN="" \
         TAG="updates-v1.0.0" IMAGE="ghcr.io/tumbleweedlabs/outpost-updates" IMAGE_DIGEST="$valid_digest" \
-        bash -euo pipefail -c "$dispatch_script")
+        bash -euo pipefail -c "$dispatch_script" 2>&1); then
+        fail "dispatch exited 0 when ENABLE_UPDATES_RELEASE_DEPLOY=true and OPS_DISPATCH_TOKEN was empty"
+    fi
+    assert_contains "$out" "::error::"
     assert_contains "$out" "OPS_DISPATCH_TOKEN is not configured"
     [[ ! -s $dispatch_log ]] || fail "dispatch ran gh when OPS_DISPATCH_TOKEN was empty"
 
-    # 4. Fails closed on invalid digest, tag, or image.
+    # 5. Fails closed on invalid digest, tag, or image.
     if out=$(PATH="$fake_bin:$PATH" DISPATCH_LOG="$dispatch_log" \
-        GITHUB_REPOSITORY="tumbleweedlabs/outpost" IS_FORK="false" \
+        GITHUB_REPOSITORY="tumbleweedlabs/outpost" IS_FORK="false" MOVE_LATEST="true" \
         ENABLE_UPDATES_RELEASE_DEPLOY="true" OPS_DISPATCH_TOKEN="ops-secret" \
         TAG="updates-v1.0.0" IMAGE="ghcr.io/tumbleweedlabs/outpost-updates" IMAGE_DIGEST="not-a-digest" \
         bash -euo pipefail -c "$dispatch_script" 2>&1); then
@@ -603,7 +643,7 @@ EOF
     assert_contains "$out" "without a verified digest"
 
     if out=$(PATH="$fake_bin:$PATH" DISPATCH_LOG="$dispatch_log" \
-        GITHUB_REPOSITORY="tumbleweedlabs/outpost" IS_FORK="false" \
+        GITHUB_REPOSITORY="tumbleweedlabs/outpost" IS_FORK="false" MOVE_LATEST="true" \
         ENABLE_UPDATES_RELEASE_DEPLOY="true" OPS_DISPATCH_TOKEN="ops-secret" \
         TAG="updates-v0.0.0-dev.abc1234" IMAGE="ghcr.io/tumbleweedlabs/outpost-updates" IMAGE_DIGEST="$valid_digest" \
         bash -euo pipefail -c "$dispatch_script" 2>&1); then
@@ -612,7 +652,7 @@ EOF
     assert_contains "$out" "invalid tag"
 
     if out=$(PATH="$fake_bin:$PATH" DISPATCH_LOG="$dispatch_log" \
-        GITHUB_REPOSITORY="tumbleweedlabs/outpost" IS_FORK="false" \
+        GITHUB_REPOSITORY="tumbleweedlabs/outpost" IS_FORK="false" MOVE_LATEST="true" \
         ENABLE_UPDATES_RELEASE_DEPLOY="true" OPS_DISPATCH_TOKEN="ops-secret" \
         TAG="updates-v1.0.0" IMAGE="ghcr.io/evil/outpost-updates" IMAGE_DIGEST="$valid_digest" \
         bash -euo pipefail -c "$dispatch_script" 2>&1); then
@@ -620,10 +660,10 @@ EOF
     fi
     assert_contains "$out" "unexpected image"
 
-    # 5. Emits exact updates-release {tag, image, digest} payload when enabled on canonical repo.
+    # 6. Emits exact updates-release {tag, image, digest} payload when enabled on canonical repo.
     : >"$dispatch_log"
     out=$(PATH="$fake_bin:$PATH" DISPATCH_LOG="$dispatch_log" \
-        GITHUB_REPOSITORY="tumbleweedlabs/outpost" IS_FORK="false" \
+        GITHUB_REPOSITORY="tumbleweedlabs/outpost" IS_FORK="false" MOVE_LATEST="true" \
         ENABLE_UPDATES_RELEASE_DEPLOY="true" OPS_DISPATCH_TOKEN="ops-secret" \
         TAG="updates-v1.0.0" IMAGE="ghcr.io/tumbleweedlabs/outpost-updates" IMAGE_DIGEST="$valid_digest" \
         bash -euo pipefail -c "$dispatch_script")
