@@ -1,0 +1,10 @@
+{
+  "platforms": ["apple", "android"],
+  "apple": {
+    "podspecPath": "ios/OutpostBuildProvenance.podspec",
+    "modules": ["OutpostBuildProvenanceModule"]
+  },
+  "android": {
+    "modules": ["com.tumbleweedlabs.outpost.buildprovenance.OutpostBuildProvenanceModule"]
+  }
+}

@@ -7,7 +7,9 @@ import {
   IOS_MICROPHONE_USAGE_DESCRIPTION,
   IOS_PHOTO_LIBRARY_USAGE_DESCRIPTION,
   loadIdentityManifest,
+  resolveDogfoodOtaConfig,
   resolveIdentity,
+  resolveNativeBuildProvenance,
   resolveVariantName,
   withAndroidGwpAsan,
   withAndroidNetworkSecurity,
@@ -15,17 +17,34 @@ import {
   withAndroidPush,
   withBackupExclusion,
   withOutpostAppIcons,
+  withOutpostBuildProvenance,
   withOutpostIdentity,
   withOutpostPermissions,
 } from './plugins';
 
-export default ({ config }: ConfigContext): ExpoConfig => {
+export default ({ config, projectRoot }: ConfigContext): ExpoConfig => {
   const manifest = loadIdentityManifest();
   const variant = resolveVariantName(process.env.APP_VARIANT);
   const identity = resolveIdentity(manifest, variant, process.env);
+  const resolvedProjectRoot = projectRoot ?? __dirname;
+  // Keep OUTPOST_MOBILE_* env vars identical across `expo prebuild` and native
+  // Xcode/Gradle builds: expo-updates' createFingerprintForBuildAsync re-evaluates
+  // app.config.ts during native compilation when resolving runtimeVersion.
+  const dogfoodOta = resolveDogfoodOtaConfig({
+    variant,
+    projectRoot: resolvedProjectRoot,
+    env: process.env,
+  });
+  const buildProvenance = resolveNativeBuildProvenance({
+    variant,
+    dogfoodOtaEnabled: dogfoodOta.enabled,
+    env: process.env,
+  });
+
+  const { runtimeVersion: _ignoredRuntimeVersion, ...configWithoutRuntimeVersion } = config;
 
   const baseConfig: ExpoConfig = {
-    ...config,
+    ...configWithoutRuntimeVersion,
     name: identity.displayName,
     slug: 'outpost',
     version: '0.1.0',
@@ -56,9 +75,17 @@ export default ({ config }: ConfigContext): ExpoConfig => {
     extra: {
       ...config.extra,
       outpostIdentity: identity,
+      outpostBuild: {
+        ...(buildProvenance.nativeGitSha ? { gitSha: buildProvenance.nativeGitSha } : {}),
+        channel: buildProvenance.buildChannel,
+        dogfoodOtaEnabled: dogfoodOta.enabled,
+      },
     },
+    updates: dogfoodOta.updates,
+    ...(dogfoodOta.runtimeVersion ? { runtimeVersion: dogfoodOta.runtimeVersion } : {}),
     plugins: [
       'expo-router',
+      'expo-updates',
       'expo-font',
       'expo-splash-screen',
       'expo-status-bar',
@@ -128,24 +155,27 @@ export default ({ config }: ConfigContext): ExpoConfig => {
     },
   };
 
-  return withAndroidGwpAsan(
-    withAndroidProguardRules(
-      withAndroidPush(
-        withOutpostPermissions(
-          withOutpostAppIcons(
-            withBackupExclusion(
-              withAndroidNetworkSecurity(withOutpostIdentity(baseConfig, { identity }), {
-                variant: identity.variant,
-              }),
-              { appGroup: identity.ios.appGroup },
+  return withOutpostBuildProvenance(
+    withAndroidGwpAsan(
+      withAndroidProguardRules(
+        withAndroidPush(
+          withOutpostPermissions(
+            withOutpostAppIcons(
+              withBackupExclusion(
+                withAndroidNetworkSecurity(withOutpostIdentity(baseConfig, { identity }), {
+                  variant: identity.variant,
+                }),
+                { appGroup: identity.ios.appGroup },
+              ),
             ),
           ),
+          {
+            variant: identity.variant,
+            applicationId: identity.android.applicationId,
+          },
         ),
-        {
-          variant: identity.variant,
-          applicationId: identity.android.applicationId,
-        },
       ),
     ),
+    buildProvenance,
   );
 };
