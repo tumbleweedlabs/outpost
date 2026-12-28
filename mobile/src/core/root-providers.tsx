@@ -269,6 +269,11 @@ import {
   type SurfaceStyle,
 } from '../theme';
 import { useDesktopSurfaceSync } from '../theme/desktop-surface-sync';
+import {
+  createDogfoodOtaController,
+  type DogfoodOtaController,
+  type DogfoodOtaControllerOptions,
+} from '../updates';
 import type {
   AuthSessionProvider,
   AuthSessionState,
@@ -632,6 +637,10 @@ export interface LiveMobileRuntimeConfig {
   readonly appLockAuthenticator?: LocalAuthenticator;
   /** Optional injectable Android FLAG_SECURE adapter for App Lock (#1239). */
   readonly appLockScreenPrivacy?: ScreenPrivacyAdapter;
+  /** Optional injectable dogfood OTA controller override (#1560). */
+  readonly dogfoodOtaController?: DogfoodOtaController | null;
+  /** Optional injectable dogfood OTA controller options (#1560). */
+  readonly dogfoodOtaOptions?: Omit<DogfoodOtaControllerOptions, 'foregroundLifecycle'>;
   /** Optional platform override for the cross-platform Files provider controller (#1246). */
   readonly filesProviderPlatform?: FilesProviderPlatform;
   /** Optional injectable iOS File Provider bridge for tests (#1246). */
@@ -1287,6 +1296,7 @@ export function RootProviders({
     useState<ShareHandoffIngestor | null>(null);
   const [liveFilesProvider, setLiveFilesProvider] = useState<FilesProviderController | null>(null);
   const [liveAppLock, setLiveAppLock] = useState<AppLockController | null>(null);
+  const [liveDogfoodOta, setLiveDogfoodOta] = useState<DogfoodOtaController | null>(null);
   const [liveLocalReminders, setLiveLocalReminders] =
     useState<LocalRemindersControllerHandle | null>(null);
   const [liveAppearanceCache, setLiveAppearanceCache] =
@@ -1361,6 +1371,7 @@ export function RootProviders({
   const liveUploadJobsStoreRef = useRef<ReturnType<typeof createDurableUploadJobsStore> | null>(null);
   const liveFilesProviderRef = useRef<FilesProviderController | null>(null);
   const liveAppLockRef = useRef<AppLockController | null>(null);
+  const liveDogfoodOtaRef = useRef<DogfoodOtaController | null>(null);
   const liveLocalRemindersRef = useRef<LocalRemindersControllerHandle | null>(null);
   const liveStorageRef = useRef<MobileStorage | null>(null);
   const liveAutomaticFileCacheRef = useRef<AutomaticFileCache | null>(null);
@@ -1468,6 +1479,35 @@ export function RootProviders({
       }
     };
   }, [isLiveMode]);
+
+  // Initialize single-owner dogfood OTA controller (#1560): strictly inert when
+  // compile-time disabled or in __DEV__; otherwise runs launch + debounced
+  // foreground-resume checks and downloads compatible updates silently.
+  useEffect(() => {
+    if (!isLiveMode) {
+      return;
+    }
+    const cfg = liveRuntimeConfigRef.current;
+    const ownsController = cfg?.dogfoodOtaController === undefined;
+    const controller = ownsController
+      ? createDogfoodOtaController({
+          ...(cfg?.dogfoodOtaOptions ?? {}),
+          foregroundLifecycle: foregroundLifecycleSource,
+        })
+      : cfg.dogfoodOtaController;
+    liveDogfoodOtaRef.current = controller;
+    setLiveDogfoodOta(controller);
+    controller?.start();
+    return () => {
+      if (liveDogfoodOtaRef.current === controller) {
+        liveDogfoodOtaRef.current = null;
+        setLiveDogfoodOta(null);
+      }
+      if (ownsController) {
+        controller?.dispose();
+      }
+    };
+  }, [isLiveMode, foregroundLifecycleSource]);
 
   const subscribeAppLock = useCallback(
     (listener: () => void) => (liveAppLock ? liveAppLock.subscribe(listener) : () => undefined),
@@ -4718,6 +4758,7 @@ export function RootProviders({
       shareHandoffIngestor: liveShareHandoffIngestor,
       filesProvider: liveFilesProvider,
       appLock: liveAppLock,
+      dogfoodOta: liveDogfoodOta,
       localReminders: liveLocalReminders,
       appearanceCache: liveAppearanceCache,
       userProfile: liveUserProfile,
@@ -4755,6 +4796,7 @@ export function RootProviders({
       liveShareHandoffIngestor,
       liveFilesProvider,
       liveAppLock,
+      liveDogfoodOta,
       liveLocalReminders,
       liveAppearanceCache,
       liveUserProfile,
