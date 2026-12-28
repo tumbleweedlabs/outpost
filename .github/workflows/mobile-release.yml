@@ -276,7 +276,7 @@ jobs:
           cache-dependency-path: mobile/package-lock.json
       - name: Install mobile dependencies
         run: npm --prefix mobile ci
-      - name: Run Swift native unit tests (outpost-push, outpost-auth-store, outpost-tus, outpost-share, outpost-file-provider, and outpost-background-refresh)
+      - name: Run Swift native unit tests (outpost-push, outpost-auth-store, outpost-tus, outpost-share, outpost-file-provider, outpost-background-refresh, and outpost-build-provenance)
         run: |
           swift test --package-path mobile/modules/outpost-push/ios
           swift test --package-path mobile/modules/outpost-auth-store/ios
@@ -284,6 +284,7 @@ jobs:
           swift test --package-path mobile/modules/outpost-share/ios
           swift test --package-path mobile/modules/outpost-file-provider/ios
           swift test --package-path mobile/modules/outpost-background-refresh/ios
+          swift test --package-path mobile/modules/outpost-build-provenance/ios
       - name: Prebuild iOS native project and verify generated Info.plist and entitlements
         env:
           APP_VARIANT: production
@@ -323,7 +324,7 @@ jobs:
         run: |
           (cd mobile && npx expo prebuild --platform android --clean)
           node mobile/scripts/check-prebuilt-manifest.mjs --platform android --variant production
-      - name: Run Android Gradle JVM unit tests (:outpost-push, :outpost-auth-store, :outpost-tus, :outpost-share, :outpost-documents-provider, and :outpost-background-refresh)
+      - name: Run Android Gradle JVM unit tests (:outpost-push, :outpost-auth-store, :outpost-tus, :outpost-share, :outpost-documents-provider, :outpost-background-refresh, and :outpost-build-provenance)
         run: |
           cd mobile/android
           gradle_args=(
@@ -334,6 +335,7 @@ jobs:
             :outpost-share:testDebugUnitTest
             :outpost-documents-provider:testDebugUnitTest
             :outpost-background-refresh:testDebugUnitTest
+            :outpost-build-provenance:testDebugUnitTest
           )
           gradle_log="${RUNNER_TEMP}/android-gradle-unit.log"
           set +e

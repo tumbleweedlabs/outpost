@@ -1,4 +1,4 @@
-import type { AndroidManifest, ConfigPlugin, InfoPlist } from '@expo/config-plugins';
+import type { AndroidConfig, AndroidManifest, ConfigPlugin, InfoPlist } from '@expo/config-plugins';
 
 export type AppVariant = 'production' | 'development';
 
@@ -379,3 +379,85 @@ export function applyAndroidPermissionHygieneManifest(
 ): AndroidManifest;
 export function applyIosBackgroundAndPermissionInfoPlist(infoPlist: InfoPlist): InfoPlist;
 export const withOutpostPermissions: ConfigPlugin<void>;
+
+export type BuildChannel = 'development' | 'dogfood' | 'release';
+
+export interface NativeBuildProvenanceConfig {
+  readonly nativeGitSha: string | null;
+  readonly buildChannel: BuildChannel;
+}
+
+export interface DogfoodOtaResolvedConfig {
+  readonly enabled: boolean;
+  readonly updates:
+    | {
+        readonly enabled: false;
+        readonly checkAutomatically: 'NEVER';
+      }
+    | {
+        readonly enabled: true;
+        readonly url: string;
+        readonly checkAutomatically: 'ON_ERROR_RECOVERY';
+        readonly fallbackToCacheTimeout: 0;
+        readonly codeSigningCertificate: string;
+        readonly codeSigningMetadata: {
+          readonly keyid: 'main';
+          readonly alg: 'rsa-v1_5-sha256';
+        };
+      };
+  readonly runtimeVersion: { readonly policy: 'fingerprint' } | undefined;
+  readonly certificatePath: string | null;
+}
+
+export const OUTPOST_MOBILE_DOGFOOD_OTA_ENV: string;
+export const OUTPOST_MOBILE_ALLOW_TEST_OTA_CONFIG_ENV: string;
+export const OUTPOST_MOBILE_UPDATES_URL_ENV: string;
+export const OUTPOST_MOBILE_OTA_CERT_PATH_ENV: string;
+export const OUTPOST_MOBILE_GIT_SHA_ENV: string;
+export const OUTPOST_MOBILE_BUILD_CHANNEL_ENV: string;
+export const DEFAULT_DOGFOOD_UPDATES_URL: string;
+export const DEFAULT_DOGFOOD_CERT_RELATIVE_PATH: string;
+export const TEST_DOGFOOD_CERT_RELATIVE_PATH: string;
+export const DOGFOOD_CODE_SIGNING_METADATA: {
+  readonly keyid: 'main';
+  readonly alg: 'rsa-v1_5-sha256';
+};
+export const IOS_NATIVE_GIT_SHA_PLIST_KEY: string;
+export const IOS_BUILD_CHANNEL_PLIST_KEY: string;
+export const ANDROID_NATIVE_GIT_SHA_META_KEY: string;
+export const ANDROID_BUILD_CHANNEL_META_KEY: string;
+export const ANDROID_NATIVE_GIT_SHA_STRING_NAME: string;
+export const ANDROID_BUILD_CHANNEL_STRING_NAME: string;
+export const FULL_GIT_SHA_PATTERN: RegExp;
+export const GIT_SHA_PATTERN: RegExp;
+export const BUILD_CHANNELS: readonly BuildChannel[];
+
+export function validateCodeSigningCertificatePem(
+  pem: string,
+  source: string,
+  options?: { readonly now?: Date },
+): unknown;
+
+export function resolveDogfoodOtaConfig(options: {
+  readonly variant: AppVariant;
+  readonly projectRoot: string;
+  readonly env?: Readonly<Record<string, string | undefined>>;
+}): DogfoodOtaResolvedConfig;
+export function resolveNativeBuildProvenance(options: {
+  readonly variant: AppVariant;
+  readonly dogfoodOtaEnabled: boolean;
+  readonly env?: Readonly<Record<string, string | undefined>>;
+}): NativeBuildProvenanceConfig;
+export function applyIosBuildProvenanceInfoPlist(
+  infoPlist: InfoPlist,
+  provenance: NativeBuildProvenanceConfig,
+): InfoPlist;
+export function applyAndroidBuildProvenanceManifest(
+  androidManifest: AndroidManifest,
+  provenance: NativeBuildProvenanceConfig,
+): AndroidManifest;
+export function applyAndroidBuildProvenanceStrings(
+  stringsXml: AndroidConfig.Resources.ResourceXML,
+  provenance: NativeBuildProvenanceConfig,
+): AndroidConfig.Resources.ResourceXML;
+export const withOutpostBuildProvenance: ConfigPlugin<NativeBuildProvenanceConfig>;
