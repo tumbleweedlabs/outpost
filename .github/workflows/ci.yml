@@ -122,20 +122,19 @@ jobs:
         with:
           go-version-file: go.mod
           # go-vet runs non-race compilation and vet-fact analysis, which cannot
-          # reuse the shared setup-go cache populated by -race tests or
-          # CGO_ENABLED=0 binary builds (and setup-go never re-saves on primary
-          # go.sum hits). Use dedicated module + rolling GOCACHE entries below
-          # instead so main stays warm and PRs (including fork PRs) only re-vet
-          # touched packages.
+          # reuse -race or CGO_ENABLED=0 webui build caches (and setup-go never
+          # re-saves on primary go.sum hits). Use the shared Go module cache plus
+          # an isolated rolling vet GOCACHE below so main stays warm and PRs
+          # (including fork PRs) only re-vet touched packages.
           cache: false
-      - name: Restore Go module cache for go-vet
+      - name: Restore Go module cache
         id: cache-mod
         uses: actions/cache/restore@v6
         with:
           path: ~/go/pkg/mod
-          key: go-vet-mod-${{ runner.os }}-${{ hashFiles('go.mod', 'go.sum') }}
+          key: go-mod-${{ runner.os }}-${{ hashFiles('go.mod', 'go.sum') }}
           restore-keys: |
-            go-vet-mod-${{ runner.os }}-
+            go-mod-${{ runner.os }}-
       - name: Restore Go vet build cache
         id: cache-build
         uses: actions/cache/restore@v6
@@ -151,7 +150,7 @@ jobs:
         run: |
           mkdir -p "$GOCACHE"
           make ci-go-vet
-      - name: Save Go module cache for go-vet (main only)
+      - name: Save Go module cache (main only)
         if: github.ref == 'refs/heads/main' && steps.cache-mod.outputs.cache-hit != 'true'
         uses: actions/cache/save@v6
         with:
@@ -187,7 +186,40 @@ jobs:
       - uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
-      - run: make ci-go-app SHARD=${{ matrix.slice }}/${{ needs.plan.outputs.go_app_shards }}
+          cache: false
+      - name: Restore Go module cache
+        id: cache-mod
+        uses: actions/cache/restore@v6
+        with:
+          path: ~/go/pkg/mod
+          key: go-mod-${{ runner.os }}-${{ hashFiles('go.mod', 'go.sum') }}
+          restore-keys: |
+            go-mod-${{ runner.os }}-
+      - name: Restore Go race build cache
+        id: cache-build
+        uses: actions/cache/restore@v6
+        with:
+          path: ${{ runner.temp }}/go-race-cache
+          key: go-race-build-${{ runner.os }}-${{ hashFiles('go.mod', 'go.sum') }}-${{ hashFiles('**/*.go') }}
+          restore-keys: |
+            go-race-build-${{ runner.os }}-${{ hashFiles('go.mod', 'go.sum') }}-
+            go-race-build-${{ runner.os }}-
+      - name: Run Go app shard
+        env:
+          GOCACHE: ${{ runner.temp }}/go-race-cache
+        run: |
+          mkdir -p "$GOCACHE"
+          make ci-go-app SHARD=${{ matrix.slice }}/${{ needs.plan.outputs.go_app_shards }}
+      # Single designated main-only saver for the race build profile across all
+      # Go test suites (ci.yml + nightly-flake.yml) so parallel shards never
+      # race on the same primary key. internal/app compiles virtually the full
+      # dependency graph under GO_RACE_FLAGS, warming go-app, go-drive, and go-rest.
+      - name: Save Go race build cache (main shard 1 only)
+        if: github.ref == 'refs/heads/main' && matrix.slice == 1 && steps.cache-build.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: ${{ runner.temp }}/go-race-cache
+          key: ${{ steps.cache-build.outputs.cache-primary-key }}
 
   # internal/drive runs in slices so it does not crowd go-rest on 4-vCPU runners.
   # scripts/go-test-shard packs tests longest-first using
@@ -207,7 +239,30 @@ jobs:
       - uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
-      - run: make ci-go-drive SHARD=${{ matrix.slice }}/${{ needs.plan.outputs.go_drive_shards }}
+          cache: false
+      - name: Restore Go module cache
+        id: cache-mod
+        uses: actions/cache/restore@v6
+        with:
+          path: ~/go/pkg/mod
+          key: go-mod-${{ runner.os }}-${{ hashFiles('go.mod', 'go.sum') }}
+          restore-keys: |
+            go-mod-${{ runner.os }}-
+      - name: Restore Go race build cache
+        id: cache-build
+        uses: actions/cache/restore@v6
+        with:
+          path: ${{ runner.temp }}/go-race-cache
+          key: go-race-build-${{ runner.os }}-${{ hashFiles('go.mod', 'go.sum') }}-${{ hashFiles('**/*.go') }}
+          restore-keys: |
+            go-race-build-${{ runner.os }}-${{ hashFiles('go.mod', 'go.sum') }}-
+            go-race-build-${{ runner.os }}-
+      - name: Run Go drive shard
+        env:
+          GOCACHE: ${{ runner.temp }}/go-race-cache
+        run: |
+          mkdir -p "$GOCACHE"
+          make ci-go-drive SHARD=${{ matrix.slice }}/${{ needs.plan.outputs.go_drive_shards }}
 
   # Every Go package except internal/app and internal/drive, bin-packed
   # longest-first using scripts/ci-weights/go-rest.tsv so slow packages never
@@ -228,11 +283,31 @@ jobs:
       - uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
+          cache: false
+      - name: Restore Go module cache
+        id: cache-mod
+        uses: actions/cache/restore@v6
+        with:
+          path: ~/go/pkg/mod
+          key: go-mod-${{ runner.os }}-${{ hashFiles('go.mod', 'go.sum') }}
+          restore-keys: |
+            go-mod-${{ runner.os }}-
+      - name: Restore Go race build cache
+        id: cache-build
+        uses: actions/cache/restore@v6
+        with:
+          path: ${{ runner.temp }}/go-race-cache
+          key: go-race-build-${{ runner.os }}-${{ hashFiles('go.mod', 'go.sum') }}-${{ hashFiles('**/*.go') }}
+          restore-keys: |
+            go-race-build-${{ runner.os }}-${{ hashFiles('go.mod', 'go.sum') }}-
+            go-race-build-${{ runner.os }}-
       - name: Run Go rest shard
         env:
+          GOCACHE: ${{ runner.temp }}/go-race-cache
           GO_REST_PACKAGES: ${{ needs.plan.outputs.go_rest_packages }}
         run: |
           set -euo pipefail
+          mkdir -p "$GOCACHE"
           make ci-go-rest SHARD=${{ matrix.slice }}/${{ needs.plan.outputs.go_rest_shards }} | tee "${RUNNER_TEMP}/go-rest-events.jsonl"
       - name: Extract failed Go packages for shadow audit
         if: ${{ failure() && needs.plan.outputs.shadow_mode_active == 'true' }}
@@ -491,13 +566,42 @@ jobs:
       - uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
+          cache: false
+      - name: Restore Go module cache
+        id: cache-mod
+        uses: actions/cache/restore@v6
+        with:
+          path: ~/go/pkg/mod
+          key: go-mod-${{ runner.os }}-${{ hashFiles('go.mod', 'go.sum') }}
+          restore-keys: |
+            go-mod-${{ runner.os }}-
+      - name: Restore Go webui build cache
+        id: cache-build
+        uses: actions/cache/restore@v6
+        with:
+          path: ${{ runner.temp }}/go-webui-cache
+          key: go-webui-build-${{ runner.os }}-${{ hashFiles('go.mod', 'go.sum') }}-${{ hashFiles('**/*.go') }}
+          restore-keys: |
+            go-webui-build-${{ runner.os }}-${{ hashFiles('go.mod', 'go.sum') }}-
+            go-webui-build-${{ runner.os }}-
       - uses: actions/setup-node@v6
         with:
           node-version-file: .node-version
           cache: npm
           cache-dependency-path: web/package-lock.json
       - run: npm --prefix web ci
-      - run: make build-binary
+      - name: Build web bundle and Go binaries
+        env:
+          GOCACHE: ${{ runner.temp }}/go-webui-cache
+        run: |
+          mkdir -p "$GOCACHE"
+          make build-binary
+      - name: Save Go webui build cache (main only)
+        if: github.ref == 'refs/heads/main' && steps.cache-build.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: ${{ runner.temp }}/go-webui-cache
+          key: ${{ steps.cache-build.outputs.cache-primary-key }}
       - name: Verify and pack prebuilt binaries and web bundle
         run: |
           make verify-prebuilt-binaries verify-prebuilt-web
@@ -615,15 +719,29 @@ jobs:
       - run: npm --prefix web ci
       - run: make ci-contract-artifacts OUTPOST_PREBUILT=1
 
-  # The Chromium scenarios. scripts/e2e-shard dynamically discovers all
-  # web/e2e/**/*.e2e.ts files and bin-packs them longest-first using
-  # scripts/ci-weights/e2e.tsv; scripts/ci-plan dynamically sizes e2e_shards
-  # (1..10) and narrows E2E_SPECS in enforce mode on focused PRs.
+  # The Chromium scenarios. Runs inside the version-pinned official Microsoft
+  # Playwright container (with Node 26 and Chromium OS libraries preinstalled)
+  # so Ubuntu archive mirror stalls cannot spike PR checks. scripts/e2e-shard
+  # dynamically discovers all web/e2e/**/*.e2e.ts files and bin-packs them
+  # longest-first using scripts/ci-weights/e2e.tsv; scripts/ci-plan dynamically
+  # sizes e2e_shards (1..10) and narrows E2E_SPECS in enforce mode on focused PRs.
   e2e:
     name: e2e (${{ matrix.slice }}/${{ needs.plan.outputs.e2e_shards }})
     needs: [plan, build-binaries]
     if: ${{ needs.plan.outputs.run_e2e == 'true' }}
     runs-on: ubuntu-latest
+    container:
+      image: mcr.microsoft.com/playwright:v1.65.1-noble
+      options: --shm-size=2g
+    defaults:
+      run:
+        shell: bash
+    env:
+      # Recorded Node major bundled in mcr.microsoft.com/playwright:v1.65.1-noble
+      # (Ubuntu 24.04 container base vs Ubuntu 26.04 host runner; OCI config
+      # ARG NODE_VERSION=26). Checked statically against .node-version by
+      # scripts/check-node-version and asserted at runtime inside the container.
+      PLAYWRIGHT_CONTAINER_NODE_MAJOR: '26'
     timeout-minutes: 20
     strategy:
       fail-fast: false
@@ -631,16 +749,27 @@ jobs:
         slice: ${{ fromJSON(needs.plan.outputs.e2e_matrix) }}
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/setup-node@v6
-        with:
-          node-version-file: .node-version
-          cache: npm
-          cache-dependency-path: web/package-lock.json
+      - name: Configure container environment and verify Node version
+        id: container_env
+        run: |
+          [[ -n ${RUNNER_TEMP:-} ]] || { echo "e2e: RUNNER_TEMP is not set inside container" >&2; exit 1; }
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          echo "runner_temp=${RUNNER_TEMP}" >> "$GITHUB_OUTPUT"
+          expected_major=$(tr -d '[:space:]' <.node-version)
+          expected_major=${expected_major#v}
+          expected_major=${expected_major%%.*}
+          actual_major=$(node -p 'process.versions.node.split(".")[0]')
+          if ! [[ $actual_major == "$expected_major" && $actual_major == "$PLAYWRIGHT_CONTAINER_NODE_MAJOR" ]]; then
+            printf 'Playwright container Node major %s does not match .node-version (%s) and PLAYWRIGHT_CONTAINER_NODE_MAJOR (%s)\n' \
+              "$actual_major" "$expected_major" "$PLAYWRIGHT_CONTAINER_NODE_MAJOR" >&2
+            exit 1
+          fi
+          printf 'Playwright container Node %s matches pinned major %s\n' "$(node -v)" "$expected_major"
       - name: Download prebuilt binaries
         uses: actions/download-artifact@v8
         with:
           name: ci-binaries
-          path: ${{ runner.temp }}/ci-binaries
+          path: ${{ steps.container_env.outputs.runner_temp }}/ci-binaries
       - name: Extract prebuilt binaries
         run: |
           tar -xf "${RUNNER_TEMP}/ci-binaries/ci-binaries.tar" \
@@ -649,18 +778,25 @@ jobs:
             outpost-push-relay \
             outpost-fakepush \
             outpost-fakes3
-      - uses: actions/cache@v6
+          for bin in outpost outpost-fakemail outpost-push-relay outpost-fakepush outpost-fakes3; do
+            test -x "./${bin}" || { printf 'e2e: missing or non-executable prebuilt binary ./%s\n' "$bin" >&2; exit 1; }
+          done
+      - name: Restore web npm cache
+        id: cache-web-npm
+        uses: actions/cache/restore@v6
         with:
-          path: ~/.cache/ms-playwright
-          key: playwright-${{ runner.os }}-${{ hashFiles('web/package-lock.json') }}
-      # --with-deps installs Chromium's system libraries with apt. Keeping this
-      # on ubuntu-latest with cached headless-shell avoids pulling the 965.8 MiB
-      # compressed multi-browser MCR Playwright container (OCI manifest estimate;
-      # not yet live-benchmarked on GitHub runners) and keeps Node/Playwright
-      # pinned solely in .node-version and web/package-lock.json. Typical setup
-      # is 15-30s (run 52018342588 avg 23.2s), though apt mirror stalls during
-      # --with-deps can create tail outliers (run 52058795692 avg 60.7s, max 404s).
-      - run: make preflight-setup PLAYWRIGHT_INSTALL_FLAGS=--with-deps
+          path: ~/.npm
+          key: npm-web-${{ runner.os }}-${{ hashFiles('web/package-lock.json') }}
+          restore-keys: |
+            npm-web-${{ runner.os }}-
+      - name: Install web dependencies
+        run: npm --prefix web ci
+      - name: Save web npm cache
+        if: ${{ github.ref == 'refs/heads/main' && matrix.slice == 1 && steps.cache-web-npm.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@v6
+        with:
+          path: ~/.npm
+          key: npm-web-${{ runner.os }}-${{ hashFiles('web/package-lock.json') }}
       # Each worker runs both Chromium and an outpost serve process. Pinned
       # explicitly to 2 for 4-vCPU ubuntu-latest runners (matching
       # playwright.config.ts's default on 4 CPUs); raise if moving to larger
@@ -669,29 +805,39 @@ jobs:
       - name: Run Playwright E2E shard
         id: test
         env:
-          OUTPOST_PREBUILT: 1
+          SLICE: ${{ matrix.slice }}
+          TOTAL_SHARDS: ${{ needs.plan.outputs.e2e_shards }}
           PLAYWRIGHT_WORKERS: 2
           E2E_SPECS: ${{ needs.plan.outputs.e2e_specs }}
-          REPORT_DIR: ${{ runner.temp }}/ci-e2e-reports
-          PLAYWRIGHT_JSON_OUTPUT_FILE: ${{ runner.temp }}/ci-e2e-reports/e2e-${{ matrix.slice }}.playwright.json
         run: |
+          REPORT_DIR="${RUNNER_TEMP}/ci-e2e-reports"
           mkdir -p "$REPORT_DIR"
+          export PLAYWRIGHT_JSON_OUTPUT_FILE="${REPORT_DIR}/e2e-${SLICE}.playwright.json"
+          for bin in outpost outpost-fakemail outpost-push-relay outpost-fakepush outpost-fakes3; do
+            test -x "./${bin}" || { printf 'e2e: missing or non-executable prebuilt binary ./%s\n' "$bin" >&2; exit 1; }
+          done
+          args=(--weights scripts/ci-weights/e2e.tsv)
+          if [[ -n ${E2E_SPECS:-} ]]; then
+            args+=(--only-specs "$E2E_SPECS")
+          fi
           status=0
-          make ci-e2e SHARD=${{ matrix.slice }}/${{ needs.plan.outputs.e2e_shards }} || status=$?
+          scripts/e2e-shard "${args[@]}" "${SLICE}/${TOTAL_SHARDS}" || status=$?
           echo "exit_code=${status}" >> "$GITHUB_OUTPUT"
           exit "$status"
       - name: Summarize flaky retries and write shard status
         id: summarize
         if: ${{ always() }}
         env:
-          REPORT_DIR: ${{ runner.temp }}/ci-e2e-reports
           SLICE: ${{ matrix.slice }}
           TOTAL_SHARDS: ${{ needs.plan.outputs.e2e_shards }}
           JOB_STATUS: ${{ job.status }}
           TEST_OUTCOME: ${{ steps.test.outcome }}
           TEST_EXIT_CODE: ${{ steps.test.outputs.exit_code }}
         run: |
+          REPORT_DIR="${RUNNER_TEMP}/ci-e2e-reports"
+          export REPORT_DIR
           mkdir -p "$REPORT_DIR"
+          echo "report_dir=${REPORT_DIR}" >> "$GITHUB_OUTPUT"
           python3 -I - <<'PY'
           import json
           import os
@@ -768,11 +914,11 @@ jobs:
                       sfh.write("\n")
           PY
       - name: Upload Playwright shard report
-        if: ${{ always() }}
+        if: ${{ always() && steps.summarize.outputs.report_dir != '' }}
         uses: actions/upload-artifact@v7
         with:
           name: ci-e2e-report-${{ matrix.slice }}
-          path: ${{ runner.temp }}/ci-e2e-reports/
+          path: ${{ steps.summarize.outputs.report_dir }}
           if-no-files-found: ignore
           retention-days: 7
       - name: Upload browser diagnostics
