@@ -112,7 +112,8 @@ s1_ordered=$("$script" --list --web-dir "$scratch/web" --weights "$scratch/weigh
 want_s1_ordered=$(printf '%s\n' e2e/alpha.e2e.ts e2e/foxtrot.e2e.ts e2e/bravo.e2e.ts)
 [[ $s1_ordered == "$want_s1_ordered" ]] || fail "weighted shard 1/3 order got '$(echo "$s1_ordered" | tr '\n' ' ')', want '$(echo "$want_s1_ordered" | tr '\n' ' ')'"
 
-# Equal weights tie-break deterministically by sorted path.
+# Equal weights (median=10.0) assign measured and unmeasured specs the same
+# weight and tie-break deterministically in alphabetical order.
 cat >"$scratch/equal.tsv" <<'TSV'
 e2e/alpha.e2e.ts	10
 e2e/bravo.e2e.ts	10
@@ -123,19 +124,31 @@ eq1=$("$script" --list --web-dir "$scratch/web" --weights "$scratch/equal.tsv" 1
 eq2=$("$script" --list --web-dir "$scratch/web" --weights "$scratch/equal.tsv" 2/2)
 eq_all=$(printf '%s\n%s\n' "$eq1" "$eq2" | sed '/^$/d' | LC_ALL=C sort)
 [[ $eq_all == "$want" ]] || fail "equal weights 2 slices missed or duplicated specs"
-[[ $eq1 == *"e2e/alpha.e2e.ts"* && $eq2 == *"e2e/bravo.e2e.ts"* && $eq1 == *"e2e/charlie.e2e.ts"* && $eq2 == *"e2e/delta.e2e.ts"* ]] || \
-    fail "equal weights tie-breaking was not deterministic: s1=($eq1) s2=($eq2)"
+want_eq1=$(printf '%s\n' e2e/alpha.e2e.ts e2e/charlie.e2e.ts e2e/echo.e2e.ts e2e/nested/golf.e2e.ts)
+want_eq2=$(printf '%s\n' e2e/bravo.e2e.ts e2e/delta.e2e.ts e2e/foxtrot.e2e.ts)
+[[ $eq1 == "$want_eq1" ]] || fail "equal weights shard 1/2 got '$(echo "$eq1" | tr '\n' ' ')', want '$(echo "$want_eq1" | tr '\n' ' ')'"
+[[ $eq2 == "$want_eq2" ]] || fail "equal weights shard 2/2 got '$(echo "$eq2" | tr '\n' ' ')', want '$(echo "$want_eq2" | tr '\n' ' ')'"
 
-# 3. Empty weights file degenerates to exact round-robin.
+# 3. No-manifest (--weights omitted) and empty weights file both fall back
+#    deterministically to exact alphabetical round-robin.
+want_rr=(
+    ""
+    "$(printf '%s\n' e2e/alpha.e2e.ts e2e/delta.e2e.ts e2e/nested/golf.e2e.ts)"
+    "$(printf '%s\n' e2e/bravo.e2e.ts e2e/echo.e2e.ts)"
+    "$(printf '%s\n' e2e/charlie.e2e.ts e2e/foxtrot.e2e.ts)"
+)
 printf '# no measurements yet\n\n' >"$scratch/empty.tsv"
 for i in 1 2 3; do
-    rr_s=$("$script" --list --web-dir "$scratch/web" "$i/3" | LC_ALL=C sort)
-    empty_s=$("$script" --list --web-dir "$scratch/web" --weights "$scratch/empty.tsv" "$i/3" | LC_ALL=C sort)
+    rr_s=$("$script" --list --web-dir "$scratch/web" "$i/3")
+    empty_s=$("$script" --list --web-dir "$scratch/web" --weights "$scratch/empty.tsv" "$i/3")
     [[ $empty_s == "$rr_s" ]] || fail "empty weights shard $i/3 diverged from round-robin"
+    [[ $rr_s == "${want_rr[$i]}" ]] || fail "no-manifest round-robin shard $i/3 got '$(echo "$rr_s" | tr '\n' ' ')', want '$(echo "${want_rr[$i]}" | tr '\n' ' ')'"
 done
 
 # 4. Partial weights + stale entries: dynamically discovered unmeasured specs
-#    (including a brand-new spec added later) land in lightest shards with zero drops.
+#    (including a brand-new spec added later) inherit the manifest median
+#    (100.0 from [40, 100, 500]) and tie-break alphabetically with equal-weight
+#    measured specs.
 cat >"$scratch/partial.tsv" <<'TSV'
 e2e/deleted-old.e2e.ts	500
 e2e/alpha.e2e.ts	100
@@ -143,17 +156,42 @@ e2e/bravo.e2e.ts	40
 TSV
 printf '// brand new\n' >"$scratch/web/e2e/zulu-new.e2e.ts"
 want_with_new=$(printf '%s\n%s\n' "$want" e2e/zulu-new.e2e.ts | LC_ALL=C sort)
-p_all=""
-for i in 1 2 3; do
-    p_all+=$("$script" --list --web-dir "$scratch/web" --weights "$scratch/partial.tsv" "$i/3")$'\n'
-done
+p_s1=$("$script" --list --web-dir "$scratch/web" --weights "$scratch/partial.tsv" 1/3)
+p_s2=$("$script" --list --web-dir "$scratch/web" --weights "$scratch/partial.tsv" 2/3)
+p_s3=$("$script" --list --web-dir "$scratch/web" --weights "$scratch/partial.tsv" 3/3)
+p_all="$p_s1"$'\n'"$p_s2"$'\n'"$p_s3"$'\n'
 p_sorted=$(printf '%s' "$p_all" | sed '/^$/d' | LC_ALL=C sort)
 p_count=$(printf '%s' "$p_all" | sed '/^$/d' | wc -l | tr -d ' ')
 [[ $p_sorted == "$want_with_new" ]] || fail "partial weights missed or duplicated specs"
 [[ $p_count == "8" ]] || fail "partial weights emitted $p_count entries, expected 8"
-p_s3=$("$script" --list --web-dir "$scratch/web" --weights "$scratch/partial.tsv" 3/3)
-[[ $p_s3 == *"e2e/charlie.e2e.ts"* ]] || fail "expected first unmeasured spec in lightest shard 3/3, got: $p_s3"
+# Expected LPT with median=100.0 across 3 shards:
+#   100s alphabetically: alpha->1, charlie->2, delta->3, echo->1, foxtrot->2, nested/golf->3, zulu-new->1
+#   40: bravo->2 (tie at load 200 between 2 and 3, lower shard index wins)
+want_p_s1=$(printf '%s\n' e2e/alpha.e2e.ts e2e/echo.e2e.ts e2e/zulu-new.e2e.ts)
+want_p_s2=$(printf '%s\n' e2e/charlie.e2e.ts e2e/foxtrot.e2e.ts e2e/bravo.e2e.ts)
+want_p_s3=$(printf '%s\n' e2e/delta.e2e.ts e2e/nested/golf.e2e.ts)
+[[ $p_s1 == "$want_p_s1" ]] || fail "partial weights shard 1/3 got '$(echo "$p_s1" | tr '\n' ' ')', want '$(echo "$want_p_s1" | tr '\n' ' ')'"
+[[ $p_s2 == "$want_p_s2" ]] || fail "partial weights shard 2/3 got '$(echo "$p_s2" | tr '\n' ' ')', want '$(echo "$want_p_s2" | tr '\n' ' ')'"
+[[ $p_s3 == "$want_p_s3" ]] || fail "partial weights shard 3/3 got '$(echo "$p_s3" | tr '\n' ' ')', want '$(echo "$want_p_s3" | tr '\n' ' ')'"
 rm -f "$scratch/web/e2e/zulu-new.e2e.ts"
+
+# Even-count manifest median balances unmeasured specs against heavy measured
+# specs instead of dealing them round-robin:
+# manifest [10, 40, 60, 100] -> median 50.0.
+# LPT for alpha(100), bravo(50), charlie(50), delta(10) across 2 shards:
+#   alpha(100)->1, bravo(50)->2, charlie(50)->2, delta(10)->1
+cat >"$scratch/median-even.tsv" <<'TSV'
+e2e/alpha.e2e.ts	100
+e2e/stale1.e2e.ts	60
+e2e/stale2.e2e.ts	40
+e2e/delta.e2e.ts	10
+TSV
+me1=$("$script" --list --web-dir "$scratch/web" --weights "$scratch/median-even.tsv" --only-specs "e2e/alpha.e2e.ts,e2e/bravo.e2e.ts,e2e/charlie.e2e.ts,e2e/delta.e2e.ts" 1/2)
+me2=$("$script" --list --web-dir "$scratch/web" --weights "$scratch/median-even.tsv" --only-specs "e2e/alpha.e2e.ts,e2e/bravo.e2e.ts,e2e/charlie.e2e.ts,e2e/delta.e2e.ts" 2/2)
+want_me1=$(printf '%s\n' e2e/alpha.e2e.ts e2e/delta.e2e.ts)
+want_me2=$(printf '%s\n' e2e/bravo.e2e.ts e2e/charlie.e2e.ts)
+[[ $me1 == "$want_me1" ]] || fail "even-median shard 1/2 got '$(echo "$me1" | tr '\n' ' ')', want '$(echo "$want_me1" | tr '\n' ' ')'"
+[[ $me2 == "$want_me2" ]] || fail "even-median shard 2/2 got '$(echo "$me2" | tr '\n' ' ')', want '$(echo "$want_me2" | tr '\n' ' ')'"
 
 # 5. Execution invokes `npm --prefix <web-dir> run test:e2e -- <flags...> <specs...>`
 #    and propagates Playwright's exit status.

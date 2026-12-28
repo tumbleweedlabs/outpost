@@ -762,7 +762,7 @@ test_maestro_and_ci_workflows_wire_e2e_flakes_and_fakes3() {
     [[ -f $e2e_wf ]] || fail "missing $e2e_wf"
     [[ -f $ci_wf ]] || fail "missing $ci_wf"
 
-    local e2e_body android_job ios_job flakes_job ci_mobile_job ci_mobile_unit_job ci_mobile_int_job ci_native_job
+    local e2e_body android_job ios_job flakes_job ci_mobile_job ci_mobile_unit_job ci_mobile_int_job ci_native_ios_job ci_native_android_job ci_native_legacy_job ci_drive_job ci_drive_macos_job
     e2e_body=$(cat "$e2e_wf")
     android_job=$(extract_job_block "$e2e_wf" "maestro-android")
     ios_job=$(extract_job_block "$e2e_wf" "maestro-ios")
@@ -770,7 +770,11 @@ test_maestro_and_ci_workflows_wire_e2e_flakes_and_fakes3() {
     ci_mobile_job=$(extract_job_block "$ci_wf" "mobile-checks")
     ci_mobile_unit_job=$(extract_job_block "$ci_wf" "mobile-unit")
     ci_mobile_int_job=$(extract_job_block "$ci_wf" "mobile-integration")
-    ci_native_job=$(extract_job_block "$ci_wf" "mobile-native-tests")
+    ci_native_ios_job=$(extract_job_block "$ci_wf" "mobile-native-ios")
+    ci_native_android_job=$(extract_job_block "$ci_wf" "mobile-native-android")
+    ci_native_legacy_job=$(extract_job_block "$ci_wf" "mobile-native-tests")
+    ci_drive_job=$(extract_job_block "$ci_wf" "drive-checks")
+    ci_drive_macos_job=$(extract_job_block "$ci_wf" "drive-macos-checks")
 
     # mobile-e2e.yml triggers: nightly schedule, PR label mobile-e2e, manual dispatch, and workflow_call.
     assert_contains "$e2e_body" "schedule:"
@@ -1074,7 +1078,45 @@ PY
     assert_contains "$ci_mobile_int_job" "npm --prefix mobile run test:integration"
     assert_not_contains "$ci_mobile_int_job" "actions/setup-go"
     assert_not_contains "$ci_mobile_int_job" "go build"
-    assert_contains "$ci_native_job" "runs-on: macos-26"
+    # Split mobile native unit tests run in parallel: Swift packages on macos-26
+    # and Android Expo prebuild + manifest check + Gradle JVM unit tests on ubuntu-latest.
+    # Planner gating replaces duplicated inner git-diff steps and fetch-depth: 0
+    # on mobile-native-ios, mobile-native-android, drive-checks, and drive-macos-checks.
+    assert_eq "$ci_native_legacy_job" "" "legacy serial mobile-native-tests job must be removed"
+
+    assert_contains "$ci_native_ios_job" "needs: [plan]"
+    assert_contains "$ci_native_ios_job" "if: \${{ needs.plan.outputs.run_mobile_native_ios == 'true' }}"
+    assert_contains "$ci_native_ios_job" "runs-on: macos-26"
+    assert_contains "$ci_native_ios_job" "swift test --package-path mobile/modules/outpost-auth-store/ios"
+    assert_contains "$ci_native_ios_job" "swift test --package-path mobile/modules/outpost-push/ios"
+    assert_contains "$ci_native_ios_job" "swift test --package-path mobile/modules/outpost-tus/ios"
+    assert_contains "$ci_native_ios_job" "swift test --package-path mobile/modules/outpost-share/ios"
+    assert_contains "$ci_native_ios_job" "swift test --package-path mobile/modules/outpost-file-provider/ios"
+    assert_contains "$ci_native_ios_job" "swift test --package-path mobile/modules/outpost-background-refresh/ios"
+    assert_not_contains "$ci_native_ios_job" "fetch-depth: 0"
+    assert_not_contains "$ci_native_ios_job" "git diff"
+    assert_not_contains "$ci_native_ios_job" "actions/setup-node"
+    assert_not_contains "$ci_native_ios_job" "actions/setup-java"
+    assert_not_contains "$ci_native_ios_job" "gradlew"
+
+    assert_contains "$ci_native_android_job" "needs: [plan]"
+    assert_contains "$ci_native_android_job" "if: \${{ needs.plan.outputs.run_mobile_native_android == 'true' }}"
+    assert_contains "$ci_native_android_job" "runs-on: ubuntu-latest"
+    assert_contains "$ci_native_android_job" "actions/setup-node@v6"
+    assert_contains "$ci_native_android_job" "actions/setup-java@v5"
+    assert_contains "$ci_native_android_job" "npx expo prebuild --platform android --clean"
+    assert_contains "$ci_native_android_job" "node mobile/scripts/check-prebuilt-manifest.mjs --platform android --variant production"
+    assert_contains "$ci_native_android_job" "./gradlew --no-daemon :outpost-auth-store:testDebugUnitTest :outpost-push:testDebugUnitTest :outpost-tus:testDebugUnitTest :outpost-share:testDebugUnitTest :outpost-documents-provider:testDebugUnitTest :outpost-background-refresh:testDebugUnitTest"
+    assert_not_contains "$ci_native_android_job" "fetch-depth: 0"
+    assert_not_contains "$ci_native_android_job" "git diff"
+    assert_not_contains "$ci_native_android_job" "swift test"
+
+    assert_not_contains "$ci_drive_job" "fetch-depth: 0"
+    assert_not_contains "$ci_drive_job" "git diff"
+    assert_not_contains "$ci_drive_job" "steps.changes.outputs"
+    assert_not_contains "$ci_drive_macos_job" "fetch-depth: 0"
+    assert_not_contains "$ci_drive_macos_job" "git diff"
+    assert_not_contains "$ci_drive_macos_job" "steps.changes.outputs"
 }
 
 test_ci_build_binaries_artifact_and_prebuilt_targets() {
@@ -1134,23 +1176,34 @@ test_ci_build_binaries_artifact_and_prebuilt_targets() {
     assert_contains "$contract_web_job" "npm --prefix web ci"
     assert_contains "$contract_web_job" "make ci-contract-web"
 
-    # contract-checks consumes ci-binaries and runs only prebuilt-artifact checks.
+    # contract-checks consumes ci-binaries, installs go-licenses once, and runs only prebuilt-artifact checks.
     assert_contains "$contract_job" "needs: [plan, build-binaries]"
     assert_contains "$contract_job" "actions/download-artifact@v8"
     assert_contains "$contract_job" "name: ci-binaries"
+    assert_contains "$contract_job" "github.com/google/go-licenses/v2@v2.0.1"
+    assert_contains "$contract_job" "OUTPOST_GO_LICENSES_BIN="
     assert_contains "$contract_job" "make ci-contract-artifacts OUTPOST_PREBUILT=1"
     assert_not_contains "$contract_job" "make ci-contract-checks"
     assert_not_contains "$contract_job" "make oasdiff"
+
+    # release.yml binaries job also installs go-licenses once and reuses it across check-licenses and check-notices.
+    local release_wf="$root/.github/workflows/release.yml"
+    local release_binaries_job
+    release_binaries_job=$(extract_job_block "$release_wf" "binaries")
+    assert_contains "$release_binaries_job" "github.com/google/go-licenses/v2@v2.0.1"
+    assert_contains "$release_binaries_job" "OUTPOST_GO_LICENSES_BIN="
+    assert_contains "$release_binaries_job" "make check-licenses"
+    assert_contains "$release_binaries_job" "make check-notices"
 
     # all-contract validates every split job strictly against plan outputs and stays fork-PR safe.
     assert_contains "$all_contract_job" "if: \${{ always() }}"
     assert_contains "$all_contract_job" "actions: read"
     assert_not_contains "$all_contract_job" ": write"
-    assert_contains "$all_contract_job" "needs: [plan, build-binaries, contract-scripts, contract-web, contract-checks, mobile-checks, mobile-unit, mobile-integration, mobile-native-tests, drive-checks, drive-macos-checks, e2e]"
+    assert_contains "$all_contract_job" "needs: [plan, build-binaries, contract-scripts, contract-web, contract-checks, mobile-checks, mobile-unit, mobile-integration, mobile-native-ios, mobile-native-android, drive-checks, drive-macos-checks, e2e]"
     assert_contains "$all_contract_job" "EXPECTED: \${{ needs.plan.outputs.expected_contract_jobs }}"
 
     # Extract PATTERN from all-contract and verify the regex matches
-    # the exact 21 full-suite job display names and rejects non-contract jobs.
+    # the exact 22 full-suite job display names and rejects non-contract jobs.
     local contract_pattern
     contract_pattern=$(printf '%s\n' "$all_contract_job" | sed -nE "s/^[[:space:]]*PATTERN:[[:space:]]*'(.*)'[[:space:]]*$/\1/p")
     [[ -n $contract_pattern ]] || fail "could not extract PATTERN from all-contract"
@@ -1168,7 +1221,8 @@ must_match = [
     "mobile-unit (1/2)",
     "mobile-unit (2/2)",
     "mobile-integration",
-    "mobile-native-tests",
+    "mobile-native-ios",
+    "mobile-native-android",
     "drive-checks",
     "drive-macos-checks",
     *[f"e2e ({i}/10)" for i in range(1, 11)],
@@ -1184,6 +1238,7 @@ must_not_match = [
     "go-rest (1/4)",
     "report-main-flakes",
     "mobile-unit",
+    "mobile-native-tests",
     "contract-checks-extra",
 ]
 
@@ -1250,11 +1305,11 @@ EOF
     assert_contains "$flake_out" "Flaky test: infra/e2e/1/10"
     assert_not_contains "$flake_out" "infra/build-binaries"
 
-    # Scrub MAKEFLAGS/MFLAGS/MAKEOVERRIDES/OUTPOST_PREBUILT so running this test
+    # Scrub MAKEFLAGS/MFLAGS/MAKEOVERRIDES/OUTPOST_PREBUILT/OUTPOST_GO_LICENSES_BIN so running this test
     # under `make ci-contract-checks OUTPOST_PREBUILT=1` cannot leak parent flags
     # into sub-make assertions.
     clean_make() {
-        env -u MAKEFLAGS -u MFLAGS -u MAKEOVERRIDES -u OUTPOST_PREBUILT make "$@"
+        env -u MAKEFLAGS -u MFLAGS -u MAKEOVERRIDES -u OUTPOST_PREBUILT -u OUTPOST_GO_LICENSES_BIN make "$@"
     }
 
     # Makefile default mode (no OUTPOST_PREBUILT) always builds from source.
@@ -1476,7 +1531,26 @@ PY
     ((status != 0)) || fail "verify-prebuilt-web should fail when bundle-modules.json is missing"
 
     printf '{"chunks":{},"modules":{}}\n' >"$tmp_dir/web/build/.vite/bundle-modules.json"
+    status=0
+    clean_make -f "$mf" -C "$tmp_dir" verify-prebuilt-web >/dev/null 2>&1 || status=$?
+    ((status != 0)) || fail "verify-prebuilt-web should fail when third-party-licenses.json is missing"
+
+    printf '[{"name":"react","version":"19.3.1","identifier":"MIT"}]\n' >"$tmp_dir/web/build/.vite/third-party-licenses.json"
     clean_make -f "$mf" -C "$tmp_dir" verify-prebuilt-web >/dev/null
+
+    # Makefile go-licenses targets reuse OUTPOST_GO_LICENSES_BIN when set and fall back to go run when unset.
+    local dry_lic_default dry_lic_prebuilt
+    dry_lic_default=$(clean_make -f "$mf" -n check-licenses)
+    assert_contains "$dry_lic_default" "go run github.com/google/go-licenses/v2@v2.0.1 check"
+
+    dry_lic_prebuilt=$(clean_make -f "$mf" -n check-licenses OUTPOST_GO_LICENSES_BIN=/tmp/fake-go-licenses)
+    assert_contains "$dry_lic_prebuilt" 'CGO_ENABLED=0 "/tmp/fake-go-licenses" check'
+    assert_contains "$dry_lic_prebuilt" 'CGO_ENABLED=0 GOFLAGS=-tags=webui "/tmp/fake-go-licenses" check'
+    assert_not_contains "$dry_lic_prebuilt" "go run github.com/google/go-licenses/v2@v2.0.1"
+
+    status=0
+    clean_make -f "$mf" -C "$tmp_dir" check-licenses-push-relay OUTPOST_GO_LICENSES_BIN="$tmp_dir/missing-go-licenses" >/dev/null 2>&1 || status=$?
+    ((status != 0)) || fail "check-licenses-push-relay should fail closed when OUTPOST_GO_LICENSES_BIN is missing"
 
     # Tar round-trip preserves executable bits and hidden web/build/.vite files.
     tar -C "$tmp_dir" -cf "$scratch/ci-binaries.tar" \
@@ -1535,6 +1609,9 @@ test_ci_plan_shadow_selection_and_gates() {
     assert_contains "$plan_job" "timeout-minutes: 5"
     assert_contains "$plan_job" "fetch-depth: 0"
     assert_contains "$plan_job" "docs_only: \${{ steps.plan.outputs.docs_only }}"
+    assert_contains "$plan_job" "run_mobile_native_ios: \${{ steps.plan.outputs.run_mobile_native_ios }}"
+    assert_contains "$plan_job" "run_mobile_native_android: \${{ steps.plan.outputs.run_mobile_native_android }}"
+    assert_not_contains "$plan_job" "run_mobile_native_tests"
     assert_contains "$plan_job" "expected_go_jobs: \${{ steps.plan.outputs.expected_go_jobs }}"
     assert_contains "$plan_job" "expected_contract_jobs: \${{ steps.plan.outputs.expected_contract_jobs }}"
     assert_contains "$plan_job" "expected_e2e_shards: \${{ steps.plan.outputs.expected_e2e_shards }}"
@@ -1601,13 +1678,22 @@ assert found_jobs == expected_suite_jobs, (
 PY
     done
 
+    # all-contract shadow-plan download must guard planner-gated jobs so legitimately
+    # skipped mobile native / Drive jobs in shadow mode do not trigger shadow audit.
+    local all_contract_block
+    all_contract_block=$(extract_job_block "$ci_wf" "all-contract")
+    assert_contains "$all_contract_block" "needs.plan.outputs.run_mobile_native_ios == 'true' && needs.mobile-native-ios.result != 'success'"
+    assert_contains "$all_contract_block" "needs.plan.outputs.run_mobile_native_android == 'true' && needs.mobile-native-android.result != 'success'"
+    assert_contains "$all_contract_block" "needs.plan.outputs.run_drive_checks == 'true' && needs.drive-checks.result != 'success'"
+    assert_contains "$all_contract_block" "needs.plan.outputs.run_drive_macos_checks == 'true' && needs.drive-macos-checks.result != 'success'"
+
     # Every heavy job must depend on plan and gate on its own run_<job> == 'true'.
     local job job_key job_block
     for job in \
         go-vet go-app go-drive go-rest \
         build-binaries contract-scripts contract-web contract-checks \
         e2e \
-        mobile-checks mobile-unit mobile-integration mobile-native-tests \
+        mobile-checks mobile-unit mobile-integration mobile-native-ios mobile-native-android \
         drive-checks drive-macos-checks; do
         job_key=${job//-/_}
         job_block=$(extract_job_block "$ci_wf" "$job")
@@ -1701,10 +1787,11 @@ EOF
         printf '%d' "$status"
     }
 
-    local go_all_green go_all_skipped contract_all_green contract_all_skipped
+    local go_all_green go_all_skipped contract_all_green contract_core_green contract_all_skipped
     go_all_green=$(printf 'success go-vet\nsuccess go-app (1/4)\nsuccess go-app (2/4)\nsuccess go-app (3/4)\nsuccess go-app (4/4)\nsuccess go-drive (1/2)\nsuccess go-drive (2/2)\nsuccess go-rest (1/4)\nsuccess go-rest (2/4)\nsuccess go-rest (3/4)\nsuccess go-rest (4/4)\n')
     go_all_skipped=$(printf 'skipped go-vet\nskipped go-app (1/0)\nskipped go-drive (1/0)\nskipped go-rest (1/0)\n')
-    contract_all_green=$(printf 'success build-binaries\nsuccess contract-scripts\nsuccess contract-web\nsuccess contract-checks\nsuccess mobile-checks\nsuccess mobile-unit (1/2)\nsuccess mobile-unit (2/2)\nsuccess mobile-integration\nsuccess mobile-native-tests\nsuccess drive-checks\nsuccess drive-macos-checks\nsuccess e2e (1/10)\nsuccess e2e (2/10)\nsuccess e2e (3/10)\nsuccess e2e (4/10)\nsuccess e2e (5/10)\nsuccess e2e (6/10)\nsuccess e2e (7/10)\nsuccess e2e (8/10)\nsuccess e2e (9/10)\nsuccess e2e (10/10)\n')
+    contract_all_green=$(printf 'success build-binaries\nsuccess contract-scripts\nsuccess contract-web\nsuccess contract-checks\nsuccess mobile-checks\nsuccess mobile-unit (1/2)\nsuccess mobile-unit (2/2)\nsuccess mobile-integration\nsuccess mobile-native-ios\nsuccess mobile-native-android\nsuccess drive-checks\nsuccess drive-macos-checks\nsuccess e2e (1/10)\nsuccess e2e (2/10)\nsuccess e2e (3/10)\nsuccess e2e (4/10)\nsuccess e2e (5/10)\nsuccess e2e (6/10)\nsuccess e2e (7/10)\nsuccess e2e (8/10)\nsuccess e2e (9/10)\nsuccess e2e (10/10)\n')
+    contract_core_green=$(printf 'success build-binaries\nsuccess contract-scripts\nsuccess contract-web\nsuccess contract-checks\nsuccess mobile-checks\nsuccess mobile-unit (1/2)\nsuccess mobile-unit (2/2)\nsuccess mobile-integration\nskipped mobile-native-ios\nskipped mobile-native-android\nskipped drive-checks\nskipped drive-macos-checks\nsuccess e2e (1/10)\nsuccess e2e (2/10)\nsuccess e2e (3/10)\nsuccess e2e (4/10)\nsuccess e2e (5/10)\nsuccess e2e (6/10)\nsuccess e2e (7/10)\nsuccess e2e (8/10)\nsuccess e2e (9/10)\nsuccess e2e (10/10)\n')
     contract_all_skipped=$(printf 'skipped build-binaries\nskipped contract-scripts\nskipped contract-web\nskipped contract-checks\nskipped e2e (1/0)\n')
 
     local go_checks_full go_checks_docs go_checks_focused go_checks_fail
@@ -1713,11 +1800,12 @@ EOF
     go_checks_focused="go-vet:true:success go-app:true:success go-drive:false:skipped go-rest:true:success"
     go_checks_fail="go-vet:true:success go-app:true:failure go-drive:true:success go-rest:true:success"
 
-    local contract_checks_full contract_checks_docs contract_checks_focused contract_checks_fail
-    contract_checks_full="build-binaries:true:success contract-scripts:true:success contract-web:true:success contract-checks:true:success mobile-checks:true:success mobile-unit:true:success mobile-integration:true:success mobile-native-tests:true:success drive-checks:true:success drive-macos-checks:true:success e2e:true:success"
-    contract_checks_docs="build-binaries:false:skipped contract-scripts:false:skipped contract-web:false:skipped contract-checks:false:skipped mobile-checks:false:skipped mobile-unit:false:skipped mobile-integration:false:skipped mobile-native-tests:false:skipped drive-checks:false:skipped drive-macos-checks:false:skipped e2e:false:skipped"
-    contract_checks_focused="build-binaries:true:success contract-scripts:false:skipped contract-web:true:success contract-checks:true:success mobile-checks:false:skipped mobile-unit:false:skipped mobile-integration:false:skipped mobile-native-tests:false:skipped drive-checks:false:skipped drive-macos-checks:false:skipped e2e:true:success"
-    contract_checks_fail="build-binaries:true:success contract-scripts:true:success contract-web:true:success contract-checks:true:success mobile-checks:true:success mobile-unit:true:success mobile-integration:true:success mobile-native-tests:true:success drive-checks:true:failure drive-macos-checks:true:success e2e:true:success"
+    local contract_checks_full contract_checks_core contract_checks_docs contract_checks_focused contract_checks_fail
+    contract_checks_full="build-binaries:true:success contract-scripts:true:success contract-web:true:success contract-checks:true:success mobile-checks:true:success mobile-unit:true:success mobile-integration:true:success mobile-native-ios:true:success mobile-native-android:true:success drive-checks:true:success drive-macos-checks:true:success e2e:true:success"
+    contract_checks_core="build-binaries:true:success contract-scripts:true:success contract-web:true:success contract-checks:true:success mobile-checks:true:success mobile-unit:true:success mobile-integration:true:success mobile-native-ios:false:skipped mobile-native-android:false:skipped drive-checks:false:skipped drive-macos-checks:false:skipped e2e:true:success"
+    contract_checks_docs="build-binaries:false:skipped contract-scripts:false:skipped contract-web:false:skipped contract-checks:false:skipped mobile-checks:false:skipped mobile-unit:false:skipped mobile-integration:false:skipped mobile-native-ios:false:skipped mobile-native-android:false:skipped drive-checks:false:skipped drive-macos-checks:false:skipped e2e:false:skipped"
+    contract_checks_focused="build-binaries:true:success contract-scripts:false:skipped contract-web:true:success contract-checks:true:success mobile-checks:false:skipped mobile-unit:false:skipped mobile-integration:false:skipped mobile-native-ios:false:skipped mobile-native-android:false:skipped drive-checks:false:skipped drive-macos-checks:false:skipped e2e:true:success"
+    contract_checks_fail="build-binaries:true:success contract-scripts:true:success contract-web:true:success contract-checks:true:success mobile-checks:true:failure mobile-unit:true:success mobile-integration:true:success mobile-native-ios:false:skipped mobile-native-android:false:skipped drive-checks:false:skipped drive-macos-checks:false:skipped e2e:true:success"
 
     # 1. Docs-only path (EXPECTED=0) -> PASS when all skipped, FAIL on any run/fail/cancel/api error.
     assert_eq "$(run_gate "$go_gate" 0 success true "$go_checks_docs" "$go_all_skipped")" "0" "all-go docs-only must pass"
@@ -1732,11 +1820,13 @@ EOF
     assert_eq "$(run_gate "$contract_gate" 0 cancelled true "$contract_checks_docs" "$contract_all_skipped")" "1" "all-contract must fail when plan cancelled"
     assert_eq "$(run_gate "$go_gate" "" success false "$go_checks_full" "$go_all_green")" "1" "all-go must fail on empty EXPECTED"
 
-    # 3. Full balanced suite (11 / 21) -> PASS only when exact count matches and zero bad jobs.
+    # 3. Full balanced suite (11 / 22) and planner-gated core suite (18) -> PASS only when exact count matches and zero bad jobs.
     assert_eq "$(run_gate "$go_gate" 11 success false "$go_checks_full" "$go_all_green")" "0" "all-go full must pass"
     assert_eq "$(run_gate "$go_gate" 11 success false "$go_checks_full" "$(printf '%s\n' "$go_all_green" | sed '$d')")" "1" "all-go full with 10/11 green must fail"
-    assert_eq "$(run_gate "$contract_gate" 21 success false "$contract_checks_full" "$contract_all_green")" "0" "all-contract full must pass"
-    assert_eq "$(run_gate "$contract_gate" 21 success false "$contract_checks_full" "$(printf '%s\n' "$contract_all_green" | sed '$d')")" "1" "all-contract full with 20/21 green must fail"
+    assert_eq "$(run_gate "$contract_gate" 22 success false "$contract_checks_full" "$contract_all_green")" "0" "all-contract full (22) must pass"
+    assert_eq "$(run_gate "$contract_gate" 22 success false "$contract_checks_full" "$(printf '%s\n' "$contract_all_green" | sed '$d')")" "1" "all-contract full with 21/22 green must fail"
+    assert_eq "$(run_gate "$contract_gate" 18 success false "$contract_checks_core" "$contract_core_green")" "0" "all-contract planner-gated core suite (18) must pass"
+    assert_eq "$(run_gate "$contract_gate" 18 success false "${contract_checks_core/drive-checks:false:skipped/drive-checks:true:skipped}" "$contract_core_green")" "1" "all-contract must fail when planned drive-checks unexpectedly skipped"
 
     # 4. Selective enforce mode -> PASS when exact planned jobs pass & unplanned skip;
     #    FAIL if a planned job skipped or an unplanned job ran/cancelled.
@@ -1746,7 +1836,7 @@ EOF
     assert_eq "$(run_gate "$go_gate" 6 success false "go-vet:true:success go-app:true:skipped go-drive:false:skipped go-rest:true:success" "$go_focused_gh")" "1" "all-go must fail if planned go-app was skipped"
     assert_eq "$(run_gate "$go_gate" 6 success false "go-vet:true:success go-app:true:success go-drive:false:success go-rest:true:success" "$go_focused_gh")" "1" "all-go must fail if unplanned go-drive ran"
 
-    contract_focused_gh=$(printf 'success build-binaries\nskipped contract-scripts\nsuccess contract-web\nsuccess contract-checks\nskipped mobile-checks\nskipped mobile-unit (1/0)\nskipped mobile-integration\nskipped mobile-native-tests\nskipped drive-checks\nskipped drive-macos-checks\nsuccess e2e (1/2)\nsuccess e2e (2/2)\n')
+    contract_focused_gh=$(printf 'success build-binaries\nskipped contract-scripts\nsuccess contract-web\nsuccess contract-checks\nskipped mobile-checks\nskipped mobile-unit (1/0)\nskipped mobile-integration\nskipped mobile-native-ios\nskipped mobile-native-android\nskipped drive-checks\nskipped drive-macos-checks\nsuccess e2e (1/2)\nsuccess e2e (2/2)\n')
     assert_eq "$(run_gate "$contract_gate" 5 success false "$contract_checks_focused" "$contract_focused_gh")" "0" "all-contract selective enforce (5 jobs) must pass"
     assert_eq "$(run_gate "$contract_gate" 5 success false "$contract_checks_focused" "$(printf '%s\ncancelled e2e (2/2)\n' "$(printf '%s\n' "$contract_focused_gh" | sed '$d')")")" "1" "all-contract must fail if planned e2e slice was cancelled"
 
@@ -1763,11 +1853,11 @@ EOF
 
     : >"$shadow_sum"
     shadow_status=0
-    shadow_out=$(run_gate_out "$contract_gate" 21 success false "$contract_checks_fail" "$(printf 'success build-binaries\nfailure drive-checks\n')" 0 true "drive-checks,drive-macos-checks" "$shadow_sum") || shadow_status=$?
+    shadow_out=$(run_gate_out "$contract_gate" 18 success false "$contract_checks_fail" "$(printf 'success build-binaries\nfailure mobile-checks\n')" 0 true "mobile-checks,mobile-unit" "$shadow_sum") || shadow_status=$?
     assert_eq "$shadow_status" "1" "all-contract shadow miss must still fail gate"
-    assert_contains "$shadow_out" "::warning::SHADOW MISS: 'drive-checks' failed in shadow run"
+    assert_contains "$shadow_out" "::warning::SHADOW MISS: 'mobile-checks' failed in shadow run"
     assert_contains "$(cat "$shadow_sum")" "### Shadow Mode Miss Detected (all-contract)"
-    assert_contains "$(cat "$shadow_sum")" "- \`drive-checks\`"
+    assert_contains "$(cat "$shadow_sum")" "- \`mobile-checks\`"
 
     # 6. Sub-job SHADOW MISS detection: when go-rest or e2e WOULD still run a
     #    subset in enforce mode, a failure in an UNSELECTED Go package or E2E
@@ -1778,8 +1868,8 @@ EOF
 {
   "shadow_mode_active": true,
   "shadow_scope": "focused",
-  "shadow_selected_summary": "focused (go=6/11, contract=5/21, e2e=2/10)",
-  "would_skip_jobs": ["go-drive", "drive-checks"],
+  "shadow_selected_summary": "focused (go=6/11, contract=5/22, e2e=2/10)",
+  "would_skip_jobs": ["go-drive", "mobile-checks"],
   "go_rest_planned": true,
   "go_rest_all": false,
   "go_rest_packages": ["github.com/tumbleweedlabs/outpost/internal/tasks"],
@@ -1818,7 +1908,7 @@ JSON
 
     : >"$shadow_sum"
     shadow_status=0
-    shadow_out=$(run_gate_out "$contract_gate" 21 success false "build-binaries:true:success contract-scripts:true:success contract-web:true:success contract-checks:true:success mobile-checks:true:success mobile-unit:true:success mobile-integration:true:success mobile-native-tests:true:success drive-checks:true:success drive-macos-checks:true:success e2e:true:failure" "$(printf 'success build-binaries\nfailure e2e (1/10)\n')" 0 true "drive-checks" "$shadow_sum" "$audit_dir") || shadow_status=$?
+    shadow_out=$(run_gate_out "$contract_gate" 18 success false "build-binaries:true:success contract-scripts:true:success contract-web:true:success contract-checks:true:success mobile-checks:true:success mobile-unit:true:success mobile-integration:true:success mobile-native-ios:false:skipped mobile-native-android:false:skipped drive-checks:false:skipped drive-macos-checks:false:skipped e2e:true:failure" "$(printf 'success build-binaries\nfailure e2e (1/10)\n')" 0 true "mobile-checks" "$shadow_sum" "$audit_dir") || shadow_status=$?
     assert_eq "$shadow_status" "1" "all-contract spec-level shadow miss must still fail gate"
     assert_contains "$shadow_out" "::warning::SHADOW MISS: e2e spec 'e2e/calendar.e2e.ts' failed in shadow run"
     assert_contains "$(cat "$shadow_sum")" "### Shadow Mode Miss Detected (all-contract)"
