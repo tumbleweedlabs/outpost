@@ -1101,14 +1101,18 @@ test_ci_build_binaries_artifact_and_prebuilt_targets() {
     assert_contains "$build_job" "actions/upload-artifact@v7"
     assert_contains "$build_job" "name: ci-binaries"
 
-    # e2e consumes ci-binaries with OUTPOST_PREBUILT and skips actions/setup-go.
+    # e2e runs inside the pinned Playwright container, consumes ci-binaries
+    # without make/apt/jq/setup-go/setup-node, and calls scripts/e2e-shard directly.
     assert_contains "$e2e_job" "needs: [plan, build-binaries]"
+    assert_contains "$e2e_job" "image: mcr.microsoft.com/playwright:v"
     assert_contains "$e2e_job" "actions/download-artifact@v8"
     assert_contains "$e2e_job" "name: ci-binaries"
-    assert_contains "$e2e_job" "OUTPOST_PREBUILT: 1"
+    assert_contains "$e2e_job" "scripts/e2e-shard"
     assert_contains "$e2e_job" "E2E_SPECS: \${{ needs.plan.outputs.e2e_specs }}"
     assert_contains "$e2e_job" "TOTAL_SHARDS: \${{ needs.plan.outputs.e2e_shards }}"
     assert_not_contains "$e2e_job" "actions/setup-go"
+    assert_not_contains "$e2e_job" "actions/setup-node"
+    assert_not_contains "$e2e_job" "ms-playwright"
 
     # contract-scripts starts right after plan with full history/tags for oasdiff and skips Node/npm.
     # It disables setup-go caching so finishing first never populates the shared Go cache with 3 modules.
@@ -1301,15 +1305,21 @@ EOF
     assert_not_contains "$dry_config" "go run ./cmd/outpost "
 
     # Split contract and mobile Makefile targets keep local aggregate targets intact.
-    local dry_scripts dry_web dry_artifacts dry_artifacts_prebuilt dry_mob_static dry_mob_unit dry_mob_unit_shard dry_mob_all
+    local dry_scripts dry_web dry_artifacts dry_artifacts_prebuilt dry_mob_static dry_mob_unit dry_mob_unit_shard dry_mob_all dry_preflight_setup
     dry_scripts=$(clean_make -f "$mf" -n ci-contract-scripts)
     assert_contains "$dry_scripts" "scripts/go-test-shard.test.sh"
     assert_contains "$dry_scripts" "scripts/e2e-shard.test.sh"
     assert_not_contains "$dry_scripts" "scripts/ci-docs-only.test.sh"
     assert_contains "$dry_scripts" "scripts/ci-plan.test.sh"
+    assert_contains "$dry_scripts" "scripts/check-node-version"
+    assert_contains "$dry_scripts" "scripts/check-node-version.test.sh"
     assert_contains "$dry_scripts" "scripts/test-mobile-compat.test.sh"
     assert_contains "$dry_scripts" "scripts/pre-pr.test.sh"
     assert_not_contains "$dry_scripts" "npm --prefix web test"
+
+    dry_preflight_setup=$(clean_make -f "$mf" -n preflight-setup)
+    assert_contains "$dry_preflight_setup" "npm --prefix web ci"
+    assert_contains "$dry_preflight_setup" "playwright install"
 
     # Go duration-weighted sharding, tighter 15m default timeout (overridable
     # for nightly), warm go-vet cache, and all-go EXPECTED/PATTERN sync.
@@ -1949,13 +1959,17 @@ PY
     assert_contains "$build_job" "actions/upload-artifact@v7"
     assert_contains "$build_job" "name: nightly-binaries"
 
-    # e2e consumes nightly-binaries and skips actions/setup-go and make build-binary.
+    # e2e runs inside the pinned Playwright container, consumes nightly-binaries,
+    # and skips actions/setup-go, actions/setup-node, ms-playwright cache, and make.
     assert_contains "$e2e_job" "needs: [setup, build-binaries]"
+    assert_contains "$e2e_job" "image: mcr.microsoft.com/playwright:v"
     assert_contains "$e2e_job" "actions/download-artifact@v8"
     assert_contains "$e2e_job" "name: nightly-binaries"
-    assert_contains "$e2e_job" "test -x \"\$bin\""
+    assert_contains "$e2e_job" "test -x \"./\${bin}\""
     assert_not_contains "$e2e_job" "actions/setup-go"
+    assert_not_contains "$e2e_job" "actions/setup-node"
     assert_not_contains "$e2e_job" "make build-binary"
+    assert_not_contains "$e2e_job" "ms-playwright"
 
     # mobile-checks consumes nightly-binaries and skips actions/setup-go and go build.
     assert_contains "$mobile_job" "needs: [build-binaries]"
@@ -2260,6 +2274,229 @@ EOF
     assert_not_contains "$out5" "infra/mobile-checks/"
 }
 
+test_playwright_container_e2e_contracts_and_scripts() {
+    local ci_wf="$root/.github/workflows/ci.yml"
+    local nightly_wf="$root/.github/workflows/nightly-flake.yml"
+    local pw_cfg="$root/web/playwright.config.ts"
+    [[ -f $ci_wf ]] || fail "missing $ci_wf"
+    [[ -f $nightly_wf ]] || fail "missing $nightly_wf"
+    [[ -f $pw_cfg ]] || fail "missing $pw_cfg"
+
+    local ci_e2e nightly_e2e
+    ci_e2e=$(extract_job_block "$ci_wf" "e2e")
+    nightly_e2e=$(extract_job_block "$nightly_wf" "e2e")
+    [[ -n $ci_e2e ]] || fail "missing e2e job in $ci_wf"
+    [[ -n $nightly_e2e ]] || fail "missing e2e job in $nightly_wf"
+
+    # Verify playwright.config.ts retains full parallelism, 1 CI retry, and forbidOnly.
+    local pw_cfg_body
+    pw_cfg_body=$(cat "$pw_cfg")
+    assert_contains "$pw_cfg_body" "fullyParallel: true"
+    assert_contains "$pw_cfg_body" "forbidOnly: Boolean(process.env.CI)"
+    assert_contains "$pw_cfg_body" "retries: process.env.CI ? 1 : 0"
+
+    # Verify container config, zero apt/make/jq/runner.temp leaks, retired
+    # Chromium cache, and Node/Playwright pin sync across both workflows.
+    python3 -I - "$root" "$ci_e2e" "$nightly_e2e" <<'PY' || fail "Playwright container E2E contract check failed"
+import json
+import os
+import re
+import sys
+
+root, ci_e2e, nightly_e2e = sys.argv[1], sys.argv[2], sys.argv[3]
+
+with open(os.path.join(root, "web/package.json"), encoding="utf-8") as fh:
+    web_pkg = json.load(fh)
+pw_version = web_pkg["devDependencies"]["@playwright/test"]
+
+with open(os.path.join(root, ".node-version"), encoding="utf-8") as fh:
+    node_major = fh.read().strip().lstrip("v").split(".")[0]
+
+expected_image = f"mcr.microsoft.com/playwright:v{pw_version}-noble"
+
+
+def strip_comments(text: str) -> str:
+    return "\n".join(
+        line for line in text.splitlines() if not line.lstrip().startswith("#")
+    )
+
+
+for label, block in (("ci.yml", ci_e2e), ("nightly-flake.yml", nightly_e2e)):
+    code = strip_comments(block)
+    assert f"image: {expected_image}" in code, f"{label}: missing container image {expected_image}"
+    assert re.search(r"options:.*--shm-size=", code), f"{label}: missing --shm-size in container.options"
+    assert re.search(r"^\s*defaults:\s*$", code, re.MULTILINE), f"{label}: missing defaults.run.shell: bash"
+    assert re.search(r"^\s*shell:\s*bash\s*$", code, re.MULTILINE), f"{label}: missing shell: bash"
+    assert f"PLAYWRIGHT_CONTAINER_NODE_MAJOR: '{node_major}'" in code or f'PLAYWRIGHT_CONTAINER_NODE_MAJOR: "{node_major}"' in code or f"PLAYWRIGHT_CONTAINER_NODE_MAJOR: {node_major}" in code, (
+        f"{label}: missing PLAYWRIGHT_CONTAINER_NODE_MAJOR={node_major}"
+    )
+    assert 'git config --global --add safe.directory "$GITHUB_WORKSPACE"' in code, (
+        f"{label}: missing git safe.directory configuration"
+    )
+    assert "PLAYWRIGHT_WORKERS: 2" in code, f"{label}: must keep PLAYWRIGHT_WORKERS: 2"
+    assert "npm --prefix web ci" in code, f"{label}: must run npm --prefix web ci directly"
+    assert "scripts/e2e-shard" in code, f"{label}: must invoke scripts/e2e-shard directly"
+    assert "${{ runner.temp }}" not in code, f"{label}: must not use host expression runner.temp inside container job"
+
+    for forbidden_name, pat in (
+        ("apt/apt-get", r"\bapt(-get)?\b"),
+        ("make", r"\bmake\b"),
+        ("jq", r"\bjq\b"),
+        ("actions/setup-node", r"actions/setup-node@"),
+        ("actions/setup-go", r"actions/setup-go@"),
+        ("ms-playwright cache", r"ms-playwright"),
+        ("playwright- cache key", r"key:\s*playwright-"),
+        ("playwright install", r"playwright\s+install"),
+        ("preflight-setup", r"preflight-setup"),
+    ):
+        assert not re.search(pat, code), f"{label}: forbidden {forbidden_name!r} found inside containerized e2e job"
+PY
+
+    # Execute the real extracted container environment + Node-major verification
+    # step and Run Playwright E2E shard step for both ci.yml and nightly-flake.yml.
+    local wf_label wf_block block_file env_script test_script
+    for wf_label in ci nightly; do
+        if [[ $wf_label == ci ]]; then
+            wf_block=$ci_e2e
+        else
+            wf_block=$nightly_e2e
+        fi
+        block_file="$scratch/pw-${wf_label}-e2e-job.yml"
+        env_script="$scratch/pw-${wf_label}-env.sh"
+        test_script="$scratch/pw-${wf_label}-run.sh"
+        printf '%s\n' "$wf_block" >"$block_file"
+
+        extract_step_run_script "$block_file" "Configure container environment and verify Node version" >"$env_script"
+        extract_step_run_script "$block_file" "Run Playwright E2E shard" >"$test_script"
+        [[ -s $env_script ]] || fail "$wf_label: failed to extract container env step"
+        [[ -s $test_script ]] || fail "$wf_label: failed to extract Run Playwright E2E shard step"
+
+        # 1. Runtime Node-major assertion passes on Node 26 and fails on Node 24,
+        #    while recording runner_temp and git safe.directory.
+        local ws="$scratch/pw-${wf_label}-ws"
+        local fake_bin="$scratch/pw-${wf_label}-bin"
+        local fake_home="$scratch/pw-${wf_label}-home"
+        local gh_out="$scratch/pw-${wf_label}-env.out"
+        mkdir -p "$ws/scripts" "$fake_bin" "$fake_home"
+        printf '26\n' >"$ws/.node-version"
+        cat >"$fake_bin/node" <<'EOF'
+#!/usr/bin/env bash
+if [[ ${1:-} == "-v" ]]; then
+    printf 'v%s.1.0\n' "${FAKE_NODE_MAJOR}"
+elif [[ ${1:-} == "-p" ]]; then
+    printf '%s\n' "${FAKE_NODE_MAJOR}"
+else
+    exit 1
+fi
+EOF
+        chmod +x "$fake_bin/node"
+
+        : >"$gh_out"
+        (
+            cd "$ws"
+            HOME="$fake_home" \
+                PATH="$fake_bin:$PATH" \
+                FAKE_NODE_MAJOR=26 \
+                PLAYWRIGHT_CONTAINER_NODE_MAJOR=26 \
+                GITHUB_WORKSPACE="$ws" \
+                RUNNER_TEMP="$scratch/pw-${wf_label}-temp" \
+                GITHUB_OUTPUT="$gh_out" \
+                bash -euo pipefail "$env_script" >/dev/null
+        )
+        assert_contains "$(cat "$gh_out")" "runner_temp=$scratch/pw-${wf_label}-temp"
+        assert_contains "$(HOME="$fake_home" git config --global --get-all safe.directory)" "$ws"
+
+        local node_mismatch_status=0
+        (
+            cd "$ws"
+            HOME="$fake_home" \
+                PATH="$fake_bin:$PATH" \
+                FAKE_NODE_MAJOR=24 \
+                PLAYWRIGHT_CONTAINER_NODE_MAJOR=26 \
+                GITHUB_WORKSPACE="$ws" \
+                RUNNER_TEMP="$scratch/pw-${wf_label}-temp" \
+                GITHUB_OUTPUT="$gh_out" \
+                bash -euo pipefail "$env_script" >/dev/null 2>&1
+        ) || node_mismatch_status=$?
+        ((node_mismatch_status != 0)) || fail "$wf_label: runtime Node check must fail when container Node major mismatches"
+
+        # 2. Run Playwright E2E shard step fails fast if any prebuilt binary is missing,
+        #    and forwards weights + planned specs cleanly when binaries are present.
+        local shard_log="$scratch/pw-${wf_label}-shard.log"
+        cat >"$ws/scripts/e2e-shard" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+printf 'ARGS:%s\n' "$*" >>"$SHARD_LOG"
+printf 'JSON:%s\n' "${PLAYWRIGHT_JSON_OUTPUT_FILE:-}" >>"$SHARD_LOG"
+EOF
+        chmod +x "$ws/scripts/e2e-shard"
+
+        # Missing binaries -> must fail fast without calling scripts/e2e-shard.
+        : >"$shard_log"
+        local missing_status=0
+        (
+            cd "$ws"
+            SHARD_LOG="$shard_log" \
+                RUNNER_TEMP="$scratch/pw-${wf_label}-temp" \
+                GITHUB_OUTPUT="$scratch/pw-${wf_label}-run.out" \
+                SLICE=2 \
+                TOTAL_SHARDS=10 \
+                E2E_SPECS="" \
+                E2E_REPEAT=3 \
+                bash -euo pipefail "$test_script" >/dev/null 2>&1
+        ) || missing_status=$?
+        ((missing_status != 0)) || fail "$wf_label: Run Playwright E2E shard must fail fast when prebuilt binaries are missing"
+        [[ ! -s $shard_log ]] || fail "$wf_label: e2e-shard must not run when prebuilt binaries are missing"
+
+        # Create all 5 prebuilt executable binaries and verify arguments + JSON path.
+        local bin
+        for bin in outpost outpost-fakemail outpost-push-relay outpost-fakepush outpost-fakes3; do
+            printf '#!/usr/bin/env bash\nexit 0\n' >"$ws/$bin"
+            chmod +x "$ws/$bin"
+        done
+
+        : >"$shard_log"
+        : >"$scratch/pw-${wf_label}-run.out"
+        (
+            cd "$ws"
+            SHARD_LOG="$shard_log" \
+                RUNNER_TEMP="$scratch/pw-${wf_label}-temp" \
+                GITHUB_OUTPUT="$scratch/pw-${wf_label}-run.out" \
+                SLICE=2 \
+                TOTAL_SHARDS=10 \
+                E2E_SPECS="" \
+                E2E_REPEAT=3 \
+                bash -euo pipefail "$test_script" >/dev/null
+        )
+        local shard_out
+        shard_out=$(cat "$shard_log")
+        assert_contains "$shard_out" "--weights scripts/ci-weights/e2e.tsv"
+        assert_contains "$shard_out" "2/10"
+        assert_contains "$shard_out" "JSON:$scratch/pw-${wf_label}-temp/"
+        assert_contains "$(cat "$scratch/pw-${wf_label}-run.out")" "exit_code=0"
+
+        if [[ $wf_label == ci ]]; then
+            assert_not_contains "$shard_out" "--only-specs"
+            # With E2E_SPECS set (enforce mode), must forward --only-specs.
+            : >"$shard_log"
+            (
+                cd "$ws"
+                SHARD_LOG="$shard_log" \
+                    RUNNER_TEMP="$scratch/pw-${wf_label}-temp" \
+                    GITHUB_OUTPUT="$scratch/pw-${wf_label}-run.out" \
+                    SLICE=1 \
+                    TOTAL_SHARDS=2 \
+                    E2E_SPECS="e2e/notes.e2e.ts,e2e/settings.e2e.ts" \
+                    bash -euo pipefail "$test_script" >/dev/null
+            )
+            shard_out=$(cat "$shard_log")
+            assert_contains "$shard_out" "--weights scripts/ci-weights/e2e.tsv --only-specs e2e/notes.e2e.ts,e2e/settings.e2e.ts 1/2"
+        else
+            assert_contains "$shard_out" "--repeat-each=3 --retries=0 --reporter=line,json"
+        fi
+    done
+}
+
 lint
 run test_app_edge_noop_before_v104_and_ignores_prereleases
 run test_app_edge_selects_oldest_supported_semver_within_12m_window
@@ -2279,6 +2516,7 @@ run test_maestro_and_ci_workflows_wire_e2e_flakes_and_fakes3
 run test_ci_build_binaries_artifact_and_prebuilt_targets
 run test_ci_plan_shadow_selection_and_gates
 run test_nightly_flake_build_once_and_single_source_shards
+run test_playwright_container_e2e_contracts_and_scripts
 
 if ((failures > 0)); then
     printf '%d test-mobile-compat test(s) failed\n' "$failures" >&2
