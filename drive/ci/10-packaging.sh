@@ -12,27 +12,70 @@ set -euo pipefail
 repo_root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)
 cd -- "$repo_root"
 
+sysroot="${OUTPOST_DRIVE_SYSROOT:-}"
+
 has_kf6_kio() {
-    compgen -G "/usr/lib*/cmake/KF6KIO/KF6KIOConfig.cmake" >/dev/null 2>&1 \
-        || compgen -G "/usr/lib/*-linux-gnu/cmake/KF6KIO/KF6KIOConfig.cmake" >/dev/null 2>&1
+    compgen -G "${sysroot}/usr/lib*/cmake/KF6KIO/KF6KIOConfig.cmake" >/dev/null 2>&1 \
+        || compgen -G "${sysroot}/usr/lib/*-linux-gnu/cmake/KF6KIO/KF6KIOConfig.cmake" >/dev/null 2>&1
 }
 
-has_packaging_tools() {
-    has_kf6_kio \
-        && command -v nfpm >/dev/null 2>&1 \
-        && command -v dpkg-deb >/dev/null 2>&1 \
-        && command -v rpm >/dev/null 2>&1 \
-        && command -v mksquashfs >/dev/null 2>&1 \
-        && command -v desktop-file-validate >/dev/null 2>&1 \
-        && command -v shellcheck >/dev/null 2>&1
+expected_appimage_runtime() {
+    if [[ -n ${APPIMAGE_RUNTIME:-} ]]; then
+        printf '%s\n' "$APPIMAGE_RUNTIME"
+        return 0
+    fi
+    local arch
+    case "$(uname -m)" in
+        amd64 | x86_64) arch="x86_64" ;;
+        arm64 | aarch64) arch="aarch64" ;;
+        *) arch="$(uname -m)" ;;
+    esac
+    printf '%s/usr/local/share/outpost-drive-ci/runtime-%s\n' "$sysroot" "$arch"
 }
 
-if [[ ${OUTPOST_DRIVE_IN_CONTAINER:-0} != "1" ]] && ! has_packaging_tools; then
+missing_packaging_tools() {
+    local missing=()
+    has_kf6_kio || missing+=("KF6KIO")
+    local cmd
+    for cmd in nfpm dpkg-deb rpm mksquashfs desktop-file-validate shellcheck; do
+        command -v "$cmd" >/dev/null 2>&1 || missing+=("$cmd")
+    done
+    local runtime_path
+    runtime_path=$(expected_appimage_runtime)
+    if [[ ! -f $runtime_path ]]; then
+        missing+=("appimage-runtime(${runtime_path})")
+    fi
+    if ((${#missing[@]} > 0)); then
+        printf '%s\n' "${missing[*]}"
+        return 1
+    fi
+    return 0
+}
+
+in_container=0
+if [[ ${OUTPOST_DRIVE_IN_CONTAINER:-0} == "1" || ${OUTPOST_LINUX_TEST_ENV:-0} == "1" ]]; then
+    in_container=1
+fi
+
+no_docker_fallback=0
+if [[ ${OUTPOST_DRIVE_NO_DOCKER_FALLBACK:-0} == "1" || ${OUTPOST_DRIVE_NO_DOCKER_FALLBACK:-} == "true" ]]; then
+    no_docker_fallback=1
+fi
+
+if ! missing_tools=$(missing_packaging_tools); then
+    if ((in_container)); then
+        echo "10-packaging: required packaging tools missing inside Linux test container (${missing_tools})" >&2
+        exit 1
+    fi
+    if ((no_docker_fallback)); then
+        echo "10-packaging: required packaging tools missing on native host (${missing_tools}) and Docker fallback is disabled (OUTPOST_DRIVE_NO_DOCKER_FALLBACK=${OUTPOST_DRIVE_NO_DOCKER_FALLBACK})" >&2
+        exit 1
+    fi
     if command -v docker >/dev/null 2>&1; then
-        echo "==> Packaging toolchain incomplete on host; delegating to drive/ci/linux-test-env.sh"
+        echo "==> Packaging toolchain incomplete on host (${missing_tools}); delegating to drive/ci/linux-test-env.sh"
         exec "$repo_root/drive/ci/linux-test-env.sh" --no-fuse -- drive/ci/10-packaging.sh
     fi
-    echo "10-packaging: missing required packaging tools and docker is unavailable" >&2
+    echo "10-packaging: missing required packaging tools (${missing_tools}) and docker is unavailable" >&2
     exit 1
 fi
 
@@ -142,7 +185,43 @@ if [[ ! -x $tray_bin ]]; then
     exit 1
 fi
 
-echo "==> Verifying compiled binary ELF NEEDED hygiene (zero Qt/GTK/WebKit in outpost-drive)"
+echo "==> Verifying compiled binary ELF NEEDED hygiene and Debian trixie glibc ceiling"
+# Enforce Debian trixie's glibc ceiling (2.41) during native PR packaging so
+# Ubuntu host runner libraries (e.g., Ubuntu 26.04) cannot silently raise the
+# minimum glibc floor. Remediation if exceeded: verify in Debian trixie via
+# `drive/ci/linux-test-env.sh --no-fuse -- drive/ci/10-packaging.sh`, then avoid
+# the newer symbol or run packaging inside the Debian trixie container.
+max_glibc="${OUTPOST_DRIVE_MAX_GLIBC:-2.41}"
+if ! command -v readelf >/dev/null 2>&1; then
+    echo "10-packaging: readelf (binutils) is required to enforce glibc ceiling ${max_glibc}" >&2
+    exit 1
+fi
+for check_bin in "$core_bin" "$tray_bin"; do
+    bin_max_glibc=$(
+        readelf -V "$check_bin" 2>/dev/null \
+            | grep -oE 'GLIBC_[0-9]+\.[0-9]+(\.[0-9]+)?' \
+            | sed 's/^GLIBC_//' \
+            | sort -Vu \
+            | tail -n 1 || true
+    )
+    if [[ -n $bin_max_glibc ]]; then
+        echo "==> $(basename "$check_bin") max GLIBC symbol version: ${bin_max_glibc} (ceiling: ${max_glibc})"
+        highest=$(printf '%s\n%s\n' "$max_glibc" "$bin_max_glibc" | sort -V | tail -n 1)
+        if [[ $highest != "$max_glibc" ]]; then
+            cat >&2 <<EOF
+10-packaging: $(basename "$check_bin") requires GLIBC_${bin_max_glibc}, exceeding maximum allowed glibc ceiling ${max_glibc} (Debian trixie floor).
+Remediation:
+  1. Reproduce/verify inside the Debian trixie container:
+     drive/ci/linux-test-env.sh --no-fuse -- drive/ci/10-packaging.sh
+  2. If newer Ubuntu host runner libraries (e.g., Ubuntu 26.04) raise the linked glibc version above 2.41,
+     avoid the newer symbol or run packaging verification inside the Debian trixie container (drive/ci/Dockerfile).
+  3. For temporary local debugging only on a newer Linux distro, override OUTPOST_DRIVE_MAX_GLIBC=<X.Y> (do not raise CI's 2.41 ceiling).
+EOF
+            exit 1
+        fi
+    fi
+done
+
 core_needed=$(readelf -d "$core_bin" | awk '/\(NEEDED\)/ { print $NF }')
 if grep -qiE '(libqt|libkf6|libgtk|libwebkit|libgdk|libsoup)' <<<"$core_needed"; then
     echo "10-packaging: outpost-drive binary must have zero Qt/GTK/WebKit NEEDED deps:" >&2
@@ -440,15 +519,40 @@ core_needed_sonames = set(
     re.findall(r"\(NEEDED\)\s+Shared library:\s+\[([^\]]+)\]", run(["readelf", "-d", str(extracted_core_bin)]))
 )
 assert core_needed_sonames, "Expected at least one NEEDED SONAME on outpost-drive"
+def dpkg_owners(raw_path: str) -> set[str]:
+    # Handle Debian trixie vs Ubuntu usr-merge differences (/usr/lib/... <-> /lib/...)
+    resolved = str(pathlib.Path(raw_path).resolve())
+    candidates = [resolved]
+    if resolved.startswith("/usr/lib/"):
+        candidates.append(resolved[4:])
+    elif resolved.startswith("/lib/"):
+        candidates.append("/usr" + resolved)
+    if raw_path not in candidates:
+        candidates.append(raw_path)
+    last_err = ""
+    for cand in candidates:
+        res = subprocess.run(["dpkg", "-S", cand], capture_output=True, text=True)
+        if res.returncode == 0 and res.stdout.strip():
+            owners: set[str] = set()
+            for row in res.stdout.strip().splitlines():
+                if ": " in row:
+                    lhs = row.split(": ", 1)[0]
+                    if " " not in lhs:
+                        owners.add(lhs.split(":", 1)[0])
+            if owners:
+                return owners
+        last_err = res.stderr.strip() or res.stdout.strip()
+    raise AssertionError(f"dpkg -S failed for {raw_path} (tried {candidates}): {last_err}")
+
+
 for line in core_ldd.splitlines():
     m = re.match(r"\s*(\S+)\s+=>\s+(/\S+)", line)
     if not m or m.group(1) not in core_needed_sonames:
         continue
     lib_path = pathlib.Path(m.group(2)).resolve()
-    owner_raw = run(["dpkg", "-S", str(lib_path)]).strip()
-    owner_pkg = owner_raw.split(":", 1)[0]
-    assert owner_pkg in declared_deb_pkgs, (
-        f"deb:outpost-drive directly links {m.group(1)} -> {lib_path} (package {owner_pkg}) not declared in Depends: {core_deb_deps}"
+    owner_pkgs = dpkg_owners(m.group(2))
+    assert owner_pkgs & declared_deb_pkgs, (
+        f"deb:outpost-drive directly links {m.group(1)} -> {lib_path} (packages {sorted(owner_pkgs)}) not declared in Depends: {core_deb_deps}"
     )
 assert core_deb_files.get("/usr/bin/outpost-drive", "").startswith("-rwxr-xr-x")
 assert "/usr/lib/systemd/user/outpost-drive.service" in core_deb_files
@@ -747,7 +851,7 @@ fi
     --tray-bin "$tray_bin" \
     --output-dir "$appimage_out" \
     --version "$version" \
-    --max-glibc 2.99 \
+    --max-glibc "$max_glibc" \
     --keep-appdir
 
 appdir="$appimage_out/OutpostDrive.AppDir"
