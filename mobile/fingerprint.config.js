@@ -128,7 +128,10 @@ function buildExtraSources(projectRoot = __dirname, env = process.env) {
   }
 
   // Native directories outside Expo autolinking (e.g., iOS Share Extension
-  // pure-Swift target and alternate iOS AppIcon asset sets).
+  // pure-Swift target and alternate iOS AppIcon asset sets). Because
+  // fingerprint.config.js is platform-agnostic, these extraSources are hashed
+  // for both platforms (intentional safe over-invalidation on rare iOS
+  // extension/icon edits rather than risking a missed native build).
   const optionalNativeDirs = [
     { filePath: 'modules/outpost-share/ios', reason: 'outpostSharedSwiftSources' },
     { filePath: 'assets/app-icons', reason: 'outpostAppIcons' },

@@ -133,7 +133,7 @@ export function validatePrebuiltIosDir(
 
 export function validateEmbeddedAppConfig(
   rawOrParsed: unknown,
-  options?: {
+  options: {
     readonly identity: ResolvedOutpostIdentity;
     readonly platform?: 'all' | 'ios' | 'android';
     readonly hostAppId?: string;
@@ -179,6 +179,17 @@ export function validateAndroidAabEmbeddedConfigEntries(options: {
   readonly expectedRuntimeVersion?: string;
 }): string[];
 
+export function validateAndroidAabArchive(options: {
+  readonly aabPath: string;
+  readonly identity: ResolvedOutpostIdentity;
+  readonly hostAppId?: string;
+  readonly dogfoodOtaEnabled?: boolean;
+  readonly allowTestOtaConfig?: boolean;
+  readonly expectedUpdatesUrl?: string;
+  readonly expectedGitSha?: string;
+  readonly expectedRuntimeVersion?: string;
+}): string[];
+
 export function checkPrebuiltManifests(
   options?: NativeOtaValidationOptions & {
     readonly mobileRoot?: string;
@@ -190,6 +201,7 @@ export function checkPrebuiltManifests(
     readonly fingerprintFilePath?: string;
     readonly embeddedConfigPath?: string;
     readonly iosAppBundlePath?: string;
+    readonly aabPath?: string;
     readonly hostAppId?: string;
     readonly hostIdentityVariant?: string;
     readonly platform?: 'all' | 'ios' | 'android';

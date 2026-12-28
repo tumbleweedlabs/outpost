@@ -155,10 +155,14 @@ describe('mobile/scripts/compute-fingerprint.mjs & shared fingerprint.config.js'
     expect(() => loadNativeCompatMarker(badDir)).toThrow(/nativeCompatVersion/i);
   });
 
-  it('matches expo-updates native build resolveRuntimeVersionAsync identically on iOS and Android', async () => {
+  it('matches expo-updates native build resolveRuntimeVersionAsync and createUpdatesResources.js identically on iOS and Android', async () => {
     const resolverPath = path.join(
       MOBILE_ROOT,
       'node_modules/expo-updates/utils/build/resolveRuntimeVersionAsync.js',
+    );
+    const createUpdatesResourcesPath = path.join(
+      MOBILE_ROOT,
+      'node_modules/expo-updates/utils/build/createUpdatesResources.js',
     );
     const childEnv = {
       ...process.env,
@@ -190,6 +194,26 @@ describe('mobile/scripts/compute-fingerprint.mjs & shared fingerprint.config.js'
       expect(expoProc.status).toBe(0);
       expect(ciResult.hash).toMatch(/^[0-9a-f]{40}$/);
       expect(expoProc.stdout.trim()).toBe(ciResult.hash);
+
+      // Exercise the exact entry point invoked by Xcode (create-updates-resources-ios.sh)
+      // and Gradle (ExpoUpdatesPlugin.kt) in `only-fingerprint` mode.
+      const outDir = makeTempDir(`outpost-updates-res-${platform}-`);
+      const buildResProc = spawnSync(
+        process.execPath,
+        [
+          createUpdatesResourcesPath,
+          platform,
+          fs.realpathSync(MOBILE_ROOT),
+          outDir,
+          'only-fingerprint',
+          'index.js',
+          'production',
+        ],
+        { encoding: 'utf8', env: childEnv },
+      );
+      expect(buildResProc.status).toBe(0);
+      const writtenFp = fs.readFileSync(path.join(outDir, 'fingerprint'), 'utf8').trim();
+      expect(writtenFp).toBe(ciResult.hash);
     }
   });
 
@@ -396,6 +420,104 @@ describe('mobile/scripts/compute-fingerprint.mjs & shared fingerprint.config.js'
     fs.writeFileSync(manifestPath, origManifest);
   });
 
+  it('defaults to the dogfood profile, rejects conflicting or broken config env loudly, and supports --profile ambient', async () => {
+    // 1. Default dogfood profile succeeds without caller passing APP_VARIANT/OUTPOST_MOBILE_DOGFOOD_OTA/OUTPOST_MOBILE_GIT_SHA
+    const minimalDogfoodEnv: NodeJS.ProcessEnv = {
+      ...process.env,
+      OUTPOST_MOBILE_ALLOW_TEST_OTA_CONFIG: '1',
+      OUTPOST_MOBILE_OTA_CERT_PATH: './certs/test-certificate.pem',
+    };
+    delete minimalDogfoodEnv.APP_VARIANT;
+    delete minimalDogfoodEnv.OUTPOST_MOBILE_DOGFOOD_OTA;
+    delete minimalDogfoodEnv.OUTPOST_MOBILE_GIT_SHA;
+    delete minimalDogfoodEnv.OUTPOST_MOBILE_BUILD_CHANNEL;
+
+    const dogfoodJson = spawnSync(process.execPath, [SCRIPT_PATH, '--platform', 'ios', '--json'], {
+      encoding: 'utf8',
+      env: minimalDogfoodEnv,
+    });
+    expect(dogfoodJson.status).toBe(0);
+    const parsedDogfood = JSON.parse(dogfoodJson.stdout) as {
+      profile: string;
+      appVariant: string;
+      dogfoodOtaEnabled: boolean;
+      nativeCompatVersion: number;
+      platforms: { ios: { hash: string } };
+    };
+    expect(parsedDogfood.profile).toBe('dogfood');
+    expect(parsedDogfood.appVariant).toBe('production');
+    expect(parsedDogfood.dogfoodOtaEnabled).toBe(true);
+    expect(parsedDogfood.platforms.ios.hash).toMatch(/^[0-9a-f]{40}$/);
+
+    // Matches explicit full dogfood env
+    const explicitResult = await computePlatformFingerprint({
+      mobileRoot: MOBILE_ROOT,
+      platform: 'ios',
+      profile: 'dogfood',
+      env: DOGFOOD_TEST_ENV,
+    });
+    expect(parsedDogfood.platforms.ios.hash).toBe(explicitResult.hash);
+
+    // 2. Conflicting ambient env under default dogfood profile fails non-zero
+    const conflictProc = spawnSync(process.execPath, [SCRIPT_PATH, '--platform', 'ios'], {
+      encoding: 'utf8',
+      env: { ...minimalDogfoodEnv, APP_VARIANT: 'development' },
+    });
+    expect(conflictProc.status).toBe(1);
+    expect(conflictProc.stderr).toMatch(/conflicts with APP_VARIANT/i);
+
+    // 3. Broken app.config.ts evaluation (e.g., dogfood OTA without cert or ambient dogfood without gitSha)
+    // must fail loudly with non-zero exit instead of printing a bogus hash!
+    const missingCertEnv: NodeJS.ProcessEnv = { ...minimalDogfoodEnv };
+    delete missingCertEnv.OUTPOST_MOBILE_ALLOW_TEST_OTA_CONFIG;
+    delete missingCertEnv.OUTPOST_MOBILE_OTA_CERT_PATH;
+    const missingCertProc = spawnSync(process.execPath, [SCRIPT_PATH, '--platform', 'ios'], {
+      encoding: 'utf8',
+      env: missingCertEnv,
+    });
+    expect(missingCertProc.status).toBe(1);
+    expect(missingCertProc.stderr).toMatch(/certificate/i);
+
+    const brokenAmbientEnv: NodeJS.ProcessEnv = {
+      ...minimalDogfoodEnv,
+      APP_VARIANT: 'production',
+      OUTPOST_MOBILE_DOGFOOD_OTA: '1',
+    };
+    delete brokenAmbientEnv.OUTPOST_MOBILE_GIT_SHA;
+    const brokenAmbientProc = spawnSync(
+      process.execPath,
+      [SCRIPT_PATH, '--platform', 'ios', '--profile', 'ambient'],
+      { encoding: 'utf8', env: brokenAmbientEnv },
+    );
+    expect(brokenAmbientProc.status).toBe(1);
+    expect(brokenAmbientProc.stderr).toMatch(/OUTPOST_MOBILE_GIT_SHA/i);
+
+    // 4. --profile ambient with clean release env hashes production with OTA off
+    const ambientReleaseEnv: NodeJS.ProcessEnv = {
+      ...process.env,
+      APP_VARIANT: 'production',
+      OUTPOST_MOBILE_DOGFOOD_OTA: '0',
+    };
+    delete ambientReleaseEnv.OUTPOST_MOBILE_GIT_SHA;
+    delete ambientReleaseEnv.OUTPOST_MOBILE_BUILD_CHANNEL;
+    const ambientJson = spawnSync(
+      process.execPath,
+      [SCRIPT_PATH, '--platform', 'ios', '--profile', 'ambient', '--json'],
+      { encoding: 'utf8', env: ambientReleaseEnv },
+    );
+    expect(ambientJson.status).toBe(0);
+    const parsedAmbient = JSON.parse(ambientJson.stdout) as {
+      profile: string;
+      appVariant: string;
+      dogfoodOtaEnabled: boolean;
+      platforms: { ios: { hash: string } };
+    };
+    expect(parsedAmbient.profile).toBe('ambient');
+    expect(parsedAmbient.appVariant).toBe('production');
+    expect(parsedAmbient.dogfoodOtaEnabled).toBe(false);
+    expect(parsedAmbient.platforms.ios.hash).not.toBe(parsedDogfood.platforms.ios.hash);
+  });
+
   it('supports CLI output in raw and JSON modes and rejects invalid arguments', () => {
     const cliEnv = {
       ...process.env,
@@ -416,9 +538,15 @@ describe('mobile/scripts/compute-fingerprint.mjs & shared fingerprint.config.js'
     });
     expect(allJson.status).toBe(0);
     const parsed = JSON.parse(allJson.stdout) as {
+      profile: string;
+      appVariant: string;
+      dogfoodOtaEnabled: boolean;
       nativeCompatVersion: number;
       platforms: { ios: { hash: string }; android: { hash: string } };
     };
+    expect(parsed.profile).toBe('dogfood');
+    expect(parsed.appVariant).toBe('production');
+    expect(parsed.dogfoodOtaEnabled).toBe(true);
     expect(parsed.nativeCompatVersion).toBeGreaterThanOrEqual(1);
     expect(parsed.platforms.ios.hash).toBe(iosHash);
     expect(parsed.platforms.android.hash).toMatch(/^[0-9a-f]{40}$/);
@@ -429,5 +557,12 @@ describe('mobile/scripts/compute-fingerprint.mjs & shared fingerprint.config.js'
     });
     expect(badArg.status).toBe(2);
     expect(badArg.stderr).toMatch(/platform/i);
+
+    const badProfile = spawnSync(process.execPath, [SCRIPT_PATH, '--profile', 'bogus'], {
+      encoding: 'utf8',
+      env: cliEnv,
+    });
+    expect(badProfile.status).toBe(2);
+    expect(badProfile.stderr).toMatch(/profile/i);
   });
 });
