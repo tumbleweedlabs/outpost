@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 // PublishMetadata is the outer metadata JSON part sent alongside the raw signed
@@ -108,14 +109,30 @@ func ValidUUID(s string) bool {
 	return true
 }
 
-// ValidGitSHA reports whether s is a 7..64 character hexadecimal commit SHA.
+// ValidGitSHA reports whether s is a full 40-character (SHA-1) or 64-character
+// (SHA-256) lowercase hexadecimal Git commit SHA.
 func ValidGitSHA(s string) bool {
-	if len(s) < 7 || len(s) > 64 {
+	if len(s) != 40 && len(s) != 64 {
 		return false
 	}
 	for i := 0; i < len(s); i++ {
 		c := s[i]
-		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')) {
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
+			return false
+		}
+	}
+	return true
+}
+
+// ValidIdempotencyKey reports whether s is a safe 1..128 character key made of
+// ASCII letters, digits, '.', '_', ':', or '-'.
+func ValidIdempotencyKey(s string) bool {
+	if len(s) == 0 || len(s) > 128 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '.' || c == '_' || c == ':' || c == '-') {
 			return false
 		}
 	}
@@ -133,7 +150,7 @@ func validatePublishMetadata(meta PublishMetadata) error {
 		return fmt.Errorf("updates: metadata.updateId must be a valid UUID")
 	}
 	if !ValidGitSHA(meta.GitSHA) {
-		return fmt.Errorf("updates: metadata.gitSha must be a 7-64 char hex commit SHA")
+		return fmt.Errorf("updates: metadata.gitSha must be a 40- or 64-char lowercase hex commit SHA")
 	}
 	if meta.PublishSequence <= 0 {
 		return fmt.Errorf("updates: metadata.publishSequence must be > 0")
@@ -144,7 +161,10 @@ func validatePublishMetadata(meta PublishMetadata) error {
 	return nil
 }
 
-func validateManifestAndExtractAssets(rawManifest []byte, meta PublishMetadata) (map[string]requiredAsset, error) {
+func validateManifestAndExtractAssets(rawManifest []byte, meta PublishMetadata, allowInsecureHTTP bool) (map[string]requiredAsset, error) {
+	if !utf8.Valid(rawManifest) {
+		return nil, fmt.Errorf("updates: manifest bytes must be valid UTF-8")
+	}
 	var m Manifest
 	if err := json.Unmarshal(rawManifest, &m); err != nil {
 		return nil, fmt.Errorf("updates: invalid manifest JSON: %w", err)
@@ -188,7 +208,7 @@ func validateManifestAndExtractAssets(rawManifest []byte, meta PublishMetadata) 
 
 	required := make(map[string]requiredAsset, 1+len(m.Assets))
 	addAsset := func(label string, a ManifestAsset) error {
-		req, err := validateManifestAsset(label, a)
+		req, err := validateManifestAsset(label, a, allowInsecureHTTP)
 		if err != nil {
 			return err
 		}
@@ -213,7 +233,7 @@ func validateManifestAndExtractAssets(rawManifest []byte, meta PublishMetadata) 
 	return required, nil
 }
 
-func validateManifestAsset(label string, a ManifestAsset) (requiredAsset, error) {
+func validateManifestAsset(label string, a ManifestAsset, allowInsecureHTTP bool) (requiredAsset, error) {
 	if strings.TrimSpace(a.Key) == "" {
 		return requiredAsset{}, fmt.Errorf("updates: %s.key is required", label)
 	}
@@ -237,7 +257,16 @@ func validateManifestAsset(label string, a ManifestAsset) (requiredAsset, error)
 	if err != nil {
 		return requiredAsset{}, fmt.Errorf("updates: %s.url is invalid: %w", label, err)
 	}
-	if parsedURL.Scheme != "" && parsedURL.Scheme != "https" && parsedURL.Scheme != "http" {
+	if parsedURL.Host == "" {
+		return requiredAsset{}, fmt.Errorf("updates: %s.url must be an absolute URL", label)
+	}
+	switch parsedURL.Scheme {
+	case "https":
+	case "http":
+		if !allowInsecureHTTP {
+			return requiredAsset{}, fmt.Errorf("updates: %s.url must use https", label)
+		}
+	default:
 		return requiredAsset{}, fmt.Errorf("updates: %s.url scheme %q is unsupported", label, parsedURL.Scheme)
 	}
 	if parsedURL.RawQuery != "" || parsedURL.Fragment != "" {

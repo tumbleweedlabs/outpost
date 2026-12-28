@@ -29,13 +29,23 @@ import (
 
 type testFixture struct {
 	server     *httptest.Server
-	store      *updates.TempStore
+	store      *tempStore
 	privateKey *rsa.PrivateKey
 	certPEM    []byte
 	token      string
 }
 
+const (
+	testGitSHA1 = "0123456789abcdef0123456789abcdef01234567"
+	testGitSHA2 = "fedcba9876543210fedcba9876543210fedcba98"
+)
+
 func newTestCertAndKey(t *testing.T) (*rsa.PrivateKey, []byte) {
+	t.Helper()
+	return newTestCertAndKeyWithWindow(t, time.Now().Add(-time.Hour), time.Now().Add(24*time.Hour))
+}
+
+func newTestCertAndKeyWithWindow(t *testing.T, notBefore, notAfter time.Time) (*rsa.PrivateKey, []byte) {
 	t.Helper()
 	priv, err := rsa.GenerateKey(rand.Reader, 2048)
 	if err != nil {
@@ -44,8 +54,8 @@ func newTestCertAndKey(t *testing.T) (*rsa.PrivateKey, []byte) {
 	tmpl := &x509.Certificate{
 		SerialNumber: big.NewInt(1),
 		Subject:      pkix.Name{CommonName: "outpost-updates-test"},
-		NotBefore:    time.Now().Add(-time.Hour),
-		NotAfter:     time.Now().Add(24 * time.Hour),
+		NotBefore:    notBefore,
+		NotAfter:     notAfter,
 		KeyUsage:     x509.KeyUsageDigitalSignature,
 		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageCodeSigning},
 	}
@@ -60,15 +70,16 @@ func newTestCertAndKey(t *testing.T) (*rsa.PrivateKey, []byte) {
 func newTestFixture(t *testing.T, opts ...func(*updates.ServerConfig)) *testFixture {
 	t.Helper()
 	priv, certPEM := newTestCertAndKey(t)
-	store, err := updates.NewTempStore(t.TempDir())
+	store, err := newTempStore(t.TempDir())
 	if err != nil {
 		t.Fatalf("new temp store: %v", err)
 	}
 	cfg := updates.ServerConfig{
-		Store:          store,
-		CertificatePEM: certPEM,
-		PublishToken:   "test-publish-token-secret",
-		TempDir:        t.TempDir(),
+		Store:                      store,
+		CertificatePEM:             certPEM,
+		PublishToken:               "test-publish-token-secret",
+		TempDir:                    t.TempDir(),
+		AllowInsecureHTTPAssetURLs: true,
 	}
 	for _, opt := range opts {
 		opt(&cfg)
@@ -165,8 +176,23 @@ func TestManifestNoUpdateAndHeaderValidation(t *testing.T) {
 		want    int
 	}{
 		{
+			name:    "missing protocol version",
+			headers: map[string]string{"expo-platform": "ios", "expo-runtime-version": "fp-1"},
+			want:    http.StatusBadRequest,
+		},
+		{
 			name:    "missing platform",
 			headers: map[string]string{"expo-protocol-version": "1", "expo-runtime-version": "fp-1"},
+			want:    http.StatusBadRequest,
+		},
+		{
+			name:    "invalid current update id",
+			headers: map[string]string{"expo-protocol-version": "1", "expo-platform": "ios", "expo-runtime-version": "fp-1", "expo-current-update-id": "not-a-uuid"},
+			want:    http.StatusBadRequest,
+		},
+		{
+			name:    "invalid embedded update id",
+			headers: map[string]string{"expo-protocol-version": "1", "expo-platform": "ios", "expo-runtime-version": "fp-1", "expo-embedded-update-id": "not-a-uuid"},
 			want:    http.StatusBadRequest,
 		},
 		{
@@ -419,7 +445,7 @@ func TestPublishAuthAndSizeLimits(t *testing.T) {
 			platform:        "ios",
 			runtimeVersion:  "fp-auth",
 			updateID:        "550e8400-e29b-41d4-a716-446655440001",
-			gitSHA:          "abcdef1234567890",
+			gitSHA:          testGitSHA1,
 			publishSequence: 1,
 			launchAsset:     testAsset{key: "bundle", contentType: "application/javascript", fileExtension: ".hbc", data: []byte("console.log(1)")},
 		}
@@ -473,7 +499,7 @@ func TestPublishAuthAndSizeLimits(t *testing.T) {
 			platform:        "ios",
 			runtimeVersion:  "fp-size",
 			updateID:        "550e8400-e29b-41d4-a716-446655440002",
-			gitSHA:          "abcdef1234567890",
+			gitSHA:          testGitSHA1,
 			publishSequence: 1,
 			launchAsset:     testAsset{key: "bundle", contentType: "application/javascript", fileExtension: ".hbc", data: bytes.Repeat([]byte("a"), 65)},
 		}
@@ -494,7 +520,7 @@ func TestPublishAuthAndSizeLimits(t *testing.T) {
 			platform:        "ios",
 			runtimeVersion:  "fp-size-req",
 			updateID:        "550e8400-e29b-41d4-a716-446655440003",
-			gitSHA:          "abcdef1234567890",
+			gitSHA:          testGitSHA1,
 			publishSequence: 1,
 			launchAsset:     testAsset{key: "bundle", contentType: "application/javascript", fileExtension: ".hbc", data: bytes.Repeat([]byte("b"), 1024)},
 		}
@@ -684,7 +710,7 @@ func TestPublishValidationAndSecurityRejections(t *testing.T) {
 			platform:        "ios",
 			runtimeVersion:  "fp-sec-1",
 			updateID:        "550e8400-e29b-41d4-a716-446655440100",
-			gitSHA:          "abcdef1234567890",
+			gitSHA:          testGitSHA1,
 			publishSequence: 10,
 			launchAsset:     bundle,
 		}
@@ -727,7 +753,7 @@ func TestPublishValidationAndSecurityRejections(t *testing.T) {
 			{"platform", func(m *updates.PublishMetadata) { m.Platform = updates.PlatformAndroid }},
 			{"runtimeVersion", func(m *updates.PublishMetadata) { m.RuntimeVersion = "fp-other" }},
 			{"updateId", func(m *updates.PublishMetadata) { m.UpdateID = "550e8400-e29b-41d4-a716-446655440999" }},
-			{"gitSha", func(m *updates.PublishMetadata) { m.GitSHA = "1111111111111111" }},
+			{"gitSha", func(m *updates.PublishMetadata) { m.GitSHA = testGitSHA2 }},
 			{"publishSequence", func(m *updates.PublishMetadata) { m.PublishSequence = 99 }},
 		}
 		for _, tc := range mismatches {
@@ -895,7 +921,7 @@ func TestAssetServingAndPathTraversalValidation(t *testing.T) {
 		platform:        "android",
 		runtimeVersion:  "fp-android-1",
 		updateID:        "550e8400-e29b-41d4-a716-446655440200",
-		gitSHA:          "fedcba9876543210",
+		gitSHA:          testGitSHA2,
 		publishSequence: 1,
 		launchAsset:     bundle,
 		assets:          []testAsset{icon},
@@ -981,7 +1007,7 @@ func TestPublishRejectsInvalidManifestSchemaAndOversizeManifest(t *testing.T) {
 			platform:        "ios",
 			runtimeVersion:  "fp-manifest-size",
 			updateID:        "550e8400-e29b-41d4-a716-446655440300",
-			gitSHA:          "abcdef1234567890",
+			gitSHA:          testGitSHA1,
 			publishSequence: 1,
 			launchAsset:     testAsset{key: "bundle", contentType: "application/javascript", fileExtension: ".hbc", data: []byte("ok")},
 		}
@@ -1001,7 +1027,7 @@ func TestPublishRejectsInvalidManifestSchemaAndOversizeManifest(t *testing.T) {
 			platform:        "ios",
 			runtimeVersion:  "fp-schema",
 			updateID:        "550e8400-e29b-41d4-a716-446655440301",
-			gitSHA:          "abcdef1234567890",
+			gitSHA:          testGitSHA1,
 			publishSequence: 1,
 			createdAt:       "not-a-timestamp",
 			launchAsset:     bundle,
@@ -1023,7 +1049,7 @@ func TestPublishRejectsInvalidManifestSchemaAndOversizeManifest(t *testing.T) {
 				Hash:        paddedHash,
 				Key:         bundle.key,
 				ContentType: bundle.contentType,
-				URL:         "/api/assets/" + bundle.sha256Hex(),
+				URL:         "https://updates.outpost.tumbleweedlabs.com/api/assets/" + bundle.sha256Hex(),
 			},
 			Assets:   []updates.ManifestAsset{},
 			Metadata: map[string]any{},
@@ -1031,7 +1057,7 @@ func TestPublishRejectsInvalidManifestSchemaAndOversizeManifest(t *testing.T) {
 				ExpoClient: updates.ExpoClientExtra{
 					Extra: updates.ExpoClientInnerExtra{
 						OutpostBuild: updates.OutpostBuildExtra{
-							GitSHA:          "abcdef1234567890",
+							GitSHA:          testGitSHA1,
 							Platform:        updates.PlatformIOS,
 							PublishSequence: 1,
 						},
@@ -1047,7 +1073,7 @@ func TestPublishRejectsInvalidManifestSchemaAndOversizeManifest(t *testing.T) {
 			platform:         "ios",
 			runtimeVersion:   "fp-schema",
 			updateID:         "550e8400-e29b-41d4-a716-446655440302",
-			gitSHA:           "abcdef1234567890",
+			gitSHA:           testGitSHA1,
 			publishSequence:  1,
 			launchAsset:      bundle,
 			overrideManifest: raw,
@@ -1058,6 +1084,152 @@ func TestPublishRejectsInvalidManifestSchemaAndOversizeManifest(t *testing.T) {
 			t.Fatalf("padded base64url hash status = %d, want 400", resp2.StatusCode)
 		}
 	})
+
+	t.Run("rejects invalid UTF-8 manifest bytes", func(t *testing.T) {
+		t.Parallel()
+		f := newTestFixture(t)
+		bundle := testAsset{key: "bundle", contentType: "application/javascript", fileExtension: ".hbc", data: []byte("utf8-test")}
+		in := testPublishInput{
+			platform:        "ios",
+			runtimeVersion:  "fp-utf8",
+			updateID:        "550e8400-e29b-41d4-a716-446655440303",
+			gitSHA:          testGitSHA1,
+			publishSequence: 1,
+			launchAsset:     bundle,
+		}
+		_, _, validManifest, _ := buildPublishMultipart(t, f.server.URL, f.privateKey, in)
+		// Replace a character inside a JSON string with an invalid UTF-8 byte sequence, then sign it.
+		corrupted := bytes.Replace(validManifest, []byte(`"bundle"`), []byte("\"bund\xffle\""), 1)
+		in.overrideManifest = corrupted
+		resp, _, _ := doPublish(t, f, f.token, in)
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusBadRequest {
+			t.Fatalf("invalid UTF-8 manifest status = %d, want 400", resp.StatusCode)
+		}
+	})
+
+	t.Run("rejects invalid Idempotency-Key and short or uppercase gitSha", func(t *testing.T) {
+		t.Parallel()
+		f := newTestFixture(t)
+		bundle := testAsset{key: "bundle", contentType: "application/javascript", fileExtension: ".hbc", data: []byte("idem-sha-test")}
+
+		for _, badKey := range []string{"../escape", "bad key with space", strings.Repeat("k", 129)} {
+			resp, _, _ := doPublish(t, f, f.token, testPublishInput{
+				platform:        "ios",
+				runtimeVersion:  "fp-idem-val",
+				updateID:        "550e8400-e29b-41d4-a716-446655440304",
+				gitSHA:          testGitSHA1,
+				publishSequence: 1,
+				launchAsset:     bundle,
+				idempotencyKey:  badKey,
+			})
+			_ = resp.Body.Close()
+			if resp.StatusCode != http.StatusBadRequest {
+				t.Fatalf("bad idempotency key %q status = %d, want 400", badKey, resp.StatusCode)
+			}
+		}
+
+		for _, badSHA := range []string{"abcdef1", strings.ToUpper(testGitSHA1)} {
+			resp, _, _ := doPublish(t, f, f.token, testPublishInput{
+				platform:        "ios",
+				runtimeVersion:  "fp-sha-val",
+				updateID:        "550e8400-e29b-41d4-a716-446655440305",
+				gitSHA:          badSHA,
+				publishSequence: 1,
+				launchAsset:     bundle,
+			})
+			_ = resp.Body.Close()
+			if resp.StatusCode != http.StatusBadRequest {
+				t.Fatalf("bad gitSha %q status = %d, want 400", badSHA, resp.StatusCode)
+			}
+		}
+	})
+
+	t.Run("enforces https asset URLs by default", func(t *testing.T) {
+		t.Parallel()
+		f := newTestFixture(t, func(cfg *updates.ServerConfig) {
+			cfg.AllowInsecureHTTPAssetURLs = false
+		})
+		bundle := testAsset{key: "bundle", contentType: "application/javascript", fileExtension: ".hbc", data: []byte("https-only")}
+
+		// Plain http:// URL rejected by default.
+		respHTTP, _, _ := doPublish(t, f, f.token, testPublishInput{
+			platform:        "ios",
+			runtimeVersion:  "fp-https",
+			updateID:        "550e8400-e29b-41d4-a716-446655440306",
+			gitSHA:          testGitSHA1,
+			publishSequence: 1,
+			launchAsset:     bundle,
+		})
+		_ = respHTTP.Body.Close()
+		if respHTTP.StatusCode != http.StatusBadRequest {
+			t.Fatalf("http asset URL status = %d, want 400", respHTTP.StatusCode)
+		}
+
+		// Absolute https:// URL accepted.
+		body, ct, _, _ := buildPublishMultipart(t, "https://updates.outpost.tumbleweedlabs.com", f.privateKey, testPublishInput{
+			platform:        "ios",
+			runtimeVersion:  "fp-https",
+			updateID:        "550e8400-e29b-41d4-a716-446655440307",
+			gitSHA:          testGitSHA1,
+			publishSequence: 1,
+			launchAsset:     bundle,
+		})
+		req, err := http.NewRequest(http.MethodPost, f.server.URL+"/api/publish", body)
+		if err != nil {
+			t.Fatalf("new req: %v", err)
+		}
+		req.Header.Set("Content-Type", ct)
+		req.Header.Set("Authorization", "Bearer "+f.token)
+		respHTTPS, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatalf("do https publish: %v", err)
+		}
+		_ = respHTTPS.Body.Close()
+		if respHTTPS.StatusCode != http.StatusOK {
+			t.Fatalf("https asset URL status = %d, want 200", respHTTPS.StatusCode)
+		}
+	})
+}
+
+func TestServerConfigValidation(t *testing.T) {
+	t.Parallel()
+	store, err := newTempStore(t.TempDir())
+	if err != nil {
+		t.Fatalf("new temp store: %v", err)
+	}
+	_, validCertPEM := newTestCertAndKey(t)
+
+	// Missing TempDir rejected.
+	if _, err := updates.NewServer(updates.ServerConfig{
+		Store:          store,
+		CertificatePEM: validCertPEM,
+		PublishToken:   "secret",
+	}); err == nil {
+		t.Fatalf("expected missing TempDir to fail NewServer")
+	}
+
+	// Expired cert rejected.
+	_, expiredCertPEM := newTestCertAndKeyWithWindow(t, time.Now().Add(-2*time.Hour), time.Now().Add(-time.Hour))
+	if _, err := updates.NewServer(updates.ServerConfig{
+		Store:          store,
+		CertificatePEM: expiredCertPEM,
+		PublishToken:   "secret",
+		TempDir:        t.TempDir(),
+	}); err == nil {
+		t.Fatalf("expected expired certificate to fail NewServer")
+	}
+
+	// Not-yet-valid cert rejected.
+	_, futureCertPEM := newTestCertAndKeyWithWindow(t, time.Now().Add(time.Hour), time.Now().Add(2*time.Hour))
+	if _, err := updates.NewServer(updates.ServerConfig{
+		Store:          store,
+		CertificatePEM: futureCertPEM,
+		PublishToken:   "secret",
+		TempDir:        t.TempDir(),
+	}); err == nil {
+		t.Fatalf("expected not-yet-valid certificate to fail NewServer")
+	}
 }
 
 func TestConcurrentPublishManifestAndAssets(t *testing.T) {
@@ -1074,7 +1246,7 @@ func TestConcurrentPublishManifestAndAssets(t *testing.T) {
 		platform:        "ios",
 		runtimeVersion:  "fp-race",
 		updateID:        "550e8400-e29b-41d4-a716-446655440400",
-		gitSHA:          "0000000abcdef012",
+		gitSHA:          testGitSHA1,
 		publishSequence: 1,
 		launchAsset:     initialBundle,
 	})
@@ -1100,7 +1272,7 @@ func TestConcurrentPublishManifestAndAssets(t *testing.T) {
 				platform:        "ios",
 				runtimeVersion:  "fp-race",
 				updateID:        fmt.Sprintf("550e8400-e29b-41d4-a716-4466554404%02d", n+1),
-				gitSHA:          fmt.Sprintf("%07xabcdef", n+1),
+				gitSHA:          fmt.Sprintf("%040x", n+1),
 				publishSequence: int64(n + 2),
 				launchAsset:     asset,
 			})

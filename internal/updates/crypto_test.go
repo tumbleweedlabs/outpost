@@ -177,4 +177,40 @@ func TestParseRSAPublicKeyFromCertPEMRejectsInvalidInputs(t *testing.T) {
 	if _, err := updates.ParseRSAPublicKeyFromCertPEM(doubled); err == nil {
 		t.Fatalf("expected multi-cert PEM to be rejected")
 	}
+
+	// Reject RSA certificate missing DigitalSignature key usage.
+	noDigitalSigTmpl := &x509.Certificate{
+		SerialNumber: big.NewInt(3),
+		Subject:      pkix.Name{CommonName: "no-digitalsig"},
+		NotBefore:    time.Now().Add(-time.Hour),
+		NotAfter:     time.Now().Add(time.Hour),
+		KeyUsage:     x509.KeyUsageKeyEncipherment,
+		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageCodeSigning},
+	}
+	noDigitalSigDER, err := x509.CreateCertificate(rand.Reader, noDigitalSigTmpl, noDigitalSigTmpl, &priv.PublicKey, priv)
+	if err != nil {
+		t.Fatalf("create no-digitalsig cert: %v", err)
+	}
+	noDigitalSigPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: noDigitalSigDER})
+	if _, err := updates.ParseRSAPublicKeyFromCertPEM(noDigitalSigPEM); err == nil {
+		t.Fatalf("expected cert without DigitalSignature key usage to be rejected")
+	}
+
+	// Reject RSA certificate missing CodeSigning EKU.
+	noCodeSignTmpl := &x509.Certificate{
+		SerialNumber: big.NewInt(4),
+		Subject:      pkix.Name{CommonName: "no-codesign"},
+		NotBefore:    time.Now().Add(-time.Hour),
+		NotAfter:     time.Now().Add(time.Hour),
+		KeyUsage:     x509.KeyUsageDigitalSignature,
+		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+	}
+	noCodeSignDER, err := x509.CreateCertificate(rand.Reader, noCodeSignTmpl, noCodeSignTmpl, &priv.PublicKey, priv)
+	if err != nil {
+		t.Fatalf("create no-codesign cert: %v", err)
+	}
+	noCodeSignPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: noCodeSignDER})
+	if _, err := updates.ParseRSAPublicKeyFromCertPEM(noCodeSignPEM); err == nil {
+		t.Fatalf("expected cert without CodeSigning EKU to be rejected")
+	}
 }

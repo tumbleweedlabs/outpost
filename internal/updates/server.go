@@ -9,7 +9,6 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
-	"encoding/pem"
 	"errors"
 	"fmt"
 	"io"
@@ -23,6 +22,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 )
 
 const (
@@ -45,12 +45,23 @@ const (
 
 // ServerConfig configures the Expo Updates Protocol v1 HTTP server.
 type ServerConfig struct {
-	Store               Store
-	CertificatePEM      []byte
-	KeyID               string
-	PublishToken        string
-	Logger              *slog.Logger
-	TempDir             string
+	Store          Store
+	CertificatePEM []byte
+	KeyID          string
+	PublishToken   string
+	Logger         *slog.Logger
+	// TempDir is the required directory for per-request publish staging.
+	// Production deployments should place TempDir on the same filesystem as the
+	// durable Store (for example, <dataDir>/staging) so scratch containers do
+	// not depend on /tmp and durable stores can atomically rename staged assets.
+	TempDir string
+	// AllowInsecureHTTPAssetURLs permits http:// asset URLs in published
+	// manifests for local httptest.Server and interop testing. Defaults to false
+	// (requiring https://).
+	AllowInsecureHTTPAssetURLs bool
+	// Now returns the current UTC time for certificate validity checks.
+	// Defaults to time.Now.
+	Now                 func() time.Time
 	MaxRequestBodyBytes int64
 	MaxAssetBytes       int64
 	MaxManifestBytes    int64
@@ -60,17 +71,20 @@ type ServerConfig struct {
 
 // Server serves the Expo Updates Protocol v1 HTTP endpoints.
 type Server struct {
-	store               Store
-	pubKey              *rsa.PublicKey
-	keyID               string
-	tokenHash           [32]byte
-	logger              *slog.Logger
-	tempDir             string
-	maxRequestBodyBytes int64
-	maxAssetBytes       int64
-	maxManifestBytes    int64
-	maxMetadataBytes    int64
-	maxAssetsPerPublish int
+	store                      Store
+	cert                       *x509.Certificate
+	pubKey                     *rsa.PublicKey
+	keyID                      string
+	tokenHash                  [32]byte
+	logger                     *slog.Logger
+	tempDir                    string
+	allowInsecureHTTPAssetURLs bool
+	now                        func() time.Time
+	maxRequestBodyBytes        int64
+	maxAssetBytes              int64
+	maxManifestBytes           int64
+	maxMetadataBytes           int64
+	maxAssetsPerPublish        int
 }
 
 // NewServer validates configuration and constructs an Expo Updates Protocol v1 Server.
@@ -78,12 +92,26 @@ func NewServer(cfg ServerConfig) (*Server, error) {
 	if cfg.Store == nil {
 		return nil, fmt.Errorf("updates: Store is required")
 	}
-	pubKey, err := ParseRSAPublicKeyFromCertPEM(cfg.CertificatePEM)
+	cert, pubKey, err := ParseCodeSigningCertificatePEM(cfg.CertificatePEM)
 	if err != nil {
+		return nil, err
+	}
+	nowFn := cfg.Now
+	if nowFn == nil {
+		nowFn = func() time.Time { return time.Now().UTC() }
+	}
+	if err := validateCertificateValidity(cert, nowFn()); err != nil {
 		return nil, err
 	}
 	if strings.TrimSpace(cfg.PublishToken) == "" {
 		return nil, fmt.Errorf("updates: PublishToken is required")
+	}
+	tempDir := strings.TrimSpace(cfg.TempDir)
+	if tempDir == "" {
+		return nil, fmt.Errorf("updates: TempDir is required")
+	}
+	if err := os.MkdirAll(tempDir, 0o700); err != nil {
+		return nil, fmt.Errorf("updates: create TempDir: %w", err)
 	}
 	keyID := cfg.KeyID
 	if keyID == "" {
@@ -116,45 +144,21 @@ func NewServer(cfg ServerConfig) (*Server, error) {
 	}
 
 	return &Server{
-		store:               cfg.Store,
-		pubKey:              pubKey,
-		keyID:               keyID,
-		tokenHash:           sha256.Sum256([]byte(cfg.PublishToken)),
-		logger:              logger,
-		tempDir:             cfg.TempDir,
-		maxRequestBodyBytes: maxReq,
-		maxAssetBytes:       maxAsset,
-		maxManifestBytes:    maxManifest,
-		maxMetadataBytes:    maxMeta,
-		maxAssetsPerPublish: maxAssets,
+		store:                      cfg.Store,
+		cert:                       cert,
+		pubKey:                     pubKey,
+		keyID:                      keyID,
+		tokenHash:                  sha256.Sum256([]byte(cfg.PublishToken)),
+		logger:                     logger,
+		tempDir:                    tempDir,
+		allowInsecureHTTPAssetURLs: cfg.AllowInsecureHTTPAssetURLs,
+		now:                        nowFn,
+		maxRequestBodyBytes:        maxReq,
+		maxAssetBytes:              maxAsset,
+		maxManifestBytes:           maxManifest,
+		maxMetadataBytes:           maxMeta,
+		maxAssetsPerPublish:        maxAssets,
 	}, nil
-}
-
-// ParseRSAPublicKeyFromCertPEM parses a single PEM-encoded public X.509
-// certificate and extracts its >=2048-bit RSA public key. Private keys are rejected.
-func ParseRSAPublicKeyFromCertPEM(certPEM []byte) (*rsa.PublicKey, error) {
-	block, rest := pem.Decode(certPEM)
-	if block == nil {
-		return nil, fmt.Errorf("updates: invalid certificate PEM")
-	}
-	if block.Type != "CERTIFICATE" {
-		return nil, fmt.Errorf("updates: expected CERTIFICATE PEM block, got %q", block.Type)
-	}
-	if extra, _ := pem.Decode(rest); extra != nil {
-		return nil, fmt.Errorf("updates: certificate PEM must contain exactly one CERTIFICATE block")
-	}
-	cert, err := x509.ParseCertificate(block.Bytes)
-	if err != nil {
-		return nil, fmt.Errorf("updates: parse X.509 certificate: %w", err)
-	}
-	pub, ok := cert.PublicKey.(*rsa.PublicKey)
-	if !ok {
-		return nil, fmt.Errorf("updates: certificate public key must be RSA")
-	}
-	if pub.N.BitLen() < 2048 {
-		return nil, fmt.Errorf("updates: RSA public key must be at least 2048 bits (got %d)", pub.N.BitLen())
-	}
-	return pub, nil
 }
 
 // ServeHTTP dispatches incoming requests directly without ServeMux path-cleaning redirects.
@@ -226,7 +230,7 @@ func (s *Server) handleManifest(w http.ResponseWriter, r *http.Request) {
 	}
 
 	protoVer := strings.TrimSpace(r.Header.Get("expo-protocol-version"))
-	if protoVer != "" && protoVer != "1" {
+	if protoVer != "1" {
 		writeJSONError(w, http.StatusBadRequest, "unsupported_protocol_version", "expo-protocol-version must be 1")
 		return
 	}
@@ -240,6 +244,20 @@ func (s *Server) handleManifest(w http.ResponseWriter, r *http.Request) {
 	runtimeVersion := strings.TrimSpace(r.Header.Get("expo-runtime-version"))
 	if !validRuntimeVersion(runtimeVersion) {
 		writeJSONError(w, http.StatusBadRequest, "invalid_runtime_version", "expo-runtime-version is required and must be a safe identifier")
+		return
+	}
+
+	currentID := strings.TrimSpace(r.Header.Get("expo-current-update-id"))
+	if currentID != "" && !ValidUUID(currentID) {
+		writeJSONError(w, http.StatusBadRequest, "invalid_current_update_id", "expo-current-update-id must be a valid UUID")
+		return
+	}
+
+	// Validate expo-embedded-update-id when sent by Protocol v1 clients; active
+	// update matching compares expo-current-update-id against the latest update.
+	embeddedID := strings.TrimSpace(r.Header.Get("expo-embedded-update-id"))
+	if embeddedID != "" && !ValidUUID(embeddedID) {
+		writeJSONError(w, http.StatusBadRequest, "invalid_embedded_update_id", "expo-embedded-update-id must be a valid UUID")
 		return
 	}
 
@@ -270,7 +288,6 @@ func (s *Server) handleManifest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	currentID := strings.TrimSpace(r.Header.Get("expo-current-update-id"))
 	if currentID != "" && strings.EqualFold(currentID, active.UpdateID) {
 		writeManifestNoContent(w)
 		return
@@ -339,6 +356,18 @@ func (s *Server) handlePublish(w http.ResponseWriter, r *http.Request) {
 	if !s.authorizeBearer(r) {
 		w.Header().Set("WWW-Authenticate", `Bearer realm="outpost-updates"`)
 		writeJSONError(w, http.StatusUnauthorized, "unauthorized", "invalid or missing bearer token")
+		return
+	}
+
+	idempotencyKey := strings.TrimSpace(r.Header.Get("Idempotency-Key"))
+	if idempotencyKey != "" && !ValidIdempotencyKey(idempotencyKey) {
+		writeJSONError(w, http.StatusBadRequest, "invalid_idempotency_key", "Idempotency-Key must be 1-128 chars of [A-Za-z0-9._:-]")
+		return
+	}
+
+	if err := validateCertificateValidity(s.cert, s.now()); err != nil {
+		s.logger.Error("code-signing certificate invalid at publish time", "err", err)
+		writeJSONError(w, http.StatusServiceUnavailable, "certificate_invalid", err.Error())
 		return
 	}
 
@@ -467,12 +496,12 @@ func (s *Server) handlePublish(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusBadRequest, "missing_manifest", "manifest part is required")
 		return
 	}
-	if manifestSig != "" && meta.Signature != "" && manifestSig != meta.Signature {
-		writeJSONError(w, http.StatusBadRequest, "signature_mismatch", "manifest part expo-signature header conflicts with metadata.signature")
-		return
-	}
 	if err := validatePublishMetadata(meta); err != nil {
 		writeJSONError(w, http.StatusBadRequest, "invalid_metadata", err.Error())
+		return
+	}
+	if manifestSig != "" && manifestSig != meta.Signature {
+		writeJSONError(w, http.StatusBadRequest, "signature_mismatch", "manifest part expo-signature header conflicts with metadata.signature")
 		return
 	}
 
@@ -482,7 +511,7 @@ func (s *Server) handlePublish(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	requiredAssets, err := validateManifestAndExtractAssets(rawManifest, meta)
+	requiredAssets, err := validateManifestAndExtractAssets(rawManifest, meta, s.allowInsecureHTTPAssetURLs)
 	if err != nil {
 		writeJSONError(w, http.StatusBadRequest, "invalid_manifest", err.Error())
 		return
@@ -523,6 +552,7 @@ func (s *Server) handlePublish(w http.ResponseWriter, r *http.Request) {
 			Base64URLHash: up.base64URLHash,
 			ContentType:   reqAsset.contentType,
 			Size:          up.size,
+			StagedPath:    tempPath,
 			Open: func() (io.ReadCloser, error) {
 				return os.Open(tempPath)
 			},
@@ -535,7 +565,7 @@ func (s *Server) handlePublish(w http.ResponseWriter, r *http.Request) {
 		UpdateID:        meta.UpdateID,
 		GitSHA:          meta.GitSHA,
 		PublishSequence: meta.PublishSequence,
-		IdempotencyKey:  strings.TrimSpace(r.Header.Get("Idempotency-Key")),
+		IdempotencyKey:  idempotencyKey,
 		Signature:       canonicalSig,
 		ManifestBytes:   rawManifest,
 		Assets:          publishAssets,

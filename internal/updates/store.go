@@ -53,11 +53,18 @@ type StoredAsset struct {
 }
 
 // PublishAsset describes one verified asset uploaded as part of a publish.
+//
+// Both StagedPath and Open are valid strictly for the duration of the
+// Store.PublishUpdate call; the HTTP handler removes the per-request staging
+// directory immediately after PublishUpdate returns. Durable filesystem stores
+// sharing a filesystem with ServerConfig.TempDir may atomically rename
+// StagedPath into permanent storage or read bytes via Open before returning.
 type PublishAsset struct {
 	SHA256        string
 	Base64URLHash string
 	ContentType   string
 	Size          int64
+	StagedPath    string
 	Open          func() (io.ReadCloser, error)
 }
 
@@ -86,5 +93,8 @@ type PublishResult struct {
 type Store interface {
 	GetActiveUpdate(ctx context.Context, platform Platform, runtimeVersion string) (*StoredUpdate, error)
 	GetAsset(ctx context.Context, sha256Hex string) (*StoredAsset, error)
+	// PublishUpdate commits a verified manifest and its staged assets.
+	// PublishAsset.StagedPath and PublishAsset.Open are valid only until
+	// PublishUpdate returns.
 	PublishUpdate(ctx context.Context, req PublishRequest) (*PublishResult, error)
 }

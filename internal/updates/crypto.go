@@ -4,9 +4,73 @@ import (
 	"crypto"
 	"crypto/rsa"
 	"crypto/sha256"
+	"crypto/x509"
 	"encoding/base64"
+	"encoding/pem"
 	"fmt"
+	"time"
 )
+
+// ParseCodeSigningCertificatePEM parses a single PEM-encoded public X.509
+// code-signing certificate matching Expo Updates' certificate requirements:
+//   - Exactly one CERTIFICATE PEM block (private keys are rejected)
+//   - RSA public key with at least 2048 bits
+//   - KeyUsageDigitalSignature set
+//   - ExtKeyUsageCodeSigning (1.3.6.1.5.5.7.3.3) set
+func ParseCodeSigningCertificatePEM(certPEM []byte) (*x509.Certificate, *rsa.PublicKey, error) {
+	block, rest := pem.Decode(certPEM)
+	if block == nil {
+		return nil, nil, fmt.Errorf("updates: invalid certificate PEM")
+	}
+	if block.Type != "CERTIFICATE" {
+		return nil, nil, fmt.Errorf("updates: expected CERTIFICATE PEM block, got %q", block.Type)
+	}
+	if extra, _ := pem.Decode(rest); extra != nil {
+		return nil, nil, fmt.Errorf("updates: certificate PEM must contain exactly one CERTIFICATE block")
+	}
+	cert, err := x509.ParseCertificate(block.Bytes)
+	if err != nil {
+		return nil, nil, fmt.Errorf("updates: parse X.509 certificate: %w", err)
+	}
+	pub, ok := cert.PublicKey.(*rsa.PublicKey)
+	if !ok {
+		return nil, nil, fmt.Errorf("updates: certificate public key must be RSA")
+	}
+	if pub.N.BitLen() < 2048 {
+		return nil, nil, fmt.Errorf("updates: RSA public key must be at least 2048 bits (got %d)", pub.N.BitLen())
+	}
+	if cert.KeyUsage&x509.KeyUsageDigitalSignature == 0 {
+		return nil, nil, fmt.Errorf("updates: certificate must include digitalSignature key usage")
+	}
+	hasCodeSigning := false
+	for _, eku := range cert.ExtKeyUsage {
+		if eku == x509.ExtKeyUsageCodeSigning {
+			hasCodeSigning = true
+			break
+		}
+	}
+	if !hasCodeSigning {
+		return nil, nil, fmt.Errorf("updates: certificate must include codeSigning extended key usage (1.3.6.1.5.5.7.3.3)")
+	}
+	return cert, pub, nil
+}
+
+// ParseRSAPublicKeyFromCertPEM parses a single PEM-encoded public X.509
+// code-signing certificate and extracts its >=2048-bit RSA public key.
+func ParseRSAPublicKeyFromCertPEM(certPEM []byte) (*rsa.PublicKey, error) {
+	_, pub, err := ParseCodeSigningCertificatePEM(certPEM)
+	return pub, err
+}
+
+func validateCertificateValidity(cert *x509.Certificate, now time.Time) error {
+	if now.Before(cert.NotBefore) {
+		return fmt.Errorf("updates: code-signing certificate is not valid until %s", cert.NotBefore.UTC().Format(time.RFC3339))
+	}
+	if now.After(cert.NotAfter) {
+		return fmt.Errorf("updates: code-signing certificate expired at %s", cert.NotAfter.UTC().Format(time.RFC3339))
+	}
+	return nil
+}
 
 // ParsedSignature holds the strictly parsed RFC 8941 SFV fields of an expo-signature header.
 type ParsedSignature struct {
