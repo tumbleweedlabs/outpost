@@ -2,10 +2,40 @@
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
-// Android versionCode is a signed 32-bit integer (max 2,147,483,647).
-export const MAX_BUILD_NUMBER = 2147483647;
+// Google Play enforces a hard maximum versionCode of 2,100,000,000.
+export const MAX_BUILD_NUMBER = 2_100_000_000;
 
+// Fixed Outpost build-number epoch: 2025-01-01T00:00:00.000Z.
+export const OUTPOST_BUILD_EPOCH_MS = Date.UTC(2025, 0, 1, 0, 0, 0);
+const OUTPOST_BUILD_EPOCH_SEC = Math.floor(OUTPOST_BUILD_EPOCH_MS / 1000);
+
+// Even base strictly greater than legacy ~30M minute-resolution build numbers.
+export const BUILD_NUMBER_BASE = 40_000_000;
+
+// Channel parity interleaves 1-second slots so concurrent dogfood (even) and
+// release (odd) builds cannot collide in the same second.
+export const CHANNEL_PARITY = Object.freeze({
+  dogfood: 0,
+  release: 1,
+});
+
+const DEFAULT_CHANNEL = 'release';
 const POSITIVE_INT_PATTERN = /^[1-9][0-9]*$/;
+
+export function parseChannel(raw, source = '--channel') {
+  if (typeof raw !== 'string') {
+    throw new Error(`Invalid ${source}: expected "dogfood" or "release".`);
+  }
+
+  const trimmed = raw.trim();
+  if (!Object.prototype.hasOwnProperty.call(CHANNEL_PARITY, trimmed)) {
+    throw new Error(
+      `Invalid ${source} "${raw}": expected "dogfood" or "release".`,
+    );
+  }
+
+  return trimmed;
+}
 
 export function parseBuildNumber(raw, source = 'OUTPOST_MOBILE_BUILD_NUMBER') {
   if (typeof raw !== 'string' && typeof raw !== 'number') {
@@ -31,20 +61,53 @@ export function parseBuildNumber(raw, source = 'OUTPOST_MOBILE_BUILD_NUMBER') {
   return parsed;
 }
 
-export function computeBuildNumber({ nowMs = Date.now(), env = process.env } = {}) {
+export function computeBuildNumber({
+  nowMs = Date.now(),
+  channel = DEFAULT_CHANNEL,
+  minBuildNumber,
+  env = process.env,
+} = {}) {
+  const resolvedChannel = parseChannel(channel, 'channel');
+  const parity = CHANNEL_PARITY[resolvedChannel];
+  const resolvedFloor =
+    minBuildNumber === undefined || minBuildNumber === null
+      ? null
+      : parseBuildNumber(minBuildNumber, 'minBuildNumber');
+
   const overrideRaw = env?.OUTPOST_MOBILE_BUILD_NUMBER;
   if (overrideRaw !== undefined && String(overrideRaw).trim().length > 0) {
-    return parseBuildNumber(overrideRaw, 'OUTPOST_MOBILE_BUILD_NUMBER');
+    const overrideValue = parseBuildNumber(overrideRaw, 'OUTPOST_MOBILE_BUILD_NUMBER');
+    if (resolvedFloor !== null && overrideValue <= resolvedFloor) {
+      throw new Error(
+        `Stale OUTPOST_MOBILE_BUILD_NUMBER ${overrideValue}: must be strictly greater than minBuildNumber ${resolvedFloor}.`,
+      );
+    }
+    return overrideValue;
   }
 
   if (typeof nowMs !== 'number' || !Number.isFinite(nowMs)) {
     throw new Error(`Invalid timestamp nowMs: ${String(nowMs)}.`);
   }
 
-  const buildNumber = Math.floor(Math.floor(nowMs / 1000) / 60);
-  if (!Number.isSafeInteger(buildNumber) || buildNumber < 1 || buildNumber > MAX_BUILD_NUMBER) {
+  const elapsedSeconds = Math.floor(nowMs / 1000) - OUTPOST_BUILD_EPOCH_SEC;
+  if (elapsedSeconds < 0) {
+    const date = new Date(nowMs);
+    const label = Number.isNaN(date.getTime()) ? String(nowMs) : date.toISOString();
     throw new Error(
-      `Computed build number ${String(buildNumber)} is out of valid range (1..${MAX_BUILD_NUMBER}).`,
+      `Timestamp ${label} is before Outpost build epoch 2025-01-01T00:00:00.000Z.`,
+    );
+  }
+
+  let buildNumber = BUILD_NUMBER_BASE + elapsedSeconds * 2 + parity;
+  if (resolvedFloor !== null && buildNumber <= resolvedFloor) {
+    const firstAboveFloor = resolvedFloor + 1;
+    buildNumber =
+      firstAboveFloor % 2 === parity ? firstAboveFloor : firstAboveFloor + 1;
+  }
+
+  if (!Number.isSafeInteger(buildNumber) || buildNumber > MAX_BUILD_NUMBER) {
+    throw new Error(
+      `Computed ${resolvedChannel} build number ${String(buildNumber)} exceeds Google Play ceiling ${MAX_BUILD_NUMBER}.`,
     );
   }
 
@@ -53,30 +116,92 @@ export function computeBuildNumber({ nowMs = Date.now(), env = process.env } = {
 
 function usage() {
   return [
-    'Usage: node mobile/scripts/compute-build-number.mjs [--help]',
+    'Usage: node mobile/scripts/compute-build-number.mjs [--channel dogfood|release] [--min-build-number <int>] [--help]',
     '',
-    'Computes a monotonic mobile build number for iOS CFBundleVersion and Android versionCode:',
-    '  floor(UTC Unix seconds / 60)',
+    'Computes a monotonic 1-second channel-interleaved mobile build number for iOS CFBundleVersion and Android versionCode:',
+    `  ${BUILD_NUMBER_BASE} + 2 * floor((UTC Unix seconds) - 2025-01-01T00:00:00Z) + parity (dogfood=0, release=1)`,
+    `  Capped at Google Play versionCode ceiling ${MAX_BUILD_NUMBER}.`,
+    '',
+    'Options:',
+    '  --channel <dogfood|release>   Target build channel (default: release; dogfood=even, release=odd).',
+    `  --min-build-number <int>      Enforced high-water floor (1..${MAX_BUILD_NUMBER}); advances to next strictly higher same-parity integer.`,
+    '  -h, --help                    Show this help message.',
     '',
     'Environment:',
-    `  OUTPOST_MOBILE_BUILD_NUMBER  Optional positive integer override (1..${MAX_BUILD_NUMBER}).`,
+    `  OUTPOST_MOBILE_BUILD_NUMBER   Optional positive integer override (1..${MAX_BUILD_NUMBER}; must be > --min-build-number when set).`,
   ].join('\n');
 }
 
-function main() {
-  const args = process.argv.slice(2);
-  if (args.includes('-h') || args.includes('--help')) {
-    console.log(usage());
-    return;
+function parseCliArgs(args) {
+  let channel;
+  let minBuildNumber;
+  let help = false;
+
+  for (let i = 0; i < args.length; i += 1) {
+    const arg = args[i];
+    if (arg === '-h' || arg === '--help') {
+      help = true;
+      continue;
+    }
+
+    if (arg === '--channel' || arg.startsWith('--channel=')) {
+      if (channel !== undefined) {
+        throw new Error('Duplicate argument: --channel');
+      }
+      if (arg === '--channel') {
+        if (i + 1 >= args.length || args[i + 1].startsWith('--')) {
+          throw new Error('Missing value for --channel');
+        }
+        channel = args[i + 1];
+        i += 1;
+      } else {
+        channel = arg.slice('--channel='.length);
+      }
+      continue;
+    }
+
+    if (arg === '--min-build-number' || arg.startsWith('--min-build-number=')) {
+      if (minBuildNumber !== undefined) {
+        throw new Error('Duplicate argument: --min-build-number');
+      }
+      if (arg === '--min-build-number') {
+        if (i + 1 >= args.length || args[i + 1].startsWith('--')) {
+          throw new Error('Missing value for --min-build-number');
+        }
+        minBuildNumber = args[i + 1];
+        i += 1;
+      } else {
+        minBuildNumber = arg.slice('--min-build-number='.length);
+      }
+      continue;
+    }
+
+    throw new Error(`Unexpected argument: ${arg}`);
   }
-  if (args.length > 0) {
-    console.error(`Unexpected argument(s): ${args.join(' ')}`);
+
+  return { help, channel, minBuildNumber };
+}
+
+function main() {
+  let parsed;
+  try {
+    parsed = parseCliArgs(process.argv.slice(2));
+  } catch (error) {
+    console.error(error instanceof Error ? error.message : String(error));
     console.error(usage());
     process.exit(2);
   }
 
+  if (parsed.help) {
+    console.log(usage());
+    return;
+  }
+
   try {
-    const buildNumber = computeBuildNumber();
+    const buildNumber = computeBuildNumber({
+      channel: parsed.channel,
+      minBuildNumber: parsed.minBuildNumber,
+    });
     process.stdout.write(`${buildNumber}\n`);
   } catch (error) {
     console.error(error instanceof Error ? error.message : String(error));
