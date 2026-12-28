@@ -41,11 +41,25 @@ export function validateExtensionPodfileTargets(
   variant: AppVariant,
 ): string[];
 
+export interface ValidateEvaluatedVariantOptions {
+  readonly dogfoodOta?: boolean;
+  readonly certRelativePath?: string;
+  readonly gitSha?: string;
+}
+
 export function validateEvaluatedVariant(
   mobileRoot: string,
   manifest: IdentityManifest,
   variant: AppVariant,
+  options?: ValidateEvaluatedVariantOptions,
 ): Promise<string[]>;
+
+export function validateConfigMatrix(
+  mobileRoot: string,
+  manifest: IdentityManifest,
+): Promise<string[]>;
+
+export function validateDomEditorAssetBundling(mobileRoot: string): string[];
 
 export function validateStandaloneDependencies(mobileRoot: string): string[];
 

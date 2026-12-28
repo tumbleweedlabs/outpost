@@ -6,6 +6,7 @@ module.exports = {
   ...require('./with-android-push'),
   ...require('./with-backup-exclusion'),
   ...require('./with-outpost-app-icons'),
+  ...require('./with-outpost-build-provenance'),
   ...require('./with-outpost-identity'),
   ...require('./with-outpost-permissions'),
 };
