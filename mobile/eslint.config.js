@@ -32,7 +32,7 @@ module.exports = defineConfig([
     },
   },
   {
-    files: ['eslint-rules/**/*.js', 'plugins/**/*.js', 'scripts/**/*.js'],
+    files: ['eslint-rules/**/*.js', 'fingerprint.config.js', 'plugins/**/*.js', 'scripts/**/*.js'],
     languageOptions: {
       globals: {
         __dirname: 'readonly',
