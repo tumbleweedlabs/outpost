@@ -97,12 +97,12 @@ that ship.
    closed) and reads its authoritative `prerelease` flag:
    - **Whole-number published releases (`vX.Y.Z`, `prerelease: false`)** run
      under one shared FIFO concurrency group (`publish-release-aliases`,
-     `queue: max`), promote `<tag>`'s verified multi-arch
-     (`linux/amd64,linux/arm64`) digest atomically to both `:stable` and
-     `:release`, confirm all three tags resolve to the exact same digest, and
-     emit `outpost-release` to private `tumbleweedlabs/outpost-ops`. Moving
-     `:stable` and `:release` backwards to a lower semver is refused unless
-     explicitly overridden with `-f allow_downgrade=true`.
+     `queue: max`), promote `:stable` then `:release` to `<tag>`'s verified
+     multi-arch (`linux/amd64,linux/arm64`) digest, verify all three tags
+     resolve to the same digest (converging cleanly on re-run if the second
+     write fails), and emit `outpost-release` to private
+     `tumbleweedlabs/outpost-ops`. Moving `:stable` and `:release` backwards to
+     a lower semver is refused unless `-f allow_downgrade=true` is passed.
    - **Published pre-releases (`vX.Y.Z-rc.*` or `prerelease: true`)** verify
      `<tag>` exists as a multi-arch manifest in GHCR without touching `:stable`
      or `:release`, then emit `outpost-release`.
@@ -121,12 +121,12 @@ that ship.
 
 ### GHCR tag contract, VPS `:edge` deploys, snapshots, and rollback
 
-Public `ghcr.io/tumbleweedlabs/outpost` tags follow four strict roles:
+Public `ghcr.io/tumbleweedlabs/outpost` tags follow four roles:
 
 | Tag | Platforms | Updated by | Semantics |
 | --- | --- | --- | --- |
 | `vX.Y.Z` / `vX.Y.Z-rc.*` | `linux/amd64,linux/arm64` | `release.yml` | Immutable per-release tag (draft rebuilds allowed only while unpublished) |
-| `:stable` and `:release` | `linux/amd64,linux/arm64` | `publish-release.yml` | Identical digest, advanced atomically under `publish-release-aliases` only for published non-prerelease `vX.Y.Z` |
+| `:stable` and `:release` | `linux/amd64,linux/arm64` | `publish-release.yml` | Identical digest, promoted sequentially inside `publish-release-aliases` and verified to match only for published non-prerelease `vX.Y.Z` |
 | `:edge-<short-sha>` | `linux/amd64` | `ci.yml` (`vps-edge-build`) | Immutable single-arch `main` build (`Dockerfile --target prebuilt`, reports `0.0.0-dev.<short-sha>`) |
 | `:edge` | `linux/amd64` | `ci.yml` (`vps-edge-promote`) | Monotonic `main` pointer promoted inside `vps-edge-promote` FIFO queue after checking OCI `org.opencontainers.image.revision` and git ancestry |
 
@@ -138,7 +138,7 @@ Public `ghcr.io/tumbleweedlabs/outpost` tags follow four strict roles:
   commit. When `vars.ENABLE_VPS_EDGE_DEPLOY == 'true'` and
   `OPS_DISPATCH_TOKEN` is set, `vps-edge-promote` dispatches `outpost-edge` to
   private `tumbleweedlabs/outpost-ops` (public `tumbleweedlabs/outpost` holds
-  zero VPS SSH keys or Coolify tokens). `outpost-ops` validates the digest
+  no VPS SSH keys or Coolify tokens). `outpost-ops` validates the digest
   against immutable `:edge-<short-sha>`, enforces an on-host deploy lock and
   monotonic high-water check so edge dispatches never regress `:vps` or
   displace a queued formal release or rollback, and treats manual rollbacks as
@@ -150,7 +150,7 @@ Public `ghcr.io/tumbleweedlabs/outpost` tags follow four strict roles:
   Outpost separates three backup formats so frequent `main` deploys never cause
   multi-minute downtime or evict disaster-recovery archives:
   1. **Online SQLite pre-deploy snapshot (`outpost backup` `.tar.gz`):** runs
-     `VACUUM INTO` inside the running container (~2–10s, zero extra container
+     `VACUUM INTO` inside the running container (~2–10s, no extra container
      stop), verifies with `outpost backup verify`, stores in
      `~/outpost-backups-edge/<volume>/` (dir `0700`, file `0600`, keep `10`),
      and removes temporary files from `/var/lib/outpost` via trap. Restorable
@@ -160,8 +160,8 @@ Public `ghcr.io/tumbleweedlabs/outpost` tags follow four strict roles:
   3. **Full-volume cold backup (`.tar.gz`):** stops the container during formal
      `v*` releases and archives the `/var/lib/outpost` Docker volume into
      `~/outpost-backups/<volume>/` (keep `3`), alongside a CLI-compatible
-     `outpost backup` SQLite snapshot. Kept strictly separate for full Drive
-     and mail-cache disaster recovery.
+     `outpost backup` SQLite snapshot. Kept separate for full Drive and
+     mail-cache disaster recovery.
 - **One-click phase-aware rollback (`rollback-vps` in `outpost-ops`):**
   - *Zero-migration rollback (no `db_backup`):* promotes any prior
     `:edge-<short-sha>` (`linux/amd64`) or `v*` (`linux/amd64,linux/arm64`) tag
@@ -178,10 +178,12 @@ Public `ghcr.io/tumbleweedlabs/outpost` tags follow four strict roles:
     `outpost restore` fails *after* replacement starts, the container stays
     stopped (never auto-restarting a newer container that could re-migrate the
     database) so the operator can inspect and run `outpost restore --undo`.
-- **Measured GitHub Actions cache budget:** Primary CI plus Spec #1530 sits at
-  ~9.71 GiB against Spec 1's 10 GiB cache limit (~9.58 GiB baseline + ~138 MiB
-  net addition). `vps-edge-build` restores `go-vet`'s `go-vet-mod-*` module
-  cache strictly read-only and pushes Docker build cache inline to GHCR
+- **Measured GitHub Actions cache budget:** Measured on 2026-12-28 via
+  `gh api repos/tumbleweedlabs/outpost/actions/cache/usage` and local build
+  outputs during `#1569`, primary CI plus Spec #1530 sits at ~9.71 GiB against
+  Spec 1's 10 GiB limit (~9.58 GiB baseline + ~138 MiB net addition).
+  `vps-edge-build` restores `go-vet`'s `go-vet-mod-*` module cache read-only
+  and pushes Docker build cache inline to GHCR
   (`cache-from: type=registry,ref=...:edge`, `cache-to: type=inline`);
   `updates-release` uses ~22.8 MiB of scoped GHA BuildKit/Go cache for a
   ~5.2 MiB `scratch` image.
@@ -202,27 +204,30 @@ from `v*`, `push-relay-v*`, and `mobile-v*` tags:
    Runs `go vet`, `go test -race ./internal/updates/... ./cmd/outpost-updates/...`,
    offline static cross-compilation, a live non-root `scratch` container smoke
    test (including `/healthz`, HTTP `204` `/api/manifest` headers, and volume
-   persistence across container restarts), and pushes only a `dryrun-*` image.
+   persistence across container restarts), and pushes only a `dryrun-*` image
+   (never dispatches to `tumbleweedlabs/outpost-ops`).
 2. **Tag and push** from `main`:
    ```sh
    git tag updates-v1.0.0
    git push origin updates-v1.0.0
    ```
    Promotes the verified multi-arch digest to `updates-v1.0.0` (immutable) and
-   advances `:latest` monotonically for non-prerelease tags. When
-   `vars.ENABLE_UPDATES_RELEASE_DEPLOY == 'true'` and `OPS_DISPATCH_TOKEN` is
-   configured on `tumbleweedlabs/outpost`, it dispatches `updates-release`
-   (`{tag, image, digest}`) to `tumbleweedlabs/outpost-ops`.
+   advances `:latest` monotonically for non-prerelease tags. The
+   `updates-release` dispatch (`{tag, image, digest}`) to
+   `tumbleweedlabs/outpost-ops` fires only when `publish == 'true'` **and**
+   `move_latest == 'true'` **and** `vars.ENABLE_UPDATES_RELEASE_DEPLOY == 'true'`
+   (so dry runs, prereleases like `updates-v1.0.0-rc.1`, and older tags that do
+   not advance `:latest` never trigger a VPS deploy).
 
 ### Hosting and upgrading `updates.outpost.tumbleweedlabs.com` on Coolify
 
 - **Service layout:** Runs as its own Coolify service in the `Outpost` project
-  behind Traefik TLS at `https://updates.outpost.tumbleweedlabs.com`, with zero
+  behind Traefik TLS at `https://updates.outpost.tumbleweedlabs.com`, with no
   published host ports (`OUTPOST_UPDATES_LISTEN=0.0.0.0:8080`, `USER 10001:10001`),
   one persistent Docker volume mounted at `/var/lib/outpost-updates`, a mounted
   read-only public X.509 certificate (`OUTPOST_UPDATES_CERT_FILE`), and a
   Bearer publish token (`OUTPOST_UPDATES_PUBLISH_TOKEN` or
-  `OUTPOST_UPDATES_PUBLISH_TOKEN_FILE`). The RSA private signing key **never**
+  `OUTPOST_UPDATES_PUBLISH_TOKEN_FILE`). The RSA private signing key never
   touches the VPS.
 - **Health probes on `scratch`:** `Dockerfile.updates` uses a `scratch` base
   image (~5.2 MiB) with no shell, `curl`, or `wget` binaries inside the
@@ -263,13 +268,13 @@ make Outpost slower, and say why in the commit.
 The **Mobile Release** workflow (`.github/workflows/mobile-release.yml`) builds,
 verifies, signs, and uploads Outpost mobile release candidates (iOS / iPadOS
 and Android) from a `mobile-v*` tag with `OUTPOST_MOBILE_DOGFOOD_OTA=0` (OTA
-updater compiled out, zero update-server URLs or signing certificates, zero
+updater compiled out, no update-server URLs or signing certificates, no
 phone-home). After manual approval in the `mobile-release` GitHub Environment,
 it allocates one shared odd build number post-approval under the
-`mobile-release-upload` FIFO queue and uploads strictly to **TestFlight
-Internal (`Release Candidates` group)** and the configured **Google Play Closed
-Testing** RC track (`vars.GOOGLE_PLAY_RELEASE_TRACK`, for example `alpha` —
-never `internal` or `production`).
+`mobile-release-upload` FIFO queue and uploads to TestFlight Internal
+(`Release Candidates` group) and the configured Google Play Closed Testing RC
+track (`vars.GOOGLE_PLAY_RELEASE_TRACK`, for example `alpha` — never `internal`
+or `production`).
 
 Daily-driver `main` dogfooding runs separately via
 `.github/workflows/mobile-dogfood.yml` on the single production-identity
