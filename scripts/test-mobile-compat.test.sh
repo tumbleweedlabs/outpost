@@ -670,6 +670,7 @@ test_publish_release_workflow_rejects_non_server_tags() {
         "mobile-v0.1.0" \
         "push-relay-v1.0.0" \
         "push-relay-v1.0.0-rc.1" \
+        "v0.0.0-dev.abc1234" \
         "v1.0" \
         ""; do
         status=0
@@ -684,6 +685,19 @@ test_publish_release_workflow_rejects_non_server_tags() {
         out=$(TAG="$good_tag" bash -euo pipefail -c "$guard_script" 2>&1) || status=$?
         ((status == 0)) || fail "publish-release.yml tag guard rejected valid server tag '$good_tag': $out"
     done
+
+    # Confirm publish-release.yml classifies via the GitHub Releases API,
+    # serializes :stable/:release promotion in one shared concurrency group, and
+    # keeps pre-release verification read-only.
+    local classify_job promote_job verify_job
+    classify_job=$(extract_job_block "$wf" "classify")
+    promote_job=$(extract_job_block "$wf" "promote-aliases")
+    verify_job=$(extract_job_block "$wf" "verify-prerelease")
+    assert_contains "$classify_job" "releases/tags/\$TAG"
+    assert_contains "$promote_job" "group: publish-release-aliases"
+    assert_contains "$promote_job" "cancel-in-progress: false"
+    assert_contains "$verify_job" "packages: read"
+    assert_not_contains "$verify_job" "packages: write"
 }
 
 extract_job_block() {
