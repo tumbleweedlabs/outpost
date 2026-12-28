@@ -19,7 +19,7 @@ import {
   type TerminalWipeReason,
 } from '../cache/use-cache-hydration';
 import { CalendarReminderToasts } from '../calendar/reminder-toasts';
-import { applyServerAppearance, useAppearanceSyncEnabled } from '../appearance/use-appearance';
+import { useSyncServerAppearance } from '../appearance/use-appearance';
 import { DriveUploads } from '../drive/uploads';
 import { resolveTimeZone } from '../lib/date-time';
 import { MailLiveHost, mailTabTitle } from '../mail/live-mail';
@@ -371,10 +371,7 @@ function WorkspaceChrome({ user }: { user: User }) {
   const titleUnreadCount = useMailShellSlots((s) => s.titleUnreadCount);
   const openPillarSwitcherRef = useRef<((direction?: SwitcherDirection) => void) | null>(null);
 
-  const appearanceSyncEnabled = useAppearanceSyncEnabled();
-  useEffect(() => {
-    if (prefs) applyServerAppearance({ theme: prefs.theme, mode: prefs.mode, surface: prefs.surface });
-  }, [prefs, appearanceSyncEnabled]);
+  useSyncServerAppearance(prefs);
   useEffect(() => {
     const page = currentPillar?.title ?? (path.startsWith('/admin') ? 'Admin' : 'User Settings');
     document.title = mailTabTitle(page + ' | Outpost', titleUnreadCount);
