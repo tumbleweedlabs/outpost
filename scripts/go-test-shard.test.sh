@@ -303,6 +303,32 @@ for bad_case in \
     fi
 done
 
+# Warm GOCACHE must never return (cached) test results, while trailing -count=N
+# flags (such as nightly -count=2) must override the leading -count=1 cleanly.
+warm_cache="$scratch/warm-gocache"
+mkdir -p "$warm_cache"
+GOCACHE="$warm_cache" "$script" ./pkg/ 1/4 >/dev/null 2>&1
+second_pkg_out=$(GOCACHE="$warm_cache" "$script" ./pkg/ 1/4 2>/dev/null)
+if [[ $second_pkg_out == *"(cached)"* ]]; then
+    fail "second single-package run against warm GOCACHE returned cached result: $second_pkg_out"
+fi
+
+GOCACHE="$warm_cache" "$script" --packages --exclude /skipme 1/2 >/dev/null 2>&1
+second_pkgs_out=$(GOCACHE="$warm_cache" "$script" --packages --exclude /skipme 1/2 2>/dev/null)
+if [[ $second_pkgs_out == *"(cached)"* ]]; then
+    fail "second --packages run against warm GOCACHE returned cached result: $second_pkgs_out"
+fi
+
+slice_test_funcs=$(printf '%s\n' "$mine" | grep -cE '^Test' || true)
+repeat_pkg_runs=$(GOCACHE="$warm_cache" "$script" ./pkg/ 1/4 -v -count=2 2>/dev/null | grep -cE '^=== RUN +Test[^[:space:]/]+$' || true)
+want_repeat_pkg_runs=$((slice_test_funcs * 2))
+[[ $repeat_pkg_runs == "$want_repeat_pkg_runs" ]] || \
+    fail "single-package -count=2 ran $repeat_pkg_runs top-level Test* functions, expected $want_repeat_pkg_runs"
+
+repeat_pkgs_runs=$(GOCACHE="$warm_cache" "$script" --packages --exclude /skipme --only-packages example.test/shard/alpha 1/1 -v -count=2 2>/dev/null | grep -cE '^=== RUN +Test_alpha$' || true)
+[[ $repeat_pkgs_runs == "2" ]] || \
+    fail "--packages -count=2 ran Test_alpha $repeat_pkgs_runs time(s), expected 2"
+
 # Checked-in CI weights files parse cleanly with zero malformed or duplicate rows.
 for wfile in "$root/scripts/ci-weights/go-rest.tsv" "$root/scripts/ci-weights/go-app.tsv" "$root/scripts/ci-weights/go-drive.tsv"; do
     [[ -f $wfile ]] || { fail "missing checked-in weights file: $wfile"; continue; }

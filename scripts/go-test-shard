@@ -20,11 +20,14 @@ Usage:
   scripts/go-test-shard --packages [--list] [--weights <file>] [--exclude <suffix>]... [--only-packages <csv>] <index>/<total> [go test flags...]
 
 Runs slice <index> of <total> of <package>'s tests:
-  go test [flags] -run '^(TestA|TestB)$' <package>
+  go test -count=1 [flags] -run '^(TestA|TestB)$' <package>
 Or with --packages, runs slice <index> of <total> of the module's packages
 (optionally excluding one package per --exclude <suffix>, and optionally
 restricting to a comma-separated list of package import paths or relative
 ./path entries via --only-packages).
+-count=1 is placed before caller flags so warm build caches reuse compiled
+packages without returning (cached) test results, while trailing -count=N
+overrides it cleanly.
 <index> counts from 1. --list prints the slice's test or package names and exits.
 --weights <file> reads tab/whitespace-separated "<name> <seconds>" rows (ignoring
 blank lines and '#' comments) and assigns measured items longest-first, dealing
@@ -258,7 +261,7 @@ for item in requested:
     total_pkgs=$(printf '%s\n' "$all_pkgs" | wc -l | tr -d ' ')
     printf 'go-test-shard: package slice %s runs %d of %d packages\n' \
         "$shard" "${#picked_arr[@]}" "$total_pkgs" >&2
-    exec go test "$@" "${picked_arr[@]}"
+    exec go test -count=1 "$@" "${picked_arr[@]}"
 fi
 
 # Forward any -gcflags from the caller so the -list build shares the exact
@@ -297,4 +300,4 @@ fi
 pattern="^($(printf '%s\n' "$picked" | paste -sd'|' -))\$"
 printf 'go-test-shard: slice %s of %s runs %d of %d tests\n' \
     "$shard" "$pkg" "$(printf '%s\n' "$picked" | wc -l)" "$(printf '%s\n' "$names" | wc -l)" >&2
-exec go test "$@" -run "$pattern" "$pkg"
+exec go test -count=1 "$@" -run "$pattern" "$pkg"
