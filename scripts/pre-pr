@@ -443,8 +443,9 @@ while IFS= read -r file; do
             scripts/check-deploy* | scripts/check-vulns* | scripts/docs-screenshots | \
             scripts/ghcr-manifest* | scripts/interop/* | scripts/pre-mobile-release | \
             scripts/report-perf-drift* | scripts/restore-perf-history* | \
-            scripts/run-mobile-e2e* | scripts/run-web-perf | scripts/test-docker.sh | \
-            scripts/test-release-upgrade* | scripts/write-maestro-flake-status.py)
+            scripts/run-mobile-e2e* | scripts/run-web-perf | scripts/test-docker-prebuilt* | \
+            scripts/test-docker.sh | scripts/test-release-upgrade* | \
+            scripts/write-maestro-flake-status.py)
             ;;
         # Any unmapped path fails closed to full coverage.
         *)

@@ -17,7 +17,7 @@ lint() {
         echo "shellcheck not found; skipping lint (CI runs it)" >&2
         return
     fi
-    shellcheck "$script" "${BASH_SOURCE[0]}" "$root/scripts/test-docker.sh"
+    shellcheck "$script" "${BASH_SOURCE[0]}" "$root/scripts/test-docker.sh" "$root/scripts/test-docker-prebuilt.sh"
 }
 
 command -v python3 >/dev/null 2>&1 || { echo "python3 is required for the stand-in outpost" >&2; exit 1; }
