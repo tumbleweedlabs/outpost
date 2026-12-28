@@ -6,6 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 
 import {
+  type PlayReleaseStatus,
   parseRetryAfterMs,
   uploadBundleToGooglePlay,
   validateGooglePlayChannelTrack,
@@ -329,7 +330,13 @@ describe('mobile/scripts/upload-google-play.mjs', () => {
       channel: 'dogfood',
       track: 'internal',
     });
-    expect(validateGooglePlayChannelTrack({ channel: 'release', track: 'alpha' })).toEqual({
+    expect(
+      validateGooglePlayChannelTrack({
+        channel: 'release',
+        track: 'alpha',
+        allowedReleaseTracks: ['alpha'],
+      }),
+    ).toEqual({
       channel: 'release',
       track: 'alpha',
     });
@@ -364,12 +371,14 @@ describe('mobile/scripts/upload-google-play.mjs', () => {
         label: 'release -> production',
         channel: 'release',
         track: 'production',
+        allowedReleaseTracks: ['alpha'],
         pattern: /production/i,
       },
       {
         label: 'release -> Production (case-insensitive)',
         channel: 'release',
         track: 'Production',
+        allowedReleaseTracks: ['alpha'],
         pattern: /production/i,
       },
       {
@@ -380,9 +389,30 @@ describe('mobile/scripts/upload-google-play.mjs', () => {
         pattern: /production/i,
       },
       {
+        label: 'release -> wear:production (form-factor prefixed track)',
+        channel: 'release',
+        track: 'wear:production',
+        allowedReleaseTracks: ['wear:production'],
+        pattern: /form-factor|:/i,
+      },
+      {
+        label: 'dogfood -> automotive:internal (form-factor prefixed track)',
+        channel: 'dogfood',
+        track: 'automotive:internal',
+        pattern: /form-factor|:/i,
+      },
+      {
+        label: 'release -> tv:beta (form-factor prefixed track)',
+        channel: 'release',
+        track: 'tv:beta',
+        allowedReleaseTracks: ['alpha'],
+        pattern: /form-factor|:/i,
+      },
+      {
         label: 'release -> beta (open testing)',
         channel: 'release',
         track: 'beta',
+        allowedReleaseTracks: ['alpha'],
         pattern: /beta/i,
       },
       {
@@ -395,12 +425,14 @@ describe('mobile/scripts/upload-google-play.mjs', () => {
         label: 'release -> internal',
         channel: 'release',
         track: 'internal',
+        allowedReleaseTracks: ['alpha'],
         pattern: /internal/i,
       },
       {
         label: 'release -> Internal (case-insensitive)',
         channel: 'release',
         track: 'Internal',
+        allowedReleaseTracks: ['alpha'],
         pattern: /internal/i,
       },
       {
@@ -444,6 +476,7 @@ describe('mobile/scripts/upload-google-play.mjs', () => {
         label: 'missing track for release',
         channel: 'release',
         track: '',
+        allowedReleaseTracks: ['alpha'],
         pattern: /track/i,
       },
       {
@@ -462,7 +495,14 @@ describe('mobile/scripts/upload-google-play.mjs', () => {
         label: 'path traversal track',
         channel: 'release',
         track: '../production',
+        allowedReleaseTracks: ['alpha'],
         pattern: /track/i,
+      },
+      {
+        label: 'release with omitted allowlist fails closed (typo guard)',
+        channel: 'release',
+        track: 'qa-typo',
+        pattern: /allowlist/i,
       },
       {
         label: 'release track not in configured allowlist',
@@ -482,6 +522,7 @@ describe('mobile/scripts/upload-google-play.mjs', () => {
         label: 'invalid releaseStatus',
         channel: 'release',
         track: 'alpha',
+        allowedReleaseTracks: ['alpha'],
         releaseStatus: 'inProgress',
         pattern: /releaseStatus|status/i,
       },
@@ -497,7 +538,7 @@ describe('mobile/scripts/upload-google-play.mjs', () => {
           channel: tc.channel as 'dogfood' | 'release',
           track: tc.track as string,
           allowedReleaseTracks: tc.allowedReleaseTracks,
-          releaseStatus: tc.releaseStatus ?? 'completed',
+          releaseStatus: (tc.releaseStatus ?? 'completed') as PlayReleaseStatus,
           appVersion: '0.1.0-beta.8',
           expectedVersionCode: '29972276',
           fetchImpl: fetchImpl as unknown as typeof globalThis.fetch,
@@ -840,6 +881,32 @@ describe('mobile/scripts/upload-google-play.mjs', () => {
     ]);
     expect(badDogfoodAlpha.status).toBe(1);
     expect(badDogfoodAlpha.stderr).toMatch(/dogfood/i);
+
+    const badAllowlistOmitted = runCli([
+      '--validate-only',
+      '--channel',
+      'release',
+      '--track',
+      'alpha',
+      '--release-status',
+      'completed',
+    ]);
+    expect(badAllowlistOmitted.status).toBe(1);
+    expect(badAllowlistOmitted.stderr).toMatch(/allowlist/i);
+
+    const badFormFactor = runCli([
+      '--validate-only',
+      '--channel',
+      'release',
+      '--track',
+      'wear:production',
+      '--allowed-release-track',
+      'wear:production',
+      '--release-status',
+      'completed',
+    ]);
+    expect(badFormFactor.status).toBe(1);
+    expect(badFormFactor.stderr).toMatch(/form-factor|:/i);
 
     const badAllowlistMismatch = runCli([
       '--validate-only',

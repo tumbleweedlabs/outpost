@@ -314,6 +314,42 @@ exec ${JSON.stringify(process.execPath)} "$@"
     expect(missingReleaseTrack.stderr).toMatch(/GOOGLE_PLAY_TRACK|GOOGLE_PLAY_RELEASE_TRACK/i);
     expect(fs.existsSync(logFile)).toBe(false);
 
+    // Live formal release with GOOGLE_PLAY_TRACK=qa-typo but missing GOOGLE_PLAY_RELEASE_TRACK MUST fail closed.
+    const missingReleaseAllowlist = run([], {
+      APP_VARIANT: 'production',
+      OUTPOST_MOBILE_DOGFOOD_OTA: '0',
+      OUTPOST_MOBILE_BUILD_CHANNEL: 'release',
+      GOOGLE_PLAY_TRACK: 'qa-typo',
+    });
+    expect(missingReleaseAllowlist.status).toBe(1);
+    expect(missingReleaseAllowlist.stderr).toMatch(/GOOGLE_PLAY_RELEASE_TRACK|allowlist/i);
+    expect(fs.existsSync(logFile)).toBe(false);
+
+    // Dry-run formal release with GOOGLE_PLAY_TRACK=qa-typo and no GOOGLE_PLAY_RELEASE_TRACK MUST also fail closed.
+    const dryRunMissingAllowlist = run(['--dry-run'], {
+      APP_VARIANT: 'production',
+      OUTPOST_MOBILE_DOGFOOD_OTA: '0',
+      OUTPOST_MOBILE_BUILD_CHANNEL: 'release',
+      GOOGLE_PLAY_TRACK: 'qa-typo',
+    });
+    expect(dryRunMissingAllowlist.status).toBe(1);
+    expect(dryRunMissingAllowlist.stderr).toMatch(/allowlist/i);
+    expect(fs.existsSync(logFile)).toBe(false);
+
+    // Form-factor prefixed tracks (wear:production, automotive:internal, tv:beta) MUST fail.
+    for (const prefixedTrack of ['wear:production', 'automotive:internal', 'tv:beta']) {
+      const res = run(['--dry-run'], {
+        APP_VARIANT: 'production',
+        OUTPOST_MOBILE_DOGFOOD_OTA: '0',
+        OUTPOST_MOBILE_BUILD_CHANNEL: 'release',
+        GOOGLE_PLAY_TRACK: prefixedTrack,
+        GOOGLE_PLAY_RELEASE_TRACK: prefixedTrack,
+      });
+      expect(res.status).toBe(1);
+      expect(res.stderr).toMatch(/form-factor|:/i);
+      expect(fs.existsSync(logFile)).toBe(false);
+    }
+
     // Formal release -> internal MUST fail even in --dry-run / --preflight-only.
     const releaseInternal = run(['--preflight-only', '--skip-prebuild'], {
       APP_VARIANT: 'production',
@@ -376,10 +412,25 @@ exec ${JSON.stringify(process.execPath)} "$@"
       OUTPOST_MOBILE_DOGFOOD_OTA: '1',
       OUTPOST_MOBILE_BUILD_CHANNEL: 'dogfood',
       OUTPOST_MOBILE_GIT_SHA: SAMPLE_FULL_SHA,
+      OUTPOST_MOBILE_EXPECTED_RUNTIME_VERSION: SAMPLE_FINGERPRINT,
       GOOGLE_PLAY_RELEASE_TRACK: 'alpha',
     });
     expect(dogfoodMissingTrack.status).toBe(1);
     expect(dogfoodMissingTrack.stderr).toMatch(/GOOGLE_PLAY_TRACK|track/i);
+    expect(fs.existsSync(logFile)).toBe(false);
+
+    // Live dogfood upload with missing OUTPOST_MOBILE_EXPECTED_RUNTIME_VERSION MUST fail fast (no silent self-comparison).
+    const dogfoodMissingExpectedFingerprint = run([], {
+      APP_VARIANT: 'production',
+      OUTPOST_MOBILE_DOGFOOD_OTA: '1',
+      OUTPOST_MOBILE_BUILD_CHANNEL: 'dogfood',
+      OUTPOST_MOBILE_GIT_SHA: SAMPLE_FULL_SHA,
+      GOOGLE_PLAY_TRACK: 'internal',
+    });
+    expect(dogfoodMissingExpectedFingerprint.status).toBe(1);
+    expect(dogfoodMissingExpectedFingerprint.stderr).toMatch(
+      /OUTPOST_MOBILE_EXPECTED_RUNTIME_VERSION/i,
+    );
     expect(fs.existsSync(logFile)).toBe(false);
 
     // Live upload on development variant MUST fail.
@@ -669,15 +720,84 @@ fs.writeFileSync(
       writeGradleOutputsScript,
       `const fs = require('node:fs');
 const path = require('node:path');
+const zlib = require('node:zlib');
+
+function writeStoredZip(destPath, entries) {
+  const localParts = [];
+  const centralParts = [];
+  let offset = 0;
+
+  for (const [name, content] of entries) {
+    const nameBuf = Buffer.from(name, 'utf8');
+    const dataBuf = Buffer.from(content, 'utf8');
+    const crc = zlib.crc32(dataBuf) >>> 0;
+
+    const localHeader = Buffer.alloc(30);
+    localHeader.writeUInt32LE(0x04034b50, 0);
+    localHeader.writeUInt16LE(20, 4);
+    localHeader.writeUInt16LE(0, 6);
+    localHeader.writeUInt16LE(0, 8);
+    localHeader.writeUInt16LE(0, 10);
+    localHeader.writeUInt16LE(0, 12);
+    localHeader.writeUInt32LE(crc, 14);
+    localHeader.writeUInt32LE(dataBuf.length, 18);
+    localHeader.writeUInt32LE(dataBuf.length, 22);
+    localHeader.writeUInt16LE(nameBuf.length, 26);
+    localHeader.writeUInt16LE(0, 28);
+    localParts.push(localHeader, nameBuf, dataBuf);
+
+    const centralHeader = Buffer.alloc(46);
+    centralHeader.writeUInt32LE(0x02014b50, 0);
+    centralHeader.writeUInt16LE(20, 4);
+    centralHeader.writeUInt16LE(20, 6);
+    centralHeader.writeUInt16LE(0, 8);
+    centralHeader.writeUInt16LE(0, 10);
+    centralHeader.writeUInt16LE(0, 12);
+    centralHeader.writeUInt16LE(0, 14);
+    centralHeader.writeUInt32LE(crc, 16);
+    centralHeader.writeUInt32LE(dataBuf.length, 20);
+    centralHeader.writeUInt32LE(dataBuf.length, 24);
+    centralHeader.writeUInt16LE(nameBuf.length, 28);
+    centralHeader.writeUInt16LE(0, 30);
+    centralHeader.writeUInt16LE(0, 32);
+    centralHeader.writeUInt16LE(0, 34);
+    centralHeader.writeUInt16LE(0, 36);
+    centralHeader.writeUInt32LE(0, 38);
+    centralHeader.writeUInt32LE(offset, 42);
+    centralParts.push(centralHeader, nameBuf);
+
+    offset += localHeader.length + nameBuf.length + dataBuf.length;
+  }
+
+  const centralSize = centralParts.reduce((sum, buf) => sum + buf.length, 0);
+  const eocd = Buffer.alloc(22);
+  eocd.writeUInt32LE(0x06054b50, 0);
+  eocd.writeUInt16LE(0, 4);
+  eocd.writeUInt16LE(0, 6);
+  eocd.writeUInt16LE(entries.length, 8);
+  eocd.writeUInt16LE(entries.length, 10);
+  eocd.writeUInt32LE(centralSize, 12);
+  eocd.writeUInt32LE(offset, 16);
+  eocd.writeUInt16LE(0, 20);
+
+  fs.writeFileSync(destPath, Buffer.concat([...localParts, ...centralParts, eocd]));
+}
+
 const [fixturesPath] = process.argv.slice(2);
 const fixtures = JSON.parse(fs.readFileSync(fixturesPath, 'utf8'));
 const mergedDir = path.join(
   process.cwd(),
   'app/build/intermediates/merged_manifests/release/processReleaseMainManifest',
 );
+const bundleDir = path.join(process.cwd(), 'app/build/outputs/bundle/release');
 fs.mkdirSync(mergedDir, { recursive: true });
-fs.mkdirSync(path.join(process.cwd(), 'app/build/outputs/bundle/release'), { recursive: true });
+fs.mkdirSync(bundleDir, { recursive: true });
 fs.writeFileSync(path.join(mergedDir, 'AndroidManifest.xml'), fixtures.mergedManifestXml);
+const entries = [['base/assets/app.config', fixtures.embeddedAppConfigJson]];
+if (fixtures.aabFingerprint !== null) {
+  entries.push(['base/assets/fingerprint', fixtures.aabFingerprint]);
+}
+writeStoredZip(path.join(bundleDir, 'app-release.aab'), entries);
 `,
       'utf8',
     );
@@ -694,14 +814,6 @@ cat > "$PWD/android/gradlew" <<'GRADLE_EOF'
 set -euo pipefail
 ${JSON.stringify(process.execPath)} ${JSON.stringify(recordEnvScript)} ${JSON.stringify(gradleEnvLog)}
 ${JSON.stringify(process.execPath)} ${JSON.stringify(writeGradleOutputsScript)} ${JSON.stringify(fixturesPath)}
-python3 - ${JSON.stringify(fixturesPath)} "$PWD/app/build/outputs/bundle/release/app-release.aab" <<'PY_EOF'
-import json, sys, zipfile
-fixtures = json.loads(open(sys.argv[1], "r", encoding="utf-8").read())
-with zipfile.ZipFile(sys.argv[2], "w") as zf:
-    zf.writestr("base/assets/app.config", fixtures["embeddedAppConfigJson"])
-    if fixtures["aabFingerprint"] is not None:
-        zf.writestr("base/assets/fingerprint", fixtures["aabFingerprint"])
-PY_EOF
 GRADLE_EOF
 chmod +x "$PWD/android/gradlew"
 `,
@@ -840,6 +952,7 @@ exec ${JSON.stringify(process.execPath)} "$@"
         ANDROID_UPLOAD_KEY_PASSWORD: 'key-password',
         GOOGLE_PLAY_SERVICE_ACCOUNT_JSON_PATH: sandbox.serviceAccountPath,
         GOOGLE_PLAY_TRACK: 'alpha',
+        GOOGLE_PLAY_RELEASE_TRACK: 'alpha',
       }),
     });
 

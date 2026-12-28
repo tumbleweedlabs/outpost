@@ -12,7 +12,7 @@ export const DOGFOOD_PLAY_TRACK = 'internal';
 export const FORBIDDEN_RELEASE_PLAY_TRACKS = Object.freeze(['internal', 'production', 'beta']);
 export const PLAY_RELEASE_STATUSES = Object.freeze(['completed', 'draft']);
 
-const INVALID_TRACK_CHARS_PATTERN = /[\u0000-\u001f\u007f/\\?#%]/;
+const INVALID_TRACK_CHARS_PATTERN = /[\u0000-\u001f\u007f/\\?#%:]/;
 
 function assertValidTrackName(track, label = 'Google Play track') {
   if (typeof track !== 'string' || track.length === 0) {
@@ -22,7 +22,9 @@ function assertValidTrackName(track, label = 'Google Play track') {
     throw new Error(`Invalid ${label} "${track}": must not have leading or trailing whitespace.`);
   }
   if (INVALID_TRACK_CHARS_PATTERN.test(track) || track.includes('..')) {
-    throw new Error(`Invalid ${label} "${track}": contains forbidden path or control characters.`);
+    throw new Error(
+      `Invalid ${label} "${track}": contains forbidden path, control, or form-factor prefix (":") characters.`,
+    );
   }
 }
 
@@ -71,26 +73,24 @@ export function validateGooglePlayChannelTrack({ channel, track, allowedReleaseT
     );
   }
 
-  if (allowedReleaseTracks !== undefined) {
-    if (!Array.isArray(allowedReleaseTracks) || allowedReleaseTracks.length === 0) {
+  if (!Array.isArray(allowedReleaseTracks) || allowedReleaseTracks.length === 0) {
+    throw new Error(
+      'Channel "release" requires a non-empty configured Closed Testing track allowlist (allowedReleaseTracks / --allowed-release-track).',
+    );
+  }
+  for (const candidate of allowedReleaseTracks) {
+    assertValidTrackName(candidate, 'configured release track allowlist entry');
+    const loweredCandidate = candidate.toLowerCase();
+    if (FORBIDDEN_RELEASE_PLAY_TRACKS.includes(loweredCandidate)) {
       throw new Error(
-        'Configured release Closed Testing track allowlist must be a non-empty array of track names.',
+        `Configured release track allowlist cannot contain forbidden track "${candidate}".`,
       );
     }
-    for (const candidate of allowedReleaseTracks) {
-      assertValidTrackName(candidate, 'configured release track allowlist entry');
-      const loweredCandidate = candidate.toLowerCase();
-      if (FORBIDDEN_RELEASE_PLAY_TRACKS.includes(loweredCandidate)) {
-        throw new Error(
-          `Configured release track allowlist cannot contain forbidden track "${candidate}".`,
-        );
-      }
-    }
-    if (!allowedReleaseTracks.includes(track)) {
-      throw new Error(
-        `Google Play track "${track}" is not in the configured release Closed Testing track allowlist (${allowedReleaseTracks.join(', ')}).`,
-      );
-    }
+  }
+  if (!allowedReleaseTracks.includes(track)) {
+    throw new Error(
+      `Google Play track "${track}" is not in the configured release Closed Testing track allowlist (${allowedReleaseTracks.join(', ')}).`,
+    );
   }
 
   return { channel, track };
@@ -549,7 +549,7 @@ function usage() {
     '',
     'Channel-to-track allowlist:',
     '  dogfood -> internal (strictly)',
-    '  release -> configured Closed Testing RC track (e.g. alpha; forbids internal, beta, and production)',
+    '  release -> explicitly allowlisted Closed Testing RC track (--allowed-release-track required; forbids internal, beta, production, and form-factor prefixed tracks)',
   ].join('\n');
 }
 

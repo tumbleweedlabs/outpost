@@ -25,7 +25,7 @@ export interface UploadGooglePlayOptions {
   readonly channel: PlayUploadChannel;
   readonly track: string;
   readonly allowedReleaseTracks?: readonly string[];
-  readonly releaseStatus: PlayReleaseStatus | string;
+  readonly releaseStatus: PlayReleaseStatus;
   readonly appVersion: string;
   readonly expectedVersionCode: string;
   readonly fetchImpl?: typeof globalThis.fetch;

@@ -32,7 +32,7 @@
 #   OUTPOST_MOBILE_DOGFOOD_OTA                0 (default) | 1 (requires APP_VARIANT=production + 40-char OUTPOST_MOBILE_GIT_SHA)
 #   OUTPOST_MOBILE_BUILD_CHANNEL              dogfood | release | development (default: derived from APP_VARIANT + OUTPOST_MOBILE_DOGFOOD_OTA)
 #   OUTPOST_MOBILE_GIT_SHA                    Commit SHA provenance (required 40-char hex when OUTPOST_MOBILE_DOGFOOD_OTA=1)
-#   OUTPOST_MOBILE_EXPECTED_RUNTIME_VERSION   Optional 40-char hex Android fingerprint expected in archived .aab (dogfood OTA only; computed if unset)
+#   OUTPOST_MOBILE_EXPECTED_RUNTIME_VERSION   40-char hex Android fingerprint expected in archived .aab (required for live dogfood uploads; computed locally on --dry-run if unset)
 #   OUTPOST_MOBILE_UPDATES_URL                Optional override updates URL (requires OUTPOST_MOBILE_ALLOW_TEST_OTA_CONFIG=1)
 #   OUTPOST_MOBILE_OTA_CERT_PATH              Optional override code-signing cert PEM path (requires OUTPOST_MOBILE_ALLOW_TEST_OTA_CONFIG=1)
 #   OUTPOST_MOBILE_ALLOW_TEST_OTA_CONFIG      0 (default) | 1 (test fixtures only)
@@ -50,7 +50,7 @@
 #   GOOGLE_PLAY_SERVICE_ACCOUNT_JSON_PATH     Path to Play Developer API service account JSON (or *_BASE64)
 #   GOOGLE_PLAY_SERVICE_ACCOUNT_JSON_BASE64   Base64-encoded Play Developer API service account JSON
 #   GOOGLE_PLAY_TRACK                         Target Google Play track (`internal` for dogfood; configured Closed Testing RC track e.g. `alpha` for release)
-#   GOOGLE_PLAY_RELEASE_TRACK                 Configured Closed Testing RC track allowlist for `release` builds (e.g. `alpha`)
+#   GOOGLE_PLAY_RELEASE_TRACK                 Configured Closed Testing RC track allowlist (required for live `release` uploads, e.g. `alpha`)
 #   GOOGLE_PLAY_RELEASE_STATUS                completed (default) | draft
 #   OUTPOST_ANDROID_ARTIFACT_DIR              Optional directory to copy the signed .aab into
 set -euo pipefail
@@ -205,6 +205,9 @@ if [[ -n "${OUTPOST_MOBILE_EXPECTED_RUNTIME_VERSION:-}" ]]; then
     exit 1
   fi
   EXPECTED_RUNTIME_VERSION="$OUTPOST_MOBILE_EXPECTED_RUNTIME_VERSION"
+elif [[ "$OUTPOST_MOBILE_DOGFOOD_OTA" == "1" && "$DRY_RUN" == "0" ]]; then
+  echo "release-android.sh: OUTPOST_MOBILE_EXPECTED_RUNTIME_VERSION is required for live dogfood OTA uploads (pass CI's computed Android fingerprint, or use --dry-run for local builds)." >&2
+  exit 1
 fi
 
 OUTPOST_REQUIRE_GOOGLE_SERVICES="${OUTPOST_REQUIRE_GOOGLE_SERVICES:-1}"
@@ -249,8 +252,8 @@ else
   elif [[ -n "$RAW_GOOGLE_PLAY_RELEASE_TRACK" ]]; then
     GOOGLE_PLAY_TRACK="$RAW_GOOGLE_PLAY_RELEASE_TRACK"
   fi
-  if ((DRY_RUN == 0)) && [[ -z "$GOOGLE_PLAY_TRACK" ]]; then
-    echo 'release-android.sh: GOOGLE_PLAY_TRACK (or GOOGLE_PLAY_RELEASE_TRACK) is required for live "release" uploads; configure a Google Play Closed Testing RC track such as "alpha" (formal releases never default to "internal").' >&2
+  if ((DRY_RUN == 0)) && [[ -z "$RAW_GOOGLE_PLAY_RELEASE_TRACK" ]]; then
+    echo 'release-android.sh: GOOGLE_PLAY_RELEASE_TRACK is required for live "release" uploads; configure the allowlisted Google Play Closed Testing RC track such as "alpha" (formal releases never default to "internal").' >&2
     exit 1
   fi
   if ((DRY_RUN == 0)) || [[ -n "$GOOGLE_PLAY_TRACK" ]] || [[ -n "$RAW_GOOGLE_PLAY_RELEASE_TRACK" ]]; then
@@ -291,7 +294,7 @@ if [[ ! "$BUILD_NUMBER" =~ ^[1-9][0-9]*$ ]]; then
   exit 1
 fi
 
-if [[ "$OUTPOST_MOBILE_DOGFOOD_OTA" == "1" && "$PREFLIGHT_ONLY" == "0" && -z "$EXPECTED_RUNTIME_VERSION" ]]; then
+if [[ "$OUTPOST_MOBILE_DOGFOOD_OTA" == "1" && "$DRY_RUN" == "1" && "$PREFLIGHT_ONLY" == "0" && -z "$EXPECTED_RUNTIME_VERSION" ]]; then
   EXPECTED_RUNTIME_VERSION="$(node "$MOBILE_DIR/scripts/compute-fingerprint.mjs" --platform android --profile dogfood)"
   if [[ ! "$EXPECTED_RUNTIME_VERSION" =~ ^[0-9a-f]{40}$ ]]; then
     printf 'release-android.sh: compute-fingerprint.mjs returned invalid Android fingerprint "%s"\n' "$EXPECTED_RUNTIME_VERSION" >&2
