@@ -1,6 +1,7 @@
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { build } from 'vite';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { checkWebLicenses, collectFirstPartyPackages, isFirstPartyPackage } from './check-licenses.mjs';
@@ -360,5 +361,17 @@ describe('export-licenses.mjs prebuilt JSON consumption and standalone fallback'
       license: 'MIT',
       license_text: 'MIT Fallback',
     });
+  });
+});
+
+describe('Docker build context includes web/scripts/license-inventory.mjs for vite.config.ts', () => {
+  it('allows and copies web/scripts/license-inventory.mjs in .dockerignore and Dockerfile', () => {
+    const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
+    const dockerignore = readFileSync(join(repoRoot, '.dockerignore'), 'utf8');
+    const dockerfile = readFileSync(join(repoRoot, 'Dockerfile'), 'utf8');
+
+    expect(dockerignore).toMatch(/^!web\/scripts\/$/m);
+    expect(dockerignore).toMatch(/^!web\/scripts\/license-inventory\.mjs$/m);
+    expect(dockerfile).toMatch(/COPY\s+web\/scripts\/license-inventory\.mjs\s+\.\/scripts\/license-inventory\.mjs/);
   });
 });
