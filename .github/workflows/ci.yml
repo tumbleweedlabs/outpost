@@ -1462,7 +1462,8 @@ jobs:
     name: vps-edge-build
     needs: [plan, all-go, all-contract]
     if: >-
-      ${{ github.event_name == 'push'
+      ${{ !cancelled()
+          && github.event_name == 'push'
           && github.ref == 'refs/heads/main'
           && github.repository == 'tumbleweedlabs/outpost'
           && needs.plan.result == 'success'
@@ -1541,6 +1542,29 @@ jobs:
         if: ${{ steps.edge_plan.outputs.action == 'deliver' && steps.existing.outputs.reused != 'true' }}
         with:
           go-version-file: go.mod
+          # Linking with -trimpath -tags webui produces different Go build
+          # cache keys than make build-binary; use dedicated module + rolling
+          # GOCACHE entries below so subsequent runs only re-link ./cmd/outpost.
+          cache: false
+      - name: Restore Go module cache for vps-edge-build
+        id: cache-mod
+        if: ${{ steps.edge_plan.outputs.action == 'deliver' && steps.existing.outputs.reused != 'true' }}
+        uses: actions/cache/restore@v6
+        with:
+          path: ~/go/pkg/mod
+          key: vps-edge-mod-${{ runner.os }}-${{ hashFiles('go.mod', 'go.sum') }}
+          restore-keys: |
+            vps-edge-mod-${{ runner.os }}-
+      - name: Restore Go trimpath/webui build cache for vps-edge-build
+        id: cache-build
+        if: ${{ steps.edge_plan.outputs.action == 'deliver' && steps.existing.outputs.reused != 'true' }}
+        uses: actions/cache/restore@v6
+        with:
+          path: ${{ runner.temp }}/vps-edge-gocache
+          key: vps-edge-go-trimpath-webui-${{ runner.os }}-${{ hashFiles('go.mod', 'go.sum') }}-${{ hashFiles('**/*.go') }}
+          restore-keys: |
+            vps-edge-go-trimpath-webui-${{ runner.os }}-${{ hashFiles('go.mod', 'go.sum') }}-
+            vps-edge-go-trimpath-webui-${{ runner.os }}-
       - name: Download prebuilt web bundle artifact
         if: ${{ steps.edge_plan.outputs.action == 'deliver' && steps.existing.outputs.reused != 'true' }}
         uses: actions/download-artifact@v8
@@ -1551,8 +1575,10 @@ jobs:
         if: ${{ steps.edge_plan.outputs.action == 'deliver' && steps.existing.outputs.reused != 'true' }}
         env:
           VERSION: ${{ steps.edge_plan.outputs.version }}
+          GOCACHE: ${{ runner.temp }}/vps-edge-gocache
         run: |
           set -euo pipefail
+          mkdir -p "$GOCACHE"
           tar -xf "${RUNNER_TEMP}/ci-binaries/ci-binaries.tar" web/build
           make verify-prebuilt-web
           prebuilt_ctx="${RUNNER_TEMP}/prebuilt-bin"
@@ -1576,6 +1602,18 @@ jobs:
             exit 1
           fi
           echo "Linked linux/amd64 outpost binary with embedded version $got"
+      - name: Save Go module cache for vps-edge-build
+        if: ${{ steps.edge_plan.outputs.action == 'deliver' && steps.existing.outputs.reused != 'true' && steps.cache-mod.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@v6
+        with:
+          path: ~/go/pkg/mod
+          key: ${{ steps.cache-mod.outputs.cache-primary-key }}
+      - name: Save Go trimpath/webui build cache for vps-edge-build
+        if: ${{ steps.edge_plan.outputs.action == 'deliver' && steps.existing.outputs.reused != 'true' && steps.cache-build.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@v6
+        with:
+          path: ${{ runner.temp }}/vps-edge-gocache
+          key: ${{ steps.cache-build.outputs.cache-primary-key }}
       - uses: docker/setup-buildx-action@v4
         if: ${{ steps.edge_plan.outputs.action == 'deliver' && steps.existing.outputs.reused != 'true' }}
       - uses: docker/login-action@v4
@@ -1584,7 +1622,7 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-      - name: Build and push temporary single-arch linux/amd64 edge image
+      - name: Build and push single-arch linux/amd64 edge image by digest
         id: build
         if: ${{ steps.edge_plan.outputs.action == 'deliver' && steps.existing.outputs.reused != 'true' }}
         uses: docker/build-push-action@v7
@@ -1594,10 +1632,10 @@ jobs:
           build-contexts: |
             prebuilt-bin=${{ runner.temp }}/prebuilt-bin
           platforms: linux/amd64
-          push: true
           provenance: false
           sbom: false
-          tags: ${{ steps.edge_plan.outputs.image }}:tmp-edge-${{ github.run_id }}-${{ github.run_attempt }}
+          outputs: |
+            type=image,name=${{ steps.edge_plan.outputs.image }},push-by-digest=true,name-canonical=true,oci-mediatypes=true,push=true
           labels: |
             org.opencontainers.image.title=Outpost
             org.opencontainers.image.source=https://github.com/${{ github.repository }}
@@ -1608,8 +1646,8 @@ jobs:
             manifest:org.opencontainers.image.revision=${{ github.sha }}
             manifest:org.opencontainers.image.version=${{ steps.edge_plan.outputs.version }}
             manifest:org.outpost.commit_count=${{ steps.edge_plan.outputs.commit_count }}
-          cache-from: type=gha,scope=vps-edge
-          cache-to: type=gha,mode=max,scope=vps-edge
+          cache-from: type=registry,ref=${{ steps.edge_plan.outputs.image }}:edge
+          cache-to: type=inline
       - name: Verify annotations and promote immutable edge tag
         if: ${{ steps.edge_plan.outputs.action == 'deliver' && steps.existing.outputs.reused != 'true' }}
         env:
@@ -1683,7 +1721,8 @@ jobs:
     name: vps-edge-promote
     needs: [plan, all-go, all-contract, vps-edge-build]
     if: >-
-      ${{ github.event_name == 'push'
+      ${{ !cancelled()
+          && github.event_name == 'push'
           && github.ref == 'refs/heads/main'
           && github.repository == 'tumbleweedlabs/outpost'
           && needs.plan.result == 'success'
@@ -1768,7 +1807,7 @@ jobs:
             exit 0
           fi
           if [[ -z ${OPS_DISPATCH_TOKEN:-} ]]; then
-            echo "OPS_DISPATCH_TOKEN is not configured; skipping outpost-edge dispatch to tumbleweedlabs/outpost-ops"
+            echo "::warning::ENABLE_VPS_EDGE_DEPLOY is 'true' but OPS_DISPATCH_TOKEN is not configured; skipping outpost-edge dispatch to tumbleweedlabs/outpost-ops"
             exit 0
           fi
           if [[ $GITHUB_EVENT_NAME != "push" || $GITHUB_REF != "refs/heads/main" || $GITHUB_REPOSITORY != "tumbleweedlabs/outpost" ]]; then

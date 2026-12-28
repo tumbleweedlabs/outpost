@@ -47,11 +47,18 @@ run() {
 
 scratch=$(mktemp -d "${TMPDIR:-/tmp}/plan-vps-edge-test.XXXXXX")
 registry_pid=""
-cleanup() {
+registry_port=""
+stop_mock_registry() {
     if [[ -n $registry_pid ]]; then
         kill "$registry_pid" 2>/dev/null || true
         wait "$registry_pid" 2>/dev/null || true
+        registry_pid=""
+        registry_port=""
     fi
+    exec 3<&- 2>/dev/null || true
+}
+cleanup() {
+    stop_mock_registry
     rm -rf -- "$scratch"
 }
 trap cleanup EXIT
@@ -220,6 +227,9 @@ test_cumulative_path_classification_and_fail_closed_errors() {
     "@outpost/swipe-math": "file:../packages/swipe-math",
     "@outpost/tasks-quick-add": "file:../packages/tasks-quick-add",
     "@outpost/dynamic-web-pkg": "file:../packages/dynamic-web-pkg"
+  },
+  "devDependencies": {
+    "@outpost/dynamic-web-dev-pkg": "file:../packages/dynamic-web-dev-pkg"
   }
 }
 JSON
@@ -239,12 +249,19 @@ JSON
         prev=$cur
     done
 
-    # Dynamically declared shared web package from web/package.json triggers deliver too.
+    # Dynamically declared shared web packages (dependencies and devDependencies) trigger deliver too.
     cur=$(commit_file "$repo" "packages/dynamic-web-pkg/src/foo.ts" "export const x = 1;" "dynamic web pkg")
     write_inspect_json "$inspect_file" "$prev" "$base_digest" "$(git -C "$repo" rev-list --count "$prev")"
     out=$("$script" --repo "$repo" --candidate-sha "$cur" --edge-inspect-json "$inspect_file" --json)
     assert_eq "$(jq -r '.action' <<<"$out")" "deliver" "dynamic shared web package action"
     assert_eq "$(jq -r '.reason_code' <<<"$out")" "relevant_changes" "dynamic shared web package reason"
+    prev=$cur
+
+    cur=$(commit_file "$repo" "packages/dynamic-web-dev-pkg/src/bar.ts" "export const y = 2;" "dynamic web dev pkg")
+    write_inspect_json "$inspect_file" "$prev" "$base_digest" "$(git -C "$repo" rev-list --count "$prev")"
+    out=$("$script" --repo "$repo" --candidate-sha "$cur" --edge-inspect-json "$inspect_file" --json)
+    assert_eq "$(jq -r '.action' <<<"$out")" "deliver" "dynamic shared web devDependencies package action"
+    assert_eq "$(jq -r '.reason_code' <<<"$out")" "relevant_changes" "dynamic shared web devDependencies package reason"
     prev=$cur
 
     # Non-VPS paths must skip cleanly.
@@ -422,14 +439,16 @@ test_ancestry_races_retry_and_duplicate_dispatch() {
 }
 
 start_mock_registry() {
-    local state_file=$1 port_file=$2
+    local state_file=$1
+    stop_mock_registry
     cat >"$state_file" <<'JSON'
 {"manifests":{},"blobs":{},"fail_get_status":0}
 JSON
-    python3 - "$state_file" "$port_file" <<'PY' &
+    local server_py="$scratch/mock_oci_registry.py"
+    cat >"$server_py" <<'PY'
 import hashlib, http.server, json, os, sys
 
-state_path, port_path = sys.argv[1], sys.argv[2]
+state_path = sys.argv[1]
 
 def load_state():
     with open(state_path, "r", encoding="utf-8") as fh:
@@ -511,18 +530,14 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self._send(404, {"Content-Type": "application/json"}, b"{}")
 
 server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-with open(port_path, "w", encoding="utf-8") as fh:
-    fh.write(str(server.server_address[1]))
+print(f"{os.getpid()} {server.server_address[1]}", flush=True)
 server.serve_forever()
 PY
-    registry_pid=$!
-    local i
-    for ((i = 0; i < 50; i++)); do
-        [[ -s $port_file ]] && return 0
-        sleep 0.1
-    done
-    fail "mock OCI registry did not start"
-    exit 1
+    exec 3< <(python3 -I "$server_py" "$state_file")
+    if ! IFS=' ' read -r registry_pid registry_port <&3 || [[ -z $registry_pid || -z $registry_port ]]; then
+        fail "mock OCI registry did not start"
+        exit 1
+    fi
 }
 
 seed_mock_blob() {
@@ -569,11 +584,9 @@ test_oci_annotation_roundtrip_and_registry_errors() {
     sha2=$(commit_file "$repo" "internal/mail/service.go" "v2" "c2")
     sha3=$(commit_file "$repo" "mobile/src/App.tsx" "m1" "c3")
 
-    local state_file="$scratch/oci-state.json" port_file="$scratch/oci-port.txt"
-    start_mock_registry "$state_file" "$port_file"
-    local port base_url
-    port=$(cat "$port_file")
-    base_url="http://127.0.0.1:$port"
+    local state_file="$scratch/oci-state.json"
+    start_mock_registry "$state_file"
+    local base_url="http://127.0.0.1:$registry_port"
 
     # 1. Absent :edge tag in live mock registry -> bootstrap deliver.
     local out
@@ -716,6 +729,7 @@ test_ci_workflow_vps_edge_contracts_and_dispatch_gate() {
     assert_contains "$(cat "$actionlint_cfg")" ".github/workflows/ci.yml:" "actionlint ignores queue in ci.yml"
 
     # vps-edge-build gates & build contract.
+    assert_contains "$build_job" "!cancelled()" "build prefixes if with !cancelled()"
     assert_contains "$build_job" "needs: [plan, all-go, all-contract]" "build needs plan, all-go, all-contract"
     assert_not_contains "$build_job" "report-main-flakes" "build never blocked by report-main-flakes"
     assert_contains "$build_job" "github.event_name == 'push'" "build requires push"
@@ -727,6 +741,7 @@ test_ci_workflow_vps_edge_contracts_and_dispatch_gate() {
     assert_contains "$build_job" "packages: write" "build grants job-level packages: write"
     assert_contains "$build_job" "fetch-depth: 0" "build fetches full git history"
     assert_contains "$build_job" "scripts/plan-vps-edge" "build runs planner before downloading artifacts"
+    assert_contains "$build_job" "vps-edge-go-trimpath-webui-" "build uses dedicated trimpath/webui rolling Go cache"
     assert_contains "$build_job" "name: ci-binaries" "build downloads ci-binaries"
     assert_contains "$build_job" "tar -xf \"\${RUNNER_TEMP}/ci-binaries/ci-binaries.tar\" web/build" "build extracts web/build including hidden .vite"
     assert_contains "$build_job" "make verify-prebuilt-web" "build verifies web/build/.vite files"
@@ -743,10 +758,14 @@ test_ci_workflow_vps_edge_contracts_and_dispatch_gate() {
     assert_contains "$build_job" "org.opencontainers.image.revision=" "build attaches OCI revision annotation"
     assert_contains "$build_job" "org.opencontainers.image.version=" "build attaches OCI version annotation"
     assert_contains "$build_job" "org.outpost.commit_count=" "build attaches OCI commit_count annotation"
-    assert_contains "$build_job" "tmp-edge-\${{ github.run_id }}-\${{ github.run_attempt }}" "build pushes temporary ref"
+    assert_contains "$build_job" "push-by-digest=true,name-canonical=true,oci-mediatypes=true,push=true" "build pushes strictly by digest without leaving temporary tags"
+    assert_not_contains "$build_job" "tmp-edge-" "build does not push lingering temporary tags"
+    assert_contains "$build_job" "cache-from: type=registry,ref=\${{ steps.edge_plan.outputs.image }}:edge" "build uses registry cache from :edge"
+    assert_contains "$build_job" "cache-to: type=inline" "build exports inline cache (zero GHA cache footprint)"
     assert_contains "$build_job" "scripts/ghcr-manifest promote" "build promotes immutably via ghcr-manifest"
 
     # vps-edge-promote serialized lock & contract.
+    assert_contains "$promote_job" "!cancelled()" "promote prefixes if with !cancelled()"
     assert_contains "$promote_job" "needs: [plan, all-go, all-contract, vps-edge-build]" "promote needs build and required gates"
     assert_not_contains "$promote_job" "report-main-flakes" "promote never blocked by report-main-flakes"
     assert_contains "$promote_job" "needs.vps-edge-build.outputs.proceed == 'true'" "promote runs only when build proceeded"
@@ -794,7 +813,7 @@ EOF
         [[ ! -s $dispatch_log ]] || fail "dispatch unexpectedly called gh when ENABLE_VPS_EDGE_DEPLOY='$flag'"
     done
 
-    # 2. Enabled but OPS_DISPATCH_TOKEN unset skips cleanly.
+    # 2. Enabled but OPS_DISPATCH_TOKEN unset skips cleanly with a GitHub warning annotation.
     : >"$dispatch_log"
     out=$(PATH="$fake_bin:$PATH" DISPATCH_LOG="$dispatch_log" \
         GITHUB_EVENT_NAME="push" GITHUB_REF="refs/heads/main" GITHUB_REPOSITORY="tumbleweedlabs/outpost" \
@@ -802,6 +821,7 @@ EOF
         SHA="$test_sha" SHORT_SHA="$test_short" TAG="edge-$test_short" VERSION="0.0.0-dev.$test_short" \
         DIGEST="$test_dgst" COMMIT_COUNT="42" \
         bash -euo pipefail -c "$dispatch_script")
+    assert_contains "$out" "::warning::" "unset token emits warning annotation"
     assert_contains "$out" "OPS_DISPATCH_TOKEN is not configured" "unset token skips"
     [[ ! -s $dispatch_log ]] || fail "dispatch unexpectedly called gh when OPS_DISPATCH_TOKEN was empty"
 
@@ -866,16 +886,9 @@ EOF
     [[ -n $verify_promote_script ]] || { fail "could not extract verify-and-promote step from vps-edge-build"; return; }
     [[ -n $existing_script ]] || { fail "could not extract existing-tag step from vps-edge-build"; return; }
 
-    local state_file="$scratch/wf-oci-state.json" port_file="$scratch/wf-oci-port.txt"
-    if [[ -n $registry_pid ]]; then
-        kill "$registry_pid" 2>/dev/null || true
-        wait "$registry_pid" 2>/dev/null || true
-        registry_pid=""
-    fi
-    start_mock_registry "$state_file" "$port_file"
-    local port base_url
-    port=$(cat "$port_file")
-    base_url="http://127.0.0.1:$port"
+    local state_file="$scratch/wf-oci-state.json"
+    start_mock_registry "$state_file"
+    local base_url="http://127.0.0.1:$registry_port"
     local cfg_dgst good_m good_dgst bad_m bad_dgst gh_out="$scratch/wf-existing.out"
     cfg_dgst=$(seed_mock_blob "$state_file" '{"os":"linux","architecture":"amd64"}')
 

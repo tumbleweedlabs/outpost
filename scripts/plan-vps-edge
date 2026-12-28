@@ -195,7 +195,7 @@ def discover_web_package_prefixes(repo: str, candidate_sha: str) -> tuple[str, .
         except Exception:
             pkg = None
         if isinstance(pkg, dict):
-            for section in ("dependencies", "optionalDependencies"):
+            for section in ("dependencies", "optionalDependencies", "devDependencies"):
                 deps = pkg.get(section)
                 if not isinstance(deps, dict):
                     continue
@@ -381,6 +381,9 @@ def main() -> int:
     if rc != 0 or not isinstance(resolved, str) or not HEX_SHA_RE.fullmatch(resolved):
         return die(f"unable to resolve candidate commit '{target_ref}' in {repo}")
     candidate_sha = resolved.lower()
+    # 7-char prefix matches release.yml/test-docker-prebuilt.sh; an improbable
+    # short-SHA collision fails closed via ghcr-manifest immutability and the
+    # existing-tag revision check in vps-edge-build.
     short_sha = candidate_sha[:7]
 
     rc, count_str = run_git(repo, ["rev-list", "--count", candidate_sha])
