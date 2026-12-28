@@ -79,7 +79,7 @@ RUN set -eu; \
     chmod 0644 /out/usr/share/doc/outpost/llama.cpp/source.txt; \
     rm -rf /tmp/llama.tar.gz /tmp/llama-extract
 
-FROM debian:trixie-slim
+FROM debian:trixie-slim AS runtime-base
 LABEL org.opencontainers.image.source="https://github.com/tumbleweedlabs/outpost" \
       org.opencontainers.image.licenses="Apache-2.0"
 RUN apt-get update \
@@ -98,6 +98,7 @@ COPY --from=llama-fetch /out/usr/share/doc/outpost/llama.cpp/ /usr/share/doc/out
 # Register llama-server's shared libraries and record the exact Debian source
 # versions for the CLI tools and their dependencies.
 RUN ln -s /usr/local/lib/llama/llama-server /usr/local/bin/llama-server \
+    && install -d -m 0755 /usr/share/doc/outpost/go-toolchain \
     && printf '/usr/local/lib/llama\n' > /etc/ld.so.conf.d/llama.conf \
     && ldconfig \
     && test -x /usr/local/bin/llama-server \
@@ -110,11 +111,22 @@ RUN ln -s /usr/local/lib/llama/llama-server /usr/local/bin/llama-server \
               print "https://snapshot.debian.org/package/" $1 "/" $2 "/" }' \
         /tmp/outpost-sources-sorted > /usr/share/doc/outpost/debian-sources.txt \
     && rm /tmp/outpost-sources /tmp/outpost-sources-sorted
-COPY --from=go-build /outpost /usr/local/bin/outpost
-COPY --from=go-build /usr/local/go/LICENSE /usr/local/go/PATENTS /usr/share/doc/outpost/go-toolchain/
 
 ENV HOME=/home/outpost OUTPOST_DATA_DIR=/var/lib/outpost
 EXPOSE 8080
 USER 10001:10001
 ENTRYPOINT ["outpost"]
 CMD ["serve"]
+
+# Thin target for CI edge builds that already compiled the static Go binary
+# and embedded web bundle. Pass `--target prebuilt` with a named BuildKit
+# build context `--build-context prebuilt-bin=<dir>` containing `outpost` and
+# `go-toolchain/{LICENSE,PATENTS}`.
+FROM runtime-base AS prebuilt
+COPY --from=prebuilt-bin --chmod=0755 /outpost /usr/local/bin/outpost
+COPY --from=prebuilt-bin --chmod=0644 /go-toolchain/LICENSE /usr/share/doc/outpost/go-toolchain/LICENSE
+COPY --from=prebuilt-bin --chmod=0644 /go-toolchain/PATENTS /usr/share/doc/outpost/go-toolchain/PATENTS
+
+FROM runtime-base
+COPY --from=go-build /outpost /usr/local/bin/outpost
+COPY --from=go-build /usr/local/go/LICENSE /usr/local/go/PATENTS /usr/share/doc/outpost/go-toolchain/
