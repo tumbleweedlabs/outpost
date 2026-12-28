@@ -17,15 +17,18 @@ name: Mobile Release
 #     (including ADR-0037 app-edge compat-smoke once a floor server tag exists)
 #
 # Signing and upload jobs run strictly behind the protected `mobile-release`
-# GitHub Environment (manual maintainer approval), using only revocable CI keys
-# (ephemeral per-run macOS Keychain for Apple Distribution .p12 + ASC .p8;
-# Google Play upload keystore only — PEPK master keystore stays strictly
-# offline). Build numbers are allocated/validated post-approval under a shared
-# upload concurrency group so delayed approvals never regress and iOS/Android
-# share one exact odd release build number (`<= 2100000000`). Uploads target
-# TestFlight Internal (`Release Candidates` group) and the configured Google
-# Play Closed Testing RC track only (never `internal` or `production`) and
-# NEVER create GitHub Releases.
+# GitHub Environment (single manual maintainer approval covering both iOS and
+# Android), using only revocable CI keys (ephemeral per-run macOS Keychain for
+# Apple Distribution .p12 + ASC .p8; Google Play upload keystore only — PEPK
+# master keystore stays strictly offline). Each platform allocates an odd
+# release build number (`<= 2100000000`, or honors an explicit validated
+# `build_number` override) post-approval inside its serialized upload
+# concurrency group (`mobile-release-upload-ios` /
+# `mobile-release-upload-android`, `queue: max`) so delayed approvals never
+# regress. Uploads target TestFlight Internal (`Release Candidates` group) and
+# the configured Google Play Closed Testing RC track only (never `internal` or
+# `production`, validated fail-fast in `prepare`) and NEVER create GitHub
+# Releases.
 on:
   push:
     tags: ["mobile-v*"]
@@ -129,6 +132,7 @@ jobs:
           INPUT_ENABLE_FILTERING: ${{ inputs.enable_ios_notification_filtering }}
           INPUT_ENABLE_MAIL_CLIENT: ${{ inputs.enable_ios_mail_client }}
           INPUT_ANDROID_RELEASE_STATUS: ${{ inputs.android_release_status }}
+          GOOGLE_PLAY_RELEASE_TRACK: ${{ vars.GOOGLE_PLAY_RELEASE_TRACK }}
         run: |
           if [[ $EVENT_NAME == push ]]; then
             tag=$REF_NAME
@@ -185,7 +189,7 @@ jobs:
 
           # Validate any explicit build_number override early with --channel release,
           # while deferring automatic monotonic build-number allocation to post-approval
-          # prepare-upload so delayed approvals never regress.
+          # release-ios / release-android jobs so delayed approvals never regress.
           build_number_override=""
           if [[ -n $INPUT_BUILD_NUMBER ]]; then
             build_number_override=$(OUTPOST_MOBILE_BUILD_NUMBER="$INPUT_BUILD_NUMBER" node mobile/scripts/compute-build-number.mjs --channel release)
@@ -224,6 +228,29 @@ jobs:
           if [[ $android_release_status != completed && $android_release_status != draft ]]; then
             echo "Invalid android_release_status '$android_release_status'" >&2
             exit 1
+          fi
+
+          # Validate GOOGLE_PLAY_RELEASE_TRACK fail-fast before pre-signing checks
+          # and manual approval so a missing or forbidden track aborts before iOS
+          # and Android can diverge.
+          if [[ $publish == true ]]; then
+            if [[ -z ${GOOGLE_PLAY_RELEASE_TRACK:-} ]]; then
+              echo "::error::GOOGLE_PLAY_RELEASE_TRACK must be configured for formal mobile-v* releases (Google Play Closed Testing RC track such as 'alpha'; formal releases never default to 'internal' or 'production')." >&2
+              exit 1
+            fi
+            node mobile/scripts/upload-google-play.mjs \
+              --validate-only \
+              --channel release \
+              --track "$GOOGLE_PLAY_RELEASE_TRACK" \
+              --allowed-release-track "$GOOGLE_PLAY_RELEASE_TRACK" \
+              --release-status "$android_release_status"
+          elif [[ -n ${GOOGLE_PLAY_RELEASE_TRACK:-} ]]; then
+            node mobile/scripts/upload-google-play.mjs \
+              --validate-only \
+              --channel release \
+              --track "$GOOGLE_PLAY_RELEASE_TRACK" \
+              --allowed-release-track "$GOOGLE_PLAY_RELEASE_TRACK" \
+              --release-status "$android_release_status"
           fi
 
           {
@@ -436,8 +463,8 @@ jobs:
       run_compat_smoke: true
       enable_flake_reporting: false
 
-  prepare-upload:
-    name: Allocate post-approval release build number and validate tracks
+  release-ios:
+    name: Sign and upload iOS build to TestFlight (Release Candidates)
     needs: [prepare, mobile-checks, ios-native-checks, android-native-checks, mobile-integration, mobile-compat, mobile-e2e]
     if: >-
       !cancelled() &&
@@ -449,78 +476,6 @@ jobs:
       needs.mobile-integration.result == 'success' &&
       needs.mobile-compat.result == 'success' &&
       (needs.mobile-e2e.result == 'success' || (needs.prepare.outputs.skip_e2e == 'true' && needs.mobile-e2e.result == 'skipped'))
-    runs-on: ubuntu-latest
-    environment: mobile-release
-    concurrency:
-      group: mobile-release-upload
-      cancel-in-progress: false
-      queue: max
-    timeout-minutes: 10
-    permissions:
-      contents: read
-    outputs:
-      build_number: ${{ steps.allocate.outputs.build_number }}
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          ref: ${{ needs.prepare.outputs.checkout_ref }}
-          persist-credentials: false
-      - uses: actions/setup-node@v6
-        with:
-          node-version-file: .node-version
-      - name: Allocate post-approval release build number and validate Play track
-        id: allocate
-        env:
-          PUBLISH: ${{ needs.prepare.outputs.publish }}
-          SIGN_ONLY: ${{ needs.prepare.outputs.sign_only }}
-          BUILD_NUMBER_OVERRIDE: ${{ needs.prepare.outputs.build_number_override }}
-          GOOGLE_PLAY_RELEASE_TRACK: ${{ vars.GOOGLE_PLAY_RELEASE_TRACK }}
-          ANDROID_RELEASE_STATUS: ${{ needs.prepare.outputs.android_release_status }}
-        run: |
-          set -euo pipefail
-          if [[ -n ${BUILD_NUMBER_OVERRIDE:-} ]]; then
-            build_number=$(OUTPOST_MOBILE_BUILD_NUMBER="$BUILD_NUMBER_OVERRIDE" node mobile/scripts/compute-build-number.mjs --channel release)
-          else
-            build_number=$(node mobile/scripts/compute-build-number.mjs --channel release)
-          fi
-
-          if [[ $PUBLISH == true ]]; then
-            if [[ -z ${GOOGLE_PLAY_RELEASE_TRACK:-} ]]; then
-              echo "::error::GOOGLE_PLAY_RELEASE_TRACK must be configured for formal mobile-v* releases (Google Play Closed Testing RC track such as 'alpha'; formal releases never default to 'internal' or 'production')." >&2
-              exit 1
-            fi
-            node mobile/scripts/upload-google-play.mjs \
-              --validate-only \
-              --channel release \
-              --track "$GOOGLE_PLAY_RELEASE_TRACK" \
-              --allowed-release-track "$GOOGLE_PLAY_RELEASE_TRACK" \
-              --release-status "$ANDROID_RELEASE_STATUS"
-          elif [[ -n ${GOOGLE_PLAY_RELEASE_TRACK:-} ]]; then
-            node mobile/scripts/upload-google-play.mjs \
-              --validate-only \
-              --channel release \
-              --track "$GOOGLE_PLAY_RELEASE_TRACK" \
-              --allowed-release-track "$GOOGLE_PLAY_RELEASE_TRACK" \
-              --release-status "$ANDROID_RELEASE_STATUS"
-          fi
-
-          echo "build_number=$build_number" >> "$GITHUB_OUTPUT"
-          echo "Allocated post-approval release build_number=$build_number (publish=$PUBLISH sign_only=$SIGN_ONLY play_track=${GOOGLE_PLAY_RELEASE_TRACK:-<unset>})"
-
-  release-ios:
-    name: Sign and upload iOS build to TestFlight (Release Candidates)
-    needs: [prepare, mobile-checks, ios-native-checks, android-native-checks, mobile-integration, mobile-compat, mobile-e2e, prepare-upload]
-    if: >-
-      !cancelled() &&
-      (needs.prepare.outputs.publish == 'true' || needs.prepare.outputs.sign_only == 'true') &&
-      needs.prepare.result == 'success' &&
-      needs.mobile-checks.result == 'success' &&
-      needs.ios-native-checks.result == 'success' &&
-      needs.android-native-checks.result == 'success' &&
-      needs.mobile-integration.result == 'success' &&
-      needs.mobile-compat.result == 'success' &&
-      (needs.mobile-e2e.result == 'success' || (needs.prepare.outputs.skip_e2e == 'true' && needs.mobile-e2e.result == 'skipped')) &&
-      needs.prepare-upload.result == 'success'
     runs-on: macos-26
     environment: mobile-release
     concurrency:
@@ -548,7 +503,7 @@ jobs:
           OUTPOST_MOBILE_DOGFOOD_OTA: "0"
           OUTPOST_MOBILE_BUILD_CHANNEL: release
           OUTPOST_MOBILE_VERSION: ${{ needs.prepare.outputs.version }}
-          OUTPOST_MOBILE_BUILD_NUMBER: ${{ needs.prepare-upload.outputs.build_number }}
+          BUILD_NUMBER_OVERRIDE: ${{ needs.prepare.outputs.build_number_override }}
           OUTPOST_IOS_TESTFLIGHT_GROUP: Release Candidates
           OUTPOST_IOS_ASC_MAX_WAIT_MS: "1800000"
           OUTPOST_REQUIRE_TEAM_ID: "1"
@@ -562,6 +517,13 @@ jobs:
           APP_STORE_CONNECT_API_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_API_ISSUER_ID }}
           SIGN_ONLY: ${{ needs.prepare.outputs.sign_only }}
         run: |
+          if [[ -n ${BUILD_NUMBER_OVERRIDE:-} ]]; then
+            build_number=$(OUTPOST_MOBILE_BUILD_NUMBER="$BUILD_NUMBER_OVERRIDE" node mobile/scripts/compute-build-number.mjs --channel release)
+          else
+            build_number=$(node mobile/scripts/compute-build-number.mjs --channel release)
+          fi
+          export OUTPOST_MOBILE_BUILD_NUMBER="$build_number"
+          echo "Using post-approval iOS release build_number=$build_number"
           args=(
             --channel release
             --testflight-group "$OUTPOST_IOS_TESTFLIGHT_GROUP"
@@ -573,7 +535,7 @@ jobs:
 
   release-android:
     name: Sign and upload Android .aab to Google Play Closed Testing
-    needs: [prepare, mobile-checks, ios-native-checks, android-native-checks, mobile-integration, mobile-compat, mobile-e2e, prepare-upload]
+    needs: [prepare, mobile-checks, ios-native-checks, android-native-checks, mobile-integration, mobile-compat, mobile-e2e]
     if: >-
       !cancelled() &&
       (needs.prepare.outputs.publish == 'true' || needs.prepare.outputs.sign_only == 'true') &&
@@ -583,8 +545,7 @@ jobs:
       needs.android-native-checks.result == 'success' &&
       needs.mobile-integration.result == 'success' &&
       needs.mobile-compat.result == 'success' &&
-      (needs.mobile-e2e.result == 'success' || (needs.prepare.outputs.skip_e2e == 'true' && needs.mobile-e2e.result == 'skipped')) &&
-      needs.prepare-upload.result == 'success'
+      (needs.mobile-e2e.result == 'success' || (needs.prepare.outputs.skip_e2e == 'true' && needs.mobile-e2e.result == 'skipped'))
     runs-on: ubuntu-latest
     environment: mobile-release
     concurrency:
@@ -617,7 +578,7 @@ jobs:
           OUTPOST_MOBILE_DOGFOOD_OTA: "0"
           OUTPOST_MOBILE_BUILD_CHANNEL: release
           OUTPOST_MOBILE_VERSION: ${{ needs.prepare.outputs.version }}
-          OUTPOST_MOBILE_BUILD_NUMBER: ${{ needs.prepare-upload.outputs.build_number }}
+          BUILD_NUMBER_OVERRIDE: ${{ needs.prepare.outputs.build_number_override }}
           OUTPOST_REQUIRE_GOOGLE_SERVICES: "1"
           ANDROID_GOOGLE_SERVICES_JSON_BASE64: ${{ secrets.ANDROID_GOOGLE_SERVICES_JSON_BASE64 }}
           ANDROID_UPLOAD_KEYSTORE_BASE64: ${{ secrets.ANDROID_UPLOAD_KEYSTORE_BASE64 }}
@@ -630,6 +591,13 @@ jobs:
           GOOGLE_PLAY_RELEASE_STATUS: ${{ needs.prepare.outputs.android_release_status }}
           SIGN_ONLY: ${{ needs.prepare.outputs.sign_only }}
         run: |
+          if [[ -n ${BUILD_NUMBER_OVERRIDE:-} ]]; then
+            build_number=$(OUTPOST_MOBILE_BUILD_NUMBER="$BUILD_NUMBER_OVERRIDE" node mobile/scripts/compute-build-number.mjs --channel release)
+          else
+            build_number=$(node mobile/scripts/compute-build-number.mjs --channel release)
+          fi
+          export OUTPOST_MOBILE_BUILD_NUMBER="$build_number"
+          echo "Using post-approval Android release build_number=$build_number"
           args=(--skip-unit-tests)
           if [[ $SIGN_ONLY == true ]]; then
             args+=(--dry-run)

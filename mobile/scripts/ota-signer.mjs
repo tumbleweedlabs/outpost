@@ -16,6 +16,11 @@ const GIT_SHA_RE = /^[0-9a-f]{40}([0-9a-f]{24})?$/;
 const UUID_RE = /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/;
 const IDEMPOTENCY_KEY_RE = /^[A-Za-z0-9._:-]{1,128}$/;
 const BASE64_STRICT_RE = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/;
+const SAFE_FILE_EXTENSION_RE = /^[A-Za-z0-9]+(?:\.[A-Za-z0-9]+)*$/;
+const RFC3339_RE =
+  /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,9}))?(?:Z|([+-])(\d{2}):(\d{2}))$/;
+const CODE_SIGNING_EKU_OID = '1.3.6.1.5.5.7.3.3';
+const KEY_USAGE_OID_BYTES = Buffer.from([0x55, 0x1d, 0x0f]); // 2.5.29.15
 
 const EXTENSION_CONTENT_TYPES = Object.freeze({
   js: 'application/javascript',
@@ -68,6 +73,76 @@ export function isValidUuid(value) {
 
 export function isValidIdempotencyKey(value) {
   return typeof value === 'string' && IDEMPOTENCY_KEY_RE.test(value);
+}
+
+export function isValidRfc3339Timestamp(value) {
+  if (typeof value !== 'string') {
+    return false;
+  }
+  const match = RFC3339_RE.exec(value);
+  if (!match) {
+    return false;
+  }
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const hour = Number(match[4]);
+  const minute = Number(match[5]);
+  const second = Number(match[6]);
+  if (month < 1 || month > 12 || day < 1 || day > 31) {
+    return false;
+  }
+  if (hour > 23 || minute > 59 || second > 59) {
+    return false;
+  }
+  if (match[8] !== undefined) {
+    const offsetHour = Number(match[9]);
+    const offsetMinute = Number(match[10]);
+    if (offsetHour > 23 || offsetMinute > 59) {
+      return false;
+    }
+  }
+  const checkDate = new Date(Date.UTC(year, month - 1, day));
+  if (
+    checkDate.getUTCFullYear() !== year ||
+    checkDate.getUTCMonth() !== month - 1 ||
+    checkDate.getUTCDate() !== day
+  ) {
+    return false;
+  }
+  return Number.isFinite(Date.parse(value));
+}
+
+export function deriveDeterministicUpdateId({
+  platform,
+  runtimeVersion,
+  gitSha,
+  publishSequence,
+}) {
+  if (!isValidPlatform(platform)) {
+    throw new Error(`Invalid platform "${String(platform)}": expected "ios" or "android"`);
+  }
+  if (!isValidRuntimeVersion(runtimeVersion)) {
+    throw new Error(`Invalid runtimeVersion "${String(runtimeVersion)}"`);
+  }
+  if (!isValidGitSha(gitSha)) {
+    throw new Error(`Invalid gitSha "${String(gitSha)}": expected 40- or 64-char lowercase hex`);
+  }
+  if (!Number.isSafeInteger(publishSequence) || publishSequence <= 0) {
+    throw new Error(`Invalid publishSequence "${String(publishSequence)}": expected positive integer`);
+  }
+  const digest = crypto
+    .createHash('sha256')
+    .update(
+      `outpost-ota-update-id:v1\0${platform}\0${runtimeVersion}\0${gitSha}\0${publishSequence}`,
+      'utf8',
+    )
+    .digest();
+  const bytes = Buffer.from(digest.subarray(0, 16));
+  bytes[6] = (bytes[6] & 0x0f) | 0x50; // RFC 4122 / 9562 version 5 layout
+  bytes[8] = (bytes[8] & 0x3f) | 0x80; // RFC 4122 variant 1
+  const hex = bytes.toString('hex');
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20, 32)}`;
 }
 
 export function isValidRuntimeVersion(value) {
@@ -332,12 +407,104 @@ export function signManifestBytes({
   };
 }
 
+function readDerElement(buf, offset, end) {
+  if (offset >= end) {
+    throw new Error('Truncated DER element');
+  }
+  const tag = buf[offset];
+  let cursor = offset + 1;
+  if (cursor >= end) {
+    throw new Error('Truncated DER length');
+  }
+  const firstLenByte = buf[cursor];
+  cursor += 1;
+  let length;
+  if ((firstLenByte & 0x80) === 0) {
+    length = firstLenByte;
+  } else {
+    const numOctets = firstLenByte & 0x7f;
+    if (numOctets === 0 || numOctets > 4 || cursor + numOctets > end) {
+      throw new Error('Unsupported or truncated DER length');
+    }
+    length = 0;
+    for (let i = 0; i < numOctets; i += 1) {
+      length = (length << 8) | buf[cursor + i];
+    }
+    cursor += numOctets;
+  }
+  const valueEnd = cursor + length;
+  if (valueEnd > end) {
+    throw new Error('DER element exceeds parent bounds');
+  }
+  return { tag, valueStart: cursor, valueEnd, nextOffset: valueEnd };
+}
+
+function extractX509KeyUsageFirstByte(derBuffer) {
+  const certSeq = readDerElement(derBuffer, 0, derBuffer.length);
+  if (certSeq.tag !== 0x30) {
+    return null;
+  }
+  const tbsSeq = readDerElement(derBuffer, certSeq.valueStart, certSeq.valueEnd);
+  if (tbsSeq.tag !== 0x30) {
+    return null;
+  }
+  let cursor = tbsSeq.valueStart;
+  while (cursor < tbsSeq.valueEnd) {
+    const field = readDerElement(derBuffer, cursor, tbsSeq.valueEnd);
+    cursor = field.nextOffset;
+    if (field.tag !== 0xa3) {
+      continue;
+    }
+    const extListSeq = readDerElement(derBuffer, field.valueStart, field.valueEnd);
+    if (extListSeq.tag !== 0x30) {
+      return null;
+    }
+    let extCursor = extListSeq.valueStart;
+    while (extCursor < extListSeq.valueEnd) {
+      const extSeq = readDerElement(derBuffer, extCursor, extListSeq.valueEnd);
+      extCursor = extSeq.nextOffset;
+      if (extSeq.tag !== 0x30) {
+        continue;
+      }
+      const oidElem = readDerElement(derBuffer, extSeq.valueStart, extSeq.valueEnd);
+      if (oidElem.tag !== 0x06) {
+        continue;
+      }
+      const oidBytes = derBuffer.subarray(oidElem.valueStart, oidElem.valueEnd);
+      if (!oidBytes.equals(KEY_USAGE_OID_BYTES)) {
+        continue;
+      }
+      let nextElem = readDerElement(derBuffer, oidElem.nextOffset, extSeq.valueEnd);
+      if (nextElem.tag === 0x01) {
+        nextElem = readDerElement(derBuffer, nextElem.nextOffset, extSeq.valueEnd);
+      }
+      if (nextElem.tag !== 0x04) {
+        return null;
+      }
+      const bitString = readDerElement(derBuffer, nextElem.valueStart, nextElem.valueEnd);
+      if (bitString.tag !== 0x03 || bitString.valueEnd - bitString.valueStart < 2) {
+        return null;
+      }
+      const unusedBits = derBuffer[bitString.valueStart];
+      if (unusedBits > 7) {
+        return null;
+      }
+      return derBuffer[bitString.valueStart + 1];
+    }
+  }
+  return null;
+}
+
 export function verifyManifestSignature({
   manifestBytes,
   signatureHeader,
   certificatePem,
   expectedKeyId = DEFAULT_KEY_ID,
+  nowMs = Date.now(),
 }) {
+  if (typeof nowMs !== 'number' || !Number.isFinite(nowMs)) {
+    throw new Error(`Invalid nowMs "${String(nowMs)}": expected finite epoch milliseconds`);
+  }
   const parsed = parseExpoSignatureHeader(signatureHeader);
   if (parsed.keyId !== expectedKeyId) {
     throw new Error(`Signature keyid "${parsed.keyId}" does not match expected "${expectedKeyId}"`);
@@ -353,6 +520,27 @@ export function verifyManifestSignature({
   const modulusLength = publicKey.asymmetricKeyDetails?.modulusLength ?? 0;
   if (modulusLength < 2048) {
     throw new Error(`Certificate RSA public key must be at least 2048 bits (got ${modulusLength})`);
+  }
+  const validFromMs = cert.validFromDate ? cert.validFromDate.getTime() : Date.parse(cert.validFrom);
+  const validToMs = cert.validToDate ? cert.validToDate.getTime() : Date.parse(cert.validTo);
+  if (!Number.isFinite(validFromMs) || !Number.isFinite(validToMs)) {
+    throw new Error('Certificate has invalid validFrom/validTo timestamps');
+  }
+  if (nowMs < validFromMs) {
+    throw new Error(`Code-signing certificate is not valid until ${cert.validFrom}`);
+  }
+  if (nowMs > validToMs) {
+    throw new Error(`Code-signing certificate expired at ${cert.validTo}`);
+  }
+  const keyUsageByte = extractX509KeyUsageFirstByte(cert.raw);
+  if (keyUsageByte === null || (keyUsageByte & 0x80) === 0) {
+    throw new Error('Code-signing certificate must include digitalSignature key usage');
+  }
+  const extendedKeyUsage = Array.isArray(cert.keyUsage) ? cert.keyUsage : [];
+  if (!extendedKeyUsage.includes(CODE_SIGNING_EKU_OID)) {
+    throw new Error(
+      `Code-signing certificate must include codeSigning extended key usage (${CODE_SIGNING_EKU_OID})`,
+    );
   }
 
   const bytes = Buffer.isBuffer(manifestBytes) ? manifestBytes : Buffer.from(manifestBytes, 'utf8');
@@ -436,7 +624,7 @@ function normalizeFileExtension(rawExt, fallbackPath) {
       ? rawExt.trim()
       : path.extname(fallbackPath || '');
   const stripped = candidate.replace(/^\.+/, '');
-  if (!stripped || stripped.includes('/') || stripped.includes('\\') || stripped.includes('..')) {
+  if (!stripped || !SAFE_FILE_EXTENSION_RE.test(stripped)) {
     throw new Error(`Invalid asset file extension "${String(rawExt)}"`);
   }
   return `.${stripped}`;
@@ -544,7 +732,7 @@ export function buildProtocolV1Manifest({
   baseUrl,
   gitSha,
   publishSequence,
-  updateId = crypto.randomUUID(),
+  updateId,
   createdAt = new Date().toISOString(),
   expoClient,
   metadata = {},
@@ -562,11 +750,15 @@ export function buildProtocolV1Manifest({
   if (!Number.isSafeInteger(publishSequence) || publishSequence <= 0) {
     throw new Error(`Invalid publishSequence "${String(publishSequence)}": expected positive integer`);
   }
-  if (!isValidUuid(updateId)) {
-    throw new Error(`Invalid updateId "${String(updateId)}": expected canonical UUID`);
+  const resolvedUpdateId =
+    updateId !== undefined
+      ? updateId
+      : deriveDeterministicUpdateId({ platform, runtimeVersion, gitSha, publishSequence });
+  if (!isValidUuid(resolvedUpdateId)) {
+    throw new Error(`Invalid updateId "${String(resolvedUpdateId)}": expected canonical UUID`);
   }
-  if (typeof createdAt !== 'string' || Number.isNaN(Date.parse(createdAt))) {
-    throw new Error(`Invalid createdAt "${String(createdAt)}": expected ISO-8601 timestamp`);
+  if (!isValidRfc3339Timestamp(createdAt)) {
+    throw new Error(`Invalid createdAt "${String(createdAt)}": expected strict RFC 3339 timestamp`);
   }
   if (!isPlainObject(metadata)) {
     throw new Error('metadata must be a plain object');
@@ -612,7 +804,7 @@ export function buildProtocolV1Manifest({
     : {};
 
   const manifest = {
-    id: updateId,
+    id: resolvedUpdateId,
     createdAt,
     runtimeVersion,
     launchAsset: {
@@ -669,6 +861,7 @@ export function buildSignedOtaBundle({
   expoClient,
   metadata,
   allowInsecureHttp = false,
+  nowMs,
 }) {
   const built = buildProtocolV1Manifest({
     exportDir,
@@ -697,6 +890,7 @@ export function buildSignedOtaBundle({
       signatureHeader: signed.signatureHeader,
       certificatePem,
       expectedKeyId: keyId,
+      ...(nowMs !== undefined ? { nowMs } : {}),
     });
     if (!verification.valid) {
       throw new Error('Generated RSA-SHA256 signature failed verification against certificatePem');
@@ -724,7 +918,9 @@ export function buildSignedOtaBundle({
 
 function usage() {
   return [
-    'Usage: node mobile/scripts/ota-signer.mjs sign [options]',
+    'Usage:',
+    '  node mobile/scripts/ota-signer.mjs sign [options]',
+    '  node mobile/scripts/ota-signer.mjs derive-update-id --platform <ios|android> --runtime-version <str> --git-sha <hex> --publish-sequence <int>',
     '',
     'Builds an Expo Updates Protocol v1 manifest from `expo export` output and signs it offline using RSA-SHA256 (Node built-ins only).',
     '',
@@ -738,8 +934,8 @@ function usage() {
     '  --private-key-file <path>   PEM file holding the RSA private key (or set OUTPOST_OTA_SIGNING_PRIVATE_KEY_PEM).',
     '  --certificate-file <path>   Optional public X.509 certificate PEM for immediate self-verification.',
     '  --key-id <str>              Signing keyid (default: main).',
-    '  --update-id <uuid>          Optional deterministic UUID.',
-    '  --created-at <iso>          Optional ISO-8601 UTC timestamp.',
+    '  --update-id <uuid>          Optional deterministic UUID (defaults to SHA-256 derived UUID).',
+    '  --created-at <iso>          Optional strict RFC 3339 timestamp.',
     '  --expo-client-file <path>   Optional JSON file providing base extra.expoClient config.',
     '  --output-dir <dir>          Optional directory to write manifest.json, signature.txt, and publish-metadata.json.',
     '  --allow-insecure-http       Allow http:// base URLs (local testing only).',
@@ -763,8 +959,8 @@ function parseCliArgs(args) {
     return { help: true };
   }
   const command = args[0];
-  if (command !== 'sign') {
-    throw new Error(`Unknown command "${command}": expected "sign"`);
+  if (command !== 'sign' && command !== 'derive-update-id') {
+    throw new Error(`Unknown command "${command}": expected "sign" or "derive-update-id"`);
   }
 
   const opts = {
@@ -843,6 +1039,17 @@ function main() {
   }
 
   try {
+    if (opts.command === 'derive-update-id') {
+      const updateId = deriveDeterministicUpdateId({
+        platform: opts.platform,
+        runtimeVersion: opts.runtimeVersion,
+        gitSha: opts.gitSha,
+        publishSequence: parsePositiveInt(opts.publishSequence, '--publish-sequence'),
+      });
+      process.stdout.write(`${updateId}\n`);
+      return;
+    }
+
     const privateKeyPem = opts.privateKeyFile
       ? fs.readFileSync(opts.privateKeyFile, 'utf8')
       : process.env.OUTPOST_OTA_SIGNING_PRIVATE_KEY_PEM;
@@ -897,6 +1104,18 @@ function main() {
   }
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
+function isMainModule(metaUrl) {
+  if (!process.argv[1]) {
+    return false;
+  }
+  const resolved = path.resolve(process.argv[1]);
+  try {
+    return metaUrl === pathToFileURL(fs.realpathSync(resolved)).href;
+  } catch {
+    return metaUrl === pathToFileURL(resolved).href;
+  }
+}
+
+if (isMainModule(import.meta.url)) {
   main();
 }

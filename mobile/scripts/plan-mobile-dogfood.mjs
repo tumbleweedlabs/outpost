@@ -57,6 +57,13 @@ function normalizePositiveInt(value) {
   return null;
 }
 
+function normalizeWorkflowPath(rawPath) {
+  if (typeof rawPath !== 'string') {
+    return '';
+  }
+  return rawPath.trim().replace(/@.*$/, '');
+}
+
 function ciResult({ ok, reasonCode, reason, run, verifiedJobs = [] }) {
   return {
     ok,
@@ -125,12 +132,13 @@ export function verifySubstantiveCiRun({
     });
   }
 
-  const runPath = typeof run.path === 'string' ? run.path.trim() : '';
-  if (runPath !== expectedWorkflowPath) {
+  const runPath = normalizeWorkflowPath(run.path);
+  const normExpectedWorkflowPath = normalizeWorkflowPath(expectedWorkflowPath);
+  if (runPath !== normExpectedWorkflowPath) {
     return ciResult({
       ok: false,
       reasonCode: 'invalid_workflow',
-      reason: `CI run workflow path "${runPath}" does not match expected "${expectedWorkflowPath}".`,
+      reason: `CI run workflow path "${typeof run.path === 'string' ? run.path.trim() : ''}" does not match expected "${expectedWorkflowPath}".`,
       run,
     });
   }

@@ -168,6 +168,27 @@ describe('verifySubstantiveCiRun', () => {
 
     expect(
       verifySubstantiveCiRun({
+        run: makeCiRun({ path: '.github/workflows/ci.yml@main' }),
+        jobs,
+      }).ok,
+    ).toBe(true);
+
+    expect(
+      verifySubstantiveCiRun({
+        run: makeCiRun({ path: '.github/workflows/ci.yml@refs/heads/main' }),
+        jobs,
+      }).ok,
+    ).toBe(true);
+
+    expect(
+      verifySubstantiveCiRun({
+        run: makeCiRun({ path: '.github/workflows/other.yml@main' }),
+        jobs,
+      }).reasonCode,
+    ).toBe('invalid_workflow');
+
+    expect(
+      verifySubstantiveCiRun({
         run: makeCiRun({ path: '.github/workflows/other.yml' }),
         jobs,
       }).reasonCode,

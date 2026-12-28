@@ -9,6 +9,8 @@ import type {
 export type DeliveryKind = 'ota' | 'native';
 
 export const RETRYABLE_HTTP_STATUSES: readonly number[];
+export const DEFAULT_REQUEST_TIMEOUT_MS: number;
+export const DEFAULT_PUBLISH_TIMEOUT_MS: number;
 
 export class UpdatesClientError extends Error {
   readonly status: number;
@@ -28,6 +30,8 @@ export class UpdatesClientError extends Error {
 
 export interface RetryOptions {
   readonly fetchImpl?: typeof globalThis.fetch;
+  readonly timeoutMs?: number;
+  readonly signal?: AbortSignal;
   readonly maxAttempts?: number;
   readonly baseDelayMs?: number;
   readonly maxDelayMs?: number;
