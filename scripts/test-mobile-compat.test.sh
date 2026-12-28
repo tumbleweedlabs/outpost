@@ -1684,6 +1684,451 @@ JSON
     assert_contains "$(cat "$shadow_sum")" "e2e/calendar.e2e.ts"
 }
 
+test_nightly_flake_build_once_and_single_source_shards() {
+    local nightly_wf="$root/.github/workflows/nightly-flake.yml"
+    [[ -f $nightly_wf ]] || fail "missing $nightly_wf"
+
+    local setup_job build_job go_app_job go_drive_job go_rest_job e2e_job mobile_job report_job
+    setup_job=$(extract_job_block "$nightly_wf" "setup")
+    build_job=$(extract_job_block "$nightly_wf" "build-binaries")
+    go_app_job=$(extract_job_block "$nightly_wf" "go-app")
+    go_drive_job=$(extract_job_block "$nightly_wf" "go-drive")
+    go_rest_job=$(extract_job_block "$nightly_wf" "go-rest")
+    e2e_job=$(extract_job_block "$nightly_wf" "e2e")
+    mobile_job=$(extract_job_block "$nightly_wf" "mobile-checks")
+    report_job=$(extract_job_block "$nightly_wf" "report-flakes")
+
+    [[ -n $setup_job ]] || fail "nightly-flake.yml must define a setup job"
+    [[ -n $build_job ]] || fail "nightly-flake.yml must define a build-binaries job"
+
+    # Top-level env: defines the single source of truth for nightly shard counts
+    # and stays synchronized with setup outputs, matrix jobs, and report-flakes.
+    python3 -I - "$nightly_wf" <<'PY' || fail "nightly-flake.yml shard-count sync verification failed"
+import re, sys
+
+wf_text = open(sys.argv[1], encoding="utf-8").read()
+
+# Extract top-level env: block.
+m_env = re.search(r"^env:\n((?:  [^\n]*\n)+)", wf_text, re.MULTILINE)
+assert m_env, "nightly-flake.yml must define a top-level env: block"
+env_map = {}
+for line in m_env.group(1).splitlines():
+    stripped = line.strip()
+    if not stripped or stripped.startswith("#"):
+        continue
+    k, v = stripped.split(":", 1)
+    env_map[k.strip()] = v.strip().strip("'\"")
+
+expected_counts = {
+    "NIGHTLY_GO_APP_SHARDS": ("go-app", "go_app", "4"),
+    "NIGHTLY_GO_DRIVE_SHARDS": ("go-drive", "go_drive", "2"),
+    "NIGHTLY_GO_REST_SHARDS": ("go-rest", "go_rest", "4"),
+    "NIGHTLY_E2E_SHARDS": ("e2e", "e2e", "10"),
+}
+
+for env_key, (job_id, out_prefix, want_count) in expected_counts.items():
+    assert env_key in env_map, f"top-level env: missing {env_key}"
+    assert env_map[env_key] == want_count, f"{env_key}: expected {want_count!r}, got {env_map[env_key]!r}"
+
+    # Extract job block.
+    m_job = re.search(
+        rf"^  {re.escape(job_id)}:\n((?:    [^\n]*\n|\n)*)",
+        wf_text,
+        re.MULTILINE,
+    )
+    assert m_job, f"missing job block for {job_id}"
+    job_block = m_job.group(0)
+
+    # Job depends on setup and derives name, matrix, and SHARD from setup outputs.
+    assert re.search(r"^\s*needs:\s*\[[^\]]*\bsetup\b[^\]]*\]", job_block, re.MULTILINE), (
+        f"{job_id}: needs must include setup"
+    )
+    assert f"name: {job_id} (${{{{ matrix.slice }}}}/${{{{ needs.setup.outputs.{out_prefix}_shards }}}})" in job_block, (
+        f"{job_id}: name must derive shard count from needs.setup.outputs.{out_prefix}_shards"
+    )
+    assert f"slice: ${{{{ fromJSON(needs.setup.outputs.{out_prefix}_matrix) }}}}" in job_block, (
+        f"{job_id}: matrix.slice must derive from needs.setup.outputs.{out_prefix}_matrix"
+    )
+    assert f"SHARD: ${{{{ matrix.slice }}}}/${{{{ needs.setup.outputs.{out_prefix}_shards }}}}" in job_block, (
+        f"{job_id}: Write shard status SHARD must derive from needs.setup.outputs.{out_prefix}_shards"
+    )
+    assert f"/{want_count}" not in job_block, (
+        f"{job_id}: must not hardcode /{want_count} shard count"
+    )
+
+# Verify report-flakes derives every sharded suite's --expect-shards from setup
+# outputs with top-level env fallback (never hardcoded numeric shard counts).
+m_report = re.search(r"^  report-flakes:\n((?:    [^\n]*\n|\n)*)", wf_text, re.MULTILINE)
+assert m_report, "missing report-flakes job"
+report_block = m_report.group(0)
+
+m_needs = re.search(r"^\s*needs:\s*\[([^\]]+)\]\s*$", report_block, re.MULTILINE)
+assert m_needs, "report-flakes: missing needs list"
+report_needs = [x.strip() for x in m_needs.group(1).split(",") if x.strip()]
+for req in ("setup", "build-binaries", "go-app", "go-drive", "go-rest", "e2e", "mobile-checks", "drive-checks", "drive-macos-checks"):
+    assert req in report_needs, f"report-flakes needs missing {req}"
+
+for env_key, (job_id, out_prefix, want_count) in expected_counts.items():
+    env_alias = out_prefix.upper() + "_SHARDS"
+    assert (
+        f"{env_alias}: ${{{{ needs.setup.outputs.{out_prefix}_shards || env.{env_key} }}}}"
+        in report_block
+    ), f"report-flakes must wire {env_alias} from needs.setup.outputs.{out_prefix}_shards with env.{env_key} fallback"
+    assert f'--expect-shards "{job_id}={want_count}"' not in report_block, (
+        f"report-flakes must not hardcode --expect-shards \"{job_id}={want_count}\""
+    )
+    assert f'--expect-shards "{job_id}=${{{out_prefix}_shards}}"' in report_block, (
+        f"report-flakes must pass --expect-shards \"{job_id}=${{{out_prefix}_shards}}\""
+    )
+
+# Every NIGHTLY_*_SHARDS key defined in top-level env: must be tracked and synced,
+# and every --expect-shards flag for a sharded suite must use its dynamic variable.
+defined_shard_envs = {k for k in env_map if k.startswith("NIGHTLY_") and k.endswith("_SHARDS")}
+assert defined_shard_envs == set(expected_counts.keys()), (
+    f"unexpected NIGHTLY_*_SHARDS keys in top-level env: {sorted(defined_shard_envs)}"
+)
+seen_expect_suites = set()
+for m_flag in re.finditer(r'--expect-shards\s+"([^"]+)"', report_block):
+    spec = m_flag.group(1)
+    suite, count_expr = spec.split("=", 1)
+    seen_expect_suites.add(suite)
+    if suite in {"go-app", "go-drive", "go-rest", "e2e"}:
+        assert not count_expr.isdigit(), f"report-flakes hardcoded numeric --expect-shards {spec!r}"
+for _, (job_id, _, _) in expected_counts.items():
+    assert job_id in seen_expect_suites, f"report-flakes missing --expect-shards for {job_id}"
+PY
+
+    # setup job is lightweight (no checkout) and declares all 8 outputs.
+    assert_not_contains "$setup_job" "actions/checkout"
+    assert_contains "$setup_job" "go_app_shards:"
+    assert_contains "$setup_job" "go_app_matrix:"
+    assert_contains "$setup_job" "go_drive_shards:"
+    assert_contains "$setup_job" "go_drive_matrix:"
+    assert_contains "$setup_job" "go_rest_shards:"
+    assert_contains "$setup_job" "go_rest_matrix:"
+    assert_contains "$setup_job" "e2e_shards:"
+    assert_contains "$setup_job" "e2e_matrix:"
+
+    # build-binaries compiles web/build + all 5 Go binaries once and uploads nightly-binaries.
+    assert_contains "$build_job" "make build-binary"
+    assert_contains "$build_job" "verify-prebuilt-binaries"
+    assert_contains "$build_job" "verify-prebuilt-web"
+    assert_contains "$build_job" "nightly-binaries.tar"
+    assert_contains "$build_job" "web/build"
+    assert_contains "$build_job" "actions/upload-artifact@v7"
+    assert_contains "$build_job" "name: nightly-binaries"
+
+    # e2e consumes nightly-binaries and skips actions/setup-go and make build-binary.
+    assert_contains "$e2e_job" "needs: [setup, build-binaries]"
+    assert_contains "$e2e_job" "actions/download-artifact@v8"
+    assert_contains "$e2e_job" "name: nightly-binaries"
+    assert_contains "$e2e_job" "test -x \"\$bin\""
+    assert_not_contains "$e2e_job" "actions/setup-go"
+    assert_not_contains "$e2e_job" "make build-binary"
+
+    # mobile-checks consumes nightly-binaries and skips actions/setup-go and go build.
+    assert_contains "$mobile_job" "needs: [build-binaries]"
+    assert_contains "$mobile_job" "actions/download-artifact@v8"
+    assert_contains "$mobile_job" "name: nightly-binaries"
+    assert_contains "$mobile_job" "OUTPOST_BIN:"
+    assert_contains "$mobile_job" "OUTPOST_FAKEMAIL_BIN:"
+    assert_contains "$mobile_job" "OUTPOST_PUSH_RELAY_BIN:"
+    assert_contains "$mobile_job" "OUTPOST_FAKEPUSH_BIN:"
+    assert_contains "$mobile_job" "OUTPOST_FAKES3_BIN:"
+    assert_not_contains "$mobile_job" "actions/setup-go"
+    assert_not_contains "$mobile_job" "go build"
+
+    # report-flakes registers setup and build-binaries in --job-result.
+    assert_contains "$report_job" "SETUP_RESULT: \${{ needs.setup.result }}"
+    assert_contains "$report_job" "BUILD_BINARIES_RESULT: \${{ needs.build-binaries.result }}"
+    assert_contains "$report_job" "--job-result \"setup=\${SETUP_RESULT}\""
+    assert_contains "$report_job" "--job-result \"build-binaries=\${BUILD_BINARIES_RESULT}\""
+
+    # Execute the real extracted setup script to verify output generation and validation.
+    local setup_script report_script setup_out
+    setup_script="$scratch/nightly-setup.sh"
+    report_script="$scratch/nightly-report-flakes.sh"
+    extract_step_run_script "$nightly_wf" "Publish nightly shard counts and matrices" >"$setup_script"
+    extract_step_run_script "$nightly_wf" "Report nightly flakes" >"$report_script"
+    [[ -s $setup_script ]] || fail "failed to extract Publish nightly shard counts and matrices script"
+    [[ -s $report_script ]] || fail "failed to extract Report nightly flakes script"
+
+    setup_out="$scratch/nightly-setup.out"
+    : >"$setup_out"
+    NIGHTLY_GO_APP_SHARDS=4 NIGHTLY_GO_DRIVE_SHARDS=2 NIGHTLY_GO_REST_SHARDS=4 NIGHTLY_E2E_SHARDS=10 \
+        GITHUB_OUTPUT="$setup_out" bash -euo pipefail "$setup_script"
+    local setup_body
+    setup_body=$(cat "$setup_out")
+    assert_contains "$setup_body" "go_app_shards=4"
+    assert_contains "$setup_body" "go_app_matrix=[1,2,3,4]"
+    assert_contains "$setup_body" "go_drive_shards=2"
+    assert_contains "$setup_body" "go_drive_matrix=[1,2]"
+    assert_contains "$setup_body" "go_rest_shards=4"
+    assert_contains "$setup_body" "go_rest_matrix=[1,2,3,4]"
+    assert_contains "$setup_body" "e2e_shards=10"
+    assert_contains "$setup_body" "e2e_matrix=[1,2,3,4,5,6,7,8,9,10]"
+
+    local bad_status=0
+    NIGHTLY_GO_APP_SHARDS=0 NIGHTLY_GO_DRIVE_SHARDS=2 NIGHTLY_GO_REST_SHARDS=4 NIGHTLY_E2E_SHARDS=10 \
+        GITHUB_OUTPUT="$scratch/nightly-setup-bad.out" bash -euo pipefail "$setup_script" >/dev/null 2>&1 || bad_status=$?
+    ((bad_status != 0)) || fail "setup script must reject non-positive shard counts"
+
+    # Execute the real extracted Report nightly flakes script end-to-end against
+    # scripts/report-flakes (--dry-run via non-main REF) with a mocked gh CLI.
+    local mock_bin="$scratch/nightly-gh-bin"
+    mkdir -p "$mock_bin"
+    cat >"$mock_bin/gh" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+if [[ ${1:-} == issue && ${2:-} == list ]]; then
+    printf '[]\n'
+    exit 0
+fi
+printf 'unexpected gh call in nightly report-flakes dry-run: %s\n' "$*" >&2
+exit 1
+EOF
+    chmod +x "$mock_bin/gh"
+
+    write_ok_status() {
+        local dir=$1 suite=$2 shard=$3 kind=${4:-infra}
+        mkdir -p "$dir"
+        printf '{"suite":"%s","shard":"%s","status":"success","exit_code":0,"kind":"%s"}\n' \
+            "$suite" "$shard" "$kind" >"$dir/status.json"
+    }
+
+    # Case 1: Normal run using setup outputs — omit only the last shard of each
+    # sharded suite so report-flakes verifies exact synchronized denominators.
+    local art1="$scratch/nightly-art-sync"
+    mkdir -p "$art1"
+    local i
+    for i in 1 2 3; do write_ok_status "$art1/flake-go-app-$i" "go-app" "$i/4" "go"; done
+    write_ok_status "$art1/flake-go-drive-1" "go-drive" "1/2" "go"
+    for i in 1 2 3; do write_ok_status "$art1/flake-go-rest-$i" "go-rest" "$i/4" "go"; done
+    for i in 1 2 3 4 5 6 7 8 9; do write_ok_status "$art1/flake-e2e-$i" "e2e" "$i/10" "playwright"; done
+    write_ok_status "$art1/flake-mobile-checks" "mobile-checks" "1/1" "infra"
+    write_ok_status "$art1/flake-drive-checks" "drive-checks" "1/1" "infra"
+    write_ok_status "$art1/flake-drive-macos-checks" "drive-macos-checks" "1/1" "infra"
+
+    local out1 status1=0
+    out1=$(
+        cd "$root" &&
+        PATH="$mock_bin:$PATH" \
+        env -u GITHUB_REPOSITORY -u GITHUB_RUN_ID -u GITHUB_SHA -u GITHUB_SERVER_URL -u GH_TOKEN -u GITHUB_TOKEN \
+            ARTIFACTS_DIR="$art1" \
+            REPO="tumbleweedlabs/outpost" \
+            RUN_ID="999991" \
+            RUN_URL="https://github.com/tumbleweedlabs/outpost/actions/runs/999991" \
+            SHA="0123456789abcdef" \
+            REF="refs/heads/test-branch" \
+            NIGHTLY_GO_APP_SHARDS=4 \
+            NIGHTLY_GO_DRIVE_SHARDS=2 \
+            NIGHTLY_GO_REST_SHARDS=4 \
+            NIGHTLY_E2E_SHARDS=10 \
+            SETUP_RESULT="success" \
+            BUILD_BINARIES_RESULT="success" \
+            GO_APP_RESULT="success" \
+            GO_DRIVE_RESULT="success" \
+            GO_REST_RESULT="success" \
+            E2E_RESULT="success" \
+            MOBILE_CHECKS_RESULT="success" \
+            DRIVE_CHECKS_RESULT="success" \
+            DRIVE_MACOS_CHECKS_RESULT="success" \
+            GO_APP_SHARDS="4" \
+            GO_DRIVE_SHARDS="2" \
+            GO_REST_SHARDS="4" \
+            E2E_SHARDS="10" \
+            bash -euo pipefail "$report_script" 2>&1
+    ) || status1=$?
+    assert_eq "$status1" "0" "normal nightly report-flakes run should exit 0: $out1"
+    assert_contains "$out1" "Flaky test: infra/go-app/4/4"
+    assert_contains "$out1" "Flaky test: infra/go-drive/2/2"
+    assert_contains "$out1" "Flaky test: infra/go-rest/4/4"
+    assert_contains "$out1" "Flaky test: infra/e2e/10/10"
+
+    # Case 2: Changing NIGHTLY_E2E_SHARDS flows from setup to report-flakes without hardcoded 10.
+    local setup_custom="$scratch/nightly-setup-custom.out"
+    : >"$setup_custom"
+    NIGHTLY_GO_APP_SHARDS=4 NIGHTLY_GO_DRIVE_SHARDS=2 NIGHTLY_GO_REST_SHARDS=4 NIGHTLY_E2E_SHARDS=6 \
+        GITHUB_OUTPUT="$setup_custom" bash -euo pipefail "$setup_script"
+    local custom_e2e_shards
+    custom_e2e_shards=$(sed -n 's/^e2e_shards=//p' "$setup_custom")
+    assert_eq "$custom_e2e_shards" "6" "custom e2e shard count should propagate through setup"
+
+    local art2="$scratch/nightly-art-custom"
+    mkdir -p "$art2"
+    for i in 1 2 3 4; do write_ok_status "$art2/flake-go-app-$i" "go-app" "$i/4" "go"; done
+    for i in 1 2; do write_ok_status "$art2/flake-go-drive-$i" "go-drive" "$i/2" "go"; done
+    for i in 1 2 3 4; do write_ok_status "$art2/flake-go-rest-$i" "go-rest" "$i/4" "go"; done
+    for i in 1 2 3 4 5; do write_ok_status "$art2/flake-e2e-$i" "e2e" "$i/6" "playwright"; done
+    write_ok_status "$art2/flake-mobile-checks" "mobile-checks" "1/1" "infra"
+    write_ok_status "$art2/flake-drive-checks" "drive-checks" "1/1" "infra"
+    write_ok_status "$art2/flake-drive-macos-checks" "drive-macos-checks" "1/1" "infra"
+
+    local out2 status2=0
+    out2=$(
+        cd "$root" &&
+        PATH="$mock_bin:$PATH" \
+        env -u GITHUB_REPOSITORY -u GITHUB_RUN_ID -u GITHUB_SHA -u GITHUB_SERVER_URL -u GH_TOKEN -u GITHUB_TOKEN \
+            ARTIFACTS_DIR="$art2" \
+            REPO="tumbleweedlabs/outpost" \
+            RUN_ID="999992" \
+            RUN_URL="https://github.com/tumbleweedlabs/outpost/actions/runs/999992" \
+            SHA="0123456789abcdef" \
+            REF="refs/heads/test-branch" \
+            NIGHTLY_GO_APP_SHARDS=4 \
+            NIGHTLY_GO_DRIVE_SHARDS=2 \
+            NIGHTLY_GO_REST_SHARDS=4 \
+            NIGHTLY_E2E_SHARDS=6 \
+            SETUP_RESULT="success" \
+            BUILD_BINARIES_RESULT="success" \
+            GO_APP_RESULT="success" \
+            GO_DRIVE_RESULT="success" \
+            GO_REST_RESULT="success" \
+            E2E_RESULT="success" \
+            MOBILE_CHECKS_RESULT="success" \
+            DRIVE_CHECKS_RESULT="success" \
+            DRIVE_MACOS_CHECKS_RESULT="success" \
+            GO_APP_SHARDS="4" \
+            GO_DRIVE_SHARDS="2" \
+            GO_REST_SHARDS="4" \
+            E2E_SHARDS="$custom_e2e_shards" \
+            bash -euo pipefail "$report_script" 2>&1
+    ) || status2=$?
+    assert_eq "$status2" "0" "custom shard count run should exit 0: $out2"
+    assert_contains "$out2" "Flaky test: infra/e2e/6/6"
+    assert_not_contains "$out2" "infra/e2e/10/10"
+
+    # Case 3: setup fails (empty outputs, sharded suites skipped) -> exits 0,
+    # reports infra/setup cleanly without CLI argument errors or missing-shard noise.
+    local art3="$scratch/nightly-art-setup-fail"
+    mkdir -p "$art3"
+    write_ok_status "$art3/flake-mobile-checks" "mobile-checks" "1/1" "infra"
+    write_ok_status "$art3/flake-drive-checks" "drive-checks" "1/1" "infra"
+    write_ok_status "$art3/flake-drive-macos-checks" "drive-macos-checks" "1/1" "infra"
+
+    local out3 status3=0
+    out3=$(
+        cd "$root" &&
+        PATH="$mock_bin:$PATH" \
+        env -u GITHUB_REPOSITORY -u GITHUB_RUN_ID -u GITHUB_SHA -u GITHUB_SERVER_URL -u GH_TOKEN -u GITHUB_TOKEN \
+            ARTIFACTS_DIR="$art3" \
+            REPO="tumbleweedlabs/outpost" \
+            RUN_ID="999993" \
+            RUN_URL="https://github.com/tumbleweedlabs/outpost/actions/runs/999993" \
+            SHA="0123456789abcdef" \
+            REF="refs/heads/test-branch" \
+            NIGHTLY_GO_APP_SHARDS=4 \
+            NIGHTLY_GO_DRIVE_SHARDS=2 \
+            NIGHTLY_GO_REST_SHARDS=4 \
+            NIGHTLY_E2E_SHARDS=10 \
+            SETUP_RESULT="failure" \
+            BUILD_BINARIES_RESULT="success" \
+            GO_APP_RESULT="skipped" \
+            GO_DRIVE_RESULT="skipped" \
+            GO_REST_RESULT="skipped" \
+            E2E_RESULT="skipped" \
+            MOBILE_CHECKS_RESULT="success" \
+            DRIVE_CHECKS_RESULT="success" \
+            DRIVE_MACOS_CHECKS_RESULT="success" \
+            GO_APP_SHARDS="" \
+            GO_DRIVE_SHARDS="" \
+            GO_REST_SHARDS="" \
+            E2E_SHARDS="" \
+            bash -euo pipefail "$report_script" 2>&1
+    ) || status3=$?
+    assert_eq "$status3" "0" "setup failure must not trigger report-flakes CLI error: $out3"
+    assert_contains "$out3" "Flaky test: infra/setup"
+    assert_not_contains "$out3" "infra/go-app/"
+    assert_not_contains "$out3" "infra/e2e/"
+
+    # Case 4: setup fails with invalid/empty fallback env AND a non-skipped suite ->
+    # safe numeric fallback prevents report-flakes from exiting 2.
+    local art4="$scratch/nightly-art-fallback"
+    mkdir -p "$art4"
+    write_ok_status "$art4/flake-mobile-checks" "mobile-checks" "1/1" "infra"
+    write_ok_status "$art4/flake-drive-checks" "drive-checks" "1/1" "infra"
+    write_ok_status "$art4/flake-drive-macos-checks" "drive-macos-checks" "1/1" "infra"
+
+    local out4 status4=0
+    out4=$(
+        cd "$root" &&
+        PATH="$mock_bin:$PATH" \
+        env -u GITHUB_REPOSITORY -u GITHUB_RUN_ID -u GITHUB_SHA -u GITHUB_SERVER_URL -u GH_TOKEN -u GITHUB_TOKEN \
+            ARTIFACTS_DIR="$art4" \
+            REPO="tumbleweedlabs/outpost" \
+            RUN_ID="999994" \
+            RUN_URL="https://github.com/tumbleweedlabs/outpost/actions/runs/999994" \
+            SHA="0123456789abcdef" \
+            REF="refs/heads/test-branch" \
+            NIGHTLY_GO_APP_SHARDS="" \
+            NIGHTLY_GO_DRIVE_SHARDS="bad" \
+            NIGHTLY_GO_REST_SHARDS="0" \
+            NIGHTLY_E2E_SHARDS="" \
+            SETUP_RESULT="failure" \
+            BUILD_BINARIES_RESULT="success" \
+            GO_APP_RESULT="failure" \
+            GO_DRIVE_RESULT="skipped" \
+            GO_REST_RESULT="skipped" \
+            E2E_RESULT="skipped" \
+            MOBILE_CHECKS_RESULT="success" \
+            DRIVE_CHECKS_RESULT="success" \
+            DRIVE_MACOS_CHECKS_RESULT="success" \
+            GO_APP_SHARDS="" \
+            GO_DRIVE_SHARDS="" \
+            GO_REST_SHARDS="" \
+            E2E_SHARDS="" \
+            bash -euo pipefail "$report_script" 2>&1
+    ) || status4=$?
+    assert_eq "$status4" "0" "empty/non-numeric shard counts must fall back safely without CLI exit 2: $out4"
+    assert_contains "$out4" "Flaky test: infra/setup"
+    assert_contains "$out4" "Flaky test: infra/go-app/1/1"
+
+    # Case 5: build-binaries fails (setup succeeded, e2e and mobile-checks skipped) ->
+    # exits 0, reports infra/build-binaries cleanly without e2e/mobile-checks shard noise.
+    local art5="$scratch/nightly-art-build-fail"
+    mkdir -p "$art5"
+    for i in 1 2 3 4; do write_ok_status "$art5/flake-go-app-$i" "go-app" "$i/4" "go"; done
+    for i in 1 2; do write_ok_status "$art5/flake-go-drive-$i" "go-drive" "$i/2" "go"; done
+    for i in 1 2 3 4; do write_ok_status "$art5/flake-go-rest-$i" "go-rest" "$i/4" "go"; done
+    write_ok_status "$art5/flake-drive-checks" "drive-checks" "1/1" "infra"
+    write_ok_status "$art5/flake-drive-macos-checks" "drive-macos-checks" "1/1" "infra"
+
+    local out5 status5=0
+    out5=$(
+        cd "$root" &&
+        PATH="$mock_bin:$PATH" \
+        env -u GITHUB_REPOSITORY -u GITHUB_RUN_ID -u GITHUB_SHA -u GITHUB_SERVER_URL -u GH_TOKEN -u GITHUB_TOKEN \
+            ARTIFACTS_DIR="$art5" \
+            REPO="tumbleweedlabs/outpost" \
+            RUN_ID="999995" \
+            RUN_URL="https://github.com/tumbleweedlabs/outpost/actions/runs/999995" \
+            SHA="0123456789abcdef" \
+            REF="refs/heads/test-branch" \
+            NIGHTLY_GO_APP_SHARDS=4 \
+            NIGHTLY_GO_DRIVE_SHARDS=2 \
+            NIGHTLY_GO_REST_SHARDS=4 \
+            NIGHTLY_E2E_SHARDS=10 \
+            SETUP_RESULT="success" \
+            BUILD_BINARIES_RESULT="failure" \
+            GO_APP_RESULT="success" \
+            GO_DRIVE_RESULT="success" \
+            GO_REST_RESULT="success" \
+            E2E_RESULT="skipped" \
+            MOBILE_CHECKS_RESULT="skipped" \
+            DRIVE_CHECKS_RESULT="success" \
+            DRIVE_MACOS_CHECKS_RESULT="success" \
+            GO_APP_SHARDS="4" \
+            GO_DRIVE_SHARDS="2" \
+            GO_REST_SHARDS="4" \
+            E2E_SHARDS="10" \
+            bash -euo pipefail "$report_script" 2>&1
+    ) || status5=$?
+    assert_eq "$status5" "0" "build-binaries failure should exit 0: $out5"
+    assert_contains "$out5" "Flaky test: infra/build-binaries"
+    assert_not_contains "$out5" "infra/e2e/"
+    assert_not_contains "$out5" "infra/mobile-checks/"
+}
+
 lint
 run test_app_edge_noop_before_v104_and_ignores_prereleases
 run test_app_edge_selects_oldest_supported_semver_within_12m_window
@@ -1702,6 +2147,7 @@ run test_release_workflows_wire_two_edge_compatibility_gates
 run test_maestro_and_ci_workflows_wire_e2e_flakes_and_fakes3
 run test_ci_build_binaries_artifact_and_prebuilt_targets
 run test_ci_plan_shadow_selection_and_gates
+run test_nightly_flake_build_once_and_single_source_shards
 
 if ((failures > 0)); then
     printf '%d test-mobile-compat test(s) failed\n' "$failures" >&2
