@@ -98,6 +98,8 @@ export type PlatformRecordMap<T> = {
   readonly android?: T;
 };
 
+export function normalizeServiceOrigin(rawBaseUrl: string, allowInsecureHttp?: boolean): string;
+
 export function parseRetryAfterMs(
   headerValue: string | null | undefined,
   nowMs?: number,

@@ -382,7 +382,11 @@ function DogfoodOtaDetails({
               <RotateCw size={15} color={colors.accentText} strokeWidth={1.9} />
             )}
             <Text style={[typography.bodyMedium, { color: colors.accentText }]}>
-              {guardedReload.busy ? 'Saving changes before reload…' : 'Reload to apply update'}
+              {guardedReload.isFlushing
+                ? 'Saving changes before reload…'
+                : guardedReload.busy
+                  ? 'Reloading…'
+                  : 'Reload to apply update'}
             </Text>
           </Pressable>
         ) : null}

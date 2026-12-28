@@ -105,6 +105,7 @@ Pushing a `mobile-vX.Y.Z` tag (or running `.github/workflows/mobile-release.yml`
      - `release-ios` runs `mobile/scripts/release-ios.sh --channel release --testflight-group "Release Candidates"` (`OUTPOST_MOBILE_DOGFOOD_OTA=0`, `app-store-connect` export, ephemeral Keychain deleted on exit).
      - `release-android` runs `mobile/scripts/release-android.sh` (`OUTPOST_MOBILE_DOGFOOD_OTA=0`, upload keystore only, configured Closed Testing RC track in `vars.GOOGLE_PLAY_RELEASE_TRACK`, preserving `completed|draft` status).
    - Neither job creates a GitHub Release; `.github/workflows/publish-release.yml` rejects non-`v*` tags.
+   - **Post-App-Store-approval marketing version bump:** After a formal `mobile-vX.Y.Z` release is approved on the App Store, bump `"version"` in [`mobile/package.json`](../package.json) on `main` (for example `0.1.0` → `0.1.1` or `0.2.0`) so subsequent `mobile-dogfood` iOS uploads and 60-day TestFlight renewals never hit Apple's `ITMS-90062` duplicate-marketing-version rejection.
 
 ---
 

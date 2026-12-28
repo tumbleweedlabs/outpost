@@ -680,6 +680,15 @@ describe('SettingsScreen App version section', () => {
       </SafeAreaProvider>,
     );
     await fireEvent.press(screen.getByTestId('settings-app-version-reload-update'));
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    await waitFor(() => {
+      const reloadButton = screen.getByTestId('settings-app-version-reload-update');
+      expect(reloadButton.props.accessibilityState?.disabled).toBe(false);
+      expect(reloadButton.props.accessibilityState?.busy).toBe(false);
+    });
     expect(lockedFixture.updates.reloadAsync).not.toHaveBeenCalled();
     await lockedView.unmount();
 
@@ -700,13 +709,22 @@ describe('SettingsScreen App version section', () => {
       </SafeAreaProvider>,
     );
     await fireEvent.press(screen.getByTestId('settings-app-version-reload-update'));
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    await waitFor(() => {
+      const reloadButton = screen.getByTestId('settings-app-version-reload-update');
+      expect(reloadButton.props.accessibilityState?.disabled).toBe(false);
+      expect(reloadButton.props.accessibilityState?.busy).toBe(false);
+    });
     expect(signedOutFixture.updates.reloadAsync).not.toHaveBeenCalled();
     await signedOutView.unmount();
 
     // 3. Tablet clean reload via shared guarded hook (no dirty drafts)
     const tabletFixture = await makeReadyFixture();
     const tabletMetrics = mockViewport(1024, 768);
-    await render(
+    const tabletView = await render(
       <SafeAreaProvider initialMetrics={tabletMetrics}>
         <RootProviders authSession={makeSignedInSession()}>
           <SettingsScreen
@@ -723,6 +741,121 @@ describe('SettingsScreen App version section', () => {
     await fireEvent.press(screen.getByTestId('settings-app-version-reload-update'));
     await waitFor(() => {
       expect(tabletFixture.updates.reloadAsync).toHaveBeenCalledTimes(1);
+    });
+    await tabletView.unmount();
+  });
+
+  it('shows "Saving changes before reload…" while flushing and "Reloading…" after confirming discard in AppVersionScreen', async () => {
+    setMockAppVersionMetadata({
+      marketingVersion: '1.5.0',
+      buildNumber: '42000999',
+    });
+
+    const pendingManifest = {
+      id: '33333333-4444-4555-8666-777777777777',
+      extra: {
+        expoClient: {
+          extra: {
+            outpostBuild: { gitSha: 'deadbeef00112233445566778899aabbccddeeff' },
+          },
+        },
+      },
+    };
+
+    let resolveFlush: ((result: { label: string; dirty: boolean; reason?: string }) => void) | null =
+      null;
+    let resolveReload: (() => void) | null = null;
+
+    const updates = createDogfoodUpdatesAdapter({
+      isEmbeddedLaunch: true,
+      runtimeVersion: 'abcdef0123456789abcdef0123456789abcdef01',
+      checkResult: {
+        isAvailable: true as const,
+        manifest: pendingManifest as unknown as Updates.Manifest,
+        isRollBackToEmbedded: false as const,
+        reason: undefined,
+      },
+      fetchResult: {
+        isNew: true as const,
+        manifest: pendingManifest as unknown as Updates.Manifest,
+        isRollBackToEmbedded: false as const,
+      },
+    });
+    updates.reloadAsync.mockImplementation(
+      () =>
+        new Promise<void>((resolve) => {
+          resolveReload = resolve;
+        }),
+    );
+
+    const controller = createDogfoodOtaController({
+      isDev: false,
+      updates,
+      provenanceBridge: createMemoryOutpostBuildProvenanceBridge({
+        nativeGitSha: '1111aaaa2222bbbb3333cccc4444dddd5555eeee',
+        buildChannel: 'dogfood',
+      }),
+    });
+    await controller.checkForUpdate({ force: true });
+
+    const registry = createDirtyDraftRegistry();
+    registry.register({
+      id: 'drive-md-1',
+      host: 'drive_markdown',
+      getStatus: () => ({ label: 'Notes.md', dirty: true }),
+      flushBeforeReload: () =>
+        new Promise((resolve) => {
+          resolveFlush = resolve;
+        }),
+    });
+
+    const phoneMetrics = mockViewport(390, 844);
+    await render(
+      <SafeAreaProvider initialMetrics={phoneMetrics}>
+        <RootProviders authSession={makeSignedInSession()}>
+          <SettingsScreen
+            initialSection="app-version"
+            devDiagnosticsEnabled={false}
+            dogfoodOtaController={controller}
+            dirtyDraftRegistry={registry}
+          />
+        </RootProviders>
+      </SafeAreaProvider>,
+    );
+
+    // Trigger reload -> flushing state shows "Saving changes before reload…"
+    fireEvent.press(screen.getByTestId('settings-app-version-reload-update'));
+    await waitFor(() => {
+      expect(screen.getByText('Saving changes before reload…')).toBeTruthy();
+    });
+    expect(screen.queryByText('Reloading…')).toBeNull();
+
+    // Finish flush with still-dirty conflict -> confirm sheet appears
+    await act(async () => {
+      resolveFlush?.({
+        label: 'Notes.md',
+        dirty: true,
+        reason: 'Changed on another device',
+      });
+    });
+    await waitFor(() => {
+      expect(screen.getByTestId('settings-app-version-reload-confirm')).toBeTruthy();
+    });
+
+    // Confirm discard -> progress label shows "Reloading…" (not "Saving changes before reload…")
+    fireEvent.press(screen.getByTestId('settings-app-version-reload-confirm-confirm'));
+    await waitFor(() => {
+      expect(screen.getByText('Reloading…')).toBeTruthy();
+    });
+    expect(screen.queryByText('Saving changes before reload…')).toBeNull();
+
+    // Finish reloadAsync -> settles cleanly
+    await act(async () => {
+      resolveReload?.();
+    });
+    await waitFor(() => {
+      expect(updates.reloadAsync).toHaveBeenCalledTimes(1);
+      expect(screen.getByText('Reload to apply update')).toBeTruthy();
     });
   });
 });

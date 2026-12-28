@@ -552,9 +552,70 @@ describe('planMobileDogfood cumulative diff and git ancestry', () => {
 
     expect(plan.shouldDeliverAny).toBe(true);
     expect(plan.otaPlatforms).toEqual(['ios', 'android']);
+    expect(plan.otaCreatedAt).toBe(DAY_10_NOW);
     expect(plan.platforms.ios.action).toBe('ota');
     expect(plan.platforms.ios.reasonCode).toBe('ota_relevant_changes');
     expect(plan.platforms.ios.matchedPaths).toEqual(['packages/notes-editor-core/src/text.ts']);
+  });
+
+  it('computes otaCreatedAt strictly later than max(nowMs, latest uploadedAt/updatedAt + 1000ms)', () => {
+    const git = makeRichGitAdapter({ commits: [SHA_C0, SHA_A] });
+
+    // Case 1: nowMs is later than all stored timestamps -> uses exact UTC nowMs.
+    const newerNow = '2026-03-02T12:34:56.789Z';
+    const planNormal = planMobileDogfood({
+      candidateSha: SHA_A,
+      computedFingerprints: { ios: FP_IOS_1, android: FP_ANDROID_1 },
+      fingerprints: {
+        ios: makeFingerprintRecord('ios', { uploadedAt: '2026-03-01T10:00:00Z' }),
+        android: makeFingerprintRecord('android', { uploadedAt: '2026-03-01T11:00:00Z' }),
+      },
+      deliveryState: {
+        ios: makeDeliveryStateRecord('ios', { updatedAt: '2026-03-01T12:00:00Z' }),
+        android: makeDeliveryStateRecord('android', { updatedAt: '2026-03-01T12:05:00Z' }),
+      },
+      git,
+      now: newerNow,
+      forceOta: true,
+    });
+    expect(planNormal.otaCreatedAt).toBe(newerNow);
+
+    // Case 2: nowMs is equal to or behind latest stored uploadedAt (e.g. native build finished with
+    // clock skew or rapid repeated force_ota on same SHA) -> strictly latestStored + 1000ms.
+    const planAfterNative = planMobileDogfood({
+      candidateSha: SHA_A,
+      computedFingerprints: { ios: FP_IOS_1, android: FP_ANDROID_1 },
+      fingerprints: {
+        ios: makeFingerprintRecord('ios', { uploadedAt: '2026-03-02T12:35:00.000Z' }),
+        android: makeFingerprintRecord('android', { uploadedAt: '2026-03-01T11:00:00.000Z' }),
+      },
+      deliveryState: {
+        ios: makeDeliveryStateRecord('ios', { updatedAt: '2026-03-02T12:34:59.500Z' }),
+        android: makeDeliveryStateRecord('android', { updatedAt: '2026-03-01T12:05:00.000Z' }),
+      },
+      git,
+      now: '2026-03-02T12:35:00.000Z',
+      forceOta: true,
+    });
+    expect(planAfterNative.otaCreatedAt).toBe('2026-03-02T12:35:01.000Z');
+
+    // Case 3: latest deliveryState.updatedAt is newer than uploadedAt and within 1000ms of nowMs.
+    const planRapidForceOta = planMobileDogfood({
+      candidateSha: SHA_A,
+      computedFingerprints: { ios: FP_IOS_1, android: FP_ANDROID_1 },
+      fingerprints: {
+        ios: makeFingerprintRecord('ios', { uploadedAt: '2026-03-01T10:00:00.000Z' }),
+        android: makeFingerprintRecord('android', { uploadedAt: '2026-03-01T11:00:00.000Z' }),
+      },
+      deliveryState: {
+        ios: makeDeliveryStateRecord('ios', { updatedAt: '2026-03-02T12:35:10.400Z' }),
+        android: makeDeliveryStateRecord('android', { updatedAt: '2026-03-02T12:35:08.000Z' }),
+      },
+      git,
+      now: '2026-03-02T12:35:10.800Z',
+      forceOta: true,
+    });
+    expect(planRapidForceOta.otaCreatedAt).toBe('2026-03-02T12:35:11.400Z');
   });
 
   it('fails closed to deliver on git diff error or missing base commit', () => {
@@ -1127,14 +1188,28 @@ function startStubHttpServer(
 }
 
 describe('plan-mobile-dogfood runtime constraints, real git adapter, HTTP adapters, and CLI', () => {
-  it('uses Node built-ins only with zero mobile/node_modules imports', () => {
-    const source = fs.readFileSync(SCRIPT_PATH, 'utf8');
-    const importMatches = [...source.matchAll(/^\s*import\s+[\s\S]*?from\s+['"]([^'"]+)['"]/gm)];
-    expect(importMatches.length).toBeGreaterThan(0);
-    for (const match of importMatches) {
-      expect(match[1]).toMatch(/^node:/);
+  it('uses Node built-ins and sibling zero-dep scripts only with zero mobile/node_modules imports', () => {
+    const visited = new Set<string>();
+    const queue = [SCRIPT_PATH];
+    while (queue.length > 0) {
+      const current = queue.shift()!;
+      if (visited.has(current)) continue;
+      visited.add(current);
+      const source = fs.readFileSync(current, 'utf8');
+      const importMatches = [...source.matchAll(/^\s*import\s+[\s\S]*?from\s+['"]([^'"]+)['"]/gm)];
+      expect(importMatches.length).toBeGreaterThan(0);
+      for (const match of importMatches) {
+        const spec = match[1]!;
+        if (spec.startsWith('./')) {
+          expect(spec).toMatch(/^\.\/[A-Za-z0-9._-]+\.mjs$/);
+          queue.push(path.resolve(path.dirname(current), spec));
+        } else {
+          expect(spec).toMatch(/^node:/);
+        }
+      }
+      expect(source).not.toMatch(/\brequire\s*\(/);
     }
-    expect(source).not.toMatch(/\brequire\s*\(/);
+    expect(visited.has(path.resolve(__dirname, 'updates-client.mjs'))).toBe(true);
   });
 
   it('evaluates real git ancestry, cumulative diff, and mobile/package.json shared package discovery', () => {
@@ -1270,6 +1345,182 @@ describe('plan-mobile-dogfood runtime constraints, real git adapter, HTTP adapte
       expect(states.ios?.lastDeliveredGitSha).toBe(SHA_C0);
     } finally {
       await server.close();
+    }
+  });
+
+  it('retries GitHub API 408/429/5xx with Retry-After and timeout AbortSignal, and reuses updates-client retry/redirect guards', async () => {
+    const ghDelays: number[] = [];
+    const ghSignals: (AbortSignal | null | undefined)[] = [];
+    let ghAttempts = 0;
+
+    const fakeGhFetch: typeof fetch = async (_input, init) => {
+      ghAttempts += 1;
+      ghSignals.push(init?.signal);
+      if (ghAttempts === 1) {
+        return new Response('rate limited', {
+          status: 429,
+          headers: { 'retry-after': '2' },
+        });
+      }
+      if (ghAttempts === 2) {
+        return new Response('bad gateway', { status: 502 });
+      }
+      if (ghAttempts === 3) {
+        return new Response('request timeout', { status: 408 });
+      }
+      return new Response(JSON.stringify(makeCiRun({ id: 7001, head_sha: SHA_A })), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    };
+
+    const ci = createGitHubCiAdapter({
+      repo: 'tumbleweedlabs/outpost',
+      token: 'gh-token',
+      fetchImpl: fakeGhFetch,
+      timeoutMs: 30_000,
+      maxAttempts: 4,
+      baseDelayMs: 250,
+      maxDelayMs: 10_000,
+      sleep: async (ms) => {
+        ghDelays.push(ms);
+      },
+      warn: () => undefined,
+    });
+
+    const run = await ci.getWorkflowRun(7001);
+    expect(run?.id).toBe(7001);
+    expect(ghAttempts).toBe(4);
+    expect(ghDelays).toEqual([2000, 500, 1000]);
+    for (const sig of ghSignals) {
+      expect(sig).toBeDefined();
+      expect(sig?.aborted).toBe(false);
+    }
+
+    // Non-retryable 403 fails immediately without sleeping.
+    const forbiddenDelays: number[] = [];
+    let forbiddenCalls = 0;
+    const forbiddenCi = createGitHubCiAdapter({
+      repo: 'tumbleweedlabs/outpost',
+      fetchImpl: async () => {
+        forbiddenCalls += 1;
+        return new Response('forbidden', { status: 403 });
+      },
+      sleep: async (ms) => {
+        forbiddenDelays.push(ms);
+      },
+      warn: () => undefined,
+    });
+    await expect(forbiddenCi.getWorkflowRun(7002)).rejects.toThrow(/HTTP 403/);
+    expect(forbiddenCalls).toBe(1);
+    expect(forbiddenDelays).toEqual([]);
+
+    // createUpdatesStateAdapter delegates to updates-client.mjs (retries 503 with Retry-After,
+    // sets redirect: 'error' and AbortSignal).
+    const updDelays: number[] = [];
+    let updAttempts = 0;
+    let observedRedirect: RequestRedirect | undefined;
+    let observedSignal: AbortSignal | null | undefined;
+    const updates = createUpdatesStateAdapter({
+      baseUrl: 'https://updates.example.test',
+      token: 'upd-token',
+      fetchImpl: async (_input, init) => {
+        updAttempts += 1;
+        observedRedirect = init?.redirect;
+        observedSignal = init?.signal;
+        if (updAttempts === 1) {
+          return new Response('temporarily unavailable', {
+            status: 503,
+            headers: { 'retry-after': '1' },
+          });
+        }
+        return new Response(JSON.stringify({ ios: makeFingerprintRecord('ios') }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        });
+      },
+      sleep: async (ms) => {
+        updDelays.push(ms);
+      },
+      warn: () => undefined,
+    });
+    const fps = await updates.getFingerprints();
+    expect(fps.ios?.fingerprint).toBe(FP_IOS_1);
+    expect(updAttempts).toBe(2);
+    expect(updDelays).toEqual([1000]);
+    expect(observedRedirect).toBe('error');
+    expect(observedSignal).toBeDefined();
+  });
+
+  it('defaults select-candidate --repo to process.cwd() and fails closed outside a git repository', () => {
+    const repo = initTempGitRepo();
+    const nonGitDir = fs.mkdtempSync(path.join(os.tmpdir(), 'outpost-dogfood-nongit-'));
+    try {
+      const c0 = repo.commitFile('mobile/src/App.tsx', 'export const x = 1;\n', 'main commit');
+      execFileSync('git', ['update-ref', 'refs/remotes/origin/main', c0], { cwd: repo.dir, stdio: 'pipe' });
+
+      const ciRunPath = path.join(nonGitDir, 'ci-run.json');
+      const ciJobsPath = path.join(nonGitDir, 'ci-jobs.json');
+      fs.writeFileSync(ciRunPath, JSON.stringify(makeCiRun({ id: 800, head_sha: c0 })), 'utf8');
+      fs.writeFileSync(ciJobsPath, JSON.stringify({ jobs: makeSubstantiveJobs() }), 'utf8');
+
+      // Omitting --repo in a non-git cwd must still run verifyOnMainAncestry and fail closed.
+      const nonGitRes = spawnSync(
+        'node',
+        [
+          SCRIPT_PATH,
+          'select-candidate',
+          '--mode',
+          'workflow_run',
+          '--run-id',
+          '800',
+          '--run-attempt',
+          '1',
+          '--candidate-sha',
+          c0,
+          '--ci-run-json',
+          ciRunPath,
+          '--ci-jobs-json',
+          ciJobsPath,
+          '--fail-on-ineligible',
+          '--json',
+        ],
+        { cwd: nonGitDir, encoding: 'utf8' },
+      );
+      expect(nonGitRes.status).toBe(1);
+      const nonGitJson = JSON.parse(nonGitRes.stdout);
+      expect(nonGitJson.ok).toBe(false);
+      expect(nonGitJson.reasonCode).toBe('commit_not_found');
+
+      // Omitting --repo inside a valid git repo with origin/main resolves ancestry and passes.
+      const validCwdRes = spawnSync(
+        'node',
+        [
+          SCRIPT_PATH,
+          'select-candidate',
+          '--mode',
+          'workflow_run',
+          '--run-id',
+          '800',
+          '--run-attempt',
+          '1',
+          '--candidate-sha',
+          c0,
+          '--ci-run-json',
+          ciRunPath,
+          '--ci-jobs-json',
+          ciJobsPath,
+          '--json',
+        ],
+        { cwd: repo.dir, encoding: 'utf8' },
+      );
+      expect(validCwdRes.status).toBe(0);
+      const validCwdJson = JSON.parse(validCwdRes.stdout);
+      expect(validCwdJson.ok).toBe(true);
+      expect(validCwdJson.candidateSha).toBe(c0);
+    } finally {
+      repo.cleanup();
+      fs.rmSync(nonGitDir, { recursive: true, force: true });
     }
   });
 
@@ -1417,6 +1668,7 @@ describe('plan-mobile-dogfood runtime constraints, real git adapter, HTTP adapte
       expect(planJson.minBuildNumber).toBe(40_000_500);
 
       const ghOutText = fs.readFileSync(planGhOut, 'utf8');
+      expect(ghOutText).toContain(`ota_created_at=${DAY_10_NOW}\n`);
       expect(ghOutText).toContain('should_deliver_any=true\n');
       expect(ghOutText).toContain('should_publish_ota=true\n');
       expect(ghOutText).toContain('ota_platforms=ios,android\n');
