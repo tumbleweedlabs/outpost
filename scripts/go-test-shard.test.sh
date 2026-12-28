@@ -236,7 +236,7 @@ import "testing"
 
 func TestPlan9Only(t *testing.T) {}
 GO
-got_plan9=$(GOOS=plan9 "$script" --list ./pkg/ 1/1 | LC_ALL=C sort || true)
+got_plan9=$(GOOS=plan9 GOARCH=amd64 "$script" --list ./pkg/ 1/1 | LC_ALL=C sort || true)
 want_plan9=$(printf '%s\n' Example_golf FuzzFoxtrot TestAlpha TestAlphabet TestBravo TestCharlie TestDelta TestEcho TestPlan9Only TestÉclair)
 [[ $got_plan9 == "$want_plan9" ]] || fail "GOOS=plan9 listed '$(echo "$got_plan9" | tr '\n' ' ')', want '$(echo "$want_plan9" | tr '\n' ' ')'"
 rm -f "$scratch/mod/pkg/os_tag_test.go"

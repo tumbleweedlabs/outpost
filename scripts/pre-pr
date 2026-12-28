@@ -228,7 +228,7 @@ while IFS= read -r file; do
 
     case "$file" in
         # Unverified documentation: pure docs skip heavy checks (mirroring scripts/ci-plan).
-        CHANGELOG.md | GLOSSARY.md | README.md)
+        CHANGELOG.md | CODING_STANDARDS.md | GLOSSARY.md | README.md)
             ;;
         # Verified documentation: explicitly mapped to the check that validates each file.
         docs/outpost-drive-install.md | drive/linux/omarchy-plugin/README.md)
@@ -498,6 +498,7 @@ while IFS= read -r file; do
             ;;
         scripts/build-release* | scripts/check-binary* | \
             scripts/check-deploy* | scripts/check-drive-packaging-pins* | \
+            scripts/check-go-test-hygiene.go | scripts/check-repo-contracts* | \
             scripts/check-vulns* | scripts/docs-screenshots | \
             scripts/ghcr-manifest* | scripts/interop/* | \
             scripts/mobile-cd-workflows.test.sh | scripts/plan-vps-edge* | \

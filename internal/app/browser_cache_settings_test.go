@@ -330,14 +330,14 @@ func TestBrowserCacheLiveSSEInvalidationAdminAndUserHTTP(t *testing.T) {
 	}
 
 	// 4. Disabling via outpost.toml + ReloadConfig also fans out browser_cache.invalidated.
-	reloadCtx, reloadCancel := context.WithTimeout(t.Context(), 30*time.Second)
-	defer reloadCancel()
 	tomlPath := filepath.Join(t.TempDir(), "outpost.toml")
 	if err := os.WriteFile(tomlPath, []byte(""), 0o600); err != nil {
 		t.Fatalf("write empty outpost.toml: %v", err)
 	}
 	reloadTI := testutil.NewTestInstance(t, testutil.WithTOMLPath(tomlPath))
 	_, reloadAdmin := setupAdminHTTP(t, reloadTI, "admin@example.test", "admin", isolationPassword)
+	reloadCtx, reloadCancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer reloadCancel()
 	reloadResp, reloadReader := openSSEWithCookie(t, reloadTI, reloadCtx, "/api/v1/events", reloadAdmin)
 	defer reloadResp.Body.Close()
 

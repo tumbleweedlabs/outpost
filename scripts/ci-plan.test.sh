@@ -52,7 +52,7 @@ assert_not_contains() {
 # Read a single key=value entry from ci-plan stdout output.
 kv() {
     local output=$1 key=$2
-    printf '%s\n' "$output" | awk -F= -v k="$key" '$1 == k { print substr($0, length(k) + 2); found=1; exit } END { if (!found) exit 1 }'
+    awk -F= -v k="$key" '$1 == k { print substr($0, length(k) + 2); found=1; exit } END { if (!found) exit 1 }' <<<"$output"
 }
 
 # Verifies structural invariants that MUST hold on every ci-plan output:

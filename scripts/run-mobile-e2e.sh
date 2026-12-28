@@ -760,8 +760,9 @@ resolve_android_emulator() {
     fi
 
     # Select strictly emulator-* devices so physical phones connected over USB/Wi-Fi are never touched.
-    local emu_serial
-    emu_serial=$(adb devices | awk '$1 ~ /^emulator-/ && $2 == "device" { print $1; exit }')
+    local adb_out emu_serial
+    adb_out=$(adb devices)
+    emu_serial=$(awk '$1 ~ /^emulator-/ && $2 == "device" { print $1; exit }' <<<"$adb_out")
     if [[ -n $emu_serial ]]; then
         device_id=$emu_serial
         log_info "Using running Android Emulator: $device_id"
@@ -779,7 +780,8 @@ resolve_android_emulator() {
 
     local wait_attempts=0
     while ((wait_attempts < 120)); do
-        emu_serial=$(adb devices | awk '$1 ~ /^emulator-/ && $2 == "device" { print $1; exit }')
+        adb_out=$(adb devices)
+        emu_serial=$(awk '$1 ~ /^emulator-/ && $2 == "device" { print $1; exit }' <<<"$adb_out")
         if [[ -n $emu_serial ]]; then
             local boot_completed
             boot_completed=$(adb -s "$emu_serial" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r' || true)
