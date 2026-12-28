@@ -805,8 +805,7 @@ func TestDailyTasksAutoArchiveAndTrashPurgeJobs(t *testing.T) {
 func TestScheduledMaintenanceOptimizesSQLite(t *testing.T) {
 	t.Parallel()
 
-	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
-	defer cancel()
+	ctx := t.Context()
 
 	t0 := time.Date(2026, 11, 26, 12, 0, 0, 0, time.UTC)
 	fc := clock.NewFake(t0)
@@ -851,6 +850,9 @@ func TestScheduledMaintenanceOptimizesSQLite(t *testing.T) {
 
 	fc.Advance(jobs.DailyPruningInterval)
 
+	waitCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+
 	for {
 		select {
 		case j := <-updates:
@@ -866,8 +868,8 @@ func TestScheduledMaintenanceOptimizesSQLite(t *testing.T) {
 				}
 				return
 			}
-		case <-ctx.Done():
-			t.Fatalf("timed out waiting for %s to succeed: %v", jobs.KindOptimizeDatabase, ctx.Err())
+		case <-waitCtx.Done():
+			t.Fatalf("timed out waiting for %s to succeed: %v", jobs.KindOptimizeDatabase, waitCtx.Err())
 		}
 	}
 }

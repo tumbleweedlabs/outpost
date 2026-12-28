@@ -36,10 +36,14 @@ func SummarizeError(raw, fallback string) string {
 	}
 
 	// 2. Authentication / sign-in failures.
+	httpStatus := ""
+	if m := reHTTPStatusCode.FindStringSubmatch(lower); len(m) == 2 {
+		httpStatus = m[1]
+	}
 	switch {
 	case strings.Contains(lower, "sign-in failed") || strings.Contains(lower, "authenticationfailed") ||
-		strings.Contains(lower, "invalid credentials") || strings.Contains(lower, "auth failed") ||
-		strings.Contains(lower, "unauthorized") || strings.Contains(lower, "401"):
+		strings.Contains(lower, "authentication failed") || strings.Contains(lower, "invalid credentials") ||
+		strings.Contains(lower, "auth failed") || strings.Contains(lower, "unauthorized") || httpStatus == "401":
 		return "authentication failed; reconnect or check credentials (" + RedactedValue + ")"
 	}
 
