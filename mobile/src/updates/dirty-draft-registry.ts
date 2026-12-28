@@ -25,6 +25,13 @@ export interface DirtyDraftParticipant {
    * (e.g. Notes `ScratchpadView` and tablet Workbench `ScratchpadView` both use `'scratchpad'`).
    */
   readonly dedupeKey?: string;
+  /**
+   * Whether this mounted editor instance is currently visible/active (default `true`).
+   * When multiple participants share a `dedupeKey`, `flushAndCollectDirtyDrafts()`
+   * prefers active participants and skips inactive mirrors so a hidden instance
+   * cannot race with or overwrite newer edits from the visible editor.
+   */
+  readonly active?: boolean;
   /** Synchronous dirty inspection without triggering network or WebView I/O. */
   readonly getStatus: () => DirtyDraftStatus;
   /**
@@ -152,50 +159,76 @@ export function createDirtyDraftRegistry(): DirtyDraftRegistry {
     return getDirtyDrafts().length > 0;
   }
 
+  async function flushParticipant(
+    participant: DirtyDraftParticipant,
+  ): Promise<DirtyDraftSummaryItem | null> {
+    if (!participant.flushBeforeReload) {
+      const status = safeReadStatus(participant);
+      if (!status.dirty) {
+        return null;
+      }
+      return {
+        id: participant.id,
+        host: participant.host,
+        dedupeKey: participant.dedupeKey ?? participant.id,
+        label: normalizeLabel(status.label, participant.host),
+        reason: normalizeReason(status.reason),
+      };
+    }
+
+    try {
+      const status = await participant.flushBeforeReload();
+      if (!status.dirty) {
+        return null;
+      }
+      return {
+        id: participant.id,
+        host: participant.host,
+        dedupeKey: participant.dedupeKey ?? participant.id,
+        label: normalizeLabel(status.label, participant.host),
+        reason: normalizeReason(status.reason),
+      };
+    } catch (error) {
+      const fallback = safeReadStatus(participant);
+      return {
+        id: participant.id,
+        host: participant.host,
+        dedupeKey: participant.dedupeKey ?? participant.id,
+        label: normalizeLabel(fallback.label, participant.host),
+        reason: normalizeErrorReason(error),
+      };
+    }
+  }
+
   async function flushAndCollectDirtyDrafts(): Promise<readonly DirtyDraftSummaryItem[]> {
     const snapshot = [...participants.values()];
-    const results = await Promise.all(
-      snapshot.map(async (participant): Promise<DirtyDraftSummaryItem | null> => {
-        if (!participant.flushBeforeReload) {
-          const status = safeReadStatus(participant);
-          if (!status.dirty) {
-            return null;
-          }
-          return {
-            id: participant.id,
-            host: participant.host,
-            dedupeKey: participant.dedupeKey ?? participant.id,
-            label: normalizeLabel(status.label, participant.host),
-            reason: normalizeReason(status.reason),
-          };
-        }
+    const groups = new Map<string, DirtyDraftParticipant[]>();
+    for (const participant of snapshot) {
+      const key = participant.dedupeKey ?? participant.id;
+      const group = groups.get(key);
+      if (group) {
+        group.push(participant);
+      } else {
+        groups.set(key, [participant]);
+      }
+    }
 
-        try {
-          const status = await participant.flushBeforeReload();
-          if (!status.dirty) {
-            return null;
+    const groupResults = await Promise.all(
+      [...groups.values()].map(async (group): Promise<readonly DirtyDraftSummaryItem[]> => {
+        const activeMembers = group.filter((member) => member.active !== false);
+        const targets = activeMembers.length > 0 ? activeMembers : [group[0]!];
+        const dirtyInGroup: DirtyDraftSummaryItem[] = [];
+        for (const target of targets) {
+          const item = await flushParticipant(target);
+          if (item) {
+            dirtyInGroup.push(item);
           }
-          return {
-            id: participant.id,
-            host: participant.host,
-            dedupeKey: participant.dedupeKey ?? participant.id,
-            label: normalizeLabel(status.label, participant.host),
-            reason: normalizeReason(status.reason),
-          };
-        } catch (error) {
-          const fallback = safeReadStatus(participant);
-          return {
-            id: participant.id,
-            host: participant.host,
-            dedupeKey: participant.dedupeKey ?? participant.id,
-            label: normalizeLabel(fallback.label, participant.host),
-            reason: normalizeErrorReason(error),
-          };
         }
+        return dirtyInGroup;
       }),
     );
 
-    const dirtyItems = results.filter((item): item is DirtyDraftSummaryItem => item !== null);
+    const dirtyItems = groupResults.flat();
     return deduplicateDirtyItems(dirtyItems);
   }
 
@@ -236,6 +269,8 @@ export interface UseDirtyDraftGuardOptions {
   readonly host: DirtyDraftHostKind;
   readonly enabled?: boolean;
   readonly dedupeKey?: string;
+  /** Whether this mounted editor instance is currently visible/active (default `true`). */
+  readonly active?: boolean;
   readonly getStatus: () => DirtyDraftStatus;
   readonly flushBeforeReload?: () => Promise<DirtyDraftStatus>;
   readonly registry?: DirtyDraftRegistry;
@@ -250,15 +285,16 @@ export function useDirtyDraftGuard(options: UseDirtyDraftGuardOptions): void {
     host,
     enabled = true,
     dedupeKey,
+    active = true,
     getStatus,
     flushBeforeReload,
     registry = sharedDirtyDraftRegistry,
   } = options;
   const instanceId = useId();
-  const latestRef = useRef({ getStatus, flushBeforeReload });
+  const latestRef = useRef({ active, getStatus, flushBeforeReload });
 
   useLayoutEffect(() => {
-    latestRef.current = { getStatus, flushBeforeReload };
+    latestRef.current = { active, getStatus, flushBeforeReload };
   });
 
   useEffect(() => {
@@ -269,6 +305,9 @@ export function useDirtyDraftGuard(options: UseDirtyDraftGuardOptions): void {
       id: `${host}:${instanceId}`,
       host,
       ...(dedupeKey ? { dedupeKey } : {}),
+      get active() {
+        return latestRef.current.active;
+      },
       getStatus: () => latestRef.current.getStatus(),
       flushBeforeReload: async () => {
         const flush = latestRef.current.flushBeforeReload;

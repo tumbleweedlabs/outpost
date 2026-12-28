@@ -395,13 +395,15 @@ describe('DogfoodOtaUpdateBanner and shared useGuardedUpdateReload', () => {
     const { controller, updates } = await createReadyOtaFixture();
     const registry = createDirtyDraftRegistry();
     let flushCount = 0;
+    let isDirty = true;
 
     registry.register({
       id: 'task-1',
       host: 'task_detail',
-      getStatus: () => ({ label: 'Task description', dirty: true }),
+      getStatus: () => ({ label: 'Task description', dirty: isDirty }),
       flushBeforeReload: async () => {
         flushCount += 1;
+        isDirty = false;
         return { label: 'Task description', dirty: false };
       },
     });
@@ -554,5 +556,131 @@ describe('DogfoodOtaUpdateBanner and shared useGuardedUpdateReload', () => {
     });
 
     expect(updates.reloadAsync).not.toHaveBeenCalled();
+  });
+
+  it('updates screen reader label and isFlushing while saving, and opens ConfirmSheet if edits arrive mid-flush', async () => {
+    const { controller, updates } = await createReadyOtaFixture();
+    const registry = createDirtyDraftRegistry();
+    const flushDeferred = createDeferred<{ label: string; dirty: boolean }>();
+    let editedMidFlush = false;
+
+    registry.register({
+      id: 'note-mid-flush',
+      host: 'note_editor',
+      getStatus: () => ({
+        label: 'Note "Draft"',
+        dirty: editedMidFlush,
+        reason: editedMidFlush ? 'Unsaved edits' : null,
+      }),
+      flushBeforeReload: () => flushDeferred.promise,
+    });
+
+    const seenFlushingStates: boolean[] = [];
+    function FlushingObserver() {
+      const guarded = useGuardedUpdateReload({
+        controller,
+        registry,
+        abortIfBannerDismissed: true,
+      });
+      seenFlushingStates.push(guarded.isFlushing);
+      return null;
+    }
+
+    await render(
+      <SafeAreaProvider initialMetrics={INITIAL_METRICS}>
+        <RootProviders authSession={makeSignedInSession()}>
+          <FlushingObserver />
+          <DogfoodOtaUpdateBanner controller={controller} registry={registry} />
+        </RootProviders>
+      </SafeAreaProvider>,
+    );
+
+    const pressable = screen.getByTestId('dogfood-ota-update-banner-press');
+    expect(pressable.props.accessibilityLabel).toBe('Update ready — Tap to reload');
+
+    await fireEvent.press(pressable);
+
+    await waitFor(() => {
+      expect(screen.getByText('Saving changes before reload…')).toBeTruthy();
+      expect(screen.getByTestId('dogfood-ota-update-banner-press').props.accessibilityLabel).toBe(
+        'Saving changes before reload…',
+      );
+    });
+
+    // Simulate user typing new text while the async flush is still awaiting
+    editedMidFlush = true;
+    await act(async () => {
+      flushDeferred.resolve({ label: 'Note "Draft"', dirty: false });
+      await flushDeferred.promise;
+    });
+
+    await waitFor(() => {
+      expect(screen.getByTestId('dogfood-ota-reload-confirm')).toBeTruthy();
+    });
+    expect(updates.reloadAsync).not.toHaveBeenCalled();
+    expect(seenFlushingStates).toContain(false);
+  });
+
+  it('cancels banner reload when user dismisses banner mid-flush, while Settings still reloads dismissed update', async () => {
+    const { controller, updates } = await createReadyOtaFixture();
+    const registry = createDirtyDraftRegistry();
+    const flushDeferred = createDeferred<{ label: string; dirty: boolean }>();
+
+    registry.register({
+      id: 'mail-1',
+      host: 'mail_composer',
+      getStatus: () => ({ label: 'Mail draft', dirty: false }),
+      flushBeforeReload: () => flushDeferred.promise,
+    });
+
+    function SettingsReloadAfterDismiss() {
+      const guarded = useGuardedUpdateReload({
+        controller,
+        registry,
+        confirmTestID: 'settings-after-dismiss-confirm',
+      });
+      return (
+        <Pressable
+          testID="settings-after-dismiss-button"
+          onPress={() => void guarded.requestReload()}
+        >
+          <Text>Reload from Settings</Text>
+        </Pressable>
+      );
+    }
+
+    await render(
+      <SafeAreaProvider initialMetrics={INITIAL_METRICS}>
+        <RootProviders authSession={makeSignedInSession()}>
+          <DogfoodOtaUpdateBanner controller={controller} registry={registry} />
+          <SettingsReloadAfterDismiss />
+        </RootProviders>
+      </SafeAreaProvider>,
+    );
+
+    // Tap banner to start async flush
+    await fireEvent.press(screen.getByTestId('dogfood-ota-update-banner-press'));
+    await waitFor(() => {
+      expect(screen.getByText('Saving changes before reload…')).toBeTruthy();
+    });
+
+    // User taps Dismiss while flush is still awaiting -> banner hides immediately
+    await fireEvent.press(screen.getByTestId('dogfood-ota-update-banner-dismiss'));
+    expect(screen.queryByTestId('dogfood-ota-update-banner')).toBeNull();
+
+    // Flush finishes cleanly -> banner reload MUST be cancelled (no reloadAsync!)
+    await act(async () => {
+      flushDeferred.resolve({ label: 'Mail draft', dirty: false });
+      await flushDeferred.promise;
+    });
+    expect(updates.reloadAsync).not.toHaveBeenCalled();
+    expect(screen.queryByTestId('dogfood-ota-reload-confirm')).toBeNull();
+
+    // Settings reload button (abortIfBannerDismissed: false) STILL reloads the dismissed update
+    registry.reset();
+    await fireEvent.press(screen.getByTestId('settings-after-dismiss-button'));
+    await waitFor(() => {
+      expect(updates.reloadAsync).toHaveBeenCalledTimes(1);
+    });
   });
 });

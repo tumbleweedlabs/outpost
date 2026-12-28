@@ -150,7 +150,13 @@ export function InlineNoticeBanner({
           borderColor,
           borderRadius: containerRadius,
           paddingHorizontal: compact ? spacing.sm + 2 : spacing.md,
-          paddingVertical: compact ? spacing.xs + 2 : spacing.sm + 2,
+          paddingVertical: onPress
+            ? compact
+              ? 2
+              : spacing.xs
+            : compact
+              ? spacing.xs + 2
+              : spacing.sm + 2,
           gap: spacing.sm,
         },
         style,
@@ -160,6 +166,7 @@ export function InlineNoticeBanner({
         <Pressable
           testID={`${testID}-press`}
           disabled={disabled}
+          hitSlop={{ top: 6, bottom: 6, left: 6, right: 4 }}
           onPress={() => {
             if (!disabled) {
               void onPress();
@@ -249,6 +256,7 @@ const styles = StyleSheet.create({
   pressBody: {
     flex: 1,
     minWidth: 0,
+    minHeight: 44,
     flexDirection: 'row',
     alignItems: 'center',
   },

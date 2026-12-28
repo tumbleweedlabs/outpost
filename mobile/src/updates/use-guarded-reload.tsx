@@ -28,6 +28,7 @@ import {
   type GuardedReloadResult,
   type ReloadSafetyGates,
 } from './guarded-reload';
+import { useDogfoodOtaSnapshot } from './use-dogfood-ota';
 
 export interface UseReloadSafetyGatesOptions {
   readonly appLockController?: AppLockController | null;
@@ -237,11 +238,19 @@ export interface UseGuardedUpdateReloadOptions extends UseReloadSafetyGatesOptio
   readonly controller?: DogfoodOtaController | null;
   readonly registry?: DirtyDraftRegistry;
   readonly confirmTestID?: string;
+  /**
+   * When `true` (banner-initiated reloads), dismissing the banner mid-flush
+   * cancels the pending reload. Defaults to `false` so Settings can still apply
+   * an update after the top banner was dismissed.
+   */
+  readonly abortIfBannerDismissed?: boolean;
 }
 
 export interface UseGuardedUpdateReloadHandle {
   /** True while async editor flushing or `Updates.reloadAsync()` is running. */
   readonly busy: boolean;
+  /** True specifically while pre-reload editor flushes are running. */
+  readonly isFlushing: boolean;
   readonly appLockOverlayActive: boolean;
   readonly isAuthenticated: boolean;
   readonly requestReload: () => Promise<GuardedReloadResult>;
@@ -260,9 +269,12 @@ export function useGuardedUpdateReload(
     options.controller !== undefined ? options.controller : (mobileRuntime?.dogfoodOta ?? null);
   const registry = options.registry ?? sharedDirtyDraftRegistry;
   const confirmTestID = options.confirmTestID ?? 'dogfood-ota-reload-confirm';
+  const abortIfBannerDismissed = options.abortIfBannerDismissed ?? false;
 
+  const otaSnapshot = useDogfoodOtaSnapshot(controller);
   const { appLockOverlayActive, isAuthenticated, gates } = useReloadSafetyGates(options);
   const [busy, setBusy] = useState(false);
+  const [isFlushing, setIsFlushing] = useState(false);
   const [pendingDirtyDrafts, setPendingDirtyDrafts] = useState<readonly DirtyDraftSummaryItem[]>(
     [],
   );
@@ -276,10 +288,20 @@ export function useGuardedUpdateReload(
     };
   }, []);
 
-  // Immediately clear any open confirmation prompt if App Lock or sign-out activates
-  // (render-time state reset avoids cascading effects and ensures a later unlock never
-  // re-opens a stale confirmation sheet).
-  if ((appLockOverlayActive || !isAuthenticated) && pendingDirtyDrafts.length > 0) {
+  const isReloadStillValid = Boolean(
+    otaSnapshot &&
+      otaSnapshot.enabled &&
+      otaSnapshot.status === 'ready' &&
+      (!abortIfBannerDismissed || !otaSnapshot.isDismissed),
+  );
+
+  // Immediately clear any open confirmation prompt if App Lock activates, auth drops,
+  // the controller leaves `ready`, or a banner-initiated reload is dismissed.
+  // Render-time state reset avoids cascading effects and ensures a stale sheet never re-opens.
+  if (
+    (appLockOverlayActive || !isAuthenticated || !isReloadStillValid) &&
+    pendingDirtyDrafts.length > 0
+  ) {
     setPendingDirtyDrafts([]);
   }
 
@@ -289,11 +311,13 @@ export function useGuardedUpdateReload(
     }
     busyRef.current = true;
     setBusy(true);
+    setIsFlushing(true);
     try {
       const result = await prepareGuardedUpdateReload({
         controller,
         registry,
         gates,
+        abortIfBannerDismissed,
       });
       if (!mountedRef.current) {
         return result;
@@ -307,10 +331,11 @@ export function useGuardedUpdateReload(
     } finally {
       busyRef.current = false;
       if (mountedRef.current) {
+        setIsFlushing(false);
         setBusy(false);
       }
     }
-  }, [controller, gates, registry]);
+  }, [abortIfBannerDismissed, controller, gates, registry]);
 
   const handleConfirmDiscard = useCallback(async () => {
     if (busyRef.current) {
@@ -319,7 +344,11 @@ export function useGuardedUpdateReload(
     busyRef.current = true;
     setBusy(true);
     try {
-      const result = await confirmGuardedUpdateReload({ controller, gates });
+      const result = await confirmGuardedUpdateReload({
+        controller,
+        gates,
+        abortIfBannerDismissed,
+      });
       if (!mountedRef.current) {
         return;
       }
@@ -333,7 +362,7 @@ export function useGuardedUpdateReload(
         setBusy(false);
       }
     }
-  }, [controller, gates]);
+  }, [abortIfBannerDismissed, controller, gates]);
 
   const handleDismissConfirm = useCallback(() => {
     if (busyRef.current) {
@@ -344,7 +373,11 @@ export function useGuardedUpdateReload(
 
   const confirmSheetProps = useMemo<GuardedReloadConfirmSheetProps>(
     () => ({
-      visible: pendingDirtyDrafts.length > 0 && !appLockOverlayActive && isAuthenticated,
+      visible:
+        pendingDirtyDrafts.length > 0 &&
+        !appLockOverlayActive &&
+        isAuthenticated &&
+        isReloadStillValid,
       dirtyDrafts: pendingDirtyDrafts,
       busy,
       onConfirm: handleConfirmDiscard,
@@ -358,12 +391,14 @@ export function useGuardedUpdateReload(
       handleConfirmDiscard,
       handleDismissConfirm,
       isAuthenticated,
+      isReloadStillValid,
       pendingDirtyDrafts,
     ],
   );
 
   return {
     busy,
+    isFlushing,
     appLockOverlayActive,
     isAuthenticated,
     requestReload,

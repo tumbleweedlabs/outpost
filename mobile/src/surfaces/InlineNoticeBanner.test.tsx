@@ -1,5 +1,6 @@
 import { fireEvent, render, screen } from '@testing-library/react-native';
 import React from 'react';
+import { StyleSheet } from 'react-native';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 
 import { ThemeProvider } from '../theme';
@@ -59,5 +60,52 @@ describe('InlineNoticeBanner', () => {
     expect(banner.props.accessibilityLiveRegion).toBe('polite');
     expect(screen.getByText('Showing cached copy while offline.')).toBeTruthy();
     expect(screen.queryByTestId('offline-notice-dismiss')).toBeNull();
+  });
+
+  it('provides at least a 44pt touch target on compact pressable banners and respects disabled state', async () => {
+    const onPress = jest.fn();
+
+    const view = await renderWithProviders(
+      <InlineNoticeBanner
+        tone="info"
+        compact
+        message="Update ready — Tap to reload"
+        onPress={onPress}
+        pressAccessibilityLabel="Update ready — Tap to reload"
+        testID="update-notice"
+      />,
+    );
+
+    const pressable = screen.getByTestId('update-notice-press');
+    const resolvedStyle =
+      typeof pressable.props.style === 'function'
+        ? StyleSheet.flatten(pressable.props.style({ pressed: false }))
+        : StyleSheet.flatten(pressable.props.style);
+    expect(resolvedStyle.minHeight).toBeGreaterThanOrEqual(44);
+    expect(pressable.props.accessibilityLabel).toBe('Update ready — Tap to reload');
+
+    await fireEvent.press(pressable);
+    expect(onPress).toHaveBeenCalledTimes(1);
+
+    await view.rerender(
+      <SafeAreaProvider initialMetrics={INITIAL_METRICS}>
+        <ThemeProvider initialMode="light">
+          <InlineNoticeBanner
+            tone="info"
+            compact
+            disabled
+            message="Saving changes before reload…"
+            onPress={onPress}
+            pressAccessibilityLabel="Saving changes before reload…"
+            testID="update-notice"
+          />
+        </ThemeProvider>
+      </SafeAreaProvider>,
+    );
+
+    const disabledPressable = screen.getByTestId('update-notice-press');
+    expect(disabledPressable.props.accessibilityLabel).toBe('Saving changes before reload…');
+    await fireEvent.press(disabledPressable);
+    expect(onPress).toHaveBeenCalledTimes(1);
   });
 });

@@ -1,6 +1,6 @@
 import type { OutpostApiClient } from '@outpost/api-client';
 import { CloudOff, Code2, NotebookPen, Type } from 'lucide-react-native';
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { useOptionalCoreRuntime, useOptionalMobileRuntime } from '@/core';
@@ -143,9 +143,17 @@ export function ScratchpadView({
   }
   if (!snapshot.conflict && conflictDismissed) setConflictDismissed(false);
 
+  const visibleRef = useRef(visible);
+  const lastLocalRef = useRef(lastLocal);
+  useLayoutEffect(() => {
+    visibleRef.current = visible;
+    lastLocalRef.current = lastLocal;
+  }, [lastLocal, visible]);
+
   const sessionRevisions = source.sessionRevisions;
   const handleChange = useCallback(
     (markdown: string, sourceRevision?: number) => {
+      lastLocalRef.current = markdown;
       setLastLocal(markdown);
       const mappedRevision =
         sourceRevision !== undefined ? sessionRevisions[sourceRevision] : undefined;
@@ -241,6 +249,7 @@ export function ScratchpadView({
   useDirtyDraftGuard({
     host: 'scratchpad',
     dedupeKey: 'scratchpad',
+    active: visible,
     enabled: Boolean(session),
     getStatus: () =>
       session
@@ -250,10 +259,16 @@ export function ScratchpadView({
       if (!session) {
         return { label: 'Scratchpad', dirty: false };
       }
-      if (ready && editorRef.current) {
+      // Never pull WebView state from a hidden mirror (e.g., inactive tablet Workbench tab)
+      // and never push stale text when this editor has no local unemitted edits of its own.
+      if (visibleRef.current && ready && editorRef.current) {
         try {
           const markdown = await editorRef.current.flushMarkdown();
-          if (markdown !== undefined && markdown !== session.getSnapshot().content) {
+          if (
+            markdown !== undefined &&
+            markdown !== lastLocalRef.current &&
+            markdown !== session.getSnapshot().content
+          ) {
             handleChange(markdown);
           }
         } catch {

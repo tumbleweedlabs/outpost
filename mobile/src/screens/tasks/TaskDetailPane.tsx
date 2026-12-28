@@ -864,7 +864,15 @@ export function TaskDetailPane({
   );
   const markdownSheetRef = useRef<MarkdownEditorSheetHandle | null>(null);
   const liveEditorMarkdownRef = useRef<string>('');
-  const lastDescriptionSaveErrorRef = useRef<string | null>(null);
+  const lastDescriptionSaveErrorRef = useRef<{
+    readonly taskId: string;
+    readonly message: string;
+  } | null>(null);
+  const lastTitleSaveErrorRef = useRef<{
+    readonly taskId: string;
+    readonly title: string;
+    readonly message: string;
+  } | null>(null);
   const descriptionEditSessionRef = useRef<{
     readonly taskId: string;
     readonly baseDescription: string;
@@ -1042,8 +1050,20 @@ export function TaskDetailPane({
 
   const activeTaskId = activeTask?.id ?? '';
   const activeTaskIdRef = useRef(activeTaskId);
-  useEffect(() => {
+  useLayoutEffect(() => {
     activeTaskIdRef.current = activeTaskId;
+    if (
+      lastDescriptionSaveErrorRef.current &&
+      lastDescriptionSaveErrorRef.current.taskId !== activeTaskId
+    ) {
+      lastDescriptionSaveErrorRef.current = null;
+    }
+    if (
+      lastTitleSaveErrorRef.current &&
+      lastTitleSaveErrorRef.current.taskId !== activeTaskId
+    ) {
+      lastTitleSaveErrorRef.current = null;
+    }
   }, [activeTaskId]);
 
   // Sync local form state when switching tasks (render-time sync, zero effect cascades).
@@ -1061,6 +1081,7 @@ export function TaskDetailPane({
       if (!wasDraft) {
         setTitleDraft(activeTask.title);
         setDescriptionDraft(activeTask.description ?? '');
+        setMarkdownEditorOpen(false);
       }
       setSyncedServerTitle(activeTask.title);
       setSyncedServerDescription(activeTask.description ?? '');
@@ -1475,9 +1496,12 @@ export function TaskDetailPane({
       displayLabel?: string,
       optimisticExtra?: Partial<TaskResource>,
       explicitTarget?: TaskResource,
-    ) => {
+    ): Promise<{
+      readonly status: 'sent' | 'queued' | 'error' | 'draft' | 'noop';
+      readonly message?: string;
+    }> => {
       const target = explicitTarget ?? activeTask;
-      if (!target) return;
+      if (!target) return { status: 'noop' };
       if (target.id === '__draft__') {
         if (draftMaterializingRef.current) {
           recordPendingDraftEdit((draft) => {
@@ -1519,8 +1543,12 @@ export function TaskDetailPane({
             };
           });
         }
-        return;
+        return { status: 'draft' };
       }
+      let outcome: {
+        readonly status: 'sent' | 'queued' | 'error';
+        readonly message?: string;
+      } = { status: 'sent' };
       await enqueueSerialized(target, async (latest) => {
         const res = await executeTaskScalarPatch({
           apiClient,
@@ -1535,6 +1563,7 @@ export function TaskDetailPane({
         });
         if (res.status === 'sent' && res.data) {
           recordLatestTask(res.data);
+          outcome = { status: 'sent' };
         } else if (res.status === 'queued') {
           const nextLocal: TaskResource = {
             ...latest,
@@ -1609,10 +1638,13 @@ export function TaskDetailPane({
             ...optimisticExtra,
           };
           recordLatestTask(nextLocal);
+          outcome = { status: 'queued' };
         } else if (res.status === 'error') {
           reportNotice(res.message, true);
+          outcome = { status: 'error', message: res.message };
         }
       });
+      return outcome;
     },
     [
       activeTask,
@@ -1670,18 +1702,37 @@ export function TaskDetailPane({
         if (target.id === activeTask?.id) {
           setTitleDraft(lastSaved);
         }
+        if (lastTitleSaveErrorRef.current?.taskId === target.id) {
+          lastTitleSaveErrorRef.current = null;
+        }
         return;
       }
       if (trimmed === lastSaved) {
+        if (lastTitleSaveErrorRef.current?.taskId === target.id) {
+          lastTitleSaveErrorRef.current = null;
+        }
         return;
       }
       lastSavedTitleByIdRef.current.set(target.id, trimmed);
-      await runScalarPatch(
+      const outcome = await runScalarPatch(
         { title: trimmed },
         `Rename "${trimmed}"`,
         undefined,
         target,
       );
+      if (outcome.status === 'error') {
+        lastSavedTitleByIdRef.current.set(target.id, lastSaved);
+        lastTitleSaveErrorRef.current = {
+          taskId: target.id,
+          title: trimmed,
+          message: outcome.message || 'Could not save title',
+        };
+      } else if (
+        (outcome.status === 'sent' || outcome.status === 'queued') &&
+        lastTitleSaveErrorRef.current?.taskId === target.id
+      ) {
+        lastTitleSaveErrorRef.current = null;
+      }
     },
     [activeTask, commitDraftTask, deferDraftCreate, recordPendingDraftEdit, runScalarPatch],
   );
@@ -1805,7 +1856,9 @@ export function TaskDetailPane({
           // User closed the editor without making edits: reconcile draft & baseline to latest server text.
           const latestDesc = latest.description ?? '';
           lastSavedDescriptionByIdRef.current.set(latest.id, latestDesc);
-          lastDescriptionSaveErrorRef.current = null;
+          if (lastDescriptionSaveErrorRef.current?.taskId === latest.id) {
+            lastDescriptionSaveErrorRef.current = null;
+          }
           if (latest.id === activeTaskIdRef.current) {
             setDescriptionDraft(latestDesc);
           }
@@ -1827,7 +1880,9 @@ export function TaskDetailPane({
           queryClient,
         });
         if (res.status === 'sent') {
-          lastDescriptionSaveErrorRef.current = null;
+          if (lastDescriptionSaveErrorRef.current?.taskId === latest.id) {
+            lastDescriptionSaveErrorRef.current = null;
+          }
           recordLatestTask(res.data);
           setDescriptionDraft(res.data.description);
           if (descriptionEditSessionRef.current?.taskId === latest.id) {
@@ -1839,7 +1894,9 @@ export function TaskDetailPane({
           }
           outcome = 'saved';
         } else if (res.status === 'queued') {
-          lastDescriptionSaveErrorRef.current = null;
+          if (lastDescriptionSaveErrorRef.current?.taskId === latest.id) {
+            lastDescriptionSaveErrorRef.current = null;
+          }
           recordLatestTask({ ...latest, description: nextMarkdown });
           if (descriptionEditSessionRef.current?.taskId === latest.id) {
             descriptionEditSessionRef.current = {
@@ -1850,7 +1907,9 @@ export function TaskDetailPane({
           }
           outcome = 'queued';
         } else if (res.status === 'conflict') {
-          lastDescriptionSaveErrorRef.current = null;
+          if (lastDescriptionSaveErrorRef.current?.taskId === latest.id) {
+            lastDescriptionSaveErrorRef.current = null;
+          }
           setActiveConflict({
             taskId: latest.id,
             localDescription: nextMarkdown,
@@ -1861,7 +1920,10 @@ export function TaskDetailPane({
           setConflictModalVisible(true);
           outcome = 'conflict';
         } else if (res.status === 'error') {
-          lastDescriptionSaveErrorRef.current = res.message || 'Could not save description';
+          lastDescriptionSaveErrorRef.current = {
+            taskId: latest.id,
+            message: res.message || 'Could not save description',
+          };
           reportNotice(res.message, true);
           outcome = 'error';
         }
@@ -3151,6 +3213,7 @@ export function TaskDetailPane({
 
   const evaluateTaskDirtyStatus = useCallback((): DirtyDraftStatus => {
     const state = reloadGuardStateRef.current;
+    const currentTaskId = activeTaskIdRef.current;
     if (state.activeConflict !== null) {
       return {
         label: 'Task description',
@@ -3158,11 +3221,20 @@ export function TaskDetailPane({
         reason: 'Changed on another device',
       };
     }
-    if (lastDescriptionSaveErrorRef.current) {
+    const descError = lastDescriptionSaveErrorRef.current;
+    if (descError && descError.taskId === currentTaskId) {
       return {
         label: 'Task description',
         dirty: true,
-        reason: lastDescriptionSaveErrorRef.current,
+        reason: descError.message,
+      };
+    }
+    const titleError = lastTitleSaveErrorRef.current;
+    if (titleError && titleError.taskId === currentTaskId) {
+      return {
+        label: 'Task title',
+        dirty: true,
+        reason: titleError.message,
       };
     }
     if (state.markdownEditorOpen) {
@@ -3195,6 +3267,11 @@ export function TaskDetailPane({
     flushBeforeReload: async (): Promise<DirtyDraftStatus> => {
       if (pendingTitleEditRef.current !== null) {
         await flushTitleSaveRef.current();
+      } else if (
+        lastTitleSaveErrorRef.current &&
+        lastTitleSaveErrorRef.current.taskId === activeTaskIdRef.current
+      ) {
+        await flushTitleSaveRef.current(lastTitleSaveErrorRef.current.title);
       }
       const state = reloadGuardStateRef.current;
       if (state.markdownEditorOpen) {
@@ -3224,10 +3301,14 @@ export function TaskDetailPane({
           };
         }
         if (outcome === 'error') {
+          const descError = lastDescriptionSaveErrorRef.current;
           return {
             label: 'Task description',
             dirty: true,
-            reason: lastDescriptionSaveErrorRef.current ?? 'Could not save description',
+            reason:
+              descError && descError.taskId === activeTaskIdRef.current
+                ? descError.message
+                : 'Could not save description',
           };
         }
         if (outcome === 'draft' && (flushedMarkdown.trim().length > 0 || draftDirtyRef.current)) {
