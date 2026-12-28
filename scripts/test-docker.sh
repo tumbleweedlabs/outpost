@@ -92,12 +92,6 @@ cleanup() {
 }
 trap cleanup EXIT
 build=(--build)
-if [[ -n ${OUTPOST_IMAGE:-} ]]; then
-    # pull_policy never keeps Compose from fetching a published image in its place.
-    printf 'services:\n  outpost:\n    image: "%s"\n    pull_policy: never\n' "$OUTPOST_IMAGE" >"$scratch/image.yaml"
-    compose+=(-f "$scratch/image.yaml")
-    build=()
-fi
 # The host and port the public URL names; requests are routed to the
 # published port with curl --connect-to.
 public_authority=${public_url#*://}
@@ -114,6 +108,10 @@ if [[ -n ${OUTPOST_IMAGE:-} ]]; then
         echo "$OUTPOST_IMAGE is for $image_arch but this Docker host is $server_arch: run the smoke on a matching machine" >&2
         exit 1
     fi
+    # pull_policy never keeps Compose from fetching a published image in its place.
+    printf 'services:\n  outpost:\n    image: "%s"\n    pull_policy: never\n' "$OUTPOST_IMAGE" >"$scratch/image.yaml"
+    compose+=(-f "$scratch/image.yaml")
+    build=()
 fi
 echo "Running the Docker smoke with the $mode Compose file"
 
@@ -211,6 +209,7 @@ jq -e '.counts.fail == 0 and all(.checks[]; .status != "fail")
 echo "Checking the non-root runtime, media tools, and source attributions"
 "${compose[@]}" exec -T outpost sh -eu -c '
     test "$(id -u)" = 10001
+    test "$(id -g)" = 10001
     test -w "$HOME"
     ffmpeg -version > /tmp/ffmpeg-version
     ! grep -q -- --enable-nonfree /tmp/ffmpeg-version || exit 1
@@ -247,6 +246,7 @@ echo "Checking the non-root runtime, media tools, and source attributions"
     test -s /usr/share/doc/outpost/notices/web-licenses.txt
     grep -q "^react (" /usr/share/doc/outpost/notices/web-licenses.txt
     test -s /usr/share/doc/outpost/go-toolchain/LICENSE
+    grep -q "The Go Authors" /usr/share/doc/outpost/go-toolchain/LICENSE
     test -s /usr/share/doc/outpost/go-toolchain/PATENTS
 '
 master_key_checksum=$("${compose[@]}" exec -T outpost sha256sum /var/lib/outpost/master.key)
