@@ -61,22 +61,47 @@ export function parseBuildNumber(raw, source = 'OUTPOST_MOBILE_BUILD_NUMBER') {
   return parsed;
 }
 
+function parseMinBuildNumber(raw, source = 'minBuildNumber') {
+  if (raw === undefined || raw === null) {
+    return null;
+  }
+
+  if (typeof raw !== 'string' && typeof raw !== 'number') {
+    throw new Error(
+      `Invalid ${source}: expected 0, empty, or a positive integer <= ${MAX_BUILD_NUMBER}.`,
+    );
+  }
+
+  const trimmed = String(raw).trim();
+  if (trimmed.length === 0 || trimmed === '0') {
+    return null;
+  }
+
+  return parseBuildNumber(trimmed, source);
+}
+
 export function computeBuildNumber({
   nowMs = Date.now(),
-  channel = DEFAULT_CHANNEL,
+  channel,
   minBuildNumber,
   env = process.env,
 } = {}) {
-  const resolvedChannel = parseChannel(channel, 'channel');
+  const hasExplicitChannel = channel !== undefined;
+  const resolvedChannel = hasExplicitChannel
+    ? parseChannel(channel, 'channel')
+    : DEFAULT_CHANNEL;
   const parity = CHANNEL_PARITY[resolvedChannel];
-  const resolvedFloor =
-    minBuildNumber === undefined || minBuildNumber === null
-      ? null
-      : parseBuildNumber(minBuildNumber, 'minBuildNumber');
+  const resolvedFloor = parseMinBuildNumber(minBuildNumber, 'minBuildNumber');
 
   const overrideRaw = env?.OUTPOST_MOBILE_BUILD_NUMBER;
   if (overrideRaw !== undefined && String(overrideRaw).trim().length > 0) {
     const overrideValue = parseBuildNumber(overrideRaw, 'OUTPOST_MOBILE_BUILD_NUMBER');
+    if (hasExplicitChannel && overrideValue % 2 !== parity) {
+      const expectedParity = parity === 0 ? 'even' : 'odd';
+      throw new Error(
+        `Invalid OUTPOST_MOBILE_BUILD_NUMBER ${overrideValue} for channel "${resolvedChannel}": must be an ${expectedParity} integer.`,
+      );
+    }
     if (resolvedFloor !== null && overrideValue <= resolvedFloor) {
       throw new Error(
         `Stale OUTPOST_MOBILE_BUILD_NUMBER ${overrideValue}: must be strictly greater than minBuildNumber ${resolvedFloor}.`,
@@ -124,11 +149,11 @@ function usage() {
     '',
     'Options:',
     '  --channel <dogfood|release>   Target build channel (default: release; dogfood=even, release=odd).',
-    `  --min-build-number <int>      Enforced high-water floor (1..${MAX_BUILD_NUMBER}); advances to next strictly higher same-parity integer.`,
+    `  --min-build-number <int>      Enforced high-water floor (0 or empty = no floor; 1..${MAX_BUILD_NUMBER} advances to next strictly higher same-parity integer).`,
     '  -h, --help                    Show this help message.',
     '',
     'Environment:',
-    `  OUTPOST_MOBILE_BUILD_NUMBER   Optional positive integer override (1..${MAX_BUILD_NUMBER}; must be > --min-build-number when set).`,
+    `  OUTPOST_MOBILE_BUILD_NUMBER   Optional positive integer override (1..${MAX_BUILD_NUMBER}; must match channel parity when --channel is specified and be > --min-build-number when set).`,
   ].join('\n');
 }
 
@@ -149,13 +174,17 @@ function parseCliArgs(args) {
         throw new Error('Duplicate argument: --channel');
       }
       if (arg === '--channel') {
-        if (i + 1 >= args.length || args[i + 1].startsWith('--')) {
+        if (i + 1 >= args.length || args[i + 1].trim().length === 0 || args[i + 1].startsWith('-')) {
           throw new Error('Missing value for --channel');
         }
         channel = args[i + 1];
         i += 1;
       } else {
-        channel = arg.slice('--channel='.length);
+        const value = arg.slice('--channel='.length);
+        if (value.trim().length === 0 || value.startsWith('-')) {
+          throw new Error('Missing value for --channel');
+        }
+        channel = value;
       }
       continue;
     }
@@ -165,13 +194,17 @@ function parseCliArgs(args) {
         throw new Error('Duplicate argument: --min-build-number');
       }
       if (arg === '--min-build-number') {
-        if (i + 1 >= args.length || args[i + 1].startsWith('--')) {
+        if (i + 1 >= args.length || args[i + 1] === '-h' || args[i + 1].startsWith('--')) {
           throw new Error('Missing value for --min-build-number');
         }
         minBuildNumber = args[i + 1];
         i += 1;
       } else {
-        minBuildNumber = arg.slice('--min-build-number='.length);
+        const value = arg.slice('--min-build-number='.length);
+        if (value === '-h' || value.startsWith('--')) {
+          throw new Error('Missing value for --min-build-number');
+        }
+        minBuildNumber = value;
       }
       continue;
     }

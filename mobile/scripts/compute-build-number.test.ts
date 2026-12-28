@@ -252,22 +252,74 @@ describe('mobile/scripts/compute-build-number.mjs', () => {
         nowMs: fixedMs,
         channel: 'dogfood',
         minBuildNumber: 150_000_000,
-        env: { OUTPOST_MOBILE_BUILD_NUMBER: '149999999' },
+        env: { OUTPOST_MOBILE_BUILD_NUMBER: '149999998' },
       }),
     ).toThrow(/strictly greater|stale|150000000/i);
 
-    // Valid override strictly above minBuildNumber succeeds
+    // Valid override strictly above minBuildNumber with matching channel parity succeeds
     expect(
       computeBuildNumber({
         nowMs: fixedMs,
         channel: 'release',
         minBuildNumber: 150_000_001,
+        env: { OUTPOST_MOBILE_BUILD_NUMBER: '150000003' },
+      }),
+    ).toBe(150_000_003);
+    expect(
+      computeBuildNumber({
+        nowMs: fixedMs,
+        channel: 'dogfood',
+        minBuildNumber: 150_000_001,
         env: { OUTPOST_MOBILE_BUILD_NUMBER: '150000002' },
       }),
     ).toBe(150_000_002);
 
+    // Explicit channel rejects overrides whose parity does not match
+    expect(() =>
+      computeBuildNumber({
+        nowMs: fixedMs,
+        channel: 'release',
+        env: { OUTPOST_MOBILE_BUILD_NUMBER: '150000002' },
+      }),
+    ).toThrow(/release.*odd/i);
+    expect(() =>
+      computeBuildNumber({
+        nowMs: fixedMs,
+        channel: 'dogfood',
+        env: { OUTPOST_MOBILE_BUILD_NUMBER: '150000001' },
+      }),
+    ).toThrow(/dogfood.*even/i);
+
+    // Omitted (defaulted) channel keeps accepting any valid override parity for legacy callers
+    expect(
+      computeBuildNumber({
+        nowMs: fixedMs,
+        minBuildNumber: 150_000_001,
+        env: { OUTPOST_MOBILE_BUILD_NUMBER: '150000002' },
+      }),
+    ).toBe(150_000_002);
+    expect(
+      computeBuildNumber({
+        nowMs: fixedMs,
+        minBuildNumber: 150_000_001,
+        env: { OUTPOST_MOBILE_BUILD_NUMBER: '150000003' },
+      }),
+    ).toBe(150_000_003);
+
+    // 0 and empty/whitespace minBuildNumber are treated cleanly as "no floor" (day-one bootstrap)
+    for (const noFloor of [0, '0', ' 0 ', '', '   ', null, undefined]) {
+      expect(
+        computeBuildNumber({
+          nowMs: fixedMs,
+          channel: 'dogfood',
+          minBuildNumber: noFloor,
+          env: {},
+        }),
+      ).toBe(131_674_600);
+    }
+
     // Invalid minBuildNumber values are rejected
-    for (const badFloor of ['0', '-5', 'abc', '12.3', '0123', '2100000001']) {
+    for (const badFloor of ['00', '01', '-5', 'abc', '12.3', '0123', '+42', '2100000001']) {
       expect(() =>
         computeBuildNumber({
           nowMs: fixedMs,
@@ -386,6 +438,32 @@ describe('mobile/scripts/compute-build-number.mjs', () => {
     );
     expect(floorReleaseOut).toBe('2099999999\n');
 
+    // Day-one bootstrap: --min-build-number 0 or empty string means no floor
+    for (const noFloorArgs of [
+      ['--channel', 'dogfood', '--min-build-number', '0'],
+      ['--channel', 'dogfood', '--min-build-number', ''],
+      ['--channel=dogfood', '--min-build-number='],
+    ]) {
+      const bootstrapOut = execFileSync(process.execPath, [SCRIPT_PATH, ...noFloorArgs], {
+        encoding: 'utf8',
+        env: envWithoutOverride,
+      });
+      const parsedBootstrap = Number(bootstrapOut.trim());
+      expect(parsedBootstrap).toBeGreaterThan(30_000_000);
+      expect(parsedBootstrap % 2).toBe(0);
+    }
+
+    const mismatchedOverrideParity = spawnSync(
+      process.execPath,
+      [SCRIPT_PATH, '--channel', 'dogfood'],
+      {
+        encoding: 'utf8',
+        env: { ...process.env, OUTPOST_MOBILE_BUILD_NUMBER: '150000001' },
+      },
+    );
+    expect(mismatchedOverrideParity.status).toBe(1);
+    expect(mismatchedOverrideParity.stderr).toMatch(/dogfood.*even/i);
+
     const staleOverride = spawnSync(
       process.execPath,
       [SCRIPT_PATH, '--channel', 'release', '--min-build-number', '150000001'],
@@ -428,6 +506,19 @@ describe('mobile/scripts/compute-build-number.mjs', () => {
     });
     expect(missingValue.status).toBe(2);
     expect(missingValue.stderr).toContain('--min-build-number');
+
+    for (const badCliArgs of [
+      ['--channel='],
+      ['--channel', '-h'],
+      ['--min-build-number', '-h'],
+      ['--min-build-number=--channel'],
+    ]) {
+      const badCli = spawnSync(process.execPath, [SCRIPT_PATH, ...badCliArgs], {
+        encoding: 'utf8',
+        env: envWithoutOverride,
+      });
+      expect(badCli.status).toBe(2);
+    }
 
     const unknownArg = spawnSync(process.execPath, [SCRIPT_PATH, '--unknown'], {
       encoding: 'utf8',
