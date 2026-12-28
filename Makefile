@@ -387,18 +387,21 @@ test-check-binary:
 	scripts/check-binary.test.sh
 	scripts/test-docker-prebuilt.test.sh
 
-# The release packaging checks (release.yml, job `packaging`) for this
-# machine's own target: the static binary starts and passes `outpost doctor`,
-# the deploy files validate, and the image passes the Docker smoke with both
-# Compose files. Needs Docker Compose, curl and jq.
+# Local packaging verification for this machine's target: builds and checks
+# the static binary (`outpost doctor`), validates deploy files, and runs the
+# Docker smoke across both Compose files for both the source image and the
+# prebuilt target (`--skip-web-build` reuses the fresh web/build just created
+# by scripts/build-release). Needs Docker Compose, curl and jq.
 check-packaging:
 	@out=$$(mktemp -d); trap 'rm -rf -- "$$out"' EXIT; \
 		target=$$(go env GOOS)/$$(go env GOARCH); \
+		docker_platform=linux/$$(go env GOARCH); \
 		scripts/build-release --tag v0.0.0-dev.local --out "$$out" --targets "$$target" --skip-notices --skip-checksums && \
 		scripts/check-binary --target "$$target" --version 0.0.0-dev.local "$$out/outpost-v0.0.0-dev.local-$${target%/*}-$${target#*/}.tar.gz" && \
 		scripts/check-deploy && \
 		bash scripts/test-docker.sh --compose dev && \
-		bash scripts/test-docker.sh --compose reference
+		bash scripts/test-docker.sh --compose reference && \
+		bash scripts/test-docker-prebuilt.sh --platform "$$docker_platform" --compose both --skip-web-build
 
 # Lints every GitHub Actions workflow under .github/workflows/.
 lint-workflows:

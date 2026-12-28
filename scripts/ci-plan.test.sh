@@ -145,6 +145,8 @@ assert int(data["expected_e2e_shards"]) == int(data["e2e_shards"]), (
 
 if any(data[k] == "true" for k in ("run_contract_checks", "run_mobile_integration", "run_e2e")):
     assert data["run_build_binaries"] == "true", f"{label}: ci-binaries consumer requires run_build_binaries=true"
+if data["run_mobile_native_tests"] == "true":
+    assert data["run_mobile_checks"] == "true", f"{label}: mobile-native-tests requires run_mobile_checks=true"
 PY
 }
 
@@ -1160,6 +1162,180 @@ EOF
     "$script" --check-e2e-coverage --repo "$root" >/dev/null || fail "real repo E2E coverage check failed"
 }
 
+test_spec_1530_cd_and_updates_paths() {
+    local repo="$scratch/$current"
+    new_repo "$repo"
+
+    # Seed Spec #1530 packages/files onto main so PR diffs test focused routing cleanly.
+    mkdir -p \
+        "$repo/cmd/outpost-updates" \
+        "$repo/internal/updates/testdata" \
+        "$repo/mobile/certs" \
+        "$repo/mobile/modules/outpost-build-provenance/ios/Core" \
+        "$repo/mobile/scripts"
+    cat >"$repo/cmd/outpost-updates/main.go" <<'EOF'
+package main
+
+import _ "example.test/outpost/internal/updates"
+
+func main() {}
+EOF
+    printf 'package updates\nfunc Serve() {}\n' >"$repo/internal/updates/server.go"
+    printf '{"schemaVersion":1}\n' >"$repo/internal/updates/testdata/expo_sdk58_golden.json"
+    printf 'FROM scratch\n' >"$repo/Dockerfile.updates"
+    printf 'paths:\n' >"$repo/.github/actionlint.yaml"
+    printf 'name: Updates Release\n' >"$repo/.github/workflows/updates-release.yml"
+    printf 'name: Mobile Dogfood\n' >"$repo/.github/workflows/mobile-dogfood.yml"
+    printf 'module.exports = {};\n' >"$repo/mobile/fingerprint.config.js"
+    printf '{"schemaVersion":1,"nativeCompatVersion":1}\n' >"$repo/mobile/native-compat.json"
+    printf -- '-----BEGIN CERTIFICATE-----\nTEST\n-----END CERTIFICATE-----\n' >"$repo/mobile/certs/test-certificate.pem"
+    printf 'let p = 1\n' >"$repo/mobile/modules/outpost-build-provenance/ios/Core/Provenance.swift"
+    printf 'export const ok = 1;\n' >"$repo/mobile/scripts/compute-fingerprint.mjs"
+    printf 'export const ok = 1;\n' >"$repo/mobile/scripts/ota-signer.mjs"
+    printf 'export const ok = 1;\n' >"$repo/mobile/scripts/updates-client.mjs"
+    printf 'export const ok = 1;\n' >"$repo/mobile/scripts/assign-testflight-group.mjs"
+    printf 'export const ok = 1;\n' >"$repo/mobile/scripts/plan-mobile-dogfood.mjs"
+    printf 'export const ok = 1;\n' >"$repo/mobile/scripts/compute-build-number.mjs"
+    printf 'export const ok = 1;\n' >"$repo/mobile/scripts/upload-google-play.mjs"
+    printf '#!/usr/bin/env bash\necho ok\n' >"$repo/mobile/scripts/release-ios.sh"
+    printf '#!/usr/bin/env bash\necho ok\n' >"$repo/mobile/scripts/release-android.sh"
+    printf '#!/usr/bin/env bash\necho ok\n' >"$repo/scripts/plan-vps-edge"
+    printf '#!/usr/bin/env bash\necho ok\n' >"$repo/scripts/plan-vps-edge.test.sh"
+    printf '#!/usr/bin/env bash\necho ok\n' >"$repo/scripts/updates-release.test.sh"
+    printf '#!/usr/bin/env bash\necho ok\n' >"$repo/scripts/mobile-cd-workflows.test.sh"
+    printf '#!/usr/bin/env bash\necho ok\n' >"$repo/scripts/test-docker-prebuilt.sh"
+    printf '#!/usr/bin/env bash\necho ok\n' >"$repo/scripts/test-docker-prebuilt.test.sh"
+    git -C "$repo" add -A
+    git -C "$repo" commit -q -m "seed spec 1530 paths"
+
+    local base_sha p out rest_pkgs
+    base_sha=$(git -C "$repo" rev-parse HEAD)
+
+    # 1. Updates server Go packages stay scoped (not unmapped fail-closed) and never docs-only.
+    printf '// change\n' >>"$repo/internal/updates/server.go"
+    git -C "$repo" add -A
+    git -C "$repo" commit -q -m "edit internal/updates"
+    out=$("$script" --repo "$repo" --event pull_request --selection-mode enforce 2>/dev/null)
+    assert_plan_invariants "$out" "internal/updates enforce"
+    assert_eq "$(kv "$out" docs_only)" "false"
+    assert_eq "$(kv "$out" plan_scope)" "focused" "internal/updates must be mapped, not fail-closed"
+    assert_eq "$(kv "$out" run_go_vet)" "true"
+    assert_eq "$(kv "$out" run_go_app)" "true"
+    assert_eq "$(kv "$out" run_go_rest)" "true"
+    rest_pkgs=$(kv "$out" go_rest_packages)
+    assert_contains "$rest_pkgs" "example.test/outpost/internal/updates"
+    assert_contains "$rest_pkgs" "example.test/outpost/cmd/outpost-updates"
+    assert_contains "$rest_pkgs" "example.test/outpost/internal/auditaction"
+    assert_not_contains "$rest_pkgs" "example.test/outpost/internal/unrelated"
+    git -C "$repo" reset -q --hard "$base_sha"
+
+    printf '// cmd change\n' >>"$repo/cmd/outpost-updates/main.go"
+    git -C "$repo" add -A
+    git -C "$repo" commit -q -m "edit cmd/outpost-updates"
+    out=$("$script" --repo "$repo" --event pull_request --selection-mode enforce 2>/dev/null)
+    assert_plan_invariants "$out" "cmd/outpost-updates enforce"
+    assert_eq "$(kv "$out" docs_only)" "false"
+    assert_eq "$(kv "$out" plan_scope)" "focused"
+    assert_contains "$(kv "$out" go_rest_packages)" "example.test/outpost/cmd/outpost-updates"
+    git -C "$repo" reset -q --hard "$base_sha"
+
+    # 2. Dockerfile.updates and new .github/* files fail closed to full suite (never docs-only).
+    for p in \
+        "Dockerfile.updates" \
+        ".github/actionlint.yaml" \
+        ".github/workflows/updates-release.yml" \
+        ".github/workflows/mobile-dogfood.yml"; do
+        printf '# edit %s\n' "$p" >>"$repo/$p"
+        git -C "$repo" add -A
+        git -C "$repo" commit -q -m "touch $p"
+        out=$("$script" --repo "$repo" --event pull_request --selection-mode enforce 2>/dev/null)
+        assert_plan_invariants "$out" "fail-closed $p"
+        assert_eq "$(kv "$out" docs_only)" "false" "'$p' must never be docs_only"
+        assert_eq "$(kv "$out" plan_scope)" "full" "'$p' must fail closed to full"
+        assert_eq "$(kv "$out" expected_go_jobs)" "11"
+        assert_eq "$(kv "$out" expected_contract_jobs)" "21"
+        git -C "$repo" reset -q --hard "$base_sha"
+    done
+
+    # 3. Standalone CD scripts run contract-scripts (never docs-only, never unmapped fail-closed).
+    for p in \
+        "scripts/plan-vps-edge" \
+        "scripts/plan-vps-edge.test.sh" \
+        "scripts/updates-release.test.sh" \
+        "scripts/mobile-cd-workflows.test.sh" \
+        "scripts/test-docker-prebuilt.sh" \
+        "scripts/test-docker-prebuilt.test.sh"; do
+        printf '# edit %s\n' "$p" >>"$repo/$p"
+        git -C "$repo" add -A
+        git -C "$repo" commit -q -m "touch $p"
+        out=$("$script" --repo "$repo" --event pull_request --selection-mode enforce 2>/dev/null)
+        assert_plan_invariants "$out" "standalone CD script $p"
+        assert_eq "$(kv "$out" docs_only)" "false" "'$p' must never be docs_only"
+        assert_eq "$(kv "$out" plan_scope)" "focused" "'$p' must be mapped as standalone script"
+        assert_eq "$(kv "$out" expected_go_jobs)" "0"
+        assert_eq "$(kv "$out" run_contract_scripts)" "true"
+        assert_eq "$(kv "$out" expected_contract_jobs)" "1"
+        git -C "$repo" reset -q --hard "$base_sha"
+    done
+
+    # 4. Cert / marker / fingerprint / provenance / release-script PRs MUST trigger mobile-native-tests!
+    for p in \
+        "mobile/modules/outpost-build-provenance/ios/Core/Provenance.swift" \
+        "mobile/fingerprint.config.js" \
+        "mobile/native-compat.json" \
+        "mobile/certs/test-certificate.pem" \
+        "mobile/scripts/compute-fingerprint.mjs" \
+        "mobile/scripts/release-ios.sh" \
+        "mobile/scripts/release-android.sh"; do
+        printf '\n' >>"$repo/$p"
+        git -C "$repo" add -A
+        git -C "$repo" commit -q -m "touch $p"
+        out=$("$script" --repo "$repo" --event pull_request --selection-mode enforce 2>/dev/null)
+        assert_plan_invariants "$out" "mobile native trigger $p"
+        assert_eq "$(kv "$out" docs_only)" "false" "'$p' must never be docs_only"
+        assert_eq "$(kv "$out" run_mobile_checks)" "true"
+        assert_eq "$(kv "$out" run_mobile_unit)" "true"
+        assert_eq "$(kv "$out" run_mobile_native_tests)" "true" "'$p' MUST trigger mobile-native-tests"
+        git -C "$repo" reset -q --hard "$base_sha"
+    done
+
+    # 5. Node OTA signer & updates client trigger BOTH mobile checks + contract-scripts + Go internal/updates interop!
+    for p in \
+        "mobile/scripts/ota-signer.mjs" \
+        "mobile/scripts/updates-client.mjs"; do
+        printf '// edit\n' >>"$repo/$p"
+        git -C "$repo" add -A
+        git -C "$repo" commit -q -m "touch $p"
+        out=$("$script" --repo "$repo" --event pull_request --selection-mode enforce 2>/dev/null)
+        assert_plan_invariants "$out" "updates interop mobile script $p"
+        assert_eq "$(kv "$out" docs_only)" "false"
+        assert_eq "$(kv "$out" run_mobile_checks)" "true"
+        assert_eq "$(kv "$out" run_mobile_unit)" "true"
+        assert_eq "$(kv "$out" run_contract_scripts)" "true" "'$p' must run contract-scripts"
+        assert_eq "$(kv "$out" run_go_rest)" "true" "'$p' must run Go internal/updates interop test"
+        assert_contains "$(kv "$out" go_rest_packages)" "example.test/outpost/internal/updates"
+        git -C "$repo" reset -q --hard "$base_sha"
+    done
+
+    # 6. Mobile CD workflow helper scripts trigger mobile checks + contract-scripts (mobile-cd-workflows.test.sh).
+    for p in \
+        "mobile/scripts/plan-mobile-dogfood.mjs" \
+        "mobile/scripts/compute-build-number.mjs" \
+        "mobile/scripts/upload-google-play.mjs" \
+        "mobile/scripts/assign-testflight-group.mjs"; do
+        printf '// edit\n' >>"$repo/$p"
+        git -C "$repo" add -A
+        git -C "$repo" commit -q -m "touch $p"
+        out=$("$script" --repo "$repo" --event pull_request --selection-mode enforce 2>/dev/null)
+        assert_plan_invariants "$out" "mobile CD script $p"
+        assert_eq "$(kv "$out" docs_only)" "false"
+        assert_eq "$(kv "$out" run_mobile_checks)" "true"
+        assert_eq "$(kv "$out" run_mobile_unit)" "true"
+        assert_eq "$(kv "$out" run_contract_scripts)" "true" "'$p' must run contract-scripts"
+        git -C "$repo" reset -q --hard "$base_sha"
+    done
+}
+
 lint
 run_case test_docs_only_pr_push_and_ci_verified_docs
 run_case test_push_to_main_workflow_dispatch_and_unresolvable_base_always_full
@@ -1169,6 +1345,7 @@ run_case test_single_pillar_mobile_pr_variants
 run_case test_single_pillar_drive_and_scripts_prs
 run_case test_shared_plumbing_and_unmapped_paths_fail_closed
 run_case test_outputs_json_and_cli_validation
+run_case test_spec_1530_cd_and_updates_paths
 
 if ((failures > 0)); then
     printf '%d ci-plan test(s) failed\n' "$failures" >&2

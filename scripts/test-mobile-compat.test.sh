@@ -1489,7 +1489,7 @@ PY
         job_block=$(extract_job_block "$ci_wf" "$job")
         [[ -n $job_block ]] || fail "missing job '$job' in $ci_wf"
         assert_contains "$job_block" "plan"
-        assert_contains "$job_block" "if: \${{ needs.plan.outputs.run_${job_key} == 'true' }}"
+        assert_contains "$job_block" "needs.plan.outputs.run_${job_key} == 'true'"
     done
 
     # report-main-flakes skips on docs-only pushes to main, but still reports if plan fails on main.
@@ -1701,6 +1701,130 @@ JSON
     assert_contains "$(cat "$shadow_sum")" "e2e/calendar.e2e.ts"
 }
 
+test_spec_1530_native_filters_and_prebuild_matrix() {
+    local ci_wf="$root/.github/workflows/ci.yml"
+    local e2e_wf="$root/.github/workflows/mobile-e2e.yml"
+    local ci_native_job e2e_detect_job
+    ci_native_job=$(extract_job_block "$ci_wf" "mobile-native-tests")
+    e2e_detect_job=$(extract_job_block "$e2e_wf" "detect")
+
+    # 1. Execute the real secondary native path filter scripts from ci.yml and mobile-e2e.yml
+    #    against a throwaway git repo with cert-only, marker-only, fingerprint-only, and
+    #    compute-fingerprint-only PR commits.
+    local ci_filter_script e2e_filter_script
+    ci_filter_script=$(extract_step_run_script "$ci_wf" "Detect mobile native module or plugin changes")
+    e2e_filter_script=$(extract_step_run_script "$e2e_wf" "Detect mobile native, config, Maestro, or E2E harness PR changes")
+    [[ -n $ci_filter_script ]] || fail "could not extract mobile-native-tests change filter from $ci_wf"
+    [[ -n $e2e_filter_script ]] || fail "could not extract detect change filter from $e2e_wf"
+
+    local repo="$scratch/$current/repo"
+    mkdir -p "$repo/mobile/certs" "$repo/mobile/scripts" "$repo/mobile/modules/outpost-build-provenance/ios" "$repo/mobile/src"
+    git -C "$repo" init -q -b main
+    git -C "$repo" config user.email test@example.test
+    git -C "$repo" config user.name Test
+    git -C "$repo" config commit.gpgsign false
+    printf 'module.exports = {};\n' >"$repo/mobile/fingerprint.config.js"
+    printf '{"schemaVersion":1,"nativeCompatVersion":1}\n' >"$repo/mobile/native-compat.json"
+    printf -- '-----BEGIN CERTIFICATE-----\nTEST\n-----END CERTIFICATE-----\n' >"$repo/mobile/certs/test-certificate.pem"
+    printf 'export const ok = 1;\n' >"$repo/mobile/scripts/compute-fingerprint.mjs"
+    printf 'let p = 1\n' >"$repo/mobile/modules/outpost-build-provenance/ios/Core.swift"
+    printf 'export const app = 1;\n' >"$repo/mobile/src/App.tsx"
+    git -C "$repo" add -A
+    git -C "$repo" commit -q -m "initial"
+
+    local base_sha gh_out p
+    base_sha=$(git -C "$repo" rev-parse HEAD)
+    gh_out="$scratch/$current/gh.out"
+
+    # Cert, marker, fingerprint config, and provenance module PRs MUST trigger BOTH ci.yml and mobile-e2e.yml!
+    for p in \
+        "mobile/certs/test-certificate.pem" \
+        "mobile/native-compat.json" \
+        "mobile/fingerprint.config.js" \
+        "mobile/modules/outpost-build-provenance/ios/Core.swift"; do
+        printf '\n' >>"$repo/$p"
+        git -C "$repo" add -A
+        git -C "$repo" commit -q -m "touch $p"
+
+        : >"$gh_out"
+        (cd "$repo" && GITHUB_EVENT_NAME=pull_request BEFORE_SHA="" GITHUB_OUTPUT="$gh_out" bash -euo pipefail -c "$ci_filter_script" >/dev/null)
+        assert_contains "$(cat "$gh_out")" "run_native=true" "ci.yml mobile-native-tests filter must trigger on '$p'"
+
+        : >"$gh_out"
+        (cd "$repo" && FAST_RUN="" GITHUB_OUTPUT="$gh_out" bash -euo pipefail -c "$e2e_filter_script" >/dev/null)
+        assert_contains "$(cat "$gh_out")" "run=true" "mobile-e2e.yml detect filter must trigger on '$p'"
+
+        git -C "$repo" reset -q --hard "$base_sha"
+    done
+
+    # compute-fingerprint.mjs triggers ci.yml mobile-native-tests; ordinary mobile/src/ edits still skip both!
+    printf '// change\n' >>"$repo/mobile/scripts/compute-fingerprint.mjs"
+    git -C "$repo" add -A
+    git -C "$repo" commit -q -m "touch compute-fingerprint.mjs"
+    : >"$gh_out"
+    (cd "$repo" && GITHUB_EVENT_NAME=pull_request BEFORE_SHA="" GITHUB_OUTPUT="$gh_out" bash -euo pipefail -c "$ci_filter_script" >/dev/null)
+    assert_contains "$(cat "$gh_out")" "run_native=true" "ci.yml mobile-native-tests filter must trigger on mobile/scripts/compute-fingerprint.mjs"
+    git -C "$repo" reset -q --hard "$base_sha"
+
+    printf '// js edit\n' >>"$repo/mobile/src/App.tsx"
+    git -C "$repo" add -A
+    git -C "$repo" commit -q -m "touch mobile/src/App.tsx"
+    : >"$gh_out"
+    (cd "$repo" && GITHUB_EVENT_NAME=pull_request BEFORE_SHA="" GITHUB_OUTPUT="$gh_out" bash -euo pipefail -c "$ci_filter_script" >/dev/null)
+    assert_contains "$(cat "$gh_out")" "run_native=false" "ci.yml mobile-native-tests filter should skip ordinary JS edit"
+    : >"$gh_out"
+    (cd "$repo" && FAST_RUN="" GITHUB_OUTPUT="$gh_out" bash -euo pipefail -c "$e2e_filter_script" >/dev/null)
+    assert_contains "$(cat "$gh_out")" "run=false" "mobile-e2e.yml detect filter should skip ordinary JS edit"
+    git -C "$repo" reset -q --hard "$base_sha"
+
+    # 2. ci.yml mobile-checks (ubuntu-latest) computes and uploads Linux dogfood
+    #    fingerprints, and mobile-native-tests (macos-26) exercises the
+    #    dogfood/public/dev prebuild matrix + Linux-vs-macOS cross-OS parity
+    #    checks while keeping vps-edge-build strictly restore-only on go-vet-mod.
+    local ci_mobile_checks_job ci_vps_edge_build_job
+    ci_mobile_checks_job=$(extract_job_block "$ci_wf" "mobile-checks")
+    ci_vps_edge_build_job=$(extract_job_block "$ci_wf" "vps-edge-build")
+
+    assert_contains "$ci_mobile_checks_job" "mobile/scripts/compute-fingerprint.mjs --platform all --profile dogfood --json"
+    assert_contains "$ci_mobile_checks_job" "OUTPOST_MOBILE_BUILD_CHANNEL=dogfood"
+    assert_contains "$ci_mobile_checks_job" "OUTPOST_MOBILE_OTA_CERT_PATH=certs/test-certificate.pem"
+    assert_contains "$ci_mobile_checks_job" "OUTPOST_MOBILE_ALLOW_TEST_OTA_CONFIG=1"
+    assert_contains "$ci_mobile_checks_job" "name: mobile-dogfood-fingerprints-linux"
+    assert_contains "$ci_mobile_checks_job" "retention-days: 1"
+
+    assert_contains "$ci_native_job" "needs: [plan, mobile-checks]"
+    assert_contains "$ci_native_job" "!cancelled()"
+    assert_contains "$ci_native_job" "needs.plan.result == 'success'"
+    assert_contains "$ci_native_job" "needs.mobile-checks.result == 'success' || needs.mobile-checks.result == 'skipped'"
+    assert_contains "$ci_native_job" "name: mobile-dogfood-fingerprints-linux"
+    assert_contains "$ci_native_job" "linux-dogfood-fingerprints.json"
+    assert_contains "$ci_native_job" "cross-OS iOS fingerprint mismatch"
+    assert_contains "$ci_native_job" "cross-OS Android fingerprint mismatch"
+    assert_contains "$ci_native_job" "OUTPOST_MOBILE_BUILD_CHANNEL=dogfood"
+    assert_contains "$ci_native_job" "OUTPOST_MOBILE_OTA_CERT_PATH=certs/test-certificate.pem"
+    assert_contains "$ci_native_job" "mobile/certs/test-certificate.pem"
+    assert_contains "$ci_native_job" "OUTPOST_MOBILE_ALLOW_TEST_OTA_CONFIG"
+    assert_contains "$ci_native_job" "OUTPOST_MOBILE_DOGFOOD_OTA"
+    assert_contains "$ci_native_job" "mobile/scripts/compute-fingerprint.mjs"
+    assert_contains "$ci_native_job" "createUpdatesResources.js"
+    assert_contains "$ci_native_job" "only-fingerprint"
+    assert_contains "$ci_native_job" "--dogfood-ota"
+    assert_contains "$ci_native_job" "--allow-test-ota-config"
+    assert_contains "$ci_native_job" "--expected-runtime-version"
+    assert_contains "$ci_native_job" "--fingerprint-file"
+    assert_contains "$ci_native_job" "--variant development"
+    assert_contains "$ci_native_job" "--variant production"
+    assert_contains "$ci_native_job" "mobile/modules/outpost-build-provenance/ios"
+    assert_contains "$ci_native_job" ":outpost-build-provenance:testDebugUnitTest"
+
+    assert_contains "$ci_vps_edge_build_job" "go-vet-mod-"
+    assert_not_contains "$ci_vps_edge_build_job" "Save Go module cache"
+
+    assert_contains "$e2e_detect_job" "mobile/fingerprint.config.js"
+    assert_contains "$e2e_detect_job" "mobile/native-compat.json"
+    assert_contains "$e2e_detect_job" "mobile/certs/"
+}
+
 lint
 run test_app_edge_noop_before_v104_and_ignores_prereleases
 run test_app_edge_selects_oldest_supported_semver_within_12m_window
@@ -1719,6 +1843,7 @@ run test_release_workflows_wire_two_edge_compatibility_gates
 run test_maestro_and_ci_workflows_wire_e2e_flakes_and_fakes3
 run test_ci_build_binaries_artifact_and_prebuilt_targets
 run test_ci_plan_shadow_selection_and_gates
+run test_spec_1530_native_filters_and_prebuild_matrix
 
 if ((failures > 0)); then
     printf '%d test-mobile-compat test(s) failed\n' "$failures" >&2
