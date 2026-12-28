@@ -334,6 +334,26 @@ test_rejects_bad_arguments() {
         bash "$t/repo/scripts/test-docker-prebuilt.sh" --version 'bad/version'
 }
 
+test_makefile_wires_prebuilt_smoke_and_spec_1530_contract_tests() {
+    local mf="$root/Makefile"
+    local dry_packaging dry_scripts
+    dry_packaging=$(env -u MAKEFLAGS -u MFLAGS -u MAKEOVERRIDES make -f "$mf" -n check-packaging)
+    assert_contains "$dry_packaging" "scripts/test-docker-prebuilt.sh"
+    assert_contains "$dry_packaging" "--platform"
+    assert_contains "$dry_packaging" "go env GOARCH"
+    assert_contains "$dry_packaging" "--compose both"
+
+    dry_scripts=$(env -u MAKEFLAGS -u MFLAGS -u MAKEOVERRIDES make -f "$mf" -n ci-contract-scripts)
+    assert_contains "$dry_scripts" "test-plan-vps-edge"
+    assert_contains "$dry_scripts" "test-updates-release"
+    assert_contains "$dry_scripts" "test-mobile-cd-workflows"
+    assert_contains "$dry_scripts" "test-check-binary"
+
+    local dry_check_binary
+    dry_check_binary=$(env -u MAKEFLAGS -u MFLAGS -u MAKEOVERRIDES make -f "$mf" -n test-check-binary)
+    assert_contains "$dry_check_binary" "scripts/test-docker-prebuilt.test.sh"
+}
+
 lint
 run test_runs_amd64_prebuilt_smoke_across_both_compose_modes
 run test_rejects_mismatched_host_arch
@@ -344,6 +364,7 @@ run test_fails_when_built_image_platform_mismatches
 run test_fails_when_go_toolchain_licenses_are_missing
 run test_dockerfile_prebuilt_and_default_share_runtime_base_without_drift
 run test_rejects_bad_arguments
+run test_makefile_wires_prebuilt_smoke_and_spec_1530_contract_tests
 
 if ((failures > 0)); then
     printf '%d test-docker-prebuilt test(s) failed\n' "$failures" >&2

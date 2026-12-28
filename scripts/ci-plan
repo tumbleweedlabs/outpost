@@ -366,6 +366,8 @@ KNOWN_GO_PACKAGE_E2E: dict[str, tuple[str, ...]] = {
     "cmd/outpost-loadgate": (),
     "cmd/outpost-dev": (),
     "cmd/outpost-notices": (),
+    "internal/updates": (),
+    "cmd/outpost-updates": (),
     "internal/app": (),
 }
 
@@ -384,6 +386,8 @@ STANDALONE_SCRIPT_PATTERNS = (
     "scripts/docs-screenshots",
     "scripts/ghcr-manifest*",
     "scripts/interop/*",
+    "scripts/mobile-cd-workflows.test.sh",
+    "scripts/plan-vps-edge*",
     "scripts/pre-mobile-release",
     "scripts/report-perf-drift*",
     "scripts/restore-perf-history*",
@@ -392,6 +396,7 @@ STANDALONE_SCRIPT_PATTERNS = (
     "scripts/test-docker-prebuilt*",
     "scripts/test-docker.sh",
     "scripts/test-release-upgrade*",
+    "scripts/updates-release.test.sh",
     "scripts/write-maestro-flake-status.py",
 )
 
@@ -400,8 +405,28 @@ MOBILE_NATIVE_PATTERNS = (
     "mobile/plugins/*",
     "mobile/app.config.*",
     "mobile/identity.manifest.json",
+    "mobile/fingerprint.config.js",
+    "mobile/native-compat.json",
+    "mobile/certs/*",
     "mobile/scripts/check-prebuilt-manifest.mjs",
+    "mobile/scripts/compute-fingerprint.mjs",
     "mobile/scripts/release-*.sh",
+)
+
+MOBILE_CONTRACT_SCRIPT_PATTERNS = (
+    "mobile/scripts/assign-testflight-group*",
+    "mobile/scripts/compute-build-number*",
+    "mobile/scripts/compute-fingerprint*",
+    "mobile/scripts/ota-signer*",
+    "mobile/scripts/plan-mobile-dogfood*",
+    "mobile/scripts/release-*.sh",
+    "mobile/scripts/updates-client*",
+    "mobile/scripts/upload-google-play*",
+)
+
+MOBILE_UPDATES_INTEROP_PATTERNS = (
+    "mobile/scripts/ota-signer*",
+    "mobile/scripts/updates-client*",
 )
 
 MOBILE_SHARED_SWIFT_PREFIXES = (
@@ -912,6 +937,7 @@ def compute_focused_pr_plan(repo: str, paths: list[str]) -> dict:
     need_cross_pillar_e2e = False
     go_changed_files: list[str] = []
     config_doc_only_go = False
+    updates_interop_only_go = False
     calendar_testdata_changed = False
 
     all_e2e_specs = discover_e2e_specs(repo)
@@ -946,6 +972,7 @@ def compute_focused_pr_plan(repo: str, paths: list[str]) -> dict:
                 "api/openapi.json",
                 "Dockerfile",
                 "Dockerfile.push-relay",
+                "Dockerfile.updates",
                 "compose.yaml",
                 "sqlc.yaml",
                 "NOTICE",
@@ -1013,6 +1040,11 @@ def compute_focused_pr_plan(repo: str, paths: list[str]) -> dict:
             run_mobile_integration = True
             if any(fnmatch.fnmatchcase(path, pat) for pat in MOBILE_NATIVE_PATTERNS):
                 run_mobile_native_tests = True
+            if any(fnmatch.fnmatchcase(path, pat) for pat in MOBILE_CONTRACT_SCRIPT_PATTERNS):
+                run_contract_scripts = True
+            if any(fnmatch.fnmatchcase(path, pat) for pat in MOBILE_UPDATES_INTEROP_PATTERNS):
+                run_go_rest = True
+                updates_interop_only_go = True
             if path.startswith(MOBILE_SHARED_SWIFT_PREFIXES):
                 run_drive_macos_checks = True
             continue
@@ -1170,7 +1202,7 @@ def compute_focused_pr_plan(repo: str, paths: list[str]) -> dict:
     selected_go_rest_pkgs: list[str] = []
     go_rest_shards = 0
 
-    if go_changed_files or config_doc_only_go:
+    if go_changed_files or config_doc_only_go or updates_interop_only_go:
         mod_path, graph = scan_go_module_graph(repo)
         if not mod_path or not graph:
             return make_full_plan("fail-closed: unable to resolve Go module package graph")
@@ -1188,6 +1220,13 @@ def compute_focused_pr_plan(repo: str, paths: list[str]) -> dict:
             cfg_ip = f"{mod_path}/internal/config"
             if cfg_ip in graph:
                 pkg_only_ips.add(cfg_ip)
+            else:
+                go_rest_all = True
+
+        if updates_interop_only_go:
+            updates_ip = f"{mod_path}/internal/updates"
+            if updates_ip in graph:
+                pkg_only_ips.add(updates_ip)
             else:
                 go_rest_all = True
 
