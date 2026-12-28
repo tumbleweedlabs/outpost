@@ -125,6 +125,11 @@ case "$arch" in
         ;;
 esac
 
+if [[ -n $max_glibc ]] && ! command -v readelf >/dev/null 2>&1; then
+    echo "build-appimage: readelf (binutils) is required to enforce --max-glibc ${max_glibc}" >&2
+    exit 1
+fi
+
 if command -v readelf >/dev/null 2>&1; then
     for check_bin in "$core_bin" "$tray_bin"; do
         bin_max_glibc=$(
@@ -139,7 +144,15 @@ if command -v readelf >/dev/null 2>&1; then
             if [[ -n $max_glibc ]]; then
                 highest=$(printf '%s\n%s\n' "$max_glibc" "$bin_max_glibc" | sort -V | tail -n 1)
                 if [[ $highest != "$max_glibc" ]]; then
-                    echo "build-appimage: $(basename "$check_bin") requires GLIBC_${bin_max_glibc}, exceeding --max-glibc ${max_glibc}" >&2
+                    cat >&2 <<EOF
+build-appimage: $(basename "$check_bin") requires GLIBC_${bin_max_glibc}, exceeding --max-glibc ${max_glibc} (Debian trixie ceiling: 2.41).
+Remediation:
+  1. Verify portability inside the Debian trixie container:
+     drive/ci/linux-test-env.sh --no-fuse -- drive/ci/10-packaging.sh
+  2. If newer Ubuntu host runner libraries (e.g., Ubuntu 26.04) unconditionally link GLIBC_${bin_max_glibc},
+     avoid the newer symbol or run packaging verification inside the Debian trixie container (drive/ci/Dockerfile).
+  3. For temporary local debugging only on a newer distro, override OUTPOST_DRIVE_MAX_GLIBC=<X.Y> (do not raise CI's 2.41 ceiling).
+EOF
                     exit 1
                 fi
             fi
